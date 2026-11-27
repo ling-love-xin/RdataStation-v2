@@ -30,7 +30,7 @@ $crates = [ordered]@{
 
 # 依赖白名单（键 = 各 crate 的 [package].name；值 = 允许出现在 [dependencies] 的依赖键）
 $allowedDeps = @{
-    'rds-editor-model'    = @('ids')
+    'rds-editor-model'    = @('ids','serde','serde_json')
     'rds-editor-ui'       = @('editor_model', 'gpui-kit')
     'rds-editor-runtime'  = @('editor_model', 'tokio', 'tokio-util')
     'rds-editor-services' = @(

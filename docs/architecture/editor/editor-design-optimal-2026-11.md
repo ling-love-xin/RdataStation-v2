@@ -60,7 +60,8 @@
 依赖方向（编译期断言，见 §12 L5）：
 
 - `rds-ids` → 标准库（**零依赖**）：`DocumentId` 的唯一定义点；`workbench_shell` / `result_panel` / 编辑器四个 crate 共用同一份文档身份
-- `rds-editor-model` → `rds-ids` + 标准库 + `serde` + `lsp-types`（仅 DTO，不含客户端）
+- `rds-editor-model` → `rds-ids` + 标准库 + `serde` / `serde_json` + `lsp-types`（仅 DTO，不含客户端）
+  （`serde_json` 只用于 `.rdsnote` 的「先看 version 再选形状」分派，见 §10.2 `cell.rs`）
 - `rds-editor-ui` → `rds-editor-model` + `gpui-kit`；**不依赖 runtime、不依赖 services、不依赖任何 DB 驱动**
 - `rds-editor-runtime` → `rds-editor-model`；不依赖 GPUI、不依赖 DB 驱动
 - `rds-editor-services` → `rds-editor-model`（只实现 contract）+ 引擎/驱动 crate
@@ -299,7 +300,7 @@ M6 删掉旧包后，`crates/editor/` 下只剩 `model / ui / runtime / services
 | `spec/mod.rs` | `Shape` / `DocSpec` 构造器与不变量断言 | 260 | `core/model.rs:19-79` |
 | `spec/preset.rs` | `general` / `sql` / `analysis` 三预设（纯数据，仅创建期用） | 180 | `core/model.rs:167-236` 重写 |
 | `session.rs` | `SessionBind` / `ExecTarget` / `Presentation` / `RunSpec`（进程运行规格：程序 + 参数 + 工作目录 + 环境）/ 默认值表 / 非法组合拒绝 | 380 | 新增（替代 `connection_binding`） |
-| `cell.rs` | `CellSpec` / `Cell` / `CellOutput` / `.rdsnote` schema | 380 | `notebook/cell.rs`(712) 精简 |
+| `cell.rs` | `CellSpec` / `Cell` / `CellFile` / `NotebookFile`（v2 直读 + v1 迁移）/ `NoteError`；**`CellOutput` 不在此**（输出归 `result::RichOutput`，运行状态归 runtime 的 notebook runner） | 380 | `notebook/cell.rs`(712) 精简 |
 | `doc.rs` | `Doc` 元数据、`Encoding`、`Newline`、dirty 规则 | 200 | `core/model.rs` + `support/encoding.rs` |
 | `store.rs` | `DocumentStore`：打开/关闭/激活/重命名/rev | 380 | `core/service.rs`(1023) 精简 |
 | `text.rs` | 偏移/行列/`Range`/选区规范化（含列选择数据侧） | 320 | `support/edit.rs` + `shared` 片段 |

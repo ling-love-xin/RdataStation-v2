@@ -7,6 +7,12 @@ description = "编辑器契约与纯逻辑：文档 / 会话 / 单元 / 文本 /
 [dependencies]
 # 共享身份类型（DocumentId 的唯一定义处）：零依赖、无 UI，任何层都可安全依赖
 ids.workspace = true
-# 其余**零依赖**：本 crate 是契约层，不得引入 GPUI / tokio / 数据库驱动 / 文件系统。
-# 允许加入的唯一候选是 serde（`.rdsnote` 的 JSON 形状），在 M1-4 随 cell 一起加；
+# `.rdsnote` 的落盘形状与版本分派（M1-4）。serde 只带来派生宏；serde_json 只用来做
+# "先看 version 再决定用哪个形状解析"的分派，两者都不碰 GPUI / tokio / 文件系统。
+serde.workspace = true
+serde_json.workspace = true
+# 除此之外保持**零依赖**：本 crate 是契约层，不得引入 GPUI / tokio / 数据库驱动 / 文件系统。
 # 加依赖前先问：契约层真的需要它吗？只是"方便"就别加。
+
+[dev-dependencies]
+# 目前无需额外依赖：JSON 往返测试用上面同一份 serde_json
