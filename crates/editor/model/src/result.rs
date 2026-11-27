@@ -1,4 +1,420 @@
-// 责任: 定义结果形态 ResultKind（Table / RichOutput / Stream）与回执信封 Envelope。
+// 责任: 定义结果的三种形态（表格 / 流 / 富输出）与回执信封 Envelope；只描述"跑完得到了什么"，
+//       不含网格交互（复制、编辑、列宽归 result_panel）。
+//
+// 口径：
+// - 本层**不认识**任何引擎类型（`QueryData` / `FactFrame` / arrow 都不出现）：services 负责把驱动
+//   结果翻译成本模块的 `TableData`，runtime 负责把它们装进 `Envelope` 交给 ui。
+// - 单元格只保留"显示值 + 类型名"：数值右对齐、NULL 置灰这类判断由网格按 `CellValue` 的变体做，
+//   不在这里格式化（否则同一份结果在导出与网格里会长得不一样）。
+// - 一种结果只属于一种形态：表格没有 stdout，流没有列。
 
-// 状态: M0 骨架，仅占位；实现见开发计划 M1-9。
-// 预算 380 行（设计文档 §5）。判据：三种结果形态互斥且各自可序列化为面板输入。
+use serde::{Deserialize, Serialize};
+
+/// 结果形态（面板按它选布局：网格 / 文本卡 / 富输出卡）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultKind {
+    /// 表格（SQL 结果集）
+    Table,
+    /// 文本流（stdout / stderr，进程与内核的输出）
+    Stream,
+    /// 富输出（图像 / HTML / Markdown 等 MIME 载荷）
+    Rich,
+    /// 单条提示（"已复制 12 行"这类回执）
+    Message,
+    /// 失败
+    Error,
+    /// 用户取消（不是失败，不弹红条）
+    Cancelled,
+}
+
+impl ResultKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Table => "表格",
+            Self::Stream => "输出",
+            Self::Rich => "富输出",
+            Self::Message => "提示",
+            Self::Error => "错误",
+            Self::Cancelled => "已取消",
+        }
+    }
+
+    /// 失败与否：取消不算失败（状态栏用中性色，不弹错误卡）
+    pub const fn is_failure(self) -> bool {
+        matches!(self, Self::Error)
+    }
+
+    /// 能否导出（提示与错误没有可导出的内容）
+    pub const fn is_exportable(self) -> bool {
+        matches!(self, Self::Table | Self::Stream | Self::Rich)
+    }
+}
+
+/// 一个单元格的显示值
+///
+/// 保留变体而不是统一成 `String`：网格靠变体决定对齐、NULL 的灰显与"这一列是不是数字"，
+/// 导出（CSV / 剪贴板）靠变体决定要不要加引号。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum CellValue {
+    /// 数据库 NULL（**与空串不同**：导出时是空字段，网格里是灰字）
+    Null,
+    /// 整数
+    Int(i64),
+    /// 浮点
+    Float(f64),
+    /// 布尔
+    Bool(bool),
+    /// 文本
+    Text(String),
+    /// 二进制（只记长度，内容留在驱动侧；网格显示 `(N 字节)`）
+    Bytes(usize),
+}
+
+impl CellValue {
+    /// 显示文本（导出与复制用同一份口径）
+    pub fn as_text(&self) -> String {
+        match self {
+            Self::Null => String::new(),
+            Self::Int(value) => value.to_string(),
+            Self::Float(value) => format_float(*value),
+            Self::Bool(value) => {
+                if *value {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Self::Text(text) => text.clone(),
+            Self::Bytes(len) => format!("({len} 字节)"),
+        }
+    }
+
+    /// 数值（网格右对齐的依据）：NULL 与文本都返回 `None`
+    pub fn is_numeric(&self) -> bool {
+        matches!(self, Self::Int(_) | Self::Float(_))
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+}
+
+/// 浮点显示：`1.0` 不该显示成 `1`（与数据库客户端一致），`NaN` / `inf` 原样
+fn format_float(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.1}")
+    } else {
+        value.to_string()
+    }
+}
+
+/// 列定义：只带显示所需的两项（类型名来自驱动，不做类型归一）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Column {
+    name: String,
+    type_name: String,
+}
+
+impl Column {
+    pub fn new(name: impl Into<String>, type_name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            type_name: type_name.into(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn type_name(&self) -> &str {
+        &self.type_name
+    }
+}
+
+/// 表格结果
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TableData {
+    columns: Vec<Column>,
+    rows: Vec<Vec<CellValue>>,
+    /// 结果被截断（达到上限只取前 N 行）：状态栏必须说出来，不能假装这就是全部
+    truncated: bool,
+}
+
+impl TableData {
+    /// 构造时校验行宽：任何一行比列多/少都是翻译层 bug，不留给网格去对齐
+    pub fn new(
+        columns: Vec<Column>,
+        rows: Vec<Vec<CellValue>>,
+        truncated: bool,
+    ) -> Result<Self, TableShapeError> {
+        for (index, row) in rows.iter().enumerate() {
+            if row.len() != columns.len() {
+                return Err(TableShapeError {
+                    row: index,
+                    expected: columns.len(),
+                    got: row.len(),
+                });
+            }
+        }
+        Ok(Self {
+            columns,
+            rows,
+            truncated,
+        })
+    }
+
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    pub fn rows(&self) -> &[Vec<CellValue>] {
+        &self.rows
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// 空结果（零列零行）：`SELECT` 没命中任何行、或 DDL 无输出
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// 取一个单元格（越界返回 `None`，不 panic：网格滚动会先问再画）
+    pub fn cell(&self, row: usize, column: usize) -> Option<&CellValue> {
+        self.rows.get(row)?.get(column)
+    }
+}
+
+/// 行列不一致
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableShapeError {
+    pub row: usize,
+    pub expected: usize,
+    pub got: usize,
+}
+
+impl std::fmt::Display for TableShapeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "第 {} 行有 {} 个单元格，列定义却是 {} 个",
+            self.row + 1,
+            self.got,
+            self.expected
+        )
+    }
+}
+
+impl std::error::Error for TableShapeError {}
+
+/// 输出流向
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+impl Stream {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+}
+
+/// 一段流输出（按到达顺序追加；不合并、不丢 stderr）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamChunk {
+    stream: Stream,
+    text: String,
+}
+
+impl StreamChunk {
+    pub fn new(stream: Stream, text: impl Into<String>) -> Self {
+        Self {
+            stream,
+            text: text.into(),
+        }
+    }
+
+    /// 空行也算到达（`print()` 的输出就是空行），但**空串不产生块**
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    pub fn stream(&self) -> Stream {
+        self.stream
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// 富输出载荷
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RichData {
+    /// 内联文本（HTML / Markdown / SVG / json）
+    Text(String),
+    /// 二进制（图片等）；编辑器不解释它，交给 ui 的 loader
+    Bytes(Vec<u8>),
+    /// 指向临时文件（`matplotlib` 落盘的图片）
+    File(String),
+}
+
+/// 一条富输出（MIME 由内核给出，例如 `text/html` / `image/png`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RichOutput {
+    mime: String,
+    data: RichData,
+}
+
+impl RichOutput {
+    pub fn new(mime: impl Into<String>, data: RichData) -> Self {
+        Self {
+            mime: mime.into(),
+            data,
+        }
+    }
+
+    pub fn mime(&self) -> &str {
+        &self.mime
+    }
+
+    pub fn data(&self) -> &RichData {
+        &self.data
+    }
+
+    /// 是不是图片：ui 只对图片挑渲染器（其它 MIME 一律当文本卡）
+    pub fn is_image(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+}
+
+/// 一次执行真正产出的东西（形态互斥）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Outcome {
+    Table(TableData),
+    /// 流输出：可能只有 stdout，也可能只有 stderr，空向量 = 跑完了但没说话
+    Stream(Vec<StreamChunk>),
+    /// 富输出：一条结果可以有多个 MIME（也是空向量）
+    Rich(Vec<RichOutput>),
+    Message(String),
+    Error(String),
+    Cancelled,
+}
+
+impl Outcome {
+    pub fn kind(&self) -> ResultKind {
+        match self {
+            Self::Table(_) => ResultKind::Table,
+            Self::Stream(_) => ResultKind::Stream,
+            Self::Rich(_) => ResultKind::Rich,
+            Self::Message(_) => ResultKind::Message,
+            Self::Error(_) => ResultKind::Error,
+            Self::Cancelled => ResultKind::Cancelled,
+        }
+    }
+
+    /// 状态栏摘要："12 行 × 3 列 · 45 ms" / "3 段输出" / "已取消"
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Table(table) => {
+                let mut text = format!("{} 行 × {} 列", table.row_count(), table.column_count());
+                if table.truncated() {
+                    text.push_str("（已截断）");
+                }
+                text
+            }
+            Self::Stream(chunks) => format!("{} 段输出", chunks.len()),
+            Self::Rich(outputs) => format!("{} 条富输出", outputs.len()),
+            Self::Message(text) => text.clone(),
+            Self::Error(text) => text.clone(),
+            Self::Cancelled => ResultKind::Cancelled.label().to_string(),
+        }
+    }
+}
+
+/// 回执信封：runtime 交给 ui 的最小单元
+///
+/// 带 `document` / `handle`：同一次执行可能并发多条（笔记本连跑多个 cell），
+/// ui 靠 `handle` 认领自己那一格，不靠"最后一条结果"这种隐式约定。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    document: String,
+    handle: String,
+    /// 跑完花了多久（驱动给不出就 `None`，不编 0）
+    elapsed_ms: Option<u64>,
+    outcome: Outcome,
+}
+
+impl Envelope {
+    pub fn new(
+        document: impl Into<String>,
+        handle: impl Into<String>,
+        elapsed_ms: Option<u64>,
+        outcome: Outcome,
+    ) -> Self {
+        Self {
+            document: document.into(),
+            handle: handle.into(),
+            elapsed_ms,
+            outcome,
+        }
+    }
+
+    pub fn document(&self) -> &str {
+        &self.document
+    }
+
+    pub fn handle(&self) -> &str {
+        &self.handle
+    }
+
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        self.elapsed_ms
+    }
+
+    pub fn outcome(&self) -> &Outcome {
+        &self.outcome
+    }
+
+    pub fn kind(&self) -> ResultKind {
+        self.outcome.kind()
+    }
+
+    /// 拆出结果本体（ui 要在 `match` 里拿 `&TableData` 时用；保留信封里的归属信息）
+    pub fn into_outcome(self) -> Outcome {
+        self.outcome
+    }
+
+    /// 状态栏一行：摘要 + 耗时（缺耗时就不写，不显示 "0 ms"）
+    pub fn status_line(&self) -> String {
+        let summary = self.outcome.summary();
+        match self.elapsed_ms {
+            Some(ms) => format!("{summary} · {ms} ms"),
+            None => summary,
+        }
+    }
+
+    /// 失败（取消与提示都不算）
+    pub fn is_failure(&self) -> bool {
+        self.kind().is_failure()
+    }
+}
