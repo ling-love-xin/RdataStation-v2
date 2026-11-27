@@ -1,0 +1,279 @@
+// 责任: EditorPanel——一个文档在 UI 侧的唯一入口对象。只持 `DocumentId` + `PanelState`
+// + 三份只读快照（文档元数据 / 会话绑定 / 谓词输入位）。
+//
+// 硬约束（设计 §4 两条规则 + 门禁）：
+//   - **公开字段 0**：字段全私有，外部只能经方法读写；结构体字面量在 crate 外无法构造。
+//   - 面板不持文档内容、撤销栈、选择文本、执行状态、结果数据：这些分别归内核 `EditorState`、
+//     `SessionStore`、`result_panel`。面板拿 `DocumentId` 去取，不存副本。
+//   - 不依赖 runtime / services：本 crate 只有 `editor_model` + `gpui-kit`（门禁 ②），
+//     本文件连 gpui 都没用——M4-1 只落结构与判据，渲染在 M4-2 的 `body` 装配之后接上。
+
+mod dispatch;
+mod lifecycle;
+mod state;
+
+pub use dispatch::{action_of, entries, handled_action, Entry, HANDLED};
+pub use lifecycle::{Lifecycle, Phase, RevTrace};
+pub use state::{PanelState, DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT};
+
+use editor_model::command::{self, Place, SpecView};
+use editor_model::ids::DocumentId;
+use editor_model::session::BackendKind;
+
+/// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocView {
+    title: String,
+    rev: u64,
+    dirty: bool,
+    read_only: bool,
+}
+
+impl DocView {
+    pub fn new(title: impl Into<String>, rev: u64) -> Self {
+        Self {
+            title: title.into(),
+            rev,
+            dirty: false,
+            read_only: false,
+        }
+    }
+
+    pub fn with_dirty(mut self, dirty: bool) -> Self {
+        self.dirty = dirty;
+        self
+    }
+
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+}
+
+/// 会话绑定的只读快照：用哪个执行器、它的显示名（权威在 `SessionStore`）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionView {
+    backend: Option<BackendKind>,
+    label: String,
+}
+
+impl SessionView {
+    pub fn new(backend: BackendKind, label: impl Into<String>) -> Self {
+        Self {
+            backend: Some(backend),
+            label: label.into(),
+        }
+    }
+
+    /// 只读会话：没有任何执行器
+    pub fn read_only() -> Self {
+        Self {
+            backend: None,
+            label: "只读".to_string(),
+        }
+    }
+
+    pub fn backend(&self) -> Option<BackendKind> {
+        self.backend
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+/// 编辑器面板
+#[derive(Debug, Clone)]
+pub struct EditorPanel {
+    id: DocumentId,
+    spec: SpecView,
+    doc: DocView,
+    session: SessionView,
+    state: PanelState,
+    life: Lifecycle,
+    has_selection: bool,
+    has_result: bool,
+    lsp_enabled: bool,
+    lsp_ready: bool,
+}
+
+impl EditorPanel {
+    /// 建一个已打开、已激活的面板
+    pub fn new(id: DocumentId, spec: SpecView, doc: DocView, session: SessionView) -> Self {
+        let mut life = Lifecycle::new();
+        life.open(doc.rev());
+        life.activate();
+        Self {
+            id,
+            spec,
+            doc,
+            session,
+            state: PanelState::new(),
+            life,
+            has_selection: false,
+            has_result: false,
+            lsp_enabled: true,
+            lsp_ready: false,
+        }
+    }
+
+    // ---------------------------------------------------------------- 身份
+
+    pub fn document_id(&self) -> &DocumentId {
+        &self.id
+    }
+
+    pub fn spec(&self) -> SpecView {
+        self.spec
+    }
+
+    pub fn title(&self) -> &str {
+        self.doc.title()
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.doc.rev()
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.doc.dirty()
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.doc.read_only()
+    }
+
+    // ---------------------------------------------------------------- 只读快照
+
+    pub fn doc(&self) -> &DocView {
+        &self.doc
+    }
+
+    pub fn session(&self) -> &SessionView {
+        &self.session
+    }
+
+    pub fn state(&self) -> &PanelState {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut PanelState {
+        &mut self.state
+    }
+
+    pub fn lifecycle(&self) -> &Lifecycle {
+        &self.life
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.life.phase()
+    }
+
+    /// 切执行器：只换绑定。文档、面板视图状态、脏点一概不动（M4-8 的判据）
+    pub fn bind_session(&mut self, session: SessionView) {
+        self.session = session;
+    }
+
+    /// 同步文档元数据：标题 / 脏点 / 只读随时更新，`rev` 前进时按 `RevTrace` 决定重建
+    pub fn sync_doc(&mut self, view: DocView) -> RevTrace {
+        let trace = self.life.sync_rev(view.rev());
+        if matches!(trace, RevTrace::Stale) {
+            // 乱序事件：名字可能旧、rev 更旧，整份快照都不采信
+            return trace;
+        }
+        if matches!(trace, RevTrace::Reload { .. }) {
+            self.state.reset_view();
+        }
+        self.doc = view;
+        trace
+    }
+
+    // ---------------------------------------------------------------- 谓词输入位
+
+    pub fn has_selection(&self) -> bool {
+        self.has_selection
+    }
+
+    pub fn set_has_selection(&mut self, has_selection: bool) {
+        self.has_selection = has_selection;
+    }
+
+    pub fn has_result(&self) -> bool {
+        self.has_result
+    }
+
+    pub fn set_has_result(&mut self, has_result: bool) {
+        self.has_result = has_result;
+    }
+
+    /// 用户是否开着语言服务（`lsp.toggle` 的产物；关掉时相关命令全部置灰）
+    pub fn lsp_enabled(&self) -> bool {
+        self.lsp_enabled
+    }
+
+    /// 语言服务此刻是否可用（`Off` / 启动中 / 降级都算不可用）
+    pub fn lsp_ready(&self) -> bool {
+        self.lsp_ready
+    }
+
+    /// 谓词口径：开着且就绪才算可用
+    pub fn lsp_active(&self) -> bool {
+        self.lsp_enabled && self.lsp_ready
+    }
+
+    pub fn set_lsp_ready(&mut self, ready: bool) {
+        self.lsp_ready = ready;
+    }
+
+    pub fn toggle_lsp(&mut self) -> bool {
+        self.lsp_enabled = !self.lsp_enabled;
+        self.lsp_enabled
+    }
+
+    // ---------------------------------------------------------------- 生命周期
+
+    pub fn activate(&mut self) {
+        self.life.activate();
+    }
+
+    pub fn deactivate(&mut self) {
+        self.life.deactivate();
+    }
+
+    pub fn close(&mut self) {
+        self.life.close();
+    }
+
+    pub fn reopen(&mut self) {
+        self.life.open(self.doc.rev());
+        self.life.activate();
+    }
+
+    // ---------------------------------------------------------------- 命令
+
+    /// 某个位置上的命令项（工具栏 / 菜单 / 命令面板共用同一张表）
+    pub fn entries(&self, place: Place) -> Vec<Entry> {
+        dispatch::entries(self, place)
+    }
+
+    /// 某个位置上的命令条数（chrome 布局先要个数，再要内容）
+    pub fn entry_count(&self, place: Place) -> usize {
+        command::placed(place).count()
+    }
+}

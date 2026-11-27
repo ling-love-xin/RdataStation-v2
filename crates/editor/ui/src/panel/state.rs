@@ -1,0 +1,134 @@
+// 责任: PanelState——每个面板自己的视图状态（滚动位置 / 折叠集合 / 书签集合 / 结果区高度）。
+// 只存"看得见但不算文档"的东西：文档内容与撤销栈归内核 `EditorState`，元数据归 `DocumentStore`，
+// 执行状态归 `SessionStore`（设计 §4 状态所有权表）。
+
+use std::collections::BTreeSet;
+
+/// 结果区分栏的默认高度（像素）
+pub const DEFAULT_RESULT_HEIGHT: f32 = 220.0;
+/// 结果区分栏的最低高度（像素）：再小就连表头都放不下
+pub const MIN_RESULT_HEIGHT: f32 = 96.0;
+
+/// 一个面板的视图状态（全部私有字段，只能经方法访问）
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelState {
+    scroll_top: f32,
+    folds: BTreeSet<usize>,
+    bookmarks: BTreeSet<usize>,
+    result_height: f32,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        Self {
+            scroll_top: 0.0,
+            folds: BTreeSet::new(),
+            bookmarks: BTreeSet::new(),
+            result_height: DEFAULT_RESULT_HEIGHT,
+        }
+    }
+}
+
+impl PanelState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // ---------------------------------------------------------------- 滚动
+
+    pub fn scroll_top(&self) -> f32 {
+        self.scroll_top
+    }
+
+    /// 记滚动位置。非有限值（NaN / inf）忽略，负数落到 0：滚动越界是输入问题，不是面板状态
+    pub fn scroll_to(&mut self, top: f32) {
+        if !top.is_finite() {
+            return;
+        }
+        self.scroll_top = top.max(0.0);
+    }
+
+    // ---------------------------------------------------------------- 折叠
+
+    /// 切换一行的折叠态，返回切换后是否处于折叠（`true` = 刚折上）
+    pub fn toggle_fold(&mut self, line: usize) -> bool {
+        if self.folds.remove(&line) {
+            false
+        } else {
+            self.folds.insert(line);
+            true
+        }
+    }
+
+    pub fn is_folded(&self, line: usize) -> bool {
+        self.folds.contains(&line)
+    }
+
+    /// 当前折叠起点（升序；折叠区间的语义归 `model::fold`，这里只记"折了哪几行"）
+    pub fn folded(&self) -> &BTreeSet<usize> {
+        &self.folds
+    }
+
+    // ---------------------------------------------------------------- 书签
+
+    /// 切换书签，返回切换后是否带书签（`true` = 刚打上）
+    pub fn toggle_bookmark(&mut self, line: usize) -> bool {
+        if self.bookmarks.remove(&line) {
+            false
+        } else {
+            self.bookmarks.insert(line);
+            true
+        }
+    }
+
+    pub fn has_bookmark(&self, line: usize) -> bool {
+        self.bookmarks.contains(&line)
+    }
+
+    pub fn bookmarks(&self) -> &BTreeSet<usize> {
+        &self.bookmarks
+    }
+
+    /// 下一个书签（严格大于 `line`），没有就绕回第一个
+    pub fn next_bookmark(&self, line: usize) -> Option<usize> {
+        self.bookmarks
+            .range((std::ops::Bound::Excluded(line), std::ops::Bound::Unbounded))
+            .next()
+            .copied()
+            .or_else(|| self.bookmarks.iter().next().copied())
+    }
+
+    /// 上一个书签（严格小于 `line`），没有就绕回最后一个
+    pub fn prev_bookmark(&self, line: usize) -> Option<usize> {
+        self.bookmarks
+            .range((std::ops::Bound::Unbounded, std::ops::Bound::Excluded(line)))
+            .next_back()
+            .copied()
+            .or_else(|| self.bookmarks.iter().next_back().copied())
+    }
+
+    // ---------------------------------------------------------------- 尺寸
+
+    pub fn result_height(&self) -> f32 {
+        self.result_height
+    }
+
+    /// 记结果区高度：非有限值忽略，低于下限抬到下限（拖拽可以越界，状态不可以）
+    pub fn set_result_height(&mut self, height: f32) {
+        if !height.is_finite() {
+            return;
+        }
+        self.result_height = height.max(MIN_RESULT_HEIGHT);
+    }
+
+    // ---------------------------------------------------------------- 重置
+
+    /// 文档被外部重建（`rev` 前进）后清掉与文本行号绑定的视图状态。
+    ///
+    /// 只清滚动与折叠——它们直接引用行号，内容变了就失效；书签同样是行号，但用户打的标记
+    /// 不该因为一次外部保存被静默抹掉，保留给 `rev` 之后的重新定位。
+    pub fn reset_view(&mut self) {
+        self.scroll_top = 0.0;
+        self.folds.clear();
+    }
+}

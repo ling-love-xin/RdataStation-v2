@@ -10,4 +10,4 @@
 //         / hover / signature / completion / diagnostics）
 //   dialogs、notebook（mod / cell_card / output）、results/adapter、diff、quick_open、widgets
 
-// M0 骨架：暂无模块；首个模块在 M4-1（panel）落地。
+pub mod panel;
