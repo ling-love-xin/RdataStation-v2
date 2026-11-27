@@ -59,11 +59,17 @@
 
 依赖方向（编译期断言，见 §12 L5）：
 
-- `rds-editor-model` → 标准库 + `serde` + `lsp-types`（仅 DTO，不含客户端）
+- `rds-ids` → 标准库（**零依赖**）：`DocumentId` 的唯一定义点；`workbench_shell` / `result_panel` / 编辑器四个 crate 共用同一份文档身份
+- `rds-editor-model` → `rds-ids` + 标准库 + `serde` + `lsp-types`（仅 DTO，不含客户端）
 - `rds-editor-ui` → `rds-editor-model` + `gpui-kit`；**不依赖 runtime、不依赖 services、不依赖任何 DB 驱动**
 - `rds-editor-runtime` → `rds-editor-model`；不依赖 GPUI、不依赖 DB 驱动
 - `rds-editor-services` → `rds-editor-model`（只实现 contract）+ 引擎/驱动 crate
 - `app` → 全部，负责装配与注入；`workbench` 只经 `app` 提供的 adapter 触达编辑器
+
+`rds-ids` 为什么独立成一个顶层 crate（而不是放进 model，或让 model 去依赖 `workbench_shell`）：
+`DocumentId` 在编辑器之外已有 127 处引用（`result_panel` / `workbench`），而 `workbench_shell` 依赖 gpui-kit ——
+若 model 反向依赖它，`model 无 GPUI` 这条不变量当场破产；若在 model 里再定义一份，就是规则 ⑥ 明令禁止的同形 DTO。
+零依赖小 crate 是唯一同时满足"单一真相"与"依赖只向下"的落点（3 个测试，编译 &lt; 0.3s）。
 
 **为什么不是其它切法**（论证，非偏好）：
 
@@ -289,10 +295,10 @@ M6 删掉旧包后，`crates/editor/` 下只剩 `model / ui / runtime / services
 | 文件 | 职责 | 预算 | 来源（现状） |
 |---|---|---|---|
 | `lib.rs` | 模块出口，无 `pub use` 兼容层 | 60 | `lib.rs` |
-| `ids.rs` | `DocumentId` / `PanelId` / `LangId` / `CommandId` / `ConnRef` / `KernelRef` / `RunSpec` | 160 | `core/model.rs` 部分 |
+| `ids.rs` | 编辑器自有标识：`PanelId` / `LangId` / `CommandId` / `ConnRef` / `KernelRef`；`DocumentId` 由 `pub use ids::DocumentId` 引出（**定义点在 `crates/ids`，此处不得再定义**） | 160 | `core/model.rs` 部分 |
 | `spec/mod.rs` | `Shape` / `DocSpec` 构造器与不变量断言 | 260 | `core/model.rs:19-79` |
 | `spec/preset.rs` | `general` / `sql` / `analysis` 三预设（纯数据，仅创建期用） | 180 | `core/model.rs:167-236` 重写 |
-| `session.rs` | `SessionBind` / `ExecTarget` / `Presentation` / 默认值表 / 非法组合拒绝 | 340 | 新增（替代 `connection_binding`） |
+| `session.rs` | `SessionBind` / `ExecTarget` / `Presentation` / `RunSpec`（进程运行规格：程序 + 参数 + 工作目录 + 环境）/ 默认值表 / 非法组合拒绝 | 380 | 新增（替代 `connection_binding`） |
 | `cell.rs` | `CellSpec` / `Cell` / `CellOutput` / `.rdsnote` schema | 380 | `notebook/cell.rs`(712) 精简 |
 | `doc.rs` | `Doc` 元数据、`Encoding`、`Newline`、dirty 规则 | 200 | `core/model.rs` + `support/encoding.rs` |
 | `store.rs` | `DocumentStore`：打开/关闭/激活/重命名/rev | 380 | `core/service.rs`(1023) 精简 |
