@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**19 / 57**
+- 任务完成率：**20 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M2 `services` 进行中（M2-1…M2-5 完成；model 192 条 + services 114 条）**
-- 下一个任务：M2-6（`kernel`：客户端 + protocol）
+- 当前阶段：**M2 `services` 进行中（M2-1…M2-6 完成；model 192 条 + services 134 条）**
+- 下一个任务：M2-7（`process` + `job`：Windows 树杀）
 
 ## 任务台账
 
@@ -33,7 +33,7 @@
 | M2-3 | `sql/channel` + `executor` + `federation` | 完成 | 73460c15 | `services/sql/{channel 173, executor 159, federation 298, mod 9}`；三通道可用性（菜单/状态栏/切换提示）与写源库拒绝共用一份文案，语句类型判据走 `rds_sql::SqlEngine::parse_and_route`；`ConnectionExecutor` 实现 `ExecBackend`（四道门 + `Envelope` 装填 + 按 handle 取消），真正发语句由宿主注入的 `SqlGateway` 承担；联邦源组装走 `engine::duckdb::federation::registry` 纯函数（别名去重/主源/未参与说明/错误归属/历史摘要）；`ExecChannel` 抽到零依赖 `crates/exec-channel`（model 只留 `pub use` 出口，shell 不再依赖 `editor_model`）；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **83 passed / 0 failed**（lsp 55 + channel 7 + executor 10 + federation 11）；`cargo test -p rds-editor-model -j 1` → **192 passed / 0 failed**；gates 8/8 PASS（63 文件）；`cargo check -p rds-workbench-shell -j 1` → Finished 2.97s，warning 0 | 2026-11-28 |
 | M2-4 | `sql/metadata` + `completion` | 完成 | 82965c91 | `services/sql/{metadata 337, completion 308}`；metadata：方言→`SqlDialect` 唯一映射（10 变体展示名互不重复，有测试）、`CatalogBuilder` 3,000 表/30,000 列到顶标 `truncated`、`catalog_from_port`（`MetadataPort` 内存快照）、`filter_by_schema`；completion：`CatalogCache`（TTL 5 分钟，过期即不交付旧目录、代际写回丢弃、同连接载入去重、`invalidate`/`prewarm`）、`merge_mounted`（附加源并成 `别名.表`，L2 源两段名）、`TemplateSet`；时钟一律注入 `now_ms`；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **103 passed / 0 failed**（新增 metadata 9 + completion 11）；gates 8/8 PASS（67 文件） | 2026-11-28 |
 | M2-5 | `sql/format`（格式化 + 转译） | 完成 | 2c96e5d4 | `services/sql/{format 349, metadata 337, mod 13}`；`plan` 有选区时只动吸附后的语句段、无选区整篇重排并把光标按语句内偏移映射（`map_offset`），`expand_to_statements` 与选区相交的语句首尾相接、末条语句之后的纯注释不扩，`clamp_range` 只钳边界；`formatting_dialect` / `transpile_source_dialect` 只包装 `metadata::dialect_for_driver`（方言映射单一来源），认不出分别落 `Ansi` / `None`；`TARGETS` 10 个方言 + `targets_for` 排除源方言 + `label_of` 转调 `metadata::dialect_label`（Ansi 展示名改“标准 SQL”，`standard`/`generic` 也归 `Ansi`）；`transpile` 选区只 clamp 不吸附、选区外逐字不动；`notes` 走 `unsupported_for_target`（最多两条）+ `time_formats` 走 `translate_time_format`；`options_from_settings` 夹取 2..8 / 40..200 / 0..2，坏值回退默认；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **114 passed / 0 failed**（13 套，新增 format 11）；gates 8/8 PASS（69 文件） | 2026-11-28 |
-| M2-6 | `kernel`（客户端 + protocol） | 未开始 | — | — | — |
+| M2-6 | `kernel`（客户端 + protocol） | 完成 | 8aad79f1 | `services/kernel/{protocol 215, mod 195}`；protocol：MIME 优先级固定（png/jpeg/gif→`RichData::Bytes`、svg/html/markdown/latex/plain/json→`Text`、widget/vdom 不认）、图片 base64 剔空白再解码（坏串只弃该类，plain 兜底仍在）、流只认 stdout/stderr 且空串不产块、错误文本 traceback 逐行（绝不空串）、`TurnEnd` 三态、`interrupt_plan`（signal + Windows → `Restart` 带可读提示）、`parse_message`/`message_value` 走 `JupyterMessage::from_value`/`to_value`（execute_request 往返同形）；mod：`kernel_language_of`、`resolve_kernel`（显式 id > 会话默认 > 首个 ready；`ks:` 缺失报错、旧探测 id 退化、无可用列原因）、`KernelClient`（拒未 ready 启动、记 msg_id、signal 中断不假装成功、input/shutdown/take_events）；ZMQ 客户端仍由 `crates/kernel` 承担（不重写）；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **134 passed / 0 failed**（15 套，新增 protocol 12 + resolve 8）；gates 8/8 PASS（73 文件）；lib warning 0（顺手补 `CatalogCache::generation_of`） | 2026-11-28 |
 | M2-7 | `process` + `job`（Windows 树杀） | 未开始 | — | — | — |
 | M2-8 | `process/env` + `fs` | 未开始 | — | — | — |
 | M2-9 | L4 契约一致性测试 | 未开始 | — | — | — |
@@ -78,7 +78,7 @@
 |---|---|---|---|---|---|
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
-| M2 | 8/8 PASS（69 文件） | `cargo test -p rds-editor-services -j 1` → 114 passed / 0 failed；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-5 期间） | 进行中（M2-1…M2-5 完成，M2-6…M2-9 未开工） | 2c96e5d4 | 2026-11-28 |
+| M2 | 8/8 PASS（73 文件） | `cargo test -p rds-editor-services -j 1` → 134 passed / 0 failed；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-6 期间） | 进行中（M2-1…M2-6 完成，M2-7…M2-9 未开工） | 8aad79f1 | 2026-11-28 |
 | M3 | — | — | 未开始 | — | — |
 | M4 | — | — | 未开始 | — | — |
 | M5 | — | — | 未开始 | — | — |
@@ -134,3 +134,8 @@
 | 2026-11-28 | 旧转译菜单有 `Target { dialect, label }` 结构体 | 取消 `Target`，`TARGETS` 直接是 `&[SqlDialect]`，展示名用 `label_of` 转调 `metadata::dialect_label` | 两处各存一份文案必然对不上；`metadata` 已有 10 方言展示名且测过互不重复 | 菜单项文案与连接树、状态栏同源；`Ansi` 展示名由 "ANSI SQL" 统一改为 "标准 SQL" |
 | 2026-11-28 | 旧 `format::plan` 与 `translate` 的选区处理语义不同（format 吸附到完整语句，translate 只 clamp） | 新实现照旧保留：`plan` 吸附，`transpile` 只 clamp | 格式化按语句重排，切断语句会破坏结果；转译（`transpile_report`）是逐 token 改写，切在语句中间不会丢结构 | 两份语义都在测试里固定（`selection_is_expanded_*` / `transpile_selection_leaves_outside_bytes_untouched`）；若 M5 交互要求统一，需先改 `transpile` 并补"半句转译"测试 |
 | 2026-11-28 | 设计 §10.5 `sql/format.rs` 预算 300 | 实际 349（+49） | 一个文件同时承担"设置值→引擎选项"的夹取与回退、格式化计划（吸附/钳制/光标映射）、转译计划（目标列表/说明/时间格式）三件事；拆开会让"选区吸附→切片→拼回→映射光标"的上下文分裂到两个文件 | 责任仍是单一（"把用户的格式化/转译意图变成可执行计划"）；门禁 ⑦ 阈值 500 未触及；若再涨先拆 `format/selection.rs`（吸附 + 偏移映射） |
+| 2026-11-28 | 计划 M2-6 把 `notebook/kernel.rs`(205 行) 记为 kernel 的来源 | 实测该文件是**端口 + 解析策略**（`KernelsPort` / `kernel_language_of` / `resolve_kernel`，221 行）；ZMQ 四通道客户端在 `crates/kernel/src/session.rs`（1,252 行，`KernelSession`） | 计划按 editor crate 内部找来源，没往上追一层依赖 | `services/kernel/mod.rs` 只保留解析策略 + 薄客户端；ZMQ / 签名 / connection file 仍归 `crates/kernel`，**不复制第二份客户端** |
+| 2026-11-28 | 设计 §10.5 写 `kernel/mod.rs` 是「Jupyter 客户端封装（zmq / 注入实现）」 | 实际依赖 `rds_kernel::KernelSession`（已是客户端），本文件只做启动 / 执行 / 中断 / 收尾的适配与错误翻译 | 再包一层 ZMQ 会与 `crates/kernel` 分叉（两处超时、两处进程清理） | 设计 §10.5 需改述为「会话适配 + 解析策略」；M3 `backend/kernel.rs` 在此之上做编排 |
+| 2026-11-28 | 设计把 `KernelPort` 作为 services 的产出 | M2-6 **不实现** `KernelPort`（`list` / `restart`） | `restart` 需要活的会话句柄，而会话生命周期归 M3 runtime（`backend/kernel.rs`）；此时硬实现只能返回"没有在运行" | 菜单快照由宿主（M5 适配层）把 `detect_kernels()` 的结果注入；`restart` 留给运行期后端 |
+| 2026-11-28 | 旧实现对 `interrupt_mode = signal` 的内核仍发 control 通道 `interrupt_request` | 新实现：signal + Windows → 返回 `InterruptPlan::Restart` 并带可读提示（"没有标准 SIGINT 投递方式…请重启内核"），**不发无效请求** | 旧行为在 Windows 上表现为"中断按钮点了没反应"，源码注释也承认是已知限制 | 调用方契约写进 `KernelClient::interrupt` 文档：拿到 `Restart` 先展示提示、再 shutdown/start；M5 需接一条"重启内核"命令，否则按钮变成只出提示 |
+| 2026-11-28 | M2-4 提交后 `CatalogCache::CacheEntry.generation` 只写不读（lib warning） | 补 `generation_of(conn_id)` 读取口 + 一条测试断言 | 代际是写回判据的核心数据，字段存在却没人读说明缺一个对外查询（"我手里这份和缓存里是不是同一次载入"） | warning 清零；`tests/sql_completion.rs` 在 `commit` 后断言代际一致 |
