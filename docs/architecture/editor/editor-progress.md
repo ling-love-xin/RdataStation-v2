@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**25 / 57**
+- 任务完成率：**26 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M3 `runtime` 进行中（M3-1、M3-2 完成；model 192 + services 188 + runtime 15）**
-- 下一个任务：M3-3（`dispatch` + `event` 归一：三种后端事件形状一致）
+- 当前阶段：**M3 `runtime` 进行中（M3-1、M3-2、M3-3 完成；model 192 + services 188 + runtime 22）**
+- 下一个任务：M3-4（`cancel` + 超时 + `policy`：撤销三态可读、批量中途失败不影响后续）
 
 ## 任务台账
 
@@ -39,7 +39,7 @@
 | M2-9 | L4 契约一致性测试 | 完成 | c49ee971 | `tests/contract_alignment.rs`（176 行，5 条）；① 冻结类型扫描：遍历 `services/src` 全部 .rs，对 24 个冻结名判 `[pub] struct\|enum\|trait\|type <name>`，命中即报「文件:行」——反向证明：临时放 `probe_dup_tmp.rs`（`pub struct EnvInfo`）→ 判红并报 `probe_dup_tmp.rs:2 重复定义 struct EnvInfo`，删除后转绿（日志 `.rds/tmp/probe_m29.txt`）；词法另 6 条正反断言（前缀 `EnvInfoX` / `use …::{EnvInfo}` / 注释都不算）；② 实现方签名对齐：`EnvRecord::info()` 返回值字面赋给 `editor_model::…::EnvInfo`、`EnvPort::list/get` 直接调契约方法（`get` 走默认实现）；③ 七个端口 `&dyn` 可用、六个 DTO `Send + Sync + 'static`；④ installed 真值穿端口（只探到 `py` → python installed/`py`、rustc 未安装）；另补 `impl EnvPort for EnvCatalog`；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **188 passed / 0 failed**（19 套）；gates 8/8 PASS（84 文件） | 2026-11-28 |
 | M3-1 | `ExecService` 骨架 + `FakeBackend` | 完成 | 79d01486 | `runtime/exec/{mod, dispatch 145, cancel 56}` + `testing.rs`(FakeBackend) + `tests/exec_submit.rs` 8 条；`submit` 同步返回 `ExecPlan`、跑交宿主注入 `Spawner`（UI 线程无 tokio 上下文，`tokio::spawn` 会 panic）；校验（空代码 / `BackendKind::None` / 未注册 / 不可用）全部在派发前同步拒绝且不留半条登记；同 handle 并发拒绝、跑完才可再提交；Started→Finished 必成对、后端 `Err` 翻成带 elapsed 的 `Outcome::Error` 信封；取消只如实转发（后端拒 → false，不伪造 Cancelled）；`cargo test -p rds-editor-runtime -j 1` → **8 passed / 0 failed**；gates 8/8 PASS（89 文件）；lib warning 0 | 2026-11-28 |
 | M3-2 | `queue`（保序 + 并发上限） | 完成 | 948b851f | `exec/queue.rs`（`Pending`/`Job`/`ahead_of`/`occupied`/`enqueue`/`next_runnable`/`withdraw`）+ 门面改 `Inner{backends: RwLock<...>}`；判据落成**同文档串行**（一次只跑一条：内核有状态、同连接会被抢）+ 跨文档并行到 `max_parallel`（默认 4）；取值即登记、跑完由 future 调 `pump` 接上，队列不停摆；`ahead_of` 取「同文档挡路」与「全局名额溢出」较大值（不相加，避免重复计数）；排队中取消直接从队列撤掉并补 `Finished{Cancelled}`（不补 Started）；`tests/exec_queue.rs` 7 条：c1→c2→c3 严格按序且每还一额只补一条、上限 1 跨文档排队后立刻接上、ahead 0/1/2、撤 c2 后接 c3、排队中重复提交被拒、默认 4 并行第 5 条排队、在跑取消仍随后端受理；`cargo test -p rds-editor-runtime -j 1` → **15 passed / 0 failed**（7 新增 + 8 原）；gates 8/8 PASS（91 文件） | 2026-11-28 |
-| M3-3 | `dispatch` + `event` 归一 | 未开始 | — | — | — |
+| M3-3 | `dispatch` + `event` 归一 | 完成 | e788434c | 契约补 `ChunkSink = Arc<dyn Fn(StreamChunk)+Send+Sync>`，`ExecBackend::run(request, sink)`（冻结面**追认偏离第 6 条**，记录进 `editor-contract-freeze.md` §5）；`exec/event.rs` 三条纯函数：空串块丢弃（空行保留）、终态信封 document/handle 以请求为准 + elapsed 缺失补编排侧耗时、错误消息为空补 `EMPTY_ERROR`；`dispatch` 造 sink 时带关闸 `AtomicBool`（先关闸再落 Finished，收流线程迟到块丢弃）；`FakeBackend` 加 `streaming`/`retain_sink`/`failing_blank`；4 个实现点同步改签名（services `ConnectionExecutor` 不产生块、model 两个伪装后端）；`tests/exec_events.rs` 7 条（顺序、空串、三后端形状逐项相同、失败同形、空原因兜底、抄错文档以请求为准、迟到块丢弃）；`cargo test -p rds-editor-runtime -j 1` → **22 passed**；model 192、services 188；gates 8/8 PASS（93 文件） | 2026-11-28 |
 | M3-4 | `cancel` + 超时 + `policy` | 未开始 | — | — | — |
 | M3-5 | `backend/{connection,kernel,process}` | 未开始 | — | — | — |
 | M3-6 | `notebook/runner` + `session` | 未开始 | — | — | — |
@@ -156,3 +156,6 @@
 | 2026-11-28 | 计划 M3-2 写「`queue`：保序 + 并发上限」，未说保序的粒度 | 落成「**同一文档一次只跑一条** + 跨文档并行到 `max_parallel`（默认 4）」 | 同文档并行会抢内核状态与同一连接：笔记本"全部运行"按 cell 顺序提交，并行会把输出与 execution_count 搅乱；SQL 面板同文档连跑两条也会争结果格。只有全局上限无法表达"这条必须等前一条" | 队列按文档分桶（`BTreeMap<DocumentId, VecDeque<Pending>>`）；"同格二连"的界面表现是 plan 立刻返回且 `queued_ahead >= 1`，执行顺序与提交顺序一致（`tests/exec_queue.rs` 用 c1→c2→c3 固定） |
 | 2026-11-28 | `ExecPlan::queued_ahead` 只笼统说"排队数" | 取「同文档挡路条数」与「全局名额溢出条数」的**较大值**，不相加 | 两者描述的是同一批前面的活：上限 1 时同文档第二条既被文档挡、也被名额挡，相加会报 2（实际只等 1 条）。取 max 后两种阻塞都能如实表达 | 状态栏"排队中 #n"直接显示该值；`tests/exec_queue.rs` 固定 0/1/2 三档与"上限满时跨文档提交报 1" |
 | 2026-11-28 | 后端表按 M3-1 形态是 `HashMap` 字段，`with_backend(mut self)` 用 `Arc::get_mut(...).expect(...)` | 改 `RwLock<HashMap<...>>`：`with_backend(self)` 写锁插入、`pump` 每轮取一份快照 | 门禁 ⑤ 把生产 `expect` 判红（`exec/mod.rs:107`）；且运行期热切后端（M5 换连接 / 内核）本就需要能改表 | 门禁 ⑤ 回到 0；锁序变成"先表后状态、各取各的不交叉持有"；`backend_snapshot` 只克隆几个 Arc |
+| 2026-11-28 | 契约 `ExecBackend::run(request)` 只交 `Envelope`，M3-1 已把 `ExecEvent::Chunk` 记为能力缺口并留待拍板 | M3-3 采纳推荐方案：`run(request, sink: ChunkSink)`，`ChunkSink = Arc<dyn Fn(StreamChunk) + Send + Sync>`；记入冻结面**追认偏离第 6 条** | 借用型 sink 会让进程读管道 / 内核收 ZMQ 无法 spawn（收流线程比 future 活得久）；把 sink 塞进 `ExecRequest` 会让它失去 `Clone`/`PartialEq`（请求是测试里的 DTO 断言对象） | 四个实现点同步改签名；表格后端（`ConnectionExecutor`）显式不产生块；`tests/exec_events.rs` 用 `retain_sink` 验证"结束之后迟到块被丢弃"的关闸真的生效 |
+| 2026-11-28 | 计划 M3-3 判据写「进度 / 首批 / 追加 / 错误 / 结束」五种形态 | 事件形状只有 `Started` / `Chunk` / `Finished` 三种；**"首批 / 追加"不打标**，由 ui 按"这一格此前有没有块"自行判断 | `ExecEvent::Chunk` 没有区分字段（加字段等于再造一次契约变更）；而 ui 侧判断首批只需要"我这条句柄此前收过几个块"，本就该它自己记 | 归一后"三种后端形状一致"可用序列逐项比对（`tests/exec_events.rs` 对 Connection / Kernel / Process 各跑一次，形状与文本都断言相等） |
+
