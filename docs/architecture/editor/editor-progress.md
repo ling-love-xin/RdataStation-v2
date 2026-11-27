@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**17 / 57**
+- 任务完成率：**18 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M2 `services` 进行中（M2-1 / M2-2 / M2-3 完成；model 192 条 + services 83 条）**
-- 下一个任务：M2-4（`sql/metadata` + `sql/completion`）
+- 当前阶段：**M2 `services` 进行中（M2-1…M2-4 完成；model 192 条 + services 103 条）**
+- 下一个任务：M2-5（`sql/format`：格式化 + 方言转译）
 
 ## 任务台账
 
@@ -31,7 +31,7 @@
 | M2-1 | `lsp/client` + `positions` + `caps` | 完成 | ffd761e8 | `services/lsp/{positions 87, framing 120, caps 68, client 277}`（均低于预算）；`cargo test -p rds-editor-services -j 1` → **33 passed / 0 failed**（positions 9 + framing 11 + caps/client 13）；gates 8/8 PASS（51 文件）；新增依赖仅 `serde_json` | 2026-11-28 |
 | M2-2 | `lsp/launch` + 池化（`Off` 语义与四态可观测） | 完成 | 4ca55829 | `services/lsp/{launch 237, mod 303}`（launch 低于预算 340、mod +3 记偏离）；四态 `Off/Starting/Ready/Degraded`、启动幂等、首选失败即时换回退、退避耗尽落 Degraded 且自动触发回 `Exhausted`、事件按 uri 认领、最后文档关闭回 `Off`；`cargo test -p rds-editor-services -j 1` → **55 passed / 0 failed**（+launch 9 +hub 13）；gates 8/8 PASS（54 文件） | 2026-11-28 |
 | M2-3 | `sql/channel` + `executor` + `federation` | 完成 | 73460c15 | `services/sql/{channel 173, executor 159, federation 298, mod 9}`；三通道可用性（菜单/状态栏/切换提示）与写源库拒绝共用一份文案，语句类型判据走 `rds_sql::SqlEngine::parse_and_route`；`ConnectionExecutor` 实现 `ExecBackend`（四道门 + `Envelope` 装填 + 按 handle 取消），真正发语句由宿主注入的 `SqlGateway` 承担；联邦源组装走 `engine::duckdb::federation::registry` 纯函数（别名去重/主源/未参与说明/错误归属/历史摘要）；`ExecChannel` 抽到零依赖 `crates/exec-channel`（model 只留 `pub use` 出口，shell 不再依赖 `editor_model`）；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **83 passed / 0 failed**（lsp 55 + channel 7 + executor 10 + federation 11）；`cargo test -p rds-editor-model -j 1` → **192 passed / 0 failed**；gates 8/8 PASS（63 文件）；`cargo check -p rds-workbench-shell -j 1` → Finished 2.97s，warning 0 | 2026-11-28 |
-| M2-4 | `sql/metadata` + `completion` | 未开始 | — | — | — |
+| M2-4 | `sql/metadata` + `completion` | 完成 | 82965c91 | `services/sql/{metadata 337, completion 308}`；metadata：方言→`SqlDialect` 唯一映射（10 变体展示名互不重复，有测试）、`CatalogBuilder` 3,000 表/30,000 列到顶标 `truncated`、`catalog_from_port`（`MetadataPort` 内存快照）、`filter_by_schema`；completion：`CatalogCache`（TTL 5 分钟，过期即不交付旧目录、代际写回丢弃、同连接载入去重、`invalidate`/`prewarm`）、`merge_mounted`（附加源并成 `别名.表`，L2 源两段名）、`TemplateSet`；时钟一律注入 `now_ms`；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **103 passed / 0 failed**（新增 metadata 9 + completion 11）；gates 8/8 PASS（67 文件） | 2026-11-28 |
 | M2-5 | `sql/format`（格式化 + 转译） | 未开始 | — | — | — |
 | M2-6 | `kernel`（客户端 + protocol） | 未开始 | — | — | — |
 | M2-7 | `process` + `job`（Windows 树杀） | 未开始 | — | — | — |
@@ -78,7 +78,7 @@
 |---|---|---|---|---|---|
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
-| M2 | 8/8 PASS（63 文件） | `cargo test -p rds-editor-services -j 1` → 83 passed / 0 failed；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-3 期间） | 进行中（M2-1…M2-3 完成，M2-4…M2-9 未开工） | 73460c15 | 2026-11-28 |
+| M2 | 8/8 PASS（67 文件） | `cargo test -p rds-editor-services -j 1` → 103 passed / 0 failed；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-4 期间） | 进行中（M2-1…M2-4 完成，M2-5…M2-9 未开工） | 82965c91 | 2026-11-28 |
 | M3 | — | — | 未开始 | — | — |
 | M4 | — | — | 未开始 | — | — |
 | M5 | — | — | 未开始 | — | — |
@@ -125,3 +125,7 @@
 | 2026-11-28 | `sql/channel.rs` 预算 420、`executor.rs` 380、`federation.rs` 340 | 实际 173 / 159 / 298 | 三处都把"真 IO"留在端口后面（gateway、连接、引擎会话），services 侧只剩判据与装配 | 均低于预算且单一责任清楚；若 M2-4 把结果集上限/分段取数接进来，`executor.rs` 先到 380 需拆 `executor/limits.rs` |
 | 2026-11-28 | 本机 `target/` 下的 build script 按常规清理 | `proc-macro2 v1.0.107` 的 build script 在 D: 上必失败：`Failed to clean up …\out\probe: 目录不是空的 (os error 145)`，导致 `cargo check -p rds-workbench-shell` 反复红 | 本机 D: 盘删除被静默拦截（`[IO.File]::Delete`/`Remove-Item` 报成功但文件仍在），build script 每次重建 `out/probe` 再删必失败；改名 `out` 无效（脚本重建后再删） | 只把 `target\debug\build\proc-macro2` 单目录 junction 到 `C:\rds-pm2`（已生效，`cargo check` 2.97s 通过）；**不得**把整个 `build` 或 `target` 指到 C:（曾因此把 C: 占满到 0.00GB，已回滚）。后续若别的 build script 撞同一错误，照此单目录 junction 处理 |
 | 2026-11-28 | 清理 `*.lock` 时按「`.git` 是目录」处理 | 本工作树的 `.git` 是 **gitfile**（指向 `…\.git\worktrees\RdataStation-v2-editor`），`Get-ChildItem -LiteralPath '.git' -Filter '*.lock'` 返回的是该文件本身，误把它改名为 `.git.bak040602`，git 全线报 "not a git repository" | 脚本按普通仓库假设写；`-Filter` 对叶子文件不生效 | 已改名还原（`git rev-parse` 恢复正常，tip 仍 `1286c99c`）；之后 lock 清理改为先解析 gitfile 的 `gitdir:` 再在真实 gitdir 内改名 |
+| 2026-11-28 | 计划 M2-4 来源写 `ports/editor_completion.rs`(1,250 行) | 实测该文件 **2,635 行** | 计行时按去空行/合并后的规模估的，实际代码每行之间有空行（迁移前不重排） | 设计 §10.5 的 `sql/completion.rs` 预算 460 仍够：新实现只保留缓存/回落/联邦合并/模板四件事 |
+| 2026-11-28 | 设计 §10.5 让 `sql/completion.rs` 直接实现补全端口 | 只实现"数据源 + 缓存"，候选生成与匹配留给编辑层；`TemplateSnippet` 作 services 本地 DTO | 补全端口在旧代码里属 `language/completion.rs`（编辑路径，含关键字/函数/排序），model 尚未定义 `Catalog` 类型；services 若硬实现端口，会把"按键怎么匹配"和"目录从哪来"混成一层 | M5 适配层负责把 `CatalogCache` 接到编辑层端口；`TemplateSet` 的条目由宿主从模板库预载后 `replace` |
+| 2026-11-28 | 缓存 TTL 用 `Instant` / 秒 | 改为调用方注入的毫秒时钟（`now_ms: i64`），TTL 300,000ms | 旧实现用秒 + 由调用方传 `now_secs` 已证明可测；`Instant` 无法在测试里钉住"恰好 TTL"与"多 1ms"边界，只能睡等 | 新增 11 条 completion 测试全部无睡眠（TTL 边界、代际交错、去重、预热、合并都在纯函数上验证） |
+| 2026-11-28 | 本机 D: 盘删除被拦截（见上一条 junction 记录） | 用户修复 D: 盘后：拆除 `proc-macro2` junction、原位目录还原、删除 `C:\rds-pm2`，`target\debug\build\probe-del-check` 探针删除即时生效 | D: 卷已不再拦截 `Remove-Item` / `[IO.File]::Delete` | 不再需要任何 C: junction；`cargo check -p rds-editor-services` 8.79s 通过且无 `os error 145`；git 的 `*.lock` 残留虽仍偶发（历史残留），但新产生的锁可正常删除 |
