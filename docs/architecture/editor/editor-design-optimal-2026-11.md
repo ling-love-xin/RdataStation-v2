@@ -73,7 +73,7 @@
 | 两 crate（core + ui） | 执行与 UI 仍耦合 | `Process` 后端要 tokio 与进程管理，UI crate 不该背 |
 | 五 crate（再拆 notebook / lsp / exec） | 契约分散 | 跨 crate DTO 各写一份，等于把「第二真相」制度化 |
 | 按模式分三 crate | 三份 UI 代码 | 直接违反不变量 1，且 General 会演化成超集吞掉另外两个 |
-| 保留 `rds-editor` 作 facade | 多一层转发 | 违反不变量 2；迁移期如需，见 §16 的唯一例外条款 |
+| 保留 `rds-editor` 作 facade | 多一层转发 | 违反不变量 2；**不保留，M5 一次性切走**（§16） |
 
 ## 3 文档模型
 
@@ -395,7 +395,10 @@ crates/
 ### 10.7 结构与命名规则（门禁可查）
 
 1. 每个 crate 顶层只有 `lib.rs` + 领域目录；**禁止 `pub use` 兼容层**（不变量 2）。
-2. 单文件 ≤ 500 行，超出必须拆（例外需在文件头注明理由）。
+2. **一个文件一个责任**（不是行数限制）。判据：文件头一行 `// 责任: <一句话>` 必须能唯一描述该文件负责什么；若要用「和」「以及」连接两个名词，说明该拆。
+   - ≤500 行是**建议值**，不是门禁。
+   - 500–1,200 行：必须在文件头写 `// 责任: ...` 与 `// 不拆理由: ...` 两行（脚本可查）。
+   - >1,200 行：硬门禁不通过（这类文件按现状实测必然是多个职责混在一起）。
 3. `ui` 层不得出现 `"sql"` / `"analysis"` / `"general"` 字符串做分支判定（门禁 grep，白名单仅 `spec/preset.rs`）。
 4. 每个 trait 只在 `model/contract` 定义一次；实现方在 `services`/`runtime`。
 5. `ui` 的 `pub(crate)` 字段不跨目录写（跨目录用方法；`panel` 对外字段为 0）。
@@ -485,7 +488,7 @@ crates/
 | L2 执行 | `runtime/tests` | `FakeBackend` 驱动编排器 | 队列保序、并发上限、取消、超时、错误事件、首批渲染、批处理不中断 |
 | L3 视图 | `ui/tests` | headless 渲染断言 | 面板结构、工具栏项集合（由谓词算）、inlay 位置、Diff 行映射、执行器切换不重建 |
 | L4 契约 | `services/tests` | DTO 一致性 + 实现方签名 | 编译期即验；同一 DTO 两份即失败 |
-| L5 门禁 | CI 脚本 | 结构断言 | ① `ui` 层 `EditorMode::` / 模式字面串为 0；② 依赖方向（`ui` 不含 `runtime`/`database`）；③ `block_on` 为 0；④ 硬编码颜色为 0（主题 token）；⑤ `unwrap/expect` 白名单；⑥ `pub use` 兼容层为 0；⑦ 单文件 ≤500 行 |
+| L5 门禁 | CI 脚本 | 结构断言 | ① `ui` 层 `EditorMode::` / 模式字面串为 0；② 依赖方向（`ui` 不含 `runtime`/`database`）；③ `block_on` 为 0；④ 硬编码颜色为 0（主题 token）；⑤ `unwrap/expect` 白名单；⑥ `pub use` 兼容层为 0；⑦ 单文件 >1,200 行为 0，且 500–1,200 行文件必须有 `// 责任:` 与 `// 不拆理由:` 头注释 |
 
 现状可继承的纪律：0 unsafe、0 TODO、生产 `panic!` 0、`unwrap/expect` 19 处（审计实测）。这些在目标态写成门禁而不是靠自觉。
 
@@ -534,14 +537,14 @@ crates/
 
 本文是目标态；`editor-redesign-2026-11.md` §5 的 M0–M6 是从现状走到这里的路径。两者共享同一套 spec 与后端定义——**差异只在路径，不在终点**。
 
-**唯一过渡例外**：若并行会话（`scratchpad` / `workbench` / `insight`）在 M2–M4 期间需要旧路径可用，允许保留 `rds-editor` 作为**空壳**（仅 `pub use`），但必须在 M6 删除，且 CI 记录其行数只减不增。
+**不保留旧 crate**：`rds-editor` 不做空壳、不做 facade。M5 完成时把 `app` / `workbench` 的依赖一次性切到新 crate，M6 直接删除 `crates/editor` 目录。旧路径不存在，就不存在「两套 UI 并存」的窗口——这是对自己的硬约束，也是对工期的保护（§19.5 第 1 条杀手）。
 
 ## 17 待拍板（评审时请指方向）
 
 | # | 问题 | 影响 | 我的建议 |
 |---|---|---|---|
 | Q1 | inlay 载体：patch `vendor` 暴露 `InlineFragment` 插入点，还是走 decoration 层 | 决定 `ui/body/inlay.rs` 与 vendor 分支维护成本 | 先做 decoration 层原型；能接受视觉差异就不动 vendor |
-| Q2 | crate 命名与是否保留 `rds-editor` facade | 影响 `workbench`/`app` 的 use 面 | 不保留 facade；过渡期例外见 §16 |
+| Q2 | crate 命名（`rds-editor-model` 等四名） | 影响 `workbench`/`app` 的 use 面 | 旧 `rds-editor` 不保留，M5 一次性切走 |
 | Q3 | `Process` 的执行计划来源（`RunCandidate` 探测优先 python / 项目 venv / 系统） | 决定 `services/process/env.rs` 的探测顺序 | 文档所在目录向上找 venv → 全局配置 → 系统 PATH |
 | Q4 | SQL 结果集上限（现状 5，淘汰最旧未选中） | 影响 `PanelState` 与 `result_panel` 接口 | 保留 5，可配 |
 | Q5 | `Diff` 复用 `result_panel` 的表格壳，还是独立只读文本视图 | 影响 `ui/diff` 体量与一致性 | 独立文本视图（对比是文本语义，不是表格语义） |
@@ -646,10 +649,10 @@ crates/
 
 只有下面 5 条同时成立才算 100%，否则只能说「迁移完成」：
 
-1. 4 个 crate 的 §10.2–10.5 文件清单全部落地，且每个文件 ≤500 行（例外需注明）。
+1. 4 个 crate 的 §10.2–10.5 文件清单全部落地；每个文件头有 `// 责任:` 一行，且责任不重叠。
 2. 能力矩阵 65 项全部为 ✅（现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）。
 3. 10 项真缺全部补齐：光标动画、inlay、符号 / 重命名、只读锁、增删行、列类型化编辑器、结果会话恢复、独立表浏览、变量浏览器、`.ipynb`。
-4. L5 七条门禁全绿（模式字面串 0 / 依赖方向 / `block_on` 0 / 硬编码色 0 / `unwrap` 白名单 / `pub use` 层 0 / 单文件 ≤500）。
+4. L5 七条门禁全绿（模式字面串 0 / 依赖方向 / `block_on` 0 / 硬编码色 0 / `unwrap` 白名单 / `pub use` 层 0 / >1,200 行文件 0 且 500–1,200 行有头注释）。
 5. 旧 `rds-editor` 已删除，`app` + `workbench` 全量构建与既有测试门禁通过。
 
 ### 19.4 工期（分阶段、带假设）
