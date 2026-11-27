@@ -611,3 +611,78 @@ crates/
 | 主题 token / 禁硬编码颜色（`gpui-kit-dev`） | L5 门禁 ④ |
 | `ui_guard`（全工作区 UI 契约扫描，零产品依赖） | 新 crate 自动纳入，无需额外接线 |
 | `default-members = ["crates/app"]` | 新 crate 只要在 `app` 依赖图内，`cargo build` 默认行为不变 |
+
+## 19 架构优劣与工期估算
+
+### 19.1 优势（每条都有实测依据）
+
+| # | 优势 | 依据 |
+|---|---|---|
+| 1 | 重编单元与依赖面同时变小 | 42,794 行 / 23 依赖 → `ui` 约 9.1k 行 / 2 依赖；`model` 3 依赖 |
+| 2 | 模式分叉归零 | 现状 10 处分叉（`view/fold.rs:46`、`view/highlight.rs:142`、`support/toolbar.rs:31` 等）→ 全部改读 `DocSpec`/`LangProfile`/`UiState` |
+| 3 | 契约单一来源 | 17 个 `pub trait` 散在 12 个目录 → 收敛到 `model/contract`（3 文件） |
+| 4 | god object 消失 | `view/host/mod.rs:277-500` 的 76 个 `pub(crate)` 字段 → `EditorPanel` 公开字段 0 |
+| 5 | 结果面板责任归位 | `view/host/results/`(3,634) → adapter ≤300，`result_panel` 自持宿主 |
+| 6 | 三个产品面共用一份内核 | 通用 / SQL / 分析只是「预设构造 + 会话绑定」的差异，不是三套代码 |
+| 7 | 失败可降级 | LSP `Off`、`exec = None`、内核不支持 interrupt 时显式降级——今天这些都没有「如实显示」的通道 |
+| 8 | 测试可自证 | L1 无 GPUI、L2 用 `FakeBackend`、L3 headless；不再靠「模式 × 面板」组合爆炸 |
+
+### 19.2 劣势与风险（诚实列出，含触发条件）
+
+| # | 劣势 | 触发条件 / 后果 | 缓解 |
+|---|---|---|---|
+| 1 | 装配复杂度上移到 `app` | `app/editor_wiring.rs` 要懂全部 crate 的构造与注入；新人看不懂「谁注入了什么」 | 装配只有一个文件 + 一张注入表；禁止在 `ui` 里兜底构造 |
+| 2 | 契约变更比现在更贵 | 改一次 `model/contract`：4 crate + `app`/`workbench` 全部重编（现状 1 个） | 契约先冻结再动 UI；`model` 变更单独成 commit 并跑全量门禁 |
+| 3 | 迁移期双份代码 | 旧 `rds-editor` 未删时，两份 UI 并存 → 编译更慢、审阅混乱、易改错边 | 「搬一块删一块」，禁止在新旧两处同时补功能 |
+| 4 | `dyn` 注入 + GPUI `Entity` 生命周期的结合点难写 | trait object 需 `Send + Sync + 'static`，与 `Entity<T>` 的借用期冲突，容易写出 `Arc<Mutex>` 滥用 | 注入一律「句柄 + 通道」，不注入 `&mut` 状态；每处注入写一条 L2 用例 |
+| 5 | inlay 需要动 `vendor` | `InlineFragment` 是 `pub(crate)`（`display_map/mod.rs:12`）；若走 decoration，视觉与内核不一致 | 先做 decoration 原型；不动 vendor（§17 Q1） |
+| 6 | 列选择依赖项目私有 patch | `build_columnar_selection`（`vendor/gpui-base/.../state.rs:2854`）是 patch，升级 gpui-kit 可能丢 | 补一条 vendor 回归用例，升级时先跑它 |
+| 7 | 测试总量仍约 16k 行 | 测试维护成本没消失，只是不再组合爆炸 | 按能力矩阵点对点断言，禁止「全模式跑一遍」 |
+| 8 | 26k 是预算不是结果 | 超支最可能出现在 `ui`（富输出 / 结果 adapter / 列编辑） | 每个 M 阶段末对账；超 15% 先查是否混入转发层 |
+| 9 | 一次性重建，非渐进重构 | M4 期间功能冻结，不能边用边改 | M0–M3 不动用户可见行为；M4 按能力矩阵分批接 |
+| 10 | 四 crate 略增冷编译单元 | 首次全量多 3 个 codegen 单元，秒级 | 可接受，不做优化 |
+
+### 19.3 「100%」的可判定定义
+
+只有下面 5 条同时成立才算 100%，否则只能说「迁移完成」：
+
+1. 4 个 crate 的 §10.2–10.5 文件清单全部落地，且每个文件 ≤500 行（例外需注明）。
+2. 能力矩阵 65 项全部为 ✅（现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）。
+3. 10 项真缺全部补齐：光标动画、inlay、符号 / 重命名、只读锁、增删行、列类型化编辑器、结果会话恢复、独立表浏览、变量浏览器、`.ipynb`。
+4. L5 七条门禁全绿（模式字面串 0 / 依赖方向 / `block_on` 0 / 硬编码色 0 / `unwrap` 白名单 / `pub use` 层 0 / 单文件 ≤500）。
+5. 旧 `rds-editor` 已删除，`app` + `workbench` 全量构建与既有测试门禁通过。
+
+### 19.4 工期（分阶段、带假设）
+
+先说不用作依据的东西：本仓近 60 天 `.rs` 中位新增 **8,019 行/活跃日**（已排除 `vendor`/`third_party`）。这个数字**不能**直接除——它含批量搬迁与多会话并行产出，用它算出「5 天完工」是假的。所以下面按阶段估。
+
+| 阶段 | 内容 | 可搬运存量 | 专注日 |
+|---|---|---|---|
+| M0 | 4 个 crate 骨架 + L5 门禁脚本 + 依赖方向断言 | — | 1 |
+| M1 | `model`：spec/session/doc/store/text/fold/indent/command/lang/contract | core 2,210 + fold 551 + indent 138 + quick_open 687 | 4 |
+| M2 | `services`：sql 通道 / lsp / kernel / process / fs | lsp 3,141 + completion 1,250 + env 747 + persist 489 + format·translate·scan 1,241 | 5 |
+| M3 | `runtime`：编排 / 队列 / 三后端 / notebook runner / history | exec 3,024 + kernel 205 + orchestrate 337 + history 441 | 5 |
+| M4 | `ui`：chrome 基类 / body 装饰 / notebook / output / diff / adapter | view 22,187（生产，36,127 含测试 13,940） | 12 |
+| M5 | `app` adapter + `workbench` 接线 + 键位收拢 | shared 1,918 | 3 |
+| M6 | 删旧 crate + 全量门禁 + 文档收口 | — | 2 |
+| M7 | 10 项真缺（inlay / 列动画 / `.ipynb` / 变量浏览器 等） | — | 6 |
+
+合计 **38 个专注日**。三情景（同一工作量，不同投入方式）：
+
+| 情景 | 投入方式 | 日历工期 | 主要风险 |
+|---|---|---|---|
+| A 单线专注 | 每天 1 个实现会话 + 你当天验收 | **6–10 周**（含返工 30%） | 验收不及时会卡住下一步 |
+| B 常规 | 每天 2–3 小时有效 | **3–5 个月** | 上下文切换成本高 |
+| C 多会话并行 | `model`/`services`/`runtime` 三条并行，`ui` 单开 | **5–7 周** | 契约漂移 → 整合返工，收益可能被吃光 |
+
+不确定性说明（不装确定）：
+
+- 上表是**纸面估算**，误差 ±40%（27–53 专注日）；`ui` 与 M7 是最大不确定项。
+- 每个阶段必须过 `cargo test -p <新 crate> -j 1` + L5 脚本才算完成；不过不算进度。
+- 编译开销已计入：单 crate 重编 7.4s（增量全命中）到 4m03s（多 crate 连带），每阶段约 20–40 次编译，折合 1–2 专注日。
+
+### 19.5 工期最大的三个杀手
+
+1. **双份代码期过长**——旧 crate 不删就一直有两套 UI 要同步，工期会从 38 天涨到 60+ 天。
+2. **契约反复**——`model/contract` 每改一次全链路重编 + 全量回归；M1 不冻结契约，M4 会返工。
+3. **能力矩阵不按优先级接**——先接低频能力（书签 / diff / quick open）会导致高频路径晚可用，验收迟迟无法通过。
