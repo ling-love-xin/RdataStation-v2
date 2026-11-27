@@ -546,3 +546,68 @@ crates/
 | Q4 | SQL 结果集上限（现状 5，淘汰最旧未选中） | 影响 `PanelState` 与 `result_panel` 接口 | 保留 5，可配 |
 | Q5 | `Diff` 复用 `result_panel` 的表格壳，还是独立只读文本视图 | 影响 `ui/diff` 体量与一致性 | 独立文本视图（对比是文本语义，不是表格语义） |
 | Q6 | 现状外部 API（`EditorHostPanel::run_all` / `open_query_document` / `panels::QueryRequest`）的承接方 | 影响 `workbench` 改造面 | 全部收敛到 `app/editor_adapter.rs` |
+
+## 18 编译成本、影响面与横向对比（实测，2026-11-28）
+
+### 18.1 实测（本机 15.8GB/8 核，`-j 1`，dev profile）
+
+| 场景 | 结果 | 备注 |
+|---|---|---|
+| 触一处编辑器源码，`cargo build -p rds-editor` | **243.7s（4m03s）** | 本次日志同时编了 `rds-database`、`rds-result-panel`（并行会话刚改过它们） |
+| 同上（target 锁被另一会话占用） | 505.9s（8m25s） | 日志首行 `Blocking waiting for file lock`，**不是纯编译时间** |
+| 同上（源码内容不变，仅 mtime 变） | **7.4s** | 增量编译全命中，`Finished in 7.42s` |
+
+**结论（如实）**：真实「改一行」的耗时落在 7.4s–4m03s 之间，取决于 invalidate 范围。带内容改动的干净数字**我没有测**——那需要改你的源码，按约定不擅自动。
+
+### 18.2 拆分带来的变化（结构量，不是倍数承诺）
+
+| 指标 | 现状 `rds-editor` | 本设计（常见改动路径） |
+|---|---|---|
+| 重编单元 | 42,794 行（生产全量） | `ui` 约 9.1k 行（改 UI/高亮/工具栏/单元格） |
+| 单 crate 直接依赖 | 23（含 `duckdb` / `rfd` / `settings` / `scratchpad` / `result_panel`） | `model` 3 / `ui` 2 / `runtime` 4 / `services` 8 |
+| 改动 `model` 契约 | 1 个 crate | 4 个 crate + `app`/`workbench`（**比现在更贵**） |
+| 冷编译（首次全量） | — | **不变**：`duckdb` / `gpui-kit` / `tokio` 等第三方仍各编一次 |
+| 下游 | `app` + `workbench` | 仍是 `app` + `workbench`（收益来自中间一环变小） |
+
+收益的前提是**契约稳定**：`model` 改得越勤，拆分越不划算。这也是 §10.7 把「trait 只定义一处、DTO 只允许一份」做成门禁的原因。
+
+### 18.3 影响面（反向依赖实测）
+
+工作区 29 个 crate 中，依赖 `editor` 的只有两个：
+
+| crate | 位置 |
+|---|---|
+| `app` | `crates/app/Cargo.toml:22` |
+| `workbench` | `crates/workbench/Cargo.toml:44` |
+
+`result_panel` 独立且有「不反向依赖 editor」硬约束（`crates/result_panel/Cargo.toml:10-11`）。其余 26 个 crate 与编辑器无关，拆分不会波及。
+
+### 18.4 与 Zed 对比（同一口径实测）
+
+| 维度 | 现状 `crates/editor` | 本设计 | Zed `crates/editor` |
+|---|---|---|---|
+| crate 数 | 1 | 4 | 1（另有 `display_map` / `inlays` / `git` / `scroll` 等目录） |
+| 直接依赖 | 23 | 3–8（分 crate） | **71**（含 `workspace` / `ui` / `project` / `language`） |
+| 代码量 | 67,583 行 / 206 文件 | 26k / 约 80 文件 | 174,512 行 / **77 文件** |
+| 平均文件 | 328 行 | 约 320 行 | **2,266 行** |
+| >500 行文件 | 42 | 1（`notebook/output.rs` 520，已注明理由） | 50 |
+| >1000 行文件 | 9 | **0** | **37** |
+| 最大文件 | 2,056（测试） | 520 | **46,229**（`editor_tests.rs`） |
+| 模式表达 | 10 处分叉 | 运行时无模式（`DocSpec`+`SessionBind`） | 无业务模式；`EditorMode`(`editor.rs:488`) 只是布局模式 |
+| 依赖方向 | 含 `duckdb` / `rfd` / `settings` / `scratchpad` | 严格单向 + 注入 | editor → `workspace` / `ui`（**向上依赖**） |
+| 契约位置 | 17 个 trait 散在 12 个目录 | 集中 `model/contract` | 分散在 `language` / `project` / `lsp` |
+
+**判读**：Zed 的强项是 crate 切分（能力各自成 crate），弱项是文件粒度（37 个破千行、单文件 4.6 万行）。本设计吸收它的 crate 划分思路，文件粒度比它严一档。**现状真正的问题不是「文件平均太大」**（平均才 328 行），而是「42 个文件越界、9 个破千、且所有职责挤在一个 crate、依赖 23 个」。
+
+### 18.5 与既有规范的落点
+
+| 既有规定 | 设计中的落点 |
+|---|---|
+| `AGENTS.md`：文档进 `docs/architecture/` | `docs/architecture/editor/`（本文所在地） |
+| `AGENTS.md`：过程产物只进 `.rds/tmp/` | 本次探针日志 `probe_editor_*.txt` 即在隔离树与主树 `.rds/tmp/` |
+| `AGENTS.md`：gpui-kit 只查 `vendor/` 与本地索引 | §7 inlay / 列选择 / 动画的断言全部标注 `vendor` 行号 |
+| `.cargo/config.toml`：`-j 1`（双构建必 OOM） | §18 全部实测与 M0–M6 步骤一律 `-j 1` |
+| 「一刀一 commit」 | M0–M6 每步独立提交，本文档修订也都是独立 commit |
+| 主题 token / 禁硬编码颜色（`gpui-kit-dev`） | L5 门禁 ④ |
+| `ui_guard`（全工作区 UI 契约扫描，零产品依赖） | 新 crate 自动纳入，无需额外接线 |
+| `default-members = ["crates/app"]` | 新 crate 只要在 `app` 依赖图内，`cargo build` 默认行为不变 |
