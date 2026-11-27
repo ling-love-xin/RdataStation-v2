@@ -12,7 +12,9 @@
 // M2-2 落地：lsp（launch + 池化）
 // M2-3 落地：sql（channel / executor）
 // M2-6 落地：kernel（protocol + 客户端封装）
+// M2-7 落地：process（启动 / 收流 / 退出码 / 终止进程树）
 
 pub mod kernel;
 pub mod lsp;
+pub mod process;
 pub mod sql;
