@@ -7,6 +7,8 @@
 //   backend（connection / kernel / process）
 //   notebook（runner / session）、output/normalize、history
 // 已落地：exec（mod / dispatch / cancel，M3-1）、testing（假后端，L2 矩阵的驱动件）。
+// M3-6 落地：notebook/runner（全部运行的排程判据；session 由 M4 ui 承接，不在这里造第二份）。
 
 pub mod exec;
+pub mod notebook;
 pub mod testing;
