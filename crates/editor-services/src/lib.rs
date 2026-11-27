@@ -1,0 +1,11 @@
+//! 编辑器外部能力实现（SQL 数据面 / LSP / 内核 / 子进程 / 文件）。
+// 责任: 模块出口——只声明模块，不做任何兼容 re-export。
+
+// 允许依赖（门禁 ②）：editor_model + 外部能力 crate（engine / database / shared / rds-sql /
+// rds-kernel / jupyter-* / rfd）。不得依赖 editor-ui / editor-runtime（否则成环）。
+// 计划中的模块（M2 逐个落地，见设计文档 §10.5）：
+//   sql（channel / executor / federation / metadata / completion / format）
+//   lsp（mod / client / launch / caps / positions）
+//   kernel（mod / protocol）、process（mod / env）、fs（mod / encoding）、dto
+
+// M0 骨架：暂无模块；首个模块在 M2-1（lsp/client + positions + caps）落地。

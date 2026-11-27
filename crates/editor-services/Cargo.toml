@@ -1,0 +1,11 @@
+[package]
+name = "rds-editor-services"
+version.workspace = true
+edition.workspace = true
+description = "编辑器外部能力实现：SQL 数据面 / LSP 客户端与进程 / 内核 / 子进程 / 文件"
+
+[dependencies]
+# 门禁 ②：services 只允许模型层 + 外部能力 crate；不得依赖 editor-ui / editor-runtime（防止环）。
+# 具体外部能力（engine / database / shared / rds-sql / rds-kernel / jupyter-* / rfd）按 M2 各任务
+# 需要逐个加入，且每次加入都要在 PR 说明里写清"哪个文件的哪个函数需要它"。
+editor_model.workspace = true

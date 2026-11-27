@@ -1,0 +1,10 @@
+[package]
+name = "rds-editor-model"
+version.workspace = true
+edition.workspace = true
+description = "编辑器契约与纯逻辑：文档 / 会话 / 单元 / 文本 / 折叠 / 命令 / 语言 / 结果 + 跨 crate trait"
+
+[dependencies]
+# 有意**零依赖**（M0 骨架）：本 crate 是契约层，不得引入 GPUI / tokio / 数据库驱动 / 文件系统。
+# 允许加入的唯一候选是 serde（`.rdsnote` 的 JSON 形状），在 M1-4 随 cell 一起加；
+# 加依赖前先问：契约层真的需要它吗？只是"方便"就别加。

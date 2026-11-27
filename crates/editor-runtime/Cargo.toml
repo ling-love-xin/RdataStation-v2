@@ -1,0 +1,10 @@
+[package]
+name = "rds-editor-runtime"
+version.workspace = true
+edition.workspace = true
+description = "编辑器执行编排：队列 / 分发 / 取消 / 三后端（tokio，无 GPUI、无数据库驱动）"
+
+[dependencies]
+# 门禁 ②：runtime 只允许模型层 + tokio（+ tokio-util）；不得依赖 GPUI，也不得 import 驱动。
+editor_model.workspace = true
+tokio.workspace = true

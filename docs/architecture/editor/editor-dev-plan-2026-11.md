@@ -30,7 +30,7 @@
 | M0-1 | 建 4 个 crate 目录与清单，注册进 workspace | `crates/editor-{model,ui,runtime,services}/Cargo.toml`；根 `Cargo.toml` members | `cargo metadata --offline` 能解析出 4 个新包 |
 | M0-2 | `model/lib.rs` 空模块树 + 头注释约定 | 模块骨架 + `// 责任:` 模板 | `cargo check -p rds-editor-model -j 1` 通过 |
 | M0-3 | L5 门禁脚本 | `tools/editor-gates.ps1`（7 条断言） | 脚本输出 7 行 PASS/FAIL，退出码可用于 CI |
-| M0-4 | 命令表与验收说明 | 本文 §2 + 脚本用法 | 任一人照命令表能在隔离树跑通 |
+| M0-4 | 命令表与验收说明 | 本文 §12 | 任一人照命令表能在隔离树跑通 |
 
 **门禁 7 条**（脚本逐条实现）：
 
@@ -157,3 +157,19 @@
 2. 建目录与清单 → 注册 workspace → 建 `model/lib.rs` 骨架 → 写 `tools/editor-gates.ps1`。
 3. 跑 `cargo metadata --offline`、`cargo check -p rds-editor-model -j 1`、`tools/editor-gates.ps1` 三件，输出写进台账。
 4. 一个 commit：`feat(editor): M0 骨架与 L5 门禁`。
+
+## 12 命令表（每个阶段都用这几条）
+
+前提：`Set-Location D:\RdataStation\RDS\RdataStation-v2-editor`（隔离树，不是主树）。
+`-j 1` 是硬约束（本机 15.8GB/8 核，双构建会 OOM / 链接器 `STATUS_STACK_BUFFER_OVERRUN`）。
+
+| 用途 | 命令 | 说明 |
+|---|---|---|
+| 清单与依赖解析（不编译） | `cargo metadata --offline --format-version 1` | 唯一能证明"包已进 workspace 且依赖可解析"的便宜手段 |
+| 单 crate 编译检查 | `cargo check -p rds-editor-model -j 1` | 换成 `-ui` / `-runtime` / `-services` 逐个来 |
+| 单 crate 测试 | `cargo test -p rds-editor-model -j 1 -- --test-threads=1` | 测试要确定性，不开并行 |
+| L5 七条门禁 | `pwsh -NoProfile -File .\tools\editor-gates.ps1` | 退出码 0/1，可直接给 CI；先跑它再跑编译 |
+| 全量验收（M5/M6） | `cargo build -p rds-app -j 1` | **不要用** `cargo check --workspace`：duckdb 链接与内存会失败，见设计文档 §18.1 |
+
+门禁脚本自带反证探针的用法（改了脚本必须重跑一遍）：临时放一个故意违规的 `.rs` 到 `crates/editor-ui/src/`，确认对应编号变 FAIL，然后删掉它、确认回到全 PASS。人为造违规、看它真抓不抓，是这套门禁唯一可信的验证方式。
+

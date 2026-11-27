@@ -1,0 +1,10 @@
+[package]
+name = "rds-editor-ui"
+version.workspace = true
+edition.workspace = true
+description = "编辑器唯一 UI crate：三预设共用一份视图，只依赖契约层与 gpui-kit"
+
+[dependencies]
+# 门禁 ② 只允许这两行（编辑器 UI 不得依赖 runtime / services / 数据库驱动）。
+editor_model.workspace = true
+gpui-kit.workspace = true
