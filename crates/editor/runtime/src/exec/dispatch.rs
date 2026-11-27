@@ -36,7 +36,10 @@ pub(crate) fn validate(
     request: &ExecRequest,
     backends: &HashMap<BackendKind, Arc<dyn ExecBackend>>,
 ) -> Result<(), ContractError> {
-    if request.is_empty() {
+    // 进程目标的"代码"本来就是可空的（程序与参数在 RunSpec 里，代码走 stdin）：只有
+    // 连接 / 内核这类"内容就是语句"的目标才把空代码当错误
+    let code_carries_body = !matches!(request.target(), editor_model::session::ExecTarget::Process(_));
+    if code_carries_body && request.is_empty() {
         return Err(ContractError::new("没有可执行内容：代码是空的"));
     }
 

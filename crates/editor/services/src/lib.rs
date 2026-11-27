@@ -14,7 +14,9 @@
 // M2-6 落地：kernel（protocol + 客户端封装）
 // M2-7 落地：process（启动 / 收流 / 退出码 / 终止进程树）
 // M2-8 落地：process/env（环境目录）、fs（落盘与编码）
+// M3-5 落地：backend（Process 后端的 `ExecBackend` 适配；Connection 在 sql/executor.rs）
 
+pub mod backend;
 pub mod fs;
 pub mod kernel;
 pub mod lsp;
