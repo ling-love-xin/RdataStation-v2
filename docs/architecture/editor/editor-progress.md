@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**30 / 57**
+- 任务完成率：**31 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M3 `runtime` 进行中（M3-1…M3-7 完成；model 192 + services 192 + runtime 46）**
-- 下一个任务：M3-8（L2 矩阵测试 7 项：保序 / 上限 / 取消 / 超时 / 错误 / 首批渲染 / 批不中断）
+- 当前阶段：**M3 收官（M3-1…M3-8 完成；model 192 + services 192 + runtime 53）；下一个 M4**
+- 下一个任务：M4-1（`panel`：公开字段 0；写码前先读 `.agents/skills/gpui-kit-dev/SKILL.md`）
 
 ## 任务台账
 
@@ -44,7 +44,7 @@
 | M3-5 | `backend/{connection,kernel,process}` | 完成（kernel 部分并入 M3-6） | 388700af | 落点调整：门禁 ② 不给 runtime 依赖 services，适配层只能待 services（与 `sql/executor.rs` 的 Connection 后端同处），新增 `services/src/backend/{mod,process}.rs`；`process/mod.rs` 加 `run_streaming`（边读边推**到换行的段落**给 sink，`run` 原样保留；切块只在换行处，无换行段落 8KB 时退到最近字符边界 `char_boundary_cut`，GBK 整段交付；两路各一份读缓冲避免 `select!` 二次可变借用；收尾沿用 `DRAIN_GRACE` + 树杀并把残余喂回 pump）；`ProcessBackend::new(timeout_ms)` 映射：Cancelled / 超时 Error / 非零退出 Error(stderr 尾 400 字) / 有输出 Stream（文本与 sink 一致）/ 空输出 Message；取消只翻本句柄的 `Arc<AtomicBool>`，未开跑返回 false；**进程目标不拦空代码**（RunSpec 自带程序与参数），runtime `dispatch::validate` 同步改为只对连接 / 内核目标拦空语句；`tests/backend_process.rs` 4 条 + `tests/exec_process_empty_code.rs` 2 条；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **192 passed / 21 套**、`cargo test -p rds-editor-runtime -j 1` → **30 passed / 6 套**；gates 8/8 PASS（99 文件） | 2026-11-28 |
 | M3-6 | `notebook/runner` + `session` | 完成（`session` 并入 M4 ui） | 1f643c54 | `runtime/src/notebook/runner.rs`：**纯排程判据**（不提交、不取消、不碰执行器）；`RunCell{id,lang}` + `NotebookRunner{policy,cells,cursor,in_flight,executed,next_number,stop}`；`next()` 取值即登记（单飞，同文档一次只跑一条）、`finished(kind)` 直接返回 `policy.after(kind)` 的 `BatchAction` 并记 `In[n]`（取消那格不占号）、`cancel()` 立刻停、`Stop::{Cancelled, Failed{cell,reason}}` + `label()`；没在跑的格收到结果 → 不记序号且不卡死队列；`tests/notebook_runner.rs` 5 条（遇错继续且三格各占号、遇错即停保留原因、两种策略下中断都停、`Cancelled` 在继续模式也停、误报结果不算数）；`cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **35 passed / 7 套**、0 warning；gates 8/8 PASS（102 文件） | 2026-11-28 |
 | M3-7 | `output/normalize` + `history` | 完成 | 4e334549 | `output/normalize.rs`：`PREFERENCE`（html → svg → png → jpeg → gif → markdown → json → plain，顺序为常量）+ `rank`（MIME 参数不参与排序）+ `pick`（同位次取内核先给的）+ `pick_with_note`（不在优先序的文本型仍可展示并标"非原生渲染"，纯未知二进制返回 `None`）；`history.rs`：`entry_of`/`title_of`（首个非空行去缩进、按字符截 60 + 省略号）/`push`（同代码先移除再插最前、按上限截断、上限 0 按 1）/`record`，去重按代码文本而非标题，不落盘不碰 UI；`tests/output_history.rs` 11 条；`cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **46 passed / 8 套**、0 warning；gates 8/8 PASS（106 文件） | 2026-11-28 |
-| M3-8 | L2 矩阵测试（7 项） | 未开始 | — | — | — |
+| M3-8 | L2 矩阵测试（7 项） | 完成 | 325363fc | `tests/exec_matrix.rs` 7 条同台：保序（同文档 c1→c2→c3、上限 1）、上限（提交即登记 running 2 / queued 1，settle 后归零且三终态齐）、取消、超时（点火 → `Requested(Timeout)` → 停后 `Settled(Timeout)`）、错误（终态 Error 带后端消息）、首批渲染（块位置早于终态且终态是最后一条）、批不中断（runner 驱动一格失败后仍跑下一格）；`Driver::poll_once` 造中间态、`settle` 反复 poll 到队列空（future 收尾时 pump 会续造）；`cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 9 套**、0 warning；gates 8/8 PASS（107 文件） | 2026-11-28 |
 | M4-1 | `panel`（公开字段 0） | 未开始 | — | — | — |
 | M4-2 | `body` 装配 + `decorations` + `highlight` | 未开始 | — | — | — |
 | M4-3 | `body/fold` + `body/inlay` | 未开始 | — | — | — |
@@ -79,7 +79,7 @@
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
-| M3 | — | `cargo test -p rds-editor-runtime -j 1` → 8 passed / 0 failed；gates 8/8 PASS（89 文件） | 进行中（M3-1 完成，M3-2…M3-8 未开工） | 79d01486 | 2026-11-28 |
+| M3 | 8/8 PASS（107 文件） | `cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 0 failed（9 套）**；services 192 / 21 套、model 192；L2 矩阵七项同台（`tests/exec_matrix.rs`） | **通过（M3-1…M3-8 全部完成）** | 325363fc | 2026-11-28 |
 | M4 | — | — | 未开始 | — | — |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
