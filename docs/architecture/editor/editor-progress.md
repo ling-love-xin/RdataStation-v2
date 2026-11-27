@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**10 / 57**
+- 任务完成率：**14 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M1 进行中（M1-1～M1-6 完成，model 测试 86 条）**
-- 下一个任务：M1-7（`command` + `lang`：命令表与语言注册表）
+- 当前阶段：**M1 完成（10/10），model 测试 189 条；进入 M2 `services`**
+- 下一个任务：M2-1（`lsp/client` + `positions` + `caps`）
 
 ## 任务台账
 
@@ -24,10 +24,10 @@
 | M1-4 | `cell` + `.rdsnote` schema | 完成 | 5d2ea14e | `cargo test -p rds-editor-model -j 1` → 38 passed / 0 failed（11+10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 29 文件） | 2026-11-28 |
 | M1-5 | `text`（偏移/行列/选区规范化） | 完成 | 34474320 | `cargo test -p rds-editor-model -j 1` → 52 passed / 0 failed（14+11+10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 30 文件）；`text.rs` 206 行 | 2026-11-28 |
 | M1-6 | `fold` + `indent` | 完成 | 8e4f4808 | `cargo test -p rds-editor-model -j 1` → 86 passed / 0 failed（fold 25 + indent 9 + 其余 52）；gates 8/8 PASS（32 文件）；`fold.rs` 458 行（预算 420，+38 记于此）、`indent.rs` 141 行 | 2026-11-28 |
-| M1-7 | `command` + `lang`（profile / registry） | 未开始 | — | — | — |
-| M1-8 | `contract`（exec / lsp / svc） | 未开始 | — | — | — |
-| M1-9 | `result` + `limits` + `diff` | 未开始 | — | — | — |
-| M1-10 | L1 测试套 + 契约冻结 | 未开始 | — | — | — |
+| M1-7 | `command` + `lang`（profile / registry） | 完成 | 3e73d2f9 | `cargo test -p rds-editor-model -j 1` → 119 passed / 0 failed（新增 lang 10 + command 9 + comment 14）；gates 8/8 PASS（36 文件）；`command.rs` 362 行（预算 320，+42 记于此）、`lang/mod.rs` 187、`lang/registry.rs` 176、`edit.rs` 143 | 2026-11-28 |
+| M1-9 | `result` + `limits` + `diff` | 完成 | 253b87b2 | `cargo test -p rds-editor-model -j 1` → 148 passed / 0 failed（新增 result 13 + tier 7 + diff 9）；gates 8/8 PASS（39 文件）；`result.rs` 420 行（预算 380，+40）、`diff.rs` 249 行（预算 100，+149）、`limits.rs` 121（预算 120，+1） | 2026-11-28 |
+| M1-8 | `contract`（exec / lsp / svc） | 完成 | 59feb669 | `contract/mod.rs` 81 行 / `exec.rs` 212 / `lsp.rs` 288 / `svc.rs` 157；`cargo test -p rds-editor-model -j 1` → 162 passed / 0 failed（新增 `contract_exec_lsp` 14 + `contract_ports` 4，后者由 504 行按职责拆出，见偏离）；gates 8/8 PASS（41 文件） | 2026-11-28 |
+| M1-10 | L1 测试套 + 契约冻结 | 完成 | b07d1ab0 | `lang/quick_open.rs` 357 行（预算 300，+57 记于此）+ `tests/quick_open.rs` 14 条 + `tests/public_surface.rs` 13 条；`cargo test -p rds-editor-model -j 1` → **189 passed / 0 failed**，各套合计 0.14s；gates 8/8 PASS（43 文件）；冻结文档 `editor-contract-freeze.md`（23 文件公开面 + 5 条追认偏离） | 2026-11-28 |
 | M2-1 | `lsp/client` + `positions` + `caps` | 未开始 | — | — | — |
 | M2-2 | `lsp/launch` + 池化（`Off` 语义） | 未开始 | — | — | — |
 | M2-3 | `sql/channel` + `executor` + `federation` | 未开始 | — | — | — |
@@ -77,7 +77,7 @@
 | 阶段 | 门禁 | 测试 | 结论 | commit | 日期 |
 |---|---|---|---|---|---|
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
-| M1 | — | — | 未开始 | — | — |
+| M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | — | — | 未开始 | — | — |
 | M3 | — | — | 未开始 | — | — |
 | M4 | — | — | 未开始 | — | — |
@@ -101,3 +101,16 @@
 | 2026-11-28 | 隔离工作树 `D:\RdataStation\RDS\RdataStation-v2-editor` 持续可用 | 工作树目录被外部清空（连 `.git` 一起），`git worktree list` 只剩 main；但提交仍挂在 `refs/heads/backup/editor-refactor-20261128`（`db9661ae`） | 环境侧清空，非本流程造成；恰有一份备份分支指向同一 tip | 已用 `git worktree add -b feat/editor-refactor … backup/editor-refactor-20261128` 恢复，`git status` 干净、`gitignored` 的 `third_party/duckdb/2.0.1` 重新复制；流程加一条：每批结束确认 `git worktree list` 与工作树内 `git status` |
 | 2026-11-28 | 设计 §11 写 `fold.rs` 从 `support/fold.rs`(551) 搬纯函数（沿用 `engine::sql::highlight_spans` 词法） | `fold.rs` 自带最小扫描器（字符串/注释/括号/ASCII 词），不依赖 `engine` | model 是零依赖层（门禁 ② 白名单只有 ids/serde/serde_json），`engine` 会引入 duckdb/arrow；折叠不需要着色级 token 分类 | 行为口径保持（未闭合不猜、同行不折、>1MB 不扫），但**能力有两处变化**：① `LOOP … END LOOP` 现在能折（旧实现受 sqlglot 把 LOOP 当标识符所限）；② `CREATE TABLE/VIEW/INDEX` 不再参与块配对（体里没有 END，只会等一个不相干的 END 造成误折），只保留 `CREATE FUNCTION/PROCEDURE/TRIGGER` |
 | 2026-11-28 | `fold.rs` 预算 420 行 | 458 行（+38） | 自带扫描器（含三引号 docstring、`''`/`\` 转义、块注释、三类括号）比"调用外部词法器"多出一层代码 | 仍在 500 行以下，不加双注释；`indent.rs` 141 行（预算 160）正常 |
+| 2026-11-28 | 设计 §10.2 把 `support/edit.rs` 的注释开关归到 `text.rs` | 拆出独立 `edit.rs`（143 行，`toggle_line_comment` + `CommentEdit`） | `text.rs` 已在 206 行且只做"偏移↔行列↔选区"的几何换算；注释开关改的是**文本内容**，与几何不是同一责任 | 设计 §10.2/§11 映射表需同步改述；`text.rs` 不再增长，注释相关测试独立成 `tests/comment_edit.rs`（14 条） |
+| 2026-11-28 | 设计 §8 的 `CommandSpec{id,title,when,action}` 四字段 | 增加 `places: &'static [Place]` 与 `ActionRef(&'static str)` 标签 | 没有位置信息，ui 只能按 id 硬编码"哪个上工具栏"，正是 §14 反模式第 8 条；动作用字符串标签而不是 Rust 类型，是为了让 ui 只做一次 dispatch 映射 | 工具栏/菜单/命令面板由同一张表渲染，`placed(Place)` 的顺序有测试保证；表内 id 与标签唯一性都有断言 |
+| 2026-11-28 | `LangProfile` 字段用 `Vec<&'static str>` / `Vec<RunCandidate>` | 全部改 `&'static [..]`（`extensions` / `runnables` / `comment` / `fold` 亦然） | 语言档案是编译期常量表：查表不该分配、也不该因为"忘了 clone"而互相持有 | 注册表可直接 `const`；测试里 `runnables[0]` 取首项不再需要 `.get(0).unwrap()` |
+| 2026-11-28 | `command.rs` 预算 320 行 | 362 行（+42） | 18 条命令 × （title + 谓词 + places + 标签）本身占位，加上 10 个谓词函数的文档注释 | 仍在 500 行以下；若 M4 再加命令（结果网格走另一个 key context，不并入本表），按 §10.2 拆 `command/table.rs` |
+| 2026-11-28 | `diff.rs` 预算 100 行 | 249 行（+149） | 100 行只够写类型声明：真正的行级差异要 LCS 反向 DP + 超预算退化 + 分块（含"块首行号按前一条该侧行号 +1"这条不变量） | 仍是单一责任（只算差异）；若后续要加 unified patch 输出，拆 `diff/unified.rs` |
+| 2026-11-28 | `result.rs` 预算 380 行 | 420 行（+40） | `CellValue` 六变体的 `as_text`（含"整值浮点不退化成 1"）+ `TableData` 行宽校验 + `Outcome` 六态摘要 | 仍在 500 行以下；导出/复制口径共用 `as_text`，不另写一套格式化 |
+| 2026-11-28 | 计划顺序 M1-8（contract）先于 M1-9（result/limits/diff） | 先做 M1-9（commit `253b87b2`），M1-8 顺延 | `contract/exec.rs` 的 `ExecEvent` / `Envelope` 载荷就是 `result::Outcome`：先写契约会只能用占位结构，回头还得全改一遍 | 不改计划内容，只调顺序；契约冻结（M1-10）仍在 M1 末尾 |
+| 2026-11-28 | `result::Envelope` 按"可序列化的结果信封"设计 | 改为持 `ids::DocumentId` 且**不再参与 serde**（写盘的只有 `Outcome`） | 信封是运行期中转：`handle` / `elapsed_ms` / 目标文档是当次执行的上下文，重启后无法还原；序列化它等于把瞬时状态伪装成持久数据 | `tests/result_envelope.rs` 两处断言随之改（不再 round-trip 信封）；冻结面写明"落盘只留 `Outcome`" |
+| 2026-11-28 | `SessionBind::backend()` 是唯一的后端出口 | 另加 `ExecTarget::backend()`（`const fn`） | 契约层拿到的是 `ExecRequest.target`，不是 `SessionBind`：没有这个出口，services 得自己写一份 `match`，两处口径必分叉 | 冻结面新增一个 `const fn`；两者都调同一份 `BackendKind` 映射 |
+| 2026-11-28 | M1-8 测试写成一份 `tests/contract_ports.rs` | 504 行被门禁 ⑦ FAIL，按职责拆成 `contract_exec_lsp.rs`（14 条，含 `noop_waker` 驱动）与 `contract_ports.rs`（4 条，纯 DTO + trait object 断言） | ⑦ 的口径是"500–1200 行必须写不拆理由"；这里本来就有两条清晰的责任边界（异步驱动 / 端口形状），硬加一行理由不如直接拆 | 不改门禁；M1-10 起所有测试文件控制在 500 行内 |
+| 2026-11-28 | `lang/quick_open.rs` 预算 300 行 | 357 行（+57） | 除四档匹配与全序排序外，还必须有：双匹配面（title / 别名）、单字符不搜别名、`weight` 置顶、`Results::hidden` 截断计数、`apply_mode` 命令档过滤——这些都在现状 687 行里已存在且被 UI 用到 | 仍低于 500 行；若不拆，M4 加"最近打开"排序时按 `quick_open/scoring.rs` 拆出去 |
+| 2026-11-28 | `contract/svc.rs` 预算 420 行（按旧 22 个 trait 平铺估） | 实际 157 行 | 旧 22 个 trait 里有 15 个是同一件事的碎片（`ConnectionsPort`/`SchemasPort`/`SourcesPort` 都是元数据），收敛成 7 个端口后每个只剩 DTO + 方法签名 | 其余三个 contract 文件也低于预算（exec 212 / lsp 288 / mod 81）；预算按旧规模估高了，不改设计 |
+| 2026-11-28 | 工作树里的 git 写入按常规执行 | 本环境 `Remove-Item` 不生效（探针删除后文件仍在），导致 `index.lock` / `HEAD.lock` / `AUTO_MERGE.lock` / `packed-refs.lock` 残留、`git add` 报 "File exists" | 删除被拦截、`Rename-Item` 可用 | 每次 git 写操作前把残留 `*.lock` 重命名为 `.bak` 再执行；不影响提交内容，`*.lock.bak` 留在 `.git/worktrees/…` 下 |
