@@ -8,7 +8,10 @@
 //   notebook（runner / session）、output/normalize、history
 // 已落地：exec（mod / dispatch / cancel，M3-1）、testing（假后端，L2 矩阵的驱动件）。
 // M3-6 落地：notebook/runner（全部运行的排程判据；session 由 M4 ui 承接，不在这里造第二份）。
+// M3-7 落地：output/normalize（MIME 择优）、history（历史的内容判据，持久化归宿主）。
 
 pub mod exec;
+pub mod history;
 pub mod notebook;
+pub mod output;
 pub mod testing;
