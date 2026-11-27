@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**20 / 57**
+- 任务完成率：**21 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M2 `services` 进行中（M2-1…M2-6 完成；model 192 条 + services 134 条）**
-- 下一个任务：M2-7（`process` + `job`：Windows 树杀）
+- 当前阶段：**M2 `services` 进行中（M2-1…M2-7 完成；model 192 条 + services 152 条）**
+- 下一个任务：M2-8（`process/env` + `fs`）
 
 ## 任务台账
 
@@ -34,7 +34,7 @@
 | M2-4 | `sql/metadata` + `completion` | 完成 | 82965c91 | `services/sql/{metadata 337, completion 308}`；metadata：方言→`SqlDialect` 唯一映射（10 变体展示名互不重复，有测试）、`CatalogBuilder` 3,000 表/30,000 列到顶标 `truncated`、`catalog_from_port`（`MetadataPort` 内存快照）、`filter_by_schema`；completion：`CatalogCache`（TTL 5 分钟，过期即不交付旧目录、代际写回丢弃、同连接载入去重、`invalidate`/`prewarm`）、`merge_mounted`（附加源并成 `别名.表`，L2 源两段名）、`TemplateSet`；时钟一律注入 `now_ms`；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **103 passed / 0 failed**（新增 metadata 9 + completion 11）；gates 8/8 PASS（67 文件） | 2026-11-28 |
 | M2-5 | `sql/format`（格式化 + 转译） | 完成 | 2c96e5d4 | `services/sql/{format 349, metadata 337, mod 13}`；`plan` 有选区时只动吸附后的语句段、无选区整篇重排并把光标按语句内偏移映射（`map_offset`），`expand_to_statements` 与选区相交的语句首尾相接、末条语句之后的纯注释不扩，`clamp_range` 只钳边界；`formatting_dialect` / `transpile_source_dialect` 只包装 `metadata::dialect_for_driver`（方言映射单一来源），认不出分别落 `Ansi` / `None`；`TARGETS` 10 个方言 + `targets_for` 排除源方言 + `label_of` 转调 `metadata::dialect_label`（Ansi 展示名改“标准 SQL”，`standard`/`generic` 也归 `Ansi`）；`transpile` 选区只 clamp 不吸附、选区外逐字不动；`notes` 走 `unsupported_for_target`（最多两条）+ `time_formats` 走 `translate_time_format`；`options_from_settings` 夹取 2..8 / 40..200 / 0..2，坏值回退默认；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **114 passed / 0 failed**（13 套，新增 format 11）；gates 8/8 PASS（69 文件） | 2026-11-28 |
 | M2-6 | `kernel`（客户端 + protocol） | 完成 | 8aad79f1 | `services/kernel/{protocol 215, mod 195}`；protocol：MIME 优先级固定（png/jpeg/gif→`RichData::Bytes`、svg/html/markdown/latex/plain/json→`Text`、widget/vdom 不认）、图片 base64 剔空白再解码（坏串只弃该类，plain 兜底仍在）、流只认 stdout/stderr 且空串不产块、错误文本 traceback 逐行（绝不空串）、`TurnEnd` 三态、`interrupt_plan`（signal + Windows → `Restart` 带可读提示）、`parse_message`/`message_value` 走 `JupyterMessage::from_value`/`to_value`（execute_request 往返同形）；mod：`kernel_language_of`、`resolve_kernel`（显式 id > 会话默认 > 首个 ready；`ks:` 缺失报错、旧探测 id 退化、无可用列原因）、`KernelClient`（拒未 ready 启动、记 msg_id、signal 中断不假装成功、input/shutdown/take_events）；ZMQ 客户端仍由 `crates/kernel` 承担（不重写）；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **134 passed / 0 failed**（15 套，新增 protocol 12 + resolve 8）；gates 8/8 PASS（73 文件）；lib warning 0（顺手补 `CatalogCache::generation_of`） | 2026-11-28 |
-| M2-7 | `process` + `job`（Windows 树杀） | 未开始 | — | — | — |
+| M2-7 | `process` + `job`（Windows 树杀） | 完成 | 74e677c7 | `services/process/{mod 244, job 90}`；`run(RunSpec, code, timeout_ms, Option<CancelProbe>)`：代码走 stdin 写完即关（绕开 Windows 引号与命令行长度上限）、`tokio::join!` 并发收两路再 `wait`（只 `wait` 不收会填满管道死等）、超时/取消 → `job::kill_tree`（Windows `taskkill /PID <pid> /T /F`，判定只认退出码不认本地化文案）+ 补 `start_kill` + 宽限 500ms 补读残余（孙进程继承 stdout 写端时管道可能永不 EOF）；`decode` 如实标「含非 UTF-8 字节」不做编码猜测；`split_chunks` 只在字符边界切；非 Windows 降级文案写明「孙进程可能残留」；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **152 passed / 0 failed**（17 套，新增 job 6 + run 12）；树杀证据：`cmd /C start /b /wait cmd /C loop.cmd` 的孙进程每轮往 `beat.txt` 追加（杀前 >0 字节），到点杀树后 2.5s 内字节数不变；反证：把 taskkill 分支临时改为"直接返回失败"→ 同一测试在 `kill.succeeded` 断言处失败，还原后通过；gates 8/8 PASS（77 文件）；lib warning 0 | 2026-11-28 |
 | M2-8 | `process/env` + `fs` | 未开始 | — | — | — |
 | M2-9 | L4 契约一致性测试 | 未开始 | — | — | — |
 | M3-1 | `ExecService` 骨架 + `FakeBackend` | 未开始 | — | — | — |
@@ -78,7 +78,7 @@
 |---|---|---|---|---|---|
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
-| M2 | 8/8 PASS（73 文件） | `cargo test -p rds-editor-services -j 1` → 134 passed / 0 failed；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-6 期间） | 进行中（M2-1…M2-6 完成，M2-7…M2-9 未开工） | 8aad79f1 | 2026-11-28 |
+| M2 | 8/8 PASS（77 文件） | `cargo test -p rds-editor-services -j 1` → 152 passed / 0 failed（17 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-7 期间） | 进行中（M2-1…M2-7 完成，M2-8…M2-9 未开工） | 74e677c7 | 2026-11-28 |
 | M3 | — | — | 未开始 | — | — |
 | M4 | — | — | 未开始 | — | — |
 | M5 | — | — | 未开始 | — | — |
@@ -139,3 +139,9 @@
 | 2026-11-28 | 设计把 `KernelPort` 作为 services 的产出 | M2-6 **不实现** `KernelPort`（`list` / `restart`） | `restart` 需要活的会话句柄，而会话生命周期归 M3 runtime（`backend/kernel.rs`）；此时硬实现只能返回"没有在运行" | 菜单快照由宿主（M5 适配层）把 `detect_kernels()` 的结果注入；`restart` 留给运行期后端 |
 | 2026-11-28 | 旧实现对 `interrupt_mode = signal` 的内核仍发 control 通道 `interrupt_request` | 新实现：signal + Windows → 返回 `InterruptPlan::Restart` 并带可读提示（"没有标准 SIGINT 投递方式…请重启内核"），**不发无效请求** | 旧行为在 Windows 上表现为"中断按钮点了没反应"，源码注释也承认是已知限制 | 调用方契约写进 `KernelClient::interrupt` 文档：拿到 `Restart` 先展示提示、再 shutdown/start；M5 需接一条"重启内核"命令，否则按钮变成只出提示 |
 | 2026-11-28 | M2-4 提交后 `CatalogCache::CacheEntry.generation` 只写不读（lib warning） | 补 `generation_of(conn_id)` 读取口 + 一条测试断言 | 代际是写回判据的核心数据，字段存在却没人读说明缺一个对外查询（"我手里这份和缓存里是不是同一次载入"） | warning 清零；`tests/sql_completion.rs` 在 `commit` 后断言代际一致 |
+| 2026-11-28 | 计划 M2-7 来源写 `exec/env.rs`(217) + `exec/preflight.rs`(334) | 实测 `exec/env.rs`(239) 是 **Env 模型 + `EnvPort`**（`EnvKind`/`Environment`/`ScriptRequest`/`ScriptOutcome`，没有任何进程代码）；`exec/preflight.rs`(365) 是**SQL 联邦预检**（`CatalogFact`/`Facts`/`check`，与进程无关）；真正的启动/收流/树杀在 `ports/editor_env.rs::run_script_process` | 计划按"文件名像进程"归组，未逐文件核实职责（与 M2-5/M2-6 同一类错配） | `process/mod.rs` 只承接生效的进程机制；`exec/env.rs` 的 Env 模型与 `ports/editor_env.rs` 的版本探测部分（`parse_version_line`/`probe_version`）留给 M2-8 |
+| 2026-11-28 | 设计把 spawn + 收流 + 退出码同时写在 `services/process/mod.rs`(320) 与 `runtime/backend/process.rs`(380)、树杀写在 `runtime/backend/process/job.rs`(260) | 机制（spawn / 收流 / 退出码 / 终止）全部落 `services/process/{mod,job}`；runtime 只保留编排与事件归一 | 门禁 ② 白名单里 runtime 只能依赖 `editor_model` + `tokio`/`tokio-util`，runtime 根本调不到 services；若两边各写一份 spawn/taskkill，argv 与超时口径必然分叉（旧代码已在 `ports/editor_env.rs` 与 `exec/runner.rs` 各有一份） | M3 `backend/process.rs` 退化为"事件归一 + 认领失败原因"（或直接由 services 暴露一个 `ExecBackend` 实现、app 注入），`backend/process/job.rs` 不落地；设计 §10.4/§10.5 需按此改述 |
+| 2026-11-28 | 设计 `backend/process/job.rs` 写「Windows Job Object 杀进程树」 | 实际用 `taskkill /PID <pid> /T /F` | Job Object 要 `CreateJobObjectW` + `AssignProcessToJobObject` + 句柄继承设置（`windows` crate + unsafe），而 services 现有依赖面没有该 crate；旧实现（`ports/editor_env.rs::run_script_process`）也是 taskkill，且本轮实测有效 | 机制单一来源、无 unsafe；代价是依赖外部命令：`taskkill` 不在 PATH 时降级为"只杀直接子进程"并在 `KillReport` 里写明残留 |
+| 2026-11-28 | 树杀测试只断言"外层进程退出了" | 断言改为"孙进程停止写 `beat.txt`"（外层 `cmd` 起孙进程 `cmd` 循环追加，杀前字节数 >0，杀后 2.5s 不变）；并做反证：把 taskkill 分支改成直接返回失败 → 测试在 `kill.succeeded` 处失败 | "外层退出"不能证明树被杀（旧实现"杀了解释器、子进程还在"正是这样漏的） | 测试真能区分两种行为；反证探针跑出的失败信息留档（`.rds/tmp/probe_m27b.txt`） |
+| 2026-11-28 | 杀进程后"补读残余输出"直接 `await` 到底 | 加 `DRAIN_GRACE = 500ms` 宽限 | 反证探针时孙进程持续存活并继承 stdout 写端 → `copy` 永远等不到 EOF，`process::run` 不返回（首次探针表现为测试进程 588s 才退出，靠外部 `taskkill` 才解开） | 树没杀干净时最多多等 500ms 就返回已收到的字节，不把界面挂死在"清理输出"；测试侧残留孙进程仍需手动清理 |
+| 2026-11-28 | 验收写"退出码/编码正确" | M2-7 只保证"退出码正确"与"是否含非 UTF-8 字节如实标记"；GBK 等实际解码不做 | 编码探测/解码是 `fs/encoding.rs` 的职责（M2-8），services 没有 `encoding_rs` 之外的判据来源；在进程层硬猜编码会与文件层两套口径 | Windows 上 GBK 输出会显示替换符 + `stdout_non_utf8=true`（UI 提示"编码可能不是 UTF-8"），不静默乱码；M2-8 落地后可在同一处接真解码 |
