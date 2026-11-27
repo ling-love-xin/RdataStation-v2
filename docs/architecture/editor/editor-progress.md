@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**23 / 57**
+- 任务完成率：**24 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M2 `services` 完成（M2-1…M2-9；model 192 条 + services 188 条）**
-- 下一个任务：M3-1（`ExecService` 骨架 + `FakeBackend`）
+- 当前阶段：**M3 `runtime` 进行中（M3-1 完成；model 192 + services 188 + runtime 8）**
+- 下一个任务：M3-2（`queue`：保序 + 并发上限）
 
 ## 任务台账
 
@@ -37,7 +37,7 @@
 | M2-7 | `process` + `job`（Windows 树杀） | 完成 | 74e677c7 | `services/process/{mod 244, job 90}`；`run(RunSpec, code, timeout_ms, Option<CancelProbe>)`：代码走 stdin 写完即关（绕开 Windows 引号与命令行长度上限）、`tokio::join!` 并发收两路再 `wait`（只 `wait` 不收会填满管道死等）、超时/取消 → `job::kill_tree`（Windows `taskkill /PID <pid> /T /F`，判定只认退出码不认本地化文案）+ 补 `start_kill` + 宽限 500ms 补读残余（孙进程继承 stdout 写端时管道可能永不 EOF）；`decode` 如实标「含非 UTF-8 字节」不做编码猜测；`split_chunks` 只在字符边界切；非 Windows 降级文案写明「孙进程可能残留」；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **152 passed / 0 failed**（17 套，新增 job 6 + run 12）；树杀证据：`cmd /C start /b /wait cmd /C loop.cmd` 的孙进程每轮往 `beat.txt` 追加（杀前 >0 字节），到点杀树后 2.5s 内字节数不变；反证：把 taskkill 分支临时改为"直接返回失败"→ 同一测试在 `kill.succeeded` 断言处失败，还原后通过；gates 8/8 PASS（77 文件）；lib warning 0 | 2026-11-28 |
 | M2-8 | `process/env` + `fs` | 完成 | 37dd81f1 | `services/process/env 396` + `services/fs/{mod 131, encoding 195}`；env：`EnvKind` 三档 + `BUILTIN_ENVS`（python/python→py/`-u`、rscript/Rscript/`--vanilla`、rustc），`EnvRecord` 的展示命令 = 实际探测成功的那个（选择器与执行器说同一句话），`EnvCatalog::discover(kernels, custom, probe)` Python 先试内核解释器再试候选、未装则展示首个候选且 `resolve=None`，增删改只做判据（空名/空命令/不存在/内置只读/重复 id 各一句文案），探测全部注入纯回调（目录构造无隐藏 I/O）；fs：`TextEncoding` 五档 `from_setting` 严格匹配、UTF-16 手写 `encode_utf16` 带 BOM（`encoding_rs` 的 `UTF_16LE.encode` 实际吐 UTF-8）、`decode_bytes` 三级 BOM→严格 UTF-8→GBK 兜底、`LineEnding` 归一幂等；`write_text` 同目录临时文件 + `sync_all` + `replace_file`（Windows 目标存在先转 `.bak` 再换、失败还原），`external_modified` 文件消失也算外部变了；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **183 passed / 0 failed**（18 套，新增 process_env 12 + fs_encoding 11 + fs_persist 8）；gates 8/8 PASS（83 文件）；`cargo check -p rds-editor-services -j 1` → 26.15s，warning 0 | 2026-11-28 |
 | M2-9 | L4 契约一致性测试 | 完成 | c49ee971 | `tests/contract_alignment.rs`（176 行，5 条）；① 冻结类型扫描：遍历 `services/src` 全部 .rs，对 24 个冻结名判 `[pub] struct\|enum\|trait\|type <name>`，命中即报「文件:行」——反向证明：临时放 `probe_dup_tmp.rs`（`pub struct EnvInfo`）→ 判红并报 `probe_dup_tmp.rs:2 重复定义 struct EnvInfo`，删除后转绿（日志 `.rds/tmp/probe_m29.txt`）；词法另 6 条正反断言（前缀 `EnvInfoX` / `use …::{EnvInfo}` / 注释都不算）；② 实现方签名对齐：`EnvRecord::info()` 返回值字面赋给 `editor_model::…::EnvInfo`、`EnvPort::list/get` 直接调契约方法（`get` 走默认实现）；③ 七个端口 `&dyn` 可用、六个 DTO `Send + Sync + 'static`；④ installed 真值穿端口（只探到 `py` → python installed/`py`、rustc 未安装）；另补 `impl EnvPort for EnvCatalog`；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **188 passed / 0 failed**（19 套）；gates 8/8 PASS（84 文件） | 2026-11-28 |
-| M3-1 | `ExecService` 骨架 + `FakeBackend` | 未开始 | — | — | — |
+| M3-1 | `ExecService` 骨架 + `FakeBackend` | 完成 | 79d01486 | `runtime/exec/{mod, dispatch 145, cancel 56}` + `testing.rs`(FakeBackend) + `tests/exec_submit.rs` 8 条；`submit` 同步返回 `ExecPlan`、跑交宿主注入 `Spawner`（UI 线程无 tokio 上下文，`tokio::spawn` 会 panic）；校验（空代码 / `BackendKind::None` / 未注册 / 不可用）全部在派发前同步拒绝且不留半条登记；同 handle 并发拒绝、跑完才可再提交；Started→Finished 必成对、后端 `Err` 翻成带 elapsed 的 `Outcome::Error` 信封；取消只如实转发（后端拒 → false，不伪造 Cancelled）；`cargo test -p rds-editor-runtime -j 1` → **8 passed / 0 failed**；gates 8/8 PASS（89 文件）；lib warning 0 | 2026-11-28 |
 | M3-2 | `queue`（保序 + 并发上限） | 未开始 | — | — | — |
 | M3-3 | `dispatch` + `event` 归一 | 未开始 | — | — | — |
 | M3-4 | `cancel` + 超时 + `policy` | 未开始 | — | — | — |
@@ -79,7 +79,7 @@
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
-| M3 | — | — | 未开始 | — | — |
+| M3 | — | `cargo test -p rds-editor-runtime -j 1` → 8 passed / 0 failed；gates 8/8 PASS（89 文件） | 进行中（M3-1 完成，M3-2…M3-8 未开工） | 79d01486 | 2026-11-28 |
 | M4 | — | — | 未开始 | — | — |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
@@ -150,3 +150,6 @@
 | 2026-11-28 | 旧 `ports/editor_env.rs` 持 `SystemEnvPort`（自带 `RefCell` 缓存 + `Option<ScriptEnvStore>` 落库） | 新实现只留 `EnvCatalog`（纯判据 + 内存快照），存储与写库由宿主（M5）承担，`discover` 接收 `&[CustomEnvRow]` 只读行 | services 层持有可写存储会把"谁能改环境"这件事藏进一个端口后面；旧实现里 `RESOLVED_ENVS: OnceLock<Mutex<…>>` 全局表也是同一问题的补丁（执行器绕过端口直接读全局） | `EnvCatalog::store` 只在内存里换记录并同步 `resolved`；宿主每次增删改前先读库、改完重新 `discover`（或 `store`）即可，运行期解析始终只有一个入口 |
 | 2026-11-28 | `process/mod.rs` 的私有收尾枚举取名 `Outcome` | 改名 `Terminal`（`Finished`/`TimedOut`/`Cancelled`） | M2-9 的冻结类型扫描把它抓了出来：与 model 的 `result::Outcome` 同名，在 services 里说 "Outcome" 会同时指两个东西 | 纯私有 helper，公开面无变化；M2-9 扫描因此零命中 |
 | 2026-11-28 | 计划 M2-9 判据只写"同一 DTO 两份即失败" | 落成"源码扫描（冻结 24 个名字）+ 编译期类型同一性 + 端口签名对齐"三层，并做反向证明（植入重复定义 → 判红） | 只有编译期断言抓不到"私有同名类型"（如上面的 `Outcome`）；只有扫描抓不到"签名漂移"（同名不同形状） | M5 起新增冻结类型时要把名字加进 `FROZEN_TYPES`；扫描是词法级，`macro_rules!` 里生成的类型抓不到（当前 services 无此用法） |
+| 2026-11-28 | M0 骨架写 runtime 依赖 `tokio.workspace = true`（继承 `features = ["full"]`） | runtime 改为直接声明 `tokio = { version = "1.54.1", default-features = false, features = ["rt","sync","time"] }` | 本机可用物理内存 2.4GB 时编 full 的 tokio，rustc 直接 OOM（`memory allocation of 1867792 bytes failed`，日志 `.rds/tmp/test_m31.txt`） | 门禁 ② 依赖方向不变（仍是 editor_model + tokio）；app 侧仍用 workspace 的 full，整图构建取并集，宿主能力不削减；tokio 升版时这两处要同步 |
+| 2026-11-28 | 契约 `ExecEvent` 有 `Chunk`（边跑边出输出），M3-1 应能发 | M3-1 只发 `Started` / `Finished`：`ExecBackend::run` 只交 `Envelope`，没有任何途中输出载体 | 加载体要改冻结面（`contract::exec` 23 文件之一）：请求或后端需带一个 sink；不改就只能跑完一次性交付 | **能力缺口已开**：进程 / 内核的实时 stdout 在 M3-1 形态下拿不到；M3-3（事件归一）前需拍板二选一：① 给 `ExecBackend` 加 `run_with(request, sink)`（追认冻结偏离）；② 由宿主把 sink 装进后端构造（runtime 与 services 都看不到同一个类型，需第三个共享 crate）。**未拍板前不擅自改冻结面** |
+| 2026-11-28 | 假后端按惯例放 `tests/` 或 `#[cfg(test)]` | 放 `runtime/src/testing.rs`（lib 内公开） | 集成测试看不到 `cfg(test)` 里的项，而 M3-8 的 L2 矩阵要反复造不同形状的假后端；`tests/` 内每个文件各自定义一份会漂 | 生产面多一个 `pub mod testing`（无 IO、不碰连接，只在测试与装配冒烟里用）；门禁 ⑦ 责任头已写；若将来要用 feature 门控，M5 装配时再议 |
