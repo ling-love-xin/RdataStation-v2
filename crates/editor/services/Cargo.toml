@@ -31,6 +31,10 @@ base64.workspace = true
 # M2-6：`kernel/mod.rs::take_events` 交出的事件流就是 `tokio::sync::mpsc::UnboundedReceiver`
 # （`rds_kernel::KernelSession` 的决定）。得声明，否则没法写出返回类型。
 tokio.workspace = true
+# M2-8：`fs/encoding.rs` 的 GBK / UTF-16 编解码（本机中文脚本的老编码）。
+# 原生对话框（`rfd`）不放这里：它会把 `windows-sys` 0.61 的巨量 feature 拉进 services
+# 编译面（本机实测 rustc 内存不足），弹框属宿主交互，留给 M5 `app/editor_adapter`。
+encoding_rs.workspace = true
 
 [dev-dependencies]
 # 无：JSON 断言复用上面的 serde_json

@@ -8503,6 +8503,7 @@ name = "rds-editor-services"
 version = "0.2.14"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "jupyter-protocol",
  "rds-editor-model",
  "rds-engine",

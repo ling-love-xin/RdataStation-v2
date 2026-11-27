@@ -13,7 +13,9 @@
 // M2-3 落地：sql（channel / executor）
 // M2-6 落地：kernel（protocol + 客户端封装）
 // M2-7 落地：process（启动 / 收流 / 退出码 / 终止进程树）
+// M2-8 落地：process/env（环境目录）、fs（落盘与编码）
 
+pub mod fs;
 pub mod kernel;
 pub mod lsp;
 pub mod process;

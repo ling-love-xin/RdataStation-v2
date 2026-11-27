@@ -6,6 +6,7 @@
 //
 // 编排（队列 / 取消令牌 / 事件归一）不在这里：那是 M3 runtime 的 `backend/process.rs`。
 
+pub mod env;
 pub mod job;
 
 use std::sync::Arc;
