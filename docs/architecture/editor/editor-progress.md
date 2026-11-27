@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**9 / 57**
+- 任务完成率：**10 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M1 进行中（M1-1～M1-5 完成，model 测试 52 条）**
-- 下一个任务：M1-6（`fold` + `indent`）
+- 当前阶段：**M1 进行中（M1-1～M1-6 完成，model 测试 86 条）**
+- 下一个任务：M1-7（`command` + `lang`：命令表与语言注册表）
 
 ## 任务台账
 
@@ -23,7 +23,7 @@
 | M1-3 | `session`（SessionBind/ExecTarget/Presentation） | 完成 | f572172f | 同上；9 格合法组合矩阵全枚举，非法组合在构造期返回 `BindError` | 2026-11-29 |
 | M1-4 | `cell` + `.rdsnote` schema | 完成 | 5d2ea14e | `cargo test -p rds-editor-model -j 1` → 38 passed / 0 failed（11+10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 29 文件） | 2026-11-28 |
 | M1-5 | `text`（偏移/行列/选区规范化） | 完成 | 34474320 | `cargo test -p rds-editor-model -j 1` → 52 passed / 0 failed（14+11+10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 30 文件）；`text.rs` 206 行 | 2026-11-28 |
-| M1-6 | `fold` + `indent` | 未开始 | — | — | — |
+| M1-6 | `fold` + `indent` | 完成 | 8e4f4808 | `cargo test -p rds-editor-model -j 1` → 86 passed / 0 failed（fold 25 + indent 9 + 其余 52）；gates 8/8 PASS（32 文件）；`fold.rs` 458 行（预算 420，+38 记于此）、`indent.rs` 141 行 | 2026-11-28 |
 | M1-7 | `command` + `lang`（profile / registry） | 未开始 | — | — | — |
 | M1-8 | `contract`（exec / lsp / svc） | 未开始 | — | — | — |
 | M1-9 | `result` + `limits` + `diff` | 未开始 | — | — | — |
@@ -99,3 +99,5 @@
 | 2026-11-29 | 测试放 `src/` 内 `#[cfg(test)] mod tests` | 放 `crates/editor/model/tests/doc_store.rs` 集成测试 | 门禁 ⑤ 只按路径跳过 `tests/`、`_tests.rs`，文件内测试块里的 `unwrap` 会被判 FAIL | 不改计划；后续 model 测试一律走 `tests/*.rs`（该目录文件仍需 `// 责任:` 头以满足 ⑦） |
 | 2026-11-29 | 写完即认为落盘 | M1-2 首次写 `spec/mod.rs` 后磁盘内容回滚为旧占位，`cargo test` 通过但 `--doc` 阶段报 `no DocSpec in spec`；重写该文件并回读字节数（361 → 2470）后恢复 | 该文件写盘未持久（原因未定位，其余文件同批写入均正常） | 流程加一条：改完关键文件用 `git status` / 字节数回读校验，不以"工具报成功"为准 |
 | 2026-11-28 | 隔离工作树 `D:\RdataStation\RDS\RdataStation-v2-editor` 持续可用 | 工作树目录被外部清空（连 `.git` 一起），`git worktree list` 只剩 main；但提交仍挂在 `refs/heads/backup/editor-refactor-20261128`（`db9661ae`） | 环境侧清空，非本流程造成；恰有一份备份分支指向同一 tip | 已用 `git worktree add -b feat/editor-refactor … backup/editor-refactor-20261128` 恢复，`git status` 干净、`gitignored` 的 `third_party/duckdb/2.0.1` 重新复制；流程加一条：每批结束确认 `git worktree list` 与工作树内 `git status` |
+| 2026-11-28 | 设计 §11 写 `fold.rs` 从 `support/fold.rs`(551) 搬纯函数（沿用 `engine::sql::highlight_spans` 词法） | `fold.rs` 自带最小扫描器（字符串/注释/括号/ASCII 词），不依赖 `engine` | model 是零依赖层（门禁 ② 白名单只有 ids/serde/serde_json），`engine` 会引入 duckdb/arrow；折叠不需要着色级 token 分类 | 行为口径保持（未闭合不猜、同行不折、>1MB 不扫），但**能力有两处变化**：① `LOOP … END LOOP` 现在能折（旧实现受 sqlglot 把 LOOP 当标识符所限）；② `CREATE TABLE/VIEW/INDEX` 不再参与块配对（体里没有 END，只会等一个不相干的 END 造成误折），只保留 `CREATE FUNCTION/PROCEDURE/TRIGGER` |
+| 2026-11-28 | `fold.rs` 预算 420 行 | 458 行（+38） | 自带扫描器（含三引号 docstring、`''`/`\` 转义、块注释、三类括号）比"调用外部词法器"多出一层代码 | 仍在 500 行以下，不加双注释；`indent.rs` 141 行（预算 160）正常 |
