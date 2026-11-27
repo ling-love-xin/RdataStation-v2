@@ -210,7 +210,7 @@ pub fn dialect_for_driver(driver: &str) -> Option<SqlDialect> {
         "snowflake" => Some(SqlDialect::Snowflake),
         "bigquery" => Some(SqlDialect::BigQuery),
         "redshift" => Some(SqlDialect::Redshift),
-        "ansi" => Some(SqlDialect::Ansi),
+        "ansi" | "standard" | "generic" => Some(SqlDialect::Ansi),
         _ => None,
     }
 }
@@ -218,7 +218,7 @@ pub fn dialect_for_driver(driver: &str) -> Option<SqlDialect> {
 /// 方言的展示名（状态栏 / 下拉菜单用；`SqlDialect` 自身没有 `label`）
 pub fn dialect_label(dialect: SqlDialect) -> &'static str {
     match dialect {
-        SqlDialect::Ansi => "ANSI SQL",
+        SqlDialect::Ansi => "标准 SQL",
         SqlDialect::Mysql => "MySQL",
         SqlDialect::Postgres => "PostgreSQL",
         SqlDialect::Sqlite => "SQLite",

@@ -19,6 +19,9 @@ rds-sql.workspace = true
 # （`duckdb::federation::registry::{sanitize_alias, unique_alias, FederatedSource, MountState}`），
 # 不另写一份别名规则。**不建会话**：`ATTACH` 与主源切换仍在引擎 `analysis::kernel`。
 engine.workspace = true
+# M2-5：`sql/format.rs` 的 `options_from_settings` 把设置页落盘值（`settings::model::SqlFormat`）
+# 翻译成引擎选项。只读这个结构体，不读写配置文件——设置持久化仍归宿主。
+settings.workspace = true
 
 [dev-dependencies]
 # 无：JSON 断言复用上面的 serde_json

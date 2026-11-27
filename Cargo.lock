@@ -8504,6 +8504,7 @@ version = "0.2.14"
 dependencies = [
  "rds-editor-model",
  "rds-engine",
+ "rds-settings",
  "rds-sql",
  "serde_json",
 ]
