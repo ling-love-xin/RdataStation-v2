@@ -133,7 +133,7 @@ fn status_line_omits_the_elapsed_part_when_unknown() {
 #[test]
 fn envelope_keeps_document_and_handle_for_claiming() {
     let envelope = Envelope::new("note-a", "cell-3", None, Outcome::Table(table()));
-    assert_eq!(envelope.document(), "note-a");
+    assert_eq!(envelope.document().as_str(), "note-a");
     assert_eq!(envelope.handle(), "cell-3", "笔记本连跑时要靠 handle 认领");
     assert_eq!(envelope.elapsed_ms(), None);
     assert_eq!(envelope.status_line(), "2 行 × 2 列");
@@ -143,17 +143,16 @@ fn envelope_keeps_document_and_handle_for_claiming() {
 }
 
 #[test]
-fn envelope_survives_a_json_round_trip() {
-    let envelope = Envelope::new(
-        "doc-1",
-        "h-1",
-        Some(3),
-        Outcome::Table(table()),
-    );
-    let json = serde_json::to_string(&envelope).expect("可序列化");
+fn the_persistable_piece_is_the_outcome_not_the_envelope() {
+    // 信封是运行期中转对象（不序列化）；要落盘的只有结果本体（M7-7 结果会话恢复挂在这上面）
+    let outcome = Outcome::Table(table());
+    let json = serde_json::to_string(&outcome).expect("可序列化");
     assert!(json.contains("\"kind\":\"table\""), "形态是标签，不是下标：{json}");
-    let back: Envelope = serde_json::from_str(&json).expect("可反序列化");
-    assert_eq!(back, envelope);
+    let back: Outcome = serde_json::from_str(&json).expect("可反序列化");
+    assert_eq!(back, outcome);
+
+    let envelope = Envelope::new("doc-1", "h-1", Some(3), outcome);
+    assert!(envelope.status_line().starts_with("2 行 × 2 列 · 3 ms"));
 }
 
 #[test]

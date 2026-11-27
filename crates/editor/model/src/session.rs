@@ -112,6 +112,15 @@ impl ExecTarget {
             ExecTarget::Process(_) => ResultShape::Stream,
         }
     }
+
+    /// 后端种类（契约层 `ExecRequest` 分流用；不带数据，只回答"往哪儿跑"）
+    pub const fn backend(&self) -> BackendKind {
+        match self {
+            ExecTarget::Connection(_) => BackendKind::Connection,
+            ExecTarget::Kernel(_) => BackendKind::Kernel,
+            ExecTarget::Process(_) => BackendKind::Process,
+        }
+    }
 }
 
 /// 结果去向（呈现位）

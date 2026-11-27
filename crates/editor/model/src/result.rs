@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ids::DocumentId;
+
 /// 结果形态（面板按它选布局：网格 / 文本卡 / 富输出卡）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -355,9 +357,11 @@ impl Outcome {
 ///
 /// 带 `document` / `handle`：同一次执行可能并发多条（笔记本连跑多个 cell），
 /// ui 靠 `handle` 认领自己那一格，不靠"最后一条结果"这种隐式约定。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// **不参与序列化**：信封是运行期中转对象；要落盘的只有 `Outcome`（结果会话恢复挂在它上面）。
+#[derive(Debug, Clone, PartialEq)]
 pub struct Envelope {
-    document: String,
+    document: DocumentId,
     handle: String,
     /// 跑完花了多久（驱动给不出就 `None`，不编 0）
     elapsed_ms: Option<u64>,
@@ -372,14 +376,14 @@ impl Envelope {
         outcome: Outcome,
     ) -> Self {
         Self {
-            document: document.into(),
+            document: DocumentId::new(document),
             handle: handle.into(),
             elapsed_ms,
             outcome,
         }
     }
 
-    pub fn document(&self) -> &str {
+    pub fn document(&self) -> &DocumentId {
         &self.document
     }
 

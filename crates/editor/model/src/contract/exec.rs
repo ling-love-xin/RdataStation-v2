@@ -1,5 +1,212 @@
-// 责任: 定义执行契约 ExecBackend / ExecRequest / ExecPlan / ExecHandle / ExecEvent / ExecService。
+// 责任: 执行契约——一次"把代码跑成结果"的请求、计划、句柄、事件、后端与编排门面（不实现任何驱动）。
+//
+// 分层：
+// - `ExecBackend`：**一条路径怎么跑**。三种实现（连接 / 内核 / 进程）各一个，互不认识；
+// - `ExecService`：**谁来排队、谁交事件**（runtime 实现；ui 只问它要 `ExecEvent`）；
+// - `ExecRequest` / `ExecPlan` / `ExecHandle` / `ExecEvent`：跨层唯一的数据形状。
+//
+// 硬口径：
+// - 请求里带 `document` + `handle`：同一文档可以并发多条（笔记本连跑），结果靠 handle 认领，
+//   **不靠"最后一条结果"**这种隐式约定。
+// - 后端只产出 `Envelope`；**不写盘、不改 UI 状态**。
+// - 取消是能力而不是承诺：`cancel` 返回"是否真的受理"，没受理时调用方照实显示"无法中断"。
+// - "没有执行器"由 `ExecTarget` 的缺席表达，不是第五种 backend。
 
-// 状态: M0 骨架，仅占位；实现见开发计划 M1-8。
-// 预算 360 行（设计文档 §5）。判据：契约只统一"计划与回执"，不解释结果语义；
-// exec = None 表示"没有后端"，不是第五种后端。
+use crate::contract::{BoxFuture, ContractError};
+use crate::ids::{DocumentId, LangId};
+use crate::result::{Envelope, StreamChunk};
+use crate::session::{BackendKind, ExecTarget};
+
+/// 一次执行请求
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecRequest {
+    document: DocumentId,
+    handle: String,
+    target: ExecTarget,
+    lang: LangId,
+    code: String,
+}
+
+impl ExecRequest {
+    pub fn new(
+        document: DocumentId,
+        handle: impl Into<String>,
+        target: ExecTarget,
+        lang: LangId,
+        code: impl Into<String>,
+    ) -> Self {
+        Self {
+            document,
+            handle: handle.into(),
+            target,
+            lang,
+            code: code.into(),
+        }
+    }
+
+    pub fn document(&self) -> &DocumentId {
+        &self.document
+    }
+
+    /// 认领键：ui 收到 `ExecEvent` 时按它找回到自己那一格 / 那条状态
+    pub fn handle(&self) -> &str {
+        &self.handle
+    }
+
+    pub fn target(&self) -> &ExecTarget {
+        &self.target
+    }
+
+    /// 代码语言：决定方言与"这是不是一段脚本"，**不看面板模式标签**
+    pub fn lang(&self) -> LangId {
+        self.lang
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn backend(&self) -> BackendKind {
+        self.target.backend()
+    }
+
+    /// 只有空白：不派发（调用方据此直接提示"没有可执行内容"，不必进队列）
+    pub fn is_empty(&self) -> bool {
+        self.code.trim().is_empty()
+    }
+}
+
+/// 提交后的派发计划（ui 用它在状态栏说"排队中 #2"）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecPlan {
+    backend: BackendKind,
+    queued_ahead: usize,
+}
+
+impl ExecPlan {
+    pub fn new(backend: BackendKind, queued_ahead: usize) -> Self {
+        Self {
+            backend,
+            queued_ahead,
+        }
+    }
+
+    pub fn backend(&self) -> BackendKind {
+        self.backend
+    }
+
+    pub fn queued_ahead(&self) -> usize {
+        self.queued_ahead
+    }
+
+    /// 立刻会跑（前面没人）
+    pub fn is_immediate(&self) -> bool {
+        self.queued_ahead == 0
+    }
+}
+
+/// 一次执行的句柄（取消与认领都用它）
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExecHandle {
+    document: DocumentId,
+    handle: String,
+}
+
+impl ExecHandle {
+    pub fn new(document: DocumentId, handle: impl Into<String>) -> Self {
+        Self {
+            document,
+            handle: handle.into(),
+        }
+    }
+
+    pub fn document(&self) -> &DocumentId {
+        &self.document
+    }
+
+    pub fn key(&self) -> &str {
+        &self.handle
+    }
+}
+
+impl From<&ExecRequest> for ExecHandle {
+    fn from(request: &ExecRequest) -> Self {
+        Self::new(request.document().clone(), request.handle())
+    }
+}
+
+/// 执行过程中的事件（按时间顺序，由 `drain` 交出）
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExecEvent {
+    /// 受理并开始跑（排队结束时发一次）
+    Started {
+        document: DocumentId,
+        handle: String,
+    },
+    /// 边跑边出的一段输出（进程 / 内核）；表格类后端可以完全不发
+    Chunk {
+        document: DocumentId,
+        handle: String,
+        chunk: StreamChunk,
+    },
+    /// 结束：成功 / 失败 / 取消**都走这一条**（形态已由 `Envelope` 区分）
+    Finished { envelope: Envelope },
+}
+
+impl ExecEvent {
+    pub fn document(&self) -> &DocumentId {
+        match self {
+            Self::Started { document, .. } | Self::Chunk { document, .. } => document,
+            Self::Finished { envelope } => envelope.document(),
+        }
+    }
+
+    pub fn handle(&self) -> &str {
+        match self {
+            Self::Started { handle, .. } | Self::Chunk { handle, .. } => handle,
+            Self::Finished { envelope } => envelope.handle(),
+        }
+    }
+
+    /// 终态：只有它带结果
+    pub fn envelope(&self) -> Option<&Envelope> {
+        match self {
+            Self::Finished { envelope } => Some(envelope),
+            _ => None,
+        }
+    }
+}
+
+/// 一条执行路径（连接 / 内核 / 进程）
+///
+/// 实现方：`services`（连接与进程）与 `runtime`（内核转发）。
+/// `run` 交出 `Envelope`——"跑了多久 + 得到什么"一次带走，调用方不必自己掐表。
+pub trait ExecBackend: Send + Sync {
+    fn kind(&self) -> BackendKind;
+
+    /// 现在能不能跑（连接断了 / 解释器没装 → false；工具栏据此置灰并给出原因）
+    fn available(&self) -> bool;
+
+    fn run<'a>(&'a self, request: ExecRequest) -> BoxFuture<'a, Result<Envelope, ContractError>>;
+
+    /// 请求中断：返回"是否受理"（不受理就是真的停不下来，调用方照实说）
+    fn cancel(&self, handle: &ExecHandle) -> bool {
+        let _ = handle;
+        false
+    }
+}
+
+/// 编排门面（runtime 实现）：ui 只跟它打交道
+pub trait ExecService: Send + Sync {
+    /// 提交；空代码不派发（返回 `Err`，由调用方提示）
+    fn submit(&self, request: ExecRequest) -> Result<ExecPlan, ContractError>;
+
+    /// 取消一条（未受理返回 false）
+    fn cancel(&self, handle: &ExecHandle) -> bool;
+
+    /// 取出自上次调用以来累积的事件（只交出新事件，不清历史）
+    fn drain(&self) -> Vec<ExecEvent>;
+
+    /// 有活没干完（状态栏"执行中"的唯一判据）
+    fn is_busy(&self) -> bool;
+}
