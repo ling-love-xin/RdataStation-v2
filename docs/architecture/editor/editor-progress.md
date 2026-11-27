@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**31 / 57**
+- 任务完成率：**32 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M3 收官（M3-1…M3-8 完成；model 192 + services 192 + runtime 53）；下一个 M4**
-- 下一个任务：M4-1（`panel`：公开字段 0；写码前先读 `.agents/skills/gpui-kit-dev/SKILL.md`）
+- 当前阶段：**M4 进行中（M4-1 完成；ui 20 条 L3 断言）；下一个 M4-2**
+- 下一个任务：M4-2（`body` 装配 + `decorations` + `highlight`；首个要真正接 gpui-kit 渲染的模块）
 
 ## 任务台账
 
@@ -45,7 +45,7 @@
 | M3-6 | `notebook/runner` + `session` | 完成（`session` 并入 M4 ui） | 1f643c54 | `runtime/src/notebook/runner.rs`：**纯排程判据**（不提交、不取消、不碰执行器）；`RunCell{id,lang}` + `NotebookRunner{policy,cells,cursor,in_flight,executed,next_number,stop}`；`next()` 取值即登记（单飞，同文档一次只跑一条）、`finished(kind)` 直接返回 `policy.after(kind)` 的 `BatchAction` 并记 `In[n]`（取消那格不占号）、`cancel()` 立刻停、`Stop::{Cancelled, Failed{cell,reason}}` + `label()`；没在跑的格收到结果 → 不记序号且不卡死队列；`tests/notebook_runner.rs` 5 条（遇错继续且三格各占号、遇错即停保留原因、两种策略下中断都停、`Cancelled` 在继续模式也停、误报结果不算数）；`cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **35 passed / 7 套**、0 warning；gates 8/8 PASS（102 文件） | 2026-11-28 |
 | M3-7 | `output/normalize` + `history` | 完成 | 4e334549 | `output/normalize.rs`：`PREFERENCE`（html → svg → png → jpeg → gif → markdown → json → plain，顺序为常量）+ `rank`（MIME 参数不参与排序）+ `pick`（同位次取内核先给的）+ `pick_with_note`（不在优先序的文本型仍可展示并标"非原生渲染"，纯未知二进制返回 `None`）；`history.rs`：`entry_of`/`title_of`（首个非空行去缩进、按字符截 60 + 省略号）/`push`（同代码先移除再插最前、按上限截断、上限 0 按 1）/`record`，去重按代码文本而非标题，不落盘不碰 UI；`tests/output_history.rs` 11 条；`cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **46 passed / 8 套**、0 warning；gates 8/8 PASS（106 文件） | 2026-11-28 |
 | M3-8 | L2 矩阵测试（7 项） | 完成 | 325363fc | `tests/exec_matrix.rs` 7 条同台：保序（同文档 c1→c2→c3、上限 1）、上限（提交即登记 running 2 / queued 1，settle 后归零且三终态齐）、取消、超时（点火 → `Requested(Timeout)` → 停后 `Settled(Timeout)`）、错误（终态 Error 带后端消息）、首批渲染（块位置早于终态且终态是最后一条）、批不中断（runner 驱动一格失败后仍跑下一格）；`Driver::poll_once` 造中间态、`settle` 反复 poll 到队列空（future 收尾时 pump 会续造）；`cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 9 套**、0 warning；gates 8/8 PASS（107 文件） | 2026-11-28 |
-| M4-1 | `panel`（公开字段 0） | 未开始 | — | — | — |
+| M4-1 | `panel`（公开字段 0） | 完成 | c1cc0d84 | `ui/src/panel/{mod 267, state 122, lifecycle 101, dispatch 70}` + `tests/panel.rs` 327 行 20 条：`EditorPanel` 字段全私有（`DocumentId` + `PanelState` + `DocView`/`SessionView`/`SpecView` 位），不持内容与执行状态；`Phase` 三态 + `RevTrace`（`Same`/`Reload`/`Stale`，乱序 rev 整份快照不采信）；`PanelState` 滚动/折叠/书签/结果区高度（非有限值忽略、下限 96px、rev 前进清滚动折叠留书签）；dispatch 装配 `UiState`、按 `Place` 出命令项、`HANDLED` 18 条与 `command::COMMANDS` 双向覆盖；`cargo test -p rds-editor-ui -j 1 --offline` → **20 passed / 0 failed**（首轮 2 红：`sync_doc` 对 `Stale` 仍覆盖 doc、书签集合被测试自己改小，均已改实现/改断言）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（112 文件） | 2026-11-29 |
 | M4-2 | `body` 装配 + `decorations` + `highlight` | 未开始 | — | — | — |
 | M4-3 | `body/fold` + `body/inlay` | 未开始 | — | — | — |
 | M4-4 | `body/colsel`（列编辑 + 光标动画） | 未开始 | — | — | — |
@@ -80,7 +80,7 @@
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
 | M3 | 8/8 PASS（107 文件） | `cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 0 failed（9 套）**；services 192 / 21 套、model 192；L2 矩阵七项同台（`tests/exec_matrix.rs`） | **通过（M3-1…M3-8 全部完成）** | 325363fc | 2026-11-28 |
-| M4 | — | — | 未开始 | — | — |
+| M4 | 8/8 PASS（112 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **20 passed / 0 failed**（M4-1 一组） | **进行中（M4-1 完成；M4-2…M4-12 未开始）** | c1cc0d84 | 2026-11-29 |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
 | M7 | — | — | 未开始 | — | — |
@@ -167,4 +167,7 @@
 | 2026-11-28 | 计划 M3-7 判据只写"MIME 回退顺序正确"，未给顺序 | 由本实现定为常量表 `html → svg → png → jpeg → gif → markdown → json → plain`（`text/plain` 永远垫底），MIME 参数不参与排序 | 同一份内核输出可能在结果卡 / 导出 / 历史预览三处各挑一次；不给唯一顺序就会挑出不一致的结果，"正确"也就无从核对 | 优先序是 `pub const PREFERENCE`，测试断言唯一性与末位；以后接 widget 富类型就在最前插一行 |
 | 2026-11-28 | 历史"写入"包含落盘与去重 | 本层只做内容判据（标题 / 去重 / 上限 / 空代码不记），落盘与读库留给宿主实现 `HistoryPort` | 落盘依赖存储格式与路径（M5 才定），把它塞进 runtime 会让这一层在测试里必须先造一套存储；而且"去重按代码还是按标题"是产品口径，应能独立复算 | `record()` 回报"是否真写入"；M5 的 `HistoryPort` 实现只需照抄 `push` 的口径，不再自行发明去重规则 |
 | 2026-11-28 | MIME 择优只考虑优先序内的类型 | 不在优先序里的**文本型**仍可选（并标"非原生渲染"）；纯未知二进制才返回 `None` | 内核可能给出 `application/x-custom` 之类的文本，直接丢弃等于把可读内容丢了；但也不能假装能原生渲染 | `pick_with_note` 的第二项就是该标记；ui 用它决定加"以文本显示"角标 |
+| 2026-11-29 | 设计 §10.3 的 `panel/mod.rs` 340 行含视图装配，`gpui-kit` 从 M4-1 起就是消费者 | M4-1 只落结构与判据（`EditorPanel` + `PanelState` + `Lifecycle` + `dispatch`），**不实现 `Render`**；`gpui-kit` 暂无消费者，`cargo test -p rds-editor-ui` 报两条 `unused dependency` warning（`editor_model` / `gpui-kit`，后者等 M4-2 引渲染即消） | 渲染必须以"主体装配（内核 `EditorState` + 装饰层顺序）"为前提（M4-2 才落）；先画壳会把"公开字段 0 + 谓词装配 + rev 重载"这三条硬判据推到后面，壳一改判据就得重定 | 不改计划；M4-2 起 `panel/mod.rs` 接 `Render` 时把渲染拆到 `body`，`panel/mod.rs` 仍只持状态与方法 |
+| 2026-11-29 | 设计 §10.3 预算：`panel/mod.rs` 340、`state.rs` 260、`lifecycle.rs` 240、`dispatch.rs` 320 | 实际 267 / 122 / 101 / 70 | 命令标题、谓词真值表、三处位置表已在 M1 `model/command.rs`；`dispatch` 只做「装配 `UiState` → 过滤位置 → 映射动作标签」三步，不再搬旧 `ops.rs` 的文案与模式分支。`PanelState` 只落四类视图状态（滚动 / 折叠 / 书签 / 结果区高度），未把旧 `session.rs` 的会话桥字段搬进来——那是 `SessionStore` 的事 | 四处都远低于预算，是"责任上移 + 单一真相"的直接结果，不是省略实现；若 M4-2 起 `panel/mod.rs` 因渲染装配涨过 500 行，按 `panel/render.rs` 拆 |
+| 2026-11-29 | `sync_doc` 只按"值更新 + rev 判重载"实现 | 首轮实现对 `RevTrace::Stale` 也整份覆盖 `DocView`，被 `rev_未变与倒流的不同结论` 判红；改为 `Stale` 直接返回、整份快照不采信（标题 / 脏点 / rev 都保持） | 乱序外部事件（例如上一个保存的中途回调）带着旧标题回来，会把界面标题倒回去，而 rev 还是旧的——两者矛盾且无从察觉 | 同一口径适用于后续所有"外部快照同步"入口（保存回执、连接状态、LSP 状态）：先按序号判新旧，再过期丢弃 |
 
