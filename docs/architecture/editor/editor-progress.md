@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**22 / 57**
+- 任务完成率：**23 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M2 `services` 进行中（M2-1…M2-8 完成；model 192 条 + services 183 条）**
-- 下一个任务：M2-9（L4 契约一致性测试）
+- 当前阶段：**M2 `services` 完成（M2-1…M2-9；model 192 条 + services 188 条）**
+- 下一个任务：M3-1（`ExecService` 骨架 + `FakeBackend`）
 
 ## 任务台账
 
@@ -36,7 +36,7 @@
 | M2-6 | `kernel`（客户端 + protocol） | 完成 | 8aad79f1 | `services/kernel/{protocol 215, mod 195}`；protocol：MIME 优先级固定（png/jpeg/gif→`RichData::Bytes`、svg/html/markdown/latex/plain/json→`Text`、widget/vdom 不认）、图片 base64 剔空白再解码（坏串只弃该类，plain 兜底仍在）、流只认 stdout/stderr 且空串不产块、错误文本 traceback 逐行（绝不空串）、`TurnEnd` 三态、`interrupt_plan`（signal + Windows → `Restart` 带可读提示）、`parse_message`/`message_value` 走 `JupyterMessage::from_value`/`to_value`（execute_request 往返同形）；mod：`kernel_language_of`、`resolve_kernel`（显式 id > 会话默认 > 首个 ready；`ks:` 缺失报错、旧探测 id 退化、无可用列原因）、`KernelClient`（拒未 ready 启动、记 msg_id、signal 中断不假装成功、input/shutdown/take_events）；ZMQ 客户端仍由 `crates/kernel` 承担（不重写）；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **134 passed / 0 failed**（15 套，新增 protocol 12 + resolve 8）；gates 8/8 PASS（73 文件）；lib warning 0（顺手补 `CatalogCache::generation_of`） | 2026-11-28 |
 | M2-7 | `process` + `job`（Windows 树杀） | 完成 | 74e677c7 | `services/process/{mod 244, job 90}`；`run(RunSpec, code, timeout_ms, Option<CancelProbe>)`：代码走 stdin 写完即关（绕开 Windows 引号与命令行长度上限）、`tokio::join!` 并发收两路再 `wait`（只 `wait` 不收会填满管道死等）、超时/取消 → `job::kill_tree`（Windows `taskkill /PID <pid> /T /F`，判定只认退出码不认本地化文案）+ 补 `start_kill` + 宽限 500ms 补读残余（孙进程继承 stdout 写端时管道可能永不 EOF）；`decode` 如实标「含非 UTF-8 字节」不做编码猜测；`split_chunks` 只在字符边界切；非 Windows 降级文案写明「孙进程可能残留」；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **152 passed / 0 failed**（17 套，新增 job 6 + run 12）；树杀证据：`cmd /C start /b /wait cmd /C loop.cmd` 的孙进程每轮往 `beat.txt` 追加（杀前 >0 字节），到点杀树后 2.5s 内字节数不变；反证：把 taskkill 分支临时改为"直接返回失败"→ 同一测试在 `kill.succeeded` 断言处失败，还原后通过；gates 8/8 PASS（77 文件）；lib warning 0 | 2026-11-28 |
 | M2-8 | `process/env` + `fs` | 完成 | 37dd81f1 | `services/process/env 396` + `services/fs/{mod 131, encoding 195}`；env：`EnvKind` 三档 + `BUILTIN_ENVS`（python/python→py/`-u`、rscript/Rscript/`--vanilla`、rustc），`EnvRecord` 的展示命令 = 实际探测成功的那个（选择器与执行器说同一句话），`EnvCatalog::discover(kernels, custom, probe)` Python 先试内核解释器再试候选、未装则展示首个候选且 `resolve=None`，增删改只做判据（空名/空命令/不存在/内置只读/重复 id 各一句文案），探测全部注入纯回调（目录构造无隐藏 I/O）；fs：`TextEncoding` 五档 `from_setting` 严格匹配、UTF-16 手写 `encode_utf16` 带 BOM（`encoding_rs` 的 `UTF_16LE.encode` 实际吐 UTF-8）、`decode_bytes` 三级 BOM→严格 UTF-8→GBK 兜底、`LineEnding` 归一幂等；`write_text` 同目录临时文件 + `sync_all` + `replace_file`（Windows 目标存在先转 `.bak` 再换、失败还原），`external_modified` 文件消失也算外部变了；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **183 passed / 0 failed**（18 套，新增 process_env 12 + fs_encoding 11 + fs_persist 8）；gates 8/8 PASS（83 文件）；`cargo check -p rds-editor-services -j 1` → 26.15s，warning 0 | 2026-11-28 |
-| M2-9 | L4 契约一致性测试 | 未开始 | — | — | — |
+| M2-9 | L4 契约一致性测试 | 完成 | c49ee971 | `tests/contract_alignment.rs`（176 行，5 条）；① 冻结类型扫描：遍历 `services/src` 全部 .rs，对 24 个冻结名判 `[pub] struct\|enum\|trait\|type <name>`，命中即报「文件:行」——反向证明：临时放 `probe_dup_tmp.rs`（`pub struct EnvInfo`）→ 判红并报 `probe_dup_tmp.rs:2 重复定义 struct EnvInfo`，删除后转绿（日志 `.rds/tmp/probe_m29.txt`）；词法另 6 条正反断言（前缀 `EnvInfoX` / `use …::{EnvInfo}` / 注释都不算）；② 实现方签名对齐：`EnvRecord::info()` 返回值字面赋给 `editor_model::…::EnvInfo`、`EnvPort::list/get` 直接调契约方法（`get` 走默认实现）；③ 七个端口 `&dyn` 可用、六个 DTO `Send + Sync + 'static`；④ installed 真值穿端口（只探到 `py` → python installed/`py`、rustc 未安装）；另补 `impl EnvPort for EnvCatalog`；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **188 passed / 0 failed**（19 套）；gates 8/8 PASS（84 文件） | 2026-11-28 |
 | M3-1 | `ExecService` 骨架 + `FakeBackend` | 未开始 | — | — | — |
 | M3-2 | `queue`（保序 + 并发上限） | 未开始 | — | — | — |
 | M3-3 | `dispatch` + `event` 归一 | 未开始 | — | — | — |
@@ -78,7 +78,7 @@
 |---|---|---|---|---|---|
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
-| M2 | 8/8 PASS（83 文件） | `cargo test -p rds-editor-services -j 1` → 183 passed / 0 failed（18 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-8 期间） | 进行中（M2-1…M2-8 完成，M2-9 未开工） | 37dd81f1 | 2026-11-28 |
+| M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
 | M3 | — | — | 未开始 | — | — |
 | M4 | — | — | 未开始 | — | — |
 | M5 | — | — | 未开始 | — | — |
@@ -148,3 +148,5 @@
 | 2026-11-28 | 设计 §10.5 的 `fs/mod.rs`(320) 含"打开 / 保存 / 另存为（`rfd` 等）" | `fs/mod.rs` 只做读 / 写 / 外部修改检测（131 行）；原生文件对话框（`rfd`）整个移出 services，留 M5 `app/editor_adapter` | 把 `rfd 0.17` 加进 services 会拉 `windows-sys 0.61.2` 全 feature 编译，本机 `rustc` 直接崩：`error: could not compile windows-sys (lib)` + `STATUS_STACK_BUFFER_OVERRUN` / alloc error（当时 Available Physical 5,476 MB、In Use 28,328 MB）。对话框本属宿主层职责（窗口 + 用户交互），services 不应依赖 GUI | services 依赖面去掉 `rfd`（门禁白名单仍保留 `rfd` 项，M5 也不在 services 用）；`cargo check` 26.15s 通过、warning 0；`fs/mod.rs` 因此从 320 行降到 131 行 |
 | 2026-11-28 | 设计 §10.5 的 `process/env.rs` 预算 340 行 | 实际 396（+56） | 除内置三档与解析外，还必须容下：候选回退（`python` 是 Windows Store 桩 → 回退 `py`，回退后版本只探一次）、内核解释器优先、自定义行的增删改五条拒绝判据及各自文案、`installed_builtins` | 责任仍单一（"环境目录：探测结果 → 可执行命令"）；门禁 ⑦ 阈值 500 未触及；探测注入回调，测试不因本机装没装 python 而变色 |
 | 2026-11-28 | 旧 `ports/editor_env.rs` 持 `SystemEnvPort`（自带 `RefCell` 缓存 + `Option<ScriptEnvStore>` 落库） | 新实现只留 `EnvCatalog`（纯判据 + 内存快照），存储与写库由宿主（M5）承担，`discover` 接收 `&[CustomEnvRow]` 只读行 | services 层持有可写存储会把"谁能改环境"这件事藏进一个端口后面；旧实现里 `RESOLVED_ENVS: OnceLock<Mutex<…>>` 全局表也是同一问题的补丁（执行器绕过端口直接读全局） | `EnvCatalog::store` 只在内存里换记录并同步 `resolved`；宿主每次增删改前先读库、改完重新 `discover`（或 `store`）即可，运行期解析始终只有一个入口 |
+| 2026-11-28 | `process/mod.rs` 的私有收尾枚举取名 `Outcome` | 改名 `Terminal`（`Finished`/`TimedOut`/`Cancelled`） | M2-9 的冻结类型扫描把它抓了出来：与 model 的 `result::Outcome` 同名，在 services 里说 "Outcome" 会同时指两个东西 | 纯私有 helper，公开面无变化；M2-9 扫描因此零命中 |
+| 2026-11-28 | 计划 M2-9 判据只写"同一 DTO 两份即失败" | 落成"源码扫描（冻结 24 个名字）+ 编译期类型同一性 + 端口签名对齐"三层，并做反向证明（植入重复定义 → 判红） | 只有编译期断言抓不到"私有同名类型"（如上面的 `Outcome`）；只有扫描抓不到"签名漂移"（同名不同形状） | M5 起新增冻结类型时要把名字加进 `FROZEN_TYPES`；扫描是词法级，`macro_rules!` 里生成的类型抓不到（当前 services 无此用法） |
