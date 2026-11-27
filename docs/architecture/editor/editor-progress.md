@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**26 / 57**
+- 任务完成率：**27 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M3 `runtime` 进行中（M3-1、M3-2、M3-3 完成；model 192 + services 188 + runtime 22）**
-- 下一个任务：M3-4（`cancel` + 超时 + `policy`：撤销三态可读、批量中途失败不影响后续）
+- 当前阶段：**M3 `runtime` 进行中（M3-1…M3-4 完成；model 192 + services 188 + runtime 28）**
+- 下一个任务：M3-5（`backend/{connection,kernel,process}`：后端只经契约调用，不 import 驱动）
 
 ## 任务台账
 
@@ -40,7 +40,7 @@
 | M3-1 | `ExecService` 骨架 + `FakeBackend` | 完成 | 79d01486 | `runtime/exec/{mod, dispatch 145, cancel 56}` + `testing.rs`(FakeBackend) + `tests/exec_submit.rs` 8 条；`submit` 同步返回 `ExecPlan`、跑交宿主注入 `Spawner`（UI 线程无 tokio 上下文，`tokio::spawn` 会 panic）；校验（空代码 / `BackendKind::None` / 未注册 / 不可用）全部在派发前同步拒绝且不留半条登记；同 handle 并发拒绝、跑完才可再提交；Started→Finished 必成对、后端 `Err` 翻成带 elapsed 的 `Outcome::Error` 信封；取消只如实转发（后端拒 → false，不伪造 Cancelled）；`cargo test -p rds-editor-runtime -j 1` → **8 passed / 0 failed**；gates 8/8 PASS（89 文件）；lib warning 0 | 2026-11-28 |
 | M3-2 | `queue`（保序 + 并发上限） | 完成 | 948b851f | `exec/queue.rs`（`Pending`/`Job`/`ahead_of`/`occupied`/`enqueue`/`next_runnable`/`withdraw`）+ 门面改 `Inner{backends: RwLock<...>}`；判据落成**同文档串行**（一次只跑一条：内核有状态、同连接会被抢）+ 跨文档并行到 `max_parallel`（默认 4）；取值即登记、跑完由 future 调 `pump` 接上，队列不停摆；`ahead_of` 取「同文档挡路」与「全局名额溢出」较大值（不相加，避免重复计数）；排队中取消直接从队列撤掉并补 `Finished{Cancelled}`（不补 Started）；`tests/exec_queue.rs` 7 条：c1→c2→c3 严格按序且每还一额只补一条、上限 1 跨文档排队后立刻接上、ahead 0/1/2、撤 c2 后接 c3、排队中重复提交被拒、默认 4 并行第 5 条排队、在跑取消仍随后端受理；`cargo test -p rds-editor-runtime -j 1` → **15 passed / 0 failed**（7 新增 + 8 原）；gates 8/8 PASS（91 文件） | 2026-11-28 |
 | M3-3 | `dispatch` + `event` 归一 | 完成 | e788434c | 契约补 `ChunkSink = Arc<dyn Fn(StreamChunk)+Send+Sync>`，`ExecBackend::run(request, sink)`（冻结面**追认偏离第 6 条**，记录进 `editor-contract-freeze.md` §5）；`exec/event.rs` 三条纯函数：空串块丢弃（空行保留）、终态信封 document/handle 以请求为准 + elapsed 缺失补编排侧耗时、错误消息为空补 `EMPTY_ERROR`；`dispatch` 造 sink 时带关闸 `AtomicBool`（先关闸再落 Finished，收流线程迟到块丢弃）；`FakeBackend` 加 `streaming`/`retain_sink`/`failing_blank`；4 个实现点同步改签名（services `ConnectionExecutor` 不产生块、model 两个伪装后端）；`tests/exec_events.rs` 7 条（顺序、空串、三后端形状逐项相同、失败同形、空原因兜底、抄错文档以请求为准、迟到块丢弃）；`cargo test -p rds-editor-runtime -j 1` → **22 passed**；model 192、services 188；gates 8/8 PASS（93 文件） | 2026-11-28 |
-| M3-4 | `cancel` + 超时 + `policy` | 未开始 | — | — | — |
+| M3-4 | `cancel` + 超时 + `policy` | 完成 | c6cc399d | `exec/cancel.rs` 加 `CancelState::{Idle, Requested(cause), Settled(cause)}` + `Timeout{after, alarm}` + `Alarm` 注入型闹钟；`ExecRuntime::cancel_state(&handle)` / `with_timeout`；`exec/policy.rs` `BatchPolicy::{ContinueOnError, StopOnError}` + `BatchAction`（失败按策略、取消一律停、其余继续）+ `from_stop_on_failure`；`State` 增取消记账（开跑前清旧口径、收尾仅在终态真为 `Cancelled` 时翻 `Settled`、否则清掉）；`tests/exec_cancel_policy.rs` 6 条（三态推进、拒绝不留假象、排队取消记 Settled、超时先记账后等后端、超时未停回 Idle、批量六项断言）；`cargo test -p rds-editor-runtime -j 1` → **28 passed**；gates 8/8 PASS（95 文件） | 2026-11-28 |
 | M3-5 | `backend/{connection,kernel,process}` | 未开始 | — | — | — |
 | M3-6 | `notebook/runner` + `session` | 未开始 | — | — | — |
 | M3-7 | `output/normalize` + `history` | 未开始 | — | — | — |
@@ -158,4 +158,6 @@
 | 2026-11-28 | 后端表按 M3-1 形态是 `HashMap` 字段，`with_backend(mut self)` 用 `Arc::get_mut(...).expect(...)` | 改 `RwLock<HashMap<...>>`：`with_backend(self)` 写锁插入、`pump` 每轮取一份快照 | 门禁 ⑤ 把生产 `expect` 判红（`exec/mod.rs:107`）；且运行期热切后端（M5 换连接 / 内核）本就需要能改表 | 门禁 ⑤ 回到 0；锁序变成"先表后状态、各取各的不交叉持有"；`backend_snapshot` 只克隆几个 Arc |
 | 2026-11-28 | 契约 `ExecBackend::run(request)` 只交 `Envelope`，M3-1 已把 `ExecEvent::Chunk` 记为能力缺口并留待拍板 | M3-3 采纳推荐方案：`run(request, sink: ChunkSink)`，`ChunkSink = Arc<dyn Fn(StreamChunk) + Send + Sync>`；记入冻结面**追认偏离第 6 条** | 借用型 sink 会让进程读管道 / 内核收 ZMQ 无法 spawn（收流线程比 future 活得久）；把 sink 塞进 `ExecRequest` 会让它失去 `Clone`/`PartialEq`（请求是测试里的 DTO 断言对象） | 四个实现点同步改签名；表格后端（`ConnectionExecutor`）显式不产生块；`tests/exec_events.rs` 用 `retain_sink` 验证"结束之后迟到块被丢弃"的关闸真的生效 |
 | 2026-11-28 | 计划 M3-3 判据写「进度 / 首批 / 追加 / 错误 / 结束」五种形态 | 事件形状只有 `Started` / `Chunk` / `Finished` 三种；**"首批 / 追加"不打标**，由 ui 按"这一格此前有没有块"自行判断 | `ExecEvent::Chunk` 没有区分字段（加字段等于再造一次契约变更）；而 ui 侧判断首批只需要"我这条句柄此前收过几个块"，本就该它自己记 | 归一后"三种后端形状一致"可用序列逐项比对（`tests/exec_events.rs` 对 Connection / Kernel / Process 各跑一次，形状与文本都断言相等） |
+| 2026-11-28 | 超时按常规写法用 `tokio::time::timeout` 包住后端 future | 改为注入型闹钟 `Alarm = Fn(Duration, Box<dyn FnOnce()>)`：`Timeout{alarm}` 由宿主提供，测试用手动触发器 | `submit` 从 UI 线程调、`tests/` 里也没有 tokio 运行时；future 里用 tokio 定时器会 panic（"there is no reactor running"）。包 future 还会让"到点之后后端到底停没停"变得不可观测 | app 侧传 `tokio::spawn(async { sleep(d); fire() })`；编排层不替后端编造终态，到点只记 `Requested(Timeout)` 并请求中断 |
+| 2026-11-28 | "取消三态"原只写"三态可读"，未定义第三态含义 | 定为 `Idle` / `Requested(原因)` / `Settled(原因)`；**收尾时只有终态真是 `Cancelled` 才翻 `Settled`**，否则清回 `Idle` | 超时到点但后端照跑完（拒绝受理）时，若照旧记 `Settled(Timeout)`，界面会写"超时已终止"而进程其实还在——这是编造事实 | 界面文案随之确定："正在中断…" / "超时，正在终止…" / `StopCause::label()`；`tests/exec_cancel_policy.rs` 用"停不下来的后端"把这条钉住 |
 
