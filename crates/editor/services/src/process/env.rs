@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use editor_model::contract::svc::EnvInfo;
+use editor_model::contract::svc::{EnvInfo, EnvPort};
 use rds_kernel::{KernelLanguage, KernelSpec};
 
 /// 环境种类（内置三种；自定义环境也归到其中一类，决定用哪种候选探测）
@@ -367,6 +367,14 @@ impl EnvCatalog {
             Some(existing) => *existing = record,
             None => self.records.push(record),
         }
+    }
+}
+
+/// 契约端口实现（M2-9 签名对齐）：`get` 走 `EnvPort` 的默认 list 内 find，不另写一份兜底；
+/// 渲染路径只读内存快照，`list` 是纯计算、不触发探测。
+impl EnvPort for EnvCatalog {
+    fn list(&self) -> Vec<EnvInfo> {
+        self.records.iter().map(EnvRecord::info).collect()
     }
 }
 

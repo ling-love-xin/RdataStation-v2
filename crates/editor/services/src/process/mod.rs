@@ -125,22 +125,22 @@ pub async fn run(
             child.wait().await
         };
         tokio::select! {
-            _ = wait_cancel(cancelled.clone()) => Outcome::Cancelled,
+            _ = wait_cancel(cancelled.clone()) => Terminal::Cancelled,
             result = timeout(Duration::from_millis(timeout_ms.max(1)), io) => match result {
-                Ok(status) => Outcome::Finished(status),
-                Err(_) => Outcome::TimedOut,
+                Ok(status) => Terminal::Finished(status),
+                Err(_) => Terminal::TimedOut,
             },
         }
     };
 
     let mut kill = None;
     let (exit_code, timed_out, cancelled_flag) = match end {
-        Outcome::Finished(status) => {
+        Terminal::Finished(status) => {
             let status = status
                 .map_err(|error| ContractError::new(format!("等待子进程失败：{error}")))?;
             (status.code(), false, false)
         }
-        Outcome::TimedOut => {
+        Terminal::TimedOut => {
             kill = Some(
                 terminate(
                     &mut child,
@@ -153,7 +153,7 @@ pub async fn run(
             );
             (None, true, false)
         }
-        Outcome::Cancelled => {
+        Terminal::Cancelled => {
             kill = Some(
                 terminate(
                     &mut child,
@@ -183,9 +183,9 @@ pub async fn run(
     })
 }
 
-/// 三种收尾
+/// 三种收尾（私有：特意不叫 `Outcome`，免得和 `result::Outcome` 撞名）
 #[derive(Debug)]
-enum Outcome {
+enum Terminal {
     Finished(std::io::Result<std::process::ExitStatus>),
     TimedOut,
     Cancelled,
