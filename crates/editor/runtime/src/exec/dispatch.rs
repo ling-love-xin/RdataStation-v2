@@ -1,20 +1,23 @@
-// 责任: 一次提交的派发——校验、选后端、登记、产出"要跑的 future"；队列与并发上限不在本文件（M3-2）。
+// 责任: 单次派发——提交前校验、把一条"轮到跑"的执行变成 future、以及取消的两条分支。
+// 队列与并发上限不在这里（`queue.rs`）：本文件假设交进来的 job 已经占好名额。
 //
-// 为什么把"校验"与"跑"分成两步：校验失败要同步返回给调用方（空代码 / 没执行器 / 不可用都
-// 不该排队再失败），而跑是异步的；只有校验全过才占一个 `running` 名额。
+// 为什么校验要在入队前做：空代码 / 没执行器 / 后端不可用都属于"现在就知道跑不起来"，
+// 不该排进队列再失败；而且校验失败不留任何登记，界面也不会闪一下"排队中"。
 //
 // 事件口径：`Started` 一定先于 `Finished`，且**必然是最后一条**——后端返回 `Err` 也翻成
 // `Outcome::Error` 的信封，界面永远有一个终态可等（不会出现"按钮一直转"）。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Instant;
 
-use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecBackend};
+use editor_model::contract::exec::{ExecBackend, ExecEvent, ExecHandle, ExecRequest};
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, Outcome};
 use editor_model::session::BackendKind;
 
-use crate::exec::{RunKey, Running, State};
+use crate::exec::queue::Job;
+use crate::exec::{lock, pump, RunKey};
 
 /// 后端种类的中文名（错误文案里说人话，不打印枚举）
 pub fn backend_label(kind: BackendKind) -> &'static str {
@@ -26,19 +29,11 @@ pub fn backend_label(kind: BackendKind) -> &'static str {
     }
 }
 
-/// 校验通过后待跑的一次执行
-pub struct Prepared {
-    pub plan: ExecPlan,
-    /// 由宿主 spawner 发起；跑完会自行落事件并释放名额
-    pub future: BoxFuture<'static, ()>,
-}
-
-/// 校验 + 登记；失败时状态不变（不留半条登记）
-pub(crate) fn prepare(
-    request: ExecRequest,
+/// 提交前能查出来的失败：一次查完，文案各自说清楚"该去做什么"
+pub(crate) fn validate(
+    request: &ExecRequest,
     backends: &HashMap<BackendKind, Arc<dyn ExecBackend>>,
-    state: &Arc<Mutex<State>>,
-) -> Result<Prepared, ContractError> {
+) -> Result<(), ContractError> {
     if request.is_empty() {
         return Err(ContractError::new("没有可执行内容：代码是空的"));
     }
@@ -49,7 +44,7 @@ pub(crate) fn prepare(
             "这条会话没有绑定执行器：先选一个连接 / 内核 / 解释器",
         ));
     }
-    let backend = backends.get(&kind).cloned().ok_or_else(|| {
+    let backend = backends.get(&kind).ok_or_else(|| {
         ContractError::new(format!(
             "没有注册{}后端：宿主尚未装配它",
             backend_label(kind)
@@ -61,65 +56,66 @@ pub(crate) fn prepare(
             backend_label(kind)
         )));
     }
+    Ok(())
+}
 
-    let key: RunKey = (request.document().clone(), request.handle().to_string());
-    let token = crate::exec::cancel::CancelToken::new();
-    let plan = {
-        let mut guard = lock(state);
-        if guard.running.contains_key(&key) {
-            return Err(ContractError::new(format!(
-                "同一条 {} 已经在执行：等它结束，或先取消它",
-                request.handle()
-            )));
-        }
-        guard.running.insert(
-            key.clone(),
-            Running {
-                token: token.clone(),
-                backend: kind,
-            },
-        );
-        // M3-1 直接派发；排队数由 M3-2 的队列给出
-        ExecPlan::new(kind, 0)
-    };
-
-    let state = Arc::clone(state);
+/// 造出"跑这一条"的 future：名额已在 `queue::next_runnable` 里登记，本函数只管跑与收尾
+pub(crate) fn start(job: Job, inner: Arc<crate::exec::Inner>) -> BoxFuture<'static, ()> {
+    let Job { request, backend } = job;
     let document = request.document().clone();
     let claim = request.handle().to_string();
-    let future: BoxFuture<'static, ()> = Box::pin(async move {
-        lock(&state).push(ExecEvent::Started {
+    let key: RunKey = (document.clone(), claim.clone());
+    let document_text = document.as_str().to_string();
+
+    Box::pin(async move {
+        lock(&inner.state).push(ExecEvent::Started {
             document: document.clone(),
             handle: claim.clone(),
         });
 
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let outcome = match backend.run(request).await {
             Ok(envelope) => envelope,
             Err(error) => Envelope::new(
-                document.as_str(),
+                document_text.as_str(),
                 claim.as_str(),
                 Some(started.elapsed().as_millis() as u64),
                 Outcome::Error(error.message().to_string()),
             ),
         };
 
-        let mut guard = lock(&state);
-        guard.push(ExecEvent::Finished { envelope: outcome });
-        guard.release(&key);
-    });
+        {
+            let mut guard = lock(&inner.state);
+            guard.push(ExecEvent::Finished { envelope: outcome });
+            guard.release(&key);
+        }
 
-    Ok(Prepared { plan, future })
+        // 名额刚还回去：立刻把下一条拉起来（否则队列会一直停着，等下一次 submit 才动）
+        pump(&inner);
+    })
 }
 
-/// 取消一条：没在跑 → 不受理；在跑但后端拒绝 → 不受理（照实说"停不下来"）
-pub(crate) fn cancel(
-    handle: &ExecHandle,
-    backends: &HashMap<BackendKind, Arc<dyn ExecBackend>>,
-    state: &Arc<Mutex<State>>,
-) -> bool {
+/// 取消：还没开跑的直接从队列撤掉并补一条终态；在跑的交给后端，后端说停不下来就照实返回 false
+pub(crate) fn cancel(handle: &ExecHandle, inner: &Arc<crate::exec::Inner>) -> bool {
     let key: RunKey = (handle.document().clone(), handle.key().to_string());
+
+    {
+        let mut guard = lock(&inner.state);
+        if let Some(request) = crate::exec::queue::withdraw(&mut guard, &key) {
+            guard.push(ExecEvent::Finished {
+                envelope: Envelope::new(
+                    request.document().as_str(),
+                    request.handle(),
+                    None,
+                    Outcome::Cancelled,
+                ),
+            });
+            return true;
+        }
+    }
+
     let running = {
-        let guard = lock(state);
+        let guard = lock(&inner.state);
         guard
             .running
             .get(&key)
@@ -128,7 +124,8 @@ pub(crate) fn cancel(
     let Some((kind, token)) = running else {
         return false;
     };
-    let accepted = backends
+    let accepted = inner
+        .backend_snapshot()
         .get(&kind)
         .map(|backend| backend.cancel(handle))
         .unwrap_or(false);
@@ -136,9 +133,4 @@ pub(crate) fn cancel(
         token.request();
     }
     accepted
-}
-
-/// 互斥锁的唯一取法：被毒化（某线程 panic）时取回内部数据继续，不把 UI 一起拖崩
-pub(crate) fn lock(state: &Arc<Mutex<State>>) -> std::sync::MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
