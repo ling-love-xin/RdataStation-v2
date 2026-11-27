@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**27 / 57**
+- 任务完成率：**28 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M3 `runtime` 进行中（M3-1…M3-4 完成；model 192 + services 188 + runtime 28）**
-- 下一个任务：M3-5（`backend/{connection,kernel,process}`：后端只经契约调用，不 import 驱动）
+- 当前阶段：**M3 `runtime` 进行中（M3-1…M3-5 完成；model 192 + services 192 + runtime 30）**
+- 下一个任务：M3-6（`notebook/{runner,session}`：run all / 中断 / 跳过失败三路径有测试）
 
 ## 任务台账
 
@@ -41,7 +41,7 @@
 | M3-2 | `queue`（保序 + 并发上限） | 完成 | 948b851f | `exec/queue.rs`（`Pending`/`Job`/`ahead_of`/`occupied`/`enqueue`/`next_runnable`/`withdraw`）+ 门面改 `Inner{backends: RwLock<...>}`；判据落成**同文档串行**（一次只跑一条：内核有状态、同连接会被抢）+ 跨文档并行到 `max_parallel`（默认 4）；取值即登记、跑完由 future 调 `pump` 接上，队列不停摆；`ahead_of` 取「同文档挡路」与「全局名额溢出」较大值（不相加，避免重复计数）；排队中取消直接从队列撤掉并补 `Finished{Cancelled}`（不补 Started）；`tests/exec_queue.rs` 7 条：c1→c2→c3 严格按序且每还一额只补一条、上限 1 跨文档排队后立刻接上、ahead 0/1/2、撤 c2 后接 c3、排队中重复提交被拒、默认 4 并行第 5 条排队、在跑取消仍随后端受理；`cargo test -p rds-editor-runtime -j 1` → **15 passed / 0 failed**（7 新增 + 8 原）；gates 8/8 PASS（91 文件） | 2026-11-28 |
 | M3-3 | `dispatch` + `event` 归一 | 完成 | e788434c | 契约补 `ChunkSink = Arc<dyn Fn(StreamChunk)+Send+Sync>`，`ExecBackend::run(request, sink)`（冻结面**追认偏离第 6 条**，记录进 `editor-contract-freeze.md` §5）；`exec/event.rs` 三条纯函数：空串块丢弃（空行保留）、终态信封 document/handle 以请求为准 + elapsed 缺失补编排侧耗时、错误消息为空补 `EMPTY_ERROR`；`dispatch` 造 sink 时带关闸 `AtomicBool`（先关闸再落 Finished，收流线程迟到块丢弃）；`FakeBackend` 加 `streaming`/`retain_sink`/`failing_blank`；4 个实现点同步改签名（services `ConnectionExecutor` 不产生块、model 两个伪装后端）；`tests/exec_events.rs` 7 条（顺序、空串、三后端形状逐项相同、失败同形、空原因兜底、抄错文档以请求为准、迟到块丢弃）；`cargo test -p rds-editor-runtime -j 1` → **22 passed**；model 192、services 188；gates 8/8 PASS（93 文件） | 2026-11-28 |
 | M3-4 | `cancel` + 超时 + `policy` | 完成 | c6cc399d | `exec/cancel.rs` 加 `CancelState::{Idle, Requested(cause), Settled(cause)}` + `Timeout{after, alarm}` + `Alarm` 注入型闹钟；`ExecRuntime::cancel_state(&handle)` / `with_timeout`；`exec/policy.rs` `BatchPolicy::{ContinueOnError, StopOnError}` + `BatchAction`（失败按策略、取消一律停、其余继续）+ `from_stop_on_failure`；`State` 增取消记账（开跑前清旧口径、收尾仅在终态真为 `Cancelled` 时翻 `Settled`、否则清掉）；`tests/exec_cancel_policy.rs` 6 条（三态推进、拒绝不留假象、排队取消记 Settled、超时先记账后等后端、超时未停回 Idle、批量六项断言）；`cargo test -p rds-editor-runtime -j 1` → **28 passed**；gates 8/8 PASS（95 文件） | 2026-11-28 |
-| M3-5 | `backend/{connection,kernel,process}` | 未开始 | — | — | — |
+| M3-5 | `backend/{connection,kernel,process}` | 完成（kernel 部分并入 M3-6） | 388700af | 落点调整：门禁 ② 不给 runtime 依赖 services，适配层只能待 services（与 `sql/executor.rs` 的 Connection 后端同处），新增 `services/src/backend/{mod,process}.rs`；`process/mod.rs` 加 `run_streaming`（边读边推**到换行的段落**给 sink，`run` 原样保留；切块只在换行处，无换行段落 8KB 时退到最近字符边界 `char_boundary_cut`，GBK 整段交付；两路各一份读缓冲避免 `select!` 二次可变借用；收尾沿用 `DRAIN_GRACE` + 树杀并把残余喂回 pump）；`ProcessBackend::new(timeout_ms)` 映射：Cancelled / 超时 Error / 非零退出 Error(stderr 尾 400 字) / 有输出 Stream（文本与 sink 一致）/ 空输出 Message；取消只翻本句柄的 `Arc<AtomicBool>`，未开跑返回 false；**进程目标不拦空代码**（RunSpec 自带程序与参数），runtime `dispatch::validate` 同步改为只对连接 / 内核目标拦空语句；`tests/backend_process.rs` 4 条 + `tests/exec_process_empty_code.rs` 2 条；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **192 passed / 21 套**、`cargo test -p rds-editor-runtime -j 1` → **30 passed / 6 套**；gates 8/8 PASS（99 文件） | 2026-11-28 |
 | M3-6 | `notebook/runner` + `session` | 未开始 | — | — | — |
 | M3-7 | `output/normalize` + `history` | 未开始 | — | — | — |
 | M3-8 | L2 矩阵测试（7 项） | 未开始 | — | — | — |
@@ -160,4 +160,7 @@
 | 2026-11-28 | 计划 M3-3 判据写「进度 / 首批 / 追加 / 错误 / 结束」五种形态 | 事件形状只有 `Started` / `Chunk` / `Finished` 三种；**"首批 / 追加"不打标**，由 ui 按"这一格此前有没有块"自行判断 | `ExecEvent::Chunk` 没有区分字段（加字段等于再造一次契约变更）；而 ui 侧判断首批只需要"我这条句柄此前收过几个块"，本就该它自己记 | 归一后"三种后端形状一致"可用序列逐项比对（`tests/exec_events.rs` 对 Connection / Kernel / Process 各跑一次，形状与文本都断言相等） |
 | 2026-11-28 | 超时按常规写法用 `tokio::time::timeout` 包住后端 future | 改为注入型闹钟 `Alarm = Fn(Duration, Box<dyn FnOnce()>)`：`Timeout{alarm}` 由宿主提供，测试用手动触发器 | `submit` 从 UI 线程调、`tests/` 里也没有 tokio 运行时；future 里用 tokio 定时器会 panic（"there is no reactor running"）。包 future 还会让"到点之后后端到底停没停"变得不可观测 | app 侧传 `tokio::spawn(async { sleep(d); fire() })`；编排层不替后端编造终态，到点只记 `Requested(Timeout)` 并请求中断 |
 | 2026-11-28 | "取消三态"原只写"三态可读"，未定义第三态含义 | 定为 `Idle` / `Requested(原因)` / `Settled(原因)`；**收尾时只有终态真是 `Cancelled` 才翻 `Settled`**，否则清回 `Idle` | 超时到点但后端照跑完（拒绝受理）时，若照旧记 `Settled(Timeout)`，界面会写"超时已终止"而进程其实还在——这是编造事实 | 界面文案随之确定："正在中断…" / "超时，正在终止…" / `StopCause::label()`；`tests/exec_cancel_policy.rs` 用"停不下来的后端"把这条钉住 |
+| 2026-11-28 | 设计 §10.4 把三类后端的适配层写在 `runtime/backend/{connection,kernel,process}.rs` | 落点改为 `services/src/backend/{mod,process}.rs`（Connection 仍在 `sql/executor.rs`）；runtime 不新增 backend 目录 | 门禁 ② 的依赖白名单不给 runtime 依赖 services 的权限（否则成环）；适配层要写 `ExecBackend` 实现就要碰 `process::run_streaming`，那在 services | runtime 只认 `Arc<dyn ExecBackend>`，装配由宿主（M5 `app/editor_adapter`）把 services 的实现注册进去；设计 §10.4 的 runtime 表需在 M6 收口时改述 |
+| 2026-11-28 | M3-1 的派发前校验一刀切：代码为空就拒绝 | 改为只对"内容就是语句"的目标拦空代码（连接 / 内核）；进程目标放行 | 进程的程序与参数在 `RunSpec` 里、代码走 stdin，`cmd /C echo hi` 这类请求的代码本来就是空的，一刀切会把合法进程目标误杀 | `dispatch::validate` 判 `ExecTarget::Process` 例外；`tests/exec_process_empty_code.rs` 两条同时钉住"进程放行 / 连接空语句仍拒" |
+| 2026-11-28 | 流式输出按"每读一块就推一块" | 只在**换行处**切块推送；无换行的段落长到 8KB 时退到最近字符边界（整段不是合法 UTF-8 如 GBK 就整段交付） | 在字节处硬切会把 UTF-8 汉字切两半（`split_chunks` 注释就是为这个写的）；每次只解一个新块又要把状态拆成"已推 / 未推"两份 | 代价写明：一条没有换行的超长输出（进度条类）会攒到进程结束才显示；`tests/backend_process.rs` 断言 sink 收到的文本与信封 `Stream` 完全一致 |
 
