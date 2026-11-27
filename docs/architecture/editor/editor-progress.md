@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**16 / 57**
+- 任务完成率：**17 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M2 `services` 进行中（M2-1 / M2-2 完成；model 189 条 + services 55 条）**
-- 下一个任务：M2-3（`sql/channel` + `executor` + `federation`）
+- 当前阶段：**M2 `services` 进行中（M2-1 / M2-2 / M2-3 完成；model 192 条 + services 83 条）**
+- 下一个任务：M2-4（`sql/metadata` + `sql/completion`）
 
 ## 任务台账
 
@@ -30,9 +30,7 @@
 | M1-10 | L1 测试套 + 契约冻结 | 完成 | b07d1ab0 | `lang/quick_open.rs` 357 行（预算 300，+57 记于此）+ `tests/quick_open.rs` 14 条 + `tests/public_surface.rs` 13 条；`cargo test -p rds-editor-model -j 1` → **189 passed / 0 failed**，各套合计 0.14s；gates 8/8 PASS（43 文件）；冻结文档 `editor-contract-freeze.md`（23 文件公开面 + 5 条追认偏离） | 2026-11-28 |
 | M2-1 | `lsp/client` + `positions` + `caps` | 完成 | ffd761e8 | `services/lsp/{positions 87, framing 120, caps 68, client 277}`（均低于预算）；`cargo test -p rds-editor-services -j 1` → **33 passed / 0 failed**（positions 9 + framing 11 + caps/client 13）；gates 8/8 PASS（51 文件）；新增依赖仅 `serde_json` | 2026-11-28 |
 | M2-2 | `lsp/launch` + 池化（`Off` 语义与四态可观测） | 完成 | 4ca55829 | `services/lsp/{launch 237, mod 303}`（launch 低于预算 340、mod +3 记偏离）；四态 `Off/Starting/Ready/Degraded`、启动幂等、首选失败即时换回退、退避耗尽落 Degraded 且自动触发回 `Exhausted`、事件按 uri 认领、最后文档关闭回 `Off`；`cargo test -p rds-editor-services -j 1` → **55 passed / 0 failed**（+launch 9 +hub 13）；gates 8/8 PASS（54 文件） | 2026-11-28 |
-| M2-1 | `lsp/client` + `positions` + `caps` | 未开始 | — | — | — |
-| M2-2 | `lsp/launch` + 池化（`Off` 语义） | 未开始 | — | — | — |
-| M2-3 | `sql/channel` + `executor` + `federation` | 未开始 | — | — | — |
+| M2-3 | `sql/channel` + `executor` + `federation` | 完成 | 73460c15 | `services/sql/{channel 173, executor 159, federation 298, mod 9}`；三通道可用性（菜单/状态栏/切换提示）与写源库拒绝共用一份文案，语句类型判据走 `rds_sql::SqlEngine::parse_and_route`；`ConnectionExecutor` 实现 `ExecBackend`（四道门 + `Envelope` 装填 + 按 handle 取消），真正发语句由宿主注入的 `SqlGateway` 承担；联邦源组装走 `engine::duckdb::federation::registry` 纯函数（别名去重/主源/未参与说明/错误归属/历史摘要）；`ExecChannel` 抽到零依赖 `crates/exec-channel`（model 只留 `pub use` 出口，shell 不再依赖 `editor_model`）；`cargo test -p rds-editor-services -j 1 -- --test-threads=1` → **83 passed / 0 failed**（lsp 55 + channel 7 + executor 10 + federation 11）；`cargo test -p rds-editor-model -j 1` → **192 passed / 0 failed**；gates 8/8 PASS（63 文件）；`cargo check -p rds-workbench-shell -j 1` → Finished 2.97s，warning 0 | 2026-11-28 |
 | M2-4 | `sql/metadata` + `completion` | 未开始 | — | — | — |
 | M2-5 | `sql/format`（格式化 + 转译） | 未开始 | — | — | — |
 | M2-6 | `kernel`（客户端 + protocol） | 未开始 | — | — | — |
@@ -80,7 +78,7 @@
 |---|---|---|---|---|---|
 | M0 | 7/7 PASS（干净态）；反证探针 7/7 FAIL（①②③④⑤⑥⑦ 全部触发过） | 无（本阶段无逻辑） | **通过** | 60b749b7 | 2026-11-28 |
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
-| M2 | — | — | 未开始 | — | — |
+| M2 | 8/8 PASS（63 文件） | `cargo test -p rds-editor-services -j 1` → 83 passed / 0 failed；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-3 期间） | 进行中（M2-1…M2-3 完成，M2-4…M2-9 未开工） | 73460c15 | 2026-11-28 |
 | M3 | — | — | 未开始 | — | — |
 | M4 | — | — | 未开始 | — | — |
 | M5 | — | — | 未开始 | — | — |
@@ -120,3 +118,10 @@
 | 2026-11-28 | 入站消息只有"应答 / 通知"两类 | 新增 `MessageId`（数字或字符串）与第四类 `Incoming::Request`（服务端反向请求） | LSP 允许服务端发 `workspace/configuration` 这类**反向请求**且 id 可为字符串；只认应答/通知会把反向请求当通知丢掉，对端永久等应答，表现为功能"半死" | client 的入站分类从 3 类变 4 类；带 id 但类型非法的请求直接报错，不静默降级为通知 |
 | 2026-11-28 | 设计 §10.3 给 `lsp/mod.rs` 的预算是 300 行 | 实际 303 行 | 四态状态机 + 回退/退避/uri 认领已压到极限，再拆会把"一个状态机"拆成两个互相查询的文件 | +3 行，无拆分；launch 仍独立成文件（237 行 < 340） |
 | 2026-11-28 | 位置换算测试预期"汉字 2 个 UTF-16 单元" | 汉字是 BMP 字符，占 **1 个单元 / 3 个字节**；首轮 3 条测试因该预期写错而红，已按实现改正 | 我对 UTF-16 的记忆错了一档（只有 emoji 等非 BMP 字符才是 2 单元） | 结论不变（换算仍只有一处实现）；`lsp_positions.rs` 的 9 条用例现在是汉字 / emoji / CRLF / 越界 / 代理对中间五类边界 |
+| 2026-11-28 | `ExecChannel` 按设计 §10.2 落在 `editor_model/channel.rs` 内定义 | 定义移到新顶层 crate `crates/exec-channel`（`rds-exec-channel`，零依赖、86 行），model 内 `channel.rs` 只留 9 行 `pub use` 出口 | `crates/workbench_shell` 的 360 处引用也要读它，而 shell 依赖 gpui-kit、不能依赖 `editor_model`（门禁 ②「对外单一入口」）；定义只能有一份，否则两处口径分叉 | 设计 §2 依赖图 / §10.2 表需补该 crate；全仓多出第二个零依赖基础 crate（与 `rds-ids` 同理），`Cargo.toml` members 与 `[workspace.dependencies]` 各加一行 |
+| 2026-11-28 | 设计 §10.3 的 `sql/executor.rs` 在 services 内直接发 SQL | `ConnectionExecutor` 只做门控 + 计时 + 装 `Envelope` + 代理取消，发语句交给注入的 `SqlGateway` 端口 | 契约层的 `ConnectionPort` 只有 `is_connected/ensure_connected/dialect`，没有执行方法；驱动实例在宿主（app）手里，services 不应持有连接对象 | 设计 §10.3 需补 `SqlGateway` 一行；`tests/sql_executor.rs` 用伪装 gateway + 伪连接端口驱动，无需真实数据库 |
+| 2026-11-28 | `sql/federation` 直接搬运旧文案 | 空清单文案改为「还没有可用作联邦源的连接：先绑定一条连接，或在项目里把它登记为分析源」；`FederationHistory` 用 `capture(plan, snapshot)` 关联函数而不是 `impl From` | 旧文案指向已被移除的「高级里开启 DuckDB 直连」开关，照搬会给用户指一条不存在的路；`From` 实现会被 clippy 判 `should_implement_trait` 系列的语义争议 | 文案与现状一致；历史摘要仍是 `{db_type, sources}` 两字段，仅调用方式变了 |
+| 2026-11-28 | `services` 依赖只列设计 §10.3 表内那几项 | 加 `rds-sql`（语句类型判据）与 `engine`（联邦登记纯函数） | 写源库判据要认 `Insert/Update/Delete/Ddl`，自带 SQL 解析不现实；别名 `sanitize_alias`/`unique_alias`/`FederatedSource::new` 已在引擎里，重写一份必分叉 | 语句判据走 `rds_sql`（非 `engine::sql`，避免把 duckdb 拉进 services 的编译面）；联邦只调引擎纯函数、不建会话；门禁白名单相应加两项 |
+| 2026-11-28 | `sql/channel.rs` 预算 420、`executor.rs` 380、`federation.rs` 340 | 实际 173 / 159 / 298 | 三处都把"真 IO"留在端口后面（gateway、连接、引擎会话），services 侧只剩判据与装配 | 均低于预算且单一责任清楚；若 M2-4 把结果集上限/分段取数接进来，`executor.rs` 先到 380 需拆 `executor/limits.rs` |
+| 2026-11-28 | 本机 `target/` 下的 build script 按常规清理 | `proc-macro2 v1.0.107` 的 build script 在 D: 上必失败：`Failed to clean up …\out\probe: 目录不是空的 (os error 145)`，导致 `cargo check -p rds-workbench-shell` 反复红 | 本机 D: 盘删除被静默拦截（`[IO.File]::Delete`/`Remove-Item` 报成功但文件仍在），build script 每次重建 `out/probe` 再删必失败；改名 `out` 无效（脚本重建后再删） | 只把 `target\debug\build\proc-macro2` 单目录 junction 到 `C:\rds-pm2`（已生效，`cargo check` 2.97s 通过）；**不得**把整个 `build` 或 `target` 指到 C:（曾因此把 C: 占满到 0.00GB，已回滚）。后续若别的 build script 撞同一错误，照此单目录 junction 处理 |
+| 2026-11-28 | 清理 `*.lock` 时按「`.git` 是目录」处理 | 本工作树的 `.git` 是 **gitfile**（指向 `…\.git\worktrees\RdataStation-v2-editor`），`Get-ChildItem -LiteralPath '.git' -Filter '*.lock'` 返回的是该文件本身，误把它改名为 `.git.bak040602`，git 全线报 "not a git repository" | 脚本按普通仓库假设写；`-Filter` 对叶子文件不生效 | 已改名还原（`git rev-parse` 恢复正常，tip 仍 `1286c99c`）；之后 lock 清理改为先解析 gitfile 的 `gitdir:` 再在真实 gitdir 内改名 |

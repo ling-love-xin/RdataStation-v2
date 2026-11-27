@@ -60,7 +60,8 @@
 依赖方向（编译期断言，见 §12 L5）：
 
 - `rds-ids` → 标准库（**零依赖**）：`DocumentId` 的唯一定义点；`workbench_shell` / `result_panel` / 编辑器四个 crate 共用同一份文档身份
-- `rds-editor-model` → `rds-ids` + 标准库 + `serde` / `serde_json` + `lsp-types`（仅 DTO，不含客户端）
+- `rds-exec-channel` → 标准库（**零依赖**）：`ExecChannel` 三通道枚举的唯一定义点；`workbench_shell`（360 处引用）与编辑器四个 crate 共用
+- `rds-editor-model` → `rds-ids` + `rds-exec-channel` + 标准库 + `serde` / `serde_json` + `lsp-types`（仅 DTO，不含客户端）
   （`serde_json` 只用于 `.rdsnote` 的「先看 version 再选形状」分派，见 §10.2 `cell.rs`）
 - `rds-editor-ui` → `rds-editor-model` + `gpui-kit`；**不依赖 runtime、不依赖 services、不依赖任何 DB 驱动**
 - `rds-editor-runtime` → `rds-editor-model`；不依赖 GPUI、不依赖 DB 驱动
@@ -71,6 +72,11 @@
 `DocumentId` 在编辑器之外已有 127 处引用（`result_panel` / `workbench`），而 `workbench_shell` 依赖 gpui-kit ——
 若 model 反向依赖它，`model 无 GPUI` 这条不变量当场破产；若在 model 里再定义一份，就是规则 ⑥ 明令禁止的同形 DTO。
 零依赖小 crate 是唯一同时满足"单一真相"与"依赖只向下"的落点（3 个测试，编译 &lt; 0.3s）。
+
+`rds-exec-channel` 同理（`ExecChannel` 在 `workbench_shell` 有 360 处引用 / 52 个文件）：
+shell 依赖 gpui-kit，不能依赖 `rds-editor-model`；而 §12 L5 的「对外单一入口」断言禁止外部直接 use 编辑器内部模块，
+所以在 model 里定义、由 shell 反向引用这条路也走不通。定义搬进零依赖 crate，model 侧只留 `channel.rs` 一行出口，
+将来换层也只需改这一处（对应 §10.2 的 `channel.rs` 行）。
 
 **为什么不是其它切法**（论证，非偏好）：
 
@@ -297,6 +303,7 @@ M6 删掉旧包后，`crates/editor/` 下只剩 `model / ui / runtime / services
 |---|---|---|---|
 | `lib.rs` | 模块出口，无 `pub use` 兼容层 | 60 | `lib.rs` |
 | `ids.rs` | 编辑器自有标识：`PanelId` / `LangId` / `CommandId` / `ConnRef` / `KernelRef`；`DocumentId` 由 `pub use ids::DocumentId` 引出（**定义点在 `crates/ids`，此处不得再定义**） | 160 | `core/model.rs` 部分 |
+| `channel.rs` | `ExecChannel` 出口：`pub use exec_channel::ExecChannel`（**定义点在 `crates/exec-channel`，此处不得再定义**；单独成文件是为了换层只改一处） | 20 | `workbench_shell/model.rs` 片段 |
 | `spec/mod.rs` | `Shape` / `DocSpec` 构造器与不变量断言 | 260 | `core/model.rs:19-79` |
 | `spec/preset.rs` | `general` / `sql` / `analysis` 三预设（纯数据，仅创建期用） | 180 | `core/model.rs:167-236` 重写 |
 | `session.rs` | `SessionBind` / `ExecTarget` / `Presentation` / `RunSpec`（进程运行规格：程序 + 参数 + 工作目录 + 环境）/ 默认值表 / 非法组合拒绝 | 380 | 新增（替代 `connection_binding`） |
@@ -382,7 +389,7 @@ M6 删掉旧包后，`crates/editor/` 下只剩 `model / ui / runtime / services
 |---|---|---|---|
 | `lib.rs` | 出口 | 40 | — |
 | `sql/channel.rs` | 三通道（本地加速 / 联邦 / 默认源）+ 写源库拦截判据 | 420 | `exec/channel.rs` + `support/project.rs` |
-| `sql/executor.rs` | `SqlExecutor` 实现（`contract::exec` 的 Connection 后端数据面） | 380 | `ports/editor_exec/*` |
+| `sql/executor.rs` | `ConnectionExecutor` 实现（`contract::exec` 的 Connection 后端数据面）：门控 → 计时 → 装 `Envelope` → 取消转发；**发语句不在 services**——由宿主注入的 `SqlGateway` 端口承担（`contract::exec` 的 `ConnectionPort` 没有执行方法，驱动实例在 app 手里） | 380 | `ports/editor_exec/*` |
 | `sql/federation.rs` | 联邦源适配 | 340 | `ports/editor_exec/federation.rs`(496) |
 | `sql/metadata.rs` | 方言 / schema / 表 / 列元数据 | 360 | `support/sources.rs` + `support/connection.rs` |
 | `sql/completion.rs` | 补全数据源（缓存 / TTL / 预热 / 实时内省回落） | 460 | `ports/editor_completion.rs`(1250) 精简 |
