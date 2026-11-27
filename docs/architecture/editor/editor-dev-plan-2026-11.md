@@ -35,7 +35,7 @@
 **门禁 7 条**（脚本逐条实现）：
 
 1. `ui`/`model` 中 `"sql"|"analysis"|"general"` 字面串做分支 → 0（白名单：`spec/preset.rs`、测试夹具）
-2. 依赖方向：`editor-ui` 的 `Cargo.toml` 不含 `rds-editor-runtime`、`duckdb`、`database`、`engine`；`rds-editor-model` 不含 `gpui`、`tokio`
+2. 依赖方向：`editor-ui` 的 `Cargo.toml` 不含 `rds-editor-runtime`、`duckdb`、`database`、`engine`；`rds-editor-model` 不含 `gpui`、`tokio`；**除 `rds-app` 外任何 crate 不得依赖 `editor_*`**（依赖表与 `use` 两条都查）
 3. `block_on(` 在 `ui`/`model` → 0
 4. 硬编码颜色（`rgb(`/`rgba(`/`#RRGGBB`/`0x` 颜色常量）→ 0
 5. `unwrap(`/`expect(` 只允许出现在白名单文件

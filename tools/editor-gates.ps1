@@ -22,10 +22,10 @@ $ErrorActionPreference = 'Stop'
 $AllowListPath = Join-Path $Root 'tools/editor-gates-allow.txt'
 
 $crates = [ordered]@{
-    model    = 'crates/editor-model'
-    ui       = 'crates/editor-ui'
-    runtime  = 'crates/editor-runtime'
-    services = 'crates/editor-services'
+    model    = 'crates/editor/model'
+    ui       = 'crates/editor/ui'
+    runtime  = 'crates/editor/runtime'
+    services = 'crates/editor/services'
 }
 
 # 依赖白名单（键 = 各 crate 的 [package].name；值 = 允许出现在 [dependencies] 的依赖键）
@@ -111,6 +111,54 @@ foreach ($k in $crates.Keys) {
     if ($bad.Count -gt 0) { $dirFail2 += "$pkgName 出现未允许依赖: $($bad -join ', ')" }
 }
 if ($dirFail2.Count -gt 0) { Add-Fail ('② 依赖方向: ' + ($dirFail2 -join ' | ')) }
+
+# ② 之二：对外只有"一个编辑器"。除 app（唯一装配点）外，任何 crate 都不得声明
+# editor_model / editor_ui / editor_runtime / editor_services 依赖 —— 否则外部看到的就是
+# 四个散装的编辑器，而不是一个模块。workbench 只许经 app 的 adapter 触达。
+$editorPkgDirs = @(
+    'crates/editor/model', 'crates/editor/ui', 'crates/editor/runtime', 'crates/editor/services'
+) | ForEach-Object { (Join-Path $Root $_).Replace('\', '/') }
+$surface = @()
+foreach ($toml in (Get-ChildItem -LiteralPath (Join-Path $Root 'crates') -Recurse -Filter 'Cargo.toml' -File)) {
+    $full = $toml.FullName.Replace('\', '/')
+    $inEditor = $false
+    foreach ($d in $editorPkgDirs) { if ($full.StartsWith($d + '/')) { $inEditor = $true } }
+    if ($inEditor) { continue }
+    $lines = Read-Lines $toml.FullName
+    $name = $null
+    $section = ''
+    foreach ($line in $lines) {
+        if ($line -match '^\s*\[(.+)\]\s*$') { $section = $Matches[1].Trim(); continue }
+        if ($section -eq 'package' -and $line -match '^name\s*=\s*"([^"]+)"') { $name = $Matches[1] }
+    }
+    if ($name -eq 'rds-app') { continue }
+    $section = ''
+    foreach ($line in $lines) {
+        if ($line -match '^\s*\[(.+)\]\s*$') { $section = $Matches[1].Trim(); continue }
+        if ($section -eq 'dependencies' -and $line -match '^(editor_model|editor_ui|editor_runtime|editor_services)(\.[A-Za-z0-9_-]+)?\s*=') {
+            $surface += ("$name → " + (Get-RelPath $toml.FullName))
+        }
+    }
+}
+if ($surface.Count -gt 0) {
+    Add-Fail ('② 对外单一入口: 只有 rds-app 可以依赖 editor_*，实际: ' + ($surface -join ' | '))
+}
+
+# ② 之三：源码层同样收口 —— `use editor_{model,ui,runtime,services}::` 只允许出现在
+# crates/app/src 下（装配层），别处出现就是外部 crate 伸手进了编辑器内部。
+$useHits = @()
+foreach ($f in (Get-ChildItem -LiteralPath (Join-Path $Root 'crates') -Recurse -Filter '*.rs' -File)) {
+    $rel = Get-RelPath $f.FullName
+    if ($rel -like 'crates/app/*') { continue }
+    if ($rel -like 'crates/editor/model/*' -or $rel -like 'crates/editor/ui/*' -or
+        $rel -like 'crates/editor/runtime/*' -or $rel -like 'crates/editor/services/*') { continue }
+    foreach ($m in (Select-String -LiteralPath $f.FullName -Pattern 'use editor_(model|ui|runtime|services)::' -AllMatches -Encoding utf8)) {
+        $useHits += "${rel}:$($m.LineNumber)"
+    }
+}
+if ($useHits.Count -gt 0) {
+    Add-Fail ("② 对外单一入口(源码): 编辑器内部模块被外部 use " + $useHits.Count + " 处: " + ($useHits -join ', '))
+}
 
 # ---------------------------------------------------------------- ③ block_on
 $hits3 = @()

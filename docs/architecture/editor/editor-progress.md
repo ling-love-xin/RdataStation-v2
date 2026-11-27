@@ -7,7 +7,7 @@
 
 - 任务完成率：**4 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M0 完成**
+- 当前阶段：**M0 完成（结构微调已收口：四 crate 收进 `crates/editor/`）**
 - 下一个任务：M1-1（`ids` + `doc` + `store`）
 
 ## 任务台账
@@ -94,3 +94,4 @@
 | 2026-11-28 | M0-1「四 crate 全部登记进 workspace.dependencies」 | 只登记 `editor_model`；另三个留注释、M5-1 补三行 | cargo 的 `unused_workspace_dependencies` 对"无成员消费"的表项报 warn，M0 阶段 ui/runtime/services 尚无消费者 | 不改计划；M5-1 明确要求补齐三行，届时 `app` 成为消费者，警告自动消失 |
 | 2026-11-28 | 台账与实现「同一 commit」 | 拆成两个 commit（`60b749b7` 实现、本 commit 台账） | 台账要写 M0 的 commit 号，同一 commit 内写不出来 | 不改流程；后续台账更新仍随当轮 commit，只有需要引用前一个 commit 号时才拆 |
 | 2026-11-28 | 门禁脚本一次写成 | 首版 ② 漏判 `dep.workspace = true`（正则未含点号），反证探针暴露后修复 | 手写解析器容易只匹配到 `dep = {}` 一种写法 | 已修；这也是"门禁必须做反证测试"的直接证据，已写进计划 §12 |
+| 2026-11-28 | 四 crate 平铺在 `crates/` 下（M0-1 原样） | 收进 `crates/editor/{model,ui,runtime,services}`；旧包留在 `crates/editor/` 原位，M6 整包删除 | 用户反馈"四个骨架看着是散的，应该是一个" | 布局已改、门禁 ② 增加"对外单一入口"两条断言（依赖表 + `use`），反证各触发一次；M6 删除旧包后目录里只剩一个 `editor` |

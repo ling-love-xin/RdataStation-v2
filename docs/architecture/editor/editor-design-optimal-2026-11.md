@@ -261,16 +261,28 @@ pub struct CommandSpec {
 
 ### 10.1 工作区布局
 
+**一个模块，四个编译单元。** 物理上收在一个目录，编译与增量是四份；对外只暴露一个面。
+
 ```
 crates/
-  editor-model/        # 契约与纯逻辑，无 GPUI、无 tokio、无 DB
-  editor-ui/           # 唯一 UI crate（GPUI 视图）
-  editor-runtime/      # 执行编排（tokio，无 GPUI）
-  editor-services/     # 外部能力实现（DB / LSP 进程 / 内核 / 进程 / 文件）
-  app/                 # 装配：editor_wiring.rs（预设构造 + 注入 + 键位）
-  workbench/           # 面板登记与 Dock；只经 app 提供的 adapter 触达编辑器
-  result_panel/        # 独立产品面（不改）
+  editor/                    # 编辑器模块（唯一入口目录）
+    model/                   # 契约与纯逻辑，无 GPUI、无 tokio、无 DB
+    ui/                      # 唯一 UI crate（GPUI 视图）
+    runtime/                 # 执行编排（tokio，无 GPUI）
+    services/                # 外部能力实现（DB / LSP 进程 / 内核 / 进程 / 文件）
+    Cargo.toml, src/, tests/, README.md
+                             # ↑ 迁移期残留：旧 rds-editor（包名不变，M6 整包删除）
+  app/                       # 装配：editor_wiring.rs（预设构造 + 注入 + 键位）
+  workbench/                 # 面板登记与 Dock；只经 app 提供的 adapter 触达编辑器
+  result_panel/              # 独立产品面（不改）
 ```
+
+两条与"看起来像一个"有关的硬约束（门禁 ② 的第三、四条断言）：
+
+1. **依赖面收口**：除 `rds-app`（唯一装配点）外，任何 crate 都不得在 `[dependencies]` 里出现 `editor_model` / `editor_ui` / `editor_runtime` / `editor_services`。
+2. **源码面收口**：`use editor_{model,ui,runtime,services}::` 只允许出现在 `crates/app/` 下。外部要编辑器做事，只能走 `app` 的 `editor_adapter`（`open_document` / `run_all` / `focus` / `reveal_document`）。
+
+M6 删掉旧包后，`crates/editor/` 下只剩 `model / ui / runtime / services` 四个子 crate——目录里只有一个 `editor`，不再平铺四条。
 
 ### 10.2 `rds-editor-model`（生产 ≤ 5.8k，测试 ~3.2k）
 
