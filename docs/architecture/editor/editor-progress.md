@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**8 / 57**
+- 任务完成率：**9 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M1 进行中（M1-1～M1-4 完成，model 测试 38 条）**
-- 下一个任务：M1-5（`text`：偏移/行列/区间/选区规范化，含列选择数据侧）
+- 当前阶段：**M1 进行中（M1-1～M1-5 完成，model 测试 52 条）**
+- 下一个任务：M1-6（`fold` + `indent`）
 
 ## 任务台账
 
@@ -22,7 +22,7 @@
 | M1-2 | `spec` + `spec/preset` | 完成 | f593a40e | `cargo test -p rds-editor-model -j 1` → 27 passed / 0 failed（10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 28 文件） | 2026-11-29 |
 | M1-3 | `session`（SessionBind/ExecTarget/Presentation） | 完成 | f572172f | 同上；9 格合法组合矩阵全枚举，非法组合在构造期返回 `BindError` | 2026-11-29 |
 | M1-4 | `cell` + `.rdsnote` schema | 完成 | 5d2ea14e | `cargo test -p rds-editor-model -j 1` → 38 passed / 0 failed（11+10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 29 文件） | 2026-11-28 |
-| M1-5 | `text`（偏移/行列/选区规范化） | 未开始 | — | — | — |
+| M1-5 | `text`（偏移/行列/选区规范化） | 完成 | 34474320 | `cargo test -p rds-editor-model -j 1` → 52 passed / 0 failed（14+11+10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 30 文件）；`text.rs` 206 行 | 2026-11-28 |
 | M1-6 | `fold` + `indent` | 未开始 | — | — | — |
 | M1-7 | `command` + `lang`（profile / registry） | 未开始 | — | — | — |
 | M1-8 | `contract`（exec / lsp / svc） | 未开始 | — | — | — |
