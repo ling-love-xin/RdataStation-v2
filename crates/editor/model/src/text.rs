@@ -127,6 +127,15 @@ impl LineIndex {
         LineCol::new(line as u32, col)
     }
 
+    /// 字节偏移 → 行号（只做二分、不算列；折叠与装饰这类"按行处理"的场景用这个）
+    ///
+    /// 偏移超出文本长度时返回最后一行（`starts[0]` 恒为 `0`，二分结果至少为 1，不会下溢）。
+    pub fn line_of(&self, offset: usize) -> u32 {
+        self.starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1) as u32
+    }
+
     /// 行/列 → 字节偏移；列超出该行长度时夹到行尾（"按列跳"不越界）
     pub fn line_col_to_offset(&self, text: &str, pos: LineCol) -> Option<usize> {
         let range = self.line_content(text, pos.line)?;
