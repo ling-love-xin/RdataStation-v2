@@ -17,11 +17,12 @@ use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::ids::DocumentId;
 use editor_model::session::BackendKind;
 
-use self::cancel::CancelToken;
+use self::cancel::{CancelToken, Timeout};
 
 pub mod cancel;
 pub mod dispatch;
 pub mod event;
+pub mod policy;
 pub mod queue;
 
 /// 默认全局并发上限：一台机器同时跑起来的内核 / 连接不会太多；4 条够"两个窗口 + 一条查询 +
@@ -43,6 +44,8 @@ pub(crate) struct State {
     events: Vec<ExecEvent>,
     running: HashMap<RunKey, Running>,
     queues: BTreeMap<DocumentId, VecDeque<queue::Pending>>,
+    /// 取消记账：只留三态，收尾后仍保留原因（结果面板要写"为什么停了"）
+    cancels: HashMap<RunKey, cancel::CancelState>,
     max_parallel: usize,
 }
 
@@ -52,6 +55,7 @@ impl State {
             events: Vec::new(),
             running: HashMap::new(),
             queues: BTreeMap::new(),
+            cancels: HashMap::new(),
             max_parallel: max_parallel.max(1),
         }
     }
@@ -68,6 +72,31 @@ impl State {
     pub(crate) fn queued_total(&self) -> usize {
         self.queues.values().map(VecDeque::len).sum()
     }
+
+    /// 开跑前清掉上一条的口径（同一格重复执行不该继承旧的"已中断"）
+    pub(crate) fn clear_cancel(&mut self, key: &RunKey) {
+        self.cancels.remove(key);
+    }
+
+    /// 已发出中断请求（后端还没停）
+    pub(crate) fn mark_requested(&mut self, key: &RunKey, cause: cancel::StopCause) {
+        if !matches!(self.cancels.get(key), Some(cancel::CancelState::Settled(_))) {
+            self.cancels
+                .insert(key.clone(), cancel::CancelState::Requested(cause));
+        }
+    }
+
+    /// 这条执行收尾：把 Requested 翻成 Settled；没请求过的不记账
+    pub(crate) fn mark_settled(&mut self, key: &RunKey) {
+        if let Some(cancel::CancelState::Requested(cause)) = self.cancels.get(key).copied() {
+            self.cancels
+                .insert(key.clone(), cancel::CancelState::Settled(cause));
+        }
+    }
+
+    pub(crate) fn cancel_state(&self, key: &RunKey) -> cancel::CancelState {
+        self.cancels.get(key).copied().unwrap_or_default()
+    }
 }
 
 /// 内部共享体：future 跑完要靠它继续拉起下一条，所以整块可克隆。
@@ -76,12 +105,21 @@ pub(crate) struct Inner {
     backends: RwLock<HashMap<BackendKind, Arc<dyn ExecBackend>>>,
     spawner: Arc<Spawner>,
     state: Arc<Mutex<State>>,
+    /// 超时设置（M3-4）：`None` = 不设超时，跑多久算多久
+    timeout: RwLock<Option<Timeout>>,
 }
 
 impl Inner {
     /// 取一份后端表快照：条目只有几种、克隆的只是 Arc，比"持锁读表再持锁改状态"的锁序风险划算
     pub(crate) fn backend_snapshot(&self) -> HashMap<BackendKind, Arc<dyn ExecBackend>> {
         self.backends
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn timeout_setting(&self) -> Option<Timeout> {
+        self.timeout
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -102,6 +140,7 @@ impl ExecRuntime {
                 backends: RwLock::new(HashMap::new()),
                 spawner,
                 state: Arc::new(Mutex::new(State::new(DEFAULT_MAX_PARALLEL))),
+                timeout: RwLock::new(None),
             }),
         }
     }
@@ -110,6 +149,22 @@ impl ExecRuntime {
     pub fn with_parallelism(self, limit: usize) -> Self {
         lock(&self.inner.state).max_parallel = limit.max(1);
         self
+    }
+
+    /// 设一条超时：到点先记 `Requested(Timeout)` 并请求后端中断，终态仍等后端交（不伪造）
+    pub fn with_timeout(self, timeout: Timeout) -> Self {
+        *self
+            .inner
+            .timeout
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(timeout);
+        self
+    }
+
+    /// 取消三态：`Idle` / `Requested(原因)` / `Settled(原因)`
+    pub fn cancel_state(&self, handle: &ExecHandle) -> cancel::CancelState {
+        let key: RunKey = (handle.document().clone(), handle.key().to_string());
+        lock(&self.inner.state).cancel_state(&key)
     }
 
     /// 装 / 换一个后端；同种类后加覆盖先加（替换实现而不改调用方）。

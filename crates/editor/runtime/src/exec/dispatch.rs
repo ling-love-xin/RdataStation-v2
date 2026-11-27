@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use editor_model::contract::exec::{ExecBackend, ExecEvent, ExecHandle, ExecRequest};
+use editor_model::contract::exec::{ExecBackend, ExecHandle, ExecRequest};
 use editor_model::contract::{BoxFuture, ContractError};
-use editor_model::result::{Envelope, Outcome, StreamChunk};
+use editor_model::result::{Envelope, Outcome, ResultKind, StreamChunk};
 use editor_model::session::BackendKind;
 
 use crate::exec::event;
@@ -64,7 +64,7 @@ pub(crate) fn validate(
 /// 造出"跑这一条"的 future：名额已在 `queue::next_runnable` 里登记，本函数负责开始 / 途中输出 /
 /// 收尾三件事，以及"结束之后不再接受块"的那道闸。
 pub(crate) fn start(job: Job, inner: Arc<crate::exec::Inner>) -> BoxFuture<'static, ()> {
-    let Job { request, backend } = job;
+    let Job { request, backend, token } = job;
     let document = request.document().clone();
     let claim = request.handle().to_string();
     let key: RunKey = (document.clone(), claim.clone());
@@ -86,6 +86,27 @@ pub(crate) fn start(job: Job, inner: Arc<crate::exec::Inner>) -> BoxFuture<'stat
         })
     };
 
+    // 开跑前清掉上一条的口径：同一格重复执行不该继承旧的"已中断"
+    lock(&inner.state).clear_cancel(&key);
+
+    // 超时（M3-4）：到点先记账再请求后端；闹钟是注入的，测试里可以手动点火
+    if let Some(timeout) = inner.timeout_setting() {
+        let state = Arc::clone(&inner.state);
+        let backend = Arc::clone(&backend);
+        let token = token.clone();
+        let alarm_key = key.clone();
+        let alarm_handle = ExecHandle::new(document.clone(), claim.clone());
+        (timeout.alarm)(
+            timeout.after,
+            Box::new(move || {
+                lock(&state).mark_requested(&alarm_key, crate::exec::cancel::StopCause::Timeout);
+                if backend.cancel(&alarm_handle) {
+                    token.request();
+                }
+            }),
+        );
+    }
+
     Box::pin(async move {
         lock(&inner.state).push(event::started(&document, &claim));
 
@@ -96,9 +117,19 @@ pub(crate) fn start(job: Job, inner: Arc<crate::exec::Inner>) -> BoxFuture<'stat
         // 先关闸（块不再进事件流），再落终态
         open.store(false, Ordering::Release);
         let finished = event::finished(&document, &claim, elapsed, result);
+        let cancelled = finished
+            .envelope()
+            .map(|envelope| envelope.kind() == ResultKind::Cancelled)
+            .unwrap_or(false);
         {
             let mut guard = lock(&inner.state);
             guard.push(finished);
+            // 真的停下了才记"已收尾"；超时到了但后端照跑完，就清掉，免得界面假称"已终止"
+            if cancelled {
+                guard.mark_settled(&key);
+            } else {
+                guard.clear_cancel(&key);
+            }
             guard.release(&key);
         }
 
@@ -114,14 +145,20 @@ pub(crate) fn cancel(handle: &ExecHandle, inner: &Arc<crate::exec::Inner>) -> bo
     {
         let mut guard = lock(&inner.state);
         if let Some(request) = crate::exec::queue::withdraw(&mut guard, &key) {
-            guard.push(ExecEvent::Finished {
-                envelope: Envelope::new(
+            guard.push(event::finished(
+                request.document(),
+                request.handle(),
+                None,
+                Ok(Envelope::new(
                     request.document().as_str(),
                     request.handle(),
                     None,
                     Outcome::Cancelled,
-                ),
-            });
+                )),
+            ));
+            // 它本来就没跑：直接记成"已收尾"，不再有 Requested 阶段
+            guard.mark_requested(&key, crate::exec::cancel::StopCause::User);
+            guard.mark_settled(&key);
             return true;
         }
     }
@@ -143,6 +180,7 @@ pub(crate) fn cancel(handle: &ExecHandle, inner: &Arc<crate::exec::Inner>) -> bo
         .unwrap_or(false);
     if accepted {
         token.request();
+        lock(&inner.state).mark_requested(&key, crate::exec::cancel::StopCause::User);
     }
     accepted
 }

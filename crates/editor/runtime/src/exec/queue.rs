@@ -38,6 +38,8 @@ impl Pending {
 pub(crate) struct Job {
     pub request: ExecRequest,
     pub backend: Arc<dyn ExecBackend>,
+    /// 取消位：编排层在超时闹钟与用户取消时都要用它，所以随 job 一起交出去
+    pub token: CancelToken,
 }
 
 /// 该文档有没有在跑的（同文档串行的判据）
@@ -113,6 +115,7 @@ pub(crate) fn next_runnable(
     Some(Job {
         request: pending.request,
         backend,
+        token: pending.token,
     })
 }
 
