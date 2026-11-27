@@ -110,6 +110,14 @@ impl CatalogCache {
         now_ms.saturating_sub(entry.loaded_at_ms) <= self.ttl_ms
     }
 
+    /// 某连接当前快照来自哪一代（`None` = 没有条目）
+    ///
+    /// 调用方拿它判断"我手里这份目录和缓存里的是不是同一次载入"：代际不同就不必重复
+    /// 写回 / 重复刷新菜单，代际相同才说明两边看到的是同一份数据。
+    pub fn generation_of(&self, conn_id: &str) -> Option<u64> {
+        self.entries.get(conn_id).map(|entry| entry.generation)
+    }
+
     /// 申请一次载入：返回本次代际；`None` = 不必载（新鲜，或同一连接已在载）
     pub fn begin_load(&mut self, conn_id: &str, now_ms: i64) -> Option<u64> {
         if matches!(self.lookup(conn_id, now_ms), Lookup::Fresh(_)) {

@@ -22,6 +22,15 @@ engine.workspace = true
 # M2-5：`sql/format.rs` 的 `options_from_settings` 把设置页落盘值（`settings::model::SqlFormat`）
 # 翻译成引擎选项。只读这个结构体，不读写配置文件——设置持久化仍归宿主。
 settings.workspace = true
+# M2-6：`kernel/` 把 rds-kernel 的 ZMQ 会话包成客户端、把 Jupyter 报文翻成模型载荷。
+# 客户端本身不重写：四通道 / 签名 / connection file 都在 rds-kernel（`crates/kernel`）。
+rds-kernel.workspace = true
+jupyter-protocol.workspace = true
+# M2-6：`kernel/protocol.rs` 解 `image/png` 这类 base64 载荷成字节（UI 的 loader 只吃字节）。
+base64.workspace = true
+# M2-6：`kernel/mod.rs::take_events` 交出的事件流就是 `tokio::sync::mpsc::UnboundedReceiver`
+# （`rds_kernel::KernelSession` 的决定）。得声明，否则没法写出返回类型。
+tokio.workspace = true
 
 [dev-dependencies]
 # 无：JSON 断言复用上面的 serde_json

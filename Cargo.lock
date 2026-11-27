@@ -8502,11 +8502,15 @@ dependencies = [
 name = "rds-editor-services"
 version = "0.2.14"
 dependencies = [
+ "base64 0.22.1",
+ "jupyter-protocol",
  "rds-editor-model",
  "rds-engine",
+ "rds-kernel",
  "rds-settings",
  "rds-sql",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

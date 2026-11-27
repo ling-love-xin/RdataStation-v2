@@ -11,6 +11,8 @@
 // M2-1 落地：lsp（positions / framing / caps / client）
 // M2-2 落地：lsp（launch + 池化）
 // M2-3 落地：sql（channel / executor）
+// M2-6 落地：kernel（protocol + 客户端封装）
 
+pub mod kernel;
 pub mod lsp;
 pub mod sql;

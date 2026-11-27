@@ -37,6 +37,7 @@ fn missing_and_expired_are_both_misses() {
 
     let generation = cache.begin_load("c1", 1000).expect("未载过就必须开载");
     assert_eq!(cache.commit("c1", generation, catalog_with("t", "id"), 1000), Commit::Accepted);
+    assert_eq!(cache.generation_of("c1"), Some(generation), "快照记得自己是哪一代");
     assert!(matches!(cache.lookup("c1", 1000), Lookup::Fresh(_)));
 
     // TTL 边界：恰好 TTL 内仍新鲜，多 1ms 就过期
