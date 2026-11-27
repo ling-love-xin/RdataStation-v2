@@ -1,5 +1,361 @@
-// 责任: 定义命令表 CommandSpec（id / 标题 / 谓词 / 动作）与 SpecView·UiState 只读视图。
+// 责任: 命令表——`CommandSpec{id,title,when,action,places}` 一张表，训练"哪些命令在当前状态可用"；
+// 工具栏、右键菜单、命令面板都由它**声明式**生成，UI 不得自己攒按钮、也不得自己判可见性。
+//
+// 边界（设计 §8）：
+//   - 谓词只读 [`SpecView`]（由 `DocSpec` 派生的可用字段）与 [`UiState`]（只读 / 脏 / 有选区 /
+//     有结果 / 执行器是否存在 / 语言服务是否可用），**不看模式标签**——模式是创建期的组合，
+//     运行期能力全部派生（不变量 1）。
+//   - 谓词是纯函数指针：没有闭包、没有捕获，可在单测里逐条枚举真值表。
+//   - `action` 只是**稳定标签**，不引用任何 GUI 动作类型：ui 的 dispatch 把标签映射成具体动作。
+//     标签齐全性由 M4 的 dispatch 全覆盖 + 一条断言保证（model 这一层没有 UI 可用枚举）。
+//   - 结果网格的命令（复制单元格 / 提交改动 …）**不在本表**：它们是第二个 key context，
+//     定义随 `result_panel`，不属于编辑器面板。
 
-// 状态: M0 骨架，仅占位；实现见开发计划 M1-7。
-// 预算 320 行（设计文档 §8）。判据：工具栏、右键菜单、命令面板全部由这一张表生成，
-// 不得各自维护可见性判定。
+use crate::ids::CommandId;
+use crate::session::BackendKind;
+use crate::spec::Shape;
+
+/// 命令的展示位置（同一张表驱动三个入口）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Place {
+    /// 面板工具栏
+    Toolbar,
+    /// 右键菜单
+    Menu,
+    /// 命令面板（`Ctrl+Shift+P` 式）
+    Palette,
+}
+
+/// 命令要落到哪个处理器（ui dispatch 的稳定标签，不是 GUI 动作类型名）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionRef(&'static str);
+
+impl ActionRef {
+    pub const fn new(tag: &'static str) -> Self {
+        Self(tag)
+    }
+
+    pub const fn tag(self) -> &'static str {
+        self.0
+    }
+}
+
+/// 由 `DocSpec` 派生的可用字段（谓词的左半边输入）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpecView {
+    pub shape: Shape,
+    pub lang: crate::ids::LangId,
+    /// 该语言能不能行注释（能不能注释是语言能力，不是模式能力）
+    pub can_line_comment: bool,
+    /// 该语言有没有进程运行候选（有才谈得上"用 Python 运行"）
+    pub has_runnable: bool,
+}
+
+/// 派生自注册表的一步：把 `DocSpec` 与它的 `LangProfile` 合成谓词输入
+impl SpecView {
+    pub const fn new(shape: Shape, lang: crate::ids::LangId) -> Self {
+        Self {
+            shape,
+            lang,
+            can_line_comment: false,
+            has_runnable: false,
+        }
+    }
+
+    /// 从语言档案补齐能力位（`None` = 语言没注册过：能力位全假，命令自然置灰）
+    pub fn with_profile(mut self, profile: Option<&crate::lang::LangProfile>) -> Self {
+        if let Some(profile) = profile {
+            self.can_line_comment = profile.comment.has_line();
+            self.has_runnable = profile.runs_as_process();
+        }
+        self
+    }
+}
+
+/// 面板当前状态（谓词的右半边输入）
+///
+/// 由 ui 的 dispatch 在每次渲染前装配（M4）；**不是**面板状态的权威副本——权威在
+/// `panel::state`，这里只带谓词需要的几个位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UiState {
+    pub read_only: bool,
+    pub dirty: bool,
+    pub has_selection: bool,
+    pub has_result: bool,
+    /// 当前会话的执行器种类（`None` = 只读，不能执行）
+    pub exec: Option<BackendKind>,
+    /// 语言服务当前是否可用（`Off` / 未就绪 / 降级都算不可用）
+    pub lsp_ready: bool,
+}
+
+/// 一条命令
+#[derive(Clone, Copy)]
+pub struct CommandSpec {
+    pub id: CommandId,
+    pub title: &'static str,
+    /// 纯谓词：`true` = 可点
+    pub when: fn(&SpecView, &UiState) -> bool,
+    pub action: ActionRef,
+    pub places: &'static [Place],
+}
+
+impl std::fmt::Debug for CommandSpec {
+    /// 谓词是函数指针，打印成 `<fn>`（`{:?}` 只用于测试失败信息与日志）
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandSpec")
+            .field("id", &self.id.as_str())
+            .field("title", &self.title)
+            .field("when", &"<fn>")
+            .field("action", &self.action.tag())
+            .field("places", &self.places)
+            .finish()
+    }
+}
+
+impl CommandSpec {
+    pub fn enabled(&self, spec: &SpecView, ui: &UiState) -> bool {
+        (self.when)(spec, ui)
+    }
+
+    pub fn in_place(&self, place: Place) -> bool {
+        self.places.contains(&place)
+    }
+}
+
+// ---------------------------------------------------------------- 谓词表
+//
+// 全部是"看状态位"的纯函数。命名即语义，测试逐条枚举真值表（见 tests/command_table.rs）。
+
+/// 永远可点（打开 / 关闭面板这类不依赖文档状态）
+pub fn always(_: &SpecView, _: &UiState) -> bool {
+    true
+}
+
+/// 可编辑（非只读）
+pub fn editable(_: &SpecView, ui: &UiState) -> bool {
+    !ui.read_only
+}
+
+/// 有改动（保存才可点）
+pub fn dirty_and_editable(_: &SpecView, ui: &UiState) -> bool {
+    !ui.read_only && ui.dirty
+}
+
+/// 有执行器（执行命令的硬前提）
+pub fn has_exec(_: &SpecView, ui: &UiState) -> bool {
+    ui.exec.is_some()
+}
+
+/// 有执行器且可编辑（执行前要不要先落内容由 runtime 决定，这里只管按钮亮不亮）
+pub fn runnable(_: &SpecView, ui: &UiState) -> bool {
+    ui.exec.is_some() && !ui.read_only
+}
+
+/// 有结果（导出 / 对比这类针对结果的命令）
+pub fn has_result(_: &SpecView, ui: &UiState) -> bool {
+    ui.has_result
+}
+
+/// 语言服务可用（签名帮助 / 类型信息这类）
+pub fn lsp_ready(_: &SpecView, ui: &UiState) -> bool {
+    ui.lsp_ready
+}
+
+/// 语言允许行注释（`Ctrl+/`）
+///
+/// **不要求选区**：光标停在某行上时 `Ctrl+/` 就作用那一行（与 VSCode / DataGrip 一致）——
+/// 把"有选区"写进谓词会让最常见的用法（点一下、按一下）变成置灰。
+pub fn commentable(spec: &SpecView, ui: &UiState) -> bool {
+    !ui.read_only && spec.can_line_comment
+}
+
+/// 该语言能按进程跑（"运行脚本"这类命令）
+pub fn has_runnable(spec: &SpecView, ui: &UiState) -> bool {
+    spec.has_runnable && !ui.read_only
+}
+
+// ---------------------------------------------------------------- 命令表
+//
+// 顺序 = 同一位置内的展示顺序。清单来自现状 `support/commands.rs` 的 `actions!(editor, …)`，
+// 加上"语言服务开关"（LSP 可关闭是设计 §7.1 的硬要求，没有开关就关不掉）。
+
+const TOOLBAR_AND_MENU: &[Place] = &[Place::Toolbar, Place::Menu];
+const MENU_ONLY: &[Place] = &[Place::Menu];
+const PALETTE_AND_MENU: &[Place] = &[Place::Palette, Place::Menu];
+const ALL_PLACES: &[Place] = &[Place::Toolbar, Place::Menu, Place::Palette];
+
+const SAVE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.save"),
+    title: "保存",
+    when: dirty_and_editable,
+    action: ActionRef::new("doc.save"),
+    places: ALL_PLACES,
+};
+
+const SAVE_AS: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.save-as"),
+    title: "另存为",
+    when: editable,
+    action: ActionRef::new("doc.save-as"),
+    places: ALL_PLACES,
+};
+
+const OPEN: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.open"),
+    title: "打开文件",
+    when: always,
+    action: ActionRef::new("doc.open"),
+    places: ALL_PLACES,
+};
+
+const CLOSE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.close"),
+    title: "关闭面板",
+    when: always,
+    action: ActionRef::new("panel.close"),
+    places: PALETTE_AND_MENU,
+};
+
+const TOGGLE_COMMENT: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.toggle-comment"),
+    title: "切换注释",
+    when: commentable,
+    action: ActionRef::new("edit.toggle-comment"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const FORMAT: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.format"),
+    title: "格式化",
+    when: editable,
+    action: ActionRef::new("edit.format"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const EXECUTE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.execute"),
+    title: "执行",
+    when: runnable,
+    action: ActionRef::new("run.execute"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const EXECUTE_ALL: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.execute-all"),
+    title: "执行全部",
+    when: runnable,
+    action: ActionRef::new("run.execute-all"),
+    places: MENU_ONLY,
+};
+
+const RUN_SCRIPT: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.run-script"),
+    title: "运行脚本",
+    when: has_runnable,
+    action: ActionRef::new("run.script"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const COMPLETE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.complete"),
+    title: "补全",
+    when: editable,
+    action: ActionRef::new("edit.complete"),
+    places: PALETTE_AND_MENU,
+};
+
+const SIGNATURE_HELP: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.signature-help"),
+    title: "签名帮助",
+    when: lsp_ready,
+    action: ActionRef::new("lsp.signature-help"),
+    places: PALETTE_AND_MENU,
+};
+
+const FUNCTION_MANUAL: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.function-manual"),
+    title: "函数手册",
+    when: editable,
+    action: ActionRef::new("help.function-manual"),
+    places: PALETTE_AND_MENU,
+};
+
+const TOGGLE_BOOKMARK: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.toggle-bookmark"),
+    title: "切换书签",
+    when: editable,
+    action: ActionRef::new("nav.toggle-bookmark"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const NEXT_BOOKMARK: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.next-bookmark"),
+    title: "下一个书签",
+    when: editable,
+    action: ActionRef::new("nav.next-bookmark"),
+    places: PALETTE_AND_MENU,
+};
+
+const PREV_BOOKMARK: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.prev-bookmark"),
+    title: "上一个书签",
+    when: editable,
+    action: ActionRef::new("nav.prev-bookmark"),
+    places: PALETTE_AND_MENU,
+};
+
+const BOOKMARK_NOTE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.bookmark-note"),
+    title: "书签备注",
+    when: editable,
+    action: ActionRef::new("nav.bookmark-note"),
+    places: MENU_ONLY,
+};
+
+const EXPORT_RESULT: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.export-result"),
+    title: "导出结果",
+    when: has_result,
+    action: ActionRef::new("result.export"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const TOGGLE_LSP: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.toggle-lsp"),
+    title: "语言服务",
+    when: editable,
+    action: ActionRef::new("lsp.toggle"),
+    places: ALL_PLACES,
+};
+
+/// 全部命令（唯一清单；ui 只准从这里取，不得旁路新增）
+pub const COMMANDS: &[CommandSpec] = &[
+    SAVE,
+    SAVE_AS,
+    OPEN,
+    CLOSE,
+    TOGGLE_COMMENT,
+    FORMAT,
+    EXECUTE,
+    EXECUTE_ALL,
+    RUN_SCRIPT,
+    COMPLETE,
+    SIGNATURE_HELP,
+    FUNCTION_MANUAL,
+    TOGGLE_BOOKMARK,
+    NEXT_BOOKMARK,
+    PREV_BOOKMARK,
+    BOOKMARK_NOTE,
+    EXPORT_RESULT,
+    TOGGLE_LSP,
+];
+
+/// 按 id 查（键位注册与 dispatch 用；查不到 = 拼写错误，`None` 暴露它）
+pub fn by_id(id: CommandId) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().find(|spec| spec.id == id)
+}
+
+/// 某个位置上的命令（顺序 = 表顺序）
+pub fn placed(place: Place) -> impl Iterator<Item = &'static CommandSpec> {
+    COMMANDS.iter().filter(move |spec| spec.in_place(place))
+}

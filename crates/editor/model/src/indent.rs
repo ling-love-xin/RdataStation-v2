@@ -17,9 +17,10 @@ pub struct IndentRules {
 
 impl IndentRules {
     /// 一层的宽度下限是 1：0 会让"整除/取余"退化，也会让转换产出空缩进
-    pub fn new(tab_size: usize, hard_tabs: bool) -> Self {
+    pub const fn new(tab_size: usize, hard_tabs: bool) -> Self {
         Self {
-            tab_size: tab_size.max(1),
+            // `usize::max` 不是 const 函数，这里手写
+            tab_size: if tab_size == 0 { 1 } else { tab_size },
             hard_tabs,
         }
     }

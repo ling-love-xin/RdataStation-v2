@@ -1,7 +1,186 @@
-// 责任: 定义语言档案 LangProfile（高亮 / 缩进 / 补全 / LSP 策略 / 可运行项 / 注释 / 折叠）。
+// 责任: 语言档案 `LangProfile` 的契约（高亮 / 缩进 / 补全 / LSP 策略 / 可运行项 / 注释 / 折叠）。
+//
+// 边界（设计 §7）：
+//   - 这里只放**语言能力**，不放文档内容、不放执行器选择：文档靠 `DocSpec` 说"我是哪个语言"，
+//     会话靠 `SessionBind` 说"我跑在哪"，三者互不代答。
+//   - LSP 是**可关闭的能力**（对齐 Zed）：`Off` 是正常值，不是异常；`On` 只是"允许启动"，
+//     起不来 / 崩了要由 runtime 降级回 `Off` 并记原因，本层不假装可用。
+//   - 表是编译期常量：补全源、可运行项都是 `&'static [..]`（查表不分配），注册表见 `registry`。
 
-// 状态: M0 骨架，仅占位；实现见开发计划 M1-7。
-// 预算 320 行（设计文档 §7）。判据：LspPolicy 三态可关（Off / On{launch,autostart}），
-// 默认 Off 不是异常值。
+use crate::fold::FoldPlan;
+use crate::ids::LangId;
+use crate::indent::IndentRules;
+
 pub mod quick_open;
 pub mod registry;
+
+/// 语言服务策略（四态：`Off` / `On` 未就绪 / `On` 就绪 / `On` 崩了→降级，见设计 §7.1）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LspPolicy {
+    /// 不启动进程：补全只剩内置源，hover / 定义 / code action / inlay 不出现在菜单
+    Off,
+    /// 允许启动；`autostart` 决定"打开文档就拉起来"还是"用户点了才拉"
+    On {
+        launch: LspLaunch,
+        autostart: bool,
+    },
+}
+
+impl LspPolicy {
+    pub const fn is_on(&self) -> bool {
+        matches!(self, Self::On { .. })
+    }
+
+    /// 打开文档时是否自动启动（`Off` 恒为假）
+    pub const fn autostarts(&self) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On { autostart, .. } => *autostart,
+        }
+    }
+
+    pub const fn launch(&self) -> Option<LspLaunch> {
+        match self {
+            Self::Off => None,
+            Self::On { launch, .. } => Some(*launch),
+        }
+    }
+}
+
+/// 起一个语言服务要执行什么
+///
+/// `fallback` 是**同一个服务**的第二种拉起方式（现状 `ports/editor_lsp.rs` 的实测口径：
+/// `jedi-language-server` 0.4x 起包内没有 `__main__`，`python -m jedi_language_server` 会直接
+/// "No module named ...__main__"，所以首选 console script、失败再回退模块方式）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LspLaunch {
+    /// LSP 协议里的 `languageId`（不是我们的 `LangId`）
+    pub language_id: &'static str,
+    pub command: &'static str,
+    pub args: &'static [&'static str],
+    pub fallback: Option<LspFallback>,
+}
+
+/// 拉起失败后的第二种方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LspFallback {
+    pub command: &'static str,
+    pub args: &'static [&'static str],
+}
+
+/// 着色方案
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HighlightPlan {
+    /// 不上色（纯文本 / Markdown 正文）
+    None,
+    /// 走 SQL 词法器（`engine::sql::highlight_spans`，sqlglot tokenizer）
+    Sql {
+        /// 方言名（`generic` / `mysql` / `pgsql` …）；词法器按它开关方言语义
+        dialect: &'static str,
+    },
+}
+
+impl HighlightPlan {
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// 补全来源（链式顺序由 `LangProfile::completion` 的排列表达：LSP → 内置 → 无）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionSource {
+    /// 语言服务（`LspPolicy::Off` 时自动从链里剔除）
+    Lsp,
+    /// 内置源（SQL 关键字 / 函数手册这类不依赖外部进程的数据）
+    Builtin,
+}
+
+/// 进程后端的一个运行候选（"这个文档能怎么跑"）
+///
+/// `args` 里的 [`RunCandidate::FILE_PLACEHOLDER`] 由 runtime 替换成实际文件路径；
+/// 不在这里拼路径（model 不认识文件系统）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunCandidate {
+    /// 菜单/按钮上的文案
+    pub label: &'static str,
+    /// 可执行程序（在 PATH 上查找，或绝对路径）
+    pub program: &'static str,
+    pub args: &'static [&'static str],
+}
+
+impl RunCandidate {
+    /// 参数里的文件占位符（按单个参数整体替换，不做字符串拼接）
+    pub const FILE_PLACEHOLDER: &'static str = "{file}";
+}
+
+/// 注释语法
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CommentSyntax {
+    /// 行注释前缀（`Ctrl+/` 用它）
+    pub line: Option<&'static str>,
+    /// 块注释的（开, 闭）
+    pub block: Option<(&'static str, &'static str)>,
+}
+
+impl CommentSyntax {
+    pub const NONE: Self = Self {
+        line: None,
+        block: None,
+    };
+    /// `--` / `/* … */`
+    pub const SQL: Self = Self {
+        line: Some("--"),
+        block: Some(("/*", "*/")),
+    };
+    /// `#`（Python / shell；三引号不当注释语法用）
+    pub const HASH: Self = Self {
+        line: Some("#"),
+        block: None,
+    };
+    /// `<!-- … -->`
+    pub const HTML: Self = Self {
+        line: None,
+        block: Some(("<!--", "-->")),
+    };
+
+    /// 能行注释吗（不能就没有 `Ctrl+/` 这条命令可用）
+    pub const fn has_line(&self) -> bool {
+        self.line.is_some()
+    }
+}
+
+/// 语言档案
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LangProfile {
+    pub id: LangId,
+    /// 展示名（状态栏、单元语言选择、命令标题里用）
+    pub label: &'static str,
+    /// 认领该语言的扩展名（小写、不带点）；打开文件时按它查表
+    pub extensions: &'static [&'static str],
+    pub highlight: HighlightPlan,
+    pub indent: IndentRules,
+    pub completion: &'static [CompletionSource],
+    pub lsp: LspPolicy,
+    pub runnables: &'static [RunCandidate],
+    pub comment: CommentSyntax,
+    pub fold: FoldPlan,
+}
+
+impl LangProfile {
+    /// 实际生效的补全链：`LspPolicy::Off` 时 LSP 源自动消失（不是"在链里但返回空"）
+    pub fn completion_chain(&self) -> Vec<CompletionSource> {
+        self.completion
+            .iter()
+            .copied()
+            .filter(|source| match source {
+                CompletionSource::Lsp => self.lsp.is_on(),
+                CompletionSource::Builtin => true,
+            })
+            .collect()
+    }
+
+    /// 这个文档能不能按进程跑（没有运行候选就只能走连接/内核）
+    pub fn runs_as_process(&self) -> bool {
+        !self.runnables.is_empty()
+    }
+}

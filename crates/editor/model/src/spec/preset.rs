@@ -5,6 +5,7 @@
 // 持久化键沿用历史值（通用模式是 "text"）：改名会让老会话读不回来。
 
 use crate::ids::LangId;
+use crate::lang::registry as lang_ids;
 use crate::spec::{DocSpec, Shape};
 
 /// 一套预设
@@ -32,17 +33,13 @@ impl Preset {
     }
 }
 
-// 语言 id 与 M1-7 的注册表同名；注册表落地后这里改为统一从注册表取常量，避免两处拼写
-const LANG_PLAIN: &str = "plain";
-const LANG_SQL: &str = "sql";
-const LANG_MARKDOWN: &str = "markdown";
-
+// 语言 id 统一从注册表取（唯一拼写点在 `lang::registry`，这里不再抄一遍）
 /// 通用：带高亮的记事本。语言在打开时由扩展名 / 内容判定，这里只给新建时的默认值。
 pub const GENERAL: Preset = Preset {
     key: "text",
     label: "通用",
     short_label: "通用",
-    spec: DocSpec::single(LangId::new(LANG_PLAIN)),
+    spec: DocSpec::single(lang_ids::PLAIN),
     default_file_name: "未命名.txt",
 };
 
@@ -51,7 +48,7 @@ pub const SQL: Preset = Preset {
     key: "sql",
     label: "SQL",
     short_label: "SQL",
-    spec: DocSpec::single(LangId::new(LANG_SQL)),
+    spec: DocSpec::single(lang_ids::SQL),
     default_file_name: "未命名.sql",
 };
 
@@ -60,7 +57,7 @@ pub const ANALYSIS: Preset = Preset {
     key: "analysis",
     label: "分析",
     short_label: "NOTE",
-    spec: DocSpec::cells(LangId::new(LANG_MARKDOWN)),
+    spec: DocSpec::cells(lang_ids::MARKDOWN),
     default_file_name: "未命名.rdsnote",
 };
 

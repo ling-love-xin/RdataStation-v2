@@ -1,0 +1,195 @@
+// 责任: editor-model 的 L1 单测（命令表：唯一性、位置、谓词真值表）。
+
+use rds_editor_model::command::{
+    by_id, placed, ActionRef, CommandSpec, Place, SpecView, UiState, COMMANDS,
+};
+use rds_editor_model::ids::CommandId;
+use rds_editor_model::lang::registry::{self, LangRegistry};
+use rds_editor_model::session::BackendKind;
+use rds_editor_model::spec::Shape;
+
+fn view(shape: Shape, lang: rds_editor_model::ids::LangId) -> SpecView {
+    SpecView::new(shape, lang).with_profile(LangRegistry::new().get(lang))
+}
+
+fn sql_view() -> SpecView {
+    view(Shape::Single, registry::SQL)
+}
+
+fn editable() -> UiState {
+    UiState {
+        exec: Some(BackendKind::Connection),
+        ..UiState::default()
+    }
+}
+
+fn command(id: &'static str) -> &'static CommandSpec {
+    by_id(CommandId::new(id)).expect("命令必须在表里")
+}
+
+#[test]
+fn every_id_title_tag_and_place_is_well_formed() {
+    let mut ids: Vec<&str> = Vec::new();
+    let mut tags: Vec<&str> = Vec::new();
+    for spec in COMMANDS {
+        assert!(!spec.id.as_str().is_empty());
+        assert!(!spec.title.is_empty(), "{} 没有标题", spec.id.as_str());
+        assert!(!spec.action.tag().is_empty(), "{} 没有动作标签", spec.id.as_str());
+        assert!(!spec.places.is_empty(), "{} 没有任何展示位置", spec.id.as_str());
+        assert!(
+            !ids.contains(&spec.id.as_str()),
+            "命令 id 重复：{}",
+            spec.id.as_str()
+        );
+        // 同一动作标签出现两次 = ui dispatch 无法无歧义分发
+        assert!(
+            !tags.contains(&spec.action.tag()),
+            "动作标签重复：{}",
+            spec.action.tag()
+        );
+        ids.push(spec.id.as_str());
+        tags.push(spec.action.tag());
+    }
+}
+
+#[test]
+fn by_id_exposes_typos_instead_of_silently_returning_a_default() {
+    assert!(by_id(CommandId::new("editor.save")).is_some());
+    assert!(by_id(CommandId::new("editor.sav")).is_none(), "拼错的 id 必须是 None");
+}
+
+#[test]
+fn placed_keeps_table_order_and_only_lists_its_own_place() {
+    let toolbar: Vec<&str> = placed(Place::Toolbar).map(|spec| spec.id.as_str()).collect();
+    assert!(!toolbar.is_empty());
+    assert!(toolbar.contains(&"editor.execute"), "工具栏要有执行");
+    assert!(
+        !toolbar.contains(&"editor.close"),
+        "关闭面板不上工具栏（只在菜单/命令面板）"
+    );
+
+    // 顺序与表顺序一致：取并集后按表索引单调
+    let table_order: Vec<&str> = COMMANDS.iter().map(|spec| spec.id.as_str()).collect();
+    let mut last = 0usize;
+    for id in toolbar {
+        let index = table_order.iter().position(|p| *p == id).expect("来自表内");
+        assert!(index >= last, "工具栏顺序必须跟随表顺序");
+        last = index;
+    }
+}
+
+#[test]
+fn save_needs_dirty_and_writable() {
+    let save = command("editor.save");
+    let clean = UiState::default();
+    assert!(!save.enabled(&sql_view(), &clean), "干净文档不必保存");
+    let dirty = UiState {
+        dirty: true,
+        ..UiState::default()
+    };
+    assert!(save.enabled(&sql_view(), &dirty));
+    let read_only_dirty = UiState {
+        dirty: true,
+        read_only: true,
+        ..UiState::default()
+    };
+    assert!(!save.enabled(&sql_view(), &read_only_dirty), "只读时不能保存");
+}
+
+#[test]
+fn toggle_comment_needs_no_selection_but_does_need_a_line_comment_language() {
+    let toggle = command("editor.toggle-comment");
+    // 光标停在一行上就按 `Ctrl+/` 是最常见的用法：没有选区也必须可点（作用当前行）
+    assert!(toggle.enabled(&sql_view(), &editable()));
+
+    let with_selection = UiState {
+        has_selection: true,
+        ..editable()
+    };
+    assert!(toggle.enabled(&sql_view(), &with_selection), "SQL 有 -- 前缀");
+
+    // Markdown 只有块注释，没有行前缀 → 置灰（不是"点了没反应"）
+    assert!(
+        !toggle.enabled(&view(Shape::Single, registry::MARKDOWN), &with_selection),
+        "Markdown 不支持行注释"
+    );
+    // 语言没注册过：能力位全假 → 置灰
+    let unregistered =
+        SpecView::new(Shape::Single, rds_editor_model::ids::LangId::new("nope")).with_profile(None);
+    assert!(!toggle.enabled(&unregistered, &with_selection));
+
+    // 只读：任何语言都不给注释
+    let read_only = UiState {
+        read_only: true,
+        ..editable()
+    };
+    assert!(!toggle.enabled(&sql_view(), &read_only));
+}
+
+#[test]
+fn execute_needs_an_executor_and_run_script_needs_a_process_capable_language() {
+    let execute = command("editor.execute");
+    let run_script = command("editor.run-script");
+
+    let readonly = UiState::default();
+    assert!(!execute.enabled(&sql_view(), &readonly), "没有执行器不能执行");
+
+    let connected = UiState {
+        exec: Some(BackendKind::Connection),
+        ..UiState::default()
+    };
+    assert!(execute.enabled(&sql_view(), &connected));
+
+    // SQL 没有进程运行候选 → "运行脚本"置灰
+    assert!(!run_script.enabled(&sql_view(), &connected));
+    // Python 有 → 可点（但仍要求非只读）
+    let python = view(Shape::Single, registry::PYTHON);
+    assert!(run_script.enabled(&python, &connected));
+    let python_readonly = UiState {
+        exec: Some(BackendKind::Process),
+        read_only: true,
+        ..UiState::default()
+    };
+    assert!(!run_script.enabled(&python, &python_readonly));
+}
+
+#[test]
+fn signature_help_and_export_result_follow_their_state_bits() {
+    let signature = command("editor.signature-help");
+    assert!(!signature.enabled(&sql_view(), &editable()), "SQL 不拉 LSP");
+    let lsp_up = UiState {
+        lsp_ready: true,
+        ..editable()
+    };
+    assert!(signature.enabled(&sql_view(), &lsp_up));
+
+    let export = command("editor.export-result");
+    assert!(!export.enabled(&sql_view(), &editable()));
+    let with_result = UiState {
+        has_result: true,
+        ..editable()
+    };
+    assert!(export.enabled(&sql_view(), &with_result));
+}
+
+#[test]
+fn unconditional_commands_stay_enabled_in_a_read_only_empty_panel() {
+    let open = command("editor.open");
+    let close = command("editor.close");
+    let nothing = UiState {
+        read_only: true,
+        ..UiState::default()
+    };
+    assert!(open.enabled(&sql_view(), &nothing));
+    assert!(close.enabled(&sql_view(), &nothing));
+}
+
+#[test]
+fn action_tags_are_stable_labels_not_gui_types() {
+    // 标签是 ui dispatch 的键：只断言形状（不含空白、不含命名空间冒号）
+    for spec in COMMANDS {
+        let tag: ActionRef = spec.action;
+        assert!(!tag.tag().contains(char::is_whitespace));
+        assert!(!tag.tag().contains("::"), "标签不是 Rust 路径: {}", tag.tag());
+    }
+}

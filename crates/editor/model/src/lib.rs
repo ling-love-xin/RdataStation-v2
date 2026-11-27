@@ -10,6 +10,7 @@ pub mod command;
 pub mod contract;
 pub mod diff;
 pub mod doc;
+pub mod edit;
 pub mod fold;
 pub mod ids;
 pub mod indent;
