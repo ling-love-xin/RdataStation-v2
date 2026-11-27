@@ -7,4 +7,8 @@ description = "编辑器执行编排：队列 / 分发 / 取消 / 三后端（to
 [dependencies]
 # 门禁 ②：runtime 只允许模型层 + tokio（+ tokio-util）；不得依赖 GPUI，也不得 import 驱动。
 editor_model.workspace = true
-tokio.workspace = true
+# 不继承 workspace 的 `tokio full`：runtime 只用 rt / sync / time（M3-1 只用 `task::yield_now`）。
+# 本机可用物理内存约 2.4GB 时编 `full` 的 tokio 会让 rustc 直接 OOM
+# （`memory allocation of 1867792 bytes failed`，实测）。app 侧仍用 workspace 的 full，
+# cargo 在整图构建时对 feature 取并集，不削减宿主能力。
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"] }

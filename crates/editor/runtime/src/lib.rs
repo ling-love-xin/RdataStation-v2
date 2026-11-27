@@ -4,8 +4,9 @@
 // 允许依赖（门禁 ②）：editor_model + tokio（+ tokio-util）。
 // 三后端只负责"计划 → 后端 → 句柄"，不解释结果内容；SQL 数据面在 editor-services 的 SqlExecutor。
 // 计划中的模块（M3 逐个落地，见设计文档 §10.4）：
-//   exec（mod / queue / dispatch / cancel / event / policy）
-//   backend（connection / kernel / process + process/job）
+//   backend（connection / kernel / process）
 //   notebook（runner / session）、output/normalize、history
+// 已落地：exec（mod / dispatch / cancel，M3-1）、testing（假后端，L2 矩阵的驱动件）。
 
-// M0 骨架：暂无模块；首个模块在 M3-1（ExecService + FakeBackend）落地。
+pub mod exec;
+pub mod testing;
