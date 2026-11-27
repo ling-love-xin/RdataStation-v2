@@ -74,3 +74,4 @@ pwsh -NoProfile -File tools/editor-gates.ps1              # 8/8 PASS
 | `Edit` 从 `text.rs` 拆出 | `edit.rs`(142) 单独负责注释切换 | 原写在 `text.rs` 预算内 |
 | `contract/svc.rs` 预算 | 实际 157 行（预算 420） | 预算按 22 个旧 trait 平铺估算，收敛后大幅缩水 |
 | `lang/quick_open.rs` | 357 行（预算 300） | 预算 300 |
+| `ExecBackend::run` 增加 `sink: ChunkSink` 参数（**M3-3 追认偏离第 6 条**） | `ChunkSink = Arc<dyn Fn(StreamChunk) + Send + Sync>`；后端每产出一段调一次，编排层翻成 `ExecEvent::Chunk`；表格后端不调 | 原签名 `run(request) -> BoxFuture<Envelope>`，`ExecEvent::Chunk` 没有任何来源，进程 / 内核的实时输出无法交付 |

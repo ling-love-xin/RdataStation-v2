@@ -8,14 +8,16 @@
 // `Outcome::Error` 的信封，界面永远有一个终态可等（不会出现"按钮一直转"）。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use editor_model::contract::exec::{ExecBackend, ExecEvent, ExecHandle, ExecRequest};
 use editor_model::contract::{BoxFuture, ContractError};
-use editor_model::result::{Envelope, Outcome};
+use editor_model::result::{Envelope, Outcome, StreamChunk};
 use editor_model::session::BackendKind;
 
+use crate::exec::event;
 use crate::exec::queue::Job;
 use crate::exec::{lock, pump, RunKey};
 
@@ -59,34 +61,44 @@ pub(crate) fn validate(
     Ok(())
 }
 
-/// 造出"跑这一条"的 future：名额已在 `queue::next_runnable` 里登记，本函数只管跑与收尾
+/// 造出"跑这一条"的 future：名额已在 `queue::next_runnable` 里登记，本函数负责开始 / 途中输出 /
+/// 收尾三件事，以及"结束之后不再接受块"的那道闸。
 pub(crate) fn start(job: Job, inner: Arc<crate::exec::Inner>) -> BoxFuture<'static, ()> {
     let Job { request, backend } = job;
     let document = request.document().clone();
     let claim = request.handle().to_string();
     let key: RunKey = (document.clone(), claim.clone());
-    let document_text = document.as_str().to_string();
+
+    // 收流线程可能比 future 晚一步：先关闸再落终态，迟到的块直接丢，不会出现"结束又冒输出"
+    let open = Arc::new(AtomicBool::new(true));
+    let sink: editor_model::contract::exec::ChunkSink = {
+        let open = Arc::clone(&open);
+        let document = document.clone();
+        let claim = claim.clone();
+        let state = Arc::clone(&inner.state);
+        Arc::new(move |chunk: StreamChunk| {
+            if !open.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(event) = event::chunk(&document, &claim, chunk) {
+                lock(&state).push(event);
+            }
+        })
+    };
 
     Box::pin(async move {
-        lock(&inner.state).push(ExecEvent::Started {
-            document: document.clone(),
-            handle: claim.clone(),
-        });
+        lock(&inner.state).push(event::started(&document, &claim));
 
         let started = Instant::now();
-        let outcome = match backend.run(request).await {
-            Ok(envelope) => envelope,
-            Err(error) => Envelope::new(
-                document_text.as_str(),
-                claim.as_str(),
-                Some(started.elapsed().as_millis() as u64),
-                Outcome::Error(error.message().to_string()),
-            ),
-        };
+        let result = backend.run(request, sink).await;
+        let elapsed = Some(started.elapsed().as_millis() as u64);
 
+        // 先关闸（块不再进事件流），再落终态
+        open.store(false, Ordering::Release);
+        let finished = event::finished(&document, &claim, elapsed, result);
         {
             let mut guard = lock(&inner.state);
-            guard.push(ExecEvent::Finished { envelope: outcome });
+            guard.push(finished);
             guard.release(&key);
         }
 

@@ -10,15 +10,24 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use editor_model::channel::ExecChannel;
-use editor_model::contract::exec::{ExecBackend, ExecHandle, ExecRequest};
+use editor_model::contract::exec::{ChunkSink, ExecBackend, ExecHandle, ExecRequest};
 use editor_model::contract::svc::{ConnectionInfo, ConnectionPort};
-use editor_model::contract::ContractError;
+use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::result::{CellValue, Column, Envelope, Outcome, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
 use rds_editor_services::sql::executor::{ConnectionExecutor, SqlGateway};
 
 // ---- 伪装端口 -------------------------------------------------------------------------------
+
+/// 表格后端不产生块：统一给一个空 sink，免得每个调用点重复
+fn run<'a>(
+    executor: &'a ConnectionExecutor,
+    request: ExecRequest,
+) -> BoxFuture<'a, Result<Envelope, ContractError>> {
+    let sink: ChunkSink = Arc::new(|_chunk| {});
+    executor.run(request, sink)
+}
 
 struct FakeConnections {
     id: &'static str,
@@ -156,7 +165,7 @@ fn successful_run_produces_a_table_envelope_with_elapsed() {
     let executor = executor(gateway.clone(), ExecChannel::Source);
     assert_eq!(executor.kind(), BackendKind::Connection);
 
-    let envelope = block_on(executor.run(request("doc-1", "h-1", connection("c1"), "SELECT 1")))
+    let envelope = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT 1")))
         .expect("源库档读语句应放行");
 
     assert_eq!(envelope.document().as_str(), "doc-1");
@@ -181,7 +190,7 @@ fn local_channels_refuse_writes_before_touching_the_gateway() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway.clone(), ExecChannel::Federated);
 
-    let error = block_on(executor.run(request(
+    let error = block_on(run(&executor, request(
         "doc-1",
         "h-1",
         connection("c1"),
@@ -199,7 +208,7 @@ fn read_statements_pass_on_local_channels() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway.clone(), ExecChannel::Accelerated);
 
-    let envelope = block_on(executor.run(request("doc-1", "h-1", connection("c1"), "SELECT 1")))
+    let envelope = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT 1")))
         .expect("加速档读语句应放行");
     assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
 }
@@ -209,7 +218,7 @@ fn unconnected_target_is_a_retryable_refusal() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway.clone(), ExecChannel::Source);
 
-    let error = block_on(executor.run(request("doc-1", "h-1", connection("c2"), "SELECT 1")))
+    let error = block_on(run(&executor, request("doc-1", "h-1", connection("c2"), "SELECT 1")))
         .unwrap_err();
     assert!(error.is_retryable());
     assert!(error.message().contains("c2"));
@@ -222,7 +231,7 @@ fn non_connection_target_and_empty_code_are_refused() {
     let executor = executor(gateway, ExecChannel::Source);
 
     // 内核目标不该进连接后端
-    let error = block_on(executor.run(request(
+    let error = block_on(run(&executor, request(
         "doc-1",
         "h-1",
         ExecTarget::Kernel(editor_model::ids::KernelRef::new("k1")),
@@ -231,7 +240,7 @@ fn non_connection_target_and_empty_code_are_refused() {
     .unwrap_err();
     assert!(error.message().contains("连接目标"));
 
-    let error = block_on(executor.run(request("doc-1", "h-1", connection("c1"), "   ")))
+    let error = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "   ")))
         .unwrap_err();
     assert!(error.message().contains("没有可执行内容"));
 }
@@ -256,7 +265,7 @@ fn gateway_failure_becomes_an_error_outcome_not_a_backend_error() {
     let gateway = FakeGateway::failing("表不存在");
     let executor = executor(gateway.clone(), ExecChannel::Source);
 
-    let envelope = block_on(executor.run(request("doc-1", "h-1", connection("c1"), "SELECT * FROM t")))
+    let envelope = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT * FROM t")))
         .expect("驱动报错不是后端失败，信封照常交出");
 
     assert_eq!(envelope.kind(), editor_model::result::ResultKind::Error);
@@ -289,7 +298,7 @@ fn envelope_keeps_handle_and_document_of_the_request() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway, ExecChannel::Source);
     let envelope: Envelope =
-        block_on(executor.run(request("doc-A", "h-9", connection("c1"), "SELECT 1"))).unwrap();
+        block_on(run(&executor, request("doc-A", "h-9", connection("c1"), "SELECT 1"))).unwrap();
     assert_eq!(envelope.document().as_str(), "doc-A");
     assert_eq!(envelope.handle(), "h-9");
 }

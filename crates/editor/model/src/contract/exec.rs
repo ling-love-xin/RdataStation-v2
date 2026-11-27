@@ -8,7 +8,8 @@
 // 硬口径：
 // - 请求里带 `document` + `handle`：同一文档可以并发多条（笔记本连跑），结果靠 handle 认领，
 //   **不靠"最后一条结果"**这种隐式约定。
-// - 后端只产出 `Envelope`；**不写盘、不改 UI 状态**。
+// - 后端只产出 `Envelope`；途中的增量输出走 `run` 的 `sink` 参数（编排层再翻成事件）；
+//   **不写盘、不改 UI 状态**。
 // - 取消是能力而不是承诺：`cancel` 返回"是否真的受理"，没受理时调用方照实显示"无法中断"。
 // - "没有执行器"由 `ExecTarget` 的缺席表达，不是第五种 backend。
 
@@ -177,6 +178,13 @@ impl ExecEvent {
     }
 }
 
+/// 途中输出的出口：后端每产出一段就调一次；由编排层提供，翻译成 `ExecEvent::Chunk`
+///
+/// 为什么是 `Arc` 而不是借用：真实后端（进程读管道 / 内核收 ZMQ）的收流工作会跑在自己起的
+/// 线程或 task 里，比 `run` 的 future 活得久；借用会让它们无法 spawn，只能读完再一次性交。
+/// 后端也可以不调——表格类后端一次性交 `Envelope`，完全不产生块。
+pub type ChunkSink = std::sync::Arc<dyn Fn(StreamChunk) + Send + Sync>;
+
 /// 一条执行路径（连接 / 内核 / 进程）
 ///
 /// 实现方：`services`（连接与进程）与 `runtime`（内核转发）。
@@ -187,7 +195,11 @@ pub trait ExecBackend: Send + Sync {
     /// 现在能不能跑（连接断了 / 解释器没装 → false；工具栏据此置灰并给出原因）
     fn available(&self) -> bool;
 
-    fn run<'a>(&'a self, request: ExecRequest) -> BoxFuture<'a, Result<Envelope, ContractError>>;
+    fn run<'a>(
+        &'a self,
+        request: ExecRequest,
+        sink: ChunkSink,
+    ) -> BoxFuture<'a, Result<Envelope, ContractError>>;
 
     /// 请求中断：返回"是否受理"（不受理就是真的停不下来，调用方照实说）
     fn cancel(&self, handle: &ExecHandle) -> bool {

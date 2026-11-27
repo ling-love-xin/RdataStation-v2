@@ -21,6 +21,7 @@ use self::cancel::CancelToken;
 
 pub mod cancel;
 pub mod dispatch;
+pub mod event;
 pub mod queue;
 
 /// 默认全局并发上限：一台机器同时跑起来的内核 / 连接不会太多；4 条够"两个窗口 + 一条查询 +

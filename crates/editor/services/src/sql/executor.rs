@@ -1,4 +1,4 @@
-// 责任: Connection 后端的数据面——把 `ExecRequest` 变成一次真实查询并装成 `Envelope`。
+﻿// 责任: Connection 后端的数据面——把 `ExecRequest` 变成一次真实查询并装成 `Envelope`。
 //
 // 边界：
 //   - 本文件**不碰驱动**：SQL 真正怎么发、结果怎么翻译成 `TableData` 由宿主注入的
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use editor_model::channel::ExecChannel;
-use editor_model::contract::exec::{ExecBackend, ExecHandle, ExecRequest};
+use editor_model::contract::exec::{ChunkSink, ExecBackend, ExecHandle, ExecRequest};
 use editor_model::contract::svc::ConnectionPort;
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, Outcome, TableData};
@@ -118,7 +118,11 @@ impl ExecBackend for ConnectionExecutor {
         true
     }
 
-    fn run<'a>(&'a self, request: ExecRequest) -> BoxFuture<'a, Result<Envelope, ContractError>> {
+    fn run<'a>(
+        &'a self,
+        request: ExecRequest,
+        _sink: ChunkSink,
+    ) -> BoxFuture<'a, Result<Envelope, ContractError>> {
         Box::pin(async move {
             // 门控与执行用同一个请求，保证"报的原因"和"拦的语句"是同一份判断
             let conn = Self::connection_of(&request)

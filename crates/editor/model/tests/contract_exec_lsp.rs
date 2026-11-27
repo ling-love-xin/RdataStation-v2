@@ -1,9 +1,9 @@
-// 责任: editor-model 的 L1 单测（执行与语言服务契约：错误、请求/句柄/计划、事件、trait object、LSP 状态）。
+﻿// 责任: editor-model 的 L1 单测（执行与语言服务契约：错误、请求/句柄/计划、事件、trait object、LSP 状态）。
 
 use std::sync::Mutex;
 
 use rds_editor_model::contract::exec::{
-    ExecBackend, ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService,
+    ChunkSink, ExecBackend, ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService,
 };
 use rds_editor_model::contract::lsp::{
     CompletionItem, CompletionKind, CompletionList, HoverInfo, LspPosition, LspService,
@@ -108,7 +108,11 @@ impl ExecBackend for FakeBackend {
         true
     }
 
-    fn run<'a>(&'a self, request: ExecRequest) -> BoxFuture<'a, Result<Envelope, ContractError>> {
+    fn run<'a>(
+        &'a self,
+        request: ExecRequest,
+        _sink: ChunkSink,
+    ) -> BoxFuture<'a, Result<Envelope, ContractError>> {
         Box::pin(async move {
             if request.is_empty() {
                 return Err(ContractError::new("没有可执行内容"));
@@ -137,7 +141,11 @@ impl ExecBackend for StubbornBackend {
     fn available(&self) -> bool {
         false
     }
-    fn run<'a>(&'a self, _request: ExecRequest) -> BoxFuture<'a, Result<Envelope, ContractError>> {
+    fn run<'a>(
+        &'a self,
+        _request: ExecRequest,
+        _sink: ChunkSink,
+    ) -> BoxFuture<'a, Result<Envelope, ContractError>> {
         Box::pin(async move { Err(ContractError::new("未启动")) })
     }
 }
@@ -145,12 +153,13 @@ impl ExecBackend for StubbornBackend {
 #[test]
 fn backends_are_usable_as_trait_objects() {
     let backend: Box<dyn ExecBackend> = Box::new(FakeBackend);
-    let envelope = poll(backend.run(request("select 1"))).expect("伪装后端成功");
+    let sink: ChunkSink = std::sync::Arc::new(|_chunk| {});
+    let envelope = poll(backend.run(request("select 1"), sink.clone())).expect("伪装后端成功");
     assert_eq!(envelope.handle(), "h-1");
     assert_eq!(envelope.document().as_str(), "doc-1");
     assert_eq!(envelope.kind(), ResultKind::Message);
 
-    let failed = poll(backend.run(request("   "))).expect_err("空代码失败");
+    let failed = poll(backend.run(request("   "), sink)).expect_err("空代码失败");
     assert_eq!(failed.message(), "没有可执行内容");
 
     assert!(backend.cancel(&ExecHandle::from(&request("select 1"))));
