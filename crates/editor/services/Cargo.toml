@@ -9,3 +9,9 @@ description = "编辑器外部能力实现：SQL 数据面 / LSP 客户端与进
 # 具体外部能力（engine / database / shared / rds-sql / rds-kernel / jupyter-* / rfd）按 M2 各任务
 # 需要逐个加入，且每次加入都要在 PR 说明里写清"哪个文件的哪个函数需要它"。
 editor_model.workspace = true
+# M2-1：LSP 的 JSON-RPC 正文与 `initialize` 能力位都是 JSON（`lsp/{client,caps}.rs`）。
+# 不引入 lsp-types / tokio：M2-1 只做编解码与参数构造，进程与线程在 M2-2 才接。
+serde_json.workspace = true
+
+[dev-dependencies]
+# 无：JSON 断言复用上面的 serde_json

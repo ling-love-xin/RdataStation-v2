@@ -8,4 +8,6 @@
 //   lsp（mod / client / launch / caps / positions）
 //   kernel（mod / protocol）、process（mod / env）、fs（mod / encoding）、dto
 
-// M0 骨架：暂无模块；首个模块在 M2-1（lsp/client + positions + caps）落地。
+// M2-1 落地：lsp（positions / framing / caps / client）
+
+pub mod lsp;
