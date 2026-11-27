@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**4 / 57**
+- 任务完成率：**5 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M0 完成（结构微调已收口：四 crate 收进 `crates/editor/`）**
-- 下一个任务：M1-1（`ids` + `doc` + `store`）
+- 当前阶段：**M1 进行中（M1-1 完成）**
+- 下一个任务：M1-2（`spec` + `spec/preset`）
 
 ## 任务台账
 
@@ -18,7 +18,7 @@
 | M0-2 | `model/lib.rs` 空模块树 + 头注释约定 | 完成 | 60b749b7 | 15 个模块 22 个文件全部带 `// 责任:` 头；`cargo check -p rds-editor-model -j 1` → 0.58s，warning 0 | 2026-11-28 |
 | M0-3 | L5 门禁脚本（7 条断言） | 完成 | 60b749b7 | `tools/editor-gates.ps1`：干净态 8 行全 PASS（扫描 25 文件）；反证探针 7/7 全部 FAIL（见阶段验收 M0） | 2026-11-28 |
 | M0-4 | 命令表与验收说明 | 完成 | 60b749b7 | 计划 §12 命令表 + §11 起手步骤；门禁反证用法写进 §12 末尾 | 2026-11-28 |
-| M1-1 | `ids` + `doc` + `store` | 未开始 | — | — | — |
+| M1-1 | `ids` + `doc` + `store` | 完成 | 60c3ca11（实现）+ 6981b5b4（`rds-ids` 抽出） | `cargo test -p rds-editor-model -j 1` → 10 passed / 0 failed；`cargo test -p rds-ids -j 1` → 3 passed；`tools/editor-gates.ps1` → 8/8 PASS（扫描 26 文件）；`cargo check -p rds-workbench-shell -j 1` → Finished 3m09s，warning 0（`DocumentId` 迁移后 127 处既有调用零改动） | 2026-11-29 |
 | M1-2 | `spec` + `spec/preset` | 未开始 | — | — | — |
 | M1-3 | `session`（SessionBind/ExecTarget/Presentation） | 未开始 | — | — | — |
 | M1-4 | `cell` + `.rdsnote` schema | 未开始 | — | — | — |
@@ -95,3 +95,5 @@
 | 2026-11-28 | 台账与实现「同一 commit」 | 拆成两个 commit（`60b749b7` 实现、本 commit 台账） | 台账要写 M0 的 commit 号，同一 commit 内写不出来 | 不改流程；后续台账更新仍随当轮 commit，只有需要引用前一个 commit 号时才拆 |
 | 2026-11-28 | 门禁脚本一次写成 | 首版 ② 漏判 `dep.workspace = true`（正则未含点号），反证探针暴露后修复 | 手写解析器容易只匹配到 `dep = {}` 一种写法 | 已修；这也是"门禁必须做反证测试"的直接证据，已写进计划 §12 |
 | 2026-11-28 | 四 crate 平铺在 `crates/` 下（M0-1 原样） | 收进 `crates/editor/{model,ui,runtime,services}`；旧包留在 `crates/editor/` 原位，M6 整包删除 | 用户反馈"四个骨架看着是散的，应该是一个" | 布局已改、门禁 ② 增加"对外单一入口"两条断言（依赖表 + `use`），反证各触发一次；M6 删除旧包后目录里只剩一个 `editor` |
+| 2026-11-29 | 设计 §10.2 写 `ids.rs` 定义 `DocumentId`（160 行，含 `RunSpec`） | `DocumentId` 定义点改到新 crate `crates/ids`，`ids.rs` 只 re-export；`RunSpec` 移入 `session.rs` | 实测 `DocumentId` 已在 `workbench_shell/src/model.rs:217` 且被 127 处引用，而 workbench_shell 依赖 gpui-kit（model 不能反向依赖）；`RunSpec` 是进程运行规格、不是标识，与该文件职责不符 | 设计文档 §2 依赖图与 §10.2 表已同步；多出一个顶层 crate（`rds-ids`，零依赖、3 测试），M1 与 M5 的依赖面均不受影响 |
+| 2026-11-29 | 测试放 `src/` 内 `#[cfg(test)] mod tests` | 放 `crates/editor/model/tests/doc_store.rs` 集成测试 | 门禁 ⑤ 只按路径跳过 `tests/`、`_tests.rs`，文件内测试块里的 `unwrap` 会被判 FAIL | 不改计划；后续 model 测试一律走 `tests/*.rs`（该目录文件仍需 `// 责任:` 头以满足 ⑦） |
