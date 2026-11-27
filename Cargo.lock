@@ -8502,6 +8502,7 @@ name = "rds-editor-services"
 version = "0.2.14"
 dependencies = [
  "rds-editor-model",
+ "serde_json",
 ]
 
 [[package]]
