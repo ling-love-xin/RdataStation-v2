@@ -10,21 +10,25 @@
 | 通用模式 | 对齐 Zed：支持多种编辑器语言、可执行 Python 等 | `Lang` 开放注册；`Process` 后端；LSP 全能力（hover/inlay/rename/符号/签名/code action） |
 | SQL 模式 | 对齐 DBeaver：面向 SQL 分析 | 方言感知；`Connection` 后端；结果网格 + 工具栏 + 右键 + 多结果集 |
 | 分析模式 | 对齐 Jupyter 笔记 | `Cells` 结构；逐单元语言与执行源；富输出；内核会话 |
+| LSP 可关闭 | 语言服务不是前提（对齐 Zed） | `LspPolicy`：`Off / On`；关闭时高亮、缩进、折叠、书签全保留 |
+| 默认不执行 | 新建文件是「编辑与查看」，不是「要跑」 | `SessionBind.exec = None` 为默认；执行是显式选择执行器的结果 |
 | 列编辑 / 光标动画 / inlay | 明确要求 | 选择层由内核提供（`vendor/gpui-base/src/input/base/state.rs:2854`），编辑语义与动画由本模块实现 |
 | 版本对比 | 只读双侧，不做 merge | `Presentation::Diff`，输入是两份文本 + 行映射（对齐 `analytics_resource::dialogs::version_diff` 的 `VersionDiffSeed`） |
 | 结果集 | 独立产品面 | `result_panel` 保持独立 crate，editor 只实现宿主 adapter |
 
-## 1 一句话与五条不变量
+## 1 一句话与七条不变量
 
 **编辑器只拥有「一份文档 + 一次执行 + 一个呈现位」，其余全部经契约注入。**
 
-五条不变量（每条都对应一个具体病灶，违反即设计错误）：
+七条不变量（每条都对应一个具体病灶，违反即设计错误）：
 
 1. **运行时没有「模式」**。模式只存在于测试夹具与验收表；运行时只有 `DocSpec`。
 2. **跨子系统接口只定义在一处**（`editor-model::contracts`），实现分居 `runtime` / `services`。
 3. **状态有唯一所有者**，面板只持 `DocumentId` + 视图状态，不持文档内容、不持执行状态。
 4. **执行只统一「计划与回执」，绝不统一「结果形态」**。
 5. **UI 不判断能力，只读 spec 与 capability**；工具栏/菜单项是否出现，由声明式谓词算，不写 `if mode`。
+6. **执行器属于会话，不属于文档**。同一份文档可以在「只读查看 / 进程执行 / 内核交互 / 连接执行」之间切换，文档身份不随之改变；新建文件默认 `exec = None`。
+7. **语言服务是可关闭的能力，不是前提**。没有 LSP 时编辑器必须仍然可用（高亮、缩进、折叠、书签、命令全部保留），并如实显示「未启用」，不假装就绪。
 
 ## 2 信息架构
 
@@ -64,45 +68,62 @@
 
 ## 3 文档模型
 
+### 3.1 文档身份只有两轴
+
 ```rust
-// editor-model::spec —— 四个正交轴
 pub struct DocSpec {
-    shape: Shape,              // Single | Cells
-    lang: LangId,              // 开放注册；内置 plain / sql(dialect) / python
-    bind: Bind,                // None | Connection | Kernel | Process
-    presentation: Presentation // None | Dock | Inline | File | Diff
+    shape: Shape,   // Single | Cells
+    lang:  LangId,  // 开放注册；内置 plain / sql(dialect) / python
 }
 ```
 
-字段私有，只有构造器（非法组合在类型层面不可构造）：
+字段私有，只有构造器：`DocSpec::single(lang)`、`DocSpec::cells(default_lang)`。
+
+**执行器不在文档里**。把执行器写进 `DocSpec` 是上一版的错误——它会让「同一个 `.py` 文件从只读切到进程执行」变成「改文档身份」，也会逼出一堆非法组合（`sql + Kernel` 之类）。
+
+### 3.2 执行器是会话选择
 
 ```rust
-DocSpec::general(lang)          // Single + lang + None + None
-DocSpec::sql(conn, dialect)     // Single + sql + Connection + Dock
-DocSpec::script(lang)           // Single + lang + Process + Dock
-DocSpec::analysis(defaults)     // Cells + 每单元 CellSpec + Inline
+pub struct SessionBind {
+    pub exec: Option<ExecTarget>,   // None = 只读/编辑，默认
+    pub presentation: Presentation, // 由 exec 推默认，可覆盖：Dock | Inline | File | Diff
+}
+
+pub enum ExecTarget { Connection(ConnRef), Kernel(KernelRef), Process(RunSpec) }
 ```
 
-`Presentation` 与 `Bind` 的合法组合由构造器钉死：`Connection → Dock|File`、`Kernel → Inline`、`Process → Dock|File`、`None → None`。`Diff` 只允许 `Bind::None + Shape::Single`。
+默认值（这就是「新建 py 文件不用跑」的实现）：
 
-**单元级**：
+| 场景 | `DocSpec` | `SessionBind` 默认 |
+|---|---|---|
+| 新建 / 打开 `.py` | `single(python)` | `exec = None` → 纯编辑查看 |
+| 通用模式点「运行」 | 同上 | 用户选执行器 → `Process` 或 `Kernel` |
+| 打开 `.sql` | `single(sql)` | 选连接后 → `Connection` |
+| 打开 `.rdsnote` 只读 | `cells(...)` | `exec = None` |
+| 进入分析运行 | 同上 | `Kernel` |
+| 版本对比 | `single(...)` | `exec = None` + `Diff` |
+
+`Presentation` 的合法组合由 `ExecTarget` 决定：`Connection → Dock|File`、`Kernel → Dock|Inline`、`Process → Dock|File`、`None → None|Diff`。非法的（如 `None + Inline`）在构造 `SessionBind` 时不可构造。
+
+**执行器是 UI 上的一等选择项**：每个面板一个执行器下拉（只读 / 连接列表 / 内核列表 / 进程任务）。切换执行器不重建文档、不丢撤销栈、不影响 dirty。
+
+### 3.3 单元级
 
 ```rust
-pub struct CellSpec { lang: LangId, bind_override: Option<Bind> }  // None = 继承会话
+pub struct CellSpec { pub lang: LangId, pub exec_override: Option<ExecTarget> }  // None = 继承会话
 ```
 
-文档层不存执行绑定——绑定只在单元上（现状反例：`core/model.rs:217` 给 Analysis 整份文档 `connection_binding: true`，导致 `:233 talks_to_database()` 对整份文档说谎）。
+与现有 `.rdsnote` 的 `execution_source: null` 语义一致（`crates/editor/src/notebook/cell.rs:20`）。文档级不存执行绑定——现状反例：`core/model.rs:217` 给 Analysis 整份文档 `connection_binding: true`，导致 `:233 talks_to_database()` 对整份文档说谎。
 
-**文档与选择**：
+### 3.4 文档与内容
 
 ```rust
-pub struct Doc { id: DocumentId, path: Option<PathBuf>, encoding, newline, rev: u64 }
-        // 内容不在这里：内容在内核 EditorState，Doc 只做身份与元数据
+pub struct Doc { id: DocumentId, path: Option<PathBuf>, encoding, newline, rev: u64, dirty: bool }
 ```
 
-`Doc` 只做身份/元数据，内容归内核（`gpui-base` 的 `EditorState`）。这条避免「两份文本真相」。
+`Doc` 只做身份与元数据（唯一真相在 `DocumentStore`），内容与撤销栈归内核 `EditorState`。避免「两份文本真相」。
 
-**持久化**：`.rdsnote` 沿用单元级 schema（`id / language / execution_source / body`，见 `crates/editor/src/notebook/cell.rs:20`），不存输出与运行状态；会话层面单独存「打开列表 + 光标 + 布局」，与文档内容解耦。
+**持久化**：`.rdsnote` 沿用单元级 schema（`id / language / execution_source / body`），不存输出与运行状态；会话层面单独存「打开列表 + 光标 + 布局 + 上次执行器选择」，与文档内容解耦。
 
 ## 4 状态所有权
 
@@ -111,7 +132,7 @@ pub struct Doc { id: DocumentId, path: Option<PathBuf>, encoding, newline, rev: 
 | 文档内容 / 撤销栈 / 选择 | 内核 `EditorState`（每文档一个） | 文档打开期间 | 否（UI 线程） |
 | `Doc` 元数据（路径 / 编码 / 换行 / rev / dirty） | `DocumentStore`（应用级唯一真相） | 应用级 | 否 |
 | 视图状态（滚动 / 折叠展开 / 书签 / 面板尺寸） | `PanelState`（每面板） | 面板存活期间 | 否 |
-| 执行会话（绑定、队列、进行中句柄） | `SessionStore`（每文档一条） | 文档打开期间 | 句柄含 `cancel` 可跨线程 |
+| 会话绑定（`SessionBind`：执行器 + 呈现位）、队列、进行中句柄 | `SessionStore`（每文档一条） | 文档打开期间（窗口切回可恢复） | 句柄含 `cancel` 可跨线程 |
 | 弹层（补全 / hover / 签名 / 菜单） | `Ephemeral`（每面板，可丢弃） | 一次交互 | 否 |
 | 连接 / 内核进程 / LSP 进程 | `services`（应用级池化） | 应用级（引用计数） | 是 |
 
@@ -139,6 +160,8 @@ pub enum ResultKind { Table, RichOutput, Stream }
 | `Kernel` | Jupyter 协议，有状态 | `RichOutput` | `interrupt`；平台不支持时显式降级为「重启内核」并提示 |
 | `Process` | 一次性进程，stdout 流 | `Stream` | 杀进程树（Windows 用 Job Object） |
 
+`exec = None` 时不存在后端调用——「只读 / 编辑」不是第五种后端，而是**没有后端**。`Process` 默认不启用，由用户显式选择执行器后才产生。
+
 编排器规则：
 
 1. **每文档一条队列**（保序），全局并发上限 = 连接/内核池容量。
@@ -150,7 +173,7 @@ pub enum ResultKind { Table, RichOutput, Stream }
 
 ## 6 呈现子系统
 
-`Presentation × ResultKind` 决定 sink，矩阵非法组合由构造器排除：
+`Presentation × ResultKind` 决定 sink，矩阵非法组合由构造器排除。`exec = None` 时只有 `None` 与 `Diff` 两种呈现，不进入本矩阵：
 
 | | Table | RichOutput | Stream |
 |---|---|---|---|
@@ -171,14 +194,32 @@ pub struct LangProfile {
     pub highlight: HighlightPlan,       // 自研词法 或 语法树
     pub indent: IndentRules,
     pub completion: Vec<CompletionSource>, // LSP / 内置
-    pub lsp: Option<LspLaunch>,         // 命令 / 根目录探测 / 初始化参数
+    pub lsp: LspPolicy,                 // 可关闭（见 7.1）
     pub runnables: Vec<RunCandidate>,   // Process 后端：这个文档能怎么跑
     pub comment: CommentSyntax,
     pub fold: FoldPlan,
 }
+
+pub enum LspPolicy {
+    Off,                                        // 只编辑：高亮/缩进/折叠/书签全保留
+    On { launch: LspLaunch, autostart: bool },  // 命令 / 根目录探测 / 初始化参数
+}
 ```
 
-**provider 链**：`LSP provider → 内置 provider → 无`，UI 按 `ServerCapabilities` 决定菜单项是否存在，不按语言名硬编码（现状反例：`sql_hover.rs` / `sql_definition.rs` / `sql_code_action.rs` 把语言名当能力）。
+### 7.1 LSP 是可关闭的能力（对齐 Zed）
+
+| 状态 | 行为 | UI 表示 |
+|---|---|---|
+| `Off` | 不启动进程；补全只剩内置源；hover / 定义 / code action / inlay 全部不出现在菜单 | 状态栏显示「语言服务：未启用」 |
+| `On + 未就绪` | 正在启动或连不上 | 显示「启动中 / 不可用（原因）」 |
+| `On + 就绪` | 按 `ServerCapabilities` 出菜单项 | 显示 server 名 |
+| `On → 崩了` | 自动重启有次数上限；超限降到 `Off` 并记住原因 | 显示「已降级」 |
+
+覆盖层级：`LangProfile` 默认 → 文档级覆盖 → 全局临时关闭（会话内）。**三层都不改文档内容**。
+
+现状已有正面先例可继承：`lsp/host.rs:12-14` 的「未注入 = 无语言服务，如实，不假装探测过」。
+
+**provider 链**：`LSP provider → 内置 provider → 无`，UI 按 `ServerCapabilities` 决定菜单项是否存在，不按语言名硬编码（现状反例：`sql_hover.rs` / `sql_definition.rs` / `sql_code_action.rs` 把语言名当能力）。`LspPolicy::Off` 时链自动缩为「内置 provider → 无」。
 
 **LSP 会话复用**：一个 server 进程服务多份文档，事件按 `uri` 认领（现状 `lsp/host.rs:21-25 drain_for` 已有此设计，直接继承）。
 
@@ -232,6 +273,8 @@ pub struct CommandSpec {
 8. 工具栏手搓按钮、菜单手搓项（不经 `CommandSpec`）。
 9. 把「通用模式」做成超集。
 10. 在 `model` 里引 GPUI。
+11. 把执行器写进文档属性（应为会话选择）。
+12. 把 LSP 当必需依赖，缺它就让编辑器退化到不可用。
 
 ## 12 规模
 
@@ -249,8 +292,8 @@ pub struct CommandSpec {
 
 | 预设 | 基准 | 验收要点（可断言） |
 |---|---|---|
-| `general` | Zed | 任意 `LangId` 可注册；LSP 能力按 capabilities 出菜单；`Process` 可跑脚本并流式出输出 |
-| `sql` | DBeaver | 方言高亮；连接绑定；结果网格工具栏/右键/多结果集；执行计划；导出 |
+| `general` | Zed | 任意 `LangId` 可注册；LSP 可关（关闭后仍可编辑）；默认 `exec = None`；执行器可在 Process / Kernel 间切换且不重建文档；`Process` 流式出输出 |
+| `sql` | DBeaver | 方言高亮；连接绑定；结果网格工具栏/右键/多结果集；执行计划；导出；换连接不丢撤销栈 |
 | `analysis` | Jupyter | 单元序列；逐单元语言与执行源；富输出；`.ipynb` 进出；中断语义显式 |
 
 ## 14 与迁移方案的关系
