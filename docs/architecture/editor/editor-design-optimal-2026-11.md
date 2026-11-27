@@ -1,70 +1,79 @@
-# 编辑器模块最优设计（目标态）
+# 编辑器模块最优设计（目标态 v3）
 
-> 状态：目标态设计（greenfield），2026-11-28。与 `editor-redesign-2026-11.md` 的关系：那份是「从现状迁到目标态」的路径与能力矩阵；本文是**目标态本身**，不受现有 67.5k 行的结构约束。
-> 口径：现状引用均标注实测落点；预算是估算区间，不是承诺。
+> 状态：目标态设计（greenfield），2026-11-28。**允许重构目录与文件结构**——本文不受现有 67.5k 行的组织方式约束。
+> 与 `editor-redesign-2026-11.md` 的关系：那份是「从现状迁到目标态」的路径与能力矩阵（65 项）；本文是**目标态本身**，含完整目录/文件结构与现状映射。
+> 口径：现状数字为实测（`crates/editor/src` 逐目录计量，2026-11-28）；预算是**文件级上限之和**，不是承诺。
 
-## 0 需求前提
+## 0 需求前提与偏差口径
 
 | 需求 | 含义 | 设计上的硬约束 |
 |---|---|---|
-| 通用模式 | 对齐 Zed：支持多种编辑器语言、可执行 Python 等 | `Lang` 开放注册；`Process` 后端；LSP 全能力（hover/inlay/rename/符号/签名/code action） |
+| 通用模式 | 对齐 Zed：支持多种编辑器语言、可执行 Python 等 | `LangId` 开放注册；`Process` 后端；LSP 全能力（hover / inlay / rename / 符号 / 签名 / code action） |
 | SQL 模式 | 对齐 DBeaver：面向 SQL 分析 | 方言感知；`Connection` 后端；结果网格 + 工具栏 + 右键 + 多结果集 |
 | 分析模式 | 对齐 Jupyter 笔记 | `Cells` 结构；逐单元语言与执行源；富输出；内核会话 |
-| LSP 可关闭 | 语言服务不是前提（对齐 Zed） | `LspPolicy`：`Off / On`；关闭时高亮、缩进、折叠、书签全保留 |
-| 默认不执行 | 新建文件是「编辑与查看」，不是「要跑」 | `SessionBind.exec = None` 为默认；执行是显式选择执行器的结果 |
-| 列编辑 / 光标动画 / inlay | 明确要求 | 选择层由内核提供（`vendor/gpui-base/src/input/base/state.rs:2854`），编辑语义与动画由本模块实现 |
-| 版本对比 | 只读双侧，不做 merge | `Presentation::Diff`，输入是两份文本 + 行映射（对齐 `analytics_resource::dialogs::version_diff` 的 `VersionDiffSeed`） |
-| 结果集 | 独立产品面 | `result_panel` 保持独立 crate，editor 只实现宿主 adapter |
+| LSP 可关闭 | 语言服务不是前提（对齐 Zed） | `LspPolicy { Off, On { .. } }`；关闭时高亮、缩进、折叠、书签全保留 |
+| 默认不执行 | 新建文件是「编辑与查看」，不是「要跑」 | `SessionBind.exec = None` 是默认；执行是显式选执行器的结果 |
+| 列编辑 / 光标动画 / inlay | 明确要求 | 选择层由内核提供（`vendor/gpui-base/src/input/base/state.rs:2854/2890`），语义、动画、虚文本渲染由本模块负责 |
+| 版本对比 | 只读双侧，不做 merge | `Presentation::Diff`，输入两份文本 + 行映射（对齐 `analytics_resource::dialogs::version_diff` 的 `VersionDiffSeed`） |
+| 结果集 | 独立产品面 | `result_panel` 保持独立 crate；editor 只实现宿主 adapter |
+
+**偏差判定口径**（评审时按此判断本文是否偏离你的要求）：
+
+1. 任何「以模式为运行时分支」的写法都是偏差（不变量 1）。
+2. 任何「执行器存在文档里」的写法都是偏差（不变量 6）。
+3. 任何「没有 LSP 就不可用」的写法都是偏差（不变量 7）。
+4. 目录与文件名可以在 M0 调整，但**四 crate 边界与依赖方向不可调**（本文 §2，改了等于换方案）。
+5. 行数预算可以超，但**超出的必须是能力实现（视图/后端），不能是转发层或兼容层**。
 
 ## 1 一句话与七条不变量
 
 **编辑器只拥有「一份文档 + 一次执行 + 一个呈现位」，其余全部经契约注入。**
 
-七条不变量（每条都对应一个具体病灶，违反即设计错误）：
-
-1. **运行时没有「模式」**。模式只存在于测试夹具与验收表；运行时只有 `DocSpec`。
-2. **跨子系统接口只定义在一处**（`editor-model::contracts`），实现分居 `runtime` / `services`。
-3. **状态有唯一所有者**，面板只持 `DocumentId` + 视图状态，不持文档内容、不持执行状态。
+1. **运行时没有「模式」**。模式只存在于「创建时的预设」与「验收表」；运行时只有 `DocSpec` + `SessionBind`。
+2. **跨子系统接口只定义在一处**（`rds-editor-model::contract`），实现分居 `runtime` / `services`。
+3. **状态有唯一所有者**；面板只持 `DocumentId` + 视图状态 + `SessionBind` 的**只读视图**。
 4. **执行只统一「计划与回执」，绝不统一「结果形态」**。
-5. **UI 不判断能力，只读 spec 与 capability**；工具栏/菜单项是否出现，由声明式谓词算，不写 `if mode`。
-6. **执行器属于会话，不属于文档**。同一份文档可以在「只读查看 / 进程执行 / 内核交互 / 连接执行」之间切换，文档身份不随之改变；新建文件默认 `exec = None`。
-7. **语言服务是可关闭的能力，不是前提**。没有 LSP 时编辑器必须仍然可用（高亮、缩进、折叠、书签、命令全部保留），并如实显示「未启用」，不假装就绪。
+5. **UI 不判断能力，只读 spec 与 capability**；菜单项由声明式谓词算，不写 `if mode`。
+6. **执行器属于会话，不属于文档**。同一份文档可在「只读 / 进程 / 内核 / 连接」之间切换，文档身份不变；新建默认 `exec = None`。
+7. **语言服务是可关闭的能力，不是前提**。无 LSP 时编辑器仍可用，并如实显示「未启用」，不假装就绪。
 
-## 2 信息架构
+## 2 信息架构（四 crate）
 
 ```
-            ┌──────────────── app（装配 + feature 切换 + 注入实现）────────────────┐
-            │                                                                     │
-     editor-ui ──────────────────┐                        editor-runtime ────────┤
-     (GPUI 视图)                  │                        (执行 orchestrator)    │
-            │                     ▼                              │               │
-            │            editor-model（无 GPUI）◄─────────────────┘               │
-            │        spec / contracts / lang registry /                             │
-            │        cell / fold / indent / command / selection                     │
-            │                     ▲                                                 │
-            └─────────────────────┼─────────────────────── editor-services ────────┘
-                                  │            (DB 元数据 / LSP 进程 / 文件对话框 /
-                                  │             环境探测 / 内核 / 补全数据源)
-                                  ▼
-                            result_panel（独立产品面，自带 host trait）
+                    ┌────────── app（装配 · 预设构造 · 注入实现 · 键位）──────────┐
+                    │                                                          │
+         rds-editor-ui ─────────┐                        rds-editor-runtime ────┤
+         (GPUI 视图，唯一 UI)     │                        (执行编排，无 GPUI)     │
+                    │           ▼                              │               │
+                    │   rds-editor-model（无 GPUI / 无 tokio）◄──┘               │
+                    │     spec · session · cell · doc · store · lang ·          │
+                    │     command · fold · indent · text · result · diff ·      │
+                    │     limits · contract（全部跨域 trait）                    │
+                    │           ▲                                              │
+                    └───────────┼──────────────────── rds-editor-services ──────┘
+                                │            (SQL 通道 / LSP 进程 / 内核 / 进程 /
+                                │             文件与编码 / 元数据 / 补全数据源)
+                                ▼
+                          result_panel（独立产品面，自带 host trait）
 ```
 
-依赖方向（编译期可用 `cargo-deny` 或 build script 断言）：
+依赖方向（编译期断言，见 §12 L5）：
 
-- `editor-model` → 仅标准库 + `serde` + `lsp-types`（`lsp-types` 只用于 DTO，不引客户端）
-- `editor-ui` → `editor-model` + `gpui-kit`；**不依赖 `editor-runtime`、不依赖任何 DB/内核 crate**
-- `editor-runtime` → `editor-model`；不依赖 GPUI、不依赖 DB 驱动
-- `editor-services` → `editor-model`（只实现 contracts）；反向不成立
-- `app` → 全部，负责注入
+- `rds-editor-model` → 标准库 + `serde` + `lsp-types`（仅 DTO，不含客户端）
+- `rds-editor-ui` → `rds-editor-model` + `gpui-kit`；**不依赖 runtime、不依赖 services、不依赖任何 DB 驱动**
+- `rds-editor-runtime` → `rds-editor-model`；不依赖 GPUI、不依赖 DB 驱动
+- `rds-editor-services` → `rds-editor-model`（只实现 contract）+ 引擎/驱动 crate
+- `app` → 全部，负责装配与注入；`workbench` 只经 `app` 提供的 adapter 触达编辑器
 
-**为什么不是其它切法**（论证，不是偏好）：
+**为什么不是其它切法**（论证，非偏好）：
 
 | 方案 | 结果 | 否决理由 |
 |---|---|---|
-| 单 crate | 与现状同构 | 67.5k 行 + 23 直接依赖；改一行触发全量重编（`ports/mod.rs:1-10` 记录了当初为编译时间下沉，结果 editor 反而更大） |
+| 单 crate | 与现状同构 | 67.5k 行 + 23 直接依赖；改一行触发全量重编（`ports/mod.rs` 记录当初为编译时间下沉，结果 editor 反而更大） |
 | 两 crate（core + ui） | 执行与 UI 仍耦合 | `Process` 后端要 tokio 与进程管理，UI crate 不该背 |
-| 五 crate（再拆 notebook / lsp / exec） | 契约分散 | 跨 crate 接口会各写一份 DTO，等于把「第二真相」制度化 |
-| **按模式分三 crate** | 三份 UI 代码 | 直接违反不变量 1，且 General 会演化成超集吞掉另外两个 |
+| 五 crate（再拆 notebook / lsp / exec） | 契约分散 | 跨 crate DTO 各写一份，等于把「第二真相」制度化 |
+| 按模式分三 crate | 三份 UI 代码 | 直接违反不变量 1，且 General 会演化成超集吞掉另外两个 |
+| 保留 `rds-editor` 作 facade | 多一层转发 | 违反不变量 2；迁移期如需，见 §16 的唯一例外条款 |
 
 ## 3 文档模型
 
@@ -73,80 +82,81 @@
 ```rust
 pub struct DocSpec {
     shape: Shape,   // Single | Cells
-    lang:  LangId,  // 开放注册；内置 plain / sql(dialect) / python
+    lang:  LangId,  // 开放注册；内置 plain / sql(dialect) / python / markdown
 }
 ```
 
-字段私有，只有构造器：`DocSpec::single(lang)`、`DocSpec::cells(default_lang)`。
+字段私有，只有构造器 `DocSpec::single(lang)`、`DocSpec::cells(default_lang)`。
 
-**执行器不在文档里**。把执行器写进 `DocSpec` 是上一版的错误——它会让「同一个 `.py` 文件从只读切到进程执行」变成「改文档身份」，也会逼出一堆非法组合（`sql + Kernel` 之类）。
+**执行器不在文档里**。写进文档会让「同一 `.py` 从只读切到进程执行」变成改文档身份，并逼出非法组合（`sql + Kernel`）。
 
 ### 3.2 执行器是会话选择
 
 ```rust
 pub struct SessionBind {
-    pub exec: Option<ExecTarget>,   // None = 只读/编辑，默认
-    pub presentation: Presentation, // 由 exec 推默认，可覆盖：Dock | Inline | File | Diff
+    pub exec: Option<ExecTarget>,    // None = 只读/编辑（默认）
+    pub presentation: Presentation,  // None | Dock | Inline | File | Diff
 }
-
 pub enum ExecTarget { Connection(ConnRef), Kernel(KernelRef), Process(RunSpec) }
 ```
 
-默认值（这就是「新建 py 文件不用跑」的实现）：
+默认值（「新建 py 文件不用跑」的实现）：
 
 | 场景 | `DocSpec` | `SessionBind` 默认 |
 |---|---|---|
 | 新建 / 打开 `.py` | `single(python)` | `exec = None` → 纯编辑查看 |
 | 通用模式点「运行」 | 同上 | 用户选执行器 → `Process` 或 `Kernel` |
-| 打开 `.sql` | `single(sql)` | 选连接后 → `Connection` |
-| 打开 `.rdsnote` 只读 | `cells(...)` | `exec = None` |
-| 进入分析运行 | 同上 | `Kernel` |
-| 版本对比 | `single(...)` | `exec = None` + `Diff` |
+| 打开 `.sql` | `single(sql(dialect))` | 选连接前 `None`；选后 `Connection` |
+| 打开 `.rdsnote` 只读 | `cells(..)` | `exec = None` |
+| 进入分析运行 | 同上 | `Kernel`（`presentation = Inline`） |
+| 版本对比 | `single(..)` | `exec = None` + `Diff` |
 
-`Presentation` 的合法组合由 `ExecTarget` 决定：`Connection → Dock|File`、`Kernel → Dock|Inline`、`Process → Dock|File`、`None → None|Diff`。非法的（如 `None + Inline`）在构造 `SessionBind` 时不可构造。
+`Presentation` 的合法组合由 `ExecTarget` 决定：`Connection → Dock / File`、`Kernel → Dock / Inline`、`Process → Dock / File`、`None → None / Diff`。非法组合（如 `None + Inline`）在构造 `SessionBind` 时**不可构造**（构造器返回 `Err(SpecError::IllegalPresentation)`）。
 
-**执行器是 UI 上的一等选择项**：每个面板一个执行器下拉（只读 / 连接列表 / 内核列表 / 进程任务）。切换执行器不重建文档、不丢撤销栈、不影响 dirty。
+执行器是 UI 一等控件（§10.2 `chrome/executor_picker.rs`）：切换执行器不重建文档、不丢撤销栈、不影响 dirty。
 
 ### 3.3 单元级
 
 ```rust
-pub struct CellSpec { pub lang: LangId, pub exec_override: Option<ExecTarget> }  // None = 继承会话
+pub struct CellSpec { pub lang: LangId, pub exec_override: Option<ExecTarget> } // None = 继承会话
 ```
 
-与现有 `.rdsnote` 的 `execution_source: null` 语义一致（`crates/editor/src/notebook/cell.rs:20`）。文档级不存执行绑定——现状反例：`core/model.rs:217` 给 Analysis 整份文档 `connection_binding: true`，导致 `:233 talks_to_database()` 对整份文档说谎。
+与现有 `.rdsnote` 的 `execution_source: null` 语义一致（`crates/editor/src/notebook/cell.rs:20`）。文档级不存执行绑定——现状反例：`core/model.rs:217` 给 Analysis 整份文档 `connection_binding: true`，导致 `:233 talks_to_database()` 对整份文档说谎（目标态该 API 不存在）。
 
 ### 3.4 文档与内容
 
 ```rust
-pub struct Doc { id: DocumentId, path: Option<PathBuf>, encoding, newline, rev: u64, dirty: bool }
+pub struct Doc { id: DocumentId, path: Option<PathBuf>, encoding: Encoding,
+                 newline: Newline, rev: u64, dirty: bool }
 ```
 
-`Doc` 只做身份与元数据（唯一真相在 `DocumentStore`），内容与撤销栈归内核 `EditorState`。避免「两份文本真相」。
+`Doc` 只做身份与元数据（唯一真相在 `DocumentStore`）；内容与撤销栈归内核 `EditorState`。避免「两份文本真相」。
 
-**持久化**：`.rdsnote` 沿用单元级 schema（`id / language / execution_source / body`），不存输出与运行状态；会话层面单独存「打开列表 + 光标 + 布局 + 上次执行器选择」，与文档内容解耦。
+**持久化**：`.rdsnote` 沿用单元级 schema（`id / language / execution_source / body`），不存输出与运行状态；会话层单独存「打开列表 + 光标 + 布局 + 上次执行器选择」，与内容解耦。
 
 ## 4 状态所有权
 
 | 状态 | 所有者 | 生命周期 | 跨线程 |
 |---|---|---|---|
 | 文档内容 / 撤销栈 / 选择 | 内核 `EditorState`（每文档一个） | 文档打开期间 | 否（UI 线程） |
-| `Doc` 元数据（路径 / 编码 / 换行 / rev / dirty） | `DocumentStore`（应用级唯一真相） | 应用级 | 否 |
-| 视图状态（滚动 / 折叠展开 / 书签 / 面板尺寸） | `PanelState`（每面板） | 面板存活期间 | 否 |
-| 会话绑定（`SessionBind`：执行器 + 呈现位）、队列、进行中句柄 | `SessionStore`（每文档一条） | 文档打开期间（窗口切回可恢复） | 句柄含 `cancel` 可跨线程 |
+| `Doc` 元数据（路径 / 编码 / 换行 / rev / dirty） | `DocumentStore`（应用级唯一真相，`model/store.rs`） | 应用级 | 否 |
+| 视图状态（滚动 / 折叠展开 / 书签 / 面板尺寸） | `PanelState`（每面板，`ui/panel/state.rs`） | 面板存活期间 | 否 |
+| 会话绑定（执行器 + 呈现位）、队列、进行中句柄 | `SessionStore`（每文档一条，`runtime/exec`） | 文档打开期间（窗口切回可恢复） | 句柄含 `cancel`，可跨线程 |
 | 弹层（补全 / hover / 签名 / 菜单） | `Ephemeral`（每面板，可丢弃） | 一次交互 | 否 |
-| 连接 / 内核进程 / LSP 进程 | `services`（应用级池化） | 应用级（引用计数） | 是 |
+| 连接 / 内核 / LSP 进程 | `services`（应用级池化，引用计数） | 应用级 | 是 |
 
-规则两条：① 面板不持文档内容与执行状态；② 只有一个 `DocumentStore`，面板拿 `DocumentId` 去取。现状反例：`view/host/mod.rs:277-500` 有 76 个 `pub(crate)` 字段，正是「面板持一切」的结果。
+两条规则：① 面板不持文档内容与执行状态；② 只有一份 `DocumentStore`，面板拿 `DocumentId` 去取。
+
+现状反例：`view/host/mod.rs:277-500` 有 76 个 `pub(crate)` 字段——「面板持一切」的结果。目标态 `EditorPanel` 的**公开字段为 0**，全部经方法访问。
 
 ## 5 执行子系统
 
 ```rust
 pub trait ExecBackend: Send + Sync {
-    fn capabilities(&self) -> BackendCaps; // 可取消 / 可流式 / 可事务 / 有富输出
+    fn capabilities(&self) -> BackendCaps;   // 可取消 / 可流式 / 可事务 / 有富输出
     fn plan(&self, req: ExecRequest) -> Result<ExecPlan, ExecError>;
     fn run(&self, plan: ExecPlan) -> ExecHandle;
 }
-
 pub struct ExecHandle { pub events: Receiver<ExecEvent>, cancel: CancelToken }
 pub enum ResultKind { Table, RichOutput, Stream }
 ```
@@ -158,72 +168,70 @@ pub enum ResultKind { Table, RichOutput, Stream }
 | `None` | 不执行 | — | — |
 | `Connection` | SQL over 连接，可事务 | `Table` | 向驱动发 cancel；无响应则丢弃连接 |
 | `Kernel` | Jupyter 协议，有状态 | `RichOutput` | `interrupt`；平台不支持时显式降级为「重启内核」并提示 |
-| `Process` | 一次性进程，stdout 流 | `Stream` | 杀进程树（Windows 用 Job Object） |
+| `Process` | 一次性进程，stdout 流 | `Stream` | 杀进程树（Windows Job Object） |
 
-`exec = None` 时不存在后端调用——「只读 / 编辑」不是第五种后端，而是**没有后端**。`Process` 默认不启用，由用户显式选择执行器后才产生。
+`exec = None` 时不存在后端调用——「只读 / 编辑」不是第五种后端，而是**没有后端**。`Process` 默认不启用。
 
 编排器规则：
 
 1. **每文档一条队列**（保序），全局并发上限 = 连接/内核池容量。
-2. **首批即渲染**：`Table` 先出前 N 行再续流，`Stream` 逐块追加。
-3. **取消是句柄能力，不是文档能力**：`ExecHandle::cancel` 与 UI 生命周期解耦（面板关掉不杀进程，由会话决定）。
+2. **首批即渲染**：`Table` 先出前 N 行再续流；`Stream` 逐块追加。
+3. **取消是句柄能力，不是文档能力**：面板关掉不杀进程，由会话决定。
 4. **错误是一条事件**，不是异常路径分支；UI 只渲染，不判断。
 
 禁止：把 `Process` 结果塞进网格；把内核输出转成 `Table`；引入「统一 Result」类型。
 
 ## 6 呈现子系统
 
-`Presentation × ResultKind` 决定 sink，矩阵非法组合由构造器排除。`exec = None` 时只有 `None` 与 `Diff` 两种呈现，不进入本矩阵：
+`Presentation × ResultKind` 决定 sink；`exec = None` 时只有 `None` 与 `Diff`，不进入本矩阵：
 
 | | Table | RichOutput | Stream |
 |---|---|---|---|
 | `Dock` | 结果网格（`result_panel`） | 富输出面板 | 终端式输出面板 |
 | `Inline` | —（不允许） | 单元内联富输出 | 单元内联 stdout |
-| `File` | 导出 CSV/文件 | 导出媒体 | 导出日志 |
+| `File` | 导出 CSV/XLSX/Parquet | 导出媒体 | 导出日志 |
 | `Diff` | 只读双侧对比 | — | — |
 
-`Diff` 的输入契约：`{ left: TextRef, right: TextRef, hunks: Vec<Hunk> }`——现有 `VersionDiffSeed`（`analytics_resource/src/dialogs/version_diff.rs`）已产出 unified patch，映射到 `hunks` 即可。editor 只渲染，不编辑、不合并。
+`Diff` 输入契约：`{ left: TextRef, right: TextRef, hunks: Vec<Hunk> }`——现有 `VersionDiffSeed` 已产出 unified patch，映射到 `hunks` 即可。editor 只渲染，不编辑、不合并。
 
-结果面板的宿主责任归 `result_panel` 自己（它自带的 host trait），editor 侧只留 adapter（目标 ≤ 300 行）。现状 3,634 行的 `view/host/results/` 桥接不该存在。
+结果面板的宿主责任归 `result_panel` 自己（它自带 host trait），editor 侧只留 adapter（目标 ≤ 300 行）。现状 3,634 行的 `view/host/results/` 桥接在目标态不存在。
 
 ## 7 语言子系统
 
 ```rust
 pub struct LangProfile {
-    pub id: LangId,                     // "plain" / "sql" / "python" / ...
-    pub highlight: HighlightPlan,       // 自研词法 或 语法树
+    pub id: LangId,                          // "plain" / "sql" / "python" / ...
+    pub highlight: HighlightPlan,            // 自研词法 或 语法树
     pub indent: IndentRules,
-    pub completion: Vec<CompletionSource>, // LSP / 内置
-    pub lsp: LspPolicy,                 // 可关闭（见 7.1）
-    pub runnables: Vec<RunCandidate>,   // Process 后端：这个文档能怎么跑
+    pub completion: Vec<CompletionSource>,   // LSP / 内置
+    pub lsp: LspPolicy,                      // 可关闭（7.1）
+    pub runnables: Vec<RunCandidate>,        // Process 后端：这个文档能怎么跑
     pub comment: CommentSyntax,
     pub fold: FoldPlan,
 }
-
-pub enum LspPolicy {
-    Off,                                        // 只编辑：高亮/缩进/折叠/书签全保留
-    On { launch: LspLaunch, autostart: bool },  // 命令 / 根目录探测 / 初始化参数
-}
+pub enum LspPolicy { Off, On { launch: LspLaunch, autostart: bool } }
 ```
 
 ### 7.1 LSP 是可关闭的能力（对齐 Zed）
 
 | 状态 | 行为 | UI 表示 |
 |---|---|---|
-| `Off` | 不启动进程；补全只剩内置源；hover / 定义 / code action / inlay 全部不出现在菜单 | 状态栏显示「语言服务：未启用」 |
-| `On + 未就绪` | 正在启动或连不上 | 显示「启动中 / 不可用（原因）」 |
-| `On + 就绪` | 按 `ServerCapabilities` 出菜单项 | 显示 server 名 |
-| `On → 崩了` | 自动重启有次数上限；超限降到 `Off` 并记住原因 | 显示「已降级」 |
+| `Off` | 不启动进程；补全只剩内置源；hover / 定义 / code action / inlay 不出现在菜单 | 「语言服务：未启用」 |
+| `On` 未就绪 | 启动中或连不上 | 「启动中 / 不可用（原因）」 |
+| `On` 就绪 | 按 `ServerCapabilities` 出菜单项 | server 名 |
+| `On` 崩了 | 重启有上限；超限降为 `Off` 并记住原因 | 「已降级（原因）」 |
 
-覆盖层级：`LangProfile` 默认 → 文档级覆盖 → 全局临时关闭（会话内）。**三层都不改文档内容**。
+覆盖层级：`LangProfile` 默认 → 文档级覆盖 → 会话内全局关闭。**三级都不改文档内容**。
 
-现状已有正面先例可继承：`lsp/host.rs:12-14` 的「未注入 = 无语言服务，如实，不假装探测过」。
+正面先例可继承：`lsp/host.rs:12-14` 的「未注入 = 无语言服务，如实，不假装探测过」。
 
-**provider 链**：`LSP provider → 内置 provider → 无`，UI 按 `ServerCapabilities` 决定菜单项是否存在，不按语言名硬编码（现状反例：`sql_hover.rs` / `sql_definition.rs` / `sql_code_action.rs` 把语言名当能力）。`LspPolicy::Off` 时链自动缩为「内置 provider → 无」。
+**provider 链**：`LSP provider → 内置 provider → 无`；`Off` 时自动缩为「内置 provider → 无」。UI 按 `ServerCapabilities` 决定菜单项，不按语言名硬编码（现状反例：`sql_hover.rs` / `sql_definition.rs` / `sql_code_action.rs` 把语言名当能力）。
 
-**LSP 会话复用**：一个 server 进程服务多份文档，事件按 `uri` 认领（现状 `lsp/host.rs:21-25 drain_for` 已有此设计，直接继承）。
+**会话复用**：一个 server 服务多文档，事件按 `uri` 认领（现状 `lsp/host.rs:21-25` `drain_for` 的设计直接继承）。
 
-**inlay hint**：请求侧通用（`textDocument/inlayHint` + 变更时重取）；渲染侧内核无槽位（`InlayHint` 在 `vendor/gpui-base` 全文 0 匹配），虚文本载体是 `display_map` 的 `InlineFragment`（`pub(crate)`，`display_map/mod.rs:12`）。两条路：patch vendor 暴露插入点，或走 decoration 层。**这是本设计唯一需要动 vendor 的地方，必须单独立项评估。**
+**inlay**：请求侧通用（`textDocument/inlayHint` + 变更重取）；渲染侧内核无槽位（`InlayHint` 在 `vendor/gpui-base` 全文 0 匹配），虚文本载体是 `display_map` 的 `InlineFragment`（`pub(crate)`，`display_map/mod.rs:12`）。两条路：patch vendor 暴露插入点，或走 decoration 层。**本设计唯一需动 vendor 的地方，单独立项（§17 Q1）。**
+
+**位置换算**：LSP 用 UTF-16 code unit，Rust 侧用字节偏移。换算集中一处（`services/lsp/positions.rs`），禁止各调用点自算。
 
 ## 8 命令与工具栏
 
@@ -231,71 +239,310 @@ pub enum LspPolicy {
 pub struct CommandSpec {
     pub id: CommandId,
     pub title: &'static str,
-    pub when: fn(&SpecView, &UiState) -> bool,  // 谓词，纯函数
+    pub when: fn(&SpecView, &UiState) -> bool,   // 谓词，纯函数
     pub action: ActionRef,
 }
 ```
 
 - 工具栏、右键菜单、命令面板全部由 `CommandSpec` 列表**声明式**生成；UI 不得自己攒按钮。
-- 谓词只看 `SpecView`（spec 派生出的可用字段）与 `UiState`（只读/选中/有结果），不看模式标签。
-- 快捷键绑定挂在 `CommandId` 上，与呈现位置解耦（同一命令可同时出现在工具栏、菜单、键位）。
+- 谓词只看 `SpecView`（spec 派生可用字段）与 `UiState`（只读 / 有选区 / 有结果 / exec 是否存在），不看模式标签。
+- 快捷键挂在 `CommandId` 上，与呈现位置解耦。
 
-这条是对现状的直接替换：`support/toolbar.rs`(860) + `view/host/toolbar/`(1,520) 若按此重写，应该是「一张表 + 一个渲染器」。
+这是对现状的直接替换：`support/toolbar.rs`(860) + `view/host/toolbar/`(1,520) 若按此重写，应是「一张表 + 一个渲染器」。
 
 ## 9 线程与异步边界
 
-- UI 线程（GPUI）：只做渲染与状态转移；`view` 层 `block_on` 必须为 0（现状已达标，保持为门禁）。
-- I/O（tokio）：连接、LSP、内核、进程，全部在后台；结果经 `mpsc` 回灌 UI（`cx.spawn`）。
+- UI 线程（GPUI）：只做渲染与状态转移；`view`/`ui` 层 `block_on` 必须为 0（现状已达标，保持为门禁）。
+- I/O（tokio）：连接、LSP、内核、进程全在后台；结果经 `mpsc` 回灌 UI。
 - 取消：`CancelToken` 跨线程；UI 不做等待，只改状态位。
-- 大结果集：生产端分块，消费端按帧预算取用，避免单帧渲染阻塞。
+- 大结果集：生产端分块，消费端按帧预算取用。
 
-## 10 测试与门禁（五层，全部可自证，不需 GUI）
+## 10 目录与文件结构
 
-| 层 | 方式 | 目标 |
+### 10.1 工作区布局
+
+```
+crates/
+  editor-model/        # 契约与纯逻辑，无 GPUI、无 tokio、无 DB
+  editor-ui/           # 唯一 UI crate（GPUI 视图）
+  editor-runtime/      # 执行编排（tokio，无 GPUI）
+  editor-services/     # 外部能力实现（DB / LSP 进程 / 内核 / 进程 / 文件）
+  app/                 # 装配：editor_wiring.rs（预设构造 + 注入 + 键位）
+  workbench/           # 面板登记与 Dock；只经 app 提供的 adapter 触达编辑器
+  result_panel/        # 独立产品面（不改）
+```
+
+### 10.2 `rds-editor-model`（生产 ≤ 5.8k，测试 ~3.2k）
+
+| 文件 | 职责 | 预算 | 来源（现状） |
+|---|---|---|---|
+| `lib.rs` | 模块出口，无 `pub use` 兼容层 | 60 | `lib.rs` |
+| `ids.rs` | `DocumentId` / `PanelId` / `LangId` / `CommandId` / `ConnRef` / `KernelRef` / `RunSpec` | 160 | `core/model.rs` 部分 |
+| `spec/mod.rs` | `Shape` / `DocSpec` 构造器与不变量断言 | 260 | `core/model.rs:19-79` |
+| `spec/preset.rs` | `general` / `sql` / `analysis` 三预设（纯数据，仅创建期用） | 180 | `core/model.rs:167-236` 重写 |
+| `session.rs` | `SessionBind` / `ExecTarget` / `Presentation` / 默认值表 / 非法组合拒绝 | 340 | 新增（替代 `connection_binding`） |
+| `cell.rs` | `CellSpec` / `Cell` / `CellOutput` / `.rdsnote` schema | 380 | `notebook/cell.rs`(712) 精简 |
+| `doc.rs` | `Doc` 元数据、`Encoding`、`Newline`、dirty 规则 | 200 | `core/model.rs` + `support/encoding.rs` |
+| `store.rs` | `DocumentStore`：打开/关闭/激活/重命名/rev | 380 | `core/service.rs`(1023) 精简 |
+| `text.rs` | 偏移/行列/`Range`/选区规范化（含列选择数据侧） | 320 | `support/edit.rs` + `shared` 片段 |
+| `fold.rs` | `FoldPlan` + 候选纯函数（括号组 / `CASE`·`BEGIN` / 注释 / 字面量） | 420 | `support/fold.rs`(551) |
+| `indent.rs` | `IndentRules` | 160 | `support/indent.rs` |
+| `command.rs` | `CommandSpec` / `SpecView` / `UiState` / 谓词表 | 320 | `support/commands.rs` 重写 |
+| `lang/mod.rs` | `LangProfile` / `LspPolicy` / `HighlightPlan` / `RunCandidate` / `CommentSyntax` | 320 | `language/` 元数据部分 |
+| `lang/registry.rs` | 注册表 + `plain` / `sql(dialect)` / `python` / `markdown` 内建 | 280 | 新增 |
+| `lang/quick_open.rs` | Quick Open 匹配纯逻辑 | 300 | `quick_open/model`(687) 精简 |
+| `result.rs` | `ResultKind` / `TableData` / `RichOutput` / `Stream` / `Envelope` | 380 | `exec/changes.rs` + `editability` 纯判定 |
+| `limits.rs` | 文件档位（Normal / Large / Huge） | 120 | `core/limits.rs:46-61` |
+| `diff.rs` | `DiffInput` / `Hunk` | 100 | 新增（对齐 `VersionDiffSeed`） |
+| `contract/mod.rs` | 跨 crate trait 总出口 + 边界说明 | 80 | `host.rs` 重组 |
+| `contract/exec.rs` | `ExecBackend` / `ExecRequest` / `ExecPlan` / `ExecHandle` / `ExecEvent` / `ExecService` | 360 | `ports/editor_exec/runner.rs`(759) 的 trait 侧 |
+| `contract/lsp.rs` | `LspService` / `LspSession` / `ServerCaps` / 请求 DTO | 300 | `lsp/host.rs`(306) + `ports/editor_lsp.rs`(583) |
+| `contract/svc.rs` | `ConnectionPort` / `MetadataPort` / `FilePort` / `EnvPort` / `KernelPort` / `HistoryPort` / `ProjectPort` | 420 | `ports/` 17 trait 收敛 |
+| `tests/` | L1 单测（无 GPUI / 无 tokio） | ~3.2k | 部分 `view/tests` 与 `ports/*/tests.rs` |
+
+### 10.3 `rds-editor-ui`（生产 ≤ 9.1k，测试 ~8.5k）
+
+| 文件 | 职责 | 预算 | 来源 |
+|---|---|---|---|
+| `lib.rs` | 出口 | 40 | — |
+| `panel/mod.rs` | `EditorPanel`：持 `DocumentId` + `PanelState` + `SessionBind` 只读视图；**公开字段 0** | 340 | `view/host/mod.rs`(717, 76 字段) |
+| `panel/state.rs` | `PanelState`：滚动/折叠展开/书签/尺寸 | 260 | `view/host/session.rs` 片段 |
+| `panel/lifecycle.rs` | 打开/关闭/激活/重建（含 `rev` 变化重载） | 240 | `view/host/mod.rs` 片段 |
+| `panel/dispatch.rs` | 命令分发 → 动作；`UiState` 组装 | 320 | `view/host/ops.rs`(411) |
+| `chrome/mod.rs` | Chrome 基类：标题 / 脏点 / slot 布局（三种预设共用一份） | 300 | `shared/mod.rs`(677) 重组 |
+| `chrome/toolbar.rs` | 由 `CommandSpec` 渲染工具栏（含置灰与溢出折叠） | 240 | `support/toolbar.rs`(860) + `host/toolbar/`(1520) 归约 |
+| `chrome/menu.rs` | 右键菜单（同一份 `CommandSpec`） | 180 | `host/toolbar/comments.rs` 等 |
+| `chrome/status_bar.rs` | 状态栏段：连接 / 执行器 / LSP / 环境 / 内存·耗时·条数 / 事务 | 400 | `view/widgets/status_bar.rs`(916) |
+| `chrome/executor_picker.rs` | 执行器下拉（只读 / 连接 / 内核 / 进程）与切换语义 | 300 | 新增（替代模式切换） |
+| `chrome/lsp_indicator.rs` | 语言服务状态（未启用 / 启动中 / 就绪 / 已降级） | 160 | 新增 |
+| `body/mod.rs` | 主体装配：内核 `EditorState` + 装饰层顺序 | 340 | `view/host/construct.rs`(803) |
+| `body/decorations.rs` | 装饰层合成（高亮 / 折叠 / inlay / 诊断 / 脏区），顺序固定 | 280 | `view/highlight.rs` + `view/fold.rs` |
+| `body/highlight.rs` | `HighlightPlan` → spans（SQL 语义着色 / 词法） | 420 | `view/highlight.rs`(707) |
+| `body/fold.rs` | `FoldPlan` → 内核折叠入口（打开喂一次 + 变更重喂） | 240 | `view/fold.rs` |
+| `body/inlay.rs` | inlay 虚文本渲染（依赖 §7 inlay 载体决议） | 300 | 新增 |
+| `body/colsel.rs` | 列编辑语义 + 多光标 + 光标动画接线 | 380 | 新增（内核已提供 `build_columnar_selection`） |
+| `body/edit_commands.rs` | 注释开关 / 缩进 / 行操作（增删行、上下移动） | 420 | `support/edit.rs` + `host/exec{edit_cmds,row_ops}` |
+| `body/hover.rs` | hover 弹层（LSP 结果 → widget） | 300 | `lsp/sql_hover.rs` 的 UI 侧 |
+| `body/signature.rs` | 签名帮助（自动弹 + 手动） | 260 | `view/signature_help.rs` |
+| `body/completion.rs` | 补全弹层（provider 合并 / 替换语义 / 触发） | 380 | `language/completion.rs`(837) 的 UI 侧 |
+| `body/diagnostics.rs` | 诊断波浪线 + gutter 标记 | 220 | `support/diagnostics.rs` 的 UI 侧 |
+| `dialogs/mod.rs` | 关闭三态 / 保存失败 / 只读说明 / 执行器不可用 | 320 | `view/dialogs`(1576) 归约 |
+| `notebook/mod.rs` | 单元列表（插入/删除/移动/排序/当前单元） | 380 | `view/analysis.rs`(999) |
+| `notebook/cell_card.rs` | 单元卡片（语言 chip / 执行按钮 / 状态机 / 折叠） | 420 | `view/analysis.rs` 片段 |
+| `notebook/output.rs` | 富输出渲染（text/plain·html·image·json·error → widget） | 520 | `notebook/media.rs` + `exec/analysis.rs` 的 UI 侧 |
+| `results/adapter.rs` | `result_panel` 宿主 adapter（**≤ 300 行硬约束**） | 300 | `view/host/results/`(3634) → 归零重写 |
+| `diff/mod.rs` | 双侧只读对比（行映射 + 高亮 + 同步滚动） | 380 | 新增（对齐 `version_diff`） |
+| `quick_open/mod.rs` | Quick Open 视图 | 300 | `quick_open`(153) |
+| `widgets/mod.rs` | 通用小件（非 chrome 专用，禁手搓重复） | 200 | `view/widgets` |
+| `tests/` | L3 视图断言（headless，无截图） | ~8.5k | `view/tests`(13940) 大幅收敛 |
+
+### 10.4 `rds-editor-runtime`（生产 ≤ 4.2k，测试 ~3.5k）
+
+| 文件 | 职责 | 预算 | 来源 |
+|---|---|---|---|
+| `lib.rs` | 出口 | 40 | — |
+| `exec/mod.rs` | `ExecService` 实现：提交/取消/订阅 | 280 | `exec/execution` 编排侧 |
+| `exec/queue.rs` | 每文档队列 + 保序 + 并发上限 | 380 | `exec/queue.rs`(775) 精简 |
+| `exec/dispatch.rs` | 计划 → 后端 → 句柄；事件归一回灌 | 360 | `exec/target.rs`(507) |
+| `exec/cancel.rs` | `CancelToken` / 超时 / 中断三态 | 140 | `exec/channel.rs` 片段 |
+| `exec/event.rs` | `ExecEvent` 归一（进度/首批/追加/错误/结束） | 220 | 新增 |
+| `exec/policy.rs` | 批处理策略（逐条独立 / 失败不中断 / 事务包裹） | 220 | `exec/channel.rs` 片段 |
+| `backend/connection.rs` | 经 `contract::SqlExecutor` 转发（**不 import 驱动**） | 300 | `ports/editor_exec/runner.rs` 实现侧 |
+| `backend/kernel.rs` | 内核执行适配（经 `KernelPort`） | 400 | `notebook/{kernel.rs(205),orchestrate.rs(337)}` 重组 |
+| `backend/process.rs` | 进程执行（stdout 流 / 退出码 / 编码） | 380 | `exec/env.rs` + `run_script` |
+| `backend/process/job.rs` | Windows Job Object 杀进程树（跨平台降级说明） | 260 | 新增 |
+| `notebook/runner.rs` | 单元序列执行（run all / 中断 / 跳过失败） | 380 | `notebook/controller.rs`(400) |
+| `notebook/session.rs` | 内核会话状态（execution_count / 重启） | 320 | `notebook/session.rs`(446) |
+| `output/normalize.rs` | 富输出归一（mime 集合 → `CellOutput`） | 300 | `notebook/media.rs` |
+| `history.rs` | 执行历史写入（经 `HistoryPort`），**不是版本 diff** | 260 | `view/history.rs`(1004) 的非 UI 部分 |
+| `tests/` | L2 `FakeBackend` 矩阵（保序/上限/取消/超时/错误） | ~3.5k | `exec/execution/tests`(1720) |
+
+### 10.5 `rds-editor-services`（生产 ≤ 5.8k，测试 ~1.5k）
+
+| 文件 | 职责 | 预算 | 来源 |
+|---|---|---|---|
+| `lib.rs` | 出口 | 40 | — |
+| `sql/channel.rs` | 三通道（本地加速 / 联邦 / 默认源）+ 写源库拦截判据 | 420 | `exec/channel.rs` + `support/project.rs` |
+| `sql/executor.rs` | `SqlExecutor` 实现（`contract::exec` 的 Connection 后端数据面） | 380 | `ports/editor_exec/*` |
+| `sql/federation.rs` | 联邦源适配 | 340 | `ports/editor_exec/federation.rs`(496) |
+| `sql/metadata.rs` | 方言 / schema / 表 / 列元数据 | 360 | `support/sources.rs` + `support/connection.rs` |
+| `sql/completion.rs` | 补全数据源（缓存 / TTL / 预热 / 实时内省回落） | 460 | `ports/editor_completion.rs`(1250) 精简 |
+| `sql/format.rs` | 格式化与方言转译的计划（切分→逐条改写→原位回填） | 300 | `support/format.rs`(465) + `translate.rs` + `scan.rs`(463) |
+| `lsp/mod.rs` | LSP 池化与会话复用（一 server 多文档） | 300 | `lsp/host.rs` + `bridge.rs`(736) |
+| `lsp/client.rs` | JSON-RPC 2.0 over stdio | 520 | `lsp/client.rs`(750) |
+| `lsp/launch.rs` | 探测 / 启动 / 重启策略 / `Off` 语义 | 340 | `lsp/language_config.rs`(101) + 新增 |
+| `lsp/caps.rs` | `ServerCapabilities` → 能力位（菜单可见性数据） | 160 | 新增 |
+| `lsp/positions.rs` | UTF-16 ↔ 字节偏移换算（唯一实现点） | 220 | 新增 |
+| `kernel/mod.rs` | Jupyter 客户端封装（zmq / 注入实现） | 300 | `notebook/kernel.rs` |
+| `kernel/protocol.rs` | 消息构造与解析 | 260 | 新增 |
+| `process/mod.rs` | 进程启动 / stdout 分块 / 退出码 / 取消接线 | 320 | `exec/env.rs`(217) + `exec/preflight.rs`(334) |
+| `process/env.rs` | 解释器探测（python 等）/ 环境管理 | 340 | `ports/editor_env.rs`(747) |
+| `fs/mod.rs` | 打开/保存/另存为（`rfd` 等）/ 外部修改检测 | 320 | `support/persist.rs`(489) |
+| `fs/encoding.rs` | 编码与换行探测 | 200 | `support/encoding.rs` |
+| `dto.rs` | 与 `engine` / `database` / `shared` 的 DTO 适配 | 180 | `shared` 片段 |
+| `tests/` | L4 契约一致性（默认不连真库；真库走独立 gate） | ~1.5k | `ports/*/tests.rs` |
+
+### 10.6 `app` 装配（唯一注入点）
+
+| 文件 | 职责 | 预算 |
 |---|---|---|
-| L1 纯逻辑 | `editor-model` 单测（无 GPUI、无 tokio） | 全套 < 1s；spec 构造器 × 非法组合 × 折叠候选 × 缩进 × 命令谓词 |
-| L2 执行 | `FakeBackend` 驱动编排器 | 队列保序、并发上限、取消、超时、错误事件、首批渲染 |
-| L3 视图 | headless 窗口渲染断言（`gpui-kit` 的 `test-support`） | 面板结构、工具栏项集合（由谓词算出）、inlay 位置、Diff 行映射 |
-| L4 契约 | 跨 crate 的 DTO 一致性 | `contracts` 定义与实现方签名对齐（编译期即验） |
-| L5 门禁 | CI 脚本 | ① `view` 层 `EditorMode::` 为 0；② 依赖方向断言；③ 禁止 `block_on`；④ 禁止硬编码颜色（主题 token 检查）；⑤ `unwrap/expect` 白名单 |
+| `editor_wiring.rs` | 构造三预设 → 建 `DocumentStore` / `SessionStore` → 注入 `services` 实现（连接、元数据、文件、环境、内核、LSP、历史）→ 注册 `CommandSpec` 表与键位 | 420 |
+| `editor_adapter.rs` | 向 `workbench` 暴露最小面：`open_document(req)` / `run_all(id)` / `focus(id)` / `reveal_document(id)`（现状 `EditorHostPanel::run_all` 等的替代） | 260 |
+| `editor_keys.rs` | `CommandId → KeyBinding` 映射（现状散在 `crates/app`，收拢一处） | 180 |
 
-现状可继承的纪律：0 unsafe、0 TODO、生产代码 `panic!` 为 0、`unwrap/expect` 19 处（审计实测）。新模块把这些写成门禁而不是靠自觉。
+`workbench` 侧只保留「面板登记 + Dock 布局 + 导航/查看数据入口调用 adapter」，不再持有编辑器状态。
 
-## 11 反模式清单
+### 10.7 结构与命名规则（门禁可查）
+
+1. 每个 crate 顶层只有 `lib.rs` + 领域目录；**禁止 `pub use` 兼容层**（不变量 2）。
+2. 单文件 ≤ 500 行，超出必须拆（例外需在文件头注明理由）。
+3. `ui` 层不得出现 `"sql"` / `"analysis"` / `"general"` 字符串做分支判定（门禁 grep，白名单仅 `spec/preset.rs`）。
+4. 每个 trait 只在 `model/contract` 定义一次；实现方在 `services`/`runtime`。
+5. `ui` 的 `pub(crate)` 字段不跨目录写（跨目录用方法；`panel` 对外字段为 0）。
+6. 跨 crate 出现两份同形 DTO 即视为缺陷（L4 检查）。
+
+## 11 现状 → 目标映射
+
+### 11.1 目录级（实测行数）
+
+| 现状路径 | 行数 | 目标归宿 |
+|---|---|---|
+| `core/` | 2,210 | `model/{spec,session,doc,store,limits,command}` |
+| `exec/` | 3,024（+ tests 1,720） | `runtime/{exec,backend}` + `services/sql` + `model/result` |
+| `language/` | 842（+ `language_service` 758 + tests 507） | `services/{sql/completion,lsp}` + `ui/body/completion` |
+| `lsp/` | 3,141 | `services/lsp`（trait 侧进 `model/contract/lsp`） |
+| `notebook/` | 2,366 | `model/cell` + `runtime/notebook` + `ui/notebook` |
+| `ports/` | 4,688（+ `editor_exec` 2,239） | `model/contract`（trait）+ `services`（实现搬离） |
+| `quick_open/` | 153（+ model 687 + tests 578） | `model/lang/quick_open` + `ui/quick_open` |
+| `shared/` | 1,918 | `ui/{panel,chrome}` + `app/editor_wiring` |
+| `support/` | 6,350 | `model/{fold,indent,command,text}` + `services/{sql,fs}` + `runtime/history`；`toolbar.rs` 删除 |
+| `view/`（含 host 6,811 / host/results 3,634 / host/exec 2,128 / host/toolbar 1,520 / dialogs 1,576 / tests 13,940） | 36,127 | `ui/`（tests 收敛至 ~8.5k） |
+| `host.rs`（`EditorHost` trait） | 133 | `model/contract/svc.rs` + `app/editor_adapter` |
+| `lib.rs`（含 130-141 兼容层） | 142 | `lib.rs`（仅出口，无 re-export 层） |
+
+### 11.2 大文件去向（≥ 400 行，逐个）
+
+| 现状文件 | 行 | 去向 |
+|---|---|---|
+| `view/tests/results_a.rs` / `results_b.rs` | 2,056 / 985 | `ui/tests/results_*.rs`（合并精简） |
+| `view/tests/analysis.rs` | 2,037 | `ui/tests/notebook.rs` + `runtime/tests/notebook_runner.rs` |
+| `ports/editor_completion.rs` | 1,250 | `services/sql/completion.rs` + `ui/body/completion.rs` |
+| `view/host/notebook.rs` | 1,157 | `ui/notebook/{mod,cell_card}.rs` |
+| `view/tests/{notebook_win,channels,dialogs,exec}.rs` | 1,138 / 1,135 / 1,113 / 945 | 拆到 `ui/tests` 与 `runtime/tests`（按断言对象归位） |
+| `core/service.rs` | 1,023 | `model/store.rs` |
+| `view/history.rs` | 1,004 | `runtime/history.rs`（数据）+ `ui/chrome/status_bar.rs`（呈现） |
+| `view/analysis.rs` | 999 | `ui/notebook/*` |
+| `view/host/results/dispatch.rs` | 967 | `ui/results/adapter.rs` + `result_panel` 内部 |
+| `exec/execution/tests/tx.rs` | 930 | `runtime/tests/tx.rs` |
+| `view/widgets/status_bar.rs` | 916 | `ui/chrome/status_bar.rs` |
+| `view/tests/mod.rs` | 914 | 拆分为夹具与用例文件 |
+| `view/host/render.rs` | 903 | `ui/body/decorations.rs` + `ui/panel/mod.rs` |
+| `view/manage_env.rs` | 900 | `services/process/env.rs`（模型）+ `ui/dialogs`（环境管理弹窗） |
+| `support/toolbar.rs` | 860 | **删除**，改 `model/command.rs` 表 + `ui/chrome/toolbar.rs` |
+| `language/completion.rs` | 837 | `services/sql/completion.rs`（数据）+ `ui/body/completion.rs`（弹层） |
+| `view/host/construct.rs` | 803 | `ui/body/mod.rs` |
+| `view/host/session.rs` | 793 | `ui/panel/state.rs` + `runtime` 会话桥 |
+| `exec/queue.rs` | 775 | `runtime/exec/queue.rs` |
+| `ports/editor_exec/runner.rs` | 759 | `model/contract/exec.rs`（trait）+ `runtime/exec/dispatch.rs`（实现） |
+| `lsp/client.rs` / `lsp/bridge.rs` | 750 / 736 | `services/lsp/{client,mod}.rs` |
+| `ports/editor_env.rs` | 747 | `services/process/env.rs` |
+| `view/host/mod.rs` | 717 | `ui/panel/mod.rs`（76 字段 → 0 公开字段） |
+| `notebook/cell.rs` | 712 | `model/cell.rs` |
+| `view/highlight.rs` | 707 | `ui/body/highlight.rs` |
+| `shared/mod.rs` | 677 | `ui/chrome/mod.rs` + `app/editor_wiring.rs` |
+| `core/mode.rs` | 676 | **删除**（模式判定表 → `spec/preset.rs` 的静态数据） |
+| `view/host/toolbar/render.rs` | 650 | `ui/chrome/toolbar.rs` |
+| `ports/editor_lsp.rs` | 583 | `model/contract/lsp.rs` |
+| `support/fold.rs` | 551 | `model/fold.rs` |
+| `exec/target.rs` | 507 | `model/session.rs`（`ExecTarget`）+ `runtime/exec/dispatch.rs` |
+| `support/persist.rs` | 489 | `services/fs/mod.rs` |
+| `view/host/results/grid.rs` | 488 | `result_panel` 内部（editor 侧只剩 adapter） |
+| `support/{format,scan}.rs` | 465 / 463 | `services/sql/format.rs` |
+| `ports/{editor_session,editor_channels}.rs` | 455 / 446 | `model/contract/svc.rs` |
+| `notebook/session.rs` | 446 | `runtime/notebook/session.rs` |
+| `view/host/exec/pump.rs` | 445 | `runtime/exec/event.rs` |
+| `support/{history,bookmark,diagnostics}.rs` | 441 / 434 / 433 | `runtime/history.rs` / `model`（数据）/ `ui/body/diagnostics.rs` |
+| `view/host/{ops,editor_body}.rs` | 411 / 405 | `ui/panel/dispatch.rs` / `ui/body/mod.rs` |
+| `notebook/controller.rs` | 400 | `runtime/notebook/runner.rs` |
+
+### 11.3 删除清单（目标态不存在）
+
+| 对象 | 理由 |
+|---|---|
+| `EditorMode` / `core/mode.rs`(676) / `Capabilities::for_mode`(167-236) / `talks_to_database`(233) | 不变量 1；模式不再参与运行时判定 |
+| 文档级 `connection_binding` | 不变量 6（执行器属会话） |
+| `lib.rs:130-141` 与 11 个 ≤12 行壳/转发文件（`exec/{changes,export,store}.rs`、`view/results/{grid,error_card,script_card,sets}.rs`、`view/widgets/mod.rs`、`view/host/toolbar/mod.rs` 等） | 不变量 2（无转发层） |
+| `support/toolbar.rs`(860) + `view/host/toolbar/`(1,520) 的手搓按钮 | 改 `CommandSpec` 声明式 |
+| `view/host/results/`(3,634) 桥接 | 归 `result_panel` 自持，editor 只留 ≤300 行 adapter |
+| `view/host/mod.rs` 的 76 个 `pub(crate)` 字段 | 不变量 3（god object） |
+| 10 处模式分叉（`view/fold.rs:44-48`、`view/highlight.rs:142`、`support/toolbar.rs:31-34`、`support/edit.rs:19-20`、`view/host/render.rs:400`、`lsp/host.rs:110`、`ports/editor_exec/runner.rs:649`、`quick_open/model/types.rs:49`、`core/limits.rs:52`） | 全部改为读 `DocSpec` / `LangProfile` / `UiState` |
+
+## 12 测试与门禁（五层，全部可自证，不需 GUI）
+
+| 层 | 位置 | 方式 | 目标 |
+|---|---|---|---|
+| L1 纯逻辑 | `model/tests` | 单测，无 GPUI / 无 tokio | 全套 < 1s；spec 构造器 × 非法组合 × 折叠候选 × 缩进 × 命令谓词 × 位置换算 |
+| L2 执行 | `runtime/tests` | `FakeBackend` 驱动编排器 | 队列保序、并发上限、取消、超时、错误事件、首批渲染、批处理不中断 |
+| L3 视图 | `ui/tests` | headless 渲染断言 | 面板结构、工具栏项集合（由谓词算）、inlay 位置、Diff 行映射、执行器切换不重建 |
+| L4 契约 | `services/tests` | DTO 一致性 + 实现方签名 | 编译期即验；同一 DTO 两份即失败 |
+| L5 门禁 | CI 脚本 | 结构断言 | ① `ui` 层 `EditorMode::` / 模式字面串为 0；② 依赖方向（`ui` 不含 `runtime`/`database`）；③ `block_on` 为 0；④ 硬编码颜色为 0（主题 token）；⑤ `unwrap/expect` 白名单；⑥ `pub use` 兼容层为 0；⑦ 单文件 ≤500 行 |
+
+现状可继承的纪律：0 unsafe、0 TODO、生产 `panic!` 0、`unwrap/expect` 19 处（审计实测）。这些在目标态写成门禁而不是靠自觉。
+
+## 13 规模
+
+| crate | 生产（文件预算上限和） | 含测试（估算） |
+|---|---|---|
+| `rds-editor-model` | 5.8k | 9.0k |
+| `rds-editor-ui` | 9.1k | 17.6k |
+| `rds-editor-runtime` | 4.2k | 7.7k |
+| `rds-editor-services` | 5.8k | 7.3k |
+| `app`（editor 相关） | 0.9k | 1.2k |
+| **合计** | **26k** | **40–43k** |
+
+对比现状：`crates/editor` 67,583 行（生产 42,794 / 测试 24,789），另有 `result_panel` 44,513 行不动。
+
+- 生产 42,794 → 26k：差额主要来自 ① 结果桥接 3,634 归零；② 工具栏 2,380 → 420；③ 对话框 1,576 → 320；④ host 单体 6,811 → 约 3.5k；⑤ 端口实现下沉后不再保留两套判定（`mode.rs` 676 + `talks_to_database` 等）；⑥ 兼容壳与 `pub use` 层。
+- 测试 24,789 → 约 16k：删去「模式 × 面板」全组合用例（10 处模式分叉带来的组合爆炸），改为按能力矩阵点对点断言。**这是估算，不是承诺**；若实测超出 10% 需回头核对是否混入了转发层。
+
+## 14 反模式清单
 
 1. 面板持有文档内容或执行状态（god object）。
-2. `pub(crate)` 字段跨域直接读写（现状 76 字段即此）。
-3. 转发壳 crate / 兼容 `pub use` 层（现状 8 个 6 行壳文件 + `lib.rs:130-141`）。
+2. `pub(crate)` 字段跨域直接读写。
+3. 转发壳 crate / 兼容 `pub use` 层。
 4. 「统一 Result」抽象。
 5. 按模式分支的 UI（`if mode == Analysis`）。
 6. 文档级声明执行绑定。
 7. UI 线程阻塞等待 I/O。
 8. 工具栏手搓按钮、菜单手搓项（不经 `CommandSpec`）。
 9. 把「通用模式」做成超集。
-10. 在 `model` 里引 GPUI。
-11. 把执行器写进文档属性（应为会话选择）。
-12. 把 LSP 当必需依赖，缺它就让编辑器退化到不可用。
+10. 在 `model` 里引 GPUI 或 tokio。
+11. 把执行器写进文档属性。
+12. 把 LSP 当必需依赖。
+13. 为「以后可能要用」预留 trait 方法（无实现方的空契约）。
+14. 同一能力在 `ui` 与 `services` 各写一份判定。
 
-## 12 规模
-
-| crate | 生产 | 含测试（估算） |
-|---|---|---|
-| `editor-model` | 7–8k | 10–12k |
-| `editor-ui` | 13–15k | 18–21k |
-| `editor-runtime` | 6–7k | 9–11k |
-| `editor-services` | 4–5k | 5–6k |
-| 合计 | 30–35k | **42–50k** |
-
-对比现状 67.5k（+ `result_panel` 44.5k）。压缩来源：去掉四层转发（3.6k）、去掉兼容壳与 re-export、工具栏/菜单声明式化、面板 chrome 单一实现、结果宿主责任回归 `result_panel`。
-
-## 13 三预设验收基准
+## 15 三预设验收基准
 
 | 预设 | 基准 | 验收要点（可断言） |
 |---|---|---|
-| `general` | Zed | 任意 `LangId` 可注册；LSP 可关（关闭后仍可编辑）；默认 `exec = None`；执行器可在 Process / Kernel 间切换且不重建文档；`Process` 流式出输出 |
-| `sql` | DBeaver | 方言高亮；连接绑定；结果网格工具栏/右键/多结果集；执行计划；导出；换连接不丢撤销栈 |
-| `analysis` | Jupyter | 单元序列；逐单元语言与执行源；富输出；`.ipynb` 进出；中断语义显式 |
+| `general` | Zed | 任意 `LangId` 可注册；LSP 可关且关闭后仍可编辑；默认 `exec = None`；执行器可在 Process / Kernel 间切换且不重建文档；`Process` 流式出输出；列编辑与多光标可用；inlay 在有 LSP 时出现 |
+| `sql` | DBeaver | 方言高亮；连接绑定；结果网格工具栏/右键/多结果集；执行计划；导出（CSV/XLSX/Parquet）；换连接不丢撤销栈；批量执行逐条独立且失败不中断 |
+| `analysis` | Jupyter | 单元序列；逐单元语言与执行源；富输出（含 mime 回退）；`.ipynb` 进出；中断语义显式（interrupt 或明示降级为重启）；`exec = None` 时可只读浏览 |
 
-## 14 与迁移方案的关系
+## 16 与迁移方案的关系
 
-本文是目标态，`editor-redesign-2026-11.md` 的 §5 是从现状走到这里的路径（M0–M6）。两者共享同一套 spec 与后端定义——**差异只在路径，不在终点**。若按本文从零写，M0–M2 的产出应与迁移路径的 M0–M2 一致；若不一致，说明目标态本身需要修订。
+本文是目标态；`editor-redesign-2026-11.md` §5 的 M0–M6 是从现状走到这里的路径。两者共享同一套 spec 与后端定义——**差异只在路径，不在终点**。
+
+**唯一过渡例外**：若并行会话（`scratchpad` / `workbench` / `insight`）在 M2–M4 期间需要旧路径可用，允许保留 `rds-editor` 作为**空壳**（仅 `pub use`），但必须在 M6 删除，且 CI 记录其行数只减不增。
+
+## 17 待拍板（评审时请指方向）
+
+| # | 问题 | 影响 | 我的建议 |
+|---|---|---|---|
+| Q1 | inlay 载体：patch `vendor` 暴露 `InlineFragment` 插入点，还是走 decoration 层 | 决定 `ui/body/inlay.rs` 与 vendor 分支维护成本 | 先做 decoration 层原型；能接受视觉差异就不动 vendor |
+| Q2 | crate 命名与是否保留 `rds-editor` facade | 影响 `workbench`/`app` 的 use 面 | 不保留 facade；过渡期例外见 §16 |
+| Q3 | `Process` 的执行计划来源（`RunCandidate` 探测优先 python / 项目 venv / 系统） | 决定 `services/process/env.rs` 的探测顺序 | 文档所在目录向上找 venv → 全局配置 → 系统 PATH |
+| Q4 | SQL 结果集上限（现状 5，淘汰最旧未选中） | 影响 `PanelState` 与 `result_panel` 接口 | 保留 5，可配 |
+| Q5 | `Diff` 复用 `result_panel` 的表格壳，还是独立只读文本视图 | 影响 `ui/diff` 体量与一致性 | 独立文本视图（对比是文本语义，不是表格语义） |
+| Q6 | 现状外部 API（`EditorHostPanel::run_all` / `open_query_document` / `panels::QueryRequest`）的承接方 | 影响 `workbench` 改造面 | 全部收敛到 `app/editor_adapter.rs` |
