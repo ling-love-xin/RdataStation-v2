@@ -1,0 +1,9 @@
+[package]
+name = "rds-ids"
+version.workspace = true
+edition.workspace = true
+description = "跨模块共享的身份类型（DocumentId 等）：零依赖，任何层都可依赖"
+
+[dependencies]
+# 有意**零依赖**。加依赖前先问：共享身份真的需要它吗？需要 UI / 运行时 / 数据库就别加，
+# 否则这个 crate 存在的理由（被任何层安全依赖）就没了。

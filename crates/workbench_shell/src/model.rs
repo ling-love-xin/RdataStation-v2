@@ -208,29 +208,11 @@ impl GroupFormSeed {
 //
 // 这些类型同时被编辑器宿主与（下沉后的）结果面板 crate 命名，住在 shell 才能让两侧
 // 依赖方向都只向下；editor 侧经重导出保持 `crate::model::DocumentId` 等旧路径不变。
+//
+// 2026-11-29：`DocumentId` 的**唯一定义处**迁到零依赖的 `rds-ids`（本 crate 依赖 gpui-kit，
+// 编辑器契约层不能经由这里拿到它）。这里的 `pub use` 只为保持既有路径不变。
 
-/// 文档 / 笔记的稳定标识
-///
-/// **一经生成永不变**，也不得用路径或下标替代：v1 用 `filePath` 派生面板 id，另存为后
-/// 新旧 key 失配（tab 找不到、结果错位），是"用路径当身份"的经典代价。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DocumentId(String);
-
-impl DocumentId {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for DocumentId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub use ids::DocumentId;
 
 /// 执行通道（三者互斥，默认源库直连）
 ///
