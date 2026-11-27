@@ -138,12 +138,14 @@
 
 | crate | 职责 | 禁止依赖 | 预算（估算，含测试） |
 |---|---|---|---|
-| `editor-model` | 文档模型、三轴 spec、折叠候选、缩进、补全编排、notebook cell、provider 链、LSP 协议状态机 | 任何 GPUI 视图、任何 DB/内核实现 | 8–9k |
-| `editor-ui` | 面板、唯一 chrome、gutter、工具栏、状态栏、弹窗、inlay、光标动画、Diff 呈现 | 具体 DB/内核实现 | 17–20k |
-| `editor-runtime` | 执行目标/预检/队列/通道选择/回执、结果会话、变更提交 | DB 驱动实现 | 9–10k |
-| `editor-services`（体外） | DB 元数据、补全数据源、LSP 进程、文件对话框、环境探测、内核 | — | 6–7k |
+| `editor-model` | 文档模型、四轴 spec 与构造器、Lang 注册表、fold 候选、缩进、选择与编辑语义、provider 链、LSP 协议状态机、CellSpec | 任何 GPUI 视图、任何 DB/内核实现 | 9–10k |
+| `editor-ui` | 面板、唯一 chrome、gutter、工具栏、状态栏、补全弹窗、非模态 hover、签名、rename/symbol、inlay、光标动画、Diff、富输出与终端输出组件 | 具体 DB/内核实现 | 20–23k |
+| `editor-runtime` | 三种执行后端（Connection / Kernel / Process）、计划与回执、队列、会话恢复、变更提交、task runner 对接 | DB 驱动实现 | 9–11k |
+| `editor-services`（体外） | DB 元数据、补全数据源、LSP 进程、文件对话框、环境探测、内核 | — | 5–6k |
 
-旧 `editor` crate 保留为 **facade**（`pub use`），`app` 通过 feature flag 切换实现。合计目标 **34–40k**（含 Python LSP 泛化、inlay、多光标编辑、动画四项新增），对比现状 67.5k + result_panel 44.5k。
+旧 `editor` crate 保留为 **facade**（`pub use`），`app` 通过 feature flag 切换实现。合计目标 **43–50k**（含通用模式对齐 Zed 的 inlay、非模态 hover、rename/symbol、task runner、多光标编辑、光标动画），对比现状 67.5k + result_panel 44.5k。
+
+> 预算修订说明：上一版写的 34–40k 只按「SQL + 分析」估。确认通用模式对标 Zed 之后，通用模式所需的语言底座与呈现能力必须计入，故上调到 43–50k。区间是估算，不是承诺。
 
 ### 2.2 依赖方向（硬约束）
 
@@ -155,19 +157,96 @@ editor-ui / editor-runtime → editor-services（只经 trait）
 
 `editor-model` 不得依赖 `editor-ui`；`editor-runtime` 不得依赖任何 DB crate。这两条用 `cargo-deny` 或编译期断言（`#[cfg]` 断言 + CI 脚本）钉住。
 
-## 3 三种正交轴与呈现位
+## 3 文档模型：四轴 + 三预设 + 四后端
 
-`EditorMode`（General / Sql / Analysis）是**组合枚举**，把三件正交的事压成一个 tag：
+> 本节为 2026-11-28 讨论后重写。旧版的三轴（`Modality × Runtime × Presentation`）把「语言」与「结构」混在同一根轴上，与 `notebook/cell.rs` 的既有实践不一致，已废弃。
 
-| 轴 | 取值 | 决定什么 |
+### 3.1 为什么不是「三种模式」
+
+`EditorMode`（General / Sql / Analysis）把四件互相独立的事压成一个 tag。按讨论确认的产品定位：
+
+| | 通用模式 | SQL 模式 | 分析模式 |
+|---|---|---|---|
+| 对标 | Zed 编辑器 | DBeaver SQL 客户端 | Jupyter 笔记 |
+| `Shape` | Single | Single | **Cells** |
+| `Lang` | 开放（任意编辑器语言） | Sql（方言感知） | 逐单元（Sql / Python / Markdown） |
+| `Bind` | Kernel ／ Process | Connection | 逐单元（Connection ／ Kernel） |
+| `Presentation` | Dock（终端式）／ Inline | Dock（网格）／ File | Inline（富输出） |
+
+三种模式是**三种产品形态（三套宿主策略）**，三者并列、互不包含；差别只在 spec 取值，共用同一份 UI 代码。
+
+这不是新发明：`crates/editor/src/notebook/cell.rs:42` 的 `CellLanguage`（Sql / Python / Markdown）与 `:111-117` 的 `runs_on()`（Sql → Connection、Python → Kernel）已经把「语言 × 执行目标」在**单元级**拆开了；缺的只是把它提升到**文档级**。
+
+### 3.2 四轴
+
+| 轴 | 取值 | 决定 |
 |---|---|---|
-| `Modality` | Text / Sql / Notebook | 怎么编辑（高亮、缩进、cell） |
-| `Runtime` | None / Channel | 跑不跑、往哪跑 |
-| `Presentation` | None / Dock / Inline / File / **Diff** | 结果放哪 |
+| `Shape` | Single ／ Cells | 单缓冲区，还是单元序列 |
+| `Lang` | `LangId` 开放注册（`plain` / `sql` / `python` / …） | 高亮、缩进、补全、LSP 启动与能力 |
+| `Bind` | None ／ Connection ／ Kernel ／ Process | 跑不跑、用哪种执行机制 |
+| `Presentation` | None ／ Dock ／ Inline ／ File ／ Diff | 结果放哪 |
 
-现有组合 = `Text+None+None`（General）、`Sql+Channel+Dock`（Sql）、`Notebook+Channel+Inline`（Analysis）。拆分后 UI **不得读 mode**：`grep -rn "EditorMode::" crates/editor-ui/src` 必须为 0，这条作为 CI 门禁。
+`Lang` 必须是开放集合：通用模式要「支持编辑器语言」，SQL 与 Python 只是两个内置 profile。与 `CellLanguage::offered()`（`cell.rs:124`）的清单形态同构。
 
-**`Presentation::Diff`**：输入不是文件，而是「两份只读文本 + 行映射」——现有 `VersionDiffSeed` 形状已满足。editor 只做渲染与只读，不做三方合并、不允许编辑。收益：全仓只有一个 diff 渲染实现；资源域保留取数与 `similar` 生成。
+### 3.3 合法性靠构造器，不靠校验
+
+`DocSpec` 字段私有，只暴露构造器：
+
+```rust
+DocSpec::general(lang)          // Single + lang + None + None
+DocSpec::sql(conn, dialect)     // Single + sql + Connection + Dock
+DocSpec::script(lang)           // Single + lang + Process + Dock
+DocSpec::analysis()             // Cells + 每单元 CellSpec + Inline
+```
+
+非法组合（`sql + Kernel`、`plain + Connection`）**在类型层面构造不出来**，不需要运行时校验，也不需要「记得同步」。
+
+### 3.4 单元级 CellSpec
+
+`{ lang, bind_override: Option<Bind> }`，`None` = 继承会话默认。这正是现有 `.rdsnote` 的 `execution_source: null` 语义（`cell.rs:20`），不引入新概念。
+
+文档级不再声明 `connection_binding`（`core/model.rs:217` 起那套）：它只对部分单元成立，现状 `talks_to_database()`（`:233`）对整份分析文档回 `true`，是说谎。
+
+### 3.5 四种执行后端
+
+| 后端 | 语义 | 结果形态 | 现状 |
+|---|---|---|---|
+| `None` | 只编辑 | 无 | ✅ |
+| `Connection` | SQL over 连接（无状态、可事务） | Table（结果网格） | ✅ `result_panel` |
+| `Kernel` | Jupyter 协议（有状态、富输出、变量常驻） | RichOutput | ✅ `notebook/media.rs` |
+| `Process` | 一次性进程（stdout 流） | Stream（终端式） | ⬜ 无 |
+
+统一的是「计划与回执」，**不统一结果形态**：
+
+```rust
+trait ExecBackend {
+    fn capabilities(&self) -> BackendCaps;        // 可中断 / 可流式 / 可事务 / 有富输出
+    fn plan(&self, req: ExecRequest) -> ExecPlan;
+    fn run(&self, plan: ExecPlan) -> ExecHandle;
+}
+```
+
+`ResultKind`（Table / RichOutput / Stream）由 backend 声明，UI 按它选呈现组件。禁止出现「统一 Result 抽象」——三种形态没有共同语义，强行统一就是第二个 `result_panel` 灾难。
+
+### 3.6 差异只允许出现在三处
+
+三种形态的差异只允许落在：① spec 构造；② backend 实现；③ 呈现组件选择。第四处出现「如果是分析模式就……」，即为设计错误。
+
+落为 review 判据 + CI 门禁：`view` 层不得读模式标签，`grep -rn "EditorMode::" crates/editor-ui/src` 必须为 0。
+
+### 3.7 三种预设是验收契约，不是运行时概念
+
+| 预设 | 验收基准 | 必做清单 |
+|---|---|---|
+| General | Zed | inlay、非模态 hover、补全弹窗、code action、rename / document symbol、task runner、多光标编辑、IME、光标动画 |
+| Sql | DBeaver | 结果网格工具栏、右键菜单、多结果集、执行计划、导出 |
+| Analysis | Jupyter | cell 容器、富输出、内核会话、变量浏览、`.ipynb` |
+
+模式只出现在测试夹具与验收表；运行时只有 spec。
+
+### 3.8 Presentation::Diff
+
+输入不是文件，而是「两份只读文本 + 行映射」——现有 `VersionDiffSeed` 形状已满足。editor 只做渲染与只读，不做三方合并、不允许编辑。收益：全仓只有一个 diff 渲染实现；资源域保留取数与 `similar` 生成。
 
 ## 4 语言智能：LSP 一等公民
 
@@ -210,11 +289,13 @@ editor-ui / editor-runtime → editor-services（只经 trait）
 
 | 里程碑 | 范围 | 对齐清单（矩阵行） | 验收 |
 |---|---|---|---|
-| M1 骨架只读 | 打开/关闭、高亮、折叠、书签、gutter、命令表、chrome | A1-A6、B1-B5、I1-I4 | `editor-model` 单测毫秒级；`editor-ui` headless 渲染断言；旧 886 中对应用例全部有映射新用例 |
-| M2 执行与结果 | 目标解析、预检、队列、通道、结果宿主 adapter、Diff 呈现 | D1-D6、E1-E13、G4 | 旧 `view/tests/results_*` 行为逐条对齐；result_panel 侧 adapter ≤ 300 行 |
-| M3 语言智能 | provider 链、Python LSP 全套、inlay、签名 | C1-C12、B7 | pyright 真进程集成测试（可离线脚本）+ 无 server 时 SQL 自研兜底不退化 |
-| M4 分析模式 | cell、内核注入、富输出、输入队列、`.ipynb` | F1-F7 | 内核端口用假实现跑全流程；中断行为单测 |
-| M5 收口 | 多光标编辑、动画、历史面板、快速打开、设置 | A3 编辑语义、B6、G1-G3、H1-H4 | 全量矩阵回填；旧 crate 删除前跑双实现对照 |
+| M0 spec 骨架 | 四轴 `DocSpec` + 三个预设构造器 + `CellSpec` + 门禁 | — | `editor-model` 单测毫秒级；`EditorMode::` 在 view 层 0 命中 |
+| M1 只读骨架 | 打开/关闭、高亮、折叠、书签、gutter、唯一 chrome、命令表 | A1-A6、B1-B5、I1-I4 | headless 渲染断言；旧 886 对应用例均有映射 |
+| M2 语言底座 | Lang 注册表、provider 链、LSP 会话、补全/诊断/hover/签名/code action 的取数、rename / document symbol | C1-C12 | pyright 真进程脚本；无 server 时 SQL 自研兜底不退化 |
+| M3 执行三后端 | Connection / Kernel / Process，计划与回执，队列，task runner 对接 | D1-D6、F2 前置 | 每后端独立回执用例；Process 在 Windows 的编码/中断单测 |
+| M4 呈现层 | 补全弹窗、非模态 hover、签名面板、inlay、光标动画、Diff、富输出、终端输出 | B6、B7、G4 | inlay 依赖 M2 的 hint 数据；渲染断言而非点验 |
+| M5 分析容器 | Cells 容器、CellSpec、输入队列、`.ipynb`、变量浏览 | F1-F7 | 假内核跑全流程；中断行为单测 |
+| M6 收口 | 多光标编辑语义、历史面板、快速打开、设置、矩阵回填 | A3 编辑语义、G1-G3、H1-H4 | 双实现对照通过后删除旧 crate |
 
 每步独立提交（一刀一 commit），每步都能把 `app` 切回旧实现。
 
@@ -236,6 +317,10 @@ editor-ui / editor-runtime → editor-services（只经 trait）
 | `completions.rs` | 1,457 | 补全弹窗定位与筛选 |
 | `element.rs` | 13,070 | 结构参考：整块渲染由**一个** Element 承载（对应「唯一 chrome」） |
 | `fold.rs` + `folding_ranges.rs` | 2,129 | 结构已同构（候选纯函数 + 视图应用），证明我们这块做对了 |
+| `signature_help.rs` | 481 | 通用模式要 LSP 版签名帮助；我们现在只有自研 SQL 文本解析版 |
+| `code_actions.rs` | 536 | 通用模式要按 `ServerCapabilities` 走 code action，不按语言名硬编码 |
+| `document_symbols.rs` | 1,376 | 通用编辑器基本盘；我们现在无符号列表 |
+| `runnables.rs` | 1,348 | 对应 `Process` 后端：识别「这个文档能怎么跑」，即 Zed 的 task/run 语义 |
 
 ### 6.2 仍不借鉴
 
@@ -259,12 +344,15 @@ editor-ui / editor-runtime → editor-services（只经 trait）
 3. 不为 notebook 再造第二条执行链。
 4. 不做「每模式一个 Panel 类型」（把组合爆炸换成类型爆炸）。
 5. 不把版本域搬进 editor。
+6. **不把通用模式做成超集**：General 不得携带 cell 结构，也不得内置 SQL 语义——否则 SQL / Analysis 会被它吞掉，最后又退回一个巨类。
 
 ## 8 风险
 
 | 风险 | 影响 | 对冲 |
 |---|---|---|
+| 通用模式超集化 | SQL / Analysis 被吞并，退回单巨类 | 三个预设置为并列收窄视图；构造器不允许 General 携 cell 结构 |
 | vendor patch 暴露 `InlineFragment` | 与 0.10.0 私有 patch 合流冲突 | 先只读评估 patch 面；不合流则退到 decoration 方案 |
+| `Process` 后端在 Windows 的进程树 / 编码 / 中断 | 输出乱码、子进程遗孤 | 统一 UTF-8 管道 + Job Object 收进程树；超时强杀 |
 | 单机 15.8GB / 8 核 | 双 crate 并行编译易 OOM | 一律 `-j 1`；新 crate 单独 `cargo check` |
 | 无法 GUI 点验 | UI 正确性无人工确认 | 全部走 headless 渲染断言 + 逻辑层测试；视觉项仍挂 `ui-todo.md` |
 | 行为合同漂移 | 新旧不等价 | 每个里程碑做「旧测试 → 新用例」映射表，缺一不切 |
