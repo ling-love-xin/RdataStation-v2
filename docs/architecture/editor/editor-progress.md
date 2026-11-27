@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**7 / 57**
+- 任务完成率：**8 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M1 进行中（M1-1 / M1-2 / M1-3 完成，model 测试 27 条）**
-- 下一个任务：M1-4（`cell` + `.rdsnote` schema）
+- 当前阶段：**M1 进行中（M1-1～M1-4 完成，model 测试 38 条）**
+- 下一个任务：M1-5（`text`：偏移/行列/区间/选区规范化，含列选择数据侧）
 
 ## 任务台账
 
@@ -21,7 +21,7 @@
 | M1-1 | `ids` + `doc` + `store` | 完成 | 60c3ca11（实现）+ 6981b5b4（`rds-ids` 抽出） | `cargo test -p rds-editor-model -j 1` → 10 passed / 0 failed；`cargo test -p rds-ids -j 1` → 3 passed；`tools/editor-gates.ps1` → 8/8 PASS（扫描 26 文件）；`cargo check -p rds-workbench-shell -j 1` → Finished 3m09s，warning 0（`DocumentId` 迁移后 127 处既有调用零改动） | 2026-11-29 |
 | M1-2 | `spec` + `spec/preset` | 完成 | f593a40e | `cargo test -p rds-editor-model -j 1` → 27 passed / 0 failed（10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 28 文件） | 2026-11-29 |
 | M1-3 | `session`（SessionBind/ExecTarget/Presentation） | 完成 | f572172f | 同上；9 格合法组合矩阵全枚举，非法组合在构造期返回 `BindError` | 2026-11-29 |
-| M1-4 | `cell` + `.rdsnote` schema | 未开始 | — | — | — |
+| M1-4 | `cell` + `.rdsnote` schema | 完成 | 5d2ea14e | `cargo test -p rds-editor-model -j 1` → 38 passed / 0 failed（11+10+8+9）；`tools/editor-gates.ps1` → 8/8 PASS（扫描 29 文件） | 2026-11-28 |
 | M1-5 | `text`（偏移/行列/选区规范化） | 未开始 | — | — | — |
 | M1-6 | `fold` + `indent` | 未开始 | — | — | — |
 | M1-7 | `command` + `lang`（profile / registry） | 未开始 | — | — | — |
@@ -98,3 +98,4 @@
 | 2026-11-29 | 设计 §10.2 写 `ids.rs` 定义 `DocumentId`（160 行，含 `RunSpec`） | `DocumentId` 定义点改到新 crate `crates/ids`，`ids.rs` 只 re-export；`RunSpec` 移入 `session.rs` | 实测 `DocumentId` 已在 `workbench_shell/src/model.rs:217` 且被 127 处引用，而 workbench_shell 依赖 gpui-kit（model 不能反向依赖）；`RunSpec` 是进程运行规格、不是标识，与该文件职责不符 | 设计文档 §2 依赖图与 §10.2 表已同步；多出一个顶层 crate（`rds-ids`，零依赖、3 测试），M1 与 M5 的依赖面均不受影响 |
 | 2026-11-29 | 测试放 `src/` 内 `#[cfg(test)] mod tests` | 放 `crates/editor/model/tests/doc_store.rs` 集成测试 | 门禁 ⑤ 只按路径跳过 `tests/`、`_tests.rs`，文件内测试块里的 `unwrap` 会被判 FAIL | 不改计划；后续 model 测试一律走 `tests/*.rs`（该目录文件仍需 `// 责任:` 头以满足 ⑦） |
 | 2026-11-29 | 写完即认为落盘 | M1-2 首次写 `spec/mod.rs` 后磁盘内容回滚为旧占位，`cargo test` 通过但 `--doc` 阶段报 `no DocSpec in spec`；重写该文件并回读字节数（361 → 2470）后恢复 | 该文件写盘未持久（原因未定位，其余文件同批写入均正常） | 流程加一条：改完关键文件用 `git status` / 字节数回读校验，不以"工具报成功"为准 |
+| 2026-11-28 | 隔离工作树 `D:\RdataStation\RDS\RdataStation-v2-editor` 持续可用 | 工作树目录被外部清空（连 `.git` 一起），`git worktree list` 只剩 main；但提交仍挂在 `refs/heads/backup/editor-refactor-20261128`（`db9661ae`） | 环境侧清空，非本流程造成；恰有一份备份分支指向同一 tip | 已用 `git worktree add -b feat/editor-refactor … backup/editor-refactor-20261128` 恢复，`git status` 干净、`gitignored` 的 `third_party/duckdb/2.0.1` 重新复制；流程加一条：每批结束确认 `git worktree list` 与工作树内 `git status` |
