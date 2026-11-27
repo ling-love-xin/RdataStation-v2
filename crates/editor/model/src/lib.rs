@@ -6,6 +6,7 @@
 // 文件结构见 docs/architecture/editor/editor-design-optimal-2026-11.md §10.2。
 
 pub mod cell;
+pub mod channel;
 pub mod command;
 pub mod contract;
 pub mod diff;

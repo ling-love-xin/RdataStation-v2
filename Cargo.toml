@@ -27,6 +27,7 @@ members = [
     "crates/driver",
     "crates/paths",
     "crates/ids",
+    "crates/exec-channel",
     "crates/shared",
     "crates/settings",
     "crates/workbench_shell",
@@ -62,6 +63,8 @@ edition = "2024"
 paths = { path = "crates/paths", package = "rds-paths" }
 # 跨模块共享身份类型（DocumentId）：零依赖，任何层都可依赖（含编辑器契约层）
 ids = { path = "crates/ids", package = "rds-ids" }
+# 执行通道语义（源库 / 加速 / 联邦）：编辑器与工作台共读，零依赖（2026-11-28 自 editor_model 抽出）。
+exec-channel = { path = "crates/exec-channel", package = "rds-exec-channel" }
 shared = { path = "crates/shared", package = "rds-shared" }
 engine = { path = "crates/engine", package = "rds-engine" }
 connection = { path = "crates/connection", package = "rds-connection" }

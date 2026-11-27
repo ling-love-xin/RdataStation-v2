@@ -7,6 +7,8 @@ description = "工作台外壳：面板状态与视图共用资产（workbench �
 [dependencies]
 # 共享身份类型（DocumentId）：零依赖，见 crates/ids/src/lib.rs 的说明
 ids.workspace = true
+# 编辑器通道语义（ExecChannel）的定义点；shell 只重导出，见 model.rs
+exec-channel.workspace = true
 
 # ===== GPUI-kit 视图层 =====
 # `ui.rs` 的固定描边是 `Pixels`（`px(1.)`），需要 gpui 的 `px` 与 `Pixels`。

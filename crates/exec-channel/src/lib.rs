@@ -1,0 +1,88 @@
+// 责任: 执行通道（源库直连 / 本地加速 / 联邦）的语义定义——能力边界只有这一份（全仓唯一）。
+//
+// 为什么是独立 crate 而不是放进 model：通道是**会话/文档的属性**（与连接绑定同类），
+// UI（菜单、状态栏、结果集徽标）与 services（写源库拦截）都要判它；
+// 若 services 自带一份，就会出现"菜单说可写、执行器说不可写"的双口径；
+// 而 `editor_model` 不能被编辑器外的 crate 直接依赖（门禁 ② 对外单一入口，`crates/workbench_shell`
+// 与 `result_panel` 都要读它），所以放在这个零依赖中立 crate 里，两侧各自引一次。
+//
+// 口径（原型 §5.7）：
+// - 三档**互斥**，默认源库；通道是"执行发往哪一档"的声明，不是执行本身。
+// - 能力边界：源库档可写源库对象 / 有事务；加速与联邦是只读挂载（写被拒、无事务）。
+// - 数据新鲜度**不属于**通道语义：加速档读的也是源库实时数据（`ATTACH` 不是复制）；
+//   会变的只有表清单（`ATTACH` 时定型），所以状态栏不写"快照"。
+
+/// 执行通道（三者互斥，默认源库直连）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ExecChannel {
+    /// 源库直连（实时数据；写语句与事务都在这档）
+    #[default]
+    Source,
+    /// DuckDB 本地加速（`ATTACH` 源库；只读挂载，读的是源库实时数据）
+    Accelerated,
+    /// 联邦查询（DuckDB + 多个外部源）
+    Federated,
+}
+
+impl ExecChannel {
+    pub const ALL: [ExecChannel; 3] = [Self::Source, Self::Accelerated, Self::Federated];
+
+    /// 界面文案（菜单项 / 状态栏共用同一套词）
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Source => "源库",
+            Self::Accelerated => "本地加速",
+            Self::Federated => "联邦",
+        }
+    }
+
+    /// 结果集标签上的徽标短码（挤在标签里，用两字）
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Source => "源库",
+            Self::Accelerated => "加速",
+            Self::Federated => "联邦",
+        }
+    }
+
+    /// 作用源库对象的写语句 / DDL 允许吗（本地副本只读）
+    pub const fn allows_source_writes(self) -> bool {
+        matches!(self, Self::Source)
+    }
+
+    /// 事务允许吗（加速 / 联邦没有源库事务语义）
+    pub const fn allows_transactions(self) -> bool {
+        matches!(self, Self::Source)
+    }
+
+    /// 语句是不是在本机引擎（DuckDB）上跑（决定能力边界，不决定数据新鲜度）
+    pub const fn runs_locally(self) -> bool {
+        !matches!(self, Self::Source)
+    }
+
+    /// 拒绝写语句时的完整理由
+    ///
+    /// 特意不写"源库是只读挂载的"：那对 Oracle 这类扫描器不支持 `READ_ONLY` 的连接不成立——
+    /// 对用户的结论一样（写不进去），但机制不同（会话层拒），文案不能说比实现更具体。
+    pub fn write_refusal_reason(self) -> String {
+        format!("{}通道不能写源库（外部源只读），请切回源库再试", self.label())
+    }
+
+    /// 从持久化短码还原（认不出回源库——不假装记住了别的）
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "accelerated" => Self::Accelerated,
+            "federated" => Self::Federated,
+            _ => Self::Source,
+        }
+    }
+
+    /// 持久化用的短码
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Accelerated => "accelerated",
+            Self::Federated => "federated",
+        }
+    }
+}

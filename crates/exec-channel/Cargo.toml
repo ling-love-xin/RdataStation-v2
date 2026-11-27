@@ -1,0 +1,8 @@
+[package]
+name = "rds-exec-channel"
+version.workspace = true
+edition.workspace = true
+description = "执行通道（源库直连 / 本地加速 / 联邦）的语义定义：编辑器与工作台共用的零依赖词汇"
+
+[dependencies]
+# 无依赖：本 crate 只承载语义（能力边界 / 文案 / 持久化短码），任何一侧都可安全依赖。

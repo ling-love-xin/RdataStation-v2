@@ -9,5 +9,8 @@
 //   kernel（mod / protocol）、process（mod / env）、fs（mod / encoding）、dto
 
 // M2-1 落地：lsp（positions / framing / caps / client）
+// M2-2 落地：lsp（launch + 池化）
+// M2-3 落地：sql（channel / executor）
 
 pub mod lsp;
+pub mod sql;

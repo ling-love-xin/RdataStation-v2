@@ -1,0 +1,159 @@
+// 责任: Connection 后端的数据面——把 `ExecRequest` 变成一次真实查询并装成 `Envelope`。
+//
+// 边界：
+//   - 本文件**不碰驱动**：SQL 真正怎么发、结果怎么翻译成 `TableData` 由宿主注入的
+//     `SqlGateway` 实现（app 侧接线 engine / database），services 只负责门控、计时与装信封。
+//   - 通道闸在这里**只调一次** `channel::statement_allowed`：写源库的拒绝原因与菜单共用同一份文案，
+//     执行器不另写一套拒绝话术。
+//   - 结果形态只有表格：连接后端的产品形态就是结果集；流 / 富输出属于进程与内核。
+//   - 取消是能力不是承诺：`SqlGateway::cancel` 不受理时 `ExecBackend::cancel` 照实返回 false。
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use editor_model::channel::ExecChannel;
+use editor_model::contract::exec::{ExecBackend, ExecHandle, ExecRequest};
+use editor_model::contract::svc::ConnectionPort;
+use editor_model::contract::{BoxFuture, ContractError};
+use editor_model::result::{Envelope, Outcome, TableData};
+use editor_model::session::{BackendKind, ExecTarget};
+
+use crate::sql::channel::statement_allowed;
+
+/// 真正跑 SQL 的端口（宿主实现：app 适配 engine / 连接管理器）
+///
+/// 实现方负责：拿连接、发语句、把驱动结果翻成 `TableData`（含 `truncated` 标记）。
+/// **不做门控**：写源库拦截在 `ConnectionExecutor` 里，端口只管执行。
+pub trait SqlGateway: Send + Sync {
+    /// 在 `conn_id` 上执行一段 SQL
+    ///
+    /// 失败原因（连接断开 / 驱动报错 / 语法错）一律包成 `ContractError`；
+    /// `retryable = true` 只用于"重连一次可能就好"的瞬时错误。
+    fn query(&self, conn_id: &str, sql: &str) -> Result<TableData, ContractError>;
+
+    /// 尽力中断该连接上正在跑的语句（不受理返回 false，调用方照实显示"无法中断"）
+    fn cancel(&self, conn_id: &str) -> bool {
+        let _ = conn_id;
+        false
+    }
+}
+
+/// 连接后端（`BackendKind::Connection`）
+pub struct ConnectionExecutor {
+    gateway: Arc<dyn SqlGateway>,
+    connections: Arc<dyn ConnectionPort>,
+    channel: ExecChannel,
+    /// 在跑的请求：`handle` → `conn_id`（取消时要靠它找回到哪条连接上）
+    in_flight: Mutex<BTreeMap<String, String>>,
+}
+
+impl ConnectionExecutor {
+    pub fn new(
+        gateway: Arc<dyn SqlGateway>,
+        connections: Arc<dyn ConnectionPort>,
+        channel: ExecChannel,
+    ) -> Self {
+        Self {
+            gateway,
+            connections,
+            channel,
+            in_flight: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// 当前通道（切档由会话层决定，执行器只读）
+    pub fn channel(&self) -> ExecChannel {
+        self.channel
+    }
+
+    /// 请求里的连接引用（非连接后端返回 `None`）
+    pub fn connection_of(request: &ExecRequest) -> Option<&str> {
+        match request.target() {
+            ExecTarget::Connection(conn) => Some(conn.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 执行前的门控（纯函数部分：空代码 / 目标不符 / 连接未建立 / 写源库）
+    ///
+    /// 单独暴露是为了让 UI 在按下运行前就能给出同一个原因，而不是等一次失败。
+    pub fn check(&self, request: &ExecRequest) -> Result<(), ContractError> {
+        let conn = Self::connection_of(request).ok_or_else(|| {
+            ContractError::new("连接后端收到的不是连接目标")
+        })?;
+        if request.is_empty() {
+            return Err(ContractError::new("没有可执行内容"));
+        }
+        if !self.connections.is_connected(conn) {
+            return Err(ContractError::retryable(format!(
+                "连接 {conn} 尚未建立，先连接再执行"
+            )));
+        }
+        statement_allowed(self.channel, request.code())
+            .map_err(ContractError::new)
+    }
+
+    fn conn_of(&self, handle: &ExecHandle) -> Option<String> {
+        self.in_flight
+            .lock()
+            .ok()
+            .and_then(|map| map.get(handle.key()).cloned())
+    }
+
+    fn forget(&self, handle: &ExecHandle) {
+        if let Ok(mut map) = self.in_flight.lock() {
+            map.remove(handle.key());
+        }
+    }
+}
+
+impl ExecBackend for ConnectionExecutor {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Connection
+    }
+
+    fn available(&self) -> bool {
+        // 没有目标就谈不上可用；目标由一个具体请求给出，UI 用 `check` 拿确切原因
+        true
+    }
+
+    fn run<'a>(&'a self, request: ExecRequest) -> BoxFuture<'a, Result<Envelope, ContractError>> {
+        Box::pin(async move {
+            // 门控与执行用同一个请求，保证"报的原因"和"拦的语句"是同一份判断
+            let conn = Self::connection_of(&request)
+                .ok_or_else(|| ContractError::new("连接后端收到的不是连接目标"))?
+                .to_string();
+            self.check(&request)?;
+
+            let handle = ExecHandle::from(&request);
+            if let Ok(mut map) = self.in_flight.lock() {
+                map.insert(handle.key().to_string(), conn.clone());
+            }
+
+            let started = Instant::now();
+            let result = self.gateway.query(&conn, request.code());
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).ok();
+            self.forget(&handle);
+
+            let outcome = match result {
+                Ok(table) => Outcome::Table(table),
+                Err(error) => Outcome::Error(error.message().to_string()),
+            };
+            Ok(Envelope::new(
+                request.document().as_str(),
+                request.handle(),
+                elapsed_ms,
+                outcome,
+            ))
+        })
+    }
+
+    fn cancel(&self, handle: &ExecHandle) -> bool {
+        match self.conn_of(handle) {
+            Some(conn) => self.gateway.cancel(&conn),
+            // 不在跑（已结束 / 还没派发）：没有可取消的东西
+            None => false,
+        }
+    }
+}

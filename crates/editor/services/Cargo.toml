@@ -12,6 +12,13 @@ editor_model.workspace = true
 # M2-1：LSP 的 JSON-RPC 正文与 `initialize` 能力位都是 JSON（`lsp/{client,caps}.rs`）。
 # 不引入 lsp-types / tokio：M2-1 只做编解码与参数构造，进程与线程在 M2-2 才接。
 serde_json.workspace = true
+# M2-3：`sql/channel.rs` 的写源库判据用 `rds-sql` 的语句类型（`SqlEngine::parse_and_route` +
+# `SqlStatementType`）。只用分类结果，不发语句——真正执行由宿主注入的 `SqlGateway` 负责。
+rds-sql.workspace = true
+# M2-3：`sql/federation.rs` 的别名生成与挂载态复用引擎的联接登记纯函数
+# （`duckdb::federation::registry::{sanitize_alias, unique_alias, FederatedSource, MountState}`），
+# 不另写一份别名规则。**不建会话**：`ATTACH` 与主源切换仍在引擎 `analysis::kernel`。
+engine.workspace = true
 
 [dev-dependencies]
 # 无：JSON 断言复用上面的 serde_json
