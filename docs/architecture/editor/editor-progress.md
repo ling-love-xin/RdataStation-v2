@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**15 / 57**
+- 任务完成率：**16 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M2 `services` 进行中（M2-1 完成；model 189 条 + services 33 条）**
-- 下一个任务：M2-2（`lsp/launch` + 池化，`Off` 语义与四态可观测）
+- 当前阶段：**M2 `services` 进行中（M2-1 / M2-2 完成；model 189 条 + services 55 条）**
+- 下一个任务：M2-3（`sql/channel` + `executor` + `federation`）
 
 ## 任务台账
 
@@ -29,6 +29,7 @@
 | M1-8 | `contract`（exec / lsp / svc） | 完成 | 59feb669 | `contract/mod.rs` 81 行 / `exec.rs` 212 / `lsp.rs` 288 / `svc.rs` 157；`cargo test -p rds-editor-model -j 1` → 162 passed / 0 failed（新增 `contract_exec_lsp` 14 + `contract_ports` 4，后者由 504 行按职责拆出，见偏离）；gates 8/8 PASS（41 文件） | 2026-11-28 |
 | M1-10 | L1 测试套 + 契约冻结 | 完成 | b07d1ab0 | `lang/quick_open.rs` 357 行（预算 300，+57 记于此）+ `tests/quick_open.rs` 14 条 + `tests/public_surface.rs` 13 条；`cargo test -p rds-editor-model -j 1` → **189 passed / 0 failed**，各套合计 0.14s；gates 8/8 PASS（43 文件）；冻结文档 `editor-contract-freeze.md`（23 文件公开面 + 5 条追认偏离） | 2026-11-28 |
 | M2-1 | `lsp/client` + `positions` + `caps` | 完成 | ffd761e8 | `services/lsp/{positions 87, framing 120, caps 68, client 277}`（均低于预算）；`cargo test -p rds-editor-services -j 1` → **33 passed / 0 failed**（positions 9 + framing 11 + caps/client 13）；gates 8/8 PASS（51 文件）；新增依赖仅 `serde_json` | 2026-11-28 |
+| M2-2 | `lsp/launch` + 池化（`Off` 语义与四态可观测） | 完成 | 4ca55829 | `services/lsp/{launch 237, mod 303}`（launch 低于预算 340、mod +3 记偏离）；四态 `Off/Starting/Ready/Degraded`、启动幂等、首选失败即时换回退、退避耗尽落 Degraded 且自动触发回 `Exhausted`、事件按 uri 认领、最后文档关闭回 `Off`；`cargo test -p rds-editor-services -j 1` → **55 passed / 0 failed**（+launch 9 +hub 13）；gates 8/8 PASS（54 文件） | 2026-11-28 |
 | M2-1 | `lsp/client` + `positions` + `caps` | 未开始 | — | — | — |
 | M2-2 | `lsp/launch` + 池化（`Off` 语义） | 未开始 | — | — | — |
 | M2-3 | `sql/channel` + `executor` + `federation` | 未开始 | — | — | — |
@@ -117,4 +118,5 @@
 | 2026-11-28 | 工作树里的 git 写入按常规执行 | 本环境 `Remove-Item` 不生效（探针删除后文件仍在），导致 `index.lock` / `HEAD.lock` / `AUTO_MERGE.lock` / `packed-refs.lock` 残留、`git add` 报 "File exists" | 删除被拦截、`Rename-Item` 可用 | 每次 git 写操作前把残留 `*.lock` 重命名为 `.bak` 再执行；不影响提交内容，`*.lock.bak` 留在 `.git/worktrees/…` 下 |
 | 2026-11-28 | 设计 §10.3 把帧编解码并进 `lsp/client.rs` | 独立 `services/lsp/framing.rs`（120 行） | 帧是"字节 ↔ 正文"，JSON-RPC 是"正文 ↔ 消息"，两份责任；旧代码也是 `frame.rs` 单列，迁过来保持同一分层 | 预算合并计算（120 + 277 都在 client 的 520 之内）；测试也分成 `lsp_framing.rs` / `lsp_caps_client.rs` |
 | 2026-11-28 | 入站消息只有"应答 / 通知"两类 | 新增 `MessageId`（数字或字符串）与第四类 `Incoming::Request`（服务端反向请求） | LSP 允许服务端发 `workspace/configuration` 这类**反向请求**且 id 可为字符串；只认应答/通知会把反向请求当通知丢掉，对端永久等应答，表现为功能"半死" | client 的入站分类从 3 类变 4 类；带 id 但类型非法的请求直接报错，不静默降级为通知 |
+| 2026-11-28 | 设计 §10.3 给 `lsp/mod.rs` 的预算是 300 行 | 实际 303 行 | 四态状态机 + 回退/退避/uri 认领已压到极限，再拆会把"一个状态机"拆成两个互相查询的文件 | +3 行，无拆分；launch 仍独立成文件（237 行 < 340） |
 | 2026-11-28 | 位置换算测试预期"汉字 2 个 UTF-16 单元" | 汉字是 BMP 字符，占 **1 个单元 / 3 个字节**；首轮 3 条测试因该预期写错而红，已按实现改正 | 我对 UTF-16 的记忆错了一档（只有 emoji 等非 BMP 字符才是 2 单元） | 结论不变（换算仍只有一处实现）；`lsp_positions.rs` 的 9 条用例现在是汉字 / emoji / CRLF / 越界 / 代理对中间五类边界 |
