@@ -6,6 +6,7 @@
 
 pub mod colsel;
 pub mod decorations;
+pub mod edit_commands;
 pub mod fold;
 pub mod highlight;
 pub mod inlay;
@@ -14,6 +15,7 @@ pub use colsel::{is_multi_line, normalize_offsets, BlockSelect};
 pub use decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, OutOfOrder, ORDER,
 };
+pub use edit_commands::{allowed, comment_plan, KernelAction, Refusal, Route, TextAction};
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{
     plan_spans, sql_spans, Dialect, LexHighlighter, Span, TokenClass, HIGHLIGHT_MAX_BYTES,
@@ -160,6 +162,47 @@ impl EditorBody {
     /// 当前全部光标偏移（活动在前；宿主与 L3 断言用它核对框选真的落到内核）
     pub fn cursor_offsets(&self, cx: &App) -> Vec<usize> {
         self.state.read(cx).cursor_offsets()
+    }
+
+    /// 行注释开关（`Ctrl+/`）：按落点表在本地算规则，再走内核 `replace` 保留撤销栈
+    ///
+    /// 顺序固定：选中被替换块 → `replace` → 选中整块。走 `replace` 而不是 `set_value`，
+    /// 因为后者会清掉撤销栈（注释必须可撤销）。
+    pub fn toggle_comment(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Refusal> {
+        if !self.state.read(cx).is_editable() {
+            return Err(Refusal::ReadOnly);
+        }
+        let selection = self.state.read(cx).selected_range();
+        let text = self.state.read(cx).text().to_string();
+        let Some(edit) = edit_commands::comment_plan(self.profile, &text, selection) else {
+            return Err(Refusal::NoCommentSyntax);
+        };
+        let replaced = edit.replaced;
+        let block = edit.block;
+        let after = edit.selection;
+        self.state.update(cx, |state, inner| {
+            state.set_selected_range(replaced, inner);
+            state.replace(block, window, inner);
+            state.set_selected_range(after, inner);
+        });
+        Ok(())
+    }
+
+    /// 把内核动作投给焦点节点（只读态下改文本的动作先拦）
+    pub fn perform(
+        &self,
+        action: KernelAction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        let read_only = !self.state.read(cx).is_editable();
+        edit_commands::allowed(Route::Kernel(action), read_only)?;
+        action.dispatch(window, cx);
+        Ok(())
     }
 }
 
