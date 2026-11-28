@@ -11,4 +11,5 @@
 //   dialogs、notebook（mod / cell_card / output）、results/adapter、diff、quick_open、widgets
 
 pub mod body;
+pub mod chrome;
 pub mod panel;

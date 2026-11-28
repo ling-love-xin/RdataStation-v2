@@ -1,0 +1,222 @@
+// 责任: 面板状态栏的内容模型——左（文档）中（执行器 / 语言服务）右（光标 / 诊断）三段文案，
+// 每段带语义色调；渲染侧只用 `status_bar::StatusBar` 摆位，本层不碰组件。
+//
+// 边界：文案全部由入参现算（标题、脏点、只读、文档形状、执行器种类、语言服务标签、光标、
+// 选区数、诊断摘要），本层不持有面板状态、不读 store、不查注册表——换来状态栏可在单测里
+// 逐条钉文案，且"同一状态只出一种文案"。
+
+use editor_model::session::BackendKind;
+use editor_model::spec::Shape;
+
+use crate::body::diagnostics::Summary as DiagSummary;
+
+/// 状态栏三段
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Left,
+    Center,
+    Right,
+}
+
+/// 语义色调（渲染侧映射到主题色：`Normal` → foreground，`Muted` → muted_foreground，
+/// `Warning` → warning，`Danger` → danger）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Normal,
+    Muted,
+    Warning,
+    Danger,
+}
+
+/// 一段文案
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub slot: Slot,
+    pub text: String,
+    pub tone: Tone,
+}
+
+/// 光标位置（1 基行列，与编辑器界面习惯一致）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorSpot {
+    pub line: u32,
+    pub column: u32,
+}
+
+/// 一次渲染的入参（只读，全部由调用方从自家状态搬来）
+#[derive(Debug, Clone)]
+pub struct Input<'a> {
+    /// 文档标题（空串按"未命名"显示）
+    pub title: &'a str,
+    pub dirty: bool,
+    pub read_only: bool,
+    pub shape: Shape,
+    /// 会话绑定的执行器种类（`None` = 未绑定）
+    pub exec: Option<BackendKind>,
+    /// 语言服务状态标签（`None` = 语言服务关闭）
+    pub lsp: Option<&'a str>,
+    /// 语言服务是否就绪（决定语言服务标签的色调）
+    pub lsp_ready: bool,
+    pub cursor: Option<CursorSpot>,
+    /// 选区/光标个数（多光标 > 1）
+    pub selections: usize,
+    pub diagnostics: Option<&'a DiagSummary>,
+}
+
+/// 状态栏快照
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusBarModel {
+    segments: Vec<Segment>,
+}
+
+impl StatusBarModel {
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// 某一段的合并文案（段内用 " · " 连接；该段无内容时返回 `None`）
+    pub fn text_for(&self, slot: Slot) -> Option<String> {
+        let parts: Vec<&str> = self
+            .segments
+            .iter()
+            .filter(|segment| segment.slot == slot)
+            .map(|segment| segment.text.as_str())
+            .collect();
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        }
+    }
+
+    /// 该段里最重的色调（渲染侧按它给整段取色，避免一段内三种颜色）
+    pub fn tone_for(&self, slot: Slot) -> Tone {
+        let mut heaviest = Tone::Muted;
+        for segment in self.segments.iter().filter(|segment| segment.slot == slot) {
+            if weight(segment.tone) > weight(heaviest) {
+                heaviest = segment.tone;
+            }
+        }
+        heaviest
+    }
+}
+
+/// 从左到右算状态栏
+pub fn build(input: &Input) -> StatusBarModel {
+    let mut segments = Vec::new();
+
+    // 左：文档身份与改动状态
+    let title = if input.title.trim().is_empty() {
+        "未命名"
+    } else {
+        input.title.trim()
+    };
+    segments.push(Segment {
+        slot: Slot::Left,
+        text: title.to_string(),
+        tone: if input.read_only { Tone::Muted } else { Tone::Normal },
+    });
+    if input.dirty {
+        segments.push(Segment {
+            slot: Slot::Left,
+            text: "未保存".to_string(),
+            // 脏点是内容事实，不随权限变色（只读通常也脏不了，真脏了更要看见）
+            tone: Tone::Warning,
+        });
+    }
+    if input.read_only {
+        segments.push(Segment {
+            slot: Slot::Left,
+            text: "只读".to_string(),
+            tone: Tone::Muted,
+        });
+    }
+    segments.push(Segment {
+        slot: Slot::Left,
+        text: shape_label(input.shape).to_string(),
+        tone: Tone::Muted,
+    });
+
+    // 中：执行器 + 语言服务
+    match input.exec {
+        None => segments.push(Segment {
+            slot: Slot::Center,
+            text: "未绑定执行器".to_string(),
+            tone: Tone::Muted,
+        }),
+        Some(kind) => segments.push(Segment {
+            slot: Slot::Center,
+            text: backend_label(kind).to_string(),
+            tone: Tone::Normal,
+        }),
+    }
+    if let Some(label) = input.lsp {
+        segments.push(Segment {
+            slot: Slot::Center,
+            text: label.to_string(),
+            tone: if input.lsp_ready { Tone::Normal } else { Tone::Muted },
+        });
+    }
+
+    // 右：光标 / 选区 / 诊断
+    if let Some(spot) = input.cursor {
+        segments.push(Segment {
+            slot: Slot::Right,
+            text: format!("行 {}, 列 {}", spot.line, spot.column),
+            tone: Tone::Muted,
+        });
+    }
+    if input.selections > 1 {
+        segments.push(Segment {
+            slot: Slot::Right,
+            text: format!("{} 处选区", input.selections),
+            tone: Tone::Muted,
+        });
+    }
+    if let Some(summary) = input.diagnostics {
+        if let Some(label) = summary.label() {
+            let tone = if summary.errors > 0 {
+                Tone::Danger
+            } else if summary.warnings > 0 {
+                Tone::Warning
+            } else {
+                Tone::Muted
+            };
+            segments.push(Segment {
+                slot: Slot::Right,
+                text: label,
+                tone,
+            });
+        }
+    }
+
+    StatusBarModel { segments }
+}
+
+/// 文档形状在状态栏的展示名
+pub fn shape_label(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Single => "单文档",
+        Shape::Cells => "单元格",
+    }
+}
+
+/// 执行器种类在状态栏的展示名（`None` 不在这里出现：未绑定由调用方走 "未绑定执行器" 文案）
+pub fn backend_label(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::None => "未绑定执行器",
+        BackendKind::Connection => "SQL 连接",
+        BackendKind::Kernel => "内核",
+        BackendKind::Process => "进程",
+    }
+}
+
+/// 色调轻重（`Danger` 最重、`Warning` 次之、`Normal` 再次、`Muted` 最轻）
+fn weight(tone: Tone) -> u8 {
+    match tone {
+        Tone::Muted => 0,
+        Tone::Normal => 1,
+        Tone::Warning => 2,
+        Tone::Danger => 3,
+    }
+}

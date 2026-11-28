@@ -1,0 +1,309 @@
+// 责任: chrome 三层的 L1 断言——工具栏分组与置灰、菜单节划分与覆盖、状态栏三段文案与色调。
+// 不含窗口：渲染归 M5（`Toolbar` / `PopupMenu` / `StatusBar` 组件拼装 + 点击回跳）。
+
+use editor_model::command::{SpecView, UiState};
+use editor_model::ids::CommandId;
+use editor_model::lang::registry::SQL_PROFILE;
+use editor_model::session::BackendKind;
+use editor_model::spec::Shape;
+
+use rds_editor_ui::body::diagnostics::{Diag, Summary};
+use rds_editor_ui::chrome::menu;
+use rds_editor_ui::chrome::status_bar::{self, CursorSpot, Input, Slot, Tone};
+use rds_editor_ui::chrome::toolbar::{self, Group};
+
+fn sql_spec(shape: Shape) -> SpecView {
+    SpecView::new(shape, SQL_PROFILE.id).with_profile(Some(&SQL_PROFILE))
+}
+
+fn state() -> UiState {
+    UiState {
+        read_only: false,
+        dirty: false,
+        has_selection: false,
+        has_result: false,
+        exec: None,
+        lsp_ready: false,
+    }
+}
+
+#[test]
+fn toolbar_covers_every_toolbar_command() {
+    let spec = sql_spec(Shape::Single);
+    let model = toolbar::build(&spec, &state(), false, false);
+    let expected: Vec<&str> = editor_model::command::placed(editor_model::command::Place::Toolbar)
+        .map(|command| command.id.as_str())
+        .collect();
+    assert_eq!(expected.len(), 10, "工具栏命令应有 10 条");
+    assert_eq!(
+        model.entries().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        expected,
+        "工具栏顺序必须与命令表一致"
+    );
+    // 表内命令都必须有组归属，否则会静默掉按钮
+    for command in editor_model::command::placed(editor_model::command::Place::Toolbar) {
+        assert!(
+            toolbar::group_of(command.id).is_some(),
+            "{} 没有组归属",
+            command.id
+        );
+    }
+}
+
+#[test]
+fn toolbar_groups_are_stable_and_ordered() {
+    let spec = sql_spec(Shape::Single);
+    let model = toolbar::build(&spec, &state(), false, false);
+    assert_eq!(
+        model.groups(),
+        vec![
+            Group::File,
+            Group::Edit,
+            Group::Run,
+            Group::Navigate,
+            Group::Output,
+            Group::Lsp
+        ]
+    );
+    // 每组第一格才插分隔线
+    let flags: Vec<bool> = (0..model.entries().len())
+        .map(|i| model.starts_group(i))
+        .collect();
+    assert_eq!(flags.iter().filter(|flag| **flag).count(), 6);
+    assert!(model.starts_group(0));
+    assert!(!model.starts_group(1));
+    assert_eq!(model.by_group(Group::File).len(), 3);
+    assert_eq!(model.by_group(Group::Run).len(), 2);
+}
+
+#[test]
+fn toolbar_disables_what_predicates_forbid() {
+    let mut ui = state();
+    ui.read_only = true;
+    let spec = sql_spec(Shape::Single);
+    let model = toolbar::build(&spec, &ui, false, false);
+    let enabled = |id: &str| {
+        model
+            .entries()
+            .iter()
+            .find(|entry| entry.id.as_str() == id)
+            .map(|entry| entry.enabled)
+    };
+    assert_eq!(enabled("editor.open"), Some(true), "打开不依赖文档状态");
+    for id in [
+        "editor.save",
+        "editor.format",
+        "editor.execute",
+        "editor.toggle-comment",
+        "editor.toggle-bookmark",
+        "editor.toggle-lsp",
+    ] {
+        assert_eq!(enabled(id), Some(false), "只读态 {id} 必须置灰");
+    }
+}
+
+#[test]
+fn toolbar_reports_toggle_states() {
+    let spec = sql_spec(Shape::Single);
+    let mut ui = state();
+    ui.dirty = true;
+    ui.exec = Some(BackendKind::Connection);
+    let model = toolbar::build(&spec, &ui, true, true);
+    let toggled = |id: &str| {
+        model
+            .entries()
+            .iter()
+            .find(|entry| entry.id.as_str() == id)
+            .map(|entry| entry.toggled)
+    };
+    assert_eq!(toggled("editor.toggle-bookmark"), Some(true));
+    assert_eq!(toggled("editor.toggle-lsp"), Some(true));
+    assert_eq!(toggled("editor.execute"), Some(false), "非开关命令不得带 toggled");
+}
+
+#[test]
+fn menu_covers_every_menu_command_exactly_once() {
+    let spec = sql_spec(Shape::Single);
+    let mut ui = state();
+    ui.exec = Some(BackendKind::Connection);
+    ui.has_result = true;
+    ui.lsp_ready = true;
+    ui.dirty = true;
+    let model = menu::build(&spec, &ui, false, false);
+    let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids.len(), 18, "菜单必须覆盖全部 18 条命令");
+    let unique: Vec<&str> = {
+        let mut set: Vec<&str> = ids.clone();
+        set.sort_unstable();
+        set.dedup();
+        set
+    };
+    assert_eq!(unique.len(), ids.len(), "菜单不得重复同一命令");
+    // 与命令表的一致性（顺序可以不同，集合必须相同）
+    let mut expected: Vec<&str> = editor_model::command::placed(editor_model::command::Place::Menu)
+        .map(|command| command.id.as_str())
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(unique, expected);
+}
+
+#[test]
+fn menu_sections_have_stable_titles() {
+    let spec = sql_spec(Shape::Single);
+    let model = menu::build(&spec, &state(), false, false);
+    let titles: Vec<&str> = model
+        .sections()
+        .iter()
+        .map(|section| section.group.title())
+        .collect();
+    assert_eq!(titles, vec!["文件", "编辑", "运行", "导航", "结果", "语言服务"]);
+    assert_eq!(model.find(CommandId::new("editor.execute-all")).map(|i| i.enabled), Some(false));
+}
+
+#[test]
+fn menu_enabled_matches_predicates() {
+    let spec = sql_spec(Shape::Single);
+    let mut ui = state();
+    ui.dirty = true;
+    ui.exec = Some(BackendKind::Connection);
+    let model = menu::build(&spec, &ui, false, false);
+    let enabled = |id: &'static str| model.find(CommandId::new(id)).map(|item| item.enabled);
+    assert_eq!(enabled("editor.save"), Some(true), "有改动时保存可点");
+    assert_eq!(enabled("editor.execute"), Some(true));
+    assert_eq!(enabled("editor.run-script"), Some(false), "SQL 档案没有进程候选");
+    assert_eq!(enabled("editor.signature-help"), Some(false), "语言服务未就绪");
+    assert_eq!(enabled("editor.export-result"), Some(false), "没有结果");
+    assert_eq!(enabled("editor.function-manual"), Some(true), "编辑态即可看函数手册");
+}
+
+#[test]
+fn status_left_reports_document_identity() {
+    let summary = Summary::default();
+    let model = status_bar::build(&Input {
+        title: "  ",
+        dirty: true,
+        read_only: true,
+        shape: Shape::Cells,
+        exec: None,
+        lsp: None,
+        lsp_ready: false,
+        cursor: None,
+        selections: 0,
+        diagnostics: Some(&summary),
+    });
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("未命名 · 未保存 · 只读 · 单元格")
+    );
+    assert_eq!(model.tone_for(Slot::Left), Tone::Warning, "脏点比只读更重");
+}
+
+#[test]
+fn status_center_reports_executor_and_language_service() {
+    let mut model_input = Input {
+        title: "query.sql",
+        dirty: false,
+        read_only: false,
+        shape: Shape::Single,
+        exec: None,
+        lsp: None,
+        lsp_ready: false,
+        cursor: None,
+        selections: 0,
+        diagnostics: None,
+    };
+    let model = status_bar::build(&model_input);
+    assert_eq!(model.text_for(Slot::Center).as_deref(), Some("未绑定执行器"));
+    assert_eq!(model.tone_for(Slot::Center), Tone::Muted);
+
+    model_input.exec = Some(BackendKind::Kernel);
+    model_input.lsp = Some("语言服务：降级");
+    let model = status_bar::build(&model_input);
+    assert_eq!(
+        model.text_for(Slot::Center).as_deref(),
+        Some("内核 · 语言服务：降级")
+    );
+    assert_eq!(model.tone_for(Slot::Center), Tone::Normal, "执行器正常即正常");
+
+    model_input.lsp = Some("语言服务：就绪");
+    model_input.lsp_ready = true;
+    let model = status_bar::build(&model_input);
+    assert_eq!(model.tone_for(Slot::Center), Tone::Normal);
+}
+
+#[test]
+fn status_right_reports_cursor_selection_and_diagnostics() {
+    let diags = vec![
+        Diag::new(
+            0,
+            1,
+            rds_editor_ui::body::decorations::DiagnosticLevel::Warning,
+            "w",
+        ),
+        Diag::new(
+            3,
+            5,
+            rds_editor_ui::body::decorations::DiagnosticLevel::Error,
+            "e",
+        ),
+    ];
+    let summary = rds_editor_ui::body::diagnostics::summary(&diags);
+    let model = status_bar::build(&Input {
+        title: "a.sql",
+        dirty: false,
+        read_only: false,
+        shape: Shape::Single,
+        exec: Some(BackendKind::Connection),
+        lsp: None,
+        lsp_ready: false,
+        cursor: Some(CursorSpot { line: 12, column: 5 }),
+        selections: 3,
+        diagnostics: Some(&summary),
+    });
+    assert_eq!(
+        model.text_for(Slot::Right).as_deref(),
+        Some("行 12, 列 5 · 3 处选区 · 1 个错误 · 1 个警告")
+    );
+    assert_eq!(model.tone_for(Slot::Right), Tone::Danger, "有错误取错误色");
+}
+
+#[test]
+fn status_right_is_empty_when_no_diagnostics() {
+    let model = status_bar::build(&Input {
+        title: "a.sql",
+        dirty: false,
+        read_only: false,
+        shape: Shape::Single,
+        exec: Some(BackendKind::Connection),
+        lsp: None,
+        lsp_ready: false,
+        cursor: None,
+        selections: 1,
+        diagnostics: Some(&Summary::default()),
+    });
+    assert_eq!(model.text_for(Slot::Right), None, "无光标无问题则不显示右段");
+}
+
+#[test]
+fn status_tone_only_upgrades_to_heaviest() {
+    let diags = vec![Diag::new(
+        0,
+        1,
+        rds_editor_ui::body::decorations::DiagnosticLevel::Info,
+        "i",
+    )];
+    let summary = rds_editor_ui::body::diagnostics::summary(&diags);
+    let model = status_bar::build(&Input {
+        title: "a.sql",
+        dirty: false,
+        read_only: false,
+        shape: Shape::Single,
+        exec: Some(BackendKind::Process),
+        lsp: None,
+        lsp_ready: false,
+        cursor: Some(CursorSpot { line: 1, column: 1 }),
+        selections: 1,
+        diagnostics: Some(&summary),
+    });
+    assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
+}
