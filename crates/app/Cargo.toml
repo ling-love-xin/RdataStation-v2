@@ -46,6 +46,8 @@ encoding_rs.workspace = true
 database.workspace = true
 # 执行桥：引擎 `QueryResult` → 编辑器 `TableData`（`shared::models`）
 shared.workspace = true
+# 结果区：回执 → 结果条目（`ResultEntry`/`ResultPlacement`），与结果面板共用同一份存储口径
+result_panel.workspace = true
 # 内核端口：本机 kernelspec 探测（`rds_kernel::detect_kernels`）
 rds-kernel.workspace = true
 # 文档元数据端口：便携层复用 file-meta 的同目录 sidecar（结构不改，新语义走 `extra`）

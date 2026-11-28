@@ -1,0 +1,78 @@
+// 责任: 把新栈回执（`editor_model::result::Envelope`）翻成结果区条目（`ResultEntry`）——
+//       只做形态与字段搬运，不做 I/O、不碰网格。
+//
+// 边界：
+//   - `CellValue::Null` 落字面 `"NULL"`：结果网格与导出都以这个字面认 NULL（`result_panel`
+//     的 `references` / `export` 口径），落空串会让 NULL 与真空串混成一格；
+//   - 流 / 富输出 / 提示 / 取消**不落结果条目**：它们走面板的文本卡与提示各自的入口，
+//     结果槽只装表格与失败（`None` 交给调用方决定显示哪张卡）；
+//   - 耗时取信封的 `elapsed_ms`，缺省按 0：结果区只显示「N ms」，不编"未知"；
+//   - 三档落位一一映射到 `ResultPlacement`（`Grouping` 不在模型侧出现：分组页是面板内部态）。
+
+use editor_model::result::{CellValue, Envelope, Outcome, Placement};
+use result_panel::store::{ResultEntry, ResultPlacement};
+
+/// 回执 → 结果条目；非表格、非失败形态返回 `None`
+pub fn entry_of(envelope: &Envelope) -> Option<ResultEntry> {
+    let meta = envelope.meta();
+    let document = envelope.document().clone();
+    let elapsed_ms = envelope.elapsed_ms().unwrap_or(0);
+    match envelope.outcome() {
+        Outcome::Table(table) => {
+            let columns: Vec<String> = table
+                .columns()
+                .iter()
+                .map(|column| column.name().to_string())
+                .collect();
+            // 驱动没报类型 = 空串：`with_column_types` 会把空串过滤成 `None`（"没报"不是"空类型"）
+            let types: Vec<String> = table
+                .columns()
+                .iter()
+                .map(|column| column.type_name().to_string())
+                .collect();
+            let rows: Vec<Vec<String>> = table
+                .rows()
+                .iter()
+                .map(|row| row.iter().map(cell_text).collect())
+                .collect();
+            Some(
+                ResultEntry::success(
+                    document,
+                    meta.sql.clone(),
+                    elapsed_ms,
+                    table.truncated(),
+                    columns,
+                    rows,
+                )
+                .with_column_types(&types)
+                .with_affected_rows(meta.affected_rows)
+                .with_has_more(meta.has_more)
+                .with_connection(meta.connection.clone())
+                .with_channel(meta.channel),
+            )
+        }
+        Outcome::Error(text) => Some(
+            ResultEntry::failure(document, meta.sql.clone(), text.clone(), elapsed_ms)
+                .with_connection(meta.connection.clone())
+                .with_channel(meta.channel),
+        ),
+        _ => None,
+    }
+}
+
+/// 落位映射（模型侧三档 → 结果区三档；`Grouping` 由面板内部处理，不在此出现）
+pub fn placement_of(placement: Placement) -> ResultPlacement {
+    match placement {
+        Placement::Replace => ResultPlacement::Replace,
+        Placement::NewSet => ResultPlacement::NewSet,
+        Placement::Append => ResultPlacement::Append,
+    }
+}
+
+/// 单元格显示文本：NULL 走字面 `"NULL"`，其余按模型给的显示口径
+fn cell_text(value: &CellValue) -> String {
+    match value {
+        CellValue::Null => "NULL".to_string(),
+        other => other.as_text(),
+    }
+}
