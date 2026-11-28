@@ -253,6 +253,14 @@ pub trait Transaction: Send + Sync {
     async fn rollback(&mut self) -> Result<(), CoreError>;
 }
 
+/// 客户端取消查询时写进错误正文的**诚实措辞**（A2）。
+///
+/// 当前四个 native 驱动的取消都只是 `select!` 放弃等待：返回后那条语句在服务端/阻塞线程里
+/// **可能仍在执行**（见 `docs/architecture/db-tool-remediation-plan.md` A2/A3）。
+/// 所以文案不能写"已取消"——那是 A3（按驱动真取消：PG `CancelToken`、MySQL `KILL QUERY`、
+/// SQLite `InterruptHandle`、DuckDB `interrupt()`）落地之后才有资格说的话。
+pub const CANCELLED_BY_CLIENT_REASON: &str = "已放弃等待（服务端可能仍在执行该语句）";
+
 /// 数据库抽象接口
 #[async_trait::async_trait]
 pub trait Database: Send + Sync {

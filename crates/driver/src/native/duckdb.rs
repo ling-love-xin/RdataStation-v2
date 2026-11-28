@@ -719,7 +719,7 @@ impl Database for DuckDbDatabase {
             _ = cancel_token.cancelled() => {
                 Err(CoreError::database(DatabaseError::Query {
                     sql: sql_for_error,
-                    reason: "Query cancelled".to_string(),
+                    reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
                     position: None,
                     location: None,
                 }))
