@@ -30,7 +30,7 @@
 4. **每刀可单独回滚**：一刀一 commit、独立分支、验证后合并删分支。
 5. **不改用户 SQL**：唯一例外是明确标注的降级通道，且状态栏必须写明。
 
-## 3. 三条主线 + 四个阶段门
+## 3. 四条主线 + 六个阶段门
 
 ```
 A 线（执行正确性）  A1 事务独占 → A2 取消诚实化 → A3 真取消 → A4 池/并发 → A6 缓存 → A7 族回退
@@ -39,7 +39,7 @@ B 线（取数）        B1 类型+能力位 → B2 取数策略 → B3 三档�
                                     │                              │
 C 线（连接/驱动）    C1 静默降级 → C2 凭据接线 → C3 插件 TLS → C4 Endpoint → C5 正交层 → C6 审计 → C7 驱动边界
                                      │                          │
-S 线（会话共享，插在 C5 之前）  S1 会话身份键 → S2 租约结构（行为等价）→ S3 共享+引用计数 → S4 空闲回收 → S5 插件桥接线 → S6 共享审计
+S 线（会话共享，插在 C5 之前）  S1 会话身份键 → S2 租约结构（行为等价）→ S3a 隧道池 → S3b 真共享验证 → S3c 会话句柄 → S3d 会话池（多转发）→ S4 空闲回收 → S6 审计 → S5a 协议面 → S5b 桥接本体 → S5c 生产配置源
                                      │
 D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 运行时能力位
 ```
@@ -51,7 +51,7 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 | **G2** | A3 + B5 完成 | 允许 B7（边取边落）与 B8（退役旧路径） |
 | **G3** | C2 + C3 完成 | 允许 C4（`Endpoint` 一次改签名） |
 | **G4** | C4 + C5 完成 | 允许 C6（审计要能看见层） |
-| **G5** | S3（会话共享 + 引用计数）完成 | 允许 C5（`Forward` 层要挂在稳定的会话注册表上，不能在即将被重写的 `TunnelRegistry` 上建层） |
+| **G5** | S3a–S3d（隧道池 + 会话池 + 多转发）完成 | 允许 C5（`Forward` 层要挂在稳定的会话注册表上，不能在即将被重写的 `TunnelRegistry` 上建层） |
 | **G6** | S2 完成 | 允许 S3/S5（租约结构定形前不许接插件桥） |
 
 > 顺序硬约束：**B6 必须晚于 B4**（否则失真被固化进新架构）；**B7 必须晚于 A4**（否则"边取边落"撞单连接）；**B8 必须晚于 B5**（否则退役后没有替代路径）。
@@ -112,12 +112,28 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 
 | 刀 | 内容 | 改哪里 | 验收 | 规模 |
 |---|---|---|---|---|
-| **S1** | 会话身份键：`SessionKey` + `auth_fingerprint`（规范化：kind/host/port/username/凭据指纹/host_key_check），纯函数不改行为 | 新 `connection/src/session_key.rs` | 同资源同凭据 → 同键；换凭据/端口/`host_key_check` → 不同键；同 host 不同 `auth_config_id` 必须不同键 | S |
-| **S2** | 租约结构：`ShareableSession{key, handle, forwards, refs}` / `ForwardLease{local_port, guard, refs}` / `Lease`（RAII）；`TunnelRegistry` 改双层表（`conn_id → Lease` 一对一，**不共享**，行为等价） | `connection/src/chain.rs:26-79`、`connector/{mod,ssh}.rs` | 现有 16 个集成靶 + `chain.rs` 5 条测试全绿，行为零差异；`take()`/`count()`/`clear()` 签名不变 | M |
-| **S3** | 开共享 + 引用计数：同 `SessionKey` 只建一条 SSH；`refs` 归零才关会话；`ForwardKey(remote_host,remote_port)` 同目标复用一个本地端口 | `chain.rs`、`connector/ssh.rs:142` 起 | 两条连接同 key → 会话数 1、`refs=2`；关一条 → 会话在；关两条 → 会话关；两条连接同 key 的 `local_port` 相同 | M |
-| **S4** | 空闲回收：后台 reaper（60s 一跳），`refs==0 && idle > idle_secs` 才关；连接级租约不参与回收 | `chain.rs`、`plugin/src/sidecar/host.rs:355` 的默认值 | `idle_secs=1` → 释放后 2s 内会话被回收；仍被持有 → 不回收 | S |
-| **S5** | 插件桥接线：`DefaultHostProvider::ssh_open_tunnel` → 解析 `NetResource`（kind=ssh）→ `acquire_session` + `acquire_forward` → 返回 `session_ref`/`local_port`；凭据不出宿主 | `plugin/src/sidecar/host_provider.rs:73` 起 | 合法 id → 返回端口；未知 id → `Rejected`；无 `host.ssh_tunnel` → `PermissionDenied`；插件拿不到任何凭据字段 | M |
-| **S6** | 共享审计：`acquire/reuse/release/failover` 四事件（谁借了哪条会话、复用了几次），为 C6 消费 | `chain.rs` + `policy_guard.rs` 审计通道 | 每开关独立可关；驱动漏报率为 0 | S |
+| **S1** ✅ | 会话身份键：`SessionKey` + `auth_digest`（规范化：kind/host/port/username/凭据指纹/host_key_check），纯函数不改行为 | 新 `connection/src/session_key.rs` | 同资源同凭据 → 同键；换凭据/端口/`host_key_check` → 不同键；空凭据 → `None`（强制独占） | S |
+| **S2** ✅ | 租约结构：`TunnelLease`（`Arc<TunnelLeaseInner>`，`_guard` 放 Arc 内，最后一个引用 drop 才关监听）；`TunnelRegistry` 表项改 `Vec<TunnelLease>`，**仍不共享**，行为等价 | `connection/src/chain.rs`、`connector/{mod,ssh}.rs` | 现有集成靶 + `chain.rs` 测试全绿，行为零差异；`insert/take/count/clear` 语义不变 | M |
+| **S3a** ✅ | 隧道池：`TunnelShareKey{session, remote_host, remote_port}` + `TunnelPool`（`Weak<TunnelLeaseInner>`，不自持强引用）+ `acquire/publish/unpublish_if_same`；探测路径传 `None`（对齐 DBeaver"测试连接不共享"） | `chain.rs`、`engine/src/connection_manager.rs` | 同键命中复用；探测不复用 | M |
+| **S3b** ✅ | 真共享验证（in-process russh 服务端 + 回环 echo）；**修两个真 bug**：`establish_ssh_tunnel` 未查 `AuthResult::success()`、accept 闭包 `fwd.lock().await` guard 跨整条桥接持有导致第二个连接永久阻塞 | `connector/ssh.rs`、新 `connection/tests/ssh_tunnel_share.rs` | 两连接同目标 → 同一端口、握手 1 次、双向往返 | M |
+| **S3c** ✅ | 会话句柄抽层：`SshSessionHandle` + `connect_ssh_session` / `open_ssh_forward` 两层拆分，`establish_ssh_tunnel` 退为薄包装 | `connector/ssh.rs` | 原有行为不变 | S |
+| **S3d** ✅ | 会话池：`SharedSshSession` + `TunnelPool` 第二张表（`acquire_session/publish_session/unpublish_session_if_same`）；**一条 SSH 会话上开多个转发** | `chain.rs` | 不同 remote 目标 → 两端口但 `handshakes==1`、`session_count==1` | M |
+| **S4** ✅ | 空闲回收：`last_used: AtomicU64` + `reap_idle` + 后台 reaper（60s 一跳，`TUNNEL_IDLE_SECS=600`）；`ConnectionManager::Drop` abort | `chain.rs`、`engine/src/connection_manager.rs` | 过期未用 → 回收并摘池；仍被持有 → 不回收 | S |
+| **S5a** ✅ | 协议面第八方法 `host.ssh.close_tunnel`（幂等）+ `HostSshTunnel` trait + `HostApiProvider` 默认 Unsupported + `PluginManager::with_ssh_tunnel` / `set_ssh_tunnel` | `plugin/src/sidecar/{host,host_provider,runtime}.rs`、`manager.rs` | 无设施 → Unsupported；注入 → 委托；两个隧道方法走 `spawn_blocking`（worker 上 block_on 会 panic，测试证明不 panic） | M |
+| **S5b** ✅ | 桥接本体：`open_ssh_forward_for`（与连接主路径同池同键同审计）+ `sidecar/tunnel_host.rs` 的 `PluginTunnelHost`（`SshConfigSource` 缺口 trait、`session_ref = sht://plugin/...`、幂等 close、`registry` 持有租约） | `connection/src/chain.rs`、新 `plugin/src/sidecar/tunnel_host.rs` | 插件与连接同端口（`is_same_tunnel`）、握手 1 次、插件先还不影响连接、全释放池自清且端口关闭 | M |
+| **S5c** ✅ | 生产 `SshConfigSource`：`ProjectNetworkSshSource`（`Handle::block_on(resolve_network_method_with_project)`，只接受 `ConnectionMethod::Ssh`）+ `install(manager)` → `plugin::set_ssh_tunnel` | 新 `workbench/src/services/plugin_tunnel.rs` | 命中解析 / 非 SSH 拒绝 / 缺失档案报错；`workbench --lib` 231 | S |
+| **S6** ✅ | 共享审计：`TunnelAuditEvent` 七事件（`session.created/reused/closed`、`forward.created/reused/released`、`pool.reaped`）+ 键序稳定的 `describe()`，`target: "tunnel_audit"` | `chain.rs`、`engine/src/connection_manager.rs` | 事件形状逐字稳定（测试固化）；`forward.released` 只在最后一个引用时发 | S |
+
+**与初版计划的偏差（实证后调整，非缩水）**：
+
+1. S3 拆成 S3a/S3b/S3c/S3d：先建池（a）、再用真 SSH 服务端证伪（b，当场抓出两个潜伏 bug）、
+   再把会话与转发分层（c）、最后才让一条会话承载多个转发（d）。合成一刀会让"池命中"与
+   "会话可共享"两个不同失败模式混在一条测试里。
+2. S6 提前落在 S4/S5 之前：审计是 S4（回收）与 S5（跨进程复用）的观测前提，先有事件再谈策略。
+3. S5 拆成 S5a/S5b/S5c：协议面（a）、桥接本体（b）、生产配置源（c）分属三个 crate 的依赖层
+   （plugin / plugin+connection / workbench），合刀会逼 plugin 反向依赖服务层。
+4. `ShareableSession` 这个名字未采用：S2/S3d 里它是 `TunnelLeaseInner` + `SharedSshSession`，
+   租约是 `TunnelLease`（`Arc` 计数由 Rust 所有权承担，不再手写 `refs` 字段）。
 
 **S 线的三条硬约束**：
 
@@ -137,6 +153,14 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 | 端口稳定性 | `invalidate` 时换端口（`:288-296`） | listener 常驻，后端通道热替换 |
 
 **已知风险（写进 S3 的实现注释）**：会话共享是单点——一条 SSH 断，N 个连接同时断。缓解：会话级健康检查 + 整组重连 + S6 审计可见"谁在共用"。
+
+**待产品拍板的三问（不阻塞代码，阻塞 UI 文案与默认值）**：
+
+| # | 问题 | 建议 | 现状 |
+|---|---|---|---|
+| Q1 | 共享默认开还是关 | 默认开 + 每连接"独占"开关；连接详情显示"此隧道被 N 个连接共用" | 代码按"可共享"实现，无开关 |
+| Q2 | 插件 SSH 两条路线分工 | 默认只给反向 `host.ssh.open_tunnel`（省资源、凭据不出宿主）；`x.ssh.*` 仅在插件自管 SSH 场景开放，manifest 互斥声明 | 只落了反向路线（S5a–S5c） |
+| Q3 | 会话失效策略 | 整组重连 + 本地端口常驻（S4 只做"摘池、不强杀"） | 无整组重连，无健康检查 |
 
 ## 7. 主线 D · 产品补齐（最后做，含产品决策）
 
@@ -198,7 +222,7 @@ D 线是"像 DBeaver 的工程级"最直接的部分，但它**不影响正确�
 | `docs/architecture/connection/connection-dev-plan.md` | 连接模块的历史排期，本计划只做修正与收口，不重排它 |
 | `docs/analysis/结果集数据流-事实层显示层分离方案.md` | A/B/C 档与双产物的上游拍板 |
 
-## 13. 进度（截至 C7c 收口）
+## 13. 进度（截至 S 线收口）
 
 A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测试、反向验证后 ff 合并（分支已删）。
 下表只记「落地了什么、证据在哪」，不回述计划原文。
@@ -242,5 +266,25 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 
 **C2 拆两半的原因（外部门）**：`session.open` 的 `params` 由 `sidecar/factory.rs:113` 的 `serde_json::to_value(&config)` 生成，`DriverConnectionConfig.password` 必然在里面。插件驱动装在 `.rds/plugins/<package_id>`，源码不在本仓库（Oracle / SQL Server / JDBC / ODBC 已存档），**从这里移除明文会让存量驱动当场连不上**。所以 C2a 先把通道打通并留审计，C2b（`session.open` 双轨：`secret_ref` + 明文并存一个版本，插件侧改用 `resolve` 后再删明文）必须等插件侧同步。G3 门仍以 C2b + C3 计。
 
-**S 线进度**：§6A 已落盘（计划层），代码从 **S1** 开始。S1 之前不碰 `TunnelRegistry`，因为 S2 会成为 C5 的底座（见 G5 门）。
+**S 线进度（已收口，2026-11-29）**：S0（`c7f5f28b` 计划层）→ S1 `5c91c230`（+ lock `0a0d7f74`）
+→ S2 `9691ad28` → S3a `72b07561` → S3b `c0bdbcf6` → S3c `08c78088` → S3d `d3a7129f`
+→ S4 `c758a4a3` → S6 `629f6553` → S5a `158349fe` → S5b `0bcc15fa` → S5c `a3b2f1bf`，全部 ff 合并进 `main`。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| S0 | §3 加 S 线 + 门表加 **G5**（S3 完成才许 C5）/ **G6**（S2 完成才许 S3、S5）+ §6A | 本文档 §3 / §6A |
+| S1 | `session_key.rs`：`SessionKind` / `SessionKey`（`String` newtype，`Hash+Eq`）/ `auth_digest`（sha256 前 8 字节 16 hex）/ `ssh_auth_identity`（`ref:<id>` 优先 → 私钥路径+passphrase 摘要 → `agent`）/ `proxy_auth_identity` / `build`；空凭据 → `None` | `rds-connection --lib` 131（13 条键测试） |
+| S2 | `TunnelLease`/`TunnelLeaseInner{port,label,_guard}`（guard 在 Arc 内）+ 手写 `Clone` + `is_same_tunnel`（`Arc::ptr_eq`）+ `ref_count`；`TunnelRegistry` 表项 `Vec<TunnelLease>`；三处 API 返回 `Vec<TunnelLease>` | `rds-connection --lib` 131 / `--test tunnel_roundtrip` 6 |
+| S3a | `TunnelShareKey` + `TunnelPool`（`Weak` 条目、`acquire/publish/unpublish_if_same`）+ `TunnelLeaseInner.share` 槽 + `Drop` 摘池；`ConnectionManager::tunnel_pool`；探测传 `None` | `rds-connection --lib` |
+| S3b | 新 `tests/ssh_tunnel_share.rs`（in-process russh 服务端 + 回环 echo）；修 `AuthResult::success()` 未检查、accept guard 跨桥接两个 bug；桥接改手写 `wait/data` 循环 | `--test ssh_tunnel_share` 6 |
+| S3c | `SshSessionHandle{handle: Arc<Mutex<Handle>>, addr, username}` + `open_direct_tcpip`；`connect_ssh_session` / `open_ssh_forward` 分层 | `--test ssh_tunnel_share` 6 |
+| S3d | `SharedSshSession` + `TunnelPool.sessions` 第二表；`create_ssh_tunnel_port` 先取/建会话再开转发；异目标不共享隧道但共会话 | `--test ssh_tunnel_share`（`different_remote_targets...`：两端口 + `handshakes==1` + `session_count==1`） |
+| S4 | `last_used` + `ReapStats{forwards,sessions}` + `reap_idle`；`TunnelManager` 起 `reap_tunnels_forever`（无 runtime 跳过）+ `Drop` abort | `rds-connection --lib` / `rds-engine --lib` 363 |
+| S6 | `TunnelAuditEvent` 七事件 + `name()` / 键序稳定 `describe()` / `emit()`（`target: "tunnel_audit"`）；`TunnelLease::Drop` 只在最后一个引用发 `forward.released` | `rds-connection --lib` 131（`tunnel_audit_events_have_stable_shape` 逐字比对） |
+| S5a | 协议面 `host.ssh.close_tunnel`（幂等）+ `HostSshTunnel` trait + `HostApiProvider` 默认 Unsupported + `DefaultHostProvider::with_ssh_tunnel` + `PluginManager` 字段/注入 + `dispatch_event` 对隧道方法走 `spawn_blocking` | `rds-plugin --lib` 275（`tunnel_methods_drive_the_engine_off_the_runtime_worker`） |
+| S5b | `chain::open_ssh_forward_for`（插件与连接共池共键共审计）+ `sidecar/tunnel_host.rs`（`SshConfigSource` / `FnSshConfigSource` / `PluginTunnelHost`，`sht://plugin/...` ref、幂等 close）+ 全局 `SSH_TUNNEL` 注入 | `--test ssh_tunnel_share` 6（`open_ssh_forward_for_reuses_the_same_pool`）/ `rds-plugin --lib` 275 |
+| S5c | `workbench::services::plugin_tunnel::ProjectNetworkSshSource`（网络档案 → `SshConfig`，非 SSH 拒绝、缺失报错）+ `install(manager)` → `plugin::set_ssh_tunnel` | `rds-workbench --lib` 231（+3）；反向验证放开非 SSH 分支即红 |
+
+**尚未接线的既有事实**：`plugin::init_plugin_manager` 全仓无调用点（插件系统尚未接入应用启动），
+故 S5a–S5c 整条链路在生产上还缺一个启动入口；`install` 已就位，接启动流程属插件系统上线事务，不在 S 线范围。
 
