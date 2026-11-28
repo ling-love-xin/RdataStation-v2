@@ -115,12 +115,14 @@ pub fn trim_chars(text: &str, max: usize) -> String {
 
 // ===== 一页状态机（纯数据 + 端口调用，可单测）=====
 
-/// 一次审计查询（端口入参；测试据此断言翻页/切桶真的改了下发参数）
+/// 一次审计查询（端口入参；测试据此断言翻页/切桶/筛选真的改了下发参数）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditRequest {
     pub bucket: BucketTab,
     pub page: u32,
     pub page_size: u32,
+    /// 已生效的过滤词（空白 = 无过滤；输入框里的未提交文字不在这里）
+    pub keyword: Option<String>,
 }
 
 /// 面板里的一行
@@ -164,6 +166,10 @@ pub struct AuditState {
     loaded_version: Option<usize>,
     /// 版本变了、但用户正在翻旧页：新事件已落库，给提示不抢页面
     pending_new: bool,
+    /// 输入框里的文字（**未提交**：逐字输入不查库）
+    keyword_input: String,
+    /// 已生效的过滤词（回车/点搜索才提交；已 trim，空串 = 无过滤）
+    applied_keyword: String,
 }
 
 impl Default for AuditState {
@@ -176,6 +182,8 @@ impl Default for AuditState {
             error: None,
             loaded_version: None,
             pending_new: false,
+            keyword_input: String::new(),
+            applied_keyword: String::new(),
         }
     }
 }
@@ -187,6 +195,7 @@ impl AuditState {
             bucket: self.bucket,
             page: clamp_page(self.page, self.data.total_pages),
             page_size: self.page_size,
+            keyword: Some(self.applied_keyword.clone()).filter(|k| !k.is_empty()),
         }
     }
 
@@ -233,7 +242,7 @@ impl AuditState {
         true
     }
 
-    /// 分页行文案（翻旧页且已有新事件时带一句提示）
+    /// 分页行文案（有过滤时先说明筛的是什么；翻旧页且已有新事件时带一句提示）
     pub fn pager_text(&self) -> String {
         let base = page_label(
             self.data.total,
@@ -241,11 +250,72 @@ impl AuditState {
             self.data.total_pages,
             self.page_size,
         );
-        if self.pending_new {
-            format!("{base} · 有新事件（刷新查看）")
-        } else {
+        let mut text = if self.applied_keyword.is_empty() {
             base
+        } else {
+            format!("筛选「{}」· {base}", trim_chars(&self.applied_keyword, 20))
+        };
+        if self.pending_new {
+            text.push_str(" · 有新事件（刷新查看）");
         }
+        text
+    }
+
+    /// 列表空位文案：有过滤时不能再说"没写过记录"（那会把"筛掉了"说成"不存在"）
+    pub fn empty_text(&self) -> String {
+        if self.applied_keyword.is_empty() {
+            "暂无审计事件——按当前口径没写过记录".to_string()
+        } else {
+            format!(
+                "没有匹配「{}」的审计事件",
+                trim_chars(&self.applied_keyword, 20)
+            )
+        }
+    }
+
+    /// 输入框里的文字（未提交，不参与查询）
+    pub fn keyword_input(&self) -> &str {
+        &self.keyword_input
+    }
+
+    /// 已生效的过滤词（空 = 无过滤）
+    pub fn applied_keyword(&self) -> &str {
+        &self.applied_keyword
+    }
+
+    /// 记录输入框文字（**不查库**：逐字输入若每字一查 SQLite，翻页会卡在输入上）
+    /// 返回 `true` = 与上一次不同的文字（调用方据此刷新"清空"按钮可见性）
+    pub fn set_keyword_input(&mut self, text: &str) -> bool {
+        if self.keyword_input == text {
+            return false;
+        }
+        self.keyword_input = text.to_string();
+        true
+    }
+
+    /// 提交过滤词（回车 / 点搜索）：与已生效的相同 = 空转，不重复读盘
+    ///
+    /// 换了词必须回第 1 页：旧页码是旧结果集的分页，套到新筛选上会得到空页。
+    pub fn apply_keyword(&mut self, port: &dyn AuditPort) -> bool {
+        let next = self.keyword_input.trim().to_string();
+        if next == self.applied_keyword {
+            return false;
+        }
+        self.applied_keyword = next;
+        self.page = 1;
+        self.refresh(port)
+    }
+
+    /// 清空过滤（输入框与生效词一起清）：本来就没过滤 = 空转
+    pub fn clear_keyword(&mut self, port: &dyn AuditPort) -> bool {
+        let had_filter = !self.applied_keyword.is_empty();
+        self.keyword_input.clear();
+        if !had_filter {
+            return false;
+        }
+        self.applied_keyword.clear();
+        self.page = 1;
+        self.refresh(port)
     }
 
     /// 切桶：回到第 1 页再读；切到当前桶是空转（不重复读盘）
@@ -446,6 +516,7 @@ mod tests {
                 bucket: BucketTab::Sql,
                 page: 1,
                 page_size: PAGE_SIZE,
+                keyword: None,
             }
         );
         assert_eq!(state.data().total, 120);
@@ -621,5 +692,118 @@ mod tests {
         assert!(!state.poll(&port), "None == None 视为没有版本信号");
         assert!(!state.poll(&port));
         assert_eq!(port.seen.borrow().len(), 1);
+    }
+
+    // ---- 过滤词（C6i）：输入不查库，提交才查；换词回第 1 页 ----
+
+    #[test]
+    fn typing_only_changes_the_box_and_never_hits_the_store() {
+        let port = FakePort::new(vec![Ok(page(120, 1, 3))]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert_eq!(port.seen.borrow().len(), 1);
+
+        // 逐字输入（模拟每次输入事件）：一次都不许查库
+        assert!(state.set_keyword_input("d"));
+        assert!(state.set_keyword_input("de"));
+        assert!(state.set_keyword_input("denied"));
+        assert_eq!(port.seen.borrow().len(), 1, "输入过程中不许读盘");
+        // 没提交，请求里也不带关键词（否则会把"输入中"当作已过滤）
+        assert_eq!(state.request().keyword, None);
+        assert_eq!(state.keyword_input(), "denied");
+        assert_eq!(state.applied_keyword(), "");
+    }
+
+    #[test]
+    fn submitting_the_keyword_requeries_and_carries_it_in_the_request() {
+        let port = FakePort::new(vec![Ok(page(120, 1, 3)), Ok(page(4, 1, 1))]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        state.set_keyword_input("  denied  ");
+        assert!(state.apply_keyword(&port));
+        assert_eq!(state.applied_keyword(), "denied", "提交前要 trim");
+        let seen = port.seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].keyword.as_deref(), Some("denied"));
+        assert_eq!(state.data().total, 4, "页面要换成筛选后的结果");
+    }
+
+    #[test]
+    fn resubmitting_the_same_keyword_is_a_noop() {
+        let port = FakePort::new(vec![Ok(page(120, 1, 3)), Ok(page(4, 1, 1))]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        state.set_keyword_input("denied");
+        assert!(state.apply_keyword(&port));
+        assert_eq!(port.seen.borrow().len(), 2);
+        // 再按一次回车：同一个词不再查
+        state.set_keyword_input("denied ");
+        assert!(!state.apply_keyword(&port));
+        assert_eq!(port.seen.borrow().len(), 2);
+    }
+
+    #[test]
+    fn changing_the_keyword_returns_to_page_one() {
+        let port = FakePort::new(vec![
+            Ok(page(120, 1, 3)),
+            Ok(page(120, 2, 3)),
+            Ok(page(4, 1, 1)),
+        ]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.next_page(&port));
+        assert_eq!(state.page(), 2);
+        state.set_keyword_input("denied");
+        assert!(state.apply_keyword(&port));
+        assert_eq!(state.page(), 1, "换词必须回第 1 页（旧页码属于旧结果集）");
+        assert_eq!(port.seen.borrow()[2].page, 1);
+    }
+
+    #[test]
+    fn clearing_the_filter_drops_it_from_the_request_and_the_pager() {
+        let port = FakePort::with_version(
+            vec![Ok(page(120, 1, 3)), Ok(page(4, 1, 1)), Ok(page(120, 1, 3))],
+            5,
+        );
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        state.set_keyword_input("denied");
+        state.apply_keyword(&port);
+        assert!(state.pager_text().contains("筛选「denied」"), "分页行要说明筛了什么");
+        assert_eq!(state.empty_text(), "没有匹配「denied」的审计事件");
+
+        assert!(state.clear_keyword(&port));
+        assert_eq!(state.keyword_input(), "");
+        assert_eq!(state.applied_keyword(), "");
+        assert_eq!(port.seen.borrow()[2].keyword, None);
+        assert!(!state.pager_text().contains("筛选"));
+        assert_eq!(
+            state.empty_text(),
+            "暂无审计事件——按当前口径没写过记录"
+        );
+        // 本来就没过滤：清空是空转
+        assert!(!state.clear_keyword(&port));
+        assert_eq!(port.seen.borrow().len(), 3);
+    }
+
+    #[test]
+    fn bucket_switch_keeps_the_active_filter() {
+        let port = FakePort::new(vec![
+            Ok(page(120, 1, 3)),
+            Ok(page(4, 1, 1)),
+            Ok(page(7, 1, 1)),
+        ]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        state.set_keyword_input("P_a");
+        state.apply_keyword(&port);
+        assert!(state.select_bucket(BucketTab::Connection, &port));
+        let seen = port.seen.borrow();
+        assert_eq!(
+            seen[2].keyword.as_deref(),
+            Some("P_a"),
+            "切桶不能把用户的筛选词丢掉（同一事件名在三个通道都可能出现）"
+        );
+        assert_eq!(seen[2].page, 1);
     }
 }

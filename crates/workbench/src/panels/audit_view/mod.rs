@@ -15,6 +15,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::PanelEvent as BasePanelEvent;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel, PanelControl};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::*;
 use shared::i18n::tr;
@@ -40,6 +41,8 @@ impl AuditPort for EngineAuditPort {
         let mut query = engine::services::audit_read::AuditQuery::new(request.bucket.bucket());
         query.page = request.page;
         query.page_size = request.page_size;
+        // 关键词交给库侧 LIKE（message / target / fields 三列，C6h 已扩）
+        query.keyword = request.keyword.clone();
         let page = block_on(engine::services::audit_read::load_audit(&query))?;
         Ok(AuditPageView {
             rows: page
@@ -82,6 +85,9 @@ pub struct AuditView {
     port: Rc<dyn AuditPort>,
     /// 版本轮询泵（1 s 一拍；面板还活着就一直在）
     pump: Option<Task<()>>,
+    /// 筛选输入框（懒建：首次渲染时建，Enter 提交）
+    search_input: Option<Entity<InputState>>,
+    search_sub: Option<Subscription>,
 }
 
 /// 轮询节拍：日志消费是"每 100 条或每 1 秒"批量提交，1 s 正好对齐一拍。
@@ -103,6 +109,55 @@ impl AuditView {
             state,
             port,
             pump: None,
+            search_input: None,
+            search_sub: None,
+        }
+    }
+
+    /// 懒建筛选输入框：Enter 才提交过滤（逐字不查库，见 `AuditState::set_keyword_input`）
+    fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(input) = &self.search_input {
+            return input.clone();
+        }
+        // 输入框是独立实体：变更事件从它发出，我们只读 value()（与搜索面板同范式）
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("筛选：事件名 / 连接 id / 明细（回车生效）"))
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this: &mut Self, _input, event: &InputEvent, _window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        if let Some(input) = this.search_input.as_ref() {
+                            let value = input.read(cx).value().to_string();
+                            this.state.set_keyword_input(&value);
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.state.apply_keyword(this.port.as_ref()) {
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+        self.search_input = Some(input.clone());
+        self.search_sub = Some(sub);
+        input
+    }
+
+    fn clear_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.clear_keyword(self.port.as_ref()) {
+            cx.notify();
+        }
+        // 输入框文字也要跟着清（状态里已清，实体是独立副本）
+        if let Some(input) = self.search_input.as_ref() {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
         }
     }
 
@@ -161,7 +216,9 @@ impl AuditView {
 }
 
 impl Render for AuditView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 先建/取输入框（要 `&mut Context`），再借主题色：顺序反了会撞 E0502
+        let search_input = self.ensure_search_input(window, cx);
         let theme = cx.theme();
         let muted = theme.colors.muted_foreground;
         let danger = theme.colors.danger;
@@ -206,6 +263,37 @@ impl Render for AuditView {
                         entity.update(app, |view, cx| view.refresh(cx));
                     })
             });
+
+        // 筛选行：输入框 + 清空（Enter 生效；空过滤时清空按钮不占位）
+        let has_text = !self.state.keyword_input().is_empty();
+        let has_filter = !self.state.applied_keyword().is_empty();
+        let mut search_row = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .px(rems(workbench_shell::ui::PANEL_PADDING))
+            .py_1()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&search_input).w_full()),
+            );
+        if has_text || has_filter {
+            let entity = cx.entity();
+            search_row = search_row.child(
+                Button::new("audit-clear-filter")
+                    .ghost()
+                    .small()
+                    .debug_selector(|| "audit-clear-filter".to_string())
+                    .label(tr("清空"))
+                    .on_click(move |_, window, app| {
+                        entity.update(app, |view, cx| view.clear_keyword(window, cx));
+                    }),
+            );
+        }
 
         // 分页行：文案由纯函数给（夹取与文案同源）
         let pager = div()
@@ -266,8 +354,9 @@ impl Render for AuditView {
                 .text_color(muted)
                 .debug_selector(|| "audit-empty".to_string())
                 .child(SharedString::from(format!(
-                    "{}桶暂无审计事件——按当前口径没写过记录",
-                    bucket.label()
+                    "{} · {}",
+                    bucket.label(),
+                    self.state.empty_text()
                 )))
                 .into_any_element()
         } else {
@@ -306,6 +395,7 @@ impl Render for AuditView {
             .min_h_0()
             .debug_selector(|| "audit-panel".to_string())
             .child(header)
+            .child(search_row)
             .child(pager)
             .child(body)
     }
