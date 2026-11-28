@@ -19,7 +19,13 @@ pub struct ConnectionInfo {
 }
 
 /// 连接端口
-pub trait ConnectionPort: Send + Sync {
+///
+/// **不带 `Send + Sync`（M1 冻结面追认偏离第 7 条）**：七个端口都是 UI 线程对象
+/// （`services` 侧本来就以 `Rc<dyn EnvPort>` 持有；宿主侧是 `workbench::panels::Shared`，
+/// 全是 `Rc`/`RefCell`）。原先给 `ConnectionPort` 加 `Send + Sync` 是因为
+/// `sql::executor::ConnectionExecutor` 把它带进了异步后端；该门控已上移到提交侧
+/// （`app::editor_adapter::run_all`），异步后端不再持端口，故一并去掉。
+pub trait ConnectionPort {
     /// 当前作用域可见的连接（全局 + 项目）
     fn list(&self) -> Vec<ConnectionInfo>;
 
@@ -66,7 +72,7 @@ pub struct ColumnInfo {
 }
 
 /// 元数据端口（补全与列注释的数据源）
-pub trait MetadataPort: Send + Sync {
+pub trait MetadataPort {
     /// 某个连接下的表清单（`schema = None` = 默认 schema）
     fn tables(&self, conn_id: &str, schema: Option<&str>) -> Vec<TableInfo>;
 
@@ -75,7 +81,7 @@ pub trait MetadataPort: Send + Sync {
 }
 
 /// 文件端口（打开 / 保存 / 另存 / 只读判定）
-pub trait FilePort: Send + Sync {
+pub trait FilePort {
     fn read(&self, path: &str) -> Result<String, ContractError>;
 
     fn write(&self, path: &str, text: &str) -> Result<(), ContractError>;
@@ -99,7 +105,7 @@ pub struct EnvInfo {
 }
 
 /// 环境端口
-pub trait EnvPort: Send + Sync {
+pub trait EnvPort {
     fn list(&self) -> Vec<EnvInfo>;
 
     /// 按 id 找（找不到 `None`，不兜底到第一个）
@@ -118,7 +124,7 @@ pub struct KernelInfo {
 }
 
 /// 内核端口
-pub trait KernelPort: Send + Sync {
+pub trait KernelPort {
     fn list(&self) -> Vec<KernelInfo>;
 
     /// 重启（事件路径；没在跑时返回错误而不是静默成功）
@@ -135,7 +141,7 @@ pub struct HistoryEntry {
 }
 
 /// 历史端口
-pub trait HistoryPort: Send + Sync {
+pub trait HistoryPort {
     fn recent(&self, limit: usize) -> Vec<HistoryEntry>;
 
     /// 记一条（事件路径；重复内容由实现方去重）
@@ -145,7 +151,7 @@ pub trait HistoryPort: Send + Sync {
 /// 项目端口（项目根与只读锁）
 ///
 /// 与草稿箱 / 资产库 / 连接对话框共用同一判据：`read_only` 为真时，所有写操作都要拒绝。
-pub trait ProjectPort: Send + Sync {
+pub trait ProjectPort {
     /// 项目根（未打开项目为 `None`）
     fn root(&self) -> Option<String>;
 

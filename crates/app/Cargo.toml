@@ -40,6 +40,8 @@ tracing.workspace = true
 tokio.workspace = true
 # 启动期主题资产键名校验：未知键会被 serde 静默忽略（回退默认蓝主题），需显式告警
 serde_json = { workspace = true }
+# 文件端口：BOM / UTF-8 / GBK 嗅探与解码（口径同旧 editor support::encoding）
+encoding_rs.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # 启动最早处把控制台代码页切到 UTF-8：tracing stderr / eprintln! 的中文不再按 cp936 乱码
@@ -50,3 +52,6 @@ windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
 paths = { workspace = true, features = ["test-support"] }
 # 接缝实现要真建面板实体：窗口级测试需要 gpui 的 test-support（仅测试构建启用）
 gpui-kit = { workspace = true, features = ["test-support"] }
+# 端口测试要构造连接条目与打开项目（被替换段 C 类端口）
+workbench_shell.workspace = true
+project.workspace = true

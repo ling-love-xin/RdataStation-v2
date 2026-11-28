@@ -11,7 +11,6 @@ use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::{ChunkSink, ExecBackend, ExecHandle, ExecRequest};
-use editor_model::contract::svc::{ConnectionInfo, ConnectionPort};
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::result::{CellValue, Column, Envelope, Outcome, TableData};
@@ -27,33 +26,6 @@ fn run<'a>(
 ) -> BoxFuture<'a, Result<Envelope, ContractError>> {
     let sink: ChunkSink = Arc::new(|_chunk| {});
     executor.run(request, sink)
-}
-
-struct FakeConnections {
-    id: &'static str,
-}
-
-impl ConnectionPort for FakeConnections {
-    fn list(&self) -> Vec<ConnectionInfo> {
-        vec![ConnectionInfo {
-            id: self.id.to_string(),
-            name: "本地库".to_string(),
-            driver: "duckdb".to_string(),
-            connected: self.id == "c1",
-        }]
-    }
-
-    fn is_connected(&self, id: &str) -> bool {
-        id == self.id
-    }
-
-    fn ensure_connected(&self, _id: &str) -> Result<(), ContractError> {
-        Ok(())
-    }
-
-    fn dialect(&self, _id: &str) -> Option<String> {
-        Some("duckdb".to_string())
-    }
 }
 
 struct FakeGateway {
@@ -154,7 +126,7 @@ fn executor(
     gateway: Arc<FakeGateway>,
     channel: ExecChannel,
 ) -> ConnectionExecutor {
-    ConnectionExecutor::new(gateway, Arc::new(FakeConnections { id: "c1" }), channel)
+    ConnectionExecutor::new(gateway, channel)
 }
 
 // ---- 断言 -----------------------------------------------------------------------------------
@@ -211,18 +183,6 @@ fn read_statements_pass_on_local_channels() {
     let envelope = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT 1")))
         .expect("加速档读语句应放行");
     assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
-}
-
-#[test]
-fn unconnected_target_is_a_retryable_refusal() {
-    let gateway = FakeGateway::ok();
-    let executor = executor(gateway.clone(), ExecChannel::Source);
-
-    let error = block_on(run(&executor, request("doc-1", "h-1", connection("c2"), "SELECT 1")))
-        .unwrap_err();
-    assert!(error.is_retryable());
-    assert!(error.message().contains("c2"));
-    assert!(gateway.calls().is_empty());
 }
 
 #[test]

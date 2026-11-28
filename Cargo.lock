@@ -8313,6 +8313,7 @@ dependencies = [
 name = "rds-app"
 version = "0.2.14"
 dependencies = [
+ "encoding_rs",
  "gpui-kit",
  "rds-analytics-resource",
  "rds-editor",
@@ -8325,8 +8326,10 @@ dependencies = [
  "rds-notification",
  "rds-paths",
  "rds-plugin",
+ "rds-project",
  "rds-settings",
  "rds-workbench",
+ "rds-workbench-shell",
  "serde_json",
  "tokio",
  "tracing",

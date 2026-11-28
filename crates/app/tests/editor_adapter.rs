@@ -32,11 +32,29 @@ impl ConnectionPort for EmptyConnection {
     fn list(&self) -> Vec<ConnectionInfo> {
         Vec::new()
     }
+    /// 适配器只问"就绪了没"，假装都就绪；断连口径由 `DownConnection` 单独验
     fn is_connected(&self, _id: &str) -> bool {
-        false
+        true
     }
     fn ensure_connected(&self, _id: &str) -> Result<(), ContractError> {
         Err(ContractError::new("没有真连接"))
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        None
+    }
+}
+
+/// 成功连上的名字都算就绪，`loose` 永远没连上
+struct DownConnection(&'static str);
+impl ConnectionPort for DownConnection {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        Vec::new()
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id != self.0
+    }
+    fn ensure_connected(&self, _id: &str) -> Result<(), ContractError> {
+        Ok(())
     }
     fn dialect(&self, _id: &str) -> Option<String> {
         None
@@ -449,6 +467,28 @@ fn submit_failure_is_reported_with_the_orchestrator_reason() {
             "同一条 run-1 已经在执行或排队".to_string()
         ))
     );
+}
+
+#[test]
+fn disconnected_connection_is_refused_before_submit() {
+    let file = Arc::new(FakeFile::new(&[]));
+    let exec = Arc::new(FakeExec::default());
+    let exec_port: Arc<dyn ExecService> = exec.clone();
+    let mut ports = ports(false, file);
+    ports.connection = Arc::new(DownConnection("pg"));
+    let mut adapter = EditorAdapter::new(ports, exec_port);
+    let mut text = MemText::default();
+    let opened = adapter
+        .open_document(
+            OpenRequest::query("SELECT 1", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("打开");
+    assert_eq!(
+        adapter.run_all(&opened.id, &text),
+        Err(RunError::NotConnected("pg".to_string()))
+    );
+    assert!(exec.submitted().is_empty(), "未连接不该进队列");
 }
 
 // ---------- 聚焦 / 出示 / 关闭 ----------

@@ -14,7 +14,6 @@ use std::time::Instant;
 
 use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::{ChunkSink, ExecBackend, ExecHandle, ExecRequest};
-use editor_model::contract::svc::ConnectionPort;
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, Outcome, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
@@ -42,21 +41,15 @@ pub trait SqlGateway: Send + Sync {
 /// 连接后端（`BackendKind::Connection`）
 pub struct ConnectionExecutor {
     gateway: Arc<dyn SqlGateway>,
-    connections: Arc<dyn ConnectionPort>,
     channel: ExecChannel,
     /// 在跑的请求：`handle` → `conn_id`（取消时要靠它找回到哪条连接上）
     in_flight: Mutex<BTreeMap<String, String>>,
 }
 
 impl ConnectionExecutor {
-    pub fn new(
-        gateway: Arc<dyn SqlGateway>,
-        connections: Arc<dyn ConnectionPort>,
-        channel: ExecChannel,
-    ) -> Self {
+    pub fn new(gateway: Arc<dyn SqlGateway>, channel: ExecChannel) -> Self {
         Self {
             gateway,
-            connections,
             channel,
             in_flight: Mutex::new(BTreeMap::new()),
         }
@@ -75,20 +68,17 @@ impl ConnectionExecutor {
         }
     }
 
-    /// 执行前的门控（纯函数部分：空代码 / 目标不符 / 连接未建立 / 写源库）
+    /// 执行前的门控（纯函数部分：空代码 / 目标不符 / 写源库）
     ///
     /// 单独暴露是为了让 UI 在按下运行前就能给出同一个原因，而不是等一次失败。
+    /// **连接就绪不在这一层**：端口是 UI 线程对象（`Rc`），异步后端不再持它，
+    /// 提交侧（`app::editor_adapter::run_all`）先判 `is_connected` 再入队。
     pub fn check(&self, request: &ExecRequest) -> Result<(), ContractError> {
-        let conn = Self::connection_of(request).ok_or_else(|| {
+        let _conn = Self::connection_of(request).ok_or_else(|| {
             ContractError::new("连接后端收到的不是连接目标")
         })?;
         if request.is_empty() {
             return Err(ContractError::new("没有可执行内容"));
-        }
-        if !self.connections.is_connected(conn) {
-            return Err(ContractError::retryable(format!(
-                "连接 {conn} 尚未建立，先连接再执行"
-            )));
         }
         statement_allowed(self.channel, request.code())
             .map_err(ContractError::new)

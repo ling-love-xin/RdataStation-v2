@@ -181,6 +181,8 @@ pub enum RunError {
     Empty,
     /// 项目只读：写入型执行一律拒（与结果面板 / 连接闸同一判据）
     ReadOnly,
+    /// 连接尚未建立：提交侧先判，不进队列（原在 `ConnectionExecutor::check`）
+    NotConnected(String),
     /// 编排层拒绝（同一条重复提交 / 后端缺失）
     Submit(String),
 }
@@ -193,6 +195,7 @@ impl fmt::Display for RunError {
             RunError::NotRunnable => write!(f, "这份文档没有执行器"),
             RunError::Empty => write!(f, "没有可执行内容"),
             RunError::ReadOnly => write!(f, "项目处于只读模式，执行已被拒绝"),
+            RunError::NotConnected(conn) => write!(f, "连接 {conn} 尚未建立，先连接再执行"),
             RunError::Submit(reason) => write!(f, "{reason}"),
         }
     }
@@ -304,6 +307,12 @@ impl EditorAdapter {
         let code = text.text(id).unwrap_or_default();
         if code.trim().is_empty() {
             return Err(RunError::Empty);
+        }
+        // 连接就绪：端口是 UI 线程对象，在提交侧判（异步后端不持端口）
+        if let ExecTarget::Connection(conn) = &target {
+            if !self.ports.connection.is_connected(conn.as_str()) {
+                return Err(RunError::NotConnected(conn.as_str().to_string()));
+            }
         }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("run-{}", self.seq));
