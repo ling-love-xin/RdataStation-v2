@@ -211,7 +211,7 @@ mod tests {
         let request = shared.take_open_in_editor().expect("应当入队一份打开请求");
         assert_eq!(request.path, path, "递过去的必须是草稿的绝对路径");
         assert!(
-            request.read_only.can_edit(),
+            !request.read_only,
             "草稿是可写的（只读那一档是资产库存档本体）"
         );
         assert!(shared.take_open_in_editor().is_none(), "取出即清空");

@@ -4,6 +4,7 @@
 //! 私有方法提为 `pub(super)` 供 `view` 子模块互相调用。
 
 use super::*;
+use workbench_shell::model::DocumentId;
 /// 启动期取锁结果（与 `Shared` 解耦：先算结果，再装配共享状态）。
 ///
 /// 启动装配顺序是「解析会话 → 取锁 → 按最终作用域载连接 → 装配 `Shared`」，
@@ -345,24 +346,24 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.open_in_editor_with(path, editor::model::ReadOnly::none(), None, window, cx)
+        self.open_in_editor_with(path, false, None, window, cx)
     }
 
-    /// 同上，但带上**只读维度**（M6 的存档本体：编辑器只读，改它要先去取回）。
+    /// 同上，但带上**只读位**（M6 的存档本体：编辑器只读，改它要先去取回）。
     ///
     /// 只读由发起方判定（编辑器不认识 `resources/`），两条路只在“建文档时置不置只读”上分叉：
     /// 已打开的文档仍旧只激活（不悄悄把用户手上的文档锁掉）。
     pub(crate) fn open_in_editor_with(
         &mut self,
         path: std::path::PathBuf,
-        read_only: editor::model::ReadOnly,
+        read_only: bool,
         reveal: Option<crate::panels::RevealTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        tracing::info!(path = %path.display(), read_only = !read_only.can_edit(), "【探针】open_in_editor_with 进入：在编辑器打开文件");
+        tracing::info!(path = %path.display(), read_only, "【探针】open_in_editor_with 进入：在编辑器打开文件");
         let mode = editor::mode::resolve_mode(&path, None);
-        let outcome = if read_only.can_edit() {
+        let outcome = if !read_only {
             editor::persist::open_file(&self.editor_service, &path, mode)
         } else {
             editor::persist::open_file_read_only(&self.editor_service, &path, mode)
@@ -484,7 +485,7 @@ impl WorkbenchView {
         &self,
         conn_id: Option<&str>,
         sql: &str,
-    ) -> Option<editor::model::DocumentId> {
+    ) -> Option<DocumentId> {
         // 带 SQL 的请求总是新建：它有自己的内容要放，不该往别人正在写的草稿里塞
         if !sql.is_empty() {
             return None;
@@ -505,7 +506,7 @@ impl WorkbenchView {
     /// 某文档对应的编辑器面板（没有面板则 `None`）
     pub(super) fn editor_panel(
         &self,
-        document: &editor::model::DocumentId,
+        document: &DocumentId,
         cx: &App,
     ) -> Option<Entity<editor::view::host::EditorHostPanel>> {
         self.editor_hosts
@@ -518,7 +519,7 @@ impl WorkbenchView {
     ///
     /// 只关未命名的：有路径的文档是真实文件，项目切换不该把它们关掉。
     pub fn close_untitled_editor_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let untitled: Vec<editor::model::DocumentId> = self
+        let untitled: Vec<DocumentId> = self
             .editor_service
             .service()
             .documents()
@@ -542,7 +543,7 @@ impl WorkbenchView {
     /// 把一份已存在于 `EditorService` 的文档接到界面上（建面板 / 复用已有面板）
     pub fn show_document(
         &mut self,
-        document: editor::model::DocumentId,
+        document: DocumentId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

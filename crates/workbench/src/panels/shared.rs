@@ -67,13 +67,20 @@ pub struct EditorBridge {
     pub new_connection: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
-/// 「在编辑器中打开」请求：路径 + 只读维度 + 可选跳转目标。
+/// 「在编辑器中打开」请求：路径 + 只读位 + 可选跳转目标。
 ///
 /// 只读**由发起方判定**：草稿箱的草稿可写，M6 的存档本体只能看——编辑器两者都不认识。
+///
+/// 只有**一个维度**（编辑器只读 = 不可输入）。旧 crate 的 `ReadOnly` 还带「连接只读」
+/// （可输入、可跑 SELECT、写语句被拦），但那个维度工作台从来没消费过：项目级只读走
+/// `project_ui.read_only`（引擎/执行入口的护栏），与"这份文档能不能改"是两件事。
+/// 新栈 `EditorBody::read_only` 也只收一个 bool，这里跟着收敛，不再为一个没人读的维度
+/// 保留结构体。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenInEditorRequest {
     pub path: std::path::PathBuf,
-    pub read_only: editor::model::ReadOnly,
+    /// 编辑器只读（不可输入）
+    pub read_only: bool,
     /// 打开后跳转（M5 搜索命中跳行）；`None` = 只打开。
     pub reveal: Option<RevealTarget>,
 }
@@ -627,7 +634,7 @@ impl Shared {
     pub fn request_open_in_editor(&self, path: std::path::PathBuf) {
         *self.open_file_request.borrow_mut() = Some(OpenInEditorRequest {
             path,
-            read_only: editor::model::ReadOnly::none(),
+            read_only: false,
             reveal: None,
         });
     }
@@ -638,7 +645,7 @@ impl Shared {
     pub fn request_open_in_editor_at(&self, path: std::path::PathBuf, reveal: RevealTarget) {
         *self.open_file_request.borrow_mut() = Some(OpenInEditorRequest {
             path,
-            read_only: editor::model::ReadOnly::none(),
+            read_only: false,
             reveal: Some(reveal),
         });
     }
@@ -650,7 +657,7 @@ impl Shared {
     pub fn request_open_in_editor_read_only(&self, path: std::path::PathBuf) {
         *self.open_file_request.borrow_mut() = Some(OpenInEditorRequest {
             path,
-            read_only: editor::model::ReadOnly::editor_only(),
+            read_only: true,
             reveal: None,
         });
     }
@@ -1328,7 +1335,7 @@ mod tests {
             shared.take_open_in_editor(),
             Some(OpenInEditorRequest {
                 path: PathBuf::from("/p/a.sql"),
-                read_only: editor::model::ReadOnly::none(),
+                read_only: false,
                 reveal: None,
             }),
             "首次取出得到路径（可写，无跳转）"
@@ -1348,7 +1355,7 @@ mod tests {
         );
         let request = shared.take_open_in_editor().expect("跳转请求");
         assert_eq!(request.path, PathBuf::from("/p/b.sql"));
-        assert!(request.read_only.can_edit(), "跳转版仍应可写");
+        assert!(!request.read_only, "跳转版仍应可写");
         assert_eq!(
             request.reveal,
             Some(RevealTarget {
@@ -1360,7 +1367,7 @@ mod tests {
         // 只读版：同一个槽，但带上"编辑器只读"（M6 的存档本体走这条）。
         shared.request_open_in_editor_read_only(PathBuf::from("/p/resources/a.sql"));
         let request = shared.take_open_in_editor().expect("只读请求");
-        assert!(!request.read_only.can_edit(), "取回的应是编辑器只读");
+        assert!(request.read_only, "取回的应是编辑器只读");
         assert_eq!(request.path, PathBuf::from("/p/resources/a.sql"));
         assert!(request.reveal.is_none(), "只读请求不带跳转");
     }

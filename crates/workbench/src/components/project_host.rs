@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use crate::panels::Shared;
 use crate::view::WorkbenchView;
+use workbench_shell::model::DocumentId;
 
 /// 重绘桥：把 `WeakEntity<WorkbenchView>` 包成项目视图可调用的 notifier。
 ///
@@ -38,7 +39,7 @@ struct EditorBridge {
 
 impl EditorBridge {
     /// 未命名且内容非空的文档（= 需要看管的草稿）
-    fn drafts(&self) -> Vec<(editor::model::DocumentId, String)> {
+    fn drafts(&self) -> Vec<(DocumentId, String)> {
         self.service
             .service()
             .documents()
