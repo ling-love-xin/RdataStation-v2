@@ -44,6 +44,37 @@ pub struct SqlExecuteResult {
     pub elapsed_ms: u64,
     /// 结果是否被截断（超出最大行数限制）
     pub truncated: bool,
+    /// 本次执行的审计留痕（C6d：结果面板徽标的数据源）
+    pub audit: AuditMark,
+}
+
+/// 本次执行是否进了审计、以及当时绑定的是哪个环境。
+///
+/// 这是**执行时的事实**，不是回查日志：面板拿它在结果头显示"本条已记入审计"，
+/// 不额外查库、不引入"日志还没 flush 完"的竞态。
+///
+/// `written == false` 有两种含义，界面不该区分，但实现上必须如实：
+/// ① 审计档位没开（`sql_log` 关）；② 这条语句没走到审计写点（缓存命中 / 批处理路径 /
+/// 被策略拦截——后两种各自另有事件口径）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AuditMark {
+    /// 是否真的写了一条 `audit.sql` 记录（放行档 `sql_log` 为真时才是 true）
+    pub written: bool,
+    /// 执行时的环境名（`None` = 连接未绑定环境）
+    pub environment: Option<String>,
+}
+
+impl AuditMark {
+    /// 面板徽标文案；`None` = 不显示徽标（不写审计就没有可说的）。
+    pub fn badge(&self) -> Option<String> {
+        if !self.written {
+            return None;
+        }
+        Some(match self.environment.as_deref() {
+            Some(env) if !env.trim().is_empty() => format!("已记入审计 · {env}"),
+            _ => "已记入审计".to_string(),
+        })
+    }
 }
 
 /// 单次查询最大返回行数
@@ -731,6 +762,8 @@ impl SqlService {
                     result: cached_result,
                     elapsed_ms,
                     truncated: false,
+                    // 缓存命中不回源、也不写审计（否则同一条 SQL 会按命中次数刷审计）
+                    audit: AuditMark::default(),
                 });
             }
         }
@@ -900,6 +933,11 @@ impl SqlService {
             result,
             elapsed_ms,
             truncated,
+            // 与上面 :629 的写点同一个判断（`writes_allow()`）：写了才敢在结果上说写了
+            audit: AuditMark {
+                written: audit.writes_allow(),
+                environment: policies.environment.clone(),
+            },
         })
     }
 
@@ -942,6 +980,8 @@ impl SqlService {
                         result,
                         elapsed_ms,
                         truncated: false,
+                        // 批处理路径不过策略、不写审计：如实标 false，不伪装成"已审计"
+                        audit: AuditMark::default(),
                     });
                 }
                 Err(e) => {
@@ -1789,9 +1829,44 @@ mod tests {
             result: QueryResult::empty(),
             elapsed_ms: 42,
             truncated: false,
+            audit: AuditMark::default(),
         };
         assert_eq!(result.elapsed_ms, 42);
         assert!(!result.truncated);
         assert!(result.result.is_empty());
+        assert!(result.audit.badge().is_none(), "没写审计就不出徽标");
+    }
+
+    // ---- C6d：结果侧审计留痕 ----
+
+    #[test]
+    fn audit_mark_badge_is_none_until_something_was_written() {
+        assert!(AuditMark::default().badge().is_none());
+        assert!(AuditMark {
+            written: false,
+            environment: Some("prod".into()),
+        }
+        .badge()
+        .is_none());
+    }
+
+    #[test]
+    fn audit_mark_badge_names_the_environment() {
+        let m = AuditMark {
+            written: true,
+            environment: Some("prod".into()),
+        };
+        assert_eq!(m.badge().as_deref(), Some("已记入审计 · prod"));
+    }
+
+    #[test]
+    fn audit_mark_badge_omits_blank_environment() {
+        for env in [None, Some(String::new()), Some("   ".into())] {
+            let m = AuditMark {
+                written: true,
+                environment: env,
+            };
+            assert_eq!(m.badge().as_deref(), Some("已记入审计"));
+        }
     }
 }
