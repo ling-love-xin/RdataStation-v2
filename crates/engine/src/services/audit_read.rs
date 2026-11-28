@@ -14,7 +14,11 @@
 //! 纯解析（[`parse_audit_record`]）与查询（[`load_audit`]）分离：
 //! 前者可在无数据库的单测里断言口径，后者只做 `LogQuery` 拼装与 IO。
 
-use rds_store::logging::record::{LogLevel, LogPage, LogQuery, LogRecord};
+use rds_store::logging::record::{LogPage, LogQuery, LogRecord};
+
+/// 级别类型对外转发：UI 要构造 `AuditQuery.level_min`，但它不依赖 store crate。
+/// 转发的是**同一个类型**（不是另立一套），所以不存在两套级别定义漂移。
+pub use rds_store::logging::record::LogLevel;
 
 /// 审计分桶：一条通道 = 一个桶；`All` 是三条通道的合并视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +217,11 @@ pub struct AuditQuery {
     pub keyword: Option<String>,
     pub since: Option<String>,
     pub until: Option<String>,
+    /// 等级下限（`>= level_min`）；`None` = 不按等级过滤。
+    ///
+    /// 类型直接沿用 store 的 `LogLevel`：多一层自制枚举就多一处"两套级别定义"
+    /// 的漂移面，而这个字段最终就是喂给 `LogQuery.level_min` 的。
+    pub level_min: Option<LogLevel>,
 }
 
 impl AuditQuery {
@@ -224,6 +233,7 @@ impl AuditQuery {
             keyword: None,
             since: None,
             until: None,
+            level_min: None,
         }
     }
 
@@ -237,6 +247,7 @@ impl AuditQuery {
             page: Some(self.page.max(1)),
             page_size: Some(self.page_size.clamp(1, 500)),
             level: None,
+            level_min: self.level_min,
             target: (!all).then(|| self.bucket.target().to_string()),
             targets: all.then(|| {
                 self.bucket
@@ -537,6 +548,28 @@ mod tests {
         let single = AuditQuery::new(AuditBucket::Sql).to_log_query();
         assert_eq!(single.target.as_deref(), Some("audit.sql"));
         assert_eq!(single.targets, None);
+    }
+
+    /// 等级下限直通库侧（不在引擎里另立级别枚举），默认不过滤
+    #[test]
+    fn level_floor_is_forwarded_verbatim_and_defaults_to_no_filter() {
+        let plain = AuditQuery::new(AuditBucket::All).to_log_query();
+        assert_eq!(plain.level_min, None, "默认不按等级过滤");
+        assert_eq!(plain.level, None, "精确点默认也不给");
+
+        let mut q = AuditQuery::new(AuditBucket::All);
+        q.level_min = Some(LogLevel::Warn);
+        let query = q.to_log_query();
+        assert_eq!(query.level_min, Some(LogLevel::Warn));
+        assert_eq!(
+            query.level, None,
+            "下限不许被当成精确点下传（那会把 ERROR 排除）"
+        );
+        // 下限与「全部」的精确 IN 可以共存：两者是不同维度
+        assert_eq!(query.targets.as_ref().map(Vec::len), Some(3));
+        assert_eq!(LogLevel::Warn.at_least().len(), 2, "WARN 及其上 = 2 档");
+        assert_eq!(LogLevel::Info.at_least().len(), 3);
+        assert_eq!(LogLevel::Error.at_least().len(), 1, "最重的档位不再往上扩");
     }
 
     /// 时间窗串必须与落库同格式：固定宽度、UTC、`Z` 结尾，且**新旧可比**

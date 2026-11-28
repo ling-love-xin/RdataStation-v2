@@ -162,6 +162,37 @@ impl TimeWindow {
     }
 }
 
+/// 等级下限（"只看问题"）：`All` = 不按等级过滤。
+///
+/// 为什么是下限而不是「告警/非告警」布尔：审计通道把拦截记 WARN、写失败记 ERROR，
+/// "只看问题"要把两档都收进来，而且以后更重的级别也必须自动落在里面。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LevelFloor {
+    #[default]
+    All,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LevelFloor {
+    pub const ALL: [Self; 4] = [Self::All, Self::Info, Self::Warn, Self::Error];
+
+    /// 按钮文字（右栏窄：一行要放下 4 个；"≥"/"仅"把"是下限还是精确"说清）
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部等级",
+            Self::Info => "≥ INFO",
+            Self::Warn => "≥ WARN",
+            Self::Error => "仅 ERROR",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|floor| floor.label() == label)
+    }
+}
+
 /// 一次审计查询（端口入参；测试据此断言翻页/切桶/筛选真的改了下发参数）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditRequest {
@@ -172,6 +203,8 @@ pub struct AuditRequest {
     pub keyword: Option<String>,
     /// 时间窗（`All` = 不下发 `since`）
     pub within: TimeWindow,
+    /// 等级下限（`All` = 不按等级过滤）
+    pub level: LevelFloor,
 }
 
 /// 面板里的一行
@@ -228,6 +261,8 @@ pub struct AuditState {
     expanded: Option<usize>,
     /// 时间窗（"最近多久"；`All` = 不过滤）
     window: TimeWindow,
+    /// 等级下限（"只看问题"；`All` = 不过滤）
+    level: LevelFloor,
 }
 
 impl Default for AuditState {
@@ -244,6 +279,7 @@ impl Default for AuditState {
             applied_keyword: String::new(),
             expanded: None,
             window: TimeWindow::All,
+            level: LevelFloor::All,
         }
     }
 }
@@ -257,6 +293,7 @@ impl AuditState {
             page_size: self.page_size,
             keyword: Some(self.applied_keyword.clone()).filter(|k| !k.is_empty()),
             within: self.window,
+            level: self.level,
         }
     }
 
@@ -323,6 +360,10 @@ impl AuditState {
         if self.window.seconds().is_some() {
             text = format!("最近 {} · {text}", self.window.label());
         }
+        // 同理：等级下限生效时也要说清，别让"共 2 条"读成"只发生过 2 件事"
+        if self.level != LevelFloor::All {
+            text = format!("{} · {text}", self.level.label());
+        }
         if self.pending_new {
             text.push_str(" · 有新事件（刷新查看）");
         }
@@ -344,16 +385,36 @@ impl AuditState {
         self.refresh(port)
     }
 
+    /// 当前等级下限
+    pub fn level(&self) -> LevelFloor {
+        self.level
+    }
+
+    /// 换等级下限：同一档空转；换了回第 1 页再读（旧页码是旧结果集的分页）
+    pub fn select_level(&mut self, level: LevelFloor, port: &dyn AuditPort) -> bool {
+        if level == self.level {
+            return false;
+        }
+        self.level = level;
+        self.page = 1;
+        self.refresh(port)
+    }
+
     /// 列表空位文案：有过滤时不能再说"没写过记录"（那会把"筛掉了"说成"不存在"）
     pub fn empty_text(&self) -> String {
-        if self.applied_keyword.is_empty() {
-            "暂无审计事件——按当前口径没写过记录".to_string()
-        } else {
-            format!(
+        if !self.applied_keyword.is_empty() {
+            return format!(
                 "没有匹配「{}」的审计事件",
                 trim_chars(&self.applied_keyword, 20)
-            )
+            );
         }
+        if self.level != LevelFloor::All {
+            return format!("没有「{}」的审计事件", self.level.label());
+        }
+        if self.window != TimeWindow::All {
+            return format!("最近 {} 没有审计事件", self.window.label());
+        }
+        "暂无审计事件——按当前口径没写过记录".to_string()
     }
 
     /// 输入框里的文字（未提交，不参与查询）
@@ -678,6 +739,7 @@ mod tests {
                 page_size: PAGE_SIZE,
                 keyword: None,
                 within: TimeWindow::All,
+                level: LevelFloor::All,
             }
         );
         assert_eq!(state.data().total, 120);
@@ -1133,6 +1195,55 @@ mod tests {
         assert_eq!(TimeWindow::Week.seconds(), Some(7 * 86_400));
         for window in TimeWindow::ALL {
             assert_eq!(TimeWindow::from_label(window.label()), Some(window));
+        }
+    }
+
+    /// 等级下限：换档回第 1 页、同档空转、下限要写进分页文案与空位文案
+    /// （否则"共 2 条"会被读成"只发生过 2 件事"）。
+    #[test]
+    fn level_floor_survives_the_refresh_and_is_announced() {
+        let mut first = rows_page(&[("a", "da")], 2);
+        first.total_pages = 2;
+        let mut second = rows_page(&[("b", "db")], 2);
+        // 第 2 页的假回包要实事求是（`refresh` 会把 `page` 写回，C6m 的假绿教训）
+        second.page = 2;
+        second.total_pages = 2;
+        let port = FakePort::new(vec![
+            Ok(first),
+            Ok(second),
+            Ok(rows_page(&[("c", "dc")], 1)),
+            Ok(rows_page(&[], 0)),
+        ]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert_eq!(state.level(), LevelFloor::All);
+        assert!(
+            !state.pager_text().contains("≥"),
+            "不过滤等级时不写下限：{}",
+            state.pager_text()
+        );
+
+        assert!(state.next_page(&port), "先翻到第 2 页");
+        assert!(state.select_level(LevelFloor::Warn, &port), "换档必须重读");
+        assert_eq!(state.page, 1, "换档回第 1 页");
+        let request = port.seen.borrow().last().cloned().unwrap();
+        assert_eq!(request.level, LevelFloor::Warn);
+        assert_eq!(request.page, 1);
+        assert!(state.pager_text().contains("≥ WARN"));
+
+        // 同一档：空转，不重复读盘
+        let before = port.seen.borrow().len();
+        assert!(!state.select_level(LevelFloor::Warn, &port));
+        assert_eq!(port.seen.borrow().len(), before);
+
+        // 换到"仅 ERROR"后空页：空位文案要说清是等级筛掉的，不是没写过
+        assert!(state.select_level(LevelFloor::Error, &port));
+        assert_eq!(state.data.total, 0);
+        assert_eq!(state.empty_text(), "没有「仅 ERROR」的审计事件");
+
+        // 标签往返（`from_label` 与按钮文字必须一一对应）
+        for floor in LevelFloor::ALL {
+            assert_eq!(LevelFloor::from_label(floor.label()), Some(floor));
         }
     }
 

@@ -27,8 +27,22 @@ use super::Shared;
 mod pure;
 pub use pure::{
     event_line, AuditPageView, AuditPort, AuditRequest, AuditRowView, AuditState, BucketTab,
-    TimeWindow,
+    LevelFloor, TimeWindow,
 };
+
+/// 等级下限 → 库侧 `level_min`（`All` = 不过滤）。
+///
+/// 映射只在这一处：`pure` 不依赖 store crate，UI 只表达"下限"，级别到 SQL 的
+/// 翻译（含"必须展开成显式列表、不能按文本比较"）留在 `store`。
+fn level_for(floor: LevelFloor) -> Option<engine::services::audit_read::LogLevel> {
+    use engine::services::audit_read::LogLevel;
+    match floor {
+        LevelFloor::All => None,
+        LevelFloor::Info => Some(LogLevel::Info),
+        LevelFloor::Warn => Some(LogLevel::Warn),
+        LevelFloor::Error => Some(LogLevel::Error),
+    }
+}
 
 /// 把"最近多久"换成与落库同格式的 UTC 串。
 ///
@@ -55,6 +69,8 @@ impl AuditPort for EngineAuditPort {
         query.keyword = request.keyword.clone();
         // 时间窗 → `since`（`timestamp >= ?`；格式与落库同源才可比）
         query.since = since_for(request.within);
+        // 等级下限 → `level >= ?`（store 展开成显式列表；字典序不可用）
+        query.level_min = level_for(request.level);
         let page = block_on(engine::services::audit_read::load_audit(&query))?;
         Ok(AuditPageView {
             rows: page
@@ -217,6 +233,13 @@ impl AuditView {
         }
     }
 
+    /// 换等级下限（"只看问题"）：同一档空转，换了回第 1 页重读
+    fn select_level(&mut self, level: LevelFloor, cx: &mut Context<Self>) {
+        if self.state.select_level(level, self.port.as_ref()) {
+            cx.notify();
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.state.refresh(self.port.as_ref()) {
             cx.notify();
@@ -360,6 +383,38 @@ impl Render for AuditView {
                     entity.update(app, |view, cx| view.select_window(candidate, cx));
                 });
                 if candidate == window {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            }));
+
+        // 等级下限：拦截/写失败一眼捞出来（审计通道把拦截记 WARN、失败记 ERROR）
+        let level = self.state.level();
+        let level_row = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .px(rems(workbench_shell::ui::PANEL_PADDING))
+            .py_1()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .children(LevelFloor::ALL.into_iter().map(|candidate| {
+                let entity = cx.entity();
+                let button = Button::new(SharedString::from(format!(
+                    "audit-level-{}",
+                    candidate.label()
+                )))
+                .small()
+                .debug_selector({
+                    let code = candidate.label();
+                    move || format!("audit-level-{code}")
+                })
+                .label(candidate.label())
+                .on_click(move |_, _window, app| {
+                    entity.update(app, |view, cx| view.select_level(candidate, cx));
+                });
+                if candidate == level {
                     button.primary()
                 } else {
                     button.ghost()
@@ -572,6 +627,7 @@ impl Render for AuditView {
             .debug_selector(|| "audit-panel".to_string())
             .child(header)
             .child(window_row)
+            .child(level_row)
             .child(search_row)
             .child(pager)
             .child(body)

@@ -21,6 +21,24 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
+    /// 由轻到重（也是枚举的声明顺序，`self as usize` 可直接下标）
+    pub const ORDERED: [LogLevel; 5] = [
+        LogLevel::Trace,
+        LogLevel::Debug,
+        LogLevel::Info,
+        LogLevel::Warn,
+        LogLevel::Error,
+    ];
+
+    /// `>= self` 的级别（含自己）。
+    ///
+    /// 靠它把"只看 WARN 及以上"翻译成**显式列表**而不是 `level >= 'WARN'`：
+    /// 级别存的是文本，按字典序 `'ERROR' < 'WARN'`（E 在 W 前），
+    /// 字符串比较会把最严重的 ERROR 排除掉 —— 那是最坏的一种错。
+    pub fn at_least(self) -> &'static [LogLevel] {
+        &Self::ORDERED[self as usize..]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             LogLevel::Trace => "TRACE",
@@ -83,6 +101,12 @@ pub struct LogQuery {
     pub page: Option<u32>,
     pub page_size: Option<u32>,
     pub level: Option<LogLevel>,
+    /// 等级下限（`>= level_min`，含自己）。与 `level` 互斥：`level` 是精确点，
+    /// 两样同时给时只认 `level`（精确命中本来就落在下限内，多一条条件只会误导）。
+    ///
+    /// 为什么是下限而不是"告警/不告警"布尔：审计通道把拦截用 WARN 记、
+    /// 写失败用 ERROR 记，「只看问题」= 两者都要，布尔表达不了"以后更重的也进来"。
+    pub level_min: Option<LogLevel>,
     pub target: Option<String>,
     /// 精确多通道过滤（非空时优先于 `target`，走 `target IN (...)`）。
     ///
@@ -101,6 +125,7 @@ impl Default for LogQuery {
             page: Some(1),
             page_size: Some(50),
             level: None,
+            level_min: None,
             target: None,
             targets: None,
             keyword: None,

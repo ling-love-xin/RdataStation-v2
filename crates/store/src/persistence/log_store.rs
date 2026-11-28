@@ -222,6 +222,16 @@ impl LogStore {
         if let Some(ref level) = query.level {
             conditions.push(format!("level = ?{}", params.len() + 1));
             params.push(level.as_str().to_string());
+        } else if let Some(min) = query.level_min {
+            // 下限必须展开成显式列表：级别是文本，字典序 `'ERROR' < 'WARN'`
+            // （E 在 W 前），写成 `level >= 'WARN'` 会把 ERROR 精确地排除掉。
+            let levels = min.at_least();
+            let first = params.len() + 1;
+            let slots: Vec<String> = (0..levels.len())
+                .map(|i| format!("?{}", first + i))
+                .collect();
+            conditions.push(format!("level IN ({})", slots.join(", ")));
+            params.extend(levels.iter().map(|l| l.as_str().to_string()));
         }
 
         // 精确多通道优先（空/全空白退化为单通道 LIKE，避免"给了空列表就等于不过滤"）
@@ -512,6 +522,7 @@ mod tests {
             page: Some(1),
             page_size: Some(50),
             level: None,
+            level_min: None,
             target: Some(target.into()),
             targets: None,
             keyword: keyword.map(str::to_string),
@@ -632,6 +643,55 @@ mod tests {
             .await
             .expect("查询");
         assert_eq!(blank.total, 5, "给了全空白列表就当没给 targets（target 由 helper 置空）");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 等级下限：必须命中 WARN **和** ERROR（这是"只看问题"的全部意义），
+    /// INFO 及以下不能漏进来。
+    ///
+    /// 反面证明：字典序下 `'ERROR' < 'WARN'`，`level >= 'WARN'` 会把 ERROR 精确排除；
+    /// 所以条件必须是展开后的 `level IN (?, ?)`。
+    #[tokio::test]
+    async fn level_floor_expands_to_an_explicit_list_and_keeps_the_heaviest_rows() {
+        let (store, dir) = store_with_app_logs("level_floor").await;
+
+        let at = |level: LogLevel, message: &str| LogRecord {
+            level,
+            ..rec("audit.sql", message, None)
+        };
+        store
+            .flush_records(&[
+                at(LogLevel::Info, "[allowed] SELECT 1"),
+                at(LogLevel::Warn, "[denied] DROP TABLE t"),
+                at(LogLevel::Error, "[failed] 写入审计失败"),
+            ])
+            .await
+            .expect("写入");
+
+        let mut q = query("audit.sql", None);
+        q.level_min = Some(LogLevel::Warn);
+        let (sql, params) = store.build_where_clause(&q);
+        // 等级条件是 `build_where_clause` 里第一条条件，所以占位从 ?1 起
+        assert_eq!(
+            sql, "WHERE level IN (?1, ?2) AND target LIKE ?3",
+            "下限必须展开成显式列表（按文本比较会漏掉 ERROR）: {sql}"
+        );
+        assert_eq!(params, vec!["WARN", "ERROR", "%audit.sql%"]);
+
+        let floor = store.query_logs(&q).await.expect("查询");
+        assert_eq!(floor.total, 2, "WARN + ERROR 都要在，INFO 不能在");
+        let mut levels: Vec<&str> = floor.records.iter().map(|r| r.level.as_str()).collect();
+        levels.sort_unstable();
+        assert_eq!(levels, vec!["ERROR", "WARN"]);
+
+        // 精确 level 与下限同时给：只认精确（下限条件不叠加）
+        let mut exact = query("audit.sql", None);
+        exact.level = Some(LogLevel::Error);
+        exact.level_min = Some(LogLevel::Trace);
+        let (sql, params) = store.build_where_clause(&exact);
+        assert_eq!(sql, "WHERE level = ?1 AND target LIKE ?2", "{sql}");
+        assert_eq!(params, vec!["ERROR", "%audit.sql%"]);
 
         let _ = std::fs::remove_dir_all(dir);
     }
