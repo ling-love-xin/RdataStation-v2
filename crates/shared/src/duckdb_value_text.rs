@@ -7,11 +7,45 @@
 
 use duckdb::types::{TimeUnit, Value};
 
-/// 时间戳（`TimeUnit` + 原始计数）→ `YYYY-MM-DD HH:MM:SS[.ffffff]`（UTC）。
+/// 各 `TimeUnit` 换算到总纳秒。溢出（极端时间戳）返回 `None`，调用方退原始计数。
+fn to_nanos(unit: TimeUnit, raw: i64) -> Option<i64> {
+    match unit {
+        TimeUnit::Second => raw.checked_mul(1_000_000_000),
+        TimeUnit::Millisecond => raw.checked_mul(1_000_000),
+        TimeUnit::Microsecond => raw.checked_mul(1_000),
+        TimeUnit::Nanosecond => Some(raw),
+    }
+}
+
+/// 亚秒部分按 `TimeUnit` 精度渲染（1/2/3 位 → 3 位，4/5/6 位 → 6 位，其余 → 9 位，
+/// 值本身为零则整段省略）。**不许把纳秒截成微秒**：`TimeUnit::to_micros` 是 `/1000`，
+/// 拿它做中间量就等于凭空丢 3 位（B4d 实测：`TIMESTAMP_NS` 的 `.123456789` 变 `.123456`）。
+fn fraction_text(nanos: i64) -> Option<String> {
+    if nanos == 0 {
+        return None;
+    }
+    let digits = format!("{nanos:09}");
+    let trimmed = digits.trim_end_matches('0');
+    Some(trimmed.to_string())
+}
+
+/// 时间戳（`TimeUnit` + 原始计数）→ `YYYY-MM-DD HH:MM:SS[.fff|ffffff|fffffffff]`（UTC）。
 pub fn timestamp_text(unit: TimeUnit, raw: i64) -> String {
-    chrono::DateTime::from_timestamp_micros(unit.to_micros(raw))
-        .map(|dt| dt.naive_utc().to_string())
-        .unwrap_or_else(|| raw.to_string())
+    let Some(total_ns) = to_nanos(unit, raw) else {
+        return raw.to_string();
+    };
+    let seconds = total_ns.div_euclid(1_000_000_000);
+    let nanos = total_ns.rem_euclid(1_000_000_000) as u32;
+    match chrono::DateTime::from_timestamp(seconds, nanos) {
+        Some(dt) => {
+            let naive = dt.naive_utc();
+            match fraction_text(i64::from(nanos)) {
+                Some(frac) => format!("{}.{frac}", naive.format("%Y-%m-%d %H:%M:%S")),
+                None => naive.format("%Y-%m-%d %H:%M:%S").to_string(),
+            }
+        }
+        None => raw.to_string(),
+    }
 }
 
 /// `DATE`（自 Unix 纪元的**天数**）→ `YYYY-MM-DD`。
@@ -21,16 +55,17 @@ pub fn date_text(days: i32) -> String {
         .unwrap_or_else(|| days.to_string())
 }
 
-/// `TIME`（自午夜的计数）→ `HH:MM:SS[.ffffff]`。
+/// `TIME`（自午夜的计数）→ `HH:MM:SS[.fff|ffffff|fffffffff]`。
 pub fn time_text(unit: TimeUnit, raw: i64) -> String {
-    let micros = unit.to_micros(raw);
-    let seconds = micros.div_euclid(1_000_000);
-    let fraction = micros.rem_euclid(1_000_000);
+    let Some(total_ns) = to_nanos(unit, raw) else {
+        return raw.to_string();
+    };
+    let seconds = total_ns.div_euclid(1_000_000_000);
+    let nanos = total_ns.rem_euclid(1_000_000_000);
     let (hour, minute, second) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
-    if fraction == 0 {
-        format!("{hour:02}:{minute:02}:{second:02}")
-    } else {
-        format!("{hour:02}:{minute:02}:{second:02}.{fraction:06}")
+    match fraction_text(nanos) {
+        Some(frac) => format!("{hour:02}:{minute:02}:{second:02}.{frac}"),
+        None => format!("{hour:02}:{minute:02}:{second:02}"),
     }
 }
 
