@@ -15,7 +15,9 @@ use shared::error::{ConnectionError, CoreError};
 use crate::config::{
     ChainHop, ConnectionConfig, ConnectionMethod, Endpoint, ProxyConfig, SshConfig, SslConfig,
 };
-use crate::connector::{self, TunnelGuard};
+use crate::connector::{
+    self, SshSessionHandle, TunnelGuard, connect_ssh_session, open_ssh_forward,
+};
 use crate::session_key::{ssh_session_key, SessionKey};
 use crate::url_params;
 
@@ -37,6 +39,9 @@ struct TunnelLeaseInner {
     label: String,
     /// 被池登记时的坐标（key + 池句柄）；`None` = 这条隧道不参与共享。
     share: Option<ShareSlot>,
+    /// 该转发所属的 SSH 会话（S3d）：转发活着时会话不能被提前关。
+    /// `None` = 非 SSH 转发（代理隧道 / 链式跳 / 未共享）。
+    _session: Option<Arc<SharedSshSession>>,
     /// 放在 Arc 内部：只有全部租约引用都消失，才真正关闭本地端口与后台任务。
     _guard: TunnelGuard,
 }
@@ -69,7 +74,7 @@ impl Clone for TunnelLease {
 impl TunnelLease {
     /// 独占隧道（不参与共享）。
     pub fn new(guard: TunnelGuard) -> Self {
-        Self::build(guard, None)
+        Self::build(guard, None, None)
     }
 
     /// 共享隧道：建好后登记进池，后续同 key 的连接拿到的都是这条的克隆。
@@ -80,17 +85,42 @@ impl TunnelLease {
                 pool: pool.clone(),
                 key: key.clone(),
             }),
+            None,
         );
         pool.publish(key, &lease);
         lease
     }
 
-    fn build(guard: TunnelGuard, share: Option<ShareSlot>) -> Self {
+    /// 共享隧道 + 所属 SSH 会话（S3d）：会话与转发一起被引用计数保活。
+    pub fn new_shared_ssh(
+        guard: TunnelGuard,
+        pool: &TunnelPool,
+        key: TunnelShareKey,
+        session: Arc<SharedSshSession>,
+    ) -> Self {
+        let lease = Self::build(
+            guard,
+            Some(ShareSlot {
+                pool: pool.clone(),
+                key: key.clone(),
+            }),
+            Some(session),
+        );
+        pool.publish(key, &lease);
+        lease
+    }
+
+    fn build(
+        guard: TunnelGuard,
+        share: Option<ShareSlot>,
+        session: Option<Arc<SharedSshSession>>,
+    ) -> Self {
         Self {
             inner: Arc::new(TunnelLeaseInner {
                 port: guard.port(),
                 label: guard.label().to_string(),
                 share,
+                _session: session,
                 _guard: guard,
             }),
         }
@@ -156,6 +186,58 @@ impl TunnelShareKey {
     }
 }
 
+/// 一条被共享的 SSH 会话（S3d）：会话句柄 + 它在池里的坐标。
+///
+/// 与 [`TunnelLease`] 同一套「弱登记 + 强引用保活」：池只存 `Weak`，
+/// 最后一个用到它的转发（`TunnelLeaseInner.session`）drop 后会话关闭、条目自清。
+///
+/// 这一层是「同跳板、不同目标端口」共享的关键：多条转发共享一个会话，
+/// 握手只发生一次（DBeaver 的 `ShareableSession` 也是这个粒度）。
+pub struct SharedSshSession {
+    key: SessionKey,
+    handle: SshSessionHandle,
+    share: Option<SessionShareSlot>,
+}
+
+struct SessionShareSlot {
+    pool: TunnelPool,
+    key: SessionKey,
+}
+
+impl Drop for SharedSshSession {
+    fn drop(&mut self) {
+        if let Some(slot) = self.share.take() {
+            slot.pool
+                .unpublish_session_if_same(&slot.key, self as *const Self);
+        }
+    }
+}
+
+impl SharedSshSession {
+    /// 新建会话并登记进池（由 `create_ssh_forward_port` 调用）。
+    fn new_shared(key: SessionKey, handle: SshSessionHandle, pool: &TunnelPool) -> Arc<Self> {
+        let session = Arc::new(Self {
+            key: key.clone(),
+            handle,
+            share: Some(SessionShareSlot {
+                pool: pool.clone(),
+                key,
+            }),
+        });
+        pool.publish_session(session.key.clone(), &session);
+        session
+    }
+
+    pub fn key(&self) -> &SessionKey {
+        &self.key
+    }
+
+    /// 在本会话上开一条本地转发（不再握手）。
+    pub async fn open_forward(&self, ssh_config: &SshConfig) -> Result<TunnelGuard, CoreError> {
+        open_ssh_forward(&self.handle, ssh_config).await
+    }
+}
+
 /// 共享隧道池（S3）：key → 隧道的**弱引用**。
 ///
 /// 池**不持有强引用** —— 否则引用数永远 ≥ 1，隧道永不关闭。`acquire` 用 `Weak::upgrade`：
@@ -167,6 +249,7 @@ impl TunnelShareKey {
 #[derive(Clone, Default)]
 pub struct TunnelPool {
     entries: Arc<std::sync::Mutex<HashMap<TunnelShareKey, Weak<TunnelLeaseInner>>>>,
+    sessions: Arc<std::sync::Mutex<HashMap<SessionKey, Weak<SharedSshSession>>>>,
 }
 
 impl TunnelPool {
@@ -209,8 +292,48 @@ impl TunnelPool {
         self.len() == 0
     }
 
+    /// 取一条活着的同会话 SSH 会话（引用数 +1）；没有活的返回 `None` 并清理死条目。
+    ///
+    /// S3d：转发按 `(会话, 目标)` 共享，会话按会话身份共享 —— 少了这一层，
+    /// 同跳板不同目标端口仍会各握手一次。
+    pub fn acquire_session(&self, key: &SessionKey) -> Option<Arc<SharedSshSession>> {
+        let mut sessions = self.lock_sessions();
+        match sessions.get(key).and_then(Weak::upgrade) {
+            Some(session) => Some(session),
+            None => {
+                sessions.remove(key);
+                None
+            }
+        }
+    }
+
+    fn publish_session(&self, key: SessionKey, session: &Arc<SharedSshSession>) {
+        self.lock_sessions().insert(key, Arc::downgrade(session));
+    }
+
+    fn unpublish_session_if_same(&self, key: &SessionKey, ptr: *const SharedSshSession) {
+        let mut sessions = self.lock_sessions();
+        let same = sessions
+            .get(key)
+            .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), ptr));
+        if same {
+            sessions.remove(key);
+        }
+    }
+
+    /// 在册会话数（可能含尚未清理的死条目，`acquire_session` 会清理）。
+    pub fn session_count(&self) -> usize {
+        self.lock_sessions().len()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TunnelShareKey, Weak<TunnelLeaseInner>>> {
         self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_sessions(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, Weak<SharedSshSession>>> {
+        self.sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -322,10 +445,20 @@ pub async fn apply_network_method(
                 }
             }
 
-            let guard = create_ssh_tunnel_port(ssh_config, None).await?;
+            let (guard, shared_session) = create_ssh_tunnel_port(ssh_config, None, pool).await?;
             let local_port = guard.port();
-            let lease = match share {
-                Some((pool, key)) => {
+            let lease = match (share, shared_session) {
+                (Some((pool, key)), Some(session)) => {
+                    tracing::info!(
+                        conn_id = %conn_id,
+                        session = %key.session(),
+                        remote = %key.remote(),
+                        port = local_port,
+                        "SSH 隧道已建立（登记进共享池）"
+                    );
+                    TunnelLease::new_shared_ssh(guard, &pool, key, session)
+                }
+                (Some((pool, key)), None) => {
                     tracing::info!(
                         conn_id = %conn_id,
                         session = %key.session(),
@@ -335,7 +468,7 @@ pub async fn apply_network_method(
                     );
                     TunnelLease::new_shared(guard, &pool, key)
                 }
-                None => TunnelLease::new(guard),
+                (None, _) => TunnelLease::new(guard),
             };
             let rewritten = url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
             tracing::info!(
@@ -443,7 +576,8 @@ pub async fn process_chain(
         match hop {
             ChainHop::Ssh(ssh_config) => {
                 let connect_override = tunnel_port.map(|p| ("127.0.0.1".to_string(), p));
-                let guard = create_ssh_tunnel_port(ssh_config, connect_override).await?;
+                let (guard, _session) =
+                    create_ssh_tunnel_port(ssh_config, connect_override, None).await?;
                 let lp = guard.port();
                 tunnel_port = Some(lp);
                 tracing::info!(
@@ -534,13 +668,18 @@ pub async fn process_chain(
     }
 }
 
-/// 创建 SSH 隧道端口转发，返回隧道生命周期守卫。
+/// 创建 SSH 本地转发，返回（隧道守卫, 所属共享会话）。
 ///
-/// `connect_override`：链式跳转时覆盖 SSH 连接目标（经由上一跳的 localhost 端口间接连接）。
+/// `connect_override`：链式跳转时覆盖 SSH 连接目标（经由上一跳的 localhost 端口间接连接）；
+/// `pool`：为 `None` 或链式跳时不共享（链式入口端口来自上一条临时监听，会话无法复用）。
+///
+/// S3d：会话先按 `SessionKey` 复用，再在会话上开转发 —— 「同跳板 + 不同目标端口」
+/// 因此只握手一次；转发本身仍按 `(会话, 目标)` 池化（S3a）。
 async fn create_ssh_tunnel_port(
     ssh_config: &SshConfig,
     connect_override: Option<(String, u16)>,
-) -> Result<TunnelGuard, CoreError> {
+    pool: Option<&TunnelPool>,
+) -> Result<(TunnelGuard, Option<Arc<SharedSshSession>>), CoreError> {
     let effective_config = if let Some((ref host, port)) = connect_override {
         let mut modified = ssh_config.clone();
         modified.host = host.clone();
@@ -552,7 +691,36 @@ async fn create_ssh_tunnel_port(
 
     let dummy_config = ConnectionConfig::direct("127.0.0.1", 0);
 
-    connector::establish_ssh_tunnel(&dummy_config, &effective_config).await
+    // 链式跳 / 未传池 → 不共享会话
+    let Some(pool) = pool.filter(|_| connect_override.is_none()) else {
+        let guard = connector::establish_ssh_tunnel(&dummy_config, &effective_config).await?;
+        return Ok((guard, None));
+    };
+
+    // 凭据无法标识（空凭据等）→ 会话必须独占
+    let Some(key) = ssh_session_key(&effective_config, None) else {
+        let guard = connector::establish_ssh_tunnel(&dummy_config, &effective_config).await?;
+        return Ok((guard, None));
+    };
+
+    let session = match pool.acquire_session(&key) {
+        Some(session) => {
+            tracing::info!(
+                session = %key,
+                ssh = %effective_config.host,
+                "复用已存在的 SSH 会话（同跳板 + 同凭据）"
+            );
+            session
+        }
+        None => {
+            let handle = connect_ssh_session(&effective_config).await?;
+            tracing::info!(session = %key, ssh = %effective_config.host, "SSH 会话已建立（登记进共享池）");
+            SharedSshSession::new_shared(key, handle, pool)
+        }
+    };
+
+    let guard = session.open_forward(&effective_config).await?;
+    Ok((guard, Some(session)))
 }
 
 /// 创建代理隧道端口转发，返回隧道生命周期守卫。

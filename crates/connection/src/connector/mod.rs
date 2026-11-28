@@ -21,7 +21,10 @@ mod tls;
 pub use proxy::{
     HttpProxyConnector, SocksProxyConnector, establish_http_proxy, establish_socks_proxy,
 };
-pub use ssh::{SshTunnelConnector, establish_ssh_tunnel};
+pub use ssh::{
+    SshSessionHandle, SshTunnelConnector, connect_ssh_session, establish_ssh_tunnel,
+    open_ssh_forward,
+};
 pub use tls::{SslConnector, wrap_tls_stream};
 
 /// 隧道生命周期守卫

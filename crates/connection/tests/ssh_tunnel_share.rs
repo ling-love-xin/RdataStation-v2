@@ -298,8 +298,31 @@ async fn different_remote_targets_do_not_share_a_tunnel() {
         "不同转发目标必须各自新建，不能串到别人的端口"
     );
     assert_ne!(a[0].port(), b[0].port());
-    assert_eq!(handshakes.load(Ordering::SeqCst), 2, "两个目标 = 两次握手");
+    // S3d：转发按目标各一条，但会话按跳板共享 —— 只握手一次
+    assert_eq!(
+        handshakes.load(Ordering::SeqCst),
+        1,
+        "同跳板不同目标：转发各一条，但只握手一次"
+    );
+    assert_eq!(pool.session_count(), 1, "会话池里只有一条会话");
     assert_eq!(pool.len(), 2, "池里应是两条互不相同的隧道");
+
+    // 两条转发都真能取数（会话共享不能牺牲数据面）
+    assert_eq!(roundtrip(a[0].port(), b"alpha").await, b"alpha".to_vec());
+    assert_eq!(roundtrip(b[0].port(), b"beta").await, b"beta".to_vec());
+
+    // 释放一条：另一条仍可用，会话仍活着
+    drop(a);
+    assert_eq!(
+        roundtrip(b[0].port(), b"gamma").await,
+        b"gamma".to_vec(),
+        "会话被两条转发共享，释放一条不能影响另一条"
+    );
+
+    // 全部释放：转发池与会话池都自清
+    drop(b);
+    assert!(pool.is_empty(), "转发池自清");
+    assert_eq!(pool.session_count(), 0, "最后一个转发释放后会话也必须关闭");
 }
 
 #[tokio::test]
