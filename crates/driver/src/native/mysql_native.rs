@@ -115,6 +115,9 @@ pub struct MySqlNativeDatabase {
     server_version: Option<String>,
     max_connections: usize,
     min_connections: usize,
+    /// 取消用：建连参数副本。取消要在**另一条**连接上发 `KILL QUERY <thread_id>`，
+    /// 因为正在跑语句的那条连接被占住，发不出任何新语句。
+    kill_opts: mysql_async::Opts,
 }
 
 /// sqlx 词汇的 SSL 参数（`mysql` 驱动拼进 URL 的就是这一套）。
@@ -181,6 +184,7 @@ impl MySqlNativeDatabase {
                 })?
             }
         };
+        let kill_opts = opts.clone();
         let mut builder = mysql_async::OptsBuilder::from_opts(opts);
         if let Some(req) = tls {
             builder = builder.ssl_opts(Some(mysql_async_ssl_opts(req)?));
@@ -224,6 +228,7 @@ impl MySqlNativeDatabase {
             server_version,
             max_connections: 10,
             min_connections: 0,
+            kill_opts,
         })
     }
 }
@@ -243,6 +248,74 @@ const MYSQL_NATIVE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// 只读语句判定：口径表在 [`crate::utils::is_read_only_sql`]（六个驱动共用一份）。
 fn is_read_only_sql(sql: &str) -> bool {
     shared_is_read_only_sql(sql, SqlFlavor::MySql)
+}
+
+/// 每次查询独立的「正在跑的线程 id」登记槽。
+///
+/// 为什么是每次调用一个：驱动实例可以被并发调用，一个共享的 `Option<u64>` 会让
+/// 两次取消互相覆盖，`KILL QUERY` 就可能打到别人的查询上。
+///
+/// 为什么是 `u64` 而不是 `u32`：`CONNECTION_ID()` 的类型是 `BIGINT UNSIGNED`，
+/// 用 `u32` 解码会被 mysql_async 判类型不符而整体失败（一次真机测试就栽在这）。
+type ThreadSlot = Arc<std::sync::Mutex<Option<u64>>>;
+
+fn new_thread_slot() -> ThreadSlot {
+    Arc::new(std::sync::Mutex::new(None))
+}
+
+fn lock_slot(slot: &ThreadSlot) -> std::sync::MutexGuard<'_, Option<u64>> {
+    // 中毒（持锁线程 panic）时仍取回内层数据：这里只有 `Option<u64>`，不存在中间态
+    slot.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// 登记守卫：`Drop` 时清空槽位。
+///
+/// 必须 drop-safe：`query_with_cancel` 里有多条提前返回（会话语句、写语句、错误），
+/// 残留一个陈旧的线程 id，可能被服务端回收复用后打到别人的查询上。
+struct ActiveThread(ThreadSlot);
+
+impl Drop for ActiveThread {
+    fn drop(&mut self) {
+        *lock_slot(&self.0) = None;
+    }
+}
+
+fn register_active_thread(slot: &ThreadSlot, thread_id: u64) -> ActiveThread {
+    *lock_slot(slot) = Some(thread_id);
+    ActiveThread(Arc::clone(slot))
+}
+
+/// 「已放弃等待」错误：真取消已经发出，但极端情形（KILL 未生效）下语句仍可能在跑，
+/// 所以文案不承诺「已停止」（与其余驱动共用 [`crate::traits::CANCELLED_BY_CLIENT_REASON`]）。
+fn cancelled_query_error(sql: String) -> CoreError {
+    CoreError::database(DatabaseError::Query {
+        sql,
+        reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
+        position: None,
+        location: None,
+    })
+}
+
+/// 在**另一条**连接上执行 `KILL QUERY`。
+///
+/// 只能这样：正在跑语句的连接被占住，同一个连接发不出第二条语句。
+/// 失败只记账不报错——取消已经发出，此时把「杀不掉」升级成查询错误会掩盖
+/// 用户的真实意图（用户要的是停下来）。
+async fn kill_mysql_thread(opts: &mysql_async::Opts, thread_id: u64) {
+    use mysql_async::prelude::Queryable;
+    let mut killer = match mysql_async::Conn::new(opts.clone()).await {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::warn!("MySQL 取消：无法另开连接执行 KILL QUERY {thread_id}：{e}");
+            return;
+        }
+    };
+    // 文本协议：`KILL` 属于 MySQL 拒绝在 prepared 协议里执行的那批语句
+    match killer.query_drop(format!("KILL QUERY {thread_id}")).await {
+        // 语句已经自己跑完 / 连接已回收 → 服务端回 Unknown thread id，属正常竞态
+        Err(e) => tracing::debug!("MySQL 取消：KILL QUERY {thread_id} 未生效（多半已结束）：{e}"),
+        Ok(()) => tracing::debug!("MySQL 取消：已 KILL QUERY {thread_id}"),
+    }
 }
 
 /// 把记下的**会话级默认 schema**（最后一次 `USE ...`）补到本次拿到的连接上。
@@ -698,21 +771,45 @@ impl Database for MySqlNativeDatabase {
     ) -> Result<QueryResult, CoreError> {
         let sql_owned = sql.to_string();
         let sql_for_cancel = sql.to_string();
-        let pool = self.pool.clone();
+        let is_read_only = is_read_only_sql(&sql_owned);
         let session = self.session_sql.clone();
+
+        if cancel_token.is_cancelled() {
+            return Err(cancelled_query_error(sql_for_cancel));
+        }
+
+        use mysql_async::prelude::Queryable;
+        // 取连接 + 登记线程 id 必须在 `select!` **外面**：取消分支胜出时，另一个分支的
+        // future 会先被 drop，future 里的局部变量与 Drop 守卫一起清空 —— 放在里面的话，
+        // 取消分支读到的永远是 `None`（真机测试里表现为「3s 后语句还在服务端跑」）。
+        let mut conn = self.pool.get_conn().await.map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "mysql_native".to_string(),
+                operation: "acquire".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+        replay_session_sql(&session, &mut conn).await?;
+
+        let thread_slot = new_thread_slot();
+        let slot_for_cancel = Arc::clone(&thread_slot);
+        let thread_id = match conn.query_first::<u64, _>("SELECT CONNECTION_ID()").await {
+            Ok(Some(id)) => Some(id),
+            Ok(None) => None,
+            Err(e) => {
+                // 拿不到 id 只让取消退化为「放弃等待」，不打断查询本身；但必须留痕
+                tracing::warn!("MySQL 取消：取 CONNECTION_ID() 失败，取消将退化为放弃等待：{e}");
+                None
+            }
+        };
+        // 守卫绑在函数作用域（不是 future 里）：它到 `select!` 结束才 drop，
+        // 保证取消分支执行时仍能读到「要杀哪条线程」。
+        let _active = thread_id.map(|id| register_active_thread(&thread_slot, id));
+        let kill_opts = self.kill_opts.clone();
 
         tokio::select! {
             result = async move {
-                use mysql_async::prelude::Queryable;
-                let is_read_only = is_read_only_sql(&sql_owned);
-                let mut conn = pool.get_conn().await.map_err(|e| {
-                    CoreError::database(DatabaseError::Driver {
-                        db_type: "mysql_native".to_string(),
-                        operation: "acquire".to_string(),
-                        source: e.to_string(),
-                    })
-                })?;
-                replay_session_sql(&session, &mut conn).await?;
+
                 if crate::utils::is_session_schema_statement(&sql_owned) {
                     return run_session_statement(&session, &mut conn, &sql_owned).await;
                 }
@@ -740,12 +837,13 @@ impl Database for MySqlNativeDatabase {
                 build_query_result(&columns, &rows, is_read_only)
             } => result,
             _ = cancel_token.cancelled() => {
-                Err(CoreError::database(DatabaseError::Query {
-                    sql: sql_for_cancel,
-                    reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
-                    position: None,
-                    location: None,
-                }))
+                // A3：真取消。取本次查询跑在哪条线程上，另开连接 `KILL QUERY`。
+                // 登记槽是本次调用独占的，不会被并发查询覆盖。
+                let thread_id = *lock_slot(&slot_for_cancel);
+                if let Some(id) = thread_id {
+                    kill_mysql_thread(&kill_opts, id).await;
+                }
+                Err(cancelled_query_error(sql_for_cancel))
             }
             // 查询级 15s 超时兜底：与取消分支并列竞争，先到先胜出；查询完成后 sleep 被 drop，
             // 无副作用。超时错误与 `Query cancelled` 分属两类，不混类。
