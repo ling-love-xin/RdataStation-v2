@@ -191,6 +191,15 @@ impl WorkbenchView {
 }
 
 impl WorkbenchView {
+    /// 工作台共享状态的只读口。
+    ///
+    /// 存在的原因只有一个：装配宿主（`rds-app`）要在建窗后把编辑器插座插上——
+    /// 端口实现要读 `Shared`（连接快照 / 项目打开态），而 `Shared` 归本视图所有。
+    /// 返回引用而不是克隆：调用方不需要长期持有，只在这几个装配函数里读。
+    pub fn shared(&self) -> &crate::panels::Shared {
+        &self.shared
+    }
+
     /// 启动「结果集落库回执」泵（装配期一次）。
     ///
     /// 落库在 worker 线程（[`crate::services::persist_jobs`]），结果槽由这里取走并回状态栏。

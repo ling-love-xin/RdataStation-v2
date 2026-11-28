@@ -7,5 +7,6 @@
 
 pub mod editor_adapter;
 pub mod editor_gateway;
+pub mod editor_install;
 pub mod editor_ports;
 pub mod editor_wiring;

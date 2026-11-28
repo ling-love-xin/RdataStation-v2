@@ -1,0 +1,45 @@
+// 责任: 启动期把编辑器整套装进工作台插座——七端口 + 执行通道 + 适配器 + 接缝实现，一处做完。
+//
+// 边界：
+//   - 工作台只认插座（`Shared::install_editor_gateway`），编辑器类型全部留在本 crate；本文件是
+//     两侧唯一被同时看见的地方，改装配顺序只改这里；
+//   - 装配失败**不拖垮应用**：返回可直接写日志的中文原因，工作台以空态继续（编辑器不可用
+//     比整个窗口起不来好）；
+//   - 执行通道的 runtime 必须活到进程结束：`Spawner` 捏的是它的 `Handle`，`WorkbenchExec`
+//     一 drop 就 spawn 失败且不报错。所以放在本模块的 `EXEC` 里常驻，不交给窗口闭包。
+
+use std::sync::{Arc, OnceLock};
+
+use editor_model::channel::ExecChannel;
+use workbench::panels::Shared;
+
+use crate::editor_gateway::AppEditorGateway;
+use crate::editor_ports::{assemble, assemble_exec, WorkbenchSqlGateway, SCRIPT_TIMEOUT_MS};
+use crate::editor_adapter::EditorAdapter;
+
+/// 执行通道常驻句柄（进程内只允许一份：再装一份会让两套 runtime 各自持有半条链）
+static EXEC: OnceLock<crate::editor_ports::WorkbenchExec> = OnceLock::new();
+
+/// 装配并装上插座；`Err(原因)` 是给人看的一句话，调用方写日志即可
+pub fn install(shared: &Shared) -> Result<(), String> {
+    let ports = assemble(shared).map_err(|missing| {
+        let names: Vec<&str> = missing.iter().map(|slot| slot.title()).collect();
+        format!("编辑器端口缺 {} 个：{}", missing.len(), names.join("、"))
+    })?;
+
+    let gateway = WorkbenchSqlGateway::new().map_err(|error| error.message().to_string())?;
+    let exec = assemble_exec(
+        Arc::new(gateway),
+        // 连接后端的写源库门控档：生产默认源库（用户切通道是会话层的事，尚未接）
+        ExecChannel::Source,
+        SCRIPT_TIMEOUT_MS,
+    )
+    .map_err(|error| error.message().to_string())?;
+    let service = exec.service();
+    EXEC.set(exec)
+        .map_err(|_| "执行通道已经装过一份，不能重复装配".to_string())?;
+
+    let adapter = EditorAdapter::new(ports, service);
+    shared.install_editor_gateway(AppEditorGateway::new(adapter));
+    Ok(())
+}
