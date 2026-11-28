@@ -52,6 +52,9 @@ pub mod load_jobs;
 pub mod archive_jobs;
 /// 工作台「业务数据概览」计数（连接 / 项目元数据 / 洞察画像 / 分析库表；见 panels/overview.rs）
 pub mod overview;
+/// 插件 SSH 隧道的配置源（S5c）：把 `ssh_connection_id` 接到现有网络档案解析，
+/// 并在启动时注入 `plugin::set_ssh_tunnel`（见模块头"装配口径"）
+pub mod plugin_tunnel;
 pub mod project_session;
 pub mod query_export;
 pub mod query_history;
