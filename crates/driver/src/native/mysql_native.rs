@@ -903,12 +903,31 @@ impl Database for MySqlNativeDatabase {
     }
 
     async fn pool_status(&self) -> Option<PoolStatus> {
-        // mysql_async Pool 不直接暴露连接数统计，返回固定值
+        // A4：`mysql_async::Pool::metrics()` 就是事实来源。
+        // 旧实现写死 `size = max_connections(10) / idle = 0 / active = 0`——
+        // 那不是「池的状态」，那是「配置的愿望」。
+        //
+        // 注意：**不要**用 `metrics.connection_count` 当 size。它背后是
+        // `exchange.exist`，把「正在创建」和「正在回收」的槽位也计入，而连接归还
+        // 是由 recycler 异步完成的。实测：刚跑完一条 `SELECT 1` 时它会给出
+        // `connection_count = 2 / in_pool = 1 / in_use = 0` —— 账当场就对不上
+        // （2 ≠ 1 + 0），报出去就是新的谎话。
+        // 池真正持有的连接 = 在池的 + 被借出去的，这个口径任何时刻都自洽。
+        let metrics = self.pool.metrics();
+        let idle = metrics
+            .connections_in_pool
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let active = metrics
+            .connections_in_use
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let waiting = metrics
+            .active_wait_requests
+            .load(std::sync::atomic::Ordering::Relaxed);
         Some(PoolStatus {
-            size: self.max_connections,
-            idle: 0,
-            active: 0,
-            waiting: 0,
+            size: idle + active,
+            idle,
+            active,
+            waiting,
             max_connections: self.max_connections,
             min_connections: self.min_connections,
         })

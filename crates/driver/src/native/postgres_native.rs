@@ -837,10 +837,15 @@ impl Database for PostgresNativeDatabase {
     }
 
     async fn pool_status(&self) -> Option<PoolStatus> {
+        // A4：报真实占用，别再写死 `idle: 0 / active: 1`。
+        // 单连接模式下「锁是否被拿走」就是全部事实：能 try_lock 到 = 空闲，
+        // 拿不到 = 有人（事务 / 查询）正占着。A1 之后事务独占这条连接，
+        // 这里也就成了「事务正在占用」的可见信号。
+        let busy = self.client.try_lock().is_err();
         Some(PoolStatus {
             size: 1,
-            idle: 0,
-            active: 1,
+            idle: usize::from(!busy),
+            active: usize::from(busy),
             waiting: 0,
             max_connections: 1,
             min_connections: 1,
