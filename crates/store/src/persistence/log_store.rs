@@ -224,7 +224,22 @@ impl LogStore {
             params.push(level.as_str().to_string());
         }
 
-        if let Some(ref target) = query.target {
+        // 精确多通道优先（空/全空白退化为单通道 LIKE，避免"给了空列表就等于不过滤"）
+        let exact: Vec<String> = query
+            .targets
+            .iter()
+            .flatten()
+            .filter(|t| !t.trim().is_empty())
+            .cloned()
+            .collect();
+        if !exact.is_empty() {
+            let first = params.len() + 1;
+            let slots: Vec<String> = (0..exact.len())
+                .map(|i| format!("?{}", first + i))
+                .collect();
+            conditions.push(format!("target IN ({})", slots.join(", ")));
+            params.extend(exact);
+        } else if let Some(ref target) = query.target {
             conditions.push(format!("target LIKE ?{}", params.len() + 1));
             params.push(format!("%{}%", target));
         }
@@ -498,9 +513,18 @@ mod tests {
             page_size: Some(50),
             level: None,
             target: Some(target.into()),
+            targets: None,
             keyword: keyword.map(str::to_string),
             start: None,
             end: None,
+        }
+    }
+
+    fn query_targets(targets: &[&str]) -> LogQuery {
+        LogQuery {
+            target: None,
+            targets: Some(targets.iter().map(|t| (*t).to_string()).collect()),
+            ..query("", None)
         }
     }
 
@@ -565,6 +589,50 @@ mod tests {
             "三列必须共用一个参数位: {sql}"
         );
         assert_eq!(params.len(), 2, "关键词扩到三列不能变成三个参数");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 精确多通道：三条审计通道命中，外来通道（哪怕名字里带 audit）不许混进来，
+    /// `total` 必须与列表同口径。
+    #[tokio::test]
+    async fn exact_target_list_merges_audit_channels_and_never_leaks_foreign_targets() {
+        let (store, dir) = store_with_app_logs("kw_targets").await;
+        store
+            .flush_records(&[
+                rec("audit.sql", "[denied] SELECT 1", None),
+                rec("audit.conn", "[P_a] event=reopened", None),
+                rec("tunnel_audit", "隧道审计", None),
+                // 外来通道：名字里含 audit —— LIKE '%audit%' 会把它当审计事件捞进来
+                rec("plugin_audit", "插件自己的审计", None),
+                rec("rds_engine", "普通日志", None),
+            ])
+            .await
+            .expect("写入");
+
+        let merged = store
+            .query_logs(&query_targets(&["audit.sql", "audit.conn", "tunnel_audit"]))
+            .await
+            .expect("查询");
+        assert_eq!(merged.total, 3, "只算三条真审计通道");
+        let mut targets: Vec<&str> = merged.records.iter().map(|r| r.target.as_str()).collect();
+        targets.sort_unstable();
+        assert_eq!(targets, vec!["audit.conn", "audit.sql", "tunnel_audit"]);
+        assert!(
+            !targets.contains(&"plugin_audit"),
+            "精确 IN 的意义就在这里"
+        );
+
+        // 对照：前缀匹配会把外来通道算进来（所以「全部」不采用它）
+        let prefix = store.query_logs(&query("audit", None)).await.expect("查询");
+        assert_eq!(prefix.total, 4, "LIKE 前缀会多收一条 plugin_audit");
+
+        // 空列表 → 退化为单通道 LIKE，而不是"不过滤"
+        let blank = store
+            .query_logs(&query_targets(&["  "]))
+            .await
+            .expect("查询");
+        assert_eq!(blank.total, 5, "给了全空白列表就当没给 targets（target 由 helper 置空）");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -16,9 +16,11 @@
 
 use rds_store::logging::record::{LogLevel, LogPage, LogQuery, LogRecord};
 
-/// 审计分桶：一条通道 = 一个桶。
+/// 审计分桶：一条通道 = 一个桶；`All` 是三条通道的合并视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditBucket {
+    /// 三条通道合并（排障时"一个连接发生了什么"要一次看全）
+    All,
     /// 语句审计（放行 / 拦截 / 待确认）
     Sql,
     /// 连接生命周期（建 / 重连 / 关闭 / 重连耗尽）
@@ -29,17 +31,33 @@ pub enum AuditBucket {
 
 impl AuditBucket {
     /// 该桶对应的 `app_logs.target`（固定字符串，读取侧唯一入口）。
+    ///
+    /// `All` 的这个值是**前缀**，不匹配任何一条真实记录的 target；
+    /// 真实过滤走 [`AuditBucket::targets`]（精确 `IN`，不用 LIKE 前缀）。
     pub fn target(&self) -> &'static str {
         match self {
+            Self::All => "audit",
             Self::Sql => "audit.sql",
             Self::Connection => "audit.conn",
             Self::Tunnel => "tunnel_audit",
         }
     }
 
+    /// 精确过滤用的 target 列表（单通道一条，`All` 三条）
+    pub fn targets(&self) -> Vec<&'static str> {
+        match self {
+            Self::All => Self::all()
+                .into_iter()
+                .map(|bucket| bucket.target())
+                .collect(),
+            concrete => vec![concrete.target()],
+        }
+    }
+
     /// 人读名（面板筛选项）。
     pub fn label(&self) -> &'static str {
         match self {
+            Self::All => "全部",
             Self::Sql => "语句",
             Self::Connection => "连接",
             Self::Tunnel => "隧道",
@@ -51,11 +69,12 @@ impl AuditBucket {
             "audit.sql" => Some(Self::Sql),
             "audit.conn" => Some(Self::Connection),
             "tunnel_audit" => Some(Self::Tunnel),
+            // `All` 的 `target()` 是前缀，不是记录上真出现过的 target：不许回映成 All
             _ => None,
         }
     }
 
-    /// 三个桶，面板按此顺序展示。
+    /// 三条具体通道（`All` 不在这里：它不是一条记录能有的 target）
     pub fn all() -> [Self; 3] {
         [Self::Sql, Self::Connection, Self::Tunnel]
     }
@@ -197,12 +216,22 @@ impl AuditQuery {
 
     /// 转成底层 `LogQuery`：target 必填且**只能是该桶的固定值**；
     /// 分页夹取到 `[1, 500]`（与 `LogStore::query_logs` 的 clamp 一致）。
+    ///
+    /// `All` 走 `targets`（精确 `IN` 三条通道），其余走 `target`。
     pub fn to_log_query(&self) -> LogQuery {
+        let all = self.bucket == AuditBucket::All;
         LogQuery {
             page: Some(self.page.max(1)),
             page_size: Some(self.page_size.clamp(1, 500)),
             level: None,
-            target: Some(self.bucket.target().to_string()),
+            target: (!all).then(|| self.bucket.target().to_string()),
+            targets: all.then(|| {
+                self.bucket
+                    .targets()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            }),
             keyword: self.keyword.clone().filter(|k| !k.trim().is_empty()),
             start: self.since.clone(),
             end: self.until.clone(),
@@ -419,6 +448,27 @@ mod tests {
         assert_eq!(page.events.len(), 2);
         assert_eq!(page.alerts().count(), 1);
         assert_eq!(page.alerts().next().unwrap().event, "denied");
+    }
+
+    #[test]
+    fn all_bucket_lists_the_three_exact_channels_and_never_uses_a_prefix() {
+        let all = AuditBucket::All;
+        assert_eq!(all.label(), "全部");
+        assert_eq!(
+            all.targets(),
+            vec!["audit.sql", "audit.conn", "tunnel_audit"],
+            "合并视图要精确列出三条通道"
+        );
+        // `All.target()` 是前缀，没有任何记录真的叫这个：不许从 target 回映出 All
+        assert_eq!(AuditBucket::from_target(all.target()), None);
+
+        let query = AuditQuery::new(AuditBucket::All).to_log_query();
+        assert_eq!(query.target, None, "全部不许退化成 target LIKE 前缀");
+        assert_eq!(query.targets.as_ref().map(Vec::len), Some(3));
+
+        let single = AuditQuery::new(AuditBucket::Sql).to_log_query();
+        assert_eq!(single.target.as_deref(), Some("audit.sql"));
+        assert_eq!(single.targets, None);
     }
 
     /// 审计库没接线（单测进程就是这种状态）→ 版本无从判断，必须是 `None`

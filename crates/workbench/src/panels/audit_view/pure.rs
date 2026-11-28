@@ -8,11 +8,13 @@ use engine::services::audit_read::{AuditBucket, AuditEventView};
 /// 每页条数（与引擎 `AuditQuery::new` 的默认一致；改动要两边对齐）
 pub const PAGE_SIZE: u32 = 50;
 
-/// 三个审计桶（UI 侧的 tab；与引擎 `AuditBucket` 一一对应）
+/// 三个审计桶 + 合并视图（UI 侧的 tab；与引擎 `AuditBucket` 一一对应）
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BucketTab {
-    /// 语句审计（`audit.sql`）
+    /// 三条通道合并（排障默认：一条连接跨通道的因果要一次看全）
     #[default]
+    All,
+    /// 语句审计（`audit.sql`）
     Sql,
     /// 连接审计（`audit.conn`）
     Connection,
@@ -21,10 +23,11 @@ pub enum BucketTab {
 }
 
 impl BucketTab {
-    pub const ALL: [Self; 3] = [Self::Sql, Self::Connection, Self::Tunnel];
+    pub const ALL: [Self; 4] = [Self::All, Self::Sql, Self::Connection, Self::Tunnel];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::All => "全部",
             Self::Sql => "语句",
             Self::Connection => "连接",
             Self::Tunnel => "隧道",
@@ -34,6 +37,7 @@ impl BucketTab {
     /// UI tab → 引擎桶（映射只在这一处，别处不写字面量）
     pub fn bucket(self) -> AuditBucket {
         match self {
+            Self::All => AuditBucket::All,
             Self::Sql => AuditBucket::Sql,
             Self::Connection => AuditBucket::Connection,
             Self::Tunnel => AuditBucket::Tunnel,
@@ -43,6 +47,7 @@ impl BucketTab {
     /// 引擎桶 → UI tab（`ALL` 保证双射）
     pub fn from_bucket(bucket: AuditBucket) -> Self {
         match bucket {
+            AuditBucket::All => Self::All,
             AuditBucket::Sql => Self::Sql,
             AuditBucket::Connection => Self::Connection,
             AuditBucket::Tunnel => Self::Tunnel,
@@ -480,10 +485,34 @@ mod tests {
         for tab in BucketTab::ALL {
             assert_eq!(BucketTab::from_bucket(tab.bucket()), tab);
         }
-        assert_eq!(BucketTab::default(), BucketTab::Sql);
+        // 默认是合并视图：排障第一眼要看到三条通道的因果，而不是先猜在哪个桶
+        assert_eq!(BucketTab::default(), BucketTab::All);
         assert_eq!(BucketTab::Sql.label(), "语句");
+        assert_eq!(BucketTab::All.label(), "全部");
         assert_eq!(BucketTab::Connection.bucket().target(), "audit.conn");
         assert_eq!(BucketTab::Tunnel.bucket().target(), "tunnel_audit");
+    }
+
+    /// 「全部」必须带三条精确 target 去查库：`target` 留空（不许退化成 LIKE 前缀）
+    #[test]
+    fn all_tab_requests_the_three_exact_channels() {
+        let port = FakePort::new(vec![Ok(page(300, 1, 6))]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        let seen = port.seen.borrow();
+        assert_eq!(seen[0].bucket, BucketTab::All);
+        let lq = engine::services::audit_read::AuditQuery::new(seen[0].bucket.bucket());
+        let request = lq.to_log_query();
+        assert_eq!(request.target, None, "全部走 targets，不许再用 target LIKE");
+        assert_eq!(
+            request.targets,
+            Some(vec![
+                "audit.sql".to_string(),
+                "audit.conn".to_string(),
+                "tunnel_audit".to_string()
+            ]),
+            "三条通道要精确列出"
+        );
     }
 
     #[test]
@@ -549,7 +578,7 @@ mod tests {
         assert_eq!(
             seen[0],
             AuditRequest {
-                bucket: BucketTab::Sql,
+                bucket: BucketTab::All,
                 page: 1,
                 page_size: PAGE_SIZE,
                 keyword: None,
@@ -572,8 +601,8 @@ mod tests {
         // 先翻到第 2 页：否则「切桶复位」这条规则根本没被覆盖（复位前 page 本来就是 1）
         assert!(state.next_page(&port));
         assert_eq!(state.page(), 2);
-        // 切到同一桶：不发请求
-        assert!(!state.select_bucket(BucketTab::Sql, &port));
+        // 切到同一桶（默认是「全部」）：不发请求
+        assert!(!state.select_bucket(BucketTab::All, &port));
         assert_eq!(port.seen.borrow().len(), 2);
         // 切到连接桶：必须从第 1 页起（不能带着语句桶的第 2 页去查）
         assert!(state.select_bucket(BucketTab::Connection, &port));

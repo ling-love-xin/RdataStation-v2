@@ -84,6 +84,12 @@ pub struct LogQuery {
     pub page_size: Option<u32>,
     pub level: Option<LogLevel>,
     pub target: Option<String>,
+    /// 精确多通道过滤（非空时优先于 `target`，走 `target IN (...)`）。
+    ///
+    /// 审计面板的「全部」要把 `audit.sql` / `audit.conn` / `tunnel_audit` 三条通道
+    /// 合成一页：用 `target LIKE '%audit%'` 也能命中，但那会连将来叫
+    /// `plugin_audit` 之类的通道一起捞进来，`total` 就不再是"审计事件总数"。
+    pub targets: Option<Vec<String>>,
     pub keyword: Option<String>,
     pub start: Option<String>,
     pub end: Option<String>,
@@ -96,6 +102,7 @@ impl Default for LogQuery {
             page_size: Some(50),
             level: None,
             target: None,
+            targets: None,
             keyword: None,
             start: None,
             end: None,
