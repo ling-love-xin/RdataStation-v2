@@ -340,3 +340,38 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 `host.ssh.open_tunnel` 解析到项目的网络档案、与数据库连接共用同一张隧道池
 （S5b），凭据全程留在宿主侧。
 
+**续作（2026-11-29，C8 线：NULL 真值贯穿显示 / 导出 / 复制 / 提交 / 引用行 / 统计 / DuckDB 桥接）**
+
+起因：结果集矩阵把 NULL 固化成文本 `"NULL"`（`B4/B5 未闭合第 3 条`）。字符串 `'NULL'`
+与真 NULL 同形，凡靠文本判据的路径都会把值当空。整体迁移 `Vec<Vec<Option<String>>>`
+已评估为代价过大（26 crate / 300+ 构造点），改为**并行位图**：行文本不动，
+真值另存一份 `NullBits`，逐刀把消费点接上位图，`Unknown`（无真值来源）回落文本判据。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| C8a `873f9556` | `shared::NullBits{Unknown, Exact{cols,bits}}`（扁平 `row*cols+col`、`NULL_TEXT`、`from_batches`/`from_values`/`is_exact`/`shape`/`is_null` 越界回落不 panic）+ `FactFrame::null_bits()` + `ResultEntry.nulls/with_nulls/is_null` + `convert::null_bits_of` + `entry_from` 接线（先取位图再取事实档） | `rds-shared` +8；editor/result_panel 既有靶全绿 |
+| C8b `f0ab0143` | 导出编码唯一入口 `encode::encode_rows_at(entry, …, row_ixs)` + `RowTruth`；CSV/JSON/INSERT/UPDATES/WHERE 一律吃 `bool`（`sql_literal(text,is_null)` / `cell_literal` / `encode_updates` / `encode_where`）；`row_ixs` 解决筛选/删行后位图错位。**WHERE 档故意不带键**（既有口径） | result_panel/editor 靶；反向验证（忽略位图 → 红） |
+| C8c1 `af96ecba` | 位图进 delegate：`GridPayload.nulls` → `set_data` 清位 → `set_nulls` → `is_null(data_row,col,text)`；**列序置换** `NullBits::permute_columns` + `panel/events::order_perm`（`sync` 先搬位图再 `apply_column_order`）；右击复制 `visible_null_flags`；提交 UPDATE `commit_updates_rows(..., nulls)` | result_panel 524；反向验证真红 |
+| C8c2 `0e67dd4f` | 显示层真值：`delegate::cell_is_null(view_row,col,text)`（视图→数据列映射，含排序/隐藏列）+ `format_cell_text_with` 唯一实现 + `render_td`/`fit.rs` 同判据。渲染约定：**真 NULL → 占位（灰斜体）；字符串 `'NULL'` → 普通原文** | result_panel 526（+2）；反向两轮真红 |
+| C8d1 `208f3047` | 引用行 SQL：`sql_literal_with(value, is_null, data_type)` 唯一实现 + `ReferenceValue.is_null`；`panel/events::reference_rows_sql` 由 `cell_is_null` 给真值（`code = 'NULL'` 不再写成 `code IS NULL`） | result_panel 527（+1）；反向验证（`references.rs:432` left `IS NULL` / right `= 'NULL'`） |
+| C8d2 `1720ba58` | 列统计真值：`column_stats_from_values_with` / `column_stats_with` / `text_minmax_with` / `distinct_count_with` / `median_of_with` / `mode_of_with`；`text.rs` 新增 `column_values_with_null` / `column_stats_matrix` / `column_null_flags`（值与位图**一趟同取**，锁住被删行过滤后的对齐）；整列 / 选区两路都带位图 | result_panel 529（+2）；反向验证（median / distinct 各红） |
+| C8e `bc4ec7b4` | DuckDB 桥接真值：`cell_json` → `cell_json_with(cell, is_null)`（三条桥接路径逐格判空：降级分析 / 导出 Matrix 档 / 物化临时表）；`AnalysisRequest.nulls` / `DuckDbExportRequest.nulls`；导出侧 `NullBits::gather_rows(row_ixs)` 把整份结果的位图搬成导出子集（筛选/删行后位序≠行号；越界 → Unknown 退文本） | shared 87（+1 `gather_rows…`）/ result_panel 530（+1）/ editor 895 passed + 4 ignored（+2）；反向验证（`cell_json_with` 忽略 `is_null` → 2/2、3/3 红） |
+
+**测试快照（C8e 合并后）**：`rds-shared` 87 + `value_fidelity` 8 / `rds-store` 213 /
+`rds-engine` 394 / `rds-database` 318（+1 ignored）/ `rds-workbench` 269 /
+`rds-result-panel` **530** / `rds-editor` **895 passed + 4 ignored** / `rds-driver` 124（8 ignored）/
+`rds-connection` 156 + 隧道靶 12 / `rds-connection-dialog` 99 / `rds-plugin` 275；
+`cargo check -p rds-app --bin rds-app` 通过。
+
+**C8 线仍然开着（已记账，未开工）**：
+
+1. **分组页**：`group_by_values` / `group_by_tuples` 仍按文本成组，真 NULL 与字符串 `'NULL'`
+   并进同一组；分组行由编辑器 pump `set_group_projection` 送入，位图 `Unknown`
+   （上游无真值来源，需与 pump 一并改）。
+2. **筛选值列表** `column_distinct_values` 仍按文本去重（按值筛选本身即文本匹配，
+   合并后行为一致，属可接受）。
+3. **编辑后新输入值** 仍走文本判据（无真值来源，注释已说明）；`validate_edit_value`
+   把输入 `"NULL"` 视为「清值」。
+4. **CSV 档** 是否也区分 NULL 与文本 `'NULL'`（CSV 无 null 概念，待拍板）。
+5. **降级档 notice** 文案「整列按文本存储，数字类型可能失真」是否仍准确（真值接入后）。
+
