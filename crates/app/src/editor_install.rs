@@ -44,5 +44,17 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     // 属性面板扩组：同一个装配点顺手装"文档元数据读取器"（不依赖执行通道成败，
     // 所以放在网关之后单独装；装失败也不该让上层看到 Err——它是纯读取）。
     shared.install_doc_meta_inspector(crate::editor_meta_view::inspector());
+
+    // v1 每文档会话一次性导入（抄一份到新家，不清旧字段：M6 前旧编辑器仍读旧库）。
+    // `WorkbenchContextStore` 是同步 API（`acquire_sync` 自建短命 runtime），本函数在
+    // GPUI 主线程被调用，不在 tokio 上下文——正是它允许的调用位置。
+    // 失败不拖垮装配：只写日志（导入是"补历史"，不是启动必要条件）。
+    let summary = crate::editor_meta_migrate::import_from_global(shared);
+    if summary.note.is_some() || summary.imported > 0 || !summary.failed.is_empty() {
+        tracing::info!("{}", summary.line());
+        for (path, reason) in &summary.failed {
+            tracing::warn!("旧会话导入失败 {path}: {reason}");
+        }
+    }
     Ok(())
 }
