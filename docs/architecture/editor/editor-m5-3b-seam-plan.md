@@ -40,14 +40,16 @@ workbench 对旧 `editor` crate 的引用：**156 行 / 25 文件**（`src` 96 �
 
 ```rust
 pub struct DocumentFace { pub key: DocKey, pub title: String, pub dirty: bool, pub read_only: bool }
+pub struct OpenedDoc { pub key: DocKey, pub activated: bool }
 pub type PanelFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 pub trait EditorGateway {
     fn documents(&self) -> Vec<DocumentFace>;
     fn active(&self) -> Option<DocKey>;
     fn panel(&self, key: &DocKey) -> Option<PanelFactory>;
+    fn mount(&self, key: &DocKey, area: &Entity<DockArea>, window: &mut Window, cx: &mut App) -> Result<(), String>;
     fn open_query(&self, sql: &str, run: bool, conn: Option<&str>, window: &mut Window, cx: &mut App) -> Result<DocKey, String>;
-    fn open_file(&self, path: &Path, read_only: bool, window: &mut Window, cx: &mut App) -> Result<DocKey, String>;
+    fn open_file(&self, path: &Path, read_only: bool, conn: Option<&str>, window: &mut Window, cx: &mut App) -> Result<OpenedDoc, String>;
     fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App);
     fn focus(&self, key: &DocKey, cx: &mut App);
     fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String>;
@@ -119,6 +121,7 @@ pub trait EditorGateway {
 | --- | --- | --- | --- |
 | A 类第一批 | `ae998cdf` | `OpenInEditorRequest.read_only: bool`（旧 `ReadOnly` 连接维工作台从未消费）+ `DocumentId` 6 处改取 `workbench_shell::model::DocumentId`（同一 `rds-ids` 类型）；src 旧引用 95 → 83 | 余下 6 处 `EditorShared` / 4 个 `Request` 类型 / `ResultEntry` / `EditorMode` 全挂在未落的新数据面与结果通道上 |
 | B 类前置 | `a51b59e3` | `editor_ui/panel/dock.rs`：`EditorView` 实现 base/皮肤两层 `Panel`（`panel_name = "editor"`、`set_active` 交焦点给正文、`tab_name` 取标题、`tab_prefix` 脏点槽、`zoom_control = Both`、`inner_padding = false`）；接缝增第九方法 `mount(key, area, window, cx)`；`AppEditorGateway::mount` = `panel_handle` + `add_panel_view(Center)` | 工作台 `show_document` 尚未改用 `mount`（要等 D 类把 open 路径切到 gateway）；`on_removed` 不关文档（会话持久化未落） |
+| D 前置 | `9bf7f2dc` | 接缝补两件**替换 `open_in_editor` 必需**的事实：`OpenedDoc { key, activated }`（同路径只激活时工作台要跳过一次性副作用）+ `open_file(path, read_only, conn, …)` 把连接在打开时就落进 `SessionBind`（旧路是开完再 `set_connection`，新栈没有后置动词）；适配器 `open_file` 收 `conn` 并绑 `Connection + Dock`；gateway 抽 `open_and_report` 交回 `How` | 调用方**没动**（`open_in_editor_with` 仍走旧路）：`reveal_search_target`（跳行）在新栈没有对应物，`grep` 侧 `editor::` 仍 83 处 |
 
 `mount` 为什么必须存在：`DockArea` 注册要 `PanelHandle`，而把 `Entity<EditorView>` 包成 handle 需要面板具体类型，工作台按门禁 ② 之四认不得；八方法里的 `panel()` 只能给内容元素，挂不出真 tab。
 
@@ -142,4 +145,5 @@ pub trait EditorGateway {
 - （b3 C 类第一批）`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 6 + 9 + 6 passed**（新增 `editor_ports` 套 9 条）；`cargo test -p rds-editor-services -j 1 --offline -- --test-threads=1`：**191 passed / 22 套**；反证：`dialect_of` 兜底改成 `Some("ansi")` → 方言那条单红，还原后 9 passed。
 - （b3 C 类第二批）`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 6 + 17 + 6 passed**（`editor_ports` 9 → 17）；反证：去掉 `filter(|spec| spec.ready)` → 内核那条单红（16 / 1 failed），还原后 17 passed。
 - （b3 B 类前置）`cargo check -p rds-app --tests --offline -j 1`：**exit 0**；`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 7 + 1 + 22 + 6 passed / 0 failed**（61 条；gateway 6 → 7，新增真 Dock 挂载一条）；`cargo test -p rds-workbench --lib -j 1 --offline`：**234 passed / 0 failed**。首轮该电池红在 `layout(Center).is_none()`——`DockArea::new` 起中央树即存在，`layout()` 答的是"树在不在"，改用 `is_empty(Center, cx)`（答"有没有可见面板"）后绿；这条红也顺便证明了断言能区分挂载前后。测试前有四次 `cargo test` 卡在 rustc mmap（`os error 1455` / `memory allocation failed`，宿主 commit 29.6/31.8 GB 上限那段、页面文件固定 16 GB），并行会话释放后恢复。
+- （b3 D 前置）`cargo test -p rds-app -j 1 --offline`：**9 + 18 + 8 + 1 + 22 + 6 passed / 0 failed**（64 条；adapter 16 → 18、gateway 7 → 8）；`cargo test -p rds-workbench --lib -j 1 --offline`：**234 passed**；gates 8/8（156 文件）。新增断言：适配器「带连接的文件打开落到 `SessionBind(Connection, Dock)`」「不带连接仍是只读绑定」；gateway「同路径二次打开报 `activated`、只有一份文档」。
 - `pwsh -NoProfile -File tools/editor-gates.ps1`：8/8 PASS（b1/b2/C 类时为 155 文件；B 类前置新增 `dock.rs` 后 **156 文件**，同样 8/8）。
