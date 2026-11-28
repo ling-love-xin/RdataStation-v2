@@ -1,0 +1,151 @@
+// 责任: 三类对话框内容模型的 L1 断言——函数手册过滤/排序/选中、书签说明校验与改动判定、
+// 导出格式与路径校验。对话框本体与保存框归 M5，本套不建窗口。
+
+use rds_editor_ui::dialogs::{
+    bookmark_note::{self, Note, Problem, MAX_CHARS},
+    export_result::{self, Export, Format, Invalid},
+    function_manual::{self, Entry},
+};
+
+fn entries() -> Vec<Entry> {
+    vec![
+        Entry::new("count", "count(x)", "行数", "count("),
+        Entry::new("round", "round(x, d)", "四舍五入", "round("),
+        Entry::new("row_number", "row_number()", "行号", "row_number("),
+        Entry::new("coalesce", "coalesce(a, b)", "取首个非空", "coalesce("),
+    ]
+}
+
+#[test]
+fn manual_filters_by_prefix_before_substring() {
+    let manual = function_manual::build(&entries(), "ro");
+    assert_eq!(
+        manual.items().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        vec!["round", "row_number"],
+        "前缀命中在前，同档按名字升序"
+    );
+    assert_eq!(manual.current().map(|e| e.name.as_str()), Some("round"));
+}
+
+#[test]
+fn manual_matches_substring_and_ignores_case() {
+    let manual = function_manual::build(&entries(), "OAL");
+    assert_eq!(
+        manual.items().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        vec!["coalesce"]
+    );
+    assert!(function_manual::build(&entries(), "zzz").is_empty());
+}
+
+#[test]
+fn manual_empty_query_lists_everything_sorted() {
+    let manual = function_manual::build(&entries(), "  ");
+    assert_eq!(
+        manual.items().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        vec!["coalesce", "count", "round", "row_number"]
+    );
+    assert!(!manual.truncated());
+}
+
+#[test]
+fn manual_selection_wraps_and_clamps() {
+    let mut manual = function_manual::build(&entries(), "o");
+    let len = manual.items().len();
+    assert!(len >= 2);
+    manual.step(-1);
+    assert_eq!(manual.selected(), len - 1, "上一行从首行绕到末行");
+    manual.step(1);
+    assert_eq!(manual.selected(), 0);
+    manual.select(999);
+    assert_eq!(manual.selected(), len - 1, "选中越界夹到末行");
+    assert_eq!(manual.confirm(), Some(manual.items()[len - 1].insert_text.as_str()));
+}
+
+#[test]
+fn manual_caps_results() {
+    let many: Vec<Entry> = (0..(function_manual::MAX_RESULTS + 5))
+        .map(|i| Entry::new(format!("f{i:03}"), "f()", "", "f("))
+        .collect();
+    let manual = function_manual::build(&many, "");
+    assert_eq!(manual.items().len(), function_manual::MAX_RESULTS);
+    assert!(manual.truncated());
+}
+
+#[test]
+fn note_tracks_changes_and_hides_noops() {
+    let mut note = Note::new(12, "");
+    assert_eq!(note.title(), "书签说明 · 第 12 行");
+    assert!(!note.is_changed(), "初始草稿与已有一致时不算改动");
+    assert_eq!(note.apply(), None, "无改动不写盘");
+    note.set_draft("  为什么收起  ");
+    assert!(note.is_changed());
+    assert_eq!(note.apply().as_deref(), Some("  为什么收起"), "只去尾空白，不动前导");
+}
+
+#[test]
+fn note_rejects_long_text_without_silent_truncation() {
+    let text = "字".repeat(MAX_CHARS + 1);
+    let mut note = Note::new(3, "");
+    note.set_draft(text.clone());
+    assert_eq!(note.problem(), Some(Problem::TooLong));
+    assert!(!note.can_save());
+    assert_eq!(note.apply(), None, "超长时不返回值，也不截断");
+    let mut ok = Note::new(3, "");
+    ok.set_draft("字".repeat(MAX_CHARS));
+    assert!(ok.can_save());
+    assert_eq!(bookmark_note::MAX_CHARS, 120);
+}
+
+#[test]
+fn export_requires_result_and_path() {
+    let mut export = Export::new(false);
+    export.set_path("a.csv");
+    assert_eq!(export.validate(), Err(Invalid::NoResult));
+
+    let mut export = Export::new(true);
+    assert_eq!(export.validate(), Err(Invalid::EmptyPath));
+    export.set_path("   ");
+    assert_eq!(export.validate(), Err(Invalid::EmptyPath));
+    assert_eq!(export.format(), Format::Csv, "默认格式是 CSV");
+}
+
+#[test]
+fn export_appends_missing_extension_and_rejects_mismatch() {
+    let mut export = Export::new(true);
+    export.set_path("out");
+    assert_eq!(export.validate().as_deref(), Ok("out.csv"));
+    export.set_path("out.CSV");
+    assert_eq!(export.validate().as_deref(), Ok("out.CSV"), "扩展名大小写不敏感");
+    export.set_path("out.json");
+    assert_eq!(
+        export.validate(),
+        Err(Invalid::ExtensionMismatch { expected: "csv" })
+    );
+    export.set_format(Format::Parquet);
+    export.set_path("out.parquet");
+    assert_eq!(export.validate().as_deref(), Ok("out.parquet"));
+}
+
+#[test]
+fn export_confirm_returns_path_and_format() {
+    let mut export = Export::new(true);
+    export.set_format(Format::Xlsx);
+    export.set_path(" 结果.xlsx ");
+    assert_eq!(
+        export.confirm().map(|(path, format)| (path, format)),
+        Ok(("结果.xlsx".to_string(), Format::Xlsx))
+    );
+    assert!(export_result::Format::ALL.contains(&Format::Xlsx));
+}
+
+#[test]
+fn export_default_name_swaps_extension() {
+    assert_eq!(
+        export_result::default_file_name("query.sql", Format::Csv),
+        "query.csv"
+    );
+    assert_eq!(
+        export_result::default_file_name("  ", Format::Parquet),
+        "result.parquet"
+    );
+}
