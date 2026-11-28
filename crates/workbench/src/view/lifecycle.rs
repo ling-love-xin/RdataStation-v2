@@ -56,6 +56,9 @@ impl WorkbenchView {
         // 分析底座：项目 / 全局分析库先发布给联邦会话，切档时 `analytics` / `rds_global`
         // 才在 SQL 里本来可见（见 `services::analysis_bases`）
         crate::services::analysis_bases::sync(project_root.as_deref());
+        // C7c：插件 SSH 隧道的项目路径跟着项目根一起切（与上一行同一时机）。
+        // 装配（`install_shared`）已在 app 启动时做过一次，这里只更新路径槽。
+        crate::services::plugin_tunnel::sync_active_project_root(project_root.as_deref());
 
         // 联邦执行侧（工作线程）不持项目根：进项目就发布一次快照（连接 → 别名、主源），
         // 否则「已登记但没开本地加速」的源要等数据面板刷新过一次才被认成联邦源，

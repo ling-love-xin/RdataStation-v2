@@ -100,6 +100,14 @@ pub fn active_project_path() -> Option<String> {
     ACTIVE_PROJECT_SLOT.get().and_then(|s| s.snapshot())
 }
 
+/// 项目根变化的**统一同步点**（C7c）：与 `analysis_bases::sync` 并列调用。
+///
+/// 各调用点传 `Option<&Path>`，这里统一转成字符串（`lossy`：Windows 路径可能是
+/// 非 UTF-8，但网络档案解析本来也按字符串比对目录，宁可保真度略降也不静默丢路径）。
+pub fn sync_active_project_root(root: Option<&std::path::Path>) {
+    set_active_project_path(root.map(|p| p.to_string_lossy().to_string()));
+}
+
 /// 用现有网络档案解析插件要的 SSH 连接。
 pub struct ProjectNetworkSshSource {
     handle: tokio::runtime::Handle,
@@ -352,6 +360,28 @@ mod tests {
         );
         assert_eq!(active_project_path().as_deref(), Some("/p2"));
         set_active_project_path(None);
+        assert_eq!(active_project_path(), None);
+    }
+
+    // ---- C7c：项目根变化 → 路径槽 ----
+
+    #[tokio::test]
+    async fn sync_active_project_root_writes_the_lossy_string_into_the_slot() {
+        // 先确保装配（幂等；已装过则只为登记槽）
+        let _ = install_shared(
+            tokio::runtime::Handle::current(),
+            None,
+            engine::connection_manager::get_connection_manager().clone(),
+        );
+        let root = std::env::temp_dir().join("rds-sync-root");
+        sync_active_project_root(Some(root.as_path()));
+        assert_eq!(
+            active_project_path().as_deref(),
+            Some(root.to_string_lossy().as_ref()),
+            "面板/启动的同步点必须把项目根写进槽，否则插件隧道永远只认全局档案"
+        );
+
+        sync_active_project_root(None);
         assert_eq!(active_project_path(), None);
     }
 }
