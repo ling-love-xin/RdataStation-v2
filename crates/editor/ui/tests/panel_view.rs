@@ -15,7 +15,9 @@ use editor_model::spec::Shape;
 use gpui_kit::{App, TestAppContext, Window};
 use rds_editor_ui::body::Refusal;
 use rds_editor_ui::chrome::status_bar::Slot;
-use rds_editor_ui::panel::{handled_action, DocView, EditorPanel, EditorView, Landing, SessionView};
+use rds_editor_ui::panel::{
+    handled_action, DocView, EditorPanel, EditorView, HostCommand, Landing, SessionView,
+};
 
 fn sql_panel(read_only: bool, dirty: bool) -> EditorPanel {
     EditorPanel::new(
@@ -90,7 +92,9 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
     let fired: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
     let sink = {
         let fired = Rc::clone(&fired);
-        move |tag: &'static str, _: &mut Window, _: &mut App| fired.borrow_mut().push(tag)
+        move |command: HostCommand, _: &mut Window, _: &mut App| {
+            fired.borrow_mut().push(command.tag)
+        }
     };
     let (view, mut cx) = cx.add_window_view(move |window, cx| {
         EditorView::new(sql_panel(false, true), &SQL_PROFILE, "SELECT 1;", window, cx)
@@ -101,8 +105,13 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
     // 宿主取出的出口就是工具栏那一枚（同一 `Rc`），按下与 `fire` 走同一个函数
     let sink = cx.update(|_window, cx| view.read(cx).command_sink());
     let sink = sink.expect("已注入的出口必须取得到");
-    cx.update(|window, cx| sink("run.execute", window, cx));
-    cx.update(|window, cx| sink("doc.save", window, cx));
+    let command = |tag: &'static str| HostCommand {
+        tag,
+        text: "SELECT 1;".to_string(),
+        offsets: vec![0],
+    };
+    cx.update(|window, cx| sink(command("run.execute"), window, cx));
+    cx.update(|window, cx| sink(command("doc.save"), window, cx));
     assert_eq!(fired.borrow().as_slice(), ["run.execute", "doc.save"]);
 }
 
@@ -112,7 +121,9 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
     let fired: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
     let sink = {
         let fired = Rc::clone(&fired);
-        move |tag: &'static str, _: &mut Window, _: &mut App| fired.borrow_mut().push(tag)
+        move |command: HostCommand, _: &mut Window, _: &mut App| {
+            fired.borrow_mut().push(command.tag)
+        }
     };
     let (view, mut cx) = cx.add_window_view(move |window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;\n", window, cx)

@@ -15,7 +15,7 @@ use std::time::Instant;
 use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::{ChunkSink, ExecBackend, ExecHandle, ExecRequest};
 use editor_model::contract::{BoxFuture, ContractError};
-use editor_model::result::{Envelope, Outcome, TableData};
+use editor_model::result::{Envelope, ExecMeta, Outcome, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
 
 use crate::sql::channel::statement_allowed;
@@ -134,12 +134,24 @@ impl ExecBackend for ConnectionExecutor {
                 Ok(table) => Outcome::Table(table),
                 Err(error) => Outcome::Error(error.message().to_string()),
             };
+            // 伴随信息随信封一起回去：结果区标签的 SQL / 连接 / 通道 / 落位都从这里读。
+            // 影响行数不在这里编：`TableData` 不带写语句行数（驱动口径未迁移），宁可 `None`。
+            let has_more = matches!(&outcome, Outcome::Table(table) if table.truncated());
+            let meta = ExecMeta {
+                sql: request.code().to_string(),
+                connection: Some(conn.clone()),
+                channel: self.channel,
+                placement: request.placement(),
+                affected_rows: None,
+                has_more,
+            };
             Ok(Envelope::new(
                 request.document().as_str(),
                 request.handle(),
                 elapsed_ms,
                 outcome,
-            ))
+            )
+            .with_meta(meta))
         })
     }
 

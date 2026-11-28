@@ -800,3 +800,148 @@ fn saving_a_pathless_document_asks_for_save_as(cx: &mut TestAppContext) {
     );
 }
 
+// ---------- 执行入口（M6a-3-5-2） ----------
+//
+// 这些用例只钉"命令 → 提交了什么"：取段（选区 / 光标所在语句 / 整篇）与落位（NewSet）
+// 是执行入口独有的判断，后面落库与出面由 3-5-1 的泵用例负责。
+
+/// 走真实命令出口：从视图实体按一次工具栏（与 `chrome` 里的回调同一条路）
+fn press(gateway: &Rc<AppEditorGateway>, key: &DocKey, tag: &'static str, cx: &mut gpui_kit::VisualTestContext) {
+    let view = gateway.view_of(key).expect("面板已挂");
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| view.fire(tag, window, view_cx));
+    });
+}
+
+/// 已提交的请求（取最近一条；没有就 panic 指明"一条都没提交"）
+fn last_submitted(exec: &Arc<FakeExec>) -> ExecRequest {
+    exec.submitted
+        .lock()
+        .expect("锁没坏")
+        .last()
+        .cloned()
+        .expect("应当提交过一条")
+}
+
+#[gpui_kit::test]
+fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只该提交一条");
+    assert_eq!(request.code(), "select 1", "光标在文首，跑第一条");
+    assert_eq!(
+        request.placement(),
+        editor_model::result::Placement::NewSet,
+        "每次执行看新结果"
+    );
+    assert_eq!(request.document().as_str(), key.as_str(), "归属不能错");
+
+    // 光标挪到第二句：同一份文本再按一次，提交的必须是第二条
+    cx.update(|window, cx| gateway.reveal(&key, 1, 0, window, cx))
+        .expect("定位第二行");
+    press(&gateway, &key, "run.execute", cx);
+    let request = last_submitted(&exec);
+    assert_eq!(request.code(), "select 2", "跟着光标走");
+    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 2, "两次执行两条请求");
+}
+
+#[gpui_kit::test]
+fn execute_all_takes_the_whole_document(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute-all", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(request.code(), "select 1;\nselect 2;", "整篇，不丢语句");
+    assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
+}
+
+#[gpui_kit::test]
+fn an_empty_document_is_refused_without_submitting_anything(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("", false, Some("c1"), window, cx)
+            .expect("打开空查询")
+    });
+    press(&gateway, &key, "run.execute", cx);
+    press(&gateway, &key, "run.execute-all", cx);
+    press(&gateway, &key, "run.script", cx);
+
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "空文档没有可执行内容：提示，不提交"
+    );
+}
+
+/// 未绑定连接的文档：命令走到底，在适配器闸上被拒——**不提交**，也不 panic
+#[gpui_kit::test]
+fn a_document_without_a_connection_is_refused_at_the_adapter_gate(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let (gateway, cx) = boot_with_file(cx, exec.clone(), Arc::clone(&file));
+
+    let opened = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            .expect("打开文件")
+    });
+    let key = opened.key;
+    press(&gateway, &key, "run.execute", cx);
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "没有连接就没有提交动作"
+    );
+}
+
+/// 泵已接上时，执行入口必须把这份文档登记进泵（否则回执到了没人收）
+#[gpui_kit::test]
+fn a_submission_registers_the_document_with_the_pump(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let service: Arc<dyn ExecService> = exec.clone();
+    let pump = Rc::new(RefCell::new(rds_app::editor_exec_pump::ExecPump::new(
+        service,
+        gateway.result_store(),
+    )));
+    gateway.attach_pump(Rc::clone(&pump));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    assert!(
+        pump.borrow().documents().is_empty(),
+        "还没执行时泵里不该有登记"
+    );
+    press(&gateway, &key, "run.execute", cx);
+    assert_eq!(
+        pump.borrow().documents().len(),
+        1,
+        "执行后这份文档必须登记进泵"
+    );
+    assert_eq!(pump.borrow().documents()[0].as_str(), key.as_str());
+
+    // 再按一次不产生第二条登记（同一文档收敛成一条）
+    press(&gateway, &key, "run.execute", cx);
+    assert_eq!(pump.borrow().documents().len(), 1, "同文档不得重复登记");
+}
+

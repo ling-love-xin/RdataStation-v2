@@ -25,8 +25,22 @@ use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, BodyEve
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 use crate::chrome::toolbar;
 
-/// 命令出口：工具栏每格按下后把动作标签交给宿主（M5-4 的键位层复用同一个出口）
-pub type CommandSink = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+/// 交给宿主的命令：标签 + 面板此刻的执行素材
+///
+/// 为什么素材随命令一起递，而不是让出口自己回来取：`handle` 拿的是 `&mut self` +
+/// `Context<Self>`，面板正被可变借用；出口若再 `read` 同一个实体就是借用冲突
+/// （真跑起来会 panic，测试里则根本拿不到视图）。素材在面板手里，取一次带走。
+#[derive(Debug, Clone)]
+pub struct HostCommand {
+    pub tag: &'static str,
+    /// 面板当前文本
+    pub text: String,
+    /// 内核光标偏移表（`[cursor, anchor, ..]`，至少一项；出口据此判选区与所在语句）
+    pub offsets: Vec<usize>,
+}
+
+/// 命令出口：工具栏每格按下后把动作交给宿主（M5-4 的键位层复用同一个出口）
+pub type CommandSink = Rc<dyn Fn(HostCommand, &mut Window, &mut App)>;
 
 /// 一条动作的落点（[`EditorView::handle`] 的结果；测试据此断言"就地做 / 交宿主 / 未接线"）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +127,7 @@ impl EditorView {
     /// 注入命令出口（重复注入以后一次为准）
     pub fn with_command_sink(
         mut self,
-        sink: impl Fn(&'static str, &mut Window, &mut App) + 'static,
+        sink: impl Fn(HostCommand, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.sink = Some(Rc::new(sink));
         self
@@ -221,7 +235,12 @@ impl EditorView {
             Route::Panel => Landing::Unwired,
             Route::Host => match self.sink.clone() {
                 Some(sink) => {
-                    sink(tag, window, cx);
+                    let command = HostCommand {
+                        tag,
+                        text: self.text(cx),
+                        offsets: self.body.read(cx).cursor_offsets(cx),
+                    };
+                    sink(command, window, cx);
                     Landing::Host
                 }
                 None => Landing::NoHost,
@@ -232,7 +251,12 @@ impl EditorView {
     /// 走一遍命令出口（与工具栏回调同一个函数：测试可断言"按下会发命令"）
     pub fn fire(&self, tag: &'static str, window: &mut Window, cx: &mut App) {
         if let Some(sink) = &self.sink {
-            sink(tag, window, cx);
+            let command = HostCommand {
+                tag,
+                text: self.text(cx),
+                offsets: self.body.read(cx).cursor_offsets(cx),
+            };
+            sink(command, window, cx);
         }
     }
 

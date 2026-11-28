@@ -5,8 +5,8 @@
 //   - 工作台只认接缝类型（不透明 `DocKey` + `AnyElement`），本模块是唯一解释 `DocKey` 的地方；
 //   - 文档身份 / 规格 / 只读位归 `EditorAdapter`，文本归 `EditorView` 的编辑内核；
 //     本层只持有"文档 → 视图实体"的对照表，不缓存第二份文本；
-//   - 命令出口（工具栏点击 → 动作）尚未接（M5-3b-3 的 B 类），所以 `EditorView` 的 `sink` 为 `None`：
-//     工具栏此刻按下不发动作，这是已知缺口，不是"按钮坏了"。
+//   - 命令出口两个：变更出口只记脏标；命令出口里 `run.*` 三条走执行入口（取段 → 提交 → 登记 → 排泵），
+//     其余 Host 命令仍按 M6a-2 的落地档处理（未接行为仍是已知缺口，不是"按钮坏了"）；
 //
 // 已知缺口（写在这里而不是悄悄兜底）：
 //   - 未保存拦截依赖 `documents().dirty`，而「当前有未保存改动」的判定只覆盖
@@ -27,26 +27,43 @@ use editor_model::lang::LangProfile;
 use editor_model::session::SessionBind;
 use editor_model::spec::DocSpec;
 use editor_ui::chrome::status_bar::backend_label;
-use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
+use editor_ui::panel::{DocView, EditorPanel, EditorView, HostCommand, SessionView};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
 use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Window};
 use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, OpenedDoc, PanelFactory};
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
+use crate::editor_exec_pump::ExecPump;
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
+use crate::editor_run::{target_for, Ran, RunCommand};
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
 const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
 
+/// 命令出口与执行入口共享的那一份状态
+///
+/// 为什么单独包一层：`EditorView` 的命令出口是个 `'static` 闭包，它要按 `DocumentId`
+/// 找回同一批视图 / 宿主 / 泵；把这些 `Rc` 再套一层 `Rc<Entry>`，闭包只借一份弱引用，
+/// 不复制也不造第二真相（两份 `views` 一旦分叉，"打了字却找不到面板"就会变成静默 bug）。
+struct Entry {
+    adapter: Rc<RefCell<EditorAdapter>>,
+    views: Rc<RefCell<HashMap<DocumentId, Entity<EditorView>>>>,
+    panels: Rc<RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>>,
+    /// 执行回执泵：装配点后到（`editor_install` 装完适配器才有通道），未装 = `None`
+    pump: RefCell<Option<Rc<RefCell<ExecPump>>>>,
+}
+
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
 pub struct AppEditorGateway {
     adapter: Rc<RefCell<EditorAdapter>>,
-    views: RefCell<HashMap<DocumentId, Entity<EditorView>>>,
+    views: Rc<RefCell<HashMap<DocumentId, Entity<EditorView>>>>,
     /// SQL 文档的上下组合（编辑器 + 结果区）：只有它进 Dock，通用文本仍挂裸编辑器。
     /// 与 `views` 分开存：文本读口 / 光标读口按 `DocumentId` 找 `EditorView`，
     /// 不该为了"这份有没有结果区"去读宿主再往里钻一层。
-    panels: RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>,
+    panels: Rc<RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>>,
+    /// 命令出口用的同一批 Rc（不另存一份状态，只借引用）
+    entry: Rc<Entry>,
     /// 结果存储：按 `DocumentId` 分槽，一份进程内共用（回执泵写入、宿主投影）
     store: Rc<RefCell<EditorResultStore>>,
     /// 文档元数据口（本机记忆写回用；`None` = 未装，则保存 / 关闭时不记位置）
@@ -66,13 +83,28 @@ impl AppEditorGateway {
         adapter: EditorAdapter,
         meta: Option<Rc<dyn MetaPort>>,
     ) -> Rc<Self> {
+        let adapter = Rc::new(RefCell::new(adapter));
+        let views = Rc::new(RefCell::new(HashMap::new()));
+        let panels = Rc::new(RefCell::new(HashMap::new()));
+        let entry = Rc::new(Entry {
+            adapter: Rc::clone(&adapter),
+            views: Rc::clone(&views),
+            panels: Rc::clone(&panels),
+            pump: RefCell::new(None),
+        });
         Rc::new(Self {
-            adapter: Rc::new(RefCell::new(adapter)),
-            views: RefCell::new(HashMap::new()),
-            panels: RefCell::new(HashMap::new()),
+            adapter,
+            views,
+            panels,
             store: Rc::new(RefCell::new(EditorResultStore::new())),
+            entry,
             meta,
         })
+    }
+
+    /// 接上执行回执泵（`editor_install` 在装配点调用一次；之后执行入口才知道往哪登记）
+    pub fn attach_pump(&self, pump: Rc<RefCell<ExecPump>>) {
+        self.entry.pump.borrow_mut().replace(pump);
     }
 
     /// 结果存储（与回执泵共用同一份：泵写入、宿主投影，不各建一份）
@@ -231,15 +263,26 @@ impl AppEditorGateway {
         // 变更出口：视图只翻自己的面板快照；这里的 store 才是 `documents().dirty` 的读数源
         let adapter = Rc::clone(&self.adapter);
         let sink_id = id.clone();
+        // 命令出口：`run.*` 三条走执行入口，其余 Host 命令仍按 M6a-2 的落地档处理
+        let entry = Rc::downgrade(&self.entry);
+        let command_id = id.clone();
         let entity = cx.new(|view_cx| {
-            EditorView::new(panel, profile, body, window, view_cx).with_change_sink(
-                move |id: &DocumentId, _window, _cx| {
+            EditorView::new(panel, profile, body, window, view_cx)
+                .with_change_sink(move |id: &DocumentId, _window, _cx| {
                     if id != &sink_id {
                         return;
                     }
                     adapter.borrow_mut().mark_changed(id);
-                },
-            )
+                })
+                .with_command_sink(move |command: HostCommand, window: &mut Window, cx: &mut App| {
+                    let Some(entry) = entry.upgrade() else {
+                        tracing::debug!(tag = command.tag, "editor: 命令出口已失去归属，丢弃");
+                        return;
+                    };
+                    let tag = command.tag;
+                    let ran = entry.run_command(command, &command_id, window, cx);
+                    tracing::debug!(tag, document = command_id.as_str(), ?ran, "editor: 命令出口落地");
+                })
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
         if is_sql {
@@ -480,5 +523,60 @@ impl EditorGateway for AppEditorGateway {
         self.views.borrow_mut().remove(&id);
         self.panels.borrow_mut().remove(&id);
         Ok(())
+    }
+}
+
+impl Entry {
+    /// 命令出口：`run.*` 三条命令的唯一落点
+    ///
+    /// 顺序是有意的——**先提交、再登记**：提交失败（未绑定 / 只读 / 未连接）时不该把一个
+    /// 永远等不到回执的宿主塞进泵；提交成功后才登记，泵下一帧就能把结果送到它手上。
+    /// 登记用弱引用：宿主随 Dock 关闭被摘掉时，泵下一帧 `upgrade()` 拿不到就自然跳过。
+    fn run_command(
+        &self,
+        command: HostCommand,
+        id: &DocumentId,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Ran {
+        let Some(kind) = RunCommand::parse(command.tag) else {
+            return Ran::Unrouted;
+        };
+        // 视图是否建过：没建模就没有面板可挂，不提交（与"跑失败"区分开）
+        if !self.views.borrow().contains_key(id) {
+            return Ran::NoDocument;
+        }
+        let Some(target) = target_for(kind, &command.text, &command.offsets) else {
+            return Ran::Refused;
+        };
+        let outcome = self
+            .adapter
+            .borrow_mut()
+            .run_with(id, &target.code, kind.placement());
+        match outcome {
+            Ok(_) => {
+                let mut notified = false;
+                let host = self.panels.borrow().get(id).cloned();
+                let pump = self.pump.borrow().clone();
+                if let (Some(host), Some(pump)) = (host, pump) {
+                    pump.borrow_mut().register(id.clone(), host.downgrade());
+                    ExecPump::schedule(pump, window);
+                    notified = true;
+                }
+                Ran::Submitted {
+                    scope: target.scope,
+                    notified,
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    tag = command.tag,
+                    document = id.as_str(),
+                    error = %error,
+                    "editor: 执行被拒"
+                );
+                Ran::Failed(error)
+            }
+        }
     }
 }

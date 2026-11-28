@@ -18,6 +18,7 @@ use editor_model::contract::ContractError;
 use editor_model::doc::Doc;
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{LangRegistry, SQL};
+use editor_model::result::Placement;
 use editor_model::session::{BindError, ExecTarget, Presentation, SessionBind};
 use editor_model::spec::preset::{Preset, SQL as SQL_PRESET};
 use editor_model::spec::DocSpec;
@@ -335,6 +336,28 @@ impl EditorAdapter {
         id: &DocumentId,
         text: &dyn DocumentText,
     ) -> Result<RunOutcome, RunError> {
+        let body = text.text(id).unwrap_or_default();
+        self.run(id, &body)
+    }
+
+    /// 跑**指定文本**（执行入口用：选区 / 光标所在语句 / 整篇都已在上游定好）。
+    ///
+    /// 与 [`Self::run_all`] 的差别只在"代码从哪来"：闸序与提交完全同一条（不能因为
+    /// 入口换了就少判一道连接 / 只读 / 空文本）。
+    ///
+    /// 主执行口径：**每次执行 = 新结果集**（`NewSet`），与旧实现 2026-10-27 的用词一致；
+    /// 取段 / 刷新这类"同一条 SQL 的新一段"另走 [`Self::run_with`]。
+    pub fn run(&mut self, id: &DocumentId, code: &str) -> Result<RunOutcome, RunError> {
+        self.run_with(id, code, Placement::NewSet)
+    }
+
+    /// 同上，落位由调用方给（`Append` = 接在选中结果后面；`Replace` = 原槽重查）
+    pub fn run_with(
+        &mut self,
+        id: &DocumentId,
+        code: &str,
+        placement: Placement,
+    ) -> Result<RunOutcome, RunError> {
         let (is_cells, target, lang) = match self.views.get(id) {
             Some(view) => (view.spec.is_cells(), view.bind.exec().cloned(), view.spec.lang()),
             None => return Err(RunError::Unknown(id.clone())),
@@ -349,7 +372,6 @@ impl EditorAdapter {
         if self.ports.project.read_only() {
             return Err(RunError::ReadOnly);
         }
-        let code = text.text(id).unwrap_or_default();
         if code.trim().is_empty() {
             return Err(RunError::Empty);
         }
@@ -361,7 +383,14 @@ impl EditorAdapter {
         }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("run-{}", self.seq));
-        let request = ExecRequest::new(id.clone(), handle.key().to_string(), target, lang, code);
+        let request = ExecRequest::new(
+            id.clone(),
+            handle.key().to_string(),
+            target,
+            lang,
+            code.to_string(),
+        )
+        .with_placement(placement);
         let plan = self
             .exec
             .submit(request)

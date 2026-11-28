@@ -32,6 +32,8 @@ struct FakeGateway {
     calls: Mutex<Vec<String>>,
     cancels: AtomicUsize,
     fail_with: Option<&'static str>,
+    /// 返回的表是否"被截断"（结果区据此亮"还有下一段"）
+    truncated: bool,
 }
 
 impl FakeGateway {
@@ -40,6 +42,17 @@ impl FakeGateway {
             calls: Mutex::new(Vec::new()),
             cancels: AtomicUsize::new(0),
             fail_with: None,
+            truncated: false,
+        })
+    }
+
+    /// 表被截断的那种成功：`has_more` 必须跟着翻
+    fn ok_truncated() -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            cancels: AtomicUsize::new(0),
+            fail_with: None,
+            truncated: true,
         })
     }
 
@@ -48,6 +61,7 @@ impl FakeGateway {
             calls: Mutex::new(Vec::new()),
             cancels: AtomicUsize::new(0),
             fail_with: Some(message),
+            truncated: false,
         })
     }
 
@@ -72,7 +86,7 @@ impl SqlGateway for FakeGateway {
         Ok(TableData::new(
             vec![Column::new("a", "INTEGER")],
             vec![vec![CellValue::Int(7)]],
-            false,
+            self.truncated,
         )
         .unwrap())
     }
@@ -261,4 +275,62 @@ fn envelope_keeps_handle_and_document_of_the_request() {
         block_on(run(&executor, request("doc-A", "h-9", connection("c1"), "SELECT 1"))).unwrap();
     assert_eq!(envelope.document().as_str(), "doc-A");
     assert_eq!(envelope.handle(), "h-9");
+}
+
+#[test]
+fn the_envelope_carries_the_meta_the_result_panel_reads() {
+    let gateway = FakeGateway::ok();
+    let executor = executor(gateway, ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request("doc-A", "h-9", connection("c1"), " SELECT 1 ")
+            .with_placement(editor_model::result::Placement::Append),
+    ))
+    .expect("跑得通");
+
+    let meta = envelope.meta();
+    assert_eq!(meta.sql, " SELECT 1 ", "SQL 原样带回（标签显示的就是跑的那句）");
+    assert_eq!(
+        meta.connection.as_deref(),
+        Some("c1"),
+        "结果区要说明在哪条连接上跑的"
+    );
+    assert_eq!(meta.channel, ExecChannel::Source, "通道随执行器");
+    assert_eq!(
+        meta.placement,
+        editor_model::result::Placement::Append,
+        "落位随请求走，执行器不得改写成替换"
+    );
+    assert_eq!(
+        meta.affected_rows, None,
+        "写语句行数没有驱动口径：宁可缺省，不编 0"
+    );
+    assert!(!meta.has_more, "未截断的表不该亮'还有下一段'");
+}
+
+#[test]
+fn a_truncated_table_flips_has_more() {
+    let gateway = FakeGateway::ok_truncated();
+    let executor = executor(gateway, ExecChannel::Source);
+    let envelope =
+        block_on(run(&executor, request("doc-A", "h-9", connection("c1"), "SELECT * FROM t")))
+            .expect("跑得通");
+    assert!(
+        envelope.meta().has_more,
+        "表被截断时结果区必须知道还有下一段"
+    );
+}
+
+#[test]
+fn a_failed_query_still_says_which_sql_and_connection_it_was() {
+    let gateway = FakeGateway::failing("表不存在");
+    let executor = executor(gateway, ExecChannel::Federated);
+    let envelope =
+        block_on(run(&executor, request("doc-A", "h-9", connection("c1"), "SELECT * FROM t")))
+            .expect("驱动报错不是后端失败");
+
+    let meta = envelope.meta();
+    assert_eq!(meta.sql, "SELECT * FROM t", "失败也得说明是哪句");
+    assert_eq!(meta.connection.as_deref(), Some("c1"));
+    assert!(!meta.has_more);
 }

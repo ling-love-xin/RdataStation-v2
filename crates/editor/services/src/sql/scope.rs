@@ -1,0 +1,108 @@
+// 责任: 执行入口的「执行哪一段」定位（M6a-3-5-2）——主执行按「选区优先 → 光标所在语句」，
+//       执行全部 / 脚本取整篇；切分是词法级的（`rds_sql::split_statements`），不是按 `;` 硬切。
+//
+// 口径（照旧实现 `exec::target::resolve_target` / `all_target`，行为合同不另立）：
+//   - 选区非空（`trim` 后）就只跑选区，哪怕光标在别处——用户的明确动作优先；
+//   - 光标落在语句之间的空白 / 注释里时取**其后最近的一条**（在空行上按执行跑下面那条），
+//     其后没有才回退到之前最近的一条；
+//   - "全部"同样要求至少切出一条语句：空文档 / 只有注释时不该拿一段注释去 prepare，
+//     那会得到与用户意图无关的错误。
+//
+// 边界：
+//   - 纯函数，不碰窗口、不碰执行通道：识别"哪一段"与"怎么跑"是两件事（后者在 app 适配器）；
+//   - 本层不决定落位（Replace / NewSet）——那是请求的属性，在 `ExecRequest::placement`；
+//   - 脚本通道（`run.script`）与"执行全部"共用整篇文本：两者差在执行器（外部解释器 vs 连接），
+//     不差在"取哪一段"。
+
+use std::ops::Range;
+
+use rds_sql::split_statements;
+
+/// 这次执行取的是哪一段（结果标签的来源文案 / 日志都读它）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunScope {
+    /// 用户显式选中的一段
+    Selection,
+    /// 光标所在的那条语句
+    Statement,
+    /// 整篇
+    All,
+}
+
+impl RunScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Selection => "选区",
+            Self::Statement => "当前语句",
+            Self::All => "全部",
+        }
+    }
+}
+
+/// 一次执行要提交的文本与它的来源
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTarget {
+    pub scope: RunScope,
+    /// 已去掉首尾空白（空串不会出现在这里：没有可执行内容一律 `None`）
+    pub code: String,
+}
+
+/// 主执行（`Ctrl+Enter` / 工具栏「执行」）：选区优先，否则光标所在语句
+///
+/// 没有可执行内容（空文档 / 只有注释与空白）返回 `None`，调用方据此提示而不是提交。
+pub fn target_at(text: &str, selection: Range<usize>, cursor: usize) -> Option<RunTarget> {
+    let selected = slice(text, &selection);
+    if let Some(code) = trimmed(selected) {
+        return Some(RunTarget {
+            scope: RunScope::Selection,
+            code: code.to_string(),
+        });
+    }
+    statement_at(text, cursor).map(|code| RunTarget {
+        scope: RunScope::Statement,
+        code,
+    })
+}
+
+/// 只看光标所在语句（忽略选区）：显式「执行当前语句」用它
+pub fn statement_at(text: &str, cursor: usize) -> Option<String> {
+    let cursor = cursor.min(text.len());
+    let spans = split_statements(text);
+    let span = spans
+        .iter()
+        .find(|span| span.start <= cursor && cursor <= span.end)
+        .or_else(|| spans.iter().find(|span| span.start >= cursor))
+        .or_else(|| spans.last())?;
+    trimmed(&text[span.start..span.end]).map(str::to_string)
+}
+
+/// 执行全部 / 脚本：整篇（至少一条语句才算有内容）
+pub fn all(text: &str) -> Option<RunTarget> {
+    if split_statements(text).is_empty() {
+        return None;
+    }
+    trimmed(text).map(|code| RunTarget {
+        scope: RunScope::All,
+        code: code.to_string(),
+    })
+}
+
+/// 按字节区间取原文（越界或落在多字节字符中间时向前收敛，不 panic）
+fn slice<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
+    let start = floor_char_boundary(text, range.start);
+    let end = floor_char_boundary(text, range.end).max(start);
+    &text[start..end]
+}
+
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn trimmed(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}

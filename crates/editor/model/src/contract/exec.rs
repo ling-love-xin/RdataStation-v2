@@ -15,7 +15,7 @@
 
 use crate::contract::{BoxFuture, ContractError};
 use crate::ids::{DocumentId, LangId};
-use crate::result::{Envelope, StreamChunk};
+use crate::result::{Envelope, Placement, StreamChunk};
 use crate::session::{BackendKind, ExecTarget};
 
 /// 一次执行请求
@@ -26,6 +26,8 @@ pub struct ExecRequest {
     target: ExecTarget,
     lang: LangId,
     code: String,
+    /// 这份结论要落进结果区的哪一档（随请求走：执行器不得自己猜"替换还是新开"）
+    placement: Placement,
 }
 
 impl ExecRequest {
@@ -42,7 +44,19 @@ impl ExecRequest {
             target,
             lang,
             code: code.into(),
+            // 缺省仍是 Replace：直接调 `new` 的调用方（测试 / 取段的单次重查）口径不变
+            placement: Placement::Replace,
         }
+    }
+
+    /// 落位（`NewSet` = 每次执行看新结果，`Append` = 接在选中那份后面）
+    pub fn with_placement(mut self, placement: Placement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    pub fn placement(&self) -> Placement {
+        self.placement
     }
 
     pub fn document(&self) -> &DocumentId {

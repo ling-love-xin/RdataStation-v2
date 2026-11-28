@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use editor_model::contract::exec::{ExecEvent, ExecService};
 use editor_model::ids::DocumentId;
-use gpui_kit::{App, Entity, WeakEntity, Window};
+use gpui_kit::{App, WeakEntity, Window};
 
 use crate::editor_result_store::{EditorResultStore, Recorded};
 use crate::editor_result_view::EditorResultHost;
@@ -122,11 +122,17 @@ impl ExecPump {
     }
 
     /// 排到下一帧再取一轮；通道还忙或本轮取到事件就继续排（空闲时立即停，不空转）
-    pub fn schedule(pump: Entity<ExecPump>, window: &mut Window) {
+    ///
+    /// 用 `Rc` 而不是 `Entity`：装配点（`editor_install`）在 `&Shared` 上下文里没有 `cx`，
+    /// 泵也不参与实体树——它的生命周期由登记表与执行入口持有，窗口只借一帧。
+    pub fn schedule(pump: Rc<RefCell<ExecPump>>, window: &mut Window) {
         window.on_next_frame(move |window, cx| {
-            let (pumped, busy) = pump.update(cx, |pump, cx| (pump.pump(cx), pump.is_busy()));
+            let (pumped, busy) = {
+                let mut pump = pump.borrow_mut();
+                (pump.pump(cx), pump.is_busy())
+            };
             if busy || pumped.touched() {
-                Self::schedule(pump.clone(), window);
+                Self::schedule(Rc::clone(&pump), window);
             }
         });
     }
