@@ -17,6 +17,7 @@ pub mod factory;
 pub mod known_hosts;
 pub mod model;
 pub mod secret;
+pub mod session_key;
 pub mod stream;
 pub mod url;
 pub mod url_params;

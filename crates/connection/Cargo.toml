@@ -31,6 +31,9 @@ dirs.workspace = true
 base64.workspace = true
 percent-encoding.workspace = true
 
+# ===== 会话身份摘要（S1：凭据只进不可逆摘要，键里不含明文） =====
+sha2.workspace = true
+
 # ===== 时间 =====
 chrono.workspace = true
 
