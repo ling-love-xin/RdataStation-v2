@@ -15,10 +15,12 @@ use shared::error::{ConnectionError, CoreError};
 
 use crate::config::{
     ChainHop, ConnectionConfig, ConnectionMethod, Endpoint, ProxyConfig, SshConfig, SslConfig,
+    TlsRequest,
 };
 use crate::connector::{
     self, SshSessionHandle, TunnelGuard, connect_ssh_session, open_ssh_forward,
 };
+use crate::layer::{plan_for_method_lenient, LayerPlan};
 use crate::session_key::{ssh_session_key, SessionKey};
 use crate::url_params;
 
@@ -765,6 +767,30 @@ pub async fn apply_network_method_endpoint(
 ) -> Result<(Endpoint, Vec<TunnelLease>), CoreError> {
     let (dial, guards) = apply_network_method(url, method, conn_id, driver, pool).await?;
     Ok((Endpoint::rewritten(url, &dial), guards))
+}
+
+/// [`apply_network_method_endpoint`] 的 **TLS 感知版**（C5）：把档案映射成层清单挂到
+/// `Endpoint.plan` 上，`Endpoint::via()` 因此能报出
+/// `socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full` 这样的真实路径。
+///
+/// 旧函数签名不变（`tls = None` 的调用方零改动）：宽版映射在缺 TLS 意图时
+/// **省略 Inject 层**，绝不在这里猜 `SslMode`（唯一真源见
+/// `connection_dialog::tls_request_of`）。需要"缺意图就拒绝"的建连前置校验
+/// 走 `layer::plan_for_method`（严格版）。
+pub async fn apply_network_method_endpoint_with_tls(
+    url: &str,
+    method: &Option<ConnectionMethod>,
+    conn_id: &str,
+    driver: &str,
+    pool: Option<&TunnelPool>,
+    tls: Option<&TlsRequest>,
+) -> Result<(Endpoint, Vec<TunnelLease>), CoreError> {
+    let (dial, guards) = apply_network_method(url, method, conn_id, driver, pool).await?;
+    let plan = match method {
+        Some(m) => plan_for_method_lenient(m, tls),
+        None => LayerPlan::empty(),
+    };
+    Ok((Endpoint::rewritten_with_plan(url, &dial, plan), guards))
 }
 
 /// 直接开一条 SSH 本地转发（**不掺 URL / 驱动概念**）：给"只想要一个本地端口"的调用方用。

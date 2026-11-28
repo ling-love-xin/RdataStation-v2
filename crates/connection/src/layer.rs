@@ -490,6 +490,74 @@ pub fn plan_for_method(
     Ok(plan)
 }
 
+/// 宽版：只做**路径描述**时用（`Endpoint::via()`），缺 TLS 意图就省略 `Inject` 层，
+/// 绝不失败、也绝不猜 `SslMode`。
+///
+/// 与 [`plan_for_method`] 的分工：
+/// - 建连前置校验（"带上 TLS 意图才能过"）→ 严格版；
+/// - 已经有连接、只想报"怎么到"的展示 / 审计 → 宽版。
+///
+/// 档案层序写错（如 `Chain(Ssh, Proxy)`）时，宽版**保留原始顺序**照实描述，
+/// 不静默修正——描述失真比描述为空更危险。
+pub fn plan_for_method_lenient(method: &ConnectionMethod, tls: Option<&TlsRequest>) -> LayerPlan {
+    match plan_for_method(method, tls) {
+        Ok(plan) => plan,
+        Err(_) => {
+            let mut plan = LayerPlan::empty();
+            push_forwards_only(&mut plan, method);
+            plan
+        }
+    }
+}
+
+/// 只搬转发层（不带 TLS、不校验层序）。
+fn push_forwards_only(plan: &mut LayerPlan, method: &ConnectionMethod) {
+    match method {
+        ConnectionMethod::Direct | ConnectionMethod::Ssl(_) => {}
+        ConnectionMethod::Ssh(cfg) => {
+            plan.push(Layer::Forward(ForwardLayer::ssh(&cfg.host, cfg.port)));
+        }
+        ConnectionMethod::HttpProxy(p) => {
+            plan.push(Layer::Forward(ForwardLayer::proxy(
+                ForwardKind::HttpProxy,
+                &p.host,
+                p.port,
+            )));
+        }
+        ConnectionMethod::SocksProxy(p) => {
+            plan.push(Layer::Forward(ForwardLayer::proxy(
+                ForwardKind::SocksProxy,
+                &p.host,
+                p.port,
+            )));
+        }
+        ConnectionMethod::Chain(hops) => {
+            for hop in hops {
+                match hop {
+                    ChainHop::Ssh(cfg) => {
+                        plan.push(Layer::Forward(ForwardLayer::ssh(&cfg.host, cfg.port)));
+                    }
+                    ChainHop::HttpProxy(p) => {
+                        plan.push(Layer::Forward(ForwardLayer::proxy(
+                            ForwardKind::HttpProxy,
+                            &p.host,
+                            p.port,
+                        )));
+                    }
+                    ChainHop::SocksProxy(p) => {
+                        plan.push(Layer::Forward(ForwardLayer::proxy(
+                            ForwardKind::SocksProxy,
+                            &p.host,
+                            p.port,
+                        )));
+                    }
+                    ChainHop::Ssl(_) => {}
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,5 +836,50 @@ mod tests {
             PlanError::MissingTlsIntent { hop: 1 }.to_string(),
             "第 1 个 TLS 跳缺少已推导的 TLS 意图（调用方必须传 TlsRequest，不在此猜 SslMode）"
         );
+    }
+
+    // ---- C5c：宽版（路径描述用） ----
+
+    #[test]
+    fn lenient_keeps_forwards_when_tls_intent_is_missing() {
+        let hops = vec![
+            ChainHop::SocksProxy(proxy_cfg("corp", 1080)),
+            ChainHop::Ssh(ssh_cfg("bastion", 22)),
+            ChainHop::Ssl(SslConfig::default()),
+        ];
+        let plan = plan_for_method_lenient(&ConnectionMethod::Chain(hops), None);
+        assert_eq!(plan.via(), "socks_proxy:corp:1080 → ssh:bastion:22");
+        assert!(plan.tls().is_none());
+    }
+
+    #[test]
+    fn lenient_ssl_only_method_describes_nothing_instead_of_guessing() {
+        let plan = plan_for_method_lenient(&ConnectionMethod::Ssl(SslConfig::default()), None);
+        assert!(plan.is_empty());
+        assert_eq!(plan.via(), "");
+    }
+
+    #[test]
+    fn lenient_reports_the_bad_order_instead_of_fixing_it() {
+        // 档案写反了：宽版照实描述 ssh → proxy，不重排、不丢层。
+        let hops = vec![
+            ChainHop::Ssh(ssh_cfg("bastion", 22)),
+            ChainHop::SocksProxy(proxy_cfg("corp", 1080)),
+        ];
+        let plan = plan_for_method_lenient(&ConnectionMethod::Chain(hops), None);
+        assert_eq!(plan.via(), "ssh:bastion:22 → socks_proxy:corp:1080");
+    }
+
+    #[test]
+    fn lenient_still_lists_tls_when_intent_is_given() {
+        let hops = vec![
+            ChainHop::Ssh(ssh_cfg("bastion", 22)),
+            ChainHop::Ssl(SslConfig::default()),
+        ];
+        let plan = plan_for_method_lenient(
+            &ConnectionMethod::Chain(hops),
+            Some(&tls(SslMode::VerifyFull)),
+        );
+        assert_eq!(plan.via(), "ssh:bastion:22 → tls:verify-full");
     }
 }
