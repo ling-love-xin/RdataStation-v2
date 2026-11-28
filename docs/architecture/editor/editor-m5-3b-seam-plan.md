@@ -90,7 +90,19 @@ pub trait EditorGateway {
 
 1. **F/E 不是"先换类型"的一步**：新 model/css 里没有 `ResultPlacement` / `RunOptions` / `TxAction` / `ScriptRequest` 对应物（`ResultPlacement` 的语义今天还没落进新结果通道）。这些引用只出现在以旧执行端口为被测对象的真库集成套件（`editor_exec_real.rs` 1604 行 / 3 条 test，另有 3 个联邦套件各 2–3 行），**要么等新执行通道与结果交付落地后改写，要么删掉**；删掉即违背 b3 判据"测试数不减"。
 2. **src 侧没有可独立替换的类别**：A 类要新数据面（文档清单 / 结果条目）、C 类要 16 个端口实现 + 生产装配、B 类要新面板挂载与命令监听、D 类要 `persist`/`mode` 的新家。四类都指向同一前提——**`Ports` 落地并且 gateway 真的装进 `main.rs`**。
-3. 因此下一步不是 F，而是 **C 类的第一批真端口**（可独立验证、不需要结果通道）：`project` / `files` / `connections` / `metadata` 四口先接真实数据源，随后 `WorkbenchView::shared()` + `main.rs` 注入，让插座在真实运行时插上；A/D/B 与 tests 改造排在其后。
+3. 因此下一步不是 F，而是 **C 类的第一批真端口**（可独立验证、不需要结果通道）：`project` / `files` / `connections` 三口先接真实数据源，随后 `WorkbenchView::shared()` + `main.rs` 注入，让插座在真实运行时插上；A/D/B 与 tests 改造排在其后。
+
+**C 类第一批已落地（`440c86d8`，2026-11-28）**：
+
+| 口 | 实现 | 真数据源 | 已知缺口 |
+| --- | --- | --- | --- |
+| `ConnectionPort` | `WorkbenchConnections`（`crates/app/src/editor_ports/connections.rs`） | `Shared.connections` 快照；建连走 `nav_runtime::connect_entry(id, project_root)` | 无（建连后回写快照 `connected`，与导航同口径） |
+| `FilePort` | `DiskFiles`（`files.rs`） | 磁盘；`read` = BOM → 严格 UTF-8 → GBK，`write` = 同目录临时文件 + `rename` | **保存统一 UTF-8 无 BOM**：GBK 打开的文件保存后转码（旧实现按文档级 `SaveFormat` 回写原编码）；要补需把编码进 `DocSpec`/`Doc`（A 类） |
+| `ProjectPort` | `WorkbenchProject`（`project.rs`） | `shared.project_root()`；只读位读 `project_ui.borrow().read_only` | 无 |
+
+口径改写（**冻结面追认偏离第 7 条**）：七个端口 trait 去掉 `Send + Sync`——宿主 `Shared` 是 `Rc`/`RefCell`，services 本就以 `Rc<dyn EnvPort>` / `Rc<dyn ProjectPort>` / `Rc<dyn HistoryPort>` 持有；唯一真实跨线程点是 `ConnectionExecutor` 的 `is_connected` 门控，改为**上移提交侧**（`EditorAdapter::run_all` 新增 `RunError::NotConnected`），`ConnectionExecutor::new` 不再收 `connections`。
+
+**C 类第二批（未开工）**：`metadata`（缓存源待核）/ `env`（脚本环境新家待定）/ `kernel`（今天无内核管理）/ `history`（引擎 `history_store` 写入时机与去重口径待核）。四口齐后才装配 `Ports` 并注入 `main.rs`。
 
 **未决（原第 2 条作废，换成真问题）**：`editor_exec_real.rs` 这类"真库执行回归"在新栈里归谁——① 新执行通道落地后改写成走 `EditorGateway` + 新结果通道（保覆盖，成本高）；② 随旧 crate 一起退役，真库覆盖记入 M7 待补清单（成本低，覆盖缺口要写进台账）。
 
@@ -102,6 +114,7 @@ pub trait EditorGateway {
 
 ## 5. 本轮验证
 
-- `cargo check -p rds-workbench --offline -j 1`：通过（`rds-workbench` 重编译，无新增告警）。
-- `cargo test -p rds-workbench --lib --offline -j 1 editor_seam`：6 passed。
-- `pwsh -NoProfile -File tools/editor-gates.ps1`：8/8 PASS（文件数见台账）。
+- （b1）`cargo check -p rds-workbench --offline -j 1`：通过（`rds-workbench` 重编译，无新增告警）；`cargo test -p rds-workbench --lib --offline -j 1 editor_seam`：6 passed。
+- （b2）`cargo test -p rds-app -j 1 --offline`：9 + 15 + 6 + 6 passed；`cargo test -p rds-workbench --lib --offline -j 1`：234 passed。
+- （b3 C 类第一批）`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 6 + 9 + 6 passed**（新增 `editor_ports` 套 9 条）；`cargo test -p rds-editor-services -j 1 --offline -- --test-threads=1`：**191 passed / 22 套**；反证：`dialect_of` 兜底改成 `Some("ansi")` → 方言那条单红，还原后 9 passed。
+- `pwsh -NoProfile -File tools/editor-gates.ps1`：8/8 PASS（155 文件）。
