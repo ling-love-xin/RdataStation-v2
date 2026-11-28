@@ -1088,6 +1088,57 @@ fn row_json_and_insert_follow_the_view_order() {
     assert_eq!(grid.row_insert_text(0), "");
 }
 
+/// 【C8c】右击复制按真值走：字符串 `"NULL"` 在位图里不是 NULL 时，JSON 给引号串、INSERT 给 `'NULL'`
+///
+/// 同一份结果两行第 2 列展示文本完全一样（都是 `NULL`），真值一个是 `Value::Null`、
+/// 一个是 `Value::Text("NULL")`——复制出来的两种文本必须不同，否则拷回去就失真。
+#[test]
+fn row_copy_prefers_the_null_bitmap_over_the_cell_text() {
+    let mut grid = grid_with(&[&["1", "NULL"], &["2", "NULL"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            ::shared::Value::Text("1".to_string()),
+            ::shared::Value::Null,
+        ],
+        vec![
+            ::shared::Value::Text("2".to_string()),
+            ::shared::Value::Text("NULL".to_string()),
+        ],
+    ]));
+    grid.set_result_table(Some("orders".to_string()));
+
+    assert_eq!(grid.row_json_text(0), "{\n  \"id\": \"1\",\n  \"name\": null\n}");
+    assert_eq!(
+        grid.row_json_text(1),
+        "{\n  \"id\": \"2\",\n  \"name\": \"NULL\"\n}",
+        "字符串 \"NULL\" 复制成 JSON 时还是字符串"
+    );
+    assert_eq!(
+        grid.row_insert_text(1),
+        "INSERT INTO orders (id, name) VALUES (2, 'NULL');"
+    );
+}
+
+/// 【C8c】`set_nulls` 与 `set_data` 的时序：换数据必须把上一份位图清掉，不套到新行上
+#[test]
+fn set_data_drops_the_previous_null_bitmap() {
+    let mut grid = grid_with(&[&["1", "NULL"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[vec![
+        ::shared::Value::Text("1".to_string()),
+        ::shared::Value::Text("NULL".to_string()),
+    ]]));
+    assert!(!grid.is_null(0, 1, "NULL"), "位图说这是字符串");
+    grid.set_data(
+        vec!["id".to_string(), "name".to_string()],
+        vec![vec!["9".to_string(), "NULL".to_string()]],
+    );
+    assert!(
+        !grid.nulls().is_exact(),
+        "换了一批行，上一份的位图不能跟过来"
+    );
+    assert!(grid.is_null(0, 1, "NULL"), "退化档退回文本判据");
+}
+
 /// 【B15】冻结列：切换、换数据时清空（列都换了一批，旧列号没意义）
 #[test]
 fn freezing_columns_toggles_and_resets_with_data() {

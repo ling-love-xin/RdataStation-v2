@@ -126,6 +126,38 @@ impl NullBits {
         }
     }
 
+    /// 列序置换：`perm[i]` = 新第 `i` 列原来在第几列（与 `rows` 同一套置换）
+    ///
+    /// 结果网格支持持久化列序（用户拖列序，存的是列名序，应用时把 `columns` / `rows`
+    /// 一起重排）。位图的列维必须跟着重排，否则第 2 列的 NULL 会算到第 1 列头上。
+    ///
+    /// - `Unknown` → 原样 `Unknown`（没有真值就没有要搬的位）；
+    /// - 置换长度与形状不符 / 下标越界 → `Unknown`（宁可退回文本判据，也不给一份错位的位图）；
+    /// - 越界格子按「不是 NULL」补（行比列短的历史口径，这些格子的真值本来就不存在）。
+    pub fn permute_columns(&self, perm: &[usize]) -> Self {
+        let Self::Exact { cols, bits } = self else {
+            return Self::Unknown;
+        };
+        if *cols == 0 || perm.len() != *cols {
+            return Self::Unknown;
+        }
+        if perm.iter().any(|at| *at >= *cols) {
+            return Self::Unknown;
+        }
+        let rows = bits.len() / cols;
+        let mut out = Vec::with_capacity(bits.len());
+        for row in 0..rows {
+            let base = row * *cols;
+            for at in perm {
+                out.push(bits.get(base + *at).copied().unwrap_or(false));
+            }
+        }
+        Self::Exact {
+            cols: *cols,
+            bits: Arc::from(out),
+        }
+    }
+
     /// 第 `row` 行第 `col` 列是不是 NULL
     ///
     /// - `Exact` 且在形状内 → validity 位；
@@ -227,6 +259,41 @@ mod tests {
         );
         assert!(!bits.is_null(2, 0, "z"));
         assert!(bits.is_null(2, 1, NULL_TEXT), "第 2 批：Arrow null");
+    }
+
+    #[test]
+    fn permute_columns_moves_the_bits_with_the_column_reorder() {
+        // 两行三列：真 NULL 在 (0,0) 与 (1,2)
+        let rows = vec![
+            vec![Value::Null, text("a"), text("b")],
+            vec![text("c"), text("d"), Value::Null],
+        ];
+        let bits = NullBits::from_values(&rows);
+        // 把第 1、2 列换到前面（perm = 列名序应用后的新列 ← 旧列）
+        let permuted = bits.permute_columns(&[1, 2, 0]);
+        assert_eq!(permuted.shape(), Some((2, 3)));
+        assert!(
+            !permuted.is_null(0, 1, NULL_TEXT),
+            "旧的第 2 列（文本 b）搬到新第 2 列，不是 NULL"
+        );
+        assert!(permuted.is_null(0, 2, NULL_TEXT), "旧的第 1 列（真 NULL）搬到新第 3 列");
+        // perm = [1,2,0]：新 0 ← 旧 1、新 1 ← 旧 2、新 2 ← 旧 0，所以第 2 行的 NULL 在新第 2 列
+        assert!(permuted.is_null(1, 1, NULL_TEXT), "第 2 行的真 NULL 搬到新第 2 列");
+    }
+
+    #[test]
+    fn permute_refuses_bad_shapes_and_keeps_unknown_unknown() {
+        let bits = NullBits::from_values(&[vec![Value::Null, text("a")]]);
+        // 长度不符（少一列）/ 下标越界：一律 Unknown，不给错位的位图
+        assert!(!bits.permute_columns(&[0]).is_exact(), "置换长度必须等于列数");
+        assert!(!bits.permute_columns(&[0, 5]).is_exact(), "下标越界就是坏置换");
+        // 退化档不会凭空变出真值
+        assert!(!NullBits::Unknown.permute_columns(&[0, 1]).is_exact());
+        // 恒等置换：真值原样
+        let same = bits.permute_columns(&[0, 1]);
+        assert!(same.is_exact());
+        assert!(same.is_null(0, 0, NULL_TEXT));
+        assert!(!same.is_null(0, 1, NULL_TEXT));
     }
 
     #[test]

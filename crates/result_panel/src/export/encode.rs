@@ -229,23 +229,22 @@ pub(crate) fn value_to_json(value: &str) -> String {
 /// 单元格口径与 [`encode_json`] 完全一致（真 NULL → `null`、其余字符串），
 /// 只是不包数组：一行就是一个对象，贴给接口 / 存配置时不用再剥一层。
 ///
-/// `truth = None` 时按文本判据（历史行为）；有 `RowTruth` 的调用方要传进来。
-pub(crate) fn row_to_json(
-    columns: &[String],
-    row: &[String],
-    truth: Option<RowTruth<'_>>,
-) -> String {
+/// `is_null = None` 时按文本判据（历史行为 / CSV 一类没有真值来源的行）；
+/// `Some(flags)` 时逐列按真值——`flags[i]` 对应 `columns[i]`，长度不足的列退回文本判据。
+pub(crate) fn row_to_json(columns: &[String], row: &[String], is_null: Option<&[bool]>) -> String {
     let mut text = String::from("{");
     for (col_ix, column) in columns.iter().enumerate() {
         if col_ix > 0 {
             text.push(',');
         }
         let cell = row.get(col_ix).map(String::as_str);
-        let is_null = truth.map_or_else(|| is_null_cell(cell), |t| t.is_null(col_ix, cell));
+        let null = is_null
+            .and_then(|flags| flags.get(col_ix).copied())
+            .unwrap_or_else(|| is_null_cell(cell));
         text.push_str(&format!(
             "\n  {}: {}",
             json_string(column),
-            json_value(cell, is_null)
+            json_value(cell, null)
         ));
     }
     text.push_str("\n}");
@@ -261,7 +260,7 @@ pub(crate) fn row_to_insert(
     table: &str,
     columns: &[String],
     row: &[String],
-    truth: Option<RowTruth<'_>>,
+    is_null: Option<&[bool]>,
 ) -> String {
     let columns = columns
         .iter()
@@ -272,11 +271,10 @@ pub(crate) fn row_to_insert(
         .iter()
         .enumerate()
         .map(|(col_ix, value)| {
-            let is_null = truth.map_or_else(
-                || is_null_cell(Some(value)),
-                |t| t.is_null(col_ix, Some(value)),
-            );
-            cell_literal(Some(value), is_null)
+            let null = is_null
+                .and_then(|flags| flags.get(col_ix).copied())
+                .unwrap_or_else(|| is_null_cell(Some(value)));
+            cell_literal(Some(value), null)
         })
         .collect::<Vec<_>>()
         .join(", ");

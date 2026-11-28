@@ -894,6 +894,31 @@ fn reorder_keeps_only_matching_columns() {
     assert_eq!(out_rows, vec![vec!["1".to_string(), "2".to_string()]]);
 }
 
+/// 【C8c】`order_perm` 与 [`reorder_by`] 必须是同一套置换：列 / 行搬到哪，位图的列维就搬到哪
+#[test]
+fn order_perm_lines_up_with_the_reordered_rows() {
+    let order = vec!["b".to_string(), "a".to_string()];
+    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let rows = vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]];
+
+    // `NULL` 真值只标在第 1 列（a）；重排成 [b, a, c] 后它必须落到第 2 列
+    let bits = ::shared::NullBits::from_values(&[vec![
+        ::shared::Value::Null,
+        ::shared::Value::Text("2".to_string()),
+        ::shared::Value::Text("3".to_string()),
+    ]]);
+    let perm = super::order_perm(&order, &columns);
+    let (out_columns, out_rows) = reorder_by(&order, columns.clone(), rows.clone());
+    let moved = bits.permute_columns(&perm);
+
+    assert_eq!(perm, vec![1, 0, 2]);
+    // 置换后的位图逐列对得上重排后的列：列 b（文本 "2"）不 NULL，列 a（真 NULL）是 NULL
+    assert_eq!(out_columns, vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+    assert!(!moved.is_null(0, 0, out_rows[0][0].as_str()));
+    assert!(moved.is_null(0, 1, out_rows[0][1].as_str()));
+    assert!(!moved.is_null(0, 2, out_rows[0][2].as_str()));
+}
+
 /// 【2026-10-29】结果集 UI 渲染断言（gpui-kit 测试框架 `TestAppContext` /
 /// `TestWindowExt` / `VisualTestContext::debug_bounds`）：渲染**真实面板**（非纯函数），
 /// 断言本轮微调的关键 UI 元素存在且可见——**防回退**：
@@ -6387,6 +6412,7 @@ fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
             vec!["2".to_string(), "20".to_string()],
         ],
         column_types: vec![None, None],
+        nulls: ::shared::NullBits::Unknown,
         table: None,
         annotations: vec![None, None],
         fact: None,

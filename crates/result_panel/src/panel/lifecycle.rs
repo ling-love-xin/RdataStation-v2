@@ -947,8 +947,13 @@ impl ResultPanel {
             match input.grid {
                 Some(payload) => {
                     // 【结果集 #296】先按持久化列名序重排（空 = 默认序，原样直通）
+                    // 【C8c】位图的列维要跟着同一套置换搬（先算置换，列 / 行随后被移走）
+                    let perm = super::order_perm(&self.column_order, &payload.columns);
+                    let nulls = payload.nulls.permute_columns(&perm);
                     let (columns, rows) = self.apply_column_order(payload.columns, payload.rows);
                     state.delegate_mut().set_data(columns, rows);
+                    // 【C8c】NULL 真值：与类型 / 注释同一时序（在 set_data 之后）
+                    state.delegate_mut().set_nulls(nulls);
                     // 【P1-3】持久化列宽**在 set_data（清空列宽表）之后**回填：按列名对，
                     // 对不上的列跳过（结果换了表 / 列名变了就回默认档）
                     let widths = self.column_widths.clone();

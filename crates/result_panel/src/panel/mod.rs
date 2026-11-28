@@ -39,6 +39,8 @@ pub const RESULT_PANEL_CONTEXT: &str = "editor-result-panel";
 // —— crate 内部顶层辅助（tests 以 use super::X 定位；生产编译不引用故整体 cfg(test)）——
 #[cfg(test)]
 pub(crate) use events::reorder_by;
+// 【C8c】列序置换：生产路径（lifecycle 同步）也要用，所以不进 `cfg(test)`
+pub(crate) use events::order_perm;
 #[cfg(test)]
 pub(crate) use sidebars::{
     clamp_right_sidebar_height, clamp_right_sidebar_width, next_right_edge_state,

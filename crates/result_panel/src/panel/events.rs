@@ -3680,6 +3680,33 @@ pub(crate) fn state_label(sql: &str) -> String {
 /// 【结果集 #296】按持久化列名序重排一份新结果的列与行（纯函数，测试直接覆盖）：
 /// 列名匹配（保留持久化序），未匹配列按数据序附加末尾——用户拖过的列还在就保持，
 /// 新列不猜。空 `order` = 默认序，原样直通。
+/// 持久化列序折算成**置换**：`perm[i]` = 重排后第 `i` 列在原列里是第几列
+///
+/// 与 [`reorder_by`] 同一套匹配口径（列名匹配 / 重复名只认第一次出现 / 未匹配列按数据序
+/// 收到末尾）。`order` 为空 = 恒等。列序重排会同时搬 `rows` 的格子，**NULL 位图的列维
+/// 也必须跟着搬**（[`shared::NullBits::permute_columns`]），否则第 2 列的真值会算到第 1 列。
+pub(crate) fn order_perm(order: &[String], columns: &[String]) -> Vec<usize> {
+    if order.is_empty() {
+        return (0..columns.len()).collect();
+    }
+    let mut ordered: Vec<&String> = Vec::new();
+    for column in order {
+        if columns.contains(column) && !ordered.iter().any(|c| *c == column) {
+            ordered.push(column);
+        }
+    }
+    let mut perm: Vec<usize> = ordered
+        .iter()
+        .filter_map(|column| columns.iter().position(|c| c == *column))
+        .collect();
+    for (at, column) in columns.iter().enumerate() {
+        if !order.contains(column) {
+            perm.push(at);
+        }
+    }
+    perm
+}
+
 pub(crate) fn reorder_by(
     order: &[String],
     columns: Vec<String>,

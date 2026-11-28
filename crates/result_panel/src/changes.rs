@@ -318,6 +318,7 @@ pub fn commit_updates_rows(
     key: &RowKey,
     columns: &[String],
     rows: &[Vec<String>],
+    nulls: Option<&::shared::NullBits>,
     pending_by_row: &BTreeMap<usize, Vec<&CellChange>>,
 ) -> Result<CommitUpdates, String> {
     if pending_by_row.is_empty() {
@@ -331,14 +332,22 @@ pub fn commit_updates_rows(
     })?;
 
     let target = quote_ident(table);
+    // 【C8c】这一格是不是 NULL：有真值位图（`nulls` + 数据行号）就只读位图，
+    // 没有（`None`，如测试 / 手工组装）才退回文本判据。缺格（`None`）一律按 NULL：
+    // 那一格确实没有值可写。
+    let is_null_at = |row: usize, ix: usize, cell: Option<&str>| match (nulls, cell) {
+        (_, None) => true,
+        (None, Some(text)) => is_null_cell(Some(text)),
+        (Some(bits), Some(text)) => bits.is_null(row, ix, text),
+    };
     let mut lines = Vec::with_capacity(pending_by_row.len());
     let mut per_line = Vec::with_capacity(pending_by_row.len());
     let mut skipped = 0usize;
     for (row, changes) in pending_by_row {
         // 键列原值：从数据行取（键列下标在结果列里；行比列短 / 缺格按 NULL 处理）
-        let key_missing = key_ix
-            .iter()
-            .any(|ix| is_null_cell(rows.get(*row).and_then(|r| r.get(*ix)).map(String::as_str)));
+        let key_missing = key_ix.iter().any(|ix| {
+            is_null_at(*row, *ix, rows.get(*row).and_then(|r| r.get(*ix)).map(String::as_str))
+        });
         if key_missing {
             skipped += 1;
             continue;
@@ -366,11 +375,11 @@ pub fn commit_updates_rows(
         let predicate = key_ix
             .iter()
             .map(|ix| {
-                let value = rows[*row][*ix].as_str();
+                let value = rows[*row].get(*ix).map(String::as_str);
                 format!(
                     "{} = {}",
                     quote_ident(&columns[*ix]),
-                    cell_literal(Some(value), is_null_cell(Some(value)))
+                    cell_literal(value, is_null_at(*row, *ix, value))
                 )
             })
             .collect::<Vec<_>>()
@@ -473,7 +482,7 @@ mod tests {
         set.upsert(change(0, 2, "3.5", "3.0"));
         set.upsert(change(1, 2, "2.0", "1.8"));
         let by_row = set.pending_by_row();
-        let updates = commit_updates_rows("fruit", &key, &columns, &rows, &by_row).unwrap();
+        let updates = commit_updates_rows("fruit", &key, &columns, &rows, None, &by_row).unwrap();
         assert_eq!(updates.skipped, 0);
         assert!(
             updates
@@ -495,6 +504,37 @@ mod tests {
         );
     }
 
+    /// 【C8c】键值是**字符串** `'NULL'`（位图说不是 NULL）时：照常生成 UPDATE，
+    /// 不能按旧文本判据当成 NULL 跳过 / 写 `IS NULL`
+    #[test]
+    fn commit_updates_rows_trusts_the_bitmap_over_the_text() {
+        use ::shared::Value;
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string()];
+        // 两行展示文本完全一样：第 1 行键是真 NULL，第 2 行键是字符串 "NULL"
+        let rows = vec![
+            vec!["NULL".to_string(), "甲".to_string()],
+            vec!["NULL".to_string(), "乙".to_string()],
+        ];
+        let nulls = ::shared::NullBits::from_values(&[
+            vec![Value::Null, Value::Text("甲".to_string())],
+            vec![Value::Text("NULL".to_string()), Value::Text("乙".to_string())],
+        ]);
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 1, "甲", "甲2"));
+        set.upsert(change(1, 1, "乙", "乙2"));
+        let by_row = set.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, Some(&nulls), &by_row).unwrap();
+        assert_eq!(updates.skipped, 1, "只有真 NULL 的键被跳过");
+        assert!(
+            updates.sql.contains("WHERE id = 'NULL';"),
+            "字符串 'NULL' 作为键值要带引号：{}",
+            updates.sql
+        );
+        assert!(!updates.sql.contains("id = NULL"), "不许把字符串写成裸关键字");
+        assert_eq!(updates.per_line, vec![(1, vec![1])], "只剩第 2 行");
+    }
+
     #[test]
     fn commit_updates_rows_skips_null_key() {
         let key = RowKey::single("id");
@@ -507,7 +547,7 @@ mod tests {
         set.upsert(change(0, 1, "无名", "改名"));
         set.upsert(change(1, 1, "有号", "改名2"));
         let by_row = set.pending_by_row();
-        let updates = commit_updates_rows("t", &key, &columns, &rows, &by_row).unwrap();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
         assert_eq!(updates.skipped, 1);
         assert!(!updates.sql.contains("id = NULL"));
         assert!(updates.sql.contains("WHERE id = 2"));
@@ -523,7 +563,7 @@ mod tests {
         let mut set = ChangeSet::new();
         set.upsert(change(0, 0, "无名", "改名"));
         let by_row = set.pending_by_row();
-        let err = commit_updates_rows("t", &key, &columns, &rows, &by_row).unwrap_err();
+        let err = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap_err();
         assert!(err.contains("键列 id 不在结果列里"));
     }
 
@@ -533,7 +573,7 @@ mod tests {
         let columns = vec!["id".to_string(), "name".to_string()];
         let rows = vec![vec!["1".to_string(), "a".to_string()]];
         let by_row = BTreeMap::new();
-        let err = commit_updates_rows("t", &key, &columns, &rows, &by_row).unwrap_err();
+        let err = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap_err();
         assert!(err.contains("没有待提交的变更"));
     }
 

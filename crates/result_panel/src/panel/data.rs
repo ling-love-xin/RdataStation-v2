@@ -117,6 +117,8 @@ impl SavedFilterSetting {
 pub struct GridPayload {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// 【C8c】每格 NULL 真值（`Unknown` = 没有真值，网格退回文本判据）
+    pub nulls: shared::NullBits,
     pub column_types: Vec<Option<crate::store::ColumnType>>,
     pub table: Option<String>,
     pub annotations: Vec<Option<ColumnAnnotation>>,

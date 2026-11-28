@@ -465,6 +465,24 @@ impl ResultGridDelegate {
         }
     }
 
+    /// 【C8c】一底层行在**可见列**上的 NULL 真值（与 [`Self::visible_column_names`] 同序）
+    ///
+    /// 真值档读位图（字符串 `"NULL"` 不是 NULL）；退化档退回文本判据（`NullBits::is_null`
+    /// 自带回落）。右击「复制整行为 JSON / INSERT」拿它与列名 / 值一并对齐。
+    pub(crate) fn visible_null_flags(&self, data_ix: usize) -> Vec<bool> {
+        let row = self.rows.get(data_ix);
+        (0..self.columns.len())
+            .filter(|d| !self.is_hidden_column(*d))
+            .map(|d| {
+                let text = row
+                    .and_then(|cells| cells.get(d))
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                self.nulls.is_null(data_ix, d, text)
+            })
+            .collect()
+    }
+
     /// 【P2】可见列名（隐藏列不参与整行 JSON / INSERT）
     pub(crate) fn visible_column_names(&self) -> Vec<String> {
         (0..self.columns.len())
@@ -488,12 +506,16 @@ impl ResultGridDelegate {
                 return String::new();
             }
         }
-        // 真值（NULL 位图）还没有随 delegate 走（C8c），这里先按文本判据；
-        // 位图接进来之后要传 `Some(RowTruth::new(&nulls, data_ix))`
+        // 【C8c】真值随 delegate 走：底层行有真值位图就逐列算（隐藏列不参与，与列序同源）；
+        // 本地行没有真值来源，退回文本判据（`None`）
+        let flags = match reference {
+            RowRef::Data(data_ix) => Some(self.visible_null_flags(data_ix)),
+            _ => None,
+        };
         crate::export::row_to_json(
             &self.visible_column_names(),
             &self.visible_row_values(reference),
-            None,
+            flags.as_deref(),
         )
     }
 
@@ -517,12 +539,13 @@ impl ResultGridDelegate {
         let Some(table) = self.result_table.as_deref() else {
             return String::new();
         };
-        // 同上：真值位图待 C8c 随 delegate 接进来
+        // 【C8c】同上：底层行按位图逐列算，缺真值时退回文本判据
+        let flags = self.visible_null_flags(data_ix);
         crate::export::row_to_insert(
             table,
             &self.visible_column_names(),
             &self.visible_row_values(RowRef::Data(data_ix)),
-            None,
+            Some(&flags),
         )
     }
 

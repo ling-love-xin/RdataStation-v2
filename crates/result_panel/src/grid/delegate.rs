@@ -176,6 +176,11 @@ pub struct ResultGridDelegate {
     /// 的列名匹配会是 O(n²)）。
     pub(crate) order_cache: Vec<usize>,
     pub(crate) rows: Vec<Vec<String>>,
+    /// 【C8c】每格 NULL 真值（与 `rows` 同一份形状；`Unknown` = 没有真值，按文本判据）
+    ///
+    /// `set_data` 会清成 `Unknown`（与类型 / 注释同一条时序）：面板在它之后紧跟
+    /// [`Self::set_nulls`]。漏给 = 退回历史文本判据，绝不把上一份的位图套到新数据上。
+    pub(crate) nulls: shared::NullBits,
     /// 【D10-3】`rows` 里唯一那行是「空态占位行」而不是真数据。
     ///
     /// `set_data` 在「0 行 + 有列」时塞一行全空行撑起表头（见那里的注释），
@@ -864,6 +869,8 @@ impl ResultGridDelegate {
         // 类型是**这一份结果自己的**：先把上一份的清掉，等面板紧跟着给新的一份
         // （漏给就是“没类型”，不会错套到新数据上）
         self.column_types.clear();
+        // 【C8c】NULL 真值同理：换一批行 = 位图形状也换了（不套上一份的位图到新数据）
+        self.nulls = shared::NullBits::Unknown;
         // 【P1】注释同理（面板随后紧跟 set_column_annotations；漏给 = 表头只画列名）
         self.column_annotations.clear();
         // 【A9】来源表名同理（面板随后紧跟 set_result_table；漏给 = 不摆 INSERT 项）
@@ -878,6 +885,28 @@ impl ResultGridDelegate {
         self.rebuild_view_rows();
         // 【文本视图】换数据 = 文本输出失效（行数 / 列数可能没变但内容变了）
         *self.text_cache.borrow_mut() = None;
+    }
+
+    /// 【C8c】同步每格 NULL 真值（与 `set_data` 同一次同步里、在它之后调）
+    ///
+    /// 位图按 `rows` 的行 / 列序索引（数据行序 = 结果行序；列序若被持久化列序重排过，
+    /// 调用方必须先 `NullBits::permute_columns` 换成同一套列序再给）。
+    /// 与 [`Self::set_column_types`] 同款时序：`set_data` 清掉上一份，面板紧跟给新的一份。
+    pub fn set_nulls(&mut self, nulls: shared::NullBits) {
+        self.nulls = nulls;
+    }
+
+    /// 【C8c】网格里第 `data_row` 行第 `col` 列是不是 NULL
+    ///
+    /// 真值档读位图（字符串 `"NULL"` 不是 NULL）；退化档退回「文本 == `NULL`」。
+    /// 越界 / 缺格一律不 panic，退回文本判据（`NullBits::is_null` 自带）。
+    pub fn is_null(&self, data_row: usize, col: usize, text: &str) -> bool {
+        self.nulls.is_null(data_row, col, text)
+    }
+
+    /// 【C8c】真值位图（只读；右击复制 / 文本视图按行号查它）
+    pub fn nulls(&self) -> &shared::NullBits {
+        &self.nulls
     }
 
     /// 同步每列的类型（**与 `set_data` 同一次同步里、在它之后调**）

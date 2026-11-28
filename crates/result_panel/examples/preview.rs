@@ -150,6 +150,8 @@ fn demo_payload() -> GridPayload {
     GridPayload {
         columns,
         rows,
+        // 演示数据里没有真值来源：网格按文本判据画 NULL
+        nulls: ::shared::NullBits::Unknown,
         column_types: vec![
             Some(ColumnType::parse("bigint")),
             Some(ColumnType::parse("text")),
