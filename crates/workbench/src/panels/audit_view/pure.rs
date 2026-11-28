@@ -128,7 +128,10 @@ pub struct AuditRequest {
 /// 面板里的一行
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditRowView {
+    /// 一行摘要（明细截到 60 字符，详见 `detail`）
     pub text: String,
+    /// 完整明细（不截断：展开后才看，语句审计这里就是整条 SQL）
+    pub detail: String,
     /// 需要醒目提示（拦截 / 待确认 / 重连耗尽 / Warn 以上）
     pub alert: bool,
 }
@@ -170,6 +173,8 @@ pub struct AuditState {
     keyword_input: String,
     /// 已生效的过滤词（回车/点搜索才提交；已 trim，空串 = 无过滤）
     applied_keyword: String,
+    /// 展开看明细的行下标（同时只展开一行；换页/换桶/重读后必须复位）
+    expanded: Option<usize>,
 }
 
 impl Default for AuditState {
@@ -184,6 +189,7 @@ impl Default for AuditState {
             pending_new: false,
             keyword_input: String::new(),
             applied_keyword: String::new(),
+            expanded: None,
         }
     }
 }
@@ -212,6 +218,8 @@ impl AuditState {
                 self.data = page;
                 self.loaded_version = version;
                 self.pending_new = false;
+                // 内容换了：旧下标指向的是另一条事件，展开状态必须复位
+                self.expanded = None;
                 true
             }
             Err(reason) => {
@@ -220,6 +228,7 @@ impl AuditState {
                 self.data = AuditPageView::default();
                 // 失败不记版本：下一拍仍会重试，不会把"没读成"当成"已是最新"
                 self.pending_new = false;
+                self.expanded = None;
                 true
             }
         }
@@ -318,6 +327,32 @@ impl AuditState {
         self.refresh(port)
     }
 
+    /// 展开/收起某一行的明细（同时只展开一行：点第二行就换过去，再点同行走收起）
+    ///
+    /// 越界下标（已经翻页但点击落在旧行）空转：别把 `Some(9)` 留在只有 3 行的页上。
+    pub fn toggle_row(&mut self, index: usize) -> bool {
+        if index >= self.data.rows.len() {
+            return false;
+        }
+        self.expanded = if self.expanded == Some(index) {
+            None
+        } else {
+            Some(index)
+        };
+        true
+    }
+
+    /// 当前展开的行（`None` = 都不展开）
+    pub fn expanded(&self) -> Option<usize> {
+        self.expanded.filter(|i| *i < self.data.rows.len())
+    }
+
+    /// 展开行的完整明细（语句审计这里是整条 SQL，不截断）
+    pub fn expanded_detail(&self) -> Option<&str> {
+        let index = self.expanded()?;
+        self.data.rows.get(index).map(|row| row.detail.as_str())
+    }
+
     /// 切桶：回到第 1 页再读；切到当前桶是空转（不重复读盘）
     pub fn select_bucket(&mut self, bucket: BucketTab, port: &dyn AuditPort) -> bool {
         if self.bucket == bucket {
@@ -388,6 +423,7 @@ mod tests {
         AuditPageView {
             rows: vec![AuditRowView {
                 text: format!("第 {page} 页的一行"),
+                detail: format!("第 {page} 页完整明细"),
                 alert: false,
             }],
             total,
@@ -787,8 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn bucket_switch_keeps_the_active_filter() {
-        let port = FakePort::new(vec![
+    fn bucket_switch_keeps_the_active_filter() {        let port = FakePort::new(vec![
             Ok(page(120, 1, 3)),
             Ok(page(4, 1, 1)),
             Ok(page(7, 1, 1)),
@@ -805,5 +840,116 @@ mod tests {
             "切桶不能把用户的筛选词丢掉（同一事件名在三个通道都可能出现）"
         );
         assert_eq!(seen[2].page, 1);
+    }
+
+    // ---- 展开明细（C6j）：摘要被截，全文只有一个出口 ----
+
+    fn rows_page(rows: &[(&str, &str)], total: u32) -> AuditPageView {
+        AuditPageView {
+            rows: rows
+                .iter()
+                .map(|(text, detail)| AuditRowView {
+                    text: text.to_string(),
+                    detail: detail.to_string(),
+                    alert: false,
+                })
+                .collect(),
+            total,
+            page: 1,
+            total_pages: 1,
+        }
+    }
+
+    #[test]
+    fn expanding_a_row_shows_the_full_detail_that_the_summary_trimmed() {
+        let long = "SELECT id, name, email FROM customers WHERE tenant = 'prod' AND created_at > now() - interval '7 days' ORDER BY id".to_string();
+        let trimmed = trim_chars(&long, 60);
+        assert_ne!(trimmed, long, "前提：摘要确实被截了");
+        let port = FakePort::new(vec![Ok(rows_page(&[("摘要行", long.as_str())], 1))]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+
+        assert_eq!(state.expanded(), None);
+        assert_eq!(state.expanded_detail(), None);
+        assert!(state.toggle_row(0));
+        assert_eq!(state.expanded(), Some(0));
+        assert_eq!(
+            state.expanded_detail(),
+            Some(long.as_str()),
+            "展开必须给未截断的全文（摘要里的省略号不是事实全部）"
+        );
+        // 再点同一行：收起
+        assert!(state.toggle_row(0));
+        assert_eq!(state.expanded(), None);
+        assert_eq!(state.expanded_detail(), None);
+    }
+
+    #[test]
+    fn only_one_row_is_expanded_and_clicking_another_moves_it() {
+        let port = FakePort::new(vec![Ok(rows_page(&[("a", "da"), ("b", "db")], 2))]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.toggle_row(0));
+        assert!(state.toggle_row(1));
+        assert_eq!(state.expanded(), Some(1), "同时只展开一行");
+        assert_eq!(state.expanded_detail(), Some("db"));
+    }
+
+    #[test]
+    fn toggling_a_row_past_the_page_is_a_noop() {
+        let port = FakePort::new(vec![Ok(rows_page(&[("a", "da")], 1))]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        // 点击落在不存在的行（例如列表刚收缩）：不许留下悬空下标
+        assert!(!state.toggle_row(9));
+        assert_eq!(state.expanded(), None);
+    }
+
+    #[test]
+    fn rereading_the_page_collapses_any_expanded_row() {
+        let port = FakePort::new(vec![
+            Ok(rows_page(&[("a", "da"), ("b", "db")], 2)),
+            // 第二页给 2 行：让 `expanded()` 的越界兜底失效，真正考"复位"这条规则
+            Ok(rows_page(&[("c", "dc"), ("d", "dd")], 2)),
+        ]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.toggle_row(1));
+        assert_eq!(state.expanded_detail(), Some("db"));
+        // 重读后第 1 行是另一条事件：旧下标不能继续"展开"成别人
+        state.refresh(&port);
+        assert_eq!(state.expanded(), None);
+        assert_eq!(state.expanded_detail(), None);
+    }
+
+    #[test]
+    fn paging_also_collapses_the_expansion() {
+        let first = AuditPageView {
+            rows: vec![AuditRowView {
+                text: "a".into(),
+                detail: "da".into(),
+                alert: false,
+            }],
+            total: 2,
+            page: 1,
+            total_pages: 2,
+        };
+        let second = AuditPageView {
+            rows: vec![AuditRowView {
+                text: "b".into(),
+                detail: "db".into(),
+                alert: false,
+            }],
+            total: 2,
+            page: 2,
+            total_pages: 2,
+        };
+        let port = FakePort::new(vec![Ok(first), Ok(second)]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.toggle_row(0));
+        assert_eq!(state.expanded_detail(), Some("da"));
+        assert!(state.next_page(&port));
+        assert_eq!(state.expanded(), None, "翻页后旧行的展开不能跟着走");
     }
 }

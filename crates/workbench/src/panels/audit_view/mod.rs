@@ -50,6 +50,8 @@ impl AuditPort for EngineAuditPort {
                 .iter()
                 .map(|event| AuditRowView {
                     text: event_line(event),
+                    // 摘要被 `event_line` 截到 60 字符；全文走这里，展开才看
+                    detail: event.detail.clone(),
                     alert: event.is_alert,
                 })
                 .collect(),
@@ -209,6 +211,13 @@ impl AuditView {
         }
     }
 
+    /// 点一行：展开/收起该行明细（摘要截断后唯一的全文出口）
+    fn toggle_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.state.toggle_row(index) {
+            cx.notify();
+        }
+    }
+
     /// 外部（面板壳）拿状态做断言/联动
     pub fn state(&self) -> &AuditState {
         &self.state
@@ -360,6 +369,50 @@ impl Render for AuditView {
                 )))
                 .into_any_element()
         } else {
+            let expanded = self.state.expanded();
+            // 逐行建元素：展开行在摘要下面补一块**不截断**的明细
+            let mut row_elements: Vec<AnyElement> = Vec::new();
+            for (index, row) in self.state.data().rows.iter().enumerate() {
+                // 醒目事件（拦截 / 待确认 / 重连耗尽）用 danger 色：一眼能扫到
+                let color = if row.alert { danger } else { foreground };
+                let entity = cx.entity();
+                let is_expanded = expanded == Some(index);
+                let mut label = div()
+                    .id(SharedString::from(format!("audit-row-{index}")))
+                    .px(rems(workbench_shell::ui::PANEL_PADDING))
+                    .py_0p5()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(color)
+                    .debug_selector({
+                        let i = index;
+                        move || format!("audit-row-{i}")
+                    })
+                    .on_click(move |_, _window, app| {
+                        entity.update(app, |view, cx| view.toggle_row(index, cx));
+                    });
+                // 收起时保持单行（末尾省略号即"还有更多，点开看全文"）
+                if !is_expanded {
+                    label = label.text_ellipsis();
+                }
+                row_elements.push(label.child(SharedString::from(row.text.clone())).into_any_element());
+                if is_expanded {
+                    row_elements.push(
+                        div()
+                            .id(SharedString::from(format!("audit-detail-{index}")))
+                            .px(rems(workbench_shell::ui::PANEL_PADDING))
+                            .pb_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .debug_selector({
+                                let i = index;
+                                move || format!("audit-detail-{i}")
+                            })
+                            .child(SharedString::from(row.detail.clone()))
+                            .into_any_element(),
+                    );
+                }
+            }
             div()
                 .id("audit-rows")
                 .v_flex()
@@ -367,25 +420,7 @@ impl Render for AuditView {
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
-                .children(
-                    self.state
-                        .data()
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(index, row)| {
-                            // 醒目事件（拦截 / 待确认 / 重连耗尽）用 danger 色：一眼能扫到
-                            let color = if row.alert { danger } else { foreground };
-                            div()
-                                .id(SharedString::from(format!("audit-row-{index}")))
-                                .px(rems(workbench_shell::ui::PANEL_PADDING))
-                                .py_0p5()
-                                .text_xs()
-                                .text_color(color)
-                                .text_ellipsis()
-                                .child(SharedString::from(row.text.clone()))
-                        }),
-                )
+                .children(row_elements)
                 .into_any_element()
         };
 
