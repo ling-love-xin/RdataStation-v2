@@ -25,7 +25,7 @@ use crate::{
     Transaction,
 };
 use shared::error::{CoreError, DatabaseError};
-use shared::models::{ArrowBatch, QueryResult, Value};
+use shared::models::{format_bytes_hex, ArrowBatch, QueryResult, Value};
 
 /// 连接属性 → 开库动作（纯函数产物，可测）。
 ///
@@ -1632,7 +1632,7 @@ fn sqlite_rows_to_arrow(
                         rusqlite::types::Value::Text(s) => Some(s),
                         // BLOB 在混合列里用 `0x<hex>` 渲染：可逆，且与真实文本 `0x…` 的
                         // 撞车概率远低于裸 hex（裸 hex 与普通字符串完全不可区分）。
-                        rusqlite::types::Value::Blob(b) => Some(format_blob_as_hex(&b)),
+                        rusqlite::types::Value::Blob(b) => Some(format_bytes_hex(&b)),
                     })
                     .collect();
                 Arc::new(StringArray::from(values))
@@ -1683,15 +1683,8 @@ fn format_real(f: f64) -> String {
     }
 }
 
-/// BLOB → `0x<hex>`（小写、无分隔）。混合列里用于把二进制保留成可逆文本。
-fn format_blob_as_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(2 + bytes.len() * 2);
-    out.push_str("0x");
-    for b in bytes {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
+/// BLOB → `0x<hex>`：统一走 `shared::models::format_bytes_hex`，与 `Value::Display`
+/// / `to_json` / 洞察文本化同一套口径（B4b 之前这里有四套写法）。
 
 #[cfg(test)]
 mod tests {
