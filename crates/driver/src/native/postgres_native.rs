@@ -49,6 +49,11 @@ pub struct PostgresNativeDatabase {
     /// 所以 drop 只能留标记，下一次取连接时补一次 `ROLLBACK` 自愈（见
     /// [`heal_leaked_transaction`]）。
     tx_leaked: Arc<AtomicBool>,
+    /// 真取消句柄（A3）：`CancelToken` 走**独立短连接**向服务端发 CancelRequest，
+    /// 服务端据此真正中断正在跑的语句。`from_client*` 构造没有建连过程，拿不到它。
+    cancel_token: Option<tokio_postgres::CancelToken>,
+    /// 取消请求要按建连时**同一款** TLS 连接器再握一次手（tokio-postgres 的接口要求）。
+    tls_connector: Option<native_tls::TlsConnector>,
 }
 
 impl PostgresNativeDatabase {
@@ -67,7 +72,7 @@ impl PostgresNativeDatabase {
         tls_request: Option<&connection::config::TlsRequest>,
     ) -> Result<Self, CoreError> {
         let tls_connector = pg_tls_connector(tls_request)?;
-        let tls = postgres_native_tls::MakeTlsConnector::new(tls_connector);
+        let tls = postgres_native_tls::MakeTlsConnector::new(tls_connector.clone());
 
         let (client, connection) = tokio_postgres::connect(url, tls).await.map_err(|e| {
             CoreError::database(DatabaseError::Driver {
@@ -76,6 +81,9 @@ impl PostgresNativeDatabase {
                 source: e.to_string(),
             })
         })?;
+
+        // 取消句柄必须在建连时取：它带着服务端分配的 backend pid + secret key
+        let cancel_token = client.cancel_token();
 
         // 在后台任务中驱动连接事件循环
         tokio::spawn(async move {
@@ -98,6 +106,8 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
+            cancel_token: Some(cancel_token),
+            tls_connector: Some(tls_connector),
         })
     }
 
@@ -107,6 +117,8 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version: None,
             tx_leaked: Arc::new(AtomicBool::new(false)),
+            cancel_token: None,
+            tls_connector: None,
         }
     }
 
@@ -119,6 +131,8 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
+            cancel_token: None,
+            tls_connector: None,
         }
     }
 }
@@ -716,6 +730,9 @@ impl Database for PostgresNativeDatabase {
         let sql_for_cancel = sql.to_string();
         let client = self.client.clone();
         let leaked = self.tx_leaked.clone();
+        // A3 真取消：句柄与 TLS 连接器都可 Clone，移进 select 的取消分支。
+        let cancel_handle = self.cancel_token.clone();
+        let cancel_connector = self.tls_connector.clone();
 
         tokio::select! {
             result = async move {
@@ -753,6 +770,16 @@ impl Database for PostgresNativeDatabase {
                 build_query_result(&columns, &rows, is_read_only)
             } => result,
             _ = cancel_token.cancelled() => {
+                // A3：**真取消**。`CancelToken` 里带着建连时服务端分配的 backend pid + secret key，
+                // 用一条独立短连接发 CancelRequest，服务端会真的中断正在跑的那条语句。
+                // 失败不升级为返回错误：取消本身就是"尽力而为"，且连接已断/语句已结束时
+                // 服务端也无从回报（tokio-postgres 文档：只有连不上才报错）。
+                if let (Some(handle), Some(connector)) = (cancel_handle, cancel_connector) {
+                    let tls = postgres_native_tls::MakeTlsConnector::new(connector);
+                    if let Err(e) = handle.cancel_query(tls).await {
+                        tracing::warn!(target: "postgres_native", "发送取消请求失败: {}", e);
+                    }
+                }
                 Err(CoreError::database(DatabaseError::Query {
                     sql: sql_for_cancel,
                     reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
