@@ -1,0 +1,166 @@
+# 编辑器重构 M6 切换矩阵（实证盘点）
+
+> 盘点基线：`feat/editor-refactor` @ `a3e1d382`（2026-11-29）
+> 方法：`git grep` 全量计数 + 逐行归类；每条结论都附可复核的位置，没有"大概"。
+
+## 0. 结论先说
+
+M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在工作台里还有
+**src 83 行 / 15 文件、tests 61 行 / 9 文件**，在 `crates/app` 里还有 **3 处真实代码引用**。
+它们分属五类，只有两类能机械替换；真正的工作量集中在两类：
+
+1. **打开 / 关闭 / 身份（37 行）**——换接缝（`open_file` / `mount` / `close` / `save_as`），
+   这批接缝方法 M5 已全部备好，属于"换调用方"。
+2. **17 个 `attach`（`lifecycle.rs:102-183`）**——旧 crate 的 services 挂进旧 `EditorShared`。
+   新栈把同一批能力做成了**端口 + services**（M2/M3 的产出），**数据/服务层基本齐**，
+   缺的是 6 个 **UI/交互件**（见 §3）。
+
+所以"删旧 crate"的真实代价可以用一张表说清：**6 项用户可见能力会暂时消失**，
+而不是"编辑器整个没功能"。
+
+## 1. 引用盘点（实测计数）
+
+| 位置 | 行数 | 文件数 | 内容 |
+|---|---|---|---|
+| `crates/workbench/src` | **83** | 15 | 见 §2 五类 |
+| `crates/workbench/tests` | **61** | 9 | `editor_exec_real` 36、`insight_editor_entry` 9、`editor_session_real` 8、`federation_sources` 2、`oracle_federation` 2、`a11y_roles` 1、`history_editor_entry` 1、`scratchpad_editor_entry` 1、`ui_contract` 1 |
+| `crates/app/src` | **3**（真实代码）+ 8 行口径注释 | 8 | `editor_keys.rs:44`（45 条键位的动作类型）、`main.rs:206/208`（设置页 SQL 格式化预览）、其余 8 行是同源口径注释（`editor_ports/{connections,env,history,kernel,metadata}.rs` 文件头 + `editor_meta_migrate.rs` 哨兵注释 + `editor_keys.rs` 模块边界） |
+| `Cargo.toml` | 2 | 2 | `crates/workbench/Cargo.toml:44`、`crates/app/Cargo.toml:22` |
+
+分布（src 83 行的归类，合计对得上）：
+
+| 类 | 行数 | 主要文件 |
+|---|---|---|
+| A 打开 / 关闭 / 身份 | 37 | `view/lifecycle.rs` 32、`view/workspace.rs` 3、`view/mod.rs` 2 |
+| B services 重导 | 22 | `services/mod.rs` 20、`services/query_history.rs` 1、`services/scratchpad_meta.rs` 1 |
+| C 宿主 trait 实现 | 13 | `components/editor_host.rs` 8、`components/scratchpad_host.rs` 3、`components/project_host.rs` 2（`components/mod.rs` 另有 1 行注释） |
+| D 面板 / 模型重导 | 7 | `panels/mod.rs` 2、`panels/right.rs` 2、`panels/right_tabs.rs` 1、`quick_open/mod.rs` 2 |
+| E 命令监听 | 3 | `view/render.rs` 3 |
+
+## 2. 五类归属与替换目标
+
+### A. 打开 / 关闭 / 身份（37 行）→ 接缝
+
+| 旧位置 | 旧写法 | 新栈对应物 | 状态 |
+|---|---|---|---|
+| `lifecycle.rs:102-108` | `EditorShared::new()` + `OpenRequest::untitled(Sql)` | 接缝 `open_query(sql, run, conn)`；执行通道 `assemble_exec` 已装 | 接缝就绪 |
+| `lifecycle.rs:329` | `editor_panels_for_test() -> Vec<Entity<EditorHostPanel>>` | `EditorGateway::documents()`（`DocumentFace`） | 测试改读口 |
+| `lifecycle.rs:340,365-369` | `persist::open_file` / `resolve_mode(&path)` | `gateway.open_file(path, read_only, conn)`；模式由适配器按扩展名定规格 | 接缝就绪 |
+| `lifecycle.rs:429-430,499,653,783-789` | `OpenRequest` / `EditorMode` | `open_query` / `open_file`；`EditorMode` → `DocSpec` | 接缝就绪 |
+| `lifecycle.rs:511,535,572` | 建 `EditorHostPanel` / `close_document_now` | `gateway.mount(key, area)` / `gateway.close(key)` | 接缝就绪 |
+| `lifecycle.rs:579-596` | 三个事件订阅（`StatusChanged` / `FederatedChannelActivated` / `ExecutionFailed`） | 新栈**无对应事件**（`AppEditorGateway` 的 `ChangeSink` 只报脏标） | **缺口**（§3-7） |
+| `lifecycle.rs:700` | `save_sessions_for(&panels)` | 会话落盘未做 | **缺口**（§3-6） |
+| `lifecycle.rs:733-750,770` | `request_close_document` / `request_save_as`（含"先保存再关"对话框） | `gateway.close` 已做脏拒绝；保存走 `save_as`；**对话框**用 `gpui_component::AlertDialog` | 接缝 + 宿主对话框 |
+| `lifecycle.rs:810` | "已打开只激活、不重读" | `OpenedDoc.activated` 已备 | 接缝就绪 |
+| `workspace.rs:779-788` | 同上（`untitled` + `EditorHostPanel::new`） | `open_query` + `mount` | 接缝就绪 |
+| `view/mod.rs:140,142` | 字段 `editor_service` / `editor_hosts` | 字段删除；需要处改走 `shared.editor_gateway()` | 结构性删除 |
+
+### B. services 重导（22 行）→ 分三档
+
+`services/mod.rs:28-43,59` 是 16 个 `pub use editor::ports::editor_*` + `result_service`。
+它们被 `lifecycle.rs:102-183` 的 17 个 `attach` 消费。按"新栈有没有同一个能力"分：
+
+| 档 | 能力 | 新栈现状（文件） | 处理 |
+|---|---|---|---|
+| 已有 | exec / files / connections / project / metadata(schema+table_keys) / env / kernel / completion / channels / federation(sources) / lsp | `app/src/editor_ports/*`（七口 + `MetaPort`）、`editor_services/src/sql/{channel,completion,federation}.rs`、`editor_services/src/lsp/*`、`editor_services/src/kernel/*` | 删重导，改调端口 |
+| 半有 | history（数据有、UI 无） | `editor_runtime/src/history.rs`（标题工具）+ `app/src/editor_ports/history.rs`（数据端口） | 补 UI（§3-4） |
+| 无 | insight（洞察）、result_service（结果持久化） | 无 | 补或接受回退（§3-2、§3-3） |
+
+### C. 宿主 trait 实现（13 行）→ 整块删除
+
+`components/editor_host.rs` 是 `editor::host::EditorHost` / `FederatedSourcePort` / `PrimaryMemory`
+的 workbench 实现，另有 `project_host.rs:35,91`、`scratchpad_host.rs:16,123,183` 持旧 `EditorShared`。
+新栈没有 host trait（用"接缝 + 七端口"取代），**这块没有替换目标，随旧 crate 一起删**；
+但它提供的 `analyze_result_set` / `persist_result_set` / 联邦源回调正是 §3-2、§3-3 的能力，
+删它 = 删能力。
+
+`scratchpad_host.rs:123` 用的是 `editor::persist::load(path)`（纯读文本），
+新栈对应 `DiskFiles::read`（BOM → UTF-8 → GBK 同口径），**可机械替换**。
+
+### D. 面板 / 模型重导（7 行）→ 换或删
+
+| 旧 | 新 |
+|---|---|
+| `panels/mod.rs:66` `pub use editor::EditorPanel` | 新 `editor_ui::panel::EditorPanel`（同名不同 crate） |
+| `panels/mod.rs:42` `::editor::shared::EditorShared` | 删（随 A 类字段一起） |
+| `panels/right.rs:17`、`right_tabs.rs:21` `editor::view::history::HistoryView` | 新栈无历史面板 → §3-4 |
+| `quick_open/mod.rs:19` `editor::quick_open::model` | 新 `editor_ui::quick_open`（纯逻辑在 ui，M4-12） |
+
+### E. 命令监听（3 行）→ 新动作 + 接缝
+
+`view/render.rs:330,338,344` 只监听 3 个动作：`CloseDocument` / `SaveDocumentAs` / `OpenDocument`
+（普通保存 `SaveDocument` 的处理器在旧 crate 内部，不在工作台）。
+新栈没有 Action 类型（`editor_ui` 里没有 `actions!`），所以键位表（`app/editor_keys.rs` 45 条）
+目前绑的是旧 crate 动作。摘旧 crate 必须先把动作类型 + 处理器搬进新栈：
+
+- 动作类型：`editor_ui::commands`（或 app 层）新建，45 条同名；
+- 处理器：闭包化到接缝（`close` / `save` / `save_as` / 打开对话框 / 执行 / 书签…），
+  挂在 `EditorView` 的 `CommandSink` 上——`CommandSink` 字段 M5-3a 已留，一直是 `None`。
+
+## 3. 能力缺口矩阵（删旧 crate 会带走什么）
+
+| # | 能力 | 旧位置 | 新栈现状 | 删后后果 | 补齐路径 |
+|---|---|---|---|---|---|
+| 1 | **历史面板**（SQL 历史列表 / 点击回填） | `crates/editor/src/view/history.rs`、`ports/editor_history.rs` | 数据端口有（`app/editor_ports/history.rs`）、无 UI | 右侧"历史"tab 空 | 新栈加一个只读列表视图（数据现成），估 1 个切片 |
+| 2 | **结果集洞察 / 分析**（列统计、结果分析对话框） | `ports/editor_insight.rs`、`view/dialogs/result_analyze.rs` | 无（`editor_ui/results` 只有内容模型与 diff） | 结果面板"分析"入口消失 | 先接 `result_panel` 现存分析能力，或登记回退 |
+| 3 | **结果集持久化**（结果存成资产表） | `ports/result_service.rs`、`host::persist_result_set` | 无（`result_panel` crate 仍在，服务侧无） | 右键"保存为表"消失 | 需 `analytics_resource` 侧接缝，估 1 切片 |
+| 4 | **联邦查询确认 + 通道 UI** | `view/dialogs/federated.rs`、`ports/editor_channels.rs` | 服务有（`services/sql/{federation,channel}.rs`）、UI 无 | 联邦执行前无确认、无通道选择 | 服务现成，补确认对话框（`AlertDialog`） |
+| 5 | **DML 确认**（写库前确认） | `view/dialogs/dml_confirm.rs`、`exec/preflight.rs` | 无 | 危险写操作无确认 | 接缝加"预检回执"，UI 用 `AlertDialog` |
+| 6 | **会话落盘 / 恢复** | `view/host` 的 `save_sessions_for`、`shared/session.rs` | `editor_model::session::SessionBind` 有结构、无落盘 | 重启后打开的编辑器会话丢失 | 唯一"真要新造"的一项（台账已列为 D 类验收前必须拍板） |
+| 7 | **三个宿主事件订阅** | `lifecycle.rs:579-596` | 无（只有 `ChangeSink`） | 连接状态 / 联邦通道 / 执行失败不回传工作台 | 新栈事件出口（`EditorEvent`），可随 4、5 一起做 |
+
+**不受影响**（新栈已有）：格式化（`services/sql/format.rs`，含 `options_from_settings` 与
+`PREVIEW_SAMPLE_SQL`，`main.rs:206/208` 两行可直接换）、补全（`body/completion.rs`）、
+诊断 / hover / 签名帮助（`body/{diagnostics,hover,signature}.rs` + `chrome/lsp_indicator.rs`）、
+书签（`model/meta` + gutter marker）、折叠、inlay 骨架、笔记本、结果导出对话框。
+
+## 4. 三种切换策略
+
+| 策略 | 做法 | 代价 | 风险 |
+|---|---|---|---|
+| ① 先补后删 | 把 §3 的 1–7 在新栈补完，再删旧 crate | 大（相当于把旧 view 层重写进新 ui） | 低（切换时功能齐） |
+| ② 先删后补 | 直接删，§3 登记 M7 | 小（结构先干净） | 用户可见回退 6 项；旧链测试 61 行要退役 |
+| ③ 并存分入口 | 旧 crate 保留，只服务历史 / 洞察 / 结果持久化三个入口 | 中 | 两套编辑器共用键位与会话，workbench 仍依赖旧 crate（**删不掉**，等于不切） |
+
+## 5. 建议：M6 拆两轮，先切主入口再删
+
+### M6a（不删旧 crate，让新栈真正接管用户入口）
+
+1. `crates/app/src/main.rs:206/208` → `editor_services::sql::format::{options_from_settings, PREVIEW_SAMPLE_SQL}`（2 行）。
+2. 动作类型搬到 `editor_ui::commands`（45 条同名），`editor_keys.rs:44` 改指向新类型；
+   `EditorView` 的 `CommandSink` 从 `None` 变真实现（经接缝调用）。
+3. D 类主体（A 类 37 行）：`lifecycle.rs:102-183` 的 `EditorShared` + 17 个 `attach` 换成
+   `shared.editor_gateway()` 的 `open_query` / `open_file` / `mount` / `close`；
+   `view/mod.rs:140,142` 字段删除；`editor_panels_for_test` 改 `documents()`。
+4. 三命令监听（E 类）换新动作，调接缝；`SaveDocument` 走 `gateway.save()`（M5-5b 已备）。
+5. §3-6 会话落盘做掉（否则切完重启丢会话，体验倒退）。
+
+判据：`git grep -c 'editor::' crates/workbench/src` 降到只剩 C 类（宿主 trait）与
+`services/mod.rs` 重导；用户从新栈打开 / 编辑 / 保存 / 关闭。
+
+### M6b（删旧 crate）
+
+1. `crates/workbench/Cargo.toml:44`、`crates/app/Cargo.toml:22` 去依赖；
+   `crates/editor/Cargo.toml`（旧 package）与 `crates/editor/src` 删除，
+   四子 crate（model/ui/runtime/services）提升为 workspace 成员。
+2. 删 C 类（`components/editor_host.rs` 整文件 + 两处字段）、B 类 22 行重导、
+   D 类 7 行、`panels/mod.rs` 的 `pub use`。
+3. tests 收口决策：`editor_exec_real`(36) / `insight_editor_entry`(9) / `editor_session_real`(8)
+   / `federation_sources`(2) / `oracle_federation`(2) 是按新栈改写，还是退役（§3 缺口的函数级覆盖）。
+4. 缺口 1–5、7 若未补，登记 M7，并在 CHANGELOG 如实写明"该功能暂缺"。
+
+判据：`git grep -c 'editor::' crates` = 0；`cargo tree -p rds-workbench` 无 `rds-editor`；
+workspace members 含四新 crate；门禁 8/8（文件数按新树重算）；全量测试绿。
+
+### 为什么不是"一轮到底"
+
+A 类换接缝会立刻改变用户看到的东西（打开 / 保存 / 关闭全走新栈）。如果同一次提交里
+再删旧 crate，一旦有回归，回滚粒度是"整个编辑器"；拆两轮后，M6a 可单独回滚，
+M6b 只是删死代码。
+
+## 6. 待拍板（会改变范围的三个点）
+
+1. §3-2 洞察、§3-3 结果持久化：**先补**（M6a 变重）还是**接受回退**（登记 M7）？
+2. tests 9 个文件：改写还是退役？（`editor_exec_real.rs` 36 行是旧执行链的端到端，
+   新栈已有 `editor_ports` / `editor_gateway` 覆盖同类事实，倾向退役 + 迁移关键断言）
+3. M6a 是否包含会话落盘（§3-6）：做则 M6a 多一个切片，不做则切换后重启丢会话。
