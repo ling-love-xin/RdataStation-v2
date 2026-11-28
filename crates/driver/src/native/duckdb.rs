@@ -524,6 +524,166 @@ impl Database for DuckDbDatabase {
         })?
     }
 
+    /// B5d：DuckDB 的真 push —— `Rows` 逐行迭代，读到 n+1 行就停。
+    ///
+    /// DuckDB 与 SQLite 同构：引擎在本进程内，`Rows` 一 drop 就不再执行剩余行，
+    /// 所以 `scanned_hint` 能报实读行数（这一条与 MySQL 不同 —— 那边
+    /// `QueryResult` 归还池时会把剩余结果 drain 掉，扫描量拿不到）。
+    ///
+    /// 走 `duckdb_rows_to_arrow`（不是 `PageRows::Values`）：首屏与全量必须用
+    /// **同一套** B4d 的列形状判定（`ColumnFlags` 两遍转换），否则保真只在
+    /// 「取完」那条路上成立。代价：分页时列形状只按本页判（前 n 行全整数、
+    /// 后面才出现文本时两页类型不同），与 SQLite / DBeaver 同一类行为。
+    ///
+    /// `Next{offset}`：DuckDB 没有游标，跳过的行仍要 `next()`——省的是保留，不是读取。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        // 非只读 / 不返回行的语句：退回默认形状（全取一页）。写语句走
+        // `execute_writing` 才拿得到真实影响行数，不为它开销逐行通道。
+        if !is_read_only_sql(sql) {
+            let result = self.query(sql).await?;
+            let (n, page_rows) = if result.batches.is_empty() {
+                (result.rows.len() as u64, PageRows::Values(result.rows))
+            } else {
+                (
+                    result
+                        .batches
+                        .iter()
+                        .map(|b| b.num_rows() as u64)
+                        .sum::<u64>(),
+                    PageRows::Arrow(result.batches),
+                )
+            };
+            let applied = Applied::complete(n);
+            let _flow = sink.push(Page {
+                rows: page_rows,
+                applied,
+            });
+            return Ok(applied);
+        }
+
+        let _gate = self.enter_connection().await;
+        let conn = Arc::clone(&self.conn);
+        let sql_owned = sql.to_string();
+
+        let (columns, data, extra, scanned) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<String>, Vec<Vec<duckdb::types::Value>>, bool, u64), CoreError> {
+                let conn = conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+
+                let mut stmt = conn
+                    .prepare(&sql_owned)
+                    .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+
+                let mut data: Vec<Vec<duckdb::types::Value>> = Vec::new();
+                let mut extra = false;
+                let mut position = 0u64;
+
+                {
+                    let mut rows = stmt
+                        .query([])
+                        .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+
+                    while let Some(row) = rows
+                        .next()
+                        .map_err(|e| duckdb_query_error(&sql_owned, &e))?
+                    {
+                        if position >= skip {
+                            if (data.len() as u64) < want {
+                                let mut values: Vec<duckdb::types::Value> = Vec::new();
+                                for i in 0.. {
+                                    match row.get::<usize, duckdb::types::Value>(i) {
+                                        Ok(v) => values.push(v),
+                                        Err(_) => break,
+                                    }
+                                }
+                                data.push(values);
+                            } else {
+                                // 第 want + 1 行：唯一可靠的「还有更多」判据。
+                                extra = true;
+                                position += 1;
+                                break;
+                            }
+                        }
+                        position += 1;
+                    }
+                }
+
+                // 列名要在 `rows` drop 之后取（`rows` 借用了 `stmt`）。
+                let column_count: usize = if let Some(first) = data.first() {
+                    first.len()
+                } else {
+                    stmt.column_count()
+                };
+                let columns: Vec<String> = (0..column_count)
+                    .map(|i| {
+                        stmt.column_name(i)
+                            .map_or("unknown".to_string(), |v| v.to_string())
+                    })
+                    .collect();
+
+                Ok((columns, data, extra, position))
+            },
+        )
+        .await
+        .map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "duckdb".to_string(),
+                operation: "spawn_blocking".to_string(),
+                source: e.to_string(),
+            })
+        })??;
+
+        let applied = Applied {
+            limit: LimitImpl::ClientSideStop,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: Some(scanned),
+        };
+
+        let page_rows = if data.is_empty() {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![duckdb_rows_to_arrow(&columns, &data)?])
+        };
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
+    }
+
     async fn query_with_params(
         &self,
         sql: &str,

@@ -152,3 +152,30 @@ D 线是"像 DBeaver 的工程级"最直接的部分，但它**不影响正确�
 | `docs/architecture/connection/link-contract.md` | C 线的 `Endpoint`/`ConnectCaps`/凭据/审计（§2–§7） |
 | `docs/architecture/connection/connection-dev-plan.md` | 连接模块的历史排期，本计划只做修正与收口，不重排它 |
 | `docs/analysis/结果集数据流-事实层显示层分离方案.md` | A/B/C 档与双产物的上游拍板 |
+
+## 13. 进度（截至 B5 收口）
+
+A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测试、反向验证后 ff 合并（分支已删）。
+下表只记「落地了什么、证据在哪」，不回述计划原文。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| A1（3 刀） | 事务期独占连接：PG `OwnedMutexGuard::take()`；DuckDB/SQLite 独立 `tx_gate` + `tx_leaked` 自愈 | `duckdb_transaction_exclusive` 3 / `pg_transaction_exclusive` 2 / `sqlite_transaction_exclusive` 4 |
+| A2（2 刀） | 取消令牌改 `request_id → (ConnId, Token)`；`CANCELLED_BY_CLIENT_REASON` 常量 | `cancel_reason_honesty` 2 |
+| A3（3 刀） | 真取消：PG `cancel_query`、MySQL 另开连接 `KILL QUERY`、SQLite/DuckDB `InterruptHandle` | `pg_cancel_real` 1 / `mysql_cancel_real` 1 / `local_driver_cancel` 2 |
+| A4（2 刀） | `pool_status()` 不再说谎（PG `try_lock`、MySQL pool metrics）；删死配置 `pool_size` | `pool_status_truth` 2 |
+| A6 | 缓存键含 schema、写后失效、事务内不读缓存；顺带修 A1 遗留的 `ping()` 死锁 | `rds-engine --lib` 359 |
+| A7 | 族回退显式化：`normalize_family()` 别名表 + `DriverResolution{requested, resolved}` | `driver_fallback` 落审计 |
+| B1 | `fetch.rs`：`LimitImpl`/`CancelMode`/`Transport`/`Control`/`FetchCaps`/`FetchLimits`/`FetchOp`/`Applied`/`PageSink`；能力表按 `driver_id` 静态索引 | `rds-driver --lib` 112 |
+| B2 | `Database::execute_paged` 默认实现（一次取完、恰好推一页） | `execute_paged_default_tests` 4 |
+| B4（6 刀） | 原语保真：SQLite 形状判类型、时间/BLOB 口径归一、`i128` 统计、DuckDB 两遍转换、MySQL DECIMAL/UBIGINT/BINARY、PG `timetz`/`money`/`bit` | `sqlite_mixed_column_fidelity` 4 / `value_fidelity` 8 / `type_fidelity_matrix` 5 / `type_fidelity_remote` 8 |
+| B5（4 刀） | 真 push：PG `bind`+`query_portal`（`ServerSide`）、SQLite/MySQL/DuckDB 读到 n+1 即停（`ClientSideStop`） | `pg_paged_fetch` 7 / `sqlite_paged_fetch` 5 / `mysql_paged_fetch` 6 / `duckdb_paged_fetch` 6 |
+
+**B4/B5 未闭合的三处**（不并入 B 线余刀，需先拍板）：
+
+1. `FetchLimits` 三档（首屏 500）尚未接线到 `SqlService`（现状一次取 10_000 行）——改它会同时影响导出/洞察，属产品口径，即原计划的 **B3**。
+2. Decimal 类型族未进 `FactKind`；DuckDB `Decimal` 在 crate API 封死（width/scale 私有）无法落 `Decimal128`，两库口径无法统一。
+3. NULL 口径：结果集矩阵把 NULL 固化成字符串 `"NULL"`，而表数据预览走 `Option`；属渲染/导出契约改造。
+
+> G2 门（A3 + B5 完成）**已满足**，B7（边取边落）/B8（`window_sql` 退役）可以开工；G1 门（B4）名义满足，B6 可开工。
+

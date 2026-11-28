@@ -121,7 +121,8 @@ pub struct CapabilityEntry {
 ///     **只省解码与内存**：`QueryResult` 没有 `Drop` impl，连接归还池时
 ///     `Conn::drop_result()` 会把剩余 socket 数据读完丢弃，服务端该发多少还发多少。
 ///     所以它的 `scanned_hint` 永远是 `None`（拿不到就不编）。
-///   - `duckdb` = `None` —— 读侧没有流式接口（`QueryResult::rows` 一次取完），B5d 前。
+///   - `duckdb` = `ClientSideStop` —— B5d 用 `stmt.query` 的 `Rows` 逐行读到 n+1 行
+///     就 drop。与 SQLite 同构（进程内引擎），`scanned_hint` 报实读行数。
 /// - `transport: buffered()` —— 四个实现仍是「取回一批再转 `RecordBatch`」：
 ///   `query_portal` 返回 `Vec<Row>`、`query_iter` 的逐行是驱动内部的，都不是
 ///   「边取边交付」的流式接口。
@@ -175,14 +176,14 @@ pub static FETCH_CAPABILITY_TABLE: [CapabilityEntry; 4] = [
         driver_id: "duckdb",
         driver_version: "duckdb-rs 1.2.0",
         caps: FetchCaps {
-            limit: LimitImpl::None,
+            limit: LimitImpl::ClientSideStop,
             transport: Transport::buffered(),
             control: Control {
                 cancel: CancelMode::ConnKill,
                 server_cursor: false,
             },
         },
-        acceptance: Acceptance::unverified(),
+        acceptance: Acceptance::verified("duckdb_paged_fetch 6 条（内存库；scanned=501）"),
     },
 ];
 
@@ -423,7 +424,7 @@ mod tests {
             ("postgres_native", LimitImpl::ServerSide), // execute_paged: bind + query_portal
             ("sqlite", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
             ("mysql_native", LimitImpl::ClientSideStop), // execute_paged: query_iter 读到 n+1
-            ("duckdb", LimitImpl::None),                 // 读侧无流式（B5d）
+            ("duckdb", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
         ];
         for (id, expected) in cases {
             let entry = caps_for(id).unwrap_or_else(|| panic!("{id} 未声明"));
