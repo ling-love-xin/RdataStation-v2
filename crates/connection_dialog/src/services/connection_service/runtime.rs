@@ -106,6 +106,8 @@ pub struct ConnectionService {
     manager: Arc<ConnectionManager>,
     /// 隧道租约（协议链执行产物；断开时统一释放）。
     tunnels: connection::chain::TunnelRegistry,
+    /// 共享隧道池（S3）：与注册表同源挂在管理器上（见 `ConnectionManager::tunnel_pool`）。
+    tunnel_pool: connection::chain::TunnelPool,
 }
 
 impl ConnectionService {
@@ -116,7 +118,12 @@ impl ConnectionService {
     /// 传独立管理器的测试仍天然隔离。
     pub fn new(manager: Arc<ConnectionManager>) -> Self {
         let tunnels = manager.tunnels().clone();
-        Self { manager, tunnels }
+        let tunnel_pool = manager.tunnel_pool().clone();
+        Self {
+            manager,
+            tunnels,
+            tunnel_pool,
+        }
     }
 
     /// 创建或获取数据库连接（指定连接类型）
@@ -373,6 +380,7 @@ impl ConnectionService {
             &network_method,
             &conn_id,
             &ssl_driver,
+            Some(&self.tunnel_pool),
         )
         .await?;
         let server_name = endpoint.server_name.clone();
@@ -867,11 +875,15 @@ impl ConnectionService {
                 Ok(Some(method)) => {
                     let probe_id = format!("probe-{}", input.name);
                     let ssl_driver = Self::ssl_vocabulary_driver(input.db_type);
+                    // 探测**不共享**（与 DBeaver `canShareSessionForConfiguration` 的测试连接
+                    // 例外一致）：测试连接不该抢走生产连接的隧道，也不该在池里留下一条
+                    // 由 probe 建立的隧道。probe 退出时自己的租约照常关闭。
                     match connection::chain::apply_network_method_endpoint(
                         &effective_url,
                         &Some(method.clone()),
                         &probe_id,
                         &ssl_driver,
+                        None,
                     )
                     .await
                     {

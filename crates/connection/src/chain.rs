@@ -8,7 +8,7 @@
 //! 网络配置读取（network_store 等，依赖 engine）留在调用方（workbench）。
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use shared::error::{ConnectionError, CoreError};
 
@@ -16,6 +16,7 @@ use crate::config::{
     ChainHop, ConnectionConfig, ConnectionMethod, Endpoint, ProxyConfig, SshConfig, SslConfig,
 };
 use crate::connector::{self, TunnelGuard};
+use crate::session_key::{ssh_session_key, SessionKey};
 use crate::url_params;
 
 /// 一条隧道（一个本地监听端口）的租约。
@@ -34,8 +35,24 @@ pub struct TunnelLease {
 struct TunnelLeaseInner {
     port: u16,
     label: String,
+    /// 被池登记时的坐标（key + 池句柄）；`None` = 这条隧道不参与共享。
+    share: Option<ShareSlot>,
     /// 放在 Arc 内部：只有全部租约引用都消失，才真正关闭本地端口与后台任务。
     _guard: TunnelGuard,
+}
+
+/// 池登记的坐标：drop 时用它把自己从表里摘掉（只摘自己，不误伤同 key 的新条目）。
+struct ShareSlot {
+    pool: TunnelPool,
+    key: TunnelShareKey,
+}
+
+impl Drop for TunnelLeaseInner {
+    fn drop(&mut self) {
+        if let Some(slot) = self.share.take() {
+            slot.pool.unpublish_if_same(&slot.key, self as *const Self);
+        }
+    }
 }
 
 impl Clone for TunnelLease {
@@ -50,11 +67,30 @@ impl Clone for TunnelLease {
 }
 
 impl TunnelLease {
+    /// 独占隧道（不参与共享）。
     pub fn new(guard: TunnelGuard) -> Self {
+        Self::build(guard, None)
+    }
+
+    /// 共享隧道：建好后登记进池，后续同 key 的连接拿到的都是这条的克隆。
+    pub fn new_shared(guard: TunnelGuard, pool: &TunnelPool, key: TunnelShareKey) -> Self {
+        let lease = Self::build(
+            guard,
+            Some(ShareSlot {
+                pool: pool.clone(),
+                key: key.clone(),
+            }),
+        );
+        pool.publish(key, &lease);
+        lease
+    }
+
+    fn build(guard: TunnelGuard, share: Option<ShareSlot>) -> Self {
         Self {
             inner: Arc::new(TunnelLeaseInner {
                 port: guard.port(),
                 label: guard.label().to_string(),
+                share,
                 _guard: guard,
             }),
         }
@@ -68,22 +104,119 @@ impl TunnelLease {
         &self.inner.label
     }
 
+    /// 这条隧道在池里的坐标（不共享时为 `None`）。
+    pub fn share_key(&self) -> Option<&TunnelShareKey> {
+        self.inner.share.as_ref().map(|slot| &slot.key)
+    }
+
     /// 两个租约是否指向同一条隧道（同一个 `Arc`）。
-    ///
-    /// S3 的共享测试靠它断言「两条连接拿到的是同一个本地端口」，而不是各建一条。
-    #[allow(dead_code)] // S3 起由共享池与测试共用
     pub fn is_same_tunnel(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// 当前这条隧道的租约引用数（S2 恒为 1）。
-    #[allow(dead_code)] // S2 仅测试断言，S3 起用于回收判据
+    /// 当前这条隧道的租约引用数（独占时恒为 1）。
     pub fn ref_count(&self) -> usize {
         Arc::strong_count(&self.inner)
     }
 }
 
-/// 隧道注册表：按连接 ID 持有隧道守卫（克隆共享同一张表）。
+/// 共享隧道的坐标：**同一会话身份** + **同一个转发目标**。
+///
+/// 只覆盖单跳 SSH（`ConnectionMethod::Ssh`）。链式 SSH 跳的入口端口来自上一条临时监听
+/// （`connect_override`），键里不含它会串线、含它则永不命中，所以链式跳不参与共享
+/// （见 [`process_chain`] 的 SSH 分支）。
+///
+/// 「同跳板 + 同库」是实际最常见的共享场景：两个连接窗口指向同一个库，本该共用一条隧道
+/// 与一个本地端口，此前却是两条 SSH 会话 + 两个端口。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TunnelShareKey {
+    session: SessionKey,
+    remote_host: String,
+    remote_port: u16,
+}
+
+impl TunnelShareKey {
+    /// 凭据无法标识时返回 `None`（`ssh_session_key` 的契约：这类连接必须独占）。
+    pub fn for_ssh(ssh_config: &SshConfig, auth_ref: Option<&str>) -> Option<Self> {
+        let session = ssh_session_key(ssh_config, auth_ref)?;
+        Some(Self {
+            session,
+            remote_host: ssh_config.remote_host.trim().to_ascii_lowercase(),
+            remote_port: ssh_config.remote_port,
+        })
+    }
+
+    pub fn session(&self) -> &SessionKey {
+        &self.session
+    }
+
+    /// 转发目标的可打印形式（`host:port`），仅用于日志。
+    pub fn remote(&self) -> String {
+        format!("{}:{}", self.remote_host, self.remote_port)
+    }
+}
+
+/// 共享隧道池（S3）：key → 隧道的**弱引用**。
+///
+/// 池**不持有强引用** —— 否则引用数永远 ≥ 1，隧道永不关闭。`acquire` 用 `Weak::upgrade`：
+/// 命中说明还有人活着（克隆 `Arc` 即引用数 +1）；落空说明上一条已关闭，顺手摘掉死条目，
+/// 交由调用方新建。摘除由 `TunnelLeaseInner::drop` 精确完成（只摘自己那条）。
+///
+/// 用 `std::sync::Mutex` 而非 tokio 的：`TunnelLeaseInner::drop` 是同步上下文，在里面
+/// await 会 panic；临界区只有一次 HashMap 操作，不长时间占线程。
+#[derive(Clone, Default)]
+pub struct TunnelPool {
+    entries: Arc<std::sync::Mutex<HashMap<TunnelShareKey, Weak<TunnelLeaseInner>>>>,
+}
+
+impl TunnelPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 取一条活着的同 key 隧道（引用数 +1）；没有活的返回 `None` 并清理死条目。
+    pub fn acquire(&self, key: &TunnelShareKey) -> Option<TunnelLease> {
+        let mut entries = self.lock();
+        match entries.get(key).and_then(Weak::upgrade) {
+            Some(inner) => Some(TunnelLease { inner }),
+            None => {
+                entries.remove(key);
+                None
+            }
+        }
+    }
+
+    fn publish(&self, key: TunnelShareKey, lease: &TunnelLease) {
+        self.lock().insert(key, Arc::downgrade(&lease.inner));
+    }
+
+    fn unpublish_if_same(&self, key: &TunnelShareKey, ptr: *const TunnelLeaseInner) {
+        let mut entries = self.lock();
+        let same = entries
+            .get(key)
+            .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), ptr));
+        if same {
+            entries.remove(key);
+        }
+    }
+
+    /// 在册条目数（可能含已释放但尚未清理的死条目，`acquire` 会清理）。
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TunnelShareKey, Weak<TunnelLeaseInner>>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// 隧道注册表：按连接 ID 持有隧道租约（克隆共享同一张表）。
 ///
 /// 生命周期约定：`connect` 成功后 `insert`；`close_connection` 时 `take` 并 drop；
 /// `close_all` 时 `clear`。守卫 drop 会发送关闭信号并取消后台 accept 循环。
@@ -144,28 +277,66 @@ impl TunnelRegistry {
     }
 }
 
-/// 应用单跳网络方式，返回（改写后的 URL, 隧道守卫）。
+/// 应用单跳网络方式，返回（改写后的 URL, 隧道租约）。
 ///
 /// - `None` / `Direct`：原样返回；
-/// - `Chain`：交由 [`process_chain`] 迭代处理；
-/// - `Ssh`：建立本地端口转发并改写 URL；
+/// - `Chain`：交由 [`process_chain`] 迭代处理（链式跳不参与共享，见该函数）；
+/// - `Ssh`：先查共享池（同会话 + 同目标复用既有隧道），未命中才建本地端口转发；
 /// - `Ssl`：仅注入 SSL 参数（按驱动分派写法）；
 /// - `HttpProxy` / `SocksProxy`：无代理隧道 + URL 改写；命中 `no_proxy` 时跳过。
 ///
 /// `driver` 是**驱动 id**（`drivers.id`，如 `mysql_native`）——SSL 参数由具体客户端库解析，
 /// 同族两个实现的词汇不同（见 [`url_params::append_ssl_params`]）。
+///
+/// `pool` 为 `None` 表示本次调用不共享（测试与"独占"场景用）。
 pub async fn apply_network_method(
     url: &str,
     method: &Option<ConnectionMethod>,
     conn_id: &str,
     driver: &str,
+    pool: Option<&TunnelPool>,
 ) -> Result<(String, Vec<TunnelLease>), CoreError> {
     match method {
         None | Some(ConnectionMethod::Direct) => Ok((url.to_string(), vec![])),
         Some(ConnectionMethod::Chain(hops)) => process_chain(url, hops, conn_id, driver).await,
         Some(ConnectionMethod::Ssh(ssh_config)) => {
+            // 共享键：会话身份（S1）+ 转发目标。凭据不可标识时为 None（独占）。
+            let share = pool
+                .and_then(|pool| TunnelShareKey::for_ssh(ssh_config, None).map(|key| (pool, key)));
+
+            if let Some((pool, key)) = &share {
+                if let Some(existing) = pool.acquire(key) {
+                    let local_port = existing.port();
+                    let rewritten =
+                        url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
+                    tracing::info!(
+                        conn_id = %conn_id,
+                        session = %key.session(),
+                        remote = %key.remote(),
+                        port = local_port,
+                        holders = existing.ref_count(),
+                        original = %crate::url::mask_password_in_url(url),
+                        "复用已存在的 SSH 隧道（同会话 + 同目标）"
+                    );
+                    return Ok((rewritten, vec![existing]));
+                }
+            }
+
             let guard = create_ssh_tunnel_port(ssh_config, None).await?;
             let local_port = guard.port();
+            let lease = match share {
+                Some((pool, key)) => {
+                    tracing::info!(
+                        conn_id = %conn_id,
+                        session = %key.session(),
+                        remote = %key.remote(),
+                        port = local_port,
+                        "SSH 隧道已建立（登记进共享池）"
+                    );
+                    TunnelLease::new_shared(guard, &pool, key)
+                }
+                None => TunnelLease::new(guard),
+            };
             let rewritten = url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
             tracing::info!(
                 conn_id = %conn_id,
@@ -173,7 +344,7 @@ pub async fn apply_network_method(
                 tunnel = %rewritten,
                 "SSH 隧道已建立，URL 已改写为本地端口"
             );
-            Ok((rewritten, vec![TunnelLease::new(guard)]))
+            Ok((rewritten, vec![lease]))
         }
         Some(ConnectionMethod::Ssl(ssl_config)) => {
             // SSL 参数经 URL query 传递；写法按驱动分派（sqlx / mysql_async / tokio-postgres 各不相同）
@@ -238,8 +409,9 @@ pub async fn apply_network_method_endpoint(
     method: &Option<ConnectionMethod>,
     conn_id: &str,
     driver: &str,
+    pool: Option<&TunnelPool>,
 ) -> Result<(Endpoint, Vec<TunnelLease>), CoreError> {
-    let (dial, guards) = apply_network_method(url, method, conn_id, driver).await?;
+    let (dial, guards) = apply_network_method(url, method, conn_id, driver, pool).await?;
     Ok((Endpoint::rewritten(url, &dial), guards))
 }
 
@@ -251,6 +423,10 @@ pub async fn apply_network_method_endpoint(
 /// - SSL 跳按驱动分派注入 URL 参数
 ///
 /// `driver` 是驱动 id（供 SSL 参数写法分派）。
+///
+/// **链式跳不参与共享**：SSH 跳的入口是"上一条临时监听的本地端口"（`connect_override`），
+/// 共享键必须含这个端口才不会串线，而它每链各异、含进去就永不命中 —— 所以链式链路
+/// 一律各建各的隧道，共享只发生在单跳 SSH（[`apply_network_method`]）。
 pub async fn process_chain(
     url: &str,
     hops: &[ChainHop],
@@ -609,10 +785,15 @@ mod tests {
 
     #[tokio::test]
     async fn apply_direct_keeps_url() {
-        let (url, guards) =
-            apply_network_method("postgres://u:p@h:5432/db", &None, "G_conn_a", "postgres")
-                .await
-                .expect("direct");
+        let (url, guards) = apply_network_method(
+            "postgres://u:p@h:5432/db",
+            &None,
+            "G_conn_a",
+            "postgres",
+            None,
+        )
+        .await
+        .expect("direct");
         assert_eq!(url, "postgres://u:p@h:5432/db");
         assert!(guards.is_empty());
 
@@ -621,6 +802,7 @@ mod tests {
             &Some(ConnectionMethod::Direct),
             "G_conn_a",
             "postgres",
+            None,
         )
         .await
         .expect("direct");
@@ -634,6 +816,7 @@ mod tests {
             &None,
             "G_conn_a",
             "postgres",
+            None,
         )
         .await
         .expect("direct");
@@ -700,6 +883,7 @@ mod tests {
             &Some(method),
             "G_conn_a",
             "postgres",
+            None,
         )
         .await
         .expect("ssl");
@@ -736,6 +920,145 @@ mod tests {
         assert!(taken.is_empty(), "不存在的连接应返回空");
     }
 
+    // —— S3：共享隧道的坐标与池 ——
+
+    fn ssh_password_config(remote_port: u16) -> SshConfig {
+        SshConfig {
+            host: "jump.example.com".to_string(),
+            port: 22,
+            username: "deploy".to_string(),
+            auth: crate::config::SshAuth::Password {
+                password: "s3cr3t".to_string(),
+            },
+            remote_host: "db.prod.example.com".to_string(),
+            remote_port,
+            local_port: 0,
+            timeout_secs: 30,
+            host_key_check: crate::known_hosts::HostKeyCheck::Tofu,
+        }
+    }
+
+    fn key_for(config: &SshConfig) -> TunnelShareKey {
+        TunnelShareKey::for_ssh(config, None).expect("密码非空，键应可算")
+    }
+
+    #[test]
+    fn share_key_is_stable_for_the_same_session_and_target() {
+        assert_eq!(
+            key_for(&ssh_password_config(5432)),
+            key_for(&ssh_password_config(5432)),
+            "同会话 + 同目标必须算出同一个键"
+        );
+    }
+
+    #[test]
+    fn share_key_ignores_host_case_and_surrounding_space() {
+        let mut messy = ssh_password_config(5432);
+        messy.host = "  jump.example.com ".to_string();
+        messy.remote_host = "DB.Prod.Example.COM".to_string();
+        assert_eq!(key_for(&messy), key_for(&ssh_password_config(5432)));
+    }
+
+    #[test]
+    fn share_key_separates_targets_sessions_and_credentials() {
+        let base = key_for(&ssh_password_config(5432));
+
+        assert_ne!(
+            base,
+            key_for(&ssh_password_config(3306)),
+            "不同转发目标不能共享同一条隧道"
+        );
+
+        let mut other_jump = ssh_password_config(5432);
+        other_jump.host = "jump2.example.com".to_string();
+        assert_ne!(base, key_for(&other_jump), "不同跳板不能共享");
+
+        let mut other_user = ssh_password_config(5432);
+        other_user.username = "root".to_string();
+        assert_ne!(base, key_for(&other_user), "不同账号不能共享");
+
+        let mut other_password = ssh_password_config(5432);
+        other_password.auth = crate::config::SshAuth::Password {
+            password: "another".to_string(),
+        };
+        assert_ne!(base, key_for(&other_password), "不同凭据不能共享");
+    }
+
+    #[test]
+    fn empty_password_has_no_share_key() {
+        let mut config = ssh_password_config(5432);
+        config.auth = crate::config::SshAuth::Password {
+            password: "   ".to_string(),
+        };
+        assert!(
+            TunnelShareKey::for_ssh(&config, None).is_none(),
+            "凭据无法标识时必须独占（S1 契约）"
+        );
+    }
+
+    #[tokio::test]
+    async fn pool_reuses_one_live_tunnel_for_the_same_key() {
+        let pool = TunnelPool::new();
+        let key = key_for(&ssh_password_config(5432));
+        let first = TunnelLease::new_shared(dummy_guard("a"), &pool, key.clone());
+        assert_eq!(pool.len(), 1, "建好就该在册");
+
+        let second = pool.acquire(&key).expect("第一份还活着，必须命中");
+        assert!(
+            first.is_same_tunnel(&second),
+            "命中必须是同一条隧道，不是各建一条"
+        );
+        assert_eq!(second.ref_count(), 2);
+        assert_eq!(second.label(), "a", "复用的必须是原来那条");
+
+        // 释放一个持有者：条目还在，第三个连接仍能命中。
+        drop(first);
+        assert_eq!(pool.len(), 1, "还有人持有，条目不能消失");
+        let third = pool.acquire(&key).expect("还有持有者，必须命中");
+        assert_eq!(third.ref_count(), 2);
+
+        // 全部释放：池自清，acquire 落空（下一次由调用方新建）。
+        drop(second);
+        drop(third);
+        assert!(pool.is_empty(), "最后一个持有者释放后池必须自清");
+        assert!(pool.acquire(&key).is_none(), "没有活隧道就必须落空");
+    }
+
+    #[tokio::test]
+    async fn pool_does_not_share_across_different_targets() {
+        let pool = TunnelPool::new();
+        let a = key_for(&ssh_password_config(5432));
+        let b = key_for(&ssh_password_config(3306));
+        let lease = TunnelLease::new_shared(dummy_guard("a"), &pool, a.clone());
+        assert_eq!(lease.share_key(), Some(&a));
+        assert!(
+            pool.acquire(&b).is_none(),
+            "不同目标端口必须各自新建，不能串到同一条隧道"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dead_entry_never_unpublishes_the_next_wave() {
+        // 第一波释放（池自清）→ 第二波登记新隧道 → 取到的必须是第二波那条。
+        let pool = TunnelPool::new();
+        let key = key_for(&ssh_password_config(5432));
+
+        drop(TunnelLease::new_shared(
+            dummy_guard("first"),
+            &pool,
+            key.clone(),
+        ));
+        assert!(pool.is_empty(), "第一波释放后池必须自清");
+
+        let second = TunnelLease::new_shared(dummy_guard("second"), &pool, key.clone());
+        let acquired = pool.acquire(&key).expect("第二波必须命中");
+        assert_eq!(acquired.label(), "second");
+        assert_eq!(acquired.ref_count(), 2);
+        assert_eq!(pool.len(), 1);
+        assert!(second.is_same_tunnel(&acquired));
+    }
+
+
     #[tokio::test]
     async fn apply_ssl_with_mysql_dialect() {
         // 驱动分派：mysql（sqlx）用大写 + ssl-ca
@@ -744,10 +1067,15 @@ mod tests {
             ca_cert_path: Some("/ca.pem".to_string()),
             ..Default::default()
         });
-        let (url, guards) =
-            apply_network_method("mysql://h:3306/db", &Some(method), "G_conn_a", "mysql")
-                .await
-                .expect("ssl");
+        let (url, guards) = apply_network_method(
+            "mysql://h:3306/db",
+            &Some(method),
+            "G_conn_a",
+            "mysql",
+            None,
+        )
+        .await
+        .expect("ssl");
         assert_eq!(url, "mysql://h:3306/db?ssl-mode=VERIFY_CA&ssl-ca=/ca.pem");
         assert!(guards.is_empty(), "SSL 跳不产生隧道守卫");
     }
@@ -767,6 +1095,7 @@ mod tests {
             &Some(ConnectionMethod::HttpProxy(proxy)),
             "G_conn_a",
             "postgres",
+            None,
         )
         .await
         .expect("no_proxy");

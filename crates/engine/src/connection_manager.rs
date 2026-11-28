@@ -109,6 +109,11 @@ pub struct ConnectionManager {
     /// （每次调用新建服务），守卫若随实例释放，隧道刚建好就会被关掉——真机表现为
     /// 「配了跳板机 / 代理却直连或直接失败」。
     tunnels: connection::chain::TunnelRegistry,
+    /// 共享隧道池（S3）：会话身份 + 转发目标 → 隧道弱引用。
+    ///
+    /// 与 `tunnels` 同生命周期：注册表按**连接**记账（谁欠着一条隧道），池按**坐标**共享
+    /// （谁还能复用这条隧道）。两者必须挂在同一个管理器上，否则跨窗口复用会失效。
+    tunnel_pool: connection::chain::TunnelPool,
     /// 取消令牌映射：**按请求登记**，不是按连接。
     ///
     /// 旧实现是 `HashMap<ConnId, Token>`，有两个真实缺陷：
@@ -166,6 +171,7 @@ impl ConnectionManager {
             last_access: tokio::sync::RwLock::new(HashMap::new()),
             active_conn_id: tokio::sync::RwLock::new(None),
             tunnels: connection::chain::TunnelRegistry::new(),
+            tunnel_pool: connection::chain::TunnelPool::new(),
             cancel_tokens: tokio::sync::RwLock::new(HashMap::new()),
             request_seq: std::sync::atomic::AtomicU64::new(0),
             transactions: tokio::sync::Mutex::new(HashMap::new()),
@@ -923,6 +929,13 @@ impl ConnectionManager {
     /// 保证「建隧道的实例」与「断开时释放隧道的实例」可以是不同实例。
     pub fn tunnels(&self) -> &connection::chain::TunnelRegistry {
         &self.tunnels
+    }
+
+    /// 共享隧道池（S3）：同会话 + 同转发目标的连接复用同一条隧道。
+    ///
+    /// 与 [`Self::tunnels`] 同源（都挂在管理器上），保证跨服务实例、跨连接窗口的复用成立。
+    pub fn tunnel_pool(&self) -> &connection::chain::TunnelPool {
+        &self.tunnel_pool
     }
 
     /// 移除指定**连接**上的全部取消令牌（连接关闭时兜底清理）。
