@@ -1,0 +1,299 @@
+# 状态栏「分析引擎」健康度面板 · 设计
+
+> 状态：**定稿并已实现**（v3；2026-11-28 落地在 `feat/engine-health-sheet`）。v3 取代 v1/v2 的讨论记录；
+> 实测附录在 §9，实现相对本文的差异逐条记在 §10（**两处不一致时以 §10 为准**）。
+> 日期：2026-11-28
+> 范围：只做**分析引擎这一个 DuckDB 实例**；项目其它资源（归档/CAS/草稿/日志）不在本期。
+
+## 0. 一句话
+
+底栏「数据连接」换成「分析引擎」；点击从底部弹出 `Sheet`，里面是一块**只读快照 + 少量可控阀门**的仪表盘：健康度一眼可见、限制可直接改、会话/语句可取消、磁盘占用可看清。
+
+## 1. 设计原则
+
+1. **一个实例、一块面板、一条数据通路**：所有数字来自 `AnalysisInstance`（`control` 连接上的内省 SQL），不跨引擎、不读别的库。
+2. **快照渲染**：面板只渲染 `EngineSnapshot`，render 零 I/O、零 SQL；采样在后台 executor。
+3. **可读性优先**：一律「人话 + 百分比 + 一档颜色」，不堆原始字节。
+4. **改限制 = 改设置**：面板与设置页共用同一个 settings key，只有一个真值。
+5. **危险操作可见但拦得住**：会丢 TEMP 表的动作都要二次确认，且文案说清后果。
+
+## 2. 信息架构
+
+一个 Bottom Sheet，四块 + 一条页脚。默认高 460px，可拖高，点遮罩关闭。
+
+```
+┌ 分析引擎 ─────────────────────────────── DuckDB 2.0.1 · 单实例  ✕ ┐
+│ ● 正常   内存 1.8 GB / 4 GB · 45%    溢写 0 B    临时表 12   会话 3（1 在跑）│
+│                                                                  │
+│ ── 资源限制（改动立即生效） ─────────────────────────────────────  │
+│ 内存上限      [ 4 GB ▾ ]   提示：改小不会释放已占内存              │
+│ 语句超时      [ 30 秒 ▾ ]                                          │
+│ 溢写上限      [ 跟随磁盘（90%） ▾ ]                                │
+│ 线程         8（跟随 CPU 核数，只读）                              │
+│                                                                  │
+│ ── 内存去向（16 个 tag，只列非零） ──────────────────────────────  │
+│ 表数据 1.2 GB ▍ 哈希表 300 MB ▍ 排序 120 MB ▍ 其它 180 MB         │
+│                                                                  │
+│ ── 任务（会话 / 语句） ──────────────────────────────────────────  │
+│ 名称        角色   状态      当前语句            查询   最近使用    │
+│ 查询 1 结果  用户   ● 运行中  SELECT ... FROM ...  42    3 秒前  [取消]│
+│ 数据对象     进程   ○ 空闲    —                   7     2 分钟前 [关闭]│
+│                                           [全部关闭]              │
+│                                                                  │
+│ ── 库与临时存储 ────────────────────────────────────────────────  │
+│ analytics   12.4 MB（项目分析库）   rds_global 3.1 MB   memory 220 MB│
+│ 溢写文件 0 个 · 0 B      临时目录 .rds/tmp       上限 90% 可用磁盘   │
+│                                                                  │
+│ 上次刷新 20:19:03   [刷新]                        [打开设置 · 洞察]│
+└──────────────────────────────────────────────────────────────────┘
+```
+
+### 2.1 健康度一行（最重要）
+
+| 元素 | 数据 | 呈现 |
+| --- | --- | --- |
+| 状态灯 | 由 `占用率` + `溢写` 推出 | `● 正常` / `● 偏高` / `● 危险` / `● 未启动` |
+| 内存 | `used / limit`（`memory_stats().database_bytes` / `limit_bytes`） | `1.8 GB / 4 GB · 45%` + 细进度条 |
+| 溢写 | `Σ duckdb_memory().temporary_storage_bytes` | `0 B` / `640 MB`（非零即变色） |
+| 临时表 | `memory_stats().table_count` | `12` |
+| 会话 | `sessions().len()` + `running` 数 | `3（1 在跑）` |
+
+判定（纯函数，可单测）：
+
+```
+ratio = used / limit
+危险  = ratio >= 0.85 或 溢写 >= 1 GB
+偏高  = ratio >= 0.60 或 溢写 > 0
+正常  = 其余
+未启动 = instance.current() 为 None
+```
+
+颜色全部取主题 token：危险 `theme.colors.danger`、偏高 `theme.colors.warning`、正常 `theme.colors.success`、未启动 `theme.colors.muted_foreground`。
+
+### 2.2 资源限制（可改）
+
+| 控件 | 预设 | 写入 | 立即生效 |
+| --- | --- | --- | --- |
+| 内存上限 | 512 MB / 1 / 2 / 4 / 8 GB / 自定义 MB | `insight.memory_limit_mb`（service 已限定 256–16384） | `SET memory_limit` |
+| 语句超时 | 0 / 5 / 10 / 30 / 60 / 120 秒 | `insight.statement_timeout_ms` | `AnalysisInstance::set_timeout_ms` |
+| 溢写上限 | 跟随磁盘（90%，默认）/ 2 / 4 / 8 / 16 GB / 自定义 | **新增** `insight.max_temp_size_gb`（0 = 跟随磁盘） | `SET max_temp_directory_size` |
+| 线程 | 只读展示 `current_setting('threads')` | — | — |
+
+写链路统一走 `settings::bridge::write_scalar(key, value, Some(window), notify, host_changed, cx)`，与设置页同一入口；面板不自己 `SET`，避免两处写。
+
+**必须在界面写的一句话**：`改小不会释放已占用的内存，只会让新内存分配更早溢写到磁盘`（源码与既有注释一致，不写会像没生效）。
+
+### 2.3 内存去向
+
+`duckdb_memory()` 16 个 tag → 中文标签（映射写死在一张表里）：
+
+`BASE_TABLE 表数据`、`HASH_TABLE 哈希表`、`ORDER_BY 排序`、`WINDOW 窗口函数`、`PARQUET_READER Parquet 读取`、`CSV_READER CSV 读取`、`ART_INDEX 索引`、`COLUMN_DATA 列数据`、`METADATA 元数据`、`OVERFLOW_STRINGS 超长字符串`、`IN_MEMORY_TABLE 内存表`、`ALLOCATOR 分配器`、`EXTENSION 扩展`、`TRANSACTION 事务`、`EXTERNAL_FILE_CACHE 外部缓存`、`OBJECT_CACHE 对象缓存`。
+
+只列 `memory_usage_bytes > 0` 的；超过 4 个就合并成「其它」。每个带一条同色细条（宽度 = 该项 / 已用）。
+
+### 2.4 任务（会话 / 语句）
+
+列：`名称`、`角色`（用户 / 进程 / 系统，来自 `SessionRole`）、`状态`、`当前语句`（截断 48 字，hover 全文）、`查询数`、`最近使用`（相对时间）、行操作。
+
+- 「取消」只对 `running` 的行出现，调 `interrupt_conn(id)`；文案「只中断这一条语句，会话还能继续用」。
+- 「关闭」调 `close_session(id)`；有 TEMP 表的会话要先确认：「这条会话的临时表会一起消失」。
+- 「全部关闭」= `close_all_sessions`，二次确认，说明编辑器里的结果集会失效。
+- 空态：`没有任何会话——查询一次就会自动建一条`。
+
+### 2.5 库与临时存储
+
+- `pragma_database_size()` 每库一行：`database_name` → 中文别名（`analytics` 项目分析库、`rds_global` 全局分析库、`memory` 临时表所在），显示 `database_size`，悬停看 `used_blocks / total_blocks / wal_size`。
+- `duckdb_temporary_files()`：文件数 + 合计体积。
+- 临时目录路径 + 上限（同一份设置值）。
+- **不提供「清理临时文件」按钮**：DuckDB 没有公开的手动清理 API，做了就是假按钮。
+
+### 2.6 页脚
+
+`上次刷新 HH:MM:SS` + `刷新` + `打开设置 · 洞察`（跳设置页并定位 insight 分区）。
+
+## 3. 状态栏入口
+
+- 位置：原来「连接：{name}」的位置（`actions.rs:394–398/524`），**连接字样整体删除**（编辑器状态栏已有连接信息，底栏这枚是重复）。
+- 文案：`分析引擎：就绪` / `分析引擎：1 条查询` / `分析引擎：未启动`。
+- 前面一枚 `IconName::Database`（或现有引擎图标），尺寸/间距对齐旁边 LSP chip。
+- tooltip：`内存 1.8 GB / 4 GB · 临时表 12 个`。
+- 点击：`window.open_sheet_at(Placement::Bottom, cx, builder)`（`vendor/gpui-component/src/window_ext.rs:30`），chip 内联构造（`&mut App` 签名限制同 `version_chip`）。
+- 取数只用 `AnalysisInstance::current()`（不 I/O），chip 每帧可读；状态从最近一次快照取，没有快照就是「就绪/未启动」。
+
+## 4. 数据通路
+
+### 4.1 引擎侧新增（`crates/engine`）
+
+```
+src/duckdb/probe.rs        // 新增
+    pub struct EngineSnapshot {
+        pub taken_at_ms: u64,
+        pub memory: MemoryStats,             // 复用现有
+        pub tags: Vec<TagUsage { tag, bytes, spill_bytes }>,
+        pub databases: Vec<DbSize { name, size_text, wal_text, used_blocks, total_blocks }>,
+        pub temp_files: Vec<TempFile { path, size }>,
+        pub settings: EngineSettingsView { memory_limit_text, temp_dir, max_temp_text, threads },
+        pub sessions: Vec<SessionInfo>,      // 含运行态
+    }
+    impl AnalysisInstance { pub fn snapshot(&self) -> Result<EngineSnapshot, CoreError> }
+
+src/duckdb/instance.rs     // 改
+    SessionInfo += { role, running, running_sql, running_since_ms }
+    AnalysisSession += running_sql: Mutex<Option<RunningQuery>>
+    run_with_timeout: 置/清 RunningQuery（只在内存原子，不加锁竞争）
+```
+
+快照在 **`control` 连接**上跑（`control: Mutex<Connection>`，文档写明「不承载用户查询」），因此**不会被用户正在跑的长查询阻塞**。一次快照 4 条短 SQL：
+
+```sql
+SELECT current_setting('memory_limit'), current_setting('temp_directory'),
+       current_setting('max_temp_directory_size'), current_setting('threads')
+SELECT * FROM duckdb_memory()
+SELECT * FROM pragma_database_size()
+SELECT * FROM duckdb_temporary_files()
+```
+
+加 `memory_stats()`（已有）与会话列表（纯内存读）。
+
+### 4.2 UI 侧新增（`crates/workbench`）
+
+```
+src/components/engine_health/mod.rs      // 入口：open_engine_sheet(window, cx)
+src/components/engine_health/view.rs     // EngineHealthView：持有快照 + 轮询
+src/components/engine_health/format.rs   // 纯函数：bytes→人话、状态分档、tag 中文名
+src/components/engine_health/sections.rs // 四块的渲染
+src/view/status.rs                       // 新增 engine_chip_text()（纯函数，可测）
+src/view/actions.rs                      // 用 engine chip 换掉连接文本
+```
+
+打开流程：
+
+```
+EngineHealthView::open(window, cx) {
+    let view = cx.new(|cx| EngineHealthView::new(cx));   // 实体先建（builder 会重建）
+    view.read(cx).refresh_now(cx);                        // 先采一次，打开即有数
+    window.open_sheet_at(Placement::Bottom, cx, move |sheet, _, _| {
+        sheet.title(...).size(px(460.)).resizable(true)
+             .child(view.clone())          // AnyView
+    });
+}
+```
+
+轮询（照洞察工具栏 `insight_view/state.rs:285–295`）：
+
+```
+executor.spawn(async move {
+    loop {
+        let stats = executor.spawn(|| instance.snapshot()).await;   // 后台线程
+        if weak.update(cx, |view, cx| { view.apply(stats); cx.notify() }).is_err() { break }
+        executor.timer(Duration::from_secs(2)).await;
+    }
+}).detach();
+```
+
+实体随 Sheet 一起释放（builder 的 `Rc` 掉了 → `Weak` 升级失败 → 循环退出），无需显式停。
+
+## 5. 交互细节
+
+| 场景 | 行为 |
+| --- | --- |
+| 引擎未启动（`current()` 为 None） | 空态卡：`分析引擎会在第一次查询时自动启动` + `[现在启动]`（后台调 `instance()`，成功后刷新） |
+| 快照失败 | 顶部黄条：`读数失败：{原因}`，保留上一份快照并标注 `数据停在 HH:MM:SS` |
+| 改限制时引擎在跑 | 允许；写设置成功 → 下一次快照即可看到新上限；失败 → 行内红字（不弹 toast） |
+| 关闭 Sheet | `window.close_sheet(cx)`；轮询随实体释放自然停 |
+| 项目切换 | 面板标题下小字显示当前项目库名（`analytics`），切项目后下一次快照自然变 |
+| 查询在跑 | chip 与状态灯同时显示「忙」；面板不抢焦点 |
+
+## 6. 为什么不是别的形态
+
+- **不做独立窗口**：这是低频巡检，Sheet 更贴近「从底栏点出来的抽屉」，也符合用户「向上弹出」的要求。
+- **不塞进设置页**：设置页是「配置」，这里是「体检 + 紧急处置」，混在一起会让设置页变成仪表盘。
+- **不复用洞察工具栏那块**：那块是给洞察视图用的常驻小字（`内存 X / 上限 · 临时表 N`），没有处置能力，也没有会话/语句维度。
+
+## 7. 改动清单与提交计划
+
+分支 `feat/engine-health-sheet`，一刀一 commit：
+
+1. `feat(engine): 会话暴露角色与运行态（含当前语句）`
+   - `instance.rs`：`SessionInfo` 加 4 字段、`AnalysisSession` 加 `running_sql`、`run_with_timeout` 置/清；单测：置位/清位/超时中断也清。
+2. `feat(engine): 分析实例内省快照（control 连接）`
+   - `probe.rs` + `InstanceSnapshot` 类型；单测：临时实例上跑一遍，断言 16 个 tag、库列表、临时文件返回结构正确。
+3. `feat(settings): 临时溢写上限设置项`
+   - `registry/entries/insight.rs` 新增 `insight.max_temp_size_gb`（0 = 跟随磁盘，预设 2/4/8/16 GB）；`service/insight.rs` 加 sink；`duckdb_host.rs`/装配层接 `SET max_temp_directory_size`；文档 `docs/architecture/settings/` 回口。
+4. `feat(workbench): 分析引擎健康度 Sheet`
+   - `engine_health/*` 四块 + 轮询 + 纯函数单测（bytes/阈值/chip 文案）。
+5. `feat(workbench): 底栏改为分析引擎入口`
+   - `actions.rs` 删连接文本、加 engine chip；`status.rs` 加 `engine_chip_text`；单测：三态文案。
+6. `docs(ui): 状态栏分析引擎面板`
+   - 本文件升为定稿 + `docs/architecture/ui/status-bar-analysis-engine.md` 关联 `analysis-instance-sessions.md` 的会话语义。
+
+## 8. 验收（必须实测到的）
+
+1. 无项目/无连接启动，底栏显示`分析引擎：未启动`，点开空态正确。
+2. 跑一条长查询：chip 变「1 条查询」，Sheet 任务行显示语句前 48 字，点「取消」后查询中断、会话仍可用。
+3. 内存上限从 4 GB 改 2 GB：设置页同步变 2 GB；再跑大查询出现溢写，健康度从正常转偏高。
+4. 关一条有 TEMP 表的会话：出现二次确认；确认后 `rds_tmp` 里对应表消失。
+5. 关闭 Sheet 后 5 秒内 CPU 无持续占用（轮询已停）。
+6. 只读模式（无写锁）：面板照常可看；改设置被拒时给出「只读项目不能改」的行内提示。
+
+## 9. 附录：实测与事实
+
+（保留 v2 的结论，供实现时对照）
+
+- vendored `third_party/duckdb/2.0.1/duckdb.dll`，`SELECT version()` = `v2.0.1`。
+- `duckdb_memory()` 16 行 × `tag/memory_usage_bytes/temporary_storage_bytes`；`duckdb_temporary_files()` = `path/size`；`pragma_database_size()` 9 列；`duckdb_databases()` 11 列；`duckdb_process()` **不存在**。
+- 默认：`memory_limit` 12.5 GiB、`max_temp_directory_size` = 可用磁盘 90%、`threads` = 8。
+- 现有读数接口：`DuckDBManager::memory_stats()`（上限 / 逻辑大小 / 临时表数），洞察工具栏 5s 轮询、数据对象面板刷新时各取一次。
+- 现有设置项：`insight.memory_limit_mb`（256–16384，Immediate）、`insight.statement_timeout_ms`（Immediate）、`insight.work_set_limit`、`insight.status_usage`。
+- Sheet：`Placement::Bottom` 时 `size` 是高度、0.15s 滑入、`overlay` 默认 true；打开入口 `window.open_sheet_at`；关闭 `window.close_sheet`。
+- 会话：`control` 连接专供建会话/挂载/维护，不承载用户查询 → 快照不会被长查询卡住。
+
+### 9.1 溢写上限（`max_temp_directory_size`）实测补充（2026-11-28）
+
+探针：`.rds/tmp/probe_globals.py`（进程内 `duckdb` python 模块，非本项目进程；库为同一份 `2.0.1` dll）。
+
+1. **实例级生效、跨连接可见**：在连接 A 上 `SET max_temp_directory_size='2GB'`，连接 B 立刻读到 `2GB`
+   —— 与 `memory_limit` 一样是数据库实例级设置，不是连接级。
+2. **`SET ...='90%'` 是 Parser Error**：该参数只认 `KiB/MiB/GiB/TiB` 字面量，不接受百分比；
+   所以「跟随磁盘（默认 90%）」只能靠 `RESET max_temp_directory_size` 恢复，不能靠写回 `'90%'`。
+3. **`RESET` 同样跨连接生效**：A 上 RESET 后，B 读回 `90% of available disk space`。
+4. **`SET GLOBAL` 语法可用**：`SET GLOBAL max_temp_directory_size='2GB'` 与不带 GLOBAL 行为一致
+   （本项目仍用不带 GLOBAL 的写法，与既有 `SET memory_limit` 保持一致）。
+5. **回读是近似文本**：写 `2GB` 后 `current_setting` 打印为 `1.8 GiB`（二进制进位），
+   因此面板**字节口径**以 `current_setting` 文本解析出的字节数为准（`max_temp_bytes` 可空 = 百分比口径）。
+
+## 10. 实现回口（相对 §2–§7 的差异，落码时定下）
+
+| 项 | 本文原计划 | 实际实现 | 为什么 |
+| --- | --- | --- | --- |
+| 引擎侧文件 | `src/duckdb/probe.rs` | `src/duckdb/health.rs`（`pub mod health`） | `mod probe;` 已被「文件探查」目录占用，不重名 |
+| 快照类型 | `DbSize { size_text, wal_text … }` | `DatabaseSize { bytes, wal_bytes, used_blocks, total_blocks }` | 字节给前端统一转人话；文本字段无法比较/累加 |
+| 设置写链路 | `settings::bridge::write_scalar(...)` | `SettingsService::set_memory_limit_mb / set_statement_timeout_ms / set_max_temp_size_gb` | 与设置页同一份 getter/setter + 同一 sink；`bridge` 是页面侧入口，面板不绕页面 |
+| 关闭会话确认 | 「有 TEMP 表才确认」 | **一律二次确认**（文案说明会清理临时表） | 引擎侧没有廉价「这条会话有没有 TEMP 表」判据；宁可多一次点击，不做假判据 |
+| 全部关闭 | `close_all_sessions` | 逐条 `close_session`，**跳过 `SessionRole::System`** | 系统会话是全局迁移的唯一写入通道，关掉会打断归档/迁移 |
+| chip tooltip | `内存 X / 上限 · 临时表 N` | 只保留图标 + 文案（无 tooltip） | 0.10 里 `Div::tooltip` 要 `Fn(&mut Window,&mut App)` 闭包，不值得为一句提示多建实体 |
+| 语句超时读数 | 期望读引擎生效值 | 只显示设置值（`insight.statement_timeout_ms`） | 语句超时是引擎侧包装参数（本项目 `run_with_timeout`），DuckDB 无对应 `current_setting` 可读 |
+| 内存「当前值」对照 | 不涉及 | 设置值与快照生效值不一致时，线程行补一句「引擎生效 X（设置 Y）」 | 不藏矛盾：设置改了但引擎没重启/没应用时要看得见 |
+| 底栏取数 | chip 每帧读 `current()` | 同 | `current()` + `sessions()` 都是纯内存读，不发 SQL |
+| 轮询节拍 | 2s | 2s；开面板先立刻采一次，「刷新」可手动补采 | 打开即有数；刷新不打断节拍 |
+| 只读项目 | 改设置被拒 + 行内提示 | 同；读全部照常（含会话列表） | `Shared.project_ui.read_only` 在打开时传入面板 |
+
+## 11. 落地留档（分支 `feat/engine-health-sheet`）
+
+| 刀 | 提交 | 内容 |
+| --- | --- | --- |
+| 1 | `87cf35b7` | `feat(engine)` 会话暴露角色与运行态（`RunningQuery` + 当前语句前三段，`RunningSqlGuard` 保证提前返回也清位） |
+| 2 | `f4967bbe` | `feat(engine)` `duckdb::health` 内省快照 + `control_connection()` + `set_max_temp_size_gb()` + `parse_human_size` 提权 |
+| 3 | `200a514a` | `feat(settings)` `insight.max_temp_size_gb` 设置项与 sink 接线（含装配时兜底对齐） |
+| 4 | `657d7d29` | `feat(workbench)` `components/engine_health/` 面板（format / view / sections） |
+| 5 | `858dd293` | `feat(workbench)` 底栏「连接：{name}」→「分析引擎」入口 |
+| 6 | 本文件所在提交 | `docs(ui)` 设计升定稿 + §9.1 溢写实测 + §10 实现回口 |
+
+验证口径（本地实测，2026-11-28）：
+
+- `cargo check -p rds-workbench`：`EXIT=0`，`rds-workbench` 与 `rds-engine`（本次改动涉及部分）零 warning；
+  现存的 `crates/engine/src/services/connection_probe.rs:37 unused variable: resolution` 属另一并行会话的 WIP，本线未动。
+- `cargo test -p rds-workbench --lib engine_health -- --test-threads=1`：`8 passed; 0 failed`。
+- 未做：真机目视验收（按项目约定需用户授权启动程序后自查，见 §8 的 6 条）。
+
+
