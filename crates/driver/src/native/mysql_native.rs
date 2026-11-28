@@ -42,10 +42,17 @@ use shared::models::{ArrowBatch, QueryResult, Value};
 ///   PEM 证书 + 私钥两件套在该后端下无法表达 → 明确报错并引导用 sqlx 驱动，不静默丢弃。
 pub(crate) fn mysql_async_ssl_opts(
     req: &connection::config::TlsRequest,
+    server_name: Option<&str>,
 ) -> Result<mysql_async::SslOpts, CoreError> {
     let mut opts = mysql_async::SslOpts::default()
         .with_danger_accept_invalid_certs(!req.verifies_chain())
         .with_danger_skip_domain_validation(!req.verifies_hostname());
+    // 证书该校验哪个名字：隧道把拨号地址改写成 127.0.0.1 之后，证书仍是原来那个 host 的。
+    // `mysql_async` 自己拿 `host` 当校验域名，这里是它给的官方覆盖点（C4b，与 PG 的
+    // `DomainTlsConnector` 同一件事）。
+    if let Some(name) = server_name {
+        opts = opts.with_danger_tls_hostname_override(Some(name.to_string()));
+    }
 
     if let Some(ca) = req.ca_path() {
         opts = opts.with_root_certs(vec![std::path::PathBuf::from(ca).into()]);
@@ -161,6 +168,19 @@ impl MySqlNativeDatabase {
         url: &str,
         tls: Option<&connection::config::TlsRequest>,
     ) -> Result<Self, CoreError> {
+        Self::new_with_tls_server_name(url, tls, None).await
+    }
+
+    /// 与 [`Self::new_with_tls`] 相同，但显式给出**证书该认的名字**（C4b）。
+    ///
+    /// `server_name = None` 时行为与旧路径完全一致（用连接串 host）。
+    /// 有值（隧道 / 代理改写后的场景）时，`mysql_async` 的域名校验用它，
+    /// 拨号地址仍是连接串里的 `127.0.0.1:<port>`。
+    pub async fn new_with_tls_server_name(
+        url: &str,
+        tls: Option<&connection::config::TlsRequest>,
+        server_name: Option<&str>,
+    ) -> Result<Self, CoreError> {
         let opts = match mysql_async::Opts::from_url(url) {
             Ok(opts) => opts,
             Err(original) => {
@@ -187,7 +207,7 @@ impl MySqlNativeDatabase {
         let kill_opts = opts.clone();
         let mut builder = mysql_async::OptsBuilder::from_opts(opts);
         if let Some(req) = tls {
-            builder = builder.ssl_opts(Some(mysql_async_ssl_opts(req)?));
+            builder = builder.ssl_opts(Some(mysql_async_ssl_opts(req, server_name)?));
         }
         let pool = mysql_async::Pool::new(builder);
         // 验证连接并获取版本号
@@ -1546,14 +1566,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        let opts = mysql_async_ssl_opts(&req).expect("CA + PKCS#12 应可构造");
+        let opts = mysql_async_ssl_opts(&req, None).expect("CA + PKCS#12 应可构造");
         // `PathOrBuf` 未在 crate 根导出（不可命名），但方法可调用
         assert_eq!(opts.root_certs().len(), 1);
         assert!(opts.client_identity().is_some());
 
         // 不带任何 TLS 请求 → 只用 URL 上的三个布尔
         let plain = TlsRequest::new(SslMode::Disable, SslConfig::default());
-        let opts = mysql_async_ssl_opts(&plain).expect("空请求也可构造");
+        let opts = mysql_async_ssl_opts(&plain, None).expect("空请求也可构造");
         assert_eq!(opts.root_certs().len(), 0);
         assert!(opts.client_identity().is_none());
 
@@ -1567,7 +1587,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let err = mysql_async_ssl_opts(&pem).expect_err("PEM 两件套应报错");
+        let err = mysql_async_ssl_opts(&pem, None).expect_err("PEM 两件套应报错");
         assert!(err.to_string().contains("PKCS#12"), "{err}");
 
         // 只有私钥没有证书：同样报错
@@ -1579,7 +1599,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(mysql_async_ssl_opts(&key_only).is_err());
+        assert!(mysql_async_ssl_opts(&key_only, None).is_err());
     }
 
     #[tokio::test]
@@ -1614,5 +1634,38 @@ mod tests {
         let result = db.query("SELECT 1").await?;
         assert_eq!(result.is_read_only, Some(true));
         Ok(())
+    }
+
+    /// C4b：隧道改写拨号地址后，`mysql_async` 的域名校验必须认证书上的名字。
+    ///
+    /// 判据只看 `tls_hostname_override`：那是 `mysql_async` 唯一的覆盖点
+    /// （`opts/mod.rs:303-313` 明说用于"隧道里 host 与证书不一致"的场景）。
+    /// 不传覆盖时必须保持 None —— 直连行为不能被动到。
+    #[test]
+    fn ssl_opts_honour_the_server_name_override() {
+        use connection::config::{SslConfig, TlsRequest};
+        use connection::url_params::SslMode;
+
+        let req = TlsRequest::new(
+            SslMode::VerifyFull,
+            SslConfig {
+                verify_server_cert: true,
+                ..Default::default()
+            },
+        );
+
+        let opts = mysql_async_ssl_opts(&req, Some("db.prod.example.com")).expect("构造 SslOpts");
+        assert_eq!(opts.tls_hostname_override(), Some("db.prod.example.com"));
+        assert!(
+            !opts.skip_domain_validation(),
+            "verify-full 必须校域名（skip_domain_validation 应为 false）"
+        );
+
+        let opts = mysql_async_ssl_opts(&req, None).expect("构造 SslOpts");
+        assert_eq!(
+            opts.tls_hostname_override(),
+            None,
+            "没有覆盖时不能凭空改域名（旧行为）"
+        );
     }
 }

@@ -158,7 +158,13 @@ impl DriverFactory for MySqlNativeDriverFactory {
         Box::pin(async move {
             let url = mysql_native_url(&config)?;
             // 结构化 TLS 请求（证书路径 / 校验意图）：URL 表达不了的部分走这里
-            let db = MySqlNativeDatabase::new_with_tls(&url, config.tls.as_ref()).await?;
+            // `server_name`：隧道改写拨号地址后，域名校验要认的仍是原 host（C4b）
+            let db = MySqlNativeDatabase::new_with_tls_server_name(
+                &url,
+                config.tls.as_ref(),
+                config.server_name.as_deref(),
+            )
+            .await?;
             let db: DynDatabase = Arc::new(db);
             Ok(db)
         })
