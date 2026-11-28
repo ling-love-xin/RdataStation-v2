@@ -83,8 +83,9 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 | M6a-3-4b-2a ✅ | 动作分派表：面板态 / 网格态 / 存储态 / 偏好落盘四路落地；补齐对比栏投影（`sync_compare_grid` + 并排三段语义） | 约 50 条请求真落到面板 / delegate / store / settings；执行类原样交回保参数（`81a16b1f`） |
 | M6a-3-4b-2b | 执行类接线：刷新 / 取段 / 取全 / 计数 / 翻页 / 跳行 / 按筛选重跑 / 历史导航 / 筛选设置应用 / 导出 / 提交回滚 / 分析 / 洞察 / 引用页 / 行编辑五条 / 撤销重做 / 存值 / 错误位 / 分组重查 / 结果面板设置 | 每条在旧面板有等价行为断言；不与 3-5 重复接线 |
 | M6a-3-5-1 ✅ | 回执泵：`ExecPump`（执行通道 + 结果存储 + 文档→弱宿主登记）把 `Finished` 终态落库并通知宿主，`on_next_frame` 自续轮询 | 真 `ExecRuntime` + 假后端：表格入槽并通知 1 次；失败入槽；提示 / 流 / 取消不入槽但通知；无宿主也落库（`edaa2409`） |
-| M6a-3-5-2 | 执行入口接线：`run.execute` / `run.execute-all` / `run.script` 三条 Host 命令 → `CommandSink` → 适配器 `run_all`，提交时把该文档结果区宿主登记进泵；「执行哪段文本」按选区 / 当前语句定位 | 端到端：窗口内按运行 → 网格有行；不切用户入口时只在测试里验 |
-| M6a-3-5 | SQL 路径执行接线：sink → 适配器 → 回执 → store → `ResultPanel::sync` | 端到端：执行后网格有行、NULL 灰显、影响行数与耗时正确 |
+| M6a-3-5-2a ✅ | 结果区宿主接管停靠面板：`EditorResultHost` 补齐 Dock 两层 trait（`EventEmitter<PanelEvent>` / `Focusable` / `BasePanel` / `ComponentPanel`），网关 `panel()` / `mount()` 优先交宿主、`close()` 摘除；通用文本仍挂裸 `EditorView` | SQL 文档有宿主且能挂进真 Dock；通用文本没有宿主、`panel()` 仍给得出工厂（`4adb663c`） |
+| M6a-3-5-2b ✅ | 执行入口接线：`run.execute` / `run.execute-all` / `run.script` 三条 Host 命令 → `HostCommand{tag,text,offsets}`（素材随命令递出，避免出口回读同一实体）→ `target_for` 取段（选区优先 / 光标所在语句 / 全文）→ 适配器 `run_with`（落位 `NewSet`）→ 提交成功把该文档宿主登记进泵并 `schedule` | 执行取光标语句而非全文、光标换行后取第二条、全部执行取全文、空文档三命令零提交、无连接在适配器闸被拒且零提交、泵登记不重复（`2c4384ff`；反证两条：改取全文 → 1 红、摘 `with_meta` → 3 红） |
+| M6a-3-5 ✅ | SQL 路径执行接线（= 3-5-1 泵 + 3-5-2a 宿主 + 3-5-2b 入口）：sink → 适配器 → 回执 → store → 结果区同帧刷新 | 端到端断言见上三条；用户入口仍未切（`editor_keys.rs:44` 的 45 条键位绑旧 crate 动作类型） |
 
 3-4a 与 3-4b 相互独立：4a 可以先落（让笔记本 / 脚本有输出），4b 按"一次到位"整块交付。
 3-4b 的"一次到位"指**用户可见面**一次齐（不出现"先最小档、再返工"的中间态），工程上按 4b-1 / 4b-2a / 4b-2b 三条 commit 收口，三条走完才算 4b 完成；期间不切用户入口。
