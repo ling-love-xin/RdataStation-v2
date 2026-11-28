@@ -1,0 +1,325 @@
+// 责任: M5-3b-2 接缝实现的断言——工作台侧 `EditorGateway` 的八个方法在真实 `EditorAdapter`
+// 之上是否成立：钥匙映射、文档清单、活动切换、查询复用、文件只读位、追加、关闭回执。
+//
+// 范围说明：这里只断言"接缝方法给对了东西"，不做绘制断言（面板能不能画由 M5-3a 的
+// `panel_view.rs` 负责；真实 tab 挂到 dock 是 b3 的事）。
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService};
+use editor_model::contract::svc::{
+    ColumnInfo, ConnectionInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry,
+    HistoryPort, KernelInfo, KernelPort, MetadataPort, ProjectPort, TableInfo,
+};
+use editor_model::contract::ContractError;
+use gpui_kit::component::Root;
+use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
+use workbench::editor_seam::{DocKey, EditorGateway};
+
+use rds_app::editor_adapter::EditorAdapter;
+use rds_app::editor_gateway::AppEditorGateway;
+use rds_app::editor_wiring::{Builder, Ports};
+
+// ---------- 伪装端口（只覆盖接缝走到的那几处：连接已通、文件可读、项目可写） ----------
+
+struct Connected;
+
+impl ConnectionPort for Connected {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![ConnectionInfo {
+            id: "c1".to_string(),
+            name: "本地".to_string(),
+            driver: "duckdb".to_string(),
+            connected: true,
+        }]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id == "c1"
+    }
+    fn ensure_connected(&self, id: &str) -> Result<(), ContractError> {
+        if id == "c1" {
+            Ok(())
+        } else {
+            Err(ContractError::new("没有这条连接"))
+        }
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        Some("duckdb".to_string())
+    }
+}
+
+struct EmptyMetadata;
+
+impl MetadataPort for EmptyMetadata {
+    fn tables(&self, _conn: &str, _schema: Option<&str>) -> Vec<TableInfo> {
+        Vec::new()
+    }
+    fn columns(&self, _conn: &str, _table: &TableInfo) -> Vec<ColumnInfo> {
+        Vec::new()
+    }
+}
+
+struct FakeFile {
+    files: HashMap<String, String>,
+}
+
+impl FakeFile {
+    fn new(files: &[(&str, &str)]) -> Self {
+        Self {
+            files: files
+                .iter()
+                .map(|(path, body)| (path.to_string(), body.to_string()))
+                .collect(),
+        }
+    }
+}
+
+impl FilePort for FakeFile {
+    fn read(&self, path: &str) -> Result<String, ContractError> {
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
+    }
+    fn write(&self, _path: &str, _text: &str) -> Result<(), ContractError> {
+        Ok(())
+    }
+    fn size(&self, path: &str) -> Result<u64, ContractError> {
+        self.files
+            .get(path)
+            .map(|body| body.len() as u64)
+            .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
+    }
+    fn exists(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+}
+
+struct EmptyEnv;
+
+impl EnvPort for EmptyEnv {
+    fn list(&self) -> Vec<EnvInfo> {
+        Vec::new()
+    }
+}
+
+struct EmptyKernel;
+
+impl KernelPort for EmptyKernel {
+    fn list(&self) -> Vec<KernelInfo> {
+        Vec::new()
+    }
+    fn restart(&self, _id: &str) -> Result<(), ContractError> {
+        Err(ContractError::new("没有在运行的内核"))
+    }
+}
+
+struct EmptyHistory;
+
+impl HistoryPort for EmptyHistory {
+    fn recent(&self, _limit: usize) -> Vec<HistoryEntry> {
+        Vec::new()
+    }
+    fn record(&self, _entry: HistoryEntry) {}
+}
+
+struct WritableProject;
+
+impl ProjectPort for WritableProject {
+    fn root(&self) -> Option<String> {
+        Some("D:/proj".to_string())
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Default)]
+struct FakeExec {
+    submitted: Mutex<Vec<ExecRequest>>,
+}
+
+impl ExecService for FakeExec {
+    fn submit(&self, request: ExecRequest) -> Result<ExecPlan, ContractError> {
+        let backend = request.backend();
+        if let Ok(mut submitted) = self.submitted.lock() {
+            submitted.push(request);
+        }
+        Ok(ExecPlan::new(backend, 0))
+    }
+    fn cancel(&self, _handle: &ExecHandle) -> bool {
+        false
+    }
+    fn drain(&self) -> Vec<ExecEvent> {
+        Vec::new()
+    }
+    fn is_busy(&self) -> bool {
+        false
+    }
+}
+
+fn adapter(exec: Arc<FakeExec>) -> EditorAdapter {
+    let ports: Ports = Builder::new()
+        .connection(Arc::new(Connected))
+        .metadata(Arc::new(EmptyMetadata))
+        .file(Arc::new(FakeFile::new(&[
+            ("D:/proj/a.sql", "select 1;"),
+            ("D:/proj/notes.md", "# 笔记"),
+        ])))
+        .env(Arc::new(EmptyEnv))
+        .kernel(Arc::new(EmptyKernel))
+        .history(Arc::new(EmptyHistory))
+        .project(Arc::new(WritableProject))
+        .build()
+        .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+    EditorAdapter::new(ports, exec)
+}
+
+// ---------- 窗口夹具 ----------
+
+/// 空白宿主视图：只为拿一个真窗口（接缝实现要窗口才能建面板实体）
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::div()
+    }
+}
+
+/// 建窗口并装一个接缝实现，交回（实现, 窗口上下文）
+fn boot(cx: &mut TestAppContext, exec: Arc<FakeExec>) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let gateway = AppEditorGateway::new(adapter(exec.clone()));
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
+}
+
+// ---------- 断言 ----------
+
+#[gpui_kit::test]
+fn opening_a_query_gives_one_document_a_key_and_an_active_pointer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    assert_eq!(gateway.documents().len(), 1, "只该有一份文档");
+    assert_eq!(gateway.documents()[0].key.as_str(), key.as_str());
+    assert_eq!(gateway.active().as_ref().map(DocKey::as_str), Some(key.as_str()));
+    assert!(gateway.has_panel(&key), "面板应当挂上");
+    assert!(gateway.panel(&key).is_some(), "已挂的文档必须给得出面板工厂");
+    assert_eq!(
+        cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
+        Some("select 1"),
+        "适配器写入的 SQL 必须落到编辑内核"
+    );
+}
+
+#[gpui_kit::test]
+fn the_same_empty_query_is_reused_so_the_key_does_not_move(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let first = cx.update(|window, cx| {
+        gateway
+            .open_query("", false, Some("c1"), window, cx)
+            .expect("首次打开")
+    });
+    let second = cx.update(|window, cx| {
+        gateway
+            .open_query("", false, Some("c1"), window, cx)
+            .expect("再次打开")
+    });
+
+    assert_eq!(first.as_str(), second.as_str(), "同一无内容查询应复用同一把钥匙");
+    assert_eq!(gateway.documents().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_file_can_be_opened_read_only_and_says_so(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), true, window, cx)
+            .expect("打开文件")
+    });
+
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key.as_str() == key.as_str())
+        .expect("文件应在文档清单里");
+    assert!(face.read_only, "只读打开必须标只读");
+    assert_eq!(face.title, "a.sql", "标题取文件名");
+    assert_eq!(
+        cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
+        Some("select 1;"),
+        "文件内容经端口进内核"
+    );
+}
+
+#[gpui_kit::test]
+fn append_sql_adds_a_newline_only_when_needed(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    cx.update(|window, cx| gateway.append_sql("select 2", window, cx));
+    assert_eq!(
+        cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
+        Some("select 1\nselect 2"),
+        "没有尾换行时补一个"
+    );
+
+    cx.update(|window, cx| gateway.append_sql("select 3", window, cx));
+    assert_eq!(
+        cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
+        Some("select 1\nselect 2\nselect 3")
+    );
+}
+
+#[gpui_kit::test]
+fn closing_removes_the_document_and_its_panel(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let closed = cx.update(|_, cx| gateway.close(&key, cx));
+    assert!(closed.is_ok(), "干净文档应当关得掉");
+    assert!(gateway.documents().is_empty());
+    assert!(!gateway.has_panel(&key), "关掉后不该再给面板");
+    assert!(gateway.panel(&key).is_none());
+}
+
+#[gpui_kit::test]
+fn an_unknown_key_gets_nothing_and_closing_it_is_an_error(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let ghost = DocKey::new("nobody");
+    assert!(gateway.panel(&ghost).is_none(), "未知钥匙不给面板");
+    let closed = cx.update(|_, cx| gateway.close(&ghost, cx));
+    assert!(closed.is_err(), "未知文档关闭必须回错误，而不是假装成功");
+}

@@ -50,6 +50,7 @@ pub fn append_sql(current: &str, snippet: &str) -> String {
 pub struct OpenRequest {
     kind: OpenKind,
     conn: Option<ConnRef>,
+    read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +71,7 @@ impl OpenRequest {
                 run,
             },
             conn: None,
+            read_only: false,
         }
     }
 
@@ -77,6 +79,7 @@ impl OpenRequest {
         Self {
             kind: OpenKind::File { path: path.into() },
             conn: None,
+            read_only: false,
         }
     }
 
@@ -84,6 +87,7 @@ impl OpenRequest {
         Self {
             kind: OpenKind::Untitled { preset },
             conn: None,
+            read_only: false,
         }
     }
 
@@ -93,8 +97,18 @@ impl OpenRequest {
         self
     }
 
+    /// 只读打开（项目只读这类外部约束；只对文件来源有意义）
+    pub fn read_only(mut self, yes: bool) -> Self {
+        self.read_only = yes;
+        self
+    }
+
     pub fn conn(&self) -> Option<&ConnRef> {
         self.conn.as_ref()
+    }
+
+    pub fn wants_read_only(&self) -> bool {
+        self.read_only
     }
 }
 
@@ -184,12 +198,13 @@ impl fmt::Display for RunError {
     }
 }
 
-/// 每份文档的编辑器侧视图（`Doc` 之外的"规格 + 绑定 + 标题"）
+/// 每份文档的编辑器侧视图（`Doc` 之外的"规格 + 绑定 + 标题 + 只读位"）
 #[derive(Debug, Clone)]
 struct DocView {
     spec: DocSpec,
     title: String,
     bind: SessionBind,
+    read_only: bool,
 }
 
 /// 对外适配器
@@ -226,6 +241,16 @@ impl EditorAdapter {
         self.views.get(id).map(|view| view.spec)
     }
 
+    /// 展示标题（tab 条 / 状态栏左段用；未打开为 `None`）
+    pub fn title(&self, id: &DocumentId) -> Option<String> {
+        self.views.get(id).map(|view| view.title.clone())
+    }
+
+    /// 只读位（项目只读等外部约束；未打开按只读处理，调用方据此置灰写入动作）
+    pub fn read_only(&self, id: &DocumentId) -> bool {
+        self.views.get(id).map(|view| view.read_only).unwrap_or(true)
+    }
+
     /// 打开一份文档；`text` 是渲染侧的文本视图（本层不存文本）
     pub fn open_document(
         &mut self,
@@ -233,7 +258,7 @@ impl EditorAdapter {
         text: &mut dyn DocumentText,
     ) -> Result<Opened, OpenError> {
         match request.kind.clone() {
-            OpenKind::File { path } => self.open_file(path, text),
+            OpenKind::File { path } => self.open_file(path, text, request.wants_read_only()),
             OpenKind::Untitled { preset } => {
                 let id = self.store.new_untitled();
                 let bind = SessionBind::readonly();
@@ -243,6 +268,7 @@ impl EditorAdapter {
                         spec: preset.spec,
                         title: preset.default_file_name.to_string(),
                         bind,
+                        read_only: false,
                     },
                 );
                 Ok(Opened {
@@ -354,6 +380,7 @@ impl EditorAdapter {
                 spec: SQL_PRESET.spec,
                 title: "未命名查询".to_string(),
                 bind,
+                read_only: false,
             },
         );
         if !sql.is_empty() {
@@ -375,6 +402,7 @@ impl EditorAdapter {
         &mut self,
         path: String,
         text: &mut dyn DocumentText,
+        read_only: bool,
     ) -> Result<Opened, OpenError> {
         let existing = self
             .store
@@ -407,7 +435,15 @@ impl EditorAdapter {
             .unwrap_or_else(|| path.clone());
         self.store
             .open(Doc::new(id.clone(), Some(PathBuf::from(&path))));
-        self.views.insert(id.clone(), DocView { spec, title, bind });
+        self.views.insert(
+            id.clone(),
+            DocView {
+                spec,
+                title,
+                bind,
+                read_only,
+            },
+        );
         text.set_text(&id, &content);
         Ok(Opened {
             id,

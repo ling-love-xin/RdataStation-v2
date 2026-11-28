@@ -66,33 +66,43 @@ pub trait EditorGateway {
     /// 取某个文档的面板挂载闭包；钥匙不认识时返回 `None`（工作台据此不建 tab）。
     fn panel(&self, key: &DocKey) -> Option<PanelFactory>;
 
-    /// 打开一条查询：`sql` 为空 = 新建空文档；`run` = 打开后立即执行。
+    /// 打开一条查询：`sql` 为空 = 新建空文档；`run` = 打开后立即执行；
+    /// `conn` = 要绑定的连接 id（`None` = 未绑定，文档只读）。
     ///
     /// 失败原因必须是可直接展示的中文（不返回错误类型：工作台不解释错误码）。
     fn open_query(
         &self,
         sql: &str,
         run: bool,
+        conn: Option<&str>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<DocKey, String>;
 
     /// 打开一个文件（同路径已在编辑器里时由实现方负责只激活、不重读）。
+    ///
+    /// `read_only` 是「项目只读」这类外部约束；文件自身能否编辑不在这里判断。
     fn open_file(
         &self,
         path: &Path,
+        read_only: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<DocKey, String>;
 
     /// 往当前活动文档尾部追加一段 SQL（导航拖拽 / 「生成 SQL」共用）。
-    fn append_sql(&self, snippet: &str, cx: &mut App);
+    ///
+    /// 需要窗口是因为实现方要写编辑内核（`EditorState` 的文本变更走窗口回调）。
+    fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App);
 
     /// 切到某个文档（tab 点击 / Quick Open 命中）。
     fn focus(&self, key: &DocKey, cx: &mut App);
 
-    /// 关闭某个文档；实现方负责未保存拦截与 dock 移除的回执。
-    fn close(&self, key: &DocKey, cx: &mut App);
+    /// 关闭某个文档。
+    ///
+    /// `Err(原因)` = 拒绝关闭（未保存改动等），工作台据此不关 tab、把原因显示出来；
+    /// 成功才由工作台摘 tab。
+    fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String>;
 }
 
 /// 插座：`Shared` 里的一个槽位，装配期由 `rds-app` 放入实现。
@@ -157,24 +167,29 @@ mod tests {
             &self,
             sql: &str,
             run: bool,
+            conn: Option<&str>,
             _window: &mut Window,
             _cx: &mut App,
         ) -> Result<DocKey, String> {
-            self.log(&format!("open_query:{sql}:{run}"));
+            self.log(&format!(
+                "open_query:{sql}:{run}:{}",
+                conn.unwrap_or("<none>")
+            ));
             Ok(DocKey::new("doc-1"))
         }
 
         fn open_file(
             &self,
             path: &Path,
+            read_only: bool,
             _window: &mut Window,
             _cx: &mut App,
         ) -> Result<DocKey, String> {
-            self.log(&format!("open_file:{}", path.display()));
+            self.log(&format!("open_file:{}:{read_only}", path.display()));
             Ok(DocKey::new("doc-2"))
         }
 
-        fn append_sql(&self, snippet: &str, _cx: &mut App) {
+        fn append_sql(&self, snippet: &str, _window: &mut Window, _cx: &mut App) {
             self.log(&format!("append_sql:{snippet}"));
         }
 
@@ -182,8 +197,9 @@ mod tests {
             self.log(&format!("focus:{}", key.as_str()));
         }
 
-        fn close(&self, key: &DocKey, _cx: &mut App) {
+        fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {
             self.log(&format!("close:{}", key.as_str()));
+            Ok(())
         }
     }
 

@@ -1,0 +1,251 @@
+// 责任: 把 M5-2 的 `EditorAdapter`（文档 / 执行 / 打开语义）与 M5-3a 的 `EditorView`（渲染）
+// 装成工作台接缝 `workbench::editor_seam::EditorGateway` 的实现——这是"插座被插上"的那一侧。
+//
+// 边界：
+//   - 工作台只认接缝类型（不透明 `DocKey` + `AnyElement`），本模块是唯一解释 `DocKey` 的地方；
+//   - 文档身份 / 规格 / 只读位归 `EditorAdapter`，文本归 `EditorView` 的编辑内核；
+//     本层只持有"文档 → 视图实体"的对照表，不缓存第二份文本；
+//   - 命令出口（工具栏点击 → 动作）尚未接（M5-3b-3 的 B 类），所以 `EditorView` 的 `sink` 为 `None`：
+//     工具栏此刻按下不发动作，这是已知缺口，不是"按钮坏了"。
+//
+// 已知缺口（写在这里而不是悄悄兜底）：
+//   - `documents().dirty` 取 `DocumentStore::Doc::is_dirty()`，而**编辑内核的变更还没有回写
+//     `Doc::touch()`**，所以现今恒为 `false`；回写属 A 类（数据面）替换，届时补订阅；
+//   - 未保存拦截依赖同一个脏标，因此 `close` 目前不会因脏拒绝关闭。
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use editor_model::command::SpecView;
+use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
+use editor_model::lang::LangProfile;
+use editor_model::session::SessionBind;
+use editor_model::spec::DocSpec;
+use editor_ui::chrome::status_bar::backend_label;
+use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
+use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Window};
+use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, PanelFactory};
+
+use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, OpenRequest};
+
+/// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
+const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
+
+/// 接缝的实现：适配器 + 文档 → 面板实体对照表。
+pub struct AppEditorGateway {
+    adapter: Rc<RefCell<EditorAdapter>>,
+    views: RefCell<HashMap<DocumentId, Entity<EditorView>>>,
+}
+
+impl AppEditorGateway {
+    pub fn new(adapter: EditorAdapter) -> Rc<Self> {
+        Rc::new(Self {
+            adapter: Rc::new(RefCell::new(adapter)),
+            views: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// 文档当前文本（面板 / 测试读口；未打开或视图未挂时为 `None`）
+    pub fn text_of(&self, key: &DocKey, cx: &App) -> Option<String> {
+        let id = id_of(key);
+        self.views
+            .borrow()
+            .get(&id)
+            .map(|view| view.read(cx).text(cx))
+    }
+
+    /// 这份文档的面板是否已挂上
+    pub fn has_panel(&self, key: &DocKey) -> bool {
+        self.views.borrow().contains_key(&id_of(key))
+    }
+
+    /// 适配器执行期间的文本端口：读现有视图，写先记账（窗口在适配器返回之后才拿得到）
+    fn open(&self, request: OpenRequest, window: &mut Window, cx: &mut App) -> Result<DocKey, String> {
+        let app: &App = cx;
+        let mut writes = HashMap::new();
+        let opened = {
+            let mut port = TextPort {
+                views: &self.views,
+                cx: app,
+                writes: &mut writes,
+            };
+            let mut adapter = self.adapter.borrow_mut();
+            adapter
+                .open_document(request, &mut port)
+                .map_err(|error| error.to_string())?
+        };
+        let text = writes.remove(&opened.id);
+        self.materialize(&opened.id, text, window, cx);
+        Ok(DocKey::new(opened.id.as_str()))
+    }
+
+    /// 把一次性写回的文本落地：视图在 → 改内核；视图不在 → 建面板（文本即初值）
+    fn materialize(
+        &self,
+        id: &DocumentId,
+        text: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(existing) = self.views.borrow().get(id).cloned() {
+            if let Some(text) = text {
+                existing.update(cx, |view, view_cx| view.set_text(text, window, view_cx));
+                existing.update(cx, |_, view_cx| view_cx.notify());
+            }
+            return;
+        }
+
+        let (spec, profile, doc, bind, read_only, title) = {
+            let adapter = self.adapter.borrow();
+            let spec = adapter.spec(id).unwrap_or(SQL_SPEC);
+            let registry = LangRegistry::new();
+            let profile: &'static LangProfile = registry.get(spec.lang()).unwrap_or(&PLAIN_PROFILE);
+            let doc = adapter.store().get(id).cloned();
+            let bind = adapter
+                .binding(id)
+                .cloned()
+                .unwrap_or_else(SessionBind::readonly);
+            let read_only = adapter.read_only(id);
+            let title = adapter.title(id).unwrap_or_else(|| id.as_str().to_string());
+            (spec, profile, doc, bind, read_only, title)
+        };
+
+        let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
+        let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);
+        let panel = EditorPanel::new(
+            id.clone(),
+            SpecView::new(spec.shape(), spec.lang()).with_profile(Some(profile)),
+            DocView::new(title, rev).with_dirty(dirty).with_read_only(read_only),
+            SessionView::new(bind.backend(), backend_label(bind.backend())),
+        );
+        let body = text.unwrap_or_default();
+        let entity = cx.new(|view_cx| EditorView::new(panel, profile, body, window, view_cx));
+        self.views.borrow_mut().insert(id.clone(), entity);
+    }
+}
+
+/// `DocKey` → `DocumentId`：解释权只在本模块
+fn id_of(key: &DocKey) -> DocumentId {
+    DocumentId::new(key.as_str())
+}
+
+/// 适配器执行期间的文本端口
+struct TextPort<'a> {
+    views: &'a RefCell<HashMap<DocumentId, Entity<EditorView>>>,
+    cx: &'a App,
+    writes: &'a mut HashMap<DocumentId, String>,
+}
+
+impl DocumentText for TextPort<'_> {
+    fn text(&self, id: &DocumentId) -> Option<String> {
+        if let Some(text) = self.writes.get(id) {
+            return Some(text.clone());
+        }
+        self.views
+            .borrow()
+            .get(id)
+            .map(|view| view.read(self.cx).text(self.cx))
+    }
+
+    fn set_text(&mut self, id: &DocumentId, text: &str) {
+        self.writes.insert(id.clone(), text.to_string());
+    }
+}
+
+impl EditorGateway for AppEditorGateway {
+    fn documents(&self) -> Vec<DocumentFace> {
+        let adapter = self.adapter.borrow();
+        adapter
+            .store()
+            .docs()
+            .iter()
+            .map(|doc| DocumentFace {
+                key: DocKey::new(doc.id().as_str()),
+                title: adapter
+                    .title(doc.id())
+                    .unwrap_or_else(|| doc.id().as_str().to_string()),
+                dirty: doc.is_dirty(),
+                read_only: adapter.read_only(doc.id()),
+            })
+            .collect()
+    }
+
+    fn active(&self) -> Option<DocKey> {
+        self.adapter
+            .borrow()
+            .store()
+            .active_id()
+            .map(|id| DocKey::new(id.as_str()))
+    }
+
+    fn panel(&self, key: &DocKey) -> Option<PanelFactory> {
+        let entity = self.views.borrow().get(&id_of(key))?.clone();
+        Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
+            entity.clone().into_any_element()
+        }))
+    }
+
+    fn open_query(
+        &self,
+        sql: &str,
+        run: bool,
+        conn: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String> {
+        let request = OpenRequest::query(sql, run)
+            .with_connection(conn.map(|id| ConnRef::new(id.to_string())));
+        self.open(request, window, cx)
+    }
+
+    fn open_file(
+        &self,
+        path: &Path,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String> {
+        let request = OpenRequest::file(path.display().to_string()).read_only(read_only);
+        self.open(request, window, cx)
+    }
+
+    fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App) {
+        let Some(id) = self.adapter.borrow().store().active_id().cloned() else {
+            return;
+        };
+        let Some(entity) = self.views.borrow().get(&id).cloned() else {
+            return;
+        };
+        let current = entity.read(cx).text(cx);
+        let next = append_sql(&current, snippet);
+        entity.update(cx, |view, view_cx| view.set_text(next, window, view_cx));
+        entity.update(cx, |_, view_cx| view_cx.notify());
+    }
+
+    fn focus(&self, key: &DocKey, _cx: &mut App) {
+        let _ = self.adapter.borrow_mut().focus(&id_of(key));
+    }
+
+    fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {
+        let id = id_of(key);
+        let dirty = self
+            .adapter
+            .borrow()
+            .store()
+            .get(&id)
+            .map(|doc| doc.is_dirty())
+            .unwrap_or(false);
+        if dirty {
+            return Err("文档有未保存改动，先保存再关闭".to_string());
+        }
+        self.adapter
+            .borrow_mut()
+            .close_document(&id)
+            .map_err(|error| error.to_string())?;
+        self.views.borrow_mut().remove(&id);
+        Ok(())
+    }
+}

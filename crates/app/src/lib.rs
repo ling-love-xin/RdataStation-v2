@@ -6,4 +6,5 @@
 #![allow(dead_code)]
 
 pub mod editor_adapter;
+pub mod editor_gateway;
 pub mod editor_wiring;
