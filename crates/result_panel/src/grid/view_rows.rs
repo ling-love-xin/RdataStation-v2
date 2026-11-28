@@ -387,6 +387,26 @@ impl ResultGridDelegate {
             .collect()
     }
 
+    /// 导出序列的底层行下标（与 [`Self::visible_rows_for_export`] 同序、同一条排除矩阵）
+    ///
+    /// 导出编码要拿它去查 NULL 真值位图（位图按**整份结果**的行号索引）：筛选 / 删行
+    /// 之后导出的行序与结果行序不再相等，只给文本矩阵会让位图错位。
+    pub fn export_row_indices(&self) -> Vec<usize> {
+        (0..self.view_len())
+            .filter_map(|view_ix| {
+                let data_ix = self.data_row(view_ix)?;
+                if self
+                    .local
+                    .as_ref()
+                    .is_some_and(|set| set.is_deleted(data_ix))
+                {
+                    return None;
+                }
+                Some(data_ix)
+            })
+            .collect()
+    }
+
     /// 【元数据】列注释访问器（与 `columns` 同序；空 = 这份结果没报注释）。
     /// 面板右栏「元数据」页用它画来源表 / 来源列 / 注释 / 类型 / 可空 / 默认值。
     pub fn column_annotations(&self) -> &[Option<ColumnAnnotation>] {

@@ -351,7 +351,10 @@ pub fn commit_updates_rows(
                 format!(
                     "{} = {}",
                     quote_ident(&columns[change.column]),
-                    cell_literal(Some(change.edited.as_str()))
+                    cell_literal(
+                        Some(change.edited.as_str()),
+                        is_null_cell(Some(change.edited.as_str())),
+                    )
                 )
             })
             .collect::<Vec<_>>()
@@ -367,7 +370,7 @@ pub fn commit_updates_rows(
                 format!(
                     "{} = {}",
                     quote_ident(&columns[*ix]),
-                    cell_literal(Some(value))
+                    cell_literal(Some(value), is_null_cell(Some(value)))
                 )
             })
             .collect::<Vec<_>>()

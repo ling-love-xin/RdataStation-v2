@@ -488,9 +488,12 @@ impl ResultGridDelegate {
                 return String::new();
             }
         }
+        // 真值（NULL 位图）还没有随 delegate 走（C8c），这里先按文本判据；
+        // 位图接进来之后要传 `Some(RowTruth::new(&nulls, data_ix))`
         crate::export::row_to_json(
             &self.visible_column_names(),
             &self.visible_row_values(reference),
+            None,
         )
     }
 
@@ -514,10 +517,12 @@ impl ResultGridDelegate {
         let Some(table) = self.result_table.as_deref() else {
             return String::new();
         };
+        // 同上：真值位图待 C8c 随 delegate 接进来
         crate::export::row_to_insert(
             table,
             &self.visible_column_names(),
             &self.visible_row_values(RowRef::Data(data_ix)),
+            None,
         )
     }
 

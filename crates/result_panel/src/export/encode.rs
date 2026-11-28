@@ -14,7 +14,7 @@ const INSERT_ROWS_PER_STATEMENT: usize = 200;
 /// [`default_table_name`] 的结果）。没有网格（失败 / 写语句）时返回空串——调用方该先看
 /// [`ResultEntry::has_grid`]。
 pub fn encode(entry: &ResultEntry, format: ExportFormat, table: &str) -> String {
-    encode_rows(entry, format, table, &entry.rows)
+    encode_rows_at(entry, format, table, None, &entry.rows, None)
 }
 
 /// 编码指定的行集（**本地筛选后导出**走这里：原型 §5.5 的口径是“导出的是当前筛选后的行集”）
@@ -29,23 +29,85 @@ pub fn encode_rows(
     table: &str,
     rows: &[Vec<String>],
 ) -> String {
+    encode_rows_at(entry, format, table, None, rows, None)
+}
+
+/// 一行的 NULL 真值来源：**整份结果的行下标** + 整份结果的 validity 位图
+///
+/// 导出时 `rows` 可能只是整份结果的子集（筛选后导出），行下标要跟着走，否则位图会错位
+/// ——所以这里不根据 `rows` 的位置猜，由调用方把「这些行是结果里的第几行」递进来
+/// （[`encode_rows_at`] 的 `row_ixs`）。真值未知（`NullBits::Unknown`，如 JSON 往返 /
+/// 手工构造的结果）时退回文本判据，与改动前一致。
+#[derive(Clone, Copy)]
+pub struct RowTruth<'a> {
+    bits: &'a shared::nulls::NullBits,
+    row_ix: usize,
+}
+
+impl<'a> RowTruth<'a> {
+    /// 造一条行真值（`row_ix` = 这一行在**整份结果**里的下标，不是导出序列里的位置）
+    pub fn new(bits: &'a shared::nulls::NullBits, row_ix: usize) -> Self {
+        Self { bits, row_ix }
+    }
+
+    /// 这一行第 `col` 列是不是 NULL
+    ///
+    /// `cell = None`（行比列短，分段抓取的边界）沿用旧判据：缺格按 NULL 处理
+    /// ——这不是"猜"，缺格确实没有值可写。
+    fn is_null(&self, col: usize, cell: Option<&str>) -> bool {
+        match cell {
+            None => true,
+            Some(text) => self.bits.is_null(self.row_ix, col, text),
+        }
+    }
+}
+
+/// 编码指定的行集，并带上「这些行是结果里的第几行」
+///
+/// `row_ixs = None` 时按 `rows` 的顺序当 0、1、2…（整份导出与绝大多数调用都是这一档）。
+/// 有真值位图时 NULL 判据读位图：字符串 `'NULL'` 会被写成 `'NULL'`（引号包着），
+/// 不再被当成 SQL 的 NULL 关键字。
+pub fn encode_rows_at(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    table: &str,
+    key: Option<&RowKey>,
+    rows: &[Vec<String>],
+    row_ixs: Option<&[usize]>,
+) -> String {
     if !entry.has_grid() {
         return String::new();
     }
+    let bits = &entry.nulls;
     match format {
         ExportFormat::Csv => encode_csv(&entry.columns, rows),
-        ExportFormat::Json => encode_json(&entry.columns, rows),
-        ExportFormat::Insert => encode_insert(entry, rows, table),
-        ExportFormat::SqlUpdates => {
-            refusal("UPDATE 需要键列（哪几列能唯一定位一行），这份导出没拿到键信息")
-        }
+        ExportFormat::Json => encode_json(&entry.columns, rows, bits, row_ixs),
+        ExportFormat::Insert => encode_insert(entry, rows, bits, row_ixs, table),
+        ExportFormat::SqlUpdates => match key {
+            Some(key) => encode_updates(entry, table, key, rows, bits, row_ixs),
+            None => refusal("UPDATE 需要键列（哪几列能唯一定位一行），这份导出没拿到键信息"),
+        },
         // WHERE 档不需要键：没键就按**全部列**拼谓词（它只是“把这几行挑出来”，
-        // 挑多了（全列相同的重复行）不会改错数据，只会多带几行）
-        ExportFormat::WhereClause => encode_where(entry, None, rows),
+        // 挑多了（全列相同的重复行）不会改错数据，只会多带几行）。
+        // 注意这里**故意不传 key**：菜单给的是 UPDATE 用的键，导出时仍按全列拼
+        // （与 `encode_rows` 旧口径一致，C8b 只动 NULL 判据，不动这一条）
+        ExportFormat::WhereClause => encode_where(entry, None, rows, bits, row_ixs),
         // 走 DuckDB 的两档不在这里编码（空串 = “本地没有可写的文本”，
         // 调用方应当先看 `is_duckdb_backed`；给空串比给一份错的文本好）
         ExportFormat::Parquet | ExportFormat::Xlsx => String::new(),
     }
+}
+
+/// 第 `index` 个导出行的真值来源（`row_ixs` 缺省 = 导出序列自己的位序）
+fn row_truth<'a>(
+    bits: &'a shared::nulls::NullBits,
+    row_ixs: Option<&[usize]>,
+    index: usize,
+) -> RowTruth<'a> {
+    let row_ix = row_ixs
+        .and_then(|ixs| ixs.get(index).copied())
+        .unwrap_or(index);
+    RowTruth::new(bits, row_ix)
 }
 
 /// 【B7 切片三】带「行定位依据」的编码分发（**接线用**）：菜单给了键，落盘这里要给同一份
@@ -63,10 +125,7 @@ pub fn encode_rows_with_key(
     key: Option<&RowKey>,
     rows: &[Vec<String>],
 ) -> String {
-    match (format, key) {
-        (ExportFormat::SqlUpdates, Some(key)) => encode_updates(entry, table, key, rows),
-        _ => encode_rows(entry, format, table, rows),
-    }
+    encode_rows_at(entry, format, table, key, rows, None)
 }
 
 /// CSV：表头一行 + 每行一条，字段按 RFC 4180 转义（含 `,` `"` 换行时用双引号包裹）
@@ -102,21 +161,28 @@ fn csv_field(text: &str) -> String {
 ///
 /// `NULL` 给 JSON 的 `null`（与网格把 `NULL` 画成斜体同一个判据）；其余值都是**字符串**
 /// ——展示文本是什么就写什么，`1` 不会变数字（要类型化得有列类型，见模块说明）。
-fn encode_json(columns: &[String], rows: &[Vec<String>]) -> String {
+fn encode_json(
+    columns: &[String],
+    rows: &[Vec<String>],
+    bits: &shared::nulls::NullBits,
+    row_ixs: Option<&[usize]>,
+) -> String {
     let mut text = String::from("[");
     for (row_ix, row) in rows.iter().enumerate() {
         if row_ix > 0 {
             text.push(',');
         }
         text.push_str("\n  {");
+        let truth = row_truth(bits, row_ixs, row_ix);
         for (col_ix, column) in columns.iter().enumerate() {
             if col_ix > 0 {
                 text.push(',');
             }
+            let cell = row.get(col_ix).map(String::as_str);
             text.push_str(&format!(
                 "\n    {}: {}",
                 json_string(column),
-                json_value(row.get(col_ix).map(String::as_str))
+                json_value(cell, truth.is_null(col_ix, cell))
             ));
         }
         text.push_str("\n  }");
@@ -129,44 +195,57 @@ fn encode_json(columns: &[String], rows: &[Vec<String>]) -> String {
     text
 }
 
-/// JSON 里的一个值：`NULL` → `null`，其余（含缺失）→ 字符串
-fn json_value(value: Option<&str>) -> String {
-    if is_null_cell(value) {
+/// JSON 里的一个值：真 NULL → `null`；**字符串 `"NULL"`** → `"NULL"`；缺失 → `null`
+///
+/// 判据来自 [`RowTruth`]（有 validity 位图就只读位图，没有才退回文本判据）：
+/// 库里真存着文本 `'NULL'` 时导出的 JSON 必须还是字符串，否则读回来的人
+/// 拿到的是一格"没有值"。
+fn json_value(value: Option<&str>, is_null: bool) -> String {
+    if is_null {
         "null".to_string()
     } else {
         json_string(value.unwrap_or_default())
     }
 }
 
-/// 网格里的「这一格是 NULL」判据：展示文本就是字面 `NULL`（缺列的格子也算）
+/// 网格里的「这一格是 NULL」的**文本**判据（缺列的格子也算）
 ///
-/// **只此一处**：JSON 的 `null`、SQL 的 `NULL` 字面量、`WHERE … IS NULL` 都读它，
-/// 免得同一个结果集在不同档里对“是不是 NULL”给出不同答案。
+/// 这是**退化档**：只给拿不到 validity 位图的地方用（`NullBits::Unknown` 的调用方、
+/// `row_to_json` / `row_to_insert` 还没拿到行真值时的历史口径）。有 [`RowTruth`]
+/// 的地方一律走它，不要再用这个函数去猜——那正是「字符串 'NULL' 被当成 NULL」的源头。
 pub(crate) fn is_null_cell(value: Option<&str>) -> bool {
-    matches!(value, None | Some("NULL"))
+    matches!(value, None | Some(shared::nulls::NULL_TEXT))
 }
 
 /// 【A9】单值 JSON：`NULL` → `null`，其余 → JSON 字符串（与 [`encode_json`] 同口径）
 ///
 /// 右键「复制此值为 JSON」用它：一个值就是一份合法 JSON，贴进接口 / 配置直接可用。
 pub(crate) fn value_to_json(value: &str) -> String {
-    json_value(Some(value))
+    json_value(Some(value), is_null_cell(Some(value)))
 }
 
 /// 【A9】单行 JSON 对象（右键「复制整行为 JSON」）
 ///
-/// 单元格口径与 [`encode_json`] 完全一致（`NULL` → `null`、其余字符串），
+/// 单元格口径与 [`encode_json`] 完全一致（真 NULL → `null`、其余字符串），
 /// 只是不包数组：一行就是一个对象，贴给接口 / 存配置时不用再剥一层。
-pub(crate) fn row_to_json(columns: &[String], row: &[String]) -> String {
+///
+/// `truth = None` 时按文本判据（历史行为）；有 `RowTruth` 的调用方要传进来。
+pub(crate) fn row_to_json(
+    columns: &[String],
+    row: &[String],
+    truth: Option<RowTruth<'_>>,
+) -> String {
     let mut text = String::from("{");
     for (col_ix, column) in columns.iter().enumerate() {
         if col_ix > 0 {
             text.push(',');
         }
+        let cell = row.get(col_ix).map(String::as_str);
+        let is_null = truth.map_or_else(|| is_null_cell(cell), |t| t.is_null(col_ix, cell));
         text.push_str(&format!(
             "\n  {}: {}",
             json_string(column),
-            json_value(row.get(col_ix).map(String::as_str))
+            json_value(cell, is_null)
         ));
     }
     text.push_str("\n}");
@@ -178,7 +257,12 @@ pub(crate) fn row_to_json(columns: &[String], row: &[String]) -> String {
 /// 值字面量与标识符引号**与导出档同一套口径**（[`cell_literal`] / [`quote_ident`]）：
 /// `NULL` 不加引号、数字布尔原样、其余单引号双写；表名 / 列名按需引号——
 /// 同一个结果集里，右键拷走的行与导出的 INSERT 写法一致，不会两套。
-pub(crate) fn row_to_insert(table: &str, columns: &[String], row: &[String]) -> String {
+pub(crate) fn row_to_insert(
+    table: &str,
+    columns: &[String],
+    row: &[String],
+    truth: Option<RowTruth<'_>>,
+) -> String {
     let columns = columns
         .iter()
         .map(|column| quote_ident(column))
@@ -186,7 +270,14 @@ pub(crate) fn row_to_insert(table: &str, columns: &[String], row: &[String]) -> 
         .join(", ");
     let values = row
         .iter()
-        .map(|value| cell_literal(Some(value)))
+        .enumerate()
+        .map(|(col_ix, value)| {
+            let is_null = truth.map_or_else(
+                || is_null_cell(Some(value)),
+                |t| t.is_null(col_ix, Some(value)),
+            );
+            cell_literal(Some(value), is_null)
+        })
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -220,7 +311,13 @@ fn json_string(text: &str) -> String {
 /// （展示文本来自数字列时就是数字的样子）、其余一律单引号并双写内部单引号。
 /// 这条启发式与 DBeaver 的默认行为同类：**字符串列里存着 `123` 会被写成数字**——
 /// 按展示文本导出就必然有这个取舍。
-fn encode_insert(entry: &ResultEntry, rows: &[Vec<String>], table: &str) -> String {
+fn encode_insert(
+    entry: &ResultEntry,
+    rows: &[Vec<String>],
+    bits: &shared::nulls::NullBits,
+    row_ixs: Option<&[usize]>,
+    table: &str,
+) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -232,15 +329,19 @@ fn encode_insert(entry: &ResultEntry, rows: &[Vec<String>], table: &str) -> Stri
         .join(", ");
     let target = quote_ident(table);
     let mut text = String::new();
-    for chunk in rows.chunks(INSERT_ROWS_PER_STATEMENT) {
+    for (chunk_ix, chunk) in rows.chunks(INSERT_ROWS_PER_STATEMENT).enumerate() {
         if !text.is_empty() {
             text.push('\n');
         }
         text.push_str(&format!("INSERT INTO {target} ({columns}) VALUES\n"));
         for (row_ix, row) in chunk.iter().enumerate() {
+            let truth = row_truth(bits, row_ixs, chunk_ix * INSERT_ROWS_PER_STATEMENT + row_ix);
             let values = row
                 .iter()
-                .map(|value| sql_literal(value))
+                .enumerate()
+                .map(|(col_ix, value)| {
+                    cell_literal(Some(value), truth.is_null(col_ix, Some(value)))
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             if row_ix > 0 {
@@ -261,8 +362,8 @@ fn encode_insert(entry: &ResultEntry, rows: &[Vec<String>], table: &str) -> Stri
 /// 启发式的取舍：**字符串列里存着 `123` 会被写成数字**——按展示文本导出就必然有这条，
 /// 要精确得分得先有列类型（计划 B7 余项）。三档共用同一份判据，是为了同一个结果集
 /// 在 INSERT / UPDATE / WHERE 里对同一个值给出同一种写法。
-fn sql_literal(text: &str) -> String {
-    if is_null_cell(Some(text)) {
+fn sql_literal(text: &str, is_null: bool) -> String {
+    if is_null {
         return "NULL".to_string();
     }
     if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false") {
@@ -278,11 +379,11 @@ fn sql_literal(text: &str) -> String {
 ///
 /// 为什么要多这层：`sql_literal("")` 的空串是**合法值**（该写 `''`），而“缺格”是另一回事
 /// （行比列短——分段抓取的边界），两者不能混。`NULL` 的判据仍只此一处（[`is_null_cell`]）。
-pub(crate) fn cell_literal(cell: Option<&str>) -> String {
-    if is_null_cell(cell) {
+pub(crate) fn cell_literal(cell: Option<&str>, is_null: bool) -> String {
+    if is_null {
         "NULL".to_string()
     } else {
-        sql_literal(cell.unwrap_or_default())
+        sql_literal(cell.unwrap_or_default(), false)
     }
 }
 
@@ -309,6 +410,8 @@ pub fn encode_updates(
     table: &str,
     key: &RowKey,
     rows: &[Vec<String>],
+    bits: &shared::nulls::NullBits,
+    row_ixs: Option<&[usize]>,
 ) -> String {
     if !entry.has_grid() {
         return String::new();
@@ -329,11 +432,12 @@ pub fn encode_updates(
     let target = quote_ident(table);
     let mut lines = Vec::with_capacity(rows.len());
     let mut skipped = 0usize;
-    for row in rows {
+    for (row_ix, row) in rows.iter().enumerate() {
+        let truth = row_truth(bits, row_ixs, row_ix);
         // 键值里有 NULL（或缺列）→ 这一行定位不到，跳过
         if key_ix
             .iter()
-            .any(|ix| is_null_cell(row.get(*ix).map(String::as_str)))
+            .any(|ix| truth.is_null(*ix, row.get(*ix).map(String::as_str)))
         {
             skipped += 1;
             continue;
@@ -341,10 +445,11 @@ pub fn encode_updates(
         let assignments = value_ix
             .iter()
             .map(|ix| {
+                let cell = row.get(*ix).map(String::as_str);
                 format!(
                     "{} = {}",
                     quote_ident(&entry.columns[*ix]),
-                    cell_literal(row.get(*ix).map(String::as_str))
+                    cell_literal(cell, truth.is_null(*ix, cell))
                 )
             })
             .collect::<Vec<_>>()
@@ -352,10 +457,11 @@ pub fn encode_updates(
         let predicate = key_ix
             .iter()
             .map(|ix| {
+                let cell = row.get(*ix).map(String::as_str);
                 format!(
                     "{} = {}",
                     quote_ident(&entry.columns[*ix]),
-                    cell_literal(row.get(*ix).map(String::as_str))
+                    cell_literal(cell, truth.is_null(*ix, cell))
                 )
             })
             .collect::<Vec<_>>()
@@ -396,7 +502,13 @@ pub fn encode_updates(
 /// - **`NULL` 写成 `IS NULL`**：`列 = NULL` 在 SQL 里永远不成立（三值逻辑），照那样生成就是
 ///   一份“看着对、跑起来一行也匹配不上”的谓词。
 /// - **没有行**时给 `WHERE FALSE;`：空谓词等于“匹配所有行”，那是最危险的一种“差不多”。
-pub fn encode_where(entry: &ResultEntry, key: Option<&RowKey>, rows: &[Vec<String>]) -> String {
+pub fn encode_where(
+    entry: &ResultEntry,
+    key: Option<&RowKey>,
+    rows: &[Vec<String>],
+    bits: &shared::nulls::NullBits,
+    row_ixs: Option<&[usize]>,
+) -> String {
     if !entry.has_grid() {
         return String::new();
     }
@@ -418,16 +530,18 @@ pub fn encode_where(entry: &ResultEntry, key: Option<&RowKey>, rows: &[Vec<Strin
 
     let clauses = rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(row_ix, row)| {
+            let truth = row_truth(bits, row_ixs, row_ix);
             let conditions = columns_ix
                 .iter()
                 .map(|ix| {
                     let column = quote_ident(&entry.columns[*ix]);
                     let cell = row.get(*ix).map(String::as_str);
-                    if is_null_cell(cell) {
+                    if truth.is_null(*ix, cell) {
                         format!("{column} IS NULL")
                     } else {
-                        format!("{column} = {}", cell_literal(cell))
+                        format!("{column} = {}", cell_literal(cell, false))
                     }
                 })
                 .collect::<Vec<_>>()
@@ -543,6 +657,101 @@ mod tests {
         assert_eq!(encode(&entry, ExportFormat::Json, "orders"), "[]");
     }
 
+    /// C8b 核心：位图说「这一格是字符串」时，文本 `'NULL'` **不许**编码成 SQL NULL
+    ///
+    /// 同一份结果里两行第 2 列展示文本完全一样（都是 `NULL`），真值一个是
+    /// `Value::Null`、一个是 `Value::Text("NULL")`——编码器必须按位图分开写，
+    /// 否则 INSERT 重放会把字符串烧成 NULL（数据失真）。
+    #[test]
+    fn literal_null_text_survives_export_when_the_bitmap_says_it_is_a_string() {
+        use super::encode_rows_at;
+        use shared::nulls::NullBits;
+        use shared::Value;
+
+        let entry = entry(&["id", "note"], &[&["1", "NULL"], &["2", "NULL"]]).with_nulls(
+            NullBits::from_values(&[
+                vec![Value::Text("1".to_string()), Value::Null],
+                vec![
+                    Value::Text("2".to_string()),
+                    Value::Text("NULL".to_string()),
+                ],
+            ]),
+        );
+        assert!(
+            entry.nulls.is_exact(),
+            "夹具必须是真值档，否则这条测试什么都没证明"
+        );
+
+        // JSON：真 NULL → null；字符串 "NULL" → "NULL"
+        assert_eq!(
+            encode(&entry, ExportFormat::Json, "orders"),
+            "[\n  {\n    \"id\": \"1\",\n    \"note\": null\n  },\n  \
+             {\n    \"id\": \"2\",\n    \"note\": \"NULL\"\n  }\n]"
+        );
+        // INSERT：NULL 关键字 vs 引号包着的 'NULL'
+        assert_eq!(
+            encode(&entry, ExportFormat::Insert, "orders"),
+            "INSERT INTO orders (id, note) VALUES\n  (1, NULL),\n  (2, 'NULL');\n"
+        );
+        // UPDATE（键 = id）：SET 侧同样分开
+        assert_eq!(
+            encode_updates(
+                &entry,
+                "orders",
+                &RowKey::single("id"),
+                &entry.rows,
+                &entry.nulls,
+                None
+            ),
+            "UPDATE orders SET note = NULL WHERE id = 1;\n\
+             UPDATE orders SET note = 'NULL' WHERE id = 2;\n"
+        );
+        // WHERE（全列）：`IS NULL` 只给真 NULL，字符串走 `= 'NULL'`
+        assert_eq!(
+            encode_where(&entry, None, &entry.rows, &entry.nulls, None),
+            "WHERE\n  (id = 1 AND note IS NULL)\n  OR (id = 2 AND note = 'NULL');\n"
+        );
+
+        // 子集导出：只导第 2 行时，行下标必须跟着走（否则位图错位，字符串又变 NULL）
+        let subset = vec![entry.rows[1].clone()];
+        assert_eq!(
+            encode_rows_at(
+                &entry,
+                ExportFormat::Json,
+                "orders",
+                None,
+                &subset,
+                Some(&[1])
+            ),
+            "[\n  {\n    \"id\": \"2\",\n    \"note\": \"NULL\"\n  }\n]",
+            "子集里的行下标缺省会让位图错位"
+        );
+        // 不传行下标时按导出序列的位序查位图（整份导出就是这一档）
+        assert_eq!(
+            encode(&entry, ExportFormat::Json, "orders"),
+            encode_rows_at(
+                &entry,
+                ExportFormat::Json,
+                "orders",
+                None,
+                &entry.rows,
+                None
+            )
+        );
+    }
+
+    /// 位图未知（`Unknown`，如 JSON 往返 / 手工构造）时退回文本判据——与改动前完全一致
+    #[test]
+    fn unknown_bitmap_keeps_the_old_text_rule() {
+        let entry = entry(&["id", "note"], &[&["1", "NULL"]]);
+        assert!(!entry.nulls.is_exact(), "`entry()` 不该凭空造出真值");
+        assert_eq!(
+            encode(&entry, ExportFormat::Insert, "orders"),
+            "INSERT INTO orders (id, note) VALUES\n  (1, NULL);\n",
+            "位图未知时 `NULL` 仍按文本判据当 NULL（保守档，不是回归）"
+        );
+    }
+
     #[test]
     fn insert_literals_keep_numbers_and_quote_strings() {
         let entry = entry(
@@ -605,8 +814,11 @@ mod tests {
         assert_eq!(encode(&failed, ExportFormat::Insert, "t"), "");
         assert_eq!(encode(&failed, ExportFormat::SqlUpdates, "t"), "");
         assert_eq!(encode(&failed, ExportFormat::WhereClause, "t"), "");
-        assert_eq!(encode_updates(&failed, "t", &RowKey::single("id"), &[]), "");
-        assert_eq!(encode_where(&failed, None, &[]), "");
+        assert_eq!(
+            encode_updates(&failed, "t", &RowKey::single("id"), &[], &failed.nulls, None),
+            ""
+        );
+        assert_eq!(encode_where(&failed, None, &[], &failed.nulls, None), "");
     }
 
     #[test]
@@ -621,13 +833,13 @@ mod tests {
         let columns = vec!["id".to_string(), "name".to_string(), "note".to_string()];
         let row = vec!["1".to_string(), "a\"b".to_string(), "NULL".to_string()];
         assert_eq!(
-            row_to_json(&columns, &row),
+            row_to_json(&columns, &row, None),
             "{\n  \"id\": \"1\",\n  \"name\": \"a\\\"b\",\n  \"note\": null\n}"
         );
         // 缺列（分段抓取边界）：按缺失处理
         let short = vec!["1".to_string()];
         assert_eq!(
-            row_to_json(&columns, &short),
+            row_to_json(&columns, &short, None),
             "{\n  \"id\": \"1\",\n  \"name\": null,\n  \"note\": null\n}"
         );
     }
@@ -639,19 +851,19 @@ mod tests {
         // NULL 不加引号、数字原样、字符串单引号双写
         let row = vec!["1".to_string(), "O'Brien".to_string(), "NULL".to_string()];
         assert_eq!(
-            row_to_insert("orders", &columns, &row),
+            row_to_insert("orders", &columns, &row, None),
             "INSERT INTO orders (id, name, qty) VALUES (1, 'O''Brien', NULL);"
         );
         // 标识符按需引号（只有含特殊字符的才包）
         let quoted = vec!["select".to_string(), "Order Details".to_string()];
         assert_eq!(
-            row_to_insert("orders", &quoted, &["x".to_string(), "y".to_string()]),
+            row_to_insert("orders", &quoted, &["x".to_string(), "y".to_string()], None),
             "INSERT INTO orders (select, \"Order Details\") VALUES ('x', 'y');"
         );
         // 表名同样按需引号
         let plain = vec!["id".to_string()];
         assert_eq!(
-            row_to_insert("Order Details", &plain, &["7".to_string()]),
+            row_to_insert("Order Details", &plain, &["7".to_string()], None),
             "INSERT INTO \"Order Details\" (id) VALUES (7);"
         );
     }
@@ -668,21 +880,34 @@ mod tests {
         );
         // UPDATE：键列不进 SET，其余列全给
         assert_eq!(
-            encode_updates(&entry, "orders", &RowKey::single("id"), &entry.rows),
+            encode_updates(
+                &entry,
+                "orders",
+                &RowKey::single("id"),
+                &entry.rows,
+                &entry.nulls,
+                None
+            ),
             "UPDATE orders SET name = 'o''brien', ok = TRUE, note = NULL WHERE id = 1;\n\
              UPDATE orders SET name = '中文', ok = FALSE, note = -1e3 WHERE id = 2.5;\n",
             "与 INSERT 档同一套字面量；`o'brien` 的单引号要双写"
         );
         // 无键的 WHERE：条件列 = **全部列**，每行一个括号
         assert_eq!(
-            encode_where(&entry, None, &entry.rows),
+            encode_where(&entry, None, &entry.rows, &entry.nulls, None),
             "WHERE\n  (id = 1 AND name = 'o''brien' AND ok = TRUE AND note IS NULL)\n  \
              OR (id = 2.5 AND name = '中文' AND ok = FALSE AND note = -1e3);\n",
             "`= NULL` 永远不成立，要写 `IS NULL`"
         );
         // 有键的 WHERE：只用键列（短、能命中索引）
         assert_eq!(
-            encode_where(&entry, Some(&RowKey::single("id")), &entry.rows),
+            encode_where(
+                &entry,
+                Some(&RowKey::single("id")),
+                &entry.rows,
+                &entry.nulls,
+                None
+            ),
             "WHERE\n  (id = 1)\n  OR (id = 2.5);\n",
             "给了键列就只用它，不混用全列"
         );
@@ -701,7 +926,7 @@ mod tests {
         );
         let key = RowKey::new(["tenant", "id"]).expect("两列复合键");
         assert_eq!(
-            encode_updates(&entry, "orders", &key, &entry.rows),
+            encode_updates(&entry, "orders", &key, &entry.rows, &entry.nulls, None),
             "-- 无法生成：1 行的键值是 NULL（定位不到一行），已跳过\n\
              UPDATE orders SET name = 'x' WHERE tenant = 'a' AND id = 1;\n\
              UPDATE orders SET name = 'z' WHERE tenant = 'b' AND id = 3;\n",
@@ -714,23 +939,43 @@ mod tests {
     fn sql_text_format_refusals_say_why() {
         let grid = entry(&["id", "name"], &[&["1", "x"]]);
         assert_eq!(
-            encode_updates(&grid, "orders", &RowKey::single("oid"), &grid.rows),
+            encode_updates(&grid, "orders", &RowKey::single("oid"), &grid.rows, &grid.nulls, None),
             "-- 无法生成：键列 oid 不在结果列里（列名要按结果集里的原样给）\n",
             "键列不在结果里：不静默降级成“拿第一列当键”"
         );
         assert_eq!(
-            encode_where(&grid, Some(&RowKey::single("oid")), &grid.rows),
+            encode_where(
+                &grid,
+                Some(&RowKey::single("oid")),
+                &grid.rows,
+                &grid.nulls,
+                None
+            ),
             "-- 无法生成：键列 oid 不在结果列里（列名要按结果集里的原样给）\n"
         );
         let only_key = entry(&["id"], &[&["1"]]);
         assert_eq!(
-            encode_updates(&only_key, "orders", &RowKey::single("id"), &only_key.rows),
+            encode_updates(
+                &only_key,
+                "orders",
+                &RowKey::single("id"),
+                &only_key.rows,
+                &only_key.nulls,
+                None
+            ),
             "-- 无法生成：结果里只有键列，没有可 SET 的列\n",
             "没有可改的列：不生成一句空 SET 的 UPDATE"
         );
         let no_rows = entry(&["id", "name"], &[]);
         assert_eq!(
-            encode_updates(&no_rows, "orders", &RowKey::single("id"), &[]),
+            encode_updates(
+                &no_rows,
+                "orders",
+                &RowKey::single("id"),
+                &[],
+                &no_rows.nulls,
+                None
+            ),
             "-- 无法生成：没有行可生成 UPDATE\n"
         );
         let all_null_keys = entry(&["id", "name"], &[&["NULL", "x"]]);
@@ -739,7 +984,9 @@ mod tests {
                 &all_null_keys,
                 "orders",
                 &RowKey::single("id"),
-                &all_null_keys.rows
+                &all_null_keys.rows,
+                &all_null_keys.nulls,
+                None
             ),
             "-- 无法生成：1 行的键值是 NULL（定位不到一行），已跳过\n",
             "全被跳过时给的就是一行说明（不静默给空文件）"
@@ -765,7 +1012,14 @@ mod tests {
             "WHERE\n  (id = 1 AND note IS NULL);\n"
         );
         assert_eq!(
-            encode_updates(&entry, "orders", &RowKey::single("id"), &entry.rows),
+            encode_updates(
+                &entry,
+                "orders",
+                &RowKey::single("id"),
+                &entry.rows,
+                &entry.nulls,
+                None
+            ),
             "UPDATE orders SET note = NULL WHERE id = 1;\n"
         );
     }
@@ -781,12 +1035,26 @@ mod tests {
         );
         let entry = entry(&["ID", "name"], &[&["1", "x"]]);
         assert!(
-            encode_updates(&entry, "orders", &RowKey::single("id"), &entry.rows)
-                .starts_with("-- 无法生成："),
+            encode_updates(
+                &entry,
+                "orders",
+                &RowKey::single("id"),
+                &entry.rows,
+                &entry.nulls,
+                None
+            )
+            .starts_with("-- 无法生成："),
             "`id` 与结果里的 `ID` 不是同一列（大小写敏感，不给就回绝）"
         );
         assert_eq!(
-            encode_updates(&entry, "orders", &RowKey::single("ID"), &entry.rows),
+            encode_updates(
+                &entry,
+                "orders",
+                &RowKey::single("ID"),
+                &entry.rows,
+                &entry.nulls,
+                None
+            ),
             "UPDATE orders SET name = 'x' WHERE ID = 1;\n"
         );
     }

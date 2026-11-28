@@ -3408,6 +3408,26 @@ fn export_sequence_drops_both_local_and_deleted_rows() {
     assert_eq!(rows, vec![vec!["1", "alice"], vec!["3", "carol"]]);
 }
 
+/// 导出序列的行下标与 [`visible_rows_for_export`] **同序同长**，且指回结果里的那一行
+///
+/// C8b：编码层拿这组下标去查 NULL 位图（位图按整份结果的行号索引）。被删的第 2 行
+/// （bob）不在序列里，下标必须是 0、2，而不是 0、1——后者会把 carol 的行真值错配成 bob 的。
+#[test]
+fn export_row_indices_line_up_with_the_exported_rows() {
+    let grid = grid_with_deleted_and_local();
+    let rows = grid.visible_rows_for_export();
+    let ixs = grid.export_row_indices();
+    assert_eq!(ixs.len(), rows.len(), "两组必须同长");
+    for (index, row) in ixs.iter().zip(rows.iter()) {
+        assert_eq!(
+            grid.rows.get(*index).map(Vec::as_slice),
+            Some(row.as_slice()),
+            "下标 {index} 必须指回导出的这一行"
+        );
+    }
+    assert_eq!(ixs, vec![0, 2], "被删的第 2 行（bob）不占下标");
+}
+
 /// 统计 / 分组取值（column_values）：本地排除、被删排除（D9 本期口径）。
 #[test]
 fn column_values_excludes_local_and_deleted_rows() {
