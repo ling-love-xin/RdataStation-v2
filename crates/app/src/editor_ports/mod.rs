@@ -30,3 +30,30 @@ pub use history::WorkbenchHistory;
 pub use kernel::WorkbenchKernels;
 pub use metadata::WorkbenchMetadata;
 pub use project::WorkbenchProject;
+
+use std::sync::Arc;
+
+use workbench::panels::Shared;
+
+use crate::editor_wiring::{Builder, Ports, Slot};
+
+/// **生产装配的唯一入口**：拿一份工作台 `Shared`，把七个真端口一次装满
+///
+/// 缺任何一口都返回缺失清单（`Builder::build` 的契约），调用方不需要 `unwrap`：
+/// 启动时拿它做自检并写日志，缺谁就报谁。
+///
+/// 注意：这里只解决"端口从哪来"。**注入 `main.rs` 还差执行通道**——`EditorAdapter` 要一个
+/// `Arc<dyn ExecService>`，生产实现 `ExecRuntime` 需要 `Arc<Spawner>` 与
+/// `ConnectionExecutor`（后者要 `Arc<dyn SqlGateway>`，把 engine 的连接跑法翻译成编辑器执行协议）。
+/// 该桥接尚未落地，所以 `Ports` 这轮只被装配与自检，还没有被适配器消费。
+pub fn assemble(shared: &Shared) -> Result<Ports, Vec<Slot>> {
+    Builder::new()
+        .connection(Arc::new(WorkbenchConnections::new(shared.clone())))
+        .metadata(Arc::new(WorkbenchMetadata::new(shared.clone())))
+        .file(Arc::new(DiskFiles))
+        .env(Arc::new(WorkbenchEnv::new()))
+        .kernel(Arc::new(WorkbenchKernels::new()))
+        .history(Arc::new(WorkbenchHistory::engine()))
+        .project(Arc::new(WorkbenchProject::new(shared.clone())))
+        .build()
+}

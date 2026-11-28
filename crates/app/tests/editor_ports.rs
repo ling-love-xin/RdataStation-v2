@@ -506,3 +506,15 @@ fn kernel_restart_is_refused_with_a_readable_reason_until_sessions_exist() {
     assert!(error.message().contains("内核"), "原因要说人话：{}", error.message());
     assert!(!error.is_retryable(), "重试也不会成功，别让界面自动重试");
 }
+
+// ---- 生产装配 ---------------------------------------------------------------------------------
+
+#[test]
+fn assemble_fills_all_seven_slots_from_a_workbench_shared() {
+    let shared = Shared::new();
+    let ports = rds_app::editor_ports::assemble(&shared).expect("七个口应当一次装满");
+    // 空工作台：连接清单为空、没有打开项目——端口如实回答，不兜底造项
+    assert!(ports.connection.list().is_empty());
+    assert!(ports.project.root().is_none());
+    assert!(!ports.project.read_only());
+}
