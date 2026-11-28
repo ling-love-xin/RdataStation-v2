@@ -1,6 +1,8 @@
-// 责任: 元数据模块的单测——绑定解析七档、书签四态、锚点稳定性、编解码往返与版本判断。
+// 责任: 元数据模块的单测——绑定解析七档、书签四态、锚点稳定性、编解码往返与版本判断、
+// 文件内声明的从严解析。
 
 use crate::meta::codec::{self, VersionNote};
+use crate::meta::declaration;
 use crate::meta::resolve::{self, BookmarkState, Resolution};
 use crate::meta::types::{
     BindingIntent, Bookmark, ConnFingerprint, ConnIdentity, DocMeta, LocalDocState, Pinned,
@@ -257,4 +259,56 @@ fn local_state_round_trips_and_empty_stays_minimal() {
     let value = codec::local_state_to_value(&state).expect("serialize");
     let back = codec::local_state_from_value(&value).expect("deserialize");
     assert_eq!(state, back);
+}
+
+#[test]
+fn declarations_come_from_the_first_comment_block_only() {
+    let text = "-- @rds:connection=pg-prod\n-- @rds:env=dev\nselect 1;\n-- @rds:connection=other\n";
+    let decl = declaration::parse(text);
+    assert_eq!(decl.connection.as_deref(), Some("pg-prod"));
+    assert_eq!(decl.env.as_deref(), Some("dev"));
+
+    // 正文之后才出现的声明不算
+    let decl = declaration::parse("select 1;\n-- @rds:connection=late\n");
+    assert!(decl.is_empty());
+
+    // 第一个非空行不是注释 → 整份文件不认
+    let decl = declaration::parse("\n\nselect 1; -- @rds:connection=x\n");
+    assert!(decl.is_empty());
+}
+
+#[test]
+fn declarations_accept_hash_comments_and_reject_unknown_keys() {
+    let decl = declaration::parse("#    @rds:connection =  duck \n# @rds:unknown=1\n");
+    assert_eq!(decl.connection.as_deref(), Some("duck"));
+    assert_eq!(decl.env, None, "未知键忽略");
+
+    // 空值 = 未声明
+    let decl = declaration::parse("-- @rds:connection=\n");
+    assert!(decl.is_empty());
+}
+
+#[test]
+fn declarations_must_sit_within_the_head_budget() {
+    let mut text = String::new();
+    for _ in 0..21 {
+        text.push_str("-- filler\n");
+    }
+    text.push_str("-- @rds:connection=too-late\n");
+    assert!(
+        declaration::parse(&text).is_empty(),
+        "声明必须在文件头 20 行注释内"
+    );
+
+    // 空行不占预算
+    let mut text = String::new();
+    for index in 0..19 {
+        text.push_str(&format!("-- filler{index}\n"));
+    }
+    text.push('\n');
+    text.push_str("-- @rds:connection=ok\n");
+    assert_eq!(
+        declaration::parse(&text).connection.as_deref(),
+        Some("ok")
+    );
 }
