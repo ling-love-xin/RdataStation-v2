@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**38 / 57**
+- 任务完成率：**39 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M4 进行中（M4-1…M4-7 完成；ui 104 条 L3 断言）；下一个 M4-8**
-- 下一个任务：M4-8（`executor_picker` + `lsp_indicator`：执行器候选列表与"当前绑定"标记、语言服务状态点；判据 = 候选按可用性排序、绑定项唯一、状态点四态与 `LspStatus` 一一对应）
+- 当前阶段：**M4 进行中（M4-1…M4-8 完成；ui 111 条 L3 断言）；下一个 M4-9**
+- 下一个任务：M4-9（`dialogs`：函数手册 / 书签备注 / 导出结果三类对话框的内容模型与提交判据——对话框正文取数、确认按钮可用性、取消不改状态；绘制与 `window.open_dialog` 归 M5）
 
 ## 任务台账
 
@@ -52,7 +52,7 @@
 | M4-5 | `body/edit_commands` | 完成 | 3e635018 | `src/body/edit_commands.rs` 253 行 + `tests/edit_commands.rs` 7 条：`Route` 四类落点（Kernel 15 个内核动作 / Text 行注释 / Panel 书签 / Host 文件·执行·服务·对话框）；`KernelAction::name()` 与 `input::` 类型名逐字一致（编译器保证）、`mutates_text` 显式判据（全选 / 复制 / 加光标 / 跳定义 / 代码动作不算改文本）、`dispatch` 一律 `window.dispatch_action`——文本与撤销栈都留在内核；`allowed(route, read_only)` 只拦改文本；`route` 表外标签返回 `None`、`unrouted_commands()` 证明 18 条命令无遗漏；`EditorBody` 增 `toggle_comment`（选中被替换块 → `replace` → 选中整块，保留撤销栈）与 `perform`（只读态先拦）；`cargo test -p rds-editor-ui -j 1 --offline` → **71 passed / 0 failed**（24 body + 5 colsel + 7 edit_commands + 15 fold_inlay + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（123 文件） | 2026-11-29 |
 | M4-6 | 补全 / hover / 签名 / 诊断弹层 | 完成（只落内容模型，绘制接缝归 M5） | 1229eb89 | `ui/src/body/{completion 190, hover 150, signature 168, diagnostics 181}.rs` + `tests/overlays.rs` 310 行 21 条：**补全** `MAX_ITEMS=12`、`Match::{Exact,Prefix,Substring,Scatter}`+打分、`build` 走"过滤 → kind 排序（列 0 / 表 1 / 函数 2 / 关键字 3 / 片段 4 / 其他 5）→ 去重键 `label\u{1f}insert_text` → 截断"、`next/prev` 绕回、`select` 夹取；**hover** `MAX_BYTES=4096`、`Block::{Text,Code}`、只认 ``` 围栏与语言词、未闭合算入代码块、单行自身超限也按字节边界截断并标记、`summary()` 首个非空行按字符截 80 + `…`；**签名** `ParamSegment`+`contains`、在完整标签里**顺序查找**参数（命中点前字符是标识符则跳过、找不到不猜）、`is_active_at`/`active_text`、`from_help` 过滤空白标签且越界 active 退 0、`shift_param` 夹在 `[0,参数数-1]`；**诊断** `Diag{start,end,level,message,source}`+`new/with_source/is_point/rank`、`offset_of(text, LspPosition)` 按行/字符前进算字节偏移、`normalize` 夹区间+丢空文案+排序+同四元组去重、`to_decorations` 装配 Diagnostics 层并透传 `OutOfOrder`、`Summary` 的 `label()` 形如"2 个错误 · 1 个警告 · 2 条提示"、`at(diags,offset)` 错误优先；`cargo test -p rds-editor-ui -j 1 --offline` → **92 passed / 0 failed**（24 body + 5 colsel + 7 edit_commands + 15 fold_inlay + 21 overlays + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（128 文件） | 2026-11-29 |
 | M4-7 | `chrome`（toolbar / menu / status_bar） | 完成（只落内容模型，组件拼装归 M5） | 909a6dc2 | `ui/src/chrome/{mod 19, toolbar 131, menu 101, status_bar 207}.rs` + `tests/chrome.rs` 307 行 12 条：**工具栏** `Group` 六组（枚举顺序即从左到右）、`build` 取 `Place::Toolbar` 10 条且顺序沿用命令表、`group_of` 登记**全部 18 条**命令（菜单复用同一张表）、`groups()` / `starts_group(i)`（组间插竖分隔线）/ `by_group`；**菜单** 取 `Place::Menu` 18 条全覆盖、按固定 ORDER 切六节、空节剔除、`items()`/`find(id)` 供"菜单长什么样"与无遗漏断言；**状态栏** `Slot` 三段 + `Tone` 四档，`build(Input)` 现算——左：标题（空→未命名）+ 未保存 + 只读 + 形状，中：执行器（未绑定/SQL 连接/内核/进程）+ 语言服务标签（未就绪转 Muted），右：行·列 + "N 处选区" + 诊断摘要（错误 Danger / 只有警告 Warning / 只有提示 Muted），`text_for` 段内 " · " 连接、`tone_for` 取最重色调；`cargo test -p rds-editor-ui -j 1 --offline` → **104 passed / 0 failed**（24 body + 12 chrome + 5 colsel + 7 edit_commands + 15 fold_inlay + 21 overlays + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（133 文件） | 2026-11-29 |
-| M4-8 | `executor_picker` + `lsp_indicator` | 未开始 | — | — | — |
+| M4-8 | `executor_picker` + `lsp_indicator` | 完成（只落内容模型） | 2b637fcb | `ui/src/chrome/{executor_picker 123, lsp_indicator 90}.rs` + `tests/chrome_indicators.rs` 111 行 7 条：**选择器** `Candidate{kind,label,available}`（label = `ExecTarget::label()` 原文，作为绑定比较键）、排序三档（绑定 → 可用 → 不可用，同档保序）、`bound()` 唯一、`first_selectable()` 默认落点、空候选 / 全不可用 / 超 `MAX_ROWS=8` 三种 note、同名只标一行；**指示器** `describe(&LspStatus)` 四态（Off→Muted / Starting→Warning / Ready→Success / Degraded→Danger），`CapsSummary` 只报握手握到的五项能力、一项都没有给"无语义能力"、Degraded 原因去空白且空原因兜底；`Tone` 增 `Success`（与 `Normal` 同档）；`cargo test -p rds-editor-ui -j 1 --offline` → **111 passed / 0 failed**（24 body + 12 chrome + 7 chrome_indicators + 5 colsel + 7 edit_commands + 15 fold_inlay + 21 overlays + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（136 文件） | 2026-11-29 |
 | M4-9 | `dialogs` | 未开始 | — | — | — |
 | M4-10 | `notebook`（列表 / cell_card / output） | 未开始 | — | — | — |
 | M4-11 | `results/adapter` + `diff` | 未开始 | — | — | — |
@@ -80,7 +80,7 @@
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
 | M3 | 8/8 PASS（107 文件） | `cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 0 failed（9 套）**；services 192 / 21 套、model 192；L2 矩阵七项同台（`tests/exec_matrix.rs`） | **通过（M3-1…M3-8 全部完成）** | 325363fc | 2026-11-28 |
-| M4 | 8/8 PASS（133 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **104 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15 + M4-4 5 + M4-5 7 + M4-6 21 + M4-7 12） | **进行中（M4-1…M4-7 完成；M4-8…M4-12 未开始）** | 909a6dc2 | 2026-11-29 |
+| M4 | 8/8 PASS（136 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **111 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15 + M4-4 5 + M4-5 7 + M4-6 21 + M4-7 12 + M4-8 7） | **进行中（M4-1…M4-8 完成；M4-9…M4-12 未开始）** | 2b637fcb | 2026-11-29 |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
 | M7 | — | — | 未开始 | — | — |
@@ -188,5 +188,7 @@
 | 2026-11-29 | 状态栏脏点在只读态降级为 `Muted` | 脏点恒为 `Warning`（与只读无关），首轮实现在只读态把"未保存"压成 Muted，被 `status_left_reports_document_identity` 判红 | 脏点是内容事实、不随权限变色：只读文档通常脏不了，真脏了说明有宿主侧写回，这时更需要看见；按权限压色会让"未保存"在最该警示的场景里最不显眼 | 口径：左段标题随只读转 Muted，脏点与"只读"标记各自取色，`tone_for` 取最重者（`Warning` > `Normal` > `Muted`） |
 | 2026-11-29 | 设计 §10.3 预算：`chrome/mod 300`、`toolbar 240`、`menu 180`、`status_bar 400` | 实际 19 / 131 / 101 / 207 | 预算里含组件拼装、主题取色、点击回跳与留白（这些按上一条移到 M5）；`mod.rs` 只剩模块声明与三个尺寸常量，`menu.rs` 只有一张节顺序表 + 一次装配 | 不改计划；M5-2 落地拼装后若 `chrome` 需要承载渲染，届时在 `app/editor_adapter` 内部再拆，不回流 ui |
 | 2026-11-29 | 设计 §10.3 预算：`completion 380`、`hover 300`、`signature 260`、`diagnostics 220` | 实际 190 / 150 / 168 / 181 | 排序、去重、截断、区间聚类都是纯函数；hover 只做围栏分块不做 markdown 全量渲染（渲染归 M5 适配器）；签名的参数区间靠"在完整标签里顺序查找"，不引入参数语法解析器 | 四处都在预算内；M4-6 只落内容层是直接原因，M5 适配器接入（provider + 绘制 + 定位换算）后再评估是否需上调 |
+| 2026-11-29 | M4-8 预算 `executor_picker 300` / `lsp_indicator 160`，含候选发现、下拉组件与状态点绘制 | 实际 123 / 90：只落内容模型——候选发现（程序 / 连接 / 内核探测）归 services + 宿主，下拉（`Select`/map 菜单）与圆点拼装归 M5 | 候选"存不存在"必须真探测程序与连接状态，ui 层无权也无窗口去探测；与 M4-6/M4-7 同一口径：内容判据在 ui，取数与绘制在 M5 | 不改计划；M5-2 落地后 `executor_picker` 只需把 `Candidate` 的来源换成宿主探测结果 |
+
 
 
