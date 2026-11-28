@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use connection::config::{ChainHop, ConnectionMethod, SslConfig};
-use connection::connector::TunnelGuard;
+use connection::chain::TunnelLease;
 use connection::url_params::SslMode;
 use engine::connection_manager::{ConnectionInfo, ConnectionManager, ConnectionType};
 use engine::driver::registry::DriverConnectionConfig;
@@ -104,7 +104,7 @@ pub struct ProbeConfigInput<'a> {
 /// - ID 一律使用 `engine::persistence::id_prefix` 体系（`G_` 全局 / `P_` 项目 / `GP_` 快照）。
 pub struct ConnectionService {
     manager: Arc<ConnectionManager>,
-    /// 隧道守卫（协议链执行产物；断开时统一释放）。
+    /// 隧道租约（协议链执行产物；断开时统一释放）。
     tunnels: connection::chain::TunnelRegistry,
 }
 
@@ -390,13 +390,13 @@ impl ConnectionService {
         let effective_url =
             Self::apply_lan_tls_default(effective_url, &db_type, network_method.as_ref());
 
-        // 注册隧道守卫，确保隧道在连接生命周期内保持存活
+        // 注册隧道租约，确保隧道在连接生命周期内保持存活
         if !tunnel_guards.is_empty() {
             self.tunnels.insert(&conn_id, tunnel_guards).await;
             tracing::info!(
                 conn_id = %conn_id,
                 count = self.tunnels.count(&conn_id).await,
-                "已注册隧道守卫"
+                "已注册隧道租约"
             );
         }
 
@@ -819,8 +819,8 @@ impl ConnectionService {
     /// 3. 驱动属性 / 高级选项照常应用；`username` / `password` 从最终 URL 回填
     ///    （`url_override` 以外的字段路径也需要它们，如驱动校验与旧版 URL 构建）。
     ///
-    /// 返回 `(配置, 隧道守卫, 说明)`：
-    /// - `隧道守卫` 必须在探测期间保持存活（drop 即关闭隧道），由调用方持有；
+    /// 返回 `(配置, 隧道租约, 说明)`：
+    /// - `隧道租约` 必须在探测期间保持存活（drop 即关闭隧道），由调用方持有；
     /// - `说明` 是 UI 可见的测试范围提示（档案已生效 / 隧道已建立）。
     ///
     /// **严格模式（A2）**：引用的认证 / 网络档案不存在、读不出或无法注入时**返回错误**，
@@ -834,7 +834,7 @@ impl ConnectionService {
     pub async fn build_probe_config(
         global_db: Option<&GlobalDatabaseManager>,
         input: ProbeConfigInput<'_>,
-    ) -> Result<(DriverConnectionConfig, Vec<TunnelGuard>, Vec<String>), CoreError> {
+    ) -> Result<(DriverConnectionConfig, Vec<TunnelLease>, Vec<String>), CoreError> {
         let mut notes: Vec<String> = Vec::new();
 
         // —— 1) 认证档案凭据（与 connect 同序：auth_method 优先，回退档案 auth_type）
@@ -858,7 +858,7 @@ impl ConnectionService {
 
         // —— 2) 网络档案：隧道在本函数调用方的作用域内建立与释放
         let mut effective_url = url;
-        let mut guards: Vec<TunnelGuard> = Vec::new();
+        let mut guards: Vec<TunnelLease> = Vec::new();
         let mut network_method: Option<ConnectionMethod> = None;
         // 隧道改写后证书该认的名字（探测路径与真实连接同一口径）
         let mut server_name: Option<String> = None;
@@ -1084,11 +1084,11 @@ impl ConnectionService {
         }
     }
 
-    /// 回收某连接的隧道守卫（守卫 drop 即关闭本地端口与后台 accept 循环）。
+    /// 回收某连接的隧道租约（最后一个租约 drop 即关闭本地端口与后台 accept 循环）。
     async fn release_tunnels(&self, conn_id: &str, reason: &str) {
         let guards = self.tunnels.take(conn_id).await;
         if !guards.is_empty() {
-            tracing::info!(conn_id = %conn_id, count = guards.len(), reason, "清理隧道守卫");
+            tracing::info!(conn_id = %conn_id, count = guards.len(), reason, "清理隧道租约");
             drop(guards);
         }
     }
@@ -1098,7 +1098,7 @@ impl ConnectionService {
     /// 依据设计 `database-navigator-prototype-design.md` §5.2：断开只关闭运行时连接，
     /// 不删除 L2 元数据缓存（支持离线浏览 / 重连秒开）；清理仅经显式「缓存管理」入口。
     pub async fn close_connection(&self, conn_id: &str) -> Result<(), CoreError> {
-        // 清理隧道守卫（释放本地端口 + 取消后台任务）
+        // 清理隧道租约（释放本地端口 + 取消后台任务）
         self.release_tunnels(conn_id, "关闭连接").await;
 
         // 断开回收 DuckDB Secret（2026-10-03 规则："加速关 / 断开 → 移除"）。

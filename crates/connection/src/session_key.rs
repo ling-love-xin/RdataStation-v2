@@ -2,8 +2,9 @@
 //!
 //! ## 为什么需要它
 //!
-//! `TunnelRegistry` 现在按 `conn_id` 持有 `TunnelGuard`（`chain.rs:26-79`），
-//! `TunnelGuard` 是所有权式（drop 即关，`connector/mod.rs:71-82`），
+//! `TunnelRegistry` 现在按 `conn_id` 持有 `TunnelLease`（`chain.rs`，S2 起：
+//! `Arc<TunnelLeaseInner>` 里包一个 `TunnelGuard`，最后一个引用 drop 才关），
+//! `TunnelGuard` 本身仍是所有权式（drop 即关，`connector/mod.rs:71-82`），
 //! `SshTunnelConnector` 每连接新建一条 russh 会话 —— **N 个连接 = N 条 SSH**。
 //! 要共享就必须先回答「哪两条连接是同一条会话」，本模块只做这一件事。
 //!

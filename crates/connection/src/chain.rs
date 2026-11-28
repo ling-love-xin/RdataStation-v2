@@ -18,35 +18,101 @@ use crate::config::{
 use crate::connector::{self, TunnelGuard};
 use crate::url_params;
 
+/// 一条隧道（一个本地监听端口）的租约。
+///
+/// S2 阶段只做结构定形：每条连接持有自己的一组 `TunnelLease`，`Arc` 引用数恒为 1，
+/// 行为与直接持有 `TunnelGuard` 完全一致。S3 起才会出现引用数 > 1（多条连接共享同一条
+/// 会话与同一个转发）。
+///
+/// 关键语义：**最后一个 `TunnelLease` 被 drop 时，里面的 `TunnelGuard` 才被 drop**
+/// （`TunnelGuard::drop` 的关闭语义不变，`connector/mod.rs:71-82`）。所以"共享"不需要
+/// 改守卫，只需要让 `Arc` 多几个持有者。
+pub struct TunnelLease {
+    inner: Arc<TunnelLeaseInner>,
+}
+
+struct TunnelLeaseInner {
+    port: u16,
+    label: String,
+    /// 放在 Arc 内部：只有全部租约引用都消失，才真正关闭本地端口与后台任务。
+    _guard: TunnelGuard,
+}
+
+impl Clone for TunnelLease {
+    /// 克隆租约 = 多一个持有者（`Arc` 引用数 +1），不会新建隧道。
+    ///
+    /// S3 的会话共享就是靠这个形态：多条连接持同一批 `TunnelLease` 克隆。
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl TunnelLease {
+    pub fn new(guard: TunnelGuard) -> Self {
+        Self {
+            inner: Arc::new(TunnelLeaseInner {
+                port: guard.port(),
+                label: guard.label().to_string(),
+                _guard: guard,
+            }),
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.inner.port
+    }
+
+    pub fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    /// 两个租约是否指向同一条隧道（同一个 `Arc`）。
+    ///
+    /// S3 的共享测试靠它断言「两条连接拿到的是同一个本地端口」，而不是各建一条。
+    #[allow(dead_code)] // S3 起由共享池与测试共用
+    pub fn is_same_tunnel(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// 当前这条隧道的租约引用数（S2 恒为 1）。
+    #[allow(dead_code)] // S2 仅测试断言，S3 起用于回收判据
+    pub fn ref_count(&self) -> usize {
+        Arc::strong_count(&self.inner)
+    }
+}
+
 /// 隧道注册表：按连接 ID 持有隧道守卫（克隆共享同一张表）。
 ///
 /// 生命周期约定：`connect` 成功后 `insert`；`close_connection` 时 `take` 并 drop；
 /// `close_all` 时 `clear`。守卫 drop 会发送关闭信号并取消后台 accept 循环。
 #[derive(Clone, Default)]
 pub struct TunnelRegistry {
-    tunnels: Arc<tokio::sync::Mutex<HashMap<String, Vec<TunnelGuard>>>>,
+    tunnels: Arc<tokio::sync::Mutex<HashMap<String, Vec<TunnelLease>>>>,
 }
+
 
 impl TunnelRegistry {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 登记一条连接的隧道守卫（覆盖旧值并释放旧隧道）。
-    pub async fn insert(&self, conn_id: &str, guards: Vec<TunnelGuard>) {
+    /// 登记一条连接的隧道租约（覆盖旧值并释放旧隧道）。
+    pub async fn insert(&self, conn_id: &str, leases: Vec<TunnelLease>) {
         let mut map = self.tunnels.lock().await;
-        if let Some(old) = map.insert(conn_id.to_string(), guards) {
+        if let Some(old) = map.insert(conn_id.to_string(), leases) {
             tracing::warn!(
                 conn_id,
                 count = old.len(),
-                "替换既有隧道守卫（旧隧道将关闭）"
+                "替换既有隧道租约（旧隧道将关闭）"
             );
             drop(old);
         }
     }
 
-    /// 取出该连接的隧道守卫（调用方 drop 即关闭隧道）。
-    pub async fn take(&self, conn_id: &str) -> Vec<TunnelGuard> {
+    /// 取出该连接的隧道租约（调用方 drop 即释放；共享时只减少引用数）。
+    pub async fn take(&self, conn_id: &str) -> Vec<TunnelLease> {
         self.tunnels
             .lock()
             .await
@@ -93,7 +159,7 @@ pub async fn apply_network_method(
     method: &Option<ConnectionMethod>,
     conn_id: &str,
     driver: &str,
-) -> Result<(String, Vec<TunnelGuard>), CoreError> {
+) -> Result<(String, Vec<TunnelLease>), CoreError> {
     match method {
         None | Some(ConnectionMethod::Direct) => Ok((url.to_string(), vec![])),
         Some(ConnectionMethod::Chain(hops)) => process_chain(url, hops, conn_id, driver).await,
@@ -107,7 +173,7 @@ pub async fn apply_network_method(
                 tunnel = %rewritten,
                 "SSH 隧道已建立，URL 已改写为本地端口"
             );
-            Ok((rewritten, vec![guard]))
+            Ok((rewritten, vec![TunnelLease::new(guard)]))
         }
         Some(ConnectionMethod::Ssl(ssl_config)) => {
             // SSL 参数经 URL query 传递；写法按驱动分派（sqlx / mysql_async / tokio-postgres 各不相同）
@@ -152,7 +218,7 @@ pub async fn apply_network_method(
                 proxy = %rewritten,
                 "代理隧道已建立，URL 已改写为本地端口"
             );
-            Ok((rewritten, vec![guard]))
+            Ok((rewritten, vec![TunnelLease::new(guard)]))
         }
     }
 }
@@ -172,7 +238,7 @@ pub async fn apply_network_method_endpoint(
     method: &Option<ConnectionMethod>,
     conn_id: &str,
     driver: &str,
-) -> Result<(Endpoint, Vec<TunnelGuard>), CoreError> {
+) -> Result<(Endpoint, Vec<TunnelLease>), CoreError> {
     let (dial, guards) = apply_network_method(url, method, conn_id, driver).await?;
     Ok((Endpoint::rewritten(url, &dial), guards))
 }
@@ -190,10 +256,10 @@ pub async fn process_chain(
     hops: &[ChainHop],
     conn_id: &str,
     driver: &str,
-) -> Result<(String, Vec<TunnelGuard>), CoreError> {
+) -> Result<(String, Vec<TunnelLease>), CoreError> {
     let (final_db_host, final_db_port) = url_params::parse_host_port_from_url(url)?;
     let mut tunnel_port: Option<u16> = None;
-    let mut guards: Vec<TunnelGuard> = Vec::new();
+    let mut guards: Vec<TunnelLease> = Vec::new();
 
     for (i, hop) in hops.iter().enumerate() {
         let next_hop = hops.get(i + 1);
@@ -210,7 +276,7 @@ pub async fn process_chain(
                     port = lp,
                     "SSH 隧道跳已建立"
                 );
-                guards.push(guard);
+                guards.push(TunnelLease::new(guard));
             }
             ChainHop::HttpProxy(proxy) | ChainHop::SocksProxy(proxy) => {
                 let (target_host, target_port) = if let Some(next) = next_hop {
@@ -253,7 +319,7 @@ pub async fn process_chain(
                 .await?;
                 let lp = guard.port();
                 tunnel_port = Some(lp);
-                guards.push(guard);
+                guards.push(TunnelLease::new(guard));
                 tracing::info!(
                     conn_id = %conn_id,
                     hop = i,
@@ -473,25 +539,72 @@ mod tests {
         TunnelGuard::new(0, tx, task, label.to_string())
     }
 
+    /// 测试用租约：S2 阶段每条连接一份，引用数恒为 1。
+    fn dummy_lease(label: &str) -> TunnelLease {
+        TunnelLease::new(dummy_guard(label))
+    }
+
     #[tokio::test]
     async fn tunnel_registry_lifecycle() {
         let registry = TunnelRegistry::new();
         registry
-            .insert("G_conn_a", vec![dummy_guard("a1"), dummy_guard("a2")])
+            .insert("G_conn_a", vec![dummy_lease("a1"), dummy_lease("a2")])
             .await;
         assert_eq!(registry.count("G_conn_a").await, 2);
 
-        // 覆盖：旧守卫被替换（drop 后关闭），数量取新值
-        registry.insert("G_conn_a", vec![dummy_guard("a3")]).await;
+        // 覆盖：旧租约被替换（drop 后关闭），数量取新值
+        registry.insert("G_conn_a", vec![dummy_lease("a3")]).await;
         assert_eq!(registry.count("G_conn_a").await, 1);
 
         let taken = registry.take("G_conn_a").await;
-        assert_eq!(taken.len(), 1, "take 应取出全部守卫");
+        assert_eq!(taken.len(), 1, "take 应取出全部租约");
         assert_eq!(registry.count("G_conn_a").await, 0);
 
-        registry.insert("G_conn_b", vec![dummy_guard("b1")]).await;
+        registry.insert("G_conn_b", vec![dummy_lease("b1")]).await;
         registry.clear().await;
         assert_eq!(registry.count("G_conn_b").await, 0);
+    }
+
+    /// S2 的核心不变量：一条连接一份租约，引用数恒为 1（还没开共享）。
+    #[tokio::test]
+    async fn a_lease_owned_by_one_connection_is_not_shared_in_s2() {
+        let registry = TunnelRegistry::new();
+        registry
+            .insert("G_conn_a", vec![dummy_lease("a1")])
+            .await;
+        let taken = registry.take("G_conn_a").await;
+        assert_eq!(taken.len(), 1);
+        assert_eq!(
+            taken[0].ref_count(),
+            1,
+            "S2 不许出现共享：take 出来后只剩一个持有者"
+        );
+
+        // 同一个 label 的两条租约在 S2 是两条独立隧道，不能是同一个 Arc。
+        let a = dummy_lease("same");
+        let b = dummy_lease("same");
+        assert!(
+            !a.is_same_tunnel(&b),
+            "S2 里同 label 必须是各自独立的隧道（S3 才谈复用）"
+        );
+    }
+
+    /// 租约被 clone（S3 的共享形态）时，只有最后一个引用 drop 才关隧道。
+    #[tokio::test]
+    async fn dropping_the_last_lease_closes_the_tunnel() {
+        let lease = dummy_lease("shared");
+        let second = lease.clone();
+        assert_eq!(lease.ref_count(), 2);
+        assert!(lease.is_same_tunnel(&second));
+
+        let port = lease.port();
+        assert_eq!(port, second.port());
+        drop(second);
+        assert_eq!(lease.ref_count(), 1, "还有一个持有者，隧道不该关");
+
+        // 最后一个引用 drop 时，内部 TunnelGuard 的 Drop 才发出关闭信号。
+        // 这里只断言引用计数归零路径可达（关闭信号本身由 connector 的测试覆盖）。
+        drop(lease);
     }
 
     #[tokio::test]
