@@ -12,10 +12,12 @@ use std::sync::{Arc, Mutex};
 
 use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService};
 use editor_model::contract::svc::{
-    ColumnInfo, ConnectionInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry,
-    HistoryPort, KernelInfo, KernelPort, MetadataPort, ProjectPort, TableInfo,
+    ColumnInfo, ConnectionInfo, ConnectionPort, DocSnapshot, EnvInfo, EnvPort, FilePort,
+    HistoryEntry, HistoryPort, KernelInfo, KernelPort, MetaPort, MetadataPort, ProjectPort,
+    TableInfo,
 };
 use editor_model::contract::ContractError;
+use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
 use workbench::editor_seam::{DocKey, EditorGateway};
@@ -154,6 +156,30 @@ impl ProjectPort for WritableProject {
     }
 }
 
+/// 文档元数据口：只记下"本机层被写了什么"，读永远给空快照
+#[derive(Default)]
+struct FakeMeta {
+    saved: Mutex<Vec<(String, LocalDocState)>>,
+}
+
+impl MetaPort for FakeMeta {
+    fn snapshot(&self, _path: &str) -> Result<DocSnapshot, ContractError> {
+        Ok(DocSnapshot {
+            portable: DocMeta::default(),
+            local: LocalDocState::default(),
+        })
+    }
+    fn save_doc(&self, _path: &str, _meta: &DocMeta) -> Result<(), ContractError> {
+        Ok(())
+    }
+    fn save_local(&self, path: &str, state: &LocalDocState) -> Result<(), ContractError> {
+        if let Ok(mut saved) = self.saved.lock() {
+            saved.push((path.to_string(), state.clone()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct FakeExec {
     submitted: Mutex<Vec<ExecRequest>>,
@@ -217,10 +243,23 @@ fn boot_with_file(
     exec: Arc<FakeExec>,
     file: Arc<FakeFile>,
 ) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    boot_with_meta(cx, exec, file, None)
+}
+
+/// 再往上一层：交给调用方的还有文档元数据口（记忆写回要断言落下去的 `local`）
+fn boot_with_meta(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+    file: Arc<FakeFile>,
+    meta: Option<Rc<dyn MetaPort>>,
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
-        let gateway = AppEditorGateway::new(adapter_with_file(exec.clone(), Arc::clone(&file)));
+        let gateway = AppEditorGateway::new_with_meta(
+            adapter_with_file(exec.clone(), Arc::clone(&file)),
+            meta.clone(),
+        );
         *slot_in.borrow_mut() = Some(gateway);
         Root::new(cx.new(|_| Blank), window, cx)
     });
@@ -534,6 +573,70 @@ fn appended_sql_does_not_dirty_the_document(cx: &mut TestAppContext) {
     assert!(!gateway.documents()[0].dirty, "追加 SQL 不得标脏");
     cx.update(|_, cx| gateway.close(&key, cx))
         .expect("洁净文档应可直接关闭");
+}
+
+/// 保存时把光标位置记进本机层：属性面板的"记忆"组不能只停在 v1 导入的那一刻
+#[gpui_kit::test]
+fn saving_remembers_the_caret_in_the_local_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;\nselect 2;\nselect 3;")]));
+    let meta = Rc::new(FakeMeta::default());
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+    // 把光标挪到第 3 行第 2 列（0 起）——这一处必须原样出现在本机层里
+    cx.update(|window, cx| gateway.reveal(&key, 2, 1, window, cx))
+        .expect("跳行");
+    cx.update(|_, cx| gateway.save(&key, cx))
+        .expect("保存");
+
+    let saved = meta.saved.lock().map(|s| s.clone()).unwrap_or_default();
+    assert_eq!(saved.len(), 1, "保存应当写一次本机层");
+    assert_eq!(saved[0].0, "D:/proj/a.sql", "记忆要落在文件自己的键上");
+    assert_eq!(
+        saved[0].1.cursor,
+        Some(CursorSpot { line: 2, column: 1 }),
+        "记下的应是内核当前行列"
+    );
+    assert_eq!(saved[0].1.selection, None, "没有选区时不伪造一段选区");
+}
+
+/// 关闭同样是"用到这里"的终点：洁净文档直接关，位置也要先记下
+#[gpui_kit::test]
+fn closing_remembers_the_caret_before_letting_go(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;\nselect 2;")]));
+    let meta = Rc::new(FakeMeta::default());
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+    cx.update(|window, cx| gateway.reveal(&key, 1, 3, window, cx))
+        .expect("跳行");
+    cx.update(|_, cx| gateway.close(&key, cx))
+        .expect("洁净文档应可直接关闭");
+
+    let saved = meta.saved.lock().map(|s| s.clone()).unwrap_or_default();
+    assert_eq!(saved.len(), 1, "关闭应当写一次本机层");
+    assert_eq!(
+        saved[0].1.cursor,
+        Some(CursorSpot { line: 1, column: 3 }),
+        "关掉之前的位置也要记下"
+    );
+    assert!(gateway.documents().is_empty(), "文档确实已关掉");
 }
 
 /// 保存后同一份文档回到洁净：store 与视图两侧都要翻回（视图不翻回就永远显示"未保存"）

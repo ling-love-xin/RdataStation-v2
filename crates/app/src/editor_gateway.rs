@@ -19,7 +19,9 @@ use std::path::Path;
 use std::rc::Rc;
 
 use editor_model::command::SpecView;
+use editor_model::contract::svc::MetaPort;
 use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
 use editor_model::session::SessionBind;
@@ -39,14 +41,69 @@ const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
 pub struct AppEditorGateway {
     adapter: Rc<RefCell<EditorAdapter>>,
     views: RefCell<HashMap<DocumentId, Entity<EditorView>>>,
+    /// 文档元数据口（本机记忆写回用；`None` = 未装，则保存 / 关闭时不记位置）
+    meta: Option<Rc<dyn MetaPort>>,
 }
 
 impl AppEditorGateway {
     pub fn new(adapter: EditorAdapter) -> Rc<Self> {
+        Self::new_with_meta(adapter, None)
+    }
+
+    /// 构造时一并装上文档元数据口：保存 / 关闭时把"用到这里"（光标 + 选区）写进本机层。
+    ///
+    /// 为什么由网关持、而不是塞进 `Ports`：`Ports` 的七槽数被门禁断言钉住，
+    /// 而元数据口不属于"打开 / 执行"必需的那七个。
+    pub fn new_with_meta(
+        adapter: EditorAdapter,
+        meta: Option<Rc<dyn MetaPort>>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             adapter: Rc::new(RefCell::new(adapter)),
             views: RefCell::new(HashMap::new()),
+            meta,
         })
+    }
+
+    /// 把当前视图的位置记进本机层（光标 + 选区）。
+    ///
+    /// 时机只挑"保存 / 关闭"两个接缝动词：频率低（不是每次按键都要写盘），
+    /// 而且此刻文本已落盘或即将落盘，记下的位置与文件内容一致。
+    /// 记忆是旁路：读旧记忆失败就不写（宁可少记一次，也不拿空的 `local`
+    /// 覆盖掉 v1 导入进来的其它字段），写失败也不影响保存 / 关闭的结果。
+    fn remember_view(&self, id: &DocumentId, cx: &App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let Some(entity) = self.views.borrow().get(id).cloned() else {
+            return;
+        };
+        let Some(path) = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned())
+        else {
+            return;
+        };
+        let (line, column) = entity.read(cx).cursor_position(cx);
+        let offsets = entity.read(cx).body().read(cx).cursor_offsets(cx);
+        let selection = match offsets.as_slice() {
+            [cursor, anchor, ..] if cursor != anchor => Some(Selection {
+                start: (*cursor).min(*anchor),
+                end: (*cursor).max(*anchor),
+            }),
+            _ => None,
+        };
+        let target = path.display().to_string();
+        let Ok(snapshot) = meta.snapshot(&target) else {
+            return;
+        };
+        let mut local = snapshot.local;
+        local.cursor = Some(CursorSpot { line, column });
+        local.selection = selection;
+        let _ = meta.save_local(&target, &local);
     }
 
     /// 文档当前文本（面板 / 测试读口；未打开或视图未挂时为 `None`）
@@ -354,10 +411,12 @@ impl EditorGateway for AppEditorGateway {
                 view_cx.notify();
             });
         }
+        // 落盘成功 = "这里"是这一版内容上的位置，顺手记进本机层
+        self.remember_view(&id_of(key), cx);
         Ok(path)
     }
 
-    fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {
+    fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String> {
         let id = id_of(key);
         let dirty = self
             .adapter
@@ -369,6 +428,8 @@ impl EditorGateway for AppEditorGateway {
         if dirty {
             return Err("文档有未保存改动，先保存再关闭".to_string());
         }
+        // 关闭是这份文档在本机"用到这里"的最后机会（只读文档也一样拿不到 path 就不写）
+        self.remember_view(&id, cx);
         self.adapter
             .borrow_mut()
             .close_document(&id)

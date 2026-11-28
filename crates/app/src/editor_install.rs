@@ -8,13 +8,14 @@
 //   - 执行通道的 runtime 必须活到进程结束：`Spawner` 捏的是它的 `Handle`，`WorkbenchExec`
 //     一 drop 就 spawn 失败且不报错。所以放在本模块的 `EXEC` 里常驻，不交给窗口闭包。
 
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use editor_model::channel::ExecChannel;
 use workbench::panels::Shared;
 
 use crate::editor_gateway::AppEditorGateway;
-use crate::editor_ports::{assemble, assemble_exec, WorkbenchSqlGateway, SCRIPT_TIMEOUT_MS};
+use crate::editor_ports::{assemble, assemble_exec, WorkbenchMeta, WorkbenchSqlGateway, SCRIPT_TIMEOUT_MS};
 use crate::editor_adapter::EditorAdapter;
 
 /// 执行通道常驻句柄（进程内只允许一份：再装一份会让两套 runtime 各自持有半条链）
@@ -40,7 +41,13 @@ pub fn install(shared: &Shared) -> Result<(), String> {
         .map_err(|_| "执行通道已经装过一份，不能重复装配".to_string())?;
 
     let adapter = EditorAdapter::new(ports, service);
-    shared.install_editor_gateway(AppEditorGateway::new(adapter));
+    // 记忆写回口带的是"装配那一刻的项目根"快照（不持 `Shared`，避免 Shared → 槽 → 网关 → 元数据口 → Shared 的 Rc 环）；
+    // 切项目由上层重装，与其它端口同一条口径。
+    let meta = WorkbenchMeta::with_root(shared.project_root());
+    shared.install_editor_gateway(AppEditorGateway::new_with_meta(
+        adapter,
+        Some(Rc::new(meta)),
+    ));
     // 属性面板扩组：同一个装配点顺手装"文档元数据读取器"（不依赖执行通道成败，
     // 所以放在网关之后单独装；装失败也不该让上层看到 Err——它是纯读取）。
     shared.install_doc_meta_inspector(crate::editor_meta_view::inspector());
