@@ -340,6 +340,12 @@ impl EditorHostPanel {
             }
             // 【B10】在途标题按位弹出
             let title = self.pending_labels.pop_front().flatten();
+            // 【C6e】审计徽标：这次回填带什么就摆什么（不带 = 清空——上一份的
+            // 「已记入审计」不能留在这条新结果上冒充）
+            self.last_audit = match &outcome.result {
+                Ok(data) => data.audit.clone(),
+                Err(_) => None,
+            };
             // 【B4】物化回执信号先取出（`entry_from` 会消费 `outcome`，之后不能再读）；
             // 失败回执不带表名信号 = `None`，回填段整体跳过。
             let fact_receipt = match &outcome.result {

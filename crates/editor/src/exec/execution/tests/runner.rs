@@ -84,6 +84,7 @@ impl QueryRunner for FakeRunner {
             return Err("驱动报错：boom".to_string());
         }
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()]],
             column_types: Vec::new(),
@@ -116,6 +117,7 @@ impl QueryRunner for FakeRunner {
             .expect("锁")
             .push(connection.map(str::to_string));
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: (offset..offset + limit)
                 .map(|n| vec![n.to_string()])

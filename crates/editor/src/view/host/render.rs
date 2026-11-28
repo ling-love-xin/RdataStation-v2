@@ -380,6 +380,8 @@ pub(crate) fn render_editor_status_bar(
         session: snapshot.session.as_deref(),
         kernel: snapshot.kernel.as_deref(),
         units: snapshot.units.as_deref(),
+        // 【C6e】审计徽标：文案由引擎给（`AuditMark::badge()`），这里只搬运
+        audit: snapshot.audit.as_deref(),
     };
 
     // 执行方式（通道）由工具栏右区连接选择器旁的通道 pill 表达；状态栏不再占它

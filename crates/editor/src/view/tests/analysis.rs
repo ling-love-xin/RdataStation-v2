@@ -44,6 +44,7 @@ impl QueryRunner for AnalysisRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "tag".to_string()],
             rows: vec![
                 vec!["1".to_string(), "a".to_string()],
@@ -69,6 +70,7 @@ impl QueryRunner for AnalysisRunner {
     ) -> Result<QueryData, String> {
         self.seen.lock().expect("锁").push(request.clone());
         Ok(QueryData {
+            audit: None,
             columns: vec!["行数".to_string()],
             rows: vec![vec![request.bridged_rows().to_string()]],
             column_types: Vec::new(),
@@ -283,6 +285,7 @@ impl QueryRunner for OrdersRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "name".to_string()],
             rows: vec![
                 vec!["1".to_string(), "alice".to_string()],
@@ -507,6 +510,7 @@ impl QueryRunner for CommitOrdersRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "name".to_string()],
             rows: vec![
                 vec!["1".to_string(), "alice".to_string()],

@@ -243,6 +243,7 @@ fn status_bar_shows_the_env_segment_in_general_mode(cx: &mut TestAppContext) {
             session: None,
             kernel: None,
             units: None,
+            audit: None,
         });
     assert!(
         text.right.iter().any(|b| b.contains("通用"))
@@ -316,6 +317,7 @@ fn status_bar_shows_the_script_file_type_segment_in_general_mode(cx: &mut TestAp
             session: None,
             kernel: None,
             units: None,
+            audit: None,
         });
     assert!(
         text.right.iter().any(|b| b.contains("通用")) && text.body.contains("类型 Python"),
@@ -355,6 +357,7 @@ fn status_bar_shows_the_script_file_type_segment_in_general_mode(cx: &mut TestAp
             session: None,
             kernel: None,
             units: None,
+            audit: None,
         });
     assert!(
         !untitled.body.contains("类型"),

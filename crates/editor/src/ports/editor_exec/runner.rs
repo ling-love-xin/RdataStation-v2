@@ -73,7 +73,13 @@ impl QueryRunner for EngineQueryRunner {
         match executed {
             Ok(executed) => {
                 let elapsed_ms = executed.elapsed_ms;
-                let mut data = to_data(&executed.result, elapsed_ms, executed.truncated);
+                // 【C6e】审计徽标随结果走：`badge()` 是唯一口径（没写审计 = `None`）
+                let mut data = to_data_with_audit(
+                    &executed.result,
+                    elapsed_ms,
+                    executed.truncated,
+                    executed.audit.badge(),
+                );
                 // 【B5b】首段拿满了就标“可能还有下一段”（写语句没有分段可言）：
                 // 拿不满 = 这一份结果就这么多，界面不摆「取下一段」。
                 data.has_more =
@@ -175,7 +181,12 @@ impl QueryRunner for EngineQueryRunner {
         ));
         crate::history::bump();
         let executed = executed.map_err(|error| error.to_string())?;
-        let mut data = to_data(&executed.result, executed.elapsed_ms, executed.truncated);
+        let mut data = to_data_with_audit(
+            &executed.result,
+            executed.elapsed_ms,
+            executed.truncated,
+            executed.audit.badge(),
+        );
         // 去掉过 LIMIT 要说出来（场景 34）：不说的话用户会以为“怎么多了这么多行”
         data.notice = rewritten
             .dropped_limit
@@ -232,7 +243,12 @@ impl QueryRunner for EngineQueryRunner {
         ));
         crate::history::bump();
         let executed = executed.map_err(|error| error.to_string())?;
-        let mut data = to_data(&executed.result, executed.elapsed_ms, executed.truncated);
+        let mut data = to_data_with_audit(
+            &executed.result,
+            executed.elapsed_ms,
+            executed.truncated,
+            executed.audit.badge(),
+        );
         data.notice = rewritten
             .dropped_limit
             .map(|limit| format!("已去掉原查询的 {limit}（排序下发要能排全部行）"));
@@ -269,7 +285,12 @@ impl QueryRunner for EngineQueryRunner {
                 schema.map(str::to_string),
             ))
             .map_err(|error| error.to_string())?;
-        let mut data = to_data(&executed.result, executed.elapsed_ms, executed.truncated);
+        let mut data = to_data_with_audit(
+            &executed.result,
+            executed.elapsed_ms,
+            executed.truncated,
+            executed.audit.badge(),
+        );
         // “还有没有下一段”由**拿没拿满**判（引擎不问总数）
         data.has_more = data.rows.len() == limit;
         Ok(data)
@@ -597,6 +618,9 @@ impl QueryRunner for EngineQueryRunner {
             source_fact_table,
             source_fact_release,
             source_fact_set: request.source_set,
+            // 【C6e】本地 DuckDB 分析产物不回源执行语句（审计在引擎的语句执行通道里写）
+            // → 这里恒 `None`：分析结果不能伪装成「已记入审计」
+            audit: None,
         })
     }
 

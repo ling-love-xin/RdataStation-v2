@@ -78,6 +78,7 @@ mod tests {
             source_set: 0,
         };
         let data = QueryData {
+            audit: None,
             columns: vec!["行数".to_string()],
             rows: vec![vec!["1".to_string()]],
             elapsed_ms: 4,

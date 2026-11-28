@@ -248,6 +248,8 @@ impl EditorHostPanel {
             kernel,
             units,
             message: self.message.clone(),
+            // 【C6e】审计徽标：唯一来源是最近一次回填的结果（泵在落地时写）
+            audit: self.last_audit.clone(),
         })
     }
 

@@ -266,6 +266,9 @@ impl EditorHostPanel {
                     // 批量期间一直计同一轮的时间：后一句不该把计时清零
                     self.running_since = Some(std::time::Instant::now());
                 }
+                // 【C6e】新一轮提交即抹掉上一轮的审计徽标：正在跑的这次还没写审计，
+                // 留着旧的等于在说「这一条已记」——回填时按结果重设
+                self.last_audit = None;
                 self.pending += expected;
                 self.pending_labels
                     .extend((0..expected).map(|_| title.clone()));

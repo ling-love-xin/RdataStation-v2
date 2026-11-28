@@ -716,6 +716,8 @@ impl EditorHostPanel {
             group: None,
             area: None,
             message: None,
+            // 【C6e】审计徽标：首次回填之前什么都没有（不预置「已记入审计」）
+            last_audit: None,
             // 重查类动作的「已去掉 LIMIT」说明：递交前记下，回执落定后由泵补到状态栏
             pending_result_notice: None,
             edit_mode: EditMode::Row,

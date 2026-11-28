@@ -50,7 +50,25 @@ pub(crate) fn to_data(result: &QueryResult, elapsed_ms: u64, truncated: bool) ->
         source_fact_table: None,
         source_fact_release: false,
         source_fact_set: 0,
+        // 【C6e】审计徽标由真执行路径（拿到 `SqlExecuteResult` 的那些）另设；
+        // 加速 / 联邦 / 跨进程往返不回源写审计 → 这里恒 `None`，不伪装成已记
+        audit: None,
     }
+}
+
+/// 引擎结果 → 编辑器数据，附带**审计留痕徽标**（C6e）
+///
+/// 徽标文案只能来自引擎 `AuditMark::badge()`：这里只搬运，不判断口径
+/// （"该不该有审计"是引擎的事，编辑器读数就是了）。
+pub(crate) fn to_data_with_audit(
+    result: &QueryResult,
+    elapsed_ms: u64,
+    truncated: bool,
+    audit: Option<String>,
+) -> QueryData {
+    let mut data = to_data(result, elapsed_ms, truncated);
+    data.audit = audit;
+    data
 }
 
 /// 列名：优先驱动填的 `columns`，否则从 Arrow schema 取

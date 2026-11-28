@@ -315,6 +315,7 @@ impl QueryRunner for ScriptRunner {
             return Err("驱动报错：boom".to_string());
         }
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()], vec!["2".to_string()]],
             column_types: Vec::new(),
@@ -395,6 +396,7 @@ impl QueryRunner for SizedRunner {
             })
             .unwrap_or(1);
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: (0..rows).map(|index| vec![index.to_string()]).collect(),
             column_types: Vec::new(),
@@ -478,6 +480,7 @@ impl QueryRunner for ToolbarRunner {
     ) -> Result<QueryData, String> {
         if sql.contains("insert") {
             return Ok(QueryData {
+            audit: None,
                 columns: Vec::new(),
                 rows: Vec::new(),
                 column_types: Vec::new(),
@@ -494,6 +497,7 @@ impl QueryRunner for ToolbarRunner {
         }
         if sql.contains("truncated") {
             return Ok(QueryData {
+            audit: None,
                 columns: vec!["n".to_string()],
                 rows: (0..3).map(|index| vec![index.to_string()]).collect(),
                 column_types: Vec::new(),
@@ -509,6 +513,7 @@ impl QueryRunner for ToolbarRunner {
             });
         }
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string(), "note".to_string()],
             rows: vec![vec!["1".to_string(), "a".to_string()]],
             column_types: Vec::new(),
@@ -559,6 +564,7 @@ impl QueryRunner for SegmentRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()], vec!["2".to_string()]],
             column_types: Vec::new(),
@@ -586,6 +592,7 @@ impl QueryRunner for SegmentRunner {
     ) -> Result<QueryData, String> {
         self.asked.lock().expect("锁").push((offset, limit));
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["3".to_string()], vec!["4".to_string()]],
             column_types: Vec::new(),
@@ -621,6 +628,7 @@ impl QueryRunner for ThreeSegmentRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()], vec!["2".to_string()]],
             column_types: Vec::new(),
@@ -653,6 +661,7 @@ impl QueryRunner for ThreeSegmentRunner {
             (vec![vec!["5".to_string()], vec!["6".to_string()]], false)
         };
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows,
             column_types: Vec::new(),
@@ -723,6 +732,7 @@ impl QueryRunner for MoreUnsupportedRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()]],
             column_types: Vec::new(),
@@ -755,6 +765,7 @@ impl QueryRunner for LocatedFailureRunner {
             ));
         }
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()]],
             column_types: Vec::new(),

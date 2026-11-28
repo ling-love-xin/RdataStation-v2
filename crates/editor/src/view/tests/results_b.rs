@@ -363,6 +363,7 @@ impl QueryRunner for PushdownRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "name".to_string()],
             rows: vec![vec!["1".to_string(), "orders".to_string()]],
             column_types: Vec::new(),
@@ -393,6 +394,7 @@ impl QueryRunner for PushdownRunner {
             .expect("锁")
             .push((sql.to_string(), filter.to_string(), columns.to_vec()));
         Ok(QueryData {
+            audit: None,
             columns: columns.to_vec(),
             rows: vec![vec!["2".to_string(), "orders_archive".to_string()]],
             column_types: Vec::new(),
@@ -424,6 +426,7 @@ impl QueryRunner for PushdownRunner {
             .expect("锁")
             .push((column.to_string(), descending));
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "name".to_string()],
             rows: vec![vec!["2".to_string(), "orders_archive".to_string()]],
             column_types: Vec::new(),

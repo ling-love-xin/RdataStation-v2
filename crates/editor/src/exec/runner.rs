@@ -49,6 +49,12 @@ pub struct QueryData {
     pub source_fact_release: bool,
     /// 【B4】物化回执归属的原结果集槽位下标（分析触发时的选中结果集）。
     pub source_fact_set: usize,
+    /// 【C6e】这次执行的审计留痕徽标文案（`已记入审计` / `已记入审计 · prod`）。
+    ///
+    /// 唯一来源是引擎 `SqlExecuteResult.audit.badge()`——**没写审计就是 `None`**（缓存命中、
+    /// 加速 / 联邦档、批量事务陪跑都不回源写审计，不能伪装成已记）。编辑器只负责搬运与
+    /// 呈现，不自己判断"该不该有审计"。
+    pub audit: Option<String>,
 }
 
 /// 执行端口：**宿主提供"怎么把 SQL 跑出结果集"**

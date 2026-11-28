@@ -370,6 +370,7 @@ impl crate::execution::QueryRunner for CellErrorRunner {
                 "Query failed at position {position}: syntax error at or near \"wheree\""
             )),
             None => Ok(crate::execution::QueryData {
+            audit: None,
                 columns: vec!["n".to_string()],
                 rows: vec![vec!["1".to_string()]],
                 ..Default::default()
