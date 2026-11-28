@@ -206,6 +206,12 @@ fn attr_err(key: &str, value: &str, reason: &str) -> CoreError {
 pub struct DuckDbDatabase {
     conn: Arc<Mutex<Connection>>,
     server_version: Option<String>,
+    /// 事务门闩：`BEGIN TRANSACTION` 是**连接级状态**，事务期必须挡住其他入口，
+    /// 否则它们会落进未提交事务。`duckdb-rs` 是同步库、`conn` 是 `std::Mutex`，
+    /// guard 不能跨 `await` 持有，所以用一把独立的 tokio 门闩表达"事务占用中"。
+    tx_gate: Arc<tokio::sync::Mutex<()>>,
+    /// 事务句柄未 commit/rollback 就被丢弃时置位，下一次进入连接先补 `ROLLBACK`。
+    tx_leaked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DuckDbDatabase {
@@ -288,6 +294,8 @@ impl DuckDbDatabase {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -295,7 +303,27 @@ impl DuckDbDatabase {
         Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version: None,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// 进入连接：先拿事务门闩（事务期会被一直挡住），再补掉上一次遗留的未提交事务。
+    ///
+    /// 返回的 guard 必须在整次取数期间持有——drop 即代表"本次没用连接"。
+    async fn enter_connection(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = Arc::clone(&self.tx_gate).lock_owned().await;
+        if self
+            .tx_leaked
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Ok(conn) = self.conn.lock() {
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!(target: "duckdb", "回滚遗留事务失败: {}", e);
+                }
+            }
+        }
+        gate
     }
 }
 
@@ -398,6 +426,7 @@ fn execute_writing(conn: &Connection, sql: &str) -> Result<QueryResult, CoreErro
 /// 然后将结果集转换为 Arrow `RecordBatch`。
 impl Database for DuckDbDatabase {
     async fn query(&self, sql: &str) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
@@ -494,6 +523,7 @@ impl Database for DuckDbDatabase {
         sql: &str,
         params: Vec<Value>,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
@@ -610,6 +640,7 @@ impl Database for DuckDbDatabase {
         sql: &str,
         cancel_token: tokio_util::sync::CancellationToken,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
         let sql_for_error = sql.to_string();
@@ -697,6 +728,9 @@ impl Database for DuckDbDatabase {
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
+        // 事务是**连接级状态**：门闩在这里拿到并移进事务句柄，commit/rollback 成功后释放。
+        // 原实现只 `BEGIN TRANSACTION` 就返回共享 `Arc<Mutex<conn>>`，别的查询会混进未提交事务。
+        let gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -712,8 +746,13 @@ impl Database for DuckDbDatabase {
                 source: e.to_string(),
             })
         })?;
+        drop(conn);
 
-        Ok(Box::new(DuckDbTransaction::new(Arc::clone(&self.conn))))
+        Ok(Box::new(DuckDbTransaction::new(
+            Arc::clone(&self.conn),
+            Arc::clone(&self.tx_leaked),
+            gate,
+        )))
     }
 
     fn meta(&self) -> DataSourceMeta {
@@ -724,6 +763,7 @@ impl Database for DuckDbDatabase {
     }
 
     async fn ping(&self) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -781,6 +821,7 @@ impl Database for DuckDbDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -863,6 +904,7 @@ impl Database for DuckDbDatabase {
         driver: &str,
         connection_string: &str,
     ) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -893,6 +935,7 @@ impl Database for DuckDbDatabase {
         table_name: &str,
         external_table_name: &str,
     ) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -937,6 +980,7 @@ impl Database for DuckDbDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -1033,17 +1077,26 @@ impl Database for DuckDbDatabase {
 
 /// DuckDB 事务句柄
 ///
-/// 通过 `Arc<Mutex<Connection>>` 共享连接，支持 begin/commit/rollback。
-/// `committed` 标记用于 Drop 时判断是否需要自动回滚。
+/// 持有事务门闩（`OwnedMutexGuard<()>`）直到 commit/rollback：DuckDB 的
+/// `BEGIN TRANSACTION` 是连接级状态，不挡住其他入口就会被卷进未提交事务。
+/// 事务结束后立刻 `take()` 释放门闩；未结束就被丢弃则留标记，下一次进连接补 `ROLLBACK`。
 pub struct DuckDbTransaction {
     conn: Arc<Mutex<Connection>>,
+    leaked: Arc<std::sync::atomic::AtomicBool>,
+    gate: Option<tokio::sync::OwnedMutexGuard<()>>,
     committed: bool,
 }
 
 impl DuckDbTransaction {
-    fn new(conn: Arc<Mutex<Connection>>) -> Self {
+    fn new(
+        conn: Arc<Mutex<Connection>>,
+        leaked: Arc<std::sync::atomic::AtomicBool>,
+        gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
         Self {
             conn,
+            leaked,
+            gate: Some(gate),
             committed: false,
         }
     }
@@ -1052,6 +1105,13 @@ impl DuckDbTransaction {
 #[async_trait::async_trait]
 impl Transaction for DuckDbTransaction {
     async fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError> {
+        if self.gate.is_none() {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "duckdb".to_string(),
+                operation: "query".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        }
         // duckdb crate 是同步库：事务内语句必须挪进阻塞线程池，否则 (a) 单任务 runtime
         // 被 sync 代码占死，`tokio::time::timeout` 到点也无法 poll（事务超时是摆设）；
         // (b) 外层超时放弃等待后，阻塞线程里的语句虽会被继续执行，但连接关闭
@@ -1145,43 +1205,69 @@ impl Transaction for DuckDbTransaction {
 
     async fn commit(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "duckdb".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            conn.execute("COMMIT", []).map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "duckdb".to_string(),
-                    operation: "commit".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+                conn.execute("COMMIT", []).map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "commit".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+            }
 
             self.committed = true;
+            // 事务已结束：立刻释放连接，别再挡着后续查询。
+            self.gate.take();
         }
         Ok(())
     }
 
     async fn rollback(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "duckdb".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            let mut failed = false;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            if let Err(e) = conn.execute("ROLLBACK", []) {
-                tracing::warn!("DuckDB transaction rollback error: {}", e);
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!("DuckDB transaction rollback error: {}", e);
+                    failed = true;
+                }
+            }
+
+            if failed {
+                // 连接状态未知：交给下一次进连接补 ROLLBACK。
+                self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             self.committed = true;
+            self.gate.take();
         }
         Ok(())
+    }
+}
+
+impl Drop for DuckDbTransaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
+            tracing::warn!(
+                target: "duckdb",
+                "事务未经 commit/rollback 被丢弃：下次进连接会补 ROLLBACK"
+            );
+        }
     }
 }
 
