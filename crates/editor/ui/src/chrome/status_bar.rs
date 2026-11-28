@@ -19,11 +19,12 @@ pub enum Slot {
 }
 
 /// 语义色调（渲染侧映射到主题色：`Normal` → foreground，`Muted` → muted_foreground，
-/// `Warning` → warning，`Danger` → danger）
+/// `Success` → success，`Warning` → warning，`Danger` → danger）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Normal,
     Muted,
+    Success,
     Warning,
     Danger,
 }
@@ -211,11 +212,11 @@ pub fn backend_label(kind: BackendKind) -> &'static str {
     }
 }
 
-/// 色调轻重（`Danger` 最重、`Warning` 次之、`Normal` 再次、`Muted` 最轻）
+/// 色调轻重（`Danger` > `Warning` > `Success`/`Normal` > `Muted`）
 fn weight(tone: Tone) -> u8 {
     match tone {
         Tone::Muted => 0,
-        Tone::Normal => 1,
+        Tone::Normal | Tone::Success => 1,
         Tone::Warning => 2,
         Tone::Danger => 3,
     }

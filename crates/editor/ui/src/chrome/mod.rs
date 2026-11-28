@@ -8,10 +8,14 @@
 // 渲染（`Toolbar` / `PopupMenu` / `StatusBar` 组件拼装与点击回跳）留给 M5 `app/editor_adapter`：
 // 那里才同时看得见 `window.dispatch_action` 与宿主实体，本层拿不到窗口也不该拿。
 
+pub mod executor_picker;
+pub mod lsp_indicator;
 pub mod menu;
 pub mod status_bar;
 pub mod toolbar;
 
+pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRow};
+pub use lsp_indicator::{CapsSummary, Indicator as LspIndicator};
 pub use menu::{MenuModel, Section};
 pub use status_bar::{CursorSpot, Input as StatusInput, Slot, StatusBarModel, Tone};
 pub use toolbar::{Entry, Group, ToolbarModel};
