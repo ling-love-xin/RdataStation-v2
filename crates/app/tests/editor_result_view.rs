@@ -19,7 +19,7 @@ use gpui_kit::TestAppContext;
 use gpui_kit::AppContext as _;
 use rds_app::editor_result_store::EditorResultStore;
 use rds_app::editor_result_view::{sync_input, EditorResultHost};
-use result_panel::ports::ResultRequest;
+use result_panel::ports::{PageTarget, ResultRequest};
 use result_panel::store::ResultStore;
 
 fn doc() -> DocumentId {
@@ -174,7 +174,7 @@ fn panel() -> EditorPanel {
 fn the_result_area_takes_no_space_until_there_are_rows(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store_in = Rc::new(RefCell::new(EditorResultStore::new()));
-    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+    let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
         EditorResultHost::new(editor, store_in, window, cx)
     });
@@ -193,7 +193,7 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
-    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+    let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
         EditorResultHost::new(editor, store_in, window, cx)
     });
@@ -214,31 +214,191 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
     });
 }
 
-/// 面板动作分流：纯面板态请求由宿主就地兑现，不在返回里；未接线请求原样交回。
+/// 面板动作分流：面板态 / 偏好类请求由宿主就地兑现，执行类原样交回（参数不得丢）。
 #[gpui_kit::test]
-fn pure_panel_requests_land_and_unwired_ones_are_handed_back(cx: &mut TestAppContext) {
+fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
-    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+    let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
         EditorResultHost::new(editor, store_in, window, cx)
     });
 
     cx.update(|window, cx| {
         host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::SetSegmentRows(8));
+            host.queue().push(ResultRequest::Refresh);
+            host.queue().push(ResultRequest::GoPage(PageTarget::Last));
             host.queue().push(ResultRequest::SetAutoRefresh {
                 enabled: true,
                 interval_secs: 30,
             });
-            host.queue().push(ResultRequest::CopyTsv);
         });
         let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
-        assert_eq!(rest.len(), 1, "纯面板态已落地，只有未接线的一条交回");
+
+        assert_eq!(rest.len(), 2, "只有执行类两条交回");
         assert!(
-            matches!(rest[0], ResultRequest::CopyTsv),
+            matches!(rest[0], ResultRequest::Refresh),
             "交回的必须正是未接线的那条，不能被错配"
         );
+        assert!(
+            matches!(rest[1], ResultRequest::GoPage(PageTarget::Last)),
+            "带参请求交回时参数不得丢"
+        );
+        assert_eq!(
+            host.read(cx).panel().read(cx).segment_rows(),
+            8,
+            "段大小这类面板偏好要当场落到面板"
+        );
         assert!(host.read(cx).queue().is_empty(), "队列已被取空");
+    });
+}
+
+/// 结果集动作落到存储并立刻重投影：切选中 / 钉住 / 关闭都反映到标签条。
+#[gpui_kit::test]
+fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select 1", Placement::Replace));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select 2", Placement::NewSet));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::SelectSet(0));
+            host.queue().push(ResultRequest::TogglePin(1));
+            host.queue().push(ResultRequest::RenameSet(1, Some("第二份".into())));
+        });
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "结果集类动作全部可落地");
+    });
+
+    cx.update(|_window, cx| {
+        let host = host.read(cx);
+        assert_eq!(
+            store.borrow().store().active_index(&doc()),
+            Some(0),
+            "切选中要真的改活动项"
+        );
+        assert!(store.borrow().store().is_pinned(&doc(), 1), "钉住要落到存储");
+        assert!(host.panel().read(cx).has_content(), "重投影之后结果区仍在");
+    });
+
+    // 关闭一份：存储少一个槽，标签条跟着少一条。
+    cx.update(|window, cx| {
+        host.update(cx, |host, _| host.queue().push(ResultRequest::CloseSet(1)));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty());
+        assert_eq!(
+            store.borrow().store().set_count(&doc()),
+            1,
+            "关闭后只剩一份"
+        );
+    });
+}
+
+/// 并排对比：开开关自动补一个对比对象并把数据拷进对比栏；关开关清对比选中。
+#[gpui_kit::test]
+fn compare_mode_picks_a_default_set_and_clears_it_on_toggle_off(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select 1", Placement::Replace));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select 2", Placement::NewSet));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        host.update(cx, |host, _| host.queue().push(ResultRequest::ToggleCompareMode));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty());
+    });
+
+    cx.update(|_window, cx| {
+        let host = host.read(cx);
+        assert!(host.panel().read(cx).compare_mode(), "开关要真的翻起来");
+        assert_eq!(
+            store.borrow().store().compare_index(&doc()),
+            Some(0),
+            "开着却没有对比对象时自动选「除主选中外最近一份」（主选中是 1）"
+        );
+        assert_eq!(
+            host.grids().1.read(cx).delegate().columns().len(),
+            2,
+            "对比栏要被拷上数据，不能开在一个空右栏上"
+        );
+    });
+
+    // 关掉：右栏消失、对比选中清空，下次开重新选。
+    cx.update(|window, cx| {
+        host.update(cx, |host, _| host.queue().push(ResultRequest::ToggleCompareMode));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty());
+    });
+    cx.update(|_window, cx| {
+        assert!(!host.read(cx).panel().read(cx).compare_mode());
+        assert_eq!(
+            store.borrow().store().compare_index(&doc()),
+            None,
+            "关对比要清掉对比选中"
+        );
+    });
+}
+
+/// 列显隐直达网格 delegate：单列开关与「全部显示」都要改到表格状态，而不是只改面板。
+#[gpui_kit::test]
+fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        let columns = host.update(cx, |host, cx| {
+            host.grids().0.read(cx).delegate().columns().len()
+        });
+        assert_eq!(columns, 2, "两列结果先落到网格");
+
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::ToggleColumnVisibility(1))
+        });
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty());
+        let hidden = host.update(cx, |host, cx| {
+            host.grids().0.read(cx).delegate().is_hidden_column(1)
+        });
+        assert!(hidden, "隐藏要落到网格 delegate，不只是面板");
+
+        host.update(cx, |host, _| host.queue().push(ResultRequest::ShowAllColumns));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty());
+        let still_hidden = host.update(cx, |host, cx| {
+            host.grids().0.read(cx).delegate().is_hidden_column(1)
+        });
+        assert!(!still_hidden, "全部显示要撤销上面的隐藏");
     });
 }

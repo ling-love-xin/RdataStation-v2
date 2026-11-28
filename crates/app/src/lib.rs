@@ -13,6 +13,7 @@ pub mod editor_meta_migrate;
 pub mod editor_meta_view;
 pub mod editor_ports;
 pub mod editor_result;
+pub mod editor_result_actions;
 pub mod editor_result_store;
 pub mod editor_result_view;
 pub mod editor_wiring;

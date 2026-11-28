@@ -169,23 +169,23 @@ pub fn sync_input(document: &DocumentId, store: &ResultStore) -> ResultSyncInput
 /// 编辑器的命令出口；两个并列实体只能靠 `cx.observe` 互相找，反而多一层弱引用。
 pub struct EditorResultHost {
     /// 编辑器视图（分栏上半）。
-    editor: Entity<EditorView>,
+    pub(crate) editor: Entity<EditorView>,
     /// 结果面板实体（分栏下半）。
-    panel: Entity<ResultPanel>,
+    pub(crate) panel: Entity<ResultPanel>,
     /// 面板动作出口：面板把「要宿主做」的请求压进来，本实体在 `render` 里 drain。
-    queue: ResultActionQueue,
+    pub(crate) queue: ResultActionQueue,
     /// 结果存储（按 `DocumentId` 分槽；本实体只读投影，写入方是执行通道，见 3-3）。
-    store: Rc<RefCell<EditorResultStore>>,
+    pub(crate) store: Rc<RefCell<EditorResultStore>>,
     /// 主网格（`TableState` 只能由宿主建：面板拿不到 `Window` 来建表格状态）。
-    main_grid: Entity<TableState<ResultGridDelegate>>,
+    pub(crate) main_grid: Entity<TableState<ResultGridDelegate>>,
     /// 并排对比网格（面板按需挂第二个，宿主先建好）。
-    compare_grid: Entity<TableState<ResultGridDelegate>>,
+    pub(crate) compare_grid: Entity<TableState<ResultGridDelegate>>,
     /// 分组网格（同上）。
-    group_grid: Entity<TableState<ResultGridDelegate>>,
+    pub(crate) group_grid: Entity<TableState<ResultGridDelegate>>,
     /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档）。
-    height: Rc<Cell<f32>>,
+    pub(crate) height: Rc<Cell<f32>>,
     /// 面板变更订阅：面板 notify 之后本实体跟着重绘（不反向写面板）。
-    _panel_sub: Subscription,
+    pub(crate) _panel_sub: Subscription,
 }
 
 impl EditorResultHost {
@@ -287,14 +287,77 @@ impl EditorResultHost {
     /// 何时被调：执行回执落进 `EditorResultStore` 之后、切文档之后、面板动作改变了结果集之后
     /// （3-5 接在 `EditorView` 的回执落点）。**不在** `render` 里调。
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let document = self.editor.read(cx).document_id();
+        self.resync(cx);
+        window.refresh();
+    }
+
+    /// 无 `Window` 版同步（动作分派内部用：切结果集 / 钉住 / 关槽之后要立刻重投影）。
+    pub fn resync(&mut self, cx: &mut Context<Self>) {
+        let document = self.document(cx);
         let input = {
             let store = self.store.borrow();
             sync_input(&document, store.store())
         };
         self.panel.update(cx, |panel, cx| panel.sync(cx, input));
-        window.refresh();
+        // 结果变化（替换 / 追加 / 选中切换）后，对比栏网格跟着同步（旧宿主同口径）。
+        self.sync_compare_grid(cx);
         cx.notify();
+    }
+
+    /// 把对比选中那份结果拷进对比栏网格（只读对照：不接编辑 / 取段 / 筛选 / 洞察）。
+    ///
+    /// 面板的 `sync` 只投影主栏；对比栏数据源在 `ResultStore`，只能由宿主拷，再经
+    /// `set_compare_projection` 把选中下标交回面板（右栏标签选中态）。
+    pub fn sync_compare_grid(&mut self, cx: &mut Context<Self>) {
+        let document = self.document(cx);
+        let payload = {
+            let store = self.store.borrow();
+            store.store().compare_entry(&document).map(|entry| {
+                (
+                    entry.has_grid(),
+                    entry.columns.clone(),
+                    entry.rows.clone(),
+                    entry.column_types.clone(),
+                    entry.column_annotations.clone(),
+                )
+            })
+        };
+        self.compare_grid.update(cx, |state, cx| {
+            match payload {
+                Some((true, columns, rows, types, annotations)) => {
+                    state.delegate_mut().set_data(columns, rows);
+                    state.delegate_mut().set_column_types(types);
+                    state.delegate_mut().set_column_annotations(annotations);
+                    // 对比栏只读：编辑 / 取段 / 洞察的语义都归主栏。
+                    state.delegate_mut().set_editable(false);
+                    state.delegate_mut().set_has_more(false);
+                    state.delegate_mut().set_loading_more(false);
+                    state.delegate_mut().set_insight_available(false);
+                }
+                // 对比条目还没有网格数据（未执行 / 已失效）：空态提示，不假装有内容。
+                Some((false, _, _, _, _)) | None => {
+                    state.delegate_mut().clear("未选择对比结果")
+                }
+            }
+            state.refresh(cx);
+        });
+        let compare_active = {
+            let store = self.store.borrow();
+            store.store().compare_index(&document).unwrap_or(0)
+        };
+        self.panel.update(cx, |panel, _cx| {
+            panel.set_compare_projection(compare_active, None, None)
+        });
+    }
+
+    /// 当前活动文档（面板与存储共用一份 `DocumentId`）。
+    pub fn document(&self, cx: &App) -> DocumentId {
+        self.editor.read(cx).document_id().clone()
+    }
+
+    /// 结果存储可变视图：分派表里「切结果集 / 并排 / 钉住 / 关闭 / 重排 / 改名」直接改它。
+    pub fn store_mut(&mut self) -> std::cell::RefMut<'_, EditorResultStore> {
+        self.store.borrow_mut()
     }
 
     /// 结果区是否有内容（决定分栏第二个 panel 挂不挂：没内容时不占位）。
@@ -399,7 +462,8 @@ impl EditorResultHost {
         if handled > 0 {
             cx.notify();
         }
-        rest
+        // 3-4b-2a 起：其余请求交分派表（`editor_result_actions.rs`），执行类原样返回。
+        self.dispatch_requests(rest, window, cx)
     }
 }
 
