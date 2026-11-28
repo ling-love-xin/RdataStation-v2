@@ -230,8 +230,11 @@ impl LogStore {
         }
 
         if let Some(ref keyword) = query.keyword {
+            // 三列都搜：`message`（人读正文）、`target`（通道名）、`fields`（结构化明细）。
+            // 少了 fields 就会出现「详情里的拦截原因/连接 id 搜不到」——
+            // 审计通道把 detail 存在 fields 里（audit_read.rs 的 detail 优先取 fields）。
             conditions.push(format!(
-                "(message LIKE ?{0} OR target LIKE ?{0})",
+                "(message LIKE ?{0} OR target LIKE ?{0} OR fields LIKE ?{0})",
                 params.len() + 1
             ));
             params.push(format!("%{}%", keyword));
@@ -444,3 +447,125 @@ impl Clone for LogStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// 建一个临时库：DDL 抄 `migrations/global/006_add_app_logs.sql`（列必须一致，
+    /// 否则测的是"另一个表"，等于没测）。
+    async fn store_with_app_logs(tag: &str) -> (LogStore, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rds_logstore_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pool = GlobalSqlitePool::new(dir.join("global.sqlite"), 1)
+            .await
+            .expect("建池");
+        {
+            let conn = pool.acquire().await.expect("取连接");
+            conn.inner()
+                .expect("连接可用")
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS app_logs (\
+                       id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, \
+                       level TEXT NOT NULL CHECK(level IN ('TRACE','DEBUG','INFO','WARN','ERROR')), \
+                       target TEXT NOT NULL, message TEXT NOT NULL, fields TEXT, file TEXT, \
+                       line INTEGER, session_id TEXT NOT NULL, \
+                       created_at TEXT NOT NULL DEFAULT (datetime('now')));",
+                )
+                .expect("建表");
+        }
+        (LogStore::new(Arc::new(pool)), dir)
+    }
+
+    fn rec(target: &str, message: &str, fields: Option<&str>) -> LogRecord {
+        LogRecord {
+            id: 0,
+            timestamp: "2026-11-29T10:00:00+08:00".into(),
+            level: LogLevel::Info,
+            target: target.into(),
+            message: message.into(),
+            fields: fields.map(str::to_string),
+            file: None,
+            line: None,
+            session_id: "s".into(),
+        }
+    }
+
+    fn query(target: &str, keyword: Option<&str>) -> LogQuery {
+        LogQuery {
+            page: Some(1),
+            page_size: Some(50),
+            level: None,
+            target: Some(target.into()),
+            keyword: keyword.map(str::to_string),
+            start: None,
+            end: None,
+        }
+    }
+
+    /// 回归：关键词必须能命中 `fields` 里的明文。
+    /// 审计通道把 `detail`（拦截原因 / 连接 id / holder 数）存在 fields，
+    /// 只看 message 会让"搜拦截原因"永远 0 条 —— 用户会以为没记审计。
+    #[tokio::test]
+    async fn keyword_searches_structured_fields_too() {
+        let (store, dir) = store_with_app_logs("kw_fields").await;
+        store
+            .flush_records(&[rec(
+                "audit.sql",
+                "[denied] env=prod SELECT 1",
+                Some(r#"{"conn":"P_x","outcome":"denied","detail":"策略禁止访问客户表"}"#),
+            )])
+            .await
+            .expect("写入");
+
+        // 正文里没有"客户表"三个字，只有 fields 有
+        let hits = store
+            .query_logs(&query("audit.sql", Some("客户表")))
+            .await
+            .expect("查询");
+        assert_eq!(hits.total, 1, "fields 命中必须算一条");
+        assert_eq!(hits.records.len(), 1);
+
+        // 正文命中照旧有效（不能因为加列反而丢了原来的能力）
+        let msg_hits = store
+            .query_logs(&query("audit.sql", Some("denied")))
+            .await
+            .expect("查询");
+        assert_eq!(msg_hits.total, 1);
+
+        // 通道名命中照旧有效（target LIKE 分支保留）
+        let target_hits = store
+            .query_logs(&query("audit.sql", Some("audit")))
+            .await
+            .expect("查询");
+        assert_eq!(target_hits.total, 1);
+
+        // 三处都没有的词：必须 0 条（别把 OR 写成恒真）
+        let miss = store
+            .query_logs(&query("audit.sql", Some("绝不存在的东西")))
+            .await
+            .expect("查询");
+        assert_eq!(miss.total, 0);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 关键词只换列不换形状：同一个占位符被三列复用，参数只多一个。
+    #[tokio::test]
+    async fn keyword_clause_reuses_one_placeholder_for_three_columns() {
+        let (store, dir) = store_with_app_logs("kw_clause").await;
+        let (sql, params) = store.build_where_clause(&query("audit.sql", Some("x")));
+        assert!(
+            sql.contains("fields LIKE ?2"),
+            "fields 必须在关键词条件里: {sql}"
+        );
+        assert!(
+            sql.contains("message LIKE ?2") && sql.contains("target LIKE ?2"),
+            "三列必须共用一个参数位: {sql}"
+        );
+        assert_eq!(params.len(), 2, "关键词扩到三列不能变成三个参数");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
