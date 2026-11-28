@@ -353,7 +353,12 @@ impl ResultGridDelegate {
             let Some(data_ix) = self.data_row(view_ix) else {
                 continue;
             };
-            keys.push(number_group_key(frame.column_number(data_ix, column)?));
+            // 【B4c】整数列优先精确键：`2^53 + 1` 与 `2^53` 经 f64 会并成一组；
+            // i128 键是「同一整数值 = 同一组」，与显示文本（精确十进制）一致。
+            keys.push(match frame.column_i128(data_ix, column) {
+                Some(exact) => exact.to_string(),
+                None => number_group_key(frame.column_number(data_ix, column)?),
+            });
         }
         Some(keys)
     }

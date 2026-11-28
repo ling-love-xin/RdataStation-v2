@@ -3546,6 +3546,55 @@ fn column_stats_backs_off_to_matrix_when_fact_released() {
     assert_eq!(stats.min, Some(3.0));
 }
 
+/// 【B4c】整数列排序走 i128：`2^53` 与 `2^53+1` 在 f64 里相等（旧路径判并列，稳定排序
+/// 就保留原序），精确路径必须给出真实大小关系。
+#[test]
+fn sort_uses_exact_i128_for_large_integers() {
+    let big = 9_007_199_254_740_993i64; // 2^53 + 1：f64 舍成 2^53
+    let small = 9_007_199_254_740_992i64; // 2^53
+    let fact = fact_frame(&["id"], vec![Arc::new(Int64Array::from(vec![big, small]))]);
+    let mut grid = ResultGridDelegate::empty("尚未执行");
+    // 原序 = 大在前；升序若按 f64 判等会保持原序（错的）
+    grid.set_data(
+        vec!["id".to_string()],
+        vec![vec![big.to_string()], vec![small.to_string()]],
+    );
+    grid.set_fact(Some(fact));
+
+    grid.apply_sort(Some((0, false)));
+    assert_eq!(
+        grid.column_text(0),
+        format!("{small}\n{big}"),
+        "升序要把 2^53 排在 2^53+1 前面（f64 判等时这里会是原序）"
+    );
+
+    grid.apply_sort(Some((0, true)));
+    assert_eq!(grid.column_text(0), format!("{big}\n{small}"));
+}
+
+/// 【B4c】整数列分组走 i128：`2^53` 与 `2^53+1` 经 f64 会并成一组，精确路径必须是两组。
+#[test]
+fn group_by_keeps_large_integers_in_separate_groups() {
+    let big = 9_007_199_254_740_993i64;
+    let small = 9_007_199_254_740_992i64;
+    let fact = fact_frame(&["id"], vec![Arc::new(Int64Array::from(vec![big, small, big]))]);
+    let mut grid = ResultGridDelegate::empty("尚未执行");
+    grid.set_data(
+        vec!["id".to_string()],
+        vec![
+            vec![big.to_string()],
+            vec![small.to_string()],
+            vec![big.to_string()],
+        ],
+    );
+    grid.set_fact(Some(fact));
+    assert_eq!(
+        grid.group_by_for(0),
+        vec![(big.to_string(), 2), (small.to_string(), 1)],
+        "两个只差 1 的大整数必须是两组"
+    );
+}
+
 /// 【B5】内存档数值列分组按原生值归一化键分组：整数统一写成整数字面量，
 /// 避免 `1.0` 与 `1` 被字符串等值拆成两组。
 #[test]

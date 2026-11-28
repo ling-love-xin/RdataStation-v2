@@ -742,6 +742,10 @@ impl ResultGridDelegate {
     /// `"1.0"` 字符串分裂、避免大整数被 parse 截断口径外的字符串误判）；任一格取不到原生
     /// 数值（NULL / 文本族 / 表档 / 无事实档）整对回退显示矩阵的 [`compare_cells`]，
     /// 不出现同一列两套排序口径混排。
+    ///
+    /// 【B4c】整数列先试 `column_i128`：f64 只有 53 位尾数，`2^53 + 1` 与 `2^53` 在那里
+    /// 相等 —— 旧路径会把两行判成并列（顺序错，值不丢）。两侧都拿得到 i128 才按 i128 比，
+    /// 否则按原 f64 / 文本口径逐级回退。
     pub(crate) fn compare_rows(
         &self,
         left: usize,
@@ -749,6 +753,12 @@ impl ResultGridDelegate {
         column: usize,
     ) -> std::cmp::Ordering {
         if let Some(frame) = self.fact.as_ref() {
+            if let (Some(a), Some(b)) = (
+                frame.column_i128(left, column),
+                frame.column_i128(right, column),
+            ) {
+                return a.cmp(&b);
+            }
             if let (Some(a), Some(b)) = (
                 frame.column_number(left, column),
                 frame.column_number(right, column),
