@@ -560,9 +560,16 @@ impl SqlService {
             info.as_ref().and_then(|i| i.advanced_options.as_deref()),
         )
         .await;
+        // C6：审计三档。`advanced_options.audit` 可细分（`{"operation":..,"sql":..,"sensitive":..}`）；
+        // 没配就整体继承旧 `audit` 布尔（现网行为不变）。放行语句看 `sql_log`，
+        // 拦截 / 待确认看 `operation_record` —— 关掉 SQL 日志不能让"被拦语句"消失。
+        let audit = crate::services::policy_guard::AuditToggles::from_advanced_options(
+            info.as_ref().and_then(|i| i.advanced_options.as_deref()),
+            policies.audit,
+        );
         if let Err(err) = policies.check_statement(&stmt_type, sql) {
             // 审计：被策略拦下的语句也要留痕（原型 ⑨「审计」不是只记成功的）
-            if policies.audit {
+            if audit.writes_event() {
                 crate::services::policy_guard::audit_sql(
                     &conn_key,
                     policies.environment.as_deref(),
@@ -591,7 +598,7 @@ impl SqlService {
         // 正常路径由编辑器在提交前弹窗并把 `dml_confirmed = true` 带下来；这里拦的是
         // **绕过 UI 的调用方**（脚本 / 内部入口）——不能让它们静默写生产库。
         if policies.dml_needs_confirm(&stmt_type) && !options.dml_confirmed {
-            if policies.audit {
+            if audit.writes_event() {
                 crate::services::policy_guard::audit_sql(
                     &conn_key,
                     policies.environment.as_deref(),
@@ -620,7 +627,7 @@ impl SqlService {
         // 环境超时：调用方显式给的优先，没给才用环境值（原型 Tab2「环境值 > 全局」）。
         let effective_timeout = policies.timeout_or(options.timeout_ms);
         // 审计：放行的语句同样留痕（关闭审计时零开销）
-        if policies.audit {
+        if audit.writes_allow() {
             crate::services::policy_guard::audit_sql(
                 &conn_key,
                 policies.environment.as_deref(),
