@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -64,6 +65,8 @@ impl MetadataPort for EmptyMetadata {
 
 struct FakeFile {
     files: HashMap<String, String>,
+    /// 写口收到的内容（另存为要断言「写出来的就是编辑器里的当前文本」）
+    writes: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeFile {
@@ -73,7 +76,18 @@ impl FakeFile {
                 .iter()
                 .map(|(path, body)| (path.to_string(), body.to_string()))
                 .collect(),
+            writes: Mutex::new(Vec::new()),
         }
+    }
+
+    fn written(&self, path: &str) -> Option<String> {
+        self.writes
+            .lock()
+            .ok()?
+            .iter()
+            .rev()
+            .find(|(target, _)| target == path)
+            .map(|(_, body)| body.clone())
     }
 }
 
@@ -84,7 +98,10 @@ impl FilePort for FakeFile {
             .cloned()
             .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
     }
-    fn write(&self, _path: &str, _text: &str) -> Result<(), ContractError> {
+    fn write(&self, path: &str, text: &str) -> Result<(), ContractError> {
+        if let Ok(mut writes) = self.writes.lock() {
+            writes.push((path.to_string(), text.to_string()));
+        }
         Ok(())
     }
     fn size(&self, path: &str) -> Result<u64, ContractError> {
@@ -162,13 +179,20 @@ impl ExecService for FakeExec {
 }
 
 fn adapter(exec: Arc<FakeExec>) -> EditorAdapter {
+    adapter_with_file(
+        exec,
+        Arc::new(FakeFile::new(&[
+            ("D:/proj/a.sql", "select 1;"),
+            ("D:/proj/notes.md", "# 笔记"),
+        ])),
+    )
+}
+
+fn adapter_with_file(exec: Arc<FakeExec>, file: Arc<FakeFile>) -> EditorAdapter {
     let ports: Ports = Builder::new()
         .connection(Arc::new(Connected))
         .metadata(Arc::new(EmptyMetadata))
-        .file(Arc::new(FakeFile::new(&[
-            ("D:/proj/a.sql", "select 1;"),
-            ("D:/proj/notes.md", "# 笔记"),
-        ])))
+        .file(file)
         .env(Arc::new(EmptyEnv))
         .kernel(Arc::new(EmptyKernel))
         .history(Arc::new(EmptyHistory))
@@ -191,10 +215,22 @@ impl Render for Blank {
 
 /// 建窗口并装一个接缝实现，交回（实现, 窗口上下文）
 fn boot(cx: &mut TestAppContext, exec: Arc<FakeExec>) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    boot_with_file(cx, exec, Arc::new(FakeFile::new(&[
+        ("D:/proj/a.sql", "select 1;"),
+        ("D:/proj/notes.md", "# 笔记"),
+    ])))
+}
+
+/// 同上，但文件端口由调用方持有（另存为要断言写出来的字节）
+fn boot_with_file(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+    file: Arc<FakeFile>,
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
-        let gateway = AppEditorGateway::new(adapter(exec.clone()));
+        let gateway = AppEditorGateway::new(adapter_with_file(exec.clone(), Arc::clone(&file)));
         *slot_in.borrow_mut() = Some(gateway);
         Root::new(cx.new(|_| Blank), window, cx)
     });
@@ -422,5 +458,43 @@ fn a_panel_can_be_mounted_into_a_real_dock(cx: &mut TestAppContext) {
     let error = cx
         .update(|window, cx| gateway.mount(&ghost, &area, window, cx))
         .expect_err("未知钥匙不能挂");
+    assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
+}
+
+/// 另存为走宿主既有能力：路径由 UI 层用 `gpui::App::prompt_for_new_path` 选好，
+/// 接缝只负责「把当前文本写到那个路径 + 换标题」，绝不自己画对话框。
+#[gpui_kit::test]
+fn save_as_writes_the_edited_text_and_swaps_the_title(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/notes.md", "# 笔记")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    cx.update(|window, cx| gateway.append_sql("select 2", window, cx));
+    let target = PathBuf::from(r"D:\proj\saved.sql");
+
+    cx.update(|_, cx| gateway.save_as(&key, &target, cx))
+        .expect("另存为应成功");
+
+    // 写出去的必须是编辑器里的当前文本（带追加后的那行），不是打开时的原内容
+    assert_eq!(
+        file.written(&target.display().to_string()).as_deref(),
+        Some("select 1\nselect 2")
+    );
+    let faces = gateway.documents();
+    assert_eq!(faces.len(), 1, "另存为不产生第二份文档");
+    assert_eq!(faces[0].key, key, "身份不变（结果集 / 书签继续有效）");
+    assert_eq!(faces[0].title, "saved.sql", "标题换成新文件名");
+    assert!(!faces[0].dirty, "存过就不是脏的");
+
+    // 未知钥匙：不能假装存了
+    let ghost = DocKey::new("nobody");
+    let error = cx
+        .update(|_, cx| gateway.save_as(&ghost, &target, cx))
+        .expect_err("未知钥匙不能另存为");
     assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
 }

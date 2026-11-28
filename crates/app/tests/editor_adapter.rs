@@ -4,6 +4,7 @@
 // 一份绑好连接的文档、并把该向的执行请求交到编排层；其余三条动词各有正反断言。
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use editor_model::contract::exec::{
@@ -21,7 +22,7 @@ use editor_model::spec::preset::{GENERAL, SQL as SQL_PRESET};
 use editor_model::store::DocumentStore;
 
 use rds_app::editor_adapter::{
-    append_sql, DocumentText, EditorAdapter, How, OpenError, OpenRequest, RunError,
+    append_sql, DocumentText, EditorAdapter, How, OpenError, OpenRequest, RunError, SaveError,
 };
 use rds_app::editor_wiring::{Builder, Ports};
 
@@ -74,6 +75,8 @@ impl MetadataPort for EmptyMetadata {
 struct FakeFile {
     files: HashMap<String, String>,
     reads: Mutex<Vec<String>>,
+    /// 写口收到的内容（另存为要断言「写出来的就是编辑器里的当前文本」）
+    writes: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeFile {
@@ -84,11 +87,23 @@ impl FakeFile {
                 .map(|(path, body)| (path.to_string(), body.to_string()))
                 .collect(),
             reads: Mutex::new(Vec::new()),
+            writes: Mutex::new(Vec::new()),
         }
     }
 
     fn read_count(&self) -> usize {
         self.reads.lock().map(|reads| reads.len()).unwrap_or(0)
+    }
+
+    /// 最后一次写到 `path` 的字节
+    fn written(&self, path: &str) -> Option<String> {
+        self.writes
+            .lock()
+            .ok()?
+            .iter()
+            .rev()
+            .find(|(target, _)| target == path)
+            .map(|(_, body)| body.clone())
     }
 }
 
@@ -103,7 +118,10 @@ impl FilePort for FakeFile {
             .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
     }
 
-    fn write(&self, _path: &str, _text: &str) -> Result<(), ContractError> {
+    fn write(&self, path: &str, text: &str) -> Result<(), ContractError> {
+        if let Ok(mut writes) = self.writes.lock() {
+            writes.push((path.to_string(), text.to_string()));
+        }
         Ok(())
     }
 
@@ -584,4 +602,53 @@ fn store_is_the_single_owner_of_identity() {
     let store: &DocumentStore = adapter.store();
     assert!(store.contains(&opened.id));
     assert_eq!(store.docs().len(), 1);
+}
+
+// ---------- 另存为 ----------
+
+#[test]
+fn save_as_writes_the_current_text_and_renames_the_tab() {
+    let (mut adapter, _, mut text, file) = setup(false);
+    let opened = adapter
+        .open_document(OpenRequest::untitled(GENERAL), &mut text)
+        .expect("通用");
+    text.set_text(&opened.id, "hello 另存为");
+    let target = PathBuf::from(r"C:\tmp\notes.md");
+
+    adapter
+        .save_as(&opened.id, target.clone(), &text.text(&opened.id).unwrap_or_default())
+        .expect("另存为");
+
+    // 写出来的就是编辑器里的当前文本（不是打开时的旧内容）
+    assert_eq!(
+        file.written(&target.display().to_string()).as_deref(),
+        Some("hello 另存为")
+    );
+    // 标题 / 路径跟着换，身份不变
+    assert_eq!(adapter.title(&opened.id).as_deref(), Some("notes.md"));
+    let doc = adapter.store().get(&opened.id).expect("文档还在");
+    assert_eq!(doc.path().map(|path| path.as_path()), Some(target.as_path()));
+    assert!(!doc.is_dirty(), "存过就不该再是脏的");
+    // 扩展名变了，高亮规格跟着换（.md → markdown）
+    assert_eq!(adapter.spec(&opened.id).map(|spec| spec.lang()), Some(MARKDOWN));
+}
+
+#[test]
+fn save_as_refuses_a_read_only_document_and_writes_nothing() {
+    let file = Arc::new(FakeFile::new(&[("D:/proj/archive.sql", "select 1;")]));
+    let exec = Arc::new(FakeExec::default());
+    let exec_port: Arc<dyn ExecService> = exec;
+    let mut adapter = EditorAdapter::new(ports(false, Arc::clone(&file)), exec_port);
+    let mut text = MemText::default();
+    let opened = adapter
+        .open_document(OpenRequest::file("D:/proj/archive.sql").read_only(true), &mut text)
+        .expect("只读打开");
+
+    let target = PathBuf::from(r"C:\tmp\copy.sql");
+    match adapter.save_as(&opened.id, target.clone(), "select 1;") {
+        Err(SaveError::ReadOnly) => {}
+        other => panic!("只读文档另存为必须被拒: {other:?}"),
+    }
+    assert!(file.written(&target.display().to_string()).is_none(), "被拒就不许落盘");
+    assert_eq!(adapter.title(&opened.id).as_deref(), Some("archive.sql"));
 }

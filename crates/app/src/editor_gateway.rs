@@ -298,6 +298,18 @@ impl EditorGateway for AppEditorGateway {
         Ok(())
     }
 
+    fn save_as(&self, key: &DocKey, path: &std::path::Path, _cx: &mut App) -> Result<(), String> {
+        let body = self
+            .text_of(key, _cx)
+            .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
+        self.adapter
+            .borrow_mut()
+            .save_as(&id_of(key), path.to_path_buf(), &body)
+            .map_err(|error| error.to_string())?;
+        // `documents()` 每帧现取，标题 / 规格下一帧自然就是新值，不需要额外通知
+        Ok(())
+    }
+
     fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {
         let id = id_of(key);
         let dirty = self

@@ -143,6 +143,13 @@ pub trait EditorGateway {
         cx: &mut App,
     ) -> Result<(), String>;
 
+    /// 另存为：把这份文档的当前文本写到 `path`。
+    ///
+    /// 路径由调用方用**宿主自己的文件对话框**选好（`App::prompt_for_new_path`），接缝不负责发问；
+    /// 成功后文档路径 / 标题跟着换，`DocumentId` 不变（结果集 / 书签继续有效）。
+    /// `Err(原因)` = 文档没打开 / 只读文档不许写 / 落盘失败（均为可直接展示的中文串）。
+    fn save_as(&self, key: &DocKey, path: &Path, cx: &mut App) -> Result<(), String>;
+
     /// 关闭某个文档。
     ///
     /// `Err(原因)` = 拒绝关闭（未保存改动等），工作台据此不关 tab、把原因显示出来；
@@ -277,6 +284,14 @@ mod tests {
                 return Err(format!("没有这份文档：{}", key.as_str()));
             }
             self.log(&format!("reveal:{}:{line}:{column}", key.as_str()));
+            Ok(())
+        }
+
+        fn save_as(&self, key: &DocKey, path: &Path, _cx: &mut App) -> Result<(), String> {
+            if !self.documents.iter().any(|face| &face.key == key) {
+                return Err(format!("没有这份文档：{}", key.as_str()));
+            }
+            self.log(&format!("save_as:{}:{}", key.as_str(), path.display()));
             Ok(())
         }
 

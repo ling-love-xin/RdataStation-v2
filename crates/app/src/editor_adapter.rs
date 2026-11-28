@@ -1,4 +1,4 @@
-// 责任: 编辑器对 workbench 的唯一外部面——打开 / 全跑 / 聚焦 / 出示四条动作，不含渲染。
+// 责任: 编辑器对 workbench 的唯一外部面——打开 / 全跑 / 聚焦 / 出示 / 另存为五条动作，不含渲染。
 //
 // 边界（设计 §10.6）：
 //   - 这是外部唯一能触达编辑器的入口；`workbench` 不 import 任何 `editor_*`（门禁 ② 第四条）；
@@ -43,6 +43,14 @@ pub fn append_sql(current: &str, snippet: &str) -> String {
     } else {
         format!("{}\n{}", current.trim_end(), snippet)
     }
+}
+
+/// 路径 → tab 标题：只取文件名（Windows / POSIX 两种分隔符都认）
+fn file_title(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| path.to_string())
 }
 
 /// 打开请求：三种来源（导航查询 / 文件 / 新建预设）
@@ -164,6 +172,30 @@ impl fmt::Display for OpenError {
             OpenError::File(error) => write!(f, "读取文件失败：{error}"),
             OpenError::Bind(error) => write!(f, "{error}"),
             OpenError::Run(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+/// 另存为失败的原因（三种都带人话，`Display` 直接进状态栏 / 通知）
+#[derive(Debug)]
+pub enum SaveError {
+    /// 文档没打开
+    Unknown(DocumentId),
+    /// 只读文档（存档本体 / 项目只读）不做落盘：要留副本请先取得写权
+    ReadOnly,
+    /// 落盘失败（权限 / 目录不存在 / 编码）
+    Write(ContractError),
+    /// 落盘成功但元数据登记失败（`DocumentStore` 不认识这份文档）
+    Store(StoreError),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SaveError::Unknown(id) => write!(f, "文档未打开: {id}"),
+            SaveError::ReadOnly => write!(f, "这份文档是只读的，不能直接保存；先取得写权再存"),
+            SaveError::Write(error) => write!(f, "保存失败：{error}"),
+            SaveError::Store(error) => write!(f, "保存后登记失败：{error}"),
         }
     }
 }
@@ -354,6 +386,46 @@ impl EditorAdapter {
         Ok(removed)
     }
 
+    /// 另存为：把渲染侧当前文本写到 `path`，再把文档路径与标题换成新的，并清脏。
+    ///
+    /// 为什么落盘归这一层：`FilePort::write` 是本层已有的写口（读路径已经在用），
+    /// 而 `DocumentStore` 只管"文档是哪一份"——路径与标题必须一起换，否则 tab 条与
+    /// 下次"同路径只激活"的判定会指向旧路径。
+    /// `DocumentId` 不变（`DocumentStore::save_as` 的既定口径：结果集 / 书签继续有效）。
+    pub fn save_as(
+        &mut self,
+        id: &DocumentId,
+        path: PathBuf,
+        body: &str,
+    ) -> Result<(), SaveError> {
+        let Some(view) = self.views.get(id) else {
+            return Err(SaveError::Unknown(id.clone()));
+        };
+        if view.read_only {
+            return Err(SaveError::ReadOnly);
+        }
+        let target = path.display().to_string();
+        self.ports
+            .file
+            .write(&target, body)
+            .map_err(SaveError::Write)?;
+        self.store
+            .save_as(id, path.clone())
+            .map_err(SaveError::Store)?;
+        // 扩展名变了，高亮规格跟着换；认不出的扩展名保留原规格（不悄悄降级成纯文本）
+        let spec = LangRegistry::new()
+            .by_path(&target)
+            .map(|profile| DocSpec::single(profile.id));
+        let title = file_title(&target);
+        if let Some(view) = self.views.get_mut(id) {
+            view.title = title;
+            if let Some(spec) = spec {
+                view.spec = spec;
+            }
+        }
+        self.store.mark_saved(id).map_err(SaveError::Store)
+    }
+
     fn open_query(
         &mut self,
         request: OpenRequest,
@@ -448,11 +520,7 @@ impl EditorAdapter {
             None => SessionBind::readonly(),
         };
         let id = DocumentId::new(format!("file:{path}"));
-        let title = path
-            .rsplit(['/', '\\'])
-            .next()
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| path.clone());
+        let title = file_title(&path);
         self.store
             .open(Doc::new(id.clone(), Some(PathBuf::from(&path))));
         self.views.insert(
