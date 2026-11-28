@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**36 / 57**
+- 任务完成率：**37 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M4 进行中（M4-1…M4-5 完成；ui 71 条 L3 断言）；下一个 M4-6**
-- 下一个任务：M4-6（补全 / hover / 签名 / 诊断弹层：内核已有 `ShowCompletions` / `HoverProvider` / 诊断集接口，UI 只做取数与绘制；判据 = 弹层只在有数据时出现、只读态不开可写弹层）
+- 当前阶段：**M4 进行中（M4-1…M4-6 完成；ui 92 条 L3 断言）；下一个 M4-7**
+- 下一个任务：M4-7（`chrome`：toolbar / menu / status_bar——工具栏按 `Place::Toolbar` 取命令项、菜单按 `Place::Menu`、状态栏读 `UiState` 与诊断摘要；同时定 `EditorPanel` 持有 `EditorBody` 的关系与编辑区留白）
 
 ## 任务台账
 
@@ -50,7 +50,7 @@
 | M4-3 | `body/fold` + `body/inlay` | 完成 | f44085f8 | `ui/src/body/fold.rs` 43 行 + `inlay.rs` 139 行 + `mod.rs` 涨到 194 行（`BodyHighlighter` 合成着色与折叠）+ `tests/fold_inlay.rs` 15 条：折叠只做两件事——按 `LangProfile.fold` 取策略、把模型**真实末行**换内核 `end_line+1`（内核只留首行，对齐 VS Code 收起效果）；候选本身仍由 `model::fold::spans` 算（不重复实现扫描器）；`EditorBody` 改吃 `&'static LangProfile`（highlight 与 fold 同源，不再两处传），新增 `set_inlay` / `inlay` / `decorations`；inlay 只到数据与装饰装配（`normalize` 丢空文本、按位置+优先级排序、同位置同文本去重；`apply` 装 Inlay 层零宽装饰、层序越界返 `OutOfOrder`；`visible_in` 给 overlay 取数）；`cargo test -p rds-editor-ui -j 1 --offline` → **59 passed / 0 failed**（24 body + 15 fold_inlay + 20 panel）、0 warning；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（119 文件） | 2026-11-29 |
 | M4-4 | `body/colsel`（列编辑 + 光标动画） | 完成（光标动画不做） | 583cbd02 | `ui/src/body/colsel.rs` 74 行 + `tests/colsel.rs` 5 条：`is_multi_line`（`\r\n` 也算跨行）、`normalize_offsets`（越界夹到 `[0,len]`、倒序排好、空文本 `None`）、`select_block`（单行/空文本两种拒收，合法区间直接交内核 `select_columnar_block`，返回 `BlockSelect::Applied{start,end}`）；`EditorBody` 增 `select_block` / `cursor_offsets`；**矩形换算一律不重算**（内核 `display_row_column_to_offset` 含软换行与折叠）；**光标闪烁动画不做**（用户 2026-11-29 明确否决：纯审美）；`cargo test -p rds-editor-ui -j 1 --offline` → **64 passed / 0 failed**（24 body + 5 colsel + 15 fold_inlay + 20 panel）、0 warning；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（121 文件） | 2026-11-29 |
 | M4-5 | `body/edit_commands` | 完成 | 3e635018 | `src/body/edit_commands.rs` 253 行 + `tests/edit_commands.rs` 7 条：`Route` 四类落点（Kernel 15 个内核动作 / Text 行注释 / Panel 书签 / Host 文件·执行·服务·对话框）；`KernelAction::name()` 与 `input::` 类型名逐字一致（编译器保证）、`mutates_text` 显式判据（全选 / 复制 / 加光标 / 跳定义 / 代码动作不算改文本）、`dispatch` 一律 `window.dispatch_action`——文本与撤销栈都留在内核；`allowed(route, read_only)` 只拦改文本；`route` 表外标签返回 `None`、`unrouted_commands()` 证明 18 条命令无遗漏；`EditorBody` 增 `toggle_comment`（选中被替换块 → `replace` → 选中整块，保留撤销栈）与 `perform`（只读态先拦）；`cargo test -p rds-editor-ui -j 1 --offline` → **71 passed / 0 failed**（24 body + 5 colsel + 7 edit_commands + 15 fold_inlay + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（123 文件） | 2026-11-29 |
-| M4-6 | 补全 / hover / 签名 / 诊断弹层 | 未开始 | — | — | — |
+| M4-6 | 补全 / hover / 签名 / 诊断弹层 | 完成（只落内容模型，绘制接缝归 M5） | 1229eb89 | `ui/src/body/{completion 190, hover 150, signature 168, diagnostics 181}.rs` + `tests/overlays.rs` 310 行 21 条：**补全** `MAX_ITEMS=12`、`Match::{Exact,Prefix,Substring,Scatter}`+打分、`build` 走"过滤 → kind 排序（列 0 / 表 1 / 函数 2 / 关键字 3 / 片段 4 / 其他 5）→ 去重键 `label\u{1f}insert_text` → 截断"、`next/prev` 绕回、`select` 夹取；**hover** `MAX_BYTES=4096`、`Block::{Text,Code}`、只认 ``` 围栏与语言词、未闭合算入代码块、单行自身超限也按字节边界截断并标记、`summary()` 首个非空行按字符截 80 + `…`；**签名** `ParamSegment`+`contains`、在完整标签里**顺序查找**参数（命中点前字符是标识符则跳过、找不到不猜）、`is_active_at`/`active_text`、`from_help` 过滤空白标签且越界 active 退 0、`shift_param` 夹在 `[0,参数数-1]`；**诊断** `Diag{start,end,level,message,source}`+`new/with_source/is_point/rank`、`offset_of(text, LspPosition)` 按行/字符前进算字节偏移、`normalize` 夹区间+丢空文案+排序+同四元组去重、`to_decorations` 装配 Diagnostics 层并透传 `OutOfOrder`、`Summary` 的 `label()` 形如"2 个错误 · 1 个警告 · 2 条提示"、`at(diags,offset)` 错误优先；`cargo test -p rds-editor-ui -j 1 --offline` → **92 passed / 0 failed**（24 body + 5 colsel + 7 edit_commands + 15 fold_inlay + 21 overlays + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（128 文件） | 2026-11-29 |
 | M4-7 | `chrome`（toolbar / menu / status_bar） | 未开始 | — | — | — |
 | M4-8 | `executor_picker` + `lsp_indicator` | 未开始 | — | — | — |
 | M4-9 | `dialogs` | 未开始 | — | — | — |
@@ -80,7 +80,7 @@
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
 | M3 | 8/8 PASS（107 文件） | `cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 0 failed（9 套）**；services 192 / 21 套、model 192；L2 矩阵七项同台（`tests/exec_matrix.rs`） | **通过（M3-1…M3-8 全部完成）** | 325363fc | 2026-11-28 |
-| M4 | 8/8 PASS（123 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **71 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15 + M4-4 5 + M4-5 7） | **进行中（M4-1…M4-5 完成；M4-6…M4-12 未开始）** | 3e635018 | 2026-11-29 |
+| M4 | 8/8 PASS（128 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **92 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15 + M4-4 5 + M4-5 7 + M4-6 21） | **进行中（M4-1…M4-6 完成；M4-7…M4-12 未开始）** | 1229eb89 | 2026-11-29 |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
 | M7 | — | — | 未开始 | — | — |
@@ -180,4 +180,8 @@
 | 2026-11-29 | 编辑动作由 UI 自己实现（缩进 / 复制行 / 移动行 / 删除行都写一遍） | 只实现内核没有的那一个（行注释开关），其余全部翻译成内核 `input::*` 动作（`Undo`/`Redo`/`Indent`/`Outdent`/`Backspace`/`Delete`/`Copy`/`Cut`/`Paste`/`SelectAll`/`AddCursorAbove`/`AddCursorBelow`/`ShowCompletions`/`GoToDefinition`/`ToggleCodeActions`），复制行 / 移动行 / 删除行**不进命令表**（留给键位层，M5-4） | 内核已经按 `actions!` 实现了这些动作且带自己的撤销事务；UI 再写一份必然两套撤销栈打架，多光标 / 折叠行 / 软换行这些边界也会分叉 | 命令表 18 条的落点四类划分完成（Kernel/Text/Panel/Host 各 1/3/1/13）；复制行这类"内核没有但需求存在"的操作在 M5-4 键位层做，届时再按同一 `Route::Kernel`/`Route::Text` 口径加 |
 | 2026-11-29 | 只读判据取内核的 `is_readonly()`（`InputBase` 上有） | 改用 `EditorState::is_editable()` 取反 | `is_readonly()` 挂在 `InputBase` 包装上，不在 `InputBaseState<EditorMode>`（即 `EditorState`）上，直接调用编译失败；`is_editable()` 同时纳入 disabled，与"能不能改文本"同口径 | 只读与禁用都拦成 `Refusal::ReadOnly`（文案 M4-7 状态栏再细分） |
 | 2026-11-29 | 用 shell 做文本替换改源码 | M4-5 首次改 `body/mod.rs` 时用 PowerShell `-replace` + `Set-Content -NoNewline` 重写整文件，中文全部变 GBK 乱码且多行注释被并为一行（文件 8258 字节但内容已坏） | `Get-Content -Raw` 在该文件上的解码与写入编码不一致（写入侧非 UTF-8），中文与换行同时被毁 | 立刻 `git checkout --` 回滚并按原提交重做三处编辑，`[IO.File]::ReadAllBytes` + `UTF8.GetString` 复核中文正常；**流程加一条：源码只走编辑工具（精确字符串替换），不用 shell 重写文件** |
+| 2026-11-29 | M4-6 落"补全 / hover / 签名 / 诊断弹层"（含取数、绘制与交互） | 只落**内容模型**（纯数据 + 规范化 + 排序判据，四文件共 689 行），provider 适配与四类弹层的绘制**全部留给 M5 `app/editor_adapter`** | vendor 的 `CompletionProvider::completions` 签名直接吃 `&mut Rope` 并回 `CompletionResponse`（内含 `lsp_types::CompletionItem`），`EditorBody` 要挂 provider 就必须能构造 lsp-types 类型，而 ui 依赖白名单只有 `editor_model` + `gpui-kit`（门禁 ②）；app 同时依赖 services 与 gpui-kit，是唯一能同时看到 lsp-types 与内核接缝的层 | M4-6 不含任何可见弹层，判据只在"内容怎么排、怎么截、怎么装配装饰"这一层；M5-2 明确承担 `CompletionProvider` / hover provider 实现 + 四类弹层绘制（含 `CompletionMenuOptions{max_width}`）；本项不改白名单、不改冻结面 |
+| 2026-11-29 | 诊断类型取 `model::contract::lsp` 的现成 DTO | model 里**没有**诊断 DTO（搜不到 `Diagnostic`；`decorations.rs` 只有 `DiagnosticLevel` 与 `Kind::Diagnostic`），在 ui 自建 `Diag{start,end,level,message,source}` + `offset_of(text, LspPosition) -> usize`（按行/字符前进，UTF-16 列按字符计） | 契约冻结面（`b07d1ab0`）未含诊断，往 model 补类型属改冻结面，需单独立项；而 UI 这一层要的只是"区间 + 级别 + 文案 + 来源"四件事，自建不产生第二份权威（区间已是字节偏移，与 `Decorations` 同口径） | 宿主（M5）从内核 `DiagnosticSet` 或服务端 LSP 诊断映射到 `Diag` 的转换口径待 M5 定稿；若将来 LSP 诊断要进冻结面，另立 M7 任务，届时 `Diag` 退化为适配器 |
+| 2026-11-29 | 计划未写 hover 内容"单行就超过上限"怎么处理 | 定为**单行也按字节边界截断**并置 `truncated`（首轮实现只按"行数累计超过 `MAX_BYTES`"判，被 `hover_caps_total_bytes_and_marks_truncation` 判红） | 服务端 hover 常把整段文档塞成一行；只按整行累计判会让"一行 4KB+"的输入原样进 UI，等于上限失效 | 已修（`clip_to_bytes` 按 `is_char_boundary` 回退，不切断汉字）；口径写死：超限以字节计、截断必标记 |
+| 2026-11-29 | 设计 §10.3 预算：`completion 380`、`hover 300`、`signature 260`、`diagnostics 220` | 实际 190 / 150 / 168 / 181 | 排序、去重、截断、区间聚类都是纯函数；hover 只做围栏分块不做 markdown 全量渲染（渲染归 M5 适配器）；签名的参数区间靠"在完整标签里顺序查找"，不引入参数语法解析器 | 四处都在预算内；M4-6 只落内容层是直接原因，M5 适配器接入（provider + 绘制 + 定位换算）后再评估是否需上调 |
 
