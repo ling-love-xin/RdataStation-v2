@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**34 / 57**
+- 任务完成率：**35 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M4 进行中（M4-1…M4-3 完成；ui 59 条 L3 断言）；下一个 M4-4**
-- 下一个任务：M4-4（`body/colsel`；列编辑直接用内核 `build_columnar_selection` / `select_columnar_block`，不借鉴 Zed）
+- 当前阶段：**M4 进行中（M4-1…M4-4 完成；ui 64 条 L3 断言）；下一个 M4-5**
+- 下一个任务：M4-5（`body/edit_commands`：编辑命令 ↔ 动作表接线，判据 = 只读态下写类命令全部不可用、`HANDLED` 与实际绑定一一对应）
 
 ## 任务台账
 
@@ -48,7 +48,7 @@
 | M4-1 | `panel`（公开字段 0） | 完成 | c1cc0d84 | `ui/src/panel/{mod 267, state 122, lifecycle 101, dispatch 70}` + `tests/panel.rs` 327 行 20 条：`EditorPanel` 字段全私有（`DocumentId` + `PanelState` + `DocView`/`SessionView`/`SpecView` 位），不持内容与执行状态；`Phase` 三态 + `RevTrace`（`Same`/`Reload`/`Stale`，乱序 rev 整份快照不采信）；`PanelState` 滚动/折叠/书签/结果区高度（非有限值忽略、下限 96px、rev 前进清滚动折叠留书签）；dispatch 装配 `UiState`、按 `Place` 出命令项、`HANDLED` 18 条与 `command::COMMANDS` 双向覆盖；`cargo test -p rds-editor-ui -j 1 --offline` → **20 passed / 0 failed**（首轮 2 红：`sync_doc` 对 `Stale` 仍覆盖 doc、书签集合被测试自己改小，均已改实现/改断言）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（112 文件） | 2026-11-29 |
 | M4-2 | `body` 装配 + `decorations` + `highlight` | 完成 | 02bd51f1 | `ui/src/body/{mod 96, decorations 168, highlight 596}` + `tests/body.rs` 557 行 24 条：`EditorBody` = 内核 `EditorState` + `LexHighlighter` + 只读位，`Render` 走 `Editor::new(...).appearance(false).bordered(false).size_full()`，`text()`/`set_text()`/`set_read_only()` 是权威读写口；**着色改走 `InputHighlighter::styles` + `HighlightStyleResolver`**（不再需要 `lsp-types` 的 `DocumentRangeSemanticTokensProvider`，ui 依赖白名单不必破）；**自研 SQL 词法**（13 类 `TokenClass`、`Dialect` 开关 `#` 注释与反引号、关键字/类型/常量表、函数启发式"标识符后跟 `(`"、未闭合字符串到行尾、`HIGHLIGHT_MAX_BYTES` 超过不上色、中文标识符按 UTF-8 边界扫描）；快照稳定 = 文本不变不重扫（`scans()` 计数可测）；`Decorations` 五层固定序（着色→折叠→虚文本→诊断→脏区），乱序追加返回 `OutOfOrder` 且不入集，`check()` 校验层序单调与同层区间方向；`cargo test -p rds-editor-ui -j 1 --offline` → **44 passed / 0 failed**（24 body + 20 panel；顺手清掉 panel 测试里的 `let mut` 警告）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（116 文件，⑦ 首轮红因两文件 500–1200 行缺 `// 不拆理由:`，已补） | 2026-11-29 |
 | M4-3 | `body/fold` + `body/inlay` | 完成 | f44085f8 | `ui/src/body/fold.rs` 43 行 + `inlay.rs` 139 行 + `mod.rs` 涨到 194 行（`BodyHighlighter` 合成着色与折叠）+ `tests/fold_inlay.rs` 15 条：折叠只做两件事——按 `LangProfile.fold` 取策略、把模型**真实末行**换内核 `end_line+1`（内核只留首行，对齐 VS Code 收起效果）；候选本身仍由 `model::fold::spans` 算（不重复实现扫描器）；`EditorBody` 改吃 `&'static LangProfile`（highlight 与 fold 同源，不再两处传），新增 `set_inlay` / `inlay` / `decorations`；inlay 只到数据与装饰装配（`normalize` 丢空文本、按位置+优先级排序、同位置同文本去重；`apply` 装 Inlay 层零宽装饰、层序越界返 `OutOfOrder`；`visible_in` 给 overlay 取数）；`cargo test -p rds-editor-ui -j 1 --offline` → **59 passed / 0 failed**（24 body + 15 fold_inlay + 20 panel）、0 warning；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（119 文件） | 2026-11-29 |
-| M4-4 | `body/colsel`（列编辑 + 光标动画） | 未开始 | — | — | — |
+| M4-4 | `body/colsel`（列编辑 + 光标动画） | 完成（光标动画不做） | 583cbd02 | `ui/src/body/colsel.rs` 74 行 + `tests/colsel.rs` 5 条：`is_multi_line`（`\r\n` 也算跨行）、`normalize_offsets`（越界夹到 `[0,len]`、倒序排好、空文本 `None`）、`select_block`（单行/空文本两种拒收，合法区间直接交内核 `select_columnar_block`，返回 `BlockSelect::Applied{start,end}`）；`EditorBody` 增 `select_block` / `cursor_offsets`；**矩形换算一律不重算**（内核 `display_row_column_to_offset` 含软换行与折叠）；**光标闪烁动画不做**（用户 2026-11-29 明确否决：纯审美）；`cargo test -p rds-editor-ui -j 1 --offline` → **64 passed / 0 failed**（24 body + 5 colsel + 15 fold_inlay + 20 panel）、0 warning；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（121 文件） | 2026-11-29 |
 | M4-5 | `body/edit_commands` | 未开始 | — | — | — |
 | M4-6 | 补全 / hover / 签名 / 诊断弹层 | 未开始 | — | — | — |
 | M4-7 | `chrome`（toolbar / menu / status_bar） | 未开始 | — | — | — |
@@ -67,7 +67,7 @@
 | M7-2 | 增删行 | 未开始 | — | — | — |
 | M7-3 | 符号 / 重命名 | 未开始 | — | — | — |
 | M7-4 | inlay 落地 | 未开始 | — | — | — |
-| M7-5 | 光标动画 | 未开始 | — | — | — |
+| M7-5 | 光标动画 | 已否决（不做） | — | 2026-11-29 用户："光标动画纯审美"；内核自带 `CursorBlink` | 2026-11-29 |
 | M7-6 | 列类型化编辑器 | 未开始 | — | — | — |
 | M7-7 | 结果会话恢复 + 独立表浏览 | 未开始 | — | — | — |
 | M7-8 | 变量浏览器 + `.ipynb` 进出 | 未开始 | — | — | — |
@@ -80,7 +80,7 @@
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
 | M3 | 8/8 PASS（107 文件） | `cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 0 failed（9 套）**；services 192 / 21 套、model 192；L2 矩阵七项同台（`tests/exec_matrix.rs`） | **通过（M3-1…M3-8 全部完成）** | 325363fc | 2026-11-28 |
-| M4 | 8/8 PASS（119 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **59 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15） | **进行中（M4-1…M4-3 完成；M4-4…M4-12 未开始）** | f44085f8 | 2026-11-29 |
+| M4 | 8/8 PASS（121 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **64 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15 + M4-4 5） | **进行中（M4-1…M4-4 完成；M4-5…M4-12 未开始）** | 583cbd02 | 2026-11-29 |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
 | M7 | — | — | 未开始 | — | — |
@@ -175,4 +175,6 @@
 | 2026-11-29 | 设计 §10.3 的 `body/mod.rs` 含"装配 + 渲染留白" | 实际只装配内核 / 着色器 / 只读位，`Render` 直出 `Editor`（`appearance(false).bordered(false).size_full()`）；**未装 `set_editor_paddings`**，且 `EditorBody` 暂未被 `EditorPanel` 持有 | 留白与边框是 chrome 的视觉口径（M4-7 与工具栏/状态栏一起定），此刻单独取值会与后续 chrome 冲突；`EditorPanel` 接渲染需要命令条与状态栏（M4-7）才能构成完整画面 | 不改计划；M4-7 负责 `panel → body` 持有关系与留白，`body/mod.rs` 预期仍在 100 行上下 |
 | 2026-11-29 | 计划 M4-3 的 `body/inlay` 按"虚文本落在行尾、由正文叠一层"实现 | 只落数据模型（`InlayHint`/`InlayKind`/`normalize`/`visible_in`）与装饰装配（`apply` 装 Inlay 层零宽），**绘制未做** | vendor 0.10.0 的编辑内核没有 inlay 支持（`gpui-base` 内搜不到 inlay；只有 `TextDecoration`/`RangeDecoration` 这类给**已有文本**上样式的集合，没有插入虚文本的接缝）；要画只能在正文之上自绘 overlay，而 overlay 的坐标依赖真实排版，必须等有窗口的 L3 组（M4-12）才能验证 | 不改计划；Python 类型提示 / 参数名提示暂时不可见（用户已确认"SQL 用不上 inlay，Python 是主战场"，故不阻塞 M4 其他项）。M4-12 起把 `visible_in` 接到 overlay；若届时内核仍无 inlay，就在 `body` 里画一层只读文本列 |
 | 2026-11-29 | `EditorBody::new(text, HighlightPlan, read_only, …)`（M4-2 形态） | 改吃 `&'static LangProfile`（着色与折叠都从档案取），新增 `plan()` / `fold_plan()` 两个读口 | 折叠策略本来就在同一个 `LangProfile` 上（`fold: FoldPlan`）；分两处传参会在"换语言"时漂——一处改了另一处忘改，表现是语言换了而折叠还是上一套 | 调用方（M5 `app/editor_adapter`）只需从 `LangRegistry` 取档案；`profile` 存的是 `&'static`，不拷贝、不持有注册表 |
+| 2026-11-29 | M4-4 计划行「列编辑 + 光标动画」 | 只落列编辑入口（判据 + 交内核），**光标闪烁动画不做**；M7-5 同项一并标为已否决 | 用户 2026-11-29 明确否决："光标动画纯审美"——内核自有 `CursorBlink`，视图再建一套相位模型只是多一份要维护的状态 | 计划 M4-4 与 M7-5 的"光标动画"字样作废（本条为追认）；列编辑能力本身不受影响 |
+| 2026-11-29 | 列编辑在 UI 侧按"矩形裁剪"实现（旧 `host` 的做法） | 只做**区间合法性**（单行/空文本拒收、越界夹取、端点排序），矩形到偏移的换算全部交给内核 `select_columnar_block` | 内核 `build_columnar_selection` 走 `display_row_column_to_offset`，含软换行、折叠与短行越界列剪裁；UI 再算一份必然与内核漂，且漂在"折叠行"这种最难察觉的场景 | 矩形落点与每行条数有了单一权威；**代价**：框选是否真产出 N 条选区只在有窗口的 L3 里能验，故 `tests/colsel.rs` 只钉前置判据，真路径验收挂在 M4-12 |
 
