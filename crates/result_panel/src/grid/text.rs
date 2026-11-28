@@ -28,6 +28,22 @@ impl ResultGridDelegate {
             .to_string()
     }
 
+    /// 【C8c】这一格（视图行 / 视图列）是不是真 NULL —— 渲染 / 量宽共用这一条
+    ///
+    /// 真值档：底层行按 validity 位图（字符串 `"NULL"` 不是 NULL）；
+    /// 本地行 / 数组子行 / 转置视图 / 行号槽没有真值来源，退回文本判据（`NullBits::is_null`
+    /// 自带回落，越界也不 panic）。
+    pub fn cell_is_null(&self, row_ix: usize, col_ix: usize, text: &str) -> bool {
+        if self.transposed || Self::is_row_number(col_ix) {
+            return text == ::shared::NULL_TEXT;
+        }
+        let column = self.data_column(col_ix - 1);
+        match self.row_ref(row_ix) {
+            Some(RowRef::Data(data_ix)) => self.nulls.is_null(data_ix, column, text),
+            _ => text == ::shared::NULL_TEXT,
+        }
+    }
+
     /// 这一格的文本（**只借不拷**；`#` 行号槽与不存在的格都是 `None`）
     ///
     /// “这一格是什么”只此一份：`cell()` 画它、结果内查找搜它、将来类型化导出也读它。

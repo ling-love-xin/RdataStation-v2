@@ -250,7 +250,7 @@ pub type PanelsMenuBuilder = std::rc::Rc<
     ) -> gpui_kit::component::menu::PopupMenu,
 >;
 
-pub use cell::format_cell_text;
+pub use cell::{format_cell_text, format_cell_text_with};
 pub use selection::{page_target, selection_counts, CellRange, GridKeyStep, PageDir};
 pub use delegate::{
     CELL_DISPLAY_LIMIT, COLUMN_FILTER_VALUE_LIMIT, CellEdit, ColumnFilterHook, ColumnStatsHook,

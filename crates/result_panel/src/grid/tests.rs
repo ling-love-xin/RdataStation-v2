@@ -24,6 +24,7 @@ use crate::grid::{
     column_menu_items, column_stats, column_stats_from_values, context_menu_items, duration_text,
     fetch_more_hint, filter_panel_menu_item, filter_settings_menu_items, filters_menu_items,
     format_cell_text,
+    format_cell_text_with,
     group_by_values, layout_presentation_menu_items, reset_cell_applicable, row_action_state,
     row_number_menu_items, row_target_state,
     selection_stat_menu_items, selection_statistics, stats_lines, status_action_placeholders,
@@ -2621,12 +2622,12 @@ fn overlong_values_skip_pretty_and_clip_original() {
 
     // 短 JSON 仍美化（行为不变）
     assert_eq!(
-        cell_display_text(r#"{"a":1}"#, ColumnKind::Json, &TypeStylePrefs::default()).as_ref(),
+        cell_display_text(r#"{"a":1}"#, ColumnKind::Json, false, &TypeStylePrefs::default()).as_ref(),
         "{\n  \"a\": 1\n}"
     );
     // 超长 JSON：不解析，原文零拷贝借出（无 pretty 缩进）
     let big = format!("{{\"a\":\"{}\"}}", "x".repeat(CELL_DISPLAY_LIMIT + 10));
-    let shown = cell_display_text(&big, ColumnKind::Json, &TypeStylePrefs::default());
+    let shown = cell_display_text(&big, ColumnKind::Json, false, &TypeStylePrefs::default());
     assert!(matches!(shown, Cow::Borrowed(_)), "超长值零拷贝借原文");
     // 统一裁剪收尾：前 300 字符 + 省略号，省略号不占额度
     let clipped = clip_cell_display(&shown, CELL_DISPLAY_LIMIT);
@@ -2635,9 +2636,76 @@ fn overlong_values_skip_pretty_and_clip_original() {
     // 非 JSON 超长文本同样跳过格式化（原文借出）
     let long_text = "plain ".repeat(CELL_DISPLAY_LIMIT);
     assert!(matches!(
-        cell_display_text(&long_text, ColumnKind::Text, &TypeStylePrefs::default()),
+        cell_display_text(&long_text, ColumnKind::Text, false, &TypeStylePrefs::default()),
         Cow::Borrowed(_)
     ));
+}
+
+/// 【C8c】显示判据：真 NULL 走占位，字符串 `"NULL"` 按原文显示（不被画成「没有值」）
+#[test]
+fn cell_display_text_takes_null_from_the_bitmap_not_the_text() {
+    let prefs = TypeStylePrefs {
+        null_placeholder: workbench_shell::result_style::NullPlaceholderPref::Dash,
+        ..Default::default()
+    };
+    // 纯文本判据档（CSV / 测量默认）：`NULL` 当 NULL——与改动前一致
+    assert_eq!(format_cell_text(ColumnKind::Text, "NULL", &prefs), "—");
+    // 真值档：同一份文本，位图说不 NULL 就照常格式化
+    assert_eq!(
+        format_cell_text_with(ColumnKind::Text, "NULL", false, &prefs),
+        "NULL",
+        "字符串 'NULL' 不该被换成 NULL 占位"
+    );
+    assert_eq!(format_cell_text_with(ColumnKind::Text, "NULL", true, &prefs), "—");
+    // `cell_display_text` 同一条路（渲染走它）
+    assert_eq!(
+        cell_display_text("NULL", ColumnKind::Text, false, &prefs).as_ref(),
+        "NULL"
+    );
+    assert_eq!(
+        cell_display_text("NULL", ColumnKind::Text, true, &prefs).as_ref(),
+        "—"
+    );
+}
+
+/// 【C8c】`cell_is_null`：视图列 → 数据列（隐藏列要跳过），视图行 → 数据行（排序后仍对位）
+#[test]
+fn cell_is_null_maps_view_coordinates_back_to_the_bitmap() {
+    let mut grid = grid_with(&[&["1", "NULL"], &["2", "NULL"]]);
+    // 两行 name 都是 NULL：
+    //  - (0,name) 是真 NULL
+    //  - (1,name) 是字符串 "NULL"
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            ::shared::Value::Text("1".to_string()),
+            ::shared::Value::Null,
+        ],
+        vec![
+            ::shared::Value::Text("2".to_string()),
+            ::shared::Value::Text("NULL".to_string()),
+        ],
+    ]));
+    // 视图列 1 = 数据列 0（id），视图列 2 = 数据列 1（name）
+    assert!(grid.cell_is_null(0, 2, "NULL"), "第 1 行 name 是真 NULL");
+    assert!(!grid.cell_is_null(1, 2, "NULL"), "第 2 行 name 是字符串");
+    // 行号槽永远不是 NULL（显示的是行号，不是数据；文本判据只在数据格上用）
+    assert!(!grid.cell_is_null(0, 0, "1"));
+
+    // 排序后视图行序变了：位图必须按数据行查，不能按视图行查
+    grid.apply_sort(Some((0, true))); // id 降序 → 视图第 0 行是数据第 1 行
+    assert!(
+        !grid.cell_is_null(0, 2, "NULL"),
+        "视图首行是数据第 2 行（字符串 \"NULL\"），不能读到数据第 1 行的真 NULL"
+    );
+    assert!(grid.cell_is_null(1, 2, "NULL"), "视图第 2 行才是真 NULL");
+
+    // 隐藏 id 列 → name 变成视图第 1 列（数据列仍是 1）
+    grid.apply_hidden_columns(&["id".to_string()]);
+    assert!(grid.cell_is_null(1, 1, "NULL"), "隐藏 id 后 name 落到视图列 1");
+    assert!(
+        !grid.cell_is_null(0, 1, "NULL"),
+        "视图首行（数据第 2 行）仍是字符串"
+    );
 }
 
 /// 【P2】整数单元格千分位：整数值三位一组加逗号、负数保留负号；小数 / 科学计数 /
