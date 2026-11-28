@@ -363,11 +363,16 @@ impl ConnectionService {
         //
         // 用 `Endpoint` 版本：隧道会把 URL 的 host 改成 127.0.0.1，而证书要认的是原来那个
         // host。这里取它的 `server_name`，随 config 传给驱动（见 `connection::config::Endpoint`）。
+        //
+        // 第四个参数必须是**实际实现 id**而不是族 id（C4b）：SSL 参数写法由客户端库决定，
+        // 内置 `postgres_native` 走 tokio-postgres 词汇（只认 disable|prefer|require），
+        // 插件 sqlx 驱动认 verify-ca/verify-full —— 混了就是 `invalid connection string`。
+        let ssl_driver = Self::ssl_vocabulary_driver(&db_type);
         let (endpoint, tunnel_guards) = connection::chain::apply_network_method_endpoint(
             &url_with_auth,
             &network_method,
             &conn_id,
-            &db_type,
+            &ssl_driver,
         )
         .await?;
         let server_name = endpoint.server_name.clone();
@@ -861,11 +866,12 @@ impl ConnectionService {
             match resolve_network_method_with_project(Some(net_id), input.project_path).await {
                 Ok(Some(method)) => {
                     let probe_id = format!("probe-{}", input.name);
+                    let ssl_driver = Self::ssl_vocabulary_driver(input.db_type);
                     match connection::chain::apply_network_method_endpoint(
                         &effective_url,
                         &Some(method.clone()),
                         &probe_id,
-                        input.db_type,
+                        &ssl_driver,
                     )
                     .await
                     {
@@ -929,6 +935,21 @@ impl ConnectionService {
         }
 
         Ok((config, guards, notes))
+    }
+
+    /// SSL 参数该按**哪个驱动的词汇**写（C4b）。
+    ///
+    /// 连接档案里存的是驱动族 id（`postgres` / `mysql`）；真正建连的可能是内置
+    /// `postgres_native`（tokio-postgres：只认 `sslmode=disable|prefer|require`）
+    /// 或插件贡献的 sqlx 驱动（认 `sslmode=verify-ca|verify-full`）。族 id 直接当实现 id
+    /// 用，等于把 sqlx 词汇塞给 tokio-postgres —— 真机报 `invalid connection string`。
+    ///
+    /// 解析走 A7 的 `resolve_with_report`：族回退时"实际在跑的实现"就是答案。
+    /// 注册表还没初始化（纯单测 / 启动早期）时回落族 id，行为与 C4b 之前一致。
+    fn ssl_vocabulary_driver(db_type: &str) -> String {
+        DriverRegistry::resolve_with_report(db_type)
+            .map(|(report, _)| report.resolved)
+            .unwrap_or_else(|| db_type.to_string())
     }
 
     /// 把「连接安全」表单里的 SSL 覆盖（`advanced_options.ssl`）应用到 URL。
@@ -1464,5 +1485,33 @@ mod tests {
             apply("sqlite://D:\\data\\x.db", "sqlite"),
             "sqlite://D:\\data\\x.db"
         );
+    }
+
+    /// C4b：SSL 参数的写法必须跟着**实际实现**，不能跟族 id。
+    ///
+    /// 连接档案里存族 id（`postgres` / `mysql`），真正建连的是内置 `postgres_native`
+    /// （tokio-postgres：只认 `sslmode=disable|prefer|require`）或插件贡献的 sqlx 驱动
+    /// （认 `verify-ca` / `verify-full`）。族 id 直接当实现 id 用，就是给 tokio-postgres
+    /// 塞 sqlx 词汇 —— 真机报 `invalid connection string`，TLS 握手都到不了。
+    #[test]
+    fn ssl_vocabulary_follows_the_implementation_not_the_family() {
+        engine::AutoDriverRegistrar::register_builtin_drivers();
+
+        // 族 id → 内置实现 id（A7 的族回退结论就是答案）
+        assert_eq!(
+            ConnectionService::ssl_vocabulary_driver("postgres"),
+            "postgres_native"
+        );
+        assert_eq!(
+            ConnectionService::ssl_vocabulary_driver("mysql"),
+            "mysql_native"
+        );
+
+        // 已经是实现 id / 文件型：原样返回（没有无谓改写）
+        assert_eq!(
+            ConnectionService::ssl_vocabulary_driver("postgres_native"),
+            "postgres_native"
+        );
+        assert_eq!(ConnectionService::ssl_vocabulary_driver("sqlite"), "sqlite");
     }
 }
