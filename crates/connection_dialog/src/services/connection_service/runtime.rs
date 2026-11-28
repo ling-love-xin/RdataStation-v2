@@ -375,15 +375,20 @@ impl ConnectionService {
         // 内置 `postgres_native` 走 tokio-postgres 词汇（只认 disable|prefer|require），
         // 插件 sqlx 驱动认 verify-ca/verify-full —— 混了就是 `invalid connection string`。
         let ssl_driver = Self::ssl_vocabulary_driver(&db_type);
-        let (endpoint, tunnel_guards) = connection::chain::apply_network_method_endpoint(
-            &url_with_auth,
-            &network_method,
-            &conn_id,
-            &ssl_driver,
-            Some(&self.tunnel_pool),
-        )
-        .await?;
+        let (endpoint, tunnel_guards) =
+            connection::chain::apply_network_method_endpoint_with_tls(
+                &url_with_auth,
+                &network_method,
+                &conn_id,
+                &ssl_driver,
+                Some(&self.tunnel_pool),
+                tls.as_ref(),
+            )
+            .await?;
         let server_name = endpoint.server_name.clone();
+        // C5：层清单的路径描述（`socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full`），
+        // 进连接日志；空串 = 直连（不刷一行噪声）。
+        let via = endpoint.via();
         let effective_url = endpoint.dial;
         // 「连接安全」表单里的 SSL 覆盖（`advanced_options.ssl`）：档案没有 SSL 跳时生效
         // （档案优先），且必须在 `apply_lan_tls_default` 之前——后者只看 URL 里有没有 ssl 键。
@@ -410,9 +415,11 @@ impl ConnectionService {
 
         tracing::info!(
             conn_id = %conn_id,
+            via = %via,
             effective_url_has_creds = effective_url.contains('@'),
-            "即将创建数据库连接（URL凭据={}）",
-            effective_url.contains('@')
+            "即将创建数据库连接（URL凭据={}，链路={}）",
+            effective_url.contains('@'),
+            if via.is_empty() { "直连" } else { &via }
         );
         // 建连超时可配（settings）+ 失败自动重试一次。
         let defaults = settings::connection_defaults();
@@ -875,15 +882,19 @@ impl ConnectionService {
                 Ok(Some(method)) => {
                     let probe_id = format!("probe-{}", input.name);
                     let ssl_driver = Self::ssl_vocabulary_driver(input.db_type);
+                    // 探测的层清单也要真实（`notes` 会展示"链路：…"），TLS 意图与
+                    // 下面建 `tls` 时同一派生点，不猜。
+                    let tls_for_plan = tls_request_of(Some(&method), input.advanced_options);
                     // 探测**不共享**（与 DBeaver `canShareSessionForConfiguration` 的测试连接
                     // 例外一致）：测试连接不该抢走生产连接的隧道，也不该在池里留下一条
                     // 由 probe 建立的隧道。probe 退出时自己的租约照常关闭。
-                    match connection::chain::apply_network_method_endpoint(
+                    match connection::chain::apply_network_method_endpoint_with_tls(
                         &effective_url,
                         &Some(method.clone()),
                         &probe_id,
                         &ssl_driver,
                         None,
+                        tls_for_plan.as_ref(),
                     )
                     .await
                     {
@@ -891,8 +902,12 @@ impl ConnectionService {
                             if !g.is_empty() {
                                 notes.push("已建立网络档案隧道".to_string());
                             }
+                            let via = endpoint.via();
                             effective_url = endpoint.dial;
                             server_name = endpoint.server_name;
+                            if let Some(note) = path_note(&via) {
+                                notes.push(note);
+                            }
                             guards = g;
                         }
                         // 隧道建不起来 = 真实连接同样起不来：不拿未改写的地址探测
@@ -1188,6 +1203,17 @@ fn method_has_ssl_hop(method: Option<&ConnectionMethod>) -> bool {
 ///
 /// 与 URL 注入同一套规则（`append_ssl_params` 写 URL、`TlsRequest` 进驱动），
 /// 两边必须成对使用：native 驱动的证书与 verify 档只能走后者。
+/// 层清单路径的展示文案（探测 `notes` 与连接详情共用口径）。
+///
+/// 空路径 = 直连：返回 `None`，调用方不刷一行"链路：直连"的噪声。
+fn path_note(via: &str) -> Option<String> {
+    if via.trim().is_empty() {
+        None
+    } else {
+        Some(format!("链路：{via}"))
+    }
+}
+
 fn tls_request_of(
     network_method: Option<&ConnectionMethod>,
     advanced_options: Option<&str>,
@@ -1281,6 +1307,21 @@ mod tests {
         assert_eq!(ssl.ca_cert_path.as_deref(), Some("/ca.pem"));
         assert!(ssl.client_cert_path.is_none(), "空字符串不算证书路径");
         assert_eq!(ssl.client_key_path.as_deref(), Some("/key.pem"));
+    }
+
+    /// C5d：层清单路径的展示口径（探测 notes 的一条）。
+    #[test]
+    fn path_note_is_absent_for_a_direct_connection() {
+        assert_eq!(path_note(""), None);
+        assert_eq!(path_note("   "), None);
+    }
+
+    #[test]
+    fn path_note_carries_the_whole_chain_in_order() {
+        assert_eq!(
+            path_note("socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full").as_deref(),
+            Some("链路：socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full")
+        );
     }
 
     /// TLS 请求派生（与 URL 注入同一套规则，两边必须成对）：
