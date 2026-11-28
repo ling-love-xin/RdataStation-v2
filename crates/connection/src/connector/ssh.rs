@@ -140,10 +140,48 @@ impl russh::client::Handler for SshClientHandler {
 /// 3. 用户认证（密码/私钥/Agent）
 /// 4. 绑定本地端口，后台任务接受本地连接并通过 SSH Channel 转发到目标
 /// 5. 返回连接到本地隧道端口的 TcpStream
-pub async fn establish_ssh_tunnel(
-    _config: &ConnectionConfig,
-    ssh_config: &SshConfig,
-) -> Result<TunnelGuard, CoreError> {
+/// 已认证的 SSH 会话句柄。
+///
+/// 可 `Clone`（内部 `Arc`）；多个本地转发（forward）共享同一条 SSH 连接，
+/// 避免「同跳板、不同目标端口」重复握手。最后一个持有者 drop 后 russh
+/// `Handle` 释放、连接关闭。
+#[derive(Clone)]
+pub struct SshSessionHandle {
+    handle: Arc<tokio::sync::Mutex<russh::client::Handle<SshClientHandler>>>,
+    addr: String,
+    username: String,
+}
+
+impl SshSessionHandle {
+    /// `user@host:port`，用于日志与审计。
+    pub fn label(&self) -> String {
+        format!("{}@{}", self.username, self.addr)
+    }
+
+    /// 在本会话上开一条 `direct-tcpip` 通道。
+    ///
+    /// 锁只覆盖「开通道」这一步（S3b 教训：guard 跨桥接会把 Handle 串行化，
+    /// 第二个连接会一直卡在锁上）。
+    pub async fn open_direct_tcpip(
+        &self,
+        remote_host: &str,
+        remote_port: u16,
+    ) -> Result<russh::Channel<russh::client::Msg>, CoreError> {
+        let handle = self.handle.lock().await;
+        handle
+            .channel_open_direct_tcpip(remote_host, remote_port as u32, "127.0.0.1", 0)
+            .await
+            .map_err(|e| {
+                CoreError::connection(ConnectionError::Network {
+                    conn_id: self.addr.clone(),
+                    reason: format!("打开 SSH 转发通道失败: {}", e),
+                })
+            })
+    }
+}
+
+/// 建立 TCP 连接 + 握手 + 认证，返回可共享的会话句柄（不做本地端口转发）。
+pub async fn connect_ssh_session(ssh_config: &SshConfig) -> Result<SshSessionHandle, CoreError> {
     let ssh_addr = format!("{}:{}", ssh_config.host, ssh_config.port);
 
     let config = Arc::new(russh::client::Config::default());
@@ -332,6 +370,18 @@ pub async fn establish_ssh_tunnel(
         }
     }
 
+    Ok(SshSessionHandle {
+        handle: session,
+        addr: ssh_addr,
+        username: ssh_config.username.clone(),
+    })
+}
+
+/// 在已认证会话上开一条本地端口转发（每个 forward 占一个本地 listener）。
+pub async fn open_ssh_forward(
+    session: &SshSessionHandle,
+    ssh_config: &SshConfig,
+) -> Result<TunnelGuard, CoreError> {
     let local_bind = if ssh_config.local_port == 0 {
         "127.0.0.1:0".to_string()
     } else {
@@ -380,15 +430,7 @@ pub async fn establish_ssh_tunnel(
                             let rh = remote_host.clone();
                             let rp = remote_port;
                             tokio::spawn(async move {
-                                // 锁必须只覆盖「开通道」这一步：把 Handle 的 guard 留在
-                                // match 作用域里会跨整条桥接（russh::client::Handle 的
-                                // sender 被串行化），第二个连接会一直卡在 fwd.lock()
-                                let opened = {
-                                    let handle = fwd.lock().await;
-                                    handle
-                                        .channel_open_direct_tcpip(&rh, rp as u32, "127.0.0.1", 0)
-                                        .await
-                                };
+                                let opened = fwd.open_direct_tcpip(&rh, rp).await;
                                 match opened {
                                     Ok(channel) => {
                                         // 桥接走官方 client_open_direct_tcpip 示例的 wait/data 手写循环：
@@ -457,6 +499,7 @@ pub async fn establish_ssh_tunnel(
 
     tracing::info!(
         target: "ssh_tunnel",
+        ssh = %session.label(),
         host = %ssh_config.host,
         port = local_port,
         remote = %remote_label2,
@@ -464,6 +507,15 @@ pub async fn establish_ssh_tunnel(
     );
 
     Ok(TunnelGuard::new(local_port, shutdown_tx, task, "ssh"))
+}
+
+/// 单连接兼容入口：建会话 + 开一条转发。
+pub async fn establish_ssh_tunnel(
+    _config: &ConnectionConfig,
+    ssh_config: &SshConfig,
+) -> Result<TunnelGuard, CoreError> {
+    let session = connect_ssh_session(ssh_config).await?;
+    open_ssh_forward(&session, ssh_config).await
 }
 
 /// 连接到 SSH Agent（跨平台）
