@@ -60,6 +60,18 @@ pub trait ScratchpadHost: 'static {
         self.open_in_editor(path);
     }
 
+    /// 这份草稿的文档级元数据分组（属性面板扩组：便携层 / 本机层 / 现算）。
+    ///
+    /// 默认实现不提供（空 = 面板只画文件系统那几行）：元数据语义归编辑器侧，
+    /// 草稿箱不 import 编辑器 crate，由宿主经接缝取来再交给面板。
+    /// `path` 是**绝对路径**（元数据载体按真实文件定位）。
+    fn doc_meta_groups(
+        &self,
+        _path: &Path,
+    ) -> Vec<shared::doc_meta_view::MetaGroup> {
+        Vec::new()
+    }
+
     /// 这份草稿能不能「查看统计」（M8 洞察）：宿主按文件类型判定。
     ///
     /// 判定为什么要问宿主：草稿箱不认识 DuckDB 的读取器口径（也不该认识——

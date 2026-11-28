@@ -45,6 +45,12 @@ impl ScratchpadHost for WorkbenchScratchpadHost {
         self.shared.notify_host(cx);
     }
 
+    /// 属性面板扩组：路径 → 文档级元数据分组。实现方是 `rds-app` 装的检查器
+    /// （编辑器侧才知道两层元数据怎么拼），工作台这里只转接。
+    fn doc_meta_groups(&self, path: &Path) -> Vec<shared::doc_meta_view::MetaGroup> {
+        self.shared.doc_meta_groups(path)
+    }
+
     fn show_search_results(&self, view: Option<ScratchpadSearchView>, cx: &mut App) {
         // 结果的渲染在编辑区（`EditorPanel`）；草稿箱不再回读这份展示数据。
         self.shared.show_scratchpad_search(view, cx);

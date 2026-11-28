@@ -173,6 +173,27 @@ pub fn gateway(slot: &GatewaySlot) -> Option<Rc<dyn EditorGateway>> {
     slot.borrow().clone()
 }
 
+/// 文档元数据检查器：绝对路径 + 当前项目根（`None` = 项目外）→ 属性面板要画的分组
+/// （空 vec = 这份文件没有文档级元数据）。
+///
+/// 为什么是独立插座、不作为 `EditorGateway` 的方法：属性面板在**编辑区之外**（草稿箱右键），
+/// 而且文档可能还没打开（编辑区里没有这个 `DocKey`），拿不到 `documents()` 里的对应项；
+/// 元数据按**路径**定位才是对的语义。实现方是 `rds-app`（只有它认识 `editor_model` 的两层元数据
+/// 与 `WorkbenchMeta` 的读写口径），工作台只当"一段可调用的读取器"，不 import 编辑器 crate。
+///
+/// 项目根为什么**当参数传**而不是让实现方持有 `Shared`：插座挂在 `Shared` 上，
+/// 检查器再持一个 `Shared` 克隆就成了 `Shared → 槽 → 检查器 → Shared` 的 Rc 环（永不释放）。
+pub type MetaInspector =
+    Rc<dyn Fn(&std::path::Path, Option<&std::path::Path>) -> Vec<shared::doc_meta_view::MetaGroup>>;
+
+/// 检查器插座（与 [`GatewaySlot`] 同手法：未装配时读方拿到空 vec）。
+pub type MetaInspectorSlot = Rc<RefCell<Option<MetaInspector>>>;
+
+/// 空检查器插座。
+pub fn meta_slot() -> MetaInspectorSlot {
+    Rc::new(RefCell::new(None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +381,34 @@ mod tests {
         assert_eq!(DocKey::new("x"), DocKey::new("x"));
         assert_ne!(DocKey::new("x"), DocKey::new("y"));
         assert_eq!(DocKey::new("doc-1").as_str(), "doc-1");
+    }
+
+    #[test]
+    fn meta_inspector_is_empty_until_assembled_and_sees_the_real_path() {
+        let shared = Shared::with_connections(Vec::new(), None);
+        assert!(shared.doc_meta_groups(std::path::Path::new("C:/a.sql")).is_empty());
+
+        shared.install_doc_meta_inspector(Rc::new(
+            |path: &std::path::Path, root: Option<&std::path::Path>| {
+                let mut group = shared::doc_meta_view::MetaGroup::new("文档（随文件）");
+                group.push("语言", "sql", shared::doc_meta_view::MetaOrigin::Portable);
+                group.push(
+                    "路径",
+                    path.to_string_lossy().to_string(),
+                    shared::doc_meta_view::MetaOrigin::Derived,
+                );
+                group.push(
+                    "项目根",
+                    root.map(|root| root.display().to_string())
+                        .unwrap_or_else(|| "（项目外）".to_string()),
+                    shared::doc_meta_view::MetaOrigin::Derived,
+                );
+                vec![group]
+            },
+        ));
+        let groups = shared.clone().doc_meta_groups(std::path::Path::new("C:/a.sql"));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].rows.len(), 3);
+        assert_eq!(groups[0].rows[1].value, "C:/a.sql");
     }
 }

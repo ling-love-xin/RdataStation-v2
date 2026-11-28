@@ -41,5 +41,8 @@ pub fn install(shared: &Shared) -> Result<(), String> {
 
     let adapter = EditorAdapter::new(ports, service);
     shared.install_editor_gateway(AppEditorGateway::new(adapter));
+    // 属性面板扩组：同一个装配点顺手装"文档元数据读取器"（不依赖执行通道成败，
+    // 所以放在网关之后单独装；装失败也不该让上层看到 Err——它是纯读取）。
+    shared.install_doc_meta_inspector(crate::editor_meta_view::inspector());
     Ok(())
 }

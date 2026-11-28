@@ -241,6 +241,10 @@ impl ScratchpadView {
                     .ok()
                     .and_then(|meta| meta.preferred_connection().map(str::to_string))
             });
+        // 文档级元数据（编辑器写入的两层）：宿主经接缝读，草稿箱只拿"组"来画。
+        // 与上面 sidecar 的 `preferred_connection` 是两份信息：这里给的是完整分组
+        // （便携层 / 本机层 / 现算），那边的单值留给既有那行「数据库连接」。
+        let meta_groups = self.host.doc_meta_groups(std::path::Path::new(&abs));
         self.host.show_file_info(
             Some(ScratchpadFileInfoView {
                 relative_path: relative,
@@ -252,6 +256,7 @@ impl ScratchpadView {
                 created_at,
                 db_connection,
                 tags,
+                meta_groups,
             }),
             cx,
         );

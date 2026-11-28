@@ -54,6 +54,9 @@ pub struct ScratchpadFileInfoView {
     /// 标签是索引、不写文件元数据（规格 §7.3「文件本体不动」），所以这份要从存储带进来，
     /// 不能指望读 sidecar。没有标签时为空——属性面板据此不画那一行。
     pub tags: Vec<String>,
+    /// 文档级元数据分组（便携层 / 本机层 / 现算三层，由宿主经
+    /// `ScratchpadHost::doc_meta_groups` 提供；空 = 这份文件还没有文档级元数据）。
+    pub meta_groups: Vec<shared::doc_meta_view::MetaGroup>,
 }
 
 /// 把后台搜索任务的载荷转成结果视图（组装 `content_search::view::SearchView`）。
@@ -241,7 +244,32 @@ pub fn render_scratchpad_file_info_pane(view: &ScratchpadFileInfoView) -> Div {
         }
         list = list.item(label, value, 1);
     }
-    div().v_flex().w_full().child(list)
+
+    // 文档级元数据分组（编辑器写入的两层）：每组一个标题 + 一张同类键值表，
+    // 空组不画（"（无）"没有信息量）；标题里的（随文件 / 本机 / 现算）由宿主拼好。
+    let mut stack = div().v_flex().w_full().gap_2().child(list);
+    for group in &view.meta_groups {
+        if group.rows.is_empty() {
+            continue;
+        }
+        let mut group_list = DescriptionList::new()
+            .columns(1)
+            .bordered(false)
+            .with_size(Size::Small)
+            .label_width(rems(4.5));
+        for row in &group.rows {
+            group_list = group_list.item(row.label.clone(), row.value.clone(), 1);
+        }
+        stack = stack.child(
+            div()
+                .v_flex()
+                .w_full()
+                .gap_1()
+                .child(div().text_xs().child(group.title.clone()))
+                .child(group_list),
+        );
+    }
+    stack
 }
 
 /// 差异行前缀（`similar` 的口径：`+` 新增 / `-` 删除 / 空格原样）。

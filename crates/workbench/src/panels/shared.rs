@@ -354,6 +354,9 @@ pub struct Shared {
     /// `crate::editor_seam::EditorGateway`，不 import 任何 editor crate。
     /// `None` = 未装配（中央内容区显示空态，动作静默丢弃）。
     pub editor_gateway: crate::editor_seam::GatewaySlot,
+    /// 文档元数据检查器（属性面板扩组的读取器）：由 `rds-app` 装配期放入，
+    /// 工作台只当"路径 → 分组"的一段读取器；`None` = 未装配（属性面板只画文件系统那几行）。
+    pub doc_meta: crate::editor_seam::MetaInspectorSlot,
     /// 连接对话框的项目下拉选中「＋ 新增项目」→ 宿主打开项目新建入口（由 `WorkbenchView` 消费）。
     pub project_new_request: Rc<Cell<bool>>,
     /// 连接对话框的项目下拉选中「打开现有目录…」→ 宿主打开目录选择（由 `WorkbenchView` 消费）。
@@ -541,6 +544,7 @@ impl Shared {
             project_ui: Rc::new(RefCell::new(Default::default())),
             editor_bridge: Rc::new(RefCell::new(None)),
             editor_gateway: crate::editor_seam::slot(),
+            doc_meta: crate::editor_seam::meta_slot(),
             mock_panel: Rc::new(RefCell::new(None)),
             pending_temp_cleanup: Rc::new(Cell::new(false)),
             insight_panel: Rc::new(RefCell::new(None)),
@@ -749,6 +753,27 @@ impl Shared {
     /// 取编辑器接缝实现（未装配时为 `None`，调用方须按空态处理）。
     pub fn editor_gateway(&self) -> Option<Rc<dyn crate::editor_seam::EditorGateway>> {
         crate::editor_seam::gateway(&self.editor_gateway)
+    }
+
+    /// 装配期放入文档元数据检查器（`rds-app` 调用；重复安装 = 替换）。
+    pub fn install_doc_meta_inspector(&self, inspector: crate::editor_seam::MetaInspector) {
+        *self.doc_meta.borrow_mut() = Some(inspector);
+    }
+
+    /// 取某文件的文档级元数据分组（未装配 = 空，属性面板只画文件系统那几行）。
+    ///
+    /// 项目根现取现传：实现方拿它决定本机层落项目内还是应用数据根，
+    /// 不持有 `Shared`（否则插座成环）。
+    pub fn doc_meta_groups(
+        &self,
+        path: &std::path::Path,
+    ) -> Vec<shared::doc_meta_view::MetaGroup> {
+        let root = self.project_root();
+        self.doc_meta
+            .borrow()
+            .as_ref()
+            .map(|inspect| inspect(path, root.as_deref()))
+            .unwrap_or_default()
     }
 
     /// 确保草稿箱轮询在跑（走 `ScratchpadBridge`；装配未完成时静默丢弃）。

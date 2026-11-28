@@ -57,7 +57,9 @@ impl WorkbenchMeta {
     }
 
     /// 本机层载体：项目内按相对路径分层，项目外按路径摘要扁平命名
-    fn local_path(&self, path: &str) -> PathBuf {
+    ///
+    /// `pub(crate)`：属性面板要显示"这条记忆存在哪"（`editor_meta_view` 的"来源"组）。
+    pub(crate) fn local_path(&self, path: &str) -> PathBuf {
         let file = Path::new(path);
         if let Some(root) = (self.project_root)() {
             if let Ok(relative) = file.strip_prefix(&root) {
