@@ -5,7 +5,8 @@
 //!
 //! ## 关键约束
 //! - SQLite 不支持 schema 层级 — list_schemas 返回空 vec
-//! - 查询结果通过 `RecordBatch` (Arrow) 返回，实现零拷贝传输
+//! - 查询结果转成 `RecordBatch` (Arrow) 返回（`sqlite_rows_to_arrow` 逐格转换，
+//!   不是零拷贝：SQLite 的 `Value` 与 Arrow 的物理布局无关）
 //! - 写操作使用 `query_row` 标记为只读检查（`is_read_only_sql`）
 
 use std::sync::Arc;
@@ -629,6 +630,138 @@ impl Database for SqliteDatabase {
                 source: e.to_string(),
             })
         })?
+    }
+
+    /// B5a：SQLite 的真 push —— 只读到 `n+1` 行就停。
+    ///
+    /// 为什么不用「拼 `LIMIT n`」：那是改写用户 SQL（`WITH` / 窗口函数 /
+    /// `ORDER BY ... LIMIT` 的语义都会被改坏），`FetchMode::SqlRewrite` 在契约里
+    /// 已明确**不作为新增方案**。`Rows` 逐个 `step` 才是原生上限：SQLite 是进程内
+    /// VM，`Rows` 一 drop 就不再 `step` 剩余行——停读就是真停。
+    ///
+    /// 本页走 `sqlite_rows_to_arrow`（不是 `PageRows::Values`）：首屏与全量必须用
+    /// **同一套**列形状判定，否则 B4a 的保真只在「取完」那条路上成立。代价是分页时
+    /// 列形状只按**本页**判：若前 n 行全是 INTEGER、后面才出现 REAL，两页的 Arrow
+    /// 类型会不同（DBeaver 同样按页缩放，这是分页的固有可能）。
+    ///
+    /// `FetchOp::Next{offset}` 要跳过 `offset` 行——SQLite 没有游标，跳过的行仍需
+    /// `step`。所以续取省的是**读取**，不省**扫描**；`scanned_hint` 如实报实扫行数。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            // SQLite 的 `server_cursor = false`，所以 `Range` 退化成「跳 lo、读 hi-lo」，
+            // 与 `Next` 等价；不假装有游标。
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        let _gate = self.enter_connection().await;
+        let conn = Arc::clone(&self.conn);
+        let sql_owned = sql.to_string();
+
+        let (columns, data, extra, scanned) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<String>, Vec<Vec<rusqlite::types::Value>>, bool, u64), CoreError> {
+                let conn = conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+
+                let mut stmt = conn
+                    .prepare(&sql_owned)
+                    .map_err(|e| sqlite_error(&sql_owned, e))?;
+                let columns: Vec<String> = stmt
+                    .column_names()
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect();
+
+                let mut rows = stmt.query([]).map_err(|e| sqlite_error(&sql_owned, e))?;
+                let mut data: Vec<Vec<rusqlite::types::Value>> = Vec::new();
+                let mut extra = false;
+                let mut position = 0u64;
+
+                while let Some(row) = rows.next().map_err(|e| sqlite_error(&sql_owned, e))? {
+                    if position >= skip {
+                        if (data.len() as u64) < want {
+                            // 逐格 `row.get` 失败只可能是列越界（`columns` 与 `row` 同源，
+                            // 正常不会），兜 `Null` 而不是让整页失败——与
+                            // `query_with_params` 保持同一行为。
+                            let values: Vec<rusqlite::types::Value> = columns
+                                .iter()
+                                .enumerate()
+                                .map(|(i, _)| {
+                                    row.get::<usize, rusqlite::types::Value>(i)
+                                        .unwrap_or(rusqlite::types::Value::Null)
+                                })
+                                .collect();
+                            data.push(values);
+                        } else {
+                            // 第 n+1 行读到了：这就是「自然到底」与否的唯一可靠判据。
+                            extra = true;
+                            position += 1;
+                            break;
+                        }
+                    }
+                    position += 1;
+                }
+
+                Ok((columns, data, extra, position))
+            },
+        )
+        .await
+        .map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "spawn_blocking".to_string(),
+                source: e.to_string(),
+            })
+        })??;
+
+        let n = data.len() as u64;
+        let applied = Applied {
+            limit: LimitImpl::ClientSideStop,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: Some(scanned),
+        };
+
+        // 0 行时与默认实现同形（`Values(空)`），不硬造一个 0 行的 `RecordBatch`
+        // ——那会把「没有列」和「有列但没有行」混成一件事。
+        let page_rows = if n == 0 {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![sqlite_rows_to_arrow(&columns, &data)?])
+        };
+        // `Flow::Stop` 只表示「消费方不要下一页」：本页已经推出去，事实照报。
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
     }
 
     async fn query_with_cancel(
