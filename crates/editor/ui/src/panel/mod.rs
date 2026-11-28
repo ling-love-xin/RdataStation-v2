@@ -5,16 +5,18 @@
 //   - **公开字段 0**：字段全私有，外部只能经方法读写；结构体字面量在 crate 外无法构造。
 //   - 面板不持文档内容、撤销栈、选择文本、执行状态、结果数据：这些分别归内核 `EditorState`、
 //     `SessionStore`、`result_panel`。面板拿 `DocumentId` 去取，不存副本。
-//   - 不依赖 runtime / services：本 crate 只有 `editor_model` + `gpui-kit`（门禁 ②），
-//     本文件连 gpui 都没用——M4-1 只落结构与判据，渲染在 M4-2 的 `body` 装配之后接上。
+//   - 不依赖 runtime / services：本 crate 只有 `editor_model` + `gpui-kit`（门禁 ②）。
+//     本文件只落结构与判据（连 gpui 都不用）；渲染与组件拼装在 `view.rs`（M5-3a）。
 
 mod dispatch;
 mod lifecycle;
 mod state;
+mod view;
 
 pub use dispatch::{action_of, entries, handled_action, Entry, HANDLED};
 pub use lifecycle::{Lifecycle, Phase, RevTrace};
 pub use state::{PanelState, DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT};
+pub use view::{CommandSink, EditorView};
 
 use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::DocumentId;

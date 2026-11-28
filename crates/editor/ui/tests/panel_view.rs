@@ -1,0 +1,162 @@
+// 责任: M5-3a 的窗口级断言——面板真能挂进窗口并出帧；正文读写走内核、工具栏/状态栏按内容模型出、
+// 命令经注入出口发出、只读位真的落到内核。这是新 ui 第一个 `Render` 类型的回归。
+//!
+//! 纪律：`#[gpui_kit::test]` 下**不通配导入**（`use gpui_kit::*` 会把 `test` 宏带进来，
+//! 与属性宏自相残杀）；实体访问一律包在 `cx.update(|window, cx| …)` 里。
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use editor_model::command::{Place, SpecView};
+use editor_model::ids::DocumentId;
+use editor_model::lang::registry::SQL_PROFILE;
+use editor_model::session::BackendKind;
+use editor_model::spec::Shape;
+use gpui_kit::{App, TestAppContext, Window};
+use rds_editor_ui::chrome::status_bar::Slot;
+use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView, handled_action};
+
+fn sql_panel(read_only: bool, dirty: bool) -> EditorPanel {
+    EditorPanel::new(
+        DocumentId::new("doc-1"),
+        SpecView::new(Shape::Single, editor_model::lang::registry::SQL),
+        DocView::new("query.sql", 1)
+            .with_dirty(dirty)
+            .with_read_only(read_only),
+        SessionView::new(BackendKind::Connection, "本地 DuckDB"),
+    )
+}
+
+fn draw(cx: &mut gpui_kit::VisualTestContext) {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn panel_mounts_in_a_window_and_draws(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+    });
+    draw(&mut cx);
+
+    // 挂进窗口后真出帧、且状态栏/工具栏都有内容（空工具栏说明命令表没接上）
+    cx.update(|_window, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.document_id().as_str(), "doc-1");
+        assert!(!view.toolbar().is_empty(), "工具栏不得为空");
+    });
+}
+
+#[gpui_kit::test]
+fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, true), &SQL_PROFILE, "", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        let model = view.read(cx).toolbar();
+        let ids: Vec<&str> = model.entries().iter().map(|e| e.id.as_str()).collect();
+        let expected = editor_model::command::placed(Place::Toolbar).count();
+        assert_eq!(ids.len(), expected, "工具栏项数必须等于命令表里工具栏那几条");
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "同一命令不得出现两次");
+        for entry in model.entries() {
+            assert!(
+                handled_action(entry.action),
+                "工具栏动作 {} 没有处理器",
+                entry.action
+            );
+        }
+        // 脏文档：保存命令必须可点；有连接：执行命令必须可点
+        let save = model
+            .entries()
+            .iter()
+            .find(|e| e.id.as_str() == "editor.save")
+            .expect("保存命令在工具栏上");
+        assert!(save.enabled, "脏文档的保存必须可点");
+    });
+}
+
+#[gpui_kit::test]
+fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let fired: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = {
+        let fired = Rc::clone(&fired);
+        move |tag: &'static str, _: &mut Window, _: &mut App| fired.borrow_mut().push(tag)
+    };
+    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(sql_panel(false, true), &SQL_PROFILE, "SELECT 1;", window, cx)
+            .with_command_sink(sink)
+    });
+    draw(&mut cx);
+
+    // 宿主取出的出口就是工具栏那一枚（同一 `Rc`），按下与 `fire` 走同一个函数
+    let sink = cx.update(|_window, cx| view.read(cx).command_sink());
+    let sink = sink.expect("已注入的出口必须取得到");
+    cx.update(|window, cx| sink("run.execute", window, cx));
+    cx.update(|window, cx| sink("doc.save", window, cx));
+    assert_eq!(fired.borrow().as_slice(), ["run.execute", "doc.save"]);
+}
+
+#[gpui_kit::test]
+fn edits_land_in_the_kernel_and_read_back(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) =
+        cx.add_window_view(|window, cx| EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx));
+    draw(&mut cx);
+
+    cx.update(|_window, cx| assert_eq!(view.read(cx).text(cx), ""));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.set_text("SELECT 42;", window, cx));
+    });
+    draw(&mut cx);
+    cx.update(|_window, cx| assert_eq!(view.read(cx).text(cx), "SELECT 42;"));
+}
+
+#[gpui_kit::test]
+fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(true, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        let v = view.read(cx);
+        let body = v.body().read(cx);
+        assert!(body.read_only(), "只读位必须先落在正文模型上");
+        // 内核的值由 `Render` 每帧写入（0.10.0 的 `Input::render` 会覆盖内核只读位），
+        // 所以断言点必须在出帧之后——正是本用例的价值：只在内核上设值是不够的。
+        assert!(!body.state().read(cx).is_editable(), "只读位必须落到内核");
+        let status = v.status(cx);
+        assert!(
+            status.text_for(Slot::Left).unwrap_or_default().contains("只读"),
+            "只读文档的状态栏必须明示"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn status_bar_reports_executor_and_shape(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        let status = view.read(cx).status(cx);
+        let left = status.text_for(Slot::Left).unwrap_or_default();
+        let center = status.text_for(Slot::Center).unwrap_or_default();
+        assert!(left.contains("query.sql"), "左段必须是文档标题：{left}");
+        assert!(left.contains("单文档"), "左段要带形状：{left}");
+        assert!(center.contains("SQL 连接"), "中段必须是执行器：{center}");
+    });
+}

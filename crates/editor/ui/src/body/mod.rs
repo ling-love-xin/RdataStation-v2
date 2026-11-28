@@ -78,6 +78,8 @@ pub struct EditorBody {
     state: Entity<EditorState>,
     profile: &'static LangProfile,
     inlay: Vec<InlayHint>,
+    /// 只读位（唯一权威：内核只在渲染时按它设值，见 `render`）
+    read_only: bool,
 }
 
 impl EditorBody {
@@ -97,7 +99,6 @@ impl EditorBody {
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
             state.set_value(text, window, cx);
-            state.set_readonly(read_only, cx);
             if needs_highlighter {
                 state.set_highlighter_factory(
                     Rc::new(move |_language: &str| {
@@ -112,7 +113,7 @@ impl EditorBody {
             }
             state
         });
-        Self { state, profile, inlay: Vec::new() }
+        Self { state, profile, inlay: Vec::new(), read_only }
     }
 
     pub fn state(&self) -> &Entity<EditorState> {
@@ -140,7 +141,16 @@ impl EditorBody {
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| state.set_readonly(read_only, cx));
+        if self.read_only == read_only {
+            return;
+        }
+        self.read_only = read_only;
+        cx.notify();
+    }
+
+    /// 是否只读（`Render` 每帧按它设内核，测试也据此断言）
+    pub fn read_only(&self) -> bool {
+        self.read_only
     }
 
     /// 换一批虚文本提示（inlay 的内容来自 panel/services，本层只负责排序与装配）
@@ -216,6 +226,9 @@ impl EditorBody {
 
 impl Render for EditorBody {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // 0.10.0 的 `Input::render` 每帧都会把 `state.set_readonly(元素上的值)` 写回内核
+        // （`gpui-component/src/input/input.rs:628`），所以只读位的唯一权威是本对象的字段，
+        // 只在内核上调 `set_readonly` 会被下一帧抹掉（M5-3a 实测）。
         div()
             .size_full()
             .min_h_0()
@@ -223,6 +236,7 @@ impl Render for EditorBody {
                 Editor::new(&self.state)
                     .appearance(false)
                     .bordered(false)
+                    .readonly(self.read_only)
                     .size_full(),
             )
     }
