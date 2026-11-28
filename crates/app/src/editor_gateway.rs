@@ -28,9 +28,9 @@ use editor_ui::chrome::status_bar::backend_label;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
 use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Window};
-use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, PanelFactory};
+use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, OpenedDoc, PanelFactory};
 
-use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, OpenRequest};
+use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
 const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
@@ -65,6 +65,17 @@ impl AppEditorGateway {
 
     /// 适配器执行期间的文本端口：读现有视图，写先记账（窗口在适配器返回之后才拿得到）
     fn open(&self, request: OpenRequest, window: &mut Window, cx: &mut App) -> Result<DocKey, String> {
+        Ok(self.open_and_report(request, window, cx)?.0)
+    }
+
+    /// 与 [`Self::open`] 同一条流程，但把"新建 / 复用 / 只激活"一并交回调用方
+    /// （文件打开路径要用它决定一次性副作用做不做）。
+    fn open_and_report(
+        &self,
+        request: OpenRequest,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(DocKey, How), String> {
         let app: &App = cx;
         let mut writes = HashMap::new();
         let opened = {
@@ -80,7 +91,7 @@ impl AppEditorGateway {
         };
         let text = writes.remove(&opened.id);
         self.materialize(&opened.id, text, window, cx);
-        Ok(DocKey::new(opened.id.as_str()))
+        Ok((DocKey::new(opened.id.as_str()), opened.how))
     }
 
     /// 把一次性写回的文本落地：视图在 → 改内核；视图不在 → 建面板（文本即初值）
@@ -228,11 +239,18 @@ impl EditorGateway for AppEditorGateway {
         &self,
         path: &Path,
         read_only: bool,
+        conn: Option<&str>,
         window: &mut Window,
         cx: &mut App,
-    ) -> Result<DocKey, String> {
-        let request = OpenRequest::file(path.display().to_string()).read_only(read_only);
-        self.open(request, window, cx)
+    ) -> Result<OpenedDoc, String> {
+        let request = OpenRequest::file(path.display().to_string())
+            .read_only(read_only)
+            .with_connection(conn.map(|id| ConnRef::new(id.to_string())));
+        let (key, how) = self.open_and_report(request, window, cx)?;
+        Ok(OpenedDoc {
+            key,
+            activated: !matches!(how, How::New),
+        })
     }
 
     fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App) {

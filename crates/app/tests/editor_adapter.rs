@@ -372,6 +372,46 @@ fn file_open_reads_through_the_file_port_and_skips_the_second_read() {
 }
 
 #[test]
+fn file_open_with_a_connection_binds_it_and_puts_results_in_the_dock() {
+    let file = Arc::new(FakeFile::new(&[("D:/q/a.sql", "SELECT 1\n")]));
+    let exec = Arc::new(FakeExec::default());
+    let mut adapter = EditorAdapter::new(ports(false, Arc::clone(&file)), exec);
+    let mut text = MemText::default();
+
+    let opened = adapter
+        .open_document(
+            OpenRequest::file("D:/q/a.sql").with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("打开文件");
+
+    let bind = adapter.binding(&opened.id).expect("带连接打开应有会话绑定");
+    assert!(
+        matches!(bind.exec(), Some(ExecTarget::Connection(c)) if c.as_str() == "pg"),
+        "连接必须落到会话绑定上：{:?}",
+        bind.exec()
+    );
+    assert_eq!(bind.presentation(), Presentation::Dock, "SQL 文件结果进底部 dock");
+    assert!(bind.is_runnable(), "绑了连接就不再是只读文档");
+}
+
+#[test]
+fn file_open_without_a_connection_stays_read_only() {
+    let file = Arc::new(FakeFile::new(&[("D:/q/b.sql", "SELECT 2\n")]));
+    let exec = Arc::new(FakeExec::default());
+    let mut adapter = EditorAdapter::new(ports(false, Arc::clone(&file)), exec);
+    let mut text = MemText::default();
+
+    let opened = adapter
+        .open_document(OpenRequest::file("D:/q/b.sql"), &mut text)
+        .expect("打开文件");
+
+    let bind = adapter.binding(&opened.id).expect("文件文档也要有绑定");
+    assert!(bind.exec().is_none(), "不带连接 = 不出现执行控件");
+    assert!(!bind.is_runnable());
+}
+
+#[test]
 fn unknown_extension_falls_back_to_plain_not_sql() {
     let file = Arc::new(FakeFile::new(&[("D:/q/notes.md", "# t\n")]));
     let mut adapter = EditorAdapter::new(ports(false, file), Arc::new(FakeExec::default()));

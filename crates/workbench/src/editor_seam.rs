@@ -50,6 +50,17 @@ pub struct DocumentFace {
     pub read_only: bool,
 }
 
+/// 一次**文件**打开的回执：钥匙 + 这次是不是只做了"激活已开文档"。
+///
+/// 为什么要这一位：打开路径上有一次性副作用（草稿的预选连接只对**新建**文档生效，
+/// 否则会覆盖用户在同路径文档里手改过的绑定），工作台必须知道这次到底是新建还是复用。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedDoc {
+    pub key: DocKey,
+    /// `true` = 同路径文档已经在编辑器里，本次只激活、没重读文件（内容不会被冲掉）。
+    pub activated: bool,
+}
+
 /// 单个文档面板的挂载闭包：捕获实体句柄，调用时只做 update + into_any_element。
 pub type PanelFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
@@ -99,13 +110,16 @@ pub trait EditorGateway {
     /// 打开一个文件（同路径已在编辑器里时由实现方负责只激活、不重读）。
     ///
     /// `read_only` 是「项目只读」这类外部约束；文件自身能否编辑不在这里判断。
+    /// `conn` 是打开时就该预选的连接（草稿带绑定 / 发起方判定）；`None` = 不绑定，文档只读。
+    /// 已打开的同路径文档**不**改绑：连接归已开的这份文档说了算。
     fn open_file(
         &self,
         path: &Path,
         read_only: bool,
+        conn: Option<&str>,
         window: &mut Window,
         cx: &mut App,
-    ) -> Result<DocKey, String>;
+    ) -> Result<OpenedDoc, String>;
 
     /// 往当前活动文档尾部追加一段 SQL（导航拖拽 / 「生成 SQL」共用）。
     ///
@@ -214,11 +228,19 @@ mod tests {
             &self,
             path: &Path,
             read_only: bool,
+            conn: Option<&str>,
             _window: &mut Window,
             _cx: &mut App,
-        ) -> Result<DocKey, String> {
-            self.log(&format!("open_file:{}:{read_only}", path.display()));
-            Ok(DocKey::new("doc-2"))
+        ) -> Result<OpenedDoc, String> {
+            self.log(&format!(
+                "open_file:{}:{read_only}:{}",
+                path.display(),
+                conn.unwrap_or("<none>")
+            ));
+            Ok(OpenedDoc {
+                key: DocKey::new("doc-2"),
+                activated: false,
+            })
         }
 
         fn append_sql(&self, snippet: &str, _window: &mut Window, _cx: &mut App) {

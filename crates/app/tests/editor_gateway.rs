@@ -254,8 +254,9 @@ fn a_file_can_be_opened_read_only_and_says_so(cx: &mut TestAppContext) {
 
     let key = cx.update(|window, cx| {
         gateway
-            .open_file(std::path::Path::new("D:/proj/a.sql"), true, window, cx)
+            .open_file(std::path::Path::new("D:/proj/a.sql"), true, None, window, cx)
             .expect("打开文件")
+            .key
     });
 
     let face = gateway
@@ -270,6 +271,30 @@ fn a_file_can_be_opened_read_only_and_says_so(cx: &mut TestAppContext) {
         Some("select 1;"),
         "文件内容经端口进内核"
     );
+}
+
+#[gpui_kit::test]
+fn reopening_the_same_file_reports_activation_and_keeps_one_document(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let path = std::path::Path::new("D:/proj/a.sql");
+
+    let first = cx.update(|window, cx| {
+        gateway
+            .open_file(path, false, Some("c1"), window, cx)
+            .expect("首次打开")
+    });
+    assert!(!first.activated, "首次打开是新文档，不是激活");
+
+    // 第二次带的是别的连接：连接归已开的那份文档，不能在这里改绑，也不许重读
+    let second = cx.update(|window, cx| {
+        gateway
+            .open_file(path, false, Some("c2"), window, cx)
+            .expect("再次打开")
+    });
+    assert!(second.activated, "同路径只能激活，工作台据此跳过一次性副作用");
+    assert_eq!(second.key, first.key, "同一把钥匙");
+    assert_eq!(gateway.documents().len(), 1, "不产生第二份文档");
 }
 
 #[gpui_kit::test]

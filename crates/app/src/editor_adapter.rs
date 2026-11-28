@@ -261,7 +261,9 @@ impl EditorAdapter {
         text: &mut dyn DocumentText,
     ) -> Result<Opened, OpenError> {
         match request.kind.clone() {
-            OpenKind::File { path } => self.open_file(path, text, request.wants_read_only()),
+            OpenKind::File { path } => {
+                self.open_file(path, text, request.wants_read_only(), request.conn().cloned())
+            }
             OpenKind::Untitled { preset } => {
                 let id = self.store.new_untitled();
                 let bind = SessionBind::readonly();
@@ -412,6 +414,7 @@ impl EditorAdapter {
         path: String,
         text: &mut dyn DocumentText,
         read_only: bool,
+        conn: Option<ConnRef>,
     ) -> Result<Opened, OpenError> {
         let existing = self
             .store
@@ -435,7 +438,15 @@ impl EditorAdapter {
             .by_path(&path)
             .map(|profile| DocSpec::single(profile.id))
             .unwrap_or_else(|| DocSpec::single(editor_model::lang::registry::PLAIN));
-        let bind = SessionBind::readonly();
+        // 打开时就带连接的文档（草稿带绑定 / 发起方判定）：绑成「连这条库 + 结果进底部 dock」。
+        // 不带连接 = 只读 / 编辑，不出现执行控件（`SessionBind::readonly()` 的既定语义）。
+        let bind = match conn {
+            Some(conn) => {
+                SessionBind::new(Some(ExecTarget::Connection(conn)), Presentation::Dock)
+                    .map_err(OpenError::Bind)?
+            }
+            None => SessionBind::readonly(),
+        };
         let id = DocumentId::new(format!("file:{path}"));
         let title = path
             .rsplit(['/', '\\'])
