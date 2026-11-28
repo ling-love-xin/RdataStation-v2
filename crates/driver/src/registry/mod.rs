@@ -449,4 +449,39 @@ mod tests {
         assert_eq!(by_family.resolved, "postgres_native");
         assert!(by_family.is_fallback());
     }
+
+    /// C7：内核内置**恰好四个**，往后不再增加——其余驱动一律从插件进入。
+    ///
+    /// 这条是「驱动边界」的把门：内置集合一旦变大（有人图省事把新驱动塞进内核），
+    /// 它就红。新增内置必须同时改 `capability::CONNECT_CAPABILITY_TABLE`、
+    /// `fetch::FETCH_CAPABILITY_TABLE` 与 `docs/architecture/connection/link-contract.md`
+    /// §6，不能只改注册器。
+    ///
+    /// 为什么内核不许注册族 id：`mysql` / `postgres` 是 sidecar 插件（`rds.driver.sqlx`）
+    /// 贡献的实现 id。内核若也注册同名 id，插件的 describe 会与内置声明撞车，
+    /// 能力表与回退报告都会指向一个「两个来源都声称自己拥有」的 id。
+    #[test]
+    fn builtin_registry_is_exactly_the_four_kernel_drivers() {
+        crate::AutoDriverRegistrar::register_builtin_drivers();
+
+        let mut ids = DriverRegistry::all_driver_ids();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![
+                "duckdb".to_string(),
+                "mysql_native".to_string(),
+                "postgres_native".to_string(),
+                "sqlite".to_string()
+            ],
+            "内核内置驱动集合变了：其余驱动一律从插件进入（C7 边界）"
+        );
+
+        for family in ["mysql", "postgres", "postgresql"] {
+            assert!(
+                !ids.iter().any(|id| id == family),
+                "内核不许注册族 id {family}：它由插件贡献，注册进内核会与插件撞车"
+            );
+        }
+    }
 }
