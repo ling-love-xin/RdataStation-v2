@@ -420,23 +420,6 @@ pub fn engine_chip_text() -> String {
     }
 }
 
-/// 会话一句话（「3 条会话（1 在跑）」）。Div 上的 tooltip 要闭包，故底栏暂不用它；
-/// 留给面板标题区 / 后续的 hover 卡。
-#[allow(dead_code)]
-pub(super) fn engine_sessions_text() -> String {
-    match engine::duckdb::instance::current() {
-        None => "分析引擎还没启动；第一次查询会自动拉起".to_string(),
-        Some(instance) => {
-            let sessions = instance.sessions();
-            let running = sessions.iter().filter(|s| s.running).count();
-            format!(
-                "{} 条会话（{running} 在跑）· 点开看内存去向与资源限制",
-                sessions.len()
-            )
-        }
-    }
-}
-
 /// 快照时间（页脚「上次刷新」）；没采到过给 `—`。
 pub(super) fn clock_of(view: &EngineHealthView) -> String {
     match &view.snapshot {
