@@ -2,6 +2,13 @@
 //!
 //! 提供类似 DBeaver 的驱动描述模型，包括驱动字段、选项类型、
 //! 以及四种内置数据库（MySQL/PostgreSQL/SQLite/DuckDB）的驱动描述符。
+//!
+//! **取数能力不写在本结构里**：`FetchCaps`（上限 / 传输 / 控制三组）按驱动 id
+//! 登记在 [`crate::fetch::FETCH_CAPABILITY_TABLE`]，由 `fetch::tests` 强制每个内置
+//! 驱动表态。理由：本结构 `#[derive(Serialize, Deserialize, Type)]` 是**跨前端
+//! 与插件的 JSON 契约**，往里塞只有内核关心的取值（`NonZeroU32`、`&'static str`）
+//! 会改前端 schema，并让插件 JSON 反序列化缺默认值——能力该在能力表里，不该混进
+//! 「连接表单长什么样」的描述符。
 
 use std::collections::BTreeMap;
 

@@ -26,10 +26,15 @@ use crate::traits::DataSourceMeta;
 /// 运行时能力位（`DataSourceMeta` 的布尔位）。
 ///
 /// `None`（键没有对应位）= 纯界面能力（如 `table_editor`：是产品功能开关，不在驱动里判定）。
+///
+/// **`Streaming` 已于 B1 移出本枚举**：同一个 bool 上压了两种问题（「客户端库具备流式
+/// 接口」vs「我们实现了流式交付」），能力矩阵因此把「没做」显示成「支持」。
+/// 取数流式语义由 [`crate::fetch::Transport::streaming`] 承载，逐驱动声明、绑客户端库版本。
+/// `DataSourceMeta::supports_streaming` 仍保留（库能力的事实，插件通道会用到），但它
+/// **不再映射任何界面能力位**。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetaBit {
     Transaction,
-    Streaming,
     Arrow,
     Federated,
     ConcurrentWrite,
@@ -41,7 +46,6 @@ impl MetaBit {
     pub fn of(self, meta: &DataSourceMeta) -> bool {
         match self {
             MetaBit::Transaction => meta.supports_transaction,
-            MetaBit::Streaming => meta.supports_streaming,
             MetaBit::Arrow => meta.supports_arrow,
             MetaBit::Federated => meta.supports_federated,
             MetaBit::ConcurrentWrite => meta.supports_concurrent_write,
@@ -52,7 +56,6 @@ impl MetaBit {
     pub fn key(self) -> &'static str {
         match self {
             MetaBit::Transaction => "supports_transaction",
-            MetaBit::Streaming => "supports_streaming",
             MetaBit::Arrow => "supports_arrow",
             MetaBit::Federated => "supports_federated",
             MetaBit::ConcurrentWrite => "supports_concurrent_write",
@@ -152,7 +155,7 @@ pub struct CapabilitySpec {
 }
 
 /// 能力字典（与代码里的驱动声明一致；新增键请同时更新各驱动声明）。
-pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 24] = [
+pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
     CapabilitySpec {
         key: "tree",
         label: "数据库导航",
@@ -161,6 +164,16 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 24] = [
         meta_bit: None,
         // 导航树读元数据：真机覆盖面见 `db_navigator` / `editor_exec_real`（四库导航对象已跑通）
         acceptance: Acceptance::verified("db_navigator + editor_exec_real"),
+    },
+    CapabilitySpec {
+        key: "fetch",
+        label: "取数策略",
+        // 取数通道（上限/流式/游标）尚未接线，B1 只落了声明骨架（`crate::fetch`）。
+        // 功能落地（B2/B3）后改 `Ready` 并由真实现了的驱动声明。
+        stage: Stage::NotBuilt,
+        scope: Scope::Driver,
+        meta_bit: None,
+        acceptance: Acceptance::unverified(),
     },
     CapabilitySpec {
         key: "health_check",
@@ -372,9 +385,9 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 24] = [
 /// 与 [`CAPABILITY_DICTIONARY`] 的 `meta_bit` 合起来必须覆盖所有 [`MetaBit`]——
 /// 由 `capability::tests::every_meta_bit_is_accounted_for` 盯住：新增一个位就必须在这里
 /// 或字典里表态，不允许"悄悄多一个没人管的位"。
-pub const META_BITS_WITHOUT_UI_KEY: [MetaBit; 4] = [
-    // 流式：`Database` trait 上没有流式接口（机制未接入），先不摆声明
-    MetaBit::Streaming,
+pub const META_BITS_WITHOUT_UI_KEY: [MetaBit; 3] = [
+    // 流式：**不再有位**——B1 把语义移进 `fetch::Transport::streaming`（逐驱动、绑版本），
+    // 因为原来的 bool 把「库有流式接口」和「我们做了流式交付」压成同一个值。
     // Arrow：本仓的 Arrow 通路读的是**查询结果**的 batch，该位目前只用于插件通信声明
     MetaBit::Arrow,
     // 并发写：没有读者（写路径不做并发判定）
@@ -515,7 +528,6 @@ mod tests {
     fn every_meta_bit_is_accounted_for() {
         let all = [
             MetaBit::Transaction,
-            MetaBit::Streaming,
             MetaBit::Arrow,
             MetaBit::Federated,
             MetaBit::ConcurrentWrite,
@@ -676,7 +688,6 @@ mod tests {
             // 方向二：原型为 true 的位，若该位有对应的界面键，就必须被声明
             for bit in [
                 MetaBit::Transaction,
-                MetaBit::Streaming,
                 MetaBit::Arrow,
                 MetaBit::Federated,
                 MetaBit::ConcurrentWrite,

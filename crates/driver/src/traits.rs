@@ -158,7 +158,12 @@ pub struct DataSourceMeta {
     pub server_version: Option<String>,
     /// 是否支持事务
     pub supports_transaction: bool,
-    /// 是否支持流式查询（大数据集分批返回）
+    /// 客户端库**具备**流式取数接口（不等于我们实现了流式交付）。
+    ///
+    /// B1 起不再映射界面能力位（`capability::MetaBit` 已移除 `Streaming`）：取数侧
+    /// 「是否真流式」由 [`crate::fetch::Transport::streaming`] 逐驱动声明、绑客户端库版本。
+    /// 本字段保留给插件通道（sidecar 把插件的 `streaming` 声明写进来，C7 接线时从这里
+    /// 派生 FetchCaps），删了就是静默丢信息。
     pub supports_streaming: bool,
     /// 是否支持 Arrow 格式（用于插件通信）
     pub supports_arrow: bool,
