@@ -52,6 +52,27 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 这决定了 M6a 必须开一个独立阶段（下称 **M6a-3 结果域**），期间**不切用户入口**——
 否则用户会拿到一个"能写能存、查了看不到结果"的编辑器，比现状差。
 
+**第三个缺口（回执信封）**：新栈 `model::result::Envelope{document, handle, elapsed_ms, outcome}`
+只有 4 个字段，`Outcome::Table(TableData)` 只带 columns / rows / truncated。旧
+`exec::notes::ExecOutcome` 有 11 个：`connection` / `channel` / `sql` / `placement` /
+`transaction` / `analysis` / `lineage` / `pushdown` / `result`（其内还有 `affected_rows` /
+`has_more` / `elapsed_ms` / `truncated`）。结果区要用的**连接、通道、SQL、影响行数、
+还有下一段**在新栈回执里全都没有——所以 M6a-3 的第一块不是 UI，是**把回执信封补到能喂
+结果区**。
+
+### M6a-3 切片序列（建议）
+
+| 切片 | 内容 | 判据 |
+|---|---|---|
+| M6a-3-1 | `Envelope` 增 `ExecMeta`（`sql` / `connection` / `channel` / `placement` / `affected_rows` / `has_more`；`analysis` / `lineage` / `pushdown` 归后一排） | model 契约测试绿；既有 205 条不回归 |
+| M6a-3-2 | `Envelope → ResultEntry` 纯转换（app 侧；含失败分支 `failure`、类型随列、连接/通道随条目） | 表/失败/写语句三形态各有断言 |
+| M6a-3-3 | `app` 持 `ResultStore` + 回执写入 + `ResultSyncInput` 最小档（单结果集、无对比/分组） | 真跑一条查询后 `store.active()` 有条目 |
+| M6a-3-4 | 面板组合：`EditorView` + `ResultPanel` 上下分栏（可拖拽高度） | 窗口级测试：上下两实体同帧 |
+| M6a-3-5 | `run.execute` 接线：sink → 适配器 → 回执 → store → 面板 `sync` | 端到端：执行后网格有行 |
+
+3-3 之前不碰 `settings` 十余项与对比/分组页（那是旧面板的完整度，不是"能看结果"的必需件）；
+3-4 之前宿主必须已经能持有 `ResultStore`（否则面板无数据可画）。
+
 ## 1. 引用盘点（实测计数）
 
 | 位置 | 行数 | 文件数 | 内容 |
