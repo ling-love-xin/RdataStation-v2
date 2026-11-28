@@ -1,0 +1,133 @@
+// 责任: 执行回执泵（M6a-3-5-1）——把 `ExecService` 事件队列里的终态信封落进结果存储，
+//       再把"哪份文档有了新结果"通知给该文档的结果区宿主；轮询排在下一帧继续，直到通道不忙。
+//
+// 边界：
+//   - 只搬运，不重判：派发 / 排队 / 取消 / 超时全在 `ExecRuntime`，这里不重复任何一条规则；
+//   - `Started` / `Chunk` 只计数（流式输出落卡片属 M6a-3-4a），不落库、不通知；
+//   - 一条 `Finished` 只落一次库：`drain` 交出的就是"自上次以来"的新事件，泵不再去重；
+//   - 宿主用 `WeakEntity` 挂：泵与宿主共享同一份存储，强引用会成环（存储 → 宿主 → 存储）；
+//   - 泵不判断"该不该刷新"：只要某文档有新终态就通知它，宿主自己决定投影成什么。
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use editor_model::contract::exec::{ExecEvent, ExecService};
+use editor_model::ids::DocumentId;
+use gpui_kit::{App, Entity, WeakEntity, Window};
+
+use crate::editor_result_store::{EditorResultStore, Recorded};
+use crate::editor_result_view::EditorResultHost;
+
+/// 一轮取事件的结果（调用方据此写日志或断言，不靠"没报错就算成功"）
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Pumped {
+    /// 受理并开跑
+    pub started: usize,
+    /// 途中输出段（尚未消费）
+    pub chunks: usize,
+    /// 终态信封
+    pub finished: usize,
+    /// 落进结果集（表格 / 失败）
+    pub recorded: usize,
+    /// 不入槽（流 / 富输出 / 提示 / 取消 / 取段失败）
+    pub skipped: usize,
+    /// 被通知的宿主个数
+    pub notified: usize,
+}
+
+impl Pumped {
+    /// 本轮取到过任何事件
+    pub fn touched(&self) -> bool {
+        self.started + self.chunks + self.finished > 0
+    }
+}
+
+/// 回执泵：一条执行通道 + 一份结果存储 + 若干宿主登记
+pub struct ExecPump {
+    service: Arc<dyn ExecService>,
+    store: Rc<RefCell<EditorResultStore>>,
+    hosts: Vec<(DocumentId, WeakEntity<EditorResultHost>)>,
+}
+
+impl ExecPump {
+    pub fn new(service: Arc<dyn ExecService>, store: Rc<RefCell<EditorResultStore>>) -> Self {
+        Self {
+            service,
+            store,
+            hosts: Vec::new(),
+        }
+    }
+
+    /// 登记一份文档的结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
+    pub fn register(&mut self, document: DocumentId, host: WeakEntity<EditorResultHost>) {
+        self.hosts.retain(|(known, _)| known != &document);
+        self.hosts.push((document, host));
+    }
+
+    /// 已登记的文档（测试与诊断用；顺序 = 登记顺序）
+    pub fn documents(&self) -> Vec<DocumentId> {
+        self.hosts.iter().map(|(document, _)| document.clone()).collect()
+    }
+
+    /// 结果存储（与宿主共享的那一份）
+    pub fn store(&self) -> &Rc<RefCell<EditorResultStore>> {
+        &self.store
+    }
+
+    /// 有活没干完（状态栏"执行中"的判据仍以通道为准，这里只转发）
+    pub fn is_busy(&self) -> bool {
+        self.service.is_busy()
+    }
+
+    /// 取一轮事件：终态落库，再通知对应宿主；返回本轮计数
+    pub fn pump(&mut self, cx: &mut App) -> Pumped {
+        let events = self.service.drain();
+        let mut pumped = Pumped::default();
+        let mut touched_documents: Vec<DocumentId> = Vec::new();
+
+        for event in events {
+            match event {
+                ExecEvent::Started { .. } => pumped.started += 1,
+                ExecEvent::Chunk { .. } => pumped.chunks += 1,
+                ExecEvent::Finished { envelope } => {
+                    pumped.finished += 1;
+                    let recorded = self.store.borrow_mut().record(&envelope);
+                    match recorded {
+                        Recorded::Skipped => pumped.skipped += 1,
+                        Recorded::Table { .. } | Recorded::Failure { .. } => pumped.recorded += 1,
+                    }
+                    let document = envelope.document().clone();
+                    if !touched_documents.contains(&document) {
+                        touched_documents.push(document);
+                    }
+                }
+            }
+        }
+
+        for document in touched_documents {
+            for (known, weak) in &self.hosts {
+                if known != &document {
+                    continue;
+                }
+                let Some(host) = weak.upgrade() else {
+                    continue;
+                };
+                host.update(cx, |host, cx| host.resync(cx));
+                pumped.notified += 1;
+            }
+        }
+
+        pumped
+    }
+
+    /// 排到下一帧再取一轮；通道还忙或本轮取到事件就继续排（空闲时立即停，不空转）
+    pub fn schedule(pump: Entity<ExecPump>, window: &mut Window) {
+        window.on_next_frame(move |window, cx| {
+            let (pumped, busy) = pump.update(cx, |pump, cx| (pump.pump(cx), pump.is_busy()));
+            if busy || pumped.touched() {
+                Self::schedule(pump.clone(), window);
+            }
+        });
+    }
+}
