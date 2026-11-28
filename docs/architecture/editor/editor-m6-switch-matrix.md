@@ -13,10 +13,16 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
    这批接缝方法 M5 已全部备好，属于"换调用方"。
 2. **17 个 `attach`（`lifecycle.rs:102-183`）**——旧 crate 的 services 挂进旧 `EditorShared`。
    新栈把同一批能力做成了**端口 + services**（M2/M3 的产出），**数据/服务层基本齐**，
-   缺的是 6 个 **UI/交互件**（见 §3）。
+   缺的是 **UI/交互件**（见 §3）。
 
-所以"删旧 crate"的真实代价可以用一张表说清：**6 项用户可见能力会暂时消失**，
+所以"删旧 crate"的真实代价可以用一张表说清：**若干项用户可见能力会暂时消失**，
 而不是"编辑器整个没功能"。
+
+**补记（M6a-1 施工时发现，上一版盘点漏掉的一项）**：新栈面板 `EditorView::render` 只有
+工具栏 / 正文 / 状态栏三段，`editor_ui::results` 只有**数据翻译**（`adapt`）与 diff 模型，
+**没有结果区**（文件头自述"结果网格的绘制归 M5/结果集面板"）。旧面板的执行结果展示
+（底部结果面板 + 网格 + 行数/耗时）在新栈没有对应物——这是 M6 的**硬缺口**：
+外壳接上 `run.execute` 之后，查出来的结果无处可看。见 §3 第 8 项。
 
 ## 1. 引用盘点（实测计数）
 
@@ -108,6 +114,7 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 | 5 | **DML 确认**（写库前确认） | `view/dialogs/dml_confirm.rs`、`exec/preflight.rs` | 无 | 危险写操作无确认 | 接缝加"预检回执"，UI 用 `AlertDialog` |
 | 6 | **会话落盘 / 恢复** | `view/host` 的 `save_sessions_for`、`shared/session.rs` | `editor_model::session::SessionBind` 有结构、无落盘 | 重启后打开的编辑器会话丢失 | 唯一"真要新造"的一项（台账已列为 D 类验收前必须拍板） |
 | 7 | **三个宿主事件订阅** | `lifecycle.rs:579-596` | 无（只有 `ChangeSink`） | 连接状态 / 联邦通道 / 执行失败不回传工作台 | 新栈事件出口（`EditorEvent`），可随 4、5 一起做 |
+| 8 | **面板结果区**（执行结果展示：底部结果面板 + 网格 + 行数/耗时/状态） | 旧 `view/host` 的结果区 + `result_panel` crate | `editor_ui::results` 只有数据翻译（`adapt` / `value_of`）与 diff 模型；`EditorView::render` 只有三段 | **执行了看不到结果**——SQL 编辑器的核心回路断在最后一环 | 把 `result_panel` 的网格以"结果区"装进 `EditorView`（可拖拽高度、成功/失败/写语句三态），估 1–2 切片；这是 M6a 的第一前置 |
 
 **不受影响**（新栈已有）：格式化（`services/sql/format.rs`，含 `options_from_settings` 与
 `PREVIEW_SAMPLE_SQL`，`main.rs:206/208` 两行可直接换）、补全（`body/completion.rs`）、
@@ -126,9 +133,11 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 
 ### M6a（不删旧 crate，让新栈真正接管用户入口）
 
-1. `crates/app/src/main.rs:206/208` → `editor_services::sql::format::{options_from_settings, PREVIEW_SAMPLE_SQL}`（2 行）。
+0. **先装结果区**（§3-8）：`EditorView` 底部结果面板 + `result_panel` 网格，成功/失败/写语句
+   三态有文案。没有它，下面第 4 步接上的 `run.execute` 是"执行了看不到"。
+1. `crates/app/src/main.rs:206/208` → `editor_services::sql::format::{options_from_settings, PREVIEW_SAMPLE_SQL}`（2 行）。**已完成**（`98335c10`）。
 2. 动作类型搬到 `editor_ui::commands`（45 条同名），`editor_keys.rs:44` 改指向新类型；
-   `EditorView` 的 `CommandSink` 从 `None` 变真实现（经接缝调用）。
+   `EditorView` 的 `CommandSink` 从 `None` 变真实现（经接缝调用）。**面板内落点已完成**（`67b7c937`：18 条按 Text / Kernel / Host / Panel 四类分流），还差 app 侧 12 条 Host 的真实行为。
 3. D 类主体（A 类 37 行）：`lifecycle.rs:102-183` 的 `EditorShared` + 17 个 `attach` 换成
    `shared.editor_gateway()` 的 `open_query` / `open_file` / `mount` / `close`；
    `view/mod.rs:140,142` 字段删除；`editor_panels_for_test` 改 `documents()`。
@@ -136,7 +145,7 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 5. §3-6 会话落盘做掉（否则切完重启丢会话，体验倒退）。
 
 判据：`git grep -c 'editor::' crates/workbench/src` 降到只剩 C 类（宿主 trait）与
-`services/mod.rs` 重导；用户从新栈打开 / 编辑 / 保存 / 关闭。
+`services/mod.rs` 重导；用户从新栈打开 / 编辑 / 保存 / 关闭 / **执行并看到结果**。
 
 ### M6b（删旧 crate）
 
