@@ -46,11 +46,11 @@ pub trait EditorGateway {
     fn documents(&self) -> Vec<DocumentFace>;
     fn active(&self) -> Option<DocKey>;
     fn panel(&self, key: &DocKey) -> Option<PanelFactory>;
-    fn open_query(&self, sql: &str, run: bool, window: &mut Window, cx: &mut App) -> Result<DocKey, String>;
-    fn open_file(&self, path: &Path, window: &mut Window, cx: &mut App) -> Result<DocKey, String>;
-    fn append_sql(&self, snippet: &str, cx: &mut App);
+    fn open_query(&self, sql: &str, run: bool, conn: Option<&str>, window: &mut Window, cx: &mut App) -> Result<DocKey, String>;
+    fn open_file(&self, path: &Path, read_only: bool, window: &mut Window, cx: &mut App) -> Result<DocKey, String>;
+    fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App);
     fn focus(&self, key: &DocKey, cx: &mut App);
-    fn close(&self, key: &DocKey, cx: &mut App);
+    fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String>;
 }
 ```
 
@@ -67,7 +67,7 @@ pub trait EditorGateway {
 | 步 | 内容 | 判据 |
 | --- | --- | --- |
 | **b1**（已完成） | 插座 + 契约 + 6 条单元测试（`Shared` 装/取/替换、克隆共享、`panel` 只认已知钥匙、`DocKey` 比较、对象安全） | `cargo check -p rds-workbench` 通过；`cargo test -p rds-workbench --lib editor_seam` 6 passed |
-| b2 | `rds-app` 实现 `AppEditorGateway`：持 `EditorAdapter`（M5-2）+ 文档→`Entity<EditorView>` 表；`open_*` 落 adapter，`panel()` 返回捕获实体的闭包 | app 侧新增测试：同一文档两次 `panel()` 拿到同一实体；`open_query` 后 `documents()` 出现新 face |
+| **b2**（已完成，`2d4db7ff`） | `rds-app` 实现 `AppEditorGateway`：持 `EditorAdapter`（M5-2）+ 文档→`Entity<EditorView>` 表；`open_*` 落 adapter，`panel()` 返回捕获实体的闭包 | 6 条窗口级测试：打开给钥匙与活动指针 / 空查询复用同一钥匙 / 文件只读位如实上报 / 追加只按需补换行 / 关闭摘文档与面板 / 未知钥匙不给面板且关闭回错；反证（文件只读位改成恒 false → 单红） |
 | b3 | 逐类替换（顺序 F → D → E → A → C → B）：每类一次 commit，替换后 workbench 旧引用递减且 `cargo test -p rds-workbench -j 1` 保持绿 | 每类替换前后 `editor::` 行数记录在台账；测试数不减 |
 | b4 | `crates/workbench/Cargo.toml` 摘掉 `editor` 依赖；门禁 ② 增加「workbench 不得依赖旧 editor」断言 | `cargo tree -p rds-workbench` 无 `rds-editor`；`tools/editor-gates.ps1` 8/8（含新断言则 9/9） |
 
