@@ -222,7 +222,7 @@ D 线是"像 DBeaver 的工程级"最直接的部分，但它**不影响正确�
 | `docs/architecture/connection/connection-dev-plan.md` | 连接模块的历史排期，本计划只做修正与收口，不重排它 |
 | `docs/analysis/结果集数据流-事实层显示层分离方案.md` | A/B/C 档与双产物的上游拍板 |
 
-## 13. 进度（截至 S 线收口）
+## 13. 进度（截至 C7/S5 收口，2026-11-29）
 
 A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测试、反向验证后 ff 合并（分支已删）。
 下表只记「落地了什么、证据在哪」，不回述计划原文。
@@ -285,6 +285,26 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | S5b | `chain::open_ssh_forward_for`（插件与连接共池共键共审计）+ `sidecar/tunnel_host.rs`（`SshConfigSource` / `FnSshConfigSource` / `PluginTunnelHost`，`sht://plugin/...` ref、幂等 close）+ 全局 `SSH_TUNNEL` 注入 | `--test ssh_tunnel_share` 6（`open_ssh_forward_for_reuses_the_same_pool`）/ `rds-plugin --lib` 275 |
 | S5c | `workbench::services::plugin_tunnel::ProjectNetworkSshSource`（网络档案 → `SshConfig`，非 SSH 拒绝、缺失报错）+ `install(manager)` → `plugin::set_ssh_tunnel` | `rds-workbench --lib` 231（+3）；反向验证放开非 SSH 分支即红 |
 
-**尚未接线的既有事实**：`plugin::init_plugin_manager` 全仓无调用点（插件系统尚未接入应用启动），
-故 S5a–S5c 整条链路在生产上还缺一个启动入口；`install` 已就位，接启动流程属插件系统上线事务，不在 S 线范围。
+**事实纠正（2026-11-29）**：`plugin::init_plugin_manager` **有**调用点——
+`crates/app/src/main.rs`（`init_global_system` 内，`runtime.block_on(...)`）。
+此前的"S5 整条链路生产上还缺启动入口"记错了：入口一直在，缺的是**另一半**——
+`plugin::set_ssh_tunnel` 是 `OnceLock`（装配只能一次），而 `P_`/`GP_` 前缀的网络档案
+必须带 `project_path` 才解得开（传 `None` 直接 `Ok(None)` + warn）。启动时通常还没
+打开项目，把路径冻结在装配那一刻 = 插件在项目里发起的隧道永远解析不到档案。
+这条已由 C7a–C7c 闭合（见下表续作段）。
+
+**续作（2026-11-29，S 线闭环 + C5/C6 收尾）**：
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| C5e | `connection_dialog::services::network_layers::validate_network_node_layers`：保存网络档案**前**跑 `LayerPlan::validate`（双隧道/双代理/TLS 后还有转发/空 host/坏端口当场拒），接在 `DataSourceService::save_network_node` 写库之前（此前只校验字段，层序写反的档案能存进库、到建连才炸） | `rds-connection-dialog --lib` 99（+8）；反向验证（`seen_inject` 判断失效 → `chain_rejects_forward_after_tls` 红） |
+| C6b | `engine::services::connection_audit`：`ConnectionAuditEvent{Opened,Reopened,Closed,ConnectFailed}`，与 `audit.sql` 同表同通道（`target="audit.conn"`，不另建表）；接 `reconnect_connection` 成功/耗尽与 `close_connection`；close 路径**先读 ConnectionInfo 再 remove**（顺序写反则关闭事件永远丢）；开关只吃 `operation_record` 档 | `rds-engine --lib` 376（+6）；反向验证（`should_write` 改读 `writes_allow` → 2 红） |
+| C6c | `engine::services::audit_read`：三个桶（`audit.sql`/`audit.conn`/`tunnel_audit`）读成同一形状 `AuditEventView`；`fields_lookup` **同时兼容** JSON 对象（直写通道）与 `[[k,v],…]` 数组（tracing 通道）——实测的两种落库形状，不兼容则隧道事件解析出来没有 event；`AuditQuery::to_log_query` 把 target 钉死、分页夹到 500 | `rds-engine --lib` 386（+10）；反向验证（数组分支失效 → 隧道两条红） |
+| C6d | `SqlExecuteResult.audit: AuditMark{written, environment}` + `badge()`：结果侧能自己说"本条已记入审计 · 环境"，不回查日志库（避免 flush 竞态）；只有主执行路径填 `writes_allow()`，缓存命中/批处理如实 false | `rds-engine --lib` 389（+3）/ `rds-workbench --lib` 231；反向验证（`written` 门控失效 → 2 红） |
+| C7a+C7b | `ProjectPathSlot`（`Arc<RwLock<Option<String>>>`）+ `ProjectNetworkSshSource::new_shared` + `install_shared`（装配一次、槽留全局）+ `set_active_project_path`；app 在 `init_plugin_manager` **之前**注入（init 内部只在"已注入"时才把设施装进管理器） | `rds-workbench --lib` 234 / `cargo check -p rds-app`；反向验证两轮（`set` 空操作 → 2 红；不登记全局槽 → 1 红） |
+| C7c | 项目根变化的两个既有同步点（`view::lifecycle` 装配后 / `data_objects::collect` 面板重算时）并列调用 `sync_active_project_root`，与 `analysis_bases::sync` 同一时机 | `rds-workbench --lib` 235（+1）；反向验证（同步点不写槽 → 1 红） |
+
+至此 S 线在生产链路上闭环：启动装配一次 → 项目打开/切换更新路径槽 → 插件
+`host.ssh.open_tunnel` 解析到项目的网络档案、与数据库连接共用同一张隧道池
+（S5b），凭据全程留在宿主侧。
 
