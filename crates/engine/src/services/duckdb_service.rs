@@ -33,6 +33,20 @@ impl DuckDbService {
         Ok(())
     }
 
+    /// 运行时调整**临时目录溢写上限**（GB；`0` = 跟随磁盘 90%）——设置页 / 健康度面板走这里。
+    ///
+    /// 与 [`Self::apply_statement_timeout_ms`] 同一取舍：**没启动就顺手起实例**。
+    /// 理由是这个设置是实例级真值，落盘了却没应用，面板上就会出现「设置 4 GB、引擎还在
+    /// 跟随磁盘」的双真值；起实例的代价与内存上限那条一模一样（它也要 process 会话）。
+    pub fn apply_max_temp_size_gb(gb: u64) -> Result<(), CoreError> {
+        let instance = crate::duckdb::instance::instance().map_err(|error| {
+            CoreError::common(CommonError::General(format!("取分析实例失败: {error}")))
+        })?;
+        instance
+            .set_max_temp_size_gb(gb)
+            .map_err(|error| CoreError::common(CommonError::General(error)))
+    }
+
     /// 内存库可观测读数（上限 / 实际大小 / 临时表数）——转发到
     /// [`DuckDBManager::memory_stats`]。洞察工具栏的轮询采样走这里。
     pub fn memory_stats() -> Result<crate::duckdb::MemoryStats, CoreError> {

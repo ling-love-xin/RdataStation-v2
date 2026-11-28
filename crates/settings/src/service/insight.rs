@@ -42,6 +42,23 @@ fn notify_insight_statement_timeout(ms: i64) {
     }
 }
 
+/// 分析引擎临时目录溢写上限变更的副作用出口（装配层注册一次）。
+static INSIGHT_MAX_TEMP_SIZE_SINK: RwLock<Option<fn(i64)>> = RwLock::new(None);
+pub fn install_insight_max_temp_size_sink(sink: fn(i64)) {
+    if let Ok(mut guard) = INSIGHT_MAX_TEMP_SIZE_SINK.write() {
+        *guard = Some(sink);
+    }
+}
+fn notify_insight_max_temp_size(gb: i64) {
+    if let Some(sink) = INSIGHT_MAX_TEMP_SIZE_SINK
+        .read()
+        .ok()
+        .and_then(|guard| *guard)
+    {
+        sink(gb);
+    }
+}
+
 /// 本域 slot 的标量写入处理；返回 `false` 表示拒绝（值形态不符 / 复合值 / 无法解析）。
 pub(crate) fn apply_slot(
     slot: Slot,
@@ -91,6 +108,17 @@ pub(crate) fn apply_slot(
                 return false;
             }
             SettingsService::set_statement_timeout_ms(ms.round() as i64, cx);
+        }
+        Slot::InsightMaxTempSizeGb => {
+            let Some(gb) = value.as_number() else {
+                return false;
+            };
+            // 0 = 跟随磁盘（DuckDB 默认「可用空间 90%」）；其余只认 1–64 GB
+            // （页面只给预设档；手改坏时拒绝，不猜）。
+            if !(gb == 0.0 || (1.0..=64.0).contains(&gb)) {
+                return false;
+            }
+            SettingsService::set_max_temp_size_gb(gb.round() as i64, cx);
         }
         _ => return false,
     }
@@ -167,5 +195,21 @@ impl SettingsService {
         let settings = cx.global::<Settings>().clone();
         persist(&settings);
         notify_insight_statement_timeout(ms);
+    }
+    /// 临时目录溢写上限（GB；`0` = 跟随磁盘「可用空间 90%」，默认 0）。
+    pub fn max_temp_size_gb(cx: &App) -> i64 {
+        cx.global::<Settings>().insight.max_temp_size_gb
+    }
+    /// 设置并持久化溢写上限，并通知分析引擎即时应用（`SET/RESET max_temp_directory_size`）。
+    ///
+    /// 通知走 [`install_insight_max_temp_size_sink`] 注册的出口；没有出口时只落盘。
+    pub fn set_max_temp_size_gb(gb: i64, cx: &mut App) {
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.insight.max_temp_size_gb = gb;
+        }
+        let settings = cx.global::<Settings>().clone();
+        persist(&settings);
+        notify_insight_max_temp_size(gb);
     }
 }

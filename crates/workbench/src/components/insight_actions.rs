@@ -98,6 +98,13 @@ pub fn apply_insight_prefs(shared: &Shared, cx: &mut App) {
     ) {
         eprintln!("[insight] 语句超时应用失败: {e}");
     }
+    // 临时溢写上限（健康度面板同一真值）：装配时兜底对齐一次，避免「面板显示设置值、
+    // 引擎还在跟随磁盘」。同值幂等。
+    if let Err(e) = engine::services::duckdb_service::DuckDbService::apply_max_temp_size_gb(
+        settings::SettingsService::max_temp_size_gb(cx).max(0) as u64,
+    ) {
+        eprintln!("[insight] 临时溢写上限应用失败: {e}");
+    }
     let status_usage = settings::SettingsService::status_usage(cx);
     let work_set_limit = settings::SettingsService::work_set_limit(cx).max(0) as usize;
     let Some(panel) = shared
