@@ -365,3 +365,51 @@ async fn without_a_pool_each_connection_gets_its_own_tunnel() {
     );
     assert_eq!(handshakes.load(Ordering::SeqCst), 2);
 }
+
+fn now_plus(secs: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        + secs
+}
+
+/// S4：空闲回收只摘池条目 —— 已有连接照旧可用，下一条新连接重新握手。
+#[tokio::test]
+async fn idle_session_is_reaped_and_next_connection_handshakes_again() {
+    let echo_port = spawn_echo_server().await;
+    let (ssh_port, handshakes) = spawn_ssh_server("pw-ok").await;
+    let pool = TunnelPool::new();
+    let method = Some(ConnectionMethod::Ssh(ssh_config(ssh_port, echo_port, "pw-ok")));
+    let url = "postgres://app@db.internal:5432/app";
+
+    let (_, first) = apply_network_method(url, &method, "G_one", "postgres_native", Some(&pool))
+        .await
+        .expect("首条连接");
+    assert_eq!(handshakes.load(Ordering::SeqCst), 1);
+    assert_eq!(roundtrip(first[0].port(), b"alpha").await, b"alpha".to_vec());
+
+    let stats = pool.reap_idle(now_plus(601), 600);
+    assert_eq!(stats.forwards, 1, "转发条目应到期被摘");
+    assert_eq!(stats.sessions, 1, "会话条目应到期被摘");
+    assert_eq!(pool.session_count(), 0, "会话池应已自清");
+    assert_eq!(
+        roundtrip(first[0].port(), b"beta").await,
+        b"beta".to_vec(),
+        "摘池条目不能断掉已有连接"
+    );
+
+    drop(first);
+    let (_, again) = apply_network_method(url, &method, "G_two", "postgres_native", Some(&pool))
+        .await
+        .expect("回收后的新连接");
+    assert_eq!(
+        handshakes.load(Ordering::SeqCst),
+        2,
+        "空闲回收后新连接必须重新握手"
+    );
+    assert_eq!(
+        roundtrip(again[0].port(), b"gamma").await,
+        b"gamma".to_vec()
+    );
+}

@@ -114,6 +114,9 @@ pub struct ConnectionManager {
     /// 与 `tunnels` 同生命周期：注册表按**连接**记账（谁欠着一条隧道），池按**坐标**共享
     /// （谁还能复用这条隧道）。两者必须挂在同一个管理器上，否则跨窗口复用会失效。
     tunnel_pool: connection::chain::TunnelPool,
+    /// 隧道空闲回收任务（S4）：每 [`TUNNEL_REAP_INTERVAL`] 摘一次超过
+    /// [`TUNNEL_IDLE_SECS`] 未复用的池条目；`None` = 创建时不在 tokio runtime 内。
+    tunnel_reaper: Option<tokio::task::JoinHandle<()>>,
     /// 取消令牌映射：**按请求登记**，不是按连接。
     ///
     /// 旧实现是 `HashMap<ConnId, Token>`，有两个真实缺陷：
@@ -164,6 +167,12 @@ impl ActiveTransaction {
 impl ConnectionManager {
     /// 创建新的连接管理器
     pub fn new() -> Self {
+        let tunnel_pool = connection::chain::TunnelPool::new();
+        // S4：空闲回收任务。只摘池条目（停止复用），不强断已有连接；
+        // 无 tokio runtime 的调用点（同步测试）跳过，不 panic。
+        let tunnel_reaper = tokio::runtime::Handle::try_current()
+            .ok()
+            .map(|handle| handle.spawn(reap_tunnels_forever(tunnel_pool.clone())));
         Self {
             connections: tokio::sync::RwLock::new(HashMap::new()),
             connection_info: tokio::sync::RwLock::new(HashMap::new()),
@@ -171,7 +180,8 @@ impl ConnectionManager {
             last_access: tokio::sync::RwLock::new(HashMap::new()),
             active_conn_id: tokio::sync::RwLock::new(None),
             tunnels: connection::chain::TunnelRegistry::new(),
-            tunnel_pool: connection::chain::TunnelPool::new(),
+            tunnel_pool,
+            tunnel_reaper,
             cancel_tokens: tokio::sync::RwLock::new(HashMap::new()),
             request_seq: std::sync::atomic::AtomicU64::new(0),
             transactions: tokio::sync::Mutex::new(HashMap::new()),
@@ -947,9 +957,48 @@ impl ConnectionManager {
     }
 }
 
+impl Drop for ConnectionManager {
+    fn drop(&mut self) {
+        if let Some(task) = self.tunnel_reaper.take() {
+            task.abort();
+        }
+    }
+}
+
 impl Default for ConnectionManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 隧道空闲回收的检查周期（S4）。
+const TUNNEL_REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 隧道/会话空闲多久后不再复用（S4）。
+///
+/// 与插件 `host.ssh_tunnel` 的 `idle_secs` 默认（600s）同口径：一半是"复用窗口"，
+/// 超时只停止复用，已有连接不受影响。
+const TUNNEL_IDLE_SECS: u64 = 600;
+
+/// 周期性摘除空闲隧道/会话池条目（S4）。
+async fn reap_tunnels_forever(pool: connection::chain::TunnelPool) {
+    let mut tick = tokio::time::interval(TUNNEL_REAP_INTERVAL);
+    // interval 的第一次 tick 立即就绪：跳过，避免启动瞬间就扫一遍空池
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let stats = pool.reap_idle(now, TUNNEL_IDLE_SECS);
+        if stats.forwards > 0 || stats.sessions > 0 {
+            tracing::info!(
+                forwards = stats.forwards,
+                sessions = stats.sessions,
+                "隧道空闲回收：已摘除池条目（已有连接不受影响）"
+            );
+        }
     }
 }
 

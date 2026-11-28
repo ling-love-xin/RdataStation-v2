@@ -8,6 +8,7 @@
 //! 网络配置读取（network_store 等，依赖 engine）留在调用方（workbench）。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use shared::error::{ConnectionError, CoreError};
@@ -42,6 +43,8 @@ struct TunnelLeaseInner {
     /// 该转发所属的 SSH 会话（S3d）：转发活着时会话不能被提前关。
     /// `None` = 非 SSH 转发（代理隧道 / 链式跳 / 未共享）。
     _session: Option<Arc<SharedSshSession>>,
+    /// 最后一次被池取用的时刻（unix 秒）。S4 空闲回收只看这个，不看端口是否有连接。
+    last_used: AtomicU64,
     /// 放在 Arc 内部：只有全部租约引用都消失，才真正关闭本地端口与后台任务。
     _guard: TunnelGuard,
 }
@@ -121,6 +124,7 @@ impl TunnelLease {
                 label: guard.label().to_string(),
                 share,
                 _session: session,
+                last_used: AtomicU64::new(now_secs()),
                 _guard: guard,
             }),
         }
@@ -147,6 +151,11 @@ impl TunnelLease {
     /// 当前这条隧道的租约引用数（独占时恒为 1）。
     pub fn ref_count(&self) -> usize {
         Arc::strong_count(&self.inner)
+    }
+
+    /// 该租约最后一次被池取用的时刻（unix 秒），供空闲回收使用。
+    pub fn last_used(&self) -> u64 {
+        self.inner.last_used.load(Ordering::Relaxed)
     }
 }
 
@@ -197,6 +206,7 @@ pub struct SharedSshSession {
     key: SessionKey,
     handle: SshSessionHandle,
     share: Option<SessionShareSlot>,
+    last_used: AtomicU64,
 }
 
 struct SessionShareSlot {
@@ -223,6 +233,7 @@ impl SharedSshSession {
                 pool: pool.clone(),
                 key,
             }),
+            last_used: AtomicU64::new(now_secs()),
         });
         pool.publish_session(session.key.clone(), &session);
         session
@@ -232,10 +243,30 @@ impl SharedSshSession {
         &self.key
     }
 
+    /// 该会话最后一次被池取用的时刻（unix 秒），供空闲回收使用。
+    pub fn last_used(&self) -> u64 {
+        self.last_used.load(Ordering::Relaxed)
+    }
+
     /// 在本会话上开一条本地转发（不再握手）。
     pub async fn open_forward(&self, ssh_config: &SshConfig) -> Result<TunnelGuard, CoreError> {
         open_ssh_forward(&self.handle, ssh_config).await
     }
+}
+
+/// 空闲回收结果（S4）：本次摘掉了多少条转发条目 / 会话条目。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReapStats {
+    pub forwards: usize,
+    pub sessions: usize,
+}
+
+/// 当前 unix 秒（回收的时间基准；测试可注入自己的 `now`）。
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// 共享隧道池（S3）：key → 隧道的**弱引用**。
@@ -261,7 +292,10 @@ impl TunnelPool {
     pub fn acquire(&self, key: &TunnelShareKey) -> Option<TunnelLease> {
         let mut entries = self.lock();
         match entries.get(key).and_then(Weak::upgrade) {
-            Some(inner) => Some(TunnelLease { inner }),
+            Some(inner) => {
+                inner.last_used.store(now_secs(), Ordering::Relaxed);
+                Some(TunnelLease { inner })
+            }
             None => {
                 entries.remove(key);
                 None
@@ -299,7 +333,10 @@ impl TunnelPool {
     pub fn acquire_session(&self, key: &SessionKey) -> Option<Arc<SharedSshSession>> {
         let mut sessions = self.lock_sessions();
         match sessions.get(key).and_then(Weak::upgrade) {
-            Some(session) => Some(session),
+            Some(session) => {
+                session.last_used.store(now_secs(), Ordering::Relaxed);
+                Some(session)
+            }
             None => {
                 sessions.remove(key);
                 None
@@ -324,6 +361,50 @@ impl TunnelPool {
     /// 在册会话数（可能含尚未清理的死条目，`acquire_session` 会清理）。
     pub fn session_count(&self) -> usize {
         self.lock_sessions().len()
+    }
+
+    /// 摘掉超过 `idle_secs` 未被取用的池条目（转发、会话各扫一遍）。
+    ///
+    /// **只停止复用，不强杀连接**：条目是弱引用，摘掉不会 drop 任何租约/守卫，
+    /// 现有连接照旧可用；下一条**新**连接会重新建会话与转发（会话失效策略另行拍板）。
+    /// `now` 由调用方传入（unix 秒），便于测试注入。
+    pub fn reap_idle(&self, now: u64, idle_secs: u64) -> ReapStats {
+        let mut forwards = 0usize;
+        {
+            let mut entries = self.lock();
+            entries.retain(|_, weak| {
+                let Some(inner) = weak.upgrade() else {
+                    return false;
+                };
+                let keep =
+                    now.saturating_sub(inner.last_used.load(Ordering::Relaxed)) < idle_secs;
+                if !keep {
+                    forwards += 1;
+                }
+                keep
+            });
+        }
+
+        let mut sessions = 0usize;
+        {
+            let mut session_map = self.lock_sessions();
+            session_map.retain(|_, weak| {
+                let Some(session) = weak.upgrade() else {
+                    return false;
+                };
+                let keep = now.saturating_sub(session.last_used.load(Ordering::Relaxed))
+                    < idle_secs;
+                if !keep {
+                    sessions += 1;
+                }
+                keep
+            });
+        }
+
+        ReapStats {
+            forwards,
+            sessions,
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TunnelShareKey, Weak<TunnelLeaseInner>>> {
@@ -1285,5 +1366,53 @@ mod tests {
             .expect("chain");
         assert_eq!(url, "postgres://h:5432/db");
         assert!(guards.is_empty(), "no_proxy 命中应跳过代理跳，不产生隧道");
+    }
+
+    fn ssh_cfg(remote_port: u16) -> SshConfig {
+        SshConfig {
+            host: "jump.example.com".to_string(),
+            port: 22,
+            username: "ops".to_string(),
+            auth: crate::config::SshAuth::Password {
+                password: "pw-ok".to_string(),
+            },
+            remote_host: "127.0.0.1".to_string(),
+            remote_port,
+            local_port: 0,
+            timeout_secs: 10,
+            host_key_check: crate::known_hosts::HostKeyCheck::AllowUnknown,
+        }
+    }
+
+    /// S4：空闲条目被摘除 —— 只停复用，不强杀已有租约。
+    #[tokio::test]
+    async fn reap_idle_removes_stale_entries_without_killing_leases() {
+        let pool = TunnelPool::new();
+        let key = TunnelShareKey::for_ssh(&ssh_cfg(5432), None).expect("凭据可标识");
+        let lease = TunnelLease::new_shared(dummy_guard("stale"), &pool, key.clone());
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool.session_count(), 0, "未建会话时只有转发池");
+
+        // 未到期：保留
+        let stats = pool.reap_idle(now_secs(), 600);
+        assert_eq!(stats, ReapStats::default());
+        assert_eq!(pool.len(), 1);
+
+        // 取用会刷新时间戳：刚取过的条目不算空闲
+        let taken = pool.acquire(&key).expect("条目应能被取到");
+        let stats = pool.reap_idle(now_secs() + 300, 600);
+        assert_eq!(stats, ReapStats::default(), "刚被取用过的条目不能算空闲");
+        drop(taken);
+
+        // 到期：摘除池条目
+        let stats = pool.reap_idle(now_secs() + 601, 600);
+        assert_eq!(stats.forwards, 1);
+        assert!(pool.is_empty(), "到期条目必须摘除");
+        assert!(pool.acquire(&key).is_none(), "摘除后不再复用");
+
+        // 已有租约不受影响（守卫没有被提前 drop）
+        assert_eq!(lease.port(), 0);
+        assert_eq!(lease.label(), "stale");
+        assert_eq!(lease.ref_count(), 1);
     }
 }
