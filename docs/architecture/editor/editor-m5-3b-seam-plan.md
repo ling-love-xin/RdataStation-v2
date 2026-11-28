@@ -68,10 +68,31 @@ pub trait EditorGateway {
 | --- | --- | --- |
 | **b1**（已完成） | 插座 + 契约 + 6 条单元测试（`Shared` 装/取/替换、克隆共享、`panel` 只认已知钥匙、`DocKey` 比较、对象安全） | `cargo check -p rds-workbench` 通过；`cargo test -p rds-workbench --lib editor_seam` 6 passed |
 | **b2**（已完成，`2d4db7ff`） | `rds-app` 实现 `AppEditorGateway`：持 `EditorAdapter`（M5-2）+ 文档→`Entity<EditorView>` 表；`open_*` 落 adapter，`panel()` 返回捕获实体的闭包 | 6 条窗口级测试：打开给钥匙与活动指针 / 空查询复用同一钥匙 / 文件只读位如实上报 / 追加只按需补换行 / 关闭摘文档与面板 / 未知钥匙不给面板且关闭回错；反证（文件只读位改成恒 false → 单红） |
-| b3 | 逐类替换（顺序 F → D → E → A → C → B）：每类一次 commit，替换后 workbench 旧引用递减且 `cargo test -p rds-workbench -j 1` 保持绿 | 每类替换前后 `editor::` 行数记录在台账；测试数不减 |
+| b3 | 逐类替换（**修正顺序 C → A → D → B → tests**，见 §3.1）：每批一次 commit，替换后 workbench 旧引用递减且 `cargo test -p rds-workbench -j 1` 保持绿 | 每类替换前后 `editor::` 行数记录在台账；测试数不减 |
 | b4 | `crates/workbench/Cargo.toml` 摘掉 `editor` 依赖；门禁 ② 增加「workbench 不得依赖旧 editor」断言 | `cargo tree -p rds-workbench` 无 `rds-editor`；`tools/editor-gates.ps1` 8/8（含新断言则 9/9） |
 
-顺序理由：F/D/E 是纯类型与 I/O，风险最低；A 是数据面，牵动草稿箱与未保存拦截；C 是 16 个端口实现，需要 `Ports` 落地（M5-1/M5-2 已备）；**B 排最后**，因为 `HistoryView`、命令监听、面板挂载在新 UI 里尚无对应物（M4 只落了 `quick_open` 的数据面），必须先由 M5 后续增量补齐，否则 b4 无法摘依赖。
+顺序理由（**2026-11-28 b2 后实测修正，见 §3.1**）：原顺序 F→D→E→A→C→B 是按"类型先于实现"拟的，实测不成立——F/E 两类在 `crates/workbench/src` 是 **0 行**，全部落在 tests 的真库执行套件里；src 侧剩下的 A/C/B/D 又全部以新 `Ports`、新数据面与新面板为前提。修正为 **C → A → D → B → tests（含原 F/E 类）**。
+
+## 3.1 实测修正（2026-11-28，b2 收口后）
+
+`crates/workbench` 对旧 `editor` 的引用按符号聚类（src 95 行 / 16 文件；tests 61 行 / 9 文件）：
+
+| 类 | 实测内容 | src | tests |
+| --- | --- | --- | --- |
+| A 数据面 | `shared::EditorShared` 7、`model::{DocumentId,EditorMode,ReadOnly}` 11、`shared::{AnalyzeResultSetRequest,InsightColumnRequest,PersistResultSetRequest,MaterializedResultSetNotice}` 4、`store::ResultEntry` 1 | 23 行 | 少量 |
+| B 宿主 UI | `view::host::*`（`EditorHostPanel` / 事件 / `request_close_document` / `close_document_*` / `save_sessions_for` / `request_save_as`）19、`view::history::HistoryView` 3、`commands::{OpenDocument,CloseDocument,SaveDocumentAs}` 3、`view::dialogs` 1、`quick_open::model` 1、`EditorPanel` 1 | 28 行 | 1 行（`a11y_roles` / `ui_contract`） |
+| C 端口装配 | `ports::*` 16 项 re-export（`services/mod.rs`）+ `result_service` + `host::{EditorHost,FederatedSourcePort}` | 20 行 | 依赖 `services::editor_*::attach` |
+| D 文档 I/O 与会话 | `persist::{load,open_file,open_file_read_only}` 5、`mode::resolve_mode` 1、`service::OpenRequest` 5 | 11 行 | 少量 |
+| **E 执行类型常量** | `execution::{SEGMENT_ROWS,RunOptions,ExecTarget,ResultPlacement,SourceAction,TxAction,TxSnapshot,batch_target}` | **0 行** | `editor_exec_real.rs` 30、`federation_sources.rs` 2、`oracle_federation.rs` 2、`insight_editor_entry.rs` 3 |
+| **F 脚本类型** | `env::{ScriptRequest,ScriptNote}` | **0 行** | `editor_exec_real.rs` 6 |
+
+结论与顺序修正理由：
+
+1. **F/E 不是"先换类型"的一步**：新 model/css 里没有 `ResultPlacement` / `RunOptions` / `TxAction` / `ScriptRequest` 对应物（`ResultPlacement` 的语义今天还没落进新结果通道）。这些引用只出现在以旧执行端口为被测对象的真库集成套件（`editor_exec_real.rs` 1604 行 / 3 条 test，另有 3 个联邦套件各 2–3 行），**要么等新执行通道与结果交付落地后改写，要么删掉**；删掉即违背 b3 判据"测试数不减"。
+2. **src 侧没有可独立替换的类别**：A 类要新数据面（文档清单 / 结果条目）、C 类要 16 个端口实现 + 生产装配、B 类要新面板挂载与命令监听、D 类要 `persist`/`mode` 的新家。四类都指向同一前提——**`Ports` 落地并且 gateway 真的装进 `main.rs`**。
+3. 因此下一步不是 F，而是 **C 类的第一批真端口**（可独立验证、不需要结果通道）：`project` / `files` / `connections` / `metadata` 四口先接真实数据源，随后 `WorkbenchView::shared()` + `main.rs` 注入，让插座在真实运行时插上；A/D/B 与 tests 改造排在其后。
+
+**未决（原第 2 条作废，换成真问题）**：`editor_exec_real.rs` 这类"真库执行回归"在新栈里归谁——① 新执行通道落地后改写成走 `EditorGateway` + 新结果通道（保覆盖，成本高）；② 随旧 crate 一起退役，真库覆盖记入 M7 待补清单（成本低，覆盖缺口要写进台账）。
 
 ## 4. 仍未决（写进台账，不在这里猜）
 

@@ -8,7 +8,7 @@
 - 任务完成率：**45 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
 - 当前阶段：**M5 进行中（M5-1、M5-2 完成；M5-3 拆为 5-3a / 5-3b，5-3a、5-3b-1、5-3b-2 完成）**
-- 下一个任务：M5-3b-3（逐类替换工作台对旧 crate 的 156 处引用：F 执行类型常量 → D 文档 I/O 与会话 → E …；生产注入点仍在 `main.rs` 待 C 类 `Ports` 落地）
+- 下一个任务：M5-3b-3（**顺序已按实测修正为 C → A → D → B → tests**，见 `editor-m5-3b-seam-plan.md` §3.1）：先落 C 类第一批真端口（`project` / `files` / `connections` / `metadata`）并把 gateway 注入 `main.rs`
 
 ## 任务台账
 
@@ -218,3 +218,4 @@
 | 2026-11-28 | b1 落地的接缝八方法签名（`open_query(sql, run, window, cx)` / `open_file(path, window, cx)` / `close(key, cx)`） | b2 按真实调用改为 `open_query(..., conn: Option<&str>, ...)` / `open_file(..., read_only: bool, ...)` / `close(...) -> Result<(), String>` | b1 只按"外壳要说的三件事"拟签名，写实现时才发现：没有 `conn` 就没法绑连接（导航「查看数据」要带连接）、没有只读位就没法表达项目只读、`close` 不回因就没法把"未保存不许关"交给工作台显示 | 改的是**未使用**的接缝方法（工作台还没调），不是行为变更；`FakeGateway` 与 6 条插座测试同步改签名，`cargo test -p rds-workbench --lib` 仍 234 passed |
 | 2026-11-28 | M5-2 的 `OpenRequest` 只有 `kind + conn`，`DocView` 无只读位 | 增 `read_only` 字段 + `OpenRequest::read_only(bool)` + `DocView.read_only` + `EditorAdapter::read_only(id)` | 旧实现里"项目只读地打开文件"是 `open_in_editor_with(path, ReadOnly, ...)` 的入参；接缝要如实上报 `DocumentFace.read_only`，适配器就必须记住这一位，否则工作台只能把只读文件当可写 | 只对 `OpenKind::File` 生效（查询/新建文档的只读语义由绑定决定）；`editor_adapter` 15 条测试未改即绿，新增的只读断言在 `tests/editor_gateway.rs` |
 | 2026-11-28 | `crates/app` 原本只有 `paths` 一项 dev-dependency（无窗口级测试） | 增 `gpui-kit = { workspace = true, features = ["test-support"] }`（仅测试构建） | 接缝实现要真建 `Entity<EditorView>`，`#[gpui_kit::test]` + `add_window_view` 必须 `test-support`；产品二进制不启用该 feature | 与 `crates/workbench/Cargo.toml` 同一写法；`cargo test -p rds-app` 36 passed，`cargo check -p rds-app` 无新增 feature 泄漏 |
+| 2026-11-28 | 迁移计划 b3 的顺序写作 F → D → E → A → C → B（"类型与 I/O 先做，风险最低"） | 实测后修正为 **C → A → D → B → tests** | 按符号聚类后发现：F（`env::{ScriptRequest,ScriptNote}`）与 E（`execution::{SEGMENT_ROWS,RunOptions,ExecTarget,ResultPlacement,…}`）在 `crates/workbench/src` 是 **0 行**，全部只出现在 tests 的真库执行套件（`editor_exec_real.rs` 1604 行 / 3 条 test + 3 个联邦套件各 2–3 行）；而 src 剩下的 A/B/C/D 四类共同前提都是"`Ports` 落地 + gateway 真装进 `main.rs`"，没有可独立先做的类别 | 新 model/契约里根本没有 `ResultPlacement`/`RunOptions`/`TxAction`/`ScriptRequest` 对应物（结果通道未落），所以"先换类型"无处可换；`editor_exec_real.rs` 这类真库回归要么等新执行通道落地后改写、要么退役（后者违背 b3"测试数不减"，需单独拍板）。修正表落 `editor-m5-3b-seam-plan.md` §3.1，原文与顺序理由一并改写 |
