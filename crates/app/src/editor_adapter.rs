@@ -183,6 +183,8 @@ pub enum SaveError {
     Unknown(DocumentId),
     /// 只读文档（存档本体 / 项目只读）不做落盘：要留副本请先取得写权
     ReadOnly,
+    /// 这份文档还没有路径（新建查询 / 未命名草稿）：要先"另存为"给它一个落点
+    NoPath,
     /// 落盘失败（权限 / 目录不存在 / 编码）
     Write(ContractError),
     /// 落盘成功但元数据登记失败（`DocumentStore` 不认识这份文档）
@@ -194,6 +196,7 @@ impl fmt::Display for SaveError {
         match self {
             SaveError::Unknown(id) => write!(f, "文档未打开: {id}"),
             SaveError::ReadOnly => write!(f, "这份文档是只读的，不能直接保存；先取得写权再存"),
+            SaveError::NoPath => write!(f, "这份文档还没有落点，先「另存为」给它一个文件"),
             SaveError::Write(error) => write!(f, "保存失败：{error}"),
             SaveError::Store(error) => write!(f, "保存后登记失败：{error}"),
         }
@@ -432,6 +435,32 @@ impl EditorAdapter {
             }
         }
         self.store.mark_saved(id).map_err(SaveError::Store)
+    }
+
+    /// 普通保存（`ctrl-s`）：写回文档**当前**路径，不换路径、不换标题。
+    ///
+    /// 与 [`Self::save_as`] 的分工：`save_as` 负责"给它一个新落点"（换路径 + 换规格 + 换标题），
+    /// 这里只管"覆盖原文件"。没有路径（新建查询 / 未命名草稿）→ [`SaveError::NoPath`]，
+    /// 由调用方引导去另存为，而不是替它猜一个文件名。
+    ///
+    /// 返回落盘用的路径：上层拿它做提示（"已保存到 …"）与后续属性面板刷新。
+    pub fn save(&mut self, id: &DocumentId, body: &str) -> Result<PathBuf, SaveError> {
+        let Some(view) = self.views.get(id) else {
+            return Err(SaveError::Unknown(id.clone()));
+        };
+        if view.read_only {
+            return Err(SaveError::ReadOnly);
+        }
+        let Some(path) = self.store.get(id).and_then(|doc| doc.path().cloned()) else {
+            return Err(SaveError::NoPath);
+        };
+        let target = path.display().to_string();
+        self.ports
+            .file
+            .write(&target, body)
+            .map_err(SaveError::Write)?;
+        self.store.mark_saved(id).map_err(SaveError::Store)?;
+        Ok(path)
     }
 
     fn open_query(

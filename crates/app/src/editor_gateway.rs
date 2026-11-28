@@ -335,6 +335,28 @@ impl EditorGateway for AppEditorGateway {
         Ok(())
     }
 
+    /// 普通保存：文本取自面板（正在编辑的那份），落盘与清脏归适配器。
+    ///
+    /// 与 `save_as` 同一条脏标翻回路径：成功后视图的"未保存"必须在同帧消失，
+    /// 否则用户看着脏标还在、下一次 `close` 又被拒。
+    fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, String> {
+        let body = self
+            .text_of(key, cx)
+            .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
+        let path = self
+            .adapter
+            .borrow_mut()
+            .save(&id_of(key), &body)
+            .map_err(|error| error.to_string())?;
+        if let Some(entity) = self.views.borrow().get(&id_of(key)).cloned() {
+            entity.update(cx, |view, view_cx| {
+                view.set_dirty(false);
+                view_cx.notify();
+            });
+        }
+        Ok(path)
+    }
+
     fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {
         let id = id_of(key);
         let dirty = self

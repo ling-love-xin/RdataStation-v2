@@ -150,6 +150,12 @@ pub trait EditorGateway {
     /// `Err(原因)` = 文档没打开 / 只读文档不许写 / 落盘失败（均为可直接展示的中文串）。
     fn save_as(&self, key: &DocKey, path: &Path, cx: &mut App) -> Result<(), String>;
 
+    /// 普通保存（`ctrl-s`）：写回文档当前路径，不换路径也不换标题。
+    ///
+    /// 成功返回落盘路径（供状态栏提示与"已保存"回声）；`Err(原因)` 里有一类是"这份文档还没有
+    /// 落点"，那种情况调用方应改走 [`Self::save_as`]，而不是把它当失败丢掉。
+    fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, String>;
+
     /// 关闭某个文档。
     ///
     /// `Err(原因)` = 拒绝关闭（未保存改动等），工作台据此不关 tab、把原因显示出来；
@@ -314,6 +320,18 @@ mod tests {
             }
             self.log(&format!("save_as:{}:{}", key.as_str(), path.display()));
             Ok(())
+        }
+
+        fn save(
+            &self,
+            key: &DocKey,
+            _cx: &mut App,
+        ) -> Result<std::path::PathBuf, String> {
+            if !self.documents.iter().any(|face| &face.key == key) {
+                return Err(format!("没有这份文档：{}", key.as_str()));
+            }
+            self.log(&format!("save:{}", key.as_str()));
+            Ok(std::path::PathBuf::from(format!("{}.sql", key.as_str())))
         }
 
         fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {

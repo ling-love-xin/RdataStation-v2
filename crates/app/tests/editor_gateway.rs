@@ -562,7 +562,75 @@ fn save_as_cleans_both_the_store_and_the_view(cx: &mut TestAppContext) {
 
     assert!(!gateway.documents()[0].dirty, "存过后 store 不得仍是脏的");
     assert!(
-        cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()) == false,
+        !cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()),
         "视图快照也必须翻回洁净"
     );
 }
+
+/// 普通保存：写回文档**当前**路径（不换路径、不换标题），两侧脏标同帧翻回，随后关得掉
+#[gpui_kit::test]
+fn save_writes_back_the_current_path_and_cleans_both_sides(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    // 打开的是有路径的文件（不是查询），所以"保存"有落点
+    let opened = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            .expect("打开文件")
+    });
+    let key = opened.key.clone();
+
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let state = view.read(cx).body().read(cx).state().clone();
+        state.update(cx, |state, state_cx| state.insert("-- tweak\n", window, state_cx));
+    });
+    assert!(gateway.documents()[0].dirty, "改动后应是脏的");
+
+    let saved = cx
+        .update(|_, cx| gateway.save(&key, cx))
+        .expect("有路径的文档应可直接保存");
+    assert_eq!(saved, PathBuf::from("D:/proj/a.sql"), "保存不得换路径");
+
+    let writes = file.writes.lock().map(|w| w.clone()).unwrap_or_default();
+    assert_eq!(writes.len(), 1, "应当只落盘一次");
+    assert!(writes[0].1.contains("-- tweak"), "写出的应是编辑后的文本");
+
+    assert!(!gateway.documents()[0].dirty, "存过后 store 不得仍是脏的");
+    assert!(
+        !cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()),
+        "视图快照也必须翻回洁净"
+    );
+
+    cx.update(|_, cx| gateway.close(&key, cx))
+        .expect("保存之后应当能关掉（脏拒绝已解除）");
+}
+
+/// 没有落点的文档（新建查询）：保存要明确说"先另存为"，不能替它猜文件名
+#[gpui_kit::test]
+fn saving_a_pathless_document_asks_for_save_as(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let state = view.read(cx).body().read(cx).state().clone();
+        state.update(cx, |state, state_cx| state.insert("x", window, state_cx));
+    });
+
+    let error = cx
+        .update(|_, cx| gateway.save(&key, cx))
+        .expect_err("查询没有路径，保存必须被拒");
+    assert!(
+        error.contains("另存为"),
+        "拒绝理由要指向另存为，实际：{error}"
+    );
+}
+
