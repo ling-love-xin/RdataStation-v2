@@ -639,10 +639,48 @@ impl ConnectionManager {
     /// 如果连接存在并关闭成功返回 true，否则返回 false
     pub async fn close_connection(&self, conn_id: &ConnId) -> bool {
         if self.has_connection(conn_id).await {
+            // 审计开关要先从 info 读出来——`remove_connection` 会连带删掉 info，
+            // 之后就读不到 `advanced_options` 了（顺序写反 = 关闭事件永远丢）。
+            let info = self.get_connection_info(conn_id).await;
             self.remove_connection(conn_id).await;
+            Self::audit_connection_event_with(
+                info.as_ref(),
+                conn_id,
+                crate::services::connection_audit::ConnectionAuditEvent::Closed,
+            );
             true
         } else {
             false
+        }
+    }
+
+    /// 连接级审计（C6b）：只有 `operation_record` 档开着才写。
+    ///
+    /// 开关来源 = 连接自己的 `advanced_options.audit`（**不**回落到环境策略布尔：
+    /// 这里拿不到环境解析结果，按"未显式配置 = 不写"处理，保证升级不改变现网日志量）。
+    async fn audit_connection_event(
+        &self,
+        conn_id: &ConnId,
+        event: crate::services::connection_audit::ConnectionAuditEvent,
+    ) {
+        let info = self.get_connection_info(conn_id).await;
+        Self::audit_connection_event_with(info.as_ref(), conn_id, event);
+    }
+
+    fn audit_connection_event_with(
+        info: Option<&ConnectionInfo>,
+        conn_id: &ConnId,
+        event: crate::services::connection_audit::ConnectionAuditEvent,
+    ) {
+        let Some(info) = info else {
+            return;
+        };
+        let toggles = crate::services::policy_guard::AuditToggles::from_advanced_options(
+            info.advanced_options.as_deref(),
+            false,
+        );
+        if event.should_write(toggles) {
+            event.emit(conn_id);
         }
     }
 
@@ -867,12 +905,21 @@ impl ConnectionManager {
                 Ok(db) => {
                     let mut connections = self.connections.write().await;
                     connections.insert(conn_id.clone(), db.clone());
+                    drop(connections);
                     info!(
                         conn_id = %conn_id,
                         driver = %driver_id,
                         attempt = attempt + 1,
                         "Connection re-established"
                     );
+                    self.audit_connection_event(
+                        conn_id,
+                        crate::services::connection_audit::ConnectionAuditEvent::Reopened {
+                            attempts: attempt + 1,
+                            driver: driver_id.clone(),
+                        },
+                    )
+                    .await;
                     return Ok(db);
                 }
                 Err(e) if attempt < max_retries => {
@@ -895,6 +942,14 @@ impl ConnectionManager {
                         error = %e,
                         "All reconnect attempts exhausted"
                     );
+                    self.audit_connection_event(
+                        conn_id,
+                        crate::services::connection_audit::ConnectionAuditEvent::ConnectFailed {
+                            attempts: attempt + 1,
+                            driver: driver_id.clone(),
+                        },
+                    )
+                    .await;
                     return Err(e);
                 }
             }
