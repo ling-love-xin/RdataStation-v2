@@ -5,22 +5,30 @@
 // （命令入口）的事。`EditorBody` 只回答"正文怎么长出来"。
 
 pub mod colsel;
+pub mod completion;
 pub mod decorations;
+pub mod diagnostics;
 pub mod edit_commands;
 pub mod fold;
 pub mod highlight;
+pub mod hover;
 pub mod inlay;
+pub mod signature;
 
 pub use colsel::{is_multi_line, normalize_offsets, BlockSelect};
+pub use completion::{build as build_completion, CompletionView, Item as CompletionViewItem, Match};
 pub use decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, OutOfOrder, ORDER,
 };
+pub use diagnostics::{at as diag_at, normalize as normalize_diags, Diag, Summary as DiagSummary};
 pub use edit_commands::{allowed, comment_plan, KernelAction, Refusal, Route, TextAction};
+pub use hover::{from_markdown as hover_content, Block as HoverBlock, HoverContent};
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{
     plan_spans, sql_spans, Dialect, LexHighlighter, Span, TokenClass, HIGHLIGHT_MAX_BYTES,
 };
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
+pub use signature::{from_help as signature_help, ParamSegment, SignatureHelpView, SignatureView};
 
 use std::rc::Rc;
 
