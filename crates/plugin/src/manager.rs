@@ -559,6 +559,16 @@ impl PluginManager {
         self.ssh_tunnel.read().ok().and_then(|slot| slot.clone())
     }
 
+    /// 装配隧道设施（`Arc` 形态；`init_plugin_manager` 从全局 [`SSH_TUNNEL`] 取到后调用）。
+    ///
+    /// 与 `with_ssh_tunnel(self)` 的区别：这里不消费 `self`，因为装配方拿到的是
+    /// `Arc<PluginManager>`（`PLUGIN_MANAGER` 单例）。幂等覆盖语义相同。
+    pub fn set_ssh_tunnel(&self, tunnel: Arc<dyn crate::sidecar::host::HostSshTunnel>) {
+        if let Ok(mut slot) = self.ssh_tunnel.write() {
+            *slot = Some(tunnel);
+        }
+    }
+
     /// 添加插件发现目录
     pub fn add_plugin_dir(&self, path: PathBuf) {
         if let Ok(mut dirs) = self.plugin_dirs.write() {
@@ -2389,6 +2399,24 @@ pub static PLUGIN_MANAGER: OnceLock<Arc<PluginManager>> = OnceLock::new();
 /// 插件面板的事件回调在后台 executor 里 `handle.block_on(...)` 执行（不阻塞 UI）。
 pub static PLUGIN_RUNTIME_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
+/// 全局隧道设施（S5）：装配方（app / workbench）在 `init_plugin_manager` **之前**
+/// 调用 [`set_ssh_tunnel`] 注入；未注入时 `host.ssh.*` 对插件如实 `Unsupported`。
+///
+/// 用全局单例而不是 `init_plugin_manager` 的入参，是因为装配方拿到的 `PluginManager`
+/// 是 `OnceLock` 里的同一个实例，参数式注入会逼调用方先构造再 set——多一步且容易
+/// 漏掉（漏了就是"插件说宿主没接"这种最难查的静默降级）。
+pub static SSH_TUNNEL: OnceLock<Arc<dyn crate::sidecar::host::HostSshTunnel>> = OnceLock::new();
+
+/// 注入隧道设施（重复注入忽略：第一次生效，与 `PLUGIN_RUNTIME_HANDLE` 同口径）。
+pub fn set_ssh_tunnel(tunnel: Arc<dyn crate::sidecar::host::HostSshTunnel>) {
+    let _ = SSH_TUNNEL.set(tunnel);
+}
+
+/// 取已注入的隧道设施（未注入 = `None`）。
+pub fn ssh_tunnel() -> Option<Arc<dyn crate::sidecar::host::HostSshTunnel>> {
+    SSH_TUNNEL.get().cloned()
+}
+
 /// sidecar stderr 日志路径（与 [`crate::sidecar::process::SpawnSpec`] 同一口径）。
 ///
 /// 管理页「查看 sidecar 日志」用它；日志可能还没产生（驱动从未启动过），调用方先判存在。
@@ -2428,6 +2456,11 @@ pub async fn init_plugin_manager(install_dir: PathBuf) -> Result<(), CoreError> 
     })?);
 
     let manager = Arc::new(PluginManager::new(install_dir));
+    // 隧道设施（S5）：装配方在 init 之前注入过才装；没注入就保持 `host.ssh.*` 的
+    // `Unsupported`（不凭空造一个"看起来能用"的设施）
+    if let Some(tunnel) = ssh_tunnel() {
+        manager.set_ssh_tunnel(tunnel);
+    }
     manager.init().await?;
 
     PLUGIN_MANAGER.set(manager.clone()).map_err(|_| {

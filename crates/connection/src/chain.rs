@@ -767,8 +767,84 @@ pub async fn apply_network_method_endpoint(
     Ok((Endpoint::rewritten(url, &dial), guards))
 }
 
-/// 处理协议链路（外层 → 内层迭代）。
+/// 直接开一条 SSH 本地转发（**不掺 URL / 驱动概念**）：给"只想要一个本地端口"的调用方用。
 ///
+/// 目前的调用方是插件隧道宿主（`host.ssh.open_tunnel`，S5）：插件要的是
+/// `127.0.0.1:<port>`，既没有数据库 URL、也没有驱动 id——硬塞一个假 URL 去走
+/// [`apply_network_method`] 只会把概念搅浑，还把"端口"与"URL 改写"绑死。
+///
+/// 共享语义与 [`apply_network_method`] 的 SSH 分支**完全一致**：同一个池、同一把
+/// [`TunnelShareKey`]、同一套 [`TunnelAuditEvent`]。差别只在目标来源——
+/// 这里由调用方直接给 `remote_host/remote_port`，不从 URL 里解析。
+///
+/// 返回租约的 `port()` 就是插件要连的本地端口；租约 drop 即关隧道（共享时最后
+/// 一个持有者关）。
+pub async fn open_ssh_forward_for(
+    ssh_config: &SshConfig,
+    remote_host: &str,
+    remote_port: u16,
+    conn_id: &str,
+    pool: Option<&TunnelPool>,
+) -> Result<TunnelLease, CoreError> {
+    let mut effective = ssh_config.clone();
+    effective.remote_host = remote_host.to_string();
+    effective.remote_port = remote_port;
+
+    let share =
+        pool.and_then(|pool| TunnelShareKey::for_ssh(&effective, None).map(|key| (pool, key)));
+
+    if let Some((pool, key)) = &share {
+        if let Some(existing) = pool.acquire(key) {
+            TunnelAuditEvent::ForwardReused {
+                conn_id: conn_id.to_string(),
+                session: key.session().to_string(),
+                remote: key.remote(),
+                port: existing.port(),
+                holders: existing.ref_count(),
+            }
+            .emit();
+            return Ok(existing);
+        }
+    }
+
+    let (guard, shared_session) = create_ssh_tunnel_port(&effective, None, pool).await?;
+    let local_port = guard.port();
+    let lease = match (share, shared_session) {
+        (Some((pool, key)), Some(session)) => {
+            TunnelAuditEvent::ForwardCreated {
+                conn_id: conn_id.to_string(),
+                session: Some(key.session().to_string()),
+                remote: key.remote(),
+                port: local_port,
+            }
+            .emit();
+            TunnelLease::new_shared_ssh(guard, &pool, key, session)
+        }
+        (Some((pool, key)), None) => {
+            TunnelAuditEvent::ForwardCreated {
+                conn_id: conn_id.to_string(),
+                session: None,
+                remote: key.remote(),
+                port: local_port,
+            }
+            .emit();
+            TunnelLease::new_shared(guard, &pool, key)
+        }
+        (None, _) => {
+            TunnelAuditEvent::ForwardCreated {
+                conn_id: conn_id.to_string(),
+                session: None,
+                remote: format!("{remote_host}:{remote_port}"),
+                port: local_port,
+            }
+            .emit();
+            TunnelLease::new(guard)
+        }
+    };
+    Ok(lease)
+}
+
+/// 处理协议链路（外层 → 内层迭代）。///
 /// 每跳建立本地端口转发，将目标地址作为下一跳的连接入口：
 /// - Proxy 跳的目标 = 下一跳的 host:port
 /// - SSH 跳的 connect_to = 上一跳的 localhost 端口

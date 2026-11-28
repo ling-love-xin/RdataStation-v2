@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rds_connection::chain::{apply_network_method, TunnelPool};
+use rds_connection::chain::{apply_network_method, open_ssh_forward_for, TunnelPool};
 use rds_connection::config::{ConnectionMethod, SshAuth, SshConfig};
 use rds_connection::known_hosts::HostKeyCheck;
 use russh::server::{Auth, ChannelOpenHandle, Config as ServerConfig, Handler, Msg, Session};
@@ -412,4 +412,63 @@ async fn idle_session_is_reaped_and_next_connection_handshakes_again() {
         roundtrip(again[0].port(), b"gamma").await,
         b"gamma".to_vec()
     );
+}
+
+/// S5b：插件视角的「只要一个本地端口」入口（`open_ssh_forward_for`）与数据库连接
+/// 走**同一张池**——同一个跳板 + 同一个目标，插件隧道与连接隧道必须复用一条。
+///
+/// 这条测试守的是"两个入口不能各自为政"：如果哪天给插件单开一套池，插件会额外
+/// 多握一次手、多占一个端口，而用户看到的仍是"同一条 SSH"。
+#[tokio::test]
+async fn open_ssh_forward_for_reuses_the_same_pool() {
+    let echo_port = spawn_echo_server().await;
+    let (ssh_port, handshakes) = spawn_ssh_server("pw-ok").await;
+    let pool = TunnelPool::new();
+    let cfg = ssh_config(ssh_port, echo_port, "pw-ok");
+
+    let plugin_tunnel =
+        open_ssh_forward_for(&cfg, "127.0.0.1", echo_port, "sht://plugin/a/1", Some(&pool))
+            .await
+            .expect("插件隧道");
+
+    let url = "postgres://app@127.0.0.1:5432/app";
+    let (_, mut leases) = apply_network_method(
+        url,
+        &Some(ConnectionMethod::Ssh(cfg.clone())),
+        "G_app",
+        "postgres_native",
+        Some(&pool),
+    )
+    .await
+    .expect("数据库连接的隧道");
+    let app_tunnel = leases.remove(0);
+
+    assert_eq!(
+        plugin_tunnel.port(),
+        app_tunnel.port(),
+        "插件与连接必须落在同一个本地端口"
+    );
+    assert!(plugin_tunnel.is_same_tunnel(&app_tunnel));
+    assert_eq!(
+        handshakes.load(Ordering::SeqCst),
+        1,
+        "两个入口共用一条隧道 ⇒ 只握手一次"
+    );
+    assert_eq!(
+        roundtrip(plugin_tunnel.port(), b"plugin").await,
+        b"plugin".to_vec()
+    );
+
+    // 插件先还：连接侧的隧道必须继续可用（共享不能互踩）
+    drop(plugin_tunnel);
+    assert_eq!(
+        roundtrip(app_tunnel.port(), b"db").await,
+        b"db".to_vec(),
+        "插件释放后连接侧仍可用"
+    );
+
+    let port = app_tunnel.port();
+    drop(app_tunnel);
+    assert!(pool.is_empty(), "两侧都释放后池自清");
+    assert_port_closed(port).await;
 }

@@ -49,3 +49,4 @@ pub mod secret_store;
 pub mod ssh;
 pub mod supervisor;
 pub mod tls_intent;
+pub mod tunnel_host;
