@@ -231,9 +231,57 @@ fn a_batch_reports_counts_and_keeps_going_after_one_bad_row() {
         },
     ];
 
-    let summary = import_rows(&meta, &rows);
+    let summary = import_rows(&meta, &rows, usize::MAX);
     assert_eq!(summary.total, 2);
+    assert_eq!(summary.remaining, 0);
     assert!(summary.imported >= 1, "至少第一行落盘");
     assert_eq!(summary.imported + summary.skipped + summary.failed.len(), 2);
     assert!(summary.line().contains("旧会话导入"), "摘要可直接写日志：{}", summary.line());
+}
+
+#[test]
+fn a_start_limit_counts_real_writes_so_the_next_start_moves_on() {
+    let project = temp_dir("limit");
+    let meta = WorkbenchMeta::with_root(Some(project.clone()));
+    let first = seed_file(&project, "queries/a.sql", "select 1;\n");
+    let second = seed_file(&project, "queries/b.sql", "select 2;\n");
+    let mut rows = vec![row(&first, "select 1;\n"), row(&second, "select 2;\n")];
+    rows[0].schema = "public".into();
+    rows[1].schema = "analytics".into();
+
+    // 第一轮上限 1：只写 a；b 计进剩余
+    let summary = import_rows(&meta, &rows, 1);
+    assert_eq!(summary.imported, 1);
+    assert_eq!(summary.remaining, 1);
+    assert!(summary.line().contains("剩余 1（下次启动继续）"), "{}", summary.line());
+    assert!(meta.snapshot(&first).expect("快照").local.schema.is_some());
+    assert!(meta.snapshot(&second).expect("快照").local.schema.is_none(), "b 还没写");
+
+    // 第二轮上限 1：a 已存在只算跳过（不占名额），b 真正落盘
+    let summary = import_rows(&meta, &rows, 1);
+    assert_eq!(summary.skipped, 1, "已导过的行算跳过，不重写");
+    assert_eq!(summary.imported, 1);
+    assert_eq!(summary.remaining, 0, "跳过不占上限，b 本轮就能导进来");
+    assert_eq!(
+        meta.snapshot(&second).expect("快照").local.schema.as_deref(),
+        Some("analytics")
+    );
+
+    // 第三轮：两行都已存在，一次写入都没有
+    let summary = import_rows(&meta, &rows, 1);
+    assert_eq!((summary.imported, summary.skipped, summary.remaining), (0, 2, 0));
+}
+
+#[test]
+fn the_switch_treats_off_values_as_off_and_anything_else_as_on() {
+    use rds_app::editor_meta_migrate::{switch_on_from, ENV_SWITCH};
+    assert!(!switch_on_from(Some("0")));
+    assert!(!switch_on_from(Some("OFF")));
+    assert!(!switch_on_from(Some(" false ")));
+    assert!(!switch_on_from(Some("no")));
+    assert!(switch_on_from(Some("1")));
+    assert!(switch_on_from(Some("yes")));
+    assert!(switch_on_from(Some("")));
+    assert!(switch_on_from(None), "没设 = 默认开");
+    assert_eq!(ENV_SWITCH, "RDS_EDITOR_META_IMPORT");
 }

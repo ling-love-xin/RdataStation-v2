@@ -36,11 +36,33 @@ const LEGACY_RESULT_PANE_HEIGHT: f32 = 20.0;
 /// 旧桥接层当年写死的假高度（所有旧行同值，不代表用户拖过）
 const LEGACY_FAKE_HEIGHT: f32 = 18.0;
 
+/// 每次启动最多处理多少行。
+///
+/// 为什么要闸：导入是**同步**全表读 + 逐行原子写（一文件一次 rename），旧库行数等于
+/// "用户历史上打开过的文档数"，上万行的机器上启动会被拖慢。幂等判据是"本机层文件是否
+/// 存在"，所以分批天然成立：本次处理前 300 行（已导过的算跳过），下次启动接着往后走。
+pub const MAX_ROWS_PER_START: usize = 300;
+
+/// 关闭开关的排障用环境变量：`0` / `false` / `off` / `no` 时本次启动不做导入。
+///
+/// 为什么用环境变量而不是设置项：这是启动期一次性的补救开关（导入出差错时先把
+/// "谁在写盘"这条路径关掉），正式的产品开关要跟设置页一起做（M7）。
+pub const ENV_SWITCH: &str = "RDS_EDITOR_META_IMPORT";
+
 /// 生产入口：从全局库读全部行并导入（`shared` 用来解析项目根）。
 ///
 /// 返回一句可写日志的摘要；任何单行失败都只记在 `failed` 里，不中断其余行。
-pub fn import_from_global(
+pub fn import_from_global(shared: &workbench::panels::Shared) -> ImportSummary {
+    if !switch_on() {
+        return ImportSummary::note(format!("{ENV_SWITCH} 已关闭，本次启动不导入旧会话"));
+    }
+    import_from_global_with(shared, MAX_ROWS_PER_START)
+}
+
+/// 生产入口的显式参数版（测试/嵌入用：不读环境变量，上限可指定）。
+pub fn import_from_global_with(
     shared: &workbench::panels::Shared,
+    limit: usize,
 ) -> ImportSummary {
     let Some(manager) = engine::migration::get_global_db_manager() else {
         return ImportSummary::note("全局库未就绪，旧会话暂不导入");
@@ -54,19 +76,47 @@ pub fn import_from_global(
         Err(error) => return ImportSummary::note(format!("读旧会话失败：{error}")),
     };
     let meta = WorkbenchMeta::new(shared.clone());
-    import_rows(&meta, &rows)
+    import_rows(&meta, &rows, limit)
+}
+
+fn switch_on() -> bool {
+    switch_on_from(std::env::var(ENV_SWITCH).ok().as_deref())
+}
+
+/// 开关判定（纯函数：`None` = 没设，默认开；测试直接喂值，不碰进程环境）
+pub fn switch_on_from(value: Option<&str>) -> bool {
+    match value {
+        Some(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        None => true,
+    }
 }
 
 /// 纯批量入口（测试直接喂构造好的行，不碰全局单例）。
+///
+/// 上限按**实际写入条数**计，不按遍历序号：已导过的行只算跳过、不占名额。
+/// 否则 `load_all_editor_contexts` 按更新时间倒序返回，每次启动都在同一批前 N 行上
+/// 反复跳过，后面的行永远轮不到。
 pub fn import_rows(
     meta: &WorkbenchMeta,
     rows: &[engine::persistence::workbench_context_store::EditorContext],
+    limit: usize,
 ) -> ImportSummary {
     let mut summary = ImportSummary {
         total: rows.len(),
         ..ImportSummary::default()
     };
     for row in rows {
+        if !needs_import(meta, &row.id) {
+            summary.skipped += 1;
+            continue;
+        }
+        if summary.imported >= limit {
+            summary.remaining += 1;
+            continue;
+        }
         match import_row(meta, row) {
             Ok(true) => summary.imported += 1,
             Ok(false) => summary.skipped += 1,
@@ -76,15 +126,20 @@ pub fn import_rows(
     summary
 }
 
+/// 这行要不要导：判据是**盘上有没有本机层文件**，不是"快照里有没有内容"。
+///
+/// `snapshot()` 会把 sidecar 的旧 `last_connection` 现攒进 `local.last_used`（只读兜底），
+/// 拿快照判空会把"还没落盘"误判成"已经导过"，旧连接就永远写不进本机层。
+fn needs_import(meta: &WorkbenchMeta, path: &str) -> bool {
+    !meta.local_path(path).exists()
+}
+
 /// 单行导入；`Ok(false)` = 已有新数据，跳过（幂等）。
 pub fn import_row(
     meta: &WorkbenchMeta,
     row: &engine::persistence::workbench_context_store::EditorContext,
 ) -> Result<bool, ContractError> {
-    // 幂等判据是**盘上有没有本机层文件**，不是"快照里有没有内容"：
-    // `snapshot()` 会把 sidecar 的旧 `last_connection` 现攒进 `local.last_used`（只读兜底），
-    // 拿快照判空会把"还没落盘"误判成"已经导过"，旧连接就永远写不进本机层。
-    if meta.local_path(&row.id).exists() {
+    if !needs_import(meta, &row.id) {
         return Ok(false);
     }
 
@@ -254,11 +309,13 @@ fn merge_local(target: &mut LocalDocState, add: LocalDocState) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportSummary {
     pub total: usize,
+    /// 本次因上限没处理到的行数（下次启动接着走；幂等判据按文件存在）
+    pub remaining: usize,
     pub imported: usize,
     pub skipped: usize,
     /// `(文档键, 原因)`
     pub failed: Vec<(String, String)>,
-    /// 整批跳过时的原因（全局库未就绪 / 读数失败）
+    /// 整批跳过时的原因（开关关闭 / 全局库未就绪 / 读数失败）
     pub note: Option<String>,
 }
 
@@ -275,8 +332,13 @@ impl ImportSummary {
         if let Some(note) = &self.note {
             return note.clone();
         }
+        let tail = if self.remaining > 0 {
+            format!("，剩余 {}（下次启动继续）", self.remaining)
+        } else {
+            String::new()
+        };
         format!(
-            "旧会话导入：{} 行，导入 {}，跳过 {}，失败 {}",
+            "旧会话导入：{} 行，导入 {}，跳过 {}，失败 {}{tail}",
             self.total,
             self.imported,
             self.skipped,
