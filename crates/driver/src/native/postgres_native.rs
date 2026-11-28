@@ -341,6 +341,16 @@ fn pg_native_cell_as_text(row: &tokio_postgres::Row, idx: usize) -> Option<Strin
     if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgPoint>>(idx) {
         return Some(v.0);
     }
+    // B4e：`timetz` / `money` / `bit`（`varbit`）此前同样取回 NULL（真机实测。
+    if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgTimeTz>>(idx) {
+        return Some(v.0);
+    }
+    if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgMoney>>(idx) {
+        return Some(v.0);
+    }
+    if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgBit>>(idx) {
+        return Some(v.0);
+    }
     // 数组：`postgres-types` 对 `Vec<T>`（`T: FromSql`）本来就有实现，只是从没试过
     if let Ok(Some(v)) = row.try_get::<_, Option<Vec<i32>>>(idx) {
         return Some(pg_wire::array_literal(v.into_iter().map(|x| x.to_string())));

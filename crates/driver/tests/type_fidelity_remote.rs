@@ -250,25 +250,35 @@ async fn pg_matrix_text_family_values() {
     assert_eq!(v, Value::Bool(true));
 }
 
-// ======================== 待修清单（已知丢值） ========================
-// 这三格真机实测是 `Null`：`postgres-types` 没有对应解码器，文本链也没试，
-// 于是「整列取不出值」。与「整列都是 SQL NULL」在出口层无法区分。
-// 修法（B4e-2）：照 `pg_wire` 的既有做法补 `timetz` / `money` / `bit` 的 wire 解码。
-#[ignore = "B4e-2 待补 PG timetz/money/bit 解码器"]
+// ======================== B4e-2：原「丢值」三格 ========================
+// 这三格改前真机实测取回 `Null`：`postgres-types` 没有对应解码器，文本链也没试。
+// B4e-2 照 `pg_wire` 既有做法补了 wire 解码（`timetz` / `money` / `bit`·`varbit`）。
 #[tokio::test]
-async fn pg_known_gaps_timetz_money_bit() {
+async fn pg_matrix_timetz_money_bit_no_longer_null() {
     let Some(url) = pg_url() else {
         eprintln!("跳过：未设置 RDS_TEST_PG_URL");
         return;
     };
     let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
 
+    // timetz：微秒 + 时区秒（西为正）→ 时间 + 偏移
     let (_, v) = probe(&db, "SELECT '12:34:56+08'::timetz AS v").await;
-    assert!(matches!(v, Value::Text(_)), "timetz 现在丢成 Null：{v:?}");
+    assert_eq!(v, text("12:34:56+08"), "改前是 Null");
 
+    let (_, v) = probe(&db, "SELECT '12:34:56.123456+05:30'::timetz AS v").await;
+    assert_eq!(v, text("12:34:56.123456+05:30"), "半小时时区");
+
+    // money：int64 百分数 → 两位小数（不带 locale 货币符号）
     let (_, v) = probe(&db, "SELECT 12.34::money AS v").await;
-    assert!(matches!(v, Value::Text(_)), "money 现在丢成 Null：{v:?}");
+    assert_eq!(v, text("12.34"), "改前是 Null");
 
+    let (_, v) = probe(&db, "SELECT (-1)::money AS v").await;
+    assert_eq!(v, text("-1.00"));
+
+    // bit / varbit：位串
     let (_, v) = probe(&db, "SELECT B'1010' AS v").await;
-    assert!(matches!(v, Value::Text(_)), "bit 现在丢成 Null：{v:?}");
+    assert_eq!(v, text("1010"), "改前是 Null");
+
+    let (_, v) = probe(&db, "SELECT '111111111'::varbit AS v").await;
+    assert_eq!(v, text("111111111"), "跨字节的位串");
 }
