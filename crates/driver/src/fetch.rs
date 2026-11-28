@@ -284,7 +284,10 @@ pub struct Page {
 /// 为什么是 push 而不是 pull：pull 需要消费方先知道「要多少」，而「够不够」的判断
 /// （内存水位、首屏已画完、用户滚到底）只有消费方知道；push + [`Flow::Stop`] 让驱动
 /// 能在**第一页之后**就停，而不是取完全部再截。
-pub trait PageSink {
+///
+/// `Send` 是必需的：它经 `&mut dyn PageSink` 进入 `Database::execute_paged` 的 future，
+/// 而 `Database: Send + Sync` 要求该 future 可跨线程。
+pub trait PageSink: Send {
     fn push(&mut self, page: Page) -> Flow;
     /// 每页前检查：取消 / 截止 / 关 tab。驱动在**开始下一页之前**调它。
     fn should_stop(&self) -> bool;
