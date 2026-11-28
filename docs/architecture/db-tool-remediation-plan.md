@@ -318,9 +318,12 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | C6k `255249a3` | 「全部」桶：`LogQuery.targets: Option<Vec<String>>` **精确 `IN`** 三条通道。**不用** `target LIKE '%audit%'`——`plugin_audit` 一类通道会被误收，`total` 就不再是审计总数 | `rds-store` 212 / `rds-engine` 391 / `rds-workbench` 264；反向（忽略 `targets` → 5 vs 3 红） |
 | C6l `2fefc708` | 审计行「在导航中定位」：`NavView::reveal_connection(conn_id)`（建连 → 展开连接根 → 写选中 → 挂滚动意图）；可定位判据只认结构化 `conn`/`connection`（会话引用 / 标签不在树里，拿去定位只会「点了没反应」） | `rds-database` 318（+1 窗口级）/ `rds-engine` 392 / `rds-workbench` 265；反向三处各自红（去掉选中 / 把 `session_ref` 也算 conn / `conn_at` 越界借首行） |
 | C6m `cfac3841` | 「只看此连接」：复用关键词路径（`fields` 已含 `conn`，C6h 扩过），不新增查询参数；换筛选回第 1 页；提交后回显输入框 | `rds-workbench` 266；反向两轮（第一轮删 `page = 1` **仍绿**——假回包把 page 写回 1 掩盖了规则；改夹具后真红 2 vs 1） |
+| C6n `67322d56` | 时间窗（全部 / 1 小时 / 24 小时 / 7 天）：`TimeWindow` 只表达意图，秒数在端口侧由 `audit_read::since_ago(seconds)` 换成与落库**同源**的 `TIMESTAMP_FMT` 串——库侧是 `timestamp >= ?` 的**字符串比较**，格式不一致等于静默错序。非「全部」时文案前置「最近 X · 」 | `rds-engine` 393（+1 `since_ago…`）/ `rds-workbench` 267（+1）；反向（删 `page = 1` → 2 vs 1 红；把格式换成 `%Y-%m-%d %H:%M:%S` → 长度 19 vs 24 红） |
+| C6o `8328b642` | 等级下限（全部 / ≥INFO / ≥WARN / 仅 ERROR）：`LogQuery.level_min` + `LogLevel::at_least()`，库侧展开成**显式** `level IN (?,…)`——`'ERROR' < 'WARN'` 按字典序是反的，写成 `level >= ?` 会把最严重的 ERROR 精确排除；`AuditQuery` 原样转发（`pub use … LogLevel`，不另立级别定义） | `rds-store` 213（+1）/ `rds-engine` 394（+1）/ `rds-workbench` 268（+1）；反向三处各自红（只取一档 → SQL 断言红；转发写 `None` → None vs Some(Warn)；删 `page = 1` → 2 vs 1） |
+| C6p `d351a59d` | 「复制本页」CSV（剪贴板，不开文件对话框）：`page_csv()` 出 `序号,摘要,连接,明细`，行号是**绝对页行号**（第 3 页的「1、2、3」会被读成第 1 页），明细不截断（留档要整条 SQL），无连接留空不写 `NULL`；空页给空串 → 面板提示「没有可复制的行」，不把上一次剪贴板冒充成功 | `rds-workbench` 269（+1）；反向（行号退成 `i+1`、`csv_field` 不包裹 各红） |
 
-**测试快照（C6m 合并后）**：`rds-store` 212 / `rds-engine` 392 / `rds-database` 318（+1 ignored）/
-`rds-workbench` 266 / `rds-driver` 124（8 ignored）/ `rds-connection` 156 + 隧道靶 12 /
+**测试快照（C6p 合并后）**：`rds-store` 213 / `rds-engine` 394 / `rds-database` 318（+1 ignored）/
+`rds-workbench` 269 / `rds-driver` 124（8 ignored）/ `rds-connection` 156 + 隧道靶 12 /
 `rds-connection-dialog` 99 / `rds-plugin` 275 / `rds-shared` 80 + `value_fidelity` 8 /
 `rds-result-panel` 517；`cargo check -p rds-app --bin rds-app` 通过无告警。
 
