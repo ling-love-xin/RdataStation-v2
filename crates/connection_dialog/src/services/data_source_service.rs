@@ -335,6 +335,11 @@ impl DataSourceService {
         type_key: &str,
         config: &str,
     ) -> Result<String, CoreError> {
+        // C5e：写库前跑一遍层序硬约束（代理在隧道外 / 同类至多一个 / 转发在注入前 /
+        // host 非空）。此前只在字段层校验，写反的链能存进库，要到建连时才炸——
+        // 失败点离用户拖动字段的位置太远。
+        crate::services::network_layers::validate_network_node_layers(type_key, config)
+            .map_err(|msg| invalid_arg("network_layers", msg))?;
         use engine::persistence::network_two_layer as tl;
         let pool_conn = self
             .global_db

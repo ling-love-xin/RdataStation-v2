@@ -6,6 +6,7 @@
 pub mod connection_service;
 pub mod data_source_service;
 pub mod driver_service;
+pub mod network_layers;
 pub mod rt;
 pub mod secret_integration;
 pub mod workspace_loader;
