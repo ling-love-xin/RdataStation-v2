@@ -8,3 +8,8 @@ description = "编辑器唯一 UI crate：三预设共用一份视图，只依�
 # 门禁 ② 只允许这两行（编辑器 UI 不得依赖 runtime / services / 数据库驱动）。
 editor_model.workspace = true
 gpui-kit.workspace = true
+
+[dev-dependencies]
+# `#[gpui_kit::test]` 与 headless 测试窗口所需的支撑（不是生产依赖，门禁 ② 不读这一段）。
+gpui-kit = { workspace = true, features = ["test-support"] }
+

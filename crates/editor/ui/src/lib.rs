@@ -15,4 +15,6 @@ pub mod chrome;
 pub mod dialogs;
 pub mod notebook;
 pub mod panel;
+pub mod quick_open;
 pub mod results;
+pub mod widgets;
