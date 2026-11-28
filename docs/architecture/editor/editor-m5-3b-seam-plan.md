@@ -102,7 +102,16 @@ pub trait EditorGateway {
 
 口径改写（**冻结面追认偏离第 7 条**）：七个端口 trait 去掉 `Send + Sync`——宿主 `Shared` 是 `Rc`/`RefCell`，services 本就以 `Rc<dyn EnvPort>` / `Rc<dyn ProjectPort>` / `Rc<dyn HistoryPort>` 持有；唯一真实跨线程点是 `ConnectionExecutor` 的 `is_connected` 门控，改为**上移提交侧**（`EditorAdapter::run_all` 新增 `RunError::NotConnected`），`ConnectionExecutor::new` 不再收 `connections`。
 
-**C 类第二批（未开工）**：`metadata`（缓存源待核）/ `env`（脚本环境新家待定）/ `kernel`（今天无内核管理）/ `history`（引擎 `history_store` 写入时机与去重口径待核）。四口齐后才装配 `Ports` 并注入 `main.rs`。
+**C 类第二批（已落地 `8d26ec70`，2026-11-28）**：
+
+| 口 | 实现 | 真数据源 | 已知缺口 |
+| --- | --- | --- | --- |
+| `MetadataPort` | `WorkbenchMetadata`（`editor_ports/metadata.rs`） | `database::cache::NavCache`（导航侧 L2 缓存，按 conn + project_root 落 SQLite）；`all_schemas` → `objects` / `schema_id` → `columns`，命中即内存快照 | 缓存只存**已内省过的层**（用户没展开过的 schema 是空的），本端口不替导航做内省；冷缓存第一拍返回空，后台装载完才有 |
+| `HistoryPort` | `WorkbenchHistory`（`history.rs`）+ `with_hooks` | `engine::persistence::history_store::{get_sql_history,save_sql_history}` | `record` 只有标题/原文/时间，落库按 `0 ms + 成功`（面板会显示"耗时 0 ms"）；执行路径要真值必须自己写 `save_sql_history`。去重只按原文扫最近 200 条、不删旧条 |
+| `EnvPort` | `WorkbenchEnv`（`env.rs`） | 内置 `python`（`python`→`py`，兼容 Windows Store 桩）/ `rscript` / `rustc` 的 `--version` 探测；自定义环境读全局库 `script_environments` | 契约只有 `list`/`get`：旧 modal 的增删改不在本端口；首次 `list` 空 + 后台探测；`installed` 只回答"能报版本" |
+| `KernelPort` | `WorkbenchKernels`（`kernel.rs`） | `rds_kernel::detect_kernels`（起子进程查解释器 + ipykernel） | 只上报 `ready`（`KernelInfo` 无不可用原因字段）；**`restart` 如实拒绝（不可重试）**——新栈无内核会话注册表，归 M7 |
+
+七口已齐，但**「装配 `Ports` + `main.rs` 注入」仍是 b3 余下 A / D / B / tests 的前置**（本轮未做，`WorkbenchView::shared()` 读口也还没有）。
 
 **未决（原第 2 条作废，换成真问题）**：`editor_exec_real.rs` 这类"真库执行回归"在新栈里归谁——① 新执行通道落地后改写成走 `EditorGateway` + 新结果通道（保覆盖，成本高）；② 随旧 crate 一起退役，真库覆盖记入 M7 待补清单（成本低，覆盖缺口要写进台账）。
 
@@ -111,10 +120,14 @@ pub trait EditorGateway {
 1. **B 类的替代物**：`HistoryView`（右栏历史面板）与 `commands::{OpenDocument,CloseDocument,SaveDocumentAs}` 的监听落在新 `editor_ui` 还是 app 装配层，需要一次单独设计（牵涉 dock 与全局键位，M5-4 有重叠）。
 2. **执行常量归属**：`SEGMENT_ROWS` / `RunOptions` / `ExecTarget` 等目前在旧 crate 的 `execution` 模块；b3 前要定「迁 `rds-editor-model` 常量」还是「由 adapter 转出为 workbench 可用形态」——前者改冻结面，后者多一层翻译。
 3. **未保存拦截**：`Shared::project_ui` 的只读/未保存判定当前读 `EditorShared` 的在途状态；A 类替换时必须先给 `EditorGateway` 补一个「未保存文档清单」读口（本轮未加，避免空接口）。
+4. **内核重启**（第二批新增）：`KernelPort::restart` 现有落法是"如实拒绝"；要么接受本版不提供重启（UI 明示），要么把会话注册表与 M7 内核通道一起做——需要拍板。
+5. **编辑器私有历史**（第二批新增）：`HistoryPort::record` 目前写进引擎执行历史（0 ms / 成功）。若产品要求"编辑器历史不污染执行历史"，需要另起一份持久化（会变成两套历史，需明确取舍）。
+6. **环境管理面**（第二批新增）：旧 `editor_env` 的 create/update/delete modal 在新契约里没有位置；是挪到设置面板（应给哪张表/哪个 crate），还是随 M6 一起退役。
 
 ## 5. 本轮验证
 
 - （b1）`cargo check -p rds-workbench --offline -j 1`：通过（`rds-workbench` 重编译，无新增告警）；`cargo test -p rds-workbench --lib --offline -j 1 editor_seam`：6 passed。
 - （b2）`cargo test -p rds-app -j 1 --offline`：9 + 15 + 6 + 6 passed；`cargo test -p rds-workbench --lib --offline -j 1`：234 passed。
 - （b3 C 类第一批）`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 6 + 9 + 6 passed**（新增 `editor_ports` 套 9 条）；`cargo test -p rds-editor-services -j 1 --offline -- --test-threads=1`：**191 passed / 22 套**；反证：`dialect_of` 兜底改成 `Some("ansi")` → 方言那条单红，还原后 9 passed。
+- （b3 C 类第二批）`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 6 + 17 + 6 passed**（`editor_ports` 9 → 17）；反证：去掉 `filter(|spec| spec.ready)` → 内核那条单红（16 / 1 failed），还原后 17 passed。
 - `pwsh -NoProfile -File tools/editor-gates.ps1`：8/8 PASS（155 文件）。
