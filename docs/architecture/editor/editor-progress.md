@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**33 / 57**
+- 任务完成率：**34 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M4 进行中（M4-1 / M4-2 完成；ui 44 条 L3 断言）；下一个 M4-3**
-- 下一个任务：M4-3（`body/fold` + `body/inlay`；折叠候选接 `model::fold`，inlay 走装饰层）
+- 当前阶段：**M4 进行中（M4-1…M4-3 完成；ui 59 条 L3 断言）；下一个 M4-4**
+- 下一个任务：M4-4（`body/colsel`；列编辑直接用内核 `build_columnar_selection` / `select_columnar_block`，不借鉴 Zed）
 
 ## 任务台账
 
@@ -47,7 +47,7 @@
 | M3-8 | L2 矩阵测试（7 项） | 完成 | 325363fc | `tests/exec_matrix.rs` 7 条同台：保序（同文档 c1→c2→c3、上限 1）、上限（提交即登记 running 2 / queued 1，settle 后归零且三终态齐）、取消、超时（点火 → `Requested(Timeout)` → 停后 `Settled(Timeout)`）、错误（终态 Error 带后端消息）、首批渲染（块位置早于终态且终态是最后一条）、批不中断（runner 驱动一格失败后仍跑下一格）；`Driver::poll_once` 造中间态、`settle` 反复 poll 到队列空（future 收尾时 pump 会续造）；`cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 9 套**、0 warning；gates 8/8 PASS（107 文件） | 2026-11-28 |
 | M4-1 | `panel`（公开字段 0） | 完成 | c1cc0d84 | `ui/src/panel/{mod 267, state 122, lifecycle 101, dispatch 70}` + `tests/panel.rs` 327 行 20 条：`EditorPanel` 字段全私有（`DocumentId` + `PanelState` + `DocView`/`SessionView`/`SpecView` 位），不持内容与执行状态；`Phase` 三态 + `RevTrace`（`Same`/`Reload`/`Stale`，乱序 rev 整份快照不采信）；`PanelState` 滚动/折叠/书签/结果区高度（非有限值忽略、下限 96px、rev 前进清滚动折叠留书签）；dispatch 装配 `UiState`、按 `Place` 出命令项、`HANDLED` 18 条与 `command::COMMANDS` 双向覆盖；`cargo test -p rds-editor-ui -j 1 --offline` → **20 passed / 0 failed**（首轮 2 红：`sync_doc` 对 `Stale` 仍覆盖 doc、书签集合被测试自己改小，均已改实现/改断言）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（112 文件） | 2026-11-29 |
 | M4-2 | `body` 装配 + `decorations` + `highlight` | 完成 | 02bd51f1 | `ui/src/body/{mod 96, decorations 168, highlight 596}` + `tests/body.rs` 557 行 24 条：`EditorBody` = 内核 `EditorState` + `LexHighlighter` + 只读位，`Render` 走 `Editor::new(...).appearance(false).bordered(false).size_full()`，`text()`/`set_text()`/`set_read_only()` 是权威读写口；**着色改走 `InputHighlighter::styles` + `HighlightStyleResolver`**（不再需要 `lsp-types` 的 `DocumentRangeSemanticTokensProvider`，ui 依赖白名单不必破）；**自研 SQL 词法**（13 类 `TokenClass`、`Dialect` 开关 `#` 注释与反引号、关键字/类型/常量表、函数启发式"标识符后跟 `(`"、未闭合字符串到行尾、`HIGHLIGHT_MAX_BYTES` 超过不上色、中文标识符按 UTF-8 边界扫描）；快照稳定 = 文本不变不重扫（`scans()` 计数可测）；`Decorations` 五层固定序（着色→折叠→虚文本→诊断→脏区），乱序追加返回 `OutOfOrder` 且不入集，`check()` 校验层序单调与同层区间方向；`cargo test -p rds-editor-ui -j 1 --offline` → **44 passed / 0 failed**（24 body + 20 panel；顺手清掉 panel 测试里的 `let mut` 警告）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（116 文件，⑦ 首轮红因两文件 500–1200 行缺 `// 不拆理由:`，已补） | 2026-11-29 |
-| M4-3 | `body/fold` + `body/inlay` | 未开始 | — | — | — |
+| M4-3 | `body/fold` + `body/inlay` | 完成 | f44085f8 | `ui/src/body/fold.rs` 43 行 + `inlay.rs` 139 行 + `mod.rs` 涨到 194 行（`BodyHighlighter` 合成着色与折叠）+ `tests/fold_inlay.rs` 15 条：折叠只做两件事——按 `LangProfile.fold` 取策略、把模型**真实末行**换内核 `end_line+1`（内核只留首行，对齐 VS Code 收起效果）；候选本身仍由 `model::fold::spans` 算（不重复实现扫描器）；`EditorBody` 改吃 `&'static LangProfile`（highlight 与 fold 同源，不再两处传），新增 `set_inlay` / `inlay` / `decorations`；inlay 只到数据与装饰装配（`normalize` 丢空文本、按位置+优先级排序、同位置同文本去重；`apply` 装 Inlay 层零宽装饰、层序越界返 `OutOfOrder`；`visible_in` 给 overlay 取数）；`cargo test -p rds-editor-ui -j 1 --offline` → **59 passed / 0 failed**（24 body + 15 fold_inlay + 20 panel）、0 warning；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（119 文件） | 2026-11-29 |
 | M4-4 | `body/colsel`（列编辑 + 光标动画） | 未开始 | — | — | — |
 | M4-5 | `body/edit_commands` | 未开始 | — | — | — |
 | M4-6 | 补全 / hover / 签名 / 诊断弹层 | 未开始 | — | — | — |
@@ -80,7 +80,7 @@
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
 | M3 | 8/8 PASS（107 文件） | `cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 0 failed（9 套）**；services 192 / 21 套、model 192；L2 矩阵七项同台（`tests/exec_matrix.rs`） | **通过（M3-1…M3-8 全部完成）** | 325363fc | 2026-11-28 |
-| M4 | 8/8 PASS（116 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **44 passed / 0 failed**（M4-1 20 + M4-2 24） | **进行中（M4-1 / M4-2 完成；M4-3…M4-12 未开始）** | 02bd51f1 | 2026-11-29 |
+| M4 | 8/8 PASS（119 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **59 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15） | **进行中（M4-1…M4-3 完成；M4-4…M4-12 未开始）** | f44085f8 | 2026-11-29 |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
 | M7 | — | — | 未开始 | — | — |
@@ -173,4 +173,6 @@
 | 2026-11-29 | M4-2 按旧实现（`view/highlight.rs`）走 `DocumentRangeSemanticTokensProvider` + 哑 `EmptyHighlighter` | 改为直接实现 `InputHighlighter::styles(range, resolver)`：自研词法给出 `Span`，`styles` 按**主题词汇名**（`keyword`/`type`/…）向 `HighlightStyleResolver` 取样式，缺口用 `HighlightStyle::default()` 填满 | semantic tokens 的 `SemanticTokens` 类型来自 `lsp-types`，而 ui 依赖白名单只有 `editor_model` + `gpui-kit`（门禁 ②），vendor 只 `pub use lsp_types::Position`；`styles` 这条接缝本来就是「渲染侧按名字取主题色」，与 semantic tokens 的最终效果同源 | 不改白名单、不动冻结面；代价是**LSP 下发的真语义 token**（列名 / 表名身份等）暂不参与着色——M4-6 若要把诊断/语义接上，需另立一项改白名单或由宿主注入 resolver 之外的 overlay |
 | 2026-11-29 | 词法沿用 `engine::sql::highlight_spans`（sqlglot 驱动，与补全共用一份词法） | 在 `ui/src/body/highlight.rs` 自研 SQL 词法器（13 类、方言开关、函数启发式、大文件降级） | `engine` 会拉进 duckdb / arrow，门禁 ② 不允许；而 UI 着色只需关键字 / 类型 / 字符串 / 注释 / 数字几类，方言语义（表名列名身份）本就不参与文本上色 | **能力缺口**：脚本类型高亮（python / r / rust / markdown / json / log）在 v3 没有承载位——`model::lang::HighlightPlan` 只有 `None` / `Sql{dialect}`，ui 又不能依赖 `engine`。需拍板：① 给 model 加 `HighlightPlan::Script(LangId)`（改冻结面，M7 或后补任务）；② 另立独立 crate（零依赖词法）供 ui 使用。当前不擅自改 |
 | 2026-11-29 | 设计 §10.3 的 `body/mod.rs` 含"装配 + 渲染留白" | 实际只装配内核 / 着色器 / 只读位，`Render` 直出 `Editor`（`appearance(false).bordered(false).size_full()`）；**未装 `set_editor_paddings`**，且 `EditorBody` 暂未被 `EditorPanel` 持有 | 留白与边框是 chrome 的视觉口径（M4-7 与工具栏/状态栏一起定），此刻单独取值会与后续 chrome 冲突；`EditorPanel` 接渲染需要命令条与状态栏（M4-7）才能构成完整画面 | 不改计划；M4-7 负责 `panel → body` 持有关系与留白，`body/mod.rs` 预期仍在 100 行上下 |
+| 2026-11-29 | 计划 M4-3 的 `body/inlay` 按"虚文本落在行尾、由正文叠一层"实现 | 只落数据模型（`InlayHint`/`InlayKind`/`normalize`/`visible_in`）与装饰装配（`apply` 装 Inlay 层零宽），**绘制未做** | vendor 0.10.0 的编辑内核没有 inlay 支持（`gpui-base` 内搜不到 inlay；只有 `TextDecoration`/`RangeDecoration` 这类给**已有文本**上样式的集合，没有插入虚文本的接缝）；要画只能在正文之上自绘 overlay，而 overlay 的坐标依赖真实排版，必须等有窗口的 L3 组（M4-12）才能验证 | 不改计划；Python 类型提示 / 参数名提示暂时不可见（用户已确认"SQL 用不上 inlay，Python 是主战场"，故不阻塞 M4 其他项）。M4-12 起把 `visible_in` 接到 overlay；若届时内核仍无 inlay，就在 `body` 里画一层只读文本列 |
+| 2026-11-29 | `EditorBody::new(text, HighlightPlan, read_only, …)`（M4-2 形态） | 改吃 `&'static LangProfile`（着色与折叠都从档案取），新增 `plan()` / `fold_plan()` 两个读口 | 折叠策略本来就在同一个 `LangProfile` 上（`fold: FoldPlan`）；分两处传参会在"换语言"时漂——一处改了另一处忘改，表现是语言换了而折叠还是上一套 | 调用方（M5 `app/editor_adapter`）只需从 `LangRegistry` 取档案；`profile` 存的是 `&'static`，不拷贝、不持有注册表 |
 
