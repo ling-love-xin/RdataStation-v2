@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use arrow::array::{ArrayRef, BinaryArray, BooleanArray, Float64Array, Int64Array, StringArray};
+use arrow::array::{ArrayRef, BinaryArray, Float64Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -1499,101 +1499,144 @@ impl Drop for SqliteTransaction {
     }
 }
 
+/// SQLite 结果集 → Arrow 批次。
+///
+/// ## 为什么这里必须「先判形状、再填值」
+///
+/// SQLite 是**动态类型**：同一列的不同行可以是 INTEGER / REAL / TEXT / BLOB / NULL
+/// （`CREATE TABLE t(v)` 后 `INSERT 1, 'abc', 2.5, x'00ff'` 是合法数据）。Arrow 的列
+/// 必须是单一类型，所以要先看「这列有哪些类型」，再选一个能装下全部值的 Arrow 类型。
+///
+/// **旧实现的失真**（本刀修的）：它选「最宽类型」，却只为被选中的那一类填值——
+/// 一列里混进一个 TEXT，列类型变 Utf8，而所有 INTEGER / REAL / BLOB 行在
+/// `string_values` 里是 `None`，于是**被写成 NULL**。`SELECT 100, 'a' UNION SELECT 'x', 1`
+/// 这类查询里，100 会直接消失。这是数据丢失，不是显示问题。
+///
+/// ## 现行规则（宁可降级成文本，也不丢值）
+///
+/// | 列内类型集合 | Arrow 类型 | 依据 |
+/// | --- | --- | --- |
+/// | 纯 INTEGER | Int64 | 原样 |
+/// | 纯 REAL | Float64 | 原样 |
+/// | 纯 BLOB | Binary | 原样 |
+/// | 纯 TEXT / 全 NULL | Utf8 | 原样 |
+/// | INTEGER + REAL | Float64（整数都 ≤ 2^53） | f64 可精确表示；超过则落 Utf8 |
+/// | 其余任何混合 | Utf8 | 每个值按**自身类型**渲染（`0x<hex>` 表示 BLOB，可逆） |
+///
+/// 混合列落 Utf8 是**有意的降级**：SQLite 官方 CLI 也按值自身类型显示。比丢值好，
+/// 但分析侧会把它当文本——这类列的 `Degradation` 记录留给 B4b 的类型保真矩阵
+/// （`QueryResult` 目前没有承载 `degraded` 的字段，硬塞一个字符串进去等于又编了一份事实）。
 fn sqlite_rows_to_arrow(
     columns: &[String],
     rows: &[Vec<rusqlite::types::Value>],
 ) -> Result<ArrowBatch, CoreError> {
-    let num_rows = rows.len();
-    let num_cols = columns.len();
+    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(columns.len());
 
-    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(num_cols);
+    for (col_idx, name) in columns.iter().enumerate() {
+        let mut ints = 0usize;
+        let mut reals = 0usize;
+        let mut blobs = 0usize;
+        let mut texts = 0usize;
+        // 有超出 f64 精确整数范围的 INTEGER：`INTEGER + REAL` 就不能落 Float64。
+        let mut ints_beyond_f64 = false;
 
-    for col_idx in 0..num_cols {
-        let mut string_values: Vec<Option<String>> = Vec::with_capacity(num_rows);
-        let mut int_values: Vec<Option<i64>> = Vec::with_capacity(num_rows);
-        let mut float_values: Vec<Option<f64>> = Vec::with_capacity(num_rows);
-        let mut bool_values: Vec<Option<bool>> = Vec::with_capacity(num_rows);
-        let mut binary_values: Vec<Option<Vec<u8>>> = Vec::with_capacity(num_rows);
-
-        // 遍历所有行确定最宽类型并同时收集值（0=Null, 1=Int64, 2=Float64, 3=Blob, 4=Text）
-        let mut detected_rank: u8 = 0;
-
-        for row in rows {
-            if let Some(value) = row.get(col_idx) {
-                match value {
-                    rusqlite::types::Value::Null => {
-                        string_values.push(None);
-                        int_values.push(None);
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Integer(i) => {
-                        if detected_rank < 1 {
-                            detected_rank = 1;
-                        }
-                        string_values.push(None);
-                        int_values.push(Some(*i));
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Real(f) => {
-                        if detected_rank < 2 {
-                            detected_rank = 2;
-                        }
-                        string_values.push(None);
-                        int_values.push(None);
-                        float_values.push(Some(*f));
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Text(s) => {
-                        detected_rank = 4; // Text 为最宽类型
-                        string_values.push(Some(s.clone()));
-                        int_values.push(None);
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Blob(b) => {
-                        if detected_rank < 3 {
-                            detected_rank = 3;
-                        }
-                        string_values.push(None);
-                        int_values.push(None);
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(Some(b.clone()));
+        for (row_idx, row) in rows.iter().enumerate() {
+            match row.get(col_idx) {
+                // 行比列短：驱动内部错误。旧实现把它补成 NULL，等于把 bug 写成数据。
+                None => {
+                    return Err(CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "row_decode".to_string(),
+                        source: format!(
+                            "第 {row_idx} 行缺第 {col_idx} 列（{name}）：结果行数与列名不一致"
+                        ),
+                    }))
+                }
+                Some(rusqlite::types::Value::Null) => {}
+                Some(rusqlite::types::Value::Integer(i)) => {
+                    ints += 1;
+                    if i.unsigned_abs() > (1u64 << 53) {
+                        ints_beyond_f64 = true;
                     }
                 }
-            } else {
-                string_values.push(None);
-                int_values.push(None);
-                float_values.push(None);
-                bool_values.push(None);
-                binary_values.push(None);
+                Some(rusqlite::types::Value::Real(_)) => reals += 1,
+                Some(rusqlite::types::Value::Blob(_)) => blobs += 1,
+                Some(rusqlite::types::Value::Text(_)) => texts += 1,
             }
         }
 
-        let effective_type = match detected_rank {
-            1 => DataType::Int64,
-            2 => DataType::Float64,
-            3 => DataType::Binary,
+        // `(纯 INTEGER, 纯 REAL, 纯 BLOB, 纯 TEXT)` → Arrow 类型。
+        // 全 NULL（四项皆 0）落 Utf8：0 行无法从数据推断类型，文本是安全默认。
+        let data_type = match (ints > 0, reals > 0, blobs > 0, texts > 0) {
+            (true, false, false, false) => DataType::Int64,
+            (false, true, false, false) => DataType::Float64,
+            (false, false, true, false) => DataType::Binary,
+            (false, false, false, true) => DataType::Utf8,
+            (false, false, false, false) => DataType::Utf8,
+            (true, true, false, false) if !ints_beyond_f64 => DataType::Float64,
+            // 其余混合：Utf8，每个值按自身类型渲染（不丢值）。
             _ => DataType::Utf8,
         };
-        let array: ArrayRef = match effective_type {
-            DataType::Boolean => Arc::new(BooleanArray::from(bool_values)),
-            DataType::Int64 => Arc::new(Int64Array::from(int_values)),
-            DataType::Float64 => Arc::new(Float64Array::from(float_values)),
-            DataType::Binary => {
-                let refs: Vec<Option<&[u8]>> = binary_values
+
+        let array: ArrayRef = match data_type {
+            DataType::Int64 => {
+                let values: Vec<Option<i64>> = rows
                     .iter()
-                    .map(|opt| opt.as_ref().map(|v| v.as_slice()))
+                    .map(|row| row_value(row, col_idx))
+                    .map(|v| match v {
+                        rusqlite::types::Value::Integer(i) => Some(i),
+                        rusqlite::types::Value::Null => None,
+                        // 决策已保证这里只有 INTEGER；走到这里说明判定逻辑与填充逻辑分叉了。
+                        other => panic!("纯整数列出现非整数值：{other:?}"),
+                    })
                     .collect();
+                Arc::new(Int64Array::from(values))
+            }
+            DataType::Float64 => {
+                let values: Vec<Option<f64>> = rows
+                    .iter()
+                    .map(|row| row_value(row, col_idx))
+                    .map(|v| match v {
+                        rusqlite::types::Value::Integer(i) => Some(i as f64),
+                        rusqlite::types::Value::Real(f) => Some(f),
+                        rusqlite::types::Value::Null => None,
+                        other => panic!("纯浮点列出现非数值：{other:?}"),
+                    })
+                    .collect();
+                Arc::new(Float64Array::from(values))
+            }
+            DataType::Binary => {
+                // 先 clone 成拥有所有权的 Vec：`row_value` 返回临时值，直接借 `&[u8]`
+                // 会在 collect 之后悬空。Arrow 的 `from` 会把数据复制进自己的 buffer，
+                // 所以 `owned` 活到构造完成即可。
+                let owned: Vec<Option<Vec<u8>>> = rows
+                    .iter()
+                    .map(|row| match row_value(row, col_idx) {
+                        rusqlite::types::Value::Blob(b) => Some(b),
+                        rusqlite::types::Value::Null => None,
+                        // 决策已保证这里只有 BLOB；分叉说明判定与填充不一致。
+                        other => panic!("纯二进制列出现非二进制值：{other:?}"),
+                    })
+                    .collect();
+                let refs: Vec<Option<&[u8]>> =
+                    owned.iter().map(|opt| opt.as_deref()).collect();
                 Arc::new(BinaryArray::from(refs))
             }
-            _ => Arc::new(StringArray::from(string_values)),
+            _ => {
+                let values: Vec<Option<String>> = rows
+                    .iter()
+                    .map(|row| match row_value(row, col_idx) {
+                        rusqlite::types::Value::Null => None,
+                        rusqlite::types::Value::Integer(i) => Some(i.to_string()),
+                        rusqlite::types::Value::Real(f) => Some(format_real(f)),
+                        rusqlite::types::Value::Text(s) => Some(s),
+                        // BLOB 在混合列里用 `0x<hex>` 渲染：可逆，且与真实文本 `0x…` 的
+                        // 撞车概率远低于裸 hex（裸 hex 与普通字符串完全不可区分）。
+                        rusqlite::types::Value::Blob(b) => Some(format_blob_as_hex(&b)),
+                    })
+                    .collect();
+                Arc::new(StringArray::from(values))
+            }
         };
 
         arrays.push(array);
@@ -1617,6 +1660,37 @@ fn sqlite_rows_to_arrow(
             source: e.to_string(),
         })
     })
+}
+
+/// 取一行某列的值；缺列已在扫描阶段报错，这里只是把 `Option` 收成值。
+///
+/// 单列扫描已保证「行长度 ≥ 列数」，所以这里的 `None` 是**不可能**的；仍返回 `Null`
+/// 而不是 panic，是因为 panic 在驱动里会把整个应用带下去，而这处只影响一格显示。
+fn row_value(row: &[rusqlite::types::Value], col: usize) -> rusqlite::types::Value {
+    row.get(col)
+        .cloned()
+        .unwrap_or(rusqlite::types::Value::Null)
+}
+
+/// `f64` 的展示口径：保持最短往返表示（`1.5` 不会变成 `1.500000`）。
+fn format_real(f: f64) -> String {
+    if f == f.trunc() && f.abs() < 1e16 {
+        // SQLite 的 REAL 1.0 与 1 在值上是同一个数；保留 `.0` 会让它与整数列看起来不一样。
+        // 这里与 SQLite CLI 一致：整数值的 REAL 显示为 `1.0`（可区分存储类）。
+        format!("{f:.1}")
+    } else {
+        format!("{f}")
+    }
+}
+
+/// BLOB → `0x<hex>`（小写、无分隔）。混合列里用于把二进制保留成可逆文本。
+fn format_blob_as_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(2 + bytes.len() * 2);
+    out.push_str("0x");
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 #[cfg(test)]
