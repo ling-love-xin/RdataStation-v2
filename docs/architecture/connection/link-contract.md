@@ -204,7 +204,7 @@ pub struct ConnectCaps {
 | 层 | 现状 | 证据 |
 |---|---|---|
 | at-rest | **有**：三档（`machine` 机器绑定 / `os` DPAPI(仅 Windows) / `master` 主密码），切档重加密 | `shared/src/vault_source.rs`；编排 `store/src/persistence/vault_switch.rs`；服务 `engine/src/services/vault_service.rs`；UI `connection_dialog/src/components/config_center_vault.rs`；契约测试 `workbench/tests/connection_config_center.rs:202-204` |
-| 引用制协议 | **协议已存在，宿主实现缺位** | `plugin/src/sidecar/host.rs:38-42`（`SecretRef` 引用制，`host.request_credential` 只返引用）；`:55` `host.secret.resolve`；`:84` 权限 `secrets.read`；逐方法 glob + 默认拒绝（`:34-36`）；`sidecar/ssh.rs:64-66` 已按引用制写。**但** `host_provider.rs:12-16` 自述 `request_credential` / `secret.resolve` 仍是 `Unsupported` |
+| 引用制协议 | **协议已存在；`secret.resolve` 宿主侧已接线（C2a），`session.open` 仍传明文（C2b 待插件侧）** | 协议面：`plugin/src/sidecar/host.rs:38-42`（`SecretRef` 引用制，`host.request_credential` 只返引用）、`:55` `host.secret.resolve`、`:84` 权限 `secrets.read`、逐方法 glob + 默认拒绝（`:34-36`）。宿主面：`sidecar/secret_store.rs`（`SecretStore` trait + `AuthConfigSecretStore` 读全局库 `auth_configs`，ref 词汇 `kss://auth/<id>/<field>`）、`sidecar/host_provider.rs` 的 `resolve_secret` 已实现（未注入后端仍 `Unsupported`）、`sidecar/runtime.rs` 的 `PluginRuntimeLoop::with_secret_store`、生产接线在 `manager.rs` 的运行时循环；每次成功解析留 `plugin_secret` 审计（插件 id / ref / 字节数，不含值） |
 | in-flight | **无**：口令注入 URL，原样交给驱动 | `runtime.rs:335-346` 注入；`factory.rs:111-118` `serde_json::to_value(&config)` 原样；`supervisor.rs:775-784` 进 `params`；`url_override` 含 `u:p@` |
 
 **已做对的 5 项**（不要当缺口）：① IPC 走 stdio、不走 argv（`sidecar/process.rs:341-346`）；② 子进程 env 只三个 `RDS_*` 变量，不含凭据（`spawn_env:107-113`）；③ 日志双端 redact（URL 密码 + `password/pwd/pass/passwd/secret` 键，`store/src/logging/redact.rs`）；④ 错误消息不带 URL（`factory.rs:187-217` 只带 `session_id`）；⑤ at-rest 三档加密 + 切档重加密。
@@ -213,7 +213,7 @@ pub struct ConnectCaps {
 
 | 档 | 做法 | 成本 | 收益 |
 |---|---|---|---|
-| **A（推荐，最小改动）** | 实现 `HostApiProvider::resolve_secret`（接 `shared::crypto` + 三档 vault），驱动 `session.open` 传 `SecretRef` + 目标结构（host/port/db/user），明文只在插件执行 `resolve` 的那一瞬间存在 | 低（1 个 trait 方法 + 1 处序列化 + 1 处插件侧调用） | 明文不进长期驻留的 `params`；插件目录无明文；权限闸与审计点现成 |
+| **A（推荐，最小改动）** | 实现 `HostApiProvider::resolve_secret`（接 `shared::crypto` + 三档 vault），驱动 `session.open` 传 `SecretRef` + 目标结构（host/port/db/user），明文只在插件执行 `resolve` 的那一瞬间存在 | 低（1 个 trait 方法 + 1 处序列化 + 1 处插件侧调用） | 明文不进长期驻留的 `params`；插件目录无明文；权限闸与审计点现成。**进度：宿主侧已落地（C2a）；`session.open` 侧未动 —— 已装插件（Oracle / SQL Server / JDBC / ODBC）都读 `params.password`，它们是本仓库之外的产物，改协议必须与插件侧同步，否则存量驱动立刻失效** |
 | B | `SecretRef` + 短时令牌（TTL 30s、绑 `conn_id`、一次即废） | 中 | 再压缩窗口，但需宿主维护令牌表 |
 | C | 分级：T1 原生驱动在进程内直取，不经 IPC | 中 | 只对 4 个内置有效 |
 | D | 免密认证（Kerberos / SSO / 云 IAM）；`url_params.rs:38` 已认 kerberos principal / keytabPath | 高（依赖环境） | 根本消除口令 |

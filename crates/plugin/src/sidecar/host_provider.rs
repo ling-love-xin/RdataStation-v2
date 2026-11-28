@@ -10,28 +10,35 @@
 //! - `log`：走 `tracing`（`module` 与 `fields` 原样带上）。
 //!
 //! 保持 `Unsupported` 的能力（`HostApiProvider` trait 默认已是）：
-//! `request_credential` / `secret.resolve`（宿主还没有通用 secret store——
-//! 只有 DuckDB Secret 目录与 `shared::crypto` 的密码加密，缺"按引用取凭据"的服务）、
-//! `notify`（通知按钮要 UI 回调通道，P4 接界面时再实现）、`ssh.open_tunnel`
-//! （宿主还没有 SSH 连接引擎）。
+//! `request_credential`（需要 UI 回调通道，P4 接界面时再实现）、`notify`
+//! （通知按钮要 UI 回调）、`ssh.open_tunnel`（宿主还没有 SSH 连接引擎）。
+//!
+//! `host.secret.resolve` **已接线**（C2）：宿主注入一个
+//! [`SecretStore`](crate::sidecar::secret_store::SecretStore)（默认后端是全局库的
+//! `auth_configs`，见 `secret_store::AuthConfigSecretStore`）。没有注入时仍然
+//! 诚实 `Unsupported` —— 不假装能取。
 //!
 //! 并发口径：`host.storage` 的读写是**同步 fs**（文件小、事件泵低频，可接受）；
 //! 多实例并发写同一 key 时以最后一次 rename 为准（原子，不产生半截文件）。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::sidecar::host::{
-    HostApiError, HostApiProvider, LogLevel, LogParams, StorageGetParams, StorageGetResult,
-    StorageSetParams,
+    HostApiError, HostApiProvider, LogLevel, LogParams, ResolveSecretParams, ResolveSecretResult,
+    StorageGetParams, StorageGetResult, StorageSetParams, HOST_SECRET_RESOLVE,
 };
+use crate::sidecar::secret_store::{SecretStore, SecretStoreError};
 
 /// 反向 Host API 的宿主默认实现。构造时带插件 id（storage 的落盘根从它来）。
 #[derive(Debug)]
 pub struct DefaultHostProvider {
     plugin_id: String,
     store: PluginKvStore,
+    /// 凭据后端。`None` = 宿主这一轮没接线 → `secret.resolve` 如实 `Unsupported`。
+    secrets: Option<Arc<dyn SecretStore>>,
 }
 
 impl DefaultHostProvider {
@@ -41,11 +48,54 @@ impl DefaultHostProvider {
         Self {
             plugin_id,
             store: PluginKvStore { base },
+            secrets: None,
         }
+    }
+
+    /// 注入凭据后端（生产由 `PluginRuntimeLoop` 统一带给每个插件）。
+    pub fn with_secret_store(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = Some(secrets);
+        self
+    }
+}
+
+fn secret_err_to_api(err: SecretStoreError) -> HostApiError {
+    match err {
+        SecretStoreError::InvalidRef(detail) => HostApiError::InvalidParams {
+            method: HOST_SECRET_RESOLVE.to_string(),
+            detail,
+        },
+        SecretStoreError::NotFound(detail) => HostApiError::Rejected { detail },
+        SecretStoreError::Backend(detail) => HostApiError::Internal { detail },
     }
 }
 
 impl HostApiProvider for DefaultHostProvider {
+    /// 把引用换成一次性字节。
+    ///
+    /// 审计：**每次成功解析都留一条**（插件 id / 引用 / 字节数，不含值）。
+    /// 凭据一旦离开宿主就收不回来，能留下的证据只有"谁在什么时候取了哪条"。
+    fn resolve_secret(
+        &mut self,
+        params: &ResolveSecretParams,
+    ) -> Result<ResolveSecretResult, HostApiError> {
+        let Some(secrets) = self.secrets.as_ref() else {
+            return Err(HostApiError::Unsupported {
+                method: HOST_SECRET_RESOLVE.to_string(),
+            });
+        };
+        let reference = params.secret_ref.secret_ref.as_str();
+        let value = secrets.resolve(reference).map_err(secret_err_to_api)?;
+        tracing::info!(
+            target: "plugin_secret",
+            plugin = %self.plugin_id,
+            reference = reference,
+            bytes = value.len(),
+            "插件通过 host.secret.resolve 取走凭据（一次）"
+        );
+        Ok(ResolveSecretResult { value })
+    }
+
     fn storage_get(&mut self, params: &StorageGetParams) -> Result<StorageGetResult, HostApiError> {
         self.store.get(
             &params.key,
@@ -197,7 +247,7 @@ impl PluginKvStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidecar::host::NotifyParams;
+    use crate::sidecar::host::{NotifyParams, SecretRef};
     use serde_json::json;
 
     fn store_in(tmp: &std::path::Path) -> PluginKvStore {
@@ -305,6 +355,7 @@ mod tests {
         let mut provider = DefaultHostProvider {
             plugin_id: "com.example.ext".into(),
             store: store_in(&dir),
+            secrets: None,
         };
         provider
             .storage_set(&StorageSetParams {
@@ -362,5 +413,50 @@ mod tests {
             }),
             Err(HostApiError::Unsupported { .. })
         ));
+    }
+
+    /// 没注入凭据后端时，`secret.resolve` 必须是**可读的** Unsupported，
+    /// 而不是空值、也不是超时。
+    #[test]
+    fn resolve_secret_without_backend_is_unsupported() {
+        let mut p = DefaultHostProvider::new("com.example.ext");
+        let err = p
+            .resolve_secret(&ResolveSecretParams {
+                secret_ref: SecretRef::new("kss://auth/a1/password"),
+            })
+            .unwrap_err();
+        assert!(matches!(err, HostApiError::Unsupported { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn resolve_secret_with_backend_returns_base64_on_the_wire() {
+        #[derive(Debug)]
+        struct Mock;
+        impl SecretStore for Mock {
+            fn resolve(&self, reference: &str) -> Result<Vec<u8>, SecretStoreError> {
+                if reference == "kss://auth/a1/password" {
+                    Ok(b"p@ss".to_vec())
+                } else {
+                    Err(SecretStoreError::NotFound(reference.to_string()))
+                }
+            }
+        }
+
+        let mut p =
+            DefaultHostProvider::new("com.example.ext").with_secret_store(Arc::new(Mock));
+        let got = p
+            .resolve_secret(&ResolveSecretParams {
+                secret_ref: SecretRef::new("kss://auth/a1/password"),
+            })
+            .unwrap();
+        assert_eq!(got.value, b"p@ss".to_vec());
+
+        // 引用不存在 → 明确 Rejected（不是 Internal，也不伪装成参数错误）
+        let err = p
+            .resolve_secret(&ResolveSecretParams {
+                secret_ref: SecretRef::new("kss://auth/nope/password"),
+            })
+            .unwrap_err();
+        assert!(matches!(err, HostApiError::Rejected { .. }), "{err:?}");
     }
 }

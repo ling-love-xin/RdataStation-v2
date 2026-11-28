@@ -43,5 +43,6 @@ pub mod process;
 pub mod proto;
 pub mod router;
 pub mod runtime;
+pub mod secret_store;
 pub mod ssh;
 pub mod supervisor;

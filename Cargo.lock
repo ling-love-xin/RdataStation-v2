@@ -8537,6 +8537,7 @@ dependencies = [
  "rds-engine",
  "rds-paths",
  "rds-shared",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",

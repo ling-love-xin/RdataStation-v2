@@ -32,6 +32,7 @@ use tokio::task::JoinHandle;
 
 use super::host::HostApiHandler;
 use super::host_provider::DefaultHostProvider;
+use super::secret_store::SecretStore;
 use super::supervisor::{SidecarSupervisor, SupervisorEvent};
 use crate::manager::PluginManager;
 
@@ -45,11 +46,25 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub struct PluginRuntimeLoop {
     manager: Arc<PluginManager>,
     tick: Duration,
+    /// 凭据后端（`host.secret.resolve` 的宿主实现）。`None` = 未接线 → 插件得到
+    /// 可读的 `Unsupported`，而不是超时。
+    secrets: Option<Arc<dyn SecretStore>>,
 }
 
 impl PluginRuntimeLoop {
     pub fn new(manager: Arc<PluginManager>, tick: Duration) -> Self {
-        Self { manager, tick }
+        Self {
+            manager,
+            tick,
+            secrets: None,
+        }
+    }
+
+    /// 接线凭据后端。生产由 `PluginManager::runtime_loop` 注入
+    /// `AuthConfigSecretStore`（全局库 `auth_configs`）。
+    pub fn with_secret_store(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = Some(secrets);
+        self
     }
 
     /// 跑一拍：热插拔扫描 → 事件落地 → 分发 → 空闲回收 → 心跳判死。
@@ -86,7 +101,7 @@ impl PluginRuntimeLoop {
         let now = Instant::now();
         let _ = sup.drain_events(now).await;
         while let Some(event) = sup.try_event() {
-            dispatch_event(&self.manager, &mut sup, event).await;
+            dispatch_event(&self.manager, &mut sup, event, self.secrets.as_ref()).await;
         }
         let _ = sup.sweep_idle(now, IDLE_TIMEOUT).await;
         let _ = sup.ping_all(now).await;
@@ -108,6 +123,7 @@ async fn dispatch_event(
     manager: &PluginManager,
     sup: &mut SidecarSupervisor,
     event: SupervisorEvent,
+    secrets: Option<&Arc<dyn SecretStore>>,
 ) {
     match event {
         SupervisorEvent::InboundRequest {
@@ -128,7 +144,11 @@ async fn dispatch_event(
                 .get_loaded_plugin(&plugin_id)
                 .map(|p| p.manifest.permissions.host)
                 .unwrap_or_default();
-            let mut handler = HostApiHandler::new(DefaultHostProvider::new(&plugin_id), allowed);
+            let mut provider = DefaultHostProvider::new(&plugin_id);
+            if let Some(secrets) = secrets {
+                provider = provider.with_secret_store(Arc::clone(secrets));
+            }
+            let mut handler = HostApiHandler::new(provider, allowed);
             match handler.handle(&method, params) {
                 Ok(result) => {
                     if let Err(e) = conn.reply(id, result).await {

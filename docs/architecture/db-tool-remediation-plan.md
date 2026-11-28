@@ -171,6 +171,7 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | B4（6 刀） | 原语保真：SQLite 形状判类型、时间/BLOB 口径归一、`i128` 统计、DuckDB 两遍转换、MySQL DECIMAL/UBIGINT/BINARY、PG `timetz`/`money`/`bit` | `sqlite_mixed_column_fidelity` 4 / `value_fidelity` 8 / `type_fidelity_matrix` 5 / `type_fidelity_remote` 8 |
 | B5（4 刀） | 真 push：PG `bind`+`query_portal`（`ServerSide`）、SQLite/MySQL/DuckDB 读到 n+1 即停（`ClientSideStop`） | `pg_paged_fetch` 7 / `sqlite_paged_fetch` 5 / `mysql_paged_fetch` 6 / `duckdb_paged_fetch` 6 |
 | C1 | `verify_server_cert` 成为唯一真源：勾了校验无 CA 也派 `VerifyCa`（用系统信任库）；反方向给 CA 不勾校验只 `warn` | `rds-connection --lib` 104 / `rds-connection-dialog --lib` 88 |
+| C2a | `host.secret.resolve` 宿主侧接线：`SecretStore` trait + `AuthConfigSecretStore`（读全局库 `auth_configs`，ref 词汇 `kss://auth/<id>/<field>`）+ `PluginRuntimeLoop::with_secret_store` + 生产装配 + `plugin_secret` 审计（只记 ref/字节数）；未注入后端仍 `Unsupported` | `rds-plugin --lib` 259（含 3 条新增）/ `--tests` 25 靶全绿 |
 
 **B4/B5 未闭合的三处**（不并入 B 线余刀，需先拍板）：
 
@@ -179,4 +180,6 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 3. NULL 口径：结果集矩阵把 NULL 固化成字符串 `"NULL"`，而表数据预览走 `Option`；属渲染/导出契约改造。
 
 > G2 门（A3 + B5 完成）**已满足**，B7（边取边落）/B8（`window_sql` 退役）可以开工；G1 门（B4）名义满足，B6 可开工。
+
+**C2 拆两半的原因（外部门）**：`session.open` 的 `params` 由 `sidecar/factory.rs:113` 的 `serde_json::to_value(&config)` 生成，`DriverConnectionConfig.password` 必然在里面。插件驱动装在 `.rds/plugins/<package_id>`，源码不在本仓库（Oracle / SQL Server / JDBC / ODBC 已存档），**从这里移除明文会让存量驱动当场连不上**。所以 C2a 先把通道打通并留审计，C2b（`session.open` 双轨：`secret_ref` + 明文并存一个版本，插件侧改用 `resolve` 后再删明文）必须等插件侧同步。G3 门仍以 C2b + C3 计。
 

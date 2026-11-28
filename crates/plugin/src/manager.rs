@@ -2422,7 +2422,13 @@ pub async fn init_plugin_manager(install_dir: PathBuf) -> Result<(), CoreError> 
         tracing::warn!(error = %e, "插件首轮扫描失败（由运行时循环下一拍重试）");
     }
 
+    // 凭据后端接线（C2）：插件通过 `host.secret.resolve` 换一次性值，
+    // 引用形如 `kss://auth/<auth_config_id>/<password|passphrase|clientSecret>`。
+    // 不注入时该方法对插件是 `Unsupported`——不是超时，也不是空值。
     crate::sidecar::runtime::PluginRuntimeLoop::new(manager, crate::sidecar::runtime::RUNTIME_TICK)
+        .with_secret_store(std::sync::Arc::new(
+            crate::sidecar::secret_store::AuthConfigSecretStore::default(),
+        ))
         .spawn(); // 句柄 drop 即 detach（任务生命周期随 tokio runtime，宿主退出即停）
 
     Ok(())
