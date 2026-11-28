@@ -340,16 +340,18 @@ fn a_panel_can_be_mounted_into_a_real_dock(cx: &mut TestAppContext) {
     });
 
     let area = cx.update(|window, cx| cx.new(|cx| DockArea::new("editor-dock", None, window, cx)));
+    // 中央区的树在 `DockArea::new` 时就存在（`layout(Center)` 恒 `Some`），
+    // 所以"空不空"只能问 `is_empty`——它答的是"里面有没有可见面板"。
     assert!(
-        cx.update(|_, cx| area.read(cx).layout(DockPlacement::Center).is_none()),
-        "挂之前中央区应是空的"
+        cx.update(|_, cx| area.read(cx).is_empty(DockPlacement::Center, cx)),
+        "挂之前中央区应没有任何可见面板"
     );
 
     cx.update(|window, cx| gateway.mount(&key, &area, window, cx))
         .expect("面板应挂进 Dock");
     assert!(
-        cx.update(|_, cx| area.read(cx).layout(DockPlacement::Center).is_some()),
-        "挂之后中央区应有一组标签"
+        !cx.update(|_, cx| area.read(cx).is_empty(DockPlacement::Center, cx)),
+        "挂之后中央区应有一组可见面板"
     );
 
     // 未知钥匙：拒绝，且原因要说清是哪一步（不能假装成功）
