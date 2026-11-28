@@ -11,10 +11,11 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::traits::MetadataBrowser;
 use crate::utils::{
@@ -41,6 +42,13 @@ use shared::models::{ArrowBatch, QueryResult, Value};
 pub struct PostgresNativeDatabase {
     client: Arc<Mutex<tokio_postgres::Client>>,
     server_version: Option<String>,
+    /// 事务对象未 commit/rollback 就被丢弃时置位。
+    ///
+    /// `BEGIN` 是**会话级状态**：事务句柄 drop 后会话仍停在事务里，若直接复用连接，
+    /// 后续查询会落进这个未提交事务（读到未提交数据、rollback 连带作废）。
+    /// 所以 drop 只能留标记，下一次取连接时补一次 `ROLLBACK` 自愈（见
+    /// [`heal_leaked_transaction`]）。
+    tx_leaked: Arc<AtomicBool>,
 }
 
 impl PostgresNativeDatabase {
@@ -89,6 +97,7 @@ impl PostgresNativeDatabase {
         Ok(Self {
             client: Arc::new(Mutex::new(client)),
             server_version,
+            tx_leaked: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -97,6 +106,7 @@ impl PostgresNativeDatabase {
         Self {
             client: Arc::new(Mutex::new(client)),
             server_version: None,
+            tx_leaked: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -108,6 +118,7 @@ impl PostgresNativeDatabase {
         Self {
             client: Arc::new(Mutex::new(client)),
             server_version,
+            tx_leaked: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -578,6 +589,18 @@ fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
     nodes
 }
 
+/// 自愈：上一次事务句柄未 commit/rollback 就被丢弃时，会话仍停在事务里。
+///
+/// 取到连接的第一件事就是补一次 `ROLLBACK`。PG 在"本来就不在事务中"时收到
+/// `ROLLBACK` 只发 Notice（warning）而不是 Error，所以无条件可调。
+async fn heal_leaked_transaction(client: &tokio_postgres::Client, leaked: &AtomicBool) {
+    if leaked.swap(false, Ordering::SeqCst) {
+        if let Err(e) = client.batch_execute("ROLLBACK").await {
+            tracing::warn!(target: "postgres_native", "回滚遗留事务失败: {}", e);
+        }
+    }
+}
+
 // ============================================================================
 // Database trait 实现
 // ============================================================================
@@ -587,6 +610,7 @@ impl Database for PostgresNativeDatabase {
     async fn query(&self, sql: &str) -> Result<QueryResult, CoreError> {
         let is_read_only = is_read_only_sql(sql);
         let client = self.client.lock().await;
+        heal_leaked_transaction(&client, &self.tx_leaked).await;
 
         // B5 / P0.6：不返回结果集的写语句走 `execute`，拿驱动的真实影响行数
         if !is_read_only && !returns_rows(sql) {
@@ -627,6 +651,7 @@ impl Database for PostgresNativeDatabase {
     ) -> Result<QueryResult, CoreError> {
         let is_read_only = is_read_only_sql(sql);
         let client = self.client.lock().await;
+        heal_leaked_transaction(&client, &self.tx_leaked).await;
 
         let pg_params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = params
             .iter()
@@ -690,11 +715,13 @@ impl Database for PostgresNativeDatabase {
         let sql_owned = sql.to_string();
         let sql_for_cancel = sql.to_string();
         let client = self.client.clone();
+        let leaked = self.tx_leaked.clone();
 
         tokio::select! {
             result = async move {
                 let is_read_only = is_read_only_sql(&sql_owned);
                 let guard = client.lock().await;
+                heal_leaked_transaction(&guard, &leaked).await;
 
                 // B5 / P0.6：不返回结果集的写语句走 `execute`，拿驱动的真实影响行数
                 if !is_read_only && !returns_rows(&sql_owned) {
@@ -742,7 +769,13 @@ impl Database for PostgresNativeDatabase {
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
-        let client = self.client.lock().await;
+        // 事务是**会话级状态**：整个事务期必须独占这条连接，否则并发查询会落进
+        // 这个未提交事务（`BEGIN` 之后同一会话的任何语句天然属于本事务）。
+        // 用 `lock_owned` 把 guard 直接移进事务句柄，commit/rollback 或 drop 时释放——
+        // 原先"BEGIN 后 drop(client)"的写法会让锁在事务期空转，等于没有隔离。
+        let client = Arc::clone(&self.client).lock_owned().await;
+        // 上一次事务句柄被丢弃时留下的未提交事务，先补一次 ROLLBACK（否则 BEGIN 会变成嵌套）。
+        heal_leaked_transaction(&client, &self.tx_leaked).await;
         client.batch_execute("BEGIN").await.map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "postgres_native".to_string(),
@@ -750,11 +783,10 @@ impl Database for PostgresNativeDatabase {
                 source: e.to_string(),
             })
         })?;
-        // Drop the lock so transaction can use the client
-        drop(client);
 
         Ok(Box::new(PostgresNativeTransaction {
-            client: self.client.clone(),
+            client: Some(client),
+            leaked: Arc::clone(&self.tx_leaked),
             active: true,
         }))
     }
@@ -989,29 +1021,32 @@ impl Database for PostgresNativeDatabase {
 
 /// PostgreSQL 本地事务句柄
 ///
-/// 与数据库共享同一个 `tokio_postgres::Client`，通过 BEGIN/COMMIT/ROLLBACK
-/// 管理事务生命周期。Drop 时若事务仍活跃则自动回滚。
+/// **持有连接独占锁**（`OwnedMutexGuard`）直到 commit/rollback。`BEGIN` 是会话级
+/// 状态，不独占就会出现"另一个查询落进本事务"（读未提交数据 / 被一起回滚）。
+/// commit/rollback 成功后立刻 `take()` 释放 guard——事务都结束了还占着连接，
+/// 会让后续查询白等到事务句柄被丢弃为止（A1 测试实测到这一点）。
+/// Drop 时若事务仍活跃，只能在数据库对象上留"待回滚"标记，由下一次取连接自愈。
 pub struct PostgresNativeTransaction {
-    client: Arc<Mutex<tokio_postgres::Client>>,
+    client: Option<OwnedMutexGuard<tokio_postgres::Client>>,
+    leaked: Arc<AtomicBool>,
     active: bool,
 }
 
 #[async_trait::async_trait]
 impl Transaction for PostgresNativeTransaction {
     async fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError> {
-        if !self.active {
+        let Some(client) = self.client.as_ref() else {
             return Err(CoreError::database(DatabaseError::Driver {
                 db_type: "postgres_native".to_string(),
                 operation: "query".to_string(),
                 source: "Transaction already closed".to_string(),
             }));
-        }
+        };
         let is_read_only = is_read_only_sql(sql);
-        let client = self.client.lock().await;
 
         // B5 / P0.6：事务内的写语句同样要真实影响行数
         if !is_read_only && !returns_rows(sql) {
-            return execute_writing(&client, sql).await;
+            return execute_writing(&**client, sql).await;
         }
 
         let rows = client
@@ -1021,7 +1056,7 @@ impl Transaction for PostgresNativeTransaction {
 
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
-            let columns = describe_columns_pg_native(&client, sql).await?;
+            let columns = describe_columns_pg_native(&**client, sql).await?;
             return Ok(QueryResult {
                 columns,
                 batches: vec![],
@@ -1043,8 +1078,13 @@ impl Transaction for PostgresNativeTransaction {
         if !self.active {
             return Ok(());
         }
-        let client = self.client.lock().await;
-        client.batch_execute("COMMIT").await.map_err(|e| {
+        let Some(client) = self.client.as_ref() else {
+            self.active = false;
+            return Ok(());
+        };
+        // 借用只跨这一句 await，随后才能 `take()` 释放
+        let outcome = client.batch_execute("COMMIT").await;
+        outcome.map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "postgres_native".to_string(),
                 operation: "commit".to_string(),
@@ -1052,6 +1092,8 @@ impl Transaction for PostgresNativeTransaction {
             })
         })?;
         self.active = false;
+        // 立刻归还连接：事务已结束，不再需要独占
+        self.client.take();
         Ok(())
     }
 
@@ -1059,26 +1101,31 @@ impl Transaction for PostgresNativeTransaction {
         if !self.active {
             return Ok(());
         }
-        let client = self.client.lock().await;
-        if let Err(e) = client.batch_execute("ROLLBACK").await {
+        let Some(client) = self.client.as_ref() else {
+            self.active = false;
+            return Ok(());
+        };
+        let outcome = client.batch_execute("ROLLBACK").await;
+        if let Err(e) = outcome {
             tracing::warn!("PostgreSQL native transaction rollback error: {}", e);
+            // 回滚失败：保留 guard，交给 drop → 下一次取连接自愈，不能假装干净
+            return Ok(());
         }
         self.active = false;
+        self.client.take();
         Ok(())
     }
 }
 
 impl Drop for PostgresNativeTransaction {
     fn drop(&mut self) {
-        // If still active on drop, we can't do async cleanup here.
-        // The ROLLBACK will happen naturally when PostgreSQL detects
-        // the transaction is no longer in use, or it may be left open.
-        // In practice, the connection will be reused and any uncommitted
-        // changes won't be visible.
+        // 不能在这里做异步清理（drop 里没法 await），只能把"会话可能仍在事务中"
+        // 的事实留给数据库对象：下一次取连接时先补 ROLLBACK。
         if self.active {
+            self.leaked.store(true, Ordering::SeqCst);
             tracing::warn!(
                 "PostgresNativeTransaction dropped without commit/rollback; \
-                 transaction may remain open until connection reuse"
+                 the session will be rolled back on next connection use"
             );
         }
     }
