@@ -8534,6 +8534,7 @@ dependencies = [
  "extism",
  "flate2",
  "hex",
+ "rds-connection",
  "rds-engine",
  "rds-paths",
  "rds-shared",

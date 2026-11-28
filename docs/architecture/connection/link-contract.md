@@ -183,6 +183,33 @@ fn from_endpoint(&self, ep: &Endpoint) -> Pin<Box<dyn Future<Output = Result<Dyn
 - 不认的 → 显式降级（见 `ConnectCaps.tls_server_name`），UI 明示"该驱动无法在隧道下校验证书主机名"；
 - `tls` 字段必须**显式进协议**（现状被 `#[serde(skip)]` 丢弃，D4）。
 
+**C3a 已落地的部分（2026-11-28）**：`tls` 已进协议，键名 `tls`，由
+`plugin/src/sidecar/tls_intent.rs` 生成、`factory::session_params` 注入（唯一实现点，
+`session_params_carry_tls_intent_when_the_profile_asked_for_it` 锁着它）：
+
+```json
+"tls": { "mode": "verify-ca", "verify_chain": true, "verify_hostname": false,
+         "require_encryption": true, "ca": "…", "cert": "…", "key": "…" }
+```
+
+- `mode` 词汇 = `SslMode::as_str()`（`disable/prefer/require/verify-ca/verify-full`），
+  与 UI 内联覆盖结构同词；
+- 三个布尔是给非 Rust 插件的冗余说明（不必解析 mode 词表）：`require_encryption` 与
+  `verify_chain` 必须分开 —— **加密 ≠ 校验**；
+- `dial` / `server_name` 仍属 C4（`Endpoint`），本刀没有引入。
+
+**核对与拒绝（C3a 第二半）**：意图交出去不等于生效。`create_database` 在
+`driver.describe` 之后按进程自报的能力键核对（清单可以撒谎，进程不会）：
+
+| 用户要求 | 驱动声明 | 处理 |
+|---|---|---|
+| `verify_chain = true` | 无 `structured_tls` | **拒绝建连**（关掉刚开的会话，`ConnectionError::Tls`），文案指向"改用驱动自带 SSL 属性或关闭校验" |
+| 只要加密（`require`） | 无 `ssl` 也无 `structured_tls` | 放行但 `plugin_tls` 留痕：宿主无法核实是否生效 |
+| 任意 | 有 `structured_tls` | 放行 |
+
+判据只认 `structured_tls`，**不拿 `ssl` 当"能校验"的证据**：`ssl` 只说明"支持 SSL"，
+可能只到加密。这是 C1 在插件侧的镜像（勾了校验、实际只加密 = 静默降级）。
+
 ## 4. `ConnectCaps`（驱动能力声明，三项）
 
 ```rust
@@ -268,7 +295,7 @@ pub struct ConnectCaps {
 | **L-1d** | 凭据接线（A 档）：实现 `HostApiProvider::resolve_secret` + `session.open` 传 `SecretRef` | 低 | 插件 `params` 里搜不到明文；`resolve` 有审计 |
 | **L0** | 修静默降级：`(verify=true, ca=None)` 不再落 `Require`，改用系统信任库 `VerifyCa`（`url_params.rs:459-464` + 改 `:1112-1113` 测试期望） | 极低 | 勾"校验"不填 CA → 仍校链 |
 | **L1** | `ConnectCaps` 三项进 `descriptors.rs`，值全 `unverified` | 零 | 编译 + 字典测试强制表态 |
-| **L2** | 插件 TLS 通道：`tls` 显式进 `session.open` 协议；`structured_tls` 能力位 | 低 | 插件能拿到 ca/cert/verify 意图 |
+| **L2** | 插件 TLS 通道：`tls` 显式进 `session.open` 协议；`structured_tls` 能力位 | 低 | 插件能拿到 ca/cert/verify 意图 —— **已做（C3a）**：`params.tls` 注入 + `driver.describe` 后按 `structured_tls` 核对，要求校验而驱动没声明即拒绝建连 |
 | **L3** | `Endpoint` + `from_endpoint`；4 个 native 驱动改签名；`chain.rs` 返回 `Endpoint` | 中 | 隧道 + `verify-full` 同时成立（真机 PG） |
 | **L4** | `Layer` 正交化：一个连接一份能力清单；UI 三个独立开关 | 中 | SSH + TLS 同时开 |
 | **L5** | 审计三开关分级（`audit.sql` 已有通道，扩覆盖面）+ 连接级事件 | 中高 | 驱动漏报率为 0（隧道连接） |

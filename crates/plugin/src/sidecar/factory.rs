@@ -99,6 +99,21 @@ impl DriverFactory for SidecarDriverFactory {
     }
 }
 
+/// `session.open` 的 `params`：连接配置的序列化结果 + 显式 TLS 意图。
+///
+/// 单独抽成函数是为了让「连接入口到底有没有把 TLS 交出去」可被单测锁住：
+/// 只测 `tls_intent::inject` 那个纯函数，接线点被删掉时是测不出来的。
+fn session_params(config: &DriverConnectionConfig) -> Result<serde_json::Value, CoreError> {
+    let mut params = serde_json::to_value(config).map_err(|e| {
+        CoreError::common(CommonError::invalid_argument(
+            "connection_config",
+            format!("连接配置序列化失败：{e}"),
+        ))
+    })?;
+    super::tls_intent::inject(&mut params, config.tls.as_ref());
+    Ok(params)
+}
+
 /// 连接：开会话 → 描述 → 包成驱动。
 async fn create_database(
     supervisor: Arc<Mutex<SidecarSupervisor>>,
@@ -110,12 +125,12 @@ async fn create_database(
     let session_id = format!("{plugin_id}:{driver_id}:{}", uuid::Uuid::new_v4());
     // 连接配置**原样**交给驱动进程：宿主收集到的字段（主机/端口/库/用户/口令/连接方式/选项）
     // 就是插件要的那份，别在中间再做一次有损翻译。
-    let params = serde_json::to_value(&config).map_err(|e| {
-        CoreError::common(CommonError::invalid_argument(
-            "connection_config",
-            format!("连接配置序列化失败：{e}"),
-        ))
-    })?;
+    //
+    // 唯一例外是 TLS：`config.tls` 是 `#[serde(skip)]` 的进程内参数，原样序列化会把它
+    // 整块丢掉，插件侧就收不到任何 TLS 语义（取证见 `sidecar/tls_intent.rs`）。
+    // `session_params` 是这一处补字段的**唯一实现点**，单测锁着它（`tls.rs` 的注入用例
+    // 只是纯函数层，真正"连接入口有没有调用"由 `session_params_*` 用例负责）。
+    let params = session_params(&config)?;
 
     let opened = {
         let mut supervisor = supervisor.lock().await;
@@ -142,6 +157,59 @@ async fn create_database(
         .describe(&driver_id)
         .await
         .map_err(|e| connect_error_from_driver(&plugin_id, &driver_id, &session_id, e))?;
+
+    // 显式化的第二半：意图交出去之后，还要核对驱动**自己**是否声明了 SSL 能力。
+    //
+    // 清单与进程都可能"声明有能力但做不到"，所以判据用进程 `describe` 的 `supports_ssl`
+    // （`factory.rs` 文件头就写明"清单可以撒谎，进程不会"）。用户要求校验却拿到一个
+    // 声明不支持 SSL 的驱动时，继续走就是在重演 C1：勾了校验、实际不校验 —— 只是这次
+    // 发生在插件侧。宁可明确失败，也不留一份违背后果的连接。
+    if let Some(tls) = config.tls.as_ref() {
+        let declares_structured_tls = descriptor.supports(super::tls_intent::CAP_STRUCTURED_TLS);
+        let declares_any_ssl = declares_structured_tls
+            || descriptor.supports(super::tls_intent::CAP_SSL);
+        if tls.verifies_chain() && !declares_structured_tls {
+            let reason = format!(
+                "驱动 {} 未声明结构化 TLS 能力（driver.describe 的 capabilities 里没有 \
+                 structured_tls），无法兑现「校验服务器证书」。请改用该驱动自带的 SSL \
+                 连接属性，或在连接设置里关闭证书校验后重试。",
+                descriptor.driver_id
+            );
+            {
+                let mut supervisor = supervisor.lock().await;
+                if let Err(e) = supervisor.close_session(&session_id, Instant::now()).await {
+                    tracing::warn!(
+                        target: "plugin_tls",
+                        session = %session_id,
+                        error = %e,
+                        "TLS 意图无法兑现，撤会话又失败（交给 sweep 兜底）"
+                    );
+                }
+            }
+            tracing::warn!(
+                target: "plugin_tls",
+                plugin = %plugin_id,
+                driver = %driver_id,
+                mode = tls.mode.as_str(),
+                "驱动未声明 structured_tls，拒绝建立连接（校验要求无法兑现）"
+            );
+            return Err(CoreError::connection(ConnectionError::Tls {
+                conn_id: session_id.clone(),
+                reason,
+            }));
+        }
+        if !declares_any_ssl {
+            // 只要求加密、驱动又没声明任何 SSL 能力：意图已交出但无法核实。
+            // 不阻断（用户可能确实在用驱动自带的 options 走加密），但必须留痕。
+            tracing::warn!(
+                target: "plugin_tls",
+                plugin = %plugin_id,
+                driver = %driver_id,
+                mode = tls.mode.as_str(),
+                "驱动未声明 SSL 能力：TLS 意图已随 params 交给插件，但宿主无法核实是否生效"
+            );
+        }
+    }
 
     Ok(
         SidecarDatabase::new(&conn, &session_id, &driver_id, descriptor)
@@ -559,5 +627,44 @@ display_name = "Min Driver"
         assert!(descriptor.capabilities.is_empty());
         let port = descriptor.fields.iter().find(|f| f.key == "port").unwrap();
         assert_eq!(port.default_value, None);
+    }
+
+    /// 接线点：连接入口必须把 TLS 意图交出去。
+    ///
+    /// 这一条锁的是 `create_database` 里那句 `session_params(&config)` —— 如果有人把注入
+    /// 挪回 `tls_intent` 之外、或干脆删掉，这条会红（纯函数层的 inject 用例发现不了）。
+    #[test]
+    fn session_params_carry_tls_intent_when_the_profile_asked_for_it() {
+        let mut config = DriverConnectionConfig::new("mssql");
+        config.host = Some("db.example.com".into());
+        config.password = Some("p@ss".into());
+        let mut ssl = connection::config::SslConfig::default();
+        ssl.verify_server_cert = true;
+        ssl.ca_cert_path = Some("D:/ca.pem".into());
+        config.tls = Some(connection::config::TlsRequest::new(
+            connection::url_params::SslMode::VerifyCa,
+            ssl,
+        ));
+
+        let params = session_params(&config).expect("连接配置一定能序列化");
+        let got = params
+            .get(crate::sidecar::tls_intent::TLS_INTENT_KEY)
+            .expect("TLS 意图必须进 session.open 的 params");
+        assert_eq!(got["mode"], "verify-ca");
+        assert_eq!(got["verify_chain"], true);
+        assert_eq!(got["ca"], "D:/ca.pem");
+        // 除 TLS 之外仍然"原样"：主机/口令照旧在（C2b 之前协议不变）
+        assert_eq!(params["host"], "db.example.com");
+        assert_eq!(params["password"], "p@ss");
+    }
+
+    #[test]
+    fn session_params_without_tls_do_not_invent_the_key() {
+        let config = DriverConnectionConfig::new("mssql");
+        let params = session_params(&config).unwrap();
+        assert!(
+            params.get(crate::sidecar::tls_intent::TLS_INTENT_KEY).is_none(),
+            "没请求 TLS 时不得凭空塞一段 tls"
+        );
     }
 }

@@ -9,6 +9,9 @@ engine.workspace = true
 shared.workspace = true
 # 运行时数据路径唯一解析点（sidecar 的工作目录 / 日志 / 私有数据目录都从这里取）
 paths.workspace = true
+# TLS 意图（`sidecar/tls_intent.rs`）要拿 `TlsRequest` / `SslMode`；`connection` 只依赖
+# shared，不反向依赖 plugin，无环。
+connection.workspace = true
 
 # ===== Async 运行时 =====
 tokio.workspace = true

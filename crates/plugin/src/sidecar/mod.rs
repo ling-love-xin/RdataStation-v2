@@ -17,6 +17,8 @@
 //! | [`host_provider`] | 宿主默认实现：storage 落盘 + log，其余诚实 `Unsupported` |
 //! | [`runtime`] | 运行时循环：tick 驱动事件落地 / 热插拔 / 回收 / 心跳 + 反向请求回帧 |
 //! | [`ssh`] | 正向 SSH 协议方法面（`x.ssh.*`）：SSH sidecar 插件的驱动契约（connect/exec/shell/forward/close） |
+//! | [`secret_store`] | 引用制凭据后端（`kss://auth/<id>/<field>`）：`host.secret.resolve` 的唯一读入口 |
+//! | [`tls_intent`] | 交给插件的 TLS 意图（`params.tls_intent`）：`tls` 字段 `#[serde(skip)]` 之后插件侧唯一的 TLS 语义来源 |
 //!
 //! # HTTP / 端口那条路已经删掉
 //!
@@ -46,3 +48,4 @@ pub mod runtime;
 pub mod secret_store;
 pub mod ssh;
 pub mod supervisor;
+pub mod tls_intent;
