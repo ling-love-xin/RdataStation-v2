@@ -60,7 +60,6 @@ impl CacheEntry {
             access_count: 0,
         }
     }
-
     /// 检查缓存是否过期
     fn is_expired(&self) -> bool {
         Instant::now() > self.expires_at
@@ -70,6 +69,11 @@ impl CacheEntry {
     fn increment_access(&mut self) {
         self.access_count += 1;
     }
+}
+
+/// schema 归一：`None` 与空白串同义（都表示「用连接默认 schema」）。
+fn normalize_schema(schema: Option<&str>) -> Option<&str> {
+    schema.map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// 查询缓存
@@ -96,16 +100,39 @@ impl QueryCache {
     }
 
     /// 生成缓存键
-    fn generate_key(connection_id: &str, sql: &str) -> u64 {
+    ///
+    /// 键必须覆盖**所有影响结果集的执行上下文**，否则同一条 SQL 会跨上下文串数据：
+    /// - `connection_id`：不同库不同数据；
+    /// - `schema`：同一条连接 `SET search_path` / `USE db` 之后，未限定表名指向
+    ///   另一套表 —— 不把 schema 计入键，切库后会命中切库前的结果（A6 修的就是这条）；
+    /// - `sql`：语句本身。
+    ///
+    /// 事务态不进键：事务内的读一律**不许**走缓存（读的是未提交快照），由调用方把关。
+    /// schema 归一：`None` 与空串视为同一件事（都表示「用连接默认」）；不做大小写折叠——
+    /// 宁可少命中，不可错命中（PG 未加引号的标识符折叠小写、加引号的保留原样）。
+    fn generate_key(connection_id: &str, schema: Option<&str>, sql: &str) -> u64 {
         let mut hasher = DefaultHasher::new();
         connection_id.hash(&mut hasher);
+        normalize_schema(schema).hash(&mut hasher);
         sql.hash(&mut hasher);
         hasher.finish()
     }
 
-    /// 获取缓存的查询结果
+    /// 获取缓存的查询结果（无 schema 上下文）
+    ///
+    /// 便捷入口：等价于 [`Self::get_scoped`] 传 `schema = None`。
     pub async fn get(&self, connection_id: &str, sql: &str) -> Option<QueryResult> {
-        let key = Self::generate_key(connection_id, sql);
+        self.get_scoped(connection_id, None, sql).await
+    }
+
+    /// 获取缓存的查询结果（带 schema 上下文）
+    pub async fn get_scoped(
+        &self,
+        connection_id: &str,
+        schema: Option<&str>,
+        sql: &str,
+    ) -> Option<QueryResult> {
+        let key = Self::generate_key(connection_id, schema, sql);
         let mut cache = self.cache.write().await;
 
         // 检查缓存是否存在且未过期
@@ -143,6 +170,7 @@ impl QueryCache {
     }
 
     /// 存储查询结果到缓存
+    /// 存储查询结果到缓存（无 schema 上下文）
     pub async fn set(
         &self,
         connection_id: &str,
@@ -150,8 +178,21 @@ impl QueryCache {
         result: QueryResult,
         ttl: Option<Duration>,
     ) -> Result<(), CoreError> {
+        self.set_scoped(connection_id, None, sql, result, ttl)
+            .await
+    }
+
+    /// 存储查询结果到缓存（带 schema 上下文）
+    pub async fn set_scoped(
+        &self,
+        connection_id: &str,
+        schema: Option<&str>,
+        sql: &str,
+        result: QueryResult,
+        ttl: Option<Duration>,
+    ) -> Result<(), CoreError> {
         // 只缓存成功的查询结果
-        let key = Self::generate_key(connection_id, sql);
+        let key = Self::generate_key(connection_id, schema, sql);
         let ttl = ttl.unwrap_or(self.config.default_ttl);
         let entry = CacheEntry::new(connection_id, result, ttl);
 
@@ -169,7 +210,7 @@ impl QueryCache {
 
     /// 移除指定的缓存条目
     pub async fn remove(&self, connection_id: &str, sql: &str) -> Result<bool, CoreError> {
-        let key = Self::generate_key(connection_id, sql);
+        let key = Self::generate_key(connection_id, None, sql);
         let mut cache = self.cache.write().await;
 
         if cache.pop(&key).is_some() {
@@ -476,6 +517,53 @@ mod tests {
         // 不存在的连接：不应报错，也不应误删
         assert_eq!(cache.clear_by_connection("conn-zzz").await?, 0);
         assert_eq!(cache.size().await, 1);
+        Ok(())
+    }
+
+    /// A6：schema 是键的一部分 —— 同连接切库后不得命中切库前的结果。
+    ///
+    /// 回归点：旧键是 `hash(conn_id + sql)`，切库（`USE db` / `SET search_path`）之后
+    /// 未限定表名的同一条 SQL 会跨库串数据，且界面上看不出来。
+    #[tokio::test]
+    async fn test_schema_is_part_of_the_key() -> Result<(), CoreError> {
+        let cache = QueryCache::new(None);
+        let (columns, batch) = make_id_only_batch();
+        let payload = || QueryResult {
+            columns: columns.clone(),
+            batches: vec![batch.clone()],
+            ..Default::default()
+        };
+        let sql = "SELECT * FROM t";
+
+        cache
+            .set_scoped("conn", Some("public"), sql, payload(), None)
+            .await?;
+
+        assert!(
+            cache.get_scoped("conn", Some("public"), sql).await.is_some(),
+            "同 schema 应命中"
+        );
+        assert!(
+            cache.get_scoped("conn", Some("sales"), sql).await.is_none(),
+            "换 schema 后不得命中另一套表的结果"
+        );
+        assert!(
+            cache.get_scoped("conn", None, sql).await.is_none(),
+            "schema 由有到无（表示用连接默认）也不得命中"
+        );
+
+        // 空白串与 None 归一：都表示「用连接默认 schema」
+        cache
+            .set_scoped("conn", Some("   "), "SELECT 1", payload(), None)
+            .await?;
+        assert!(
+            cache.get_scoped("conn", None, "SELECT 1").await.is_some(),
+            "空白 schema 与 None 必须是同一个键"
+        );
+
+        assert_eq!(cache.size().await, 2, "两条应各占一个键位");
+        // 定向清连接不受 schema 影响
+        assert_eq!(cache.clear_by_connection("conn").await?, 2);
         Ok(())
     }
 }

@@ -630,38 +630,32 @@ impl SqlService {
             );
         }
 
-        // 获取查询缓存
-        let query_cache = get_query_cache();
+        // 事务键用**真实连接 id**：拿 “active” 这种虚拟键去查 `db_type` 会查不到，方言
+        // 判不出来 → 上下文被静默跳过（这条路径曾经就是这么坏掉的，两种官方驱动都中）。
+        let tx_key = self.conn_key_for(&conn_id).await?;
+        let in_transaction = self.manager.has_transaction(&tx_key).await;
 
-        // 检查缓存（仅当启用缓存、非事务操作、非 DDL/DML 时）
-        if options.use_cache && !options.use_transaction && is_dql {
-            let connection_id = match conn_id.as_deref() {
-                Some(id) => id,
-                None => DEFAULT_CONN_KEY,
-            };
-            if let Some(cached_result) = query_cache.get(connection_id, sql).await {
-                let elapsed_ms = start_time.elapsed().as_millis() as u64;
-
-                return Ok(SqlExecuteResult {
-                    result: cached_result,
-                    elapsed_ms,
-                    truncated: false,
-                });
-            }
-        }
-
-        // 获取数据库连接
-        let db = self.get_database(conn_id.clone()).await?;
+        // ---- 取连接：事务态**不许 ping** ----
+        // `get_or_reconnect` 每次都会先 `db.ping()`。A1 让事务独占物理连接之后，
+        // ping 会在事务对象持有的那把锁后面排队 —— 事务里执行第二条语句直接**永久卡死**
+        // （SQLite / DuckDB 的 gate 是排他锁，实测卡在 `begin_transaction` 之后的第一句）。
+        // 事务对象存在本身就是「连接是活的」的证据；它若真断了，语句会如实报错。
+        let db = if in_transaction {
+            self.manager
+                .get_connection(&tx_key)
+                .await
+                .ok_or_else(|| {
+                    CoreError::connection(shared::error::ConnectionError::NoActiveConnection)
+                })?
+        } else {
+            self.get_database(conn_id.clone()).await?
+        };
 
         // ---- T2c-1：schema 会话上下文 ----
         // 切 schema 真影响执行：执行用户语句**前**、在**同一连接**上应用所选 schema 的
         // 方言映射（PG `SET search_path` / MySQL `USE` / DuckDB `USE`；SQLite 无此概念）。
         // 与用户语句同连接（非事务 = 主连接 `db`；事务 = 事务连接，见下），且**不进历史**
         // （是管道不是用户意图）。方言识别用运行时连接的 `db_type`；不认识的驱动不注入。
-        //
-        // 事务键用**真实连接 id**：拿 “active” 这种虚拟键去查 `db_type` 会查不到，方言
-        // 判不出来 → 上下文被静默跳过（这条路径曾经就是这么坏掉的，两种官方驱动都中）。
-        let tx_key = self.conn_key_for(&conn_id).await?;
         let desired_schema = options
             .schema
             .as_deref()
@@ -709,6 +703,31 @@ impl SqlService {
             None => None,
         };
 
+        // ---- A6：查询缓存（键 = 连接 + 生效 schema + SQL）----
+        // 原键只有 `hash(conn_id + sql)`：同一连接 `USE db` / `SET search_path` 之后，
+        // 未限定表名的同一条 SQL 会命中切库前的结果 —— 跨库串数据，且界面上看不出来。
+        // 生效 schema：本次显式选的优先；没给则用该连接上次真正应用过的（T2c-1 的会话残留）。
+        // 事务态（会话里已有事务）**读也不写**：事务内读到的是未提交快照，
+        // 写进缓存会被事务外的查询命中，等于把脏数据当真相。
+        let cache_schema = desired_schema
+            .map(str::to_string)
+            .or_else(|| applied_schema.clone());
+        let query_cache = get_query_cache();
+        if options.use_cache && !options.use_transaction && is_dql && !in_transaction {
+            let connection_id = conn_id.as_deref().unwrap_or(DEFAULT_CONN_KEY);
+            if let Some(cached_result) = query_cache
+                .get_scoped(connection_id, cache_schema.as_deref(), sql)
+                .await
+            {
+                let elapsed_ms = start_time.elapsed().as_millis() as u64;
+                return Ok(SqlExecuteResult {
+                    result: cached_result,
+                    elapsed_ms,
+                    truncated: false,
+                });
+            }
+        }
+
         // ---- B4：事务路由 ----
         // ① 会话里**已经有事务** → 这条语句必须走事务对象（同一物理连接，架构 §12 #2 的会话亲和）；
         // ② 自动提交关闭（`use_transaction`）且还没事务 → 本次执行先自动开一个。
@@ -717,7 +736,6 @@ impl SqlService {
         // 事务用**真实连接 id**（未绑定时解析成当前活动连接）：拿 “active” 这种虚拟键去开事务，
         // 引擎会报 `Connection 'active' not found`（真机上踩过——缓存/取消令牌可以按虚拟键归档，
         // 事务不行，它要拿 id 去找连接）。
-        let in_transaction = self.manager.has_transaction(&tx_key).await;
         let auto_begin = options.use_transaction && !is_ddl && !in_transaction;
         if auto_begin {
             self.manager.begin_transaction(&tx_key).await?;
@@ -813,17 +831,26 @@ impl SqlService {
             }
         };
 
+        // A6：写语句（含写失败）→ 该连接的缓存一律失效。
+        // 不做「按表精确失效」：SQL 解析 + 视图/函数/触发器/存储过程的连带影响都可能漏，
+        // 漏一次就是把旧数据当新数据给用户看。写操作本来就少，整连接清空更便宜也更安全。
+        // 已知边界：`WITH … INSERT` / `SELECT … INTO` / 存储过程调用会被分类成 Select，
+        // 它们改了数据却不会触发失效 —— 这类语句当前不在产品主路径，等 B 线做语句分类时补。
+        if !is_dql {
+            let _ = query_cache.clear_by_connection(&conn_key).await;
+        }
+
         // 应用行数限制，防止内存溢出：全局上限与**环境行数策略**取小（原型 Tab2 行数上限）
         let truncated = result.truncate(policies.row_cap(MAX_QUERY_ROWS)) > 0;
 
-        // 将结果存入缓存（仅当启用缓存、非事务操作、且为 SELECT 查询时）
-        if options.use_cache && !options.use_transaction && is_dql {
+        // 将结果存入缓存（仅当启用缓存、非事务操作、会话不在事务中、且为 SELECT 查询时）
+        if options.use_cache && !options.use_transaction && is_dql && !in_transaction {
             let connection_id = match conn_id.as_deref() {
                 Some(id) => id,
                 None => DEFAULT_CONN_KEY,
             };
             let _ = query_cache
-                .set(connection_id, sql, result.clone(), None)
+                .set_scoped(connection_id, cache_schema.as_deref(), sql, result.clone(), None)
                 .await;
         }
 
