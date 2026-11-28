@@ -90,6 +90,11 @@ pub struct AuditEventView {
     pub event: String,
     /// 主体：连接 id、会话引用、转发标签（没有则为 None）。
     pub subject: Option<String>,
+    /// **可定位的连接 id**（只有 `conn` / `connection` 字段算数）。
+    ///
+    /// 与 [`Self::subject`] 分开的理由：主体可能是会话引用（`sht://…`）或转发标签，
+    /// 它们不在导航树里，拿去做"在导航中定位"必然失败。这里只收真正的连接 id。
+    pub conn: Option<String>,
     /// 机器可读明细（隧道是 `detail=` 串，语句是 SQL 片段）。
     pub detail: String,
     /// 需要醒目提示（拦截 / 待确认 / 重连耗尽 / Warn 以上）。
@@ -175,6 +180,13 @@ pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
         .or_else(|| fields_lookup(rec.fields.as_deref(), "sql"))
         .unwrap_or_else(|| rec.message.clone());
 
+    // 可定位连接：只认 `conn` / `connection` 两个字段（主体那串兜底的
+    // `session_ref` / `label` 不在导航树里，拿去定位只会"点了没反应"）。
+    let conn = ["conn", "connection"]
+        .iter()
+        .find_map(|k| fields_lookup(rec.fields.as_deref(), k))
+        .filter(|c| !c.trim().is_empty());
+
     let is_alert = matches!(rec.level, LogLevel::Warn | LogLevel::Error)
         || ALERT_EVENTS
             .iter()
@@ -186,6 +198,7 @@ pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
         level: rec.level.as_str(),
         event,
         subject,
+        conn,
         detail,
         is_alert,
     })
@@ -396,6 +409,49 @@ mod tests {
         assert_eq!(v.event, "forward.created");
         assert!(v.detail.contains("session=sht://x"));
         assert!(!v.is_alert);
+    }
+
+    /// `subject` 与 `conn` 分开：主体可能是会话引用 / 转发标签，它们不在导航树里，
+    /// 拿去做「在导航中定位」只会"点了没反应"。可定位判据只认 `conn` / `connection` 字段。
+    #[test]
+    fn locatable_conn_comes_only_from_the_conn_field() {
+        // 语句审计：fields 里有结构化 conn → 可定位
+        let stmt = rec(
+            "audit.sql",
+            LogLevel::Warn,
+            "[denied] SELECT 1",
+            Some(r#"{"conn":"P_a","outcome":"denied"}"#),
+        );
+        assert_eq!(parse_audit_record(&stmt).unwrap().conn.as_deref(), Some("P_a"));
+
+        // 隧道事件：只有会话引用，没有结构化 conn → 主体能显示，但不可定位
+        let tunnel = rec(
+            "tunnel_audit",
+            LogLevel::Info,
+            "隧道审计",
+            Some(r#"[["event","forward.released"],["session_ref","sht://x"]]"#),
+        );
+        let v = parse_audit_record(&tunnel).unwrap();
+        assert_eq!(v.subject.as_deref(), Some("sht://x"), "主体仍要显示出来");
+        assert_eq!(v.conn, None, "会话引用不是连接 id，不能拿去定位");
+
+        // 只有可读标签的连接事件：同样不可定位
+        let label = rec(
+            "audit.conn",
+            LogLevel::Info,
+            "[报表连接] event=closed",
+            Some(r#"{"label":"报表连接"}"#),
+        );
+        assert_eq!(parse_audit_record(&label).unwrap().conn, None);
+
+        // 空白 conn 视同缺失（空白连接 id 定位必然失败）
+        let blank = rec(
+            "audit.sql",
+            LogLevel::Info,
+            "[allowed] SELECT 1",
+            Some(r#"{"conn":"  ","outcome":"allowed"}"#),
+        );
+        assert_eq!(parse_audit_record(&blank).unwrap().conn, None);
     }
 
     #[test]

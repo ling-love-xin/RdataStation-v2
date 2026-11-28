@@ -137,6 +137,8 @@ pub struct AuditRowView {
     pub text: String,
     /// 完整明细（不截断：展开后才看，语句审计这里就是整条 SQL）
     pub detail: String,
+    /// 可定位的连接 id（`None` = 这条事件没记到连接，给不出「在导航中定位」）
+    pub conn: Option<String>,
     /// 需要醒目提示（拦截 / 待确认 / 重连耗尽 / Warn 以上）
     pub alert: bool,
 }
@@ -358,6 +360,13 @@ impl AuditState {
         self.data.rows.get(index).map(|row| row.detail.as_str())
     }
 
+    /// 某一行可定位的连接 id（展开块里「在导航中定位」按它跳）。
+    ///
+    /// 越界 / 该行没记到连接 → `None`（入口就该摆不出来，而不是点了没反应）。
+    pub fn conn_at(&self, index: usize) -> Option<&str> {
+        self.data.rows.get(index).and_then(|row| row.conn.as_deref())
+    }
+
     /// 切桶：回到第 1 页再读；切到当前桶是空转（不重复读盘）
     pub fn select_bucket(&mut self, bucket: BucketTab, port: &dyn AuditPort) -> bool {
         if self.bucket == bucket {
@@ -419,6 +428,7 @@ mod tests {
             level,
             event: event.to_string(),
             subject: subject.map(str::to_string),
+            conn: None,
             detail: detail.to_string(),
             is_alert: level == "WARN" || level == "ERROR",
         }
@@ -429,6 +439,7 @@ mod tests {
             rows: vec![AuditRowView {
                 text: format!("第 {page} 页的一行"),
                 detail: format!("第 {page} 页完整明细"),
+                conn: None,
                 alert: false,
             }],
             total,
@@ -880,6 +891,7 @@ mod tests {
                 .map(|(text, detail)| AuditRowView {
                     text: text.to_string(),
                     detail: detail.to_string(),
+                    conn: None,
                     alert: false,
                 })
                 .collect(),
@@ -924,6 +936,36 @@ mod tests {
         assert_eq!(state.expanded_detail(), Some("db"));
     }
 
+    /// 可定位连接只从结构化 `conn` 来；越界 / 没记到连接 → `None`
+    /// （入口就该摆不出来，而不是点了没反应）。
+    #[test]
+    fn conn_at_only_answers_for_rows_that_recorded_a_connection() {
+        let port = FakePort::new(vec![Ok(AuditPageView {
+            rows: vec![
+                AuditRowView {
+                    text: "a".into(),
+                    detail: "da".into(),
+                    conn: Some("P_a".into()),
+                    alert: false,
+                },
+                AuditRowView {
+                    text: "b".into(),
+                    detail: "db".into(),
+                    conn: None,
+                    alert: false,
+                },
+            ],
+            total: 2,
+            page: 1,
+            total_pages: 1,
+        })]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert_eq!(state.conn_at(0), Some("P_a"));
+        assert_eq!(state.conn_at(1), None, "只有会话引用的事件不可定位");
+        assert_eq!(state.conn_at(7), None, "越界下标不许借上一页的连接");
+    }
+
     #[test]
     fn toggling_a_row_past_the_page_is_a_noop() {
         let port = FakePort::new(vec![Ok(rows_page(&[("a", "da")], 1))]);
@@ -957,6 +999,7 @@ mod tests {
             rows: vec![AuditRowView {
                 text: "a".into(),
                 detail: "da".into(),
+                conn: None,
                 alert: false,
             }],
             total: 2,
@@ -967,6 +1010,7 @@ mod tests {
             rows: vec![AuditRowView {
                 text: "b".into(),
                 detail: "db".into(),
+                conn: None,
                 alert: false,
             }],
             total: 2,

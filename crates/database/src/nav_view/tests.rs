@@ -1054,6 +1054,52 @@ fn tree_vertical_wheel_does_not_drift_the_horizontal_shell(cx: &mut gpui_kit::Te
     );
 }
 
+/// 窗口级：外部（审计面板）按连接 id 跳进来——展开 + 选中 + 滚动意图三件都落地；
+/// 没有主体时给一句可读理由，而不是"点了没反应"。
+#[gpui_kit::test]
+fn reveal_connection_expands_selects_and_explains_a_blank_subject(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let conn = "G_1";
+    let (view, cx) = open_nav_view(cx, conn);
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.reveal_connection(conn, cx));
+    });
+    // 滚动意图可能在这次 `update` 里就被某一帧兑现掉了（测试上下文会立刻渲染），
+    // 所以不在这里断言它"挂着"，而是断言收尾"不残留"。
+    redraw(cx);
+    cx.update(|_window, cx| {
+        let nav = view.read(cx).nav.borrow();
+        assert!(nav.expanded.contains(conn), "跳进来必须展开连接根");
+        assert_eq!(
+            nav.selected_key.as_deref(),
+            Some(conn),
+            "选中的那一行就是目标连接"
+        );
+        assert_eq!(nav.reveal_note, None, "成功定位不该留错误痕");
+    });
+    assert!(
+        cx.update(|_window, cx| view.read(cx).nav_pending_scroll.clone())
+            .is_none(),
+        "滚动意图要兑现掉（否则每帧重滚，用户永远滚不动）"
+    );
+
+    // 空白主体：不伪装成"定位过去了"
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.reveal_connection("   ", cx));
+    });
+    cx.update(|_window, cx| {
+        let note = view
+            .read(cx)
+            .nav
+            .borrow()
+            .reveal_note
+            .clone()
+            .unwrap_or_default();
+        assert!(note.contains("没有记到连接"), "理由要具体：{note}");
+    });
+}
+
 /// 窗口级：定位到**屏外**的行时，列表真的滚过去了（虚拟列表换来的能力）。
 ///
 /// 为何单独一条：以前树是自绘递归，定位只能保证「选中 + 渲染窗口罩住目标」，

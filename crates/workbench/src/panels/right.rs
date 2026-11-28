@@ -130,6 +130,11 @@ impl RightSidebarPanel {
                 }));
             });
         }
+        // 审计面板要先拿到共享态（`shared` 会被 `Self` 持有，后面再 clone 就是 moved value）
+        let audit_panel = {
+            let audit_shared = shared.clone();
+            cx.new(move |cx| crate::panels::audit_view::AuditView::new(audit_shared, cx))
+        };
         Self {
             shared,
             focus_handle: cx.focus_handle(),
@@ -140,7 +145,7 @@ impl RightSidebarPanel {
             _insight_dialog_sub,
             _rules_sub,
             history_panel,
-            audit_panel: cx.new(crate::panels::audit_view::AuditView::new),
+            audit_panel,
         }
     }
 

@@ -52,6 +52,8 @@ impl AuditPort for EngineAuditPort {
                     text: event_line(event),
                     // 摘要被 `event_line` 截到 60 字符；全文走这里，展开才看
                     detail: event.detail.clone(),
+                    // 可定位连接：只认结构化 `conn`（主体可能是会话引用，定位不了）
+                    conn: event.conn.clone(),
                     alert: event.is_alert,
                 })
                 .collect(),
@@ -83,6 +85,8 @@ where
 
 /// 审计事件视图（自持状态；面板壳只转发）
 pub struct AuditView {
+    /// 共享态：只借一处 `nav_panel`（「在导航中定位」要把事件记的连接交给树）
+    shared: Shared,
     state: AuditState,
     port: Rc<dyn AuditPort>,
     /// 版本轮询泵（1 s 一拍；面板还活着就一直在）
@@ -96,18 +100,19 @@ pub struct AuditView {
 const PUMP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1000);
 
 impl AuditView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut view = Self::with_port(Rc::new(EngineAuditPort), cx);
+    pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::with_port(shared, Rc::new(EngineAuditPort), cx);
         view.ensure_pump(cx);
         view
     }
 
     /// 换端口（测试用：不碰真实审计库）
-    pub fn with_port(port: Rc<dyn AuditPort>, cx: &mut Context<Self>) -> Self {
+    pub fn with_port(shared: Shared, port: Rc<dyn AuditPort>, cx: &mut Context<Self>) -> Self {
         let mut state = AuditState::default();
         state.refresh(port.as_ref());
         cx.notify();
         Self {
+            shared,
             state,
             port,
             pump: None,
@@ -215,6 +220,30 @@ impl AuditView {
     fn toggle_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.state.toggle_row(index) {
             cx.notify();
+        }
+    }
+
+    /// 「在导航中定位」：把这条事件记的连接交给导航树（展开 + 选中 + 滚进视口）。
+    ///
+    /// 导航面板可能没装配（面板已销毁 / 未挂左栏）——那种情况**不装作跳过去了**：
+    /// 面板壳只提示一句。连接 id 来自 `AuditEventView::conn`（结构化字段），
+    /// 不是从主体那串猜出来的。
+    fn reveal_conn(&mut self, conn: &str, cx: &mut Context<Self>) {
+        let nav = self
+            .shared
+            .nav_panel
+            .borrow()
+            .clone()
+            .and_then(|weak| weak.upgrade());
+        match nav {
+            Some(nav) => {
+                nav.update(cx, |nav, cx| nav.reveal_connection(conn, cx));
+            }
+            None => {
+                *self.shared.notice.borrow_mut() =
+                    Some(tr("导航面板未打开，无法定位到该连接").to_string());
+                cx.notify();
+            }
         }
     }
 
@@ -397,6 +426,31 @@ impl Render for AuditView {
                 }
                 row_elements.push(label.child(SharedString::from(row.text.clone())).into_any_element());
                 if is_expanded {
+                    // 记到连接的这条事件：给一个「在导航中定位」的出口
+                    // （看到 `P_x` 被拒，下一步就是去看那个连接是什么）。
+                    if let Some(conn) = self.state.conn_at(index).map(str::to_string) {
+                        let entity = cx.entity();
+                        row_elements.push(
+                            div()
+                                .id(SharedString::from(format!("audit-reveal-row-{index}")))
+                                .px(rems(workbench_shell::ui::PANEL_PADDING))
+                                .child(
+                                    Button::new(SharedString::from(format!("audit-reveal-{index}")))
+                                        .ghost()
+                                        .small()
+                                        .debug_selector({
+                                            let i = index;
+                                            move || format!("audit-reveal-{i}")
+                                        })
+                                        .label(tr("在导航中定位"))
+                                        .on_click(move |_, _window, app| {
+                                            let conn = conn.clone();
+                                            entity.update(app, |view, cx| view.reveal_conn(&conn, cx));
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
                     row_elements.push(
                         div()
                             .id(SharedString::from(format!("audit-detail-{index}")))
