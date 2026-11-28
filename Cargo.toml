@@ -76,13 +76,9 @@ editor = { path = "crates/editor", package = "rds-editor" }
 # 旧 `editor`（rds-editor）在 M5 切走后、M6 删除，迁移期不保留空壳/facade。
 # 设计与文件结构见 docs/architecture/editor/editor-design-optimal-2026-11.md §2 / §10。
 editor_model = { path = "crates/editor/model", package = "rds-editor-model" }
-# 另外三个 crate 已作为 members 注册，但**暂不进本表**：cargo 的
-# `unused_workspace_dependencies` 会对"没有任何成员消费"的表项报 warn，
-# 而 ui / runtime / services 的第一个消费者是 M5 的 app 装配。
-# 谁先用就先加谁（M4 阶段用 `-p` 直接构建即可，不需要本表）；M5-1 一次性补齐三行。
-# editor_ui      = { path = "crates/editor/ui",      package = "rds-editor-ui" }
-# editor_runtime = { path = "crates/editor/runtime", package = "rds-editor-runtime" }
-# editor_services= { path = "crates/editor/services",package = "rds-editor-services" }
+editor_ui = { path = "crates/editor/ui", package = "rds-editor-ui" }
+editor_runtime = { path = "crates/editor/runtime", package = "rds-editor-runtime" }
+editor_services = { path = "crates/editor/services", package = "rds-editor-services" }
 project = { path = "crates/project", package = "rds-project" }
 insight = { path = "crates/insight", package = "rds-insight" }
 mock = { path = "crates/mock", package = "rds-mock" }

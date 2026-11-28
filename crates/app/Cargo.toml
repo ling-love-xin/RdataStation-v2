@@ -20,6 +20,11 @@ settings.workspace = true
 notification.workspace = true
 # A10：编辑器的动作（Ctrl+S / Ctrl+/ / Ctrl+W）在 app 层统一绑键，需要它的 Action 类型
 editor.workspace = true
+# 编辑器重构四 crate：app 是唯一装配点（端口注入 + 事件接线），M5 起逐步替换上面的旧 `editor`
+editor_model.workspace = true
+editor_ui.workspace = true
+editor_runtime.workspace = true
+editor_services.workspace = true
 # M8：洞察的重算动作（Ctrl+Shift+R，`insight` key context）同上
 insight.workspace = true
 # M6：资产库的动作（Ctrl+F / Esc / Delete，`analytics-resource` key context）同上
