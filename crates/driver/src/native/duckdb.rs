@@ -212,6 +212,8 @@ pub struct DuckDbDatabase {
     tx_gate: Arc<tokio::sync::Mutex<()>>,
     /// 事务句柄未 commit/rollback 就被丢弃时置位，下一次进入连接先补 `ROLLBACK`。
     tx_leaked: Arc<std::sync::atomic::AtomicBool>,
+    /// 真取消句柄（A3）：`duckdb_interrupt` 能打断另一线程上正在跑的语句。
+    interrupt_handle: Arc<duckdb::InterruptHandle>,
 }
 
 impl DuckDbDatabase {
@@ -291,20 +293,24 @@ impl DuckDbDatabase {
         let server_version = conn
             .query_row("PRAGMA version", [], |row| row.get::<_, String>(0))
             .ok();
+        let interrupt_handle = conn.interrupt_handle();
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version,
             tx_gate: Arc::new(tokio::sync::Mutex::new(())),
             tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interrupt_handle,
         })
     }
 
     pub fn from_connection(conn: Connection) -> Self {
+        let interrupt_handle = conn.interrupt_handle();
         Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version: None,
             tx_gate: Arc::new(tokio::sync::Mutex::new(())),
             tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interrupt_handle,
         }
     }
 
@@ -717,6 +723,9 @@ impl Database for DuckDbDatabase {
                 )))?
             }
             _ = cancel_token.cancelled() => {
+                // A3：真取消。`duckdb_interrupt` 从任意线程打断另一线程上正在跑的语句，
+                // 阻塞线程里的 `Rows::next` 会以 DuckDB 错误失败（不是继续扫完）。
+                self.interrupt_handle.interrupt();
                 Err(CoreError::database(DatabaseError::Query {
                     sql: sql_for_error,
                     reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
