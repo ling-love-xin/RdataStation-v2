@@ -353,7 +353,8 @@ duckdb_extensions() WHERE name='sazgar'-> 0 行
 | 社区扩展 `sazgar`（§12） | 装不上（产物为 v1.5.6） | 0（只有「磁盘剩余」可借鉴） | 不采用 |
 | 社区扩展 `table_inspector` | **可 INSTALL + LOAD**，有结果 | 表级字节归因、块级占用、列级压缩 | **暂不引入**（见 13.2.4） |
 | `duckdb_available_metrics()`（原生） | 存在，95 行 | 0：它是指标**字典**，不含值 | 不作数据源 |
-| `duckdb_live_query_metrics()`（原生） | 存在，每连接 8 计数器 | 0：本产物实测恒为 `0` | 不作数据源 |
+| `duckdb_live_query_metrics()`（原生） | 存在，每连接 8 计数器 | 0：本产物**恒为 `0`**（profiler 正在记录真值时也是 0） | 不作数据源 |
+| profiler 输出（`enable_profiling='json'`，非表函数） | **有真值**：`io.total_bytes_read = 30416160` | 单条语句的 io / 扫描 / 溢写 / 分配内存 | 只作**按需剖析**通道，不进 2 s 轮询（见 13.3.3） |
 
 面板「库与临时存储」一块继续用原生三件：`PRAGMA database_size`（库/块/WAL/内存）、
 `duckdb_temporary_files()`（溢写文件）、`duckdb_memory()`（16 tag）。结论不变。
@@ -460,18 +461,60 @@ LOAD   table_inspector                   -> Success
 | `CALL enable_profiling(format:='no_output')` 后再读 30 MB CSV | **0** | 0 | 全 0 |
 | 查询进行中（1.5s 重查询，100ms 轮询 16 次） | 0 | 0 | 全 0 |
 
-旁证：`tracked_metrics` 在 `duckdb_settings()` 里是 `[*]`（默认全开），但
-`current_setting('tracked_metrics')` 返回 `NULL`；`enable_profiling` 初始 `NULL`，
-`CALL` 之后 `current_setting` 读回 `no_output`。
+旁证：`tracked_metrics` 在 `duckdb_settings()` 里显示 `[*]`，`current_setting('tracked_metrics')`
+返回 `NULL`；**显式写入也不改变结果**——`SET tracked_metrics=['io.*']`、`SET tracked_metrics='["io.*","system.*"]'`
+都 ACCEPT（`duckdb_settings()` 回读为 `[io.*]` / `[io.*, system.*]`），再读 CSV，计数器仍全 0。
+（注：`SET tracked_metrics='io.*'` 会报 `failed to cast VARCHAR to VARCHAR[]`，必须写成数组字面量。）
 
 **结论**：一次真实的 30 MB 文件扫描后 `io.total_bytes_read` 仍为 `0`，足以判定**这一版 2.0.1 产物里
-live 计数器没有被填充**（源码里 `TrackBytesRead` 更新的是「不依赖 profiling 的计数器」，
-说明这是产物侧未产数，不是用法问题）。它今天不能当面板数据源；面板继续用
+live 计数器没有被填充**。它今天不能当面板数据源；面板继续用
 `duckdb_memory()` / `duckdb_temporary_files()` / 会话表是正确选择。
 
-**后手**（不现在做）：升级 DuckDB 后重跑 `.rds/tmp/probe_live_metrics7.py`；若那时有非零值，
-可把「本连接最近一条查询：读盘 / 写盘 / 溢写 / 分配内存」补进任务行——任务行已有
-`running / current_sql / running_since_ms`，只差这 4 个计数，且该函数是原生、零依赖。
+#### 13.3.3 对照实验：profiler 输出「有真值」，同一时刻 live 计数器「仍是 0」
+
+为排除「是不是 profiling 没开、所以计数器没被喂」这一可能，做了对照（脚本
+`.rds/tmp/probe_profile_io.py`）：`CALL enable_profiling(format:='json')` +
+`SET profiling_output='.rds/tmp/prof-io.json'`，然后跑同一条 30 MB CSV 全表扫描，读回 profile 文件。
+
+profile JSON 里的真值（`io` / `query` / `system` 段）：
+
+```
+io.total_bytes_read        = 30,416,160     ← 正好等于那个 CSV 的字节数
+io.total_read_operations   = 1
+io.total_read_time         = 0.015941 s
+query.total_bytes_scanned  = 30,416,160
+operator(scan).bytes_scanned = 30,416,160
+system.total_memory_allocated = 30,416,896
+system.total_bytes_spilled = 0
+```
+
+而**同一个连接、同一个 profiler 刚写完这份真值**，紧接着查 `duckdb_live_query_metrics()`：
+8 个计数器依然全 `0`。
+
+这一组对照把两件事同时钉死了：
+
+1. **指标系统本身是好的**——95 个指标大部分能在 profiler 输出里拿到真值（`query.*`、
+   `io.*`、`operator.*`、`system.*`、`optimizer.*` 的逐规则耗时都在）。
+2. **`duckdb_live_query_metrics()` 是死的**——不是「没开 profiling」「`tracked_metrics` 没配」
+   这类用法问题，而是该产物里这条链路不产数。源码侧 `FileHandle::Read(QueryContext, …)`
+   用 `GetTrackingProfiler(track_io, context)` 取 profiler（`track_io` 默认 `true`，
+   只在压缩包装句柄里置 false），说明链路存在、只是没被喂数。
+
+**对面板的处置**（不新增默认功能）：
+
+- 面板的常规读数**不改**：全局内存/溢写/临时表继续走 `duckdb_memory()` /
+  `duckdb_temporary_files()` / `PRAGMA database_size`，2 s 轮询零成本。
+- 「每条语句的读盘/扫描/溢写」若要，唯一可用通道是 **profiler 输出文件 + 事后解析 JSON**：
+  跑前 `CALL enable_profiling(format:='json')` + `SET profiling_output=<临时文件>`，跑完
+  `SET enable_profiling=NULL` 收尾、解析该文件。代价是每条被剖析的语句写一个文件、profiling 有开销，
+  **只适合「用户点一下『剖析这条语句』」的按需场景，不能挂在 2 s 轮询上**。
+- 因此把它留成可选能力（尚未实现，未获授权不改码）：在任务行加「剖析」入口，按需开关 profiler、
+  解析后把 `query.total_time / io.total_bytes_read / system.total_bytes_spilled /
+  system.total_memory_allocated` 摊在面板上。
+
+**后手**（不现在做）：升级 DuckDB 后重跑 `.rds/tmp/probe_live_metrics7.py`；若那时 live 计数器有非零值，
+它比 profiler 文件更轻，可直接补进任务行（任务行已有 `running / current_sql / running_since_ms`，
+只差这 4 个计数，且该函数原生、零依赖）。
 
 
 
