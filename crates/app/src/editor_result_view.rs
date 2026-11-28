@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
 use editor_ui::panel::EditorView;
+use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
+use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::ActiveTheme as _;
@@ -355,6 +357,11 @@ impl EditorResultHost {
         self.editor.read(cx).document_id().clone()
     }
 
+    /// 上半的编辑器视图（Dock 钩子委托、网关读文本都经它；本实体不复制一份视图）。
+    pub fn editor(&self) -> &Entity<EditorView> {
+        &self.editor
+    }
+
     /// 结果存储可变视图：分派表里「切结果集 / 并排 / 钉住 / 关闭 / 重排 / 改名」直接改它。
     pub fn store_mut(&mut self) -> std::cell::RefMut<'_, EditorResultStore> {
         self.store.borrow_mut()
@@ -464,6 +471,84 @@ impl EditorResultHost {
         }
         // 3-4b-2a 起：其余请求交分派表（`editor_result_actions.rs`），执行类原样返回。
         self.dispatch_requests(rest, window, cx)
+    }
+}
+
+/// Dock 两层 trait：宿主是**进 Dock 的那个面板**，表现全部委托给上半的编辑器视图。
+///
+/// 为什么不让 `EditorView` 留在 Dock 里、宿主另开一块：结果区必须和编辑器同处一个
+/// 停靠面板（旧宿主 `EditorHostPanel` 就是上下分栏的一个面板）。分成两个并列 entity 后，
+/// 分栏归谁、标签名取谁、激活时焦点给谁都会分叉，而 `v_resizable` 只能在同一个渲染树里拼。
+///
+/// 委托而不是重写：标签名、脏点槽、zoom 入口、内距都只有一个真相（`EditorView` 的
+/// `ComponentPanel` 实现），这里照抄一份就会在下次改 chrome 时走偏。
+impl EventEmitter<BasePanelEvent> for EditorResultHost {}
+
+impl Focusable for EditorResultHost {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.read(cx).focus()
+    }
+}
+
+impl BasePanel for EditorResultHost {
+    /// 与 `EditorView` 同名：布局持久化按这个名字记，换名等于丢用户的分组结构
+    /// （宿主接管 Dock 不能让已有布局在同一份磁盘文件上换一套键）。
+    fn panel_name(&self) -> &'static str {
+        "editor"
+    }
+
+    /// 仍恒可关闭：脏文档的「保存 / 不保存 / 取消」确认还归 M7，这里不做假承诺。
+    fn closable(&self, cx: &App) -> bool {
+        self.editor.read(cx).closable(cx)
+    }
+
+    /// 成为当前标签 → 焦点交给正文内核（不是结果面板：先能打字）
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |view, cx| BasePanel::set_active(view, active, window, cx));
+    }
+
+    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |view, cx| BasePanel::on_removed(view, window, cx));
+    }
+}
+
+impl ComponentPanel for EditorResultHost {
+    fn tab_name(&self, cx: &App) -> Option<SharedString> {
+        Some(SharedString::from(
+            self.editor.read(cx).panel().title().to_string(),
+        ))
+    }
+
+    /// 与 `EditorView` 同款：标签文字直接取面板快照（不委托 `update`——
+    /// `impl IntoElement` 的返回不能借出被 `update` 借走的 `cx`）。
+    fn title(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .text_sm()
+            .child(self.editor.read(cx).panel().title().to_string())
+    }
+
+    fn tab_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.editor
+            .update(cx, |view, cx| ComponentPanel::tab_prefix(view, window, cx))
+    }
+
+    /// 脏点已在 `tab_prefix`；自绘 ✕ 走保存确认（M7），与 `EditorView` 当前口径一致。
+    fn title_suffix(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        None::<Div>
+    }
+
+    fn zoom_control(&self, cx: &App) -> Option<PanelControl> {
+        self.editor.read(cx).zoom_control(cx)
+    }
+
+    fn inner_padding(&self, cx: &App) -> bool {
+        self.editor.read(cx).inner_padding(cx)
     }
 }
 

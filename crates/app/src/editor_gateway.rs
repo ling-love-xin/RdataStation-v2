@@ -33,6 +33,8 @@ use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Window};
 use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, OpenedDoc, PanelFactory};
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
+use crate::editor_result_store::EditorResultStore;
+use crate::editor_result_view::EditorResultHost;
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
 const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
@@ -41,6 +43,12 @@ const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
 pub struct AppEditorGateway {
     adapter: Rc<RefCell<EditorAdapter>>,
     views: RefCell<HashMap<DocumentId, Entity<EditorView>>>,
+    /// SQL 文档的上下组合（编辑器 + 结果区）：只有它进 Dock，通用文本仍挂裸编辑器。
+    /// 与 `views` 分开存：文本读口 / 光标读口按 `DocumentId` 找 `EditorView`，
+    /// 不该为了"这份有没有结果区"去读宿主再往里钻一层。
+    panels: RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>,
+    /// 结果存储：按 `DocumentId` 分槽，一份进程内共用（回执泵写入、宿主投影）
+    store: Rc<RefCell<EditorResultStore>>,
     /// 文档元数据口（本机记忆写回用；`None` = 未装，则保存 / 关闭时不记位置）
     meta: Option<Rc<dyn MetaPort>>,
 }
@@ -61,8 +69,20 @@ impl AppEditorGateway {
         Rc::new(Self {
             adapter: Rc::new(RefCell::new(adapter)),
             views: RefCell::new(HashMap::new()),
+            panels: RefCell::new(HashMap::new()),
+            store: Rc::new(RefCell::new(EditorResultStore::new())),
             meta,
         })
+    }
+
+    /// 结果存储（与回执泵共用同一份：泵写入、宿主投影，不各建一份）
+    pub fn result_store(&self) -> Rc<RefCell<EditorResultStore>> {
+        Rc::clone(&self.store)
+    }
+
+    /// 这份文档的结果区宿主（通用文本没有结果区 → `None`；测试与诊断读口）
+    pub fn host_of(&self, key: &DocKey) -> Option<Entity<EditorResultHost>> {
+        self.panels.borrow().get(&id_of(key)).cloned()
     }
 
     /// 把当前视图的位置记进本机层（光标 + 选区）。
@@ -195,6 +215,9 @@ impl AppEditorGateway {
             let title = adapter.title(id).unwrap_or_else(|| id.as_str().to_string());
             (spec, profile, doc, bind, read_only, title)
         };
+        // 结果区只属于 SQL 单篇（矩阵 §0「完整档」）：通用文本 / 单元不进结果区，
+        // 也就不会为一个"永远不会有结果"的文档先占一条分栏。
+        let is_sql = !spec.is_cells() && spec.lang() == editor_model::lang::registry::SQL;
 
         let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
         let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);
@@ -218,7 +241,14 @@ impl AppEditorGateway {
                 },
             )
         });
-        self.views.borrow_mut().insert(id.clone(), entity);
+        self.views.borrow_mut().insert(id.clone(), entity.clone());
+        if is_sql {
+            let store = Rc::clone(&self.store);
+            let host = cx.new(|host_cx| EditorResultHost::new(entity, store, window, host_cx));
+            self.panels.borrow_mut().insert(id.clone(), host);
+        } else {
+            self.panels.borrow_mut().remove(id);
+        }
     }
 }
 
@@ -277,7 +307,14 @@ impl EditorGateway for AppEditorGateway {
     }
 
     fn panel(&self, key: &DocKey) -> Option<PanelFactory> {
-        let entity = self.views.borrow().get(&id_of(key))?.clone();
+        let id = id_of(key);
+        // 有结果区就交宿主（上下分栏是同一个面板）：生产路径上 SQL 文档都走这一支
+        if let Some(host) = self.panels.borrow().get(&id).cloned() {
+            return Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
+                host.clone().into_any_element()
+            }));
+        }
+        let entity = self.views.borrow().get(&id)?.clone();
         Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
             entity.clone().into_any_element()
         }))
@@ -292,13 +329,19 @@ impl EditorGateway for AppEditorGateway {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), String> {
-        let entity = self
-            .views
-            .borrow()
-            .get(&id_of(key))
-            .cloned()
-            .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
-        let handle = panel_handle(entity);
+        let id = id_of(key);
+        // 挂进 Dock 的必须与 `panel()` 交出去的是同一个实体：SQL 文档挂宿主，通用文本挂视图
+        let handle = if let Some(host) = self.panels.borrow().get(&id).cloned() {
+            panel_handle(host)
+        } else {
+            let entity = self
+                .views
+                .borrow()
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
+            panel_handle(entity)
+        };
         area.update(cx, |area, cx| {
             area.add_panel_view(handle, DockPlacement::Center, None, window, cx);
         });
@@ -435,6 +478,7 @@ impl EditorGateway for AppEditorGateway {
             .close_document(&id)
             .map_err(|error| error.to_string())?;
         self.views.borrow_mut().remove(&id);
+        self.panels.borrow_mut().remove(&id);
         Ok(())
     }
 }

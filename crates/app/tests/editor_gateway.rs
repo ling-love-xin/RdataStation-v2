@@ -490,6 +490,69 @@ fn a_panel_can_be_mounted_into_a_real_dock(cx: &mut TestAppContext) {
     assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
 }
 
+/// SQL 文档的面板是「编辑器 + 结果区」的上下组合（宿主），而不是裸编辑器：
+/// 生产路径上执行回执只能落进这个宿主，所以进 Dock 的必须是它。
+#[gpui_kit::test]
+fn a_sql_document_gets_a_result_host_and_that_is_the_docked_panel(cx: &mut TestAppContext) {
+    use gpui_kit::component::dock::{DockArea, DockPlacement};
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    let host = gateway.host_of(&key).expect("SQL 文档应当有结果区宿主");
+    assert_eq!(
+        cx.update(|_, cx| host.read(cx).document(cx)),
+        editor_model::ids::DocumentId::new(key.as_str()),
+        "宿主的文档身份必须与面板钥匙一致"
+    );
+
+    let area = cx.update(|window, cx| cx.new(|cx| DockArea::new("editor-dock", None, window, cx)));
+    cx.update(|window, cx| gateway.mount(&key, &area, window, cx))
+        .expect("SQL 宿主应能挂进 Dock");
+    assert!(
+        !cx.update(|_, cx| area.read(cx).is_empty(DockPlacement::Center, cx)),
+        "挂之后中央区应有一组可见面板"
+    );
+}
+
+/// 通用文本没有结果区：挂的是裸编辑器，`panel()` 仍给得出工厂（不能因此挂不上）
+#[gpui_kit::test]
+fn a_text_document_has_no_result_host_and_still_mounts(cx: &mut TestAppContext) {
+    use gpui_kit::component::dock::{DockArea, DockPlacement};
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let opened = cx.update(|window, cx| {
+        gateway
+            .open_file(&PathBuf::from("D:/proj/notes.md"), false, None, window, cx)
+            .expect("打开文本文件")
+    });
+
+    assert!(
+        gateway.host_of(&opened.key).is_none(),
+        "通用文本不该有结果区宿主"
+    );
+    assert!(
+        gateway.panel(&opened.key).is_some(),
+        "没有结果区也必须有面板工厂"
+    );
+
+    let area = cx.update(|window, cx| cx.new(|cx| DockArea::new("editor-dock", None, window, cx)));
+    cx.update(|window, cx| gateway.mount(&opened.key, &area, window, cx))
+        .expect("通用文本面板应能挂进 Dock");
+    assert!(
+        !cx.update(|_, cx| area.read(cx).is_empty(DockPlacement::Center, cx)),
+        "挂之后中央区应有一组可见面板"
+    );
+}
+
 /// 另存为走宿主既有能力：路径由 UI 层用 `gpui::App::prompt_for_new_path` 选好，
 /// 接缝只负责「把当前文本写到那个路径 + 换标题」，绝不自己画对话框。
 #[gpui_kit::test]
