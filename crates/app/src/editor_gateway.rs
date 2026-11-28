@@ -34,6 +34,7 @@ use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, OpenedDoc, Pan
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
 use crate::editor_exec_pump::ExecPump;
+use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
@@ -52,6 +53,8 @@ struct Entry {
     adapter: Rc<RefCell<EditorAdapter>>,
     views: Rc<RefCell<HashMap<DocumentId, Entity<EditorView>>>>,
     panels: Rc<RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>>,
+    /// 非 SQL 文档的执行输出宿主（3-4a 基础档；与 `panels` 互斥，一份文档只挂一种）
+    outputs: Rc<RefCell<HashMap<DocumentId, Entity<EditorOutputHost>>>>,
     /// 执行回执泵：装配点后到（`editor_install` 装完适配器才有通道），未装 = `None`
     pump: RefCell<Option<Rc<RefCell<ExecPump>>>>,
     /// 结果存储（弱引用）：结果区重查要看「当前结果集的原 SQL 与连接」，而这份存储归网关持有；
@@ -67,6 +70,8 @@ pub struct AppEditorGateway {
     /// 与 `views` 分开存：文本读口 / 光标读口按 `DocumentId` 找 `EditorView`，
     /// 不该为了"这份有没有结果区"去读宿主再往里钻一层。
     panels: Rc<RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>>,
+    /// 非 SQL 可执行文档的上下组合（编辑器 + 输出区）：与 `panels` 一样"谁在 Dock 里"在这分叉
+    outputs: Rc<RefCell<HashMap<DocumentId, Entity<EditorOutputHost>>>>,
     /// 命令出口用的同一批 Rc（不另存一份状态，只借引用）
     entry: Rc<Entry>,
     /// 结果存储：按 `DocumentId` 分槽，一份进程内共用（回执泵写入、宿主投影）
@@ -91,11 +96,13 @@ impl AppEditorGateway {
         let adapter = Rc::new(RefCell::new(adapter));
         let views = Rc::new(RefCell::new(HashMap::new()));
         let panels = Rc::new(RefCell::new(HashMap::new()));
+        let outputs = Rc::new(RefCell::new(HashMap::new()));
         let store = Rc::new(RefCell::new(EditorResultStore::new()));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
             views: Rc::clone(&views),
             panels: Rc::clone(&panels),
+            outputs: Rc::clone(&outputs),
             pump: RefCell::new(None),
             store: Rc::downgrade(&store),
         });
@@ -103,6 +110,7 @@ impl AppEditorGateway {
             adapter,
             views,
             panels,
+            outputs,
             store,
             entry,
             meta,
@@ -122,6 +130,11 @@ impl AppEditorGateway {
     /// 这份文档的结果区宿主（通用文本没有结果区 → `None`；测试与诊断读口）
     pub fn host_of(&self, key: &DocKey) -> Option<Entity<EditorResultHost>> {
         self.panels.borrow().get(&id_of(key)).cloned()
+    }
+
+    /// 这份文档的输出区宿主（非 SQL 可执行文档才有；测试与诊断读口）
+    pub fn output_host_of(&self, key: &DocKey) -> Option<Entity<EditorOutputHost>> {
+        self.outputs.borrow().get(&id_of(key)).cloned()
     }
 
     /// 把当前视图的位置记进本机层（光标 + 选区）。
@@ -254,9 +267,11 @@ impl AppEditorGateway {
             let title = adapter.title(id).unwrap_or_else(|| id.as_str().to_string());
             (spec, profile, doc, bind, read_only, title)
         };
-        // 结果区只属于 SQL 单篇（矩阵 §0「完整档」）：通用文本 / 单元不进结果区，
-        // 也就不会为一个"永远不会有结果"的文档先占一条分栏。
+        // 两档分叉（矩阵 §0）：SQL 单篇 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
+        // 其它可执行文档（.rdsnote 单元、有运行候选的语言）→ 输出区基础档；
+        // 剩下通用文本（Markdown / 日志）永远跑不出东西，不占分栏。
         let is_sql = !spec.is_cells() && spec.lang() == editor_model::lang::registry::SQL;
+        let has_output = !is_sql && (spec.is_cells() || !profile.runnables.is_empty());
 
         let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
         let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);
@@ -298,7 +313,7 @@ impl AppEditorGateway {
             let entry = Rc::downgrade(&self.entry);
             let host_id = id.clone();
             let host = cx.new(|host_cx| {
-                EditorResultHost::new(entity, store, window, host_cx).with_exec_sink(Rc::new(
+                EditorResultHost::new(entity.clone(), store, window, host_cx).with_exec_sink(Rc::new(
                     move |pairs: Vec<(ResultRequest, PanelFacts)>,
                           window: &mut Window,
                           cx: &mut App| {
@@ -323,8 +338,18 @@ impl AppEditorGateway {
                 ))
             });
             self.panels.borrow_mut().insert(id.clone(), host);
+            // 一份文档只挂一种宿主（登记表也按文档唯一）：从结果区切到输出区时先摘干净
+            self.outputs.borrow_mut().remove(id);
         } else {
             self.panels.borrow_mut().remove(id);
+            if has_output {
+                let store = Rc::clone(&self.store);
+                let host =
+                    cx.new(|host_cx| EditorOutputHost::new(entity, store, window, host_cx));
+                self.outputs.borrow_mut().insert(id.clone(), host);
+            } else {
+                self.outputs.borrow_mut().remove(id);
+            }
         }
     }
 }
@@ -385,8 +410,14 @@ impl EditorGateway for AppEditorGateway {
 
     fn panel(&self, key: &DocKey) -> Option<PanelFactory> {
         let id = id_of(key);
-        // 有结果区就交宿主（上下分栏是同一个面板）：生产路径上 SQL 文档都走这一支
+        // 有结果区 / 输出区就交宿主（上下分栏是同一个面板）：生产路径上 SQL 文档走 `panels`，
+        // 非 SQL 可执行文档走 `outputs`；通用文本仍交裸视图
         if let Some(host) = self.panels.borrow().get(&id).cloned() {
+            return Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
+                host.clone().into_any_element()
+            }));
+        }
+        if let Some(host) = self.outputs.borrow().get(&id).cloned() {
             return Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
                 host.clone().into_any_element()
             }));
@@ -407,8 +438,10 @@ impl EditorGateway for AppEditorGateway {
         cx: &mut App,
     ) -> Result<(), String> {
         let id = id_of(key);
-        // 挂进 Dock 的必须与 `panel()` 交出去的是同一个实体：SQL 文档挂宿主，通用文本挂视图
+        // 挂进 Dock 的必须与 `panel()` 交出去的是同一个实体：结果区 / 输出区挂宿主，通用文本挂视图
         let handle = if let Some(host) = self.panels.borrow().get(&id).cloned() {
+            panel_handle(host)
+        } else if let Some(host) = self.outputs.borrow().get(&id).cloned() {
             panel_handle(host)
         } else {
             let entity = self
@@ -556,6 +589,8 @@ impl EditorGateway for AppEditorGateway {
             .map_err(|error| error.to_string())?;
         self.views.borrow_mut().remove(&id);
         self.panels.borrow_mut().remove(&id);
+        self.outputs.borrow_mut().remove(&id);
+        self.store.borrow_mut().clear(&id);
         Ok(())
     }
 }
@@ -694,11 +729,22 @@ impl Entry {
 
     /// 提交成功后的收尾：宿主登记进泵 + 排下一帧。没面板 / 没泵时返回 `false`（结果照样会到，
     /// 只是这一帧没有泵去取——启动早期的正常形态）。
+    ///
+    /// 两条宿主路径按文档唯一：SQL 文档登记结果区，非 SQL 可执行文档登记输出区。
     fn pump_after_submit(&self, id: &DocumentId, window: &mut Window) -> bool {
-        let host = self.panels.borrow().get(id).cloned();
+        let sql_host = self.panels.borrow().get(id).cloned();
+        let plain_host = self.outputs.borrow().get(id).cloned();
         let pump = self.pump.borrow().clone();
-        if let (Some(host), Some(pump)) = (host, pump) {
+        let Some(pump) = pump else {
+            return false;
+        };
+        if let Some(host) = sql_host {
             pump.borrow_mut().register(id.clone(), host.downgrade());
+            ExecPump::schedule(pump, window);
+            return true;
+        }
+        if let Some(host) = plain_host {
+            pump.borrow_mut().register_plain(id.clone(), host.downgrade());
             ExecPump::schedule(pump, window);
             return true;
         }

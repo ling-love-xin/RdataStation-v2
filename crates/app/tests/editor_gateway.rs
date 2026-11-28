@@ -1069,3 +1069,88 @@ fn result_request_without_result_set_is_not_submitted(cx: &mut TestAppContext) {
     );
 }
 
+// ---------- 3-4a：两档宿主的分叉（SQL 完整档 / 非 SQL 基础档 / 通用文本无分栏） ----------
+
+/// 带三份文件的窗口夹具：SQL 脚本、Python 脚本、Markdown 笔记
+fn boot_with_three_files(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    boot_with_file(
+        cx,
+        exec,
+        Arc::new(FakeFile::new(&[
+            ("D:/proj/a.sql", "select 1;"),
+            ("D:/proj/notes.md", "# 笔记"),
+            ("D:/proj/run.py", "print(1)"),
+        ])),
+    )
+}
+
+/// SQL 单篇：交结果区宿主（完整档），不建输出宿主
+#[gpui_kit::test]
+fn a_sql_document_gets_the_result_host_only(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot_with_three_files(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .expect("打开 SQL")
+            .key
+    });
+
+    assert!(gateway.host_of(&key).is_some(), "SQL 单篇必须挂结果区宿主");
+    assert!(
+        gateway.output_host_of(&key).is_none(),
+        "同一份文档不该再挂一个输出宿主（一份文档只有一种宿主）"
+    );
+    assert!(gateway.panel(&key).is_some(), "宿主就是交给 Dock 的那个面板");
+}
+
+/// 非 SQL 可执行文档（Python 单篇）：交输出区基础档，不建结果区
+#[gpui_kit::test]
+fn a_python_document_gets_the_output_host_only(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot_with_three_files(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/run.py"), false, None, window, cx)
+            .expect("打开 Python")
+            .key
+    });
+
+    assert!(
+        gateway.output_host_of(&key).is_some(),
+        "能跑的非 SQL 文档要有输出区基础档"
+    );
+    assert!(
+        gateway.host_of(&key).is_none(),
+        "非 SQL 文档不进结果区完整档（那里有重查 / 分析 / 导出，语义都不成立）"
+    );
+    assert!(gateway.panel(&key).is_some());
+}
+
+/// 通用文本（Markdown，无运行候选）：两档都不建，panel() 交裸编辑器视图
+#[gpui_kit::test]
+fn a_plain_text_document_gets_no_output_pane(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot_with_three_files(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/notes.md"), false, None, window, cx)
+            .expect("打开笔记")
+            .key
+    });
+
+    assert!(
+        gateway.output_host_of(&key).is_none(),
+        "Markdown 没有运行候选，不该为一个永远没结果的文档占一条分栏"
+    );
+    assert!(gateway.host_of(&key).is_none());
+    assert!(
+        gateway.panel(&key).is_some(),
+        "裸编辑器视图照样要交得出去"
+    );
+}
+
+

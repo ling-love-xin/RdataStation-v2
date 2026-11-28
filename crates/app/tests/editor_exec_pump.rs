@@ -209,9 +209,14 @@ fn a_receipt_without_a_table_or_failure_lands_nowhere_but_still_notifies(cx: &mu
 
     assert_eq!(pumped.finished, 1);
     assert_eq!(pumped.recorded, 0, "{pumped:?}");
-    assert_eq!(pumped.skipped, 1, "{pumped:?}");
+    assert_eq!(pumped.captured, 1, "提示要留成卡片快照：{pumped:?}");
+    assert_eq!(pumped.skipped, 0, "{pumped:?}");
     assert_eq!(pumped.notified, 1, "终态一律通知（提示 / 取消也要在结果区露面）：{pumped:?}");
     assert_eq!(store.borrow().set_count(&doc()), 0);
+    assert!(
+        store.borrow().output(&doc()).is_some(),
+        "非表格回执必须有卡片数据源，否则宿主拿不到正文"
+    );
 }
 
 /// 没登记宿主：照样落库（换个窗口打开同一文档时结果还在），只是没人可通知。

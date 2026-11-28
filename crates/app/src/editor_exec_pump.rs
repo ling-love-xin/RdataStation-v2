@@ -1,12 +1,14 @@
-// 责任: 执行回执泵（M6a-3-5-1）——把 `ExecService` 事件队列里的终态信封落进结果存储，
-//       再把"哪份文档有了新结果"通知给该文档的结果区宿主；轮询排在下一帧继续，直到通道不忙。
+// 责任: 执行回执泵（M6a-3-5-1 / 3-4a 扩）——把 `ExecService` 事件队列里的终态信封落进结果存储，
+//       再把"哪份文档有了新结果"通知给该文档的宿主（SQL 结果区 / 非 SQL 输出区）；轮询排在下一帧继续。
 //
 // 边界：
 //   - 只搬运，不重判：派发 / 排队 / 取消 / 超时全在 `ExecRuntime`，这里不重复任何一条规则；
 //   - `Started` / `Chunk` 只计数（流式输出落卡片属 M6a-3-4a），不落库、不通知；
 //   - 一条 `Finished` 只落一次库：`drain` 交出的就是"自上次以来"的新事件，泵不再去重；
 //   - 宿主用 `WeakEntity` 挂：泵与宿主共享同一份存储，强引用会成环（存储 → 宿主 → 存储）；
-//   - 泵不判断"该不该刷新"：只要某文档有新终态就通知它，宿主自己决定投影成什么。
+//   - 泵不判断"该不该刷新"：只要某文档有新终态就通知它，宿主自己决定投影成什么；
+//   - 登记表**按文档只留一个宿主**：同一份文档要么走 SQL 结果区（完整档）、要么走输出区（基础档），
+//     两种类型都登记会让一条回执被两个宿主各画一遍。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,8 +18,17 @@ use editor_model::contract::exec::{ExecEvent, ExecService};
 use editor_model::ids::DocumentId;
 use gpui_kit::{App, WeakEntity, Window};
 
+use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_store::{EditorResultStore, Recorded};
 use crate::editor_result_view::EditorResultHost;
+
+/// 一份文档的宿主：SQL 完整档或非 SQL 基础档
+#[derive(Clone)]
+pub enum HostRef {
+    Sql(WeakEntity<EditorResultHost>),
+    /// 非 SQL 文档的执行输出区（3-4a）
+    Plain(WeakEntity<EditorOutputHost>),
+}
 
 /// 一轮取事件的结果（调用方据此写日志或断言，不靠"没报错就算成功"）
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +41,9 @@ pub struct Pumped {
     pub finished: usize,
     /// 落进结果集（表格 / 失败）
     pub recorded: usize,
-    /// 不入槽（流 / 富输出 / 提示 / 取消 / 取段失败）
+    /// 留成卡片（流 / 富输出 / 提示 / 取消）
+    pub captured: usize,
+    /// 什么都没留下（取段失败被保留分支拦下）
     pub skipped: usize,
     /// 被通知的宿主个数
     pub notified: usize,
@@ -47,7 +60,7 @@ impl Pumped {
 pub struct ExecPump {
     service: Arc<dyn ExecService>,
     store: Rc<RefCell<EditorResultStore>>,
-    hosts: Vec<(DocumentId, WeakEntity<EditorResultHost>)>,
+    hosts: Vec<(DocumentId, HostRef)>,
 }
 
 impl ExecPump {
@@ -59,8 +72,17 @@ impl ExecPump {
         }
     }
 
-    /// 登记一份文档的结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
+    /// 登记一份文档的 SQL 结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
     pub fn register(&mut self, document: DocumentId, host: WeakEntity<EditorResultHost>) {
+        self.put(document, HostRef::Sql(host));
+    }
+
+    /// 登记一份文档的非 SQL 输出区宿主（3-4a 基础档）
+    pub fn register_plain(&mut self, document: DocumentId, host: WeakEntity<EditorOutputHost>) {
+        self.put(document, HostRef::Plain(host));
+    }
+
+    fn put(&mut self, document: DocumentId, host: HostRef) {
         self.hosts.retain(|(known, _)| known != &document);
         self.hosts.push((document, host));
     }
@@ -95,6 +117,7 @@ impl ExecPump {
                     let recorded = self.store.borrow_mut().record(&envelope);
                     match recorded {
                         Recorded::Skipped => pumped.skipped += 1,
+                        Recorded::Output { .. } => pumped.captured += 1,
                         Recorded::Table { .. } | Recorded::Failure { .. } => pumped.recorded += 1,
                     }
                     let document = envelope.document().clone();
@@ -106,15 +129,26 @@ impl ExecPump {
         }
 
         for document in touched_documents {
-            for (known, weak) in &self.hosts {
+            for (known, host) in &self.hosts {
                 if known != &document {
                     continue;
                 }
-                let Some(host) = weak.upgrade() else {
-                    continue;
-                };
-                host.update(cx, |host, cx| host.resync(cx));
-                pumped.notified += 1;
+                match host {
+                    HostRef::Sql(weak) => {
+                        let Some(host) = weak.upgrade() else {
+                            continue;
+                        };
+                        host.update(cx, |host, cx| host.resync(cx));
+                        pumped.notified += 1;
+                    }
+                    HostRef::Plain(weak) => {
+                        let Some(host) = weak.upgrade() else {
+                            continue;
+                        };
+                        host.update(cx, |host, cx| host.resync(cx));
+                        pumped.notified += 1;
+                    }
+                }
             }
         }
 

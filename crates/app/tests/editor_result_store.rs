@@ -1,4 +1,4 @@
-// 责任: `EditorResultStore` 的行为合同——表格 / 失败入槽、非表格不入槽、取段失败保留旧结果、
+// 责任: `EditorResultStore` 的行为合同——表格 / 失败入槽、非表格留卡片但不入槽、取段失败保留旧结果、
 //       多文档互不干扰、关闭清空。判据只碰存储层，不碰 UI。
 //
 // 安全模式：显式列举（不做通配导入）；每个用例一条断言链，失败信息写清"期望什么、实际什么"。
@@ -6,7 +6,7 @@
 use editor_model::channel::ExecChannel;
 use editor_model::ids::DocumentId;
 use editor_model::result::{CellValue, Column, Envelope, ExecMeta, Outcome, Placement, TableData};
-use rds_app::editor_result_store::{EditorResultStore, Recorded};
+use rds_app::editor_result_store::{EditorResultStore, Latest, Recorded};
 
 fn document(id: &str) -> DocumentId {
     DocumentId::new(id)
@@ -102,9 +102,9 @@ fn a_failure_receipt_lands_as_a_flagged_slot() {
     assert!(entry.summary().contains("boom"), "{}", entry.summary());
 }
 
-/// 流 / 富输出 / 提示 / 取消一律不占槽：连空槽都不建
+/// 流 / 富输出 / 提示 / 取消一律不占槽：连空槽都不建，但留成一张卡片快照（3-4a 的数据源）
 #[test]
-fn non_table_outcomes_never_take_a_slot() {
+fn non_table_outcomes_become_cards_without_taking_a_slot() {
     let mut host = EditorResultStore::new();
     let cases = vec![
         Outcome::Stream(Vec::new()),
@@ -113,11 +113,20 @@ fn non_table_outcomes_never_take_a_slot() {
         Outcome::Cancelled,
     ];
     for (index, outcome) in cases.into_iter().enumerate() {
-        let envelope = Envelope::new(format!("doc-{index}"), "h", Some(1), outcome);
+        let kind = outcome.kind();
+        let id = format!("doc-{index}");
+        let envelope = Envelope::new(id.as_str(), "h", Some(1), outcome);
         assert_eq!(
             host.record(&envelope),
-            Recorded::Skipped,
-            "第 {index} 种非表格形态不该入槽"
+            Recorded::Output { kind },
+            "第 {index} 种非表格形态要留卡片（不是悄悄跳过）"
+        );
+        let document = document(&id);
+        assert!(host.output(&document).is_some(), "第 {index} 种：卡片正文要留得下来");
+        assert_eq!(
+            host.latest(&document),
+            Some(Latest::Card),
+            "第 {index} 种：最后一次回执的样子是卡片"
         );
     }
     assert_eq!(host.store().len(), 0, "一个槽都不该被建出来");

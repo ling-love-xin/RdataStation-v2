@@ -1,0 +1,376 @@
+// 责任: 非 SQL 输出宿主（M6a-3-4a 基础档）的行为断言——回执落进存储后，输出区要能看见：
+//       表格 → 只读网格；流 / 富输出 / 提示 / 取消 → 文本卡；失败 → 错误卡；没跑过 → 不占分栏。
+//!
+//! 纪律：`#[gpui_kit::test]` 下不通配导入；实体访问一律包在 `cx.update(|window, cx| …)` 里。
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use editor_model::command::SpecView;
+use editor_model::contract::exec::{ExecRequest, ExecService};
+use editor_model::contract::BoxFuture;
+use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::lang::registry::{PYTHON, PYTHON_PROFILE};
+use editor_model::result::{
+    CellValue, Column, Outcome, ResultKind, RichData, RichOutput, Stream, StreamChunk, TableData,
+};
+use editor_model::session::{BackendKind, ExecTarget};
+use editor_model::spec::Shape;
+use editor_runtime::exec::{ExecRuntime, Spawner};
+use editor_runtime::testing::FakeBackend;
+use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
+use gpui_kit::{AppContext as _, TestAppContext};
+use rds_app::editor_exec_pump::ExecPump;
+use rds_app::editor_output_view::EditorOutputHost;
+use rds_app::editor_result_store::EditorResultStore;
+
+/// 非 SQL 文档（Python 单篇）：本切片的服务对象
+fn doc() -> DocumentId {
+    DocumentId::new("note-1")
+}
+
+fn panel() -> EditorPanel {
+    EditorPanel::new(
+        doc(),
+        SpecView::new(Shape::Single, PYTHON),
+        DocView::new("分析.py", 1),
+        SessionView::new(BackendKind::Connection, "本地 Python"),
+    )
+}
+
+// ---------- 驱动件：手动 spawner + 空 waker（同 `editor_exec_pump` 夹具） ----------
+
+#[derive(Clone, Default)]
+struct ManualSpawner {
+    queue: Arc<Mutex<Vec<BoxFuture<'static, ()>>>>,
+}
+
+impl ManualSpawner {
+    fn spawner(&self) -> Arc<Spawner> {
+        let queue = Arc::clone(&self.queue);
+        Arc::new(move |future: BoxFuture<'static, ()>| {
+            let mut guard = queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.push(future);
+        })
+    }
+
+    fn take(&self) -> Vec<BoxFuture<'static, ()>> {
+        let mut guard = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *guard)
+    }
+}
+
+fn noop_waker() -> std::task::Waker {
+    fn clone(_: *const ()) -> std::task::RawWaker {
+        std::task::RawWaker::new(std::ptr::null(), &VTABLE)
+    }
+    fn wake(_: *const ()) {}
+    fn wake_by_ref(_: *const ()) {}
+    fn drop_ref(_: *const ()) {}
+    static VTABLE: std::task::RawWakerVTable =
+        std::task::RawWakerVTable::new(clone, wake, wake_by_ref, drop_ref);
+    // SAFETY: vtable 的函数都不解引用指针，`null` 数据指针是允许的
+    unsafe { std::task::Waker::from_raw(std::task::RawWaker::new(std::ptr::null(), &VTABLE)) }
+}
+
+fn poll_to_end(mut future: BoxFuture<'static, ()>) {
+    let waker = noop_waker();
+    let mut context = std::task::Context::from_waker(&waker);
+    for _ in 0..200_000 {
+        if future.as_mut().poll(&mut context).is_ready() {
+            return;
+        }
+    }
+    panic!("future 没有收敛：假后端的等待上限失效");
+}
+
+/// 一条真通道 + 一个假后端
+fn channel(backend: FakeBackend) -> (Arc<ExecRuntime>, ManualSpawner) {
+    let spawner = ManualSpawner::default();
+    let runtime = Arc::new(ExecRuntime::new(spawner.spawner()).with_backend(Arc::new(backend)));
+    (runtime, spawner)
+}
+
+fn submit_and_run(runtime: &Arc<ExecRuntime>, spawner: &ManualSpawner, handle: &str, code: &str) {
+    let request = ExecRequest::new(
+        doc(),
+        handle,
+        ExecTarget::Connection(ConnRef::new("py")),
+        PYTHON,
+        code,
+    );
+    runtime.submit(request).expect("合法请求应被受理");
+    for future in spawner.take() {
+        poll_to_end(future);
+    }
+}
+
+fn table() -> TableData {
+    TableData::new(
+        vec![Column::new("id", "int8")],
+        vec![vec![CellValue::Int(1)]],
+        false,
+    )
+    .expect("行宽一致")
+}
+
+/// 起一个输出宿主 + 共用的存储（返回值第二项是宿主所在窗口的上下文）
+fn boot(
+    cx: &mut TestAppContext,
+    store: Rc<RefCell<EditorResultStore>>,
+) -> (gpui_kit::Entity<EditorOutputHost>, &mut TestAppContext) {
+    let store_in = Rc::clone(&store);
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &PYTHON_PROFILE, "", window, cx));
+        EditorOutputHost::new(editor, store_in, window, cx)
+    });
+    (host, cx)
+}
+
+// ---------- 用例 ----------
+
+/// 没跑过：下半栏不挂（`has_content` 为假），编辑器独占整块。
+#[gpui_kit::test]
+fn nothing_ran_yet_leaves_the_editor_full_height(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(!snapshot.has_content(), "没跑过不该占分栏：{snapshot:?}");
+    assert_eq!(snapshot.kind, None);
+}
+
+/// 流输出：落成卡片，正文是 `render_output` 的口径（stderr 带 `err│` 前缀），耗时进状态行。
+#[gpui_kit::test]
+fn a_stream_receipt_turns_into_a_text_card(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Stream(vec![
+            StreamChunk::new(Stream::Stdout, "hello\n"),
+            StreamChunk::new(Stream::Stderr, "warn"),
+        ]),
+    ));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        pump.register_plain(doc(), host.downgrade());
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-1", "print('hello')");
+    let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
+    assert_eq!(pumped.captured, 1, "流输出必须留成卡片：{pumped:?}");
+    assert_eq!(pumped.notified, 1, "登记过的输出宿主要被通知：{pumped:?}");
+
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(!snapshot.has_table, "流不是网格：{snapshot:?}");
+    assert_eq!(snapshot.kind, Some(ResultKind::Stream));
+    assert!(!snapshot.failed);
+    let lines = snapshot.lines.expect("卡片必须有正文");
+    assert_eq!(lines.lines(), ["hello", "err│warn"], "stdout / stderr 都要露面");
+    assert!(snapshot.note.contains("段输出"), "状态行取 `Outcome::summary`：{}", snapshot.note);
+}
+
+/// 空流（跑完了没说话）也要显式给一行"（无输出）"，不能装作没跑。
+#[gpui_kit::test]
+fn an_empty_stream_says_no_output_instead_of_showing_nothing(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (runtime, spawner) = channel(FakeBackend::new(BackendKind::Connection, Outcome::Stream(vec![])));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        pump.register_plain(doc(), host.downgrade());
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-2", "pass");
+    cx.update(|cx| pump.borrow_mut().pump(cx));
+
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(snapshot.has_content(), "空流也是一条结论：{snapshot:?}");
+    assert_eq!(
+        snapshot.lines.expect("卡片正文").lines(),
+        ["（无输出）"],
+        "空流的口径由展示模型给，不在这里另编一句"
+    );
+}
+
+/// 表格：进只读网格（行 / 列数在状态行，可滚），不是文本快照。
+#[gpui_kit::test]
+fn a_table_receipt_fills_the_read_only_grid(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (runtime, spawner) = channel(FakeBackend::new(BackendKind::Connection, Outcome::Table(table())));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        pump.register_plain(doc(), host.downgrade());
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-3", "df.head()");
+    let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
+    assert_eq!(pumped.recorded, 1, "表格进结果槽：{pumped:?}");
+
+    let (snapshot, rows) = cx.update(|cx| {
+        let host = host.read(cx);
+        (host.snapshot().clone(), host.grid().read(cx).delegate().row_count_for_test())
+    });
+    assert!(snapshot.has_table, "表格档要看网格：{snapshot:?}");
+    assert_eq!(snapshot.kind, Some(ResultKind::Table));
+    assert_eq!(snapshot.note, "1 行 × 1 列");
+    assert_eq!(rows, 1, "网格里必须有那一行（不是只有状态行）");
+}
+
+/// 失败：进结果槽但网格为空 → 画错误卡（danger 档），不是一张空网格。
+#[gpui_kit::test]
+fn a_failure_receipt_becomes_an_error_card(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (runtime, spawner) =
+        channel(FakeBackend::failing(BackendKind::Connection, "NameError: x 未定义"));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        pump.register_plain(doc(), host.downgrade());
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-4", "print(x)");
+    let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
+    assert_eq!(pumped.recorded, 1, "失败占一格：{pumped:?}");
+
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(snapshot.failed, "失败档要按 danger 画：{snapshot:?}");
+    assert!(!snapshot.has_table, "失败没有网格可看");
+    assert_eq!(snapshot.kind, Some(ResultKind::Error));
+    assert_eq!(
+        snapshot.lines.expect("错误卡正文").lines(),
+        ["[错误] NameError: x 未定义"]
+    );
+}
+
+/// 取消：中性结论（不是失败），正文 `[已取消]`。
+#[gpui_kit::test]
+fn a_cancelled_receipt_is_not_reported_as_a_failure(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (runtime, spawner) = channel(FakeBackend::new(BackendKind::Connection, Outcome::Cancelled));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        pump.register_plain(doc(), host.downgrade());
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-5", "sleep(10)");
+    cx.update(|cx| pump.borrow_mut().pump(cx));
+
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(!snapshot.failed, "取消不是失败：{snapshot:?}");
+    assert_eq!(snapshot.kind, Some(ResultKind::Cancelled));
+    assert_eq!(snapshot.lines.expect("卡片正文").lines(), ["[已取消]"]);
+}
+
+/// 富输出：只给 MIME + 占位说明（像素由后续宿主 loader 读，本切片不做渲染）。
+#[gpui_kit::test]
+fn a_rich_receipt_shows_its_mime_and_a_placeholder(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Rich(vec![RichOutput::new("text/plain", RichData::Text("hi".to_string()))]),
+    ));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(Arc::clone(&runtime) as Arc<dyn ExecService>, Rc::clone(&store));
+        pump.register_plain(doc(), host.downgrade());
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-6", "display(x)");
+    cx.update(|cx| pump.borrow_mut().pump(cx));
+
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert_eq!(snapshot.kind, Some(ResultKind::Rich));
+    assert_eq!(
+        snapshot.lines.expect("卡片正文").lines(),
+        ["[text/plain] 文本 2 字符"],
+        "富输出给 MIME + 占位，不假装已经渲染"
+    );
+}
+
+/// 先后顺序：先表格后提示 → 当前样子翻成卡片；先提示后表格 → 翻回网格。
+///
+/// 判据是 `EditorResultStore::latest`（最后一次回执的样子），不是"哪份数据更新鲜"的猜测。
+#[gpui_kit::test]
+fn the_latest_receipt_decides_between_grid_and_card(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+
+    // 1) 先一条表格
+    cx.update(|cx| {
+        store.borrow_mut().record(
+            &editor_model::result::Envelope::new(doc().as_str(), "run-7a", Some(12), Outcome::Table(table())),
+        );
+        host.update(cx, |host, cx| host.resync(cx));
+    });
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(snapshot.has_table, "{snapshot:?}");
+
+    // 2) 再来一条提示：当前样子是卡片，但结果槽没被抹掉
+    cx.update(|cx| {
+        store.borrow_mut().record(&editor_model::result::Envelope::new(
+            doc().as_str(),
+            "run-7b",
+            None,
+            Outcome::Message("影响 0 行".to_string()),
+        ));
+        host.update(cx, |host, cx| host.resync(cx));
+    });
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(!snapshot.has_table, "提示之后网格不该再露头：{snapshot:?}");
+    assert_eq!(snapshot.kind, Some(ResultKind::Message));
+    assert_eq!(snapshot.note, "影响 0 行");
+    assert_eq!(store.borrow().set_count(&doc()), 1, "提示不该抹掉上次的网格数据");
+
+    // 3) 再跑一条表格：翻回网格
+    cx.update(|cx| {
+        store.borrow_mut().record(
+            &editor_model::result::Envelope::new(doc().as_str(), "run-7c", Some(7), Outcome::Table(table())),
+        );
+        host.update(cx, |host, cx| host.resync(cx));
+    });
+    let snapshot = cx.update(|cx| host.read(cx).snapshot().clone());
+    assert!(snapshot.has_table, "新表格必须重新占住当前样子：{snapshot:?}");
+}
+
+/// 未登记的输出宿主不影响落库：存储照收，只是没人可通知（与泵的「没宿主照样落」同口径）。
+#[gpui_kit::test]
+fn a_plain_receipt_still_lands_without_a_registered_host(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Stream(vec![StreamChunk::new(Stream::Stdout, "ok")]),
+    ));
+    let pump = Rc::new(RefCell::new(ExecPump::new(
+        Arc::clone(&runtime) as Arc<dyn ExecService>,
+        Rc::clone(&store),
+    )));
+
+    submit_and_run(&runtime, &spawner, "run-8", "print('ok')");
+    let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
+    assert_eq!(pumped.captured, 1, "{pumped:?}");
+    assert_eq!(pumped.notified, 0, "没有宿主可通知");
+    assert!(
+        store.borrow().output(&doc()).is_some(),
+        "卡片数据源必须落在存储里，重开窗口才看得到"
+    );
+}

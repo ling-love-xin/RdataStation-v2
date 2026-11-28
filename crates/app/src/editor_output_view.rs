@@ -1,0 +1,391 @@
+// 责任: 非 SQL 文档的执行输出宿主（M6a-3-4a 基础档）——把编辑器与「这次跑出了什么」上下分栏挂在一起：
+//       表格 / 失败（已进结果槽）走只读网格或错误卡；流 / 富输出 / 提示 / 取消走一张文本卡。
+//
+// 边界（矩阵 §0 三档口径 + 用户 2026-11-29 指令）：
+//   - **只有 SQL 单篇走完整档**（`EditorResultHost`：标签条 / 工具栏 / 重查 / 分析 / 导出）；
+//     本视图是非 SQL 文档的基础档，不复制那套面板，也就没有那些动作可点；
+//   - 非结果集表格只要「读 / 排序 / 筛选」：读 = 只读网格（可滚、可选中、可拖列宽），
+//     网格本身不许写回 / 不许编辑（`set_editable(false)`）；排序与筛选的 hook 归只读档专项，
+//     本切片不装、也不假装已经能用（装配点已列在 `editor-progress` 的待办里）；
+//   - 输出**不常驻占位**：没跑过 / 没内容时下半栏不挂，编辑器独占整块（与 SQL 结果区同口径）；
+//   - 卡片正文的展示口径统一取 `editor_ui::notebook::render_output`（流保留最后 N 行、
+//     富输出只给 MIME + 占位、错误带 `[错误]` 前缀）——展示模型只有一份，不在这里重写；
+//   - Dock 的两层 trait 全部委托给上半的 `EditorView`（标签名 / 脏点 / 焦点 / 内距只有一个真相），
+//     与 `EditorResultHost` 同构。
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use editor_model::result::{Outcome, ResultKind};
+use editor_ui::notebook::{render_output, OutputLines};
+use editor_ui::panel::EditorView;
+use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+use result_panel::grid::{new_table_state, ResultGridDelegate};
+use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
+
+use crate::editor_result_store::{EditorResultStore, Latest};
+
+/// 默认输出区高度（rem，沿用结果区口径：整数 × `font_size`）
+const DEFAULT_OUTPUT_HEIGHT_REM: f32 = RESULT_PANE_HEIGHT;
+
+/// 一次投影出来的展示快照（`render` 只画它，不现读存储）
+///
+/// 为什么留快照而不是 render 时读存储：`render` 纯读是硬约束，而"该画网格还是卡片"
+/// 要先读一次 `Latest` 才能定；把它落在事件路径（`resync`）里，渲染就只剩组装。
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct OutputSnapshot {
+    /// 当前样子是网格（表格进过结果槽且是最新一条）
+    pub has_table: bool,
+    /// 卡片正文（流 / 富输出 / 提示 / 取消 / 失败）；网格档为 `None`
+    pub lines: Option<OutputLines>,
+    /// 形态标签（卡片顶栏取它）
+    pub kind: Option<ResultKind>,
+    /// 状态行（`Outcome::summary` + 耗时；表格是"行 × 列"）
+    pub note: String,
+    /// 失败档（卡片按 danger 色调画）
+    pub failed: bool,
+}
+
+impl OutputSnapshot {
+    /// 有没有东西可显示（决定下半栏挂不挂）
+    pub fn has_content(&self) -> bool {
+        self.has_table
+            || self
+                .lines
+                .as_ref()
+                .map(|lines| !lines.is_empty())
+                .unwrap_or(false)
+    }
+}
+
+/// 非 SQL 文档的上下组合（编辑器 + 输出区）
+pub struct EditorOutputHost {
+    pub(crate) editor: Entity<EditorView>,
+    /// 结果存储（与回执泵共用一份；本实体只读投影）
+    pub(crate) store: Rc<RefCell<EditorResultStore>>,
+    /// 只读网格（`TableState` 只能由宿主建：面板拿不到 `Window`）
+    pub(crate) grid: Entity<TableState<ResultGridDelegate>>,
+    /// 输出区高度（rem）：拖到哪记到哪（内存档，会话落盘属缺口 3）
+    pub(crate) height: Rc<Cell<f32>>,
+    /// 事件路径算好的展示快照
+    pub(crate) snapshot: OutputSnapshot,
+}
+
+impl EditorOutputHost {
+    /// 组装输出宿主：一张只读网格 + 一份空快照（没跑过就不占分栏）。
+    pub fn new(
+        editor: Entity<EditorView>,
+        store: Rc<RefCell<EditorResultStore>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let grid = new_table_state(ResultGridDelegate::empty("执行后在此显示输出"), window, cx);
+        grid.update(cx, |state, cx| {
+            // 只读档：不接编辑 / 取段 / 洞察（它们归完整档的 SQL 结果区）
+            state.delegate_mut().set_editable(false);
+            state.delegate_mut().set_has_more(false);
+            state.delegate_mut().set_insight_available(false);
+            state.refresh(cx);
+        });
+        Self {
+            editor,
+            store,
+            grid,
+            height: Rc::new(Cell::new(DEFAULT_OUTPUT_HEIGHT_REM)),
+            snapshot: OutputSnapshot::default(),
+        }
+    }
+
+    /// 事件路径的同步入口：重算快照（回执落进存储之后由泵调）。
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resync(cx);
+        window.refresh();
+    }
+
+    /// 无 `Window` 版同步（泵的通知路径 / 测试驱动用）。
+    pub fn resync(&mut self, cx: &mut Context<Self>) {
+        let document = self.editor.read(cx).document_id().clone();
+        let (latest, grid_payload, error_text, captured) = {
+            let guard = self.store.borrow();
+            let latest = guard.latest(&document);
+            let entry = guard.active(&document);
+            // 只有"最新是表格"才看结果槽：之后又来了一条提示，网格就不该再露头
+            let grid_payload = match latest {
+                Some(Latest::Table) => entry.filter(|entry| entry.has_grid()).map(|entry| {
+                    (
+                        entry.columns.clone(),
+                        entry.rows.clone(),
+                        entry.column_types.clone(),
+                    )
+                }),
+                _ => None,
+            };
+            let error_text = match latest {
+                Some(Latest::Table) => entry.and_then(|entry| entry.error.clone()),
+                _ => None,
+            };
+            let captured = match latest {
+                Some(Latest::Card) => guard.output(&document).cloned(),
+                _ => None,
+            };
+            (latest, grid_payload, error_text, captured)
+        };
+
+        let snapshot = match (latest, grid_payload, error_text, captured) {
+            (Some(Latest::Table), Some((columns, rows, types)), _, _) => {
+                let note = format!("{} 行 × {} 列", rows.len(), columns.len());
+                self.grid.update(cx, |state, cx| {
+                    state.delegate_mut().set_data(columns, rows);
+                    state.delegate_mut().set_column_types(types);
+                    state.delegate_mut().set_editable(false);
+                    state.refresh(cx);
+                });
+                OutputSnapshot {
+                    has_table: true,
+                    lines: None,
+                    kind: Some(ResultKind::Table),
+                    note,
+                    failed: false,
+                }
+            }
+            // 失败进槽但网格为空（`entry_of` 的失败档）：错误正文画成卡片，不给空网格
+            (Some(Latest::Table), None, Some(error), _) => {
+                self.clear_grid(cx, "没有可显示的输出");
+                OutputSnapshot {
+                    has_table: false,
+                    lines: Some(render_output(&Outcome::Error(error))),
+                    kind: Some(ResultKind::Error),
+                    note: "执行失败".to_string(),
+                    failed: true,
+                }
+            }
+            (Some(Latest::Card), _, _, Some(captured)) => {
+                self.clear_grid(cx, "没有可显示的输出");
+                let kind = captured.kind();
+                OutputSnapshot {
+                    has_table: false,
+                    lines: Some(render_output(&captured.outcome)),
+                    kind: Some(kind),
+                    note: captured.note(),
+                    failed: kind == ResultKind::Error,
+                }
+            }
+            _ => {
+                self.clear_grid(cx, "执行后在此显示输出");
+                OutputSnapshot::default()
+            }
+        };
+        self.snapshot = snapshot;
+        cx.notify();
+    }
+
+    /// 当前快照（测试读口）
+    pub fn snapshot(&self) -> &OutputSnapshot {
+        &self.snapshot
+    }
+
+    /// 网格实体（测试断言列 / 行数与只读位）
+    pub fn grid(&self) -> &Entity<TableState<ResultGridDelegate>> {
+        &self.grid
+    }
+
+    /// 上半的编辑器视图（Dock 钩子委托、网关读文本都经它）
+    pub fn editor(&self) -> &Entity<EditorView> {
+        &self.editor
+    }
+
+    fn clear_grid(&self, cx: &mut Context<Self>, hint: &str) {
+        self.grid.update(cx, |state, cx| {
+            state.delegate_mut().clear(hint);
+            state.refresh(cx);
+        });
+    }
+
+    /// 卡片正文：状态行 + 等宽文本（逐行一棵 div，避开换行语义的差异）
+    fn card(&self, cx: &App) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let muted = colors.muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let mono_size = cx.theme().mono_font_size;
+        let tone = if self.snapshot.failed {
+            colors.danger
+        } else {
+            colors.foreground
+        };
+        let label = self
+            .snapshot
+            .kind
+            .map(|kind| kind.label().to_string())
+            .unwrap_or_default();
+        let header = if self.snapshot.note.is_empty() {
+            label
+        } else if label.is_empty() {
+            self.snapshot.note.clone()
+        } else {
+            format!("{label} · {}", self.snapshot.note)
+        };
+        let body = match &self.snapshot.lines {
+            Some(lines) if !lines.is_empty() => div()
+                .v_flex()
+                .children(lines.lines().iter().map(|line| div().child(line.clone())))
+                .into_any_element(),
+            _ => div().child("（无输出）".to_string()).into_any_element(),
+        };
+
+        div()
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(header),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_2()
+                    .pb_2()
+                    .overflow_y_scrollbar()
+                    .font_family(mono)
+                    .text_size(mono_size)
+                    .text_color(tone)
+                    .child(body),
+            )
+    }
+}
+
+/// Dock 两层 trait：与 `EditorResultHost` 同构，表现全部委托给上半的编辑器视图。
+impl EventEmitter<BasePanelEvent> for EditorOutputHost {}
+
+impl Focusable for EditorOutputHost {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.read(cx).focus()
+    }
+}
+
+impl BasePanel for EditorOutputHost {
+    /// 与 `EditorView` / `EditorResultHost` 同名：布局持久化按这个名字记
+    fn panel_name(&self) -> &'static str {
+        "editor"
+    }
+
+    fn closable(&self, cx: &App) -> bool {
+        self.editor.read(cx).closable(cx)
+    }
+
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |view, cx| BasePanel::set_active(view, active, window, cx));
+    }
+
+    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |view, cx| BasePanel::on_removed(view, window, cx));
+    }
+}
+
+impl ComponentPanel for EditorOutputHost {
+    fn tab_name(&self, cx: &App) -> Option<SharedString> {
+        Some(SharedString::from(
+            self.editor.read(cx).panel().title().to_string(),
+        ))
+    }
+
+    fn title(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .text_sm()
+            .child(self.editor.read(cx).panel().title().to_string())
+    }
+
+    fn tab_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.editor
+            .update(cx, |view, cx| ComponentPanel::tab_prefix(view, window, cx))
+    }
+
+    fn title_suffix(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        None::<Div>
+    }
+
+    fn zoom_control(&self, cx: &App) -> Option<PanelControl> {
+        self.editor.read(cx).zoom_control(cx)
+    }
+
+    fn inner_padding(&self, cx: &App) -> bool {
+        self.editor.read(cx).inner_padding(cx)
+    }
+}
+
+impl Render for EditorOutputHost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let font_size = cx.theme().font_size;
+        let editor = self.editor.clone().into_any_element();
+        let edit_area = div()
+            .size_full()
+            .min_h_0()
+            .debug_selector(|| "editor-output-code-area".to_string())
+            .child(editor);
+
+        let split = if self.snapshot.has_content() {
+            let height = Rc::clone(&self.height);
+            let output_height = font_size * height.get();
+            let lower = if self.snapshot.has_table {
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .debug_selector(|| "editor-output-table".to_string())
+                    .child(DataTable::new(&self.grid).stripe(true))
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .debug_selector(|| "editor-output-card".to_string())
+                    .child(self.card(cx))
+                    .into_any_element()
+            };
+            v_resizable("editor-output-split")
+                .child(resizable_panel().child(edit_area))
+                .child(
+                    resizable_panel()
+                        .child(lower)
+                        .size(output_height)
+                        .size_range(font_size * RESULT_MIN_HEIGHT..font_size * RESULT_MAX_HEIGHT),
+                )
+                .on_resize(move |state, _window, cx| {
+                    // 末位 panel 即输出区，换算回 rem 存字段（同 `EditorResultHost` 写法）
+                    if let Some(size) = state.read(cx).sizes().last().copied() {
+                        height.set((size / font_size).into());
+                    }
+                })
+                .into_any_element()
+        } else {
+            edit_area.into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .child(div().flex_1().min_h_0().flex().flex_col().child(split))
+    }
+}
