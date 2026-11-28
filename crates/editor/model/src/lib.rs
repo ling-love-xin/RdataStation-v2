@@ -17,6 +17,7 @@ pub mod ids;
 pub mod indent;
 pub mod lang;
 pub mod limits;
+pub mod meta;
 pub mod result;
 pub mod session;
 pub mod spec;
