@@ -153,7 +153,7 @@ D 线是"像 DBeaver 的工程级"最直接的部分，但它**不影响正确�
 | `docs/architecture/connection/connection-dev-plan.md` | 连接模块的历史排期，本计划只做修正与收口，不重排它 |
 | `docs/analysis/结果集数据流-事实层显示层分离方案.md` | A/B/C 档与双产物的上游拍板 |
 
-## 13. 进度（截至 B5 收口）
+## 13. 进度（截至 C4b 收口）
 
 A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测试、反向验证后 ff 合并（分支已删）。
 下表只记「落地了什么、证据在哪」，不回述计划原文。
@@ -173,6 +173,13 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | C1 | `verify_server_cert` 成为唯一真源：勾了校验无 CA 也派 `VerifyCa`（用系统信任库）；反方向给 CA 不勾校验只 `warn` | `rds-connection --lib` 104 / `rds-connection-dialog --lib` 88 |
 | C2a | `host.secret.resolve` 宿主侧接线：`SecretStore` trait + `AuthConfigSecretStore`（读全局库 `auth_configs`，ref 词汇 `kss://auth/<id>/<field>`）+ `PluginRuntimeLoop::with_secret_store` + 生产装配 + `plugin_secret` 审计（只记 ref/字节数）；未注入后端仍 `Unsupported` | `rds-plugin --lib` 259（含 3 条新增）/ `--tests` 25 靶全绿 |
 | C3a | 插件 TLS 通道显式化：`sidecar/tls_intent.rs`（`params.tls = {mode, verify_chain, verify_hostname, require_encryption, ca, cert, key}`，词汇同 `SslMode::as_str()`）+ `factory::session_params` 唯一注入点 + `driver.describe` 后按 `structured_tls` 核对（要求校验而驱动没声明 → 关会话并 `ConnectionError::Tls` 拒绝） | `rds-plugin --lib` 268（含 9 条新增）/ `--tests` 25 靶全绿 |
+| C4a | `connection::config::Endpoint{target,dial,server_name}`（判据：host 变了才算改写；直连 `server_name=None`）+ `chain::apply_network_method_endpoint` + `DriverConnectionConfig.server_name`（进 serde，插件从 `session.open params` 拿）+ PG `DomainTlsConnector`（`cert_domain()` 决定证书名，握手流复用 crate 的 `TlsConnector`/`TlsStream`；取消短连接同一层覆盖）+ 入口主路径/test_connection/`create_database` 接线 | `rds-connection --lib` 107（+3）/ `rds-driver --lib` 115（+3）/ 真机 PG 自签证书（SAN=db.prod.example.com、`ssl=on`）：带覆盖成功、不带覆盖被拒（`crates/driver/tests/pg_tls_server_name.rs` 2 条） |
+| C4b | MySQL 侧同一件事：`mysql_async_ssl_opts(req, server_name)` 用官方覆盖点 `with_danger_tls_hostname_override`（`opts/mod.rs:303-313`）+ `MySqlNativeDatabase::new_with_tls_server_name` + 工厂接线；并固化"族 id ≠ 实现 id"这条跨层结论（族 id 注入 → `sslmode=verify-full` → tokio-postgres `invalid connection string`；实现 id 注入 → `sslmode=require` → 连得上） | `rds-driver --lib` 116（+1）/ 真机 PG 第 3 条口径证据测试 |
+
+**C4 未收口的两处**：
+
+1. **入口接线（C4c）未落地**：`ssl_vocabulary_driver`（`resolve_with_report` 取实现 id）及两个调用点已写好并有单测，但 `rds-connection-dialog` 当前**编译不过** —— 工作区里别人在途的 `crates/settings` 半成品（`install_insight_max_temp_size_sink` 只加了 re-export，`service` 侧没落下实现）导致 E0432。该 crate 恢复编译后单独成刀提交。
+2. **C4 计划里的 `auth(AuthRef)` / `via` / `audit` 字段**尚未进 `Endpoint`：本刀只做 `target`/`dial`/`server_name` 三件（隧道 + `verify-full` 成立的最小闭环）。`AuthRef` 与审计归 C5/C6。
 
 **B4/B5 未闭合的三处**（不并入 B 线余刀，需先拍板）：
 

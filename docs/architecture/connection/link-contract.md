@@ -196,7 +196,27 @@ fn from_endpoint(&self, ep: &Endpoint) -> Pin<Box<dyn Future<Output = Result<Dyn
   与 UI 内联覆盖结构同词；
 - 三个布尔是给非 Rust 插件的冗余说明（不必解析 mode 词表）：`require_encryption` 与
   `verify_chain` 必须分开 —— **加密 ≠ 校验**；
-- `dial` / `server_name` 仍属 C4（`Endpoint`），本刀没有引入。
+- `dial` / `server_name` 曾属 C4（`Endpoint`）。
+
+**C4a/C4b 已落地的部分（2026-11-28）**：`server_name` 已进 `DriverConnectionConfig`
+（`#[serde(default, skip_serializing_if="Option::is_none")]`，所以 `session.open params`
+里直连不带这个键、隧道场景才出现），`dial` 仍是 `url` 的既有语义（连接串就是拨号串）：
+
+- `Endpoint{target, dial, server_name}`：判据是 **host 变了才算改写**（`connection/src/config.rs`
+  的 `rewritten`）——直连 `server_name = None`，行为与 C4 之前逐字一致；
+- PG：`DomainTlsConnector::cert_domain()` 决定 SNI/校验域名，握手流复用
+  `postgres_native_tls` 的 `TlsConnector`/`TlsStream`（不自己实现 TLS 流），
+  取消用的短连接也带同一层覆盖；
+- MySQL：`mysql_async` 官方覆盖点 `with_danger_tls_hostname_override`
+  （`opts/mod.rs:303-313`，文档原话就是"经隧道连、host 与证书名不一致"的场景）；
+- 真机证据：临时 PG 55432 开 `ssl`、服务端证书 SAN=`db.prod.example.com`，
+  从 `127.0.0.1` 拨号 —— 带 `server_name` 覆盖 `verify-full` 成功；不带覆盖被拒
+  （`crates/driver/tests/pg_tls_server_name.rs`）。**"隧道 + verify-full"因此成立**。
+
+⚠️ **注入词汇必须按实现 id**（C4b 查出的跨层缺陷）：入口注入 SSL 参数时若拿族 id
+（`postgres`），`append_ssl_params` 会写 sqlx 词汇 `sslmode=verify-full`，而内置实现是
+`postgres_native`（tokio-postgres 只认 `disable|prefer|require`）→ 真机 `invalid connection string`。
+修法是先 `DriverRegistry::resolve_with_report()` 取实际实现 id 再注入（与 A7 同源）。
 
 **核对与拒绝（C3a 第二半）**：意图交出去不等于生效。`create_database` 在
 `driver.describe` 之后按进程自报的能力键核对（清单可以撒谎，进程不会）：
@@ -296,7 +316,7 @@ pub struct ConnectCaps {
 | **L0** | 修静默降级：`(verify=true, ca=None)` 不再落 `Require`，改用系统信任库 `VerifyCa`（`url_params.rs:459-464` + 改 `:1112-1113` 测试期望） | 极低 | 勾"校验"不填 CA → 仍校链 |
 | **L1** | `ConnectCaps` 三项进 `descriptors.rs`，值全 `unverified` | 零 | 编译 + 字典测试强制表态 |
 | **L2** | 插件 TLS 通道：`tls` 显式进 `session.open` 协议；`structured_tls` 能力位 | 低 | 插件能拿到 ca/cert/verify 意图 —— **已做（C3a）**：`params.tls` 注入 + `driver.describe` 后按 `structured_tls` 核对，要求校验而驱动没声明即拒绝建连 |
-| **L3** | `Endpoint` + `from_endpoint`；4 个 native 驱动改签名；`chain.rs` 返回 `Endpoint` | 中 | 隧道 + `verify-full` 同时成立（真机 PG） |
+| **L3** | `Endpoint` + `from_endpoint`；4 个 native 驱动改签名；`chain.rs` 返回 `Endpoint` | 中 | 隧道 + `verify-full` 同时成立（真机 PG）—— **部分已做（C4a/C4b）**：`Endpoint{target,dial,server_name}` + `apply_network_method_endpoint` + PG `DomainTlsConnector` + MySQL `with_danger_tls_hostname_override`，真机 PG 一绿一红互为证据。剩：入口按实现 id 注入（C4c，被外部 `crates/settings` 半成品挡住编译）、`auth`/`via`/`audit` 字段（归 C5/C6） |
 | **L4** | `Layer` 正交化：一个连接一份能力清单；UI 三个独立开关 | 中 | SSH + TLS 同时开 |
 | **L5** | 审计三开关分级（`audit.sql` 已有通道，扩覆盖面）+ 连接级事件 | 中高 | 驱动漏报率为 0（隧道连接） |
 
