@@ -343,6 +343,10 @@ pub struct Shared {
     pub nav_panel: Rc<RefCell<Option<gpui::WeakEntity<database::nav_view::NavView>>>>,
     /// 编辑区命令端口（`None` = 装配未完成，调用方需容忍空端口）。
     pub editor_bridge: Rc<RefCell<Option<EditorBridge>>>,
+    /// 编辑器接缝（M5-3b 插座）：由 `rds-app` 在装配期放入实现，工作台只认
+    /// `crate::editor_seam::EditorGateway`，不 import 任何 editor crate。
+    /// `None` = 未装配（中央内容区显示空态，动作静默丢弃）。
+    pub editor_gateway: crate::editor_seam::GatewaySlot,
     /// 连接对话框的项目下拉选中「＋ 新增项目」→ 宿主打开项目新建入口（由 `WorkbenchView` 消费）。
     pub project_new_request: Rc<Cell<bool>>,
     /// 连接对话框的项目下拉选中「打开现有目录…」→ 宿主打开目录选择（由 `WorkbenchView` 消费）。
@@ -529,6 +533,7 @@ impl Shared {
             query_request: Rc::new(RefCell::new(None)),
             project_ui: Rc::new(RefCell::new(Default::default())),
             editor_bridge: Rc::new(RefCell::new(None)),
+            editor_gateway: crate::editor_seam::slot(),
             mock_panel: Rc::new(RefCell::new(None)),
             pending_temp_cleanup: Rc::new(Cell::new(false)),
             insight_panel: Rc::new(RefCell::new(None)),
@@ -727,6 +732,16 @@ impl Shared {
         if let Some(bridge) = self.editor_bridge.borrow().clone() {
             (*bridge.new_connection)(window, cx);
         }
+    }
+
+    /// 装配期放入编辑器接缝实现（`rds-app` 调用；重复安装 = 替换）。
+    pub fn install_editor_gateway(&self, gateway: Rc<dyn crate::editor_seam::EditorGateway>) {
+        *self.editor_gateway.borrow_mut() = Some(gateway);
+    }
+
+    /// 取编辑器接缝实现（未装配时为 `None`，调用方须按空态处理）。
+    pub fn editor_gateway(&self) -> Option<Rc<dyn crate::editor_seam::EditorGateway>> {
+        crate::editor_seam::gateway(&self.editor_gateway)
     }
 
     /// 确保草稿箱轮询在跑（走 `ScratchpadBridge`；装配未完成时静默丢弃）。

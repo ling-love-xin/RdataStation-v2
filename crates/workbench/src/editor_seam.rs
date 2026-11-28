@@ -1,0 +1,250 @@
+// 责任: 工作台与编辑器实现之间的唯一接缝（插座 + 契约），本模块不 import 任何编辑器 crate。
+//
+// 背景与约束（对应 `docs/architecture/editor/editor-design-optimal-2026-11.md` §10.1 与
+// `tools/editor-gates.ps1` ② 之三）：
+// - 工作台只允许经 `rds-app` 的 adapter 触达编辑器；`use editor_model / editor_ui /
+//   editor_runtime / editor_services::` 不得出现在 `crates/app` 之外。
+// - 因此工作台**不能**拿编辑器类型当参数或返回值。这里只用两种东西：
+//   1. 不透明字符串钥匙 [`DocKey`]（工作台只当它是一个 key，不解释其内容）；
+//   2. `gpui_kit` 自己的类型（`AnyElement` / `Window` / `App`）。
+// - 具体实现由 `rds-app` 提供（M5-3b 下一步），工作台只负责保存插座、摆位、转发点击。
+//
+// 契约口径：
+// - `open_*` 由工作台的事件路径（导航 / 拖拽 / Quick Open / 文件树）调用，**必须**带 `Window`；
+//   返回值只用于让工作台把新面板挂进 dock，失败时给出可直接展示的中文原因。
+// - `panel(key)` 每帧调用一次，返回的闭包捕获的是**实体句柄**（不是每帧重建视图）：
+//   调用方只能 `update` + `into_any_element`，不得在闭包里 new 一个视图。
+// - `documents()` 只读快照（标题 / 脏标 / 只读标），供 tab 条与状态栏；不得在里面做 I/O。
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+use gpui_kit::{AnyElement, App, Window};
+
+/// 文档钥匙：工作台侧的不透明标识。
+///
+/// 只做「同一个 / 不同一个」的比较与展示，不解析内容。编辑器侧用自己的文档号填充，
+/// 工作台**不得**把它当路径或数据库 id 使用。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DocKey(String);
+
+impl DocKey {
+    pub fn new(raw: impl Into<String>) -> Self {
+        Self(raw.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 一份文档在 tab 条 / 状态栏上需要的全部信息（只读快照）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentFace {
+    pub key: DocKey,
+    /// 展示标题（已由编辑器侧定好：文件名或「未命名 N」）。
+    pub title: String,
+    pub dirty: bool,
+    pub read_only: bool,
+}
+
+/// 单个文档面板的挂载闭包：捕获实体句柄，调用时只做 update + into_any_element。
+pub type PanelFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// 工作台对编辑器的全部需求（闭合后 workbench 不再需要旧 `editor` crate）。
+///
+/// 只列工作台**自己发起**的动作；编辑器内部行为（执行、补全、结果集、历史）不经过这里——
+/// 那是编辑器 crate 内部的事，工作台不参与。
+pub trait EditorGateway {
+    /// 当前打开的全部文档（tab 条顺序即返回顺序）。
+    fn documents(&self) -> Vec<DocumentFace>;
+
+    /// 当前活动文档（没有文档时为 `None`）。
+    fn active(&self) -> Option<DocKey>;
+
+    /// 取某个文档的面板挂载闭包；钥匙不认识时返回 `None`（工作台据此不建 tab）。
+    fn panel(&self, key: &DocKey) -> Option<PanelFactory>;
+
+    /// 打开一条查询：`sql` 为空 = 新建空文档；`run` = 打开后立即执行。
+    ///
+    /// 失败原因必须是可直接展示的中文（不返回错误类型：工作台不解释错误码）。
+    fn open_query(
+        &self,
+        sql: &str,
+        run: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String>;
+
+    /// 打开一个文件（同路径已在编辑器里时由实现方负责只激活、不重读）。
+    fn open_file(
+        &self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String>;
+
+    /// 往当前活动文档尾部追加一段 SQL（导航拖拽 / 「生成 SQL」共用）。
+    fn append_sql(&self, snippet: &str, cx: &mut App);
+
+    /// 切到某个文档（tab 点击 / Quick Open 命中）。
+    fn focus(&self, key: &DocKey, cx: &mut App);
+
+    /// 关闭某个文档；实现方负责未保存拦截与 dock 移除的回执。
+    fn close(&self, key: &DocKey, cx: &mut App);
+}
+
+/// 插座：`Shared` 里的一个槽位，装配期由 `rds-app` 放入实现。
+///
+/// 与 `Shared::editor_bridge`（连接对话框的两个闭包）同一手法：工作台不持有实现类型，
+/// 只持有 `Rc<dyn EditorGateway>`；未装时全部动作静默为空（面板显示空态）。
+pub type GatewaySlot = Rc<RefCell<Option<Rc<dyn EditorGateway>>>>;
+
+/// 空插座。
+pub fn slot() -> GatewaySlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取实现（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn gateway(slot: &GatewaySlot) -> Option<Rc<dyn EditorGateway>> {
+    slot.borrow().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::Shared;
+
+    /// 记录调用的假实现：工作台侧只验证「插座能装能取、动作原样转发」。
+    struct FakeGateway {
+        calls: RefCell<Vec<String>>,
+        documents: Vec<DocumentFace>,
+    }
+
+    impl FakeGateway {
+        fn new(documents: Vec<DocumentFace>) -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                documents,
+            }
+        }
+
+        fn log(&self, what: &str) {
+            self.calls.borrow_mut().push(what.to_string());
+        }
+    }
+
+    impl EditorGateway for FakeGateway {
+        fn documents(&self) -> Vec<DocumentFace> {
+            self.documents.clone()
+        }
+
+        fn active(&self) -> Option<DocKey> {
+            self.documents.first().map(|face| face.key.clone())
+        }
+
+        fn panel(&self, key: &DocKey) -> Option<PanelFactory> {
+            if !self.documents.iter().any(|face| &face.key == key) {
+                return None;
+            }
+            self.log("panel");
+            // 闭包内容由 app 侧的真实现填；这里只证明「拿得到闭包」，不构造元素
+            Some(Rc::new(|_window, _cx| unreachable!("socket 测试不调用面板闭包")))
+        }
+
+        fn open_query(
+            &self,
+            sql: &str,
+            run: bool,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<DocKey, String> {
+            self.log(&format!("open_query:{sql}:{run}"));
+            Ok(DocKey::new("doc-1"))
+        }
+
+        fn open_file(
+            &self,
+            path: &Path,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<DocKey, String> {
+            self.log(&format!("open_file:{}", path.display()));
+            Ok(DocKey::new("doc-2"))
+        }
+
+        fn append_sql(&self, snippet: &str, _cx: &mut App) {
+            self.log(&format!("append_sql:{snippet}"));
+        }
+
+        fn focus(&self, key: &DocKey, _cx: &mut App) {
+            self.log(&format!("focus:{}", key.as_str()));
+        }
+
+        fn close(&self, key: &DocKey, _cx: &mut App) {
+            self.log(&format!("close:{}", key.as_str()));
+        }
+    }
+
+    fn face(key: &str) -> DocumentFace {
+        DocumentFace {
+            key: DocKey::new(key),
+            title: format!("{key}.sql"),
+            dirty: false,
+            read_only: false,
+        }
+    }
+
+    /// 编译期事实：接缝必须对象安全（`Rc<dyn EditorGateway>` 是三处装配点的落地形态）。
+    #[test]
+    fn gateway_is_object_safe() {
+        fn assert_object_safe(_: &dyn EditorGateway) {}
+        let fake = FakeGateway::new(vec![face("a")]);
+        assert_object_safe(&fake);
+    }
+
+    #[test]
+    fn slot_is_empty_until_assembled() {
+        let shared = Shared::with_connections(Vec::new(), None);
+        assert!(shared.editor_gateway().is_none());
+    }
+
+    #[test]
+    fn installed_gateway_is_visible_through_clones() {
+        let shared = Shared::with_connections(Vec::new(), None);
+        let fake = Rc::new(FakeGateway::new(vec![face("a")]));
+        shared.install_editor_gateway(fake.clone());
+        let clone = shared.clone();
+        let got = clone.editor_gateway().expect("插座应跨克隆共享");
+        assert_eq!(got.documents(), vec![face("a")]);
+        drop(got);
+        assert_eq!(Rc::strong_count(&fake), 2);
+    }
+
+    #[test]
+    fn second_install_replaces_the_first() {
+        let shared = Shared::with_connections(Vec::new(), None);
+        shared.install_editor_gateway(Rc::new(FakeGateway::new(vec![face("a")])));
+        let second = Rc::new(FakeGateway::new(vec![face("b")]));
+        shared.install_editor_gateway(second.clone());
+        let got = shared.editor_gateway().expect("插座非空");
+        assert_eq!(got.documents(), vec![face("b")]);
+        drop(got);
+        assert_eq!(Rc::strong_count(&second), 2);
+    }
+
+    #[test]
+    fn panel_factory_only_exists_for_known_documents() {
+        let fake = FakeGateway::new(vec![face("known")]);
+        assert!(fake.panel(&DocKey::new("known")).is_some());
+        assert!(fake.panel(&DocKey::new("unknown")).is_none());
+    }
+
+    #[test]
+    fn doc_keys_compare_and_expose_their_raw_form() {
+        assert_eq!(DocKey::new("x"), DocKey::new("x"));
+        assert_ne!(DocKey::new("x"), DocKey::new("y"));
+        assert_eq!(DocKey::new("doc-1").as_str(), "doc-1");
+    }
+}

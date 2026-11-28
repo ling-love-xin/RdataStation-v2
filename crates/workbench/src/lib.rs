@@ -12,6 +12,8 @@
 
 pub mod commands;
 pub mod components;
+/// 编辑器接缝（插座 + 契约）：工作台不 import 任何 editor crate，实现由 `rds-app` 注入。
+pub mod editor_seam;
 // pub mod notification; // 已迁移到 rds-notification crate
 pub mod panels;
 mod quick_open;
