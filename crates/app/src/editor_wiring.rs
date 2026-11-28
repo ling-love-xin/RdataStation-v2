@@ -258,13 +258,28 @@ impl Builder {
     }
 }
 
-/// 表自检：每个预设至少有一个端口，且没有任何一行是"谁都不需要"
+/// 表自检：表序 == 枚举序、每行的 `presets` 字面串与 `needed_by` 逐字一致、
+/// 每个预设至少有一个端口，且没有任何一行是"谁都不需要"
 pub fn assert_table_consistent() -> Result<(), String> {
+    let slots: Vec<Slot> = TABLE.iter().map(|row| row.slot).collect();
+    if slots != Slot::ALL.to_vec() {
+        return Err(format!("表序与 Slot::ALL 不一致：{slots:?}"));
+    }
     for row in TABLE.iter() {
-        let needed = ALL_PRESETS
+        let expected = ALL_PRESETS
             .iter()
-            .any(|preset| row.slot.needed_by(*preset));
-        if !needed {
+            .filter(|preset| row.slot.needed_by(**preset))
+            .map(|preset| preset.key)
+            .collect::<Vec<&'static str>>()
+            .join(", ");
+        if expected != row.presets {
+            return Err(format!(
+                "端口 {} 的 presets 写成「{}」，needed_by 实际是「{expected}」",
+                row.slot.key(),
+                row.presets
+            ));
+        }
+        if expected.is_empty() {
             return Err(format!("端口 {} 没有任何预设需要", row.slot.key()));
         }
     }
