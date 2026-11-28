@@ -91,8 +91,9 @@ pub use property_spec::{
 };
 pub use registry::{
     DriverConnectionConfig, DriverDescriptor, DriverFactory, DriverKind, DriverRegistry,
+    DriverResolution,
 };
-pub use router::DataSourceRouter;
+pub use router::{DataSourceRouter, RoutedDatabase};
 pub use smart_pool::{PoolStats, SmartPool, SmartPoolBuilder, SmartPoolConfig};
 pub use standard_pool::{StandardPool, StandardPoolBuilder, StandardPoolConfig, StandardPoolStats};
 pub use traits::{

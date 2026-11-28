@@ -67,7 +67,14 @@ pub struct ConnectionInfo {
     pub server_version: Option<String>,
     pub connection_type: ConnectionType,
     pub project_id: Option<String>,
+    /// 连接记录里**配的**驱动（用户意图；可能是已停用的插件驱动 id）
     pub driver_id: Option<String>,
+    /// 建连时**真正命中**的驱动实现（A7）。
+    ///
+    /// 族回退时它与 `driver_id` 不同（连接记录写 `mysql`、实际跑 `mysql_native`）。
+    /// 分开两个字段而不是覆盖 `driver_id`：前者是用户配置的意图（表单回显要用），
+    /// 后者是运行时事实（状态栏 / 诊断要显示）。只有后者能回答「这条 SQL 是谁在跑」。
+    pub actual_driver_id: Option<String>,
     pub environment_id: Option<String>,
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
@@ -193,17 +200,12 @@ impl ConnectionManager {
         // 先按实现 id 直查，再按族回退：插件被停用 / 卸载后，同族的内置实现仍能接住。
         // 只有两级都落空才算「缺驱动」——回退成功不该被记成缺失，否则审计会把
         // 一条本来能开的连接报成「该去装插件」。
-        let factory = match DriverRegistry::resolve_family(driver_id) {
-            Some((resolved_id, f)) => {
-                if resolved_id != *driver_id {
-                    tracing::warn!(
-                        requested = %driver_id,
-                        resolved = %resolved_id,
-                        "驱动未注册，已按同族回退（插件可能已停用或卸载）"
-                    );
-                }
-                f
-            }
+        //
+        // A7：回退**不是**内部细节。日志由 `resolve_with_report` 统一写，结论落两处可见位置：
+        // `ConnectionInfo::actual_driver_id`（界面能显示真正在跑的驱动）与
+        // `driver_operations.driver_fallback`（审计能查到「什么时候、从谁换成了谁」）。
+        let (resolution, factory) = match DriverRegistry::resolve_with_report(driver_id) {
+            Some(pair) => pair,
             None => {
                 // 【D8c】缺驱动被拒要留痕：老连接在「插件没装 / 被停用」后就是这个死法，
                 // 而 D4 之后 `mysql` / `postgres` 已经由插件贡献——不记下来，用户只会
@@ -218,6 +220,13 @@ impl ConnectionManager {
                 }));
             }
         };
+        if resolution.is_fallback() {
+            crate::services::driver_audit::record_driver_fallback(
+                &resolution.requested,
+                &resolution.resolved,
+            )
+            .await;
+        }
 
         // 使用工厂创建数据库连接
         let db = factory.create(config.clone()).await?;
@@ -234,7 +243,10 @@ impl ConnectionManager {
             server_version: None,
             connection_type: ConnectionType::Global,
             project_id: None,
-            driver_id: None,
+            // 意图：这次建连请求的就是 `config.driver`（与旧实现写 `None` 不同——
+            // 旧值让状态栏/诊断无法回答「配的是谁、跑的是谁」）
+            driver_id: Some(driver_id.clone()),
+            actual_driver_id: Some(resolution.resolved.clone()),
             environment_id: None,
             auth_config_id: None,
             auth_method: None,
@@ -448,24 +460,18 @@ impl ConnectionManager {
             database
         ));
 
-        // 跨库浏览另开的这条连接与主连接同一个驱动，缺实现时同样按族回退
-        let factory = match crate::driver::DriverRegistry::resolve_family(&scoped_config.driver) {
-            Some((resolved_id, f)) => {
-                if resolved_id != scoped_config.driver {
-                    tracing::warn!(
-                        requested = %scoped_config.driver,
-                        resolved = %resolved_id,
-                        "跨库浏览：驱动未注册，已按同族回退"
-                    );
+        // 跨库浏览另开的这条连接与主连接同一个驱动，缺实现时同样按族回退。
+        // A7：派生物不单独落审计（主连接建立时已记过一次）；回退的日志由
+        // `resolve_with_report` 统一写，这里不看结论是有意的（一连接一条记录足够）。
+        let (_resolution, factory) =
+            match crate::driver::DriverRegistry::resolve_with_report(&scoped_config.driver) {
+                Some(pair) => pair,
+                None => {
+                    return Err(CoreError::database(DatabaseError::DriverNotFound {
+                        db_type: scoped_config.driver.clone(),
+                    }));
                 }
-                f
-            }
-            None => {
-                return Err(CoreError::database(DatabaseError::DriverNotFound {
-                    db_type: scoped_config.driver.clone(),
-                }));
-            }
-        };
+            };
         let db: DynDatabase = factory.create(scoped_config).await?;
         self.scoped.write().await.insert(key, db.clone());
         tracing::info!(conn_id = %conn_id, database = %database, "跨库浏览：已另开一条连到该库的连接");
@@ -812,18 +818,11 @@ impl ConnectionManager {
             .ok_or_else(|| CoreError::connection(ConnectionError::NotFound(conn_id.clone())))?;
 
         let driver_id = config.driver.clone();
-        // 重连同样按族回退：插件在会话期间被停用，不该让这条连接永久断掉
-        let factory = match DriverRegistry::resolve_family(&driver_id) {
-            Some((resolved_id, f)) => {
-                if resolved_id != driver_id {
-                    tracing::warn!(
-                        requested = %driver_id,
-                        resolved = %resolved_id,
-                        "重连：驱动未注册，已按同族回退"
-                    );
-                }
-                f
-            }
+        // 重连同样按族回退：插件在会话期间被停用，不该让这条连接永久断掉。
+        // A7：重连时回退要留审计——这是「同一个 conn_id 换了实现」的证据，
+        // 否则用户只会看到「重连成功」，不知道跑这条连接的已经是另一套驱动。
+        let (resolution, factory) = match DriverRegistry::resolve_with_report(&driver_id) {
+            Some(pair) => pair,
             None => {
                 // 【D8c】重连同样会因为「插件被停用/卸载」而缺驱动，这条也要留痕
                 crate::services::driver_audit::record_missing_driver(
@@ -836,6 +835,13 @@ impl ConnectionManager {
                 }));
             }
         };
+        if resolution.is_fallback() {
+            crate::services::driver_audit::record_driver_fallback(
+                &resolution.requested,
+                &resolution.resolved,
+            )
+            .await;
+        }
 
         let base_backoff_ms: u64 = 100;
         let max_retries: u32 = 3;

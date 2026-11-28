@@ -255,6 +255,11 @@ impl ConnectionService {
                             connection_type,
                             project_id: project_path.clone(),
                             driver_id: driver_id.clone().or_else(|| conn_info.driver_id.clone()),
+                            // 复用已有实例：实际驱动沿用那条连接，不重新解析
+                            actual_driver_id: conn_info
+                                .actual_driver_id
+                                .clone()
+                                .or_else(|| conn_info.driver_id.clone()),
                             environment_id: environment_id.clone(),
                             auth_config_id: auth_config_id.clone(),
                             auth_method: auth_method.clone(),
@@ -396,7 +401,7 @@ impl ConnectionService {
         let timeout = std::time::Duration::from_millis(defaults.connect_timeout_ms.max(1_000));
         let max_attempts: u32 = 2;
         let mut attempt = 0u32;
-        let db = loop {
+        let routed = loop {
             attempt += 1;
             let created = tokio::time::timeout(
                 timeout,
@@ -409,7 +414,7 @@ impl ConnectionService {
             )
             .await;
             match created {
-                Ok(Ok(db)) => break db,
+                Ok(Ok(routed)) => break routed,
                 Ok(Err(e)) => {
                     if attempt < max_attempts {
                         tracing::warn!(
@@ -439,6 +444,11 @@ impl ConnectionService {
                 }
             }
         };
+        // A7：把路由结论拆开用 —— `db` 是实例，`resolution` 是「请求的驱动 vs 真正命中的实现」。
+        // 记录里写的是插件驱动（`mysql`）、实际可能回退到内置实现（`mysql_native`），
+        // 两个 id 必须分别落到 `driver_id`（意图）与 `actual_driver_id`（事实）。
+        let db = routed.db;
+        let actual_driver_id = routed.resolution.resolved.clone();
         let server_version = db.meta().server_version.clone();
         let safe_url = connection::url::mask_password_in_url(&url_with_auth);
 
@@ -452,6 +462,7 @@ impl ConnectionService {
             connection_type,
             project_id: project_path.clone(),
             driver_id: driver_id.clone(),
+            actual_driver_id: Some(actual_driver_id.clone()),
             environment_id: environment_id.clone(),
             auth_config_id: auth_config_id.clone(),
             auth_method: auth_method.clone(),
@@ -995,13 +1006,14 @@ impl ConnectionService {
         url: &str,
         driver_properties: Option<&str>,
         tls: Option<connection::config::TlsRequest>,
-    ) -> Result<DynDatabase, CoreError> {
+    ) -> Result<engine::RoutedDatabase, CoreError> {
         let mut config = DriverConnectionConfig::new(db_type)
             .with_url_override(url)
             .with_tls(tls);
         if let Some(props_json) = driver_properties {
             Self::apply_driver_properties(&mut config, props_json);
         }
+        // 返回路由结论而不只是实例：族回退时「实际在跑的驱动」要落进连接信息（A7）
         DataSourceRouter::route(config).await
     }
 

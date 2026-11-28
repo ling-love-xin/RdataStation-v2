@@ -104,6 +104,7 @@ async fn connect_real(
         connection_type: ConnectionType::Global,
         project_id: None,
         driver_id: Some(driver.to_string()),
+        actual_driver_id: Some(driver.to_string()),
         environment_id: None,
         auth_config_id: None,
         auth_method: None,

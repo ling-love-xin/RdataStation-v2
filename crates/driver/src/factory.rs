@@ -237,7 +237,7 @@ mod tests {
             .with_driver_property("journal_mode", "wal");
 
         crate::AutoDriverRegistrar::register_builtin_drivers();
-        let _db = crate::DataSourceRouter::route(config)
+        let _routed = crate::DataSourceRouter::route(config)
             .await
             .expect("路由建连");
 

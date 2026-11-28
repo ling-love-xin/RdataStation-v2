@@ -32,19 +32,14 @@ pub async fn test_connection(config: DriverConnectionConfig) -> Result<TestResul
 
     // 与 `DataSourceRouter::route` 同一条口径：先按实现 id 直查，再按族回退。
     // 「测试连接」与「真连」若走两套解析，会出现测试通过、保存后打不开的错位。
-    let (resolved_id, factory) =
-        DriverRegistry::resolve_family(&config.driver).ok_or_else(|| {
+    // 回退的日志与报告由 `resolve_with_report` 统一产出（A7）；这里只要工厂，
+    // 报告由建连路径落进连接信息与审计。
+    let (_resolution, factory) =
+        DriverRegistry::resolve_with_report(&config.driver).ok_or_else(|| {
             CoreError::connection(ConnectionError::DriverNotFound {
                 driver: config.driver.clone(),
             })
         })?;
-    if resolved_id != config.driver {
-        tracing::warn!(
-            requested = %config.driver,
-            resolved = %resolved_id,
-            "测试连接：驱动未注册，已按同族回退"
-        );
-    }
 
     // 独立会话：create 返回的 db 在函数退出即 drop，不会进入连接池/管理器。
     let db = factory.create(config.clone()).await?;
