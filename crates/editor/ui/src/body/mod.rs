@@ -35,7 +35,7 @@ use std::rc::Rc;
 use editor_model::fold::FoldPlan;
 use editor_model::lang::{HighlightPlan, LangProfile};
 use gpui_kit::base::input::{FoldRange, InputEdit, InputHighlighter};
-use gpui_kit::component::input::{Editor, EditorState, Rope};
+use gpui_kit::component::input::{Editor, EditorState, Position, Rope};
 use gpui_kit::*;
 
 /// 正文高亮器：词法着色 + 折叠候选，两个内核接缝合成一个（内核只认一个 `InputHighlighter`）
@@ -180,6 +180,33 @@ impl EditorBody {
     /// 当前全部光标偏移（活动在前；宿主与 L3 断言用它核对框选真的落到内核）
     pub fn cursor_offsets(&self, cx: &App) -> Vec<usize> {
         self.state.read(cx).cursor_offsets()
+    }
+
+    /// 当前光标所在的行列（**0 起**，软换行/折叠下由内核换算；状态栏与测试的读口）
+    pub fn cursor_position(&self, cx: &App) -> Position {
+        self.state.read(cx).cursor_position()
+    }
+
+    /// 内核是否已经出过一帧（有布局才有"滚到目标"；未出帧时只剩光标落点）
+    pub fn has_layout(&self, cx: &App) -> bool {
+        self.state.read(cx).visible_row_range().is_some()
+    }
+
+    /// 把光标落到第 `line` 行第 `column` 列（**0 起**）。
+    ///
+    /// "打开并跳到第 N 行"的全部实现都在这里交给内核：偏移换算、软换行/折叠下的行定位、
+    /// 把目标滚进视口、光标闪烁与聚焦，全是 `InputBaseState::set_cursor_position` 的职责，
+    /// 本层不自己算行高或滚动位置。
+    ///
+    /// 注意：首次出帧前内核还没有布局，滚动会落空（光标仍然落对）——延后一帧由
+    /// [`crate::panel::EditorView::reveal`] 负责。
+    pub fn reveal(&mut self, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let position = Position {
+            line: u32::try_from(line).unwrap_or(u32::MAX),
+            character: u32::try_from(column).unwrap_or(u32::MAX),
+        };
+        self.state
+            .update(cx, |state, cx| state.set_cursor_position(position, window, cx));
     }
 
     /// 行注释开关（`Ctrl+/`）：按落点表在本地算规则，再走内核 `replace` 保留撤销栈

@@ -160,3 +160,41 @@ fn status_bar_reports_executor_and_shape(cx: &mut TestAppContext) {
         assert!(center.contains("SQL 连接"), "中段必须是执行器：{center}");
     });
 }
+
+#[gpui_kit::test]
+fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // 300 行、窗口放不下：能看见第 200 行只能是内核滚过去的，不是"恰好都在视口里"
+    let text: String = (0..300).map(|i| format!("select {i};\n")).collect();
+    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
+    });
+
+    // 首帧**之前**定位：内核还没有布局，滚动会落空——面板层负责排到本帧之后再跑一次
+    cx.update(|window, cx| view.update(cx, |view, cx| view.reveal(200, 0, window, cx)));
+    draw(&mut cx); // 帧 1：出布局，帧末回调再定位一次
+    draw(&mut cx); // 帧 2：应用滚动
+
+    cx.update(|_window, cx| {
+        let view = view.read(cx);
+        assert_eq!(
+            view.cursor_position(cx),
+            (200, 0),
+            "光标必须落在第 200 行行首（0 起）"
+        );
+        let body = view.body().read(cx);
+        assert!(body.has_layout(cx), "出帧后内核必须有布局");
+        let visible = body
+            .state()
+            .read(cx)
+            .visible_row_range()
+            .expect("有布局就必须给得出可见行区间");
+        assert!(
+            visible.contains(&200),
+            "目标行必须滚进视口，可见区间是 {visible:?}"
+        );
+        // 状态栏读的是内核同一份行列（界面按 1 基显示）
+        let right = view.status(cx).text_for(Slot::Right).unwrap_or_default();
+        assert!(right.contains("行 201, 列 1"), "状态栏要显示内核行列：{right}");
+    });
+}

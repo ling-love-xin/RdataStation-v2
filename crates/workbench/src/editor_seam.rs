@@ -129,6 +129,20 @@ pub trait EditorGateway {
     /// 切到某个文档（tab 点击 / Quick Open 命中）。
     fn focus(&self, key: &DocKey, cx: &mut App);
 
+    /// 把某个文档的光标落到第 `line` 行第 `column` 列（**0 起**），并把该行滚进视口。
+    ///
+    /// 用途：搜索结果「打开并跳到第 N 行」、草稿书签、跳行命令。行列换算与滚动都是编辑器
+    /// 内核的事（工作台不自己算行高），所以这里只传目标行列。
+    /// `Err(原因)` = 面板还没建好／钥匙不认识。
+    fn reveal(
+        &self,
+        key: &DocKey,
+        line: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String>;
+
     /// 关闭某个文档。
     ///
     /// `Err(原因)` = 拒绝关闭（未保存改动等），工作台据此不关 tab、把原因显示出来；
@@ -249,6 +263,21 @@ mod tests {
 
         fn focus(&self, key: &DocKey, _cx: &mut App) {
             self.log(&format!("focus:{}", key.as_str()));
+        }
+
+        fn reveal(
+            &self,
+            key: &DocKey,
+            line: usize,
+            column: usize,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
+            if !self.documents.iter().any(|face| &face.key == key) {
+                return Err(format!("没有这份文档：{}", key.as_str()));
+            }
+            self.log(&format!("reveal:{}:{line}:{column}", key.as_str()));
+            Ok(())
         }
 
         fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {

@@ -22,7 +22,7 @@ use gpui_kit::*;
 
 use super::{dispatch, EditorPanel};
 use crate::body::EditorBody;
-use crate::chrome::status_bar::{self, Slot, Tone};
+use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 use crate::chrome::toolbar;
 
 /// 命令出口：工具栏每格按下后把动作标签交给宿主（M5-4 的键位层复用同一个出口）
@@ -97,6 +97,30 @@ impl EditorView {
         cx.notify();
     }
 
+    /// 把活动文档跳到第 `line` 行第 `column` 列（**0 起**）——搜索命中 / 草稿书签 / 跳行命令共用。
+    ///
+    /// 定位与滚动全在内核（`EditorBody::reveal`）。首帧之前内核还没有布局，滚动会落空：
+    /// 那时光标先落对，同一次定位再排到"本帧渲染之后"跑一遍，把目标行真正滚进视口。
+    pub fn reveal(&mut self, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let had_layout = self.body.read(cx).has_layout(cx);
+        self.body
+            .update(cx, |body, body_cx| body.reveal(line, column, window, body_cx));
+        cx.notify();
+        if had_layout {
+            return;
+        }
+        let body = self.body.clone();
+        window.on_next_frame(move |window, cx| {
+            body.update(cx, |body, body_cx| body.reveal(line, column, window, body_cx));
+        });
+    }
+
+    /// 当前光标行列（**0 起**，内核换算）
+    pub fn cursor_position(&self, cx: &App) -> (usize, usize) {
+        let position = self.body.read(cx).cursor_position(cx);
+        (position.line as usize, position.character as usize)
+    }
+
     /// 已注入的命令出口（宿主可取出复用；未注入为 `None`）
     pub fn command_sink(&self) -> Option<CommandSink> {
         self.sink.clone()
@@ -115,10 +139,11 @@ impl EditorView {
         toolbar::build(&self.panel.spec(), &ui, false, self.panel.lsp_enabled())
     }
 
-    /// 本帧状态栏（光标落点暂缺：内核偏移 → 行列的换算随 L3 交互一起接）
+    /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
     pub fn status(&self, cx: &App) -> status_bar::StatusBarModel {
         let spec = self.panel.spec();
         let selections = self.body.read(cx).cursor_offsets(cx).len();
+        let (line, column) = self.cursor_position(cx);
         status_bar::build(&status_bar::Input {
             title: self.panel.title(),
             dirty: self.panel.dirty(),
@@ -127,7 +152,10 @@ impl EditorView {
             exec: self.panel.session().backend(),
             lsp: self.panel.lsp_enabled().then_some("语言服务"),
             lsp_ready: self.panel.lsp_active(),
-            cursor: None,
+            cursor: Some(CursorSpot {
+                line: (line as u32).saturating_add(1),
+                column: (column as u32).saturating_add(1),
+            }),
             selections,
             diagnostics: None,
         })

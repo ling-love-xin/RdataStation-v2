@@ -297,6 +297,44 @@ fn reopening_the_same_file_reports_activation_and_keeps_one_document(cx: &mut Te
     assert_eq!(gateway.documents().len(), 1, "不产生第二份文档");
 }
 
+/// 接缝的 `reveal` 要真的落到内核光标上（"搜索命中 → 打开并跳到第 N 行"的最后一跳）。
+///
+/// 这里只钉"行列进得了内核"：**滚动进视口**要内核已有布局才成立，而布局只在面板真出帧时才有；
+/// 面板在本夹具里没进元素树，所以那一半由 `editor/ui/tests/panel_view.rs` 的窗口用例负责
+/// （那里连"首帧之前定位"的延后一帧都覆盖了）。
+#[gpui_kit::test]
+fn reveal_moves_the_caret_through_the_seam(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let text: String = (0..300).map(|i| format!("select {i};\n")).collect();
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query(&text, false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    assert_eq!(
+        cx.update(|_, cx| gateway.cursor_of(&key, cx)),
+        Some((0, 0)),
+        "新文档光标在行首"
+    );
+
+    cx.update(|window, cx| gateway.reveal(&key, 200, 0, window, cx))
+        .expect("定位应成功");
+    assert_eq!(
+        cx.update(|_, cx| gateway.cursor_of(&key, cx)),
+        Some((200, 0)),
+        "定位必须落到内核光标（0 起）"
+    );
+
+    // 未知钥匙：回错误并指明是哪一步，不能假装成功
+    let ghost = DocKey::new("nobody");
+    let error = cx
+        .update(|window, cx| gateway.reveal(&ghost, 1, 0, window, cx))
+        .expect_err("未知钥匙不能定位");
+    assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
+}
+
 #[gpui_kit::test]
 fn append_sql_adds_a_newline_only_when_needed(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());

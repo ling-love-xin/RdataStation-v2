@@ -63,6 +63,15 @@ impl AppEditorGateway {
         self.views.borrow().contains_key(&id_of(key))
     }
 
+    /// 这份文档的光标行列（**0 起**；状态栏 / 测试读口；面板未挂时为 `None`）
+    pub fn cursor_of(&self, key: &DocKey, cx: &App) -> Option<(usize, usize)> {
+        let id = id_of(key);
+        self.views
+            .borrow()
+            .get(&id)
+            .map(|view| view.read(cx).cursor_position(cx))
+    }
+
     /// 适配器执行期间的文本端口：读现有视图，写先记账（窗口在适配器返回之后才拿得到）
     fn open(&self, request: OpenRequest, window: &mut Window, cx: &mut App) -> Result<DocKey, String> {
         Ok(self.open_and_report(request, window, cx)?.0)
@@ -268,6 +277,25 @@ impl EditorGateway for AppEditorGateway {
 
     fn focus(&self, key: &DocKey, _cx: &mut App) {
         let _ = self.adapter.borrow_mut().focus(&id_of(key));
+    }
+
+    /// 跳到行列：行列换算与滚动在内核（`EditorView::reveal`），本层只做钥匙 → 实体。
+    fn reveal(
+        &self,
+        key: &DocKey,
+        line: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        let entity = self
+            .views
+            .borrow()
+            .get(&id_of(key))
+            .cloned()
+            .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
+        entity.update(cx, |view, view_cx| view.reveal(line, column, window, view_cx));
+        Ok(())
     }
 
     fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {
