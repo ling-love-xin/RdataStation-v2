@@ -21,7 +21,7 @@ use super::column_menu::{
 };
 use super::delegate::ResultGridDelegate;
 use super::menu::{ContextTarget, column_menu_items};
-use super::stats::{column_stats, stats_lines};
+use super::stats::stats_lines;
 use crate::rowset::RowRef;
 use crate::store::ColumnKind;
 use crate::ui;
@@ -445,7 +445,7 @@ pub(crate) fn render_th(
         column_filter: delegate.on_column_filter.clone(),
         column_name: name.clone(),
         copy_column_text: delegate.column_text(column),
-        stats_text: stats_lines(&column_stats(&delegate.rows, column)).join("\n"),
+        stats_text: stats_lines(&delegate.column_stats_matrix(column)).join("\n"),
         // `面板▸`：与数据格右键共用同一份注入构造器（真值三个落点共用 `fillPanelsMenu()`，
         // `ResultSetViewer.java:3224-3234`）；`None` 时列头也不摆
         panels: delegate.panels_menu_builder.clone(),

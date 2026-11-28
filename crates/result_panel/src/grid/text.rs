@@ -6,7 +6,8 @@ use gpui_kit::*;
 
 use super::delegate::ResultGridDelegate;
 use super::stats::{
-    ColumnStats, column_stats_from_values, group_by_values, number_group_key, stats_from_fact,
+    ColumnStats, column_stats_from_values_with, column_stats_with, group_by_values,
+    number_group_key, stats_from_fact,
 };
 use crate::ports::FindCriteria;
 use crate::rowset::RowRef;
@@ -307,6 +308,38 @@ impl ResultGridDelegate {
             .collect()
     }
 
+    /// 【C8d2】`column_values_in_rows` 的真值版（选区统计用）：同一遍历基 + 逐格真值。
+    pub fn column_values_in_rows_with_null(
+        &self,
+        column: usize,
+        rows: (usize, usize),
+    ) -> (Vec<String>, Vec<bool>) {
+        let (top, bottom) = rows;
+        let mut values = Vec::new();
+        let mut flags = Vec::new();
+        for view_ix in top..=bottom {
+            let Some(data_ix) = self.data_row(view_ix) else {
+                continue;
+            };
+            if self
+                .local
+                .as_ref()
+                .is_some_and(|set| set.is_deleted(data_ix))
+            {
+                continue;
+            }
+            let text = self
+                .rows
+                .get(data_ix)
+                .and_then(|row| row.get(column))
+                .map(String::as_str)
+                .unwrap_or("");
+            flags.push(self.nulls.is_null(data_ix, column, text));
+            values.push(text.to_string());
+        }
+        (values, flags)
+    }
+
     /// 【P2-2】计算页：某数据列统计（列级访问器 → 列级纯函数，口径与矩阵版一致）
     /// 【P2-2】计算页：某数据列统计。
     ///
@@ -326,7 +359,62 @@ impl ResultGridDelegate {
                 }
             }
         }
-        column_stats_from_values(&self.column_values(column))
+        // 【C8d2】回退档也要真值：字符串 `"NULL"` 不是空值（值与位图同一趟取，锁住行对齐）
+        let (values, flags) = self.column_values_with_null(column);
+        column_stats_from_values_with(&values, Some(&flags))
+    }
+
+    /// 【C8d2】矩阵口径列统计（表头菜单 / 列统计弹窗用）：与 [`Self::column_stats`]
+    /// 同一基（`rows` 全量数据行，含被删行），NULL 走 validity 位图。
+    pub fn column_stats_matrix(&self, column: usize) -> ColumnStats {
+        column_stats_with(&self.rows, column, &self.column_null_flags(column))
+    }
+
+    /// 【C8d2】某数据列的 NULL 位图，按 `rows` 数据行（含被删行）对齐——
+    /// 给只拿得到 `&delegate.rows` 的矩阵口径统计（表头 / 右键菜单 / 统计弹窗）用。
+    /// 本地行 / 数组子行不在 `rows` 里，不占位。
+    pub fn column_null_flags(&self, column: usize) -> Vec<bool> {
+        (0..self.rows.len())
+            .map(|data_ix| {
+                let text = self
+                    .rows
+                    .get(data_ix)
+                    .and_then(|row| row.get(column))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                self.nulls.is_null(data_ix, column, text)
+            })
+            .collect()
+    }
+
+    /// 【C8d2】`column_values` 的真值版：一趟同时给出值与「这一格是不是 NULL」，
+    /// 保证被删行过滤后的值序列与位图仍逐项对齐（分两次取会错位）。
+    pub fn column_values_with_null(&self, column: usize) -> (Vec<String>, Vec<bool>) {
+        let mut values = Vec::new();
+        let mut flags = Vec::new();
+        // 与 [`Self::column_values`] 同一遍历基（视图行序、排除本地行 / 数组子行 / 被删行），
+        // 只多算一格真值：顺序也一致，众数「首现更早」的判定不变
+        for view_ix in 0..self.view_len() {
+            let Some(data_ix) = self.data_row(view_ix) else {
+                continue;
+            };
+            if self
+                .local
+                .as_ref()
+                .is_some_and(|set| set.is_deleted(data_ix))
+            {
+                continue;
+            }
+            let text = self
+                .rows
+                .get(data_ix)
+                .and_then(|row| row.get(column))
+                .map(String::as_str)
+                .unwrap_or("");
+            flags.push(self.nulls.is_null(data_ix, column, text));
+            values.push(text.to_string());
+        }
+        (values, flags)
     }
 
     /// 【P2-2】分组页：某数据列本地分组计数（不物化整行矩阵）。

@@ -26,7 +26,9 @@ use super::events::{
 use crate::grid::cell::{
     HEX_DUMP_BYTES_PER_LINE, ViewerMode, classify_value, hex_lines, hex_to_bytes,
 };
-use crate::grid::stats::{ColumnStats, distinct_count, fmt_grouped, median_of, mode_of, text_minmax};
+use crate::grid::stats::{
+    ColumnStats, distinct_count_with, fmt_grouped, median_of_with, mode_of_with, text_minmax_with,
+};
 use crate::grid::{self as result_grid};
 use crate::ports::{
     GroupSort, ResultActionQueue, ResultRequest, RightTab, StatsItem, StatsMode, ValuePayload,
@@ -730,23 +732,39 @@ impl ResultPanel {
         // （数值口径的 min/max/avg/sum 走事实档列式统计，不必物化矩阵）
         let need_values = matches!(self.stats_mode, StatsMode::Text)
             || self.stats_items.iter().any(|item| item.needs_column_values());
-        let values: Option<Vec<String>> = match rows {
-            Some(region) => Some(delegate.column_values_in_rows(data_col, region)),
-            None => need_values.then(|| delegate.column_values(data_col)),
+        // 【C8d2】值与 NULL 真值同一趟取（选区 / 整列两条路径都带位图）：
+        // 字符串 `"NULL"` 计入值、真 NULL 才计空值——与 `column_stats` 显示口径一致
+        let (values, null_flags): (Option<Vec<String>>, Option<Vec<bool>>) = match rows {
+            Some(region) => {
+                let (values, flags) = delegate.column_values_in_rows_with_null(data_col, region);
+                (Some(values), Some(flags))
+            }
+            None if need_values => {
+                let (values, flags) = delegate.column_values_with_null(data_col);
+                (Some(values), Some(flags))
+            }
+            None => (None, None),
         };
         let stats = match rows {
-            Some(_) => {
-                crate::grid::stats::column_stats_from_values(values.as_deref().unwrap_or(&[]))
-            }
+            Some(_) => crate::grid::stats::column_stats_from_values_with(
+                values.as_deref().unwrap_or(&[]),
+                null_flags.as_deref(),
+            ),
             None => delegate.column_stats_for(data_col),
         };
         let text_extremes = matches!(self.stats_mode, StatsMode::Text)
-            .then(|| text_minmax(values.as_deref().unwrap_or(&[])));
+            .then(|| text_minmax_with(values.as_deref().unwrap_or(&[]), null_flags.as_deref()));
         let extras = StatExtras {
             text_extremes: text_extremes.as_ref(),
-            distinct: values.as_deref().map(distinct_count),
-            median: values.as_deref().and_then(median_of),
-            mode: values.as_deref().and_then(mode_of),
+            distinct: values
+                .as_deref()
+                .map(|values| distinct_count_with(values, null_flags.as_deref())),
+            median: values
+                .as_deref()
+                .and_then(|values| median_of_with(values, null_flags.as_deref())),
+            mode: values
+                .as_deref()
+                .and_then(|values| mode_of_with(values, null_flags.as_deref())),
         };
         self.stats_items
             .iter()

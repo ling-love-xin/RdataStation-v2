@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::delegate::ResultGridDelegate;
 use super::edit::can_edit_cell;
-use super::stats::{column_stats, stats_lines};
+use super::stats::stats_lines;
 use super::text::preview_of;
 use crate::ports::{Presentation, ResultRequest};
 use crate::rowset::RowRef;
@@ -1248,7 +1248,7 @@ pub(crate) fn context_menu(
                 // 统计是**网格自己算**（纯遍历），弹层由宿主开（复用值预览的对话框通道）
                 if let Some(hook) = delegate.on_column_stats.clone() {
                     let name = delegate.columns.get(column).cloned().unwrap_or_default();
-                    let text = stats_lines(&column_stats(&delegate.rows, column)).join("\n");
+                    let text = stats_lines(&delegate.column_stats_matrix(column)).join("\n");
                     menu = shade(menu, item.disabled, 
                         PopupMenuItem::new(item.label)
                             .on_click(move |_, _window, app| hook(name.clone(), text.clone(), app)),

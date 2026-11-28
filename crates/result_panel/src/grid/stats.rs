@@ -22,6 +22,8 @@ pub struct ColumnStats {
 /// 【P2-3】整列统计：遍历该列一次，`NULL`（与渲染同款判定）计空值，
 /// 其余值能按 f64 解析的参与数值统计；文本 / 日期 / BLOB 只计非空数。
 /// 纯函数（输入只有 rows），方便单测。
+///
+/// 【C8d2】**文本判据档**：拿不到真值时用。真值档见 [`column_stats_with`]。
 pub fn column_stats(rows: &[Vec<String>], column: usize) -> ColumnStats {
     let values: Vec<String> = rows
         .iter()
@@ -30,16 +32,35 @@ pub fn column_stats(rows: &[Vec<String>], column: usize) -> ColumnStats {
     column_stats_from_values(&values)
 }
 
+/// 【C8d2】整列统计（**真值档**）：`null_flags[index]` 给第 `index` 行该格是不是 NULL
+/// （validity 位图）。字符串 `"NULL"` 在真值档里是一个值，计进 `count`、参与数值 / 文本比较。
+pub fn column_stats_with(rows: &[Vec<String>], column: usize, null_flags: &[bool]) -> ColumnStats {
+    let values: Vec<String> = rows
+        .iter()
+        .map(|row| row.get(column).cloned().unwrap_or_default())
+        .collect();
+    column_stats_from_values_with(&values, Some(null_flags))
+}
+
 /// 【P2-3】列级统计内核：输入已经是「一列取值」，不必再套二维矩阵。
 /// delegate 的列级访问器（`column_stats_for`）与矩阵版 `column_stats` 共用这份口径。
 pub fn column_stats_from_values(values: &[String]) -> ColumnStats {
+    column_stats_from_values_with(values, None)
+}
+
+/// 【C8d2】列级统计内核（真值档）：`null_flags` 缺省 / 越界时退回文本判据
+/// （[`shared::nulls::NullBits::is_null`] 同款回落：不知道就当旧口径）。
+pub fn column_stats_from_values_with(
+    values: &[String],
+    null_flags: Option<&[bool]>,
+) -> ColumnStats {
     let mut stats = ColumnStats::default();
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
     let mut sum = 0.0;
     let mut numeric = 0usize;
-    for cell in values {
-        if cell == "NULL" {
+    for (index, cell) in values.iter().enumerate() {
+        if is_null_at(null_flags, index, cell) {
             stats.nulls += 1;
             continue;
         }
@@ -56,6 +77,13 @@ pub fn column_stats_from_values(values: &[String]) -> ColumnStats {
     stats.sum = (numeric > 0).then_some(sum);
     stats.avg = (numeric > 0).then_some(sum / numeric as f64);
     stats
+}
+
+/// 【C8d2】一格是不是 NULL：真值位图优先，没有 / 越界退回文本判据（`NULL_TEXT`）
+fn is_null_at(null_flags: Option<&[bool]>, index: usize, cell: &str) -> bool {
+    null_flags
+        .and_then(|flags| flags.get(index).copied())
+        .unwrap_or_else(|| cell == ::shared::NULL_TEXT)
 }
 
 /// 【B5】事实档列式统计 → 网格展示统计（字段一一对应；shared 不反向依赖本 crate，
@@ -180,10 +208,19 @@ pub fn fmt_grouped(value: f64) -> String {
 /// `aggregateAsStrings` 让 MIN/MAX 走字符串比较的语义）。
 /// 纯函数（输入只有一列取值），与 [`column_stats_from_values`] 同一输入形态。
 pub fn text_minmax(values: &[String]) -> (Option<String>, Option<String>) {
+    text_minmax_with(values, None)
+}
+
+/// 【C8d2】文本极值（真值档）：字符串 `"NULL"` 是值，参与字典序比较；
+/// 真 NULL 才排除（`null_flags` 缺省时退回文本判据）。
+pub fn text_minmax_with(
+    values: &[String],
+    null_flags: Option<&[bool]>,
+) -> (Option<String>, Option<String>) {
     let mut min: Option<&String> = None;
     let mut max: Option<&String> = None;
-    for cell in values {
-        if cell == "NULL" {
+    for (index, cell) in values.iter().enumerate() {
+        if is_null_at(null_flags, index, cell) {
             continue;
         }
         if min.map_or(true, |current| cell < current) {
@@ -202,9 +239,15 @@ pub fn text_minmax(values: &[String]) -> (Option<String>, Option<String>) {
 /// 按值文本判定相等——本仓拿到的已经是展示文本，`1` 与 `1.0` 会被当成两个值，
 /// 这与「按文本去重」的字符串语义一致，登记在文档里。
 pub fn distinct_count(values: &[String]) -> usize {
+    distinct_count_with(values, None)
+}
+
+/// 【C8d2】去重计数（真值档）：`COUNT(DISTINCT x)` 只跳过真 NULL——
+/// 字符串 `"NULL"` 是一个不同值（旧文本判据会把它算成空值，DISTINCT 少 1）。
+pub fn distinct_count_with(values: &[String], null_flags: Option<&[bool]>) -> usize {
     let mut seen: Vec<&String> = Vec::new();
-    for cell in values {
-        if cell == "NULL" {
+    for (index, cell) in values.iter().enumerate() {
+        if is_null_at(null_flags, index, cell) {
             continue;
         }
         if !seen.iter().any(|existing| *existing == cell) {
@@ -220,10 +263,17 @@ pub fn distinct_count(values: &[String]) -> usize {
 /// 与 [`column_stats_from_values`] 的数值判定**同一份解析**（`str::parse::<f64>`），
 /// 避免两处对「什么算数字」给出不同答案。
 pub fn median_of(values: &[String]) -> Option<f64> {
+    median_of_with(values, None)
+}
+
+/// 【C8d2】中位数（真值档）：只跳过真 NULL；字符串 `"NULL"` 解析不成数字，
+/// 本来也不进数值样本（区别只在 nulls 计数，不在 median）。
+pub fn median_of_with(values: &[String], null_flags: Option<&[bool]>) -> Option<f64> {
     let mut numbers: Vec<f64> = values
         .iter()
-        .filter(|cell| *cell != "NULL")
-        .filter_map(|cell| cell.parse::<f64>().ok())
+        .enumerate()
+        .filter(|(index, cell)| !is_null_at(null_flags, *index, cell))
+        .filter_map(|(_, cell)| cell.parse::<f64>().ok())
         .collect();
     if numbers.is_empty() {
         return None;
@@ -243,9 +293,19 @@ pub fn median_of(values: &[String]) -> Option<f64> {
 /// DBeaver 的 `FunctionMode` 实现未在本仓快照里，无法逐行对照，故取确定性口径）。
 /// 全为 `NULL` → `None`（显示 `—`）。
 pub fn mode_of(values: &[String]) -> Option<String> {
+    mode_of_with(values, None)
+}
+
+/// 【C8d2】众数（真值档）：真 NULL 不是候选值；字符串 `"NULL"` 可以作为众数
+/// （旧文本判据会把「一列全是 'NULL' 字符串」判成没有众数）。
+pub fn mode_of_with(values: &[String], null_flags: Option<&[bool]>) -> Option<String> {
     let mut best: Option<(String, usize)> = None;
     for (value, count) in group_by_values(values) {
-        if value == "NULL" {
+        // 组键是值文本，无法区分同组的真 NULL / 字符串——只有 `values` 全是同一文本时
+        // 才可能混组；用首个代表格的真值判定（纯函数口径，调用方拿真值时按列传 flags 即可）
+        let index = values.iter().position(|cell| *cell == value);
+        let null = index.map_or(true, |index| is_null_at(null_flags, index, &value));
+        if null {
             continue;
         }
         // 严格大于才替换：并列时保留首现更早的那个（确定性口径）

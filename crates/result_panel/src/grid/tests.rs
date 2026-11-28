@@ -7,7 +7,10 @@ use crate::grid::cell::{
     pretty_json_display,
 };
 use crate::grid::header::{column_header_extra_text, header_tooltip_lines};
-use crate::grid::stats::{distinct_count, fmt_grouped, fmt_stat_num, median_of, mode_of, text_minmax};
+use crate::grid::stats::{
+    column_stats_with, distinct_count, distinct_count_with, fmt_grouped, fmt_stat_num, median_of,
+    median_of_with, mode_of, mode_of_with, text_minmax, text_minmax_with,
+};
 use crate::grid::status::{
     ResultControls, format_integer_cell, render_status_row, render_toolbar,
 };
@@ -3092,6 +3095,60 @@ fn delegate_column_accessors_follow_view_rows_like_matrix_version() {
     );
     assert_eq!(grid.column_stats_for(0).count, 1, "10 那行非空");
     assert_eq!(grid.column_stats_for(0).nulls, 1, "NULL 那行被筛进来");
+}
+
+/// 【C8d2】列统计按真值：字符串 `"NULL"` 计入值 / 参与极值，真 NULL 才计空值。
+/// 纯函数两档 + delegate 两条访问器（整列 / 矩阵）同一口径。
+#[test]
+fn column_stats_prefers_the_null_bitmap_over_the_cell_text() {
+    let rows = vec![
+        vec!["NULL".to_string()],
+        vec!["NULL".to_string()],
+        vec!["7".to_string()],
+    ];
+    // 文本判据档（旧行为）：两个 "NULL" 都算空值
+    assert_eq!(column_stats(&rows, 0).nulls, 2);
+    assert_eq!(column_stats(&rows, 0).count, 1);
+    // 真值档：第 1 行是字符串、第 2 行是真 NULL、第 3 行是数字
+    let stats = column_stats_with(&rows, 0, &[false, true, false]);
+    assert_eq!((stats.count, stats.nulls), (2, 1));
+    assert_eq!(stats.min, Some(7.0), "字符串 'NULL' 不参与数值统计，数字 7 参与");
+    assert_eq!(stats.max, Some(7.0));
+
+    let values: Vec<String> = rows.iter().map(|row| row[0].clone()).collect();
+    let flags = [false, true, false];
+    assert_eq!(distinct_count_with(&values, Some(&flags)), 2, "'NULL' 与 '7' 是两个值");
+    assert_eq!(
+        text_minmax_with(&values, Some(&flags)),
+        (Some("7".to_string()), Some("NULL".to_string())),
+        "字符串 'NULL' 参与字典序极值，真 NULL 不进"
+    );
+    assert!(mode_of_with(&values, Some(&flags)).is_some(), "字符串 'NULL' 可以是众数");
+    // 只跳过真 NULL 之后，数值样本仍是 7
+    assert_eq!(median_of_with(&values, Some(&flags)), Some(7.0));
+}
+
+/// 【C8d2】delegate：整列 / 矩阵两条统计访问器都读位图（字符串 `"NULL"` 不是空值）
+#[test]
+fn delegate_column_stats_reads_the_bitmap_on_both_paths() {
+    let mut grid = grid_with(&[&["NULL", "a"], &["NULL", "b"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            ::shared::Value::Text("NULL".to_string()),
+            ::shared::Value::Text("a".to_string()),
+        ],
+        vec![
+            ::shared::Value::Null,
+            ::shared::Value::Text("b".to_string()),
+        ],
+    ]));
+    let column = grid.column_stats_for(0);
+    assert_eq!((column.count, column.nulls), (1, 1), "第 1 行是字符串，第 2 行是真 NULL");
+    let matrix = grid.column_stats_matrix(0);
+    assert_eq!((matrix.count, matrix.nulls), (1, 1), "矩阵档同一口径");
+    // 位图清空后（换结果集 / 数据重设）退回文本判据——诚实降级
+    grid.set_nulls(::shared::NullBits::Unknown);
+    assert_eq!(grid.column_stats_matrix(0).nulls, 2, "没有真值时按旧文本判据");
 }
 
 /// 【P2-3】展示行：数值给全，纯文本列只给计数两行

@@ -4,7 +4,7 @@
 use gpui_kit::*;
 
 use super::delegate::{ColumnStatsHook, FindFilter, LoadMoreHook, ResultGridDelegate};
-use super::stats::{column_stats, group_by_values, stats_lines};
+use super::stats::{group_by_values, stats_lines};
 use super::text::{FindMatcher, cell_matches};
 use crate::ports::FindCriteria;
 use crate::rowset::{LocalRow, RowRef};
@@ -154,7 +154,7 @@ impl ResultGridDelegate {
             return;
         };
         let name = self.columns.get(column).cloned().unwrap_or_default();
-        let text = stats_lines(&column_stats(&self.rows, column)).join("\n");
+        let text = stats_lines(&self.column_stats_matrix(column)).join("\n");
         hook(name, text, app);
     }
 
@@ -164,7 +164,7 @@ impl ResultGridDelegate {
     pub fn column_stats_payload(&self, column: usize) -> Option<(ColumnStatsHook, String, String)> {
         let hook = self.on_column_stats.clone()?;
         let name = self.columns.get(column).cloned().unwrap_or_default();
-        let text = stats_lines(&column_stats(&self.rows, column)).join("\n");
+        let text = stats_lines(&self.column_stats_matrix(column)).join("\n");
         Some((hook, name, text))
     }
 
