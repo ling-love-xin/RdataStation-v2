@@ -1,0 +1,414 @@
+//! 审计读取端点（C6c）：把三条审计通道读成同一形状的事件流。
+//!
+//! 三条通道写在**同一张表**（`app_logs`），但写入路径不同、`fields` 形状也不同：
+//!
+//! | target        | 写入路径                     | `fields` 形状        |
+//! |---------------|------------------------------|----------------------|
+//! | `audit.sql`   | `LogStore::flush_records` 直写 | JSON 对象 `{"k":"v"}` |
+//! | `audit.conn`  | `LogStore::flush_records` 直写 | JSON 对象 `{"k":"v"}` |
+//! | `tunnel_audit`| `tracing::info!` → `DatabaseLogLayer` | JSON 数组 `[["k","v"],…]` |
+//!
+//! 所以读取侧必须先按形状归一（[`fields_lookup`] 同时吃两种），否则隧道事件
+//! 会解析成"没有 event 的记录"。这一条是实测事实，不是防御性猜测。
+//!
+//! 纯解析（[`parse_audit_record`]）与查询（[`load_audit`]）分离：
+//! 前者可在无数据库的单测里断言口径，后者只做 `LogQuery` 拼装与 IO。
+
+use rds_store::logging::record::{LogLevel, LogPage, LogQuery, LogRecord};
+
+/// 审计分桶：一条通道 = 一个桶。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditBucket {
+    /// 语句审计（放行 / 拦截 / 待确认）
+    Sql,
+    /// 连接生命周期（建 / 重连 / 关闭 / 重连耗尽）
+    Connection,
+    /// SSH 隧道与共享会话（建 / 复用 / 释放 / 回收）
+    Tunnel,
+}
+
+impl AuditBucket {
+    /// 该桶对应的 `app_logs.target`（固定字符串，读取侧唯一入口）。
+    pub fn target(&self) -> &'static str {
+        match self {
+            Self::Sql => "audit.sql",
+            Self::Connection => "audit.conn",
+            Self::Tunnel => "tunnel_audit",
+        }
+    }
+
+    /// 人读名（面板筛选项）。
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Sql => "语句",
+            Self::Connection => "连接",
+            Self::Tunnel => "隧道",
+        }
+    }
+
+    pub fn from_target(target: &str) -> Option<Self> {
+        match target {
+            "audit.sql" => Some(Self::Sql),
+            "audit.conn" => Some(Self::Connection),
+            "tunnel_audit" => Some(Self::Tunnel),
+            _ => None,
+        }
+    }
+
+    /// 三个桶，面板按此顺序展示。
+    pub fn all() -> [Self; 3] {
+        [Self::Sql, Self::Connection, Self::Tunnel]
+    }
+}
+
+/// 归一后的一条审计事件（UI / 导出只看这个结构）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEventView {
+    pub bucket: AuditBucket,
+    pub timestamp: String,
+    pub level: &'static str,
+    /// 事件名：`denied` / `allowed` / `reopened` / `forward.reused` …
+    pub event: String,
+    /// 主体：连接 id、会话引用、转发标签（没有则为 None）。
+    pub subject: Option<String>,
+    /// 机器可读明细（隧道是 `detail=` 串，语句是 SQL 片段）。
+    pub detail: String,
+    /// 需要醒目提示（拦截 / 待确认 / 重连耗尽 / Warn 以上）。
+    pub is_alert: bool,
+}
+
+/// 从 `fields` 里取一个键的值，**同时兼容两种形状**：
+/// - JSON 对象：`{"conn":"P_x"}`
+/// - JSON 数组（tracing 通道）：`[["conn","P_x"],["detail","…"]]`
+pub fn fields_lookup(fields: Option<&str>, key: &str) -> Option<String> {
+    let raw = fields?;
+    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
+    match parsed {
+        serde_json::Value::Object(map) => match map.get(key)? {
+            serde_json::Value::String(s) => Some(s.clone()),
+            other if other.is_null() => None,
+            other => Some(other.to_string()),
+        },
+        serde_json::Value::Array(pairs) => pairs.iter().find_map(|pair| {
+            let arr = pair.as_array()?;
+            let k = arr.first()?.as_str()?;
+            if k != key {
+                return None;
+            }
+            let v = arr.get(1)?;
+            match v {
+                serde_json::Value::String(s) => Some(s.clone()),
+                other if other.is_null() => None,
+                other => Some(other.to_string()),
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// 从 message 里抓 `event=<token>`（`audit.conn` 的 message 形如
+/// `[P_x] event=reopened attempts=2 driver=…`）。
+pub fn event_from_message(message: &str) -> Option<String> {
+    let idx = message.find("event=")?;
+    let tail = &message[idx + "event=".len()..];
+    let token: String = tail
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !matches!(c, ']' | '[' | ','))
+        .collect();
+    if token.is_empty() { None } else { Some(token) }
+}
+
+/// 抓 message 开头方括号里的第一段（`audit.sql` 的 `[denied] …`）。
+pub fn bracket_head(message: &str) -> Option<String> {
+    let rest = message.strip_prefix('[')?;
+    let head = rest.split(']').next()?;
+    let head = head.trim();
+    if head.is_empty() {
+        None
+    } else {
+        Some(head.to_string())
+    }
+}
+
+/// 需要醒目的事件名（与 `AuditToggles` 的三档语义对齐：
+/// 拦截 / 待确认属安全底线，重连耗尽属连接不可用）。
+const ALERT_EVENTS: &[&str] = &["denied", "confirm_required", "connect_failed"];
+
+/// 一条原始日志 → 审计事件。非审计 target 返回 None（不外泄别的日志）。
+pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
+    let bucket = AuditBucket::from_target(&rec.target)?;
+
+    let event = fields_lookup(rec.fields.as_deref(), "event")
+        .or_else(|| event_from_message(&rec.message))
+        .or_else(|| bracket_head(&rec.message))
+        .unwrap_or_else(|| rec.target.clone());
+
+    let subject = ["conn", "connection", "session_ref", "session", "label"]
+        .iter()
+        .find_map(|k| fields_lookup(rec.fields.as_deref(), k))
+        .or_else(|| {
+            // 直写通道把主体放在 message 的方括号头（`[P_conn] event=…`）；
+            // 但语句通道的方括号头是 outcome，所以只在「头不是已知事件名」时采用。
+            bracket_head(&rec.message).filter(|h| !h.eq_ignore_ascii_case(&event))
+        });
+
+    let detail = fields_lookup(rec.fields.as_deref(), "detail")
+        .or_else(|| fields_lookup(rec.fields.as_deref(), "sql"))
+        .unwrap_or_else(|| rec.message.clone());
+
+    let is_alert = matches!(rec.level, LogLevel::Warn | LogLevel::Error)
+        || ALERT_EVENTS
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(&event));
+
+    Some(AuditEventView {
+        bucket,
+        timestamp: rec.timestamp.clone(),
+        level: rec.level.as_str(),
+        event,
+        subject,
+        detail,
+        is_alert,
+    })
+}
+
+/// 审计查询参数（比 `LogQuery` 少暴露一档：target 由 bucket 决定，调用方不能乱指）。
+#[derive(Debug, Clone)]
+pub struct AuditQuery {
+    pub bucket: AuditBucket,
+    pub page: u32,
+    pub page_size: u32,
+    pub keyword: Option<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+}
+
+impl AuditQuery {
+    pub fn new(bucket: AuditBucket) -> Self {
+        Self {
+            bucket,
+            page: 1,
+            page_size: 50,
+            keyword: None,
+            since: None,
+            until: None,
+        }
+    }
+
+    /// 转成底层 `LogQuery`：target 必填且**只能是该桶的固定值**；
+    /// 分页夹取到 `[1, 500]`（与 `LogStore::query_logs` 的 clamp 一致）。
+    pub fn to_log_query(&self) -> LogQuery {
+        LogQuery {
+            page: Some(self.page.max(1)),
+            page_size: Some(self.page_size.clamp(1, 500)),
+            level: None,
+            target: Some(self.bucket.target().to_string()),
+            keyword: self.keyword.clone().filter(|k| !k.trim().is_empty()),
+            start: self.since.clone(),
+            end: self.until.clone(),
+        }
+    }
+}
+
+/// 一页审计事件 + 分页信息（形状对齐 `LogPage`，但只留审计要的字段）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditPage {
+    pub events: Vec<AuditEventView>,
+    pub total: u32,
+    pub page: u32,
+    pub page_size: u32,
+    pub total_pages: u32,
+}
+
+impl AuditPage {
+    pub fn alerts(&self) -> impl Iterator<Item = &AuditEventView> {
+        self.events.iter().filter(|e| e.is_alert)
+    }
+}
+
+fn from_log_page(page: LogPage) -> AuditPage {
+    AuditPage {
+        events: page.records.iter().filter_map(parse_audit_record).collect(),
+        total: page.total,
+        page: page.page,
+        page_size: page.page_size,
+        total_pages: page.total_pages,
+    }
+}
+
+/// 读一页审计事件。审计库未初始化 → Err（调用方显示"审计未启用"，
+/// 不要静默返回空页，那和"确实没有事件"无法区分）。
+pub async fn load_audit(query: &AuditQuery) -> Result<AuditPage, String> {
+    let store = rds_store::logging::get_log_store().ok_or_else(|| "审计库未初始化".to_string())?;
+    let page = store
+        .query_logs(&query.to_log_query())
+        .await
+        .map_err(|e| format!("审计查询失败: {e}"))?;
+    Ok(from_log_page(page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(target: &str, level: LogLevel, message: &str, fields: Option<&str>) -> LogRecord {
+        LogRecord {
+            id: 0,
+            timestamp: "2026-11-29T00:00:00+00:00".into(),
+            level,
+            target: target.into(),
+            message: message.into(),
+            fields: fields.map(|s| s.to_string()),
+            file: None,
+            line: None,
+            session_id: "s".into(),
+        }
+    }
+
+    #[test]
+    fn bucket_targets_roundtrip_and_reject_foreign_targets() {
+        for b in AuditBucket::all() {
+            assert_eq!(AuditBucket::from_target(b.target()), Some(b));
+        }
+        assert_eq!(AuditBucket::from_target("app"), None);
+        assert_eq!(AuditBucket::from_target("audit"), None);
+        assert_eq!(AuditBucket::Sql.target(), "audit.sql");
+        assert_eq!(AuditBucket::Connection.target(), "audit.conn");
+        assert_eq!(AuditBucket::Tunnel.target(), "tunnel_audit");
+    }
+
+    #[test]
+    fn fields_lookup_reads_object_shape() {
+        // audit.sql / audit.conn 直写通道
+        let f = r#"{"conn":"P_a","outcome":"denied","detail":null}"#;
+        assert_eq!(fields_lookup(Some(f), "conn").as_deref(), Some("P_a"));
+        assert_eq!(fields_lookup(Some(f), "outcome").as_deref(), Some("denied"));
+        assert_eq!(fields_lookup(Some(f), "detail"), None, "null 视为缺省");
+        assert_eq!(fields_lookup(Some(f), "missing"), None);
+        assert_eq!(fields_lookup(None, "conn"), None);
+    }
+
+    #[test]
+    fn fields_lookup_reads_array_shape_from_tracing() {
+        // tunnel_audit 走 tracing → DatabaseLogLayer，fields 是 [[k,v],…]
+        let f = r#"[["event","forward.reused"],["detail","conn=P_a session=sht://x remote=127.0.0.1:5432 port=51234 holders=2"]]"#;
+        assert_eq!(
+            fields_lookup(Some(f), "event").as_deref(),
+            Some("forward.reused")
+        );
+        assert!(fields_lookup(Some(f), "detail").unwrap().contains("holders=2"));
+        assert_eq!(fields_lookup(Some(f), "event"), fields_lookup(Some(f), "event"));
+    }
+
+    #[test]
+    fn event_and_subject_are_extracted_from_both_messages() {
+        assert_eq!(
+            event_from_message("[P_x] event=reopened attempts=2 driver=d").as_deref(),
+            Some("reopened")
+        );
+        assert_eq!(event_from_message("[P_x] 没有事件").as_deref(), None);
+        assert_eq!(bracket_head("[denied] env=prod SELECT 1").as_deref(), Some("denied"));
+        assert_eq!(bracket_head("没有方括号").as_deref(), None);
+    }
+
+    #[test]
+    fn parses_statement_audit_with_alert_flag() {
+        let r = rec(
+            "audit.sql",
+            LogLevel::Warn,
+            "[denied] env=prod DELETE FROM t",
+            Some(r#"{"conn":"P_a","environment":"prod","outcome":"denied","detail":"策略禁止"}"#),
+        );
+        let v = parse_audit_record(&r).expect("audit.sql 应可解析");
+        assert_eq!(v.bucket, AuditBucket::Sql);
+        assert_eq!(v.event, "denied");
+        assert_eq!(v.subject.as_deref(), Some("P_a"));
+        assert_eq!(v.detail, "策略禁止");
+        assert!(v.is_alert);
+        assert_eq!(v.level, "WARN");
+    }
+
+    #[test]
+    fn parses_connection_audit_without_treating_subject_as_event() {
+        let r = rec(
+            "audit.conn",
+            LogLevel::Info,
+            "[P_conn] event=reopened attempts=2 driver=postgres_native",
+            Some(r#"{"conn":"P_conn","event":"reopened","attempts":2,"driver":"postgres_native"}"#),
+        );
+        let v = parse_audit_record(&r).expect("audit.conn 应可解析");
+        assert_eq!(v.bucket, AuditBucket::Connection);
+        assert_eq!(v.event, "reopened");
+        assert_eq!(v.subject.as_deref(), Some("P_conn"));
+        assert!(!v.is_alert, "重连成功不是告警");
+    }
+
+    #[test]
+    fn parses_tunnel_audit_from_array_fields() {
+        let r = rec(
+            "tunnel_audit",
+            LogLevel::Info,
+            "隧道审计",
+            Some(
+                r#"[["event","forward.created"],["detail","conn=P_a session=sht://x remote=db:5432 port=51234"]]"#,
+            ),
+        );
+        let v = parse_audit_record(&r).expect("tunnel_audit 应可解析");
+        assert_eq!(v.bucket, AuditBucket::Tunnel);
+        assert_eq!(v.event, "forward.created");
+        assert!(v.detail.contains("session=sht://x"));
+        assert!(!v.is_alert);
+    }
+
+    #[test]
+    fn foreign_target_is_not_an_audit_event() {
+        let r = rec("rds_engine", LogLevel::Error, "boom", None);
+        assert!(parse_audit_record(&r).is_none());
+    }
+
+    #[test]
+    fn log_query_is_pinned_to_the_bucket_target() {
+        let mut q = AuditQuery::new(AuditBucket::Tunnel);
+        q.page = 0;
+        q.page_size = 9999;
+        q.keyword = Some("   ".into());
+        let lq = q.to_log_query();
+        assert_eq!(lq.target.as_deref(), Some("tunnel_audit"));
+        assert_eq!(lq.page, Some(1));
+        assert_eq!(lq.page_size, Some(500));
+        assert_eq!(lq.keyword, None, "空白关键词不参与过滤");
+
+        let mut q2 = AuditQuery::new(AuditBucket::Connection);
+        q2.keyword = Some("reopened".into());
+        let lq2 = q2.to_log_query();
+        assert_eq!(lq2.target.as_deref(), Some("audit.conn"));
+        assert_eq!(lq2.keyword.as_deref(), Some("reopened"));
+    }
+
+    #[test]
+    fn page_collects_alerts_only_for_the_flag() {
+        let page = from_log_page(LogPage {
+            records: vec![
+                rec(
+                    "audit.sql",
+                    LogLevel::Warn,
+                    "[denied] SELECT 1",
+                    Some(r#"{"conn":"a","outcome":"denied"}"#),
+                ),
+                rec(
+                    "audit.sql",
+                    LogLevel::Info,
+                    "[allowed] SELECT 2",
+                    Some(r#"{"conn":"a","outcome":"allowed"}"#),
+                ),
+            ],
+            total: 2,
+            page: 1,
+            page_size: 50,
+            total_pages: 1,
+        });
+        assert_eq!(page.events.len(), 2);
+        assert_eq!(page.alerts().count(), 1);
+        assert_eq!(page.alerts().next().unwrap().event, "denied");
+    }
+}
