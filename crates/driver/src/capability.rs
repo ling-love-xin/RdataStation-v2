@@ -110,6 +110,110 @@ impl Acceptance {
     }
 }
 
+/// endpoint 的形状：决定「隧道 / 代理能不能改写它」（契约 `link-contract.md` §4）。
+///
+/// 边界不是"能否自建连"，而是"地址能不能被换掉"。`Opaque` 是硬边界：
+/// 地址本身就是路由信息（Oracle TNS 描述符、SQL Server named instance、Snowflake、
+/// BigQuery），改了就指不到原库。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointShape {
+    /// 一个 URL 串，可整体重写 host:port（本仓四个驱动里 PG / MySQL 是这种）。
+    Url,
+    /// 拆开的 host / port 两件，可分别替换。
+    HostPort,
+    /// 地址即路由（或文件路径，没有网络语义），**不许改写**。
+    Opaque,
+}
+
+/// 连接能力声明（三项）—— 与 `fetch::FetchCaps` 平行的另一半。
+///
+/// 为什么单独成表而不是塞进 `DriverDescriptor`：`descriptors.rs` 的头部注释写死了
+/// 「`DriverDescriptor` 是跨前端与插件的 JSON 契约，能力该在能力表里，不该混进
+/// 连接表单长什么样」。这里照着那条约定做，插件也就不用为一个 bool 改 schema。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectCaps {
+    pub endpoint_shape: EndpointShape,
+    /// 接受「拨号地址」与「证书该认的名字」分离（C4a/C4b 实现的那件事）。
+    pub tls_server_name: bool,
+    /// 能消费结构化 TLS（`TlsRequest`：ca / cert / key / verify 意图），而非只能读 URL 参数。
+    pub structured_tls: bool,
+}
+
+/// 连接能力表的一条。形状与 `fetch::CapabilityEntry` 一致：值绑**客户端库版本**
+/// （行为的分叉来自库，不是驱动 id），并附真机验收状态（D10：未验收不算可用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectCapabilityEntry {
+    pub driver_id: &'static str,
+    pub driver_version: &'static str,
+    pub caps: ConnectCaps,
+    pub acceptance: Acceptance,
+}
+
+/// 内核四个驱动的连接能力表（C7：内置不再增加，其余一律从插件进入）。
+///
+/// 每一行都能回到代码：
+/// - `postgres_native`：`Url`（连接串整体重写）；`tls_server_name = true` ——
+///   `DomainTlsConnector::cert_domain()`，真机 PG 一绿一红互为证据；
+///   `structured_tls = true` —— `pg_tls_connector` 读 `TlsRequest`。
+/// - `mysql_native`：`Url`；`tls_server_name = true` ——
+///   `with_danger_tls_hostname_override`（只有单测证据，故 `unverified`）；
+///   `structured_tls = true` —— `mysql_async_ssl_opts`。
+/// - `sqlite` / `duckdb`：`Opaque`（文件路径，没有可改写的 host），两项 TLS 都是 false
+///   —— 它们连 `TlsRequest` 参数都没有。
+pub static CONNECT_CAPABILITY_TABLE: [ConnectCapabilityEntry; 4] = [
+    ConnectCapabilityEntry {
+        driver_id: "mysql_native",
+        driver_version: "mysql_async 0.37.1",
+        caps: ConnectCaps {
+            endpoint_shape: EndpointShape::Url,
+            tls_server_name: true,
+            structured_tls: true,
+        },
+        // 只有单测（`ssl_opts_honour_the_server_name_override`），没有真机 TLS 服务器
+        acceptance: Acceptance::unverified(),
+    },
+    ConnectCapabilityEntry {
+        driver_id: "postgres_native",
+        driver_version: "tokio-postgres 0.7.18",
+        caps: ConnectCaps {
+            endpoint_shape: EndpointShape::Url,
+            tls_server_name: true,
+            structured_tls: true,
+        },
+        acceptance: Acceptance::verified("pg_tls_server_name（55432 真机，自签 CA + SAN）"),
+    },
+    ConnectCapabilityEntry {
+        driver_id: "sqlite",
+        driver_version: "rusqlite 0.40",
+        caps: ConnectCaps {
+            endpoint_shape: EndpointShape::Opaque,
+            tls_server_name: false,
+            structured_tls: false,
+        },
+        acceptance: Acceptance::verified("sqlite_paged_fetch（内存库）"),
+    },
+    ConnectCapabilityEntry {
+        driver_id: "duckdb",
+        driver_version: "duckdb-rs 1.2.0",
+        caps: ConnectCaps {
+            endpoint_shape: EndpointShape::Opaque,
+            tls_server_name: false,
+            structured_tls: false,
+        },
+        acceptance: Acceptance::verified("duckdb_paged_fetch（内存库）"),
+    },
+];
+
+/// 按驱动 id 取连接能力；未收录（插件驱动 / 拼错的 id）返回 `None`。
+///
+/// 调用方拿到 `None` 时必须按**未知**处理（不要在隧道下假设它能认 `server_name`），
+/// 与 `fetch::caps_for` 的口径一致。
+pub fn connect_caps_for(driver_id: &str) -> Option<&'static ConnectCapabilityEntry> {
+    CONNECT_CAPABILITY_TABLE
+        .iter()
+        .find(|entry| entry.driver_id == driver_id)
+}
+
 /// 能力键的归属：**驱动能力**还是**应用级功能**。
 ///
 /// 这一档不是为了分类好看：`export` / `mock` / `resource` 是应用自己的功能（导出结果、
@@ -743,5 +847,90 @@ mod tests {
             1,
             "能力键不得重复：{keys:?}"
         );
+    }
+
+    /// C7a：连接能力表必须**恰好**覆盖内核四个，且与取数能力表一一对应。
+    ///
+    /// 两表分开维护是为了留住 `descriptors.rs` 那条约定（能力不进描述符），
+    /// 但分开了就会漂：新增/删除内置驱动时只改一张表，另一张会静默漏。
+    #[test]
+    fn connect_caps_cover_exactly_the_builtin_drivers() {
+        let connect_ids: Vec<&str> = CONNECT_CAPABILITY_TABLE
+            .iter()
+            .map(|e| e.driver_id)
+            .collect();
+        let mut unique = connect_ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            connect_ids.len(),
+            "连接能力表里 id 不得重复：{connect_ids:?}"
+        );
+
+        let fetch_ids: Vec<&str> = crate::fetch::FETCH_CAPABILITY_TABLE
+            .iter()
+            .map(|e| e.driver_id)
+            .collect();
+        assert_eq!(
+            unique, {
+                let mut f = fetch_ids.clone();
+                f.sort_unstable();
+                f.dedup();
+                f
+            },
+            "连接能力表与取数能力表的驱动集合必须一致（{connect_ids:?} vs {fetch_ids:?}）"
+        );
+
+        // 表里的 id 必须是真实注册的驱动：写一个不存在的 id 等于给自己造了个空表态
+        crate::AutoDriverRegistrar::register_builtin_drivers();
+        let registered = crate::DriverRegistry::all_descriptors();
+        for id in &connect_ids {
+            assert!(
+                registered.iter().any(|d| d.id == *id),
+                "连接能力表里的 {id} 没有注册（表与实现漂了）"
+            );
+        }
+    }
+
+    /// C7a：文件型驱动必须是 `Opaque` 且不声明任何 TLS 能力。
+    ///
+    /// 反例就是"给 sqlite 声明 structured_tls"：调用方会以为隧道下能校验证书，
+    /// 实际它连 `TlsRequest` 都没有。这条与 `network_keys_are_derived_from_the_booleans`
+    /// 是同一件事的两面（那边看能力键，这边看连接能力表）。
+    #[test]
+    fn file_drivers_are_opaque_and_declare_no_tls() {
+        for id in ["sqlite", "duckdb"] {
+            let entry = connect_caps_for(id).unwrap_or_else(|| panic!("{id} 缺连接能力表态"));
+            assert_eq!(
+                entry.caps.endpoint_shape,
+                EndpointShape::Opaque,
+                "{id} 的地址是文件路径，不许被隧道/代理改写"
+            );
+            assert!(!entry.caps.tls_server_name, "{id} 没有 TLS，谈不上证书名");
+            assert!(!entry.caps.structured_tls, "{id} 不消费 TlsRequest");
+        }
+
+        // 网络型两个相反：URL 可改写，且两项 TLS 都为真
+        for id in ["postgres_native", "mysql_native"] {
+            let entry = connect_caps_for(id).unwrap_or_else(|| panic!("{id} 缺连接能力表态"));
+            assert_eq!(entry.caps.endpoint_shape, EndpointShape::Url);
+            assert!(entry.caps.tls_server_name, "{id} 已实现证书名覆盖（C4a/C4b）");
+            assert!(entry.caps.structured_tls, "{id} 从 TlsRequest 取证书");
+        }
+    }
+
+    /// C7a：未收录的驱动（插件 / 族名 / 拼错）**没有表态**，调用方必须按未知处理。
+    ///
+    /// `postgres` / `mysql` 是族 id（真实现在插件 `rds.driver.sqlx` 里），
+    /// 在这张表里给它们表态就等于替插件猜能力。
+    #[test]
+    fn unlisted_drivers_have_no_connect_caps() {
+        for id in ["rds.driver.sqlx", "postgres", "mysql", "oracle", "nope"] {
+            assert!(
+                connect_caps_for(id).is_none(),
+                "{id} 不该有内核表态：插件驱动与族 id 的能力由插件自己在 describe 里报"
+            );
+        }
     }
 }
