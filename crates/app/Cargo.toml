@@ -44,6 +44,8 @@ serde_json = { workspace = true }
 encoding_rs.workspace = true
 # 元数据端口：导航侧 L2 缓存（`database::cache::NavCache`，表/列真源）
 database.workspace = true
+# 执行桥：引擎 `QueryResult` → 编辑器 `TableData`（`shared::models`）
+shared.workspace = true
 # 内核端口：本机 kernelspec 探测（`rds_kernel::detect_kernels`）
 rds-kernel.workspace = true
 
@@ -60,6 +62,6 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 workbench_shell.workspace = true
 project.workspace = true
 # 元数据端口测试要用导航缓存与元数据 DTO
-shared.workspace = true
+# （`shared` 同时是正式依赖：执行桥要 `shared::models::QueryResult`）
 # 历史投影测试要构造引擎记录的时间戳
 chrono.workspace = true

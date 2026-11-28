@@ -1,0 +1,124 @@
+// 责任: `SqlGateway` 的生产实现——把引擎的 SQL 执行（`engine::services::sql_service`）翻译成编辑器契约的 `TableData`。
+//
+// 为什么这里要自己开一个 tokio runtime：`SqlGateway::query` 是**同步**接口（`ConnectionExecutor`
+// 在 `run` 的 future 里同步调用它），而引擎的 `SqlService::execute` 是 async。用 `Runtime::spawn`
+// 把任务丢到本网关独有的 2 线程 runtime（与旧 `EngineQueryRunner` 同手法：worker_threads=2、
+// 线程名 `rds-editor-sql-rt`），调用线程用 std channel 等结果——**不 `block_on`**，因为调用线程
+// 本身可能就在另一个 tokio runtime 里（在那个 runtime 里 `block_on` 会 panic）。
+//
+// 已知缺口（写进头注释，不假装）：
+//   - 新 `TableData` 只有 列 / 行 / 截断 三项：引擎返回的 `affected_rows`（DML 影响行数）、
+//     `total_rows` 与历史/通道信息没有承载位，**目前丢掉**——等结果通道（`ResultPlacement`）
+//     落地再补，别在 `TableData` 上偷偷加字段；
+//   - 不设 `schema` 上下文（`SqlExecuteOptions::schema = None`）：绑定 schema 的口径在 A 类
+//     `EditorShared` 落地后再接，否则这里只能猜；
+//   - DML 确认（`dml_confirmed`）恒 `false`：引擎会兜底拒绝写生产库 —— 这正是当前期望的行为，
+//     确认弹窗接线属于后续 UI 工作；
+//   - `cancel` 走 `ConnectionManager::cancel_query`，引擎不支持取消的驱动照旧返回 `false`。
+//
+// 测试：`table()` 投影是纯函数（用 `QueryResult` 直接断言）；`query` 走真引擎，只在集成环境
+// 里验（本套不连真库）。
+
+use std::sync::mpsc;
+
+use editor_model::contract::ContractError;
+use editor_model::result::{CellValue, Column, TableData};
+use editor_services::sql::executor::SqlGateway;
+use engine::services::sql_service::{SqlExecuteOptions, SqlService};
+use shared::models::{QueryResult, Value};
+
+pub struct WorkbenchSqlGateway {
+    runtime: tokio::runtime::Runtime,
+}
+
+impl WorkbenchSqlGateway {
+    /// 建一条专用 runtime（失败 = 没有执行通道，调用方据此在启动日志里写清楚）
+    pub fn new() -> Result<Self, ContractError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("rds-editor-sql-rt")
+            .build()
+            .map_err(|error| ContractError::new(format!("执行通道建不起来：{error}")))?;
+        Ok(Self { runtime })
+    }
+}
+
+impl SqlGateway for WorkbenchSqlGateway {
+    fn query(&self, conn_id: &str, sql: &str) -> Result<TableData, ContractError> {
+        let (sender, receiver) = mpsc::channel();
+        let conn = conn_id.to_string();
+        let code = sql.to_string();
+        // `spawn` 而不是 `block_on`：调用线程可能已经在别的 runtime 里
+        self.runtime.spawn(async move {
+            let outcome = run_engine(conn, code).await;
+            let _ = sender.send(outcome);
+        });
+        receiver
+            .recv()
+            .map_err(|_| ContractError::new("执行通道没有返回（后台任务被丢弃）"))?
+    }
+
+    fn cancel(&self, conn_id: &str) -> bool {
+        let manager = engine::connection_manager::get_connection_manager().clone();
+        let conn = conn_id.to_string();
+        let (sender, receiver) = mpsc::channel();
+        self.runtime.spawn(async move {
+            let cancelled = manager.cancel_query(&conn).await;
+            let _ = sender.send(cancelled);
+        });
+        receiver.recv().unwrap_or(false)
+    }
+}
+
+/// 真执行：引擎一侧的 async 入口
+async fn run_engine(conn: String, sql: String) -> Result<TableData, ContractError> {
+    let manager = engine::connection_manager::get_connection_manager().clone();
+    let service = SqlService::new(manager);
+    let executed = service
+        .execute(
+            Some(conn),
+            &sql,
+            SqlExecuteOptions {
+                // 历史由执行路径记（这里不知道通道 / 血缘），本桥不重复写
+                record_history: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|error| ContractError::new(error.to_string()))?;
+    table(&executed.result, executed.truncated)
+}
+
+/// 引擎结果 → 编辑器表（纯函数，逐条可断言）
+pub fn table(result: &QueryResult, truncated: bool) -> Result<TableData, ContractError> {
+    let columns: Vec<Column> = result
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let type_name = result.column_types.get(index).cloned().unwrap_or_default();
+            Column::new(name.clone(), type_name)
+        })
+        .collect();
+    let rows: Vec<Vec<CellValue>> = result
+        .rows
+        .iter()
+        .map(|row| row.iter().map(cell).collect())
+        .collect();
+    TableData::new(columns, rows, truncated)
+        .map_err(|shape| ContractError::new(shape.to_string()))
+}
+
+/// 一个引擎值 → 一个网格值（NULL 与空串必须分得开）
+pub fn cell(value: &Value) -> CellValue {
+    match value {
+        Value::Null => CellValue::Null,
+        Value::Bool(inner) => CellValue::Bool(*inner),
+        Value::Int(inner) => CellValue::Int(*inner),
+        Value::Float(inner) => CellValue::Float(*inner),
+        Value::Text(inner) => CellValue::Text(inner.clone()),
+        // 二进制只在网格里显示长度，内容留在驱动侧
+        Value::Bytes(inner) => CellValue::Bytes(inner.len()),
+    }
+}
