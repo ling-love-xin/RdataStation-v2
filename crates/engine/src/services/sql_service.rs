@@ -1182,7 +1182,7 @@ impl SqlService {
                 shared::error::ConnectionError::NoActiveConnection,
             ));
         }
-        Ok(self.manager.cancel_query(&conn_id_str).await)
+        Ok(self.manager.cancel_query(&conn_id_str).await > 0)
     }
 }
 
@@ -1247,7 +1247,10 @@ async fn run_plain(
     timeout_ms: Option<u64>,
     conn_key: &String,
 ) -> Result<QueryResult, CoreError> {
-    let cancel_token = manager.create_cancel_token(conn_key).await;
+    // 取消令牌按**请求**登记（`{conn_id}#{seq}`）：同一连接上后发起的请求不会覆盖
+    // 前一个的令牌，前一个仍可被停止；结束/取消时也只删自己那一条。
+    let request_id = manager.new_request_id(conn_key);
+    let cancel_token = manager.create_cancel_token(&request_id, conn_key).await;
     let result = if let Some(timeout_ms) = timeout_ms {
         match tokio::time::timeout(
             tokio::time::Duration::from_millis(timeout_ms),
@@ -1264,7 +1267,7 @@ async fn run_plain(
     } else {
         db.query_with_cancel(sql, cancel_token).await
     };
-    manager.remove_cancel_token(conn_key).await;
+    manager.remove_cancel_token(&request_id).await;
     result
 }
 

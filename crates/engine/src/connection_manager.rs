@@ -102,8 +102,15 @@ pub struct ConnectionManager {
     /// （每次调用新建服务），守卫若随实例释放，隧道刚建好就会被关掉——真机表现为
     /// 「配了跳板机 / 代理却直连或直接失败」。
     tunnels: connection::chain::TunnelRegistry,
-    /// 取消令牌映射（每个连接一个正在执行的查询令牌）
-    cancel_tokens: tokio::sync::RwLock<HashMap<ConnId, tokio_util::sync::CancellationToken>>,
+    /// 取消令牌映射：**按请求登记**，不是按连接。
+    ///
+    /// 旧实现是 `HashMap<ConnId, Token>`，有两个真实缺陷：
+    /// 1. 同一连接上后发起的请求会**覆盖**前一个请求的令牌，前一个从此停不下来；
+    /// 2. 取消只能按 `conn_id` 定位，无法只停一个请求。
+    /// 现在键是请求标识（`{conn_id}#{seq}`），值是 `(所属连接, 令牌)`。
+    cancel_tokens: tokio::sync::RwLock<HashMap<String, (ConnId, tokio_util::sync::CancellationToken)>>,
+    /// 请求序号：请求标识的后半段，只用于区分同一连接上的多次执行。
+    request_seq: std::sync::atomic::AtomicU64,
     /// 【B4】活动事务：每个连接至多一个。
     ///
     /// 事务对象**持有那条物理连接**（驱动 `begin_transaction` 时拿的就是它），所以事务内的
@@ -153,6 +160,7 @@ impl ConnectionManager {
             active_conn_id: tokio::sync::RwLock::new(None),
             tunnels: connection::chain::TunnelRegistry::new(),
             cancel_tokens: tokio::sync::RwLock::new(HashMap::new()),
+            request_seq: std::sync::atomic::AtomicU64::new(0),
             transactions: tokio::sync::Mutex::new(HashMap::new()),
             scoped: tokio::sync::RwLock::new(HashMap::new()),
             current_catalog: tokio::sync::RwLock::new(HashMap::new()),
@@ -509,6 +517,10 @@ impl ConnectionManager {
         if active_conn.as_ref() == Some(conn_id) {
             *active_conn = None;
         }
+        drop(active_conn);
+
+        // 连接没了，挂在上面的取消令牌也要清掉：否则"取消"会命中一个已不存在的连接
+        self.remove_cancel_tokens_for_connection(conn_id).await;
 
         // 清理与该连接相关的所有缓存
         let cache_manager = CacheManager::instance();
@@ -612,30 +624,60 @@ impl ConnectionManager {
         }
     }
 
-    /// 为指定连接创建取消令牌
+    /// 生成请求标识（`{conn_id}#{seq}`）：同一连接上的多次执行互不覆盖。
+    pub fn new_request_id(&self, conn_id: &str) -> String {
+        let seq = self
+            .request_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        format!("{conn_id}#{seq}")
+    }
+
+    /// 为**一次请求**登记取消令牌。
     ///
-    /// 取消旧令牌并创建新令牌，用于后续查询取消
+    /// 与旧实现不同：不再"每次插入覆盖同连接的旧令牌"，前一个请求的令牌仍然有效。
     pub async fn create_cancel_token(
         &self,
+        request_id: &str,
         conn_id: &ConnId,
     ) -> tokio_util::sync::CancellationToken {
         let token = tokio_util::sync::CancellationToken::new();
         let mut tokens = self.cancel_tokens.write().await;
-        tokens.insert(conn_id.clone(), token.clone());
+        tokens.insert(request_id.to_string(), (conn_id.clone(), token.clone()));
         token
     }
 
-    /// 取消指定连接的正在执行的查询
+    /// 取消该连接上**所有**在跑的请求，返回被取消的请求数。
     ///
-    /// 返回 true 表示存在并已触发取消，false 表示没有正在执行的查询
-    pub async fn cancel_query(&self, conn_id: &ConnId) -> bool {
+    /// 单连接串行时通常只有 1 个；排队中的请求在真正开始时发现令牌已取消就立刻退出——
+    /// 这正是"点一次停止"该有的效果，且不会波及**别的连接**上的请求。
+    pub async fn cancel_query(&self, conn_id: &ConnId) -> usize {
         let tokens = self.cancel_tokens.read().await;
-        if let Some(token) = tokens.get(conn_id) {
-            token.cancel();
-            true
-        } else {
-            false
+        let mut cancelled = 0;
+        for (_, (owner, token)) in tokens.iter() {
+            if owner == conn_id {
+                token.cancel();
+                cancelled += 1;
+            }
         }
+        cancelled
+    }
+
+    /// 按请求取消（比按连接更精确）：存在并已触发返回 true。
+    pub async fn cancel_request(&self, request_id: &str) -> bool {
+        let tokens = self.cancel_tokens.read().await;
+        match tokens.get(request_id) {
+            Some((_, token)) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 请求结束：**只删自己**的令牌，不误删同连接上其他请求的。
+    pub async fn remove_cancel_token(&self, request_id: &str) {
+        self.cancel_tokens.write().await.remove(request_id);
     }
 
     /* ===== 事务（B4） ===== */
@@ -877,10 +919,12 @@ impl ConnectionManager {
         &self.tunnels
     }
 
-    /// 移除指定连接的取消令牌（查询完成后清理）
-    pub async fn remove_cancel_token(&self, conn_id: &ConnId) {
+    /// 移除指定**连接**上的全部取消令牌（连接关闭时兜底清理）。
+    ///
+    /// 日常请求结束请用 [`Self::remove_cancel_token`]（按请求，只删自己那条）。
+    pub async fn remove_cancel_tokens_for_connection(&self, conn_id: &ConnId) {
         let mut tokens = self.cancel_tokens.write().await;
-        tokens.remove(conn_id);
+        tokens.retain(|_, (owner, _)| owner != conn_id);
     }
 }
 
