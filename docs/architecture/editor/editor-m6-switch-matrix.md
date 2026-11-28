@@ -76,12 +76,15 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 |---|---|---|
 | M6a-3-1 ✅ | `Envelope` 增 `ExecMeta`（sql / connection / channel / placement / affected_rows / has_more） | 契约测试绿、既有 205 条不回归（`e1e71674`） |
 | M6a-3-2 ✅ | `Envelope → ResultEntry` 纯转换（表 / 失败 / 非表形态 / 落位） | 四形态各有断言（`e28c482f`） |
-| M6a-3-3 | `app` 持 `ResultStore`（按文档分槽）+ 回执写入（`entry_of` + `placement_of` → `push`） | 真跑一条查询后 `store.active()` 有条目 |
+| M6a-3-3 ✅ | `app` 持 `ResultStore`（按文档分槽）+ 回执写入（`entry_of` + `placement_of` → `push`） | 真跑一条查询后 `store.active()` 有条目（`47e5c5fe` + `8a5cfb63`） |
 | M6a-3-4a | **非 SQL 基础档**：流 / 富输出 / 提示的卡片落点（`script_card` / `rich` / 错误卡），不接 `result_panel` | 内核或进程执行后能看到输出；不依赖完整档 |
-| M6a-3-4b | **SQL 完整档（一次到位）**：`EditorView` + `ResultPanel` 上下组合，搬 3 网格 / `set_grids` / settings 十余项 / 标签条 / 工具栏 / 状态行段 / 对比 / 分组页 / 筛选 / 列操作 / 导出 / 右键菜单 / 动作泵 | 与旧面板逐项对照清单全绿；**不出现"半套"中间态就切入口** |
+| M6a-3-4b-1 ✅ | SQL 结果区宿主组合骨架：`EditorView` + `ResultPanel` 上下 `v_resizable` 分栏、3 网格、`set_grids`、settings 十二项注入、`sync_input` 投影、高度回写 | 无结果不占位；落一条回执后同帧画出两块；面板动作分「落到 / 交回」两类（`34c3187b`） |
+| M6a-3-4b-2a ✅ | 动作分派表：面板态 / 网格态 / 存储态 / 偏好落盘四路落地；补齐对比栏投影（`sync_compare_grid` + 并排三段语义） | 约 50 条请求真落到面板 / delegate / store / settings；执行类原样交回保参数（`81a16b1f`） |
+| M6a-3-4b-2b | 执行类接线：刷新 / 取段 / 取全 / 计数 / 翻页 / 跳行 / 按筛选重跑 / 历史导航 / 筛选设置应用 / 导出 / 提交回滚 / 分析 / 洞察 / 引用页 / 行编辑五条 / 撤销重做 / 存值 / 错误位 / 分组重查 / 结果面板设置 | 每条在旧面板有等价行为断言；不与 3-5 重复接线 |
 | M6a-3-5 | SQL 路径执行接线：sink → 适配器 → 回执 → store → `ResultPanel::sync` | 端到端：执行后网格有行、NULL 灰显、影响行数与耗时正确 |
 
 3-4a 与 3-4b 相互独立：4a 可以先落（让笔记本 / 脚本有输出），4b 按"一次到位"整块交付。
+3-4b 的"一次到位"指**用户可见面**一次齐（不出现"先最小档、再返工"的中间态），工程上按 4b-1 / 4b-2a / 4b-2b 三条 commit 收口，三条走完才算 4b 完成；期间不切用户入口。
 `analysis` / `lineage` / `pushdown` 三个字段随 4b 一起补进 `ExecMeta`（4b 的刷新与血缘段要用）。
 
 ## 1. 引用盘点（实测计数）
