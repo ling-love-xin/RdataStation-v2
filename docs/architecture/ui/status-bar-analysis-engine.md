@@ -299,4 +299,50 @@ executor.spawn(async move {
 - 主树同时有另一会话的并行改动（`connection_dialog` / `result_panel` / `data_objects` 等），本线未 stage、未 commit 其任何文件。
 - 未做：真机目视验收（按项目约定需用户授权启动程序后自查，对应 §8 的 6 条）。
 
+## 12. 评估记录：社区扩展 `sazgar`（2026-11-29，结论=不采用）
+
+**这是什么**（官方页 + 仓库 README，`https://duckdb.org/community_extensions/extensions/sazgar`、
+`https://github.com/Angelerator/Sazgar`，MIT / 纯 Rust / v1.1.0）：25 个**表函数**，分两组——
+① **OS 层系统监控**（`sazgar_memory/cpu/disks/load/processes/ports/docker/services/uptime/gpu`…）；
+② **远程查询路由**（`sazgar_target/route/targets`，走 PostgreSQL 线协议 + SQLGlot 方言翻译，
+不传 `remote_query` 时**依赖本机 Python**（`pip install duckdb / sqlglot`））。
+
+**实测（vendored 2.0.1 + windows_amd64，脚本 `.rds/tmp/probe_sazgar.py`，`extension_directory`
+指向 `.rds/tmp/extdir`，未写用户 `~/.duckdb`）**：
+
+```
+SELECT version()                       -> v2.0.1
+INSTALL sazgar FROM community          -> ERROR: IO Error: Failed to install 'sazgar'
+   The file was built specifically for DuckDB version 'v1.5.6' and can only be loaded with
+   that version of DuckDB. (this version of DuckDB is 'v2.0.1')
+LOAD sazgar                            -> ERROR: Extension ... not found.
+                                          Candidate extensions: "azure","spatial","postgres","legacy_parser","postgres_scanner"
+duckdb_extensions() WHERE name='sazgar'-> 0 行
+```
+
+即：**2.0.1 没有产物，装不上**。`description.yml` 写的下限是 `1.5.6+`，社区页兼容矩阵只覆盖 1.5.x。
+
+**逐块对照（左=本文要实现的能力，右=sazgar 能给什么）**
+
+| 面板要的东西 | sazgar | 判断 |
+| --- | --- | --- |
+| 内存占用率 / 溢写字节 / 临时表数 / 会话数分档 | 只有 OS 的 RAM 与磁盘占用，没有 `duckdb_memory()` / `duckdb_temporary_files()` 口径 | 不能用 |
+| 资源限制可改（内存上限 / 语句超时 / 溢写上限） | 不提供任何 setter，也没有新增 `SET` 项 | 不能用 |
+| 内存去向 16 个 MemoryTag | 无 | 不能用 |
+| 任务（会话 / 当前语句 / 取消） | `sazgar_processes()` 是 OS 进程表，不是 DuckDB 会话；无法取消查询 | 不能用 |
+| 库与临时存储体积 | `sazgar_estimate(path)` 是「估路径下文件大小」，不是 `pragma_database_size()` | 不能用 |
+| 临时目录所在磁盘剩余 | `sazgar_disks(unit)` 有 | **可借鉴，但不必装它** |
+
+**为什么不采用**
+
+1. **版本强绑定**：社区扩展按 DuckDB 版本编译，我们升一次内核（2.0.1 → 2.x）就得等对方重建；装了 1.5.6 的产物在 2.0.1 上直接被拒。
+2. **离线交付冲突**：`INSTALL … FROM community` 需要联网；预置二进制还要处理签名/unsigned，桌面端不值得为几个 OS 指标加这条依赖链。
+3. **能力方向错位**：它的一半价值是「远程查询 + 方言翻译」，与我们的 driver / 联邦层重复，且兜底依赖用户装 Python。
+
+**如果以后要补「整机 / 进程」这一维度**（用户早先提过「类似简单任务管理器」），正路是
+`sysinfo`：`Cargo.lock` 里已有 0.31.4（`zed-scap` 传递依赖，零新增下载），可离线读
+**本进程 RSS / CPU% / 临时目录所在盘剩余**，与 §10 的「不做进程 RSS」并不冲突——
+那是当时的取舍，要加就按「进程与磁盘」独立一块加，而不是引一个版本绑定的 SQL 扩展。
+
+
 
