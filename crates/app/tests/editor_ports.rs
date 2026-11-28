@@ -1,16 +1,25 @@
-// 责任: 断言 C 类三个真端口（连接 / 文件 / 项目）的行为口径——快照读、建连回写、编码嗅探、原子替换。
+// 责任: 断言 C 类七个真端口（连接 / 文件 / 项目 / 元数据 / 历史 / 环境 / 内核）的行为口径——快照读、建连回写、编码嗅探、原子替换、缓存投影。
 //
-// 不碰真连接管理器（建连换成记账闭包）、不碰真项目（`Shared` 手填），文件只用系统临时目录。
+// 不碰真连接管理器（建连换成记账闭包）、不碰真项目（`Shared` 手填）、不碰用户历史文件与解释器（读写换成注入快照）；
+// 文件与导航缓存只用系统临时目录。
 
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
-use editor_model::contract::svc::{ConnectionPort, FilePort, ProjectPort};
+use editor_model::contract::svc::{
+    ColumnInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry, HistoryPort, KernelInfo,
+    KernelPort, MetadataPort, ProjectPort, TableInfo,
+};
 use rds_app::editor_ports::connections::WorkbenchConnections;
+use rds_app::editor_ports::env::WorkbenchEnv;
 use rds_app::editor_ports::files::DiskFiles;
+use rds_app::editor_ports::history::{project as project_history, WorkbenchHistory};
+use rds_app::editor_ports::kernel::WorkbenchKernels;
+use rds_app::editor_ports::metadata::WorkbenchMetadata;
 use rds_app::editor_ports::project::WorkbenchProject;
 use workbench_shell::model::ConnectionItem;
 use workbench::panels::Shared;
@@ -269,4 +278,231 @@ fn project_reports_root_and_lock_from_the_workbench() {
     assert!(port.read_only());
     assert!(port.locked());
     let _ = fs::remove_dir_all(&dir);
+}
+
+// ---- 元数据端口 ---------------------------------------------------------------------------------
+
+fn column(name: &str, data_type: &str, nullable: bool, pk: bool) -> shared::meta::ColumnDetail {
+    use std::collections::HashMap;
+    shared::meta::ColumnDetail {
+        name: name.to_string(),
+        data_type: data_type.to_string(),
+        nullable,
+        is_primary_key: pk,
+        is_foreign_key: false,
+        references: None,
+        ordinal: 0,
+        default_value: None,
+        comment: None,
+        is_identity: false,
+        identity_generation: None,
+        collation: None,
+        extra: HashMap::new(),
+    }
+}
+
+/// 在临时项目根里装满导航缓存：`rdb` 下两个 schema，`public` 里两张表，`orders` 两列
+fn seed_nav_cache(root: &str, conn: &str) {
+    use shared::meta::{NodeInfo, SchemaObjectKind};
+    let cache = database::cache::NavCache::open(conn, Some(root)).expect("打开导航缓存");
+    cache.put_schemas("rdb", &["public".to_string(), "analytics".to_string()]);
+    let sid = cache.schema_id("rdb", "public").expect("schema 有 id");
+    cache.put_objects(
+        sid,
+        &[
+            NodeInfo::new("orders", SchemaObjectKind::Table),
+            NodeInfo::new("users", SchemaObjectKind::Table),
+        ],
+    );
+    cache.put_columns(
+        sid,
+        "orders",
+        &[column("id", "bigint", false, true), column("note", "text", true, false)],
+    );
+}
+
+/// 等后台装载完成（端口首调返回空是契约，装载在后台线程）
+fn wait_until<T>(mut read: impl FnMut() -> Vec<T>) -> Vec<T> {
+    for _ in 0..200 {
+        let got = read();
+        if !got.is_empty() {
+            return got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Vec::new()
+}
+
+#[test]
+fn metadata_tables_and_columns_come_from_the_nav_cache() {
+    let dir = temp_dir("nav");
+    let root = dir.to_string_lossy().to_string();
+    seed_nav_cache(&root, "c1");
+
+    let shared = Shared::new();
+    *shared.project.borrow_mut() = Some(project::ui::OpenProject::new(dir.clone(), "p"));
+    let port = WorkbenchMetadata::new(shared);
+
+    // 首调：未加载 → 空 vec（契约原文），装载在后台
+    let first = port.tables("c1", None);
+    assert!(first.is_empty(), "未加载不该阻塞等待");
+    let mut tables = wait_until(|| port.tables("c1", None));
+    tables.sort_by(|a, b| (a.schema.clone(), a.name.clone()).cmp(&(b.schema.clone(), b.name.clone())));
+    assert_eq!(
+        tables,
+        vec![
+            TableInfo { schema: Some("public".to_string()), name: "orders".to_string() },
+            TableInfo { schema: Some("public".to_string()), name: "users".to_string() },
+        ]
+    );
+
+    // 按 schema 过滤：analytics 里没有对象 → 空
+    assert!(wait_until(|| port.tables("c1", Some("analytics"))).is_empty());
+
+    let orders = TableInfo { schema: Some("public".to_string()), name: "orders".to_string() };
+    let columns = wait_until(|| port.columns("c1", &orders));
+    assert_eq!(
+        columns,
+        vec![
+            ColumnInfo { name: "id".to_string(), type_name: "bigint".to_string(), nullable: false, primary_key: true },
+            ColumnInfo { name: "note".to_string(), type_name: "text".to_string(), nullable: true, primary_key: false },
+        ]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metadata_reports_empty_for_a_connection_the_cache_never_saw() {
+    let dir = temp_dir("nav_ghost");
+    let shared = Shared::new();
+    *shared.project.borrow_mut() = Some(project::ui::OpenProject::new(dir.clone(), "p"));
+    let port = WorkbenchMetadata::new(shared);
+
+    // 缓存里没有这条连接：装载完就是空（不造项、不 panic）
+    let tables = wait_until(|| port.tables("ghost", None));
+    assert!(tables.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---- 历史端口 ---------------------------------------------------------------------------------
+
+fn history_record(sql: &str) -> engine::persistence::history_store::SqlHistoryRecord {
+    engine::persistence::history_store::SqlHistoryRecord {
+        id: "h1".to_string(),
+        sql: sql.to_string(),
+        conn_id: None,
+        db_type: None,
+        channel: None,
+        sources: None,
+        lineage: None,
+        driver_id: None,
+        executed_at: chrono::Utc::now(),
+        duration_ms: Some(12),
+        success: Some(true),
+        error_message: None,
+        rows_affected: None,
+        rows_returned: Some(1),
+    }
+}
+
+#[test]
+fn history_projection_takes_title_from_the_first_line_and_keeps_the_timestamp() {
+    let at = chrono::Utc::now();
+    let mut record = history_record("  SELECT 1\nFROM t");
+    record.executed_at = at;
+    let entry = project_history(&record);
+    assert_eq!(entry.code, "  SELECT 1\nFROM t");
+    assert_eq!(entry.title, "SELECT 1");
+    assert_eq!(entry.at_ms, at.timestamp_millis());
+}
+
+#[test]
+fn history_port_delegates_reads_and_writes_to_the_hooks() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let seen_read = Rc::clone(&seen);
+    let seen_write = Rc::clone(&recorded);
+    let port = WorkbenchHistory::with_hooks(
+        Arc::new(move |limit| {
+            seen_read.borrow_mut().push(limit);
+            vec![HistoryEntry { title: "SELECT 1".to_string(), code: "SELECT 1".to_string(), at_ms: 5 }]
+        }),
+        Arc::new(move |entry| {
+            seen_write.borrow_mut().push(entry.code.clone());
+            Err(editor_model::contract::ContractError::new("磁盘满"))
+        }),
+    );
+
+    let entries = port.recent(7);
+    assert_eq!(seen.borrow().as_slice(), &[7]);
+    assert_eq!(entries.len(), 1);
+
+    // `record` 在契约上不返回错误：写失败不该 panic（面板侧另有重试/提示口）
+    port.record(HistoryEntry { title: "x".to_string(), code: "SELECT 2".to_string(), at_ms: 6 });
+    assert_eq!(recorded.borrow().as_slice(), &["SELECT 2".to_string()]);
+}
+// ---- 环境端口 ---------------------------------------------------------------------------------
+
+#[test]
+fn env_port_lists_the_given_snapshot_and_refuses_to_guess_unknown_ids() {
+    let port = WorkbenchEnv::with_envs(vec![
+        EnvInfo { id: "python".to_string(), label: "Python".to_string(), kind: "python".to_string(), command: "py".to_string(), installed: true },
+        EnvInfo { id: "rscript".to_string(), label: "R".to_string(), kind: "rscript".to_string(), command: "Rscript".to_string(), installed: false },
+    ]);
+
+    assert_eq!(port.list().len(), 2);
+    let python = port.get("python").expect("按 id 找得到");
+    assert_eq!(python.command, "py");
+    assert!(python.installed);
+    // 找不到就是 None：不兜底到第一项
+    assert!(port.get("julia").is_none());
+}
+
+#[test]
+fn env_probe_treats_a_missing_command_as_not_installed() {
+    assert!(!rds_app::editor_ports::env::probe_version("rds-surely-missing-binary-xyz"));
+}
+
+// ---- 内核端口 ---------------------------------------------------------------------------------
+
+fn spec(id: &str, label: &str, language: rds_kernel::KernelLanguage, ready: bool) -> rds_kernel::KernelSpec {
+    rds_kernel::KernelSpec {
+        id: id.to_string(),
+        display_name: label.to_string(),
+        language,
+        command: "python".to_string(),
+        ready,
+        note: if ready { None } else { Some("未安装 ipykernel") },
+        launch: rds_kernel::KernelLaunch {
+            argv: vec!["python".to_string(), "-m".to_string(), "ipykernel_launcher".to_string()],
+            env: Vec::new(),
+            interrupt_mode: rds_kernel::KernelInterruptMode::Message,
+        },
+    }
+}
+
+#[test]
+fn kernel_port_reports_only_ready_kernels_with_language_keys() {
+    let port = WorkbenchKernels::with_specs(vec![
+        spec("ks:python3", "Python 3.12", rds_kernel::KernelLanguage::Python, true),
+        spec("ks:ir", "IRkernel", rds_kernel::KernelLanguage::R, true),
+        spec("ks:julia", "Julia 1.10", rds_kernel::KernelLanguage::Julia, false),
+    ]);
+
+    assert_eq!(
+        port.list(),
+        vec![
+            KernelInfo { id: "ks:python3".to_string(), label: "Python 3.12".to_string(), language: "python".to_string() },
+            KernelInfo { id: "ks:ir".to_string(), label: "IRkernel".to_string(), language: "r".to_string() },
+        ]
+    );
+}
+
+#[test]
+fn kernel_restart_is_refused_with_a_readable_reason_until_sessions_exist() {
+    let port = WorkbenchKernels::with_specs(vec![spec("ks:python3", "Python 3.12", rds_kernel::KernelLanguage::Python, true)]);
+    let error = port.restart("ks:python3").expect_err("本版没有内核会话，重启如实拒绝");
+    assert!(error.message().contains("内核"), "原因要说人话：{}", error.message());
+    assert!(!error.is_retryable(), "重试也不会成功，别让界面自动重试");
 }
