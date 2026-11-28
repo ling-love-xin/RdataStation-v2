@@ -287,13 +287,16 @@ executor.spawn(async move {
 | 3 | `200a514a` | `feat(settings)` `insight.max_temp_size_gb` 设置项与 sink 接线（含装配时兜底对齐） |
 | 4 | `657d7d29` | `feat(workbench)` `components/engine_health/` 面板（format / view / sections） |
 | 5 | `858dd293` | `feat(workbench)` 底栏「连接：{name}」→「分析引擎」入口 |
-| 6 | 本文件所在提交 | `docs(ui)` 设计升定稿 + §9.1 溢写实测 + §10 实现回口 |
+| 6 | `5b116996` | `docs(ui)` 设计升定稿 + §9.1 溢写实测 + §10 实现回口（本文件） |
+
+另有一次收尾提交 `8abfd335`：`mod.rs` 注释与真实导出口径对齐、删掉未使用的 `engine_sessions_text`
+（不留 `#[allow(dead_code)]` 的死代码）。
 
 验证口径（本地实测，2026-11-28）：
 
-- `cargo check -p rds-workbench`：`EXIT=0`，`rds-workbench` 与 `rds-engine`（本次改动涉及部分）零 warning；
-  现存的 `crates/engine/src/services/connection_probe.rs:37 unused variable: resolution` 属另一并行会话的 WIP，本线未动。
-- `cargo test -p rds-workbench --lib engine_health -- --test-threads=1`：`8 passed; 0 failed`。
-- 未做：真机目视验收（按项目约定需用户授权启动程序后自查，见 §8 的 6 条）。
+- `cargo check -p rds-workbench`：`EXIT=0`，本次涉及 crate **零 warning**（`.rds/tmp/check-workbench-4.log`，warning 计数 0）。
+- `cargo test -p rds-workbench --lib engine_health -- --test-threads=1`：`8 passed; 0 failed`（`.rds/tmp/test-engine-health-3.log`）。
+- 主树同时有另一会话的并行改动（`connection_dialog` / `result_panel` / `data_objects` 等），本线未 stage、未 commit 其任何文件。
+- 未做：真机目视验收（按项目约定需用户授权启动程序后自查，对应 §8 的 6 条）。
 
 
