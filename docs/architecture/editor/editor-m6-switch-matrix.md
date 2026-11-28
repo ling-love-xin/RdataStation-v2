@@ -39,6 +39,16 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 
 结论：结果区是**阶段级**工作量（独立切片组），不是 M6a 的两三个小步。
 
+**对齐口径（2026-11-29 用户定，按此执行）**：
+
+| 档 | 适用 | 要求 |
+|---|---|---|
+| **完整档（DBeaver 对齐）** | 只有**编辑器 SQL 模式**（`DocSpec::single(LangId("sql"))`，单篇 SQL 脚本） | **必须一次到位**：标签条 / 工具栏 / 状态行段 / settings 十余项 / 对比 / 分组页 / 筛选 / 列操作 / 导出 / 右键菜单 / 动作泵全量；不接受"先最小档再补"的半套 |
+| **基础档** | 非 SQL 模式：通用文本、`.rdsnote` 单元格、流 / 富输出结果 | 只保证"看到结果"（网格可滚 + 错误卡 + 文本卡 / 富输出卡），**不**做 DBeaver 那些细节 |
+
+这条口径把 §5 的切片形状也改了：3-3/3-4 不能"先最小再补"，只能按模式分两条路径；
+SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻塞。
+
 **再补一条更硬的约束（读旧投影实现后）**：`view/host/results/grid.rs` 组装 `ResultSyncInput`
 时直接读旧 `EditorShared`——`results()` 的 `ResultStore`（按文档分槽的结果集）、
 `history()` / `row_history()` 的撤销栈、书签、绑定连接、通道状态，一个投影里 **25+ 个字段**。
@@ -60,18 +70,19 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 还有下一段**在新栈回执里全都没有——所以 M6a-3 的第一块不是 UI，是**把回执信封补到能喂
 结果区**。
 
-### M6a-3 切片序列（建议）
+### M6a-3 切片序列（按"只 SQL 模式对齐 DBeaver、且一次到位"重排）
 
 | 切片 | 内容 | 判据 |
 |---|---|---|
-| M6a-3-1 | `Envelope` 增 `ExecMeta`（`sql` / `connection` / `channel` / `placement` / `affected_rows` / `has_more`；`analysis` / `lineage` / `pushdown` 归后一排） | model 契约测试绿；既有 205 条不回归 |
-| M6a-3-2 | `Envelope → ResultEntry` 纯转换（app 侧；含失败分支 `failure`、类型随列、连接/通道随条目） | 表/失败/写语句三形态各有断言 |
-| M6a-3-3 | `app` 持 `ResultStore` + 回执写入 + `ResultSyncInput` 最小档（单结果集、无对比/分组） | 真跑一条查询后 `store.active()` 有条目 |
-| M6a-3-4 | 面板组合：`EditorView` + `ResultPanel` 上下分栏（可拖拽高度） | 窗口级测试：上下两实体同帧 |
-| M6a-3-5 | `run.execute` 接线：sink → 适配器 → 回执 → store → 面板 `sync` | 端到端：执行后网格有行 |
+| M6a-3-1 ✅ | `Envelope` 增 `ExecMeta`（sql / connection / channel / placement / affected_rows / has_more） | 契约测试绿、既有 205 条不回归（`e1e71674`） |
+| M6a-3-2 ✅ | `Envelope → ResultEntry` 纯转换（表 / 失败 / 非表形态 / 落位） | 四形态各有断言（`e28c482f`） |
+| M6a-3-3 | `app` 持 `ResultStore`（按文档分槽）+ 回执写入（`entry_of` + `placement_of` → `push`） | 真跑一条查询后 `store.active()` 有条目 |
+| M6a-3-4a | **非 SQL 基础档**：流 / 富输出 / 提示的卡片落点（`script_card` / `rich` / 错误卡），不接 `result_panel` | 内核或进程执行后能看到输出；不依赖完整档 |
+| M6a-3-4b | **SQL 完整档（一次到位）**：`EditorView` + `ResultPanel` 上下组合，搬 3 网格 / `set_grids` / settings 十余项 / 标签条 / 工具栏 / 状态行段 / 对比 / 分组页 / 筛选 / 列操作 / 导出 / 右键菜单 / 动作泵 | 与旧面板逐项对照清单全绿；**不出现"半套"中间态就切入口** |
+| M6a-3-5 | SQL 路径执行接线：sink → 适配器 → 回执 → store → `ResultPanel::sync` | 端到端：执行后网格有行、NULL 灰显、影响行数与耗时正确 |
 
-3-3 之前不碰 `settings` 十余项与对比/分组页（那是旧面板的完整度，不是"能看结果"的必需件）；
-3-4 之前宿主必须已经能持有 `ResultStore`（否则面板无数据可画）。
+3-4a 与 3-4b 相互独立：4a 可以先落（让笔记本 / 脚本有输出），4b 按"一次到位"整块交付。
+`analysis` / `lineage` / `pushdown` 三个字段随 4b 一起补进 `ExecMeta`（4b 的刷新与血缘段要用）。
 
 ## 1. 引用盘点（实测计数）
 
@@ -186,8 +197,8 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 
 ### M6a（不删旧 crate，让新栈真正接管用户入口）
 
-0. **先做结果域（M6a-3，阶段级）**（§3-8）：结果存储从旧 `EditorShared` 解耦 → 投影
-   `ResultSyncInput` 与 `result_panel` 组合搬进 `app` → 接 `run.execute` 实时回执。
+0. **先做结果域（M6a-3，阶段级）**（§3-8）：结果存储从旧 `EditorShared` 解耦 → 按模式分两条路径
+   （SQL 单篇走**完整档一次到位**，非 SQL 走卡片）→ 接 `run.execute` 实时回执。
    没有它，下面第 4 步接上的 `run.execute` 是"执行了看不到"；不装就切换，等于把 SQL 编辑器
    降级成纯文本编辑器。
 1. `crates/app/src/main.rs:206/208` → `editor_services::sql::format::{options_from_settings, PREVIEW_SAMPLE_SQL}`（2 行）。**已完成**（`98335c10`）。
