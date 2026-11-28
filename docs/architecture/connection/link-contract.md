@@ -72,7 +72,15 @@ pub enum ConnectionMethod {
 
 → 每加一个驱动就要在 `chain` 里加分支；外层能力被驱动实现牵着走。
 
-### D4 · 插件通道的 TLS 整段丢失
+### D3b · 勾了「校验服务器证书」却没在校验（静默降级）
+
+`url_params.rs:459-464` `SslMode::from_ssl_config` 原来按 `(verify_server_cert, ca.is_some())` 两维映射：只有「勾了 **且** 填了 CA」才 `VerifyCa`，其余一律 `Require`。而驱动侧只有模式算数——`config.rs:77-84` `TlsRequest::verifies_chain() = mode.requires_verification()`，`ssl.verify_server_cert` 这个布尔**根本没人读**（`pg_tls_policy:148-152`、`mysql_async_ssl_opts:46-48` 都只看 `verifies_chain()`）。
+
+于是「勾了校验、没填 CA」→ `Require` → `danger_accept_invalid_certs(true)`：用户以为在验证书链，实际接受任意证书，URL 与状态栏都没有一句提示。
+
+**修正**：`verify_server_cert` 是唯一真源，勾了就派 `VerifyCa`（CA 有无只决定根来源：填了用这份，没填用系统信任库）。反方向（给了 CA 但明确不勾校验）保留 `Require`，只打 `warn`。
+
+
 
 | 环节 | 证据 | 结果 |
 |---|---|---|

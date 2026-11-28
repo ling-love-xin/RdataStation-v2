@@ -1240,7 +1240,7 @@ mod tests {
     /// 档案 SSL 优先 → 内联覆盖次之；被代理接管的 SSL 跳**不给驱动**（那层 TLS 由嵌套层做）。
     #[test]
     fn tls_request_derivation_matches_url_injection_rules() {
-        // 档案 SSL 优先于内联覆盖；档案只有 verify 布尔（无 CA 路径）→ Require（既有映射）
+        // 档案 SSL 优先于内联覆盖；档案只有 verify 布尔（无 CA 路径）→ VerifyCa（C1 修正）
         let method = ConnectionMethod::Ssl(SslConfig {
             verify_server_cert: true,
             ..Default::default()
@@ -1249,9 +1249,14 @@ mod tests {
             .expect("档案 SSL 应派生请求");
         assert_eq!(
             got.mode,
-            SslMode::Require,
-            "档案 verify=true 但没给 CA → REQUIRE（与 SslMode::from_ssl_config 同一口径）"
+            SslMode::VerifyCa,
+            "档案 verify=true 但没给 CA → VERIFY_CA（用系统信任库），与 SslMode::from_ssl_config 同一口径"
         );
+        assert!(
+            got.verifies_chain(),
+            "勾了校验就必须走到 danger_accept_invalid_certs(false)：这条断言是 C1 的核心"
+        );
+        assert!(!got.verifies_hostname(), "verify-ca 不校主机名");
 
         // 档案带 CA 路径 → VERIFY_CA（并且内联覆盖仍被档案压住）
         let method_with_ca = ConnectionMethod::Ssl(SslConfig {
