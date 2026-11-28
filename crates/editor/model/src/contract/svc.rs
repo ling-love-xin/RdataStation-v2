@@ -8,6 +8,7 @@
 // - 路径一律用 `String`：跨平台分隔符由实现方归一（model 不做路径解析，也不碰 `Path`）。
 
 use crate::contract::ContractError;
+use crate::meta::types::{ConnIdentity, DocMeta, LocalDocState};
 
 /// 一条连接（渲染路径可读的快照）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,14 @@ pub trait ConnectionPort {
 
     /// 方言名（`postgres` / `mysql` / `duckdb` …）；未知连接返回 `None`
     fn dialect(&self, id: &str) -> Option<String>;
+
+    /// 连接身份（指纹解析用）：**事件路径**，打开文档时算一次，不进渲染循环。
+    ///
+    /// 默认实现返回 `None`：端口实现没接时，绑定解析退化为"只认 id"，不会把文件绑到错误库。
+    /// 实现方要给出方言与端点摘要（不返回明文 host / 密码）。
+    fn identity(&self, _id: &str) -> Option<ConnIdentity> {
+        None
+    }
 }
 
 /// 一张表（`schema` 缺省表示"默认 schema 里的表"）
@@ -160,4 +169,37 @@ pub trait ProjectPort {
     }
 
     fn read_only(&self) -> bool;
+}
+
+/// 一份文件的两层元数据快照（打开文档时读一次）
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocSnapshot {
+    /// 便携层（随文件走：书签、编码/换行/缩进、绑定意图）
+    pub portable: DocMeta,
+    /// 本机层（不随文件走：上次实际连接、光标、视图偏好、结果布局）
+    pub local: LocalDocState,
+}
+
+impl DocSnapshot {
+    /// 两层都空 = 这份文件没有任何元数据（面板只显示文件系统信息）
+    pub fn is_empty(&self) -> bool {
+        self.portable.is_empty() && self.local.is_empty()
+    }
+}
+
+/// 文档元数据端口（读 / 写两层；sidecar 与集中缓存放哪由宿主决定）
+///
+/// 口径：
+/// - 读取是**事件路径**（打开文档、右键属性），不是渲染路径；面板每帧只读内存里的快照；
+/// - 写入必须原子（临时文件 + rename），失败保留旧文件——半份 JSON 会让"书签全丢"；
+/// - 便携层为空时**不建文件**（空 sidecar 会污染目录，也会让归档多出一份无意义元数据）。
+pub trait MetaPort {
+    /// 读两层快照（文件不存在返回默认，不报错）
+    fn snapshot(&self, path: &str) -> Result<DocSnapshot, ContractError>;
+
+    /// 写便携层（`meta.is_empty()` 时清除本文件的便携段，不删整个 sidecar）
+    fn save_doc(&self, path: &str, meta: &DocMeta) -> Result<(), ContractError>;
+
+    /// 写本机层（`state.is_empty()` 时删除本机缓存文件）
+    fn save_local(&self, path: &str, state: &LocalDocState) -> Result<(), ContractError>;
 }

@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use editor_model::contract::svc::{ConnectionInfo, ConnectionPort};
 use editor_model::contract::ContractError;
+use editor_model::meta::types::ConnIdentity;
 use workbench::panels::Shared;
 
 /// 建连通道（可注入：真机走导航运行时，测试换成记账闭包）
@@ -99,6 +100,61 @@ impl ConnectionPort for WorkbenchConnections {
             .map(|item| item.driver.clone())?;
         dialect_of(&driver).map(|dialect| dialect.to_string())
     }
+
+    /// 连接身份（绑定指纹用）：事件路径，打开文档时算一次。
+    ///
+    /// 从导航侧的连接领域模型取 `db_type / host / port / database`——这三个是"哪一台库"的
+    /// 判据；摘要只给比较用，明文 host 不进元数据。取不到（连接已删 / 全局库未就绪）返回
+    /// `None`，绑定解析自然退化为"只认 id"。
+    fn identity(&self, id: &str) -> Option<ConnIdentity> {
+        let root = self
+            .shared
+            .project_root()
+            .map(|path| path.to_string_lossy().to_string());
+        let entry = workbench::services::nav_runtime::load_entry(id, root.as_deref()).ok()?;
+        let dialect = dialect_of(&entry.db_type)?.to_string();
+        let endpoint = endpoint_digest(
+            &entry.db_type,
+            entry.host.as_deref(),
+            entry.port,
+            entry.database.as_deref(),
+        );
+        Some(ConnIdentity {
+            id: entry.id,
+            label: entry.name,
+            dialect,
+            endpoint_digest: endpoint,
+            database: entry.database,
+        })
+    }
+}
+
+/// 端点摘要：`db_type|host|port|database` 的 FNV-1a 64。
+///
+/// 只回答"是不是同一台库"（比较用），不需要密码学强度；选 FNV 是为了与 model 侧锚点同一套
+/// 零依赖算法，且跨进程稳定（`DefaultHasher` 有随机种子，不能用）。
+fn endpoint_digest(
+    db_type: &str,
+    host: Option<&str>,
+    port: Option<u16>,
+    database: Option<&str>,
+) -> String {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let port = port.map(|value| value.to_string()).unwrap_or_default();
+    let text = format!(
+        "{}|{}|{}|{}",
+        db_type,
+        host.unwrap_or_default(),
+        port,
+        database.unwrap_or_default()
+    );
+    let mut hash = OFFSET;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("{hash:016x}")
 }
 
 /// 驱动名 → 方言名（口径同旧 `dialect_of_known`；认不出 `None`）

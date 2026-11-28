@@ -48,6 +48,10 @@ database.workspace = true
 shared.workspace = true
 # 内核端口：本机 kernelspec 探测（`rds_kernel::detect_kernels`）
 rds-kernel.workspace = true
+# 文档元数据端口：便携层复用 file-meta 的同目录 sidecar（结构不改，新语义走 `extra`）
+file_meta.workspace = true
+# 元数据原子写的序列化（`serde::Serialize` 出现在公共写入函数签名上）
+serde.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # 启动最早处把控制台代码页切到 UTF-8：tracing stderr / eprintln! 的中文不再按 cp936 乱码
