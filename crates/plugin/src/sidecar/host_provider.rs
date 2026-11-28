@@ -11,7 +11,11 @@
 //!
 //! 保持 `Unsupported` 的能力（`HostApiProvider` trait 默认已是）：
 //! `request_credential`（需要 UI 回调通道，P4 接界面时再实现）、`notify`
-//! （通知按钮要 UI 回调）、`ssh.open_tunnel`（宿主还没有 SSH 连接引擎）。
+//! （通知按钮要 UI 回调）。
+//!
+//! `host.ssh.open_tunnel` / `close_tunnel` **可接线**（S5）：宿主注入一个
+//! [`HostSshTunnel`] 设施（生产由 engine 侧实现，见 `TunnelHost`），provider 只做
+//! 权限外的第二层把关 + 审计。没有注入时仍然诚实 `Unsupported`。
 //!
 //! `host.secret.resolve` **已接线**（C2）：宿主注入一个
 //! [`SecretStore`](crate::sidecar::secret_store::SecretStore)（默认后端是全局库的
@@ -27,18 +31,33 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::sidecar::host::{
-    HostApiError, HostApiProvider, LogLevel, LogParams, ResolveSecretParams, ResolveSecretResult,
+    HostApiError, HostApiProvider, HostSshTunnel, LogLevel, LogParams, ResolveSecretParams,
+    ResolveSecretResult, SshCloseTunnelParams, SshOpenTunnelParams, SshOpenTunnelResult,
     StorageGetParams, StorageGetResult, StorageSetParams, HOST_SECRET_RESOLVE,
+    HOST_SSH_CLOSE_TUNNEL, HOST_SSH_OPEN_TUNNEL,
 };
 use crate::sidecar::secret_store::{SecretStore, SecretStoreError};
 
 /// 反向 Host API 的宿主默认实现。构造时带插件 id（storage 的落盘根从它来）。
-#[derive(Debug)]
 pub struct DefaultHostProvider {
     plugin_id: String,
     store: PluginKvStore,
     /// 凭据后端。`None` = 宿主这一轮没接线 → `secret.resolve` 如实 `Unsupported`。
     secrets: Option<Arc<dyn SecretStore>>,
+    /// 隧道设施。`None` = 没有 SSH 引擎 → `ssh.*_tunnel` 如实 `Unsupported`。
+    ssh_tunnel: Option<Arc<dyn HostSshTunnel>>,
+}
+
+/// 手写而非 derive：两个注入设施是 `dyn` trait 对象，不实现 `Debug`；
+/// 而且日志里只需要"有没有接线"，不需要设施内部结构。
+impl std::fmt::Debug for DefaultHostProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefaultHostProvider")
+            .field("plugin_id", &self.plugin_id)
+            .field("has_secrets", &self.secrets.is_some())
+            .field("has_ssh_tunnel", &self.ssh_tunnel.is_some())
+            .finish()
+    }
 }
 
 impl DefaultHostProvider {
@@ -49,12 +68,19 @@ impl DefaultHostProvider {
             plugin_id,
             store: PluginKvStore { base },
             secrets: None,
+            ssh_tunnel: None,
         }
     }
 
     /// 注入凭据后端（生产由 `PluginRuntimeLoop` 统一带给每个插件）。
     pub fn with_secret_store(mut self, secrets: Arc<dyn SecretStore>) -> Self {
         self.secrets = Some(secrets);
+        self
+    }
+
+    /// 注入隧道设施（生产由 engine 侧装配；`None` 时保持 `Unsupported`）。
+    pub fn with_ssh_tunnel(mut self, tunnel: Arc<dyn HostSshTunnel>) -> Self {
+        self.ssh_tunnel = Some(tunnel);
         self
     }
 }
@@ -110,6 +136,49 @@ impl HostApiProvider for DefaultHostProvider {
             params.namespace.as_deref().unwrap_or(&self.plugin_id),
             params.ttl_secs,
         )
+    }
+
+    /// 在宿主已有的 SSH 连接上开一条本地转发，并把**审计**留在宿主侧。
+    ///
+    /// 审计口径（与 `resolve_secret` 同一种思路：留在宿主就能留证据）：
+    /// 插件 id / 连接 id / 远端目标 / 实际端口 / 空闲秒数，**不含凭据、不含 URL**。
+    fn ssh_open_tunnel(
+        &mut self,
+        params: &SshOpenTunnelParams,
+    ) -> Result<SshOpenTunnelResult, HostApiError> {
+        let Some(tunnel) = self.ssh_tunnel.as_ref() else {
+            return Err(HostApiError::Unsupported {
+                method: HOST_SSH_OPEN_TUNNEL.to_string(),
+            });
+        };
+        let result = tunnel.open_tunnel(params)?;
+        tracing::info!(
+            target: "plugin_tunnel",
+            plugin = %self.plugin_id,
+            ssh_connection = %params.ssh_connection_id,
+            remote = %format!("{}:{}", params.remote_host, params.remote_port),
+            local_port = result.local_port,
+            session_ref = %result.session_ref,
+            idle_secs = params.idle_secs,
+            "插件通过 host.ssh.open_tunnel 申请隧道"
+        );
+        Ok(result)
+    }
+
+    fn ssh_close_tunnel(&mut self, params: &SshCloseTunnelParams) -> Result<(), HostApiError> {
+        let Some(tunnel) = self.ssh_tunnel.as_ref() else {
+            return Err(HostApiError::Unsupported {
+                method: HOST_SSH_CLOSE_TUNNEL.to_string(),
+            });
+        };
+        tunnel.close_tunnel(params)?;
+        tracing::info!(
+            target: "plugin_tunnel",
+            plugin = %self.plugin_id,
+            session_ref = %params.session_ref,
+            "插件归还隧道（host.ssh.close_tunnel）"
+        );
+        Ok(())
     }
 
     fn log(&mut self, params: &LogParams) -> Result<(), HostApiError> {
@@ -356,6 +425,7 @@ mod tests {
             plugin_id: "com.example.ext".into(),
             store: store_in(&dir),
             secrets: None,
+            ssh_tunnel: None,
         };
         provider
             .storage_set(&StorageSetParams {
@@ -458,5 +528,86 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, HostApiError::Rejected { .. }), "{err:?}");
+    }
+
+    fn open_params() -> SshOpenTunnelParams {
+        SshOpenTunnelParams {
+            ssh_connection_id: "ssh-prod".into(),
+            remote_host: "127.0.0.1".into(),
+            remote_port: 5432,
+            local_port: None,
+            idle_secs: 600,
+        }
+    }
+
+    /// S5：没注入隧道设施时，申请与归还都必须是**可读的** `Unsupported`。
+    #[test]
+    fn ssh_tunnel_without_facility_is_unsupported() {
+        let mut p = DefaultHostProvider::new("com.example.ext");
+        let err = p.ssh_open_tunnel(&open_params()).unwrap_err();
+        assert_eq!(
+            err,
+            HostApiError::Unsupported {
+                method: "host.ssh.open_tunnel".into()
+            }
+        );
+        let err = p
+            .ssh_close_tunnel(&SshCloseTunnelParams {
+                session_ref: "sht://rds/ssh/1".into(),
+            })
+            .unwrap_err();
+        assert_eq!(
+            err,
+            HostApiError::Unsupported {
+                method: "host.ssh.close_tunnel".into()
+            }
+        );
+    }
+
+    /// 注入设施后：申请原样下传、结果原样上抛、归还也下传（幂等由设施负责）。
+    #[test]
+    fn ssh_tunnel_with_facility_delegates() {
+        #[derive(Debug, Default)]
+        struct Mock {
+            opens: std::sync::Mutex<Vec<String>>,
+            closes: std::sync::Mutex<Vec<String>>,
+        }
+        impl HostSshTunnel for Mock {
+            fn open_tunnel(
+                &self,
+                params: &SshOpenTunnelParams,
+            ) -> Result<SshOpenTunnelResult, HostApiError> {
+                self.opens.lock().unwrap().push(format!(
+                    "{}:{}",
+                    params.ssh_connection_id, params.remote_port
+                ));
+                Ok(SshOpenTunnelResult {
+                    session_ref: "sht://rds/ssh/1".into(),
+                    local_port: 45432,
+                })
+            }
+            fn close_tunnel(&self, params: &SshCloseTunnelParams) -> Result<(), HostApiError> {
+                self.closes.lock().unwrap().push(params.session_ref.clone());
+                Ok(())
+            }
+        }
+
+        let mock = Arc::new(Mock::default());
+        let mut p = DefaultHostProvider::new("com.example.ext")
+            .with_ssh_tunnel(Arc::clone(&mock) as Arc<dyn HostSshTunnel>);
+
+        let got = p.ssh_open_tunnel(&open_params()).unwrap();
+        assert_eq!(got.local_port, 45432);
+        assert_eq!(got.session_ref, "sht://rds/ssh/1");
+        assert_eq!(mock.opens.lock().unwrap().as_slice(), ["ssh-prod:5432"]);
+
+        p.ssh_close_tunnel(&SshCloseTunnelParams {
+            session_ref: got.session_ref.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            mock.closes.lock().unwrap().as_slice(),
+            ["sht://rds/ssh/1".to_string()]
+        );
     }
 }

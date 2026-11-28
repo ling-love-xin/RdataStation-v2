@@ -353,6 +353,11 @@ pub struct PluginManager {
     /// 与 `registered_drivers` 同口径：`None` = 没读到全局库，`Some(空)` = 读过且无依赖。
     /// 在 `resync_sidecar_driver_rows` 里顺带刷新，`list_plugins` 只读缓存。
     dependents: RwLock<Option<HashMap<String, Vec<String>>>>,
+    /// 反向 Host API 的隧道设施（S5）：`host.ssh.open_tunnel / close_tunnel` 的实现面。
+    ///
+    /// `None` = 上层还没装配 SSH 引擎 → 插件得到**可读的** `Unsupported`
+    /// （不是超时，也不是假成功）。装配方是 engine / workbench，不在这里凭空造。
+    ssh_tunnel: RwLock<Option<Arc<dyn crate::sidecar::host::HostSshTunnel>>>,
 }
 
 impl Default for PluginManager {
@@ -535,7 +540,23 @@ impl PluginManager {
             pending_payload_restart: RwLock::new(std::collections::HashSet::new()),
             registered_drivers: RwLock::new(None),
             dependents: RwLock::new(None),
+            ssh_tunnel: RwLock::new(None),
         }
+    }
+
+    /// 装配隧道设施（S5）：上层（engine / workbench）拿到数据库连接管理器后调用。
+    ///
+    /// 幂等覆盖：后装的替换先装的（热插拔场景下装配方可能重建管理器）。
+    pub fn with_ssh_tunnel(self, tunnel: Arc<dyn crate::sidecar::host::HostSshTunnel>) -> Self {
+        if let Ok(mut slot) = self.ssh_tunnel.write() {
+            *slot = Some(tunnel);
+        }
+        self
+    }
+
+    /// 当前隧道设施（未装配 = `None`；反向请求据此如实 `Unsupported`）。
+    pub fn ssh_tunnel(&self) -> Option<Arc<dyn crate::sidecar::host::HostSshTunnel>> {
+        self.ssh_tunnel.read().ok().and_then(|slot| slot.clone())
     }
 
     /// 添加插件发现目录

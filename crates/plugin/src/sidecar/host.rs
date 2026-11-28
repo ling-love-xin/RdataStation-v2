@@ -29,8 +29,14 @@
 //! host.storage.set              | storage.write
 //! host.log                      | logs.write
 //! host.ssh.open_tunnel          | host.ssh_tunnel
+//! host.ssh.close_tunnel         | host.ssh_tunnel
 //! ```
 //!
+//! `host.ssh.close_tunnel` 是本项目在 navop 六方向之外补的第七个方法：
+//! navop 假设隧道随扩展进程退出自动回收，但扩展**可能只是想临时用完就还**
+//! （长生命周期插件、批量任务），没有显式关闭就只能等空闲回收——那条隧道的
+//! 本地端口与会话引用会在扩展看不见的地方一直挂着。协议上给一个明确的归还口，
+//! 宿主才能把"扩展不再需要"与"扩展崩了"区分开。
 //! [`HostApiHandler`] 构造时接收扩展声明的权限列表（宿主从清单 `permissions` 取出），
 //! 每个请求先过 [`ensure_permission`](HostApiHandler::ensure_permission)（glob 匹配），
 //! 不过就回 [`HostApiError::PermissionDenied`]。**默认拒绝**：未声明即无能力。
@@ -58,6 +64,7 @@ pub const HOST_STORAGE_GET: &str = "host.storage.get";
 pub const HOST_STORAGE_SET: &str = "host.storage.set";
 pub const HOST_LOG: &str = "host.log";
 pub const HOST_SSH_OPEN_TUNNEL: &str = "host.ssh.open_tunnel";
+pub const HOST_SSH_CLOSE_TUNNEL: &str = "host.ssh.close_tunnel";
 
 /// 全部已定义的反向方法（协议面；宿主实现与否以 [`HostApiProvider`] 为准）。
 pub const ALL_HOST_METHODS: &[&str] = &[
@@ -68,6 +75,7 @@ pub const ALL_HOST_METHODS: &[&str] = &[
     HOST_STORAGE_SET,
     HOST_LOG,
     HOST_SSH_OPEN_TUNNEL,
+    HOST_SSH_CLOSE_TUNNEL,
 ];
 
 /// 判断一个 method 是否属于反向 Host API（`host.` 前缀）。
@@ -87,6 +95,7 @@ pub fn permission_for(method: &str) -> Option<&'static str> {
         HOST_STORAGE_SET => Some("storage.write"),
         HOST_LOG => Some("logs.write"),
         HOST_SSH_OPEN_TUNNEL => Some("host.ssh_tunnel"),
+        HOST_SSH_CLOSE_TUNNEL => Some("host.ssh_tunnel"),
         _ => None,
     }
 }
@@ -364,6 +373,40 @@ pub struct SshOpenTunnelResult {
     pub local_port: u16,
 }
 
+/// 归还一条已申请的隧道（`host.ssh.close_tunnel`）。
+///
+/// 语义是**幂等**的：已经关掉的引用再关一次也回成功（扩展崩溃重启后可能重复归还，
+/// 让它因为"已经没了"而报错没有任何好处）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshCloseTunnelParams {
+    /// [`SshOpenTunnelResult::session_ref`] 原样回传。
+    pub session_ref: String,
+}
+
+/// 宿主侧的隧道设施（`host.ssh.open_tunnel` / `close_tunnel` 的**实现面**）。
+///
+/// 单独抽成 trait 而不是塞进 [`HostApiProvider`]，是为了让"隧道能力"可注入：
+/// 生产环境由上层（engine / workbench 装配处）注入一个持有 `ConnectionManager`
+/// 与网络配置解析器的实现；测试环境注入 mock，两者的协议面完全相同。
+///
+/// 同步签名是刻意的：它被 [`HostApiHandler::handle`]（同步面）调用，实现方自己
+/// 负责把 async 建隧道动作桥出来（**必须在非 runtime 线程上**驱动，见
+/// `PluginRuntimeLoop::dispatch_event` 的 `spawn_blocking` 桥）。
+pub trait HostSshTunnel: Send + Sync {
+    fn open_tunnel(
+        &self,
+        params: &SshOpenTunnelParams,
+    ) -> Result<SshOpenTunnelResult, HostApiError>;
+
+    /// 归还隧道。默认实现如实 `Unsupported`——只支持申请的设施不能假装能释放。
+    fn close_tunnel(&self, params: &SshCloseTunnelParams) -> Result<(), HostApiError> {
+        let _ = params;
+        Err(HostApiError::Unsupported {
+            method: HOST_SSH_CLOSE_TUNNEL.into(),
+        })
+    }
+}
+
 // ============================================================================
 // 错误
 // ============================================================================
@@ -464,6 +507,16 @@ pub trait HostApiProvider {
             method: HOST_SSH_OPEN_TUNNEL.into(),
         })
     }
+
+    fn ssh_close_tunnel(
+        &mut self,
+        params: &SshCloseTunnelParams,
+    ) -> Result<(), HostApiError> {
+        let _ = params;
+        Err(HostApiError::Unsupported {
+            method: HOST_SSH_CLOSE_TUNNEL.into(),
+        })
+    }
 }
 
 /// 分发器：方法路由 + 权限闸（方法级 glob）。
@@ -534,6 +587,11 @@ impl<P: HostApiProvider> HostApiHandler<P> {
             HOST_SSH_OPEN_TUNNEL => {
                 let p = parse_params::<SshOpenTunnelParams>(method, params)?;
                 to_value(self.provider.ssh_open_tunnel(&p)?, method)?
+            }
+            HOST_SSH_CLOSE_TUNNEL => {
+                let p = parse_params::<SshCloseTunnelParams>(method, params)?;
+                self.provider.ssh_close_tunnel(&p)?;
+                Value::Null
             }
             // 权限闸已挡掉未知方法，这里只是兜底（保持 match 穷尽）
             _ => {
@@ -638,6 +696,11 @@ mod tests {
             permission_for("host.ssh.open_tunnel"),
             Some("host.ssh_tunnel")
         );
+        // 申请与归还是同一个权限键：能开就能关，不给"只申请不归还"留缝
+        assert_eq!(
+            permission_for("host.ssh.close_tunnel"),
+            Some("host.ssh_tunnel")
+        );
         assert_eq!(permission_for("driver.describe"), None);
     }
 
@@ -710,6 +773,14 @@ mod tests {
                 local_port: 13306,
             })
         }
+
+        fn ssh_close_tunnel(
+            &mut self,
+            params: &SshCloseTunnelParams,
+        ) -> Result<(), HostApiError> {
+            self.calls.push(format!("close:{}", params.session_ref));
+            Ok(())
+        }
     }
 
     #[test]
@@ -737,6 +808,15 @@ mod tests {
             .unwrap();
         assert_eq!(out["local_port"], 13306);
         assert_eq!(out["session_ref"], "sht://rds/ssh/1");
+
+        // 归还走同一把权限键，结果为空（扩展只需知道成功）
+        let out = h
+            .handle(
+                HOST_SSH_CLOSE_TUNNEL,
+                json!({"session_ref": "sht://rds/ssh/1"}),
+            )
+            .unwrap();
+        assert_eq!(out, serde_json::Value::Null);
     }
 
     #[test]

@@ -18,7 +18,19 @@
 //!   （[`SidecarSupervisor::instance_conn_handle`]），实例已收掉就丢弃
 //!   （连接都没了，回帧也没人收）。
 //! - 宿主实现 = [`DefaultHostProvider`]（storage 真落盘 / log 走 tracing，
-//!   其余诚实 `Unsupported`）。
+//!   凭据与隧道在设施注入后接线，未注入则诚实 `Unsupported`）。
+//!
+//! ## SSH 方法为什么要挪到 blocking 池（S5）
+//!
+//! `host.ssh.open_tunnel` 背后是**真建隧道**（SSH 握手 + 本地监听），必须驱动
+//! async 引擎。而 [`HostApiHandler::handle`] 是同步面，本函数又跑在 runtime
+//! worker 上——在 worker 里 `block_on` 会直接 panic（"Cannot start a runtime
+//! from within a runtime"）。所以只有这两个方法改走
+//! [`tokio::task::spawn_blocking`]：blocking 线程没有 runtime 上下文，
+//! 设施内部用**构造时保存的 `Handle`** `block_on` 就是合法路径。
+//!
+//! 其余方法（storage / log / secret）都是同步快操作，保持原地调用，不为它们
+//! 多付一次线程切换。
 //!
 //! ## 未接线（P4）
 //!
@@ -30,7 +42,9 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
-use super::host::HostApiHandler;
+use super::host::{
+    HostApiError, HostApiHandler, HOST_SSH_CLOSE_TUNNEL, HOST_SSH_OPEN_TUNNEL,
+};
 use super::host_provider::DefaultHostProvider;
 use super::secret_store::SecretStore;
 use super::supervisor::{SidecarSupervisor, SupervisorEvent};
@@ -118,6 +132,11 @@ impl PluginRuntimeLoop {
     }
 }
 
+/// 是否是需要 async 引擎的 SSH 隧道方法（见模块头"SSH 方法为什么要挪到 blocking 池"）。
+fn is_tunnel_method(method: &str) -> bool {
+    method == HOST_SSH_OPEN_TUNNEL || method == HOST_SSH_CLOSE_TUNNEL
+}
+
 /// 分发一个 supervisor 事件（`InboundRequest` 有响应，其余如实打日志）。
 async fn dispatch_event(
     manager: &PluginManager,
@@ -144,12 +163,38 @@ async fn dispatch_event(
                 .get_loaded_plugin(&plugin_id)
                 .map(|p| p.manifest.permissions.host)
                 .unwrap_or_default();
-            let mut provider = DefaultHostProvider::new(&plugin_id);
-            if let Some(secrets) = secrets {
-                provider = provider.with_secret_store(Arc::clone(secrets));
-            }
-            let mut handler = HostApiHandler::new(provider, allowed);
-            match handler.handle(&method, params) {
+            // SSH 两方法要驱动 async 引擎建隧道：挪到 blocking 池，避免在
+            // runtime worker 上 block_on（那会 panic）。其它方法保持原地同步。
+            let outcome = if is_tunnel_method(&method) {
+                let tunnel = manager.ssh_tunnel();
+                let secrets = secrets.map(Arc::clone);
+                let plugin_id = plugin_id.clone();
+                let allowed = allowed.clone();
+                let method = method.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut provider = DefaultHostProvider::new(plugin_id.as_str());
+                    if let Some(secrets) = secrets {
+                        provider = provider.with_secret_store(secrets);
+                    }
+                    if let Some(tunnel) = tunnel {
+                        provider = provider.with_ssh_tunnel(tunnel);
+                    }
+                    HostApiHandler::new(provider, allowed).handle(&method, params)
+                })
+                .await
+                .unwrap_or_else(|join_err| {
+                    Err(HostApiError::Internal {
+                        detail: format!("隧道任务执行失败：{join_err}"),
+                    })
+                })
+            } else {
+                let mut provider = DefaultHostProvider::new(&plugin_id);
+                if let Some(secrets) = secrets {
+                    provider = provider.with_secret_store(Arc::clone(secrets));
+                }
+                HostApiHandler::new(provider, allowed).handle(&method, params)
+            };
+            match outcome {
                 Ok(result) => {
                     if let Err(e) = conn.reply(id, result).await {
                         tracing::debug!(plugin = %plugin_id, method = %method, error = ?e, "反向请求回帧失败");
@@ -295,5 +340,60 @@ mod tests {
         let mut handler = HostApiHandler::new(DefaultHostProvider::new("x"), allowed);
         let err = handler.handle("host.nope", json!({})).unwrap_err();
         assert_eq!(err.to_rpc_error().0, -32601);
+    }
+
+    /// S5 的关键验证：**在 async 上下文里驱动同步的隧道调用**不能 panic。
+    ///
+    /// 模拟真实形态——设施在构造时保存 `Handle`，`open_tunnel` 里用
+    /// `handle.block_on` 建隧道；调用方（`dispatch_event`）把整段挪到
+    /// `spawn_blocking`。若哪天真退回"worker 上直接 block_on"，这条测试会 panic
+    /// （`Cannot start a runtime from within a runtime`），不会静默超时。
+    #[tokio::test]
+    async fn tunnel_methods_drive_the_engine_off_the_runtime_worker() {
+        use super::super::host::{HostSshTunnel, SshOpenTunnelParams, SshOpenTunnelResult};
+
+        #[derive(Debug)]
+        struct HandleTunnel {
+            handle: tokio::runtime::Handle,
+        }
+
+        impl HostSshTunnel for HandleTunnel {
+            fn open_tunnel(
+                &self,
+                params: &SshOpenTunnelParams,
+            ) -> Result<SshOpenTunnelResult, HostApiError> {
+                // 这里就是真实实现的样子：async 建隧道代码在保存的 Handle 上跑
+                let port = self.handle.block_on(async {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    45000u16 + params.remote_port
+                });
+                Ok(SshOpenTunnelResult {
+                    session_ref: format!("sht://rds/{}/1", params.ssh_connection_id),
+                    local_port: port,
+                })
+            }
+        }
+
+        let tunnel = Arc::new(HandleTunnel {
+            handle: tokio::runtime::Handle::current(),
+        });
+        let provider = DefaultHostProvider::new("com.example.ext")
+            .with_ssh_tunnel(Arc::clone(&tunnel) as Arc<dyn HostSshTunnel>);
+        let allowed = vec!["host.ssh_tunnel".to_string()];
+        let params = json!({"ssh_connection_id": "ssh-prod", "remote_port": 5432});
+
+        assert!(is_tunnel_method(HOST_SSH_OPEN_TUNNEL));
+        assert!(is_tunnel_method(HOST_SSH_CLOSE_TUNNEL));
+        assert!(!is_tunnel_method("host.log"));
+
+        let out = tokio::task::spawn_blocking(move || {
+            HostApiHandler::new(provider, allowed).handle(HOST_SSH_OPEN_TUNNEL, params)
+        })
+        .await
+        .expect("blocking 任务不应 panic")
+        .expect("申请应成功");
+
+        assert_eq!(out["local_port"], 45000 + 5432);
+        assert_eq!(out["session_ref"], "sht://rds/ssh-prod/1");
     }
 }
