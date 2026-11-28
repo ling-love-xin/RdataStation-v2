@@ -210,7 +210,7 @@ fn 书签切换与前后跳转都会绕回() {
     assert_eq!(panel.state().prev_bookmark(0), Some(11));
     assert_eq!(panel.state().next_bookmark(0), Some(3));
 
-    let mut empty = editable_panel();
+    let empty = editable_panel();
     assert_eq!(empty.state().next_bookmark(0), None);
     assert_eq!(empty.state().prev_bookmark(0), None);
 }

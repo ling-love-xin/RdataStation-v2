@@ -10,4 +10,5 @@
 //         / hover / signature / completion / diagnostics）
 //   dialogs、notebook（mod / cell_card / output）、results/adapter、diff、quick_open、widgets
 
+pub mod body;
 pub mod panel;
