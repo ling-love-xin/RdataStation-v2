@@ -266,6 +266,14 @@ impl EditorAdapter {
         &self.store
     }
 
+    /// 视图报告「这份文档被用户改动了」：脏标与 `rev` 的唯一权威在 store。
+    ///
+    /// 只由 `EditorView` 的变更出口调用；本层不做任何 I/O（落盘是保存动作的事）。
+    /// 返回新 `rev`（文档不在 store 里时为 `None`，调用方据此放弃）。
+    pub fn mark_changed(&mut self, id: &DocumentId) -> Option<u64> {
+        self.store.touch(id).ok()
+    }
+
     /// 会话绑定（状态栏与执行器选择器读它；渲染侧不缓存副本）
     pub fn binding(&self, id: &DocumentId) -> Option<&SessionBind> {
         self.views.get(id).map(|view| &view.bind)

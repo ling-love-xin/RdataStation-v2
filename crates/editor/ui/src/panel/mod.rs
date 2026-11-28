@@ -158,6 +158,18 @@ impl EditorPanel {
         self.doc.dirty()
     }
 
+    /// 只翻脏标：**不推进 `rev`**，也不走 `sync_doc` 的 `reset_view`。
+    ///
+    /// `rev` 是"这份文档换了一版内容"的代次（打开 / 重载 / 另存这类整份替换才抬），
+    /// 用户敲键只是"这一版被改过"；用 `sync_doc(rev+1)` 标脏会把折叠与滚动状态清掉。
+    /// 落盘成功（`mark_saved`）后同样经这里翻回 false。
+    pub fn set_dirty(&mut self, dirty: bool) {
+        if self.doc.dirty() == dirty {
+            return;
+        }
+        self.doc = self.doc.clone().with_dirty(dirty);
+    }
+
     pub fn read_only(&self) -> bool {
         self.doc.read_only()
     }

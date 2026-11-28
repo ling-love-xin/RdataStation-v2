@@ -178,16 +178,6 @@ impl ExecService for FakeExec {
     }
 }
 
-fn adapter(exec: Arc<FakeExec>) -> EditorAdapter {
-    adapter_with_file(
-        exec,
-        Arc::new(FakeFile::new(&[
-            ("D:/proj/a.sql", "select 1;"),
-            ("D:/proj/notes.md", "# 笔记"),
-        ])),
-    )
-}
-
 fn adapter_with_file(exec: Arc<FakeExec>, file: Arc<FakeFile>) -> EditorAdapter {
     let ports: Ports = Builder::new()
         .connection(Arc::new(Connected))
@@ -497,4 +487,82 @@ fn save_as_writes_the_edited_text_and_swaps_the_title(cx: &mut TestAppContext) {
         .update(|_, cx| gateway.save_as(&ghost, &target, cx))
         .expect_err("未知钥匙不能另存为");
     assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
+}
+
+/// 端到端脏标：用户在内核里真敲键 → 视图变更出口 → 适配器 `store.touch()` →
+/// `documents()` 的 `dirty`。这是"脏标回流"从内核到接缝的完整一条链。
+#[gpui_kit::test]
+fn typing_reaches_the_document_store_as_dirty(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    assert!(!gateway.documents()[0].dirty, "刚打开不得是脏的");
+
+    // 走内核的用户级编辑入口（与真敲键同一条通路）
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let state = view.read(cx).body().read(cx).state().clone();
+        state.update(cx, |state, state_cx| state.insert("x", window, state_cx));
+    });
+
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key.as_str() == key.as_str())
+        .expect("文档在册");
+    assert!(face.dirty, "用户改动必须回流成文档脏标");
+}
+
+/// 程序化写入（追加 SQL）不是用户改动：文档保持洁净，关闭也不会被脏标拦下
+#[gpui_kit::test]
+fn appended_sql_does_not_dirty_the_document(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    cx.update(|window, cx| gateway.append_sql("select 2", window, cx));
+
+    assert!(!gateway.documents()[0].dirty, "追加 SQL 不得标脏");
+    cx.update(|_, cx| gateway.close(&key, cx))
+        .expect("洁净文档应可直接关闭");
+}
+
+/// 保存后同一份文档回到洁净：store 与视图两侧都要翻回（视图不翻回就永远显示"未保存"）
+#[gpui_kit::test]
+fn save_as_cleans_both_the_store_and_the_view(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/notes.md", "# 笔记")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    // 先制造一次真实改动
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let state = view.read(cx).body().read(cx).state().clone();
+        state.update(cx, |state, state_cx| state.insert("-- tweak\n", window, state_cx));
+    });
+    assert!(gateway.documents()[0].dirty, "改动后应是脏的");
+
+    let target = PathBuf::from(r"D:\proj\saved.sql");
+    cx.update(|_, cx| gateway.save_as(&key, &target, cx))
+        .expect("另存为应成功");
+
+    assert!(!gateway.documents()[0].dirty, "存过后 store 不得仍是脏的");
+    assert!(
+        cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()) == false,
+        "视图快照也必须翻回洁净"
+    );
 }

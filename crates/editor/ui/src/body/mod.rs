@@ -35,7 +35,7 @@ use std::rc::Rc;
 use editor_model::fold::FoldPlan;
 use editor_model::lang::{HighlightPlan, LangProfile};
 use gpui_kit::base::input::{FoldRange, InputEdit, InputHighlighter};
-use gpui_kit::component::input::{Editor, EditorState, Position, Rope};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
 
 /// 正文高亮器：词法着色 + 折叠候选，两个内核接缝合成一个（内核只认一个 `InputHighlighter`）
@@ -73,6 +73,18 @@ impl InputHighlighter for BodyHighlighter {
     }
 }
 
+/// 正文对外事件（唯一出口：把内核的编辑信号转成一个不依赖内核类型的语义）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyEvent {
+    /// 用户改动过文本（撤销/重做/删除/替换都算）。
+    ///
+    /// **只有真实编辑会发**：内核 `set_value`（打开文件、追加 SQL、另存回填）内部关掉了
+    /// 事件发射，所以程序化写入不会冒充"用户改了"。
+    Changed,
+}
+
+impl EventEmitter<BodyEvent> for EditorBody {}
+
 /// 正文：一个文档一个（与 `EditorPanel` 一一对应）
 pub struct EditorBody {
     state: Entity<EditorState>,
@@ -80,6 +92,8 @@ pub struct EditorBody {
     inlay: Vec<InlayHint>,
     /// 只读位（唯一权威：内核只在渲染时按它设值，见 `render`）
     read_only: bool,
+    /// 内核 `InputEvent` 订阅（仅持有，随正文实体一起释放）
+    _input_sub: Subscription,
 }
 
 impl EditorBody {
@@ -113,7 +127,14 @@ impl EditorBody {
             }
             state
         });
-        Self { state, profile, inlay: Vec::new(), read_only }
+        // 内核只有 `InputEvent` 这一个变更信号（没有 revision 读口，也没有 is_dirty）：
+        // 订阅它、只认 `Change`，其余（回车 / 焦点 / 行号栏点击）与脏标无关
+        let _input_sub = cx.subscribe(&state, |_, _state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.emit(BodyEvent::Changed);
+            }
+        });
+        Self { state, profile, inlay: Vec::new(), read_only, _input_sub }
     }
 
     pub fn state(&self) -> &Entity<EditorState> {

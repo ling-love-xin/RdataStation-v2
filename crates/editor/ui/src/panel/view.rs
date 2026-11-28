@@ -21,12 +21,16 @@ use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
 use super::{dispatch, EditorPanel};
-use crate::body::EditorBody;
+use crate::body::{BodyEvent, EditorBody};
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 use crate::chrome::toolbar;
 
 /// 命令出口：工具栏每格按下后把动作标签交给宿主（M5-4 的键位层复用同一个出口）
 pub type CommandSink = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+
+/// 变更出口：用户改动文档后把 `DocumentId` 交给宿主（脏标唯一权威在宿主的文档存储，
+/// 视图只翻自己的面板快照，不同步落盘、不进 I/O）
+pub type ChangeSink = Rc<dyn Fn(&DocumentId, &mut Window, &mut App)>;
 
 /// 文档面板的渲染态
 pub struct EditorView {
@@ -34,6 +38,9 @@ pub struct EditorView {
     body: Entity<EditorBody>,
     focus: FocusHandle,
     sink: Option<CommandSink>,
+    on_change: Option<ChangeSink>,
+    /// 正文事件订阅（仅持有）
+    _body_sub: Subscription,
 }
 
 impl EditorView {
@@ -47,12 +54,42 @@ impl EditorView {
     ) -> Self {
         let read_only = panel.read_only();
         let body = cx.new(|cx| EditorBody::new(text, profile, read_only, window, cx));
+        // 脏标回流：内核「用户改了」→ 面板快照翻脏 + 通知宿主（宿主写文档存储）
+        let _body_sub = cx.subscribe_in(&body, window, |this, _body, event, window, cx| {
+            if !matches!(event, BodyEvent::Changed) {
+                return;
+            }
+            this.panel.set_dirty(true);
+            if this.on_change.is_some() {
+                let id = this.panel.document_id().clone();
+                if let Some(sink) = this.on_change.clone() {
+                    sink(&id, window, cx);
+                }
+            }
+            cx.notify();
+        });
         Self {
             panel,
             body,
             focus: cx.focus_handle(),
             sink: None,
+            on_change: None,
+            _body_sub,
         }
+    }
+
+    /// 注入变更出口（重复注入以后一次为准）
+    pub fn with_change_sink(
+        mut self,
+        sink: impl Fn(&DocumentId, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(sink));
+        self
+    }
+
+    /// 翻转面板脏标（落盘成功后由宿主翻回 false；`panel_mut` 后调用方负责 `notify`）
+    pub fn set_dirty(&mut self, dirty: bool) {
+        self.panel.set_dirty(dirty);
     }
 
     /// 注入命令出口（重复注入以后一次为准）

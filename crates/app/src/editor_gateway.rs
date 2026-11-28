@@ -9,9 +9,9 @@
 //     工具栏此刻按下不发动作，这是已知缺口，不是"按钮坏了"。
 //
 // 已知缺口（写在这里而不是悄悄兜底）：
-//   - `documents().dirty` 取 `DocumentStore::Doc::is_dirty()`，而**编辑内核的变更还没有回写
-//     `Doc::touch()`**，所以现今恒为 `false`；回写属 A 类（数据面）替换，届时补订阅；
-//   - 未保存拦截依赖同一个脏标，因此 `close` 目前不会因脏拒绝关闭。
+//   - 未保存拦截依赖 `documents().dirty`，而「当前有未保存改动」的判定只覆盖
+//     "打开后被用户改动"（视图变更出口 → `EditorAdapter::mark_changed`）；
+//     保存成功后翻回 false 要走 `mark_saved`，该路径（保存链）尚未接到新栈。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -61,6 +61,11 @@ impl AppEditorGateway {
     /// 这份文档的面板是否已挂上
     pub fn has_panel(&self, key: &DocKey) -> bool {
         self.views.borrow().contains_key(&id_of(key))
+    }
+
+    /// 面板实体（宿主读口：焦点、脏标翻回、测试驱动编辑都经它；未挂时为 `None`）
+    pub fn view_of(&self, key: &DocKey) -> Option<Entity<EditorView>> {
+        self.views.borrow().get(&id_of(key)).cloned()
     }
 
     /// 这份文档的光标行列（**0 起**；状态栏 / 测试读口；面板未挂时为 `None`）
@@ -143,7 +148,19 @@ impl AppEditorGateway {
             SessionView::new(bind.backend(), backend_label(bind.backend())),
         );
         let body = text.unwrap_or_default();
-        let entity = cx.new(|view_cx| EditorView::new(panel, profile, body, window, view_cx));
+        // 变更出口：视图只翻自己的面板快照；这里的 store 才是 `documents().dirty` 的读数源
+        let adapter = Rc::clone(&self.adapter);
+        let sink_id = id.clone();
+        let entity = cx.new(|view_cx| {
+            EditorView::new(panel, profile, body, window, view_cx).with_change_sink(
+                move |id: &DocumentId, _window, _cx| {
+                    if id != &sink_id {
+                        return;
+                    }
+                    adapter.borrow_mut().mark_changed(id);
+                },
+            )
+        });
         self.views.borrow_mut().insert(id.clone(), entity);
     }
 }
@@ -298,14 +315,22 @@ impl EditorGateway for AppEditorGateway {
         Ok(())
     }
 
-    fn save_as(&self, key: &DocKey, path: &std::path::Path, _cx: &mut App) -> Result<(), String> {
+    fn save_as(&self, key: &DocKey, path: &std::path::Path, cx: &mut App) -> Result<(), String> {
         let body = self
-            .text_of(key, _cx)
+            .text_of(key, cx)
             .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
         self.adapter
             .borrow_mut()
             .save_as(&id_of(key), path.to_path_buf(), &body)
             .map_err(|error| error.to_string())?;
+        // 落盘成功 → 面板快照的脏标同帧翻回（store 已由适配器 `mark_saved`；
+        // 视图的 `dirty` 只在编辑出口置 true，不在这里翻回就会永远显示"未保存"）
+        if let Some(entity) = self.views.borrow().get(&id_of(key)).cloned() {
+            entity.update(cx, |view, view_cx| {
+                view.set_dirty(false);
+                view_cx.notify();
+            });
+        }
         // `documents()` 每帧现取，标题 / 规格下一帧自然就是新值，不需要额外通知
         Ok(())
     }
