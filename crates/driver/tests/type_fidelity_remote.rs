@@ -1,0 +1,274 @@
+//! B4e：**类型保真矩阵·真机两档**（PG / MySQL）。
+//!
+//! 与 `type_fidelity_matrix.rs`（内存 SQLite / DuckDB）同一套判据：每格只问
+//! **取回来的值和库里存的是不是同一个值**，外加一条「列类型不许无谓降级」。
+//!
+//! 门控：`RDS_TEST_PG_URL` / `RDS_TEST_MYSQL_URL`，未设置则整档跳过（不制造假红）。
+//! 本机临时实例：
+//!   PG    55432  `postgres://postgres@127.0.0.1:55432/postgres`
+//!   MySQL 33306  `mysql://root@127.0.0.1:33306/mysql`
+//!
+//! B4e 修掉的三处 MySQL 真失真（改前实测值都在注释里）：
+//! 1. `DECIMAL(38,10)` 落 `Float64` → `Float(1e28)`（38 位有效数字全丢）；
+//! 2. `BIGINT UNSIGNED` 上限 → 文本协议静默 `Null`、二进制协议 `-1`；
+//! 3. `BLOB`/`VARBINARY`/`BIT` 落 `Utf8` → 二进制被洗成 `"\0\ufffd"`（不可逆）。
+//!
+//! PG 侧仍有三格丢值（`timetz` / `money` / `bit`）—— 见文件末 `#[ignore]` 清单。
+
+use rds_driver::native::mysql_native::MySqlNativeDatabase;
+use rds_driver::native::postgres_native::PostgresNativeDatabase;
+use rds_driver::traits::Database;
+use shared::models::Value;
+
+fn pg_url() -> Option<String> {
+    std::env::var("RDS_TEST_PG_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+}
+fn mysql_url() -> Option<String> {
+    std::env::var("RDS_TEST_MYSQL_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+}
+
+/// 取一行一列：返回（列声明类型, 值）。
+async fn probe(db: &impl Database, sql: &str) -> (String, Value) {
+    let result = db.query(sql).await.expect("查询");
+    let column_type = result.column_types.first().cloned().unwrap_or_default();
+    let value = result
+        .to_rows()
+        .into_iter()
+        .next()
+        .and_then(|row| row.into_iter().next())
+        .expect("应有一行一列");
+    (column_type, value)
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_string())
+}
+
+// ======================== MySQL 档 ========================
+
+#[tokio::test]
+async fn mysql_matrix_integers_keep_full_range() {
+    let Some(url) = mysql_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_MYSQL_URL");
+        return;
+    };
+    let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
+
+    // BIGINT UNSIGNED 上限：装不进 i64，落文本保精度（改前：Null / -1）
+    let (ty, v) = probe(&db, "SELECT CAST(18446744073709551615 AS UNSIGNED) AS v").await;
+    assert_eq!(ty, "VARCHAR", "UNSIGNED BIGINT 必须落文本，不许 Int64");
+    assert_eq!(v, text("18446744073709551615"), "u64 上限一位不能丢");
+
+    // SIGNED 下限：仍在 i64 内，保持整数档
+    let (ty, v) = probe(&db, "SELECT CAST(-9223372036854775808 AS SIGNED) AS v").await;
+    assert_eq!(ty, "INT64");
+    assert_eq!(v, Value::Int(i64::MIN));
+
+    // 普通无符号整数（不越界）仍是整数档
+    let (ty, v) = probe(&db, "SELECT CAST(42 AS UNSIGNED) AS v").await;
+    assert_eq!(ty, "INT64", "未越界的无符号整数不该被降级成文本");
+    assert_eq!(v, Value::Int(42));
+}
+
+#[tokio::test]
+async fn mysql_matrix_decimal_keeps_exact_digits() {
+    let Some(url) = mysql_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_MYSQL_URL");
+        return;
+    };
+    let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
+
+    // DECIMAL(38,10) 的合法上限是整数部分 28 位（超出会被 MySQL 钳成 9999…，不是我们的失真）
+    let (ty, v) = probe(
+        &db,
+        "SELECT CAST('1234567890123456789012345678.0123456789' AS DECIMAL(38,10)) AS v",
+    )
+    .await;
+    assert_eq!(ty, "VARCHAR", "DECIMAL 落文本（值保真、类型降级）");
+    assert_eq!(
+        v,
+        text("1234567890123456789012345678.0123456789"),
+        "改前是 Float(1e28)，38 位有效数字全丢"
+    );
+
+    let (_, v) = probe(&db, "SELECT CAST('1' AS DECIMAL(18,4)) AS v").await;
+    assert_eq!(v, text("1.0000"), "scale 尾零必须保留（改前给的是 Float(1)）");
+}
+
+#[tokio::test]
+async fn mysql_matrix_binary_stays_binary() {
+    let Some(url) = mysql_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_MYSQL_URL");
+        return;
+    };
+    let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
+
+    let (ty, v) = probe(&db, "SELECT UNHEX('00FF') AS v").await;
+    assert_eq!(ty, "BINARY", "VARBINARY 必须落 Binary");
+    assert_eq!(v, Value::Bytes(vec![0x00, 0xff]), "改前被洗成 \"\\0\\ufffd\"");
+
+    let (ty, v) = probe(&db, "SELECT CAST(UNHEX('00FF') AS BINARY(4)) AS v").await;
+    assert_eq!(ty, "BINARY");
+    assert_eq!(v, Value::Bytes(vec![0x00, 0xff, 0x00, 0x00]), "定长 BINARY 的补零要留");
+
+    let (ty, v) = probe(&db, "SELECT b'1010' AS v").await;
+    assert_eq!(ty, "BINARY", "BIT 是位串，不是文本");
+    assert_eq!(v, Value::Bytes(vec![0x0a]));
+}
+
+#[tokio::test]
+async fn mysql_matrix_time_and_text() {
+    let Some(url) = mysql_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_MYSQL_URL");
+        return;
+    };
+    let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
+
+    let (_, v) = probe(&db, "SELECT CAST('2024-01-01 12:34:56.123456' AS DATETIME(6)) AS v").await;
+    assert_eq!(v, text("2024-01-01 12:34:56.123456"), "DATETIME(6) 微秒不许截断");
+
+    let (_, v) = probe(&db, "SELECT CAST('12:34:56.123456' AS TIME(6)) AS v").await;
+    assert_eq!(v, text("12:34:56.123456"));
+
+    let (_, v) = probe(&db, "SELECT CAST('2024-01-01' AS DATE) AS v").await;
+    assert_eq!(v, text("2024-01-01"));
+
+    // VARCHAR / CHAR / JSON 仍是文本（BLOB 判定的 charset 分支不许误伤文本列）
+    let (ty, v) = probe(&db, "SELECT CAST('abc' AS CHAR(10)) AS v").await;
+    assert_eq!(ty, "VARCHAR", "文本列不许被当成二进制列");
+    assert_eq!(v, text("abc"));
+
+    let (_, v) = probe(&db, "SELECT CAST('[1,2]' AS JSON) AS v").await;
+    assert_eq!(v, text("[1, 2]"));
+
+    let (ty, v) = probe(&db, "SELECT CAST(1.5 AS FLOAT) AS v").await;
+    assert_eq!(ty, "FLOAT64");
+    assert_eq!(v, Value::Float(1.5));
+
+    let (ty, v) = probe(&db, "SELECT CAST(2024 AS YEAR) AS v").await;
+    assert_eq!(ty, "INT64");
+    assert_eq!(v, Value::Int(2024));
+}
+
+// ======================== PostgreSQL 档 ========================
+
+#[tokio::test]
+async fn pg_matrix_numbers_keep_precision() {
+    let Some(url) = pg_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_PG_URL");
+        return;
+    };
+    let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
+
+    let (ty, v) = probe(&db, "SELECT 9223372036854775807::bigint AS v").await;
+    assert_eq!(ty, "INT64");
+    assert_eq!(v, Value::Int(i64::MAX));
+
+    // 60 位 NUMERIC：远超 i64 / f64，只有文本能保
+    let (ty, v) = probe(
+        &db,
+        "SELECT 123456789012345678901234567890123456789012345678901234567890::numeric AS v",
+    )
+    .await;
+    assert_eq!(ty, "VARCHAR");
+    assert_eq!(
+        v,
+        text("123456789012345678901234567890123456789012345678901234567890")
+    );
+
+    // DECIMAL(38,10) 的合法上界（10^28 内）
+    let (_, v) = probe(
+        &db,
+        "SELECT 1234567890123456789012345678.0123456789::numeric(38,10) AS v",
+    )
+    .await;
+    assert_eq!(v, text("1234567890123456789012345678.0123456789"), "scale 与 38 位整数全保");
+
+    let (ty, v) = probe(&db, "SELECT 1.5::float4 AS v").await;
+    assert_eq!(ty, "FLOAT32");
+    assert_eq!(v, Value::Float(1.5));
+
+    let (ty, v) = probe(&db, "SELECT 0.1::float8 AS v").await;
+    assert_eq!(ty, "FLOAT64");
+    assert_eq!(v, Value::Float(0.1));
+}
+
+#[tokio::test]
+async fn pg_matrix_time_family_and_binary() {
+    let Some(url) = pg_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_PG_URL");
+        return;
+    };
+    let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
+
+    let (_, v) = probe(&db, "SELECT '2024-01-01 12:34:56.123456'::timestamp AS v").await;
+    assert_eq!(v, text("2024-01-01 12:34:56.123456"), "PG 时间戳微秒 6 位");
+
+    let (_, v) = probe(&db, "SELECT '2024-01-01 12:34:56.123456+00'::timestamptz AS v").await;
+    assert_eq!(v, text("2024-01-01 12:34:56.123456+00"), "带时区必须保留偏移");
+
+    let (_, v) = probe(&db, "SELECT '2024-01-01'::date AS v").await;
+    assert_eq!(v, text("2024-01-01"));
+
+    let (_, v) = probe(&db, "SELECT '12:34:56.123456'::time AS v").await;
+    assert_eq!(v, text("12:34:56.123456"));
+
+    let (ty, v) = probe(&db, "SELECT '\\x00ff'::bytea AS v").await;
+    assert_eq!(ty, "BINARY");
+    assert_eq!(v, Value::Bytes(vec![0x00, 0xff]));
+}
+
+#[tokio::test]
+async fn pg_matrix_text_family_values() {
+    let Some(url) = pg_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_PG_URL");
+        return;
+    };
+    let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
+
+    let (_, v) = probe(&db, "SELECT '12345678-1234-1234-1234-123456789012'::uuid AS v").await;
+    assert_eq!(v, text("12345678-1234-1234-1234-123456789012"));
+
+    let (_, v) = probe(&db, "SELECT '{\"a\":1}'::jsonb AS v").await;
+    assert_eq!(v, text("{\"a\":1}"));
+
+    let (_, v) = probe(&db, "SELECT ARRAY[1,2,3]::int[] AS v").await;
+    assert_eq!(v, text("{1,2,3}"));
+
+    let (_, v) = probe(&db, "SELECT interval '1 day 2 hours' AS v").await;
+    assert_eq!(v, text("1 day 02:00:00"));
+
+    let (_, v) = probe(&db, "SELECT '192.168.1.1'::inet AS v").await;
+    assert_eq!(v, text("192.168.1.1"));
+
+    let (ty, v) = probe(&db, "SELECT true AS v").await;
+    assert_eq!(ty, "BOOLEAN");
+    assert_eq!(v, Value::Bool(true));
+}
+
+// ======================== 待修清单（已知丢值） ========================
+// 这三格真机实测是 `Null`：`postgres-types` 没有对应解码器，文本链也没试，
+// 于是「整列取不出值」。与「整列都是 SQL NULL」在出口层无法区分。
+// 修法（B4e-2）：照 `pg_wire` 的既有做法补 `timetz` / `money` / `bit` 的 wire 解码。
+#[ignore = "B4e-2 待补 PG timetz/money/bit 解码器"]
+#[tokio::test]
+async fn pg_known_gaps_timetz_money_bit() {
+    let Some(url) = pg_url() else {
+        eprintln!("跳过：未设置 RDS_TEST_PG_URL");
+        return;
+    };
+    let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
+
+    let (_, v) = probe(&db, "SELECT '12:34:56+08'::timetz AS v").await;
+    assert!(matches!(v, Value::Text(_)), "timetz 现在丢成 Null：{v:?}");
+
+    let (_, v) = probe(&db, "SELECT 12.34::money AS v").await;
+    assert!(matches!(v, Value::Text(_)), "money 现在丢成 Null：{v:?}");
+
+    let (_, v) = probe(&db, "SELECT B'1010' AS v").await;
+    assert!(matches!(v, Value::Text(_)), "bit 现在丢成 Null：{v:?}");
+}

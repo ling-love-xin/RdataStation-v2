@@ -406,6 +406,18 @@ async fn execute_writing(
 /// 必须看声明，不能只看行值：`mysql_async` 走文本协议时数值也以 `Value::Bytes` 回，
 /// 按值猜会把 `INT` / `DECIMAL` 全判成字符串（真机实证：`CAST(1 AS SIGNED)` 得
 /// `Utf8`），下游（洞察判型 / 结果区列类型 / 取样保型）跟着一起失真。
+///
+/// 【B4e 真机实测，三处改判】
+/// - `DECIMAL` 过去落 `Float64`：`DECIMAL(38,10)` 取回 `Float(1e28)`，38 位有效数字
+///   全部丢光。文本协议与二进制协议下 `mysql_async` 都把它解成**精确十进制字符串**
+///   （实测 `Bytes("1234…0123456789")`），所以落 `Utf8` 即保精度（类型降级，值不丢）。
+/// - `BIGINT UNSIGNED` 过去落 `Int64`：文本协议解析失败 → 静默 `Null`；
+///   二进制协议 `UInt(18446744073709551615)` → `as i64` → `-1`。两种协议两种失真。
+///   现在**按取值判越界**：列里只要有一个值装不进 i64，整列升 `Utf8`（20 位十进制保精度）；
+///   不越界的 `UNSIGNED` 列仍是 `Int64`（不能只看声明——`CAST(42 AS UNSIGNED)` 也是
+///   `LONGLONG + UNSIGNED_FLAG`，按声明升文本会把正常整数一起降级）。
+/// - `BLOB` / `VARBINARY` / `BIT` / `GEOMETRY` 过去落 `Utf8`：二进制被
+///   `from_utf8_lossy` 洗成 `"\0\ufffd"`（0xFF → U+FFFD），**不可逆**。现在落 `Binary`。
 fn declared_arrow_type(column: &mysql_async::Column) -> DataType {
     use mysql_async::consts::ColumnType;
     match column.column_type() {
@@ -416,18 +428,43 @@ fn declared_arrow_type(column: &mysql_async::Column) -> DataType {
         | ColumnType::MYSQL_TYPE_LONGLONG
         | ColumnType::MYSQL_TYPE_YEAR => DataType::Int64,
         ColumnType::MYSQL_TYPE_FLOAT | ColumnType::MYSQL_TYPE_DOUBLE => DataType::Float64,
-        // DECIMAL 不用 Arrow 的 Decimal128（精度/标度换算易错），先按浮点收，
-        // 保证「数值列」这一判断不丢；精度保真留待 DECIMAL 专用映射。
-        ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL => DataType::Float64,
+        // 值保真、类型降级：DECIMAL 的十进制文本原样保留（含 scale 尾零）。
+        ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL => DataType::Utf8,
+        // 二进制列：字节必须按字节取，不许当文本。
+        //
+        // 注意：`BLOB` 族（252/249/250/251）与 `STRING`/`VAR_STRING`（254/253）
+        // **同一组常量被文本列共用**（`TEXT` / `VARCHAR` / `CHAR` 也是这些类型），
+        // 协议里唯一的区分是字符集：二进制 collation id = 63。按类型名硬判会把
+        // 所有 VARCHAR 变成 BLOB，故必须看 `character_set()`。
+        ColumnType::MYSQL_TYPE_TINY_BLOB
+        | ColumnType::MYSQL_TYPE_BLOB
+        | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+        | ColumnType::MYSQL_TYPE_LONG_BLOB
+        | ColumnType::MYSQL_TYPE_STRING
+        | ColumnType::MYSQL_TYPE_VAR_STRING
+        | ColumnType::MYSQL_TYPE_VARCHAR => {
+            if column.character_set() == BINARY_CHARSET_ID {
+                DataType::Binary
+            } else {
+                DataType::Utf8
+            }
+        }
+        // 位串与几何：协议层无字符集，恒为字节。
+        ColumnType::MYSQL_TYPE_BIT | ColumnType::MYSQL_TYPE_GEOMETRY => DataType::Binary,
         _ => DataType::Utf8,
     }
 }
 
+/// MySQL 二进制字符集（binary collation）的 id。
+const BINARY_CHARSET_ID: u16 = 63;
+
 /// 取值成 `i64`：文本协议下数值以字节串回来，必须能解析。
+///
+/// `UInt` 不许 `as i64`（B4e 实测：`BIGINT UNSIGNED` 上限会变 `-1`）。
 fn value_as_i64(value: &mysql_async::Value) -> Option<i64> {
     match value {
         mysql_async::Value::Int(v) => Some(*v),
-        mysql_async::Value::UInt(v) => Some(*v as i64),
+        mysql_async::Value::UInt(v) => i64::try_from(*v).ok(),
         mysql_async::Value::Bytes(b) => std::str::from_utf8(b).ok()?.trim().parse().ok(),
         _ => None,
     }
@@ -453,7 +490,15 @@ fn detect_by_values(rows: &[mysql_async::Row], col_idx: usize) -> u8 {
         let row_rank = match &val {
             mysql_async::Value::NULL => 0,
             mysql_async::Value::Int(0) | mysql_async::Value::Int(1) if detected_rank < 1 => 1,
-            mysql_async::Value::Int(_) | mysql_async::Value::UInt(_) => 2,
+            mysql_async::Value::Int(_) => 2,
+            // 越界 u64 装不进 i64：按最宽类型收成文本（旧实现 `as i64` 会改值）。
+            mysql_async::Value::UInt(v) => {
+                if i64::try_from(*v).is_ok() {
+                    2
+                } else {
+                    5
+                }
+            }
             mysql_async::Value::Float(_) | mysql_async::Value::Double(_) => 3,
             mysql_async::Value::Bytes(b) => {
                 if std::str::from_utf8(b).is_ok() {
@@ -474,6 +519,25 @@ fn detect_by_values(rows: &[mysql_async::Row], col_idx: usize) -> u8 {
     detected_rank
 }
 
+/// 整数列里是否有装不进 `i64` 的值。
+///
+/// 文本协议下数值以 `Bytes` 回（`"18446744073709551615"`），二进制协议下是 `UInt`。
+/// 两者都要判：能按 `u64` 解析但按 `i64` 解析失败的，就是越界。
+fn column_overflows_i64(rows: &[mysql_async::Row], col_idx: usize) -> bool {
+    rows.iter().any(|row| match row.get::<mysql_async::Value, _>(col_idx) {
+        None | Some(mysql_async::Value::NULL) => false,
+        Some(mysql_async::Value::UInt(v)) => i64::try_from(v).is_err(),
+        Some(mysql_async::Value::Bytes(b)) => match std::str::from_utf8(&b) {
+            Ok(s) => {
+                let t = s.trim();
+                t.parse::<i64>().is_err() && t.parse::<u64>().is_ok()
+            }
+            Err(_) => false,
+        },
+        Some(_) => false,
+    })
+}
+
 /// 将 mysql_async Row 转换为 Arrow 批处理
 fn mysql_native_rows_to_arrow(
     columns: &[String],
@@ -492,7 +556,7 @@ fn mysql_native_rows_to_arrow(
         let mut binary_values: Vec<Option<Vec<u8>>> = Vec::with_capacity(num_rows);
 
         // 有列元数据就按声明类型走（权威）；没有才退回「遍历行值取最宽类型」
-        let effective_type = match meta.and_then(|meta| meta.get(col_idx)) {
+        let mut effective_type = match meta.and_then(|meta| meta.get(col_idx)) {
             Some(column) => declared_arrow_type(column),
             None => match detect_by_values(rows, col_idx) {
                 1 => DataType::Boolean,
@@ -502,6 +566,10 @@ fn mysql_native_rows_to_arrow(
                 _ => DataType::Utf8,
             },
         };
+        // 声明是整数、但取值越过 i64（BIGINT UNSIGNED 上限）：整列升文本保精度。
+        if effective_type == DataType::Int64 && column_overflows_i64(rows, col_idx) {
+            effective_type = DataType::Utf8;
+        }
 
         for row in rows {
             let val: mysql_async::Value = row.get(col_idx).unwrap_or(mysql_async::Value::NULL);
