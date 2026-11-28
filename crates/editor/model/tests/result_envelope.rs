@@ -1,8 +1,9 @@
 // 责任: editor-model 的 L1 单测（结果形态与回执信封：单元格、行宽校验、摘要、序列化）。
 
+use rds_editor_model::channel::ExecChannel;
 use rds_editor_model::result::{
-    CellValue, Column, Envelope, Outcome, ResultKind, RichData, RichOutput, Stream, StreamChunk,
-    TableData,
+    CellValue, Column, Envelope, ExecMeta, Outcome, Placement, ResultKind, RichData, RichOutput,
+    Stream, StreamChunk, TableData,
 };
 
 fn columns(names: &[(&str, &str)]) -> Vec<Column> {
@@ -153,6 +154,41 @@ fn the_persistable_piece_is_the_outcome_not_the_envelope() {
 
     let envelope = Envelope::new("doc-1", "h-1", Some(3), outcome);
     assert!(envelope.status_line().starts_with("2 行 × 2 列 · 3 ms"));
+}
+
+#[test]
+fn envelope_meta_defaults_are_the_safe_side_and_survive_the_trip() {
+    // 未给伴随信息：源库 / 替换 / 未绑定 / 不编影响行数 / 没有下一段
+    let bare = Envelope::new("doc-1", "h-1", Some(3), Outcome::Cancelled);
+    assert_eq!(bare.meta().sql, "");
+    assert_eq!(bare.meta().connection, None);
+    assert_eq!(bare.meta().channel, ExecChannel::Source);
+    assert_eq!(bare.meta().placement, Placement::Replace);
+    assert_eq!(bare.meta().affected_rows, None, "驱动没报就不能编 0");
+    assert!(!bare.meta().has_more);
+
+    // 带上之后逐字段读回（结果区 / 历史 / 状态栏都从这读）
+    let meta = ExecMeta {
+        sql: "update t set a = 1".to_string(),
+        connection: Some("prod-mysql".to_string()),
+        channel: ExecChannel::Accelerated,
+        placement: Placement::Append,
+        affected_rows: Some(3),
+        has_more: true,
+    };
+    let with = Envelope::new("doc-1", "h-2", Some(35), Outcome::Message("ok".into()))
+        .with_meta(meta.clone());
+    assert_eq!(with.meta(), &meta);
+    // 伴随信息不影响结果本体与状态行
+    assert_eq!(with.status_line(), "ok · 35 ms");
+    assert!(!with.is_failure());
+}
+
+#[test]
+fn placement_is_replace_by_default_and_every_variant_is_distinct() {
+    assert_eq!(Placement::default(), Placement::Replace, "第一次执行就是唯一一份");
+    assert_ne!(Placement::Replace, Placement::NewSet);
+    assert_ne!(Placement::NewSet, Placement::Append);
 }
 
 #[test]

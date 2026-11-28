@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::channel::ExecChannel;
 use crate::ids::DocumentId;
 
 /// 结果形态（面板按它选布局：网格 / 文本卡 / 富输出卡）
@@ -353,6 +354,42 @@ impl Outcome {
     }
 }
 
+/// 结果落位：同一次执行的多条结论怎么进结果槽（对齐 `result_panel::store::ResultPlacement`）
+///
+/// 为什么在 model 里也留一份：回执是模型层的产物，结果区是消费方；落位语义要随回执一起
+/// 过去，消费方不能自己猜"这条是替换还是新开"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Placement {
+    /// 替换当前选中的那一份（第一次执行时就是唯一一份）
+    #[default]
+    Replace,
+    /// 新开一份并切到它（「每次执行看新结果」）
+    NewSet,
+    /// 接在选中那份后面（取下一段）
+    Append,
+}
+
+/// 回执的伴随信息：结果本体之外，结果区 / 历史 / 状态栏要的那些
+///
+/// 为什么与 `Outcome` 并列而不是塞进 `Outcome`：同一次执行可能产出表格、也可能失败或取消，
+/// 而"在哪个连接、走哪个通道、执行的是哪句 SQL"对三种形态一样有用——它是**这次执行**的
+/// 属性，不是**结果内容**的属性。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExecMeta {
+    /// 实际执行的 SQL（结果集标题、历史、刷新重跑都读它；空串 = 调用方没给）
+    pub sql: String,
+    /// 走哪个连接（`None` = 未绑定，跟随当前活动连接）
+    pub connection: Option<String>,
+    /// 走到哪个通道（结果标签徽标 / 切通道后标灰）
+    pub channel: ExecChannel,
+    /// 这份结论怎么落位
+    pub placement: Placement,
+    /// 写语句的真实影响行数（驱动没报就是 `None`，界面不编 0）
+    pub affected_rows: Option<u32>,
+    /// 这一段拿满了（可能还有下一段；界面据此摆「取下一段」）
+    pub has_more: bool,
+}
+
 /// 回执信封：runtime 交给 ui 的最小单元
 ///
 /// 带 `document` / `handle`：同一次执行可能并发多条（笔记本连跑多个 cell），
@@ -366,6 +403,8 @@ pub struct Envelope {
     /// 跑完花了多久（驱动给不出就 `None`，不编 0）
     elapsed_ms: Option<u64>,
     outcome: Outcome,
+    /// 这次执行的伴随信息（SQL / 连接 / 通道 / 落位 / 影响行数 / 还有下一段）
+    meta: ExecMeta,
 }
 
 impl Envelope {
@@ -380,7 +419,20 @@ impl Envelope {
             handle: handle.into(),
             elapsed_ms,
             outcome,
+            // 未给伴随信息时按"默认档"（源库 / 替换 / 无连接 / 无影响行数 / 无下一段）
+            meta: ExecMeta::default(),
         }
+    }
+
+    /// 带上伴随信息（结果区 / 历史 / 状态栏要的那些）
+    pub fn with_meta(mut self, meta: ExecMeta) -> Self {
+        self.meta = meta;
+        self
+    }
+
+    /// 伴随信息（SQL / 连接 / 通道 / 落位 / 影响行数 / 还有下一段）
+    pub fn meta(&self) -> &ExecMeta {
+        &self.meta
     }
 
     pub fn document(&self) -> &DocumentId {
