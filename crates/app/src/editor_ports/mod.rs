@@ -17,6 +17,7 @@
 
 pub mod connections;
 pub mod env;
+pub mod exec;
 pub mod files;
 pub mod history;
 pub mod kernel;
@@ -26,6 +27,7 @@ pub mod sql;
 
 pub use connections::WorkbenchConnections;
 pub use env::WorkbenchEnv;
+pub use exec::{assemble_exec, WorkbenchExec, SCRIPT_TIMEOUT_MS};
 pub use files::DiskFiles;
 pub use history::WorkbenchHistory;
 pub use kernel::WorkbenchKernels;
@@ -44,10 +46,10 @@ use crate::editor_wiring::{Builder, Ports, Slot};
 /// 缺任何一口都返回缺失清单（`Builder::build` 的契约），调用方不需要 `unwrap`：
 /// 启动时拿它做自检并写日志，缺谁就报谁。
 ///
-/// 注意：这里只解决"端口从哪来"。执行通道是另一条：`ExecRuntime::new(Spawner)` +
-/// `ConnectionExecutor::new(Arc<dyn SqlGateway>, ExecChannel::Source)`，桥接实现见
-/// [`sql::WorkbenchSqlGateway`]。两者装配完，`EditorAdapter::new(ports, exec)` 才成立；
-/// 把 gateway 注入 `main.rs` 还差 `WorkbenchView::shared()` 读口。
+/// 注意：这里只解决"端口从哪来"。执行通道是另一条：`assemble_exec` 把
+/// `ConnectionExecutor`（内含 [`sql::WorkbenchSqlGateway`]）与 `ProcessBackend` 装进 `ExecRuntime`。
+/// 两者装配完，`EditorAdapter::new(ports, exec)` 才成立；把 gateway 注入 `main.rs`
+/// 还差 `WorkbenchView::shared()` 读口。
 pub fn assemble(shared: &Shared) -> Result<Ports, Vec<Slot>> {
     Builder::new()
         .connection(Arc::new(WorkbenchConnections::new(shared.clone())))

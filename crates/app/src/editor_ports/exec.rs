@@ -1,0 +1,80 @@
+// 责任: 执行通道的生产装配——一条专用 runtime 当 `Spawner`，把 `ConnectionExecutor`（接 `SqlGateway`）
+//       与 `ProcessBackend` 注册进 `ExecRuntime`；runtime 由本结构持有，保证 `Spawner` 的句柄不死。
+//
+// 为什么单独一条 runtime（而不是复用 `WorkbenchSqlGateway` 里那条）：`ConnectionExecutor::run` 的 future
+// 里是**同步**调用 `gateway.query`（契约如此），`query` 又要等引擎的 async 执行返回，于是这条 future
+// 会占住一个 worker 线程直到查询结束。如果两个用途共用同一条 runtime，并发到 `max_parallel` 时
+// 引擎自己的 async 任务就没有线程可用（互相等死）。分两条：本文件开 4 个 worker 专门"被占"，
+// 网关那条 2 个 worker 专门跑引擎 future。
+//
+// 并发口径与 worker 数对齐：`ExecRuntime` 默认 `DEFAULT_MAX_PARALLEL = 4`，这里也开 4 个 worker，
+// 保证"同时跑的每一格"都有一个线程等它——多开只是占内存，少开会把并行变成串行。
+//
+// 超时口径：Process 后端的单次硬超时沿用旧 crate 的脚本口径 `SCRIPT_TIMEOUT_MS = 60_000`
+//（`crates/editor/src/ports/editor_env.rs:73`），不在这里另编一个新数字。
+
+use std::sync::Arc;
+
+use editor_model::channel::ExecChannel;
+use editor_model::contract::exec::ExecService;
+use editor_model::contract::{BoxFuture, ContractError};
+use editor_model::session::BackendKind;
+use editor_runtime::exec::{ExecRuntime, Spawner, DEFAULT_MAX_PARALLEL};
+use editor_services::backend::ProcessBackend;
+use editor_services::sql::executor::{ConnectionExecutor, SqlGateway};
+
+/// 进程后端的单次硬超时（毫秒）——与旧 crate 脚本超时同值
+pub const SCRIPT_TIMEOUT_MS: u64 = 60_000;
+
+/// 装配好的执行通道：`service` 交给 `EditorAdapter`，`runtime` 自己拿着当保活句柄
+pub struct WorkbenchExec {
+    /// 保活：`Spawner` 捏的是这条 runtime 的 `Handle`，runtime 被 drop 后 spawn 会静默失败
+    _runtime: Arc<tokio::runtime::Runtime>,
+    exec: ExecRuntime,
+    service: Arc<dyn ExecService>,
+}
+
+impl WorkbenchExec {
+    /// 交给 `EditorAdapter::new(ports, exec)` 的那一半
+    pub fn service(&self) -> Arc<dyn ExecService> {
+        Arc::clone(&self.service)
+    }
+
+    /// 已注册的后端种类（启动自检：缺哪一种就在日志里说清楚）
+    pub fn registered(&self) -> Vec<BackendKind> {
+        self.exec.registered()
+    }
+}
+
+/// 装配一条执行通道
+///
+/// `channel` 是连接后端的**写源库门控档**（会话层决定的执行位置）；生产默认 `Source`。
+pub fn assemble_exec(
+    gateway: Arc<dyn SqlGateway>,
+    channel: ExecChannel,
+    process_timeout_ms: u64,
+) -> Result<WorkbenchExec, ContractError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(DEFAULT_MAX_PARALLEL)
+        .enable_all()
+        .thread_name("rds-editor-exec-rt")
+        .build()
+        .map_err(|error| ContractError::new(format!("执行 runtime 建不起来：{error}")))?;
+    let handle = runtime.handle().clone();
+    // `spawn` 而不是 `block_on`：`submit` 从 UI 线程调用时没有 tokio 上下文
+    let spawner: Arc<Spawner> = Arc::new(move |future: BoxFuture<'static, ()>| {
+        handle.spawn(future);
+    });
+
+    let exec = ExecRuntime::new(spawner)
+        .with_parallelism(DEFAULT_MAX_PARALLEL)
+        .with_backend(Arc::new(ConnectionExecutor::new(gateway, channel)))
+        .with_backend(Arc::new(ProcessBackend::new(process_timeout_ms)));
+
+    let service: Arc<dyn ExecService> = Arc::new(exec.clone());
+    Ok(WorkbenchExec {
+        _runtime: Arc::new(runtime),
+        exec,
+        service,
+    })
+}

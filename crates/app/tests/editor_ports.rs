@@ -556,3 +556,122 @@ fn sql_bridge_refuses_a_row_whose_width_does_not_match_the_columns() {
     let error = table(&result, false).expect_err("行宽不符要报错");
     assert!(error.message().contains('列') || error.message().contains("column"), "{}", error.message());
 }
+// ---- 执行通道 ---------------------------------------------------------------------------------
+
+/// 把 SQL 原文回声成单格表：能证明"请求里的代码确实走到了端口"，不需要真库
+struct EchoGateway;
+
+impl editor_services::sql::executor::SqlGateway for EchoGateway {
+    fn query(
+        &self,
+        conn_id: &str,
+        sql: &str,
+    ) -> Result<editor_model::result::TableData, editor_model::contract::ContractError> {
+        let table = editor_model::result::TableData::new(
+            vec![editor_model::result::Column::new("echo", "Text")],
+            vec![vec![editor_model::result::CellValue::Text(format!("{conn_id}|{sql}"))]],
+            false,
+        )
+        .map_err(|shape| editor_model::contract::ContractError::new(shape.to_string()))?;
+        Ok(table)
+    }
+}
+
+#[test]
+fn exec_channel_registers_connection_and_process_and_runs_one_query_end_to_end() {
+    use editor_model::channel::ExecChannel;
+    use editor_model::contract::exec::{ExecEvent, ExecRequest};
+    use editor_model::ids::{ConnRef, DocumentId};
+    use editor_model::lang::registry::SQL;
+    use editor_model::result::Outcome;
+    use editor_model::session::{BackendKind, ExecTarget};
+    use rds_app::editor_ports::exec::{assemble_exec, SCRIPT_TIMEOUT_MS};
+
+    let exec = assemble_exec(std::sync::Arc::new(EchoGateway), ExecChannel::Source, SCRIPT_TIMEOUT_MS)
+        .expect("执行通道要能装配");
+    // 装配自检：两类后端都得在（缺一类就是启动日志里的错）
+    assert_eq!(exec.registered(), vec![BackendKind::Connection, BackendKind::Process]);
+
+    let service = exec.service();
+    assert!(!service.is_busy(), "刚装配完不该有在跑的东西");
+
+    let request = ExecRequest::new(
+        DocumentId::new("doc-exec"),
+        "cell-1",
+        ExecTarget::Connection(ConnRef::new("conn-1")),
+        SQL,
+        "select 42",
+    );
+    let plan = service.submit(request).expect("第一次提交不该被拒");
+    assert!(plan.is_immediate(), "没有在跑的东西，应该是立即开跑");
+
+    // 真正的执行发生在另一条 runtime 的线程上：这里只能等事件
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let event = loop {
+        let mut events = service.drain();
+        if let Some(event) = events.pop() {
+            break event;
+        }
+        assert!(std::time::Instant::now() < deadline, "执行通道五秒内没有交回事件");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let ExecEvent::Finished { envelope, .. } = &event else {
+        panic!("期望 Finished，实际 {event:?}");
+    };
+    assert_eq!(envelope.document().as_str(), "doc-exec");
+    assert_eq!(envelope.handle(), "cell-1");
+    match envelope.outcome() {
+        Outcome::Table(table) => {
+            assert_eq!(table.columns()[0].name(), "echo");
+            // 连接 id 与代码都原样传到了端口，没有被中间层改写
+            assert_eq!(
+                table.rows()[0][0],
+                editor_model::result::CellValue::Text("conn-1|select 42".to_string())
+            );
+        }
+        other => panic!("期望表格，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn exec_channel_reports_the_write_refusal_when_the_channel_does_not_allow_source_writes() {
+    use editor_model::channel::ExecChannel;
+    use editor_model::contract::exec::ExecRequest;
+    use editor_model::ids::{ConnRef, DocumentId};
+    use editor_model::lang::registry::SQL;
+    use editor_model::result::Outcome;
+    use editor_model::session::ExecTarget;
+    use rds_app::editor_ports::exec::{assemble_exec, SCRIPT_TIMEOUT_MS};
+
+    let exec = assemble_exec(std::sync::Arc::new(EchoGateway), ExecChannel::Accelerated, SCRIPT_TIMEOUT_MS)
+        .expect("执行通道要能装配");
+    let service = exec.service();
+    let request = ExecRequest::new(
+        DocumentId::new("doc-exec"),
+        "cell-2",
+        ExecTarget::Connection(ConnRef::new("conn-1")),
+        SQL,
+        "delete from t",
+    );
+    service.submit(request).expect("通道闸是执行期的判断，不是提交期的");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let event = loop {
+        let mut events = service.drain();
+        if let Some(event) = events.pop() {
+            break event;
+        }
+        assert!(std::time::Instant::now() < deadline, "执行通道五秒内没有交回事件");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let editor_model::contract::exec::ExecEvent::Finished { envelope, .. } = &event else {
+        panic!("期望 Finished，实际 {event:?}");
+    };
+    // 加速档不许写源库：端口根本没被调到，原因就是通道闸那句话
+    match envelope.outcome() {
+        Outcome::Error(message) => {
+            assert_eq!(message, &ExecChannel::Accelerated.write_refusal_reason().to_string())
+        }
+        other => panic!("期望错误，实际 {other:?}"),
+    }
+}
