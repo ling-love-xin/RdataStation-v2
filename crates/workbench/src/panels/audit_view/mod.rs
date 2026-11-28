@@ -246,6 +246,21 @@ impl AuditView {
         }
     }
 
+    /// 本页 → 剪贴板（CSV）。空页不写剪贴板：那会把上一次复制的内容留着，
+    /// 用户以为"复制成功了"。
+    fn copy_page_csv(&mut self, cx: &mut Context<Self>) {
+        let csv = self.state.page_csv();
+        if csv.is_empty() {
+            *self.shared.notice.borrow_mut() = Some(tr("本页没有审计事件可复制").to_string());
+            cx.notify();
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(csv));
+        let rows = self.state.data().rows.len();
+        *self.shared.notice.borrow_mut() = Some(format!("已复制本页 {rows} 条（CSV）"));
+        cx.notify();
+    }
+
     fn next_page(&mut self, cx: &mut Context<Self>) {
         if self.state.next_page(self.port.as_ref()) {
             cx.notify();
@@ -354,6 +369,17 @@ impl Render for AuditView {
                     .label(tr("刷新"))
                     .on_click(move |_, _window, app| {
                         entity.update(app, |view, cx| view.refresh(cx));
+                    })
+            })
+            .child({
+                let entity = cx.entity();
+                Button::new("audit-copy-csv")
+                    .ghost()
+                    .small()
+                    .debug_selector(|| "audit-copy-csv".to_string())
+                    .label(tr("复制本页"))
+                    .on_click(move |_, _window, app| {
+                        entity.update(app, |view, cx| view.copy_page_csv(cx));
                     })
             });
 

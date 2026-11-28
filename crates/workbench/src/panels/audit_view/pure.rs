@@ -107,6 +107,18 @@ pub fn event_line(event: &AuditEventView) -> String {
     parts.join("  ")
 }
 
+/// 一个 CSV 字段（RFC 4180）：只在**真的会破坏形状**的字符上包裹
+/// （逗号 / 双引号 / CR / LF），内部引号双写。
+///
+/// 与 `shared::string::tsv_cell` 同一取舍：不无谓加引号——
+/// 粘进 Excel 后每一格都带引号要人工再擦一遍。
+pub fn csv_field(field: &str) -> String {
+    if !field.contains([',', '"', '\n', '\r']) {
+        return field.to_string();
+    }
+    format!("\"{}\"", field.replace('"', "\"\""))
+}
+
 /// 按**字符**截断（不切在多字节中间），超长加省略号
 pub fn trim_chars(text: &str, max: usize) -> String {
     let trimmed = text.trim();
@@ -497,6 +509,30 @@ impl AuditState {
     /// 当前展开的行（`None` = 都不展开）
     pub fn expanded(&self) -> Option<usize> {
         self.expanded.filter(|i| *i < self.data.rows.len())
+    }
+
+    /// 本页导成 CSV（复制到剪贴板用；空页给空串，调用方据此提示"没有可复制的行"）
+    ///
+    /// 为什么带绝对行号：翻到第 3 页时"1、2、3"会被读成第 1 页的行号。
+    /// 为什么用明细而不是截断摘要：审计留档要的是整条 SQL / 整段原因。
+    pub fn page_csv(&self) -> String {
+        if self.data.rows.is_empty() {
+            return String::new();
+        }
+        let first = (self.page.max(1) - 1) * self.page_size;
+        let mut out = String::from("序号,摘要,连接,明细\r\n");
+        for (i, row) in self.data.rows.iter().enumerate() {
+            let row_no = u64::from(first) + i as u64 + 1;
+            out.push_str(&csv_field(&row_no.to_string()));
+            out.push(',');
+            out.push_str(&csv_field(&row.text));
+            out.push(',');
+            out.push_str(&csv_field(row.conn.as_deref().unwrap_or("")));
+            out.push(',');
+            out.push_str(&csv_field(&row.detail));
+            out.push_str("\r\n");
+        }
+        out
     }
 
     /// 展开行的完整明细（语句审计这里是整条 SQL，不截断）
@@ -1245,6 +1281,52 @@ mod tests {
         for floor in LevelFloor::ALL {
             assert_eq!(LevelFloor::from_label(floor.label()), Some(floor));
         }
+    }
+
+    /// CSV：只在真会破坏形状的字符上包裹；行号必须是**绝对页行号**；
+    /// 明细不截断（留档要整条 SQL）；空页给空串（调用方据此提示）。
+    #[test]
+    fn page_csv_quotes_only_shape_breaking_fields_and_numbers_rows_across_pages() {
+        // 第 1 页 2 行 → 翻到第 2 页（每页 50 行，所以第 2 页首行是 51）
+        let mut first = rows_page(&[("a", "da"), ("b", "db")], 3);
+        first.total_pages = 2;
+        let mut second = rows_page(&[("c", "dc"), ("e", "de")], 3);
+        second.page = 2;
+        second.total_pages = 2;
+        let port = FakePort::new(vec![Ok(first), Ok(second)]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.next_page(&port));
+
+        // 换一条带逗号 / 引号 / 换行的明细，直接看编码结果
+        state.data.rows[0].text = "[denied] SELECT a, b".to_string();
+        state.data.rows[0].detail = "SELECT \"x\"\nFROM t".to_string();
+        state.data.rows[0].conn = None;
+        let csv = state.page_csv();
+        // 末尾的 CRLF 会切出一个空元素：先去掉再切（"每行都以 CRLF 结束"单独断言）
+        let lines: Vec<&str> = csv.trim_end_matches("\r\n").split("\r\n").collect();
+        assert_eq!(lines.len(), 3, "表头 + 两行数据：{csv}");
+        assert_eq!(lines[0], "序号,摘要,连接,明细");
+        assert_eq!(
+            lines[1], "51,\"[denied] SELECT a, b\",,\"SELECT \"\"x\"\"\nFROM t\"",
+            "逗号要包、内部引号双写、NULL 连接留空格"
+        );
+        assert_eq!(lines[2], "52,e,,de", "没有连接的格子留空（不是写 NULL）");
+        assert!(csv.ends_with("\r\n"), "每行都以 CRLF 结束（Excel 友好）");
+
+        // 空页：给空串，而不是只有表头（否则"复制了 0 行"看起来像成功）
+        let empty = rows_page(&[], 0);
+        let port = FakePort::new(vec![Ok(empty)]);
+        let mut blank = AuditState::default();
+        blank.refresh(&port);
+        assert_eq!(blank.page_csv(), "");
+
+        // 编码器自身的边界
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("l1\nl2"), "\"l1\nl2\"");
+        assert_eq!(csv_field(""), "");
     }
 
     #[test]
