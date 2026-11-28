@@ -39,6 +39,8 @@ B 线（取数）        B1 类型+能力位 → B2 取数策略 → B3 三档�
                                     │                              │
 C 线（连接/驱动）    C1 静默降级 → C2 凭据接线 → C3 插件 TLS → C4 Endpoint → C5 正交层 → C6 审计 → C7 驱动边界
                                      │                          │
+S 线（会话共享，插在 C5 之前）  S1 会话身份键 → S2 租约结构（行为等价）→ S3 共享+引用计数 → S4 空闲回收 → S5 插件桥接线 → S6 共享审计
+                                     │
 D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 运行时能力位
 ```
 
@@ -49,6 +51,8 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 | **G2** | A3 + B5 完成 | 允许 B7（边取边落）与 B8（退役旧路径） |
 | **G3** | C2 + C3 完成 | 允许 C4（`Endpoint` 一次改签名） |
 | **G4** | C4 + C5 完成 | 允许 C6（审计要能看见层） |
+| **G5** | S3（会话共享 + 引用计数）完成 | 允许 C5（`Forward` 层要挂在稳定的会话注册表上，不能在即将被重写的 `TunnelRegistry` 上建层） |
+| **G6** | S2 完成 | 允许 S3/S5（租约结构定形前不许接插件桥） |
 
 > 顺序硬约束：**B6 必须晚于 B4**（否则失真被固化进新架构）；**B7 必须晚于 A4**（否则"边取边落"撞单连接）；**B8 必须晚于 B5**（否则退役后没有替代路径）。
 
@@ -92,6 +96,47 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 | **C7** | 驱动边界收口：4 个内置=**编译期依赖冻结**；插件准入四条（`ConnectCaps`+`FetchCaps` 表态、类型矩阵、取消探针、可复现用例）；驱动管理入口（安装/更新/回滚） | `loader.rs:103-110`、`manager.rs`、`connection_dialog/driver_service.rs:50` | 新增驱动不改内核 Cargo.toml；插件驱动版本变化后能力位失效重算 | M–L |
 
 **C2 的关键认知**（写进实现注释）：协议面早就存在——`sidecar/host.rs:38-42` 的 `SecretRef` 引用制、`:55` 的 `host.secret.resolve`、`:84` 的 `secrets.read` 权限闸；缺的只是 `host_provider.rs` 里那一个 `Unsupported`。**不要重造通道**。
+
+## 6A. 主线 S · 会话共享与复用（插在 C5 之前）
+
+**为什么单列一条线**：配置层的复用已经存在——`NetResource(id)` ← `NetChain(hops)` ← `DataSourceConfig.network_config_id`
+（`crates/connection/src/model.rs:77`、`connection_dialog/src/services/connection_service/network.rs:130-147` 的 `two_layer_lookup`、
+`resolve_network_method_with_project` 运行时解析）。缺的是**运行时**：`TunnelRegistry` 是 `HashMap<conn_id, Vec<TunnelGuard>>`
+（`connection/src/chain.rs:26-28`），`TunnelGuard` 是所有权式（`connector/mod.rs:71-82`，drop 即关），
+`SshTunnelConnector` 每连接新建一条 russh 会话 → **N 个连接 = N 条 SSH 会话**。
+插件侧的申请通道也已设计好（`sidecar/host.rs:335-365` 的 `SshOpenTunnelParams{ssh_connection_id, remote_host, remote_port, local_port, idle_secs}`
++ 权限 `host.ssh_tunnel`），只是 `DefaultHostProvider::ssh_open_tunnel` 返回 `Unsupported`（`host.rs:458-466`）。
+
+对齐结论：**共享键必须能从配置 id 反解**（插件手里只有 id）；**凭据指纹必须进键**（不同凭据绝不共享会话）；
+**本地端口一旦分配不再变**（listener 常驻、后端通道热替换，这样会话失效重连时 `Endpoint.dial` 不变）。
+
+| 刀 | 内容 | 改哪里 | 验收 | 规模 |
+|---|---|---|---|---|
+| **S1** | 会话身份键：`SessionKey` + `auth_fingerprint`（规范化：kind/host/port/username/凭据指纹/host_key_check），纯函数不改行为 | 新 `connection/src/session_key.rs` | 同资源同凭据 → 同键；换凭据/端口/`host_key_check` → 不同键；同 host 不同 `auth_config_id` 必须不同键 | S |
+| **S2** | 租约结构：`ShareableSession{key, handle, forwards, refs}` / `ForwardLease{local_port, guard, refs}` / `Lease`（RAII）；`TunnelRegistry` 改双层表（`conn_id → Lease` 一对一，**不共享**，行为等价） | `connection/src/chain.rs:26-79`、`connector/{mod,ssh}.rs` | 现有 16 个集成靶 + `chain.rs` 5 条测试全绿，行为零差异；`take()`/`count()`/`clear()` 签名不变 | M |
+| **S3** | 开共享 + 引用计数：同 `SessionKey` 只建一条 SSH；`refs` 归零才关会话；`ForwardKey(remote_host,remote_port)` 同目标复用一个本地端口 | `chain.rs`、`connector/ssh.rs:142` 起 | 两条连接同 key → 会话数 1、`refs=2`；关一条 → 会话在；关两条 → 会话关；两条连接同 key 的 `local_port` 相同 | M |
+| **S4** | 空闲回收：后台 reaper（60s 一跳），`refs==0 && idle > idle_secs` 才关；连接级租约不参与回收 | `chain.rs`、`plugin/src/sidecar/host.rs:355` 的默认值 | `idle_secs=1` → 释放后 2s 内会话被回收；仍被持有 → 不回收 | S |
+| **S5** | 插件桥接线：`DefaultHostProvider::ssh_open_tunnel` → 解析 `NetResource`（kind=ssh）→ `acquire_session` + `acquire_forward` → 返回 `session_ref`/`local_port`；凭据不出宿主 | `plugin/src/sidecar/host_provider.rs:73` 起 | 合法 id → 返回端口；未知 id → `Rejected`；无 `host.ssh_tunnel` → `PermissionDenied`；插件拿不到任何凭据字段 | M |
+| **S6** | 共享审计：`acquire/reuse/release/failover` 四事件（谁借了哪条会话、复用了几次），为 C6 消费 | `chain.rs` + `policy_guard.rs` 审计通道 | 每开关独立可关；驱动漏报率为 0 | S |
+
+**S 线的三条硬约束**：
+
+1. **不许把共享做进 `ConnectionMethod`**。共享是执行策略，不是配置语义；配置仍是"一条连接一份 `ConnectionMethod`"。
+2. **端口稳定性优先于会话复用率**。宁可少复用一条会话，也不许为了复用而让已连的库换端口（换端口 = URL 变 = 上层重算）。
+3. **`auth_fingerprint` 缺失时必须独占**（算不出指纹就退化为"每连接一条"，不得猜）。
+
+**与 DBeaver 的差异（实现依据，不是评价）**：
+
+| 维度 | DBeaver | 本方案 |
+|---|---|---|
+| 共享键 | `SSHHostConfiguration`（值，auth 参与 equals，`AbstractSessionController.java:49/219-224`） | `SessionKey`（资源 id 反解 + 凭据指纹） |
+| 转发复用 | `(local,remote)` + `usages` 计数（`:411-415/484-495`） | `(remote_host,remote_port)` + `refs` |
+| 配置复用 | `DBWNetworkProfile` 内联 handler 列表（`DBWNetworkProfile.java:61`） | 资源 → 链 → 连接三层引用（已有） |
+| 跨进程复用 | 无（同 JVM） | `host.ssh.open_tunnel`（sidecar 只拿端口） |
+| 凭据可见性 | 进程内共享 | 插件只见 `local_port` |
+| 端口稳定性 | `invalidate` 时换端口（`:288-296`） | listener 常驻，后端通道热替换 |
+
+**已知风险（写进 S3 的实现注释）**：会话共享是单点——一条 SSH 断，N 个连接同时断。缓解：会话级健康检查 + 整组重连 + S6 审计可见"谁在共用"。
 
 ## 7. 主线 D · 产品补齐（最后做，含产品决策）
 
@@ -196,4 +241,6 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 > G2 门（A3 + B5 完成）**已满足**，B7（边取边落）/B8（`window_sql` 退役）可以开工；G1 门（B4）名义满足，B6 可开工。
 
 **C2 拆两半的原因（外部门）**：`session.open` 的 `params` 由 `sidecar/factory.rs:113` 的 `serde_json::to_value(&config)` 生成，`DriverConnectionConfig.password` 必然在里面。插件驱动装在 `.rds/plugins/<package_id>`，源码不在本仓库（Oracle / SQL Server / JDBC / ODBC 已存档），**从这里移除明文会让存量驱动当场连不上**。所以 C2a 先把通道打通并留审计，C2b（`session.open` 双轨：`secret_ref` + 明文并存一个版本，插件侧改用 `resolve` 后再删明文）必须等插件侧同步。G3 门仍以 C2b + C3 计。
+
+**S 线进度**：§6A 已落盘（计划层），代码从 **S1** 开始。S1 之前不碰 `TunnelRegistry`，因为 S2 会成为 C5 的底座（见 G5 门）。
 
