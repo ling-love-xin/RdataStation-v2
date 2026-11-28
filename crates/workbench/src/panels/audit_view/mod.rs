@@ -25,8 +25,7 @@ use super::Shared;
 
 mod pure;
 pub use pure::{
-    event_line, page_label, AuditPageView, AuditPort, AuditRequest, AuditRowView, AuditState,
-    BucketTab,
+    event_line, AuditPageView, AuditPort, AuditRequest, AuditRowView, AuditState, BucketTab,
 };
 
 /// 真端口：`load_audit` → `AuditPageView`
@@ -56,6 +55,11 @@ impl AuditPort for EngineAuditPort {
             total_pages: page.total_pages,
         })
     }
+
+    fn version(&self) -> Option<usize> {
+        // 已落库批次数：不查库、不加锁（`AtomicUsize` 读一次）
+        engine::services::audit_read::version()
+    }
 }
 
 fn block_on<F>(future: F) -> Result<engine::services::audit_read::AuditPage, String>
@@ -76,11 +80,18 @@ where
 pub struct AuditView {
     state: AuditState,
     port: Rc<dyn AuditPort>,
+    /// 版本轮询泵（1 s 一拍；面板还活着就一直在）
+    pump: Option<Task<()>>,
 }
+
+/// 轮询节拍：日志消费是"每 100 条或每 1 秒"批量提交，1 s 正好对齐一拍。
+const PUMP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1000);
 
 impl AuditView {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::with_port(Rc::new(EngineAuditPort), cx)
+        let mut view = Self::with_port(Rc::new(EngineAuditPort), cx);
+        view.ensure_pump(cx);
+        view
     }
 
     /// 换端口（测试用：不碰真实审计库）
@@ -88,7 +99,35 @@ impl AuditView {
         let mut state = AuditState::default();
         state.refresh(port.as_ref());
         cx.notify();
-        Self { state, port }
+        Self {
+            state,
+            port,
+            pump: None,
+        }
+    }
+
+    /// 起版本轮询（构造时一次）：数据源版本变了才重读，没变什么都不做
+    fn ensure_pump(&mut self, cx: &mut Context<Self>) {
+        if self.pump.is_some() {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let executor = cx.background_executor().clone();
+        self.pump = Some(cx.spawn(async move |_this, cx| {
+            loop {
+                executor.timer(PUMP_INTERVAL).await;
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        if this.state.poll(this.port.as_ref()) {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    return;
+                }
+            }
+        }));
     }
 
     fn select_bucket(&mut self, bucket: BucketTab, cx: &mut Context<Self>) {
@@ -184,12 +223,7 @@ impl Render for AuditView {
                     .text_xs()
                     .text_color(muted)
                     .text_ellipsis()
-                    .child(SharedString::from(page_label(
-                        self.state.data().total,
-                        self.state.page(),
-                        self.state.data().total_pages,
-                        self.state.page_size(),
-                    ))),
+                    .child(SharedString::from(self.state.pager_text())),
             )
             .child({
                 let entity = cx.entity();

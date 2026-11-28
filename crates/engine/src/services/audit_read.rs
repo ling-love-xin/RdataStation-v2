@@ -247,6 +247,15 @@ pub async fn load_audit(query: &AuditQuery) -> Result<AuditPage, String> {
     Ok(from_log_page(page))
 }
 
+/// 审计库的版本号：已成功落库的批次数（`LogStore::flush_count`）。
+///
+/// 为什么需要它：日志消费是"每 100 条或每 1 秒"批量提交，界面上刚发生的动作
+/// 要最多 1 秒才进得了库。面板靠它判断"要不要重读"（而不是每帧盲查 SQLite）。
+/// 未初始化 → `None`（调用方按"无从判断"处理，不得当成 0——那会永远认为"没变化"）。
+pub fn version() -> Option<usize> {
+    rds_store::logging::get_log_store().map(|store| store.flush_count())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +419,15 @@ mod tests {
         assert_eq!(page.events.len(), 2);
         assert_eq!(page.alerts().count(), 1);
         assert_eq!(page.alerts().next().unwrap().event, "denied");
+    }
+
+    /// 审计库没接线（单测进程就是这种状态）→ 版本无从判断，必须是 `None`
+    /// 而不是 `Some(0)`：`Some(0)` 会让面板永远认为"没变化"，新事件永远不出现。
+    #[test]
+    fn version_is_unknown_when_the_audit_store_is_not_initialised() {
+        assert!(
+            version().is_none(),
+            "未接线的审计库不能冒充「已有 0 批落库」"
+        );
     }
 }

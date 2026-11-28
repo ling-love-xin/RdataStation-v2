@@ -58,6 +58,14 @@ impl LogStore {
         self.flush_batch(records).await
     }
 
+    /// 已成功提交的批次数（自本进程打开库以来单调递增）。
+    ///
+    /// 消费方把它当**廉价版本号**：变了说明库里有新记录落定（不必重查）。
+    /// 只计成功批次——写失败进重试队列时不加，避免"看起来有新数据其实没写进去"。
+    pub fn flush_count(&self) -> usize {
+        self.flush_count.load(Ordering::Relaxed)
+    }
+
     /// 批量写入日志记录到 SQLite（带事务包裹）
     async fn flush_batch(&self, records: &[LogRecord]) -> Result<(), CoreError> {
         if records.is_empty() {

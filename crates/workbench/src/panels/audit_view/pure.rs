@@ -143,6 +143,11 @@ pub struct AuditPageView {
 /// 读一页审计（端口：真实现走引擎 `load_audit`，测试注入内存实现）
 pub trait AuditPort {
     fn load(&self, request: &AuditRequest) -> Result<AuditPageView, String>;
+
+    /// 数据源版本（已成功落库的批次数）；`None` = 无从判断（审计库未初始化）。
+    ///
+    /// 日志是"每 100 条或每 1 秒"批量提交的，所以这一版**只看单调整数**，不查库。
+    fn version(&self) -> Option<usize>;
 }
 
 /// 面板持有的那一页状态：切桶 / 翻页 / 刷新都只在 `audit.sql|conn|tunnel_audit` 上读，
@@ -155,6 +160,10 @@ pub struct AuditState {
     data: AuditPageView,
     /// 加载失败的真实原因（显示在列表位置，不是一句“无数据”）
     error: Option<String>,
+    /// 上次成功读盘时的数据源版本（`None` = 读的时候还无从判断）
+    loaded_version: Option<usize>,
+    /// 版本变了、但用户正在翻旧页：新事件已落库，给提示不抢页面
+    pending_new: bool,
 }
 
 impl Default for AuditState {
@@ -165,6 +174,8 @@ impl Default for AuditState {
             page_size: PAGE_SIZE,
             data: AuditPageView::default(),
             error: None,
+            loaded_version: None,
+            pending_new: false,
         }
     }
 }
@@ -182,20 +193,58 @@ impl AuditState {
     /// 按当前桶/页重读一页；返回 `true` 表示状态变了（调用方据此 `notify`）
     pub fn refresh(&mut self, port: &dyn AuditPort) -> bool {
         let request = self.request();
+        // 版本要在**读之前**取：读与取版本之间落库的新批次，下一拍还会被发现
+        let version = port.version();
         match port.load(&request) {
             Ok(page) => {
                 self.error = None;
                 // 页码以引擎回来的夹取值为准（与 `LogQuery` 的 clamp 同口径）
                 self.page = page.page.max(1);
                 self.data = page;
+                self.loaded_version = version;
+                self.pending_new = false;
                 true
             }
             Err(reason) => {
                 self.error = Some(reason);
                 // 失败不留上一页旧数据：否则“读失败”会看起来像“还有数据”
                 self.data = AuditPageView::default();
+                // 失败不记版本：下一拍仍会重试，不会把"没读成"当成"已是最新"
+                self.pending_new = false;
                 true
             }
+        }
+    }
+
+    /// 轮询一拍：数据源版本变了才行动（`false` = 什么都没变，调用方不必重绘）
+    ///
+    /// 规则：在看第 1 页（或空页）就悄悄重读（新事件本来就在最前面）；
+    /// 在翻旧页则**只置提示**——把用户正在看的第 3 页换成第 1 页是抢页面。
+    pub fn poll(&mut self, port: &dyn AuditPort) -> bool {
+        let version = port.version();
+        if version == self.loaded_version {
+            return false;
+        }
+        if self.page <= 1 {
+            return self.refresh(port);
+        }
+        self.loaded_version = version;
+        self.pending_new = true;
+        true
+    }
+
+    /// 分页行文案（翻旧页且已有新事件时带一句提示）
+    pub fn pager_text(&self) -> String {
+        let base = page_label(
+            self.data.total,
+            self.page,
+            self.data.total_pages,
+            self.page_size,
+        );
+        if self.pending_new {
+            format!("{base} · 有新事件（刷新查看）")
+        } else {
+            base
         }
     }
 
@@ -281,6 +330,7 @@ mod tests {
     struct FakePort {
         replies: RefCell<Vec<Result<AuditPageView, String>>>,
         seen: RefCell<Vec<AuditRequest>>,
+        version: std::cell::Cell<Option<usize>>,
     }
 
     impl FakePort {
@@ -288,7 +338,19 @@ mod tests {
             Self {
                 replies: RefCell::new(replies),
                 seen: RefCell::new(Vec::new()),
+                version: std::cell::Cell::new(None),
             }
+        }
+
+        fn with_version(replies: Vec<Result<AuditPageView, String>>, version: usize) -> Self {
+            let port = Self::new(replies);
+            port.version.set(Some(version));
+            port
+        }
+
+        fn bump(&self) {
+            let next = self.version.get().unwrap_or(0) + 1;
+            self.version.set(Some(next));
         }
     }
 
@@ -300,6 +362,10 @@ mod tests {
                 return Ok(AuditPageView::default());
             }
             replies.remove(0)
+        }
+
+        fn version(&self) -> Option<usize> {
+            self.version.get()
         }
     }
 
@@ -454,10 +520,10 @@ mod tests {
 
     #[test]
     fn a_later_success_clears_the_previous_error() {
-        let port = FakePort::new(vec![
-            Err("审计库未初始化".to_string()),
-            Ok(page(3, 1, 1)),
-        ]);
+        let port = FakePort::with_version(
+            vec![Err("审计库未初始化".to_string()), Ok(page(3, 1, 1))],
+            1,
+        );
         let mut state = AuditState::default();
         state.refresh(&port);
         assert!(state.error().is_some());
@@ -468,5 +534,92 @@ mod tests {
             "重试成功后旧错误必须消失，否则面板永远像坏的"
         );
         assert_eq!(state.data().total, 3);
+    }
+
+    // ---- 版本轮询（C6g）：写入 1s 批量落库，面板必须自己能长出新事件 ----
+
+    #[test]
+    fn poll_does_nothing_while_the_version_is_unchanged() {
+        let port = FakePort::with_version(vec![Ok(page(120, 1, 3))], 7);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert_eq!(port.seen.borrow().len(), 1);
+        // 版本没动：一拍空转，不重查库
+        assert!(!state.poll(&port));
+        assert!(!state.poll(&port));
+        assert_eq!(port.seen.borrow().len(), 1, "版本没变就不许重读");
+    }
+
+    #[test]
+    fn poll_on_the_first_page_reloads_in_place_without_jumping() {
+        let port = FakePort::with_version(vec![Ok(page(120, 1, 3)), Ok(page(121, 1, 3))], 7);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        port.bump(); // 新事件落库
+        assert!(state.poll(&port));
+        assert_eq!(port.seen.borrow().len(), 2);
+        assert_eq!(state.page(), 1, "在看第 1 页：原地重读，页码不动");
+        assert_eq!(state.data().total, 121, "新事件必须真的出现在页面上");
+        assert!(!state.pending_new);
+    }
+
+    #[test]
+    fn poll_on_an_old_page_only_hints_and_never_steals_the_page() {
+        let port = FakePort::with_version(vec![Ok(page(120, 1, 3)), Ok(page(120, 2, 3))], 7);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.next_page(&port));
+        assert_eq!(state.page(), 2);
+        port.bump();
+        assert!(state.poll(&port));
+        // 用户正在看第 2 页：不抢页面，只记一笔"有新事件"
+        assert_eq!(port.seen.borrow().len(), 2, "翻旧页时不许偷偷重读");
+        assert_eq!(state.page(), 2);
+        assert!(state.pending_new);
+        assert!(
+            state.pager_text().contains("有新事件"),
+            "提示必须出现在分页行，否则用户永远不知道有新条目"
+        );
+    }
+
+    #[test]
+    fn manual_refresh_clears_the_new_event_hint() {
+        let port = FakePort::with_version(
+            vec![Ok(page(120, 1, 3)), Ok(page(120, 2, 3)), Ok(page(121, 2, 3))],
+            7,
+        );
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        state.next_page(&port);
+        port.bump();
+        state.poll(&port);
+        assert!(state.pending_new);
+        // 用户点刷新：读当前页，提示清掉（新数据已经看得见了）
+        state.refresh(&port);
+        assert!(!state.pending_new);
+        assert!(!state.pager_text().contains("有新事件"));
+        assert_eq!(state.data().total, 121);
+    }
+
+    #[test]
+    fn failed_read_does_not_record_the_version_so_the_next_tick_retries() {
+        let port = FakePort::with_version(vec![Err("审计库未初始化".to_string())], 7);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.error().is_some());
+        // 读失败没记版本：同一版本下一拍仍会尝试（否则库晚一点就绪就永远读不到）
+        assert!(state.poll(&port));
+        assert_eq!(port.seen.borrow().len(), 2);
+    }
+
+    #[test]
+    fn unknown_version_means_no_version_signal_at_all() {
+        // 审计库未接线：版本恒为 None，轮询必须空转（不能把 None 当"变了"每拍重查）
+        let port = FakePort::new(vec![Err("审计库未初始化".to_string())]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(!state.poll(&port), "None == None 视为没有版本信号");
+        assert!(!state.poll(&port));
+        assert_eq!(port.seen.borrow().len(), 1);
     }
 }
