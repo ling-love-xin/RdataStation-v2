@@ -53,6 +53,7 @@ pub trait EditorGateway {
     fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App);
     fn focus(&self, key: &DocKey, cx: &mut App);
     fn reveal(&self, key: &DocKey, line: usize, column: usize, window: &mut Window, cx: &mut App) -> Result<(), String>;
+    fn save_as(&self, key: &DocKey, path: &Path, cx: &mut App) -> Result<(), String>;
     fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String>;
 }
 ```
@@ -65,6 +66,7 @@ pub trait EditorGateway {
 2. `open_*` 的失败原因必须是可直接展示的中文串（工作台不解释错误码）。
 3. `documents()` 是只读快照，内部不得做 I/O（render 路径每帧调用）。
 4. `reveal(key, line, column)` 的行列是 **0 起**：工作台只传目标，换算与"滚进视口"在内核（`InputBaseState::set_cursor_position`）；面板首帧之前无布局时由实现方自己延后一帧，调用方不必重试。
+5. `save_as(key, path)` **不发问**：路径由工作台用宿主文件对话框（`App::prompt_for_new_path`）选好后传入；接缝只落盘 + 换标题，不自己画对话框、不改 `DocKey`。
 
 ## 3. 四步增量与判据
 
@@ -125,6 +127,7 @@ pub trait EditorGateway {
 | B 类前置 | `a51b59e3` | `editor_ui/panel/dock.rs`：`EditorView` 实现 base/皮肤两层 `Panel`（`panel_name = "editor"`、`set_active` 交焦点给正文、`tab_name` 取标题、`tab_prefix` 脏点槽、`zoom_control = Both`、`inner_padding = false`）；接缝增第九方法 `mount(key, area, window, cx)`；`AppEditorGateway::mount` = `panel_handle` + `add_panel_view(Center)` | 工作台 `show_document` 尚未改用 `mount`（要等 D 类把 open 路径切到 gateway）；`on_removed` 不关文档（会话持久化未落） |
 | D 前置 | `9bf7f2dc` | 接缝补两件**替换 `open_in_editor` 必需**的事实：`OpenedDoc { key, activated }`（同路径只激活时工作台要跳过一次性副作用）+ `open_file(path, read_only, conn, …)` 把连接在打开时就落进 `SessionBind`（旧路是开完再 `set_connection`，新栈没有后置动词）；适配器 `open_file` 收 `conn` 并绑 `Connection + Dock`；gateway 抽 `open_and_report` 交回 `How` | 调用方**没动**（`open_in_editor_with` 仍走旧路），`grep` 侧 `editor::` 仍 83 处 |
 | D 前置二 | `bf9e3f6d` | "打开并跳到第 N 行"不再是缺口：内核 `EditorState::set_cursor_position(Position)` 已含定位 + `scroll_to` + 聚焦。本层只补出口——`EditorBody::reveal/cursor_position/has_layout`、`EditorView::reveal`（首帧前无布局时 `window.on_next_frame` 再定位一遍）、接缝第十方法 `reveal(key, line, column)`、`AppEditorGateway::reveal` + `cursor_of`；状态栏光标改取内核行列（1 基） | 调用方仍没动（D 类主体待拍板）；D 类收窄清单 4 → 3（剩会话恢复 / SaveAs 与脏确认 / 三个宿主事件） |
+| D 前置三 | `9c4d9271` | 另存为不新造对话框：适配器 `SaveError{Unknown,ReadOnly,Write,Store}` + `save_as(id, path, body)`（`FilePort::write` → `DocumentStore::save_as` → 按扩展名换规格 → `mark_saved`），接缝第十一方法 `save_as(key, path)`；路径留给 UI 层的 `App::prompt_for_new_path` | D 类收窄清单 3 → 2（会话恢复 / 脏确认 + 三个宿主事件）；工作台侧命令监听未接（B 类） |
 
 `mount` 为什么必须存在：`DockArea` 注册要 `PanelHandle`，而把 `Entity<EditorView>` 包成 handle 需要面板具体类型，工作台按门禁 ② 之四认不得；八方法里的 `panel()` 只能给内容元素，挂不出真 tab。
 
@@ -150,5 +153,6 @@ pub trait EditorGateway {
 - （b3 B 类前置）`cargo check -p rds-app --tests --offline -j 1`：**exit 0**；`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 7 + 1 + 22 + 6 passed / 0 failed**（61 条；gateway 6 → 7，新增真 Dock 挂载一条）；`cargo test -p rds-workbench --lib -j 1 --offline`：**234 passed / 0 failed**。首轮该电池红在 `layout(Center).is_none()`——`DockArea::new` 起中央树即存在，`layout()` 答的是"树在不在"，改用 `is_empty(Center, cx)`（答"有没有可见面板"）后绿；这条红也顺便证明了断言能区分挂载前后。测试前有四次 `cargo test` 卡在 rustc mmap（`os error 1455` / `memory allocation failed`，宿主 commit 29.6/31.8 GB 上限那段、页面文件固定 16 GB），并行会话释放后恢复。
 - （b3 D 前置）`cargo test -p rds-app -j 1 --offline`：**9 + 18 + 8 + 1 + 22 + 6 passed / 0 failed**（64 条；adapter 16 → 18、gateway 7 → 8）；`cargo test -p rds-workbench --lib -j 1 --offline`：**234 passed**；gates 8/8（156 文件）。新增断言：适配器「带连接的文件打开落到 `SessionBind(Connection, Dock)`」「不带连接仍是只读绑定」；gateway「同路径二次打开报 `activated`、只有一份文档」。
 - （b3 D 前置二）`cargo test -p rds-editor-ui -j 1 --offline`：**159 passed / 0 failed**（15 套；`panel_view` 6 → 7，新用例在**首帧之前**定位，同时断言"光标落第 200 行"与"`visible_row_range` 含 200"）；`cargo test -p rds-app -j 1 --offline`：**9 + 18 + 9 + 1 + 22 + 6 passed / 0 failed**（65 条；gateway 8 → 9）；`cargo test -p rds-editor-model`：192；`cargo test -p rds-editor-runtime`：53；`cargo test -p rds-editor-services -- --test-threads=1`：191 / 22 套；`cargo test -p rds-workbench --lib`：**234 passed**。
+- （b3 D 前置三）`cargo check -p rds-app --tests --offline -j 1` → exit 0；`cargo test -p rds-app --offline -j 1` → **9 + 20 + 10 + 1 + 22 + 6 passed / 0 failed**（68 条；adapter 18 → 20、gateway 9 → 10）；`cargo test -p rds-workbench --lib` → **234 passed**。adapter 两条：写出去的就是当前文本 + 标题/路径跟着换且身份不变 + `.md` 换 markdown 规格 / 只读文档被拒且**不落盘**；gateway 一条：追加后再另存，`FilePort.write` 收到的字节 = 当前文本、`documents()` 仍一份、标题换新名、脏标 false、未知钥匙报"面板"。
 - 环境坑（记下别再重排）：services 的 `backend_process` 套依赖能起 `cmd`。本会话 `PATH` 曾周期性丢掉 `System32`，表现为 `cancel_stops_the_in_flight_request_and_queued_runs_are_not_faked` 固定在「已经在跑的必须受理」处红（前端一启动就"启动失败"、登记随即摘掉，600 ms 后 `cancel` 找不到）。把 `C:\Windows\System32` 补回 `PATH` 后 `cargo test -p rds-editor-services -- --test-threads=1` 回到 **191 passed / 22 套**。这条红与代码无关，不能当回归处理。
 - `pwsh -NoProfile -File tools/editor-gates.ps1`：8/8 PASS（b1/b2/C 类时为 155 文件；B 类前置新增 `dock.rs` 后 **156 文件**，同样 8/8）。
