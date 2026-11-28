@@ -24,6 +24,21 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 （底部结果面板 + 网格 + 行数/耗时）在新栈没有对应物——这是 M6 的**硬缺口**：
 外壳接上 `run.execute` 之后，查出来的结果无处可看。见 §3 第 8 项。
 
+**成本实测（M6a-2 之后）**：结果区不是"给 `EditorView` 加一段"，也不是小切片——
+
+- `result_panel` 依赖 `workbench_shell`，`editor_ui` 门禁只准 `editor_model`+`gpui-kit`，
+  所以结果区只能由**宿主**把 `EditorView` 与 `ResultPanel` 上下组合（接缝 `panel(key)`
+  返回复合元素），与旧 `EditorHostPanel` 同构，只是组合点从旧面板移到 `app`。
+- `ResultPanel::new(window, cx, queue)` 只收动作队列，但要能看/能用得再搬
+  3 个网格（主 / 对比 / 分组页）、`set_grids`、settings 十余项（列头附加、类型样式、
+  右栏宽度、段大小、统计项、分组排序、右栏页签、状态栏命令显隐、选中统计、筛选条显隐）、
+  动作泵（渲染期 `push` / 事件路径 `drain` 分派）、结果同步（`ResultStore` → 网格）。
+  旧 `view/host` 12 个文件共 **6,367 行**（`construct.rs` 803、`render.rs` 903、
+  `mod.rs` 717、`session.rs` 793、`notebook.rs` 1157 …），其中编辑器本体已在新栈、
+  结果区编排与动作泵仍在这里。
+
+结论：结果区是**阶段级**工作量（独立切片组），不是 M6a 的两三个小步。
+
 ## 1. 引用盘点（实测计数）
 
 | 位置 | 行数 | 文件数 | 内容 |
@@ -114,7 +129,7 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 | 5 | **DML 确认**（写库前确认） | `view/dialogs/dml_confirm.rs`、`exec/preflight.rs` | 无 | 危险写操作无确认 | 接缝加"预检回执"，UI 用 `AlertDialog` |
 | 6 | **会话落盘 / 恢复** | `view/host` 的 `save_sessions_for`、`shared/session.rs` | `editor_model::session::SessionBind` 有结构、无落盘 | 重启后打开的编辑器会话丢失 | 唯一"真要新造"的一项（台账已列为 D 类验收前必须拍板） |
 | 7 | **三个宿主事件订阅** | `lifecycle.rs:579-596` | 无（只有 `ChangeSink`） | 连接状态 / 联邦通道 / 执行失败不回传工作台 | 新栈事件出口（`EditorEvent`），可随 4、5 一起做 |
-| 8 | **面板结果区**（执行结果展示：底部结果面板 + 网格 + 行数/耗时/状态） | 旧 `view/host` 的结果区 + `result_panel` crate | `editor_ui::results` 只有数据翻译（`adapt` / `value_of`）与 diff 模型；`EditorView::render` 只有三段 | **执行了看不到结果**——SQL 编辑器的核心回路断在最后一环 | 把 `result_panel` 的网格以"结果区"装进 `EditorView`（可拖拽高度、成功/失败/写语句三态），估 1–2 切片；这是 M6a 的第一前置 |
+| 8 | **面板结果区**（执行结果展示：底部结果面板 + 网格 + 行数/耗时/状态） | 旧 `view/host` 的结果区 + `result_panel` crate | `editor_ui::results` 只有数据翻译（`adapt` / `value_of`）与 diff 模型；`EditorView::render` 只有三段 | **执行了看不到结果**——SQL 编辑器的核心回路断在最后一环 | **宿主组合**，不是给 `EditorView` 加字段：ui 门禁只准 `editor_model`+`gpui-kit`，而 `result_panel` 依赖 `workbench_shell`，只能由 `app` 把两个实体上下组合（接缝 `panel(key)` 返回复合元素）。实测成本见下 |
 
 **不受影响**（新栈已有）：格式化（`services/sql/format.rs`，含 `options_from_settings` 与
 `PREVIEW_SAMPLE_SQL`，`main.rs:206/208` 两行可直接换）、补全（`body/completion.rs`）、
@@ -133,8 +148,9 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 
 ### M6a（不删旧 crate，让新栈真正接管用户入口）
 
-0. **先装结果区**（§3-8）：`EditorView` 底部结果面板 + `result_panel` 网格，成功/失败/写语句
-   三态有文案。没有它，下面第 4 步接上的 `run.execute` 是"执行了看不到"。
+0. **先装结果区**（§3-8，阶段级）：`app` 的接缝 `panel(key)` 改成"编辑器 + 结果面板"上下组合，
+   搬 `result_panel` 的 3 网格 / settings 十余项 / 动作泵 / 结果同步。没有它，下面第 4 步
+   接上的 `run.execute` 是"执行了看不到"；不装就切换，等于把 SQL 编辑器降级成纯文本编辑器。
 1. `crates/app/src/main.rs:206/208` → `editor_services::sql::format::{options_from_settings, PREVIEW_SAMPLE_SQL}`（2 行）。**已完成**（`98335c10`）。
 2. 动作类型搬到 `editor_ui::commands`（45 条同名），`editor_keys.rs:44` 改指向新类型；
    `EditorView` 的 `CommandSink` 从 `None` 变真实现（经接缝调用）。**面板内落点已完成**（`67b7c937`：18 条按 Text / Kernel / Host / Panel 四类分流），还差 app 侧 12 条 Host 的真实行为。
