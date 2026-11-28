@@ -629,6 +629,12 @@ async fn heal_leaked_transaction(client: &tokio_postgres::Client, leaked: &Atomi
 // Database trait 实现
 // ============================================================================
 
+/// `query_portal` 的 `max_rows` 是 `i32`；`≤ 0` 在 tokio-postgres 里表示「全取」，
+/// 所以这里**永远不返回 0**（`want + 1` 至少是 1）。
+fn pg_portal_limit(rows: u64) -> i32 {
+    rows.max(1).min(i32::MAX as u64) as i32
+}
+
 #[async_trait::async_trait]
 impl Database for PostgresNativeDatabase {
     async fn query(&self, sql: &str) -> Result<QueryResult, CoreError> {
@@ -666,6 +672,164 @@ impl Database for PostgresNativeDatabase {
             .collect();
 
         build_query_result(&columns, &rows, is_read_only)
+    }
+
+    /// B5b：PG 的真 push —— `bind` + `query_portal(max_rows)` 让**服务端**在
+    /// `max_rows` 处挂起（协议里的 `PortalSuspended`），而不是把全部行发回来再丢。
+    ///
+    /// 为什么必须借事务：`Portal` 只在创建它的事务内有效（tokio-postgres
+    /// `portal.rs:29` 的注释），`Client` 上没有 `bind` / `query_portal`——
+    /// 这两个方法只在 `Transaction` 上（`transaction.rs:214/246`）。只读查询
+    /// 用事务 + `rollback` 收尾：不提交任何写，语义与直接 `query` 等价。
+    ///
+    /// **一次往返判「到底没有」**：`max_rows = want + 1`。
+    /// - 返回 `want + 1` 行 ⇒ 服务端在挂起点被拦住、确实还有更多 → 取前 `want` 行、
+    ///   报 `truncated` / `Exhausted::No`；
+    /// - 返回 ≤ `want` 行 ⇒ 服务端在到达挂起点之前就给完了 → `Exhausted::Yes`。
+    ///
+    /// 这样不需要「再探一行」的第二次往返。
+    ///
+    /// `Next{offset}` 的 skip 必须**真消耗**：portal 只能前进。所以先按
+    /// `query_portal(≤1000)` 分块把 offset 行取走（每块立即 drop，内存恒定），
+    /// 再取下一页。跳过的行仍会被扫描——`scanned_hint` 如实报 `skip + 实取`。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ServerSide,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            // PG 的 `server_cursor = false`（portal 活不过这一次调用），所以 `Range`
+            // 按「跳 lo、取 hi-lo」处理，与 `Next` 同义。
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        // 非只读语句：不为它开 portal。写语句的价值是「影响行数」，那条路在
+        // `query` 的 `execute` 分支；这里退回默认实现的形状（全取一页）。
+        if !is_read_only_sql(sql) {
+            let result = self.query(sql).await?;
+            let (n, page_rows) = if result.batches.is_empty() {
+                (result.rows.len() as u64, PageRows::Values(result.rows))
+            } else {
+                (
+                    result
+                        .batches
+                        .iter()
+                        .map(|b| b.num_rows() as u64)
+                        .sum::<u64>(),
+                    PageRows::Arrow(result.batches),
+                )
+            };
+            let applied = Applied::complete(n);
+            let _flow = sink.push(Page {
+                rows: page_rows,
+                applied,
+            });
+            return Ok(applied);
+        }
+
+        let mut guard = self.client.lock().await;
+        heal_leaked_transaction(&guard, &self.tx_leaked).await;
+
+        let tx = guard
+            .transaction()
+            .await
+            .map_err(|e| query_error(sql, e))?;
+        let stmt = tx.prepare(sql).await.map_err(|e| query_error(sql, e))?;
+        let portal = tx
+            .bind(&stmt, &[])
+            .await
+            .map_err(|e| query_error(sql, e))?;
+
+        // ── 1) 消耗 offset（分块，内存恒定） ──
+        let mut remaining = skip;
+        let mut consumed = 0u64;
+        while remaining > 0 {
+            let chunk = remaining.min(1000);
+            let rows = tx
+                .query_portal(&portal, pg_portal_limit(chunk))
+                .await
+                .map_err(|e| query_error(sql, e))?;
+            let got = rows.len() as u64;
+            drop(rows);
+            consumed += got;
+            if got < chunk {
+                // 表比 offset 短：没有下一页，如实报「已到底」。
+                drop(portal);
+                let _ = tx.rollback().await;
+                let applied = Applied {
+                    limit: LimitImpl::ServerSide,
+                    truncated: false,
+                    exhausted: Exhausted::Yes,
+                    scanned_hint: Some(consumed),
+                };
+                let _flow = sink.push(Page {
+                    rows: PageRows::Values(Vec::new()),
+                    applied,
+                });
+                return Ok(applied);
+            }
+            remaining -= chunk;
+        }
+
+        // ── 2) 取本页（多要一行用来判到底） ──
+        let fetched = tx
+            .query_portal(&portal, pg_portal_limit(want + 1))
+            .await
+            .map_err(|e| query_error(sql, e))?;
+
+        let columns: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
+
+        drop(portal);
+        // 只读查询：rollback 与 commit 等价，rollback 不写 WAL、不等提交确认。
+        let _ = tx.rollback().await;
+
+        let total = fetched.len() as u64;
+        let extra = total > want;
+        let keep = if extra { want } else { total } as usize;
+
+        let applied = Applied {
+            limit: LimitImpl::ServerSide,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: Some(consumed + total),
+        };
+
+        let page_rows = if keep == 0 {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![postgres_native_rows_to_arrow(
+                &columns,
+                &fetched[..keep],
+            )?])
+        };
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
     }
 
     async fn query_with_params(

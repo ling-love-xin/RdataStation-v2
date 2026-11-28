@@ -111,17 +111,22 @@ pub struct CapabilityEntry {
 /// 内核四个驱动（C7：内置不再增加，其余驱动一律从插件进入）的取数能力表。
 ///
 /// 每个值都能回到代码：
-/// - `limit: None` —— `Database::query` 没有上限参数，全取；
-///   客户端改写（`window_sql`）属 editor 层，不是驱动能力（契约 §7 明确不许)。
-/// - `transport: buffered()` —— 四个实现都是「取完再返回」：
-///   `postgres_native` 的 `query` 收完 `RowStream`、`mysql_native` 用 `query` 全量、
-///   `duckdb` / `sqlite` 同步取完再转 `RecordBatch`。
+/// - `limit`：
+///   - `postgres_native` = `ServerSide` —— B5b 用 `bind` + `query_portal(max_rows)`，
+///     服务端在 `max_rows` 处挂起（`PortalSuspended`），真省扫描；
+///   - `sqlite` = `ClientSideStop` —— B5a 读到 n+1 行就 drop `Rows`。SQLite 的引擎
+///     与本进程同体，停 `step` 事实上也就停了计算；但触发点在客户端，所以按
+///     「谁决定停」报 `ClientSideStop`，不夸成 `ServerSide`；
+///   - `mysql_native` / `duckdb` = `None` —— 还没有原生上限（B5c / B5d 前）。
+/// - `transport: buffered()` —— 四个实现仍是「取回一批再转 `RecordBatch`」：
+///   `query_portal` 返回 `Vec<Row>`、`query_iter` 的逐行是驱动内部的，都不是
+///   「边取边交付」的流式接口。
 /// - `cancel` —— A3 实测：PG `handle.cancel_query`（协议）；其余三个是连接级
 ///   （MySQL `KILL QUERY` 另开连接、SQLite `InterruptHandle::interrupt`、
 ///   DuckDB `InterruptHandle::interrupt`）。
-/// - `server_cursor: false` —— 四个都没有 portal / 游标续取实现。
-///
-/// 全部 `unverified()`：取数通道本身还没接线（B2+），没有真机证据可引。
+/// - `server_cursor: false` —— PG 的 `Portal` 只在创建它的事务内有效
+///   （`tokio-postgres` `portal.rs:29`），跨 `execute_paged` 调用无法复用；
+///   其余三个没有游标概念。
 pub static FETCH_CAPABILITY_TABLE: [CapabilityEntry; 4] = [
     CapabilityEntry {
         driver_id: "mysql_native",
@@ -140,27 +145,27 @@ pub static FETCH_CAPABILITY_TABLE: [CapabilityEntry; 4] = [
         driver_id: "postgres_native",
         driver_version: "tokio-postgres 0.7.18",
         caps: FetchCaps {
-            limit: LimitImpl::None,
+            limit: LimitImpl::ServerSide,
             transport: Transport::buffered(),
             control: Control {
                 cancel: CancelMode::Protocol,
                 server_cursor: false,
             },
         },
-        acceptance: Acceptance::unverified(),
+        acceptance: Acceptance::verified("pg_paged_fetch 7 条（55432 真机，scanned=501）"),
     },
     CapabilityEntry {
         driver_id: "sqlite",
         driver_version: "rusqlite 0.40",
         caps: FetchCaps {
-            limit: LimitImpl::None,
+            limit: LimitImpl::ClientSideStop,
             transport: Transport::buffered(),
             control: Control {
                 cancel: CancelMode::ConnKill,
                 server_cursor: false,
             },
         },
-        acceptance: Acceptance::unverified(),
+        acceptance: Acceptance::verified("sqlite_paged_fetch 5 条（内存库）"),
     },
     CapabilityEntry {
         driver_id: "duckdb",
@@ -402,18 +407,38 @@ mod tests {
         }
     }
 
-    /// 取数通道未接线前，**不许**声称服务端上限。这条钉住「声明跑在实现前面」的假承诺：
-    /// B2/B3 真接上 limit 后，改这里的期望值并补真机证据（`Acceptance::verified`）。
+    /// 上限声明必须与**代码里真有的通道**一致。B5 之后这条不再是「一律 None」：
+    /// - 声称了 `ServerSide` / `ClientSideStop` 的驱动，必须能指到 `execute_paged` 的覆写；
+    /// - 没接上的（MySQL / DuckDB）仍必须是 `None`，不许拿「以后会做」当声明。
+    ///
+    /// 反向验证记录在 `.rds/tmp/reverse-check-b5b.txt`（把 PG 改回 `None`）
+    /// 与 `.rds/tmp/reverse-check-b5a.txt`。
     #[test]
-    fn limit_is_none_until_the_fetch_channel_is_wired() {
-        for entry in FETCH_CAPABILITY_TABLE.iter() {
+    fn limit_matches_the_implemented_channel() {
+        let cases = [
+            ("postgres_native", LimitImpl::ServerSide), // execute_paged: bind + query_portal
+            ("sqlite", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
+            ("mysql_native", LimitImpl::None),           // B5c 前
+            ("duckdb", LimitImpl::None),                 // 读侧无流式（B5d）
+        ];
+        for (id, expected) in cases {
+            let entry = caps_for(id).unwrap_or_else(|| panic!("{id} 未声明"));
             assert_eq!(
-                entry.caps.limit,
-                LimitImpl::None,
-                "{} 声称了 {:?}，但驱动侧没有上限通道",
-                entry.driver_id,
+                entry.caps.limit, expected,
+                "{id} 的上限声明与代码不符（声称 {:?}）",
                 entry.caps.limit
             );
+        }
+        // 声称了「真上限」的必须已验收：否则就是「声明跑在证据前面」。
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            if entry.caps.limit != LimitImpl::None {
+                assert!(
+                    entry.acceptance.verified,
+                    "{} 声称了 {:?} 却没有真机证据",
+                    entry.driver_id,
+                    entry.caps.limit
+                );
+            }
         }
     }
 
