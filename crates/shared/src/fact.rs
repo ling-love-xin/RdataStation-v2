@@ -141,6 +141,16 @@ impl FactFrame {
         self.row_count
     }
 
+    /// 逐格 NULL 真值（`batches` 的 validity 位）
+    ///
+    /// 这是「NULL 与字符串 "NULL" 分得开」的**唯一真值来源**：显示矩阵把两者压成同一个
+    /// 文本（[`crate::nulls::NULL_TEXT`]），下游想区分只能问它。
+    /// **表档释放 batches 之后返回 [`crate::nulls::NullBits::Unknown`]**——真值随之消失，
+    /// 那一刻只能退回文本判据，而不是编造"全是/全不是 NULL"。
+    pub fn null_bits(&self) -> crate::nulls::NullBits {
+        crate::nulls::NullBits::from_batches(&self.batches)
+    }
+
     /// 常驻表名（`None` = 尚未物化；已物化 = 重复分析复用这张表，不重建）。
     pub fn temp_table(&self) -> Option<&str> {
         self.temp_table.as_deref()

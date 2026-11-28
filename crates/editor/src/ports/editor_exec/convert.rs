@@ -99,3 +99,14 @@ pub(crate) fn column_names(result: &QueryResult) -> Vec<String> {
 pub(crate) fn cell_text(value: &Value) -> String {
     value.to_string()
 }
+
+/// 这份结果的逐格 NULL 真值（`QueryData` 的字符串矩阵已经把 NULL 与字符串 "NULL" 压成
+/// 同一个文本，真值只剩驱动回执的 `batches` 里有）
+///
+/// 没有事实档（JSON 往返 / 手工构造）→ `Unknown`：那一路只能按文本判据，**不假装知道**。
+pub(crate) fn null_bits_of(fact: Option<&FactFrame>) -> ::shared::NullBits {
+    match fact {
+        Some(fact) => fact.null_bits(),
+        None => ::shared::NullBits::Unknown,
+    }
+}

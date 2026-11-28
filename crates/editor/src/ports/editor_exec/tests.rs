@@ -346,7 +346,8 @@ mod export_tests {
 mod tests {
     // 安全模式：**不通配导入**
     use super::{
-        FedSourceRecord, apply_registered_primary, cell_text, column_names, plan_from_records,
+        FedSourceRecord, apply_registered_primary, cell_text, column_names, null_bits_of,
+        plan_from_records, to_data,
     };
     use engine::duckdb::accel::AccelKind;
     use shared::models::{QueryResult, Value};
@@ -383,6 +384,46 @@ mod tests {
         assert_eq!(cell_text(&Value::Float(1.5)), "1.5");
         assert_eq!(cell_text(&Value::Bool(true)), "true");
         assert_eq!(cell_text(&Value::Text("中文".to_string())), "中文");
+    }
+
+    #[test]
+    fn null_bits_keep_a_real_null_apart_from_the_literal_text_null() {
+        use arrow::array::StringArray;
+        use std::sync::Arc as StdArc;
+
+        // 一格是真 NULL，一格是字符串 "NULL"——在字符串矩阵里两者长得一模一样
+        let batch = arrow::array::RecordBatch::try_new(
+            StdArc::new(arrow::datatypes::Schema::new(vec![
+                arrow::datatypes::Field::new("c", arrow::datatypes::DataType::Utf8, true),
+            ])),
+            vec![StdArc::new(StringArray::from(vec![
+                None::<&str>,
+                Some("NULL"),
+            ]))],
+        )
+        .expect("造批");
+        let result = QueryResult::from_batches(vec!["c".to_string()], vec![batch]);
+
+        // 显示矩阵：两格同形（这就是失真的现场，不能改掉这一层形状）
+        let data = to_data(&result, 1, false);
+        assert_eq!(data.rows[0][0], "NULL");
+        assert_eq!(data.rows[1][0], "NULL");
+        assert_eq!(data.rows[0][0], data.rows[1][0], "文本层分不开，这是既有形状");
+
+        // 真值层：分得开。第 0 行是 NULL，第 1 行是文本
+        let fact = data.fact.as_deref().expect("带 batches 的结果要有事实档");
+        let bits = null_bits_of(Some(fact));
+        assert!(bits.is_exact(), "有事实档就要出真值档");
+        assert!(bits.is_null(0, 0, &data.rows[0][0]));
+        assert!(
+            !bits.is_null(1, 0, &data.rows[1][0]),
+            "字符串 \"NULL\" 不是 NULL——导出成 SQL 关键字的那个 bug 就在这一格"
+        );
+
+        // 没有事实档（JSON 往返 / 手工构造）→ 如实"不知道"，按历史文本判据
+        let unknown = null_bits_of(None);
+        assert!(!unknown.is_exact());
+        assert!(unknown.is_null(0, 0, "NULL"));
     }
 
     /// 两条源的计划（文档绑定 `G_1` → 派生主源 `orders`）

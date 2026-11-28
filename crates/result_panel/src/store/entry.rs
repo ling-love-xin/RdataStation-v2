@@ -3,6 +3,7 @@
 //! 模块文档（结果集权威 / 每文档结果集列表 / 列类型口径）见父模块 `crate::store`。
 
 use crate::export::RowKey;
+use ::shared::nulls::NullBits;
 use ::shared::string::tsv_row;
 use workbench_shell::model::{ColumnAnnotation, DocumentId, ExecChannel};
 
@@ -340,7 +341,17 @@ pub struct ResultEntry {
     /// 列名（失败时为空）
     pub columns: Vec<String>,
     /// 行数据（已字符串化；失败时为空）
+    ///
+    /// **NULL 与字符串 `"NULL"` 在这一层已经同形**（都是 [`shared::nulls::NULL_TEXT`]）：
+    /// 想区分只能问 [`ResultEntry::is_null`]，它读 `nulls`。
     pub rows: Vec<Vec<String>>,
+    /// 逐格 NULL 真值（来自驱动回执的 Arrow validity 位；`Unknown` = 没真值来源）
+    ///
+    /// 为什么单独带一份而不是改 `rows` 的类型：`rows: Vec<Vec<String>>` 有 300+ 处构造点
+    /// （含测试夹具），改类型要牵动 26 个 crate 文件；而「是不是 NULL」是一维的、只读的，
+    /// 位图比换行类型便宜得多。位图**不与 `rows` 同形绑定**：越界时 `is_null` 退回文本
+    /// 判据（裁剪 / 追加 / 编辑后仍自洽，见 [`shared::nulls`] 头注释）。
+    pub nulls: NullBits,
     /// **每列的类型**（与 `columns` 同序；失败时为空）
     ///
     /// 两条不变式：
@@ -407,6 +418,8 @@ impl ResultEntry {
             key_columns: None,
             columns,
             rows,
+            // 真值由回执路径补（`with_nulls`）：构造时如实"不知道"，退回文本判据
+            nulls: NullBits::Unknown,
             // 类型由上游补（`with_column_types`）：默认空 = “没报”，渲染与今天一致
             column_types: Vec::new(),
             // 【P1】注释由回执路径补（`with_column_annotations`）：默认空 = “没报”
@@ -472,6 +485,27 @@ impl ResultEntry {
     pub fn column_kind(&self, col: usize) -> ColumnKind {
         self.column_type(col)
             .map_or(ColumnKind::Unknown, |column| column.kind)
+    }
+
+    /// 带上逐格 NULL 真值（驱动回执路径从 `FactFrame::null_bits()` 拿）
+    ///
+    /// 空位图 / `Unknown` 都保持"不知道"，**不**把"没有 NULL 位图"理解成"都不是 NULL"。
+    pub fn with_nulls(mut self, nulls: NullBits) -> Self {
+        self.nulls = nulls;
+        self
+    }
+
+    /// 第 `row` 行第 `col` 列这一格**是不是 SQL NULL**（不是"文本像不像 NULL"）
+    ///
+    /// 有真值位图就只读位图；没有（`Unknown`）才退回「文本 == [`shared::nulls::NULL_TEXT`]」
+    /// 的历史判据。渲染 / 导出 / 桥接三条路径都必须走这里，别再各写 `text == "NULL"`。
+    pub fn is_null(&self, row: usize, col: usize) -> bool {
+        let text = self
+            .rows
+            .get(row)
+            .and_then(|row| row.get(col))
+            .map_or("", String::as_str);
+        self.nulls.is_null(row, col, text)
     }
 
     /// 带上写语句的影响行数（结果区显示「影响 N 行」；没有就不要填）
@@ -540,6 +574,8 @@ impl ResultEntry {
             key_columns: None,
             columns: Vec::new(),
             rows: Vec::new(),
+            // 失败结果没有格可判：如实"不知道"（也不会有人去读它）
+            nulls: NullBits::Unknown,
             column_types: Vec::new(),
             // 【P1】失败结果没有列可注释，如实空着
             column_annotations: Vec::new(),
@@ -670,8 +706,7 @@ mod tests {
     use super::{ColumnKind, ResultEntry};
     use workbench_shell::model::DocumentId;
 
-    fn entry(document: &str, sql: &str, rows: usize) -> ResultEntry {
-        ResultEntry::success(
+    fn entry(document: &str, sql: &str, rows: usize) -> ResultEntry {        ResultEntry::success(
             DocumentId::new(document),
             sql.to_string(),
             12,
@@ -679,6 +714,38 @@ mod tests {
             vec!["n".to_string()],
             (0..rows).map(|i| vec![i.to_string()]).collect(),
         )
+    }
+
+    /// 【C8a】`is_null` 读真值位图，不信文本：
+    /// 一格文本是 `"NULL"` 但驱动说它是**字符串**（位图中的 false）→ 不是 NULL；
+    /// 一位图说这一格是 NULL、文本却因为被改写成了别的（如 `""`）→ 仍是 NULL。
+    #[test]
+    fn is_null_reads_the_bitmap_instead_of_the_text() {
+        use ::shared::NullBits;
+
+        // 两格：第 0 格是字符串 "NULL"（不是 NULL），第 1 格是真 NULL
+        let entry = ResultEntry::success(
+            DocumentId::new("doc"),
+            "select a, b from t".to_string(),
+            1,
+            false,
+            vec!["a".to_string(), "b".to_string()],
+            vec![vec!["NULL".to_string(), "NULL".to_string()]],
+        );
+        // 只有文本：判据退化成"看起来像 NULL"，两格都算（历史行为）
+        assert!(entry.is_null(0, 0));
+        assert!(entry.is_null(0, 1));
+
+        let exact = NullBits::Exact {
+            cols: 2,
+            bits: ::std::sync::Arc::from(vec![false, true]),
+        };
+        let entry = entry.with_nulls(exact);
+        assert!(!entry.is_null(0, 0), "驱动说第 0 格是字符串 \"NULL\"");
+        assert!(entry.is_null(0, 1), "驱动说第 1 格是真 NULL");
+
+        // 越界（行/列都在结果外）：退回文本判据，不 panic、不借位
+        assert!(!entry.is_null(9, 9), "越界格没有文本，也就不算 NULL");
     }
 
     /// 【T2a-2】`row_key`：主键列里只留**结果真选中的列**；没探测 / 键列不在结果里 = `None`

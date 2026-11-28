@@ -25,6 +25,7 @@ pub mod i18n;
 pub mod memory;
 pub mod meta;
 pub mod models;
+pub mod nulls;
 pub mod utils;
 pub mod vault_source;
 
@@ -37,6 +38,9 @@ pub use error::{
 
 // 重新导出模型层
 pub use models::{QueryResult, Row, Value};
+
+// 重新导出 NULL 真值层（显示文本与"是不是 NULL"分开携带，见 docs 与 `nulls.rs` 头注释）
+pub use nulls::{NULL_TEXT, NullBits};
 
 // 重新导出结果集事实层（L0 事实档，见 docs/analysis/结果集数据流-事实层显示层分离方案.md）
 pub use fact::{
