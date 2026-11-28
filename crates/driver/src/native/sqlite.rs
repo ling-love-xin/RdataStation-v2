@@ -260,6 +260,12 @@ fn attr_err(key: &str, value: &str, reason: &str) -> CoreError {
 pub struct SqliteDatabase {
     conn: Arc<Mutex<Connection>>,
     server_version: Option<String>,
+    /// 事务门闩：`BEGIN TRANSACTION` 是**连接级状态**，事务期必须挡住其他入口，
+    /// 否则它们会落进未提交事务。`rusqlite` 同步、`conn` 是 `std::Mutex`，
+    /// guard 不能跨 `await` 持有，所以用一把独立的 tokio 门闩表达"事务占用中"。
+    tx_gate: Arc<tokio::sync::Mutex<()>>,
+    /// 事务句柄未 commit/rollback 就被丢弃时置位，下一次进入连接先补 `ROLLBACK`。
+    tx_leaked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SqliteDatabase {
@@ -323,6 +329,8 @@ impl SqliteDatabase {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -330,7 +338,28 @@ impl SqliteDatabase {
         Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version: None,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// 进入连接：先拿事务门闩（事务期会被一直挡住），再补掉上一次遗留的未提交事务。
+    ///
+    /// 返回的 guard 必须在整次取数期间持有——drop 即代表"本次没用连接"。
+    /// SQLite 在无事务态执行 `ROLLBACK` 会**报错**（不像 PG 只发 Notice），所以容忍并记 warn。
+    async fn enter_connection(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = Arc::clone(&self.tx_gate).lock_owned().await;
+        if self
+            .tx_leaked
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Ok(conn) = self.conn.lock() {
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!(target: "sqlite", "回滚遗留事务失败: {}", e);
+                }
+            }
+        }
+        gate
     }
 }
 
@@ -484,6 +513,7 @@ impl Database for SqliteDatabase {
         sql: &str,
         params: Vec<Value>,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
@@ -600,6 +630,7 @@ impl Database for SqliteDatabase {
         sql: &str,
         cancel_token: tokio_util::sync::CancellationToken,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
         let sql_for_error = sql.to_string();
@@ -671,6 +702,8 @@ impl Database for SqliteDatabase {
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
+        // 事务是**连接级状态**：门闩在这里拿到并移进事务句柄，commit/rollback 成功后释放。
+        let gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -686,8 +719,13 @@ impl Database for SqliteDatabase {
                 source: e.to_string(),
             })
         })?;
+        drop(conn);
 
-        Ok(Box::new(SqliteTransaction::new(Arc::clone(&self.conn))))
+        Ok(Box::new(SqliteTransaction::new(
+            Arc::clone(&self.conn),
+            Arc::clone(&self.tx_leaked),
+            gate,
+        )))
     }
 
     fn meta(&self) -> DataSourceMeta {
@@ -698,6 +736,7 @@ impl Database for SqliteDatabase {
     }
 
     async fn ping(&self) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -719,6 +758,7 @@ impl Database for SqliteDatabase {
         _catalog: &str,
         _schema: Option<&str>,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -766,6 +806,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ColumnDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -886,6 +927,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -994,6 +1036,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -1182,6 +1225,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Option<String>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -1277,13 +1321,21 @@ impl crate::MetadataBrowser for SqliteDatabase {
 
 pub struct SqliteTransaction {
     conn: Arc<Mutex<Connection>>,
+    leaked: Arc<std::sync::atomic::AtomicBool>,
+    gate: Option<tokio::sync::OwnedMutexGuard<()>>,
     committed: bool,
 }
 
 impl SqliteTransaction {
-    fn new(conn: Arc<Mutex<Connection>>) -> Self {
+    fn new(
+        conn: Arc<Mutex<Connection>>,
+        leaked: Arc<std::sync::atomic::AtomicBool>,
+        gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
         Self {
             conn,
+            leaked,
+            gate: Some(gate),
             committed: false,
         }
     }
@@ -1292,6 +1344,13 @@ impl SqliteTransaction {
 #[async_trait::async_trait]
 impl Transaction for SqliteTransaction {
     async fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError> {
+        if self.gate.is_none() {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "query".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        }
         // rusqlite 是同步库：事务内语句必须挪进阻塞线程池，否则 (a) 单任务 runtime
         // 被 sync 代码占死，`tokio::time::timeout` 到点也无法 poll（事务超时是摆设）；
         // (b) 外层超时放弃等待后，阻塞线程里的语句虽会被继续执行，但连接关闭
@@ -1365,43 +1424,69 @@ impl Transaction for SqliteTransaction {
 
     async fn commit(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "sqlite".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            conn.execute("COMMIT", []).map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "sqlite".to_string(),
-                    operation: "commit".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+                conn.execute("COMMIT", []).map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "commit".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+            }
 
             self.committed = true;
+            // 事务已结束：立刻释放连接，别再挡着后续查询。
+            self.gate.take();
         }
         Ok(())
     }
 
     async fn rollback(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "sqlite".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            let mut failed = false;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            if let Err(e) = conn.execute("ROLLBACK", []) {
-                tracing::warn!("SQLite transaction rollback error: {}", e);
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!("SQLite transaction rollback error: {}", e);
+                    failed = true;
+                }
+            }
+
+            if failed {
+                // 连接状态未知：交给下一次进连接补 ROLLBACK。
+                self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             self.committed = true;
+            self.gate.take();
         }
         Ok(())
+    }
+}
+
+impl Drop for SqliteTransaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
+            tracing::warn!(
+                target: "sqlite",
+                "事务未经 commit/rollback 被丢弃：下次进连接会补 ROLLBACK"
+            );
+        }
     }
 }
 
