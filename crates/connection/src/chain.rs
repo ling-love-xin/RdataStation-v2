@@ -74,6 +74,25 @@ impl Clone for TunnelLease {
     }
 }
 
+impl Drop for TunnelLease {
+    /// 只有**最后一个**持有者释放时才发审计事件（与 `TunnelGuard::drop` 的关闭时机一致）。
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.inner) > 1 {
+            return;
+        }
+        TunnelAuditEvent::ForwardReleased {
+            label: self.inner.label.clone(),
+            port: self.inner.port,
+            session: self
+                .inner
+                .share
+                .as_ref()
+                .map(|slot| slot.key.session().to_string()),
+        }
+        .emit();
+    }
+}
+
 impl TunnelLease {
     /// 独占隧道（不参与共享）。
     pub fn new(guard: TunnelGuard) -> Self {
@@ -220,6 +239,10 @@ impl Drop for SharedSshSession {
             slot.pool
                 .unpublish_session_if_same(&slot.key, self as *const Self);
         }
+        TunnelAuditEvent::SessionClosed {
+            session: self.key.to_string(),
+        }
+        .emit();
     }
 }
 
@@ -259,6 +282,113 @@ impl SharedSshSession {
 pub struct ReapStats {
     pub forwards: usize,
     pub sessions: usize,
+}
+
+/// 隧道共享的审计事件（S6）。
+///
+/// 统一 `target = "tunnel_audit"`、`event = <名称>`、`detail = <键值串>` 三个字段，
+/// 让日志消费方（审计面板 / 导出 / 排障）能用一条规则筛出隧道生命周期，
+/// 不必记七种不同的中文文案。
+///
+/// 事件边界与 DBeaver 的 `ShareableSession.dataSources` 计数对齐：
+/// 会话「建/复用/关」+ 转发「建/复用/释放」+ 空闲回收。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelAuditEvent {
+    /// 新建一条 SSH 会话（握手成本就发生在这里）。
+    SessionCreated { session: String, ssh: String },
+    /// 复用已有会话（省下一次握手）。
+    SessionReused { session: String, ssh: String },
+    /// 会话随最后一个转发一起关闭。
+    SessionClosed { session: String },
+    /// 新建一条本地转发（本地端口分配在这一步）。
+    ForwardCreated {
+        conn_id: String,
+        session: Option<String>,
+        remote: String,
+        port: u16,
+    },
+    /// 复用已有转发（省一个本地端口与一份桥接任务）。
+    ForwardReused {
+        conn_id: String,
+        session: String,
+        remote: String,
+        port: u16,
+        holders: usize,
+    },
+    /// 最后一个持有者释放转发（本地端口与桥接任务关闭）。
+    ForwardReleased {
+        label: String,
+        port: u16,
+        session: Option<String>,
+    },
+    /// 空闲回收摘掉池条目（已有连接不受影响）。
+    Reaped { forwards: usize, sessions: usize },
+}
+
+impl TunnelAuditEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::SessionCreated { .. } => "session.created",
+            Self::SessionReused { .. } => "session.reused",
+            Self::SessionClosed { .. } => "session.closed",
+            Self::ForwardCreated { .. } => "forward.created",
+            Self::ForwardReused { .. } => "forward.reused",
+            Self::ForwardReleased { .. } => "forward.released",
+            Self::Reaped { .. } => "pool.reaped",
+        }
+    }
+
+    /// 稳定的键值串（键顺序固定、可选字段缺省即省略），供日志消费方解析。
+    pub fn describe(&self) -> String {
+        match self {
+            Self::SessionCreated { session, ssh } => {
+                format!("session={session} ssh={ssh}")
+            }
+            Self::SessionReused { session, ssh } => {
+                format!("session={session} ssh={ssh}")
+            }
+            Self::SessionClosed { session } => format!("session={session}"),
+            Self::ForwardCreated {
+                conn_id,
+                session,
+                remote,
+                port,
+            } => match session {
+                Some(session) => format!("conn={conn_id} session={session} remote={remote} port={port}"),
+                None => format!("conn={conn_id} remote={remote} port={port}"),
+            },
+            Self::ForwardReused {
+                conn_id,
+                session,
+                remote,
+                port,
+                holders,
+            } => format!(
+                "conn={conn_id} session={session} remote={remote} port={port} holders={holders}"
+            ),
+            Self::ForwardReleased {
+                label,
+                port,
+                session,
+            } => match session {
+                Some(session) => format!("label={label} session={session} port={port}"),
+                None => format!("label={label} port={port}"),
+            },
+            Self::Reaped { forwards, sessions } => {
+                format!("forwards={forwards} sessions={sessions}")
+            }
+        }
+    }
+
+    /// 发一条审计日志（统一 target，字段机器可读）。
+    pub fn emit(&self) {
+        tracing::info!(
+            target: "tunnel_audit",
+            event = self.name(),
+            detail = %self.describe(),
+            "隧道审计"
+        );
+    }
 }
 
 /// 当前 unix 秒（回收的时间基准；测试可注入自己的 `now`）。
@@ -513,15 +643,14 @@ pub async fn apply_network_method(
                     let local_port = existing.port();
                     let rewritten =
                         url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
-                    tracing::info!(
-                        conn_id = %conn_id,
-                        session = %key.session(),
-                        remote = %key.remote(),
-                        port = local_port,
-                        holders = existing.ref_count(),
-                        original = %crate::url::mask_password_in_url(url),
-                        "复用已存在的 SSH 隧道（同会话 + 同目标）"
-                    );
+                    TunnelAuditEvent::ForwardReused {
+                        conn_id: conn_id.to_string(),
+                        session: key.session().to_string(),
+                        remote: key.remote(),
+                        port: local_port,
+                        holders: existing.ref_count(),
+                    }
+                    .emit();
                     return Ok((rewritten, vec![existing]));
                 }
             }
@@ -530,26 +659,35 @@ pub async fn apply_network_method(
             let local_port = guard.port();
             let lease = match (share, shared_session) {
                 (Some((pool, key)), Some(session)) => {
-                    tracing::info!(
-                        conn_id = %conn_id,
-                        session = %key.session(),
-                        remote = %key.remote(),
-                        port = local_port,
-                        "SSH 隧道已建立（登记进共享池）"
-                    );
+                    TunnelAuditEvent::ForwardCreated {
+                        conn_id: conn_id.to_string(),
+                        session: Some(key.session().to_string()),
+                        remote: key.remote(),
+                        port: local_port,
+                    }
+                    .emit();
                     TunnelLease::new_shared_ssh(guard, &pool, key, session)
                 }
                 (Some((pool, key)), None) => {
-                    tracing::info!(
-                        conn_id = %conn_id,
-                        session = %key.session(),
-                        remote = %key.remote(),
-                        port = local_port,
-                        "SSH 隧道已建立（登记进共享池）"
-                    );
+                    TunnelAuditEvent::ForwardCreated {
+                        conn_id: conn_id.to_string(),
+                        session: None,
+                        remote: key.remote(),
+                        port: local_port,
+                    }
+                    .emit();
                     TunnelLease::new_shared(guard, &pool, key)
                 }
-                (None, _) => TunnelLease::new(guard),
+                (None, _) => {
+                    TunnelAuditEvent::ForwardCreated {
+                        conn_id: conn_id.to_string(),
+                        session: None,
+                        remote: format!("{}:{}", ssh_config.remote_host, ssh_config.remote_port),
+                        port: local_port,
+                    }
+                    .emit();
+                    TunnelLease::new(guard)
+                }
             };
             let rewritten = url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
             tracing::info!(
@@ -786,16 +924,20 @@ async fn create_ssh_tunnel_port(
 
     let session = match pool.acquire_session(&key) {
         Some(session) => {
-            tracing::info!(
-                session = %key,
-                ssh = %effective_config.host,
-                "复用已存在的 SSH 会话（同跳板 + 同凭据）"
-            );
+            TunnelAuditEvent::SessionReused {
+                session: key.to_string(),
+                ssh: effective_config.host.clone(),
+            }
+            .emit();
             session
         }
         None => {
             let handle = connect_ssh_session(&effective_config).await?;
-            tracing::info!(session = %key, ssh = %effective_config.host, "SSH 会话已建立（登记进共享池）");
+            TunnelAuditEvent::SessionCreated {
+                session: key.to_string(),
+                ssh: effective_config.host.clone(),
+            }
+            .emit();
             SharedSshSession::new_shared(key, handle, pool)
         }
     };
@@ -1414,5 +1556,76 @@ mod tests {
         assert_eq!(lease.port(), 0);
         assert_eq!(lease.label(), "stale");
         assert_eq!(lease.ref_count(), 1);
+    }
+
+    /// S6：审计事件名唯一、描述串键序稳定 —— 日志消费方按这两条解析。
+    #[test]
+    fn tunnel_audit_events_have_stable_shape() {
+        let session = "ssh://ops@jump.example.com:22?auth=ref%3Aabc".to_string();
+        let cases = [
+            (
+                TunnelAuditEvent::SessionCreated {
+                    session: session.clone(),
+                    ssh: "jump.example.com".into(),
+                },
+                "session.created",
+                format!("session={session} ssh=jump.example.com"),
+            ),
+            (
+                TunnelAuditEvent::SessionClosed {
+                    session: session.clone(),
+                },
+                "session.closed",
+                format!("session={session}"),
+            ),
+            (
+                TunnelAuditEvent::ForwardReused {
+                    conn_id: "G_1".into(),
+                    session: session.clone(),
+                    remote: "127.0.0.1:5432".into(),
+                    port: 50123,
+                    holders: 2,
+                },
+                "forward.reused",
+                format!("conn=G_1 session={session} remote=127.0.0.1:5432 port=50123 holders=2"),
+            ),
+            (
+                TunnelAuditEvent::ForwardCreated {
+                    conn_id: "G_1".into(),
+                    session: None,
+                    remote: "127.0.0.1:5432".into(),
+                    port: 50124,
+                },
+                "forward.created",
+                "conn=G_1 remote=127.0.0.1:5432 port=50124".to_string(),
+            ),
+            (
+                TunnelAuditEvent::ForwardReleased {
+                    label: "ssh".into(),
+                    port: 50124,
+                    session: None,
+                },
+                "forward.released",
+                "label=ssh port=50124".to_string(),
+            ),
+            (
+                TunnelAuditEvent::Reaped {
+                    forwards: 1,
+                    sessions: 1,
+                },
+                "pool.reaped",
+                "forwards=1 sessions=1".to_string(),
+            ),
+        ];
+
+        let mut names = Vec::new();
+        for (event, name, detail) in &cases {
+            assert_eq!(event.name(), *name, "事件名必须与约定一致");
+            assert_eq!(&event.describe(), detail, "描述串的键序必须稳定");
+            names.push(event.name());
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), cases.len(), "事件名必须互不重复");
     }
 }

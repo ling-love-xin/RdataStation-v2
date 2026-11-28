@@ -993,11 +993,11 @@ async fn reap_tunnels_forever(pool: connection::chain::TunnelPool) {
             .unwrap_or(0);
         let stats = pool.reap_idle(now, TUNNEL_IDLE_SECS);
         if stats.forwards > 0 || stats.sessions > 0 {
-            tracing::info!(
-                forwards = stats.forwards,
-                sessions = stats.sessions,
-                "隧道空闲回收：已摘除池条目（已有连接不受影响）"
-            );
+            connection::chain::TunnelAuditEvent::Reaped {
+                forwards: stats.forwards,
+                sessions: stats.sessions,
+            }
+            .emit();
         }
     }
 }
