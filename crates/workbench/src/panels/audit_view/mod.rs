@@ -247,6 +247,19 @@ impl AuditView {
         }
     }
 
+    /// 「只看此连接」：把事件记的连接当筛选词提交（与手输同一个口径）。
+    fn filter_conn(&mut self, conn: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.filter_conn(conn, self.port.as_ref()) {
+            // 输入框是独立副本：状态改了要同步回显（否则按钮/清空看不到）
+            if let Some(input) = self.search_input.as_ref() {
+                input.update(cx, |state, cx| {
+                    state.set_value(conn.trim(), window, cx);
+                });
+            }
+            cx.notify();
+        }
+    }
+
     /// 外部（面板壳）拿状态做断言/联动
     pub fn state(&self) -> &AuditState {
         &self.state
@@ -430,9 +443,14 @@ impl Render for AuditView {
                     // （看到 `P_x` 被拒，下一步就是去看那个连接是什么）。
                     if let Some(conn) = self.state.conn_at(index).map(str::to_string) {
                         let entity = cx.entity();
+                        let filter_entity = cx.entity();
+                        let filter_conn = conn.clone();
                         row_elements.push(
                             div()
                                 .id(SharedString::from(format!("audit-reveal-row-{index}")))
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
                                 .px(rems(workbench_shell::ui::PANEL_PADDING))
                                 .child(
                                     Button::new(SharedString::from(format!("audit-reveal-{index}")))
@@ -447,6 +465,24 @@ impl Render for AuditView {
                                             let conn = conn.clone();
                                             entity.update(app, |view, cx| view.reveal_conn(&conn, cx));
                                         }),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "audit-conn-filter-{index}"
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .debug_selector({
+                                        let i = index;
+                                        move || format!("audit-conn-filter-{i}")
+                                    })
+                                    .label(tr("只看此连接"))
+                                    .on_click(move |_, window, app| {
+                                        let conn = filter_conn.clone();
+                                        filter_entity.update(app, |view, cx| {
+                                            view.filter_conn(&conn, window, cx)
+                                        });
+                                    }),
                                 )
                                 .into_any_element(),
                         );

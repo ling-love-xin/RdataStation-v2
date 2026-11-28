@@ -334,6 +334,23 @@ impl AuditState {
         self.refresh(port)
     }
 
+    /// 只看某个连接：把它的 id 当筛选词提交（与手输关键词同一个口径，不另造查询路径）。
+    ///
+    /// 为什么不新增 `conn` 查询参数：库侧关键词已覆盖 `fields`（`conn` 就在 fields 里，
+    /// C6h 扩过），再加一条路径只会让「筛选」与「检索」两套语义分叉。
+    /// 空白连接 / 已经就在筛这个连接 = 空转。
+    pub fn filter_conn(&mut self, conn: &str, port: &dyn AuditPort) -> bool {
+        let conn = conn.trim();
+        if conn.is_empty() || conn == self.applied_keyword {
+            return false;
+        }
+        self.keyword_input = conn.to_string();
+        self.applied_keyword = conn.to_string();
+        // 换筛选必须回第 1 页（旧页码是旧结果集的分页）
+        self.page = 1;
+        self.refresh(port)
+    }
+
     /// 展开/收起某一行的明细（同时只展开一行：点第二行就换过去，再点同行走收起）
     ///
     /// 越界下标（已经翻页但点击落在旧行）空转：别把 `Some(9)` 留在只有 3 行的页上。
@@ -964,6 +981,45 @@ mod tests {
         assert_eq!(state.conn_at(0), Some("P_a"));
         assert_eq!(state.conn_at(1), None, "只有会话引用的事件不可定位");
         assert_eq!(state.conn_at(7), None, "越界下标不许借上一页的连接");
+    }
+
+    /// 「只看此连接」走的是与手输关键词**同一处**提交路径：
+    /// 输入框、生效词、页码、请求里的 keyword 四件一起动；空/重复不查库。
+    #[test]
+    fn filtering_by_connection_reuses_the_keyword_path() {
+        // 第 1 页给 2 页总量，才能真的翻到第 2 页（考"换筛选回第 1 页"）
+        let mut first = rows_page(&[("a", "da")], 2);
+        first.total_pages = 2;
+        // 第 2 页的回包也必须"还在第 2 页、总量仍是 2"：
+        // 否则 `refresh` 会把 `page` 写回 1，把"漏掉复位"这条规则掩盖成假绿。
+        let mut second = rows_page(&[("b", "db")], 2);
+        second.page = 2;
+        second.total_pages = 2;
+        let port = FakePort::new(vec![
+            Ok(first),
+            Ok(second),
+            Ok(rows_page(&[("c", "dc")], 1)),
+        ]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert!(state.next_page(&port), "先翻到第 2 页");
+
+        assert!(state.filter_conn("  P_a  ", &port), "空格要 trim 后提交");
+        assert_eq!(state.applied_keyword(), "P_a");
+        assert_eq!(state.keyword_input(), "P_a", "输入框也要同步（否则清空按钮不可见）");
+        assert_eq!(state.page, 1, "换筛选回第 1 页");
+        let request = port.seen.borrow().last().cloned().unwrap();
+        assert_eq!(request.keyword.as_deref(), Some("P_a"));
+        assert_eq!(request.page, 1);
+
+        // 已经就在筛这个连接：空转，不重复读盘
+        let before = port.seen.borrow().len();
+        assert!(!state.filter_conn("P_a", &port));
+        assert_eq!(port.seen.borrow().len(), before);
+        // 空白连接：不把筛选清掉、也不查库
+        assert!(!state.filter_conn("   ", &port));
+        assert_eq!(state.applied_keyword(), "P_a");
+        assert_eq!(port.seen.borrow().len(), before);
     }
 
     #[test]
