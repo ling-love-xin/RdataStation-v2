@@ -72,6 +72,7 @@ mod tests {
             sql: "SELECT count(*) FROM {table}".to_string(),
             columns: vec!["id".to_string()],
             rows: vec![vec!["1".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: None,
             pref: StoragePref::Auto,

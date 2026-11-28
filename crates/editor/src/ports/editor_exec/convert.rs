@@ -4,9 +4,11 @@ use super::*;
 
 /// 网格里的一个字符串 → JSON 值（桥接给 DuckDB 用）
 ///
-/// `NULL` 是**字面量**（网格与导出同一个判据）→ 真 `null`；其余都是字符串。
-pub(crate) fn cell_json(cell: &str) -> serde_json::Value {
-    if cell == "NULL" {
+/// **NULL 由调用方给定**（validity 位图 / 真值决定）。字符串 `'NULL'` 桥接进 DuckDB
+/// 必须是 `"NULL"` 字符串；否则本地分析 / 排序 / Parquet 导出的临时表里会多出一批
+/// 「凭空 NULL」，count / distinct / 排序全部失真。
+pub(crate) fn cell_json_with(cell: &str, is_null: bool) -> serde_json::Value {
+    if is_null {
         serde_json::Value::Null
     } else {
         serde_json::Value::String(cell.to_string())
@@ -108,5 +110,24 @@ pub(crate) fn null_bits_of(fact: Option<&FactFrame>) -> ::shared::NullBits {
     match fact {
         Some(fact) => fact.null_bits(),
         None => ::shared::NullBits::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cell_json_with;
+    use serde_json::json;
+
+    /// 桥接判空只看真值：同样的文本 `NULL`，位图说不是空就必须是字符串
+    #[test]
+    fn cell_json_with_takes_null_from_the_truth_not_the_text() {
+        assert_eq!(
+            cell_json_with(::shared::NULL_TEXT, false),
+            json!("NULL"),
+            "字符串 'NULL' 桥接过去必须是文本，否则 DuckDB 里凭空多一个空值"
+        );
+        assert_eq!(cell_json_with(::shared::NULL_TEXT, true), json!(null));
+        assert_eq!(cell_json_with("1", false), json!("1"));
+        assert_eq!(cell_json_with("", false), json!(""), "空串也不是 NULL");
     }
 }

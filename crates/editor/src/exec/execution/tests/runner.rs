@@ -44,6 +44,7 @@ fn lineage_names_where_a_result_came_from() {
             sql: "select count(*) from {table}".to_string(),
             columns: vec!["c".to_string()],
             rows: vec![vec!["1".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: None,
             pref: ::shared::StoragePref::Auto,

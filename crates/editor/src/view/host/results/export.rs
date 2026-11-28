@@ -263,6 +263,7 @@ impl EditorHostPanel {
         index: usize,
         path: &std::path::Path,
         rows: Vec<Vec<String>>,
+        nulls: ::shared::NullBits,
         cx: &mut Context<Self>,
     ) {
         // 筛选中导出的是**筛后的行集**（原型 §5.5）：这个事实要跟着请求走，回执里要明示
@@ -284,6 +285,8 @@ impl EditorHostPanel {
             path: path.to_path_buf(),
             columns: entry.columns.clone(),
             rows,
+            // 【C8e】位图按整份结果行号索引，这里换成导出子集的行位序（否则错行）
+            nulls,
             filtered,
             fact,
             degraded,
@@ -321,7 +324,9 @@ impl EditorHostPanel {
         let rows = self.visible_rows_for_export(cx);
         let row_ixs = self.visible_row_indices_for_export(cx);
         if format.is_duckdb_backed() {
-            self.start_duckdb_export(entry, format, index, path, rows, cx);
+            // 【C8e】降级档落盘也要真值：按导出序列的行下标把位图搬成子集
+            let nulls = entry.nulls.gather_rows(&row_ixs);
+            self.start_duckdb_export(entry, format, index, path, rows, nulls, cx);
             return;
         }
         let table = export::default_table_name(Some(&entry.sql), index);

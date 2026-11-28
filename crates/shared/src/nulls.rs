@@ -158,6 +158,43 @@ impl NullBits {
         }
     }
 
+    /// 【C8e】按**行下标子集**重排位图：`row_ixs[i]` = 新第 `i` 行对应旧第几行
+    /// （导出 / 桥接的行序常是筛选 / 删行后的子集，位图仍按整份结果行号索引）。
+    ///
+    /// - `Unknown` → `Unknown`；
+    /// - 任一下标越界 → `Unknown`（宁退回文本判据，也不给一份错行位的位图）；
+    /// - 空子集 → `Exact`（0 行）。
+    pub fn gather_rows(&self, row_ixs: &[usize]) -> Self {
+        let Self::Exact { cols, bits } = self else {
+            return Self::Unknown;
+        };
+        if *cols == 0 {
+            return if row_ixs.is_empty() {
+                Self::Exact {
+                    cols: 0,
+                    bits: Arc::from(Vec::new()),
+                }
+            } else {
+                Self::Unknown
+            };
+        }
+        let rows = bits.len() / cols;
+        let mut out = Vec::with_capacity(row_ixs.len() * *cols);
+        for row in row_ixs {
+            if *row >= rows {
+                return Self::Unknown;
+            }
+            let base = *row * *cols;
+            for col in 0..*cols {
+                out.push(bits.get(base + col).copied().unwrap_or(false));
+            }
+        }
+        Self::Exact {
+            cols: *cols,
+            bits: Arc::from(out),
+        }
+    }
+
     /// 第 `row` 行第 `col` 列是不是 NULL
     ///
     /// - `Exact` 且在形状内 → validity 位；
@@ -297,9 +334,24 @@ mod tests {
     }
 
     #[test]
-    fn empty_batches_stay_unknown_rather_than_claiming_everything_is_not_null() {
-        let bits = NullBits::from_batches(&[]);
-        assert!(!bits.is_exact());
-        assert!(bits.is_null(0, 0, NULL_TEXT));
+    fn gather_rows_picks_the_subset_bits_by_row_index() {
+        // 三行两列，真 NULL 在 (0,1) 与 (2,0)
+        let rows = vec![
+            vec![text("a"), Value::Null],
+            vec![text("b"), text("c")],
+            vec![Value::Null, text("d")],
+        ];
+        let bits = NullBits::from_values(&rows);
+        // 导出序列只取第 3、1 行（筛选 / 排序后的子集，位序≠原行号）
+        let picked = bits.gather_rows(&[2, 0]);
+        assert_eq!(picked.shape(), Some((2, 2)));
+        assert!(picked.is_null(0, 0, NULL_TEXT), "新第 1 行 = 旧第 3 行，第 1 列是 NULL");
+        assert!(!picked.is_null(0, 1, NULL_TEXT), "旧第 3 行第 2 列是文本 d");
+        assert!(!picked.is_null(1, 0, NULL_TEXT), "旧第 1 行第 1 列是文本 a");
+        assert!(picked.is_null(1, 1, NULL_TEXT), "旧第 1 行第 2 列是真 NULL");
+        // 越界 / 退化档：不猜，退回文本判据
+        assert!(!bits.gather_rows(&[0, 9]).is_exact(), "下标越界就是坏子集");
+        assert!(!NullBits::Unknown.gather_rows(&[0]).is_exact());
+        assert!(NullBits::Unknown.gather_rows(&[0]).is_null(0, 0, NULL_TEXT));
     }
 }

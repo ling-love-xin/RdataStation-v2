@@ -38,6 +38,8 @@ mod analysis_tests {
             sql: "SELECT count(*) AS \"总\", count(\"id\") AS \"非空\" FROM {table}".to_string(),
             columns: vec!["id".to_string()],
             rows: vec![vec!["1".to_string()], vec!["NULL".to_string()]],
+            // 退化档：没有真值来源，判空回落文本（历史口径，`NULL` 文本当空）
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: None,
             pref: StoragePref::Auto,
@@ -57,6 +59,42 @@ mod analysis_tests {
         assert!(notice.contains("文本猜型降级档"), "{notice}");
     }
 
+    /// 【C8e】降级档桥接也按**真值**判空：文本 `NULL` 且位图说「不是空」时，值必须活下来
+    ///
+    /// 旧口径（纯文本）会把两格 `NULL` 都当空 → `count("v")` = 1；带位图后，字符串那格留下，
+    /// 只有真 NULL 那格才被算掉 → 2。
+    #[test]
+    fn bridged_rows_take_null_from_the_bitmap_not_the_text() {
+        let Some(runner) = EngineQueryRunner::new(Arc::new(NoopFederatedSource)) else {
+            eprintln!("⏭️ 建不出执行器 runtime，跳过本地分析探针");
+            return;
+        };
+        let request = AnalysisRequest {
+            sql: "SELECT count(*) AS \"总\", count(\"v\") AS \"非空\" FROM {table}".to_string(),
+            columns: vec!["v".to_string()],
+            rows: vec![
+                vec!["NULL".to_string()],
+                vec!["NULL".to_string()],
+                vec!["1".to_string()],
+            ],
+            // 第 1 行 = 字符串 "NULL"（不是空）；第 2 行 = 真 NULL
+            nulls: ::shared::NullBits::Exact {
+                cols: 1,
+                bits: Arc::from(vec![false, true, false]),
+            },
+            dropped_rows: 0,
+            fact: None,
+            pref: StoragePref::Auto,
+            source_set: 0,
+        };
+        let data = runner.analyze(&request, "doc").expect("本地分析该跑通");
+        assert_eq!(
+            data.rows,
+            vec![vec!["3".to_string(), "2".to_string()]],
+            "字符串 'NULL' 连 '1' 一起算非空：只有真 NULL 那格被算掉"
+        );
+    }
+
     /// 【B4】内存档事实档走 batches 直灌（保真档）：表名信号回传、目标内存档不释放
     /// batches、原槽位下标随回执透传，notice 不带降级档标注。
     #[test]
@@ -70,6 +108,7 @@ mod analysis_tests {
             columns: vec!["id".to_string()],
             // 显示矩阵仍随请求带上（契约在），但事实档在场时不参与建表
             rows: vec![vec!["1".to_string()], vec!["2".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: Some(fact_frame()),
             // 强制内存档：分流目标 = InMemory → 不释放 batches（release=false）
@@ -101,6 +140,7 @@ mod analysis_tests {
             sql: "SELECT count(*) AS \"n\" FROM {table}".to_string(),
             columns: vec!["id".to_string()],
             rows: vec![vec!["1".to_string()], vec!["2".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: Some(fact_frame()),
             pref: StoragePref::Table,
@@ -127,6 +167,7 @@ mod analysis_tests {
             sql: "SELECT nope FROM {table}".to_string(),
             columns: vec!["id".to_string()],
             rows: vec![vec!["1".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: None,
             pref: StoragePref::Auto,
@@ -170,6 +211,8 @@ mod export_tests {
                 vec!["1".to_string(), "alpha".to_string()],
                 vec!["2".to_string(), "NULL".to_string()],
             ],
+            // 无真值来源：判空回落文本（字符串 'NULL' 当空，历史口径）
+            nulls: ::shared::NullBits::Unknown,
             filtered: false,
             // 测试走显示矩阵猜型降级档：无事实档快照
             fact: None,
@@ -251,6 +294,7 @@ mod export_tests {
             path: path.clone(),
             columns: vec!["id".to_string()],
             rows: vec![vec!["1".to_string()], vec!["2".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             filtered: false,
             fact: Some(Arc::new(fact_frame())),
             // 保真档：不标降级
@@ -317,6 +361,7 @@ mod export_tests {
             path: path.clone(),
             columns: vec!["id".to_string()],
             rows: vec![vec!["1".to_string()], vec!["2".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             filtered: false,
             fact: Some(fact),
             degraded: false,

@@ -4,7 +4,7 @@
 //! 跨域互调经 `pub(crate)` 方法；字段在 mod.rs 统一 `pub(crate)`。
 
 use super::super::*;
-use crate::ports::editor_exec::convert::cell_json;
+use crate::ports::editor_exec::convert::cell_json_with;
 use crate::shared::InsightColumnRequest;
 use crate::store::ResultEntry;
 
@@ -239,11 +239,20 @@ impl EditorHostPanel {
             return None;
         }
         let label = self.result_set_label();
-        // 网格里存的是字符串行（`NULL` 是字面量）；桥接口径与执行链一致（`cell_json`）
+        // 网格里存的是字符串行（`NULL` 是字面量）；桥接口径与执行链一致
+        // 【C8e】逐格真值：字符串 `'NULL'` 在物化表里仍是字符串（否则洞察 / 排序把值当空）
         let json_rows: Vec<Vec<serde_json::Value>> = entry
             .rows
             .iter()
-            .map(|row| row.iter().map(|cell| cell_json(cell)).collect())
+            .enumerate()
+            .map(|(row_ix, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(|(col_ix, cell)| {
+                        cell_json_with(cell, entry.nulls.is_null(row_ix, col_ix, cell))
+                    })
+                    .collect()
+            })
             .collect();
         let rows = entry.rows.len();
         match crate::ports::result_service::ResultService::create_duckdb_temp_table_named(

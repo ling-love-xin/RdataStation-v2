@@ -67,6 +67,8 @@ pub struct DuckDbExportRequest {
     pub columns: Vec<String>,
     /// 行（已字符串化，与网格一致：`NULL` 是字面量；仅事实档缺失的降级档使用）
     pub rows: Vec<Vec<String>>,
+    /// 【C8e】与 `rows` 同形的 NULL 真值位图：降级档落盘时字符串 `'NULL'` 不能被写成空值
+    pub nulls: ::shared::NullBits,
     /// 这次导的是**筛后的行集**（回执按 B7 的口径要明示）
     pub filtered: bool,
     /// 事实档快照（`None` = 无事实档，走显示矩阵猜型降级档并在报告中标注）

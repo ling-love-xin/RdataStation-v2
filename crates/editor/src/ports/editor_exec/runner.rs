@@ -571,10 +571,21 @@ impl QueryRunner for EngineQueryRunner {
             // ③ 无事实档 / 已释放 / 空批：显示矩阵猜型降级档
             _ => {
                 degraded = true;
+                // 【C8e】逐格真值：字符串 `'NULL'` 桥接成 `"NULL"`（不是 SQL NULL），
+                // 否则分析里的 count / distinct 会凭空少一批值
+                let nulls = &request.nulls;
                 let rows: Vec<Vec<serde_json::Value>> = request
                     .rows
                     .iter()
-                    .map(|row| row.iter().map(|cell| cell_json(cell)).collect())
+                    .enumerate()
+                    .map(|(row_ix, row)| {
+                        row.iter()
+                            .enumerate()
+                            .map(|(col_ix, cell)| {
+                                cell_json_with(cell, nulls.is_null(row_ix, col_ix, cell))
+                            })
+                            .collect()
+                    })
                     .collect();
                 crate::ports::result_service::ResultService::execute_duckdb_analysis(
                     "",
@@ -690,10 +701,20 @@ impl QueryRunner for EngineQueryRunner {
                 )
             }
             FactExportMode::Matrix => {
+                // 【C8e】逐格真值：字符串 `'NULL'` 落盘成 `"NULL"`，不写成空值
+                let nulls = &request.nulls;
                 let rows: Vec<Vec<serde_json::Value>> = request
                     .rows
                     .iter()
-                    .map(|row| row.iter().map(|cell| cell_json(cell)).collect())
+                    .enumerate()
+                    .map(|(row_ix, row)| {
+                        row.iter()
+                            .enumerate()
+                            .map(|(col_ix, cell)| {
+                                cell_json_with(cell, nulls.is_null(row_ix, col_ix, cell))
+                            })
+                            .collect()
+                    })
                     .collect();
                 crate::ports::result_service::ResultService::export_rows_via_duckdb(
                     &request.columns,
