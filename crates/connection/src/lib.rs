@@ -15,6 +15,7 @@ pub mod config;
 pub mod connector;
 pub mod factory;
 pub mod known_hosts;
+pub mod layer;
 pub mod model;
 pub mod secret;
 pub mod session_key;
