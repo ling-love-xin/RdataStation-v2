@@ -13,8 +13,9 @@ use editor_model::lang::registry::SQL_PROFILE;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::{App, TestAppContext, Window};
+use rds_editor_ui::body::Refusal;
 use rds_editor_ui::chrome::status_bar::Slot;
-use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView, handled_action};
+use rds_editor_ui::panel::{handled_action, DocView, EditorPanel, EditorView, Landing, SessionView};
 
 fn sql_panel(read_only: bool, dirty: bool) -> EditorPanel {
     EditorPanel::new(
@@ -103,6 +104,101 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
     cx.update(|window, cx| sink("run.execute", window, cx));
     cx.update(|window, cx| sink("doc.save", window, cx));
     assert_eq!(fired.borrow().as_slice(), ["run.execute", "doc.save"]);
+}
+
+#[gpui_kit::test]
+fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let fired: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = {
+        let fired = Rc::clone(&fired);
+        move |tag: &'static str, _: &mut Window, _: &mut App| fired.borrow_mut().push(tag)
+    };
+    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;\n", window, cx)
+            .with_command_sink(sink)
+    });
+    draw(&mut cx);
+
+    // 行注释是面板内能力：就地改内核文本，不绕道宿主
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            let state = view.body().read(view_cx).state().clone();
+            state.update(view_cx, |state, inner| state.set_selected_range(0..9, inner));
+        });
+        let landing = view.update(cx, |view, view_cx| view.handle("edit.toggle-comment", window, view_cx));
+        assert_eq!(landing, Landing::Done, "注释必须由面板就地完成");
+    });
+    cx.update(|_window, cx| {
+        assert!(
+            view.read(cx).text(cx).contains("--"),
+            "注释改动必须落到内核文本：{}",
+            view.read(cx).text(cx)
+        );
+    });
+    assert!(
+        fired.borrow().is_empty(),
+        "面板内能力不得绕道宿主出口：{:?}",
+        fired.borrow()
+    );
+
+    // 宿主类（保存 / 执行）交注入出口，落点如实回报
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| view.handle("run.execute", window, view_cx));
+        assert_eq!(landing, Landing::Host);
+    });
+    assert_eq!(fired.borrow().as_slice(), ["run.execute"]);
+
+    // 面板状态类（书签）本层未接线：如实报，不假装成功
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("nav.toggle-bookmark", window, view_cx)
+        });
+        assert_eq!(landing, Landing::Unwired);
+    });
+    // 表外标签：未路由
+    cx.update(|window, cx| {
+        let landing =
+            view.update(cx, |view, view_cx| view.handle("no.such-action", window, view_cx));
+        assert_eq!(landing, Landing::Unrouted);
+    });
+}
+
+#[gpui_kit::test]
+fn read_only_refuses_comment_edits_and_leaves_text_untouched(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(true, false), &SQL_PROFILE, "select 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("edit.toggle-comment", window, view_cx)
+        });
+        assert_eq!(landing, Landing::Refused(Refusal::ReadOnly));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).text(cx),
+            "select 1;\n",
+            "被拦的动作不得改动只读文档"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn host_action_without_sink_reports_no_host_instead_of_silence(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| view.handle("doc.save", window, view_cx));
+        assert_eq!(landing, Landing::NoHost, "未注入宿主出口必须可见，不得静默");
+    });
 }
 
 #[gpui_kit::test]

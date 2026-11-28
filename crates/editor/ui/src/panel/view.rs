@@ -21,12 +21,30 @@ use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
 use super::{dispatch, EditorPanel};
-use crate::body::{BodyEvent, EditorBody};
+use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, BodyEvent};
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 use crate::chrome::toolbar;
 
 /// 命令出口：工具栏每格按下后把动作标签交给宿主（M5-4 的键位层复用同一个出口）
 pub type CommandSink = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+
+/// 一条动作的落点（[`EditorView::handle`] 的结果；测试据此断言"就地做 / 交宿主 / 未接线"）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// 面板内已就地完成（文本改写 / 内核动作）
+    Done,
+    /// 交宿主出口
+    Host,
+    /// 宿主出口未注入（动作没被吞掉，调用方看得见）
+    NoHost,
+    /// 面板状态类命令（书签）在本层尚未接线
+    Unwired,
+    /// 动作标签不在命令落点表（拼写错误 / 表外新增）
+    Unrouted,
+    /// 动作被拦（只读 / 该语言没有行注释语法）
+    Refused(Refusal),
+}
+
 
 /// 变更出口：用户改动文档后把 `DocumentId` 交给宿主（脏标唯一权威在宿主的文档存储，
 /// 视图只翻自己的面板快照，不同步落盘、不进 I/O）
@@ -163,6 +181,54 @@ impl EditorView {
         self.sink.clone()
     }
 
+    /// 落地一条动作：按命令落点表分四类——文本改写与内核动作就地做，宿主类交出口，
+    /// 面板状态类（书签）如实报"未接线"，表外标签报"未路由"。
+    ///
+    /// 为什么不在这里把一切都交给宿主：`edit.toggle-comment` / `edit.complete` 是**面板内**
+    /// 的能力（撤销栈与焦点都在内核，经宿主绕一圈要回来拿实体），落点表（
+    /// `body::edit_commands::route`）已经把这层判完了，这里只执行它的结论。
+    pub fn handle(
+        &mut self,
+        tag: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Landing {
+        let Some(route) = edit_commands::route(tag) else {
+            return Landing::Unrouted;
+        };
+        match route {
+            Route::Text(TextAction::ToggleComment) => {
+                let outcome = self
+                    .body
+                    .update(cx, |body, body_cx| body.toggle_comment(window, body_cx));
+                match outcome {
+                    Ok(()) => {
+                        cx.notify();
+                        Landing::Done
+                    }
+                    Err(refusal) => Landing::Refused(refusal),
+                }
+            }
+            Route::Kernel(action) => {
+                let outcome =
+                    self.body
+                        .update(cx, |body, body_cx| body.perform(action, window, body_cx));
+                match outcome {
+                    Ok(()) => Landing::Done,
+                    Err(refusal) => Landing::Refused(refusal),
+                }
+            }
+            Route::Panel => Landing::Unwired,
+            Route::Host => match self.sink.clone() {
+                Some(sink) => {
+                    sink(tag, window, cx);
+                    Landing::Host
+                }
+                None => Landing::NoHost,
+            },
+        }
+    }
+
     /// 走一遍命令出口（与工具栏回调同一个函数：测试可断言"按下会发命令"）
     pub fn fire(&self, tag: &'static str, window: &mut Window, cx: &mut App) {
         if let Some(sink) = &self.sink {
@@ -215,22 +281,24 @@ impl Render for EditorView {
         let model = self.toolbar();
         let status = self.status(cx);
         let theme = cx.theme();
+        let entity = cx.entity();
 
         let mut toolbar = Toolbar::new("editor-toolbar");
         for group in model.groups() {
             let mut row = ToolbarGroup::new(format!("editor-toolbar-{}", group.title()));
             for entry in model.by_group(group) {
-                let sink = self.sink.clone();
                 let action = entry.action;
+                let entity = entity.clone();
                 let button = Button::new(format!("editor-command-{}", entry.id.as_str()))
                     .label(entry.title)
                     .ghost()
                     .toggled(entry.toggled)
                     .disabled(!entry.enabled)
                     .on_click(move |_, window, cx| {
-                        if let Some(sink) = &sink {
-                            sink(action, window, cx);
-                        }
+                        // 点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面
+                        entity.update(cx, |this, this_cx| {
+                            this.handle(action, window, this_cx);
+                        });
                     });
                 row = row.child(button);
             }
