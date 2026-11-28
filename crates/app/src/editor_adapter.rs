@@ -358,16 +358,36 @@ impl EditorAdapter {
         code: &str,
         placement: Placement,
     ) -> Result<RunOutcome, RunError> {
-        let (is_cells, target, lang) = match self.views.get(id) {
-            Some(view) => (view.spec.is_cells(), view.bind.exec().cloned(), view.spec.lang()),
+        let (is_cells, target) = match self.views.get(id) {
+            Some(view) => (view.spec.is_cells(), view.bind.exec().cloned()),
             None => return Err(RunError::Unknown(id.clone())),
         };
+        // 形态先判：单元文档没有执行器，先取 target 会把 `NotSingle` 变成 `NotRunnable`，
+        // 用户看到的理由就换了（这是既有断言钉住的口径）。
         if is_cells {
             return Err(RunError::NotSingle);
         }
-        let target = match target {
-            Some(target) => target,
-            None => return Err(RunError::NotRunnable),
+        let Some(target) = target else {
+            return Err(RunError::NotRunnable);
+        };
+        self.run_on(id, target, code, placement)
+    }
+
+    /// 跑**指定目标**的文本（结果区重查用：连接取条目里记的那条，不跟会话绑定走）。
+    ///
+    /// 与 [`Self::run_with`] 同一条闸序，差别只在"目标从哪来"：重跑一份结果时，
+    /// 用户可能已经把编辑器切到别的连接，必须按结果当初的连接重查，否则会跑在错的库上。
+    pub fn run_on(
+        &mut self,
+        id: &DocumentId,
+        target: ExecTarget,
+        code: &str,
+        placement: Placement,
+    ) -> Result<RunOutcome, RunError> {
+        let lang = match self.views.get(id) {
+            Some(view) if !view.spec.is_cells() => view.spec.lang(),
+            Some(_) => return Err(RunError::NotSingle),
+            None => return Err(RunError::Unknown(id.clone())),
         };
         if self.ports.project.read_only() {
             return Err(RunError::ReadOnly);

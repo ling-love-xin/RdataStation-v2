@@ -33,6 +33,7 @@ use result_panel::sets::ResultSetTab;
 use result_panel::store::ResultStore;
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
+use crate::editor_result_exec::{ExecSink, PanelFacts, PanelWrite, Reply};
 use crate::editor_result_store::EditorResultStore;
 
 /// 结果区高度（单位 rem，沿用旧宿主 `result_height` 口径：整数 × `font_size`）。
@@ -188,6 +189,13 @@ pub struct EditorResultHost {
     pub(crate) height: Rc<Cell<f32>>,
     /// 面板变更订阅：面板 notify 之后本实体跟着重绘（不反向写面板）。
     pub(crate) _panel_sub: Subscription,
+    /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
+    ///
+    /// 为什么让宿主持一个闭包而不直接持网关：宿主在栈里比网关「低」，结果区不该知道
+    /// 网关长什么样；网关构造宿主时把「能提交重查」的那一段装进来，宿主只负责把请求递出去。
+    /// 出口**只收要干什么、回执只回要写什么**：宿主调出口时正持 `&mut self`，
+    /// 出口回手读宿主就是"实体正在更新又被读"的 panic（见 `editor_result_exec::PanelWrite`）。
+    pub(crate) exec_sink: Option<ExecSink>,
 }
 
 impl EditorResultHost {
@@ -238,7 +246,17 @@ impl EditorResultHost {
             group_grid,
             height: Rc::new(Cell::new(DEFAULT_RESULT_HEIGHT_REM)),
             _panel_sub: sub,
+            exec_sink: None,
         }
+    }
+
+    /// 装配执行类出口（网关切完执行通道后接上；测试里可以给一个收集器）。
+    ///
+    /// 只允许装一次：两个出口会让一条请求被执行两遍（重查不是幂等操作，双发就是双跑）。
+    pub fn with_exec_sink(mut self, sink: ExecSink) -> Self {
+        debug_assert!(self.exec_sink.is_none(), "执行类出口只能装一次");
+        self.exec_sink = Some(sink);
+        self
     }
 
     /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
@@ -472,6 +490,88 @@ impl EditorResultHost {
         // 3-4b-2a 起：其余请求交分派表（`editor_result_actions.rs`），执行类原样返回。
         self.dispatch_requests(rest, window, cx)
     }
+
+    /// 把一条面板请求投进队列（与面板自己 `queue.request` 等价）。
+    ///
+    /// 给外部驱动用：面板按钮在渲染里自然会 push，而 app 侧动作（工具栏 / 快捷键 / 测试）
+    /// 需要一个「不假装点了面板」的正式入口。
+    pub fn request(&self, request: ResultRequest, cx: &mut Context<Self>) {
+        self.queue.request(request, cx);
+    }
+
+    /// 分派本帧所有面板动作，并把仍未落地的执行类请求交给出口。
+    ///
+    /// 返回值 = **没有交出去**的请求（没装出口时原样回来）；正常装配下为空。
+    /// `render` 也走这一条：一个出口有两条路径就会有一条先腐坏。
+    pub fn flush_actions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<ResultRequest> {
+        let leftover = self.drain_actions(window, cx);
+        if leftover.is_empty() {
+            return leftover;
+        }
+        let Some(sink) = self.exec_sink.clone() else {
+            // 没装出口（单元测试 / 早期启动）：留痕并返回，让调用方看得见。
+            return leftover;
+        };
+        // 面板事实在**宿主侧**读好再递出去：历史指针是面板态，出口拿不到面板实体；
+        // 而且此刻宿主正持 `&mut self`，出口若自己来读就会重入。
+        let pairs = leftover
+            .into_iter()
+            .map(|request| {
+                let facts = self.facts_for(&request, cx);
+                (request, facts)
+            })
+            .collect();
+        let replies = sink(pairs, window, cx);
+        for reply in replies {
+            match reply {
+                // 回执里的面板回写由宿主落地（出口只交"要干什么"）。
+                Reply::Submitted(writes) => {
+                    for write in writes {
+                        self.apply_write(write, cx);
+                    }
+                }
+                Reply::Refused(reason) => self.apply_write(PanelWrite::Notice(reason), cx),
+                // 其余三种已在出口侧留痕，宿主不重复动作。
+                Reply::Unrouted | Reply::NoResult | Reply::Failed(_) => {}
+            }
+        }
+        Vec::new()
+    }
+
+    /// 出口要的面板事实（筛选文本 / 历史目标 / 历史某条）
+    fn facts_for(&self, request: &ResultRequest, cx: &App) -> PanelFacts {
+        let panel = self.panel.read(cx);
+        PanelFacts {
+            filter: panel.filter_text().to_string(),
+            history: match request {
+                ResultRequest::NavigateHistory(delta) => panel.history_target(*delta),
+                _ => None,
+            },
+            history_at: match request {
+                ResultRequest::NavigateHistoryTo(position) => panel.history_sql_at(*position),
+                _ => None,
+            },
+        }
+    }
+
+    /// 按回执改面板（状态栏 / 执行SQL 页签 / 历史位置）
+    fn apply_write(&mut self, write: PanelWrite, cx: &mut Context<Self>) {
+        match write {
+            PanelWrite::Notice(text) => {
+                self.panel.update(cx, |panel, cx| panel.set_notice(Some(text), cx));
+            }
+            PanelWrite::ExecSql(sql) => {
+                self.panel.update(cx, |panel, cx| panel.set_exec_sql(Some(sql), cx));
+            }
+            PanelWrite::HistoryPos(position) => {
+                self.panel.update(cx, |panel, cx| panel.set_history_pos(position, cx));
+            }
+        }
+    }
 }
 
 /// Dock 两层 trait：宿主是**进 Dock 的那个面板**，表现全部委托给上半的编辑器视图。
@@ -556,12 +656,12 @@ impl Render for EditorResultHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 面板动作在 render 里 drain：其中几条要 `&mut Window`，而面板把请求压进的是
         // 无 `Window` 的队列（`ResultActionQueue::push`），只能在这里兑现。
-        let leftover = self.drain_actions(window, cx);
+        let leftover = self.flush_actions(window, cx);
         if !leftover.is_empty() {
-            // 3-4b-2 之前这几条还没落点：留痕而不是静默丢弃。
+            // 没装执行出口（单元测试 / 早期启动）：留痕而不是静默丢弃。
             tracing::debug!(
                 count = leftover.len(),
-                "结果面板动作待 3-4b-2 / 3-5 接线"
+                "结果面板动作无处可交（宿主未装执行出口）"
             );
         }
 

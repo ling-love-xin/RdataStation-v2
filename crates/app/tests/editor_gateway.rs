@@ -945,3 +945,127 @@ fn a_submission_registers_the_document_with_the_pump(cx: &mut TestAppContext) {
     assert_eq!(pump.borrow().documents().len(), 1, "同文档不得重复登记");
 }
 
+// ---------- M6a-3-4b-2b：结果区请求 → 执行通道 ----------
+
+/// 往这份文档的结果槽里摆一条结果（刷新 / 按条件重查都要有东西可重跑）
+fn seed_result(gateway: &Rc<AppEditorGateway>, key: &DocKey, sql: &str, connection: &str) {
+    use editor_model::ids::DocumentId;
+    use result_panel::store::{ResultEntry, ResultPlacement};
+    let document = DocumentId::new(key.as_str());
+    let item = ResultEntry::success(
+        document,
+        sql.to_string(),
+        5,
+        false,
+        vec!["a".to_string()],
+        vec![vec!["1".to_string()]],
+    )
+    .with_connection(Some(connection.to_string()));
+    gateway
+        .result_store()
+        .borrow_mut()
+        .store_mut()
+        .push(item, ResultPlacement::Replace, None);
+}
+
+/// 把请求投给宿主并立刻分派（不走渲染帧：测试里没有绘制循环）
+fn deliver(
+    gateway: &Rc<AppEditorGateway>,
+    key: &DocKey,
+    request: result_panel::ports::ResultRequest,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
+    let host = gateway.host_of(key).expect("SQL 文档有结果区");
+    cx.update(|window, app| {
+        host.update(app, |host, host_cx| host.request(request, host_cx));
+        host.update(app, |host, host_cx| {
+            let _ = host.flush_actions(window, host_cx);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn result_refresh_is_submitted_on_the_entry_connection(cx: &mut TestAppContext) {
+    use editor_model::result::Placement;
+    use result_panel::ports::ResultRequest;
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 9;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    seed_result(&gateway, &key, "select 1", "c1");
+
+    deliver(&gateway, &key, ResultRequest::Refresh, cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(request.code(), "select 1", "刷新 = 重跑结果集的原查询");
+    assert_eq!(request.placement(), Placement::Replace, "刷新是原位换掉");
+    match request.target() {
+        editor_model::session::ExecTarget::Connection(conn) => assert_eq!(conn.as_str(), "c1"),
+        other => panic!("刷新应跑在条目记的连接上，得到 {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn result_run_filter_with_empty_condition_is_not_submitted(cx: &mut TestAppContext) {
+    use result_panel::ports::ResultRequest;
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 9;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    seed_result(&gateway, &key, "select 1", "c1");
+
+    deliver(&gateway, &key, ResultRequest::RunFilterAsQuery, cx);
+
+    // 筛选框没填内容：翻译层拒绝，不提交（也不该退回全表重跑）
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "空条件不提交"
+    );
+}
+
+#[gpui_kit::test]
+fn result_segmented_fetch_is_not_submitted_as_a_whole_rerun(cx: &mut TestAppContext) {
+    use result_panel::ports::ResultRequest;
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 9;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    seed_result(&gateway, &key, "select 1", "c1");
+
+    deliver(&gateway, &key, ResultRequest::FetchMore, cx);
+
+    // 反证：取下一段在新契约里没有对应形态，翻译层必须交回；若谁把它当重查，
+    // 这里就会看到一条整条 SQL 的提交（用户点「取下一段」却重跑了全量）。
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "分段取数不得被当成整条重查"
+    );
+}
+
+#[gpui_kit::test]
+fn result_request_without_result_set_is_not_submitted(cx: &mut TestAppContext) {
+    use result_panel::ports::ResultRequest;
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 9;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    // 一条结果都没跑过：刷新没有可重跑的东西
+    deliver(&gateway, &key, ResultRequest::Refresh, cx);
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "没有结果集时不提交"
+    );
+}
+

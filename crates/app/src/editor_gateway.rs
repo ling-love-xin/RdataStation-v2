@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use editor_model::command::SpecView;
 use editor_model::contract::svc::MetaPort;
@@ -24,7 +24,7 @@ use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
-use editor_model::session::SessionBind;
+use editor_model::session::{ExecTarget, SessionBind};
 use editor_model::spec::DocSpec;
 use editor_ui::chrome::status_bar::backend_label;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, HostCommand, SessionView};
@@ -34,9 +34,11 @@ use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, OpenedDoc, Pan
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
 use crate::editor_exec_pump::ExecPump;
+use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
 use crate::editor_run::{target_for, Ran, RunCommand};
+use result_panel::ports::ResultRequest;
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
 const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
@@ -52,6 +54,9 @@ struct Entry {
     panels: Rc<RefCell<HashMap<DocumentId, Entity<EditorResultHost>>>>,
     /// 执行回执泵：装配点后到（`editor_install` 装完适配器才有通道），未装 = `None`
     pump: RefCell<Option<Rc<RefCell<ExecPump>>>>,
+    /// 结果存储（弱引用）：结果区重查要看「当前结果集的原 SQL 与连接」，而这份存储归网关持有；
+    /// 弱引用避免 `Entry ← 网关 ← store` 成环。
+    store: Weak<RefCell<EditorResultStore>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -86,17 +91,19 @@ impl AppEditorGateway {
         let adapter = Rc::new(RefCell::new(adapter));
         let views = Rc::new(RefCell::new(HashMap::new()));
         let panels = Rc::new(RefCell::new(HashMap::new()));
+        let store = Rc::new(RefCell::new(EditorResultStore::new()));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
             views: Rc::clone(&views),
             panels: Rc::clone(&panels),
             pump: RefCell::new(None),
+            store: Rc::downgrade(&store),
         });
         Rc::new(Self {
             adapter,
             views,
             panels,
-            store: Rc::new(RefCell::new(EditorResultStore::new())),
+            store,
             entry,
             meta,
         })
@@ -287,7 +294,34 @@ impl AppEditorGateway {
         self.views.borrow_mut().insert(id.clone(), entity.clone());
         if is_sql {
             let store = Rc::clone(&self.store);
-            let host = cx.new(|host_cx| EditorResultHost::new(entity, store, window, host_cx));
+            // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。
+            let entry = Rc::downgrade(&self.entry);
+            let host_id = id.clone();
+            let host = cx.new(|host_cx| {
+                EditorResultHost::new(entity, store, window, host_cx).with_exec_sink(Rc::new(
+                    move |pairs: Vec<(ResultRequest, PanelFacts)>,
+                          window: &mut Window,
+                          cx: &mut App| {
+                        let Some(entry) = entry.upgrade() else {
+                            tracing::debug!("editor: 结果区出口已失去归属，丢弃");
+                            return Vec::new();
+                        };
+                        pairs
+                            .into_iter()
+                            .map(|(request, facts)| {
+                                let reply =
+                                    entry.run_result_request(&request, &facts, &host_id, window, cx);
+                                tracing::debug!(
+                                    document = host_id.as_str(),
+                                    ?reply,
+                                    "editor: 结果区请求落地"
+                                );
+                                reply
+                            })
+                            .collect()
+                    },
+                ))
+            });
             self.panels.borrow_mut().insert(id.clone(), host);
         } else {
             self.panels.borrow_mut().remove(id);
@@ -555,14 +589,7 @@ impl Entry {
             .run_with(id, &target.code, kind.placement());
         match outcome {
             Ok(_) => {
-                let mut notified = false;
-                let host = self.panels.borrow().get(id).cloned();
-                let pump = self.pump.borrow().clone();
-                if let (Some(host), Some(pump)) = (host, pump) {
-                    pump.borrow_mut().register(id.clone(), host.downgrade());
-                    ExecPump::schedule(pump, window);
-                    notified = true;
-                }
+                let notified = self.pump_after_submit(id, window);
                 Ran::Submitted {
                     scope: target.scope,
                     notified,
@@ -578,5 +605,103 @@ impl Entry {
                 Ran::Failed(error)
             }
         }
+    }
+
+    /// 结果区请求出口（3-4b-2b）：面板请求 → 重查参数 → 提交 → 登记 → 排泵。
+    ///
+    /// 三种结局分开报：**没有结果区**（非 SQL 文档 / 面板已关）、**拒绝**（没有可重跑的
+    /// SQL、条件为空、连接不在）、**不属于本模块**（分段 / 导出 / 行编辑，见
+    /// `editor_result_exec` 的边界注释）。
+    ///
+    /// 面板事实由宿主递进来：出口**不读宿主实体**——宿主正持 `&mut EditorResultHost`
+    /// 在 `flush_actions` 里调这里，回手 `read` 就是"实体正在更新又被读"的 panic。
+    /// 需要改面板的几项随 `Reply::Submitted` 交回，由宿主落地。
+    fn run_result_request(
+        &self,
+        request: &ResultRequest,
+        facts: &PanelFacts,
+        id: &DocumentId,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Reply {
+        if !self.panels.borrow().contains_key(id) {
+            return Reply::NoResult;
+        }
+        let Some(store) = self.store.upgrade() else {
+            return Reply::NoResult;
+        };
+        let translated = {
+            let guard = store.borrow();
+            let entry = active_entry(&guard, id);
+            plan(request, entry, facts)
+        };
+
+        match translated {
+            Plan::Unrouted => Reply::Unrouted,
+            Plan::Refused(reason) => Reply::Refused(reason),
+            Plan::Run(run) => {
+                let target = match run.connection.as_deref() {
+                    // 结果区重查按**条目记的那条连接**：用户可能已把编辑器切到别的连接，
+                    // 跑在原连接上才是他要看的那份数据。
+                    Some(connection) => ExecTarget::Connection(ConnRef::new(connection)),
+                    None => {
+                        let bound = self
+                            .adapter
+                            .borrow()
+                            .binding(id)
+                            .and_then(|bind| bind.exec().cloned());
+                        match bound {
+                            Some(target) => target,
+                            None => {
+                                return Reply::Refused(
+                                    "这份结果没记连接，会话也没绑定执行器".to_string(),
+                                )
+                            }
+                        }
+                    }
+                };
+                let outcome = self
+                    .adapter
+                    .borrow_mut()
+                    .run_on(id, target, &run.sql, run.placement);
+                match outcome {
+                    Ok(_) => {
+                        self.pump_after_submit(id, window);
+                        let mut writes = Vec::new();
+                        if run.show_sql {
+                            writes.push(PanelWrite::ExecSql(run.sql.clone()));
+                        }
+                        if let Some(position) = run.history_pos {
+                            writes.push(PanelWrite::HistoryPos(position));
+                        }
+                        if let Some(notice) = run.notice.clone() {
+                            writes.push(PanelWrite::Notice(notice));
+                        }
+                        Reply::Submitted(writes)
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            document = id.as_str(),
+                            error = %error,
+                            "editor: 结果区重查被拒"
+                        );
+                        Reply::Failed(error.to_string())
+                    }
+                }
+            }
+        }
+    }
+
+    /// 提交成功后的收尾：宿主登记进泵 + 排下一帧。没面板 / 没泵时返回 `false`（结果照样会到，
+    /// 只是这一帧没有泵去取——启动早期的正常形态）。
+    fn pump_after_submit(&self, id: &DocumentId, window: &mut Window) -> bool {
+        let host = self.panels.borrow().get(id).cloned();
+        let pump = self.pump.borrow().clone();
+        if let (Some(host), Some(pump)) = (host, pump) {
+            pump.borrow_mut().register(id.clone(), host.downgrade());
+            ExecPump::schedule(pump, window);
+            return true;
+        }
+        false
     }
 }

@@ -1,0 +1,283 @@
+// M6a-3-4b-2b 翻译层：结果面板「执行类」请求 → 重查参数（纯函数，不需要窗口）。
+//
+// 断言口径（对齐旧宿主 `host/results/{dispatch,filter,count,export}.rs`）：
+// - 刷新 = 原查询原位重跑（`Replace`），连接取条目记的那条；
+// - 按条件重查 = `select * from (原SQL) ... where <条件>`，`Replace`，并把改写后的语句交给面板展示；
+// - 筛选设置应用 = WHERE + 自定义 ORDER BY 同一套；
+// - 历史导航 = 该状态的 SQL + 目标位置交回面板；
+// - 分析 / 引用行 = `NewSet`（原结果保留）；
+// - 分段取数 / 导出 / 行编辑 / 缺口项 = 原样交回（`Unrouted`），不在本层假装能翻。
+
+use editor_model::ids::DocumentId;
+use editor_model::result::Placement;
+use rds_app::editor_result_exec::{plan, PanelFacts, Plan};
+use result_panel::ports::ResultRequest;
+use result_panel::store::ResultEntry;
+
+/// 一条成功的结果（`select 1` 在 `c1` 上跑出来）
+fn entry(sql: &str, connection: Option<&str>) -> ResultEntry {
+    ResultEntry::success(
+        DocumentId::new("d1"),
+        sql.to_string(),
+        3,
+        false,
+        vec!["a".to_string()],
+        vec![vec!["1".to_string()]],
+    )
+    .with_connection(connection.map(|name| name.to_string()))
+}
+
+/// 只有筛选文本的面板事实
+fn filter(text: &str) -> PanelFacts {
+    PanelFacts {
+        filter: text.to_string(),
+        ..PanelFacts::default()
+    }
+}
+
+fn run(plan: Plan) -> (String, Placement, Option<String>, Option<usize>, bool) {
+    match plan {
+        Plan::Run(run) => (
+            run.sql,
+            run.placement,
+            run.connection,
+            run.history_pos,
+            run.show_sql,
+        ),
+        other => panic!("期望可以提交，得到 {other:?}"),
+    }
+}
+
+// ---------------- 刷新 ----------------
+
+#[test]
+fn refresh_reruns_original_sql_on_its_own_connection() {
+    let item = entry("select 1", Some("c1"));
+    let (sql, placement, connection, position, show_sql) =
+        run(plan(&ResultRequest::Refresh, Some(&item), &PanelFacts::default()));
+    assert_eq!(sql, "select 1");
+    assert_eq!(placement, Placement::Replace, "刷新是原位换掉当前结果");
+    assert_eq!(connection.as_deref(), Some("c1"), "重查按条目记的连接");
+    assert_eq!(position, None);
+    assert!(!show_sql, "刷新不必把语句摊到「执行SQL」页签");
+}
+
+#[test]
+fn refresh_without_result_is_refused() {
+    let refused = plan(&ResultRequest::Refresh, None, &PanelFacts::default());
+    assert!(matches!(refused, Plan::Refused(_)), "没有结果集就没有可重跑的东西");
+}
+
+#[test]
+fn refresh_of_analysis_result_is_refused() {
+    // 分析结果是当时那份已抓行算出来的，它的 SQL 跑不回原表——如实拒绝，不假装能刷新
+    let item = entry("select 1", Some("c1")).with_analysis(true);
+    let refused = plan(&ResultRequest::Refresh, Some(&item), &PanelFacts::default());
+    assert!(matches!(refused, Plan::Refused(_)));
+}
+
+// ---------------- 按条件重查 ----------------
+
+#[test]
+fn run_filter_wraps_original_sql_with_condition() {
+    let item = entry("select 1", Some("c1"));
+    let (sql, placement, connection, _, show_sql) =
+        run(plan(&ResultRequest::RunFilterAsQuery, Some(&item), &filter("a > 0")));
+    assert!(sql.contains("WHERE a > 0"), "条件进 WHERE：{sql}");
+    assert!(sql.contains("select 1"), "原查询必须还在：{sql}");
+    assert_eq!(placement, Placement::Replace);
+    assert_eq!(connection.as_deref(), Some("c1"));
+    assert!(show_sql, "改写后的语句要摊到「执行SQL」页签，用户得能看见下发了什么");
+}
+
+#[test]
+fn run_filter_with_empty_text_is_refused() {
+    let item = entry("select 1", Some("c1"));
+    let refused = plan(&ResultRequest::RunFilterAsQuery, Some(&item), &filter("   "));
+    assert!(matches!(refused, Plan::Refused(_)), "空白条件不提交（会变成全表重跑）");
+}
+
+#[test]
+fn run_filter_without_result_is_refused() {
+    let refused = plan(&ResultRequest::RunFilterAsQuery, None, &filter("a > 0"));
+    assert!(matches!(refused, Plan::Refused(_)));
+}
+
+// ---------------- 筛选设置应用 ----------------
+
+#[test]
+fn apply_filter_settings_carries_where_and_order() {
+    let item = entry("select 1", Some("c1"));
+    let request = ResultRequest::ApplyFilterSettings {
+        where_text: "a > 0".to_string(),
+        order_text: "b desc".to_string(),
+    };
+    let (sql, placement, _, _, show_sql) = run(plan(&request, Some(&item), &PanelFacts::default()));
+    assert!(sql.contains("WHERE a > 0"), "WHERE 来自设置：{sql}");
+    assert!(
+        sql.contains("ORDER BY b desc"),
+        "自定义排序替换原排序：{sql}"
+    );
+    assert_eq!(placement, Placement::Replace);
+    assert!(show_sql);
+}
+
+#[test]
+fn apply_filter_settings_without_order_keeps_original_shape() {
+    let item = entry("select 1", Some("c1"));
+    let request = ResultRequest::ApplyFilterSettings {
+        where_text: "a > 0".to_string(),
+        order_text: "  ".to_string(),
+    };
+    let (sql, ..) = run(plan(&request, Some(&item), &PanelFacts::default()));
+    assert!(sql.contains("WHERE a > 0"));
+    assert!(!sql.contains("ORDER BY b"), "空白排序不该被当成一条 ORDER BY：{sql}");
+}
+
+#[test]
+fn apply_filter_settings_with_empty_where_is_refused() {
+    let item = entry("select 1", Some("c1"));
+    let request = ResultRequest::ApplyFilterSettings {
+        where_text: "   ".to_string(),
+        order_text: "b desc".to_string(),
+    };
+    assert!(matches!(
+        plan(&request, Some(&item), &PanelFacts::default()),
+        Plan::Refused(_)
+    ));
+}
+
+// ---------------- 历史导航 ----------------
+
+#[test]
+fn navigate_history_reruns_target_state_and_reports_position() {
+    let item = entry("select 1", Some("c1"));
+    let facts = PanelFacts {
+        history: Some((0, "select 2".to_string())),
+        ..PanelFacts::default()
+    };
+    let (sql, placement, connection, position, show_sql) =
+        run(plan(&ResultRequest::NavigateHistory(-1), Some(&item), &facts));
+    assert_eq!(sql, "select 2", "后退 = 重跑那一格的 SQL");
+    assert_eq!(placement, Placement::Replace);
+    assert_eq!(connection.as_deref(), Some("c1"));
+    assert_eq!(position, Some(0), "位置要交回面板，否则箭头按了不动");
+    assert!(!show_sql);
+}
+
+#[test]
+fn navigate_history_without_target_is_refused() {
+    let item = entry("select 1", Some("c1"));
+    let refused = plan(&ResultRequest::NavigateHistory(-1), Some(&item), &PanelFacts::default());
+    assert!(matches!(refused, Plan::Refused(_)), "到头了就不提交");
+}
+
+#[test]
+fn navigate_history_to_position_uses_that_state() {
+    let item = entry("select 1", Some("c1"));
+    let facts = PanelFacts {
+        history_at: Some("select 3".to_string()),
+        ..PanelFacts::default()
+    };
+    let (sql, _, _, position, _) =
+        run(plan(&ResultRequest::NavigateHistoryTo(2), Some(&item), &facts));
+    assert_eq!(sql, "select 3");
+    assert_eq!(position, Some(2));
+}
+
+#[test]
+fn navigate_history_to_stale_position_is_refused() {
+    let item = entry("select 1", Some("c1"));
+    let refused = plan(
+        &ResultRequest::NavigateHistoryTo(9),
+        Some(&item),
+        &PanelFacts::default(),
+    );
+    assert!(matches!(refused, Plan::Refused(_)));
+}
+
+// ---------------- 分析 / 引用行 ----------------
+
+#[test]
+fn analysis_opens_a_new_result_set() {
+    let item = entry("select 1", Some("c1"));
+    let (sql, placement, connection, _, show_sql) = run(plan(
+        &ResultRequest::Analysis {
+            sql: "select count(*) from t".to_string(),
+        },
+        Some(&item),
+        &PanelFacts::default(),
+    ));
+    assert_eq!(sql, "select count(*) from t");
+    assert_eq!(placement, Placement::NewSet, "分析结果另起一份，原结果保留");
+    assert_eq!(connection.as_deref(), Some("c1"));
+    assert!(!show_sql);
+}
+
+#[test]
+fn analysis_with_empty_sql_is_refused() {
+    let item = entry("select 1", None);
+    assert!(matches!(
+        plan(
+            &ResultRequest::Analysis {
+                sql: "  ".to_string()
+            },
+            Some(&item),
+            &PanelFacts::default()
+        ),
+        Plan::Refused(_)
+    ));
+}
+
+#[test]
+fn reference_rows_open_a_new_result_set() {
+    let item = entry("select 1", Some("c1"));
+    let (sql, placement, _, _, _) = run(plan(
+        &ResultRequest::OpenReferenceRows {
+            sql: "select * from ref where id = 7".to_string(),
+        },
+        Some(&item),
+        &PanelFacts::default(),
+    ));
+    assert_eq!(sql, "select * from ref where id = 7");
+    assert_eq!(placement, Placement::NewSet);
+}
+
+// ---------------- 交回上层（不假装能翻） ----------------
+
+#[test]
+fn segmented_fetch_is_left_to_the_execution_layer() {
+    // 新执行契约没有「取下一段」形态（矩阵 §3-1）：这里的诚实结局是交回，而不是重跑整条 SQL
+    let item = entry("select 1", Some("c1"));
+    for request in [ResultRequest::FetchMore, ResultRequest::FetchAll, ResultRequest::AskFetchAll] {
+        assert_eq!(
+            plan(&request, Some(&item), &PanelFacts::default()),
+            Plan::Unrouted,
+            "{request:?} 属于执行通道扩展，不在翻译层"
+        );
+    }
+}
+
+#[test]
+fn row_count_is_left_to_the_execution_layer() {
+    let item = entry("select 1", Some("c1"));
+    assert_eq!(
+        plan(&ResultRequest::CountRows, Some(&item), &PanelFacts::default()),
+        Plan::Unrouted
+    );
+}
+
+#[test]
+fn row_editing_requests_are_left_to_m7() {
+    let item = entry("select 1", Some("c1"));
+    for request in [
+        ResultRequest::InsertRowBelow(None),
+        ResultRequest::DeleteRow(0),
+    ] {
+        assert_eq!(
+            plan(&request, Some(&item), &PanelFacts::default()),
+            Plan::Unrouted,
+            "{request:?} 是写库路径（M7-6），翻译层不碰"
+        );
+    }
+}
