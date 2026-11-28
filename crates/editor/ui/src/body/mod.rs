@@ -4,11 +4,13 @@
 // 本文件不做业务判断（脏点 / 执行 / 弹层都不在这里）：那是 `panel`（状态与判据）与 `chrome`
 // （命令入口）的事。`EditorBody` 只回答"正文怎么长出来"。
 
+pub mod colsel;
 pub mod decorations;
 pub mod fold;
 pub mod highlight;
 pub mod inlay;
 
+pub use colsel::{is_multi_line, normalize_offsets, BlockSelect};
 pub use decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, OutOfOrder, ORDER,
 };
@@ -147,6 +149,17 @@ impl EditorBody {
         // 层序从最底层开始：只有 Inlay 时直接追加即可；将来接诊断要在 Inlay 之后
         let _ = inlay::apply(&mut decorations, &self.inlay);
         decorations
+    }
+
+    /// 框选一块（列编辑入口；判据在 `colsel`，矩形换算在内核）
+    pub fn select_block(&mut self, start: usize, end: usize, cx: &mut Context<Self>) -> BlockSelect {
+        self.state
+            .update(cx, |state, cx| colsel::select_block(state, start, end, cx))
+    }
+
+    /// 当前全部光标偏移（活动在前；宿主与 L3 断言用它核对框选真的落到内核）
+    pub fn cursor_offsets(&self, cx: &App) -> Vec<usize> {
+        self.state.read(cx).cursor_offsets()
     }
 }
 
