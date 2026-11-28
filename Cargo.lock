@@ -8331,6 +8331,7 @@ dependencies = [
  "rds-paths",
  "rds-plugin",
  "rds-project",
+ "rds-result-panel",
  "rds-settings",
  "rds-shared",
  "rds-workbench",
