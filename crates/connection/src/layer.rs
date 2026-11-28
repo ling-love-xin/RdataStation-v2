@@ -30,7 +30,7 @@
 
 use std::fmt;
 
-use crate::config::TlsRequest;
+use crate::config::{ChainHop, ConnectionMethod, TlsRequest};
 
 /// 转发层的实现种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -386,6 +386,110 @@ impl LayerPlan {
     }
 }
 
+/// 档案 → 层清单时的失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    /// 档案里有 TLS 跳，但调用方没给已推导的 TLS 意图。
+    ///
+    /// 这里**拒绝猜** `SslMode`：唯一真源是
+    /// `connection_dialog::services::connection_service::tls_request_of`
+    /// （网络档案 SSL 跳优先 → 「连接安全」内联覆盖）。在 connection crate 里
+    /// 自己推一遍 mode 会立刻和 C1 的"`verify_server_cert` 单一真源"打架。
+    MissingTlsIntent { hop: usize },
+    /// 层清单本身不合法。
+    Layers(LayerError),
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingTlsIntent { hop } => write!(
+                f,
+                "第 {hop} 个 TLS 跳缺少已推导的 TLS 意图（调用方必须传 TlsRequest，不在此猜 SslMode）"
+            ),
+            Self::Layers(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<LayerError> for PlanError {
+    fn from(e: LayerError) -> Self {
+        Self::Layers(e)
+    }
+}
+
+/// 把档案（互斥 enum / 链）映射成层清单。
+///
+/// **只搬结构，不搬凭据**：`SshConfig` 的 `auth`、`ProxyConfig` 的 `auth` / `no_proxy`
+/// 一律不进入 `ForwardLayer`；`resource_id` 也留空，由调用方按档案 id 补。
+///
+/// **不推导 TLS 意图**：`Ssl` 跳只表明"这里有 TLS"，`TlsRequest`（mode + 证书路径）
+/// 必须由调用方给（见 [`PlanError::MissingTlsIntent`]）。
+///
+/// 返回前会跑 [`LayerPlan::validate`]：档案里写反了层序（如 `Chain(Ssh, Proxy)`）
+/// 会当场被拒，而不是等到拨号时才发现。
+pub fn plan_for_method(
+    method: &ConnectionMethod,
+    tls: Option<&TlsRequest>,
+) -> Result<LayerPlan, PlanError> {
+    let mut plan = LayerPlan::empty();
+
+    match method {
+        ConnectionMethod::Direct => {}
+        ConnectionMethod::Ssl(_) => {
+            let tls = tls.ok_or(PlanError::MissingTlsIntent { hop: 0 })?;
+            plan.push(Layer::Inject(InjectLayer::new(tls.clone())));
+        }
+        ConnectionMethod::Ssh(cfg) => {
+            plan.push(Layer::Forward(ForwardLayer::ssh(&cfg.host, cfg.port)));
+        }
+        ConnectionMethod::HttpProxy(p) => {
+            plan.push(Layer::Forward(ForwardLayer::proxy(
+                ForwardKind::HttpProxy,
+                &p.host,
+                p.port,
+            )));
+        }
+        ConnectionMethod::SocksProxy(p) => {
+            plan.push(Layer::Forward(ForwardLayer::proxy(
+                ForwardKind::SocksProxy,
+                &p.host,
+                p.port,
+            )));
+        }
+        ConnectionMethod::Chain(hops) => {
+            for (i, hop) in hops.iter().enumerate() {
+                match hop {
+                    ChainHop::Ssh(cfg) => {
+                        plan.push(Layer::Forward(ForwardLayer::ssh(&cfg.host, cfg.port)));
+                    }
+                    ChainHop::HttpProxy(p) => {
+                        plan.push(Layer::Forward(ForwardLayer::proxy(
+                            ForwardKind::HttpProxy,
+                            &p.host,
+                            p.port,
+                        )));
+                    }
+                    ChainHop::SocksProxy(p) => {
+                        plan.push(Layer::Forward(ForwardLayer::proxy(
+                            ForwardKind::SocksProxy,
+                            &p.host,
+                            p.port,
+                        )));
+                    }
+                    ChainHop::Ssl(_) => {
+                        let tls = tls.ok_or(PlanError::MissingTlsIntent { hop: i })?;
+                        plan.push(Layer::Inject(InjectLayer::new(tls.clone())));
+                    }
+                }
+            }
+        }
+    }
+
+    plan.validate()?;
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +630,143 @@ mod tests {
         assert!(p.validate().is_ok());
         assert_eq!(p.len(), 2);
         assert_eq!(p.via(), "ssh:bastion:22 → tls:verify-full");
+    }
+
+    // ---- C5b：档案 → 层清单 ----
+
+    fn ssh_cfg(host: &str, port: u16) -> crate::config::SshConfig {
+        crate::config::SshConfig {
+            host: host.into(),
+            port,
+            username: "tester".into(),
+            auth: crate::config::SshAuth::Password {
+                password: "secret".into(),
+            },
+            remote_host: "10.0.0.5".into(),
+            remote_port: 5432,
+            local_port: 0,
+            timeout_secs: 10,
+            host_key_check: crate::known_hosts::HostKeyCheck::Tofu,
+        }
+    }
+
+    fn proxy_cfg(host: &str, port: u16) -> crate::config::ProxyConfig {
+        crate::config::ProxyConfig {
+            host: host.into(),
+            port,
+            auth: Some(crate::config::ProxyAuth {
+                username: "u".into(),
+                password: "p".into(),
+            }),
+            no_proxy: vec!["localhost".into()],
+            timeout_secs: 10,
+        }
+    }
+
+    #[test]
+    fn direct_maps_to_an_empty_plan() {
+        let plan = plan_for_method(&ConnectionMethod::Direct, None).unwrap();
+        assert!(plan.is_empty());
+        assert_eq!(plan.via(), "");
+        assert_eq!(plan.observe(), ObserveMode::Off);
+    }
+
+    #[test]
+    fn ssh_moves_host_and_port_only_never_credentials() {
+        let plan = plan_for_method(&ConnectionMethod::Ssh(ssh_cfg("bastion", 2222)), None).unwrap();
+        assert_eq!(plan.via(), "ssh:bastion:2222");
+        let f = plan.forwards().next().unwrap();
+        assert_eq!(f.host, "bastion");
+        assert_eq!(f.port, 2222);
+        assert!(f.resource_id.is_none());
+        // 见证：档案里的 password / remote_host 一个都没进层清单。
+        let dbg = format!("{f:?}");
+        assert!(!dbg.contains("secret") && !dbg.contains("10.0.0.5"), "{dbg}");
+    }
+
+    #[test]
+    fn proxy_kinds_keep_their_kind() {
+        let http = plan_for_method(
+            &ConnectionMethod::HttpProxy(proxy_cfg("gw", 8080)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(http.via(), "http_proxy:gw:8080");
+
+        let socks = plan_for_method(
+            &ConnectionMethod::SocksProxy(proxy_cfg("corp", 1080)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(socks.via(), "socks_proxy:corp:1080");
+    }
+
+    #[test]
+    fn chain_follows_hop_order_when_it_is_legal() {
+        let hops = vec![
+            ChainHop::SocksProxy(proxy_cfg("corp", 1080)),
+            ChainHop::Ssh(ssh_cfg("bastion", 22)),
+            ChainHop::Ssl(SslConfig::default()),
+        ];
+        let plan = plan_for_method(
+            &ConnectionMethod::Chain(hops),
+            Some(&tls(SslMode::VerifyFull)),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.via(),
+            "socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full"
+        );
+    }
+
+    #[test]
+    fn chain_with_tunnel_outside_proxy_is_rejected_up_front() {
+        let hops = vec![
+            ChainHop::Ssh(ssh_cfg("bastion", 22)),
+            ChainHop::SocksProxy(proxy_cfg("corp", 1080)),
+        ];
+        let err = plan_for_method(&ConnectionMethod::Chain(hops), None).unwrap_err();
+        assert_eq!(
+            err,
+            PlanError::Layers(LayerError::ProxyInsideTunnel {
+                proxy: 1,
+                tunnel: 0
+            })
+        );
+    }
+
+    #[test]
+    fn tls_intent_is_never_guessed() {
+        let err = plan_for_method(&ConnectionMethod::Ssl(SslConfig::default()), None).unwrap_err();
+        assert_eq!(err, PlanError::MissingTlsIntent { hop: 0 });
+
+        let hops = vec![
+            ChainHop::Ssh(ssh_cfg("bastion", 22)),
+            ChainHop::Ssl(SslConfig::default()),
+        ];
+        let err = plan_for_method(&ConnectionMethod::Chain(hops), None).unwrap_err();
+        assert_eq!(err, PlanError::MissingTlsIntent { hop: 1 });
+    }
+
+    #[test]
+    fn two_tls_hops_are_rejected_by_validate() {
+        let hops = vec![
+            ChainHop::Ssl(SslConfig::default()),
+            ChainHop::Ssl(SslConfig::default()),
+        ];
+        let err = plan_for_method(
+            &ConnectionMethod::Chain(hops),
+            Some(&tls(SslMode::VerifyFull)),
+        )
+        .unwrap_err();
+        assert_eq!(err, PlanError::Layers(LayerError::DuplicateTls));
+    }
+
+    #[test]
+    fn plan_error_messages_say_what_to_pass() {
+        assert_eq!(
+            PlanError::MissingTlsIntent { hop: 1 }.to_string(),
+            "第 1 个 TLS 跳缺少已推导的 TLS 意图（调用方必须传 TlsRequest，不在此猜 SslMode）"
+        );
     }
 }
