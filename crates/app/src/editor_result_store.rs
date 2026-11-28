@@ -10,7 +10,8 @@
 //     旧结果原样保留——不能因为"再抓失败"清掉用户已经拿到的行；
 //   - 落位不重判：`Replace` / `NewSet` / `Append` 直接读 `ExecMeta::placement`，
 //     宿主不替执行端猜"这条该替换还是新开"；
-//   - 投影到面板（`ResultSyncInput` / `ResultPanel::sync`）是 M6a-3-4，不在本文件。
+//   - 投影到面板（`ResultSyncInput` / `ResultPanel::sync`）在 `editor_result_view::sync_input`，
+//     由 `EditorResultHost` 在事件路径调用；本文件只管"落库"，不碰 UI。
 
 use editor_model::result::Envelope;
 use result_panel::store::{ResultEntry, ResultStore};

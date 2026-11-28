@@ -1,0 +1,244 @@
+// 责任: SQL 结果区宿主（M6a-3-4b-1）的行为断言——投影逐字段归属、分栏只在有结果时占位、
+//       面板动作按「纯面板态 / 待接线」两类分流。
+//!
+//! 纪律：`#[gpui_kit::test]` 下不通配导入（会把 `test` 宏带进来与属性宏自相冲突）；
+//! 实体访问一律包在 `cx.update(|window, cx| …)` 里。
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use editor_model::channel::ExecChannel;
+use editor_model::command::SpecView;
+use editor_model::ids::DocumentId;
+use editor_model::lang::registry::SQL_PROFILE;
+use editor_model::result::{CellValue, Column, Envelope, ExecMeta, Outcome, Placement, TableData};
+use editor_model::session::BackendKind;
+use editor_model::spec::Shape;
+use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
+use gpui_kit::TestAppContext;
+use gpui_kit::AppContext as _;
+use rds_app::editor_result_store::EditorResultStore;
+use rds_app::editor_result_view::{sync_input, EditorResultHost};
+use result_panel::ports::ResultRequest;
+use result_panel::store::ResultStore;
+
+fn doc() -> DocumentId {
+    DocumentId::new("doc-1")
+}
+
+fn table_row(name: &str) -> TableData {
+    TableData::new(
+        vec![Column::new("id", "int8"), Column::new("name", "text")],
+        vec![
+            vec![CellValue::Int(1), CellValue::Text(name.into())],
+            vec![CellValue::Int(2), CellValue::Null],
+        ],
+        false,
+    )
+    .expect("行宽一致")
+}
+
+fn meta(sql: &str, placement: Placement) -> ExecMeta {
+    ExecMeta {
+        sql: sql.to_string(),
+        connection: Some("本地 DuckDB".to_string()),
+        channel: ExecChannel::Source,
+        placement,
+        affected_rows: None,
+        has_more: false,
+    }
+}
+
+fn table_envelope(sql: &str, placement: Placement) -> Envelope {
+    Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(table_row("甲")))
+        .with_meta(meta(sql, placement))
+}
+
+fn failed_envelope() -> Envelope {
+    Envelope::new("doc-1", "run-2", Some(9), Outcome::Error("表不存在".into()))
+        .with_meta(meta("select * from nope", Placement::Replace))
+}
+
+fn landed(envelopes: &[Envelope]) -> EditorResultStore {
+    let mut store = EditorResultStore::new();
+    for envelope in envelopes {
+        store.record(envelope);
+    }
+    store
+}
+
+/// 无结果时投影必须是"空壳"：不摆工具栏、不摆网格、不给复制，只留空态文案。
+#[test]
+fn an_empty_store_projects_an_empty_surface() {
+    let store = ResultStore::new();
+    let input = sync_input(&doc(), &store);
+
+    assert!(input.tabs.is_empty(), "没有结果就没有标签条");
+    assert!(input.grid.is_none(), "没有结果就不该有网格");
+    assert!(input.toolbar.is_none(), "没有结论就不摆工具栏");
+    assert!(input.status.is_none());
+    assert!(input.error_card.is_none());
+    assert!(!input.can_copy, "空态下复制按钮不该可点");
+    assert!(input.sql.is_none());
+    assert!(!input.empty.is_empty(), "空态必须给一句文案");
+    assert!(!input.has_more);
+}
+
+/// 表格条目：标签、工具栏、状态行、网格、导出上下文、SQL 都要落到对应字段。
+#[test]
+fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
+    let store = landed(&[table_envelope("select id, name from t", Placement::Replace)]);
+    let input = sync_input(&doc(), store.store());
+
+    assert_eq!(input.tabs.len(), 1);
+    assert_eq!(input.tabs[0].label, "结果 1", "缺省标题按 1 基序号");
+    assert!(!input.tabs[0].failed);
+    assert_eq!(input.tabs[0].channel, ExecChannel::Source);
+    assert_eq!(input.tabs[0].sql, "select id, name from t");
+    assert_eq!(input.active, 0);
+
+    assert_eq!(input.toolbar.as_ref().map(|t| t.rows), Some(Some(2)));
+    assert_eq!(input.toolbar.as_ref().and_then(|t| t.elapsed_ms), Some(120));
+    assert_eq!(
+        input.toolbar.as_ref().and_then(|t| t.connection.as_deref()),
+        Some("本地 DuckDB")
+    );
+
+    assert_eq!(input.status.as_ref().map(|s| s.total_rows), Some(2));
+    assert!(input.status.as_ref().unwrap().truncated_hint.is_none());
+
+    let grid = input.grid.as_ref().expect("表格要有网格");
+    assert_eq!(grid.columns, vec!["id", "name"]);
+    assert_eq!(grid.rows.len(), 2);
+    assert_eq!(grid.rows[1][1], "NULL", "NULL 落字面，不被当成空串");
+    assert_eq!(grid.column_types.len(), 2);
+    assert!(grid.fact.is_none(), "本切片无事实档，不许伪造空帧");
+
+    assert!(input.can_copy);
+    assert!(input.export_ctx.is_some(), "有网格就该能导出");
+
+    assert_eq!(input.sql.as_deref(), Some("select id, name from t"));
+    assert!(!input.editable, "格编辑归 M7-6，本切片如实不可编辑");
+    assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
+}
+
+/// 失败条目：标签标红、正文是错误卡、没有网格、不能复制。
+#[test]
+fn a_failed_entry_projects_an_error_card_without_grid() {
+    let store = landed(&[failed_envelope()]);
+    let input = sync_input(&doc(), store.store());
+
+    assert_eq!(input.tabs.len(), 1);
+    assert!(input.tabs[0].failed, "失败要在标签条上看得出来");
+    assert!(input.toolbar.as_ref().map(|t| t.failed).unwrap_or(false));
+
+    assert!(input.grid.is_none(), "失败没有网格");
+    assert!(!input.can_copy);
+    assert!(input.export_ctx.is_none());
+
+    let card = input.error_card.as_ref().expect("失败必须给错误卡");
+    assert_eq!(card.message, "表不存在");
+    assert_eq!(input.sql.as_deref(), Some("select * from nope"));
+}
+
+/// 追加结果集：两份结果、活动索引跟着走，置顶位如实进标签。
+#[test]
+fn a_second_set_keeps_two_tabs_and_reports_the_active_one() {
+    let mut store = landed(&[table_envelope("select 1", Placement::Replace)]);
+    store.record(&table_envelope("select 2", Placement::NewSet));
+    store.store_mut().toggle_pin(&doc(), 0);
+
+    let input = sync_input(&doc(), store.store());
+    assert_eq!(input.tabs.len(), 2);
+    assert_eq!(input.tabs[0].sql, "select 1");
+    assert_eq!(input.tabs[1].sql, "select 2");
+    assert_eq!(input.active, 1, "新开的结果成为活动项");
+    assert!(input.tabs[0].pinned);
+    assert!(!input.tabs[1].pinned);
+    assert_eq!(input.sql.as_deref(), Some("select 2"), "投影跟活动项走");
+}
+
+// ---------- 窗口级 ----------
+
+fn panel() -> EditorPanel {
+    EditorPanel::new(
+        doc(),
+        SpecView::new(Shape::Single, editor_model::lang::registry::SQL),
+        DocView::new("query.sql", 1),
+        SessionView::new(BackendKind::Connection, "本地 DuckDB"),
+    )
+}
+
+/// 没有结果时不挂第二个 panel：整块只有编辑区，结果区不占位。
+#[gpui_kit::test]
+fn the_result_area_takes_no_space_until_there_are_rows(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store_in = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| {
+        assert!(!host.read(cx).has_content(cx), "空存储下结果区不占位");
+    });
+}
+
+/// 落一条结果 → `refresh` → 结果区出现，同帧画出编辑器与面板两块。
+#[gpui_kit::test]
+fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    // 回执先落到存储（真实路径里是执行通道写完再通知宿主）。
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|_window, cx| {
+        assert!(host.read(cx).has_content(cx), "有条目后结果区要出现");
+    });
+}
+
+/// 面板动作分流：纯面板态请求由宿主就地兑现，不在返回里；未接线请求原样交回。
+#[gpui_kit::test]
+fn pure_panel_requests_land_and_unwired_ones_are_handed_back(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::SetAutoRefresh {
+                enabled: true,
+                interval_secs: 30,
+            });
+            host.queue().push(ResultRequest::CopyTsv);
+        });
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert_eq!(rest.len(), 1, "纯面板态已落地，只有未接线的一条交回");
+        assert!(
+            matches!(rest[0], ResultRequest::CopyTsv),
+            "交回的必须正是未接线的那条，不能被错配"
+        );
+        assert!(host.read(cx).queue().is_empty(), "队列已被取空");
+    });
+}

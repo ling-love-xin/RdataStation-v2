@@ -1,0 +1,465 @@
+// 责任: SQL 模式的结果区宿主组合（M6a-3-4b-1）——把 `EditorView` 与 `ResultPanel` 上下分栏挂在一起，
+//       把 `EditorResultStore` 里的条目投影成 `ResultSyncInput`，并把面板动作从队列 drain 后分派。
+//
+// 边界（矩阵 §0 对齐口径 + §3-8 组合成本）：
+//   - 只服务**单篇 SQL 脚本**这一档（矩阵 §0「完整档」）：用户口径是「只有 SQL 模式对齐 DBeaver，
+//     且必须一次到位」。通用文本 / 笔记本单元格走 3-4a 卡片，不进本视图，本视图也不为其降档；
+//   - 组合而非内嵌：`result_panel` 依赖 `workbench_shell`，`editor_ui` 只准 `editor_model` + `gpui-kit`
+//     （门禁 ②），结果区只能由宿主（`rds-app`）组装——矩阵 §3-8 的结论，不是省事；
+//   - 12 项面板偏好只在构造时从全局 `Settings` 同步一次（对齐旧宿主 `construct.rs:186-249` 清单）；
+//     设置页之后的变更走事件路径再调 setter，`render` 里不读全局设置；
+//   - `render` 只做两件事：drain 面板动作队列（部分动作要 `&mut Window`）、组装分栏元素；
+//     状态投影 `sync` 由事件路径调 `refresh`，不在 `render` 里写状态——在面板回调里直接 update
+//     会重入正在渲染的实体（`result_panel/examples/preview.rs:47-50` 的实测结论）。
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use editor_model::ids::DocumentId;
+use editor_ui::panel::EditorView;
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::table::TableState;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+use result_panel::error_card::ErrorCard;
+use result_panel::grid::{
+    new_table_state, ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs,
+};
+use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
+use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
+use result_panel::sets::ResultSetTab;
+use result_panel::store::ResultStore;
+use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
+
+use crate::editor_result_store::EditorResultStore;
+
+/// 结果区高度（单位 rem，沿用旧宿主 `result_height` 口径：整数 × `font_size`）。
+///
+/// 旧宿主把它存在 `EditorHostPanel` 字段并随会话落盘；本视图先只存在内存——
+/// 会话持久化是缺口 3（矩阵 §3-3），3-4b 不假装已经有。
+const DEFAULT_RESULT_HEIGHT_REM: f32 = RESULT_PANE_HEIGHT;
+
+/// 无结果时的空态文案（沿用旧宿主措辞）。
+const EMPTY_HINT: &str = "尚未执行——按 Ctrl+Enter 执行当前语句";
+
+/// 标签条缺省标题：旧宿主同款 `结果 N`（1 基）。
+fn tab_label(title: Option<&str>, index: usize) -> String {
+    match title {
+        Some(text) if !text.is_empty() => text.to_string(),
+        _ => format!("结果 {}", index + 1),
+    }
+}
+
+/// 把存储里**当前活动文档**的结果条目投影成面板的一次同步输入。
+///
+/// 纯函数（只读 `ResultStore`），不碰 `Window`/`Context`：便于单测逐字段断言，
+/// 也让事件路径可以在任意时刻重算而不担心副作用。
+///
+/// 取舍：事实档（`fact`）统一给 `None`——信封里没有 arrow 帧，列式统计要等执行通道
+/// 把 `QueryData` 迁进 `Envelope` 之后才接（3-5 的活，这里不伪造空帧）。
+pub fn sync_input(document: &DocumentId, store: &ResultStore) -> ResultSyncInput {
+    let sets = store.sets(document);
+    let active = store.active_index(document).unwrap_or(0);
+    let entry = store.active(document);
+
+    let tabs: Vec<ResultSetTab> = sets
+        .iter()
+        .enumerate()
+        .map(|(index, item)| ResultSetTab {
+            label: tab_label(item.title.as_deref(), index),
+            failed: item.failed(),
+            channel: item.channel,
+            stale: false,
+            pinned: store.is_pinned(document, index),
+            sql: item.sql.clone(),
+        })
+        .collect();
+
+    let has_grid = entry.map(|item| item.has_grid()).unwrap_or(false);
+    let row_count = entry.map(|item| item.row_count()).unwrap_or(0);
+    let sql = entry.map(|item| item.sql.clone());
+
+    let grid = entry.filter(|item| item.has_grid()).map(|item| GridPayload {
+        columns: item.columns.clone(),
+        rows: item.rows.clone(),
+        column_types: item.column_types.clone(),
+        table: None,
+        annotations: if item.column_annotations.len() == item.columns.len() {
+            item.column_annotations.clone()
+        } else {
+            vec![None; item.columns.len()]
+        },
+        fact: None,
+        local: None,
+    });
+
+    let toolbar = entry.map(|item| ResultToolbar {
+        rows: Some(row_count),
+        affected_rows: item.affected_rows,
+        failed: item.failed(),
+        elapsed_ms: Some(item.elapsed_ms),
+        connection: item.connection.clone(),
+        lineage: item.lineage.clone(),
+        filtered: None,
+        fact_tier: None,
+        fact_bytes: 0,
+        sql: Some(item.sql.clone()),
+    });
+
+    let status = entry.map(|item| ResultStatus {
+        total_rows: row_count,
+        selected_row: None,
+        selected_cell: None,
+        truncated_hint: item.truncated.then(|| "结果已按上限截断".to_string()),
+        has_more: item.has_more,
+        selected_rows: 0,
+        selected_columns: 0,
+        selected_cells: 0,
+    });
+
+    let error_card = entry.and_then(|item| {
+        item.failed().then(|| ErrorCard {
+            message: item.error.clone().unwrap_or_default(),
+            location: None,
+        })
+    });
+
+    let export_ctx = entry.filter(|item| item.has_grid()).map(|item| ExportCtx {
+        connection: item.connection.clone(),
+        entry_sql: Some((item.sql.clone(), 0)),
+        rows_text: format!("已抓取 {row_count} 行"),
+        has_more: item.has_more,
+        key: None,
+    });
+
+    ResultSyncInput {
+        tabs,
+        active,
+        notice: None,
+        toolbar,
+        status,
+        grid,
+        empty: EMPTY_HINT.to_string(),
+        error_card,
+        // 脚本卡（DDL 预览 / 生成 SQL）属 3-4a 卡片档，SQL 结果区不摆。
+        script_card: None,
+        sql,
+        can_copy: has_grid,
+        is_analysis: entry.map(|item| item.analysis).unwrap_or(false),
+        // 结果格编辑（旧 T2a-4 双击编辑 / 变更集提交）归 M7-6：这里如实关掉，
+        // 不假装可编辑——矩阵 §2 归属表已把它划出去。
+        editable: false,
+        dirty: Vec::new(),
+        conflict: Vec::new(),
+        has_more: entry.map(|item| item.has_more).unwrap_or(false),
+        loading_more: false,
+        insight_available: false,
+        pending_changes: 0,
+        committing: false,
+        can_undo: false,
+        can_redo: false,
+        analysis_items: Vec::new(),
+        export_ctx,
+    }
+}
+
+/// SQL 结果区宿主：编辑器视图 + 结果面板 + 结果存储，三者在一个实体里组合。
+///
+/// 为什么合成一个实体而不是两个并列：分栏 `on_resize` 要回写高度、面板动作要回落到
+/// 编辑器的命令出口；两个并列实体只能靠 `cx.observe` 互相找，反而多一层弱引用。
+pub struct EditorResultHost {
+    /// 编辑器视图（分栏上半）。
+    editor: Entity<EditorView>,
+    /// 结果面板实体（分栏下半）。
+    panel: Entity<ResultPanel>,
+    /// 面板动作出口：面板把「要宿主做」的请求压进来，本实体在 `render` 里 drain。
+    queue: ResultActionQueue,
+    /// 结果存储（按 `DocumentId` 分槽；本实体只读投影，写入方是执行通道，见 3-3）。
+    store: Rc<RefCell<EditorResultStore>>,
+    /// 主网格（`TableState` 只能由宿主建：面板拿不到 `Window` 来建表格状态）。
+    main_grid: Entity<TableState<ResultGridDelegate>>,
+    /// 并排对比网格（面板按需挂第二个，宿主先建好）。
+    compare_grid: Entity<TableState<ResultGridDelegate>>,
+    /// 分组网格（同上）。
+    group_grid: Entity<TableState<ResultGridDelegate>>,
+    /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档）。
+    height: Rc<Cell<f32>>,
+    /// 面板变更订阅：面板 notify 之后本实体跟着重绘（不反向写面板）。
+    _panel_sub: Subscription,
+}
+
+impl EditorResultHost {
+    /// 组装结果区宿主。
+    ///
+    /// 顺序照 `result_panel/examples/preview.rs` 的权威范式：建三张网格 → 建队列 → 建面板
+    /// → `set_grids` → `queue.set_panel` → 偏好同步 → 订阅面板。`set_grids` 必须在
+    /// `queue.set_panel` 之前：面板首帧就会读网格。
+    pub fn new(
+        editor: Entity<EditorView>,
+        store: Rc<RefCell<EditorResultStore>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let main_grid =
+            new_table_state(ResultGridDelegate::empty("执行查询后在此显示结果"), window, cx);
+        let compare_grid = new_table_state(ResultGridDelegate::empty("并排对比"), window, cx);
+        let group_grid = new_table_state(ResultGridDelegate::empty("分组视图"), window, cx);
+
+        let queue = ResultActionQueue::new();
+        let panel = cx.new(|cx| ResultPanel::new(window, cx, queue.clone()));
+        panel.update(cx, |panel, cx| {
+            panel.set_grids(
+                main_grid.clone(),
+                Some(compare_grid.clone()),
+                Some(group_grid.clone()),
+                window,
+                cx,
+            );
+            Self::apply_settings(panel, window, cx);
+        });
+        queue.set_panel(panel.downgrade());
+
+        // 订阅只请求重绘：回调里不碰面板（会重入正在渲染的实体）。
+        let sub = cx.observe(&panel, |host, _panel, cx| {
+            if !host.queue.is_empty() {
+                cx.notify();
+            }
+        });
+
+        Self {
+            editor,
+            panel,
+            queue,
+            store,
+            main_grid,
+            compare_grid,
+            group_grid,
+            height: Rc::new(Cell::new(DEFAULT_RESULT_HEIGHT_REM)),
+            _panel_sub: sub,
+        }
+    }
+
+    /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
+    ///
+    /// 全局设置缺失（测试 / 早期启动）时静默跳过：面板自带默认值。
+    fn apply_settings(panel: &mut ResultPanel, window: &mut Window, cx: &mut Context<ResultPanel>) {
+        let Some(settings) = cx.try_global::<settings::model::Settings>() else {
+            return;
+        };
+        // 先把需要的值整体拷出再 set：直接 `settings.x` 传进 `panel.set_x` 会同时持有
+        // `cx` 与 `cx.try_global` 的借用（旧宿主在这里撞过 E0502，照它的写法）。
+        let column_header_extra = settings.result_panel.column_header_extra;
+        let type_style = settings.result_panel.type_style();
+        let sidebar_width = settings.result_panel.sidebar_width as f32;
+        let segment_rows = settings.result_panel.segment_rows.max(0) as usize;
+        let stats_items = settings.result_panel.stats_items.clone();
+        let group_sort = settings.result_panel.group_sort.clone();
+        let group_duplicates_only = settings.result_panel.group_duplicates_only;
+        let open_tabs: Vec<RightTab> = settings
+            .result_panel
+            .open_tabs
+            .split(',')
+            .filter_map(|part| RightTab::parse(part.trim()))
+            .collect();
+        let hidden_commands =
+            StatusCommand::parse_hidden_list(&settings.result_panel.hidden_status_commands);
+        let stat_prefs = SelectionStatPrefs {
+            rows: settings.result_panel.selection_stat_rows,
+            columns: settings.result_panel.selection_stat_columns,
+            cells: settings.result_panel.selection_stat_cells,
+        };
+        let show_filter_panel = settings.result_panel.show_filter_panel;
+
+        panel.set_column_header_extra(column_header_extra, cx);
+        panel.set_type_style(type_style, cx);
+        panel.set_right_sidebar_width_px(sidebar_width, cx);
+        panel.set_hidden_status_commands(hidden_commands, cx);
+        panel.set_selection_stat_prefs(stat_prefs, cx);
+        panel.set_show_filter_panel(show_filter_panel, cx);
+        panel.set_segment_rows_initial(segment_rows, window, cx);
+        panel.set_stats_items_initial(&stats_items, cx);
+        panel.set_group_prefs_initial(&group_sort, group_duplicates_only, cx);
+        panel.set_open_tabs_initial(&open_tabs, cx);
+    }
+
+    /// 事件路径的同步入口：重算投影并灌进面板。
+    ///
+    /// 何时被调：执行回执落进 `EditorResultStore` 之后、切文档之后、面板动作改变了结果集之后
+    /// （3-5 接在 `EditorView` 的回执落点）。**不在** `render` 里调。
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.editor.read(cx).document_id();
+        let input = {
+            let store = self.store.borrow();
+            sync_input(&document, store.store())
+        };
+        self.panel.update(cx, |panel, cx| panel.sync(cx, input));
+        window.refresh();
+        cx.notify();
+    }
+
+    /// 结果区是否有内容（决定分栏第二个 panel 挂不挂：没内容时不占位）。
+    ///
+    /// 判据取面板自己的 `has_content`（旧宿主同口径），不看存储——存储里可能有已清空的槽。
+    pub fn has_content(&self, cx: &App) -> bool {
+        self.panel.read(cx).has_content()
+    }
+
+    /// 面板实体句柄（3-4b-2 接洞察页 / 筛选回填 / 导出时用）。
+    pub fn panel(&self) -> &Entity<ResultPanel> {
+        &self.panel
+    }
+
+    /// 动作队列句柄（测试里用来断言 drain 前后队列状态）。
+    pub fn queue(&self) -> &ResultActionQueue {
+        &self.queue
+    }
+
+    /// 三张网格句柄（主 / 对比 / 分组）。
+    pub fn grids(
+        &self,
+    ) -> (
+        &Entity<TableState<ResultGridDelegate>>,
+        &Entity<TableState<ResultGridDelegate>>,
+        &Entity<TableState<ResultGridDelegate>>,
+    ) {
+        (&self.main_grid, &self.compare_grid, &self.group_grid)
+    }
+
+    /// 把队列里的面板请求取出来分派，返回**未落地**的请求。
+    ///
+    /// SQL 结果区需要落地的动作分三类：
+    /// 1. 纯面板态（自动刷新配置 / 复制列名选项）——本切片当场做完，闭环；
+    /// 2. 要编辑器动作（切页签 / 并排 / 导出 / 取段 / 提交 / 洞察）——3-4b-2 接 `EditorView`
+    ///    命令出口与洞察端口；
+    /// 3. 要执行通道（刷新 / 下发源库重查）——3-5 接执行接线。
+    ///
+    /// 本切片只完成第 1 类；其余**不丢弃**，原样返回给调用方。丢弃会让「点了没反应」
+    /// 变成「点了悄悄没反应」，更难查——留痕比静默好。
+    pub fn drain_actions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<ResultRequest> {
+        let requests = self.queue.drain();
+        let mut handled = 0usize;
+        let mut rest = Vec::with_capacity(requests.len());
+        for request in requests {
+            match request {
+                // 【1】自动刷新菜单：只改面板态（真机里定时重跑也在面板侧）。
+                ResultRequest::SetAutoRefresh {
+                    enabled,
+                    interval_secs,
+                } => {
+                    self.panel
+                        .update(cx, |p, cx| p.set_auto_refresh(enabled, interval_secs, cx));
+                    handled += 1;
+                }
+                // 「自定义...」：面板内配置浮层（要 window 回填输入框 + 交焦点）。
+                ResultRequest::ConfigureAutoRefresh => {
+                    self.panel
+                        .update(cx, |p, cx| p.open_auto_refresh_config(window, cx));
+                    handled += 1;
+                }
+                ResultRequest::SetAutoRefreshStopOnError(on) => {
+                    self.panel
+                        .update(cx, |p, cx| p.set_auto_refresh_stop_on_error(on, cx));
+                    handled += 1;
+                }
+                ResultRequest::ApplyAutoRefreshSettings => {
+                    self.panel
+                        .update(cx, |p, cx| p.apply_auto_refresh_settings(cx));
+                    handled += 1;
+                }
+                ResultRequest::CloseAutoRefreshConfig => {
+                    self.panel
+                        .update(cx, |p, cx| p.close_auto_refresh_config(cx));
+                    handled += 1;
+                }
+                // 【1】复制列名：清单多选集合 + 「选项」浮层两出口。
+                ResultRequest::CopyColumnNames { names } => {
+                    let _ = self
+                        .panel
+                        .update(cx, |p, cx| p.copy_column_names_from_list(names, window, cx));
+                    handled += 1;
+                }
+                ResultRequest::ApplyCopyNamesOptions => {
+                    self.panel
+                        .update(cx, |p, cx| p.apply_copy_names_options(cx));
+                    handled += 1;
+                }
+                ResultRequest::CloseCopyNamesOptions => {
+                    self.panel
+                        .update(cx, |p, cx| p.close_copy_names_options(cx));
+                    handled += 1;
+                }
+                // 【2】【3】留给后续切片，见上方注释。
+                other => rest.push(other),
+            }
+        }
+        if handled > 0 {
+            cx.notify();
+        }
+        rest
+    }
+}
+
+impl Render for EditorResultHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 面板动作在 render 里 drain：其中几条要 `&mut Window`，而面板把请求压进的是
+        // 无 `Window` 的队列（`ResultActionQueue::push`），只能在这里兑现。
+        let leftover = self.drain_actions(window, cx);
+        if !leftover.is_empty() {
+            // 3-4b-2 之前这几条还没落点：留痕而不是静默丢弃。
+            tracing::debug!(
+                count = leftover.len(),
+                "结果面板动作待 3-4b-2 / 3-5 接线"
+            );
+        }
+
+        let font_size = cx.theme().font_size;
+        let editor = self.editor.clone().into_any_element();
+        let panel_element = self.panel.read(cx).render(cx).into_any_element();
+
+        let edit_area = div()
+            .size_full()
+            .min_h_0()
+            .debug_selector(|| "editor-sql-code-area".to_string())
+            .child(editor);
+
+        let split = if self.panel.read(cx).has_content() {
+            let height = self.height.clone();
+            let panel_height = font_size * height.get();
+            v_resizable("editor-result-split")
+                .child(resizable_panel().child(edit_area))
+                .child(
+                    resizable_panel()
+                        .child(
+                            div()
+                                .size_full()
+                                .min_h_0()
+                                .debug_selector(|| "editor-sql-result-area".to_string())
+                                .child(panel_element),
+                        )
+                        .size(panel_height)
+                        .size_range(font_size * RESULT_MIN_HEIGHT..font_size * RESULT_MAX_HEIGHT),
+                )
+                .on_resize(move |state, _window, cx| {
+                    // 拖到哪记到哪：末位 panel 即结果区，换算回 rem 存字段
+                    //（`Pixels` 的 `.0` 不可外读，`Pixels / f32` 直接得 f32，同旧宿主写法）。
+                    if let Some(size) = state.read(cx).sizes().last().copied() {
+                        height.set((size / font_size).into());
+                    }
+                })
+                .into_any_element()
+        } else {
+            edit_area.into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .child(div().flex_1().min_h_0().flex().flex_col().child(split))
+    }
+}
