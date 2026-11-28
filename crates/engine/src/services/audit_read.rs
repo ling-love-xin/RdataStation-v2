@@ -278,6 +278,18 @@ fn from_log_page(page: LogPage) -> AuditPage {
     }
 }
 
+/// 把"回看秒数"换成与落库**同源**的 UTC 串（`TIMESTAMP_FMT`）。
+///
+/// 为什么必须同源：库侧是 `timestamp >= ?` 的**字符串比较**，落库格式固定宽度
+/// （`%Y-%m-%dT%H:%M:%S%.3fZ`），所以两边格式一致才比得对；换个格式就是静默错序。
+/// 时钟只在这里取：UI 侧只表达"最近多久"，单测不跟墙上时钟赛跑。
+pub fn since_ago(seconds: u64) -> String {
+    let since = chrono::Utc::now() - chrono::Duration::seconds(seconds as i64);
+    since
+        .format(rds_store::logging::record::TIMESTAMP_FMT)
+        .to_string()
+}
+
 /// 读一页审计事件。审计库未初始化 → Err（调用方显示"审计未启用"，
 /// 不要静默返回空页，那和"确实没有事件"无法区分）。
 pub async fn load_audit(query: &AuditQuery) -> Result<AuditPage, String> {
@@ -525,6 +537,27 @@ mod tests {
         let single = AuditQuery::new(AuditBucket::Sql).to_log_query();
         assert_eq!(single.target.as_deref(), Some("audit.sql"));
         assert_eq!(single.targets, None);
+    }
+
+    /// 时间窗串必须与落库同格式：固定宽度、UTC、`Z` 结尾，且**新旧可比**
+    /// （库侧就是 `timestamp >= ?` 的字符串比较，格式不一致等于静默错序）。
+    #[test]
+    fn since_ago_matches_the_stored_timestamp_shape_and_orders_lexicographically() {
+        let hour = since_ago(3_600);
+        let week = since_ago(7 * 86_400);
+        for stamp in [&hour, &week] {
+            assert_eq!(stamp.len(), 24, "固定宽度才可比：{stamp}");
+            assert!(stamp.ends_with('Z'), "UTC 口径要带 Z：{stamp}");
+            assert!(
+                chrono::NaiveDateTime::parse_from_str(
+                    stamp,
+                    rds_store::logging::record::TIMESTAMP_FMT
+                )
+                .is_ok(),
+                "必须能被落库格式解析：{stamp}"
+            );
+        }
+        assert!(week < hour, "更早的时间戳在字符串序上更小：{week} vs {hour}");
     }
 
     /// 审计库没接线（单测进程就是这种状态）→ 版本无从判断，必须是 `None`

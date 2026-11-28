@@ -120,6 +120,48 @@ pub fn trim_chars(text: &str, max: usize) -> String {
 
 // ===== 一页状态机（纯数据 + 端口调用，可单测）=====
 
+/// 时间窗（"最近多久"）：`All` = 不过滤。
+///
+/// 只表达**意图**，不产生时间戳：时钟在端口侧取（`AuditPort` 实现里把窗口换成
+/// 与落库同格式的 UTC 串），纯状态机才能在单测里断言而不跟墙上时钟赛跑。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeWindow {
+    All,
+    Hour,
+    Day,
+    Week,
+}
+
+impl TimeWindow {
+    pub const ALL: [Self; 4] = [Self::All, Self::Hour, Self::Day, Self::Week];
+
+    /// 按钮文字（右栏窄，用最短可辨形式）
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::All => "全部时间",
+            Self::Hour => "1 小时",
+            Self::Day => "24 小时",
+            Self::Week => "7 天",
+        }
+    }
+
+    /// 回看秒数（`None` = 不过滤）
+    pub fn seconds(&self) -> Option<u64> {
+        match self {
+            Self::All => None,
+            Self::Hour => Some(3_600),
+            Self::Day => Some(86_400),
+            Self::Week => Some(7 * 86_400),
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|window| window.label() == label)
+    }
+}
+
 /// 一次审计查询（端口入参；测试据此断言翻页/切桶/筛选真的改了下发参数）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditRequest {
@@ -128,6 +170,8 @@ pub struct AuditRequest {
     pub page_size: u32,
     /// 已生效的过滤词（空白 = 无过滤；输入框里的未提交文字不在这里）
     pub keyword: Option<String>,
+    /// 时间窗（`All` = 不下发 `since`）
+    pub within: TimeWindow,
 }
 
 /// 面板里的一行
@@ -182,6 +226,8 @@ pub struct AuditState {
     applied_keyword: String,
     /// 展开看明细的行下标（同时只展开一行；换页/换桶/重读后必须复位）
     expanded: Option<usize>,
+    /// 时间窗（"最近多久"；`All` = 不过滤）
+    window: TimeWindow,
 }
 
 impl Default for AuditState {
@@ -197,6 +243,7 @@ impl Default for AuditState {
             keyword_input: String::new(),
             applied_keyword: String::new(),
             expanded: None,
+            window: TimeWindow::All,
         }
     }
 }
@@ -209,6 +256,7 @@ impl AuditState {
             page: clamp_page(self.page, self.data.total_pages),
             page_size: self.page_size,
             keyword: Some(self.applied_keyword.clone()).filter(|k| !k.is_empty()),
+            within: self.window,
         }
     }
 
@@ -271,10 +319,29 @@ impl AuditState {
         } else {
             format!("筛选「{}」· {base}", trim_chars(&self.applied_keyword, 20))
         };
+        // 时间窗不是「全部」时也要写在文案里：否则用户看到"共 3 条"会以为库里只有 3 条
+        if self.window.seconds().is_some() {
+            text = format!("最近 {} · {text}", self.window.label());
+        }
         if self.pending_new {
             text.push_str(" · 有新事件（刷新查看）");
         }
         text
+    }
+
+    /// 当前时间窗
+    pub fn window(&self) -> TimeWindow {
+        self.window
+    }
+
+    /// 换时间窗：同一个空转；换了回第 1 页再读（旧页码是旧结果集的分页）
+    pub fn select_window(&mut self, window: TimeWindow, port: &dyn AuditPort) -> bool {
+        if window == self.window {
+            return false;
+        }
+        self.window = window;
+        self.page = 1;
+        self.refresh(port)
     }
 
     /// 列表空位文案：有过滤时不能再说"没写过记录"（那会把"筛掉了"说成"不存在"）
@@ -610,6 +677,7 @@ mod tests {
                 page: 1,
                 page_size: PAGE_SIZE,
                 keyword: None,
+                within: TimeWindow::All,
             }
         );
         assert_eq!(state.data().total, 120);
@@ -1020,6 +1088,52 @@ mod tests {
         assert!(!state.filter_conn("   ", &port));
         assert_eq!(state.applied_keyword(), "P_a");
         assert_eq!(port.seen.borrow().len(), before);
+    }
+
+    /// 时间窗：只表达意图（秒数），端口侧才换时间戳；换窗回第 1 页、同窗空转，
+    /// 且"最近 X"必须写进分页文案（否则"共 3 条"会被读成库里只有 3 条）。
+    #[test]
+    fn time_window_controls_since_and_is_announced_in_the_pager() {
+        let mut first = rows_page(&[("a", "da")], 2);
+        first.total_pages = 2;
+        let mut second = rows_page(&[("b", "db")], 2);
+        second.page = 2;
+        second.total_pages = 2;
+        let port = FakePort::new(vec![
+            Ok(first),
+            Ok(second),
+            Ok(rows_page(&[("c", "dc")], 1)),
+        ]);
+        let mut state = AuditState::default();
+        state.refresh(&port);
+        assert_eq!(state.window(), TimeWindow::All);
+        assert!(
+            !state.pager_text().contains("最近"),
+            "不过滤时间时不写窗口：{}",
+            state.pager_text()
+        );
+
+        assert!(state.next_page(&port), "先翻到第 2 页");
+        assert!(state.select_window(TimeWindow::Day, &port), "换窗必须重读");
+        assert_eq!(state.page, 1, "换窗回第 1 页");
+        let request = port.seen.borrow().last().cloned().unwrap();
+        assert_eq!(request.within, TimeWindow::Day);
+        assert_eq!(request.page, 1);
+        assert!(state.pager_text().contains("最近 24 小时"));
+
+        // 同一个窗：空转，不重复读盘
+        let before = port.seen.borrow().len();
+        assert!(!state.select_window(TimeWindow::Day, &port));
+        assert_eq!(port.seen.borrow().len(), before);
+
+        // 秒数口径：与声明一致（1 小时 / 24 小时 / 7 天），All 不给 since
+        assert_eq!(TimeWindow::All.seconds(), None);
+        assert_eq!(TimeWindow::Hour.seconds(), Some(3_600));
+        assert_eq!(TimeWindow::Day.seconds(), Some(86_400));
+        assert_eq!(TimeWindow::Week.seconds(), Some(7 * 86_400));
+        for window in TimeWindow::ALL {
+            assert_eq!(TimeWindow::from_label(window.label()), Some(window));
+        }
     }
 
     #[test]

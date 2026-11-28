@@ -27,7 +27,17 @@ use super::Shared;
 mod pure;
 pub use pure::{
     event_line, AuditPageView, AuditPort, AuditRequest, AuditRowView, AuditState, BucketTab,
+    TimeWindow,
 };
+
+/// 把"最近多久"换成与落库同格式的 UTC 串。
+///
+/// 转换放在引擎（`audit_read::since_ago`）：那里才同时看得见落库格式 `TIMESTAMP_FMT`
+/// 与库侧 `timestamp >= ?` 的字符串比较，workbench 不直接依赖 store crate。
+fn since_for(window: TimeWindow) -> Option<String> {
+    let seconds = window.seconds()?;
+    Some(engine::services::audit_read::since_ago(seconds))
+}
 
 /// 真端口：`load_audit` → `AuditPageView`
 ///
@@ -43,6 +53,8 @@ impl AuditPort for EngineAuditPort {
         query.page_size = request.page_size;
         // 关键词交给库侧 LIKE（message / target / fields 三列，C6h 已扩）
         query.keyword = request.keyword.clone();
+        // 时间窗 → `since`（`timestamp >= ?`；格式与落库同源才可比）
+        query.since = since_for(request.within);
         let page = block_on(engine::services::audit_read::load_audit(&query))?;
         Ok(AuditPageView {
             rows: page
@@ -198,6 +210,13 @@ impl AuditView {
         }
     }
 
+    /// 换时间窗（"最近多久"）：同一个空转，换了回第 1 页重读
+    fn select_window(&mut self, window: TimeWindow, cx: &mut Context<Self>) {
+        if self.state.select_window(window, self.port.as_ref()) {
+            cx.notify();
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.state.refresh(self.port.as_ref()) {
             cx.notify();
@@ -314,6 +333,38 @@ impl Render for AuditView {
                         entity.update(app, |view, cx| view.refresh(cx));
                     })
             });
+
+        // 时间窗：只留 4 个短按钮（右栏窄）；不选时间就别给"共 N 条"造成错觉
+        let window = self.state.window();
+        let window_row = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .px(rems(workbench_shell::ui::PANEL_PADDING))
+            .py_1()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .children(TimeWindow::ALL.into_iter().map(|candidate| {
+                let entity = cx.entity();
+                let button = Button::new(SharedString::from(format!(
+                    "audit-window-{}",
+                    candidate.label()
+                )))
+                .small()
+                .debug_selector({
+                    let code = candidate.label();
+                    move || format!("audit-window-{code}")
+                })
+                .label(candidate.label())
+                .on_click(move |_, _window, app| {
+                    entity.update(app, |view, cx| view.select_window(candidate, cx));
+                });
+                if candidate == window {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            }));
 
         // 筛选行：输入框 + 清空（Enter 生效；空过滤时清空按钮不占位）
         let has_text = !self.state.keyword_input().is_empty();
@@ -520,6 +571,7 @@ impl Render for AuditView {
             .min_h_0()
             .debug_selector(|| "audit-panel".to_string())
             .child(header)
+            .child(window_row)
             .child(search_row)
             .child(pager)
             .child(body)
