@@ -43,8 +43,6 @@ pub struct DriverConnectionConfig {
     pub connect_timeout: Option<u32>,
     /// 查询超时（秒，来自 AdvancedTab 性能策略）
     pub query_timeout: Option<u32>,
-    /// 连接池大小（来自 AdvancedTab 性能策略）
-    pub pool_size: Option<u32>,
     /// 心跳间隔（秒，来自 AdvancedTab 性能策略）
     pub heartbeat_interval: Option<u32>,
     /// 最大重连次数（来自 AdvancedTab 性能策略）
@@ -82,7 +80,6 @@ impl DriverConnectionConfig {
             options: HashMap::new(),
             connect_timeout: None,
             query_timeout: None,
-            pool_size: None,
             heartbeat_interval: None,
             max_reconnect: None,
             encoding: None,
@@ -148,12 +145,6 @@ impl DriverConnectionConfig {
     /// 设置查询超时
     pub fn with_query_timeout(mut self, secs: u32) -> Self {
         self.query_timeout = Some(secs);
-        self
-    }
-
-    /// 设置连接池大小
-    pub fn with_pool_size(mut self, size: u32) -> Self {
-        self.pool_size = Some(size);
         self
     }
 
@@ -391,6 +382,31 @@ mod tests {
         assert_eq!(
             cfg.to_url().expect("url"),
             "mysql://root:pw@h:3306/db?charset=utf8mb4"
+        );
+    }
+
+    /// `pool_size` 已从配置模型里删掉（内核没有消费点，留着就是「配了无效」）。
+    ///
+    /// 这条测试守住两件事：
+    /// 1. 历史 JSON 里带 `pool_size` 也必须能反序列化（旧数据不能被读挂）；
+    /// 2. 序列化输出里不能再出现它（不要把死字段以新名字接回来）。
+    #[test]
+    fn legacy_pool_size_is_ignored_and_never_serialized() {
+        let legacy = r#"{
+            "driver": "mysql",
+            "name": "old",
+            "options": {},
+            "pool_size": 10,
+            "driver_properties": {}
+        }"#;
+        let cfg: DriverConnectionConfig =
+            serde_json::from_str(legacy).expect("旧配置必须仍能反序列化");
+        assert_eq!(cfg.driver, "mysql");
+
+        let json = serde_json::to_string(&cfg).expect("序列化");
+        assert!(
+            !json.contains("pool_size"),
+            "pool_size 已退役，序列化不能再出现：{json}"
         );
     }
 }

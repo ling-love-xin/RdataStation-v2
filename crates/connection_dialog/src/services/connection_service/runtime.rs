@@ -710,7 +710,7 @@ impl ConnectionService {
     /// advanced_options 结构（来自 AdvancedTab emit）：
     /// ```json
     /// {
-    ///   "performance": { "poolSize": 10, "queryTimeout": 60, "connectTimeout": 30, ... },
+    ///   "performance": { "queryTimeout": 60, "connectTimeout": 30, ... },
     ///   "connection": { "connectTimeout": 30, "queryTimeout": 0, ... },
     ///   "encoding": "UTF-8"
     /// }
@@ -725,9 +725,8 @@ impl ConnectionService {
         let Some(obj) = root.as_object() else { return };
 
         if let Some(perf) = obj.get("performance").and_then(|v| v.as_object()) {
-            if let Some(v) = perf.get("poolSize").and_then(|v| v.as_u64()) {
-                config.pool_size = Some(v as u32);
-            }
+            // 不从 `performance` 里读 `poolSize`：池大小由驱动自管，内核没有消费点。
+            // 历史上这里读进 `config.pool_size` 后就再没人用过——「配了无效」的典型。
             if let Some(v) = perf.get("queryTimeout").and_then(|v| v.as_u64()) {
                 if v > 0 {
                     config.query_timeout = Some(v as u32);
