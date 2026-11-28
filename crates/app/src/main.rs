@@ -811,6 +811,21 @@ fn init_global_system() {
     // 插件运行时初始化（宿主接线，2026-10-15）：扫描 `<RDS_HOME>/plugins/` 的已安装
     // 插件并拉起运行时循环（sidecar 的心跳/空闲回收/反向 host.* 请求分发全靠它 tick）。
     // 失败不阻断启动（与全局库同口径）：插件不可用只影响扩展能力，不影响核心功能。
+    // 插件 SSH 隧道源（S5）：**必须在 `init_plugin_manager` 之前**注入——
+    // init 内部只在"已注入"时才把设施装进管理器（`manager.set_ssh_tunnel`）。
+    // 启动时通常还没打开项目，路径先给 `None`（只有全局档案可解）；
+    // 项目打开 / 切换时由 `workbench::services::plugin_tunnel::set_active_project_path`
+    // 更新槽，装配本身不再发生第二次。
+    let tunnel_installed = workbench::services::plugin_tunnel::install_shared(
+        runtime.handle().clone(),
+        None,
+        engine::connection_manager::get_connection_manager().clone(),
+    );
+    tracing::info!(
+        installed = tunnel_installed,
+        "插件 SSH 隧道源已装配（host.ssh.* 对插件可用）"
+    );
+
     let plugin_outcome = runtime.block_on(plugin::init_plugin_manager(paths::plugins_dir()));
     match &plugin_outcome {
         Ok(()) => tracing::info!("插件管理器已就绪（{}）", paths::plugins_dir().display()),
