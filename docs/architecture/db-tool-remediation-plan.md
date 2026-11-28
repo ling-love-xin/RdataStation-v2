@@ -153,7 +153,7 @@ D 线是"像 DBeaver 的工程级"最直接的部分，但它**不影响正确�
 | `docs/architecture/connection/connection-dev-plan.md` | 连接模块的历史排期，本计划只做修正与收口，不重排它 |
 | `docs/analysis/结果集数据流-事实层显示层分离方案.md` | A/B/C 档与双产物的上游拍板 |
 
-## 13. 进度（截至 C4b 收口）
+## 13. 进度（截至 C7c 收口）
 
 A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测试、反向验证后 ff 合并（分支已删）。
 下表只记「落地了什么、证据在哪」，不回述计划原文。
@@ -175,11 +175,17 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | C3a | 插件 TLS 通道显式化：`sidecar/tls_intent.rs`（`params.tls = {mode, verify_chain, verify_hostname, require_encryption, ca, cert, key}`，词汇同 `SslMode::as_str()`）+ `factory::session_params` 唯一注入点 + `driver.describe` 后按 `structured_tls` 核对（要求校验而驱动没声明 → 关会话并 `ConnectionError::Tls` 拒绝） | `rds-plugin --lib` 268（含 9 条新增）/ `--tests` 25 靶全绿 |
 | C4a | `connection::config::Endpoint{target,dial,server_name}`（判据：host 变了才算改写；直连 `server_name=None`）+ `chain::apply_network_method_endpoint` + `DriverConnectionConfig.server_name`（进 serde，插件从 `session.open params` 拿）+ PG `DomainTlsConnector`（`cert_domain()` 决定证书名，握手流复用 crate 的 `TlsConnector`/`TlsStream`；取消短连接同一层覆盖）+ 入口主路径/test_connection/`create_database` 接线 | `rds-connection --lib` 107（+3）/ `rds-driver --lib` 115（+3）/ 真机 PG 自签证书（SAN=db.prod.example.com、`ssl=on`）：带覆盖成功、不带覆盖被拒（`crates/driver/tests/pg_tls_server_name.rs` 2 条） |
 | C4b | MySQL 侧同一件事：`mysql_async_ssl_opts(req, server_name)` 用官方覆盖点 `with_danger_tls_hostname_override`（`opts/mod.rs:303-313`）+ `MySqlNativeDatabase::new_with_tls_server_name` + 工厂接线；并固化"族 id ≠ 实现 id"这条跨层结论（族 id 注入 → `sslmode=verify-full` → tokio-postgres `invalid connection string`；实现 id 注入 → `sslmode=require` → 连得上） | `rds-driver --lib` 116（+1）/ 真机 PG 第 3 条口径证据测试 |
+| C4c | 入口按**实现 id** 选 SSL 词汇：`ssl_vocabulary_driver` 用 `resolve_with_report().resolved`，注册表未初始化时回落族 id；`create_connection` 与 `test_connection` 两个调用点同改 | `rds-connection-dialog --lib` 89（+1）；反向验证（退回族 id → `postgres` vs `postgres_native` 红） |
+| C7a | 连接能力成表：`capability::ConnectCaps{endpoint_shape, tls_server_name, structured_tls}` + `CONNECT_CAPABILITY_TABLE`（四个内置逐行表态，MySQL 因只有单测故 `unverified`）+ `connect_caps_for`；放在能力表而非 `DriverDescriptor`（守 `descriptors.rs` 头部约定） | `rds-driver --lib` 119（+3）；反向验证两条（sqlite 声明 TLS / 两表驱动集合漂移 各红） |
+| C7b | 入口守门 `router::ensure_server_name_is_usable`：驱动明确不支持 → `CONN_TLS` 拒建；未表态（插件）→ 放行 + warn；**两条建连通道同门**（`DataSourceRouter::route` + `engine::connection_probe::test_connection`） | `rds-driver --lib` 123（+4）/ `rds-engine --lib connection_probe` 3；反向验证（去掉守门后 sqlite 带 `server_name` 真连上，"连接成功 · 2 ms"） |
+| C7c | 边界把门：`builtin_registry_is_exactly_the_four_kernel_drivers` 断言内核注册集合**恰好** `{sqlite, duckdb, mysql_native, postgres_native}`，且族 id `mysql`/`postgres`/`postgresql` 不在其中 | `rds-driver --lib` 124（+1）；反向验证（`ids.push("surprise_extra")` 立即红并打印 left/right） |
 
-**C4 未收口的两处**：
+**C4 已收口（C4c 随 settings 修复合入）**：
 
-1. **入口接线（C4c）未落地**：`ssl_vocabulary_driver`（`resolve_with_report` 取实现 id）及两个调用点已写好并有单测，但 `rds-connection-dialog` 当前**编译不过** —— 工作区里别人在途的 `crates/settings` 半成品（`install_insight_max_temp_size_sink` 只加了 re-export，`service` 侧没落下实现）导致 E0432。该 crate 恢复编译后单独成刀提交。
-2. **C4 计划里的 `auth(AuthRef)` / `via` / `audit` 字段**尚未进 `Endpoint`：本刀只做 `target`/`dial`/`server_name` 三件（隧道 + `verify-full` 成立的最小闭环）。`AuthRef` 与审计归 C5/C6。
+1. 入口接线已落地：`ssl_vocabulary_driver` 取 `resolve_with_report().resolved`，两个调用点同改（C4c）。
+   它此前被工作区里别人在途的 `crates/settings` 半成品（`E0432`）挡住，settings 修复后单独成刀提交。
+2. `auth(AuthRef)` / `via` / `audit` 字段仍未进 `Endpoint`：C4 只做 `target`/`dial`/`server_name`
+   三件（隧道 + `verify-full` 成立的最小闭环）。`AuthRef` 与审计归 C5/C6。
 
 **B4/B5 未闭合的三处**（不并入 B 线余刀，需先拍板）：
 

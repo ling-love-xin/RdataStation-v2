@@ -242,7 +242,17 @@ pub struct ConnectCaps {
 
 - **边界不是"能否自建连"**（现状已经统一为"宿主改写 endpoint，驱动自己拨号"），而是"endpoint 能否被改写"；
 - `Opaque` 是硬边界，目前已知四类：Oracle TNS 描述符、SQL Server named instance、Snowflake、BigQuery（host 即路由）——只能 `Direct`，UI 必须明示"不支持隧道/代理"；
-- 这三项与 `FetchCaps` 同批进 `descriptors.rs`，值绑 `driver_version`。
+- **落地位置**（C7a）：`driver::capability::{ConnectCaps, ConnectCapabilityEntry, CONNECT_CAPABILITY_TABLE}` + `connect_caps_for(id)`，
+  与 `fetch::FETCH_CAPABILITY_TABLE` 同构（值绑 `driver_version` + `Acceptance`），**不进 `DriverDescriptor`** ——
+  `descriptors.rs:8-11` 是跨前端与插件的 JSON 契约，不为一个 bool 改 schema。
+  内置四个的表态：`postgres_native` / `mysql_native` = `Url` + 两项 TLS true（MySQL 只有单测，故 `unverified`）；
+  `sqlite` / `duckdb` = `Opaque` + 两项 false。未收录 id（插件 / 族 id）一律 `None`，内核不替插件表态。
+- **谁读这张表**（C7b）：`driver::router::ensure_server_name_is_usable`。入口给了 `server_name`、
+  而驱动明确不支持 → `CONN_TLS` 拒建（文案指向"驱动不支持独立设置证书域名"，不是让用户查证书）；
+  未表态 → 放行 + warn。**两条建连通道同门**：`DataSourceRouter::route` 与
+  `engine::services::connection_probe::test_connection`（此前后者自己 create，完全绕过 route）。
+- **边界本身有测试把门**（C7c）：`builtin_registry_is_exactly_the_four_kernel_drivers` 断言内核注册集合
+  恰好 `{sqlite, duckdb, mysql_native, postgres_native}`，且族 id `mysql` / `postgres` / `postgresql` 不在其中。
 
 ## 5. 凭据与审计的真实状态
 
@@ -314,9 +324,9 @@ pub struct ConnectCaps {
 | **L-1c** | 修 D7：`pool_size` 要么接线要么从 UI 移除；`resolve_family` 回退在 UI 明示 | 低 | 高级页不再有"配了无效"项 |
 | **L-1d** | 凭据接线（A 档）：实现 `HostApiProvider::resolve_secret` + `session.open` 传 `SecretRef` | 低 | 插件 `params` 里搜不到明文；`resolve` 有审计 |
 | **L0** | 修静默降级：`(verify=true, ca=None)` 不再落 `Require`，改用系统信任库 `VerifyCa`（`url_params.rs:459-464` + 改 `:1112-1113` 测试期望） | 极低 | 勾"校验"不填 CA → 仍校链 |
-| **L1** | `ConnectCaps` 三项进 `descriptors.rs`，值全 `unverified` | 零 | 编译 + 字典测试强制表态 |
+| **L1** | `ConnectCaps` 三项**进能力表**（不是 `descriptors.rs`，见 §4），逐驱动表态 —— **已做（C7a）**：`capability::CONNECT_CAPABILITY_TABLE` + 3 条对齐测试；入口守门与两条建连通道同门 **已做（C7b）**；内置恰好四个的把门 **已做（C7c）** | 零 | 编译 + 字典测试强制表态 + 反向验证（改真值/漂移 id 各红） |
 | **L2** | 插件 TLS 通道：`tls` 显式进 `session.open` 协议；`structured_tls` 能力位 | 低 | 插件能拿到 ca/cert/verify 意图 —— **已做（C3a）**：`params.tls` 注入 + `driver.describe` 后按 `structured_tls` 核对，要求校验而驱动没声明即拒绝建连 |
-| **L3** | `Endpoint` + `from_endpoint`；4 个 native 驱动改签名；`chain.rs` 返回 `Endpoint` | 中 | 隧道 + `verify-full` 同时成立（真机 PG）—— **部分已做（C4a/C4b）**：`Endpoint{target,dial,server_name}` + `apply_network_method_endpoint` + PG `DomainTlsConnector` + MySQL `with_danger_tls_hostname_override`，真机 PG 一绿一红互为证据。剩：入口按实现 id 注入（C4c，被外部 `crates/settings` 半成品挡住编译）、`auth`/`via`/`audit` 字段（归 C5/C6） |
+| **L3** | `Endpoint` + `from_endpoint`；4 个 native 驱动改签名；`chain.rs` 返回 `Endpoint` | 中 | 隧道 + `verify-full` 同时成立（真机 PG）—— **已做（C4a/C4b/C4c）**：`Endpoint{target,dial,server_name}` + `apply_network_method_endpoint` + PG `DomainTlsConnector` + MySQL `with_danger_tls_hostname_override` + 入口按**实现 id** 注入（`ssl_vocabulary_driver`），真机 PG 一绿一红互为证据。剩：`auth`/`via`/`audit` 字段（归 C5/C6） |
 | **L4** | `Layer` 正交化：一个连接一份能力清单；UI 三个独立开关 | 中 | SSH + TLS 同时开 |
 | **L5** | 审计三开关分级（`audit.sql` 已有通道，扩覆盖面）+ 连接级事件 | 中高 | 驱动漏报率为 0（隧道连接） |
 
