@@ -41,5 +41,7 @@ chrono.workspace = true
 duckdb.workspace = true
 
 [dev-dependencies]
+# S3b 集成测试：in-process russh 服务端需要随机生成 host key
+rand.workspace = true
 # 测试构建的数据根自动隔离（不写产品目录；见 data-paths.md §5）
 paths = { workspace = true, features = ["test-support"] }

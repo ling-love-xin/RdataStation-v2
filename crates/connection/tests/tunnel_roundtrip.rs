@@ -230,6 +230,7 @@ async fn socks_proxy_tunnel_relays_payload_and_closes_on_drop() {
         &Some(ConnectionMethod::SocksProxy(loopback_proxy(proxy_port))),
         "G_it_socks",
         "postgres",
+        None,
     )
     .await
     .expect("建立 SOCKS5 隧道");
@@ -266,6 +267,7 @@ async fn http_connect_proxy_tunnel_relays_payload() {
         &Some(ConnectionMethod::HttpProxy(loopback_proxy(proxy_port))),
         "G_it_http",
         "mysql",
+        None,
     )
     .await
     .expect("建立 HTTP CONNECT 隧道");
@@ -297,6 +299,7 @@ async fn two_hop_proxy_chain_relays_payload() {
         &Some(ConnectionMethod::Chain(hops)),
         "G_it_chain",
         "mysql",
+        None,
     )
     .await
     .expect("建立两跳代理链");
@@ -326,6 +329,7 @@ async fn no_proxy_rule_skips_proxy_tunnel() {
         &Some(ConnectionMethod::SocksProxy(proxy)),
         "G_it_no_proxy",
         "postgres",
+        None,
     )
     .await
     .expect("no_proxy 命中应直接返回");
@@ -419,6 +423,7 @@ async fn http_proxy_auth_roundtrip_relays_payload() {
         &Some(ConnectionMethod::HttpProxy(proxy)),
         "G_it_http_auth",
         "mysql",
+        None,
     )
     .await
     .expect("建立带认证 HTTP 隧道");
@@ -447,6 +452,7 @@ async fn http_proxy_missing_auth_is_rejected() {
         &Some(ConnectionMethod::HttpProxy(loopback_proxy(proxy_port))),
         "G_it_http_noauth",
         "mysql",
+        None,
     )
     .await
     .expect("建立 HTTP 隧道（未配认证）");

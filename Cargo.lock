@@ -8250,6 +8250,7 @@ dependencies = [
  "futures",
  "native-tls",
  "percent-encoding",
+ "rand 0.10.3",
  "rds-paths",
  "rds-shared",
  "russh",

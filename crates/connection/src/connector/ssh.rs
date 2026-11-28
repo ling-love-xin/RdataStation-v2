@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 // SSH Agent 身份（仅 unix 用得上：Windows 侧 Agent 走 `#[cfg(not(unix))]` 那条不支持分支）
 #[cfg(unix)]
 use russh::keys::agent::AgentIdentity;
@@ -168,7 +169,10 @@ pub async fn establish_ssh_tunnel(
 
     match &ssh_config.auth {
         SshAuth::Password { password } => {
-            session
+            // 必须检查 `success()`：`authenticate_password` 在「服务器拒绝」时返回
+            // `Ok(AuthResult { success: false })` 而不是 Err，只看 Err 会把认证失败
+            // 当成成功继续建隧道（S3b 真机测试暴露）。
+            let result = session
                 .lock()
                 .await
                 .authenticate_password(&ssh_config.username, password)
@@ -179,6 +183,14 @@ pub async fn establish_ssh_tunnel(
                         username: ssh_config.username.clone(),
                     })
                 })?;
+            if !result.success() {
+                return Err(CoreError::connection(
+                    ConnectionError::AuthenticationFailed {
+                        conn_id: ssh_addr.clone(),
+                        username: ssh_config.username.clone(),
+                    },
+                ));
+            }
         }
         SshAuth::PrivateKey {
             key_path,
@@ -204,6 +216,19 @@ pub async fn establish_ssh_tunnel(
                         conn_id: ssh_addr.clone(),
                         username: ssh_config.username.clone(),
                     })
+                })
+                .and_then(|result| {
+                    // 与密码分支同口径：服务端拒绝时是 `Ok(false)`，不是 Err
+                    if result.success() {
+                        Ok(())
+                    } else {
+                        Err(CoreError::connection(
+                            ConnectionError::AuthenticationFailed {
+                                conn_id: ssh_addr.clone(),
+                                username: ssh_config.username.clone(),
+                            },
+                        ))
+                    }
                 })?;
         }
         #[cfg(unix)]
@@ -355,19 +380,56 @@ pub async fn establish_ssh_tunnel(
                             let rh = remote_host.clone();
                             let rp = remote_port;
                             tokio::spawn(async move {
-                                match fwd.lock().await
-                                    .channel_open_direct_tcpip(&rh, rp as u32, "127.0.0.1", 0)
-                                    .await
-                                {
+                                // 锁必须只覆盖「开通道」这一步：把 Handle 的 guard 留在
+                                // match 作用域里会跨整条桥接（russh::client::Handle 的
+                                // sender 被串行化），第二个连接会一直卡在 fwd.lock()
+                                let opened = {
+                                    let handle = fwd.lock().await;
+                                    handle
+                                        .channel_open_direct_tcpip(&rh, rp as u32, "127.0.0.1", 0)
+                                        .await
+                                };
+                                match opened {
                                     Ok(channel) => {
-                                        let mut channel_stream = channel.into_stream();
+                                        // 桥接走官方 client_open_direct_tcpip 示例的 wait/data 手写循环：
+                                        // Eof/Close 显式处理，本地半关闭只发 channel eof、不关整条通道。
+                                        // （into_stream + 双向 copy 在同一测试下也能往返，此处取显式语义。）
+                                        let mut channel = channel;
                                         let (mut local_read, mut local_write) =
                                             tokio::io::split(local_stream);
-                                        let (mut channel_read, mut channel_write) =
-                                            tokio::io::split(&mut channel_stream);
-                                        let t1 = tokio::io::copy(&mut local_read, &mut channel_write);
-                                        let t2 = tokio::io::copy(&mut channel_read, &mut local_write);
-                                        let _ = tokio::join!(t1, t2);
+                                        let mut buf = vec![0u8; 32 * 1024];
+                                        let mut local_open = true;
+                                        loop {
+                                            tokio::select! {
+                                                msg = channel.wait() => match msg {
+                                                    Some(russh::ChannelMsg::Data { data }) => {
+                                                        if local_write.write_all(&data).await.is_err() {
+                                                            break;
+                                                        }
+                                                    }
+                                                    Some(russh::ChannelMsg::Eof)
+                                                    | Some(russh::ChannelMsg::Close) => {
+                                                        let _ = local_write.shutdown().await;
+                                                        break;
+                                                    }
+                                                    Some(_) => {}
+                                                    None => break,
+                                                },
+                                                r = local_read.read(&mut buf), if local_open => match r {
+                                                    Ok(0) => {
+                                                        local_open = false;
+                                                        let _ = channel.eof().await;
+                                                    }
+                                                    Ok(n) => {
+                                                        if channel.data(&buf[..n]).await.is_err() {
+                                                            break;
+                                                        }
+                                                    }
+                                                    Err(_) => break,
+                                                },
+                                                else => break,
+                                            }
+                                        }
                                         tracing::debug!(target: "ssh_tunnel", "SSH 通道桥接结束");
                                     }
                                     Err(e) => {
