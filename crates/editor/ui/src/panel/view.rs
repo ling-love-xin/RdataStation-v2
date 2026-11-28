@@ -77,6 +77,11 @@ impl EditorView {
         &self.body
     }
 
+    /// 面板自己的焦点句柄（Dock 激活时先落到这里；正文内核另有句柄）
+    pub fn focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     pub fn document_id(&self) -> &DocumentId {
         self.panel.document_id()
     }

@@ -323,3 +323,39 @@ fn an_unknown_key_gets_nothing_and_closing_it_is_an_error(cx: &mut TestAppContex
     let closed = cx.update(|_, cx| gateway.close(&ghost, cx));
     assert!(closed.is_err(), "未知文档关闭必须回错误，而不是假装成功");
 }
+
+/// 真 Dock 里挂一份编辑器面板：这是"面板可停靠"的闭环——
+/// `EditorView` 的 Dock trait 实现（标签名 / 脏点槽 / zoom 入口）只有挂进 `DockArea` 才被用到。
+#[gpui_kit::test]
+fn a_panel_can_be_mounted_into_a_real_dock(cx: &mut TestAppContext) {
+    use gpui_kit::component::dock::{DockArea, DockPlacement};
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    let area = cx.update(|window, cx| cx.new(|cx| DockArea::new("editor-dock", None, window, cx)));
+    assert!(
+        cx.update(|_, cx| area.read(cx).layout(DockPlacement::Center).is_none()),
+        "挂之前中央区应是空的"
+    );
+
+    cx.update(|window, cx| gateway.mount(&key, &area, window, cx))
+        .expect("面板应挂进 Dock");
+    assert!(
+        cx.update(|_, cx| area.read(cx).layout(DockPlacement::Center).is_some()),
+        "挂之后中央区应有一组标签"
+    );
+
+    // 未知钥匙：拒绝，且原因要说清是哪一步（不能假装成功）
+    let ghost = DocKey::new("nobody");
+    let error = cx
+        .update(|window, cx| gateway.mount(&ghost, &area, window, cx))
+        .expect_err("未知钥匙不能挂");
+    assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
+}

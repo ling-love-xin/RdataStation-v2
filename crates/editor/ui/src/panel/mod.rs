@@ -9,6 +9,7 @@
 //     本文件只落结构与判据（连 gpui 都不用）；渲染与组件拼装在 `view.rs`（M5-3a）。
 
 mod dispatch;
+mod dock;
 mod lifecycle;
 mod state;
 mod view;

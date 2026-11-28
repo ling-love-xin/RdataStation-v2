@@ -20,7 +20,8 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui_kit::{AnyElement, App, Window};
+use gpui_kit::component::dock::DockArea;
+use gpui_kit::{AnyElement, App, Entity, Window};
 
 /// 文档钥匙：工作台侧的不透明标识。
 ///
@@ -64,7 +65,23 @@ pub trait EditorGateway {
     fn active(&self) -> Option<DocKey>;
 
     /// 取某个文档的面板挂载闭包；钥匙不认识时返回 `None`（工作台据此不建 tab）。
+    ///
+    /// 只给"内容元素"，**不注册进 Dock**：Dock 要的是 `PanelHandle`（标签名 / 脏点 / zoom
+    /// 入口都在那一层），而面板类型只有 `rds-app` 认识。要真正挂上，用 [`Self::mount`]。
     fn panel(&self, key: &DocKey) -> Option<PanelFactory>;
+
+    /// 把某个文档的面板挂进中央 Dock（`DockPlacement::Center`，多 tab 合并到同一组）。
+    ///
+    /// 为什么是工作台传 `area` 而不是实现方自己记：`DockArea` 是宿主状态，工作台本来就是
+    /// 它的属主；实现方只负责"把实体包成 `PanelHandle` 并注册"这一步（那一步需要面板的具体
+    /// 类型，工作台不认得——门禁 ② 之四）。`Err(原因)` = 面板还没建好／钥匙不认识。
+    fn mount(
+        &self,
+        key: &DocKey,
+        area: &Entity<DockArea>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String>;
 
     /// 打开一条查询：`sql` 为空 = 新建空文档；`run` = 打开后立即执行；
     /// `conn` = 要绑定的连接 id（`None` = 未绑定，文档只读）。
@@ -161,6 +178,21 @@ mod tests {
             self.log("panel");
             // 闭包内容由 app 侧的真实现填；这里只证明「拿得到闭包」，不构造元素
             Some(Rc::new(|_window, _cx| unreachable!("socket 测试不调用面板闭包")))
+        }
+
+        /// 假实现只记一次调用：真注册要面板具体类型，socket 层不该拿得到实体
+        fn mount(
+            &self,
+            key: &DocKey,
+            _area: &Entity<DockArea>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
+            if !self.documents.iter().any(|face| &face.key == key) {
+                return Err(format!("没有这份文档：{}", key.as_str()));
+            }
+            self.log(&format!("mount:{}", key.as_str()));
+            Ok(())
         }
 
         fn open_query(

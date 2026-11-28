@@ -26,6 +26,7 @@ use editor_model::session::SessionBind;
 use editor_model::spec::DocSpec;
 use editor_ui::chrome::status_bar::backend_label;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
+use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
 use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Window};
 use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, PanelFactory};
 
@@ -186,6 +187,28 @@ impl EditorGateway for AppEditorGateway {
         Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
             entity.clone().into_any_element()
         }))
+    }
+
+    /// 挂进中央 Dock：本层是唯一能把 `Entity<EditorView>` 包成皮肤认识的 `PanelHandle` 的地方
+    /// （`EditorView` 的 Dock trait 实现在 `editor_ui::panel::dock`，工作台侧看不到这个类型）。
+    fn mount(
+        &self,
+        key: &DocKey,
+        area: &Entity<DockArea>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        let entity = self
+            .views
+            .borrow()
+            .get(&id_of(key))
+            .cloned()
+            .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
+        let handle = panel_handle(entity);
+        area.update(cx, |area, cx| {
+            area.add_panel_view(handle, DockPlacement::Center, None, window, cx);
+        });
+        Ok(())
     }
 
     fn open_query(
