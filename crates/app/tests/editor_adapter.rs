@@ -1,0 +1,507 @@
+// 责任: M5-2 适配器断言——打开语义（复用条件 / 追加 / 文件）、全跑门控、聚焦与出示；全部走伪装端口。
+//
+// 判据取"导航「查看数据」路径可走通"：一次 `OpenRequest::query(sql, run = true)` 必须产出
+// 一份绑好连接的文档、并把该向的执行请求交到编排层；其余三条动词各有正反断言。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use editor_model::contract::exec::{
+    ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService,
+};
+use editor_model::contract::svc::{
+    ColumnInfo, ConnectionInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry,
+    HistoryPort, KernelInfo, KernelPort, MetadataPort, ProjectPort, TableInfo,
+};
+use editor_model::contract::ContractError;
+use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::lang::registry::{MARKDOWN, SQL};
+use editor_model::session::{ExecTarget, Presentation};
+use editor_model::spec::preset::{GENERAL, SQL as SQL_PRESET};
+use editor_model::store::DocumentStore;
+
+use rds_app::editor_adapter::{
+    append_sql, DocumentText, EditorAdapter, How, OpenError, OpenRequest, RunError,
+};
+use rds_app::editor_wiring::{Builder, Ports};
+
+// ---------- 伪装端口 ----------
+
+struct EmptyConnection;
+impl ConnectionPort for EmptyConnection {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        Vec::new()
+    }
+    fn is_connected(&self, _id: &str) -> bool {
+        false
+    }
+    fn ensure_connected(&self, _id: &str) -> Result<(), ContractError> {
+        Err(ContractError::new("没有真连接"))
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        None
+    }
+}
+
+struct EmptyMetadata;
+impl MetadataPort for EmptyMetadata {
+    fn tables(&self, _conn: &str, _schema: Option<&str>) -> Vec<TableInfo> {
+        Vec::new()
+    }
+    fn columns(&self, _conn: &str, _table: &TableInfo) -> Vec<ColumnInfo> {
+        Vec::new()
+    }
+}
+
+struct FakeFile {
+    files: HashMap<String, String>,
+    reads: Mutex<Vec<String>>,
+}
+
+impl FakeFile {
+    fn new(files: &[(&str, &str)]) -> Self {
+        Self {
+            files: files
+                .iter()
+                .map(|(path, body)| (path.to_string(), body.to_string()))
+                .collect(),
+            reads: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn read_count(&self) -> usize {
+        self.reads.lock().map(|reads| reads.len()).unwrap_or(0)
+    }
+}
+
+impl FilePort for FakeFile {
+    fn read(&self, path: &str) -> Result<String, ContractError> {
+        if let Ok(mut reads) = self.reads.lock() {
+            reads.push(path.to_string());
+        }
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
+    }
+
+    fn write(&self, _path: &str, _text: &str) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn size(&self, path: &str) -> Result<u64, ContractError> {
+        self.files
+            .get(path)
+            .map(|body| body.len() as u64)
+            .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+}
+
+struct EmptyEnv;
+impl EnvPort for EmptyEnv {
+    fn list(&self) -> Vec<EnvInfo> {
+        Vec::new()
+    }
+}
+
+struct EmptyKernel;
+impl KernelPort for EmptyKernel {
+    fn list(&self) -> Vec<KernelInfo> {
+        Vec::new()
+    }
+    fn restart(&self, _id: &str) -> Result<(), ContractError> {
+        Err(ContractError::new("没有在运行的内核"))
+    }
+}
+
+struct EmptyHistory;
+impl HistoryPort for EmptyHistory {
+    fn recent(&self, _limit: usize) -> Vec<HistoryEntry> {
+        Vec::new()
+    }
+    fn record(&self, _entry: HistoryEntry) {}
+}
+
+struct FakeProject {
+    read_only: bool,
+}
+
+impl ProjectPort for FakeProject {
+    fn root(&self) -> Option<String> {
+        Some("D:/proj".to_string())
+    }
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+}
+
+// ---------- 伪装文本视图 / 执行服务 ----------
+
+#[derive(Default)]
+struct MemText {
+    bodies: HashMap<String, String>,
+}
+
+impl DocumentText for MemText {
+    fn text(&self, id: &DocumentId) -> Option<String> {
+        self.bodies.get(id.as_str()).cloned()
+    }
+
+    fn set_text(&mut self, id: &DocumentId, text: &str) {
+        self.bodies.insert(id.as_str().to_string(), text.to_string());
+    }
+}
+
+#[derive(Default)]
+struct FakeExec {
+    submitted: Mutex<Vec<ExecRequest>>,
+    fail: Option<String>,
+}
+
+impl FakeExec {
+    fn submitted(&self) -> Vec<ExecRequest> {
+        self.submitted
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl ExecService for FakeExec {
+    fn submit(&self, request: ExecRequest) -> Result<ExecPlan, ContractError> {
+        if let Some(reason) = &self.fail {
+            return Err(ContractError::new(reason.clone()));
+        }
+        let backend = request.backend();
+        if let Ok(mut requests) = self.submitted.lock() {
+            requests.push(request);
+        }
+        Ok(ExecPlan::new(backend, 0))
+    }
+
+    fn cancel(&self, _handle: &ExecHandle) -> bool {
+        false
+    }
+
+    fn drain(&self) -> Vec<ExecEvent> {
+        Vec::new()
+    }
+
+    fn is_busy(&self) -> bool {
+        false
+    }
+}
+
+fn ports(read_only: bool, file: Arc<FakeFile>) -> Ports {
+    Builder::new()
+        .connection(Arc::new(EmptyConnection))
+        .metadata(Arc::new(EmptyMetadata))
+        .file(file)
+        .env(Arc::new(EmptyEnv))
+        .kernel(Arc::new(EmptyKernel))
+        .history(Arc::new(EmptyHistory))
+        .project(Arc::new(FakeProject { read_only }))
+        .build()
+        .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"))
+}
+
+fn setup(read_only: bool) -> (EditorAdapter, Arc<FakeExec>, MemText, Arc<FakeFile>) {
+    let file = Arc::new(FakeFile::new(&[]));
+    let exec = Arc::new(FakeExec::default());
+    let exec_port: Arc<dyn ExecService> = exec.clone();
+    let adapter = EditorAdapter::new(ports(read_only, Arc::clone(&file)), exec_port);
+    (adapter, exec, MemText::default(), file)
+}
+
+fn conn(id: &str) -> ConnRef {
+    ConnRef::new(id)
+}
+
+// ---------- 打开 ----------
+
+#[test]
+fn empty_query_reuses_the_same_untitled_document() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let first = adapter
+        .open_document(OpenRequest::query("", false).with_connection(Some(conn("pg"))), &mut text)
+        .expect("第一次打开");
+    let second = adapter
+        .open_document(OpenRequest::query("   ", false).with_connection(Some(conn("pg"))), &mut text)
+        .expect("第二次打开");
+
+    assert_eq!(first.id, second.id);
+    assert_eq!(second.how, How::Reused);
+    assert_eq!(adapter.store().len(), 1);
+    assert_eq!(
+        adapter.binding(&first.id).map(|bind| bind.presentation()),
+        Some(Presentation::Dock)
+    );
+}
+
+#[test]
+fn query_with_sql_always_opens_a_new_document() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let a = adapter
+        .open_document(
+            OpenRequest::query("SELECT 1", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("打开 A");
+    let b = adapter
+        .open_document(
+            OpenRequest::query("SELECT 2", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("打开 B");
+
+    assert_ne!(a.id, b.id);
+    assert_eq!(adapter.store().len(), 2);
+    assert_eq!(text.text(&a.id).as_deref(), Some("SELECT 1"));
+    assert_eq!(text.text(&b.id).as_deref(), Some("SELECT 2"));
+}
+
+#[test]
+fn different_connection_does_not_reuse() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let pg = adapter
+        .open_document(OpenRequest::query("", false).with_connection(Some(conn("pg"))), &mut text)
+        .expect("pg");
+    let duck = adapter
+        .open_document(
+            OpenRequest::query("", false).with_connection(Some(conn("duck"))),
+            &mut text,
+        )
+        .expect("duck");
+    assert_ne!(pg.id, duck.id);
+    assert_eq!(adapter.store().len(), 2);
+}
+
+#[test]
+fn view_data_runs_immediately_through_the_exec_service() {
+    let (mut adapter, exec, mut text, _) = setup(false);
+    let opened = adapter
+        .open_document(
+            OpenRequest::query("SELECT * FROM t", true).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("查看数据");
+
+    let run = opened.run.clone().expect("run=true 必须马上跑");
+    let requests = exec.submitted();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].document(), &opened.id);
+    assert_eq!(requests[0].code(), "SELECT * FROM t");
+    assert_eq!(requests[0].lang(), SQL);
+    assert_eq!(
+        requests[0].target(),
+        &ExecTarget::Connection(conn("pg"))
+    );
+    assert_eq!(run.handle.document(), &opened.id);
+    assert_eq!(run.plan.queued_ahead(), 0);
+    assert_eq!(adapter.store().active_id(), Some(&opened.id));
+}
+
+#[test]
+fn appending_to_an_existing_draft_keeps_the_text() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let first = adapter
+        .open_document(
+            OpenRequest::query("SELECT 1", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("打开");
+    // 复用条件要求内容为空：这份已有内容，所以新开一份（老草稿不被动）
+    let second = adapter
+        .open_document(OpenRequest::query("SELECT 2", false).with_connection(Some(conn("pg"))), &mut text)
+        .expect("再打开");
+    assert_ne!(first.id, second.id);
+    assert_eq!(text.text(&first.id).as_deref(), Some("SELECT 1"));
+    assert_eq!(append_sql("SELECT 1\n", "SELECT 2"), "SELECT 1\nSELECT 2");
+    assert_eq!(append_sql("   ", "SELECT 2"), "SELECT 2");
+}
+
+#[test]
+fn file_open_reads_through_the_file_port_and_skips_the_second_read() {
+    let file = Arc::new(FakeFile::new(&[("D:/q/a.sql", "SELECT 1\n")]));
+    let exec = Arc::new(FakeExec::default());
+    let mut adapter = EditorAdapter::new(ports(false, Arc::clone(&file)), exec);
+    let mut text = MemText::default();
+
+    let opened = adapter
+        .open_document(OpenRequest::file("D:/q/a.sql"), &mut text)
+        .expect("打开文件");
+    assert_eq!(text.text(&opened.id).as_deref(), Some("SELECT 1\n"));
+    assert_eq!(adapter.spec(&opened.id).map(|spec| spec.lang()), Some(SQL));
+    assert_eq!(
+        adapter
+            .store()
+            .get(&opened.id)
+            .and_then(|doc| doc.path())
+            .map(|path| path.display().to_string()),
+        Some("D:/q/a.sql".to_string())
+    );
+
+    let again = adapter
+        .open_document(OpenRequest::file("D:/q/a.sql"), &mut text)
+        .expect("再打开同一路径");
+    assert_eq!(again.id, opened.id);
+    assert_eq!(again.how, How::AlreadyOpen);
+    assert_eq!(file.read_count(), 1);
+}
+
+#[test]
+fn unknown_extension_falls_back_to_plain_not_sql() {
+    let file = Arc::new(FakeFile::new(&[("D:/q/notes.md", "# t\n")]));
+    let mut adapter = EditorAdapter::new(ports(false, file), Arc::new(FakeExec::default()));
+    let mut text = MemText::default();
+    let opened = adapter
+        .open_document(OpenRequest::file("D:/notes.md"), &mut text)
+        .err();
+    assert!(opened.is_some(), "不存在的路径必须报错，不许静默降级");
+    let opened = adapter
+        .open_document(OpenRequest::file("D:/q/notes.md"), &mut text)
+        .expect("markdown");
+    assert_eq!(
+        adapter.spec(&opened.id).map(|spec| spec.lang()),
+        Some(MARKDOWN)
+    );
+}
+
+// ---------- 全跑门控 ----------
+
+#[test]
+fn run_all_refuses_a_document_without_executor() {
+    let (mut adapter, exec, mut text, _) = setup(false);
+    let opened = adapter
+        .open_document(OpenRequest::untitled(SQL_PRESET), &mut text)
+        .expect("新建 SQL");
+    assert_eq!(
+        adapter.run_all(&opened.id, &text),
+        Err(RunError::NotRunnable)
+    );
+    assert!(exec.submitted().is_empty());
+}
+
+#[test]
+fn run_all_refuses_empty_text_and_unknown_documents() {
+    let (mut adapter, exec, mut text, _) = setup(false);
+    let opened = adapter
+        .open_document(OpenRequest::query("", false).with_connection(Some(conn("pg"))), &mut text)
+        .expect("打开");
+    assert_eq!(adapter.run_all(&opened.id, &text), Err(RunError::Empty));
+
+    let unknown = DocumentId::new("nope");
+    assert_eq!(
+        adapter.run_all(&unknown, &text),
+        Err(RunError::Unknown(unknown))
+    );
+    assert!(exec.submitted().is_empty());
+}
+
+#[test]
+fn run_all_refuses_when_the_project_is_read_only() {
+    let (mut adapter, exec, mut text, _) = setup(true);
+    let error = adapter
+        .open_document(
+            OpenRequest::query("SELECT 1", true).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect_err("只读项目不许执行");
+    match error {
+        OpenError::Run(RunError::ReadOnly) => {}
+        other => panic!("期望 ReadOnly，实得 {other:?}"),
+    }
+    assert!(exec.submitted().is_empty());
+}
+
+#[test]
+fn run_all_refuses_cells_documents() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let opened = adapter
+        .open_document(
+            OpenRequest::untitled(editor_model::spec::preset::ANALYSIS),
+            &mut text,
+        )
+        .expect("新建分析");
+    assert_eq!(adapter.run_all(&opened.id, &text), Err(RunError::NotSingle));
+}
+
+#[test]
+fn submit_failure_is_reported_with_the_orchestrator_reason() {
+    let file = Arc::new(FakeFile::new(&[]));
+    let mut exec = FakeExec::default();
+    exec.fail = Some("同一条 run-1 已经在执行或排队".to_string());
+    let mut adapter = EditorAdapter::new(ports(false, file), Arc::new(exec));
+    let mut text = MemText::default();
+    let opened = adapter
+        .open_document(
+            OpenRequest::query("SELECT 1", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("打开");
+    assert_eq!(
+        adapter.run_all(&opened.id, &text),
+        Err(RunError::Submit(
+            "同一条 run-1 已经在执行或排队".to_string()
+        ))
+    );
+}
+
+// ---------- 聚焦 / 出示 / 关闭 ----------
+
+#[test]
+fn focus_and_reveal_move_the_activation_and_describe_the_document() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let a = adapter
+        .open_document(OpenRequest::untitled(GENERAL), &mut text)
+        .expect("通用");
+    let b = adapter
+        .open_document(OpenRequest::untitled(SQL_PRESET), &mut text)
+        .expect("SQL");
+    assert_eq!(adapter.store().active_id(), Some(&b.id));
+
+    adapter.focus(&a.id).expect("聚焦 A");
+    assert_eq!(adapter.store().active_id(), Some(&a.id));
+
+    let reveal = adapter.reveal_document(&b.id).expect("出示 B");
+    assert_eq!(reveal.id, b.id);
+    assert_eq!(reveal.title, "未命名.sql");
+    assert_eq!(reveal.path, None);
+    assert_eq!(adapter.store().active_id(), Some(&b.id));
+
+    let unknown = DocumentId::new("ghost");
+    assert!(adapter.focus(&unknown).is_err());
+    assert!(adapter.reveal_document(&unknown).is_err());
+}
+
+#[test]
+fn closing_a_document_drops_its_view_and_moves_the_activation() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let a = adapter
+        .open_document(OpenRequest::untitled(GENERAL), &mut text)
+        .expect("通用");
+    let b = adapter
+        .open_document(OpenRequest::untitled(SQL_PRESET), &mut text)
+        .expect("SQL");
+
+    let removed = adapter.close_document(&b.id).expect("关闭 B");
+    assert_eq!(removed.id(), &b.id);
+    assert!(adapter.binding(&b.id).is_none());
+    assert_eq!(adapter.store().len(), 1);
+    assert_eq!(adapter.store().active_id(), Some(&a.id));
+}
+
+#[test]
+fn store_is_the_single_owner_of_identity() {
+    let (mut adapter, _, mut text, _) = setup(false);
+    let opened = adapter
+        .open_document(OpenRequest::untitled(GENERAL), &mut text)
+        .expect("通用");
+    let store: &DocumentStore = adapter.store();
+    assert!(store.contains(&opened.id));
+    assert_eq!(store.docs().len(), 1);
+}

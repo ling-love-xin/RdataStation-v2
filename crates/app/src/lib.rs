@@ -5,4 +5,5 @@
 //! 迁移源与逐项映射见 `docs/migration/v1-to-v2-mapping.md`。
 #![allow(dead_code)]
 
+pub mod editor_adapter;
 pub mod editor_wiring;

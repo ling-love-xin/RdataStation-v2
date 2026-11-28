@@ -1,0 +1,444 @@
+// 责任: 编辑器对 workbench 的唯一外部面——打开 / 全跑 / 聚焦 / 出示四条动作，不含渲染。
+//
+// 边界（设计 §10.6）：
+//   - 这是外部唯一能触达编辑器的入口；`workbench` 不 import 任何 `editor_*`（门禁 ② 第四条）；
+//   - 文档内容仍归渲染侧（内核 `EditorState`），本层**不存文本**：读写一律经调用方传入的
+//     `DocumentText`（UI 侧的文本视图），所以不会出现"两份文本真相"；
+//   - 文档身份与元数据归唯一的 `DocumentStore`（model），本层只为"这份文档是什么规格 /
+//     绑了谁"补一份视图（`Doc` 只有路径 / 编码 / rev）；
+//   - 执行只走 `ExecService`（runtime 的编排门面），派发规则、排队、取消都不在这里重写。
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService};
+use editor_model::contract::ContractError;
+use editor_model::doc::Doc;
+use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::lang::registry::{LangRegistry, SQL};
+use editor_model::session::{BindError, ExecTarget, Presentation, SessionBind};
+use editor_model::spec::preset::{Preset, SQL as SQL_PRESET};
+use editor_model::spec::DocSpec;
+use editor_model::store::{DocumentStore, StoreError};
+
+use crate::editor_wiring::Ports;
+
+/// 渲染侧的文本视图：编辑器不持有文本，只按 `DocumentId` 读写
+///
+/// 实现方是面板（一份文档一个内核 `EditorState`）。`text = None` 表示"面板还没挂上"，
+/// 打开流程按空处理（此时追加 = 整篇写入）。
+pub trait DocumentText {
+    fn text(&self, id: &DocumentId) -> Option<String>;
+
+    /// 整篇写入（新建 / 打开文件 / 追加后的结果都从这里落地）
+    fn set_text(&mut self, id: &DocumentId, text: &str);
+}
+
+/// 追加一段代码：空文档直接放，否则去尾部空白后换行接上（沿用现状 `append_sql` 口径）
+pub fn append_sql(current: &str, snippet: &str) -> String {
+    if current.trim().is_empty() {
+        snippet.to_string()
+    } else {
+        format!("{}\n{}", current.trim_end(), snippet)
+    }
+}
+
+/// 打开请求：三种来源（导航查询 / 文件 / 新建预设）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRequest {
+    kind: OpenKind,
+    conn: Option<ConnRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OpenKind {
+    /// 导航「在 SQL 编辑器中打开 / 查看数据 / 生成 SQL」与拖拽
+    Query { sql: String, run: bool },
+    /// 草稿箱 / 最近打开的文件
+    File { path: String },
+    /// 新建（三预设）
+    Untitled { preset: Preset },
+}
+
+impl OpenRequest {
+    pub fn query(sql: impl Into<String>, run: bool) -> Self {
+        Self {
+            kind: OpenKind::Query {
+                sql: sql.into(),
+                run,
+            },
+            conn: None,
+        }
+    }
+
+    pub fn file(path: impl Into<String>) -> Self {
+        Self {
+            kind: OpenKind::File { path: path.into() },
+            conn: None,
+        }
+    }
+
+    pub fn untitled(preset: Preset) -> Self {
+        Self {
+            kind: OpenKind::Untitled { preset },
+            conn: None,
+        }
+    }
+
+    /// 绑定连接（只对查询与 SQL 文件有意义；没有连接就是"不执行"）
+    pub fn with_connection(mut self, conn: Option<ConnRef>) -> Self {
+        self.conn = conn;
+        self
+    }
+
+    pub fn conn(&self) -> Option<&ConnRef> {
+        self.conn.as_ref()
+    }
+}
+
+/// 打开来源（回执里区分"复用了一个空草稿"与"真新建了"）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// 新建（含打开文件）
+    New,
+    /// 复用了既有的空未命名文档（连续点几次"打开"不刷标签）
+    Reused,
+    /// 同一路径已经打开：只激活，不重读
+    AlreadyOpen,
+}
+
+/// 一次打开的回执
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opened {
+    pub id: DocumentId,
+    pub how: How,
+    /// 「查看数据」这类带 `run` 的请求：打开后立即全跑的计划（没跑就是 `None`）
+    pub run: Option<RunOutcome>,
+}
+
+/// 一次全跑的回执（状态栏"排队中 #N"直接读 `plan`）
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOutcome {
+    pub plan: ExecPlan,
+    pub handle: ExecHandle,
+}
+
+/// 出示：宿主把这份文档带到前台需要的全部信息
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reveal {
+    pub id: DocumentId,
+    pub title: String,
+    pub path: Option<String>,
+}
+
+/// 打开失败（每种都带人话，`Display` 直接进状态栏 / 通知）
+#[derive(Debug)]
+pub enum OpenError {
+    /// 文件端口读失败（不存在 / 权限 / 编码）
+    File(ContractError),
+    /// 执行器组合非法（构造期拒绝，不静默降级）
+    Bind(BindError),
+    /// 打开后立即执行失败（空文本 / 只读项目 / 无执行器）
+    Run(RunError),
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OpenError::File(error) => write!(f, "读取文件失败：{error}"),
+            OpenError::Bind(error) => write!(f, "{error}"),
+            OpenError::Run(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+/// 全跑被拒的原因
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// 文档没打开
+    Unknown(DocumentId),
+    /// 单元文档要走笔记本排程（M5-2 只接单篇）
+    NotSingle,
+    /// 没有执行器（只读 / 编辑中的文档）
+    NotRunnable,
+    /// 内容空白：不派发，也不进队列
+    Empty,
+    /// 项目只读：写入型执行一律拒（与结果面板 / 连接闸同一判据）
+    ReadOnly,
+    /// 编排层拒绝（同一条重复提交 / 后端缺失）
+    Submit(String),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RunError::Unknown(id) => write!(f, "文档未打开: {id}"),
+            RunError::NotSingle => write!(f, "单元文档请用「全部运行」的笔记本路径"),
+            RunError::NotRunnable => write!(f, "这份文档没有执行器"),
+            RunError::Empty => write!(f, "没有可执行内容"),
+            RunError::ReadOnly => write!(f, "项目处于只读模式，执行已被拒绝"),
+            RunError::Submit(reason) => write!(f, "{reason}"),
+        }
+    }
+}
+
+/// 每份文档的编辑器侧视图（`Doc` 之外的"规格 + 绑定 + 标题"）
+#[derive(Debug, Clone)]
+struct DocView {
+    spec: DocSpec,
+    title: String,
+    bind: SessionBind,
+}
+
+/// 对外适配器
+pub struct EditorAdapter {
+    ports: Ports,
+    exec: Arc<dyn ExecService>,
+    store: DocumentStore,
+    views: HashMap<DocumentId, DocView>,
+    seq: u64,
+}
+
+impl EditorAdapter {
+    pub fn new(ports: Ports, exec: Arc<dyn ExecService>) -> Self {
+        Self {
+            ports,
+            exec,
+            store: DocumentStore::new(),
+            views: HashMap::new(),
+            seq: 0,
+        }
+    }
+
+    pub fn store(&self) -> &DocumentStore {
+        &self.store
+    }
+
+    /// 会话绑定（状态栏与执行器选择器读它；渲染侧不缓存副本）
+    pub fn binding(&self, id: &DocumentId) -> Option<&SessionBind> {
+        self.views.get(id).map(|view| &view.bind)
+    }
+
+    /// 文档规格（高亮 / 折叠 / 执行语言都从它派生）
+    pub fn spec(&self, id: &DocumentId) -> Option<DocSpec> {
+        self.views.get(id).map(|view| view.spec)
+    }
+
+    /// 打开一份文档；`text` 是渲染侧的文本视图（本层不存文本）
+    pub fn open_document(
+        &mut self,
+        request: OpenRequest,
+        text: &mut dyn DocumentText,
+    ) -> Result<Opened, OpenError> {
+        match request.kind.clone() {
+            OpenKind::File { path } => self.open_file(path, text),
+            OpenKind::Untitled { preset } => {
+                let id = self.store.new_untitled();
+                let bind = SessionBind::readonly();
+                self.views.insert(
+                    id.clone(),
+                    DocView {
+                        spec: preset.spec,
+                        title: preset.default_file_name.to_string(),
+                        bind,
+                    },
+                );
+                Ok(Opened {
+                    id,
+                    how: How::New,
+                    run: None,
+                })
+            }
+            OpenKind::Query { sql, run } => self.open_query(request, sql, run, text),
+        }
+    }
+
+    /// 全跑一份文档：目标取会话绑定，代码取渲染侧当前文本
+    pub fn run_all(
+        &mut self,
+        id: &DocumentId,
+        text: &dyn DocumentText,
+    ) -> Result<RunOutcome, RunError> {
+        let (is_cells, target, lang) = match self.views.get(id) {
+            Some(view) => (view.spec.is_cells(), view.bind.exec().cloned(), view.spec.lang()),
+            None => return Err(RunError::Unknown(id.clone())),
+        };
+        if is_cells {
+            return Err(RunError::NotSingle);
+        }
+        let target = match target {
+            Some(target) => target,
+            None => return Err(RunError::NotRunnable),
+        };
+        if self.ports.project.read_only() {
+            return Err(RunError::ReadOnly);
+        }
+        let code = text.text(id).unwrap_or_default();
+        if code.trim().is_empty() {
+            return Err(RunError::Empty);
+        }
+        self.seq += 1;
+        let handle = ExecHandle::new(id.clone(), format!("run-{}", self.seq));
+        let request = ExecRequest::new(id.clone(), handle.key().to_string(), target, lang, code);
+        let plan = self
+            .exec
+            .submit(request)
+            .map_err(|error| RunError::Submit(error.to_string()))?;
+        Ok(RunOutcome { plan, handle })
+    }
+
+    /// 聚焦：把激活位切到这份文档（面板由宿主按 `DocumentId` 找）
+    pub fn focus(&mut self, id: &DocumentId) -> Result<(), StoreError> {
+        self.store.activate(id)
+    }
+
+    /// 出示：激活并交出宿主建面板 / 定位 tab 需要的三件事
+    pub fn reveal_document(&mut self, id: &DocumentId) -> Result<Reveal, StoreError> {
+        self.store.activate(id)?;
+        let doc = self.store.get(id).ok_or_else(|| StoreError::UnknownDocument(id.clone()))?;
+        let title = self
+            .views
+            .get(id)
+            .map(|view| view.title.clone())
+            .unwrap_or_else(|| id.to_string());
+        Ok(Reveal {
+            id: id.clone(),
+            title,
+            path: doc.path().map(|path| path.display().to_string()),
+        })
+    }
+
+    /// 关闭：只从集合里移除；调用方负责先处理未保存拦截
+    pub fn close_document(&mut self, id: &DocumentId) -> Result<Doc, StoreError> {
+        let removed = self.store.close(id)?;
+        self.views.remove(id);
+        Ok(removed)
+    }
+
+    fn open_query(
+        &mut self,
+        request: OpenRequest,
+        sql: String,
+        run: bool,
+        text: &mut dyn DocumentText,
+    ) -> Result<Opened, OpenError> {
+        let sql = sql.trim();
+        if sql.is_empty() {
+            if let Some(id) = self.reusable_query(request.conn.as_ref(), text) {
+                let run = if run {
+                    Some(self.run_all(&id, text).map_err(OpenError::Run)?)
+                } else {
+                    None
+                };
+                return Ok(Opened {
+                    id,
+                    how: How::Reused,
+                    run,
+                });
+            }
+        }
+        let bind = match request.conn.as_ref() {
+            Some(conn) => SessionBind::new(
+                Some(ExecTarget::Connection(conn.clone())),
+                Presentation::Dock,
+            )
+            .map_err(OpenError::Bind)?,
+            None => SessionBind::readonly(),
+        };
+        let id = self.store.new_untitled();
+        self.views.insert(
+            id.clone(),
+            DocView {
+                spec: SQL_PRESET.spec,
+                title: "未命名查询".to_string(),
+                bind,
+            },
+        );
+        if !sql.is_empty() {
+            text.set_text(&id, &append_sql("", sql));
+        }
+        let run = if run && !sql.is_empty() {
+            Some(self.run_all(&id, text).map_err(OpenError::Run)?)
+        } else {
+            None
+        };
+        Ok(Opened {
+            id,
+            how: How::New,
+            run,
+        })
+    }
+
+    fn open_file(
+        &mut self,
+        path: String,
+        text: &mut dyn DocumentText,
+    ) -> Result<Opened, OpenError> {
+        let existing = self
+            .store
+            .docs()
+            .iter()
+            .find(|doc| doc.path().map(|p| p.display().to_string()).as_deref() == Some(&path))
+            .map(|doc| doc.id().clone());
+        if let Some(id) = existing {
+            self.store.activate(&id).map_err(|_| {
+                OpenError::File(ContractError::new(format!("无法激活已打开的文档: {id}")))
+            })?;
+            return Ok(Opened {
+                id,
+                how: How::AlreadyOpen,
+                run: None,
+            });
+        }
+        let content = self.ports.file.read(&path).map_err(OpenError::File)?;
+        let registry = LangRegistry::new();
+        let spec = registry
+            .by_path(&path)
+            .map(|profile| DocSpec::single(profile.id))
+            .unwrap_or_else(|| DocSpec::single(editor_model::lang::registry::PLAIN));
+        let bind = SessionBind::readonly();
+        let id = DocumentId::new(format!("file:{path}"));
+        let title = path
+            .rsplit(['/', '\\'])
+            .next()
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| path.clone());
+        self.store
+            .open(Doc::new(id.clone(), Some(PathBuf::from(&path))));
+        self.views.insert(id.clone(), DocView { spec, title, bind });
+        text.set_text(&id, &content);
+        Ok(Opened {
+            id,
+            how: How::New,
+            run: None,
+        })
+    }
+
+    /// 可复用的查询文档：未命名 + SQL + 内容空 + 同一绑定（多一条都不复用）
+    fn reusable_query(&self, conn: Option<&ConnRef>, text: &dyn DocumentText) -> Option<DocumentId> {
+        let expected = conn.map(|c| ExecTarget::Connection(c.clone()));
+        self.store
+            .docs()
+            .iter()
+            .find(|doc| {
+                doc.path().is_none()
+                    && self
+                        .views
+                        .get(doc.id())
+                        .map(|view| view.spec.lang() == SQL)
+                        .unwrap_or(false)
+                    && text
+                        .text(doc.id())
+                        .map(|body| body.trim().is_empty())
+                        .unwrap_or(true)
+                    && self
+                        .views
+                        .get(doc.id())
+                        .map(|view| view.bind.exec() == expected.as_ref())
+                        .unwrap_or(false)
+            })
+            .map(|doc| doc.id().clone())
+    }
+}
