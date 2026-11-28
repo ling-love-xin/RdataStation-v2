@@ -117,7 +117,11 @@ pub struct CapabilityEntry {
 ///   - `sqlite` = `ClientSideStop` —— B5a 读到 n+1 行就 drop `Rows`。SQLite 的引擎
 ///     与本进程同体，停 `step` 事实上也就停了计算；但触发点在客户端，所以按
 ///     「谁决定停」报 `ClientSideStop`，不夸成 `ServerSide`；
-///   - `mysql_native` / `duckdb` = `None` —— 还没有原生上限（B5c / B5d 前）。
+///   - `mysql_native` = `ClientSideStop` —— B5c 用 `query_iter` 逐行读到 n+1 行就停。
+///     **只省解码与内存**：`QueryResult` 没有 `Drop` impl，连接归还池时
+///     `Conn::drop_result()` 会把剩余 socket 数据读完丢弃，服务端该发多少还发多少。
+///     所以它的 `scanned_hint` 永远是 `None`（拿不到就不编）。
+///   - `duckdb` = `None` —— 读侧没有流式接口（`QueryResult::rows` 一次取完），B5d 前。
 /// - `transport: buffered()` —— 四个实现仍是「取回一批再转 `RecordBatch`」：
 ///   `query_portal` 返回 `Vec<Row>`、`query_iter` 的逐行是驱动内部的，都不是
 ///   「边取边交付」的流式接口。
@@ -132,14 +136,14 @@ pub static FETCH_CAPABILITY_TABLE: [CapabilityEntry; 4] = [
         driver_id: "mysql_native",
         driver_version: "mysql_async 0.37.1",
         caps: FetchCaps {
-            limit: LimitImpl::None,
+            limit: LimitImpl::ClientSideStop,
             transport: Transport::buffered(),
             control: Control {
                 cancel: CancelMode::ConnKill,
                 server_cursor: false,
             },
         },
-        acceptance: Acceptance::unverified(),
+        acceptance: Acceptance::verified("mysql_paged_fetch 6 条（33306 真机；scanned 无值）"),
     },
     CapabilityEntry {
         driver_id: "postgres_native",
@@ -418,7 +422,7 @@ mod tests {
         let cases = [
             ("postgres_native", LimitImpl::ServerSide), // execute_paged: bind + query_portal
             ("sqlite", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
-            ("mysql_native", LimitImpl::None),           // B5c 前
+            ("mysql_native", LimitImpl::ClientSideStop), // execute_paged: query_iter 读到 n+1
             ("duckdb", LimitImpl::None),                 // 读侧无流式（B5d）
         ];
         for (id, expected) in cases {

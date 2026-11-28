@@ -766,6 +766,147 @@ impl Database for MySqlNativeDatabase {
         build_query_result(&columns, &rows, is_read_only)
     }
 
+    /// B5c：MySQL 的 `execute_paged` —— 逐行读到 n+1 行就停**解码**。
+    ///
+    /// 这一刀先说清它省什么、不省什么（否则就是自我表扬）：
+    ///
+    /// - **省**：不再把整张结果集解码成 `mysql_async::Row` 再转 Arrow。10 万行的表，
+    ///   首屏 500 只需 501 个 `Row` 留在内存里。
+    /// - **不省服务端扫描**：`QueryResult` 没有 `Drop` impl，连接归还池时
+    ///   `Conn::drop_result()`（`mysql_async conn/mod.rs:1328`）会把 socket 上剩下的
+    ///   结果**读完再丢**——服务端该发多少还是发多少。
+    /// - 所以 `scanned_hint` 报 `None`（契约 §3.4：能拿才拿，拿不到不编）。
+    ///   报 `Some(501)` 会让人以为「服务端只算了 501 行」，那是假数字；
+    ///   PG 那边敢报 501 是因为 `query_portal` 真让服务端在 501 处挂起，两库不是一回事。
+    ///
+    /// 想真省 MySQL 侧扫描只能改 SQL（`LIMIT`），而 `SqlRewrite` 在契约里
+    /// 明确不作为新增方案（会把 `WITH` / 窗口函数 / `FOR UPDATE` 改坏）。
+    ///
+    /// `Next{offset}` 的跳过行同样要 `next()` 读出来再丢：MySQL 没有游标，
+    /// 省的是「保留」不是「读取」。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use mysql_async::prelude::Queryable;
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            // MySQL 的 `server_cursor = false`，`Range` 按「跳 lo、取 hi-lo」处理。
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        // 非只读语句：不为它开逐行通道（写语句的价值是影响行数，在 `query` 的
+        // `exec_drop` 分支）。退回默认实现的形状：全取一页。
+        if !is_read_only_sql(sql) {
+            let result = self.query(sql).await?;
+            let (n, page_rows) = if result.batches.is_empty() {
+                (result.rows.len() as u64, PageRows::Values(result.rows))
+            } else {
+                (
+                    result
+                        .batches
+                        .iter()
+                        .map(|b| b.num_rows() as u64)
+                        .sum::<u64>(),
+                    PageRows::Arrow(result.batches),
+                )
+            };
+            let applied = Applied::complete(n);
+            let _flow = sink.push(Page {
+                rows: page_rows,
+                applied,
+            });
+            return Ok(applied);
+        }
+
+        let mut conn = self.pool.get_conn().await.map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "mysql_native".to_string(),
+                operation: "acquire".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+        replay_session_sql(&self.session_sql, &mut conn).await?;
+
+        // 取数级 15s 超时（与 `query` 同口径）；超时后 conn 局部 drop，由池清理脏连接。
+        let (columns, meta, collected, extra) =
+            tokio::time::timeout(MYSQL_NATIVE_QUERY_TIMEOUT, async {
+                let mut result = conn
+                    .query_iter(sql)
+                    .await
+                    .map_err(|e| mysql_native_query_error(sql, &e))?;
+                let meta: Vec<mysql_async::Column> = result.columns_ref().to_vec();
+                let columns: Vec<String> = meta.iter().map(|c| c.name_str().to_string()).collect();
+
+                let mut collected: Vec<mysql_async::Row> = Vec::new();
+                let mut seen = 0u64;
+                let mut extra = false;
+                while let Some(row) = result
+                    .next()
+                    .await
+                    .map_err(|e| mysql_native_query_error(sql, &e))?
+                {
+                    if seen >= skip {
+                        if (collected.len() as u64) < want {
+                            collected.push(row);
+                        } else {
+                            // 第 want+1 行：唯一可靠的「还有更多」判据。
+                            extra = true;
+                            break;
+                        }
+                    }
+                    seen += 1;
+                }
+                // 这里 drop `result`：剩余的 socket 数据由池在归还时 `drop_result()` 读完。
+                Ok::<(Vec<String>, Vec<mysql_async::Column>, Vec<mysql_async::Row>, bool), CoreError>(
+                    (columns, meta, collected, extra),
+                )
+            })
+            .await
+            .map_err(|_| mysql_native_timeout_error(sql))??;
+
+        let applied = Applied {
+            limit: LimitImpl::ClientSideStop,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: None,
+        };
+
+        let page_rows = if collected.is_empty() {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![mysql_native_rows_to_arrow(
+                &columns,
+                &collected,
+                Some(&meta),
+            )?])
+        };
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
+    }
+
     async fn query_with_params(
         &self,
         sql: &str,
