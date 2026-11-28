@@ -225,6 +225,7 @@ impl WorkbenchView {
             right_history_tab: None,
             right_archive_tab: None,
             right_data_objects_tab: None,
+            right_audit_tab: None,
             federated_entry_expanded: false,
             quick_open_palette: None,
             quick_open_open_pending: false,

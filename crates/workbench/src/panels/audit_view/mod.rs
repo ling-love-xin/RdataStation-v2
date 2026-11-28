@@ -1,0 +1,392 @@
+//! 审计面板（C6f）：把 `audit.sql` / `audit.conn` / `tunnel_audit` 三个桶摊成一页可读的事件流。
+//!
+//! 口径：
+//! - **只读**：面板不写任何审计（写点在引擎，C6a–C6d 已就位）；
+//! - 读盘发生在 `refresh`（事件路径：切桶 / 翻页 / 点刷新），`render` 只读状态；
+//! - 审计库未初始化 → 如实显示原因（与 C6c 的 `load_audit` 同口径，不装成「0 条」）；
+//! - 可测逻辑全在 `pure`（`AuditState` + 纯格式化），本文件只做视图与端口实现。
+
+use std::rc::Rc;
+
+use gpui_kit::EventEmitter;
+use gpui_kit::base::StyledExt;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dock::PanelEvent as BasePanelEvent;
+use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel, PanelControl};
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::*;
+use shared::i18n::tr;
+
+use crate::view::RightPanel;
+
+use super::Shared;
+
+mod pure;
+pub use pure::{
+    event_line, page_label, AuditPageView, AuditPort, AuditRequest, AuditRowView, AuditState,
+    BucketTab,
+};
+
+/// 真端口：`load_audit` → `AuditPageView`
+///
+/// 事件路径跑在 GPUI 主线程（非 tokio 上下文）：优先借用应用全局 runtime 句柄
+/// （`plugin::runtime_handle`，与插件管理页的操作记录同一套做法），没有就建一个
+/// current-thread runtime——审计读本地 SQLite，一次几毫秒，不必走后台线程。
+pub struct EngineAuditPort;
+
+impl AuditPort for EngineAuditPort {
+    fn load(&self, request: &AuditRequest) -> Result<AuditPageView, String> {
+        let mut query = engine::services::audit_read::AuditQuery::new(request.bucket.bucket());
+        query.page = request.page;
+        query.page_size = request.page_size;
+        let page = block_on(engine::services::audit_read::load_audit(&query))?;
+        Ok(AuditPageView {
+            rows: page
+                .events
+                .iter()
+                .map(|event| AuditRowView {
+                    text: event_line(event),
+                    alert: event.is_alert,
+                })
+                .collect(),
+            total: page.total,
+            page: page.page,
+            total_pages: page.total_pages,
+        })
+    }
+}
+
+fn block_on<F>(future: F) -> Result<engine::services::audit_read::AuditPage, String>
+where
+    F: std::future::Future<Output = Result<engine::services::audit_read::AuditPage, String>>,
+{
+    if let Some(handle) = plugin::runtime_handle() {
+        return handle.block_on(future);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("运行时错误: {error}"))?;
+    runtime.block_on(future)
+}
+
+/// 审计事件视图（自持状态；面板壳只转发）
+pub struct AuditView {
+    state: AuditState,
+    port: Rc<dyn AuditPort>,
+}
+
+impl AuditView {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_port(Rc::new(EngineAuditPort), cx)
+    }
+
+    /// 换端口（测试用：不碰真实审计库）
+    pub fn with_port(port: Rc<dyn AuditPort>, cx: &mut Context<Self>) -> Self {
+        let mut state = AuditState::default();
+        state.refresh(port.as_ref());
+        cx.notify();
+        Self { state, port }
+    }
+
+    fn select_bucket(&mut self, bucket: BucketTab, cx: &mut Context<Self>) {
+        if self.state.select_bucket(bucket, self.port.as_ref()) {
+            cx.notify();
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.state.refresh(self.port.as_ref()) {
+            cx.notify();
+        }
+    }
+
+    fn next_page(&mut self, cx: &mut Context<Self>) {
+        if self.state.next_page(self.port.as_ref()) {
+            cx.notify();
+        }
+    }
+
+    fn prev_page(&mut self, cx: &mut Context<Self>) {
+        if self.state.prev_page(self.port.as_ref()) {
+            cx.notify();
+        }
+    }
+
+    /// 外部（面板壳）拿状态做断言/联动
+    pub fn state(&self) -> &AuditState {
+        &self.state
+    }
+}
+
+impl Render for AuditView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let muted = theme.colors.muted_foreground;
+        let danger = theme.colors.danger;
+        let foreground = theme.colors.foreground;
+        let bucket = self.state.bucket();
+
+        // 桶切换 + 刷新：一行放完（右栏窄，不占第二行）
+        let header = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .px(rems(workbench_shell::ui::PANEL_PADDING))
+            .py_1()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .children(BucketTab::ALL.into_iter().map(|tab| {
+                let entity = cx.entity();
+                let button = Button::new(SharedString::from(format!("audit-tab-{}", tab.label())))
+                    .small()
+                    .debug_selector({
+                        let code = tab.label();
+                        move || format!("audit-tab-{code}")
+                    })
+                    .label(tab.label())
+                    .on_click(move |_, _window, app| {
+                        entity.update(app, |view, cx| view.select_bucket(tab, cx));
+                    });
+                if tab == bucket {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            }))
+            .child({
+                let entity = cx.entity();
+                Button::new("audit-refresh")
+                    .ghost()
+                    .small()
+                    .debug_selector(|| "audit-refresh".to_string())
+                    .label(tr("刷新"))
+                    .on_click(move |_, _window, app| {
+                        entity.update(app, |view, cx| view.refresh(cx));
+                    })
+            });
+
+        // 分页行：文案由纯函数给（夹取与文案同源）
+        let pager = div()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .px(rems(workbench_shell::ui::PANEL_PADDING))
+            .py_1()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(muted)
+                    .text_ellipsis()
+                    .child(SharedString::from(page_label(
+                        self.state.data().total,
+                        self.state.page(),
+                        self.state.data().total_pages,
+                        self.state.page_size(),
+                    ))),
+            )
+            .child({
+                let entity = cx.entity();
+                Button::new("audit-prev")
+                    .ghost()
+                    .small()
+                    .debug_selector(|| "audit-prev".to_string())
+                    .label(tr("上一页"))
+                    .on_click(move |_, _window, app| {
+                        entity.update(app, |view, cx| view.prev_page(cx));
+                    })
+            })
+            .child({
+                let entity = cx.entity();
+                Button::new("audit-next")
+                    .ghost()
+                    .small()
+                    .debug_selector(|| "audit-next".to_string())
+                    .label(tr("下一页"))
+                    .on_click(move |_, _window, app| {
+                        entity.update(app, |view, cx| view.next_page(cx));
+                    })
+            });
+
+        // 列表：失败说原因、空页说实话（两者不共用一句话）
+        let body: AnyElement = if let Some(error) = self.state.error() {
+            div()
+                .px(rems(workbench_shell::ui::PANEL_PADDING))
+                .py_2()
+                .text_xs()
+                .text_color(danger)
+                .debug_selector(|| "audit-error".to_string())
+                .child(SharedString::from(error.to_string()))
+                .into_any_element()
+        } else if self.state.data().rows.is_empty() {
+            div()
+                .px(rems(workbench_shell::ui::PANEL_PADDING))
+                .py_2()
+                .text_xs()
+                .text_color(muted)
+                .debug_selector(|| "audit-empty".to_string())
+                .child(SharedString::from(format!(
+                    "{}桶暂无审计事件——按当前口径没写过记录",
+                    bucket.label()
+                )))
+                .into_any_element()
+        } else {
+            div()
+                .id("audit-rows")
+                .v_flex()
+                .w_full()
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .children(
+                    self.state
+                        .data()
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| {
+                            // 醒目事件（拦截 / 待确认 / 重连耗尽）用 danger 色：一眼能扫到
+                            let color = if row.alert { danger } else { foreground };
+                            div()
+                                .id(SharedString::from(format!("audit-row-{index}")))
+                                .px(rems(workbench_shell::ui::PANEL_PADDING))
+                                .py_0p5()
+                                .text_xs()
+                                .text_color(color)
+                                .text_ellipsis()
+                                .child(SharedString::from(row.text.clone()))
+                        }),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .debug_selector(|| "audit-panel".to_string())
+            .child(header)
+            .child(pager)
+            .child(body)
+    }
+}
+
+// ===== Dock 面板壳（薄壳：只转发 + 活动栏同步）=====
+
+pub struct AuditPanelTab {
+    shared: Shared,
+    focus_handle: FocusHandle,
+    view: Entity<AuditView>,
+}
+
+impl AuditPanelTab {
+    /// 内层视图实体由 `RightSidebarPanel` 构造期创建（与历史面板同构：
+    /// 事件路径（活动栏点击）要先能拿到它，懒创建会丢第一拍）。
+    pub fn new(shared: Shared, view: Entity<AuditView>, cx: &mut Context<Self>) -> Self {
+        Self {
+            shared,
+            focus_handle: cx.focus_handle(),
+            view,
+        }
+    }
+
+    pub fn view(&self) -> &Entity<AuditView> {
+        &self.view
+    }
+}
+
+impl EventEmitter<BasePanelEvent> for AuditPanelTab {}
+
+impl Focusable for AuditPanelTab {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for AuditPanelTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .child(self.view.clone())
+    }
+}
+
+impl BasePanel for AuditPanelTab {
+    fn panel_name(&self) -> &'static str {
+        "audit"
+    }
+
+    fn closable(&self, _cx: &App) -> bool {
+        true
+    }
+
+    fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if active {
+            let shared = self.shared.clone();
+            shared.active_right.set(RightPanel::Audit);
+            shared.notify_host(cx);
+        }
+    }
+}
+
+impl ComponentPanel for AuditPanelTab {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    fn request_close(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::component::dock::CloseRequest {
+        self.shared.close_right_panel(RightPanel::Audit, cx);
+        gpui_kit::component::dock::CloseRequest::Proceed
+    }
+
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(RightPanel::Audit.icon())
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(RightPanel::Audit.label()),
+            )
+    }
+
+    fn zoom_control(&self, _cx: &App) -> Option<PanelControl> {
+        Some(PanelControl::Menu)
+    }
+
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn toolbar_buttons(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Vec<Button>> {
+        None
+    }
+
+    fn dropdown_menu(
+        &mut self,
+        menu: PopupMenu,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        menu
+    }
+}

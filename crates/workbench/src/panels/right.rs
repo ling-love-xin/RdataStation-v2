@@ -44,6 +44,8 @@ pub struct RightSidebarPanel {
     _rules_sub: Subscription,
     /// 历史面板实体（B8）：视图与状态在 editor crate，本面板只转发渲染 + 注入重放端口
     history_panel: Entity<HistoryView>,
+    /// 审计面板实体（C6f）：视图与状态在 `panels::audit_view`（定桶 / 翻页 / 读一页）
+    audit_panel: Entity<crate::panels::audit_view::AuditView>,
 }
 
 impl RightSidebarPanel {
@@ -62,6 +64,11 @@ impl RightSidebarPanel {
     /// 历史面板实体（`right_tabs::HistoryPanelTab` 持有）。
     pub(crate) fn history_entity(&self) -> Entity<HistoryView> {
         self.history_panel.clone()
+    }
+
+    /// 审计视图实体（`audit_view::AuditPanelTab` 持有）。
+    pub(crate) fn audit_entity(&self) -> Entity<crate::panels::audit_view::AuditView> {
+        self.audit_panel.clone()
     }
 
     pub fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -133,6 +140,7 @@ impl RightSidebarPanel {
             _insight_dialog_sub,
             _rules_sub,
             history_panel,
+            audit_panel: cx.new(crate::panels::audit_view::AuditView::new),
         }
     }
 
@@ -338,6 +346,11 @@ impl Render for RightSidebarPanel {
             RightPanel::History => self.render_history_panel(cx),
             RightPanel::Archive => self.render_archive_detail(cx),
             RightPanel::DataObjects => self.render_data_objects(cx),
+            RightPanel::Audit => div()
+                .v_flex()
+                .size_full()
+                .min_h_0()
+                .child(self.audit_panel.clone()),
         };
         div()
             .id("right-sidebar-panel")

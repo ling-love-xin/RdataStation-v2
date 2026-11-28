@@ -660,6 +660,7 @@ impl WorkbenchView {
         let insight_entity = right_sidebar.read(cx).insight_entity();
         let mock_entity = right_sidebar.read(cx).mock_entity();
         let history_entity = right_sidebar.read(cx).history_entity();
+        let audit_entity = right_sidebar.read(cx).audit_entity();
         self.left_nav_tab =
             Some(cx.new(|cx| DatabaseNavPanel::new(shared.clone(), nav_entity, cx)));
         self.left_scratch_tab =
@@ -676,6 +677,10 @@ impl WorkbenchView {
         // 数据对象面板：构造时取一次清单（事件路径），渲染只读 `Shared::data_objects`
         self.right_data_objects_tab =
             Some(cx.new(|cx| crate::panels::DataObjectsTab::new(shared.clone(), cx)));
+        // 审计面板（C6f）：视图实体由右栏构造期创建，这里只套 dock 壳
+        self.right_audit_tab = Some(cx.new(|cx| {
+            crate::panels::AuditPanelTab::new(shared.clone(), audit_entity, cx)
+        }));
         // B12：旧“编辑区”的 SQL 框已删；M1 的未保存草稿拦截改看**编辑器的未命名文档**
         // （见 `components/project_host.rs` 的 `EditorBridge`），不再需要 `Shared::editor_clear`。
         // S2：编辑区命令端口——导航 / 草稿箱改调这里，不再直写 `Shared` 的请求字段
