@@ -304,6 +304,35 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | C7a+C7b | `ProjectPathSlot`（`Arc<RwLock<Option<String>>>`）+ `ProjectNetworkSshSource::new_shared` + `install_shared`（装配一次、槽留全局）+ `set_active_project_path`；app 在 `init_plugin_manager` **之前**注入（init 内部只在"已注入"时才把设施装进管理器） | `rds-workbench --lib` 234 / `cargo check -p rds-app`；反向验证两轮（`set` 空操作 → 2 红；不登记全局槽 → 1 红） |
 | C7c | 项目根变化的两个既有同步点（`view::lifecycle` 装配后 / `data_objects::collect` 面板重算时）并列调用 `sync_active_project_root`，与 `analysis_bases::sync` 同一时机 | `rds-workbench --lib` 235（+1）；反向验证（同步点不写槽 → 1 红） |
 
+**续作（2026-11-29，审计面板一条线 C6a → C6m）**：
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| C6a `566827d6` | 审计三档 `AuditToggles{operation_record, sql_log, sensitive_table_alert}` + `build_audit_record`（`target=audit.sql`，`fields{conn, environment, outcome, detail}`）；**拦截不受「关日志」影响** | `rds-engine --lib`（见提交消息） |
+| C6e `ffa6a7d3` | 编辑器状态栏摆出「已记入审计 · 环境」徽标（`AuditMark::badge()` 的第一个 UI 消费者） | `rds-workbench` / `rds-editor`（见提交消息） |
+| C6f `79130c2b` | 右栏「审计」面板：`panels/audit_view/pure.rs`（`BucketTab` / `clamp_page` / `event_line` / `AuditState` / `trait AuditPort`）+ `mod.rs`（`EngineAuditPort` + 渲染）；挂 `RightPanel::Audit` | `rds-workbench --lib` 246 |
+| C6g `b34f3def` | 面板自适应新事件：`LogStore::flush_count()` → `audit_read::version()` → `AuditState::poll`（同版本空转、`page<=1` 原地重读、旧页只置「有新事件」）；`AuditView` 1 s 泵 | `rds-workbench` 252 / `rds-engine` 390；反向（`page <= 1` 恒真 → 2 红） |
+| C6h `eb3ec870` | 关键词检索覆盖 `fields`：`build_where_clause` 的 LIKE 从 `(message, target)` 扩到三列共用同参数位——拦截原因 / 连接 id / holders 此前**恒 0 条** | `rds-store --lib` 211；反向（删 `OR fields` → 2 红） |
+| C6i `5388ccef` | 面板筛选框：`keyword_input`（未提交）与 `applied_keyword`（已生效）两段文字；逐字不查库、Enter 生效、换词回第 1 页、切桶保留过滤、空态文案区分「没有匹配」与「没有记录」 | `rds-workbench` 258；反向（删 `page = 1` → 1 红） |
+| C6j `1f90e3a2` | 行可展开看**不截断**明细（`AuditRowView.detail`）：摘要止于 60 字符，SQL 的 WHERE / 表名此前无任何出口 | `rds-workbench` 263；反向两轮（第一轮只红 1 条——另一条被越界兜底掩盖，改夹具后 2 条同红） |
+| C6k `255249a3` | 「全部」桶：`LogQuery.targets: Option<Vec<String>>` **精确 `IN`** 三条通道。**不用** `target LIKE '%audit%'`——`plugin_audit` 一类通道会被误收，`total` 就不再是审计总数 | `rds-store` 212 / `rds-engine` 391 / `rds-workbench` 264；反向（忽略 `targets` → 5 vs 3 红） |
+| C6l `2fefc708` | 审计行「在导航中定位」：`NavView::reveal_connection(conn_id)`（建连 → 展开连接根 → 写选中 → 挂滚动意图）；可定位判据只认结构化 `conn`/`connection`（会话引用 / 标签不在树里，拿去定位只会「点了没反应」） | `rds-database` 318（+1 窗口级）/ `rds-engine` 392 / `rds-workbench` 265；反向三处各自红（去掉选中 / 把 `session_ref` 也算 conn / `conn_at` 越界借首行） |
+| C6m `cfac3841` | 「只看此连接」：复用关键词路径（`fields` 已含 `conn`，C6h 扩过），不新增查询参数；换筛选回第 1 页；提交后回显输入框 | `rds-workbench` 266；反向两轮（第一轮删 `page = 1` **仍绿**——假回包把 page 写回 1 掩盖了规则；改夹具后真红 2 vs 1） |
+
+**测试快照（C6m 合并后）**：`rds-store` 212 / `rds-engine` 392 / `rds-database` 318（+1 ignored）/
+`rds-workbench` 266 / `rds-driver` 124（8 ignored）/ `rds-connection` 156 + 隧道靶 12 /
+`rds-connection-dialog` 99 / `rds-plugin` 275 / `rds-shared` 80 + `value_fidelity` 8 /
+`rds-result-panel` 517；`cargo check -p rds-app --bin rds-app` 通过无告警。
+
+**`LogQuery.targets` 口径（C6k 引入的公共契约）**：`targets: Option<Vec<String>>` 与 `target`
+互斥使用——`targets` 非空时按**精确 `IN`** 过滤且优先于 `target`；`targets` 为空列表 / 全空白
+时退化为 `target` 的 `LIKE`（避免「给空列表 = 不过滤」这类静默错误）。审计 `All` 桶是
+`targets` 的唯一使用者；其余调用方走 `..LogQuery::default()`，行为不变。
+
+**本机环境提示**：Windows 提交内存不足会让 rustc 报 `memory allocation … failed` /
+`mmap … os error 1455`（不是代码错）。跑测试统一带 `CARGO_PROFILE_TEST_DEBUG=0` + `--jobs 1`。
+
+
 至此 S 线在生产链路上闭环：启动装配一次 → 项目打开/切换更新路径槽 → 插件
 `host.ssh.open_tunnel` 解析到项目的网络档案、与数据库连接共用同一张隧道池
 （S5b），凭据全程留在宿主侧。
