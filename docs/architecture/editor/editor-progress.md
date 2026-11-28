@@ -5,10 +5,10 @@
 
 ## 进度
 
-- 任务完成率：**37 / 57**
+- 任务完成率：**38 / 57**
 - 能力矩阵：**✅ 0 / 65**（基线：现状 ✅39 / ⚠️13 / ⬜10 / ⓘ3）
-- 当前阶段：**M4 进行中（M4-1…M4-6 完成；ui 92 条 L3 断言）；下一个 M4-7**
-- 下一个任务：M4-7（`chrome`：toolbar / menu / status_bar——工具栏按 `Place::Toolbar` 取命令项、菜单按 `Place::Menu`、状态栏读 `UiState` 与诊断摘要；同时定 `EditorPanel` 持有 `EditorBody` 的关系与编辑区留白）
+- 当前阶段：**M4 进行中（M4-1…M4-7 完成；ui 104 条 L3 断言）；下一个 M4-8**
+- 下一个任务：M4-8（`executor_picker` + `lsp_indicator`：执行器候选列表与"当前绑定"标记、语言服务状态点；判据 = 候选按可用性排序、绑定项唯一、状态点四态与 `LspStatus` 一一对应）
 
 ## 任务台账
 
@@ -51,7 +51,7 @@
 | M4-4 | `body/colsel`（列编辑 + 光标动画） | 完成（光标动画不做） | 583cbd02 | `ui/src/body/colsel.rs` 74 行 + `tests/colsel.rs` 5 条：`is_multi_line`（`\r\n` 也算跨行）、`normalize_offsets`（越界夹到 `[0,len]`、倒序排好、空文本 `None`）、`select_block`（单行/空文本两种拒收，合法区间直接交内核 `select_columnar_block`，返回 `BlockSelect::Applied{start,end}`）；`EditorBody` 增 `select_block` / `cursor_offsets`；**矩形换算一律不重算**（内核 `display_row_column_to_offset` 含软换行与折叠）；**光标闪烁动画不做**（用户 2026-11-29 明确否决：纯审美）；`cargo test -p rds-editor-ui -j 1 --offline` → **64 passed / 0 failed**（24 body + 5 colsel + 15 fold_inlay + 20 panel）、0 warning；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（121 文件） | 2026-11-29 |
 | M4-5 | `body/edit_commands` | 完成 | 3e635018 | `src/body/edit_commands.rs` 253 行 + `tests/edit_commands.rs` 7 条：`Route` 四类落点（Kernel 15 个内核动作 / Text 行注释 / Panel 书签 / Host 文件·执行·服务·对话框）；`KernelAction::name()` 与 `input::` 类型名逐字一致（编译器保证）、`mutates_text` 显式判据（全选 / 复制 / 加光标 / 跳定义 / 代码动作不算改文本）、`dispatch` 一律 `window.dispatch_action`——文本与撤销栈都留在内核；`allowed(route, read_only)` 只拦改文本；`route` 表外标签返回 `None`、`unrouted_commands()` 证明 18 条命令无遗漏；`EditorBody` 增 `toggle_comment`（选中被替换块 → `replace` → 选中整块，保留撤销栈）与 `perform`（只读态先拦）；`cargo test -p rds-editor-ui -j 1 --offline` → **71 passed / 0 failed**（24 body + 5 colsel + 7 edit_commands + 15 fold_inlay + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（123 文件） | 2026-11-29 |
 | M4-6 | 补全 / hover / 签名 / 诊断弹层 | 完成（只落内容模型，绘制接缝归 M5） | 1229eb89 | `ui/src/body/{completion 190, hover 150, signature 168, diagnostics 181}.rs` + `tests/overlays.rs` 310 行 21 条：**补全** `MAX_ITEMS=12`、`Match::{Exact,Prefix,Substring,Scatter}`+打分、`build` 走"过滤 → kind 排序（列 0 / 表 1 / 函数 2 / 关键字 3 / 片段 4 / 其他 5）→ 去重键 `label\u{1f}insert_text` → 截断"、`next/prev` 绕回、`select` 夹取；**hover** `MAX_BYTES=4096`、`Block::{Text,Code}`、只认 ``` 围栏与语言词、未闭合算入代码块、单行自身超限也按字节边界截断并标记、`summary()` 首个非空行按字符截 80 + `…`；**签名** `ParamSegment`+`contains`、在完整标签里**顺序查找**参数（命中点前字符是标识符则跳过、找不到不猜）、`is_active_at`/`active_text`、`from_help` 过滤空白标签且越界 active 退 0、`shift_param` 夹在 `[0,参数数-1]`；**诊断** `Diag{start,end,level,message,source}`+`new/with_source/is_point/rank`、`offset_of(text, LspPosition)` 按行/字符前进算字节偏移、`normalize` 夹区间+丢空文案+排序+同四元组去重、`to_decorations` 装配 Diagnostics 层并透传 `OutOfOrder`、`Summary` 的 `label()` 形如"2 个错误 · 1 个警告 · 2 条提示"、`at(diags,offset)` 错误优先；`cargo test -p rds-editor-ui -j 1 --offline` → **92 passed / 0 failed**（24 body + 5 colsel + 7 edit_commands + 15 fold_inlay + 21 overlays + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（128 文件） | 2026-11-29 |
-| M4-7 | `chrome`（toolbar / menu / status_bar） | 未开始 | — | — | — |
+| M4-7 | `chrome`（toolbar / menu / status_bar） | 完成（只落内容模型，组件拼装归 M5） | 909a6dc2 | `ui/src/chrome/{mod 19, toolbar 131, menu 101, status_bar 207}.rs` + `tests/chrome.rs` 307 行 12 条：**工具栏** `Group` 六组（枚举顺序即从左到右）、`build` 取 `Place::Toolbar` 10 条且顺序沿用命令表、`group_of` 登记**全部 18 条**命令（菜单复用同一张表）、`groups()` / `starts_group(i)`（组间插竖分隔线）/ `by_group`；**菜单** 取 `Place::Menu` 18 条全覆盖、按固定 ORDER 切六节、空节剔除、`items()`/`find(id)` 供"菜单长什么样"与无遗漏断言；**状态栏** `Slot` 三段 + `Tone` 四档，`build(Input)` 现算——左：标题（空→未命名）+ 未保存 + 只读 + 形状，中：执行器（未绑定/SQL 连接/内核/进程）+ 语言服务标签（未就绪转 Muted），右：行·列 + "N 处选区" + 诊断摘要（错误 Danger / 只有警告 Warning / 只有提示 Muted），`text_for` 段内 " · " 连接、`tone_for` 取最重色调；`cargo test -p rds-editor-ui -j 1 --offline` → **104 passed / 0 failed**（24 body + 12 chrome + 5 colsel + 7 edit_commands + 15 fold_inlay + 21 overlays + 20 panel）；`pwsh -NoProfile -File tools/editor-gates.ps1` → 8/8 PASS（133 文件） | 2026-11-29 |
 | M4-8 | `executor_picker` + `lsp_indicator` | 未开始 | — | — | — |
 | M4-9 | `dialogs` | 未开始 | — | — | — |
 | M4-10 | `notebook`（列表 / cell_card / output） | 未开始 | — | — | — |
@@ -80,7 +80,7 @@
 | M1 | 8/8 PASS（43 文件） | `cargo test -p rds-editor-model -j 1` → 189 passed / 0 failed，各套合计 0.14s（判据 <1s 满足）；无 `#[ignore]`、无空占位模块（`lang/quick_open` 已实现） | **通过（契约冻结生效）** | b07d1ab0 | 2026-11-28 |
 | M2 | 8/8 PASS（84 文件） | `cargo test -p rds-editor-services -j 1` → 188 passed / 0 failed（19 套）；`cargo test -p rds-editor-model -j 1` → 192 passed（M2-1…M2-9 期间） | **通过（M2-1…M2-9 全部完成）** | c49ee971 | 2026-11-28 |
 | M3 | 8/8 PASS（107 文件） | `cargo test -p rds-editor-runtime -j 1 -- --test-threads=1` → **53 passed / 0 failed（9 套）**；services 192 / 21 套、model 192；L2 矩阵七项同台（`tests/exec_matrix.rs`） | **通过（M3-1…M3-8 全部完成）** | 325363fc | 2026-11-28 |
-| M4 | 8/8 PASS（128 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **92 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15 + M4-4 5 + M4-5 7 + M4-6 21） | **进行中（M4-1…M4-6 完成；M4-7…M4-12 未开始）** | 1229eb89 | 2026-11-29 |
+| M4 | 8/8 PASS（133 文件） | `cargo test -p rds-editor-ui -j 1 --offline` → **104 passed / 0 failed**（M4-1 20 + M4-2 24 + M4-3 15 + M4-4 5 + M4-5 7 + M4-6 21 + M4-7 12） | **进行中（M4-1…M4-7 完成；M4-8…M4-12 未开始）** | 909a6dc2 | 2026-11-29 |
 | M5 | — | — | 未开始 | — | — |
 | M6 | — | — | 未开始 | — | — |
 | M7 | — | — | 未开始 | — | — |
@@ -183,5 +183,10 @@
 | 2026-11-29 | M4-6 落"补全 / hover / 签名 / 诊断弹层"（含取数、绘制与交互） | 只落**内容模型**（纯数据 + 规范化 + 排序判据，四文件共 689 行），provider 适配与四类弹层的绘制**全部留给 M5 `app/editor_adapter`** | vendor 的 `CompletionProvider::completions` 签名直接吃 `&mut Rope` 并回 `CompletionResponse`（内含 `lsp_types::CompletionItem`），`EditorBody` 要挂 provider 就必须能构造 lsp-types 类型，而 ui 依赖白名单只有 `editor_model` + `gpui-kit`（门禁 ②）；app 同时依赖 services 与 gpui-kit，是唯一能同时看到 lsp-types 与内核接缝的层 | M4-6 不含任何可见弹层，判据只在"内容怎么排、怎么截、怎么装配装饰"这一层；M5-2 明确承担 `CompletionProvider` / hover provider 实现 + 四类弹层绘制（含 `CompletionMenuOptions{max_width}`）；本项不改白名单、不改冻结面 |
 | 2026-11-29 | 诊断类型取 `model::contract::lsp` 的现成 DTO | model 里**没有**诊断 DTO（搜不到 `Diagnostic`；`decorations.rs` 只有 `DiagnosticLevel` 与 `Kind::Diagnostic`），在 ui 自建 `Diag{start,end,level,message,source}` + `offset_of(text, LspPosition) -> usize`（按行/字符前进，UTF-16 列按字符计） | 契约冻结面（`b07d1ab0`）未含诊断，往 model 补类型属改冻结面，需单独立项；而 UI 这一层要的只是"区间 + 级别 + 文案 + 来源"四件事，自建不产生第二份权威（区间已是字节偏移，与 `Decorations` 同口径） | 宿主（M5）从内核 `DiagnosticSet` 或服务端 LSP 诊断映射到 `Diag` 的转换口径待 M5 定稿；若将来 LSP 诊断要进冻结面，另立 M7 任务，届时 `Diag` 退化为适配器 |
 | 2026-11-29 | 计划未写 hover 内容"单行就超过上限"怎么处理 | 定为**单行也按字节边界截断**并置 `truncated`（首轮实现只按"行数累计超过 `MAX_BYTES`"判，被 `hover_caps_total_bytes_and_marks_truncation` 判红） | 服务端 hover 常把整段文档塞成一行；只按整行累计判会让"一行 4KB+"的输入原样进 UI，等于上限失效 | 已修（`clip_to_bytes` 按 `is_char_boundary` 回退，不切断汉字）；口径写死：超限以字节计、截断必标记 |
+| 2026-11-29 | M4-7 落 chrome 三项（含 `Toolbar` / `PopupMenu` / `StatusBar` 拼装与点击回跳） | 只落**内容模型**（工具栏分组与置灰、菜单节划分与覆盖、状态栏三段文案与色调），组件拼装、主题取色、点击 `window.dispatch_action` 与留白**全部留给 M5 `app/editor_adapter`** | 与 M4-6 同一原因：ui 这一层拿不到窗口，也还没持有 `Entity<EditorPanel>`（M4-1 已定 panel 不实现 `Render`）；把组件拼装提前塞进 ui 会逼着 ui 先造一个半成品宿主，M5 接进来时再推翻 | M4-7 的判据只到"按钮/菜单项/状态段落叫什么、亮不亮、什么色"；M5-2 承担三层组件的拼装与动作回跳；窗口级断言挂 M4-12 的统一 L3 组 |
+| 2026-11-29 | `group_of` 只登记工具栏那 10 条命令 | 改为登记**全部 18 条**（菜单复用同一张表）；首轮只登记 10 条时菜单只出 10 项，被 `menu_covers_every_menu_command_exactly_once` 判红 | 工具栏与菜单是同一批命令的两个入口，各维护一张组表必然漂（工具栏加了、菜单忘了）；一张表 + 一个顺序枚举是最小且唯一的真相 | 已修；`menu` 直接复用 `toolbar::group_of`，新增命令只改这一处，两条测试同时兜住"工具栏不漏按钮、菜单不漏命令" |
+| 2026-11-29 | 状态栏脏点在只读态降级为 `Muted` | 脏点恒为 `Warning`（与只读无关），首轮实现在只读态把"未保存"压成 Muted，被 `status_left_reports_document_identity` 判红 | 脏点是内容事实、不随权限变色：只读文档通常脏不了，真脏了说明有宿主侧写回，这时更需要看见；按权限压色会让"未保存"在最该警示的场景里最不显眼 | 口径：左段标题随只读转 Muted，脏点与"只读"标记各自取色，`tone_for` 取最重者（`Warning` > `Normal` > `Muted`） |
+| 2026-11-29 | 设计 §10.3 预算：`chrome/mod 300`、`toolbar 240`、`menu 180`、`status_bar 400` | 实际 19 / 131 / 101 / 207 | 预算里含组件拼装、主题取色、点击回跳与留白（这些按上一条移到 M5）；`mod.rs` 只剩模块声明与三个尺寸常量，`menu.rs` 只有一张节顺序表 + 一次装配 | 不改计划；M5-2 落地拼装后若 `chrome` 需要承载渲染，届时在 `app/editor_adapter` 内部再拆，不回流 ui |
 | 2026-11-29 | 设计 §10.3 预算：`completion 380`、`hover 300`、`signature 260`、`diagnostics 220` | 实际 190 / 150 / 168 / 181 | 排序、去重、截断、区间聚类都是纯函数；hover 只做围栏分块不做 markdown 全量渲染（渲染归 M5 适配器）；签名的参数区间靠"在完整标签里顺序查找"，不引入参数语法解析器 | 四处都在预算内；M4-6 只落内容层是直接原因，M5 适配器接入（provider + 绘制 + 定位换算）后再评估是否需上调 |
+
 
