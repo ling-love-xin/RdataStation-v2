@@ -344,5 +344,134 @@ duckdb_extensions() WHERE name='sazgar'-> 0 行
 **本进程 RSS / CPU% / 临时目录所在盘剩余**，与 §10 的「不做进程 RSS」并不冲突——
 那是当时的取舍，要加就按「进程与磁盘」独立一块加，而不是引一个版本绑定的 SQL 扩展。
 
+## 13. 评估记录：`table_inspector` 与原生 metrics（2026-11-29）
+
+### 13.1 结论速览
+
+| 候选 | 2.0.1 上可用性（实测） | 对面板的增量 | 结论 |
+| --- | --- | --- | --- |
+| 社区扩展 `sazgar`（§12） | 装不上（产物为 v1.5.6） | 0（只有「磁盘剩余」可借鉴） | 不采用 |
+| 社区扩展 `table_inspector` | **可 INSTALL + LOAD**，有结果 | 表级字节归因、块级占用、列级压缩 | **暂不引入**（见 13.2.4） |
+| `duckdb_available_metrics()`（原生） | 存在，95 行 | 0：它是指标**字典**，不含值 | 不作数据源 |
+| `duckdb_live_query_metrics()`（原生） | 存在，每连接 8 计数器 | 0：本产物实测恒为 `0` | 不作数据源 |
+
+面板「库与临时存储」一块继续用原生三件：`PRAGMA database_size`（库/块/WAL/内存）、
+`duckdb_temporary_files()`（溢写文件）、`duckdb_memory()`（16 tag）。结论不变。
+
+### 13.2 `table_inspector`
+
+#### 13.2.1 是什么
+
+官方页 `https://duckdb.org/community_extensions/extensions/table_inspector`（维护者
+Andrewtangtang / dentiny 组织），4 个表函数：`inspect_storage()`（库文件 + WAL 字节）、
+`inspect_database()`（每个附挂库/每张表的持久化字节与索引字节）、`inspect_block_usage()`
+（块占用按 表数据 / 索引 / 元数据 / 空闲 拆分）、`inspect_column(table, column)`
+（逐 row group 的分段压缩与压缩后字节）。不新增任何 `SET` 项。
+
+#### 13.2.2 安装与体积（决定性成本）
+
+```
+INSTALL table_inspector FROM community   -> Success（联网下载）
+LOAD   table_inspector                   -> Success
+落盘：.rds/tmp/extdir/v2.0.1/windows_amd64/table_inspector.duckdb_extension
+     46,233,622 字节（约 44 MB）；同名 .info 记 version=0.2.1 / source=community / sha256
+```
+
+即：**44 MB / 每个平台 / 每个 DuckDB 版本**各一份二进制，`.info` 里锁死
+`v2.0.1/windows_amd64`，内核一升就必须换新。
+
+#### 13.2.3 实测输出（脚本 `.rds/tmp/probe_table_inspector.py`，库 `.rds/tmp/inspector-probe.duckdb`，表 `t` 20 万行 × 2 列）
+
+| 调用 | 结果 |
+| --- | --- |
+| 内存库 `inspect_storage()` | 0 行 |
+| 内存库 `inspect_block_usage()` | `Invalid Input Error: inspect_block_usage() requires a persistent database file` |
+| 文件库 `inspect_storage()` | `inspector-probe | database_file_bytes=2359296 | wal_file_bytes=0` |
+| 文件库 `inspect_database()` | `inspector-probe | main | t | persisted_data_bytes=262144 | index_bytes=1617360` |
+| 文件库 `inspect_block_usage()` | `table_data 262144 (11.1%, 1 block)` / `index 1835008 (77.8%, 7 blocks)` / `metadata 262144 (11.1%, 1 block)` / `free_blocks 0` / `total 2359296 (100%, 9 blocks)` |
+| 文件库 `inspect_column('t','s')` | 2 个 row group；`compression=DICT_FSST`；`compressed_bytes=15528 / 244640`；`estimated_decompressed_bytes=NULL` |
+| 同库 `PRAGMA database_size` | `2.2 MiB | block_size 262144 | total_blocks 9 | used_blocks 9 | free_blocks 0 | wal_size 0 bytes | memory_usage 1.0 MiB | memory_limit 12.5 GiB` |
+
+#### 13.2.4 原生能不能替代？——表级归因不能
+
+| 原生手段 | 实测结论 |
+| --- | --- |
+| `pragma_storage_info('t')` | 15 列（`row_group_id / column_name / column_path / segment_type / compression / block_id / block_offset / additional_block_ids …`），**没有字节列**；试 `sum(total_compressed_size)` 直接 Binder Error（该列不存在）→ 算不出表级字节 |
+| `duckdb_tables().estimated_size` | 实测 `200000`，是**行数估计**，不是字节 |
+| `PRAGMA database_size` | 只有库级总量（块数 / 空闲块 / WAL / 内存），没有表级或块级归属 |
+
+所以「哪个表/哪个索引吃掉空间」确实是 `table_inspector` 独有。**但仍然暂不引入**，三条：
+
+1. **离线交付**：`INSTALL … FROM community` 要联网；预置二进制要带 44 MB × 平台 × 内核版本，
+   且社区扩展是 unsigned（需 `allow_unsigned_extensions`），桌面端为一屏附属信息付这个代价不划算。
+2. **覆盖面窄**：4 个 storage 函数只对**持久库文件**有效；我们的分析引擎是内存库 + ATTACH 项目文件，
+   内存库上 `inspect_storage()` 直接 0 行、`inspect_block_usage()` 直接报错——面板主场景用不上，
+   只有「已 ATTACH 的 .duckdb 文件」这一段能受益。
+3. **用户要的不是这个粒度**：§2 写的是「库与临时存储**体积**」，`PRAGMA database_size` +
+   `duckdb_temporary_files()` 已经答完；「表级归因」是另一个问题，真要做得单独设计（是否只对
+   ATTACH 文件库显示、是否随内核版本打包）。
+
+留档：扩展目录指 `.rds/tmp/extdir`（未写用户 `~/.duckdb`），实测脚本与探针库都在 `.rds/tmp/`，可随时复验。
+
+### 13.3 原生 metrics：`duckdb_available_metrics()` 与 `duckdb_live_query_metrics()`
+
+#### 13.3.1 `duckdb_available_metrics()`：是指标字典，不是读数
+
+`SELECT * FROM duckdb_available_metrics()` 在 2.0.1 上返回 **95 行 × 4 列**
+（`metric_name / metric_type / description / unit`），按前缀分 **9 组**
+（`.rds/tmp/probe_metrics_groups.py` 实测 `GROUP BY` 计数，合计 95）：
+
+| 组 | 条数 | 代表项 |
+| --- | --- | --- |
+| `optimizer.*` | 48 | 优化器逐规则的耗时/改动数（最大的一桶） |
+| `operator.*` | 11 | `operator.bytes_scanned`、`operator.cpu_time`、`operator.intermediate_rows/size_bytes`、`operator.extra_info` |
+| `query.*` | 9 | `query.cpu_time`、`query.sql`、`query.total_time`、`query.total_rows_scanned`、`query.total_intermediate_size_bytes`、`query.total_row_groups_{scanned,to_scan}` |
+| `storage.*` | 8 | `storage.checkpoint_latency`、`storage.write_to_wal_latency`、`storage.wal_replay_entry_count`、`storage.attach_load_storage_latency` |
+| `io.*` | 6 | `io.total_bytes_read / written`、`io.total_read_time / write_time`、读写操作数 |
+| `system.*` | 6 | `system.total_bytes_spilled`、`system.peak_temp_dir_size`、`system.total_memory_allocated`、`system.peak_buffer_memory`、`system.blocked_thread_time`、`system.peak_streaming_buffer_size` |
+| `physical_planner.*` | 4 | 物理计划阶段耗时 |
+| `planner.*` | 2 | 逻辑计划阶段耗时 |
+| `parser.*` | 1 | 解析耗时 |
+
+这 95 行里没有任何数值——它是**「有哪些指标可采」的目录**。取值只有两条路：
+① profiler 输出（`enable_profiling='json' | 'query_tree'`）按语句聚合；
+② `duckdb_live_query_metrics()` 的每连接实时计数器。两条都实测过，见下。
+
+#### 13.3.2 `duckdb_live_query_metrics()`：有函数，但本产物不产数
+
+结构：3 列 `connection_id(UBIGINT) / metric_name(VARCHAR) / metric_value(VARIANT)`，
+每条连接固定 8 个计数器（`io.*` 6 个 + `system.total_bytes_spilled` + `system.total_memory_allocated`），
+2 条连接 = 16 行。源码语义（`src/function/table/system/duckdb_live_query_metrics.cpp`）：
+遍历 `ConnectionManager` 的连接列表，取 `connection->GetLiveQueryMetrics()`，注释原文
+「the counters of each connection's current query, or of its most recent one if it is idle」——
+**空闲连接也保留最近一条查询的计数**，这点设计上是有用的。
+
+**读数陷阱（先踩了）**：`metric_value` 是 `VARIANT`，C API 的 `duckdb_value_varchar` 对它
+取不出值（返回空指针 → 表现为 `NULL`）。必须 `metric_value::VARCHAR` 才是真值。改用 CAST 后
+`typeof(metric_value)` = `VARIANT`、取值 `0`（不是 NULL）。
+
+**实测（`.rds/tmp/probe_live_metrics{3,4,5,6,7}.py`，2 条连接，全部通过 `::VARCHAR` 读）**
+
+| 场景 | `io.total_bytes_read` | `system.total_bytes_spilled` | 其他 |
+| --- | --- | --- | --- |
+| 空闲（未跑过查询） | 0 | 0 | 全 0 |
+| 读 30 MB CSV 全表（`read_csv_auto`，1.2M 行）后 | **0** | 0 | 全 0 |
+| 100M 行 `range` 聚合后 | 0 | 0 | 全 0（不涉 I/O） |
+| `CALL enable_profiling(format:='no_output')` 后再读 30 MB CSV | **0** | 0 | 全 0 |
+| 查询进行中（1.5s 重查询，100ms 轮询 16 次） | 0 | 0 | 全 0 |
+
+旁证：`tracked_metrics` 在 `duckdb_settings()` 里是 `[*]`（默认全开），但
+`current_setting('tracked_metrics')` 返回 `NULL`；`enable_profiling` 初始 `NULL`，
+`CALL` 之后 `current_setting` 读回 `no_output`。
+
+**结论**：一次真实的 30 MB 文件扫描后 `io.total_bytes_read` 仍为 `0`，足以判定**这一版 2.0.1 产物里
+live 计数器没有被填充**（源码里 `TrackBytesRead` 更新的是「不依赖 profiling 的计数器」，
+说明这是产物侧未产数，不是用法问题）。它今天不能当面板数据源；面板继续用
+`duckdb_memory()` / `duckdb_temporary_files()` / 会话表是正确选择。
+
+**后手**（不现在做）：升级 DuckDB 后重跑 `.rds/tmp/probe_live_metrics7.py`；若那时有非零值，
+可把「本连接最近一条查询：读盘 / 写盘 / 溢写 / 分配内存」补进任务行——任务行已有
+`running / current_sql / running_since_ms`，只差这 4 个计数，且该函数是原生、零依赖。
+
 
 
