@@ -391,11 +391,11 @@ impl WorkbenchView {
         let theme = cx.theme();
         let entity = cx.entity();
         let shared = self.shared.clone();
-        let selected = self
-            .shared
-            .selected_connection()
-            .map(|c| c.name)
-            .unwrap_or_else(|| "未选择连接".to_string());
+        // 底栏不再显示「数据连接」（编辑器状态栏已有连接信息）；这个位置改成
+        // 「分析引擎」入口：点击从底部弹出健康度 Sheet（设计见
+        // docs/architecture/ui/status-bar-analysis-engine.md）。
+        let engine_text = crate::components::engine_health::engine_chip_text();
+        let engine_read_only = self.shared.project_ui.borrow().read_only;
         let active_label = self.shared.active_left.get().label();
         let left_hidden = self.shared.left_mode.get() == SidebarMode::Hidden;
         let right_hidden = self.shared.right_mode.get() == SidebarMode::Hidden;
@@ -498,6 +498,36 @@ impl WorkbenchView {
                 })
         };
 
+        // 分析引擎入口（替代原「连接：{name}」）：签名要 window 才能开 Sheet，
+        // 故与 version_chip 一样内联构造（`sb_toggle` 只给 `&mut App`）。
+        let engine_chip = {
+            use gpui_kit::component::Icon as KitIcon;
+            let fg = theme.colors.primary_foreground;
+            let hover = theme.colors.primary_active;
+            let workbench = entity.downgrade();
+            div()
+                .id("engine-health-chip")
+                .flex_none()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(fg)
+                .hover(move |s| s.bg(hover))
+                .child(KitIcon::new(CatalogIcon::Database).size_3p5())
+                .child(div().child(engine_text))
+                .on_click(move |_, window, app| {
+                    crate::components::engine_health::open_engine_sheet(
+                        window,
+                        app,
+                        engine_read_only,
+                        workbench.clone(),
+                    )
+                })
+        };
+
         // 状态栏背景品牌珊瑚色（theme.colors.primary 派生，见 theme-design §5.4），文字取配对前景色。
         StatusBar::new()
             .bg(theme.colors.primary)
@@ -518,10 +548,10 @@ impl WorkbenchView {
                     .gap_2()
                     .text_xs()
                     // 状态栏去杂乱（需求）：文档级上下文已迁到编辑器自身状态栏，
-                    // 全局栏只留应用级信息——Mock 任务 / 选中连接 / LSP / 右侧开关，
-                    // 去掉静态的「DuckDB 就绪」「UTF-8」。
+                    // 全局栏只留应用级信息——Mock 任务 / 分析引擎 / LSP / 右侧开关，
+                    // 去掉静态的「DuckDB 就绪」「UTF-8」与重复的「连接：{name}」。
                     .children(mock_chip)
-                    .child(div().child(format!("连接：{selected}")))
+                    .child(engine_chip)
                     .child(lsp_item)
                     .child(notification_bell)
                     .children(dashboard_chip)
