@@ -203,9 +203,11 @@ fn run_app() {
             // editor，格式化计算在这里桥接——设置页改旋钮 → 重渲 → 回调重算，预览
             // 即时变化。映射与编辑器格式化共用同一份纯函数（口径永远一致）。
             settings::install_sql_format_preview(|prefs| {
-                let options = editor::support::format::options_from_settings(prefs);
+                // M6a-1：映射与示例已在新栈（`editor_services::sql::format`，与旧
+                // `editor::support::format` 逐字段同口径，M2-5 搬迁）。
+                let options = editor_services::sql::format::options_from_settings(prefs);
                 engine::sql::SqlEngine::format_report(
-                    editor::support::format::PREVIEW_SAMPLE_SQL,
+                    editor_services::sql::format::PREVIEW_SAMPLE_SQL,
                     engine::sql::SqlDialect::Ansi,
                     options,
                 )
