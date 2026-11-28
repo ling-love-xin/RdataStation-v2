@@ -34,6 +34,59 @@ use shared::models::{ArrowBatch, QueryResult, Value};
 // PostgreSQL Native Database 结构体
 // ============================================================================
 
+/// 让证书校验认 `server_name`、拨号仍走连接串 host 的 `MakeTlsConnect`。
+///
+/// # 为什么必须自己包一层（取证）
+///
+/// `postgres-native-tls 0.5.3` 的 `MakeTlsConnector::make_tls_connect(&mut self, domain)`
+/// 直接把 tokio-postgres 传进来的 `domain` 当成 SNI / 校验域名（crate 源码 `src/lib.rs:94-96`），
+/// 而 tokio-postgres 的 `domain` 来自**连接串的 host**。隧道起来后连接串 host 被改写成
+/// `127.0.0.1`（`connection::chain::apply_network_method`），于是证书校验拿 `127.0.0.1`
+/// 去比 `db.prod.example.com` 的证书 —— `verify-full` 在隧道下必然失败。
+///
+/// 这一层只拦 `domain` 一件事，其余握手逻辑复用 crate 的 `TlsConnector` / `TlsStream`，
+/// 不再自己实现一遍 TLS 流。
+#[derive(Clone)]
+pub(crate) struct DomainTlsConnector {
+    connector: native_tls::TlsConnector,
+    /// `Some` 时忽略连接串的 host（那是拨号地址），用证书上的名字。
+    server_name: Option<String>,
+}
+
+impl DomainTlsConnector {
+    pub(crate) fn new(connector: native_tls::TlsConnector, server_name: Option<&str>) -> Self {
+        Self {
+            connector,
+            server_name: server_name.map(str::to_string),
+        }
+    }
+
+    /// 证书该校验哪个名字：有覆盖用覆盖，否则用拨号地址（= 连接串 host，旧行为）。
+    ///
+    /// 单独抽出来是为了可被单测锁住——`make_tls_connect` 只有真握手才会被调用，
+    /// 而"覆盖没被用上"正是本刀要防的那个回归。
+    fn cert_domain<'a>(&'a self, dial_domain: &'a str) -> &'a str {
+        self.server_name.as_deref().unwrap_or(dial_domain)
+    }
+}
+
+impl<S> tokio_postgres::tls::MakeTlsConnect<S> for DomainTlsConnector
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static + Send,
+{
+    type Stream = postgres_native_tls::TlsStream<S>;
+    type TlsConnect = postgres_native_tls::TlsConnector;
+    type Error = native_tls::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let effective = self.cert_domain(domain).to_owned();
+        Ok(postgres_native_tls::TlsConnector::new(
+            self.connector.clone(),
+            &effective,
+        ))
+    }
+}
+
 /// PostgreSQL 官方驱动数据库实例
 ///
 /// 封装 `tokio_postgres::Client`，通过 `Database` trait 提供统一的查询/执行接口。
@@ -53,7 +106,10 @@ pub struct PostgresNativeDatabase {
     /// 服务端据此真正中断正在跑的语句。`from_client*` 构造没有建连过程，拿不到它。
     cancel_token: Option<tokio_postgres::CancelToken>,
     /// 取消请求要按建连时**同一款** TLS 连接器再握一次手（tokio-postgres 的接口要求）。
-    tls_connector: Option<native_tls::TlsConnector>,
+    ///
+    /// 存的是带 `server_name` 覆盖的那一层（[`DomainTlsConnector`]），
+    /// 取消用的短连接也会认证书上的名字，而不是拨号地址。
+    tls_make: Option<DomainTlsConnector>,
 }
 
 impl PostgresNativeDatabase {
@@ -71,16 +127,31 @@ impl PostgresNativeDatabase {
         url: &str,
         tls_request: Option<&connection::config::TlsRequest>,
     ) -> Result<Self, CoreError> {
-        let tls_connector = pg_tls_connector(tls_request)?;
-        let tls = postgres_native_tls::MakeTlsConnector::new(tls_connector.clone());
+        Self::new_with_tls_server_name(url, tls_request, None).await
+    }
 
-        let (client, connection) = tokio_postgres::connect(url, tls).await.map_err(|e| {
-            CoreError::database(DatabaseError::Driver {
-                db_type: "postgres_native".to_string(),
-                operation: "connect".to_string(),
-                source: e.to_string(),
-            })
-        })?;
+    /// 与 [`Self::new_with_tls`] 相同，但显式给出**证书该认的名字**。
+    ///
+    /// `server_name = None` 时行为与旧路径完全一致（用连接串的 host）。
+    /// 有值（隧道 / 代理改写后的场景）时，SNI 与证书校验都用它 —— 拨号地址仍是连接串里的
+    /// `127.0.0.1:<port>`。这就是"隧道 + verify-full 同时成立"的实现点。
+    pub async fn new_with_tls_server_name(
+        url: &str,
+        tls_request: Option<&connection::config::TlsRequest>,
+        server_name: Option<&str>,
+    ) -> Result<Self, CoreError> {
+        let tls_connector = pg_tls_connector(tls_request)?;
+        let tls_make = DomainTlsConnector::new(tls_connector, server_name);
+
+        let (client, connection) = tokio_postgres::connect(url, tls_make.clone())
+            .await
+            .map_err(|e| {
+                CoreError::database(DatabaseError::Driver {
+                    db_type: "postgres_native".to_string(),
+                    operation: "connect".to_string(),
+                    source: e.to_string(),
+                })
+            })?;
 
         // 取消句柄必须在建连时取：它带着服务端分配的 backend pid + secret key
         let cancel_token = client.cancel_token();
@@ -107,7 +178,7 @@ impl PostgresNativeDatabase {
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
             cancel_token: Some(cancel_token),
-            tls_connector: Some(tls_connector),
+            tls_make: Some(tls_make),
         })
     }
 
@@ -118,7 +189,7 @@ impl PostgresNativeDatabase {
             server_version: None,
             tx_leaked: Arc::new(AtomicBool::new(false)),
             cancel_token: None,
-            tls_connector: None,
+            tls_make: None,
         }
     }
 
@@ -132,7 +203,7 @@ impl PostgresNativeDatabase {
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
             cancel_token: None,
-            tls_connector: None,
+            tls_make: None,
         }
     }
 }
@@ -906,7 +977,7 @@ impl Database for PostgresNativeDatabase {
         let leaked = self.tx_leaked.clone();
         // A3 真取消：句柄与 TLS 连接器都可 Clone，移进 select 的取消分支。
         let cancel_handle = self.cancel_token.clone();
-        let cancel_connector = self.tls_connector.clone();
+        let cancel_connector = self.tls_make.clone();
 
         tokio::select! {
             result = async move {
@@ -949,8 +1020,8 @@ impl Database for PostgresNativeDatabase {
                 // 失败不升级为返回错误：取消本身就是"尽力而为"，且连接已断/语句已结束时
                 // 服务端也无从回报（tokio-postgres 文档：只有连不上才报错）。
                 if let (Some(handle), Some(connector)) = (cancel_handle, cancel_connector) {
-                    let tls = postgres_native_tls::MakeTlsConnector::new(connector);
-                    if let Err(e) = handle.cancel_query(tls).await {
+                    // 取消走独立短连接，也必须认同一张证书名（`DomainTlsConnector` 里带着它）
+                    if let Err(e) = handle.cancel_query(connector).await {
                         tracing::warn!(target: "postgres_native", "发送取消请求失败: {}", e);
                     }
                 }
@@ -1576,6 +1647,36 @@ mod tests {
 
         // 不提供任何请求：旧行为（不校验）仍然可构造连接器
         assert!(pg_tls_connector(None).is_ok());
+    }
+
+    /// C4a 回归：没有 `server_name` 时，证书认的就是连接串 host（旧行为逐字保持）。
+    #[test]
+    fn cert_domain_without_override_is_the_dial_host() {
+        let base = native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .expect("构造 TLS 连接器");
+        let connector = DomainTlsConnector::new(base, None);
+        assert_eq!(connector.cert_domain("127.0.0.1"), "127.0.0.1");
+        assert_eq!(connector.cert_domain("db.prod.example.com"), "db.prod.example.com");
+    }
+
+    /// C4a 回归：隧道把拨号地址改写成 127.0.0.1 之后，证书仍必须认原来那个 host。
+    ///
+    /// 这条是本刀的判据本身——`postgres-native-tls` 直接拿连接串 host 当 SNI/校验域名，
+    /// 没有这层覆盖，"隧道 + verify-full"必然校验失败。
+    #[test]
+    fn cert_domain_prefers_the_configured_server_name() {
+        let base = native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .expect("构造 TLS 连接器");
+        let connector = DomainTlsConnector::new(base, Some("db.prod.example.com"));
+        assert_eq!(
+            connector.cert_domain("127.0.0.1"),
+            "db.prod.example.com",
+            "拨号地址不能拿来校验证书"
+        );
     }
 
     /// 触发器结果集 → 对象列表：第 2 列（所属表）进 `parent_name`，NULL 时不填。

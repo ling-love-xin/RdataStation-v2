@@ -360,13 +360,18 @@ impl ConnectionService {
         }
 
         // 应用网络连接方式（SSH 隧道 / SSL / 代理；协议链执行在 connection::chain）
-        let (effective_url, tunnel_guards) = connection::chain::apply_network_method(
+        //
+        // 用 `Endpoint` 版本：隧道会把 URL 的 host 改成 127.0.0.1，而证书要认的是原来那个
+        // host。这里取它的 `server_name`，随 config 传给驱动（见 `connection::config::Endpoint`）。
+        let (endpoint, tunnel_guards) = connection::chain::apply_network_method_endpoint(
             &url_with_auth,
             &network_method,
             &conn_id,
             &db_type,
         )
         .await?;
+        let server_name = endpoint.server_name.clone();
+        let effective_url = endpoint.dial;
         // 「连接安全」表单里的 SSL 覆盖（`advanced_options.ssl`）：档案没有 SSL 跳时生效
         // （档案优先），且必须在 `apply_lan_tls_default` 之前——后者只看 URL 里有没有 ssl 键。
         let effective_url = Self::apply_inline_ssl_override(
@@ -410,6 +415,7 @@ impl ConnectionService {
                     &effective_url,
                     driver_properties.as_deref(),
                     tls.clone(),
+                    server_name.clone(),
                 ),
             )
             .await;
@@ -849,11 +855,13 @@ impl ConnectionService {
         let mut effective_url = url;
         let mut guards: Vec<TunnelGuard> = Vec::new();
         let mut network_method: Option<ConnectionMethod> = None;
+        // 隧道改写后证书该认的名字（探测路径与真实连接同一口径）
+        let mut server_name: Option<String> = None;
         if let Some(net_id) = input.network_config_id {
             match resolve_network_method_with_project(Some(net_id), input.project_path).await {
                 Ok(Some(method)) => {
                     let probe_id = format!("probe-{}", input.name);
-                    match connection::chain::apply_network_method(
+                    match connection::chain::apply_network_method_endpoint(
                         &effective_url,
                         &Some(method.clone()),
                         &probe_id,
@@ -861,11 +869,12 @@ impl ConnectionService {
                     )
                     .await
                     {
-                        Ok((rewritten, g)) => {
+                        Ok((endpoint, g)) => {
                             if !g.is_empty() {
                                 notes.push("已建立网络档案隧道".to_string());
                             }
-                            effective_url = rewritten;
+                            effective_url = endpoint.dial;
+                            server_name = endpoint.server_name;
                             guards = g;
                         }
                         // 隧道建不起来 = 真实连接同样起不来：不拿未改写的地址探测
@@ -903,6 +912,8 @@ impl ConnectionService {
             .with_url_override(&effective_url)
             .with_name(input.name)
             .with_tls(tls);
+        // 隧道把拨号地址改成 127.0.0.1 之后，证书要认的还是原来那个 host（C4）
+        config.server_name = server_name;
         let (url_user, url_pass) = connection::url::extract_credentials_from_url(&effective_url);
         if let Some(user) = input.username.map(str::to_string).or(url_user) {
             config = config.with_username(user);
@@ -1006,10 +1017,13 @@ impl ConnectionService {
         url: &str,
         driver_properties: Option<&str>,
         tls: Option<connection::config::TlsRequest>,
+        server_name: Option<String>,
     ) -> Result<engine::RoutedDatabase, CoreError> {
         let mut config = DriverConnectionConfig::new(db_type)
             .with_url_override(url)
             .with_tls(tls);
+        // 隧道把拨号地址改成 127.0.0.1 之后，证书要认的还是原来那个 host（C4）
+        config.server_name = server_name;
         if let Some(props_json) = driver_properties {
             Self::apply_driver_properties(&mut config, props_json);
         }

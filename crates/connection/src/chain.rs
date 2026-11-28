@@ -13,7 +13,7 @@ use std::sync::Arc;
 use shared::error::{ConnectionError, CoreError};
 
 use crate::config::{
-    ChainHop, ConnectionConfig, ConnectionMethod, ProxyConfig, SshConfig, SslConfig,
+    ChainHop, ConnectionConfig, ConnectionMethod, Endpoint, ProxyConfig, SshConfig, SslConfig,
 };
 use crate::connector::{self, TunnelGuard};
 use crate::url_params;
@@ -155,6 +155,26 @@ pub async fn apply_network_method(
             Ok((rewritten, vec![guard]))
         }
     }
+}
+
+/// [`apply_network_method`] 的 `Endpoint` 版本：把「拨到哪」与「证书该认谁」分开带出去。
+///
+/// 加入这一层的原因：隧道把 URL 的 host 改写成 `127.0.0.1`，而 TLS 校验域名用的
+/// 恰恰是 URL 的 host（详见 [`crate::config::Endpoint`] 的说明）。只返回改写后的
+/// 字符串，调用方就永远拿不到原始 host，`verify-full` 在隧道下必然失败。
+///
+/// 行为上与 [`apply_network_method`] **完全一致**（内部就是调它）：
+/// - `Direct` / 无改写 → `server_name = None`（行为等于旧路径）；
+/// - SSH / 代理改写 → `server_name = 原始 host`；
+/// - 只注入 SSL 参数（URL host 不变）→ `server_name = None`。
+pub async fn apply_network_method_endpoint(
+    url: &str,
+    method: &Option<ConnectionMethod>,
+    conn_id: &str,
+    driver: &str,
+) -> Result<(Endpoint, Vec<TunnelGuard>), CoreError> {
+    let (dial, guards) = apply_network_method(url, method, conn_id, driver).await?;
+    Ok((Endpoint::rewritten(url, &dial), guards))
 }
 
 /// 处理协议链路（外层 → 内层迭代）。
@@ -492,6 +512,65 @@ mod tests {
         .await
         .expect("direct");
         assert_eq!(url, "postgres://h/db");
+    }
+
+    #[tokio::test]
+    async fn endpoint_of_a_direct_connection_has_no_server_name_override() {
+        let (ep, guards) = apply_network_method_endpoint(
+            "postgres://u:p@db.prod.example.com:5432/app",
+            &None,
+            "G_conn_a",
+            "postgres",
+        )
+        .await
+        .expect("direct");
+        assert!(guards.is_empty());
+        assert_eq!(ep.target, "postgres://u:p@db.prod.example.com:5432/app");
+        assert_eq!(ep.dial, ep.target, "直连不改写拨号串");
+        assert_eq!(
+            ep.server_name, None,
+            "host 没变就不该凭空覆盖证书名（行为与 C4 之前一致）"
+        );
+        assert_eq!(
+            ep.verify_name().as_deref(),
+            Some("db.prod.example.com"),
+            "没覆盖时证书名就是拨号串的 host"
+        );
+    }
+
+    #[test]
+    fn endpoint_puts_the_original_host_back_when_a_tunnel_rewrites_the_dial() {
+        // 隧道把拨号地址改成 127.0.0.1，证书上的名字还是原来那个 host。
+        let ep = Endpoint::rewritten(
+            "postgres://u:p@db.prod.example.com:5432/app",
+            "postgres://u:p@127.0.0.1:41234/app",
+        );
+        assert_eq!(ep.dial, "postgres://u:p@127.0.0.1:41234/app");
+        assert_eq!(ep.server_name.as_deref(), Some("db.prod.example.com"));
+        assert_eq!(
+            ep.verify_name().as_deref(),
+            Some("db.prod.example.com"),
+            "verify-full 要认的是证书上的名字，不是本地监听地址"
+        );
+
+        // 只注入 SSL 参数（host 没变）：不该产生覆盖。
+        let same_host = Endpoint::rewritten(
+            "postgres://db.prod.example.com:5432/app?sslmode=require",
+            "postgres://db.prod.example.com:5432/app?sslmode=require&sslrootcert=%2Fca.pem",
+        );
+        assert_eq!(same_host.server_name, None);
+        assert_eq!(
+            same_host.verify_name().as_deref(),
+            Some("db.prod.example.com")
+        );
+    }
+
+    #[test]
+    fn endpoint_is_honest_when_the_url_has_no_host() {
+        // 文件型 URL（sqlite:file.db）解析不出 host，不 panic、不编造覆盖。
+        let ep = Endpoint::rewritten("sqlite:file.db", "sqlite:file.db");
+        assert_eq!(ep.server_name, None);
+        assert_eq!(ep.verify_name(), None);
     }
 
     #[tokio::test]

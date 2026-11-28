@@ -60,6 +60,13 @@ pub struct DriverConnectionConfig {
     #[serde(skip)]
     #[specta(skip)]
     pub tls: Option<connection::config::TlsRequest>,
+    /// 证书该认谁（`Endpoint.server_name`）：隧道把拨号地址改写成 `127.0.0.1` 之后，
+    /// 证书上的名字仍是用户填的那个 host。不带着它，`verify-full` 在隧道下必然失败。
+    ///
+    /// 与 `tls` 不同，这项**进 serde**：插件驱动同样需要它（`link-contract.md` §3 的
+    /// `server_name`），由连接入口随 `session.open` 的 params 交出去。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
 }
 
 impl DriverConnectionConfig {
@@ -85,6 +92,7 @@ impl DriverConnectionConfig {
             encoding: None,
             driver_properties: HashMap::new(),
             tls: None,
+            server_name: None,
         }
     }
 
@@ -408,5 +416,33 @@ mod tests {
             !json.contains("pool_size"),
             "pool_size 已退役，序列化不能再出现：{json}"
         );
+    }
+
+    /// `server_name`（C4）：隧道把拨号 host 改写成 `127.0.0.1` 之后，证书要认的名字。
+    ///
+    /// 它必须能被序列化出去 —— 插件驱动的 `session.open params` 就是这张 struct 的 JSON，
+    /// 插件端要按它去校验证书；同时**默认不出现**在输出里（直连不该多一个键），
+    /// 且旧配置（没有该字段）照样能读。
+    #[test]
+    fn server_name_serializes_only_when_present() {
+        let direct = DriverConnectionConfig::new("postgres");
+        let json = serde_json::to_string(&direct).expect("序列化");
+        assert!(
+            !json.contains("server_name"),
+            "直连不该凭空带出 server_name：{json}"
+        );
+
+        let mut tunnelled = DriverConnectionConfig::new("postgres");
+        tunnelled.server_name = Some("db.prod.example.com".to_string());
+        let json = serde_json::to_string(&tunnelled).expect("序列化");
+        assert!(
+            json.contains("\"server_name\":\"db.prod.example.com\""),
+            "隧道场景必须把证书名交给插件：{json}"
+        );
+
+        // 旧配置（字段还没诞生）反序列化 → None，不报错
+        let legacy = r#"{"driver":"postgres","name":"old","options":{},"driver_properties":{}}"#;
+        let cfg: DriverConnectionConfig = serde_json::from_str(legacy).expect("旧配置可读");
+        assert_eq!(cfg.server_name, None);
     }
 }

@@ -53,6 +53,75 @@ pub enum ConnectionMethod {
     Chain(Vec<ChainHop>),
 }
 
+/// 一次连接「拨到哪」与「证书该认谁」的分离表达。
+///
+/// # 为什么必须分开（取证）
+///
+/// 现状把两件事压在同一条 URL 里：隧道起来后 URL 的 host 被改写成 `127.0.0.1`
+/// （`chain.rs:103` / `chain.rs:148`），而 TLS 连接器用的名字**来自这条 URL**——
+/// tokio-postgres 把连接串里的 host 当 SNI / 校验域名传给 `MakeTlsConnect`，
+/// `mysql_async` 用 `Opts` 的 host 当校验域名。
+/// 结果是「隧道 + verify-full」必然失败：证书上的名字是 `db.prod.example.com`，
+/// 而握手时报上去的名字是 `127.0.0.1`。
+///
+/// 三个字段各管一件事：`target` 留用户原貌（审计 / UI / 错误消息），
+/// `dial` 是实际拨号串（可能被隧道或代理改写），
+/// `server_name` 是证书校验用的名字（`None` = 与 `dial` 的 host 相同）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// 用户填的那份（`Endpoint` 派生自它，审计对照用）。
+    pub target: String,
+    /// 实际拨号串（可能是 `127.0.0.1:<local_port>`）。
+    pub dial: String,
+    /// 证书该认的名字。只有 `dial` 的 host 与 `target` 的 host 不同时才有值。
+    pub server_name: Option<String>,
+}
+
+impl Endpoint {
+    /// 无改写的直连：`dial == target`，不产生 `server_name`。
+    pub fn from_url(url: impl Into<String>) -> Self {
+        let url = url.into();
+        Self {
+            target: url.clone(),
+            dial: url,
+            server_name: None,
+        }
+    }
+
+    /// 隧道 / 代理改写后重建：保留原貌，按 host 变化决定证书名。
+    ///
+    /// 判据是 **host 变了才算改写**：`Direct` 分支返回同一串，此时
+    /// `server_name = None`（行为与 C4 之前完全一致）；只有真把 host 换成
+    /// `127.0.0.1` 的场景才把原 host 抬成证书名。
+    pub fn rewritten(url: &str, dial_url: &str) -> Self {
+        let original_host = crate::url_params::parse_host_port_from_url(url)
+            .ok()
+            .map(|(h, _)| h);
+        let dial_host = crate::url_params::parse_host_port_from_url(dial_url)
+            .ok()
+            .map(|(h, _)| h);
+        let server_name = match (original_host, dial_host) {
+            (Some(orig), Some(dial)) if orig != dial => Some(orig),
+            _ => None,
+        };
+        Self {
+            target: url.to_string(),
+            dial: dial_url.to_string(),
+            server_name,
+        }
+    }
+
+    /// 证书校验该用的名字：显式覆盖优先，否则取 `dial` 的 host。
+    pub fn verify_name(&self) -> Option<String> {
+        if let Some(name) = self.server_name.as_ref() {
+            return Some(name.clone());
+        }
+        crate::url_params::parse_host_port_from_url(&self.dial)
+            .ok()
+            .map(|(h, _)| h)
+    }
+}
+
 /// 结构化 TLS 请求：URL 表达不了的那部分 TLS 配置。
 ///
 /// 为什么需要：连接串只能表达「要不要加密」（`ssl-mode` / `sslmode` / `require_ssl`），
