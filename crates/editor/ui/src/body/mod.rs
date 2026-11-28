@@ -5,47 +5,94 @@
 // （命令入口）的事。`EditorBody` 只回答"正文怎么长出来"。
 
 pub mod decorations;
+pub mod fold;
 pub mod highlight;
+pub mod inlay;
 
 pub use decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, OutOfOrder, ORDER,
 };
+pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{
     plan_spans, sql_spans, Dialect, LexHighlighter, Span, TokenClass, HIGHLIGHT_MAX_BYTES,
 };
+pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
 
 use std::rc::Rc;
 
-use editor_model::lang::HighlightPlan;
-use gpui_kit::base::input::InputHighlighter;
-use gpui_kit::component::input::{Editor, EditorState};
+use editor_model::fold::FoldPlan;
+use editor_model::lang::{HighlightPlan, LangProfile};
+use gpui_kit::base::input::{FoldRange, InputEdit, InputHighlighter};
+use gpui_kit::component::input::{Editor, EditorState, Rope};
 use gpui_kit::*;
+
+/// 正文高亮器：词法着色 + 折叠候选，两个内核接缝合成一个（内核只认一个 `InputHighlighter`）
+struct BodyHighlighter {
+    lex: LexHighlighter,
+    fold: FoldPlan,
+}
+
+impl InputHighlighter for BodyHighlighter {
+    fn language(&self) -> SharedString {
+        self.lex.language()
+    }
+
+    fn update(
+        &mut self,
+        edit: Option<InputEdit>,
+        text: &Rope,
+        folding: bool,
+        window: &mut Window,
+        cx: &mut Context<EditorState>,
+    ) {
+        self.lex.update(edit, text, folding, window, cx);
+    }
+
+    fn styles(
+        &self,
+        range: &std::ops::Range<usize>,
+        resolver: &dyn gpui_kit::base::input::HighlightStyleResolver,
+    ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+        self.lex.styles(range, resolver)
+    }
+
+    fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
+        fold::ranges(&text.to_string(), self.fold)
+    }
+}
 
 /// 正文：一个文档一个（与 `EditorPanel` 一一对应）
 pub struct EditorBody {
     state: Entity<EditorState>,
-    plan: HighlightPlan,
+    profile: &'static LangProfile,
+    inlay: Vec<InlayHint>,
 }
 
 impl EditorBody {
-    /// 建正文：内核先到位（文本 + 只读位），再装着色器，最后刷一次（内核只在文本变更时
+    /// 建正文：内核先到位（文本 + 只读位），再装着色/折叠，最后刷一次（内核只在文本变更时
     /// 拉高亮，新文档没有变更事件，不刷就会一直不上色）
     pub fn new(
         text: impl Into<String>,
-        plan: HighlightPlan,
+        profile: &'static LangProfile,
         read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let text = text.into();
+        let needs_highlighter = !profile.highlight.is_none() || !profile.fold.is_none();
+        let plan = profile.highlight;
+        let fold = profile.fold;
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
             state.set_value(text, window, cx);
             state.set_readonly(read_only, cx);
-            if !plan.is_none() {
+            if needs_highlighter {
                 state.set_highlighter_factory(
                     Rc::new(move |_language: &str| {
-                        Some(Box::new(LexHighlighter::new(plan)) as Box<dyn InputHighlighter>)
+                        Some(Box::new(BodyHighlighter {
+                            lex: LexHighlighter::new(plan),
+                            fold,
+                        }) as Box<dyn InputHighlighter>)
                     }),
                     cx,
                 );
@@ -53,7 +100,7 @@ impl EditorBody {
             }
             state
         });
-        Self { state, plan }
+        Self { state, profile, inlay: Vec::new() }
     }
 
     pub fn state(&self) -> &Entity<EditorState> {
@@ -61,7 +108,11 @@ impl EditorBody {
     }
 
     pub fn plan(&self) -> HighlightPlan {
-        self.plan
+        self.profile.highlight
+    }
+
+    pub fn fold_plan(&self) -> FoldPlan {
+        self.profile.fold
     }
 
     /// 当前文本（权威读口，供 panel 的脏点比较与执行取代码）
@@ -78,6 +129,24 @@ impl EditorBody {
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| state.set_readonly(read_only, cx));
+    }
+
+    /// 换一批虚文本提示（inlay 的内容来自 panel/services，本层只负责排序与装配）
+    pub fn set_inlay(&mut self, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        self.inlay = inlay::normalize(hints);
+        cx.notify();
+    }
+
+    pub fn inlay(&self) -> &[InlayHint] {
+        &self.inlay
+    }
+
+    /// 当前装饰集合（按固定层序重算一遍；后面 M4-4/M4-6 接上诊断与脏区时在此追加）
+    pub fn decorations(&self) -> Decorations {
+        let mut decorations = Decorations::new();
+        // 层序从最底层开始：只有 Inlay 时直接追加即可；将来接诊断要在 Inlay 之后
+        let _ = inlay::apply(&mut decorations, &self.inlay);
+        decorations
     }
 }
 
