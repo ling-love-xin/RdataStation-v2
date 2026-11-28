@@ -113,6 +113,17 @@ pub trait EditorGateway {
 
 七口已齐，但**「装配 `Ports` + `main.rs` 注入」仍是 b3 余下 A / D / B / tests 的前置**（本轮未做，`WorkbenchView::shared()` 读口也还没有）。
 
+**b3 已推进的两批（2026-11-28）**：
+
+| 批 | commit | 内容 | 留下的 |
+| --- | --- | --- | --- |
+| A 类第一批 | `ae998cdf` | `OpenInEditorRequest.read_only: bool`（旧 `ReadOnly` 连接维工作台从未消费）+ `DocumentId` 6 处改取 `workbench_shell::model::DocumentId`（同一 `rds-ids` 类型）；src 旧引用 95 → 83 | 余下 6 处 `EditorShared` / 4 个 `Request` 类型 / `ResultEntry` / `EditorMode` 全挂在未落的新数据面与结果通道上 |
+| B 类前置 | `a51b59e3` | `editor_ui/panel/dock.rs`：`EditorView` 实现 base/皮肤两层 `Panel`（`panel_name = "editor"`、`set_active` 交焦点给正文、`tab_name` 取标题、`tab_prefix` 脏点槽、`zoom_control = Both`、`inner_padding = false`）；接缝增第九方法 `mount(key, area, window, cx)`；`AppEditorGateway::mount` = `panel_handle` + `add_panel_view(Center)` | 工作台 `show_document` 尚未改用 `mount`（要等 D 类把 open 路径切到 gateway）；`on_removed` 不关文档（会话持久化未落） |
+
+`mount` 为什么必须存在：`DockArea` 注册要 `PanelHandle`，而把 `Entity<EditorView>` 包成 handle 需要面板具体类型，工作台按门禁 ② 之四认不得；八方法里的 `panel()` 只能给内容元素，挂不出真 tab。
+
+**B 类余下（§4 第 1 条的一半已答）**：`HistoryView` 与三个命令监听仍无对应物；面板挂载这一跳代码已通、`cargo check -p rds-app --tests` exit 0（**运行时测试未跑**：宿主 commit 29.6/31.8 GB 时 rustc mmap 大 rlib 报 `os error 1455`，见台账），缺的是调用方（D 类切换 `show_document` / `restore_sessions`）。
+
 **未决（原第 2 条作废，换成真问题）**：`editor_exec_real.rs` 这类"真库执行回归"在新栈里归谁——① 新执行通道落地后改写成走 `EditorGateway` + 新结果通道（保覆盖，成本高）；② 随旧 crate 一起退役，真库覆盖记入 M7 待补清单（成本低，覆盖缺口要写进台账）。
 
 ## 4. 仍未决（写进台账，不在这里猜）
@@ -130,4 +141,5 @@ pub trait EditorGateway {
 - （b2）`cargo test -p rds-app -j 1 --offline`：9 + 15 + 6 + 6 passed；`cargo test -p rds-workbench --lib --offline -j 1`：234 passed。
 - （b3 C 类第一批）`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 6 + 9 + 6 passed**（新增 `editor_ports` 套 9 条）；`cargo test -p rds-editor-services -j 1 --offline -- --test-threads=1`：**191 passed / 22 套**；反证：`dialect_of` 兜底改成 `Some("ansi")` → 方言那条单红，还原后 9 passed。
 - （b3 C 类第二批）`cargo test -p rds-app -j 1 --offline`：**9 + 16 + 6 + 17 + 6 passed**（`editor_ports` 9 → 17）；反证：去掉 `filter(|spec| spec.ready)` → 内核那条单红（16 / 1 failed），还原后 17 passed。
-- `pwsh -NoProfile -File tools/editor-gates.ps1`：8/8 PASS（155 文件）。
+- （b3 B 类前置）`cargo check -p rds-app --tests --offline -j 1`：**exit 0**（含接缝与 app 两侧新增测试代码的类型检查）；`cargo test -p rds-app --test editor_gateway` 与 `cargo test -p rds-workbench --lib editor_seam`：**未通过环境关**——rustc mmap 大 rlib 报 `os error 1455 页面文件太小` / `memory allocation failed`（宿主 commit 29.6 GB / 上限 31.8 GB，`D:\pagefile.sys` 16 GB 手动固定），三次重试均在同一阶段失败，未产出 `test result`。待环境恢复后补跑。
+- `pwsh -NoProfile -File tools/editor-gates.ps1`：8/8 PASS（b1/b2/C 类时为 155 文件；B 类前置新增 `dock.rs` 后 **156 文件**，同样 8/8）。
