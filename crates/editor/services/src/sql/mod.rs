@@ -6,11 +6,13 @@
 // `completion` 回答"按键那一刻，内存里有没有一份可交付的目录"（以及之后怎么重载）；
 // `format` 回答"格式化/转译要动哪一段、哪几条没动、光标去哪"；
 // `scope` 回答"这次执行到底该提交哪一段"（选区 / 光标所在语句 / 整篇）；
-// `rewrite` 回答"按条件重查该下发哪条语句"（原查询 + WHERE / ORDER BY 的改写与 LIMIT 摘除）。
+// `rewrite` 回答"按条件重查该下发哪条语句"（原查询 + WHERE / ORDER BY 的改写与 LIMIT 摘除）；
+// `diagnostics` 回答"这份文本现在该报哪几条诊断"（词法三族 + 语义两族，只产出数据）。
 // 依赖方向：本目录只依赖 `editor_model` 与引擎 / 外部能力 crate，不碰 GPUI、不碰 runtime。
 
 pub mod channel;
 pub mod completion;
+pub mod diagnostics;
 pub mod executor;
 pub mod federation;
 pub mod format;
