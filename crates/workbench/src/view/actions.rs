@@ -45,10 +45,14 @@ impl WorkbenchView {
     ) {
         // 「项目」页里有两块宿主注入内容（列表 + 当前项目设置），都读同一份快照 /
         // 名册：直接跳进来时先取一次快照（事件路径，render 不读盘）。
+        //
+        // 走异步版：`load_settings_snapshot` 里是名册查询 + 逐项目锁探测 + 版本台账 +
+        // `.RSmeta` 遍历，全同步；压在点击上时项目一多（或名册里躺着失效网络盘）就成了
+        // 「点了没反应」。窗口先照常开出来（未取到的位置渲染成「—」），数据到了再重绘。
         if section == Some("projects")
             && let Some(host) = &self.project_host
         {
-            project::ui::load_settings_snapshot(host, cx);
+            project::ui::load_settings_snapshot_async(host, cx);
         }
         // 存活检测 + 切节：窗口与页面实体都活着 → 只切节并返回；
         // 任一已死（窗口关掉后实体随之释放）→ 清句柄走重建。

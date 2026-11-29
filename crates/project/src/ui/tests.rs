@@ -28,7 +28,8 @@ use super::{
     SettingsSnapshot, StatusFilter, act_open_hub, act_switch, advance_pending, build_project_menu,
     cancel_version_delete, card_description, card_menu_entries, confirm_delete,
     confirm_version_delete, create_version_action, default_connection_label, do_close, folder_hint,
-    is_current_project, item_write_locked, load_settings_snapshot, location_hint, memo_hint,
+    is_current_project, item_write_locked, load_settings_snapshot, load_settings_snapshot_async,
+    location_hint, memo_hint,
     meta_line, meta_tree_rows, more_menu, open_create_dialog, open_delete_dialog,
     open_folder_dialog, open_lock_busy_dialog, parse_search, pick_directory, prepare_unsaved,
     project_card, project_menu_entries, render_current_settings, render_picker, request_close,
@@ -891,6 +892,92 @@ fn settings_meta_tree_comes_from_snapshot(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.update(|_, cx| render_current_settings(&host, &inputs, cx).is_some()));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 异步取快照：**点击这一刻不等 I/O**，结果稍后回投到状态里（点「项目中心…」不再卡）。
+#[gpui_kit::test]
+fn settings_snapshot_applies_from_background(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = Rc::new(Recorder::default());
+    let host = test_host(&rec);
+    let root = temp_root("settings-async");
+    let meta = root.join(crate::service::RS_META_DIR_NAME);
+    let _ = std::fs::remove_dir_all(&meta);
+    std::fs::create_dir_all(&meta).expect("建 .RSmeta");
+    std::fs::write(meta.join("project.db"), b"meta").expect("写 project.db");
+    host.set_current(Some(OpenProject::new(root.clone(), "异步结构树项目")));
+    let (host, _inputs, cx) = open_harness(cx, host);
+
+    cx.update(|_, cx| load_settings_snapshot_async(&host, cx));
+    // 事件回调返回时快照还是「未取」：同步版在这里就已经把四步 I/O 跑完了。
+    assert!(
+        !host.state.borrow().settings.loaded,
+        "异步版不该在点击回调里把 I/O 跑完"
+    );
+
+    // 后台算完 → 回投主线程。给足 1 s（临时目录，正常是毫秒级）。
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if host.state.borrow().settings.loaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    {
+        let state = host.state.borrow();
+        assert!(state.settings.loaded, "后台结果应回投到状态");
+        let names: Vec<&str> = state
+            .settings
+            .meta_rows
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&"project.db"),
+            "回投的结构树应来自磁盘，实际：{names:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 回投时根已换：这份结果必须丢弃，不能把上一个项目的磁盘结构画到新项目上。
+#[gpui_kit::test]
+fn settings_snapshot_drops_result_for_stale_root(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let rec = Rc::new(Recorder::default());
+    let host = test_host(&rec);
+    let root_a = temp_root("settings-stale-a");
+    let root_b = temp_root("settings-stale-b");
+    // A 有 `.RSmeta`，B 没有：靠结构树就能分辨结果属于谁。
+    let meta_a = root_a.join(crate::service::RS_META_DIR_NAME);
+    let _ = std::fs::remove_dir_all(&meta_a);
+    std::fs::create_dir_all(&meta_a).expect("建 A 的 .RSmeta");
+    std::fs::write(meta_a.join("from-a.db"), b"meta").expect("写 from-a.db");
+    host.set_current(Some(OpenProject::new(root_a.clone(), "A")));
+    let (host, _inputs, cx) = open_harness(cx, host);
+
+    cx.update(|_, cx| load_settings_snapshot_async(&host, cx));
+    // 等 I/O 跑完之前把会话换成 B（模拟用户在等待期间切了项目）。
+    host.set_current(Some(OpenProject::new(root_b.clone(), "B")));
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if host.state.borrow().settings.loaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let state = host.state.borrow();
+    assert!(
+        !state
+            .settings
+            .meta_rows
+            .iter()
+            .any(|r| r.name == "from-a.db"),
+        "根已换成 B，A 的结构树不该落进快照"
+    );
+    drop(state);
+    let _ = std::fs::remove_dir_all(&root_a);
+    let _ = std::fs::remove_dir_all(&root_b);
 }
 
 // ==================== A1：默认连接（U3） ====================

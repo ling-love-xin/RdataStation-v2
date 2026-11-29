@@ -931,7 +931,8 @@ pub(super) fn attach_project_menu_handler(
                     .description
                     .update(app, |s, cx| s.set_value(description, window, cx));
                 // 设置页要显示磁盘结构树与描述：在事件路径取快照（render 不做 I/O）。
-                load_settings_snapshot(&host, app);
+                // 走异步版：这一路的 I/O 不能压在点击上，否则点开就卡住几秒。
+                load_settings_snapshot_async(&host, app);
                 act_open_hub(&host, window, app)
             })
         }

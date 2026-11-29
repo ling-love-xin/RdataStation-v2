@@ -472,7 +472,7 @@ pub fn save_project_info(
     }
     // 名册改名 / 描述变更后刷新列表与卡片，并更新设置面板快照（概览要显示新描述）。
     refresh_picker(host, cx);
-    load_settings_snapshot(host, cx);
+    load_settings_snapshot_async(host, cx);
 }
 
 /// 归档 / 取消归档当前项目。
