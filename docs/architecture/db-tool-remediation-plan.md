@@ -507,3 +507,26 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 **测试快照（第三轮合并后）**：`rds-plugin` **296** / `rds-engine` **398** /
 `rds-workbench` **270** / `rds-connection` **162**；`rds-result-panel` **531** 冻结未动；
 `cargo check -p rds-app --bin rds-app` 干净。`main` 领先 `origin/main` **118** 个 commit（从未 push）。
+
+**续作（2026-11-29 第四轮，两条"仓里有设施、链路无证据"）**
+
+第三轮把审计的消费端补齐；这一轮补的是**行为证据**：两个能力都早已实现，
+但没有任何一条用例能证明它在真实边界上成立。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| `83c7d495` | **引用制的真进程端到端**：C2b-2 的 strip 只有单元测试的嘴——仓内没有任何插件声明过 `credentials = "ref"`。靶子新增 `Fixture::session_seen`（`session.open` 成功后原样存收到的 `params`），并提供 `select fixture.session` 把该串塞进一行数据的 `name` 列（引擎 `QueryResult` 不带 `notices`，只能靠真实数据带回观测值）。用例把双轨现场摆全：配置里既有 `password` 又有 `auth_ref`、`url_override` 口令带裸 `@`；断言插件进程收到的参数**无 `password` 字段、无 `p@ss`、有 `auth_ref`** | `rds-plugin --tests` 全绿（lib 296 + 集成 5/8/7/6/2/3/**5**）；反向验证（摘掉 `obj.remove("password")` → 真红并报出 `"password":"p"`，同时确认 raw-`@` 被剥成 `postgres://u@127.0.0.1:15432/demo`） |
+| `68d6dbe7` | **代理隧道复用池**：此前每条连接各建一个 accept 循环与本地端口（同库两窗口 = 两端口 + 两份桥接），SSH 侧早有弱引用池、代理侧一直是例外。新增 `ProxyShareKey`（代理配置含认证 + 目标 + socks + `connect_override` + `wrap_ssl` 全部进 key；刻意不实现 `Debug`，避免口令经 `{:?}` 进日志）、`TunnelPool::proxies` 第二张弱引用表、`acquire_proxy` / `proxy_count`；`ShareSlot` 的 key 改 `ShareKey::{Ssh, Proxy}`，登记/摘除同一套"只摘自己那条"；`proxy_tunnel_lease` 池命中即复用并发 `proxy.reused`；`proxy.closed` 语义随之收紧为"最后一个持有者释放"；`reap_idle` 一并扫代理表，`ReapStats.proxies` + `pool.reaped` 带 `proxies=` | `rds-connection --lib` 162 → **163**（`proxy_tunnels_are_shared_by_proxy_and_target`：同端口 / ref_count=2 / 最后释放自清 / 不同目标另开一条）；`tunnel_audit_events_have_stable_shape` 补 `proxy.reused` 与 `proxies=2`；反向验证（`acquire_proxy` 恒 `None` → 真红 `3679 vs 3680`） |
+| `10e447fd` | 回收审计的消费端同步（engine `reap_tunnels_forever` 带上 `stats.proxies`），否则"代理条目被回收却一条审计都不发" | `cargo check -p rds-app --bin rds-app` 干净 |
+
+**同轮补记（未单列）**
+
+- 引用制这条仍是"真实进程 + 靶子驱动"，不是真机数据库（靶子不解 `auth_ref`，
+  它只负责证明线路上没有明文）。"插件侧某个真驱动改成 `ref` 并连真库"仍待做。
+- 代理复用不覆盖链式跳（`process_chain` 无池、且 `connect_override` 每链各异），
+  与既有"链式不共享"口径一致。
+
+**测试快照（第四轮合并后）**：`rds-plugin` **296**（集成 `factory_real_process` 4 → **5**）/
+`rds-engine` **398** / `rds-connection` **163** / `rds-workbench` **270**；
+`rds-result-panel` **531** 冻结未动；`cargo check -p rds-app --bin rds-app` 干净。
+`main` 领先 `origin/main` **123** 个 commit（从未 push）。
