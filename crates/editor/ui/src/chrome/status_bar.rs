@@ -5,6 +5,7 @@
 // 选区数、诊断摘要），本层不持有面板状态、不读 store、不查注册表——换来状态栏可在单测里
 // 逐条钉文案，且"同一状态只出一种文案"。
 
+use editor_model::channel::ExecChannel;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 
@@ -54,6 +55,8 @@ pub struct Input<'a> {
     pub shape: Shape,
     /// 会话绑定的执行器种类（`None` = 未绑定）
     pub exec: Option<BackendKind>,
+    /// 执行通道（源库 / 本地加速 / 联邦；`None` = 未绑定执行器，不提通道）
+    pub channel: Option<ExecChannel>,
     /// 语言服务状态标签（`None` = 语言服务关闭）
     pub lsp: Option<&'a str>,
     /// 语言服务是否就绪（决定语言服务标签的色调）
@@ -150,6 +153,15 @@ pub fn build(input: &Input) -> StatusBarModel {
             text: backend_label(kind).to_string(),
             tone: Tone::Normal,
         }),
+    }
+    if let Some(channel) = input.channel {
+        // 通道与执行器并列显示：同一句话里"在哪跑"和"跑什么引擎"是两件事，
+        // 而通道会改变写语句能不能过（`write_refusal_reason`），不能只藏在菜单里
+        segments.push(Segment {
+            slot: Slot::Center,
+            text: channel.label().to_string(),
+            tone: Tone::Normal,
+        });
     }
     if let Some(label) = input.lsp {
         segments.push(Segment {

@@ -21,6 +21,7 @@ pub use view::{CommandSink, EditorView, HostCommand, Landing};
 
 use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::DocumentId;
+use editor_model::channel::ExecChannel;
 use editor_model::session::BackendKind;
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
@@ -69,11 +70,13 @@ impl DocView {
     }
 }
 
-/// 会话绑定的只读快照：用哪个执行器、它的显示名（权威在 `SessionStore`）
+/// 会话绑定的只读快照：用哪个执行器、它的显示名、走哪条执行通道（权威在 `SessionStore`）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionView {
     backend: Option<BackendKind>,
     label: String,
+    /// 执行通道：决定语句在哪跑、能不能写源库（`Source` 以外只读）
+    channel: ExecChannel,
 }
 
 impl SessionView {
@@ -81,6 +84,7 @@ impl SessionView {
         Self {
             backend: Some(backend),
             label: label.into(),
+            channel: ExecChannel::Source,
         }
     }
 
@@ -89,7 +93,17 @@ impl SessionView {
         Self {
             backend: None,
             label: "只读".to_string(),
+            channel: ExecChannel::Source,
         }
+    }
+
+    /// 换执行通道（源库 / 本地加速 / 联邦）
+    ///
+    /// 通道是执行语义而不是显示偏好：`Source` 以外不允许写源库对象，
+    /// 所以它跟着会话绑定走、由宿主在切换成功后回写，ui 不自己改。
+    pub fn with_channel(mut self, channel: ExecChannel) -> Self {
+        self.channel = channel;
+        self
     }
 
     pub fn backend(&self) -> Option<BackendKind> {
@@ -98,6 +112,10 @@ impl SessionView {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    pub fn channel(&self) -> ExecChannel {
+        self.channel
     }
 }
 
@@ -182,6 +200,12 @@ impl EditorPanel {
 
     pub fn session(&self) -> &SessionView {
         &self.session
+    }
+
+    /// 宿主切换执行通道成功后回写（ui 不自己决定通道：切换要重装配执行目标与连接，
+    /// 那是宿主的事；面板只负责把当前通道说清楚）
+    pub fn set_channel(&mut self, channel: ExecChannel) {
+        self.session.channel = channel;
     }
 
     pub fn state(&self) -> &PanelState {

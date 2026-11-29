@@ -191,6 +191,14 @@ impl EditorView {
         self.body.read(cx).indent()
     }
 
+    /// 执行通道回写（宿主切换成功后调：切换要重装配执行目标与连接，是宿主的事）
+    ///
+    /// 面板只负责把当前通道说清楚——状态栏显示、会话落盘都从这一份读。
+    pub fn set_channel(&mut self, channel: editor_model::channel::ExecChannel, cx: &mut Context<Self>) {
+        self.panel.set_channel(channel);
+        cx.notify();
+    }
+
     /// 把活动文档跳到第 `line` 行第 `column` 列（**0 起**）——搜索命中 / 草稿书签 / 跳行命令共用。
     ///
     /// 定位与滚动全在内核（`EditorBody::reveal`）。首帧之前内核还没有布局，滚动会落空：
@@ -486,6 +494,11 @@ impl EditorView {
             read_only: self.panel.read_only(),
             shape: spec.shape,
             exec: self.panel.session().backend(),
+            channel: self
+                .panel
+                .session()
+                .backend()
+                .map(|_| self.panel.session().channel()),
             lsp: self.panel.lsp_enabled().then_some("语言服务"),
             lsp_ready: self.panel.lsp_active(),
             cursor: Some(CursorSpot {

@@ -796,3 +796,29 @@ fn a_snapshot_restores_indent_but_a_missing_column_keeps_the_current_one(cx: &mu
         assert_eq!(view.read(cx).indent(cx).tab_size(), 4, "「没存过」不等于「存过默认值」：不得被重置");
     });
 }
+
+/// 通道承载（N5-4b-2）：状态栏必须点名当前通道，宿主切换后立刻跟着变。
+#[gpui_kit::test]
+fn status_bar_names_the_execution_channel_and_follows_a_switch(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+    });
+
+    let center = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_window, cx| {
+            view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default()
+        })
+    };
+
+    let text = center(&mut cx);
+    assert!(text.contains("源库"), "状态栏必须点名当前通道：{text}");
+    assert!(!text.contains("联邦"), "没切之前不得显示联邦：{text}");
+
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_channel(ExecChannel::Federated, cx));
+    });
+    let text = center(&mut cx);
+    assert!(text.contains("联邦"), "切换后必须立刻显示联邦：{text}");
+    assert!(!text.contains("源库"), "旧通道不得留在状态栏：{text}");
+}
