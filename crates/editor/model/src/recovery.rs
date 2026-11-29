@@ -3,7 +3,7 @@
 // 的字符串列 ↔ 本结构归 `crates/app` 的会话端口）。
 //
 // 收什么（文档事实）：路径 / 规格（形态 + 语言）/ 内容 / 光标 / 选区 / 连接绑定 / 执行通道 /
-// schema 绑定 / 缩进宽度与制表符。
+// schema 绑定 / 缩进宽度与制表符 / 工具栏布局（编码串，见 `toolbar::ToolbarLayout`）。
 // 不收什么：结果集的展示偏好（列序 / 列宽 / 隐藏 / 冻结 / 分栏高度 / 筛选存档）。那属于结果集
 // 模块，随该模块整体调整时再接（用户 2026-11-29 口径：结果集细节暂不处理）。
 //
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::channel::ExecChannel;
 use crate::spec::DocSpec;
+use crate::toolbar::ToolbarLayout;
 
 /// 缩进宽度默认值（与内核 tab 宽度、旧会话口径同值）
 pub const DEFAULT_TAB_SIZE: usize = 2;
@@ -45,6 +46,9 @@ pub struct SavedDoc {
     pub tab_size: Option<usize>,
     /// 缩进是否制表符；`None` = 旧会话没存过（恢复时不覆盖当前）
     pub hard_tabs: Option<bool>,
+    /// 工具栏布局的编码串（[`ToolbarLayout::encode`] 的形态，与旧库同格式）；`None` = 旧会话
+    /// 没存过（恢复时保持默认布局）。存编码串而不是结构体：落盘列是 TEXT，且旧会话能直接解码
+    pub toolbar: Option<String>,
 }
 
 impl SavedDoc {
@@ -65,10 +69,11 @@ impl SavedDoc {
     /// 这份快照值得落库 / 值得恢复吗
     ///
     /// 判据对齐旧 `worth_saving`（**去掉结果集存档那一项**）：内容非空白 / 光标不在 0 / 有选区 /
-    /// 绑了 schema / 缩进显式非默认（宽 ≠ 默认 或 制表符）。未命名文档恒为 `false`。
+    /// 绑了 schema / 缩进显式非默认（宽 ≠ 默认 或 制表符）/ 工具栏布局 ≠ 默认布局。未命名文档恒
+    /// 为 `false`。
     ///
-    /// 已知缺口：旧判据还有"工具栏布局 ≠ 默认布局"一项——新栈工具栏布局类型尚未迁入，本结构
-    /// 没有该字段；等它迁入时补字段与这一项（记在台账偏离记录，不假装已覆盖）。
+    /// 工具栏那一项按**编码串**比较：`None` = 旧会话没这列，不算"改过"；只有显式非默认才算
+    /// （用户花时间排的布局重启后不该丢）。
     pub fn worth_saving(&self) -> bool {
         if self.path.is_none() {
             return false;
@@ -79,6 +84,10 @@ impl SavedDoc {
             || self.schema.is_some()
             || self.tab_size.is_some_and(|size| size != DEFAULT_TAB_SIZE)
             || self.hard_tabs == Some(true)
+            || self
+                .toolbar
+                .as_deref()
+                .is_some_and(|code| code != ToolbarLayout::default_layout().encode())
     }
 
     /// 按**当前**文本长度钳制偏移（会话内容可能已被外部改短）

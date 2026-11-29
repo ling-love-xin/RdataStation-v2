@@ -6,6 +6,7 @@ use rds_editor_model::channel::ExecChannel;
 use rds_editor_model::ids::LangId;
 use rds_editor_model::recovery::SavedDoc;
 use rds_editor_model::spec::DocSpec;
+use rds_editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 
 fn doc(path: Option<&str>) -> SavedDoc {
     SavedDoc {
@@ -20,6 +21,7 @@ fn doc(path: Option<&str>) -> SavedDoc {
         schema: None,
         tab_size: None,
         hard_tabs: None,
+        toolbar: None,
     }
 }
 
@@ -75,6 +77,20 @@ fn every_documented_reason_alone_keeps_the_snapshot() {
         !plain_defaults.worth_saving(),
         "缩进等于默认值不构成落库理由"
     );
+
+    // 工具栏布局同理：只有显式非默认才算"用户花时间排过"
+    let mut default_toolbar = doc(Some("D:/proj/a.sql"));
+    default_toolbar.toolbar = Some(ToolbarLayout::default_layout().encode());
+    assert!(
+        !default_toolbar.worth_saving(),
+        "工具栏等于出厂布局不构成落库理由"
+    );
+
+    let mut custom_toolbar = doc(Some("D:/proj/a.sql"));
+    let mut layout = ToolbarLayout::default_layout();
+    assert!(layout.set_visible(ToolbarItemId::ExecBatch, true));
+    custom_toolbar.toolbar = Some(layout.encode());
+    assert!(custom_toolbar.worth_saving(), "排过的工具栏必须落库");
 }
 
 /// 恢复时偏移一律钳到当前文本长度：两端各自钳，不交换

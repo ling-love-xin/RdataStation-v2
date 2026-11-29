@@ -81,6 +81,8 @@ pub fn saved_from_row(row: EditorContext) -> SavedDoc {
         schema: (!row.schema.is_empty()).then_some(row.schema),
         tab_size: Some(row.tab_size),
         hard_tabs: Some(row.hard_tabs),
+        // 工具栏布局存的是编码串（旧列同形）：空 ≠ 有布局，非空就原样交回，能否解码由使用方定
+        toolbar: (!row.toolbar.is_empty()).then(|| row.toolbar.clone()),
     }
 }
 
@@ -98,8 +100,8 @@ pub fn row_from_saved(doc: &SavedDoc) -> EditorContext {
         cursor_position: doc.cursor,
         selection_start: doc.selection.map(|(start, _)| start),
         selection_end: doc.selection.map(|(_, end)| end),
-        // 工具栏布局：新栈布局类型尚未迁入，恒空（= 恢复用默认布局）。缺口记在台账。
-        toolbar: String::new(),
+        // 工具栏布局：编码串原样落（`None` = 没存过 → 空串，恢复侧按默认布局）
+        toolbar: doc.toolbar.clone().unwrap_or_default(),
         schema: doc.schema.clone().unwrap_or_default(),
         tab_size: doc.tab_size.unwrap_or(DEFAULT_TAB_SIZE),
         hard_tabs: doc.hard_tabs.unwrap_or(false),
