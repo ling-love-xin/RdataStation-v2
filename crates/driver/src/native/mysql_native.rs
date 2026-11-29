@@ -1312,6 +1312,47 @@ impl Database for MySqlNativeDatabase {
         Ok(detail.columns)
     }
 
+    /// 表的汇总事实：行数估计 + 索引个数（属性面板与导航行尾徽标消费）。
+    ///
+    /// `information_schema.TABLES.TABLE_ROWS` 对 InnoDB 是**估算**（可能为 0，或
+    /// 与真实行数相差一个数量级），所以只当估计用，不承诺精确；MyISAM 则精确。
+    /// 取不到（NULL / 行不存在）就回 `None`——上层回退到自己的计数，不把未知当 0。
+    async fn table_facts(
+        &self,
+        catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let schema = schema.unwrap_or(catalog);
+        let sql = "\
+            SELECT t.TABLE_ROWS, \
+                   (SELECT COUNT(DISTINCT s.INDEX_NAME) \
+                      FROM INFORMATION_SCHEMA.STATISTICS s \
+                     WHERE s.TABLE_SCHEMA = t.TABLE_SCHEMA \
+                       AND s.TABLE_NAME = t.TABLE_NAME) \
+              FROM INFORMATION_SCHEMA.TABLES t \
+             WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?";
+        let result = self
+            .query_with_params(
+                sql,
+                vec![
+                    Value::Text(schema.to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        // 空串 = 该列为 NULL（C8 真值贯穿），`parse` 失败自然落成 `None`。
+        Ok(Some(crate::TableFacts {
+            index_count: row[1].parse::<u32>().ok(),
+            row_count: row[0].parse::<u64>().ok(),
+        }))
+    }
+
     /// 列举索引 —— 导航树的「索引」分区与属性面板**共用这一条**。
     ///
     /// 此前本方法未覆写：`get_indexes` 虽然写了实现，但它内部调的正是
@@ -1323,8 +1364,7 @@ impl Database for MySqlNativeDatabase {
         catalog: &str,
         schema: Option<&str>,
         table: &str,
-    ) -> Result<Vec<IndexDetail>, CoreError> {
-        let schema = schema.unwrap_or(catalog);
+    ) -> Result<Vec<IndexDetail>, CoreError> {        let schema = schema.unwrap_or(catalog);
         let sql = "\
             SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, INDEX_TYPE \
               FROM INFORMATION_SCHEMA.STATISTICS \
@@ -1851,6 +1891,41 @@ mod tests {
 
         db.query("DROP PROCEDURE rds_ddl_probe.p_probe").await?;
         db.query("DROP DATABASE rds_ddl_probe").await?;
+        Ok(())
+    }
+
+    /// 属性面板要的「行数 + 索引个数」此前恒空（`table_facts` 未覆写 → 默认 `None`）。
+    /// 这里用 MyISAM 表验证：它的 `TABLE_ROWS` 是**精确**的（InnoDB 是估算，
+    /// 不能用来断言具体数字）。同时钉住「查不到就 `None`」，别把未知当 0。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn table_facts_reads_the_real_catalog() -> Result<(), CoreError> {
+        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_facts_probe").await?;
+        db.query("CREATE DATABASE rds_facts_probe").await?;
+        db.query(
+            "CREATE TABLE rds_facts_probe.t (a INT, b INT, KEY i_a (a)) ENGINE=MyISAM",
+        )
+        .await?;
+        db.query("INSERT INTO rds_facts_probe.t VALUES (1,2),(3,4),(5,6)")
+            .await?;
+
+        let facts = db
+            .table_facts("rds_facts_probe", None, "t")
+            .await?
+            .expect("存在的表必须给出事实");
+        assert_eq!(facts.row_count, Some(3), "MyISAM 的 TABLE_ROWS 是精确值");
+        assert_eq!(facts.index_count, Some(1), "一个二级索引，主键不单列");
+
+        // 表不存在 → None（不是 0）
+        assert!(
+            db.table_facts("rds_facts_probe", None, "nope").await?.is_none(),
+            "查不到的表不能编一个 0 出来"
+        );
+
+        db.query("DROP DATABASE rds_facts_probe").await?;
         Ok(())
     }
 
