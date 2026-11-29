@@ -238,13 +238,15 @@ impl HostApiProvider for DefaultHostProvider {
     fn storage_get(&mut self, params: &StorageGetParams) -> Result<StorageGetResult, HostApiError> {
         self.store.get(
             &params.key,
-            params.namespace.as_deref().unwrap_or(&self.plugin_id),
+            namespace_or_default(params.namespace.as_deref(), &self.plugin_id),
         )
     }
 
     fn storage_set(&mut self, params: &StorageSetParams) -> Result<(), HostApiError> {
-        let namespace = params.namespace.as_deref().unwrap_or(&self.plugin_id);
-        self.store
+        let namespace = namespace_or_default(params.namespace.as_deref(), &self.plugin_id);
+        // `bytes` 由落盘处返回（与磁盘文件大小同一份数字）；值本身不进审计。
+        let bytes = self
+            .store
             .set(&params.key, &params.value, namespace, params.ttl_secs)?;
         // 审计只记「写了多大」，**不记值**：值里可能是令牌或用户数据；
         // 磁盘被写满时这条是唯一能定位到是哪个插件哪个键的证据。
@@ -253,7 +255,7 @@ impl HostApiProvider for DefaultHostProvider {
             plugin = %self.plugin_id,
             namespace = %namespace,
             key = %params.key,
-            bytes = serde_json::to_vec(&params.value).map(|v| v.len()).unwrap_or(0),
+            bytes,
             ttl_secs = params.ttl_secs.unwrap_or(0),
             "插件写入宿主存储（host.storage.set）"
         );
@@ -438,6 +440,18 @@ pub const MAX_VALUE_BYTES: usize = 1 << 20;
 /// 临时文件名里的自增序号（进程号 + 序号 = 同一 key 的并发写不共用同一份 tmp）。
 static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// namespace 缺省 / 空白 → 插件 id。
+///
+/// 缺省是协议写明过的（"默认当前插件"）；空白串是**同一个意图的另一种写法**
+/// （插件从配置里读到空字符串就当默认用）。不归一的话，空白会落到 `is_safe_segment`
+/// 的"字符集不安全"分支，报一个和真实原因无关的错误。
+fn namespace_or_default<'a>(namespace: Option<&'a str>, plugin_id: &'a str) -> &'a str {
+    match namespace {
+        Some(ns) if !ns.trim().is_empty() => ns,
+        _ => plugin_id,
+    }
+}
+
 /// key / namespace 只允许安全字符：不拼进路径的文件名不能带分隔符与点段。
 fn is_safe_segment(s: &str) -> bool {
     !s.is_empty()
@@ -449,6 +463,13 @@ fn is_safe_segment(s: &str) -> bool {
 
 impl PluginKvStore {
     fn file_for(&self, key: &str, namespace: &str) -> Result<PathBuf, HostApiError> {
+        // 空 key 与"字符集不安全"是两回事：报同一个错会让插件去查编码问题，
+        // 而真实原因只是它没给键。
+        if key.trim().is_empty() {
+            return Err(HostApiError::Rejected {
+                detail: "storage key 不能为空".to_string(),
+            });
+        }
         if !is_safe_segment(key) || !is_safe_segment(namespace) {
             return Err(HostApiError::Rejected {
                 detail: format!("storage key/namespace 含不安全字符：key={key:?} ns={namespace:?}"),
@@ -498,7 +519,7 @@ impl PluginKvStore {
         value: &serde_json::Value,
         namespace: &str,
         ttl_secs: Option<u32>,
-    ) -> Result<(), HostApiError> {
+    ) -> Result<u64, HostApiError> {
         let path = self.file_for(key, namespace)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| HostApiError::Internal {
@@ -543,7 +564,10 @@ impl PluginKvStore {
         std::fs::rename(&tmp, &path).map_err(|e| HostApiError::Internal {
             detail: format!("storage 落盘失败（{}）：{e}", path.display()),
         })?;
-        Ok(())
+        // 返回落盘字节数：调用方（provider 的审计）不必再把同一个值序列化一遍。
+        // 1 MiB 上限下这是"多一次无谓序列化"，但审计里 `bytes` 与磁盘上文件的
+        // 大小必须是**同一份数字**，两个来源迟早会分叉。
+        Ok(body.len() as u64)
     }
 }
 
@@ -828,6 +852,51 @@ mod tests {
         assert_eq!(got.value, Some(json!({"n": 1})));
         // 落点确实在默认 namespace（= plugin_id）下
         assert!(dir.join("com.example.ext").join("k.json").exists());
+
+        // 空白 namespace 与缺省同义（插件把空字符串当默认是常见写法）
+        provider
+            .storage_set(&StorageSetParams {
+                key: "k2".into(),
+                value: json!({"n": 2}),
+                namespace: Some("   ".into()),
+                ttl_secs: None,
+            })
+            .unwrap();
+        assert!(dir.join("com.example.ext").join("k2.json").exists());
+        // Windows 会把「只有空格的路径段」规范化掉，`dir.join("   ").exists()` 会指向
+        // 父目录本身（恒真），所以这里数目录条数，而不是赌一个空格目录不存在。
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "base 下只该有 plugin_id 一个子目录"
+        );
+
+        // 空 key 报「不能为空」，不是「含不安全字符」（后者会把排查引到编码上）
+        let err = provider
+            .storage_set(&StorageSetParams {
+                key: "  ".into(),
+                value: json!(1),
+                namespace: None,
+                ttl_secs: None,
+            })
+            .unwrap_err();
+        match err {
+            HostApiError::Rejected { detail } => assert!(detail.contains("不能为空"), "{detail}"),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `set` 的返回值就是落盘字节数——审计里记 `bytes` 时不该再序列化第二次。
+    #[test]
+    fn storage_set_returns_the_bytes_it_wrote() {
+        let dir = tmp_dir("set_bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = store_in(&dir);
+        let value = json!({"token": "abc", "n": 42});
+        let bytes = store.set("k", &value, "ns", None).unwrap();
+        let on_disk = std::fs::metadata(dir.join("ns").join("k.json")).unwrap().len();
+        assert_eq!(bytes, on_disk, "审计 bytes 必须等于磁盘文件大小");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
