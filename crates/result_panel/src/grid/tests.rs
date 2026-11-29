@@ -3250,6 +3250,45 @@ fn mode_of_picks_most_frequent_value_and_breaks_ties_by_first_occurrence() {
     assert_eq!(mode_of(&[] as &[String]), None);
 }
 
+/// 【C8g】众数逐行判空：字符串 `'NULL'` 与真 NULL 同文本时必须分开计数。
+///
+/// 旧写法按文本分组、再拿该文本**首行**当整组的真值代表，于是两种值互相冒充：
+/// - 首行是真 NULL → 字符串 `'NULL'` 整组被丢掉（本例会错报 `x`）；
+/// - 首行是字符串 → 真 NULL 的计数并进字符串组（本例会错报 `NULL`）。
+#[test]
+fn mode_of_with_counts_the_null_text_and_the_real_null_separately() {
+    // ① 真 NULL 在前、字符串 'NULL' 在其后：字符串仍应可以成为众数。
+    let values = vec![
+        "NULL".to_string(),
+        "NULL".to_string(),
+        "x".to_string(),
+    ];
+    let flags = [true, false, false];
+    assert_eq!(
+        mode_of_with(&values, Some(&flags)).as_deref(),
+        Some("NULL"),
+        "字符串 'NULL' 与 x 各 1 次；首现更早的是字符串 'NULL'（真 NULL 不参赛）"
+    );
+
+    // ② 真 NULL 在尾部：它不能给字符串 'NULL' 加票（a 才是 2 次的真众数）。
+    let values = vec![
+        "NULL".to_string(),
+        "a".to_string(),
+        "a".to_string(),
+        "NULL".to_string(),
+    ];
+    let flags = [false, false, false, true];
+    assert_eq!(
+        mode_of_with(&values, Some(&flags)).as_deref(),
+        Some("a"),
+        "字符串 'NULL' 只有 1 次；真 NULL 不应被算进它的次数"
+    );
+
+    // ③ 全真 NULL → 没有众数；无真值档回退旧文本判据（"NULL" 视为空）。
+    assert_eq!(mode_of_with(&values[..], Some(&[true, true, true, true])), None);
+    assert_eq!(mode_of(&["NULL".to_string(), "NULL".to_string()]), None);
+}
+
 /// 【P2-1】隐藏到只剩 1 列就拒绝（全藏了表格没有内容）
 #[test]
 fn hiding_stops_before_the_last_column() {

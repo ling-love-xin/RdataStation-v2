@@ -298,17 +298,27 @@ pub fn mode_of(values: &[String]) -> Option<String> {
 
 /// 【C8d2】众数（真值档）：真 NULL 不是候选值；字符串 `"NULL"` 可以作为众数
 /// （旧文本判据会把「一列全是 'NULL' 字符串」判成没有众数）。
+///
+/// 【C8g】按**逐行真值**计数，不再「先按文本分组、再拿该文本的首行猜整组是不是空」。
+/// 旧写法 `values.iter().position(|cell| *cell == value)` 取首行当代表：一列里同时
+/// 有真 NULL 与字符串 `'NULL'` 时二者互相冒充——
+/// 首行是真 NULL → 字符串 `'NULL'` 被整体丢掉；首行是字符串 → 真 NULL 的计数被
+/// 并进字符串组（`mode` 的 count 与 tie-break 都会跟着错）。逐行判空后按文本计数
+/// 才是「同一个值」的准确口径，`None` 档仍回退文本判据（`"NULL"` 视为空）。
 pub fn mode_of_with(values: &[String], null_flags: Option<&[bool]>) -> Option<String> {
-    let mut best: Option<(String, usize)> = None;
-    for (value, count) in group_by_values(values) {
-        // 组键是值文本，无法区分同组的真 NULL / 字符串——只有 `values` 全是同一文本时
-        // 才可能混组；用首个代表格的真值判定（纯函数口径，调用方拿真值时按列传 flags 即可）
-        let index = values.iter().position(|cell| *cell == value);
-        let null = index.map_or(true, |index| is_null_at(null_flags, index, &value));
-        if null {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        if is_null_at(null_flags, index, value) {
             continue;
         }
-        // 严格大于才替换：并列时保留首现更早的那个（确定性口径）
+        match counts.iter_mut().find(|(seen, _)| seen == value) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((value.clone(), 1)),
+        }
+    }
+    // 严格大于才替换：并列时保留首现更早的那个（确定性口径）
+    let mut best: Option<(String, usize)> = None;
+    for (value, count) in counts {
         if best.as_ref().map_or(true, |(_, best_count)| count > *best_count) {
             best = Some((value, count));
         }
