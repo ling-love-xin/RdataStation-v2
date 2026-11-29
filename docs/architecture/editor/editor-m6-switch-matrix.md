@@ -123,19 +123,21 @@ N1–N4 已全落。**N5（用户入口切换）拆成四小刀前置 + 一刀�
 | N5-4b-1 ✅ | **缩进承载**：`EditorBody` 持 `IndentRules`（构造时显式 `spaces_2()` + `set_tab_size`）、`set_indent` 是视图态与内核的唯一同步点、`restore` 按 `Option` 语义落值，`EditorView::set_indent/indent(cx)` 暴露给宿主 | ui 178 / 17 套（panel_view 20）；app 214 不回归；反证一条（恒覆盖 → 「没存过不得被重置」红）；**断言缺口**：内核宽度无读口，只钉到视图层交接 |
 | N5-4b-2 ✅ | **通道承载**（显示在 ui、切换在宿主）：`status_bar::Input` 加 `channel`、中段接 `ExecChannel::label()`；`SessionView` 持 `channel`（默认 `Source` / `with_channel`），`EditorPanel::set_channel` / `EditorView::set_channel` 作宿主回写口 | ui 179 / 17 套（panel_view 21）；门禁 8/8；反证一条（`channel` 传 `None` → 状态栏断言红）；app 全量本轮因 rustc 栈溢出未跑完，以 `check` + `exec_pump` 8 passed 替代（`ee254b28`） |
 | N5-4b-3 ✅ | **schema 承载**（显示在 ui、切换在宿主）：`SessionView` 加 `schema`（`None` = 用连接默认，空串归一成 `None`）、`with_schema` / `schema()`；`EditorPanel::set_schema` / `EditorView::set_schema` / `schema()`；状态栏中段接 `schema <name>`（`Muted`）；`restore` 落第 5 项 | ui 181 / 17 套（panel_view 23）；门禁 8/8；反证两条（`status()` 恒 `None` → 两条 schema 断言双红）；app check 25.53s（`5bd89db0`） |
-| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改 change sink） | **前置承载缺口剩 1 项未清零，暂不动**（见下） |
+| N5-4b-4 ✅ | **工具栏布局模型迁入 model**：`editor_model::toolbar` 接原 `support/toolbar.rs` 纯逻辑（12 项目录 / 槽位与组投影 / 可见性·折叠·单项与整组移动 / 分隔符增删移 / `encode`·`decode`，编码串与旧库同形）；`SavedDoc` 加 `toolbar`、`worth_saving` 补回「工具栏 ≠ 默认」；app 会话端口两向映射补齐 | model 226 / 21 套（toolbar 14）；门禁 8/8（170 文件）；`--lib editor_ports` 6 passed；反证一条（默认可见性改错 → 红）。**未接**：渲染侧消费点（`chrome/toolbar.rs` 仍出默认序）（`51c78696`） |
+| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改 change sink） | **前置承载缺口：模型侧已清，渲染侧剩一处**（见下） |
 
-**N5-4b 的前置承载缺口（实证计数，剩一项）**：
+**N5-4b 的前置承载缺口（实证计数，剩「渲染侧一处」）**：
 
 | # | 缺口 | 实测证据 | 补齐后要落的点 |
 |---|---|---|---|
-| 1 | 工具栏布局 | 新栈布局解码器未迁，`SavedDoc` 无该字段 | 会话字段 + 布局解码器（成本最高，可单列 M7） |
+| 1 | 工具栏布局的渲染消费点 | `chrome/toolbar.rs` 的 `build` 入参只有 `SpecView` / `UiState` / `bool` / `lsp_enabled`，没有任何布局入参；`ToolbarItemId::icon` 与 `mode_icon` 仍在旧 crate | `toolbar::build` 收布局（或从面板取 `ToolbarLayout`）+ 图标映射迁 `chrome` 层 |
 
 ~~缩进宽度 / 制表符~~ 已由 N5-4b-1 补上（`EditorBody` 持 `IndentRules`，`set_indent` 调内核 `set_tab_size`）。
 ~~执行通道显示 / 切换~~ 已由 N5-4b-2 补上（`SessionView` 持 `ExecChannel`，状态栏可见；切换由宿主经 `set_channel` 回写）。
 ~~schema 绑定~~ 已由 N5-4b-3 补上（`SessionView` 持 `schema`，状态栏可见，`restore` 落值，宿主经 `set_schema` 回写）。
+~~工具栏布局模型 / 解码器~~ 已由 N5-4b-4 补上（`editor_model::toolbar::ToolbarLayout` + `SavedDoc.toolbar`），**只剩渲染侧消费点**。
 
-缺工具栏布局而硬切 = 用户能看到自己的工具栏按钮排布被重置成默认序（`build_plan` 的「一次到位」口径不允许静默降级），
+缺渲染侧消费点而硬切 = 用户排过的工具栏顺序在切过去后回默认序（`build_plan` 的「一次到位」口径不允许静默降级），
 所以 N5-4b 卡在「先补承载再切 / 现在就切记退化 / 双栈并存」的取舍上，由用户拍板。
 **§E 判据同步改写**：原 `git grep -c 'editor::' crates/app/src` → 0 因用户冻结结果集**不再成立**——结果集两套键位段（`RESULT_GRID_CONTEXT` 18 条 / `RESULT_PANEL_CONTEXT` 13 条）
 的动作类型仍绑旧 `editor::commands`，判据改为「**除结果集键位段外归零**」，并在 `editor_keys.rs` 里用注释标出该两段的边界，配套一条脚本断言（统计排除该段后的 `editor::` 命中数 = 0）。
