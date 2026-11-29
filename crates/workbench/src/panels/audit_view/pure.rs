@@ -8,7 +8,7 @@ use engine::services::audit_read::{AuditBucket, AuditEventView};
 /// 每页条数（与引擎 `AuditQuery::new` 的默认一致；改动要两边对齐）
 pub const PAGE_SIZE: u32 = 50;
 
-/// 三个审计桶 + 合并视图（UI 侧的 tab；与引擎 `AuditBucket` 一一对应）
+/// 四个审计桶 + 合并视图（UI 侧的 tab；与引擎 `AuditBucket` 一一对应）
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BucketTab {
     /// 三条通道合并（排障默认：一条连接跨通道的因果要一次看全）
@@ -20,10 +20,18 @@ pub enum BucketTab {
     Connection,
     /// 隧道审计（`tunnel_audit`）
     Tunnel,
+    /// 插件动宿主能力（`plugin_*` 五条通道）
+    Plugin,
 }
 
 impl BucketTab {
-    pub const ALL: [Self; 4] = [Self::All, Self::Sql, Self::Connection, Self::Tunnel];
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Sql,
+        Self::Connection,
+        Self::Tunnel,
+        Self::Plugin,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -31,6 +39,7 @@ impl BucketTab {
             Self::Sql => "语句",
             Self::Connection => "连接",
             Self::Tunnel => "隧道",
+            Self::Plugin => "插件",
         }
     }
 
@@ -41,6 +50,7 @@ impl BucketTab {
             Self::Sql => AuditBucket::Sql,
             Self::Connection => AuditBucket::Connection,
             Self::Tunnel => AuditBucket::Tunnel,
+            Self::Plugin => AuditBucket::Plugin,
         }
     }
 
@@ -51,6 +61,7 @@ impl BucketTab {
             AuditBucket::Sql => Self::Sql,
             AuditBucket::Connection => Self::Connection,
             AuditBucket::Tunnel => Self::Tunnel,
+            AuditBucket::Plugin => Self::Plugin,
         }
     }
 }
@@ -683,11 +694,13 @@ mod tests {
         assert_eq!(BucketTab::All.label(), "全部");
         assert_eq!(BucketTab::Connection.bucket().target(), "audit.conn");
         assert_eq!(BucketTab::Tunnel.bucket().target(), "tunnel_audit");
+        assert_eq!(BucketTab::Plugin.label(), "插件");
+        assert_eq!(BucketTab::Plugin.bucket(), AuditBucket::Plugin);
     }
 
-    /// 「全部」必须带三条精确 target 去查库：`target` 留空（不许退化成 LIKE 前缀）
+    /// 「全部」必须把八条精确 target 带上去查库（`target` 留空，不许退化成 LIKE 前缀）
     #[test]
-    fn all_tab_requests_the_three_exact_channels() {
+    fn all_tab_requests_the_exact_channels() {
         let port = FakePort::new(vec![Ok(page(300, 1, 6))]);
         let mut state = AuditState::default();
         state.refresh(&port);
@@ -698,12 +711,45 @@ mod tests {
         assert_eq!(request.target, None, "全部走 targets，不许再用 target LIKE");
         assert_eq!(
             request.targets,
-            Some(vec![
-                "audit.sql".to_string(),
-                "audit.conn".to_string(),
-                "tunnel_audit".to_string()
-            ]),
-            "三条通道要精确列出"
+            Some(
+                [
+                    "audit.sql",
+                    "audit.conn",
+                    "tunnel_audit",
+                    "plugin_credential",
+                    "plugin_secret",
+                    "plugin_storage",
+                    "plugin_notify",
+                    "plugin_tunnel"
+                ]
+                .iter()
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>()
+            ),
+            "八条通道要精确列出"
+        );
+    }
+
+    /// 「插件」桶同样走精确列表：插件取凭据的审计必须能在面板里看到。
+    #[test]
+    fn plugin_tab_requests_the_five_plugin_channels() {
+        let request =
+            engine::services::audit_read::AuditQuery::new(BucketTab::Plugin.bucket()).to_log_query();
+        assert_eq!(request.target, None);
+        assert_eq!(
+            request.targets,
+            Some(
+                [
+                    "plugin_credential",
+                    "plugin_secret",
+                    "plugin_storage",
+                    "plugin_notify",
+                    "plugin_tunnel"
+                ]
+                .iter()
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>()
+            )
         );
     }
 

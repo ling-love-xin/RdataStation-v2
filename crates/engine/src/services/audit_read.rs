@@ -31,7 +31,23 @@ pub enum AuditBucket {
     Connection,
     /// SSH 隧道与共享会话（建 / 复用 / 释放 / 回收）
     Tunnel,
+    /// 插件动宿主能力（取凭据 / 读写插件存储 / 弹通知 / 开关隧道）
+    ///
+    /// 这一桶不是"审计给插件看"，而是"审计给用户看"：插件一旦通过
+    /// `host.secret.resolve` 取走凭据，明文离开宿主就收不回来，用户至少要能在
+    /// 审计面板里看到"谁在什么时候取走了哪一条"。此前这些 `plugin_*` 只进
+    /// `app_logs`，任何界面都读不到。
+    Plugin,
 }
+
+/// 插件通道的全部 target（一个桶对多条，这是本模块里唯一的例外）。
+pub const PLUGIN_TARGETS: [&str; 5] = [
+    "plugin_credential",
+    "plugin_secret",
+    "plugin_storage",
+    "plugin_notify",
+    "plugin_tunnel",
+];
 
 impl AuditBucket {
     /// 该桶对应的 `app_logs.target`（固定字符串，读取侧唯一入口）。
@@ -44,16 +60,19 @@ impl AuditBucket {
             Self::Sql => "audit.sql",
             Self::Connection => "audit.conn",
             Self::Tunnel => "tunnel_audit",
+            // 插件桶的第一条通道（只是 Canonical 名，过滤仍走 `targets()`）
+            Self::Plugin => PLUGIN_TARGETS[0],
         }
     }
 
-    /// 精确过滤用的 target 列表（单通道一条，`All` 三条）
+    /// 精确过滤用的 target 列表（单通道一条，`All` / `Plugin` 多条）
     pub fn targets(&self) -> Vec<&'static str> {
         match self {
             Self::All => Self::all()
                 .into_iter()
-                .map(|bucket| bucket.target())
+                .flat_map(|bucket| bucket.targets())
                 .collect(),
+            Self::Plugin => PLUGIN_TARGETS.to_vec(),
             concrete => vec![concrete.target()],
         }
     }
@@ -65,6 +84,7 @@ impl AuditBucket {
             Self::Sql => "语句",
             Self::Connection => "连接",
             Self::Tunnel => "隧道",
+            Self::Plugin => "插件",
         }
     }
 
@@ -73,14 +93,15 @@ impl AuditBucket {
             "audit.sql" => Some(Self::Sql),
             "audit.conn" => Some(Self::Connection),
             "tunnel_audit" => Some(Self::Tunnel),
+            t if PLUGIN_TARGETS.contains(&t) => Some(Self::Plugin),
             // `All` 的 `target()` 是前缀，不是记录上真出现过的 target：不许回映成 All
             _ => None,
         }
     }
 
-    /// 三条具体通道（`All` 不在这里：它不是一条记录能有的 target）
-    pub fn all() -> [Self; 3] {
-        [Self::Sql, Self::Connection, Self::Tunnel]
+    /// 具体通道（`All` 不在这里：它不是一条记录能有的 target）
+    pub fn all() -> [Self; 4] {
+        [Self::Sql, Self::Connection, Self::Tunnel, Self::Plugin]
     }
 }
 
@@ -162,6 +183,27 @@ pub fn bracket_head(message: &str) -> Option<String> {
 /// 拦截 / 待确认属安全底线，重连耗尽属连接不可用）。
 const ALERT_EVENTS: &[&str] = &["denied", "confirm_required", "connect_failed"];
 
+/// 插件通道的明细：把"哪个引用 / 多大 / 哪个键 / 哪个方法"摊成 `k=v`。
+///
+/// 插件事件**没有** `detail` 字段（宿主刻意不拼字符串），只有结构化键；不摊开的话
+/// 面板上只剩一句"插件通过 host.secret.resolve 取走凭据"，等于看不出取走了哪条。
+fn plugin_detail(rec: &LogRecord) -> Option<String> {
+    const KEYS: [&str; 7] = [
+        "reference",
+        "bytes",
+        "namespace",
+        "key",
+        "method",
+        "session_ref",
+        "actions_dropped",
+    ];
+    let pairs: Vec<String> = KEYS
+        .iter()
+        .filter_map(|k| fields_lookup(rec.fields.as_deref(), k).map(|v| format!("{k}={v}")))
+        .collect();
+    (!pairs.is_empty()).then(|| pairs.join(" "))
+}
+
 /// 一条原始日志 → 审计事件。非审计 target 返回 None（不外泄别的日志）。
 pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
     let bucket = AuditBucket::from_target(&rec.target)?;
@@ -171,7 +213,15 @@ pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
         .or_else(|| bracket_head(&rec.message))
         .unwrap_or_else(|| rec.target.clone());
 
-    let subject = ["conn", "connection", "session_ref", "session", "label"]
+    let subject = [
+        "conn",
+        "connection",
+        "session_ref",
+        "session",
+        "label",
+        // 插件通道的主体是插件 id（`plugin = %self.plugin_id`），不是连接
+        "plugin",
+    ]
         .iter()
         .find_map(|k| fields_lookup(rec.fields.as_deref(), k))
         .or_else(|| {
@@ -180,9 +230,13 @@ pub fn parse_audit_record(rec: &LogRecord) -> Option<AuditEventView> {
             bracket_head(&rec.message).filter(|h| !h.eq_ignore_ascii_case(&event))
         });
 
-    let detail = fields_lookup(rec.fields.as_deref(), "detail")
-        .or_else(|| fields_lookup(rec.fields.as_deref(), "sql"))
-        .unwrap_or_else(|| rec.message.clone());
+    let detail = if bucket == AuditBucket::Plugin {
+        plugin_detail(rec).unwrap_or_else(|| rec.message.clone())
+    } else {
+        fields_lookup(rec.fields.as_deref(), "detail")
+            .or_else(|| fields_lookup(rec.fields.as_deref(), "sql"))
+            .unwrap_or_else(|| rec.message.clone())
+    };
 
     // 可定位连接：只认 `conn` / `connection` 两个字段（主体那串兜底的
     // `session_ref` / `label` 不在导航树里，拿去定位只会"点了没反应"）。
@@ -240,22 +294,18 @@ impl AuditQuery {
     /// 转成底层 `LogQuery`：target 必填且**只能是该桶的固定值**；
     /// 分页夹取到 `[1, 500]`（与 `LogStore::query_logs` 的 clamp 一致）。
     ///
-    /// `All` 走 `targets`（精确 `IN` 三条通道），其余走 `target`。
+    /// 单通道桶走 `target`，多通道桶（`All`、`Plugin`）走 `targets`——两处都是
+    /// **精确匹配**，不许退化成 LIKE 前缀（前缀会把未来新增的同类 target 悄悄捞进来）。
     pub fn to_log_query(&self) -> LogQuery {
-        let all = self.bucket == AuditBucket::All;
+        let targets = self.bucket.targets();
+        let single = targets.len() == 1;
         LogQuery {
             page: Some(self.page.max(1)),
             page_size: Some(self.page_size.clamp(1, 500)),
             level: None,
             level_min: self.level_min,
-            target: (!all).then(|| self.bucket.target().to_string()),
-            targets: all.then(|| {
-                self.bucket
-                    .targets()
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect()
-            }),
+            target: single.then(|| self.bucket.target().to_string()),
+            targets: (!single).then(|| targets.into_iter().map(str::to_string).collect()),
             keyword: self.keyword.clone().filter(|k| !k.trim().is_empty()),
             start: self.since.clone(),
             end: self.until.clone(),
@@ -349,6 +399,57 @@ mod tests {
         assert_eq!(AuditBucket::Sql.target(), "audit.sql");
         assert_eq!(AuditBucket::Connection.target(), "audit.conn");
         assert_eq!(AuditBucket::Tunnel.target(), "tunnel_audit");
+        // 插件桶是一桶多通道：canonical 名只用来占位，五条通道都要能回映到这一桶
+        for target in PLUGIN_TARGETS {
+            assert_eq!(AuditBucket::from_target(target), Some(AuditBucket::Plugin));
+        }
+    }
+
+    /// 插件通道真的进得了审计流：主体是插件 id、明细摊出引用与字节数。
+    #[test]
+    fn plugin_secret_resolution_is_readable_as_an_audit_event() {
+        let r = rec(
+            "plugin_secret",
+            LogLevel::Info,
+            "插件通过 host.secret.resolve 取走凭据（一次）",
+            Some(r#"{"plugin":"com.example.ext","reference":"kss://auth/a1/password","bytes":4}"#),
+        );
+        let ev = parse_audit_record(&r).expect("plugin_secret 应当算审计事件");
+        assert_eq!(ev.bucket, AuditBucket::Plugin);
+        assert_eq!(ev.event, "plugin_secret", "没有 event 字段时以通道名为事件");
+        assert_eq!(ev.subject.as_deref(), Some("com.example.ext"));
+        assert_eq!(
+            ev.detail,
+            "reference=kss://auth/a1/password bytes=4",
+            "面板要能看出取走了哪一条、多大"
+        );
+        assert!(!ev.is_alert, "解析到凭据本身不是拦截事件");
+    }
+
+    /// 「全部」与「插件」桶都走精确 target 列表（8 条 / 5 条），不许 LIKE 前缀。
+    #[test]
+    fn plugin_channels_use_exact_target_lists() {
+        let all = AuditBucket::All;
+        assert_eq!(
+            all.targets(),
+            vec![
+                "audit.sql",
+                "audit.conn",
+                "tunnel_audit",
+                "plugin_credential",
+                "plugin_secret",
+                "plugin_storage",
+                "plugin_notify",
+                "plugin_tunnel",
+            ]
+        );
+        assert_eq!(AuditBucket::Plugin.targets(), PLUGIN_TARGETS.to_vec());
+        let q = AuditQuery::new(AuditBucket::Plugin).to_log_query();
+        assert_eq!(q.target, None, "插件桶不能用单 target（会只读到一条通道）");
+        assert_eq!(q.targets.as_ref().map(Vec::len), Some(5));
+        let single = AuditQuery::new(AuditBucket::Connection).to_log_query();
+        assert_eq!(single.target.as_deref(), Some("audit.conn"));
+        assert_eq!(single.targets, None);
     }
 
     #[test]
@@ -530,20 +631,29 @@ mod tests {
     }
 
     #[test]
-    fn all_bucket_lists_the_three_exact_channels_and_never_uses_a_prefix() {
+    fn all_bucket_lists_every_exact_channel_and_never_uses_a_prefix() {
         let all = AuditBucket::All;
         assert_eq!(all.label(), "全部");
         assert_eq!(
             all.targets(),
-            vec!["audit.sql", "audit.conn", "tunnel_audit"],
-            "合并视图要精确列出三条通道"
+            vec![
+                "audit.sql",
+                "audit.conn",
+                "tunnel_audit",
+                "plugin_credential",
+                "plugin_secret",
+                "plugin_storage",
+                "plugin_notify",
+                "plugin_tunnel",
+            ],
+            "合并视图要精确列出全部通道（插件五条也在其中）"
         );
         // `All.target()` 是前缀，没有任何记录真的叫这个：不许从 target 回映出 All
         assert_eq!(AuditBucket::from_target(all.target()), None);
 
         let query = AuditQuery::new(AuditBucket::All).to_log_query();
         assert_eq!(query.target, None, "全部不许退化成 target LIKE 前缀");
-        assert_eq!(query.targets.as_ref().map(Vec::len), Some(3));
+        assert_eq!(query.targets.as_ref().map(Vec::len), Some(8));
 
         let single = AuditQuery::new(AuditBucket::Sql).to_log_query();
         assert_eq!(single.target.as_deref(), Some("audit.sql"));
@@ -566,7 +676,7 @@ mod tests {
             "下限不许被当成精确点下传（那会把 ERROR 排除）"
         );
         // 下限与「全部」的精确 IN 可以共存：两者是不同维度
-        assert_eq!(query.targets.as_ref().map(Vec::len), Some(3));
+        assert_eq!(query.targets.as_ref().map(Vec::len), Some(8));
         assert_eq!(LogLevel::Warn.at_least().len(), 2, "WARN 及其上 = 2 档");
         assert_eq!(LogLevel::Info.at_least().len(), 3);
         assert_eq!(LogLevel::Error.at_least().len(), 1, "最重的档位不再往上扩");

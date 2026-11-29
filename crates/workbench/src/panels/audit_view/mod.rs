@@ -1,4 +1,4 @@
-//! 审计面板（C6f）：把 `audit.sql` / `audit.conn` / `tunnel_audit` 三个桶摊成一页可读的事件流。
+//! 审计面板（C6f）：把 `audit.sql` / `audit.conn` / `tunnel_audit` / `plugin_*` 四个桶摊成一页可读的事件流。
 //!
 //! 口径：
 //! - **只读**：面板不写任何审计（写点在引擎，C6a–C6d 已就位）；
