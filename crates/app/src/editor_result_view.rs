@@ -23,6 +23,7 @@ use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
+use result_panel::changes::CellChange;
 use result_panel::error_card::ErrorCard;
 use result_panel::grid::{
     new_table_state, ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs,
@@ -33,6 +34,7 @@ use result_panel::sets::ResultSetTab;
 use result_panel::store::ResultStore;
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
+use crate::editor_result_edit::{result_editable, EditInputs};
 use crate::editor_result_exec::{ExecSink, PanelFacts, PanelWrite, Reply};
 use crate::editor_result_store::EditorResultStore;
 
@@ -60,10 +62,33 @@ fn tab_label(title: Option<&str>, index: usize) -> String {
 ///
 /// 取舍：事实档（`fact`）统一给 `None`——信封里没有 arrow 帧，列式统计要等执行通道
 /// 把 `QueryData` 迁进 `Envelope` 之后才接（3-5 的活，这里不伪造空帧）。
-pub fn sync_input(document: &DocumentId, store: &ResultStore) -> ResultSyncInput {
+pub fn sync_input(
+    document: &DocumentId,
+    store: &ResultStore,
+    inputs: &EditInputs,
+) -> ResultSyncInput {
     let sets = store.sets(document);
     let active = store.active_index(document).unwrap_or(0);
     let entry = store.active(document);
+    // 编辑域（M6a-3-6-2）：判据由宿主给（通道 / 项目锁 / 文档只读 / 行定位），
+    // 变更集 / 撤销栈读面板 `ResultStore` 的 per-slot 槽——两者都是现成快照，不做 I/O。
+    let changes = store.change_set(document, active);
+    let history = store.history(document, active);
+    let editable = entry
+        .map(|item| result_editable(inputs, item.key_columns.as_deref(), item.columns.len()))
+        .unwrap_or(false);
+    let dirty: Vec<(usize, usize)> = changes
+        .map(|set| {
+            set.pending()
+                .into_iter()
+                .map(|change| (change.row, change.column))
+                .collect()
+        })
+        .unwrap_or_default();
+    let conflict: Vec<(usize, usize)> = changes.map(|set| set.conflicts()).unwrap_or_default();
+    let pending_changes = changes.map(|set| set.pending_count()).unwrap_or(0);
+    let can_undo = history.map(|stack| stack.can_undo()).unwrap_or(false);
+    let can_redo = history.map(|stack| stack.can_redo()).unwrap_or(false);
 
     let tabs: Vec<ResultSetTab> = sets
         .iter()
@@ -149,18 +174,17 @@ pub fn sync_input(document: &DocumentId, store: &ResultStore) -> ResultSyncInput
         sql,
         can_copy: has_grid,
         is_analysis: entry.map(|item| item.analysis).unwrap_or(false),
-        // 结果格编辑（旧 T2a-4 双击编辑 / 变更集提交）归 M7-6：这里如实关掉，
-        // 不假装可编辑——矩阵 §2 归属表已把它划出去。
-        editable: false,
-        dirty: Vec::new(),
-        conflict: Vec::new(),
+        // 结果格编辑（面板自带编辑域 + 本宿主给判据、记变更集；写库另算 M6a-3-6-4）。
+        editable,
+        dirty,
+        conflict,
         has_more: entry.map(|item| item.has_more).unwrap_or(false),
         loading_more: false,
         insight_available: false,
-        pending_changes: 0,
+        pending_changes,
         committing: false,
-        can_undo: false,
-        can_redo: false,
+        can_undo,
+        can_redo,
         analysis_items: Vec::new(),
         export_ctx,
     }
@@ -196,6 +220,11 @@ pub struct EditorResultHost {
     /// 出口**只收要干什么、回执只回要写什么**：宿主调出口时正持 `&mut self`，
     /// 出口回手读宿主就是"实体正在更新又被读"的 panic（见 `editor_result_exec::PanelWrite`）。
     pub(crate) exec_sink: Option<ExecSink>,
+    /// 编辑判据输入（通道 / 项目锁 / 文档只读）：由网关按当前文档快照填，`refresh` 前重算。
+    pub(crate) edit_inputs: EditInputs,
+    /// 最近一次投影的 `(文档, 活动结果槽)`：提交钩子在网格 delegate 内部被调，
+    /// 拿不到 `App`，只能靠这个由宿主维护的指针找槽位（面板 `commit_edit` 回调无 `cx`）。
+    pub(crate) edit_target: Rc<RefCell<Option<(DocumentId, usize)>>>,
 }
 
 impl EditorResultHost {
@@ -229,6 +258,71 @@ impl EditorResultHost {
         });
         queue.set_panel(panel.downgrade());
 
+        // 编辑域（M6a-3-6-2）：编辑态与变更集本来就在面板里（`grid/edit.rs` / `changes.rs`），
+        // 宿主只把「提交」接到存储槽。钩子体内**不碰任何实体**（只动 `Rc<RefCell<..>>`），
+        // 所以不会和 delegate 内部的 `commit_edit` 形成重入。
+        let edit_target: Rc<RefCell<Option<(DocumentId, usize)>>> = Rc::new(RefCell::new(None));
+        {
+            let store_for_edit = store.clone();
+            let target_for_edit = edit_target.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_commit_edit_hook(Rc::new(move |row, column, original, edited| {
+                        let Some((document, active)) = target_for_edit.borrow().clone() else {
+                            return;
+                        };
+                        let changed = edited != original;
+                        let mut store = store_for_edit.borrow_mut();
+                        store
+                            .store_mut()
+                            .mutate_change_set(&document, active, |changes| {
+                                if changed {
+                                    changes.upsert(CellChange::pending(
+                                        row,
+                                        column,
+                                        original.clone(),
+                                        edited.clone(),
+                                    ));
+                                } else {
+                                    // 值改回原样：这条变更不再存在（旧 `construct.rs:499-511` 同口径）
+                                    changes.remove(row, column);
+                                }
+                            });
+                        // 值真的变了才记一步历史：改回原值不是新编辑，不入栈（标准撤销语义）
+                        if changed {
+                            store.store_mut().mutate_history(&document, active, |history| {
+                                history.push(CellChange::pending(row, column, original, edited));
+                            });
+                        }
+                    }));
+            });
+        }
+        {
+            let store_for_local = store.clone();
+            let target_for_local = edit_target.clone();
+            main_grid.update(cx, |state, _cx| {
+                state.delegate_mut().set_commit_local_edit_hook(Rc::new(
+                    move |local_id, column, edited| {
+                        let Some((document, active)) = target_for_local.borrow().clone() else {
+                            return;
+                        };
+                        // 本地行格编辑只落本地行快照：不进变更集、不进撤销栈（旧拍板口径）
+                        store_for_local
+                            .borrow_mut()
+                            .store_mut()
+                            .mutate_local_rows(&document, active, |set| {
+                                if let Some(row) = set.local_row_mut(local_id) {
+                                    if let Some(cell) = row.cells.get_mut(column) {
+                                        *cell = edited;
+                                    }
+                                }
+                            });
+                    },
+                ));
+            });
+        }
+
         // 订阅只请求重绘：回调里不碰面板（会重入正在渲染的实体）。
         let sub = cx.observe(&panel, |host, _panel, cx| {
             if !host.queue.is_empty() {
@@ -247,6 +341,8 @@ impl EditorResultHost {
             height: Rc::new(Cell::new(DEFAULT_RESULT_HEIGHT_REM)),
             _panel_sub: sub,
             exec_sink: None,
+            edit_inputs: EditInputs::default(),
+            edit_target,
         }
     }
 
@@ -257,6 +353,21 @@ impl EditorResultHost {
         debug_assert!(self.exec_sink.is_none(), "执行类出口只能装一次");
         self.exec_sink = Some(sink);
         self
+    }
+
+    /// 设编辑判据输入（构造时给一次；之后随文档态变化再调 [`Self::set_edit_inputs`]）。
+    ///
+    /// 默认 `EditInputs::default()`（源库档、无项目锁、非查看态）——判据里「有没有行定位依据」
+    /// 仍是 `key_columns`，条目没主键时整表只读，**不会**因为默认值就误开编辑。
+    pub fn with_edit_inputs(mut self, inputs: EditInputs) -> Self {
+        self.edit_inputs = inputs;
+        self
+    }
+
+    /// 更新编辑判据输入并立刻重投影（项目锁 / 文档只读 / 通道变化后调）。
+    pub fn set_edit_inputs(&mut self, inputs: EditInputs, cx: &mut Context<Self>) {
+        self.edit_inputs = inputs;
+        self.resync(cx);
     }
 
     /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
@@ -314,9 +425,15 @@ impl EditorResultHost {
     /// 无 `Window` 版同步（动作分派内部用：切结果集 / 钉住 / 关槽之后要立刻重投影）。
     pub fn resync(&mut self, cx: &mut Context<Self>) {
         let document = self.document(cx);
+        // 先把「当前槽位」写进提交钩子能读到的指针：钩子在 delegate 内部被调，拿不到 `App`。
+        let active = {
+            let store = self.store.borrow();
+            store.store().active_index(&document).unwrap_or(0)
+        };
+        *self.edit_target.borrow_mut() = Some((document.clone(), active));
         let input = {
             let store = self.store.borrow();
-            sync_input(&document, store.store())
+            sync_input(&document, store.store(), &self.edit_inputs)
         };
         self.panel.update(cx, |panel, cx| panel.sync(cx, input));
         // 结果变化（替换 / 追加 / 选中切换）后，对比栏网格跟着同步（旧宿主同口径）。

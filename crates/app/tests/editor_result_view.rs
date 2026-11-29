@@ -17,6 +17,7 @@ use editor_model::spec::Shape;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 use gpui_kit::TestAppContext;
 use gpui_kit::AppContext as _;
+use rds_app::editor_result_edit::EditInputs;
 use rds_app::editor_result_store::EditorResultStore;
 use rds_app::editor_result_view::{sync_input, EditorResultHost};
 use result_panel::ports::{PageTarget, ResultRequest};
@@ -71,7 +72,7 @@ fn landed(envelopes: &[Envelope]) -> EditorResultStore {
 #[test]
 fn an_empty_store_projects_an_empty_surface() {
     let store = ResultStore::new();
-    let input = sync_input(&doc(), &store);
+    let input = sync_input(&doc(), &store, &EditInputs::default());
 
     assert!(input.tabs.is_empty(), "没有结果就没有标签条");
     assert!(input.grid.is_none(), "没有结果就不该有网格");
@@ -88,7 +89,7 @@ fn an_empty_store_projects_an_empty_surface() {
 #[test]
 fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     let store = landed(&[table_envelope("select id, name from t", Placement::Replace)]);
-    let input = sync_input(&doc(), store.store());
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
 
     assert_eq!(input.tabs.len(), 1);
     assert_eq!(input.tabs[0].label, "结果 1", "缺省标题按 1 基序号");
@@ -118,7 +119,10 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     assert!(input.export_ctx.is_some(), "有网格就该能导出");
 
     assert_eq!(input.sql.as_deref(), Some("select id, name from t"));
-    assert!(!input.editable, "格编辑归 M7-6，本切片如实不可编辑");
+    assert!(
+        !input.editable,
+        "条目没有 `key_columns`（主键探测未接）→ 判据给 NoRowKey，整表只读"
+    );
     assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
 }
 
@@ -126,7 +130,7 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
 #[test]
 fn a_failed_entry_projects_an_error_card_without_grid() {
     let store = landed(&[failed_envelope()]);
-    let input = sync_input(&doc(), store.store());
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
 
     assert_eq!(input.tabs.len(), 1);
     assert!(input.tabs[0].failed, "失败要在标签条上看得出来");
@@ -148,7 +152,7 @@ fn a_second_set_keeps_two_tabs_and_reports_the_active_one() {
     store.record(&table_envelope("select 2", Placement::NewSet));
     store.store_mut().toggle_pin(&doc(), 0);
 
-    let input = sync_input(&doc(), store.store());
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
     assert_eq!(input.tabs.len(), 2);
     assert_eq!(input.tabs[0].sql, "select 1");
     assert_eq!(input.tabs[1].sql, "select 2");
