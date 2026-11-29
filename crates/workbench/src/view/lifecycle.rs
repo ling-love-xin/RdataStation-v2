@@ -104,15 +104,14 @@ impl WorkbenchView {
             editor::model::EditorMode::Sql,
         ));
         // P2-a：编辑器宿主端口（连接快照 / 项目根 / 项目锁 / 宿主命令转发给 Shared）——
-        // 已下沉 `editor::ports` 的端口实现（exec 等）只依赖这个 trait，不再碰 Shared 具体类型
+        // 已下沉 `editor::ports` 的端口实现（exec 等）只依赖这个 trait，不再碰 Shared 具体类型。
+        //
+        // 刀 B-2g：只剩两条 attach 还持它——结果集域（`editor_insight` 两条，用户口径
+        // 「结果集不要动」）与 LSP 端口。其余 13 条 attach 已按矩阵 §7.5 的实证退场。
         let editor_host = Rc::new(WorkbenchEditorHost::new(shared.clone()));
-        // 联邦源清单是工作线程端口（`QueryRunner: Send + Sync`，不持 Shared）
-        let fed_source = crate::components::editor_host::federated_source();
-        // A14：把执行端口接上（文档绑定/活动连接）。未接时执行动作会明确报“未接入执行”。
-        crate::services::editor_exec::attach(&editor_service, fed_source);
-        // 【2b】把执行环境端口接上（通用模式脚本执行；attach 时探测解释器并缓存，
-        // 渲染路径零 I/O。未接时环境列表为空 → 运行按钮不亮）。
-        crate::services::editor_env::attach(&editor_service);
+        // A14 / 【2b】执行端口与环境端口：**已退**（矩阵 §7.5 #1/#2）。
+        // 执行已由 app 侧 `ExecPump` 承接，端口槽的唯一读者是旧 `view/host/exec/**`；
+        // 环境端口属非 SQL 模式（用户口径「非 SQL 模式不做」）。
         // 【LSP】把语言服务端口接上（通用模式 Python 文档 → jedi-language-server）：
         // **按需启动**（这里只建端口不 spawn，首个要服务的文档才拉起）+ 按需回收（视图 1 s 泵）。
         // 测试装配不接（见 `new_for_test`，否则会真起子进程）。
@@ -121,63 +120,32 @@ impl WorkbenchView {
         } else {
             None
         };
-        // A12：把会话存储接上（光标 / 选区 / 模式跨重启保留；未接时不持久化但编辑可用）
-        crate::services::editor_session::attach(&editor_service);
-        // A9：把“另存为”的路径选择接上（系统文件对话框；未接时另存为会明确报未接入）。
-        // 未命名文档（导航「在 SQL 编辑器中打开」等内存文档）没有目录可回填——
-        // 默认目录指向**当前项目草稿箱根**（2026-11-25 用户口径：草稿箱 = 我正在
-        // 做的事，未命名 SQL 落进去即入草稿箱管理面，watcher ~1.2s 自动上树）。
-        // 有路径的文档仍回自己所在目录；无项目 / 草稿箱目录还没建过时回落系统默认。
-        {
-            let shared_for_picker = shared.clone();
-            crate::services::editor_files::attach(
-                &editor_service,
-                move || {
-                    shared_for_picker
-                        .project_root()
-                        .map(|root| root.join(scratchpad::MODULE_DIR_NAME))
-                        .filter(|dir| dir.is_dir())
-                },
-            );
-        }
-        // B1：把连接端口接上（连接列表 + 自动建连；未接时选择器说“未接入连接列表”）
-        crate::services::editor_connections::attach(&editor_service, editor_host.clone());
-        // B13：把执行通道端口接上（源库 / 本地加速 / 联邦 的门控；未接时后两档都不可选并给原因）
-        crate::services::editor_channels::attach(&editor_service, editor_host.clone());
-        // T1.6：把源清单端口接上（联邦会话快照 → 「源清单 ▾」浮层；未接时浮层只有空态说明）
-        crate::services::editor_sources::attach(&editor_service);
+        // A12 / A9 / B1 / B13 / T1.6：会话存储、另存为路径、连接列表、通道门控、源清单
+        // 五条 attach **已退**（矩阵 §7.5 #4/#5/#6/#7/#8）。会话走新栈
+        // `crates/app/src/editor_ports/session.rs`，另存为走 `gateway.save_as` 与
+        // `editor_file_dialogs`（B-2e），通道 / 连接 / 源清单由新栈 `SessionView` 与
+        // 导航缓存承担——五条端口槽的读者全在不再上屏的旧 `view/host/**`。
+        // B13 / T1.6：通道门控与源清单**已退**（同矩阵 §7.5 #7/#8）。
         // M8：把「洞察此列」端口接上（结果集列头右键 → 右 Dock 洞察面板；未接时不摆这一项）
         crate::services::editor_insight::attach(&editor_service, editor_host.clone());
         // 【结果集二次分析】把「分析此结果集」端口接上（右键 → 物化 tmp_q_ → 洞察）
         crate::services::editor_insight::attach_result_set(&editor_service, editor_host.clone());
-        // 【B8 余项】把「打开历史面板」端口接上（工具栏「⟲ 历史」→ 右 Dock 历史面板）
-        crate::services::editor_history::attach(&editor_service, editor_host.clone());
-        // 项目锁：把项目态端口接上（项目只读时，写源库对象的语句在提交前就被拒）
-        crate::services::editor_project::attach(&editor_service, editor_host.clone());
+        // 【B8 余项】「打开历史面板」端口与项目锁端口**已退**（矩阵 §7.5 #11/#12）：
+        // 前者读者是旧工具栏「⟲ 历史」按钮（右栏 `HistoryView` 的数据走 `HistoryPort`，
+        // 不读此槽）；后者读者是旧执行路径，新栈 `editor_services::sql::executor` 自带
+        // 「写源库拒绝」四道门（项目只读一档的等价性待核，见 §7.5.2 #12 备注）。
         // B9：把补全端口接上（连接级元数据缓存 → 候选目录；未接时只有关键字与函数）
         let completion =
             crate::services::editor_completion::attach(&editor_service, editor_host.clone());
         // #54 B：语义诊断目录快照注入（复用补全的 L1 目录；活动文档绑连变化 → 按文档推）。
         // completion 存入视图字段（泵每拍取用；见 `ensure_catalog_pump`）
         let editor_completion = Some(completion);
-        // #54 C6/C7：跳转定义目标解析注入（`rds://navigator/<限定表名>` → 导航树定位，
-        // 复用 Quick Open `⌥↵` 的 `request_reveal`；未接 = 内核默认文档内移动）
-        crate::services::editor_catalog::attach_jump(&editor_service, editor_host.clone());
-        // 【结果集引用页】导航定位端口：「引用」页的「打开目标对象」要定位外键目标表
-        // （对齐 DBeaver `refs_open_target`）。复用同一条 `EditorHost::request_reveal`
-        // （Quick Open `⌥↵` / 跳转定义也走它）：编辑器只投递 `ObjectRef`，入队与消费在导航侧。
-        {
-            // 先擦成 trait 对象再调：`request_reveal` 是 `EditorHost` 的方法，
-            // 具体类型上直接调要先把 trait 引进来；与 `attach_jump` 同一写法。
-            let host: std::rc::Rc<dyn editor::host::EditorHost> = editor_host.clone();
-            editor_service.attach_reveal_object(std::rc::Rc::new(move |object| {
-                host.request_reveal(object);
-            }));
-        }
-        // T2c-1：把库 / schema 端口接上（导航缓存 → 状态栏面包屑可切项；未接时退文本连接段）
-        crate::services::editor_schema::attach(&editor_service, editor_host.clone());
-        // #20：内核注册表端口（后台探测一次 + 内存快照；未接时执行源「内核」档菜单置灰）
-        crate::services::editor_kernels::attach(&editor_service, cx);
+        // #54 C6/C7 跳转定义（`show_document`）与「引用页」导航定位（`reveal_object`）
+        // 两条端口**已退**（矩阵 §7.5 #14/#15）：读者分别是旧编辑器跳转与旧结果集引用页。
+        // 【结果集引用页】的入队 / 消费在新栈结果区另行承担，不在 `EditorShared` 上。
+        // T2c-1 / #20 的 schema 端口与内核注册表端口**已退**（矩阵 §7.5 #16/#17）：
+        // 前者读者是旧状态栏面包屑（新栈 `set_schema` 由宿主回写、数据来自导航缓存），
+        // 后者读者是旧执行源「内核」档菜单，且注入时会**后台探测一次内核**（实打实的启动开销）。
         // B7 切片三：把表结构端口接上（导航缓存 → 导出 SQL Updates 的键列；未接时菜单不摆该档）
         crate::services::editor_table_keys::attach(&editor_service, editor_host.clone());
         // M1：排序偏好与首屏项目列表（无项目时）都在构造期完成，避免在 `render` 里做 I/O
