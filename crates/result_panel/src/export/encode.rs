@@ -80,7 +80,7 @@ pub fn encode_rows_at(
     }
     let bits = &entry.nulls;
     match format {
-        ExportFormat::Csv => encode_csv(&entry.columns, rows),
+        ExportFormat::Csv => encode_csv(&entry.columns, rows, bits, row_ixs),
         ExportFormat::Json => encode_json(&entry.columns, rows, bits, row_ixs),
         ExportFormat::Insert => encode_insert(entry, rows, bits, row_ixs, table),
         ExportFormat::SqlUpdates => match key {
@@ -132,13 +132,45 @@ pub fn encode_rows_with_key(
 ///
 /// 行分隔用 `\n`（Excel 与各类命令行工具都认；CRLF 只在某些老旧 Excel 上更保险，不值得
 /// 让每次导出都多一批 `\r`）。
-fn encode_csv(columns: &[String], rows: &[Vec<String>]) -> String {
+///
+/// 【C8i】数据区按**真值**区分三件事（旧实现只看文本，三者挤成同一格文本）：
+/// - SQL NULL → **裸空字段**（`,,` 之间什么都没有，这是 CSV 里事实上的"无值"写法）；
+/// - 空字符串 → `""`（带引号的空字段，保住"这一格有值、值是空串"）；
+/// - 字面字符串 `NULL` → 原样 `NULL`（不再与 SQL NULL 混为一谈）。
+/// 表头没有真值概念，照旧走 [`csv_row`]。
+fn encode_csv(
+    columns: &[String],
+    rows: &[Vec<String>],
+    bits: &shared::nulls::NullBits,
+    row_ixs: Option<&[usize]>,
+) -> String {
     let mut text = csv_row(columns);
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
+        let truth = row_truth(bits, row_ixs, index);
         text.push('\n');
-        text.push_str(&csv_row(row));
+        text.push_str(
+            &row.iter()
+                .enumerate()
+                .map(|(column, cell)| csv_field_with_truth(&truth, column, Some(cell.as_str())))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
     }
     text
+}
+
+/// 数据区的一格：真 NULL 写裸空，空串加引号（见 [`encode_csv`] 的三分清），其余照 RFC 4180
+fn csv_field_with_truth(truth: &RowTruth<'_>, column: usize, cell: Option<&str>) -> String {
+    if truth.is_null(column, cell) {
+        return String::new();
+    }
+    let text = cell.unwrap_or_default();
+    if text.is_empty() {
+        // 空串必须带引号，否则与上面那档（真 NULL）在 CSV 里长得一模一样
+        "\"\"".to_string()
+    } else {
+        csv_field(text)
+    }
 }
 
 fn csv_row(cells: &[String]) -> String {
@@ -633,9 +665,45 @@ mod tests {
         );
         let text = encode(&entry, ExportFormat::Csv, "orders");
         assert_eq!(
-            text, "id,name,note\n1,\"a,b\",\"say \"\"hi\"\"\"\n2,\"line\nbreak\",NULL",
-            "逗号 / 引号 / 换行都要按 RFC 4180 转义；NULL 按展示文本原样"
+            text, "id,name,note\n1,\"a,b\",\"say \"\"hi\"\"\"\n2,\"line\nbreak\",",
+            "逗号 / 引号 / 换行按 RFC 4180 转义；无位图时文本 NULL 仍判空 → 裸空字段（C8i）"
         );
+    }
+
+    /// 【C8i】CSV 数据区按真值三分清：真 NULL → 裸空；空串 → `""`；字面 `NULL` → `NULL`
+    #[test]
+    fn csv_separates_null_blank_string_and_literal_null() {
+        use ::shared::Value;
+        let entry = entry(
+            &["id", "v"],
+            &[
+                &["1", "NULL"], // 真 NULL（位图说空，展示文本与字面 NULL 一样）
+                &["2", "NULL"], // 字面字符串 "NULL"
+                &["3", ""],     // 空字符串
+            ],
+        )
+        .with_nulls(::shared::NullBits::from_values(&[
+            vec![Value::Text("1".to_string()), Value::Null],
+            vec![Value::Text("2".to_string()), Value::Text("NULL".to_string())],
+            vec![Value::Text("3".to_string()), Value::Text(String::new())],
+        ]));
+        let text = encode(&entry, ExportFormat::Csv, "orders");
+        assert_eq!(
+            text, "id,v\n1,\n2,NULL\n3,\"\"",
+            "真 NULL 是裸空字段；字面 NULL 原样；空串必须带引号（否则与真 NULL 撞脸）"
+        );
+
+        // 筛选后导出：行下标要跟着走（第 2 行是结果里的第 2 行，不是导出序列的第 0 行）
+        let subset = vec![vec!["2".to_string(), "NULL".to_string()]];
+        let text = crate::export::encode_rows_at(
+            &entry,
+            ExportFormat::Csv,
+            "orders",
+            None,
+            &subset,
+            Some(&[1]),
+        );
+        assert_eq!(text, "id,v\n2,NULL", "按 row_ixs 取真值，不错位");
     }
 
     #[test]
