@@ -358,6 +358,10 @@ pub struct PluginManager {
     /// `None` = 上层还没装配 SSH 引擎 → 插件得到**可读的** `Unsupported`
     /// （不是超时，也不是假成功）。装配方是 engine / workbench，不在这里凭空造。
     ssh_tunnel: RwLock<Option<Arc<dyn crate::sidecar::host::HostSshTunnel>>>,
+    /// 反向 Host API 的凭据申请设施（C2c）：`host.request_credential` 的实现面。
+    ///
+    /// `None` = 上层还没接 UI 通道 → 插件得到**可读的** `Unsupported`。
+    credential_prompt: RwLock<Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>>>,
 }
 
 impl Default for PluginManager {
@@ -541,6 +545,7 @@ impl PluginManager {
             registered_drivers: RwLock::new(None),
             dependents: RwLock::new(None),
             ssh_tunnel: RwLock::new(None),
+            credential_prompt: RwLock::new(None),
         }
     }
 
@@ -563,10 +568,32 @@ impl PluginManager {
     ///
     /// 与 `with_ssh_tunnel(self)` 的区别：这里不消费 `self`，因为装配方拿到的是
     /// `Arc<PluginManager>`（`PLUGIN_MANAGER` 单例）。幂等覆盖语义相同。
+    /// 装配隧道设施（`Arc` 形态；`init_plugin_manager` 从全局 [`SSH_TUNNEL`] 取到后调用）。
+    ///
+    /// 与 `with_ssh_tunnel(self)` 的区别：这里不消费 `self`，因为装配方拿到的是
+    /// `Arc<PluginManager>`（`PLUGIN_MANAGER` 单例）。幂等覆盖语义相同。
     pub fn set_ssh_tunnel(&self, tunnel: Arc<dyn crate::sidecar::host::HostSshTunnel>) {
         if let Ok(mut slot) = self.ssh_tunnel.write() {
             *slot = Some(tunnel);
         }
+    }
+
+    /// 装配凭据申请设施（C2c）。语义与 [`Self::set_ssh_tunnel`] 相同：不消费 `self`，
+    /// 幂等覆盖；未装配时插件得到可读的 `Unsupported`。
+    pub fn set_credential_prompt(
+        &self,
+        prompt: Arc<dyn crate::sidecar::host::HostCredentialPrompt>,
+    ) {
+        if let Ok(mut slot) = self.credential_prompt.write() {
+            *slot = Some(prompt);
+        }
+    }
+
+    /// 当前凭据申请设施（未装配 = `None`）。
+    pub fn credential_prompt(
+        &self,
+    ) -> Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>> {
+        self.credential_prompt.read().ok().and_then(|slot| slot.clone())
     }
 
     /// 添加插件发现目录
@@ -2417,6 +2444,22 @@ pub fn ssh_tunnel() -> Option<Arc<dyn crate::sidecar::host::HostSshTunnel>> {
     SSH_TUNNEL.get().cloned()
 }
 
+/// 全局凭据申请设施（C2c）：装配方在 `init_plugin_manager` **之前**调用
+/// [`set_credential_prompt`] 注入；未注入时 `host.request_credential` 对插件如实
+/// `Unsupported`。用全局单例的理由与 [`SSH_TUNNEL`] 完全相同。
+pub static CREDENTIAL_PROMPT: OnceLock<Arc<dyn crate::sidecar::host::HostCredentialPrompt>> =
+    OnceLock::new();
+
+/// 注入凭据申请设施（重复注入忽略：第一次生效）。
+pub fn set_credential_prompt(prompt: Arc<dyn crate::sidecar::host::HostCredentialPrompt>) {
+    let _ = CREDENTIAL_PROMPT.set(prompt);
+}
+
+/// 取已注入的凭据申请设施（未注入 = `None`）。
+pub fn credential_prompt() -> Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>> {
+    CREDENTIAL_PROMPT.get().cloned()
+}
+
 /// sidecar stderr 日志路径（与 [`crate::sidecar::process::SpawnSpec`] 同一口径）。
 ///
 /// 管理页「查看 sidecar 日志」用它；日志可能还没产生（驱动从未启动过），调用方先判存在。
@@ -2461,6 +2504,11 @@ pub async fn init_plugin_manager(install_dir: PathBuf) -> Result<(), CoreError> 
     if let Some(tunnel) = ssh_tunnel() {
         manager.set_ssh_tunnel(tunnel);
     }
+    // 凭据申请设施（C2c）：同口径——没注入就保持 `host.request_credential` 的
+    // `Unsupported`，不凭空造一个"看起来能问用户"的设施
+    if let Some(prompt) = credential_prompt() {
+        manager.set_credential_prompt(prompt);
+    }
     manager.init().await?;
 
     PLUGIN_MANAGER.set(manager.clone()).map_err(|_| {
@@ -2484,13 +2532,40 @@ pub async fn init_plugin_manager(install_dir: PathBuf) -> Result<(), CoreError> 
             crate::sidecar::secret_store::AuthConfigSecretStore::default(),
         ))
         .spawn(); // 句柄 drop 即 detach（任务生命周期随 tokio runtime，宿主退出即停）
-
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C2c：凭据申请设施默认没有（插件应拿到可读的 `Unsupported`），装配后取回
+    /// 的就是注入的那一份。
+    #[test]
+    fn credential_prompt_is_absent_until_set() {
+        struct Noop;
+        impl crate::sidecar::host::HostCredentialPrompt for Noop {
+            fn request_credential(
+                &self,
+                _params: &crate::sidecar::host::RequestCredentialParams,
+            ) -> Result<
+                crate::sidecar::host::RequestCredentialResult,
+                crate::sidecar::host::HostApiError,
+            > {
+                Err(crate::sidecar::host::HostApiError::Unsupported {
+                    method: "host.request_credential".into(),
+                })
+            }
+        }
+
+        let m = PluginManager::new(PathBuf::new());
+        assert!(m.credential_prompt().is_none(), "默认不应凭空造设施");
+
+        let injected: Arc<dyn crate::sidecar::host::HostCredentialPrompt> = Arc::new(Noop);
+        m.set_credential_prompt(Arc::clone(&injected));
+        let read_back = m.credential_prompt().expect("注入后应能取回");
+        assert!(Arc::ptr_eq(&read_back, &injected));
+    }
 
     /// 一次性临时目录（Drop 清掉，不留过程产物）
     struct TempDir(PathBuf);

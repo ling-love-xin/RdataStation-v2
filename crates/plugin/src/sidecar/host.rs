@@ -383,6 +383,23 @@ pub struct SshCloseTunnelParams {
     pub session_ref: String,
 }
 
+/// 宿主侧的**凭据申请设施**（`host.request_credential` 的实现面）。
+///
+/// 与 [`HostSshTunnel`] 同一种注入思路：`request_credential` 需要「问用户一句、把值写进
+/// 保险箱、回一个引用」这一整套宿主侧能力——UI 通道归装配方，协议面归这里，provider
+/// 只做簿记与审计。没注入时 provider 如实 `Unsupported`（不假装能问）。
+///
+/// 为什么设施要自己回**引用**而不是回明文值：值的来源与落点都属于外层（系统钥匙串 /
+/// 外部 vault / 会话级一次性值），持有设施的那一层才知道怎么存、怎么算引用；
+/// 宿主 provider 若中间接一次明文，就多了一处需要擦除的内存副本。
+pub trait HostCredentialPrompt: Send + Sync {
+    /// 让用户提供一条凭据，并返回**引用**（`remembered` 表示是否落进了保险箱）。
+    fn request_credential(
+        &self,
+        params: &RequestCredentialParams,
+    ) -> Result<RequestCredentialResult, HostApiError>;
+}
+
 /// 宿主侧的隧道设施（`host.ssh.open_tunnel` / `close_tunnel` 的**实现面**）。
 ///
 /// 单独抽成 trait 而不是塞进 [`HostApiProvider`]，是为了让"隧道能力"可注入：

@@ -10,8 +10,11 @@
 //! - `log`：走 `tracing`（`module` 与 `fields` 原样带上）。
 //!
 //! 保持 `Unsupported` 的能力（`HostApiProvider` trait 默认已是）：
-//! `request_credential`（需要 UI 回调通道，P4 接界面时再实现）、`notify`
-//! （通知按钮要 UI 回调）。
+//! `notify`（通知按钮要 UI 回调）。
+//!
+//! `host.request_credential` **可按设施接线**（C2c）：宿主注入一个
+//! [`HostCredentialPrompt`]（问用户 + 落保险箱 + 算引用归装配方），provider 只做
+//! 「有没有设施」的诚实判断与一条审计记录（插件 id / kind / 是否要求记住，**不含值**）。
 //!
 //! `host.ssh.open_tunnel` / `close_tunnel` **可接线**（S5）：宿主注入一个
 //! [`HostSshTunnel`] 设施（生产由 engine 侧实现，见 `TunnelHost`），provider 只做
@@ -31,9 +34,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::sidecar::host::{
-    HostApiError, HostApiProvider, HostSshTunnel, LogLevel, LogParams, ResolveSecretParams,
-    ResolveSecretResult, SshCloseTunnelParams, SshOpenTunnelParams, SshOpenTunnelResult,
-    StorageGetParams, StorageGetResult, StorageSetParams, HOST_SECRET_RESOLVE,
+    HostApiError, HostApiProvider, HostCredentialPrompt, HostSshTunnel, LogLevel, LogParams,
+    RequestCredentialParams, RequestCredentialResult, ResolveSecretParams, ResolveSecretResult,
+    SshCloseTunnelParams, SshOpenTunnelParams, SshOpenTunnelResult, StorageGetParams,
+    StorageGetResult, StorageSetParams, HOST_REQUEST_CREDENTIAL, HOST_SECRET_RESOLVE,
     HOST_SSH_CLOSE_TUNNEL, HOST_SSH_OPEN_TUNNEL,
 };
 use crate::sidecar::secret_store::{SecretStore, SecretStoreError};
@@ -46,6 +50,8 @@ pub struct DefaultHostProvider {
     secrets: Option<Arc<dyn SecretStore>>,
     /// 隧道设施。`None` = 没有 SSH 引擎 → `ssh.*_tunnel` 如实 `Unsupported`。
     ssh_tunnel: Option<Arc<dyn HostSshTunnel>>,
+    /// 凭据申请设施。`None` = 没有 UI 通道 → `request_credential` 如实 `Unsupported`。
+    credential_prompt: Option<Arc<dyn HostCredentialPrompt>>,
 }
 
 /// 手写而非 derive：两个注入设施是 `dyn` trait 对象，不实现 `Debug`；
@@ -56,6 +62,7 @@ impl std::fmt::Debug for DefaultHostProvider {
             .field("plugin_id", &self.plugin_id)
             .field("has_secrets", &self.secrets.is_some())
             .field("has_ssh_tunnel", &self.ssh_tunnel.is_some())
+            .field("has_credential_prompt", &self.credential_prompt.is_some())
             .finish()
     }
 }
@@ -69,7 +76,15 @@ impl DefaultHostProvider {
             store: PluginKvStore { base },
             secrets: None,
             ssh_tunnel: None,
+            credential_prompt: None,
         }
+    }
+
+    /// 注入凭据申请设施（`host.request_credential`）。装配方接上 UI 通道后调用；
+    /// 未注入时保持 `Unsupported`。
+    pub fn with_credential_prompt(mut self, prompt: Arc<dyn HostCredentialPrompt>) -> Self {
+        self.credential_prompt = Some(prompt);
+        self
     }
 
     /// 注入凭据后端（生产由 `PluginRuntimeLoop` 统一带给每个插件）。
@@ -97,6 +112,36 @@ fn secret_err_to_api(err: SecretStoreError) -> HostApiError {
 }
 
 impl HostApiProvider for DefaultHostProvider {
+    /// 让插件**申请**一条凭据：值由设施的 UI 面收，引用由设施的保险箱算，
+    /// 这里只保证「没设施就如实 Unsupported」并留一条不含值的审计。
+    fn request_credential(
+        &mut self,
+        params: &RequestCredentialParams,
+    ) -> Result<RequestCredentialResult, HostApiError> {
+        let Some(prompt) = self.credential_prompt.as_ref() else {
+            return Err(HostApiError::Unsupported {
+                method: HOST_REQUEST_CREDENTIAL.to_string(),
+            });
+        };
+        // 空 kind 没有语义（插件应给 `password` / `token` / …），当场拒绝而不是问用户
+        if params.kind.trim().is_empty() {
+            return Err(HostApiError::InvalidParams {
+                method: HOST_REQUEST_CREDENTIAL.to_string(),
+                detail: "kind 不能为空".to_string(),
+            });
+        }
+        let result = prompt.request_credential(params)?;
+        tracing::info!(
+            target: "plugin_credential",
+            plugin = %self.plugin_id,
+            kind = %params.kind,
+            save_as = params.save_as.as_deref().unwrap_or(""),
+            remembered = result.remembered,
+            "插件申请凭据引用（host.request_credential）"
+        );
+        Ok(result)
+    }
+
     /// 把引用换成一次性字节。
     ///
     /// 审计：**每次成功解析都留一条**（插件 id / 引用 / 字节数，不含值）。
@@ -426,6 +471,7 @@ mod tests {
             store: store_in(&dir),
             secrets: None,
             ssh_tunnel: None,
+            credential_prompt: None,
         };
         provider
             .storage_set(&StorageSetParams {
@@ -530,8 +576,82 @@ mod tests {
         assert!(matches!(err, HostApiError::Rejected { .. }), "{err:?}");
     }
 
-    fn open_params() -> SshOpenTunnelParams {
-        SshOpenTunnelParams {
+    // ---- host.request_credential（C2c） ----
+
+    fn credential_params() -> RequestCredentialParams {
+        RequestCredentialParams {
+            kind: "password".into(),
+            prompt: Some("请输入数据库口令".into()),
+            save_as: Some("prod-db".into()),
+            remember_option: true,
+            retry_count: Some(1),
+        }
+    }
+
+    /// 没有 UI 通道时必须是**可读的** Unsupported（不假装能问用户）。
+    #[test]
+    fn request_credential_without_facility_is_unsupported() {
+        let mut p = DefaultHostProvider::new("com.example.ext");
+        let err = p.request_credential(&credential_params()).unwrap_err();
+        assert_eq!(
+            err,
+            HostApiError::Unsupported {
+                method: "host.request_credential".into()
+            }
+        );
+    }
+
+    /// 注入设施后：请求原样下传、引用与 remembered 原样上抛；kind 为空当场拒绝、
+    /// 不惊动设施（没有「问用户一个没有语义的问题」这种事）。
+    #[test]
+    fn request_credential_with_facility_delegates_and_rejects_empty_kind() {
+        #[derive(Debug, Default)]
+        struct Mock {
+            calls: std::sync::Mutex<Vec<String>>,
+        }
+        impl HostCredentialPrompt for Mock {
+            fn request_credential(
+                &self,
+                params: &RequestCredentialParams,
+            ) -> Result<RequestCredentialResult, HostApiError> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}|{}", params.kind, params.save_as.clone().unwrap_or_default()));
+                Ok(RequestCredentialResult {
+                    secret_ref: SecretRef::new("kss://auth/a1/password"),
+                    remembered: true,
+                })
+            }
+        }
+
+        let mock = Arc::new(Mock::default());
+        let mut p = DefaultHostProvider::new("com.example.ext")
+            .with_credential_prompt(Arc::clone(&mock) as Arc<dyn HostCredentialPrompt>);
+
+        let got = p.request_credential(&credential_params()).unwrap();
+        assert_eq!(got.secret_ref.secret_ref, "kss://auth/a1/password");
+        assert!(got.remembered);
+        assert_eq!(mock.calls.lock().unwrap().as_slice(), ["password|prod-db"]);
+
+        // 空 kind：InvalidParams，设施一次都没被问
+        let err = p
+            .request_credential(&RequestCredentialParams {
+                kind: "   ".into(),
+                prompt: None,
+                save_as: None,
+                remember_option: false,
+                retry_count: None,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, HostApiError::InvalidParams { .. }),
+            "{err:?}"
+        );
+        assert_eq!(mock.calls.lock().unwrap().len(), 1, "空 kind 不应触发提示");
+    }
+
+    fn open_params() -> SshOpenTunnelParams {        SshOpenTunnelParams {
             ssh_connection_id: "ssh-prod".into(),
             remote_host: "127.0.0.1".into(),
             remote_port: 5432,

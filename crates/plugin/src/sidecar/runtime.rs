@@ -63,6 +63,9 @@ pub struct PluginRuntimeLoop {
     /// 凭据后端（`host.secret.resolve` 的宿主实现）。`None` = 未接线 → 插件得到
     /// 可读的 `Unsupported`，而不是超时。
     secrets: Option<Arc<dyn SecretStore>>,
+    /// 凭据申请设施（`host.request_credential` 的宿主实现面）。`None` = 没有 UI 通道
+    /// → 插件得到可读的 `Unsupported`。
+    credential_prompt: Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>>,
 }
 
 impl PluginRuntimeLoop {
@@ -71,6 +74,7 @@ impl PluginRuntimeLoop {
             manager,
             tick,
             secrets: None,
+            credential_prompt: None,
         }
     }
 
@@ -78,6 +82,16 @@ impl PluginRuntimeLoop {
     /// `AuthConfigSecretStore`（全局库 `auth_configs`）。
     pub fn with_secret_store(mut self, secrets: Arc<dyn SecretStore>) -> Self {
         self.secrets = Some(secrets);
+        self
+    }
+
+    /// 接线凭据申请设施（`host.request_credential`）。装配方接上 UI 通道后调用；
+    /// 未注入时保持 `Unsupported`。
+    pub fn with_credential_prompt(
+        mut self,
+        prompt: Arc<dyn crate::sidecar::host::HostCredentialPrompt>,
+    ) -> Self {
+        self.credential_prompt = Some(prompt);
         self
     }
 
@@ -115,7 +129,14 @@ impl PluginRuntimeLoop {
         let now = Instant::now();
         let _ = sup.drain_events(now).await;
         while let Some(event) = sup.try_event() {
-            dispatch_event(&self.manager, &mut sup, event, self.secrets.as_ref()).await;
+            dispatch_event(
+                &self.manager,
+                &mut sup,
+                event,
+                self.secrets.as_ref(),
+                self.credential_prompt.as_ref(),
+            )
+            .await;
         }
         let _ = sup.sweep_idle(now, IDLE_TIMEOUT).await;
         let _ = sup.ping_all(now).await;
@@ -143,6 +164,7 @@ async fn dispatch_event(
     sup: &mut SidecarSupervisor,
     event: SupervisorEvent,
     secrets: Option<&Arc<dyn SecretStore>>,
+    credential_prompt: Option<&Arc<dyn crate::sidecar::host::HostCredentialPrompt>>,
 ) {
     match event {
         SupervisorEvent::InboundRequest {
@@ -163,11 +185,17 @@ async fn dispatch_event(
                 .get_loaded_plugin(&plugin_id)
                 .map(|p| p.manifest.permissions.host)
                 .unwrap_or_default();
+            // 凭据设施取 manager 的当前值（装配方可在循环启动之后再注入，与
+            // `ss_tunnel` 同口径），循环自带的那份作为兜底。
+            let prompt = manager
+                .credential_prompt()
+                .or_else(|| credential_prompt.cloned());
             // SSH 两方法要驱动 async 引擎建隧道：挪到 blocking 池，避免在
             // runtime worker 上 block_on（那会 panic）。其它方法保持原地同步。
             let outcome = if is_tunnel_method(&method) {
                 let tunnel = manager.ssh_tunnel();
                 let secrets = secrets.map(Arc::clone);
+                let prompt = prompt.clone();
                 let plugin_id = plugin_id.clone();
                 let allowed = allowed.clone();
                 let method = method.clone();
@@ -178,6 +206,9 @@ async fn dispatch_event(
                     }
                     if let Some(tunnel) = tunnel {
                         provider = provider.with_ssh_tunnel(tunnel);
+                    }
+                    if let Some(prompt) = prompt {
+                        provider = provider.with_credential_prompt(prompt);
                     }
                     HostApiHandler::new(provider, allowed).handle(&method, params)
                 })
@@ -191,6 +222,9 @@ async fn dispatch_event(
                 let mut provider = DefaultHostProvider::new(&plugin_id);
                 if let Some(secrets) = secrets {
                     provider = provider.with_secret_store(Arc::clone(secrets));
+                }
+                if let Some(prompt) = prompt {
+                    provider = provider.with_credential_prompt(prompt);
                 }
                 HostApiHandler::new(provider, allowed).handle(&method, params)
             };
@@ -253,6 +287,42 @@ mod tests {
         let loop_ = PluginRuntimeLoop::new(manager, Duration::from_millis(1));
         loop_.tick_once().await;
         // 没断言即通过：跑一拍不 panic 就是这条测试的全部
+    }
+
+    /// C2c：循环自带的凭据设施与 manager 上装配的那份都能被分发路径看到。
+    #[test]
+    fn runtime_loop_carries_credential_prompt_from_both_sources() {
+        struct Noop;
+        impl crate::sidecar::host::HostCredentialPrompt for Noop {
+            fn request_credential(
+                &self,
+                _params: &crate::sidecar::host::RequestCredentialParams,
+            ) -> Result<
+                crate::sidecar::host::RequestCredentialResult,
+                crate::sidecar::host::HostApiError,
+            > {
+                Err(crate::sidecar::host::HostApiError::Unsupported {
+                    method: "host.request_credential".into(),
+                })
+            }
+        }
+
+        let manager = Arc::new(PluginManager::new(std::path::PathBuf::new()));
+        assert!(manager.credential_prompt().is_none());
+
+        // ① 循环自带的（builder 注入）
+        let from_loop: Arc<dyn crate::sidecar::host::HostCredentialPrompt> = Arc::new(Noop);
+        let loop_ = PluginRuntimeLoop::new(Arc::clone(&manager), Duration::from_millis(1))
+            .with_credential_prompt(Arc::clone(&from_loop));
+        assert!(Arc::ptr_eq(&loop_.credential_prompt.clone().unwrap(), &from_loop));
+
+        // ② manager 后注入的（装配方晚一步接 UI 通道也生效）
+        let from_manager: Arc<dyn crate::sidecar::host::HostCredentialPrompt> = Arc::new(Noop);
+        manager.set_credential_prompt(Arc::clone(&from_manager));
+        assert!(Arc::ptr_eq(
+            &manager.credential_prompt().unwrap(),
+            &from_manager
+        ));
     }
 
     /// 反向请求端到端（duplex 对端）：插件发 host.log → 循环分发 → 对端收到
