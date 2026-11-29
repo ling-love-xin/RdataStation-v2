@@ -1069,6 +1069,127 @@ fn result_request_without_result_set_is_not_submitted(cx: &mut TestAppContext) {
     );
 }
 
+// ---------- 刀 A：文档信号座（工作台只认接缝，不认得 `EditorViewEvent`） ----------
+
+/// 座是惰性的——建了视图才有；同一份文档只有一个座；文档关掉，座与订阅一起消失
+#[gpui_kit::test]
+fn a_seat_is_lazy_one_per_document_and_dies_with_the_document(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    let first = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+    let second = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("第二次也要给同一个");
+    assert_eq!(
+        first.entity_id(),
+        second.entity_id(),
+        "工作台可能在多处订阅，造第二个座就会漏信号"
+    );
+    assert!(
+        cx.update(|_, cx| gateway.signals(&DocKey::new("doc-not-open"), cx))
+            .is_none(),
+        "没有视图的文档不给座"
+    );
+
+    cx.update(|_, cx| gateway.close(&key, cx)).expect("关闭");
+    assert!(
+        cx.update(|_, cx| gateway.signals(&key, cx)).is_none(),
+        "文档关掉后座必须一起消失（不许给死实体留信使）"
+    );
+}
+
+/// 切到联邦通道 → 订阅方按序收到两条接缝信号（`FederatedChannelActivated` 在前）
+#[gpui_kit::test]
+fn a_channel_switch_reaches_the_subscriber_as_two_seam_signals(cx: &mut TestAppContext) {
+    use editor_model::channel::ExecChannel;
+    use workbench::editor_seam::{EditorSignal, EditorSignalSeat};
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+    let view = gateway.view_of(&key).expect("视图实体");
+
+    let seen: Rc<RefCell<Vec<EditorSignal>>> = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(
+            &seat,
+            move |_seat: gpui_kit::Entity<EditorSignalSeat>,
+                  event: &EditorSignal,
+                  _cx: &mut gpui_kit::App| {
+                log.borrow_mut().push(event.clone());
+            },
+        )
+    });
+
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| view.set_channel(ExecChannel::Federated, cx));
+    });
+    // `Context::emit` 只入队，派发等 flush：订阅方收到什么要等这一帧跑完再看
+    cx.run_until_parked();
+    assert_eq!(
+        seen.borrow().as_slice(),
+        &[
+            EditorSignal::FederatedChannelActivated(key.clone()),
+            EditorSignal::StatusChanged(key.clone()),
+        ],
+        "联邦切换要先报激活、再报状态变化"
+    );
+    cx.update(|_, cx| {
+        assert_eq!(seat.read(cx).pending().len(), 2, "座里同时留一份（诊断用）");
+    });
+}
+
+/// 执行失败带原因到座：宿主据此弹全局错误通知（旧 `ExecutionFailed(reason)` 的等价）
+#[gpui_kit::test]
+fn an_execution_failure_reaches_the_seat_with_its_reason(cx: &mut TestAppContext) {
+    use workbench::editor_seam::EditorSignal;
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+    let view = gateway.view_of(&key).expect("视图实体");
+
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| view.report_failure("连接已断开", cx));
+    });
+    // 同上：`emit` 入队、派发等 flush，座是在订阅回调里才被写的
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            seat.read(cx).pending(),
+            &[EditorSignal::ExecutionFailed {
+                document: key.clone(),
+                reason: "连接已断开".to_string(),
+            }],
+            "失败原因必须原样到座，宿主不再自己拼文案"
+        );
+    });
+}
+
+
 // ---------- 3-4a：两档宿主的分叉（SQL 完整档 / 非 SQL 基础档 / 通用文本无分栏） ----------
 
 /// 带三份文件的窗口夹具：SQL 脚本、Python 脚本、Markdown 笔记

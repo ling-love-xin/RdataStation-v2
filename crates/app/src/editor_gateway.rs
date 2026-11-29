@@ -27,10 +27,12 @@ use editor_model::lang::LangProfile;
 use editor_model::session::{ExecTarget, SessionBind};
 use editor_model::spec::DocSpec;
 use editor_ui::chrome::status_bar::backend_label;
-use editor_ui::panel::{DocView, EditorPanel, EditorView, HostCommand, SessionView};
+use editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, SessionView};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
-use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Window};
-use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, OpenedDoc, PanelFactory};
+use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Subscription, Window};
+use workbench::editor_seam::{
+    DocKey, DocumentFace, EditorGateway, EditorSignal, EditorSignalSeat, OpenedDoc, PanelFactory,
+};
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
 use crate::editor_exec_pump::ExecPump;
@@ -80,6 +82,10 @@ pub struct AppEditorGateway {
     store: Rc<RefCell<EditorResultStore>>,
     /// 文档元数据口（本机记忆写回用；`None` = 未装，则保存 / 关闭时不记位置）
     meta: Option<Rc<dyn MetaPort>>,
+    /// 每份文档的信号座（工作台订阅这一份；惰性建立 → 没订阅过的文档不占一个实体）
+    seats: Rc<RefCell<HashMap<DocumentId, Entity<EditorSignalSeat>>>>,
+    /// 座背后的上游订阅（必须与座同生共死：订阅一被丢，工作台就再也收不到信号）
+    seat_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
 }
 
 impl AppEditorGateway {
@@ -116,6 +122,8 @@ impl AppEditorGateway {
             store,
             entry,
             meta,
+            seats: Rc::new(RefCell::new(HashMap::new())),
+            seat_subs: Rc::new(RefCell::new(HashMap::new())),
         })
     }
 
@@ -623,7 +631,42 @@ impl EditorGateway for AppEditorGateway {
         self.panels.borrow_mut().remove(&id);
         self.outputs.borrow_mut().remove(&id);
         self.store.borrow_mut().clear(&id);
+        // 座与订阅一起摘：留着一个指向已关文档的座，等于给死实体留信使
+        self.seats.borrow_mut().remove(&id);
+        self.seat_subs.borrow_mut().remove(&id);
         Ok(())
+    }
+
+    fn signals(&self, key: &DocKey, cx: &mut App) -> Option<Entity<EditorSignalSeat>> {
+        let id = id_of(key);
+        if let Some(seat) = self.seats.borrow().get(&id).cloned() {
+            return Some(seat);
+        }
+        // 没有视图实体 = 这份文档没有可转发的上游，工作台拿不到座（照 `documents()` 的空口处理）
+        let view = self.views.borrow().get(&id).cloned()?;
+        let seat = cx.new(|_| EditorSignalSeat::new());
+        let doc_key = key.clone();
+        let seat_in_cb = seat.clone();
+        // 一次订阅把三条上游事件折成三条接缝信号：工作台此后只认 `EditorSignal`
+        let sub = cx.subscribe(
+            &view,
+            move |_view: Entity<EditorView>, event: &EditorViewEvent, cx: &mut App| {
+                let signal = match event {
+                    EditorViewEvent::StatusChanged => EditorSignal::StatusChanged(doc_key.clone()),
+                    EditorViewEvent::FederatedChannelActivated => {
+                        EditorSignal::FederatedChannelActivated(doc_key.clone())
+                    }
+                    EditorViewEvent::ExecutionFailed { reason, .. } => EditorSignal::ExecutionFailed {
+                        document: doc_key.clone(),
+                        reason: reason.clone(),
+                    },
+                };
+                seat_in_cb.update(cx, |seat, cx| seat.push(signal, cx));
+            },
+        );
+        self.seats.borrow_mut().insert(id.clone(), seat.clone());
+        self.seat_subs.borrow_mut().insert(id, sub);
+        Some(seat)
     }
 }
 

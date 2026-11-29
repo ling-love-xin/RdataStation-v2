@@ -21,7 +21,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::dock::DockArea;
-use gpui_kit::{AnyElement, App, Entity, Window};
+use gpui_kit::{AnyElement, App, Context, Entity, EventEmitter, Window};
 
 /// 文档钥匙：工作台侧的不透明标识。
 ///
@@ -161,7 +161,75 @@ pub trait EditorGateway {
     /// `Err(原因)` = 拒绝关闭（未保存改动等），工作台据此不关 tab、把原因显示出来；
     /// 成功才由工作台摘 tab。
     fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String>;
+
+    /// 取某份文档的信号座（工作台订阅这一份，而不是订阅编辑器自己的事件）。
+    ///
+    /// 为什么不让工作台直接订阅编辑器：`EditorView` 的类型只在上游 crate 里可见
+    /// （门禁 ② 之三不许工作台 import）。实现方在内部把 `EditorViewEvent` 翻成
+    /// [`EditorSignal`] 推进这个座里，工作台只认座位类型。
+    ///
+    /// 惰性建立：第一次调用时创建并接上上游订阅；文档不存在（没有面板）时返回 `None`。
+    /// 同一个 key 反复调用返回同一个实体（工作台可能在多处订阅，不得造第二个座）。
+    fn signals(&self, key: &DocKey, cx: &mut App) -> Option<Entity<EditorSignalSeat>>;
 }
+
+/// 编辑器发给宿主的信号：旧 `EditorHostEvent` 的三条语义，换成不依赖编辑器类型的形态。
+///
+/// 每条都带 `DocKey`（工作台不解释内容，只用来判断"是哪份文档"）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorSignal {
+    /// 文档状态变了（内容 / 连接 / schema / 通道 / 事务 / 执行态 / 消息任一）
+    StatusChanged(DocKey),
+    /// 首次切到联邦通道（宿主据此把数据对象面板展开一次）
+    FederatedChannelActivated(DocKey),
+    /// 执行失败（宿主据此弹全局错误通知）
+    ExecutionFailed { document: DocKey, reason: String },
+}
+
+/// 信号座：一份文档的事件中转站。
+///
+/// 工作台建订阅、实现方往里推（[`EditorSignalSeat::push`]）。为什么要有这一层：
+/// 上游只能 `emit` 自己的事件类型，而工作台不认得那个类型；座是**两边都认**的第三处，
+/// 只搬语义、不做判断（要不要开右栏 / 要不要弹通知都由订阅方决定）。
+pub struct EditorSignalSeat {
+    /// 已推过但还没被订阅方取走的信号（测试与诊断用；正常路径靠 `emit` 通知）
+    pending: Vec<EditorSignal>,
+}
+
+impl Default for EditorSignalSeat {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EditorSignalSeat {
+    pub fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+        }
+    }
+
+    /// 还没取走的信号（只读）
+    pub fn pending(&self) -> &[EditorSignal] {
+        &self.pending
+    }
+
+    /// 取走全部信号（订阅方若要按批处理，可取一次再分配；单条也保留在 [`Self::pending`]）
+    pub fn take(&mut self) -> Vec<EditorSignal> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// 实现方专用：记一条信号并通知订阅方。
+    ///
+    /// 记 `pending` 是为了可测（订阅回调由 gpui 派发，测试里可以不等帧直接读）；
+    /// 只 `emit` 不 `notify` 是因为座本身不渲染——"我变了"由订阅方在自己的实体上刷新。
+    pub fn push(&mut self, signal: EditorSignal, cx: &mut Context<Self>) {
+        self.pending.push(signal.clone());
+        cx.emit(signal);
+    }
+}
+
+impl EventEmitter<EditorSignal> for EditorSignalSeat {}
 
 /// 插座：`Shared` 里的一个槽位，装配期由 `rds-app` 放入实现。
 ///
@@ -204,11 +272,14 @@ pub fn meta_slot() -> MetaInspectorSlot {
 mod tests {
     use super::*;
     use crate::panels::Shared;
+    use gpui_kit::AppContext as _;
+    use std::collections::HashMap;
 
     /// 记录调用的假实现：工作台侧只验证「插座能装能取、动作原样转发」。
     struct FakeGateway {
         calls: RefCell<Vec<String>>,
         documents: Vec<DocumentFace>,
+        seats: RefCell<HashMap<DocKey, Entity<EditorSignalSeat>>>,
     }
 
     impl FakeGateway {
@@ -216,6 +287,7 @@ mod tests {
             Self {
                 calls: RefCell::new(Vec::new()),
                 documents,
+                seats: RefCell::new(HashMap::new()),
             }
         }
 
@@ -338,6 +410,21 @@ mod tests {
             self.log(&format!("close:{}", key.as_str()));
             Ok(())
         }
+
+        /// 惰性建座、同一个 key 只建一个：工作台可能在多处订阅，不能造出两个座
+        fn signals(&self, key: &DocKey, cx: &mut App) -> Option<Entity<EditorSignalSeat>> {
+            if !self.documents.iter().any(|face| &face.key == key) {
+                return None;
+            }
+            if let Some(seat) = self.seats.borrow().get(key).cloned() {
+                self.log(&format!("signals:again:{}", key.as_str()));
+                return Some(seat);
+            }
+            let seat = cx.new(|_| EditorSignalSeat::new());
+            self.seats.borrow_mut().insert(key.clone(), seat.clone());
+            self.log(&format!("signals:{}", key.as_str()));
+            Some(seat)
+        }
     }
 
     fn face(key: &str) -> DocumentFace {
@@ -347,6 +434,60 @@ mod tests {
             dirty: false,
             read_only: false,
         }
+    }
+
+    /// 座是惰性的、且同一份文档只有一个：工作台可能在多处订阅，造第二个座就会漏信号
+    #[gpui_kit::test]
+    fn signals_is_lazy_and_one_seat_per_document(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let fake = FakeGateway::new(vec![face("a")]);
+            let key = DocKey::new("a");
+            let first = fake.signals(&key, cx).expect("已开文档必须给座");
+            let second = fake.signals(&key, cx).expect("第二次也要给");
+            assert_eq!(
+                first.entity_id(),
+                second.entity_id(),
+                "同一个 key 不许造第二个座"
+            );
+            assert!(
+                fake.signals(&DocKey::new("nope"), cx).is_none(),
+                "未知 key 不给座（对应「没有这份文档面板」）"
+            );
+        });
+    }
+
+    /// 座里推一条就能到订阅方：这是"工作台只认座位类型"的前提。
+    ///
+    /// 注意 `Context::emit` 只入队（`Effect::Emit` 进 pending），派发要等 flush ——
+    /// 所以断言前必须 `run_until_parked`，不能当场读。
+    #[gpui_kit::test]
+    fn a_pushed_signal_reaches_the_subscriber(cx: &mut gpui_kit::TestAppContext) {
+        let seen: Rc<RefCell<Vec<EditorSignal>>> = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        let (seat, key, _sub) = cx.update(|cx| {
+            let fake = FakeGateway::new(vec![face("a")]);
+            let key = DocKey::new("a");
+            let seat = fake.signals(&key, cx).expect("已开文档必须有座");
+            let sub = cx.subscribe(
+                &seat,
+                move |_seat: Entity<EditorSignalSeat>, event: &EditorSignal, _cx: &mut App| {
+                    log.borrow_mut().push(event.clone());
+                },
+            );
+            seat.update(cx, |seat, cx| {
+                seat.push(EditorSignal::FederatedChannelActivated(key.clone()), cx)
+            });
+            (seat, key, sub)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            seen.borrow().as_slice(),
+            &[EditorSignal::FederatedChannelActivated(key.clone())],
+            "订阅方必须原样收到这一条"
+        );
+        cx.update(|cx| {
+            assert_eq!(seat.read(cx).pending().len(), 1, "座里同时留一份供诊断");
+        });
     }
 
     /// 编译期事实：接缝必须对象安全（`Rc<dyn EditorGateway>` 是三处装配点的落地形态）。
