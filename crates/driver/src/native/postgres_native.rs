@@ -19,9 +19,10 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::traits::MetadataBrowser;
 use crate::utils::{
-    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, SqlFlavor, affected_rows_result,
-    batch_to_string_rows, byte_offset_for_char, is_read_only_sql as shared_is_read_only_sql,
-    pg_constraint_kind, pg_fk_action, returns_rows, split_csv,
+    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, PG_TABLE_FACTS_SQL, SqlFlavor,
+    affected_rows_result, batch_to_string_rows, byte_offset_for_char,
+    is_read_only_sql as shared_is_read_only_sql, pg_constraint_kind, pg_fk_action, returns_rows,
+    split_csv,
 };
 use crate::{
     ColumnDetail, ConstraintDetail, DataSourceMeta, Database, IndexDetail, NodeDetail, NodeInfo,
@@ -1095,6 +1096,40 @@ impl Database for PostgresNativeDatabase {
             max_connections: 1,
             min_connections: 1,
         })
+    }
+
+    /// 表的汇总事实：`pg_class.reltuples`（行数估计）+ `pg_index` 计数。
+    ///
+    /// **未 ANALYZE 过的表 `reltuples = -1`** → 这里返回 `None`（不知道），不把它
+    /// 当成 0 行；索引个数含主键索引（与 `list_indexes` 的明细同源）。
+    async fn table_facts(
+        &self,
+        _catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let result = self
+            .query_with_params(
+                PG_TABLE_FACTS_SQL,
+                vec![
+                    Value::Text(schema.unwrap_or("public").to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let row_count = row[0]
+            .parse::<i64>()
+            .ok()
+            .and_then(|n| (n >= 0).then_some(n as u64));
+        Ok(Some(crate::TableFacts {
+            index_count: row[1].parse::<u32>().ok(),
+            row_count,
+        }))
     }
 
     /// 列举索引 —— **与 `postgres`（sqlx）共用同一份 SQL**（`utils::PG_LIST_INDEXES_SQL`）。

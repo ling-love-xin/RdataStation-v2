@@ -257,6 +257,19 @@ pub const PG_LIST_INDEXES_SQL: &str = "\
              WHERE n.nspname = $1 AND t.relname = $2 \
              ORDER BY i.relname";
 
+/// PostgreSQL：表的汇总事实（行数估计 + 索引个数，两个 PG 驱动共用）。
+///
+/// `reltuples` 是 `float4` 的优化器估计：**从未 ANALYZE 过的表是 `-1`**，所以上层
+/// 把负数当「不知道」（`None`），不编 0。`::text` 与其余 PG 列同口径（批读路径按
+/// `StringArray` 取）。
+pub const PG_TABLE_FACTS_SQL: &str = "\
+            SELECT c.reltuples::bigint::text AS row_est, \
+                   (SELECT COUNT(*) FROM pg_catalog.pg_index i \
+                     WHERE i.indrelid = c.oid)::text AS idx_cnt \
+              FROM pg_catalog.pg_class c \
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2";
+
 /// PostgreSQL：列出某表的约束（两个 PG 驱动共用）。
 ///
 /// `conkey` / `confkey` 是 `int2[]`，用 `unnest ... WITH ORDINALITY` 按**列序**拼回名字

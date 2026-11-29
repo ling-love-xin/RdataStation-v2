@@ -16,7 +16,7 @@ pub use rds_driver_sql::codes::{pg_constraint_kind, pg_fk_action, split_csv};
 pub use rds_driver_sql::meta_sql::{
     DUCK_TABLE_DETAIL_SQL, MY_LIST_CONSTRAINTS_SQL, MY_TABLE_DETAIL_SQL, PG_CURRENT_DATABASE_SQL,
     PG_LIST_CATALOGS_SQL, PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, PG_LIST_SCHEMAS_SQL,
-    PG_LIST_TABLES_SQL, PG_TABLE_DETAIL_SQL,
+    PG_LIST_TABLES_SQL, PG_TABLE_DETAIL_SQL, PG_TABLE_FACTS_SQL,
 };
 
 /// 按**约定列序**（见 [`PG_TABLE_DETAIL_SQL`]）把表详情的结果读成列详情。
