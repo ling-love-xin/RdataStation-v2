@@ -289,9 +289,9 @@ impl WorkbenchView {
 
     /// 启动「草稿执行回执 → 元数据回写」泵（装配期一次）。
     ///
-    /// 编辑器把「哪份文档用了哪个连接」留在 `EditorShared`；这里每秒取一次，只对草稿箱
-    /// 模块内的文件写回 `file_meta`。**不挂在草稿箱面板上**：侧栅切到别的工具时面板不渲染，
-    /// 而执行照样会发生。
+    /// 编辑器侧把「哪份文档跑成功了」经接缝交出（`take_exec_receipts`，一次取清空）；
+    /// 这里每秒取一次，只对草稿箱模块内的文件写回 `file_meta`。**不挂在草稿箱面板上**：
+    /// 侧栅切到别的工具时面板不渲染，而执行照样会发生。
     pub(super) fn ensure_scratchpad_meta_pump(&mut self, cx: &mut Context<Self>) {
         if self.scratchpad_meta_pump.is_some() {
             return;
@@ -303,11 +303,7 @@ impl WorkbenchView {
                 executor.timer(std::time::Duration::from_millis(1000)).await;
                 let alive = weak
                     .update(cx, |this, cx| {
-                        crate::services::scratchpad_meta::write_back(
-                            &this.shared,
-                            &this.editor_service,
-                            cx,
-                        )
+                        crate::services::scratchpad_meta::write_back(&this.shared, cx)
                     })
                     .is_ok();
                 if !alive {

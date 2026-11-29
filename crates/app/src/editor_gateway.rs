@@ -96,6 +96,9 @@ pub struct AppEditorGateway {
     seat_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
     /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
     area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
+    /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
+    /// 推进来，工作台每秒取一次（草稿元数据回写）。只存 `DocKey`，不存结果。
+    exec_receipts: Rc<RefCell<Vec<DocKey>>>,
 }
 
 impl AppEditorGateway {
@@ -136,6 +139,7 @@ impl AppEditorGateway {
             seats: Rc::new(RefCell::new(HashMap::new())),
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
+            exec_receipts: Rc::new(RefCell::new(Vec::new())),
         })
     }
 
@@ -155,6 +159,19 @@ impl AppEditorGateway {
     /// 结果存储（与回执泵共用同一份：泵写入、宿主投影，不各建一份）
     pub fn result_store(&self) -> Rc<RefCell<EditorResultStore>> {
         Rc::clone(&self.store)
+    }
+
+    /// 记一条"这份文档执行成功了"（回执泵的成功回流口调用；同一拍内去重）。
+    ///
+    /// 传 `DocumentId` 而不是 `DocKey`：泵手里只有文档 id，`DocKey` 的解释权在本模块
+    /// （与 `id_of` 互逆）。没开视图的文档也照收——工作台取回执后会用 `documents()`
+    /// 对齐，查不到的文档自然被跳过。
+    pub fn push_execution_succeeded(&self, document: &DocumentId) {
+        let key = DocKey::new(document.as_str());
+        let mut receipts = self.exec_receipts.borrow_mut();
+        if !receipts.contains(&key) {
+            receipts.push(key);
+        }
     }
 
     /// 关一份文档的两档（`discard = true` 是用户已确认「不保存」，不看脏标）。
@@ -960,6 +977,11 @@ impl EditorGateway for AppEditorGateway {
             order.push(key);
         }
         Ok(order)
+    }
+
+    /// 执行成功回执：取一次清空（泵的成功回流口往里推，见 `push_execution_succeeded`）
+    fn take_exec_receipts(&self) -> Vec<DocKey> {
+        std::mem::take(&mut *self.exec_receipts.borrow_mut())
     }
 }
 

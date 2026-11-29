@@ -17,6 +17,7 @@ use editor_model::contract::svc::{
     TableInfo,
 };
 use editor_model::contract::ContractError;
+use editor_model::ids::DocumentId;
 use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
@@ -1713,6 +1714,27 @@ fn a_plain_text_document_gets_no_output_pane(cx: &mut TestAppContext) {
     assert!(
         gateway.panel(&key).is_some(),
         "裸编辑器视图照样要交得出去"
+    );
+}
+
+/// 成功回执是「同一拍去重 + 取一次清空」：工作台每秒取走，网关不攒历史
+#[gpui_kit::test]
+fn success_receipts_are_deduped_within_a_tick_and_taken_once(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, _cx) = boot_with_meta(cx, exec, Arc::new(FakeFile::new(&[])), None);
+
+    gateway.push_execution_succeeded(&DocumentId::new("doc:a"));
+    gateway.push_execution_succeeded(&DocumentId::new("doc:a"));
+    gateway.push_execution_succeeded(&DocumentId::new("doc:b"));
+
+    assert_eq!(
+        gateway.take_exec_receipts(),
+        vec![DocKey::new("doc:a"), DocKey::new("doc:b")],
+        "同一份文档一拍里跑两次只交一次，顺序按首次成功"
+    );
+    assert!(
+        gateway.take_exec_receipts().is_empty(),
+        "取过就清空：第二拍不能重复回写草稿元数据"
     );
 }
 

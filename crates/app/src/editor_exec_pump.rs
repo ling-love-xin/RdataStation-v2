@@ -67,6 +67,8 @@ pub struct Pumped {
     pub notified: usize,
     /// 本轮出现的失败回执（给宿主做全局通知用；不入槽的形态不会出现在这里）
     pub failures: Vec<Failure>,
+    /// 本轮**成功**执行过的文档（去重；草稿元数据回写用，与 `failures` 互斥）
+    pub succeeded: Vec<DocumentId>,
 }
 
 impl Pumped {
@@ -83,6 +85,8 @@ pub struct ExecPump {
     hosts: Vec<(DocumentId, HostRef)>,
     /// 失败回流口（装配点设一次；`None` = 只入槽、不弹全局通知）
     failure_sink: Option<Rc<dyn Fn(&[Failure], &mut App)>>,
+    /// 成功回流口（装配点设一次；`None` = 成功回执不出本泵，草稿元数据不更新）
+    success_sink: Option<Rc<dyn Fn(&[DocumentId], &mut App)>>,
 }
 
 impl ExecPump {
@@ -92,12 +96,21 @@ impl ExecPump {
             store,
             hosts: Vec::new(),
             failure_sink: None,
+            success_sink: None,
         }
     }
 
     /// 设失败回流口（装配点调用；重复设置以后设的为准）
     pub fn set_failure_sink(&mut self, sink: Rc<dyn Fn(&[Failure], &mut App)>) {
         self.failure_sink = Some(sink);
+    }
+
+    /// 设成功回流口（装配点调用；重复设置以后设的为准）
+    ///
+    /// 为什么成功也要一个口：草稿箱元数据（「上次用的连接 / 上次执行时间」）只在
+    /// **这一份文档真跑成功**时才该动；这是旧 `ExecReceipt.succeeded` 的承接位。
+    pub fn set_success_sink(&mut self, sink: Rc<dyn Fn(&[DocumentId], &mut App)>) {
+        self.success_sink = Some(sink);
     }
 
     /// 登记一份文档的 SQL 结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
@@ -143,6 +156,15 @@ impl ExecPump {
                 ExecEvent::Finished { envelope } => {
                     pumped.finished += 1;
                     let recorded = self.store.borrow_mut().record(&envelope);
+                    // 成功判据：落表 / 写回一定成功；输出类看终态是不是错误或取消；
+                    // 「取段失败保留分支」（`Skipped`）不是成功——旧 `ExecReceipt` 也不含它。
+                    let succeeded = match &recorded {
+                        Recorded::Table { .. } | Recorded::Commit { .. } => true,
+                        Recorded::Output { .. } => {
+                            !matches!(envelope.outcome(), Outcome::Error(_) | Outcome::Cancelled)
+                        }
+                        Recorded::Failure { .. } | Recorded::Skipped => false,
+                    };
                     match recorded {
                         Recorded::Skipped => pumped.skipped += 1,
                         Recorded::Output { .. } => pumped.captured += 1,
@@ -161,6 +183,9 @@ impl ExecPump {
                         Recorded::Commit { .. } => pumped.committed += 1,
                     }
                     let document = envelope.document().clone();
+                    if succeeded && !pumped.succeeded.contains(&document) {
+                        pumped.succeeded.push(document.clone());
+                    }
                     if !touched_documents.contains(&document) {
                         touched_documents.push(document);
                     }
@@ -210,6 +235,18 @@ impl ExecPump {
         failures.len()
     }
 
+    /// 把一批成功交出去；返回交出去几份文档。没设回流口就是 0（不报错）
+    pub fn report_successes(&self, succeeded: &[DocumentId], cx: &mut App) -> usize {
+        let Some(sink) = &self.success_sink else {
+            return 0;
+        };
+        if succeeded.is_empty() {
+            return 0;
+        }
+        sink(succeeded, cx);
+        succeeded.len()
+    }
+
     /// 排到下一帧再取一轮；通道还忙或本轮取到事件就继续排（空闲时立即停，不空转）
     ///
     /// 用 `Rc` 而不是 `Entity`：装配点（`editor_install`）在 `&Shared` 上下文里没有 `cx`，
@@ -224,6 +261,10 @@ impl ExecPump {
                 // 先回流再排下一帧：通知要在这帧末尾可见，不能等下一次轮询。
                 // 借用泵时调外部闭包：回流闭包只碰通知中心、不回头碰泵（装配点保证）。
                 pump.borrow().report(&pumped.failures, cx);
+            }
+            if !pumped.succeeded.is_empty() {
+                // 同理：成功回执要在这一帧交出去，草稿元数据下一拍就能看到。
+                pump.borrow().report_successes(&pumped.succeeded, cx);
             }
             if busy || pumped.touched() {
                 Self::schedule(Rc::clone(&pump), window);

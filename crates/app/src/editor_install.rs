@@ -66,7 +66,22 @@ pub fn install(shared: &Shared) -> Result<(), String> {
             tracing::warn!("执行失败：{}", failure.reason);
         }
     }));
-    shared.install_editor_gateway(gateway);
+    // 成功回流（刀 B-2f）：草稿元数据回写的原料。泵每帧把"跑成功的文档"交过来，
+    // 网关只记 `DocKey`（工作台每秒 `take_exec_receipts` 取走）。用弱引用捕获：
+    // 网关持有泵、泵若要强持有网关就是 Rc 环。
+    {
+        let weak_gateway = Rc::downgrade(&gateway);
+        pump.borrow_mut().set_success_sink(Rc::new(move |documents, _cx| {
+            let Some(gateway) = weak_gateway.upgrade() else {
+                return;
+            };
+            for document in documents {
+                gateway.push_execution_succeeded(document);
+            }
+        }));
+    }
+    let socket: Rc<dyn workbench::editor_seam::EditorGateway> = gateway;
+    shared.install_editor_gateway(socket);
     // 属性面板扩组：同一个装配点顺手装"文档元数据读取器"（不依赖执行通道成败，
     // 所以放在网关之后单独装；装失败也不该让上层看到 Err——它是纯读取）。
     shared.install_doc_meta_inspector(crate::editor_meta_view::inspector());

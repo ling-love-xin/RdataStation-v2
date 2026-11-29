@@ -611,6 +611,10 @@ mod tests {
         ) -> Result<Vec<DocKey>, String> {
             Ok(Vec::new())
         }
+
+        fn take_exec_receipts(&self) -> Vec<DocKey> {
+            Vec::new()
+        }
     }
 
     fn face(key: &str, untitled: bool) -> DocumentFace {

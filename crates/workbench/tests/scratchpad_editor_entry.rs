@@ -225,6 +225,10 @@ impl EditorGateway for RecordingGateway {
     ) -> Result<Vec<DocKey>, String> {
         Ok(Vec::new())
     }
+
+    fn take_exec_receipts(&self) -> Vec<DocKey> {
+        Vec::new()
+    }
 }
 
 /// 把工作台装进窗口（根视图包 `Root`：`WorkbenchView::render` 要挂对话框层），

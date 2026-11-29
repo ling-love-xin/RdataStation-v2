@@ -287,6 +287,17 @@ pub trait EditorGateway {
     /// 才返回 `Err`。恢复期间**不许**触发侧栏副作用（联邦通道的首切展开是"用户手动切"才有的，
     /// 恢复只把状态摆回去）。
     fn restore_sessions(&self, window: &mut Window, cx: &mut App) -> Result<Vec<DocKey>, String>;
+
+    /// 取走「自上次以来执行成功」的文档（一次取清空；未装配 = 空）。
+    ///
+    /// 为什么是"拉"而不是"推"：消费方是工作台的每秒泵（`services::scratchpad_meta`，
+    /// 写草稿元数据），它不在信号座的订阅者里——订阅是按文档建的，而这个消费方关心的是
+    /// "这一秒里哪些文档跑成功了"这一批。只交出 `DocKey`：路径与连接由消费方从
+    /// `documents()` 取，工作台仍然不认识执行细节（结果 / 行数 / 耗时一概不经过这里）。
+    ///
+    /// 语义口径与旧 `EditorShared::drain_exec_receipts` 的「成功」一致：错误与取消不算，
+    /// 落表 / 写回 / 流 / 富输出 / 提示算。重复执行同一份文档只出现一次（同一拍里）。
+    fn take_exec_receipts(&self) -> Vec<DocKey>;
 }
 
 /// 编辑器发给宿主的信号：旧 `EditorHostEvent` 的三条语义，换成不依赖编辑器类型的形态。
@@ -418,6 +429,8 @@ mod tests {
         calls: RefCell<Vec<String>>,
         documents: Vec<DocumentFace>,
         seats: RefCell<HashMap<DocKey, Entity<EditorSignalSeat>>>,
+        /// 待取走的执行成功回执（测试直接塞，验"取一次清空"）
+        receipts: RefCell<Vec<DocKey>>,
     }
 
     impl FakeGateway {
@@ -426,6 +439,7 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 documents,
                 seats: RefCell::new(HashMap::new()),
+                receipts: RefCell::new(Vec::new()),
             }
         }
 
@@ -623,6 +637,12 @@ mod tests {
             self.log("restore_sessions");
             Ok(Vec::new())
         }
+
+        /// 假实现的回执也是"取一次清空"：工作台侧只验"能取、取完就空"。
+        fn take_exec_receipts(&self) -> Vec<DocKey> {
+            self.log("take_exec_receipts");
+            std::mem::take(&mut *self.receipts.borrow_mut())
+        }
     }
 
     fn face(key: &str) -> DocumentFace {
@@ -745,6 +765,24 @@ mod tests {
         assert_eq!(got.documents(), vec![face("b")]);
         drop(got);
         assert_eq!(Rc::strong_count(&second), 2);
+    }
+
+    /// 执行回执是"取一次清空"：同一批只交一次，第二拍必须空（否则草稿元数据会被每秒重写）
+    #[test]
+    fn exec_receipts_are_taken_once() {
+        let fake = FakeGateway::new(vec![face("a"), face("b")]);
+        fake.receipts
+            .borrow_mut()
+            .extend([DocKey::new("a"), DocKey::new("b")]);
+        assert_eq!(
+            fake.take_exec_receipts(),
+            vec![DocKey::new("a"), DocKey::new("b")],
+            "这一拍的成功回执要原样交出去"
+        );
+        assert!(
+            fake.take_exec_receipts().is_empty(),
+            "取过就清空：第二拍不能再交同一批"
+        );
     }
 
     #[test]
