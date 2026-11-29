@@ -75,7 +75,7 @@ pub(crate) fn can_move_group_column(
 /// 【分组页】把分组键里某列上 / 下移一位；返回是否真的动了
 /// （列不在分组键里 / 已经到边界 = `false`，调用方据此决定要不要通知）。
 ///
-/// 这一层只动 `Vec<usize>` 顺序：分组行的键值排列由 `arrange_groups` 现算，
+/// 这一层只动 `Vec<usize>` 顺序：分组行的键值排列由 SQL 的 `GROUP BY` 决定，
 /// 顺序一变层级就跟着变，不需要在别处补状态。
 pub(crate) fn move_group_column_in_place(
     group_columns: &mut [usize],
@@ -1843,20 +1843,6 @@ pub(crate) fn value_can_save_to_file(col_ix: usize, is_null: bool) -> bool {
     col_ix != 0 && !is_null
 }
 
-/// 【分组页表头】分组结果表的列头：每个分组键一列 + 末尾函数列 `COUNT(*)`。
-///
-/// 【D14 起不再由分组页调用】分组页正文已换成页内嵌结果集（列头由网格自己画，
-/// 列名来自查询列 —— 也就是 SQL 里 `<键…>, COUNT(*) AS count` 那份）。
-/// 函数保留给纯函数用例（`arrange_groups` / `group_table_header` 的排序口径仍是
-/// 本地即时分组算法的口径说明），并作为「本地分组 = 键列 + 一个计数函数」的
-/// 文档化落点；不删是为了不丢用例与口径。
-#[allow(dead_code)]
-pub(crate) fn group_table_header(names: &[String]) -> Vec<String> {
-    let mut header: Vec<String> = names.to_vec();
-    header.push("COUNT(*)".to_string());
-    header
-}
-
 /// 【D14 分组页】对**页内嵌结果集的行**按排序口径客户端排序（纯函数，便于单测）。
 ///
 /// 对齐 DBeaver `GroupingResultsContainer.rebuildGrouping:249-265`：那边取下
@@ -1887,30 +1873,6 @@ pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) -
     }
     // 【C8f】返回「新第 i 行 = 旧第几行」：调用方据此把 NULL 位图一起搬（行序≠原序就错位）
     order
-}
-
-/// 【R3 分组页】分组结果排序 + 「仅重复」筛选（纯函数，便于单测）。
-///
-/// 【D14 起不再由分组页调用】这一页现在执行 `GROUP BY` 重查、结果进页内嵌结果集，
-/// 「仅重复」由 SQL 的 `HAVING COUNT(*) > 1` 表达（`rewrite_with_grouping`），
-/// 排序由数据源的 `GROUP BY` 顺序表达。函数保留：它仍是历史上本地即时分组算法的
-/// 口径说明与那批纯函数用例的被测目标（本地分组内核本身已随 D14 退役）。
-#[allow(dead_code)]
-pub(crate) fn arrange_groups(
-    groups: &mut Vec<(Vec<String>, usize)>,
-    sort: GroupSort,
-    duplicates_only: bool,
-) {
-    if duplicates_only {
-        groups.retain(|(_, count)| *count > 1);
-    }
-    match sort {
-        // 不排序 = 沿用 `group_by_columns_for` 的首现顺序（DBeaver `RS_GROUPING_DEFAULT_SORTING=""`：
-        // 不设 ORDER BY，结果就是数据源/扫描顺序）
-        GroupSort::None => {}
-        GroupSort::Value => groups.sort_by(|a, b| a.0.cmp(&b.0)),
-        GroupSort::CountDesc => groups.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))),
-    }
 }
 
 /// 【右栏】页签下标 → 枚举（TabBar 回调用；与 `RightTab` 定义顺序一致——

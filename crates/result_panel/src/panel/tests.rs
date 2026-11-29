@@ -10,7 +10,6 @@ use super::tabs::StatExtras;
 use super::tabs::value_payload;
 use crate::column_browser::filter_browser_columns;
 use crate::grid::stats::ColumnStats;
-use super::tabs::arrange_groups;
 use crate::ports::{FindCriteria, GroupSort, RightTab, StatsItem, StatsMode};
 use crate::store::ColumnKind;
 use gpui_kit::Pixels;
@@ -1480,49 +1479,6 @@ fn stats_group_by_splits_selected_columns_and_rows(cx: &mut gpui_kit::TestAppCon
     );
 }
 
-/// 【R3】分组排序 / 「仅重复」的纯函数口径（不依赖渲染）
-#[test]
-fn arrange_groups_sorts_and_filters() {
-    let mut groups = vec![
-        (vec!["b".to_string()], 1usize),
-        (vec!["a".to_string()], 3),
-        (vec!["c".to_string()], 1),
-    ];
-    // 不排序：保持首现顺序（对齐 DBeaver `RS_GROUPING_DEFAULT_SORTING=""` 不设 ORDER BY）
-    arrange_groups(&mut groups, GroupSort::None, false);
-    assert_eq!(
-        groups.iter().map(|(key, _)| key[0].as_str()).collect::<Vec<_>>(),
-        ["b", "a", "c"],
-        "「不排序」档必须原样保留首现顺序"
-    );
-
-    // 按值序
-    arrange_groups(&mut groups, GroupSort::Value, false);
-    assert_eq!(
-        groups.iter().map(|(key, _)| key[0].as_str()).collect::<Vec<_>>(),
-        ["a", "b", "c"]
-    );
-
-    // 按计数降序：热点在前，同数按值序兜底（b 在 c 前）
-    arrange_groups(&mut groups, GroupSort::CountDesc, false);
-    assert_eq!(groups[0], (vec!["a".to_string()], 3));
-    assert_eq!(groups[1], (vec!["b".to_string()], 1));
-    assert_eq!(groups[2], (vec!["c".to_string()], 1));
-
-    // 仅重复：只留行数 > 1 的组
-    arrange_groups(&mut groups, GroupSort::CountDesc, true);
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0], (vec!["a".to_string()], 3));
-
-    // 多列键按元组字典序比较（先比第一列，再比第二列）
-    let mut multi = vec![
-        (vec!["a".to_string(), "2".to_string()], 1usize),
-        (vec!["a".to_string(), "1".to_string()], 2),
-    ];
-    arrange_groups(&mut multi, GroupSort::Value, false);
-    assert_eq!(multi[0].0, vec!["a".to_string(), "1".to_string()]);
-}
-
 /// 【D14 分组页】页内嵌结果集的行按排序口径**在客户端**排（不动 SQL）。
 ///
 /// 对齐 DBeaver `GroupingResultsContainer.rebuildGrouping:249-265`：
@@ -1566,29 +1522,12 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
     assert_eq!(rows, before, "不排序就不该动顺序");
 }
 
-/// 【分组页表头】分组结果的列头形状：每个分组键一列，末列是函数列 `COUNT(*)`
-/// （对齐 DBeaver `GroupingResultsContainer` 的属性列 + 函数列 + `getDefaultFunction`）。
-///
-/// 【D14 起】分组页正文改成**页内嵌结果集**（列头由网格按查询列画），所以渲染断言
-/// 从「页内表头行」改成「工具条的重查按钮在」——那一页现在靠它触发 `GROUP BY` 重查。
-/// 纯函数部分（键列 + 末列 COUNT(*) 的形状）保留，它仍是本地分组算法的口径。
+/// 【D14 分组页】分组页正文改成**页内嵌结果集**（列头由网格按查询列画）：
+/// 渲染断言是「工具条的重查按钮在」——那一页现在靠它触发 `GROUP BY` 重查。
 #[gpui_kit::test]
 fn group_tab_shows_a_header_row_with_count_star(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use super::tabs::group_table_header;
-
-    // 纯函数：表头 = 键列名 + COUNT(*)，位置在末列
-    let names = vec!["id".to_string(), "amount".to_string()];
-    let header = group_table_header(&names);
-    assert_eq!(header.len(), names.len() + 1, "表头 = 键列 + 一个函数列");
-    assert_eq!(header[0], "id");
-    assert_eq!(header[1], "amount");
-    assert_eq!(header.last().unwrap(), "COUNT(*)");
-    // 单个键也一样
-    let single = group_table_header(&["id".to_string()]);
-    assert_eq!(single, vec!["id".to_string(), "COUNT(*)".to_string()]);
-
     // 渲染：显式选一个分组键 → 分组页常驻工具条，且「重查」按钮在（D14）
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
