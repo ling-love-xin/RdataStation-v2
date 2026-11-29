@@ -396,17 +396,17 @@ M6b 只是删死代码。
 **仍含 `rds-editor`**。刀 B-2 完成的唯一判据是这两条同时成立，之后才是 M6b 整包删
 `crates/editor/src`（206 文件 / 67,583 行）。
 
-### 7.2 §F 本轮新出缺口（四项，均为实证而非推测；F-2 已销项）
+### 7.2 §F 本轮新出缺口（四项，均为实证而非推测；F-2 / F-3 已销项）
 
 | 编号 | 缺口 | 实证 | 补齐路径 |
 |---|---|---|---|
 | F-1 | 结果集「即时换样式」链路断 | `view/actions.rs` 删掉 `hosts_for_style` / `apply_result_style` 循环后，`crates/editor/ui` 与 `crates/app` 内 `apply_result_style` / `result_style` 零命中 | 随结果集模块改写（用户已冻结结果集，等融合主分支） |
 | F-2 | 打开文件的大文件档位未迁 | 旧 `crates/editor/src/support/persist.rs` 的 `open_file_with` 有 `limits::tier_for_path`（>50MB 关重能力、≥200MB 不加载内容）；新 `editor_adapter::open_file` 只有"按路径去重 + 读盘 + 按扩展名定档"，无档位逻辑 | **已完成（M7 F-2，`ae90f884`）**：读盘前按 `FilePort::size` 判档，`Huge` 不读内容只建元数据、`Large` 只关打字期诊断；详见 §7.8 |
-| F-3 | 写盘失败二次确认未搬 | `lifecycle.rs::save_then_close` 现在写盘失败只 `say_error` 并保留脏态；旧 `view/host/ops.rs::open_save_failure` 有三选一（重试 / 另存为 / 取消），失败枚举为 `SaveAsFailure{NoPicker,Cancelled,Io,Gone}` | B-2 后续小刀，用 `components::dialog_helpers` 自建 |
+| F-3 | 写盘失败二次确认未搬 | `lifecycle.rs::save_then_close` 现在写盘失败只 `say_error` 并保留脏态；旧 `view/host/ops.rs::open_save_failure` 有三选一（重试 / 另存为 / 取消），失败枚举为 `SaveAsFailure{NoPicker,Cancelled,Io,Gone}` | **已完成（M7 F-3，`73cafff1`）**：只对写盘失败弹三选一，接缝 `SaveProblem` 分类、`SaveFailureOrigin` 四档、重试按 key；详见 §7.9 |
 | F-4 | 工具栏自定义布局渲染消费点未接 | `chrome/toolbar.rs` 仍调 `build(&spec,&ui,…)` 出默认序；`ToolbarItemId::icon` / `mode_icon` 仍在旧 crate（目录冲突见 §0 末） | 随执行类 18 条一起做（用户口径暂缓） |
 
 记录口径：**F-1 在代码里留有缺口注释**（`view/actions.rs`）；F-3 / F-4 无内联注释，本节是唯一记录处，
-B-2 开工时按本表逐条销项。**F-2 已于 M7 销项**（`ae90f884`，详见 §7.8）。
+B-2 开工时按本表逐条销项。**F-2 / F-3 已于 M7 销项**（`ae90f884` / `73cafff1`，详见 §7.8 / §7.9）。
 
 ### 7.3 B-2 开工前的已知残留（不是缺口，是待清代码）
 
@@ -757,5 +757,93 @@ Huge 不读盘 / Large 照常读 / Normal 门槛下界 / Large 跳过诊断且�
 
 Huge 档只给了文字建议（"请用外部工具查看，或截取片段后再打开"），**没有可点的动作入口**
 （重载 / 打开所在文件夹 / 截取片段都不存在于新栈）。要做需先有"截取片段"这条产品路径的定义。
+
+### 7.9 F-3 写盘失败二次确认（M7，`73cafff1`）
+
+旧实现是 `view/host/ops.rs::open_save_failure` + `view/dialogs/confirm.rs::open_save_failure_confirm`：
+失败经 `SaveAsFailure{NoPicker,Cancelled,Io,Gone}` 分类，只有 `Io` 走到三选一（重试 / 另存为 / 取消）。
+新栈原样搬了意图，但判据落在接缝的 `SaveProblem` 上。
+
+#### 7.9.1 为什么"只对写盘失败弹框"是判据而不是简化
+
+`SaveError` 五个变体的重试价值不同：
+
+| 变体 | 场景 | 重试的结果 |
+|---|---|---|
+| `Write(ContractError)` | 目录不可写 / 文件被占用 / 编码失败 | **可能有不同结果**（占用会释放、权限可恢复）→ 值得弹 |
+| `ReadOnly` | 存档本体 / 项目只读 | 永远是同一句拒绝 → 不弹 |
+| `NoPath` | 新建查询 / 未命名草稿 | 重试也长不出路径，该走"另存为" → 不弹 |
+| `Unknown(id)` | 面板还没挂上 | 面板不在，重试找不到对象 → 不弹 |
+| `Store(StoreError)` | 字节已落盘、登记失败 | 再写一遍只覆盖同一内容 → 不弹 |
+
+四类"不弹"全部只上状态栏（`say_error`），文档保持脏态——不粉饰保存成功。
+
+#### 7.9.2 契约位置：分类归适配器，判断归工作台
+
+- 接缝 `editor_seam.rs`：`SaveProblem{ReadOnly,NoPath,Write,Other}` + `is_write_failure()` /
+  `reason()` / `Display`；`save_as -> Result<(),SaveProblem>`、`save -> Result<PathBuf,SaveProblem>`。
+  工作台因此**不需要知道** `SaveError` 有几个变体（也不 import `editor_*`，门禁 ②）。
+- app `save_problem(error) -> SaveProblem`：先 `error.to_string()` 拿到完整句，再按 `matches!` 分类。
+  顺序重要——先分类后 `to_string()` 会丢 `Write(ContractError)` 里的原始原因。
+- `text_of` 缺失（面板还没挂）→ `SaveProblem::Other("这份文档还没有面板：…")`。
+
+#### 7.9.3 顺带修掉的双前缀
+
+`SaveError::Write` 的 Display 是 `保存失败：{error}`，工作台此前又拼一层
+`format!("保存失败：{reason}")` → 用户实际看到「保存失败：保存失败：权限不足（…）」。
+现在 Display 是唯一拼接口，工作台直接 `problem.to_string()`；`save_problem_tests` 断言不回归。
+
+#### 7.9.4 `SaveFailureOrigin` 为什么是四档而不是两个布尔
+
+两维：**随后要不要关**（关闭流程 vs `Ctrl+S`）× **写回原路径 vs 换新落点**。
+
+| 变体 | 入口 | 重试回到 |
+|---|---|---|
+| `SaveThenClose` | 关闭确认「保存」 | `save_then_close`（写盘成功才关） |
+| `SaveAsThenClose` | 关闭流程里的另存为 | `save_then_close_as`（选路径成功才关） |
+| `Save` | `Ctrl+S` | `save_document`（写盘成功不关） |
+| `SaveAs` | `Ctrl+Shift+S` / 无路径时的另存为 | `offer_save_as`（重选路径） |
+
+`after_save_as()` 只把"覆盖原路径"翻成"换新落点"，**关不关跟着原来那条路**。
+布尔对会在这个维度上翻错：把"另存为成功 → 关"翻成"不关"，用户以为关了其实没关；
+反之则会在保存成功后关掉用户正在看的文档。有单元测试钉这四条映射。
+
+`SaveAs` 档重试**必须重新选路径**：用户刚被"原路径不可写"拒绝，若重试还往同一个地方写，
+按钮就成了摆设。
+
+#### 7.9.5 重试按 key，不按活动文档
+
+`open_save_failure` 把 `DocKey` 与 `WeakEntity<WorkbenchView>` 一起捕进三个按钮的闭包。
+重试落在"当初失败的那一份"上——对话框弹出后用户完全可能切 tab，按活动文档重试会写到
+另一个文件里（这是数据事故，不是体验问题）。`save_document(key, …)` 与
+`save_active_editor(window, cx)` 因此拆成两层，后者只负责"当前是哪一份"。
+
+#### 7.9.6 对话框形态
+
+`open_save_failure`：标题「保存失败」，正文三段（`「{title}」保存失败。` / 原因（`cx.theme().colors.danger`）/
+`文档仍处于未保存状态（改动不会丢失）。`（`muted_foreground`）），footer 三按钮
+「取消保存 / 另存为… / 重试」（`save-fail-cancel` / `save-fail-save-as` / `save-fail-retry`）。
+宽度走新常量 `workbench_shell::ui::DIALOG_SAVE_FAILURE_WIDTH = 22.5`（rem），调用侧
+`px(ui::DIALOG_SAVE_FAILURE_WIDTH * ui::BASE_FONT_SIZE)`——`Dialog::w` 只吃 `Pixels`，
+`rems()` 返回 `Rems` 不能用，所以换算基准统一在 `BASE_FONT_SIZE` 这一处。
+
+#### 7.9.7 实测（M7 F-3）
+
+`-p rds-workbench --lib` **265 passed**（264 + 1）；`--test scratchpad_editor_entry` 1；
+`--test ui_contract` 10；`-p rds-editor-ui` 全 target **192 passed**；
+`-p rds-app --lib` 新增 `save_problem_tests` **2 passed**；
+`-p rds-app --test editor_gateway` **53 passed**；`cargo check -p rds-workbench -p rds-app` → exit 0
+（仅 `rds-analytics-resource` 一条既有 warning）；`tools/editor-gates.ps1` → 8/8 PASS，扫描 .rs **174**。
+
+同刀暴露的一条"假绿"：`the_second_tick_skips_an_unchanged_document` 的 `#[gpui_kit::test]`
+被粘连在前一行文档注释末尾（编译器报 "function is never used"），**该用例从未执行过**。
+拆开后真跑并通过（52 → 53）。这是编译器 warning 直接指出的漏测，登记在此以免再犯。
+
+#### 7.9.8 仍缺（如实登记）
+
+- 三个按钮的**实际点击路径**没有 headless 覆盖：`SaveProblem` 分类与 `after_save_as` 映射有单元
+  证明，但"点『另存为…』真的会打开文件对话框并重走那条路"要真窗口（`window.open_dialog` 的
+  footer 闭包在 headless 下拿不到可点击的按钮节点）。
+- Huge 档仍缺动作入口（承 §7.8.8，未在本刀处理）。
 
 
