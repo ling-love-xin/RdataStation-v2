@@ -331,6 +331,8 @@ impl EditorHostPanel {
                             entry.rows,
                             entry.column_types,
                             entry.column_annotations,
+                            // 【C8f】分组页网格也按真值显示/判空（回执里带着位图）
+                            entry.nulls,
                             sql,
                             cx,
                         )

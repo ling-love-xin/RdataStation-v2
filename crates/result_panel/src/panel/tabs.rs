@@ -1863,23 +1863,30 @@ pub(crate) fn group_table_header(names: &[String]) -> Vec<String> {
 /// `RS_GROUPING_DEFAULT_SORTING` 后对分组结果**在 viewer 里排序**（不动 SQL）；
 /// 本仓同一性质——行进网格前按末列（函数列 `count`）或键列排，SQL 里不写 ORDER BY。
 /// 行形状 = `<分组键…>, <函数列>`，所以末列是计数。
-pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) {
-    let count_of = |row: &Vec<String>| {
+pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) -> Vec<usize> {
+    let count_of = |row: &[String]| {
         row.last()
             .and_then(|cell| cell.parse::<i64>().ok())
             .unwrap_or(0)
     };
-    let keys_of = |row: &Vec<String>| row[..row.len().saturating_sub(1)].to_vec();
+    let keys_of = |row: &[String]| row[..row.len().saturating_sub(1)].to_vec();
+    let mut order: Vec<usize> = (0..rows.len()).collect();
     match sort {
         // 不排序 = 数据源给的顺序（DBeaver `RS_GROUPING_DEFAULT_SORTING=""`：不设排序）
         GroupSort::None => {}
-        GroupSort::Value => rows.sort_by(|a, b| keys_of(a).cmp(&keys_of(b))),
-        GroupSort::CountDesc => rows.sort_by(|a, b| {
-            count_of(b)
-                .cmp(&count_of(a))
-                .then_with(|| keys_of(a).cmp(&keys_of(b)))
+        GroupSort::Value => order.sort_by(|a, b| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b]))),
+        GroupSort::CountDesc => order.sort_by(|a, b| {
+            count_of(&rows[*b])
+                .cmp(&count_of(&rows[*a]))
+                .then_with(|| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b])))
         }),
     }
+    if order.iter().enumerate().any(|(at, ix)| at != *ix) {
+        let src = std::mem::take(rows);
+        *rows = order.iter().map(|ix| src[*ix].clone()).collect();
+    }
+    // 【C8f】返回「新第 i 行 = 旧第几行」：调用方据此把 NULL 位图一起搬（行序≠原序就错位）
+    order
 }
 
 /// 【R3 分组页】分组结果排序 + 「仅重复」筛选（纯函数，便于单测）。

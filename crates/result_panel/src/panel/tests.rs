@@ -1538,7 +1538,8 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
     ];
 
     // 按值：键列字典序（末列计数不参与比较）
-    arrange_group_rows(&mut rows, GroupSort::Value);
+    let order = arrange_group_rows(&mut rows, GroupSort::Value);
+    assert_eq!(order, vec![1, 0, 2], "返回值 = 新第 i 行取自旧第几行（位图按它搬）");
     assert_eq!(
         rows,
         vec![
@@ -1660,6 +1661,8 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
                 ],
                 vec![None, None],
                 vec![None, None],
+                // 【C8f】无真值来源：判空回落文本
+                ::shared::NullBits::Unknown,
                 "SELECT amount, COUNT(*) AS count FROM src GROUP BY amount".to_string(),
                 cx,
             );
@@ -1670,7 +1673,6 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
         cx.debug_bounds("editor-result-group-grid").is_some(),
         "有分组结果后，分组页正文应换成页内嵌结果集（editor-result-group-grid）"
     );
-
     // ③ 主网格不受影响（分组结果写的是页内网格，不是主结果区）
     let main_rows = cx.update(|_, app| panel.read(app).grid.read(app).delegate().view_total());
     assert_eq!(main_rows, 2, "主网格仍是原来那 2 行（分组结果没写进去）");
@@ -1679,6 +1681,72 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
         cx.update(|_, app| panel.read(app).group_query.is_some()),
         "重查成功后应记下分组 SQL"
     );
+}
+
+/// 【C8f】分组页网格也按真值判空：回执位图随投影进页内网格，且换排序口径时
+/// 位图与行同一套置换（错位的话「某个分组的 NULL」会挂到隔壁分组头上）。
+#[gpui_kit::test]
+fn the_group_grid_keeps_the_null_bitmap_aligned_across_resorts(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::ports::GroupSort;
+
+    cx.update(gpui_kit::init);
+    let (panel, cx) = panel_harness(cx);
+    cx.update(|_, app| {
+        panel.update(app, |p, cx| {
+            p.toggle_group_column(1, cx);
+            // 第 1 组 = 文本 b（不空，计数 2）；第 2 组 = 真 NULL（计数 1）
+            p.set_group_projection(
+                vec!["v".to_string(), "count".to_string()],
+                vec![
+                    vec!["b".to_string(), "2".to_string()],
+                    vec!["NULL".to_string(), "1".to_string()],
+                ],
+                vec![None, None],
+                vec![None, None],
+                ::shared::NullBits::Exact {
+                    cols: 2,
+                    bits: std::sync::Arc::from(vec![false, false, true, false]),
+                },
+                "SELECT v, COUNT(*) AS count FROM src GROUP BY v".to_string(),
+                cx,
+            );
+        })
+    });
+    // 默认按值：'NULL' < 'b' → 行序被换过一次，位图必须跟着搬
+    // （视图第 0 列是行号槽，数据从视图第 1 列起）
+    let (null_first, first_text, b_is_null) = cx.update(|_, app| {
+        let grid = panel.read(app).group_grid.clone().expect("分组网格");
+        let grid = grid.read(app);
+        let delegate = grid.delegate();
+        (
+            delegate.cell_is_null(0, 1, "NULL"),
+            delegate.cell(0, 1).to_string(),
+            delegate.cell_is_null(1, 1, "b"),
+        )
+    });
+    assert_eq!(first_text, "NULL", "按值排序：NULL 组排第一");
+    assert!(null_first, "真 NULL 组排到第 1 行，位图也要跟过来");
+    assert!(!b_is_null, "文本 b 不是空值");
+
+    // 换成按计数降序：'b'（2）排到第 1 行，真 NULL 组（1）沉到第 2 行
+    cx.update(|_, app| {
+        panel.update(app, |p, cx| p.set_group_sort(GroupSort::CountDesc, cx))
+    });
+    let (b_first, b_is_null, null_second) = cx.update(|_, app| {
+        let grid = panel.read(app).group_grid.clone().expect("分组网格");
+        let grid = grid.read(app);
+        let delegate = grid.delegate();
+        (
+            delegate.cell(0, 1).to_string(),
+            delegate.cell_is_null(0, 1, "b"),
+            delegate.cell_is_null(1, 1, "NULL"),
+        )
+    });
+    assert_eq!(b_first, "b", "按计数降序：计数 2 的组排第一");
+    assert!(!b_is_null, "换序后第 1 行的位图跟着换成 b（不空）");
+    assert!(null_second, "真 NULL 组沉到第 2 行，位图同样跟过去");
 }
 
 /// 【R3 分组页】分组键顺序可上 / 下移：纯函数钉边界，面板态钉「顺序真的变了」。

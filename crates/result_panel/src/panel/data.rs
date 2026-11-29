@@ -438,6 +438,8 @@ pub struct ResultPanel {
         Vec<Vec<String>>,
         Vec<Option<crate::store::ColumnType>>,
         Vec<Option<workbench_shell::model::ColumnAnnotation>>,
+        // 【C8f】原始投影的 NULL 真值位图（排序口径切换时与行一起重排）
+        ::shared::NullBits,
     )>,
     /// 【并排对比】对比栏的投影（编辑器 `sync_compare_grid` 时经
     /// [`Self::set_compare_projection`] 写入；render 期只读）
