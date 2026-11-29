@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
+use crate::editor_seam::EditorGateway;
 use crate::panels::Shared;
 use crate::view::WorkbenchView;
-use workbench_shell::model::DocumentId;
 
 /// 重绘桥：把 `WeakEntity<WorkbenchView>` 包成项目视图可调用的 notifier。
 ///
@@ -25,52 +25,99 @@ impl project::ui::ProjectUiNotifier for ViewNotifier {
 
 /// 编辑区桥：把 M1 的未保存草稿拦截接到**编辑器文档**上（B12）
 ///
-/// 旧实现读 `Shared` 的三个镜像字段（`editor_dirty` / `editor_sql` / `editor_clear`）——
-/// 那是“编辑区只有一个 SQL 框”时代的产物；现在草稿就是**未命名的编辑器文档**，
-/// 真相在 `EditorService` 里，这里只读它（`EditorShared` 是 `Rc` 句柄，不需要 `cx`）。
+/// 旧实现只读 `EditorService` 的文档列表；那套随旧编辑器退场（刀 B）。
+/// 现在草稿真相在编辑器实现里，工作台只经接缝读：未命名（`DocumentFace::untitled`）+
+/// 文本非空 = 需要看管的草稿。
+///
+/// **过渡期双源**（刀 B-1a）：上屏面板还没换（刀 B-1b），所以编辑器实现里**还没有**任何
+/// 文档——只信接缝会让"有未保存草稿"静默变假（项目切换不再拦截）。因此：
+/// 接缝里**有文档**就只信接缝；接缝里空就退回旧 `EditorShared`。两条源互斥
+///（切换后旧服务不再新增文档），不存在混读；B-1b 落库后删掉 `legacy` 这一路。
+///
+/// 为什么持 `Shared` 而不是装配时取一次 `Rc<dyn EditorGateway>`：`build_host` 跑在
+/// 工作台构造期，此时 `rds-app` 还没把网关装进插座（装配顺序：工作台先建、应用后装）。
+/// 插座是 `Rc<RefCell<Option<…>>>`，每次用时现取，装没装都对。
 ///
 /// 口很窄：有路径的文档是真实文件，项目切换不该碰它们。
 struct EditorBridge {
-    /// 编辑器文档集合（读脏状态与草稿内容）
-    service: editor::shared::EditorShared,
+    shared: Shared,
+    /// 过渡期旧文档源（刀 B-1b 后删除）
+    legacy: editor::shared::EditorShared,
     /// 宿主句柄（只有 `clear` 要它：关面板需要 Dock 与窗口）
     host: WeakEntity<WorkbenchView>,
 }
 
 impl EditorBridge {
-    /// 未命名且内容非空的文档（= 需要看管的草稿）
-    fn drafts(&self) -> Vec<(DocumentId, String)> {
-        self.service
-            .service()
-            .documents()
-            .iter()
-            .filter(|doc| doc.path().is_none() && !doc.content().trim().is_empty())
-            .map(|doc| (doc.id().clone(), doc.content().to_string()))
-            .collect()
+    /// 编辑器网关（未装配 → `None`）
+    fn gateway(&self) -> Option<Rc<dyn EditorGateway>> {
+        self.shared.editor_gateway()
+    }
+
+    /// 草稿清单（统一成字符串钥匙）：返回 `(草稿, 当前活动钥匙)`
+    fn drafts(&self, cx: &App) -> (Vec<(String, String)>, Option<String>) {
+        drafts_from(self.gateway(), &self.legacy, cx)
     }
 }
 
+/// 草稿清单的取值规则（独立成函数：`EditorBridge` 要 `WeakEntity` 宿主，测不了它本身）
+///
+/// 规则：接缝里**有文档**就只认接缝（`None` 网关 / 空文档 → 退回旧源）。
+fn drafts_from(
+    gateway: Option<Rc<dyn EditorGateway>>,
+    legacy: &editor::shared::EditorShared,
+    cx: &App,
+) -> (Vec<(String, String)>, Option<String>) {
+    if let Some(gateway) = gateway {
+        let faces = gateway.documents();
+        if !faces.is_empty() {
+            let active = gateway.active().map(|key| key.as_str().to_string());
+            let drafts = faces
+                .into_iter()
+                .filter(|face| face.untitled)
+                .filter_map(|face| {
+                    let content = gateway.content(&face.key, cx)?;
+                    (!content.trim().is_empty())
+                        .then(|| (face.key.as_str().to_string(), content))
+                })
+                .collect();
+            return (drafts, active);
+        }
+    }
+    let active = legacy
+        .service()
+        .active_id()
+        .map(|id| id.as_str().to_string());
+    let drafts = legacy
+        .service()
+        .documents()
+        .iter()
+        .filter(|doc| doc.path().is_none() && !doc.content().trim().is_empty())
+        .map(|doc| (doc.id().as_str().to_string(), doc.content().to_string()))
+        .collect();
+    (drafts, active)
+}
+
+/// 从草稿清单里挑"要存哪一份"：活动优先，否则第一份（用户看得到哪份就存哪份）
+fn pick_draft(drafts: &[(String, String)], active: Option<&str>) -> String {
+    let found = active.and_then(|key| {
+        drafts
+            .iter()
+            .find(|(draft, _)| draft == key)
+            .map(|(_, sql)| sql.clone())
+    });
+    found
+        .or_else(|| drafts.first().map(|(_, sql)| sql.clone()))
+        .unwrap_or_default()
+}
+
 impl project::ui::ProjectEditorBridge for EditorBridge {
-    fn is_dirty(&self) -> bool {
-        !self.drafts().is_empty()
+    fn is_dirty(&self, cx: &App) -> bool {
+        !self.drafts(cx).0.is_empty()
     }
 
-    fn sql(&self) -> String {
-        // 优先取**当前活动**草稿；否则任意一份（用户看得到哪份就存哪份）
-        let active = self.service.service().active_id().cloned();
-        let drafts = self.drafts();
-        match active {
-            Some(id) => drafts
-                .iter()
-                .find(|(draft, _)| draft == &id)
-                .map(|(_, sql)| sql.clone())
-                .or_else(|| drafts.first().map(|(_, sql)| sql.clone()))
-                .unwrap_or_default(),
-            None => drafts
-                .first()
-                .map(|(_, sql)| sql.clone())
-                .unwrap_or_default(),
-        }
+    fn sql(&self, cx: &App) -> String {
+        let (drafts, active) = self.drafts(cx);
+        pick_draft(&drafts, active.as_deref())
     }
 
     fn clear(&self, window: &mut Window, cx: &mut App) {
@@ -125,7 +172,8 @@ pub fn build_host(
         Rc::new(ViewNotifier(entity.clone())),
     )
     .with_editor(Rc::new(EditorBridge {
-        service: editor_service,
+        shared: shared.clone(),
+        legacy: editor_service,
         host: entity,
     }))
     .with_sort_saver(save_sort)
@@ -289,9 +337,17 @@ mod tests {
     // 显式列举依赖（不要 `use super::*`：父模块的 `use gpui_kit::*` 会跟着进来，
     // `#[gpui_kit::test]` 展开出的裸 `#[test]` 会解析到它自己，无限递归）
     use super::{Shared, clear_file_views, clear_mock_temp_tables, clear_result_temp_tables};
+    use super::{drafts_from, pick_draft};
+    use crate::editor_seam::{
+        DocKey, DocumentFace, EditorGateway, EditorSignalSeat, OpenedDoc, PanelFactory,
+    };
     use gpui_kit::TestAppContext;
+    use gpui_kit::{App, Entity, Window};
+    use gpui_kit::component::dock::DockArea;
     use mock::mock_view::{MockColumnSpec, MockRunOptions, MockTableConfig};
     use mock::models::{ColumnDataType, ColumnDef, GeneratorConfig, Locale};
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
 
     fn draft(table: &str) -> MockTableConfig {
         MockTableConfig {
@@ -436,5 +492,183 @@ mod tests {
                 .all(|(seen, _)| seen != &alias),
             "文件索引也该跟着清掉"
         );
+    }
+
+    // ---------- 刀 B-1a：草稿清单的取值（接缝优先、旧源兜底） ----------
+
+    /// 只填 `documents` / `content` / `active` 三路的假网关：本例只关心草稿清单
+    struct SeamGateway {
+        faces: Vec<DocumentFace>,
+        contents: Vec<(String, String)>,
+        active: Option<String>,
+    }
+
+    impl EditorGateway for SeamGateway {
+        fn documents(&self) -> Vec<DocumentFace> {
+            self.faces.clone()
+        }
+
+        fn active(&self) -> Option<DocKey> {
+            self.active.clone().map(DocKey::new)
+        }
+
+        fn content(&self, key: &DocKey, _cx: &App) -> Option<String> {
+            self.contents
+                .iter()
+                .find(|(draft, _)| draft == key.as_str())
+                .map(|(_, text)| text.clone())
+        }
+
+        fn panel(&self, _key: &DocKey) -> Option<PanelFactory> {
+            None
+        }
+
+        fn mount(
+            &self,
+            _key: &DocKey,
+            _area: &Entity<DockArea>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
+            Err("用例不挂面板".to_string())
+        }
+
+        fn open_query(
+            &self,
+            _sql: &str,
+            _run: bool,
+            _conn: Option<&str>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<DocKey, String> {
+            Err("用例不打开".to_string())
+        }
+
+        fn open_file(
+            &self,
+            _path: &Path,
+            _read_only: bool,
+            _conn: Option<&str>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<OpenedDoc, String> {
+            Err("用例不打开".to_string())
+        }
+
+        fn append_sql(&self, _snippet: &str, _window: &mut Window, _cx: &mut App) {}
+
+        fn focus(&self, _key: &DocKey, _cx: &mut App) {}
+
+        fn reveal(
+            &self,
+            _key: &DocKey,
+            _line: usize,
+            _column: usize,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
+            Err("用例不跳行".to_string())
+        }
+
+        fn save_as(&self, _key: &DocKey, _path: &Path, _cx: &mut App) -> Result<(), String> {
+            Err("用例不存盘".to_string())
+        }
+
+        fn save(&self, _key: &DocKey, _cx: &mut App) -> Result<PathBuf, String> {
+            Err("用例不存盘".to_string())
+        }
+
+        fn close(&self, _key: &DocKey, _cx: &mut App) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn signals(&self, _key: &DocKey, _cx: &mut App) -> Option<Entity<EditorSignalSeat>> {
+            None
+        }
+
+        fn save_sessions(&self, _cx: &App) -> Result<usize, String> {
+            Ok(0)
+        }
+
+        fn restore_sessions(
+            &self,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<Vec<DocKey>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn face(key: &str, untitled: bool) -> DocumentFace {
+        DocumentFace {
+            key: DocKey::new(key),
+            title: key.to_string(),
+            untitled,
+            dirty: true,
+            read_only: false,
+        }
+    }
+
+    /// 旧服务里放一份带内容的未命名草稿（过渡期兜底的样本）
+    fn legacy_with_draft() -> editor::shared::EditorShared {
+        let legacy = editor::shared::EditorShared::new();
+        legacy.open(editor::service::OpenRequest::untitled(
+            "select 1",
+            editor::model::EditorMode::Sql,
+        ));
+        legacy
+    }
+
+    /// 接缝还没装（刀 B-1b 之前是常态）：必须退回旧源，否则草稿拦截静默失效
+    #[gpui_kit::test]
+    fn drafts_fall_back_to_the_legacy_service_when_the_seam_is_empty(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let legacy = legacy_with_draft();
+            let (drafts, active) = drafts_from(None, &legacy, cx);
+            assert_eq!(drafts.len(), 1, "旧源里那份未命名草稿必须被看见");
+            assert_eq!(drafts[0].1, "select 1");
+            assert!(active.is_some(), "活动文档也要跟着给（决定存哪一份）");
+        });
+    }
+
+    /// 接缝里已经有文档（切换后）：就只信接缝——旧源里残留的文档不再参与判定，
+    /// 否则「两套文档并存」会让拦截弹两次、存错一份。
+    #[gpui_kit::test]
+    fn the_seam_wins_once_it_holds_documents(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let legacy = legacy_with_draft();
+            let seam = SeamGateway {
+                // 一份**有路径**的文档：有路径的不算草稿 → 清单应为空
+                faces: vec![face("D:/proj/a.sql", false)],
+                contents: Vec::new(),
+                active: Some("D:/proj/a.sql".to_string()),
+            };
+            let (drafts, _) = drafts_from(Some(Rc::new(seam)), &legacy, cx);
+            assert!(
+                drafts.is_empty(),
+                "接缝有文档时不许再看旧源（旧源那份草稿必须被无视）"
+            );
+        });
+    }
+
+    /// 接缝里的未命名文档按"非空才看管"计；`sql` 取**活动**那份
+    #[gpui_kit::test]
+    fn the_active_seam_query_is_what_gets_saved(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let empty = editor::shared::EditorShared::new();
+            let seam = SeamGateway {
+                faces: vec![face("doc-1", true), face("doc-2", true), face("doc-3", true)],
+                contents: vec![
+                    ("doc-1".to_string(), "select 1;".to_string()),
+                    ("doc-2".to_string(), "select 2;".to_string()),
+                    // 空文档不算草稿：不应进入清单
+                    ("doc-3".to_string(), "   ".to_string()),
+                ],
+                active: Some("doc-2".to_string()),
+            };
+            let (drafts, active) = drafts_from(Some(Rc::new(seam)), &empty, cx);
+            assert_eq!(drafts.len(), 2, "空白未命名文档不该算草稿");
+            assert_eq!(pick_draft(&drafts, active.as_deref()), "select 2;");
+        });
     }
 }

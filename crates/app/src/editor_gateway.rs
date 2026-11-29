@@ -507,10 +507,16 @@ impl EditorGateway for AppEditorGateway {
                 title: adapter
                     .title(doc.id())
                     .unwrap_or_else(|| doc.id().as_str().to_string()),
+                // 没有路径 = 新建查询 / 新建笔记：项目切换的草稿拦截只认这一类
+                untitled: doc.path().is_none(),
                 dirty: doc.is_dirty(),
                 read_only: adapter.read_only(doc.id()),
             })
             .collect()
+    }
+
+    fn content(&self, key: &DocKey, cx: &App) -> Option<String> {
+        self.text_of(key, cx)
     }
 
     fn active(&self) -> Option<DocKey> {

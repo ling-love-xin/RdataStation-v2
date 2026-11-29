@@ -66,11 +66,11 @@ impl ProjectUiNotifier for TestNotifier {
 struct TestEditor(Rc<Recorder>);
 
 impl ProjectEditorBridge for TestEditor {
-    fn is_dirty(&self) -> bool {
+    fn is_dirty(&self, _cx: &App) -> bool {
         self.0.dirty.get()
     }
 
-    fn sql(&self) -> String {
+    fn sql(&self, _cx: &App) -> String {
         String::new()
     }
 

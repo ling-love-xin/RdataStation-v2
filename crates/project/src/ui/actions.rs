@@ -29,7 +29,7 @@ pub fn create_sample(host: &ProjectUiHost, window: &mut Window, cx: &mut App) {
 
 /// 打开项目（含未保存拦截 + 锁占用分支）。
 pub fn request_open(host: &ProjectUiHost, path: &Path, window: &mut Window, cx: &mut App) {
-    if host.editor.is_dirty() {
+    if host.editor.is_dirty(cx) {
         open_unsaved_dialog(
             host,
             PendingAction::OpenPath(path.to_path_buf()),
@@ -77,7 +77,7 @@ pub fn request_switch(host: &ProjectUiHost, path: &Path, window: &mut Window, cx
     if current == path {
         return;
     }
-    if host.editor.is_dirty() {
+    if host.editor.is_dirty(cx) {
         open_unsaved_dialog(
             host,
             PendingAction::SwitchTo(path.to_path_buf()),
@@ -277,7 +277,7 @@ pub fn request_create_project(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if host.editor.is_dirty() {
+    if host.editor.is_dirty(cx) {
         open_unsaved_dialog(
             host,
             PendingAction::CreateProject(inputs.clone()),
@@ -296,7 +296,7 @@ pub fn request_open_folder(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if host.editor.is_dirty() {
+    if host.editor.is_dirty(cx) {
         open_unsaved_dialog(host, PendingAction::OpenFolder(inputs.clone()), window, cx);
         return;
     }
@@ -305,7 +305,7 @@ pub fn request_open_folder(
 
 /// 请求关闭项目（含未保存拦截）。
 pub fn request_close(host: &ProjectUiHost, window: &mut Window, cx: &mut App) {
-    if host.editor.is_dirty() {
+    if host.editor.is_dirty(cx) {
         open_unsaved_dialog(host, PendingAction::Close, window, cx);
         return;
     }
@@ -420,9 +420,12 @@ pub fn do_close(host: &ProjectUiHost, cx: &mut App) {
 }
 
 /// 保存编辑区 SQL 草稿到项目根（唯一命名）。
-pub(super) fn save_draft(host: &ProjectUiHost) -> Result<std::path::PathBuf, String> {
+pub(super) fn save_draft(
+    host: &ProjectUiHost,
+    cx: &App,
+) -> Result<std::path::PathBuf, String> {
     let root = host.root().ok_or_else(|| "未打开项目".to_string())?;
-    let sql = host.editor.sql();
+    let sql = host.editor.sql(cx);
     if sql.trim().is_empty() {
         return Err("没有可保存的内容".to_string());
     }

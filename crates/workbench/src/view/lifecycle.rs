@@ -190,7 +190,7 @@ impl WorkbenchView {
             shared.project_ui.borrow_mut().picker.sort = sort;
         }
         // 项目视图宿主：注入状态句柄 / 重绘 / 编辑区桥 / 排序偏好 / 打开后刷新。
-        // 编辑区桥拿的是 `EditorShared`（Rc 句柄）：未保存草稿的归属在编辑器一侧（B11/B12）。
+        // 编辑区桥经 `Shared` 的接缝插座读编辑器文档，过渡期以旧 `EditorShared` 兜底（刀 B-1b 后删）。
         let host = crate::components::project_host::build_host(
             &shared,
             cx.entity().downgrade(),

@@ -537,7 +537,7 @@ pub(super) fn prepare_unsaved(
     cx: &mut App,
 ) -> bool {
     if save {
-        match save_draft(host) {
+        match save_draft(host, cx) {
             Ok(path) => {
                 host.state.borrow_mut().notice = Some(format!("草稿已保存：{}", path.display()));
             }

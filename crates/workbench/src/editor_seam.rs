@@ -46,6 +46,11 @@ pub struct DocumentFace {
     pub key: DocKey,
     /// 展示标题（已由编辑器侧定好：文件名或「未命名 N」）。
     pub title: String,
+    /// 这份文档还没有落点（新建查询 / 新建笔记）。
+    ///
+    /// 为什么要在面上带一位：项目切换的「未保存草稿拦截」只认未命名文档（有路径的是
+    /// 真实文件，不该被碰）；工作台不读编辑器文档字段，只能由这一位区分。
+    pub untitled: bool,
     pub dirty: bool,
     pub read_only: bool,
 }
@@ -74,6 +79,13 @@ pub trait EditorGateway {
 
     /// 当前活动文档（没有文档时为 `None`）。
     fn active(&self) -> Option<DocKey>;
+
+    /// 某份文档的当前文本（未打开 / 钥匙不认识 → `None`）。
+    ///
+    /// 用途只有"宿主要用这份文字做别的事"（项目切换时把未落盘的草稿收进项目根）。
+    /// 编辑器自己的渲染、执行、保存都在实现方内部读，不经过这里；所以这里给的是
+    /// **一份拷贝**而不是借用——工作台拿到之后就不再回写（回写走 [`Self::append_sql`] 等）。
+    fn content(&self, key: &DocKey, cx: &App) -> Option<String>;
 
     /// 取某个文档的面板挂载闭包；钥匙不认识时返回 `None`（工作台据此不建 tab）。
     ///
@@ -323,6 +335,14 @@ mod tests {
             self.documents.first().map(|face| face.key.clone())
         }
 
+        /// 假实现不揣内容：只证明"这条口存在且按钥匙取"（真内容在 app 侧从视图读）
+        fn content(&self, key: &DocKey, _cx: &App) -> Option<String> {
+            self.documents
+                .iter()
+                .any(|face| &face.key == key)
+                .then(|| format!("-- {}", key.as_str()))
+        }
+
         fn panel(&self, key: &DocKey) -> Option<PanelFactory> {
             if !self.documents.iter().any(|face| &face.key == key) {
                 return None;
@@ -463,6 +483,7 @@ mod tests {
         DocumentFace {
             key: DocKey::new(key),
             title: format!("{key}.sql"),
+            untitled: false,
             dirty: false,
             read_only: false,
         }

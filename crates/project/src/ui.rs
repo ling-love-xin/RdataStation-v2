@@ -376,9 +376,12 @@ pub trait ProjectUiNotifier: 'static {
 }
 
 /// 编辑区桥：未保存草稿判定 / 草稿内容 / 清空编辑区。
+///
+/// `is_dirty` / `sql` 要 `cx`：草稿真相在编辑器文档里（文本是视图状态），桥本身只持
+/// 一个句柄、不持有文本副本——两份副本必然不同步（用户敲的字在视图里，副本停在上一帧）。
 pub trait ProjectEditorBridge: 'static {
-    fn is_dirty(&self) -> bool;
-    fn sql(&self) -> String;
+    fn is_dirty(&self, cx: &App) -> bool;
+    fn sql(&self, cx: &App) -> String;
     fn clear(&self, window: &mut Window, cx: &mut App);
     /// 清除脏标记（打开 / 关闭项目、草稿落盘后）。
     fn mark_clean(&self);
@@ -386,11 +389,11 @@ pub trait ProjectEditorBridge: 'static {
 
 /// 未接编辑区的空实现（测试 / 无编辑区宿主）。
 impl ProjectEditorBridge for () {
-    fn is_dirty(&self) -> bool {
+    fn is_dirty(&self, _cx: &App) -> bool {
         false
     }
 
-    fn sql(&self) -> String {
+    fn sql(&self, _cx: &App) -> String {
         String::new()
     }
 
