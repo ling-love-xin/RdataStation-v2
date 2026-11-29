@@ -381,22 +381,30 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 `rds-driver` 124（8 ignored）/ `rds-connection` 156 + 隧道靶 12 /
 `rds-connection-dialog` 99 / `rds-plugin` 275）。`main` 领先 `origin/main` 94 个 commit（从未 push）。
 
-**C8 线剩余的真值缺口（不含已撤销项）**
+**续作（2026-11-29，N1/N2 编辑置空语义 + C8i CSV 真值）**
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| N1 `a1e78ae2` | `CellChange` 加 `edited_null: bool`（底层承载，零行为变化）：`pending()` 按历史口径派生（typed `NULL` 仍写 SQL NULL）、新增 `pending_null()`；`commit_updates_rows` 的 SET 字面量改读字段而不再看文本 | `rds-result-panel --lib` 528 → 529；反向验证（派生临时改 `false` → SQL 变 `'NULL'` 红） |
+| N2 `c3282cf6` | 编辑改值语义**拆两路**：空输入 = 置空意图（`edited_null = true`）、其余文本按字面（`NULL` → `'NULL'`）；新增右键「置为 NULL」（`ContextAction::SetCellNull` → `ResultRequest::SetCellNull` → 宿主 `set_result_cell_null`，走 `pending_null`，已是真 NULL 直接返回）；`validate_edit_value` 去掉 `NULL` 例外（数字列拒、文本列合法）。菜单项与「修改单元格」同组、排在「重置单元格」后，已删行灰、记录视图不摆、行号槽/本地行/数组子行不落变更集 | `rds-result-panel --lib` 529 → 530（`pending_separates_the_null_intent_from_the_literal_text` 三支 + `set_cell_null_item_sits_in_the_edit_group`）；`rds-editor --lib` 895 → 896（`set_cell_null_request_marks_the_cell_as_null_intent`：一条 `edited_null`、原值 `alice`、计数 1、重复置空不叠加）；反向验证（`pending` 派生改回文本判据 → SQL 变裸 `NULL` 红） |
+| C8i `707aa304` | CSV 数据区按真值三分：真 NULL → **裸空字段**、空串 → `""`、字面 `'NULL'` → `NULL`；`encode_csv` 收 `bits + row_ixs`（复用 `row_truth`，筛选后导出行下标不错位） | `rds-result-panel --lib` 530 → 531（`csv_separates_null_blank_string_and_literal_null`，含 `encode_rows_at(Some(&[1]))` 支）；反向验证（改回纯文本 `csv_field` → left `1,NULL` vs right `1,` 红） |
+
+**测试快照（C8i 合并后）**：`rds-result-panel` **531** / `rds-editor` **896 passed + 4 ignored**；
+其余 crate 与 T2 快照同值。`cargo check -p rds-app --bin rds-app` 干净。
+`main` 领先 `origin/main` 96 个 commit（从未 push）。
+
+**C8 线剩余的真值缺口（不含已撤销 / 已完成项）**
 
 1. ~~分组键按文本成组~~（`4d6def2b` 取证撤销，零生产消费者）。
-2. 筛选值列表 `column_distinct_values` 按文本去重（按值筛选本身即文本匹配，合并后行为一致，可接受）。
-3. **编辑 → NULL 的意图没有字段承载**：`CellChange` 只有文本 `original`/`edited`，提交生成
-   `UPDATE … SET col = cell_literal(edited, is_null_cell(edited))` ——「typed `NULL`」现在**必然**
-   写成 SQL NULL，于是文本列无法写进字面 `'NULL'`；反过来「清成 NULL」也只能靠敲 `NULL` 这个词。
-   建议两刀（未开工）：
-   - **N1（底层，无行为变化）**：`CellChange` 加 `edited_null: bool`，`pending()` 按现状
-     `= is_null_cell(Some(edited))` 派生、新增 `pending_null()`；`commit_updates_rows` 读
-     `edited_null` 而不再看文本（测试锁定现状 SQL 输出逐字不变）。
-   - **N2（行为变更 + 入口）**：右键单元格菜单加「置为 NULL」（`ContextAction::SetCellNull`，
-     落 `pending_null`）；输入框文本按字面（typed `NULL` = 字符串），脏格显示 / 复制 / 导出
-     按 `edited_null` 判空 —— 需要给 `NullBits` 补单格写入（`Exact` 分支 `Arc::make_mut`；
-     `Unknown` 档只能在 ChangeSet 旁路判空）。
-4. **CSV 档**是否区分 NULL 与文本 `'NULL'`（CSV 无 null 概念，待拍板）。
+2. 筛选值列表 `column_distinct_values` 按文本去重：列级筛选本身是**子串匹配**
+   （`cell_matches`，不是 DBeaver 的等值 + `IS NULL`），真 NULL 与字面 `'NULL'` 在子串
+   语义下命中集合本就相同，故暂按可接受保留；若将来把「按值筛选」改成等值语义，
+   这一档要同步升级（需要 `is_null` 维度）。
+3. ~~编辑 → NULL 意图没有字段承载~~：N1（`a1e78ae2`）+ N2（`c3282cf6`）已闭合。
+   **N2 侦察修正**：脏格投影只标 `(row, column)`、不覆盖网格文本（`editor/.../results/grid.rs`
+   只 `set_dirty`），因此**不需要**给 `NullBits` 补单格写入——原设计里的那一步已作废。
+4. ~~CSV 档是否区分 NULL 与文本 `'NULL'`~~：C8i（`707aa304`）已闭合，口径为
+   真 NULL = 裸空字段 / 空串 = `""` / 字面 `'NULL'` = `NULL`（CSV 无 null 概念，用空字段表达）。
 5. **降级档 notice** 文案「整列按文本存储，数字类型可能失真」是否仍准确（真值接入后）。
 
 
