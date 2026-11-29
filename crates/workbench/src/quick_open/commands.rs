@@ -9,11 +9,11 @@
 //! ## 已经留好的口子（Phase 1 → 插件 M9 beta3）
 //!
 //! - 每条命令有**稳定 id**（`spec.id`）与 `keywords`（参与匹配，中英皆可）；
-//! - 宿主把「id → 行为」的映射放在 `view.rs::execute_quick_open_action`（唯一执行点）；
+//! - 宿主把「id → 行为」的映射放在 `quick_open/host.rs::execute_quick_open_action`（唯一执行点）；
 //! - 将来做真登记（全局登记表 + 宿主端口）时，`id` / `keywords` / `label` 原样搬迁，
 //!   只需把本表换成从登记表读。
 
-use crate::model::EditorMode;
+use crate::editor_seam::DocPreset;
 
 use crate::quick_open::model::{Action, Row, RowKind};
 use workbench_shell::model::{LeftPanel, RightPanel};
@@ -39,21 +39,21 @@ pub(crate) fn command_specs() -> Vec<CommandSpec> {
             label: "新建查询",
             shortcut: "Ctrl+N",
             keywords: "new query sql 查询",
-            action: Action::NewDocument(EditorMode::Sql),
+            action: Action::NewDocument(DocPreset::Sql),
         },
         CommandSpec {
             id: "file.new_note",
             label: "新建笔记",
             shortcut: "",
             keywords: "new note markdown 笔记",
-            action: Action::NewDocument(EditorMode::Analysis),
+            action: Action::NewDocument(DocPreset::Analysis),
         },
         CommandSpec {
             id: "file.new_file",
             label: "新建文件",
             shortcut: "",
             keywords: "new file text 通用 文件",
-            action: Action::NewDocument(EditorMode::General),
+            action: Action::NewDocument(DocPreset::Text),
         },
         CommandSpec {
             id: "panel.draft",

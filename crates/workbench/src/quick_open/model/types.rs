@@ -1,6 +1,6 @@
 //! 数据类型与模式解析（模式前缀 → Query，行类别 / 动作 / 组 / 源槽位）。
 
-use crate::model::EditorMode;
+use crate::editor_seam::DocPreset;
 use workbench_shell::model::{LeftPanel, RightPanel};
 
 pub struct MetaObject {
@@ -119,7 +119,7 @@ impl RowKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// 新建编辑器文档（查询 / 笔记 / 文件）。
-    NewDocument(EditorMode),
+    NewDocument(DocPreset),
     /// 打开属性面板并定位对象（元数据命中；请求已就绪，执行侧不再拼字段）。
     ShowProperties(Box<database::model::PropertyRequest>),
     /// 打开左侧面板。

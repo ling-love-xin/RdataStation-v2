@@ -1,6 +1,6 @@
 //! 分组装配：三源行映射 / 组头与截断 / 命令目录。
 
-use crate::model::EditorMode;
+use crate::editor_seam::DocPreset;
 use crate::quick_open::commands::{command_rows, command_specs};
 use crate::quick_open::model::{
     Action, MetaObject, RowKind, Sources, build_groups, filter_ranked, match_span, meta_object,
@@ -339,7 +339,7 @@ fn command_ids_and_row_keys_are_stable_and_unique() {
     keys.sort();
     keys.dedup();
     assert_eq!(keys.len(), total, "命令键必须唯一（选中跟随依赖它）");
-    assert_eq!(rows[0].action, Action::NewDocument(EditorMode::Sql));
+    assert_eq!(rows[0].action, Action::NewDocument(DocPreset::Sql));
     // 关键词不能漏在匹配面之外：目录里写了就必须能被搜到
     for spec in specs {
         assert!(

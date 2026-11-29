@@ -134,15 +134,8 @@ impl WorkbenchView {
     ) {
         tracing::info!(action = ?action, keep_open, "【探针】execute_quick_open_action：命令面板执行一条动作");
         match action {
-            Action::NewDocument(mode) => {
-                // 旧三档模式 → 接缝三档形态（B-2 时命令清单随 `quick_open` 一起搬进工作台）
-                let preset = match mode {
-                    editor::model::EditorMode::Sql => crate::editor_seam::DocPreset::Sql,
-                    editor::model::EditorMode::Analysis => {
-                        crate::editor_seam::DocPreset::Analysis
-                    }
-                    editor::model::EditorMode::General => crate::editor_seam::DocPreset::Text,
-                };
+            Action::NewDocument(preset) => {
+                // B-2a：命令目录已搬回工作台，动作直接携带接缝三档形态（旧的 `EditorMode` 映射删除）
                 self.new_editor_document(preset, window, cx)
             }
             Action::ShowProperties(request) => {
