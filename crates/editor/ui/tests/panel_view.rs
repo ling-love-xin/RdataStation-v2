@@ -409,3 +409,76 @@ fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContex
     assert_eq!(hop(&mut cx), 4, "上一个：从 2 回绕到最后一个 4");
     assert_eq!(hop(&mut cx), 2, "继续向前");
 }
+
+#[gpui_kit::test]
+fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // 每行 10 字节（`SELECT a;` 9 字节 + 换行）：第 2 行行首 = 20，记号位置算得出来
+    let text = "SELECT a;\nSELECT b;\nSELECT c;\n";
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
+    });
+    draw(&mut cx);
+
+    // 0) 初建只有条带、没有记号（空集合 ≠ 没建集合）
+    cx.update(|_window, cx| {
+        let marks = view.read(cx).body().read(cx).gutter_marks(cx);
+        assert!(marks.is_empty(), "初建不得有任何 gutter 记号：{marks:?}");
+    });
+
+    let goto = |cx: &mut gpui_kit::VisualTestContext, line: usize| {
+        cx.update(|window, cx| {
+            view.update(cx, |view, view_cx| view.reveal(line, 0, window, view_cx));
+        });
+        draw(cx); // 帧 1：出布局，帧末回调再定位一次
+        draw(cx); // 帧 2：应用滚动
+        cx.update(|_window, cx| {
+            let at = view.read(cx).cursor_position(cx);
+            assert_eq!(at.0, line, "定位必须真落到第 {line} 行，否则书签打错地方");
+        });
+    };
+    let toggle = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            let landing = view.update(cx, |view, view_cx| {
+                view.handle("nav.toggle-bookmark", window, view_cx)
+            });
+            assert_eq!(landing, Landing::Done, "书签切换就地完成");
+        });
+    };
+    let marks = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_window, cx| view.read(cx).body().read(cx).gutter_marks(cx))
+    };
+
+    // 1) 第 2 行打书签 → 记号落在该行行首的空区间
+    goto(&mut cx, 2);
+    toggle(&mut cx);
+    cx.update(|_window, cx| {
+        assert!(view.read(cx).panel().state().has_bookmark(2), "状态里必须有第 2 行");
+    });
+    assert_eq!(
+        marks(&mut cx),
+        vec![20..20],
+        "第 2 行行首的边界记号（20 是 `SELECT b;` 的起点）"
+    );
+
+    // 2) 再加第 0 行 → 两条记号按行号升序（`BTreeSet` 的序）
+    goto(&mut cx, 0);
+    toggle(&mut cx);
+    assert_eq!(marks(&mut cx), vec![0..0, 20..20], "多书签必须都画上，且按行号升序");
+
+    // 3) 摘掉第 2 行 → 只剩第 0 行（不是"只加不减"）
+    goto(&mut cx, 2);
+    toggle(&mut cx);
+    cx.update(|_window, cx| {
+        assert!(!view.read(cx).panel().state().has_bookmark(2), "第 2 行必须撤掉");
+        assert!(view.read(cx).panel().state().has_bookmark(0), "第 0 行必须留着");
+    });
+    assert_eq!(marks(&mut cx), vec![0..0], "撤掉的记号不得留残迹");
+
+    // 4) 记号只画不写：文档文本与脏标全程不动
+    cx.update(|_window, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.text(cx), text, "书签 gutter 不得改动文本");
+        assert!(!view.panel().doc().dirty(), "书签 gutter 不得把文档推脏");
+    });
+}

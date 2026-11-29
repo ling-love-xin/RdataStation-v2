@@ -30,11 +30,14 @@ pub use highlight::{
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
 pub use signature::{from_help as signature_help, ParamSegment, SignatureHelpView, SignatureView};
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use editor_model::fold::FoldPlan;
 use editor_model::lang::{HighlightPlan, LangProfile};
-use gpui_kit::base::input::{FoldRange, InputEdit, InputHighlighter};
+use gpui_kit::base::input::{
+    FoldRange, GutterDecoration, GutterDecorationCollection, InputEdit, InputHighlighter, RopeExt as _,
+};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
 
@@ -90,6 +93,8 @@ pub struct EditorBody {
     state: Entity<EditorState>,
     profile: &'static LangProfile,
     inlay: Vec<InlayHint>,
+    /// 书签 gutter 集合（内核实体的句柄；`set_bookmarks` 往里写，条带宽度在建正文时定）
+    gutter: GutterDecorationCollection,
     /// 只读位（唯一权威：内核只在渲染时按它设值，见 `render`）
     read_only: bool,
     /// 内核 `InputEvent` 订阅（仅持有，随正文实体一起释放）
@@ -127,6 +132,12 @@ impl EditorBody {
             }
             state
         });
+        // 书签 gutter：条带宽度只能设在状态上（`Editor` 组件没有透传口），集合先建空的——
+        // 条带在就预留，文字不会因为打/撤书签而横向跳动
+        let gutter = state.update(cx, |state, cx| {
+            state.set_gutter_decorations_width(px(3.), cx);
+            state.create_gutter_decorations_collection(Vec::new(), cx)
+        });
         // 内核只有 `InputEvent` 这一个变更信号（没有 revision 读口，也没有 is_dirty）：
         // 订阅它、只认 `Change`，其余（回车 / 焦点 / 行号栏点击）与脏标无关
         let _input_sub = cx.subscribe(&state, |_, _state, event: &InputEvent, cx| {
@@ -134,7 +145,7 @@ impl EditorBody {
                 cx.emit(BodyEvent::Changed);
             }
         });
-        Self { state, profile, inlay: Vec::new(), read_only, _input_sub }
+        Self { state, profile, inlay: Vec::new(), gutter, read_only, _input_sub }
     }
 
     pub fn state(&self) -> &Entity<EditorState> {
@@ -182,6 +193,35 @@ impl EditorBody {
 
     pub fn inlay(&self) -> &[InlayHint] {
         &self.inlay
+    }
+
+    /// 换一批书签 gutter 记号（行号 **0 起**，与 `cursor_position` / `reveal` 同口径）
+    ///
+    /// 每条是一段**空区间**——内核语义里的"行边界"标记，画在该行行首上方的 gutter 条带里。
+    /// 颜色由调用方给主题 Token（本层不造色）；行号越界时 `line_start_offset` 落到文末，
+    /// 记号跟着停在那里，不 panic。
+    pub fn set_bookmarks(&mut self, lines: &[usize], color: Hsla, cx: &mut Context<Self>) {
+        let offsets: Vec<Range<usize>> = {
+            let state = self.state.read(cx);
+            let rope = state.text();
+            lines
+                .iter()
+                .map(|line| {
+                    let at = rope.line_start_offset(*line);
+                    at..at
+                })
+                .collect()
+        };
+        let marks: Vec<GutterDecoration> = offsets
+            .into_iter()
+            .map(|range| GutterDecoration::new(range).with_color(color))
+            .collect();
+        self.gutter.set(marks, cx);
+    }
+
+    /// 当前 gutter 记号的字节区间（装配与测试的读口；空 = 没有书签）
+    pub fn gutter_marks(&self, cx: &App) -> Vec<Range<usize>> {
+        self.gutter.get_ranges(cx)
     }
 
     /// 当前装饰集合（按固定层序重算一遍；后面 M4-4/M4-6 接上诊断与脏区时在此追加）

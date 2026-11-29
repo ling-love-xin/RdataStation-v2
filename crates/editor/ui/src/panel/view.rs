@@ -100,14 +100,20 @@ impl EditorView {
             }
             cx.notify();
         });
-        Self {
+        let mut view = Self {
             panel,
             body,
             focus: cx.focus_handle(),
             sink: None,
             on_change: None,
             _body_sub,
+        };
+        // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
+        // 没书签时连颜色都不取——headless 环境（没装主题全局）不该因为"没有东西要画"而崩
+        if !view.panel.state().bookmarks().is_empty() {
+            view.sync_bookmarks(cx);
         }
+        view
     }
 
     /// 注入变更出口（重复注入以后一次为准）
@@ -239,6 +245,7 @@ impl EditorView {
                 "nav.toggle-bookmark" => {
                     let (line, _) = self.cursor_position(cx);
                     self.panel.state_mut().toggle_bookmark(line);
+                    self.sync_bookmarks(cx);
                     cx.notify();
                     Landing::Done
                 }
@@ -271,6 +278,18 @@ impl EditorView {
                 None => Landing::NoHost,
             },
         }
+    }
+
+    /// 把面板的书签集合画到 gutter（颜色取主题 accent Token，本层不造色）
+    fn sync_bookmarks(&mut self, cx: &mut Context<Self>) {
+        let lines: Vec<usize> = self.panel.state().bookmarks().iter().copied().collect();
+        // 没装主题全局（headless 测试）时取不到 Token：这一帧就不画，而不是崩——
+        // 书签本身在面板状态里，装到有主题的界面时下一次同步自然补上
+        let Some(color) = cx.try_global::<Theme>().map(|theme| theme.colors.accent) else {
+            return;
+        };
+        self.body
+            .update(cx, |body, body_cx| body.set_bookmarks(&lines, color, body_cx));
     }
 
     /// 走一遍命令出口（与工具栏回调同一个函数：测试可断言"按下会发命令"）
