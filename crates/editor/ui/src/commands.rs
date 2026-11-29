@@ -1,0 +1,88 @@
+// 责任: 编辑器面板的**动作类型**——键位（`crates/app`）与命令标签（`body::edit_commands`）
+// 之间唯一的翻译层。
+// 只声明类型与 `TAG` 常量，不含任何行为：动作按下后一律交给 `EditView::handle(tag)`，
+// 分派表仍然只有 `body::edit_commands::route` 一份（这里不复制路由，也不判可点性）。
+//
+// 边界：只收 `editor` 面板的文档命令（17 条，= `panel::dispatch::HANDLED` 去掉结果集专属的
+// `result.export`）。结果网格 / 结果面板的动作随结果集切片搬——这里提前声明就会出现
+// "动作在、没人接"的空壳。键位的实际注册仍在 `crates/app`（唯一注册点）。
+//
+// 命名空间是 `editor_ui`：动作名与旧 `editor::*` 不同，所以**同一份键位表不能同时绑两套**
+// （否则一个键触发两次）。键位表换到本命名空间的时机是"用户入口切到新栈"那一刀，
+// 本层只保证"动作到了新栈有人接"。
+
+use gpui_kit::*;
+
+/// 声明一个文档命令动作：类型（`actions!` 生成）+ 它对应的命令标签。
+///
+/// 为什么动作自带 `TAG`：`on_action` 只认具体类型，处理器要拿到字符串标签才能进分派表；
+/// 把字符串钉在类型上，就不存在"处理器里手抄一份标签、抄错了没人发现"的可能。
+macro_rules! doc_action {
+    ($name:ident => $tag:literal) => {
+        actions!(editor_ui, [$name]);
+
+        impl $name {
+            /// 本动作对应的命令标签（`body::edit_commands::route` 认识的字符串）
+            pub const TAG: &'static str = $tag;
+        }
+    };
+}
+
+// 保存当前文档
+doc_action!(SaveDocument => "doc.save");
+// 另存为
+doc_action!(SaveDocumentAs => "doc.save-as");
+// 打开文件
+doc_action!(OpenDocument => "doc.open");
+// 关闭当前面板（宿主移除）
+doc_action!(CloseDocument => "panel.close");
+// 行注释开关（文本改写，面板内完成）
+doc_action!(ToggleComment => "edit.toggle-comment");
+// 格式化
+doc_action!(FormatDocument => "edit.format");
+// 执行当前语句 / 选区
+doc_action!(ExecuteSql => "run.execute");
+// 执行全部
+doc_action!(ExecuteAll => "run.execute-all");
+// 执行脚本
+doc_action!(RunScript => "run.script");
+// 手动触发补全（内核动作）
+doc_action!(TriggerCompletion => "edit.complete");
+// 签名帮助
+doc_action!(SignatureHelp => "lsp.signature-help");
+// 函数手册
+doc_action!(FunctionManual => "help.function-manual");
+// 打 / 摘书签
+doc_action!(ToggleBookmark => "nav.toggle-bookmark");
+// 下一个书签
+doc_action!(NextBookmark => "nav.next-bookmark");
+// 上一个书签
+doc_action!(PrevBookmark => "nav.prev-bookmark");
+// 写 / 改书签说明
+doc_action!(BookmarkNote => "nav.bookmark-note");
+// LSP 开关
+doc_action!(ToggleLsp => "lsp.toggle");
+
+/// 本层声明的全部动作标签（顺序 = 声明顺序）
+///
+/// 作用：让"声明的动作"与"命令分派表"闭合（`tests/panel_view.rs` 断言双向包含），
+/// 而不是靠人眼看两处清单。
+pub const ALL: &[&str] = &[
+    SaveDocument::TAG,
+    SaveDocumentAs::TAG,
+    OpenDocument::TAG,
+    CloseDocument::TAG,
+    ToggleComment::TAG,
+    FormatDocument::TAG,
+    ExecuteSql::TAG,
+    ExecuteAll::TAG,
+    RunScript::TAG,
+    TriggerCompletion::TAG,
+    SignatureHelp::TAG,
+    FunctionManual::TAG,
+    ToggleBookmark::TAG,
+    NextBookmark::TAG,
+    PrevBookmark::TAG,
+    BookmarkNote::TAG,
+    ToggleLsp::TAG,
+];

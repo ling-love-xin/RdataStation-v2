@@ -10,10 +10,12 @@ use editor_model::command::{by_id, COMMANDS};
 use editor_model::edit::toggle_line_comment;
 use editor_model::ids::CommandId;
 use editor_model::lang::registry::{PLAIN_PROFILE, SQL_PROFILE};
+use gpui_kit::Action as _;
 use rds_editor_ui::body::edit_commands::{
     allowed, comment_plan, route, route_of, unrouted_commands, KernelAction, Refusal, Route,
     TextAction,
 };
+use rds_editor_ui::{commands, panel::HANDLED};
 
 #[test]
 fn every_command_has_a_route() {
@@ -165,4 +167,44 @@ fn comment_plan_marks_the_whole_block_for_the_caller() {
     assert_eq!(plan.block, "-- a", "前缀加空格，保持缩进");
     let cursor_only: Range<usize> = 0..0;
     assert!(comment_plan(&SQL_PROFILE, text, cursor_only).is_some(), "零宽选区按行处理");
+}
+
+#[test]
+fn doc_actions_close_over_the_handler_table_both_ways() {
+    // ① 每个声明的动作，标签必须有人接、且有落点
+    for tag in commands::ALL {
+        assert!(
+            HANDLED.contains(tag),
+            "动作声明的标签没有处理器: {tag}"
+        );
+        assert!(route(tag).is_some(), "动作声明的标签没有落点: {tag}");
+    }
+    assert_eq!(commands::ALL.len(), 17, "编辑器面板文档命令是 17 条");
+    let mut unique = commands::ALL.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), commands::ALL.len(), "同一条标签声明了两次");
+
+    // ② 反方向：处理器表里除结果集专属那条，每条都得有动作类型
+    // （否则键位层按得下、新栈却没装这个动作）
+    for tag in HANDLED {
+        if *tag == "result.export" {
+            continue;
+        }
+        assert!(
+            commands::ALL.contains(tag),
+            "处理器表里有标签没动作类型: {tag}"
+        );
+    }
+}
+
+#[test]
+fn action_names_are_namespaced_apart_from_the_legacy_crate() {
+    // 旧 crate 的动作名是 `editor::*`；同一份键位表绑两套会一个键触发两次，
+    // 所以新命名空间必须是别的名字（这里是 `editor_ui::*`）
+    assert_eq!(commands::ToggleBookmark.name(), "editor_ui::ToggleBookmark");
+    assert_eq!(commands::BookmarkNote.name(), "editor_ui::BookmarkNote");
+    for tag in commands::ALL {
+        assert!(!tag.starts_with("editor:"), "标签不得带命名空间前缀: {tag}");
+    }
 }

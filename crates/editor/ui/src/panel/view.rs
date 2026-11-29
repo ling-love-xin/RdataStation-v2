@@ -29,6 +29,7 @@ use super::{dispatch, EditorPanel};
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, BodyEvent};
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 use crate::chrome::toolbar;
+use crate::commands;
 use crate::dialogs::bookmark_note;
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
@@ -497,13 +498,71 @@ impl Render for EditorView {
             };
         }
 
-        div()
+        let root = div()
             .v_flex()
             .size_full()
             .min_h_0()
             .track_focus(&self.focus)
-            .key_context("editor")
-            .child(
+            .key_context("editor");
+
+        // 键位层：动作类型（`crate::commands`）只把"按下"翻译成命令标签，行为仍只有
+        // `handle` 一条路（工具栏点击与键位共用同一个入口，不在此处复制任何分支）。
+        //
+        // 为什么逐条手写而不循环：`on_action` 要具体动作类型，清单循环做不到；
+        // 与 `commands::ALL` 的闭合由 `tests/panel_view.rs` 断言管住。
+        let root = root.on_action(cx.listener(|this, _: &commands::SaveDocument, window, cx| {
+            this.handle(commands::SaveDocument::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::SaveDocumentAs, window, cx| {
+            this.handle(commands::SaveDocumentAs::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::OpenDocument, window, cx| {
+            this.handle(commands::OpenDocument::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::CloseDocument, window, cx| {
+            this.handle(commands::CloseDocument::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::ToggleComment, window, cx| {
+            this.handle(commands::ToggleComment::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::FormatDocument, window, cx| {
+            this.handle(commands::FormatDocument::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::ExecuteSql, window, cx| {
+            this.handle(commands::ExecuteSql::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::ExecuteAll, window, cx| {
+            this.handle(commands::ExecuteAll::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::RunScript, window, cx| {
+            this.handle(commands::RunScript::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::TriggerCompletion, window, cx| {
+            this.handle(commands::TriggerCompletion::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::SignatureHelp, window, cx| {
+            this.handle(commands::SignatureHelp::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::FunctionManual, window, cx| {
+            this.handle(commands::FunctionManual::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::ToggleBookmark, window, cx| {
+            this.handle(commands::ToggleBookmark::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::NextBookmark, window, cx| {
+            this.handle(commands::NextBookmark::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::PrevBookmark, window, cx| {
+            this.handle(commands::PrevBookmark::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::BookmarkNote, window, cx| {
+            this.handle(commands::BookmarkNote::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::ToggleLsp, window, cx| {
+            this.handle(commands::ToggleLsp::TAG, window, cx);
+        }));
+
+        root.child(
                 div()
                     .id("editor-toolbar-frame")
                     .test_support()

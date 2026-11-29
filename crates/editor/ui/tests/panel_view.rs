@@ -415,6 +415,43 @@ fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_keystroke_reaches_the_new_stack_through_the_action_type(cx: &mut TestAppContext) {
+    use gpui_kit::KeyBinding;
+
+    cx.update(gpui_kit::init);
+    // 键位表的唯一注册点仍是 `crates/app`；这里只把同一条绑定装进测试 App，
+    // 验的是"动作类型 → `on_action` → `handle`"这条链（不是验 app 的键位表）
+    cx.update(|cx| {
+        cx.bind_keys([KeyBinding::new(
+            "ctrl-shift-b",
+            rds_editor_ui::commands::ToggleBookmark,
+            Some("editor"),
+        )]);
+    });
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    // 焦点落在面板根：`key_context("editor")` 挂在它上面，动作才沿焦点路径命中
+    cx.update(|window, cx| {
+        let handle = view.read(cx).focus().clone();
+        window.focus(&handle, cx);
+    });
+    cx.simulate_keystrokes("ctrl-shift-b");
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        let view = view.read(cx);
+        assert!(
+            view.panel().state().has_bookmark(0),
+            "键位必须经动作类型落到新栈（否则动作类型与 on_action 有一处没接上）"
+        );
+        assert_eq!(view.text(cx), "SELECT 1;\n", "书签键不得改动文本");
+    });
+}
+
+#[gpui_kit::test]
 fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {
     use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;

@@ -12,6 +12,7 @@
 
 pub mod body;
 pub mod chrome;
+pub mod commands;
 pub mod dialogs;
 pub mod notebook;
 pub mod panel;
