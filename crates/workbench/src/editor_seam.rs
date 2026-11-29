@@ -171,6 +171,24 @@ pub trait EditorGateway {
     /// 惰性建立：第一次调用时创建并接上上游订阅；文档不存在（没有面板）时返回 `None`。
     /// 同一个 key 反复调用返回同一个实体（工作台可能在多处订阅，不得造第二个座）。
     fn signals(&self, key: &DocKey, cx: &mut App) -> Option<Entity<EditorSignalSeat>>;
+
+    /// 把这次打开的全部文档的会话落库（窗口退出 / 切项目前的兜底）。
+    ///
+    /// 为什么由实现方读写库、工作台只喊一声：会话的"值不值得存"（空文档 / 未命名 / 默认布局）
+    /// 是编辑器语义，库表形状也是编辑器侧定的；工作台一旦自己筛，就会与编辑器出现两套判据。
+    /// 返回**真正写进去的条数**；`Err(原因)` = 会话库不可用（全局库未就绪 / 读表失败），
+    /// 调用方只记日志、不拦用户关窗。
+    fn save_sessions(&self, cx: &App) -> Result<usize, String>;
+
+    /// 恢复上次的会话：读库 → 逐份打开 → 还原内容 / 光标 / 选区 / 缩进 / schema / 工具栏。
+    ///
+    /// 返回**本次真正打开的顺序**：最早编辑的先开、最近编辑的最后。调用方据此按序挂 tab，
+    /// 并聚焦最后一份——顺序是宿主的呈现决定，所以实现方只按库的倒序取反，不自己定 tab 焦点。
+    ///
+    /// 单份失败（文件已被删 / 写不进去）只跳过并记日志，不让整批失败；只有"库里什么都读不到"
+    /// 才返回 `Err`。恢复期间**不许**触发侧栏副作用（联邦通道的首切展开是"用户手动切"才有的，
+    /// 恢复只把状态摆回去）。
+    fn restore_sessions(&self, window: &mut Window, cx: &mut App) -> Result<Vec<DocKey>, String>;
 }
 
 /// 编辑器发给宿主的信号：旧 `EditorHostEvent` 的三条语义，换成不依赖编辑器类型的形态。
@@ -425,6 +443,20 @@ mod tests {
             self.log(&format!("signals:{}", key.as_str()));
             Some(seat)
         }
+
+        fn save_sessions(&self, _cx: &App) -> Result<usize, String> {
+            self.log("save_sessions");
+            Ok(self.documents.len())
+        }
+
+        fn restore_sessions(
+            &self,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<Vec<DocKey>, String> {
+            self.log("restore_sessions");
+            Ok(Vec::new())
+        }
     }
 
     fn face(key: &str) -> DocumentFace {
@@ -496,6 +528,23 @@ mod tests {
         fn assert_object_safe(_: &dyn EditorGateway) {}
         let fake = FakeGateway::new(vec![face("a")]);
         assert_object_safe(&fake);
+    }
+
+    /// 会话存/恢复只走实现方：工作台不自己筛"哪些值得存"（判据在 `SavedDoc::worth_saving`）
+    #[gpui_kit::test]
+    fn session_calls_reach_the_implementation_unjudged(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let fake = FakeGateway::new(vec![face("a"), face("b")]);
+            assert_eq!(
+                fake.save_sessions(cx),
+                Ok(2),
+                "实现方自己决定条数（这具假实现按已开文档数回报）"
+            );
+            assert!(
+                fake.calls.borrow().iter().any(|line| line == "save_sessions"),
+                "必须真的走到实现方，而不是接缝里就地返回"
+            );
+        });
     }
 
     #[test]

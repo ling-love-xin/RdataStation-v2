@@ -23,6 +23,8 @@ use editor_model::contract::svc::{MetaPort, TableInfo};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
+
+use crate::editor_ports::WorkbenchSessions;
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
 use editor_model::session::{ExecTarget, SessionBind};
@@ -738,6 +740,64 @@ impl EditorGateway for AppEditorGateway {
         self.seats.borrow_mut().insert(id.clone(), seat.clone());
         self.seat_subs.borrow_mut().insert(id, sub);
         Some(seat)
+    }
+
+    /// 会话落库：只写 `worth_saving` 判为真的那些（判据在 model，不在这里重写）
+    ///
+    /// 落库走同步 API（`WorkbenchSessions::open()` 内部 `acquire_sync`），只在 GPUI 主线程
+    /// 的退出/切项目时机调用——与 `editor_install` 末尾的旧会话导入同一调用位置约定。
+    fn save_sessions(&self, cx: &App) -> Result<usize, String> {
+        let Some(sessions) = WorkbenchSessions::open() else {
+            return Err("会话库未就绪（全局库还没打开），本次不落会话".to_string());
+        };
+        let mut saved = 0usize;
+        for snap in self.snapshots(cx) {
+            if !snap.worth_saving() {
+                continue;
+            }
+            sessions.save(&snap)?;
+            saved += 1;
+        }
+        Ok(saved)
+    }
+
+    /// 会话恢复：读库 → 倒序（最早编辑的先开）→ 逐份打开并还原
+    ///
+    /// 单份失败只跳过：文件可能已被删（`open_file` 会读盘），不能让一份坏文件挡住其余会话。
+    /// 通道用面板内部 setter 摆回去，**不发** `FederatedChannelActivated`——恢复不是用户手动切通道，
+    /// 不该顺手把右栏展开（那是 `set_channel` 的副作用，见 N5-4b-5）。
+    fn restore_sessions(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Vec<DocKey>, String> {
+        let Some(sessions) = WorkbenchSessions::open() else {
+            return Err("会话库未就绪（全局库还没打开），本次不恢复".to_string());
+        };
+        let docs = sessions.load_all()?;
+        let mut order: Vec<DocKey> = Vec::new();
+        for doc in docs.into_iter().rev() {
+            let Some(path) = doc.path.clone() else {
+                continue;
+            };
+            let key = match self.open_file(&path, false, doc.connection.as_deref(), window, cx) {
+                Ok(opened) => opened.key,
+                Err(reason) => {
+                    tracing::warn!("会话恢复跳过 {}：{reason}", path.display());
+                    continue;
+                }
+            };
+            if let Some(view) = self.view_of(&key) {
+                let window = &mut *window;
+                view.update(cx, |view, view_cx| {
+                    view.restore(&doc, window, view_cx);
+                    // 通道不带事件：恢复只摆状态，不触发"首切联邦展开右栏"
+                    view.panel_mut().set_channel(doc.channel);
+                });
+            }
+            order.push(key);
+        }
+        Ok(order)
     }
 }
 
