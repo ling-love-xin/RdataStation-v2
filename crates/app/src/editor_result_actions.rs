@@ -741,12 +741,85 @@ impl EditorResultHost {
                 None
             }
 
+            // ---------- 行增删复制（3-6-6，纯本地）----------
+            // 口径照旧宿主 `exec/row_ops.rs:15-150`（新增 / 复制 / 删除）与 `:205-324`
+            // （邻行复制）：只动本地叠加层 + 行级历史 / 变更集，**不发起执行、不写库**。
+            ResultRequest::InsertRowBelow(anchor_view) => {
+                let document = self.document(cx);
+                // 锚点身份先翻译（`None` = 无选中，落点仍在末尾区段）
+                let anchor = anchor_view
+                    .and_then(|view| self.main_grid.read(cx).delegate().reference_of(view));
+                let applied = {
+                    let mut store = self.store_mut();
+                    crate::editor_result_edit::insert_row(store.store_mut(), &document, anchor)
+                };
+                if applied {
+                    self.resync(cx);
+                }
+                None
+            }
+            ResultRequest::DuplicateRow(view) => {
+                let document = self.document(cx);
+                let reference = self.main_grid.read(cx).delegate().reference_of(view);
+                let applied = reference.is_some_and(|reference| {
+                    let mut store = self.store_mut();
+                    crate::editor_result_edit::duplicate_row(
+                        store.store_mut(),
+                        &document,
+                        reference,
+                    )
+                });
+                if applied {
+                    self.resync(cx);
+                }
+                None
+            }
+            ResultRequest::DeleteRow(view) => {
+                let document = self.document(cx);
+                let reference = self.main_grid.read(cx).delegate().reference_of(view);
+                let applied = reference.is_some_and(|reference| {
+                    let mut store = self.store_mut();
+                    crate::editor_result_edit::delete_row(store.store_mut(), &document, reference)
+                });
+                if applied {
+                    self.resync(cx);
+                }
+                None
+            }
+            ResultRequest::CopyRowValuesFrom { row, above } => {
+                let document = self.document(cx);
+                // 源行 = 视图行 ±1（旧宿主同口径：首行没有上一行，末行 `reference_of` 返 `None`）
+                let source_view = if above {
+                    row.checked_sub(1)
+                } else {
+                    row.checked_add(1)
+                };
+                let target = self.main_grid.read(cx).delegate().reference_of(row);
+                let source = source_view
+                    .and_then(|view| self.main_grid.read(cx).delegate().reference_of(view));
+                let written = match (target, source) {
+                    (Some(target), Some(source)) => {
+                        let mut store = self.store_mut();
+                        crate::editor_result_edit::copy_row_values(
+                            store.store_mut(),
+                            &document,
+                            target,
+                            source,
+                        )
+                    }
+                    _ => 0,
+                };
+                if written > 0 {
+                    self.resync(cx);
+                }
+                None
+            }
+
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
             // Refresh / FetchMore / FetchAll / AskFetchAll / CountRows / GoPage / GoRow /
             // RunFilterAsQuery / NavigateHistory(To) / PushdownFilter / ApplyFilterSettings /
             // Export / CommitPending / Analysis / AnalysisCustom /
             // RequestInsightColumn / LoadReferences / OpenReferenceTarget / OpenReferenceRows /
-            // InsertRowBelow / DuplicateRow / DeleteRow / CopyRowValuesFrom /
             // SaveValue / OpenValueExternally /
             // LocateError / RunGroupingQuery / OpenResultPanelSettings
             other => Some(other),

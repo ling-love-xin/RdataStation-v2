@@ -19,7 +19,7 @@
 
 use editor_model::channel::ExecChannel;
 use editor_model::ids::DocumentId;
-use result_panel::changes::CellChange;
+use result_panel::changes::{row_copy_changes, CellChange};
 use result_panel::export::{table_from_sql, RowKey};
 use result_panel::rowset::{LocalRow, RowOp, RowRef};
 use result_panel::store::ResultStore;
@@ -364,6 +364,227 @@ pub fn redo_edit(store: &mut ResultStore, document: &DocumentId) -> bool {
         }
     }
     true
+}
+
+/// 【第 68 批】新增一条本地空行（对齐旧 `row_ops.rs:15-50` 的 `insert_local_row`）。
+///
+/// 只落本地叠加层 + 行级历史，不下发 INSERT、不进格级变更集。
+/// `anchor` 是选中行的身份——视图行必须先由宿主用 delegate `reference_of` 翻译，
+/// 排序 / 筛选后的视图行不能当数据行。锚点只作为历史元信息留档：只有 `RowRef::Data(ix)`
+/// 记 `Some(ix)`，本地行 / 数组子行 / 无选中一律 `None`（本期落点始终在末尾区段）。
+/// 无活动结果集 → 不动作。
+pub fn insert_row(store: &mut ResultStore, document: &DocumentId, anchor: Option<RowRef>) -> bool {
+    let active = store.active_index(document).unwrap_or(0);
+    let Some(columns) = store.active(document).map(|entry| entry.columns.len()) else {
+        return false;
+    };
+    let anchor_data = match anchor {
+        Some(RowRef::Data(ix)) => Some(ix),
+        Some(RowRef::Local(_)) | Some(RowRef::ArrayChild { .. }) | None => None,
+    };
+    let mut local_id = 0u64;
+    let pushed = store.mutate_local_rows(document, active, |set| {
+        local_id = set.next_id();
+        set.push_local(LocalRow::new(local_id, vec![String::new(); columns]));
+    });
+    if !pushed {
+        return false;
+    }
+    store.mutate_row_history(document, active, |history| {
+        history.push(RowOp::InsertLocal {
+            local_id,
+            anchor: anchor_data,
+        });
+    });
+    true
+}
+
+/// 【第 68 批】把一条行复制成本地行（对齐旧 `row_ops.rs:52-101` 的 `duplicate_local_row`）。
+///
+/// 底层行取 `entry.rows` 全量快照，本地行取本地 cells 快照；数组子行是展示行、不是数据行
+/// → 不动作（旧实现的早退门控）。返回是否真的新增。
+pub fn duplicate_row(store: &mut ResultStore, document: &DocumentId, reference: RowRef) -> bool {
+    if reference.is_array_child() {
+        return false;
+    }
+    let active = store.active_index(document).unwrap_or(0);
+    let snapshot: Vec<String> = match reference {
+        RowRef::Data(ix) => store
+            .active(document)
+            .and_then(|entry| entry.rows.get(ix))
+            .cloned()
+            .unwrap_or_default(),
+        RowRef::Local(id) => store
+            .local_rows(document, active)
+            .and_then(|set| set.local_row(id))
+            .map(|row| row.cells.clone())
+            .unwrap_or_default(),
+        // 已在函数开头早退，这里只是穷举兜底
+        RowRef::ArrayChild { .. } => Vec::new(),
+    };
+    let anchor = match reference {
+        RowRef::Data(ix) => Some(ix),
+        RowRef::Local(_) | RowRef::ArrayChild { .. } => None,
+    };
+    let mut local_id = 0u64;
+    let pushed = store.mutate_local_rows(document, active, |set| {
+        local_id = set.next_id();
+        set.push_local(LocalRow::new(local_id, snapshot.clone()));
+    });
+    if !pushed {
+        return false;
+    }
+    store.mutate_row_history(document, active, |history| {
+        history.push(RowOp::DuplicateLocal {
+            local_id,
+            source: reference,
+            snapshot,
+            anchor,
+        });
+    });
+    true
+}
+
+/// 【第 68 批】删除一条行（对齐旧 `row_ops.rs:103-150` 的 `delete_local_row`）。
+///
+/// 底层行只打删除标记（可撤销恢复）；已标删的行不重复入栈（撤销栈里不出现重复动作）；
+/// 本地行直接移除、凭 cells 快照入栈（撤销时能原样恢复）；数组子行不可删（它不是数据行）。
+pub fn delete_row(store: &mut ResultStore, document: &DocumentId, reference: RowRef) -> bool {
+    let active = store.active_index(document).unwrap_or(0);
+    match reference {
+        RowRef::Data(ix) => {
+            let already = store
+                .local_rows(document, active)
+                .is_some_and(|set| set.is_deleted(ix));
+            if already {
+                return false;
+            }
+            let marked = store.mutate_local_rows(document, active, |set| set.mark_deleted(ix));
+            if !marked {
+                return false;
+            }
+            store.mutate_row_history(document, active, |history| {
+                history.push(RowOp::DeleteData(ix));
+            });
+            true
+        }
+        RowRef::Local(id) => {
+            let mut removed: Option<LocalRow> = None;
+            store.mutate_local_rows(document, active, |set| {
+                removed = set.remove_local(id);
+            });
+            let Some(row) = removed else {
+                return false;
+            };
+            store.mutate_row_history(document, active, |history| {
+                history.push(RowOp::RemoveLocal {
+                    local_id: id,
+                    cells: row.cells.clone(),
+                    anchor: None,
+                });
+            });
+            true
+        }
+        RowRef::ArrayChild { .. } => false,
+    }
+}
+
+/// 【第 68 批】把相邻行的值逐格复制到目标行（对齐旧 `row_ops.rs:205-324` 的
+/// `copy_row_values_from_adjacent`，DBeaver `cmd_copyRowValues`）。
+///
+/// 与 [`duplicate_row`] 的区别：那条**新增**一条本地行；这条逐格**改写现有行**——
+/// 底层行走变更集（原值取库里那一份，可撤销、可提交），本地行走快照（不进变更集 / 撤销栈）。
+/// 「源行是哪一行」由宿主按视图行 ±1 算出并翻译成 `RowRef` 再传进来（本函数不认视图行）。
+/// 门控：源行取不到值、目标行被标删、列数为 0 都静默不写（旧实现 `break` 同口径）。
+/// 返回真正写进的格数。
+pub fn copy_row_values(
+    store: &mut ResultStore,
+    document: &DocumentId,
+    target: RowRef,
+    source: RowRef,
+) -> usize {
+    let active = store.active_index(document).unwrap_or(0);
+    let columns = store
+        .active(document)
+        .map(|entry| entry.columns.len())
+        .unwrap_or(0);
+    let source_cells: Vec<String> = match source {
+        RowRef::Data(ix) => store
+            .active(document)
+            .and_then(|entry| entry.rows.get(ix))
+            .cloned()
+            .unwrap_or_default(),
+        RowRef::Local(id) => store
+            .local_rows(document, active)
+            .and_then(|set| set.local_row(id))
+            .map(|row| row.cells.clone())
+            .unwrap_or_default(),
+        RowRef::ArrayChild { .. } => Vec::new(),
+    };
+    if columns == 0 || source_cells.is_empty() {
+        return 0;
+    }
+    match target {
+        RowRef::Data(ix) => {
+            // 被标记删除的底层行不再改值（撤销删除后才恢复，与行级动作同一门控）
+            if store
+                .local_rows(document, active)
+                .is_some_and(|set| set.is_deleted(ix))
+            {
+                return 0;
+            }
+            let target_cells: Vec<String> = store
+                .active(document)
+                .and_then(|entry| entry.rows.get(ix))
+                .cloned()
+                .unwrap_or_default();
+            // 写哪几格由纯函数算（`changes::row_copy_changes` 自带用例）：已改过的格展示值
+            // 取集合里的 `edited`、原值仍取库里那份；值本来就一样的格不写。
+            let writes: Vec<CellChange> = store
+                .change_set(document, active)
+                .map(|changes| row_copy_changes(ix, &target_cells, &source_cells, changes))
+                .unwrap_or_default();
+            if writes.is_empty() {
+                return 0;
+            }
+            let count = writes.len();
+            let applied = store.mutate_change_set(document, active, |changes| {
+                for change in &writes {
+                    changes.upsert(change.clone());
+                }
+            });
+            if !applied {
+                return 0;
+            }
+            store.mutate_history(document, active, |history| {
+                for change in writes {
+                    history.push(change);
+                }
+            });
+            count
+        }
+        RowRef::Local(id) => {
+            // 本地行：只写回快照，不进变更集 / 撤销栈（#28-B4 拍板口径）
+            let mut count = 0;
+            store.mutate_local_rows(document, active, |set| {
+                let Some(row) = set.local_row_mut(id) else {
+                    return;
+                };
+                for column in 0..columns.min(source_cells.len()) {
+                    let Some(cell) = row.cells.get_mut(column) else {
+                        continue;
+                    };
+                    let edited = source_cells[column].clone();
+                    if *cell != edited {
+                        *cell = edited;
+                        count += 1;
+                    }
+                }
+            });
+            count
+        }
+        RowRef::ArrayChild { .. } => 0,
+    }
 }
 
 #[cfg(test)]
