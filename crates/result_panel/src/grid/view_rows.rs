@@ -4,7 +4,7 @@
 use gpui_kit::*;
 
 use super::delegate::{ColumnStatsHook, FindFilter, LoadMoreHook, ResultGridDelegate};
-use super::stats::{group_by_values, stats_lines};
+use super::stats::stats_lines;
 use super::text::{FindMatcher, cell_matches};
 use crate::ports::FindCriteria;
 use crate::rowset::{LocalRow, RowRef};
@@ -496,25 +496,6 @@ impl ResultGridDelegate {
             count += 1;
         }
         (lines.join("\n"), count)
-    }
-
-    /// 【分组】按一列本地分组计数（纯函数，不引 polars——见 result-panel.md §8.8 选型记录）。
-    ///
-    /// 保留首次出现顺序（与网格行序一致）；NULL 作为独立组值原样输出；
-    /// 越界列返回空组（面板侧先取可见列，防御性兜底）。
-    pub fn group_by_count(rows: &[Vec<String>], column: usize) -> Vec<(String, usize)> {
-        // 越界列：首行都没有这一列，说明列不存在（面板侧先取可见列，防御性兜底）
-        let Some(first) = rows.first() else {
-            return Vec::new();
-        };
-        if first.len() <= column {
-            return Vec::new();
-        }
-        let values: Vec<String> = rows
-            .iter()
-            .map(|row| row.get(column).cloned().unwrap_or_default())
-            .collect();
-        group_by_values(&values)
     }
 
     /// 【B15】当前排序（数据列下标，是否降序）

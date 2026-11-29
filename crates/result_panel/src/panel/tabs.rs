@@ -1893,8 +1893,8 @@ pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) -
 ///
 /// 【D14 起不再由分组页调用】这一页现在执行 `GROUP BY` 重查、结果进页内嵌结果集，
 /// 「仅重复」由 SQL 的 `HAVING COUNT(*) > 1` 表达（`rewrite_with_grouping`），
-/// 排序由数据源的 `GROUP BY` 顺序表达。函数保留：它仍是本地即时分组算法的口径
-/// （见 `group_by_columns_for`）与那批纯函数用例的被测目标。
+/// 排序由数据源的 `GROUP BY` 顺序表达。函数保留：它仍是历史上本地即时分组算法的
+/// 口径说明与那批纯函数用例的被测目标（本地分组内核本身已随 D14 退役）。
 #[allow(dead_code)]
 pub(crate) fn arrange_groups(
     groups: &mut Vec<(Vec<String>, usize)>,

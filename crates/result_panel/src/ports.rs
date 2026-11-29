@@ -876,7 +876,7 @@ pub enum GroupSort {
     ///
     /// 对齐 DBeaver `ChangeSortingAction.NONE = ""`（`RS_GROUPING_DEFAULT_SORTING`
     /// 的「不排序」档）：那边不设 ORDER BY，于是结果就是数据源返回的分组顺序。
-    /// 本仓 `group_by_tuples`（`grid/stats.rs:89-99`）按行扫描线性插入，天然是首现序。
+    /// 本仓 D14 起分组页改成执行 `GROUP BY` 重查，首现序即源库返回的行序。
     None,
     /// 按分组键字典序升序（默认；未排序的首现顺序也接近这个直觉）
     #[default]

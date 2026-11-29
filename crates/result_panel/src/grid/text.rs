@@ -5,14 +5,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
 use super::delegate::ResultGridDelegate;
-use super::stats::{
-    ColumnStats, column_stats_from_values_with, column_stats_with, group_by_values,
-    number_group_key, stats_from_fact,
-};
+use super::stats::{ColumnStats, column_stats_from_values_with, column_stats_with, stats_from_fact};
 use crate::ports::FindCriteria;
 use crate::rowset::RowRef;
 use crate::ui;
-use ::shared::FactKind;
 use ::shared::string::{tsv_cell, tsv_row};
 use std::ops::Range;
 impl ResultGridDelegate {
@@ -415,96 +411,6 @@ impl ResultGridDelegate {
             values.push(text.to_string());
         }
         (values, flags)
-    }
-
-    /// 【P2-2】分组页：某数据列本地分组计数（不物化整行矩阵）。
-    ///
-    /// 【B5】内存档 Int / Float 列按原生数值归一化键分组（整数统一写成整数字面量，避免
-    /// `"1"` 与 `"1.0"` 被字符串等值拆成两组）；文本 / 二进制 / 其他族、表档（batches 已
-    /// 释放）、无事实档回退显示矩阵的字符串等值口径。
-    pub fn group_by_for(&self, column: usize) -> Vec<(String, usize)> {
-        match self.column_group_keys(column) {
-            // 原生键可用：直接按归一化键计数（不碰矩阵文本）
-            Some(keys) => group_by_values(&keys),
-            None => group_by_values(&self.column_values(column)),
-        }
-    }
-
-    /// 【B5 / R3】某列的原生数值分组键：`Some` = 该列可走事实档原生口径（整数统一写成
-    /// 整数字面量，`"1"` 与 `"1.0"` 不拆组）；`None` = 回退矩阵文本口径。
-    ///
-    /// 回退条件与 [`Self::column_stats_for`] 同源：非 Int / Float 列、无事实档（表档 batches
-    /// 已释放）、存在被删行（矩阵与事实帧行号不再一一对应）、该列出现 NULL 或取不到原生值
-    /// （避免原生键与文本键混排）。
-    ///
-    /// 行覆盖口径必须与 [`Self::column_values`] 一致（跳过本地行 / 被删行），否则多列分组时
-    /// 原生键列与文本列长度不同、元组会按行号错位。
-    fn column_group_keys(&self, column: usize) -> Option<Vec<String>> {
-        let has_deleted = self
-            .local
-            .as_ref()
-            .is_some_and(|set| set.deleted_count() > 0);
-        if has_deleted {
-            return None;
-        }
-        let frame = self.fact.as_ref()?;
-        if !matches!(frame.column_kind(column), Ok(FactKind::Int | FactKind::Float)) {
-            return None;
-        }
-        let mut keys: Vec<String> = Vec::with_capacity(self.view_len());
-        for view_ix in 0..self.view_len() {
-            // 本地行没有底层数据行：与 `column_values` 同口径跳过
-            let Some(data_ix) = self.data_row(view_ix) else {
-                continue;
-            };
-            // 【B4c】整数列优先精确键：`2^53 + 1` 与 `2^53` 经 f64 会并成一组；
-            // i128 键是「同一整数值 = 同一组」，与显示文本（精确十进制）一致。
-            keys.push(match frame.column_i128(data_ix, column) {
-                Some(exact) => exact.to_string(),
-                None => number_group_key(frame.column_number(data_ix, column)?),
-            });
-        }
-        Some(keys)
-    }
-
-    /// 【R3】分组页：按一组列分组（每列先取整列可见行键，再按行号拼元组）。
-    ///
-    /// - 0 列 = 空（UI 侧用当前选中列兜底）
-    /// - 1 列：直接走 [`Self::group_by_for`]，保留内存档原生数值键归一化（`"1"` 与 `"1.0"`
-    ///   不会被拆成两组）
-    /// - 多列：**逐列**各自取键——能走事实档原生数值（内存档 Int / Float 且无被删行 / 无 NULL）
-    ///   的列用归一化键（`2.0` 与 `2` 同组），其余列用显示文本；拼元组后交给
-    ///   [`crate::grid::stats::group_by_tuples`]。DBeaver 多列分组同样按「列值」比较，
-    ///   数值列不会因为显示文本不同而拆组
-    pub fn group_by_columns_for(&self, columns: &[usize]) -> Vec<(Vec<String>, usize)> {
-        match columns {
-            [] => Vec::new(),
-            [only] => self
-                .group_by_for(*only)
-                .into_iter()
-                .map(|(value, count)| (vec![value], count))
-                .collect(),
-            _ => {
-                let per_col: Vec<Vec<String>> = columns
-                    .iter()
-                    .map(|column| {
-                        self.column_group_keys(*column)
-                            .unwrap_or_else(|| self.column_values(*column))
-                    })
-                    .collect();
-                // 各列长度同源（都按 `view_len` 取），取最小值防御越界
-                let rows_count = per_col.iter().map(|values| values.len()).min().unwrap_or(0);
-                let rows: Vec<Vec<String>> = (0..rows_count)
-                    .map(|row_ix| {
-                        per_col
-                            .iter()
-                            .map(|values| values[row_ix].clone())
-                            .collect()
-                    })
-                    .collect();
-                crate::grid::stats::group_by_tuples(&rows)
-            }
-        }
     }
 
     /// 这一行拼成 TSV（**视图行序**：复制的是用户看着的那一行，不是数据行序）；

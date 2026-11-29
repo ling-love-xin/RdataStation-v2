@@ -28,7 +28,7 @@ use crate::grid::{
     fetch_more_hint, filter_panel_menu_item, filter_settings_menu_items, filters_menu_items,
     format_cell_text,
     format_cell_text_with,
-    group_by_values, layout_presentation_menu_items, reset_cell_applicable, row_action_state,
+    layout_presentation_menu_items, reset_cell_applicable, row_action_state,
     row_number_menu_items, row_target_state,
     selection_stat_menu_items, selection_statistics, stats_lines, status_action_placeholders,
     status_segments, thousands, truncated_hint, truncation_notice, validate_edit_value,
@@ -37,7 +37,7 @@ use crate::grid::{
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
 use crate::store::{ColumnKind, ColumnType};
 use ::shared::{CurrentTier, FactFrame};
-use arrow::array::{ArrayRef, Float64Array, Int64Array, StringArray};
+use arrow::array::{ArrayRef, Int64Array, StringArray};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use gpui_kit::App;
@@ -2974,41 +2974,6 @@ fn text_presentation_skips_hidden_columns_and_follows_view_rows() {
     );
 }
 
-/// 【分组】本地 groupby 计数：保留首次出现顺序，NULL 独立成组
-#[test]
-fn group_by_count_keeps_order_and_null_group() {
-    let rows = vec![
-        vec!["a".to_string(), "x".to_string()],
-        vec!["b".to_string(), "NULL".to_string()],
-        vec!["a".to_string(), "x".to_string()],
-        vec!["c".to_string(), "y".to_string()],
-    ];
-    let groups = ResultGridDelegate::group_by_count(&rows, 0);
-    assert_eq!(
-        groups,
-        vec![
-            ("a".to_string(), 2),
-            ("b".to_string(), 1),
-            ("c".to_string(), 1),
-        ],
-        "首现顺序 + 计数"
-    );
-    let by_null = ResultGridDelegate::group_by_count(&rows, 1);
-    assert_eq!(
-        by_null,
-        vec![
-            ("x".to_string(), 2),
-            ("NULL".to_string(), 1),
-            ("y".to_string(), 1)
-        ],
-        "NULL 独立成组"
-    );
-    assert!(
-        ResultGridDelegate::group_by_count(&rows, 9).is_empty(),
-        "越界列空组"
-    );
-}
-
 /// 【P2-3】列统计：NULL 计空值，数值列给 min/max/avg/sum，文本列只给计数
 #[test]
 fn column_stats_count_nulls_and_numeric_bounds() {
@@ -3037,9 +3002,9 @@ fn column_stats_count_nulls_and_numeric_bounds() {
     assert_eq!(mixed.min, None, "x/y/z 解析不了数字");
 }
 
-/// 【P2-2】列级纯函数与矩阵版同口径：抽列后统计 / 分组结果逐项相等。
+/// 【P2-2】列级纯函数与矩阵版同口径：抽列后统计结果逐项相等。
 #[test]
-fn column_level_stats_and_grouping_match_matrix_versions() {
+fn column_level_stats_match_matrix_version() {
     let rows = vec![
         vec!["10".to_string(), "a".to_string()],
         vec!["20".to_string(), "NULL".to_string()],
@@ -3052,13 +3017,6 @@ fn column_level_stats_and_grouping_match_matrix_versions() {
         column_stats(&rows, 0),
         "统计列级内核与矩阵版一致"
     );
-
-    let name_values: Vec<String> = rows.iter().map(|row| row[1].clone()).collect();
-    assert_eq!(
-        group_by_values(&name_values),
-        ResultGridDelegate::group_by_count(&rows, 1),
-        "分组列级内核与矩阵版一致"
-    );
 }
 
 /// 【P2-2】delegate 列级访问器跟随筛选 / 排序后的**视图行序**，结果与矩阵
@@ -3067,18 +3025,9 @@ fn column_level_stats_and_grouping_match_matrix_versions() {
 fn delegate_column_accessors_follow_view_rows_like_matrix_version() {
     let mut grid = grid_with(&[&["10", "a"], &["20", "b"], &["NULL", "a"], &["30", "b"]]);
 
-    // 全量视图：统计 / 分组与矩阵版逐项相等
+    // 全量视图：统计与矩阵版逐项相等
     let rows = grid.visible_rows();
     assert_eq!(grid.column_stats_for(0), column_stats(&rows, 0));
-    assert_eq!(
-        grid.group_by_for(1),
-        ResultGridDelegate::group_by_count(&rows, 1)
-    );
-    assert_eq!(
-        grid.group_by_for(1),
-        vec![("a".to_string(), 2), ("b".to_string(), 2)],
-        "首现顺序 + 计数"
-    );
 
     // 筛选后只剩 name 含 a 的两行：访问器同样只统计视图行
     grid.set_filter("a");
@@ -3087,11 +3036,6 @@ fn delegate_column_accessors_follow_view_rows_like_matrix_version() {
         grid.column_stats_for(0),
         column_stats(&filtered, 0),
         "统计跟随筛选行序"
-    );
-    assert_eq!(
-        grid.group_by_for(1),
-        ResultGridDelegate::group_by_count(&filtered, 1),
-        "分组跟随筛选行序"
     );
     assert_eq!(grid.column_stats_for(0).count, 1, "10 那行非空");
     assert_eq!(grid.column_stats_for(0).nulls, 1, "NULL 那行被筛进来");
@@ -3831,110 +3775,6 @@ fn sort_uses_exact_i128_for_large_integers() {
 
     grid.apply_sort(Some((0, true)));
     assert_eq!(grid.column_text(0), format!("{big}\n{small}"));
-}
-
-/// 【B4c】整数列分组走 i128：`2^53` 与 `2^53+1` 经 f64 会并成一组，精确路径必须是两组。
-#[test]
-fn group_by_keeps_large_integers_in_separate_groups() {
-    let big = 9_007_199_254_740_993i64;
-    let small = 9_007_199_254_740_992i64;
-    let fact = fact_frame(&["id"], vec![Arc::new(Int64Array::from(vec![big, small, big]))]);
-    let mut grid = ResultGridDelegate::empty("尚未执行");
-    grid.set_data(
-        vec!["id".to_string()],
-        vec![
-            vec![big.to_string()],
-            vec![small.to_string()],
-            vec![big.to_string()],
-        ],
-    );
-    grid.set_fact(Some(fact));
-    assert_eq!(
-        grid.group_by_for(0),
-        vec![(big.to_string(), 2), (small.to_string(), 1)],
-        "两个只差 1 的大整数必须是两组"
-    );
-}
-
-/// 【B5】内存档数值列分组按原生值归一化键分组：整数统一写成整数字面量，
-/// 避免 `1.0` 与 `1` 被字符串等值拆成两组。
-#[test]
-fn group_by_fact_normalizes_integer_keys() {
-    let fact = fact_frame(
-        &["price"],
-        vec![Arc::new(Float64Array::from(vec![
-            Some(1.0),
-            Some(2.0),
-            Some(1.0),
-        ]))],
-    );
-    let mut grid = ResultGridDelegate::empty("尚未执行");
-    grid.set_data(
-        vec!["price".to_string()],
-        vec![
-            vec!["1.0".to_string()],
-            vec!["2.0".to_string()],
-            vec!["1.0".to_string()],
-        ],
-    );
-    grid.set_fact(Some(fact));
-    assert_eq!(
-        grid.group_by_for(0),
-        vec![("1".to_string(), 2), ("2".to_string(), 1)],
-        "整数归一化后 1.0 与 1 同组"
-    );
-}
-
-/// 【R3 多列归一化】多列分组里数值列同样按原生值取键：`2.0` 与 `2` 不会被拆成两组，
-/// 与单列 [`ResultGridDelegate::group_by_for`] 同口径；文本列仍按显示文本。
-#[test]
-fn group_by_columns_normalizes_numeric_keys_beside_text_columns() {
-    let fact = fact_frame(
-        &["price", "name"],
-        vec![
-            Arc::new(Float64Array::from(vec![
-                Some(2.0),
-                Some(2.0),
-                Some(3.0),
-            ])),
-            Arc::new(StringArray::from(vec![Some("a"), Some("a"), Some("b")])),
-        ],
-    );
-    let mut grid = ResultGridDelegate::empty("尚未执行");
-    grid.set_data(
-        vec!["price".to_string(), "name".to_string()],
-        vec![
-            vec!["2".to_string(), "a".to_string()],
-            // 同一数值的另一种显示文本：纯文本口径下会被拆成两组
-            vec!["2.0".to_string(), "a".to_string()],
-            vec!["3".to_string(), "b".to_string()],
-        ],
-    );
-    grid.set_fact(Some(fact));
-    assert_eq!(
-        grid.group_by_columns_for(&[0, 1]),
-        vec![
-            (vec!["2".to_string(), "a".to_string()], 2),
-            (vec!["3".to_string(), "b".to_string()], 1),
-        ],
-        "数值列按原生值归一化，文本列按显示文本"
-    );
-
-    // 对照：同一份矩阵没有事实档时按文本等值分组，`2` / `2.0` 各自成组（老口径）
-    let mut plain = ResultGridDelegate::empty("尚未执行");
-    plain.set_data(
-        vec!["price".to_string(), "name".to_string()],
-        vec![
-            vec!["2".to_string(), "a".to_string()],
-            vec!["2.0".to_string(), "a".to_string()],
-            vec!["3".to_string(), "b".to_string()],
-        ],
-    );
-    assert_eq!(
-        plain.group_by_columns_for(&[0, 1]).len(),
-        3,
-        "无事实档无法归一化：2 与 2.0 各自成组"
-    );
 }
 
 /// 【B5】内存档数值列排序走原生数值比较（回归保护：事实档存在时排序仍正确）。

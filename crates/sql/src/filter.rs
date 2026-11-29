@@ -210,8 +210,8 @@ pub fn rewrite_with_order(
 ///   为真时才用别名（`:177-183`），本层不知道目标方言；`COUNT(*) > 1` 在所有方言里都合法，
 ///   语义完全相同。
 /// - **函数集固定 `COUNT(*)`**：DBeaver 的分组函数集可由用户编辑
-///   （`GroupingColumnsContainer`），本仓这一页只有计数（与本地分组 `group_by_columns_for`
-///   同口径）。函数列别名按 DBeaver 的 `makeGroupFunctionAlias("COUNT(*)")` 规则取
+///   （`GroupingColumnsContainer`），本仓这一页只有计数（`COUNT(*)`，与 D14 前本地分组
+///   页「一列计数」同口径）。函数列别名按 DBeaver 的 `makeGroupFunctionAlias("COUNT(*)")` 规则取
 ///   ——去括号符号、转小写（`:189-222`）→ `count`。
 ///
 /// 顶层 `LIMIT` / `ORDER BY` 与其它下发一致：`LIMIT` 必须去掉（否则分组只统计被截断的那几行）；

@@ -99,43 +99,6 @@ pub fn stats_from_fact(stats: FactColumnStats) -> ColumnStats {
     }
 }
 
-/// 【分组】列级计数内核：输入已经是「一列取值」；保留首现顺序，`NULL` 独立成组。
-pub fn group_by_values(values: &[String]) -> Vec<(String, usize)> {
-    let mut groups: Vec<(String, usize)> = Vec::new();
-    for value in values {
-        if let Some((_, count)) = groups.iter_mut().find(|(v, _)| *v == *value) {
-            *count += 1;
-        } else {
-            groups.push((value.clone(), 1));
-        }
-    }
-    groups
-}
-
-/// 【R3 分组页】多列分组内核：一个键 = 各列取值的有序元组（`NULL` 独立成组，同
-/// [`group_by_values`]）。保留首现顺序，排序由调用方决定（见 `panel/tabs.rs::arrange_groups`）。
-pub fn group_by_tuples(rows: &[Vec<String>]) -> Vec<(Vec<String>, usize)> {
-    let mut groups: Vec<(Vec<String>, usize)> = Vec::new();
-    for key in rows {
-        if let Some((_, count)) = groups.iter_mut().find(|(k, _)| *k == *key) {
-            *count += 1;
-        } else {
-            groups.push((key.clone(), 1));
-        }
-    }
-    groups
-}
-
-/// 【B5】数值分组键归一化：有限整数写成整数字面量（`2.0` → `"2"`），避免与 `2` 被拆成两组；
-/// 非整数 / 超大整数用标准浮点文本。`NaN` / `Infinity` 不进入本路径（事实帧数值族不含它们）。
-pub(crate) fn number_group_key(value: f64) -> String {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 9.0e18 {
-        (value as i64).to_string()
-    } else {
-        value.to_string()
-    }
-}
-
 /// 【P2-3】统计的展示行（一行一个键值；数值有则给，没有就不摆那一行）
 pub fn stats_lines(stats: &ColumnStats) -> Vec<String> {
     let mut lines = vec![
@@ -207,6 +170,8 @@ pub fn fmt_grouped(value: f64) -> String {
 /// 供文本列在字符串口径下给出「最小值 / 最大值」（对齐 DBeaver
 /// `aggregateAsStrings` 让 MIN/MAX 走字符串比较的语义）。
 /// 纯函数（输入只有一列取值），与 [`column_stats_from_values`] 同一输入形态。
+/// 生产路径一律走带真值位图的 [`text_minmax_with`]；这个「无 flags」包装只给用例当对照。
+#[cfg(test)]
 pub fn text_minmax(values: &[String]) -> (Option<String>, Option<String>) {
     text_minmax_with(values, None)
 }
@@ -238,6 +203,8 @@ pub fn text_minmax_with(
 /// 口径：`NULL` 不计入（与 COUNT 的非空口径一致，`COUNT(DISTINCT x)` 也不计 NULL）；
 /// 按值文本判定相等——本仓拿到的已经是展示文本，`1` 与 `1.0` 会被当成两个值，
 /// 这与「按文本去重」的字符串语义一致，登记在文档里。
+/// 生产路径一律走带真值位图的 [`distinct_count_with`]；这个「无 flags」包装只给用例当对照。
+#[cfg(test)]
 pub fn distinct_count(values: &[String]) -> usize {
     distinct_count_with(values, None)
 }
@@ -262,6 +229,8 @@ pub fn distinct_count_with(values: &[String], null_flags: Option<&[bool]>) -> us
 ///
 /// 与 [`column_stats_from_values`] 的数值判定**同一份解析**（`str::parse::<f64>`），
 /// 避免两处对「什么算数字」给出不同答案。
+/// 生产路径一律走带真值位图的 [`median_of_with`]；这个「无 flags」包装只给用例当对照。
+#[cfg(test)]
 pub fn median_of(values: &[String]) -> Option<f64> {
     median_of_with(values, None)
 }
@@ -292,6 +261,8 @@ pub fn median_of_with(values: &[String], null_flags: Option<&[bool]>) -> Option<
 /// 并列时取**首现更早**的那个（本仓拿到的行序即结果集顺序，天然稳定；
 /// DBeaver 的 `FunctionMode` 实现未在本仓快照里，无法逐行对照，故取确定性口径）。
 /// 全为 `NULL` → `None`（显示 `—`）。
+/// 生产路径一律走带真值位图的 [`mode_of_with`]；这个「无 flags」包装只给用例当对照。
+#[cfg(test)]
 pub fn mode_of(values: &[String]) -> Option<String> {
     mode_of_with(values, None)
 }

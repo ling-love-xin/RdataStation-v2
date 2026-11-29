@@ -486,8 +486,9 @@ impl ResultPanel {
     /// 列浏览器（metadata）/ 值详情（数值查看器）/ 计算（列统计）/ 分组（顺序对齐 DBeaver）。
     ///
     /// 页签用 kit `TabBar`（不手搓）；切页走队列交宿主 `set_right_tab`。
-    /// 「引用」页留 backlog（见 result-panel.md §8.12）。计算 / 分组是纯函数
-    /// （`column_stats` / `group_by_count`，不引 polars——见 result-panel.md §8.8）；
+    /// 「引用」页留 backlog（见 result-panel.md §8.12）。计算页是纯函数
+    /// （`column_stats`，不引 polars——见 result-panel.md §8.8）；分组页 D14 起改执行
+    /// `GROUP BY` 重查（不再本地分组）；
     /// 每次渲染按当前可见行现算（中小结果集可接受）；**大表下这里会每帧全量算**，
     /// 缓存聚合结果、或把聚合下推成服务端 GROUP BY 查询，属后续优化项（记在文档）。
     pub(crate) fn render_right_sidebar(&self, cx: &App) -> AnyElement {
