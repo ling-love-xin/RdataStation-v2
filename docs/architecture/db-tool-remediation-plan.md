@@ -530,3 +530,58 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 `rds-engine` **398** / `rds-connection` **163** / `rds-workbench` **270**；
 `rds-result-panel` **531** 冻结未动；`cargo check -p rds-app --bin rds-app` 干净。
 `main` 领先 `origin/main` **123** 个 commit（从未 push）。
+
+**续作（2026-11-29 第五轮，16 刀：四库内省补齐 + 属性面板端到端）**
+
+第四轮补的是"设施有没有行为证据"；这一轮换成**四库逐项对账**：拿真机产物当判据，
+而不是拿代码里有没有那段 SQL 当判据。开局先审计出七个内省缺口（索引 / 触发器 /
+序列 / DuckDB schema 层 / 写路径 1295 / 表事实 / 声明与实现对不上），逐条落刀。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| `769850f3` | **DuckDB 恢复真实 schema 层**：`has_schema_level=true`；`get_schemas` 用 `SELECT DISTINCT schema_name FROM information_schema.schemata`（**DISTINCT 必需**——attached 库会让 `main` 出现三次）；`DUCK_TABLE_DETAIL_SQL` 改两参数（`table_schema` + `table_name`），`duckdb_constraints()` 子查询补 `k.schema_name = c.table_schema`；`list_indexes` / `list_constraints` 带 schema | `rds-driver` 用例（`schema_layer_is_real_and_introspection_is_schema_aware`）；反向验证把 `table_schema=?` 拿掉 → 非 main 表丢列 |
+| `72c20e93` | **MySQL 写路径按语句类别切文本协议**：`utils::mysql_requires_text_protocol`（跳前导注释、取前两词；DDL + `CREATE OBJECTS`（procedure/function/trigger/event/server）+ `SERVER_STMTS`（install/uninstall/flush/reset/kill/shutdown/lock/unlock），**宁宽勿窄**）；`execute_writing_text`（`query_drop`）接 4 条写路径 | 真机原文错误从 `ERROR 1295 (HY000): This command is not supported in the prepared statement protocol yet` 变成语句成功 |
+| `716a4025` / `84ec4ba3` / `e8303cc1` / `80bebacb` | **四库 `table_facts`**：MySQL `INFORMATION_SCHEMA.TABLES.TABLE_ROWS` + `STATISTICS` 的 `COUNT(DISTINCT INDEX_NAME)`（schema 缺省回落 catalog）；DuckDB `duckdb_tables()` 的 `estimated_size` / `index_count`（**必须按 `database_name` 过滤**，attached 同名库会串）；SQLite 只给 `index_count`、行数**显式 `None`**；PG `pg_class.reltuples` + `pg_index` 计数，**`reltuples = -1`（未 ANALYZE）→ `None`** | 各自真机/本地用例（MySQL 用 MyISAM 表证精确 3 行；DuckDB 两行 + 1 索引；SQLite `INTEGER PRIMARY KEY` 是 rowid 别名**不建 autoindex**）；PG 新增集成套件 `crates/driver/tests/pg_table_facts.rs` |
+| `bf82a73c` | **元数据声明与实现对齐**：`sqlite` 补 `meta_triggers`、`duckdb` 补 `meta_sequences`、`mysql_native` 补 `meta_index_detail` + `meta_triggers` 并明确**不声明** `meta_sequences`（MySQL 无序列）；`capability.rs` 断言反转并扩到四驱动 | `rds-driver --lib capability` 19 passed；两次反向真红（`capability.rs:735/747`） |
+| `c8c88a78` | **PG 视图 / 物化视图源版 DDL**：`PG_VIEW_SOURCE_SQL`（`relkind` + `pg_get_viewdef(oid,true)`）；拼 `CREATE [MATERIALIZED] VIEW "s"."n" AS …`；`property_panel::should_query_ddl` 改为**表按声明、视图无条件问一次**（视图没有合成器） | 真机 `pg_view_ddl` 4 断言；反向把视图分支改 `Ok(None)` → 真红 |
+| `225dc5dd` | **PG 属性面板端到端**：`ConnectionManager → MetadataService → load_properties` | 真机产物 `["列 (2)", "索引 (2)", "约束 (3)", "DDL（合成）", "数据"]`；反向改门控 → 视图断言真红 |
+| `8a61abab` | **本地两库面板端到端**（SQLite / DuckDB）：两库都有 `SHOW CREATE` 等价物，表 DDL 标签必须是 `DDL（源版）` | 反向去掉 duckdb 的 `meta_ddl_source` → `实际 DDL（合成）`，红在 `local_property_panel.rs:123` |
+| `b2873704` | **MySQL 真机用例统一入口** `mysql_test_url()`：此前新用例读 env、老用例吃 `MYSQL_URL` 常量，`--ignored` 跑整模块必红 4 条，把环境问题伪装成驱动缺陷 | 内网 `192.168.3.138:3306` 上模块 8 测一次运行全绿 |
+| `324b0026` | **MySQL 面板三处真缺口**：① `get_indexes` / `get_constraints` 把空 `schema` 当 database（`TABLE_SCHEMA=''` → 索引/约束恒 0），`list_constraints` 的 `unwrap_or_default()` 连 `None` 都成全空；② `register_all` 漏注册 `MysqlViewProvider`，视图落「通用」兜底；③ 新增真机面板套件 | 修复前真机 `["列 (2)", "索引 (0)", "约束 (0)", "DDL（源版）", "数据"]` + 视图 `["通用"]`；修复后 `索引 (2) 约束 (1)` / 视图 `["列 (2)", "DDL（源版）", "数据"]`；三条各自反向真红 |
+| `41c5f31a` | **空 schema 收口**：`MetadataService` 新增 `schema_arg()`（空白 → `None`），12 个方法统一；DuckDB 5 处 `schema.unwrap_or("main")` 改为 `filter(非空).unwrap_or("main")`（`Some("")` 不触发 unwrap） | `schema_arg` 单测 + `duckdb::tests::blank_schema_falls_back_to_main`（真库）；反向退 filter → `duckdb.rs:1693` 真红 |
+| `cfa426fb` | 修 `traits.rs::introspect_schema_objects` 的**注释失真**（原文称「PG/MySQL 覆盖为单连接批量」，实际**无任何驱动覆写**，展开一个 schema 走 5 次查询）；新增 DuckDB 空 schema 的整链用例 | `rds-driver` 134 passed；**否定了一个方案**：trait 层也加空串 filter 属冗余（拆掉后测试仍全绿，因为驱动内部已兜），故不写 |
+
+**本轮真机环境（更正一条旧结论）**
+
+- PG / MySQL **不在本机**，在局域网 `192.168.3.138`：PG `5432`（实测 **PostgreSQL 18.6**，
+  `postgres://postgres:postgresql@192.168.3.138:5432/postgres`）、MySQL `3306`（`root/root`）。
+  此前「本机起 PG 判死」的结论只适用于本机 `gnucash` 自带的 17.5（缺
+  `share/postgresql/postgres.bki`），不代表没有真机。
+- 本轮真机全绿套件：`pg_table_facts` 1 / `pg_view_ddl` 1 / `pg_property_panel` 1 /
+  `local_property_panel` 2 / `postgres_nav_introspection` 2 / `pg_cancel_real` 1 /
+  `pg_paged_fetch` 7 / `pg_transaction_exclusive` 2 / `type_fidelity_remote` 8（PG+MySQL）/
+  `ddl_from_real_schema` 6 / `postgres_cross_database` 2 / `mysql_property_panel` 1；
+  MySQL 模块内 8 个 ignored 用例一次跑全绿。
+
+**同轮纠偏：A4「`pool_size` 未接线」已不是缺口**
+
+`driver/src/registry/config.rs:415` 写得很清楚：`pool_size` **已从配置模型里删掉**
+（内核没有消费点，留着就是「配了无效」），并用 `legacy_pool_size_is_ignored_and_never_serialized`
+守住两件事——旧 JSON 带 `pool_size` 仍能反序列化、序列化输出不再出现它。
+`connection_dialog/runtime.rs:777` 也有「历史上读进 `config.pool_size` 后就再没人用过」的记录。
+口径是**删掉假开关**而不是接线，所以计划表里 A4 的「未处理」应划掉。
+
+**本轮新发现（未决，需口径）**
+
+- DuckDB `catalog/schema` 传空 → `list_columns` 静默 0 列（已在本轮兜到 `main`，
+  但「调用方传空」本身是上游路径问题，是否在 `MetadataService` 之外再报错待定）。
+- `type_id` 缺失时属性面板降级为「通用」分区且**无提示**（`property_panel` 以 `type_id` 分派，
+  不是 driver id；传 `postgres_native` 会落兜底）。是否加一句可见文案待决。
+- 四库 `server_cursor = false`（`Next{offset}` / `Range` 都是跳行）仍是结果集面的开放项，
+  按范围令冻结，不在本轮动。
+
+**测试快照（第五轮合并后）**：`rds-driver` **134** / `rds-driver-sql` **11** /
+`rds-database` **328** / `rds-connection` **163** / `rds-shared` **87** / `rds-store` **213** /
+`rds-engine` **398** / `rds-workbench` **270** / `rds-plugin` **296** /
+`rds-connection-dialog` **99**；`rds-result-panel` **531** 冻结未动。
+`main` 领先 `origin/main` **145** 个 commit（从未 push）。
