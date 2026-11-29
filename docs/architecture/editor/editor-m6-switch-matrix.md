@@ -45,7 +45,7 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 |---|---|---|
 | **完整档（DBeaver 对齐）** | 只有**编辑器 SQL 模式**（`DocSpec::single(LangId("sql"))`，单篇 SQL 脚本） | **必须一次到位**：标签条 / 工具栏 / 状态行段 / settings 十余项 / 对比 / 分组页 / 筛选 / 列操作 / 导出 / 右键菜单 / 动作泵全量；不接受"先最小档再补"的半套 |
 | **基础档** | 非 SQL 模式：通用文本、`.rdsnote` 单元格、流 / 富输出结果 | 只保证"看到结果"（网格可滚 + 错误卡 + 文本卡 / 富输出卡），**不**做 DBeaver 那些细节 |
-| **只读档（2026-11-29 追加）** | 非结果集表格：流输出 / 富输出 / 脚本输出 / CSV 预览 / 表数据浏览 | 只提供**读、排序、筛选**三项常规操作；`editable=false`，不提供字段写入、行插入/复制/删除、变更集提交/回滚。写入能力只留在**SQL 结果集**（M7-6 随之收窄为"仅 SQL 结果集"）。**现状（3-4a 后）：只装了「读」**——只读网格可滚 / 可选中 / 可拖列宽；排序 / 筛选 hook 未接（`ResultGridDelegate::sort_down` / `column_filter` 要和面板筛选条联动，见 §6-4） |
+| **只读档（2026-11-29 追加）** | 非结果集表格：流输出 / 富输出 / 脚本输出 / CSV 预览 / 表数据浏览 | 只提供**读、排序、筛选**三项常规操作；`editable=false`，不提供字段写入、行插入/复制/删除、变更集提交/回滚。写入能力只留在**SQL 结果集**（M7-6 随之收窄为"仅 SQL 结果集"）。**现状（3-6-1 后）：三项都在**——读 = 只读网格可滚 / 可选中 / 可拖列宽；排序 = 列头左键排序图标三态（升 → 降 → 清）本地 `apply_sort`，列头菜单「按「X」升 / 降序」同样走 `apply_sort`（重排视图行序）；筛选 = 列头菜单「按值筛选此列 / 清除」走本地 `set_column_filter`（按列包含匹配，与全局词、查找栏三层取交集）。两者都只改视图行序、不碰数据、不发起执行（非结果集表格没有源库可重查） |
 
 这条口径把 §5 的切片形状也改了：3-3/3-4 不能"先最小再补"，只能按模式分两条路径；
 SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻塞。
@@ -78,7 +78,8 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 | M6a-3-1 ✅ | `Envelope` 增 `ExecMeta`（sql / connection / channel / placement / affected_rows / has_more） | 契约测试绿、既有 205 条不回归（`e1e71674`） |
 | M6a-3-2 ✅ | `Envelope → ResultEntry` 纯转换（表 / 失败 / 非表形态 / 落位） | 四形态各有断言（`e28c482f`） |
 | M6a-3-3 ✅ | `app` 持 `ResultStore`（按文档分槽）+ 回执写入（`entry_of` + `placement_of` → `push`） | 真跑一条查询后 `store.active()` 有条目（`47e5c5fe` + `8a5cfb63`） |
-| M6a-3-4a ✅ | **非 SQL 基础档**：`EditorOutputHost` 把 `EditorView` + 下半栏（`v_resizable`）组合；回执按「最后一次是表格 / 卡片」两路投影——表格走只读网格（`ResultGridDelegate`，`editable=false` / 无 `has_more` / 无洞察，可滚、可选中、可拖列宽），流 / 富输出 / 提示 / 取消 / 错误走文本卡（复用 `editor_ui::notebook::render_output` 的展示口径，不另立一套）；存储扩 `Captured`（非表格回执留存且**不抹结果槽**）+ `Latest`（决定当前样子）；泵按宿主类型双登记（SQL → 结果宿主 / 非 SQL → 输出宿主）；网关按档分叉（SQL 单篇 → 结果宿主、非 SQL 且可运行/单元 → 输出宿主、纯文本 → 无下半栏） | 10 条输出用例（没跑过不占分栏 / 流带 `err│` 前缀 / 空流 `（无输出）` / 表格进只读网格且行数 1 / 失败 `[错误] …` danger / 取消 `[已取消]` 非失败 / 富输出 `[text/plain] 文本 2 字符` / 最新回执决定网格或卡片 / 无宿主照样落卡片）；网关 3 条分档用例；泵用例改断言 `captured`；**排序 / 筛选 hook 未装**——`ResultGridDelegate` 的 `sort_down` / `column_filter` 要与面板筛选条联动，归只读档专项（本切片只给「读」，不假装能排序筛选） |
+| M6a-3-4a ✅ | **非 SQL 基础档**：`EditorOutputHost` 把 `EditorView` + 下半栏（`v_resizable`）组合；回执按「最后一次是表格 / 卡片」两路投影——表格走只读网格（`ResultGridDelegate`，`editable=false` / 无 `has_more` / 无洞察，可滚、可选中、可拖列宽），流 / 富输出 / 提示 / 取消 / 错误走文本卡（复用 `editor_ui::notebook::render_output` 的展示口径，不另立一套）；存储扩 `Captured`（非表格回执留存且**不抹结果槽**）+ `Latest`（决定当前样子）；泵按宿主类型双登记（SQL → 结果宿主 / 非 SQL → 输出宿主）；网关按档分叉（SQL 单篇 → 结果宿主、非 SQL 且可运行/单元 → 输出宿主、纯文本 → 无下半栏） | 10 条输出用例（没跑过不占分栏 / 流带 `err│` 前缀 / 空流 `（无输出）` / 表格进只读网格且行数 1 / 失败 `[错误] …` danger / 取消 `[已取消]` 非失败 / 富输出 `[text/plain] 文本 2 字符` / 最新回执决定网格或卡片 / 无宿主照样落卡片）；网关 3 条分档用例；泵用例改断言 `captured`；排序 / 筛选 hook 由 3-6-1 补齐（见下行） |
+| M6a-3-6-1 ✅ | **只读档专项**：`EditorOutputHost` 装 `set_sort_down_hook` / `set_column_filter_hook`，落点都在**本地**——排序 = 列名 → `columns()` 查数据列下标 → `apply_sort`（只重排视图行序，数据不动、不发起执行；列名查不到保持原样）；筛选 = `set_column_filter`（按列包含匹配收窄视图行，空串 = 清除）。钩子用 `WeakEntity` 回写宿主（宿主持有网格，强引用成环，与 `ExecPump::register_plain` 同因）；`sort_by_column` / `filter_column` 即钩子体，测试直接调。顺带对齐 DBeaver `OrderByAttributeAction:34-36`：升 / 降序文案去掉自造的「（下发源库）」（只读档走本地重排，写死执行路径会说谎） | 3 条输出用例（两条钩子装配 / 升序后 `visible_rows` 真变 `3,1,2`→`1,2,3` 且基准行数仍 3 / 按 name 筛选收窄到 1 行且空值清除回原序）+ result_panel 514 条文案断言同步；**反证两条**：摘 `apply_sort` → 排序用例红、摘 `set_column_filter` → 筛选用例红，均还原后绿（`aa373e60`） |
 | M6a-3-4b-1 ✅ | SQL 结果区宿主组合骨架：`EditorView` + `ResultPanel` 上下 `v_resizable` 分栏、3 网格、`set_grids`、settings 十二项注入、`sync_input` 投影、高度回写 | 无结果不占位；落一条回执后同帧画出两块；面板动作分「落到 / 交回」两类（`34c3187b`） |
 | M6a-3-4b-2a ✅ | 动作分派表：面板态 / 网格态 / 存储态 / 偏好落盘四路落地；补齐对比栏投影（`sync_compare_grid` + 并排三段语义） | 约 50 条请求真落到面板 / delegate / store / settings；执行类原样交回保参数（`81a16b1f`） |
 | M6a-3-4b-2b-1 ✅ | 执行类接线第一批：宿主执行出口（`ExecSink` 收「请求 + 面板事实」、回执只带面板回写，出口不读宿主实体）+ 翻译层（刷新 → 原查询原位重跑、按条件重查 / 筛选设置应用 → `rewrite_with_where(_order)` 下发并摊到「执行SQL」、历史导航 → 目标状态重跑 + 位置回填、分析 / 引用行 → `NewSet`）+ 适配器 `run_on`（按条目记的连接提交，闸序与 `run_with` 同源） | 翻译层 19 条纯函数断言；网关 4 条端到端（刷新按条目连接 `Replace` 提交 / 空条件零提交 / 取下一段零提交 / 无结果零提交）；既有无结果不带 `NotSingle` 回归不改（`editor_adapter` 20 条全绿） |
@@ -248,7 +249,8 @@ M6b 只是删死代码。
 2. tests 9 个文件：改写还是退役？（`editor_exec_real.rs` 36 行是旧执行链的端到端，
    新栈已有 `editor_ports` / `editor_gateway` 覆盖同类事实，倾向退役 + 迁移关键断言）
 3. M6a 是否包含会话落盘（§3-6）：做则 M6a 多一个切片，不做则切换后重启丢会话。
-4. **非结果集表格的排序 / 筛选**（用户口径"只要读、排序、筛选"里的后两项）：3-4a 只装了只读网格；
-   排序 / 筛选 hook 走 `ResultGridDelegate::sort_down` / `column_filter`，要跟面板筛选条与
-   `ResultStore` 的 `Order` / 条件重查联动，属**只读档专项切片**（在 3-4b-2b-2 的取数类之前做，
-   因为它不依赖分段取数）。未做之前，只读档对外只能说"能读"，不能说"能排序筛选"。
+4. **非结果集表格的排序 / 筛选**（用户口径"只要读、排序、筛选"里的后两项）：**已落（3-6-1）**。
+   口径定为**本地档**：非结果集表格没有源库可重查，所以排序 = `apply_sort` 重排视图行序、
+   筛选 = `set_column_filter` 按列包含匹配，都不碰数据、不发起执行；也不依赖 `ResultStore` 的
+   `Order` / 条件重查（那条属 SQL 完整档的下发路径）。本条不再挂起；SQL 结果集的排序下发仍在
+   3-4b-2b-2（卡 `ExecTarget::Filtered` / `SortedDown`）。
