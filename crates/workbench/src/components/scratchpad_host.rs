@@ -13,18 +13,16 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Window};
 
-use editor::shared::EditorShared;
 use scratchpad::{
     ScratchpadDiffView, ScratchpadFileInfoView, ScratchpadHost, ScratchpadSearchView,
 };
 
+use crate::editor_seam::DocKey;
 use crate::panels::Shared;
 
-/// 宿主端口实现（无状态外壳，状态全在 [`Shared`] 与编辑器共享状态）。
+/// 宿主端口实现（无状态外壳，状态全在 [`Shared`]）。
 pub struct WorkbenchScratchpadHost {
     shared: Shared,
-    /// 编辑器共享状态：只为「脏点」读一份文档集合（草稿箱不播编辑器能力）。
-    editor: EditorShared,
 }
 
 impl ScratchpadHost for WorkbenchScratchpadHost {
@@ -96,41 +94,37 @@ impl ScratchpadHost for WorkbenchScratchpadHost {
     /// 脏点：把编辑器里带未保存修改的文档路径报给草稿箱。
     ///
     /// 不过滤“是否在草稿模块内”——视图侧用条目自己的绝对路径比对，天然只命中模块内的条目。
+    /// 只认接缝的文档面（`path` + `dirty`）：B-1b 之后面板已换，旧服务不再渲染，
+    /// 那份文档集合与当前所见可能不是同一批。
     fn dirty_files(&self) -> HashSet<PathBuf> {
-        let service = self.editor.service();
-        service
-            .dirty_ids()
-            .into_iter()
-            .filter_map(|id| {
-                service
-                    .find(&id)
-                    .and_then(|doc| doc.path().map(Path::to_path_buf))
+        self.shared
+            .editor_gateway()
+            .map(|gateway| {
+                gateway
+                    .documents()
+                    .into_iter()
+                    .filter(|face| face.dirty)
+                    .filter_map(|face| face.path.map(PathBuf::from))
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default()
     }
 
-    fn draft_content(&self, path: &Path) -> Option<String> {
-        let service = self.editor.service();
-        let id = service.find_by_path(path)?.clone();
-        service.find(&id).map(|doc| doc.content().to_string())
+    fn draft_content(&self, path: &Path, cx: &App) -> Option<String> {
+        let gateway = self.shared.editor_gateway()?;
+        gateway.content(&self.seam_key_of(&gateway, path)?, cx)
     }
 
-    /// 「照磁盘重载」：读盘 → 替掉缓冲区 → 清脏。
-    ///
-    /// 先读盘再改文档（顺序与 `persist::save_document` 的“先写盘后清脏”同一口径：
-    /// 失败的一步不能留下“已经同步”的假状态）。
-    fn reload_draft(&self, path: &Path) -> Result<(), String> {
-        let content = editor::persist::load(path).map_err(|e| e.to_string())?;
-        let service = self.editor.service();
-        let Some(id) = service.find_by_path(path).cloned() else {
-            return Err("该文件未在编辑器中打开".to_string());
-        };
-        drop(service);
-        self.editor.update(|service| {
-            service.set_content(&id, content);
-            service.mark_saved(&id);
-        });
-        Ok(())
+    /// 「照磁盘重载」：读盘 → 替掉缓冲区 → 清脏（都在接缝实现方那一侧，顺序也由它保证）。
+    fn reload_draft(&self, path: &Path, window: &mut Window, cx: &mut App) -> Result<(), String> {
+        let gateway = self
+            .shared
+            .editor_gateway()
+            .ok_or_else(|| "当前宿主未接入编辑器".to_string())?;
+        let key = self
+            .seam_key_of(&gateway, path)
+            .ok_or_else(|| "该文件未在编辑器中打开".to_string())?;
+        gateway.reload(&key, window, cx)
     }
 
     fn show_diff(&self, view: Option<ScratchpadDiffView>, cx: &mut App) {
@@ -169,18 +163,33 @@ impl ScratchpadHost for WorkbenchScratchpadHost {
 }
 
 /// 构造宿主端口（装配期调用；生产入口 `SidebarPanel::new`）。
-pub fn build_host(shared: &Shared, editor: &EditorShared) -> Rc<dyn ScratchpadHost> {
+pub fn build_host(shared: &Shared) -> Rc<dyn ScratchpadHost> {
     Rc::new(WorkbenchScratchpadHost {
         shared: shared.clone(),
-        editor: editor.clone(),
     })
+}
+
+impl WorkbenchScratchpadHost {
+    /// 绝对路径 → 接缝文档钥匙（未打开 = `None`）。
+    ///
+    /// 精确比路径（不做大小写折叠）：接缝的 `path` 是打开时那一份路径的 `display()` 结果，
+    /// 草稿箱递进来的也是同一条绝对路径——两边同一处来源，折叠只会掩盖真不一致。
+    fn seam_key_of(
+        &self,
+        gateway: &Rc<dyn crate::editor_seam::EditorGateway>,
+        path: &Path,
+    ) -> Option<DocKey> {
+        gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.path.as_deref().map(Path::new) == Some(path))
+            .map(|face| face.key)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-
-    use editor::shared::EditorShared;
 
     use super::build_host;
     use crate::panels::Shared;
@@ -192,11 +201,23 @@ mod tests {
     #[test]
     fn archive_entry_is_hidden_without_a_project() {
         let shared = Shared::new();
-        let editor = EditorShared::new();
-        let host = build_host(&shared, &editor);
+        let host = build_host(&shared);
 
         assert!(shared.project_root().is_none(), "前提：没打开项目");
         assert!(!host.can_archive(), "没有项目根就没有归档目标");
+    }
+
+    /// 没装编辑器网关：脏点为空集。
+    ///
+    /// 钉这条是因为 B-2c 把脏点来源从「旧编辑器服务」换成了「接缝文档面」——
+    /// 网关未装时若还有第二条来源可问，就会把已经不在渲染链上的文档当脏点显示出来。
+    #[test]
+    fn no_gateway_means_no_dirty_marks() {
+        let shared = Shared::new();
+        let host = build_host(&shared);
+
+        assert!(shared.editor_gateway().is_none(), "前提：未装网关");
+        assert!(host.dirty_files().is_empty(), "没有网关就没有脏文档");
     }
 
     /// 草稿箱 → 编辑器这颗接口：双击 / `Enter` / 右键「打开」最后都落到
@@ -208,8 +229,7 @@ mod tests {
     #[test]
     fn opening_a_draft_hands_the_absolute_path_to_the_host() {
         let shared = Shared::new();
-        let editor = EditorShared::new();
-        let host = build_host(&shared, &editor);
+        let host = build_host(&shared);
 
         let path = PathBuf::from(r"D:\proj\scratchpad\a.sql");
         host.open_in_editor(path.clone());

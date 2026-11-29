@@ -44,18 +44,17 @@ fn open_workbench(cx: &mut TestAppContext) -> (Entity<WorkbenchView>, &mut Visua
     (wb, cx)
 }
 
-/// 打开 SidebarPanel 宿主（左侧面板；构造需要 editor shared 端口）。
+/// 打开 SidebarPanel 宿主（左侧面板；构造只需要 `Shared`，草稿箱脏点走编辑器接缝）。
 fn open_sidebar(cx: &mut TestAppContext) -> (Entity<SidebarPanel>, &mut VisualTestContext) {
     let slot: Rc<RefCell<Option<Entity<SidebarPanel>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let shared = Shared::new();
-        let editor_service = editor::shared::EditorShared::new();
         let panel = cx.new(|cx| {
             if !cx.has_global::<Settings>() {
                 cx.set_global(Settings::default());
             }
-            SidebarPanel::new(shared.clone(), &editor_service, cx)
+            SidebarPanel::new(shared.clone(), cx)
         });
         let _ = window;
         *slot_in.borrow_mut() = Some(panel.clone());

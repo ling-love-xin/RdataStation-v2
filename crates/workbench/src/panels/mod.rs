@@ -38,8 +38,6 @@ use analytics_resource::dialogs::version_diff::open_version_diff_dialog;
 use analytics_resource::resource_view::ResourcesPanel;
 use database::nav_view::NavView;
 use scratchpad::ScratchpadView;
-// 前导 `::`：本模块另有一个 `mod editor;`（面板子模块），不能靠名字消歧。
-use ::editor::shared::EditorShared;
 
 mod config_center;
 mod dashboard;
@@ -98,7 +96,7 @@ pub struct SidebarPanel {
 }
 
 impl SidebarPanel {
-    pub fn new(shared: Shared, editor: &EditorShared, cx: &mut Context<Self>) -> Self {
+    pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
         // M4：导航面板实体——宿主端口在此注入（视图在 `database` crate，不依赖 workbench）。
         let nav_host = Rc::new(crate::components::nav_host::WorkbenchNavHost::new(
             shared.clone(),
@@ -108,8 +106,8 @@ impl SidebarPanel {
         // 弹框由 NavHost trait 打开，宿主侧只有 Shared 可共享实体。
         *shared.nav_panel.borrow_mut() = Some(nav_panel.downgrade());
         // M5：草稿箱面板实体（同上；重活走 `scratchpad::jobs` 的工作线程）。
-        // 编辑器共享状态只用于脏点（编辑器里未保存修改 → 草稿树上的点）。
-        let scratchpad_host = crate::components::scratchpad_host::build_host(&shared, editor);
+        // 脏点 / 缓冲区内容 / 重载三个口都在端口里，由宿主经编辑器接缝转接（不持旧服务）。
+        let scratchpad_host = crate::components::scratchpad_host::build_host(&shared);
         let scratchpad_panel = cx.new(|cx| ScratchpadView::new(scratchpad_host, cx));
         // M6：资产库面板实体（视图与状态在 `analytics_resource` crate；构造期创建，无 I/O）。
         let resources_panel = Self::build_resources_panel(&shared, cx);

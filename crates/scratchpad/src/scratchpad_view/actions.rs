@@ -102,7 +102,7 @@ impl ScratchpadView {
     /// 判据是**内容**而不是 mtime：`diff_with_content` 全是 `Unchanged` 就说明不是真冲突
     /// （外部改动可能已被写回，或者就是我们自己写的）。返回是否发起了差异计算
     /// （调用方据此确保轮询在跑）。
-    pub(super) fn detect_scratchpad_conflicts(&mut self) -> bool {
+    pub(super) fn detect_scratchpad_conflicts(&mut self, cx: &App) -> bool {
         let Some(root) = self.host.project_root() else {
             return false;
         };
@@ -123,7 +123,7 @@ impl ScratchpadView {
                 if view.conflicts.iter().any(|c| c.relative == relative) {
                     continue;
                 }
-                let Some(content) = self.host.draft_content(&absolute) else {
+                let Some(content) = self.host.draft_content(&absolute, cx) else {
                     continue;
                 };
                 fresh.push((
@@ -271,9 +271,10 @@ impl ScratchpadView {
     pub(super) fn reload_scratchpad_conflict(
         &mut self,
         absolute: std::path::PathBuf,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.host.reload_draft(&absolute) {
+        match self.host.reload_draft(&absolute, window, cx) {
             Ok(()) => {
                 let mut close = false;
                 {
@@ -375,7 +376,7 @@ impl ScratchpadView {
                         }
                     }
                     // C-4：外部改动 + 编辑器里有未保存修改 → 冲突（差异在后台算）。
-                    if this.detect_scratchpad_conflicts() {
+                    if this.detect_scratchpad_conflicts(cx) {
                         this.ensure_scratchpad_pump(cx);
                     }
                     // 结果面板若还开着，顺带重跑一次搜索：外部改动后旧的命中列表已是快照。

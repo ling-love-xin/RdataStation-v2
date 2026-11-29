@@ -102,14 +102,18 @@ pub trait ScratchpadHost: 'static {
     /// 该文件在编辑器里的**当前内容**（未打开 / 不是文件 → `None`）。
     ///
     /// 冲突 Diff 用：缓冲区在编辑器手里，草稿箱只能问宿主。
-    fn draft_content(&self, path: &Path) -> Option<String> {
-        let _ = path;
+    /// 要 `App` 是因为「当前内容」就是编辑视图里的内核文本（宿主经接缝从视图读，
+    /// 不在自己这边另存一份副本——副本与视图迟早不一致）。
+    fn draft_content(&self, path: &Path, cx: &App) -> Option<String> {
+        let _ = (path, cx);
         None
     }
 
     /// 用磁盘上的当前内容重载编辑器里这份文档（「照磁盘重载」的右侧），并清掉未保存标记。
-    fn reload_draft(&self, path: &Path) -> Result<(), String> {
-        let _ = path;
+    ///
+    /// 要窗口是因为整篇替换要写进编辑内核（内核写口要窗口上下文）。
+    fn reload_draft(&self, path: &Path, window: &mut Window, cx: &mut App) -> Result<(), String> {
+        let _ = (path, window, cx);
         Err("当前宿主未接入编辑器".to_string())
     }
 

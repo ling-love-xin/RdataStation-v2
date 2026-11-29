@@ -1537,9 +1537,9 @@ impl ScratchpadView {
             let reload = {
                 let entity = entity.clone();
                 let absolute = absolute.clone();
-                move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, app: &mut App| {
+                move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, app: &mut App| {
                     entity.update(app, |this, cx| {
-                        this.reload_scratchpad_conflict(absolute.clone(), cx)
+                        this.reload_scratchpad_conflict(absolute.clone(), window, cx)
                     });
                 }
             };

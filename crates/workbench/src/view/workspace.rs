@@ -654,7 +654,7 @@ impl WorkbenchView {
         *self.shared.left_open_panels.borrow_mut() = vec![self.shared.active_left.get()];
         *self.shared.right_open_panels.borrow_mut() = vec![self.shared.active_right.get()];
         let shared = self.shared.clone();
-        let sidebar = cx.new(|cx| SidebarPanel::new(shared.clone(), &self.editor_service, cx));
+        let sidebar = cx.new(|cx| SidebarPanel::new(shared.clone(), cx));
         // 数据对象面板要借侧栏开资产版本历史（版本对话框的取数与泵都在那边）
         *self.shared.sidebar_panel.borrow_mut() = Some(sidebar.downgrade());
         let editor = cx.new(|cx| EditorPanel::new(shared.clone(), cx));
