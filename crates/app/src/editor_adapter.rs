@@ -18,6 +18,7 @@ use editor_model::contract::ContractError;
 use editor_model::doc::Doc;
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{LangRegistry, SQL};
+use editor_model::limits::FileTier;
 use editor_model::result::Placement;
 use editor_model::session::{BindError, ExecTarget, Presentation, SessionBind};
 use editor_model::spec::preset::{Preset, SQL as SQL_PRESET};
@@ -219,6 +220,8 @@ impl fmt::Display for SaveError {
 pub enum ReloadError {
     /// 文档没打开（接缝手里没有这份文档）
     Unknown(DocumentId),
+    /// 超大文件没加载内容（重载会把全文读进内存，与打开口径冲突）
+    Unloaded,
     /// 没有磁盘路径（未命名草稿：缓冲区里的东西还没落成文件）
     NoPath,
     /// 读盘失败（权限 / 文件已删 / 编码认不出）
@@ -231,6 +234,7 @@ impl fmt::Display for ReloadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ReloadError::Unknown(id) => write!(f, "文档未打开: {id}"),
+            ReloadError::Unloaded => write!(f, "超大文件未加载内容，不做重载；请截取片段后再打开"),
             ReloadError::NoPath => write!(f, "这份文档还没有落点，缓冲区里的内容读不到磁盘版本"),
             ReloadError::Read(error) => write!(f, "读盘失败：{error}"),
             ReloadError::Store(error) => write!(f, "重载后登记失败：{error}"),
@@ -271,13 +275,18 @@ impl fmt::Display for RunError {
     }
 }
 
-/// 每份文档的编辑器侧视图（`Doc` 之外的"规格 + 绑定 + 标题 + 只读位"）
+/// 每份文档的编辑器侧视图（`Doc` 之外的"规格 + 绑定 + 标题 + 只读位 + 档位"）
 #[derive(Debug, Clone)]
 struct DocView {
     spec: DocSpec,
     title: String,
     bind: SessionBind,
     read_only: bool,
+    /// 文件档位（打开时按字节数判定一次；新建 / 查询文档恒 `Normal`）
+    ///
+    /// 为什么要存下来而不是每次现算：判档的唯一时机是**打开那一刻**（文件大小在编辑
+    /// 期间不会变，除非别的进程改写）；存下来才能让诊断泵、面板提示与接缝读到同一份结论。
+    tier: FileTier,
 }
 
 /// 对外适配器
@@ -340,6 +349,14 @@ impl EditorAdapter {
         self.views.get(id).map(|view| view.read_only).unwrap_or(true)
     }
 
+    /// 文件档位（判定的唯一时机是打开那一刻；未打开按 `Normal`——没有文档就没有降级）
+    pub fn tier(&self, id: &DocumentId) -> FileTier {
+        self.views
+            .get(id)
+            .map(|view| view.tier)
+            .unwrap_or(FileTier::Normal)
+    }
+
     /// 打开一份文档；`text` 是渲染侧的文本视图（本层不存文本）
     pub fn open_document(
         &mut self,
@@ -369,6 +386,7 @@ impl EditorAdapter {
                         title: preset.default_file_name.to_string(),
                         bind,
                         read_only: false,
+                        tier: FileTier::Normal,
                     },
                 );
                 Ok(Opened {
@@ -572,6 +590,10 @@ impl EditorAdapter {
         if self.store.get(id).is_none() {
             return Err(ReloadError::Unknown(id.clone()));
         }
+        // 超大文件当初就没把内容读进来：重载会破功（200 MiB 全文进内存），与打开同一条口径
+        if self.tier(id).read_only() {
+            return Err(ReloadError::Unloaded);
+        }
         let Some(path) = self.store.get(id).and_then(|doc| doc.path().cloned()) else {
             return Err(ReloadError::NoPath);
         };
@@ -620,6 +642,7 @@ impl EditorAdapter {
                 title: "未命名查询".to_string(),
                 bind,
                 read_only: false,
+                tier: FileTier::Normal,
             },
         );
         if !sql.is_empty() {
@@ -660,7 +683,20 @@ impl EditorAdapter {
                 run: None,
             });
         }
-        let content = self.ports.file.read(&path).map_err(OpenError::File)?;
+        // 档位判定在**读盘之前**：`Huge` 不读内容，是这一档唯一能兑现的承诺
+        // （200 MiB 全文进内存 + 内核整篇扫描会把整个工作台拖死）。取不到大小
+        // （文件不存在 / 无权限）按 `Normal` 走，让下面的 `read` 报真实错误。
+        let tier = self
+            .ports
+            .file
+            .size(&path)
+            .map(FileTier::for_size)
+            .unwrap_or(FileTier::Normal);
+        let content = if tier.read_only() {
+            String::new()
+        } else {
+            self.ports.file.read(&path).map_err(OpenError::File)?
+        };
         // 分析笔记（`.rdsnote`）正文是「会话 + 单元序列」的 JSON：必须按单元序列打开
         // （与 `Preset::ANALYSIS` 同口径，`DocSpec::cells`）。按扩展名高亮表打开会退化成
         // "一份文本"，笔记模式（单元列表 / 每单元执行）整个不生效。
@@ -692,10 +728,15 @@ impl EditorAdapter {
                 spec,
                 title,
                 bind,
-                read_only,
+                // 超大文件连调用方给的"可写"也压成只读：内容没读进来，写回去就是清空文件
+                read_only: read_only || tier.read_only(),
+                tier,
             },
         );
-        text.set_text(&id, &content);
+        // 超大文件不往视图写内容（空串会覆盖掉"没加载"这个事实，也让占用真的变小）
+        if !tier.read_only() {
+            text.set_text(&id, &content);
+        }
         Ok(Opened {
             id,
             how: How::New,

@@ -32,7 +32,8 @@ use gpui_kit::component::Root;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, VisualTestContext, Window};
 
 use rds_workbench::editor_seam::{
-    DocKey, DocPreset, DocumentFace, EditorGateway, EditorSignalSeat, OpenedDoc, PanelFactory,
+    DocKey, DocPreset, DocTier, DocumentFace, EditorGateway, EditorSignalSeat, OpenedDoc,
+    PanelFactory,
 };
 use rds_workbench::view::WorkbenchView;
 
@@ -109,6 +110,8 @@ impl EditorGateway for RecordingGateway {
             path: None,
             dirty: false,
             read_only: false,
+            tier: DocTier::Normal,
+            notice: None,
         });
         seam.active = Some(key.clone());
         Ok(key)
@@ -163,6 +166,8 @@ impl EditorGateway for RecordingGateway {
             path: Some(display),
             dirty: false,
             read_only,
+            tier: DocTier::Normal,
+            notice: None,
         });
         seam.active = Some(key.clone());
         Ok(OpenedDoc {

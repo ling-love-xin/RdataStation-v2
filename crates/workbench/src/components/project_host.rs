@@ -630,6 +630,8 @@ mod tests {
             path: None,
             dirty: true,
             read_only: false,
+            tier: crate::editor_seam::DocTier::Normal,
+            notice: None,
         }
     }
 

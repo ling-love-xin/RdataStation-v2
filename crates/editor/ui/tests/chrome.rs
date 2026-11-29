@@ -4,6 +4,7 @@
 use editor_model::command::{SpecView, UiState};
 use editor_model::ids::CommandId;
 use editor_model::lang::registry::SQL_PROFILE;
+use editor_model::limits::FileTier;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 
@@ -183,6 +184,7 @@ fn status_left_reports_document_identity() {
         title: "  ",
         dirty: true,
         read_only: true,
+        tier: FileTier::Normal,
         shape: Shape::Cells,
         exec: None,
         channel: None,
@@ -206,6 +208,7 @@ fn status_center_reports_executor_and_language_service() {
         title: "query.sql",
         dirty: false,
         read_only: false,
+        tier: FileTier::Normal,
         shape: Shape::Single,
         exec: None,
         channel: None,
@@ -256,6 +259,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         title: "a.sql",
         dirty: false,
         read_only: false,
+        tier: FileTier::Normal,
         shape: Shape::Single,
         exec: Some(BackendKind::Connection),
         channel: None,
@@ -279,6 +283,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         title: "a.sql",
         dirty: false,
         read_only: false,
+        tier: FileTier::Normal,
         shape: Shape::Single,
         exec: Some(BackendKind::Connection),
         channel: None,
@@ -305,6 +310,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         title: "a.sql",
         dirty: false,
         read_only: false,
+        tier: FileTier::Normal,
         shape: Shape::Single,
         exec: Some(BackendKind::Process),
         channel: None,
@@ -316,6 +322,61 @@ fn status_tone_only_upgrades_to_heaviest() {
         diagnostics: Some(&summary),
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
+}
+
+#[test]
+fn status_left_reports_file_tier_only_when_not_normal() {
+    let base = |tier: FileTier| Input {
+        title: "big.sql",
+        dirty: false,
+        read_only: tier.read_only(),
+        tier,
+        shape: Shape::Single,
+        exec: None,
+        channel: None,
+        schema: None,
+        lsp: None,
+        lsp_ready: false,
+        cursor: None,
+        selections: 0,
+        diagnostics: None,
+    };
+
+    // 常规档不摆档位段（"常规"是一个没有信息量的词）
+    let model = status_bar::build(&base(FileTier::Normal));
+    assert_eq!(model.text_for(Slot::Left).as_deref(), Some("big.sql · 单文档"));
+    assert_eq!(
+        model.tone_for(Slot::Left),
+        Tone::Normal,
+        "常规档不把左段压成灰"
+    );
+
+    // 大文件：说出来，但不把整段压成警告色——文档仍可编辑，
+    // `tone_for` 取最重色调，标题段是 Normal，所以整段仍是 Normal
+    let model = status_bar::build(&base(FileTier::Large));
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("big.sql · 大文件 · 单文档")
+    );
+    assert_eq!(model.tone_for(Slot::Left), Tone::Normal);
+    assert!(
+        model
+            .segments()
+            .iter()
+            .any(|segment| segment.slot == Slot::Left
+                && segment.text == "大文件"
+                && segment.tone == Tone::Muted),
+        "档位段本身是灰字补充说明：{:?}",
+        model.segments()
+    );
+
+    // 超大文件：只读 + 档位，且用 Warning（内容没加载比"只读"更值得看见）
+    let model = status_bar::build(&base(FileTier::Huge));
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("big.sql · 只读 · 超大文件 · 单文档")
+    );
+    assert_eq!(model.tone_for(Slot::Left), Tone::Warning);
 }
 
 #[test]

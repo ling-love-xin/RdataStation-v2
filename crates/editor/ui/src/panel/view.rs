@@ -20,6 +20,7 @@ use editor_model::lang::LangProfile;
 use editor_model::recovery::SavedDoc;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
@@ -607,6 +608,7 @@ impl EditorView {
             title: self.panel.title(),
             dirty: self.panel.dirty(),
             read_only: self.panel.read_only(),
+            tier: self.panel.doc().tier(),
             shape: spec.shape,
             exec: self.panel.session().backend(),
             channel: self
@@ -683,6 +685,16 @@ impl Render for EditorView {
             };
         }
 
+        // 档位提示：超大文件的内容根本没加载，空编辑器不说一句就成了"文件坏了"。
+        // 用组件库的 `Alert` banner（描边 / 图标 / 配色都是它的现成能力），只在
+        // `needs_notice()`（Huge）出现；大文件的降级只放状态栏，不占顶部空间。
+        let tier = self.panel.doc().tier();
+        let tier_banner = tier.notice().filter(|_| tier.needs_notice()).map(|text| {
+            Alert::warning("editor-file-tier-notice", text.to_string())
+                .banner()
+                .into_any_element()
+        });
+
         let root = div()
             .v_flex()
             .size_full()
@@ -757,6 +769,7 @@ impl Render for EditorView {
                     .border_color(theme.colors.border)
                     .child(toolbar),
             )
+            .children(tier_banner)
             .child(div().flex_1().min_h_0().child(self.body.clone()))
             .child(
                 div()

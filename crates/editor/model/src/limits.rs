@@ -53,6 +53,20 @@ impl FileTier {
         matches!(self, Self::Huge)
     }
 
+    /// 提示文案（`None` = 不必说；大文件也有话要说，只是不必占一条横幅）。
+    ///
+    /// 文案只认**本版真实生效的降级**：`Large` 关掉的是打字期诊断（补全 / 折叠在新栈
+    /// 还没有消费点，等面板接上再改这一句，不能先写"已关闭补全"）。
+    pub const fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Large => Some("大文件：已关闭打字期诊断，高亮按行数自行降级"),
+            Self::Huge => {
+                Some("超大文件（≥200 MiB）：未加载内容以免占用内存；请用外部工具查看，或截取片段后再打开")
+            }
+        }
+    }
+
     /// 逐能力降级表
     pub const fn plan(self) -> CapabilityPlan {
         match self {

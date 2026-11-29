@@ -50,6 +50,19 @@ fn huge_turns_everything_off_and_opens_read_only() {
 }
 
 #[test]
+fn notices_name_the_degradation_that_actually_happens() {
+    // 文案只能承诺本版真实关掉的那件事：`Large` 关的是打字期诊断；
+    // 写"已关闭补全"就是假话（补全在新栈还没有消费点）
+    assert_eq!(FileTier::Normal.notice(), None, "常规文件不必多说一句");
+    let large = FileTier::Large.notice().expect("大文件有话要说");
+    assert!(large.contains("诊断"), "大文件关的是诊断：{large}");
+    assert!(!large.contains("补全"), "补全本版没有消费点，不能写进去：{large}");
+
+    let huge = FileTier::Huge.notice().expect("超大文件必须解释");
+    assert!(huge.contains("未加载"), "超大文件的第一事实是内容没加载：{huge}");
+}
+
+#[test]
 fn labels_are_stable_words_for_the_status_bar() {
     assert_eq!(FileTier::Normal.label(), "常规");
     assert_eq!(FileTier::Large.label(), "大文件");

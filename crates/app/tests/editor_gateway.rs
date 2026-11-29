@@ -18,10 +18,11 @@ use editor_model::contract::svc::{
 };
 use editor_model::contract::ContractError;
 use editor_model::ids::DocumentId;
+use editor_model::limits::{FileTier, HUGE_FILE_BYTES, LARGE_FILE_BYTES};
 use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
-use workbench::editor_seam::{DocKey, DocPreset, EditorGateway};
+use workbench::editor_seam::{DocKey, DocPreset, DocTier, EditorGateway};
 
 use rds_app::editor_adapter::EditorAdapter;
 use rds_app::editor_gateway::AppEditorGateway;
@@ -71,6 +72,11 @@ struct FakeFile {
     files: Mutex<HashMap<String, String>>,
     /// 写口收到的内容（另存为要断言「写出来的就是编辑器里的当前文本」）
     writes: Mutex<Vec<(String, String)>>,
+    /// 声明的文件大小（档位用例：真造 50 MiB 文本没有意义，`size()` 在真端口里本来就
+    /// 是独立于 `read()` 的 `fs::metadata`，替身也要能独立声明）
+    sizes: Mutex<HashMap<String, u64>>,
+    /// 读口收到的路径（"超大文件不读盘"要的是**没读过**的证据，不是内容为空）
+    reads: Mutex<Vec<String>>,
 }
 
 impl FakeFile {
@@ -83,7 +89,24 @@ impl FakeFile {
                     .collect(),
             ),
             writes: Mutex::new(Vec::new()),
+            sizes: Mutex::new(HashMap::new()),
+            reads: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 只声明大小、仍保留小内容（档位用例不必造 50 MiB 真文本）
+    fn with_size(mut self, path: &str, bytes: u64) -> Self {
+        if let Ok(mut sizes) = self.sizes.lock() {
+            sizes.insert(path.to_string(), bytes);
+        }
+        self
+    }
+
+    fn was_read(&self, path: &str) -> bool {
+        self.reads
+            .lock()
+            .map(|reads| reads.iter().any(|target| target == path))
+            .unwrap_or(false)
     }
 
     /// 模拟"文件在磁盘上被外部改了"（端口没有"外部改动"事件，重载只能靠直接换盘上内容来钉）
@@ -106,6 +129,9 @@ impl FakeFile {
 
 impl FilePort for FakeFile {
     fn read(&self, path: &str) -> Result<String, ContractError> {
+        if let Ok(mut reads) = self.reads.lock() {
+            reads.push(path.to_string());
+        }
         self.files
             .lock()
             .ok()
@@ -119,6 +145,11 @@ impl FilePort for FakeFile {
         Ok(())
     }
     fn size(&self, path: &str) -> Result<u64, ContractError> {
+        if let Ok(sizes) = self.sizes.lock() {
+            if let Some(bytes) = sizes.get(path) {
+                return Ok(*bytes);
+            }
+        }
         self.files
             .lock()
             .ok()
@@ -415,9 +446,108 @@ fn a_file_can_be_opened_read_only_and_says_so(cx: &mut TestAppContext) {
     );
 }
 
-/// 打开文件时的形态（`DocPreset`）按路径判定：`.sql` → SQL 档、`.rdsnote` → 分析笔记、
-/// 其余 → 通用文本。
+/// 档位是**读盘之前**的判据：`Huge` 不读内容。
 ///
+/// 这条要的是"没读过"的证据——"内容为空"证明不了它，空文件同样是空的。
+#[gpui_kit::test]
+fn a_huge_file_opens_read_only_without_touching_the_disk(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let path = "D:/proj/huge.sql";
+    let file = Arc::new(FakeFile::new(&[(path, "select 1;")]).with_size(path, HUGE_FILE_BYTES));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new(path), false, None, window, cx)
+            .expect("打开超大文件")
+            .key
+    });
+
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("超大文件也要进文档清单：标签要在，提示要说");
+    assert_eq!(face.tier, DocTier::Huge);
+    assert_eq!(face.tier.label(), "超大文件");
+    assert!(
+        face.read_only,
+        "超大文件必须只读：内容没加载，写回去就是把文件清空"
+    );
+    assert!(
+        !file.was_read(path),
+        "超大文件不许读盘（{HUGE_FILE_BYTES} 字节全文进内存就失去了这一档的意义）"
+    );
+    assert_eq!(
+        cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
+        Some(""),
+        "没有内容——不是读出来是空的"
+    );
+    let notice = face.notice.expect("只读原因必须说出来，不能静默变灰");
+    assert!(notice.contains("未加载"), "{notice}");
+}
+
+/// 大文件（50 MiB–200 MiB）：照常读、仍可写，但档位与降级要说出来。
+///
+/// 与下面 `a_normal_file_...` 是一对：同一份小内容，只是声明的字节数跨过 50 MiB 门槛。
+#[gpui_kit::test]
+fn a_large_file_reads_normally_and_reports_its_tier(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let path = "D:/proj/large.sql";
+    let file = Arc::new(FakeFile::new(&[(path, "select 1;")]).with_size(path, LARGE_FILE_BYTES));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new(path), false, None, window, cx)
+            .expect("打开大文件")
+            .key
+    });
+
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("文件应在文档清单里");
+    assert_eq!(face.tier, DocTier::Large);
+    assert!(!face.read_only, "大文件不是只读");
+    assert!(file.was_read(path), "大文件照常读盘");
+    assert_eq!(
+        cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
+        Some("select 1;")
+    );
+    let notice = face.notice.expect("降级要说出来");
+    assert!(notice.contains("诊断"), "本版真正关掉的是诊断：{notice}");
+}
+
+/// 门槛下界：正好 50 MiB 减 1 字节仍是常规档——不贴档位、不给提示。
+#[gpui_kit::test]
+fn a_normal_file_gets_no_tier_and_no_notice(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let path = "D:/proj/small.sql";
+    let file =
+        Arc::new(FakeFile::new(&[(path, "select 1;")]).with_size(path, LARGE_FILE_BYTES - 1));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new(path), false, None, window, cx)
+            .expect("打开常规文件")
+            .key
+    });
+
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("文件应在文档清单里");
+    assert_eq!(face.tier, DocTier::Normal);
+    assert_eq!(face.notice, None, "常规档不必多说一句");
+    assert!(!face.read_only);
+}
+
+/// 打开文件时的形态（`DocPreset`）按路径判定：`.sql` → SQL 档、`.rdsnote` → 分析笔记、
+/// 其余 → 通用文本。///
 /// 工作台只看得见这个快照位（新建 / 复用 / 三态确认都按它判），所以"判档对不对"必须在这里钉住；
 /// 尤其 `.rdsnote`：按扩展名高亮表打开会退化成"一份文本"，笔记模式整个不生效。
 #[gpui_kit::test]
@@ -1892,8 +2022,53 @@ fn a_text_document_gets_no_sql_diagnostics_even_with_broken_sql_inside(cx: &mut 
     );
 }
 
-/// 文本没变时第二拍不推送：状态栏不该每秒抖一下（也证明目录不重复载）
+/// 大文件不跑打字期诊断——这是 `Large` 档在本栈**唯一真实生效**的降级：
+/// 同一份会报"目录里没有那张表"的 SQL，跨过 50 MiB 门槛后一条都不出，目录也不载。
 #[gpui_kit::test]
+fn a_large_file_skips_typing_diagnostics(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let loads = Arc::new(Mutex::new(0usize));
+    let metadata: Arc<dyn MetadataPort> = Arc::new(CatalogMetadata::users_only(Arc::clone(&loads)));
+    let path = "D:/proj/big.sql";
+    let file = Arc::new(
+        FakeFile::new(&[(path, "select * from public.orders;\n")]).with_size(path, LARGE_FILE_BYTES),
+    );
+    let (gateway, cx) = boot_with_diagnostics(cx, exec, file, metadata);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new(path), false, Some("c1"), window, cx)
+            .expect("打开大文件")
+            .key
+    });
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("文件应在文档清单里");
+    assert_eq!(face.tier, DocTier::Large, "前置条件：这一份是大文件档");
+
+    cx.update(|_, cx| gateway.pump_diagnostics(cx));
+    let summary = cx.update(|_, cx| {
+        gateway
+            .view_of(&key)
+            .expect("已开文档必须有视图")
+            .read(cx)
+            .diagnostic_summary(cx)
+    });
+    assert_eq!(
+        (summary.errors, summary.warnings),
+        (0, 0),
+        "大文件不跑诊断（每一拍都要全文重扫）：{summary:?}"
+    );
+    assert_eq!(
+        *loads.lock().expect("锁可用"),
+        0,
+        "档位门在取目录之前就返回了（大文件连目录都不该载）"
+    );
+}
+
+/// 文本没变时第二拍不推送：状态栏不该每秒抖一下（也证明目录不重复载）#[gpui_kit::test]
 fn the_second_tick_skips_an_unchanged_document(cx: &mut TestAppContext) {
     use workbench::editor_seam::{EditorSignal, EditorSignalSeat};
 

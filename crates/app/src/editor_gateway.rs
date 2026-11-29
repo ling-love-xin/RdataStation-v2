@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use editor_model::command::SpecView;
 use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
 use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::limits::FileTier;
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
 
@@ -43,8 +44,8 @@ use gpui_kit::{
     App, AppContext as _, Entity, IntoElement as _, Subscription, WeakEntity, Window,
 };
 use workbench::editor_seam::{
-    DocCommandSlot, DocKey, DocPreset, DocumentFace, EditorGateway, EditorSignal, EditorSignalSeat,
-    OpenedDoc, PanelFactory,
+    DocCommandSlot, DocKey, DocPreset, DocTier, DocumentFace, EditorGateway, EditorSignal,
+    EditorSignalSeat, OpenedDoc, PanelFactory,
 };
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
@@ -366,6 +367,13 @@ impl AppEditorGateway {
             self.diag_fingerprint.borrow_mut().take();
             return;
         }
+        // 档位：大文件起就不算诊断（每拍全文重扫，1MB+ 文档会白白吃掉 CPU；
+        // 这是 `FileTier::Large` 的能力表在本栈的**唯一真实消费点**——补全 / 折叠
+        // 还没有消费点，等面板接上再谈）
+        if !active.tier.accepts_diagnostics() {
+            self.diag_fingerprint.borrow_mut().take();
+            return;
+        }
         let id = id_of(&active.key);
         if !self.views.borrow().contains_key(&id) {
             return;
@@ -601,7 +609,7 @@ impl AppEditorGateway {
             return;
         }
 
-        let (spec, profile, doc, bind, read_only, title) = {
+        let (spec, profile, doc, bind, read_only, title, tier) = {
             let adapter = self.adapter.borrow();
             let spec = adapter.spec(id).unwrap_or(SQL_SPEC);
             let registry = LangRegistry::new();
@@ -613,7 +621,8 @@ impl AppEditorGateway {
                 .unwrap_or_else(SessionBind::readonly);
             let read_only = adapter.read_only(id);
             let title = adapter.title(id).unwrap_or_else(|| id.as_str().to_string());
-            (spec, profile, doc, bind, read_only, title)
+            let tier = adapter.tier(id);
+            (spec, profile, doc, bind, read_only, title, tier)
         };
         // 两档分叉（矩阵 §0）：SQL 单篇 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
         // 其它可执行文档（.rdsnote 单元、有运行候选的语言）→ 输出区基础档；
@@ -626,7 +635,11 @@ impl AppEditorGateway {
         let panel = EditorPanel::new(
             id.clone(),
             SpecView::new(spec.shape(), spec.lang()).with_profile(Some(profile)),
-            DocView::new(title, rev).with_dirty(dirty).with_read_only(read_only),
+            DocView::new(title, rev)
+                .with_dirty(dirty)
+                .with_read_only(read_only)
+                // 档位带给面板：状态栏的档位段与"未加载内容"横幅都读这一份
+                .with_tier(tier),
             SessionView::new(bind.backend(), backend_label(bind.backend())),
         );
         let body = text.unwrap_or_default();
@@ -762,6 +775,15 @@ fn open_preset(preset: DocPreset) -> editor_model::spec::preset::Preset {
     }
 }
 
+/// 编辑器档位 → 接缝档位（工作台不依赖 `editor_model`，两侧各一份枚举，这里唯一翻译）
+fn face_tier(tier: FileTier) -> DocTier {
+    match tier {
+        FileTier::Normal => DocTier::Normal,
+        FileTier::Large => DocTier::Large,
+        FileTier::Huge => DocTier::Huge,
+    }
+}
+
 /// 适配器执行期间的文本端口
 struct TextPort<'a> {
     views: &'a RefCell<HashMap<DocumentId, Entity<EditorView>>>,
@@ -811,6 +833,9 @@ impl EditorGateway for AppEditorGateway {
                     }),
                 dirty: doc.is_dirty(),
                 read_only: adapter.read_only(doc.id()),
+                tier: face_tier(adapter.tier(doc.id())),
+                // 档位原因随面走：工作台不认编辑器模型类型，文案在适配层翻成一句人话
+                notice: adapter.tier(doc.id()).notice().map(str::to_string),
             })
             .collect()
     }

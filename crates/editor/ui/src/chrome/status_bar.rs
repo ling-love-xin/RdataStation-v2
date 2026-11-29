@@ -6,6 +6,7 @@
 // 逐条钉文案，且"同一状态只出一种文案"。
 
 use editor_model::channel::ExecChannel;
+use editor_model::limits::FileTier;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 
@@ -52,6 +53,8 @@ pub struct Input<'a> {
     pub title: &'a str,
     pub dirty: bool,
     pub read_only: bool,
+    /// 文件档位（`Normal` 不显示；大文件 / 超大文件要在状态栏说出来）
+    pub tier: FileTier,
     pub shape: Shape,
     /// 会话绑定的执行器种类（`None` = 未绑定）
     pub exec: Option<BackendKind>,
@@ -135,6 +138,18 @@ pub fn build(input: &Input) -> StatusBarModel {
             slot: Slot::Left,
             text: "只读".to_string(),
             tone: Tone::Muted,
+        });
+    }
+    if input.tier != FileTier::Normal {
+        // 档位是"为什么有些能力不在"的原因：超大文件连内容都没加载，比只读更重
+        segments.push(Segment {
+            slot: Slot::Left,
+            text: input.tier.label().to_string(),
+            tone: if input.tier.read_only() {
+                Tone::Warning
+            } else {
+                Tone::Muted
+            },
         });
     }
     segments.push(Segment {

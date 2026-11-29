@@ -85,6 +85,43 @@ impl DocPreset {
     }
 }
 
+/// 文件档位（按打开时的字节数判定一次，之后不再变）。
+///
+/// 工作台不依赖 `editor_model`（门禁 ②），所以两侧各一份枚举；`crates/app` 的适配层
+/// 做唯一翻译（`face_tier`）。语义与 `editor_model::limits::FileTier` 逐档一致：
+/// `Large` = 关重能力，`Huge` = 只读且**内容没加载**。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DocTier {
+    /// 常规：全功能
+    #[default]
+    Normal,
+    /// 大文件：关掉每次按键都要重算的能力
+    Large,
+    /// 超大文件：只读打开，内容不进编辑会话
+    Huge,
+}
+
+impl DocTier {
+    /// 状态栏 / 提示卡用的档位名
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "常规",
+            Self::Large => "大文件",
+            Self::Huge => "超大文件",
+        }
+    }
+
+    /// 只读打开（超大文件：内容没加载，也存不回去）
+    pub fn read_only(self) -> bool {
+        matches!(self, Self::Huge)
+    }
+
+    /// 这一档还能不能算打字期诊断（`Large` 起就不算——全文重扫，每键必算）
+    pub fn accepts_diagnostics(self) -> bool {
+        matches!(self, Self::Normal)
+    }
+}
+
 /// 一份文档在 tab 条 / 状态栏上需要的全部信息（只读快照）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentFace {
@@ -106,6 +143,10 @@ pub struct DocumentFace {
     pub path: Option<String>,
     pub dirty: bool,
     pub read_only: bool,
+    /// 文件档位（打开那一刻判定的结论；新建 / 查询文档恒 `Normal`）
+    pub tier: DocTier,
+    /// 档位原因（`None` = 不必说）。文案由适配层从模型翻好，工作台只负责摆出来。
+    pub notice: Option<String>,
 }
 
 /// 一次**文件**打开的回执：钥匙 + 这次是不是只做了"激活已开文档"。
@@ -673,6 +714,8 @@ mod tests {
             path: None,
             dirty: false,
             read_only: false,
+            tier: DocTier::Normal,
+            notice: None,
         }
     }
 

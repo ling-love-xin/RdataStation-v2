@@ -22,6 +22,7 @@ pub use view::{CommandSink, EditorView, EditorViewEvent, HostCommand, Landing};
 use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::DocumentId;
 use editor_model::channel::ExecChannel;
+use editor_model::limits::FileTier;
 use editor_model::session::BackendKind;
 use editor_model::toolbar::ToolbarLayout;
 
@@ -32,6 +33,8 @@ pub struct DocView {
     rev: u64,
     dirty: bool,
     read_only: bool,
+    /// 文件档位（状态栏档位段与"未加载内容"横幅的判据；新建文档恒 `Normal`）
+    tier: FileTier,
 }
 
 impl DocView {
@@ -41,6 +44,7 @@ impl DocView {
             rev,
             dirty: false,
             read_only: false,
+            tier: FileTier::Normal,
         }
     }
 
@@ -51,6 +55,11 @@ impl DocView {
 
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    pub fn with_tier(mut self, tier: FileTier) -> Self {
+        self.tier = tier;
         self
     }
 
@@ -68,6 +77,10 @@ impl DocView {
 
     pub fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    pub fn tier(&self) -> FileTier {
+        self.tier
     }
 }
 
