@@ -407,4 +407,25 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
    真 NULL = 裸空字段 / 空串 = `""` / 字面 `'NULL'` = `NULL`（CSV 无 null 概念，用空字段表达）。
 5. **降级档 notice** 文案「整列按文本存储，数字类型可能失真」是否仍准确（真值接入后）。
 
+**续作（2026-11-29，反向 Host API 收口：C2c + C2d；结果集模块按范围令暂停）**
+
+范围令：编辑器模块重构会连带调整结果集，`crates/result_panel` 内部与 editor 侧
+results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文案未核），改推非结果集面。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| C2c `bbf42ae9` | `host.request_credential` 按设施接线：`HostCredentialPrompt` trait（设施回**引用**不回明文，值的来源与落点都归外层）+ provider `credential_prompt` 字段/注入 + 实现（无设施 → `Unsupported`；`kind` 空白 → `InvalidParams` 且**不惊动设施**；有设施 → 委派 + 一条不含值的审计 `plugin_credential`）+ `PluginRuntimeLoop`/`PluginManager`/全局 `CREDENTIAL_PROMPT` 三级注入（分发时取 manager 当前值、再退回循环自带那份，晚注入也生效） | `rds-plugin --lib` 275 → 277（4 条新用例：无设施 Unsupported / 委派 + 原样下传 + 空 kind 拒绝 / manager 默认空 / 循环与 manager 两条来源） |
+| C2d `b067b371` | `host.notify` 按设施接线：`HostNotifier` trait + provider `notifier` 字段/注入 + 实现（无设施 → `Unsupported`；有设施 → 委派 + 审计 `plugin_notify` 只记 级别/标题/按钮数/被点 id，**不记 body**，正文可能带查询文本或数据片段）+ 同三级注入。至此反向 Host API 七个方法全部有实现面：`storage.get/set`（落盘）、`log`、`secret.resolve`（`SecretStore`）、`request_credential`（`HostCredentialPrompt`）、`notify`（`HostNotifier`）、`ssh.open/close_tunnel`（`HostSshTunnel`） | `rds-plugin --lib` 277 → **281**（`notify_without_facility_is_unsupported` / `notify_with_facility_delegates_and_passes_clicked_through`，含「`clicked: None` 原样回来 ≠ 失败」支） |
+
+**仍未闭合**：C2b（`session.open` 明文口令双轨）。取证实况——`ConnectionProfile`
+有 `auth_config_id`、`secret_store` 能读 `kss://auth/<id>/<field>`，但
+`DriverConnectionConfig` **没有**引用字段，`factory::session_params` 整份序列化
+（含 `password`），且插件侧驱动源码不在本仓、无从声明「我支持引用」。所以单侧收口
+不成立：需要「连接 → auth_config_id」映射进驱动配置 + 插件驱动按运行期
+`driver.describe` 声明 ref 能力（沿用 C3a「清单可以撒谎，进程不会」的口径）后，
+宿主才敢抽掉明文。**下一步的顺序是先做映射字段（不改变线上行为），再做抽明文**。
+
+**测试快照（C2d 合并后）**：`rds-plugin` **281**；`cargo check -p rds-app --bin rds-app` 干净。
+`main` 领先 `origin/main` 98 个 commit（从未 push）。
+
 
