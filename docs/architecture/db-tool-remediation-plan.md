@@ -416,16 +416,26 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 |---|---|---|
 | C2c `bbf42ae9` | `host.request_credential` 按设施接线：`HostCredentialPrompt` trait（设施回**引用**不回明文，值的来源与落点都归外层）+ provider `credential_prompt` 字段/注入 + 实现（无设施 → `Unsupported`；`kind` 空白 → `InvalidParams` 且**不惊动设施**；有设施 → 委派 + 一条不含值的审计 `plugin_credential`）+ `PluginRuntimeLoop`/`PluginManager`/全局 `CREDENTIAL_PROMPT` 三级注入（分发时取 manager 当前值、再退回循环自带那份，晚注入也生效） | `rds-plugin --lib` 275 → 277（4 条新用例：无设施 Unsupported / 委派 + 原样下传 + 空 kind 拒绝 / manager 默认空 / 循环与 manager 两条来源） |
 | C2d `b067b371` | `host.notify` 按设施接线：`HostNotifier` trait + provider `notifier` 字段/注入 + 实现（无设施 → `Unsupported`；有设施 → 委派 + 审计 `plugin_notify` 只记 级别/标题/按钮数/被点 id，**不记 body**，正文可能带查询文本或数据片段）+ 同三级注入。至此反向 Host API 七个方法全部有实现面：`storage.get/set`（落盘）、`log`、`secret.resolve`（`SecretStore`）、`request_credential`（`HostCredentialPrompt`）、`notify`（`HostNotifier`）、`ssh.open/close_tunnel`（`HostSshTunnel`） | `rds-plugin --lib` 277 → **281**（`notify_without_facility_is_unsupported` / `notify_with_facility_delegates_and_passes_clicked_through`，含「`clicked: None` 原样回来 ≠ 失败」支） |
+| C2b-1 `daa8c7cd` | 凭据引用进驱动配置（行为不变的双轨第一步）：`connection::secret_ref`（引用词汇唯一出处 `kss://auth/<id>/password` + 形状判定）+ `DriverConnectionConfig.auth_ref`（`serde(default, skip_serializing_if)`）+ `with_auth_ref`（空白归一 `None`）+ 连接入口三处填引用（真实建连 `create_database` / 重连 `driver_config` / 测试连接 `build_probe_config`） | `rds-connection --lib` 156 → 159 / `rds-driver --lib` 124 → 125（`auth_ref_serializes_only_when_present_and_rejects_blank`）/ `rds-connection-dialog` 99 |
+| C2b-2 `2a393962` | 引用制驱动不再收明文：清单 `[capabilities.driver] credentials = "inline" \| "ref"`（`CredentialMode`，默认 inline）+ `session_params(config, mode)` + `strip_inline_credentials`（`ref` 时抽 `password` 与 `url_override` 的 `user:pass`，要求合法 `auth_ref`，缺失/形状非法**拒参**不降级）+ `SidecarDriverFactory.with_credentials_mode` + `url::strip_password_from_url` | `rds-plugin --lib` 281 → **285**（`ref_mode_strips_password_and_keeps_only_the_reference` / `ref_mode_without_a_reference_is_rejected` / `inline_mode_keeps_the_plaintext_wire_contract` / `driver_credential_mode_defaults_to_inline_and_reads_ref`）/ `rds-connection` `url::` 12 → 13；反向验证（`Ref` 分支短路 → 2 红） |
 
-**仍未闭合**：C2b（`session.open` 明文口令双轨）。取证实况——`ConnectionProfile`
-有 `auth_config_id`、`secret_store` 能读 `kss://auth/<id>/<field>`，但
-`DriverConnectionConfig` **没有**引用字段，`factory::session_params` 整份序列化
-（含 `password`），且插件侧驱动源码不在本仓、无从声明「我支持引用」。所以单侧收口
-不成立：需要「连接 → auth_config_id」映射进驱动配置 + 插件驱动按运行期
-`driver.describe` 声明 ref 能力（沿用 C3a「清单可以撒谎，进程不会」的口径）后，
-宿主才敢抽掉明文。**下一步的顺序是先做映射字段（不改变线上行为），再做抽明文**。
+**仍未闭合 → 已闭合（C2b 双侧到位）**：C2b 拆成两步走完。
 
-**测试快照（C2d 合并后）**：`rds-plugin` **281**；`cargo check -p rds-app --bin rds-app` 干净。
-`main` 领先 `origin/main` 98 个 commit（从未 push）。
+- 第一步 `daa8c7cd`：`connection::secret_ref` 定义引用词汇
+  `kss://auth/<auth_config_id>/password`；`DriverConnectionConfig.auth_ref` 进 serde
+  （直连不出现键、旧配置可读）；连接入口三处同口径填引用（真实建连 / 重连配置 /
+  测试连接）。行为不变（明文仍在，存量驱动忽略新键）。
+- 第二步 `2a393962`：清单开关 `[capabilities.driver] credentials = "inline" | "ref"`；
+  `ref` 时 `session_params` 抽掉 `password` 字段与 `url_override` 的 `user:pass` 段
+  （`url::strip_password_from_url` 留用户名），并**要求合法 `auth_ref`**——缺失或
+  形状非法直接拒参，不降级成明文。
+
+为什么开关只能看清单：口令是 `session.open` 的参数，会话打开前没有 `driver.describe`。
+代价是清单可撒谎，但后果是**连不上**（宿主拒参并报缺 `auth_ref`），不是静默送明文——
+安全开关宁可 loud-fail。剩余工作：插件侧把某个驱动改成 `ref` 并做真机连通验证。
+
+**测试快照（C2b 第二步合并后）**：`rds-plugin` **285**；`rds-connection` **159**
+（`url::` 13）；`rds-driver` **125**；`rds-connection-dialog` 99；`cargo check -p rds-app
+--bin rds-app` 干净。`main` 领先 `origin/main` **102** 个 commit（从未 push）。
 
 
