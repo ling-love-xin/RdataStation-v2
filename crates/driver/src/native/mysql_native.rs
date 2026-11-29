@@ -1677,6 +1677,14 @@ mod tests {
 
     const MYSQL_URL: &str = "mysql://root:root@localhost:3306/";
 
+    /// 真机用例的唯一入口：`RDS_TEST_MYSQL_URL` 优先，缺省回落到 [`MYSQL_URL`]。
+    ///
+    /// 此前模块里两套口径并存（新用例读 env、旧用例直接吃常量），`--ignored` 一次跑
+    /// 整个模块时旧用例必红在「localhost 没有 MySQL」——那不是驱动坏了，是入口不统一。
+    fn mysql_test_url() -> String {
+        std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string())
+    }
+
     /// sqlx 词汇的 SSL 参数必须剥掉：`mysql_async` 遇到未知键直接报错（真机实证：
     /// 连接对话框按 `mysql` 拼了 `ssl-mode`，内核把 `mysql` 解析到本驱动后连不上）。
     #[test]
@@ -1754,14 +1762,14 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_connect() {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await;
         assert!(db.is_ok(), "Failed to connect to MySQL: {:?}", db.err());
     }
 
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_query_select_one() -> Result<(), CoreError> {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await?;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await?;
         let result = db.query("SELECT 1 AS val").await?;
         assert_eq!(result.columns, vec!["val"]);
         Ok(())
@@ -1770,7 +1778,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_meta() -> Result<(), CoreError> {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await?;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await?;
         let meta = db.meta();
         assert!(meta.supports_transaction);
         Ok(())
@@ -1784,7 +1792,7 @@ mod tests {
     async fn list_indexes_reads_the_real_catalog() -> Result<(), CoreError> {
         use crate::MetadataBrowser as _;
 
-        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let url = mysql_test_url();
         let db = MySqlNativeDatabase::new(&url).await?;
 
         db.query("DROP DATABASE IF EXISTS rds_meta_probe").await?;
@@ -1824,7 +1832,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
     async fn list_triggers_reads_information_schema() -> Result<(), CoreError> {
-        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let url = mysql_test_url();
         let db = MySqlNativeDatabase::new(&url).await?;
 
         db.query("DROP DATABASE IF EXISTS rds_trg_probe").await?;
@@ -1875,7 +1883,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
     async fn create_procedure_goes_through_text_protocol() -> Result<(), CoreError> {
-        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let url = mysql_test_url();
         let db = MySqlNativeDatabase::new(&url).await?;
 
         db.query("DROP DATABASE IF EXISTS rds_ddl_probe").await?;
@@ -1900,7 +1908,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
     async fn table_facts_reads_the_real_catalog() -> Result<(), CoreError> {
-        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let url = mysql_test_url();
         let db = MySqlNativeDatabase::new(&url).await?;
 
         db.query("DROP DATABASE IF EXISTS rds_facts_probe").await?;
@@ -1932,7 +1940,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_is_read_only_flag() -> Result<(), CoreError> {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await?;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await?;
         let result = db.query("SELECT 1").await?;
         assert_eq!(result.is_read_only, Some(true));
         Ok(())
