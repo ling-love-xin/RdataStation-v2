@@ -18,7 +18,11 @@
 // 它只有表格状态；判据分散写两份就是界面行为分叉（旧模块头注释的原话）。
 
 use editor_model::channel::ExecChannel;
+use editor_model::ids::DocumentId;
+use result_panel::changes::CellChange;
 use result_panel::export::{table_from_sql, RowKey};
+use result_panel::rowset::{LocalRow, RowOp, RowRef};
+use result_panel::store::ResultStore;
 
 /// 判据输入（宿主每次投影前重算；都是渲染路径上现成的快照，不做 I/O）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +180,190 @@ pub fn probe_key_columns(
     let table = table_from_sql(sql)?;
     let connection = connection?;
     probe(connection, &table)
+}
+
+/// 【第 67 批】把指定格重置为**数据原值**（对齐 DBeaver `CMD_CELL_RESET`）：
+/// `ResultSetViewer.fillEditMenu:3536` → `resetCellValue` → `ResultSetModel.resetCellValue:571-590`。
+///
+/// 口径照旧宿主 `crates/editor/src/view/host/exec/row_ops.rs:167-203`，两支：
+/// - 底层行**已被标记删除** → 取消删除标记（行回到正常态）；
+/// - 否则从变更集移除这一格 —— 网格显示自动回落到 `entry.rows` 里的原值。
+///
+/// 不碰撤销栈（旧实现同口径：DBeaver 的 `resetCellValue` 也直接改行状态 / 回写值，
+/// 不走 undo context）。本地行格 / 数组子行没有「重置这一格」（它们不落变更集）→ 静默不动作。
+///
+/// `component_col` 是**组件列**（含行号槽，数据格从 1 起），与面板 `BeginEditCellAt` 同口径；
+/// `reference` 是面板网格把视图行翻译回的 [`RowRef`]（排序 / 筛选后的视图行不能直接当数据行）。
+pub fn reset_cell(
+    store: &mut ResultStore,
+    document: &DocumentId,
+    reference: RowRef,
+    component_col: usize,
+) -> bool {
+    // 行号槽不是数据格（与面板侧 `begin_edit_cell_at` 同一条门控）
+    let Some(column) = component_col.checked_sub(1) else {
+        return false;
+    };
+    let active = store.active_index(document).unwrap_or(0);
+    match reference {
+        RowRef::Data(ix) => {
+            if store
+                .local_rows(document, active)
+                .is_some_and(|set| set.is_deleted(ix))
+            {
+                let mut unmarked = false;
+                store.mutate_local_rows(document, active, |set| {
+                    unmarked = set.unmark_deleted(ix);
+                });
+                return unmarked;
+            }
+            let mut reset = false;
+            store.mutate_change_set(document, active, |changes| {
+                reset = changes.remove(ix, column);
+            });
+            reset
+        }
+        RowRef::Local(_) => false,
+        RowRef::ArrayChild { .. } => false,
+    }
+}
+
+/// 【#28-B3】撤销一步：**组合语义**——格级 `EditHistory` 非空先走格级，栈空再走行级 `RowHistory`。
+///
+/// 口径照旧宿主 `crates/editor/src/view/host/exec/edit_cmds.rs:575-611`（格级）与
+/// `row_ops.rs:328-376`（行级），两栈互不混栈：
+/// - 格级：弹出栈顶一步 → 取该格**数据原值**（`entry.rows`，网格里就是原值）→
+///   恢复值等于原值就从变更集移除（这条变更不存在了），否则把这条的 `edited` 改成恢复值；
+/// - 行级：`RowOp` 四支各自的逆操作（新增 / 复制 → 移除本地行；删除底层行 → 取消标记；
+///   删除本地行 → 凭快照恢复）。
+///
+/// 行 / 列越界（结果集被换过、数据没了）→ 不写回，返回 `false`。返回是否真的改了存储。
+pub fn undo_edit(store: &mut ResultStore, document: &DocumentId) -> bool {
+    let active = store.active_index(document).unwrap_or(0);
+    let cell_can_undo = store
+        .history(document, active)
+        .is_some_and(|history| history.can_undo());
+    if cell_can_undo {
+        // 从历史栈弹出一步（在 `mutate_history` 闭包里取，避免跨闭包借用冲突）
+        let mut step = None;
+        store.mutate_history(document, active, |history| step = history.undo());
+        let Some(change) = step else {
+            return false;
+        };
+        let Some(original_value) = store
+            .active(document)
+            .and_then(|entry| entry.rows.get(change.row))
+            .and_then(|row| row.get(change.column))
+            .cloned()
+        else {
+            return false;
+        };
+        return store.mutate_change_set(document, active, |changes| {
+            if change.original == original_value {
+                changes.remove(change.row, change.column);
+            } else {
+                changes.upsert(CellChange::pending(
+                    change.row,
+                    change.column,
+                    original_value,
+                    change.original,
+                ));
+            }
+        });
+    }
+    let mut op = None;
+    store.mutate_row_history(document, active, |history| op = history.undo());
+    let Some(op) = op else {
+        return false;
+    };
+    match op {
+        RowOp::InsertLocal { local_id, .. } | RowOp::DuplicateLocal { local_id, .. } => {            store.mutate_local_rows(document, active, |set| {
+                set.remove_local(local_id);
+            });
+        }
+        RowOp::DeleteData(ix) => {
+            store.mutate_local_rows(document, active, |set| {
+                set.unmark_deleted(ix);
+            });
+        }
+        RowOp::RemoveLocal {
+            local_id, cells, ..
+        } => {
+            store.mutate_local_rows(document, active, |set| {
+                set.push_local(LocalRow::new(local_id, cells));
+            });
+        }
+    }
+    true
+}
+
+/// 【#28-B3】重做一步：与 [`undo_edit`] 对称（格级栈优先，空走行级栈）。
+///
+/// 口径照旧宿主 `edit_cmds.rs:614-648` / `row_ops.rs:379-428`。重做只恢复动作本身，
+/// 不回格编辑状态（本地行格编辑不进栈，旧实现同口径）。
+pub fn redo_edit(store: &mut ResultStore, document: &DocumentId) -> bool {
+    let active = store.active_index(document).unwrap_or(0);
+    let cell_can_redo = store
+        .history(document, active)
+        .is_some_and(|history| history.can_redo());
+    if cell_can_redo {
+        let mut step = None;
+        store.mutate_history(document, active, |history| step = history.redo());
+        let Some(change) = step else {
+            return false;
+        };
+        let Some(original_value) = store
+            .active(document)
+            .and_then(|entry| entry.rows.get(change.row))
+            .and_then(|row| row.get(change.column))
+            .cloned()
+        else {
+            return false;
+        };
+        return store.mutate_change_set(document, active, |changes| {
+            if change.edited == original_value {
+                changes.remove(change.row, change.column);
+            } else {
+                changes.upsert(CellChange::pending(
+                    change.row,
+                    change.column,
+                    original_value,
+                    change.edited,
+                ));
+            }
+        });
+    }
+    let mut op = None;
+    store.mutate_row_history(document, active, |history| op = history.redo());
+    let Some(op) = op else {
+        return false;
+    };
+    match op {
+        // 重做只恢复动作本身：新增行恢复成空行（格编辑不进栈）
+        RowOp::InsertLocal { local_id, .. } => {
+            store.mutate_local_rows(document, active, |set| {
+                set.push_local(LocalRow::new(local_id, Vec::new()));
+            });
+        }
+        RowOp::DuplicateLocal {
+            local_id, snapshot, ..
+        } => {
+            store.mutate_local_rows(document, active, |set| {
+                set.push_local(LocalRow::new(local_id, snapshot));
+            });
+        }
+        RowOp::DeleteData(ix) => {
+            store.mutate_local_rows(document, active, |set| {
+                set.mark_deleted(ix);
+            });
+        }
+        RowOp::RemoveLocal { local_id, .. } => {
+            store.mutate_local_rows(document, active, |set| {
+                set.remove_local(local_id);
+            });
+        }
+    }
+    true
 }
 
 #[cfg(test)]

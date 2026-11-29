@@ -701,13 +701,53 @@ impl EditorResultHost {
                 None
             }
 
+            // ---------- 行编辑：重置格 / 撤销 / 重做（3-6-5，纯本地）----------
+            // 口径照旧宿主 `exec/row_ops.rs:167-203`（重置格）、`:328-428`（组合撤销重做）：
+            // 都只动存储里的变更集 / 本地叠加层 / 双栈，**不发起执行、不写库**。
+            ResultRequest::ResetCell { row, col } => {
+                let document = self.document(cx);
+                // 视图行 → 数据行必须在网格真值上翻译：排序 / 筛选后的视图行号
+                // 直接当数据下标会改错行（旧宿主 `reference_of` 同口径）。
+                let reference = self.main_grid.read(cx).delegate().reference_of(row);
+                let applied = reference.is_some_and(|reference| {
+                    let mut store = self.store_mut();
+                    crate::editor_result_edit::reset_cell(store.store_mut(), &document, reference, col)
+                });
+                if applied {
+                    self.resync(cx);
+                }
+                None
+            }
+            ResultRequest::UndoAction => {
+                let document = self.document(cx);
+                let applied = {
+                    let mut store = self.store_mut();
+                    crate::editor_result_edit::undo_edit(store.store_mut(), &document)
+                };
+                if applied {
+                    self.resync(cx);
+                }
+                None
+            }
+            ResultRequest::RedoAction => {
+                let document = self.document(cx);
+                let applied = {
+                    let mut store = self.store_mut();
+                    crate::editor_result_edit::redo_edit(store.store_mut(), &document)
+                };
+                if applied {
+                    self.resync(cx);
+                }
+                None
+            }
+
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
             // Refresh / FetchMore / FetchAll / AskFetchAll / CountRows / GoPage / GoRow /
             // RunFilterAsQuery / NavigateHistory(To) / PushdownFilter / ApplyFilterSettings /
-            // Export / CommitPending / RollbackPending / Analysis / AnalysisCustom /
+            // Export / CommitPending / Analysis / AnalysisCustom /
             // RequestInsightColumn / LoadReferences / OpenReferenceTarget / OpenReferenceRows /
-            // InsertRowBelow / DuplicateRow / DeleteRow / ResetCell / CopyRowValuesFrom /
-            // UndoAction / RedoAction / SaveValue / OpenValueExternally /
+            // InsertRowBelow / DuplicateRow / DeleteRow / CopyRowValuesFrom /
+            // SaveValue / OpenValueExternally /
             // LocateError / RunGroupingQuery / OpenResultPanelSettings
             other => Some(other),
         }

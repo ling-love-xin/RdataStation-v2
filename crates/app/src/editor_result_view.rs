@@ -99,8 +99,16 @@ pub fn sync_input(
         .unwrap_or_default();
     let conflict: Vec<(usize, usize)> = changes.map(|set| set.conflicts()).unwrap_or_default();
     let pending_changes = changes.map(|set| set.pending_count()).unwrap_or(0);
-    let can_undo = history.map(|stack| stack.can_undo()).unwrap_or(false);
-    let can_redo = history.map(|stack| stack.can_redo()).unwrap_or(false);
+    // 【#28-B3】组合撤销 / 重做栈状态：格级 `EditHistory` 与行级 `RowHistory` 任一非空即
+    // 「可撤销 / 可重做」；分派时格级优先、空走行级（旧宿主 `results/grid.rs:286-301` 同口径）。
+    let can_undo = history.map(|stack| stack.can_undo()).unwrap_or(false)
+        || store
+            .row_history(document, active)
+            .is_some_and(|stack| stack.can_undo());
+    let can_redo = history.map(|stack| stack.can_redo()).unwrap_or(false)
+        || store
+            .row_history(document, active)
+            .is_some_and(|stack| stack.can_redo());
 
     let tabs: Vec<ResultSetTab> = sets
         .iter()
