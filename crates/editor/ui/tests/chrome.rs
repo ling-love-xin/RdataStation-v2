@@ -317,3 +317,35 @@ fn status_tone_only_upgrades_to_heaviest() {
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
 }
+
+#[test]
+fn chrome_heights_are_rem_multiples_not_pixels() {
+    // 口径：这两个高度必须存 **rem 倍率**，视图侧 `rems(...)` 才会随 `rem_size` 缩放。
+    // 若谁把 36.0 / 26.0 这类像素值写回来，`rems(36.0)` 在 16px 基准下就是 576px，断言必红。
+    use gpui_kit::{px, rems};
+
+    let rem16 = px(16.);
+    assert_eq!(
+        rems(rds_editor_ui::chrome::TOOLBAR_HEIGHT).to_pixels(rem16),
+        px(36.),
+        "工具栏容器高在 16px 基准下应等值 36px"
+    );
+    assert_eq!(
+        rems(rds_editor_ui::chrome::STATUS_BAR_HEIGHT).to_pixels(rem16),
+        px(26.),
+        "状态栏容器高在 16px 基准下应等值 26px"
+    );
+    // 真正的诉求：界面字号变了，高度要跟着变，不能是固定像素
+    assert_eq!(
+        rems(rds_editor_ui::chrome::TOOLBAR_HEIGHT).to_pixels(px(32.)),
+        px(72.),
+        "字号翻倍时工具栏高必须翻倍"
+    );
+    assert_eq!(
+        rems(rds_editor_ui::chrome::STATUS_BAR_HEIGHT).to_pixels(px(20.)),
+        px(32.5),
+        "字号 20px 时状态栏高应按比例变化"
+    );
+    // 描边是物理 1px，按设计不参与缩放
+    assert_eq!(rds_editor_ui::chrome::CHROME_BORDER, px(1.));
+}
