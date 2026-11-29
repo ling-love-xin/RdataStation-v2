@@ -727,3 +727,72 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
         assert!(!view.panel().doc().dirty(), "书签 gutter 不得把文档推脏");
     });
 }
+
+/// 缩进承载（N5-4b-1）：新文档落在内核默认那档，显式改动要连 `hard_tabs` 一起到位。
+#[gpui_kit::test]
+fn indent_starts_at_two_spaces_and_follows_an_explicit_change(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).indent(cx),
+            editor_model::indent::IndentRules::spaces_2(),
+            "新正文的缩进必须是 2 空格那档（不依赖内核两处不同的默认值）"
+        );
+    });
+
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_indent(editor_model::indent::IndentRules::new(4, true), cx);
+        });
+    });
+    cx.update(|_window, cx| {
+        let indent = view.read(cx).indent(cx);
+        assert_eq!((indent.tab_size(), indent.hard_tabs()), (4, true), "宽度与制表符都要改到位");
+    });
+}
+
+/// 会话恢复里的缩进（N5-4b-1）：`Option` 的两种语义必须分开——`Some` 落值，`None` 保留现状。
+///
+/// 反证方向：把 `restore` 改成"恒覆盖"（`None` 也按默认值写），第二次恢复就会把 4 重置成 2，
+/// 最后一条断言必红——"没存过"和"存的就是默认值"不是一个意思。
+#[gpui_kit::test]
+fn a_snapshot_restores_indent_but_a_missing_column_keeps_the_current_one(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
+    });
+
+    let snapshot = SavedDoc {
+        key: "d:/proj/i.sql".into(),
+        path: Some(PathBuf::from("d:/proj/i.sql")),
+        spec: DocSpec::single(SQL),
+        channel: ExecChannel::Source,
+        connection: None,
+        content: "select 1".into(),
+        cursor: 0,
+        selection: None,
+        schema: None,
+        tab_size: Some(4),
+        hard_tabs: None,
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
+    });
+    cx.update(|_window, cx| {
+        let indent = view.read(cx).indent(cx);
+        assert_eq!(indent.tab_size(), 4, "快照里的宽度必须落回视图");
+        assert!(!indent.hard_tabs(), "快照没写这一列 → 保留现状（空格缩进），不被默认值顶掉");
+    });
+
+    let blank = SavedDoc { tab_size: None, hard_tabs: None, ..snapshot.clone() };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&blank, window, cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).indent(cx).tab_size(), 4, "「没存过」不等于「存过默认值」：不得被重置");
+    });
+}

@@ -34,9 +34,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use editor_model::fold::FoldPlan;
+use editor_model::indent::IndentRules;
 use editor_model::lang::{HighlightPlan, LangProfile};
 use gpui_kit::base::input::{
-    FoldRange, GutterDecoration, GutterDecorationCollection, InputEdit, InputHighlighter, RopeExt as _,
+    FoldRange, GutterDecoration, GutterDecorationCollection, InputEdit, InputHighlighter,
+    RopeExt as _, TabSize,
 };
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
@@ -97,6 +99,8 @@ pub struct EditorBody {
     gutter: GutterDecorationCollection,
     /// 只读位（唯一权威：内核只在渲染时按它设值，见 `render`）
     read_only: bool,
+    /// 缩进设置（视图态一份；内核 `state.mode.tab_size()` 才是生效的那份，`set_indent` 同步两者）
+    indent: IndentRules,
     /// 内核 `InputEvent` 订阅（仅持有，随正文实体一起释放）
     _input_sub: Subscription,
 }
@@ -133,9 +137,16 @@ impl EditorBody {
             state
         });
         // 书签 gutter：条带宽度只能设在状态上（`Editor` 组件没有透传口），集合先建空的——
-        // 条带在就预留，文字不会因为打/撤书签而横向跳动
+        // 条带在就预留，文字不会因为打/撤书签而横向跳动。
+        // 缩进宽度同样只能设在状态上：内核 `input::Indent` 取的就是 `state.mode.tab_size()`，
+        // 这里显式设一遍，不依赖内核默认值（两处默认值分别写在 `element.rs` 与 `state.rs`）
+        let indent = IndentRules::spaces_2();
         let gutter = state.update(cx, |state, cx| {
             state.set_gutter_decorations_width(px(3.), cx);
+            state.set_tab_size(
+                TabSize { tab_size: indent.tab_size(), hard_tabs: indent.hard_tabs() },
+                cx,
+            );
             state.create_gutter_decorations_collection(Vec::new(), cx)
         });
         // 内核只有 `InputEvent` 这一个变更信号（没有 revision 读口，也没有 is_dirty）：
@@ -145,7 +156,7 @@ impl EditorBody {
                 cx.emit(BodyEvent::Changed);
             }
         });
-        Self { state, profile, inlay: Vec::new(), gutter, read_only, _input_sub }
+        Self { state, profile, inlay: Vec::new(), gutter, read_only, indent, _input_sub }
     }
 
     pub fn state(&self) -> &Entity<EditorState> {
@@ -178,6 +189,30 @@ impl EditorBody {
         }
         self.read_only = read_only;
         cx.notify();
+    }
+
+    /// 改缩进宽度 / 制表符（**唯一落点**：内核 `state.mode.tab_size()` 只有本层会写）
+    ///
+    /// Tab 键、回车自动缩进、软制表符显示宽度全走内核，读的都是 `state.mode.tab_size()`——
+    /// 也就是 `set_tab_size` 设下去的那份值。视图态字段只是"落盘要写什么"的权威，
+    /// 与内核态必须由这同一个方法同步，不能只改字段。
+    pub fn set_indent(&mut self, indent: IndentRules, cx: &mut Context<Self>) {
+        if self.indent == indent {
+            return;
+        }
+        self.indent = indent;
+        self.state.update(cx, |state, inner| {
+            state.set_tab_size(
+                TabSize { tab_size: indent.tab_size(), hard_tabs: indent.hard_tabs() },
+                inner,
+            );
+        });
+        cx.notify();
+    }
+
+    /// 当前缩进设置（会话落盘与状态栏都读这一份，不另记）
+    pub fn indent(&self) -> IndentRules {
+        self.indent
     }
 
     /// 直接设定选区（会话恢复用）：**字节区间**，两端由内核钳制

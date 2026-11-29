@@ -180,6 +180,17 @@ impl EditorView {
         cx.notify();
     }
 
+    /// 改缩进宽度 / 制表符（设置页与会话恢复共用的唯一入口，正文是落点）
+    pub fn set_indent(&mut self, indent: editor_model::indent::IndentRules, cx: &mut Context<Self>) {
+        self.body.update(cx, |body, body_cx| body.set_indent(indent, body_cx));
+        cx.notify();
+    }
+
+    /// 当前缩进设置（落盘与状态栏读这一份）
+    pub fn indent(&self, cx: &App) -> editor_model::indent::IndentRules {
+        self.body.read(cx).indent()
+    }
+
     /// 把活动文档跳到第 `line` 行第 `column` 列（**0 起**）——搜索命中 / 草稿书签 / 跳行命令共用。
     ///
     /// 定位与滚动全在内核（`EditorBody::reveal`）。首帧之前内核还没有布局，滚动会落空：
@@ -209,9 +220,8 @@ impl EditorView {
     /// 次序照旧 `restore_session`：**先文本、再光标、最后选区**——内核
     /// `set_cursor_position` 会清掉选区，先设选区等于白设。
     ///
-    /// 只应用视图**有承载位**的三项（文本 / 光标 / 选区）。快照里还有四项没有承载位，
-    /// 这里不假装应用：通道（源库/加速/联邦，`editor_ui` 里零引用）、schema 绑定、缩进
-    /// 宽度与制表符（`model::indent::IndentStyle` 有定义、ui 未持有）、工具栏布局。
+    /// 只应用视图**有承载位**的四项（文本 / 光标 / 选区 / 缩进）。快照里还有三项没有承载位，
+    /// 这里不假装应用：通道（源库/加速/联邦，`editor_ui` 里零引用）、schema 绑定、工具栏布局。
     /// 缺口记在台账，切换装配点前必须由使用方知道这一点。
     ///
     /// 偏移一律经 [`SavedDoc::fitted`] 钩到**本次写入的文本**长度上：会话内容可能被外部改短，
@@ -223,6 +233,18 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.set_text(snapshot.content.clone(), window, cx);
+        // 缩进两项都是 `Option`：`None` = 旧会话没存过这一列，此时保留正文现状、不覆盖内核默认
+        // （"没存过"与"存的就是默认值"必须区分，否则默认值会被反复当成落库理由）
+        // 缩进两项都是 `Option`：`None` = 旧会话没存过这一列，此时保留正文现状、不覆盖内核默认
+        // （"没存过"与"存的就是默认值"必须区分，否则默认值会被反复当成落库理由）
+        if snapshot.tab_size.is_some() || snapshot.hard_tabs.is_some() {
+            let current = self.body.read(cx).indent();
+            let indent = editor_model::indent::IndentRules::new(
+                snapshot.tab_size.unwrap_or_else(|| current.tab_size()),
+                snapshot.hard_tabs.unwrap_or_else(|| current.hard_tabs()),
+            );
+            self.body.update(cx, |body, body_cx| body.set_indent(indent, body_cx));
+        }
         let text = snapshot.content.as_str();
         let fitted = snapshot.fitted(text.len());
 

@@ -120,18 +120,20 @@ N1–N4 已全落。**N5（用户入口切换）拆成四小刀前置 + 一刀�
 | N5-2 ✅ | **会话端口**（`crates/app/src/editor_ports/session.rs`）：旧三键 `text/sql/analysis` ↔ `DocSpec`、行 ↔ 快照、`WorkbenchSessions::{open,over,load_all,save}`；**结果集六列一律落「没存过」的形** | app 213 / 19 套（6 条单测）；反证两条（`f9557f77`） |
 | N5-3 ✅ | **失败回执回流**（`editor_exec_pump` 的 `Failure` / `failure_sink` / `report`）：执行失败原因的原文从 `Outcome::Error` 取出，由泵交付给宿主，`editor_install` 接到 `notification::notify_error` | `--test editor_exec_pump` 8 passed；app 214 / 19 套；反证一条（`0af9b26e`） |
 | N5-4a ✅ | **视图恢复 `EditorView::restore`**：文本 → 光标 → 选区（次序照旧），偏移 `fitted` 钳制，字节→行列走 `LineIndex`；`EditorBody::select_range` 补上公开选区入口 | ui 176 / 17 套（panel_view 18）；反证一条（`17a0d9c2`） |
-| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改 change sink） | **前置承载缺口 4 项未清零，暂不动**（见下） |
+| N5-4b-1 ✅ | **缩进承载**：`EditorBody` 持 `IndentRules`（构造时显式 `spaces_2()` + `set_tab_size`）、`set_indent` 是视图态与内核的唯一同步点、`restore` 按 `Option` 语义落值，`EditorView::set_indent/indent(cx)` 暴露给宿主 | ui 178 / 17 套（panel_view 20）；app 214 不回归；反证一条（恒覆盖 → 「没存过不得被重置」红）；**断言缺口**：内核宽度无读口，只钉到视图层交接 |
+| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改 change sink） | **前置承载缺口剩 3 项未清零，暂不动**（见下） |
 
-**N5-4b 的四个前置承载缺口（实证计数，不是估算）**：
+**N5-4b 的前置承载缺口（实证计数，剩三项）**：
 
 | # | 缺口 | 实测证据 | 补齐后要落的点 |
 |---|---|---|---|
 | 1 | 执行通道显示 / 切换 | `crates/editor/ui/src` 对 `ExecChannel` **零引用** | 面板会话视图显示通道 + 一条切换动作（新增动作会牵动 `ALL` ↔ `HANDLED` 闭合断言 17 → 18） |
 | 2 | schema 绑定 | ui 全目录唯一命中 `schema` 的是 `body/highlight.rs:121` 的 SQL 关键字字面串 | 会话视图 schema 位 + 设置入口；`SavedDoc.schema` 已有字段可直接落 |
-| 3 | 缩进宽度 / 制表符 | `editor_model::indent::IndentStyle` 有定义，`ui` / `runtime` / `app` 零引用 | 内核入口已就绪（`InputBaseState::set_tab_size`，`vendor/gpui-base/src/input/editor/indent.rs:510`），`EditorBody` 持 `IndentStyle` 后 `restore` 即可应用 |
-| 4 | 工具栏布局 | 新栈布局解码器未迁，`SavedDoc` 无该字段 | 会话字段 + 布局解码器（成本最高，可单列 M7） |
+| 3 | 工具栏布局 | 新栈布局解码器未迁，`SavedDoc` 无该字段 | 会话字段 + 布局解码器（成本最高，可单列 M7） |
 
-缺 1–3 而硬切 = 用户能立刻看到通道、schema、缩进三项消失（`build_plan` 的「一次到位」口径不允许静默降级），
+~~缩进宽度 / 制表符~~ 已由 N5-4b-1 补上（`EditorBody` 持 `IndentRules`，`set_indent` 调内核 `set_tab_size`）。
+
+缺 1–2 而硬切 = 用户能立刻看到通道、schema 两项消失（`build_plan` 的「一次到位」口径不允许静默降级），
 所以 N5-4b 卡在「先补承载再切 / 现在就切记退化 / 双栈并存」的取舍上，由用户拍板。
 **§E 判据同步改写**：原 `git grep -c 'editor::' crates/app/src` → 0 因用户冻结结果集**不再成立**——结果集两套键位段（`RESULT_GRID_CONTEXT` 18 条 / `RESULT_PANEL_CONTEXT` 13 条）
 的动作类型仍绑旧 `editor::commands`，判据改为「**除结果集键位段外归零**」，并在 `editor_keys.rs` 里用注释标出该两段的边界，配套一条脚本断言（统计排除该段后的 `editor::` 命中数 = 0）。
