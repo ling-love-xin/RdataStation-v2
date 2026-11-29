@@ -29,10 +29,9 @@ impl project::ui::ProjectUiNotifier for ViewNotifier {
 /// 现在草稿真相在编辑器实现里，工作台只经接缝读：未命名（`DocumentFace::untitled`）+
 /// 文本非空 = 需要看管的草稿。
 ///
-/// **过渡期双源**（刀 B-1a）：上屏面板还没换（刀 B-1b），所以编辑器实现里**还没有**任何
-/// 文档——只信接缝会让"有未保存草稿"静默变假（项目切换不再拦截）。因此：
-/// 接缝里**有文档**就只信接缝；接缝里空就退回旧 `EditorShared`。两条源互斥
-///（切换后旧服务不再新增文档），不存在混读；B-1b 落库后删掉 `legacy` 这一路。
+/// **接缝为唯一源**（刀 B-2b）：B-1a 的「接缝优先、旧 `EditorShared` 兜底」双源已删除——
+/// 旧服务不再产生新文档（面板已换新栈），那条兜底只会把切换前的历史状态带进判定。
+/// 网关未装（构造期首帧之前）或接缝里没有任何文档，草稿清单就为空，不另找第二份真相。
 ///
 /// 为什么持 `Shared` 而不是装配时取一次 `Rc<dyn EditorGateway>`：`build_host` 跑在
 /// 工作台构造期，此时 `rds-app` 还没把网关装进插座（装配顺序：工作台先建、应用后装）。
@@ -41,8 +40,6 @@ impl project::ui::ProjectUiNotifier for ViewNotifier {
 /// 口很窄：有路径的文档是真实文件，项目切换不该碰它们。
 struct EditorBridge {
     shared: Shared,
-    /// 过渡期旧文档源（刀 B-1b 后删除）
-    legacy: editor::shared::EditorShared,
     /// 宿主句柄（只有 `clear` 要它：关面板需要 Dock 与窗口）
     host: WeakEntity<WorkbenchView>,
 }
@@ -55,44 +52,30 @@ impl EditorBridge {
 
     /// 草稿清单（统一成字符串钥匙）：返回 `(草稿, 当前活动钥匙)`
     fn drafts(&self, cx: &App) -> (Vec<(String, String)>, Option<String>) {
-        drafts_from(self.gateway(), &self.legacy, cx)
+        drafts_from(self.gateway(), cx)
     }
 }
 
 /// 草稿清单的取值规则（独立成函数：`EditorBridge` 要 `WeakEntity` 宿主，测不了它本身）
 ///
-/// 规则：接缝里**有文档**就只认接缝（`None` 网关 / 空文档 → 退回旧源）。
+/// 规则：只认接缝。未命名（`DocumentFace::untitled`）+ 文本非空 = 要看管的草稿；
+/// 网关未装 / 接缝无文档 → 空清单（不退回旧服务）。
 fn drafts_from(
     gateway: Option<Rc<dyn EditorGateway>>,
-    legacy: &editor::shared::EditorShared,
     cx: &App,
 ) -> (Vec<(String, String)>, Option<String>) {
-    if let Some(gateway) = gateway {
-        let faces = gateway.documents();
-        if !faces.is_empty() {
-            let active = gateway.active().map(|key| key.as_str().to_string());
-            let drafts = faces
-                .into_iter()
-                .filter(|face| face.untitled)
-                .filter_map(|face| {
-                    let content = gateway.content(&face.key, cx)?;
-                    (!content.trim().is_empty())
-                        .then(|| (face.key.as_str().to_string(), content))
-                })
-                .collect();
-            return (drafts, active);
-        }
-    }
-    let active = legacy
-        .service()
-        .active_id()
-        .map(|id| id.as_str().to_string());
-    let drafts = legacy
-        .service()
-        .documents()
-        .iter()
-        .filter(|doc| doc.path().is_none() && !doc.content().trim().is_empty())
-        .map(|doc| (doc.id().as_str().to_string(), doc.content().to_string()))
+    let Some(gateway) = gateway else {
+        return (Vec::new(), None);
+    };
+    let faces = gateway.documents();
+    let active = gateway.active().map(|key| key.as_str().to_string());
+    let drafts = faces
+        .into_iter()
+        .filter(|face| face.untitled)
+        .filter_map(|face| {
+            let content = gateway.content(&face.key, cx)?;
+            (!content.trim().is_empty()).then(|| (face.key.as_str().to_string(), content))
+        })
         .collect();
     (drafts, active)
 }
@@ -135,7 +118,6 @@ impl project::ui::ProjectEditorBridge for EditorBridge {
 pub fn build_host(
     shared: &Shared,
     entity: WeakEntity<WorkbenchView>,
-    editor_service: editor::shared::EditorShared,
 ) -> project::ui::ProjectUiHost {
     let save_sort: Rc<dyn Fn(project::ui::ProjectSort, &mut App)> =
         Rc::new(|sort, cx| settings::SettingsService::set_project_sort_mode(sort.key(), cx));
@@ -173,7 +155,6 @@ pub fn build_host(
     )
     .with_editor(Rc::new(EditorBridge {
         shared: shared.clone(),
-        legacy: editor_service,
         host: entity,
     }))
     .with_sort_saver(save_sort)
@@ -636,45 +617,29 @@ mod tests {
         }
     }
 
-    /// 旧服务里放一份带内容的未命名草稿（过渡期兜底的样本）
-    fn legacy_with_draft() -> editor::shared::EditorShared {
-        let legacy = editor::shared::EditorShared::new();
-        legacy.open(editor::service::OpenRequest::untitled(
-            "select 1",
-            editor::model::EditorMode::Sql,
-        ));
-        legacy
-    }
-
-    /// 接缝还没装（刀 B-1b 之前是常态）：必须退回旧源，否则草稿拦截静默失效
+    /// 网关还没装（构造期首帧之前）：没有文档可言，草稿清单为空、不另找第二份真相
     #[gpui_kit::test]
-    fn drafts_fall_back_to_the_legacy_service_when_the_seam_is_empty(cx: &mut TestAppContext) {
+    fn no_gateway_means_no_drafts(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let legacy = legacy_with_draft();
-            let (drafts, active) = drafts_from(None, &legacy, cx);
-            assert_eq!(drafts.len(), 1, "旧源里那份未命名草稿必须被看见");
-            assert_eq!(drafts[0].1, "select 1");
-            assert!(active.is_some(), "活动文档也要跟着给（决定存哪一份）");
+            let (drafts, active) = drafts_from(None, cx);
+            assert!(drafts.is_empty(), "没有网关就没有草稿来源");
+            assert!(active.is_none(), "活动文档也取不到");
         });
     }
 
-    /// 接缝里已经有文档（切换后）：就只信接缝——旧源里残留的文档不再参与判定，
-    /// 否则「两套文档并存」会让拦截弹两次、存错一份。
+    /// 接缝里只有**有路径**的文档：那不是草稿（真实文件不该被项目切换拦），清单为空
     #[gpui_kit::test]
-    fn the_seam_wins_once_it_holds_documents(cx: &mut TestAppContext) {
+    fn documents_with_paths_are_not_drafts(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let legacy = legacy_with_draft();
             let seam = SeamGateway {
                 // 一份**有路径**的文档：有路径的不算草稿 → 清单应为空
                 faces: vec![face("D:/proj/a.sql", false)],
                 contents: Vec::new(),
                 active: Some("D:/proj/a.sql".to_string()),
             };
-            let (drafts, _) = drafts_from(Some(Rc::new(seam)), &legacy, cx);
-            assert!(
-                drafts.is_empty(),
-                "接缝有文档时不许再看旧源（旧源那份草稿必须被无视）"
-            );
+            let (drafts, active) = drafts_from(Some(Rc::new(seam)), cx);
+            assert!(drafts.is_empty(), "有路径的文档不是草稿");
+            assert_eq!(active.as_deref(), Some("D:/proj/a.sql"));
         });
     }
 
@@ -682,7 +647,6 @@ mod tests {
     #[gpui_kit::test]
     fn the_active_seam_query_is_what_gets_saved(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let empty = editor::shared::EditorShared::new();
             let seam = SeamGateway {
                 faces: vec![face("doc-1", true), face("doc-2", true), face("doc-3", true)],
                 contents: vec![
@@ -693,9 +657,24 @@ mod tests {
                 ],
                 active: Some("doc-2".to_string()),
             };
-            let (drafts, active) = drafts_from(Some(Rc::new(seam)), &empty, cx);
+            let (drafts, active) = drafts_from(Some(Rc::new(seam)), cx);
             assert_eq!(drafts.len(), 2, "空白未命名文档不该算草稿");
             assert_eq!(pick_draft(&drafts, active.as_deref()), "select 2;");
+        });
+    }
+
+    /// 接缝在、但一条文档都没有（文档全关）：草稿清单为空，也不回头读别的源
+    #[gpui_kit::test]
+    fn an_empty_seam_has_no_drafts(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let seam = SeamGateway {
+                faces: Vec::new(),
+                contents: Vec::new(),
+                active: None,
+            };
+            let (drafts, active) = drafts_from(Some(Rc::new(seam)), cx);
+            assert!(drafts.is_empty());
+            assert!(active.is_none());
         });
     }
 }

@@ -189,12 +189,8 @@ impl WorkbenchView {
             shared.project_ui.borrow_mut().picker.sort = sort;
         }
         // 项目视图宿主：注入状态句柄 / 重绘 / 编辑区桥 / 排序偏好 / 打开后刷新。
-        // 编辑区桥经 `Shared` 的接缝插座读编辑器文档，过渡期以旧 `EditorShared` 兜底（刀 B-1b 后删）。
-        let host = crate::components::project_host::build_host(
-            &shared,
-            cx.entity().downgrade(),
-            editor_service.clone(),
-        );
+        // 编辑区桥只经 `Shared` 的接缝插座读编辑器文档（刀 B-2b 起旧 `EditorShared` 一路已删）。
+        let host = crate::components::project_host::build_host(&shared, cx.entity().downgrade());
         // 对话框层挂载点在 `WorkbenchView::render`；`Root` 的 notify 不会传到子视图，
         // 因此把宿主重绘桥注入 `Shared`，供打开 / 关闭对话框的入口调用。
         {

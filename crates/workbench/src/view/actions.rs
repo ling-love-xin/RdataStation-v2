@@ -254,16 +254,19 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mut view = (*self.shared.scratchpad_file_info.borrow()).clone()?;
-        // 连接 ID → 展示名：在编辑器连接下拉里查（连接已删除时翻译不到，退化为「—」——
+        // 连接 ID → 展示名：在工作台的连接注册表里查（连接已删除时翻译不到，退化为「—」——
         // 裸 ID 无信息量）。纯内存查找，render 路径可读；与打开草稿预选连接
         // （`lifecycle.rs::scratchpad_preferred_connection`）同一份连接注册表。
+        // 刀 B-2b：原走旧 `EditorShared::connection_options()`（同一份列表的镜像），
+        // 改为直接读 `Shared::connections`，少一条跨 crate 依赖。
         if let Some(conn_id) = view.db_connection.clone() {
             view.db_connection = self
-                .editor_service
-                .connection_options()
-                .into_iter()
-                .find(|option| option.id == conn_id)
-                .map(|option| option.name);
+                .shared
+                .connections
+                .borrow()
+                .iter()
+                .find(|conn| conn.id == conn_id)
+                .map(|conn| conn.name.clone());
         }
         let shared = self.shared.clone();
         let close = move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, app: &mut App| {
