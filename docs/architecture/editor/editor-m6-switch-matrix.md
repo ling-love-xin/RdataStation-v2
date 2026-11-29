@@ -484,7 +484,7 @@ B-2 开工时按本表逐条销项。
 |---|---|---|---|---|---|
 | 1 | `editor_exec::attach`（`:112`） | `exec` | `view/host/exec/{scan,execute,connection}.rs`、`shared/exec.rs` | 否（执行已由 app `ExecPump` 承接） | 可退 |
 | 2 | `editor_env::attach`（`:115`） | `env` | `view/host/{env,notebook}.rs`、`shared/env_lsp.rs` | 否（且属非 SQL 模式，用户口径不做） | 可退 |
-| 3 | `editor_lsp::attach`（`:120`） | `lsp` | **`crates/workbench/src/view/status.rs:144/201/216`**、`view/actions.rs:296-360`、`view/host/*` | **是**（状态栏芯片 + 启停弹窗 + 回收泵） | **留到 F-5 重建**（换 `LspHub` 驱动） |
+| 3 | `editor_lsp::attach`（`:120`） | `lsp` | **`crates/workbench/src/view/status.rs:144/201/216`**、`view/actions.rs:296-360`、`view/host/*` | **是**（状态栏芯片 + 启停弹窗 + 回收泵） | **已执行退场（M7 F-5，口径 ①：本版如实不提供，见 §7.7）**——状态栏改为恒显示「本版未启用」，不摆启停 |
 | 4 | `editor_session::attach`（`:125`） | `sessions` | `view/host/session.rs`、`shared/session.rs` | 否（新栈会话走 `crates/app/src/editor_ports/session.rs`） | 可退 |
 | 5 | `editor_files::attach`（`:134`） | `save_path` | `view/host/ops.rs` | 否（B-2e 已切 `editor_file_dialogs`；另存为走 `gateway.save_as`） | 可退 |
 | 6 | `editor_connections::attach`（`:144`） | `connections` | `view/host/*`、`shared/meta.rs` | 否 | 可退 |
@@ -580,14 +580,16 @@ B-2 开工时按本表逐条销项。
 | `editor_completion::attach` 两行 | 删 | F-6c 之后补全端口无读者（新栈补全走 `CompletionPort`，不读旧槽） |
 | `WorkbenchView.editor_completion` 字段 + `use` | 删 | 同上；`HistoryView::new(window, cx)` 不依赖 `EditorShared` |
 | `WorkbenchView.editor_service` 字段 + 构造初始化 | 删 | 实测 `git grep 'editor_service' -- crates/workbench/src` 只剩 `lifecycle.rs:101` 的**局部变量**与 attach 实参（#3/#9/#10/#18 仍要它），**没有 `self.editor_service`**；字段留着只会持续报 `field never read` |
-| 旧 `EditorShared` 实例 | 由 `lsp` 字段的 `WorkbenchLsp{ editor }` 继续持有 | #3 的 LSP 端口挂在同一份共享态上，F-5 接完才退 |
+| 旧 `EditorShared` 实例 | #3 退场前由 `lsp` 字段的 `WorkbenchLsp{ editor }` 持有；**F-5 退 #3 后不再有字段持有它**，现场只剩局部变量 | #3 已退（§7.7）；`assemble` 的局部 `editor_service` 仍被 #9/#10/#18 三条 attach 需要，B-2 整段删时一起清 |
 
 **重导未同刀删**：`crates/workbench/src/services/mod.rs:34` 的 `pub use editor::ports::editor_completion;`
 仍存在（tests 与旧视图重导），归 B-2 整段删 ports 时一起清；本刀只退"注入与字段"，不退重导。
 
-**已知退化风险（未用测试核实）**：装配时 `spawn_lsp=false` 的路径下 `lsp=None` → 旧 `EditorShared`
-在 `assemble` 返回后即被 drop。B-2g 已把 13 条消费者退光，当前没有测试依赖"它活着"；但若后续有人
-从别处再要旧共享态，会得到"已 drop"而非编译错。F-5 接完后 `editor_lsp` 也应退场，届时该风险自然消失。
+**已知退化风险（已随 F-5 消失）**：F-6c 时 `spawn_lsp=false` 的路径下 `lsp=None` → 旧 `EditorShared`
+在 `assemble` 返回后即被 drop，属"没有测试依赖、但观感上像还活着"的隐患。**F-5 退 #3 后
+`WorkbenchLsp` 与 `lsp` 字段都不存在了**，这个"某条装配档位会让旧共享态提前 drop"的分叉也随之消失：
+现在真机与测试走同一条 `assemble`，`editor_service` 是纯局部变量、生命周期只覆盖装配期，
+#9/#10/#18 三条 attach 拿的是 `clone()` 后的 `Rc`。
 
 #### 7.6.6 仍未闭合的三处（不隐瞒）
 
@@ -599,3 +601,83 @@ B-2 开工时按本表逐条销项。
 3. **非活动文档不更新**：切走一秒内旧诊断仍在画面上（与旧实现一致），切换时不清空 —— 若将来要
    "切走即清"，在 `pump_diagnostics` 的非 SQL 分支里补 `set_diagnostics(vec![])` 即可（本刀刻意不做，
    避免切换时闪一次空画面）。
+
+### 7.7 语言服务退场（M7 F-5，口径 ①：本版如实不提供）
+
+#### 7.7.1 为什么不是"重建"，而是"如实不支持"
+
+原计划（§7.5.2 #3、台账"下一个任务"）是「`LspHub` 管理器驱动 + 状态栏换源，接完退 #3」——即把 Python
+语言服务（`.py` → `jedi-language-server`）重新拉起。取证后这条计划不成立，四条事实：
+
+1. **旧端口的唯一消费者已不在屏幕上**：`crates/editor/src/ports/editor_lsp.rs`（634 行）的 `LspPort` 实现
+   只被旧 `EditorHostPanel` 调用；该面板自刀 B-1b（`20df6513`）起不再上屏，工作台渲染的是新 `EditorView`。
+   所以对用户来说，这条 LSP **现在就已经是"关着的"**，不是"能用但没迁"。
+2. **新栈缺的是进程宿主，不是状态机**：`crates/editor/services/src/lsp/{mod,caps,client,framing,launch,positions}`
+   已有 `LspHub` 四态状态机、消息构造/解析、`launch` 计划与 UTF-16 位置换算，**没有**拉进程、写 stdin、
+   读线程、握手这一层（runtime 也只有 exec / notebook / output）。补齐约 300 行，且要新装配 + 接缝。
+3. **新面板没有 LSP 消费点**：SQL 模式的补全走 `services::sql::completion`（目录驱动），hover 没有 provider
+   接线，跳转定义 / 引用在接缝里没有口（§7.5 #14/#15 已退）。服务起来了，没有一处界面会用。
+4. **口径边界**：用户锁定「只有 SQL 模式需对齐 DBeaver」；按旧设计 D11，SQL 模式**不引** LSP。所以这条
+   服务唯一的可能落点是通用模式的 `.py` 文档，而通用模式本版不做。
+
+结论：完整重建的产出是"一个常驻子进程 + 一套无人调用的通道"，与"如实说明未启用"相比，前者是**假装支持**。
+用户拍板口径 ①：本版不提供，删端口，状态栏如实显示。
+
+#### 7.7.2 退 #3 的逐项处置
+
+| 项（改动前位置） | 处置 | 依据 |
+|---|---|---|
+| `services/mod.rs:44` `pub use editor::ports::editor_lsp;` | 删 | 该重导的全部读者都在工作台内，此后零引用（`git grep 'editor_lsp' crates/workbench` 仅剩注释） |
+| `lifecycle.rs:118-122` `let lsp = if spawn_lsp { Some(editor_lsp::attach(..)) }` | 删 | 端口没消费者；"按需启动"这套机制随之失去对象 |
+| `lifecycle.rs:98` `assemble(shared, spawn_lsp, cx)` 的 `spawn_lsp` 参数 | 删（两处调用点同改） | 端口已无，档位无意义；真机与测试回到同一条 `assemble`，`new_for_test` 不再需要"躲测试副作用"的注释 |
+| `view/mod.rs:171` `lsp: Option<Rc<WorkbenchLsp>>` | 删 | 现场唯一读者是状态栏与泵 |
+| `view/mod.rs:173` `lsp_reaper: Option<Task<()>>` + `:175` `last_lsp_epoch: u64` | 删 | 没有进程可回收、没有状态会变 |
+| `view/actions.rs:296-331` `spawn_lsp_reaper` / `sync_lsp_epoch` | 删 | 同上（1 s 空闲回收 + 状态版本轮询） |
+| `view/mod.rs:48` `use crate::services::editor_lsp::{LspBlock, WorkbenchLsp};` | 删 | 类型不再跨 crate 引用（见 7.7.3） |
+| `crates/editor/src/ports/editor_lsp.rs`（旧 crate 内） | **不动** | 属 M6b 整包删 `crates/editor/src`；本刀只断开工作台对它的依赖 |
+
+`EditorService` 的 **`editor_service` 局部变量仍保留**：`editor_insight::attach`（#9/#10）与
+`editor_table_keys::attach`（#18）还要它，三条属结果集域（用户口径「结果集不要动」）。
+
+#### 7.7.3 状态栏换源：恒显示「本版未启用」，判据留在本层
+
+| 决策 | 做法 | 理由 |
+|---|---|---|
+| 状态项是否保留 | **保留**（由「未接端口就不摆」改为**恒摆一项**） | 静默消失会让用户以为"这功能本来就没有"；保留一项 + 如实文案是"能力位存在、本版未启用"的最短表达 |
+| 类型归属 | 在 `view/status.rs` **自持** `LspBlock`（`Manual` / `StartFailed(String)` / `Crashed(String)` / `NotAvailable`） | 门禁 ②「工作台不得 import 编辑器 crate」；`editor_model::contract::lsp::LspStatus` 跨不过这条线。状态栏要的只是"哪个原因配哪个图标 / 前缀"的纯展示判据 |
+| 判据是否精简 | **保留五档**（就绪 / 启动中 / 已停止 / 启动失败 / 崩溃 / 本版未启用） | 这块文案口径先冻结，将来接驱动时不用从零重写；`ui_contract` 逐档断言（含新增 `NotAvailable` 一条） |
+| 启停控件 | **删**（浮层不再有「启动 / 停止」） | 没有驱动就没有可启停的对象；摆两个永远 disabled 的按钮是假入口 |
+| 浮层内容 | 状态行 + 两句原因：Python 服务尚未接入本版；SQL 模式不用外部语言服务、诊断走本地判据 | 用户点开时能当场看懂"为什么没有"，不必去翻文档 |
+
+#### 7.7.4 将来接回的条件（写死，免得下次又从零论证）
+
+接回 Python 语言服务的前提是三件**同时**成立，缺一件就还是"服务起了没人用"：
+
+1. 新面板出现 LSP 消费点（补全 / hover / 跳转定义任一）——例如通用模式编辑器或 `.py` 文档被重新纳入范围；
+2. 接缝出现对应口（按 §7.6 的口径：**只递"触发"，不递协议类型**，如 `hover_at(offset)` 返回已渲染文本，
+   或让 app 侧网关持有 LSP 会话、工作台只发坐标）；
+3. runtime 补进程宿主（拉进程 / stdin 写 / stdout 读线程 / `initialize` 握手 / 退出回收），复用时直接
+   `services::lsp::LspHub` 现成的四态机与 `framing`。
+
+#### 7.7.5 同刀修掉的两条既有断言债（不隐瞒）
+
+`crates/workbench/tests/ui_contract.rs` 有两条测试在 B-2 各刀之后**一直是红的**，原因是各刀只跑
+`--lib`（264 套件），integration 目标 `ui_contract` 没进那一轮的全量口径：
+
+1. `shared_fields_are_whitelisted`：`Shared` 已多出 `doc_command_slot` / `doc_meta` / `editor_gateway` /
+   `stale_publish_dialog` 四字段（B-2f / B-1b 主刀 / B-2 系列各刀新增），白名单没跟。
+   本刀补齐，并按该测试自己要求的「判定归属」写进 `docs/architecture/layout/panels-modules.md` §3
+   （四条均为**宿主级插口，不跨模块**）。
+2. `view_layer_has_no_raw_size_literals`：`view/lifecycle.rs:863` 的 `.w(px(420.0))`（关闭文档对话框）。
+   本刀改为 `workbench_shell::ui::DIALOG_CLOSE_DOC_WIDTH`（26.25 rem）；因 `Dialog::w` 只吃 `Pixels`，
+   调用侧写 `px(ui::DIALOG_CLOSE_DOC_WIDTH * ui::BASE_FONT_SIZE)`——`px(` 后跟标识符，不触发该测试
+   只拦「`px(` 后直接跟数字」的判据。
+
+流程补一条：**改到 `crates/workbench/**` 时必须跑 `--test ui_contract`**，不能只跑 `--lib`。
+
+#### 7.7.6 实测（M7 F-5）
+
+`-p rds-workbench --test ui_contract` **10 passed**；`-p rds-workbench --lib` **264 passed**（0 warning）；
+`-p rds-workbench --test scratchpad_editor_entry` 1；`--test a11y_roles` 4；
+`-p rds-app --test editor_gateway` **49 passed**；`tools/editor-gates.ps1` → 8/8 PASS，扫描 .rs **174**。
+
