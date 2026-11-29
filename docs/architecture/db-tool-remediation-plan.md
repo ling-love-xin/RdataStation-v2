@@ -17,7 +17,7 @@
 | 连接审计 | ⚠️ 语句级策略事件已落 `audit.sql` | 三开关无独立消费；无连接级事件 |
 | 驱动执行（四个 native） | ⚠️ 能查、能写、能开事务 | 取消假、事务串、单连接串行、无流式原语 |
 | 取数（首屏/续取/上限） | ⚠️ 能出数 | 事后截断、SQL 改写续取、类型族丢 |
-| 导航（对象树/懒加载/内省） | ✅ 读路径成熟 | 对象写全缺（`Rename/Drop/Truncate` 预留未注册） |
+| 导航（对象树/懒加载/内省） | ✅ 读路径成熟 | 对象写：Drop/Truncate 已注册（B6 staged）、Rename 已注册菜单入口（`c38d0bca`）；仍缺导入 / 二次确认增强 |
 | 属性（列/索引/约束/DDL） | ✅ 4 驱动 provider | 运行时能力位未接（只有静态规则） |
 | 数据导入 | ❌ | 只有导出 |
 | 驱动管理（安装/更新/回滚） | ⚠️ `install_driver` 占位 | 依赖插件安装通道 |
@@ -168,7 +168,7 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 
 | 刀 | 内容 | 前置 | 规模 |
 |---|---|---|---|
-| **D1** | 对象写：`Rename/Drop/Truncate` 从预留位注册为动作（`nav/capability.rs:37-40`），加二次确认 + 影响行数预估 + 撤销窗口 | 权限模型（谁能写）+ 审计（C6） | L |
+| **D1** | 对象写：`Rename` **已落地**（`c38d0bca`：菜单项 + `NavOp::Rename` 表/视图能力位，与 `F2` 共用 `begin_object_rename`）；`Drop/Truncate` 走 B6 staged。仍欠：二次确认文案统一 + 影响行数预估 + 撤销窗口 | 权限模型（谁能写）+ 审计（C6） | L（余项）/ S（已落部分） |
 | **D2** | 数据导入（CSV/Excel → 表）：列映射、类型推断、批量 insert、失败行隔离 | B4（类型保真） | L |
 | **D3** | 导航运行时能力位：`nav/capability.rs:5-8` 的"运行时实测位"经 `MetadataService` 桥接 `supports_*` | 无 | M |
 
@@ -237,6 +237,7 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | A4（2 刀） | `pool_status()` 不再说谎（PG `try_lock`、MySQL pool metrics）；删死配置 `pool_size` | `pool_status_truth` 2 |
 | A6 | 缓存键含 schema、写后失效、事务内不读缓存；顺带修 A1 遗留的 `ping()` 死锁 | `rds-engine --lib` 359 |
 | A7 `a2d6abc1` | 族回退透到 UI：`driver_truth_rows(configured, actual)`（actual 未知 / 意图已兑现 → 空；回退 → 「实际驱动」+「驱动回退 · 由 {actual} 替代 {configured}」）+ `insert_driver_truth` 插在「驱动」行后；`load_properties` 摘出两个 id，provider 与 fallback 共用一处 | `rds-database --lib` 323（+5） |
+| D1（部分）`c38d0bca` | 重命名进右键菜单：`NavActionId::RenameObject`（`nav.rename-object`，Manage order 0，applies=表/视图，`destructive=false`）+ `family_ops` 给表/视图 `NavOp::Rename`（序列/例程/触发器各家不一致，不给位）+ `begin_object_rename` 与 `F2` 共用 | `rds-database --lib` 325（+2）/ `rds-workbench` 269；反向（去视图 Rename 位 → 1 红） |
 | B1 | `fetch.rs`：`LimitImpl`/`CancelMode`/`Transport`/`Control`/`FetchCaps`/`FetchLimits`/`FetchOp`/`Applied`/`PageSink`；能力表按 `driver_id` 静态索引 | `rds-driver --lib` 112 |
 | B2 | `Database::execute_paged` 默认实现（一次取完、恰好推一页） | `execute_paged_default_tests` 4 |
 | B4（6 刀） | 原语保真：SQLite 形状判类型、时间/BLOB 口径归一、`i128` 统计、DuckDB 两遍转换、MySQL DECIMAL/UBIGINT/BINARY、PG `timetz`/`money`/`bit` | `sqlite_mixed_column_fidelity` 4 / `value_fidelity` 8 / `type_fidelity_matrix` 5 / `type_fidelity_remote` 8 |
