@@ -1063,9 +1063,10 @@ async fn reap_tunnels_forever(pool: connection::chain::TunnelPool) {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let stats = pool.reap_idle(now, TUNNEL_IDLE_SECS);
-        if stats.forwards > 0 || stats.sessions > 0 {
+        if stats.forwards > 0 || stats.proxies > 0 || stats.sessions > 0 {
             connection::chain::TunnelAuditEvent::Reaped {
                 forwards: stats.forwards,
+                proxies: stats.proxies,
                 sessions: stats.sessions,
             }
             .emit();
