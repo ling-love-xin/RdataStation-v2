@@ -16,6 +16,10 @@
 //! schema/table_keys）已迁至 `rds-editor::ports`（不再依赖 `workbench::panels::Shared`，
 //! 只依赖 `editor::host::{EditorHost, FederatedSourcePort}`）。此处 `pub use` 重导保持
 //! `crate::services::*` 路径不变，本 crate 内既有引用点（view / resource_host 等）零改动。
+//!
+//! 收口（2026-11-30，刀 B-2e）：`result_service` 重导与 `rds_workbench::ResultService` 对外导出
+//! 已删——两者都没有消费者（结果集侧在工作台内另有落库通道）。其余重导仍被
+//! `view/lifecycle.rs::assemble` 的端口注入段使用，按 M7 能力重建顺序逐批退场。
 
 pub use connection_dialog::services::connection_service;
 pub use connection_dialog::services::data_source_service;
@@ -58,7 +62,6 @@ pub mod project_session;
 pub mod query_export;
 pub mod query_history;
 pub use analytics_resource::jobs as resource_jobs;
-pub use editor::ports::result_service;
 pub mod scratchpad_meta;
 pub use connection_dialog::services::secret_integration;
 /// 源行展开的列举通道（worker 线程 + 结果队列 + UI 泵；见模块头）

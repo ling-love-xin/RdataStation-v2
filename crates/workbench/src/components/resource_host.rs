@@ -219,7 +219,9 @@ impl ResourceHostBackend for WorkbenchResourceBackend {
     }
 
     fn pick_path(&self) -> Option<PathBuf> {
-        crate::services::editor_files::pick_open_path()
+        // 与「打开编辑器文件 / 另存为」同一处工作台自有实现：B-2 之后旧 `editor_files`
+        // 端口已无渲染消费方，同一个对话框不该留两条来源。
+        crate::services::editor_file_dialogs::pick_open_path()
     }
 
     /// 详情「来源连接」只摆名字（索引里存的是 `conn_…` 的 id）。
