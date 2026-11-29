@@ -19,6 +19,7 @@ pub mod indent;
 pub mod lang;
 pub mod limits;
 pub mod meta;
+pub mod readonly;
 pub mod recovery;
 pub mod result;
 pub mod session;

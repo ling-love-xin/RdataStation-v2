@@ -52,11 +52,12 @@ M5 接线才暴露。所以把"公开面"钉成一份清单 + 一组编译级断
 | `contract/lsp.rs`(288) | 语言服务边界 | `LspPosition`、`ServerCaps`、`LspStatus`、`LspSession`、`CompletionKind`/`CompletionItem`/`CompletionList`、`HoverInfo`、`Signature`/`SignatureHelp`、`DefinitionTarget`、`trait LspService` | 位置一律 0 基；服务端不持文档内容（客户端每次交当前文本）；`Off` 时返回"没有能力"而非 `Err` |
 | `contract/svc.rs`(228) | 宿主能力端口 | `ConnectionInfo`/`ConnectionPort`、`TableInfo`/`ColumnInfo`/`MetadataPort`、`FilePort`、`EnvInfo`/`EnvPort`、`KernelInfo`/`KernelPort`、`HistoryEntry`/`HistoryPort`（**M7 F-8a 起 5 方法**：`recent`/`record` + `page`/`remove`/`clear`）、`ProjectPort` | 渲染路径只读方法不落盘；路径用 `String`（不在 model 里解析 `Path`） |
 | `history.rs`(242) | 历史列表项的形状与文案（**M7 F-8a 新增**） | `HistoryItem`（14 字段）+ `meta()`（第二行唯一拼接口）、`HistoryQuery`（三条件 + `with_keyword`/`is_empty`）、`preview_text`/`duration_text`/`rows_text`/`source_text`/`driver_text`/`sources_text`/`thousands`、`revision()`/`bump()`（进程内 `AtomicU64`） | 文案字段在 model 定型、UI 不再拼串；关键词 trim 空 = "没填"；版本号跟着历史文件（全局一份、多宿主共享），不跟着某个面板 |
+| `readonly.rs`(134) | 文档只读锁判据（**M7-1a 新增**） | `LockCause{Project,TooLarge,ViewOnly,Connection}` + `text()`、`ReadOnly`（四维快照 + `NONE` / `from_tier` / `with_project` / `with_view_only` / `with_connection`）、`locked` / `can_edit` / `first` / `status_text` | **四维独立**：项目锁不折进文档只读位（折进去就分不清"是项目锁"还是"这份本来就只能看"，解锁后无法如实还原）；只报第一条，**项目优先**（用户能自己解开的那条）；超大文件的原因交给状态栏档位段，徽标只写"只读" |
 
 ## 4 校验方式
 
 ```powershell
-cargo test -p rds-editor-model -j 1 -- --test-threads=1   # 189 passed / 0 failed，各套合计 0.14s
+cargo test -p rds-editor-model -j 1 -- --test-threads=1   # 245 passed / 0 failed，各套合计 0.2s
 pwsh -NoProfile -File tools/editor-gates.ps1              # 8/8 PASS
 ```
 

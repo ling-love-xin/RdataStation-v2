@@ -17,6 +17,7 @@ use rds_editor_model::ids::{CommandId, ConnRef, DocumentId};
 use rds_editor_model::lang::quick_open::{rank_candidates, Candidate, Query};
 use rds_editor_model::lang::LspPolicy;
 use rds_editor_model::limits::{FileTier, HUGE_FILE_BYTES, LARGE_FILE_BYTES};
+use rds_editor_model::readonly::{LockCause, ReadOnly};
 use rds_editor_model::result::{CellValue, Column, Outcome, ResultKind, TableData};
 use rds_editor_model::session::{BackendKind, ExecTarget, Presentation, RunSpec, SessionBind};
 use rds_editor_model::spec::preset::{by_key, ALL, ANALYSIS, GENERAL, SQL};
@@ -214,6 +215,19 @@ fn lsp_off_is_a_real_policy_not_a_missing_value() {
     assert!(!LspPolicy::Off.is_on());
     assert!(!LspPolicy::Off.autostarts(), "关掉的策略不会自己拉进程");
     assert!(LspPolicy::Off.launch().is_none());
+}
+
+#[test]
+fn readonly_surface_is_frozen() {
+    // 四维是宿主 ↔ 面板的交接物：折成一维就分不清"哪条锁着"，项目解锁后也无法如实还原
+    let locked = ReadOnly::from_tier(FileTier::Huge).with_project(true);
+    assert!(!locked.can_edit());
+    assert!(locked.locked());
+    assert_eq!(locked.first(), Some(LockCause::Project), "项目锁先说");
+    assert_eq!(locked.status_text(), Some("只读 · 项目只读模式"));
+
+    assert!(ReadOnly::NONE.can_edit(), "四维全放行才可编辑");
+    assert_eq!(ReadOnly::NONE.status_text(), None, "可编辑时不摆徽标");
 }
 
 #[test]
