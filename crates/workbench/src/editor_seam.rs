@@ -71,6 +71,18 @@ impl DocPreset {
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|preset| preset.key() == key)
     }
+
+    /// 另存为对话框的默认文件名（未命名文档没有路径，只能给一个）。
+    ///
+    /// 值与编辑器 `Preset::default_file_name` 同（`未命名.sql` / `未命名.rdsnote` /
+    /// `未命名.txt`）：宿主侧要弹系统对话框，而对话框在弹之前就需要这个名字。
+    pub fn default_file_name(self) -> &'static str {
+        match self {
+            Self::Sql => "未命名.sql",
+            Self::Analysis => "未命名.rdsnote",
+            Self::Text => "未命名.txt",
+        }
+    }
 }
 
 /// 一份文档在 tab 条 / 状态栏上需要的全部信息（只读快照）。
@@ -88,6 +100,10 @@ pub struct DocumentFace {
     pub untitled: bool,
     /// 绑定连接（状态栏 / 「打开」复用判据）；`None` = 跟随当前活动连接
     pub connection: Option<String>,
+    /// 落点绝对路径（未命名文档为 `None`）。
+    ///
+    /// 为什么面上要有：另存为要拿"当前路径"定默认目录 / 文件名；工作台不读编辑器文档字段。
+    pub path: Option<String>,
     pub dirty: bool,
     pub read_only: bool,
 }
@@ -341,6 +357,28 @@ pub fn gateway(slot: &GatewaySlot) -> Option<Rc<dyn EditorGateway>> {
     slot.borrow().clone()
 }
 
+/// 文档命令口：面板把「宿主类」文档命令（`doc.open` / `doc.save-as` / `doc.save` /
+/// `panel.close`）交上来时，**由工作台落地**——它们要弹系统文件对话框、要判「当前是哪份
+/// 文档」、要走未保存三态确认，这些判断都只属于工作台。
+///
+/// 为什么用"命令标签字符串"而不是动作类型：动作类型（`editor_ui::commands::*`）只在上游
+/// 声明，工作台不许 import 编辑器 crate（门禁 ② 之三）。标签是 `HostCommand` 里本来就有的
+/// 那一份字符串，两边都认，传字符串既不破门禁也不用再造一套映射。
+pub type DocCommandPort = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+
+/// 文档命令口的插座（工作台在装配期放实现，`rds-app` 的命令出口按需取用）。
+pub type DocCommandSlot = Rc<RefCell<Option<DocCommandPort>>>;
+
+/// 空插座。
+pub fn doc_slot() -> DocCommandSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取文档命令口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn doc_commands(slot: &DocCommandSlot) -> Option<DocCommandPort> {
+    slot.borrow().clone()
+}
+
 /// 文档元数据检查器：绝对路径 + 当前项目根（`None` = 项目外）→ 属性面板要画的分组
 /// （空 vec = 这份文件没有文档级元数据）。
 ///
@@ -580,6 +618,7 @@ mod tests {
             preset: DocPreset::Sql,
             untitled: false,
             connection: None,
+            path: None,
             dirty: false,
             read_only: false,
         }

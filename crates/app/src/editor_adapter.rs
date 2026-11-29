@@ -54,6 +54,13 @@ fn file_title(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// 是不是分析笔记文件（`.rdsnote`，大小写不敏感——Windows 上用户常写成 `.RDSNote`）
+fn is_notebook(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rdsnote"))
+}
+
 /// 打开请求：三种来源（导航查询 / 文件 / 新建预设）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenRequest {
@@ -608,11 +615,18 @@ impl EditorAdapter {
             });
         }
         let content = self.ports.file.read(&path).map_err(OpenError::File)?;
-        let registry = LangRegistry::new();
-        let spec = registry
-            .by_path(&path)
-            .map(|profile| DocSpec::single(profile.id))
-            .unwrap_or_else(|| DocSpec::single(editor_model::lang::registry::PLAIN));
+        // 分析笔记（`.rdsnote`）正文是「会话 + 单元序列」的 JSON：必须按单元序列打开
+        // （与 `Preset::ANALYSIS` 同口径，`DocSpec::cells`）。按扩展名高亮表打开会退化成
+        // "一份文本"，笔记模式（单元列表 / 每单元执行）整个不生效。
+        let spec = if is_notebook(&path) {
+            editor_model::spec::preset::ANALYSIS.spec
+        } else {
+            let registry = LangRegistry::new();
+            registry
+                .by_path(&path)
+                .map(|profile| DocSpec::single(profile.id))
+                .unwrap_or_else(|| DocSpec::single(editor_model::lang::registry::PLAIN))
+        };
         // 打开时就带连接的文档（草稿带绑定 / 发起方判定）：绑成「连这条库 + 结果进底部 dock」。
         // 不带连接 = 只读 / 编辑，不出现执行控件（`SessionBind::readonly()` 的既定语义）。
         let bind = match conn {

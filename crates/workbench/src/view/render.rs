@@ -323,28 +323,12 @@ impl Render for WorkbenchView {
                     });
                 }
             })
-            // A10：关闭当前编辑器文档（键位绑在编辑器面板的 `editor` context 上，
-            // 但在这里执行：面板不在自己的 `update` 里，Dock 移除它时才不会重入）。
-            .on_action({
-                let entity = cx.entity();
-                move |_: &editor::commands::CloseDocument, window, cx| {
-                    entity.update(cx, |this, cx| this.close_active_editor(window, cx));
-                }
-            })
-            // A9：另存为 / 打开文件——同样在这里执行（系统文件对话框是宿主依赖，
-            // 且另存为要落到“当前是哪份文档”上）。
-            .on_action({
-                let entity = cx.entity();
-                move |_: &editor::commands::SaveDocumentAs, window, cx| {
-                    entity.update(cx, |this, cx| this.save_active_editor_as(window, cx));
-                }
-            })
-            .on_action({
-                let entity = cx.entity();
-                move |_: &editor::commands::OpenDocument, window, cx| {
-                    entity.update(cx, |this, cx| this.open_file_via_dialog(window, cx));
-                }
-            })
+            // A9/A10：关闭 / 另存为 / 打开文件三条**不再在这里监**。
+            //
+            // 它们绑定在面板根的 `editor` context 上，只有焦点在编辑器内才命中；动作到达面板后
+            // 走 `handle(tag)` → 宿主命令出口 → `Shared::doc_commands`（工作台装配期注入的
+            // 文档命令口）回到本视图。动作类型（`editor_ui::commands::*`）只在上游声明，
+            // 工作台不 import 编辑器 crate（门禁 ② 之三），两边只用命令标签对齐。
             .child(self.render_title_bar(window, cx))
             .child(middle)
             .child(self.render_status_bar(window, cx));

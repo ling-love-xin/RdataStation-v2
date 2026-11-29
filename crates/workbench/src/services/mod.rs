@@ -32,6 +32,8 @@ pub use editor::ports::editor_connections;
 pub use editor::ports::editor_env;
 pub use editor::ports::editor_exec;
 pub use editor::ports::editor_files;
+/// 编辑器文档的系统文件对话框（打开 / 另存为）——工作台自有实现，B-2 删旧 crate 后仍可用
+pub mod editor_file_dialogs;
 pub use editor::ports::editor_history;
 pub use editor::ports::editor_insight;
 pub use editor::ports::editor_kernels;

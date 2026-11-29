@@ -54,13 +54,16 @@ pub fn install(shared: &Shared) -> Result<(), String> {
         gateway.result_store(),
     )));
     gateway.attach_pump(Rc::clone(&pump));
-    // 失败回流（N5-3）：结果槽里的错误卡由结果区自己画；这里再弹一次全局通知，与旧
-    // `EditorHostEvent::ExecutionFailed` 的可见性对齐（右上角红条 + 通知中心留档）。
-    // sink 在该帧的 `cx` 上跑，装配时不需要窗口；非 SQL 通道（进程后端）复用同一标题，
-    // 与旧事件一致——旧面板发 `ExecutionFailed` 时也不区分模式。
-    pump.borrow_mut().set_failure_sink(Rc::new(|failures, cx| {
+    // 文档命令口（刀 B-1b）：面板的宿主类命令（`doc.save` / `doc.save-as` / `doc.open` /
+    // `panel.close`）在本网关只转交，落点在工作台（文件对话框 / 活动文档 / 未保存确认）。
+    // 递插座而不是回调：工作台在首帧装配（`init_workspace`）里才注入，共用一个槽才能后装先见。
+    gateway.attach_doc_commands(shared.doc_command_slot.clone());
+    // 失败回流（N5-3）：结果槽里的错误卡由结果区自己画。**全局红条只由工作台订阅弹**
+    // （`EditorSignal::ExecutionFailed` → `notification::notify_error`）：刀 B-1b 之后
+    // 工作台已接管编辑区，这里再弹一次就是同一次失败两条红条。sink 只留日志（诊断用）。
+    pump.borrow_mut().set_failure_sink(Rc::new(|failures, _cx| {
         for failure in failures {
-            notification::notify_error("SQL 执行失败", Some(failure.reason.as_str()), cx);
+            tracing::warn!("执行失败：{}", failure.reason);
         }
     }));
     shared.install_editor_gateway(gateway);

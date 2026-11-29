@@ -41,17 +41,23 @@ macro_rules! row {
 const EDITOR: &str = "editor";
 
 fn rows() -> Vec<Row> {
+    // 文档级：绑新栈（`editor` context 由 `editor_ui` 的面板根元素声明，
+    // 动作类型必须与面板 `on_action` 的类型同源，否则键能绑上、事件落不下来）。
+    use editor_ui::commands::{
+        CloseDocument, ExecuteAll, ExecuteSql, FormatDocument, FunctionManual, NextBookmark,
+        OpenDocument, PrevBookmark, SaveDocument, SaveDocumentAs, SignatureHelp, ToggleBookmark,
+        ToggleComment, TriggerCompletion,
+    };
+    // 结果集：仍绑旧 crate 的动作（结果集模块按用户口径本轮**不动**，
+    // 网格 / 面板两个 context 与它的动作随结果集切片一起搬；见 switch-matrix §F）。
     use editor::commands::{
-        CloseDocument, CommitResultChanges, CopyColumnNames, CopyGridSelection,
-        CopyRowValuesFromAbove, CopyRowValuesFromBelow, CycleResultPresentation, DeleteResultRow,
-        DuplicateResultRow, EnterCellEdit, ExecuteAll, ExecuteSql, FetchAllData, FetchNextSegment,
-        FocusRowJump, FormatDocument, FunctionManual, GotoColumn, HideCurrentColumn,
-        InsertResultRow, NextBookmark, OpenDocument, OpenFilterSettings, PrevBookmark,
-        RejectPendingChanges, SaveDocument, SaveDocumentAs, SelectCurrentColumn, SelectCurrentRow,
-        ShowHiddenColumns, SignatureHelp, SwitchFilterFocus, ToggleBookmark, ToggleBrowserPanel,
-        ToggleComment, ToggleGroupPanel, TogglePanels, ToggleReferencePanel, ToggleStatsPanel,
-        ToggleValuePanel, TriggerCompletion, UndoResultEdit, RedoResultEdit,
-        RESULT_GRID_CONTEXT, RESULT_PANEL_CONTEXT,
+        CommitResultChanges, CopyColumnNames, CopyGridSelection, CopyRowValuesFromAbove,
+        CopyRowValuesFromBelow, CycleResultPresentation, DeleteResultRow, DuplicateResultRow,
+        EnterCellEdit, FetchAllData, FetchNextSegment, FocusRowJump, GotoColumn, HideCurrentColumn,
+        InsertResultRow, OpenFilterSettings, RejectPendingChanges, SelectCurrentColumn,
+        SelectCurrentRow, ShowHiddenColumns, SwitchFilterFocus, ToggleBrowserPanel, ToggleGroupPanel,
+        TogglePanels, ToggleReferencePanel, ToggleStatsPanel, ToggleValuePanel, UndoResultEdit,
+        RedoResultEdit, RESULT_GRID_CONTEXT, RESULT_PANEL_CONTEXT,
     };
 
     vec![

@@ -134,7 +134,17 @@ impl WorkbenchView {
     ) {
         tracing::info!(action = ?action, keep_open, "【探针】execute_quick_open_action：命令面板执行一条动作");
         match action {
-            Action::NewDocument(mode) => self.new_editor_document(mode, window, cx),
+            Action::NewDocument(mode) => {
+                // 旧三档模式 → 接缝三档形态（B-2 时命令清单随 `quick_open` 一起搬进工作台）
+                let preset = match mode {
+                    editor::model::EditorMode::Sql => crate::editor_seam::DocPreset::Sql,
+                    editor::model::EditorMode::Analysis => {
+                        crate::editor_seam::DocPreset::Analysis
+                    }
+                    editor::model::EditorMode::General => crate::editor_seam::DocPreset::Text,
+                };
+                self.new_editor_document(preset, window, cx)
+            }
             Action::ShowProperties(request) => {
                 // 与导航搜索结果同一去向：中央 Dock 属性 tab（请求已带全定位信息）。
                 self.shared.show_properties(*request, window, cx);

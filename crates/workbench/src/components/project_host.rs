@@ -630,6 +630,7 @@ mod tests {
             preset: crate::editor_seam::DocPreset::Sql,
             untitled,
             connection: None,
+            path: None,
             dirty: true,
             read_only: false,
         }

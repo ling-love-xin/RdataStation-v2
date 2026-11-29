@@ -4,7 +4,6 @@
 //! 私有方法提为 `pub(super)` 供 `view` 子模块互相调用。
 
 use super::*;
-use workbench_shell::model::DocumentId;
 /// 启动期取锁结果（与 `Shared` 解耦：先算结果，再装配共享状态）。
 ///
 /// 启动装配顺序是「解析会话 → 取锁 → 按最终作用域载连接 → 装配 `Shared`」，
@@ -325,8 +324,11 @@ impl WorkbenchView {
         self._insight_rules_watcher = Some(insight::RulesWatcher::spawn());
     }
 
-    /// 【草稿箱 → 编辑器】已开的编辑面板（供窗口级用例断言「请求消费后真的有一份文档进了中央 Dock」）。
-    pub fn editor_panels_for_test(&self) -> Vec<Entity<editor::view::host::EditorHostPanel>> {
+    /// 【草稿箱 → 编辑器】已挂进中央 Dock 的文档钥匙（供窗口级用例断言「请求消费后真的有一份文档进了中央 Dock」）。
+    ///
+    /// 返回钥匙而不是面板实体：刀 B-1b 后工作台不再持有编辑器类型，面板本体在 app 侧网关；
+    /// 要读文档事实（标题 / 路径 / 脏）走 `Shared::editor_gateway().documents()`。
+    pub fn editor_panels_for_test(&self) -> Vec<crate::editor_seam::DocKey> {
         self.editor_hosts.clone()
     }
 
@@ -362,34 +364,22 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         tracing::info!(path = %path.display(), read_only, "【探针】open_in_editor_with 进入：在编辑器打开文件");
-        let mode = editor::mode::resolve_mode(&path, None);
-        let outcome = if !read_only {
-            editor::persist::open_file(&self.editor_service, &path, mode)
-        } else {
-            editor::persist::open_file_read_only(&self.editor_service, &path, mode)
-        }
-        .map_err(|error| error.to_string())?;
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return Err("编辑器未装配（接缝插座为空）".to_string());
+        };
         // M5 Phase C-2：草稿带连接绑定（`file_meta`）时，打开即预选。
-        // 只对**新建**文档生效——同路径已打开走的是“只激活”，不覆盖用户手动改过的连接。
-        if !outcome.is_activated() {
-            if let Some(conn_id) = self.scratchpad_preferred_connection(&path) {
-                self.editor_service
-                    .update(|service| service.set_connection(outcome.id(), Some(conn_id)));
-            }
-        }
-        self.show_document(outcome.id().clone(), window, cx);
+        // 只对**新建**文档生效——同路径已打开走的是“只激活”，适配器不重绑（不覆盖用户手动改过的连接）。
+        let conn = self.scratchpad_preferred_connection(&path);
+        let opened = gateway
+            .open_file(path.as_path(), read_only, conn.as_deref(), window, cx)
+            .map_err(|reason| format!("打开文件失败：{reason}"))?;
+        self.show_document(opened.key.clone(), window, cx);
         // M5 Phase C：命中跳行——打开（或激活）后把光标/选区落到目标行。
-        // `show_document` 已把面板接到界面上；新建 / 复用的面板都在这份列表里。
+        // 行列换算与滚动在内核（`EditorView::reveal`），接缝只带 line / column。
         if let Some(target) = reveal {
-            if let Some(panel) = self
-                .editor_hosts
-                .iter()
-                .find(|panel| panel.read(cx).document() == outcome.id())
-                .cloned()
-            {
-                panel.update(cx, |panel, cx| {
-                    panel.reveal_search_target(target.line, target.span, window, cx)
-                });
+            let column = target.span.map(|(start, _)| start).unwrap_or(0);
+            if let Err(reason) = gateway.reveal(&opened.key, target.line as usize, column, window, cx) {
+                tracing::warn!("跳行失败：{reason}");
             }
         }
         Ok(())
@@ -405,11 +395,14 @@ impl WorkbenchView {
         let meta = runtime.block_on(store.file_meta(&relative)).ok()?;
         let conn_id = meta.preferred_connection()?;
         // 已被删除的连接不预选：它不在下拉里，绑上去只会让执行报错。
+        // 判据取自导航连接快照（旧 `EditorShared::connection_options()` 是同一份列表的镜像，
+        // 刀 B-1b 后不再读旧服务）。
         let known = self
-            .editor_service
-            .connection_options()
+            .shared
+            .connections
+            .borrow()
             .iter()
-            .any(|option| option.id == conn_id);
+            .any(|item| item.id.as_str() == conn_id);
         known.then(|| conn_id.to_string())
     }
 
@@ -426,9 +419,6 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use editor::model::EditorMode;
-        use editor::service::OpenRequest;
-
         // 请求带了连接就把导航的当前连接也切过去（与点该连接同口径）
         if let Some(conn_id) = request.conn_id.as_deref() {
             let idx = self
@@ -443,176 +433,115 @@ impl WorkbenchView {
             }
         }
 
-        let sql = request.sql.trim().to_string();
-        let target = self.reusable_query_document(request.conn_id.as_deref(), &sql);
-        let document = match target {
-            Some(id) => {
-                if !sql.is_empty() {
-                    let merged = self
-                        .editor_service
-                        .service()
-                        .find(&id)
-                        .map(|doc| crate::panels::append_sql(doc.content(), &sql))
-                        .unwrap_or_else(|| sql.clone());
-                    self.editor_service
-                        .update(|service| service.set_content(&id, merged));
-                }
-                id
-            }
-            None => {
-                let mut open = OpenRequest::untitled(&sql, EditorMode::Sql);
-                if let Some(conn_id) = request.conn_id.clone() {
-                    open = open.with_connection(conn_id);
-                }
-                self.editor_service.open(open).id().clone()
-            }
+        let Some(gateway) = self.shared.editor_gateway() else {
+            self.shared
+                .say_error("编辑器未装配（接缝插座为空）".to_string(), cx);
+            return;
         };
-
-        self.show_document(document.clone(), window, cx);
-        // 面板的内容可能落后于服务层（复用文档时刚追加过）：从文档重载一次再执行
-        if let Some(panel) = self.editor_panel(&document, cx) {
-            panel.update(cx, |panel, cx| {
-                panel.reload_from_document(window, cx);
-                if request.run {
-                    panel.run_all(cx);
-                }
-            });
+        // 复用规则（未命名 + 内容空 + 同一绑定才复用）与不变式（带 SQL 追加不覆盖）都在
+        // 适配器 `open_query` 里，工作台不重复判一遍——两套判据迟早会分叉。
+        let sql = request.sql.trim();
+        match gateway.open_query(sql, request.run, request.conn_id.as_deref(), window, cx) {
+            Ok(key) => self.show_document(key, window, cx),
+            Err(reason) => self
+                .shared
+                .say_error(format!("打开查询失败：{reason}"), cx),
         }
-    }
-
-    /// 可复用的查询文档：未命名 + 内容空 + 同一绑定的 SQL 文档（只复用这一种）
-    pub(super) fn reusable_query_document(
-        &self,
-        conn_id: Option<&str>,
-        sql: &str,
-    ) -> Option<DocumentId> {
-        // 带 SQL 的请求总是新建：它有自己的内容要放，不该往别人正在写的草稿里塞
-        if !sql.is_empty() {
-            return None;
-        }
-        self.editor_service
-            .service()
-            .documents()
-            .iter()
-            .find(|doc| {
-                doc.path().is_none()
-                    && doc.mode() == editor::model::EditorMode::Sql
-                    && doc.content().trim().is_empty()
-                    && doc.connection() == conn_id
-            })
-            .map(|doc| doc.id().clone())
-    }
-
-    /// 某文档对应的编辑器面板（没有面板则 `None`）
-    pub(super) fn editor_panel(
-        &self,
-        document: &DocumentId,
-        cx: &App,
-    ) -> Option<Entity<editor::view::host::EditorHostPanel>> {
-        self.editor_hosts
-            .iter()
-            .find(|panel| panel.read(cx).document() == document)
-            .cloned()
     }
 
     /// 关闭所有**未命名**文档（M1 项目切换的「未保存草稿」拦截用：内容已另存或用户选择丢弃）
     ///
     /// 只关未命名的：有路径的文档是真实文件，项目切换不该把它们关掉。
+    /// 走到这里时脏状态已被上游处理过（已保存 / 用户选了丢弃），所以用 `discard` 直接收，
+    /// 不再问一遍——项目切换不该弹两次确认。
     pub fn close_untitled_editor_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let untitled: Vec<DocumentId> = self
-            .editor_service
-            .service()
-            .documents()
-            .iter()
-            .filter(|doc| doc.path().is_none())
-            .map(|doc| doc.id().clone())
-            .collect();
-        let Some(area) = self.area.clone() else {
+        let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
-        for id in untitled {
-            if let Some(panel) = self.editor_panel(&id, cx) {
-                editor::view::host::close_document_now(&area, panel, window, cx);
-            } else {
-                // 没有面板（已不在 Dock 上）：直接让服务层收尾，不留孤儿文档
-                let _ = self.editor_service.update(|service| service.close(&id));
+        let untitled: Vec<crate::editor_seam::DocKey> = gateway
+            .documents()
+            .into_iter()
+            .filter(|face| face.untitled)
+            .map(|face| face.key)
+            .collect();
+        for key in untitled {
+            if let Err(reason) = gateway.discard(&key, window, cx) {
+                // 没有面板（已不在 Dock 上）/ 数据层不收：记日志，不打断项目切换
+                tracing::warn!("关闭未命名文档失败 {key:?}：{reason}");
             }
+            self.editor_hosts.retain(|mounted| mounted != &key);
         }
     }
 
     /// 把一份已存在于 `EditorService` 的文档接到界面上（建面板 / 复用已有面板）
     pub fn show_document(
         &mut self,
-        document: DocumentId,
+        document: crate::editor_seam::DocKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 已关闭的面板不参与复用（面板被 Dock 移除 = 文档已关，两者一一对应）
-        self.editor_hosts
-            .retain(|panel| !panel.read(cx).is_closed());
+        use crate::editor_seam::{DocKey, EditorSignal};
 
-        // 已有面板：不重建——**切换到它**（`TabGroup::select_tab`），否则用户看到的
-        // 是“点了打开却没反应”：面板就在隔壁标签里，但不在前台。
-        let existing = self
-            .editor_hosts
-            .iter()
-            .find(|panel| panel.read(cx).document() == &document)
-            .cloned();
-        if let Some(panel) = existing {
-            panel.update(cx, |panel, cx| panel.focus_self(window, cx));
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return;
+        };
+        // 已关闭的不参与复用（Dock 摘除 = 文档已关，两者一一对应）
+        let live: Vec<DocKey> = gateway
+            .documents()
+            .into_iter()
+            .map(|face| face.key)
+            .collect();
+        self.editor_hosts.retain(|key| live.iter().any(|mounted| mounted == key));
+
+        let Some(area) = self.area.clone() else {
+            return;
+        };
+        // `mount` 是幂等 + 置前：没有就挂、有就切前台，工作台不需要自己判"挂过没有"
+        if let Err(reason) = gateway.mount(&document, &area, window, cx) {
+            self.shared
+                .say_error(format!("打开文档失败：{reason}"), cx);
             return;
         }
+        if self.editor_hosts.iter().any(|mounted| mounted == &document) {
+            return; // 已在册：订阅早已建好，`mount` 也已经把它切到前台
+        }
+        self.editor_hosts.push(document.clone());
 
-        // 走到这里有两种情形，做同一件事（建面板）：
-        // - 新文档（`Opened`）；
-        // - 文档已在服务层但没有面板（`Activated`，例如将来由 Quick Open 直接开的文档）：
-        //   补一个面板指向同一文档——内容只有一份（全在 `EditorService` 里），不会分身。
-        let service = self.editor_service.clone();
-        let panel =
-            cx.new(|cx| editor::view::host::EditorHostPanel::new(service, document, window, cx));
-        self.editor_hosts.push(panel.clone());
         // 状态变化 → 宿主重绘 → 全局状态栏活动文档上下文段刷新
         // （内容 / 连接 / Schema / 通道 / 事务 / 执行 / 消息都会发 StatusChanged）
-        let _status_sub = cx.subscribe_in(
-            &panel,
-            window,
-            |this, _panel, event: &editor::view::host::EditorHostEvent, _window, cx| {
-                match event {
-                    editor::view::host::EditorHostEvent::StatusChanged => {
-                        cx.notify();
-                    }
-                    editor::view::host::EditorHostEvent::FederatedChannelActivated => {
-                        // 首切联邦：把共用那份数据对象面板展开一次，让「有哪些源可用」
-                        // 直接出现在右边；用户关掉之后不再抢回来。
-                        if !this.federated_entry_expanded {
-                            this.federated_entry_expanded = true;
-                            this.shared.open_right_panel(
-                                crate::view::RightPanel::DataObjects,
-                                cx,
-                            );
+        //
+        // **一份文档只订一次**：重复订阅会让同一次失败弹两条通知。
+        // 上游三条事件由网关折成接缝信号（`EditorSignal`），工作台只认语义不认编辑器类型。
+        if let Some(seat) = gateway.signals(&document, cx) {
+            let sub = cx.subscribe_in(
+                &seat,
+                window,
+                |this, _seat, signal: &EditorSignal, _window, cx| {
+                    match signal {
+                        EditorSignal::StatusChanged(_) => cx.notify(),
+                        EditorSignal::FederatedChannelActivated(_) => {
+                            // 首切联邦：把共用那份数据对象面板展开一次，让「有哪些源可用」
+                            // 直接出现在右边；用户关掉之后不再抢回来。
+                            if !this.federated_entry_expanded {
+                                this.federated_entry_expanded = true;
+                                this.shared.open_right_panel(
+                                    crate::view::RightPanel::DataObjects,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
+                        EditorSignal::ExecutionFailed { reason, .. } => {
+                            // 执行失败 → 弹全局错误通知（Error 类型，不自动消失）。
+                            // 这是**唯一**一处弹：网关里的旧 `failure_sink` 已改成只写日志，
+                            // 否则同一次失败会弹两条。
+                            notification::notify_error("SQL 执行失败", Some(reason.as_str()), cx);
+                            cx.notify();
+                        }
                     }
-                    editor::view::host::EditorHostEvent::ExecutionFailed(reason) => {
-                        // 执行失败 → 弹全局错误通知（Error 类型，不自动消失）。
-                        notification::notify_error("SQL 执行失败", Some(reason.as_str()), cx);
-                        cx.notify();
-                    }
-                }
-            },
-        );
-        self._editor_status_subs.push(_status_sub);
-
-        if let Some(area) = self.area.clone() {
-            // 工程债（用户点名「tab 显示 editor 而非文件名」）：面板必须带 presentation
-            // handle 注册——`add_panel_view(panel_handle(..))` 而非裸 `add_panel(Entity)`。
-            // 裸注册时 Dock 取不到 `tab_name`（标题回退成 `panel_name()` "editor"）与
-            // `title_suffix`（脏点 / 自绘 ✕），见 gpui-kit `panel_title` 的回退分支。
-            panel.update(cx, |panel, _cx| panel.set_area(area.downgrade()));
-            let handle = panel_handle(panel);
-            area.update(cx, |area, cx| {
-                area.add_panel_view(handle, DockPlacement::Center, None, window, cx);
-            });
+                },
+            );
+            self._editor_status_subs.push(sub);
         }
     }
 
@@ -624,63 +553,44 @@ impl WorkbenchView {
     ///
     /// 调用时机：`init_workspace` 的 `cx.defer_in`（读库是 I/O，不在构造与渲染里做）。
     pub fn restore_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(sessions) = self.editor_service.load_all_sessions() else {
+        let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
-        if sessions.is_empty() {
+        // 启动时那份空的未命名文档（构造里开的）——恢复成功后收掉，免得每启动一次多一个空标签。
+        // 判据只认"未命名"：内容空不空是编辑器语义，接缝不提供、宿主也不该判。
+        let blank = gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.untitled)
+            .map(|face| face.key);
+
+        // 顺序由实现方按库的倒序取反给出（最早编辑的先开），工作台只按序挂 tab
+        let keys = match gateway.restore_sessions(window, cx) {
+            Ok(keys) => keys,
+            Err(reason) => {
+                tracing::warn!("会话恢复未执行：{reason}");
+                return;
+            }
+        };
+        // 没有任何会话可恢复：保留启动那份空白文档。否则下面「收掉空标签」会把编辑区收成
+        // 空的——首次启动（会话库为空）本该看到一份空白 SQL，而不是一块什么都没有的区域。
+        if keys.is_empty() {
             return;
         }
-
-        // 启动时那份空的未命名文档（在 `new` 里开的）——恢复成功后收掉
-        let blank = self
-            .editor_service
-            .service()
-            .documents()
-            .iter()
-            .find(|doc| doc.path().is_none() && doc.content().trim().is_empty())
-            .map(|doc| doc.id().clone());
-
-        // 全局库按最近更新倒序（DESC）；反转成"最早编辑的先开"，
-        // 让最近编辑的文档最后 open 并成为活动标签（与 VSCode 重启后的直觉一致）
-        for session in sessions.into_iter().rev() {
-            let Some(path) = session.path.clone() else {
-                continue;
-            };
-            if path.is_empty() {
-                continue;
+        for key in keys {
+            self.show_document(key, window, cx);
+        }
+        // 收掉空标签：恢复出来的文档都没覆盖它时，它还是那份未命名空文档
+        if let Some(blank) = blank
+            && gateway
+                .documents()
+                .into_iter()
+                .any(|face| face.key == blank && face.untitled)
+        {
+            if let Err(reason) = gateway.discard(&blank, window, cx) {
+                tracing::warn!("收掉启动空标签失败：{reason}");
             }
-
-            let outcome = self.editor_service.open(editor::service::OpenRequest::file(
-                std::path::PathBuf::from(path),
-                session.content.clone(),
-                session.mode,
-            ));
-            let document = outcome.id().clone();
-            self.show_document(document.clone(), window, cx);
-
-            let restored = self
-                .editor_hosts
-                .iter()
-                .find(|panel| panel.read(cx).document() == &document)
-                .cloned();
-            if let Some(panel) = restored {
-                panel.update(cx, |panel, cx| panel.restore_session(&session, window, cx));
-            }
-
-            // 收掉空标签（走标准关闭路径：面板移除 → `on_removed` → 文档从服务层关掉）
-            if let Some(blank) = blank.clone()
-                && blank != document
-                && let Some(area) = self.area.clone()
-            {
-                let blank_panel = self
-                    .editor_hosts
-                    .iter()
-                    .find(|panel| panel.read(cx).document() == &blank)
-                    .cloned();
-                if let Some(panel) = blank_panel {
-                    editor::view::host::close_document_in_dock(&area, panel, window, cx);
-                }
-            }
+            self.editor_hosts.retain(|mounted| mounted != &blank);
         }
     }
 
@@ -693,11 +603,14 @@ impl WorkbenchView {
     /// 只存会话、**不问用户**：这里是兜底而不是拦截（拦截在「关单个文档」那条路上，
     /// 有完整的三态确认）。存失败不阻断退出——绝不能因为写库失败把人关在窗口里。
     pub fn save_all_editor_sessions(&mut self, cx: &mut Context<Self>) {
-        // 先清掉已关掉的面板（与 `close_active_editor` 同一收尾），免得对尸体调保存
-        self.editor_hosts
-            .retain(|panel| !panel.read(cx).is_closed());
-        let panels = self.editor_hosts.clone();
-        editor::view::host::save_sessions_for(&panels, cx);
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return;
+        };
+        // 存哪些（空文档 / 未命名 / 默认布局跳过）是编辑器语义，判据在实现方
+        match gateway.save_sessions(cx) {
+            Ok(saved) => tracing::info!("退出前落会话 {saved} 条"),
+            Err(reason) => tracing::warn!("退出前落会话未成功：{reason}"),
+        }
     }
 
     /// 关闭当前编辑器文档（`Ctrl+W`）
@@ -707,21 +620,14 @@ impl WorkbenchView {
     /// 从面板自己的 `update` 里发起就是重入。宿主不在那个 `update` 中，可以安全地做。
     /// 脏文档由 [`Self::close_editor_document`] 弹三态确认（保存 / 不保存 / 取消）。
     pub fn close_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_hosts
-            .retain(|panel| !panel.read(cx).is_closed());
-        let Some(id) = self.editor_service.service().active_id().cloned() else {
+        let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
-        tracing::info!(doc = %id, "【探针】close_active_editor 进入：关闭当前编辑器文档（Ctrl+W）");
-        let Some(panel) = self
-            .editor_hosts
-            .iter()
-            .find(|panel| panel.read(cx).document() == &id)
-            .cloned()
-        else {
+        let Some(key) = gateway.active() else {
             return;
         };
-        self.close_editor_document(panel, window, cx);
+        tracing::info!(doc = key.as_str(), "【探针】close_active_editor 进入：关闭当前编辑器文档（Ctrl+W）");
+        self.close_editor_document(key, window, cx);
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -729,50 +635,164 @@ impl WorkbenchView {
     //
     // 这几件事只能宿主做：① 让 Dock 移除面板（面板自己发起是重入）；② 弹对话框（要
     // `Root` 与对话框层，宿主 render 已挂）；③ 弹系统文件对话框（`rfd` 是宿主依赖）。
-    // 编辑器侧只提供纯判定（`mode::plan_switch`）、文案（`mode::ConfirmKind`）与
-    // 对话框渲染（`editor::view::dialogs`）。
+    // 编辑器侧的判定（脏不脏、要不要另存为）由接缝给出；流程编排归这里。
     // ══════════════════════════════════════════════════════════════════
 
     /// 关闭一份编辑器文档：干净的直接关，脏的先问（保存 / 不保存 / 取消）
-    ///
-    /// 流程本身在编辑器侧（`editor::view::host::request_close_document`）——“先保存再关”、
-    /// “未命名先另存为”、“写盘失败二次确认”都是编辑器语义；宿主只提供两样东西：
-    /// 能让 Dock 移除面板的入口、以及系统文件对话框（以路径选择端口注入）。
     pub fn close_editor_document(
         &mut self,
-        panel: Entity<editor::view::host::EditorHostPanel>,
+        key: crate::editor_seam::DocKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(area) = self.area.clone() else {
+        let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
-        editor::view::host::request_close_document(&area, panel, window, cx);
+        let Some(face) = gateway.documents().into_iter().find(|face| face.key == key) else {
+            return;
+        };
+        // 干净：直接摘；脏：三态确认（取消什么都不做——小改动常来自误触关闭）
+        if !face.dirty {
+            self.discard_document(&key, window, cx);
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        open_close_confirm(face.title, key, weak, window, cx);
+    }
+
+    /// 关掉一份文档（**不再问脏**）：调用方已就未保存改动拿到用户选择。
+    ///
+    /// 只应有两条调用路径：文档本来就干净、用户在关闭确认里选了「不保存」/ 已保存成功。
+    fn discard_document(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return;
+        };
+        if let Err(reason) = gateway.discard(key, window, cx) {
+            self.shared
+                .say_error(format!("关闭文档失败：{reason}"), cx);
+        }
+        self.editor_hosts.retain(|mounted| mounted != key);
+    }
+
+    /// 「保存」分支：先写盘（未命名先另存为），成功才关。
+    ///
+    /// 三条结局分开处理（照旧实现的判据，不合并）：
+    /// - 写盘成功 → 关；
+    /// - 未命名 / 用户取消另存为 → **不关**（没有路径就没有"已经保存"这回事）；
+    /// - 写盘失败 → 状态栏留原因，**不关**（脏文档不许当干净关掉，真实状态不粉饰）。
+    fn save_then_close(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return;
+        };
+        let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+            return;
+        };
+        if face.untitled {
+            // 未命名：没有路径可写，先选一个（用户取消就不关）
+            if !self.offer_save_as(key, cx) {
+                return;
+            }
+        } else if let Err(reason) = gateway.save(key, cx) {
+            self.shared.say_error(format!("保存失败：{reason}"), cx);
+            return;
+        }
+        self.discard_document(key, window, cx);
+    }
+
+    /// 保存当前文档（`Ctrl+S`）：有路径就写回原处，未命名先走另存为。
+    ///
+    /// 为什么落在宿主：`doc.save` 是面板的宿主类命令（面板不认路径 / 不弹对话框），
+    /// 而"当前是哪份文档"只由宿主的活动指针回答。
+    pub fn save_active_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return;
+        };
+        let Some(key) = gateway.active() else {
+            return;
+        };
+        let Some(face) = gateway.documents().into_iter().find(|face| face.key == key) else {
+            return;
+        };
+        if face.untitled {
+            // 没有落点：另存为（用户取消就什么也不做，保持脏态）
+            let _ = self.offer_save_as(&key, cx);
+            return;
+        }
+        match gateway.save(&key, cx) {
+            Ok(path) => self.shared.say(format!("已保存 {}", path.display()), cx),
+            Err(reason) => self
+                .shared
+                .say_error(format!("保存失败：{reason}"), cx),
+        }
     }
 
     /// 另存为当前文档（`Ctrl+Shift+S`）：系统文件对话框 → 写盘 → 标题跟随
     ///
-    /// 未接入面板时在状态栏留原因，不静默。
+    /// 失败 / 未接入时在状态栏留原因，不静默。
     pub fn save_active_editor_as(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_hosts
-            .retain(|panel| !panel.read(cx).is_closed());
-        let Some(id) = self.editor_service.service().active_id().cloned() else {
+        let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
-        let Some(panel) = self
-            .editor_hosts
-            .iter()
-            .find(|panel| panel.read(cx).document() == &id)
-            .cloned()
+        let Some(key) = gateway.active() else {
+            return;
+        };
+        let _ = self.offer_save_as(&key, cx);
+    }
+
+    /// 另存为的「选路径 + 写盘」核心；返回是否真的写了盘（`false` = 用户取消 / 失败）。
+    ///
+    /// 默认目录：未命名文档落**当前项目草稿箱根**（2026-11-25 用户口径：草稿箱 = 我正在做的事，
+    /// 未命名 SQL 落进去即入草稿箱管理面）；有路径的文档仍回自己所在目录。
+    fn offer_save_as(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return false;
+        };
+        let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+            return false;
+        };
+        let current = face
+            .path
+            .as_deref()
+            .map(std::path::PathBuf::from);
+        let default_name = face.preset.default_file_name();
+        let shared = self.shared.clone();
+        let default_dir = move || {
+            shared
+                .project_root()
+                .map(|root| root.join(scratchpad::MODULE_DIR_NAME))
+                .filter(|dir| dir.is_dir())
+        };
+        let Some(path) =
+            crate::services::editor_file_dialogs::pick_save_path(current.as_deref(), default_name, &default_dir)
         else {
-            return;
+            return false;
         };
-        editor::view::host::request_save_as(&panel, cx);
+        match gateway.save_as(key, &path, cx) {
+            Ok(()) => true,
+            Err(reason) => {
+                self.shared.say_error(format!("另存为失败：{reason}"), cx);
+                false
+            }
+        }
     }
 
     /// 新建一份未命名文档（Quick Open 的「新建查询 / 新建笔记 / 新建文件」）
     ///
-    /// 三档模式走**同一条路**：开文档 → 建面板（`show_document`）；标题由服务层的未命名
+    /// 三档形态走**同一条路**：开文档 → 挂面板（`show_document`）；标题由编辑器侧的未命名
     /// 编号保证不重名（`未命名-1` / `未命名-2`…）。
     ///
     /// **新建查询会带上当前选中的连接**（原型 §1.2 入口语义“SQL 模式并绑定该连接”）：
@@ -780,19 +800,25 @@ impl WorkbenchView {
     /// 没选连接时保持未绑定（执行跟随当前活动连接）。
     pub fn new_editor_document(
         &mut self,
-        mode: editor::model::EditorMode,
+        preset: crate::editor_seam::DocPreset,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::info!(mode = ?mode, "【探针】new_editor_document 进入：新建未命名文档");
-        let mut request = editor::service::OpenRequest::untitled("", mode);
-        if mode == editor::model::EditorMode::Sql
-            && let Some(id) = self.selected_connection_id()
-        {
-            request = request.with_connection(id);
+        tracing::info!(preset = ?preset, "【探针】new_editor_document 进入：新建未命名文档");
+        let Some(gateway) = self.shared.editor_gateway() else {
+            self.shared
+                .say_error("编辑器未装配（接缝插座为空）".to_string(), cx);
+            return;
+        };
+        let conn = (preset == crate::editor_seam::DocPreset::Sql)
+            .then(|| self.selected_connection_id())
+            .flatten();
+        match gateway.open_untitled(preset, conn.as_deref(), window, cx) {
+            Ok(key) => self.show_document(key, window, cx),
+            Err(reason) => self
+                .shared
+                .say_error(format!("新建文档失败：{reason}"), cx),
         }
-        let outcome = self.editor_service.open(request);
-        self.show_document(outcome.id().clone(), window, cx);
     }
 
     /// 导航里当前选中的连接 id（Quick Open 选中 / 导航树点击都会置位）
@@ -807,10 +833,10 @@ impl WorkbenchView {
 
     /// 「打开文件」（`Ctrl+O`）：系统文件对话框 → 在编辑器中打开
     ///
-    /// 已在编辑器里打开过的路径**只激活、不重读**（去重规则在 `editor::persist::open_file`）。
-    /// 这条入口在宿主侧：它要开**新文档**（建面板），不是某份文档上的动作。
+    /// 已在编辑器里打开过的路径**只激活、不重读**（去重规则在适配器 `open_file`）。
+    /// 这条入口在宿主侧：它要开**新文档**（挂面板），不是某份文档上的动作。
     pub fn open_file_via_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = crate::services::editor_files::pick_open_path() else {
+        let Some(path) = crate::services::editor_file_dialogs::pick_open_path() else {
             return;
         };
         tracing::info!(path = %path.display(), "【探针】open_file_via_dialog：系统文件对话框已选定路径（Ctrl+O）");
@@ -830,6 +856,73 @@ impl WorkbenchView {
     pub fn refresh_project_picker(&mut self, cx: &mut Context<Self>) {
         project::ui::refresh_picker(self.project_host(), cx);
     }
+}
+
+/// 关闭前确认（保存 / 不保存 / 取消）——宿主级对话框。
+///
+/// 为什么对话框由工作台渲染而不在编辑器里：`Root` 与对话框层挂在工作台 render 上，
+/// 编辑器 crate 看不到那一层；工作台只负责"收集选择"，落地（写盘 / 摘面板）走
+/// [`WorkbenchView::save_then_close`] / [`WorkbenchView::discard_document`] 两条入口。
+fn open_close_confirm(
+    title: String,
+    key: crate::editor_seam::DocKey,
+    weak: gpui_kit::WeakEntity<WorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::WindowExt as _;
+
+    let summary = format!("「{title}」有未保存的修改。");
+
+    window.open_dialog(cx, move |dialog, _window, _cx| {
+        let cancel = Button::new("close-doc-cancel")
+            .label("取消")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        let discard = Button::new("close-doc-discard")
+            .label("不保存")
+            .on_click({
+                let key = key.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let key = key.clone();
+                        let _ = view.update(cx, |this, cx| this.discard_document(&key, window, cx));
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        let save = Button::new("close-doc-save")
+            .label("保存")
+            .with_variant(ButtonVariant::Primary)
+            .on_click({
+                let key = key.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let key = key.clone();
+                        let _ =
+                            view.update(cx, |this, cx| this.save_then_close(&key, window, cx));
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        dialog
+            .title("关闭文档")
+            .w(px(420.0))
+            .child(crate::components::dialog_helpers::standard_dialog_body(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(summary.clone()),
+            ))
+            .footer(DialogFooter::new().child(cancel).child(discard).child(save))
+    });
 }
 
 #[cfg(test)]

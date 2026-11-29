@@ -354,6 +354,9 @@ pub struct Shared {
     /// `crate::editor_seam::EditorGateway`，不 import 任何 editor crate。
     /// `None` = 未装配（中央内容区显示空态，动作静默丢弃）。
     pub editor_gateway: crate::editor_seam::GatewaySlot,
+    /// 文档命令口（宿主类文档命令的落地处）：工作台在装配期放入（要 `cx.entity()`），
+    /// `rds-app` 的编辑器命令出口按标签取用。`None` = 未装配（这类命令静默丢弃）。
+    pub doc_command_slot: crate::editor_seam::DocCommandSlot,
     /// 文档元数据检查器（属性面板扩组的读取器）：由 `rds-app` 装配期放入，
     /// 工作台只当"路径 → 分组"的一段读取器；`None` = 未装配（属性面板只画文件系统那几行）。
     pub doc_meta: crate::editor_seam::MetaInspectorSlot,
@@ -544,6 +547,7 @@ impl Shared {
             project_ui: Rc::new(RefCell::new(Default::default())),
             editor_bridge: Rc::new(RefCell::new(None)),
             editor_gateway: crate::editor_seam::slot(),
+            doc_command_slot: crate::editor_seam::doc_slot(),
             doc_meta: crate::editor_seam::meta_slot(),
             mock_panel: Rc::new(RefCell::new(None)),
             pending_temp_cleanup: Rc::new(Cell::new(false)),
@@ -753,6 +757,16 @@ impl Shared {
     /// 取编辑器接缝实现（未装配时为 `None`，调用方须按空态处理）。
     pub fn editor_gateway(&self) -> Option<Rc<dyn crate::editor_seam::EditorGateway>> {
         crate::editor_seam::gateway(&self.editor_gateway)
+    }
+
+    /// 装配期放入文档命令口（`WorkbenchView` 在首帧装配时调用一次；重复安装 = 替换）。
+    pub fn install_doc_commands(&self, port: crate::editor_seam::DocCommandPort) {
+        *self.doc_command_slot.borrow_mut() = Some(port);
+    }
+
+    /// 取文档命令口（未装配时为 `None`：这类命令静默丢弃，不假装做完）。
+    pub fn doc_commands(&self) -> Option<crate::editor_seam::DocCommandPort> {
+        crate::editor_seam::doc_commands(&self.doc_command_slot)
     }
 
     /// 装配期放入文档元数据检查器（`rds-app` 调用；重复安装 = 替换）。

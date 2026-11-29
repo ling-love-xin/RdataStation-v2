@@ -399,9 +399,43 @@ fn a_file_can_be_opened_read_only_and_says_so(cx: &mut TestAppContext) {
     );
 }
 
+/// 打开文件时的形态（`DocPreset`）按路径判定：`.sql` → SQL 档、`.rdsnote` → 分析笔记、
+/// 其余 → 通用文本。
+///
+/// 工作台只看得见这个快照位（新建 / 复用 / 三态确认都按它判），所以"判档对不对"必须在这里钉住；
+/// 尤其 `.rdsnote`：按扩展名高亮表打开会退化成"一份文本"，笔记模式整个不生效。
 #[gpui_kit::test]
-fn reopening_the_same_file_reports_activation_and_keeps_one_document(cx: &mut TestAppContext) {
+fn an_opened_file_reports_the_preset_its_path_implies(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[
+        ("D:/proj/a.sql", "select 1;"),
+        ("D:/proj/note.rdsnote", "{}"),
+        ("D:/proj/run.py", "print(1)"),
+    ]));
+    let (gateway, cx) = boot_with_file(cx, exec, file);
+
+    for (path, expected) in [
+        ("D:/proj/a.sql", DocPreset::Sql),
+        ("D:/proj/note.rdsnote", DocPreset::Analysis),
+        ("D:/proj/run.py", DocPreset::Text),
+    ] {
+        let key = cx.update(|window, cx| {
+            gateway
+                .open_file(std::path::Path::new(path), false, None, window, cx)
+                .expect("打开文件")
+                .key
+        });
+        let face = gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.key == key)
+            .expect("文件应在文档清单里");
+        assert_eq!(face.preset, expected, "{path} 的形态");
+    }
+}
+
+#[gpui_kit::test]
+fn reopening_the_same_file_reports_activation_and_keeps_one_document(cx: &mut TestAppContext) {    let exec = Arc::new(FakeExec::default());
     let (gateway, cx) = boot(cx, exec);
     let path = std::path::Path::new("D:/proj/a.sql");
 
@@ -992,6 +1026,56 @@ fn last_submitted(exec: &Arc<FakeExec>) -> ExecRequest {
         .last()
         .cloned()
         .expect("应当提交过一条")
+}
+
+// ---------- 刀 B-1b：宿主类文档命令都交到工作台的文档命令口 ----------
+
+/// 四条文档命令（打开 / 保存 / 另存为 / 关闭）**都不在本网关落地**，只按标签转交工作台。
+///
+/// 为什么钉这条：面板把 `doc.*` / `panel.close` 当宿主命令交出来，而落点（系统文件对话框、
+/// 「当前是哪份文档」、未保存三态确认）全在工作台。工作台不许 import 编辑器动作类型
+/// （门禁 ② 之三），两边只能靠标签对齐——这张表就是那个契约的可执行版本。
+/// 未装口时必须记成"未接线"（`Ran::Unrouted`），不能假装做完。
+#[gpui_kit::test]
+fn host_document_commands_are_handed_to_the_workbench_port(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    // ① 口未装：命令被吞成"未接线"，绝不误当执行命令提交
+    press(&gateway, &key, "doc.save", cx);
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "文档命令不该提交 SQL 执行"
+    );
+
+    // ② 装口后：四条逐条按标签转交，且执行通道依旧干净
+    let seen: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_in = Rc::clone(&seen);
+    let port: workbench::editor_seam::DocCommandPort = Rc::new(
+        move |tag: &'static str, _window: &mut Window, _cx: &mut gpui_kit::App| {
+            seen_in.borrow_mut().push(tag);
+        },
+    );
+    gateway.attach_doc_commands(Rc::new(RefCell::new(Some(port))));
+
+    for tag in ["doc.open", "doc.save", "doc.save-as", "panel.close"] {
+        press(&gateway, &key, tag, cx);
+    }
+
+    assert_eq!(
+        *seen.borrow(),
+        vec!["doc.open", "doc.save", "doc.save-as", "panel.close"],
+        "每条都要按原标签交到工作台"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "转交文档命令不得顺手提交执行"
+    );
 }
 
 #[gpui_kit::test]

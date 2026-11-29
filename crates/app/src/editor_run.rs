@@ -64,7 +64,9 @@ pub enum Ran {
     Failed(RunError),
     /// 这份文档还没建模（视图未挂）
     NoDocument,
-    /// 不是执行类命令（命令出口按旧的 Host 档处理，这里只记一笔）
+    /// 已转交给工作台的文档命令口（`doc.open` / `doc.save` / `doc.save-as` / `panel.close`）
+    Delegated,
+    /// 不是执行类命令、也没有文档命令口可转交（未装配 / 无人接）
     Unrouted,
 }
 

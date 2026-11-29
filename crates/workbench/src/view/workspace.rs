@@ -143,9 +143,8 @@ impl WorkbenchView {
     /// 启动「活动文档跟踪」泵（装配期一次，0.3 s 一拍）。
     ///
     /// 为什么要有个泵：工作集是**按文档**记的，而面板只拿到 `Shared`——活动文档的真相在
-    /// `EditorService`（`EditorHostPanel::set_active` 会 `activate` 它）。切标签不产生事件，
-    /// 所以这里只做一件极便宜的事：比对一个 id（`active_id()` 是一次 `RefCell` 读，
-    /// 不查库不读盘；每拍的成本与「什么都不做」同量级）。
+    /// 接缝（`EditorGateway::active`，切标签 / 点 tab 都会改它）。切标签不产生事件，
+    /// 所以这里只做一件极便宜的事：比对一个钥匙（一次 `RefCell` 读，不查库不读盘）。
     ///
     /// 变了才 `notify`：面板在 render 里比对版本号，再用 `defer_in` 做换工作集（那一步要读盘）。
     pub(super) fn ensure_document_pump(&mut self, cx: &mut Context<Self>) {
@@ -160,10 +159,10 @@ impl WorkbenchView {
                 let alive = weak
                     .update(cx, |this, cx| {
                         let active = this
-                            .editor_service
-                            .service()
-                            .active_id()
-                            .map(|id| id.as_str().to_string());
+                            .shared
+                            .editor_gateway()
+                            .and_then(|gateway| gateway.active())
+                            .map(|key| key.as_str().to_string());
                         let shared = this.shared.clone();
                         let changed = {
                             let mut working_set = shared.working_set.borrow_mut();
@@ -690,6 +689,25 @@ impl WorkbenchView {
         // S2：编辑区命令端口——导航 / 草稿箱改调这里，不再直写 `Shared` 的请求字段
         // （接线只此一份，见 `docs/architecture/layout/panels-coupling-plan.md` §3）。
         crate::panels::install_editor_bridge(&shared, editor.clone());
+        // 文档命令口（刀 B-1b）：面板把 `doc.save` / `doc.save-as` / `doc.open` / `panel.close`
+        // 交成命令标签，由**本视图**落地——系统文件对话框、活动文档指针、未保存三态确认
+        // 都只在这边。动作类型留在上游（工作台不 import 编辑器 crate，门禁 ② 之三），
+        // 两边只用命令标签对齐。
+        {
+            let weak = cx.entity().downgrade();
+            shared.install_doc_commands(Rc::new(move |tag, window, cx| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                view.update(cx, |view, cx| match tag {
+                    "doc.open" => view.open_file_via_dialog(window, cx),
+                    "doc.save" => view.save_active_editor(cx),
+                    "doc.save-as" => view.save_active_editor_as(window, cx),
+                    "panel.close" => view.close_active_editor(window, cx),
+                    _ => tracing::debug!(tag, "文档命令未接线"),
+                });
+            }));
+        }
         // 草稿箱命令端口（编辑区「全部替换」需要草稿箱轮询在跑）。
         crate::panels::install_scratchpad_bridge(&shared, sidebar.clone());
         // M6：资产库刷新端口（归档 / 取回完成后，发起方只有 `Shared`，而刷新归侧栏面板）。
@@ -769,29 +787,22 @@ impl WorkbenchView {
         self.dock_skin = Some(skin.clone());
         Self::apply_tab_bar_settings(&skin, cx);
 
-        // 编辑器宿主面板（A9 接线）：把 `editor_service` 的当前文档接进中央 tab 组。
-        // 先 clone 到局部再 `cx.new`：闭包里不能再借 `self`。
-        let editor_service = self.editor_service.clone();
-        let active = editor_service.service().active_id().cloned();
-        let document = match active {
-            Some(id) => id,
-            None => editor_service
-                .open(editor::service::OpenRequest::untitled(
-                    "",
-                    editor::model::EditorMode::Sql,
-                ))
-                .id()
-                .clone(),
-        };
-        let host_service = editor_service.clone();
-        let editor_host = cx
-            .new(|cx| editor::view::host::EditorHostPanel::new(host_service, document, window, cx));
-        self.editor_hosts.push(editor_host.clone());
-        // 脏 tab 自绘 ✕ 走「保存/不保存/取消」需要 area 弱句柄（见 host.rs `set_area`）。
-        editor_host.update(cx, |panel, _cx| panel.set_area(area.downgrade()));
+        // 编辑器文档（A9 接线）：先开一份空的 SQL（与旧实现"启动那份未命名文档"同一行为），
+        // 挂面板放在 `set_center` 之后——`show_document` 走 `add_panel_view(Center)`，
+        // 早于 `set_center` 会被整棵树覆盖掉。
+        // 刀 B-1b 之后工作台不持编辑器类型：网关自己把面板挂上来。
+        if let Some(gateway) = self.shared.editor_gateway()
+            && gateway.documents().is_empty()
+        {
+            // 失败不拦启动：`show_document` 会把原因落到状态栏
+            if let Err(reason) =
+                gateway.open_untitled(crate::editor_seam::DocPreset::Sql, None, window, cx)
+            {
+                tracing::warn!("启动期新建空 SQL 文档失败：{reason}");
+            }
+        }
 
         let editor_handle = panel_handle(editor.clone());
-        let host_handle = panel_handle(editor_host);
         // M1：项目选择器迁入中央 tab 组（第三个 tab）。
         //
         // 原设计是无项目时用选择器覆盖中央区；但那样 DockArea 在无项目时不挂树，
@@ -832,13 +843,15 @@ impl WorkbenchView {
         // 先取 tab id 再进闭包：`area.update` 的闭包会捕获（move）`picker_handle`，
         // 激活用的 id 提前算好，避免 Arc 在闭包外被二次使用（E0382）。
         let picker_id = picker_handle.panel_id(cx);
+        // 宿主句柄提前落位：下面 `show_document` 要靠 `self.area` 把文档面板挂进中央组
+        //（末尾那次赋值保留，`area` 还在这里被后面几段用到，只能 clone）
+        self.area = Some(area.clone());
         area.update(cx, |area, cx| {
             // 中央编辑区单独占满（左右 dock 独立装配，不用 h_split）。
             // A9：标签条交给 Dock——同一个 tab 组里三个面板 = 三个标签。
             area.set_center(
                 DockLayout::tabs()
                     .panel_view(editor_handle, cx)
-                    .panel_view(host_handle, cx)
                     .panel_view(picker_handle, cx),
                 window,
                 cx,
@@ -847,6 +860,13 @@ impl WorkbenchView {
         // 无项目启动：激活选择器 tab（有项目时默认激活编辑器——set_center 后首个 tab）。
         if self.project_host().session.borrow().is_none() {
             area.update(cx, |area, cx| area.select_panel(picker_id, window, cx));
+            // 无项目：欢迎页在前台，文档面板照样挂在组里（切到项目后第一个 tab 就是文档）
+            if let Some(key) = self.shared.editor_gateway().and_then(|gateway| gateway.active()) {
+                self.show_document(key, window, cx);
+            }
+        } else if let Some(key) = self.shared.editor_gateway().and_then(|gateway| gateway.active()) {
+            // 有项目：文档在前台（`mount` 自带 `select_panel`）
+            self.show_document(key, window, cx);
         }
 
         // 属性面板（中央 Dock 独立 tab，单实例）：双击对象 / F4 → 打开或聚焦。

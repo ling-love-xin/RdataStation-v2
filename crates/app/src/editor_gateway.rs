@@ -36,8 +36,8 @@ use gpui_kit::{
     App, AppContext as _, Entity, IntoElement as _, Subscription, WeakEntity, Window,
 };
 use workbench::editor_seam::{
-    DocKey, DocPreset, DocumentFace, EditorGateway, EditorSignal, EditorSignalSeat, OpenedDoc,
-    PanelFactory,
+    DocCommandSlot, DocKey, DocPreset, DocumentFace, EditorGateway, EditorSignal, EditorSignalSeat,
+    OpenedDoc, PanelFactory,
 };
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
@@ -70,6 +70,8 @@ struct Entry {
     /// 结果存储（弱引用）：结果区重查要看「当前结果集的原 SQL 与连接」，而这份存储归网关持有；
     /// 弱引用避免 `Entry ← 网关 ← store` 成环。
     store: Weak<RefCell<EditorResultStore>>,
+    /// 文档命令口（宿主类命令 → 工作台）：装配点后到，未装 = `None`（按"未接线"丢弃）
+    doc_slot: RefCell<DocCommandSlot>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -121,6 +123,7 @@ impl AppEditorGateway {
             outputs: Rc::clone(&outputs),
             pump: RefCell::new(None),
             store: Rc::downgrade(&store),
+            doc_slot: RefCell::new(workbench::editor_seam::doc_slot()),
         });
         Rc::new(Self {
             adapter,
@@ -139,6 +142,14 @@ impl AppEditorGateway {
     /// 接上执行回执泵（`editor_install` 在装配点调用一次；之后执行入口才知道往哪登记）
     pub fn attach_pump(&self, pump: Rc<RefCell<ExecPump>>) {
         self.entry.pump.borrow_mut().replace(pump);
+    }
+
+    /// 接上文档命令口（`editor_install` 装配时把 `Shared` 的那个插座递进来）。
+    ///
+    /// 递插座而不是递回调：工作台在首帧装配（`init_workspace`）里才注入，而本口在
+    /// `editor_install` 之后就建好了——共用一个 `Rc<RefCell<Option<..>>>` 才能后装先见。
+    pub fn attach_doc_commands(&self, slot: DocCommandSlot) {
+        *self.entry.doc_slot.borrow_mut() = slot;
     }
 
     /// 结果存储（与回执泵共用同一份：泵写入、宿主投影，不各建一份）
@@ -601,6 +612,8 @@ impl EditorGateway for AppEditorGateway {
                 preset: face_preset(adapter.spec(doc.id())),
                 // 没有路径 = 新建查询 / 新建笔记：项目切换的草稿拦截只认这一类
                 untitled: doc.path().is_none(),
+                // 另存为要拿"当前路径"定默认目录 / 文件名（未命名给 `None`）
+                path: doc.path().map(|path| path.display().to_string()),
                 connection: adapter
                     .binding(doc.id())
                     .and_then(|bind| bind.exec())
@@ -930,10 +943,18 @@ impl Entry {
         command: HostCommand,
         id: &DocumentId,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Ran {
         let Some(kind) = RunCommand::parse(command.tag) else {
-            return Ran::Unrouted;
+            // 非 `run.*`：宿主类文档命令（`doc.save` / `doc.save-as` / `doc.open` / `panel.close`）。
+            // 它们的落点在工作台（文件对话框、活动文档指针、未保存三态确认），本网关只转交；
+            // 口未装 = 装配没走到 `init_workspace`，按"未接线"记，不假装做完。
+            let slot = self.doc_slot.borrow().clone();
+            let Some(port) = workbench::editor_seam::doc_commands(&slot) else {
+                return Ran::Unrouted;
+            };
+            port(command.tag, window, cx);
+            return Ran::Delegated;
         };
         // 视图是否建过：没建模就没有面板可挂，不提交（与"跑失败"区分开）
         if !self.views.borrow().contains_key(id) {

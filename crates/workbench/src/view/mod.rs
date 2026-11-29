@@ -137,9 +137,16 @@ pub struct WorkbenchView {
     ///
     /// 放在 workbench 是因为它是**装配宿主**：`crates/editor` 不依赖本 crate，
     /// 由宿主把服务句柄交给各面板，并把它接进中央 Dock 的 tab 组。
+    ///
+    /// 【过渡】刀 B-1b 之后文档路径已改走接缝（`editor_seam`），本字段只剩两件事：
+    /// ① 一次性把 15 个旧端口 attach 到旧服务（B-2 随旧面板退场一起清）；
+    /// ② 项目桥 `build_host` 的第三参（同样 B-2 清）。新代码不得再从这里读文档。
     editor_service: editor::shared::EditorShared,
-    /// 已开的编辑面板（按 `DocumentId` 复用：同文档不重复建面板）。
-    editor_hosts: Vec<Entity<editor::view::host::EditorHostPanel>>,
+    /// 已挂到中央 Dock 的编辑文档（按 `DocKey` 记：同文档不重复挂、一处只在册一次）。
+    ///
+    /// 面板实体归 app 侧网关（`EditorGateway::panel/mount`），工作台只留钥匙——
+    /// 于是 `crates/workbench` 与编辑器类型彻底脱钩，`rds-editor` 可以从依赖树里摘掉。
+    editor_hosts: Vec<crate::editor_seam::DocKey>,
     /// 编辑器面板状态变化订阅（#47 状态栏上抛：host 发 `EditorHostEvent::StatusChanged`
     /// 时宿主重绘，全局状态栏活动文档上下文段随之刷新）。句柄必须被持有，drop 即失效；
     /// 面板关闭后订阅随实体 drop 失效，Vec 里留着无害（文档数有限）。
