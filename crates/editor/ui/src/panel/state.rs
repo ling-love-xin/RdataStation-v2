@@ -72,6 +72,9 @@ impl PanelState {
     // ---------------------------------------------------------------- 书签
 
     /// 切换书签，返回切换后是否带书签（`true` = 刚打上）
+    ///
+    /// 行号口径：**0 起**，与内核 `cursor_position` / `EditorView::reveal` 一致（视图态不需要
+    /// 与 sidecar 的 1 起行号对齐，落盘时的换算是持久化层的事）。
     pub fn toggle_bookmark(&mut self, line: usize) -> bool {
         if self.bookmarks.remove(&line) {
             false

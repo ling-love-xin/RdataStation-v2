@@ -51,7 +51,7 @@ pub enum Landing {
     Host,
     /// 宿主出口未注入（动作没被吞掉，调用方看得见）
     NoHost,
-    /// 面板状态类命令（书签）在本层尚未接线
+    /// 面板状态类里本层还没接线的那条（书签说明弹窗：挂载点在宿主层）
     Unwired,
     /// 动作标签不在命令落点表（拼写错误 / 表外新增）
     Unrouted,
@@ -196,7 +196,8 @@ impl EditorView {
     }
 
     /// 落地一条动作：按命令落点表分四类——文本改写与内核动作就地做，宿主类交出口，
-    /// 面板状态类（书签）如实报"未接线"，表外标签报"未路由"。
+    /// 面板状态类（书签切换 / 上一个 / 下一个）就地落地，还没接的那条（书签说明弹窗）如实报
+    /// "未接线"，表外标签报"未路由"。
     ///
     /// 为什么不在这里把一切都交给宿主：`edit.toggle-comment` / `edit.complete` 是**面板内**
     /// 的能力（撤销栈与焦点都在内核，经宿主绕一圈要回来拿实体），落点表（
@@ -232,7 +233,31 @@ impl EditorView {
                     Err(refusal) => Landing::Refused(refusal),
                 }
             }
-            Route::Panel => Landing::Unwired,
+            // 面板状态类在**本层**落地：书签集合归 `PanelState`（视图态，不碰文本、不查存储），
+            // 所以切换与跳转都不该绕宿主。行号口径与光标 / `reveal` 一致：**0 起**。
+            Route::Panel => match tag {
+                "nav.toggle-bookmark" => {
+                    let (line, _) = self.cursor_position(cx);
+                    self.panel.state_mut().toggle_bookmark(line);
+                    cx.notify();
+                    Landing::Done
+                }
+                "nav.next-bookmark" | "nav.prev-bookmark" => {
+                    let (line, _) = self.cursor_position(cx);
+                    let target = if tag == "nav.next-bookmark" {
+                        self.panel.state().next_bookmark(line)
+                    } else {
+                        self.panel.state().prev_bookmark(line)
+                    };
+                    // 无书签 = 本次无可跳目标：不报错（命令谓词已管可点性），如实报"做完"
+                    if let Some(target) = target {
+                        self.reveal(target, 0, window, cx);
+                    }
+                    Landing::Done
+                }
+                // 说明弹窗（`dialogs::bookmark_note`）挂在宿主层，本层尚无挂载点——如实报未接线
+                _ => Landing::Unwired,
+            },
             Route::Host => match self.sink.clone() {
                 Some(sink) => {
                     let command = HostCommand {

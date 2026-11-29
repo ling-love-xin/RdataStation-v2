@@ -160,13 +160,18 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
     });
     assert_eq!(fired.borrow().as_slice(), ["run.execute"]);
 
-    // 面板状态类（书签）本层未接线：如实报，不假装成功
+    // 面板状态类（书签）本层就地落地：切换真改面板状态，且不绕宿主
     cx.update(|window, cx| {
         let landing = view.update(cx, |view, view_cx| {
             view.handle("nav.toggle-bookmark", window, view_cx)
         });
-        assert_eq!(landing, Landing::Unwired);
+        assert_eq!(landing, Landing::Done, "书签切换由面板自己完成");
+        assert!(
+            view.read(cx).panel().state().has_bookmark(0),
+            "切换必须落到面板书签集合（光标在 0 行）"
+        );
     });
+    assert_eq!(fired.borrow().as_slice(), ["run.execute"], "书签不得绕道宿主");
     // 表外标签：未路由
     cx.update(|window, cx| {
         let landing =
@@ -304,4 +309,103 @@ fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppC
         let right = view.status(cx).text_for(Slot::Right).unwrap_or_default();
         assert!(right.contains("行 201, 列 1"), "状态栏要显示内核行列：{right}");
     });
+}
+
+#[gpui_kit::test]
+fn bookmark_toggle_writes_panel_state_and_leaves_the_document_alone(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| {
+        let first = view.update(cx, |view, view_cx| {
+            view.handle("nav.toggle-bookmark", window, view_cx)
+        });
+        assert_eq!(first, Landing::Done, "书签切换是面板内能力");
+    });
+    // 中间态必须断言：只看"切两次回到无书签"会被"从不落状态"的实现在单点上骗过
+    cx.update(|_window, cx| {
+        assert!(
+            view.read(cx).panel().state().has_bookmark(0),
+            "第一次切换必须把书签打上（光标在 0 行）"
+        );
+    });
+    cx.update(|window, cx| {
+        let second = view.update(cx, |view, view_cx| {
+            view.handle("nav.toggle-bookmark", window, view_cx)
+        });
+        assert_eq!(second, Landing::Done, "再切一次同样就地完成");
+    });
+    cx.update(|_window, cx| {
+        let view = view.read(cx);
+        assert!(
+            !view.panel().state().has_bookmark(0),
+            "同一行切两次必须回到无书签"
+        );
+        assert_eq!(view.text(cx), "SELECT 1;\n", "书签不得改动文档文本");
+        assert!(!view.panel().doc().dirty(), "书签不得把文档推脏");
+    });
+}
+
+#[gpui_kit::test]
+fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let text = "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;\nSELECT 5;\nSELECT 6;\n";
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
+    });
+    draw(&mut cx);
+
+    // 无书签：不报错、光标不动（命令谓词管可点性，落点如实说"做完"）
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("nav.next-bookmark", window, view_cx)
+        });
+        assert_eq!(landing, Landing::Done, "无书签也不该报未接线");
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).cursor_position(cx).0, 0, "无书签时不动光标");
+    });
+
+    // 预置行 2 / 4 的书签，光标回行 0
+    cx.update(|_window, cx| {
+        view.update(cx, |view, _cx| {
+            view.panel_mut().state_mut().toggle_bookmark(2);
+            view.panel_mut().state_mut().toggle_bookmark(4);
+        });
+    });
+    cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| {
+            let state = view.body().read(view_cx).state().clone();
+            state.update(view_cx, |state, inner| state.set_selected_range(0..1, inner));
+        });
+    });
+
+    // 下一个：2 → 4 → 绕回 2
+    let next = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            let landing = view.update(cx, |view, view_cx| {
+                view.handle("nav.next-bookmark", window, view_cx)
+            });
+            assert_eq!(landing, Landing::Done);
+        });
+        cx.update(|_window, cx| view.read(cx).cursor_position(cx).0)
+    };
+    let hop = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            let landing = view.update(cx, |view, view_cx| {
+                view.handle("nav.prev-bookmark", window, view_cx)
+            });
+            assert_eq!(landing, Landing::Done);
+        });
+        cx.update(|_window, cx| view.read(cx).cursor_position(cx).0)
+    };
+
+    assert_eq!(next(&mut cx), 2, "第一个严格大于光标行的书签");
+    assert_eq!(next(&mut cx), 4, "继续向后");
+    assert_eq!(next(&mut cx), 2, "到末尾回绕到第一个");
+    assert_eq!(hop(&mut cx), 4, "上一个：从 2 回绕到最后一个 4");
+    assert_eq!(hop(&mut cx), 2, "继续向前");
 }
