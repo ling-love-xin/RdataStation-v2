@@ -357,8 +357,8 @@ fn context_menu_offers_filter_copy_and_freeze() {
             "重置过滤器设置",
             "删除所有过滤 / 排序",
             "编辑筛选设置…",
-            "按「name」升序（下发源库）",
-            "按「name」降序（下发源库）",
+            "按「name」升序",
+            "按「name」降序",
             "冻结「name」",
             "隐藏「name」",
             "列统计「name」",
@@ -1968,8 +1968,8 @@ fn column_menu_is_the_column_level_subset() {
     };
     let items = column_menu_items(&target);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-    assert!(labels.contains(&"按「id」升序（下发源库）"));
-    assert!(labels.contains(&"按「id」降序（下发源库）"));
+    assert!(labels.contains(&"按「id」升序"));
+    assert!(labels.contains(&"按「id」降序"));
     assert!(labels.contains(&"复制此列（12 个取值）"));
     assert!(labels.contains(&"冻结「id」"));
     assert!(labels.contains(&"隐藏「id」"));

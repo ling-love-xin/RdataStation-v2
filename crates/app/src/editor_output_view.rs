@@ -5,8 +5,10 @@
 //   - **只有 SQL 单篇走完整档**（`EditorResultHost`：标签条 / 工具栏 / 重查 / 分析 / 导出）；
 //     本视图是非 SQL 文档的基础档，不复制那套面板，也就没有那些动作可点；
 //   - 非结果集表格只要「读 / 排序 / 筛选」：读 = 只读网格（可滚、可选中、可拖列宽），
-//     网格本身不许写回 / 不许编辑（`set_editable(false)`）；排序与筛选的 hook 归只读档专项，
-//     本切片不装、也不假装已经能用（装配点已列在 `editor-progress` 的待办里）；
+//     网格本身不许写回 / 不许编辑（`set_editable(false)`）；排序与筛选 = 列头菜单两条入口
+//     （`set_sort_down_hook` / `set_column_filter_hook`），落点都是**本地**：`apply_sort`
+//     重排视图行序、`set_column_filter` 按列过滤视图行，不碰数据、不发起执行
+//     （非结果集表格没有源库可重查，SQL 完整档的重查不在这里）；
 //   - 输出**不常驻占位**：没跑过 / 没内容时下半栏不挂，编辑器独占整块（与 SQL 结果区同口径）；
 //   - 卡片正文的展示口径统一取 `editor_ui::notebook::render_output`（流保留最后 N 行、
 //     富输出只给 MIME + 占位、错误带 `[错误]` 前缀）——展示模型只有一份，不在这里重写；
@@ -87,11 +89,33 @@ impl EditorOutputHost {
         cx: &mut Context<Self>,
     ) -> Self {
         let grid = new_table_state(ResultGridDelegate::empty("执行后在此显示输出"), window, cx);
+        // 只读档的列头菜单两条入口回写到本宿主，落点是**本地**重排 / 本地过滤。
+        // 用 `WeakEntity` 而不是 `Entity`：宿主持有网格、网格的钩子再强引用宿主会成环
+        // （与 `ExecPump::register_plain` 同一理由）。
+        let weak = cx.entity().downgrade();
         grid.update(cx, |state, cx| {
             // 只读档：不接编辑 / 取段 / 洞察（它们归完整档的 SQL 结果区）
             state.delegate_mut().set_editable(false);
             state.delegate_mut().set_has_more(false);
             state.delegate_mut().set_insight_available(false);
+            // 列头菜单「按「X」升 / 降序」：本地重排视图行序
+            let sort_target = weak.clone();
+            state
+                .delegate_mut()
+                .set_sort_down_hook(Rc::new(move |column, descending, app| {
+                    if let Some(host) = sort_target.upgrade() {
+                        host.update(app, |host, cx| host.sort_by_column(column, descending, cx));
+                    }
+                }));
+            // 列头菜单「按值筛选此列 / 清除」：本地按列过滤视图行
+            let filter_target = weak.clone();
+            state
+                .delegate_mut()
+                .set_column_filter_hook(Rc::new(move |column, value, app| {
+                    if let Some(host) = filter_target.upgrade() {
+                        host.update(app, |host, cx| host.filter_column(column, value, cx));
+                    }
+                }));
             state.refresh(cx);
         });
         Self {
@@ -199,6 +223,40 @@ impl EditorOutputHost {
     /// 上半的编辑器视图（Dock 钩子委托、网关读文本都经它）
     pub fn editor(&self) -> &Entity<EditorView> {
         &self.editor
+    }
+
+    /// 列头菜单「按「X」升序 / 降序」的落点：本地重排视图行序
+    ///
+    /// 钩子闭包与本方法同源（`set_sort_down_hook` 里调的就是这里），所以集成测试可以直接
+    /// 调它，不必在 headless 里点菜单。列名按**数据列序**（`delegate.columns()`）查下标；
+    /// 重复列名取第一个——列头菜单只带名字，与真值 `OrderByAttributeAction` 用
+    /// `attribute.getName()` 同口径。只改视图行序，不动数据、不发起任何执行。
+    pub fn sort_by_column(&mut self, column_name: &str, descending: bool, cx: &mut Context<Self>) {
+        let column_name = column_name.to_string();
+        self.grid.update(cx, |state, cx| {
+            let column = state
+                .delegate()
+                .columns()
+                .iter()
+                .position(|name| name == &column_name);
+            if let Some(column) = column {
+                state.delegate_mut().apply_sort(Some((column, descending)));
+            }
+            state.refresh(cx);
+        });
+    }
+
+    /// 列头菜单「按值筛选此列 / 清除」的落点：本地按列过滤视图行
+    ///
+    /// `value` 为空 = 清除（列头菜单「清除」项传空串，与面板端约定一致）。筛选是
+    /// **包含匹配**（`delegate.set_column_filter` → `rebuild_view_rows`），与全局筛选词、
+    /// 查找栏三层叠加取交集；不动数据。
+    pub fn filter_column(&mut self, column: usize, value: &str, cx: &mut Context<Self>) {
+        let filter = (!value.is_empty()).then(|| (column, value.to_string()));
+        self.grid.update(cx, |state, cx| {
+            state.delegate_mut().set_column_filter(filter);
+            state.refresh(cx);
+        });
     }
 
     fn clear_grid(&self, cx: &mut Context<Self>, hint: &str) {

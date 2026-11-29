@@ -115,6 +115,30 @@ fn table() -> TableData {
     .expect("行宽一致")
 }
 
+/// 两列三行（`id` 乱序 + `name`）：排序 / 筛选用例要看出「视图行序真的变了」
+fn table_of(rows: Vec<Vec<CellValue>>) -> TableData {
+    TableData::new(
+        vec![Column::new("id", "int8"), Column::new("name", "text")],
+        rows,
+        false,
+    )
+    .expect("行宽一致")
+}
+
+/// 这份输出表的「当前视图」：列序取 `visible_rows`（按视图行序返回），不是基准数据
+fn visible_ids(host: &gpui_kit::Entity<EditorOutputHost>, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        host.read(cx)
+            .grid()
+            .read(cx)
+            .delegate()
+            .visible_rows()
+            .iter()
+            .map(|row| row[0].clone())
+            .collect()
+    })
+}
+
 /// 起一个输出宿主 + 共用的存储（返回值第二项是宿主所在窗口的上下文）
 fn boot(
     cx: &mut TestAppContext,
@@ -373,4 +397,122 @@ fn a_plain_receipt_still_lands_without_a_registered_host(cx: &mut TestAppContext
         store.borrow().output(&doc()).is_some(),
         "卡片数据源必须落在存储里，重开窗口才看得到"
     );
+}
+
+/// 只读档的两条列头入口都装了钩子——没装时 `apply_item` 根本不摆这两项，用户看不到排序 / 筛选。
+#[gpui_kit::test]
+fn the_read_only_grid_accepts_both_column_hooks(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+
+    let (sort_hook, filter_hook) = cx.update(|cx| {
+        let delegate = host.read(cx).grid().read(cx).delegate();
+        (
+            delegate.has_sort_down_hook(),
+            delegate.has_column_filter_hook(),
+        )
+    });
+    assert!(sort_hook, "「按「X」升序 / 降序」必须有落点");
+    assert!(filter_hook, "「按值筛选此列 / 清除」必须有落点");
+}
+
+/// 表格 + 列头「按此列升序」：**本地**重排视图行序（`visible_rows` 真的变了），数据行数不动；
+/// 列名查不到时保持原样（不静默乱排）。
+#[gpui_kit::test]
+fn sorting_by_a_column_reorders_the_read_only_grid_locally(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+
+    cx.update(|cx| {
+        store.borrow_mut().record(&editor_model::result::Envelope::new(
+            doc().as_str(),
+            "run-9",
+            None,
+            Outcome::Table(table_of(vec![
+                vec![CellValue::Int(3), CellValue::Text("cid".to_string())],
+                vec![CellValue::Int(1), CellValue::Text("ali".to_string())],
+                vec![CellValue::Int(2), CellValue::Text("bob".to_string())],
+            ])),
+        ));
+        host.update(cx, |host, cx| host.resync(cx));
+    });
+    assert_eq!(visible_ids(&host, cx).join(","), "3,1,2", "入库按原序");
+
+    cx.update(|cx| host.update(cx, |host, cx| host.sort_by_column("id", false, cx)));
+
+    assert_eq!(
+        visible_ids(&host, cx).join(","),
+        "1,2,3",
+        "升序后视图行序必须真的换过来（不是只改了个标签）"
+    );
+    let (sort, rows) = cx.update(|cx| {
+        let delegate = host.read(cx).grid().read(cx).delegate();
+        (delegate.sort_state(), delegate.row_count_for_test())
+    });
+    assert_eq!(sort, Some((0, false)), "排序态落在 id 列（数据列 0）且是升序");
+    assert_eq!(rows, 3, "本地排序不动数据：基准行数还是 3");
+
+    // 列名查不到：保持当前顺序与排序态，不 panic、不静默改序
+    cx.update(|cx| host.update(cx, |host, cx| host.sort_by_column("nope", true, cx)));
+    assert_eq!(visible_ids(&host, cx).join(","), "1,2,3", "未知列名不该改视图行序");
+    let sort = cx.update(|cx| host.read(cx).grid().read(cx).delegate().sort_state());
+    assert_eq!(sort, Some((0, false)), "未知列名不该替换掉当前排序");
+}
+
+/// 表格 + 列头「按值筛选此列」：**本地**按列包含匹配收窄视图行；空值 = 清除（回全部行）。
+#[gpui_kit::test]
+fn filtering_a_column_narrows_the_read_only_grid_locally(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (host, cx) = boot(cx, Rc::clone(&store));
+
+    cx.update(|cx| {
+        store.borrow_mut().record(&editor_model::result::Envelope::new(
+            doc().as_str(),
+            "run-10",
+            None,
+            Outcome::Table(table_of(vec![
+                vec![CellValue::Int(3), CellValue::Text("cid".to_string())],
+                vec![CellValue::Int(1), CellValue::Text("ali".to_string())],
+                vec![CellValue::Int(2), CellValue::Text("bob".to_string())],
+            ])),
+        ));
+        host.update(cx, |host, cx| host.resync(cx));
+    });
+
+    // name 是数据列 1
+    cx.update(|cx| host.update(cx, |host, cx| host.filter_column(1, "ali", cx)));
+    assert_eq!(visible_ids(&host, cx), vec!["1".to_string()], "只剩命中 ali 的那一行");
+
+    let (len, filter, rows) = cx.update(|cx| {
+        let delegate = host.read(cx).grid().read(cx).delegate();
+        (
+            delegate.view_len(),
+            delegate.column_filter().map(|(c, v)| (c, v.to_string())),
+            delegate.row_count_for_test(),
+        )
+    });
+    assert_eq!(len, 1, "视图行数收窄");
+    assert_eq!(filter, Some((1, "ali".to_string())), "筛选态落在 name 列");
+    assert_eq!(rows, 3, "本地筛选不动数据：基准行数还是 3");
+
+    // 空串 = 清除（列头菜单「清除」项的口径）
+    cx.update(|cx| host.update(cx, |host, cx| host.filter_column(1, "", cx)));
+    assert_eq!(
+        visible_ids(&host, cx).join(","),
+        "3,1,2",
+        "清除后回到原序、全部行可见"
+    );
+    // 借出的是 `&str`，跨 `update` 只能带一个 owned 判据
+    let filter = cx.update(|cx| {
+        host.read(cx)
+            .grid()
+            .read(cx)
+            .delegate()
+            .column_filter()
+            .is_some()
+    });
+    assert!(!filter, "清除后不该留着筛选态");
 }

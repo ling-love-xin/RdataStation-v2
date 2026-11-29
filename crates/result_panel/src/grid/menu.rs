@@ -421,8 +421,11 @@ pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
     // 【DBeaver 对齐】排序段（order 子菜单，`fillContextMenu:3179-3187`）：紧接 filters 之后、
     // 行级动作之前。DBeaver 的 `fillOrderingsMenu:3939-3946` 内部只有 ASC / DESC / NONE 三项、
     // 彼此无分隔线，所以本仓这三项同组、首项也不带分隔线。
+    // 文案照真值 `OrderByAttributeAction:34-36` 的 `"Order by " + name + " " + order.name()`：
+    // 只有列名与方向，不带"下发源库"之类的执行路径注解——那条路径是宿主的实现细节，
+    // 只读档（非结果集表格）拿到同一个钩子走的是本地重排，写死"下发源库"会说谎。
     items.push(ContextMenuItem {
-        label: format!("按「{column_name}」升序（下发源库）"),
+        label: format!("按「{column_name}」升序"),
         action: ContextAction::SortDown {
             column: column_name.to_string(),
             descending: false,
@@ -431,7 +434,7 @@ pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
         disabled: false,
     });
     items.push(ContextMenuItem {
-        label: format!("按「{column_name}」降序（下发源库）"),
+        label: format!("按「{column_name}」降序"),
         action: ContextAction::SortDown {
             column: column_name.to_string(),
             descending: true,
@@ -766,13 +769,13 @@ pub fn filter_settings_menu_items() -> Vec<ContextMenuItem> {
 /// 列头菜单的**排序段**（升序 / 降序 / 生效时「取消排序」）
 ///
 /// 真值 `ResultSetViewer.fillOrderingsMenu:3935-3948`（`OrderByAttributeAction` ASC/DESC +
-/// `getOrderPosition() > 0` 时的 NONE）。本仓的「升 / 降」是**下发源库**重查，
-/// 「取消排序」是本地回原顺序（口径差已在菜单文案里写明）。
+/// `getOrderPosition() > 0` 时的 NONE）。升 / 降由宿主钩子落地：SQL 档下发源库重查，
+/// 只读档本地重排；文案只写列名与方向（真值同口径），不把执行路径写进标签。
 pub(crate) fn column_sort_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
     let column_name = target.column_name.as_str();
     let mut items = vec![
         ContextMenuItem {
-            label: format!("按「{column_name}」升序（下发源库）"),
+            label: format!("按「{column_name}」升序"),
             action: ContextAction::SortDown {
                 column: column_name.to_string(),
                 descending: false,
@@ -781,7 +784,7 @@ pub(crate) fn column_sort_items(target: &ContextTarget) -> Vec<ContextMenuItem> 
             disabled: false,
         },
         ContextMenuItem {
-            label: format!("按「{column_name}」降序（下发源库）"),
+            label: format!("按「{column_name}」降序"),
             action: ContextAction::SortDown {
                 column: column_name.to_string(),
                 descending: true,

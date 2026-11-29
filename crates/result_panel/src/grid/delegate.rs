@@ -1364,6 +1364,14 @@ impl ResultGridDelegate {
         self.on_column_filter = Some(hook);
     }
 
+    /// 【筛选】测试用：列级筛选钩子装上了吗（没装 = 列头菜单不摆「按值筛选此列 / 清除」）
+    ///
+    /// 与 [`Self::has_sort_down_hook`] 同一口径：作为依赖编译时 `cfg(test)` 不生成，
+    /// 而 app 侧集成测试要断言装配，所以是公开 API。
+    pub fn has_column_filter_hook(&self) -> bool {
+        self.on_column_filter.is_some()
+    }
+
     /// 【M8】注入「洞察此列」钩子（宿主接了端口时面板构造一次）
     pub fn set_insight_column_hook(&mut self, hook: InsightColumnHook) {
         self.on_insight_column = Some(hook);
