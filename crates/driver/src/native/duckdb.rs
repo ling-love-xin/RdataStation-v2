@@ -984,6 +984,27 @@ impl Database for DuckDbDatabase {
     ///
     /// 注：DuckDB 的**主键 / 唯一**走 `duckdb_constraints()`，不在 `duckdb_indexes()` 里
     /// —— 所以这里列出的就是用户显式建的索引。
+    /// 列举序列 —— `supports_sequences`（default true）的实现面。
+    ///
+    /// 此前只声明了能力位、没有实现 → 导航「序列」分区显示了却**永远空**。
+    /// `duckdb_sequences()` 的列名是 `sequence_name`（真机核对；不是
+    /// `information_schema` 那套三层命名）。
+    async fn list_sequences(
+        &self,
+        _catalog: &str,
+        _schema: Option<&str>,
+    ) -> Result<Vec<crate::NodeInfo>, CoreError> {
+        let result = self
+            .query("SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name")
+            .await?;
+        Ok(crate::utils::batch_to_string_rows(&result)
+            .into_iter()
+            .map(|row| {
+                crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Sequence)
+            })
+            .collect())
+    }
+
     async fn list_indexes(
         &self,
         _catalog: &str,
@@ -1555,6 +1576,27 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 序列：`supports_sequences`（default true）必须有实现面，否则导航
+    /// 「序列」分区显示了却**永远空**。
+    #[tokio::test]
+    async fn list_sequences_reads_duckdb_catalog() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_seq_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("seq.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        db.query("CREATE SEQUENCE seq_a START 1").await?;
+        let sequences = db.list_sequences("main", None).await?;
+        assert_eq!(sequences.len(), 1, "空库里只有这一条用户序列：{sequences:?}");
+        let found = sequences.iter().find(|n| n.name == "seq_a");
+        assert!(found.is_some(), "序列必须被内省出来：{sequences:?}");
+        assert_eq!(found.unwrap().kind, crate::SchemaObjectKind::Sequence);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 
     fn props(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
         pairs
