@@ -112,7 +112,7 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 | M6a-N4 ✅（文档动作层） | **动作类型 + 键位触达**：新建 `crates/editor/ui/src/commands.rs`（`doc_action!` 宏 → `actions!(editor_ui, …)` + `impl X { const TAG }`，17 条 = `HANDLED` 去掉 `result.export`），`EditorView::render` 串 17 条 `on_action` → 一律 `handle(TAG)`；`ALL` ↔ `HANDLED` 双向闭合 + 动作名必须带 `editor_ui::` 前缀（与旧 `editor::*` 不撞名） | ui 174 passed / 17 套（panel_view 16 = +1 真按键、edit_commands 9 = +2 表闭合）；app 207 / 19 套不回归；门禁 8/8（167 文件）；**反证三条**：摘 `ToggleBookmark` 的 `on_action` → 按键用例红；tag 错钉 → 闭合断言红；命名空间改回 `editor` → 前缀断言红。**本行刻意不含"`app/editor_keys.rs` 脱旧 crate"**：旧 `EditorHostPanel` 仍上屏，改绑会让 `Ctrl+S` 等立即失效，该判据（`grep 'editor::' crates/app/src` → 0）顺延到用户入口切换刀（N5）（`45d52be6`） |
 
 N 支线的共同约束：**不切用户入口、不动结果集**；每条都能在 `crates/editor/ui` 内自证（不需要 workbench 改动）。
-N1–N4 已全落。**N5（用户入口切换）拆成四小刀前置 + 一刀切换**，前置四刀已全落：
+N1–N4 已全落。**N5（用户入口切换）拆成「N5-1…N5-4b-7 若干前置小刀 + 一刀切换（刀 B）」**，前置各刀（含刀 A 上半 = N5-4b-7）已全落：
 
 | 切片 | 内容 | 判据 |
 |---|---|---|
@@ -126,24 +126,26 @@ N1–N4 已全落。**N5（用户入口切换）拆成四小刀前置 + 一刀�
 | N5-4b-4 ✅ | **工具栏布局模型迁入 model**：`editor_model::toolbar` 接原 `support/toolbar.rs` 纯逻辑（12 项目录 / 槽位与组投影 / 可见性·折叠·单项与整组移动 / 分隔符增删移 / `encode`·`decode`，编码串与旧库同形）；`SavedDoc` 加 `toolbar`、`worth_saving` 补回「工具栏 ≠ 默认」；app 会话端口两向映射补齐 | model 226 / 21 套（toolbar 14）；门禁 8/8（170 文件）；`--lib editor_ports` 6 passed；反证一条（默认可见性改错 → 红）。**未接**：渲染侧消费点（`chrome/toolbar.rs` 仍出默认序）（`51c78696`） |
 | N5-4b-5 ✅ | **宿主事件出口**（旧宿主三个事件的 ui 侧发声点）：`EditorViewEvent`（`StatusChanged` / `ExecutionFailed{document,reason}` / `FederatedChannelActivated`）+ `EventEmitter`；七处发出（`BodyEvent::Changed` / `set_indent` / `set_channel`（联邦时先激活后状态）/ `set_schema` / `nav.toggle-bookmark` / `apply_bookmark_note` / `restore` 收尾一次）；`report_failure`（自带 `document_id`，供 app 执行泵直调）/ `report_federated_channel` | ui 187 / 18 套（`--test host_events` 5 = 真实按键上报 / 程序化写入不上报 / 失败带文档与原因 / 切联邦上报激活且切回只报状态 / 恢复收尾一次）；门禁 8/8（171 文件）；**反证两条**（同轮摘除）：摘 `_body_sub` emit → 真实编辑用例红（`left: []`）；摘联邦分支 → 切联邦用例红（缺 `FederatedChannelActivated`），其余 3 条仍绿（未提交，`16438dc6`） |
 | N5-4b-6 ✅ | **工具栏布局承载位**（`SavedDoc.toolbar` 的视图落点）：`EditorPanel` 持私有 `toolbar: ToolbarLayout`（构造期 `default_layout()`）+ `toolbar_layout()` / `set_toolbar_layout()`；`EditorView::set_toolbar_layout` 发 `StatusChanged`；`restore` 落快照 `toolbar`（`Some` 才 `decode`，解不开或没存过都保留现状） | ui 188 / 18 套（panel_view 24 = 原 23 + 1：默认起步 / 编码串解回 / 缺列与坏码保留现状 / 回写口读回）；门禁 8/8（171 文件）；**反证一条**：摘 `restore` 的落值块 → 恰新用例红（`ExecAll` 可见位没落回），其余 23 条绿（`8124094d`）。**明确未接**：渲染消费点（`chrome/toolbar.rs` 仍出文档命令默认序） |
-| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改 change sink） | **前置承载缺口：事件源已落（N5-4b-5），剩「转发侧」与「工具栏渲染侧」两处**（见下） |
+| N5-4b-7 ✅ | **接缝文档信号座**（刀 A 上半：宿主事件出口）：`editor_seam` 新增 `EditorSignal`（`StatusChanged` / `FederatedChannelActivated` / `ExecutionFailed{document,reason}`）+ `EditorSignalSeat`（`pending` / `take` / `push` + `EventEmitter`），`EditorGateway` 加 `signals(key, cx)`（惰性建座、同 key 只给一个，未知文档给 `None`）；app 侧 `AppEditorGateway` 加 `seats` / `seat_subs` 两表，`signals()` 用 `App::subscribe` 把三个 `EditorViewEvent` 折成三条信号推进座，`close` 时座与订阅一起摘 | workbench 接缝 9 条（+惰性且一文档一座、+push 到订阅方）；app 网关 34 条（+座生命周期、+联邦切换两条信号按序到、+失败原因原样到座）；门禁 8/8（171 文件）；**反证一条**：摘 `seat_subs` 入库 → 恰两条转发用例红、惰性/生命周期那条绿（`dd43e4d4`）。**用户可见变化：0**（旧面板仍是唯一上屏面板，刀 B 才接订阅） |
+| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改订阅座） | **前置承载：事件源已落（N5-4b-5）、转发出口已落（N5-4b-7），剩「座订阅侧（随面板替换）」与「工具栏渲染侧」两处**（见下） |
 
-**N5-4b 的前置承载缺口（实证计数，剩「转发侧」与「工具栏渲染侧」两处）**：
+**N5-4b 的前置承载缺口（实证计数，剩「座订阅侧」与「工具栏渲染侧」两处；出口与发声点均已落）**：
 
 | # | 缺口 | 实测证据 | 补齐后要落的点 |
 |---|---|---|---|
 | 1 | 工具栏布局的渲染消费点（**且必须随执行簇，不可单独提前**） | 模型 / 解码器 / **视图承载位**均已落（`editor_model::toolbar::ToolbarLayout`、`EditorPanel.toolbar`、`restore` 落值，N5-4b-4 + N5-4b-6）；将 `toolbar::build` 收布局 + 图标映射迁 `chrome` 层的**渲染侧仍未接**：`chrome/toolbar.rs` 的 `build` 入参只有 `SpecView` / `UiState` / `bool` / `lsp_enabled`，`ToolbarItemId::icon` 与 `mode_icon` 仍在旧 crate。**目录口径冲突（N5-4b-5 轮核出）**：新面板工具栏实际渲染 `editor_model::command::placed(Place::Toolbar)` 的 **10 条文档命令**（save / save-as / open / toggle-comment / format / execute / run-script / toggle-bookmark / export-result / toggle-lsp），而 `ToolbarItemId` 的 **12 项**是旧库 SQL 执行簇（ExecRun / ExecAll / ExecCurrent / ExecSelection / ExecBatch / ExecNewSet / Explain / Translate / Template / TxAutoCommit / Format / History），两套目录**交集只有 execute 与 format**；旧实现在 `crates/editor/src/view/host/toolbar/{render.rs,render_buttons.rs,actions.rs,comments.rs,icons.rs,toolbar_ops.rs}`（约 76KB） | **随「执行类 18 条」一起做**（否则 12 项里 9 项无对应按钮，接出来是空壳） |
-| 2 | 宿主事件转发侧 | ui 侧事件源已落（`EditorViewEvent`，N5-4b-5）；但 `crates/workbench/src/view/lifecycle.rs:576-603` 订阅的是旧 `EditorHostEvent`，而 workbench 按门禁不许 import 编辑器 crate、拿不到 `Entity<EditorView>`，`cx.subscribe_in` 编译不过 | 在 `crates/app/src/editor_gateway.rs` 建 `EditorViewEvent → 宿主回调` 适配，经插座（`GatewaySlot` 同法）交给 workbench 订阅；三分支语义照旧（状态刷新 / `open_right_panel(DataObjects)` / `notify_error("SQL 执行失败", reason)`） |
+| 2 | 宿主事件**座的订阅侧**（出口已建，随面板替换接） | 已完成的一半：ui 侧事件源（`EditorViewEvent`，N5-4b-5）+ 接缝出口（`EditorSignal` / `EditorSignalSeat` / `signals()`，app 侧折事件、关文档即摘，N5-4b-7）。**仍未接**：`crates/workbench/src/view/lifecycle.rs:576-603` 订阅的仍是旧 `EditorHostEvent`（旧面板仍上屏）。为何不现在接：必须同时撤旧订阅，否则同一次失败会弹两条——app `editor_install` 的 `failure_sink` 已直发 `notification::notify_error("SQL 执行失败")`；而撤旧订阅又会让现有 UI 退化（状态不刷 / 右栏不开） | **随刀 B 一起做**：面板换成新栈后，`lifecycle.rs` 改 `cx.subscribe(&gateway.signals(key)?, …)` 三分支照旧语义，并在 `failure_sink` 与「执行失败通知」之间只留一处 |
 
 ~~缩进宽度 / 制表符~~ 已由 N5-4b-1 补上（`EditorBody` 持 `IndentRules`，`set_indent` 调内核 `set_tab_size`）。
 ~~执行通道显示 / 切换~~ 已由 N5-4b-2 补上（`SessionView` 持 `ExecChannel`，状态栏可见；切换由宿主经 `set_channel` 回写）。
 ~~schema 绑定~~ 已由 N5-4b-3 补上（`SessionView` 持 `schema`，状态栏可见，`restore` 落值，宿主经 `set_schema` 回写）。
 ~~工具栏布局模型 / 解码器~~ 已由 N5-4b-4 补上（`editor_model::toolbar::ToolbarLayout` + `SavedDoc.toolbar`）。
-~~宿主三个事件的 ui 侧发声点~~ 已由 N5-4b-5 补上（`EditorViewEvent` + 七处发出），**转发侧（app gateway）仍缺**。
+~~宿主三个事件的 ui 侧发声点~~ 已由 N5-4b-5 补上（`EditorViewEvent` + 七处发出）。
+~~宿主事件的转发出口~~ 已由 N5-4b-7 补上（接缝 `EditorSignal` + `EditorSignalSeat` + `signals(key, cx)`，app 侧折事件、关文档即摘），**订阅侧仍随刀 B**。
 
 工具栏渲染侧不是「取舍」而是**顺序**问题：12 项目录里 9 项目前没有实现方，硬接只会得到空壳，
 故该项与「执行类 18 条」（用户口径暂缓）绑定，不单独提前。
-因此 N5-4b 的实际路径是：**刀 A 先建事件转发契约 + 会话驱动点**（不动上屏面板）→ **刀 B** 换面板与键位。
+因此 N5-4b 的实际路径是：**刀 A 上半（事件转发出口）已落**（N5-4b-7，不动上屏面板）→ **刀 B** 换面板与键位，同时把座的订阅、会话驱动点（`WorkbenchSessions::{load_all,save}`）、`failure_sink` 去重一并收口。
 **§E 判据同步改写**：原 `git grep -c 'editor::' crates/app/src` → 0 因用户冻结结果集**不再成立**——结果集两套键位段（`RESULT_GRID_CONTEXT` 18 条 / `RESULT_PANEL_CONTEXT` 13 条）
 的动作类型仍绑旧 `editor::commands`，判据改为「**除结果集键位段外归零**」，并在 `editor_keys.rs` 里用注释标出该两段的边界，配套一条脚本断言（统计排除该段后的 `editor::` 命中数 = 0）。
 
