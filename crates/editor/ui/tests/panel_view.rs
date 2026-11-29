@@ -19,6 +19,7 @@ use editor_model::lang::registry::{SQL, SQL_PROFILE};
 use editor_model::recovery::SavedDoc;
 use editor_model::session::BackendKind;
 use editor_model::spec::{DocSpec, Shape};
+use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 use gpui_kit::{App, TestAppContext, Window};
 use rds_editor_ui::body::Refusal;
 use rds_editor_ui::chrome::status_bar::Slot;
@@ -905,5 +906,86 @@ fn a_snapshot_restores_the_schema_but_a_missing_column_keeps_the_current_binding
             Some("reporting"),
             "「没存过」不等于「存的就是默认」：不得把现有绑定覆盖掉"
         );
+    });
+}
+
+/// 会话恢复里的工具栏布局（N5-4b-6）：编码串能解就落回面板，`None` 或解不开都保留现状。
+///
+/// 本用例只钉"存得住、恢复得回、读得出"——渲染消费点还没接（`chrome/toolbar.rs` 出的是
+/// 文档命令的默认序，与 `ToolbarLayout` 的 12 项执行簇目录不同源），所以这里不碰画面。
+#[gpui_kit::test]
+fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the_current_one(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
+    });
+
+    // 面板默认就是默认序（用户没排过）
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).toolbar_layout(),
+            &ToolbarLayout::default_layout(),
+            "没开过自定义面板的文档必须从默认序起步"
+        );
+    });
+
+    // 用户排过的布局：把「全部运行」藏掉（与默认序的编码串必然不同）
+    let mut arranged = ToolbarLayout::default_layout();
+    assert!(arranged.set_visible(ToolbarItemId::ExecAll, false), "这一项必须可藏");
+    let code = arranged.encode();
+    assert_ne!(code, ToolbarLayout::default_layout().encode(), "夹具前提：两份编码必须不同");
+
+    let snapshot = SavedDoc {
+        key: "d:/proj/i.sql".into(),
+        path: Some(PathBuf::from("d:/proj/i.sql")),
+        spec: DocSpec::single(SQL),
+        channel: ExecChannel::Source,
+        connection: None,
+        content: "select 1".into(),
+        cursor: 0,
+        selection: None,
+        schema: None,
+        tab_size: None,
+        hard_tabs: None,
+        toolbar: Some(code),
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).toolbar_layout(),
+            &arranged,
+            "快照里的编码串必须解回面板"
+        );
+    });
+
+    // 「没存过」与「解不开」都不得把现有布局重置成默认序
+    let missing = SavedDoc { toolbar: None, ..snapshot.clone() };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&missing, window, cx));
+    });
+    let broken = SavedDoc { toolbar: Some("zzz".into()), ..snapshot.clone() };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&broken, window, cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).toolbar_layout(),
+            &arranged,
+            "缺列与坏码都只保留现状，不得静默退回默认序"
+        );
+    });
+
+    // 回写口：宿主排过顺序后写进来，读得回同一份
+    let mut moved = ToolbarLayout::default_layout();
+    assert!(moved.move_group(ToolbarItemId::ExecRun, editor_model::toolbar::MoveDir::Right));
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_toolbar_layout(moved.clone(), cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).toolbar_layout(), &moved, "回写口写进去的必须是读到的那一份");
     });
 }

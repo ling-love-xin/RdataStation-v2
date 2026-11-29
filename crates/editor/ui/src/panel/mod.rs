@@ -23,6 +23,7 @@ use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::DocumentId;
 use editor_model::channel::ExecChannel;
 use editor_model::session::BackendKind;
+use editor_model::toolbar::ToolbarLayout;
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +157,13 @@ pub struct EditorPanel {
     has_result: bool,
     lsp_enabled: bool,
     lsp_ready: bool,
+    /// 用户排过的工具栏布局（视图偏好，与会话执行语义无关）
+    ///
+    /// 承载位先落、渲染消费点后接：`crates/editor/ui/src/chrome/toolbar.rs` 现在出的是
+    /// 10 条**文档命令**的默认序，而 `ToolbarLayout` 描述的是 12 项**旧执行簇**目录，
+    /// 两套目录交集只有 execute / format（台账 N5-4b-5 偏离条）。接进来之前先保证
+    /// 这份偏好**存得住、恢复得回、读得出**，渲染随执行簇那刀一起做。
+    toolbar: ToolbarLayout,
 }
 
 impl EditorPanel {
@@ -175,6 +183,7 @@ impl EditorPanel {
             has_result: false,
             lsp_enabled: true,
             lsp_ready: false,
+            toolbar: ToolbarLayout::default_layout(),
         }
     }
 
@@ -235,6 +244,19 @@ impl EditorPanel {
     /// 宿主切换 schema 后回写（`None` = 用连接默认；空串同样归一成 `None`）
     pub fn set_schema(&mut self, schema: Option<String>) {
         self.session.schema = normalize_schema(schema);
+    }
+
+    /// 当前工具栏布局（会话落盘与会话恢复读这一份）
+    pub fn toolbar_layout(&self) -> &ToolbarLayout {
+        &self.toolbar
+    }
+
+    /// 回写工具栏布局（会话恢复 / 用户在自定义面板里排过顺序）
+    ///
+    /// 与通道、schema 不同，这一位**是视图偏好而不是执行语义**：谁改都不影响语句在哪跑，
+    /// 所以不要求宿主先"切换成功"，只要求改完调方自行 `notify`。
+    pub fn set_toolbar_layout(&mut self, layout: ToolbarLayout) {
+        self.toolbar = layout;
     }
 
     pub fn state(&self) -> &PanelState {

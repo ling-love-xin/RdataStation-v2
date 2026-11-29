@@ -265,9 +265,14 @@ impl EditorView {
     /// 次序照旧 `restore_session`：**先文本、再光标、最后选区**——内核
     /// `set_cursor_position` 会清掉选区，先设选区等于白设。
     ///
-    /// 只应用视图**有承载位**的五项（文本 / 光标 / 选区 / 缩进 / schema）。快照里还有两项没有承载位，
-    /// 这里不假装应用：通道（源库/加速/联邦，宿主切换成功后由 `set_channel` 回写）、工具栏布局。
-    /// 缺口记在台账，切换装配点前必须由使用方知道这一点。
+    /// 只应用视图**有承载位**的六项（文本 / 光标 / 选区 / 缩进 / schema / 工具栏布局）。快照里还剩
+    /// 一项**故意不落**：通道（源库 / 加速 / 联邦）——切换要重装配执行目标与连接，属宿主，
+    /// `restore` 静默改成 `Federated` 会让"能在源库写的语句"先被允许再被拒；宿主切换成功后由
+    /// [`Self::set_channel`] 回写。
+    ///
+    /// 工具栏布局落的是**视图偏好**（谁改都不影响语句在哪跑），因此可以按快照直接落；
+    /// 但它的渲染消费点还没接（`chrome/toolbar.rs` 出的是文档命令的默认序，与 `ToolbarLayout`
+    /// 的 12 项执行簇目录不同源），所以"恢复了却看不出变化"是当前已知的中间态。
     ///
     /// 偏移一律经 [`SavedDoc::fitted`] 钩到**本次写入的文本**长度上：会话内容可能被外部改短，
     /// 不钳会让内核收到越界位置。
@@ -302,6 +307,12 @@ impl EditorView {
         if snapshot.schema.is_some() {
             self.panel.set_schema(snapshot.schema.clone());
         }
+        // 工具栏布局存的是编码串（与旧库同形）：解不出来就保留现状，不把"解不开"当成"用默认序"
+        if let Some(code) = snapshot.toolbar.as_deref() {
+            if let Some(layout) = editor_model::toolbar::ToolbarLayout::decode(code) {
+                self.panel.set_toolbar_layout(layout);
+            }
+        }
         // 恢复是一串静默写入（`set_value` 不发事件），宿主看到的状态栏要在这里刷新一次
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
@@ -318,6 +329,22 @@ impl EditorView {
     /// 当前文档绑定的 schema（`None` = 用连接默认）
     pub fn schema(&self) -> Option<&str> {
         self.panel.session().schema()
+    }
+
+    /// 回写工具栏布局（会话恢复 / 自定义面板排过顺序后由宿主或面板自身调）
+    pub fn set_toolbar_layout(
+        &mut self,
+        layout: editor_model::toolbar::ToolbarLayout,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel.set_toolbar_layout(layout);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+    }
+
+    /// 当前工具栏布局（落盘与会话恢复读这一份）
+    pub fn toolbar_layout(&self) -> &editor_model::toolbar::ToolbarLayout {
+        self.panel.toolbar_layout()
     }
 
     /// 已注入的命令出口（宿主可取出复用；未注入为 `None`）
