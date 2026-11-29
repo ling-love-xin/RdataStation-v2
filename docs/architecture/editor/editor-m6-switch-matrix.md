@@ -396,17 +396,17 @@ M6b 只是删死代码。
 **仍含 `rds-editor`**。刀 B-2 完成的唯一判据是这两条同时成立，之后才是 M6b 整包删
 `crates/editor/src`（206 文件 / 67,583 行）。
 
-### 7.2 §F 本轮新出缺口（四个，均为实证而非推测）
+### 7.2 §F 本轮新出缺口（四项，均为实证而非推测；F-2 已销项）
 
 | 编号 | 缺口 | 实证 | 补齐路径 |
 |---|---|---|---|
 | F-1 | 结果集「即时换样式」链路断 | `view/actions.rs` 删掉 `hosts_for_style` / `apply_result_style` 循环后，`crates/editor/ui` 与 `crates/app` 内 `apply_result_style` / `result_style` 零命中 | 随结果集模块改写（用户已冻结结果集，等融合主分支） |
-| F-2 | 打开文件的大文件档位未迁 | 旧 `crates/editor/src/support/persist.rs` 的 `open_file_with` 有 `limits::tier_for_path`（>50MB 关重能力、≥200MB 不加载内容）；新 `editor_adapter::open_file` 只有"按路径去重 + 读盘 + 按扩展名定档"，无档位逻辑 | 适配器打开路径补档位（读盘前判 tier、超档不读内容只建元数据），随 B-2 |
+| F-2 | 打开文件的大文件档位未迁 | 旧 `crates/editor/src/support/persist.rs` 的 `open_file_with` 有 `limits::tier_for_path`（>50MB 关重能力、≥200MB 不加载内容）；新 `editor_adapter::open_file` 只有"按路径去重 + 读盘 + 按扩展名定档"，无档位逻辑 | **已完成（M7 F-2，`ae90f884`）**：读盘前按 `FilePort::size` 判档，`Huge` 不读内容只建元数据、`Large` 只关打字期诊断；详见 §7.8 |
 | F-3 | 写盘失败二次确认未搬 | `lifecycle.rs::save_then_close` 现在写盘失败只 `say_error` 并保留脏态；旧 `view/host/ops.rs::open_save_failure` 有三选一（重试 / 另存为 / 取消），失败枚举为 `SaveAsFailure{NoPicker,Cancelled,Io,Gone}` | B-2 后续小刀，用 `components::dialog_helpers` 自建 |
 | F-4 | 工具栏自定义布局渲染消费点未接 | `chrome/toolbar.rs` 仍调 `build(&spec,&ui,…)` 出默认序；`ToolbarItemId::icon` / `mode_icon` 仍在旧 crate（目录冲突见 §0 末） | 随执行类 18 条一起做（用户口径暂缓） |
 
-记录口径：**F-1 在代码里留有缺口注释**（`view/actions.rs`）；F-2 / F-3 / F-4 无内联注释，本节是唯一记录处，
-B-2 开工时按本表逐条销项。
+记录口径：**F-1 在代码里留有缺口注释**（`view/actions.rs`）；F-3 / F-4 无内联注释，本节是唯一记录处，
+B-2 开工时按本表逐条销项。**F-2 已于 M7 销项**（`ae90f884`，详见 §7.8）。
 
 ### 7.3 B-2 开工前的已知残留（不是缺口，是待清代码）
 
@@ -680,4 +680,82 @@ B-2 开工时按本表逐条销项。
 `-p rds-workbench --test ui_contract` **10 passed**；`-p rds-workbench --lib` **264 passed**（0 warning）；
 `-p rds-workbench --test scratchpad_editor_entry` 1；`--test a11y_roles` 4；
 `-p rds-app --test editor_gateway` **49 passed**；`tools/editor-gates.ps1` → 8/8 PASS，扫描 .rs **174**。
+
+
+### 7.8 大文件档位（M7 F-2）
+
+#### 7.8.1 判据早已存在，缺的是唯一消费点
+
+`editor_model::limits::{LARGE_FILE_BYTES, HUGE_FILE_BYTES, FileTier, FileTier::for_size,
+read_only()}` 与 7 条断言在 M1-9 就已齐备（现 8 条），全仓却**零消费点**。这不是判据没做，
+而是「谁来问」的问题：档位的输入是**文件大小**，而唯一有路径的地方是 `EditorAdapter::open_file`。
+
+判档时机因此只能定在**打开那一刻**。`contract::svc::FilePort` 早有 `size(&path)`，其注释原文
+就是"档位吃 size"——本刀不新增端口能力，只把这条已有契约接上：
+
+- `size().map(FileTier::for_size).unwrap_or(FileTier::Normal)`：取不到大小按常规档，
+  让随后的 `read` 报真实错误，而不是先编一个"大文件"再失败。
+- 判档在 `read` **之前**，这是一切的前提（见下一条）。
+
+#### 7.8.2 Huge：不读盘，而不是"读进来再标记只读"
+
+`content = if tier.read_only() { String::new() } else { read }`，且**不** `text.set_text`——
+视图保持空文本，不伪造一份"读出来是空的"内容。
+
+"写回即清空文件"由三道既有/新增的门拦住：
+
+1. `save` / `save_as` 开头本来就有 `if view.read_only` 拦截（M5-3b-2 落的面字段），
+   `read_only = 调用方只读 || tier.read_only()` 把它接上，无需改这两个方法的逻辑。
+2. `reload` 新增 `if tier.read_only() { return Err(ReloadError::Unloaded) }`——
+   否则用户点一次"照磁盘重载"就把 200 MiB 读进内存，Huge 档等于没设。
+3. `DocView.tier` 随文档一起存：档位是**打开时的事实**，重算需要再问一次 `size`，本版不重算。
+
+#### 7.8.3 Large：真实的降级只有诊断
+
+旧 `limits` 对 Large 的语义是"关重能力"（折叠、补全、诊断）。在新栈里：
+
+- **诊断**有消费点（F-6 链），且每一拍都要全文重扫 → 本刀接通 `accepts_diagnostics()`（仅 Normal）；
+- **折叠**的候选由 `model::fold::spans` 算，但 Large 档从不需要折叠重建（折叠是用户动作驱动的，
+  没有"打字每拍重算"的路径），故无降级可关；
+- **补全**在 F-6c 已随 #13 退场，新栈没有补全消费点。
+
+因此 `notice()` 只承诺"已关闭打字期诊断"，**不写"已关闭补全"**。`file_tier.rs` 的
+`notices_name_the_degradation_that_actually_happens` 显式断言 Large 文案**不含**"补全"——
+文案不能比实现多说一件。
+
+#### 7.8.4 提示上屏：两档，位置不同
+
+- **Large**：只进面板状态栏的档位段（`Slot::Left`，段 tone `Muted`）。注意 `tone_for` 取段内
+  **最重**色调（`Muted` 权重最低），标题段是 `Normal`，所以整段仍是 `Normal`——文档可编辑，
+  不该因为"大"就染成警告色。档位段自身 `Muted` 这一点由 `segments()` 逐段断言，不只断整段。
+- **Huge**：额外在工具栏与正文之间挂 `Alert::warning("editor-file-tier-notice", …).banner()`，段 tone `Warning`。
+- **全局状态栏不塞档位**：其注释已写死"文档级上下文归编辑器自身状态栏"，两处都放会重复。
+
+#### 7.8.5 跨 crate 的落点：接缝自持，app 一处翻译
+
+门禁 ② 不许 `rds-workbench` 依赖 `editor_model`，所以：
+
+- 接缝自持 `DocTier{Normal,Large,Huge}` + `label()` + `read_only()` + `accepts_diagnostics()`；
+- `DocumentFace` 加 `tier` 与 `notice: Option<String>`（提示文案由适配器给，工作台不重写）；
+- `face_tier(FileTier) -> DocTier` 是 app 侧**唯一**翻译点，三档一一列举、无 `_ =>` 兜底。
+
+#### 7.8.6 诊断门的位置是有意为之
+
+`pump_diagnostics` 里的 `if !active.tier.accepts_diagnostics()` 放在 **SQL 预设门之后、
+`catalog_snapshot` 之前**。因此大文件不仅不产诊断，**连目录都不载**——合同用目录载入计数
+`== 0` 断言这一点（只看"没有诊断"是分不出"算了没推"还是"根本没算"的）。
+
+#### 7.8.7 实测（M7 F-2）
+
+`-p rds-editor-model --test file_tier` **8 passed**；`-p rds-editor-ui` **192 passed**（191 + 1）；
+`--test chrome` 14；`-p rds-workbench --lib` **264 passed**；`--test scratchpad_editor_entry` 1；
+`--test ui_contract` 10；`-p rds-app --test editor_gateway` **52 passed**（49 + 4：
+Huge 不读盘 / Large 照常读 / Normal 门槛下界 / Large 跳过诊断且目录零载）；
+`tools/editor-gates.ps1` → 8/8 PASS，扫描 .rs **174**。
+
+#### 7.8.8 仍缺（如实登记）
+
+Huge 档只给了文字建议（"请用外部工具查看，或截取片段后再打开"），**没有可点的动作入口**
+（重载 / 打开所在文件夹 / 截取片段都不存在于新栈）。要做需先有"截取片段"这条产品路径的定义。
+
 
