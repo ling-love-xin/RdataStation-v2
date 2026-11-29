@@ -477,3 +477,30 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 
 - **C5 UI 三独立开关**（network / SSH / proxy 各自启用）控件形态未定，仍等拍板。
 - 插件侧仍无驱动声明 `credentials = "ref"`，真机"引用制连通"验证未做。
+
+
+**续作（2026-11-29 第三轮，审计闭环：写得出的东西要能被人看见）**
+
+第二轮把宿主给了插件的能力"装上闸门"；这一轮的取证标准换成**消费端**：一条审计 /
+一条事件到底有没有读者。三条都是"生产端齐全、消费端为零"，其中第一条是安全面
+（凭据出境无人可见），第二条是可用性面（插件崩了用户看不见原因）。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| `29e965b2` | 插件崩溃 / 会话失效不再只打日志：`dispatch_event` 的兜底分支把 `SessionInvalidated` / `ProcessError` 接成 `HostNotifier` 的 `Error` 级通知（正文按字符过窗 200，全文仍在 `app_logs`）；`Issue`（错位帧 / 迟到响应）保持只打日志——那是排障细节，不是用户能行动的坏消息；设施取值与反向请求同口径（先 `manager.notifier()`、再循环自带那份），没有设施就只打日志、**不假装通知过** | `rds-plugin --lib` 294 → **296**（`issue_notification_is_error_level_and_caps_detail` / `session_invalidated_reaches_the_notifier`，后者含"无设施不 panic"与两条正文逐字断言） |
+| `f09c2915` | 插件动宿主能力的审计进面板：`plugin_credential` / `plugin_secret` / `plugin_storage` / `plugin_notify` / `plugin_tunnel` 五条 target 此前**只有生产端**（`host_provider.rs:175/201/229/254/280`、`factory.rs:177`），审计面板读的三个桶一条都不含它们。最重的是 `plugin_secret`：插件取走凭据（明文离开宿主就收不回来），用户在任何界面都看不到。引擎新增 `AuditBucket::Plugin`（**一桶多通道**，`PLUGIN_TARGETS` 列全五条），`targets()` 对 `All` 改 `flat_map`、`to_log_query()` 按 targets 长度决定 `target` / `targets`（两者都是精确 `IN`）；主体字段候选补 `plugin`；明细改由 `plugin_detail` 摊 `reference`/`bytes`/`namespace`/`key`/`method`/`session_ref`/`actions_dropped`。面板 `BucketTab` 加「插件」页签（4→5） | `rds-engine --lib` 396 → **398**（`plugin_secret_resolution_is_readable_as_an_audit_event` / `plugin_channels_use_exact_target_lists`）；`rds-workbench --lib` 269 → **270**（`plugin_tab_requests_the_five_plugin_channels`）；反向验证（`to_log_query` 的 `single` 改回"非 All 即单通道" → 真红 `left: Some("plugin_credential")`，已还原） |
+| `47da7533` | 代理隧道进审计：`TunnelAuditEvent` 七个事件全是 SSH，代理（HTTP CONNECT / SOCKS5）只打 `proxy_tunnel` 普通日志，任何审计通道都读不到"连接当时是不是走了代理、哪台、用没用认证"。新增 `ProxyTunnelCreated`（`proxy.created`，串为 `proxy=<host:port> target=<host:port> port=<local> socks=<bool> auth=yes|no`），建隧道处发出；`has_auth` 按**用户名非空白**判（空用户名 = 没认证），口令与用户名都不进串 | `rds-connection --lib` 161 → **162**（`proxy_tunnel_audit_never_carries_credentials`，含"串里没有口令/用户名"+ 空用户名 `auth=no`）；反向验证（`has_auth` 改回 `auth.is_some()` → 真红，已还原） |
+
+**同轮补记（未单列 commit 的技术口径）**
+
+- `6c58c55f` URL userinfo 按 authority 内**最后一个 `@`** 切：`mask_password_in_url` /
+  `extract_credentials_from_url` / `strip_password_from_url` / `url_has_plaintext_password`
+  原来都取第一个 `@`，口令含裸 `@`（`u:p@ss@db:5432`）时会产出"半截口令留在后面"的
+  假脱敏，C2b-2 引用制的 strip 产物还会把残留当主机名交给插件。`rds-connection --lib`
+  159 → **161**；反向验证（`rfind` → `find` 真红）。
+- 代理隧道的**关闭**事件仍未补：`TunnelGuard` 关闭路径在 `connector` 层且被 SSH 复用，
+  与结果集/编辑器重构线抢同一片代码，留待解冻后统一。
+
+**测试快照（第三轮合并后）**：`rds-plugin` **296** / `rds-engine` **398** /
+`rds-workbench` **270** / `rds-connection` **162**；`rds-result-panel` **531** 冻结未动；
+`cargo check -p rds-app --bin rds-app` 干净。`main` 领先 `origin/main` **118** 个 commit（从未 push）。
