@@ -57,6 +57,8 @@ pub struct Input<'a> {
     pub exec: Option<BackendKind>,
     /// 执行通道（源库 / 本地加速 / 联邦；`None` = 未绑定执行器，不提通道）
     pub channel: Option<ExecChannel>,
+    /// 文档绑定的 schema（`None` = 用连接默认，此时不显示）
+    pub schema: Option<&'a str>,
     /// 语言服务状态标签（`None` = 语言服务关闭）
     pub lsp: Option<&'a str>,
     /// 语言服务是否就绪（决定语言服务标签的色调）
@@ -161,6 +163,15 @@ pub fn build(input: &Input) -> StatusBarModel {
             slot: Slot::Center,
             text: channel.label().to_string(),
             tone: Tone::Normal,
+        });
+    }
+    if let Some(schema) = input.schema {
+        // schema 决定未限定名解析到哪、补全看哪份目录；`None` = 用连接默认，此时不显示
+        // （显示"连接默认"会把"没有库"和"用默认库"混成一件事）
+        segments.push(Segment {
+            slot: Slot::Center,
+            text: format!("schema {schema}"),
+            tone: Tone::Muted,
         });
     }
     if let Some(label) = input.lsp {

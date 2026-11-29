@@ -70,13 +70,15 @@ impl DocView {
     }
 }
 
-/// 会话绑定的只读快照：用哪个执行器、它的显示名、走哪条执行通道（权威在 `SessionStore`）
+/// 会话绑定的只读快照：用哪个执行器、它的显示名、走哪条执行通道、绑哪个 schema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionView {
     backend: Option<BackendKind>,
     label: String,
     /// 执行通道：决定语句在哪跑、能不能写源库（`Source` 以外只读）
     channel: ExecChannel,
+    /// 文档绑定的 schema（`None` = 用连接默认；空串也按 `None` 归一）
+    schema: Option<String>,
 }
 
 impl SessionView {
@@ -85,6 +87,7 @@ impl SessionView {
             backend: Some(backend),
             label: label.into(),
             channel: ExecChannel::Source,
+            schema: None,
         }
     }
 
@@ -94,6 +97,7 @@ impl SessionView {
             backend: None,
             label: "只读".to_string(),
             channel: ExecChannel::Source,
+            schema: None,
         }
     }
 
@@ -103,6 +107,14 @@ impl SessionView {
     /// 所以它跟着会话绑定走、由宿主在切换成功后回写，ui 不自己改。
     pub fn with_channel(mut self, channel: ExecChannel) -> Self {
         self.channel = channel;
+        self
+    }
+
+    /// 换文档绑定的 schema（`None` = 用连接默认）
+    ///
+    /// 与通道同理：schema 决定未限定名解析到哪、补全看哪份目录，是执行语义。
+    pub fn with_schema(mut self, schema: Option<String>) -> Self {
+        self.schema = normalize_schema(schema);
         self
     }
 
@@ -117,6 +129,18 @@ impl SessionView {
     pub fn channel(&self) -> ExecChannel {
         self.channel
     }
+
+    pub fn schema(&self) -> Option<&str> {
+        self.schema.as_deref()
+    }
+}
+
+/// schema 名归一：空串与纯空白都算「用连接默认」，不做大小写变换（名字是数据库给的）
+fn normalize_schema(schema: Option<String>) -> Option<String> {
+    schema.and_then(|name| {
+        let trimmed = name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
 }
 
 /// 编辑器面板
@@ -206,6 +230,11 @@ impl EditorPanel {
     /// 那是宿主的事；面板只负责把当前通道说清楚）
     pub fn set_channel(&mut self, channel: ExecChannel) {
         self.session.channel = channel;
+    }
+
+    /// 宿主切换 schema 后回写（`None` = 用连接默认；空串同样归一成 `None`）
+    pub fn set_schema(&mut self, schema: Option<String>) {
+        self.session.schema = normalize_schema(schema);
     }
 
     pub fn state(&self) -> &PanelState {

@@ -228,8 +228,8 @@ impl EditorView {
     /// 次序照旧 `restore_session`：**先文本、再光标、最后选区**——内核
     /// `set_cursor_position` 会清掉选区，先设选区等于白设。
     ///
-    /// 只应用视图**有承载位**的四项（文本 / 光标 / 选区 / 缩进）。快照里还有三项没有承载位，
-    /// 这里不假装应用：通道（源库/加速/联邦，`editor_ui` 里零引用）、schema 绑定、工具栏布局。
+    /// 只应用视图**有承载位**的五项（文本 / 光标 / 选区 / 缩进 / schema）。快照里还有两项没有承载位，
+    /// 这里不假装应用：通道（源库/加速/联邦，宿主切换成功后由 `set_channel` 回写）、工具栏布局。
     /// 缺口记在台账，切换装配点前必须由使用方知道这一点。
     ///
     /// 偏移一律经 [`SavedDoc::fitted`] 钩到**本次写入的文本**长度上：会话内容可能被外部改短，
@@ -241,8 +241,6 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.set_text(snapshot.content.clone(), window, cx);
-        // 缩进两项都是 `Option`：`None` = 旧会话没存过这一列，此时保留正文现状、不覆盖内核默认
-        // （"没存过"与"存的就是默认值"必须区分，否则默认值会被反复当成落库理由）
         // 缩进两项都是 `Option`：`None` = 旧会话没存过这一列，此时保留正文现状、不覆盖内核默认
         // （"没存过"与"存的就是默认值"必须区分，否则默认值会被反复当成落库理由）
         if snapshot.tab_size.is_some() || snapshot.hard_tabs.is_some() {
@@ -263,7 +261,23 @@ impl EditorView {
             self.body
                 .update(cx, |body, body_cx| body.select_range(start, end, body_cx));
         }
+        // schema 同样是 `Option`：`None` = 旧会话没存过（用连接默认），保留面板现状
+        if snapshot.schema.is_some() {
+            self.panel.set_schema(snapshot.schema.clone());
+        }
         cx.notify();
+    }
+
+    /// 文档绑定 schema 回写（`None` = 用连接默认）——与通道同理，切换要重算补全目录与
+    /// 未限定名解析，属宿主；面板只负责说清楚绑的是哪一个。
+    pub fn set_schema(&mut self, schema: Option<String>, cx: &mut Context<Self>) {
+        self.panel.set_schema(schema);
+        cx.notify();
+    }
+
+    /// 当前文档绑定的 schema（`None` = 用连接默认）
+    pub fn schema(&self) -> Option<&str> {
+        self.panel.session().schema()
     }
 
     /// 已注入的命令出口（宿主可取出复用；未注入为 `None`）
@@ -499,6 +513,8 @@ impl EditorView {
                 .session()
                 .backend()
                 .map(|_| self.panel.session().channel()),
+            // schema 是文档绑定的事实，与是否绑定执行器无关（只读文档也能显示它）
+            schema: self.panel.session().schema(),
             lsp: self.panel.lsp_enabled().then_some("语言服务"),
             lsp_ready: self.panel.lsp_active(),
             cursor: Some(CursorSpot {

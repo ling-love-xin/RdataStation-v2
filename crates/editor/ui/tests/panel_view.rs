@@ -732,7 +732,7 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn indent_starts_at_two_spaces_and_follows_an_explicit_change(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
     });
 
@@ -762,7 +762,7 @@ fn indent_starts_at_two_spaces_and_follows_an_explicit_change(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn a_snapshot_restores_indent_but_a_missing_column_keeps_the_current_one(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
     });
 
@@ -821,4 +821,85 @@ fn status_bar_names_the_execution_channel_and_follows_a_switch(cx: &mut TestAppC
     let text = center(&mut cx);
     assert!(text.contains("联邦"), "切换后必须立刻显示联邦：{text}");
     assert!(!text.contains("源库"), "旧通道不得留在状态栏：{text}");
+}
+
+/// schema 承载（N5-4b-3）：`None` = 用连接默认（不显示），一旦绑定就点名，切回默认要消失。
+///
+/// 反证方向：把 `status()` 里的 `schema` 恒传 `None`，第一条绑定断言就红；
+/// 把 `set_schema` 里的归一去掉（空串当名字落），"空串算没绑"那条会红。
+#[gpui_kit::test]
+fn status_bar_names_the_bound_schema_and_drops_it_when_unbound(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+    });
+
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).schema(), None, "新建文档不绑 schema（用连接默认）");
+        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
+        assert!(!text.contains("schema"), "没绑 schema 时不得占中段：{text}");
+    });
+
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_schema(Some("  sales  ".into()), cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).schema(), Some("sales"), "名字要掐掉空白再落");
+        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
+        assert!(text.contains("schema sales"), "绑定了就必须点名：{text}");
+    });
+
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_schema(Some("   ".into()), cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).schema(), None, "空白串等于没绑（回到连接默认）");
+        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
+        assert!(!text.contains("schema"), "解绑后不得再有残留：{text}");
+    });
+}
+
+/// 会话恢复里的 schema（N5-4b-3）：`Some` 落值并出现在状态栏，`None` 保留面板现状。
+#[gpui_kit::test]
+fn a_snapshot_restores_the_schema_but_a_missing_column_keeps_the_current_binding(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
+    });
+
+    let snapshot = SavedDoc {
+        key: "d:/proj/i.sql".into(),
+        path: Some(PathBuf::from("d:/proj/i.sql")),
+        spec: DocSpec::single(SQL),
+        channel: ExecChannel::Source,
+        connection: None,
+        content: "select 1".into(),
+        cursor: 0,
+        selection: None,
+        schema: Some("reporting".into()),
+        tab_size: None,
+        hard_tabs: None,
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).schema(), Some("reporting"), "快照里的 schema 必须落回面板");
+        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
+        assert!(text.contains("schema reporting"), "恢复后状态栏要看得见：{text}");
+    });
+
+    let blank = SavedDoc { schema: None, ..snapshot.clone() };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&blank, window, cx));
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).schema(),
+            Some("reporting"),
+            "「没存过」不等于「存的就是默认」：不得把现有绑定覆盖掉"
+        );
+    });
 }
