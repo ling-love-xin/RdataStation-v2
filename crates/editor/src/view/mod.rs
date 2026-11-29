@@ -12,7 +12,6 @@ pub mod encoding_dialog;
 pub mod fold;
 pub mod function_manual;
 pub mod highlight;
-pub mod history;
 pub mod host;
 pub mod indent_dialog;
 pub mod invisible_dialog;

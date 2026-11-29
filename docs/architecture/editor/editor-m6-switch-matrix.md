@@ -944,7 +944,9 @@ Huge 档只给了文字建议（"请用外部工具查看，或截取片段后�
 - 「清空全部」**无二次确认**（旧实现也没有；本刀口径是全量迁移，不趁机加新产品行为）。
 - dock tab 关掉后窗口实体释放、重开重建 → 用户已选的筛选与关键词丢失（旧实现同构）。
 - F-7 的「执行成功 → 记一条历史」只有 `record` 端口与 `bump`，**执行成功路径尚未调用它**。
-- 旧 `view/history.rs`（1081 行）与 `support/history.rs`（478 行）尚未退役（F-8c）。
+- 旧 `view/history.rs`（1081 行）已在 F-8c 退役（零消费者，连带清掉 `crates/editor/Cargo.toml` 的死依赖
+  `scratchpad`）；`support/history.rs`（478 行）仍被 `workbench/tests/editor_exec_real.rs` 的
+  `editor::history::load` 使用，随 M6 整包删。
 
 
 

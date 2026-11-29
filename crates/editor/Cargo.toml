@@ -53,9 +53,6 @@ duckdb.workspace = true
 rfd.workspace = true
 # 通用模式执行环境（P2-a 下沉 `editor_env`）：自定义环境 id 用 `Uuid::new_v4`
 uuid.workspace = true
-# Quick Open 纯逻辑（P2-c 下沉 `quick_open/model.rs`）：`FlatFile`（文件源行）来自 scratchpad；
-# scratchpad 不依赖 editor（依赖 shared/engine/tag/settings），方向合法无环
-scratchpad.workspace = true
 
 # 测试专用特性：`host.rs` 的 `commit_in_flight_for_test` 等测试辅助按
 # `#[cfg(any(test, feature = "test-support"))]` 门控（与 paths crate 同口径）；
