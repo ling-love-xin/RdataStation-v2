@@ -417,3 +417,46 @@ B-2 开工时按本表逐条销项。
 3. `project_host.rs` 的 `EditorShared`：project 桥（`is_dirty(cx)` / `sql(cx)`）B-1a 已改成
    接缝优先，旧源兜底在此删除。
 4. `sidebar` / `quick_open` 的 `&self.editor_service`：换成 `Shared` 上的接缝或局部字段。
+
+> **本节是 B-2 开工前的快照，保留原文不修改**；四条的实际销项情况见 §7.4 末表。
+
+### 7.4 刀 B-2 四刀纪实与剩余逐条判活（2026-11-30，`a4608be2` 之后）
+
+#### 7.4.1 已入库四刀
+
+| 刀 | 提交 | 做了什么 | 验证 |
+|---|---|---|---|
+| B-2a | `43880fe6` | Quick Open 纯逻辑回家（`git mv` 旧 `crates/editor/src/quick_open/{model/*,commands.rs}` → `crates/workbench/src/quick_open/`，路径不变、`crate::quick_open::…` use 零改动）；`Action::NewDocument(EditorMode)` → `NewDocument(DocPreset)`；`quick_open/host.rs` 的 mode↔preset 恒等化删除 | workbench lib 258 passed、quick_open 子集 33、门禁 8/8 / 171 |
+| B-2b | `23f8b36a` | 项目桥删旧源：`EditorBridge.legacy` 与 `drafts_from` 的 legacy 形参删除，规则改「只认接缝」；`build_host(shared, entity)` 去第三参；草稿属性弹窗「连接 ID→名称」改读 `Shared::connections` | workbench lib 259、门禁 8/8 / 171 |
+| B-2c-1 | `664b4a6c` | 接缝新增第 19 条 `reload(key, window, cx)`（照磁盘重载）：`ReloadError{Unknown/NoPath/Read/Store}` + `EditorAdapter::reload` + `AppEditorGateway::reload`；读失败不留「已同步」假状态 | app `--test editor_gateway` 45（+2）、workbench lib 259、门禁 8/8 / 171 |
+| B-2c-2 | `a4608be2` | 草稿箱三个编辑器口改走接缝：端口 `dirty_files` / `draft_content(cx)` / `reload_draft(window, cx)` 全部走 `Shared::editor_gateway()`；`SidebarPanel::new` 去掉 `EditorShared` 参数 | scratchpad lib 54、workbench lib 260（+1）、a11y 4、`scratchpad_editor_entry` 1、门禁 8/8 / 171 |
+| B-2e | 本刀 | 资源面板 `pick_path` 改走工作台自有 `editor_file_dialogs::pick_open_path()`（与 `lifecycle.rs:776/835` 同一实现，逐字核对等价）；删 `rds_workbench::ResultService` 死导出与 `result_service` 重导（全仓零消费者） | workbench lib 260、门禁 8/8 / 171 |
+
+#### 7.4.2 关键判活结论：剩余不是死代码
+
+`view/lifecycle.rs::assemble` 的 15 条 `attach`（`:112-182`）与 `services/mod.rs` 的 18 条重导
+**同生共死**——每条重导的最小消费点就是对应的 attach。因此「删重导」与「删 attach 段」必须同刀；
+而 attach 段里**有四条对应仍在用户可见链上的功能，新栈尚无承接**：
+
+| 缺口编号 | 活功能 | 旧侧证据 | 新栈现状 |
+|---|---|---|---|
+| F-5 | LSP 状态栏（就绪/错误芯片、启动/停止弹窗）与空闲回收 | `view/status.rs:144-220`、`view/actions.rs:297-360`、`view/lifecycle.rs:251 spawn_lsp_reaper` | `editor_services::lsp::LspHub`（`services/src/lsp/mod.rs:85`）已有 `status/statuses/open_docs/stop_if_idle/stop/request_start/can_serve/indicators`；`editor_ui/src/chrome/lsp_indicator.rs` 有 UI 件；**`LspHub` 在 app/gateway 零引用**（只出现在 services 内部与 `tests/lsp_hub.rs`） |
+| F-6 | 语义目录快照泵（补全目录每秒刷新） | `view/workspace.rs:327-352` `editor_catalog::pump(&editor_service, &completion)` | `editor_services::sql::{completion,metadata}` 有取数能力，但**「目录快照 → 端口」的泵无对应物**，`editor_catalog` 只有旧 crate 实现 |
+| F-7 | 草稿执行回执回写（草稿箱元数据：用没用到哪个连接、成没成） | `services/scratchpad_meta.rs::write_back` + `view/workspace.rs:295-319` 每秒泵，读 `EditorShared::drain_exec_receipts()` | 接缝 **无「执行成功」信号**；`EditorRuntime` 的 exec 事件（`runtime/src/exec/event.rs`）未接到接缝 |
+| F-8 | 右栏历史面板（点一条回填编辑器） | `panels/right.rs:111 HistoryView::new`、`panels/right_tabs.rs:254/258` | `editor_runtime/src/history.rs` 只有内容判据（`title_of/entry_of/push/record`），`crates/app/src/editor_ports/history.rs` 有落盘口；**`editor_ui` 无历史视图** |
+
+其余 attach 的处置按「新栈已有对应实现（可退）」/「需逐项核查」两类处理，**尚未逐条实证**，
+不在本节下结论——开工前必须逐个看到新栈对应模块的调用链才能删，否则会把功能静默带走。
+
+#### 7.4.3 §7.3 四条残留的实际销项
+
+| §7.3 条目 | 现状 |
+|---|---|
+| 1. `editor_files` 重导 | **仍留**：调用方已全部换成 `editor_file_dialogs`（`lifecycle.rs:776/835`、`resource_host.rs:221`），但 `editor_files::attach`（`lifecycle.rs:134`）还在给旧宿主注入另存为选择器，故重导随 attach 段退场 |
+| 2. `assemble` 的 `EditorShared` | **未销**：`view/mod.rs:144` 字段与 `lifecycle.rs:101` 构造都在，只因 15 attach 仍需要宿主 |
+| 3. `project_host.rs` 的 `EditorShared` | **已销**（B-2b）：`EditorBridge` 双源已删，改「只认接缝」 |
+| 4. `sidebar` / `quick_open` 的 `&self.editor_service` | **已销**（B-2c-2 + B-2a）：`SidebarPanel::new` 无编辑器参数，`quick_open/host.rs` 改读接缝 |
+
+**结论**：刀 B-2 不能再以「删代码」收尾。剩余部分的正确形态是
+**M7 能力重建（F-5..F-8 四项）→ 每项接完即退掉对应 attach 与重导 → 最后整段删 attach + `EditorShared` 字段 + `components/editor_host.rs` → 再删旧 crate**。
+在此之前 `cargo tree -p rds-workbench` 含 `rds-editor` 是**预期状态**，不是遗漏。
