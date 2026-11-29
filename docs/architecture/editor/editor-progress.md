@@ -85,7 +85,15 @@
 - **实测**：`-p rds-editor-model --test readonly` **7 passed**、`--test public_surface` **15 passed**（+`readonly_surface_is_frozen`）、`-p rds-editor-model` 全 target **245 passed / 23 套**。
 - **仍缺（如实登记）**：本刀只有判据、**没有消费点**（`ReadOnly` 尚未被 adapter / 面板构造）。7-1b = app 侧 `read_only(id)` 与 `save` / `save_as` 真的过项目锁（今天 `save` 只看 `view.read_only`，项目锁可以绕过保存）；7-1c = 状态栏徽标改用 `status_text()`。连接只读仍标 ⓘ（要连接侧写策略来源，架构 §12 #26 剩余）。
 
-- 下一个任务：**M7-1b**（项目锁接到文档只读位与保存）→ **M7-1c**（状态栏徽标带原因）→ **F-4** / **F-1**（仍等执行类 18 条与结果集解冻）。
+**M7-1b 已落（项目锁接到文档只读位与保存）**：`lock(id)` 成为 app 侧**唯一**判据，`read_only(id)` 退化成它的布尔投影。
+- **一个判据点**：`EditorAdapter::lock` = `ReadOnly::from_tier(view.tier).with_view_only(view.read_only).with_project(ports.project.read_only())`；未打开的文档按 `view_only` 处理（与原口径"没有文档就没有可编辑的东西"一致）。`read_only()` = `!lock(id).can_edit()`，两个调用点（`editor_gateway.rs:622` 建面板、`:853` 文档面）自动跟着走，不用各判各的。
+- **修掉的真实缺陷**：`save` / `save_as` 原来只判 `view.read_only`，**项目锁能绕过去**——项目只读时正文还能敲、`Ctrl+S` 还能落盘，等于把"项目只读"当提示而不是锁。两条保存路改成 `if !self.lock(id).can_edit() { Err(SaveError::ReadOnly) }`，并顺手把 `views.get(...)` 换成 `contains_key`（不再借 `view` 只为判有无）。
+- **`view.read_only` 收回单一含义**：打开时不再 `read_only || tier.read_only()`，只存**调用方**的"只看不改"请求；超大档的只读由 `from_tier` 现算。折进去会让"档位"和"用户要求"混成同一个布尔，`LockCause` 归因立刻失真（`Huge` 档会被报成"查看态文档"）。"超大文件写回去等于清空文件"这条保证由 `lock().can_edit()` 兑现，行为不变——`a_huge_file_opens_read_only_without_touching_the_disk` 仍绿（读的是 `documents()` 的 `read_only`）。
+- **项目锁"逐次现读"是被测出来的，不是被声明的**：`FakeProject.read_only` 改成 `Arc<AtomicBool>`（`SeqCst`），新增 `ports_with_lock` / `setup_lockable` 与两条用例——①`project_lock_reaches_an_already_open_document`：**先打开、后上锁**，立刻 `first() == Some(LockCause::Project)` 且 `read_only()` 为真，解锁后立刻可编辑（证明没有把锁折进打开那一刻的快照）；②`project_lock_blocks_save_and_writes_nothing`：上锁后 `save` / `save_as` 均 `Err(SaveError::ReadOnly)`，且 `FakeFile` 上**没有任何写入**（拒绝写在判据里，不是写在落盘之后）。
+- **实测**：`-p rds-app --test editor_adapter` **22 passed**（原 20 + 新增 2）；`-p rds-app` 全 target **245 passed / 0 failed / 20 套**（243 + 2），编译只剩既有 `rds-analytics-resource` 1 条 warning；门禁 **8/8 PASS / 扫描 181 个 .rs**。
+- **仍缺（如实登记）**：①正文面板的 `DocView.read_only` 是**建面板那一刻**的快照（`editor_gateway.rs:604` 命中已有 view 就直接 return），项目锁在文档打开**之后**变化不会刷新内核的只读位——正文仍能敲键盘，但保存被拒（不丢数据，`documents()` 每帧现读、标签面的锁标是对的）。归到 7-1c：锁变化要么走事件路径推送（workbench 侧的写入点只有 `project_host.rs:632` 与 `view/lifecycle.rs:308`），要么每帧刷新面板快照。②`connection` 维仍恒 false——连接侧写策略来源未接（架构 §12 #26 剩余 ⓘ）。
+
+- 下一个任务：**M7-1c**（状态栏徽标改用 `status_text()`，并收口上面 ① 的刷新时序）→ **F-4** / **F-1**（仍等执行类 18 条与结果集解冻）。
 
 
 ## 任务台账

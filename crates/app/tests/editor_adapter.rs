@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use editor_model::contract::exec::{
@@ -17,6 +18,7 @@ use editor_model::contract::svc::{
 use editor_model::contract::ContractError;
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{MARKDOWN, SQL};
+use editor_model::readonly::LockCause;
 use editor_model::session::{ExecTarget, Presentation};
 use editor_model::spec::preset::{GENERAL, SQL as SQL_PRESET};
 use editor_model::store::DocumentStore;
@@ -177,7 +179,8 @@ impl HistoryPort for EmptyHistory {
 }
 
 struct FakeProject {
-    read_only: bool,
+    /// 项目锁用原子位：适配器必须**逐次现读**它，解锁要立刻反映到已打开的文档上
+    read_only: Arc<AtomicBool>,
 }
 
 impl ProjectPort for FakeProject {
@@ -185,7 +188,7 @@ impl ProjectPort for FakeProject {
         Some("D:/proj".to_string())
     }
     fn read_only(&self) -> bool {
-        self.read_only
+        self.read_only.load(Ordering::SeqCst)
     }
 }
 
@@ -247,6 +250,10 @@ impl ExecService for FakeExec {
 }
 
 fn ports(read_only: bool, file: Arc<FakeFile>) -> Ports {
+    ports_with_lock(Arc::new(AtomicBool::new(read_only)), file)
+}
+
+fn ports_with_lock(lock: Arc<AtomicBool>, file: Arc<FakeFile>) -> Ports {
     Builder::new()
         .connection(Arc::new(EmptyConnection))
         .metadata(Arc::new(EmptyMetadata))
@@ -254,7 +261,7 @@ fn ports(read_only: bool, file: Arc<FakeFile>) -> Ports {
         .env(Arc::new(EmptyEnv))
         .kernel(Arc::new(EmptyKernel))
         .history(Arc::new(EmptyHistory))
-        .project(Arc::new(FakeProject { read_only }))
+        .project(Arc::new(FakeProject { read_only: lock }))
         .build()
         .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"))
 }
@@ -265,6 +272,15 @@ fn setup(read_only: bool) -> (EditorAdapter, Arc<FakeExec>, MemText, Arc<FakeFil
     let exec_port: Arc<dyn ExecService> = exec.clone();
     let adapter = EditorAdapter::new(ports(read_only, Arc::clone(&file)), exec_port);
     (adapter, exec, MemText::default(), file)
+}
+
+/// 可翻转项目锁的装置：验证"逐次现读"——解锁后同一份文档立刻可编辑
+fn setup_lockable(read_only: bool) -> (EditorAdapter, MemText, Arc<FakeFile>, Arc<AtomicBool>) {
+    let file = Arc::new(FakeFile::new(&[("D:/proj/orders.sql", "select 1;")]));
+    let lock = Arc::new(AtomicBool::new(read_only));
+    let exec: Arc<dyn ExecService> = Arc::new(FakeExec::default());
+    let adapter = EditorAdapter::new(ports_with_lock(Arc::clone(&lock), Arc::clone(&file)), exec);
+    (adapter, MemText::default(), file, lock)
 }
 
 fn conn(id: &str) -> ConnRef {
@@ -666,3 +682,56 @@ fn save_as_refuses_a_read_only_document_and_writes_nothing() {
     assert!(file.written(&target.display().to_string()).is_none(), "被拒就不许落盘");
     assert_eq!(adapter.title(&opened.id).as_deref(), Some("archive.sql"));
 }
+
+#[test]
+fn project_lock_reaches_an_already_open_document() {
+    // 旧口径把连接只读折进项目锁、又在打开时折进文档只读位；折进去之后项目解锁
+    // 无法如实还原。这里钉住"四维独立 + 逐次现读"。
+    let (mut adapter, mut text, _, lock) = setup_lockable(false);
+    let opened = adapter
+        .open_document(OpenRequest::file("D:/proj/orders.sql"), &mut text)
+        .expect("打开");
+    assert!(adapter.lock(&opened.id).can_edit(), "项目未锁时可编辑");
+    assert!(!adapter.read_only(&opened.id));
+
+    lock.store(true, Ordering::SeqCst);
+    assert_eq!(
+        adapter.lock(&opened.id).first(),
+        Some(LockCause::Project),
+        "项目锁要立刻反映到已打开的文档上"
+    );
+    assert!(adapter.read_only(&opened.id), "布尔口径也要跟着变");
+
+    lock.store(false, Ordering::SeqCst);
+    assert!(
+        adapter.lock(&opened.id).can_edit(),
+        "解锁后同一份文档立刻可编辑（锁是现读的，不是打开时拍的快照）"
+    );
+}
+
+#[test]
+fn project_lock_blocks_save_and_writes_nothing() {
+    let (mut adapter, mut text, file, lock) = setup_lockable(false);
+    let opened = adapter
+        .open_document(OpenRequest::file("D:/proj/orders.sql"), &mut text)
+        .expect("打开");
+
+    lock.store(true, Ordering::SeqCst);
+    match adapter.save(&opened.id, "select 1;") {
+        Err(SaveError::ReadOnly) => {}
+        other => panic!("项目只读时必须拒绝保存: {other:?}"),
+    }
+    assert!(
+        file.written("D:/proj/orders.sql").is_none(),
+        "被项目锁拒掉就不许写盘"
+    );
+
+    // 另存为同一条闸：换落点也不能绕过项目锁
+    let target = PathBuf::from(r"C:\tmp\copy.sql");
+    match adapter.save_as(&opened.id, target.clone(), "select 1;") {
+        Err(SaveError::ReadOnly) => {}
+        other => panic!("项目只读时另存为也必须被拒: {other:?}"),
+    }
+    assert!(file.written(&target.display().to_string()).is_none());
+}
+

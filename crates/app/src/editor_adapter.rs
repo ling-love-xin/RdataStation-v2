@@ -19,6 +19,7 @@ use editor_model::doc::Doc;
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{LangRegistry, SQL};
 use editor_model::limits::FileTier;
+use editor_model::readonly::ReadOnly;
 use editor_model::result::Placement;
 use editor_model::session::{BindError, ExecTarget, Presentation, SessionBind};
 use editor_model::spec::preset::{Preset, SQL as SQL_PRESET};
@@ -344,9 +345,26 @@ impl EditorAdapter {
         self.views.get(id).map(|view| view.title.clone())
     }
 
-    /// 只读位（项目只读等外部约束；未打开按只读处理，调用方据此置灰写入动作）
+    /// 文档只读锁（四维合成，**唯一**判据）
+    ///
+    /// - `view_only`：文档自身（打开时明确要求只读 / 查看态）
+    /// - `too_large`：超大文件档位（打开那一刻判定，存进 `view.tier`）
+    /// - `project`：项目锁，**每次现读端口**——项目解锁要立刻反映到已打开的文档上，
+    ///   不能在打开时折进 `view.read_only`（折进去就分不清"是项目锁"还是"这份只能看"）
+    /// - `connection`：连接策略只读（本版无来源，恒 false，见 `model::readonly` 注释）
+    pub fn lock(&self, id: &DocumentId) -> ReadOnly {
+        let Some(view) = self.views.get(id) else {
+            // 未打开按只读处理（与原口径一致：没有文档就没有可编辑的东西）
+            return ReadOnly::NONE.with_view_only(true);
+        };
+        ReadOnly::from_tier(view.tier)
+            .with_view_only(view.read_only)
+            .with_project(self.ports.project.read_only())
+    }
+
+    /// 只读位（布尔口径，给"只看一个布尔"的老调用方；判据本身在 [`Self::lock`]）
     pub fn read_only(&self, id: &DocumentId) -> bool {
-        self.views.get(id).map(|view| view.read_only).unwrap_or(true)
+        !self.lock(id).can_edit()
     }
 
     /// 文件档位（判定的唯一时机是打开那一刻；未打开按 `Normal`——没有文档就没有降级）
@@ -527,10 +545,10 @@ impl EditorAdapter {
         path: PathBuf,
         body: &str,
     ) -> Result<(), SaveError> {
-        let Some(view) = self.views.get(id) else {
+        if !self.views.contains_key(id) {
             return Err(SaveError::Unknown(id.clone()));
-        };
-        if view.read_only {
+        }
+        if !self.lock(id).can_edit() {
             return Err(SaveError::ReadOnly);
         }
         let target = path.display().to_string();
@@ -563,10 +581,10 @@ impl EditorAdapter {
     ///
     /// 返回落盘用的路径：上层拿它做提示（"已保存到 …"）与后续属性面板刷新。
     pub fn save(&mut self, id: &DocumentId, body: &str) -> Result<PathBuf, SaveError> {
-        let Some(view) = self.views.get(id) else {
+        if !self.views.contains_key(id) {
             return Err(SaveError::Unknown(id.clone()));
-        };
-        if view.read_only {
+        }
+        if !self.lock(id).can_edit() {
             return Err(SaveError::ReadOnly);
         }
         let Some(path) = self.store.get(id).and_then(|doc| doc.path().cloned()) else {
@@ -728,8 +746,10 @@ impl EditorAdapter {
                 spec,
                 title,
                 bind,
-                // 超大文件连调用方给的"可写"也压成只读：内容没读进来，写回去就是清空文件
-                read_only: read_only || tier.read_only(),
+                // 只存调用方的"只看不改"请求；超大档的只读由 `lock()` 从 `tier` 现算。
+                // 折进来会把"档位"和"用户要求"混成同一个布尔，`LockCause` 就归不了因
+                // （内容没读进来、写回去等于清空文件，这条保证由 `lock().can_edit()` 兑现）。
+                read_only,
                 tier,
             },
         );
