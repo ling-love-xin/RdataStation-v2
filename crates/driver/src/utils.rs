@@ -372,8 +372,59 @@ fn first_keyword(sql: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// 语句里是否出现独立单词 `RETURNING`
+/// 跳过前导空白与注释（`--` 到行尾、`/* … *／`），返回可读语句起点。
+fn skip_leading_comments(sql: &str) -> &str {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start();
+        if let Some(tail) = rest.strip_prefix("--") {
+            rest = match tail.find('\n') {
+                Some(idx) => &tail[idx + 1..],
+                None => return "",
+            };
+        } else if let Some(tail) = rest.strip_prefix("/*") {
+            rest = match tail.find("*/") {
+                Some(idx) => &tail[idx + 2..],
+                None => return "",
+            };
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// MySQL 8：这些语句在 **prepared** 协议下直接报 `ERROR 1295`，必须走文本协议。
 ///
+/// 真机命中：`CREATE TRIGGER`（`list_triggers_reads_information_schema` 用例
+/// 里就是这么撞上的：`This command is not supported in the prepared statement
+/// protocol yet`）。同类还有存储过程 / 函数 / 事件 / server 级语句。判错一格的
+/// 代价是用户执行一条合法 DDL 直接失败；判宽一格的代价只是写语句走文本协议
+/// （`query_drop` 同样拿得到 `affected_rows`）。所以**宁宽勿窄**。
+pub fn mysql_requires_text_protocol(sql: &str) -> bool {
+    const DDL: [&str; 4] = ["create", "alter", "drop", "rename"];
+    const OBJECTS: [&str; 5] = ["procedure", "function", "trigger", "event", "server"];
+    const SERVER_STMTS: [&str; 8] = [
+        "install", "uninstall", "flush", "reset", "kill", "shutdown", "lock", "unlock",
+    ];
+
+    let rest = skip_leading_comments(sql);
+    let mut words = rest.split_whitespace().map(|w| {
+        w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .to_ascii_lowercase()
+    });
+    let first = words.next().unwrap_or_default();
+
+    if SERVER_STMTS.contains(&first.as_str()) {
+        return true;
+    }
+    if !DDL.contains(&first.as_str()) {
+        return false;
+    }
+    let second = words.next().unwrap_or_default();
+    OBJECTS.contains(&second.as_str())
+}
+
+/// 语句里是否出现独立单词 `RETURNING`///
 /// 扫描时跳过字符串字面量、引用标识符与注释，所以 `returning_log`、
 /// `'returning'`、`-- returning` 都不算子句。
 fn has_returning_clause(sql: &str) -> bool {
@@ -667,7 +718,45 @@ pub fn byte_offset_for_char(sql: &str, one_based_char: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{affected_rows_result, returns_rows, wrappable_in_subquery};
+    use super::{affected_rows_result, mysql_requires_text_protocol, returns_rows, wrappable_in_subquery};
+
+    /// 【MySQL 1295】prepared 协议不接受的语句集合：命中即切文本协议。
+    ///
+    /// 判宽一格只是让写语句走文本协议（影响行数同源），判窄一格会让合法 DDL 失败；
+    /// 所以这里同时钉住「必须命中」与「不该误伤」两侧。
+    #[test]
+    fn mysql_text_protocol_gate_covers_the_1295_family() {
+        for sql in [
+            "CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW SET @a = 1",
+            "create procedure p() select 1",
+            "  CREATE FUNCTION f() RETURNS INT RETURN 1",
+            "DROP TRIGGER IF EXISTS tr",
+            "alter event e DISABLE",
+            "ALTER SERVER s OPTIONS (HOST 'h')",
+            "-- 注释\nCREATE PROCEDURE p() SELECT 1",
+            "/* c */ create trigger tr2 BEFORE DELETE ON t FOR EACH ROW SET @a = 1",
+            "FLUSH TABLES",
+            "LOCK TABLES t WRITE",
+            "KILL QUERY 3",
+            "RESET MASTER",
+        ] {
+            assert!(mysql_requires_text_protocol(sql), "必须走文本协议：{sql}");
+        }
+
+        for sql in [
+            "SELECT 1",
+            "INSERT INTO t VALUES (1)",
+            "UPDATE t SET a = 1",
+            "CREATE TABLE t (a INT)",
+            "DROP TABLE t",
+            "ALTER TABLE t ADD COLUMN b INT",
+            "CREATE INDEX i ON t (a)",
+            "CALL p()",
+            "SHOW PROCESSLIST",
+        ] {
+            assert!(!mysql_requires_text_protocol(sql), "不该误伤：{sql}");
+        }
+    }
 
     /// 【B10】能不能包进子查询：元信息 / 会话控制语句不行（真机踩到）
     #[test]

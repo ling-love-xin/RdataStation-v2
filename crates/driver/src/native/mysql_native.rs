@@ -417,6 +417,22 @@ async fn execute_writing(
     Ok(affected_rows_result(conn.affected_rows()))
 }
 
+/// 文本协议版写语句（`query_drop`）。
+///
+/// MySQL 8 的 prepared 协议对 `CREATE TRIGGER / PROCEDURE / FUNCTION / EVENT`
+/// 等直接报 `ERROR 1295`（真机实证）。这些语句只能走文本协议；`affected_rows`
+/// 同样来自 OK packet，B5 的「真实影响行数」语义不变。
+async fn execute_writing_text(
+    conn: &mut mysql_async::Conn,
+    sql: &str,
+) -> Result<QueryResult, CoreError> {
+    use mysql_async::prelude::Queryable;
+    conn.query_drop(sql)
+        .await
+        .map_err(|e| mysql_native_query_error(sql, &e))?;
+    Ok(affected_rows_result(conn.affected_rows()))
+}
+
 // ============================================================================
 // Arrow 转换
 // ============================================================================
@@ -757,8 +773,13 @@ impl Database for MySqlNativeDatabase {
             return run_session_statement(&self.session_sql, &mut conn, sql).await;
         }
 
-        // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数
+        // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数。
+        // 例外：prepared 协议不接受的 DDL（`CREATE TRIGGER / PROCEDURE / …`，报
+        // 1295）走文本协议；`affected_rows` 两边同源（OK packet）。
         if !is_read_only && !returns_rows(sql) {
+            if crate::utils::mysql_requires_text_protocol(sql) {
+                return execute_writing_text(&mut conn, sql).await;
+            }
             return execute_writing(&mut conn, sql, mysql_async::Params::Empty).await;
         }
 
@@ -958,8 +979,12 @@ impl Database for MySqlNativeDatabase {
             })
             .collect();
 
-        // B5 / P0.6：带参数的写语句同样给真实影响行数
+        // B5 / P0.6：带参数的写语句同样给真实影响行数；prepared 不接受的 DDL
+        // （`CREATE PROCEDURE` 一类，报 1295）改走文本协议（DDL 不带占位符）。
         if !is_read_only && !returns_rows(sql) {
+            if crate::utils::mysql_requires_text_protocol(sql) {
+                return execute_writing_text(&mut conn, sql).await;
+            }
             return execute_writing(
                 &mut conn,
                 sql,
@@ -1043,8 +1068,12 @@ impl Database for MySqlNativeDatabase {
                     return run_session_statement(&session, &mut conn, &sql_owned).await;
                 }
 
-                // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数
+                // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数；
+                // prepared 不接受的 DDL（1295）改走文本协议。
                 if !is_read_only && !returns_rows(&sql_owned) {
+                    if crate::utils::mysql_requires_text_protocol(&sql_owned) {
+                        return execute_writing_text(&mut conn, &sql_owned).await;
+                    }
                     return execute_writing(&mut conn, &sql_owned, mysql_async::Params::Empty)
                         .await;
                 }
@@ -1436,8 +1465,12 @@ impl Transaction for MySqlNativeTransaction {
                 return run_session_statement(&self.session_sql, conn, sql).await;
             }
 
-            // B5 / P0.6：事务内的写语句同样要真实影响行数
+            // B5 / P0.6：事务内的写语句同样要真实影响行数；prepared 不接受的
+            // DDL（`CREATE TRIGGER / PROCEDURE`，报 1295）改走文本协议。
             if !is_read_only && !returns_rows(sql) {
+                if crate::utils::mysql_requires_text_protocol(sql) {
+                    return execute_writing_text(conn, sql).await;
+                }
                 return execute_writing(conn, sql, mysql_async::Params::Empty).await;
             }
 
@@ -1757,10 +1790,10 @@ mod tests {
         db.query("DROP DATABASE IF EXISTS rds_trg_probe").await?;
         db.query("CREATE DATABASE rds_trg_probe").await?;
         db.query("CREATE TABLE rds_trg_probe.t (a INT)").await?;
-        // `CREATE TRIGGER` 不能走 prepared 协议（MySQL 8 报 1295），而本驱动
-        // `execute_writing` 用的是 `exec_drop`（prepared）→ 这里用文本协议
-        // （`query_drop`）旁路建触发器。这暴露的是**写路径**缺陷，另刀处理；
-        // 本刀只验证内省面。
+        // `CREATE TRIGGER` 不能走 prepared 协议（MySQL 8 报 1295）。写路径现在
+        // 已按语句类别切文本协议（`utils::mysql_requires_text_protocol`，见
+        // `create_procedure_goes_through_text_protocol`）；本用例仍用旁路连接，
+        // 目的是让「内省面」与「写路径」互不牵连。
         {
             use mysql_async::prelude::Queryable;
             let opts = mysql_async::Opts::from_url(&url).map_err(|e| {
@@ -1791,6 +1824,33 @@ mod tests {
         );
 
         db.query("DROP DATABASE rds_trg_probe").await?;
+        Ok(())
+    }
+
+    /// `CREATE PROCEDURE / TRIGGER` 这类 DDL 在 prepared 协议下报 `ERROR 1295`。
+    /// 驱动的写路径必须按语句类别切到文本协议，否则用户建个存储过程就失败。
+    ///
+    /// 这里直接走**驱动**的 `query`（不是旁路连接）：能建成即证明 gate 生效；
+    /// 若 gate 被拿掉，MySQL 会回 1295，用例变红。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn create_procedure_goes_through_text_protocol() -> Result<(), CoreError> {
+        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_ddl_probe").await?;
+        db.query("CREATE DATABASE rds_ddl_probe").await?;
+        db.query("CREATE PROCEDURE rds_ddl_probe.p_probe() SELECT 1")
+            .await?;
+
+        let routines = db.list_procedures("rds_ddl_probe", None).await?;
+        assert!(
+            routines.iter().any(|p| p.name == "p_probe"),
+            "存储过程要能从真实目录读到：{routines:?}"
+        );
+
+        db.query("DROP PROCEDURE rds_ddl_probe.p_probe").await?;
+        db.query("DROP DATABASE rds_ddl_probe").await?;
         Ok(())
     }
 
