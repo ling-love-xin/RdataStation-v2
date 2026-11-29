@@ -88,7 +88,7 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 | M6a-3-4b-1 ✅ | SQL 结果区宿主组合骨架：`EditorView` + `ResultPanel` 上下 `v_resizable` 分栏、3 网格、`set_grids`、settings 十二项注入、`sync_input` 投影、高度回写 | 无结果不占位；落一条回执后同帧画出两块；面板动作分「落到 / 交回」两类（`34c3187b`） |
 | M6a-3-4b-2a ✅ | 动作分派表：面板态 / 网格态 / 存储态 / 偏好落盘四路落地；补齐对比栏投影（`sync_compare_grid` + 并排三段语义） | 约 50 条请求真落到面板 / delegate / store / settings；执行类原样交回保参数（`81a16b1f`） |
 | M6a-3-4b-2b-1 ✅ | 执行类接线第一批：宿主执行出口（`ExecSink` 收「请求 + 面板事实」、回执只带面板回写，出口不读宿主实体）+ 翻译层（刷新 → 原查询原位重跑、按条件重查 / 筛选设置应用 → `rewrite_with_where(_order)` 下发并摊到「执行SQL」、历史导航 → 目标状态重跑 + 位置回填、分析 / 引用行 → `NewSet`）+ 适配器 `run_on`（按条目记的连接提交，闸序与 `run_with` 同源） | 翻译层 19 条纯函数断言；网关 4 条端到端（刷新按条目连接 `Replace` 提交 / 空条件零提交 / 取下一段零提交 / 无结果零提交）；既有无结果不带 `NotSingle` 回归不改（`editor_adapter` 20 条全绿） |
-| M6a-3-4b-2b-2 ⏳ | 执行类剩余 18 条：分段取数（取下一段 / 取全部 / 取全部确认）、计数、翻页 / 跳行、导出、错误位、分组重查、结果面板设置、洞察列、引用目标 + 存值 / 外部打开 | **卡在新契约**：`ExecTarget` 无 `Filtered/SortedDown/Segment`、`Placement` 无 `Grouping`、`ExecService` 无分段取数；洞察（缺口 2）/ 引用（缺端口）/ settings 动作（缺 app 侧落点）；**结果集行操作五刀已全落**（3-6-2 / 3-6-3 / 3-6-4 / 3-6-5 / 3-6-6），`CommitPending` / `RollbackPending` / `ResetCell` / `UndoAction` / `RedoAction` / `InsertRowBelow` / `DuplicateRow` / `DeleteRow` / `CopyRowValuesFrom` 不再在交回清单 |
+| M6a-3-4b-2b-2 ⏳ | 执行类剩余 18 条：分段取数（取下一段 / 取全部 / 取全部确认）、计数、翻页 / 跳行、导出、错误位、分组重查、结果面板设置、洞察列、引用目标 + 存值 / 外部打开 | **按用户 2026-11-29 指令整体暂缓**（数据库核心设计调整还会改结果集模块，先做非结果集 `M6a-N`）。挂起原因不变：**卡在新契约**：`ExecTarget` 无 `Filtered/SortedDown/Segment`、`Placement` 无 `Grouping`、`ExecService` 无分段取数；洞察（缺口 2）/ 引用（缺端口）/ settings 动作（缺 app 侧落点）；**结果集行操作五刀已全落**（3-6-2 / 3-6-3 / 3-6-4 / 3-6-5 / 3-6-6），`CommitPending` / `RollbackPending` / `ResetCell` / `UndoAction` / `RedoAction` / `InsertRowBelow` / `DuplicateRow` / `DeleteRow` / `CopyRowValuesFrom` 不再在交回清单 |
 | M6a-3-5-1 ✅ | 回执泵：`ExecPump`（执行通道 + 结果存储 + 文档→弱宿主登记）把 `Finished` 终态落库并通知宿主，`on_next_frame` 自续轮询 | 真 `ExecRuntime` + 假后端：表格入槽并通知 1 次；失败入槽；提示 / 流 / 取消不入结果槽但**留成 `Captured` 卡片**（3-4a 起 `Recorded::Output`，见该行）；无宿主也落库（`edaa2409`；3-4a 后登记表按宿主类型分派） |
 | M6a-3-5-2a ✅ | 结果区宿主接管停靠面板：`EditorResultHost` 补齐 Dock 两层 trait（`EventEmitter<PanelEvent>` / `Focusable` / `BasePanel` / `ComponentPanel`），网关 `panel()` / `mount()` 优先交宿主、`close()` 摘除；通用文本仍挂裸 `EditorView` | SQL 文档有宿主且能挂进真 Dock；通用文本没有宿主、`panel()` 仍给得出工厂（`4adb663c`） |
 | M6a-3-5-2b ✅ | 执行入口接线：`run.execute` / `run.execute-all` / `run.script` 三条 Host 命令 → `HostCommand{tag,text,offsets}`（素材随命令递出，避免出口回读同一实体）→ `target_for` 取段（选区优先 / 光标所在语句 / 全文）→ 适配器 `run_with`（落位 `NewSet`）→ 提交成功把该文档宿主登记进泵并 `schedule` | 执行取光标语句而非全文、光标换行后取第二条、全部执行取全文、空文档三命令零提交、无连接在适配器闸被拒且零提交、泵登记不重复（`2c4384ff`；反证两条：改取全文 → 1 红、摘 `with_meta` → 3 红） |
@@ -98,6 +98,20 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 3-4b 的"一次到位"指**用户可见面**一次齐（不出现"先最小档、再返工"的中间态），工程上按 4b-1 / 4b-2a / 4b-2b 三条 commit 收口，三条走完才算 4b 完成；期间不切用户入口。
 4b-2b 实测清点出 **33 条**执行类请求；其中 7 类能在当前契约内真接（2b-1，`7e2ac68c`），其余 26 条要等契约扩展（`ExecTarget` 补 `Filtered` / `Segment`、`Placement` 补 `Grouping`、`ExecService` 补分段取数）与挂起拍板点（洞察缺口 2、结果持久化缺口 3、行编辑的写库下发是否做），故 2b 自身再分 2b-1 / 2b-2——"一次到位"说的是用户可见面，不是"一次接完 33 条"（硬接只会接到空实现上）。行编辑已拆五刀：3-6-2 本地层（已落）、3-6-3 主键探测、3-6-4 提交写库、3-6-5 重置格与撤销重做、3-6-6 行增删复制。
 `analysis` / `lineage` / `pushdown` 三个字段随 4b 一起补进 `ExecMeta`（4b 的刷新与血缘段要用）。
+
+### M6a-N 支线（非结果集，2026-11-29 用户口径后新开）
+
+用户 2026-11-29 指令：**先不处理结果集细节**（数据库核心设计调整还会改结果集模块，避免来回冲突），
+转做编辑器「非结果集」部分。故 M6a 拆两条并行支线——M6a-3（结果域，已进 3-6-6）与 M6a-N（非结果集）：
+
+| 切片 | 内容 | 判据 |
+|---|---|---|
+| M6a-N1 ✅ | **面板书签就地接线**：`EditorView::handle` 的 `Route::Panel` 从"一律 `Unwired`"改为三条真行为——`nav.toggle-bookmark`（光标行 → `PanelState::toggle_bookmark`）/ `nav.next-bookmark` / `nav.prev-bookmark`（循环取下一个 / 上一个 → `reveal(line, 0)`）；`nav.bookmark-note` 明细弹窗挂载点在宿主层，仍 `Unwired`；行号口径 0 起（与 `cursor_position` / `reveal` 一致） | ui 168 passed / 15 套（panel_view 12 = 原 10 + 2）；app 207 passed / 19 套不回归；门禁 8/8（166 文件）；**反证两条**：摘跳转 → 导航用例红；摘落状态 → 切换用例 + `panel_landing_*` 双红（`5891228b`） |
+| M6a-N2 ⏳ | **书签 gutter 渲染**：`body/decorations.rs` 的 `Layer` 五层（Highlight / Fold / Inlay / Diagnostics / Dirty）里没有书签层，`PanelState::bookmarks` 至今只存不画 | 打上书签后左侧栏出记号、摘掉即消失；层序断言（`ORDER`）同步 |
+| M6a-N3 ⏳ | **`nav.bookmark-note` 接线**：`dialogs/bookmark_note.rs` 已备，缺挂载点（弹窗要 root / window 层） | 打说明落到 `label`，且与 `model::meta` 的 1 起行号换算正确 |
+| M6a-N4 ⏳ | **动作类型 + 键位搬迁**（= §E 的完整版）：`editor_ui::commands` 新建动作类型，处理器闭包化挂 `CommandSink`，`app/editor_keys.rs` 脱旧 crate；前置是 host 侧 13 条 `editor` context 命令与新栈行为一条对齐 | `git grep -c 'editor::' crates/app/src` → 0；键位按下真触达新栈（不是"绑了没人接"） |
+
+N 支线的共同约束：**不切用户入口、不动结果集**；每条都能在 `crates/editor/ui` 内自证（不需要 workbench 改动）。
 
 ## 1. 引用盘点（实测计数）
 
@@ -194,7 +208,7 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 **不受影响**（新栈已有）：格式化（`services/sql/format.rs`，含 `options_from_settings` 与
 `PREVIEW_SAMPLE_SQL`，`main.rs:206/208` 两行可直接换）、补全（`body/completion.rs`）、
 诊断 / hover / 签名帮助（`body/{diagnostics,hover,signature}.rs` + `chrome/lsp_indicator.rs`）、
-书签（`model/meta` + gutter marker）、折叠、inlay 骨架、笔记本、结果导出对话框。
+书签（数据与放置纯函数在 `model/meta`；行为接线 N1 已落，见上表；**gutter 渲染未做** = N2）、折叠、inlay 骨架、笔记本、结果导出对话框。
 
 ## 4. 三种切换策略
 
@@ -282,3 +296,5 @@ M6b 只是删死代码。
    `CopyRowValuesFrom` 四条就地落地——新增落空本地行、复制取整行快照、删除只标删
    （本地行凭快照移除）、邻行复制逐格改写变更集（本地行只写快照）；数组子行一律不动作。
    结果集行操作五刀由此收口；4b-2b-2 剩 18 条（分段取数按用户 2026-11-29 指令最后做）。
+   **另：用户同日追加「先不处理结果集细节（数据库核心设计调整还会改结果集模块）」——结果域 18 条整体暂缓，
+   当前工作重心移到 `M6a-N` 支线（非结果集，见 §0 末小节），已落 N1 面板书签就地接线（`5891228b`）。**
