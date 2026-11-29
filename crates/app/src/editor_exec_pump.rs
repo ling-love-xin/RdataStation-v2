@@ -8,7 +8,10 @@
 //   - 宿主用 `WeakEntity` 挂：泵与宿主共享同一份存储，强引用会成环（存储 → 宿主 → 存储）；
 //   - 泵不判断"该不该刷新"：只要某文档有新终态就通知它，宿主自己决定投影成什么；
 //   - 登记表**按文档只留一个宿主**：同一份文档要么走 SQL 结果区（完整档）、要么走输出区（基础档），
-//     两种类型都登记会让一条回执被两个宿主各画一遍。
+//     两种类型都登记会让一条回执被两个宿主各画一遍；
+//   - **失败回流**（N5-3）：失败回执除了入槽（结果区自己画错误卡），还要被宿主拿去弹一次全局通知。
+//     泵只把"哪份文档失败了、失败原因是什么"交出去，弹不弹、怎么弹是宿主的事——旧
+//     `EditorHostEvent::ExecutionFailed` 的对应物，但去掉了"必须由面板发事件"这一层。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,11 +19,24 @@ use std::sync::Arc;
 
 use editor_model::contract::exec::{ExecEvent, ExecService};
 use editor_model::ids::DocumentId;
+use editor_model::result::Outcome;
 use gpui_kit::{App, WeakEntity, Window};
 
 use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_store::{EditorResultStore, Recorded};
 use crate::editor_result_view::EditorResultHost;
+
+/// 一条失败回执（全局通知的原料）
+///
+/// 与结果槽里的错误卡不是二选一：槽里必须留（用户回看历史时要能看到这一条），通知只是
+/// 让"当下这一次"在窗口右上角显形。取消与提示不算失败，不进这里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// 哪份文档失败了（宿主据此定位标题与上下文）
+    pub document: DocumentId,
+    /// 失败原因（驱动 / 引擎原文，不加工）
+    pub reason: String,
+}
 
 /// 一份文档的宿主：SQL 完整档或非 SQL 基础档
 #[derive(Clone)]
@@ -31,7 +47,7 @@ pub enum HostRef {
 }
 
 /// 一轮取事件的结果（调用方据此写日志或断言，不靠"没报错就算成功"）
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Pumped {
     /// 受理并开跑
     pub started: usize,
@@ -49,6 +65,8 @@ pub struct Pumped {
     pub committed: usize,
     /// 被通知的宿主个数
     pub notified: usize,
+    /// 本轮出现的失败回执（给宿主做全局通知用；不入槽的形态不会出现在这里）
+    pub failures: Vec<Failure>,
 }
 
 impl Pumped {
@@ -63,6 +81,8 @@ pub struct ExecPump {
     service: Arc<dyn ExecService>,
     store: Rc<RefCell<EditorResultStore>>,
     hosts: Vec<(DocumentId, HostRef)>,
+    /// 失败回流口（装配点设一次；`None` = 只入槽、不弹全局通知）
+    failure_sink: Option<Rc<dyn Fn(&[Failure], &mut App)>>,
 }
 
 impl ExecPump {
@@ -71,7 +91,13 @@ impl ExecPump {
             service,
             store,
             hosts: Vec::new(),
+            failure_sink: None,
         }
+    }
+
+    /// 设失败回流口（装配点调用；重复设置以后设的为准）
+    pub fn set_failure_sink(&mut self, sink: Rc<dyn Fn(&[Failure], &mut App)>) {
+        self.failure_sink = Some(sink);
     }
 
     /// 登记一份文档的 SQL 结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
@@ -120,7 +146,18 @@ impl ExecPump {
                     match recorded {
                         Recorded::Skipped => pumped.skipped += 1,
                         Recorded::Output { .. } => pumped.captured += 1,
-                        Recorded::Table { .. } | Recorded::Failure { .. } => pumped.recorded += 1,
+                        Recorded::Table { .. } => pumped.recorded += 1,
+                        Recorded::Failure { .. } => {
+                            pumped.recorded += 1;
+                            // 失败原因取自信封本体（结果区那张错误卡也用同一段原文）：
+                            // 泵不重写文案，也不把"取段失败"之类的保留分支算进失败。
+                            if let Outcome::Error(reason) = envelope.outcome() {
+                                pumped.failures.push(Failure {
+                                    document: envelope.document().clone(),
+                                    reason: reason.clone(),
+                                });
+                            }
+                        }
                         Recorded::Commit { .. } => pumped.committed += 1,
                     }
                     let document = envelope.document().clone();
@@ -158,6 +195,21 @@ impl ExecPump {
         pumped
     }
 
+    /// 把一批失败交给回流口；返回交出去几条
+    ///
+    /// 与 [`ExecPump::pump`] 分开：泵只负责"收集"，什么时候弹通知是帧的事。没设回流口就是 0 条
+    /// （只入槽、不弹全局通知），不是错误。
+    pub fn report(&self, failures: &[Failure], cx: &mut App) -> usize {
+        let Some(sink) = &self.failure_sink else {
+            return 0;
+        };
+        if failures.is_empty() {
+            return 0;
+        }
+        sink(failures, cx);
+        failures.len()
+    }
+
     /// 排到下一帧再取一轮；通道还忙或本轮取到事件就继续排（空闲时立即停，不空转）
     ///
     /// 用 `Rc` 而不是 `Entity`：装配点（`editor_install`）在 `&Shared` 上下文里没有 `cx`，
@@ -168,6 +220,11 @@ impl ExecPump {
                 let mut pump = pump.borrow_mut();
                 (pump.pump(cx), pump.is_busy())
             };
+            if !pumped.failures.is_empty() {
+                // 先回流再排下一帧：通知要在这帧末尾可见，不能等下一次轮询。
+                // 借用泵时调外部闭包：回流闭包只碰通知中心、不回头碰泵（装配点保证）。
+                pump.borrow().report(&pumped.failures, cx);
+            }
             if busy || pumped.touched() {
                 Self::schedule(Rc::clone(&pump), window);
             }

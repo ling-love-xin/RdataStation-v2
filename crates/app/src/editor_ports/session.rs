@@ -15,7 +15,6 @@
 use std::path::PathBuf;
 
 use editor_model::channel::ExecChannel;
-use editor_model::ids::LangId;
 use editor_model::lang::registry::{PLAIN, SQL};
 use editor_model::recovery::{SavedDoc, DEFAULT_TAB_SIZE};
 use editor_model::spec::DocSpec;
@@ -171,6 +170,7 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use editor_model::ids::LangId;
 
     fn row(mode: &str) -> EditorContext {
         EditorContext {

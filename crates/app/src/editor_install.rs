@@ -54,6 +54,15 @@ pub fn install(shared: &Shared) -> Result<(), String> {
         gateway.result_store(),
     )));
     gateway.attach_pump(Rc::clone(&pump));
+    // 失败回流（N5-3）：结果槽里的错误卡由结果区自己画；这里再弹一次全局通知，与旧
+    // `EditorHostEvent::ExecutionFailed` 的可见性对齐（右上角红条 + 通知中心留档）。
+    // sink 在该帧的 `cx` 上跑，装配时不需要窗口；非 SQL 通道（进程后端）复用同一标题，
+    // 与旧事件一致——旧面板发 `ExecutionFailed` 时也不区分模式。
+    pump.borrow_mut().set_failure_sink(Rc::new(|failures, cx| {
+        for failure in failures {
+            notification::notify_error("SQL 执行失败", Some(failure.reason.as_str()), cx);
+        }
+    }));
     shared.install_editor_gateway(gateway);
     // 属性面板扩组：同一个装配点顺手装"文档元数据读取器"（不依赖执行通道成败，
     // 所以放在网关之后单独装；装失败也不该让上层看到 Err——它是纯读取）。

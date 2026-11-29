@@ -23,7 +23,7 @@ use editor_runtime::exec::{ExecRuntime, Spawner};
 use editor_runtime::testing::FakeBackend;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 use gpui_kit::{AppContext as _, TestAppContext};
-use rds_app::editor_exec_pump::{ExecPump, Pumped};
+use rds_app::editor_exec_pump::{ExecPump, Failure, Pumped};
 use rds_app::editor_result_exec::{CommitDraft, PanelFacts, Reply};
 use rds_app::editor_result_store::EditorResultStore;
 use rds_app::editor_result_view::EditorResultHost;
@@ -184,6 +184,44 @@ fn a_failure_receipt_lands_as_a_failed_set(cx: &mut TestAppContext) {
     let entry = store.borrow().active(&doc()).cloned().expect("失败也要有条目");
     assert!(entry.failed(), "失败条目必须自报失败");
     assert_eq!(entry.error.as_deref(), Some("表不存在"));
+}
+
+/// 失败回流（N5-3）：失败除了入槽，还要交出一份"哪份文档 / 为什么"，供宿主弹全局通知
+///
+/// 断言两条：①回流口拿到的是信封里的原文与正确文档；②没设回流口时只入槽、不报错
+/// （`report` 返回 0）——装配点漏设不该让执行链路崩掉。
+#[gpui_kit::test]
+fn a_failure_is_reported_back_for_a_global_notification(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (runtime, spawner) = channel(FakeBackend::failing(BackendKind::Connection, "表不存在"));
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let seen: Rc<RefCell<Vec<Failure>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_in = Rc::clone(&seen);
+    let pump = Rc::new(RefCell::new(ExecPump::new(
+        Arc::clone(&runtime) as Arc<dyn ExecService>,
+        Rc::clone(&store),
+    )));
+
+    submit_and_run(&runtime, &spawner, "run-3", "select * from nope");
+
+    // 没设回流口：入槽照旧，回流 0 条（不 panic、不吞事件）
+    let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
+    assert_eq!(pumped.recorded, 1, "{pumped:?}");
+    assert_eq!(pumped.failures.len(), 1, "{pumped:?}");
+    let reported = cx.update(|cx| pump.borrow().report(&pumped.failures, cx));
+    assert_eq!(reported, 0, "没设回流口时不该报出去");
+
+    // 设上回流口：同一批失败原样交出
+    pump.borrow_mut()
+        .set_failure_sink(Rc::new(move |failures: &[Failure], _cx: &mut gpui_kit::App| {
+            seen_in.borrow_mut().extend(failures.iter().cloned());
+        }));
+    let reported = cx.update(|cx| pump.borrow().report(&pumped.failures, cx));
+    assert_eq!(reported, 1, "设了口就该交出 1 条");
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].document, doc(), "失败要记住是哪份文档");
+    assert_eq!(seen[0].reason, "表不存在", "原因必须是信封原文");
 }
 
 /// 非结果形态（提示 / 流 / 取消）不落槽，但终态仍通知宿主——结果区要能显示"影响 0 行"这类提示，
