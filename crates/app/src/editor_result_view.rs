@@ -35,7 +35,9 @@ use result_panel::store::ResultStore;
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
 use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
-use crate::editor_result_exec::{ExecSink, PanelFacts, PanelWrite, Reply};
+use crate::editor_result_exec::{
+    build_commit, CommitDraft, ExecSink, PanelFacts, PanelWrite, Reply,
+};
 use crate::editor_result_store::EditorResultStore;
 
 /// 结果区高度（单位 rem，沿用旧宿主 `result_height` 口径：整数 × `font_size`）。
@@ -74,6 +76,16 @@ pub fn sync_input(
     // 变更集 / 撤销栈读面板 `ResultStore` 的 per-slot 槽——两者都是现成快照，不做 I/O。
     let changes = store.change_set(document, active);
     let history = store.history(document, active);
+    // 通道取**结果自身**跑的那一档，不取宿主构造时的默认：同一份文档可能既跑过源库
+    // 也跑过加速副本，判据要跟着当前这份结果走（旧实现读 `entry` 的通道维度同口径）。
+    let inputs = match entry {
+        Some(item) => EditInputs {
+            channel: item.channel,
+            ..*inputs
+        },
+        None => *inputs,
+    };
+    let inputs = &inputs;
     let editable = entry
         .map(|item| result_editable(inputs, item.row_key().as_ref(), item.columns.len()))
         .unwrap_or(false);
@@ -704,7 +716,7 @@ impl EditorResultHost {
         Vec::new()
     }
 
-    /// 出口要的面板事实（筛选文本 / 历史目标 / 历史某条）
+    /// 出口要的面板事实（筛选文本 / 历史目标 / 历史某条 / 写回提交草稿）
     fn facts_for(&self, request: &ResultRequest, cx: &App) -> PanelFacts {
         let panel = self.panel.read(cx);
         PanelFacts {
@@ -717,11 +729,39 @@ impl EditorResultHost {
                 ResultRequest::NavigateHistoryTo(position) => panel.history_sql_at(*position),
                 _ => None,
             },
+            // 提交草稿在宿主侧算：条目 + 变更集 + 行定位依据都在存储/面板手里，
+            // 出口拿不到面板实体（会 panic），也不该回手读宿主
+            commit: match request {
+                ResultRequest::CommitPending => Some(self.commit_draft(cx)),
+                _ => None,
+            },
         }
     }
 
+    /// 写回提交草稿（`CommitPending` 用）：宿主侧把「结果条目 + 变更集」拼成一批 `UPDATE`
+    ///
+    /// 每一步失败都带**具体原因**（没有活动结果集 / 没有变更集 / 没有待提交变更 /
+    /// 没有定位键 / 抽不出来源表 / 键列不在结果列里），由 `plan` 原样翻成拒绝文案。
+    fn commit_draft(&self, cx: &App) -> Result<CommitDraft, String> {
+        let document = self.document(cx);
+        let store = self.store.borrow();
+        let store = store.store();
+        let entry = store
+            .active(&document)
+            .ok_or_else(|| "这份文档没有结果集".to_string())?;
+        let set_index = store
+            .active_index(&document)
+            .ok_or_else(|| "这份文档没有选中的结果集".to_string())?;
+        build_commit(
+            &document,
+            set_index,
+            entry,
+            store.change_set(&document, set_index),
+        )
+    }
+
     /// 按回执改面板（状态栏 / 执行SQL 页签 / 历史位置）
-    fn apply_write(&mut self, write: PanelWrite, cx: &mut Context<Self>) {
+    pub(crate) fn apply_write(&mut self, write: PanelWrite, cx: &mut Context<Self>) {
         match write {
             PanelWrite::Notice(text) => {
                 self.panel.update(cx, |panel, cx| panel.set_notice(Some(text), cx));

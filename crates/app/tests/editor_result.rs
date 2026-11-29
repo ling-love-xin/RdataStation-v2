@@ -96,12 +96,26 @@ fn stream_message_and_cancel_do_not_land_in_the_result_slot() {
 
 #[test]
 fn placement_maps_three_ways_and_defaults_to_replace() {
-    assert_eq!(placement_of(Placement::Replace), ResultPlacement::Replace);
-    assert_eq!(placement_of(Placement::NewSet), ResultPlacement::NewSet);
-    assert_eq!(placement_of(Placement::Append), ResultPlacement::Append);
+    assert_eq!(
+        placement_of(Placement::Replace),
+        Some(ResultPlacement::Replace)
+    );
+    assert_eq!(
+        placement_of(Placement::NewSet),
+        Some(ResultPlacement::NewSet)
+    );
+    assert_eq!(
+        placement_of(Placement::Append),
+        Some(ResultPlacement::Append)
+    );
     assert_eq!(
         placement_of(ExecMeta::default().placement),
-        ResultPlacement::Replace,
+        Some(ResultPlacement::Replace),
         "默认档就是替换"
+    );
+    assert_eq!(
+        placement_of(Placement::NoSet),
+        None,
+        "写回语句的回执没有结果槽落位（不落槽是语义，不是缺省档）"
     );
 }

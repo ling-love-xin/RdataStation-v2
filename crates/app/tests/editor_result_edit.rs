@@ -9,7 +9,9 @@ use editor_model::channel::ExecChannel;
 use editor_model::ids::DocumentId;
 use editor_model::result::{CellValue, Column, Envelope, ExecMeta, Outcome, Placement, TableData};
 use rds_app::editor_result::entry_of;
-use rds_app::editor_result_edit::EditInputs;
+use rds_app::editor_result_edit::{EditGate, EditInputs};
+use rds_app::editor_result_exec::build_commit;
+use rds_app::editor_result_store::{CommitInFlight, EditorResultStore};
 use rds_app::editor_result_view::sync_input;
 use result_panel::changes::CellChange;
 use result_panel::store::{ResultPlacement, ResultStore};
@@ -171,4 +173,148 @@ fn a_partial_composite_key_is_still_a_row_key_at_the_gate() {
         input.editable,
         "缺 tenant 时 row_key() 退化成 [id]，判据层仍算有键（回绝在写库编码层）"
     );
+}
+
+/// 连接只读闸（3-6-4 补齐）：旧 `ReadOnly{editor, connection}` 的第二维，与项目锁分开。
+#[test]
+fn a_read_only_connection_keeps_it_read_only() {
+    let store = store_with_key(Some(vec!["id".to_string()]), ExecChannel::Source);
+    let input = sync_input(
+        &doc(),
+        &store,
+        &EditInputs::new(ExecChannel::Source).connection_read_only(true),
+    );
+    assert!(!input.editable, "连接只读时不能写回数据库（项目锁未上也不行）");
+    assert_eq!(
+        EditGate::ConnectionReadOnly.reason(),
+        "连接为只读，不能写回数据库",
+        "状态栏文案要对得上，不能只是内部枚举值"
+    );
+}
+
+/// 写回草稿：一批 `UPDATE` + 逐条行映射 + 槽位；表名从结果 SQL 抽。
+#[test]
+fn a_commit_draft_carries_the_update_and_the_row_map() {
+    let mut store = store_with_key(Some(vec!["id".to_string()]), ExecChannel::Source);
+    store.mutate_change_set(&doc(), 0, |changes| {
+        changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
+    });
+
+    let entry = store.active(&doc()).expect("有一条结果");
+    let draft = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0)).expect("能生成");
+    assert!(
+        draft.sql.contains("UPDATE t SET name = '乙'"),
+        "生成的 UPDATE 要带来源表名与只改的列：{}",
+        draft.sql
+    );
+    assert!(draft.sql.contains("WHERE id = 1"), "键列进 WHERE：{}", draft.sql);
+    assert_eq!(draft.in_flight.per_line, vec![(0, vec![1])], "逐条行映射要能回投");
+    assert_eq!(draft.in_flight.set_index, 0);
+    assert_eq!(draft.in_flight.skipped, 0);
+    assert_eq!(draft.in_flight.document, doc());
+}
+
+#[test]
+fn a_commit_without_pending_changes_is_refused() {
+    let store = store_with_key(Some(vec!["id".to_string()]), ExecChannel::Source);
+    let entry = store.active(&doc()).expect("有一条结果");
+    // 没有变更集槽时也报「没有待提交的变更」——入口提示同一句话
+    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0)).unwrap_err();
+    assert!(err.contains("没有变更集") || err.contains("没有待提交的变更"), "{err}");
+}
+
+#[test]
+fn a_commit_without_a_row_key_is_refused_at_the_source() {
+    let mut store = store_with_key(None, ExecChannel::Source);
+    store.mutate_change_set(&doc(), 0, |changes| {
+        changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
+    });
+    let entry = store.active(&doc()).expect("有一条结果");
+    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0)).unwrap_err();
+    assert!(err.contains("主键"), "没有主键就不能生成 UPDATE：{err}");
+}
+
+/// 提交回执回投：成功 → 这批逐格 committed；失败 → 这批逐格 conflict；无在途登记 → 不动。
+#[test]
+fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
+    fn store_with_pending() -> EditorResultStore {
+        let mut store = EditorResultStore::new();
+        let mut entry = entry_of(&envelope(ExecChannel::Source)).expect("表格回执能转成条目");
+        entry.key_columns = Some(vec!["id".to_string()]);
+        store.store_mut().push(entry, ResultPlacement::Replace, None);
+        store.store_mut().mutate_change_set(&doc(), 0, |changes| {
+            changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
+        });
+        store
+    }
+
+    let in_flight = CommitInFlight {
+        document: doc(),
+        set_index: 0,
+        per_line: vec![(0, vec![1])],
+        skipped: 0,
+    };
+
+    // 成功
+    let mut ok = store_with_pending();
+    ok.begin_commit(in_flight.clone());
+    let receipt = Envelope::new("doc-1", "commit-1", Some(12), Outcome::Message("1 行受影响".into()))
+        .with_meta(ExecMeta {
+            placement: Placement::NoSet,
+            ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+        });
+    let recorded = ok.record(&receipt);
+    assert!(
+        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: true, marked: true }),
+        "{recorded:?}"
+    );
+    assert!(ok.commit_in_flight().is_none(), "回执回来后在途登记要清掉");
+    assert_eq!(
+        ok.store().change_set(&doc(), 0).map(|c| c.pending_count()),
+        Some(0),
+        "成功回执后不再有待提交"
+    );
+    assert_eq!(
+        ok.store().active(&doc()).map(|e| e.row_count()),
+        Some(2),
+        "提交不落槽：原结果集原样留着"
+    );
+
+    // 失败
+    let mut bad = store_with_pending();
+    bad.begin_commit(in_flight);
+    let receipt = Envelope::new("doc-1", "commit-2", Some(9), Outcome::Error("duplicate key".into()))
+        .with_meta(ExecMeta {
+            placement: Placement::NoSet,
+            ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+        });
+    let recorded = bad.record(&receipt);
+    assert!(
+        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: false, marked: true }),
+        "{recorded:?}"
+    );
+    assert_eq!(
+        bad.store()
+            .change_set(&doc(), 0)
+            .map(|changes| changes.conflicts()),
+        Some(vec![(0, 1)]),
+        "失败回执把这批标成冲突（保留证据，不悄悄丢掉）"
+    );
+}
+
+/// 没有在途登记的回执不碰变更集：来路不明的 `NoSet` 回执不该改别人的格子。
+#[test]
+fn a_commit_receipt_without_a_registration_touches_nothing() {
+    let receipt = Envelope::new("doc-1", "commit-3", Some(9), Outcome::Message("1 行受影响".into()))
+        .with_meta(ExecMeta {
+            placement: Placement::NoSet,
+            ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+        });
+    let mut store = EditorResultStore::new();
+    let recorded = store.record(&receipt);
+    assert!(
+        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: false, marked: false }),
+        "{recorded:?}"
+    );
+    assert!(store.store().active(&doc()).is_none(), "没有在途登记：也不落槽");
 }

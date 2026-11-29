@@ -29,6 +29,12 @@ pub struct EditInputs {
     pub project_read_only: bool,
     /// 文档只读（查看历史快照 / 分析资源锁定 / 大文件预览这类查看态）
     pub editor_read_only: bool,
+    /// 连接只读（连接策略 / 项目锁——旧实现 `ReadOnly{editor,connection}` 的第二维）
+    ///
+    /// 与 [`Self::project_read_only`] 分开保留而不是合并：旧 `core/model.rs:130-143`
+    /// 明确写了「两维不可合并」（编辑器维可单独放开、连接维不行），合并会把
+    /// 「连接只读但编辑器可写」这种合法组合变成写库事故。
+    pub connection_read_only: bool,
 }
 
 impl Default for EditInputs {
@@ -37,6 +43,7 @@ impl Default for EditInputs {
             channel: ExecChannel::default(),
             project_read_only: false,
             editor_read_only: false,
+            connection_read_only: false,
         }
     }
 }
@@ -58,6 +65,11 @@ impl EditInputs {
         self.editor_read_only = yes;
         self
     }
+
+    pub fn connection_read_only(mut self, yes: bool) -> Self {
+        self.connection_read_only = yes;
+        self
+    }
 }
 
 /// 编辑被拦的原因（只报第一条；文案给界面展示）
@@ -69,6 +81,8 @@ pub enum EditGate {
     ProjectReadOnly,
     /// 文档为只读（查看态）
     EditorReadOnly,
+    /// 连接为只读（连接策略 / 项目锁）：写回会把变更写进只读库
+    ConnectionReadOnly,
     /// 这份结果没有行定位依据（主键 / 唯一键）：写回会定位不到行、甚至改错行
     NoRowKey,
     /// 列越界
@@ -82,6 +96,7 @@ impl EditGate {
             Self::ChannelReadOnly => "当前通道为只读副本，写回需切回源库通道",
             Self::ProjectReadOnly => "项目为只读模式，不能写回数据库",
             Self::EditorReadOnly => "当前文档为只读（查看态），不能编辑结果",
+            Self::ConnectionReadOnly => "连接为只读，不能写回数据库",
             Self::NoRowKey => "这份结果没有主键/唯一键，无法定位要更新的行",
             Self::ColumnMissing => "列不存在",
         }
@@ -91,17 +106,22 @@ impl EditGate {
 /// 单元格编辑判据：`Ok(())` 或第一条过不去的 `Err(EditGate)`
 ///
 /// 参数是宿主手里现成的快照（渲染路径可调，不做 I/O）：
-/// - `inputs`：通道 / 项目锁 / 文档只读三档
+/// - `inputs`：通道 / 项目锁 / 文档只读 / 连接只读四档
 /// - `key`：这份结果的行定位依据（[`RowKey`] 由 `ResultEntry::row_key` 算：
 ///   主键列里**结果集真选中的那几列**，一列都没选中也是 `None` → 整表只读）
 /// - `columns_len`：结果列数（判列越界）
 /// - `column`：目标列下标（0 = 第一数据列）
 ///
-/// 口径与旧 `cell_editable` 一致，但**少一闸**：旧实现的「连接只读」（连接策略位）
-/// 在新栈尚无输入——`DocView` 的 `read_only` 只有文档一维，`ConnRef` 不带策略位。
-/// 这一闸不在这里猜（猜成 false = 连接只读时误开编辑；猜成 true = 全表不可编辑），
-/// 留到写库切片（M6a-3-6-4）与连接策略位一起接。在此之前本切片**不提交任何写库**，
-/// 所以缺这一闸不会产生写错库的后果；但**写库那一刀开工前必须先补这一闸**。
+/// 口径与旧 `editability.rs:72/102` 一致，闸序照旧 `submit_pending_changes` 的复核顺序：
+/// 通道 → 项目只读 → 编辑器只读 → **连接只读** → 无定位键 → 列越界。
+///
+/// `connection_read_only` 的输入源（2026-11-29 实证，纠正 3-6-2 的「缺一闸」判断）：
+/// 旧栈里这一维的真实写入点在生产代码中**不存在**——`ReadOnly::both()` 只出现在定义与
+/// 测试，`connection: true` 只在 `status_bar.rs` 的示例里；`read_only_flags`
+/// （`editor_body.rs:187-196`）把它算成 `document.connection || project_read_only`，
+/// 而 `document.connection` 恒 `false`，故**旧行为里连接只读 = 项目只读**。
+/// 新栈装配照此填（`connection_read_only = project_read_only`），语义位仍独立保留：
+/// 将来连接策略位落地时只改装配、不动判据。
 pub fn cell_editable(
     inputs: &EditInputs,
     key: Option<&RowKey>,
@@ -116,6 +136,9 @@ pub fn cell_editable(
     }
     if inputs.editor_read_only {
         return Err(EditGate::EditorReadOnly);
+    }
+    if inputs.connection_read_only {
+        return Err(EditGate::ConnectionReadOnly);
     }
     if key.is_none() {
         return Err(EditGate::NoRowKey);

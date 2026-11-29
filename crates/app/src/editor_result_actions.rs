@@ -17,6 +17,7 @@
 use gpui_kit::*;
 use result_panel::ports::{ResultRequest, StatusCommand};
 
+use crate::editor_result_exec::PanelWrite;
 use crate::editor_result_view::EditorResultHost;
 
 impl EditorResultHost {
@@ -670,6 +671,33 @@ impl EditorResultHost {
             ResultRequest::CloseCopyNamesOptions => {
                 self.panel
                     .update(cx, |p, cx| p.close_copy_names_options(cx));
+                None
+            }
+
+            // ---------- 行编辑：回滚（3-6-4）----------
+            // 纯面板态：丢弃 `Pending`（`Committed` / `Conflict` 是已发生的证据，不能清），
+            // 无变更时提示「没有可撤销的变更」——旧 `editor_body.rs:341-365` 同口径。
+            ResultRequest::RollbackPending => {
+                let document = self.document(cx);
+                let index = self.store.borrow().store().active_index(&document);
+                let mut dropped = None;
+                if let Some(index) = index {
+                    let count = self
+                        .store
+                        .borrow()
+                        .store()
+                        .change_set(&document, index)
+                        .map(|changes| changes.pending_count())
+                        .unwrap_or(0);
+                    self.store_mut()
+                        .store_mut()
+                        .mutate_change_set(&document, index, |changes| changes.discard_pending());
+                    dropped = Some(count);
+                }
+                if dropped == Some(0) {
+                    self.apply_write(PanelWrite::Notice("没有可撤销的变更".to_string()), cx);
+                }
+                self.resync(cx);
                 None
             }
 

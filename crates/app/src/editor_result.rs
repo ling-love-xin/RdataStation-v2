@@ -61,12 +61,18 @@ pub fn entry_of(envelope: &Envelope) -> Option<ResultEntry> {
 }
 
 /// 落位映射（模型侧三档 → 结果区三档；`Grouping` 由面板内部处理，不在此出现）
-pub fn placement_of(placement: Placement) -> ResultPlacement {
-    match placement {
+///
+/// `Placement::NoSet`（写回语句的回执）**没有结果区落位**：它连槽都不进，由
+/// [`EditorResultStore::record`](crate::editor_result_store::EditorResultStore::record)
+/// 在调用本函数之前截走并回投变更集。用 `Option` 而不是塞一个假三档——假档会让
+/// 「不落槽」悄悄变成「替换掉当前结果」，一份 `UPDATE …` 把用户正在看的结果抹掉。
+pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
+    Some(match placement {
         Placement::Replace => ResultPlacement::Replace,
         Placement::NewSet => ResultPlacement::NewSet,
         Placement::Append => ResultPlacement::Append,
-    }
+        Placement::NoSet => return None,
+    })
 }
 
 /// 单元格显示文本：NULL 走字面 `"NULL"`，其余按模型给的显示口径

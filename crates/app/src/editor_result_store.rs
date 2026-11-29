@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use editor_model::ids::DocumentId;
-use editor_model::result::{Envelope, Outcome, ResultKind};
+use editor_model::result::{Envelope, Outcome, Placement, ResultKind};
 use result_panel::store::{ResultEntry, ResultStore};
 
 use crate::editor_result::{entry_of, placement_of};
@@ -36,6 +36,11 @@ pub enum Recorded {
     Output { kind: ResultKind },
     /// 什么都没留下（取段失败被保留分支拦下）
     Skipped,
+    /// 写回语句的回执（`Placement::NoSet`，**不落槽**）
+    ///
+    /// `ok` = 这批写成功（失败回执一律按 conflict 回投）；`marked` = 变更集真的在、
+    /// 标记已落（没在途登记 / 变更集已被替换掉时为 `false`，调用方据此只显示提示）。
+    Commit { ok: bool, marked: bool },
 }
 
 /// 非表格回执的留存：卡片要的全部（正文 + 耗时）
@@ -73,6 +78,24 @@ pub enum Latest {
     Card,
 }
 
+/// 一次写回提交的在途登记（提交已发出、回执还没回来）
+///
+/// 为什么由存储层持而不是网关持：回执由 [`EditorResultStore::record`] 收，回投标记要在
+/// 同一把锁里完成（否则「回执到了、变更集被另一次执行替换掉」的窗口里会标错槽）。
+/// 旧实现把同一份信息放在宿主 `commit_in_flight`（`editor_body.rs:312-317`），只是那时
+/// 回执走的是另一条队列（`drain_commit_notes`）；新栈回执与查询回执同源，只能由存储认领。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInFlight {
+    /// 哪份文档（回执按文档认领，别的文档的回执不动它）
+    pub document: DocumentId,
+    /// 提交的是第几份结果集（回投标记要落回同一槽）
+    pub set_index: usize,
+    /// 每条 `UPDATE` 对应的 `(数据行号, 变更列)`——逐格回投的依据
+    pub per_line: Vec<(usize, Vec<usize>)>,
+    /// 因键值 NULL 被跳过的行数（提交了但没写；状态栏据此提示）
+    pub skipped: usize,
+}
+
 /// 结果存储宿主：一份 `ResultStore` + 回执写入口径
 #[derive(Debug, Default)]
 pub struct EditorResultStore {
@@ -81,6 +104,8 @@ pub struct EditorResultStore {
     outputs: HashMap<DocumentId, Captured>,
     /// 最后一次回执的样子（网格与卡片的先后由它定，不靠时间戳猜）
     last: HashMap<DocumentId, Latest>,
+    /// 在途写回提交（同一时刻只允许一条：并发提交会让「哪批标了 committed」说不清）
+    commit: Option<CommitInFlight>,
 }
 
 impl EditorResultStore {
@@ -89,11 +114,16 @@ impl EditorResultStore {
             store: ResultStore::new(),
             outputs: HashMap::new(),
             last: HashMap::new(),
+            commit: None,
         }
     }
 
     /// 收下一次执行的回执
     pub fn record(&mut self, envelope: &Envelope) -> Recorded {
+        // 写回语句的回执（`NoSet`）：不落任何结果槽，只回投变更集标记（3-6-4）
+        if envelope.meta().placement == Placement::NoSet {
+            return self.record_commit(envelope);
+        }
         let document = envelope.document().clone();
         // 非表格形态：留卡片。**不清结果槽**——同一份 SQL 文档的提示（"影响 0 行"）不该
         // 顺手抹掉上一次的网格；"该看谁"由 `latest()` 回答，由宿主自己选。
@@ -113,7 +143,9 @@ impl EditorResultStore {
             return Recorded::Skipped;
         };
         let document = entry.document.clone();
-        let placement = placement_of(envelope.meta().placement);
+        let Some(placement) = placement_of(envelope.meta().placement) else {
+            return Recorded::Skipped;
+        };
         // 取段失败不进槽（`ResultStore` 也会 skip，但这里要先报对，不能落进 Failure 分支）
         if entry.failed() && placement == result_panel::store::ResultPlacement::Append {
             return Recorded::Skipped;
@@ -134,11 +166,74 @@ impl EditorResultStore {
         }
     }
 
+    /// 登记一次在途写回提交（提交请求**已成功发出**之后调用；发不出去不要登记）
+    ///
+    /// 同一时刻只允许一条：旧实现在第二道防线就拒（「已有提交在进行中」），新栈在
+    /// 宿主侧同样先看 `commit_in_flight()`，这里再覆盖一次是防两处竞态都漏。
+    pub fn begin_commit(&mut self, in_flight: CommitInFlight) {
+        self.commit = Some(in_flight);
+    }
+
+    /// 当前在途提交（没有则 `None`；宿主据此把「提交变更」置灰）
+    pub fn commit_in_flight(&self) -> Option<&CommitInFlight> {
+        self.commit.as_ref()
+    }
+
+    /// 写回语句的回执：**不落槽**，按 `per_line` 把变更集逐格回投成 committed / conflict
+    ///
+    /// 判定口径：整批一条回执——`Outcome::Error(_)` 视作整批失败（旧实现按
+    /// `CommitNote.result` 的 `Err` 处理），其余（表格 / 行数 / 提示）都视作写成功。
+    ///
+    /// 没有匹配的在途登记（用户没发过提交 / 回执迟到于下一次提交 / 别的文档的回执）时
+    /// **不动任何变更集**：拿一个来路不明的回执去标别人的格子，比不处理更糟。
+    fn record_commit(&mut self, envelope: &Envelope) -> Recorded {
+        let document = envelope.document().clone();
+        let Some(in_flight) = self
+            .commit
+            .as_ref()
+            .filter(|in_flight| in_flight.document == document)
+            .cloned()
+        else {
+            return Recorded::Commit {
+                ok: false,
+                marked: false,
+            };
+        };
+        let ok = !matches!(envelope.outcome(), Outcome::Error(_));
+        let mut marked = self
+            .store
+            .mutate_change_set(&document, in_flight.set_index, |changes| {
+                for (row, columns) in &in_flight.per_line {
+                    for column in columns {
+                        if ok {
+                            changes.mark_committed(*row, *column);
+                        } else {
+                            changes.mark_conflict(*row, *column);
+                        }
+                    }
+                }
+            });
+        // 变更集不在（结果被替换 / 关闭）时标记落不下：如实报 `marked = false`
+        if marked {
+            marked = self.store.change_set(&document, in_flight.set_index).is_some();
+        }
+        self.commit = None;
+        Recorded::Commit { ok, marked }
+    }
+
     /// 文档关闭时丢弃它的全部结果（结果不跟着已关闭的文档留着）
     pub fn clear(&mut self, document: &DocumentId) {
         self.store.clear(document);
         self.outputs.remove(document);
         self.last.remove(document);
+        // 在途提交跟着文档一起丢：文档都关了，它的回执再回来也不该改任何变更集
+        if self
+            .commit
+            .as_ref()
+            .is_some_and(|in_flight| &in_flight.document == document)
+        {
+            self.commit = None;
+        }
     }
 
     /// 某文档最近一次非表格回执（卡片数据源；没有则 `None`）

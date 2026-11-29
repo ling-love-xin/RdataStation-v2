@@ -8,12 +8,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use editor_model::channel::ExecChannel;
 use editor_model::command::SpecView;
 use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService};
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{SQL, SQL_PROFILE};
-use editor_model::result::{CellValue, Column, Outcome, TableData};
+use editor_model::result::{
+    CellValue, Column, Envelope, ExecMeta, Outcome, Placement, TableData,
+};
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::Shape;
 use editor_runtime::exec::{ExecRuntime, Spawner};
@@ -21,8 +24,11 @@ use editor_runtime::testing::FakeBackend;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 use gpui_kit::{AppContext as _, TestAppContext};
 use rds_app::editor_exec_pump::{ExecPump, Pumped};
+use rds_app::editor_result_exec::{CommitDraft, PanelFacts, Reply};
 use rds_app::editor_result_store::EditorResultStore;
 use rds_app::editor_result_view::EditorResultHost;
+use result_panel::changes::CellChange;
+use result_panel::ports::ResultRequest;
 
 fn doc() -> DocumentId {
     DocumentId::new("doc-1")
@@ -297,4 +303,97 @@ fn an_idle_channel_pumps_nothing(cx: &mut TestAppContext) {
 
     assert_eq!(pumped, Pumped::default());
     assert!(!pump.borrow().is_busy());
+}
+
+/// 两列网格（提交要「键列 + 被改列」两列才生成得出 UPDATE）
+fn two_columns() -> TableData {
+    TableData::new(
+        vec![Column::new("id", "int8"), Column::new("name", "text")],
+        vec![vec![CellValue::Int(1), CellValue::Text("甲".into())]],
+        false,
+    )
+    .expect("行宽一致")
+}
+
+/// 写回提交（M6a-3-6-4）：宿主把 `CommitPending` 交出口时，事实里必须**已经带好**一批
+/// `UPDATE` 草稿（含逐条行映射），出口拿到就能直接发、不用回手读宿主（那是 gpui 硬 panic）。
+#[gpui_kit::test]
+fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    {
+        let mut landed = store.borrow_mut();
+        landed.record(
+            &Envelope::new("doc-1", "run-1", Some(10), Outcome::Table(two_columns())).with_meta(
+                ExecMeta {
+                    sql: "select id, name from t".to_string(),
+                    connection: Some("本地 DuckDB".to_string()),
+                    channel: ExecChannel::Source,
+                    placement: Placement::Replace,
+                    affected_rows: None,
+                    has_more: false,
+                },
+            ),
+        );
+        // 主键探测的产物（3-6-3）先回填，再改一格
+        assert!(
+            landed
+                .store_mut()
+                .set_key_columns(&doc(), 0, Some(vec!["id".to_string()])),
+            "空键槽应能被回填"
+        );
+        landed.store_mut().mutate_change_set(&doc(), 0, |changes| {
+            changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
+        });
+    }
+
+    type DraftSlot = Option<Result<CommitDraft, String>>;
+    let seen: Rc<RefCell<Vec<DraftSlot>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_in = seen.clone();
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx).with_exec_sink(Rc::new(
+            move |pairs: Vec<(ResultRequest, PanelFacts)>, _window, _cx| {
+                pairs
+                    .into_iter()
+                    .map(|(request, facts)| {
+                        assert_eq!(
+                            request,
+                            ResultRequest::CommitPending,
+                            "这一轮只该有一条提交请求"
+                        );
+                        seen_in.borrow_mut().push(facts.commit);
+                        Reply::Submitted(Vec::new())
+                    })
+                    .collect()
+            },
+        ))
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| {
+            host.request(ResultRequest::CommitPending, cx);
+            let leftover = host.flush_actions(window, cx);
+            assert!(leftover.is_empty(), "装了出口就不该有请求剩在宿主手里");
+        })
+    });
+
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "提交请求必须真的到了出口");
+    let draft = seen[0]
+        .clone()
+        .expect("宿主必须把草稿算好递出去")
+        .expect("有键 + 有变更：草稿要能生成");
+    assert!(
+        draft.sql.contains("UPDATE t SET name = '乙'") && draft.sql.contains("WHERE id = 1"),
+        "UPDATE 文本要带来源表与定位键：{}",
+        draft.sql
+    );
+    assert_eq!(draft.in_flight.per_line, vec![(0, vec![1])], "逐条行映射要能回投冲突");
+    assert_eq!(draft.in_flight.set_index, 0);
+    assert!(
+        store.borrow().commit_in_flight().is_none(),
+        "宿主只算草稿，不发也不登记：登记在途是出口发出去之后的事"
+    );
 }

@@ -45,6 +45,8 @@ pub struct Pumped {
     pub captured: usize,
     /// 什么都没留下（取段失败被保留分支拦下）
     pub skipped: usize,
+    /// 写回语句的回执（不落槽，只回投变更集标记）
+    pub committed: usize,
     /// 被通知的宿主个数
     pub notified: usize,
 }
@@ -119,6 +121,7 @@ impl ExecPump {
                         Recorded::Skipped => pumped.skipped += 1,
                         Recorded::Output { .. } => pumped.captured += 1,
                         Recorded::Table { .. } | Recorded::Failure { .. } => pumped.recorded += 1,
+                        Recorded::Commit { .. } => pumped.committed += 1,
                     }
                     let document = envelope.document().clone();
                     if !touched_documents.contains(&document) {

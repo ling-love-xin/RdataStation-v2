@@ -35,10 +35,12 @@ use workbench::editor_seam::{DocKey, DocumentFace, EditorGateway, OpenedDoc, Pan
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_output_view::EditorOutputHost;
+use crate::editor_result_edit::EditInputs;
 use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
 use crate::editor_run::{target_for, Ran, RunCommand};
+use editor_model::channel::ExecChannel;
 use result_panel::ports::ResultRequest;
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
@@ -326,6 +328,8 @@ impl AppEditorGateway {
                         .collect();
                     (!keys.is_empty()).then_some(keys)
                 });
+            let project_read_only = self.adapter.borrow().ports().project.read_only();
+            let editor_read_only = self.adapter.borrow().read_only(&id);
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_exec_sink(Rc::new(
@@ -353,6 +357,17 @@ impl AppEditorGateway {
                         },
                     ))
                     .with_key_probe(key_probe)
+                    // 编辑判据（M6a-3-6-4）：项目锁 / 文档只读从端口与视图取；
+                    // 连接只读按旧 `read_only_flags`（`editor_body.rs:187-196`）口径折成项目锁——
+                    // 旧 `ReadOnly{editor,connection}` 的 connection 维在生产代码里没有独立写入点
+                    //（`ReadOnly::both` / `connection: true` 只出现在定义、测试与状态栏示例），
+                    // 故旧行为等价于「连接只读 = 项目只读」。语义位仍独立保留，将来有连接策略位只改装配。
+                    .with_edit_inputs(
+                        EditInputs::new(ExecChannel::Source)
+                            .project_read_only(project_read_only)
+                            .editor_read_only(editor_read_only)
+                            .connection_read_only(project_read_only),
+                    )
             });
             self.panels.borrow_mut().insert(id.clone(), host);
             // 一份文档只挂一种宿主（登记表也按文档唯一）：从结果区切到输出区时先摘干净
@@ -736,6 +751,60 @@ impl Entry {
                             document = id.as_str(),
                             error = %error,
                             "editor: 结果区重查被拒"
+                        );
+                        Reply::Failed(error.to_string())
+                    }
+                }
+            }
+            // 写回提交（3-6-4）：同一段发送路径，差别只在「先登记在途、不落槽」
+            Plan::Commit(run, in_flight) => {
+                let target = match run.connection.as_deref() {
+                    Some(connection) => ExecTarget::Connection(ConnRef::new(connection)),
+                    None => {
+                        let bound = self
+                            .adapter
+                            .borrow()
+                            .binding(id)
+                            .and_then(|bind| bind.exec().cloned());
+                        match bound {
+                            Some(target) => target,
+                            None => {
+                                return Reply::Refused(
+                                    "这份结果没记连接，会话也没绑定执行器".to_string(),
+                                )
+                            }
+                        }
+                    }
+                };
+                // 在途闸：同一份文档同时只允许一批提交在飞（旧实现 `commit_in_flight` 同口径）。
+                // 放在发之前而不是登记之后：`begin_commit` 一登记，自己就会被这道闸拦住。
+                if store
+                    .borrow()
+                    .commit_in_flight()
+                    .is_some_and(|flying| &flying.document == id)
+                {
+                    return Reply::Refused("已有一批变更在提交中，等回执回来再提交".to_string());
+                }
+                let outcome = self
+                    .adapter
+                    .borrow_mut()
+                    .run_on(id, target, &run.sql, run.placement);
+                match outcome {
+                    Ok(_) => {
+                        // 先登记在途，再排泵：回执可能在下一帧就取到
+                        store.borrow_mut().begin_commit(in_flight);
+                        self.pump_after_submit(id, window);
+                        let mut writes = Vec::new();
+                        if let Some(notice) = run.notice.clone() {
+                            writes.push(PanelWrite::Notice(notice));
+                        }
+                        Reply::Submitted(writes)
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            document = id.as_str(),
+                            error = %error,
+                            "editor: 写回提交被拒"
                         );
                         Reply::Failed(error.to_string())
                     }
