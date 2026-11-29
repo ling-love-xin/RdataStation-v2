@@ -1059,6 +1059,65 @@ impl Database for SqliteDatabase {
         Ok(columns)
     }
 
+    /// 表的汇总事实：本轮只给 `index_count`（与导航「索引」分区**同源**：
+    /// `PRAGMA index_list`，含 `sqlite_autoindex_*` 隐式索引）。
+    ///
+    /// `row_count` 故意留 `None`：SQLite 没有统计目录，唯一拿真数的手段是全表
+    /// `SELECT COUNT(*)`；本仓是本地文件库，几十万行就能把属性面板卡住。
+    /// 上层对 `None` 显示「—」，比显示一个卡死的结果好。
+    async fn table_facts(
+        &self,
+        _catalog: &str,
+        _schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let _gate = self.enter_connection().await;
+        let conn = self.conn.lock().map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "lock".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+
+        // PRAGMA 对不存在的表只是返回 0 行，看不出「表不存在」；先判存在，
+        // 免得把「没有这张表」当成「0 个索引」。
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                  WHERE type IN ('table', 'view') AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("table_facts_exists", e.to_string()))
+            })?;
+        if exists == 0 {
+            return Ok(None);
+        }
+
+        let quoted = quote_identifier(table, '"');
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA index_list({})", quoted))
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("table_facts_indexes", e.to_string()))
+            })?;
+        let count = stmt
+            .query_map([], |_row| Ok(()))
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query(
+                    "table_facts_indexes_query",
+                    e.to_string(),
+                ))
+            })?
+            .count();
+
+        Ok(Some(crate::TableFacts {
+            index_count: Some(count as u32),
+            row_count: None,
+        }))
+    }
+
     /// 列举表的所有索引
     ///
     /// SQLite 通过 PRAGMA index_list(table) 获取索引列表，
@@ -2100,6 +2159,37 @@ mod tests {
             triggers[0].parent_name.as_deref(),
             Some("t"),
             "触发器的所属表要带出去（属性面板与树都用 parent_name）"
+        );
+        Ok(())
+    }
+
+    /// 表汇总事实：SQLite 只承诺索引个数，且必须与「索引」分区同源；
+    /// 行数故意不给（没有统计目录，`COUNT(*)` 会卡大表）。
+    #[tokio::test]
+    async fn table_facts_reports_the_index_partition_only() -> Result<(), CoreError> {
+        let path = temp_db_path("facts")?;
+        let db = SqliteDatabase::new(&path)?;
+        // 注意：`INTEGER PRIMARY KEY` 是 rowid 别名，SQLite **不**为它建独立索引
+        // （实测 `PRAGMA index_list` 只有 1 条）。要隐式索引得用非 INTEGER 的 PK。
+        db.query("CREATE TABLE t(a INT PRIMARY KEY, b TEXT)").await?;
+        db.query("CREATE INDEX i_b ON t(b)").await?;
+
+        let indexes = db.list_indexes("main", None, "t").await?;
+        let facts = db
+            .table_facts("main", None, "t")
+            .await?
+            .expect("存在的表必须给出事实");
+        assert_eq!(indexes.len(), 2, "PRIMARY KEY 自动索引 + i_b：{indexes:?}");
+        assert_eq!(
+            facts.index_count,
+            Some(indexes.len() as u32),
+            "事实与导航「索引」分区必须同源（含 autoindex）"
+        );
+        assert_eq!(facts.row_count, None, "行数不给，不扫全表");
+
+        assert!(
+            db.table_facts("main", None, "nope").await?.is_none(),
+            "查不到的表不能编一个 0 出来"
         );
         Ok(())
     }
