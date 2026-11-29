@@ -22,6 +22,12 @@ pub struct CellChange {
     pub original: String,
     /// 改后的值
     pub edited: String,
+    /// 【N1】改后的值是不是**真 NULL**（写回 SQL 的 `SET` 字面量读这个，不再按文本猜）
+    ///
+    /// 现状：`pending()` 按历史口径派生（输入文本 `NULL` = 置空意图）。N2 会把「字面文本」
+    /// 与「置空」拆成两个入口（右键「置为 NULL」走 [`Self::pending_null`]），届时文本
+    /// `NULL` 不再自动解释成 NULL。
+    pub edited_null: bool,
     /// 状态（Pending → Committed / Conflict）
     pub status: CellChangeStatus,
 }
@@ -39,17 +45,39 @@ pub enum CellChangeStatus {
 
 impl CellChange {
     /// 新建一条待提交变更（原值/新值都不为空——空原值也该能改）
+    ///
+    /// 【N1】`edited_null` 按**历史口径**派生：编辑框里敲的 `NULL` 在过去一直被写成
+    /// SQL NULL（`cell_literal` 的文本判据），这里原样保留，行为零变化；
+    /// 显式置空走 [`Self::pending_null`]。
     pub fn pending(
         row: usize,
         column: usize,
         original: impl Into<String>,
         edited: impl Into<String>,
     ) -> Self {
+        let edited = edited.into();
+        let edited_null = is_null_cell(Some(edited.as_str()));
         Self {
             row,
             column,
             original: original.into(),
-            edited: edited.into(),
+            edited,
+            edited_null,
+            status: CellChangeStatus::Pending,
+        }
+    }
+
+    /// 【N1】新建一条「把这一格置为真 NULL」的待提交变更
+    ///
+    /// 与 [`Self::pending`] 的区别只在一处：`edited_null` 恒真，写回 SQL 即 `col = NULL`，
+    /// 不再依赖「编辑文本恰好是 NULL 这个词」。N2 的右键入口会用它。
+    pub fn pending_null(row: usize, column: usize, original: impl Into<String>) -> Self {
+        Self {
+            row,
+            column,
+            original: original.into(),
+            edited: shared::nulls::NULL_TEXT.to_string(),
+            edited_null: true,
             status: CellChangeStatus::Pending,
         }
     }
@@ -360,10 +388,7 @@ pub fn commit_updates_rows(
                 format!(
                     "{} = {}",
                     quote_ident(&columns[change.column]),
-                    cell_literal(
-                        Some(change.edited.as_str()),
-                        is_null_cell(Some(change.edited.as_str())),
-                    )
+                    cell_literal(Some(change.edited.as_str()), change.edited_null)
                 )
             })
             .collect::<Vec<_>>()
@@ -533,6 +558,39 @@ mod tests {
         );
         assert!(!updates.sql.contains("id = NULL"), "不许把字符串写成裸关键字");
         assert_eq!(updates.per_line, vec![(1, vec![1])], "只剩第 2 行");
+    }
+
+    /// 【N1】置空意图由字段承载：`pending_null` 恒写 `col = NULL`；
+    /// 文本 `NULL` 走 `pending` 时按现状仍是 NULL（N2 才会拆成两个入口）。
+    #[test]
+    fn pending_null_writes_a_real_null_literal() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let rows = vec![vec!["1".to_string(), "a".to_string()]];
+        let mut set = ChangeSet::new();
+        set.upsert(CellChange::pending_null(0, 1, "a"));
+        let by_row = set.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
+        assert!(
+            updates.sql.contains("name = NULL"),
+            "置空意图要写成裸 NULL：{}",
+            updates.sql
+        );
+
+        // 现状口径回归：文本 NULL 也仍是 NULL（避免 N1 顺手改了历史语义）
+        let mut legacy = ChangeSet::new();
+        legacy.upsert(change(0, 1, "a", "NULL"));
+        let by_row = legacy.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
+        assert!(updates.sql.contains("name = NULL"), "{}", updates.sql);
+        assert!(
+            changes_is_null(legacy.peek(0, 1).unwrap()),
+            "文本 NULL 的 edited_null 现状为真"
+        );
+    }
+
+    fn changes_is_null(change: &CellChange) -> bool {
+        change.edited_null
     }
 
     #[test]
