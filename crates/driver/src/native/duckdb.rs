@@ -954,7 +954,7 @@ impl Database for DuckDbDatabase {
         catalog: &str,
         schema: Option<&str>,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        self.get_tables(catalog, schema.unwrap_or("main")).await
+        self.get_tables(catalog, schema.filter(|s| !s.trim().is_empty()).unwrap_or("main")).await
     }
 
     async fn list_columns(
@@ -964,7 +964,7 @@ impl Database for DuckDbDatabase {
         table: &str,
     ) -> Result<Vec<ColumnDetail>, CoreError> {
         let detail = self
-            .get_table_detail(catalog, schema.unwrap_or("main"), table)
+            .get_table_detail(catalog, schema.filter(|s| !s.trim().is_empty()).unwrap_or("main"), table)
             .await?;
         Ok(detail.columns)
     }
@@ -1019,7 +1019,7 @@ impl Database for DuckDbDatabase {
         schema: Option<&str>,
         table: &str,
     ) -> Result<Option<crate::TableFacts>, CoreError> {
-        let schema_name = schema.unwrap_or("main");
+        let schema_name = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let result = self
             .query_with_params(
                 "SELECT estimated_size, index_count FROM duckdb_tables() \
@@ -1075,7 +1075,7 @@ impl Database for DuckDbDatabase {
                 CoreError::database(DatabaseError::query("list_indexes", e.to_string()))
             })?;
 
-        let schema = schema.unwrap_or("main");
+        let schema = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let rows = stmt
             .query_map([schema, table], |row| {
                 Ok((
@@ -1234,7 +1234,7 @@ impl Database for DuckDbDatabase {
                 CoreError::database(DatabaseError::query("list_constraints", e.to_string()))
             })?;
 
-        let schema = schema.unwrap_or("main");
+        let schema = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let rows = stmt
             .query_map([schema, table], |row| {
                 Ok((
@@ -1668,6 +1668,47 @@ mod tests {
             db.table_facts("facts", Some("s1"), "nope").await?.is_none(),
             "查不到的表不能编一个 0 出来"
         );
+        Ok(())
+    }
+
+    /// 面板 / 导航给 DuckDB 传空 schema（无 schema 层调用方的默认）时，`table_schema = ?`
+    /// 绑定空串会**静默 0 行 / 0 列**——面板显示「没有列」而不是报错。真机踩过（见
+    /// `crates/database/tests/mysql_property_panel.rs` 的同构故障），这里把空串兜到 `main`。
+    #[tokio::test]
+    async fn blank_schema_falls_back_to_main() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_blank_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("blank.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        db.query("DROP TABLE IF EXISTS t").await?;
+        db.query("CREATE TABLE t(a INT, b TEXT)").await?;
+        db.query("CREATE INDEX i_a ON t(a)").await?;
+
+        let explicit = db.list_columns("main", Some("main"), "t").await?;
+        let blank = db.list_columns("main", Some(""), "t").await?;
+        let missing = db.list_columns("main", None, "t").await?;
+        assert_eq!(explicit.len(), 2, "对照：显式 main 应有两列");
+        assert_eq!(
+            blank.len(),
+            2,
+            "空 schema 必须兜到 main，不能静默 0 列：{:?}",
+            blank
+        );
+        assert_eq!(missing.len(), 2, "None 也走同一兜底");
+
+        let idx_explicit =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "main", "main", "t")
+                .await?;
+        let idx_blank =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "main", "", "t").await?;
+        assert_eq!(
+            idx_blank.len(),
+            idx_explicit.len(),
+            "空 schema 的索引条数必须与显式 main 一致"
+        );
+        assert!(!idx_blank.is_empty(), "索引不能是 0 条：{:?}", idx_blank);
         Ok(())
     }
 
