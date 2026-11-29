@@ -511,9 +511,14 @@ B-2 开工时按本表逐条销项。
    **先退 13 条（本刀）+ F-6 重建后退 #13 + F-5 重建后退 #3 → 最后才删 `EditorShared` 字段与 `components/editor_host.rs`**。
    #9/#10/#18 属结果集域，等主分支融合后再动（用户口径）。
 
-### 7.5.4 退 13 条的前置条件（本刀未执行，只立条件）
+### 7.5.4 退 13 条的前置条件与落地（2026-11-30 已执行，`c1158cbd`）
 
 - `EditorShared::new()` + `open(untitled(""))` 仍须保留：`view/status.rs` 与目录泵经 `View` 字段间接需要它（#3 未重建前 LSP 端口挂在同一个 `EditorShared` 上）。
 - `components/editor_host.rs` 仍须保留：`editor_insight::attach`（#9/#10）与 #3 的端口都持它。
 - 待退的 13 条对应的 `services/mod.rs` 重导**不得同刀删**：`editor_host.rs` 与 tests 五个文件仍直接 `use editor::ports::*`（tests 自建面板）。
   重导随最后一刀（`EditorShared` 字段退场）一起删。
+
+**落地实测（`c1158cbd`）**：`cargo check -p rds-workbench --all-targets` → Finished（无新增 warning，唯一是 `rds-analytics-resource` 既存 never used）；
+`cargo test -p rds-workbench --lib -j 1 -- --test-threads=1` → **264 passed / 0 failed**（不回归）；`--test a11y_roles` → 4；`--test scratchpad_editor_entry` → 1；
+`tools/editor-gates.ps1` → 8/8 PASS，扫描 .rs 171（不变）。三条前置全部遵守。
+实际改动只有一个文件（`crates/workbench/src/view/lifecycle.rs`）：删 13 段注入与 `fed_source` 局部，其余按 7.5.4 原样保留。
