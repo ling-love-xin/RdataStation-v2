@@ -439,3 +439,34 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 --bin rds-app` 干净。`main` 领先 `origin/main` **102** 个 commit（从未 push）。
 
 
+
+
+**续作（2026-11-29 第二轮，宿主侧闸门：storage / log / notify / 建连审计）**
+
+同一范围令下（结果集暂停），把反向 Host API 从"接上线"推进到"接上线之后仍守规矩"：
+设施齐了不代表体积、并发、语义与审计都齐。四刀都是取证驱动，取证里两条是**真缺陷**
+（临时文件竞态、`Opened` 死变体）。
+
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| `b6577e56` | `host.storage` 复核四件事：①写临时文件竞态（固定 `key.json.tmp`，多实例并发写同一 key 互相截断 → `key.json.<pid>.<seq>.tmp`）②`ttl_secs = 0` 从未定义（原实现 `now + 0` = 写下去即过期 → 与 `None` 同义永久）③单值无上限（`MAX_VALUE_BYTES = 1 MiB` 哨兵，超限 `Rejected` 并指路插件自己的数据目录）④写操作无审计（`plugin_storage`：插件/namespace/key/字节数/ttl，**不记值**）。取证否掉了"跨插件越权"：base 是每插件自己的 `plugin_data_dir(id)`，`namespace` 只是子桶 | `rds-plugin --lib` 285 → **288**（`storage_zero_ttl_means_permanent` / `storage_rejects_oversized_values` / `storage_leaves_no_temp_files_and_repeated_writes_win`）；反向验证（零 TTL 过滤还原 → 1 红） |
+| `86e7a1a1` | 首次建连审计落地 + 凭据来源：`Opened` 此前**只在测试里被构造**（全仓无 emit 调用点），导致连接审计第一条记录常是 `closed`。改在唯一注册点 `add_connection` 写 `Opened`，并带 `credential: CredentialSource`（`ref` / `inline` / `none`）——回答"插件当时拿的是引用还是明文"只能靠审计；双轨配置**先引用后明文**（按生效那条记，否则把已迁移误报成仍在送明文） | `rds-engine --lib` 394 → **396**（`opened_carries_credential_source_without_any_value` / `credential_source_reference_wins_over_residual_plaintext`）；反向验证（引用分支短路 → 1 红） |
+| `55996dfa` | `host.log` 按字符过窗截断：`message` ≤ 4096 / `fields` ≤ 16384 / `module` ≤ 64 字符，超限拼 `…[truncated]` 并记 `truncated` 字段。按**字符**不按字节（CJK 3 字节/字，按字节切会把中文砍到 1/3 并切坏字符）。截断而非拒绝：整条丢弃等于"插件日志消失" | `rds-plugin --lib` 288 → **290**（`log_caps_message_fields_and_module_by_chars` / `log_through_provider_does_not_panic_on_huge_input`） |
+| `d6ac2c89` | `host.notify` 过窗截断：`title` ≤ 120（**它会进 `plugin_notify` 审计**，否则插件可绕开 `host.log` 的体积约束往 `app_logs` 写长文本）/ `body` ≤ 2000 / 按钮 ≤ 4（尾部丢弃并记 `actions_dropped`，`id`/`label` ≤ 40）。短参数一字不改，避免"所有通知都带标记" | `rds-plugin --lib` 290 → **291**（`notify_params_are_windowed_before_they_reach_the_ui_or_the_log`） |
+
+**测试快照（本轮四刀合并后）**：`rds-plugin` **291**；`rds-engine` **396**；其余基线未动
+（`rds-connection` 159 / `rds-driver` 125 / `rds-connection-dialog` 99 / `rds-result-panel` 531 不变）；
+`cargo check -p rds-app --bin rds-app` 干净。`main` 领先 `origin/main` **109** 个 commit（从未 push）。
+
+**本轮取证中新发现（未决，需产品口径，不擅自改语义）**
+
+- **Host API 没有权限模型**：`manifest.rs` 只有 `capabilities.{frontend,wasm,driver}`，
+  没有 `permissions` 段；`host.rs` 注释里的 `host:ssh_tunnel` 门控在全仓**不存在**
+  （`git grep "host:ssh_tunnel"` 只命中那句注释）。现状是所有插件都能调
+  `secret.resolve` / `ssh.open_tunnel` / `request_credential` / `notify` / `storage`。
+  这仍是"装即信任"（与 Obsidian 同代模型），但与"插件系统未来上市场"的口径不匹配。
+  可行方案（待拍板）：清单加 `permissions = ["host:secret", "host:ssh_tunnel", …]`，
+  **未声明 = 全允许**（不改既有插件行为），声明了则按白名单拒绝未列方法并写
+  `PermissionDenied`；升级到"必须声明"留到插件市场版本。
+- **C5 UI 三独立开关**（network / SSH / proxy 各自启用）控件形态未定，仍等拍板。
+- 插件侧仍无驱动声明 `credentials = "ref"`，真机"引用制连通"验证未做。
