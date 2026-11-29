@@ -34,7 +34,8 @@ use editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, HostCo
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
 use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Subscription, Window};
 use workbench::editor_seam::{
-    DocKey, DocumentFace, EditorGateway, EditorSignal, EditorSignalSeat, OpenedDoc, PanelFactory,
+    DocKey, DocPreset, DocumentFace, EditorGateway, EditorSignal, EditorSignalSeat, OpenedDoc,
+    PanelFactory,
 };
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
@@ -472,6 +473,31 @@ fn id_of(key: &DocKey) -> DocumentId {
     DocumentId::new(key.as_str())
 }
 
+/// 工作台的形态 ← 编辑器规格（`Cells` = 分析笔记；SQL 语言 = SQL；其余算通用文本）
+fn face_preset(spec: Option<DocSpec>) -> DocPreset {
+    let Some(spec) = spec else {
+        // 与 `materialize` 的兜底同口径：没有规格按 SQL 处理（正常路径必有规格）
+        return DocPreset::Sql;
+    };
+    if spec.is_cells() {
+        DocPreset::Analysis
+    } else if spec.lang() == editor_model::lang::registry::SQL {
+        DocPreset::Sql
+    } else {
+        DocPreset::Text
+    }
+}
+
+/// 工作台的形态 → 编辑器的新建预设（三档一一对应，不多不少）
+fn open_preset(preset: DocPreset) -> editor_model::spec::preset::Preset {
+    use editor_model::spec::preset as builtin;
+    match preset {
+        DocPreset::Sql => builtin::SQL,
+        DocPreset::Analysis => builtin::ANALYSIS,
+        DocPreset::Text => builtin::GENERAL,
+    }
+}
+
 /// 适配器执行期间的文本端口
 struct TextPort<'a> {
     views: &'a RefCell<HashMap<DocumentId, Entity<EditorView>>>,
@@ -507,8 +533,16 @@ impl EditorGateway for AppEditorGateway {
                 title: adapter
                     .title(doc.id())
                     .unwrap_or_else(|| doc.id().as_str().to_string()),
+                preset: face_preset(adapter.spec(doc.id())),
                 // 没有路径 = 新建查询 / 新建笔记：项目切换的草稿拦截只认这一类
                 untitled: doc.path().is_none(),
+                connection: adapter
+                    .binding(doc.id())
+                    .and_then(|bind| bind.exec())
+                    .and_then(|target| match target {
+                        ExecTarget::Connection(conn) => Some(conn.as_str().to_string()),
+                        _ => None,
+                    }),
                 dirty: doc.is_dirty(),
                 read_only: adapter.read_only(doc.id()),
             })
@@ -517,6 +551,20 @@ impl EditorGateway for AppEditorGateway {
 
     fn content(&self, key: &DocKey, cx: &App) -> Option<String> {
         self.text_of(key, cx)
+    }
+
+    fn open_untitled(
+        &self,
+        preset: DocPreset,
+        conn: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String> {
+        let mut request = OpenRequest::untitled(open_preset(preset));
+        if let Some(conn) = conn {
+            request = request.with_connection(Some(ConnRef::new(conn)));
+        }
+        self.open(request, window, cx)
     }
 
     fn active(&self) -> Option<DocKey> {

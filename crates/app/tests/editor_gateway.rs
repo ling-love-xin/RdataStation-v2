@@ -20,7 +20,7 @@ use editor_model::contract::ContractError;
 use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
-use workbench::editor_seam::{DocKey, EditorGateway};
+use workbench::editor_seam::{DocKey, DocPreset, EditorGateway};
 
 use rds_app::editor_adapter::EditorAdapter;
 use rds_app::editor_gateway::AppEditorGateway;
@@ -289,6 +289,67 @@ fn opening_a_query_gives_one_document_a_key_and_an_active_pointer(cx: &mut TestA
         cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
         Some("select 1"),
         "适配器写入的 SQL 必须落到编辑内核"
+    );
+}
+
+#[gpui_kit::test]
+fn an_untitled_document_reports_the_preset_it_was_created_with(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    // 三档各建一份：面上一律要原样回来（不能都落成 SQL）
+    let keys: Vec<(DocPreset, DocKey)> = DocPreset::ALL
+        .into_iter()
+        .map(|preset| {
+            let key = cx.update(|window, cx| {
+                gateway
+                    .open_untitled(preset, None, window, cx)
+                    .expect("新建文档")
+            });
+            (preset, key)
+        })
+        .collect();
+
+    let faces = gateway.documents();
+    assert_eq!(faces.len(), DocPreset::ALL.len(), "三份都要在清单里");
+    for (preset, key) in &keys {
+        let face = faces
+            .iter()
+            .find(|face| face.key == *key)
+            .expect("新建的文档必须出现在清单里");
+        assert_eq!(
+            face.preset,
+            *preset,
+            "形态要原样回来（建 {} 却报成 {}）",
+            preset.key(),
+            face.preset.key()
+        );
+        assert!(face.untitled, "新建的文档必须认作未命名");
+        assert_eq!(face.connection, None, "不带连接的新建不该凭空长连接");
+    }
+}
+
+#[gpui_kit::test]
+fn an_untitled_query_carries_the_connection_it_was_created_for(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_untitled(DocPreset::Sql, Some("c1"), window, cx)
+            .expect("新建查询")
+    });
+
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("新建的查询必须在清单里");
+    assert_eq!(face.preset, DocPreset::Sql);
+    assert_eq!(
+        face.connection.as_deref(),
+        Some("c1"),
+        "新建时就带的连接不能被丢掉（丢了状态栏就显示未绑定）"
     );
 }
 

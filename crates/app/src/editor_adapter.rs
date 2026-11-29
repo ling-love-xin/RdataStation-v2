@@ -318,7 +318,16 @@ impl EditorAdapter {
             }
             OpenKind::Untitled { preset } => {
                 let id = self.store.new_untitled();
-                let bind = SessionBind::readonly();
+                // 新建也认连接：新建查询（菜单）带的是当前连接的 id；不带 = 只读空文档。
+                // 不认就会"接收后静默忽略"——面上一律 `connection: None`，状态栏丢连接。
+                let bind = match request.conn.as_ref() {
+                    Some(conn) => SessionBind::new(
+                        Some(ExecTarget::Connection(conn.clone())),
+                        Presentation::Dock,
+                    )
+                    .map_err(OpenError::Bind)?,
+                    None => SessionBind::readonly(),
+                };
                 self.views.insert(
                     id.clone(),
                     DocView {

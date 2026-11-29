@@ -40,17 +40,54 @@ impl DocKey {
     }
 }
 
+/// 新建文档的三种语义（工作台自己的枚举，值对齐持久化键）。
+///
+/// 为什么不用字符串：新建菜单只有这三档（新建查询 / 新建笔记 / 新建文件），
+/// 拼错的键在旧实现里会被静默当成 SQL；枚举把"只有这三种"写进类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DocPreset {
+    /// SQL 脚本（带连接 + 结果）
+    Sql,
+    /// 分析笔记（单元序列）
+    Analysis,
+    /// 通用文本（按扩展名 / 内容判语言）
+    Text,
+}
+
+impl DocPreset {
+    /// 菜单顺序（= 模式指示器顺序）
+    pub const ALL: [Self; 3] = [Self::Sql, Self::Analysis, Self::Text];
+
+    /// 持久化键（与编辑器内部的 `Preset::key` 同值，便于排障对齐）
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Sql => "sql",
+            Self::Analysis => "analysis",
+            Self::Text => "text",
+        }
+    }
+
+    /// 按持久化键查；认不出来给 `None`（不静默充当 SQL）
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.key() == key)
+    }
+}
+
 /// 一份文档在 tab 条 / 状态栏上需要的全部信息（只读快照）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentFace {
     pub key: DocKey,
     /// 展示标题（已由编辑器侧定好：文件名或「未命名 N」）。
     pub title: String,
+    /// 这份文档的形态（新建 / 复用判据：只有同形态的空未命名文档才允许复用）
+    pub preset: DocPreset,
     /// 这份文档还没有落点（新建查询 / 新建笔记）。
     ///
     /// 为什么要在面上带一位：项目切换的「未保存草稿拦截」只认未命名文档（有路径的是
     /// 真实文件，不该被碰）；工作台不读编辑器文档字段，只能由这一位区分。
     pub untitled: bool,
+    /// 绑定连接（状态栏 / 「打开」复用判据）；`None` = 跟随当前活动连接
+    pub connection: Option<String>,
     pub dirty: bool,
     pub read_only: bool,
 }
@@ -105,6 +142,18 @@ pub trait EditorGateway {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), String>;
+
+    /// 新建一份未命名文档（新建查询 / 新建笔记 / 新建文件三条菜单共用）。
+    ///
+    /// `conn` = 要绑定的连接 id（新建查询会带上当前选中的连接；其它形态忽略）。
+    /// 失败原因必须是可直接展示的中文。
+    fn open_untitled(
+        &self,
+        preset: DocPreset,
+        conn: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<DocKey, String>;
 
     /// 打开一条查询：`sql` 为空 = 新建空文档；`run` = 打开后立即执行；
     /// `conn` = 要绑定的连接 id（`None` = 未绑定，文档只读）。
@@ -367,6 +416,21 @@ mod tests {
             Ok(())
         }
 
+        fn open_untitled(
+            &self,
+            preset: DocPreset,
+            conn: Option<&str>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<DocKey, String> {
+            self.log(&format!(
+                "open_untitled:{}:{}",
+                preset.key(),
+                conn.unwrap_or("<none>")
+            ));
+            Ok(DocKey::new("untitled-1"))
+        }
+
         fn open_query(
             &self,
             sql: &str,
@@ -483,7 +547,9 @@ mod tests {
         DocumentFace {
             key: DocKey::new(key),
             title: format!("{key}.sql"),
+            preset: DocPreset::Sql,
             untitled: false,
+            connection: None,
             dirty: false,
             read_only: false,
         }

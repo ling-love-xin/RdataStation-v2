@@ -533,6 +533,16 @@ mod tests {
             Err("用例不挂面板".to_string())
         }
 
+        fn open_untitled(
+            &self,
+            _preset: crate::editor_seam::DocPreset,
+            _conn: Option<&str>,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<DocKey, String> {
+            Err("用例不新建".to_string())
+        }
+
         fn open_query(
             &self,
             _sql: &str,
@@ -603,7 +613,9 @@ mod tests {
         DocumentFace {
             key: DocKey::new(key),
             title: key.to_string(),
+            preset: crate::editor_seam::DocPreset::Sql,
             untitled,
+            connection: None,
             dirty: true,
             read_only: false,
         }
