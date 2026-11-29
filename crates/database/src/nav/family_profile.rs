@@ -436,13 +436,24 @@ static SQLITE: DbFamilyProfile = DbFamilyProfile {
     inline: SQLITE_INLINE,
 };
 
-/// DuckDB：固定 main、无例程与触发器内省。
+/// DuckDB：有独立 Schema 层（`main` + 用户 schema），无例程与触发器内省。
+///
+/// 2026-11 订正：驱动侧 `has_schema_level` 已改为 `true`（`s1` 里的对象此前
+/// 完全不可见），档案跟着改。导航运行时看的是**驱动能力位**（
+/// `metadata_service::has_schema_level`），本字段只作档案描述，别再让两边相反。
 static DUCKDB: DbFamilyProfile = DbFamilyProfile {
     family: "duckdb",
     aliases: &[],
-    has_schema_level: false,
+    has_schema_level: true,
     catalog_is_connection_scoped: false,
-    types: &[TYPE_TABLE, TYPE_VIEW, TYPE_COLUMN, TYPE_SEQUENCE],
+    types: &[
+        TYPE_CATALOG,
+        TYPE_SCHEMA,
+        TYPE_TABLE,
+        TYPE_VIEW,
+        TYPE_COLUMN,
+        TYPE_SEQUENCE,
+    ],
     folders: &[FOLDER_TABLES, FOLDER_VIEWS, FOLDER_SEQUENCES],
     search: DUCKDB_SEARCH,
     inline: DUCKDB_INLINE,

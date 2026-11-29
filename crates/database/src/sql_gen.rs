@@ -426,7 +426,9 @@ pub fn truncate_table_sql(
 ///
 /// - PostgreSQL：`pg_class.reltuples`，`relkind IN ('r','p')` 覆盖普通表与分区父表；
 /// - MySQL：`information_schema.TABLES.TABLE_ROWS`；
-/// - 其余驱动（SQLite / DuckDB / JDBC / wasm）：`None` = 不支持，**不发真 `COUNT(*)`**
+/// - DuckDB：`duckdb_tables().estimated_size`（按 `current_database()` 限定，避免
+///   attached 库同名 schema.table 混入）；
+/// - 其余驱动（SQLite / JDBC / wasm）：`None` = 不支持，**不发真 `COUNT(*)`**
 ///   （大库逐表 COUNT 秒级以上，与「名单先上屏」目标冲突，见 B 档文档 §1.3）。
 ///
 /// schema 名单引号转义由各族 provider 负责；值来自内省结果，无需参数化通道
@@ -1049,7 +1051,8 @@ mod tests {
         );
     }
 
-    /// S3-④ 行估计 SQL 驱动矩阵：PG / MySQL 生成、其余驱动返回 `None`（不发真 COUNT）。
+    /// S3-④ 行估计 SQL 驱动矩阵：PG / MySQL / DuckDB 生成、其余驱动返回 `None`
+    /// （不发真 COUNT）。
     #[test]
     fn row_estimate_sql_driver_matrix() {
         let pg = super::row_estimate_sql("postgresql", "public").unwrap();
@@ -1061,8 +1064,11 @@ mod tests {
         let my = super::row_estimate_sql("mysql", "warehouse").unwrap();
         assert!(my.contains("TABLE_ROWS"), "{my}");
         assert!(my.contains("'warehouse'"), "{my}");
-        // 不支持驱动：SQLite / DuckDB / JDBC / wasm / 未知一律 None。
-        for d in ["sqlite", "duckdb", "jdbc", "wasm", "redis"] {
+        let dd = super::row_estimate_sql("duckdb", "main").unwrap();
+        assert!(dd.contains("duckdb_tables()"), "{dd}");
+        assert!(dd.contains("estimated_size"), "{dd}");
+        // 不支持驱动：SQLite / JDBC / wasm / 未知一律 None。
+        for d in ["sqlite", "jdbc", "wasm", "redis"] {
             assert!(super::row_estimate_sql(d, "main").is_none(), "{d} 不应支持");
         }
     }

@@ -1292,7 +1292,7 @@ impl NavView {
     /// S3-④：对刚加载完的「表」文件夹排一批行估计（per-conn 让位任务）。
     ///
     /// 触发口径（B 档文档 §1.4.2）：表数 ≥ [`ROW_ESTIMATE_MIN_TABLES`] 才排（小 schema
-    /// 不值得一次目录查询）；驱动不支持（SQLite / DuckDB / JDBC / wasm）不排；宿主
+    /// 不值得一次目录查询）；驱动不支持（SQLite / JDBC / wasm）不排；宿主
     /// 设置开关关掉不排；同 `(conn_id, schema)` 已在途不重复排。
     pub(super) fn maybe_estimate(
         &mut self,
@@ -1314,7 +1314,7 @@ impl NavView {
             }
         }
         // 驱动判定：取连接条目的 driver id；族是否支持行估计由 L3 方言 SPI 的
-        // `row_estimate_sql` 返回 `None` 判定（SQLite / DuckDB / JDBC / wasm 不支持）。
+        // `row_estimate_sql` 返回 `None` 判定（SQLite / JDBC / wasm 不支持）。
         let driver = self
             .host
             .connections()
