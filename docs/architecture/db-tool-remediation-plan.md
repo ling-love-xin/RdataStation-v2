@@ -368,9 +368,12 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 
 **C8 线仍然开着（已记账，未开工）**：
 
-1. **分组页**：`group_by_values` / `group_by_tuples` 仍按文本成组，真 NULL 与字符串 `'NULL'`
-   并进同一组；分组行由编辑器 pump `set_group_projection` 送入，位图 `Unknown`
-   （上游无真值来源，需与 pump 一并改）。
+1. ~~**分组页**：`group_by_values` / `group_by_tuples` 仍按文本成组~~ ——**2026-11-29 取证后撤销此条**：
+   `group_by_for` / `group_by_columns_for` / `group_by_count` 在 `git grep` 下**没有任何生产消费者**
+   （D14 起分组页改为执行 `GROUP BY` 重查，真值由 SQL 引擎判；`arrange_groups` 已 `#[allow(dead_code)]`），
+   只剩测试与文档引用。所以「真 NULL 与 `'NULL'` 并组」在用户侧**影响为 0**；若要处理，
+   性质是**删死码**（连同 `group_by_tuples` 与 `arrange_groups`），不是真值修复。
+   分组页真正相关的真值已在 C8f 收口（分组结果行位图随重排搬移）。
 2. **筛选值列表** `column_distinct_values` 仍按文本去重（按值筛选本身即文本匹配，
    合并后行为一致，属可接受）。
 3. **编辑后新输入值** 仍走文本判据（无真值来源，注释已说明）；`validate_edit_value`
