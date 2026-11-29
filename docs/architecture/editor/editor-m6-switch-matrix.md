@@ -45,7 +45,7 @@ M6 不是"改几行 `use`"。旧 crate `rds-editor`（`crates/editor/src`）在�
 |---|---|---|
 | **完整档（DBeaver 对齐）** | 只有**编辑器 SQL 模式**（`DocSpec::single(LangId("sql"))`，单篇 SQL 脚本） | **必须一次到位**：标签条 / 工具栏 / 状态行段 / settings 十余项 / 对比 / 分组页 / 筛选 / 列操作 / 导出 / 右键菜单 / 动作泵全量；不接受"先最小档再补"的半套 |
 | **基础档** | 非 SQL 模式：通用文本、`.rdsnote` 单元格、流 / 富输出结果 | 只保证"看到结果"（网格可滚 + 错误卡 + 文本卡 / 富输出卡），**不**做 DBeaver 那些细节 |
-| **只读档（2026-11-29 追加）** | 非结果集表格：流输出 / 富输出 / 脚本输出 / CSV 预览 / 表数据浏览 | 只提供**读、排序、筛选**三项常规操作；`editable=false`，不提供字段写入、行插入/复制/删除、变更集提交/回滚。写入能力只留在**SQL 结果集**（拆三刀：3-6-2 编辑本地层 / 3-6-3 主键探测 / 3-6-4 提交写库）。**现状（3-6-1 后）：三项都在**——读 = 只读网格可滚 / 可选中 / 可拖列宽；排序 = 列头左键排序图标三态（升 → 降 → 清）本地 `apply_sort`，列头菜单「按「X」升 / 降序」同样走 `apply_sort`（重排视图行序）；筛选 = 列头菜单「按值筛选此列 / 清除」走本地 `set_column_filter`（按列包含匹配，与全局词、查找栏三层取交集）。两者都只改视图行序、不碰数据、不发起执行（非结果集表格没有源库可重查） |
+| **只读档（2026-11-29 追加）** | 非结果集表格：流输出 / 富输出 / 脚本输出 / CSV 预览 / 表数据浏览 | 只提供**读、排序、筛选**三项常规操作；`editable=false`，不提供字段写入、行插入/复制/删除、变更集提交/回滚。写入能力只留在**SQL 结果集**（拆三刀：3-6-2 编辑本地层 / 3-6-3 主键探测 / 3-6-4 提交写库；3-6-2、3-6-3 已落，只剩写库）。**现状（3-6-1 后）：三项都在**——读 = 只读网格可滚 / 可选中 / 可拖列宽；排序 = 列头左键排序图标三态（升 → 降 → 清）本地 `apply_sort`，列头菜单「按「X」升 / 降序」同样走 `apply_sort`（重排视图行序）；筛选 = 列头菜单「按值筛选此列 / 清除」走本地 `set_column_filter`（按列包含匹配，与全局词、查找栏三层取交集）。两者都只改视图行序、不碰数据、不发起执行（非结果集表格没有源库可重查） |
 
 这条口径把 §5 的切片形状也改了：3-3/3-4 不能"先最小再补"，只能按模式分两条路径；
 SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻塞。
@@ -81,10 +81,11 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 | M6a-3-4a ✅ | **非 SQL 基础档**：`EditorOutputHost` 把 `EditorView` + 下半栏（`v_resizable`）组合；回执按「最后一次是表格 / 卡片」两路投影——表格走只读网格（`ResultGridDelegate`，`editable=false` / 无 `has_more` / 无洞察，可滚、可选中、可拖列宽），流 / 富输出 / 提示 / 取消 / 错误走文本卡（复用 `editor_ui::notebook::render_output` 的展示口径，不另立一套）；存储扩 `Captured`（非表格回执留存且**不抹结果槽**）+ `Latest`（决定当前样子）；泵按宿主类型双登记（SQL → 结果宿主 / 非 SQL → 输出宿主）；网关按档分叉（SQL 单篇 → 结果宿主、非 SQL 且可运行/单元 → 输出宿主、纯文本 → 无下半栏） | 10 条输出用例（没跑过不占分栏 / 流带 `err│` 前缀 / 空流 `（无输出）` / 表格进只读网格且行数 1 / 失败 `[错误] …` danger / 取消 `[已取消]` 非失败 / 富输出 `[text/plain] 文本 2 字符` / 最新回执决定网格或卡片 / 无宿主照样落卡片）；网关 3 条分档用例；泵用例改断言 `captured`；排序 / 筛选 hook 由 3-6-1 补齐（见下行） |
 | M6a-3-6-1 ✅ | **只读档专项**：`EditorOutputHost` 装 `set_sort_down_hook` / `set_column_filter_hook`，落点都在**本地**——排序 = 列名 → `columns()` 查数据列下标 → `apply_sort`（只重排视图行序，数据不动、不发起执行；列名查不到保持原样）；筛选 = `set_column_filter`（按列包含匹配收窄视图行，空串 = 清除）。钩子用 `WeakEntity` 回写宿主（宿主持有网格，强引用成环，与 `ExecPump::register_plain` 同因）；`sort_by_column` / `filter_column` 即钩子体，测试直接调。顺带对齐 DBeaver `OrderByAttributeAction:34-36`：升 / 降序文案去掉自造的「（下发源库）」（只读档走本地重排，写死执行路径会说谎） | 3 条输出用例（两条钩子装配 / 升序后 `visible_rows` 真变 `3,1,2`→`1,2,3` 且基准行数仍 3 / 按 name 筛选收窄到 1 行且空值清除回原序）+ result_panel 514 条文案断言同步；**反证两条**：摘 `apply_sort` → 排序用例红、摘 `set_column_filter` → 筛选用例红，均还原后绿（`aa373e60`） |
 | M6a-3-6-2 ✅ | **结果格编辑本地层**：判据迁新栈（`crates/app/src/editor_result_edit.rs`：`EditInputs` + `EditGate` 五闸——通道 / 项目锁 / 文档只读 / 无行定位 / 列越界）+ 主网格装 `set_commit_edit_hook` / `set_commit_local_edit_hook`（钩子只动 `Rc<RefCell>` 不 update 实体，避免与 delegate 的 `commit_edit` 重入）+ `sync_input` 真投影 `editable` / `dirty` / `conflict` / `pending_changes` / `can_undo` / `can_redo`（此前硬编码 false / 0）。**不含写库**：点「提交」的 UPDATE 下发是 3-6-4。归属结论：编辑表现层 / 变更集 / 撤销栈 / UPDATE 文本生成**全在 `result_panel`**（`grid/edit.rs` / `changes.rs` / `store` 槽），宿主只补判据与接线——把行编辑整块划进 M7-6 是划宽了 | app 184 passed / 18 套（判据 6 条 lib 单测 + 编辑域 4 条投影：有主键可编辑 / 无主键只读 / 加速档与项目锁与查看态只读 / 脏格与撤销栈）；门禁 8/8（166 文件）；**反证**：`editable` 换常量 `false` → 有主键用例红、其余 3 绿；**真实条目仍只读**——`ResultEntry.key_columns` 至今无填充点（主键探测 = 3-6-3）（`a52a0e71`） |
+| M6a-3-6-3 ✅ | **行定位键探测**：判据签名由 `Option<&[String]>` 收成 `Option<&RowKey>`（口径照旧 `crates/editor/src/view/host/results/grid.rs:213-223` 的 `entry.row_key()`，键列只留结果里真有的列；复合键缺列退化成部分键仍算有键，回绝在写库编码层 `RowKey::indices`）；`probe_key_columns` = 词法 `FROM` 抽表 → 必须有来源连接 → 端口按 `ColumnInfo::primary_key` 过滤（三级任一不满足就不探，不拿唯一索引猜）；`ResultStore::set_key_columns` 只补缺不覆盖；宿主 `resync` 内补探、探到先回填再投影；网关用 `Ports::metadata` 装探针（`EditorAdapter::ports()`） | app 191 passed / 18 套；result-panel 515 passed；门禁 8/8（166 文件）；**反证两条**：抽掉 `key.is_none()` 闸 → lib 无键只读用例红；删 `set_key_columns` 回填 → 宿主回填用例红（`3532c38c`） |
 | M6a-3-4b-1 ✅ | SQL 结果区宿主组合骨架：`EditorView` + `ResultPanel` 上下 `v_resizable` 分栏、3 网格、`set_grids`、settings 十二项注入、`sync_input` 投影、高度回写 | 无结果不占位；落一条回执后同帧画出两块；面板动作分「落到 / 交回」两类（`34c3187b`） |
 | M6a-3-4b-2a ✅ | 动作分派表：面板态 / 网格态 / 存储态 / 偏好落盘四路落地；补齐对比栏投影（`sync_compare_grid` + 并排三段语义） | 约 50 条请求真落到面板 / delegate / store / settings；执行类原样交回保参数（`81a16b1f`） |
 | M6a-3-4b-2b-1 ✅ | 执行类接线第一批：宿主执行出口（`ExecSink` 收「请求 + 面板事实」、回执只带面板回写，出口不读宿主实体）+ 翻译层（刷新 → 原查询原位重跑、按条件重查 / 筛选设置应用 → `rewrite_with_where(_order)` 下发并摊到「执行SQL」、历史导航 → 目标状态重跑 + 位置回填、分析 / 引用行 → `NewSet`）+ 适配器 `run_on`（按条目记的连接提交，闸序与 `run_with` 同源） | 翻译层 19 条纯函数断言；网关 4 条端到端（刷新按条目连接 `Replace` 提交 / 空条件零提交 / 取下一段零提交 / 无结果零提交）；既有无结果不带 `NotSingle` 回归不改（`editor_adapter` 20 条全绿） |
-| M6a-3-4b-2b-2 ⏳ | 执行类剩余 26 条：分段取数（取下一段 / 取全部 / 取全部确认）、计数、翻页 / 跳行、导出、错误位、分组重查、结果面板设置、洞察列、引用目标、行编辑的**提交写库**（本地编辑层已由 3-6-2 落）+ 撤销重做 + 存值 / 外部打开 | **卡在新契约**：`ExecTarget` 无 `Statement/Filtered/SortedDown/Segment`、`Placement` 无 `Grouping`、`ExecService` 无分段取数；洞察（缺口 2）/ 引用（缺端口）/ settings 动作（缺 app 侧落点）；行编辑只剩「提交往哪发」待拍板（3-6-4），主键探测是 3-6-3 |
+| M6a-3-4b-2b-2 ⏳ | 执行类剩余 26 条：分段取数（取下一段 / 取全部 / 取全部确认）、计数、翻页 / 跳行、导出、错误位、分组重查、结果面板设置、洞察列、引用目标、行编辑的**提交写库**（本地编辑层已由 3-6-2 落）+ 撤销重做 + 存值 / 外部打开 | **卡在新契约**：`ExecTarget` 无 `Statement/Filtered/SortedDown/Segment`、`Placement` 无 `Grouping`、`ExecService` 无分段取数；洞察（缺口 2）/ 引用（缺端口）/ settings 动作（缺 app 侧落点）；行编辑只剩「提交写库往哪发」待拍板（3-6-4），主键探测已落（3-6-3） |
 | M6a-3-5-1 ✅ | 回执泵：`ExecPump`（执行通道 + 结果存储 + 文档→弱宿主登记）把 `Finished` 终态落库并通知宿主，`on_next_frame` 自续轮询 | 真 `ExecRuntime` + 假后端：表格入槽并通知 1 次；失败入槽；提示 / 流 / 取消不入结果槽但**留成 `Captured` 卡片**（3-4a 起 `Recorded::Output`，见该行）；无宿主也落库（`edaa2409`；3-4a 后登记表按宿主类型分派） |
 | M6a-3-5-2a ✅ | 结果区宿主接管停靠面板：`EditorResultHost` 补齐 Dock 两层 trait（`EventEmitter<PanelEvent>` / `Focusable` / `BasePanel` / `ComponentPanel`），网关 `panel()` / `mount()` 优先交宿主、`close()` 摘除；通用文本仍挂裸 `EditorView` | SQL 文档有宿主且能挂进真 Dock；通用文本没有宿主、`panel()` 仍给得出工厂（`4adb663c`） |
 | M6a-3-5-2b ✅ | 执行入口接线：`run.execute` / `run.execute-all` / `run.script` 三条 Host 命令 → `HostCommand{tag,text,offsets}`（素材随命令递出，避免出口回读同一实体）→ `target_for` 取段（选区优先 / 光标所在语句 / 全文）→ 适配器 `run_with`（落位 `NewSet`）→ 提交成功把该文档宿主登记进泵并 `schedule` | 执行取光标语句而非全文、光标换行后取第二条、全部执行取全文、空文档三命令零提交、无连接在适配器闸被拒且零提交、泵登记不重复（`2c4384ff`；反证两条：改取全文 → 1 红、摘 `with_meta` → 3 红） |
@@ -258,10 +259,9 @@ M6b 只是删死代码。
 5. **SQL 结果集的行编辑**：**归类已纠正（3-6-2）**——编辑的表现层 / 变更集 / 撤销栈 / UPDATE
    文本生成本来就在 `result_panel`（`grid/edit.rs`、`changes.rs`、`store` 的 `changes` /
    `history` / `locals` 槽），不是「编辑器要补的能力」；旧宿主只做「给判据 + 接存储槽」两件事，
-   3-6-2 已把这两件接上（不含写库）。仍待拍板的只剩两件：
-   - **3-6-3 主键探测**：`ResultEntry.key_columns` 至今无填充点，真实条目一律 `NoRowKey` 只读。
-     要做需从结果 SQL 推断来源表 → `MetadataPort::columns` 过滤 `primary_key`；不做则
-     行编辑对新栈结果永远不亮（判据如实只读，不编造行标识）；
+   3-6-2 已把这两件接上（不含写库）。**主键探测已落（3-6-3）**：`probe_key_columns` 从结果 SQL
+   推来源表 → 端口按 `primary_key` 过滤，`ResultStore::set_key_columns` 只补不缺地回填；真实
+   SQL 结果集终于能带着行定位键进判据。仍待拍板的只剩一件：
    - **3-6-4 提交写库**：点「提交」时把面板生成的 UPDATE 文本发出去、把逐条影响行数回投成
      冲突标记。发送口径有两种（`ExecTarget::Statement` 新变体 / 复用 `Connection` 目标但不落
      新结果集），选定后还要补「连接只读」这一闸（新栈目前没有连接策略位）。
