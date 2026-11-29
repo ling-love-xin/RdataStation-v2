@@ -19,7 +19,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use editor_model::command::SpecView;
-use editor_model::contract::svc::MetaPort;
+use editor_model::contract::svc::{MetaPort, TableInfo};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
@@ -312,30 +312,47 @@ impl AppEditorGateway {
             // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。
             let entry = Rc::downgrade(&self.entry);
             let host_id = id.clone();
+            // 行定位探测（M6a-3-6-3）：结果落库后按「来源表」问元数据端口要主键列。
+            // 端口读导航 L2 缓存快照（未命中先返回空、加载在后台），所以探测不做 I/O。
+            let metadata = self.adapter.borrow().ports().metadata.clone();
+            let key_probe: Rc<dyn Fn(&str, &str) -> Option<Vec<String>>> =
+                Rc::new(move |conn: &str, table: &str| {
+                    let columns =
+                        metadata.columns(conn, &TableInfo::new(None, table.to_string()));
+                    let keys: Vec<String> = columns
+                        .into_iter()
+                        .filter(|column| column.primary_key)
+                        .map(|column| column.name)
+                        .collect();
+                    (!keys.is_empty()).then_some(keys)
+                });
             let host = cx.new(|host_cx| {
-                EditorResultHost::new(entity.clone(), store, window, host_cx).with_exec_sink(Rc::new(
-                    move |pairs: Vec<(ResultRequest, PanelFacts)>,
-                          window: &mut Window,
-                          cx: &mut App| {
-                        let Some(entry) = entry.upgrade() else {
-                            tracing::debug!("editor: 结果区出口已失去归属，丢弃");
-                            return Vec::new();
-                        };
-                        pairs
-                            .into_iter()
-                            .map(|(request, facts)| {
-                                let reply =
-                                    entry.run_result_request(&request, &facts, &host_id, window, cx);
-                                tracing::debug!(
-                                    document = host_id.as_str(),
-                                    ?reply,
-                                    "editor: 结果区请求落地"
-                                );
-                                reply
-                            })
-                            .collect()
-                    },
-                ))
+                EditorResultHost::new(entity.clone(), store, window, host_cx)
+                    .with_exec_sink(Rc::new(
+                        move |pairs: Vec<(ResultRequest, PanelFacts)>,
+                              window: &mut Window,
+                              cx: &mut App| {
+                            let Some(entry) = entry.upgrade() else {
+                                tracing::debug!("editor: 结果区出口已失去归属，丢弃");
+                                return Vec::new();
+                            };
+                            pairs
+                                .into_iter()
+                                .map(|(request, facts)| {
+                                    let reply = entry.run_result_request(
+                                        &request, &facts, &host_id, window, cx,
+                                    );
+                                    tracing::debug!(
+                                        document = host_id.as_str(),
+                                        ?reply,
+                                        "editor: 结果区请求落地"
+                                    );
+                                    reply
+                                })
+                                .collect()
+                        },
+                    ))
+                    .with_key_probe(key_probe)
             });
             self.panels.borrow_mut().insert(id.clone(), host);
             // 一份文档只挂一种宿主（登记表也按文档唯一）：从结果区切到输出区时先摘干净

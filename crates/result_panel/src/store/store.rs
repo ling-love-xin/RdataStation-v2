@@ -253,6 +253,34 @@ impl ResultStore {
             .map(|slot| slot.active)
     }
 
+    /// 【3-6-3】把主键探测的结果回填到某份结果的条目（写回的行定位依据）
+    ///
+    /// 为什么落库之后才补：探测读导航 L2 缓存，首次常常未命中（`MetadataPort::columns`
+    /// 未命中先返回空、加载是后台的事），落库那一刻探不到是正常态；宿主在后续事件路径
+    /// 上再探一次，探到了才回填。
+    ///
+    /// 只补缺、**不覆盖**：条目已经带键（探测成功过或以显式给）时返回 `false`，
+    /// 避免把一份已确定的键换成另一个来源的键。`keys = None` 也是 `false`（没有可写的东西）。
+    pub fn set_key_columns(
+        &mut self,
+        document: &DocumentId,
+        index: usize,
+        keys: Option<Vec<String>>,
+    ) -> bool {
+        let Some(entry) = self
+            .slot_mut(document)
+            .and_then(|slot| slot.slots.get_mut(index))
+            .map(|set| &mut set.entry)
+        else {
+            return false;
+        };
+        if entry.key_columns.is_some() || keys.is_none() {
+            return false;
+        }
+        entry.key_columns = keys;
+        true
+    }
+
     /// 【A2】指定文档第 `index` 份结果的事实档状态（越界 / 文档不存在 = `None`）。
     /// 渲染第一期不读它；A3 接线后分析 / 带类型导出按它选保真路径。
     pub fn fact_at(&self, document: &DocumentId, index: usize) -> Option<&FactState> {
@@ -732,6 +760,45 @@ mod tests {
         store
             .active(&DocumentId::new(document))
             .map(|entry| entry.sql.clone())
+    }
+
+    /// 【3-6-3】主键回填：只补缺、不覆盖；空键 / 越界 / 无此文档一律不动。
+    #[test]
+    fn key_columns_are_backfilled_once_and_never_overwritten() {
+        let mut store = ResultStore::new();
+        store.push(
+            entry("doc-1", "select n from t", 1),
+            ResultPlacement::Replace,
+            None,
+        );
+        let document = DocumentId::new("doc-1");
+
+        assert!(
+            store.set_key_columns(&document, 0, Some(vec!["id".to_string()])),
+            "缺键时首次回填成功"
+        );
+        assert!(
+            !store.set_key_columns(&document, 0, Some(vec!["v".to_string()])),
+            "已有键不覆盖（不把确定的键换成另一个来源的）"
+        );
+        assert!(!store.set_key_columns(&document, 0, None), "空键不写");
+        assert_eq!(
+            store
+                .active(&document)
+                .expect("有条目")
+                .key_columns
+                .as_deref(),
+            Some(&["id".to_string()][..]),
+            "回填的键要留在条目上"
+        );
+        assert!(
+            !store.set_key_columns(&document, 9, Some(vec!["id".to_string()])),
+            "越界不写"
+        );
+        assert!(
+            !store.set_key_columns(&DocumentId::new("doc-2"), 0, Some(vec!["id".to_string()])),
+            "文档不在存储里不写"
+        );
     }
 
     /// 【D14】分组页的内嵌结果集：`Grouping` 档**不占槽位**，也不凭空建空槽

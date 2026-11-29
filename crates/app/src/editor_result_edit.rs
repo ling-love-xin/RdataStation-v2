@@ -1,5 +1,6 @@
-// 责任: SQL 结果区的编辑判据（M6a-3-6-2）——旧 `editor::exec::editability` 的判据搬到新栈，
-//       但只搬**输入已经可得**的闸；输入不可得的闸不伪造、如实留到写库切片一起接。
+// 责任: SQL 结果区的编辑判据与行定位探测（M6a-3-6-2 判据 / M6a-3-6-3 主键探测）——
+//       旧 `editor::exec::editability` 的判据搬到新栈，但只搬**输入已经可得**的闸；
+//       输入不可得的闸不伪造、如实留到写库切片一起接。
 //
 // 归属（2026-11-29 复核，纠正「行编辑归 M7-6」的过宽归类）：
 //   - 编辑的表现层与状态层**都在结果集模块自己**（`result_panel`）：
@@ -17,6 +18,7 @@
 // 它只有表格状态；判据分散写两份就是界面行为分叉（旧模块头注释的原话）。
 
 use editor_model::channel::ExecChannel;
+use result_panel::export::{table_from_sql, RowKey};
 
 /// 判据输入（宿主每次投影前重算；都是渲染路径上现成的快照，不做 I/O）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +92,8 @@ impl EditGate {
 ///
 /// 参数是宿主手里现成的快照（渲染路径可调，不做 I/O）：
 /// - `inputs`：通道 / 项目锁 / 文档只读三档
-/// - `key`：这份结果的行定位依据（`None` = 探测不到主键 → 整表只读）
+/// - `key`：这份结果的行定位依据（[`RowKey`] 由 `ResultEntry::row_key` 算：
+///   主键列里**结果集真选中的那几列**，一列都没选中也是 `None` → 整表只读）
 /// - `columns_len`：结果列数（判列越界）
 /// - `column`：目标列下标（0 = 第一数据列）
 ///
@@ -101,7 +104,7 @@ impl EditGate {
 /// 所以缺这一闸不会产生写错库的后果；但**写库那一刀开工前必须先补这一闸**。
 pub fn cell_editable(
     inputs: &EditInputs,
-    key: Option<&[String]>,
+    key: Option<&RowKey>,
     columns_len: usize,
     column: usize,
 ) -> Result<(), EditGate> {
@@ -126,16 +129,38 @@ pub fn cell_editable(
 /// 入口级判据：这份结果**整体**能不能编辑（工具栏 / 双击入口看它）
 ///
 /// 与 [`cell_editable`] 同源，只是不针对某一列：列数为 0（失败 / 无网格）也算不能编辑。
-pub fn result_editable(inputs: &EditInputs, key: Option<&[String]>, columns_len: usize) -> bool {
+pub fn result_editable(inputs: &EditInputs, key: Option<&RowKey>, columns_len: usize) -> bool {
     cell_editable(inputs, key, columns_len, 0).is_ok()
+}
+
+/// 主键探测（M6a-3-6-3）：从结果 SQL 回推来源表，问端口要这张表的主键列。
+///
+/// `probe` 的参数是 `(连接 id, 裸表名)`，返回该表的主键列名（复合键按定义顺序）；
+/// 端口实现那边过滤 `ColumnInfo::primary_key`——**没有主键就返回 `None`，不拿唯一索引猜**。
+///
+/// 三级前置任一不满足就 `None`，每级都是「不猜」而不是「尽量凑」：
+/// 1. `table_from_sql` 抽得出表名（词法级 `FROM`；`SELECT 1` / 多表 JOIN 抽不出 → 不探）；
+/// 2. 条目录了来源连接（没连过库的结果没有可问的连接 → 不探）；
+/// 3. 端口给的列里至少有一列标了主键（否则没有行定位依据）。
+///
+/// 探测本身不做 I/O：`MetadataPort::columns` 读的是导航缓存快照，未命中返回空
+/// （加载是后台的事，下一次事件路径再探），所以这里没有「等加载」的分支。
+pub fn probe_key_columns(
+    sql: &str,
+    connection: Option<&str>,
+    probe: &dyn Fn(&str, &str) -> Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    let table = table_from_sql(sql)?;
+    let connection = connection?;
+    probe(connection, &table)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn key() -> Vec<String> {
-        vec!["id".to_string()]
+    fn key() -> RowKey {
+        RowKey::single("id")
     }
 
     #[test]
@@ -198,5 +223,55 @@ mod tests {
             cell_editable(&inputs, None, 0, 5),
             Err(EditGate::ChannelReadOnly)
         );
+    }
+
+    // ---- 主键探测（3-6-3）----
+
+    fn probe_returning(keys: Option<Vec<String>>) -> impl Fn(&str, &str) -> Option<Vec<String>> {
+        move |_conn: &str, _table: &str| keys.clone()
+    }
+
+    #[test]
+    fn a_single_table_select_on_a_connection_gets_its_primary_key() {
+        let got = probe_key_columns(
+            "SELECT id, name FROM orders",
+            Some("c-orders"),
+            &probe_returning(Some(vec!["id".to_string()])),
+        );
+        assert_eq!(got, Some(vec!["id".to_string()]));
+    }
+
+    #[test]
+    fn a_select_without_a_source_table_is_not_probed() {
+        // `SELECT 1` 没有 FROM：抽不出表就不探（连端口都不该被问到）
+        let calls = std::cell::Cell::new(0);
+        let probe = |_conn: &str, _table: &str| {
+            calls.set(calls.get() + 1);
+            Some(vec!["id".to_string()])
+        };
+        assert_eq!(probe_key_columns("SELECT 1", Some("c"), &probe), None);
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn a_result_without_a_connection_is_not_probed() {
+        // 结果没记来源连接（没连库跑出来 / 手工造的结果）：没有可问的连接
+        let calls = std::cell::Cell::new(0);
+        let probe = |_conn: &str, _table: &str| {
+            calls.set(calls.get() + 1);
+            Some(vec!["id".to_string()])
+        };
+        assert_eq!(
+            probe_key_columns("SELECT id FROM orders", None, &probe),
+            None
+        );
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn a_table_without_a_primary_key_stays_read_only() {
+        // 表存在但没有主键：端口给 `None`，探测如实返回空（不拿唯一索引 / 全列凑）
+        let got = probe_key_columns("SELECT id FROM orders", Some("c"), &probe_returning(None));
+        assert_eq!(got, None);
     }
 }

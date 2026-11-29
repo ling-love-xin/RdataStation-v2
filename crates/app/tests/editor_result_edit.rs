@@ -119,3 +119,56 @@ fn a_pending_change_is_reported_as_dirty_and_counts() {
     assert!(input.can_undo, "改过一格，撤销栈里就该有一格");
     assert!(!input.can_redo, "新编辑入栈会清空重做栈");
 }
+
+/// 主键列没被 `SELECT` 出来时仍然只读：没有可绑的键值，写 UPDATE 会定位不到行。
+///
+/// 这条是判据口径的区分性证明：旧写法只问「条目有没有 `key_columns`」（这条会误判可编辑），
+/// 现写法走 `ResultEntry::row_key()`（键列里结果集真选中的那些，一列都没有就 `None`）。
+#[test]
+fn a_row_key_outside_the_result_columns_keeps_it_read_only() {
+    let data = TableData::new(
+        vec![Column::new("name", "text")],
+        vec![vec![CellValue::Text("甲".into())]],
+        false,
+    )
+    .expect("行宽一致");
+    let envelope = Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(data))
+        .with_meta(meta(ExecChannel::Source, "select name from t"));
+    let mut entry = entry_of(&envelope).expect("表格回执能转成条目");
+    // 表里确实有主键 `id`（探测是成功的），只是结果没选它
+    entry.key_columns = Some(vec!["id".to_string()]);
+    let mut store = ResultStore::new();
+    store.push(entry, ResultPlacement::Replace, None);
+
+    let input = sync_input(&doc(), &store, &EditInputs::new(ExecChannel::Source));
+    assert!(
+        !input.editable,
+        "主键列没被 SELECT 出来：没有可绑的键值，判据必须给 NoRowKey 而不是放行"
+    );
+}
+
+/// 复合键：判据层只看「有没有可用于定位的键列」，不要求每个键列都在结果里。
+///
+/// 口径同旧宿主（`crates/editor/src/view/host/results/grid.rs:213-223` 传的正是
+/// `entry.row_key()`）：`row_key()` 只保留**结果里真实存在的**键列，所以 `(id, tenant)`
+/// 缺 `tenant` 时退化成 `[id]`，判据层仍算「有键」；真正拒绝生成 UPDATE 的是写库编码层
+/// （`RowKey::indices` 任一列找不到 = `None`）。回绝位置不能在这里复制一份。
+#[test]
+fn a_partial_composite_key_is_still_a_row_key_at_the_gate() {
+    let both = store_with_key(
+        Some(vec!["id".to_string(), "name".to_string()]),
+        ExecChannel::Source,
+    );
+    let input = sync_input(&doc(), &both, &EditInputs::new(ExecChannel::Source));
+    assert!(input.editable, "(id, name) 两列都在结果里：复合键成立");
+
+    let partial = store_with_key(
+        Some(vec!["id".to_string(), "tenant".to_string()]),
+        ExecChannel::Source,
+    );
+    let input = sync_input(&doc(), &partial, &EditInputs::new(ExecChannel::Source));
+    assert!(
+        input.editable,
+        "缺 tenant 时 row_key() 退化成 [id]，判据层仍算有键（回绝在写库编码层）"
+    );
+}

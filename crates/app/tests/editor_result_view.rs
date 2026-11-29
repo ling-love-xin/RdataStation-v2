@@ -311,6 +311,59 @@ fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
     });
 }
 
+/// 主键探测（M6a-3-6-3）：宿主装上的探针在 `refresh` 时按来源表回填 `key_columns`，
+/// 下一次投影就从「无行定位依据」变成「可编辑」；落库本身不探测（键的权威在事件路径）。
+#[gpui_kit::test]
+fn a_key_probe_backfills_the_row_key_and_unlocks_editing(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        // 假端口：只认表 `t` 的主键 `id`；别的表一律「没有主键」（不猜）
+        EditorResultHost::new(editor, store_in, window, cx).with_key_probe(Rc::new(
+            |_conn: &str, table: &str| (table == "t").then(|| vec!["id".to_string()]),
+        ))
+    });
+
+    assert!(
+        store
+            .borrow()
+            .store()
+            .active(&doc())
+            .expect("落库有条目")
+            .key_columns
+            .is_none(),
+        "落库本身不探测：键的权威在宿主的事件路径"
+    );
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+
+    assert_eq!(
+        store
+            .borrow()
+            .store()
+            .active(&doc())
+            .expect("条目还在")
+            .key_columns
+            .as_deref(),
+        Some(&["id".to_string()][..]),
+        "探到主键要回填到条目，下一次投影才有行定位依据"
+    );
+
+    let input = sync_input(
+        &doc(),
+        store.borrow().store(),
+        &EditInputs::new(ExecChannel::Source),
+    );
+    assert!(input.editable, "回填之后源库档结果变成可编辑");
+}
+
 /// 并排对比：开开关自动补一个对比对象并把数据拷进对比栏；关开关清对比选中。
 #[gpui_kit::test]
 fn compare_mode_picks_a_default_set_and_clears_it_on_toggle_off(cx: &mut TestAppContext) {

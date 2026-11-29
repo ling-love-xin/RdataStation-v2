@@ -34,7 +34,7 @@ use result_panel::sets::ResultSetTab;
 use result_panel::store::ResultStore;
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
-use crate::editor_result_edit::{result_editable, EditInputs};
+use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
 use crate::editor_result_exec::{ExecSink, PanelFacts, PanelWrite, Reply};
 use crate::editor_result_store::EditorResultStore;
 
@@ -75,7 +75,7 @@ pub fn sync_input(
     let changes = store.change_set(document, active);
     let history = store.history(document, active);
     let editable = entry
-        .map(|item| result_editable(inputs, item.key_columns.as_deref(), item.columns.len()))
+        .map(|item| result_editable(inputs, item.row_key().as_ref(), item.columns.len()))
         .unwrap_or(false);
     let dirty: Vec<(usize, usize)> = changes
         .map(|set| {
@@ -225,6 +225,9 @@ pub struct EditorResultHost {
     /// 最近一次投影的 `(文档, 活动结果槽)`：提交钩子在网格 delegate 内部被调，
     /// 拿不到 `App`，只能靠这个由宿主维护的指针找槽位（面板 `commit_edit` 回调无 `cx`）。
     pub(crate) edit_target: Rc<RefCell<Option<(DocumentId, usize)>>>,
+    /// 行定位探测（M6a-3-6-3）：`(连接 id, 裸表名) → 主键列`。由网关用 `Ports::metadata`
+    /// 装配（读导航缓存快照，不做 I/O）；`None` = 不探测（测试 / 未装配 → 条目恒无键 → 只读）。
+    pub(crate) key_probe: Option<Rc<dyn Fn(&str, &str) -> Option<Vec<String>>>>,
 }
 
 impl EditorResultHost {
@@ -343,6 +346,7 @@ impl EditorResultHost {
             exec_sink: None,
             edit_inputs: EditInputs::default(),
             edit_target,
+            key_probe: None,
         }
     }
 
@@ -368,6 +372,17 @@ impl EditorResultHost {
     pub fn set_edit_inputs(&mut self, inputs: EditInputs, cx: &mut Context<Self>) {
         self.edit_inputs = inputs;
         self.resync(cx);
+    }
+
+    /// 装行定位探测（M6a-3-6-3）：网关用 `Ports::metadata` 装配，测试可给假端口。
+    ///
+    /// 探测结果是**只补缺**的：条目已有键就不再探（`ResultStore::set_key_columns` 同口径）。
+    pub fn with_key_probe(
+        mut self,
+        probe: Rc<dyn Fn(&str, &str) -> Option<Vec<String>>>,
+    ) -> Self {
+        self.key_probe = Some(probe);
+        self
     }
 
     /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
@@ -431,6 +446,9 @@ impl EditorResultHost {
             store.store().active_index(&document).unwrap_or(0)
         };
         *self.edit_target.borrow_mut() = Some((document.clone(), active));
+        // 行定位探测（M6a-3-6-3）：放在投影之前——探到了先回填存储，这一次投影就能
+        // 看到「可编辑」；探不到（缓存未命中 / 表无主键 / 抽不出表）就是没有键，投影照旧只读。
+        self.probe_row_key(&document, active);
         let input = {
             let store = self.store.borrow();
             sync_input(&document, store.store(), &self.edit_inputs)
@@ -439,6 +457,33 @@ impl EditorResultHost {
         // 结果变化（替换 / 追加 / 选中切换）后，对比栏网格跟着同步（旧宿主同口径）。
         self.sync_compare_grid(cx);
         cx.notify();
+    }
+
+    /// 给活动槽位补探主键（只在事件路径被调：`resync` 内）。
+    ///
+    /// 一次探测的成本是一次哈希查表 + 一次词法 `FROM` 解析（端口实现读内存快照），
+    /// 不做 I/O；缓存未命中时端口返回空、后台继续加载，下次事件路径再探即可。
+    fn probe_row_key(&mut self, document: &DocumentId, active: usize) {
+        let Some(probe) = self.key_probe.clone() else {
+            return;
+        };
+        let target = {
+            let store = self.store.borrow();
+            store
+                .store()
+                .active(document)
+                .filter(|entry| entry.key_columns.is_none())
+                .map(|entry| (entry.sql.clone(), entry.connection.clone()))
+        };
+        let Some((sql, connection)) = target else {
+            return;
+        };
+        let Some(keys) = probe_key_columns(&sql, connection.as_deref(), probe.as_ref()) else {
+            return;
+        };
+        self.store_mut()
+            .store_mut()
+            .set_key_columns(document, active, Some(keys));
     }
 
     /// 把对比选中那份结果拷进对比栏网格（只读对照：不接编辑 / 取段 / 筛选 / 洞察）。
