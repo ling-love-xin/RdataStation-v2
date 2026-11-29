@@ -822,6 +822,64 @@ fn reset_cell_item_appears_only_when_dirty_or_deleted() {
     );
 }
 
+/// 【N2】「置为 NULL」是**常驻项**（不是条件项）：编辑段只要成立就摆，落点与
+/// 「修改单元格」同一格；已删行灰掉（落变更集没有意义），记录视图整段不摆。
+#[test]
+fn set_cell_null_item_sits_in_the_edit_group() {
+    let mut cell = target("orders", "name", 1);
+    cell.editable = true;
+    let items = context_menu_items(&cell);
+    let item = items
+        .iter()
+        .find(|item| matches!(item.action, ContextAction::SetCellNull { .. }))
+        .expect("可编辑结果集要摆「置为 NULL」");
+    assert_eq!(
+        item.action,
+        ContextAction::SetCellNull { row: 0, column: 1 },
+        "落点同一格（`column` 是数据列下标，出菜单时 +1）"
+    );
+    assert_eq!(item.label, "置为 NULL");
+    assert!(!item.separator_before, "与编辑组同组，不插分隔线");
+    assert!(!item.disabled, "未删行可点");
+
+    // 排在「重置单元格」之后（重置为条件项时它紧跟「修改单元格」）
+    let mut dirty = target("orders", "name", 1);
+    dirty.editable = true;
+    dirty.cell_changed = true;
+    let dirty_items = context_menu_items(&dirty);
+    let reset_pos = dirty_items
+        .iter()
+        .position(|item| matches!(item.action, ContextAction::ResetCell { .. }))
+        .expect("改过的格要摆「重置单元格」");
+    assert!(
+        matches!(
+            dirty_items.get(reset_pos + 1).map(|item| &item.action),
+            Some(ContextAction::SetCellNull { .. })
+        ),
+        "「置为 NULL」紧跟「重置单元格」"
+    );
+
+    let mut deleted = target("orders", "name", 1);
+    deleted.editable = true;
+    deleted.is_deleted = true;
+    let deleted_items = context_menu_items(&deleted);
+    let null_item = deleted_items
+        .iter()
+        .find(|item| matches!(item.action, ContextAction::SetCellNull { .. }))
+        .expect("已删行也摆这一项（灰掉，不收起）");
+    assert!(null_item.disabled, "已删行上不能置空");
+
+    let mut record = target("orders", "name", 1);
+    record.editable = true;
+    record.record_mode = true;
+    assert!(
+        !context_menu_items(&record)
+            .iter()
+            .any(|item| matches!(item.action, ContextAction::SetCellNull { .. })),
+        "记录视图不摆置空项"
+    );
+}
+
 /// 【第 64 批】行级三钮可用态的真值表（DBeaver `PROP_EDITABLE` 的 `add` / `copy` / `delete`
 /// 三个分支，`ResultSetPropertyTester.java:137-158`）。与 `can_edit_cell` 的分工：
 /// 那条管「编辑某一格」，这条管「行级增删复制」。
@@ -2475,18 +2533,26 @@ fn column_filter_scopes_to_column_and_stacks_with_global() {
     assert!(grid.column_filter().is_none());
 }
 
-/// 【类型感知】按列类型校验编辑值：数字列必须数字、布尔取值受限、UUID / 日期
-/// 查形状；空与 `NULL` 一律放行（清值是“删值”语义）；文本 / 未知列不校验
+/// 【类型感知 / N2】按列类型校验编辑值：数字列必须数字、布尔取值受限、UUID / 日期
+/// 查形状；**空输入放行**（= 置空意图）；文本 `NULL` 不再享有例外——数字列里它是非法值，
+/// 文本 / 未知列不校验
 #[test]
 fn edit_validation_is_type_aware_and_allows_clear() {
     use crate::store::ColumnKind as K;
-    // 整数：合法 / 非法 / 空与 NULL 放行
+    // 整数：合法 / 非法 / 空放行；文本 NULL 按字面校验 → 数字列非法
     assert!(validate_edit_value(K::Integer, "42").is_none());
     assert!(validate_edit_value(K::Integer, "-7").is_none());
     assert!(validate_edit_value(K::Integer, "3.14").is_some());
     assert!(validate_edit_value(K::Integer, "abc").is_some());
     assert!(validate_edit_value(K::Integer, "").is_none());
-    assert!(validate_edit_value(K::Integer, "NULL").is_none());
+    assert!(
+        validate_edit_value(K::Integer, "NULL").is_some(),
+        "N2 起 NULL 是字面文本：数字列要拒绝（清空请用空输入 / 右键置为 NULL）"
+    );
+    assert!(
+        validate_edit_value(K::Text, "NULL").is_none(),
+        "文本列的字面 'NULL' 是合法值"
+    );
     // 浮点 / 定点
     assert!(validate_edit_value(K::Float, "3.14").is_none());
     assert!(validate_edit_value(K::Decimal, "1e3").is_none());

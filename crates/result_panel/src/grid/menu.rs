@@ -192,6 +192,12 @@ pub enum ContextAction {
     /// 回写成 `row.getChange(attr)` 的原始值。本仓同样两支：行已删 → 撤销删除标记；
     /// 否则 → 从变更集移除这一格（网格显示自动回到数据原值）。
     ResetCell { row: usize, column: usize },
+    /// 【N2】把**右键落点这一格**置为真 NULL（`row` = 视图行，`column` = 数据列）。
+    ///
+    /// 与 `EditCell` + 敲 `NULL` 的区别：N2 起编辑框里的 `NULL` 是**字面字符串**，
+    /// 「把这一格清成 NULL」需要独立入口。落变更集走 `CellChange::pending_null`，
+    /// 提交即 `col = NULL`（不依赖编辑文本恰好是 NULL 这个词）。
+    SetCellNull { row: usize, column: usize },
     /// 【列浏览器】复制选中列的**列名**（对齐 DBeaver 元数据面板清单右键
     /// `meta_data_panel_action_copy_column_text`：多选时逐行拼、换行分隔）。
     ///
@@ -499,6 +505,19 @@ pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
                 disabled: false,
             });
         }
+        // 【N2】「置为 NULL」：N2 起编辑框文本按字面（敲 `NULL` 写的是字符串 'NULL'），
+        // 置空要有独立入口；与本组前两项同组、无分隔线，排在「重置单元格」之后
+        // （重置是条件项，不成立时本项紧跟「修改单元格」）。已删行上灰掉（与「修改单元格」
+        // 同一门控：`begin_edit` 也拒已删行）。
+        items.push(ContextMenuItem {
+            label: tr("置为 NULL").to_string(),
+            action: ContextAction::SetCellNull {
+                row: target.row,
+                column: target.column,
+            },
+            separator_before: false,
+            disabled: target.is_deleted,
+        });
         items.push(ContextMenuItem {
             label: tr("在下方插入新行").to_string(),
             action: ContextAction::InsertRowBelow(target.row),
@@ -1310,6 +1329,18 @@ pub(crate) fn context_menu(
                     menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
                         move |_, _window, app| {
                             hook(crate::ports::ResultRequest::BeginEditCellAt { row, col }, app);
+                        },
+                    ));
+                }
+            }
+            // 【N2】「置为 NULL」与「修改单元格」同一条队列：网格不持变更集真值，
+            // 打包成请求交回宿主，由宿主动 `CellChange::pending_null`。
+            ContextAction::SetCellNull { row, column } => {
+                if let Some(hook) = delegate.on_row_action.clone() {
+                    let col = column + 1;
+                    menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
+                        move |_, _window, app| {
+                            hook(crate::ports::ResultRequest::SetCellNull { row, col }, app);
                         },
                     ));
                 }

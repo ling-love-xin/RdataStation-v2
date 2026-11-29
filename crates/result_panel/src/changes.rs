@@ -46,9 +46,14 @@ pub enum CellChangeStatus {
 impl CellChange {
     /// 新建一条待提交变更（原值/新值都不为空——空原值也该能改）
     ///
-    /// 【N1】`edited_null` 按**历史口径**派生：编辑框里敲的 `NULL` 在过去一直被写成
-    /// SQL NULL（`cell_literal` 的文本判据），这里原样保留，行为零变化；
-    /// 显式置空走 [`Self::pending_null`]。
+    /// 【N2】语义拆成两路：
+    /// - **空输入 = 置空意图**（`edited_null = true`，写回 SQL 即 `col = NULL`）——
+    ///   保住「清掉这一格」的键盘路径（选中内容 → Delete → Enter）；
+    /// - **其余文本按字面**（含 `NULL` → 字符串 `'NULL'`）。
+    ///
+    /// 为什么要拆：旧口径把文本 `NULL` 当置空，于是文本列**永远写不进**字面 `'NULL'`；
+    /// 两件事（"写一个叫 NULL 的字符串" / "把这一格置为空"）不能共用一条判据。
+    /// 显式置空入口见 [`Self::pending_null`]（右键「置为 NULL」）。
     pub fn pending(
         row: usize,
         column: usize,
@@ -56,7 +61,11 @@ impl CellChange {
         edited: impl Into<String>,
     ) -> Self {
         let edited = edited.into();
-        let edited_null = is_null_cell(Some(edited.as_str()));
+        let (edited, edited_null) = if edited.is_empty() {
+            (shared::nulls::NULL_TEXT.to_string(), true)
+        } else {
+            (edited, false)
+        };
         Self {
             row,
             column,
@@ -560,37 +569,45 @@ mod tests {
         assert_eq!(updates.per_line, vec![(1, vec![1])], "只剩第 2 行");
     }
 
-    /// 【N1】置空意图由字段承载：`pending_null` 恒写 `col = NULL`；
-    /// 文本 `NULL` 走 `pending` 时按现状仍是 NULL（N2 才会拆成两个入口）。
+    /// 【N2】置空与字面文本拆成两路：
+    /// - 空输入 / `pending_null` → `col = NULL`
+    /// - 文本 `NULL`（以及任何非空文本）→ 字面 `col = 'NULL'`
     #[test]
-    fn pending_null_writes_a_real_null_literal() {
+    fn pending_separates_the_null_intent_from_the_literal_text() {
         let key = RowKey::single("id");
         let columns = vec!["id".to_string(), "name".to_string()];
         let rows = vec![vec!["1".to_string(), "a".to_string()]];
-        let mut set = ChangeSet::new();
-        set.upsert(CellChange::pending_null(0, 1, "a"));
-        let by_row = set.pending_by_row();
+
+        // ① 空输入 = 置空意图
+        let mut empty = ChangeSet::new();
+        empty.upsert(change(0, 1, "a", ""));
+        let by_row = empty.pending_by_row();
         let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
         assert!(
             updates.sql.contains("name = NULL"),
-            "置空意图要写成裸 NULL：{}",
+            "空输入要写成裸 NULL：{}",
             updates.sql
         );
 
-        // 现状口径回归：文本 NULL 也仍是 NULL（避免 N1 顺手改了历史语义）
-        let mut legacy = ChangeSet::new();
-        legacy.upsert(change(0, 1, "a", "NULL"));
-        let by_row = legacy.pending_by_row();
+        // ② 文本 NULL = 字面字符串（带引号）
+        let mut literal = ChangeSet::new();
+        literal.upsert(change(0, 1, "a", "NULL"));
+        let by_row = literal.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
+        assert!(
+            updates.sql.contains("name = 'NULL'"),
+            "文本 NULL 按字面写：{}",
+            updates.sql
+        );
+        assert!(!literal.peek(0, 1).unwrap().edited_null, "文本 NULL 不是置空");
+
+        // ③ 显式置空入口同样写裸 NULL
+        let mut explicit = ChangeSet::new();
+        explicit.upsert(CellChange::pending_null(0, 1, "a"));
+        let by_row = explicit.pending_by_row();
         let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
         assert!(updates.sql.contains("name = NULL"), "{}", updates.sql);
-        assert!(
-            changes_is_null(legacy.peek(0, 1).unwrap()),
-            "文本 NULL 的 edited_null 现状为真"
-        );
-    }
-
-    fn changes_is_null(change: &CellChange) -> bool {
-        change.edited_null
+        assert!(explicit.peek(0, 1).unwrap().edited_null);
     }
 
     #[test]

@@ -456,6 +456,13 @@ pub enum ResultRequest {
     /// `col` 是**组件列**（含行号槽，数据格从 1 起），与 [`Self::BeginEditCellAt`] 同口径；
     /// 宿主再折回数据列下标（`local_rows` / `ChangeSet` 都按数据列）。
     ResetCell { row: usize, col: usize },
+    /// 【N2】把指定格**置为真 NULL**（与 [`Self::ResetCell`] 相反方向：那个撤回原值、
+    /// 这个新增一条置空变更）。
+    ///
+    /// N2 起编辑框文本按字面（敲 `NULL` 得到字符串 `'NULL'`），置空只能走这条显式入口；
+    /// 宿主落 `CellChange::pending_null`，提交即 `col = NULL`。
+    /// `col` 同样是**组件列**（数据格从 1 起）。
+    SetCellNull { row: usize, col: usize },
     /// 【第 55 批】把**相邻行**的值复制到当前行（对齐 DBeaver
     /// `CMD_ROW_COPY_FROM_ABOVE` / `_BELOW`，`IResultSetCommands.java:45-46` →
     /// `ResultSetHandlerMain:246-249` → `ResultSetViewer.copyRowValues:5062-5156`）。

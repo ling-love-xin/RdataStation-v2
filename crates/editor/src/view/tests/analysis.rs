@@ -1270,6 +1270,64 @@ fn reset_cell_request_reverts_a_cell_change(cx: &mut TestAppContext) {
     );
 }
 
+/// 【N2】右键「置为 NULL」的整链：`SetCellNull` 请求 → 宿主落一条**置空意图**的待提交
+/// 变更（`edited_null = true`）→ 变更集里这一格可查、计数为 1。
+///
+/// 与「重置单元格」相反方向：那个删条目、这个建条目；与手敲编辑的区别在 `edited_null`
+/// ——同样的 `edited == "NULL"`，一个写裸 `NULL`、一个写字面 `'NULL'`。
+#[gpui_kit::test]
+fn set_cell_null_request_marks_the_cell_as_null_intent(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    bind_editor_keys(cx);
+
+    let (shared, id) = edit_ready_shared("select * from orders");
+    let (panel, cx) = open_panel(cx, &shared, &id);
+    run_orders_result(cx, &panel);
+
+    // 前提：这一格是正文（`alice`，非空），置空是一次有效编辑
+    assert_eq!(
+        shared.results().change_set(&id, 0).map(|c| c.pending_count()),
+        Some(0),
+        "起手没有脏格"
+    );
+
+    cx.update(|window, cx| {
+        panel.update(cx, |host, cx| {
+            host.dispatch_result_request(
+                result_panel::ports::ResultRequest::SetCellNull { row: 0, col: 2 },
+                window,
+                cx,
+            );
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    {
+        let results = shared.results();
+        let changes = results.change_set(&id, 0).expect("这一份结果应有变更集");
+        let change = changes.peek(0, 1).expect("置空要落一条待提交变更");
+        assert!(change.edited_null, "置空意图落在字段上（提交即 `name = NULL`）");
+        assert_eq!(change.original, "alice", "原值留给撤销 / 冲突提示");
+        assert_eq!(changes.pending_count(), 1, "待提交计数 1");
+    }
+
+    // 幂等：同一格再置一次不新增计数（upsert 只留最新一条）
+    cx.update(|window, cx| {
+        panel.update(cx, |host, cx| {
+            host.dispatch_result_request(
+                result_panel::ports::ResultRequest::SetCellNull { row: 0, col: 2 },
+                window,
+                cx,
+            );
+        });
+    });
+    assert_eq!(
+        shared.results().change_set(&id, 0).map(|c| c.pending_count()),
+        Some(1),
+        "重复置空不叠加"
+    );
+}
+
 /// 【第 67 批】右键「重置单元格」的整链（第一支）：行已被标记删除 → 重置 = **撤销删除**，
 /// 这一格不动。
 ///

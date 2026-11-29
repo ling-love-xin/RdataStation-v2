@@ -437,11 +437,13 @@ impl ResultGridDelegate {
             .into_any_element()
     }
 }
-/// 【类型感知】按列类型校验编辑值（提交前调用；空 / `NULL` 一律放行——清掉
-/// 这一格是“删值”语义，不该被类型挡住）。返回错误文案（`None` = 合法）。
+/// 【类型感知】按列类型校验编辑值（提交前调用）。**空值一律放行**（空输入 = 置空意图，
+/// 见 `CellChange::pending` 的 N2 语义：数字列清空这一格不该被类型挡住）；
+/// 其余文本按字面校验——`NULL` 不再享有例外，数字列里它就是非法值
+/// （意思是"清空"请用空输入或右键「置为 NULL」）。返回错误文案（`None` = 合法）。
 pub fn validate_edit_value(kind: ColumnKind, value: &str) -> Option<String> {
     let value = value.trim();
-    if value.is_empty() || value == "NULL" {
+    if value.is_empty() {
         return None;
     }
     match kind {
