@@ -132,6 +132,9 @@ pub trait EditorGateway {
 
     /// 把某个文档的面板挂进中央 Dock（`DockPlacement::Center`，多 tab 合并到同一组）。
     ///
+    /// **幂等 + 置前**：已经把这份挂上了，就只切到它（`DockArea::select_panel`），不再建第二个
+    /// tab。这样工作台不需要"有没有挂过"的账本——直接每次都叫 `mount`，语义是"让它在前台"。
+    ///
     /// 为什么是工作台传 `area` 而不是实现方自己记：`DockArea` 是宿主状态，工作台本来就是
     /// 它的属主；实现方只负责"把实体包成 `PanelHandle` 并注册"这一步（那一步需要面板的具体
     /// 类型，工作台不认得——门禁 ② 之四）。`Err(原因)` = 面板还没建好／钥匙不认识。
@@ -182,12 +185,17 @@ pub trait EditorGateway {
         cx: &mut App,
     ) -> Result<OpenedDoc, String>;
 
-    /// 往当前活动文档尾部追加一段 SQL（导航拖拽 / 「生成 SQL」共用）。
+    /// 往*指定*文档尾部追加一段 SQL（导航拖拽 / 「生成 SQL」共用）。
     ///
-    /// 需要窗口是因为实现方要写编辑内核（`EditorState` 的文本变更走窗口回调）。
-    fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App);
+    /// 为什么要带 key：工作台可能往**非活动**文档追加（拖拽目标是导航侧选中的连接对应的
+    /// 那份查询），只按"当前活动"写会落到用户正在看的那份上。需要窗口是因为实现方要写
+    /// 编辑内核（文本变更走窗口回调）。
+    fn append_sql(&self, key: &DocKey, snippet: &str, window: &mut Window, cx: &mut App);
 
-    /// 切到某个文档（tab 点击 / Quick Open 命中）。
+    /// 切到某个文档（tab 点击 / Quick Open 命中）：只切"活动文档"指针，不动 Dock。
+    ///
+    /// Dock 的前台位置由 [`Self::mount`] 保证（它幂等且置前）；单独 `focus` 用于
+    /// "已经挂好、只想让执行 / 状态栏认它"的场合。
     fn focus(&self, key: &DocKey, cx: &mut App);
 
     /// 把某个文档的光标落到第 `line` 行第 `column` 列（**0 起**），并把该行滚进视口。
@@ -217,11 +225,18 @@ pub trait EditorGateway {
     /// 落点"，那种情况调用方应改走 [`Self::save_as`]，而不是把它当失败丢掉。
     fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, String>;
 
-    /// 关闭某个文档。
+    /// 关闭某个文档（宿主三态确认后的「保存并关闭 / 直接关闭」到这里）。
     ///
-    /// `Err(原因)` = 拒绝关闭（未保存改动等），工作台据此不关 tab、把原因显示出来；
-    /// 成功才由工作台摘 tab。
-    fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String>;
+    /// 实现方负责两件事：**把面板从 Dock 摘掉**（只有它认得面板的 `PanelId`），再清掉文档。
+    /// `Err(原因)` = 有未保存改动（此时宿主应当先问；**不静默丢**），工作台据此不关 tab、
+    /// 把原因显示出来。
+    fn close(&self, key: &DocKey, window: &mut Window, cx: &mut App) -> Result<(), String>;
+
+    /// 丢弃改动并关闭（三态确认里用户选了「不保存」）。
+    ///
+    /// 与 [`Self::close`] 只差一条：**不看脏标**。两个口分开而不是给 `close` 加布尔，
+    /// 是为了让"丢数据"这个动作在调用点显式可见。
+    fn discard(&self, key: &DocKey, window: &mut Window, cx: &mut App) -> Result<(), String>;
 
     /// 取某份文档的信号座（工作台订阅这一份，而不是订阅编辑器自己的事件）。
     ///
@@ -465,8 +480,8 @@ mod tests {
             })
         }
 
-        fn append_sql(&self, snippet: &str, _window: &mut Window, _cx: &mut App) {
-            self.log(&format!("append_sql:{snippet}"));
+        fn append_sql(&self, key: &DocKey, snippet: &str, _window: &mut Window, _cx: &mut App) {
+            self.log(&format!("append_sql:{}:{snippet}", key.as_str()));
         }
 
         fn focus(&self, key: &DocKey, _cx: &mut App) {
@@ -508,8 +523,23 @@ mod tests {
             Ok(std::path::PathBuf::from(format!("{}.sql", key.as_str())))
         }
 
-        fn close(&self, key: &DocKey, _cx: &mut App) -> Result<(), String> {
+        fn close(
+            &self,
+            key: &DocKey,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
             self.log(&format!("close:{}", key.as_str()));
+            Ok(())
+        }
+
+        fn discard(
+            &self,
+            key: &DocKey,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
+            self.log(&format!("discard:{}", key.as_str()));
             Ok(())
         }
 

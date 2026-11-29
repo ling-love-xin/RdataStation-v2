@@ -565,7 +565,7 @@ mod tests {
             Err("用例不打开".to_string())
         }
 
-        fn append_sql(&self, _snippet: &str, _window: &mut Window, _cx: &mut App) {}
+        fn append_sql(&self, _key: &DocKey, _snippet: &str, _window: &mut Window, _cx: &mut App) {}
 
         fn focus(&self, _key: &DocKey, _cx: &mut App) {}
 
@@ -588,7 +588,21 @@ mod tests {
             Err("用例不存盘".to_string())
         }
 
-        fn close(&self, _key: &DocKey, _cx: &mut App) -> Result<(), String> {
+        fn close(
+            &self,
+            _key: &DocKey,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn discard(
+            &self,
+            _key: &DocKey,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
             Ok(())
         }
 

@@ -32,7 +32,9 @@ use editor_model::spec::DocSpec;
 use editor_ui::chrome::status_bar::backend_label;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, SessionView};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
-use gpui_kit::{App, AppContext as _, Entity, IntoElement as _, Subscription, Window};
+use gpui_kit::{
+    App, AppContext as _, Entity, IntoElement as _, Subscription, WeakEntity, Window,
+};
 use workbench::editor_seam::{
     DocKey, DocPreset, DocumentFace, EditorGateway, EditorSignal, EditorSignalSeat, OpenedDoc,
     PanelFactory,
@@ -90,6 +92,8 @@ pub struct AppEditorGateway {
     seats: Rc<RefCell<HashMap<DocumentId, Entity<EditorSignalSeat>>>>,
     /// 座背后的上游订阅（必须与座同生共死：订阅一被丢，工作台就再也收不到信号）
     seat_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
+    area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
 }
 
 impl AppEditorGateway {
@@ -128,6 +132,7 @@ impl AppEditorGateway {
             meta,
             seats: Rc::new(RefCell::new(HashMap::new())),
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
+            area: Rc::new(RefCell::new(None)),
         })
     }
 
@@ -139,6 +144,66 @@ impl AppEditorGateway {
     /// 结果存储（与回执泵共用同一份：泵写入、宿主投影，不各建一份）
     pub fn result_store(&self) -> Rc<RefCell<EditorResultStore>> {
         Rc::clone(&self.store)
+    }
+
+    /// 关一份文档的两档（`discard = true` 是用户已确认「不保存」，不看脏标）。
+    ///
+    /// 顺序有意：**先摘 Dock 面板**。Dock 移除会回调面板自己的 `on_removed`，
+    /// 那时面板实体还必须在各表里（否则后续对尸体的更新会 panic）；摘完再清数据。
+    fn close_inner(
+        &self,
+        key: &DocKey,
+        window: &mut Window,
+        cx: &mut App,
+        discard: bool,
+    ) -> Result<(), String> {
+        let id = id_of(key);
+        if !discard {
+            let dirty = self
+                .adapter
+                .borrow()
+                .store()
+                .get(&id)
+                .map(|doc| doc.is_dirty())
+                .unwrap_or(false);
+            if dirty {
+                return Err(format!(
+                    "文档有未保存改动，先保存再关闭：{}",
+                    key.as_str()
+                ));
+            }
+        }
+        // 关闭是这份文档在本机"用到这里"的最后机会（只读文档拿不到 path 就不写）
+        self.remember_view(&id, cx);
+        self.unmount(&id, window, cx);
+        self.adapter
+            .borrow_mut()
+            .close_document(&id)
+            .map_err(|error| error.to_string())?;
+        self.views.borrow_mut().remove(&id);
+        self.panels.borrow_mut().remove(&id);
+        self.outputs.borrow_mut().remove(&id);
+        self.store.borrow_mut().clear(&id);
+        // 座与订阅一起摘：留着一个指向已关文档的座，等于给死实体留信使
+        self.seats.borrow_mut().remove(&id);
+        self.seat_subs.borrow_mut().remove(&id);
+        Ok(())
+    }
+
+    /// 把这份文档的面板从中央 Dock 摘掉（没挂过 / Dock 已重建 → 静默跳过）。
+    ///
+    /// 类型三分支与 `mount` 同源：结果区 / 输出区挂的是宿主，通用文本挂的是视图。
+    fn unmount(&self, id: &DocumentId, window: &mut Window, cx: &mut App) {
+        let Some(area) = self.area.borrow().clone().and_then(|weak| weak.upgrade()) else {
+            return;
+        };
+        if let Some(host) = self.panels.borrow().get(id).cloned() {
+            area.update(cx, |area, cx| area.remove_panel(host, window, cx));
+        } else if let Some(host) = self.outputs.borrow().get(id).cloned() {
+            area.update(cx, |area, cx| area.remove_panel(host, window, cx));
+        } else if let Some(view) = self.views.borrow().get(id).cloned() {
+            area.update(cx, |area, cx| area.remove_panel(view, window, cx));
+        }
     }
 
     /// 这份文档的结果区宿主（通用文本没有结果区 → `None`；测试与诊断读口）
@@ -605,8 +670,10 @@ impl EditorGateway for AppEditorGateway {
         cx: &mut App,
     ) -> Result<(), String> {
         let id = id_of(key);
+        // Dock 句柄随装配记下：关闭 / 丢弃时只有这里认得面板的 `PanelId`，摘面板要它
+        *self.area.borrow_mut() = Some(area.downgrade());
         // 挂进 Dock 的必须与 `panel()` 交出去的是同一个实体：结果区 / 输出区挂宿主，通用文本挂视图
-        let handle = if let Some(host) = self.panels.borrow().get(&id).cloned() {
+        let panel = if let Some(host) = self.panels.borrow().get(&id).cloned() {
             panel_handle(host)
         } else if let Some(host) = self.outputs.borrow().get(&id).cloned() {
             panel_handle(host)
@@ -619,8 +686,15 @@ impl EditorGateway for AppEditorGateway {
                 .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
             panel_handle(entity)
         };
+        let panel_id = panel.panel_id(cx);
+        // `add_panel_view` 不查重（同一份文档挂两次会在标签组里长出两个节点），
+        // 幂等必须先问 Dock 注册表：已在册就只切前台。
+        let already_docked = area.read(cx).panel(panel_id).is_some();
         area.update(cx, |area, cx| {
-            area.add_panel_view(handle, DockPlacement::Center, None, window, cx);
+            if !already_docked {
+                area.add_panel_view(panel, DockPlacement::Center, None, window, cx);
+            }
+            area.select_panel(panel_id, window, cx);
         });
         Ok(())
     }
@@ -656,10 +730,8 @@ impl EditorGateway for AppEditorGateway {
         })
     }
 
-    fn append_sql(&self, snippet: &str, window: &mut Window, cx: &mut App) {
-        let Some(id) = self.adapter.borrow().store().active_id().cloned() else {
-            return;
-        };
+    fn append_sql(&self, key: &DocKey, snippet: &str, window: &mut Window, cx: &mut App) {
+        let id = id_of(key);
         let Some(entity) = self.views.borrow().get(&id).cloned() else {
             return;
         };
@@ -667,6 +739,8 @@ impl EditorGateway for AppEditorGateway {
         let next = append_sql(&current, snippet);
         entity.update(cx, |view, view_cx| view.set_text(next, window, view_cx));
         entity.update(cx, |_, view_cx| view_cx.notify());
+        // 追加目标可能不是活动文档：执行 / 状态栏要跟着指过去（否则用户按 Ctrl+Enter 跑的是别人）
+        let _ = self.adapter.borrow_mut().focus(&id);
     }
 
     fn focus(&self, key: &DocKey, _cx: &mut App) {
@@ -736,32 +810,22 @@ impl EditorGateway for AppEditorGateway {
         Ok(path)
     }
 
-    fn close(&self, key: &DocKey, cx: &mut App) -> Result<(), String> {
-        let id = id_of(key);
-        let dirty = self
-            .adapter
-            .borrow()
-            .store()
-            .get(&id)
-            .map(|doc| doc.is_dirty())
-            .unwrap_or(false);
-        if dirty {
-            return Err("文档有未保存改动，先保存再关闭".to_string());
-        }
-        // 关闭是这份文档在本机"用到这里"的最后机会（只读文档也一样拿不到 path 就不写）
-        self.remember_view(&id, cx);
-        self.adapter
-            .borrow_mut()
-            .close_document(&id)
-            .map_err(|error| error.to_string())?;
-        self.views.borrow_mut().remove(&id);
-        self.panels.borrow_mut().remove(&id);
-        self.outputs.borrow_mut().remove(&id);
-        self.store.borrow_mut().clear(&id);
-        // 座与订阅一起摘：留着一个指向已关文档的座，等于给死实体留信使
-        self.seats.borrow_mut().remove(&id);
-        self.seat_subs.borrow_mut().remove(&id);
-        Ok(())
+    fn close(
+        &self,
+        key: &DocKey,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.close_inner(key, window, cx, false)
+    }
+
+    fn discard(
+        &self,
+        key: &DocKey,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.close_inner(key, window, cx, true)
     }
 
     fn signals(&self, key: &DocKey, cx: &mut App) -> Option<Entity<EditorSignalSeat>> {

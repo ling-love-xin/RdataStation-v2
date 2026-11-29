@@ -471,14 +471,14 @@ fn append_sql_adds_a_newline_only_when_needed(cx: &mut TestAppContext) {
             .open_query("select 1", false, Some("c1"), window, cx)
             .expect("打开查询")
     });
-    cx.update(|window, cx| gateway.append_sql("select 2", window, cx));
+    cx.update(|window, cx| gateway.append_sql(&key, "select 2", window, cx));
     assert_eq!(
         cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
         Some("select 1\nselect 2"),
         "没有尾换行时补一个"
     );
 
-    cx.update(|window, cx| gateway.append_sql("select 3", window, cx));
+    cx.update(|window, cx| gateway.append_sql(&key, "select 3", window, cx));
     assert_eq!(
         cx.update(|_, cx| gateway.text_of(&key, cx)).as_deref(),
         Some("select 1\nselect 2\nselect 3")
@@ -495,7 +495,7 @@ fn closing_removes_the_document_and_its_panel(cx: &mut TestAppContext) {
             .open_query("select 1", false, Some("c1"), window, cx)
             .expect("打开查询")
     });
-    let closed = cx.update(|_, cx| gateway.close(&key, cx));
+    let closed = cx.update(|window, cx| gateway.close(&key, window, cx));
     assert!(closed.is_ok(), "干净文档应当关得掉");
     assert!(gateway.documents().is_empty());
     assert!(!gateway.has_panel(&key), "关掉后不该再给面板");
@@ -509,7 +509,7 @@ fn an_unknown_key_gets_nothing_and_closing_it_is_an_error(cx: &mut TestAppContex
 
     let ghost = DocKey::new("nobody");
     assert!(gateway.panel(&ghost).is_none(), "未知钥匙不给面板");
-    let closed = cx.update(|_, cx| gateway.close(&ghost, cx));
+    let closed = cx.update(|window, cx| gateway.close(&ghost, window, cx));
     assert!(closed.is_err(), "未知文档关闭必须回错误，而不是假装成功");
 }
 
@@ -627,7 +627,7 @@ fn save_as_writes_the_edited_text_and_swaps_the_title(cx: &mut TestAppContext) {
             .open_query("select 1", false, Some("c1"), window, cx)
             .expect("打开查询")
     });
-    cx.update(|window, cx| gateway.append_sql("select 2", window, cx));
+    cx.update(|window, cx| gateway.append_sql(&key, "select 2", window, cx));
     let target = PathBuf::from(r"D:\proj\saved.sql");
 
     cx.update(|_, cx| gateway.save_as(&key, &target, cx))
@@ -650,6 +650,116 @@ fn save_as_writes_the_edited_text_and_swaps_the_title(cx: &mut TestAppContext) {
         .update(|_, cx| gateway.save_as(&ghost, &target, cx))
         .expect_err("未知钥匙不能另存为");
     assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
+}
+
+/// Dock 里的标签数（`dump` 的中央节点：`children` 每个标签一项，`active_index` 指前台那个）
+fn center_tabs(
+    cx: &mut gpui_kit::VisualTestContext,
+    area: &gpui_kit::Entity<gpui_kit::component::dock::DockArea>,
+) -> (usize, Option<usize>) {
+    // 中央顶层不一定是 tabs 节点（空树 / 单面板会是别的层），递归找第一个 tabs
+    fn tabs_of(
+        state: &gpui_kit::component::dock::PanelState,
+    ) -> Option<(usize, Option<usize>)> {
+        if state.info.active_index().is_some() {
+            return Some((state.children.len(), state.info.active_index()));
+        }
+        state.children.iter().find_map(tabs_of)
+    }
+
+    let state = cx.update(|_, cx| area.read(cx).dump(cx));
+    tabs_of(&state.center).unwrap_or((0, None))
+}
+
+/// 挂两次同一份文档：**不许长出第二个标签**，第二次必须是切回前台。
+///
+/// 这是工作台 `show_document` 依赖的语义（"已有面板 → 不重建、切过去"）：
+/// 接缝这一侧若不幂等，用户连点两次"打开"就会看到两个同名标签、内容各写各的。
+#[gpui_kit::test]
+fn mounting_the_same_document_twice_selects_it_instead_of_duplicating_the_tab(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::dock::DockArea;
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let area = cx.update(|window, cx| cx.new(|cx| DockArea::new("editor-dock", None, window, cx)));
+
+    let first = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("第一份")
+    });
+    let second = cx.update(|window, cx| {
+        gateway
+            .open_query("select 2", false, Some("c1"), window, cx)
+            .expect("第二份")
+    });
+
+    cx.update(|window, cx| gateway.mount(&first, &area, window, cx)).expect("挂第一份");
+    cx.update(|window, cx| gateway.mount(&second, &area, window, cx)).expect("挂第二份");
+    assert_eq!(center_tabs(cx, &area), (2, Some(1)), "两份文档 → 两个标签，前台是后挂的");
+
+    // 再挂第一份：只切前台，不新增
+    cx.update(|window, cx| gateway.mount(&first, &area, window, cx)).expect("再挂第一份");
+    assert_eq!(
+        center_tabs(cx, &area),
+        (2, Some(0)),
+        "重复挂同一份 = 切到它（标签数不变、前台回到 0）"
+    );
+}
+
+/// 关掉已挂的文档：面板必须从 Dock 摘掉（只清数据会留下一个"空壳标签"）
+#[gpui_kit::test]
+fn closing_a_mounted_document_removes_its_tab_from_the_dock(cx: &mut TestAppContext) {
+    use gpui_kit::component::dock::{DockArea, DockPlacement};
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let area = cx.update(|window, cx| cx.new(|cx| DockArea::new("editor-dock", None, window, cx)));
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    cx.update(|window, cx| gateway.mount(&key, &area, window, cx)).expect("挂上");
+    assert_eq!(center_tabs(cx, &area).0, 1);
+
+    cx.update(|window, cx| gateway.close(&key, window, cx)).expect("关闭");
+    assert_eq!(center_tabs(cx, &area).0, 0, "标签必须一起摘掉");
+    assert!(
+        cx.update(|_, cx| area.read(cx).is_empty(DockPlacement::Center, cx)),
+        "摘完中央区应回到空"
+    );
+}
+
+/// 脏文档：`close` 拒绝（不静默丢），`discard` 才关得掉（三态里用户选了「不保存」）
+#[gpui_kit::test]
+fn a_dirty_document_refuses_close_but_accepts_discard(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    // 走内核的用户级编辑入口（与真敲键同一条通路）
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let state = view.read(cx).body().read(cx).state().clone();
+        state.update(cx, |state, state_cx| state.insert("x", window, state_cx));
+    });
+    assert!(gateway.documents()[0].dirty, "先真的弄脏");
+
+    let refused = cx.update(|window, cx| gateway.close(&key, window, cx));
+    assert!(refused.is_err(), "脏文档不许直接关（会丢用户改动）：{refused:?}");
+    assert!(!gateway.documents().is_empty(), "拒绝时文档必须还在");
+
+    cx.update(|window, cx| gateway.discard(&key, window, cx))
+        .expect("用户确认不保存后应当关得掉");
+    assert!(gateway.documents().is_empty(), "丢弃后文档应消失");
 }
 
 /// 端到端脏标：用户在内核里真敲键 → 视图变更出口 → 适配器 `store.touch()` →
@@ -692,10 +802,10 @@ fn appended_sql_does_not_dirty_the_document(cx: &mut TestAppContext) {
             .open_query("select 1", false, Some("c1"), window, cx)
             .expect("打开查询")
     });
-    cx.update(|window, cx| gateway.append_sql("select 2", window, cx));
+    cx.update(|window, cx| gateway.append_sql(&key, "select 2", window, cx));
 
     assert!(!gateway.documents()[0].dirty, "追加 SQL 不得标脏");
-    cx.update(|_, cx| gateway.close(&key, cx))
+    cx.update(|window, cx| gateway.close(&key, window, cx))
         .expect("洁净文档应可直接关闭");
 }
 
@@ -750,7 +860,7 @@ fn closing_remembers_the_caret_before_letting_go(cx: &mut TestAppContext) {
         .clone();
     cx.update(|window, cx| gateway.reveal(&key, 1, 3, window, cx))
         .expect("跳行");
-    cx.update(|_, cx| gateway.close(&key, cx))
+    cx.update(|window, cx| gateway.close(&key, window, cx))
         .expect("洁净文档应可直接关闭");
 
     let saved = meta.saved.lock().map(|s| s.clone()).unwrap_or_default();
@@ -831,7 +941,7 @@ fn save_writes_back_the_current_path_and_cleans_both_sides(cx: &mut TestAppConte
         "视图快照也必须翻回洁净"
     );
 
-    cx.update(|_, cx| gateway.close(&key, cx))
+    cx.update(|window, cx| gateway.close(&key, window, cx))
         .expect("保存之后应当能关掉（脏拒绝已解除）");
 }
 
@@ -1160,7 +1270,7 @@ fn a_seat_is_lazy_one_per_document_and_dies_with_the_document(cx: &mut TestAppCo
         "没有视图的文档不给座"
     );
 
-    cx.update(|_, cx| gateway.close(&key, cx)).expect("关闭");
+    cx.update(|window, cx| gateway.close(&key, window, cx)).expect("关闭");
     assert!(
         cx.update(|_, cx| gateway.signals(&key, cx)).is_none(),
         "文档关掉后座必须一起消失（不许给死实体留信使）"
