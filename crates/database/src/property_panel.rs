@@ -66,6 +66,46 @@ fn row(label: &str, value: impl Into<String>) -> PropertyRow {
     PropertyRow::read_only(label, value)
 }
 
+/// 【A7】连接属性的「谁在跑」真值行（配置意图 vs 建连时真命中的实现）。
+///
+/// - `actual` 未知（没建过连 / 管理器查不到）→ **不产出任何行**：宁缺，不拿用户
+///   意图冒充运行时事实。
+/// - `configured == actual`（意图被兑现）→ 不加行：`「驱动」`行已经写了同一个。
+/// - 不同（族回退：连接记录写 `mysql`、实际跑 `mysql_native`）→
+///   追加`「实际驱动」`与`「驱动回退」`，方向按计划验收口径写 **由 X 替代 Y**，
+///   X = 实际、Y = 配置——即「谁替谁干活」，不是「用户想用谁」。
+pub(crate) fn driver_truth_rows(
+    configured: Option<&str>,
+    actual: Option<&str>,
+) -> Vec<PropertyRow> {
+    let Some(actual) = actual.filter(|v| !v.is_empty()) else {
+        return Vec::new();
+    };
+    if configured.is_some_and(|c| c == actual) {
+        return Vec::new();
+    }
+    let mut rows = vec![row("实际驱动", actual)];
+    if let Some(c) = configured.filter(|v| !v.is_empty()) {
+        rows.push(row("驱动回退", format!("由 {actual} 替代 {c}")));
+    }
+    rows
+}
+
+/// 【A7】把真值行插到`「驱动」`行**正后面**（`properties` 的次序就是 UI 次序）。
+///
+/// 找不到`「驱动」`行（provider 自定义了行集）时追加在末尾——仍然可见，
+/// 只是位置不保证紧邻。
+pub(crate) fn insert_driver_truth(properties: &mut Vec<PropertyRow>, truth: Vec<PropertyRow>) {
+    if truth.is_empty() {
+        return;
+    }
+    let at = properties
+        .iter()
+        .position(|r| r.label == "驱动")
+        .map_or(properties.len(), |i| i + 1);
+    properties.splice(at..at, truth);
+}
+
 fn qualify(ref_: &PropertyRef) -> String {
     match ref_.kind {
         PropertyKind::Column => {
@@ -285,7 +325,13 @@ pub async fn load_properties(
     // 连接对象 provider 从 `counts` 组装常规 + 引用行（引用显示来源 ID 且只读，
     // 2026-10-24 连接对象属性组装 P0-3）；`version` 供 duckdb/mysql 连接行读。
     let mut counts: Vec<(&str, String)> = Vec::new();
+    // 【A7】连接属性的「谁在跑」事实。趁 `info` 还在作用域先摘出来：provider 分派在
+    // ②、真值行在 ③ 之前插进`「驱动」`后面（见 [`insert_driver_truth`]）。
+    let mut configured_driver: Option<String> = None;
+    let mut actual_driver: Option<String> = None;
     if let Some(info) = metadata.manager().get_connection_info(&ref_.conn_id).await {
+        configured_driver = info.driver_id.clone();
+        actual_driver = info.actual_driver_id.clone();
         counts.push(("connected", "true".to_string()));
         if let Some(v) = info.server_version {
             counts.push(("server_version", v.clone()));
@@ -404,7 +450,7 @@ pub async fn load_properties(
         }
     }
 
-    let (properties, overview, categories) = match provider {
+    let (mut properties, overview, categories) = match provider {
         Some(p) => {
             let input = ProviderInput {
                 target: &target,
@@ -440,6 +486,14 @@ pub async fn load_properties(
             fallback_categories(),
         ),
     };
+
+    // 【A7】族回退必须透到 UI（计划验收原文「插件停用时显示由 X 替代 Y」）。
+    // 在 provider 分派之后、类别合并之前统一插：pg/mysql/sqlite/duckdb 四个连接
+    // provider 与 fallback 共用这一处，不改 provider 契约、也不让一行文案实现四遍。
+    if ref_.kind == PropertyKind::Connection {
+        let truth = driver_truth_rows(configured_driver.as_deref(), actual_driver.as_deref());
+        insert_driver_truth(&mut properties, truth);
+    }
 
     // ── ③ 类别内容合并：categories 声明顺序 + 骨架取数内容 ────────────────
     let qualified = qualify(ref_);
@@ -1013,6 +1067,63 @@ mod tests {
         let labels: Vec<&str> = rows.iter().map(|x| x.label.as_str()).collect();
         assert!(labels.contains(&"名称"));
         assert!(labels.contains(&"驱动"));
+    }
+
+    /// 【A7】族回退要写成「由 X 替代 Y」，X = 实际、Y = 配置——方向写反就是
+    /// 告诉用户「插件还在跑」，与建连事实相反。
+    #[test]
+    fn driver_truth_rows_spell_out_which_driver_actually_ran() {
+        let rows = super::driver_truth_rows(Some("mysql"), Some("mysql_native"));
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["实际驱动", "驱动回退"]);
+        assert_eq!(rows[0].value, "mysql_native");
+        assert_eq!(
+            rows[1].value, "由 mysql_native 替代 mysql",
+            "回退文案必须是「实际替代配置」"
+        );
+        assert!(!rows[0].editable && !rows[1].editable, "运行时事实只读");
+    }
+
+    /// 意图被兑现（配置 == 实际）时不加行：`「驱动」`行已经写了同一个 id，
+    /// 再写一遍只是噪声。
+    #[test]
+    fn driver_truth_rows_say_nothing_when_the_intent_was_honored() {
+        assert!(super::driver_truth_rows(Some("mysql_native"), Some("mysql_native")).is_empty());
+    }
+
+    /// 还没建过连（`actual` 未知）→ 一行都不出：不能拿用户配置冒充运行时事实。
+    #[test]
+    fn driver_truth_rows_stay_empty_before_any_connect() {
+        assert!(super::driver_truth_rows(Some("mysql"), None).is_empty());
+        assert!(super::driver_truth_rows(Some("mysql"), Some("")).is_empty());
+    }
+
+    /// 真值行紧跟`「驱动」`行：属性面板是线性列表，位置即语义（驱动之后、
+    /// 版本/路径等连接细节之前）。
+    #[test]
+    fn driver_truth_rows_sit_right_after_the_driver_row() {
+        let mut props = vec![
+            super::row("名称", "C1"),
+            super::row("驱动", "MySQL · mysql"),
+            super::row("版本", "8.0.40"),
+        ];
+        let truth = super::driver_truth_rows(Some("mysql"), Some("mysql_native"));
+        super::insert_driver_truth(&mut props, truth);
+        let labels: Vec<&str> = props.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["名称", "驱动", "实际驱动", "驱动回退", "版本"]);
+    }
+
+    /// provider 行集里没有`「驱动」`行时（自定义顺序）追加到末尾：宁可位置不紧邻，
+    /// 也不能把事实丢掉。
+    #[test]
+    fn insert_driver_truth_falls_back_to_the_tail_without_a_driver_row() {
+        let mut props = vec![super::row("名称", "C1")];
+        super::insert_driver_truth(
+            &mut props,
+            super::driver_truth_rows(Some("mysql"), Some("mysql_native")),
+        );
+        let labels: Vec<&str> = props.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["名称", "实际驱动", "驱动回退"]);
     }
 
     /// DDL 合成验证：无源版时由骨架按目录信息合成（源版优先）。
