@@ -1361,6 +1361,34 @@ impl Database for MySqlNativeDatabase {
         Ok(rows_to_node_info(&result, SchemaObjectKind::Function))
     }
 
+    /// 列举触发器 —— `supports_triggers` 默认 `true` 的实现面。
+    ///
+    /// 此前只声明了能力位、没有实现 → 导航「触发器」分区显示出来却**永远空**。
+    /// `INFORMATION_SCHEMA.TRIGGERS` 一表一名；`EVENT_OBJECT_TABLE` 是所属表，
+    /// 填进 `NodeInfo::parent_name`（NodeInfo 对该字段的唯一约定用途）。
+    async fn list_triggers(
+        &self,
+        catalog: &str,
+        _schema: Option<&str>,
+    ) -> Result<Vec<NodeInfo>, CoreError> {
+        let sql = "\
+            SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM INFORMATION_SCHEMA.TRIGGERS \
+             WHERE TRIGGER_SCHEMA = ? \
+             ORDER BY TRIGGER_NAME";
+        let result = self
+            .query_with_params(sql, vec![Value::Text(catalog.to_string())])
+            .await?;
+
+        Ok(crate::utils::batch_to_string_rows(&result)
+            .into_iter()
+            .map(|row| {
+                let mut node = NodeInfo::new(row[0].clone(), SchemaObjectKind::Trigger);
+                node.parent_name = Some(row[1].clone());
+                node
+            })
+            .collect())
+    }
+
     async fn get_routine_source(
         &self,
         catalog: &str,
@@ -1715,6 +1743,54 @@ mod tests {
         );
 
         db.query("DROP DATABASE rds_meta_probe").await?;
+        Ok(())
+    }
+
+    /// 触发器：能力位（`supports_triggers` 默认 true）+ 实现必须一致 —— 此前只有
+    /// bit、没有 SQL，导航「触发器」分区显示了却恒空。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn list_triggers_reads_information_schema() -> Result<(), CoreError> {
+        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_trg_probe").await?;
+        db.query("CREATE DATABASE rds_trg_probe").await?;
+        db.query("CREATE TABLE rds_trg_probe.t (a INT)").await?;
+        // `CREATE TRIGGER` 不能走 prepared 协议（MySQL 8 报 1295），而本驱动
+        // `execute_writing` 用的是 `exec_drop`（prepared）→ 这里用文本协议
+        // （`query_drop`）旁路建触发器。这暴露的是**写路径**缺陷，另刀处理；
+        // 本刀只验证内省面。
+        {
+            use mysql_async::prelude::Queryable;
+            let opts = mysql_async::Opts::from_url(&url).map_err(|e| {
+                CoreError::database(DatabaseError::query("trg_opts", e.to_string()))
+            })?;
+            let mut conn = mysql_async::Conn::new(opts).await.map_err(|e| {
+                CoreError::database(DatabaseError::query("trg_conn", e.to_string()))
+            })?;
+            conn.query_drop(
+                "CREATE TRIGGER rds_trg_probe.tr_probe AFTER INSERT ON rds_trg_probe.t \
+                 FOR EACH ROW SET @probe = 1",
+            )
+            .await
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("trg_create", e.to_string()))
+            })?;
+            conn.disconnect().await.ok();
+        }
+
+        let triggers = db.list_triggers("rds_trg_probe", None).await?;
+        assert_eq!(triggers.len(), 1, "{triggers:?}");
+        assert_eq!(triggers[0].name, "tr_probe");
+        assert_eq!(triggers[0].kind, SchemaObjectKind::Trigger);
+        assert_eq!(
+            triggers[0].parent_name.as_deref(),
+            Some("t"),
+            "触发器的所属表要带出去（EVENT_OBJECT_TABLE）"
+        );
+
+        db.query("DROP DATABASE rds_trg_probe").await?;
         Ok(())
     }
 
