@@ -284,11 +284,64 @@ async fn dispatch_event(
         } => {
             tracing::debug!(plugin = %plugin_id, channel = %channel_id, "插件流 EOF");
         }
-        // 其余事件（崩溃 / 会话失效 / 通知 / 线路问题）如实打日志；
-        // 转 UI 通知是 P4 的活（那层要订阅并渲染成界面元素）。
+        // 其余事件（崩溃 / 会话失效 / 线路问题）：**消息也要给用户看**。
+        // 只打日志的时候，插件崩了用户看到的是"查询一直不返回"，而原因在日志里
+        // 等他自己找。这里走宿主通知设施（没装配就只打日志，不假装通知过）。
+        SupervisorEvent::SessionInvalidated { session_id, reason } => {
+            tracing::warn!(%session_id, %reason, "插件会话失效");
+            let facility = manager.notifier().or_else(|| notifier.cloned());
+            if let Some(facility) = facility {
+                let params = issue_notification(
+                    "插件会话中断",
+                    &format!("会话 {session_id}：{reason}"),
+                );
+                if let Err(e) = facility.notify(&params) {
+                    tracing::debug!(error = ?e, "插件会话失效通知下发失败");
+                }
+            }
+        }
+        SupervisorEvent::ProcessError {
+            plugin_id,
+            index,
+            reason,
+        } => {
+            tracing::warn!(plugin = %plugin_id, index, %reason, "插件进程异常");
+            let facility = manager.notifier().or_else(|| notifier.cloned());
+            if let Some(facility) = facility {
+                let params = issue_notification(
+                    "插件进程异常",
+                    &format!("{plugin_id}（实例 {index}）：{reason}"),
+                );
+                if let Err(e) = facility.notify(&params) {
+                    tracing::debug!(error = ?e, "插件进程异常通知下发失败");
+                }
+            }
+        }
+        // 线路层的不对（错位帧、迟到响应）是排障细节，不是用户能行动的坏消息
         other => {
             tracing::debug!(?other, "插件运行时事件");
         }
+    }
+}
+
+/// 运行时坏消息的通知参数：固定 `Error` 级 + 正文过窗（200 字符）。
+///
+/// 正文上限比 `host.notify` 的 2000 小一个量级：这是宿主自己发的话，用户扫一眼
+/// 只需要"哪个插件、什么原因"，不是插件日志。真正的原因全文仍在 `app_logs`。
+fn issue_notification(title: &str, detail: &str) -> crate::sidecar::host::NotifyParams {
+    const MAX_DETAIL_CHARS: usize = 200;
+    let detail: String = if detail.chars().count() > MAX_DETAIL_CHARS {
+        let kept: String = detail.chars().take(MAX_DETAIL_CHARS).collect();
+        format!("{kept}…")
+    } else {
+        detail.to_string()
+    };
+    crate::sidecar::host::NotifyParams {
+        level: crate::sidecar::host::NotifyLevel::Error,
+        title: title.to_string(),
+        body: detail,
+        duration_ms: None,
+        actions: Vec::new(),
     }
 }
 
@@ -362,6 +415,88 @@ mod tests {
         assert!(Arc::ptr_eq(&loop_.notifier.clone().unwrap(), &notifier));
         manager.set_notifier(Arc::clone(&notifier));
         assert!(Arc::ptr_eq(&manager.notifier().unwrap(), &notifier));
+    }
+
+    /// 运行时坏消息的通知参数：`Error` 级 + 正文按字符过窗（200）。
+    #[test]
+    fn issue_notification_is_error_level_and_caps_detail() {
+        let p = issue_notification("插件进程异常", "崩了");
+        assert_eq!(p.level, crate::sidecar::host::NotifyLevel::Error);
+        assert_eq!(p.title, "插件进程异常");
+        assert_eq!(p.body, "崩了");
+        assert!(p.actions.is_empty());
+
+        let long = "因".repeat(500);
+        let capped = issue_notification("t", &long);
+        assert_eq!(capped.body.chars().count(), 201, "200 字 + 省略号");
+        assert!(capped.body.ends_with('…'));
+    }
+
+    /// 崩溃 / 会话失效 → 通知设施收到一条 Error 级消息；没设施时只是打日志、不 panic。
+    #[tokio::test]
+    async fn session_invalidated_reaches_the_notifier() {
+        #[derive(Debug, Default)]
+        struct Rec(std::sync::Mutex<Vec<String>>);
+        impl crate::sidecar::host::HostNotifier for Rec {
+            fn notify(
+                &self,
+                params: &crate::sidecar::host::NotifyParams,
+            ) -> Result<crate::sidecar::host::NotifyResult, crate::sidecar::host::HostApiError>
+            {
+                self.0.lock().unwrap().push(format!("{:?}|{}|{}", params.level, params.title, params.body));
+                Ok(crate::sidecar::host::NotifyResult::default())
+            }
+        }
+
+        let manager = Arc::new(PluginManager::new(std::path::PathBuf::new()));
+        let mut sup = crate::sidecar::supervisor::SidecarSupervisor::new();
+
+        // 无设施：不 panic，也不假装通知过
+        dispatch_event(
+            &manager,
+            &mut sup,
+            SupervisorEvent::SessionInvalidated {
+                session_id: "s1".into(),
+                reason: "进程崩溃".into(),
+            },
+            None,
+            None,
+            None,
+        )
+        .await;
+
+        let rec = Arc::new(Rec::default());
+        manager.set_notifier(Arc::clone(&rec) as Arc<dyn crate::sidecar::host::HostNotifier>);
+        dispatch_event(
+            &manager,
+            &mut sup,
+            SupervisorEvent::SessionInvalidated {
+                session_id: "s1".into(),
+                reason: "进程崩溃".into(),
+            },
+            None,
+            None,
+            None,
+        )
+        .await;
+        dispatch_event(
+            &manager,
+            &mut sup,
+            SupervisorEvent::ProcessError {
+                plugin_id: "com.example.ext".into(),
+                index: 0,
+                reason: "连续心跳失败".into(),
+            },
+            None,
+            None,
+            None,
+        )
+        .await;
+
+        let seen = rec.0.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(seen[0], "Error|插件会话中断|会话 s1：进程崩溃");
+        assert_eq!(seen[1], "Error|插件进程异常|com.example.ext（实例 0）：连续心跳失败");
     }
 
     /// 反向请求端到端（duplex 对端）：插件发 host.log → 循环分发 → 对端收到
