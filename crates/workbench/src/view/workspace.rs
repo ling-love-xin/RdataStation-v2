@@ -314,12 +314,12 @@ impl WorkbenchView {
         self.scratchpad_meta_pump = Some(task);
     }
 
-    /// 启动「语义诊断目录快照注入」泵（装配期一次）。
+    /// 启动「SQL 打字期诊断」泵（装配期一次）。
     ///
-    /// 每 1 秒推一次活动文档绑定连接的目录快照（复用补全 L1 目录）。**不挂在编辑
-    /// 面板上**：侧栅切到别的工具时面板不渲染，而语义诊断（扫描线程）照样会跑。
-    /// 目录未载好 → 推 `None`（语义段跳过）；文档关闭 → 残留清理（见
-    /// `services/editor_catalog.rs` 的边界说明）。
+    /// 每 1 秒喊一声接缝的 `refresh_diagnostics`（M7 F-6c）：**判据、目录、上屏全在 app 侧**
+    /// （工作台不许 import 编辑器 crate），这里只提供时钟。**不挂在编辑面板上**：侧栅切到
+    /// 别的工具时面板不渲染，而诊断照样该算。节流与"文本 / 目录变没变"的去重是实现方的事
+    /// （`AppEditorGateway::pump_diagnostics`），本层不管。
     pub(super) fn ensure_catalog_pump(&mut self, cx: &mut Context<Self>) {
         if self.catalog_pump.is_some() {
             return;
@@ -330,12 +330,11 @@ impl WorkbenchView {
             loop {
                 executor.timer(std::time::Duration::from_millis(1000)).await;
                 let alive = weak
-                    .update(cx, |this, _cx| {
-                        // 补全实例已装配（assemble 里 attach 过）；测试装配不接则跳过
-                        let Some(completion) = this.editor_completion.clone() else {
-                            return true;
-                        };
-                        crate::services::editor_catalog::pump(&this.editor_service, &completion);
+                    .update(cx, |this, cx| {
+                        // 网关未装配（测试装配不接）→ 跳过；有网关就每拍喊一声
+                        if let Some(gateway) = this.shared.editor_gateway() {
+                            gateway.refresh_diagnostics(cx);
+                        }
                         true
                     })
                     .unwrap_or(false);

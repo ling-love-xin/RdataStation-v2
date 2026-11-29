@@ -42,11 +42,18 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     EXEC.set(exec)
         .map_err(|_| "执行通道已经装过一份，不能重复装配".to_string())?;
 
-    let adapter = EditorAdapter::new(ports, Arc::clone(&service));
+    let adapter = EditorAdapter::new(ports.clone(), Arc::clone(&service));
     // 记忆写回口带的是"装配那一刻的项目根"快照（不持 `Shared`，避免 Shared → 槽 → 网关 → 元数据口 → Shared 的 Rc 环）；
     // 切项目由上层重装，与其它端口同一条口径。
     let meta = WorkbenchMeta::with_root(shared.project_root());
     let gateway = AppEditorGateway::new_with_meta(adapter, Some(Rc::new(meta)));
+    // 诊断链路（M7 F-6c）：目录快照 + 连接方言由网关直接读两个端口——诊断不是
+    // "打开 / 执行"的必需端口，所以不塞进 `Ports` 七槽（门禁钉的是七槽）；
+    // `ports` 在适配器与网关之间共享同一份 `Arc`，两处读到的是同一套连接与元数据。
+    gateway.attach_diagnostics(
+        Arc::clone(&ports.connection),
+        Arc::clone(&ports.metadata),
+    );
     // 回执泵与网关共用同一份结果存储：执行入口登记宿主、泵取回执、宿主投影，
     // 三处读的必须是同一个 `EditorResultStore`，否则结果会落到没人看的那一份。
     let pump = Rc::new(RefCell::new(ExecPump::new(

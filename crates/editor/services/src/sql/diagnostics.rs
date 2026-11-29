@@ -24,6 +24,8 @@ use rds_sql::{
     SqlDialect, TokenClass,
 };
 
+use super::metadata::{dialect_for_driver, Catalog};
+
 /// 超过这个字节数不做打字期扫描（沿用旧 `language_service::SCAN_MAX_BYTES`）
 pub const SCAN_MAX_BYTES: usize = 1_000_000;
 
@@ -116,6 +118,55 @@ pub fn diagnose_text(
 
     found.sort_by(|a, b| (a.start, a.end, a.code).cmp(&(b.start, b.end, b.code)));
     found
+}
+
+/// 从一份**内存目录快照** + 连接驱动名出发的诊断（宿主泵专用的组合入口）。
+///
+/// 为什么把组合放在这里：`Catalog` → [`CatalogTable`] 的搬运（限定名、列名、借用存活期）
+/// 是服务层自己的类型转换，宿主不该为了传参先学会它；宿主手上真有的只有三样东西——
+/// 文档文本、连接驱动名、一份目录快照。拆成三个函数让宿主自己拼，等于把这张表的知识
+/// 复制到 app 侧，改目录形状时要改两处。
+///
+/// 语义（与旧 `face_diag::diagnostics` 同口径）：
+/// - `catalog = None` / 空目录 → 只跑词法层（语义层在没有目录时静默跳过）；
+/// - 驱动名认不出方言 → 按 `Ansi` 解析（不猜成某个具体方言，宁少报不误报）；
+/// - 列还没加载完的表（列 vec 为空）**照样进目录**：它至少能证明"这张表存在"，
+///   未知表诊断照报；这是旧实现的既有取舍，不在这一层收紧。
+pub fn diagnose_catalog(
+    text: &str,
+    driver: Option<&str>,
+    catalog: Option<&Catalog>,
+    semantic: bool,
+) -> Vec<SqlDiag> {
+    let dialect = driver
+        .and_then(dialect_for_driver)
+        .unwrap_or(SqlDialect::Ansi);
+    let owned = catalog.map(catalog_columns_owned).unwrap_or_default();
+    let tables: Vec<CatalogTable<'_>> = owned
+        .iter()
+        .map(|(qualified_name, columns)| CatalogTable {
+            qualified_name,
+            columns: columns.iter().map(|column| column.as_str()).collect(),
+        })
+        .collect();
+    diagnose_text(text, dialect, &tables, semantic)
+}
+
+/// 目录 → `(限定名, 列名)` 的 owned 表：`CatalogTable` 借用列名，容器必须先活下来
+fn catalog_columns_owned(catalog: &Catalog) -> Vec<(String, Vec<String>)> {
+    catalog
+        .objects
+        .iter()
+        .map(|table| {
+            let qualified = table.qualified();
+            let columns = catalog
+                .columns_of(&qualified)
+                .iter()
+                .map(|column| column.name.clone())
+                .collect();
+            (qualified, columns)
+        })
+        .collect()
 }
 
 /// 括号不平衡（**按语句判**：语句是执行的单位，整篇配平可能只是两条错互相抵消）

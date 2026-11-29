@@ -17,9 +17,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_model::command::SpecView;
-use editor_model::contract::svc::{MetaPort, TableInfo};
+use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
@@ -29,6 +31,11 @@ use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
 use editor_model::session::{ExecTarget, SessionBind};
 use editor_model::spec::DocSpec;
+use editor_services::sql::completion::{CatalogCache, Lookup};
+use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
+use editor_services::sql::metadata::{catalog_from_port, Catalog};
+use editor_ui::body::decorations::DiagnosticLevel;
+use editor_ui::body::diagnostics::Diag;
 use editor_ui::chrome::status_bar::backend_label;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, SessionView};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
@@ -99,6 +106,33 @@ pub struct AppEditorGateway {
     /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
     /// 推进来，工作台每秒取一次（草稿元数据回写）。只存 `DocKey`，不存结果。
     exec_receipts: Rc<RefCell<Vec<DocKey>>>,
+    /// 诊断要的两个端口（元数据 + 连接方言）：装配点后到；未装 = 不算诊断（词法层也不做，
+    /// 与旧实现"语言服务没起就不出波浪线"同一退化）
+    diag_ports: RefCell<Option<DiagPorts>>,
+    /// 目录缓存：诊断与补全共用一份口径（TTL / 代际 / 失效走 `CatalogCache`）
+    catalogs: RefCell<CatalogCache>,
+    /// 上一次诊断的指纹：文本与目录代际都没变就不重复解析（1s 一拍不能变成每秒全量解析）
+    diag_fingerprint: RefCell<Option<DiagFingerprint>>,
+}
+
+/// 诊断链路要的两个端口
+///
+/// 为什么与 `meta` 分开存：`meta` 是本机记忆口（保存 / 关窗时写光标位置），
+/// 诊断口是"读目录 + 读方言"，两者生命周期独立（无元数据也能保存文档）。
+#[derive(Clone)]
+struct DiagPorts {
+    connection: Arc<dyn ConnectionPort>,
+    metadata: Arc<dyn MetadataPort>,
+}
+
+/// 上次诊断输入的指纹：同文本 + 同代目录 = 结果必然一样，跳过解析
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiagFingerprint {
+    key: DocKey,
+    text_len: usize,
+    text_hash: u64,
+    /// 目录代际（`None` = 未绑连接 / 目录未载）；代际一变，旧诊断就可能过期
+    catalog_generation: Option<u64>,
 }
 
 impl AppEditorGateway {
@@ -140,7 +174,22 @@ impl AppEditorGateway {
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
+            diag_ports: RefCell::new(None),
+            catalogs: RefCell::new(CatalogCache::new()),
+            diag_fingerprint: RefCell::new(None),
         })
+    }
+
+    /// 接上诊断要的两个端口（`editor_install` 装配点调用一次）
+    ///
+    /// 为什么不塞进 `Ports` 七槽：七槽被门禁断言钉住，而诊断不是"打开 / 执行"的必需端口
+    /// （缺了只是没有波浪线，不影响任何文档动作）。
+    pub fn attach_diagnostics(
+        &self,
+        connection: Arc<dyn ConnectionPort>,
+        metadata: Arc<dyn MetadataPort>,
+    ) {
+        *self.diag_ports.borrow_mut() = Some(DiagPorts { connection, metadata });
     }
 
     /// 接上执行回执泵（`editor_install` 在装配点调用一次；之后执行入口才知道往哪登记）
@@ -292,6 +341,128 @@ impl AppEditorGateway {
             .borrow()
             .get(&id)
             .map(|view| view.read(cx).text(cx))
+    }
+
+    /// 诊断一拍：只算**活动 SQL 文档**，文本指纹与目录代际都没变就跳过。
+    ///
+    /// 口径（对齐旧 `editor_catalog::pump` + 旧语言服务的分工）：
+    /// - 只算活动文档：非活动文档保留上一次的结果（最多旧 1s，与旧实现同容量）；
+    /// - 未绑连接 → 目录为空 → 只跑词法层（旧实现这一档也不做语义层）；
+    /// - 面板没挂（文档在仓里但没有视图）→ 什么都不推进（没有上屏处）；
+    /// - 端口没装 → 整条链路不跑：不写"空诊断"，免得把上一次的波浪线抹掉。
+    ///
+    /// 跳过的判据是**内容**，不是时间：同一份文本 + 同一代目录，重算结果必然一样；
+    /// 1s 一拍的泵如果每拍都全量解析，1MB 文档会白白吃掉每秒一次的 CPU。
+    pub fn pump_diagnostics(&self, cx: &mut App) {
+        if self.diag_ports.borrow().is_none() {
+            return;
+        }
+        let Some(active) = self.active_face() else {
+            self.diag_fingerprint.borrow_mut().take();
+            return;
+        };
+        // 只有 SQL 预设产出 SQL 诊断（分析笔记的单元文本不在这里算）
+        if active.preset != DocPreset::Sql {
+            self.diag_fingerprint.borrow_mut().take();
+            return;
+        }
+        let id = id_of(&active.key);
+        if !self.views.borrow().contains_key(&id) {
+            return;
+        }
+        let Some(text) = self.text_of(&active.key, cx) else {
+            return;
+        };
+        let now = now_ms();
+        let (catalog, generation, driver) =
+            self.catalog_snapshot(active.connection.as_deref(), now);
+        let fingerprint = DiagFingerprint {
+            key: active.key.clone(),
+            text_len: text.len(),
+            text_hash: text_hash(&text),
+            catalog_generation: generation,
+        };
+        if self.diag_fingerprint.borrow().as_ref() == Some(&fingerprint) {
+            return;
+        }
+
+        let semantic = engine::sql::prefs().semantic_diagnostics;
+        let found = diagnose_catalog(&text, driver.as_deref(), catalog.as_ref(), semantic);
+        let count = found.len();
+        let diags: Vec<Diag> = found
+            .into_iter()
+            .map(|diag| {
+                let level = match diag.level_hint() {
+                    SqlDiagLevel::Error => DiagnosticLevel::Error,
+                    SqlDiagLevel::Warning => DiagnosticLevel::Warning,
+                    SqlDiagLevel::Info => DiagnosticLevel::Info,
+                    SqlDiagLevel::Hint => DiagnosticLevel::Hint,
+                };
+                Diag::new(diag.start, diag.end, level, diag.message).with_source("sql")
+            })
+            .collect();
+
+        let Some(view) = self.views.borrow().get(&id).cloned() else {
+            return;
+        };
+        view.update(cx, |view, view_cx| view.set_diagnostics(diags, view_cx));
+        *self.diag_fingerprint.borrow_mut() = Some(fingerprint);
+        tracing::debug!(
+            doc = active.key.as_str(),
+            count,
+            driver = driver.as_deref().unwrap_or("-"),
+            "诊断推进"
+        );
+    }
+
+    /// 活动文档的面（`documents()` 的同一口径；只挑一份）
+    fn active_face(&self) -> Option<DocumentFace> {
+        let key = self.active()?;
+        self.documents().into_iter().find(|face| face.key == key)
+    }
+
+    /// 目录快照 + 代际 + 驱动名（未绑连接三样全 `None`）
+    ///
+    /// 目录走 `CatalogCache`：TTL / 代际 / "同一连接同时只载一次"都是 M2-4 定好的口径，
+    /// 诊断不该另立一套缓存（两套缓存就会出现"补全能看到新表、诊断还报未知表"）。
+    fn catalog_snapshot(
+        &self,
+        conn: Option<&str>,
+        now_ms: i64,
+    ) -> (Option<Catalog>, Option<u64>, Option<String>) {
+        let Some(conn) = conn else {
+            return (None, None, None);
+        };
+        let driver = self
+            .diag_ports
+            .borrow()
+            .as_ref()
+            .and_then(|ports| ports.connection.dialect(conn));
+        let mut cache = self.catalogs.borrow_mut();
+        let hit = match cache.lookup(conn, now_ms) {
+            Lookup::Fresh(catalog) => Some(catalog.clone()),
+            _ => None,
+        };
+        if let Some(catalog) = hit {
+            let generation = cache.generation_of(conn);
+            return (Some(catalog), generation, driver);
+        }
+        let Some(ports) = self.diag_ports.borrow().clone() else {
+            let generation = cache.generation_of(conn);
+            return (None, generation, driver);
+        };
+        match cache.begin_load(conn, now_ms) {
+            Some(generation) => {
+                let catalog = catalog_from_port(ports.metadata.as_ref(), conn, None);
+                cache.commit(conn, generation, catalog.clone(), now_ms);
+                (Some(catalog), Some(generation), driver)
+            }
+            // 过期但另一拍正在载：这一拍不报语义诊断（下一拍就有），不阻塞也不空转
+            None => {
+                let generation = cache.generation_of(conn);
+                (None, generation, driver)
+            }
+        }
     }
 
     /// 这份文档的面板是否已挂上
@@ -983,6 +1154,27 @@ impl EditorGateway for AppEditorGateway {
     fn take_exec_receipts(&self) -> Vec<DocKey> {
         std::mem::take(&mut *self.exec_receipts.borrow_mut())
     }
+
+    /// 诊断一拍（工作台每秒泵调一次；口径全在 `pump_diagnostics` 上）
+    fn refresh_diagnostics(&self, cx: &mut App) {
+        self.pump_diagnostics(cx);
+    }
+}
+
+/// 当前毫秒（诊断缓存 `CatalogCache` 的 TTL 口径与它一致）
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 文本指纹（诊断去重用）：只回答"这份文本变没变"，不参与任何语义判断
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Entry {

@@ -134,12 +134,10 @@ impl WorkbenchView {
         // 前者读者是旧工具栏「⟲ 历史」按钮（右栏 `HistoryView` 的数据走 `HistoryPort`，
         // 不读此槽）；后者读者是旧执行路径，新栈 `editor_services::sql::executor` 自带
         // 「写源库拒绝」四道门（项目只读一档的等价性待核，见 §7.5.2 #12 备注）。
-        // B9：把补全端口接上（连接级元数据缓存 → 候选目录；未接时只有关键字与函数）
-        let completion =
-            crate::services::editor_completion::attach(&editor_service, editor_host.clone());
-        // #54 B：语义诊断目录快照注入（复用补全的 L1 目录；活动文档绑连变化 → 按文档推）。
-        // completion 存入视图字段（泵每拍取用；见 `ensure_catalog_pump`）
-        let editor_completion = Some(completion);
+        // B9 补全端口（#13）**已退**（M7 F-6c，矩阵 §7.5 #13）：旧补全端口的唯一读者是
+        // 旧编辑器的候选目录与「目录快照注入」两条链，两条都已在新栈承担——补全候选
+        // （`editor_services::sql::completion`）与打字期诊断（接缝 `refresh_diagnostics`
+        // → `AppEditorGateway::pump_diagnostics`）都直接读 `MetadataPort` 的同一份目录缓存。
         // #54 C6/C7 跳转定义（`show_document`）与「引用页」导航定位（`reveal_object`）
         // 两条端口**已退**（矩阵 §7.5 #14/#15）：读者分别是旧编辑器跳转与旧结果集引用页。
         // 【结果集引用页】的入队 / 消费在新栈结果区另行承担，不在 `EditorShared` 上。
@@ -199,7 +197,6 @@ impl WorkbenchView {
             _dock_toggle_subscription: None,
             _insight_ws_subs: Vec::new(),
             _insight_rules_watcher: None,
-            editor_service,
             editor_hosts: Vec::new(),
             _editor_status_subs: Vec::new(),
             scratchpad_meta_pump: None,
@@ -209,7 +206,6 @@ impl WorkbenchView {
             source_kids_pump: None,
             document_pump: None,
             catalog_pump: None,
-            editor_completion,
             lsp,
             lsp_reaper: None,
             last_lsp_epoch: 0,

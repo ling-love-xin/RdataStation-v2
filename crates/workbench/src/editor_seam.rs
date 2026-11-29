@@ -298,6 +298,19 @@ pub trait EditorGateway {
     /// 语义口径与旧 `EditorShared::drain_exec_receipts` 的「成功」一致：错误与取消不算，
     /// 落表 / 写回 / 流 / 富输出 / 提示算。重复执行同一份文档只出现一次（同一拍里）。
     fn take_exec_receipts(&self) -> Vec<DocKey>;
+
+    /// 重新算一次**当前活动文档**的诊断（波浪线 + 状态栏摘要）。
+    ///
+    /// 为什么是一条"算一次"的触发口，而不是"取一批诊断"的读口：诊断的判据在内核
+    /// `rds_sql` + `editor_services`，呈现落在编辑器面板上，两者都只在 app 侧可见
+    /// （门禁 ② 不许工作台 import 编辑器 crate）；工作台只提供"每秒一拍"的时钟。
+    /// 类型与数据一概不经过接缝，工作台也就永远不需要认识"诊断"长什么样。
+    ///
+    /// 口径（对齐旧 `editor_catalog::pump`）：
+    /// - 只算活动文档（非活动文档保留上一次的结果，最多旧 1s）；
+    /// - 目录没载好 / 未绑连接时不报语义诊断（词法层照算，那一层不需要目录）；
+    /// - 实现方必须按"文本指纹 + 目录代际"跳过重复计算：1s 一拍不能变成每秒全量解析。
+    fn refresh_diagnostics(&self, cx: &mut App);
 }
 
 /// 编辑器发给宿主的信号：旧 `EditorHostEvent` 的三条语义，换成不依赖编辑器类型的形态。
@@ -642,6 +655,11 @@ mod tests {
         fn take_exec_receipts(&self) -> Vec<DocKey> {
             self.log("take_exec_receipts");
             std::mem::take(&mut *self.receipts.borrow_mut())
+        }
+
+        /// 假实现只记一笔：工作台侧要验的是"每秒泵真的喊了一声"，不是诊断内容。
+        fn refresh_diagnostics(&self, _cx: &mut App) {
+            self.log("refresh_diagnostics");
         }
     }
 

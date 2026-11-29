@@ -45,7 +45,6 @@ use crate::panels::{
 };
 use crate::quick_open::model::Mode;
 use crate::quick_open::palette::QuickOpenPalette;
-use crate::services::editor_completion::WorkbenchCompletion;
 use crate::services::editor_lsp::{LspBlock, WorkbenchLsp};
 use crate::ui;
 use mock::mock_view::{
@@ -138,10 +137,6 @@ pub struct WorkbenchView {
     /// 放在 workbench 是因为它是**装配宿主**：`crates/editor` 不依赖本 crate，
     /// 由宿主把服务句柄交给各面板，并把它接进中央 Dock 的 tab 组。
     ///
-    /// 【过渡】刀 B-1b 之后文档路径已改走接缝（`editor_seam`），本字段只剩两件事：
-    /// ① 一次性把 15 个旧端口 attach 到旧服务（B-2 随旧面板退场一起清）；
-    /// ② 项目桥 `build_host` 的第三参（同样 B-2 清）。新代码不得再从这里读文档。
-    editor_service: editor::shared::EditorShared,
     /// 已挂到中央 Dock 的编辑文档（按 `DocKey` 记：同文档不重复挂、一处只在册一次）。
     ///
     /// 面板实体归 app 侧网关（`EditorGateway::panel/mount`），工作台只留钥匙——
@@ -167,12 +162,10 @@ pub struct WorkbenchView {
     /// 变了就写 `Shared::working_set.current` 并 bump 版本号——数据对象面板据此换工作集。
     /// 句柄必须被持有，drop 即停。
     document_pump: Option<Task<()>>,
-    /// 【#54 B】语义诊断目录快照注入泵（1 s 一拍；句柄必须被持有，drop 即停）。
-    /// 复用 [`editor_completion`] 的 L1 目录：补全端口实例由本字段持有，
-    /// 泵每拍读「活动文档绑定连接 → 推快照」（见 `services/editor_catalog.rs`）。
+    /// 【#54 B】SQL 打字期诊断泵（1 s 一拍；句柄必须被持有，drop 即停）。
+    /// 泵每拍只喊一声接缝的 `refresh_diagnostics`——判据 / 目录 / 上屏都在 app 侧，
+    /// 本层不持任何编辑器侧缓存（M7 F-6c，矩阵 §7.5 #13）。
     catalog_pump: Option<Task<()>>,
-    /// 【#54 B】补全端口实例（`editor_completion::attach` 的返回值；目录快照唯一来源）。
-    editor_completion: Option<Rc<WorkbenchCompletion>>,
     /// 【LSP】语言服务端口句柄（状态栏 LSP 管理器持有它做启停 / 回收）；
     /// 测试装配 / 未启用 = `None`（状态栏不摆这一项）。
     lsp: Option<Rc<WorkbenchLsp>>,

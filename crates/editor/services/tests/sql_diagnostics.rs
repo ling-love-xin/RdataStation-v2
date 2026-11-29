@@ -5,8 +5,9 @@
 // 口径来源：旧 `editor::language_service::face_diag::diagnostics`（逐条对照，不新增判据）。
 
 use rds_editor_services::sql::diagnostics::{
-    diagnose_text, DiagLevel, SqlDiag, SCAN_MAX_BYTES,
+    diagnose_catalog, diagnose_text, DiagLevel, SqlDiag, SCAN_MAX_BYTES,
 };
+use rds_editor_services::sql::metadata::{Catalog, CatalogBuilder, ColumnMeta, TableMeta};
 use rds_sql::{CatalogTable, SqlDialect};
 
 fn codes(diags: &[SqlDiag]) -> Vec<&'static str> {
@@ -194,4 +195,58 @@ fn level_hint_keeps_lexical_errors_and_downgrades_semantic_ones() {
         semantic.iter().all(|d| d.level_hint() == DiagLevel::Warning),
         "目录可能被截断，语义类降一档：{semantic:?}"
     );
+}
+
+/// 目录快照（走 `CatalogBuilder`，与端口装目录同一条路径）
+fn catalog_of(tables: &[(&str, &[&str])]) -> Catalog {
+    let mut builder = CatalogBuilder::new();
+    for (name, columns) in tables {
+        let table = TableMeta::new(None, *name);
+        for column in columns.iter() {
+            builder.push_column(&table, ColumnMeta::new(*column, "text"));
+        }
+        builder.push_table(table);
+    }
+    builder.finish()
+}
+
+#[test]
+fn diagnose_catalog_without_catalog_runs_only_the_lexical_layer() {
+    // 未绑连接 / 目录未载：不该冒出「未知表」这类断言（那是没有目录时的假阳性）
+    let diags = diagnose_catalog("select * from public.orders;\nselect (1;\n", Some("postgres"), None, true);
+    assert_eq!(codes(&diags), vec!["unbalanced-paren"], "只留词法层，实际 {diags:?}");
+}
+
+#[test]
+fn diagnose_catalog_reads_the_owned_snapshot_and_reports_unknown_tables() {
+    let catalog = catalog_of(&[("public.users", &["id", "name"])]);
+    // 已知表 + 已知列：无诊断
+    let ok = diagnose_catalog(
+        "select id from public.users;\n",
+        Some("postgres"),
+        Some(&catalog),
+        true,
+    );
+    assert!(ok.is_empty(), "目录能解析的查询不该有诊断，实际 {ok:?}");
+    // 未知表：报 unknown_table（借用容器活到调用之后没问题）
+    let missing = diagnose_catalog(
+        "select * from public.orders;\n",
+        Some("postgres"),
+        Some(&catalog),
+        true,
+    );
+    assert_eq!(codes(&missing), vec!["unknown_table"], "实际 {missing:?}");
+}
+
+#[test]
+fn diagnose_catalog_falls_back_to_ansi_for_an_unknown_driver() {
+    let catalog = catalog_of(&[("public.users", &["id"])]);
+    // 认不出的驱动名不猜方言：按 Ansi 解析，照样能报未知表，且不 panic
+    let missing = diagnose_catalog(
+        "select * from public.orders;\n",
+        Some("not-a-driver"),
+        Some(&catalog),
+        true,
+    );
+    assert_eq!(codes(&missing), vec!["unknown_table"], "实际 {missing:?}");
 }

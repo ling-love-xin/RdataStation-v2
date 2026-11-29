@@ -615,6 +615,9 @@ mod tests {
         fn take_exec_receipts(&self) -> Vec<DocKey> {
             Vec::new()
         }
+
+        /// 假网关不产诊断：本用例只看草稿清单，泵喊一声即返回
+        fn refresh_diagnostics(&self, _cx: &mut App) {}
     }
 
     fn face(key: &str, untitled: bool) -> DocumentFace {

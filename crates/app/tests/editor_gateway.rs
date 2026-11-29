@@ -1738,4 +1738,213 @@ fn success_receipts_are_deduped_within_a_tick_and_taken_once(cx: &mut TestAppCon
     );
 }
 
+// ---------- 诊断链路（M7 F-6c） ----------
+
+/// 有目录的元数据口：`tables()` 的调用次数用来验「同一连接只载一次目录」
+struct CatalogMetadata {
+    tables: Vec<TableInfo>,
+    columns: Vec<ColumnInfo>,
+    loads: Arc<Mutex<usize>>,
+}
+
+impl CatalogMetadata {
+    /// 目录里只有 `public.users(id, name)`——别的表都是"未知表"
+    fn users_only(loads: Arc<Mutex<usize>>) -> Self {
+        Self {
+            tables: vec![TableInfo::new(Some("public".to_string()), "users")],
+            columns: vec![
+                ColumnInfo {
+                    name: "id".to_string(),
+                    type_name: "bigint".to_string(),
+                    nullable: false,
+                    primary_key: true,
+                },
+                ColumnInfo {
+                    name: "name".to_string(),
+                    type_name: "text".to_string(),
+                    nullable: true,
+                    primary_key: false,
+                },
+            ],
+            loads,
+        }
+    }
+}
+
+impl MetadataPort for CatalogMetadata {
+    fn tables(&self, _conn: &str, _schema: Option<&str>) -> Vec<TableInfo> {
+        if let Ok(mut count) = self.loads.lock() {
+            *count += 1;
+        }
+        self.tables.clone()
+    }
+    fn columns(&self, _conn: &str, _table: &TableInfo) -> Vec<ColumnInfo> {
+        self.columns.clone()
+    }
+}
+
+/// 建窗口并装接缝实现 + 诊断端口（元数据口由调用方持有，才能断言目录载了几次）
+fn boot_with_diagnostics(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+    file: Arc<FakeFile>,
+    metadata: Arc<dyn MetadataPort>,
+) -> (
+    Rc<AppEditorGateway>,
+    &mut gpui_kit::VisualTestContext,
+) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let connection: Arc<dyn ConnectionPort> = Arc::new(Connected);
+        let file_port: Arc<dyn FilePort> = file;
+        let ports: Ports = Builder::new()
+            .connection(Arc::clone(&connection))
+            .metadata(Arc::clone(&metadata))
+            .file(file_port)
+            .env(Arc::new(EmptyEnv))
+            .kernel(Arc::new(EmptyKernel))
+            .history(Arc::new(EmptyHistory))
+            .project(Arc::new(WritableProject))
+            .build()
+            .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+        let gateway =
+            AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), None);
+        // 诊断端口与适配器共用同一份 `Arc`：两处读的必须是同一套连接与元数据
+        gateway.attach_diagnostics(connection, metadata);
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
+}
+
+/// 活动 SQL 文档的诊断要落到面板上（状态栏摘要可见），且目录只载一次
+#[gpui_kit::test]
+fn a_sql_document_gets_diagnostics_from_the_catalog(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let loads = Arc::new(Mutex::new(0usize));
+    let metadata: Arc<dyn MetadataPort> = Arc::new(CatalogMetadata::users_only(Arc::clone(&loads)));
+    let file = Arc::new(FakeFile::new(&[(
+        "D:/proj/a.sql",
+        "select * from public.orders;\n",
+    )]));
+    let (gateway, cx) = boot_with_diagnostics(cx, exec, file, metadata);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .expect("打开 SQL")
+            .key
+    });
+    cx.update(|_, cx| gateway.pump_diagnostics(cx));
+
+    let summary = cx.update(|_, cx| {
+        gateway
+            .view_of(&key)
+            .expect("已开文档必须有视图")
+            .read(cx)
+            .diagnostic_summary(cx)
+    });
+    assert_eq!(summary.warnings, 1, "目录里没有 public.orders → 一条语义 Warning：{summary:?}");
+    assert_eq!(summary.errors, 0, "词法层没坏，不该有红色错：{summary:?}");
+    assert_eq!(
+        *loads.lock().expect("锁可用"),
+        1,
+        "目录一连接只载一次（诊断不该每拍重建 3000 张表）"
+    );
+}
+
+/// 非 SQL 预设不产 SQL 诊断：哪怕内容是坏 SQL，也不该在文本文件上画波浪线
+#[gpui_kit::test]
+fn a_text_document_gets_no_sql_diagnostics_even_with_broken_sql_inside(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let loads = Arc::new(Mutex::new(0usize));
+    let metadata: Arc<dyn MetadataPort> = Arc::new(CatalogMetadata::users_only(loads));
+    let file = Arc::new(FakeFile::new(&[("D:/proj/notes.md", "select (1;\n")]));
+    let (gateway, cx) = boot_with_diagnostics(cx, exec, file, metadata);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/notes.md"), false, Some("c1"), window, cx)
+            .expect("打开笔记")
+            .key
+    });
+    let face = gateway
+        .documents()
+        .into_iter()
+        .find(|face| face.key == key)
+        .expect("笔记必须在清单里");
+    assert_eq!(face.preset, DocPreset::Text, "前置条件：这一份是文本预设");
+
+    cx.update(|_, cx| gateway.pump_diagnostics(cx));
+    let summary = cx.update(|_, cx| {
+        gateway
+            .view_of(&key)
+            .expect("已开文档必须有视图")
+            .read(cx)
+            .diagnostic_summary(cx)
+    });
+    assert_eq!(
+        (summary.errors, summary.warnings),
+        (0, 0),
+        "非 SQL 预设不跑 SQL 诊断（口径：只有 SQL 模式对齐 DBeaver）"
+    );
+}
+
+/// 文本没变时第二拍不推送：状态栏不该每秒抖一下（也证明目录不重复载）
+#[gpui_kit::test]
+fn the_second_tick_skips_an_unchanged_document(cx: &mut TestAppContext) {
+    use workbench::editor_seam::{EditorSignal, EditorSignalSeat};
+
+    let exec = Arc::new(FakeExec::default());
+    let loads = Arc::new(Mutex::new(0usize));
+    let metadata: Arc<dyn MetadataPort> = Arc::new(CatalogMetadata::users_only(Arc::clone(&loads)));
+    let file = Arc::new(FakeFile::new(&[(
+        "D:/proj/a.sql",
+        "select * from public.orders;\n",
+    )]));
+    let (gateway, cx) = boot_with_diagnostics(cx, exec, file, metadata);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .expect("打开 SQL")
+            .key
+    });
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+    let seen: Rc<RefCell<Vec<EditorSignal>>> = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(
+            &seat,
+            move |_seat: gpui_kit::Entity<EditorSignalSeat>,
+                  event: &EditorSignal,
+                  _cx: &mut gpui_kit::App| {
+                log.borrow_mut().push(event.clone());
+            },
+        )
+    });
+
+    cx.update(|_, cx| gateway.pump_diagnostics(cx));
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().len(), 1, "第一拍要推一次（诊断已算出来）");
+
+    cx.update(|_, cx| gateway.pump_diagnostics(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        seen.borrow().len(),
+        1,
+        "文本与目录代际都没变 → 第二拍不推送（否则状态栏每秒抖一下）"
+    );
+    assert_eq!(
+        *loads.lock().expect("锁可用"),
+        1,
+        "目录也只载一次：第二拍走缓存"
+    );
+}
+
+
 
