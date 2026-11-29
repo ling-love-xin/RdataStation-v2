@@ -126,6 +126,31 @@ fn secret_err_to_api(err: SecretStoreError) -> HostApiError {
     }
 }
 
+/// 通知的体积上限（字符数）。标题会进审计日志，正文进渲染面，按钮进交互面。
+pub const MAX_NOTIFY_TITLE_CHARS: usize = 120;
+pub const MAX_NOTIFY_BODY_CHARS: usize = 2000;
+pub const MAX_NOTIFY_ACTIONS: usize = 4;
+pub const MAX_NOTIFY_ACTION_LABEL_CHARS: usize = 40;
+
+/// 通知参数过窗：标题/正文按字符截断，按钮超过上限的**尾部丢弃**（保留前几个，
+/// 顺序不变——插件通常把主操作写在前面）。
+fn cap_notify_params(params: &NotifyParams) -> NotifyParams {
+    let mut out = params.clone();
+    out.title = cap_chars(&params.title, MAX_NOTIFY_TITLE_CHARS).into_text();
+    out.body = cap_chars(&params.body, MAX_NOTIFY_BODY_CHARS).into_text();
+    out.actions = params
+        .actions
+        .iter()
+        .take(MAX_NOTIFY_ACTIONS)
+        .map(|a| crate::sidecar::host::NotifyAction {
+            id: cap_chars(&a.id, MAX_NOTIFY_ACTION_LABEL_CHARS).into_text(),
+            label: cap_chars(&a.label, MAX_NOTIFY_ACTION_LABEL_CHARS).into_text(),
+            primary: a.primary,
+        })
+        .collect();
+    out
+}
+
 impl HostApiProvider for DefaultHostProvider {
     /// 让插件**申请**一条凭据：值由设施的 UI 面收，引用由设施的保险箱算，
     /// 这里只保证「没设施就如实 Unsupported」并留一条不含值的审计。
@@ -159,19 +184,26 @@ impl HostApiProvider for DefaultHostProvider {
 
     /// 让插件**弹一条通知**：渲染与点击回传归设施；这里只做「没设施就如实
     /// Unsupported」+ 一条审计（插件 / 级别 / 标题 / 按钮数，**不记正文**）。
+    ///
+    /// 标题/正文/按钮都过窗截断：`title` 会进审计日志（一条超长标题等于让插件
+    /// 往 `app_logs` 里写大段文本，绕过 `host.log` 的体积约束），正文进渲染面
+    /// （一整屏的通知既盖住工作区也点不到关闭按钮）。按钮超量则尾部丢弃——
+    /// 插件声称有 20 个动作时，用户实际也只能点有限几个。
     fn notify(&mut self, params: &NotifyParams) -> Result<NotifyResult, HostApiError> {
         let Some(notifier) = self.notifier.as_ref() else {
             return Err(HostApiError::Unsupported {
                 method: HOST_NOTIFY.to_string(),
             });
         };
-        let result = notifier.notify(params)?;
+        let capped = cap_notify_params(params);
+        let result = notifier.notify(&capped)?;
         tracing::info!(
             target: "plugin_notify",
             plugin = %self.plugin_id,
-            level = ?params.level,
-            title = %params.title,
-            actions = params.actions.len(),
+            level = ?capped.level,
+            title = %capped.title,
+            actions = capped.actions.len(),
+            actions_dropped = params.actions.len().saturating_sub(capped.actions.len()),
             clicked = result.clicked.as_deref().unwrap_or(""),
             "插件弹通知（host.notify）"
         );
@@ -328,6 +360,10 @@ impl CappedText {
     }
     pub fn is_truncated(&self) -> bool {
         self.truncated
+    }
+    /// 取走文本（构造 `NotifyParams` 这类按值字段时用）。
+    pub fn into_text(self) -> String {
+        self.text
     }
 }
 
@@ -879,6 +915,46 @@ mod tests {
     }
 
     // ---- host.notify ----
+
+    #[test]
+    fn notify_params_are_windowed_before_they_reach_the_ui_or_the_log() {
+        let params = NotifyParams {
+            level: crate::sidecar::host::NotifyLevel::Error,
+            title: "标".repeat(MAX_NOTIFY_TITLE_CHARS + 50),
+            body: "文".repeat(MAX_NOTIFY_BODY_CHARS + 500),
+            duration_ms: None,
+            actions: (0..MAX_NOTIFY_ACTIONS + 3)
+                .map(|i| crate::sidecar::host::NotifyAction {
+                    id: format!("act-{i}"),
+                    label: "按钮".repeat(30),
+                    primary: i == 0,
+                })
+                .collect(),
+        };
+        let capped = cap_notify_params(&params);
+
+        assert_eq!(capped.title.chars().count(), MAX_NOTIFY_TITLE_CHARS + TRUNCATION_MARK.chars().count());
+        assert!(capped.title.ends_with(TRUNCATION_MARK));
+        assert_eq!(
+            capped.body.chars().count(),
+            MAX_NOTIFY_BODY_CHARS + TRUNCATION_MARK.chars().count()
+        );
+        // 按钮超量：保留前 MAX_NOTIFY_ACTIONS 个（顺序不变），尾部丢弃
+        assert_eq!(capped.actions.len(), MAX_NOTIFY_ACTIONS);
+        assert_eq!(capped.actions[0].id, "act-0");
+        assert!(capped.actions[0].primary);
+        assert_eq!(
+            capped.actions[0].label.chars().count(),
+            MAX_NOTIFY_ACTION_LABEL_CHARS + TRUNCATION_MARK.chars().count()
+        );
+
+        // 短参数不改一字（避免"所有通知都带截断标记"）
+        let short = notify_params();
+        let out = cap_notify_params(&short);
+        assert_eq!(out.title, short.title);
+        assert_eq!(out.body, short.body);
+        assert_eq!(out.actions.len(), 1);
+    }
 
     fn notify_params() -> NotifyParams {
         NotifyParams {
