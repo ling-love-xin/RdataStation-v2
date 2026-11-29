@@ -323,6 +323,19 @@ pub enum TunnelAuditEvent {
         port: u16,
         session: Option<String>,
     },
+    /// 建了一条**代理**隧道（HTTP CONNECT / SOCKS5）。
+    ///
+    /// 代理这条腿没有会话共享（每次建连一条本地转发），所以只有"建"没有"复用/释放"；
+    /// 但它必须留痕：代理一旦被配上，"数据从哪里出去"就变了，排障时要能看出
+    /// "这个连接当时是不是走了代理、代理是哪台、用没用认证"。口令本身永不进审计，
+    /// 只记"有没有认证"。
+    ProxyTunnelCreated {
+        proxy: String,
+        target: String,
+        port: u16,
+        socks: bool,
+        has_auth: bool,
+    },
     /// 空闲回收摘掉池条目（已有连接不受影响）。
     Reaped { forwards: usize, sessions: usize },
 }
@@ -336,6 +349,7 @@ impl TunnelAuditEvent {
             Self::ForwardCreated { .. } => "forward.created",
             Self::ForwardReused { .. } => "forward.reused",
             Self::ForwardReleased { .. } => "forward.released",
+            Self::ProxyTunnelCreated { .. } => "proxy.created",
             Self::Reaped { .. } => "pool.reaped",
         }
     }
@@ -376,6 +390,16 @@ impl TunnelAuditEvent {
                 Some(session) => format!("label={label} session={session} port={port}"),
                 None => format!("label={label} port={port}"),
             },
+            Self::ProxyTunnelCreated {
+                proxy,
+                target,
+                port,
+                socks,
+                has_auth,
+            } => format!(
+                "proxy={proxy} target={target} port={port} socks={socks} auth={}",
+                if *has_auth { "yes" } else { "no" }
+            ),
             Self::Reaped { forwards, sessions } => {
                 format!("forwards={forwards} sessions={sessions}")
             }
@@ -1048,6 +1072,29 @@ async fn create_ssh_tunnel_port(
     Ok((guard, Some(session)))
 }
 
+/// 代理隧道的审计事件：只记端点与"有没有认证"，**口令/用户名一律不出现在串里**。
+///
+/// 抽成纯函数是为了让这条映射能被单测锁住：审计串一旦把口令带进去，
+/// 就是一条永久留在 `app_logs` 里的泄露。
+fn proxy_tunnel_event(
+    proxy_config: &ProxyConfig,
+    target_host: &str,
+    target_port: u16,
+    local_port: u16,
+    is_socks: bool,
+) -> TunnelAuditEvent {
+    TunnelAuditEvent::ProxyTunnelCreated {
+        proxy: format!("{}:{}", proxy_config.host, proxy_config.port),
+        target: format!("{target_host}:{target_port}"),
+        port: local_port,
+        socks: is_socks,
+        has_auth: proxy_config
+            .auth
+            .as_ref()
+            .is_some_and(|a| !a.username.trim().is_empty()),
+    }
+}
+
 /// 创建代理隧道端口转发，返回隧道生命周期守卫。
 ///
 /// 建立本地端口转发：绑定本地端口 → accept 循环 → 每个连接的桥接通过代理到目标。
@@ -1082,6 +1129,8 @@ async fn create_proxy_tunnel_port(
         .port();
 
     let pc = proxy_config.clone();
+    // 代理这条腿也要留痕（审计里此前只有 SSH 侧）：口令不进审计，只记"有没有认证"
+    proxy_tunnel_event(proxy_config, target_host, target_port, local_port, is_socks).emit();
     let effective_pc = if let Some((ref host, port)) = connect_override {
         let mut modified = pc.clone();
         modified.host = host.clone();
@@ -1660,6 +1709,41 @@ mod tests {
         assert_eq!(lease.ref_count(), 1);
     }
 
+    /// 代理隧道审计：端点与"有没有认证"如实记，口令与用户名**一个字都不进串**。
+    #[test]
+    fn proxy_tunnel_audit_never_carries_credentials() {
+        let mut pc = ProxyConfig {
+            host: "proxy.example.com".into(),
+            port: 1080,
+            auth: Some(crate::config::ProxyAuth {
+                username: "svc".into(),
+                password: "s3cr3t!".into(),
+            }),
+            no_proxy: Vec::new(),
+            timeout_secs: 10,
+        };
+        let ev = proxy_tunnel_event(&pc, "db.example.com", 5432, 50125, true);
+        let text = ev.describe();
+        assert_eq!(ev.name(), "proxy.created");
+        assert_eq!(
+            text,
+            "proxy=proxy.example.com:1080 target=db.example.com:5432 port=50125 socks=true auth=yes"
+        );
+        assert!(!text.contains("s3cr3t"), "口令不许进审计：{text}");
+        assert!(!text.contains("svc"), "用户名也不进：{text}");
+
+        // 有 auth 但用户名空白 = 没认证（不能因为"字段存在"就记 auth=yes）
+        pc.auth = Some(crate::config::ProxyAuth {
+            username: "   ".into(),
+            password: String::new(),
+        });
+        let ev = proxy_tunnel_event(&pc, "db.example.com", 5432, 50126, false);
+        assert_eq!(
+            ev.describe(),
+            "proxy=proxy.example.com:1080 target=db.example.com:5432 port=50126 socks=false auth=no"
+        );
+    }
+
     /// S6：审计事件名唯一、描述串键序稳定 —— 日志消费方按这两条解析。
     #[test]
     fn tunnel_audit_events_have_stable_shape() {
@@ -1709,6 +1793,18 @@ mod tests {
                 },
                 "forward.released",
                 "label=ssh port=50124".to_string(),
+            ),
+            (
+                TunnelAuditEvent::ProxyTunnelCreated {
+                    proxy: "proxy.example.com:8080".into(),
+                    target: "db.example.com:5432".into(),
+                    port: 50125,
+                    socks: false,
+                    has_auth: true,
+                },
+                "proxy.created",
+                "proxy=proxy.example.com:8080 target=db.example.com:5432 port=50125 socks=false auth=yes"
+                    .to_string(),
             ),
             (
                 TunnelAuditEvent::Reaped {
