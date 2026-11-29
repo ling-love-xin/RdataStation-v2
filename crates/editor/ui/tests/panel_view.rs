@@ -9,13 +9,16 @@
 //! 每套多一个 `mod` 声明；按命令族拆反而会切断"同一视图上先改后验"的连续性。
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
+use editor_model::channel::ExecChannel;
 use editor_model::command::{Place, SpecView};
 use editor_model::ids::DocumentId;
-use editor_model::lang::registry::SQL_PROFILE;
+use editor_model::lang::registry::{SQL, SQL_PROFILE};
+use editor_model::recovery::SavedDoc;
 use editor_model::session::BackendKind;
-use editor_model::spec::Shape;
+use editor_model::spec::{DocSpec, Shape};
 use gpui_kit::{App, TestAppContext, Window};
 use rds_editor_ui::body::Refusal;
 use rds_editor_ui::chrome::status_bar::Slot;
@@ -37,6 +40,87 @@ fn sql_panel(read_only: bool, dirty: bool) -> EditorPanel {
 fn draw(cx: &mut gpui_kit::VisualTestContext) {
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
+    });
+}
+
+/// 会话恢复（N5-4a）：文本 / 光标 / 选区三项按快照落回，次序是「光标先、选区后」。
+#[gpui_kit::test]
+fn a_snapshot_restores_text_caret_and_selection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
+    });
+
+    let snapshot = SavedDoc {
+        key: "d:/proj/a.sql".into(),
+        path: Some(PathBuf::from("d:/proj/a.sql")),
+        spec: DocSpec::single(SQL),
+        channel: ExecChannel::Source,
+        connection: None,
+        // 光标 9 = 第二行行首（"\n" 在索引 8）；选区 0..7 选第一行的词
+        content: "select 1\nselect 2".into(),
+        cursor: 9,
+        selection: Some((0, 7)),
+        schema: None,
+        tab_size: None,
+        hard_tabs: None,
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.text(cx), "select 1\nselect 2", "正文必须是会话内容");
+        let selection = view.body().read(cx).state().read(cx).selected_range();
+        assert_eq!(selection, 0..7, "选区必须是快照里的字节区间");
+        // 内核是**单光标**语义：有选区时光标落在选区末端（`set_selected_range` 的 end），
+        // 快照里那个独立 cursor 只在"无选区"时才决定落点——与旧 `restore_session` 同一次序。
+        assert_eq!(
+            view.cursor_position(cx),
+            (0, 7),
+            "有选区时光标跟选区末端走"
+        );
+    });
+}
+
+/// 无选区时光标必须真落到快照那一处（这一条才验证 `reveal` 的字节→行列换算）
+#[gpui_kit::test]
+fn a_snapshot_without_a_selection_puts_the_caret_where_it_was(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
+    });
+
+    let snapshot = SavedDoc {
+        key: "d:/proj/a.sql".into(),
+        path: Some(PathBuf::from("d:/proj/a.sql")),
+        spec: DocSpec::single(SQL),
+        channel: ExecChannel::Source,
+        connection: None,
+        content: "select 1\nselect 2".into(),
+        cursor: 9,
+        selection: None,
+        schema: None,
+        tab_size: None,
+        hard_tabs: None,
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
+    });
+    draw(&mut cx);
+    // 首帧前没有布局，`reveal` 把落点排到下一帧；再出一帧才算落定
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).cursor_position(cx),
+            (1, 0),
+            "光标 9 必须落成第 2 行行首（0 起）"
+        );
+        let selection = view.read(cx).body().read(cx).state().read(cx).selected_range();
+        assert!(selection.is_empty(), "没选区的快照不该恢复出选区");
     });
 }
 

@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
 use editor_model::lang::LangProfile;
+use editor_model::recovery::SavedDoc;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -201,6 +202,38 @@ impl EditorView {
     pub fn cursor_position(&self, cx: &App) -> (usize, usize) {
         let position = self.body.read(cx).cursor_position(cx);
         (position.line as usize, position.character as usize)
+    }
+
+    /// 把一份会话快照落回视图（"关掉进程再打开，这份文档该以什么样子回来"的落地口）
+    ///
+    /// 次序照旧 `restore_session`：**先文本、再光标、最后选区**——内核
+    /// `set_cursor_position` 会清掉选区，先设选区等于白设。
+    ///
+    /// 只应用视图**有承载位**的三项（文本 / 光标 / 选区）。快照里还有四项没有承载位，
+    /// 这里不假装应用：通道（源库/加速/联邦，`editor_ui` 里零引用）、schema 绑定、缩进
+    /// 宽度与制表符（`model::indent::IndentStyle` 有定义、ui 未持有）、工具栏布局。
+    /// 缺口记在台账，切换装配点前必须由使用方知道这一点。
+    ///
+    /// 偏移一律经 [`SavedDoc::fitted`] 钩到**本次写入的文本**长度上：会话内容可能被外部改短，
+    /// 不钳会让内核收到越界位置。
+    pub fn restore(
+        &mut self,
+        snapshot: &SavedDoc,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_text(snapshot.content.clone(), window, cx);
+        let text = snapshot.content.as_str();
+        let fitted = snapshot.fitted(text.len());
+
+        let caret = editor_model::text::LineIndex::new(text).offset_to_line_col(text, fitted.cursor);
+        self.reveal(caret.line as usize, caret.col as usize, window, cx);
+
+        if let Some((start, end)) = fitted.selection {
+            self.body
+                .update(cx, |body, body_cx| body.select_range(start, end, body_cx));
+        }
+        cx.notify();
     }
 
     /// 已注入的命令出口（宿主可取出复用；未注入为 `None`）

@@ -180,6 +180,17 @@ impl EditorBody {
         cx.notify();
     }
 
+    /// 直接设定选区（会话恢复用）：**字节区间**，两端由内核钳制
+    ///
+    /// 与 [`EditorBody::reveal`] 的分工：`reveal` 落光标并滚动，本方法只改选区。恢复时先落
+    /// 光标再落选区（内核 `set_cursor_position` 会清掉选区，顺序反了选区就没了——旧
+    /// `restore_session` 也是这个次序）。
+    pub fn select_range(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, inner| state.set_selected_range(start..end, inner));
+        cx.notify();
+    }
+
     /// 是否只读（`Render` 每帧按它设内核，测试也据此断言）
     pub fn read_only(&self) -> bool {
         self.read_only
