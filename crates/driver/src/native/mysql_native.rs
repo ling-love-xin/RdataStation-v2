@@ -1197,16 +1197,20 @@ impl Database for MySqlNativeDatabase {
     /// 驱动同样恒为空。
     async fn list_constraints(
         &self,
-        _catalog: &str,
+        catalog: &str,
         schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
+        // MySQL 无 schema 层：`schema` 缺省时就是 catalog（database）。此前用
+        // `unwrap_or_default()`，调用方传 `Some("")` 或 `None` 都得到空串 →
+        // `TABLE_SCHEMA = ''` 静默 0 行（属性面板「约束 (0)」，真机已复现）。
+        let schema = schema.filter(|s| !s.is_empty()).unwrap_or(catalog);
         let sql = MY_LIST_CONSTRAINTS_SQL;
         let result = self
             .query_with_params(
                 sql,
                 vec![
-                    Value::Text(schema.unwrap_or_default().to_string()),
+                    Value::Text(schema.to_string()),
                     Value::Text(table.to_string()),
                 ],
             )
@@ -1657,7 +1661,11 @@ impl MetadataBrowser for MySqlNativeDatabase {
         schema: &str,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
-        self.list_indexes(catalog, Some(schema), table).await
+        // MySQL 没有 schema 层，`MetadataBrowser` 的 `schema` 参数在这里没有意义：
+        // 唯一真相是 `catalog`（database）。此前传 `Some(schema)`，属性面板给的
+        // `schema=""` → `TABLE_SCHEMA=''` → 「索引 (0)」（真机已复现，见
+        // `crates/database/tests/mysql_property_panel.rs`）。
+        self.list_indexes(catalog, None, table).await
     }
 
     async fn get_constraints(
@@ -1666,7 +1674,8 @@ impl MetadataBrowser for MySqlNativeDatabase {
         schema: &str,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
-        self.list_constraints(catalog, Some(schema), table).await
+        let _ = schema;
+        self.list_constraints(catalog, None, table).await
     }
 }
 

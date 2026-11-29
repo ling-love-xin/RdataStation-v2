@@ -12,6 +12,7 @@ use property::{
 pub fn register_all(registry: &mut ProviderRegistry) {
     registry.register(Box::new(MysqlConnectionProvider));
     registry.register(Box::new(MysqlTableProvider));
+    registry.register(Box::new(MysqlViewProvider));
 }
 
 /// MySQL 连接属性源。
@@ -116,5 +117,63 @@ impl PropertyProvider for MysqlTableProvider {
         _v: &str,
     ) -> Result<String, String> {
         Err("MySQL 表属性编辑待扩展".to_string())
+    }
+}
+
+/// MySQL 视图属性源（视图无索引/约束，分区为 列 / DDL / 数据）。
+///
+/// 此前 `register_all` 只注册了连接与表两个 provider，视图落进「通用」兜底分区
+/// （真机实测 `sections = ["通用"]`，见 `crates/database/tests/mysql_property_panel.rs`）——
+/// 而 `SHOW CREATE TABLE` 对视图同样给 `CREATE … VIEW`，DDL 分区本该是源版。
+pub struct MysqlViewProvider;
+
+impl PropertyProvider for MysqlViewProvider {
+    fn db_type(&self) -> &'static str {
+        "mysql"
+    }
+    fn kind(&self) -> PropertyKind {
+        PropertyKind::View
+    }
+
+    fn property_defs(&self, input: &ProviderInput) -> Vec<PropertyRow> {
+        vec![
+            row("名称", &input.target.name),
+            row("类型", "视图"),
+            row("限定名", super::qualified_name(input.target)),
+            row("归属域", &input.target.source),
+            row("列数", &input.stats.column_count.to_string()),
+        ]
+    }
+
+    fn overview(&self, input: &ProviderInput) -> ObjectOverview {
+        ObjectOverview {
+            title: input.target.name.clone(),
+            subtitle: "视图".to_string(),
+            status: OverviewStatus::Connected,
+            status_text: "已加载".to_string(),
+            cards: stats_cards(input),
+            kv: vec![
+                ("作用域".to_string(), input.target.source.clone()),
+                ("限定名".to_string(), super::qualified_name(input.target)),
+            ],
+            note: "MySQL 视图定义走 `SHOW CREATE TABLE`（对视图同样有效）。".to_string(),
+            meta: vec![
+                ("驱动".to_string(), "MySQL".to_string()),
+                ("作用域".to_string(), input.target.source.clone()),
+            ],
+        }
+    }
+
+    fn categories(&self, _input: &ProviderInput) -> Vec<PropertySection> {
+        super::view_categories(&super::DriverCapabilities::mysql())
+    }
+
+    fn apply_edit_sql(
+        &self,
+        _input: &ProviderInput,
+        _id: &str,
+        _v: &str,
+    ) -> Result<String, String> {
+        Err("MySQL 视图属性编辑待扩展".to_string())
     }
 }
