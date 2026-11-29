@@ -108,10 +108,12 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 |---|---|---|
 | M6a-N1 ✅ | **面板书签就地接线**：`EditorView::handle` 的 `Route::Panel` 从"一律 `Unwired`"改为三条真行为——`nav.toggle-bookmark`（光标行 → `PanelState::toggle_bookmark`）/ `nav.next-bookmark` / `nav.prev-bookmark`（循环取下一个 / 上一个 → `reveal(line, 0)`）；`nav.bookmark-note` 明细弹窗挂载点在宿主层，仍 `Unwired`；行号口径 0 起（与 `cursor_position` / `reveal` 一致） | ui 168 passed / 15 套（panel_view 12 = 原 10 + 2）；app 207 passed / 19 套不回归；门禁 8/8（166 文件）；**反证两条**：摘跳转 → 导航用例红；摘落状态 → 切换用例 + `panel_landing_*` 双红（`5891228b`） |
 | M6a-N2 ✅ | **书签 gutter 渲染**（不走 `body/decorations.rs` 的 `Layer` 五层——那是**文本装饰**层序；书签是内核 `GutterDecorationCollection` 的一等公民）：`EditorBody::new` 建集合并在 `EditorState` 上预留 3px 条带（`gpui_kit` 的 `Editor` 组件不透传宽度），`set_bookmarks` 把 0 起行号经 `RopeExt::line_start_offset` 翻成**行首空区间**（`KEEPS_EMPTY`，行边界记号），`EditorView::sync_bookmarks` 在 `nav.toggle-bookmark` 落状态后整批重画、颜色取 `Theme.colors.accent` | ui 169 passed / 15 套（panel_view 13 = 原 12 + 1，断言单点 / 多点升序 / 撤销三态 + 文本与脏标不动）；app 207 passed / 19 套不回归；门禁 8/8（166 文件）；**反证三条**：不写集合 → 新用例红；toggle 不同步 → 新用例红；删条带宽度 → **全绿**（宽度预留无断言覆盖，`extras` 为 `pub(crate)` 无读口，记入台账偏离）（`fdef4044`） |
-| M6a-N3 ⏳ | **`nav.bookmark-note` 接线**：`dialogs/bookmark_note.rs` 已备，缺挂载点（弹窗要 root / window 层） | 打说明落到 `label`，且与 `model::meta` 的 1 起行号换算正确 |
-| M6a-N4 ⏳ | **动作类型 + 键位搬迁**（= §E 的完整版）：`editor_ui::commands` 新建动作类型，处理器闭包化挂 `CommandSink`，`app/editor_keys.rs` 脱旧 crate；前置是 host 侧 13 条 `editor` context 命令与新栈行为一条对齐 | `git grep -c 'editor::' crates/app/src` → 0；键位按下真触达新栈（不是"绑了没人接"） |
+| M6a-N3 ✅ | **`nav.bookmark-note` 就地开窗**（三级职责）：模型复用 `dialogs::bookmark_note::Note`（`MAX_CHARS=120` / `apply() -> Option<String>`：无改动或超长不交付）；视图态 `PanelState` 加 `notes: BTreeMap<usize, String>` + `set_bookmark_note`（非空说明**顺带打书签**、空串/`None` 只清说明**不摘书签**，0 起）；视图 `EditorView::open_bookmark_note_dialog` 在**开窗前**建 `InputState`（builder 每帧重跑不能在里 `cx.new`），`apply_bookmark_note` 是提交唯一入口并自己 `sync_bookmarks`（状态是权威、记号是投影） | **挂载点判据改写**：原写"弹窗要 root / window 层"，实测 `window.open_dialog` 即可（须 `gpui_kit::component::init` 装窗口插件层，测试里窗口用 `Root::new` 包一层）；ui 171 passed / 17 套（panel_view 15 = 原 13 + 2）；app 207 / 19 套不回归；门禁 8/8（166 文件）；**反证三条**：摘 `bookmarks.insert` → "写说明即落书签"红；摘开窗调用 → "真开在窗口对话框层"红；不同步 gutter → `gutter_marks` 得 `[]`（`52f7abae`） |
+| M6a-N4 ✅（文档动作层） | **动作类型 + 键位触达**：新建 `crates/editor/ui/src/commands.rs`（`doc_action!` 宏 → `actions!(editor_ui, …)` + `impl X { const TAG }`，17 条 = `HANDLED` 去掉 `result.export`），`EditorView::render` 串 17 条 `on_action` → 一律 `handle(TAG)`；`ALL` ↔ `HANDLED` 双向闭合 + 动作名必须带 `editor_ui::` 前缀（与旧 `editor::*` 不撞名） | ui 174 passed / 17 套（panel_view 16 = +1 真按键、edit_commands 9 = +2 表闭合）；app 207 / 19 套不回归；门禁 8/8（167 文件）；**反证三条**：摘 `ToggleBookmark` 的 `on_action` → 按键用例红；tag 错钉 → 闭合断言红；命名空间改回 `editor` → 前缀断言红。**本行刻意不含"`app/editor_keys.rs` 脱旧 crate"**：旧 `EditorHostPanel` 仍上屏，改绑会让 `Ctrl+S` 等立即失效，该判据（`grep 'editor::' crates/app/src` → 0）顺延到用户入口切换刀（N5）（`45d52be6`） |
 
 N 支线的共同约束：**不切用户入口、不动结果集**；每条都能在 `crates/editor/ui` 内自证（不需要 workbench 改动）。
+N1–N4 已全落，下一刀是 **N5 = 用户入口切换**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + 结果集两套 context 的动作归属核算），
+即 §E 判据里 `git grep -c 'editor::' crates/app/src` → 0 的时机，也是 M6b 删旧 crate 的前置。
 
 ## 1. 引用盘点（实测计数）
 
@@ -298,4 +300,5 @@ M6b 只是删死代码。
    结果集行操作五刀由此收口；4b-2b-2 剩 18 条（分段取数按用户 2026-11-29 指令最后做）。
    **另：用户同日追加「先不处理结果集细节（数据库核心设计调整还会改结果集模块）」——结果域 18 条整体暂缓，
    当前工作重心移到 `M6a-N` 支线（非结果集，见 §0 末小节），已落 N1 面板书签就地接线（`5891228b`）、
-   N2 书签 gutter 渲染（`fdef4044`）。**
+   N2 书签 gutter 渲染（`fdef4044`）、N3 书签说明弹窗就地开窗（`52f7abae`）、N4 文档动作类型 + 键位触达新栈。
+   N 支线四条收口，之后才是 N5 用户入口切换（见 §0 末小节末行）。**
