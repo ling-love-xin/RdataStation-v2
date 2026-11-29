@@ -514,17 +514,26 @@ pub trait Database: Send + Sync {
     /// 新建连接=每次新 prepared 无红字，探针每次新建 10-82ms 全快）。批量方法 = 一条
     /// 新连接 + 每类对象各执行一次不同 SQL（无重复 prepared），展开结束连接即弃。
     ///
-    /// 默认实现逐类别调用（无连接数优化，安全但慢）；PG/MySQL 覆盖为单连接批量。
+    /// 默认实现逐类别调用（无连接数优化，安全但慢）。
+    ///
+    /// **实测事实（2026-11-29 审计）**：目前**没有任何驱动覆写本方法**，PG / MySQL 也一样
+    /// —— 展开一个 schema 会走 5 次查询。此前的注释写「PG/MySQL 覆盖为单连接批量」，
+    /// 那是文档失真（grep `introspect_schema_objects` 全仓只有本处定义）。
     async fn introspect_schema_objects(
         &self,
         catalog: &str,
         schema: &str,
     ) -> Result<SchemaObjects, CoreError> {
-        let tables = self.list_tables(catalog, Some(schema)).await?;
-        let procedures = self.list_procedures(catalog, Some(schema)).await?;
-        let functions = self.list_functions(catalog, Some(schema)).await?;
-        let sequences = self.list_sequences(catalog, Some(schema)).await?;
-        let triggers = self.list_triggers(catalog, Some(schema)).await?;
+        // 无 schema 层的驱动（MySQL / SQLite / DuckDB 单库）调用方传的是空串。
+        // 这里**原样**包成 `Some(schema)`：空串 → 缺省的兜底在各驱动内部
+        // （`mysql_native` 回落 catalog、`duckdb` 回落 `main`，均已带用例），
+        // 不在 trait 层重复写一遍（写了也只是第三层冗余，反向验证时拆掉仍全绿）。
+        let schema = Some(schema);
+        let tables = self.list_tables(catalog, schema).await?;
+        let procedures = self.list_procedures(catalog, schema).await?;
+        let functions = self.list_functions(catalog, schema).await?;
+        let sequences = self.list_sequences(catalog, schema).await?;
+        let triggers = self.list_triggers(catalog, schema).await?;
         Ok(SchemaObjects {
             tables,
             procedures,

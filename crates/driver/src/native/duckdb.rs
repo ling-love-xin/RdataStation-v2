@@ -1712,6 +1712,44 @@ mod tests {
         Ok(())
     }
 
+    /// trait 默认 `introspect_schema_objects` 的空 schema 口径。DuckDB 有真实 schema 层，
+    /// `list_tables` 会把空串原样绑进 `table_schema = ?` → 一条都列不出来；而导航
+    /// worker 对「无 schema 层调用方」传的正是空串。SQLite 对这个用例不敏感（它忽略
+    /// `schema` 只用 catalog），所以钉在 DuckDB 上。
+    #[tokio::test]
+    async fn introspect_schema_objects_accepts_blank_schema() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duck_introspect_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("introspect.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        db.query("DROP VIEW IF EXISTS v").await?;
+        db.query("DROP TABLE IF EXISTS t").await?;
+        db.query("CREATE TABLE t(a INT, b TEXT)").await?;
+        db.query("CREATE VIEW v AS SELECT a FROM t").await?;
+
+        let objs = <DuckDbDatabase as crate::Database>::introspect_schema_objects(&db, "main", "")
+            .await?;
+        let names: Vec<&str> = objs.tables.iter().map(|n| n.name.as_str()).collect();
+        assert!(
+            names.contains(&"t"),
+            "空 schema 必须兜到 main，实际 {names:?}"
+        );
+        assert!(
+            names.contains(&"v"),
+            "视图也在 list_tables 结果里，实际 {names:?}"
+        );
+
+        let control = db.list_tables("main", Some("main")).await?;
+        assert_eq!(
+            objs.tables.len(),
+            control.len(),
+            "空串口径必须与显式 main 一致"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn schema_layer_is_real_and_introspection_is_schema_aware() -> Result<(), CoreError> {
         let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
