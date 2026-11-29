@@ -1355,6 +1355,57 @@ impl Database for SqliteDatabase {
         Ok(out)
     }
 
+    /// 列举触发器：`sqlite_master` 内省 —— `supports_triggers` 默认 `true` 的实现面。
+    ///
+    /// 此前只声明了能力位、没有实现：导航的「触发器」分区会显示出来但**永远空**，
+    /// 且不留痕迹（trait 默认返回空 vec）。
+    async fn list_triggers(
+        &self,
+        _catalog: &str,
+        _schema: Option<&str>,
+    ) -> Result<Vec<crate::NodeInfo>, CoreError> {
+        let _gate = self.enter_connection().await;
+        let conn = self.conn.lock().map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "lock".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, tbl_name FROM sqlite_master \
+                 WHERE type = 'trigger' AND name NOT LIKE 'sqlite_%' \
+                 ORDER BY name",
+            )
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("list_triggers", e.to_string()))
+            })?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("list_triggers_q", e.to_string()))
+            })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            match row {
+                Ok((name, table)) => {
+                    // `parent_name` = 触发器所属表（NodeInfo 的唯一约定用途）。
+                    let mut node =
+                        crate::NodeInfo::new(name, crate::SchemaObjectKind::Trigger);
+                    node.parent_name = Some(table);
+                    out.push(node);
+                }
+                Err(e) => tracing::warn!("SQLite list_triggers row error: {}", e),
+            }
+        }
+        Ok(out)
+    }
+
     fn as_metadata_browser(&self) -> Option<&dyn crate::MetadataBrowser> {
         Some(self)
     }
@@ -2025,6 +2076,31 @@ mod tests {
         let path = temp_db_path("query")?;
         let db = SqliteDatabase::new(&path)?;
         db.query("SELECT sqlite_version() AS version").await?;
+        Ok(())
+    }
+
+    /// 触发器：`supports_triggers`（default true）必须有实现面，否则导航
+    /// 「触发器」分区**显示了却永远空**。
+    #[tokio::test]
+    async fn list_triggers_reads_sqlite_master() -> Result<(), CoreError> {
+        let path = temp_db_path("triggers")?;
+        let db = SqliteDatabase::new(&path)?;
+        db.query("CREATE TABLE t(a INTEGER)").await?;
+        db.query(
+            "CREATE TRIGGER tr_after_insert AFTER INSERT ON t \
+             BEGIN UPDATE t SET a = a; END",
+        )
+        .await?;
+
+        let triggers = db.list_triggers("main", None).await?;
+        assert_eq!(triggers.len(), 1, "{triggers:?}");
+        assert_eq!(triggers[0].name, "tr_after_insert");
+        assert_eq!(triggers[0].kind, crate::SchemaObjectKind::Trigger);
+        assert_eq!(
+            triggers[0].parent_name.as_deref(),
+            Some("t"),
+            "触发器的所属表要带出去（属性面板与树都用 parent_name）"
+        );
         Ok(())
     }
 
