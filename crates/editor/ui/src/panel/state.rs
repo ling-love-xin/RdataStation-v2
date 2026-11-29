@@ -1,8 +1,8 @@
-// 责任: PanelState——每个面板自己的视图状态（滚动位置 / 折叠集合 / 书签集合 / 结果区高度）。
+// 责任: PanelState——每个面板自己的视图状态（滚动位置 / 折叠集合 / 书签集合 + 书签说明 / 结果区高度）。
 // 只存"看得见但不算文档"的东西：文档内容与撤销栈归内核 `EditorState`，元数据归 `DocumentStore`，
 // 执行状态归 `SessionStore`（设计 §4 状态所有权表）。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 结果区分栏的默认高度（像素）
 pub const DEFAULT_RESULT_HEIGHT: f32 = 220.0;
@@ -15,6 +15,8 @@ pub struct PanelState {
     scroll_top: f32,
     folds: BTreeSet<usize>,
     bookmarks: BTreeSet<usize>,
+    /// 书签说明（行号 0 起 → 说明文本；没有说明的书签只存行号）
+    notes: BTreeMap<usize, String>,
     result_height: f32,
 }
 
@@ -24,6 +26,7 @@ impl Default for PanelState {
             scroll_top: 0.0,
             folds: BTreeSet::new(),
             bookmarks: BTreeSet::new(),
+            notes: BTreeMap::new(),
             result_height: DEFAULT_RESULT_HEIGHT,
         }
     }
@@ -77,6 +80,8 @@ impl PanelState {
     /// 与 sidecar 的 1 起行号对齐，落盘时的换算是持久化层的事）。
     pub fn toggle_bookmark(&mut self, line: usize) -> bool {
         if self.bookmarks.remove(&line) {
+            // 摘掉书签的同时摘掉它的说明：说明是书签的附属物，留着就成了看不见的死数据
+            self.notes.remove(&line);
             false
         } else {
             self.bookmarks.insert(line);
@@ -90,6 +95,31 @@ impl PanelState {
 
     pub fn bookmarks(&self) -> &BTreeSet<usize> {
         &self.bookmarks
+    }
+
+    /// 该行（**0 起**）的书签说明；没有说明的书签与不是书签的行都返回 `None`
+    pub fn bookmark_note(&self, line: usize) -> Option<&str> {
+        self.notes.get(&line).map(|note| note.as_str())
+    }
+
+    /// 落/改/清一条书签说明（行号 **0 起**）。
+    ///
+    /// 口径（对齐旧 `bookmark::set_label` 的「写说明即落书签」）：
+    /// - 给了非空说明 → 记下来，且该行**顺带**成为书签（说明不能挂在不存在的书签上）；
+    /// - 给了空串或 `None` → 只清说明，**不摘书签**（书签还在，只是退回成没有说明的标记）。
+    ///
+    /// 尾部空白在这里去掉（校验与截断归 `dialogs::bookmark_note::Note`，到这一步已经是定稿文本）。
+    pub fn set_bookmark_note(&mut self, line: usize, note: Option<String>) {
+        let trimmed = note.map(|note| note.trim_end().to_string()).filter(|note| !note.is_empty());
+        match trimmed {
+            Some(note) => {
+                self.notes.insert(line, note);
+                self.bookmarks.insert(line);
+            }
+            None => {
+                self.notes.remove(&line);
+            }
+        }
     }
 
     /// 下一个书签（严格大于 `line`），没有就绕回第一个
@@ -128,8 +158,8 @@ impl PanelState {
 
     /// 文档被外部重建（`rev` 前进）后清掉与文本行号绑定的视图状态。
     ///
-    /// 只清滚动与折叠——它们直接引用行号，内容变了就失效；书签同样是行号，但用户打的标记
-    /// 不该因为一次外部保存被静默抹掉，保留给 `rev` 之后的重新定位。
+    /// 只清滚动与折叠——它们直接引用行号，内容变了就失效；书签与书签说明同样是行号，但用户打的
+    /// 标记不该因为一次外部保存被静默抹掉，保留给 `rev` 之后的重新定位。
     pub fn reset_view(&mut self) {
         self.scroll_top = 0.0;
         self.folds.clear();

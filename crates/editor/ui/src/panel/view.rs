@@ -7,6 +7,11 @@
 //     所以换执行器 / 同步标题这些判据不受渲染影响；
 //   - 文本权威仍是内核 `EditorState`（`EditorBody` 持有），本层不缓存一份字符串；
 //   - 颜色全部取主题（门禁 ④），控件全部用 `gpui_kit::component`（禁手搓按钮行）。
+//
+// 不拆理由: 四类落点（文本 / 内核 / 面板态 / 宿主）必须在同一处按 `body::edit_commands::route`
+// 分派——拆成子模块就会出现两份路由表；说明弹窗、gutter 同步、工具栏与状态栏渲染又都直接改写
+// 同一个 `self.body` / `self.panel`，跨模块拆就得把 `&mut self` 的两半来回传，借用的复杂度
+// 比这一个 500 行的文件更高。
 
 use std::rc::Rc;
 
@@ -24,6 +29,7 @@ use super::{dispatch, EditorPanel};
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, BodyEvent};
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 use crate::chrome::toolbar;
+use crate::dialogs::bookmark_note;
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
 ///
@@ -51,7 +57,7 @@ pub enum Landing {
     Host,
     /// 宿主出口未注入（动作没被吞掉，调用方看得见）
     NoHost,
-    /// 面板状态类里本层还没接线的那条（书签说明弹窗：挂载点在宿主层）
+    /// 面板状态类里本层还没接线的那条
     Unwired,
     /// 动作标签不在命令落点表（拼写错误 / 表外新增）
     Unrouted,
@@ -202,8 +208,7 @@ impl EditorView {
     }
 
     /// 落地一条动作：按命令落点表分四类——文本改写与内核动作就地做，宿主类交出口，
-    /// 面板状态类（书签切换 / 上一个 / 下一个）就地落地，还没接的那条（书签说明弹窗）如实报
-    /// "未接线"，表外标签报"未路由"。
+    /// 面板状态类（书签切换 / 上一个 / 下一个 / 说明弹窗）就地落地，表外标签报"未路由"。
     ///
     /// 为什么不在这里把一切都交给宿主：`edit.toggle-comment` / `edit.complete` 是**面板内**
     /// 的能力（撤销栈与焦点都在内核，经宿主绕一圈要回来拿实体），落点表（
@@ -262,7 +267,12 @@ impl EditorView {
                     }
                     Landing::Done
                 }
-                // 说明弹窗（`dialogs::bookmark_note`）挂在宿主层，本层尚无挂载点——如实报未接线
+                // 说明弹窗：模型（`dialogs::bookmark_note`）管校验与定稿，本层管挂窗与提交
+                "nav.bookmark-note" => {
+                    let (line, _) = self.cursor_position(cx);
+                    self.open_bookmark_note_dialog(line, window, cx);
+                    Landing::Done
+                }
                 _ => Landing::Unwired,
             },
             Route::Host => match self.sink.clone() {
@@ -278,6 +288,105 @@ impl EditorView {
                 None => Landing::NoHost,
             },
         }
+    }
+
+    /// 落一条书签说明：对话框「保存」与测试共用**同一个**入口（行号 **0 起**）。
+    ///
+    /// 返回是否真的写了。无改动 / 超长（`MAX_CHARS`）/ "本来就没有说明又清空一遍"，都算没写，
+    /// 面板状态一动不动——点保存不该凭空造出一个空说明。校验与定稿全在
+    /// [`bookmark_note::Note`]，本层不重复判长度、不自己截断。
+    ///
+    /// 落状态后自己同步 gutter（与 `nav.toggle-bookmark` 分支同一条纪律：状态是权威、
+    /// 记号是它的投影，投影只在落状态这一处更新，别让调用方记得再画一次）。
+    pub fn apply_bookmark_note(
+        &mut self,
+        line: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let initial = self
+            .panel
+            .state()
+            .bookmark_note(line)
+            .unwrap_or_default()
+            .to_string();
+        // `Note` 的行号口径是「界面上看得见的行号」（1 起，`title()` 直接印出来），这里换算一次
+        let mut note = bookmark_note::Note::new(line.saturating_add(1), initial);
+        note.set_draft(text);
+        let Some(label) = note.apply() else {
+            return false;
+        };
+        self.panel.state_mut().set_bookmark_note(line, Some(label));
+        self.sync_bookmarks(cx);
+        true
+    }
+
+    /// 给某行（**0 起**）弹书签说明输入框。
+    ///
+    /// 输入实体必须在**开窗前**建好：`window.open_dialog` 的 builder 每次重绘都会重跑，
+    /// 在 builder 里 `cx.new` 会一帧造一个实体。预填 = 该行现有说明；没有说明就是空框
+    /// （旧实现填「行号文本」是为了 sidecar 的 label 字段非空，新栈用 `Option` 表达同一件事）。
+    fn open_bookmark_note_dialog(&self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::button::ButtonVariant;
+        use gpui_kit::component::dialog::DialogFooter;
+        use gpui_kit::component::input::{Input, InputState};
+        use gpui_kit::component::{Sizable as _, WindowExt as _};
+
+        let initial = self
+            .panel
+            .state()
+            .bookmark_note(line)
+            .unwrap_or_default()
+            .to_string();
+        let line_1 = line.saturating_add(1);
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(initial, window, cx);
+            state
+        });
+        let entity = cx.entity();
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let muted = cx.theme().colors.muted_foreground;
+            let body = div()
+                .v_flex()
+                .w_full()
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child(format!(
+                    "第 {line_1} 行 · 写一句为什么记在这里（最多 {} 字）",
+                    bookmark_note::MAX_CHARS
+                )))
+                .child(Input::new(&input));
+
+            let cancel = Button::new("editor-bookmark-note-cancel")
+                .with_variant(ButtonVariant::Ghost)
+                .small()
+                .label("取消")
+                .on_click(|_, window, cx| window.close_dialog(cx));
+            let save = Button::new("editor-bookmark-note-save")
+                .with_variant(ButtonVariant::Primary)
+                .small()
+                .label("保存")
+                .on_click({
+                    let entity = entity.clone();
+                    let input = input.clone();
+                    move |_, window, cx| {
+                        // `read` 只要 `&App`：显式重借用，别让同一个 `cx` 被推断成不可变的
+                        let text = input.read(&*cx).value().to_string();
+                        window.close_dialog(cx);
+                        entity.update(cx, |this, this_cx| {
+                            // 无改动时 `apply` 只返回 false，不必刷新；有改动它会自己同步 gutter
+                            this.apply_bookmark_note(line, &text, this_cx);
+                            this_cx.notify();
+                        });
+                    }
+                });
+
+            dialog
+                .title(format!("书签说明 · 第 {line_1} 行"))
+                .child(body)
+                .footer(DialogFooter::new().child(cancel).child(save))
+        });
     }
 
     /// 把面板的书签集合画到 gutter（颜色取主题 accent Token，本层不造色）

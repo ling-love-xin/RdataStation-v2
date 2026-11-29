@@ -3,6 +3,10 @@
 //!
 //! 纪律：`#[gpui_kit::test]` 下**不通配导入**（`use gpui_kit::*` 会把 `test` 宏带进来，
 //! 与属性宏自相残杀）；实体访问一律包在 `cx.update(|window, cx| …)` 里。
+//!
+//! 不拆理由: 全套共用 `sql_panel` / `draw` 两个夹具与同一个"建窗口 → 出帧 → 断言"生命周期，
+//! 拆成多个文件就得把它们提升成公共测试模块（测试专用 crate 或 `#[path]` 模块），换来的只是
+//! 每套多一个 `mod` 声明；按命令族拆反而会切断"同一视图上先改后验"的连续性。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -408,6 +412,126 @@ fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContex
     assert_eq!(next(&mut cx), 2, "到末尾回绕到第一个");
     assert_eq!(hop(&mut cx), 4, "上一个：从 2 回绕到最后一个 4");
     assert_eq!(hop(&mut cx), 2, "继续向前");
+}
+
+#[gpui_kit::test]
+fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{AppContext as _, Entity};
+
+    cx.update(gpui_kit::init);
+    // 对话框归窗口 Root 的插件层（`WindowState`）：不装这一层，`open_dialog` 会当场报
+    // "component window state is missing"。生产里 `main.rs` 装，测试里本套自己装
+    cx.update(gpui_kit::component::init);
+    // 每行 10 字节：第 2 行行首 = 20
+    let text = "SELECT a;\nSELECT b;\nSELECT c;\n";
+    // 窗口必须由 `Root` 包一层，插件层才挂得上；被包的视图经 slot 取出（`add_window_view`
+    // 返回的是包装后的实体）
+    let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
+        });
+        *slot_in.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = slot.borrow().clone().expect("视图已建");
+    draw(&mut cx);
+
+    // 光标落到第 2 行，再开说明框：命令必须在窗口对话框栈里真开一个窗
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| view.reveal(2, 0, window, view_cx));
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("nav.bookmark-note", window, view_cx)
+        });
+        assert_eq!(landing, Landing::Done, "说明弹窗是面板内能力");
+        assert!(window.has_active_dialog(cx), "说明框必须真开在窗口对话框层");
+        window.close_all_dialogs(cx);
+    });
+
+    // headless 点不到对话框层：直接走「保存」同一个入口（不是另写一段落状态逻辑）
+    cx.update(|_window, cx| {
+        let applied = view.update(cx, |view, view_cx| {
+            view.apply_bookmark_note(2, "为什么收起", view_cx)
+        });
+        assert!(applied, "有改动就必须写进去");
+        let view = view.read(cx);
+        assert_eq!(
+            view.panel().state().bookmark_note(2),
+            Some("为什么收起"),
+            "说明必须落在光标那一行（0 起第 2 行）"
+        );
+        assert!(
+            view.panel().state().has_bookmark(2),
+            "写说明即落书签：说明不能挂在不存在的书签上"
+        );
+    });
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).body().read(cx).gutter_marks(cx)),
+        vec![20..20],
+        "落说明后该行必须出现在 gutter"
+    );
+
+    // 清空说明 = 书签退化成纯行号标记（书签留着，说明没了）
+    cx.update(|_window, cx| {
+        let applied = view.update(cx, |view, view_cx| view.apply_bookmark_note(2, "   ", view_cx));
+        assert!(applied, "把已有的说明清空是真实改动");
+        let view = view.read(cx);
+        assert_eq!(view.panel().state().bookmark_note(2), None, "说明必须清掉");
+        assert!(view.panel().state().has_bookmark(2), "清说明不得顺手摘书签");
+    });
+
+    // 本来就没说明又清空一遍：什么都没变，不写（否则会话里会凭空多出一个空说明）
+    cx.update(|_window, cx| {
+        let applied = view.update(cx, |view, view_cx| view.apply_bookmark_note(2, "", view_cx));
+        assert!(!applied, "无改动不得回报已写");
+    });
+
+    cx.update(|_window, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.text(cx), text, "写说明不得改动文档文本");
+        assert!(!view.panel().doc().dirty(), "写说明不得把文档推脏");
+    });
+}
+
+#[gpui_kit::test]
+fn bookmark_note_rejects_overlong_text_and_ignores_noops(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    // 超长（上限 120 字）：不写、不截断、不落书签
+    let overlong = "字".repeat(rds_editor_ui::dialogs::bookmark_note::MAX_CHARS + 1);
+    cx.update(|_window, cx| {
+        let applied = view.update(cx, |view, view_cx| {
+            view.apply_bookmark_note(0, &overlong, view_cx)
+        });
+        assert!(!applied, "超长说明必须拒绝，而不是静默截断");
+        let view = view.read(cx);
+        assert_eq!(view.panel().state().bookmark_note(0), None, "拒绝时状态一动不动");
+        assert!(!view.panel().state().has_bookmark(0), "拒绝时不得顺手打书签");
+    });
+
+    // 同值重复保存（含首尾空白差异）都是无改动
+    cx.update(|_window, cx| {
+        assert!(view.update(cx, |view, view_cx| view.apply_bookmark_note(0, "abc", view_cx)));
+        assert!(
+            !view.update(cx, |view, view_cx| view.apply_bookmark_note(0, "abc", view_cx)),
+            "同值不算改动"
+        );
+        assert!(
+            !view.update(cx, |view, view_cx| view.apply_bookmark_note(0, "  abc  ", view_cx)),
+            "只差首尾空白也不算改动"
+        );
+    });
 }
 
 #[gpui_kit::test]
