@@ -174,7 +174,10 @@ pub fn family_ops(family_id: &str, kind: Option<ObjectKind>) -> OpSet {
                 .add(NavOp::InsightSchema)
                 // B6 破坏性：表可删除、可清空（族档案未声明表的族在此之前已被安全网拦截）。
                 .add(NavOp::Drop)
-                .add(NavOp::Truncate);
+                .add(NavOp::Truncate)
+                // 重命名：四个内置族的方言 SPI 都实现了 Table RENAME（菜单入口见
+                // `NavActionId::RenameObject`；F2 走同一处理器）。
+                .add(NavOp::Rename);
         }
         ObjectKind::View => {
             ops = ops
@@ -184,7 +187,9 @@ pub fn family_ops(family_id: &str, kind: Option<ObjectKind>) -> OpSet {
                 .add(NavOp::Stats)
                 .add(NavOp::InsightSchema)
                 // 视图可删除；清空视图无意义，不挂 Truncate（§4.3 类型适用矩阵据此钉死）。
-                .add(NavOp::Drop);
+                .add(NavOp::Drop)
+                // 四个内置族都支持 View RENAME（`ALTER VIEW … RENAME TO`）。
+                .add(NavOp::Rename);
         }
         ObjectKind::Routine | ObjectKind::Sequence | ObjectKind::Trigger => {
             ops = ops.add(NavOp::CopyQualified);
@@ -387,6 +392,31 @@ mod tests {
         assert!(mysql_sequence.is_empty());
         assert!(!mysql_sequence.has(NavOp::Drop));
         assert!(!mysql_sequence.has(NavOp::Truncate));
+    }
+
+    /// 重命名能力位：**四个内置族的方言 SPI 都实现了 Table / View 的 RENAME**，所以
+    /// 两者必须声明位；序列 / 例程 / 触发器各族支持不一致（PG 序列可改，MySQL / SQLite
+    /// 直接 `Err`）→ 一律不声明，菜单不给注定失败的项。
+    #[test]
+    fn rename_is_declared_only_for_table_and_view() {
+        for family in ["postgresql", "mysql", "sqlite", "duckdb"] {
+            for kind in [ObjectKind::Table, ObjectKind::View] {
+                assert!(
+                    family_ops(family, Some(kind)).has(NavOp::Rename),
+                    "{family} 的 {kind:?} 应声明 Rename"
+                );
+            }
+            for kind in [
+                ObjectKind::Sequence,
+                ObjectKind::Routine,
+                ObjectKind::Trigger,
+            ] {
+                assert!(
+                    !family_ops(family, Some(kind)).has(NavOp::Rename),
+                    "{family} 的 {kind:?} 不应声明 Rename（方言支持不一致 / 需签名）"
+                );
+            }
+        }
     }
 
     /// 属性档案类别 → 身份类别映射：八类一一对应，连接根返回 `None`（键盘路径反推用）。

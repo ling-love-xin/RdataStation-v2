@@ -8,7 +8,6 @@ use shared::i18n::tr;
 use super::PreparedStaged;
 use super::*;
 use crate::nav::capability::NavOp;
-use crate::nav::family_profile;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 
@@ -1448,47 +1447,33 @@ impl NavView {
             }))
             // `F2`：重命名。连接行走编辑对话框（与行尾 `✎` 同一入口）；
             // 树对象（S4-④）走行内重命名——需已连接（DDL 要活连接），未连接不进入。
+            // 与右键「重命名…」（`NavActionId::RenameObject`）共用 `begin_object_rename`。
             .on_action(cx.listener(|this, _: &NavRename, window, cx| {
-                if let Some(item) = this.nav_selected() {
-                    match item.path.as_ref() {
-                        Some(NavPath::Connection) => {
-                            this.host.edit_connection(&item.conn_id, window, cx);
-                        }
-                        _ => {
-                            let Some(prop) = &item.property else {
-                                return;
-                            };
-                            // M6：属性类别 → 文件夹，查表自 L1 族档案；不可重命名类别直接关闭。
-                            let Some(folder) = family_profile::property_kind_to_folder(prop.kind)
-                            else {
-                                return;
-                            };
-                            if !this.host.is_connected(&item.conn_id) {
-                                this.host.notice("对象重命名需要先建立连接".into(), cx);
-                                return;
-                            }
-                            let driver = this
-                                .host
-                                .connections()
-                                .iter()
-                                .find(|c| c.id == item.conn_id)
-                                .map(|c| c.driver.clone())
-                                .unwrap_or_default();
-                            this.nav.borrow_mut().object_rename_for = Some(ObjectRenameCtx {
-                                key: item.key.clone(),
-                                conn_id: item.conn_id.clone(),
-                                driver,
-                                folder,
-                                catalog: prop.catalog.clone().unwrap_or_default(),
-                                schema: prop.schema.clone().unwrap_or_default(),
-                                name: prop.name.clone(),
-                                parent: prop.parent.clone(),
-                            });
-                            this.focus_handle.focus(window, cx);
-                            cx.notify();
-                        }
-                    }
+                let Some(item) = this.nav_selected() else {
+                    return;
+                };
+                if matches!(item.path.as_ref(), Some(NavPath::Connection)) {
+                    this.host.edit_connection(&item.conn_id, window, cx);
+                    return;
                 }
+                let Some(property) = item.property.clone() else {
+                    return;
+                };
+                let driver = this
+                    .host
+                    .connections()
+                    .iter()
+                    .find(|c| c.id == item.conn_id)
+                    .map(|c| c.driver.clone())
+                    .unwrap_or_default();
+                this.begin_object_rename(
+                    item.key.clone(),
+                    item.conn_id.clone(),
+                    property,
+                    driver,
+                    window,
+                    cx,
+                );
             }))
             // B6 staged：`Ctrl+Z` 撤销全部待提交变更（纯状态操作，Context 内完成）。
             .on_action(cx.listener(|this, _: &NavRevertAllStaged, _window, cx| {

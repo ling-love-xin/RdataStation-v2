@@ -2993,6 +2993,28 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                                         });
                                     })
                             }),
+                            // S4-④ / D1：重命名（表 / 视图）。此前只有 `F2` 能进这条路径，
+                            // 右键菜单没有入口——用户不知道快捷键就找不到「改名」。与 `F2`
+                            // 共用 `begin_object_rename`（同一处理器，不改 DDL 生成）。
+                            NavActionId::RenameObject => menu_prop.clone().map(|prop0| {
+                                let e = entity.clone();
+                                let key0 = nkey.clone();
+                                let conn0 = conn_id.clone();
+                                let drv0 = driver.clone();
+                                PopupMenuItem::new(tr(d.label))
+                                    .disabled(!entry.enabled)
+                                    .on_click(move |_, window, app| {
+                                        let prop = prop0.clone();
+                                        let key = key0.clone();
+                                        let conn = conn0.clone();
+                                        let drv = drv0.clone();
+                                        e.update(app, |this, cx| {
+                                            this.begin_object_rename(
+                                                key, conn, prop, drv, window, cx,
+                                            );
+                                        });
+                                    })
+                            }),
                             // B6 staged：删除对象（表 / 视图 / 序列）。已入队 → 单项移除；
                             // 未入队 → 单项确认对话框，OK 后入队（不立即执行 DDL）。
                             // 臂体用 `and_then`/`?` 求值为 `Option<PopupMenuItem>`；`return` 只在
