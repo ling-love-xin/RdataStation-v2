@@ -460,3 +460,60 @@ B-2 开工时按本表逐条销项。
 **结论**：刀 B-2 不能再以「删代码」收尾。剩余部分的正确形态是
 **M7 能力重建（F-5..F-8 四项）→ 每项接完即退掉对应 attach 与重导 → 最后整段删 attach + `EditorShared` 字段 + `components/editor_host.rs` → 再删旧 crate**。
 在此之前 `cargo tree -p rds-workbench` 含 `rds-editor` 是**预期状态**，不是遗漏。
+
+## §7.5 `assemble` 的 18 条 attach 逐条实证（2026-11-30，销 §7.4.3 条目 2 的判断依据）
+
+### 7.5.1 判定方法（可复现）
+
+判一条 attach 的死活，只看一件事：**它注入的端口槽，有没有被「仍在工作台上屏的视图」读**。
+
+1. 先从 `crates/editor/src/shared/{mod,exec,env_lsp,meta,session,fold,notebook,tx}.rs` 取每个槽的读口名（`channels_port` / `sources_snapshot` / `env_port` / `lsp_service` / `table_key_columns` / `catalog_snapshot_for` / `has_connections` / `connection_options` / `online_ids` / `schemas(` / `channel_availability` / `project_state` / `project_read_only` / `completion_catalog` / `completion_enabled` / `kernel_specs` / `save_session` / `load_all_sessions` / `has_save_path_picker` / `has_export_path_picker` / `insight_column_port` / `analyze_result_set_port` / `persist_result_set_port` / `materialized_result_set_port` / `open_history_port` / `show_document_port` / `reveal_object_port`）。
+2. `Grep` 这些读口在 `crates/editor/src` 的命中文件（两次：`channels_port|sources_snapshot|env_port|lsp_service|table_key_columns|catalog_snapshot_for` 得 14 个文件；`has_connections|…|completion_templates` 得 31 个文件）。
+3. 命中文件全部落在 `crates/editor/src/{shared,ports,host.rs,view/**}`；**没有一处落在 `crates/workbench/src`**（本仓工作台不调用 `EditorShared` 的读口）。
+4. 再反查「工作台 src 里对旧 crate 视图的引用」：`Grep 'editor::view|editor::panels|editor::host|editor::service|editor::shared' crates/workbench` → 28 处，去重后只剩五类：
+   - `components/editor_host.rs`（`EditorHost` trait 的 workbench 实现，供 attach 端口转发）
+   - `view/mod.rs:144` + `lifecycle.rs:101`（`EditorShared` 字段与构造）
+   - `panels/right.rs` + `right_tabs.rs`（`HistoryView`，**活的右栏面板**）
+   - `lifecycle.rs:172`（`attach_reveal_object` 的 trait 擦除）
+   - tests 五个文件（`editor_exec_real` / `editor_session_real` / `insight_editor_entry` / `history_editor_entry` / `ui_contract`，各用旧面板自建，不经 `assemble`）
+5. 因此判据只有一条例外线：**工作台自己的 `view/status.rs`**。它读 `entity.read(cx).lsp`（`:144/201/216`）渲染 LSP 芯片与启停弹窗，`view/actions.rs:296-360` 是回收泵与启停动作——所以「LSP 那一条」是活的，其余槽的读口在 workbench 内**零命中**。
+
+### 7.5.2 18 条实证结果
+
+| # | attach（`lifecycle.rs`） | 注入槽 | 读口命中位置 | 工作台上屏链 | 处置 |
+|---|---|---|---|---|---|
+| 1 | `editor_exec::attach`（`:112`） | `exec` | `view/host/exec/{scan,execute,connection}.rs`、`shared/exec.rs` | 否（执行已由 app `ExecPump` 承接） | 可退 |
+| 2 | `editor_env::attach`（`:115`） | `env` | `view/host/{env,notebook}.rs`、`shared/env_lsp.rs` | 否（且属非 SQL 模式，用户口径不做） | 可退 |
+| 3 | `editor_lsp::attach`（`:120`） | `lsp` | **`crates/workbench/src/view/status.rs:144/201/216`**、`view/actions.rs:296-360`、`view/host/*` | **是**（状态栏芯片 + 启停弹窗 + 回收泵） | **留到 F-5 重建**（换 `LspHub` 驱动） |
+| 4 | `editor_session::attach`（`:125`） | `sessions` | `view/host/session.rs`、`shared/session.rs` | 否（新栈会话走 `crates/app/src/editor_ports/session.rs`） | 可退 |
+| 5 | `editor_files::attach`（`:134`） | `save_path` | `view/host/ops.rs` | 否（B-2e 已切 `editor_file_dialogs`；另存为走 `gateway.save_as`） | 可退 |
+| 6 | `editor_connections::attach`（`:144`） | `connections` | `view/host/*`、`shared/meta.rs` | 否 | 可退 |
+| 7 | `editor_channels::attach`（`:146`） | `channels` | `view/host/toolbar/*`、`view/host/exec/*` | 否（新栈 `SessionView.channel` 由宿主 `set_channel` 回写） | 可退 |
+| 8 | `editor_sources::attach`（`:148`） | `sources` | `view/host/{render,session}.rs` | 否 | 可退 |
+| 9 | `editor_insight::attach`（`:150`） | `insight_column` | 旧结果集列头右键 | 否（但属**结果集模块**） | **保留**（用户口径「结果集不要动」） |
+| 10 | `editor_insight::attach_result_set`（`:152`） | `analyze_result_set` | 旧结果集右键 | 否（同上） | **保留**（同上） |
+| 11 | `editor_history::attach`（`:154`） | `open_history` | `view/host/toolbar/*`（旧工具栏「⟲ 历史」按钮） | 否（右栏 `HistoryView` 的数据走 `HistoryPort`，不读此槽） | 可退（按钮属旧工具栏） |
+| 12 | `editor_project::attach`（`:156`） | `project` | `view/host/*`、`view/host/exec/*`（只读拦截） | 否（新栈 `editor_services::sql::executor` 已有「写源库拒绝」四道门；**项目只读这一档是否等价，待核**） | 可退（退前先核只读口径） |
+| 13 | `editor_completion::attach`（`:159`） | `completion` | `view/completion.rs`、`view/cell_diagnostics.rs`、`view/host/*` | 否（旧编辑器补全 / 诊断） | 可退，**但 F-6 泵当前唯一数据源**：泵的产出（`set_catalog_snapshot`）也只有旧视图读，故退它等于承认「F-6 未承接」——随 F-6 重建同刀删 |
+| 14 | `editor_catalog::attach_jump`（`:165`） | `show_document` | `view/host/*`（跳转定义） | 否 | 可退 |
+| 15 | `attach_reveal_object`（`:169-176`） | `reveal_object` | 旧结果集「引用」页 | 否 | 可退 |
+| 16 | `editor_schema::attach`（`:178`） | `schemas` | `ports/editor_schema.rs`（11 处命中，最集中）+ `view/host/*` | 否（`set_schema` 由宿主回写，数据来自导航缓存） | 可退 |
+| 17 | `editor_kernels::attach`（`:180`） | `kernel_port` | `view/host/*`（内核档菜单） | 否（且注入时会**后台探测一次内核**，是实打实的启动开销） | 可退 |
+| 18 | `editor_table_keys::attach`（`:182`） | `table_keys` | `view/host/results/export.rs`（导出 SQL Updates） | 否（旧结果集导出视图） | 可退，但属结果集域，随结果集模块一起处理 |
+
+### 7.5.3 由实证得出的两条硬结论
+
+1. **可退 13 条**（#1、2、4、5、6、7、8、11、12、14、15、16、17）+ 两条随 F-6（#13）与结果集域（#18）后置。
+   这 13 条的共同特征是「注入的端口只有 `crates/editor/src/view/**` 读」，而该目录在工作台上屏链上只剩 `HistoryView`（它不读这些槽）。
+   **退掉它们不改任何可见行为**——因为这些端口背后没有屏幕。
+2. **`EditorShared` 字段本身要留到 F-6 之后**：`view/workspace.rs:335-341` 的目录泵仍用 `editor_service` 与 `editor_completion`，
+   而 #3 的 LSP 字段（`View.lsp`）与 `#3` 的 attach 同生共死。所以「整段删 attach」的边界不是一刀切：
+   **先退 13 条（本刀）+ F-6 重建后退 #13 + F-5 重建后退 #3 → 最后才删 `EditorShared` 字段与 `components/editor_host.rs`**。
+   #9/#10/#18 属结果集域，等主分支融合后再动（用户口径）。
+
+### 7.5.4 退 13 条的前置条件（本刀未执行，只立条件）
+
+- `EditorShared::new()` + `open(untitled(""))` 仍须保留：`view/status.rs` 与目录泵经 `View` 字段间接需要它（#3 未重建前 LSP 端口挂在同一个 `EditorShared` 上）。
+- `components/editor_host.rs` 仍须保留：`editor_insight::attach`（#9/#10）与 #3 的端口都持它。
+- 待退的 13 条对应的 `services/mod.rs` 重导**不得同刀删**：`editor_host.rs` 与 tests 五个文件仍直接 `use editor::ports::*`（tests 自建面板）。
+  重导随最后一刀（`EditorShared` 字段退场）一起删。
