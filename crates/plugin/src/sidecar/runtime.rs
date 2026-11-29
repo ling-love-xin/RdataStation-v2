@@ -32,10 +32,12 @@
 //! 其余方法（storage / log / secret）都是同步快操作，保持原地调用，不为它们
 //! 多付一次线程切换。
 //!
-//! ## 未接线（P4）
+//! ## 事件到 UI 的接线现状
 //!
-//! 崩溃 / 会话失效 / 通知等事件目前只打日志；转成 UI 通知（通知中心 / 角标）
-//! 是 P4 注册表与界面的活。
+//! 已接线（`29e965b2`）：`SessionInvalidated` / `ProcessError` 走 `HostNotifier` 的
+//! `Error` 级通知——插件崩了用户看到的是"插件会话中断"，不是"查询一直不返回"。
+//! 未接线：`StreamData` / `StreamEof` 仍只打 debug（宿主没有终端面板 / 隧道面板消费者，
+//! P4 才订阅）；`Issue`（错位帧 / 迟到响应）属于排障细节，保持只打日志。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
