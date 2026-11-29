@@ -4035,18 +4035,18 @@ fn right_tab_descriptions_are_distinct_and_non_empty() {
     assert_eq!(seen.len(), 5, "五页各一条提示");
 }
 
-/// 【值页动作可用性】「保存值到文件」的判据（对齐 DBeaver `!content.isNull()` 才贡献
-/// `saveToFile`）：NULL / 缺列 / 行号槽都不给入口，真实值才给。
+/// 【值页动作可用性 / C8h】「保存值到文件」的判据（对齐 DBeaver `!content.isNull()` 才
+/// 贡献 `saveToFile`）：判据是**这一格的真值**，不再按显示文本猜——字面字符串 `"NULL"`
+/// 有内容可保存，真 NULL 才不给入口。
 #[test]
-fn value_save_is_gated_by_null_and_row_number_slot() {
+fn value_save_is_gated_by_null_truth_not_by_cell_text() {
     use crate::panel::tabs::value_can_save_to_file;
 
-    assert!(value_can_save_to_file(1, Some("1234.5")));
-    assert!(value_can_save_to_file(2, Some("")));
-    assert!(!value_can_save_to_file(1, Some("NULL")));
-    assert!(!value_can_save_to_file(1, None));
-    // 行号槽（col == 0）显示的是视图行号，不是数据格
-    assert!(!value_can_save_to_file(0, Some("3")));
+    assert!(value_can_save_to_file(1, false));
+    assert!(!value_can_save_to_file(1, true));
+    // 行号槽（col == 0）显示的是视图行号，不是数据格：无论真值如何都不给入口
+    assert!(!value_can_save_to_file(0, false));
+    assert!(!value_can_save_to_file(0, true));
 }
 
 /// 【值页工具条】「在外部程序中打开」入口常驻（对齐 `ContentValueManager` 的

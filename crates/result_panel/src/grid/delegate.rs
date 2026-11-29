@@ -909,6 +909,28 @@ impl ResultGridDelegate {
         &self.nulls
     }
 
+    /// 【C8h】按**视图行 + 网格列号**判空（只有显示行与「第几格」的地方用，如值详情页
+    /// 「保存值 / 在外部程序打开」的可用性）：行号槽恒空（它显示的不是值），
+    /// 本地行 / 数组子行按非 NULL（内容是用户写的文本 / 展开出来的元素），
+    /// 底层数据行落到 [`Self::is_null`] 的真值位图。
+    pub fn is_null_view(&self, view_row: usize, col_ix: usize) -> bool {
+        if col_ix == 0 {
+            return true;
+        }
+        let Some(reference) = self.reference_of(view_row) else {
+            return true;
+        };
+        let RowRef::Data(data_row) = reference else {
+            return false;
+        };
+        let column = self.data_column(col_ix - 1);
+        let text = self
+            .row_cell_text(view_row, col_ix)
+            .unwrap_or_default()
+            .to_string();
+        self.is_null(data_row, column, &text)
+    }
+
     /// 同步每列的类型（**与 `set_data` 同一次同步里、在它之后调**）
     ///
     /// 为什么是单独一次而不是 `set_data` 加参数：`set_data` 的签名上挂着面板的现有调用，

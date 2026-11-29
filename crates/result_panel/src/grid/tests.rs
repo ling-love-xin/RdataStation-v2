@@ -3289,6 +3289,32 @@ fn mode_of_with_counts_the_null_text_and_the_real_null_separately() {
     assert_eq!(mode_of(&["NULL".to_string(), "NULL".to_string()]), None);
 }
 
+/// 【C8h】值页判空按真值：字符串 `'NULL'`（字面）有内容、真 NULL 没有；
+/// 行号槽恒空；越界视图行按空处理（不 panic）。
+#[test]
+fn is_null_view_reads_the_bitmap_and_the_row_number_slot() {
+    use ::shared::Value;
+
+    let mut grid = grid_with(&[&["NULL", "a"], &["NULL", "NULL"], &["x", "b"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            Value::Text("NULL".to_string()),
+            Value::Text("a".to_string()),
+        ],
+        vec![Value::Null, Value::Null],
+        vec![Value::Text("x".to_string()), Value::Text("b".to_string())],
+    ]));
+    assert!(
+        !grid.is_null_view(0, 1),
+        "字符串 'NULL' 不是 NULL（值页应有内容可保存）"
+    );
+    assert!(grid.is_null_view(1, 1), "第 2 行第 1 列是真 NULL");
+    assert!(grid.is_null_view(1, 2), "第 2 行第 2 列也是真 NULL");
+    assert!(!grid.is_null_view(2, 2), "第 3 行第 2 列有值");
+    assert!(grid.is_null_view(0, 0), "行号槽恒空");
+    assert!(grid.is_null_view(99, 1), "越界视图行按空处理");
+}
+
 /// 【P2-1】隐藏到只剩 1 列就拒绝（全藏了表格没有内容）
 #[test]
 fn hiding_stops_before_the_last_column() {

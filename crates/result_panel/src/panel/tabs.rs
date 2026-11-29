@@ -324,7 +324,7 @@ impl ResultPanel {
         //
         // 【动作可用性】DBeaver 那份动作是**条件贡献**的：`if (!content.isNull())` 才加
         // `saveToFile`（`:92-99`）。本仓按同一口径置灰——NULL 格 / 行号槽没有内容可写。
-        let savable = value_can_save_to_file(col, delegate.row_cell_text(row, col));
+        let savable = value_can_save_to_file(col, delegate.is_null_view(row, col));
         let save = {
             let queue = self.queue.clone();
             Button::new("editor-result-value-save")
@@ -411,7 +411,7 @@ impl ResultPanel {
         let delegate = grid.delegate();
         // 【动作可用性】与页内「保存值」钮同一个判据：NULL 格 / 行号槽没有内容可写，
         // 给空载荷就是让宿主写一个内容为 `NULL` 的文件（DBeaver 干脆不贡献该动作）。
-        if !value_can_save_to_file(col, delegate.row_cell_text(row, col)) {
+        if !value_can_save_to_file(col, delegate.is_null_view(row, col)) {
             return None;
         }
         let value = delegate.cell_text(row, col, cx);
@@ -1837,10 +1837,10 @@ pub(crate) fn value_empty_lines() -> [&'static str; 2] {
 /// 才加，`:92-99`），NULL 值不给保存入口。本仓再加一条：`#` 行号槽不是数据格
 /// （`row_cell_text` 对它返回 `None`），显示的数字是视图行号，也按「没有内容」处理。
 ///
-/// 判据统一走 [`crate::export::is_null_cell`]（`None` / 字面 `NULL` 都算），
-/// 不另造一套"是不是空值"的规则。
-pub(crate) fn value_can_save_to_file(col_ix: usize, raw: Option<&str>) -> bool {
-    col_ix != 0 && !crate::export::is_null_cell(raw)
+/// 判据 = **这一格的真值**：调用方先算好 [`ResultGridDelegate::is_null_view`]（行号槽 /
+/// 底层真 NULL 都为真），这里不再按显示文本猜——字符串 `"NULL"`（字面）也有内容可保存。
+pub(crate) fn value_can_save_to_file(col_ix: usize, is_null: bool) -> bool {
+    col_ix != 0 && !is_null
 }
 
 /// 【分组页表头】分组结果表的列头：每个分组键一列 + 末尾函数列 `COUNT(*)`。
