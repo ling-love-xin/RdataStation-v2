@@ -66,7 +66,8 @@ impl MetadataPort for EmptyMetadata {
 }
 
 struct FakeFile {
-    files: HashMap<String, String>,
+    /// 磁盘上的内容（`Mutex`：重载用例要在打开之后模拟"别的程序改了这个文件"）
+    files: Mutex<HashMap<String, String>>,
     /// 写口收到的内容（另存为要断言「写出来的就是编辑器里的当前文本」）
     writes: Mutex<Vec<(String, String)>>,
 }
@@ -74,11 +75,20 @@ struct FakeFile {
 impl FakeFile {
     fn new(files: &[(&str, &str)]) -> Self {
         Self {
-            files: files
-                .iter()
-                .map(|(path, body)| (path.to_string(), body.to_string()))
-                .collect(),
+            files: Mutex::new(
+                files
+                    .iter()
+                    .map(|(path, body)| (path.to_string(), body.to_string()))
+                    .collect(),
+            ),
             writes: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 模拟"文件在磁盘上被外部改了"（端口没有"外部改动"事件，重载只能靠直接换盘上内容来钉）
+    fn put(&self, path: &str, body: &str) {
+        if let Ok(mut files) = self.files.lock() {
+            files.insert(path.to_string(), body.to_string());
         }
     }
 
@@ -96,8 +106,9 @@ impl FakeFile {
 impl FilePort for FakeFile {
     fn read(&self, path: &str) -> Result<String, ContractError> {
         self.files
-            .get(path)
-            .cloned()
+            .lock()
+            .ok()
+            .and_then(|files| files.get(path).cloned())
             .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
     }
     fn write(&self, path: &str, text: &str) -> Result<(), ContractError> {
@@ -108,12 +119,16 @@ impl FilePort for FakeFile {
     }
     fn size(&self, path: &str) -> Result<u64, ContractError> {
         self.files
-            .get(path)
-            .map(|body| body.len() as u64)
+            .lock()
+            .ok()
+            .and_then(|files| files.get(path).map(|body| body.len() as u64))
             .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
     }
     fn exists(&self, path: &str) -> bool {
-        self.files.contains_key(path)
+        self.files
+            .lock()
+            .map(|files| files.contains_key(path))
+            .unwrap_or(false)
     }
 }
 
@@ -1005,8 +1020,69 @@ fn saving_a_pathless_document_asks_for_save_as(cx: &mut TestAppContext) {
     );
 }
 
+// ---------- 刀 B-2c-1：照磁盘重载（草稿箱冲突消解的接缝口） ----------
+
+/// 磁盘被外部改过 → 缓冲区**整篇**换成磁盘版（不是拼接），两侧脏标同时翻回。
+///
+/// 为什么钉"整篇"与"翻回"两条：这个口唯一的生产用途是消解「本地有改动、磁盘也变了」的冲突，
+/// 拼接会把用户没说留下的本地改动混进去，脏标不翻回则下次 close 仍被拒。
+#[gpui_kit::test]
+fn reload_pulls_the_disk_version_and_cleans_both_sides(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+
+    let opened = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+            .expect("打开文件")
+    });
+    let key = opened.key.clone();
+
+    // 缓冲区别人改了一笔（脏），磁盘同时被另一个程序改成新版本
+    cx.update(|window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let state = view.read(cx).body().read(cx).state().clone();
+        state.update(cx, |state, state_cx| state.insert("-- local\n", window, state_cx));
+    });
+    assert!(gateway.documents()[0].dirty, "本地改过应是脏的");
+    file.put("D:/proj/a.sql", "select 2;");
+
+    cx.update(|window, cx| gateway.reload(&key, window, cx))
+        .expect("有路径的文档可以照磁盘重载");
+
+    let text = cx
+        .update(|_, cx| gateway.content(&key, cx))
+        .expect("内容可读");
+    assert_eq!(text, "select 2;", "缓冲区应整篇换成磁盘版，不得保留本地改动");
+    assert!(!gateway.documents()[0].dirty, "重载后与磁盘一致，store 不得仍脏");
+    assert!(
+        !cx.update(|_, cx| gateway.view_of(&key).expect("面板在").read(cx).panel().dirty()),
+        "视图脏标也必须同帧翻回"
+    );
+}
+
+/// 未命名查询没有磁盘落点：重载必须明确拒绝，不能拿空文本冲掉用户的草稿
+#[gpui_kit::test]
+fn reloading_a_pathless_document_is_refused(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let error = cx
+        .update(|window, cx| gateway.reload(&key, window, cx))
+        .expect_err("没有落点的查询不能重载");
+    assert!(
+        error.contains("落点"),
+        "拒绝理由要说明没有磁盘版本可读，实际：{error}"
+    );
+}
+
 // ---------- 执行入口（M6a-3-5-2） ----------
-//
 // 这些用例只钉"命令 → 提交了什么"：取段（选区 / 光标所在语句 / 整篇）与落位（NewSet）
 // 是执行入口独有的判断，后面落库与出面由 3-5-1 的泵用例负责。
 

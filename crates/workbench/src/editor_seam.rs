@@ -241,6 +241,12 @@ pub trait EditorGateway {
     /// 落点"，那种情况调用方应改走 [`Self::save_as`]，而不是把它当失败丢掉。
     fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, String>;
 
+    /// 用磁盘当前内容替换缓冲区并清脏（草稿箱冲突消解里的「照磁盘重载」）。
+    ///
+    /// 为什么需要窗口：实现方要把整篇文本写进编辑内核，内核的写口要窗口上下文。
+    /// `Err(原因)` = 文档没打开 / 未命名草稿没有磁盘落点 / 读盘失败（文件已删 / 编码认不出）。
+    fn reload(&self, key: &DocKey, window: &mut Window, cx: &mut App) -> Result<(), String>;
+
     /// 关闭某个文档（宿主三态确认后的「保存并关闭 / 直接关闭」到这里）。
     ///
     /// 实现方负责两件事：**把面板从 Dock 摘掉**（只有它认得面板的 `PanelId`），再清掉文档。
@@ -559,6 +565,14 @@ mod tests {
             }
             self.log(&format!("save:{}", key.as_str()));
             Ok(std::path::PathBuf::from(format!("{}.sql", key.as_str())))
+        }
+
+        fn reload(&self, key: &DocKey, _window: &mut Window, _cx: &mut App) -> Result<(), String> {
+            if !self.documents.iter().any(|face| &face.key == key) {
+                return Err(format!("没有这份文档：{}", key.as_str()));
+            }
+            self.log(&format!("reload:{}", key.as_str()));
+            Ok(())
         }
 
         fn close(

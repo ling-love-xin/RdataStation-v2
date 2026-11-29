@@ -823,6 +823,37 @@ impl EditorGateway for AppEditorGateway {
         Ok(path)
     }
 
+    /// 「照磁盘重载」：读盘 → 整篇替换视图 → 翻回脏标（草稿箱冲突消解的那条）。
+    ///
+    /// 复用打开文件的一次性写回通道（`TextPort` 收、`materialize` 落），
+    /// 所以"视图在不在"的两种情形与打开路径完全一致，不另写一套落文本逻辑。
+    fn reload(&self, key: &DocKey, window: &mut Window, cx: &mut App) -> Result<(), String> {
+        let id = id_of(key);
+        let app: &App = cx;
+        let mut writes = HashMap::new();
+        {
+            let mut port = TextPort {
+                views: &self.views,
+                cx: app,
+                writes: &mut writes,
+            };
+            self.adapter
+                .borrow_mut()
+                .reload(&id, &mut port)
+                .map_err(|error| error.to_string())?;
+        }
+        let text = writes.remove(&id);
+        self.materialize(&id, text, window, cx);
+        // 内容换了一版但已与磁盘一致：视图脏标同帧翻回（store 已由适配器 `mark_saved`）
+        if let Some(entity) = self.views.borrow().get(&id).cloned() {
+            entity.update(cx, |view, view_cx| {
+                view.set_dirty(false);
+                view_cx.notify();
+            });
+        }
+        Ok(())
+    }
+
     fn close(
         &self,
         key: &DocKey,

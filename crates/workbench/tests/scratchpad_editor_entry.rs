@@ -196,6 +196,10 @@ impl EditorGateway for RecordingGateway {
         Ok(PathBuf::new())
     }
 
+    fn reload(&self, _key: &DocKey, _window: &mut Window, _cx: &mut App) -> Result<(), String> {
+        Err("记录型网关不实现 reload".to_string())
+    }
+
     fn close(&self, key: &DocKey, _window: &mut Window, _cx: &mut App) -> Result<(), String> {
         self.0.borrow_mut().docs.retain(|face| &face.key != key);
         Ok(())

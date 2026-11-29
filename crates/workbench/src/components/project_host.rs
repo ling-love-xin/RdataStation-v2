@@ -569,6 +569,15 @@ mod tests {
             Err("用例不存盘".to_string())
         }
 
+        fn reload(
+            &self,
+            _key: &DocKey,
+            _window: &mut Window,
+            _cx: &mut App,
+        ) -> Result<(), String> {
+            Err("用例不重载".to_string())
+        }
+
         fn close(
             &self,
             _key: &DocKey,

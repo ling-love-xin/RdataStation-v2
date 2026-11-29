@@ -211,6 +211,33 @@ impl fmt::Display for SaveError {
     }
 }
 
+/// 「照磁盘重载」被拒的原因
+///
+/// 与 `SaveError` 分开：重载**不写盘**，失败面是"读不到"而不是"写不进"，
+/// 两套原因混在一个枚举里会让调用方分不清该提示什么。
+#[derive(Debug)]
+pub enum ReloadError {
+    /// 文档没打开（接缝手里没有这份文档）
+    Unknown(DocumentId),
+    /// 没有磁盘路径（未命名草稿：缓冲区里的东西还没落成文件）
+    NoPath,
+    /// 读盘失败（权限 / 文件已删 / 编码认不出）
+    Read(ContractError),
+    /// 内容换回后登记失败（`DocumentStore` 不认识这份文档）
+    Store(StoreError),
+}
+
+impl fmt::Display for ReloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReloadError::Unknown(id) => write!(f, "文档未打开: {id}"),
+            ReloadError::NoPath => write!(f, "这份文档还没有落点，缓冲区里的内容读不到磁盘版本"),
+            ReloadError::Read(error) => write!(f, "读盘失败：{error}"),
+            ReloadError::Store(error) => write!(f, "重载后登记失败：{error}"),
+        }
+    }
+}
+
 /// 全跑被拒的原因
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunError {
@@ -534,6 +561,25 @@ impl EditorAdapter {
             .map_err(SaveError::Write)?;
         self.store.mark_saved(id).map_err(SaveError::Store)?;
         Ok(path)
+    }
+
+    /// 用磁盘当前内容替换缓冲区并清脏（草稿箱「照磁盘重载」）。
+    ///
+    /// 顺序与旧实现同口径：**先读盘、再改缓冲区、最后清脏**——读失败的一步不能留下
+    /// "已经同步"的假状态。文本落地走 `DocumentText` 端口（与打开文件同一条写口），
+    /// 视图侧由调用方在写回之后翻脏标。
+    pub fn reload(&mut self, id: &DocumentId, text: &mut dyn DocumentText) -> Result<(), ReloadError> {
+        if self.store.get(id).is_none() {
+            return Err(ReloadError::Unknown(id.clone()));
+        }
+        let Some(path) = self.store.get(id).and_then(|doc| doc.path().cloned()) else {
+            return Err(ReloadError::NoPath);
+        };
+        let target = path.display().to_string();
+        let content = self.ports.file.read(&target).map_err(ReloadError::Read)?;
+        text.set_text(id, &content);
+        self.store.mark_saved(id).map_err(ReloadError::Store)?;
+        Ok(())
     }
 
     fn open_query(
