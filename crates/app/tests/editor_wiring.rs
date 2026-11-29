@@ -78,6 +78,20 @@ impl HistoryPort for FakeHistory {
         Vec::new()
     }
     fn record(&self, _entry: HistoryEntry) {}
+    fn page(
+        &self,
+        _query: &editor_model::history::HistoryQuery,
+        _limit: usize,
+        _offset: usize,
+    ) -> Result<Vec<editor_model::history::HistoryItem>, ContractError> {
+        Ok(Vec::new())
+    }
+    fn remove(&self, _id: &str) -> Result<(), ContractError> {
+        Ok(())
+    }
+    fn clear(&self) -> Result<(), ContractError> {
+        Ok(())
+    }
 }
 
 struct FakeProject;

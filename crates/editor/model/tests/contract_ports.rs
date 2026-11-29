@@ -5,6 +5,7 @@ use rds_editor_model::contract::svc::{
     HistoryPort, KernelInfo, KernelPort, MetadataPort, ProjectPort, TableInfo,
 };
 use rds_editor_model::contract::ContractError;
+use rds_editor_model::history::{HistoryItem, HistoryQuery};
 
 #[test]
 fn ports_have_default_behaviour_that_does_not_pretend() {
@@ -134,6 +135,43 @@ impl HistoryPort for Fake {
             .collect()
     }
     fn record(&self, _entry: HistoryEntry) {}
+
+    /// 分页只回一条：证明 portal 三方法（筛选 / 删除 / 清空）能经 trait 对象走通
+    fn page(
+        &self,
+        query: &HistoryQuery,
+        limit: usize,
+        _offset: usize,
+    ) -> Result<Vec<HistoryItem>, ContractError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(vec![HistoryItem {
+            id: "rec-1".into(),
+            sql: "select 1".into(),
+            preview: "select 1".into(),
+            time_text: "刚刚".into(),
+            duration_text: "0 ms".into(),
+            rows_text: None,
+            source_text: query.db_type.as_deref().map(str::to_uppercase),
+            driver_text: None,
+            sources_text: None,
+            lineage_text: None,
+            db_type: query.db_type.clone(),
+            driver_id: None,
+            error: None,
+            conn_id: None,
+        }])
+    }
+    fn remove(&self, id: &str) -> Result<(), ContractError> {
+        if id.is_empty() {
+            return Err(ContractError::new("缺少记录 id"));
+        }
+        Ok(())
+    }
+    fn clear(&self) -> Result<(), ContractError> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -157,4 +195,20 @@ fn ports_are_usable_as_trait_objects() {
     assert!(kernels.restart("python3").is_ok());
     assert!(kernels.restart("r").is_err());
     assert_eq!(history.recent(3).len(), 3);
+
+    // 面板三方法也要能经 trait 对象走通（历史面板只认这三个入口）
+    let query = HistoryQuery {
+        db_type: Some("mysql".into()),
+        ..HistoryQuery::default()
+    };
+    let page = history.page(&query, 10, 0).expect("分页不该失败");
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].source_text.as_deref(), Some("MYSQL"), "条件要透到实现方");
+    assert!(history.page(&query, 0, 0).unwrap().is_empty(), "limit 0 就是不要");
+    assert!(history.remove("rec-1").is_ok());
+    assert!(
+        history.remove("").is_err(),
+        "缺 id 必须报错，不能静默成功"
+    );
+    assert!(history.clear().is_ok());
 }

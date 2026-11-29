@@ -442,6 +442,50 @@ fn history_port_delegates_reads_and_writes_to_the_hooks() {
     port.record(HistoryEntry { title: "x".to_string(), code: "SELECT 2".to_string(), at_ms: 6 });
     assert_eq!(recorded.borrow().as_slice(), &["SELECT 2".to_string()]);
 }
+
+#[test]
+fn history_port_hands_the_panel_query_straight_to_the_storage() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen_page = Rc::clone(&seen);
+    let port = WorkbenchHistory::with_hooks(
+        Arc::new(|_| Vec::new()),
+        Arc::new(|_| Ok(())),
+    )
+    .with_panel_hooks(
+        Arc::new(move |query: &editor_model::history::HistoryQuery, limit, offset| {
+            seen_page
+                .borrow_mut()
+                .push((query.db_type.clone(), query.success, limit, offset));
+            Ok(Vec::new())
+        }),
+        Arc::new(|id| {
+            if id == "rec-1" {
+                Ok(())
+            } else {
+                Err(editor_model::contract::ContractError::new("没有这条记录"))
+            }
+        }),
+        Arc::new(|| Err(editor_model::contract::ContractError::new("历史文件不可写"))),
+    );
+
+    // 条件原样透传：面板只翻页 / 换筛选，不做二次加工
+    let query = editor_model::history::HistoryQuery {
+        db_type: Some("mysql".to_string()),
+        success: Some(false),
+        ..editor_model::history::HistoryQuery::default()
+    };
+    port.page(&query, 200, 400).expect("空页不是错误");
+    assert_eq!(
+        seen.borrow().as_slice(),
+        &[(Some("mysql".to_string()), Some(false), 200, 400)]
+    );
+
+    // 删除 / 清空的失败必须变成 `ContractError`（面板据此提示，不能静默成功）
+    assert!(port.remove("rec-1").is_ok());
+    let refused = port.remove("rec-2").expect_err("没有的记录要报错");
+    assert!(refused.to_string().contains("没有这条记录"), "{refused}");
+    assert!(port.clear().is_err());
+}
 // ---- 环境端口 ---------------------------------------------------------------------------------
 
 #[test]

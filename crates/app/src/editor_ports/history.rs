@@ -4,6 +4,10 @@
 //   - 数据只有一份：`sql_history.json`（`paths::data_dir()` 下，与连接/项目无关）；
 //   - `recent()` 把引擎记录**投影**成编辑器要的三件事（标题 / 原文 / 毫秒时间戳），
 //     标题用 `editor_runtime::history::title_of`——与"记一条"时的标题是同一份规则，不另写一套；
+//   - `page()` 服务于历史面板：条件 → `HistoryFilter` → `query_sql_history`，
+//     记录再经 `item_from` 投影成 `HistoryItem`（文案口径在 `editor_model::history`，这里不拼字符串）；
+//   - **时区相关的相对时间（"3 分钟前"）是本层算的**：model 层零依赖、拿不到本地时区，
+//     而这层已经有 `chrono`（属性面板也在用它）；
 //   - 只在历史面板打开时调用（事件路径）；渲染路径不该每帧读盘，面板侧可自行缓存。
 //
 // 已知缺口（写进模块头，不假装）：
@@ -13,22 +17,37 @@
 //   - 去重只在写入前按原文扫一遍最近的记录，**不删**旧记录（旧库没有按文本删除的公开接口）；
 //     同一段代码重复记录不会在列表里堆两条，但数据库里仍留着最早那条的统计。
 //
-// 测试：`with_hooks` 注入假读写；投影 `project()` 是纯函数，单独断言。
+// 测试：`with_hooks` 注入假读写；投影 `project()` / `item_from()` 是纯函数，单独断言。
 
 use std::sync::Arc;
 
+use chrono::{DateTime, Local, Utc};
 use editor_model::contract::svc::{HistoryEntry, HistoryPort};
 use editor_model::contract::ContractError;
+use editor_model::history::{
+    HistoryItem, HistoryQuery, driver_text, duration_text, preview_text, rows_text, source_text,
+    sources_text,
+};
 use engine::persistence::history_store::{self, SqlHistoryEntry, SqlHistoryRecord};
 
 /// 读最近 N 条（返回空 = 读失败/没有历史，面板如实显示空）
 pub type RecentFn = Arc<dyn Fn(usize) -> Vec<HistoryEntry> + 'static>;
 /// 记一条
 pub type RecordFn = Arc<dyn Fn(&HistoryEntry) -> Result<(), ContractError> + 'static>;
+/// 按条件分页
+pub type PageFn =
+    Arc<dyn Fn(&HistoryQuery, usize, usize) -> Result<Vec<HistoryItem>, ContractError> + 'static>;
+/// 删除一条
+pub type RemoveFn = Arc<dyn Fn(&str) -> Result<(), ContractError> + 'static>;
+/// 清空全部
+pub type ClearFn = Arc<dyn Fn() -> Result<(), ContractError> + 'static>;
 
 pub struct WorkbenchHistory {
     recent: RecentFn,
     record: RecordFn,
+    page: PageFn,
+    remove: RemoveFn,
+    clear: ClearFn,
 }
 
 impl WorkbenchHistory {
@@ -41,12 +60,37 @@ impl WorkbenchHistory {
                     .unwrap_or_default()
             }),
             record: Arc::new(record_engine),
+            page: Arc::new(page_engine),
+            remove: Arc::new(|id| {
+                history_store::remove_sql_history(id)
+                    .map_err(|error| ContractError::new(format!("删除失败：{error}")))
+            }),
+            clear: Arc::new(|| {
+                history_store::clear_sql_history()
+                    .map_err(|error| ContractError::new(format!("清空失败：{error}")))
+            }),
         }
     }
 
     /// 测试装配：读写换成给定闭包（不碰用户真实历史文件）
+    ///
+    /// 面板三方法默认给"空页 + 成功"——测试用 `with_hooks` 时绝不该顺手读到真历史文件。
     pub fn with_hooks(recent: RecentFn, record: RecordFn) -> Self {
-        Self { recent, record }
+        Self {
+            recent,
+            record,
+            page: Arc::new(|_, _, _| Ok(Vec::new())),
+            remove: Arc::new(|_| Ok(())),
+            clear: Arc::new(|| Ok(())),
+        }
+    }
+
+    /// 再换掉面板三方法（只给需要断言筛选 / 删除 / 清空的用例用）
+    pub fn with_panel_hooks(mut self, page: PageFn, remove: RemoveFn, clear: ClearFn) -> Self {
+        self.page = page;
+        self.remove = remove;
+        self.clear = clear;
+        self
     }
 }
 
@@ -58,15 +102,102 @@ impl HistoryPort for WorkbenchHistory {
     fn record(&self, entry: HistoryEntry) {
         let _ = (self.record)(&entry);
     }
+
+    fn page(
+        &self,
+        query: &HistoryQuery,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryItem>, ContractError> {
+        (self.page)(query, limit, offset)
+    }
+
+    fn remove(&self, id: &str) -> Result<(), ContractError> {
+        (self.remove)(id)
+    }
+
+    fn clear(&self) -> Result<(), ContractError> {
+        (self.clear)()
+    }
 }
 
-/// 一条引擎记录 → 编辑器历史项（纯函数）
+/// 一条引擎记录 → 编辑器历史项（纯函数；`now` 从外面给，便于断言相对时间）
 pub fn project(record: &SqlHistoryRecord) -> HistoryEntry {
     HistoryEntry {
         title: editor_runtime::history::title_of(&record.sql),
         code: record.sql.clone(),
         at_ms: record.executed_at.timestamp_millis(),
     }
+}
+
+/// 引擎记录 → 面板列表项（**纯函数**：`now` 从外面给）
+pub fn item_from(record: &SqlHistoryRecord, now: DateTime<Utc>) -> HistoryItem {
+    HistoryItem {
+        id: record.id.clone(),
+        sql: record.sql.clone(),
+        preview: preview_text(&record.sql),
+        time_text: time_text(now, record.executed_at),
+        duration_text: duration_text(record.duration_ms.unwrap_or(0)),
+        rows_text: rows_text(record.rows_returned, record.rows_affected),
+        source_text: source_text(record.db_type.as_deref(), record.channel.as_deref()),
+        driver_text: driver_text(record.driver_id.as_deref()),
+        sources_text: sources_text(record.channel.as_deref(), record.sources.as_deref()),
+        lineage_text: record.lineage.clone(),
+        db_type: record.db_type.clone(),
+        driver_id: record.driver_id.clone(),
+        error: record.error_message.clone(),
+        conn_id: record.conn_id.clone(),
+    }
+}
+
+/// 时间文案：一分钟内说"刚刚"，一天内说"N 分钟/小时前"，再久给本地日期时间
+///
+/// 相对时间对"刚才跑的那句"最有信息量；隔天的记录谁也不会去算差了几小时。
+pub fn time_text(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
+    let seconds = (now - at).num_seconds();
+    if seconds < 0 {
+        // 时钟回拨 / 记录来自"未来"：不编造相对时间，直接给日期
+        return at.with_timezone(&Local).format("%m-%d %H:%M").to_string();
+    }
+    if seconds < 60 {
+        return "刚刚".to_string();
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes} 分钟前");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return format!("{hours} 小时前");
+    }
+    at.with_timezone(&Local).format("%m-%d %H:%M").to_string()
+}
+
+/// 真分页：条件原样交给存储（它已有 `with_db_type` / `with_driver_id` / 成败 / 关键词）
+fn page_engine(
+    query: &HistoryQuery,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<HistoryItem>, ContractError> {
+    let now = Utc::now();
+    let mut filter = history_store::HistoryFilter::new();
+    if let Some(keyword) = &query.keyword {
+        filter = filter.with_keyword(keyword.clone());
+    }
+    if let Some(db_type) = &query.db_type {
+        filter = filter.with_db_type(db_type.clone());
+    }
+    if let Some(driver_id) = &query.driver_id {
+        filter = filter.with_driver_id(driver_id.clone());
+    }
+    match query.success {
+        Some(true) => filter = filter.success_only(),
+        Some(false) => filter = filter.failed_only(),
+        None => {}
+    }
+    history_store::query_sql_history(&filter, limit, offset)
+        .map(|records| records.iter().map(|record| item_from(record, now)).collect())
+        .map_err(|error| ContractError::new(format!("读取历史失败：{error}")))
 }
 
 /// 真写入：同原文已存在就不重复记（扫最近的记录，不删旧条）
@@ -85,4 +216,98 @@ fn record_engine(entry: &HistoryEntry) -> Result<(), ContractError> {
         },
     )
     .map_err(|error| ContractError::new(format!("写历史失败：{error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{item_from, time_text};
+    use chrono::{Duration, TimeZone as _, Utc};
+    use engine::persistence::history_store::SqlHistoryRecord;
+
+    fn record(sql: &str) -> SqlHistoryRecord {
+        SqlHistoryRecord {
+            id: "rec-1".to_string(),
+            sql: sql.to_string(),
+            conn_id: Some("conn-1".to_string()),
+            db_type: Some("mysql".to_string()),
+            channel: None,
+            sources: None,
+            lineage: None,
+            driver_id: None,
+            executed_at: Utc.with_ymd_and_hms(2026, 9, 17, 6, 0, 0).unwrap(),
+            duration_ms: Some(12),
+            success: Some(true),
+            error_message: None,
+            rows_affected: None,
+            rows_returned: Some(1204),
+        }
+    }
+
+    #[test]
+    fn time_text_switches_from_relative_to_a_date() {
+        let now = Utc.with_ymd_and_hms(2026, 9, 17, 12, 0, 0).unwrap();
+        assert_eq!(time_text(now, now - Duration::seconds(5)), "刚刚");
+        assert_eq!(time_text(now, now - Duration::minutes(3)), "3 分钟前");
+        assert_eq!(time_text(now, now - Duration::hours(5)), "5 小时前");
+        let old = now - Duration::days(3);
+        assert_eq!(
+            time_text(now, old),
+            old.with_timezone(&chrono::Local)
+                .format("%m-%d %H:%M")
+                .to_string(),
+            "一天以上给日期（相对时间在这儿没有信息量）"
+        );
+        // 时钟回拨：记录比"现在"还新，也不编造相对时间
+        assert_eq!(
+            time_text(now, now + Duration::minutes(5)),
+            (now + Duration::minutes(5))
+                .with_timezone(&chrono::Local)
+                .format("%m-%d %H:%M")
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn a_record_becomes_a_list_item() {
+        let now = Utc.with_ymd_and_hms(2026, 9, 17, 6, 0, 30).unwrap();
+        let item = item_from(&record("SELECT 1\nFROM t"), now);
+        assert_eq!(item.id, "rec-1");
+        assert_eq!(item.sql, "SELECT 1\nFROM t", "原文原样留着（重放要用）");
+        assert_eq!(item.preview, "SELECT 1 FROM t");
+        assert_eq!(item.time_text, "刚刚");
+        assert_eq!(item.duration_text, "12 ms");
+        assert_eq!(item.rows_text.as_deref(), Some("返回 1,204 行"));
+        assert_eq!(item.source_text.as_deref(), Some("MYSQL"));
+        assert_eq!(item.conn_id.as_deref(), Some("conn-1"));
+        assert!(!item.failed());
+    }
+
+    #[test]
+    fn a_failed_record_keeps_its_reason() {
+        let mut failed = record("SELECT nope");
+        failed.success = Some(false);
+        failed.error_message = Some("no such column: nope".to_string());
+        failed.rows_returned = None;
+        let item = item_from(&failed, failed.executed_at);
+        assert!(item.failed(), "失败要能被列表标出来");
+        assert_eq!(item.error.as_deref(), Some("no such column: nope"));
+        assert_eq!(item.rows_text, None);
+    }
+
+    /// 驱动实现要能出现在行上、也要能作为筛选键
+    #[test]
+    fn driver_implementation_reaches_the_list_item() {
+        let mut native = record("SELECT 1");
+        native.driver_id = Some("mysql_native".to_string());
+        let item = item_from(&native, native.executed_at);
+        assert_eq!(item.driver_id.as_deref(), Some("mysql_native"));
+        assert_eq!(item.driver_text.as_deref(), Some("驱动 mysql_native"));
+
+        // 老记录没有 driver_id：不给驱动文案，也不给筛选键（不编一个出来）
+        let mut legacy = record("SELECT 1");
+        legacy.driver_id = None;
+        let item = item_from(&legacy, legacy.executed_at);
+        assert_eq!(item.driver_id, None);
+        assert_eq!(item.driver_text, None);
+    }
 }

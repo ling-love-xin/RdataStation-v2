@@ -8,6 +8,7 @@
 // - 路径一律用 `String`：跨平台分隔符由实现方归一（model 不做路径解析，也不碰 `Path`）。
 
 use crate::contract::ContractError;
+use crate::history::{HistoryItem, HistoryQuery};
 use crate::meta::types::{ConnIdentity, DocMeta, LocalDocState};
 
 /// 一条连接（渲染路径可读的快照）
@@ -150,11 +151,32 @@ pub struct HistoryEntry {
 }
 
 /// 历史端口
+///
+/// 两套读法各自服务一类读者，不要合成一个：
+/// - `recent` / `record` 是**执行路径**用的窄接口（刚跑完一句，记一条、看最近几条）；
+/// - `page` / `remove` / `clear` 是**历史面板**用的宽接口（筛选、翻页、删单条、清空）。
+///
+/// 形状（`HistoryItem` / `HistoryQuery`）定义在 `crate::history`，实现方只做映射，
+/// 不得自造第二份列表项（文案口径一旦分叉，面板和日志就会各说一种）。
 pub trait HistoryPort {
     fn recent(&self, limit: usize) -> Vec<HistoryEntry>;
 
     /// 记一条（事件路径；重复内容由实现方去重）
     fn record(&self, entry: HistoryEntry);
+
+    /// 按条件分页（事件路径；最新在前，`offset` 供「加载更多」翻页）
+    fn page(
+        &self,
+        query: &HistoryQuery,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryItem>, ContractError>;
+
+    /// 删除一条（事件路径）
+    fn remove(&self, id: &str) -> Result<(), ContractError>;
+
+    /// 清空全部（事件路径）
+    fn clear(&self) -> Result<(), ContractError>;
 }
 
 /// 项目端口（项目根与只读锁）
