@@ -18,6 +18,7 @@ pub mod known_hosts;
 pub mod layer;
 pub mod model;
 pub mod secret;
+pub mod secret_ref;
 pub mod session_key;
 pub mod stream;
 pub mod url;

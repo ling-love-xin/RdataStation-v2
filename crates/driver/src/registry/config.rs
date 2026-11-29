@@ -67,6 +67,16 @@ pub struct DriverConnectionConfig {
     /// `server_name`），由连接入口随 `session.open` 的 params 交出去。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_name: Option<String>,
+    /// 凭据的**引用**形式（`kss://auth/<auth_config_id>/password`，见
+    /// [`connection::secret_ref`]）。
+    ///
+    /// 与 `password` / `url_override` 里的内联凭据**并存**（C2b 第一步，双轨一个版本）：
+    /// 连接入口在档案有 `auth_config_id` 时填它，插件可用 `host.secret.resolve` 换
+    /// 一次性值；不认识该字段的驱动忽略它，行为与此前完全一致。
+    /// 宿主只有在驱动**运行期**声明了引用能力（`driver.describe`，沿用 C3a 的口径：
+    /// 清单可以撒谎，进程不会）之后，才敢抽掉明文——那是 C2b 的第二步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_ref: Option<String>,
 }
 
 impl DriverConnectionConfig {
@@ -93,6 +103,7 @@ impl DriverConnectionConfig {
             driver_properties: HashMap::new(),
             tls: None,
             server_name: None,
+            auth_ref: None,
         }
     }
 
@@ -199,6 +210,14 @@ impl DriverConnectionConfig {
     /// 设置预构建的 URL（绕过 to_url 自动构建）
     pub fn with_url_override(mut self, url: impl Into<String>) -> Self {
         self.url_override = Some(url.into());
+        self
+    }
+
+    /// 设置凭据引用（`kss://auth/<id>/password`；见 `auth_ref` 字段文档）。
+    ///
+    /// 空串 / 空白视为「没有引用」，不会写进一个指向不存在档案的指针。
+    pub fn with_auth_ref(mut self, auth_ref: Option<impl Into<String>>) -> Self {
+        self.auth_ref = auth_ref.map(Into::into).filter(|r| !r.trim().is_empty());
         self
     }
 
@@ -444,5 +463,37 @@ mod tests {
         let legacy = r#"{"driver":"postgres","name":"old","options":{},"driver_properties":{}}"#;
         let cfg: DriverConnectionConfig = serde_json::from_str(legacy).expect("旧配置可读");
         assert_eq!(cfg.server_name, None);
+    }
+
+    /// `auth_ref`（C2b 第一步）：引用必须能交到插件侧，且**默认不出现**；
+    /// 空白 id 不产生指向不存在档案的指针。
+    #[test]
+    fn auth_ref_serializes_only_when_present_and_rejects_blank() {
+        let plain = DriverConnectionConfig::new("postgres").with_password("hunter2");
+        let json = serde_json::to_string(&plain).expect("序列化");
+        assert!(
+            !json.contains("auth_ref"),
+            "没有认证档案的连接不该凭空带出引用：{json}"
+        );
+
+        let referenced = DriverConnectionConfig::new("postgres")
+            .with_password("hunter2")
+            .with_auth_ref(Some("kss://auth/a1/password"));
+        let json = serde_json::to_string(&referenced).expect("序列化");
+        assert!(
+            json.contains("\"auth_ref\":\"kss://auth/a1/password\""),
+            "引用要随 session.open 交给插件：{json}"
+        );
+        // 双轨：明文仍在（这一步不改变线上行为）
+        assert!(json.contains("\"password\":\"hunter2\""));
+
+        // 空白引用 = 没有引用
+        let blank = DriverConnectionConfig::new("postgres").with_auth_ref(Some("   "));
+        assert_eq!(blank.auth_ref, None);
+
+        // 旧配置（字段还没诞生）反序列化 → None，不报错
+        let legacy = r#"{"driver":"postgres","name":"old","options":{},"driver_properties":{}}"#;
+        let cfg: DriverConnectionConfig = serde_json::from_str(legacy).expect("旧配置可读");
+        assert_eq!(cfg.auth_ref, None);
     }
 }

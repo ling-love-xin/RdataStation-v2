@@ -436,6 +436,11 @@ impl ConnectionService {
                     driver_properties.as_deref(),
                     tls.clone(),
                     server_name.clone(),
+                    // 凭据引用（C2b 第一步）：档案有 auth_config_id 时带上指针，
+                    // 明文仍照旧在 URL 里（双轨一个版本）；不认识的驱动会忽略它
+                    auth_config_id
+                        .as_deref()
+                        .and_then(connection::secret_ref::credential_ref),
                 ),
             )
             .await;
@@ -504,7 +509,13 @@ impl ConnectionService {
             engine::driver::registry::DriverConnectionConfig::new(db_type.clone())
                 .with_url_override(url.clone())
                 .with_name(&connection_name)
-                .with_tls(tls.clone());
+                .with_tls(tls.clone())
+                // 重连配置同样带引用（C2b 第一步），否则重连路径会丢掉档案指针
+                .with_auth_ref(
+                    auth_config_id
+                        .as_deref()
+                        .and_then(connection::secret_ref::credential_ref),
+                );
 
         if let Some(ref opts_json) = advanced_options {
             Self::apply_advanced_options(&mut driver_config, opts_json);
@@ -944,7 +955,13 @@ impl ConnectionService {
         let mut config = DriverConnectionConfig::new(input.db_type)
             .with_url_override(&effective_url)
             .with_name(input.name)
-            .with_tls(tls);
+            .with_tls(tls)
+            // 测试连接与真实连接同一口径（C2b 第一步）
+            .with_auth_ref(
+                input
+                    .auth_config_id
+                    .and_then(connection::secret_ref::credential_ref),
+            );
         // 隧道把拨号地址改成 127.0.0.1 之后，证书要认的还是原来那个 host（C4）
         config.server_name = server_name;
         let (url_user, url_pass) = connection::url::extract_credentials_from_url(&effective_url);
@@ -1066,10 +1083,12 @@ impl ConnectionService {
         driver_properties: Option<&str>,
         tls: Option<connection::config::TlsRequest>,
         server_name: Option<String>,
+        auth_ref: Option<String>,
     ) -> Result<engine::RoutedDatabase, CoreError> {
         let mut config = DriverConnectionConfig::new(db_type)
             .with_url_override(url)
-            .with_tls(tls);
+            .with_tls(tls)
+            .with_auth_ref(auth_ref);
         // 隧道把拨号地址改成 127.0.0.1 之后，证书要认的还是原来那个 host（C4）
         config.server_name = server_name;
         if let Some(props_json) = driver_properties {
