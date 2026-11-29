@@ -202,7 +202,7 @@ fn non_empty(v: Option<&str>) -> Option<&str> {
 }
 
 /// SSL/TLS 配置
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash, Type)]
 pub struct SslConfig {
     /// 是否验证服务器证书
     #[serde(default = "default_true")]
@@ -219,7 +219,7 @@ pub struct SslConfig {
 }
 
 /// TLS 版本
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Type)]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
 pub enum TlsVersion {
@@ -288,7 +288,7 @@ pub enum SshAuth {
 }
 
 /// 代理配置（HTTP/HTTPS/SOCKS）
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Type)]
 pub struct ProxyConfig {
     /// 代理服务器主机
     pub host: String,
@@ -305,7 +305,7 @@ pub struct ProxyConfig {
 }
 
 /// 代理认证
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Type)]
 pub struct ProxyAuth {
     /// 用户名
     pub username: String,

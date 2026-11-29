@@ -54,7 +54,7 @@ struct TunnelLeaseInner {
 /// 池登记的坐标：drop 时用它把自己从表里摘掉（只摘自己，不误伤同 key 的新条目）。
 struct ShareSlot {
     pool: TunnelPool,
-    key: TunnelShareKey,
+    key: ShareKey,
 }
 
 impl Drop for TunnelLeaseInner {
@@ -89,7 +89,7 @@ impl Drop for TunnelLease {
                 .inner
                 .share
                 .as_ref()
-                .map(|slot| slot.key.session().to_string()),
+                .and_then(|slot| slot.key.session()),
         }
         .emit();
     }
@@ -103,15 +103,30 @@ impl TunnelLease {
 
     /// 共享隧道：建好后登记进池，后续同 key 的连接拿到的都是这条的克隆。
     pub fn new_shared(guard: TunnelGuard, pool: &TunnelPool, key: TunnelShareKey) -> Self {
+        let share_key = ShareKey::Ssh(key.clone());
         let lease = Self::build(
             guard,
             Some(ShareSlot {
                 pool: pool.clone(),
-                key: key.clone(),
+                key: share_key,
             }),
             None,
         );
-        pool.publish(key, &lease);
+        pool.publish_ssh(key, &lease);
+        lease
+    }
+
+    /// 共享的**代理**隧道（与 SSH 转发同一套弱登记语义）。
+    pub fn new_shared_proxy(guard: TunnelGuard, pool: &TunnelPool, key: ProxyShareKey) -> Self {
+        let lease = Self::build(
+            guard,
+            Some(ShareSlot {
+                pool: pool.clone(),
+                key: ShareKey::Proxy(key.clone()),
+            }),
+            None,
+        );
+        pool.publish_proxy(key, &lease);
         lease
     }
 
@@ -122,15 +137,16 @@ impl TunnelLease {
         key: TunnelShareKey,
         session: Arc<SharedSshSession>,
     ) -> Self {
+        let share_key = ShareKey::Ssh(key.clone());
         let lease = Self::build(
             guard,
             Some(ShareSlot {
                 pool: pool.clone(),
-                key: key.clone(),
+                key: share_key,
             }),
             Some(session),
         );
-        pool.publish(key, &lease);
+        pool.publish_ssh(key, &lease);
         lease
     }
 
@@ -159,9 +175,20 @@ impl TunnelLease {
         &self.inner.label
     }
 
-    /// 这条隧道在池里的坐标（不共享时为 `None`）。
+    /// 这条隧道在池里的坐标（不共享时为 `None`；代理隧道返回 `None`，它的坐标是另一种 key）。
     pub fn share_key(&self) -> Option<&TunnelShareKey> {
-        self.inner.share.as_ref().map(|slot| &slot.key)
+        match self.inner.share.as_ref().map(|slot| &slot.key) {
+            Some(ShareKey::Ssh(key)) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// 这条隧道是代理隧道（`share_key` 对代理恒为 `None`，用这个区分）。
+    pub fn is_proxy_tunnel(&self) -> bool {
+        matches!(
+            self.inner.share.as_ref().map(|slot| &slot.key),
+            Some(ShareKey::Proxy(_))
+        )
     }
 
     /// 两个租约是否指向同一条隧道（同一个 `Arc`）。
@@ -216,8 +243,84 @@ impl TunnelShareKey {
     }
 }
 
-/// 一条被共享的 SSH 会话（S3d）：会话句柄 + 它在池里的坐标。
+/// 代理隧道的共享坐标（S3 的代理对应物）。
 ///
+/// 只有"到同一个目标、经同一个代理、同一套认证/TLS 配置"的连接才能共用一条本地端口：
+/// 代理口令、目标 host、`connect_override`（链式跳的中转端口）、`wrap_ssl` 任一不同，
+/// 复用的就不再是同一条链路。
+///
+/// **刻意不实现 `Debug`**：`ProxyConfig` 里带代理口令，`{:?}` 一打就会进日志；
+/// 需要打印时用 [`ProxyShareKey::remote`] / [`ProxyShareKey::proxy`] 这两个可外泄形态。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ProxyShareKey {
+    proxy_config: ProxyConfig,
+    target_host: String,
+    target_port: u16,
+    is_socks: bool,
+    connect_override: Option<(String, u16)>,
+    tls: Option<SslConfig>,
+}
+
+impl ProxyShareKey {
+    fn new(
+        proxy_config: &ProxyConfig,
+        target_host: &str,
+        target_port: u16,
+        is_socks: bool,
+        connect_override: Option<(String, u16)>,
+        tls: Option<SslConfig>,
+    ) -> Self {
+        Self {
+            proxy_config: proxy_config.clone(),
+            target_host: target_host.trim().to_ascii_lowercase(),
+            target_port,
+            is_socks,
+            connect_override,
+            tls,
+        }
+    }
+
+    /// 目标的可打印形式（`host:port`）。
+    pub fn remote(&self) -> String {
+        format!("{}:{}", self.target_host, self.target_port)
+    }
+
+    /// 代理的可打印形式（`host:port`，不含口令）。
+    pub fn proxy(&self) -> String {
+        format!("{}:{}", self.proxy_config.host, self.proxy_config.port)
+    }
+
+    pub fn is_socks(&self) -> bool {
+        self.is_socks
+    }
+
+    /// 代理是否带认证（只报"有没有"，不报凭据）。
+    pub fn has_auth(&self) -> bool {
+        self.proxy_config
+            .auth
+            .as_ref()
+            .is_some_and(|auth| !auth.username.trim().is_empty())
+    }
+}
+
+/// 池条目的坐标：SSH 转发或代理转发（两者的 key 形态不同，登记/摘除按同一套规则走）。
+#[derive(Clone)]
+enum ShareKey {
+    Ssh(TunnelShareKey),
+    Proxy(ProxyShareKey),
+}
+
+impl ShareKey {
+    /// 该条目依赖的 SSH 会话（代理转发与 SSH 无关，恒 `None`）。
+    fn session(&self) -> Option<String> {
+        match self {
+            ShareKey::Ssh(key) => Some(key.session().to_string()),
+            ShareKey::Proxy(_) => None,
+        }
+    }
+}
+
+/// 一条被共享的 SSH 会话（S3d）：会话句柄 + 它在池里的坐标。///
 /// 与 [`TunnelLease`] 同一套「弱登记 + 强引用保活」：池只存 `Weak`，
 /// 最后一个用到它的转发（`TunnelLeaseInner.session`）drop 后会话关闭、条目自清。
 ///
@@ -283,6 +386,7 @@ impl SharedSshSession {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReapStats {
     pub forwards: usize,
+    pub proxies: usize,
     pub sessions: usize,
 }
 
@@ -325,11 +429,18 @@ pub enum TunnelAuditEvent {
     },
     /// 建了一条**代理**隧道（HTTP CONNECT / SOCKS5）。
     ///
-    /// 代理这条腿没有会话共享（每次建连一条本地转发），所以只有"建"没有"复用/释放"；
-    /// 但它必须留痕：代理一旦被配上，"数据从哪里出去"就变了，排障时要能看出
-    /// "这个连接当时是不是走了代理、代理是哪台、用没用认证"。口令本身永不进审计，
-    /// 只记"有没有认证"。
+    /// 代理这条腿按 `(代理, 目标, 认证, TLS)` 共享（见 `ProxyShareKey`），所以有
+    /// "建 / 复用"两种首次事件；关闭仍走 `proxy.closed`，由最后一个持有者释放时触发。
+    /// 口令本身永不进审计，只记"有没有认证"。
     ProxyTunnelCreated {
+        proxy: String,
+        target: String,
+        port: u16,
+        socks: bool,
+        has_auth: bool,
+    },
+    /// 复用了一条活着的代理隧道（省一个本地端口与一份 accept 循环）。
+    ProxyTunnelReused {
         proxy: String,
         target: String,
         port: u16,
@@ -339,7 +450,11 @@ pub enum TunnelAuditEvent {
     /// 代理隧道的 accept 循环退出（守卫 drop / 关闭信号）：本地端口已释放。
     ProxyTunnelClosed { port: u16 },
     /// 空闲回收摘掉池条目（已有连接不受影响）。
-    Reaped { forwards: usize, sessions: usize },
+    Reaped {
+        forwards: usize,
+        proxies: usize,
+        sessions: usize,
+    },
 }
 
 impl TunnelAuditEvent {
@@ -352,6 +467,7 @@ impl TunnelAuditEvent {
             Self::ForwardReused { .. } => "forward.reused",
             Self::ForwardReleased { .. } => "forward.released",
             Self::ProxyTunnelCreated { .. } => "proxy.created",
+            Self::ProxyTunnelReused { .. } => "proxy.reused",
             Self::ProxyTunnelClosed { .. } => "proxy.closed",
             Self::Reaped { .. } => "pool.reaped",
         }
@@ -403,9 +519,23 @@ impl TunnelAuditEvent {
                 "proxy={proxy} target={target} port={port} socks={socks} auth={}",
                 if *has_auth { "yes" } else { "no" }
             ),
+            Self::ProxyTunnelReused {
+                proxy,
+                target,
+                port,
+                socks,
+                has_auth,
+            } => format!(
+                "proxy={proxy} target={target} port={port} socks={socks} auth={}",
+                if *has_auth { "yes" } else { "no" }
+            ),
             Self::ProxyTunnelClosed { port } => format!("port={port}"),
-            Self::Reaped { forwards, sessions } => {
-                format!("forwards={forwards} sessions={sessions}")
+            Self::Reaped {
+                forwards,
+                proxies,
+                sessions,
+            } => {
+                format!("forwards={forwards} proxies={proxies} sessions={sessions}")
             }
         }
     }
@@ -440,6 +570,7 @@ fn now_secs() -> u64 {
 #[derive(Clone, Default)]
 pub struct TunnelPool {
     entries: Arc<std::sync::Mutex<HashMap<TunnelShareKey, Weak<TunnelLeaseInner>>>>,
+    proxies: Arc<std::sync::Mutex<HashMap<ProxyShareKey, Weak<TunnelLeaseInner>>>>,
     sessions: Arc<std::sync::Mutex<HashMap<SessionKey, Weak<SharedSshSession>>>>,
 }
 
@@ -463,17 +594,51 @@ impl TunnelPool {
         }
     }
 
-    fn publish(&self, key: TunnelShareKey, lease: &TunnelLease) {
+    fn publish_ssh(&self, key: TunnelShareKey, lease: &TunnelLease) {
         self.lock().insert(key, Arc::downgrade(&lease.inner));
     }
 
-    fn unpublish_if_same(&self, key: &TunnelShareKey, ptr: *const TunnelLeaseInner) {
-        let mut entries = self.lock();
-        let same = entries
-            .get(key)
-            .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), ptr));
-        if same {
-            entries.remove(key);
+    fn publish_proxy(&self, key: ProxyShareKey, lease: &TunnelLease) {
+        self.lock_proxies()
+            .insert(key, Arc::downgrade(&lease.inner));
+    }
+
+    /// 取一条活着的同 key 代理隧道（引用数 +1）；没有活的返回 `None` 并清理死条目。
+    pub fn acquire_proxy(&self, key: &ProxyShareKey) -> Option<TunnelLease> {
+
+        let mut proxies = self.lock_proxies();
+        match proxies.get(key).and_then(Weak::upgrade) {
+            Some(inner) => {
+                inner.last_used.store(now_secs(), Ordering::Relaxed);
+                Some(TunnelLease { inner })
+            }
+            None => {
+                proxies.remove(key);
+                None
+            }
+        }
+    }
+
+    fn unpublish_if_same(&self, key: &ShareKey, ptr: *const TunnelLeaseInner) {
+        match key {
+            ShareKey::Ssh(key) => {
+                let mut entries = self.lock();
+                let same = entries
+                    .get(key)
+                    .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), ptr));
+                if same {
+                    entries.remove(key);
+                }
+            }
+            ShareKey::Proxy(key) => {
+                let mut proxies = self.lock_proxies();
+                let same = proxies
+                    .get(key)
+                    .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), ptr));
+                if same {
+                    proxies.remove(key);
+                }
+            }
         }
     }
 
@@ -516,6 +681,11 @@ impl TunnelPool {
         if same {
             sessions.remove(key);
         }
+    }
+
+    /// 在册代理隧道数（可能含已释放但尚未清理的死条目，`acquire_proxy` 会清理）。
+    pub fn proxy_count(&self) -> usize {
+        self.lock_proxies().len()
     }
 
     /// 在册会话数（可能含尚未清理的死条目，`acquire_session` 会清理）。
@@ -561,14 +731,39 @@ impl TunnelPool {
             });
         }
 
+        let mut proxies = 0usize;
+        {
+            let mut proxy_map = self.lock_proxies();
+            proxy_map.retain(|_, weak| {
+                let Some(inner) = weak.upgrade() else {
+                    return false;
+                };
+                let keep =
+                    now.saturating_sub(inner.last_used.load(Ordering::Relaxed)) < idle_secs;
+                if !keep {
+                    proxies += 1;
+                }
+                keep
+            });
+        }
+
         ReapStats {
             forwards,
+            proxies,
             sessions,
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TunnelShareKey, Weak<TunnelLeaseInner>>> {
         self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_proxies(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<ProxyShareKey, Weak<TunnelLeaseInner>>> {
+        self.proxies
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -753,16 +948,17 @@ pub async fn apply_network_method(
                 return Ok((url.to_string(), vec![]));
             }
 
-            let guard = create_proxy_tunnel_port(
+            let lease = proxy_tunnel_lease(
                 proxy_config,
                 &target_host,
                 target_port,
                 is_socks,
                 None,
                 None,
+                pool,
             )
             .await?;
-            let local_port = guard.port();
+            let local_port = lease.port();
 
             let rewritten = url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
             tracing::info!(
@@ -771,7 +967,7 @@ pub async fn apply_network_method(
                 proxy = %rewritten,
                 "代理隧道已建立，URL 已改写为本地端口"
             );
-            Ok((rewritten, vec![TunnelLease::new(guard)]))
+            Ok((rewritten, vec![lease]))
         }
     }
 }
@@ -1097,6 +1293,64 @@ fn proxy_tunnel_event(
             .as_ref()
             .is_some_and(|a| !a.username.trim().is_empty()),
     }
+}
+
+/// 取一条代理隧道租约：池里有活的同 key 条目就复用，否则新建并登记。
+///
+/// 共享粒度是「同一个代理 + 同一个目标 + 同一套认证/TLS + 同一跳转覆盖」——
+/// 缺任何一项都不是同一条链路（尤其 `wrap_ssl` 的 server name 不同会在目标侧验错域名）。
+async fn proxy_tunnel_lease(
+    proxy_config: &ProxyConfig,
+    target_host: &str,
+    target_port: u16,
+    is_socks: bool,
+    connect_override: Option<(String, u16)>,
+    wrap_ssl: Option<SslConfig>,
+    pool: Option<&TunnelPool>,
+) -> Result<TunnelLease, CoreError> {
+    let Some(pool) = pool else {
+        let guard = create_proxy_tunnel_port(
+            proxy_config,
+            target_host,
+            target_port,
+            is_socks,
+            connect_override,
+            wrap_ssl,
+        )
+        .await?;
+        return Ok(TunnelLease::new(guard));
+    };
+
+    let key = ProxyShareKey::new(
+        proxy_config,
+        target_host,
+        target_port,
+        is_socks,
+        connect_override.clone(),
+        wrap_ssl.clone(),
+    );
+    if let Some(existing) = pool.acquire_proxy(&key) {
+        TunnelAuditEvent::ProxyTunnelReused {
+            proxy: key.proxy(),
+            target: key.remote(),
+            port: existing.port(),
+            socks: key.is_socks(),
+            has_auth: key.has_auth(),
+        }
+        .emit();
+        return Ok(existing);
+    }
+
+    let guard = create_proxy_tunnel_port(
+        proxy_config,
+        target_host,
+        target_port,
+        is_socks,
+        connect_override,
+        wrap_ssl,
+    )
+    .await?;
+    Ok(TunnelLease::new_shared_proxy(guard, pool, key))
 }
 
 /// 创建代理隧道端口转发，返回隧道生命周期守卫。
@@ -1751,6 +2005,47 @@ mod tests {
         );
     }
 
+    /// 代理隧道按「代理 + 目标 + 认证 + TLS」共享：两条连接指向同一个库，只建一个本地端口。
+    #[tokio::test]
+    async fn proxy_tunnels_are_shared_by_proxy_and_target() {
+        let pool = TunnelPool::new();
+        let proxy = ConnectionMethod::HttpProxy(ProxyConfig {
+            host: "127.0.0.1".to_string(),
+            port: 18080,
+            auth: None,
+            no_proxy: Vec::new(),
+            timeout_secs: 5,
+        });
+        let url = "postgres://db.example.com:5432/app";
+
+        let (u1, l1) =
+            apply_network_method(url, &Some(proxy.clone()), "G_a", "postgres", Some(&pool))
+                .await
+                .expect("第一条代理隧道");
+        let (u2, l2) =
+            apply_network_method(url, &Some(proxy.clone()), "G_b", "postgres", Some(&pool))
+                .await
+                .expect("第二条代理隧道");
+        assert_eq!(u1, u2, "共享的同一条隧道应改写成同一个本地端口");
+        assert_eq!(l1[0].port(), l2[0].port());
+        assert_eq!(l1[0].ref_count(), 2, "两条连接各持一份租约");
+        assert_eq!(pool.proxy_count(), 1);
+
+        drop(l1);
+        assert_eq!(pool.proxy_count(), 1, "还有持有者时不能摘条目");
+        drop(l2);
+        assert_eq!(pool.proxy_count(), 0, "最后一个持有者释放后条目自清");
+
+        // 目标不同就不是同一条链路：端口必须重新分配
+        let other = "postgres://other.example.com:5432/app";
+        let (_, l3) =
+            apply_network_method(other, &Some(proxy), "G_c", "postgres", Some(&pool))
+                .await
+                .expect("不同目标的代理隧道");
+        assert_ne!(l3[0].port(), 0);
+        assert_eq!(pool.proxy_count(), 1, "不同目标各占一条");
+    }
+
     /// S6：审计事件名唯一、描述串键序稳定 —— 日志消费方按这两条解析。
     #[test]
     fn tunnel_audit_events_have_stable_shape() {
@@ -1814,6 +2109,18 @@ mod tests {
                     .to_string(),
             ),
             (
+                TunnelAuditEvent::ProxyTunnelReused {
+                    proxy: "proxy.example.com:8080".into(),
+                    target: "db.example.com:5432".into(),
+                    port: 50125,
+                    socks: false,
+                    has_auth: true,
+                },
+                "proxy.reused",
+                "proxy=proxy.example.com:8080 target=db.example.com:5432 port=50125 socks=false auth=yes"
+                    .to_string(),
+            ),
+            (
                 TunnelAuditEvent::ProxyTunnelClosed { port: 50125 },
                 "proxy.closed",
                 "port=50125".to_string(),
@@ -1821,10 +2128,11 @@ mod tests {
             (
                 TunnelAuditEvent::Reaped {
                     forwards: 1,
+                    proxies: 2,
                     sessions: 1,
                 },
                 "pool.reaped",
-                "forwards=1 sessions=1".to_string(),
+                "forwards=1 proxies=2 sessions=1".to_string(),
             ),
         ];
 
