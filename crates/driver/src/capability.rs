@@ -378,8 +378,9 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
     // 与导航的序列 / 触发器文件夹：**键在** = 该驱动真给得出；**键缺席** = 对应页签
     // 置灰并给原因（`property::Availability::Unsupported`），不再把缺口显示成「0 条」。
     //
-    // 声明一律按**实测代码**给，不按数据库族推导——同族两个实现的分叉正在这些键上
-    // （`mysql_native` 没有 `list_indexes` 覆写、`postgres` 没有源版 DDL）。
+    // 声明一律按**实测代码**给，不按数据库族推导——同一个族之间也会分叉，而这批分叉
+    // 正是审计刀的对象：`mysql_native` 早期只声明约束、索引/触发器对不上实现（现已补齐）；
+    // `postgres` 至今没有源版 DDL（只有合成）。
     // 全部 `unverified()`：置灰门控本身还没真机用例，按 D10 不标已验收。
     CapabilitySpec {
         key: "meta_index_detail",
@@ -720,7 +721,7 @@ mod tests {
     /// `sqlx-driver-extraction-plan.md` §7.2 的真机验收表）。
     #[test]
     fn native_drivers_declare_only_what_they_implement() {
-        use crate::registry::{mysql_native_driver, postgres_native_driver};
+        use crate::registry::{duckdb_driver, mysql_native_driver, postgres_native_driver, sqlite_driver};
 
         fn has(keys: &[String], k: &str) -> bool {
             keys.iter().any(|x| x == k)
@@ -728,10 +729,23 @@ mod tests {
 
         let native_mysql = mysql_native_driver().capability_keys();
         assert!(has(&native_mysql, "meta_constraint_detail"));
+        // `list_indexes`（1362）与 `list_triggers`（1438）都已有真实现：这两键不回声明里，
+        // 属性面板就会把「索引 0 条」当成库里的真值展示。
+        assert!(has(&native_mysql, "meta_index_detail"));
+        assert!(has(&native_mysql, "meta_triggers"));
         assert!(
-            !has(&native_mysql, "meta_index_detail"),
-            "mysql_native 已补上 list_indexes？补上后把它加回声明并改这条断言"
+            !has(&native_mysql, "meta_sequences"),
+            "MySQL 没有序列对象（自增列不是 sequence）"
         );
+
+        let native_sqlite = sqlite_driver().capability_keys();
+        assert!(has(&native_sqlite, "meta_triggers"), "sqlite 已实现 list_triggers");
+        assert!(!has(&native_sqlite, "meta_sequences"), "SQLite 无序列对象");
+        assert!(!has(&native_sqlite, "meta_routine_source"), "SQLite 无存储过程");
+
+        let duck = duckdb_driver().capability_keys();
+        assert!(has(&duck, "meta_sequences"), "duckdb 已实现 list_sequences");
+        assert!(!has(&duck, "meta_triggers"), "DuckDB 没有触发器对象");
 
         let native_pg = postgres_native_driver().capability_keys();
         assert!(
