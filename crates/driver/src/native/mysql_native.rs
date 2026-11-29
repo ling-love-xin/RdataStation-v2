@@ -1283,6 +1283,54 @@ impl Database for MySqlNativeDatabase {
         Ok(detail.columns)
     }
 
+    /// 列举索引 —— 导航树的「索引」分区与属性面板**共用这一条**。
+    ///
+    /// 此前本方法未覆写：`get_indexes` 虽然写了实现，但它内部调的正是
+    /// `self.list_indexes(...)`，落到 trait 默认空实现 → MySQL 的索引在导航与
+    /// 属性面板**两处都恒为空白**。这里按 `INFORMATION_SCHEMA.STATISTICS`
+    /// 逐列一行、按索引名聚合（列顺序即 `SEQ_IN_INDEX`）。
+    async fn list_indexes(
+        &self,
+        catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<IndexDetail>, CoreError> {
+        let schema = schema.unwrap_or(catalog);
+        let sql = "\
+            SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, INDEX_TYPE \
+              FROM INFORMATION_SCHEMA.STATISTICS \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
+             ORDER BY INDEX_NAME, SEQ_IN_INDEX";
+        let result = self
+            .query_with_params(
+                sql,
+                vec![
+                    Value::Text(schema.to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let mut out: Vec<IndexDetail> = Vec::new();
+        for row in crate::utils::batch_to_string_rows(&result) {
+            let name = row[0].clone();
+            let column = row[1].clone();
+            match out.last_mut() {
+                Some(last) if last.name == name => last.column_names.push(column),
+                _ => out.push(IndexDetail {
+                    name: name.clone(),
+                    table_name: table.to_string(),
+                    column_names: vec![column],
+                    is_unique: row[2] == "0",
+                    is_primary: name == "PRIMARY",
+                    index_type: (!row[3].is_empty()).then(|| row[3].clone()),
+                    comment: None,
+                }),
+            }
+        }
+        Ok(out)
+    }
+
     async fn list_procedures(
         &self,
         catalog: &str,
@@ -1624,6 +1672,49 @@ mod tests {
         let db = MySqlNativeDatabase::new(MYSQL_URL).await?;
         let meta = db.meta();
         assert!(meta.supports_transaction);
+        Ok(())
+    }
+
+    /// 导航（`list_indexes`）与属性面板（`get_indexes`）**同源**：一条 SQL 聚合出
+    /// 主键与二级索引，列顺序按 `SEQ_IN_INDEX`。此前 `list_indexes` 落到默认空实现，
+    /// 两处都恒为空白。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn list_indexes_reads_the_real_catalog() -> Result<(), CoreError> {
+        use crate::MetadataBrowser as _;
+
+        let url = std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string());
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_meta_probe").await?;
+        db.query("CREATE DATABASE rds_meta_probe").await?;
+        db.query(
+            "CREATE TABLE rds_meta_probe.t (\
+                 a INT NOT NULL, b VARCHAR(8), c INT, \
+                 PRIMARY KEY (a), INDEX idx_bc (b, c))",
+        )
+        .await?;
+
+        let via_nav = db.list_indexes("rds_meta_probe", None, "t").await?;
+        assert_eq!(via_nav.len(), 2, "主键 + 二级索引：{via_nav:?}");
+
+        let primary = via_nav.iter().find(|i| i.name == "PRIMARY").expect("主键索引");
+        assert!(primary.is_unique, "主键必须唯一");
+        assert!(primary.is_primary, "PRIMARY 必须标成主键");
+        assert_eq!(primary.column_names, vec!["a"]);
+
+        let secondary = via_nav.iter().find(|i| i.name == "idx_bc").expect("二级索引");
+        assert!(!secondary.is_unique, "普通 INDEX 不是唯一索引");
+        assert_eq!(secondary.column_names, vec!["b", "c"], "按 SEQ_IN_INDEX 排序");
+
+        let via_panel = db.get_indexes("rds_meta_probe", "rds_meta_probe", "t").await?;
+        assert_eq!(
+            via_nav.len(),
+            via_panel.len(),
+            "导航与属性面板必须同源（此前导航恒空）"
+        );
+
+        db.query("DROP DATABASE rds_meta_probe").await?;
         Ok(())
     }
 
