@@ -102,6 +102,27 @@ pub fn extract_credentials_from_url(url: &str) -> (Option<String>, Option<String
     }
 }
 
+/// 抹掉 URL 里的密码，**保留用户名**（引用制驱动用：口令由插件自己
+/// `host.secret.resolve` 换，URL 里只留 `user@host`）。
+///
+/// 与 [`mask_password_in_url`] 的分工：那个给日志/展示（`user:******@host`），
+/// 这个给**真的不想把口令交出去**的场合（`user@host`）。
+pub fn strip_password_from_url(url: &str) -> String {
+    if let Some(scheme_end) = url.find("://") {
+        let prefix = &url[..scheme_end + 3];
+        let rest = &url[scheme_end + 3..];
+        if let Some(at_pos) = rest.find('@') {
+            let auth = &rest[..at_pos];
+            let host_part = &rest[at_pos..];
+            if let Some(colon_pos) = auth.find(':') {
+                let username = &auth[..colon_pos];
+                return format!("{}{}{}", prefix, username, host_part);
+            }
+        }
+    }
+    url.to_string()
+}
+
 /// URL 是否含明文密码（旧数据迁移检测：存在 `user:pass@` 且未脱敏）。
 pub fn url_has_plaintext_password(url: &str) -> bool {
     if let Some(scheme_end) = url.find("://") {
@@ -292,5 +313,28 @@ mod tests {
     fn test_plaintext_detection_encoded_still_flagged() {
         // 百分号编码的密码本质仍是明文（只是转义），应继续被识别为明文
         assert!(url_has_plaintext_password("mysql://root:sec%40ret@h/db"));
+    }
+
+    /// 引用制驱动：URL 交给插件前只留用户名，口令一个字节都不出去。
+    #[test]
+    fn test_strip_password_keeps_username_only() {
+        assert_eq!(
+            strip_password_from_url("mysql://root:secret@h:3306/db"),
+            "mysql://root@h:3306/db"
+        );
+        // 百分号编码的口令一样要抹
+        assert_eq!(
+            strip_password_from_url("postgres://u:p%40ss@h:5432/db"),
+            "postgres://u@h:5432/db"
+        );
+        // 只有用户名 / 文件型 / 无 scheme：原样
+        assert_eq!(
+            strip_password_from_url("mysql://root@h:3306/db"),
+            "mysql://root@h:3306/db"
+        );
+        assert_eq!(
+            strip_password_from_url("duckdb:///data/x.duckdb"),
+            "duckdb:///data/x.duckdb"
+        );
     }
 }

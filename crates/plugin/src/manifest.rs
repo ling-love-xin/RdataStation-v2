@@ -350,6 +350,26 @@ pub struct CapabilitiesDriver {
     /// `serial` | `parallel`；不写 = `serial`（§4.1 规则 3）。
     #[serde(default)]
     pub concurrency: Concurrency,
+    /// 凭据交付方式：`inline`（默认，明文照旧随 `session.open` 交出）| `ref`
+    /// （插件声明「我会用 `host.secret.resolve` 换值」，宿主就不再交明文）。
+    ///
+    /// 与 C3a 的 `structured_tls` 不同，这一项**必须在会话打开前**就知道：口令是
+    /// `session.open` 的参数，等到 `driver.describe` 已经太晚。代价是清单可以撒谎——
+    /// 但撒谎的后果是**连不上**（宿主拒参会话并报缺 `auth_ref`），不是"静默把口令
+    /// 送出去且以为已经抽掉"。安全相关的开关宁可 loud-fail。
+    #[serde(default)]
+    pub credentials: CredentialMode,
+}
+
+/// 驱动声明的凭据交付方式（`[capabilities.driver] credentials = "inline" | "ref"`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CredentialMode {
+    /// 明文随 `session.open` 交出（存量驱动；C2b 第二步之前的所有驱动）。
+    #[default]
+    Inline,
+    /// 只交引用（`auth_ref`），明文由插件自己 `host.secret.resolve` 换。
+    Ref,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1320,6 +1340,48 @@ executable = "bin/agent"
         assert!(
             spec.drivers.is_empty(),
             "没声明 driver 就是空集（不是任意都放行）"
+        );
+    }
+
+    /// `[capabilities.driver] credentials`：默认 inline（存量驱动一字不改地继续收明文），
+    /// 显式写 `ref` 才让宿主抽掉明文（C2b 第二步的开关）。
+    #[test]
+    fn driver_credential_mode_defaults_to_inline_and_reads_ref() {
+        let base = r#"
+[plugin]
+id = "com.example.cred"
+name = "Cred"
+version = "1.0.0"
+publisher = "example"
+
+[plugin.engines]
+rdatastation = ">=0.1"
+
+[backend]
+kind = "sidecar"
+executable = "bin/agent"
+"#;
+        let manifest: PluginManifest = toml::from_str(base).unwrap();
+        let mode = manifest
+            .capabilities
+            .driver
+            .as_ref()
+            .map(|c| c.credentials)
+            .unwrap_or_default();
+        assert_eq!(mode, CredentialMode::Inline, "未声明时不该是 ref");
+
+        let with_ref = format!(
+            "{base}\n[capabilities.driver]\ncredentials = \"ref\"\n"
+        );
+        let manifest: PluginManifest = toml::from_str(&with_ref).unwrap();
+        assert_eq!(
+            manifest
+                .capabilities
+                .driver
+                .as_ref()
+                .unwrap()
+                .credentials,
+            CredentialMode::Ref
         );
     }
 
