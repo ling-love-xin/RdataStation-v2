@@ -494,7 +494,7 @@ B-2 开工时按本表逐条销项。
 | 10 | `editor_insight::attach_result_set`（`:152`） | `analyze_result_set` | 旧结果集右键 | 否（同上） | **保留**（同上） |
 | 11 | `editor_history::attach`（`:154`） | `open_history` | `view/host/toolbar/*`（旧工具栏「⟲ 历史」按钮） | 否（右栏 `HistoryView` 的数据走 `HistoryPort`，不读此槽） | 可退（按钮属旧工具栏） |
 | 12 | `editor_project::attach`（`:156`） | `project` | `view/host/*`、`view/host/exec/*`（只读拦截） | 否（新栈 `editor_services::sql::executor` 已有「写源库拒绝」四道门；**项目只读这一档是否等价，待核**） | 可退（退前先核只读口径） |
-| 13 | `editor_completion::attach`（`:159`） | `completion` | `view/completion.rs`、`view/cell_diagnostics.rs`、`view/host/*` | 否（旧编辑器补全 / 诊断） | 可退，**但 F-6 泵当前唯一数据源**：泵的产出（`set_catalog_snapshot`）也只有旧视图读，故退它等于承认「F-6 未承接」——随 F-6 重建同刀删 |
+| 13 | `editor_completion::attach`（`:159`） | `completion` | `view/completion.rs`、`view/cell_diagnostics.rs`、`view/host/*` | 否（旧编辑器补全 / 诊断） | 可退，**但 F-6 泵当前唯一数据源**：泵的产出（`set_catalog_snapshot`）也只有旧视图读，故退它等于承认「F-6 未承接」——随 F-6 重建同刀删。**已执行退场（F-6c `cbfdaf1d`，见 §7.6.5）** |
 | 14 | `editor_catalog::attach_jump`（`:165`） | `show_document` | `view/host/*`（跳转定义） | 否 | 可退 |
 | 15 | `attach_reveal_object`（`:169-176`） | `reveal_object` | 旧结果集「引用」页 | 否 | 可退 |
 | 16 | `editor_schema::attach`（`:178`） | `schemas` | `ports/editor_schema.rs`（11 处命中，最集中）+ `view/host/*` | 否（`set_schema` 由宿主回写，数据来自导航缓存） | 可退 |
@@ -522,3 +522,80 @@ B-2 开工时按本表逐条销项。
 `cargo test -p rds-workbench --lib -j 1 -- --test-threads=1` → **264 passed / 0 failed**（不回归）；`--test a11y_roles` → 4；`--test scratchpad_editor_entry` → 1；
 `tools/editor-gates.ps1` → 8/8 PASS，扫描 .rs 171（不变）。三条前置全部遵守。
 实际改动只有一个文件（`crates/workbench/src/view/lifecycle.rs`）：删 13 段注入与 `fed_source` 局部，其余按 7.5.4 原样保留。
+
+### 7.6 诊断链重建（F-6 三刀：判据 → 承载 → 注入）与 #13 退场
+
+#### 7.6.1 旧链的三段与真缺口
+
+旧 `editor_catalog::pump` 每秒做三件事：活动文档 → `connection()` → `catalog_snapshot(conn)` →
+`editor.set_catalog_snapshot(doc_id, snapshot)`；`retain_catalog_snapshots(&alive)` 清残留；注释明写
+「只推活动文档、非活动最多旧 1s、目录未载好推 `None`、关文档清残留」。产物只被旧编辑器扫描线程消费
+（红波浪线）。
+
+新栈两侧都早已存在：
+
+| 段 | 新栈已有物 | 位置 |
+|---|---|---|
+| 渲染层 | `Layer::Diagnostics` / `DiagnosticLevel` / 五层 `ORDER`，`Diag` + `normalize` / `at` / `summary` / `to_decorations` / `offset_of` | `editor_ui::body::{decorations,diagnostics}` |
+| 判据内核 | `diagnose(sql, dialect, &[CatalogTable])`（只报 `unknown_table` / `unqualified_column`，裸 `*` 跳过裸列） | `crates/sql/src/semantic.rs` |
+
+**真缺口是中间的产出层与注入链**：词法层判据（括号 / 美元引号 / 未闭合）在旧实现里是独立一层
+（`face_diag.rs` 299 行），而目录快照 → 判据 → 上屏这条线在新栈没有任何一环。
+
+#### 7.6.2 三刀与各自的合同
+
+| 刀 | 落点 | 判据 | 合同 |
+|---|---|---|---|
+| F-6a（`4be6bc93`） | `services/src/sql/diagnostics.rs`（约 380 行） | 旧 `face_diag` 判据整段迁入：`SCAN_MAX_BYTES` / `PROBE_BUDGET` / `SqlDiag` + `level_hint` → `DiagLevel` 四值自有 | `--test sql_diagnostics` 14 条 |
+| F-6b（`075d9f70`） | `ui/src/body/mod.rs` + `panel/view.rs` | 诊断写成内核 `DiagnosticSet`（`element.rs` 的 `wavy` 路径渲染），ui 不自绘 | `--test diagnostics_flow` 3 条（窗口级） |
+| F-6c（`cbfdaf1d`） | 接缝第 22 条 + `services::sql::diagnostics::diagnose_catalog` + `AppEditorGateway::{attach_diagnostics,pump_diagnostics}` + `workspace::ensure_catalog_pump` 改向 | 工作台每秒只喊一声 `refresh_diagnostics`；判据 / 目录 / 映射 / 上屏全在 app 侧 | services +3、app +3（窗口级） |
+
+#### 7.6.3 接缝只开一条无参触发口（为什么）
+
+- 门禁 ② 不许工作台 import 编辑器 crate。若把 `Vec<SqlDiag>` 或 `Vec<Diag>` 经接缝递过去，就得在
+  `editor_seam` 里复制一份 UI 无关的同形结构 —— 那就是第三套诊断类型（model 的、ui 的、接缝的）。
+- 工作台对诊断**没有任何自己的判断**：不排序、不合并、不筛选，它只是时钟。所以接缝收口为
+  `fn refresh_diagnostics(&self, cx: &mut App)`，注释写死三条口径：
+  ① 只算活动文档（与旧 `editor_catalog::pump` 一致）；② 无目录不做语义（只跑词法层）；
+  ③ 实现方须按文本指纹与目录代际跳过（否则状态栏每秒抖一次）。
+
+#### 7.6.4 注入链的事实（`cbfdaf1d`）
+
+- **目录来源**：`CatalogCache`（与补全共用，TTL 5 分钟）+ `Lookup` 三态；`Expired` 且已在途返回 `None`
+  目录（只跑词法层，不报语义）——与旧「目录未载好推 `None`」同一取舍。`generation_of` 进指纹，
+  目录换代（`commit` 新代际）会触发重算。
+- **指纹**：`DocKey` + `text_len` + `text_hash`（`DefaultHasher`，非加密用途）+ `catalog_generation`；
+  四者全同即 return，不调 `set_diagnostics`，因此不 emit `StatusChanged`。
+- **预设分流**：活动 face 不是 `DocPreset::Sql` 直接 return 并**清指纹**（切回 SQL 时要重算一次）。
+- **端口**：`attach_diagnostics(Arc<dyn ConnectionPort>, Arc<dyn MetadataPort>)`，与 `EditorAdapter`
+  共用同一份 `Arc`（两处读的必须是同一套连接与元数据）；端口未装时 `pump_diagnostics` 直接返回，
+  不写空诊断（"没装端口"与"诊断为空"不能混成同一件事）。
+- **语义开关**：`engine::sql::prefs().semantic_diagnostics`（app 已依赖 `engine`，`engine::sql` 即
+  `pub use rds_sql::*`，不新增 `rds-sql` 依赖）。
+
+#### 7.6.5 #13 退场（本刀执行）
+
+| 项 | 处置 | 依据 |
+|---|---|---|
+| `editor_completion::attach` 两行 | 删 | F-6c 之后补全端口无读者（新栈补全走 `CompletionPort`，不读旧槽） |
+| `WorkbenchView.editor_completion` 字段 + `use` | 删 | 同上；`HistoryView::new(window, cx)` 不依赖 `EditorShared` |
+| `WorkbenchView.editor_service` 字段 + 构造初始化 | 删 | 实测 `git grep 'editor_service' -- crates/workbench/src` 只剩 `lifecycle.rs:101` 的**局部变量**与 attach 实参（#3/#9/#10/#18 仍要它），**没有 `self.editor_service`**；字段留着只会持续报 `field never read` |
+| 旧 `EditorShared` 实例 | 由 `lsp` 字段的 `WorkbenchLsp{ editor }` 继续持有 | #3 的 LSP 端口挂在同一份共享态上，F-5 接完才退 |
+
+**重导未同刀删**：`crates/workbench/src/services/mod.rs:34` 的 `pub use editor::ports::editor_completion;`
+仍存在（tests 与旧视图重导），归 B-2 整段删 ports 时一起清；本刀只退"注入与字段"，不退重导。
+
+**已知退化风险（未用测试核实）**：装配时 `spawn_lsp=false` 的路径下 `lsp=None` → 旧 `EditorShared`
+在 `assemble` 返回后即被 drop。B-2g 已把 13 条消费者退光，当前没有测试依赖"它活着"；但若后续有人
+从别处再要旧共享态，会得到"已 drop"而非编译错。F-5 接完后 `editor_lsp` 也应退场，届时该风险自然消失。
+
+#### 7.6.6 仍未闭合的三处（不隐瞒）
+
+1. **`EditorBody::decorations()` 无生产消费者**（只有测试读）。波浪线真正画出来走的是内核
+   `EditorState` 的 `DiagnosticSet`（`vendor/gpui-base/src/input/base/element.rs:3347-3384`），
+   `Decorations` 那条路目前是并行产物；"是否另需把 `Decorations` 交给内核"属未确认项。
+2. **语义层级别口径**（词法 Error / 语义 Warning）是依据"目录可能被 `MAX_OBJECTS` 截断"自行定的，
+   用户未逐字确认。
+3. **非活动文档不更新**：切走一秒内旧诊断仍在画面上（与旧实现一致），切换时不清空 —— 若将来要
+   "切走即清"，在 `pump_diagnostics` 的非 SQL 分支里补 `set_diagnostics(vec![])` 即可（本刀刻意不做，
+   避免切换时闪一次空画面）。
