@@ -37,8 +37,8 @@ use editor_model::fold::FoldPlan;
 use editor_model::indent::IndentRules;
 use editor_model::lang::{HighlightPlan, LangProfile};
 use gpui_kit::base::input::{
-    FoldRange, GutterDecoration, GutterDecorationCollection, InputEdit, InputHighlighter,
-    RopeExt as _, TabSize,
+    Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration, GutterDecorationCollection,
+    InputEdit, InputHighlighter, RopeExt as _, TabSize,
 };
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
@@ -97,6 +97,9 @@ pub struct EditorBody {
     inlay: Vec<InlayHint>,
     /// 书签 gutter 集合（内核实体的句柄；`set_bookmarks` 往里写，条带宽度在建正文时定）
     gutter: GutterDecorationCollection,
+    /// 当前诊断（视图副本：装饰层与状态栏摘要都读这一份；内核 `DiagnosticSet` 是同一批数据的
+    /// 渲染侧）。两份必须由 `set_diagnostics` 同时写，否则会出现"波浪线有、状态栏没有"。
+    diagnostics: Vec<Diag>,
     /// 只读位（唯一权威：内核只在渲染时按它设值，见 `render`）
     read_only: bool,
     /// 缩进设置（视图态一份；内核 `state.mode.tab_size()` 才是生效的那份，`set_indent` 同步两者）
@@ -156,7 +159,7 @@ impl EditorBody {
                 cx.emit(BodyEvent::Changed);
             }
         });
-        Self { state, profile, inlay: Vec::new(), gutter, read_only, indent, _input_sub }
+        Self { state, profile, inlay: Vec::new(), gutter, read_only, indent, _input_sub, diagnostics: Vec::new() }
     }
 
     pub fn state(&self) -> &Entity<EditorState> {
@@ -178,9 +181,57 @@ impl EditorBody {
 
     /// 程序化写入（与用户敲键区分：`set_value` 不发 `InputEvent::Change`，所以不会触发
     /// 「用户改了才做」的副作用）
+    ///
+    /// 文本整篇换掉后旧诊断一律作废（它们按旧文本的行列算）：视图副本与内核集合同时清，
+    /// 由宿主算好新的一批再走 `set_diagnostics`——不清就会拿旧区间去画新文本的波浪线。
     pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.into();
         self.state.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.diagnostics.clear();
+        self.state.update(cx, |state, _inner| {
+            let rope = state.text().clone();
+            if let Some(set) = state.diagnostics_mut() {
+                set.reset(&rope);
+            }
+        });
+    }
+
+    /// 换一批诊断（**唯一落点**：内核 `DiagnosticSet` 与视图副本一起换）
+    ///
+    /// - 区间按字节，越界夹到文本长度内、`start > end` 按交换处理（判据在
+    ///   `body::diagnostics::normalize`，与状态栏摘要同一份口径）；
+    /// - 内核按 `Position`（行 / 字符列）索引且有文本快照，所以是**整批替换**（`reset` 后重新
+    ///   push），不做增量——文本一改，旧的 Position 就指错地方；
+    /// - 级别只决定波浪线颜色（Error 红 / Warning 黄 / Info / Hint），颜色由内核主题给。
+    pub fn set_diagnostics(&mut self, diags: Vec<Diag>, cx: &mut Context<Self>) {
+        let rope = self.state.read(cx).text().clone();
+        let normalized = normalize_diags(diags, rope.bytes().len());
+        self.state.update(cx, |state, inner| {
+            if let Some(set) = state.diagnostics_mut() {
+                set.reset(&rope);
+                for diag in &normalized {
+                    let start = rope.offset_to_position(diag.start);
+                    let end = rope.offset_to_position(diag.end);
+                    set.push(
+                        Diagnostic::new(start..end, diag.message.clone())
+                            .with_severity(severity(diag.level)),
+                    );
+                }
+            }
+            inner.notify();
+        });
+        self.diagnostics = normalized;
+        cx.notify();
+    }
+
+    /// 当前诊断（宿主与测试的读口；顺序与装配时一致）
+    pub fn diagnostics(&self) -> &[Diag] {
+        &self.diagnostics
+    }
+
+    /// 状态栏摘要（与 `set_diagnostics` 同一份数据，不另算）
+    pub fn diagnostic_summary(&self) -> DiagSummary {
+        diagnostics::summary(&self.diagnostics)
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -270,11 +321,14 @@ impl EditorBody {
         self.gutter.get_ranges(cx)
     }
 
-    /// 当前装饰集合（按固定层序重算一遍；后面 M4-4/M4-6 接上诊断与脏区时在此追加）
+    /// 当前装饰集合（按固定层序重算一遍；脏区层（`Layer::Dirty`）仍待接）
     pub fn decorations(&self) -> Decorations {
         let mut decorations = Decorations::new();
-        // 层序从最底层开始：只有 Inlay 时直接追加即可；将来接诊断要在 Inlay 之后
+        // 层序从最底层开始：Inlay 在第 3 层，诊断紧随其后（`ORDER` 的第 4 层）；
+        // 越界时 `to_decorations` 会报错，正常装配不会越（这里忽略返回值不隐藏问题：
+        // 层序本身有 `ORDER` 的断言锁着）
         let _ = inlay::apply(&mut decorations, &self.inlay);
+        let _ = diagnostics::to_decorations(&self.diagnostics, &mut decorations);
         decorations
     }
 
@@ -384,5 +438,15 @@ impl Render for EditorBody {
                     .readonly(self.read_only)
                     .size_full(),
             )
+    }
+}
+
+/// 装饰层级别 → 内核诊断级别（一一对应，不合并：内核按这四级取主题色）
+fn severity(level: DiagnosticLevel) -> DiagnosticSeverity {
+    match level {
+        DiagnosticLevel::Error => DiagnosticSeverity::Error,
+        DiagnosticLevel::Warning => DiagnosticSeverity::Warning,
+        DiagnosticLevel::Info => DiagnosticSeverity::Info,
+        DiagnosticLevel::Hint => DiagnosticSeverity::Hint,
     }
 }

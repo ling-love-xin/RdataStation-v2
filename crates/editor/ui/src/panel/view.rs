@@ -210,6 +210,19 @@ impl EditorView {
         cx.notify();
     }
 
+    /// 换一批诊断（宿主泵算好之后**唯一**落地口：波浪线与状态栏摘要同时换）
+    pub fn set_diagnostics(&mut self, diags: Vec<crate::body::Diag>, cx: &mut Context<Self>) {
+        self.body.update(cx, |body, body_cx| body.set_diagnostics(diags, body_cx));
+        // 状态栏右段显示诊断数：状态变了要通知宿主（与 `set_channel` / `set_indent` 同一信号）
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+    }
+
+    /// 当前诊断摘要（宿主与测试的读口；空 = 没有诊断）
+    pub fn diagnostic_summary(&self, cx: &App) -> crate::body::DiagSummary {
+        self.body.read(cx).diagnostic_summary()
+    }
+
     /// 改缩进宽度 / 制表符（设置页与会话恢复共用的唯一入口，正文是落点）
     pub fn set_indent(&mut self, indent: editor_model::indent::IndentRules, cx: &mut Context<Self>) {
         self.body.update(cx, |body, body_cx| body.set_indent(indent, body_cx));
@@ -588,6 +601,8 @@ impl EditorView {
         let spec = self.panel.spec();
         let selections = self.body.read(cx).cursor_offsets(cx).len();
         let (line, column) = self.cursor_position(cx);
+        // 诊断摘要与波浪线同一份数据（`EditorBody::set_diagnostics` 的视图副本），不另算
+        let diagnostics = self.body.read(cx).diagnostic_summary();
         status_bar::build(&status_bar::Input {
             title: self.panel.title(),
             dirty: self.panel.dirty(),
@@ -608,7 +623,7 @@ impl EditorView {
                 column: (column as u32).saturating_add(1),
             }),
             selections,
-            diagnostics: None,
+            diagnostics: Some(&diagnostics),
         })
     }
 }
