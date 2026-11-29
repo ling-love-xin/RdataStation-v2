@@ -498,8 +498,11 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
   原来都取第一个 `@`，口令含裸 `@`（`u:p@ss@db:5432`）时会产出"半截口令留在后面"的
   假脱敏，C2b-2 引用制的 strip 产物还会把残留当主机名交给插件。`rds-connection --lib`
   159 → **161**；反向验证（`rfind` → `find` 真红）。
-- 代理隧道的**关闭**事件仍未补：`TunnelGuard` 关闭路径在 `connector` 层且被 SSH 复用，
-  与结果集/编辑器重构线抢同一片代码，留待解冻后统一。
+- `491dfabe` 代理隧道补**关闭**事件（`proxy.closed`，`port=<local>`）：在 accept 循环退出后
+  发一条，只动代理链路，不碰 `TunnelGuard::drop`（它被 SSH 共享路径复用，那边已有
+  `forward.released` / `session.closed`，再加一遍就是重复事件）。仍未端到端断言
+  "任务退出时真的发了一条"——需要把 tracing 采集层拉进单测，`rds-connection` 的 dev-deps
+  里没有 `tracing-subscriber`，不为一条断言新引依赖。
 
 **测试快照（第三轮合并后）**：`rds-plugin` **296** / `rds-engine` **398** /
 `rds-workbench` **270** / `rds-connection` **162**；`rds-result-panel` **531** 冻结未动；
