@@ -951,20 +951,21 @@ impl Database for DuckDbDatabase {
 
     async fn list_tables(
         &self,
-        _catalog: &str,
-        _schema: Option<&str>,
+        catalog: &str,
+        schema: Option<&str>,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        // 与浏览器同一份实现：单库场景下 catalog / schema 都是 `main`。
-        self.get_tables("main", "main").await
+        self.get_tables(catalog, schema.unwrap_or("main")).await
     }
 
     async fn list_columns(
         &self,
-        _catalog: &str,
-        _schema: Option<&str>,
+        catalog: &str,
+        schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ColumnDetail>, CoreError> {
-        let detail = self.get_table_detail("main", "main", table).await?;
+        let detail = self
+            .get_table_detail(catalog, schema.unwrap_or("main"), table)
+            .await?;
         Ok(detail.columns)
     }
 
@@ -1008,7 +1009,7 @@ impl Database for DuckDbDatabase {
     async fn list_indexes(
         &self,
         _catalog: &str,
-        _schema: Option<&str>,
+        schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
         let _gate = self.enter_connection().await;
@@ -1031,15 +1032,16 @@ impl Database for DuckDbDatabase {
                 "SELECT index_name, is_unique, is_primary,
                         COALESCE(array_to_string(expressions, ','), '')
                    FROM duckdb_indexes()
-                  WHERE table_name = ?
+                  WHERE schema_name = ? AND table_name = ?
                   ORDER BY index_name",
             )
             .map_err(|e| {
                 CoreError::database(DatabaseError::query("list_indexes", e.to_string()))
             })?;
 
+        let schema = schema.unwrap_or("main");
         let rows = stmt
-            .query_map([table], |row| {
+            .query_map([schema, table], |row| {
                 Ok((
                     row.get::<_, String>(0)?,         // index_name
                     row.get::<_, bool>(1)?,           // is_unique
@@ -1167,7 +1169,7 @@ impl Database for DuckDbDatabase {
     async fn list_constraints(
         &self,
         _catalog: &str,
-        _schema: Option<&str>,
+        schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
         let _gate = self.enter_connection().await;
@@ -1189,15 +1191,16 @@ impl Database for DuckDbDatabase {
                         COALESCE(referenced_table, ''),
                         COALESCE(array_to_string(referenced_column_names, ','), '')
                    FROM duckdb_constraints()
-                  WHERE table_name = ? AND constraint_type <> 'NOT NULL'
+                  WHERE schema_name = ? AND table_name = ? AND constraint_type <> 'NOT NULL'
                   ORDER BY constraint_index",
             )
             .map_err(|e| {
                 CoreError::database(DatabaseError::query("list_constraints", e.to_string()))
             })?;
 
+        let schema = schema.unwrap_or("main");
         let rows = stmt
-            .query_map([table], |row| {
+            .query_map([schema, table], |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?, // constraint_name
                     row.get::<_, String>(1)?,         // constraint_type
@@ -1463,10 +1466,11 @@ impl Drop for DuckDbTransaction {
 
 #[async_trait::async_trait]
 impl crate::MetadataBrowser for DuckDbDatabase {
+    /// DuckDB 的 schema 是**真实层级**（`CREATE SCHEMA s1` 是一等对象）。此前按
+    /// 「单库 main」压平（`has_schema_level = false`）→ 非 `main` schema 的对象在
+    /// 导航里完全不可见。现已按传入 schema 内省（表 / 列 / 索引 / 约束同步）。
     fn has_schema_level(&self) -> bool {
-        // 当前内省按固定 `main` schema 取表，未按传入 schema 区分；
-        // 单库场景下跳过 Schema 层，避免 `main → main` 重复层。
-        false
+        true
     }
 
     // S5-A① 能力位：DuckDB 支持视图 / 序列内省；无存储过程（标量/表函数
@@ -1487,16 +1491,33 @@ impl crate::MetadataBrowser for DuckDbDatabase {
     }
 
     async fn get_schemas(&self, _catalog: &str) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        // DuckDB 不区分 catalog/schema 层级（见 `has_schema_level`）。
-        Ok(vec![])
+        // `information_schema.schemata` 里每个 attached database 各给一行 `main`
+        // （探针实测同一库出现三次 main），所以用 DISTINCT 去重。系统 schema
+        // （information_schema / pg_catalog）的真值原样返回，是否显示由导航层的
+        // 「显示系统对象」开关决定 —— 驱动不替它做过滤。
+        let result = self
+            .query("SELECT DISTINCT schema_name FROM information_schema.schemata ORDER BY schema_name")
+            .await?;
+        Ok(crate::utils::batch_to_string_rows(&result)
+            .into_iter()
+            .map(|row| {
+                crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Schema)
+            })
+            .collect())
     }
 
     async fn get_tables(
         &self,
         _catalog: &str,
-        _schema: &str,
+        schema: &str,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        let result = self.query("SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = 'main' ORDER BY table_name").await?;
+        let result = self
+            .query_with_params(
+                "SELECT table_name, table_type FROM information_schema.tables \
+                 WHERE table_schema = ? ORDER BY table_name",
+                vec![Value::Text(schema.to_string())],
+            )
+            .await?;
         let nodes: Vec<crate::NodeInfo> = (0..result.total_rows())
             .filter_map(|row_idx| {
                 result.batches.iter().find_map(|batch| {
@@ -1530,14 +1551,17 @@ impl crate::MetadataBrowser for DuckDbDatabase {
     async fn get_table_detail(
         &self,
         _catalog: &str,
-        _schema: &str,
+        schema: &str,
         table: &str,
     ) -> Result<crate::NodeDetail, CoreError> {
-        // 列序契约见 `utils::PG_TABLE_DETAIL_SQL` 的文档；表名走参数绑定（不拼串）。
+        // 列序契约见 `utils::PG_TABLE_DETAIL_SQL` 的文档；schema 与表名都走参数绑定。
         let result = self
             .query_with_params(
                 crate::utils::DUCK_TABLE_DETAIL_SQL,
-                vec![Value::Text(table.to_string())],
+                vec![
+                    Value::Text(schema.to_string()),
+                    Value::Text(table.to_string()),
+                ],
             )
             .await?;
         let columns = crate::utils::columns_from_detail_rows(&result);
@@ -1576,6 +1600,77 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// DuckDB 的 schema 是**真实层级**：此前按「单库 main」压平
+    /// （`has_schema_level = false`），且表 / 列 / 索引 / 约束四处都硬编码
+    /// `main` → `CREATE SCHEMA s1` 里的对象在导航、属性面板里都不可见。
+    #[tokio::test]
+    async fn schema_layer_is_real_and_introspection_is_schema_aware() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_schema_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("schema.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+        assert!(
+            <DuckDbDatabase as crate::MetadataBrowser>::has_schema_level(&db),
+            "DuckDB 有真实 schema 层，导航不能把它压平成 main"
+        );
+
+        db.query("DROP SCHEMA IF EXISTS s1 CASCADE").await?;
+        db.query("CREATE SCHEMA s1").await?;
+        db.query("CREATE TABLE s1.t(a INT, b INT, PRIMARY KEY(b))")
+            .await?;
+        db.query("CREATE INDEX i_s1_t ON s1.t(a)").await?;
+        // 故意在 main 放同名表、列数不同（1 列）：若内省仍按 `main` 取，
+        // `s1.t` 的列详情会串成 `main.t` 的那一列。
+        db.query("DROP TABLE IF EXISTS main.t").await?;
+        db.query("CREATE TABLE main.t(x BIGINT)").await?;
+
+        let schemas =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "main").await?;
+        let names: Vec<&str> = schemas.iter().map(|n| n.name.as_str()).collect();
+        assert!(names.contains(&"main"), "main 必须在：{names:?}");
+        assert!(names.contains(&"s1"), "用户 schema 必须在：{names:?}");
+        assert_eq!(
+            names.iter().filter(|n| **n == "main").count(),
+            1,
+            "main 不能重复（schemata 每个 attached db 各给一行）：{names:?}"
+        );
+
+        let s1_tables = db.list_tables("main", Some("s1")).await?;
+        assert_eq!(s1_tables.len(), 1, "{s1_tables:?}");
+        assert_eq!(s1_tables[0].name, "t");
+
+        let main_tables = db.list_tables("main", None).await?;
+        assert!(
+            main_tables.iter().any(|n| n.name == "t"),
+            "main schema 里的同名表也必须在：{main_tables:?}"
+        );
+
+        let cols = db.list_columns("main", Some("s1"), "t").await?;
+        assert_eq!(
+            cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"],
+            "列详情必须按 schema 取（不能串到 main.t 的 x）"
+        );
+        assert!(
+            cols.iter().any(|c| c.is_primary_key),
+            "主键列要标出来：{cols:?}"
+        );
+
+        let idx = db.list_indexes("main", Some("s1"), "t").await?;
+        assert_eq!(idx.len(), 1, "{idx:?}");
+        assert_eq!(idx[0].name, "i_s1_t");
+
+        let cons = db.list_constraints("main", Some("s1"), "t").await?;
+        assert!(
+            cons.iter().any(|c| c.constraint_type == "PRIMARY KEY"),
+            "约束必须按 schema 取：{cons:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 
     /// 序列：`supports_sequences`（default true）必须有实现面，否则导航
     /// 「序列」分区显示了却**永远空**。
