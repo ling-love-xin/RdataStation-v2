@@ -1651,6 +1651,7 @@ mod tests {
         let path = dir.join("facts.duckdb");
         let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
 
+        db.query("DROP SCHEMA IF EXISTS s1 CASCADE").await?;
         db.query("CREATE SCHEMA s1").await?;
         db.query("CREATE TABLE s1.t(a INT, b INT)").await?;
         db.query("CREATE INDEX i_a ON s1.t(a)").await?;
@@ -1748,6 +1749,8 @@ mod tests {
         let path = dir.join("seq.duckdb");
         let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
 
+        // 临时库文件按序号命名，重跑会命中上一次的库文件；先清掉残留对象。
+        db.query("DROP SEQUENCE IF EXISTS seq_a").await?;
         db.query("CREATE SEQUENCE seq_a START 1").await?;
         let sequences = db.list_sequences("main", None).await?;
         assert_eq!(sequences.len(), 1, "空库里只有这一条用户序列：{sequences:?}");
