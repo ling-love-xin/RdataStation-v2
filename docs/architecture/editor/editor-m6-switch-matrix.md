@@ -107,7 +107,7 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 | 切片 | 内容 | 判据 |
 |---|---|---|
 | M6a-N1 ✅ | **面板书签就地接线**：`EditorView::handle` 的 `Route::Panel` 从"一律 `Unwired`"改为三条真行为——`nav.toggle-bookmark`（光标行 → `PanelState::toggle_bookmark`）/ `nav.next-bookmark` / `nav.prev-bookmark`（循环取下一个 / 上一个 → `reveal(line, 0)`）；`nav.bookmark-note` 明细弹窗挂载点在宿主层，仍 `Unwired`；行号口径 0 起（与 `cursor_position` / `reveal` 一致） | ui 168 passed / 15 套（panel_view 12 = 原 10 + 2）；app 207 passed / 19 套不回归；门禁 8/8（166 文件）；**反证两条**：摘跳转 → 导航用例红；摘落状态 → 切换用例 + `panel_landing_*` 双红（`5891228b`） |
-| M6a-N2 ⏳ | **书签 gutter 渲染**：`body/decorations.rs` 的 `Layer` 五层（Highlight / Fold / Inlay / Diagnostics / Dirty）里没有书签层，`PanelState::bookmarks` 至今只存不画 | 打上书签后左侧栏出记号、摘掉即消失；层序断言（`ORDER`）同步 |
+| M6a-N2 ✅ | **书签 gutter 渲染**（不走 `body/decorations.rs` 的 `Layer` 五层——那是**文本装饰**层序；书签是内核 `GutterDecorationCollection` 的一等公民）：`EditorBody::new` 建集合并在 `EditorState` 上预留 3px 条带（`gpui_kit` 的 `Editor` 组件不透传宽度），`set_bookmarks` 把 0 起行号经 `RopeExt::line_start_offset` 翻成**行首空区间**（`KEEPS_EMPTY`，行边界记号），`EditorView::sync_bookmarks` 在 `nav.toggle-bookmark` 落状态后整批重画、颜色取 `Theme.colors.accent` | ui 169 passed / 15 套（panel_view 13 = 原 12 + 1，断言单点 / 多点升序 / 撤销三态 + 文本与脏标不动）；app 207 passed / 19 套不回归；门禁 8/8（166 文件）；**反证三条**：不写集合 → 新用例红；toggle 不同步 → 新用例红；删条带宽度 → **全绿**（宽度预留无断言覆盖，`extras` 为 `pub(crate)` 无读口，记入台账偏离）（`fdef4044`） |
 | M6a-N3 ⏳ | **`nav.bookmark-note` 接线**：`dialogs/bookmark_note.rs` 已备，缺挂载点（弹窗要 root / window 层） | 打说明落到 `label`，且与 `model::meta` 的 1 起行号换算正确 |
 | M6a-N4 ⏳ | **动作类型 + 键位搬迁**（= §E 的完整版）：`editor_ui::commands` 新建动作类型，处理器闭包化挂 `CommandSink`，`app/editor_keys.rs` 脱旧 crate；前置是 host 侧 13 条 `editor` context 命令与新栈行为一条对齐 | `git grep -c 'editor::' crates/app/src` → 0；键位按下真触达新栈（不是"绑了没人接"） |
 
@@ -208,7 +208,7 @@ N 支线的共同约束：**不切用户入口、不动结果集**；每条都�
 **不受影响**（新栈已有）：格式化（`services/sql/format.rs`，含 `options_from_settings` 与
 `PREVIEW_SAMPLE_SQL`，`main.rs:206/208` 两行可直接换）、补全（`body/completion.rs`）、
 诊断 / hover / 签名帮助（`body/{diagnostics,hover,signature}.rs` + `chrome/lsp_indicator.rs`）、
-书签（数据与放置纯函数在 `model/meta`；行为接线 N1 已落，见上表；**gutter 渲染未做** = N2）、折叠、inlay 骨架、笔记本、结果导出对话框。
+书签（数据与放置纯函数在 `model/meta`；行为接线 N1、gutter 渲染 N2 均已落，见 §0 末小节）、折叠、inlay 骨架、笔记本、结果导出对话框。
 
 ## 4. 三种切换策略
 
@@ -297,4 +297,5 @@ M6b 只是删死代码。
    （本地行凭快照移除）、邻行复制逐格改写变更集（本地行只写快照）；数组子行一律不动作。
    结果集行操作五刀由此收口；4b-2b-2 剩 18 条（分段取数按用户 2026-11-29 指令最后做）。
    **另：用户同日追加「先不处理结果集细节（数据库核心设计调整还会改结果集模块）」——结果域 18 条整体暂缓，
-   当前工作重心移到 `M6a-N` 支线（非结果集，见 §0 末小节），已落 N1 面板书签就地接线（`5891228b`）。**
+   当前工作重心移到 `M6a-N` 支线（非结果集，见 §0 末小节），已落 N1 面板书签就地接线（`5891228b`）、
+   N2 书签 gutter 渲染（`fdef4044`）。**
