@@ -45,10 +45,10 @@ use gpui_kit::{
 };
 use workbench::editor_seam::{
     DocCommandSlot, DocKey, DocPreset, DocTier, DocumentFace, EditorGateway, EditorSignal,
-    EditorSignalSeat, OpenedDoc, PanelFactory,
+    EditorSignalSeat, OpenedDoc, PanelFactory, SaveProblem,
 };
 
-use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest};
+use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, SaveError};
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_edit::EditInputs;
@@ -784,6 +784,24 @@ fn face_tier(tier: FileTier) -> DocTier {
     }
 }
 
+/// 适配器的保存错误 → 接缝的保存分类（唯一翻译点，工作台据此决定弹不弹二次确认）。
+///
+/// 文案原样来自 `SaveError` 的 `Display`（已含"保存失败："之类完整句），工作台直接上屏、
+/// 不再加前缀。分类只用于"值不值得重试"。
+fn save_problem(error: SaveError) -> SaveProblem {
+    let text = error.to_string();
+    if matches!(&error, SaveError::ReadOnly) {
+        return SaveProblem::ReadOnly(text);
+    }
+    if matches!(&error, SaveError::NoPath) {
+        return SaveProblem::NoPath(text);
+    }
+    if matches!(&error, SaveError::Write(_)) {
+        return SaveProblem::Write(text);
+    }
+    SaveProblem::Other(text)
+}
+
 /// 适配器执行期间的文本端口
 struct TextPort<'a> {
     views: &'a RefCell<HashMap<DocumentId, Entity<EditorView>>>,
@@ -992,14 +1010,14 @@ impl EditorGateway for AppEditorGateway {
         Ok(())
     }
 
-    fn save_as(&self, key: &DocKey, path: &std::path::Path, cx: &mut App) -> Result<(), String> {
-        let body = self
-            .text_of(key, cx)
-            .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
+    fn save_as(&self, key: &DocKey, path: &std::path::Path, cx: &mut App) -> Result<(), SaveProblem> {
+        let body = self.text_of(key, cx).ok_or_else(|| {
+            SaveProblem::Other(format!("这份文档还没有面板：{}", key.as_str()))
+        })?;
         self.adapter
             .borrow_mut()
             .save_as(&id_of(key), path.to_path_buf(), &body)
-            .map_err(|error| error.to_string())?;
+            .map_err(save_problem)?;
         // 落盘成功 → 面板快照的脏标同帧翻回（store 已由适配器 `mark_saved`；
         // 视图的 `dirty` 只在编辑出口置 true，不在这里翻回就会永远显示"未保存"）
         if let Some(entity) = self.views.borrow().get(&id_of(key)).cloned() {
@@ -1016,15 +1034,15 @@ impl EditorGateway for AppEditorGateway {
     ///
     /// 与 `save_as` 同一条脏标翻回路径：成功后视图的"未保存"必须在同帧消失，
     /// 否则用户看着脏标还在、下一次 `close` 又被拒。
-    fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, String> {
-        let body = self
-            .text_of(key, cx)
-            .ok_or_else(|| format!("这份文档还没有面板：{}", key.as_str()))?;
+    fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, SaveProblem> {
+        let body = self.text_of(key, cx).ok_or_else(|| {
+            SaveProblem::Other(format!("这份文档还没有面板：{}", key.as_str()))
+        })?;
         let path = self
             .adapter
             .borrow_mut()
             .save(&id_of(key), &body)
-            .map_err(|error| error.to_string())?;
+            .map_err(save_problem)?;
         if let Some(entity) = self.views.borrow().get(&id_of(key)).cloned() {
             entity.update(cx, |view, view_cx| {
                 view.set_dirty(false);
@@ -1418,5 +1436,59 @@ impl Entry {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod save_problem_tests {
+    use super::{save_problem, SaveError};
+    use editor_model::contract::ContractError;
+    use editor_model::ids::DocumentId;
+    use editor_model::store::StoreError;
+    use workbench::editor_seam::SaveProblem;
+
+    /// 只有真把字节写失败才算"值得重试"：适配器的 `Write` 是唯一这一档。
+    ///
+    /// 区分性：若把别的变体也算进来，用户会看到"重试"按钮，而重试注定给出同一结果。
+    #[test]
+    fn only_write_errors_are_retryable() {
+        let write = save_problem(SaveError::Write(ContractError::new("磁盘已满")));
+        assert!(write.is_write_failure(), "写盘失败必须进二次确认");
+        assert!(
+            write.to_string().starts_with("保存失败："),
+            "接缝句自带前缀，宿主不再拼接：{}",
+            write
+        );
+        assert!(write.reason().contains("磁盘已满"), "原因原文必须保留");
+
+        for error in [
+            SaveError::ReadOnly,
+            SaveError::NoPath,
+            SaveError::Unknown(DocumentId::new("doc-7")),
+        ] {
+            let problem = save_problem(error);
+            assert!(
+                !problem.is_write_failure(),
+                "非写盘失败不该弹重试框：{problem}"
+            );
+            assert!(
+                !problem.to_string().starts_with("保存失败：保存失败："),
+                "双前缀缺陷不得回归：{problem}"
+            );
+        }
+    }
+
+    /// 登记失败（`Store`）也不该走"重试"：字节已经落盘，再写一遍只会覆盖同一内容。
+    #[test]
+    fn store_errors_are_not_retryable() {
+        let problem = save_problem(SaveError::Store(StoreError::UnknownDocument(
+            DocumentId::new("doc-8"),
+        )));
+        assert!(!problem.is_write_failure());
+        assert!(
+            problem.reason().starts_with("保存后登记失败："),
+            "登记失败有自己的口吻，不能被当成写盘失败：{}",
+            problem
+        );
     }
 }

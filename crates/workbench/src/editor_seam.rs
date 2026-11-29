@@ -122,6 +122,43 @@ impl DocTier {
     }
 }
 
+/// 保存失败的原因（接缝值，不是裸字符串）。
+///
+/// 为什么分类而不只给一句文案：**写盘失败**值得"重试 / 另存为"，只读与无落点问一遍也
+/// 不会有不同结果，调用方要据此决定弹不弹二次确认；文案由实现方给完整句，调用方**不得**
+/// 再加"保存失败："之类前缀（两处都在说同一件事）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveProblem {
+    /// 文档是只读的（含超大文件未加载内容）：不是磁盘问题
+    ReadOnly(String),
+    /// 没有落点（未命名 / 新建查询）：调用方本该先走另存为
+    NoPath(String),
+    /// 写盘失败（占用 / 权限 / 磁盘满）：值得重试，也值得换个落点
+    Write(String),
+    /// 其余（钥匙不认识 / 面板不在 / 写后登记失败）：如实给原因，重试不解决
+    Other(String),
+}
+
+impl SaveProblem {
+    /// 是否值得给"重试 / 另存为"（只有写盘失败）
+    pub fn is_write_failure(&self) -> bool {
+        matches!(self, Self::Write(_))
+    }
+
+    /// 完整展示句（实现方给的原文，调用方直接上屏）
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::ReadOnly(text) | Self::NoPath(text) | Self::Write(text) | Self::Other(text) => text,
+        }
+    }
+}
+
+impl std::fmt::Display for SaveProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
 /// 一份文档在 tab 条 / 状态栏上需要的全部信息（只读快照）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentFace {
@@ -273,14 +310,14 @@ pub trait EditorGateway {
     ///
     /// 路径由调用方用**宿主自己的文件对话框**选好（`App::prompt_for_new_path`），接缝不负责发问；
     /// 成功后文档路径 / 标题跟着换，`DocumentId` 不变（结果集 / 书签继续有效）。
-    /// `Err(原因)` = 文档没打开 / 只读文档不许写 / 落盘失败（均为可直接展示的中文串）。
-    fn save_as(&self, key: &DocKey, path: &Path, cx: &mut App) -> Result<(), String>;
+    /// `Err` 的分类见 [`SaveProblem`]：`Write` 才值得二次确认（重试 / 换个落点）。
+    fn save_as(&self, key: &DocKey, path: &Path, cx: &mut App) -> Result<(), SaveProblem>;
 
     /// 普通保存（`ctrl-s`）：写回文档当前路径，不换路径也不换标题。
     ///
-    /// 成功返回落盘路径（供状态栏提示与"已保存"回声）；`Err(原因)` 里有一类是"这份文档还没有
-    /// 落点"，那种情况调用方应改走 [`Self::save_as`]，而不是把它当失败丢掉。
-    fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, String>;
+    /// 成功返回落盘路径（供状态栏提示与"已保存"回声）；`Err(NoPath)` 那一类说的是"这份文档
+    /// 还没有落点"，调用方应改走 [`Self::save_as`]，而不是把它当失败丢掉。
+    fn save(&self, key: &DocKey, cx: &mut App) -> Result<std::path::PathBuf, SaveProblem>;
 
     /// 用磁盘当前内容替换缓冲区并清脏（草稿箱冲突消解里的「照磁盘重载」）。
     ///
@@ -615,21 +652,17 @@ mod tests {
             Ok(())
         }
 
-        fn save_as(&self, key: &DocKey, path: &Path, _cx: &mut App) -> Result<(), String> {
+        fn save_as(&self, key: &DocKey, path: &Path, _cx: &mut App) -> Result<(), SaveProblem> {
             if !self.documents.iter().any(|face| &face.key == key) {
-                return Err(format!("没有这份文档：{}", key.as_str()));
+                return Err(SaveProblem::Other(format!("没有这份文档：{}", key.as_str())));
             }
             self.log(&format!("save_as:{}:{}", key.as_str(), path.display()));
             Ok(())
         }
 
-        fn save(
-            &self,
-            key: &DocKey,
-            _cx: &mut App,
-        ) -> Result<std::path::PathBuf, String> {
+        fn save(&self, key: &DocKey, _cx: &mut App) -> Result<std::path::PathBuf, SaveProblem> {
             if !self.documents.iter().any(|face| &face.key == key) {
-                return Err(format!("没有这份文档：{}", key.as_str()));
+                return Err(SaveProblem::Other(format!("没有这份文档：{}", key.as_str())));
             }
             self.log(&format!("save:{}", key.as_str()));
             Ok(std::path::PathBuf::from(format!("{}.sql", key.as_str())))

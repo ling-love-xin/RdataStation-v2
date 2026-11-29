@@ -33,7 +33,7 @@ use gpui_kit::{App, AppContext as _, Entity, TestAppContext, VisualTestContext, 
 
 use rds_workbench::editor_seam::{
     DocKey, DocPreset, DocTier, DocumentFace, EditorGateway, EditorSignalSeat, OpenedDoc,
-    PanelFactory,
+    PanelFactory, SaveProblem,
 };
 use rds_workbench::view::WorkbenchView;
 
@@ -193,11 +193,11 @@ impl EditorGateway for RecordingGateway {
         Ok(())
     }
 
-    fn save_as(&self, _key: &DocKey, _path: &Path, _cx: &mut App) -> Result<(), String> {
+    fn save_as(&self, _key: &DocKey, _path: &Path, _cx: &mut App) -> Result<(), SaveProblem> {
         Ok(())
     }
 
-    fn save(&self, _key: &DocKey, _cx: &mut App) -> Result<PathBuf, String> {
+    fn save(&self, _key: &DocKey, _cx: &mut App) -> Result<PathBuf, SaveProblem> {
         Ok(PathBuf::new())
     }
 

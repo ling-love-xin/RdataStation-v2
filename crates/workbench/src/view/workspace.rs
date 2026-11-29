@@ -696,7 +696,7 @@ impl WorkbenchView {
                 };
                 view.update(cx, |view, cx| match tag {
                     "doc.open" => view.open_file_via_dialog(window, cx),
-                    "doc.save" => view.save_active_editor(cx),
+                    "doc.save" => view.save_active_editor(window, cx),
                     "doc.save-as" => view.save_active_editor_as(window, cx),
                     "panel.close" => view.close_active_editor(window, cx),
                     _ => tracing::debug!(tag, "文档命令未接线"),

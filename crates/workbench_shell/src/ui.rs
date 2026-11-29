@@ -393,6 +393,10 @@ pub const DIALOG_BADGE_HEIGHT: f32 = 1.5;
 /// 消费点在 `view/lifecycle.rs` 的 `Dialog::w`——那道 API 只吃 `Pixels`，所以调用侧按
 /// `DIALOG_CLOSE_DOC_WIDTH * BASE_FONT_SIZE` 换算（换算基准只有这一个，不另写 px 字面量）。
 pub const DIALOG_CLOSE_DOC_WIDTH: f32 = 26.25;
+/// 「保存失败」二次确认对话框宽度（22.5rem = 360px；只有一段原因 + 三个按钮）
+///
+/// 与 `DIALOG_CLOSE_DOC_WIDTH` 同样只在 `Dialog::w` 处按 `* BASE_FONT_SIZE` 换算。
+pub const DIALOG_SAVE_FAILURE_WIDTH: f32 = 22.5;
 /// 作用域分段项高（1.25rem = 20px）——**已被 `TabBar::segmented` 组件尺寸档取代**（决策 #84）：
 /// 保留常量供原型文档 / 契约测试对照，视图不再引用。
 pub const DIALOG_SEGMENT_ITEM_HEIGHT: f32 = 1.25;

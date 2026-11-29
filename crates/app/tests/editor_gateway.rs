@@ -18,7 +18,7 @@ use editor_model::contract::svc::{
 };
 use editor_model::contract::ContractError;
 use editor_model::ids::DocumentId;
-use editor_model::limits::{FileTier, HUGE_FILE_BYTES, LARGE_FILE_BYTES};
+use editor_model::limits::{HUGE_FILE_BYTES, LARGE_FILE_BYTES};
 use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
@@ -95,7 +95,7 @@ impl FakeFile {
     }
 
     /// 只声明大小、仍保留小内容（档位用例不必造 50 MiB 真文本）
-    fn with_size(mut self, path: &str, bytes: u64) -> Self {
+    fn with_size(self, path: &str, bytes: u64) -> Self {
         if let Ok(mut sizes) = self.sizes.lock() {
             sizes.insert(path.to_string(), bytes);
         }
@@ -829,7 +829,12 @@ fn save_as_writes_the_edited_text_and_swaps_the_title(cx: &mut TestAppContext) {
     let error = cx
         .update(|_, cx| gateway.save_as(&ghost, &target, cx))
         .expect_err("未知钥匙不能另存为");
-    assert!(error.contains("面板"), "原因应指向'没有面板'：{error}");
+    assert!(
+        error.to_string().contains("面板"),
+        "原因应指向'没有面板'：{error}"
+    );
+    // 未知钥匙不是写盘失败：不该弹"重试"框
+    assert!(!error.is_write_failure(), "面板不在不是写盘失败：{error}");
 }
 
 /// Dock 里的标签数（`dump` 的中央节点：`children` 每个标签一项，`active_index` 指前台那个）
@@ -1146,9 +1151,11 @@ fn saving_a_pathless_document_asks_for_save_as(cx: &mut TestAppContext) {
         .update(|_, cx| gateway.save(&key, cx))
         .expect_err("查询没有路径，保存必须被拒");
     assert!(
-        error.contains("另存为"),
+        error.to_string().contains("另存为"),
         "拒绝理由要指向另存为，实际：{error}"
     );
+    // 无落点不是写盘失败：重试同一个路径不会长出路径来
+    assert!(!error.is_write_failure(), "无落点不该弹重试框：{error}");
 }
 
 // ---------- 刀 B-2c-1：照磁盘重载（草稿箱冲突消解的接缝口） ----------
@@ -2068,7 +2075,8 @@ fn a_large_file_skips_typing_diagnostics(cx: &mut TestAppContext) {
     );
 }
 
-/// 文本没变时第二拍不推送：状态栏不该每秒抖一下（也证明目录不重复载）#[gpui_kit::test]
+/// 文本没变时第二拍不推送：状态栏不该每秒抖一下（也证明目录不重复载）
+#[gpui_kit::test]
 fn the_second_tick_skips_an_unchanged_document(cx: &mut TestAppContext) {
     use workbench::editor_seam::{EditorSignal, EditorSignalSeat};
 

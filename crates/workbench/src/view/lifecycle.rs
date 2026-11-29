@@ -628,10 +628,11 @@ impl WorkbenchView {
 
     /// 「保存」分支：先写盘（未命名先另存为），成功才关。
     ///
-    /// 三条结局分开处理（照旧实现的判据，不合并）：
+    /// 四条结局分开处理（照旧实现的判据，不合并）：
     /// - 写盘成功 → 关；
     /// - 未命名 / 用户取消另存为 → **不关**（没有路径就没有"已经保存"这回事）；
-    /// - 写盘失败 → 状态栏留原因，**不关**（脏文档不许当干净关掉，真实状态不粉饰）。
+    /// - 写盘失败（`SaveProblem::Write`）→ 二次确认（重试 / 另存为 / 取消保存），**不关**；
+    /// - 其余失败（只读 / 无落点 / 面板不在）→ 状态栏留原因，**不关**（重试不会有不同结果）。
     fn save_then_close(
         &mut self,
         key: &crate::editor_seam::DocKey,
@@ -646,64 +647,156 @@ impl WorkbenchView {
         };
         if face.untitled {
             // 未命名：没有路径可写，先选一个（用户取消就不关）
-            if !self.offer_save_as(key, cx) {
+            if !self.offer_save_as(key, window, cx, SaveFailureOrigin::SaveAsThenClose) {
                 return;
             }
-        } else if let Err(reason) = gateway.save(key, cx) {
-            self.shared.say_error(format!("保存失败：{reason}"), cx);
+        } else if let Err(problem) = gateway.save(key, cx) {
+            self.report_save_failure(
+                face.title,
+                key.clone(),
+                problem,
+                SaveFailureOrigin::SaveThenClose,
+                window,
+                cx,
+            );
             return;
         }
         self.discard_document(key, window, cx);
+    }
+
+    /// 关闭流程里的「另存为」分支：换落点写盘，成功才关。
+    ///
+    /// 与 `save_then_close` 的未命名分支同一条路，区别只是用户**明确要求**换个地方
+    /// （比如原路径被占用）。写盘再失败仍进二次确认，不会被静默吞掉。
+    fn save_then_close_as(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.offer_save_as(key, window, cx, SaveFailureOrigin::SaveAsThenClose) {
+            self.discard_document(key, window, cx);
+        }
+    }
+
+    /// 写盘失败的分流（`Ctrl+S` 与关闭流程共用）。
+    ///
+    /// 只有 `Write` 值得弹二次确认：文件被占用 / 短暂无权限时"重试"最省事，目标路径本身
+    /// 不行时"另存为"能绕开。其余原因（只读 / 无落点 / 面板不在）重试不会有不同结果，
+    /// 直接上状态栏——弹一个"点了也不会成功"的框比不弹更糟。
+    fn report_save_failure(
+        &mut self,
+        title: String,
+        key: crate::editor_seam::DocKey,
+        problem: crate::editor_seam::SaveProblem,
+        origin: SaveFailureOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !problem.is_write_failure() {
+            self.shared.say_error(problem.to_string(), cx);
+            return;
+        }
+        // 文案直接来自接缝（已含"保存失败："这类完整句），这里**不再**加前缀
+        let weak = cx.entity().downgrade();
+        open_save_failure(title, key, weak, origin, problem.to_string(), window, cx);
+    }
+
+    /// 二次确认里的「重试」：重走**引发本次失败的那条路**，落到当初失败的那份文档上。
+    ///
+    /// 四条 origin 各回各的入口，不合并成"再保存一次"：`SaveAs` 档必须重新选路径，
+    /// 否则用户刚被"原路径不可写"拒绝，重试还在往同一个地方写。
+    fn retry_save(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        origin: SaveFailureOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match origin {
+            SaveFailureOrigin::SaveThenClose => self.save_then_close(key, window, cx),
+            SaveFailureOrigin::SaveAsThenClose => self.save_then_close_as(key, window, cx),
+            SaveFailureOrigin::Save => self.save_document(key, window, cx),
+            SaveFailureOrigin::SaveAs => {
+                let _ = self.offer_save_as(key, window, cx, SaveFailureOrigin::SaveAs);
+            }
+        }
+    }
+
+    /// 保存一份文档（写盘成功**不关**）：`Ctrl+S` 与二次确认的「重试」共用。
+    ///
+    /// 按 key 而不是"当前活动文档"：二次确认弹出后用户可能切了 tab，重试必须落到
+    /// 当初失败的那一份上——写到别的文件上是不可接受的事故。
+    fn save_document(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gateway) = self.shared.editor_gateway() else {
+            return;
+        };
+        let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+            return;
+        };
+        if face.untitled {
+            // 没有落点：另存为（用户取消就什么也不做，保持脏态）
+            let _ = self.offer_save_as(key, window, cx, SaveFailureOrigin::SaveAs);
+            return;
+        }
+        match gateway.save(key, cx) {
+            Ok(path) => self.shared.say(format!("已保存 {}", path.display()), cx),
+            Err(problem) => self.report_save_failure(
+                face.title,
+                key.clone(),
+                problem,
+                SaveFailureOrigin::Save,
+                window,
+                cx,
+            ),
+        }
     }
 
     /// 保存当前文档（`Ctrl+S`）：有路径就写回原处，未命名先走另存为。
     ///
     /// 为什么落在宿主：`doc.save` 是面板的宿主类命令（面板不认路径 / 不弹对话框），
     /// 而"当前是哪份文档"只由宿主的活动指针回答。
-    pub fn save_active_editor(&mut self, cx: &mut Context<Self>) {
+    pub fn save_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
         let Some(key) = gateway.active() else {
             return;
         };
-        let Some(face) = gateway.documents().into_iter().find(|face| face.key == key) else {
-            return;
-        };
-        if face.untitled {
-            // 没有落点：另存为（用户取消就什么也不做，保持脏态）
-            let _ = self.offer_save_as(&key, cx);
-            return;
-        }
-        match gateway.save(&key, cx) {
-            Ok(path) => self.shared.say(format!("已保存 {}", path.display()), cx),
-            Err(reason) => self
-                .shared
-                .say_error(format!("保存失败：{reason}"), cx),
-        }
+        self.save_document(&key, window, cx);
     }
 
     /// 另存为当前文档（`Ctrl+Shift+S`）：系统文件对话框 → 写盘 → 标题跟随
     ///
-    /// 失败 / 未接入时在状态栏留原因，不静默。
-    pub fn save_active_editor_as(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// 写盘失败进二次确认（重试 / 另存为 / 取消保存）；用户取消选择则什么都不做。
+    pub fn save_active_editor_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
         let Some(key) = gateway.active() else {
             return;
         };
-        let _ = self.offer_save_as(&key, cx);
+        let _ = self.offer_save_as(&key, window, cx, SaveFailureOrigin::SaveAs);
     }
 
     /// 另存为的「选路径 + 写盘」核心；返回是否真的写了盘（`false` = 用户取消 / 失败）。
     ///
     /// 默认目录：未命名文档落**当前项目草稿箱根**（2026-11-25 用户口径：草稿箱 = 我正在做的事，
     /// 未命名 SQL 落进去即入草稿箱管理面）；有路径的文档仍回自己所在目录。
+    ///
+    /// 写盘失败按 `origin` 进二次确认（`origin` 的"是否随后要关"决定重试的那条路不同）：
+    /// 用户取消选择对话框时 `origin` 不进任何流程，返回 `false`。
     fn offer_save_as(
         &mut self,
         key: &crate::editor_seam::DocKey,
+        window: &mut Window,
         cx: &mut Context<Self>,
+        origin: SaveFailureOrigin,
     ) -> bool {
         let Some(gateway) = self.shared.editor_gateway() else {
             return false;
@@ -716,6 +809,7 @@ impl WorkbenchView {
             .as_deref()
             .map(std::path::PathBuf::from);
         let default_name = face.preset.default_file_name();
+        let title = face.title.clone();
         let shared = self.shared.clone();
         let default_dir = move || {
             shared
@@ -730,8 +824,16 @@ impl WorkbenchView {
         };
         match gateway.save_as(key, &path, cx) {
             Ok(()) => true,
-            Err(reason) => {
-                self.shared.say_error(format!("另存为失败：{reason}"), cx);
+            Err(problem) => {
+                // 另存为写盘失败：`origin` 跟着"随后要不要关"走（`Save` → `SaveAs`）
+                self.report_save_failure(
+                    title,
+                    key.clone(),
+                    problem,
+                    origin.after_save_as(),
+                    window,
+                    cx,
+                );
                 false
             }
         }
@@ -803,6 +905,111 @@ impl WorkbenchView {
     pub fn refresh_project_picker(&mut self, cx: &mut Context<Self>) {
         project::ui::refresh_picker(self.project_host(), cx);
     }
+}
+
+/// 写盘失败二次确认里"重试 / 另存为"各回哪条入口。
+///
+/// 两维：**随后要不要关**（关闭流程 vs `Ctrl+S`）× **覆盖原路径 vs 新落点**。
+/// 四档两两不同，所以用四个变体而不是两个布尔——布尔翻错一位的后果是
+/// "另存为成功后文档没关"或"保存成功后文档被关掉"。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaveFailureOrigin {
+    /// 关闭流程 · 写回原路径
+    SaveThenClose,
+    /// 关闭流程 · 换新落点
+    SaveAsThenClose,
+    /// `Ctrl+S` · 写回原路径
+    Save,
+    /// `Ctrl+S` 的另存为 / `Ctrl+Shift+S` · 换新落点
+    SaveAs,
+}
+
+impl SaveFailureOrigin {
+    /// 另存为写盘再失败时，下一次 origin 还是"另存为"那一档（关不关跟着原来走）
+    fn after_save_as(self) -> Self {
+        match self {
+            Self::SaveThenClose | Self::SaveAsThenClose => Self::SaveAsThenClose,
+            Self::Save | Self::SaveAs => Self::SaveAs,
+        }
+    }
+}
+
+/// 写盘失败后的二次确认（重试 / 另存为… / 取消保存）——宿主级对话框。
+///
+/// 三条路都保留（照旧实现）：文件被占用 / 短暂无权限时"重试"最省事；目标路径本身不行时
+/// "另存为"能绕开；"取消保存"后文档仍是脏的（真实状态不粉饰，下一次 `Ctrl+S` 或关闭还会问）。
+fn open_save_failure(
+    title: String,
+    key: crate::editor_seam::DocKey,
+    weak: gpui_kit::WeakEntity<WorkbenchView>,
+    origin: SaveFailureOrigin,
+    reason: String,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::WindowExt as _;
+
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let danger = cx.theme().colors.danger;
+        let muted = cx.theme().colors.muted_foreground;
+
+        let body = div()
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .child(format!("「{title}」保存失败。"))
+            .child(div().text_xs().text_color(danger).child(reason.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("文档仍处于未保存状态（改动不会丢失）。"),
+            );
+
+        let cancel = Button::new("save-fail-cancel")
+            .label("取消保存")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        let save_as = Button::new("save-fail-save-as")
+            .label("另存为…")
+            .with_variant(ButtonVariant::Secondary)
+            .on_click({
+                let key = key.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let key = key.clone();
+                        let _ = view.update(cx, |this, cx| {
+                            this.offer_save_as(&key, window, cx, origin.after_save_as())
+                        });
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        let retry = Button::new("save-fail-retry")
+            .label("重试")
+            .with_variant(ButtonVariant::Primary)
+            .on_click({
+                let key = key.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let key = key.clone();
+                        let _ = view.update(cx, |this, cx| this.retry_save(&key, origin, window, cx));
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        dialog
+            .title("保存失败")
+            .w(px(ui::DIALOG_SAVE_FAILURE_WIDTH * ui::BASE_FONT_SIZE))
+            .child(crate::components::dialog_helpers::standard_dialog_body(body))
+            .footer(DialogFooter::new().child(cancel).child(save_as).child(retry))
+    });
 }
 
 /// 关闭前确认（保存 / 不保存 / 取消）——宿主级对话框。
@@ -910,5 +1117,19 @@ mod tests {
             "失败文案要说清缺什么（.RSmeta）：{message}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「另存为」再失败时的 origin 归类：关不关跟着原来那条路走，但一定变成"另存为"档。
+    ///
+    /// 为什么值一条测试：`after_save_as` 把四档压成两档，翻错一位的后果是
+    /// "另存为成功后文档没关"（用户以为关了）或"保存成功后文档被关掉"（用户还没看完）。
+    #[test]
+    fn save_as_failure_keeps_the_close_intent() {
+        use super::SaveFailureOrigin::{self, Save, SaveAs, SaveAsThenClose, SaveThenClose};
+        assert_eq!(SaveThenClose.after_save_as(), SaveAsThenClose);
+        assert_eq!(SaveAsThenClose.after_save_as(), SaveAsThenClose);
+        assert_eq!(Save.after_save_as(), SaveAs);
+        assert_eq!(SaveAs.after_save_as(), SaveAs);
+        assert_ne!(SaveFailureOrigin::Save, SaveFailureOrigin::SaveAs);
     }
 }

@@ -320,7 +320,7 @@ mod tests {
     use super::{Shared, clear_file_views, clear_mock_temp_tables, clear_result_temp_tables};
     use super::{drafts_from, pick_draft};
     use crate::editor_seam::{
-        DocKey, DocumentFace, EditorGateway, EditorSignalSeat, OpenedDoc, PanelFactory,
+        DocKey, DocumentFace, EditorGateway, EditorSignalSeat, OpenedDoc, PanelFactory, SaveProblem,
     };
     use gpui_kit::TestAppContext;
     use gpui_kit::{App, Entity, Window};
@@ -561,12 +561,12 @@ mod tests {
             Err("用例不跳行".to_string())
         }
 
-        fn save_as(&self, _key: &DocKey, _path: &Path, _cx: &mut App) -> Result<(), String> {
-            Err("用例不存盘".to_string())
+        fn save_as(&self, _key: &DocKey, _path: &Path, _cx: &mut App) -> Result<(), SaveProblem> {
+            Err(SaveProblem::Other("用例不存盘".to_string()))
         }
 
-        fn save(&self, _key: &DocKey, _cx: &mut App) -> Result<PathBuf, String> {
-            Err("用例不存盘".to_string())
+        fn save(&self, _key: &DocKey, _cx: &mut App) -> Result<PathBuf, SaveProblem> {
+            Err(SaveProblem::Other("用例不存盘".to_string()))
         }
 
         fn reload(
