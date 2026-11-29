@@ -129,7 +129,7 @@ N1–N4 已全落。**N5（用户入口切换）拆成「N5-1…N5-4b-9 若干�
 | N5-4b-7 ✅ | **接缝文档信号座**（刀 A 上半：宿主事件出口）：`editor_seam` 新增 `EditorSignal`（`StatusChanged` / `FederatedChannelActivated` / `ExecutionFailed{document,reason}`）+ `EditorSignalSeat`（`pending` / `take` / `push` + `EventEmitter`），`EditorGateway` 加 `signals(key, cx)`（惰性建座、同 key 只给一个，未知文档给 `None`）；app 侧 `AppEditorGateway` 加 `seats` / `seat_subs` 两表，`signals()` 用 `App::subscribe` 把三个 `EditorViewEvent` 折成三条信号推进座，`close` 时座与订阅一起摘 | workbench 接缝 9 条（+惰性且一文档一座、+push 到订阅方）；app 网关 34 条（+座生命周期、+联邦切换两条信号按序到、+失败原因原样到座）；门禁 8/8（171 文件）；**反证一条**：摘 `seat_subs` 入库 → 恰两条转发用例红、惰性/生命周期那条绿（`dd43e4d4`）。**用户可见变化：0**（旧面板仍是唯一上屏面板，刀 B 才接订阅） |
 | N5-4b-8 ✅ | **会话快照组装点**（刀 A 下半：新栈 → `SavedDoc`）：`AppEditorGateway::snapshot_of` 取十项文档事实（规格 / 路径 / 正文 / 光标 / 选区 / schema / 缩进 / 通道 / 连接 / 工具栏），`snapshots()` 给全部已挂面板；未命名照样出快照、`worth_saving` 恒假（判据只在 model 一处）；`EditorBody::selection_offsets` 补内核选区读口（与 `select_range` 成对） | app 网关 36 条（+十项事实全取、+全量快照含未命名）；ui 188 / 18 套不回归；门禁 8/8（171 文件）；**反证一条**：摘选区取值 → 恰「快照带选区」红（`left: None / right: Some((3,9))`）（`f8329318`）。**用户可见变化：0** |
 | N5-4b-9 ✅ | **会话存/恢复纳入接缝**（刀 B 前置二）：`EditorGateway` 加第 14/15 条 `save_sessions(cx)` / `restore_sessions(window,cx)`——判据与库表形状留实现方，工作台只拿顺序表排 tab；app 侧 `snapshots()` → `WorkbenchSessions::save`，恢复 `load_all()` → 倒序 → `open_file` → `EditorView::restore`（六项）→ 通道用 `panel_mut().set_channel` 摆回且**不发** `FederatedChannelActivated`；单份失败只跳过并 warn | workbench 接缝 10 条（+会话调用必须落到实现方）；app 网关 36 条不回归；门禁 8/8（171 文件）；**反证一条**：假实现返回值改 0 → 恰该用例红（`left: Ok(0) / right: Ok(2)`）（`8c837de8`）。**已知退化**：恢复先读盘，文件已删的会话恢复不了（见缺口 3） |
-| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改订阅座 + 关闭三态 / 另存为） | **前置承载：事件源已落（N5-4b-5）、转发出口已落（N5-4b-7）、快照组装已落（N5-4b-8）、会话存/恢复已落（N5-4b-9），剩「座订阅侧（随面板替换）」「工具栏渲染侧」「关闭三态 + 另存为」三处**（见下） |
+| N5-4b ✅ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + 三宿主事件改订阅座 + 关闭三态 / 另存为 + 门禁 ② 破法） | **已落**（`696ae4a2` 刀 B-1a 草稿拦截读接缝 / `6600b3c7` 地基一 / `dbe2ee79` 地基二 / `20df6513` 主刀）：workbench 文档路径全部走接缝（`editor_hosts` → `Vec<DocKey>`；`open_in_editor_with` / `open_query_document` / `open_file_via_dialog` / `show_document` / `restore_sessions` / `save_all_editor_sessions` / `close_active_editor` / `close_editor_document` / `save_active_editor_as` / `new_editor_document` / `close_untitled_editor_documents` 逐条改道）；关闭三态 `open_close_confirm`（取消 / 不保存 / 保存）与另存为 `offer_save_as` 在工作台自建；`editor_keys.rs` 文档段 14 条改绑 `editor_ui::commands`；三条命令监听撤除、改走 `Shared::doc_command_slot` 标签口（`Ran::Delegated`），`editor_ui` 依赖移出 `workbench` → 门禁 ② 重新 PASS；`failure_sink` 只写日志（双通知收口） | 实测：门禁 8/8 PASS / 171 .rs；`rds-workbench --lib` 242 passed；`rds-app --test editor_gateway` 43 passed（含新增 `host_document_commands_are_handed_to_the_workbench_port`，反证成立）；`scratchpad_editor_entry` 1 passed（整文件改写为测试内 `RecordingGateway` 桩）。**仍未清**：`services/mod.rs` 重导、`assemble` 的 `EditorShared` + 15 attach、project 桥旧源兜底、`quick_open`/sidebar 的 `editor_service`（全归 B-2，见 §7.3） |
 
 **N5-4b 的前置承载缺口（实证计数，剩「座订阅侧」「工具栏渲染侧」「关闭三态 + 另存为」三处；事件源 / 出口 / 快照 / 会话读写均已落）**：
 
@@ -148,10 +148,13 @@ N1–N4 已全落。**N5（用户入口切换）拆成「N5-1…N5-4b-9 若干�
 ~~宿主事件的转发出口~~ 已由 N5-4b-7 补上（接缝 `EditorSignal` + `EditorSignalSeat` + `signals(key, cx)`，app 侧折事件、关文档即摘），**订阅侧仍随刀 B**。
 ~~会话快照的组装（新栈 → `SavedDoc`）~~ 已由 N5-4b-8 补上（`snapshot_of` / `snapshots` 十项事实 + `EditorBody::selection_offsets`）。
 ~~会话保存全部 / 启动恢复~~ 已由 N5-4b-9 补上（接缝 `save_sessions` / `restore_sessions`，app 侧接 `WorkbenchSessions` 与 `EditorView::restore`），**恢复的离线分支（文件已删）随刀 B**（缺口 4）。
+~~缺口 2（座的订阅侧）~~ 已由刀 B-1b 主刀（`20df6513`）收口：`lifecycle.rs::show_document` 首次入册即 `gateway.signals(key, cx)` 建订阅，三分支照旧语义（状态刷新 / 联邦开右栏 / 执行失败只弹一次——`editor_install` 的 `failure_sink` 改为只写日志）。
+~~缺口 3（关闭三态 + 另存为）~~ 已由同刀收口：`open_close_confirm`（`window.open_dialog` + 取消 / 不保存 / 保存三按钮，回调经 `weak.upgrade()` 落到 `discard_document` / `save_then_close`）、`offer_save_as`（工作台自有 `pick_save_path`，未命名落项目草稿箱根）。**写盘失败后的三选一（重试 / 另存为 / 取消）仍未搬**，记为 §7.2 的 F-3。
+~~缺口 4（恢复的离线分支）~~ **仍未收口**：`restore_sessions` 仍是"先读盘再 restore 覆盖"，文件已删的会话恢复不了（台账偏离表同条）。
 
 工具栏渲染侧不是「取舍」而是**顺序**问题：12 项目录里 9 项目前没有实现方，硬接只会得到空壳，
 故该项与「执行类 18 条」（用户口径暂缓）绑定，不单独提前。
-因此 N5-4b 的实际路径是：**刀 A（上下两半）已全落**（N5-4b-7 转发出口 + N5-4b-8 快照组装，均不动上屏面板）→ **刀 B 前置二已落**（N5-4b-9 会话存/恢复纳入接缝）→ **刀 B** 换面板与键位，同时把座的订阅、`failure_sink` 去重、关闭三态确认与另存为（缺口 3）、恢复的离线分支（缺口 4）一并收口。
+因此 N5-4b 的实际路径是：**刀 A（上下两半）已全落**（N5-4b-7 转发出口 + N5-4b-8 快照组装，均不动上屏面板）→ **刀 B 前置二已落**（N5-4b-9 会话存/恢复纳入接缝）→ **刀 B 已落**（`696ae4a2` / `6600b3c7` / `dbe2ee79` / `20df6513`：换面板与键位、座的订阅、`failure_sink` 去重、关闭三态确认与另存为全部收口；**恢复的离线分支仍未收口**，见上一条）。刀 B-1b 之后的实测盘点与四个新缺口见 §7。
 **§E 判据同步改写**：原 `git grep -c 'editor::' crates/app/src` → 0 因用户冻结结果集**不再成立**——结果集两套键位段（`RESULT_GRID_CONTEXT` 18 条 / `RESULT_PANEL_CONTEXT` 13 条）
 的动作类型仍绑旧 `editor::commands`，判据改为「**除结果集键位段外归零**」，并在 `editor_keys.rs` 里用注释标出该两段的边界，配套一条脚本断言（统计排除该段后的 `editor::` 命中数 = 0）。
 
@@ -161,6 +164,8 @@ N1–N4 已全落。**N5（用户入口切换）拆成「N5-1…N5-4b-9 若干�
 |---|---|---|---|
 | `crates/workbench/src` | **83** | 15 | 见 §2 五类 |
 | `crates/workbench/tests` | **61** | 9 | `editor_exec_real` 36、`insight_editor_entry` 9、`editor_session_real` 8、`federation_sources` 2、`oracle_federation` 2、`a11y_roles` 1、`history_editor_entry` 1、`scratchpad_editor_entry` 1、`ui_contract` 1 |
+
+> **2026-11-30 说明**：上表是刀 B 开工前的盘点，本轮**未重新统计行数**（`editor::` 计数与逐文件行数没重跑，不凭印象改数字）。刀 B-1b 主刀之后，命中已从 A 类（打开 / 关闭 / 身份）整体迁走，剩余集中在 B / C / D 三类与 `editor_service` 字段；**位置级分布与判据见 §7.1**。`crates/workbench/tests` 里的 `scratchpad_editor_entry` 已改写为测试内桩（不再 import 旧 crate 的宿主面板），其余 8 个文件本轮未动。
 | `crates/app/src` | **3**（真实代码）+ 8 行口径注释 | 8 | `editor_keys.rs:44`（45 条键位的动作类型）、`main.rs:206/208`（设置页 SQL 格式化预览）、其余 8 行是同源口径注释（`editor_ports/{connections,env,history,kernel,metadata}.rs` 文件头 + `editor_meta_migrate.rs` 哨兵注释 + `editor_keys.rs` 模块边界） |
 | `Cargo.toml` | 2 | 2 | `crates/workbench/Cargo.toml:44`、`crates/app/Cargo.toml:22` |
 
@@ -246,6 +251,20 @@ N1–N4 已全落。**N5（用户入口切换）拆成「N5-1…N5-4b-9 若干�
 
 因此 §E 的实际判据是「**除结果集两段外，`editor::` 命中归零**」，不是全量归零；
 前两段的边界须在 `editor_keys.rs` 里用注释标出，并配一条排除该两段后计数为 0 的脚本断言。
+
+**2026-11-30 实测更新（刀 B-1b 主刀已落，`20df6513`）**：三条监听（A9 另存为 / 打开、A10 关闭）
+已从 `view/render.rs` 撤除，`crates/workbench/Cargo.toml` 的 `editor_ui` 依赖同时删除——
+门禁 ②「只有 rds-app 可以依赖 editor_*」重新 PASS（此前实测 FAIL：`rds-workbench → crates/workbench/Cargo.toml`）。
+四条命令改走**命令标签口**：面板 `handle(tag)` → `CommandSink` → `AppEditorGateway` 的
+`Entry::run_command` 遇到非 `run.*` 就按 `HostCommand.tag` 转交 `Shared::doc_command_slot`
+（工作台在 `init_workspace` 用 `cx.entity().downgrade()` 注入），成功转交记 `Ran::Delegated`，
+口未装记 `Ran::Unrouted`（不假装做完）。工作台落点：`doc.open`→`open_file_via_dialog`、
+`doc.save`→`save_active_editor`（本刀新增）、`doc.save-as`→`save_active_editor_as`、
+`panel.close`→`close_active_editor`。
+`crates/app/src/editor_keys.rs` 的 `EDITOR` 14 条**已改绑** `editor_ui::commands::*`（同名 14 条），
+结果集两段（`RESULT_GRID_CONTEXT` 18 + `RESULT_PANEL_CONTEXT` 12）仍绑旧类型（用户冻结结果集）。
+区分性用例：`host_document_commands_are_handed_to_the_workbench_port`（app 侧四条标签逐个到达、
+且不误提交执行；反证临时取消转交 → 恰一条红）。
 
 ## 3. 能力缺口矩阵（删旧 crate 会带走什么）
 
@@ -355,3 +374,46 @@ M6b 只是删死代码。
    当前工作重心移到 `M6a-N` 支线（非结果集，见 §0 末小节），已落 N1 面板书签就地接线（`5891228b`）、
    N2 书签 gutter 渲染（`fdef4044`）、N3 书签说明弹窗就地开窗（`52f7abae`）、N4 文档动作类型 + 键位触达新栈。
    N 支线四条收口，之后才是 N5 用户入口切换（见 §0 末小节末行）。**
+
+## 7. 刀 B-1b 之后的实测状态（2026-11-30，`20df6513`）
+
+### 7.1 引用盘点（重新实测）
+
+| 位置 | 现状 |
+|---|---|
+| `view/lifecycle.rs` 文档路径 | **全部走接缝**：`open_file` / `open_query` / `open_untitled` / `mount` / `discard` / `close` / `save` / `save_as` / `save_sessions` / `restore_sessions`；关闭三态确认 `open_close_confirm` 为本文件自建（`window.open_dialog` + 三按钮），另存为 `offer_save_as` 走工作台自有对话框模块 |
+| `view/workspace.rs` | `document_pump` 读 `gateway.active()`；无文档时由网关 `open_untitled(DocPreset::Sql, None)` 建首份空白；`set_center` 只放编辑器与选择器，文档面板在其后按有无项目 `show_document` |
+| `view/mod.rs` | `editor_hosts: Vec<Entity<EditorHostPanel>>` → `Vec<DocKey>`；`editor_service` 只剩"15 个旧端口 attach + project 桥第三参"的过渡职责 |
+| `view/render.rs` | 三条文档命令监听已撤（§E 更新）；根视图不再持有编辑器动作类型 |
+| `view/actions.rs` | 结果集「即时换样式」的 `hosts_for_style` / `apply_result_style` 循环已删（缺口 F-1，代码里留注释指向本节） |
+| `quick_open/host.rs` | `Action::NewDocument(mode)` 已补 `Sql/Analysis/General → DocPreset` 映射 |
+| `services/mod.rs` | 仍 `pub use editor::ports::*`（新增 `editor_file_dialogs` 与旧重导并存，B-2 删旧） |
+| `lifecycle.rs:98-259`（`assemble`） | 仍 `editor::shared::EditorShared::new()` + `open(untitled(""))` + 15 处 `attach`（B-2 清） |
+| `components/project_host.rs` | 仍 `EditorShared` 过渡用法 + `EditorBridge`（B-1a 的「接缝优先、旧源兜底」双源，B-2 摘旧源） |
+| `sidebar` / `quick_open` | 仍 `&self.editor_service`（B-2 清） |
+
+§E 判据口径不变：`git grep -c 'editor::' crates/app/src` **尚未归零**；`cargo tree -p rds-workbench`
+**仍含 `rds-editor`**。刀 B-2 完成的唯一判据是这两条同时成立，之后才是 M6b 整包删
+`crates/editor/src`（206 文件 / 67,583 行）。
+
+### 7.2 §F 本轮新出缺口（四个，均为实证而非推测）
+
+| 编号 | 缺口 | 实证 | 补齐路径 |
+|---|---|---|---|
+| F-1 | 结果集「即时换样式」链路断 | `view/actions.rs` 删掉 `hosts_for_style` / `apply_result_style` 循环后，`crates/editor/ui` 与 `crates/app` 内 `apply_result_style` / `result_style` 零命中 | 随结果集模块改写（用户已冻结结果集，等融合主分支） |
+| F-2 | 打开文件的大文件档位未迁 | 旧 `crates/editor/src/support/persist.rs` 的 `open_file_with` 有 `limits::tier_for_path`（>50MB 关重能力、≥200MB 不加载内容）；新 `editor_adapter::open_file` 只有"按路径去重 + 读盘 + 按扩展名定档"，无档位逻辑 | 适配器打开路径补档位（读盘前判 tier、超档不读内容只建元数据），随 B-2 |
+| F-3 | 写盘失败二次确认未搬 | `lifecycle.rs::save_then_close` 现在写盘失败只 `say_error` 并保留脏态；旧 `view/host/ops.rs::open_save_failure` 有三选一（重试 / 另存为 / 取消），失败枚举为 `SaveAsFailure{NoPicker,Cancelled,Io,Gone}` | B-2 后续小刀，用 `components::dialog_helpers` 自建 |
+| F-4 | 工具栏自定义布局渲染消费点未接 | `chrome/toolbar.rs` 仍调 `build(&spec,&ui,…)` 出默认序；`ToolbarItemId::icon` / `mode_icon` 仍在旧 crate（目录冲突见 §0 末） | 随执行类 18 条一起做（用户口径暂缓） |
+
+记录口径：**F-1 在代码里留有缺口注释**（`view/actions.rs`）；F-2 / F-3 / F-4 无内联注释，本节是唯一记录处，
+B-2 开工时按本表逐条销项。
+
+### 7.3 B-2 开工前的已知残留（不是缺口，是待清代码）
+
+1. `services/mod.rs` 的 `pub use editor::ports::*`：`editor_file_dialogs` 已在 B-1b 落地，旧
+   `editor::ports::editor_files` 重导可删（调用方已换成新模块）。
+2. `assemble` 的 `EditorShared`：`EditorBridge` 只做拖拽/草稿两件事，接缝已覆盖其文档面，
+   摘掉后 `editor_service` 字段可整体删除。
+3. `project_host.rs` 的 `EditorShared`：project 桥（`is_dirty(cx)` / `sql(cx)`）B-1a 已改成
+   接缝优先，旧源兜底在此删除。
+4. `sidebar` / `quick_open` 的 `&self.editor_service`：换成 `Shared` 上的接缝或局部字段。
