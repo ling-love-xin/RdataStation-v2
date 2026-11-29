@@ -12,7 +12,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as CatalogIcon;
-use gpui_kit::base::{Disableable as _, StyledExt};
+use gpui_kit::base::StyledExt;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::dialog::{Dialog, DialogButtonProps, DialogContent};
@@ -45,7 +45,6 @@ use crate::panels::{
 };
 use crate::quick_open::model::Mode;
 use crate::quick_open::palette::QuickOpenPalette;
-use crate::services::editor_lsp::{LspBlock, WorkbenchLsp};
 use crate::ui;
 use mock::mock_view::{
     JobBarSize, MockDetailView, MockPanel, eta_text_compact, focus_detail_tab, job_progress_bar,
@@ -166,13 +165,6 @@ pub struct WorkbenchView {
     /// 泵每拍只喊一声接缝的 `refresh_diagnostics`——判据 / 目录 / 上屏都在 app 侧，
     /// 本层不持任何编辑器侧缓存（M7 F-6c，矩阵 §7.5 #13）。
     catalog_pump: Option<Task<()>>,
-    /// 【LSP】语言服务端口句柄（状态栏 LSP 管理器持有它做启停 / 回收）；
-    /// 测试装配 / 未启用 = `None`（状态栏不摆这一项）。
-    lsp: Option<Rc<WorkbenchLsp>>,
-    /// 【LSP】空闲回收 + 状态栏指示刷新泵（1 s 一拍；句柄必须被持有，drop 即停）。
-    lsp_reaper: Option<Task<()>>,
-    /// 【LSP】上一次看到的端口状态版本（不同则 `notify` 重绘状态栏指示）。
-    last_lsp_epoch: u64,
     /// Dock 皮肤句柄（`init_workspace` 装配时持有；设置页「标签栏最大宽度 / 样式」
     /// 变更经 `on_settings_changed` 应用到这里，渲染读取点在 vendor `dock/tab_panel.rs`）。
     dock_skin: Option<Rc<DockSkin>>,
@@ -186,6 +178,6 @@ mod status;
 mod workspace;
 
 pub(crate) use status::restore_snapshot;
-pub use status::{lsp_status_chip, toggle_hidden_mode};
+pub use status::{lsp_status_chip, toggle_hidden_mode, LspBlock};
 /// 清单指纹：泵与面板之间只传递「会不会过期」，不传导内容
 pub(crate) use workspace::DataObjectsSignature;

@@ -4,14 +4,14 @@
 //! - `data_source_service`：数据源连接服务（Phase A：元数据 + 测试 + CRUD）
 //! - `driver_service`：驱动管理（注册/文件/数据源类型）
 //! - `editor_*`：编辑器的宿主端口实现（执行 / 连接 / 补全 / schema / 会话 / 文件对话框 /
-//!   语言服务 / 通道 / 联邦源等，见 `editor::ports`）
+//!   通道 / 联邦源等，见 `editor::ports`）
 //!
 //! 下沉（2026-10-15）：`connection_service` / `data_source_service` / `driver_service` /
 //! `workspace_loader` / `secret_integration` 已迁至 `rds-connection-dialog`（只依赖 engine /
 //! connection / shared / workbench_shell）。此处 `pub use` 重导，保持 `crate::services::*` 路径不变，
 //! 本 crate 内既有引用点（connection_dialog / nav_host / editor_exec / nav_runtime / view 等）零改动。
 //!
-//! 下沉（2026-10-29，P2-a）：`editor_env/exec/files/kernels/lsp/session/sources`、`result_service`
+//! 下沉（2026-10-29，P2-a）：`editor_env/exec/files/kernels/session/sources`、`result_service`
 //! 与全部 Shared 依赖端口（catalog/channels/completion/connections/history/insight/project/
 //! schema/table_keys）已迁至 `rds-editor::ports`（不再依赖 `workbench::panels::Shared`，
 //! 只依赖 `editor::host::{EditorHost, FederatedSourcePort}`）。此处 `pub use` 重导保持
@@ -20,6 +20,10 @@
 //! 收口（2026-11-30，刀 B-2e）：`result_service` 重导与 `rds_workbench::ResultService` 对外导出
 //! 已删——两者都没有消费者（结果集侧在工作台内另有落库通道）。其余重导仍被
 //! `view/lifecycle.rs::assemble` 的端口注入段使用，按 M7 能力重建顺序逐批退场。
+//!
+//! 收口（M7 F-5，口径 ①）：`editor_lsp` 重导（旧 `WorkbenchLsp`，Python 语言服务）已删——
+//! 其唯一调用者是自 B-1b 起不再上屏的旧 `EditorHostPanel`；本版如实不提供语言服务，
+//! 状态栏显示「本版未启用」（矩阵 §7.7）。
 
 pub use connection_dialog::services::connection_service;
 pub use connection_dialog::services::data_source_service;
@@ -41,7 +45,6 @@ pub mod editor_file_dialogs;
 pub use editor::ports::editor_history;
 pub use editor::ports::editor_insight;
 pub use editor::ports::editor_kernels;
-pub use editor::ports::editor_lsp;
 pub use editor::ports::editor_project;
 pub use editor::ports::editor_schema;
 pub use editor::ports::editor_session;

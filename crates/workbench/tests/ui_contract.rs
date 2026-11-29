@@ -17,12 +17,15 @@ use rds_workbench::view::toggle_hidden_mode;
 
 /// 契约 5：LSP 状态指示的图标 / 文案映射（状态栏 LSP 管理器）。
 ///
-/// 状态优先级固定：就绪 > 启动中 > 拦住（停止 / 启动失败 / 断开）> 未启动。
+/// 状态优先级固定：就绪 > 启动中 > 拦住（停止 / 启动失败 / 断开）> 未启用。
+///
+/// 本版真机恒落「未启用」（M7 F-5 口径 ①，矩阵 §7.7）：没有语言服务驱动。前四档仍被
+/// 断言覆盖，是因为它们定义了"将来接上驱动后"的文案口径——这块判据先冻结，重建时不用重写。
 #[test]
 fn lsp_status_chip_reflects_port_state() {
     use gpui_kit::assets::IconName as Catalog;
-    use rds_workbench::services::editor_lsp::LspBlock;
     use rds_workbench::view::lsp_status_chip;
+    use rds_workbench::view::LspBlock;
 
     // 就绪：server 图标 + 「就绪」
     let (icon, text) = lsp_status_chip(true, true, None);
@@ -40,6 +43,11 @@ fn lsp_status_chip_reflects_port_state() {
         Catalog::ServerOff
     );
     assert_eq!(lsp_status_chip(false, false, None).0, Catalog::ServerOff);
+
+    // 本版未启用：off + 如实口径（真机当前唯一会落到的一档）
+    let (icon, text) = lsp_status_chip(false, false, Some(&LspBlock::NotAvailable));
+    assert_eq!(icon, Catalog::ServerOff);
+    assert!(text.contains("本版未启用"), "文案：{text}");
 
     // 启动失败：off + 原因
     let (icon, text) = lsp_status_chip(
@@ -1512,8 +1520,17 @@ fn shared_fields_are_whitelisted() {
         // 数据对象清单过期信号（2026-11-22）：面板自己持缓存，宿主只发「脏了」的版本号。
         "data_objects_epoch",
         "detail_version",
+        // 文档命令槽（M7 B-2f 起）：宿主把「另存为 / 保存 / 关闭」等文档级命令收成一个
+        // 可插槽位，由 app 侧网关填实——工作台只转发请求，不持文档状态本体。
+        "doc_command_slot",
+        // 文档元信息检查口（M7 B-2 系列）：标题 / 未保存星号 / 只读徽标的读口，
+        // 数据源是接缝 `DocumentFace`，这里只存「谁问」（不缓存内容）。
+        "doc_meta",
         "driver_catalog",
         "editor_bridge",
+        // 编辑器网关插口（M7 F-6c / B-2 系列）：`Rc<dyn EditorGateway>` 的宿主级插座，
+        // 工作台经它读面板 / 发送信号，**不 import 任何编辑器 crate**（门禁 ②）。
+        "editor_gateway",
         "host_redraw",
         "insight_panel",
         "insight_workspace_panel",
@@ -1565,6 +1582,9 @@ fn shared_fields_are_whitelisted() {
         // 侧栏面板的弱句柄（2026-11-24）：数据对象面板据它开资产版本历史
         // （版本对话框的取数与轮询泵都在侧栏面板手里）。只转发请求，不持状态。
         "sidebar_panel",
+        // 「分析库已过期，是否发布」对话框的可见性标志（B-2 系列）：宿主级弹层开关，
+        // 面板不自持可见性（谁都能要求打开，只有 render 会建）。
+        "stale_publish_dialog",
         "tag_dialog",
         "trash_dialog",
         "version_dialog",

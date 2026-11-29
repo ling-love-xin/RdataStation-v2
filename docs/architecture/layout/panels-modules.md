@@ -86,6 +86,15 @@
 > 就置位，等任务收尾那一拍由 `mock_host::take_job_done` 重试——两边都在 workbench 内部，不跨模块。
 > M6 的 `reference_stale` 同属宿主内部资源槽位：按 `resource_id` 记 reference 快照失效集合，
 > 懒校验写入、接受成功或切项目清除，不进索引状态统计，也不跨模块。
+>
+> M7 的编辑器接缝插口也在此列（**宿主级，不跨模块**）：`editor_gateway` 是 `Rc<dyn EditorGateway>`
+> 的插座——工作台经它读面板 / 发信号 / 转发文档命令，**不 import 任何编辑器 crate**（门禁 ② 的硬约束，
+> 编辑器能力进入工作台的唯一入口）；`doc_command_slot` 是「另存为 / 保存 / 关闭」等文档级命令的可插槽位，
+> 由 `editor_gateway` 一侧填实（工作台只转请求）；`doc_meta` 是标题 / 未保存星号 / 只读徽标的读口，
+> 数据源是接缝的 `DocumentFace`，本层不缓存内容。三者都是 §5 P0「请求标记 → 端口/命令」的落地，
+> 不携带文档状态本体。
+> `stale_publish_dialog` 与上面那批对话框流转字段同型：宿主级弹层的可见性标志，面板不自持
+> （谁都能要求打开，只有 render 会建）。
 
 ## 4. 与 gpui-kit 约束的差距（审计）
 

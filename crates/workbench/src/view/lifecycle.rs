@@ -70,7 +70,7 @@ impl WorkbenchView {
             // 没有项目（欢迎页）：清掉上一次项目的别名 / 主源 / 项目根
             None => engine::persistence::analysis_sources::clear_project(),
         }
-        let mut view = Self::assemble(shared, true, cx);
+        let mut view = Self::assemble(shared, cx);
         view.install_startup_side_effects(startup_error);
         view
     }
@@ -85,17 +85,15 @@ impl WorkbenchView {
     pub fn new_for_test(project: Option<project::ui::OpenProject>, cx: &mut Context<Self>) -> Self {
         let shared = Shared::with_connections(Vec::new(), None);
         *shared.project.borrow_mut() = project;
-        // 测试装配不 spawn LSP server（真起子进程是测试副作用）：editor 侧测试用假端口直注，
-        // workbench 侧不测 LSP——这里保持「未注入 = 无语言服务」的口径即可。
-        Self::assemble(shared, false, cx)
+        // 本版没有语言服务驱动（M7 F-5 口径 ①）：真机与测试装配同一条路，不再有
+        // 「要不要起 server」的档位差别——也就没有测试副作用可躲。
+        Self::assemble(shared, cx)
     }
 
     /// 装配核心（真机与测试**共用这一份**）：端口注入 → 项目宿主 → 重绘桥。
     ///
     /// 调用方负责先建好 `Shared`（带项目会话与连接快照），以及自己那档的启动副作用。
-    /// `spawn_lsp`：真机传 `true`（**接语言服务端口为例，按需启动，这里不 spawn**），
-    /// 测试传 `false`（不接，保持「未注入 = 无语言服务」）。
-    pub(super) fn assemble(shared: Shared, spawn_lsp: bool, cx: &mut Context<Self>) -> Self {
+    pub(super) fn assemble(shared: Shared, cx: &mut Context<Self>) -> Self {
         // B11：编辑器的共享状态**提前建好**——M1 项目桥（未保存草稿拦截）与连接端口都要它，
         // 而下面 `build_host` 就会用到；它是 `Rc` 句柄（不是 gpui 实体），clone 很便宜。
         let editor_service = editor::shared::EditorShared::new();
@@ -107,19 +105,15 @@ impl WorkbenchView {
         // 已下沉 `editor::ports` 的端口实现（exec 等）只依赖这个 trait，不再碰 Shared 具体类型。
         //
         // 刀 B-2g：只剩两条 attach 还持它——结果集域（`editor_insight` 两条，用户口径
-        // 「结果集不要动」）与 LSP 端口。其余 13 条 attach 已按矩阵 §7.5 的实证退场。
+        // 「结果集不要动」）与表结构端口（#18）。其余 attach 已按矩阵 §7.5 的实证退场。
         let editor_host = Rc::new(WorkbenchEditorHost::new(shared.clone()));
         // A14 / 【2b】执行端口与环境端口：**已退**（矩阵 §7.5 #1/#2）。
         // 执行已由 app 侧 `ExecPump` 承接，端口槽的唯一读者是旧 `view/host/exec/**`；
         // 环境端口属非 SQL 模式（用户口径「非 SQL 模式不做」）。
-        // 【LSP】把语言服务端口接上（通用模式 Python 文档 → jedi-language-server）：
-        // **按需启动**（这里只建端口不 spawn，首个要服务的文档才拉起）+ 按需回收（视图 1 s 泵）。
-        // 测试装配不接（见 `new_for_test`，否则会真起子进程）。
-        let lsp = if spawn_lsp {
-            Some(crate::services::editor_lsp::attach(&editor_service))
-        } else {
-            None
-        };
+        // 【LSP】语言服务端口（#3）**已退**（M7 F-5，矩阵 §7.7）：旧 `WorkbenchLsp` 只服务
+        // Python（`.py` → jedi-language-server），其唯一调用者是自 B-1b 起不再上屏的旧
+        // `EditorHostPanel`；新 `EditorView` 没有 LSP 的补全 / hover 接缝。用户口径
+        // ①「本版如实不提供」：状态栏显示「本版未启用」，不摆启停、不起常驻子进程。
         // A12 / A9 / B1 / B13 / T1.6：会话存储、另存为路径、连接列表、通道门控、源清单
         // 五条 attach **已退**（矩阵 §7.5 #4/#5/#6/#7/#8）。会话走新栈
         // `crates/app/src/editor_ports/session.rs`，另存为走 `gateway.save_as` 与
@@ -167,7 +161,7 @@ impl WorkbenchView {
                 }
             }));
         }
-        let mut view = Self {
+        let view = Self {
             shared,
             area: None,
             sidebar: None,
@@ -206,15 +200,8 @@ impl WorkbenchView {
             source_kids_pump: None,
             document_pump: None,
             catalog_pump: None,
-            lsp,
-            lsp_reaper: None,
-            last_lsp_epoch: 0,
             dock_skin: None,
         };
-        // 【LSP】空闲回收 + 状态栏指示刷新（1 s 一拍）：关掉最后一个需要服务的面板 → 停 server
-        if view.lsp.is_some() {
-            view.lsp_reaper = view.spawn_lsp_reaper(cx);
-        }
         view
     }
 
@@ -873,7 +860,7 @@ fn open_close_confirm(
 
         dialog
             .title("关闭文档")
-            .w(px(420.0))
+            .w(px(ui::DIALOG_CLOSE_DOC_WIDTH * ui::BASE_FONT_SIZE))
             .child(crate::components::dialog_helpers::standard_dialog_body(
                 div()
                     .v_flex()

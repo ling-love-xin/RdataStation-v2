@@ -109,8 +109,12 @@ pub(super) fn sb_toggle(
 
 /// 状态栏 LSP 指示的（图标，文案）（**纯函数，可单测**）
 ///
-/// 状态优先级：**就绪 > 启动中 > 拦住（停止 / 启动失败 / 断开）> 未启动**。
+/// 状态优先级：**就绪 > 启动中 > 拦住（停止 / 启动失败 / 断开）> 未启用**。
 /// 图标用完整 Lucide 目录（组件子集里没有 `server-*` 系列）。
+///
+/// `NotAvailable` 是当前唯一会出现在真机上的那一档：本版没有语言服务驱动（M7 F-5 的口径
+/// ①「本版如实不提供」，见矩阵 §7.7）。其余四档保留，是因为状态栏这块**必须**能表达
+/// "将来接上驱动后会出现的四种状态"——判据函数一旦被删，重建时又得从零写一遍。
 pub fn lsp_status_chip(
     running: bool,
     initialized: bool,
@@ -131,26 +135,37 @@ pub fn lsp_status_chip(
                 CatalogIcon::ServerCrash,
                 format!("语言服务：已断开（{reason}）"),
             ),
+            Some(LspBlock::NotAvailable) => {
+                (CatalogIcon::ServerOff, "语言服务：本版未启用".to_string())
+            }
             None => (CatalogIcon::ServerOff, "语言服务：未启动".to_string()),
         }
     }
 }
 
-/// LSP 管理器浮层内容：状态 + 在用面板数 + 拦住原因 + 启动 / 停止
+/// 语言服务"为什么没在跑"（状态栏文案用；工作台自有类型，不依赖编辑器 crate）
 ///
-/// 从 `entity` **现读**端口状态（浮层每次重绘都重读，启动 / 停止后立刻反映）；`cx` 是
-/// `Context<PopoverState>`，只当 `App` 用（与编辑器工具栏定制面板同一约定）。
-pub(super) fn render_lsp_manager(entity: &Entity<WorkbenchView>, cx: &mut App) -> AnyElement {
-    let Some(lsp) = entity.read(cx).lsp.clone() else {
-        return div().into_any_element();
-    };
-    let running = lsp.is_running();
-    let (icon, label) = lsp_status_chip(running, lsp.is_initialized(), lsp.block().as_ref());
-    let count = lsp.active_document_count();
-    let reason = match lsp.block() {
-        Some(LspBlock::StartFailed(reason)) | Some(LspBlock::Crashed(reason)) => Some(reason),
-        _ => None,
-    };
+/// 与旧 `editor::ports::editor_lsp::LspBlock` 同形，搬到本层的原因：状态栏是工作台的 UI，
+/// 门禁 ② 不许它 import 编辑器 crate，而这块文案判据（哪个原因配哪个图标 / 前缀）是纯展示逻辑。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LspBlock {
+    /// 用户手动停止
+    Manual,
+    /// 启动失败（环境 / spawn）
+    StartFailed(String),
+    /// 运行中断开
+    Crashed(String),
+    /// 本版没有语言服务驱动（M7 F-5 口径 ①；真机当前恒落这一档）
+    NotAvailable,
+}
+
+/// LSP 管理器浮层内容：状态 + 本版口径说明（**无启停按钮**：没有驱动就没有可启停的对象）
+///
+/// 从 `entity` 现读面板数在旧实现里有意义（端口每次重绘都重读），本版没有端口，
+/// 所以只给"状态 + 为什么没有"两件事——比摆两个永远 disabled 的按钮诚实。
+pub(super) fn render_lsp_manager(cx: &mut App) -> AnyElement {
+    let block = LspBlock::NotAvailable;
+    let (icon, label) = lsp_status_chip(false, false, Some(&block));
     let muted = cx.theme().colors.muted_foreground;
 
     let mut body = div()
@@ -171,57 +186,13 @@ pub(super) fn render_lsp_manager(entity: &Entity<WorkbenchView>, cx: &mut App) -
         div()
             .text_xs()
             .text_color(muted)
-            .child(format!("在用面板：{count}")),
+            .child(tr("Python 语言服务（jedi-language-server）尚未接入本版编辑器面板。")),
     );
-    if let Some(reason) = reason {
-        body = body.child(div().text_xs().text_color(muted).child(reason));
-    }
-    // 面板为空时提醒：服务会在空闲回收时自动停（下次需要再启）
-    if count == 0 && running {
-        body = body.child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(tr("无面板使用，稍后会自动停止")),
-        );
-    }
-
-    let start_entity = entity.clone();
-    let stop_entity = entity.clone();
     body = body.child(
         div()
-            .h_flex()
-            .gap_2()
-            .child(
-                Button::new("lsp-manager-start")
-                    .small()
-                    .label(tr("启动"))
-                    .disabled(running)
-                    .on_click(move |_, _, app| {
-                        if let Some(lsp) = start_entity.read(app).lsp.clone() {
-                            lsp.start();
-                        }
-                        start_entity.update(app, |view, cx| {
-                            view.sync_lsp_epoch();
-                            cx.notify();
-                        });
-                    }),
-            )
-            .child(
-                Button::new("lsp-manager-stop")
-                    .small()
-                    .label(tr("停止"))
-                    .disabled(!running)
-                    .on_click(move |_, _, app| {
-                        if let Some(lsp) = stop_entity.read(app).lsp.clone() {
-                            lsp.stop();
-                        }
-                        stop_entity.update(app, |view, cx| {
-                            view.sync_lsp_epoch();
-                            cx.notify();
-                        });
-                    }),
-            ),
+            .text_xs()
+            .text_color(muted)
+            .child(tr("SQL 模式不使用外部语言服务：诊断由本地目录判据承担，打字期实时。")),
     );
     body.into_any_element()
 }

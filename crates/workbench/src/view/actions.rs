@@ -286,67 +286,26 @@ impl WorkbenchView {
         )
     }
 
-    // ===== LSP 管理器（状态栏入口 + 空闲回收） =====
+    // ===== LSP 管理器（状态栏入口） =====
+    //
+    // M7 F-5（口径 ①，矩阵 §7.7）：本版**没有语言服务驱动**——旧端口 `WorkbenchLsp`
+    // （Python `.py` → jedi-language-server）已于本刀退场，原因是它的唯一消费者是
+    // 不再上屏的旧编辑器面板（新 `EditorView` 没有 LSP 补全 / hover 的接缝）。
+    // 因此这里不再有"空闲回收泵"与"状态版本轮询"：没有进程可回收、没有状态会变。
+    // 状态指示仍保留一项，如实显示「本版未启用」，点开是原因说明，不摆启停按钮。
 
-    /// 【LSP】空闲回收 + 状态栏指示刷新（1 s 一拍；句柄必须被持有，drop 即停）
+    /// 【LSP】状态栏「语言服务」指示 + 管理器浮层（如实「本版未启用」，无启停）
     ///
-    /// 两件事共用一个节拍：① `reap_if_idle`——**关掉最后一个需要服务的面板 → 停 server**
-    /// （只停服务、不设拦住原因，下次需要会自动重启）；② 端口状态版本变了就 `notify`，
-    /// 让状态栏指示（图标 / 文案）跟上（启动 / 停止 / 就绪 / 崩溃）。
-    pub(super) fn spawn_lsp_reaper(&self, cx: &mut Context<Self>) -> Option<Task<()>> {
-        self.lsp.as_ref()?;
-        let weak = cx.entity().downgrade();
-        let executor = cx.background_executor().clone();
-        Some(cx.spawn(async move |_this, cx| {
-            loop {
-                executor.timer(std::time::Duration::from_millis(1000)).await;
-                let keep = weak
-                    .update(cx, |view, cx| {
-                        // 复用自持端口句柄（与 `view.lsp` 同一个 Rc；先 clone 开，
-                        // 避开 `view` 的借用与 `cx.notify` 的写冲突）
-                        let Some(lsp) = view.lsp.clone() else {
-                            return false;
-                        };
-                        lsp.reap_if_idle();
-                        let epoch = lsp.epoch();
-                        if epoch != view.last_lsp_epoch {
-                            view.last_lsp_epoch = epoch;
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    return;
-                }
-            }
-        }))
-    }
-
-    /// 【LSP】立即把状态版本对齐到端口最新值（手动启停后立刻重绘，不等 1 s 泵）
-    pub(super) fn sync_lsp_epoch(&mut self) {
-        if let Some(lsp) = self.lsp.as_ref() {
-            self.last_lsp_epoch = lsp.epoch();
-        }
-    }
-
-    /// 【LSP】状态栏「语言服务」指示 + 管理器浮层（点击弹：启动 / 停止）
-    ///
-    /// 未接端口（测试 / 未启用）→ 空元素（不摆这一项）。触发元素必须是 `Button`
-    /// （`Popover::trigger` 要求 `Selectable`，元素侧唯一实现者是 `Button`）；用 `.xsmall()`
-    /// + 自定义变体对齐状态栏本色（`primary` / `primary_foreground`），避开把 h_6 的按钮
-    /// 挤进 `text_xs` 的状态栏里把整条撑高。
+    /// 触发元素必须是 `Button`（`Popover::trigger` 要求 `Selectable`，元素侧唯一实现者是
+    /// `Button`）；用 `.xsmall()` + 自定义变体对齐状态栏本色（`primary` / `primary_foreground`），
+    /// 避开把 h_6 的按钮挤进 `text_xs` 的状态栏里把整条撑高。
     pub(super) fn lsp_status_item(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(lsp) = self.lsp.as_ref() else {
-            return div().into_any_element();
-        };
-        let (icon, label) =
-            lsp_status_chip(lsp.is_running(), lsp.is_initialized(), lsp.block().as_ref());
+        let block = LspBlock::NotAvailable;
+        let (icon, label) = lsp_status_chip(false, false, Some(&block));
         let (fg, hover) = {
             let colors = &cx.theme().colors;
             (colors.primary_foreground, colors.primary_active)
         };
-        let entity = cx.entity();
         Popover::new("status-lsp-popover")
             // 状态栏在最下：向左上展开，避开被窗口下缘截断
             .anchor(Anchor::BottomRight)
@@ -364,7 +323,7 @@ impl WorkbenchView {
                     .label(label)
                     .tooltip(tr("语言服务（LSP）")),
             )
-            .content(move |_state, _window, cx| render_lsp_manager(&entity, cx))
+            .content(|_state, _window, cx| render_lsp_manager(cx))
             .into_any_element()
     }
 
