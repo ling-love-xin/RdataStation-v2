@@ -66,6 +66,8 @@ pub struct PluginRuntimeLoop {
     /// 凭据申请设施（`host.request_credential` 的宿主实现面）。`None` = 没有 UI 通道
     /// → 插件得到可读的 `Unsupported`。
     credential_prompt: Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>>,
+    /// 通知设施（`host.notify` 的宿主实现面）。`None` = 没有通知面板。
+    notifier: Option<Arc<dyn crate::sidecar::host::HostNotifier>>,
 }
 
 impl PluginRuntimeLoop {
@@ -75,6 +77,7 @@ impl PluginRuntimeLoop {
             tick,
             secrets: None,
             credential_prompt: None,
+            notifier: None,
         }
     }
 
@@ -92,6 +95,12 @@ impl PluginRuntimeLoop {
         prompt: Arc<dyn crate::sidecar::host::HostCredentialPrompt>,
     ) -> Self {
         self.credential_prompt = Some(prompt);
+        self
+    }
+
+    /// 接线通知设施（`host.notify`）。
+    pub fn with_notifier(mut self, notifier: Arc<dyn crate::sidecar::host::HostNotifier>) -> Self {
+        self.notifier = Some(notifier);
         self
     }
 
@@ -135,6 +144,7 @@ impl PluginRuntimeLoop {
                 event,
                 self.secrets.as_ref(),
                 self.credential_prompt.as_ref(),
+                self.notifier.as_ref(),
             )
             .await;
         }
@@ -165,6 +175,7 @@ async fn dispatch_event(
     event: SupervisorEvent,
     secrets: Option<&Arc<dyn SecretStore>>,
     credential_prompt: Option<&Arc<dyn crate::sidecar::host::HostCredentialPrompt>>,
+    notifier: Option<&Arc<dyn crate::sidecar::host::HostNotifier>>,
 ) {
     match event {
         SupervisorEvent::InboundRequest {
@@ -190,12 +201,14 @@ async fn dispatch_event(
             let prompt = manager
                 .credential_prompt()
                 .or_else(|| credential_prompt.cloned());
+            let notifier = manager.notifier().or_else(|| notifier.cloned());
             // SSH 两方法要驱动 async 引擎建隧道：挪到 blocking 池，避免在
             // runtime worker 上 block_on（那会 panic）。其它方法保持原地同步。
             let outcome = if is_tunnel_method(&method) {
                 let tunnel = manager.ssh_tunnel();
                 let secrets = secrets.map(Arc::clone);
                 let prompt = prompt.clone();
+                let notifier = notifier.clone();
                 let plugin_id = plugin_id.clone();
                 let allowed = allowed.clone();
                 let method = method.clone();
@@ -209,6 +222,9 @@ async fn dispatch_event(
                     }
                     if let Some(prompt) = prompt {
                         provider = provider.with_credential_prompt(prompt);
+                    }
+                    if let Some(notifier) = notifier {
+                        provider = provider.with_notifier(notifier);
                     }
                     HostApiHandler::new(provider, allowed).handle(&method, params)
                 })
@@ -225,6 +241,9 @@ async fn dispatch_event(
                 }
                 if let Some(prompt) = prompt {
                     provider = provider.with_credential_prompt(prompt);
+                }
+                if let Some(notifier) = notifier {
+                    provider = provider.with_notifier(notifier);
                 }
                 HostApiHandler::new(provider, allowed).handle(&method, params)
             };
@@ -323,6 +342,26 @@ mod tests {
             &manager.credential_prompt().unwrap(),
             &from_manager
         ));
+
+        // 通知设施两条来源同构
+        #[derive(Debug)]
+        struct SilentNotify;
+        impl crate::sidecar::host::HostNotifier for SilentNotify {
+            fn notify(
+                &self,
+                _params: &crate::sidecar::host::NotifyParams,
+            ) -> Result<crate::sidecar::host::NotifyResult, crate::sidecar::host::HostApiError>
+            {
+                Ok(crate::sidecar::host::NotifyResult::default())
+            }
+        }
+        assert!(manager.notifier().is_none());
+        let notifier: Arc<dyn crate::sidecar::host::HostNotifier> = Arc::new(SilentNotify);
+        let loop_ = PluginRuntimeLoop::new(Arc::clone(&manager), Duration::from_millis(1))
+            .with_notifier(Arc::clone(&notifier));
+        assert!(Arc::ptr_eq(&loop_.notifier.clone().unwrap(), &notifier));
+        manager.set_notifier(Arc::clone(&notifier));
+        assert!(Arc::ptr_eq(&manager.notifier().unwrap(), &notifier));
     }
 
     /// 反向请求端到端（duplex 对端）：插件发 host.log → 循环分发 → 对端收到

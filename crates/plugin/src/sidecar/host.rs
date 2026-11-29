@@ -383,6 +383,16 @@ pub struct SshCloseTunnelParams {
     pub session_ref: String,
 }
 
+/// 宿主侧的**通知设施**（`host.notify` 的实现面）。
+///
+/// 通知是 UI 面的事：渲染在哪、多久消失、按钮点击怎么回传，都只有装配方知道。
+/// 这里只定义协议面，provider 负责权限 / 参数解析与审计（**不记 body**：正文可能
+/// 含查询文本或数据片段）。
+pub trait HostNotifier: Send + Sync {
+    /// 弹一条通知；返回用户点了哪个 action（没点 / 超时关闭 = `None`）。
+    fn notify(&self, params: &NotifyParams) -> Result<NotifyResult, HostApiError>;
+}
+
 /// 宿主侧的**凭据申请设施**（`host.request_credential` 的实现面）。
 ///
 /// 与 [`HostSshTunnel`] 同一种注入思路：`request_credential` 需要「问用户一句、把值写进

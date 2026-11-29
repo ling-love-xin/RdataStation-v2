@@ -9,12 +9,10 @@
 //!   每个 key 独立文件 + 临时文件 rename = 原子写，插件内多实例并发不串值。
 //! - `log`：走 `tracing`（`module` 与 `fields` 原样带上）。
 //!
-//! 保持 `Unsupported` 的能力（`HostApiProvider` trait 默认已是）：
-//! `notify`（通知按钮要 UI 回调）。
-//!
-//! `host.request_credential` **可按设施接线**（C2c）：宿主注入一个
-//! [`HostCredentialPrompt`]（问用户 + 落保险箱 + 算引用归装配方），provider 只做
-//! 「有没有设施」的诚实判断与一条审计记录（插件 id / kind / 是否要求记住，**不含值**）。
+//! 已经接线的能力：`storage.get/set`（落盘，按插件隔离）、`log`、
+//! `secret.resolve`（引用制凭据，`SecretStore`）、`ssh.open/close_tunnel`（`HostSshTunnel`）、
+//! `request_credential`（`HostCredentialPrompt`）、`notify`（`HostNotifier`）。
+//! 全部按**设施注入**：没注入就如实 `Unsupported`（不是超时，也不是假成功）。
 //!
 //! `host.ssh.open_tunnel` / `close_tunnel` **可接线**（S5）：宿主注入一个
 //! [`HostSshTunnel`] 设施（生产由 engine 侧实现，见 `TunnelHost`），provider 只做
@@ -34,11 +32,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::sidecar::host::{
-    HostApiError, HostApiProvider, HostCredentialPrompt, HostSshTunnel, LogLevel, LogParams,
-    RequestCredentialParams, RequestCredentialResult, ResolveSecretParams, ResolveSecretResult,
-    SshCloseTunnelParams, SshOpenTunnelParams, SshOpenTunnelResult, StorageGetParams,
-    StorageGetResult, StorageSetParams, HOST_REQUEST_CREDENTIAL, HOST_SECRET_RESOLVE,
-    HOST_SSH_CLOSE_TUNNEL, HOST_SSH_OPEN_TUNNEL,
+    HostApiError, HostApiProvider, HostCredentialPrompt, HostNotifier, HostSshTunnel, LogLevel,
+    LogParams, NotifyParams, NotifyResult, RequestCredentialParams, RequestCredentialResult,
+    ResolveSecretParams, ResolveSecretResult, SshCloseTunnelParams, SshOpenTunnelParams,
+    SshOpenTunnelResult, StorageGetParams, StorageGetResult, StorageSetParams,
+    HOST_NOTIFY, HOST_REQUEST_CREDENTIAL, HOST_SECRET_RESOLVE, HOST_SSH_CLOSE_TUNNEL,
+    HOST_SSH_OPEN_TUNNEL,
 };
 use crate::sidecar::secret_store::{SecretStore, SecretStoreError};
 
@@ -52,6 +51,8 @@ pub struct DefaultHostProvider {
     ssh_tunnel: Option<Arc<dyn HostSshTunnel>>,
     /// 凭据申请设施。`None` = 没有 UI 通道 → `request_credential` 如实 `Unsupported`。
     credential_prompt: Option<Arc<dyn HostCredentialPrompt>>,
+    /// 通知设施。`None` = 没有通知面板 → `notify` 如实 `Unsupported`。
+    notifier: Option<Arc<dyn HostNotifier>>,
 }
 
 /// 手写而非 derive：两个注入设施是 `dyn` trait 对象，不实现 `Debug`；
@@ -63,6 +64,7 @@ impl std::fmt::Debug for DefaultHostProvider {
             .field("has_secrets", &self.secrets.is_some())
             .field("has_ssh_tunnel", &self.ssh_tunnel.is_some())
             .field("has_credential_prompt", &self.credential_prompt.is_some())
+            .field("has_notifier", &self.notifier.is_some())
             .finish()
     }
 }
@@ -77,6 +79,7 @@ impl DefaultHostProvider {
             secrets: None,
             ssh_tunnel: None,
             credential_prompt: None,
+            notifier: None,
         }
     }
 
@@ -84,6 +87,13 @@ impl DefaultHostProvider {
     /// 未注入时保持 `Unsupported`。
     pub fn with_credential_prompt(mut self, prompt: Arc<dyn HostCredentialPrompt>) -> Self {
         self.credential_prompt = Some(prompt);
+        self
+    }
+
+    /// 注入通知设施（`host.notify`）。装配方接上通知面板后调用；未注入保持
+    /// `Unsupported`。
+    pub fn with_notifier(mut self, notifier: Arc<dyn HostNotifier>) -> Self {
+        self.notifier = Some(notifier);
         self
     }
 
@@ -138,6 +148,27 @@ impl HostApiProvider for DefaultHostProvider {
             save_as = params.save_as.as_deref().unwrap_or(""),
             remembered = result.remembered,
             "插件申请凭据引用（host.request_credential）"
+        );
+        Ok(result)
+    }
+
+    /// 让插件**弹一条通知**：渲染与点击回传归设施；这里只做「没设施就如实
+    /// Unsupported」+ 一条审计（插件 / 级别 / 标题 / 按钮数，**不记正文**）。
+    fn notify(&mut self, params: &NotifyParams) -> Result<NotifyResult, HostApiError> {
+        let Some(notifier) = self.notifier.as_ref() else {
+            return Err(HostApiError::Unsupported {
+                method: HOST_NOTIFY.to_string(),
+            });
+        };
+        let result = notifier.notify(params)?;
+        tracing::info!(
+            target: "plugin_notify",
+            plugin = %self.plugin_id,
+            level = ?params.level,
+            title = %params.title,
+            actions = params.actions.len(),
+            clicked = result.clicked.as_deref().unwrap_or(""),
+            "插件弹通知（host.notify）"
         );
         Ok(result)
     }
@@ -472,6 +503,7 @@ mod tests {
             secrets: None,
             ssh_tunnel: None,
             credential_prompt: None,
+            notifier: None,
         };
         provider
             .storage_set(&StorageSetParams {
@@ -574,6 +606,78 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, HostApiError::Rejected { .. }), "{err:?}");
+    }
+
+    // ---- host.notify ----
+
+    fn notify_params() -> NotifyParams {
+        NotifyParams {
+            level: crate::sidecar::host::NotifyLevel::Warning,
+            title: "驱动返回了 3 行错误".into(),
+            body: "SELECT … 的口令字段被抹掉了".into(),
+            duration_ms: None,
+            actions: vec![crate::sidecar::host::NotifyAction {
+                id: "open-log".into(),
+                label: "查看日志".into(),
+                primary: true,
+            }],
+        }
+    }
+
+    /// 没有通知面板时如实 Unsupported（不假装用户看到了）。
+    #[test]
+    fn notify_without_facility_is_unsupported() {
+        let mut p = DefaultHostProvider::new("com.example.ext");
+        let err = p.notify(&notify_params()).unwrap_err();
+        assert_eq!(
+            err,
+            HostApiError::Unsupported {
+                method: "host.notify".into()
+            }
+        );
+    }
+
+    /// 注入后：请求原样下传、点击结果原样上抛（`None` 也要能表达「没人点」）。
+    #[test]
+    fn notify_with_facility_delegates_and_passes_clicked_through() {
+        #[derive(Debug, Default)]
+        struct Mock {
+            seen: std::sync::Mutex<Vec<String>>,
+        }
+        impl HostNotifier for Mock {
+            fn notify(&self, params: &NotifyParams) -> Result<NotifyResult, HostApiError> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{:?}|{}|{}", params.level, params.title, params.actions.len()));
+                Ok(NotifyResult {
+                    clicked: Some("open-log".into()),
+                })
+            }
+        }
+
+        let mock = Arc::new(Mock::default());
+        let mut p = DefaultHostProvider::new("com.example.ext")
+            .with_notifier(Arc::clone(&mock) as Arc<dyn HostNotifier>);
+
+        let got = p.notify(&notify_params()).unwrap();
+        assert_eq!(got.clicked.as_deref(), Some("open-log"));
+        assert_eq!(
+            mock.seen.lock().unwrap().as_slice(),
+            ["Warning|驱动返回了 3 行错误|1"]
+        );
+
+        // 用户没点 / 超时关闭：`clicked: None` 必须原样回来（不能被当成失败）
+        #[derive(Debug)]
+        struct Silent;
+        impl HostNotifier for Silent {
+            fn notify(&self, _params: &NotifyParams) -> Result<NotifyResult, HostApiError> {
+                Ok(NotifyResult::default())
+            }
+        }
+        let mut p = DefaultHostProvider::new("com.example.ext")
+            .with_notifier(Arc::new(Silent) as Arc<dyn HostNotifier>);
+        assert_eq!(p.notify(&notify_params()).unwrap().clicked, None);
     }
 
     // ---- host.request_credential（C2c） ----

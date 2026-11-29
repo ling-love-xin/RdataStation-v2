@@ -362,6 +362,8 @@ pub struct PluginManager {
     ///
     /// `None` = 上层还没接 UI 通道 → 插件得到**可读的** `Unsupported`。
     credential_prompt: RwLock<Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>>>,
+    /// 反向 Host API 的通知设施：`host.notify` 的实现面。`None` = 没有通知面板。
+    notifier: RwLock<Option<Arc<dyn crate::sidecar::host::HostNotifier>>>,
 }
 
 impl Default for PluginManager {
@@ -546,6 +548,7 @@ impl PluginManager {
             dependents: RwLock::new(None),
             ssh_tunnel: RwLock::new(None),
             credential_prompt: RwLock::new(None),
+            notifier: RwLock::new(None),
         }
     }
 
@@ -594,6 +597,18 @@ impl PluginManager {
         &self,
     ) -> Option<Arc<dyn crate::sidecar::host::HostCredentialPrompt>> {
         self.credential_prompt.read().ok().and_then(|slot| slot.clone())
+    }
+
+    /// 装配通知设施（`host.notify`）。未装配 = 插件得到可读的 `Unsupported`。
+    pub fn set_notifier(&self, notifier: Arc<dyn crate::sidecar::host::HostNotifier>) {
+        if let Ok(mut slot) = self.notifier.write() {
+            *slot = Some(notifier);
+        }
+    }
+
+    /// 当前通知设施（未装配 = `None`）。
+    pub fn notifier(&self) -> Option<Arc<dyn crate::sidecar::host::HostNotifier>> {
+        self.notifier.read().ok().and_then(|slot| slot.clone())
     }
 
     /// 添加插件发现目录
@@ -2460,6 +2475,19 @@ pub fn credential_prompt() -> Option<Arc<dyn crate::sidecar::host::HostCredentia
     CREDENTIAL_PROMPT.get().cloned()
 }
 
+/// 全局通知设施：与 [`CREDENTIAL_PROMPT`] 同口径，装配方在 init 前注入。
+pub static NOTIFIER: OnceLock<Arc<dyn crate::sidecar::host::HostNotifier>> = OnceLock::new();
+
+/// 注入通知设施（重复注入忽略：第一次生效）。
+pub fn set_notifier(notifier: Arc<dyn crate::sidecar::host::HostNotifier>) {
+    let _ = NOTIFIER.set(notifier);
+}
+
+/// 取已注入的通知设施（未注入 = `None`）。
+pub fn notifier() -> Option<Arc<dyn crate::sidecar::host::HostNotifier>> {
+    NOTIFIER.get().cloned()
+}
+
 /// sidecar stderr 日志路径（与 [`crate::sidecar::process::SpawnSpec`] 同一口径）。
 ///
 /// 管理页「查看 sidecar 日志」用它；日志可能还没产生（驱动从未启动过），调用方先判存在。
@@ -2508,6 +2536,9 @@ pub async fn init_plugin_manager(install_dir: PathBuf) -> Result<(), CoreError> 
     // `Unsupported`，不凭空造一个"看起来能问用户"的设施
     if let Some(prompt) = credential_prompt() {
         manager.set_credential_prompt(prompt);
+    }
+    if let Some(notifier) = notifier() {
+        manager.set_notifier(notifier);
     }
     manager.init().await?;
 
@@ -2565,6 +2596,7 @@ mod tests {
         m.set_credential_prompt(Arc::clone(&injected));
         let read_back = m.credential_prompt().expect("注入后应能取回");
         assert!(Arc::ptr_eq(&read_back, &injected));
+        assert!(m.notifier().is_none(), "通知设施同样默认不应凭空造");
     }
 
     /// 一次性临时目录（Drop 清掉，不留过程产物）
