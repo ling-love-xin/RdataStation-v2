@@ -66,9 +66,11 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 | **A4** | 池与并发决策：`pool_size` **要么接线要么从 UI 移除**；`StandardPool` 死码二选一（接线或删除） | `registry/config.rs:47`、`connection_service/runtime.rs:729`、`standard_pool.rs` | 高级页无"配了无效"项；`pool_status()` 反映真实连接数 | M |
 | **A5** | 两处事后截断改前置：`MAX_QUERY_ROWS`（`sql_service.rs:50/817`）与环境策略 `max_rows` 交给 `FetchPlan.first_page` | `sql_service.rs`、`policy_guard.rs` | 10 万行表只取 500 时，服务端扫描量下降（对比执行计划）；内存曲线不出现全量峰值 | M（依赖 B3） |
 | **A6** | 缓存键补 `schema` + 参数摘要 + 事务标识；写后 `clear_by_connection`；否则先关 `query()` 的 `use_cache` | `engine/src/cache/query_cache.rs:26/99-104`、`sql_service.rs:952` | 同 SQL 跨 schema 不串结果；DML 后立刻查不到旧缓存 | S |
-| **A7** | 族回退可见：`resolve_family` 结果透到 UI | `driver/src/router.rs:40-51`、结果/状态栏 | 插件停用时状态栏显示"由 X 替代 Y" | S |
+| **A7** | 族回退可见：`resolve_family` 结果透到 UI —— **已落 `a2d6abc1`，落点是连接属性面板**：`ConnectionInfo.driver_id`（意图）与 `actual_driver_id`（运行时事实）分排两行，回退时加「驱动回退 · 由 X 替代 Y」 | `driver/src/router.rs:40-51`、`database/src/property_panel.rs`（`driver_truth_rows` / `insert_driver_truth`） | 插件停用时属性面板显示"由 X 替代 Y"（状态栏徽标仍未接，见本节末注） | S |
 
 **A1 的风险写清楚**：独占后，PG 的"全库一条连接"会从"看不见"变成"看得见"（用户会觉得变慢）。所以 A1 的验收必须同时含一条"连接占用提示"，否则这是把隐性问题变成显性抱怨。
+
+**A7 的落点为什么不是状态栏**：状态栏只持有编辑器会话的显示标签，没有连接 id → 连接信息；而属性面板的加载链路本来就带着 `conn_id`，`load_properties` 里已经取过一次 `ConnectionInfo`（同一次 await，零额外 RPC）。真值行放在 provider 分派之后统一插，四个连接 provider 与 fallback 共用一处，不改 provider 契约。语义是"宁缺不谎报"：`actual_driver_id` 为空（没建过连）就一行都不出——不拿用户配置冒充运行时事实；配置 == 实际也不加行，避免与已有「驱动」行重复。状态栏若要显示，复用 `driver_truth_rows` 即可，前提是先给状态栏补连接 id 的绑定。
 
 ## 5. 主线 B · 取数
 
@@ -234,7 +236,7 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | A3（3 刀） | 真取消：PG `cancel_query`、MySQL 另开连接 `KILL QUERY`、SQLite/DuckDB `InterruptHandle` | `pg_cancel_real` 1 / `mysql_cancel_real` 1 / `local_driver_cancel` 2 |
 | A4（2 刀） | `pool_status()` 不再说谎（PG `try_lock`、MySQL pool metrics）；删死配置 `pool_size` | `pool_status_truth` 2 |
 | A6 | 缓存键含 schema、写后失效、事务内不读缓存；顺带修 A1 遗留的 `ping()` 死锁 | `rds-engine --lib` 359 |
-| A7 | 族回退显式化：`normalize_family()` 别名表 + `DriverResolution{requested, resolved}` | `driver_fallback` 落审计 |
+| A7 `a2d6abc1` | 族回退透到 UI：`driver_truth_rows(configured, actual)`（actual 未知 / 意图已兑现 → 空；回退 → 「实际驱动」+「驱动回退 · 由 {actual} 替代 {configured}」）+ `insert_driver_truth` 插在「驱动」行后；`load_properties` 摘出两个 id，provider 与 fallback 共用一处 | `rds-database --lib` 323（+5） |
 | B1 | `fetch.rs`：`LimitImpl`/`CancelMode`/`Transport`/`Control`/`FetchCaps`/`FetchLimits`/`FetchOp`/`Applied`/`PageSink`；能力表按 `driver_id` 静态索引 | `rds-driver --lib` 112 |
 | B2 | `Database::execute_paged` 默认实现（一次取完、恰好推一页） | `execute_paged_default_tests` 4 |
 | B4（6 刀） | 原语保真：SQLite 形状判类型、时间/BLOB 口径归一、`i128` 统计、DuckDB 两遍转换、MySQL DECIMAL/UBIGINT/BINARY、PG `timetz`/`money`/`bit` | `sqlite_mixed_column_fidelity` 4 / `value_fidelity` 8 / `type_fidelity_matrix` 5 / `type_fidelity_remote` 8 |
