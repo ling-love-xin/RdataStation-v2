@@ -1006,6 +1006,42 @@ impl Database for DuckDbDatabase {
             .collect())
     }
 
+    /// 表的汇总事实：行数估计 + 索引个数（一次查 `duckdb_tables()`）。
+    ///
+    /// 探针实测（本地文件库、2 行 1 索引）：
+    /// `estimated_size = 2`、`index_count = 1`、`column_count = 2`。`estimated_size`
+    /// 是 DuckDB 维护的**行数估计**（memory/parquet 上通常精确，压缩列存上是估计），
+    /// 所以只当估计用。`database_name` 必须一起过滤：attached database 里同名
+    /// schema.table 会串；查不到（catalog 对不上）回 `None`，不编 0。
+    async fn table_facts(
+        &self,
+        catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let schema_name = schema.unwrap_or("main");
+        let result = self
+            .query_with_params(
+                "SELECT estimated_size, index_count FROM duckdb_tables() \
+                  WHERE database_name = ? AND schema_name = ? AND table_name = ?",
+                vec![
+                    Value::Text(catalog.to_string()),
+                    Value::Text(schema_name.to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        Ok(Some(crate::TableFacts {
+            index_count: row[1].parse::<u32>().ok(),
+            row_count: row[0].parse::<u64>().ok(),
+        }))
+    }
+
     async fn list_indexes(
         &self,
         _catalog: &str,
@@ -1604,6 +1640,36 @@ mod tests {
     /// DuckDB 的 schema 是**真实层级**：此前按「单库 main」压平
     /// （`has_schema_level = false`），且表 / 列 / 索引 / 约束四处都硬编码
     /// `main` → `CREATE SCHEMA s1` 里的对象在导航、属性面板里都不可见。
+    /// 属性面板要的「行数估计 + 索引个数」此前恒空（`table_facts` 未覆写）。
+    /// 探针核实 `duckdb_tables()` 带 `estimated_size` / `index_count`，一条 SQL 即可；
+    /// 这里同时钉住「非 main schema 也要按 schema 命中」与「查不到回 None」。
+    #[tokio::test]
+    async fn table_facts_reads_the_duck_catalog() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_facts_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("facts.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        db.query("CREATE SCHEMA s1").await?;
+        db.query("CREATE TABLE s1.t(a INT, b INT)").await?;
+        db.query("CREATE INDEX i_a ON s1.t(a)").await?;
+        db.query("INSERT INTO s1.t VALUES (1,2),(3,4)").await?;
+
+        let facts = db
+            .table_facts("facts", Some("s1"), "t")
+            .await?
+            .expect("存在的表必须给出事实");
+        assert_eq!(facts.row_count, Some(2), "两行；estimated_size 即行数估计");
+        assert_eq!(facts.index_count, Some(1), "一个二级索引");
+
+        assert!(
+            db.table_facts("facts", Some("s1"), "nope").await?.is_none(),
+            "查不到的表不能编一个 0 出来"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn schema_layer_is_real_and_introspection_is_schema_aware() -> Result<(), CoreError> {
         let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
