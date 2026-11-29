@@ -26,6 +26,7 @@ pub mod kernel;
 pub mod meta;
 pub mod metadata;
 pub mod project;
+pub mod session;
 pub mod sql;
 
 pub use connections::WorkbenchConnections;
@@ -37,6 +38,7 @@ pub use kernel::WorkbenchKernels;
 pub use meta::WorkbenchMeta;
 pub use metadata::WorkbenchMetadata;
 pub use project::WorkbenchProject;
+pub use session::WorkbenchSessions;
 pub use sql::WorkbenchSqlGateway;
 
 use std::sync::Arc;
