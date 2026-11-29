@@ -413,7 +413,7 @@ pub fn do_close(host: &ProjectUiHost, cx: &mut App) {
         ui.dialog_error = None;
         ui.notice = None;
     }
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
     // #21：关闭项目后清掉该项目的 P_/GP_ 连接（残留行点“连接/编辑”会因
     // `project_root=None` 必失败）；宿主在此按无项目作用域刷新连接列表。
     (host.on_closed)(cx);
@@ -471,7 +471,7 @@ pub fn save_project_info(
         Err(e) => notify_error(host, window, cx, e),
     }
     // 名册改名 / 描述变更后刷新列表与卡片，并更新设置面板快照（概览要显示新描述）。
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
     load_settings_snapshot_async(host, cx);
 }
 

@@ -485,7 +485,7 @@ pub fn render_current_settings(
                             .secondary()
                             .label(tr("刷新列表与结构树"))
                             .on_click(move |_, _, app| {
-                                refresh_picker(&host_reload, app);
+                                refresh_picker_async(&host_reload, app);
                                 load_settings_snapshot_async(&host_reload, app);
                             }),
                     ),

@@ -101,7 +101,7 @@ graph LR
 | `ui/host.rs` | `write_blocked`（按**目标项目**判定的只读守卫）/ `read_only_blocked`（目标=当前项目）/ `notify_success` / `notify_error` / `current_summary` |
 | `ui/actions.rs` | 打开 / **切换（`request_switch` / `switch_now`）** / 关闭 / 创建 / 重定位 / 删除 / 移出 / 归档 / 项目信息 / 默认连接 + 选择器加载与筛选；**动作投递** `dispatch_home` + `act_create_project` / `act_open_folder` / `act_sample` / `act_switch` / `act_close` / `act_open_hub`（有宿主投递口就交出去、否则就地执行） |
 | `ui/dialogs.rs` | 语义对话框与行内校验提示（`location_hint` / `folder_hint` / `target_preview` / `memo_hint` / footer） |
-| `ui/picker.rs` | 选择器渲染、卡片（含「当前」标记）、卡片菜单（只读置灰由 `item_write_locked` 按卡片判定）、标题栏项目菜单（入口全部走 `act_*`） |
+| `ui/picker.rs` | 选择器渲染、卡片（含「当前」标记）、卡片菜单（只读置灰由 `item_write_locked` 按卡片判定）、标题栏项目菜单（入口全部走 `act_*`）；名册刷新 `refresh_picker`（同步，测试 / 启动期）/ `refresh_picker_async`（UI 事件路径） |
 | `ui/settings.rs` | `SettingsSnapshot` / `load_settings_snapshot`（同步，仅测试与已在后台线程的位置）/ `load_settings_snapshot_async`（UI 事件路径）/ `render_current_settings`（全局设置「项目」页的第二块；有会话才返回元素，含版本台账删除） |
 | `ui/tests.rs` | 68 项测试（`use super::{...}` 照旧） |
 
@@ -136,7 +136,17 @@ graph LR
 
 窗口先照常渲染（快照未取到的位置本来就渲染成「—」，不是「没有」），数据到了再重绘一次。回归：`settings_snapshot_applies_from_background`（点击回调返回时 `loaded == false`，流程泵完才落状态）、`settings_snapshot_drops_result_for_stale_root`（等待期间换根 → 结果丢弃）。
 
-**尚未覆盖**：`refresh_picker`（`list_recent` / `list_all` + 同样的逐项目锁探测）仍是同步的，选择器 Tab 切换、归档 / 删除后刷新、「刷新列表」按钮的第二段仍会在 UI 线程上等这份名册——同类问题，尚未改。
+#### 名册刷新的线程约定（2026-11-29）
+
+同一类问题的第二处：`refresh_picker` 走 `load_picker`，同样是同步 `list_recent(12)` / `list_all` / `list_removed` + 逐项目 `is_dir()` 与锁 `probe`。调用点都在点击上：切 Tab（`set_tab`）、改排序（`set_sort`）、固定 / 移出 / 恢复 / 移出失效项（`toggle_pin` / `soft_remove` / `restore` / `forget`）、重新定位（`submit_relocate`）、删除（`confirm_delete`）、关闭项目（`do_close`）、改名保存（`save_project_info`）、设置页「刷新列表与结构树」、标题栏「最近使用」、`WorkbenchView::refresh_project_picker`。
+
+| 函数 | 线程 | 做什么 |
+| --- | --- | --- |
+| `compute_picker_items(tab)` | **后台** | 只按 Tab 取名册（`list_recent(12)` / `list_all` / `list_removed`） |
+| `write_picker(host, tab, result) -> bool` | 主线程 | Tab 与当前不一致就丢弃（返回 `false`，不重绘）；一致则按**当前** `picker.sort` 排序后写入 `items` / `error`，`loaded = true` |
+| `refresh_picker_async(host, cx)` | 主线程入口 | 捕获当前 Tab → `cx.spawn` → `background_executor().spawn(compute)` → 回投 `write_picker` → `notify` |
+
+排序放在**写入时**算（不是取数时）：等待期间用户改了排序，回来的那份照样按新序。同步版 `refresh_picker` / `load_picker` 保留给测试与启动期预载（`install_startup_side_effects` 没有 `cx`，构造期仍同步读一次名册）。回归：`picker_refresh_applies_from_background`（点击回调返回时 `loaded == false`）、`picker_write_drops_result_after_tab_change`（Tab 切走后结果作废、不标已加载）、`sort_persists_through_host_callback`（改为泵到回投后再断言重绘）。
 
 ### 启动路径的可见状态（2026-11-27）
 

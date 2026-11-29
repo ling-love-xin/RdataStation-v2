@@ -595,7 +595,7 @@ pub fn toggle_pin(host: &ProjectUiHost, item: &ProjectSummary, cx: &mut App) {
     if let Err(e) = project_service::set_pinned(&item.id, !item.is_pinned) {
         host.state.borrow_mut().picker.error = Some(e);
     }
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
 }
 
 /// 软删（移出名册）。
@@ -606,7 +606,7 @@ pub fn soft_remove(host: &ProjectUiHost, item: &ProjectSummary, cx: &mut App) {
     if let Err(e) = project_service::soft_remove(&item.id) {
         host.state.borrow_mut().picker.error = Some(e);
     }
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
 }
 
 /// 恢复已移除项目。
@@ -617,7 +617,7 @@ pub fn restore(host: &ProjectUiHost, item: &ProjectSummary, cx: &mut App) {
     if let Err(e) = project_service::restore(&item.id) {
         host.state.borrow_mut().picker.error = Some(e);
     }
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
 }
 
 /// 失效路径项目：移出名册（不动磁盘）。
@@ -628,7 +628,7 @@ pub fn forget(host: &ProjectUiHost, item: &ProjectSummary, cx: &mut App) {
     if let Err(e) = project_service::forget(&item.id) {
         host.state.borrow_mut().picker.error = Some(e);
     }
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
 }
 
 /// 打开「重新定位」对话框。
@@ -712,7 +712,7 @@ pub fn submit_relocate(
     }
     match project_service::relocate(id, &new_root) {
         Ok(()) => {
-            refresh_picker(host, cx);
+            refresh_picker_async(host, cx);
             true
         }
         Err(e) => {
@@ -830,7 +830,7 @@ pub fn confirm_delete(
     }
     match project_service::delete_disk(id, root) {
         Ok(()) => {
-            refresh_picker(host, cx);
+            refresh_picker_async(host, cx);
             true
         }
         Err(e) => {

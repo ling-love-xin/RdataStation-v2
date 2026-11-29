@@ -209,4 +209,18 @@
 
 验证：`cargo check -p rds-project -p rds-workbench -j 2` 零告警；`cargo test -p rds-project --lib -- --test-threads=1` = 68 passed / 0 failed。
 
-**未覆盖（同类问题，留待下一刀）**：`refresh_picker` / `load_picker`（`list_recent` / `list_all` + 同样的逐项目锁探测）仍是同步的——选择器 Tab 切换、归档 / 删除 / 移出后刷新、「刷新列表与结构树」按钮的前半段仍会在 UI 线程上等名册。
+## 2026-11-29 名册刷新同样改后台（同一类阻塞，第二处）
+
+`refresh_picker` → `load_picker` 也是同步 `list_recent(12)` / `list_all` / `list_removed` + 逐项目 `is_dir()` 与锁 `probe`，而它的调用点全在点击上（切 Tab、改排序、固定 / 移出 / 恢复 / 移出失效项、重新定位、删除确认、关闭项目、改名保存、设置页「刷新列表与结构树」、标题栏「最近使用」、`WorkbenchView::refresh_project_picker`）。
+
+| 改动 | 位置 | 接线 |
+| --- | --- | --- |
+| `compute_picker_items(tab)` | `crates/project/src/ui/picker.rs` | 纯 I/O，后台取；只按 Tab 选 `list_recent(12)` / `list_all` / `list_removed` |
+| `write_picker(host, tab, result) -> bool` | 同上 | 主线程写入；**Tab 与当前不一致就丢弃**（返回 `false`，不通知）；一致则按**写入时**的 `picker.sort` 排序，再写 `items` / `error` / `loaded` |
+| `refresh_picker_async(host, cx)` | 同上 | 捕获当前 Tab → `cx.spawn` → `background_executor().spawn(compute_picker_items)` → 回投 `write_picker` → `notify` |
+| `refresh_picker` / `load_picker`（保留） | 同上 | 同步版；只给测试与启动期预载（`install_startup_side_effects` 没有 `cx`，构造期仍同步读一次） |
+| 调用点切异步 | `ui/picker.rs::{set_tab,set_sort}`、`ui/dialogs.rs::{toggle_pin,soft_remove,restore,forget,submit_relocate,confirm_delete}`、`ui/actions.rs::{do_close,save_project_info}`、`ui/settings.rs` 刷新按钮、`workbench/src/panels/project_picker.rs`「最近使用」、`workbench/src/view/lifecycle.rs::refresh_project_picker` | 全部 `refresh_picker` → `refresh_picker_async` |
+
+回归：`picker_refresh_applies_from_background`、`picker_write_drops_result_after_tab_change`；`sort_persists_through_host_callback` 改为泵到回投后再断言重绘。
+
+验证：`cargo check -p rds-project -p rds-workbench -j 2` 零告警；`cargo test -p rds-project --lib -- --test-threads=1` = 70 passed / 0 failed；`cargo test -p rds-workbench --lib -- --test-threads=1` = 236 passed / 0 failed。

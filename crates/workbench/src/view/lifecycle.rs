@@ -827,7 +827,8 @@ impl WorkbenchView {
 
     /// 刷新项目选择器（项目菜单「切换项目」等外部触发）。
     pub fn refresh_project_picker(&mut self, cx: &mut Context<Self>) {
-        project::ui::refresh_picker(self.project_host(), cx);
+        // 异步版：名册查询 + 逐项目锁探测不再压在调用方（可能是点击）上。
+        project::ui::refresh_picker_async(self.project_host(), cx);
     }
 }
 
