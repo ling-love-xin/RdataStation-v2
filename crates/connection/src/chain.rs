@@ -336,6 +336,8 @@ pub enum TunnelAuditEvent {
         socks: bool,
         has_auth: bool,
     },
+    /// 代理隧道的 accept 循环退出（守卫 drop / 关闭信号）：本地端口已释放。
+    ProxyTunnelClosed { port: u16 },
     /// 空闲回收摘掉池条目（已有连接不受影响）。
     Reaped { forwards: usize, sessions: usize },
 }
@@ -350,6 +352,7 @@ impl TunnelAuditEvent {
             Self::ForwardReused { .. } => "forward.reused",
             Self::ForwardReleased { .. } => "forward.released",
             Self::ProxyTunnelCreated { .. } => "proxy.created",
+            Self::ProxyTunnelClosed { .. } => "proxy.closed",
             Self::Reaped { .. } => "pool.reaped",
         }
     }
@@ -400,6 +403,7 @@ impl TunnelAuditEvent {
                 "proxy={proxy} target={target} port={port} socks={socks} auth={}",
                 if *has_auth { "yes" } else { "no" }
             ),
+            Self::ProxyTunnelClosed { port } => format!("port={port}"),
             Self::Reaped { forwards, sessions } => {
                 format!("forwards={forwards} sessions={sessions}")
             }
@@ -1225,6 +1229,9 @@ async fn create_proxy_tunnel_port(
         }
         drop(listener);
         drop(effective_pc);
+        // 关闭也要留痕：否则审计里只有"代理隧道建了"，永远没有"它什么时候走的"，
+        // 排障时无法把"某段时间走了代理"剪出来。
+        TunnelAuditEvent::ProxyTunnelClosed { port: local_port }.emit();
         tracing::info!(target: "proxy_tunnel", local_port, "代理隧道后台任务已退出");
     });
 
@@ -1805,6 +1812,11 @@ mod tests {
                 "proxy.created",
                 "proxy=proxy.example.com:8080 target=db.example.com:5432 port=50125 socks=false auth=yes"
                     .to_string(),
+            ),
+            (
+                TunnelAuditEvent::ProxyTunnelClosed { port: 50125 },
+                "proxy.closed",
+                "port=50125".to_string(),
             ),
             (
                 TunnelAuditEvent::Reaped {
