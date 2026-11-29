@@ -299,6 +299,15 @@ impl ConnectionManager {
         info: ConnectionInfo,
         config: DriverConnectionConfig,
     ) -> Result<(), CoreError> {
+        // 首次建连的审计在**注册这一刻**写（DBeaver 也只在这里留一次基线）：
+        // 之后的重连走 `Reopened`，断开走 `Closed`。少了这一条，日志里第一条
+        // 关于这条连接的记录会是"关闭"，看着像从未连上过。
+        // 凭据来源由 `config` 单向判出（`Opened` 只带分类词，不带值）。
+        let opened = crate::services::connection_audit::ConnectionAuditEvent::Opened {
+            credential: crate::services::connection_audit::CredentialSource::of_config(&config),
+        };
+        let audit_info = info.clone();
+
         let mut connections = self.connections.write().await;
         let mut conn_info = self.connection_info.write().await;
         let mut conn_configs = self.connection_configs.write().await;
@@ -312,8 +321,15 @@ impl ConnectionManager {
         // 如果没有活动连接，将此连接设为活动连接
         let mut active_conn = self.active_conn_id.write().await;
         if active_conn.is_none() {
-            *active_conn = Some(conn_id);
+            *active_conn = Some(conn_id.clone());
         }
+        drop(active_conn);
+        drop(access);
+        drop(conn_configs);
+        drop(conn_info);
+        drop(connections);
+
+        Self::audit_connection_event_with(Some(&audit_info), &conn_id, opened);
 
         Ok(())
     }
