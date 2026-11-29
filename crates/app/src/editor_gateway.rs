@@ -22,6 +22,7 @@ use editor_model::command::SpecView;
 use editor_model::contract::svc::{MetaPort, TableInfo};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::meta::types::{CursorSpot, Selection};
+use editor_model::recovery::SavedDoc;
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
 use editor_model::session::{ExecTarget, SessionBind};
@@ -214,6 +215,76 @@ impl AppEditorGateway {
             .borrow()
             .get(&id)
             .map(|view| view.read(cx).cursor_position(cx))
+    }
+
+    /// 一份文档的会话快照（宿主保存 / 恢复的唯一组装点）
+    ///
+    /// 只组**文档事实**：规格 / 路径 / 正文 / 光标 / 选区 / schema / 缩进 / 通道 / 连接 / 工具栏布局。
+    /// 结果集六列一律不进来（用户口径：结果集模块冻结）。
+    ///
+    /// 未命名文档照样给快照（`path: None`），"值不值得落库"由 `SavedDoc::worth_saving` 一处判定——
+    /// 不在调用点再抄一遍判据，也不在这里悄悄丢掉。
+    pub fn snapshot_of(&self, key: &DocKey, cx: &App) -> Option<SavedDoc> {
+        let id = id_of(key);
+        let view = self.views.borrow().get(&id).cloned()?;
+        // 适配器只借一瞬：先把三样文档事实取成值，再放锁进入视图读取
+        let (spec, path, connection) = {
+            let adapter = self.adapter.borrow();
+            let spec = adapter.spec(&id).unwrap_or(SQL_SPEC);
+            let path = adapter
+                .store()
+                .get(&id)
+                .and_then(|doc| doc.path().cloned());
+            let connection = adapter.binding(&id).and_then(|bind| match bind.exec() {
+                Some(ExecTarget::Connection(conn)) => Some(conn.as_str().to_string()),
+                _ => None,
+            });
+            (spec, path, connection)
+        };
+        let view = view.read(cx);
+        let panel = view.panel();
+        // 内核光标是字节偏移；`cursor_offsets` 按 selection 依次给（活动在前），单光标就是第一个
+        let cursor = view
+            .body()
+            .read(cx)
+            .cursor_offsets(cx)
+            .first()
+            .copied()
+            .unwrap_or(0);
+        let selection = view.body().read(cx).selection_offsets(cx);
+        let indent = view.indent(cx);
+        Some(SavedDoc {
+            // 键由路径算出（`SavedDoc::key_of` 是唯一口径，`key_matches_path` 靠它自洽）；
+            // 未命名就退回文档号——那一份本来 `worth_saving` 也恒为假
+            key: path
+                .as_deref()
+                .map(SavedDoc::key_of)
+                .unwrap_or_else(|| panel.document_id().as_str().to_string()),
+            path,
+            spec,
+            channel: panel.session().channel(),
+            connection,
+            content: view.text(cx),
+            cursor,
+            selection,
+            schema: panel.session().schema().map(str::to_string),
+            tab_size: Some(indent.tab_size()),
+            hard_tabs: Some(indent.hard_tabs()),
+            toolbar: Some(panel.toolbar_layout().encode()),
+        })
+    }
+
+    /// 全部已挂面板的会话快照（退出前落库用；顺序 = 视图表的迭代顺序，调用方不依赖次序）
+    pub fn snapshots(&self, cx: &App) -> Vec<SavedDoc> {
+        let keys: Vec<DocKey> = self
+            .views
+            .borrow()
+            .keys()
+            .map(|id| DocKey::new(id.as_str()))
+            .collect();
+        keys.iter()
+            .filter_map(|key| self.snapshot_of(key, cx))
+            .collect()
     }
 
     /// 适配器执行期间的文本端口：读现有视图，写先记账（窗口在适配器返回之后才拿得到）

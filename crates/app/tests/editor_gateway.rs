@@ -1190,6 +1190,117 @@ fn an_execution_failure_reaches_the_seat_with_its_reason(cx: &mut TestAppContext
 }
 
 
+// ---------- 刀 B 前置：会话快照的组装点（宿主保存 / 恢复唯一一处） ----------
+
+/// 快照必须带全文档事实：路径 / 正文 / 光标 / 选区 / schema / 缩进 / 通道 / 连接 / 工具栏
+#[gpui_kit::test]
+fn a_snapshot_carries_every_document_fact_and_no_result_columns(cx: &mut TestAppContext) {
+    use editor_model::channel::ExecChannel;
+    use editor_model::indent::IndentRules;
+    use editor_model::recovery::SavedDoc;
+    use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
+
+    let exec = Arc::new(FakeExec::default());
+    // 文件本身两行：光标要落在第二行，得靠一个真的存在的第二行（不靠事后改文本）
+    let file = Arc::new(FakeFile::new(&[(
+        "D:/proj/a.sql",
+        "select 1;\nselect 2;",
+    )]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .expect("打开 SQL")
+            .key
+    });
+    let view = gateway.view_of(&key).expect("视图实体");
+
+    // 一份非默认的布局：把 `ExecAll` 隐掉（默认可见），编码出来就是要落库的那一列
+    let mut layout = ToolbarLayout::default_layout();
+    layout.set_visible(ToolbarItemId::ExecAll, false);
+    let code = layout.encode();
+
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.set_channel(ExecChannel::Accelerated, cx);
+            view.set_schema(Some("public".into()), cx);
+            view.set_indent(IndentRules::new(4, true), cx);
+            view.set_toolbar_layout(layout.clone(), cx);
+        });
+    });
+    // 光标落到第二行行首：字节偏移 = 第一行的长度
+    cx.update(|window, cx| gateway.reveal(&key, 1, 0, window, cx))
+        .expect("定位第二行");
+    cx.run_until_parked();
+
+    let snap: SavedDoc = cx
+        .update(|_, cx| gateway.snapshot_of(&key, cx))
+        .expect("已打开的文档必须给快照");
+    assert_eq!(
+        snap.path.as_deref(),
+        Some(std::path::Path::new("D:/proj/a.sql"))
+    );
+    assert_eq!(snap.key, SavedDoc::key_of(std::path::Path::new("D:/proj/a.sql")));
+    assert!(snap.key_matches_path(), "键必须由自己的路径算出（续存时按它找同一文件）");
+    assert_eq!(snap.content, "select 1;\nselect 2;", "正文取当前内核内容");
+    assert_eq!(snap.cursor, "select 1;\n".len(), "光标是字节偏移");
+    assert_eq!(snap.selection, None, "没有选区就不编一个出来");
+    assert_eq!(snap.schema.as_deref(), Some("public"));
+    assert_eq!(snap.channel, ExecChannel::Accelerated);
+    assert_eq!(snap.connection.as_deref(), Some("c1"), "连接绑定要能重建执行目标");
+    assert_eq!(snap.tab_size, Some(4));
+    assert_eq!(snap.hard_tabs, Some(true));
+    assert_eq!(snap.toolbar.as_deref(), Some(code.as_str()));
+    assert!(snap.worth_saving(), "有内容 + 有偏移 + 非默认布局，必须可恢复");
+
+    // 有选区时：快照记 `[start, end)`，光标落在选区尾端（内核语义），恢复时由 `select_range` 还原
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.body().update(cx, |body, cx| body.select_range(3, 9, cx));
+        });
+    });
+    let selected = cx
+        .update(|_, cx| gateway.snapshot_of(&key, cx))
+        .expect("快照仍可得");
+    assert_eq!(selected.selection, Some((3, 9)), "选区按字节偏移存");
+    assert_eq!(selected.cursor, 9, "光标在选区尾端");
+}
+
+/// 全部快照：每份已挂面板都在，未命名那份在但 `worth_saving` 恒假（判据只有一处）
+#[gpui_kit::test]
+fn snapshots_cover_every_open_document_and_never_claim_an_untitled_one(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec);
+    let file = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .expect("打开 SQL")
+            .key
+    });
+    let untitled = cx.update(|window, cx| {
+        gateway
+            .open_query("", false, None, window, cx)
+            .expect("新建查询")
+    });
+    assert_ne!(file, untitled, "两份是不同的文档");
+
+    let all = cx.update(|_, cx| gateway.snapshots(cx));
+    assert_eq!(all.len(), 2, "两份面板都要有快照（是否落库由判据决定）");
+    let saved = all
+        .iter()
+        .find(|snap| snap.path.as_deref() == Some(std::path::Path::new("D:/proj/a.sql")))
+        .expect("有路径那份要给路径");
+    assert!(saved.worth_saving());
+    let unnamed = all
+        .iter()
+        .find(|snap| snap.path.is_none())
+        .expect("未命名那份也要出快照");
+    assert!(
+        !unnamed.worth_saving(),
+        "未命名文档重启后没有对应文件，不许落库"
+    );
+}
+
 // ---------- 3-4a：两档宿主的分叉（SQL 完整档 / 非 SQL 基础档 / 通用文本无分栏） ----------
 
 /// 带三份文件的窗口夹具：SQL 脚本、Python 脚本、Markdown 笔记

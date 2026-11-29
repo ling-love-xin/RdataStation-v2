@@ -289,6 +289,17 @@ impl EditorBody {
         self.state.read(cx).cursor_offsets()
     }
 
+    /// 当前选区（**字节偏移** `[start, end)`；`None` = 只有光标、没有选区）
+    ///
+    /// 与 [`Self::select_range`] 成对：会话快照按这一对存/取选区。
+    /// 光标在选区的哪一端不单独记——恢复时内核按 `reversed` 自行决定方向，
+    /// 快照只需要"选了哪一段"。
+    pub fn selection_offsets(&self, cx: &App) -> Option<(usize, usize)> {
+        let range = self.state.read(cx).selected_range();
+        (!range.is_empty()).then_some((range.start, range.end))
+    }
+
+
     /// 当前光标所在的行列（**0 起**，软换行/折叠下由内核换算；状态栏与测试的读口）
     pub fn cursor_position(&self, cx: &App) -> Position {
         self.state.read(cx).cursor_position()
