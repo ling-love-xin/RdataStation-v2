@@ -112,8 +112,29 @@ SQL 模式的完整档一次搬完，非 SQL 模式走卡片，二者互不阻�
 | M6a-N4 ✅（文档动作层） | **动作类型 + 键位触达**：新建 `crates/editor/ui/src/commands.rs`（`doc_action!` 宏 → `actions!(editor_ui, …)` + `impl X { const TAG }`，17 条 = `HANDLED` 去掉 `result.export`），`EditorView::render` 串 17 条 `on_action` → 一律 `handle(TAG)`；`ALL` ↔ `HANDLED` 双向闭合 + 动作名必须带 `editor_ui::` 前缀（与旧 `editor::*` 不撞名） | ui 174 passed / 17 套（panel_view 16 = +1 真按键、edit_commands 9 = +2 表闭合）；app 207 / 19 套不回归；门禁 8/8（167 文件）；**反证三条**：摘 `ToggleBookmark` 的 `on_action` → 按键用例红；tag 错钉 → 闭合断言红；命名空间改回 `editor` → 前缀断言红。**本行刻意不含"`app/editor_keys.rs` 脱旧 crate"**：旧 `EditorHostPanel` 仍上屏，改绑会让 `Ctrl+S` 等立即失效，该判据（`grep 'editor::' crates/app/src` → 0）顺延到用户入口切换刀（N5）（`45d52be6`） |
 
 N 支线的共同约束：**不切用户入口、不动结果集**；每条都能在 `crates/editor/ui` 内自证（不需要 workbench 改动）。
-N1–N4 已全落，下一刀是 **N5 = 用户入口切换**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + 结果集两套 context 的动作归属核算），
-即 §E 判据里 `git grep -c 'editor::' crates/app/src` → 0 的时机，也是 M6b 删旧 crate 的前置。
+N1–N4 已全落。**N5（用户入口切换）拆成四小刀前置 + 一刀切换**，前置四刀已全落：
+
+| 切片 | 内容 | 判据 |
+|---|---|---|
+| N5-1 ✅ | **会话快照模型 `SavedDoc`**（`crates/editor/model/src/recovery.rs`）：11 项文档事实 + `key_of` / `worth_saving` / `fitted` / `key_matches_path`；**不收结果集展示偏好** | model 212 / 21 套（recovery 5）；门禁 8/8（169）；反证两条（`b5994f8c`） |
+| N5-2 ✅ | **会话端口**（`crates/app/src/editor_ports/session.rs`）：旧三键 `text/sql/analysis` ↔ `DocSpec`、行 ↔ 快照、`WorkbenchSessions::{open,over,load_all,save}`；**结果集六列一律落「没存过」的形** | app 213 / 19 套（6 条单测）；反证两条（`f9557f77`） |
+| N5-3 ✅ | **失败回执回流**（`editor_exec_pump` 的 `Failure` / `failure_sink` / `report`）：执行失败原因的原文从 `Outcome::Error` 取出，由泵交付给宿主，`editor_install` 接到 `notification::notify_error` | `--test editor_exec_pump` 8 passed；app 214 / 19 套；反证一条（`0af9b26e`） |
+| N5-4a ✅ | **视图恢复 `EditorView::restore`**：文本 → 光标 → 选区（次序照旧），偏移 `fitted` 钳制，字节→行列走 `LineIndex`；`EditorBody::select_range` 补上公开选区入口 | ui 176 / 17 套（panel_view 18）；反证一条（`17a0d9c2`） |
+| N5-4b ⛔ | **装配点切换本身**（`EditorHostPanel` 退场 + `editor_keys.rs` 改绑 + workbench 83 行清零 + 三宿主事件改 change sink） | **前置承载缺口 4 项未清零，暂不动**（见下） |
+
+**N5-4b 的四个前置承载缺口（实证计数，不是估算）**：
+
+| # | 缺口 | 实测证据 | 补齐后要落的点 |
+|---|---|---|---|
+| 1 | 执行通道显示 / 切换 | `crates/editor/ui/src` 对 `ExecChannel` **零引用** | 面板会话视图显示通道 + 一条切换动作（新增动作会牵动 `ALL` ↔ `HANDLED` 闭合断言 17 → 18） |
+| 2 | schema 绑定 | ui 全目录唯一命中 `schema` 的是 `body/highlight.rs:121` 的 SQL 关键字字面串 | 会话视图 schema 位 + 设置入口；`SavedDoc.schema` 已有字段可直接落 |
+| 3 | 缩进宽度 / 制表符 | `editor_model::indent::IndentStyle` 有定义，`ui` / `runtime` / `app` 零引用 | 内核入口已就绪（`InputBaseState::set_tab_size`，`vendor/gpui-base/src/input/editor/indent.rs:510`），`EditorBody` 持 `IndentStyle` 后 `restore` 即可应用 |
+| 4 | 工具栏布局 | 新栈布局解码器未迁，`SavedDoc` 无该字段 | 会话字段 + 布局解码器（成本最高，可单列 M7） |
+
+缺 1–3 而硬切 = 用户能立刻看到通道、schema、缩进三项消失（`build_plan` 的「一次到位」口径不允许静默降级），
+所以 N5-4b 卡在「先补承载再切 / 现在就切记退化 / 双栈并存」的取舍上，由用户拍板。
+**§E 判据同步改写**：原 `git grep -c 'editor::' crates/app/src` → 0 因用户冻结结果集**不再成立**——结果集两套键位段（`RESULT_GRID_CONTEXT` 18 条 / `RESULT_PANEL_CONTEXT` 13 条）
+的动作类型仍绑旧 `editor::commands`，判据改为「**除结果集键位段外归零**」，并在 `editor_keys.rs` 里用注释标出该两段的边界，配套一条脚本断言（统计排除该段后的 `editor::` 命中数 = 0）。
 
 ## 1. 引用盘点（实测计数）
 
@@ -145,8 +166,8 @@ N1–N4 已全落，下一刀是 **N5 = 用户入口切换**（`EditorHostPanel`
 | `lifecycle.rs:340,365-369` | `persist::open_file` / `resolve_mode(&path)` | `gateway.open_file(path, read_only, conn)`；模式由适配器按扩展名定规格 | 接缝就绪 |
 | `lifecycle.rs:429-430,499,653,783-789` | `OpenRequest` / `EditorMode` | `open_query` / `open_file`；`EditorMode` → `DocSpec` | 接缝就绪 |
 | `lifecycle.rs:511,535,572` | 建 `EditorHostPanel` / `close_document_now` | `gateway.mount(key, area)` / `gateway.close(key)` | 接缝就绪 |
-| `lifecycle.rs:579-596` | 三个事件订阅（`StatusChanged` / `FederatedChannelActivated` / `ExecutionFailed`） | 新栈**无对应事件**（`AppEditorGateway` 的 `ChangeSink` 只报脏标） | **缺口**（§3-7） |
-| `lifecycle.rs:700` | `save_sessions_for(&panels)` | 会话落盘未做 | **缺口**（§3-6） |
+| `lifecycle.rs:579-596` | 三个事件订阅（`StatusChanged` / `FederatedChannelActivated` / `ExecutionFailed`） | `ChangeSink` 报脏标（M5-5）；`failure_sink` 报执行失败原文（N5-3） | **部分就绪**：`FederatedChannelActivated` 无对应 UI 动作（承载缺口 1，§0 表） |
+| `lifecycle.rs:700` | `save_sessions_for(&panels)` | `WorkbenchSessions::{load_all,save}`（N5-2）+ `EditorView::restore`（N5-4a） | **就绪**，切换刀接上 `restore_sessions` / `save_all_editor_sessions` 即可 |
 | `lifecycle.rs:733-750,770` | `request_close_document` / `request_save_as`（含"先保存再关"对话框） | `gateway.close` 已做脏拒绝；保存走 `save_as`；**对话框**用 `gpui_component::AlertDialog` | 接缝 + 宿主对话框 |
 | `lifecycle.rs:810` | "已打开只激活、不重读" | `OpenedDoc.activated` 已备 | 接缝就绪 |
 | `workspace.rs:779-788` | 同上（`untitled` + `EditorHostPanel::new`） | `open_query` + `mount` | 接缝就绪 |
@@ -193,6 +214,19 @@ N1–N4 已全落，下一刀是 **N5 = 用户入口切换**（`EditorHostPanel`
 - 动作类型：`editor_ui::commands`（或 app 层）新建，45 条同名；
 - 处理器：闭包化到接缝（`close` / `save` / `save_as` / 打开对话框 / 执行 / 书签…），
   挂在 `EditorView` 的 `CommandSink` 上——`CommandSink` 字段 M5-3a 已留，一直是 `None`。
+
+**2026-11-29 实测更新（N4 已落，切换刀只剩改绑）**：`editor_ui::commands` 现有 17 条动作类型
+（= 面板 `HANDLED`（18）去掉结果集专属 `result.export`），`EditorView::render` 已串 17 条 `on_action` → `handle(TAG)`。
+`editor_keys.rs` 的 45 条 `row!` 实际分三段：
+
+| 段 | 条数 | 现状 | 本刀处理 |
+|---|---|---|---|
+| `EDITOR` context | 14 | 绑旧 `editor::commands::*` | **改绑 `editor_ui::commands::*`**（同名 14 条，接缝处理器走 `EditorGateway::save/save_as/close/…`） |
+| `RESULT_GRID_CONTEXT` | 18 | 绑旧 `editor::commands::*` | **不动**（用户冻结结果集，等融合主分支） |
+| `RESULT_PANEL_CONTEXT` | 13 | 绑旧 `editor::commands::*` | **不动**（同上） |
+
+因此 §E 的实际判据是「**除结果集两段外，`editor::` 命中归零**」，不是全量归零；
+前两段的边界须在 `editor_keys.rs` 里用注释标出，并配一条排除该两段后计数为 0 的脚本断言。
 
 ## 3. 能力缺口矩阵（删旧 crate 会带走什么）
 
