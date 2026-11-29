@@ -460,13 +460,20 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 
 **本轮取证中新发现（未决，需产品口径，不擅自改语义）**
 
-- **Host API 没有权限模型**：`manifest.rs` 只有 `capabilities.{frontend,wasm,driver}`，
-  没有 `permissions` 段；`host.rs` 注释里的 `host:ssh_tunnel` 门控在全仓**不存在**
-  （`git grep "host:ssh_tunnel"` 只命中那句注释）。现状是所有插件都能调
-  `secret.resolve` / `ssh.open_tunnel` / `request_credential` / `notify` / `storage`。
-  这仍是"装即信任"（与 Obsidian 同代模型），但与"插件系统未来上市场"的口径不匹配。
-  可行方案（待拍板）：清单加 `permissions = ["host:secret", "host:ssh_tunnel", …]`，
-  **未声明 = 全允许**（不改既有插件行为），声明了则按白名单拒绝未列方法并写
-  `PermissionDenied`；升级到"必须声明"留到插件市场版本。
+- **Host API 的门控早就存在，脱节在登记面（本轮已修，`a7a341d6`）**
+
+前一段初稿曾写「Host API 没有权限模型」——**取证纠正**：`sidecar/host.rs` 的
+`HostApiHandler` 构造时收清单权限 glob，逐请求 `HostApiHandler::ensure_permission`
+（默认拒绝，未声明即 `PermissionDenied`），runtime 从 `p.manifest.permissions.host`
+取值传入，链路完整。真正的洞在**登记表**：`permission.rs` 里没有
+`secrets.read` / `notifications.show` / `storage.read` / `storage.write` /
+`logs.write` / `host.ssh_tunnel` 这六个运行时门控键（安装页显示成未知权限、
+`grant_permission` 直接失败），且 `get_required_permissions` / `unknown_permissions`
+的链漏了 `permissions.host`（只声明 host 权限的插件在安装页等于什么都没说）。
+`a7a341d6` 补齐登记 + 两条链，并加漂移测试
+`every_host_gate_permission_is_registered`（`permission_for` 的键必须在登记表里）。
+仍待产品口径：门控键的**中文文案**是否按轨别（`Sidecar`）在安装页单列，
+以及"未声明 = 全拒绝"是否为最终口径（当前就是默认拒绝，不是"未声明 = 全允许"）。
+
 - **C5 UI 三独立开关**（network / SSH / proxy 各自启用）控件形态未定，仍等拍板。
 - 插件侧仍无驱动声明 `credentials = "ref"`，真机"引用制连通"验证未做。
