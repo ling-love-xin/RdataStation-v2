@@ -6,7 +6,10 @@
 //! - `storage.get / storage.set`：真落盘 —— 每个插件的 `paths::plugin_data_dir(id)`
 //!   下 `host-storage/<namespace>/<key>.json`（key 与 namespace 都过字符集校验，
 //!   不拼路径就不会穿越）；值 = 原样 JSON，`ttl_secs` 存过期时间，读时过期即删。
-//!   每个 key 独立文件 + 临时文件 rename = 原子写，插件内多实例并发不串值。
+//!   每个 key 独立文件 + **唯一临时名** rename = 原子写；`ttl_secs = 0` 与 `None` 同义
+//!   （都是永久，写下去立刻就过期是纯粹的脚枪）；单值上限 [`MAX_VALUE_BYTES`]。
+//!   注意 namespace 是**该插件目录内的子桶**，不是跨插件共享空间 —— 每个插件有自己的
+//!   base 目录，插件传别人的 id 也读不到别人的数据。
 //! - `log`：走 `tracing`（`module` 与 `fields` 原样带上）。
 //!
 //! 已经接线的能力：`storage.get/set`（落盘，按插件隔离）、`log`、
@@ -25,6 +28,8 @@
 //!
 //! 并发口径：`host.storage` 的读写是**同步 fs**（文件小、事件泵低频，可接受）；
 //! 多实例并发写同一 key 时以最后一次 rename 为准（原子，不产生半截文件）。
+//! 临时文件名带进程号 + 自增序号：两个实例同时写同一 key 不会互相截断对方的临时文件
+//! （固定 `key.json.tmp` 会：先写完的那个 rename 走，后写的还在写同一份 tmp）。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -206,12 +211,21 @@ impl HostApiProvider for DefaultHostProvider {
     }
 
     fn storage_set(&mut self, params: &StorageSetParams) -> Result<(), HostApiError> {
-        self.store.set(
-            &params.key,
-            &params.value,
-            params.namespace.as_deref().unwrap_or(&self.plugin_id),
-            params.ttl_secs,
-        )
+        let namespace = params.namespace.as_deref().unwrap_or(&self.plugin_id);
+        self.store
+            .set(&params.key, &params.value, namespace, params.ttl_secs)?;
+        // 审计只记「写了多大」，**不记值**：值里可能是令牌或用户数据；
+        // 磁盘被写满时这条是唯一能定位到是哪个插件哪个键的证据。
+        tracing::info!(
+            target: "plugin_storage",
+            plugin = %self.plugin_id,
+            namespace = %namespace,
+            key = %params.key,
+            bytes = serde_json::to_vec(&params.value).map(|v| v.len()).unwrap_or(0),
+            ttl_secs = params.ttl_secs.unwrap_or(0),
+            "插件写入宿主存储（host.storage.set）"
+        );
+        Ok(())
     }
 
     /// 在宿主已有的 SSH 连接上开一条本地转发，并把**审计**留在宿主侧。
@@ -297,6 +311,17 @@ pub struct PluginKvStore {
     base: PathBuf,
 }
 
+/// 单条值的落盘上限（1 MiB）。
+///
+/// 这不是精密配额，是**哨兵**：`host-storage` 只放插件的小块状态（令牌、游标、偏好），
+/// 一条记录写进几 MB 说明它把这里当成数据仓库用了——那会直接吃掉用户的系统盘
+/// （本项目已经两次因为磁盘写满导致构建失败）。大对象该放插件自己的数据目录，
+/// 由插件自己承担配额与清理。
+pub const MAX_VALUE_BYTES: usize = 1 << 20;
+
+/// 临时文件名里的自增序号（进程号 + 序号 = 同一 key 的并发写不共用同一份 tmp）。
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// key / namespace 只允许安全字符：不拼进路径的文件名不能带分隔符与点段。
 fn is_safe_segment(s: &str) -> bool {
     !s.is_empty()
@@ -364,12 +389,15 @@ impl PluginKvStore {
                 detail: format!("storage 目录创建失败（{}）：{e}", dir.display()),
             })?;
         }
-        let expires_at = ttl_secs.map(|ttl| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() + u64::from(ttl))
-                .unwrap_or(0)
-        });
+        // `ttl_secs = 0` 与 `None` 同义（永久）：写下去立刻过期不是"零秒后删"该有的语义
+        let expires_at = ttl_secs
+            .filter(|ttl| *ttl > 0)
+            .map(|ttl| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() + u64::from(ttl))
+                    .unwrap_or(0)
+            });
         let entry = KvEntry {
             value: value.clone(),
             expires_at,
@@ -377,8 +405,22 @@ impl PluginKvStore {
         let body = serde_json::to_vec(&entry).map_err(|e| HostApiError::Internal {
             detail: format!("storage 序列化失败：{e}"),
         })?;
-        // 原子写：临时文件 + rename（写一半断电也不会留下半截 JSON）
-        let tmp = path.with_extension("json.tmp");
+        if body.len() > MAX_VALUE_BYTES {
+            return Err(HostApiError::Rejected {
+                detail: format!(
+                    "storage 记录过大（{} 字节 > 上限 {MAX_VALUE_BYTES}）：host-storage 只放小块状态，\
+                     大对象请放在插件自己的数据目录",
+                    body.len()
+                ),
+            });
+        }
+        // 原子写：**唯一**临时名 + rename。固定名（`key.json.tmp`）在插件多实例并发写
+        // 同一 key 时会互相截断：A 的 tmp 被 B 覆盖后 A rename 走的是 B 的内容。
+        let tmp = path.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::write(&tmp, &body).map_err(|e| HostApiError::Internal {
             detail: format!("storage 写入失败（{}）：{e}", tmp.display()),
         })?;
@@ -486,6 +528,87 @@ mod tests {
             store.get("..", "ns").unwrap_err(),
             HostApiError::Rejected { .. }
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `ttl_secs = 0` 与 `None` 同义：永久。写下去立刻过期等于写了个空。
+    #[test]
+    fn storage_zero_ttl_means_permanent() {
+        let dir = tmp_dir("ttl_zero");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = store_in(&dir);
+
+        store.set("forever", &json!("v"), "ns", Some(0)).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // 哪怕是现在 + 一年，也还在
+        assert_eq!(
+            store.get_at("forever", "ns", now + 365 * 24 * 3600).unwrap().value,
+            Some(json!("v"))
+        );
+        // 与不传 ttl 的记录同形状（expires_at 都不写）
+        let raw = std::fs::read_to_string(dir.join("ns").join("forever.json")).unwrap();
+        assert!(!raw.contains("expires_at"), "{raw}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 单值上限是哨兵，不是配额：超一点就拒，且报错说清"该放哪"。
+    #[test]
+    fn storage_rejects_oversized_values() {
+        let dir = tmp_dir("oversize");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = store_in(&dir);
+
+        let huge = "x".repeat(MAX_VALUE_BYTES + 1);
+        let err = store
+            .set("big", &json!(huge), "ns", None)
+            .expect_err("超过上限必须拒");
+        assert!(matches!(err, HostApiError::Rejected { .. }), "{err:?}");
+        assert!(!dir.join("ns").join("big.json").exists(), "拒了就不该留文件");
+        // 没有残留临时文件（失败发生在写盘之前）
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(leftovers.is_empty(), "不该留临时文件：{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 写完不留 `.tmp`：临时文件名每次都不同（进程号 + 序号），rename 之后必须干净。
+    #[test]
+    fn storage_leaves_no_temp_files_and_repeated_writes_win() {
+        let dir = tmp_dir("tmp_clean");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = store_in(&dir);
+
+        store.set("k", &json!("first"), "ns", None).unwrap();
+        store.set("k", &json!("second"), "ns", None).unwrap();
+        assert_eq!(
+            store.get("k", "ns").unwrap().value,
+            Some(json!("second")),
+            "最后一次写赢"
+        );
+
+        let mut tmp_files = Vec::new();
+        let mut walk = vec![dir.clone()];
+        while let Some(d) = walk.pop() {
+            if let Ok(rd) = std::fs::read_dir(&d) {
+                for entry in rd.filter_map(|e| e.ok()) {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk.push(path);
+                    } else if path.to_string_lossy().ends_with(".tmp") {
+                        tmp_files.push(path);
+                    }
+                }
+            }
+        }
+        assert!(tmp_files.is_empty(), "不该有残留临时文件：{tmp_files:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
