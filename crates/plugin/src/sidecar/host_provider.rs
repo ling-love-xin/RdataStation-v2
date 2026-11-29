@@ -275,22 +275,102 @@ impl HostApiProvider for DefaultHostProvider {
         // module 作结构化字段、fields 原样带上，与宿主自己的日志同一条线
         // （`app_logs` 表 / tracing）。tracing 的 `target:` 只接受常量字符串，
         // 运行时 module 只能走字段。
-        let module = params.module.as_deref().unwrap_or("plugin");
+        //
+        // **过窗截断**（不是拒绝）：一条 100MB 的 message 会让 `app_logs` 单行撑爆、
+        // 也让内存尖峰一次；但整条丢掉又会让插件"日志消失了"。所以按字符预算切一刀
+        // 并留 `truncated` 标记——证据在，体积可控。
+        let module = cap_log_module(params.module.as_deref().unwrap_or("plugin"));
+        let message = cap_log_message(&params.message);
+        let fields = cap_log_fields(&params.fields);
+        let truncated = message.is_truncated() || fields.is_truncated();
         match params.level {
             LogLevel::Trace => {
-                tracing::trace!(module, fields = %params.fields, "{}", params.message)
+                tracing::trace!(module = %module, fields = %fields, truncated, "{}", message)
             }
             LogLevel::Debug => {
-                tracing::debug!(module, fields = %params.fields, "{}", params.message)
+                tracing::debug!(module = %module, fields = %fields, truncated, "{}", message)
             }
-            LogLevel::Info => tracing::info!(module, fields = %params.fields, "{}", params.message),
-            LogLevel::Warn => tracing::warn!(module, fields = %params.fields, "{}", params.message),
+            LogLevel::Info => {
+                tracing::info!(module = %module, fields = %fields, truncated, "{}", message)
+            }
+            LogLevel::Warn => {
+                tracing::warn!(module = %module, fields = %fields, truncated, "{}", message)
+            }
             LogLevel::Error => {
-                tracing::error!(module, fields = %params.fields, "{}", params.message)
+                tracing::error!(module = %module, fields = %fields, truncated, "{}", message)
             }
         }
         Ok(())
     }
+}
+
+/// 插件日志的单条上限（字符数，不是字节）。
+///
+/// 定这套数的依据：宿主自己的日志一条通常几十到几百字符，4 KiB 已经够长错误栈；
+/// 结构化字段 16 KiB 能容纳一个中等 JSON 诊断快照。超出的部分截断并打标。
+pub const MAX_LOG_MESSAGE_CHARS: usize = 4 * 1024;
+pub const MAX_LOG_FIELDS_CHARS: usize = 16 * 1024;
+pub const MAX_LOG_MODULE_CHARS: usize = 64;
+
+/// 截断标记（ASCII，便于检索；也能说明"这条不是插件写的全文"）。
+const TRUNCATION_MARK: &str = "…[truncated]";
+
+/// 截断后的文本 + 是否真的切过。
+#[derive(Debug, Clone)]
+pub struct CappedText {
+    text: String,
+    truncated: bool,
+}
+
+impl CappedText {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+impl std::fmt::Display for CappedText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// 按**字符**预算截断（不按字节：CJK 一个字符 3 字节，按字节切会把"中文日志"切得比英文短一半）。
+fn cap_chars(input: &str, max_chars: usize) -> CappedText {
+    // 先按字符数快速判，绝大多数日志不进 `char_indices` 遍历
+    let mut count = 0usize;
+    for (idx, _) in input.char_indices() {
+        if count == max_chars {
+            let mut text = String::with_capacity(idx + TRUNCATION_MARK.len());
+            text.push_str(&input[..idx]);
+            text.push_str(TRUNCATION_MARK);
+            return CappedText {
+                text,
+                truncated: true,
+            };
+        }
+        count += 1;
+    }
+    CappedText {
+        text: input.to_string(),
+        truncated: false,
+    }
+}
+
+fn cap_log_message(message: &str) -> CappedText {
+    cap_chars(message, MAX_LOG_MESSAGE_CHARS)
+}
+
+fn cap_log_module(module: &str) -> CappedText {
+    cap_chars(module, MAX_LOG_MODULE_CHARS)
+}
+
+/// 结构化字段：先序列化再看长度。`null`/空对象原样保留（不影响既有日志形状）。
+fn cap_log_fields(fields: &serde_json::Value) -> CappedText {
+    let serialized = fields.to_string();
+    cap_chars(&serialized, MAX_LOG_FIELDS_CHARS)
 }
 
 // ============================================================================
@@ -449,6 +529,73 @@ mod tests {
     }
 
     // ---- storage 语义 ----
+
+    // ---- host.log 过窗截断 ----
+
+    #[test]
+    fn log_caps_message_fields_and_module_by_chars() {
+        // 短消息原样通过
+        let short = cap_log_message("连上了");
+        assert_eq!(short.as_str(), "连上了");
+        assert!(!short.is_truncated());
+
+        // 长消息（CJK）按字符切，不按字节切：截断后仍是可读中文 + 标记
+        let long = "拖".repeat(MAX_LOG_MESSAGE_CHARS + 100);
+        let capped = cap_log_message(&long);
+        assert!(capped.is_truncated());
+        assert!(capped.as_str().ends_with(TRUNCATION_MARK));
+        let kept = capped
+            .as_str()
+            .strip_suffix(TRUNCATION_MARK)
+            .unwrap_or_default();
+        assert_eq!(kept.chars().count(), MAX_LOG_MESSAGE_CHARS);
+        // 全部是完整汉字（没有把某个字符的字节切开）
+        assert!(kept.chars().all(|c| c == '拖'));
+
+        // module 也限长，避免插件把整段堆栈塞进字段名
+        let long_module = "m".repeat(MAX_LOG_MODULE_CHARS + 10);
+        let m = cap_log_module(&long_module);
+        assert!(m.is_truncated());
+        assert_eq!(
+            m.as_str().strip_suffix(TRUNCATION_MARK).unwrap_or_default().len(),
+            MAX_LOG_MODULE_CHARS
+        );
+
+        // 结构化字段：小对象原样（可被 JSON 再解析），超限只切字面
+        let small = cap_log_fields(&json!({"rows": 3}));
+        assert!(!small.is_truncated());
+        let parsed: serde_json::Value = serde_json::from_str(small.as_str()).unwrap();
+        assert_eq!(parsed["rows"], 3);
+
+        let big = cap_log_fields(&json!({"blob": "x".repeat(MAX_LOG_FIELDS_CHARS + 50)}));
+        assert!(big.is_truncated());
+        assert!(big.as_str().ends_with(TRUNCATION_MARK));
+    }
+
+    #[test]
+    fn log_through_provider_does_not_panic_on_huge_input() {
+        let dir = tmp_dir("log_caps");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = DefaultHostProvider {
+            plugin_id: "com.example.ext".into(),
+            store: PluginKvStore {
+                base: dir.clone(),
+            },
+            secrets: None,
+            ssh_tunnel: None,
+            credential_prompt: None,
+            notifier: None,
+        };
+        let params = LogParams {
+            level: crate::sidecar::host::LogLevel::Error,
+            message: "x".repeat(MAX_LOG_MESSAGE_CHARS * 10),
+            module: Some("y".repeat(MAX_LOG_MODULE_CHARS * 10)),
+            fields: json!({"noise": "z".repeat(MAX_LOG_FIELDS_CHARS * 2)}),
+        };
+        // 无订阅器时 `tracing` 丢弃事件；这里验证的是"永不为嘴大输入付出崩溃代价"
+        assert!(p.log(&params).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn storage_set_get_round_trips_any_json() {
