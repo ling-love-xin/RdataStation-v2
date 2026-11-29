@@ -662,7 +662,6 @@ impl WorkbenchView {
         let resources_entity = sidebar.read(cx).resources_entity();
         let insight_entity = right_sidebar.read(cx).insight_entity();
         let mock_entity = right_sidebar.read(cx).mock_entity();
-        let history_entity = right_sidebar.read(cx).history_entity();
         self.left_nav_tab =
             Some(cx.new(|cx| DatabaseNavPanel::new(shared.clone(), nav_entity, cx)));
         self.left_scratch_tab =
@@ -674,7 +673,7 @@ impl WorkbenchView {
             Some(cx.new(|cx| InsightPanelTab::new(shared.clone(), insight_entity, cx)));
         self.right_mock_tab = Some(cx.new(|cx| MockPanelTab::new(shared.clone(), mock_entity, cx)));
         self.right_history_tab =
-            Some(cx.new(|cx| HistoryPanelTab::new(shared.clone(), history_entity, cx)));
+            Some(cx.new(|cx| HistoryPanelTab::new(shared.clone(), cx)));
         self.right_archive_tab = Some(cx.new(|cx| ArchivePanel::new(shared.clone(), cx)));
         // 数据对象面板：构造时取一次清单（事件路径），渲染只读 `Shared::data_objects`
         self.right_data_objects_tab =

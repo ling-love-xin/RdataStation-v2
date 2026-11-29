@@ -508,6 +508,33 @@ pub fn meta_slot() -> MetaInspectorSlot {
     Rc::new(RefCell::new(None))
 }
 
+/// 历史重放口：把一条历史记录开进编辑器（`(sql, 当时的连接 id)`；`None` = 跟随当前连接）。
+///
+/// 为什么只传两个字符串：`HistoryItem` 是编辑器侧的形状（`editor_model::history`），
+/// 工作台不许 import 编辑器 crate（门禁 ② 之三）。重放需要的只有「SQL 原文 + 当时绑定的
+/// 连接」两样，都是纯字符串——形状留在编辑器侧，工作台只递最少的原料。
+pub type HistoryReplay = Rc<dyn Fn(&str, Option<&str>, &mut App)>;
+
+/// 历史面板的挂载闭包：工作台只摆位，面板实体归 `rds-app`（只有它认识 `editor_ui`）。
+///
+/// 与 [`PanelFactory`] 同一手法（闭包内 `cx.new` 一次、之后复用句柄），多一个入参：
+/// 重放口是**每次渲染才有的**（它要调 `Shared` 上的动作，而 `Shared` 是工作台状态），
+/// 所以由工作台按帧递给工厂,工厂只在首次建面板时收下。
+pub type HistoryPanelFactory = Rc<dyn Fn(HistoryReplay, &mut Window, &mut App) -> AnyElement>;
+
+/// 历史面板工厂插座（未装配时右栏给空态，不 panic）。
+pub type HistoryPanelSlot = Rc<RefCell<Option<HistoryPanelFactory>>>;
+
+/// 空插座。
+pub fn history_slot() -> HistoryPanelSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取工厂（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn history_panel(slot: &HistoryPanelSlot) -> Option<HistoryPanelFactory> {
+    slot.borrow().clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,6 +886,21 @@ mod tests {
         assert_eq!(got.documents(), vec![face("b")]);
         drop(got);
         assert_eq!(Rc::strong_count(&second), 2);
+    }
+
+    /// 历史面板工厂：未装配 = 空态（右栏不 panic），装配后跨克隆共享同一份
+    #[test]
+    fn history_slot_is_empty_until_assembled_and_shared_across_clones() {
+        let shared = Shared::with_connections(Vec::new(), None);
+        assert!(shared.history_panel().is_none(), "未装配 = 空态");
+
+        let factory: crate::editor_seam::HistoryPanelFactory =
+            Rc::new(|_, _, _| unreachable!("测试只验插座，不真的建面板"));
+        shared.install_history_panel(factory.clone());
+        let clone = shared.clone();
+        let got = clone.history_panel().expect("插座应跨克隆共享");
+        drop(got);
+        assert_eq!(Rc::strong_count(&factory), 2, "Shared 一份 + 取出来的这份");
     }
 
     /// 执行回执是"取一次清空"：同一批只交一次，第二拍必须空（否则草稿元数据会被每秒重写）

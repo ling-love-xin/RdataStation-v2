@@ -153,6 +153,8 @@ fn failed_items_carry_the_reason() {
         failed.to_string().contains("no such column: nope"),
         "失败原因不能丢：{failed}"
     );
+    // 列表第二行也要带原因（旧 `history_meta` 就是这个口径：预览变红不解释，原因在 meta 末尾）
+    assert_eq!(failed.meta(), "刚刚 · 12 ms · 返回 1,204 行 · MYSQL · no such column: nope");
     assert!(!item().failed());
 }
 

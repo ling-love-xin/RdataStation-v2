@@ -1,8 +1,9 @@
 //! 右 dock 模块面板（真面板化）：洞察 / Mock 生成 / 历史 / 存档详情。
 //!
 //! 与左 dock（`left_tabs/`）同构：每个模块 = 独立 dock tab，内容仍是各 crate
-//! 自持视图（`InsightView` / `MockPanel` / `HistoryView` / `render_detail`），
-//! 本文件只做薄壳 + 面板协议。`set_active` 把活动栏高亮同步回 `Shared::active_right`。
+//! 自持视图（`InsightView` / `MockPanel` / `render_detail`；历史面板归 `rds-app` 装配，
+//! 本文件只递重放口 + 摆位），本文件只做薄壳 + 面板协议。
+//! `set_active` 把活动栏高亮同步回 `Shared::active_right`。
 
 use gpui_kit::EventEmitter;
 use gpui_kit::base::StyledExt;
@@ -18,7 +19,6 @@ use crate::view::RightPanel;
 
 use crate::components::resource_host::version_selection;
 use analytics_resource::detail_view::{DetailActions, render_detail};
-use editor::view::history::HistoryView;
 use insight::InsightView;
 use mock::mock_view::MockPanel;
 
@@ -251,15 +251,13 @@ impl ComponentPanel for MockPanelTab {
 pub struct HistoryPanelTab {
     shared: Shared,
     focus_handle: FocusHandle,
-    history: Entity<HistoryView>,
 }
 
 impl HistoryPanelTab {
-    pub fn new(shared: Shared, history: Entity<HistoryView>, cx: &mut Context<Self>) -> Self {
+    pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
         Self {
             shared,
             focus_handle: cx.focus_handle(),
-            history,
         }
     }
 }
@@ -273,10 +271,34 @@ impl Focusable for HistoryPanelTab {
 }
 
 impl Render for HistoryPanelTab {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let history = self.history.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 面板实体归 `rds-app`（只有它认识 `editor_ui`），这里只递重放口 + 摆位；
+        // 重放 = 在中央编辑器打开（不替用户执行），"开文档"仍由工作台的请求队列落地。
+        let replay: crate::editor_seam::HistoryReplay = {
+            let shared = self.shared.clone();
+            std::rc::Rc::new(move |sql: &str, conn: Option<&str>, app: &mut gpui::App| {
+                shared.request_query(super::QueryRequest {
+                    conn_id: conn.map(str::to_string),
+                    sql: sql.to_string(),
+                    run: false,
+                });
+                shared.notify_host(app);
+            })
+        };
+        let content: AnyElement = match self.shared.history_panel() {
+            Some(factory) => factory(replay, window, cx),
+            None => div()
+                .v_flex()
+                .size_full()
+                .min_h_0()
+                .p_4()
+                .text_xs()
+                .text_color(cx.theme().colors.muted_foreground)
+                .child("历史面板未装配（宿主未接入编辑器）")
+                .into_any_element(),
+        };
         // 内容直接接官方标题条，不再补上间隔（同 Insight / Mock）。
-        div().v_flex().size_full().min_h_0().child(history)
+        div().v_flex().size_full().min_h_0().child(content)
     }
 }
 

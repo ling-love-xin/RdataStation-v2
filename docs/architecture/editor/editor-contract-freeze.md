@@ -10,7 +10,7 @@ model 是四个编译单元里唯一被另外三个依赖的一层。它的签�
 下游三个 crate 会同时返工，而 `cargo check -p rds-editor-model` 永远是绿的——问题要到
 M5 接线才暴露。所以把"公开面"钉成一份清单 + 一组编译级断言：
 
-- 断言在 `crates/editor/model/tests/public_surface.rs`（13 条）：改名、改签名的第一现场就红；
+- 断言在 `crates/editor/model/tests/public_surface.rs`（14 条）：改名、改签名的第一现场就红；
 - 本文是"人读的口径"：看到这里没有的东西，就不要在 M2–M4 里假设它存在。
 
 ## 2 冻结规则
@@ -50,7 +50,8 @@ M5 接线才暴露。所以把"公开面"钉成一份清单 + 一组编译级断
 | `contract/mod.rs`(81) | 契约公共件 | `ContractError{message,retryable}` + `new/retryable/message/is_retryable`、`BoxFuture<'a,T>` | model 不引 `futures`/`tokio`：`BoxFuture` 用 std `Future` |
 | `contract/exec.rs`(212) | 执行边界 | `ExecRequest`/`ExecPlan`/`ExecHandle`/`ExecEvent`、`trait ExecBackend`、`trait ExecService` | trait 只写形状不写实现；`Finished` 是唯一终态（成败/取消由 `Envelope` 区分） |
 | `contract/lsp.rs`(288) | 语言服务边界 | `LspPosition`、`ServerCaps`、`LspStatus`、`LspSession`、`CompletionKind`/`CompletionItem`/`CompletionList`、`HoverInfo`、`Signature`/`SignatureHelp`、`DefinitionTarget`、`trait LspService` | 位置一律 0 基；服务端不持文档内容（客户端每次交当前文本）；`Off` 时返回"没有能力"而非 `Err` |
-| `contract/svc.rs`(157) | 宿主能力端口 | `ConnectionInfo`/`ConnectionPort`、`TableInfo`/`ColumnInfo`/`MetadataPort`、`FilePort`、`EnvInfo`/`EnvPort`、`KernelInfo`/`KernelPort`、`HistoryEntry`/`HistoryPort`、`ProjectPort` | 渲染路径只读方法不落盘；路径用 `String`（不在 model 里解析 `Path`） |
+| `contract/svc.rs`(228) | 宿主能力端口 | `ConnectionInfo`/`ConnectionPort`、`TableInfo`/`ColumnInfo`/`MetadataPort`、`FilePort`、`EnvInfo`/`EnvPort`、`KernelInfo`/`KernelPort`、`HistoryEntry`/`HistoryPort`（**M7 F-8a 起 5 方法**：`recent`/`record` + `page`/`remove`/`clear`）、`ProjectPort` | 渲染路径只读方法不落盘；路径用 `String`（不在 model 里解析 `Path`） |
+| `history.rs`(242) | 历史列表项的形状与文案（**M7 F-8a 新增**） | `HistoryItem`（14 字段）+ `meta()`（第二行唯一拼接口）、`HistoryQuery`（三条件 + `with_keyword`/`is_empty`）、`preview_text`/`duration_text`/`rows_text`/`source_text`/`driver_text`/`sources_text`/`thousands`、`revision()`/`bump()`（进程内 `AtomicU64`） | 文案字段在 model 定型、UI 不再拼串；关键词 trim 空 = "没填"；版本号跟着历史文件（全局一份、多宿主共享），不跟着某个面板 |
 
 ## 4 校验方式
 
@@ -63,7 +64,9 @@ pwsh -NoProfile -File tools/editor-gates.ps1              # 8/8 PASS
 18 条命令 id 与"至少出现在一个位置"；会话绑定九格矩阵中的合法与非法各两例；
 `NOTEBOOK_VERSION=2` 与缺省 session id；`LspStatus::Off.label()="未启用"`；
 `FileTier` 三档边界与提示/只读口径；`DiffInput` 五字段与"一行删一行增"；`Quick Open`
-从 ui 侧可用的最小调用链；`LspPolicy::Off` 不会自己拉进程。
+从 ui 侧可用的最小调用链；`LspPolicy::Off` 不会自己拉进程；`HistoryItem` 14 字段构型与
+`meta()` 段序、`HistoryQuery` 关键词 trim、`HistoryPort` 五方法可引用、版本号单调（F-8a 漏掉的
+冻结点断言在本刀补上，13 → 14 条）。
 
 ## 5 事后追认的偏离（进入冻结面与设计稿的差异）
 
@@ -76,3 +79,4 @@ pwsh -NoProfile -File tools/editor-gates.ps1              # 8/8 PASS
 | `lang/quick_open.rs` | 357 行（预算 300） | 预算 300 |
 | `ExecBackend::run` 增加 `sink: ChunkSink` 参数（**M3-3 追认偏离第 6 条**） | `ChunkSink = Arc<dyn Fn(StreamChunk) + Send + Sync>`；后端每产出一段调一次，编排层翻成 `ExecEvent::Chunk`；表格后端不调 | 原签名 `run(request) -> BoxFuture<Envelope>`，`ExecEvent::Chunk` 没有任何来源，进程 / 内核的实时输出无法交付 |
 | 七个端口 trait 去掉 `Send + Sync`（**M5-3b-3 追认偏离第 7 条**） | `contract::svc` 的 `ConnectionPort` / `MetadataPort` / `FilePort` / `EnvPort` / `KernelPort` / `HistoryPort` / `ProjectPort` 均为单线程对象；唯一的跨线程门控（连接就绪）已上移到 `app::editor_adapter::run_all` | 冻结时七个 trait 头都带 `Send + Sync`（按「端口可能被后台线程使用」估），与宿主 `Rc`/`RefCell` 及 services 侧 `Rc<dyn …>` 用法矛盾 |
+| `HistoryPort` 扩到 5 方法 + 新模块 `history`（**M7 F-8a 追认偏离第 8 条**） | 冻结面只有 `recent(limit)` / `record(entry)` 两条执行路径的窄接口；F-8 加 `page(&HistoryQuery, limit, offset)` / `remove(&str)` / `clear()`，在 `model/src/history.rs` 新增 `HistoryItem`（14 字段，含 `meta()` 唯一拼接口）与 `HistoryQuery`（三条件）、七条文案纯函数、以及进程内 `REVISION: AtomicU64`（`revision()` / `bump()`） | 冻结时按「历史面板是旧 crate 的视图、新栈只需执行路径记一条」估，没给面板留读口；面板要筛选 / 翻页 / 删单条 / 清空，窄接口一条都做不到；刻意**不合成一个** trait 方法（两套读法服务两类读者，合成后执行路径每次都得填三个空条件） |

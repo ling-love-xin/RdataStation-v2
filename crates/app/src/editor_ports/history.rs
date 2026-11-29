@@ -52,6 +52,9 @@ pub struct WorkbenchHistory {
 
 impl WorkbenchHistory {
     /// 生产装配：直接读写引擎历史
+    ///
+    /// 三个**写口**（记一条 / 删除 / 清空）成功后 `bump()` 版本号——历史面板靠它知道
+    /// "别处写进来了新记录"；失败不 bump（没变化，重载只是白读盘）。
     pub fn engine() -> Self {
         Self {
             recent: Arc::new(|limit| {
@@ -59,15 +62,29 @@ impl WorkbenchHistory {
                     .map(|records| records.iter().map(project).collect())
                     .unwrap_or_default()
             }),
-            record: Arc::new(record_engine),
+            record: Arc::new(|entry| {
+                let result = record_engine(entry);
+                if result.is_ok() {
+                    editor_model::history::bump();
+                }
+                result
+            }),
             page: Arc::new(page_engine),
             remove: Arc::new(|id| {
-                history_store::remove_sql_history(id)
-                    .map_err(|error| ContractError::new(format!("删除失败：{error}")))
+                let result = history_store::remove_sql_history(id)
+                    .map_err(|error| ContractError::new(format!("删除失败：{error}")));
+                if result.is_ok() {
+                    editor_model::history::bump();
+                }
+                result
             }),
             clear: Arc::new(|| {
-                history_store::clear_sql_history()
-                    .map_err(|error| ContractError::new(format!("清空失败：{error}")))
+                let result = history_store::clear_sql_history()
+                    .map_err(|error| ContractError::new(format!("清空失败：{error}")));
+                if result.is_ok() {
+                    editor_model::history::bump();
+                }
+                result
             }),
         }
     }

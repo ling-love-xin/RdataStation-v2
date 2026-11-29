@@ -360,6 +360,9 @@ pub struct Shared {
     /// 文档元数据检查器（属性面板扩组的读取器）：由 `rds-app` 装配期放入，
     /// 工作台只当"路径 → 分组"的一段读取器；`None` = 未装配（属性面板只画文件系统那几行）。
     pub doc_meta: crate::editor_seam::MetaInspectorSlot,
+    /// 历史面板挂载闭包（M7 F-8b）：面板实体归 `rds-app`（只有它认识 `editor_ui`），
+    /// 工作台只摆位；`None` = 未装配（右栏历史 tab 显示空态）。
+    pub history_panel: crate::editor_seam::HistoryPanelSlot,
     /// 连接对话框的项目下拉选中「＋ 新增项目」→ 宿主打开项目新建入口（由 `WorkbenchView` 消费）。
     pub project_new_request: Rc<Cell<bool>>,
     /// 连接对话框的项目下拉选中「打开现有目录…」→ 宿主打开目录选择（由 `WorkbenchView` 消费）。
@@ -549,6 +552,7 @@ impl Shared {
             editor_gateway: crate::editor_seam::slot(),
             doc_command_slot: crate::editor_seam::doc_slot(),
             doc_meta: crate::editor_seam::meta_slot(),
+            history_panel: crate::editor_seam::history_slot(),
             mock_panel: Rc::new(RefCell::new(None)),
             pending_temp_cleanup: Rc::new(Cell::new(false)),
             insight_panel: Rc::new(RefCell::new(None)),
@@ -788,6 +792,16 @@ impl Shared {
             .as_ref()
             .map(|inspect| inspect(path, root.as_deref()))
             .unwrap_or_default()
+    }
+
+    /// 装配期放入历史面板工厂（`rds-app` 调用；重复安装 = 替换）。
+    pub fn install_history_panel(&self, factory: crate::editor_seam::HistoryPanelFactory) {
+        *self.history_panel.borrow_mut() = Some(factory);
+    }
+
+    /// 取历史面板工厂（未装配 = `None`，右栏 history tab 显示空态）。
+    pub fn history_panel(&self) -> Option<crate::editor_seam::HistoryPanelFactory> {
+        crate::editor_seam::history_panel(&self.history_panel)
     }
 
     /// 确保草稿箱轮询在跑（走 `ScratchpadBridge`；装配未完成时静默丢弃）。

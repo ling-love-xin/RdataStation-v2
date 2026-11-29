@@ -14,6 +14,7 @@ pub mod body;
 pub mod chrome;
 pub mod commands;
 pub mod dialogs;
+pub mod history;
 pub mod notebook;
 pub mod panel;
 pub mod quick_open;

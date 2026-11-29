@@ -92,6 +92,9 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     // 属性面板扩组：同一个装配点顺手装"文档元数据读取器"（不依赖执行通道成败，
     // 所以放在网关之后单独装；装失败也不该让上层看到 Err——它是纯读取）。
     shared.install_doc_meta_inspector(crate::editor_meta_view::inspector());
+    // 历史面板（M7 F-8b）：面板实体归本 crate（只有这里认识 `editor_ui`），工作台只摆位。
+    // 端口用 `ports.history` —— 与适配器同一份 `Arc`，面板读到的历史与网关读到的是同一套。
+    crate::history_panel_install::install(shared, Arc::clone(&ports.history));
 
     // v1 每文档会话一次性导入（抄一份到新家，不清旧字段：M6 前旧编辑器仍读旧库）。
     // `WorkbenchContextStore` 是同步 API（`acquire_sync` 自建短命 runtime），本函数在

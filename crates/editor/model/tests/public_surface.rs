@@ -8,9 +8,11 @@ use rds_editor_model::cell::{CellFile, NoteSessionFile, NOTEBOOK_VERSION};
 use rds_editor_model::command::{by_id, CommandSpec, Place};
 use rds_editor_model::contract::exec::ExecBackend;
 use rds_editor_model::contract::lsp::{LspService, LspStatus};
-use rds_editor_model::contract::svc::ProjectPort;
+use rds_editor_model::contract::svc::{HistoryEntry, HistoryPort, ProjectPort};
+use rds_editor_model::contract::ContractError;
 use rds_editor_model::diff::{DiffInput, DiffLineKind};
 use rds_editor_model::doc::{Doc, Encoding, Newline};
+use rds_editor_model::history::{bump, revision, HistoryItem, HistoryQuery};
 use rds_editor_model::ids::{CommandId, ConnRef, DocumentId};
 use rds_editor_model::lang::quick_open::{rank_candidates, Candidate, Query};
 use rds_editor_model::lang::LspPolicy;
@@ -212,4 +214,52 @@ fn lsp_off_is_a_real_policy_not_a_missing_value() {
     assert!(!LspPolicy::Off.is_on());
     assert!(!LspPolicy::Off.autostarts(), "关掉的策略不会自己拉进程");
     assert!(LspPolicy::Off.launch().is_none());
+}
+
+#[test]
+fn history_surface_is_frozen() {
+    // 列表项是面板与宿主的唯一交接物：字段改名会让宿主映射与面板文案同时失配
+    let item = HistoryItem {
+        id: "rec-1".to_string(),
+        sql: "select 1".to_string(),
+        preview: "select 1".to_string(),
+        time_text: "刚刚".to_string(),
+        duration_text: "12 ms".to_string(),
+        rows_text: Some("返回 1 行".to_string()),
+        source_text: Some("SQLITE".to_string()),
+        driver_text: None,
+        sources_text: None,
+        lineage_text: None,
+        db_type: Some("sqlite".to_string()),
+        driver_id: None,
+        error: None,
+        conn_id: None,
+    };
+    assert_eq!(item.meta(), "刚刚 · 12 ms · 返回 1 行 · SQLITE");
+    assert!(!item.failed());
+
+    // 关键词 trim 后为空按"没填"处理（不是"搜空白串"）
+    assert!(HistoryQuery::default().with_keyword("   ").keyword.is_none());
+    assert_eq!(
+        HistoryQuery::default().with_keyword(" 订单 ").keyword.as_deref(),
+        Some("订单")
+    );
+
+    // 两套读法在同一个 trait 上：窄接口服务执行路径、宽接口服务面板
+    fn recent(port: &dyn HistoryPort) -> Vec<HistoryEntry> {
+        port.recent(5)
+    }
+    fn page(port: &dyn HistoryPort) -> Result<Vec<HistoryItem>, ContractError> {
+        port.page(&HistoryQuery::default(), 200, 0)
+    }
+    fn mutate(port: &dyn HistoryPort) -> Result<(), ContractError> {
+        port.remove("rec-1")?;
+        port.clear()
+    }
+    let _ = (recent, page, mutate);
+
+    // 写入方 bump 之后读方必须看到新版本（面板据此决定要不要重读）
+    let before = revision();
+    bump();
+    assert!(revision() > before, "版本号必须单调递增");
 }

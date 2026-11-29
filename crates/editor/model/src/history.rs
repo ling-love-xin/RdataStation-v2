@@ -6,6 +6,7 @@
 //   - 形状在这里只定义一次（契约层），宿主实现 `HistoryPort`、UI 只渲染，各自不得自造一份。
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::channel::ExecChannel;
 
@@ -14,6 +15,22 @@ pub const PREVIEW_CHARS: usize = 72;
 
 /// 历史面板一页取多少条（「加载更多」按这个步长翻页）
 pub const PAGE_SIZE: usize = 200;
+
+/// 历史内容版本号：宿主每次写入 / 删除 / 清空成功后 `bump()`，面板轮询它决定要不要重读
+///
+/// 放契约层而不是某个宿主：历史文件是全局一份，多个宿主（桌面主窗、浮动查询窗）写的是同一个
+/// 文件——版本号必须是**全局一个**，否则 A 窗写进去的记录 B 窗永远看不见。
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// 当前版本（只读，O(1)；面板每秒读一次，不会读盘）
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
+/// 记号一次内容变更（**写成功之后**调，失败不要调——失败时列表没有变化，重载只是白读盘）
+pub fn bump() {
+    REVISION.fetch_add(1, Ordering::Relaxed);
+}
 
 /// 历史查询条件（面板筛选的完整输入；`None` = 不过滤）
 ///
@@ -89,9 +106,11 @@ impl HistoryItem {
         self.error.is_some()
     }
 
-    /// 第二行元信息：时间 · 耗时 ·（行数）·（来源）·（驱动）·（参与源）·（血缘）
+    /// 第二行元信息：时间 · 耗时 ·（行数）·（来源）·（驱动）·（参与源）·（血缘）·（失败原因）
     ///
     /// 哪几段出现、按什么顺序拼，只在这里定一次——渲染层只负责把它画成一行。
+    /// 失败原因收在末尾（与旧 `history_meta` 同序）：预览行只变红不给原因，列表里
+    /// 不该再摆第二处正文，所以"为什么失败"只有这一段承载。
     pub fn meta(&self) -> String {
         let mut parts = vec![self.time_text.clone(), self.duration_text.clone()];
         for part in [
@@ -104,6 +123,9 @@ impl HistoryItem {
             if let Some(text) = part {
                 parts.push(text.clone());
             }
+        }
+        if let Some(error) = &self.error {
+            parts.push(error.clone());
         }
         parts.join(" · ")
     }

@@ -14,7 +14,6 @@ use gpui_kit::*;
 use shared::i18n::tr;
 
 use crate::view::RightPanel;
-use editor::view::history::HistoryView;
 use insight::InsightView;
 use mock::mock_view::MockPanel;
 
@@ -42,8 +41,6 @@ pub struct RightSidebarPanel {
     _insight_dialog_sub: Subscription,
     /// 规则管理对话框的取数 / 写库请求订阅（仅持有）
     _rules_sub: Subscription,
-    /// 历史面板实体（B8）：视图与状态在 editor crate，本面板只转发渲染 + 注入重放端口
-    history_panel: Entity<HistoryView>,
 }
 
 impl RightSidebarPanel {
@@ -57,11 +54,6 @@ impl RightSidebarPanel {
     /// Mock 面板实体（`right_tabs::MockPanelTab` 持有）。
     pub(crate) fn mock_entity(&self) -> Entity<MockPanel> {
         self.mock_panel.clone()
-    }
-
-    /// 历史面板实体（`right_tabs::HistoryPanelTab` 持有）。
-    pub(crate) fn history_entity(&self) -> Entity<HistoryView> {
-        self.history_panel.clone()
     }
 
     pub fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -105,24 +97,6 @@ impl RightSidebarPanel {
                 .map(|session| session.root.clone())
         });
 
-        // 历史面板（B8）：视图与状态在 editor crate（数据读引擎的 `history_store`）。
-        // 重放 = **在中央编辑器打开**（不替用户执行：写语句可能就在历史里），
-        // 而“开文档”是宿主的事 —— 这里注入重放端口：入队请求 + 唤醒宿主 render 消费。
-        let history_panel = cx.new(|cx| HistoryView::new(window, cx));
-        {
-            let shared = shared.clone();
-            history_panel.update(cx, |view, _cx| {
-                view.attach_replay(std::rc::Rc::new(move |item, app| {
-                    shared.request_query(QueryRequest {
-                        conn_id: item.conn_id.clone(),
-                        sql: item.sql.clone(),
-                        // 打开即就绪，但不替用户执行（历史里什么都有，包括写语句）
-                        run: false,
-                    });
-                    shared.notify_host(app);
-                }));
-            });
-        }
         Self {
             shared,
             focus_handle: cx.focus_handle(),
@@ -132,7 +106,6 @@ impl RightSidebarPanel {
             _insight_actions_sub,
             _insight_dialog_sub,
             _rules_sub,
-            history_panel,
         }
     }
 
@@ -236,12 +209,37 @@ impl RightSidebarPanel {
             )
     }
 
-    /// B8：历史面板——视图与状态在 editor crate（`editor::view::history::HistoryView`），
-    /// 本面板只做「转发渲染」。重放端口已在构造期注入。
-    fn render_history_panel(&mut self, cx: &mut Context<Self>) -> Div {
-        let panel = self.history_panel.clone();
-        let _ = cx;
-        div().v_flex().size_full().min_h_0().child(panel)
+    /// 历史面板（M7 F-8b）：面板实体归 `rds-app`（它认识 `editor_ui`），工作台只摆位。
+    ///
+    /// 重放 = **在中央编辑器打开**（不替用户执行：写语句可能就在历史里），"开文档"是宿主的
+    /// 事，所以每帧把重放口递给工厂；工厂首次建面板时收下（面板自己的选择集 / 筛选条件
+    /// 因此在跨帧之间保得住）。未装配工厂 → 空态，不 panic。
+    fn render_history_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let replay: crate::editor_seam::HistoryReplay = {
+            let shared = self.shared.clone();
+            std::rc::Rc::new(move |sql: &str, conn: Option<&str>, app: &mut gpui::App| {
+                shared.request_query(QueryRequest {
+                    conn_id: conn.map(str::to_string),
+                    sql: sql.to_string(),
+                    // 打开即就绪，但不替用户执行（历史里什么都有，包括写语句）
+                    run: false,
+                });
+                shared.notify_host(app);
+            })
+        };
+        let content: AnyElement = match self.shared.history_panel() {
+            Some(factory) => factory(replay, window, cx),
+            None => div()
+                .v_flex()
+                .size_full()
+                .min_h_0()
+                .p_4()
+                .text_xs()
+                .text_color(cx.theme().colors.muted_foreground)
+                .child("历史面板未装配（宿主未接入编辑器）")
+                .into_any_element(),
+        };
+        div().v_flex().size_full().min_h_0().child(content)
     }
 
     /// 数据对象（右侧栏形态）：只读 `Shared::data_objects` 缓存。
@@ -327,7 +325,7 @@ impl Focusable for RightSidebarPanel {
 }
 
 impl Render for RightSidebarPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().colors.background;
         let active = self.shared.active_right.get();
         // 各分支自己取色：Mock 分支要 `&mut cx`（创建输入框 / 取实体句柄），
@@ -335,7 +333,7 @@ impl Render for RightSidebarPanel {
         let content: Div = match active {
             RightPanel::Insight => self.render_insight_panel(cx),
             RightPanel::Mock => self.render_mock_panel(cx),
-            RightPanel::History => self.render_history_panel(cx),
+            RightPanel::History => self.render_history_panel(window, cx),
             RightPanel::Archive => self.render_archive_detail(cx),
             RightPanel::DataObjects => self.render_data_objects(cx),
         };

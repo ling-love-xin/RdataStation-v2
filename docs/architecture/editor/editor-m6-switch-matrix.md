@@ -846,4 +846,105 @@ Huge 档只给了文字建议（"请用外部工具查看，或截取片段后�
   footer 闭包在 headless 下拿不到可点击的按钮节点）。
 - Huge 档仍缺动作入口（承 §7.8.8，未在本刀处理）。
 
+### 7.10 F-8 历史面板（M7，`c2889c35` + 本刀）
+
+矩阵 §4 的「能力缺口 1 = 历史面板（服务现成、UI 无）」在此闭环。旧实现是 `crates/editor/src/view/history.rs`
+（1081 行，行为面 82–384 / 渲染 384–654 / 空态与 meta 656–697 / 窗口测试 709–1078）与
+`crates/editor/src/support/history.rs`（478 行判据）。判据平移与新 UI 分成两刀。
+
+#### 7.10.1 为什么契约先动（F-8a `c2889c35`）
+
+冻结面的 `HistoryPort` 只有 `recent(limit)` / `record(entry)` —— 那是**执行路径**的窄接口（刚跑完一句、
+记一条、看最近几条）。面板要的是筛选 / 翻页 / 删单条 / 清空，窄接口一条都做不到，所以扩到 5 方法：
+
+| 方法 | 读者 | 说明 |
+|---|---|---|
+| `recent(limit)` | 执行路径 | 最近 N 条 |
+| `record(entry)` | 执行路径 | 记一条（去重归实现方） |
+| `page(&HistoryQuery, limit, offset)` | 面板 | 最新在前，`offset` 供「加载更多」 |
+| `remove(&str)` | 面板 | 删单条（勾选批量删除逐个走它） |
+| `clear()` | 面板 | 清空 |
+
+**不合成一个方法**：执行路径每次都得填三个空条件，而面板需要"条件 + 分页"这一对参数。两套读法
+服务两类读者，注释写在 trait 头上，避免下一个人"顺手统一"。
+
+形状（`HistoryItem` 14 字段 / `HistoryQuery` 三条件 / 七条文案纯函数）放 `model/src/history.rs`，
+**文案在 model 就定型、UI 不再拼串**：同一个「返回 1,204 行」若由两处各拼一次，改口径必然漏一处。
+`meta()` 是第二行唯一拼接口（时间 · 耗时 · 行数 · 来源 · 驱动 · 参与源 · 血缘 · 失败原因）。
+
+#### 7.10.2 视图（`ui/src/history/{mod,render}.rs`）
+
+| 区域 | 实现 | 与旧版差异 |
+|---|---|---|
+| 搜索 | `Input` + 占位「搜索历史…」，`InputEvent::Change` → `set_keyword` | 一致 |
+| 成败筛选 | `TabBar::segmented()` 三档（全部 / 成功 / 失败） | 一致 |
+| 库类型筛选 | 下拉硬编码 6 + 全部（`sqlite`/`mysql`/`postgres`/`duckdb`/`oracle`/`mssql`） | 一致（旧版也是硬编码一份库类型） |
+| 驱动筛选 | 候选**只来自已载入的行**，排序去重 | 一致（插件驱动是用户自己装的，硬编码清单是假的） |
+| 批量删除 | 勾选后出现「删除选中 (n)」 | 一致 |
+| 单条操作 | `suffix` 删除按钮 + 右键（复制 SQL / 删除该条） | 一致 |
+| 打开 | 单击勾选 / 双击重放（`click_count >= 2`） | 一致 |
+| 翻页 | `load_more`，`has_more = 取回条数 == PAGE_SIZE(200)` | 一致 |
+| 空态 | 失败 → `Alert::error(..).banner()`；未载完 →「正在读取历史…」；无匹配 →「没有匹配「x」的历史」；真空 →「暂无历史记录——执行过的 SQL 会出现在这里」 | 一致（失败从"灰字"改为 `alert` 组件，见门禁「组件选型禁手搓」） |
+| 元素身份 | `ListItem::new(format!("history-item-{}", id))` | **改**：旧版可以用下标，新版一律业务 id——删一条后下标全体前移，元素身份会串 |
+
+#### 7.10.3 挂载：工厂闭包（门禁 ② 的硬约束）
+
+`rds-workbench` 不得依赖任何 `editor_*` 新 crate，所以面板实体只能归 `rds-app`。做法与既有
+`PanelFactory` 同一手法：
+
+- `editor_seam::HistoryPanelSlot = Rc<RefCell<Option<HistoryPanelFactory>>>`，
+  `HistoryPanelFactory = Rc<dyn Fn(HistoryReplay, &mut Window, &mut App) -> AnyElement>`；
+- `Shared::install_history_panel(factory)` / `Shared::history_panel()`，未装时 `None`；
+- `app/src/history_panel_install.rs::factory(port)` 持 `Rc<RefCell<Option<WeakEntity<HistoryPanel>>>>`：
+  `upgrade()` 成功就 `set_replay` 复用，失败就 `cx.new(..)` 新建并写回 `downgrade()`；
+- `panels/right.rs::render_history_panel` 每帧构造 replay 再取工厂；`None` 时给文本空态
+  「历史面板未装配（宿主未接入编辑器）」，不 panic。
+
+**为什么不是 `downgrade()` 省掉一层**：`Shared` 是若干 `Rc<Cell/RefCell>` 字段的组合，不是单一 `Rc`，
+没有 `Weak` 可拿。replay 因此每帧新建，闭包捕获 `Shared` clone（字段共享同一底层，跨帧有效）。
+
+#### 7.10.4 刷新时序：写方 bump + 读方 1 秒泵
+
+历史文件全局一份、多宿主共享，所以版本号放**契约层**（`editor_model::history::REVISION: AtomicU64`，
+`revision()` / `bump()`），不放在某个面板里：
+
+- app 的三个写口（`record` / `remove` / `clear`）**成功后** `bump()`，失败不 bump
+  （失败没改变文件，读方不必重读）；`with_hooks` / `with_panel_hooks` 不 bump（只是装钩子）。
+- 面板 `ensure_pump`：`cx.spawn` + `background_executor().timer(1s)` 循环，`refresh_if_stale()`
+  在版本变化时回第一页重读；`loaded_revision` 记的是"最后一次成功读盘的版本"。
+- 没有版本号只剩两个都站不住的选项：每帧读盘（面板一开就持续 I/O），或永不刷新（别处删了记录，
+  面板还显示旧列表）。
+
+#### 7.10.5 两处缺陷（全量测试暴露，均已修）
+
+1. **删除顺序不确定**：`remove_selected` 首版 `self.selected.iter().cloned()` —— `HashSet` 的哈希种子
+   每进程不同，同一勾选集合两次运行给出不同次序（单独跑绿、全量跑红，报
+   `["rec-3","rec-1"] != ["rec-1","rec-3"]`）。改为按**列表排列**决定顺序，翻页前勾上而已滚出列表的
+   项排在最后补上（不漏删）。远端若按顺序落删除，用户看到的撤销次序不该随运行而变。
+2. **`meta()` 丢失败原因**：旧 `history_meta` 末尾 `parts.push(error)`，首版 `meta()` 漏了它 ——
+   单条失败只剩"预览变红"，没有"为什么失败"。已补回，`--test history` 断言
+   `"刚刚 · 12 ms · 返回 1,204 行 · MYSQL · no such column: nope"`。
+
+#### 7.10.6 实测（M7 F-8）
+
+`-p rds-editor-model --test history` **9 passed**（含 meta 失败段）、`--test contract_ports` 3、
+`--test public_surface` **14 passed**（13 + `history_surface_is_frozen`：14 字段构型 + `meta()` 文案 +
+关键词 trim + 五方法可引用 + 版本号单调）；`-p rds-editor-ui --test history_panel` **9 passed**（新）、
+`-p rds-editor-ui` 全 target **201 passed**；`-p rds-workbench --lib` **266 passed**
+（+`history_slot_is_empty_until_assembled_and_shared_across_clones`）；`-p rds-app` 全 target **243 passed**；
+`cargo check -p rds-editor-model -p rds-editor-ui -p rds-workbench -p rds-app --tests` → exit 0
+（仅 `rds-analytics-resource` 1 条既有 warning）；`tools/editor-gates.ps1` → 8/8 PASS，扫描 .rs **179**。
+
+一次环境噪声：`-p rds-app` 全量首轮 `editor_adapter` 目标 rustc 报
+`memory allocation of 1458192 bytes failed`（OOM，非代码问题），可用内存 6.44 GiB 后单跑该 target
+与全量重跑均 exit 0。
+
+#### 7.10.7 仍缺（如实登记）
+
+- 「清空全部」**无二次确认**（旧实现也没有；本刀口径是全量迁移，不趁机加新产品行为）。
+- dock tab 关掉后窗口实体释放、重开重建 → 用户已选的筛选与关键词丢失（旧实现同构）。
+- F-7 的「执行成功 → 记一条历史」只有 `record` 端口与 `bump`，**执行成功路径尚未调用它**。
+- 旧 `view/history.rs`（1081 行）与 `support/history.rs`（478 行）尚未退役（F-8c）。
+
+
 

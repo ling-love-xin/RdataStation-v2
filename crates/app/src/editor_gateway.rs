@@ -1445,7 +1445,6 @@ mod save_problem_tests {
     use editor_model::contract::ContractError;
     use editor_model::ids::DocumentId;
     use editor_model::store::StoreError;
-    use workbench::editor_seam::SaveProblem;
 
     /// 只有真把字节写失败才算"值得重试"：适配器的 `Write` 是唯一这一档。
     ///
