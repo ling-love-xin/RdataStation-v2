@@ -366,18 +366,37 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 `rds-connection` 156 + 隧道靶 12 / `rds-connection-dialog` 99 / `rds-plugin` 275；
 `cargo check -p rds-app --bin rds-app` 通过。
 
-**C8 线仍然开着（已记账，未开工）**：
+**续作（2026-11-29，C8g/C8h + 清理 T1/T2）**
 
-1. ~~**分组页**：`group_by_values` / `group_by_tuples` 仍按文本成组~~ ——**2026-11-29 取证后撤销此条**：
-   `group_by_for` / `group_by_columns_for` / `group_by_count` 在 `git grep` 下**没有任何生产消费者**
-   （D14 起分组页改为执行 `GROUP BY` 重查，真值由 SQL 引擎判；`arrange_groups` 已 `#[allow(dead_code)]`），
-   只剩测试与文档引用。所以「真 NULL 与 `'NULL'` 并组」在用户侧**影响为 0**；若要处理，
-   性质是**删死码**（连同 `group_by_tuples` 与 `arrange_groups`），不是真值修复。
-   分组页真正相关的真值已在 C8f 收口（分组结果行位图随重排搬移）。
-2. **筛选值列表** `column_distinct_values` 仍按文本去重（按值筛选本身即文本匹配，
-   合并后行为一致，属可接受）。
-3. **编辑后新输入值** 仍走文本判据（无真值来源，注释已说明）；`validate_edit_value`
-   把输入 `"NULL"` 视为「清值」。
-4. **CSV 档** 是否也区分 NULL 与文本 `'NULL'`（CSV 无 null 概念，待拍板）。
+| 刀 | 落地内容 | 证据 |
+|---|---|---|
+| C8g `11213129` | 众数逐行判空：`mode_of_with` 旧实现按文本分组后用 `values.iter().position(…)` 取该文本**首行**当整组真值代表 → 一列里真 NULL 与字符串 `'NULL'` 互相冒充（首行真 NULL 则字符串整组被丢、首行是字符串则真 NULL 的票并进字符串组，count 与 tie-break 一起错）。改为逐行 `is_null_at` 判空后按文本计数；`None` 档仍回退文本判据 | `rds-result-panel --lib` 531 → 532；反向验证（还原旧口径 → `Some("x")` vs `Some("NULL")` 红） |
+| C8h `e73fbf7f` | 值详情页「保存值到文件 / 在外部程序打开」按**真值**判空：新增 `delegate::is_null_view(view_row, col_ix)`（行号槽恒空、本地行 / 数组子行按非 NULL、底层行走 `is_null` 位图）；`value_can_save_to_file(col_ix, is_null)` 不再按显示文本猜——字面 `'NULL'` 有内容可保存 | `rds-result-panel --lib` 532 → 533（+1）；反向验证（改回 `is_null_cell` 文本判据 → 新用例红） |
+| T1 `0f360547` | 切除 D14 后零生产消费者的本地分组内核：`group_by_values` / `group_by_tuples` / `number_group_key` / `group_by_for` / `column_group_keys` / `group_by_columns_for` / `group_by_count` + 4 条对应用例；纯「无 flags」包装 `text_minmax` / `distinct_count` / `median_of` / `mode_of` 标 `#[cfg(test)]`（生产仍走 `_with` 真值版） | `git grep` 排除测试零消费者；`rds-result-panel --lib` 533 → 529（-4）、零告警；`cargo check -p rds-app --bin rds-app` 干净 |
+| T2 `511cd5db` | 切除 panel 侧分组死码：`arrange_groups` / `group_table_header` 及对应用例；`group_tab_shows_a_header_row_with_count_star` 只留 D14 渲染断言（重查按钮 / 工具条） | `rds-result-panel --lib` 529 → 528（-1），零告警 |
+
+**测试快照（T2 合并后）**：`rds-result-panel` **528**；其余 crate 与 C8e 快照同值
+（`rds-shared` 87 + `value_fidelity` 8 / `rds-store` 213 / `rds-engine` 394 /
+`rds-database` 325（+1 ignored）/ `rds-workbench` 269 / `rds-editor` 895 passed + 4 ignored /
+`rds-driver` 124（8 ignored）/ `rds-connection` 156 + 隧道靶 12 /
+`rds-connection-dialog` 99 / `rds-plugin` 275）。`main` 领先 `origin/main` 94 个 commit（从未 push）。
+
+**C8 线剩余的真值缺口（不含已撤销项）**
+
+1. ~~分组键按文本成组~~（`4d6def2b` 取证撤销，零生产消费者）。
+2. 筛选值列表 `column_distinct_values` 按文本去重（按值筛选本身即文本匹配，合并后行为一致，可接受）。
+3. **编辑 → NULL 的意图没有字段承载**：`CellChange` 只有文本 `original`/`edited`，提交生成
+   `UPDATE … SET col = cell_literal(edited, is_null_cell(edited))` ——「typed `NULL`」现在**必然**
+   写成 SQL NULL，于是文本列无法写进字面 `'NULL'`；反过来「清成 NULL」也只能靠敲 `NULL` 这个词。
+   建议两刀（未开工）：
+   - **N1（底层，无行为变化）**：`CellChange` 加 `edited_null: bool`，`pending()` 按现状
+     `= is_null_cell(Some(edited))` 派生、新增 `pending_null()`；`commit_updates_rows` 读
+     `edited_null` 而不再看文本（测试锁定现状 SQL 输出逐字不变）。
+   - **N2（行为变更 + 入口）**：右键单元格菜单加「置为 NULL」（`ContextAction::SetCellNull`，
+     落 `pending_null`）；输入框文本按字面（typed `NULL` = 字符串），脏格显示 / 复制 / 导出
+     按 `edited_null` 判空 —— 需要给 `NullBits` 补单格写入（`Exact` 分支 `Arc::make_mut`；
+     `Unknown` 档只能在 ChangeSet 旁路判空）。
+4. **CSV 档**是否区分 NULL 与文本 `'NULL'`（CSV 无 null 概念，待拍板）。
 5. **降级档 notice** 文案「整列按文本存储，数字类型可能失真」是否仍准确（真值接入后）。
+
 
