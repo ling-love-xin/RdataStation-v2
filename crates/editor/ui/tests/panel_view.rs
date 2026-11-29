@@ -64,6 +64,7 @@ fn a_snapshot_restores_text_caret_and_selection(cx: &mut TestAppContext) {
         schema: None,
         tab_size: None,
         hard_tabs: None,
+        toolbar: None,
     };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
@@ -105,6 +106,7 @@ fn a_snapshot_without_a_selection_puts_the_caret_where_it_was(cx: &mut TestAppCo
         schema: None,
         tab_size: None,
         hard_tabs: None,
+        toolbar: None,
     };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
@@ -778,6 +780,7 @@ fn a_snapshot_restores_indent_but_a_missing_column_keeps_the_current_one(cx: &mu
         schema: None,
         tab_size: Some(4),
         hard_tabs: None,
+        toolbar: None,
     };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
@@ -881,6 +884,7 @@ fn a_snapshot_restores_the_schema_but_a_missing_column_keeps_the_current_binding
         schema: Some("reporting".into()),
         tab_size: None,
         hard_tabs: None,
+        toolbar: None,
     };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
