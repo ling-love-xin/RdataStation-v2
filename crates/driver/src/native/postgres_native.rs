@@ -19,7 +19,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::traits::MetadataBrowser;
 use crate::utils::{
-    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, PG_TABLE_FACTS_SQL, SqlFlavor,
+    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, PG_TABLE_FACTS_SQL, PG_VIEW_SOURCE_SQL, SqlFlavor,
     affected_rows_result, batch_to_string_rows, byte_offset_for_char,
     is_read_only_sql as shared_is_read_only_sql, pg_constraint_kind, pg_fk_action, returns_rows,
     split_csv,
@@ -1132,6 +1132,49 @@ impl Database for PostgresNativeDatabase {
         }))
     }
 
+    /// 视图 / 物化视图的**源版** `CREATE ... VIEW`；普通表返回 `None`（交给上层合成器）。
+    ///
+    /// `ddl_source` 此前只在 SQLite / DuckDB 上声明（PG 确实没有 `SHOW CREATE TABLE`），
+    /// 于是 PG 视图的「DDL」分区一直置灰。视图没有合成器（`create_table_ddl` 生不出
+    /// `CREATE VIEW`），源版是唯一来源，而 `relkind = 'v'|'m'` 的 `AS` 之后那段 SELECT
+    /// 在 catalog 里就是原文（`pg_get_viewdef`）。视图属性面板现在绕过驱动声明直接问一次
+    /// （见 `database::property_panel::should_query_ddl`），这里负责回答。
+    async fn get_table_ddl(
+        &self,
+        _catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let result = self
+            .query_with_params(
+                PG_VIEW_SOURCE_SQL,
+                vec![
+                    Value::Text(schema.unwrap_or("public").to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let body = row.get(1).map(String::as_str).unwrap_or("");
+        if body.trim().is_empty() {
+            return Ok(None);
+        }
+        let qualified = format!(
+            "{}.{}",
+            pg_quote_ident(schema.unwrap_or("public")),
+            pg_quote_ident(table)
+        );
+        match row[0].as_str() {
+            "v" => Ok(Some(format!("CREATE VIEW {qualified} AS\n{body}"))),
+            "m" => Ok(Some(format!("CREATE MATERIALIZED VIEW {qualified} AS\n{body}"))),
+            _ => Ok(None),
+        }
+    }
+
     /// 列举索引 —— **与 `postgres`（sqlx）共用同一份 SQL**（`utils::PG_LIST_INDEXES_SQL`）。
     ///
     /// 本方法此前没实现 → 落到 trait 默认空实现 → 属性面板的「索引」分区为空。
@@ -1602,6 +1645,23 @@ impl MetadataBrowser for PostgresNativeDatabase {
     }
 }
 
+/// PG 标识符引用：双引号包住，内部的双引号按 SQL 规则翻倍。
+///
+/// 视图的 `CREATE VIEW` 文本要能直接粘回 psql 执行，所以名字必须带引号：`My View`
+/// 或不间大小写混排的标识符不加引号会变成另一张表。
+fn pg_quote_ident(ident: &str) -> String {
+    let mut out = String::with_capacity(ident.len() + 2);
+    out.push('"');
+    for ch in ident.chars() {
+        if ch == '"' {
+            out.push('"');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1610,6 +1670,14 @@ mod tests {
     const PG_URL: &str = "postgresql://postgres:postgresql@localhost:5432/business_db";
 
     /// 校验策略（纯函数）：无请求 = 历史行为（不校验）；verify 档才开校验，
+    /// 视图 DDL 里的标识符必须带引号：空格、混排大小写、内嵌双引号都要能原样拼回。
+    #[test]
+    fn view_ddl_identifiers_are_quoted() {
+        assert_eq!(super::pg_quote_ident("public"), "\"public\"");
+        assert_eq!(super::pg_quote_ident("My View"), "\"My View\"");
+        assert_eq!(super::pg_quote_ident("a\"b"), "\"a\"\"b\"");
+    }
+
     /// `verify-ca` 不校主机名、`verify-full` 两者都校。
     #[test]
     fn tls_policy_follows_the_request() {

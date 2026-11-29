@@ -148,6 +148,16 @@ fn to_target(ref_: &PropertyRef) -> PropertyTargetRef {
     }
 }
 
+/// 该不该问「源版 DDL」。
+///
+/// 表：严格按驱动声明（`meta_ddl_source`）——表有合成器兜底，声明缺席时合成更诚实。
+/// 视图 / 物化视图：**总要问一次**。视图没有合成器（`create_table_ddl` 生成不了
+/// `CREATE VIEW`），源版是唯一来源；拿不到时分区照样置灰（`ddl_section` 的兜底分支
+/// 会给出原因）。问一次只是一条 catalog 查询，代价远低于"视图定义完全看不到"。
+fn should_query_ddl(kind: PropertyKind, gates: &MetadataGates) -> bool {
+    kind == PropertyKind::View || gates.ddl_source.is_supported()
+}
+
 /// 加载对象属性（实时内省；连接 / Catalog / Schema 无需查询）。
 ///
 /// 流程：通用取数（列/索引/约束/DDL/数据）→ 属性源分派（provider 组装属性行/洞察/类别）→
@@ -193,7 +203,6 @@ pub async fn load_properties(
     // 也避免把"通道不支持"写成日志噪声）。
     let declared = metadata.declared_capabilities(&ref_.conn_id).await;
     let gates = MetadataGates::resolve(db_type, declared.as_deref());
-
     // ── ① 通用取数（驱动无关，失败降级不影响主面板） ──────────────────────
     let mut columns: Vec<engine::driver::traits::ColumnDetail> = Vec::new();
     // 失败不再 `.unwrap_or_default()`：错误要进分区原因（置灰），不是变成「0 条」。
@@ -238,7 +247,7 @@ pub async fn load_properties(
                     };
                 }
             }
-            if gates.ddl_source.is_supported() {
+            if should_query_ddl(ref_.kind, &gates) {
                 ddl_text = match metadata
                     .get_table_ddl(&ref_.conn_id, &catalog, &schema, &ref_.name)
                     .await
@@ -1021,6 +1030,16 @@ fn constraints_table(constraints: &[engine::driver::traits::ConstraintDetail]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 视图没有合成器 → 无论驱动是否声明源版都问一次；表仍按声明。
+    #[test]
+    fn views_always_ask_for_source_ddl() {
+        let bare = MetadataGates::from_keys(&[]);
+        assert!(super::should_query_ddl(PropertyKind::View, &bare));
+        assert!(!super::should_query_ddl(PropertyKind::Table, &bare));
+        let with_source = MetadataGates::from_keys(&["meta_ddl_source".to_string()]);
+        assert!(super::should_query_ddl(PropertyKind::Table, &with_source));
+    }
 
     /// 转换：PropertyRef → PropertyTargetRef（kind / 父对象 / 来源文案）。
     #[test]

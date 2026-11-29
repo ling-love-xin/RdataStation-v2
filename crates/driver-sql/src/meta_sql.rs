@@ -270,6 +270,20 @@ pub const PG_TABLE_FACTS_SQL: &str = "\
               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = $1 AND c.relname = $2";
 
+/// PostgreSQL：视图 / 物化视图的**源版定义**（两个 PG 驱动共用）。
+///
+/// PG 没有 `SHOW CREATE TABLE` 的等价物，表确实只能合成；但视图的另一半（`AS` 后面的
+/// 那条 SELECT）在 catalog 里是原文：`pg_get_viewdef(oid, true)` 就是 `CREATE VIEW`
+/// 语句体（`true` = 美化换行）。`relkind` 一并返回，调用方据此决定拼 `CREATE VIEW` 还是
+/// `CREATE MATERIALIZED VIEW`，并把普通表（`r`/`p`/`f`）判成「没有源版」。
+pub const PG_VIEW_SOURCE_SQL: &str = "\
+            SELECT c.relkind::text, \
+                   CASE WHEN c.relkind IN ('v','m') \
+                        THEN pg_catalog.pg_get_viewdef(c.oid, true) ELSE '' END \
+              FROM pg_catalog.pg_class c \
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2";
+
 /// PostgreSQL：列出某表的约束（两个 PG 驱动共用）。
 ///
 /// `conkey` / `confkey` 是 `int2[]`，用 `unnest ... WITH ORDINALITY` 按**列序**拼回名字
