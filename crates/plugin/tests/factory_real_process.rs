@@ -30,6 +30,21 @@ use shared::error::{ConnectionError, CoreError};
 /// 走的是真路径（`paths::plugin_dir`）：清单里的 `executable` 是相对插件目录的，
 /// 而这正是注册期要解析的东西。
 fn install_fixture_plugin(plugin_id: &str, driver_id: &str) -> (PathBuf, PluginManifest) {
+    install_with_capabilities(plugin_id, driver_id, "")
+}
+
+/// 同一条安装路径，但清单额外带 `[capabilities.driver] credentials = "ref"`：
+/// 验证的是**引用制**在真实进程边界上的行为（宿主不交明文，只交 `auth_ref`）。
+fn install_ref_fixture_plugin(plugin_id: &str, driver_id: &str) -> (PathBuf, PluginManifest) {
+    install_with_capabilities(plugin_id, driver_id, "credentials = \"ref\"\n")
+}
+
+/// `extra_caps` 直接拼进 `[capabilities.driver]` 段（空串 = 只有 `concurrency`）。
+fn install_with_capabilities(
+    plugin_id: &str,
+    driver_id: &str,
+    extra_caps: &str,
+) -> (PathBuf, PluginManifest) {
     let plugin_dir = paths::plugin_dir(plugin_id);
     let bin_dir = plugin_dir.join("bin");
     std::fs::create_dir_all(&bin_dir).expect("建插件目录");
@@ -70,6 +85,7 @@ features = ["cancel"]
 
 [capabilities.driver]
 concurrency = "serial"
+{extra_caps}
 "#
     );
     let manifest: PluginManifest = toml::from_str(&toml).expect("清单应当能解析");
@@ -284,6 +300,69 @@ async fn cancel_still_works_through_the_factory() {
         started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
+    );
+
+    drop(database);
+    supervisor
+        .lock()
+        .await
+        .shutdown_all(Instant::now(), Duration::from_secs(10))
+        .await;
+}
+
+/// **引用制的端到端取证**（C2b-2 只做完了一半：Host 侧会 strip，但仓内没有插件声明过 `ref`）。
+///
+/// 这条用例把"双轨现场"如实摆出来：连接配置里**既有** `auth_ref`、又有 `password`，
+/// `url_override` 里的口令还带一个裸 `@`（`6c58c55f` 修的正是这种）。然后问插件进程
+/// "你收到的 `session.open` 参数长什么样"（靶子把收到的 JSON 塞进一行数据带回来）。
+///
+/// 要断言的三件事：
+/// - 线路上**没有** `password` 字段；
+/// - 线路上**没有** `p@ss` 这个明文（含 URL userinfo 里那一份）；
+/// - 线路上**有** `auth_ref`，且就是宿主写进去那个引用。
+#[tokio::test]
+async fn ref_mode_keeps_the_plaintext_out_of_the_process_boundary() {
+    let (plugin_dir, manifest) = install_ref_fixture_plugin("test.factory.ref", "fixture-ref");
+    let supervisor = Arc::new(Mutex::new(SidecarSupervisor::new()));
+    register_sidecar_drivers(Arc::clone(&supervisor), &manifest, &plugin_dir)
+        .await
+        .unwrap();
+
+    let factory = DriverRegistry::get("fixture-ref").expect("注册表里应当有它");
+    let mut config = config_for("fixture-ref");
+    config.url_override = Some("postgres://u:p@ss@127.0.0.1:15432/demo".into());
+    config.auth_ref = Some("kss://auth/a1/password".into());
+
+    let database = factory
+        .create(config)
+        .await
+        .expect("连接应当成功（引用制不等于连不上）");
+
+    let result = database
+        .query("select fixture.session")
+        .await
+        .expect("查询应当成功");
+    // 结果模型里 `rows` 是空壳（口径：驱动只填 `batches`），观测值在 Arrow 批里。
+    let batch = result.batches.first().expect("应当有一批数据");
+    let column = batch.column(1);
+    let seen = arrow::array::Array::as_any(column.as_ref())
+        .downcast_ref::<arrow::array::LargeStringArray>()
+        .map(|array| array.value(0).to_string())
+        .expect("靶子应当把 session.open 参数放进 name 列");
+    let parsed: serde_json::Value = serde_json::from_str(&seen).expect("应当是一段 JSON");
+
+    assert!(
+        parsed.get("password").is_none(),
+        "声明了 ref 的驱动不该在线路上收到 password 字段：{seen}"
+    );
+    assert!(
+        !seen.contains("p@ss"),
+        "口令（含 URL userinfo 里那份）一个字都不该过界：{seen}"
+    );
+    assert_eq!(
+        parsed.get("auth_ref").and_then(|v| v.as_str()),
+        Some("kss://auth/a1/password"),
+        "宿主应当只交引用：{seen}"
     );
 
     drop(database);
