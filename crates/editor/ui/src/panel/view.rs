@@ -72,6 +72,31 @@ pub enum Landing {
 /// 视图只翻自己的面板快照，不同步落盘、不进 I/O）
 pub type ChangeSink = Rc<dyn Fn(&DocumentId, &mut Window, &mut App)>;
 
+/// 面板对外事件：宿主**唯一**的订阅源，三个变体与旧宿主 `EditorHostEvent` 一一对应。
+///
+/// 为什么要事件而不是让宿主自己轮询：宿主（workbench）按门禁不许 import 编辑器 crate，
+/// 拿不到 `Entity<EditorView>` 的类型，只有 app 侧的 adapter 认识它。adapter 在这里订阅、
+/// 转成工作台侧的普通回调；面板只管把事实说出来，不自己弹通知、不自己开右侧面板。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorViewEvent {
+    /// 面板可观察状态变了（脏标 / 只读 / 光标 / 书签 / 缩进 / 通道 / schema）。
+    ///
+    /// 全局状态栏的活动文档段按它刷新；面板不理解"状态栏"，只说明"我这边有变化"。
+    StatusChanged,
+    /// 执行失败（原因由 runtime 给出，可直接展示）。
+    ///
+    /// 本层不弹通知：通知是宿主的全局设施（`notification::notify_error`），面板只转发事实。
+    ExecutionFailed {
+        document: DocumentId,
+        reason: String,
+    },
+    /// 首次切到**联邦**通道：宿主据此把右侧「数据对象」面板展开一次，让"有哪些源可用"当场可见。
+    ///
+    /// 只在**进入联邦**那一下发；重复切换不重发（"用户关掉之后不再抢回来"由宿主判定，
+    /// 面板只报告"这次切的是联邦"）。
+    FederatedChannelActivated,
+}
+
 /// 文档面板的渲染态
 pub struct EditorView {
     panel: EditorPanel,
@@ -82,6 +107,9 @@ pub struct EditorView {
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
+
+/// 宿主事件的派发通道（app 侧 adapter 订阅后转成工作台侧的回调）
+impl EventEmitter<EditorViewEvent> for EditorView {}
 
 impl EditorView {
     /// 建面板：正文内核按 `profile` 上色与折叠，只读位取面板快照
@@ -106,6 +134,8 @@ impl EditorView {
                     sink(&id, window, cx);
                 }
             }
+            // 脏标是状态栏看得见的事实：编辑内核说"用户改了"，就同时告诉宿主（宿主订阅）
+            cx.emit(EditorViewEvent::StatusChanged);
             cx.notify();
         });
         let mut view = Self {
@@ -183,6 +213,7 @@ impl EditorView {
     /// 改缩进宽度 / 制表符（设置页与会话恢复共用的唯一入口，正文是落点）
     pub fn set_indent(&mut self, indent: editor_model::indent::IndentRules, cx: &mut Context<Self>) {
         self.body.update(cx, |body, body_cx| body.set_indent(indent, body_cx));
+        cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
     }
 
@@ -194,8 +225,14 @@ impl EditorView {
     /// 执行通道回写（宿主切换成功后调：切换要重装配执行目标与连接，是宿主的事）
     ///
     /// 面板只负责把当前通道说清楚——状态栏显示、会话落盘都从这一份读。
+    /// 切到**联邦**时额外发 `FederatedChannelActivated`（宿主据此展开右侧数据对象）；
+    /// 其余切换只发 `StatusChanged`。
     pub fn set_channel(&mut self, channel: editor_model::channel::ExecChannel, cx: &mut Context<Self>) {
         self.panel.set_channel(channel);
+        if channel == editor_model::channel::ExecChannel::Federated {
+            cx.emit(EditorViewEvent::FederatedChannelActivated);
+        }
+        cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
     }
 
@@ -265,6 +302,8 @@ impl EditorView {
         if snapshot.schema.is_some() {
             self.panel.set_schema(snapshot.schema.clone());
         }
+        // 恢复是一串静默写入（`set_value` 不发事件），宿主看到的状态栏要在这里刷新一次
+        cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
     }
 
@@ -272,6 +311,7 @@ impl EditorView {
     /// 未限定名解析，属宿主；面板只负责说清楚绑的是哪一个。
     pub fn set_schema(&mut self, schema: Option<String>, cx: &mut Context<Self>) {
         self.panel.set_schema(schema);
+        cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
     }
 
@@ -329,6 +369,7 @@ impl EditorView {
                     let (line, _) = self.cursor_position(cx);
                     self.panel.state_mut().toggle_bookmark(line);
                     self.sync_bookmarks(cx);
+                    cx.emit(EditorViewEvent::StatusChanged);
                     cx.notify();
                     Landing::Done
                 }
@@ -396,7 +437,25 @@ impl EditorView {
         };
         self.panel.state_mut().set_bookmark_note(line, Some(label));
         self.sync_bookmarks(cx);
+        cx.emit(EditorViewEvent::StatusChanged);
         true
+    }
+
+    /// 报告一次执行失败（宿主订阅后弹全局错误通知；本层不弹、不吞）。
+    ///
+    /// 调用方：app 侧的执行泵（`editor_exec_pump` 已把失败收进 `Pumped.failures`），
+    /// 它持有本实体，失败落地时喊这一声即可——面板不自己判断"什么算失败"。
+    pub fn report_failure(&mut self, reason: impl Into<String>, cx: &mut Context<Self>) {
+        let document = self.panel.document_id().clone();
+        cx.emit(EditorViewEvent::ExecutionFailed {
+            document,
+            reason: reason.into(),
+        });
+    }
+
+    /// 报告"首次切到联邦通道"（宿主据此展开右侧数据对象面板）。
+    pub fn report_federated_channel(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorViewEvent::FederatedChannelActivated);
     }
 
     /// 给某行（**0 起**）弹书签说明输入框。
