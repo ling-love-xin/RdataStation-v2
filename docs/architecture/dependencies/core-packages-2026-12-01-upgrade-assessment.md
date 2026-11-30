@@ -417,7 +417,8 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | `Column::max_width` | R1 | ✅ **已落地**（`4258d5ec`）：`ui::RESULT_COLUMN_MAX_WIDTH = px(600.)`，数据列与转置的字段/值两列都挂；超宽的历史落盘值在 builder 阶段被拉回（`column.rs:239-243`），拖拽与 `fit_col` 另由 `state.rs:1578` 的 `.min(max_width)` 兜住 |
 | `loading` / `render_loading` | **R3** | 核销：组件语义是整表替换（`table/state.rs:3185-3189`），与「追加式分页 + 执行期保留旧结果」冲突；要表尾加载行得等上游先有「追加行」能力 |
 | `cell_label` / `row_label` | R1 | ✅ **已在做**（`22f67e02` 接上无障碍的 cell_label/row_label） |
-| `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | R1 | `DataTable::new(..)` 上链三处；理由与 DBeaver 无关 = 可发现性 |
+| `scrollbar_mode` / `scroll_bounce` | R1 ✅ `grid/status.rs:619` 已上链 | 口径变更为「可发现性」而非对齐 DBeaver：`.scrollbar_mode(ScrollbarMode::Always)`——组件对 data grid 的原话就是常驻滚动条让视窗外的列可见（`table/data_table.rs:180-186`），平台在 Windows 上本就落 `Always`（`theme/mod.rs:387` 的 `system_scrollbar_mode`，auto-hide=false → Always），此处显式钉住，换平台或主题开自动隐藏后仍保持；`.scroll_bounce(false)`——桌面端末尾不做 overscroll 惯性，高密度行不会因回弹位移显成「错行」。**断言缺口**：`TableOptions` 字段是 `pub(super)`（`data_table.rs:33-41`），下游读不到，headless 也无法量滚动条常驻（可视性属渲染观感），故只以源码锚点登记，未伪造断言 |
+| `scrollbar_visible` / `fixed_cols_border` | R3（原 R1，按载体重判） | `scrollbar_visible` 默认 `Edges::all(true)`（`data_table.rs:52`），上链等于复述默认，无释放价值；`fixed_cols_border` 只在**存在冻结列**时才被消费（`table/state.rs:2044` 的 `fixed_cols_border.then(..)` 在冻结列渲染分支里），本仓当前 `fixed_right` 未接（R2），上链是死调用——等冻结列落地时一并接 |
 | `fixed_right` | R2 | 有"操作列"再上 |
 | `group_headers` / `render_group_th` / `col_span` | R3 | 结果集无分组表头场景 |
 | `render_last_empty_col` / `dump_range` / `headers` | R3 | 默认实现够用；导出走自实现 TSV，口径已自有测试 |
@@ -522,7 +523,8 @@ R2 两项（六个弹层迁 `open_dialog`——**已收口（6/6 迁完 + 收口
 | `grid/header.rs:217-248` 排序图标 | 自绘三态 16px SVG（`grid/sort_icon.rs`），`Column::sort` 传 `None` 关组件槽（`table_impl.rs:362-367`） | 14（整文件） | R3（交互不同构，理由见 §5.9 `table` 段首注） |
 | `grid/status.rs:643-917` 状态行外壳 / `:775-891` 翻页 / 表头徽标 / `panel/tabs.rs:785/1276` 统计与分组结果表 | 自绘布局与四钮翻页 | — | R3（理由见 §5.9） |
 
-> **落地节奏（2026-12-01）**：表一里三行已落地——状态行分隔线（`e16fcfb3`）、三处空态（`db285062`，用 `Empty` 后归零虚线框/内距，保留原字号与灰字）、六个弹层里的**前 4 层**（取全部确认、自动刷新配置、跳转到列、复制列名选项 → 窗口级 `Dialog`）。另三行（筛选历史浮层、`kv_row`、排序图标）动手前做了组件默认视觉复核，结论是**与自研视觉不等值**、排序图标连交互模型都不同构（证据见 §5.9 对应条目），已判 **R3 保留自绘**并写明复核触发条件：不做「换了再说」的折中。
+> **落地节奏（2026-12-01）**：`table` 段的 builder 两条（`scrollbar_mode` + `scroll_bounce`）已上链 `grid/status.rs:619`（当轮最后一刀）。
+> 表一里三行已落地——状态行分隔线（`e16fcfb3`）、三处空态（`db285062`，用 `Empty` 后归零虚线框/内距，保留原字号与灰字）、六个弹层里的**前 4 层**（取全部确认、自动刷新配置、跳转到列、复制列名选项 → 窗口级 `Dialog`）。另三行（筛选历史浮层、`kv_row`、排序图标）动手前做了组件默认视觉复核，结论是**与自研视觉不等值**、排序图标连交互模型都不同构（证据见 §5.9 对应条目），已判 **R3 保留自绘**并写明复核触发条件：不做「换了再说」的折中。
 > 已迁五层的同类视觉缺口（遮罩不压暗 / 内距 16px / 纵向偏上 10% / 组件自带 ✕）不是漏做：`DialogProps::overlay_visible` 是 `pub(crate)` 且无公开 setter（`dialog/dialog.rs:749-751`），要压暗得给 vendor 开口子，已登记为 R2 待办，不擅自改 vendor；宽度一律保原值（448 / 420 / 384 / 420 / 560px），不吃组件默认。
 > 刀 4 另发现**跳转到列的键位入口断链**（`GotoColumn` action 有绑定无处理器，`open_goto_column` 除用例 0 调用点）：属行为缺口，已记入任务书 §4.3 尾注与 `result-panel.md` §9.58.9，未擅自接线。
 > 刀 5（复制列名选项）有一处与前几刀不同的口径：页脚**没有**用 `DialogFooter`——左侧要放「将复制 N 个列名（分隔符 X）」预览串，而 `DialogFooter` 是 `justify_flex_end()` 纯右对齐（`dialog/footer.rs`），故页脚自排 `h_flex().justify_between()` 挂在正文末尾；预览串每帧按第一行输入框当前显示串重算，不另设事件。详情见任务书 §4.4。
@@ -546,7 +548,7 @@ R2 两项（六个弹层迁 `open_dialog`——**已收口（6/6 迁完 + 收口
 | `Notification`（`push_notification`） | `window_ext.rs:118`+`:218` | 0 | 导出完成 / 复制成功只改状态行文字 | R2 |
 | `HoverCard` / `Kbd` / `Radio` / `Switch` / `Select` / `Combobox` / `ColorPicker` / `SearchableList` / `GroupBox` / `Accordion` / `Sidebar` / `Inspector` | 各模块根 | 0 | **无模块内场景**：自定义颜色入口在设置页、分组折叠不在结果集、无单选/开关需求 | 不出档 |
 | `table` 钩子 7 个：`group_headers` / `render_group_th` / `render_last_empty_col` / `load_more_threshold` / `loading` / `render_loading` / `visible_columns_changed` | `table/delegate.rs` | 18/25 实现 | 见 `table` 段 | R1/R3 |
-| `table` builder 4 个：`scrollbar_mode` / `scrollbar_visible` / `scroll_bounce` / `fixed_cols_border`；API 3 个：`clear_selection` / `headers` / `dump_range`；`Column::fixed_right` | `data_table.rs:185/171/137/165`、`state.rs:732/752/780`、`column.rs:179` | 0 | 见 `table` 段 | R1/R2/R3 |
+| `table` builder 4 个：`scrollbar_mode` / `scrollbar_visible` / `scroll_bounce` / `fixed_cols_border`；API 3 个：`clear_selection` / `headers` / `dump_range`；`Column::fixed_right` | `data_table.rs:185/171/137/165`、`state.rs:732/752/780`、`column.rs:179` | 2（`grid/status.rs:619` 的 `scrollbar_mode` + `scroll_bounce`） | 见 `table` 段 | `scrollbar_mode`/`scroll_bounce` **R1 ✅**；`scrollbar_visible`/`fixed_cols_border` R3（复述默认 / 无冻结列载体）；`clear_selection`/`headers`/`dump_range` R3；`fixed_right` R2 |
 
 **表三：已经是组件、别再当手搓（防误判）**
 

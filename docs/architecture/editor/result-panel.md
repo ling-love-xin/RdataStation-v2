@@ -11389,10 +11389,24 @@ headless 无法断言；本条依据是源码（`window.rs:1154-1167` 的解析�
 **验证**：`cargo test -p rds-result-panel --lib` = **514 passed / 0 failed**；
 `cargo test -p rds-ui-guard` = **4 passed**。
 
+#### 20.8.10 已交付 · 网格滚动条常驻与关回弹（2026-12-01）
+
+- `grid/status.rs` 的 `DataTable` 组链上两处组件能力（`table/data_table.rs:137/185`）：
+  `.scrollbar_mode(ScrollbarMode::Always)`、`.scroll_bounce(false)`。
+- 口径不是对齐 DBeaver，而是**可发现性**：视窗外还有列 / 行时，滚动条常驻才看得出来
+  （组件对 data grid 的原话，`data_table.rs:180-186`）。平台在 Windows 上本就落到 `Always`
+  （`theme/mod.rs:387`），显式钉住是为了换平台 / 主题开自动隐藏后网格仍保持该语义。
+- 关回弹：桌面端末尾继续滚不做 overscroll 惯性，本仓网格行高 18–24px，回弹位移会造成「错行」错觉。
+- 未上链两项：`scrollbar_visible`（默认即全显示，上链等于复述默认）、`fixed_cols_border`
+  （只在冻结列渲染分支里被消费，`table/state.rs:2044`；本仓 `fixed_right` 未接，等冻结列落地一并接）。
+- 断言缺口：`TableOptions` 是 `pub(super)`（`data_table.rs:33-41`），下游读不到；滚动条是否常驻属渲染观感，
+  headless 量不到，故只按源码锚点登记，未伪造断言。单测 **543 passed / 0 failed**（几何断言未受影响的实测依据）。
+
 ## 21. 遗留汇总
 
 按「能不能做」分三档：① 等模型（结构性缺口，见 §0.4）；② 等外部条件（并行线 / 框架）；
 ③ 待用户拍板。每条回指原小节。**「本仓可做、尚未开工」的清单不在本表，见 §20.8.1。**
+
 
 ### 21.1 等模型
 

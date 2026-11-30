@@ -8,6 +8,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -622,6 +623,15 @@ pub fn render(
                             // （紧凑 18 / 标准 20 / 宽松 24），不写 size 会落到组件默认 32。
                             .stripe(grid_zebra)
                             .bordered(false)
+                            // 【组件释放】数据网格把滚动条钉成常驻：视窗外还有列 / 行时，
+                            // 滚动条常驻才看得出来（组件对 data grid 的原话，`table/data_table.rs:180-186`）。
+                            // 平台在 Windows 上本来就落到 `Always`（`theme/mod.rs:387` 的
+                            // `system_scrollbar_mode`），这里显式钉住，换平台 / 主题开自动隐藏后
+                            // 结果集仍保持「有内容就有指示」。
+                            .scrollbar_mode(ScrollbarMode::Always)
+                            // 【组件释放】关掉弹性回弹：桌面端末尾继续滚不做 overscroll 惯性，
+                            // 行不会因回弹位移造成「错行」错觉（本仓网格是高密度行，位移很显眼）。
+                            .scroll_bounce(false)
                             .with_size(gpui_kit::component::Size::Size(px(grid_density.row_height())))
                             .when_some(
                                 state.read(cx).delegate().header_row_height(),
