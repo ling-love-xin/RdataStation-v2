@@ -187,10 +187,8 @@ pub struct EditorPanel {
     lsp_ready: bool,
     /// 用户排过的工具栏布局（视图偏好，与会话执行语义无关）
     ///
-    /// 承载位先落、渲染消费点后接：`crates/editor/ui/src/chrome/toolbar.rs` 现在出的是
-    /// 10 条**文档命令**的默认序，而 `ToolbarLayout` 描述的是 12 项**旧执行簇**目录，
-    /// 两套目录交集只有 execute / format（台账 N5-4b-5 偏离条）。接进来之前先保证
-    /// 这份偏好**存得住、恢复得回、读得出**，渲染随执行簇那刀一起做。
+    /// 渲染消费点已接（M7-F-4 主体）：`chrome/toolbar.rs::build` 按它的顺序 / 可见性 / 分组出段，
+    /// 目录 12 项经 `command_of` 映射成命令，布局之外仍声明在 `Place::Toolbar` 的命令收进固定段。
     toolbar: ToolbarLayout,
 }
 

@@ -228,14 +228,17 @@ fn 折叠切换返回值与状态一致() {
 
 #[test]
 fn 工具栏顺序等于命令表工具栏顺序() {
+    // 本用例钉的是 `panel.entries`（命令表口径的通用出口）；**真正的工具栏顺序来自
+    // `ToolbarLayout`**（M7-F-4 主体，见 `tests/chrome.rs` 的布局口径用例），这里只管
+    // "按位置过滤时顺序仍取命令表顺序、不二次排序"。
     let panel = editable_panel();
     let expected: Vec<&str> = command::placed(Place::Toolbar).map(|s| s.id.as_str()).collect();
     let got: Vec<&str> = panel.entries(Place::Toolbar).iter().map(|e| e.spec.id.as_str()).collect();
     assert_eq!(got, expected);
     assert_eq!(panel.entry_count(Place::Toolbar), expected.len());
-    // 三个位置共用同一张表，工具栏是子集
-    assert!(panel.entry_count(Place::Toolbar) <= panel.entry_count(Place::Palette));
+    // 三个位置共用同一张表：菜单是全集，另外两个位置都含在它里面
     assert!(panel.entry_count(Place::Toolbar) <= panel.entry_count(Place::Menu));
+    assert!(panel.entry_count(Place::Palette) <= panel.entry_count(Place::Menu));
 }
 
 #[test]

@@ -9,11 +9,12 @@ use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
+use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 
 use rds_editor_ui::body::diagnostics::{Diag, Summary};
 use rds_editor_ui::chrome::menu;
 use rds_editor_ui::chrome::status_bar::{self, CursorSpot, Input, Slot, Tone};
-use rds_editor_ui::chrome::toolbar::{self, Group};
+use rds_editor_ui::chrome::toolbar;
 
 fn sql_spec(shape: Shape) -> SpecView {
     SpecView::new(shape, SQL_PROFILE.id).with_profile(Some(&SQL_PROFILE))
@@ -31,52 +32,97 @@ fn state() -> UiState {
 }
 
 #[test]
-fn toolbar_covers_every_toolbar_command() {
+fn toolbar_follows_the_layout_order_and_visibility() {
     let spec = sql_spec(Shape::Single);
-    let model = toolbar::build(&spec, &state(), false, false);
-    let expected: Vec<&str> = editor_model::command::placed(editor_model::command::Place::Toolbar)
-        .map(|command| command.id.as_str())
-        .collect();
-    assert_eq!(expected.len(), 10, "工具栏命令应有 10 条");
+    let layout = ToolbarLayout::default_layout();
+    let model = toolbar::build(&spec, &state(), false, false, &layout);
+
+    // 第一段 = 布局的执行组：执行 / 全部运行 / 新结果集
+    // （执行当前语句、执行选区默认隐藏；批量执行目录里有、命令还没有 → 不摆）
+    let first = &model.sections()[0];
+    assert_eq!(first.title, "执行");
     assert_eq!(
-        model.entries().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        expected,
-        "工具栏顺序必须与命令表一致"
+        first.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["editor.execute", "editor.execute-all", "editor.execute-new-set"]
     );
-    // 表内命令都必须有组归属，否则会静默掉按钮
-    for command in editor_model::command::placed(editor_model::command::Place::Toolbar) {
-        assert!(
-            toolbar::group_of(command.id).is_some(),
-            "{} 没有组归属",
-            command.id
-        );
-    }
+    assert!(first.tail_separator, "默认布局的执行组后面跟着竖线分隔符");
+
+    // 第二段 = 布局的分析组整段没有命令（执行计划 / 方言转换 / 模板都缺能力）→ 不生成空段
+    assert_eq!(model.sections()[1].title, "自动提交", "空段被跳过，第三组顶上来");
+    assert_eq!(
+        model.sections()[1].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["editor.format", "editor.history"],
+        "自动提交那一项还没命令，摆出来的是格式化与历史"
+    );
+    assert!(!model.sections()[1].tail_separator, "默认布局最后一组不带尾分隔符");
+
+    // 布局之外仍声明在工具栏上的命令进固定段（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
+    let fixed: Vec<&str> = model
+        .sections()
+        .iter()
+        .skip(2)
+        .flat_map(|section| section.entries.iter().map(|entry| entry.id.as_str()))
+        .collect();
+    assert_eq!(
+        fixed,
+        [
+            "editor.save",
+            "editor.save-as",
+            "editor.open",
+            "editor.toggle-comment",
+            "editor.run-script",
+            "editor.toggle-bookmark",
+            "editor.export-result",
+            "editor.toggle-lsp",
+        ],
+        "固定段收布局目录外的工具栏命令，按 Group 顺序"
+    );
+    assert_eq!(
+        model.entries().count(),
+        13,
+        "5 格布局段 + 8 格固定段：目录里没命令的项不摆，隐藏项不摆"
+    );
 }
 
 #[test]
-fn toolbar_groups_are_stable_and_ordered() {
+fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     let spec = sql_spec(Shape::Single);
-    let model = toolbar::build(&spec, &state(), false, false);
+    let mut layout = ToolbarLayout::default_layout();
+    assert!(layout.set_visible(ToolbarItemId::ExecAll, false));
+    assert!(layout.move_item(ToolbarItemId::History, editor_model::toolbar::MoveDir::Left));
+    let model = toolbar::build(&spec, &state(), false, false, &layout);
+
+    let ids: Vec<&str> = model.entries().map(|entry| entry.id.as_str()).collect();
+    assert!(!ids.contains(&"editor.execute-all"), "藏掉的项不摆");
+    // `move_item` 把历史挪到格式化前面：工具栏顺序跟着布局走，不是跟命令表走
     assert_eq!(
-        model.groups(),
-        vec![
-            Group::File,
-            Group::Edit,
-            Group::Run,
-            Group::Navigate,
-            Group::Output,
-            Group::Lsp
-        ]
+        model.sections()[1].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["editor.history", "editor.format"],
+        "段内顺序 = 布局顺序"
     );
-    // 每组第一格才插分隔线
-    let flags: Vec<bool> = (0..model.entries().len())
-        .map(|i| model.starts_group(i))
-        .collect();
-    assert_eq!(flags.iter().filter(|flag| **flag).count(), 6);
-    assert!(model.starts_group(0));
-    assert!(!model.starts_group(1));
-    assert_eq!(model.by_group(Group::File).len(), 3);
-    assert_eq!(model.by_group(Group::Run).len(), 2);
+}
+
+#[test]
+fn toolbar_covers_every_layout_command() {
+    let spec = sql_spec(Shape::Single);
+    let layout = ToolbarLayout::default_layout();
+    let model = toolbar::build(&spec, &state(), false, false, &layout);
+    let ids: Vec<&str> = model.entries().map(|entry| entry.id.as_str()).collect();
+    // 目录里凡有命令且默认可见的项都必须在场；没有命令的五项允许缺席（缺能力，不是漏按钮）
+    for item in ToolbarItemId::ALL.iter().copied() {
+        match toolbar::command_of(item) {
+            Some(id) if item.fixed_visible() || item.visible_by_default() => {
+                assert!(ids.contains(&id.as_str()), "{item:?} 有命令且默认可见，工具栏必须摆它")
+            }
+            _ => {}
+        }
+    }
+    // 固定段里的每条命令也必须在场（否则等于把功能入口藏起来）
+    for command in editor_model::command::placed(editor_model::command::Place::Toolbar) {
+        if toolbar::item_of(command.id).is_none() {
+            assert!(ids.contains(&command.id.as_str()), "{} 属于固定段，不得漏", command.id);
+        }
+    }
 }
 
 #[test]
@@ -84,11 +130,11 @@ fn toolbar_disables_what_predicates_forbid() {
     let mut ui = state();
     ui.read_only = true;
     let spec = sql_spec(Shape::Single);
-    let model = toolbar::build(&spec, &ui, false, false);
+    let layout = ToolbarLayout::default_layout();
+    let model = toolbar::build(&spec, &ui, false, false, &layout);
     let enabled = |id: &str| {
         model
             .entries()
-            .iter()
             .find(|entry| entry.id.as_str() == id)
             .map(|entry| entry.enabled)
     };
@@ -111,11 +157,11 @@ fn toolbar_reports_toggle_states() {
     let mut ui = state();
     ui.dirty = true;
     ui.exec = Some(BackendKind::Connection);
-    let model = toolbar::build(&spec, &ui, true, true);
+    let layout = ToolbarLayout::default_layout();
+    let model = toolbar::build(&spec, &ui, true, true, &layout);
     let toggled = |id: &str| {
         model
             .entries()
-            .iter()
             .find(|entry| entry.id.as_str() == id)
             .map(|entry| entry.toggled)
     };

@@ -253,7 +253,9 @@ const EXECUTE_ALL: CommandSpec = CommandSpec {
     title: "执行全部",
     when: runnable,
     action: ActionRef::new("run.execute-all"),
-    places: MENU_ONLY,
+    // 布局的 12 项目录里 `ExecAll` 默认可见（旧库工具栏也摆它），落位必须跟着说进工具栏：
+    // 原来的 `MENU_ONLY` 是"工具栏还没读布局"时的临时态
+    places: TOOLBAR_AND_MENU,
 };
 
 const RUN_SCRIPT: CommandSpec = CommandSpec {
@@ -267,24 +269,23 @@ const RUN_SCRIPT: CommandSpec = CommandSpec {
 // ---------------------------------------------------------------- 工具栏目录项（M7-F-4a）
 //
 // 这四条补的是 `ToolbarItemId` 12 项目录里原本"没有命令"的那几项（`ExecCurrent` /
-// `ExecSelection` / `ExecNewSet` / `History`）。**落位暂时是 `PALETTE_AND_MENU` 而不是
-// `TOOLBAR_AND_MENU`**：工具栏渲染（`chrome/toolbar.rs::build`）目前按 `Place::Toolbar`
-// 过滤、**还不读 `ToolbarLayout`**，直接把它们放进工具栏会让目录声明"默认隐藏"的两项
-// （执行当前语句 / 执行选区）变成常驻按钮——那是 UI 回归，不是补齐。等 F-4 主体把
-// layout 消费接上（可见性 + 顺序都由布局决定），把这两行 `places` 换成
-// `TOOLBAR_AND_MENU` 即可，命令本身不用改。
+// `ExecSelection` / `ExecNewSet` / `History`）。落位是 `TOOLBAR_AND_MENU`：F-4 主体已把
+// 工具栏渲染接到 `ToolbarLayout`（顺序 / 可见性 / 分组都由布局决定），所以这四条进工具栏
+// 不会再把目录声明"默认隐藏"的两项（执行当前语句 / 执行选区）变成常驻按钮——默认布局里
+// 它们仍然是隐藏的，用户在自定义面板里打开才出现。
 //
 // 其余五项（`ExecBatch` / `Explain` / `Translate` / `Template` / `TxAutoCommit`）**没有补**，
 // 因为它们缺的是能力而不是命令表条目：批量执行缺"多条语句分开提交"的通道、执行计划缺
 // 方言前缀规则、方言转换缺 SQL 层转换函数、模板缺片段库、自动提交缺事务状态端口。
-// 先声明命令再让人接不上，正是 `ui/commands.rs` 文件头禁止的空壳。
+// 先声明命令再让人接不上，正是 `ui/commands.rs` 文件头禁止的空壳；工具栏那边
+// `chrome::toolbar::command_of` 对这五项返回 `None`，布局里的这几格暂时不渲染。
 
 const EXECUTE_CURRENT: CommandSpec = CommandSpec {
     id: CommandId::new("editor.execute-current"),
     title: "执行当前语句",
     when: runnable,
     action: ActionRef::new("run.execute-current"),
-    places: PALETTE_AND_MENU,
+    places: TOOLBAR_AND_MENU,
 };
 
 const EXECUTE_SELECTION: CommandSpec = CommandSpec {
@@ -292,7 +293,7 @@ const EXECUTE_SELECTION: CommandSpec = CommandSpec {
     title: "执行选区",
     when: runnable_with_selection,
     action: ActionRef::new("run.execute-selection"),
-    places: PALETTE_AND_MENU,
+    places: TOOLBAR_AND_MENU,
 };
 
 const EXECUTE_NEW_SET: CommandSpec = CommandSpec {
@@ -300,7 +301,7 @@ const EXECUTE_NEW_SET: CommandSpec = CommandSpec {
     title: "在新结果标签中执行",
     when: runnable,
     action: ActionRef::new("run.execute-new-set"),
-    places: PALETTE_AND_MENU,
+    places: TOOLBAR_AND_MENU,
 };
 
 const SHOW_HISTORY: CommandSpec = CommandSpec {
@@ -308,7 +309,7 @@ const SHOW_HISTORY: CommandSpec = CommandSpec {
     title: "历史",
     when: always,
     action: ActionRef::new("view.history"),
-    places: PALETTE_AND_MENU,
+    places: TOOLBAR_AND_MENU,
 };
 
 const COMPLETE: CommandSpec = CommandSpec {

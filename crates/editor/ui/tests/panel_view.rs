@@ -198,13 +198,22 @@ fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
 
     cx.update(|_window, cx| {
         let model = view.read(cx).toolbar();
-        let ids: Vec<&str> = model.entries().iter().map(|e| e.id.as_str()).collect();
-        let expected = editor_model::command::placed(Place::Toolbar).count();
-        assert_eq!(ids.len(), expected, "工具栏项数必须等于命令表里工具栏那几条");
+        let ids: Vec<&str> = model.entries().map(|e| e.id.as_str()).collect();
+        // 工具栏 = 布局段（默认可见且有命令的目录项）+ 固定段（布局目录之外的工具栏命令）
+        let toolbar_commands: Vec<&str> = editor_model::command::placed(Place::Toolbar)
+            .map(|command| command.id.as_str())
+            .collect();
+        for id in &ids {
+            assert!(toolbar_commands.contains(id), "{id} 不在工具栏命令集合里");
+        }
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), ids.len(), "同一命令不得出现两次");
+        assert!(
+            !ids.contains(&"editor.execute-current"),
+            "默认布局里「执行当前语句」是隐藏项，不得摆出来"
+        );
         for entry in model.entries() {
             assert!(
                 handled_action(entry.action),
@@ -215,9 +224,8 @@ fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
         // 脏文档：保存命令必须可点；有连接：执行命令必须可点
         let save = model
             .entries()
-            .iter()
             .find(|e| e.id.as_str() == "editor.save")
-            .expect("保存命令在工具栏上");
+            .expect("保存命令在工具栏固定段");
         assert!(save.enabled, "脏文档的保存必须可点");
     });
 }
@@ -957,8 +965,8 @@ fn a_snapshot_restores_the_schema_but_a_missing_column_keeps_the_current_binding
 
 /// 会话恢复里的工具栏布局（N5-4b-6）：编码串能解就落回面板，`None` 或解不开都保留现状。
 ///
-/// 本用例只钉"存得住、恢复得回、读得出"——渲染消费点还没接（`chrome/toolbar.rs` 出的是
-/// 文档命令的默认序，与 `ToolbarLayout` 的 12 项执行簇目录不同源），所以这里不碰画面。
+/// 本用例只钉"存得住、恢复得回、读得出"——画面上怎么体现由 `chrome::toolbar::build` 的
+/// 布局口径用例负责（`tests/chrome.rs`），这里不重复断言渲染。
 #[gpui_kit::test]
 fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the_current_one(
     cx: &mut TestAppContext,

@@ -310,8 +310,7 @@ impl EditorView {
     /// [`Self::set_channel`] 回写。
     ///
     /// 工具栏布局落的是**视图偏好**（谁改都不影响语句在哪跑），因此可以按快照直接落；
-    /// 但它的渲染消费点还没接（`chrome/toolbar.rs` 出的是文档命令的默认序，与 `ToolbarLayout`
-    /// 的 12 项执行簇目录不同源），所以"恢复了却看不出变化"是当前已知的中间态。
+    /// 渲染消费点已接（`chrome/toolbar.rs::build` 读它出段），落下来画面就跟着变。
     ///
     /// 偏移一律经 [`SavedDoc::fitted`] 钩到**本次写入的文本**长度上：会话内容可能被外部改短，
     /// 不钳会让内核收到越界位置。
@@ -639,10 +638,16 @@ impl EditorView {
         }
     }
 
-    /// 本帧工具栏（判据与文案全来自 `chrome::toolbar`，本层只摆位）
+    /// 本帧工具栏（顺序 / 可见性 / 分组来自面板的布局，文案与判据来自命令表；本层只摆位）
     pub fn toolbar(&self) -> toolbar::ToolbarModel {
         let ui = dispatch::ui_state(&self.panel);
-        toolbar::build(&self.panel.spec(), &ui, false, self.panel.lsp_enabled())
+        toolbar::build(
+            &self.panel.spec(),
+            &ui,
+            false,
+            self.panel.lsp_enabled(),
+            self.panel.toolbar_layout(),
+        )
     }
 
     /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
@@ -698,9 +703,10 @@ impl Render for EditorView {
         let entity = cx.entity();
 
         let mut toolbar = Toolbar::new("editor-toolbar");
-        for group in model.groups() {
-            let mut row = ToolbarGroup::new(format!("editor-toolbar-{}", group.title()));
-            for entry in model.by_group(group) {
+        for (index, section) in model.sections().iter().enumerate() {
+            // 段边界就是视觉分隔（布局的分隔符与固定分组都已折算成段）
+            let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{index}"));
+            for entry in &section.entries {
                 let action = entry.action;
                 let entity = entity.clone();
                 let button = Button::new(format!("editor-command-{}", entry.id.as_str()))

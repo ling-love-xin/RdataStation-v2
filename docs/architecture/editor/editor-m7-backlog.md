@@ -2,7 +2,7 @@
 
 - 记录时间：2026-12-01
 - 分支 / HEAD：`feat/editor-refactor` @ `7cd029bd`（记录时）
-- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日 `CountRows`（`0bfe5491`）、`RunGroupingQuery`（§2.1）、工具栏 `F-4a` 四条命令（§4.1）相继落 `main`，复核结论随之更新
+- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日 `CountRows`（`0bfe5491`）、`RunGroupingQuery`（§2.1）、工具栏 `F-4a` 四条命令（§4.1）、**F-4 主体「渲染消费 `ToolbarLayout`」**（§4.2）相继落 `main`，复核结论随之更新
 - 目标：把 M7 已完成的全部改动合入 `main`，把**未完成部分**原样记录在此，供合并后从整个项目视角复核。
 
 ## 0 结论
@@ -61,12 +61,11 @@
 - **F-1 结果集即时换样式**：**已落地**（`016c163c`，2026-12-01）。新增 `ResultStylePort` 接缝 + `EditorResultHost::reapply_result_style` + 工作台 `on_settings_changed` 调用，行为测试 `crates/app/tests/editor_result_style.rs`（改设置不重开文档，已上屏面板读到新值）。
   - 复核提醒：`git grep -E "apply_result_style|result_style" -- crates` 的 12 个命中是 `workbench_shell::result_style::*` **类型模块**（`ColumnHeaderExtra` / `TypeStylePrefs` / `NumberFormatPref` 等偏好枚举），不是入口函数；按命中数判断「是否落地」会误判，必须看有没有「重读并重绘已上屏面板」的调用点。
 
-## 4 工具栏 F-4：前置已落 4 条（F-4a），剩 5 条缺能力
+## 4 工具栏 F-4：布局消费已落（主体），目录 12 项里 7 项有命令，剩 5 条缺能力
 
-- 新面板工具栏渲染的是 `editor_model::command::placed(Place::Toolbar)` 的命令（`crates/editor/ui/src/panel/view.rs:632` → `chrome/toolbar.rs::build`），**仍不读 `ToolbarLayout`**——布局的可见性 / 顺序 / 折叠还没被消费。
-- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），两套 id 空间交集只有 `execute` / `format`。
-- 12 项里 **9 项原本没有任何实现方**：`ExecNewSet` / `ExecCurrent` / `ExecSelection` / `ExecBatch` / `Explain` / `Translate` / `Template` / `TxAutoCommit` / `History` —— 命令表没有、dispatch 没有 tag、渲染没有按钮。
-- **F-4a（2026-12-01 第五刀）已补 4 条**：`ExecCurrent` / `ExecSelection` / `ExecNewSet` / `History`，命令、动作、dispatch、执行入口与工作台口全部接通（细节见 §4.1）。
+- **渲染已按 `ToolbarLayout` 出按钮**（2026-12-01 第六刀，§4.2）：`crates/editor/ui/src/panel/view.rs` 的 `toolbar()` 把 `panel.toolbar_layout()` 传进 `chrome/toolbar.rs::build`；`build` 先按 `layout.groups()` 出**布局段**（段的标题、段内顺序、可见性全由布局决定），再把「命令表仍在 `Place::Toolbar`、但布局目录里没有对应项」的固定项按 `ORDER` 六组补在布局段之后——保存 / 另存为 / 打开 / 注释 / 脚本 / 书签上一处·下一处 / 导出结果 / 语言服务共 8 条，功能入口一个不丢。
+- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 7 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`Format`→`editor.format`、`History`→`editor.history`；另 5 项（`ExecBatch` / `Explain` / `Translate` / `Template` / `TxAutoCommit`）返回 `None`，不渲染按钮。
+- **F-4a（2026-12-01 第五刀）已补 4 条命令**：`ExecCurrent` / `ExecSelection` / `ExecNewSet` / `History`，命令、动作、dispatch、执行入口与工作台口全部接通（细节见 §4.1）。
 - **剩 5 条没有补，因为它们缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
 
 | 目录项 | 缺什么（实证位置） |
@@ -77,14 +76,14 @@
 | `Template` | 编辑器侧片段/模板库。全仓「模板」命中都是连接模板（`connection_dialog` 的「复制为模板」）与 `crates/database/src/sql_gen.rs` 的 DML 模板 |
 | `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中 |
 
-- 结论：F-4 剩余 = **主体**（渲染消费 `ToolbarLayout`，届时把 §4.1 那 4 条的 `places` 一并扩到 `Toolbar`）+ 上述 5 项各自的能力前置。两件事都不宜与本刀混做。
+- 结论：F-4 剩余 = 上述 5 项各自的能力前置 + **组折叠**（`ToolbarLayout.folded` 有状态、旧库有 `render_collapsed_group`，新实现当前按段平铺出按钮，折叠尚未进渲染）。
 
 ### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
 
 1. **取段**（`crates/editor/services/src/sql/scope.rs`）：新增 `statement_only(text, cursor) -> Option<RunTarget>`（来源标签 `Statement`，**忽略选区**）与 `selection_only(text, selection) -> Option<RunTarget>`（只吃选区，空选区返回 `None` 而**不回退**到光标语句）。测试 `crates/editor/services/tests/sql_scope.rs` 加 2 条。
 2. **执行入口**（`crates/app/src/editor_run.rs`）：`RunCommand` 由三档扩到六档（`Execute` / `ExecuteCurrent` / `ExecuteSelection` / `ExecuteNewSet` / `ExecuteAll` / `Script`），`parse` 认三个新标签，`placement()` 一律 `NewSet`。`ExecuteNewSet` 与主执行取段相同、落位也相同——**本仓执行类已固定新结果集**（`editor_run.rs` 原注释：旧实现 2026-10-27 口径），两项同义是既成事实，等主执行改回「覆盖当前结果」才分家。
 3. **命令表 / 动作 / dispatch**：`crates/editor/model/src/command.rs` 加 4 条 `CommandSpec`（`editor.execute-current` / `editor.execute-selection` / `editor.execute-new-set` / `editor.history`）与新谓词 `runnable_with_selection`；`crates/editor/ui/src/commands.rs` 加 4 个 `doc_action!`（`ALL` 17 → 21）；`crates/editor/ui/src/body/edit_commands.rs::route` 加 4 个标签到 `Route::Host`；`crates/editor/ui/src/panel/dispatch.rs::HANDLED` 18 → 22；`crates/editor/ui/src/chrome/toolbar.rs::group_of` 补 4 条映射（`Run` 组三条 + `History` 归 `File`）。
-4. **落位暂不进工具栏**：4 条命令的 `places` 取 `PALETTE_AND_MENU`。原因写在表上方注释里——工具栏渲染**还没读 `ToolbarLayout`**，此刻把「执行当前语句 / 执行选区」放进 `Place::Toolbar` 会让目录声明「默认隐藏」的两项变成常驻按钮（UI 回归）。F-4 主体接通布局消费时改这一处即可。
+4. **落位**（本刀先取 `PALETTE_AND_MENU`，第六刀改扩）：4 条命令的 `places` 当初取 `PALETTE_AND_MENU`，原因是工具栏渲染**还没读 `ToolbarLayout`**，放进 `Place::Toolbar` 会让目录声明「默认隐藏」的项变成常驻按钮。**该理由已随 F-4 主体失效**：第六刀把这 4 条与 `editor.execute-all` 一并改成 `TOOLBAR_AND_MENU`——布局段按 `visible_items()` 出按钮，`ExecCurrent` / `ExecSelection` 默认隐藏（只有用户在「自定义工具栏」里勾上才出现），`ExecNewSet` / `ExecAll` 在默认布局里可见。
 5. **历史面板**（`crates/workbench/src/view/workspace.rs`）：`view.history` 走**已有的** `doc_commands` 命令标签口，落点是 `WorkbenchView::open_right_panel(RightPanel::History, window, cx)`——tab 挂载/激活只在本视图的 DockArea 上做得到，`Shared::open_right_panel` 只改状态。右侧历史 tab（`HistoryPanelTab`）与实体装配在 `crates/app/src/history_panel_install.rs` + `crates/workbench/src/panels/right_tabs.rs:251` 早已存在，缺的正是这个入口。
 6. **顺手修掉「选区恒为空」的前置缺陷**（做第 2 条时暴露）：`HostCommand.offsets` 来自 `gpui-base` 的 `cursor_offsets()`，语义是**每个 selection 的游标**（`vendor/gpui-base/src/input/base/state.rs:3732`），单光标时只有一项、**不含锚点**；而 `HostCommand` 的注释与 `editor_run::selection_of` 都按 `[cursor, anchor, ..]` 解析 → app 侧算出的选区恒为 `cursor..cursor`，主执行的「选区优先」实际从未生效（实测 `run.execute` 提交的是光标那条语句，不是选中文本）。改法：`HostCommand` 增 `selection: Option<(usize, usize)>`（`crates/editor/ui/src/panel/view.rs`），由 `EditorBody::selection_offsets(cx)`（`crates/editor/ui/src/body/mod.rs`，读内核 `selected_range`，空选区返回 `None`）在两个构造点（`handle` 的 `Route::Host` 与 `fire`）填好；`target_for(..., selection)` 只认这一项，`offsets` 退为「光标落点」，旧注释同步改写。
 
@@ -93,6 +92,22 @@
 - `cargo check --offline -p rds-editor-model -p rds-editor-services -p rds-editor-ui` exit 0（仅既有 `unused variable: schema` 警告）；`cargo check --offline -p rds-app -p rds-workbench --tests` exit 0。
 - 全绿：`sql_scope` 14（新增 2）、`command_table` 9、`chrome` 16、`edit_commands` 9、`panel_view` 25、`panel` 20、`editor_gateway` **58**（新增 4，56 → 58）。
 - 期间两条红（`the_explicit_selection_command_takes_only_the_selection` / `execute_current_ignores_the_selection_and_runs_the_caret_statement`）由第 6 条修掉；测试夹具同时改成「先 `reveal` 落光标、再 `select_range`」——顺序反了会被内核的 `set_cursor_position` 清掉选区。
+
+### 4.2 F-4 主体（2026-12-01 第六刀）：渲染消费 `ToolbarLayout`
+
+1. **渲染层重写**（`crates/editor/ui/src/chrome/toolbar.rs`）：`Entry` 去掉 `group` 字段（分组改由「段」承载）；新增 `ToolbarSection { title, entries, tail_separator }` 与 `ToolbarModel { sections }`，对外 `sections()` / `is_empty()` / `entries()`（迭代器）/ `section_of(id)`。`build(spec, ui, bookmarked, lsp_on, layout)`：先按 `layout.groups()` 出**布局段**（`visible_items()` → `command_of` → `entry_of`，空段跳过、标题取 `group.head.label()`），再按 `ORDER` 六组补**固定段**（只收 `Place::Toolbar` 且 `item_of(id).is_none()` 的命令）。
+2. **映射表**（同文件）：`pub fn command_of(item) -> Option<CommandId>`（12 项目录里 7 项有命令）与 `pub fn item_of(id) -> Option<ToolbarItemId>`（反向）。`Group` / `group_of` **保留**——`chrome/menu.rs` 的 `Section{group, items}` 与 `ORDER` 仍依赖它们。
+3. **消费点**（`crates/editor/ui/src/panel/view.rs`）：`toolbar()` 多传 `self.panel.toolbar_layout()`；`render()` 按 `model.sections().enumerate()` 每段一个 `ToolbarGroup::new(format!("editor-toolbar-section-{index}"))`；`restore()` 与 `set_toolbar_layout()` 的「渲染消费点还没接」注释改为已接。`crates/editor/ui/src/panel/mod.rs` 的 `toolbar` 字段注释同步。
+4. **命令表**（`crates/editor/model/src/command.rs`）：`editor.execute-current` / `execute-selection` / `execute-new-set` / `editor.history` 由 `PALETTE_AND_MENU` 改 `TOOLBAR_AND_MENU`；`editor.execute-all` 由 `MENU_ONLY` 改 `TOOLBAR_AND_MENU`（布局里 `ExecAll` 默认可见，旧库也摆它）。
+5. **用例**：`crates/editor/ui/tests/chrome.rs` 删旧三条、新增五条——`toolbar_follows_the_layout_order_and_visibility`（默认布局：第 0 段标题「执行」+ entries `execute`/`execute-all`/`execute-new-set` + `tail_separator`；第 1 段标题「自动提交」+ `format`/`history`；固定段 8 条；总 13 格）、`toolbar_hidden_items_disappear_and_order_comes_from_the_layout`（藏 `ExecAll` + `move_item(History, Left)` → 段内序变 `[history, format]`）、`toolbar_covers_every_layout_command`、`toolbar_disables_what_predicates_forbid`、`toolbar_reports_toggle_states`。`tests/panel_view.rs` 的工具栏全覆盖用例改为「每条 id 必在 `Place::Toolbar` 集合内 + 无重复 + 默认不出现 `editor.execute-current` + 保存可点」；`tests/panel.rs` 的 `工具栏顺序等于命令表工具栏顺序` 去掉 `Toolbar <= Palette` 断言（工具栏品类已由布局决定，不再是命令面板的子集），改为 `Toolbar <= Menu && Palette <= Menu`。
+
+**验证**（`D:\RdataStation\RDS\wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：
+
+- `cargo check --offline -p rds-editor-model -p rds-editor-ui --tests` exit 0（7m22s，无新增 warning）。
+- 全绿：`chrome` 17、`panel_view` 25、`panel` 20、`edit_commands` 9、`editor_gateway` 58、`rds-editor-model --lib` 27。
+- 期间两条红都已修：① 编译 `E0599`（`model.entries().iter()`，`entries()` 已改成迭代器）；② `panel` 那条 `Toolbar <= Palette` 断言随布局扩品类失效，改成对各位置都包含于 `Menu`。
+
+**未做**：组折叠（`ToolbarLayout.folded` 不进渲染）；§4 表里 5 项的能力前置。**既有缺陷（非本刀引入）**：`EditorView::toolbar()` 的 `bookmarked` 仍硬传 `false`（`crates/editor/ui/src/panel/view.rs:647`），所以工具栏上「书签」按钮的开关态在视图层永不亮——`PanelState::has_bookmark(line)` 已存在，卡点是 `toolbar()` 不取 `cx`、拿不到光标行；要修需改签名为 `toolbar(&self, cx: &App)` 并同步 `tests/panel_view.rs` 两处调用。**待拍板**：主执行是否改回 `Replace`（当前 `Execute` 与 `ExecuteNewSet` 同落 `NewSet`）。
 
 ## 5 契约缺口（跨项的共性问题）
 
@@ -157,6 +172,6 @@
 
 - `FetchMore` / `FetchAll` / `AskFetchAll`（缺分段载荷）**不在本线接**：撞同一批文件，等该线合入 main 后从整仓视角接。
 - `LocateError`（缺执行错误点位）**不在本线接**：点位要引擎侧提取并随回执带回，落点正是 `sql_service.rs` / `fetch_exec.rs`。
-- 其余项（`AnalysisCustom` / F-4 主体 / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（本刀，§4.1）已按此路径落 main。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支，均不在该线手上。
+- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）与 **F-4 主体**（§4.2）已按此路径落 main。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}` 与 `crates/editor/model/src/command.rs`，均不在该线手上。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。

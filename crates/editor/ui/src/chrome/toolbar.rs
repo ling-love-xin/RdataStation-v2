@@ -1,16 +1,19 @@
-// 责任: 面板工具栏的内容模型——只回答"这一格按钮叫什么、在哪一组、亮不亮、按下去发哪个标签"，
+// 责任: 面板工具栏的内容模型——只回答"这一格按钮叫什么、在哪一段、亮不亮、按下去发哪个标签"，
 // 不持有任何视图状态、不碰 `Button` 组件、不派发动作。
 //
-// 边界：命令清单与谓词全部来自 `model::command::COMMANDS`，本文件只做三件事——
-//   1. 按 `Place::Toolbar` 过滤（顺序仍取命令表顺序，不另排）；
-//   2. 把扁平表切成视觉分组（组间由渲染侧插 `Separator`）；
+// 边界：顺序、可见性、分组**全部来自 `model::toolbar::ToolbarLayout`**（用户在自定义面板里排过的
+// 那一份，M7-F-4 主体）；命令的文案 / 谓词 / 标签来自 `model::command::COMMANDS`，本层只做三件事——
+//   1. 把布局的 12 项目录映射成命令（目录里有、能力还没接的 5 项不摆，见 backlog §4 缺口表）；
+//   2. 布局之外还留在 `Place::Toolbar` 上的命令（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
+//      收进**固定段**排在其后——它们不在自定义范围，与旧库「固定区」同口径；
 //   3. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`。
-// 新增组 = 改 `group_of` 一处；表外 id 返回 `None`，由测试钉死"工具栏不得出现未知命令"。
+// 新增组 = 改 `group_of` 一处（固定段与菜单共用）；目录项新增命令 = 改 `command_of` 一处。
 
-use editor_model::command::{SpecView, UiState};
+use editor_model::command::{Place, SpecView, UiState};
 use editor_model::ids::CommandId;
+use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 
-/// 工具栏分组（从左到右的顺序即枚举顺序）
+/// 固定段 / 菜单的分组（从左到右的顺序即枚举顺序）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     /// 保存 / 另存为 / 打开
@@ -41,10 +44,19 @@ impl Group {
     }
 }
 
+/// 固定段的组序（与菜单同序；布局段不参与这一套）
+const ORDER: &[Group] = &[
+    Group::File,
+    Group::Edit,
+    Group::Run,
+    Group::Navigate,
+    Group::Output,
+    Group::Lsp,
+];
+
 /// 工具栏里的一格
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    pub group: Group,
     pub id: CommandId,
     pub title: &'static str,
     /// `dispatch` 的稳定标签（点下去交给 ui dispatch 映射）
@@ -54,84 +66,174 @@ pub struct Entry {
     pub toggled: bool,
 }
 
+/// 工具栏的一段（= 布局里被分隔符界定的连续项，或固定分组的一段）
+///
+/// 渲染侧一段一个 `ToolbarGroup`：段边界即视觉分隔，不需要再插 `Separator`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolbarSection {
+    /// 段标题（布局段取组头项的目录名；固定段取 [`Group::title`]）
+    pub title: &'static str,
+    /// 本段要摆的按钮（已过滤：隐藏项 / 无命令的目录项都不在里面）
+    pub entries: Vec<Entry>,
+    /// 本段尾部有竖线分隔符（与布局投影同源；固定段恒 `false`）
+    pub tail_separator: bool,
+}
+
 /// 一次渲染用的工具栏快照
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolbarModel {
-    entries: Vec<Entry>,
+    sections: Vec<ToolbarSection>,
 }
 
 impl ToolbarModel {
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
+    pub fn sections(&self) -> &[ToolbarSection] {
+        &self.sections
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.sections.is_empty()
     }
 
-    /// 本帧出现的组（顺序 = `Group` 枚举顺序）
-    pub fn groups(&self) -> Vec<Group> {
-        let mut out: Vec<Group> = Vec::new();
-        for entry in &self.entries {
-            if !out.contains(&entry.group) {
-                out.push(entry.group);
-            }
-        }
-        out
+    /// 全部按钮（顺序 = 段顺序 + 段内顺序；用于"不漏命令"与开关态断言）
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.sections.iter().flat_map(|section| section.entries.iter())
     }
 
-    /// 这一格是不是某组的第一格（渲染侧在这里之前插竖分隔线）
-    pub fn starts_group(&self, index: usize) -> bool {
-        match (index, index.checked_sub(1).and_then(|i| self.entries.get(i))) {
-            (0, _) => true,
-            (_, None) => true,
-            (_, Some(prev)) => {
-                self.entries
-                    .get(index)
-                    .map(|cur| cur.group != prev.group)
-                    .unwrap_or(false)
-            }
-        }
-    }
-
-    pub fn by_group(&self, group: Group) -> Vec<&Entry> {
-        self.entries
+    /// 某一格在哪一段（测试与日志定位用；不在场返回 `None`）
+    pub fn section_of(&self, id: CommandId) -> Option<&ToolbarSection> {
+        self.sections
             .iter()
-            .filter(|entry| entry.group == group)
-            .collect()
+            .find(|section| section.entries.iter().any(|entry| entry.id == id))
     }
 }
 
-/// 从命令表 + 状态位算出本帧工具栏
+/// 从布局 + 命令表 + 状态位算出本帧工具栏
 ///
+/// 布局段是**权威**：顺序、可见性、分组都按它；固定段只收布局目录之外、仍声明要在工具栏上
+/// 出现的命令（它们排不进自定义面板，与旧库「固定区」同口径）。
 /// `bookmarked` = 光标所在行已有书签；`lsp_on` = 语言服务对本文档处于开启态。
-/// 两者都只影响 `toggled`（亮不亮仍由谓词决定，避免"开关看着是开的但点不动"）。
-pub fn build(spec: &SpecView, ui: &UiState, bookmarked: bool, lsp_on: bool) -> ToolbarModel {
-    let mut entries = Vec::new();
-    for command in editor_model::command::placed(editor_model::command::Place::Toolbar) {
-        let Some(group) = group_of(command.id) else {
-            // 表内命令必有组；这里不 panic，靠测试 `toolbar_covers_every_toolbar_command` 拦住
+pub fn build(
+    spec: &SpecView,
+    ui: &UiState,
+    bookmarked: bool,
+    lsp_on: bool,
+    layout: &ToolbarLayout,
+) -> ToolbarModel {
+    let mut sections: Vec<ToolbarSection> = Vec::new();
+
+    // 1) 布局段：目录 12 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）
+    for group in layout.groups() {
+        let mut entries = Vec::new();
+        for item in group.visible_items(layout) {
+            let Some(id) = command_of(item) else {
+                // 目录里有这一项，但命令/能力还没接（ExecBatch/Explain/Translate/Template/TxAutoCommit）
+                continue;
+            };
+            entries.push(entry_of(id, spec, ui, bookmarked, lsp_on));
+        }
+        if entries.is_empty() {
             continue;
-        };
-        let toggled = match command.id.as_str() {
-            "editor.toggle-bookmark" => bookmarked,
-            "editor.toggle-lsp" => lsp_on,
-            _ => false,
-        };
-        entries.push(Entry {
-            group,
-            id: command.id,
-            title: command.title,
-            action: command.action.tag(),
-            enabled: command.enabled(spec, ui),
-            toggled,
+        }
+        sections.push(ToolbarSection {
+            title: group.head.label(),
+            entries,
+            tail_separator: group.tail_separator,
         });
     }
-    ToolbarModel { entries }
+
+    // 2) 固定段：`Place::Toolbar` 里不在布局目录的命令，按 `Group` 分组成段、排在布局段之后
+    for group in ORDER {
+        let mut entries = Vec::new();
+        for command in editor_model::command::placed(Place::Toolbar) {
+            if item_of(command.id).is_some() {
+                continue; // 已在布局段里摆过
+            }
+            let Some(entry_group) = group_of(command.id) else {
+                continue;
+            };
+            if entry_group != *group {
+                continue;
+            }
+            entries.push(entry_of(command.id, spec, ui, bookmarked, lsp_on));
+        }
+        if entries.is_empty() {
+            continue;
+        }
+        sections.push(ToolbarSection {
+            title: group.title(),
+            entries,
+            tail_separator: false,
+        });
+    }
+
+    ToolbarModel { sections }
+}
+
+/// 目录项 → 命令（12 项里已有命令的 7 项；其余 5 项缺能力，见 backlog §4 缺口表）
+///
+/// 改这里等于改「工具栏上这一格按下去发什么」：只在目录项真正有命令时才接，
+/// 宁可这一段少一格，也不摆一个点了没反应的按钮（`ui/commands.rs` 文件头禁止空壳）。
+pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
+    let id = match item {
+        ToolbarItemId::ExecRun => CommandId::new("editor.execute"),
+        ToolbarItemId::ExecAll => CommandId::new("editor.execute-all"),
+        ToolbarItemId::ExecCurrent => CommandId::new("editor.execute-current"),
+        ToolbarItemId::ExecSelection => CommandId::new("editor.execute-selection"),
+        ToolbarItemId::ExecNewSet => CommandId::new("editor.execute-new-set"),
+        ToolbarItemId::Format => CommandId::new("editor.format"),
+        ToolbarItemId::History => CommandId::new("editor.history"),
+        ToolbarItemId::ExecBatch
+        | ToolbarItemId::Explain
+        | ToolbarItemId::Translate
+        | ToolbarItemId::Template
+        | ToolbarItemId::TxAutoCommit => return None,
+    };
+    Some(id)
+}
+
+/// 命令 → 目录项（`build` 判"这条命令是否已在布局段里"用）
+pub fn item_of(id: CommandId) -> Option<ToolbarItemId> {
+    ToolbarItemId::ALL
+        .iter()
+        .copied()
+        .find(|item| command_of(*item) == Some(id))
+}
+
+/// 一条命令 → 一格（谓词与文案取命令表，开关态取面板当前状态）
+fn entry_of(
+    id: CommandId,
+    spec: &SpecView,
+    ui: &UiState,
+    bookmarked: bool,
+    lsp_on: bool,
+) -> Entry {
+    let Some(command) = editor_model::command::by_id(id) else {
+        // `COMMANDS` 是唯一清单，调用方给的都是表内 id；真给了表外 id 就摆一格"永远灰"的按钮，
+        // 比 panic 安全（测试 `toolbar_covers_every_layout_command` 会拦住拼错）
+        return Entry {
+            id,
+            title: id.as_str(),
+            action: "",
+            enabled: false,
+            toggled: false,
+        };
+    };
+    let toggled = match id.as_str() {
+        "editor.toggle-bookmark" => bookmarked,
+        "editor.toggle-lsp" => lsp_on,
+        _ => false,
+    };
+    Entry {
+        id,
+        title: command.title,
+        action: command.action.tag(),
+        enabled: command.enabled(spec, ui),
+        toggled,
+    }
 }
 
 /// 命令 id → 组（唯一映射表；**命令表里每一条都必须在这里登记**，
-/// 工具栏只取其中 `Place::Toolbar` 的那几条，菜单取全部）
+/// 固定段与右键菜单按它分组，布局段不看它）
 pub fn group_of(id: CommandId) -> Option<Group> {
     let group = match id.as_str() {
         "editor.save" | "editor.save-as" | "editor.open" | "editor.close" | "editor.history" => {
