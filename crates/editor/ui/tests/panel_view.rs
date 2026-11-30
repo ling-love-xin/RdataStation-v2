@@ -184,7 +184,7 @@ fn panel_mounts_in_a_window_and_draws(cx: &mut TestAppContext) {
     cx.update(|_window, cx| {
         let view = view.read(cx);
         assert_eq!(view.document_id().as_str(), "doc-1");
-        assert!(!view.toolbar().is_empty(), "工具栏不得为空");
+        assert!(!view.toolbar(cx).is_empty(), "工具栏不得为空");
     });
 }
 
@@ -197,7 +197,7 @@ fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
     draw(&mut cx);
 
     cx.update(|_window, cx| {
-        let model = view.read(cx).toolbar();
+        let model = view.read(cx).toolbar(cx);
         let ids: Vec<&str> = model.entries().map(|e| e.id.as_str()).collect();
         // 工具栏 = 布局段（默认可见且有命令的目录项）+ 固定段（布局目录之外的工具栏命令）
         let toolbar_commands: Vec<&str> = editor_model::command::placed(Place::Toolbar)
@@ -783,6 +783,61 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
         assert_eq!(view.text(cx), text, "书签 gutter 不得改动文本");
         assert!(!view.panel().doc().dirty(), "书签 gutter 不得把文档推脏");
     });
+}
+
+/// 工具栏「切换书签」的按下态跟光标走（本轮修的是 `build(.., bookmarked: false)` 的传死值）
+#[gpui_kit::test]
+fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT a;\nSELECT b;",
+            window,
+            cx,
+        )
+    });
+    draw(&mut cx);
+
+    let at = |cx: &mut gpui_kit::VisualTestContext, line: usize| {
+        cx.update(|window, cx| {
+            view.update(cx, |view, view_cx| view.reveal(line, 0, window, view_cx));
+        });
+        draw(cx); // 帧 1：出布局，帧末回调再定位
+        draw(cx); // 帧 2：应用滚动
+    };
+    let toggle_state = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_window, cx| {
+            view.read(cx)
+                .toolbar(cx)
+                .entries()
+                .find(|entry| entry.id.as_str() == "editor.toggle-bookmark")
+                .expect("工具栏固定段必须有「切换书签」")
+                .toggled
+        })
+    };
+
+    // 1) 光标在第 0 行、该行没有书签 → 抬起
+    at(&mut cx, 0);
+    assert!(!toggle_state(&mut cx), "光标所在行没有书签时按钮应抬起");
+
+    // 2) 在同一行打出书签 → 按下
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("nav.toggle-bookmark", window, view_cx)
+        });
+        assert_eq!(landing, Landing::Done, "书签切换就地完成");
+        assert!(
+            view.read(cx).panel().state().has_bookmark(0),
+            "书签先落在状态里，按钮态才有可读的事实"
+        );
+    });
+    assert!(toggle_state(&mut cx), "光标所在行已有书签时按钮必须按下");
+
+    // 3) 光标挪到没有书签的第 1 行 → 又抬起（不是一旦按下就钉住）
+    at(&mut cx, 1);
+    assert!(!toggle_state(&mut cx), "换到没有书签的行后按钮必须抬起");
 }
 
 /// 缩进承载（N5-4b-1）：新文档落在内核默认那档，显式改动要连 `hard_tabs` 一起到位。

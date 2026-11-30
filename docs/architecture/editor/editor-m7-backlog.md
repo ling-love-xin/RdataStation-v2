@@ -2,7 +2,7 @@
 
 - 记录时间：2026-12-01
 - 分支 / HEAD：`feat/editor-refactor` @ `7cd029bd`（记录时）
-- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日 `CountRows`（`0bfe5491`）、`RunGroupingQuery`（§2.1）、工具栏 `F-4a` 四条命令（§4.1）、**F-4 主体「渲染消费 `ToolbarLayout`」**（§4.2）相继落 `main`，复核结论随之更新
+- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日 `CountRows`（`0bfe5491`）、`RunGroupingQuery`（§2.1）、工具栏 `F-4a` 四条命令（§4.1）、**F-4 主体「渲染消费 `ToolbarLayout`」**（§4.2）、**组折叠**（§4.3）、**书签按下态跟光标走**（§4.4）相继落 `main`，复核结论随之更新
 - 目标：把 M7 已完成的全部改动合入 `main`，把**未完成部分**原样记录在此，供合并后从整个项目视角复核。
 
 ## 0 结论
@@ -108,7 +108,7 @@
 - 期间两条红都已修：① 编译 `E0599`（`model.entries().iter()`，`entries()` 已改成迭代器）；② `panel` 那条 `Toolbar <= Palette` 断言随布局扩品类失效，改成对各位置都包含于 `Menu`。
 - 落 `main` 前已 rebase 到当时最新 `main`（`a70e9a45`，含并行线三条 result_panel 文档提交）：`cargo check` 24.56s exit 0，六组测试重跑同步全绿（`chrome` 17 / `panel_view` 25 / `panel` 20 / `edit_commands` 9 / `editor_gateway` 58 / `editor-model lib` 27）。
 
-**未做**：§4 表里 5 项的能力前置。**既有缺陷（非本刀引入）**：`EditorView::toolbar()` 的 `bookmarked` 仍硬传 `false`（`crates/editor/ui/src/panel/view.rs:647`），所以工具栏上「书签」按钮的开关态在视图层永不亮——`PanelState::has_bookmark(line)` 已存在，卡点是 `toolbar()` 不取 `cx`、拿不到光标行；要修需改签名为 `toolbar(&self, cx: &App)` 并同步 `tests/panel_view.rs` 两处调用。**待拍板**：主执行是否改回 `Replace`（当前 `Execute` 与 `ExecuteNewSet` 同落 `NewSet`）。
+**未做**：§4 表里 5 项的能力前置。**既有缺陷（非本刀引入）**：`EditorView::toolbar()` 的 `bookmarked` 曾硬传 `false`（工具栏「书签」按钮的开关态永不亮）——已在 §4.4 修掉。**待拍板**：主执行是否改回 `Replace`（当前 `Execute` 与 `ExecuteNewSet` 同落 `NewSet`）。
 
 ### 4.3 组折叠（2026-12-01 第七刀）：`folded` 进渲染
 
@@ -122,6 +122,16 @@
 **未做 / 已知缺口**：
 - **没有"点折叠"的 UI 入口**：`ToolbarLayout::toggle_collapsed` 在运行期零调用（只有测试调用）。旧库的开关在「自定义工具栏面板」的组头行（`Switch` + 折叠），该面板在新栈尚未迁移。折叠态可由会话恢复的布局串（`encode` 的 `;` 段）带进来——`decode` 会校验"折叠键必须是真实组头"（`crates/editor/model/src/toolbar.rs:480-495`），所以不是死分支。
 - **视觉未目视确认**：本刀只跑组件/模型层用例，未启动 GUI（按用户口径需人工确认后再说）。
+
+### 4.4 书签按下态跟光标走（2026-12-01 第八刀）
+
+1. **问题**：`crates/editor/ui/src/panel/view.rs::toolbar()` 曾把 `bookmarked` 硬传 `false`（非本轮引入），工具栏固定段的「切换书签」（`editor.toggle-bookmark`，`crates/editor/model/src/command.rs:340`，`TOOLBAR_AND_MENU`）因此永远抬起——`chrome/toolbar.rs::entry_of` 只把 `bookmarked` 用于这一条的 `toggled`。
+2. **改法**：`toolbar()` 签名加 `cx: &App`，书签态取**光标所在行**：`self.panel.state().has_bookmark(self.cursor_position(cx).0)`（`cursor_position` 与 `has_bookmark` 同为 0 起口径，与 gutter 打点同一份 `PanelState::bookmarks`）。调用点同步：`render()` 传 `cx`；`tests/panel_view.rs` 两处 `view.toolbar(cx)`。
+3. **用例**（`tests/panel_view.rs`，+1）：`toolbar_bookmark_toggle_follows_the_cursor`——光标第 0 行无书签时 `toggled=false`；在该行 `handle("nav.toggle-bookmark")` 打出书签后变 `true`（并先断言状态里真有第 0 行）；`reveal(1, 0)` 挪到无书签行后回到 `false`（钉住"按下态跟光标走，不是一旦按下就固定"）。
+
+**验证**：`panel_view` **26**（+1）、`chrome` 19、`panel` 20、`edit_commands` 9 全绿；改的是视图签名，`editor-model` 与 `editor_gateway` 不涉。
+
+**未做**：`bookmarked` 目前只覆盖「当前行是否已有书签」，不含"书签集合非空"这类更细的按钮语义；旧库是否按 `BTreeSet` 非空点亮按钮未核（本节不做推断）。
 
 ## 5 契约缺口（跨项的共性问题）
 

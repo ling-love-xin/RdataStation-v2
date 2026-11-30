@@ -640,12 +640,16 @@ impl EditorView {
     }
 
     /// 本帧工具栏（顺序 / 可见性 / 分组来自面板的布局，文案与判据来自命令表；本层只摆位）
-    pub fn toolbar(&self) -> toolbar::ToolbarModel {
+    ///
+    /// 书签态按**光标所在行**取（与 gutter 打点同一份 `PanelState::bookmarks`）：
+    /// 传死值会让「切换书签」永远是抬起态，按下与否跟光标脱钩。
+    pub fn toolbar(&self, cx: &App) -> toolbar::ToolbarModel {
         let ui = dispatch::ui_state(&self.panel);
+        let bookmarked = self.panel.state().has_bookmark(self.cursor_position(cx).0);
         toolbar::build(
             &self.panel.spec(),
             &ui,
-            false,
+            bookmarked,
             self.panel.lsp_enabled(),
             self.panel.toolbar_layout(),
         )
@@ -715,7 +719,7 @@ fn tone_color(tone: Tone, theme: &Theme) -> Hsla {    let colors = &theme.colors
 
 impl Render for EditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.toolbar();
+        let model = self.toolbar(cx);
         let status = self.status(cx);
         let theme = cx.theme();
         let entity = cx.entity();
