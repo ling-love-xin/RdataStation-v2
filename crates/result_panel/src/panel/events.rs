@@ -1417,14 +1417,24 @@ impl ResultPanel {
         self.sql_dialog_open = true;
         // 复用同一浮层的另一场景（生成 DDL）可能改过标题，这里恢复成「原始 SQL」
         self.sql_dialog_title = None;
+        // 【弹层迁移刀 7】挂窗口级 `Dialog`（只读 `Textarea` 实体已在上面就绪）
+        self.open_sql_preview_dialog(window, cx);
         cx.notify();
     }
 
-    /// 【2026-10-28 微调】关闭 SQL 预览弹窗（✕ 按钮 / Esc 触发）
-    pub fn close_sql_dialog(&mut self, cx: &mut Context<Self>) {
-        self.sql_dialog_open = false;
-        self.sql_dialog_title = None;
-        cx.notify();
+    /// 【2026-10-28 微调】关闭 SQL 预览对话框（✕ / `ESC` / 面板 `ESC` 三条路径共同的出口）
+    ///
+    /// 【弹层迁移刀 7】先收标志再 `close_dialog`（`has_active_dialog` 守卫）；
+    /// ✕ / `ESC` 走组件 `on_close`，那条路径也收标志（见 `open_sql_preview_dialog`）。
+    pub fn close_sql_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sql_dialog_open {
+            self.sql_dialog_open = false;
+            self.sql_dialog_title = None;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            cx.notify();
+        }
     }
 
     /// 【对象格浮层】开 / 关筛选框第 1 格点开的非模态浮层（目标态，不是翻转）
@@ -1700,6 +1710,8 @@ impl ResultPanel {
         }
         self.sql_dialog_title = Some(title);
         self.sql_dialog_open = true;
+        // 【弹层迁移刀 7】生成 DDL 与「原始 SQL」共用同一个窗口层
+        self.open_sql_preview_dialog(window, cx);
         cx.notify();
     }
 
@@ -1762,7 +1774,7 @@ impl ResultPanel {
             // 【复制列名】「选项」对话框：`ESC` = 取消（不写剪贴板，真值 `!= OK_ID` 直接 return）
             self.close_copy_names_options(window, cx);
         } else if self.sql_dialog_open {
-            self.close_sql_dialog(cx);
+            self.close_sql_dialog(window, cx);
         } else {
             return false;
         }

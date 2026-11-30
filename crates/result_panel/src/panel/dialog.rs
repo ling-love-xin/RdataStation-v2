@@ -22,117 +22,102 @@ use crate::ports::{FilterSettingsTab, ResultRequest};
 use crate::ui;
 
 impl ResultPanel {
-    pub(crate) fn render_sql_dialog(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let close_queue2 = self.queue.clone();
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            // 遮罩：走主题 `overlay` token（明暗各一套），不再写死半透明黑。
-            // ⚠️ `overlay` 与 Quick Open 的遮罩是同一个 token（palette.rs:715），此处靠它表达
-            // 「模态」强度；两者若要分档，须等 schema 支持独立 scrim 键（0.8.1 无，
-            // colors 内写未知键会被 serde 忽略并回退透明）。
-            // 无点击关闭（kit Div 无 on_click，交互走 ✕ 按钮 / Esc）
-            .bg(theme.colors.overlay)
-            .debug_selector(|| "editor-result-sql-dialog".to_string())
-            // 【第 81 批】`ESC` 收起统一由面板根的 `DismissOverlay` 收口：原来这里的
-            // `on_key_down` 在焦点落进浮层输入框后永远收不到（`ESC` 被 input 自己的
-            // binding 抢走，propagate 只找下一条 binding），已删。
-            .child(
-                div()
-                    .relative()
-                    .flex_col()
-                    .w(px(680.))
-                    .max_h(px(480.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .bg(theme.colors.background)
-                    .overflow_hidden()
-                    .debug_selector(|| "editor-result-sql-dialog-card".to_string())
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .border_b(ui::HAIRLINE)
-                            .border_color(theme.colors.border)
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(div().text_sm().flex_none().child(
-                                        self.sql_dialog_title
-                                            .clone()
-                                            .unwrap_or_else(|| "原始 SQL".into()),
-                                    ))
-                                    // 【B5 余项】来源行：血缘 + 连接（B15 血缘摘要自
-                                    // 2026-10-28 状态栏三项重构后断头，这里把它接回——
-                                    // 看 SQL 全文时顺带知道这份数据怎么来的）。
-                                    // 数据来自工具栏投影（title 优先，其次血缘），
-                                    // 没有就整段缺席，不编。
-                                    .children(self.toolbar.as_ref().and_then(|toolbar| {
-                                        let lineage = toolbar.lineage.as_deref()?;
-                                        let connection = toolbar.connection.as_deref();
-                                        let text = match connection {
-                                            Some(connection) => {
-                                                format!("来自{lineage} · {connection}")
-                                            }
-                                            None => format!("来自{lineage}"),
-                                        };
-                                        Some(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.colors.muted_foreground)
-                                                .text_ellipsis()
-                                                .overflow_hidden()
-                                                .debug_selector(|| {
-                                                    "editor-result-sql-dialog-lineage".to_string()
-                                                })
-                                                .child(SharedString::from(text)),
-                                        )
-                                    })),
-                            )
-                            .child(
-                                Button::new("editor-result-sql-dialog-close")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::X)
-                                    .debug_selector(|| "editor-result-sql-dialog-close".to_string())
-                                    .tooltip(tr("关闭").to_string())
-                                    .on_click(move |_, _window, app| {
-                                        close_queue2.request(ResultRequest::CloseSqlDialog, app);
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div().flex_1().min_h_0().p_3().child(
-                            self.sql_textarea
-                                .as_ref()
-                                .map(|ta| {
-                                    Textarea::new(ta)
-                                        .readonly(true)
-                                        .h(px(360.))
-                                        .into_any_element()
+    /// 【2026-10-28 微调】SQL 全文本对话框（原始 SQL / 生成 DDL 共用一个呈现层）
+    ///
+    /// 对齐 DBeaver `ViewSQLDialog`（`ResultSetViewer.showSQLDialog` 家族：把当前结果的来源 SQL
+    /// 放进只读文本区弹出来看）。本仓此前是面板内 absolute 遮罩卡片，现为窗口级 `Dialog`。
+    ///
+    /// 【弹层迁移刀 7】口径同前几刀：整窗覆盖、`.overlay_closable(false)`（关闭只走 ✕ / `ESC`）、
+    /// `ESC` 交给层的 `keyboard`、宽度保原值 680px（`RESULT_SQL_DIALOG_WIDTH × 16.0`，组件默认 448px）。
+    /// 正文只读 `Textarea` 高 360px（原值），超长内容由层的正文区滚动接管；
+    /// 来源行（血缘 + 连接）挪到标题下方一行，选择器名沿用 `-lineage`。
+    pub(crate) fn open_sql_preview_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.weak_entity();
+        let on_close_panel = panel.clone();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            // builder 是 `Fn`（每帧重跑）：捕获的句柄必须在本帧重新 clone 出去
+            let panel = panel.clone();
+            let on_close_panel = on_close_panel.clone();
+            let theme = cx.theme();
+            let Some(panel) = panel.upgrade() else {
+                // 面板已经没了：不再画内容（层随后会随窗口一起收）
+                return dialog;
+            };
+            let (title, lineage, textarea) = {
+                let read = panel.read(cx);
+                // 标题：优先级 title（生成 DDL 时是自定文案）→ 「原始 SQL」
+                let title: SharedString = read
+                    .sql_dialog_title
+                    .clone()
+                    .unwrap_or_else(|| "原始 SQL".into());
+                // 来源行：血缘 + 连接（工具栏投影；没有就整段缺席，不编）
+                let lineage: Option<SharedString> = read.toolbar.as_ref().and_then(|toolbar| {
+                    let lineage = toolbar.lineage.as_deref()?;
+                    let connection = toolbar.connection.as_deref();
+                    let text = match connection {
+                        Some(connection) => format!("来自{lineage} · {connection}"),
+                        None => format!("来自{lineage}"),
+                    };
+                    Some(SharedString::from(text))
+                });
+                (title, lineage, read.sql_textarea.clone())
+            };
+            dialog
+                .title(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .min_w_0()
+                        .child(div().text_sm().child(title))
+                        .children(lineage.map(|text| {
+                            div()
+                                .text_xs()
+                                .text_color(theme.colors.muted_foreground)
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .debug_selector(|| {
+                                    "editor-result-sql-dialog-lineage".to_string()
                                 })
-                                .unwrap_or_else(|| {
-                                    div()
-                                        .p_4()
-                                        .text_color(theme.colors.muted_foreground)
-                                        .child(tr("（无 SQL）"))
-                                        .into_any_element()
-                                }),
-                        ),
-                    ),
-            )
-            .into_any_element()
+                                .child(text)
+                        })),
+                )
+                // 宽度保原值（680px）
+                .w(px(ui::RESULT_SQL_DIALOG_WIDTH * 16.0))
+                .overlay_closable(false)
+                // ✕ / `ESC` 走组件 `on_close`（不经过面板出口），这里回收开关与标题
+                .on_close(move |_, _window, cx| {
+                    if let Some(panel) = on_close_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            if panel.sql_dialog_open {
+                                panel.sql_dialog_open = false;
+                                panel.sql_dialog_title = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .child(
+                    div()
+                        .min_h_0()
+                        // 选择器沿用迁移前的名字：用例按 id 找这一段
+                        .debug_selector(|| "editor-result-sql-dialog-card".to_string())
+                        .child(textarea.map_or_else(
+                            || {
+                                div()
+                                    .p_4()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child(tr("（无 SQL）"))
+                                    .into_any_element()
+                            },
+                            |ta| {
+                                Textarea::new(&ta)
+                                    .readonly(true)
+                                    .h(px(360.))
+                                    .into_any_element()
+                            },
+                        )),
+                )
+        });
     }
 
     /// 【第 75 批】「跳转到列」对话框（DBeaver `CMD_GO_TO_COLUMN` → `askForColumnToGo`，

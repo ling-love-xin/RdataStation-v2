@@ -9922,6 +9922,27 @@ binding 命中了、`propagate` 只会往上找 binding」）**都不是实测�
   单测 **543 passed / 0 failed**（列序几何断言与开关 / 应用断言全部保留，`-card` 改由窗口层承载）。
 
 
+#### 9.63.10 弹层迁移（2026-12-01，任务书刀 7：SQL 全文本）
+
+- `panel/dialog.rs::render_sql_dialog(&self, cx: &App)` → `open_sql_preview_dialog(&self, window, cx)`：
+  宽度保原值 680px（提到 `ui::RESULT_SQL_DIALOG_WIDTH`，42.5rem）、`.overlay_closable(false)`。
+  这是六层里**最后一处 `.absolute()` 遮罩**：替换后 `panel/dialog.rs` 的 `.absolute()` 计数归零。
+- 正文仍是只读 `Textarea`，高 `px(360.)` 保原值；内容超长由层的正文区滚动接管（`overflow_y_scrollbar` 在层里）。
+  无 SQL 时仍显示「（无 SQL）」，`p_4` + 灰字，不上空 `Textarea`。
+- 标题两行改法：组件 `.title(elem)` 会被塞进 `DialogTitle::new()`（容器 `text_base().font_semibold()`），
+  所以传 `v_flex().gap_1()`：首行标题 `text_sm()`、次行来源（`来自血缘 · 连接`）`text_xs()` 灰字 + 省略。
+  来源行选择器仍是 `editor-result-sql-dialog-lineage`；没有来源（`toolbar.lineage` 空）时整行不出。
+- 选择器改名一处：原遮罩 `editor-result-sql-dialog` → 正文卡片 `editor-result-sql-dialog-card`，
+  用例从「断遮罩」改「断卡片 + `has_active_dialog`」（开 → 真、关 → 假），语义等价。
+- `panel/events.rs`：`open_sql_dialog` / `open_ddl_dialog`（生成 DDL 复用同一层，只换 `sql_dialog_title`）
+  在置标志之后调 `open_sql_preview_dialog`；`close_sql_dialog(window, cx)` 先收标志再
+  `has_active_dialog` 守卫下 `close_dialog`；`dismiss_overlay` 的 sql 分支补 `window`。
+  组件路径（✕ / `ESC`）走 `on_close`，里面清 `sql_dialog_open` + `sql_dialog_title`。
+- `panel/render.rs`：删掉最后一个面板内挂载点，六层已全部改挂窗口级 `Dialog`。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs` 的 `CloseSqlDialog` 一处、`panel/tests.rs` 两处。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0、`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**；`cargo test -p rds-ui-guard` **5 passed**（裸 px 计数未涨）。
+
 ### 9.64 第 81 批：`ESC` 收起四个结果集浮层（app 级 keystroke interceptor）
 
 #### 9.64.1 缺口
@@ -11018,7 +11039,7 @@ preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options
 
 | 差异 | 出处 |
 | --- | --- |
-| 模态对话框 → 窗口级 `Dialog`（已迁 5/6：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5、筛选设置 §9.63.9）；未迁一层仍是面板内 absolute 遮罩 + 卡片（SQL 预览） | §9.58.6、§9.63.4、§9.63.9、§9.73.3、§9.73.5 |
+| 模态对话框 → 窗口级 `Dialog`（已迁 6/6：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5、筛选设置 §9.63.9、SQL 全文本 §9.63.10）；面板内已无 absolute 遮罩 | §9.58.6、§9.63.4、§9.63.9、§9.63.10、§9.73.3、§9.73.5 |
 | 筛选设置打开即把焦点交给「自定义排序」输入框 | §9.63.4 |
 | `ESC` 走 app 级 interceptor（不可重绑、设置页不列）；无浮层时零影响 | §9.64.5 |
 | 鼠标 ✕ 三条出口不交回焦点（只收 `cx`、没有 window） | §9.64.8 |

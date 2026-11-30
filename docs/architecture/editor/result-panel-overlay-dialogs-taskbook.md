@@ -1,6 +1,6 @@
 # 结果集六个弹层迁移 `open_dialog` 任务书
 
-- 状态：**进行中**（第 1、3、4、5、6 刀已落地，第 2 刀的「让路」随刀 1 同批落地，见 §4 与 §3.1 决策记录；余 2 刀未动：SQL 预览 / 收口）
+- 状态：**进行中**（第 1、3、4、5、6、7 刀已落地，第 2 刀的「让路」随刀 1 同批落地，见 §4 与 §3.1 决策记录；余 1 刀未动：收口）。六层里只剩「收口」一件工程活——`panel/dialog.rs` 的 `.absolute()` 已清零（刀 7 收掉最后一处 SQL 预览遮罩）
 - 归属：`core-packages-2026-12-01-upgrade-assessment.md` §5.9「结果集非表格区」六个弹层（**R2**）、§5.10 表一第一行 / 表二第一行
 - 口径：**功能与交互对齐 DBeaver，视觉走 RdataStation 自研**（`result-panel-visual-spec.md` §0）；第一铁律「能用原生能力就直接用」
 - 关联：`result-panel-visual-spec.md`、`result-panel.md` §9.68（自动刷新三处有意差异）
@@ -55,6 +55,9 @@
 | 4 初始焦点 | 本层无输入源，交给 `Dialog` 自身的焦点陷阱与首焦点 | 与迁移前一致（原来也不移交焦点） | 有输入框的第 3/4/5/6 刀再按「开框前建实体」沿用原焦点 |
 | 5 宽度 | 保原值 448px（组件 `DialogProps::width` 默认即 448px，与原 `28rem × 16` 同值） | 视觉等值 | `.w(px(..))` 显式写 |
 
+**第 5 刀（复制列名选项）**宽度 420px → `ui::RESULT_COPY_NAMES_WIDTH`；**第 6 刀（筛选设置）**宽度 560px → `ui::RESULT_FILTER_SETTINGS_WIDTH`；
+**第 7 刀（SQL 全文本）**宽度 680px → `ui::RESULT_SQL_DIALOG_WIDTH`（42.5rem；只读长文要比别的层宽一档）。
+
 **第 3 刀（自动刷新配置）同口径落取值**：宽度保原值 `w(px(420.))`（原卡片宽，与组件默认 448 不同，故显式写）；
 背板不可关（间隔输入有未提交值，误点背板就丢）；`ESC` 归层；焦点由面板主动交给已存在的 `InputState`（不是等组件首焦点）。
 
@@ -88,7 +91,7 @@
 | 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 | ✅ 见 §4.3：`cargo check`（result-panel）通过；单测 543 全绿（失败不关层 + 成功收层的断言都在）；同时发现**键位入口断链**（见 §4.3 尾注） |
 | 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | ✅ 见 §4.4：`cargo check`（result-panel + app）通过；单测 543 全绿（「打开不写剪贴板」「取消不写剪贴板」「确定按对话框分隔符拼」三条断言都在） |
 | 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | ✅ 见 §4.5：`cargo check`（result-panel + app）通过；单测 543 全绿（开关 / 应用两条用例 + 列序几何断言全部保留，`-card` 断言改由窗口层承载仍绿） |
-| 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 | 未动 |
+| 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 | ✅ 见 §4.6：`cargo check`（result-panel + app）通过；单测 543 全绿（开关 / 关层 / 空态断言保留）；`rds-ui-guard` 5 绿 |
 | 8 | 收口：删六个 hand-rolled 背板与卡片壳、`dialog.rs` 顶部过期的「kit Div 无 on_click」注释（`:38`）、`ui.rs` 里只为卡片宽服务的常量复核 | `cargo check` + 全量 543 基线 | 未动 |
 
 ### 4.1 第 1 刀落地明细
@@ -191,6 +194,26 @@
   `cargo check -p rds-app --lib` exit 0；单测 **543 passed / 0 failed**。
 
 
+### 4.6 第 7 刀落地明细（SQL 全文本 / 生成 DDL 共用一层）
+
+- `panel/dialog.rs`：`render_sql_dialog(&self, cx: &App) -> AnyElement` → `open_sql_preview_dialog(&self, window, cx)`
+  （原 `:25-136` 整段替换，112 行 → 97 行）。这是**六层里最后一处 `.absolute()` 遮罩**，替换后 `panel/dialog.rs` 的 `.absolute()` 计数为 **0**（`div()` 73 → 70）。
+- 宽度保原值 680px，提 `ui::RESULT_SQL_DIALOG_WIDTH`（42.5rem，写作 `px(... * 16.0)`——裸 `px(680.)` 会顶破 `rds-ui-guard` 的裸 px 计数上限 5）。
+  `.overlay_closable(false)`（口径同前几刀）。正文只读 `Textarea` 仍 `h(px(360.))`（原值），超长内容交给层的正文区滚动（`dialog/dialog.rs:829-837` 自带 `overflow_y_scrollbar`）。
+- **标题带副行的写法**：原卡片是「标题行 + 来源行」两行。组件 `.title(elem)` 内部塞进 `DialogTitle::new()`（`dialog/dialog.rs:809-816`，容器 `text_base().font_semibold().line_height(1.25)`），
+  所以标题元素传一个 `v_flex().gap_1()`：首行 `text_sm()` 覆盖容器字号，次行来源（`来自血缘 · 连接`）用 `text_xs().text_color(muted_foreground).text_ellipsis().overflow_hidden()`。
+  来源行选择器仍叫 `editor-result-sql-dialog-lineage`（用例按 id 找）。没有来源（`toolbar.lineage` 为空）时整行缺席，不编文案。
+- **一处选择器改名**：原外层遮罩 `editor-result-sql-dialog` 不再存在，正文卡片改由 `editor-result-sql-dialog-card` 承担（用例从断遮罩改断卡片 + `has_active_dialog`，语义等价：开→真、关→假）。
+- `panel/events.rs`：
+  - `open_sql_dialog` 在「置标志 → 标题恢复 `None`」之后调 `open_sql_preview_dialog(window, cx)`；
+  - `open_ddl_dialog` 同理（复用同一层，只是把 `sql_dialog_title` 换成生成 DDL 的文案）；
+  - `close_sql_dialog(window, cx)`：**先收标志再 `has_active_dialog` 守卫下 `close_dialog`**；标志已假时直接返回（避免和组件 `on_close` 那条重复 notify）；
+  - `dismiss_overlay` 的 sql 分支改传 `window`。
+- 关闭三条路径：组件 ✕ / 组件 `ESC`（都走 `on_close`，里面清 `sql_dialog_open` + `sql_dialog_title`）、面板出口（`close_sql_dialog`）。本层**没有**焦点要还回网格（打开前后焦点都在网格/工具栏，没有输入控件可聚焦）。
+- `panel/render.rs`：删掉最后一个面板内挂载点（`self.sql_dialog_open.then(|| self.render_sql_dialog(cx))`），注释改为「已改挂窗口级 `Dialog`」。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs` 的 `CloseSqlDialog` 一处；`panel/tests.rs` 两处（`close_sql_dialog` 调用）。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0（`rds-driver` 那条既有 warning 照旧）；`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**；`cargo test -p rds-ui-guard` **5 passed**（裸 px 计数未涨）。
 ## 5. 测试影响（迁移前必须核到的点）
 
 现在用例是在**面板渲染树**里找 selector。dialog 层属于 `Root`，面板单测若只画面板实体，selector 会查不到。迁移时每个弹层都要先确认用例的绘制入口：

@@ -924,8 +924,8 @@ fn order_perm_lines_up_with_the_reordered_rows() {
 /// - 空面板根 `editor-result-root` 恒渲染；
 /// - 展开筛选条后：`editor-result-filter-expand-bar` + **两内嵌按钮**
 ///   （左=展开 `-toggle` / 右=运行 `-run`，无边框输入框）；
-/// - SQL 预览弹窗：`open_sql_dialog` 后遮罩 `editor-result-sql-dialog` 出现、
-///   `close_sql_dialog` 后消失。
+/// - SQL 预览弹层：`open_sql_dialog` 后窗口级 dialog 挂上、正文卡片
+///   `editor-result-sql-dialog-card` 出现、`close_sql_dialog` 后层撤掉且卡片消失。
 ///
 /// 查询机制（gpui-kit 0.8.1 实测）：
 /// - `TestWindowExt.find/try_find` 只匹配**显式 ElementId** 元素
@@ -940,6 +940,7 @@ fn order_perm_lines_up_with_the_reordered_rows() {
 #[gpui_kit::test]
 fn rendered_ui_elements_survive(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::component::Root;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ElementId, Entity, IntoElement, Render, SharedString};
 
@@ -1117,13 +1118,21 @@ fn rendered_ui_elements_survive(cx: &mut gpui_kit::TestAppContext) {
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        visible("editor-result-sql-dialog", cx),
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "SQL 弹层应作为窗口级 dialog 挂上"
+    );
+    assert!(
+        visible("editor-result-sql-dialog-card", cx),
         "SQL 弹窗应渲染（回退检查）"
     );
-    cx.update(|_, app| panel.update(app, |p, cx| p.close_sql_dialog(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.close_sql_dialog(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        !visible("editor-result-sql-dialog", cx),
+        !cx.update(|window, cx| window.has_active_dialog(cx)),
+        "关闭后层应撤掉"
+    );
+    assert!(
+        !visible("editor-result-sql-dialog-card", cx),
         "关闭后 SQL 弹窗应消失"
     );
 }
@@ -2760,7 +2769,7 @@ fn generate_ddl_dialog_shows_sql_or_an_explanation(cx: &mut gpui_kit::TestAppCon
         panel.update(app, |p, cx| p.open_ddl_dialog(window, cx));
     });
     // 关闭后标题复位（原始 SQL 预览不能顶着「生成 DDL」的标题）
-    vcx.update(|_window, app| panel.update(app, |p, cx| p.close_sql_dialog(cx)));
+    vcx.update(|window, app| panel.update(app, |p, cx| p.close_sql_dialog(window, cx)));
     let title = vcx.update(|_, app| panel.read(app).sql_dialog_title.clone());
     assert!(title.is_none(), "关掉浮层后标题要复位成「原始 SQL」档");
 }

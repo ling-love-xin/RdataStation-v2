@@ -1777,9 +1777,9 @@ impl ResultPanel {
             .child(body)
             // 第四行：状态栏
             .children(status_row)
-            // 【2026-10-28 微调】SQL 预览弹窗**最后挂**（绘制顺序在全部内容之上，
-            // 浮层才能盖住工具栏 / 主体；遮罩 absolute inset_0 铺满面板根）
-            .children(self.sql_dialog_open.then(|| self.render_sql_dialog(cx)))
+            // 【SQL 全文本】已改挂窗口级 `Dialog`（弹层迁移刀 7，
+            // `events.rs::open_sql_dialog` / `open_ddl_dialog` → `panel/dialog.rs::open_sql_preview_dialog`），
+            // 面板内不再有挂载点；`sql_dialog_open` 只做「层是否开」的投影。
             // 【筛选设置】已改挂窗口级 `Dialog`（弹层迁移刀 6，
             // `events.rs::open_filter_settings` → `panel/dialog.rs::open_filter_settings_dialog`），
             // 面板内不再有挂载点；`filter_settings_open` 只做「层是否开」的投影。

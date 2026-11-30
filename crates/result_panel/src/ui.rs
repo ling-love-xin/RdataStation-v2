@@ -457,6 +457,10 @@ pub const RESULT_FETCH_ALL_CONFIRM_WIDTH: f32 = 28.0;
 /// 【第 75 批】跳列浮层卡片宽度（rem）：输入框 + 一行错误 / 口径提示够用即可
 pub const RESULT_GOTO_COLUMN_WIDTH: f32 = 24.0;
 
+/// 【SQL 全文本】对话框宽度（42.5rem = 680px）：只读长文要放得下长行，比筛选设置宽一档；
+/// 高度由内容（360px 文本区 + 内距）决定，超出由层的正文区滚动接管。
+pub const RESULT_SQL_DIALOG_WIDTH: f32 = 42.5;
+
 /// 【复制列名 · 选项】对话框宽度（26.25rem = 420px）：三行「label + 输入框 + 候选 caret」
 /// 加一行提示与页脚（预览串 + 取消 / 确定），比跳列宽、比筛选设置窄。
 pub const RESULT_COPY_NAMES_WIDTH: f32 = 26.25;

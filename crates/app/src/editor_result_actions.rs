@@ -546,7 +546,7 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::CloseSqlDialog => {
-                self.panel.update(cx, |p, cx| p.close_sql_dialog(cx));
+                self.panel.update(cx, |p, cx| p.close_sql_dialog(window, cx));
                 None
             }
             ResultRequest::GenerateResultSetDdl => {
