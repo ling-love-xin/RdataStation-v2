@@ -128,6 +128,9 @@ pub fn value_item(
     if spec.hint_inline {
         item = item.description(tr(spec.hint));
     }
+    if is_vertical(&spec.kind) {
+        item = item.layout(Axis::Vertical);
+    }
     item
 }
 
@@ -688,6 +691,10 @@ fn render_control(
             let host_changed = host_changed.clone();
             Switch::new(spec.key)
                 .checked(on)
+                // 读屏名 = 设置名：与组件原生 `BoolField` 同口径
+                // （`vendor/gpui-component/src/setting/fields/bool.rs`），
+                // 自拼控件不补的话开关在无障碍树里是匿名的。
+                .accessibility_label(tr(spec.label))
                 // 置灰项（能力存在但暂不可用）：禁用开关，未来放开即用
                 .disabled(options.is_disabled())
                 .on_click(move |want: &bool, window, app| {
@@ -804,10 +811,20 @@ fn render_control(
                 });
                 state
             });
-            Input::new(&state)
-                .flex_shrink_0()
-                .disabled(options.is_disabled())
-                .into_any_element()
+            // 宽度按行布局分支：竖排时占满剩余行宽（同行右侧还有恢复默认按钮，
+            // 所以用 `flex_1` 而不是组件原生的 `w_full`——`w_full` 会把按钮挤出
+            // 行外）；横排保持收缩优先。
+            let input = Input::new(&state)
+                // 读屏名 = 设置名（组件原生 `StringField` 同口径，见
+                // `vendor/gpui-component/src/setting/fields/string.rs`）。
+                .aria_label(tr(spec.label))
+                .disabled(options.is_disabled());
+            let input = if matches!(options.layout(), Axis::Vertical) {
+                input.flex_1().min_w_0()
+            } else {
+                input.flex_shrink_0()
+            };
+            input.into_any_element()
         }
         // 复合值不上页（`page_rows` 保证）；真出现了就明说，不画假控件。
         SettingKind::Composite => unreachable!("page_rows 保证页面只渲染标量行"),
@@ -879,4 +896,36 @@ fn tab_bar_preview(cx: &App) -> Div {
                 .child(Tab::new().label(tr("查询2")))
                 .child(Tab::new().label(tr("长标签名示例"))),
         )
+}
+
+/// 该值行是否竖排（label / 说明在上，控件占满行宽）。
+///
+/// 只给自由文本（`SettingKind::Text`）—— 这九项内容普遍偏长（折叠关键字列表、
+/// 忽略标记、右栏页签 id 列表、上次新建路径），横排下输入框压到行尾拿不到整行
+/// 宽度（组件原生 `StringField` 横排也只有 `w_64`）。开关与分段控件的宽度
+/// 是固定的，横排更省纵向空间，保持原样。
+fn is_vertical(kind: &SettingKind) -> bool {
+    matches!(kind, SettingKind::Text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_vertical;
+    use crate::registry::SettingKind;
+
+    #[test]
+    fn text_items_render_vertically() {
+        assert!(is_vertical(&SettingKind::Text));
+    }
+
+    #[test]
+    fn scalar_and_segmented_items_stay_horizontal() {
+        assert!(!is_vertical(&SettingKind::Bool));
+        assert!(!is_vertical(&SettingKind::BoolPair {
+            on: "开",
+            off: "关"
+        }));
+        assert!(!is_vertical(&SettingKind::Enum(&[])));
+        assert!(!is_vertical(&SettingKind::Number));
+    }
 }

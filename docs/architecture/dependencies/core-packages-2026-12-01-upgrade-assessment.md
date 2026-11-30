@@ -344,7 +344,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | `scroll` | 4 / 3 | `scroll_bounce` | 未接 |
 | `notification` | 32 / 28 | `NotificationSettings`（`includes_in_app`/`includes_system`）、`NotificationDelivery` | 系统通知通道未接 |
 | `resizable` | 39 / 25 | `ResizableState`、`ResizeHandle(Renderer/State)`、`reset_panel`、`insert_panel`、`with_appearance` | 只用 `h_resizable`/`v_resizable`/`resize_handle` 三件套 |
-| `setting` | 58 / 41 | `resettable`、`number_input`、`sidebar_size_range`、`with_disabled`、`group_variant` | 复位/数值输入未接 |
+| `setting` | 58 / 41 | 字段渲染器整体绕开（理由见 §5.9 的 `setting` 条）；`resettable`、`number_input`、`sidebar_size_range`、`with_disabled`、`group_variant` | 行框架全释放；控件层主动自建（分段档位对齐 DBeaver）；`layout` 与 a11y 已释放 |
 | `accordion` | 23 / 17 | `keep_mounted`、`AccordionItem`、`title_style` | 收起态卸载，长内容会重建 |
 | **已满** | — | `empty` 14/14、`tag` 15/15、`toolbar` 10/10、`description_list` 16/16、`badge` 7/7、`progress` 8/8、`status_bar` 4/4、`collapsible` 6/6（`switch`/`checkbox`/`radio` 只差 Styles 类型） | — |
 
@@ -432,7 +432,17 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **`select`**：`highlight_matches` / `accessibility_value` **R1**（搜索命中高亮 + 读屏值）。
 
-**`setting`**：`number_input` **R2（候选）**——自动刷新间隔现在用普通输入框 + 解析兜底（`result_panel/src/auto_refresh.rs:143` 注释），组件数值输入能从根上消掉那段兜底；`resettable` **R2**；`sidebar_*` **R3**。
+**`setting`**：**行框架全释放、控件层主动自建**（2026-12-01 对 `vendor/gpui-component/src/setting/` 实测）。126 个登记项（Bool 45 / Enum 41 / Number 22 / Text 9 / BoolPair 2 / Composite 7）里的 117 个标量行都走 `SettingItem::new(title, SettingField::<SharedString>::render(..))`——行框架、label、`description`、`keywords`、`disabled`、横向 `max_w_3_5` 与 dirty 判定全由组件给（`item.rs:253` 的 `Item` 分支），只有 `#field` 槽里的控件本体是自拼（`crates/settings/src/fields.rs::render_control`）。这是**主动不释放**而不是漏接：Enum/Number 走 `TabBar::segmented` 的预设档位，是对齐 DBeaver 交互的产品选择（`registry/mod.rs` 的 `SettingKind::Enum` 注释明确「当前页面一律用分段控件」）。
+- `number_input` **R2（候选）**——自动刷新间隔现在用普通输入框 + 解析兜底（`result_panel/src/auto_refresh.rs:143` 注释），组件数值输入能从根上消掉那段兜底；页面里的 Number 项保持预设档位，不换。
+- `SettingItem::layout` **R1 已释放**（`15e63b1f`）：9 个 `SettingKind::Text`（折叠关键字、忽略标记、页签 id 列表、上次新建路径）改竖排；竖排输入框用 `flex_1` 而非原生 `w_full`——同行右侧还有恢复默认按钮，`w_full` 会把按钮挤出。
+- a11y **R1 已释放**（`f587c26c`）：自拼控件此前漏了读屏名（原生 `BoolField` 用 `accessibility_label`、`StringField` 用 `aria_label`），45 个开关 + 9 个文本框已补；分段控件**不用补**——`Tab::aria_label` 缺省回落到 `label`（`tab/tab.rs:660`），段名即读屏名。
+- `resettable` **R2**（页级重置开关；17 页都有可重置项，暂无整页豁免需求）。
+- `SettingGroup::variant` **R3**：页面级已统一 `GroupBoxVariant::Outline`（`skeleton.rs:39`），组级差异没有产品需求（「操作」组靠自带按钮行区分）。
+- `SettingGroup::footer` **R3**：组尾统一说明现由每项 hint 的 `HoverCard` 承担，再加 footer 是同一信息两处。
+- `SettingPage::default_open` **R3**：侧栏页节点的展开由点击驱动（`settings.rs:178-179` 的 `click_to_open` / `click_to_toggle`），组节点恒展开，无默认折叠态需求。
+- `SettingPage::resettable(false)` **R3**：页头 reset 只在有 dirty 项时出现（`page.rs:282` 的 `is_resettable`），不会误伤动作行与预览卡。
+- `SettingPage::icon` **R2**：17 页只有 3 页有图标，一致性待补（纯视觉）。
+- `header_style` / `sidebar_style` / `sidebar_size_range` / `pages()` **R3**：侧栏固定 200px、页头留默认内距，无定制需求。
 
 **`resizable`**：`reset_panel` / `ResizableState` **R2**（布局重置）；`with_appearance` **R3**。
 
