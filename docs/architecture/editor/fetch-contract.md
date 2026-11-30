@@ -723,3 +723,17 @@ PG 覆写成 `Some(self)`。`fetch()` 里就一句判断：有会话 → `fetch_
 **未做（下一步）**：engine 侧的真机端到端（PG 600 行经 `fetch()` → `Stable`）还没写，
 目前由驱动套件（`pg_cursor_session` 3 条真机）+ engine 假会话用例两头夹住。
 
+## 19. 端到端取证：`fetch()` 在真机上确实走了会话（刀 N，2026-12-01）
+
+假会话证明「循环写对了」，驱动套件证明「会话本身对」，都不证明**接线在真机上生效**。
+这一刀补中间那段：`crates/engine/tests/pg_cursor_end_to_end.rs`。
+
+| 用例 | 断言 | 结果 |
+|---|---|---|
+| `pg_fetch_goes_through_the_cursor_session`（真机 PG，600 行） | 结果 600 行、`pages == 2`、`consistency == Stable`、`limit == ServerSide`、`!truncated` | **通过** |
+| `sqlite_fetch_stays_moving_without_a_cursor`（内存库 600 行） | 同样的形状但无会话 → `Moving` | **通过**（对照：分歧是能力决定的，不是巧合） |
+| 反向（把会话分支强制成 `None`） | — | **红**：`left: Moving, right: Stable` |
+
+反向那条是这一刀的核心证据：它证明 `Stable` 不是从别处漏进来的，而是**只有会话路径
+才给得出**。否则一个「两页都报 Stable」的假断言也能绿。
+
