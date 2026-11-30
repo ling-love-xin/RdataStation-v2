@@ -12,7 +12,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("主题与语言"),
             label: "主题模式",
             hint: "立即切换明暗配色并持久化；「跟随系统」随系统外观实时变化",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")]),
             presets: &[],
             default_json: "\"light\"",
@@ -49,7 +49,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("主题与语言"),
             label: "界面字号",
             hint: "整界面缩放（主题字号与窗口 rem 基准同步）；档位越小控件越紧凑，改完立即生效",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Number,
             presets: &[
                 (13, "13px"),
@@ -91,7 +91,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("窗口与标签栏"),
             label: "标签栏最大宽度",
             hint: "窗口多 / 连接名长时的标签宽度上限（px）；标签文字省略，关闭按钮 ✕ 保持完整",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Number,
             presets: &[
                 (120, "120px"),

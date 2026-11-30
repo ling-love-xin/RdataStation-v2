@@ -174,7 +174,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("编辑行为"),
             label: "智能缩进",
             hint: "回车后按括号结构与语言规则自动选择缩进（默认开；关闭后回车固定行首）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "true",
@@ -288,7 +288,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("执行"),
             label: "脚本执行超时",
             hint: "本地脚本（Python / R / Rustc）跑超过这个时间就杀进程树，结论标注「已超时」（默认 60000 毫秒 = 60 秒）；数据库查询不受此项影响，改后下一次执行即用",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Number,
             presets: &[
                 (10_000, "10 秒"),

@@ -12,7 +12,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("数据与显示"),
             label: "事实档载体",
             hint: "进分析 / 带类型导出 / 表格快照时事实数据的存放方式：自动按估算水位分流（8 MiB 上界 / 3 MiB 滞回线）；强制内存档常驻 Rust 堆；强制表档进 DuckDB 常驻表（表档 B 批接通，未接通时按降级档处理）；网格渲染与文本导出不受此偏好影响",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[("auto", "自动"), ("memory", "内存档"), ("table", "表档")]),
             presets: &[],
             default_json: "\"auto\"",
@@ -30,7 +30,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("数据与显示"),
             label: "列头附加内容",
             hint: "列名下方第二行画什么：无 / 字段注释 / 数据类型（对齐 DBeaver 结果集呈现页的「列头附加内容」三档，出厂「无」）。选后两档时表头抬成两行，文字截短 + 悬停看全；该档没有内容的列不占位",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("nothing", "无"),
                 ("description", "字段注释"),
@@ -93,7 +93,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("数据与显示"),
             label: "NULL 显示占位",
             hint: "NULL 值的显示占位（判定仍按原始值 `NULL`；灰斜体渲染不变）：NULL 原文 / ∅ / 破折号",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[("null", "NULL"), ("emptyset", "∅"), ("dash", "—")]),
             presets: &[],
             default_json: "\"null\"",
@@ -111,7 +111,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("数据与显示"),
             label: "布尔显示映射",
             hint: "布尔列的显示形态：true/false / 是/否 / 1/0（等宽字体渲染不变）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("true_false", "true / false"),
                 ("cn", "是 / 否"),
@@ -138,7 +138,7 @@ pub fn entries() -> Vec<SettingSpec> {
                  状态栏中段的「段」输入框改的是同一份值；只影响之后的分段取数，\
                  不动已加载行、不重查。DBeaver 对应项是连接级偏好 `RESULT_SET_MAX_ROWS`，\
                  本仓存全局一份",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Number,
             presets: &[
                 (200, "200 行"),
@@ -199,7 +199,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("选择与操作"),
             label: "列宽跨会话持久化",
             hint: "开启后列宽随会话落库：重启 / 同文档重跑按列名恢复（关掉则只在本次会话内记）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "true",
@@ -222,7 +222,7 @@ pub fn entries() -> Vec<SettingSpec> {
                  对齐 DBeaver 只把 `isDefault()` 打标的 count / countDistinct 当默认）。\
                  面板计算页的 ＋ 添加 / 行尾 × 停用 / Reset 恢复改的是同一份状态；\
                  空串表示九项全停用（页内显示「点 ＋ 添加」提示），未知 id 被忽略",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Text,
             presets: &[],
             default_json: "\"count,countdistinct\"",
@@ -246,7 +246,7 @@ pub fn entries() -> Vec<SettingSpec> {
                   `RS_GROUPING_DEFAULT_SORTING=\"\"`）、`value` = 按分组键值升序（出厂）、\
                  `countdesc` = 按组内行数降序（等价 DBeaver 的 `DESC`）。\
                  未知值按出厂处理",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Text,
             presets: &[],
             default_json: "\"value\"",
@@ -268,7 +268,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "分组仅显示重复",
             hint: "开启后分组页只列组内行数 > 1 的分组（对齐 DBeaver「Show duplicates only \
                  (COUNT > 1)」；DBeaver 默认关，该偏好键在 plugin.xml 里没有 initializer）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "false",
@@ -294,7 +294,7 @@ pub fn entries() -> Vec<SettingSpec> {
                  视图菜单打开展开）。页签条行尾 × 关一页、视图菜单勾一项改的都是这份状态；\
                  顺序无关（读的时候按规范序归一），未知 id 被忽略，\
                  空串按出厂处理（对齐 DBeaver `activateDefaultPanels` 把空集合补成默认）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Text,
             presets: &[],
             default_json: "\"value\"",
@@ -321,7 +321,7 @@ pub fn entries() -> Vec<SettingSpec> {
                  delete-row / first / prev / next / last / fetch-page / fetch-all / export / refresh。\
                  面板状态行末端的 ▾ 菜单改的是同一份状态（点一次就落盘一次）；未知 id 被忽略。\
                  注意 `fetch-page`（取下一段）是窗口化取数的唯一入口，隐藏后拿不到后续行",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Text,
             presets: &[],
             default_json: "\"undo,redo\"",
@@ -345,7 +345,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "状态栏显示选定的行数",
             hint: "开启后状态行在「已选第 N 行」旁显示「行数: N」（DBeaver 状态栏的选中统计段）；\
                  出厂关闭，数据格右键同项可临时切换",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "false",
@@ -364,7 +364,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("布局"),
             label: "状态栏显示选定的列数",
             hint: "开启后状态行显示「列数: N」；本轮态下整行选中时等于可见列数",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "false",
@@ -382,7 +382,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("布局"),
             label: "状态栏显示选定的单元格数",
             hint: "开启后状态行显示「单元格数: N」；本轮态下整行选中时等于可见列数",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "false",
@@ -406,7 +406,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "显示过滤器面板",
             hint: "关闭后工具栏左段整条筛选区（筛选输入 / 运行 / 清除 / 筛选设置 / 历史 / \
                   后退前进 / 结果内查找）不渲染；回开入口是数据格右键的「显示过滤器面板」",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "true",
@@ -430,7 +430,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "网格斑马线",
             hint: "偶数行铺一层极浅底色（明暗主题各取自 table.even.background），长行横向对齐靠它；\
                  关掉后所有行同色，只剩行底线分隔",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "true",
@@ -453,7 +453,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "网格竖线",
             hint: "列边界画 1px 淡线（数据区 + 表头，色取 table.row.border）；关掉后只留行底线，\
                  列边界靠斑马条与文字对齐辨认",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "true",
@@ -475,7 +475,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "网格密度",
             hint: "表体行高三档：紧凑 18 像素（一屏多看几行）/ 标准 20 像素（出厂）/ \
                  宽松 24 像素（行间更松）；只改行高，列宽与表头高不动",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[("compact", "紧凑"), ("normal", "标准"), ("roomy", "宽松")]),
             presets: &[],
             default_json: "\"normal\"",
@@ -498,7 +498,7 @@ pub fn entries() -> Vec<SettingSpec> {
             label: "右栏宽度",
             hint: "结果集右栏（列浏览器 / 值详情 / 计算 / 分组…）的宽度，可拖右侧分栏手柄调整；\
                  拖完自动记在这里，下次启动沿用",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Number,
             presets: &[
                 (192, "192px（最窄）"),
@@ -522,7 +522,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("对齐"),
             label: "对齐：数字",
             hint: "数字族的对齐覆盖（继承 = 数字默认右对齐）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("left", "左对齐"),
@@ -545,7 +545,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("对齐"),
             label: "对齐：文本",
             hint: "文本族（文本 / JSON / UUID / 未知）的对齐覆盖（继承 = 左对齐）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("left", "左对齐"),
@@ -568,7 +568,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("对齐"),
             label: "对齐：时间",
             hint: "时间族（时间戳 / 日期 / 时间）的对齐覆盖（继承 = 左对齐 + 等宽）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("left", "左对齐"),
@@ -591,7 +591,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("对齐"),
             label: "对齐：布尔",
             hint: "布尔族的对齐覆盖（继承 = 左对齐 + 等宽）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("left", "左对齐"),
@@ -614,7 +614,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("对齐"),
             label: "对齐：BLOB",
             hint: "BLOB 族的对齐覆盖（继承 = 左对齐；BLOB 摘要格）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("left", "左对齐"),
@@ -637,7 +637,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("着色"),
             label: "前景色：数字",
             hint: "数字族的前景色角色（预设色板从主题语义 token 派生，明暗主题自动适配；继承 = 不染色）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "不染色"),
                 ("info", "信息蓝"),
@@ -663,7 +663,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("着色"),
             label: "前景色：文本",
             hint: "文本族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "不染色"),
                 ("info", "信息蓝"),
@@ -689,7 +689,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("着色"),
             label: "前景色：时间",
             hint: "时间族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "不染色"),
                 ("info", "信息蓝"),
@@ -715,7 +715,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("着色"),
             label: "前景色：布尔",
             hint: "布尔族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "不染色"),
                 ("info", "信息蓝"),
@@ -741,7 +741,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("着色"),
             label: "前景色：BLOB",
             hint: "BLOB 族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "不染色"),
                 ("info", "信息蓝"),
@@ -767,7 +767,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("背景色"),
             label: "背景色：数字",
             hint: "数字族的背景色（语义角色浅底；继承 = 无背景；自定义 hex 走 settings.json 手写）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "无背景"),
                 ("info", "信息蓝浅底"),
@@ -793,7 +793,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("背景色"),
             label: "背景色：文本",
             hint: "文本族（文本 / JSON / UUID / 未知）的背景色（语义角色浅底；继承 = 无背景）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "无背景"),
                 ("info", "信息蓝浅底"),
@@ -819,7 +819,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("背景色"),
             label: "背景色：时间",
             hint: "时间族的背景色（语义角色浅底；继承 = 无背景）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "无背景"),
                 ("info", "信息蓝浅底"),
@@ -845,7 +845,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("背景色"),
             label: "背景色：布尔",
             hint: "布尔族的背景色（语义角色浅底；继承 = 无背景）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "无背景"),
                 ("info", "信息蓝浅底"),
@@ -871,7 +871,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("背景色"),
             label: "背景色：BLOB",
             hint: "BLOB 族的背景色（语义角色浅底；继承 = 无背景）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "无背景"),
                 ("info", "信息蓝浅底"),
@@ -897,7 +897,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("字体样式"),
             label: "字体：数字",
             hint: "数字族的字体样式（继承 = 跟随类型默认——NULL 斜体等既有语义不变）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("bold", "粗体"),
@@ -921,7 +921,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("字体样式"),
             label: "字体：文本",
             hint: "文本族（文本 / JSON / UUID / 未知）的字体样式（继承 = 跟随类型默认）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("bold", "粗体"),
@@ -945,7 +945,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("字体样式"),
             label: "字体：时间",
             hint: "时间族的字体样式（继承 = 跟随类型默认——等宽保持）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("bold", "粗体"),
@@ -969,7 +969,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("字体样式"),
             label: "字体：布尔",
             hint: "布尔族的字体样式（继承 = 跟随类型默认——等宽保持）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("bold", "粗体"),
@@ -993,7 +993,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: Some("字体样式"),
             label: "字体：BLOB",
             hint: "BLOB 族的字体样式（继承 = 跟随类型默认）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("inherit", "继承默认"),
                 ("bold", "粗体"),
