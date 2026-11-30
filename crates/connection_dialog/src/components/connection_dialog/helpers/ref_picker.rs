@@ -12,7 +12,7 @@
 //!
 //! 首个条目固定是「不使用档案（走本机填写）」/「不引用（直连）」，值 = 空串 = 清空引用。
 use super::*;
-use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::input::{InputEvent, MoveDown, MoveUp};
 
 /// 引用器一行。`id` 是落库键，其余只用于显示与检索。
 #[derive(Clone)]
@@ -141,6 +141,20 @@ fn network_kind_label(kind: &str) -> &'static str {
         "ssl" => "SSL 证书",
         _ => "网络",
     }
+}
+
+/// 键盘高亮的下一个位置（`delta` = ±1）：到边界夹住、不环绕；空列表回到「无高亮」。
+///
+/// 抽成纯函数是为了能单测——漫游本身挂在 `Context<RefModal>` 上，窗口测试代价太高。
+pub(crate) fn next_highlight(current: Option<usize>, delta: i32, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    // 还没高亮时（刚打开 / 刚改搜索），第一次 ↑↓ 都落到第一行，而不是「跳过第一行」。
+    let Some(current) = current else {
+        return Some(0);
+    };
+    Some((current as i32 + delta).clamp(0, count as i32 - 1) as usize)
 }
 
 // ===== 模态文案（两处各一套；`&'static str` 一律是 i18n key，渲染期过 `tr`）=====
@@ -284,6 +298,8 @@ fn open_ref_modal(modal: Entity<RefModal>, window: &mut Window, cx: &mut App) {
         let body = modal.read(cx);
         (body.labels.clone(), Rc::clone(&body.on_new))
     };
+    // builder 是 `Fn`（每帧重跑），实体交给它只能 clone 进去。
+    let modal_for_build = modal.clone();
     window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
         let labels = labels.clone();
@@ -311,7 +327,7 @@ fn open_ref_modal(modal: Entity<RefModal>, window: &mut Window, cx: &mut App) {
             .overlay(true)
             .overlay_closable(true)
             .keyboard(true)
-            .child(modal.clone())
+            .child(modal_for_build.clone())
             .footer(
                 div()
                     .h_flex()
@@ -338,6 +354,13 @@ fn open_ref_modal(modal: Entity<RefModal>, window: &mut Window, cx: &mut App) {
                     ),
             )
     });
+    // 打开后把焦点交给搜索框：原型的使用方式是「进来直接搜」，用户不必先点一下输入框。
+    // 模态这一帧还没渲染，聚焦延到下一帧（`window.defer`），句柄由 `InputState` 自己维持。
+    let search = modal.read(cx).search.clone();
+    window.defer(cx, move |window, cx| {
+        let handle = search.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
 }
 
 // ===== 模态本体 =====
@@ -350,7 +373,9 @@ pub(crate) struct RefModal {
     search: Entity<InputState>,
     on_pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
     on_new: Rc<dyn Fn(&mut Window, &mut App)>,
-    /// 搜索框变更 → 重筛行（`Subscription` 随实体存活，丢掉即退订）。
+    /// 键盘高亮的行（**当前可见行里的序号**，不是 `items` 下标；筛选 / 搜索变了就清掉）。
+    highlight: Option<usize>,
+    /// 搜索框变更 → 重筛行；回车 → 确认高亮行（`Subscription` 随实体存活，丢掉即退订）。
     _search_sub: Subscription,
 }
 
@@ -371,9 +396,16 @@ impl RefModal {
             s.set_placeholder(tr(placeholder), window, cx);
             s
         });
-        let _search_sub = cx.subscribe_in(&search, window, |_this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
+        let _search_sub = cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| {
+            match ev {
+                // 搜索词变了：行集合变了，原高亮位置失去意义。
+                InputEvent::Change => {
+                    this.highlight = None;
+                    cx.notify();
+                }
+                // 回车：确认当前高亮行（没有高亮时确认第一行，与「点一行即生效」同一路径）。
+                InputEvent::PressEnter { .. } => this.pick_highlighted(window, cx),
+                _ => {}
             }
         });
         Self {
@@ -384,13 +416,44 @@ impl RefModal {
             search,
             on_pick,
             on_new,
+            highlight: None,
             _search_sub,
         }
+    }
+
+    /// 当前可见行数（按输入框里的实时搜索词 + chips 筛选）。
+    fn visible_count(&self, cx: &App) -> usize {
+        let query = self.search.read(cx).value().to_string();
+        filter_rows(&self.items, self.filter.as_deref(), &query).len()
+    }
+
+    /// ↑↓ 漫游高亮（`delta` = ±1；到边界夹住，不环绕）。
+    fn move_highlight(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let count = self.visible_count(cx);
+        self.highlight = next_highlight(self.highlight, delta, count);
+        cx.notify();
+    }
+
+    /// 确认高亮行（回车）。
+    fn pick_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().to_string();
+        let rows = filter_rows(&self.items, self.filter.as_deref(), &query);
+        let Some(index) = rows.get(self.highlight.unwrap_or(0)).copied() else {
+            return;
+        };
+        let id = if self.items[index].id.is_empty() {
+            None
+        } else {
+            Some(self.items[index].id.clone())
+        };
+        self.pick(id, window, cx);
     }
 
     /// 切换类型筛选（再点一次当前类型 = 回到「全部」）。
     fn set_filter(&mut self, next: Option<String>, cx: &mut Context<Self>) {
         self.filter = next;
+        // 行集合换了一批，高亮回到第一行。
+        self.highlight = None;
         cx.notify();
     }
 
@@ -461,13 +524,14 @@ impl Render for RefModal {
                     .child(tr(self.labels.empty)),
             );
         }
-        for ix in rows {
+        for (pos, ix) in rows.into_iter().enumerate() {
             let entry = &self.items[ix];
             let is_clear = entry.id.is_empty();
             let is_selected = match self.selected.as_deref() {
                 Some(s) => s == entry.id.as_str(),
                 None => is_clear,
             };
+            let is_highlighted = self.highlight == Some(pos);
             let id_for_click = if is_clear {
                 None
             } else {
@@ -483,6 +547,8 @@ impl Render for RefModal {
                 .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(|h| h.bg(theme.colors.list_hover))
+                // 键盘高亮（↑↓）：与列表组件的选中底同源，鼠标悬停仍压在上面。
+                .when(is_highlighted, |d| d.bg(theme.colors.list_active))
                 .child(
                     div()
                         .text_xs()
@@ -527,6 +593,10 @@ impl Render for RefModal {
             .w_full()
             .v_flex()
             .gap_2()
+            // 键盘漫游：焦点在搜索框里，单行 `Input` 不处理 ↑↓（会冒泡到这里）；
+            // 回车由输入框事件给出（见 `new` 里的订阅）。
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_highlight(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_highlight(1, cx)))
             .child(
                 Input::new(&self.search)
                     // 搜索语境：左侧图标 + 有内容时的清空按钮（清空走普通编辑路径，会发 Change）。
@@ -552,7 +622,7 @@ impl Render for RefModal {
 
 #[cfg(test)]
 mod ref_picker_tests {
-    use super::{filter_rows, ref_kind_chips, RefEntry};
+    use super::{filter_rows, next_highlight, ref_kind_chips, RefEntry};
 
     fn entry(id: &str, kind: &str) -> RefEntry {
         RefEntry {
@@ -609,5 +679,17 @@ mod ref_picker_tests {
         assert_eq!(filter_rows(&items, None, "不使用"), vec![0]);
         // 类型筛选 + 关键词同时生效：哨兵名不含「密码」时被关键词筛掉。
         assert_eq!(filter_rows(&items, Some("密码"), "密码"), vec![1]);
+    }
+
+    #[test]
+    fn keyboard_highlight_clamps_and_resets_on_empty() {
+        // 无高亮时按下就是第一行；到两端夹住（不环绕）。
+        assert_eq!(next_highlight(None, 1, 3), Some(0));
+        assert_eq!(next_highlight(Some(2), 1, 3), Some(2));
+        assert_eq!(next_highlight(Some(0), -1, 3), Some(0));
+        assert_eq!(next_highlight(Some(0), 1, 3), Some(1));
+        // 空列表（搜索无命中）：高亮清空。
+        assert_eq!(next_highlight(Some(1), 1, 0), None);
+        assert_eq!(next_highlight(None, -1, 0), None);
     }
 }
