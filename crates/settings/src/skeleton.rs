@@ -236,6 +236,7 @@ fn page_description(section: &str) -> Option<&'static str> {
         "resources" => Some("归档（资产库）：保留策略与列表默认"),
         "result_panel" => Some("结果集网格的值呈现（对齐 / 着色 / 数据与显示）"),
         "scratchpad" => Some("便签工具栏与分区高度"),
+        "sql_analysis" => Some("SQL 诊断、改写动作与悬停提示的范围"),
         "sql_format" => Some("SQL 格式化输出风格（Ctrl+Shift+F 与保存时共用）"),
         "startup" => Some("启动时显示的模块"),
         "auth" => Some("认证档案：新建、编辑与引用计数"),
