@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::cache::get_query_cache;
 use crate::connection_manager::ConnectionManager;
+use crate::driver::fetch::Applied;
 use crate::driver::traits::DynDatabase;
 use crate::persistence::history_store::{self, SqlHistoryEntry};
 use crate::sql::SqlEngine;
@@ -46,6 +47,9 @@ pub struct SqlExecuteResult {
     pub truncated: bool,
     /// 本次执行的审计留痕（C6d：结果面板徽标的数据源）
     pub audit: AuditMark,
+    /// 取数通道的**实际生效事实**（B3）：`Some` = 走了 `execute_paged`（逐页取、到上限停）；
+    /// `None` = 老路径（事务 / 写语句 / 命中缓存），此时 `truncated` 仍是事后截断的结论。
+    pub applied: Option<Applied>,
 }
 
 /// 本次执行是否进了审计、以及当时绑定的是哪个环境。
@@ -764,6 +768,8 @@ impl SqlService {
                     truncated: false,
                     // 缓存命中不回源、也不写审计（否则同一条 SQL 会按命中次数刷审计）
                     audit: AuditMark::default(),
+                    // 命中缓存 = 没有走取数通道（快照是上一次执行留下的）
+                    applied: None,
                 });
             }
         }
@@ -784,7 +790,11 @@ impl SqlService {
         // 执行查询（支持取消和超时）
         //
         // 这里不用 `?` 提前返回：失败也要写历史（v1 只在成功时记，失败查询在历史里不可见）。
-        let query_result = if in_transaction || auto_begin {
+        // 【B3】取数通道：只读、非事务的语句走 `execute_paged`（逐页取、到上限就停）；
+        // 事务内与写语句保持原路径（事务对象没有分页通道，写的价值是影响行数）。
+        // 上限算法不变：环境值与该全局上限取小（`policies.row_cap`）。
+        let row_cap = policies.row_cap(MAX_QUERY_ROWS);
+        let query_result: Result<(QueryResult, Option<Applied>), CoreError> = if in_transaction || auto_begin {
             // T2c-1：schema 上下文作为**事务内首条语句**（与用户语句同一事务连接）。
             // PG 的 `SET search_path` 走 prepared 正常；MySQL 的 `USE` 走 prepared 会被拒
             // （1295）——由 `MySqlTransaction::query` 的文本协议路由兜底。应用失败如实报错
@@ -804,10 +814,12 @@ impl SqlService {
             match query_in_transaction_bounded(&self.manager, &tx_key, sql, effective_timeout)
                 .await
             {
-                TransactionBounded::Done(result) => result,
+                TransactionBounded::Done(result) => result.map(|r| (r, None)),
                 // 竞态兜底：刚判过还有、这会儿被别处提交/回滚了 → 回落普通路径
                 TransactionBounded::NoTransaction => {
-                    run_plain(&self.manager, &db, sql, effective_timeout, &conn_key).await
+                    run_plain(&self.manager, &db, sql, effective_timeout, &conn_key)
+                        .await
+                        .map(|r| (r, None))
                 }
                 TransactionBounded::TimedOut(timeout_ms) => {
                     tracing::warn!(
@@ -846,12 +858,27 @@ impl SqlService {
                 // 上下文真落上了才记（解绑发的恢复语句同样记：记为「默认」）
                 self.remember_schema(&tx_key, desired_schema);
             }
-            run_plain(&self.manager, &db, sql, effective_timeout, &conn_key).await
+            if is_dql {
+                run_plain_paged(
+                    &self.manager,
+                    &db,
+                    sql,
+                    effective_timeout,
+                    &conn_key,
+                    row_cap as u64,
+                )
+                .await
+                .map(|(r, a)| (r, Some(a)))
+            } else {
+                run_plain(&self.manager, &db, sql, effective_timeout, &conn_key)
+                    .await
+                    .map(|r| (r, None))
+            }
         };
 
         // 失败留痕：v1 只在成功时写历史，失败查询在历史里不可见（排障时无法回溯）
-        let mut result = match query_result {
-            Ok(result) => result,
+        let (mut result, applied_fact) = match query_result {
+            Ok(pair) => pair,
             Err(err) => {
                 if options.record_history {
                     self.record_history(
@@ -880,8 +907,12 @@ impl SqlService {
             let _ = query_cache.clear_by_connection(&conn_key).await;
         }
 
-        // 应用行数限制，防止内存溢出：全局上限与**环境行数策略**取小（原型 Tab2 行数上限）
-        let truncated = result.truncate(policies.row_cap(MAX_QUERY_ROWS)) > 0;
+        // 应用行数限制：paged 通道内部已按 `row_cap` 停止，`Applied.truncated` 就是
+        // 「还有更多没取」；老路径（事务 / 写 / 命中缓存）仍是「全取完再截」，语义同旧。
+        let truncated = match applied_fact {
+            Some(fact) => fact.truncated,
+            None => result.truncate(row_cap) > 0,
+        };
 
         // 将结果存入缓存（仅当启用缓存、非事务操作、会话不在事务中、且为 SELECT 查询时）
         if options.use_cache && !options.use_transaction && is_dql && !in_transaction {
@@ -938,6 +969,7 @@ impl SqlService {
                 written: audit.writes_allow(),
                 environment: policies.environment.clone(),
             },
+            applied: applied_fact,
         })
     }
 
@@ -982,6 +1014,8 @@ impl SqlService {
                         truncated: false,
                         // 批处理路径不过策略、不写审计：如实标 false，不伪装成"已审计"
                         audit: AuditMark::default(),
+                        // 事务对象只有 `query`，没有分页通道
+                        applied: None,
                     });
                 }
                 Err(e) => {
@@ -1345,6 +1379,41 @@ async fn run_plain(
     result
 }
 
+/// 取数通道的普通路径（**带取消令牌与超时**）：逐页取到 `cap`，不再全量物化。
+///
+/// 与 [`run_plain`] 的区别只有取数方式：取消 / 超时 / 令牌登记完全同形。
+/// 取消粒度是「一页」——在途的一页不可中断（四个客户端库都没有中途取消口），
+/// 页与页之间检查令牌（`fetch_exec::fetch` 内）。
+async fn run_plain_paged(
+    manager: &Arc<ConnectionManager>,
+    db: &DynDatabase,
+    sql: &str,
+    timeout_ms: Option<u64>,
+    conn_key: &String,
+    cap: u64,
+) -> Result<(QueryResult, Applied), CoreError> {
+    let request_id = manager.new_request_id(conn_key);
+    let cancel_token = manager.create_cancel_token(&request_id, conn_key).await;
+    let outcome = if let Some(timeout_ms) = timeout_ms {
+        match tokio::time::timeout(
+            tokio::time::Duration::from_millis(timeout_ms),
+            crate::services::fetch_exec::fetch(db, sql, cap, cancel_token.clone()),
+        )
+        .await
+        {
+            Ok(inner_result) => inner_result,
+            Err(_elapsed) => {
+                cancel_token.cancel();
+                Err(query_timeout_error(sql, timeout_ms))
+            }
+        }
+    } else {
+        crate::services::fetch_exec::fetch(db, sql, cap, cancel_token).await
+    };
+    manager.remove_cancel_token(&request_id).await;
+    outcome.map(|out| (out.result, out.applied))
+}
+
 /// 当前 unix 毫秒时间戳（失败时给 0：界面只拿它减一下算时长，不做绝对时间展示）
 fn unix_ms_now() -> u64 {
     std::time::SystemTime::now()
@@ -1449,6 +1518,59 @@ mod tests {
         );
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(paths::temp_dir().join("engine-tx-timeout-test.db"));
+    }
+
+    /// 【B3】只读非事务语句必须走取数通道（`execute_paged`），并带回 `Applied`。
+    ///
+    /// 这条同时钉两件事：接线真的发生了（`applied.is_some()`），以及小结果
+    /// 不被误报成截断（`truncated == false`、`exhausted == Yes`）。
+    #[tokio::test]
+    async fn select_goes_through_paged_channel() {
+        use crate::driver::fetch::Exhausted;
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-paged-channel-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("分页通道单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        db.query("CREATE TABLE t (n INTEGER)")
+            .await
+            .expect("建表");
+        db.query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await
+        .expect("灌数据");
+
+        let service = SqlService::new(manager.clone());
+        let out = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t",
+                SqlExecuteOptions {
+                    record_history: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("查询");
+
+        assert_eq!(out.result.total_rows(), 600);
+        assert_eq!(out.result.columns, vec!["n".to_string()], "表头来自第一页");
+        let applied = out.applied.expect("只读非事务语句必须走取数通道");
+        assert_eq!(applied.exhausted, Exhausted::Yes, "600 行表已取完");
+        assert!(!out.truncated, "取完不算截断");
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
     }
 
     /// 窗口包装：查询套上 `LIMIT/OFFSET`，尾分号与空白先去掉
@@ -1830,6 +1952,7 @@ mod tests {
             elapsed_ms: 42,
             truncated: false,
             audit: AuditMark::default(),
+            applied: None,
         };
         assert_eq!(result.elapsed_ms, 42);
         assert!(!result.truncated);
