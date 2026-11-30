@@ -740,3 +740,26 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 `client.query`（不复用通用只读口径）→ 能力键 `session_cursor = Ready` → `CLOSE` 兜底」。
 探针 `hold_cursor_survives_across_transactions` 标 `#[ignore]` 留档，不假装绿。
 真机跑 `pg_paged_fetch`：**7 passed / 1 ignored**。
+
+**刀 L：`session_cursor` 落地（PG）**
+
+按 §16 清单实现，只有一处与预想不同——真机打出来的：
+
+- `fetch.rs` 新增对象安全契约 `CursorSession`（`open_cursor` / `fetch_cursor` /
+  `close_cursor`（幂等）/ `has_cursor`）；
+- PG：本来就是**单连接**（非池），`DECLARE rds_fetch_cursor CURSOR WITH HOLD FOR …`，
+  游标命令直接走底层 `client.query`（绕开 `is_read_only_sql`）；
+- 能力表 PG `server_cursor = true`；守护测试改成**白名单双向**（实现了才许声明）。
+
+真机 bug：`want + 1` 判到底会**吃掉一行**（`FETCH` 不能回退）→ 第 2 页从 502 开始
+（`left: [Some(502)] / right: [Some(501)]`）。修法：驱动内留一行 carry
+（`cursor_pending`），下一页先交 carry 再补取 → 首行回到 1 / 501 / 1001。
+
+| 证据（真机） | 结果 |
+|---|---|
+| `pg_cursor_session` 3 条 | 3 passed（位置保持 / 幂等关闭 / 取前停） |
+| 反向（PG 表改 `server_cursor = false`） | **红**：`left: false, right: true` |
+| `rds-driver --lib` | **136 passed** |
+
+**边界**：engine 尚未接线（`execute_paged` 仍是默认路径）；`Range`/跳行不支持；
+连接被替换时游标消失（`has_cursor` 是唯一判据）；占连接 → 可选会话，非统一能力位。

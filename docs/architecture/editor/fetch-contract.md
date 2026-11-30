@@ -639,6 +639,53 @@ guard，不能跨请求存活）。替代是 `DECLARE c CURSOR WITH HOLD FOR …
 3. 能力键 `session_cursor = Ready` 之后，`Applied.consistency = Stable` 才有真实来源；
 4. 释放：`CLOSE` + 连接归还兜底（`WITH HOLD` 游标在会话结束时自动关闭）。
 
-现状：`#[ignore]` 的 `hold_cursor_survives_across_transactions`（`pg_paged_fetch.rs`）
-是这条路线的真机探针，前置未就绪前保持忽略，不假装绿。
+这条路线已按 §17 落地：探针被 `pg_cursor_session` 真机套件取代（3 条，全绿）。
+
+## 17. `session_cursor` 落地（刀 L，2026-12-01）
+
+§16 的清单按顺序做完了，只有一处与预想不同——那是真机打出来的。
+
+**契约**（`fetch.rs`，对象安全，async_trait）：
+
+```rust
+pub trait CursorSession: Send + Sync {
+    async fn open_cursor(&self, sql: &str) -> Result<(), CoreError>;
+    async fn fetch_cursor(&self, want: u32, sink: &mut dyn PageSink) -> Result<Applied, CoreError>;
+    async fn close_cursor(&self) -> Result<(), CoreError>;   // 幂等
+    fn has_cursor(&self) -> bool;
+}
+```
+
+**PG 实现**（`postgres_native.rs`）：
+
+- 钉连接：这个驱动本来就是**单条** `tokio_postgres::Client`（不是池），无需改造；
+- `DECLARE rds_fetch_cursor CURSOR WITH HOLD FOR …`（`prepare` 先跑一次只为取列名，
+  空页也要表头）；`close_cursor` 先 `take` 再 `CLOSE`，关不掉不算致命（会话结束服务端清）；
+- 游标三命令**直接走底层 `client.query`**，不经过 `is_read_only_sql`（§16 坑 2）。
+
+**真机打出来的那个 bug（已修）**：用 `want + 1` 判「是否还有」——但 `FETCH` 不能回退，
+多读的那一行被游标吃掉，第 2 页从第 **502** 行开始。
+
+> 实测：`cursor_keeps_position_and_reports_stable` 首次红，
+> `left: [Some(502)] / right: [Some(501)]`。
+
+修法：驱动内留一行 **carry**（`cursor_pending: Vec<Row>`，最多 1 行）。下一页先交 carry
+再补取，位置与交付始终对齐。修完第 1/2/3 页首行 = **1 / 501 / 1001**。
+
+| 证据（真机 PG 18.6 @ 192.168.3.138） | 结果 |
+|---|---|
+| `pg_cursor_session::cursor_keeps_position_and_reports_stable` | 3 页 500/500/200，首行 1/501/1001，每页 `Stable` + `ServerSide`，第 4 次 `Exhausted::Yes` |
+| `pg_cursor_session::close_is_idempotent_and_open_replaces_the_old_cursor` | 连开两次不报 `cursor already exists`；连关两次成功；`has_cursor` 如实翻转 |
+| `pg_cursor_session::stop_before_fetch_reports_none_limit` | 取之前就停 → `LimitImpl::None`，不声称服务端停 |
+| `no_driver_claims_a_server_cursor_it_has_not_built`（白名单双向） | 表里只有 PG 为 `true`；反向（把 PG 改 `false`）→ **红** `left: false / right: true` |
+| `cargo test -p rds-driver --lib` | **136 passed** |
+
+**边界（写清楚，避免误读）**：
+
+- **engine 尚未接线**：`execute_paged` 仍是默认路径，`CursorSession` 目前只有驱动侧契约 +
+  真机用例。下一步是在 `fetch_exec` 里按 `server_cursor` 能力位选路（长结果集才用会话）。
+- `consistency = Stable` 只在**这条连接**上成立；连接被替换（重连/自愈）时游标随之消失，
+  调用方必须重新 `open_cursor`——`has_cursor` 是唯一判据。
+- 不支持跳行/`Range`：游标只前进，`fetch_cursor` 的 `want` 是「往后取多少」。
+- 代价：占住连接直到 `close_cursor`，所以它是**可选会话**，不是四驱统一能力位（§12 结论不变）。
 
