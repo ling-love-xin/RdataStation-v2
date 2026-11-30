@@ -441,8 +441,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 目录就绪后重放编辑回读的驱动定位：`load_for_edit` 早于本帧执行，
             // 那时按驱动反查不到类型（见 `pending_driver_value` 字段文档）。
             self.replay_pending_driver_locator(window, cx);
-            // 暂存列表：首次打开时恢复上次会话的草稿（关栏不丢失，跨会话延续）。
-            self.staging_restore(window, cx);
+            // 暂存只存进程内存（2026-12-01 决策 A：不落盘、退出即清），这里没有恢复动作。
             // 暂存列表：清理历史遗留的已保存条目（暂存区只保留未保存草稿；用户决策）。
             self.staging_prune_saved();
         }

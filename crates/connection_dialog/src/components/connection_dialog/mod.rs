@@ -614,8 +614,6 @@ pub struct ConnectionDialogState<H: 'static> {
     pub draft_list: Rc<RefCell<Option<Entity<ListState<DraftListDelegate<H>>>>>>,
     /// 当前编辑条目索引（暂存列表光标）。
     pub draft_cursor: Rc<Cell<usize>>,
-    /// 是否已从 `connection_drafts` 表恢复过（进程内只恢复一次，避免覆盖会话内编辑）。
-    pub drafts_restored: Rc<Cell<bool>>,
     /// 元数据（引用列表 / 类型 / 驱动目录）是否已拉取：
     /// dialog builder 每次渲染都会执行，不加标记会反复建 runtime + 查库（hover 即卡顿）。
     /// 每次「打开对话框」入口会重置为 false（见 `EditorPanel::request_*`）。

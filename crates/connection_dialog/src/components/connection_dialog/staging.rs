@@ -1,7 +1,6 @@
 use super::*;
 use shared::i18n::tr;
 
-use engine::persistence::connection_draft_store::{ConnectionDraftRow, ConnectionDraftStore};
 
 /// 已保存条目的来源短码（暂存列表徽标）：G 全局 / P 项目。
 pub(crate) fn saved_scope_short(id: &str) -> Option<&'static str> {
@@ -113,8 +112,8 @@ pub struct ConnectionDraft {
     pub show_system_objects: bool,
     /// 第四行 PostgreSQL 附加项「显示所有数据库」（落连接 `options.show_all_databases`）。
     ///
-    /// 仅进程内存：草稿行没有对应列（暂存表结构不动），跨重启不保留；已保存连接走
-    /// `options` JSON 回读，不受影响。
+    /// 仅进程内存：草稿整体不再落盘（决策 A 起 `connection_drafts` 表已停用写入），
+    /// 跨重启不保留；已保存连接走 `options` JSON 回读，不受影响。
     pub show_all_databases: bool,
     /// 第四行 Oracle 附加项「服务名 / SID」（落连接 `options.oracle_naming`；同上，仅内存）。
     pub oracle_naming: OracleNaming,
@@ -156,85 +155,6 @@ impl ConnectionDraft {
 }
 
 impl<H: 'static> ConnectionDialogState<H> {
-    // ===== 暂存列表（多连接连续编辑；原型设计 §2.2）=====
-
-    /// UI 条目 → 持久化行（**不写密码**：记录结构本身无 password 字段）。
-    fn draft_to_row(d: &ConnectionDraft) -> ConnectionDraftRow {
-        ConnectionDraftRow {
-            name: d.name.clone(),
-            type_id: d.type_id.clone(),
-            driver_id: d.driver_id.clone(),
-            saved_id: d.saved_id.clone(),
-            driver_name: d.driver_name.clone(),
-            url: d.url.clone(),
-            username: d.user.clone(),
-            remark: d.remark.clone(),
-            tags: d.tags.clone(),
-            groups_json: serde_json::to_string(&d.groups).unwrap_or_else(|_| "[]".into()),
-            scope: d.scope.clone(),
-            project_path: d.project_path.clone(),
-            ssl_mode: d.ssl_mode.clone(),
-            ssl_ca: d.ssl_ca.clone(),
-            ssl_cert: d.ssl_cert.clone(),
-            ssl_key: d.ssl_key.clone(),
-            cache_path: d.cache_path.clone(),
-            active_tab: d.active_tab as i64,
-            // 内联协议链已撤下（#25）：列保留（不迁移 schema），固定写空数组。
-            hops_json: "[]".into(),
-            props_json: serde_json::to_string(&d.props).unwrap_or_else(|_| "[]".into()),
-            auth_method: d.auth_method.clone(),
-            sec_overrides_json: serde_json::to_string(&d.sec_overrides)
-                .unwrap_or_else(|_| "[]".into()),
-            auth_ref: d.auth_ref.clone(),
-            network_ref: d.network_ref.clone(),
-            env: d.env.clone(),
-        }
-    }
-
-    /// 持久化行 → UI 条目（JSON 解析失败时回退空值，保证列表可用）。
-    fn row_to_draft(r: &ConnectionDraftRow) -> ConnectionDraft {
-        ConnectionDraft {
-            name: r.name.clone(),
-            saved_id: r.saved_id.clone(),
-            type_id: r.type_id.clone(),
-            driver_id: r.driver_id.clone(),
-            driver_name: r.driver_name.clone(),
-            url: r.url.clone(),
-            user: r.username.clone(),
-            pass: String::new(),
-            remark: r.remark.clone(),
-            tags: r.tags.clone(),
-            groups: serde_json::from_str(&r.groups_json).unwrap_or_default(),
-            scope: r.scope.clone(),
-            project_path: r.project_path.clone(),
-            ssl_mode: r.ssl_mode.clone(),
-            ssl_ca: r.ssl_ca.clone(),
-            ssl_cert: r.ssl_cert.clone(),
-            ssl_key: r.ssl_key.clone(),
-            cache_path: r.cache_path.clone(),
-            // 草稿行无此列：编辑回读默认保存凭据（P0-4；用户可再关）。
-            save_credentials: true,
-            // 草稿行无此列：编辑回读默认现状（隐藏系统对象；用户可再开）。
-            show_system_objects: false,
-            // 草稿行无此列：编辑回读默认（不列全部库 / Oracle 服务名）。已保存连接由 options 回读。
-            show_all_databases: false,
-            oracle_naming: OracleNaming::Service,
-            // 草稿行无开关列：按 ssl 字段是否真有值推断（与 `load_from_ds` 同一口径）。
-            ssl_enabled: (!r.ssl_mode.is_empty() && r.ssl_mode != "disable")
-                || !r.ssl_ca.trim().is_empty()
-                || !r.ssl_cert.trim().is_empty()
-                || !r.ssl_key.trim().is_empty(),
-            active_tab: r.active_tab.max(0) as usize,
-            // `r.hops_json` 列保留但不再回填（旧草稿里的占位链直接忽略）。
-            props: serde_json::from_str(&r.props_json).unwrap_or_default(),
-            auth_method: r.auth_method.clone(),
-            sec_overrides: serde_json::from_str(&r.sec_overrides_json).unwrap_or_default(),
-            auth_ref: r.auth_ref.clone(),
-            network_ref: r.network_ref.clone(),
-            env: r.env.clone(),
-        }
-    }
-
     /// 当前条目索引（越界时回归 0）。
     pub(crate) fn draft_cursor_idx(&self) -> usize {
         let len = self.drafts.borrow().len();
@@ -493,7 +413,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         if !d.type_id.trim().is_empty() {
             if let Some(driver) = self.resolve_driver(&driver_value) {
                 if self.reset_stale_endpoint(&driver, window, cx) {
-                    // 快照同步清掉，否则关闭对话框时又把旧地址写回 connection_drafts。
+    // 快照同步清掉，否则关闭对话框时又把旧地址写回草稿快照。
                     if let Some(slot) = self.drafts.borrow_mut().get_mut(idx) {
                         slot.url.clear();
                         slot.user.clear();
@@ -551,7 +471,6 @@ impl<H: 'static> ConnectionDialogState<H> {
         };
         self.draft_cursor.set(idx);
         self.apply_draft(idx, window, cx);
-        self.staging_persist();
         // 中性提示（非“成功”）：新建草稿是过程状态，着色用 Info（#28 分级）。
         set_result(
             &self.result,
@@ -583,7 +502,6 @@ impl<H: 'static> ConnectionDialogState<H> {
         );
         self.draft_cursor.set(idx);
         self.apply_draft(idx, window, cx);
-        self.staging_persist();
     }
 
     /// 暂存列表：删除草稿（规则 3：删至最后一条自动补位；已保存条目不在此删除）。
@@ -606,24 +524,21 @@ impl<H: 'static> ConnectionDialogState<H> {
         let cur = self.draft_cursor_idx().min(len.saturating_sub(1));
         self.draft_cursor.set(cur);
         self.apply_draft(cur, window, cx);
-        self.staging_persist();
     }
 
     /// 关闭对话框前把当前表单写回草稿（规则 5：关闭不丢失）。
     pub fn staging_flush(&self, cx: &mut App) {
         let cur = self.draft_cursor_idx();
         self.capture_draft(cur, cx);
-        self.staging_persist();
     }
 
     /// 「保存并退出」批量提交**全部成功**后清空草稿箱（用户决策：暂存只经批量提交落库，
     /// 提交后草稿箱不留任何条目；下次打开对话框从空草稿开始）。
     ///
-    /// `staging_persist` 只写未保存草稿：清空内存列表后以空表全量替换，表内旧行一并清除。
+    /// 2026-12-01 决策 A：草稿只存进程内存，清空即结束，没有落盘步骤。
     pub fn staging_clear(&self, _cx: &mut App) {
         self.drafts.borrow_mut().clear();
         self.draft_cursor.set(0);
-        self.staging_persist();
     }
 
     /// 「保存并退出」批量提交**部分失败**时：移除已成功落库的草稿下标（升序去重后倒序删除），
@@ -650,7 +565,6 @@ impl<H: 'static> ConnectionDialogState<H> {
         let cur = self.draft_cursor_idx().min(len.saturating_sub(1));
         self.draft_cursor.set(cur);
         self.apply_draft(cur, window, cx);
-        self.staging_persist();
     }
 
     // ===== 模板导入导出（C4；剪贴板 JSON，不含密码）=====
@@ -757,61 +671,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         };
         self.draft_cursor.set(start);
         self.apply_draft(start, window, cx);
-        self.staging_persist();
         Ok(n)
-    }
-
-    /// 保存到暂存表（关栏 / 各变更操作后调用；失败只记日志，不影响交互）。
-    ///
-    /// 只写**未保存草稿**（用户决策：暂存 = 草稿；已保存连接从导航栏进入编辑）：
-    /// 历史上误写入的 `saved_id` 条目也会在下次 replace_all 时被清掉。
-    pub fn staging_persist(&self) {
-        let rows: Vec<ConnectionDraftRow> = self
-            .drafts
-            .borrow()
-            .iter()
-            .filter(|d| d.saved_id.is_none())
-            .map(Self::draft_to_row)
-            .collect();
-        let Ok(store) = ConnectionDraftStore::open_global() else {
-            return;
-        };
-        if let Err(e) = store.replace_all(&rows) {
-            tracing::warn!("暂存列表持久化失败: {e}");
-        }
-    }
-
-    /// 首次打开对话框时从暂存表恢复（仅当仍为初始空草稿时替换，避免覆盖已编辑内容）。
-    pub fn staging_restore(&self, window: &mut Window, cx: &mut App) {
-        if self.drafts_restored.replace(true) {
-            return;
-        }
-        let Ok(store) = ConnectionDraftStore::open_global() else {
-            return;
-        };
-        let rows: Vec<_> = store
-            .list()
-            .into_iter()
-            .filter(|r| r.saved_id.is_none())
-            .collect();
-        if rows.is_empty() {
-            return;
-        }
-        {
-            let mut drafts = self.drafts.borrow_mut();
-            if !(drafts.len() == 1 && drafts[0] == ConnectionDraft::empty()) {
-                return;
-            }
-            *drafts = rows.iter().map(Self::row_to_draft).collect();
-        }
-        self.draft_cursor.set(0);
-        // 恢复来源提示：说明字段为何是“上次会话”的值（区别于当前新建）。
-        set_result(
-            &self.result,
-            ResultLevel::Info,
-            format!("已恢复上次暂存的草稿（{} 条）", rows.len()),
-        );
-        self.apply_draft(0, window, cx);
     }
 
     /// 打开对话框时的暂存区清理：**已保存连接不再并入暂存列表**（用户决策：暂存 = 未保存草稿，

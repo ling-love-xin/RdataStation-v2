@@ -144,7 +144,6 @@ impl<H: 'static> ConnectionDialogState<H> {
             ssl_key,
             drafts: Rc::new(RefCell::new(vec![ConnectionDraft::empty()])),
             draft_cursor: Rc::new(Cell::new(0)),
-            drafts_restored: Rc::new(Cell::new(false)),
             meta_refreshed: Rc::new(Cell::new(false)),
             project_sel: cx.new(|cx| {
                 SelectState::new(

@@ -245,24 +245,6 @@ pub const RESULT_TABLE_INPUT_SIZE: ComponentSize = ComponentSize::XSmall;
 /// 由 56 变成 68；最小宽维持 80 不动——它是下限兜底，不因余量变宽就回头下调。）
 pub const RESULT_COLUMN_MIN_WIDTH: Pixels = px(80.);
 
-/// 结果网格列**最大宽**（600px）—— 本仓自加的闸，**不是 DBeaver 真值**
-///
-/// 真值侧只查得到行头槽上限（`LightGrid.java:74` `MAX_ROW_HEADER_WIDTH = 400`，本仓对应
-/// [`RESULT_ROW_NUMBER_MAX_WIDTH`]）；数据列宽在 DBeaver 里既没有常量也没有夹取
-/// （`lightgrid/` 全目录 grep `MAX_.*WIDTH` 只命中行头那一条），所以这一档是为
-/// 「超长文本列双击自适应把一列撑到半屏」补的保护值，不是复刻项。
-///
-/// 600 的算术：[`RESULT_COLUMN_WIDTH_UUID`]（300，36 字符 UUID 不截断能读全）的两倍；
-/// 12px 等宽下约 80 个字符；1440 宽屏扣掉左右边栏后一列约占表格可视区四成，
-/// 不至于把相邻列挤到看不见。组件默认 1200（`table/column.rs:84` 的 `Default` 给的
-/// `max_width`），那是通用表格档位；结果集列多，一列 1200 已经是半屏。
-///
-/// 生效面（0.10 实测路径）：拖拽（vendor `table/state.rs:1578-1580` `resize_cols`
-/// 里 `.min(max_width)`）、双击自适应（`fit_col:1529-1553` 同样走 `resize_cols`）、
-/// builder 阶段把超过它的 `.width()` 拉回来（`table/column.rs:239-243`）——历史落盘的
-/// 超宽值（`ResultGridDelegate::set_column_widths` 不夹）由此收敛。
-pub const RESULT_COLUMN_MAX_WIDTH: Pixels = px(600.);
-
 /// 单元格内容**单侧**左右内距（渲染侧唯一来源：`grid/cell.rs` 与 `grid/header.rs`
 /// 的 `render_td` / `render_th` 都读它）。
 ///
