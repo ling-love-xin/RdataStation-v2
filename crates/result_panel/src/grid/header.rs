@@ -290,8 +290,10 @@ pub(crate) fn render_th(
     // `Nothing` 不画 / `Description` 画字段注释 / `DataType` 画完整类型名
     // （`SpreadsheetPresentation.java:3422-3436` 的 `getDescription`）。
     // 文字为空（没报注释 / 没报类型）的列不占位，与该处返回 `null` 一致。
-    // 两行要装得下，表头带由 `ResultGridDelegate::header_row_height()` 抬到 40px
-    // （内容高 36 = 两行各 18px）；没抬之前这行会被组件的 `overflow_hidden` 裁掉。
+    // 两行要装得下，表头高由 `ResultGridDelegate::header_row_height()` 抬到
+    // `RESULT_HEADER_COMMENT_ROW_HEIGHT`（50）；真值公式见 `GridColumn.getHeaderHeight`
+    // ——单行 = 6+16+6 = 28（`RESULT_HEADER_ROW_HEIGHT`），两行再加一组 = 50。
+    // 没抬之前这行会被组件的 `overflow_hidden` 裁掉。
     let extra_text = if ResultGridDelegate::is_row_number(col_ix) || delegate.transposed {
         // 行号槽没有列注解；转置视图的类型是混合的（DBeaver 侧转置列同样不挂
         // `DBDAttributeBinding`，`getDescription` 返回 null）

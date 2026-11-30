@@ -130,7 +130,6 @@ fn source_label(source: NavSource) -> String {
     let zh = match source {
         NavSource::Project => "项目 (P)",
         NavSource::Global => "全局 (G)",
-        NavSource::Shared => "共享 (GP)",
     };
     tr_dyn(zh).to_string()
 }

@@ -1,4 +1,4 @@
-﻿//! 项目管理视图（M1）：选择器 / 标题栏项目菜单 / 项目设置 / 语义对话框。
+//! 项目管理视图（M1）：选择器 / 标题栏项目菜单 / 项目设置 / 语义对话框。
 //!
 //! 本模块随 `project` crate 一同发布（GPUI-kit 指南：model / service / view 同 crate），
 //! 不依赖 workbench 与 settings——宿主（工作台）通过 [`ProjectUiHost`] 注入状态句柄、
@@ -465,7 +465,7 @@ pub struct ProjectUiHost {
     pub save_sort: SortSaver,
     /// 打开项目后的宿主刷新（连接列表 / 导航缓存 / 结果归属）。
     pub on_opened: HostAction,
-    /// 关闭项目后的宿主清理（#21：连接列表按无项目作用域刷新，清掉残留 P_/GP_）。
+    /// 关闭项目后的宿主清理（#21：连接列表按无项目作用域刷新，清掉残留 P_）。
     pub on_closed: HostAction,
     /// 默认连接的候选来源（U3）：宿主接连接列表，project crate 只读结果。
     pub connections: ConnectionProvider,

@@ -1,5 +1,7 @@
 # 数据源连接模块 · 使用指南（M3）
 
+> 口径提示（2026-11-30）：`GP_`（全局+项目快照）已**整体退役**，界面上作用域只有「全局 / 项目」两项，「从全局定义同步」按钮与快照徽标均不再出现；文中仍提到 `GP_` 的段落为历史验收记录。
+
 > 读者：产品 / 测试（USIT）/ 新加入的开发者。设计原理见 `connection-dialog-architecture.md`；
 > 视觉与交互原型见 `connection-prototype-design.md`；任务与轮次记录见 `connection-dev-plan.md`。
 

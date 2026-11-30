@@ -64,6 +64,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     cx,
                 )
             }),
+            // 引用器先建空表（条目在 `refresh_meta` 拿到认证目录后灌入）。
+            auth_picker: new_auth_ref_picker(&[], window, cx),
             network_ref: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),
@@ -72,10 +74,19 @@ impl<H: 'static> ConnectionDialogState<H> {
                     cx,
                 )
             }),
+            // 网络档案引用器同样先建空表（条目在 `refresh_meta` 拿到网络目录后灌入）。
+            network_picker: new_network_ref_picker(&[], window, cx),
+            network_route: Rc::new(RefCell::new(None)),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
             save_credentials: Rc::new(Cell::new(true)),
             show_system_objects: Rc::new(Cell::new(false)),
+            conn_mode: Rc::new(Cell::new(ConnMode::Host)),
+            uri_parsed_for: Rc::new(RefCell::new(String::new())),
+            show_all_databases: Rc::new(Cell::new(false)),
+            oracle_naming: Rc::new(Cell::new(OracleNaming::Service)),
+            // 「连接安全」卡片默认关（用户 2026-11-30）：卡片收起、SSL 字段禁用、不落 ssl 覆盖。
+            ssl_enabled: Rc::new(Cell::new(false)),
             cache_path,
             env_policies: Rc::new(RefCell::new(Vec::new())),
             policy_override_keys: Rc::new(RefCell::new(Vec::new())),
@@ -101,8 +112,20 @@ impl<H: 'static> ConnectionDialogState<H> {
             }),
             project_path,
             tags_input: cx.new(|cx| InputState::new(window, cx)),
+            tag_entry: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr("输入标签，回车添加"))
+            }),
+            tag_suggestions: Rc::new(RefCell::new(Vec::new())),
             groups: Rc::new(RefCell::new(Vec::new())),
             group_checks: Rc::new(RefCell::new(Vec::new())),
+            group_sel: cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(vec![SharedString::from(GROUP_NONE_LABEL)]),
+                    None,
+                    window,
+                    cx,
+                )
+            }),
             ssl_mode: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(
@@ -133,7 +156,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             }),
             project_options: Rc::new(RefCell::new(Vec::new())),
             session_project: Rc::new(RefCell::new(None)),
-            collapsed_sections: Rc::new(RefCell::new(Vec::new())),
+            // 高级页的「能力（只读）」默认收起（用户 2026-11-30 方案 A）：矩阵只读、
+            // 篇幅最大，展开一次看完即可；纯 UI 偏好，不落库（每次打开按默认）。
+            collapsed_sections: Rc::new(RefCell::new(vec!["capability".to_string()])),
             busy: Rc::new(Cell::new(BusyOp::None)),
             blocked_hint: Rc::new(Cell::new(false)),
             type_tree: Rc::new(RefCell::new(None)),
@@ -187,9 +212,31 @@ impl<H: 'static> ConnectionDialogState<H> {
                     .filter_map(|a| a.name.clone())
                     .map(SharedString::from)
                     .collect();
+                // 引用器条目随认证目录一起刷新（`auth_ref` 仍是数据载体，选择值按名称存）。
+                let entries = RefEntries::new(auth_ref_entries(&list));
                 *self.auth_list.borrow_mut() = list;
                 self.auth_ref.update(cx, |s, cx| {
                     s.set_items(SearchableVec::new(names), window, cx)
+                });
+                self.auth_picker
+                    .update(cx, |s, cx| s.set_items(entries, window, cx));
+                // 回读 / 上一次选择：按 `auth_ref` 的名称反查 id 灌回引用器。
+                let name = self
+                    .auth_ref
+                    .read(cx)
+                    .selected_value()
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_string();
+                let id = self
+                    .auth_list
+                    .borrow()
+                    .iter()
+                    .find(|a| a.name.as_deref() == Some(name.as_str()))
+                    .map(|a| a.id.clone());
+                self.auth_picker.update(cx, |s, cx| match id {
+                    Some(id) => s.set_selected_values(&[id], window, cx),
+                    None => s.clear_selection(cx),
                 });
             }
             if let Ok(list) = network {
@@ -198,10 +245,27 @@ impl<H: 'static> ConnectionDialogState<H> {
                     .filter_map(|n| n.name.clone())
                     .map(SharedString::from)
                     .collect();
+                // 引用器按 id 记选中，先灌条目再按当前名称反查回填（无则保持未选 = 直连）。
+                let current = self.network_ref.read(cx).selected_value().cloned();
+                let selected_id = current.as_ref().and_then(|name| {
+                    list.iter()
+                        .find(|n| n.name.as_deref() == Some(name.as_str()))
+                        .map(|n| n.id.clone())
+                });
+                let entries = RefEntries::new(network_ref_entries(&list));
                 *self.network_list.borrow_mut() = list;
+                self.network_picker.update(cx, |s, cx| {
+                    s.set_items(entries, window, cx);
+                    match selected_id {
+                        Some(id) => s.set_selected_values(&[id], window, cx),
+                        None => s.clear_selection(cx),
+                    }
+                });
                 self.network_ref.update(cx, |s, cx| {
                     s.set_items(SearchableVec::new(names), window, cx)
                 });
+                // 目录刷新后重算出口路径（引用可能指向新建 / 改过的档案）。
+                self.refresh_network_route(cx);
             }
             if let Ok(list) = envs {
                 let names: Vec<SharedString> = list
@@ -237,6 +301,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             });
             *self.groups.borrow_mut() = groups;
             self.sync_group_checks();
+            self.refresh_group_items(window, cx);
+            // 已有标签（加号弹层的选择列表）：与分组同源，都是项目库里的组织元数据。
+            self.refresh_tag_suggestions(window, cx);
         }
         // 项目下拉选项：当前项目（若打开）+ 最近项目（名册）+ 动作项（不用项目 / 打开目录 / 新增项目）。
         self.refresh_project_options(window, cx);
@@ -349,6 +416,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             self.project_path
                 .update(cx, |s, cx| s.set_value(path, window, cx));
         }
+        // 换项目 → 已有标签 / 分组目录都跟着变（两者都是项目级能力）。
+        self.refresh_tag_suggestions(window, cx);
+        self.refresh_groups_for_project(window, cx);
         false
     }
 
@@ -457,6 +527,10 @@ impl<H: 'static> ConnectionDialogState<H> {
     ///
     /// 走服务层 `create_group`（与导航侧分组管理同一存储，建完导航栏立即可见——#7 闭环）；
     /// 未打开项目时输入行不渲染，此处仍按「无项目根」防御（项目级能力）。
+    ///
+    /// 对话框 UI 已不再提供建组入口（Header 只给分组下拉，建组统一在导航栏右键菜单），
+    /// 但服务调用与单测保留——这是「同一存储」的唯一回归证据。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn submit_group_new(&self, window: &mut Window, cx: &mut App) {
         let name = self.group_new_name.read(cx).value().trim().to_string();
         if name.is_empty() {
@@ -479,6 +553,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     });
                     *self.groups.borrow_mut() = groups;
                     self.sync_group_checks();
+                    self.refresh_group_items(window, cx);
                 }
                 self.group_new_open.set(false);
                 self.group_new_name
@@ -511,6 +586,28 @@ impl<H: 'static> ConnectionDialogState<H> {
             }
             _ => {}
         }
+    }
+
+    /// 重新计算「网络档案」的出口路径视图（目录刷新 / 引用变化时调用）。
+    ///
+    /// 解析在状态里做一次：《render 是纯读路径》，不能在 render 里读 JSON。
+    pub(crate) fn refresh_network_route(&self, cx: &App) {
+        let name = self.network_ref.read(cx).selected_value().cloned();
+        let route = name.as_ref().and_then(|n| {
+            let list = self.network_list.borrow();
+            let cfg = list
+                .iter()
+                .find(|c| c.name.as_deref() == Some(n.as_str()))?;
+            let auth_name = cfg.auth_config_id.as_deref().and_then(|id| {
+                self.auth_list
+                    .borrow()
+                    .iter()
+                    .find(|a| a.id == id)
+                    .and_then(|a| a.name.clone())
+            });
+            Some(network_route_view(cfg, auth_name.as_deref()))
+        });
+        *self.network_route.borrow_mut() = route;
     }
 
     /// 单列大纲分组是否已折叠（缺省 = 展开；纯 UI 偏好，不落库）。
@@ -581,6 +678,132 @@ impl<H: 'static> ConnectionDialogState<H> {
                 (g.id.clone(), g.name.clone(), checked)
             })
             .collect();
+    }
+
+    /// 刷新分组下拉的选项（目录变化时调用）：组名 + 末尾「未分组」，并按勾选态回填选中值。
+    ///
+    /// 分组是**项目级**能力：未打开项目时目录为空，下拉里只剩「未分组」（控件在 Header 里置灰）。
+    pub(crate) fn refresh_group_items(&self, window: &mut Window, cx: &mut App) {
+        let mut items: Vec<SharedString> = self
+            .groups
+            .borrow()
+            .iter()
+            .map(|g| SharedString::from(g.name.clone()))
+            .collect();
+        items.push(SharedString::from(GROUP_NONE_LABEL));
+        self.group_sel
+            .update(cx, |s, cx| s.set_items(SearchableVec::new(items), window, cx));
+        self.sync_group_selection(window, cx);
+    }
+
+    /// 勾选态 → 下拉选中值（只在真的变化时写，避免每帧多一次 notify）。
+    pub(crate) fn sync_group_selection(&self, window: &mut Window, cx: &mut App) {
+        let selected = self
+            .group_checks
+            .borrow()
+            .iter()
+            .find(|(_, _, checked)| *checked)
+            .map(|(_, name, _)| name.clone())
+            .unwrap_or_else(|| GROUP_NONE_LABEL.to_string());
+        let value = SharedString::from(selected);
+        self.group_sel.update(cx, |s, cx| {
+            if s.selected_value() != Some(&value) {
+                s.set_selected_value(&value, window, cx);
+            }
+        });
+    }
+
+    /// 分组下拉确认：单选收敛勾选态（选中某个组 = 只勾它；选「未分组」= 全部清空）。
+    ///
+    /// 落库仍走 `group_checks`（`set_connection_groups` 只认勾选态），下拉只是编辑位。
+    pub(crate) fn handle_group_confirm(&self, value: Option<&SharedString>) {
+        let Some(name) = value.map(|v| v.to_string()) else {
+            return;
+        };
+        let none = name == GROUP_NONE_LABEL;
+        let mut all = self.group_checks.borrow_mut();
+        for (_, group_name, checked) in all.iter_mut() {
+            *checked = !none && *group_name == name;
+        }
+    }
+
+    // ==================== 标签（芯片式编辑） ====================
+
+    /// 当前标签（从 `tags_input` 逗号文本解析）：芯片渲染与加号弹层共用同一份口径。
+    pub(crate) fn tag_values(&self, cx: &App) -> Vec<String> {
+        helpers::parse_tags(self.tags_input.read(cx).value().as_ref())
+    }
+
+    /// 写回标签集合（只在真的变化时写，避免每帧多一次 notify）。
+    pub(crate) fn set_tag_values(&self, tags: &[String], window: &mut Window, cx: &mut App) {
+        let text = helpers::join_tags(tags);
+        if self.tags_input.read(cx).value().as_ref() != text.as_str() {
+            self.tags_input
+                .update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+    }
+
+    /// 加一个标签（去空白、忽略重复与空串；顺序保持追加）。
+    pub(crate) fn add_tag(&self, raw: &str, window: &mut Window, cx: &mut App) {
+        let name = raw.trim();
+        if name.is_empty() {
+            return;
+        }
+        let mut tags = self.tag_values(cx);
+        if tags.iter().any(|t| t == name) {
+            return;
+        }
+        tags.push(name.to_string());
+        self.set_tag_values(&tags, window, cx);
+    }
+
+    /// 删一个标签（按名精确移除；不存在则什么都不做）。
+    pub(crate) fn remove_tag(&self, name: &str, window: &mut Window, cx: &mut App) {
+        let mut tags = self.tag_values(cx);
+        let before = tags.len();
+        tags.retain(|t| t != name);
+        if tags.len() != before {
+            self.set_tag_values(&tags, window, cx);
+        }
+    }
+
+    /// 提交加号弹层里的输入（回车 / 点「添加」）：写入标签并清空输入，方便连加。
+    pub(crate) fn submit_tag_entry(&self, window: &mut Window, cx: &mut App) {
+        let value = self.tag_entry.read(cx).value().to_string();
+        self.add_tag(&value, window, cx);
+        self.tag_entry
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+    }
+
+    /// 刷新「已有标签」列表（元数据刷新 / 换项目后调用）：与导航检索是同一批 `connection_tags`。
+    pub(crate) fn refresh_tag_suggestions(&self, window: &mut Window, cx: &mut App) {
+        let Ok(service) = DataSourceService::global() else {
+            return;
+        };
+        let root = self.project_path.read(cx).value().trim().to_string();
+        let names = service.list_tag_names(if root.is_empty() {
+            None
+        } else {
+            Some(root.as_str())
+        });
+        *self.tag_suggestions.borrow_mut() = names;
+        let _ = window;
+    }
+
+    /// 换项目后重载分组目录（勾选态按新目录重建 + 下拉选项重建）。
+    pub(crate) fn refresh_groups_for_project(&self, window: &mut Window, cx: &mut App) {
+        let Ok(service) = DataSourceService::global() else {
+            return;
+        };
+        let root = self.project_path.read(cx).value().trim().to_string();
+        let groups = service.list_groups(if root.is_empty() {
+            None
+        } else {
+            Some(root.as_str())
+        });
+        *self.groups.borrow_mut() = groups;
+        self.sync_group_checks();
+        self.refresh_group_items(window, cx);
     }
 
     /// 文件型数据库：系统文件选择器（打开 / 新建）→ 写回地址输入。
@@ -865,7 +1088,7 @@ impl<H: 'static> ConnectionDialogState<H> {
 
     /// 编辑回读：按连接 ID 预填全部 Tab 字段（协议链 / 驱动属性 / SSL / 策略覆盖 / 作用域 / 缓存路径）。
     ///
-    /// `project_root`：项目侧（P_/GP_）连接只存在项目库里，回读必须带上项目根。
+    /// `project_root`：项目侧（P_）连接只存在项目库里，回读必须带上项目根。
     pub(crate) fn load_for_edit(
         &self,
         id: &str,
@@ -964,6 +1187,13 @@ impl<H: 'static> ConnectionDialogState<H> {
                     self.network_ref.update(cx, |s, cx| {
                         s.set_selected_value(&SharedString::from(n), window, cx)
                     });
+                    // 引用器按 id 记选中，回读时同步一次（否则触发器仍显示占位）。
+                    let id = nid.clone();
+                    self.network_picker.update(cx, |s, cx| {
+                        s.set_selected_values(&[id], window, cx)
+                    });
+                    // 回读后重算出口路径（目录已在 refresh_meta 就绪）。
+                    self.refresh_network_route(cx);
                 }
             }
         }
@@ -989,6 +1219,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         }
 
         // 高级选项：ssl / policy_overrides（`network_chain` 内联链已撤下，见架构 §14 #25）。
+        // 「连接安全」卡片开关先复位为「关」：新表单 / 无 ssl 覆盖的连接都按默认收起，
+        // 下面读到 ssl 子对象才置开（用户 2026-11-30 口径）。
+        self.ssl_enabled.set(false);
         if let Some(adv) = &ds.advanced_options {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(adv) {
                 if let Some(ssl) = v.get("ssl").and_then(|c| c.as_object()) {
@@ -1012,6 +1245,19 @@ impl<H: 'static> ConnectionDialogState<H> {
                         self.ssl_key
                             .update(cx, |s, cx| s.set_value(key, window, cx));
                     }
+                    // 有 ssl 覆盖（模式或任一证书）→ 卡片置开；纯 `disable` 视同没配。
+                    let mode_on = ssl
+                        .get("mode")
+                        .and_then(|m| m.as_str())
+                        .map(|m| !m.is_empty() && m != "disable")
+                        .unwrap_or(false);
+                    let cert_on = ["ca", "cert", "key"].iter().any(|k| {
+                        ssl.get(*k)
+                            .and_then(|x| x.as_str())
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false)
+                    });
+                    self.ssl_enabled.set(mode_on || cert_on);
                 }
                 if let Some(overrides) = v.get("policy_overrides").and_then(|c| c.as_array()) {
                     // 存的是策略类型（environment_policies.policy_type）；旧版本存的 6 项布尔键
@@ -1027,6 +1273,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                 self.show_system_objects.set(nav.show_system_objects);
             }
         }
+
+        // 连接 options（第四行驱动附加项）：PG「显示所有数据库」/ Oracle「服务名·SID」。
+        // 两个键互不干扰，缺失即默认值（改回默认也算一次真实修改，这里只读不改）。
+        let (show_all, naming) = driver_options_from_json("", ds.options.as_deref());
+        self.show_all_databases.set(show_all);
+        self.oracle_naming.set(naming);
     }
 }
 
@@ -1042,6 +1294,12 @@ pub(crate) struct ClonedDialogState {
     env_list: Rc<RefCell<Vec<Environment>>>,
     save_credentials: Rc<Cell<bool>>,
     show_system_objects: Rc<Cell<bool>>,
+    /// 第四行附加项：PG「显示所有数据库」开关值（落 `options.show_all_databases`）。
+    show_all_databases: Rc<Cell<bool>>,
+    /// 第四行附加项：Oracle 命名方式（落 `options.oracle_naming`）。
+    oracle_naming: Rc<Cell<OracleNaming>>,
+    /// 「连接安全」卡片总开关（关 = 不写 ssl 覆盖）。
+    ssl_enabled: Rc<Cell<bool>>,
     cache_path: Entity<InputState>,
     props: Rc<RefCell<Vec<(String, String)>>>,
     // ---- Phase C ----
@@ -1076,6 +1334,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         env_list: Rc<RefCell<Vec<Environment>>>,
         save_credentials: Rc<Cell<bool>>,
         show_system_objects: Rc<Cell<bool>>,
+        show_all_databases: Rc<Cell<bool>>,
+        oracle_naming: Rc<Cell<OracleNaming>>,
+        ssl_enabled: Rc<Cell<bool>>,
         cache_path: Entity<InputState>,
         props: Rc<RefCell<Vec<(String, String)>>>,
         scope: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -1099,6 +1360,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             env_list,
             save_credentials,
             show_system_objects,
+            show_all_databases,
+            oracle_naming,
+            ssl_enabled,
             cache_path,
             props,
             scope,
@@ -1263,7 +1527,7 @@ impl ClonedDialogState {
                     .any(|m| m == "ssl")
             })
             .unwrap_or(false);
-        if driver_declares_ssl && !ssl_mode.is_empty() && ssl_mode != "disable" {
+        if driver_declares_ssl && self.ssl_enabled.get() && !ssl_mode.is_empty() && ssl_mode != "disable" {
             let mut ssl = serde_json::Map::new();
             ssl.insert("mode".into(), serde_json::json!(ssl_mode));
             let ca = self.ssl_ca.read(cx).value().to_string();
@@ -1343,7 +1607,13 @@ impl ClonedDialogState {
             network_config_id,
             driver_properties,
             advanced_options,
-            options: None,
+            // 第四行驱动附加项 → 连接 `options` JSON（用户 2026-11-30：只做 UI + 落 options，
+            // 后端消费行为——PG 列全部库 / Oracle SID 连串——下一轮再接）。
+            options: driver_options_json(
+                selected_driver.as_ref().map(|d| d.type_id.as_str()).unwrap_or(""),
+                self.show_all_databases.get(),
+                self.oracle_naming.get(),
+            ),
             // P0-4（2026-10-24）：表单「保存凭据」开关——关 = 密码不落库
             // （对齐 DBeaver `setSavePassword(false)`）。
             save_password: Some(self.save_credentials.get()),
@@ -1420,7 +1690,7 @@ impl ClonedDialogState {
                     .any(|m| m == "ssl")
             })
             .unwrap_or(false);
-        if driver_declares_ssl && !d.ssl_mode.is_empty() && d.ssl_mode != "disable" {
+        if driver_declares_ssl && d.ssl_enabled && !d.ssl_mode.is_empty() && d.ssl_mode != "disable" {
             let mut ssl = serde_json::Map::new();
             ssl.insert("mode".into(), serde_json::json!(d.ssl_mode));
             if !d.ssl_ca.trim().is_empty() {
@@ -1484,7 +1754,12 @@ impl ClonedDialogState {
             network_config_id,
             driver_properties,
             advanced_options,
-            options: None,
+            // 第四行驱动附加项（与表单路径同一组装口径；类型取草稿里的库类型 id）。
+            options: driver_options_json(
+                &d.type_id,
+                d.show_all_databases,
+                d.oracle_naming,
+            ),
             save_password: Some(d.save_credentials),
             schema_name: None,
             metadata_path: if d.cache_path.trim().is_empty() {
@@ -1684,6 +1959,9 @@ mod tests {
             dialog.env_list.clone(),
             dialog.save_credentials.clone(),
             dialog.show_system_objects.clone(),
+            dialog.show_all_databases.clone(),
+            dialog.oracle_naming.clone(),
+            dialog.ssl_enabled.clone(),
             dialog.cache_path.clone(),
             dialog.props.clone(),
             dialog.scope.clone(),
@@ -1755,6 +2033,7 @@ mod tests {
             project_path: "/data/a1".into(),
             ssl_mode: "verify-full".into(),
             ssl_ca: "/ca.pem".into(),
+            ssl_enabled: true,
             cache_path: "/cache".into(),
             props: vec![("sslmode".into(), "require".into())],
             auth_method: "password".into(),
@@ -1804,6 +2083,13 @@ mod tests {
         draft_off.save_credentials = false;
         let input_off = cl.draft_to_save_input(&draft_off).expect("应可提交");
         assert_eq!(input_off.save_password, Some(false), "关开关应不落库");
+        // 「连接安全」卡片关 → 即使草稿里残留 ssl_mode / 证书，也不写 ssl 覆盖
+        // （用户 2026-11-30：卡片默认关，关 = 不启用 TLS）。
+        let mut draft_ssl_off = draft.clone();
+        draft_ssl_off.ssl_enabled = false;
+        let input_ssl_off = cl.draft_to_save_input(&draft_ssl_off).expect("应可提交");
+        let adv_off = input_ssl_off.advanced_options.as_deref().unwrap_or_default();
+        assert!(!adv_off.contains("\"ssl\""), "{adv_off}");
     }
 
     /// 文件型（sqlite）：残留凭据 / 引用一律清噪，不落库。
@@ -1951,8 +2237,7 @@ mod tests {
 
     /// 空名早退：不建组、不改目录（名称输入为空时直接返回）。
     #[gpui_kit::test]
-    fn submit_group_new_empty_name_is_noop(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+    fn submit_group_new_empty_name_is_noop(cx: &mut TestAppContext) {        cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _cx| Host);
         let cx: &mut VisualTestContext = cx;
         let dialog =
@@ -1961,6 +2246,49 @@ mod tests {
             dialog.submit_group_new(window, cx);
         });
         assert!(dialog.groups.borrow().is_empty(), "空名不应建组");
+    }
+
+    /// 分组下拉是单选：选一个组 → 只有它被勾；选「未分组」→ 全部清空。
+    ///
+    /// 落库只认 `group_checks`（`set_connection_groups` 收勾选 id），所以这条口径必须锁住。
+    #[gpui_kit::test]
+    fn group_confirm_collapses_checks_to_single(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _cx| Host);
+        let cx: &mut VisualTestContext = cx;
+        let dialog =
+            cx.update(|window, cx| Rc::new(ConnectionDialogState::<Host>::new(window, cx)));
+        cx.update(|_, _cx| {
+            *dialog.group_checks.borrow_mut() = vec![
+                ("g1".into(), "开发".into(), true),
+                ("g2".into(), "测试".into(), true),
+            ];
+        });
+        // 选「测试」→ 只剩它勾着。
+        cx.update(|_, _cx| {
+            dialog.handle_group_confirm(Some(&gpui::SharedString::from("测试")))
+        });
+        let after_pick = cx.update(|_, _cx| {
+            dialog
+                .group_checks
+                .borrow()
+                .iter()
+                .map(|(_, name, checked)| (name.clone(), *checked))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            after_pick,
+            vec![("开发".to_string(), false), ("测试".to_string(), true)],
+            "单选应把其它组的勾选收敛掉"
+        );
+        // 选「未分组」→ 全清。
+        cx.update(|_, _cx| {
+            dialog.handle_group_confirm(Some(&gpui::SharedString::from(super::GROUP_NONE_LABEL)))
+        });
+        assert!(
+            cx.update(|_, _cx| dialog.group_checks.borrow().iter().all(|(_, _, c)| !*c)),
+            "「未分组」应清空全部勾选"
+        );
     }
 
     /// 策略异步刷新的空环境早退（#6 重建验证）：空名 → 清空清单 + 记录 `loaded_for`，不发查询。

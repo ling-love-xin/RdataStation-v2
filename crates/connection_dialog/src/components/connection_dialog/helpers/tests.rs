@@ -13,6 +13,10 @@ use super::{
     tr, type_badge, type_has_driver, type_matches_filter, url_from_fields, url_template_example,
     visible_tab_index, DriverDerived, DriverSource,
 };
+use super::{driver_extra, driver_options_from_json, driver_options_json, ConnMode, DriverExtra, OracleNaming};
+use super::{auth_ref_entries, network_ref_entries, network_route_view, RefEntry};
+use engine::persistence::auth_store::AuthConfig;
+use engine::persistence::network_store::NetworkConfig;
 use connection::model::ConnectionScope;
 use connection::model::DataSourceSaveInput;
 use engine::persistence::driver_operation_store::{DriverOperation, DriverOperationRow};
@@ -1351,4 +1355,259 @@ mod header_interaction {
         // 标题行仍在元素树里（收起过不等于重建过）。
         assert!(snap(cx, row_id).visible(), "标题行应仍在元素树里");
     }
+}
+
+#[test]
+fn tag_chip_text_roundtrip_dedupes_and_trims() {
+    // 芯片编辑与保存共用同一口径：中英文逗号、空白、重复项都要在这里收敛。
+    let tags = super::parse_tags(" 生产, 生产 ，研发,, 测试 ");
+    assert_eq!(tags, vec!["生产".to_string(), "研发".to_string(), "测试".to_string()]);
+    assert_eq!(super::join_tags(&tags), "生产, 研发, 测试");
+    assert_eq!(super::parse_tags(""), Vec::<String>::new());
+}
+
+/// Header 第二行的字段图标 + 标签芯片的 ＋ / × 必须在资产源里。
+///
+/// 图标是纯路径引用（`lucide("icons/…")`）：资产名写错不会编译失败，只会在界面上留一个
+/// 空白格子——肉眼几乎看不出来，所以用一条静态断言把名字钉住。
+#[test]
+fn header_field_icons_resolve_in_the_asset_source() {
+    for path in [
+        "icons/folder.svg",
+        "icons/folders.svg",
+        "icons/tag.svg",
+        "icons/plus.svg",
+        "icons/x.svg",
+    ] {
+        assert!(
+            gpui_kit::assets::AllAssets::get(path).is_some(),
+            "AllAssets 里没有 {path}（Header 字段图标会渲染成空白）"
+        );
+    }
+}
+
+#[test]
+fn driver_extra_follows_the_type_id_not_the_driver_id() {
+    // 第四行附加项按 `type_id` 判（驱动 id 是 `postgres_native` 这类种子值）。
+    assert_eq!(
+        driver_extra("postgres"),
+        Some(DriverExtra::ShowAllDatabases)
+    );
+    assert_eq!(driver_extra("PostgreSQL"), Some(DriverExtra::ShowAllDatabases));
+    assert_eq!(driver_extra("oracle"), Some(DriverExtra::OracleNaming));
+    assert_eq!(driver_extra("mysql"), None);
+}
+
+#[test]
+fn driver_options_json_only_carries_the_type_specific_key() {
+    // PG：只写 show_all_databases（给 Oracle 的键是噪声）。
+    let pg = driver_options_json("postgres", true, OracleNaming::Sid).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&pg).unwrap();
+    assert_eq!(v.get("show_all_databases").and_then(|b| b.as_bool()), Some(true));
+    assert!(v.get("oracle_naming").is_none());
+
+    // Oracle：只写 oracle_naming。
+    let ora = driver_options_json("oracle", true, OracleNaming::Sid).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&ora).unwrap();
+    assert_eq!(v.get("oracle_naming").and_then(|s| s.as_str()), Some("sid"));
+    assert!(v.get("show_all_databases").is_none());
+
+    // 无附加项的驱动：不写 options。
+    assert_eq!(driver_options_json("mysql", true, OracleNaming::Sid), None);
+}
+
+#[test]
+fn driver_options_roundtrip_and_tolerate_missing_json() {
+    let json = driver_options_json("postgres", true, OracleNaming::Service);
+    let (show_all, _) = driver_options_from_json("postgres", json.as_deref());
+    assert!(show_all);
+
+    let json = driver_options_json("oracle", false, OracleNaming::Sid);
+    let (_, naming) = driver_options_from_json("oracle", json.as_deref());
+    assert_eq!(naming, OracleNaming::Sid);
+
+    // 缺省 / 非法 JSON → 默认值（false / 服务名），不报错。
+    assert_eq!(
+        driver_options_from_json("oracle", None),
+        (false, OracleNaming::Service)
+    );
+    assert_eq!(
+        driver_options_from_json("postgres", Some("{not json")),
+        (false, OracleNaming::Service)
+    );
+}
+
+#[test]
+fn conn_mode_index_roundtrips() {
+    assert_eq!(ConnMode::Host.index(), 0);
+    assert_eq!(ConnMode::from_index(0), ConnMode::Host);
+    assert_eq!(ConnMode::from_index(99), ConnMode::Host);
+    assert_eq!(ConnMode::from_index(1), ConnMode::Uri);
+}
+
+// ===== 通用「凭据引用器」（认证卡片先用，网络档案复用）=====
+
+fn auth_config(id: &str, name: Option<&str>, kind: &str) -> AuthConfig {
+    AuthConfig {
+        id: id.into(),
+        name: name.map(|s| s.to_string()),
+        auth_type: kind.into(),
+        auth_data: "{}".into(),
+        origin: None,
+        source_id: None,
+        snapshot_at: None,
+        created_at: "2026-11-30 10:00:00".into(),
+        updated_at: "2026-11-30 10:00:00".into(),
+    }
+}
+
+#[test]
+fn auth_ref_entries_lead_with_clear_option_and_carry_kind() {
+    let list = vec![auth_config("a1", Some("生产库密码"), "password")];
+    let entries = auth_ref_entries(&list);
+    // 第一行固定是「不使用档案」（值 = 空串 = 清空引用），后面才是真实档案。
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].id, "");
+    assert!(entries[0].name.contains("不使用档案"));
+    assert!(entries[0].kind.is_empty());
+    assert_eq!(entries[1].id, "a1");
+    assert_eq!(entries[1].name, "生产库密码");
+    assert_eq!(entries[1].kind, "密码");
+    // 右侧附注只取日期（原型行里是「更新日」）。
+    assert_eq!(entries[1].note, "2026-11-30");
+}
+
+#[test]
+fn auth_ref_entries_fall_back_to_a_placeholder_name() {
+    let list = vec![auth_config("a2", None, "ssh_key")];
+    let entries = auth_ref_entries(&list);
+    assert_eq!(entries[1].name, "未命名档案");
+    assert_eq!(entries[1].kind, "SSH 密钥");
+}
+
+#[test]
+fn ref_picker_search_matches_name_kind_and_note() {
+    use gpui_kit::component::searchable_list::SearchableListItem as _;
+    let e = RefEntry {
+        id: "a1".into(),
+        name: "生产库密码".into(),
+        kind: "密码".into(),
+        note: "2026-11-30".into(),
+    };
+    assert!(e.matches("生产"));
+    assert!(e.matches("密码"));
+    assert!(e.matches("11-30"));
+    assert!(!e.matches("ssh"));
+    // 空查询 = 全匹配（引用器一打开先显示全量，与原型一致）。
+    assert!(e.matches("  "));
+}
+
+#[test]
+fn network_ref_entries_lead_with_direct_option_and_carry_type() {
+    let mk = |id: &str, name: Option<&str>, ty: &str| NetworkConfig {
+        id: id.into(),
+        name: name.map(|s| s.to_string()),
+        network_type: ty.into(),
+        config: "{}".into(),
+        auth_config_id: None,
+        origin: None,
+        source_id: None,
+        snapshot_at: None,
+        created_at: "2026-11-01 00:00:00".into(),
+        updated_at: "2026-11-30 10:00:00".into(),
+    };
+    let list = vec![
+        mk("n1", Some("公司跳板"), "ssh"),
+        mk("n2", None, "chain"),
+    ];
+    let entries = network_ref_entries(&list);
+    // 首行是「不引用（直连）」：值 = 空串 = 清空引用（网络页不引用档案是合法态）。
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].id, "");
+    assert!(entries[0].name.contains("直连"));
+    assert!(entries[0].kind.is_empty());
+    assert_eq!(entries[1].name, "公司跳板");
+    assert_eq!(entries[1].kind, "SSH");
+    assert_eq!(entries[1].note, "2026-11-30");
+    // 无名档案给占位名，而不是在弹层里留一行空白。
+    assert_eq!(entries[2].name, "未命名档案");
+    assert_eq!(entries[2].kind, "多跳链");
+}
+
+/// 网络页「出口路径」的 fixture（JSON 与运行时 `parse_network_config_json` 同一套结构）。
+fn net_cfg(id: &str, ty: &str, json: &str) -> NetworkConfig {
+    NetworkConfig {
+        id: id.into(),
+        name: Some(format!("档案-{id}")),
+        network_type: ty.into(),
+        config: json.into(),
+        auth_config_id: None,
+        origin: None,
+        source_id: None,
+        snapshot_at: None,
+        created_at: "2026-11-01 00:00:00".into(),
+        updated_at: "2026-11-30 10:00:00".into(),
+    }
+}
+
+#[test]
+fn network_route_view_expands_ssh_into_one_hop_with_auth_source() {
+    let cfg = net_cfg(
+        "n1",
+        "ssh",
+        r#"{"host":"jump.example.com","port":22,"username":"deploy","auth_type":"password","password":"x","remote_host":"10.0.0.5","remote_port":5432}"#,
+    );
+    let r = network_route_view(&cfg, Some("跳板认证"));
+    assert!(r.error.is_none());
+    assert_eq!(r.kind_label, "SSH 隧道");
+    assert_eq!(r.hops.len(), 1);
+    assert_eq!(r.hops[0].kind, "SSH");
+    assert_eq!(r.hops[0].target, "deploy@jump.example.com:22");
+    // 认证来源显示档案名（没有引用时是「档案内嵌」）。
+    assert_eq!(r.hops[0].auth, "跳板认证");
+    // 摘要里的「隧道出口」是远端库地址，不是跳板地址。
+    assert_eq!(r.exit_text, "10.0.0.5:5432");
+    assert!(!r.tls);
+}
+
+#[test]
+fn network_route_view_flattens_chain_and_marks_tls_hop() {
+    let cfg = net_cfg(
+        "n2",
+        "chain",
+        r#"[
+            {"type":"http_proxy","host":"p1.corp","port":8080,"auth":null},
+            {"type":"socks_proxy","host":"p2.corp","port":1080,"auth":null},
+            {"type":"ssl","verify_server_cert":true}
+        ]"#,
+    );
+    let r = network_route_view(&cfg, None);
+    assert!(r.error.is_none());
+    assert_eq!(r.kind_label, "多跳链");
+    let kinds: Vec<&str> = r.hops.iter().map(|h| h.kind).collect();
+    assert_eq!(kinds, vec!["HTTP", "SOCKS", "TLS"]);
+    assert_eq!(r.hops[0].target, "p1.corp:8080");
+    assert_eq!(r.hops[0].auth, "档案内嵌");
+    // TLS 跳不改路由：出口仍是「3 跳」，且整条链被标记为带来 TLS。
+    assert_eq!(r.exit_text, "3 跳");
+    assert!(r.tls);
+}
+
+#[test]
+fn network_route_view_reports_broken_config_instead_of_pretending() {
+    let cfg = net_cfg("n3", "ssh", "{ not json");
+    let r = network_route_view(&cfg, None);
+    assert!(r.error.is_some());
+    assert!(r.hops.is_empty());
+    // 未知类型：后端只 warn 不生效，界面同样要说明「不会生效」。
+    let odd = net_cfg("n4", "magic", "{}");
+    let r = network_route_view(&odd, None);
+    assert_eq!(r.kind_label, "未知类型");
+    assert!(r.error.as_deref().unwrap_or("").contains("不会生效"));
+    // SSL 档案：仅带来 TLS，不产生路由跳。
+    let ssl = net_cfg("n5", "ssl", r#"{"verify_server_cert":true}"#);
+    let r = network_route_view(&ssl, None);
+    assert!(r.tls);
+    assert!(r.hops.is_empty());
+    assert!(r.error.is_none());
 }

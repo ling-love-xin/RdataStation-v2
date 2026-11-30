@@ -1924,44 +1924,6 @@ impl NavView {
             .unwrap_or(loaded)
     }
 
-    /// 共享至当前项目（`G_` → 项目侧 `GP_` 快照）。
-    pub(super) fn share_connection_to_project(
-        &mut self,
-        conn_id: &str,
-        name: &str,
-        cx: &mut Context<Self>,
-    ) {
-        match self.host.share_connection(conn_id) {
-            Ok(()) => {
-                self.reload_connections(cx);
-                self.host.notice(format!("「{name}」已共享至当前项目"), cx);
-            }
-            Err(e) => self.host.notice(format!("共享失败：{e}"), cx),
-        }
-        cx.notify();
-    }
-
-    /// 取消共享：删除项目侧 `GP_` 快照（全局定义保留）。
-    pub(super) fn unshare_connection_from_project(
-        &mut self,
-        conn_id: &str,
-        name: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let result = self.host.delete_connection(conn_id).map(|_| ());
-        match result {
-            Ok(()) => {
-                // `delete` 对项目侧 `GP_` 即「取消共享」；运行时连接一并断开（缓存保留）。
-                self.host.disconnect(conn_id).ok();
-                self.reload_connections(cx);
-                self.host
-                    .notice(format!("已取消共享：「{name}」（全局定义保留）"), cx);
-            }
-            Err(e) => self.host.notice(format!("取消共享失败：{e}"), cx),
-        }
-        cx.notify();
-    }
-
     /// 删除连接（物理删除；元数据缓存保留）。
     pub(super) fn delete_connection(&mut self, conn_id: &str, name: &str, cx: &mut Context<Self>) {
         tracing::info!(conn_id = %conn_id, name = %name, "【探针】右键菜单「删除连接」确认后执行");
@@ -1978,7 +1940,7 @@ impl NavView {
         cx.notify();
     }
 
-    /// 重载当前作用域可见连接（增 / 删 / 共享后调用）。
+    /// 重载当前作用域可见连接（增 / 删后调用）。
     ///
     /// 连接清单与选中下标修正都在宿主侧（那是宿主自持状态），这里只广播一次重载。
     pub(super) fn reload_connections(&mut self, cx: &mut Context<Self>) {

@@ -99,7 +99,7 @@ impl AnalysisChannel {
 /// - 连接可能已被删除 / 改过配置 → 拿它去执行取样会得到「连接不存在」；
 /// - 实测口径：这台机器上唯一的项目归档行该字段为 `NULL`，全局资源表 0 行。
 /// - 而全局连接本身是存在的：`global.db` 的 `global_connections` 1 行
-///   （`G_conn_SQLite_Example`），项目库 `connections` 里另有 4 条 `GP_` 前缀共享连接。
+///   （`G_conn_SQLite_Example`），项目库 `connections` 里另有 4 条 `P_` 前缀项目连接。
 ///   → 解析 `Live` 必须对**合并后的连接清单**做，不能只查其中一处。
 ///
 /// 所以取样必须拿 `Live`（当前连接列表里确实存在、可连），`Historical` 只用于
@@ -129,7 +129,7 @@ impl ConnRef {
 ///
 /// **`live_ids` 必须是合并后的连接清单**（`global.db` 的 `global_connections` +
 /// 项目库的 `connections`）：只查其中一处会把「全局连接存在、项目里没有」这种正常情况
-/// 判成 `Historical`，也让 `GP_` 前缀的共享连接在另一侧查不到。这条是从实测纠正来的，
+/// 判成 `Historical`，也让 `P_` 前缀的项目连接在另一侧查不到。这条是从实测纠正来的，
 /// 不是保守写法。
 ///
 /// 返回值：
@@ -233,11 +233,11 @@ mod tests {
         assert_eq!(live.id(), "conn-1");
     }
 
-    /// 解析必须对**合并后的清单**做：全局库里那条 `G_` 与项目库里那条 `GP_` 都算 `Live`。
+    /// 解析必须对**合并后的清单**做：全局库里那条 `G_` 与项目库里那条 `P_` 都算 `Live`。
     /// （实测事实：前者只在 `global_connections`，后者只在项目 `connections`。）
     #[test]
     fn classify_conn_resolves_against_the_merged_list() {
-        let merged = ["G_conn_SQLite_Example", "GP_real_pg_20260912"];
+        let merged = ["G_conn_SQLite_Example", "P_real_pg_20260912"];
         // 全局连接：只出现在 global_connections
         let global = classify_conn(Some("G_conn_SQLite_Example"), &merged);
         assert_eq!(
@@ -246,10 +246,10 @@ mod tests {
             "全局连接在合并清单里就是 Live"
         );
         assert!(global.expect("有值").is_executable());
-        // 项目里的共享连接：只出现在 connections
+        // 项目连接：只出现在 connections
         assert_eq!(
-            classify_conn(Some("GP_real_pg_20260912"), &merged),
-            Some(ConnRef::Live("GP_real_pg_20260912".into()))
+            classify_conn(Some("P_real_pg_20260912"), &merged),
+            Some(ConnRef::Live("P_real_pg_20260912".into()))
         );
         // 记过但已不在清单 → 只溯源
         let gone = classify_conn(Some("P_conn_deleted"), &merged).expect("有值");

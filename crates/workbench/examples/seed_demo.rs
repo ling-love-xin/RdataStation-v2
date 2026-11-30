@@ -1,7 +1,7 @@
 //! 数据源导航 · 演示种子数据。
 //!
 //! 运行：`cargo run -p rds-workbench --example seed_demo`
-//! 可选：设置 `RDS_PROJECT_PATH=<项目根>` 时，同时写入项目库（P_/GP_ 连接 + 分组 + 标签 + 展开态）。
+//! 可选：设置 `RDS_PROJECT_PATH=<项目根>` 时，同时写入项目库（P_ 连接 + 分组 + 标签 + 展开态）。
 //!
 //! 写入位置（与 app 实际读取一致）：
 //! - 全局库：`<RDS_HOME>/data/system/global.db`（`engine::migration::get_system_dir()`）
@@ -185,7 +185,7 @@ fn main() {
         }
     });
 
-    // 5. 可选：项目库（P_/GP_ 连接 + 分组 + 成员 + 标签 + 展开态）。
+    // 5. 可选：项目库（P_ 连接 + 分组 + 成员 + 标签 + 展开态）。
     if let Some(root) = std::env::var_os("RDS_PROJECT_PATH").map(PathBuf::from) {
         if root.is_dir() {
             println!("项目目录: {}", root.display());
@@ -250,7 +250,7 @@ fn make_duckdb_demo(path: &Path) {
     println!("  种子 DuckDB: {}", path.display());
 }
 
-/// 项目级种子：2 条项目连接 + 1 条共享快照 + 分组 + 成员 + 标签 + 展开态。
+/// 项目级种子：2 条项目连接 + 分组 + 成员 + 标签 + 展开态。
 fn seed_project(rt: &tokio::runtime::Runtime, root: &Path, sqlite_path: &Path) {
     let root_str = root.to_string_lossy().to_string();
 
@@ -319,37 +319,6 @@ fn seed_project(rt: &tokio::runtime::Runtime, root: &Path, sqlite_path: &Path) {
                 created_at: now.clone(),
                 updated_at: now.clone(),
             },
-            ProjectConnection {
-                id: "GP_conn_seed_sharedduckdb_20260911".to_string(),
-                name: "共享：DuckDB 分析库".to_string(),
-                driver: "duckdb".to_string(),
-                host: None,
-                port: None,
-                database: Some(
-                    sqlite_path
-                        .with_extension("duckdb")
-                        .to_string_lossy()
-                        .to_string(),
-                ),
-                schema_name: None,
-                username: None,
-                password_encrypted: None,
-                options: None,
-                tags: Some("[\"shared\"]".to_string()),
-                metadata_path: None,
-                is_active: true,
-                server_version: None,
-                description: Some("全局共享快照样例（GP_）".to_string()),
-                driver_id: None,
-                environment_id: None,
-                auth_config_id: None,
-                auth_method: None,
-                network_config_id: None,
-                driver_properties: None,
-                advanced_options: None,
-                created_at: now.clone(),
-                updated_at: now.clone(),
-            },
         ];
 
         for c in &project_conns {
@@ -404,23 +373,21 @@ fn seed_project(rt: &tokio::runtime::Runtime, root: &Path, sqlite_path: &Path) {
     let _ = conn.execute(
         "INSERT OR REPLACE INTO connection_group_members (group_id, connection_id, sort_order) VALUES
             ('grp_seed_core', 'P_conn_seed_sqlite', 0),
-            ('grp_seed_core', 'GP_conn_seed_sharedduckdb_20260911', 1),
             ('grp_seed_report', 'P_conn_seed_localmysql', 0)",
         [],
     );
     let _ = conn.execute(
         "INSERT OR REPLACE INTO connection_tags (connection_id, tag) VALUES
             ('P_conn_seed_sqlite', 'local'),
-            ('P_conn_seed_sqlite', 'core'),
-            ('GP_conn_seed_sharedduckdb_20260911', 'shared')",
+            ('P_conn_seed_sqlite', 'core')",
         [],
     );
-    // 展开态：默认展开共享 DuckDB 连接（连接根 key = conn_id）。
+    // 展开态：默认展开本地 SQLite 连接（连接根 key = conn_id）。
     let _ = conn.execute(
         "INSERT OR REPLACE INTO navigator_state (conn_id, scope, expanded_keys) VALUES (?1, 'project', ?2)",
         rusqlite::params![
-            "GP_conn_seed_sharedduckdb_20260911",
-            "[\"GP_conn_seed_sharedduckdb_20260911\"]"
+            "P_conn_seed_sqlite",
+            "[\"P_conn_seed_sqlite\"]"
         ],
     );
     println!("  + 分组/成员/标签/展开态（项目库）: {}", root_str);

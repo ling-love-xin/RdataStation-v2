@@ -21,32 +21,6 @@ pub async fn resolve_network_method_with_project(
         return Ok(None);
     }
 
-    // ===== GP_ 前缀：项目级全局快照配置 =====
-    if net_id.starts_with("GP_") {
-        if let Some(pp) = project_path {
-            let db_path = Path::new(pp).join(".RSmeta").join("project.db");
-            if db_path.exists() {
-                if let Some((t, cfg, auth)) = project_query_two_layer(&db_path, net_id) {
-                    return parse_network_config_json(&t, &cfg, auth.as_deref(), project_path)
-                        .await;
-                }
-                if let Ok((network_type, config_str, auth_config_id)) =
-                    project_query_network_config_with_auth(&db_path, net_id)
-                {
-                    return parse_network_config_json(
-                        &network_type,
-                        &config_str,
-                        auth_config_id.as_deref(),
-                        project_path,
-                    )
-                    .await;
-                }
-            }
-        }
-        tracing::warn!(net_id = %net_id, "GP_ 前缀网络配置未找到（project_path={:?}）", project_path);
-        return Ok(None);
-    }
-
     // ===== P_ 前缀：项目级配置 =====
     if net_id.starts_with("P_") {
         if let Some(pp) = project_path {

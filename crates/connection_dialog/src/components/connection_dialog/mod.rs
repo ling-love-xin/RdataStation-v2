@@ -22,14 +22,20 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::input::Enter as InputEnter;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
+// 名称备注的悬停卡片 / 编辑弹层（分组下拉已改用 `Select`，不再需要分体按钮与菜单组件）。
+use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::popover::Popover;
 // 折叠加揭示动效（`motion_id` → 组件内 spring），分组标题行与内容体走它（决策 #108）。
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, InputState};
+// 字段标签走组件 `Label`（字号 / 行高 / 文本色 / 无障碍节点统一，替代手写 div 文本）。
+use gpui_kit::component::label::Label;
 // 侧栏列表（类型 = 小节 + 行；暂存草稿同款）：组件自带↑↓/Enter/Esc、悬停/选中态与虚拟滚动（决策 #107）。
 use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+// 通用「凭据引用器」：可检索凭据档案选择器（认证卡片先用，网络档案复用同一套）。
+use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 // Tab 条 / 分段控件 / 开关：gpui-kit 0.7.1 组件（`Sizable` 提供 `.with_size(Size::…)`）。
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -46,7 +52,6 @@ use engine::persistence::auth_store::AuthConfig;
 use engine::persistence::connection_org_store::ConnectionGroup;
 use engine::persistence::driver_store::{DataSourceType, Driver};
 use engine::persistence::env_store::Environment;
-use engine::persistence::id_prefix;
 use engine::persistence::network_store::NetworkConfig;
 use shared::i18n::tr;
 
@@ -94,18 +99,19 @@ const NET_FIELD_KEYS: [&str; 17] = [
 ];
 /// SSL/TLS 模式（domain 枚举：与 `url_params` 的 SSL 参数注入对齐，非业务数据）。
 const SSL_MODES: [&str; 5] = ["disable", "prefer", "require", "verify-ca", "verify-full"];
-/// 作用域选项（与 ConnectionScope 对齐；GP_ 快照引用共享）。
-const SCOPE_LABELS: [&str; 3] = ["仅全局", "仅项目", "全局+项目"];
+/// 作用域选项（与 `ConnectionScope` 对齐；只有「全局 / 项目」两值，没有第三态）。
+const SCOPE_LABELS: [&str; 2] = ["仅全局", "仅项目"];
+/// 分组下拉里「不属于任何分组」的选项值（选中即清空勾选态）。
+pub const GROUP_NONE_LABEL: &str = "未分组";
 /// 作用域分段按钮显示文本（短版，节省 Header 宽度）→ 写库用上的全称标签。
 ///
-/// **显示**可跟着语言走（`tr("全局")` / `tr("项目")` / `tr("全局+项目")`），
+/// **显示**可跟着语言走（`tr("全局")` / `tr("项目")`），
 /// **第二列**是 `scope_from_label` 认的语义值，与 `SCOPE_LABELS` 同源、不翻译——
 /// 一旦把它 i18n 掉，`仅项目` 就解析不出来了（解析依赖字面值）。
-fn scope_seg_labels() -> [(&'static str, &'static str); 3] {
+fn scope_seg_labels() -> [(&'static str, &'static str); 2] {
     [
         (tr("全局"), SCOPE_LABELS[0]),
         (tr("项目"), SCOPE_LABELS[1]),
-        (tr("全局+项目"), SCOPE_LABELS[2]),
     ]
 }
 /// 能力矩阵为空时的提示（驱动未声明任何能力）。
@@ -127,6 +133,8 @@ mod type_tree;
 
 pub use draft_list::DraftListDelegate;
 pub(crate) use helpers::*;
+// 引用器类型对外可见（公开字段 `auth_picker` 的类型链要求），其余 helper 仍 crate 内。
+pub use helpers::{RefEntries, RefEntry};
 pub(crate) use managers::*;
 pub use project_picker::{
     PROJECT_NEW_LABEL, PROJECT_NONE_LABEL, PROJECT_OPEN_LABEL, ProjectItem, ProjectItemKind,
@@ -134,6 +142,7 @@ pub use project_picker::{
 pub use staging::ConnectionDraft;
 pub(crate) use staging::saved_scope_short;
 pub use type_tree::TypeTreeDelegate;
+pub(crate) use type_tree::{TYPE_CATEGORIES, category_section_key};
 
 /// 结果行级别（决定配色与是否有详情入口）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,13 +484,33 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 认证方法选项已按哪个驱动值加载（驱动变化时重建；None = 尚未加载）。
     pub auth_method_loaded_for: Rc<RefCell<Option<String>>>,
     pub auth_ref: Entity<SelectState<SearchableVec<SharedString>>>,
+    /// 认证档案「凭据引用器」（用户 2026-11-30：接入通用引用器）。
+    ///
+    /// `auth_ref` 仍是**数据载体**（保存 / 回读 / 判定只读都读它），引用器只负责选择交互：
+    /// 确认时由宿主订阅把档案名写回 `auth_ref`，清空（选「不使用档案」）则写空串。
+    pub auth_picker: Entity<ComboboxState<RefEntries>>,
     pub network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
+    /// 网络档案引用器（与 `auth_picker` 同构，只换条目来源；落库键仍是 `network_ref` 的名称）。
+    pub network_picker: Entity<ComboboxState<RefEntries>>,
+    /// 当前引用档案的「出口路径」视图（JSON 在状态里解析一次，render 只读）。
+    pub(crate) network_route: Rc<RefCell<Option<NetRouteView>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,
     pub network_list: Rc<RefCell<Vec<NetworkConfig>>>,
     /// 「保存凭据」开关（P0-4，2026-10-24）：`false` = 密码不落库（仅会话可用）。
     pub save_credentials: Rc<Cell<bool>>,
     /// 「显示系统对象」开关（P1 导航设置，2026-10-25）：`true` = 导航树不隐藏系统 catalog/schema。
     pub show_system_objects: Rc<Cell<bool>>,
+    /// 连接设置「连接方式」：主机（字段编辑位）/ URI（URI 是编辑位，反解析回字段）。
+    pub conn_mode: Rc<Cell<ConnMode>>,
+    /// URI 模式的反解析游标：记录上次已解析的 URI 文本，同一串不重复解析（避免每帧覆盖字段）。
+    pub uri_parsed_for: Rc<RefCell<String>>,
+    /// PostgreSQL 附加项「显示所有数据库」（落连接 `options.show_all_databases`）。
+    pub show_all_databases: Rc<Cell<bool>>,
+    /// Oracle 附加项「服务名 / SID」（落连接 `options.oracle_naming`）。
+    pub oracle_naming: Rc<Cell<OracleNaming>>,
+    /// 「连接安全（SSL/TLS）」卡片总开关（用户 2026-11-30）：默认关 = 卡片收起、SSL 字段禁用、
+    /// 不写 `advanced_options.ssl`；开 = 卡片展开可配。属对话框级状态，不单列落库。
+    pub ssl_enabled: Rc<Cell<bool>>,
     pub cache_path: Entity<InputState>,
     /// 当前选中环境下的启用策略（来自 `environment_policies`，供高级 Tab 覆盖勾选）。
     /// 元素：(策略类型, 中文标签, 配置摘要)。
@@ -505,7 +534,7 @@ pub struct ConnectionDialogState<H: 'static> {
     // ---- Phase C：编辑 / 作用域 / SSL ----
     /// 编辑中的连接 ID（Some = 编辑既有连接，None = 新建）。
     pub editing_id: Rc<RefCell<Option<String>>>,
-    /// 作用域（仅全局 / 仅项目 / 全局+项目）。
+    /// 作用域（仅全局 / 仅项目）。
     pub scope: Entity<SelectState<SearchableVec<SharedString>>>,
     /// 项目根路径（作用域含项目侧时必需；.RSmeta 项目目录）。
     ///
@@ -515,10 +544,18 @@ pub struct ConnectionDialogState<H: 'static> {
     pub project_path: Entity<InputState>,
     /// 标签输入（逗号分隔；保存时解析为 JSON 数组写入 `tags` 并同步 `connection_tags`）。
     pub tags_input: Entity<InputState>,
+    /// 标签芯片编辑「新标签」输入（点加号弹层里；回车提交为标签）。
+    pub tag_entry: Entity<InputState>,
+    /// 已有标签名（加号弹层的「选择标签」列表；与导航检索同一批，来自 `connection_tags`）。
+    pub tag_suggestions: Rc<RefCell<Vec<String>>>,
     /// 项目分组目录（项目级；未打开项目为空）。
     pub groups: Rc<RefCell<Vec<ConnectionGroup>>>,
     /// 分组勾选态（id, name, checked）——多对多，保存时替换成员关系。
     pub group_checks: Rc<RefCell<Vec<(String, String, bool)>>>,
+    /// 分组下拉（单分组：与导航栏同一份项目分组；"未分组" = 清空）。
+    ///
+    /// 与 `group_checks` 的关系：下拉是**唯一编辑位**，勾选态是落库载体——谁改都同步另一侧。
+    pub group_sel: Entity<SelectState<SearchableVec<SharedString>>>,
     /// 分组卡「＋ 新建分组」输入行是否展开（纯 UI 态，不落库）。
     pub group_new_open: Rc<Cell<bool>>,
     /// 新建分组名称输入（提交时名称非空才建组）。

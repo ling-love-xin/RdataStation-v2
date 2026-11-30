@@ -27,6 +27,12 @@ pub struct SettingPage {
     pub(super) title: SharedString,
     pub(super) title_suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>>,
     pub(super) description: Option<SharedString>,
+    /// Sidebar 上的归属组（`None` = 直接挂在顶层，与旧行为一致）。
+    ///
+    /// 侧栏按此字段把**连续的**同组页聚成一个可折叠的父节点，形成
+    /// 「组 → 页 → 节内组」三层；同一组名必须相邻声明，跨组重复声明会
+    /// 被视为两个独立组（不做全局归并）。
+    pub(super) nav_group: Option<SharedString>,
     pub(super) groups: Vec<SettingGroup>,
     pub(super) header_style: StyleRefinement,
 }
@@ -40,6 +46,7 @@ impl SettingPage {
             title: title.into(),
             title_suffix: None,
             description: None,
+            nav_group: None,
             groups: Vec::new(),
             header_style: StyleRefinement::default(),
         }
@@ -80,6 +87,17 @@ impl SettingPage {
     /// Set the default open state of the setting page, default is false.
     pub fn default_open(mut self, default_open: bool) -> Self {
         self.default_open = default_open;
+        self
+    }
+
+    /// Put this page under a collapsible sidebar group of `group`.
+    ///
+    /// Pages sharing the same group label are clustered into one parent node in
+    /// the sidebar (only when they are declared consecutively). Pages without a
+    /// group stay at the top level, so leaving this unset keeps the previous
+    /// flat sidebar unchanged.
+    pub fn nav_group(mut self, group: impl Into<SharedString>) -> Self {
+        self.nav_group = Some(group.into());
         self
     }
 

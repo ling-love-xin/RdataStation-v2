@@ -413,14 +413,6 @@ impl NavHost for WorkbenchNavHost {
             .map(|_| ())
     }
 
-    fn share_connection(&self, conn_id: &str) -> Result<(), String> {
-        let root = self
-            .root_text()
-            .ok_or_else(|| "未打开项目：无法共享".to_string())?;
-        let service = DataSourceService::global().map_err(|e| e.to_string())?;
-        Self::block_on(service.share_to_project(conn_id, &root)).map(|_| ())
-    }
-
     fn delete_connection(&self, conn_id: &str) -> Result<String, String> {
         let root = self.root_text();
         let service = DataSourceService::global().map_err(|e| e.to_string())?;

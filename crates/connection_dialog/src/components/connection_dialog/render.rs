@@ -1,5 +1,5 @@
 use super::*;
-use shared::i18n::tr;
+use shared::i18n::{tr, tr_dyn};
 
 /// 「保存并退出」批量提交的**后台结果**（用户决策 2026-10-02：批量落库暂存栏全部条目）。
 ///
@@ -16,6 +16,15 @@ struct BatchOutcome {
     group_degrade: usize,
     /// 刷新后的连接列表（全部成功时写回共享列表）。
     items: Vec<workbench_shell::model::ConnectionItem>,
+}
+
+/// 面板本体一次渲染的产物：dialog 外壳与「窗口化预览」共用同一份 body / footer。
+struct PanelView {
+    body: AnyElement,
+    footer: AnyElement,
+    /// 设计宽度（rem 倍数）：dialog 模式据此设 `.w(...)`，窗口模式忽略（窗口自己拉伸）。
+    width_rem: f32,
+    title: String,
 }
 
 impl<H: 'static> ConnectionDialogState<H> {
@@ -40,6 +49,110 @@ impl<H: 'static> ConnectionDialogState<H> {
             move |_editor, _sel, event: &SelectEvent<SearchableVec<ProjectItem>>, window, cx| {
                 let SelectEvent::Confirm(value) = event;
                 state.handle_project_confirm(value.as_ref(), &shared_sel, window, cx);
+                shared_sel.dialog_redraw(cx);
+            },
+        )
+    }
+
+    /// 分组下拉确认订阅（单选收敛勾选态；与 `subscribe_project_confirm` 同一套持有约定）。
+    pub fn subscribe_group_confirm(
+        self: &Rc<Self>,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        window: &mut Window,
+        cx: &mut Context<H>,
+    ) -> Subscription {
+        let state = Rc::clone(self);
+        let shared_sel = shared.clone();
+        cx.subscribe_in(
+            &self.group_sel,
+            window,
+            move |_editor, _sel, event: &SelectEvent<SearchableVec<SharedString>>, _window, cx| {
+                let SelectEvent::Confirm(value) = event;
+                state.handle_group_confirm(value.as_ref());
+                shared_sel.dialog_redraw(cx);
+            },
+        )
+    }
+
+    /// 认证档案「凭据引用器」确认订阅（用户 2026-11-30）。
+    ///
+    /// 引用器自己只记选中 id；落库 / 只读判定都读 `auth_ref`（名称）。所以确认时把
+    /// **档案名**写回 `auth_ref`，选「不使用档案」（值 = 空串）则清空选择。
+    /// 与其它下拉订阅同一约定：由宿主入口建立并持有句柄。
+    pub fn subscribe_auth_ref_confirm(
+        self: &Rc<Self>,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        window: &mut Window,
+        cx: &mut Context<H>,
+    ) -> Subscription {
+        let state = Rc::clone(self);
+        let shared_sel = shared.clone();
+        cx.subscribe_in(
+            &self.auth_picker,
+            window,
+            move |_editor, _picker, event: &ComboboxEvent<RefEntries>, window, cx| {
+                let ComboboxEvent::Confirm(values) = event else {
+                    return;
+                };
+                let id = values.first().cloned().unwrap_or_default();
+                let name = if id.is_empty() {
+                    None
+                } else {
+                    state
+                        .auth_list
+                        .borrow()
+                        .iter()
+                        .find(|a| a.id == id)
+                        .and_then(|a| a.name.clone())
+                };
+                // 清空时同步把引用器自身的选中态收掉（否则触发器仍显示上一行名称）。
+                if name.is_none() {
+                    let picker = state.auth_picker.clone();
+                    picker.update(cx, |s, cx| s.clear_selection(cx));
+                }
+                set_select_value(&state.auth_ref, name.as_deref().unwrap_or(""), window, cx);
+                shared_sel.dialog_redraw(cx);
+            },
+        )
+    }
+
+    /// 网络档案「引用器」确认订阅（与 `subscribe_auth_ref_confirm` 同构）。
+    ///
+    /// 数据载体仍是 `network_ref`（存档案**名**，保存 / 回读 / 路径预览都读它）；
+    /// 选「不引用（直连）」（值 = 空串）则清空引用。
+    pub fn subscribe_network_ref_confirm(
+        self: &Rc<Self>,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        window: &mut Window,
+        cx: &mut Context<H>,
+    ) -> Subscription {
+        let state = Rc::clone(self);
+        let shared_sel = shared.clone();
+        cx.subscribe_in(
+            &self.network_picker,
+            window,
+            move |_editor, _picker, event: &ComboboxEvent<RefEntries>, window, cx| {
+                let ComboboxEvent::Confirm(values) = event else {
+                    return;
+                };
+                let id = values.first().cloned().unwrap_or_default();
+                let name = if id.is_empty() {
+                    None
+                } else {
+                    state
+                        .network_list
+                        .borrow()
+                        .iter()
+                        .find(|n| n.id == id)
+                        .and_then(|n| n.name.clone())
+                };
+                if name.is_none() {
+                    let picker = state.network_picker.clone();
+                    picker.update(cx, |s, cx| s.clear_selection(cx));
+                }
+                set_select_value(&state.network_ref, name.as_deref().unwrap_or(""), window, cx);
+                // 引用变了 → 出口路径跟着重算（解析在状态里，render 只读缓存）。
+                state.refresh_network_route(cx);
                 shared_sel.dialog_redraw(cx);
             },
         )
@@ -87,8 +200,6 @@ impl<H: 'static> ConnectionDialogState<H> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // 暂存列表回调需要克隆状态句柄（Rc）。
-        let state = Rc::clone(self);
         // 重入保护：先关闭已有的本对话框层，避免连续 open 叠加（幂等打开）。
         window.close_dialog(cx);
         *self.editing_id.borrow_mut() = editing_id.clone();
@@ -96,8 +207,8 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 关掉再开时，一张空表单直接就是红的）。`busy` 有意**不**重置：在途的测试 / 保存
         // 不能被“重开一次”解禁，否则会并发建连 / 并发写库。
         self.blocked_hint.set(false);
-        // 当前项目会话接入（C2）：项目根先取会话快照，编辑回读（项目侧 P_/GP_ 只存项目库）
-        // 与项目栏预填共用它。
+        // 当前项目会话接入（C2）：编辑回读与项目栏预填只在「打开这一次」做——
+        // `panel_ui` 是逐帧调用的，读库不能跟着每帧重跑。
         let session_root = shared
             .current_project()
             .map(|p| p.root.to_string_lossy().to_string());
@@ -111,6 +222,70 @@ impl<H: 'static> ConnectionDialogState<H> {
                     .update(cx, |s, cx| s.set_value(root, window, cx));
             }
         }
+        let state = Rc::clone(self);
+        let shared_for_build = shared.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let panel = state.panel_ui(
+                entity.clone(),
+                shared_for_build.clone(),
+                false,
+                window,
+                cx,
+            );
+            let state_close = Rc::clone(&state);
+            let shared_close = shared_for_build.clone();
+            dialog
+                .title(panel.title.clone())
+                .w(cx.theme().font_size * panel.width_rem)
+                .overlay(true)
+                .overlay_closable(true)
+                .keyboard(true)
+                // Esc / 点遮罩等关闭路径：同样需宿主重绘才会移除层；关闭前写回草稿。
+                .on_close(move |_, _, app| {
+                    state_close.staging_flush(app);
+                    shared_close.dialog_redraw(app)
+                })
+                .child(panel.body)
+                .footer(panel.footer)
+        });
+    }
+
+    /// 窗口化入口：把面板本体直接当窗口根视图渲染（预览窗口用；工作台仍走 [`Self::open`] 的 dialog）。
+    ///
+    /// 与 dialog 模式共用同一份 [`Self::panel_ui`]，所以布局 / 交互 / 测试 id 完全一致；
+    /// 差别只有：外面不再有 Dialog 外壳，面板自己铺满窗口。
+    pub fn render_panel(
+        self: &Rc<Self>,
+        entity: Entity<H>,
+        shared: Rc<dyn ConnectionDialogHost>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let panel = self.panel_ui(entity, shared, true, window, cx);
+        div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .v_flex()
+            .child(panel.body)
+            .child(div().p_3().child(panel.footer))
+    }
+
+    /// 面板本体（与 dialog 外壳无关的那部分）：左侧类型树 / 暂存列表，右侧表单 / Tab / 结果行，
+    /// 加底部动作条。逐帧调用（dialog builder 与窗口化预览共用）。
+    ///
+    /// `fill`：`true` = 窗口根视图（两列行吃 `flex_1` 铺满）；`false` = dialog（行高钉死，
+/// 保证切 Tab / 增删草稿不改变面板高度）。
+    fn panel_ui(
+        self: &Rc<Self>,
+        entity: Entity<H>,
+        shared: Rc<dyn ConnectionDialogHost>,
+        fill: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PanelView {
+        // 暂存列表回调需要克隆状态句柄（Rc）。
+        let state = Rc::clone(self);
         // 项目下拉确认订阅（选中「＋ 新增项目」→ 请求宿主打开项目新建入口；选中项目 → 路径写回）。
         // 订阅由 `EditorPanel` 持有（句柄释放即取消），建立入口见 `subscribe_project_confirm`。
         let name = self.name.clone();
@@ -136,6 +311,11 @@ impl<H: 'static> ConnectionDialogState<H> {
         let network_list = self.network_list.clone();
         let save_credentials = self.save_credentials.clone();
         let show_system_objects = self.show_system_objects.clone();
+        // 第四行驱动附加项（PG 显示全部库 / Oracle 服务名·SID）：与 show_system_objects 同款句柄。
+        let show_all_databases = self.show_all_databases.clone();
+        let oracle_naming = self.oracle_naming.clone();
+        // 连接安全卡片总开关（collect 组装 ssl 覆盖前要读它）。
+        let ssl_enabled = self.ssl_enabled.clone();
         let cache_path = self.cache_path.clone();
         let props = self.props.clone();
         let props_synced = self.props_synced.clone();
@@ -150,6 +330,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         let project_options = self.project_options.clone();
         let tags_input = self.tags_input.clone();
         let group_checks = self.group_checks.clone();
+        let group_sel = self.group_sel.clone();
         let ssl_mode = self.ssl_mode.clone();
         let ssl_ca = self.ssl_ca.clone();
         let ssl_cert = self.ssl_cert.clone();
@@ -185,9 +366,6 @@ impl<H: 'static> ConnectionDialogState<H> {
         let sec_overrides = self.policy_override_keys.clone();
         let env_policies = self.env_policies.clone();
         let env_policies_loaded_for = self.env_policies_loaded_for.clone();
-        // 分组新建输入行状态（`org_body` 卡片用；与「＋ 新建分组」输入行展开/提交联动）。
-        let group_new_open = self.group_new_open.clone();
-        let group_new_name = self.group_new_name.clone();
         // 连接设置字段（主机 / 端口 / 数据库）：地址的唯一来源；Header URI 由它们派生。
         let host_input = self.host_input.clone();
         let port_input = self.port_input.clone();
@@ -240,9 +418,24 @@ impl<H: 'static> ConnectionDialogState<H> {
         // 反复建 tokio runtime + 查库（hover / 切 Tab 引发的重渲染不应再查库）。
         // 每次「打开对话框」入口（`EditorPanel::request_*`）会重置标记以重新拉取。
         if !self.meta_refreshed.replace(true) {
+            // 项目栏默认值 = 当前会话项目（用户 2026-11-30 口径）：新增连接只可能从已打开的
+            // 项目里发起，所以项目下拉默认就有值、显示当前项目名，点开仍是下拉可改选；
+            // 不再出现「选择项目…」空占位。编辑回读已预填的路径优先，不被覆盖。
+            if self.project_path.read(cx).value().trim().is_empty() {
+                if let Some(p) = shared.current_project() {
+                    let root = p.root.to_string_lossy().to_string();
+                    self.project_path
+                        .update(cx, |s, cx| s.set_value(root, window, cx));
+                }
+            }
             // 项目根已预填时同步项目栏显示（编辑回读路径优先于会话默认值）。
             let prefilled = self.project_path.read(cx).value().to_string();
             self.sync_project_selection(&prefilled, window, cx);
+            // 作用域 = 全局：项目不参与落库 → 清空下拉选中值，控件显示「全局」占位。
+            let scope_now = scope_label_or_default(&self.scope.read(cx).selected_value().map(|v| v.to_string()).unwrap_or_default());
+            if !scope_from_label(&scope_now).includes_project() {
+                self.project_sel.update(cx, |s, cx| s.set_selected_index(None, window, cx));
+            }
             // 拉取一次元数据（认证/网络/环境引用选项 + 类型 / 驱动目录）。
             self.refresh_meta(window, cx);
             // 目录就绪后重放编辑回读的驱动定位：`load_for_edit` 早于本帧执行，
@@ -289,7 +482,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         });
 
         // 测试连接（block_on，与 workbench 现有服务调用模式一致）。
-        // `project_root` 由调用处从项目栏读取：P_/GP_ 前缀的认证 / 网络档案需要它才能解析。
+        // `project_root` 由调用处从项目栏读取：P_ 前缀的认证 / 网络档案需要它才能解析。
         let run_test =
             move |input: DataSourceSaveInput, project_root: Option<String>| -> (bool, String) {
                 let service = match DataSourceService::global() {
@@ -313,7 +506,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 (t.success, detail)
             };
 
-        window.open_dialog(cx, move |dialog, window, cx| {
+        {
             // 作用域：「空」不是「仅全局」，而是「没显式选过」→ 默认「仅项目」。
             // 该回退必须与 `collect` / 草稿快照共用 `scope_label_or_default`，
             // 否则会出现「分段高亮项目 + 项目栏禁用 + 落库仅全局」的三方矛盾。
@@ -382,11 +575,20 @@ impl<H: 'static> ConnectionDialogState<H> {
                 let drivers_now = drivers_list.borrow().clone();
                 let filter_now = driver_filter.read(cx).value().trim().to_string();
                 let selected_now = selected_type_id.clone();
+                // 分类折叠位（纯 UI 偏好）：树行要不要展开由它决定，所以进指纹。
+                let collapsed_now: Vec<&'static str> = TYPE_CATEGORIES
+                    .iter()
+                    .map(|(cat, _)| *cat)
+                    .filter(|cat| self.section_collapsed(&category_section_key(cat)))
+                    .collect();
                 list.update(cx, |st, cx| {
-                    if st
-                        .delegate_mut()
-                        .sync(&types_now, &drivers_now, &filter_now, &selected_now)
-                    {
+                    if st.delegate_mut().sync(
+                        &types_now,
+                        &drivers_now,
+                        &filter_now,
+                        &selected_now,
+                        &collapsed_now,
+                    ) {
                         let ix = st.delegate().selected_path();
                         st.set_selected_index(ix, window, cx);
                         cx.notify();
@@ -483,59 +685,82 @@ impl<H: 'static> ConnectionDialogState<H> {
                 url.update(cx, |s, cx| s.set_placeholder(want_address_ph, window, cx));
             }
 
-            // ---- 地址口径（决策 #110）：**字段是权威，URI 是派生展示** ----
-            // URI 输入框只读（网络型），每帧由 host / port / db 重建；这样不存在“两个真相源
-            // 互相覆盖”的手速问题。粘贴整条连接串走「从剪贴板导入」（常规 → 连接设置）。
-            // 只在“换驱动 / 首次进入 / 草稿恢复”时做一次反向回读（URI → 字段）：
-            // 用 `fields_synced_for` 记录上次同步的（驱动 id, URI），避免每帧把用户正在清的字段填回去。
+            // ---- 地址口径：两种「连接方式」（用户 2026-11-30 四行结构）----
+            // ① 主机模式（默认）：**字段是权威**，URI 每帧由 host / port / db 重建（决策 #110 原口径）；
+            // ② URI 模式：**URI 是编辑位**，用户改过的串反解析回字段（同一串只解析一次，
+            //    由 `uri_parsed_for` 记住上次值），**不再**按字段重建——否则刚敲的字被下一帧覆盖。
+            // 两种模式下保存都读字段：URI 模式解析后的字段就是落库值，不存在两个真相源。
             if !is_file_db {
                 let driver_id_fields = current_driver
                     .as_ref()
                     .map(|d| d.id.clone())
                     .unwrap_or_default();
                 let url_now = url.read(cx).value().to_string();
-                let already_synced = matches!(
-                    fields_synced_for.borrow().as_ref(),
-                    Some((d, u)) if d == &driver_id_fields && u == &url_now
-                );
-                if !already_synced && !url_now.trim().is_empty() {
-                    let (h, p, d) = crate::services::data_source_service::parse_url_host_port_db(
-                        &driver_id_fields,
-                        &url_now,
-                    );
-                    set_input_value(&host_input, h.unwrap_or_default(), window, cx);
-                    // URL 没带端口时用驱动声明的默认端口：切类型后不会残留上一种库的端口
-                    // （实例：MySQL 草稿切 Oracle，端口仍显示 3306）。
-                    let port_fallback = current_driver
-                        .as_ref()
-                        .and_then(|d| d.default_port)
-                        .map(|port| port.to_string());
-                    set_input_value(
-                        &port_input,
-                        p.map(|v| v.to_string())
-                            .or(port_fallback)
-                            .unwrap_or_default(),
-                        window,
-                        cx,
-                    );
-                    set_input_value(&db_input, d.unwrap_or_default(), window, cx);
-                    *fields_synced_for.borrow_mut() =
-                        Some((driver_id_fields.clone(), url_now.clone()));
-                }
-                // 无论刚才是否回读过，都再按字段重建一次 URI：新表单（URI 为空）也能在
-                // 第一次填字段后就出现地址，不必等下一帧；回读后的重建是幂等的。
-                let rebuilt = url_from_fields(
-                    current_driver.as_ref(),
-                    &url_now,
-                    &host_input.read(cx).value(),
-                    &port_input.read(cx).value(),
-                    &db_input.read(cx).value(),
-                );
-                if rebuilt != url_now {
-                    set_input_value(&url, rebuilt.clone(), window, cx);
-                    *fields_synced_for.borrow_mut() = Some((driver_id_fields, rebuilt));
-                } else if !already_synced {
+                if state.conn_mode.get() == ConnMode::Uri {
+                    // URI → 字段：只在串真的变了时解析；不完整 / 不可解析的分量保持原值。
+                    let same_as_last = *state.uri_parsed_for.borrow() == url_now;
+                    if !same_as_last && !url_now.trim().is_empty() {
+                        let (h, p, d) = crate::services::data_source_service::parse_url_host_port_db(
+                            &driver_id_fields,
+                            &url_now,
+                        );
+                        if let Some(h) = h {
+                            set_input_value(&host_input, h, window, cx);
+                        }
+                        if let Some(p) = p {
+                            set_input_value(&port_input, p.to_string(), window, cx);
+                        }
+                        if let Some(d) = d {
+                            set_input_value(&db_input, d, window, cx);
+                        }
+                        *state.uri_parsed_for.borrow_mut() = url_now.clone();
+                    }
+                    // 与「字段 → URI」的游标对齐：切回主机模式时不会把刚解析出的字段判成新输入。
                     *fields_synced_for.borrow_mut() = Some((driver_id_fields, url_now));
+                } else {
+                    let already_synced = matches!(
+                        fields_synced_for.borrow().as_ref(),
+                        Some((d, u)) if d == &driver_id_fields && u == &url_now
+                    );
+                    if !already_synced && !url_now.trim().is_empty() {
+                        let (h, p, d) = crate::services::data_source_service::parse_url_host_port_db(
+                            &driver_id_fields,
+                            &url_now,
+                        );
+                        set_input_value(&host_input, h.unwrap_or_default(), window, cx);
+                        // URL 没带端口时用驱动声明的默认端口：切类型后不会残留上一种库的端口
+                        // （实例：MySQL 草稿切 Oracle，端口仍显示 3306）。
+                        let port_fallback = current_driver
+                            .as_ref()
+                            .and_then(|d| d.default_port)
+                            .map(|port| port.to_string());
+                        set_input_value(
+                            &port_input,
+                            p.map(|v| v.to_string())
+                                .or(port_fallback)
+                                .unwrap_or_default(),
+                            window,
+                            cx,
+                        );
+                        set_input_value(&db_input, d.unwrap_or_default(), window, cx);
+                        *fields_synced_for.borrow_mut() =
+                            Some((driver_id_fields.clone(), url_now.clone()));
+                    }
+                    // 无论刚才是否回读过，都再按字段重建一次 URI：新表单（URI 为空）也能在
+                    // 第一次填字段后就出现地址，不必等下一帧；回读后的重建是幂等的。
+                    let rebuilt = url_from_fields(
+                        current_driver.as_ref(),
+                        &url_now,
+                        &host_input.read(cx).value(),
+                        &port_input.read(cx).value(),
+                        &db_input.read(cx).value(),
+                    );
+                    if rebuilt != url_now {
+                        set_input_value(&url, rebuilt.clone(), window, cx);
+                        *fields_synced_for.borrow_mut() = Some((driver_id_fields, rebuilt));
+                    } else if !already_synced {
+                        *fields_synced_for.borrow_mut() = Some((driver_id_fields, url_now));
+                    }
                 }
             }
 
@@ -555,7 +780,14 @@ impl<H: 'static> ConnectionDialogState<H> {
                         .underline()
                         .with_size(Size::Small)
                         .selected_index(tab_selected)
-                        .children(tab_defs.iter().map(|(label, _)| Tab::new().label(*label)))
+                        // 标题（常规/网络/高级）本身只有两个字，`underline` 变体左右的
+                        // inner padding 是 0，标签之间只剩 TabBar 的 12px 间隔 → 显得挤。
+                        // 每个页签自己补 12px 左右内距（下划线随之变宽），不改组件实现。
+                        .children(
+                            tab_defs
+                                .iter()
+                                .map(|(label, _)| Tab::new().label(*label).px(rems(GAP_LG))),
+                        )
                         .on_click({
                             let defs = tab_defs.clone();
                             let active_tab = active_tab.clone();
@@ -568,11 +800,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                             }
                         }),
                 );
-
-            // 项目会话（供常规 Tab 组织卡片与 Header 共用）：已打开项目时 Header 只显示项目名
-            // （悬停气泡展示完整路径）；未打开项目则保留可编辑的项目根输入。
-            let project_session: Option<(String, String)> = shared.current_project()
-                .map(|p| (p.name.clone(), p.root.to_string_lossy().to_string()));
 
             // ---- 单列分组大纲：共用的分组构造器（常规与高级 Tab 同一套排版）----
             // 分组标题行 = 折叠手柄；折叠态存 `collapsed_sections`（纯 UI 偏好）。
@@ -619,7 +846,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 theme,
             );
             let tab_content = match tab_ix_now {
-                1 => network_tab_ui(&network_ref, &shared, theme, cx),
+                1 => network_tab_ui(&state, &shared, theme, &make_section, cx),
                 4 => advanced_tab_ui(
                     AdvancedTab {
                         env: &env,
@@ -655,8 +882,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                         host_input: &host_input,
                         port_input: &port_input,
                         db_input: &db_input,
-                        tags_input: &tags_input,
-                        group_new_name: &group_new_name,
                         derived: &derived,
                         current_driver: current_driver.as_ref(),
                         type_badge: type_badge_now.clone(),
@@ -666,11 +891,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                         state: &state,
                         entity: &entity,
                         shared: &shared,
-                        result: &result,
                         save_credentials: &save_credentials,
-                        group_checks: &group_checks,
-                        group_new_open: &group_new_open,
-                        has_project: project_session.is_some(),
                         theme,
                         make_section: &make_section,
                     },
@@ -699,6 +920,11 @@ impl<H: 'static> ConnectionDialogState<H> {
                 .w_full()
                 .flex_1()
                 .min_h_0()
+                // 与 Header 同一左右内距（12px）：卡片左边缘和 Header 标签左边缘对齐。
+                .px(rems(GAP_LG))
+                // Tab 内容区底色与 Header 同语汇（用户 2026-11-30）：右列是一整块编辑面，
+                // 只有卡片（group_box）比它亮一档，翻 Tab 不再出现“白底 / 灰头”的断层。
+                .bg(theme.colors.muted)
                 .overflow_y_scrollbar()
                 .child(tab_content);
 
@@ -753,11 +979,11 @@ impl<H: 'static> ConnectionDialogState<H> {
             );
             let hint_on = blocked_hint.get();
             let missing_name = hint_on && name_now.trim().is_empty();
-            let missing_url = hint_on && url_now.trim().is_empty();
             let missing_driver = hint_on && driver_is_empty;
 
-            // Header（3 行，按建议布局）：整块由 `header_ui` 组装（见文件尾 `Header`）。
-            // ① 类型徽标 + 名称 + 作用域分段；② 备注 + 项目；③ 驱动 + 地址 / URI。
+            // Header（两行固定布局，用户 2026-11-30 口径）：整块由 `header_ui` 组装。
+            // ① 名称（右缀备注弹层）+ 类型徽标 + 作用域分段；② 驱动类型 + 项目 / 分组 / 标签。
+            // 地址不再进 Header（唯一的编辑位在「常规 → 连接设置」）。
             let header_ui = header_ui(
                 Header {
                     type_badge: type_badge_now.clone(),
@@ -766,22 +992,24 @@ impl<H: 'static> ConnectionDialogState<H> {
                     scope: &scope,
                     scope_value: &scope_sel,
                     remark: &remark,
-                    url: &url,
                     project_sel: &project_sel,
+                    group_checks: &group_checks,
+                    group_sel: &group_sel,
+                    tags: helpers::parse_tags(tags_input.read(cx).value().as_ref()),
+                    tag_entry: &state.tag_entry,
+                    tag_suggestions: &state.tag_suggestions,
                     drivers: &drivers_snapshot,
                     selected_type_id: &selected_type_id,
-                    is_file_db,
                     includes_project,
                     needs_project,
                     has_project,
                     blocked_hint: &blocked_hint,
                     missing_name,
-                    missing_url,
                     missing_driver,
                     entity: &entity,
+                    state: &state,
                     theme,
                 },
-                cx,
             );
 
             // 结果行（#28：分级 + 详情）：级别决定图标与配色；摘要过长或带详情时提供「详情 / 复制」。
@@ -810,6 +1038,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), env.clone(),
                     auth_list.clone(), network_list.clone(), env_list.clone(),
                     save_credentials.clone(), show_system_objects.clone(),
+                    show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
                     ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
@@ -990,6 +1219,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), env.clone(),
                     auth_list.clone(), network_list.clone(), env_list.clone(),
                     save_credentials.clone(), show_system_objects.clone(),
+                    show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
                     cache_path.clone(), props.clone(),
                     scope.clone(), ssl_mode.clone(), ssl_ca.clone(),
                     ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
@@ -1228,59 +1458,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                 })
             };
 
-            // GP_ 快照连接：提供「从全局定义同步」（快照是独立副本，需显式同步）。
-            let snapshot_id = editing_id
-                .borrow()
-                .clone()
-                .filter(|id| id_prefix::is_snapshot(id));
-            let sync_from_global: Option<Button> = snapshot_id.map(|gpid| {
-                Button::new("sync-from-global")
-                    .secondary()
-                    .label(tr("从全局定义同步"))
-                    .on_click({
-                        let state = state.clone();
-                        let shared = shared.clone();
-                        let project_path = project_path.clone();
-                        move |_, _window, app| {
-                            let root = project_path.read(app).value().trim().to_string();
-                            let outcome = (|| -> Result<(), String> {
-                                let service =
-                                    DataSourceService::global().map_err(|e| e.to_string())?;
-                                let rt = tokio::runtime::Runtime::new()
-                                    .map_err(|e| format!("运行时错误: {e}"))?;
-                                rt.block_on(service.sync_snapshot_from_global(&gpid, &root))
-                                    .map_err(|e| e.to_string())?;
-                                Ok(())
-                            })();
-                            match outcome {
-                                Ok(()) => {
-                                    // 同步后重载表单（让用户看到同步结果；此时已写项目库）。
-                                    state.load_for_edit(&gpid, Some(root.as_str()), _window, app);
-                                    // #32 B 案：提示用重载后的名称（与表单一致），不展示快照 ID。
-                                    let shown =
-                                        state.name.read(app).value().trim().to_string();
-                                    let shown = if shown.is_empty() {
-                                        tr("该连接").to_string()
-                                    } else {
-                                        shown
-                                    };
-                                    set_result(
-                                        &state.result,
-                                        ResultLevel::Success,
-                                        format!("已从全局定义同步：{shown}（项目快照已更新）"),
-                                    );
-                                }
-                                Err(e) => {
-                                    set_result_ok(&state.result, false, format!("同步失败: {e}"));
-                                }
-                            }
-                            shared.dialog_redraw(app);
-                        }
-                    })
-            });
             // footer：0.6 中为 `impl IntoElement`，直接传按钮容器。
             //
-            // 分组（对齐原型 §2 的底部操作栏）：左侧是「动作」（测试连接 / 从全局定义同步），
+            // 分组（对齐原型 §2 的底部操作栏）：左侧是「动作」（测试连接），
             // 右侧是「提交」（取消 / 保存 / 保存并关闭）——以前测试连接混在右簇里，
             // 与「取消」只隔一个按钮，误点成本高（按下就发起真实连接）。
             // 在途（busy）期间：测试与保存按钮置灰 + loading（防重复触发 / 并发写库），
@@ -1292,7 +1472,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                 do_test: &do_test,
                 do_stage: &do_stage,
                 do_batch_commit: &do_batch_commit,
-                sync_from_global,
                 state: &state,
                 shared: &shared,
             });
@@ -1309,35 +1488,19 @@ impl<H: 'static> ConnectionDialogState<H> {
                 f32::from(window.viewport_size().width) / f32::from(window.rem_size());
             let dialog_w = dialog_width(viewport_w_rem);
 
-            dialog
-                .title(if editing_id.borrow().is_some() { tr("编辑数据源连接") } else { tr("新建数据源连接") })
-                .w(cx.theme().font_size * dialog_w.0)
-                .overlay(true)
-                .overlay_closable(true)
-                .keyboard(true)
-                // Esc / 点遮罩等关闭路径：同样需宿主重绘才会移除层；关闭前写回草稿。
-                .on_close({
-                    let shared = shared.clone();
-                    let state = state.clone();
-                    move |_, _, app| {
-                        state.staging_flush(app);
-                        shared.dialog_redraw(app)
-                    }
-                })
-                .child(
-                    div()
+            // 标题（编辑 / 新建）；宽度与遮罩由上方 dialog 层决定，面板本体不关心。
+            let title = if editing_id.borrow().is_some() {
+                tr("编辑数据源连接")
+            } else {
+                tr("新建数据源连接")
+            };
+
+            let mut body = div()
                         .id("conn-body-row")
                         // 测试快照：两列行的几何基准（行高恒定 = 切 Tab / 增删草稿不改变对话框高度；
                         // 右列各子项必须装在这一行里）。
                         .test_support()
                         .h_flex()
-                        // 两列等高于**行高**，且行高确定（三向夹住）：左侧「高度恒定 + 内部滚动」
-                        // 才成立——否则侧栏按类型树内容自适应，既会撑高对话框，也会让右列下方留空
-                        // （设计 §2「布局恒定」）。行高 = `dialog_row_height(...)`：
-                        // 设计基准之上再夹一层窗口可用高度（矮窗口不把 footer 顶出屏幕）。
-                        .h(row_h)
-                        .min_h(row_h)
-                        .max_h(row_h)
                         .items_stretch()
                         .gap_4()
                         // 快捷键 context：绑定在 app 层（Ctrl+Enter 保存 / Ctrl+T 测试 / ↑↓ 切换条目）。
@@ -1414,6 +1577,18 @@ impl<H: 'static> ConnectionDialogState<H> {
                                 }
                             }
                         })
+                        ;
+
+            // 两列行的高度：dialog 模式钉死行高（切 Tab / 增删草稿不改变面板高度），
+            // 窗口模式吃 `flex_1` 铺满。行高 = `dialog_row_height(...)`（设计基准之外
+            // 再按窗口可用高度夹一层，矮窗口不把 footer 顶出屏幕）。
+            body = if fill {
+                body.flex_1().min_h_0()
+            } else {
+                body.h(row_h).min_h(row_h).max_h(row_h)
+            };
+
+            let body = body
                         .child(side_panel)
                         .child(
                             div()
@@ -1440,12 +1615,18 @@ impl<H: 'static> ConnectionDialogState<H> {
                                         // 直接判据（旧实现这里超出 168px）。
                                         .test_support()
                                         .flex_shrink_0()
+                                        .px(rems(GAP_LG))
                                         .child(result_ui),
                                 ),
-                        ),
-                )
-                .footer(footer_ui)
-        });
+                        );
+
+            PanelView {
+                body: body.into_any_element(),
+                footer: footer_ui.into_any_element(),
+                width_rem: dialog_w.0,
+                title: title.to_string(),
+            }
+        }
     }
 }
 
@@ -1572,11 +1753,13 @@ struct SidePanel<'a, H: 'static> {
     theme: &'a Theme,
 }
 
-/// 左侧栏：类型搜索 → 数据库类型列表 → 暂存列表。
+/// 左侧栏：**搜索框（顶） → 暂存列表 → 数据源类型**（2026-11-30 用户口径）。
 ///
-/// 顺序即优先级（新建第一步是选类型，所以类型目录占上半区并 `flex_1` 吃剩余高度；
-/// 暂存列表是回访产物，固定高度沉在底部），几何由 `connection_render_matrix` 与
-/// `type_list_sits_above_staging_list` 钉住。
+/// 暂存区是列表（固定高度 + 内部滚动），块头动作 = 导入 / 导出 / 添加；
+/// 类型区是树（吃剩余高度，分类可折叠），块头动作 = 新增驱动（有缺口时改为安装驱动）。
+/// 两块**不画描边**，靠 `theme.colors.muted` 底色 + 间距区分边界，内容一直铺到右侧分隔线。
+/// 折叠走 `Collapsible`，不手写 `when(!collapsed)`。
+/// 几何由 `connection_render_matrix` 与 `staging_list_sits_above_type_tree` 钉住。
 ///
 /// 注意列表的**状态同步不在这里**：它在 `render` 闭包更早的「侧栏类型列表同步」块，
 /// 那里能在 `cx.theme()` 之前拿可变借用。本函数只负责摆布局与接动作。
@@ -1599,50 +1782,287 @@ fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement {
     let result = Rc::clone(result);
     let entity = entity.clone();
 
-    // 无驱动类型的就地出口：灰字「暂无驱动」只说明事实，这里补一个按钮直达插件管理
-    // （没有它，目录里没驱动的那几族对用户就是死路——只能自己猜去哪个页面装）。
+    // 两块各自收在自己的区域里、可独立折叠（状态复用对话框现有的分组折叠位）。
+    let staging_collapsed = state.section_collapsed("side-staging");
+    let types_collapsed = state.section_collapsed("side-types");
+
+    // 无驱动类型的出口只在类型区块头（用户 2026-11-30 口径：区内的「N 个类型暂无驱动」
+    // 提示行不要显示，避免侧栏被说明性文字占位；缺口信息放按钮 tooltip）。
     let driverless_count = types
         .iter()
         .filter(|t| t.enabled && !type_has_driver(drivers, &t.id))
         .count();
-    let install_hint = div()
-        .id("conn-driver-install")
+    let add_driver_label: &'static str = if driverless_count > 0 {
+        tr("安装驱动")
+    } else {
+        tr("新增驱动")
+    };
+    let add_driver_tooltip = if driverless_count > 0 {
+        format!("{driverless_count} 个类型暂无驱动；打开插件管理页安装并启用")
+    } else {
+        tr("打开插件管理页：新增 / 安装驱动插件").to_string()
+    };
+
+    // ---- 区域一：暂存列表的正文（固定高度 + 内部滚动）----
+    // 三向显式约束（height / min / max）而不是只给 `h()`：flex 子项的
+    // 自动最小尺寸（`min-height:auto`）会按内容撑开，只有显式 min/max 能夹住。
+    let staging_body = div()
+        .id("conn-staging-scroll")
+        // 测试快照：矩阵测试断言「条目再多高度也不增长」（固定高度 + 内部滚动）。
         .test_support()
+        .w_full()
+        .h(rems(STAGING_H))
+        .min_h(rems(STAGING_H))
+        .max_h(rems(STAGING_H))
+        // 内容区用「次背景色」：块头（muted）独占一档，正文只在它下面浅一档，
+        // 边界全靠底色区分，不描边（用户 2026-11-30 口径）。
+        .bg(theme.colors.list_head)
+        .overflow_hidden()
+        .when_some(draft_list, |d, list| d.child(List::new(list)));
+
+    let staging_header = div()
+        .w_full()
         .h_flex()
         .items_center()
         .justify_between()
-        .gap_2()
+        // 块头整条独占底色并铺满侧栏宽（不留左右外距），和正文的次底色拉开一档。
+        .px_2()
+        .py_1()
+        .bg(theme.colors.muted)
         .child(
-            div()
-                .text_xs()
-                .text_color(theme.colors.muted_foreground)
-                .child(format!("{driverless_count} 个类型暂无驱动")),
+            Button::new("staging-collapse")
+                .ghost()
+                .with_size(Size::XSmall)
+                .px_0()
+                .icon(if staging_collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .label(tr("暂存列表"))
+                .tooltip(if staging_collapsed {
+                    tr("展开暂存列表")
+                } else {
+                    tr("收起暂存列表")
+                })
+                .on_click({
+                    let state = Rc::clone(&state);
+                    let entity = entity.clone();
+                    let shared = shared.clone();
+                    move |_, _, app| {
+                        state.toggle_section("side-staging");
+                        let _ = entity.update(app, |_, cx| cx.notify());
+                        shared.dialog_redraw(app);
+                    }
+                }),
         )
         .child(
-            div().id("install-drivers").test_support().child(
-                Button::new("install-drivers-btn")
-                    .ghost()
-                    .label(tr("安装驱动"))
-                    .tooltip(tr("打开插件管理页：安装并启用驱动插件后，这些类型即可选用"))
-                    .on_click({
-                        let shared = shared.clone();
-                        let result = result.clone();
-                        let entity = entity.clone();
-                        move |_, window, app| {
-                            if shared.show_plugin_manager(window, app) {
-                                return;
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    // 「导入模板」（#5）：读剪贴板 JSON → 校验 → 追加为草稿并选中；
+                    // 密码留空（模板不含凭据），导入后提示补填。
+                    Button::new("staging-import")
+                        .ghost()
+                        .label(tr("导入"))
+                        .with_size(Size::XSmall)
+                        .tooltip(tr("从剪贴板导入模板 JSON（追加为草稿，密码请补填）"))
+                        .on_click({
+                            let state = Rc::clone(&state);
+                            let entity = entity.clone();
+                            move |_, window, app| {
+                                let text = app
+                                    .read_from_clipboard()
+                                    .and_then(|item| item.text().map(|s| s.to_string()))
+                                    .unwrap_or_default();
+                                match state.templates_import(&text, window, app) {
+                                    Ok(count) => set_result(
+                                        &state.result,
+                                        ResultLevel::Success,
+                                        format!("已导入 {count} 条草稿（密码请补填）"),
+                                    ),
+                                    Err(e) => set_result(
+                                        &state.result,
+                                        ResultLevel::Error,
+                                        format!("导入失败：{e}"),
+                                    ),
+                                }
+                                let _ = entity.update(app, |_, cx| cx.notify());
                             }
-                            // 宿主没挂上回调时别让按钮“点了没反应”。
-                            set_result(
-                                &result,
-                                ResultLevel::Warning,
-                                tr("插件管理页没挂上，暂时无法从这里安装驱动"),
-                            );
-                            entity.update(app, |_, cx| cx.notify());
-                        }
-                    }),
-            ),
+                        }),
+                )
+                .child(
+                    // 「导出模板」（#5）：未保存且非空的草稿 → 模板 JSON → 剪贴板；
+                    // 结果行提示条数。密码不入模板（见 `templates_export` 的过滤规则）。
+                    Button::new("staging-export")
+                        .ghost()
+                        .label(tr("导出"))
+                        .with_size(Size::XSmall)
+                        .tooltip(tr("导出未保存草稿为模板 JSON（写入剪贴板）"))
+                        .on_click({
+                            let state = Rc::clone(&state);
+                            let entity = entity.clone();
+                            move |_, _, app| {
+                                let count = state.templates_export_count();
+                                let json = state.templates_export();
+                                app.write_to_clipboard(gpui_kit::ClipboardItem::new_string(json));
+                                let level = if count > 0 {
+                                    ResultLevel::Success
+                                } else {
+                                    ResultLevel::Info
+                                };
+                                set_result(
+                                    &state.result,
+                                    level,
+                                    if count > 0 {
+                                        format!("已导出 {count} 条草稿为模板（剪贴板）")
+                                    } else {
+                                        "暂存区没有未保存的草稿可导出".to_string()
+                                    },
+                                );
+                                let _ = entity.update(app, |_, cx| cx.notify());
+                            }
+                        }),
+                )
+                .child(
+                    // 「添加草稿」：真按钮（hover / 焦点 / 键盘激活 / tooltip），
+                    // 不再是一个可点的文本 div。
+                    Button::new("staging-add")
+                        .ghost()
+                        .icon(IconName::Plus)
+                        .label(tr("添加"))
+                        .with_size(Size::XSmall)
+                        .tooltip(tr("新增一条空草稿（连续配置多个连接）"))
+                        .on_click({
+                            let state = Rc::clone(&state);
+                            let shared = shared.clone();
+                            let entity = entity.clone();
+                            move |_, window, app| {
+                                state.staging_add(window, app);
+                                shared.dialog_redraw(app);
+                                let _ = entity.update(app, |_, cx| cx.notify());
+                            }
+                        }),
+                ),
         );
+
+    // ---- 区域二：数据源类型树的正文（吃剩余高度；`List` 自带虚拟滚动与空态）----
+    let types_body = div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .v_flex()
+        .bg(theme.colors.list_head)
+        .child(
+            div()
+                .id("conn-type-list")
+                // kit 观测：类型列表容器（与列表行同一批 id，供窗口用例/调试定位）。
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .when_some(type_list, |d, list| d.child(List::new(list).flex_1().min_h_0())),
+        );
+
+    let types_header = div()
+        .w_full()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .py_1()
+        .bg(theme.colors.muted)
+        .child(
+            Button::new("types-collapse")
+                .ghost()
+                .with_size(Size::XSmall)
+                .px_0()
+                .icon(if types_collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .label(tr("数据源类型"))
+                .tooltip(if types_collapsed {
+                    tr("展开数据源类型")
+                } else {
+                    tr("收起数据源类型")
+                })
+                .on_click({
+                    let state = Rc::clone(&state);
+                    let entity = entity.clone();
+                    let shared = shared.clone();
+                    move |_, _, app| {
+                        state.toggle_section("side-types");
+                        let _ = entity.update(app, |_, cx| cx.notify());
+                        shared.dialog_redraw(app);
+                    }
+                }),
+        )
+        .child(
+            // 块头动作的观测锚点随状态换 id：无缺口 = 新增驱动，有缺口 = 安装驱动。
+            // （`Button` 是 RenderOnce，kit 观测不到，只能包一层带 id 的 div。）
+            div()
+                .id(if driverless_count > 0 {
+                    "install-driver-entry"
+                } else {
+                    "add-driver-entry"
+                })
+                .test_support()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new("add-driver")
+                        .ghost()
+                        .with_size(Size::XSmall)
+                        .icon(IconName::Plus)
+                        .label(add_driver_label)
+                        .tooltip(add_driver_tooltip)
+                        .on_click({
+                            let shared = shared.clone();
+                            let result = result.clone();
+                            let entity = entity.clone();
+                            move |_, window, app| {
+                                if shared.show_plugin_manager(window, app) {
+                                    return;
+                                }
+                                // 宿主没挂上回调时别让按钮“点了没反应”。
+                                set_result(
+                                    &result,
+                                    ResultLevel::Warning,
+                                    tr("插件管理页没挂上，暂时无法从这里安装驱动"),
+                                );
+                                let _ = entity.update(app, |_, cx| cx.notify());
+                            }
+                        }),
+                ),
+        );
+
+    // 区域容器：块头自己一条底色、正文一条次底色，两段上下紧贴——边界只靠底色，
+    // 不画描边、不留外距、也不加圆角（圆角会把通栏底色的直边切掉）。
+    let region = |id: &'static str,
+                  collapsed: bool,
+                  header: AnyElement,
+                  body: AnyElement,
+                  grow: bool|
+     -> AnyElement {
+        let mut wrapper = div().id(id).test_support().w_full().v_flex();
+        if grow {
+            wrapper = wrapper.flex_1().min_h_0();
+        }
+        // 折叠走组件（`Collapsible`）而不是 `when(!collapsed)`：头与内容的分合由组件统一处理，
+        // 收起时内容不参与布局，省掉手写的条件分支。
+        let mut collapsible = Collapsible::new().open(!collapsed).child(header);
+        collapsible = collapsible.content(body);
+        if grow {
+            collapsible = collapsible.flex_1().min_h_0();
+        }
+        wrapper.child(collapsible).into_any_element()
+    };
+
     div()
         .id("conn-side-panel")
         // 测试快照：矩阵测试断言侧栏与内容区「同底」（两列等高才谈得上“布局恒定”）。
@@ -1655,177 +2075,41 @@ fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement {
         .min_h_0()
         .flex_shrink_0()
         .v_flex()
-        .gap_3()
-        .pr_3()
+        // 搜索框 → 暂存区 → 数据源类型 三段紧贴（0 间隔），只用底色区分层级。
+        .gap_0()
         .border_r_1()
         .border_color(theme.colors.border)
-        .child(
-            Input::new(filter).prefix(
-                lucide("icons/search.svg")
-                    .size(rems(crate::ui::ICON_SIZE_SM))
-                    .text_color(theme.colors.muted_foreground),
-            ),
-        )
-        .when(driverless_count > 0, |d| d.child(install_hint))
+        // ---- 搜索框（置顶、通栏；只筛下方的类型树）----
         .child(
             div()
-                .flex_1()
-                .min_h_0()
-                .v_flex()
-                .gap_1()
+                .id("side-search")
+                .test_support()
+                .w_full()
+                .px_2()
+                .pt_2()
+                .pb_2()
                 .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("数据库类型")),
-                )
-                // 类型列表占满侧栏剩余高度：`List` 自带虚拟滚动与空态（不再外套滚动容器）。
-                .child(
-                    div()
-                        .id("conn-type-list")
-                        // kit 观测：类型列表容器（与列表行同一批 id，供窗口用例/调试定位）。
-                        .test_support()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .when_some(type_list, |d, list| {
-                            d.child(List::new(list).flex_1().min_h_0())
-                        }),
+                    Input::new(filter).prefix(
+                        lucide("icons/search.svg")
+                            .size(rems(crate::ui::ICON_SIZE_SM))
+                            .text_color(theme.colors.muted_foreground),
+                    ),
                 ),
         )
-        .child(
-            div()
-                .v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.colors.muted_foreground)
-                                .child(tr("暂存列表")),
-                        )
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    // 「导出模板」（#5）：未保存且非空的草稿 → 模板 JSON → 剪贴板；
-                                    // 结果行提示条数。密码不入模板（见 `templates_export` 的过滤规则）。
-                                    Button::new("staging-export")
-                                        .ghost()
-                                        .label(tr("导出"))
-                                        .with_size(Size::XSmall)
-                                        .tooltip(tr("导出未保存草稿为模板 JSON（写入剪贴板）"))
-                                        .on_click({
-                                            let state = state.clone();
-                                            let entity = entity.clone();
-                                            move |_, _, app| {
-                                                let count = state.templates_export_count();
-                                                let json = state.templates_export();
-                                                app.write_to_clipboard(
-                                                    gpui_kit::ClipboardItem::new_string(json),
-                                                );
-                                                let level = if count > 0 {
-                                                    ResultLevel::Success
-                                                } else {
-                                                    ResultLevel::Info
-                                                };
-                                                set_result(
-                                                    &state.result,
-                                                    level,
-                                                    if count > 0 {
-                                                        format!(
-                                                            "已导出 {count} 条草稿为模板（剪贴板）"
-                                                        )
-                                                    } else {
-                                                        "暂存区没有未保存的草稿可导出".to_string()
-                                                    },
-                                                );
-                                                let _ = entity.update(app, |_, cx| cx.notify());
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    // 「导入模板」（#5）：读剪贴板 JSON → 校验 → 追加为草稿并选中；
-                                    // 密码留空（模板不含凭据），导入后提示补填。
-                                    Button::new("staging-import")
-                                        .ghost()
-                                        .label(tr("导入"))
-                                        .with_size(Size::XSmall)
-                                        .tooltip(tr("从剪贴板导入模板 JSON（追加为草稿，密码请补填）"))
-                                        .on_click({
-                                            let state = state.clone();
-                                            let entity = entity.clone();
-                                            move |_, window, app| {
-                                                let text = app
-                                                    .read_from_clipboard()
-                                                    .and_then(|item| {
-                                                        item.text().map(|s| s.to_string())
-                                                    })
-                                                    .unwrap_or_default();
-                                                match state.templates_import(&text, window, app) {
-                                                    Ok(count) => set_result(
-                                                        &state.result,
-                                                        ResultLevel::Success,
-                                                        format!(
-                                                            "已导入 {count} 条草稿（密码请补填）"
-                                                        ),
-                                                    ),
-                                                    Err(e) => set_result(
-                                                        &state.result,
-                                                        ResultLevel::Error,
-                                                        format!("导入失败：{e}"),
-                                                    ),
-                                                }
-                                                let _ = entity.update(app, |_, cx| cx.notify());
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    // 「添加草稿」：真按钮（hover / 焦点 / 键盘激活 / tooltip），
-                                    // 不再是一个可点的文本 div。
-                                    Button::new("staging-add")
-                                        .ghost()
-                                        .icon(IconName::Plus)
-                                        .label(tr("添加"))
-                                        .with_size(Size::XSmall)
-                                        .tooltip(tr("新增一条空草稿（连续配置多个连接）"))
-                                        .on_click({
-                                            let state = state.clone();
-                                            let shared = shared.clone();
-                                            let entity = entity.clone();
-                                            move |_, window, app| {
-                                                state.staging_add(window, app);
-                                                shared.dialog_redraw(app);
-                                                let _ = entity.update(app, |_, cx| cx.notify());
-                                            }
-                                        }),
-                                ),
-                        ),
-                )
-                // 暂存区固定高度 + 内部滚动：条目再多也只在区域内滚动，不拉长对话框。
-                // 三向显式约束（height / min / max）而不是只给 `h()`：flex 子项的
-                // 自动最小尺寸（`min-height:auto`）会按内容撑开，只有显式 min/max 能夹住。
-                .child(
-                    div()
-                        .id("conn-staging-scroll")
-                        // 测试快照：矩阵测试断言「条目再多高度也不增长」（固定高度 + 内部滚动）。
-                        .test_support()
-                        .w_full()
-                        .h(rems(STAGING_H))
-                        .min_h(rems(STAGING_H))
-                        .max_h(rems(STAGING_H))
-                        .overflow_hidden()
-                        .when_some(draft_list, |d, list| d.child(List::new(list))),
-                ),
-        )
+        .child(region(
+            "staging-region",
+            staging_collapsed,
+            staging_header.into_any_element(),
+            staging_body.into_any_element(),
+            false,
+        ))
+        .child(region(
+            "types-region",
+            types_collapsed,
+            types_header.into_any_element(),
+            types_body.into_any_element(),
+            true,
+        ))
 }
 
 /// 能力矩阵（只读）：清单与命中来自 `drivers.capabilities`，标签 / 运行时位 / 真机验收
@@ -2079,8 +2363,7 @@ fn driver_props_panel_ui<H: 'static>(
 
 /// 底部动作条所需输入。
 ///
-/// 三个动作回调都是 `Rc<dyn Fn>`（按钮与快捷键共用同一份闭包），这里只借用、不持有；
-/// `sync_from_global` 是「项目库里有同 id 连接」时的「从全局同步」按钮，没有就是 `None`。
+/// 三个动作回调都是 `Rc<dyn Fn>`（按钮与快捷键共用同一份闭包），这里只借用、不持有。
 struct Footer<'a, H: 'static> {
     /// 在途操作：按钮的 loading / 置灰判据。
     busy: BusyOp,
@@ -2090,15 +2373,13 @@ struct Footer<'a, H: 'static> {
     do_stage: &'a Rc<dyn Fn(&mut Window, &mut App)>,
     /// 保存并退出（批量提交暂存栏）。
     do_batch_commit: &'a Rc<dyn Fn(&mut Window, &mut App)>,
-    /// 「从全局同步」按钮（编辑项目作用域连接时才出现）。
-    sync_from_global: Option<Button>,
     /// 取消时要写回草稿。
     state: &'a Rc<ConnectionDialogState<H>>,
     /// 取消后要请宿主重绘（层才会从元素树移除）。
     shared: &'a Rc<dyn ConnectionDialogHost>,
 }
 
-/// 底部动作条：测试连接 ·（从全局同步）· 取消 / 保存 / 保存并退出。
+/// 底部动作条：测试连接 · 取消 / 保存 / 保存并退出。
 ///
 /// 动作本身不在这里实现——`do_test` / `do_stage` / `do_batch_commit` 由调用方构建并传入，
 /// 本函数只负责按钮语义（loading / disabled / tooltip + 快捷键提示）与排列。
@@ -2108,7 +2389,6 @@ fn footer_ui<H: 'static>(p: Footer<'_, H>) -> Div {
         do_test,
         do_stage,
         do_batch_commit,
-        sync_from_global,
         state,
         shared,
     } = p;
@@ -2146,7 +2426,6 @@ fn footer_ui<H: 'static>(p: Footer<'_, H>) -> Div {
                             }
                         }),
                 )
-                .when_some(sync_from_global, |d, b| d.child(b)),
         )
         .child(
             div()
@@ -2203,122 +2482,419 @@ fn footer_ui<H: 'static>(p: Footer<'_, H>) -> Div {
         )
 }
 
-/// 网络页：引用「网络配置」档案（内联协议链已撤下，见架构 §14 #25）。
+/// 网络页：出口路径（只读）→ 网络档案（引用 + 摘要）→ TLS 归属（一行）。
 ///
-/// 多跳改由「网络配置」档案承担（类型 `chain` 的 JSON 数组，连接时经
-/// `parse_network_config_json` 解析为 `ConnectionMethod::Chain` 并逐跳执行）。
-/// 本页只保留四样东西：引用下拉 + 管理入口 + 诚实提示 + 数据路径预览（带 TLS 徽标；
-/// SSL 细节在常规 → 连接安全）。
-///
-/// 需要 `cx` 是为了读下拉当前值（`selected_value`），这是本页唯一的“读状态”行为。
-fn network_tab_ui(
-    network_ref: &Entity<SelectState<SearchableVec<SharedString>>>,
+/// 版式依据 2026-11-30 用户确认的文字稿：本页回答两件事，先「这条连接怎么走」，
+/// 再「能不能换个走法」。路径来自引用档案的真实配置——**解析在状态刷新时完成**
+/// （`state.network_route`），render 只读缓存，不读 JSON。
+fn network_tab_ui<H: 'static>(
+    state: &Rc<ConnectionDialogState<H>>,
     shared: &Rc<dyn ConnectionDialogHost>,
     theme: &Theme,
+    make_section: &dyn Fn(&'static str, Icon, Hsla, &str, Div) -> Div,
     cx: &App,
 ) -> Div {
     let shared_click = Rc::clone(shared);
-    let network_ref_selected = network_ref.read(cx).selected_value().cloned();
-    let is_ref = network_ref_selected.is_some();
-    let ref_label = network_ref_selected
-        .as_ref()
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| "直连（未引用档案）".to_string());
-    let mut content = div().v_flex().gap_3();
-    content = content.child(
+    let selected_name = state.network_ref.read(cx).selected_value().cloned();
+    let route = state.network_route.borrow().clone();
+
+    // ---- 路径节点（横向一排：本机 → 每跳 → 目标；宽度不够时横向滚动） ----
+    //
+    // 竖向堆叠虽然每跳都能占满宽度，但「一条链路」在视觉上会被拆成上下两截，
+    // 读起来像多个并列方案而不是一次经过。横向排列与拓扑本身同构，箭头也不再需要 ↓。
+    let endpoint = |title: &str, detail: Option<String>, accent: bool| -> Div {
         div()
-            .h_flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .child(tr("网络配置")),
-            )
+            .flex_shrink_0()
+            .v_flex()
+            .gap_0p5()
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if accent {
+                theme.colors.primary
+            } else {
+                theme.colors.border
+            })
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("引用网络档案：")),
+                    .text_color(if accent {
+                        theme.colors.primary
+                    } else {
+                        theme.colors.foreground
+                    })
+                    .child(title.to_string()),
             )
-            .child(Select::new(network_ref).placeholder(tr("（不引用：直连）")))
+            .when_some(detail, |d, text| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(text),
+                )
+            })
+    };
+    let arrow = || {
+        div()
+            .flex_shrink_0()
+            .px_1()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child("→")
+    };
+    let hop_block = |hop: &NetHopView| -> Div {
+        div()
+            .flex_shrink_0()
+            .max_w(rems(15.))
+            .v_flex()
+            .gap_0p5()
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.popover)
             .child(
-                Button::new("mgr-network")
-                    .ghost()
-                    .label(tr("管理"))
-                    .on_click(move |_, window, app| {
-                        // 配置中心页是唯一入口（旧内层对话框已删）：宿主没挂页时什么也不做，
-                        // 由宿主侧保证「打开对话框的路径一定能挂页」。
-                        shared_click.show_config_center(ManagerKind::Network, window, app);
-                    }),
-            ),
-    );
-    if is_ref {
-        content = content.child(
+                div()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .px_1()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.muted)
+                            .text_xs()
+                            .text_color(theme.colors.foreground)
+                            .child(hop.kind),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w(rems(0.))
+                    .text_xs()
+                    .text_ellipsis()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(hop.target.clone()),
+            )
+            .when(!hop.auth.is_empty(), |d| {
+                d.child(
+                    div()
+                        .min_w(rems(0.))
+                        .text_ellipsis()
+                        .text_xs()
+                        .text_color(theme.colors.info)
+                        .child(format!("{}：{}", tr("认证"), hop.auth)),
+                )
+            })
+    };
+
+    // 两种「有引用但走不通」：档案配置解析失败（error）、引用的档案已不存在（route 为空）。
+    // 这两种情况下把路径画成「本机 → 目标」是撒谎——那条线根本没接上。
+    let route_missing = selected_name.is_some() && route.is_none();
+
+    // 摘要句：一句话说清自己在什么拓扑里（失败态优先说为什么）。
+    let summary = match route.as_ref() {
+        None if route_missing => tr("引用的档案不存在：这条连接没有可用路径").to_string(),
+        None => tr("直连：本机 → 目标数据库").to_string(),
+        Some(r) => match r.error.as_ref() {
+            Some(e) => tr_dyn(&format!("档案无法生效：{}", e)).to_string(),
+            None => {
+                let kinds: Vec<&str> = r
+                    .hops
+                    .iter()
+                    .filter(|h| h.kind != "TLS")
+                    .map(|h| h.kind)
+                    .collect();
+                if kinds.is_empty() {
+                    tr("经 SSL 档案：仅加密端点，不改路由").to_string()
+                } else {
+                    tr_dyn(&format!("经 {} 跳：{}", kinds.len(), kinds.join(" → "))).to_string()
+                }
+            }
+        },
+    };
+    let path_broken =
+        route.as_ref().is_some_and(|r| r.error.is_some()) || route_missing;
+    let tls_on = route.as_ref().is_some_and(|r| r.tls);
+
+    // 一排横向节点：本机 →（跳）… → 目标。节点不压缩（长主机名靠省略号），
+    // 实在放不下时换行继续横向阅读，不退回竖排。
+    let mut row = div()
+        .h_flex()
+        .items_center()
+        .gap_1()
+        .flex_wrap()
+        .w_full()
+        .min_w(rems(0.))
+        .py_1()
+        .child(endpoint(tr("本机客户端"), None, false));
+    if let Some(r) = route.as_ref().filter(|r| r.error.is_none()) {
+        // 长链只画前 5 跳：对话框中横向一排已经很长，超出的部分交回档案。
+        // 不静默吞掉，落一个「还有 N 跳」的节点说明口径。
+        const MAX_HOPS_IN_PATH: usize = 5;
+        for hop in r.hops.iter().take(MAX_HOPS_IN_PATH) {
+            row = row.child(arrow()).child(hop_block(hop));
+        }
+        if r.hops.len() > MAX_HOPS_IN_PATH {
+            row = row.child(arrow()).child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(
+                        tr_dyn(&format!(
+                            "还有 {} 跳",
+                            r.hops.len() - MAX_HOPS_IN_PATH
+                        ))
+                        .to_string(),
+                    ),
+            );
+        }
+    }
+    if path_broken {
+        // 断点画成危险色节点：链路到此处为止，不是「直达目标」。
+        row = row.child(arrow()).child(
+            div()
+                .flex_shrink_0()
+                .v_flex()
+                .gap_0p5()
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.colors.danger)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.danger)
+                        .child(if route_missing {
+                            tr("引用的档案不存在")
+                        } else {
+                            tr("档案无法生效")
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("链路在此中断")),
+                ),
+        );
+    }
+    row = row.child(arrow()).child(endpoint(
+        tr("目标数据库"),
+        if tls_on || state.ssl_enabled.get() {
+            Some(tr("TLS 已启用").to_string())
+        } else {
+            None
+        },
+        true,
+    ));
+
+    let mut path_body = div()
+        .v_flex()
+        .gap(rems(GAP_SM))
+        .w_full()
+        .child(
             div()
                 .text_xs()
-                .text_color(theme.colors.info)
-                .child(tr("已引用网络档案 · 连接时生效（改档案一处全量生效）")),
+                .text_color(if path_broken {
+                    theme.colors.warning
+                } else {
+                    theme.colors.muted_foreground
+                })
+                .child(summary),
+        )
+        .child(row);
+    if selected_name.is_some() {
+        path_body = path_body.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr("来自网络档案，此处只读；要改去编辑档案")),
         );
-    } else {
-        content = content.child(hint_line(
-            theme,
-            "未引用档案时直连；SSH 跳板 / 代理 / 多跳（chain）请在「管理」里建档案后在此引用。",
-        ));
     }
-    // 数据路径预览（TLS 徽标；SSL 细节在常规 → 连接安全）。
-    content = content.child(
+
+    // ---- ② 网络档案：引用器 + 摘要 ----
+    let digest_row = |label: &'static str, value: String| -> Div {
         div()
             .h_flex()
-            .items_center()
+            .items_start()
             .gap_2()
-            .flex_wrap()
             .child(
                 div()
-                    .text_xs()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .px_2()
-                    .py_1()
-                    .child(tr("本机客户端")),
-            )
-            .child(
-                div()
+                    .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
+                    .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
-                    .child("→"),
+                    .child(tr(label)),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w(rems(0.))
                     .text_xs()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .px_2()
-                    .py_1()
-                    .child(ref_label),
+                    .child(value),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child("→"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .px_2()
-                    .py_1()
-                    .child(tr("目标数据库"))
-                    .child(div().text_xs().text_color(theme.colors.info).child(" TLS")),
+    };
+    let mut archive_body = div()
+        .v_flex()
+        .gap(rems(GAP_SM))
+        .w_full()
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("引用档案")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(0.))
+                        .child(ref_picker_ui(
+                            &state.network_picker,
+                            "不引用（直连）",
+                            false,
+                            "管理网络档案",
+                            {
+                                let shared = shared_click.clone();
+                                move |window, app| {
+                                    shared.show_config_center(ManagerKind::Network, window, app);
+                                }
+                            },
+                            "打开配置中心：新建 / 编辑网络档案（SSH / 代理 / 多跳）",
+                            "搜索网络档案…",
+                            "还没有匹配的网络档案：在「管理网络档案」新建后回到这里引用",
+                        )),
+                ),
+        );
+    // 档案存在（无论配置能否解析）都给「编辑此档案」：解析失败正是要去改的时候。
+    let edit_archive_btn = || -> Option<Div> {
+        if !matches!(
+            (selected_name.as_ref(), route.as_ref()),
+            (Some(_), Some(_))
+        ) {
+            return None;
+        }
+        let shared = shared_click.clone();
+        let archive = selected_name.clone().unwrap_or_default();
+        Some(
+            div().h_flex().items_center().gap_2().child(
+                Button::new("net-edit-archive")
+                    .secondary()
+                    .with_size(Size::XSmall)
+                    .label(tr("编辑此档案"))
+                    // 深链：打开配置中心并直接展开这条档案的编辑表单
+                    // （宿主没接深链时退化为只切域，见 host trait 默认实现）。
+                    .tooltip(tr("在配置中心打开这条档案"))
+                    .on_click(move |_, window, app| {
+                        shared.show_config_center_at(ManagerKind::Network, &archive, window, app);
+                    }),
             ),
-    );
-    content
+        )
+    };
+    match (selected_name.as_ref(), route.as_ref()) {
+        (Some(_), Some(r)) => {
+            if let Some(e) = r.error.as_ref() {
+                archive_body = archive_body.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.danger)
+                        .child(
+                            tr_dyn(&format!(
+                                "档案配置无法解析，连接会失败：{}（请编辑档案修正）",
+                                e
+                            ))
+                            .to_string(),
+                        ),
+                );
+            } else {
+                let auth = r
+                    .hops
+                    .iter()
+                    .find(|h| !h.auth.is_empty())
+                    .map(|h| h.auth.clone())
+                    .unwrap_or_else(|| tr("—").to_string());
+                archive_body = archive_body
+                    .child(digest_row("类型", r.kind_label.to_string()))
+                    .child(digest_row("隧道出口", r.exit_text.clone()))
+                    .child(digest_row("认证来源", auth))
+                    .child(digest_row("更新时间", r.updated_at.clone()));
+            }
+        }
+        (Some(_), None) => {
+            archive_body = archive_body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.danger)
+                    .child(tr("引用的档案已不存在（目录里查不到）；请重新选择，或改直连")),
+            );
+        }
+        (None, _) => {
+            archive_body = archive_body.child(hint_line(
+                theme,
+                "未引用 = 直连；需要跳板 / 代理 / 多跳，请在「管理网络档案」新建后再回来引用。",
+            ));
+        }
+    }
+    if let Some(btn) = edit_archive_btn() {
+        archive_body = archive_body.child(btn);
+    }
+
+    // ---- ③ TLS 归属（一行只读，不做第二个编辑入口） ----
+    let (tls_text, tls_color) = if tls_on {
+        (
+            tr("TLS：由引用的网络档案启用；常规 › 连接安全 的设置在此让位"),
+            theme.colors.info,
+        )
+    } else if state.ssl_enabled.get() {
+        (
+            tr("TLS：本连接内联配置（来自 常规 › 连接安全）"),
+            theme.colors.info,
+        )
+    } else {
+        (
+            tr("TLS：未启用（可在 常规 › 连接安全 里配置）"),
+            theme.colors.muted_foreground,
+        )
+    };
+
+    div()
+        .v_flex()
+        .gap(rems(GAP_MD))
+        .child(make_section(
+            "net-path",
+            lucide("icons/shield.svg"),
+            theme.colors.primary,
+            tr("出口路径"),
+            path_body,
+        ))
+        .child(make_section(
+            "net-archive",
+            lucide("icons/folders.svg"),
+            theme.colors.muted_foreground,
+            tr("网络档案"),
+            archive_body,
+        ))
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_1()
+                .child(lucide("icons/lock.svg"))
+                .child(div().text_xs().text_color(tls_color).child(tls_text)),
+        )
 }
 
 /// 高级页所需输入。
@@ -2399,23 +2975,107 @@ fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Div {
         }
     };
 
+    // 安全策略覆盖行（清单来自 `environment_policies`，键存策略类型）。
+    //
+    // 两列收敛（用户 2026-11-30，方案 A）：左「开关 + 名称」，右「摘要 + 状态」——
+    // 旧版一行塞四段文字、默认态逐行写「默认」，扫读时找不到自己在改哪条。
+    let sec_rows = {
+        let keys_outer = overrides_click.clone();
+        let policies = env_policies.borrow().clone();
+        let keys = keys_outer.borrow().clone();
+        let mut rows = div().w_full().v_flex().gap_1();
+        for (p_type, label, summary) in policies.iter() {
+            let on = keys.iter().any(|k| k == p_type);
+            let p_type_click = p_type.clone();
+            let state_click = state_click.clone();
+            let entity = entity.clone();
+            // 默认态不再写字，只留一个灰点——状态靠颜色区分，读起来是「开关 + 右侧标记」。
+            let status = if on {
+                div()
+                    .px_1()
+                    .rounded_md()
+                    .bg(theme.colors.info.opacity(0.12))
+                    .text_xs()
+                    .text_color(theme.colors.info)
+                    .child(tr("已覆盖"))
+            } else {
+                div()
+                    .w(rems(0.375))
+                    .h(rems(0.375))
+                    .rounded_full()
+                    .bg(theme.colors.muted_foreground.opacity(0.45))
+            };
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        // 策略覆盖开关：组件 `Switch`（决策 #84），尺寸与其余开关一致。
+                        Switch::new(ElementId::Name(SharedString::from(format!(
+                            "policy-{p_type}"
+                        ))))
+                        .checked(on)
+                        .disabled(form_disabled)
+                        .on_click({
+                            let state_click = state_click.clone();
+                            let p_type_click = p_type_click.clone();
+                            let entity = entity.clone();
+                            move |want, _window, app| {
+                                state_click.set_policy_override(&p_type_click, *want);
+                                entity.update(app, |_, cx| cx.notify());
+                            }
+                        }),
+                    )
+                    .child(div().text_xs().child(label.clone()))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(summary.clone()),
+                    )
+                    .child(status),
+            );
+        }
+        if policies.is_empty() {
+            rows = rows.child(hint_line(
+                theme,
+                "无可覆盖策略：先在上方选择环境（策略清单来自 environment_policies）",
+            ));
+        }
+        rows
+    };
+
     let mut content = div().w_full().v_flex().gap(rems(GAP_MD));
-    // 驱动属性放在最前：它直接决定连接能不能通，不该埋在页尾让人翻滚动条。
-    content = content.child(
+
+    // 卡片① 驱动属性（页首）：按驱动声明注入的参数**直接决定连接能不能通**，
+    // 不该埋在页尾；标题与其它卡同一套卡片语言（不再裸加粗标题）。
+    content = content.child(make_section(
+        "driver-props",
+        lucide("icons/sliders-horizontal.svg"),
+        theme.colors.primary,
+        tr("驱动属性"),
         div()
-            .id("conn-sec-driver-props")
-            .test_support()
-            .text_sm()
-            .font_weight(FontWeight::BOLD)
-            .child(tr("驱动属性")),
-    );
-    content = content.child(driver_props_panel);
-    // 分组① 环境（引用 + 管理入口 + 策略生效摘要）
+            .w_full()
+            .v_flex()
+            .gap(rems(GAP_SM))
+            .child(hint_line(
+                theme,
+                "驱动声明里的键会原样注入连接串 / 驱动配置，拼错的键可能直接连不上",
+            ))
+            .child(driver_props_panel),
+    ));
+
+    // 卡片② 环境与策略（合并旧「环境」「安全策略」两卡）。
+    // 语义本是一体：策略清单属于环境，覆盖只是本连接相对环境的偏差——
+    // 拆两卡时还得靠一条提示句把关系串起来，读的人先要自己拼。
     content = content.child(make_section(
         "env",
         lucide("icons/sliders-horizontal.svg"),
         theme.colors.primary,
-        tr("环境"),
+        tr("环境与策略"),
         div()
             .w_full()
             .v_flex()
@@ -2442,104 +3102,19 @@ fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Div {
                             }),
                     ),
             ))
-            .child(hint_line(theme, &env_summary)),
-    ));
-    // 安全策略覆盖：清单来自 `environment_policies`（当前选中环境），覆盖键存策略类型。
-    let sec_rows = {
-        let keys_outer = overrides_click.clone();
-        let policies = env_policies.borrow().clone();
-        let keys = keys_outer.borrow().clone();
-        let mut rows = div().v_flex().gap_1();
-        for (p_type, label, summary) in policies.iter() {
-            let on = keys.iter().any(|k| k == p_type);
-            let p_type_click = p_type.clone();
-            let state_click = state_click.clone();
-            let entity = entity.clone();
-            rows = rows.child(
+            .child(hint_line(theme, &env_summary))
+            .child(
                 div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        // 策略覆盖开关：gpui-component `Switch`（决策 #84）。
-                        // 旧自绘版本尺寸与其他开关不一致，且未接 `form_disabled`。
-                        Switch::new(ElementId::Name(SharedString::from(format!(
-                            "policy-{p_type}"
-                        ))))
-                        // 默认尺寸（36×20）与原型 HTML 的开关一致
-                        .checked(on)
-                        .disabled(form_disabled)
-                        .on_click({
-                            let state_click = state_click.clone();
-                            let p_type_click = p_type_click.clone();
-                            let entity = entity.clone();
-                            move |want, _window, app| {
-                                state_click.set_policy_override(&p_type_click, *want);
-                                entity.update(app, |_, cx| cx.notify());
-                            }
-                        }),
-                    )
-                    .child(div().text_xs().child(label.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(format!("（{summary}）")),
-                    )
-                    .child(if on {
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.info)
-                            .child(tr("已覆盖"))
-                    } else {
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("默认"))
-                    }),
-            );
-        }
-        if policies.is_empty() {
-            rows = rows.child(
-                div()
+                    .pt(rems(GAP_SM))
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
-                    .child(tr(
-                        "无可覆盖策略：请先在上方选择环境（策略清单来自 environment_policies）",
-                    )),
-            );
-        }
-        rows
-    };
-    content = content.child(make_section(
-        "policy",
-        lucide("icons/shield.svg"),
-        theme.colors.info,
-        tr("安全策略（覆盖环境默认）"),
-        div().w_full().v_flex().gap(rems(GAP_SM)).child(sec_rows),
+                    .child(tr("本连接策略覆盖（只作用于这条连接，不写回环境）")),
+            )
+            .child(sec_rows),
     ));
-    // 分组③ 元数据 / 缓存路径：分析引擎为该连接落的缓存目录（留空 = 引擎默认）。
-    // 2026-11-27 起「能不能当源」不看这里，看驱动能力 + 项目意图清单里的登记。
-    {
-        let cache_body = div()
-            .w_full()
-            .v_flex()
-            .gap(rems(GAP_SM))
-            .child(hint_line(
-                theme,
-                "可留空：留空时由分析引擎按默认策略分配目录；仅影响缓存落盘位置，不影响连接本身",
-            ))
-            .child(form_row(theme, tr("路径"), Input::new(cache_path)));
-        content = content.child(make_section(
-            "cache",
-            lucide("icons/database.svg"),
-            theme.colors.muted_foreground,
-            tr("元数据 / 缓存"),
-            cache_body,
-        ));
-    }
-    // 分组④ 导航（P1，2026-10-25）：连接级导航偏好——「显示系统对象」，
-    // 默认关 = 现状（导航树隐藏系统 catalog / schema），对齐 DBeaver `showSystemObjects`。
+
+    // 卡片③ 元数据与偏好（合并旧「元数据 / 缓存」「导航」两卡）：都是次要偏好，
+    // 一次给两条行，底部一条合并提示，不再每卡各顶一句长说明。
     {
         let nav_toggle = Switch::new("nav-show-system")
             .checked(show_system_objects.get())
@@ -2552,33 +3127,71 @@ fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Div {
                     entity.update(app, |_, cx| cx.notify());
                 }
             });
-        let nav_body = div()
+        let cache_reset = {
+            let cache_path = cache_path.clone();
+            let entity = entity.clone();
+            Button::new("cache-reset")
+                .ghost()
+                .with_size(Size::XSmall)
+                .label(tr("恢复默认"))
+                .tooltip(tr("清空路径：交回分析引擎按默认策略分配"))
+                .on_click(move |_, window, app| {
+                    set_input_value(&cache_path, String::new(), window, app);
+                    entity.update(app, |_, cx| cx.notify());
+                })
+        };
+        let prefs_body = div()
             .w_full()
             .v_flex()
             .gap(rems(GAP_SM))
+            .child(form_row(
+                theme,
+                tr("缓存路径"),
+                div()
+                    .w_full()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(rems(0.))
+                            .child(Input::new(cache_path)),
+                    )
+                    .child(cache_reset),
+            ))
+            .child(form_row(theme, tr("显示系统对象"), nav_toggle))
             .child(hint_line(
                 theme,
-                "开启后：导航树显示系统 catalog / schema（如 information_schema、pg_catalog）；默认隐藏",
-            ))
-            .child(form_row(theme, tr("显示系统对象"), nav_toggle));
+                "缓存留空 = 引擎默认目录；显示系统对象默认关（导航树隐藏 information_schema / pg_catalog）",
+            ));
         content = content.child(make_section(
-            "nav",
+            "prefs",
             lucide("icons/database.svg"),
-            theme.colors.info,
-            tr("导航"),
-            nav_body,
+            theme.colors.muted_foreground,
+            tr("元数据与偏好"),
+            prefs_body,
         ));
     }
-    // 收敛（#110）：能力清单是**只读**展示，放页尾；驱动属性已在页首。
-    content = content.child(
-        div()
-            .id("conn-sec-capability")
-            .test_support()
-            .text_sm()
-            .font_weight(FontWeight::BOLD)
-            .child(tr("能力（只读）")),
-    );
-    content = content.child(capability_panel);
+
+    // 卡片④ 能力（只读，默认折叠）：驱动未声明能力时也给一句明确说明，
+    // 不是让读者对着一张空矩阵猜「是没能力还是没加载」。
+    let capability_body = div()
+        .w_full()
+        .v_flex()
+        .gap(rems(GAP_SM))
+        .child(hint_line(
+            theme,
+            "只读：来自驱动声明的 capabilities，不是可配置项",
+        ))
+        .child(capability_panel);
+    content = content.child(make_section(
+        "capability",
+        lucide("icons/info.svg"),
+        theme.colors.muted_foreground,
+        tr("能力（只读）"),
+        capability_body,
+    ));
     content
 }
 
@@ -2616,10 +3229,6 @@ struct GeneralTab<'a, H: 'static> {
     port_input: &'a Entity<InputState>,
     /// 数据库名（地址唯一来源之一）。
     db_input: &'a Entity<InputState>,
-    /// 标签输入。
-    tags_input: &'a Entity<InputState>,
-    /// 「新建分组」名称输入。
-    group_new_name: &'a Entity<InputState>,
     /// 驱动派生数据（表单字段标签 / 认证方法声明）。
     derived: &'a DriverDerived,
     /// 当前驱动（取 `driver_kind`）。
@@ -2638,16 +3247,8 @@ struct GeneralTab<'a, H: 'static> {
     entity: &'a Entity<H>,
     /// 宿主（管理器页要重绘）。
     shared: &'a Rc<dyn ConnectionDialogHost>,
-    /// 结果行（导入 URI / 建分组的反馈）。
-    result: &'a Rc<RefCell<Option<ResultLine>>>,
     /// 「保存凭据」开关。
     save_credentials: &'a Rc<Cell<bool>>,
-    /// 项目分组勾选态（`(id, 名称, 是否勾选)`）。
-    group_checks: &'a Rc<RefCell<Vec<(String, String, bool)>>>,
-    /// 「新建分组」输入行是否展开（纯 UI 态）。
-    group_new_open: &'a Rc<Cell<bool>>,
-    /// 是否已打开项目（分组是项目级能力，未打开时只给一句说明）。
-    has_project: bool,
     /// 取色。
     theme: &'a Theme,
     /// 共用的分组大纲构造器。
@@ -2677,8 +3278,6 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
         host_input,
         port_input,
         db_input,
-        tags_input,
-        group_new_name,
         derived,
         current_driver,
         type_badge,
@@ -2688,20 +3287,13 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
         state,
         entity,
         shared,
-        result,
         save_credentials,
-        group_checks,
-        group_new_open,
-        has_project,
         theme,
         make_section,
     } = p;
     let state = Rc::clone(state);
     let shared = Rc::clone(shared);
-    let result = Rc::clone(result);
     let save_credentials = Rc::clone(save_credentials);
-    let group_checks = Rc::clone(group_checks);
-    let group_new_open = Rc::clone(group_new_open);
     let entity = entity.clone();
 
     let auth_ref_selected = auth_ref.read(cx).selected_value().cloned();
@@ -2810,100 +3402,185 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
             ))
     } else {
         let mut body = div().w_full().v_flex().gap(rems(GAP_SM));
-        for (key, fallback, input) in [
-            ("host", "主机", host_input.clone()),
-            ("port", "端口", port_input.clone()),
-            ("database", "数据库", db_input.clone()),
-        ] {
-            let spec = field_spec(form_fields, key);
-            if !form_fields.is_empty() && spec.is_none() {
-                continue;
+        let mode_now = state.conn_mode.get();
+        let uri_editable = mode_now == ConnMode::Uri;
+
+        // 行 1：连接方式（主机 / URI）。分段控件 =「主机 / URI」两个互斥编辑位；
+        // 切到 URI 时把当前派生串记为「已解析」，不编辑就不会被反解析覆盖字段。
+        let mode_row = {
+            let mode_now = mode_now;
+            let state_mode = Rc::clone(&state);
+            let entity_mode = entity.clone();
+            let url_mode = url.clone();
+            let mode_seg = TabBar::new("conn-mode")
+                .segmented()
+                .with_size(Size::Small)
+                .flex_shrink_0()
+                .selected_index(mode_now.index())
+                .children(ConnMode::LABELS.iter().map(|l| Tab::new().label(tr(*l))))
+                .on_click(move |ix, _window, app| {
+                    let mode = ConnMode::from_index(*ix);
+                    *state_mode.uri_parsed_for.borrow_mut() = if mode == ConnMode::Uri {
+                        url_mode.read(app).value().to_string()
+                    } else {
+                        String::new()
+                    };
+                    state_mode.conn_mode.set(mode);
+                    entity_mode.update(app, |_, cx| cx.notify());
+                });
+            form_row(theme, tr("连接方式"), mode_seg)
+        };
+
+        // 行 2：URI。主机模式只读（由字段派生）；URI 模式可编辑（输入即反解析回字段）。
+        let uri_row = form_row(
+            theme,
+            tr("URI"),
+            div()
+                .flex_1()
+                .min_w(rems(0.))
+                .child(Input::new(url).disabled(form_disabled || !uri_editable)),
+        );
+
+        // 行 3：主机 + 端口（一行两个输入框；URI 模式下由 URI 反解析、整行置灰）。
+        let host_label = field_spec(form_fields, "host")
+            .map(|f| f.label.clone())
+            .unwrap_or_else(|| tr("主机").to_string());
+        let host_port_row = div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(host_label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(rems(0.))
+                    .child(Input::new(&host_input).disabled(form_disabled || uri_editable)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("端口")),
+            )
+            .child(
+                div()
+                    .w(rems(6.))
+                    .flex_shrink_0()
+                    .child(Input::new(&port_input).disabled(form_disabled || uri_editable)),
+            );
+
+        // 行 4：数据库 + 驱动附加项（PG「显示所有数据库」/ Oracle「服务名·SID」）。
+        // 附加项按驱动 `type_id` 出（`helpers::driver_extra`），值落连接 `options` JSON。
+        let db_label = field_spec(form_fields, "database")
+            .map(|f| f.label.clone())
+            .unwrap_or_else(|| tr("数据库").to_string());
+        let extras: AnyElement = match current_driver.and_then(|d| driver_extra(&d.type_id)) {
+            Some(DriverExtra::ShowAllDatabases) => {
+                let cell = Rc::clone(&state.show_all_databases);
+                let entity_opt = entity.clone();
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        Switch::new("opt-show-all-db")
+                            .checked(cell.get())
+                            .disabled(form_disabled)
+                            .on_click(move |want, _window, app| {
+                                cell.set(*want);
+                                entity_opt.update(app, |_, cx| cx.notify());
+                            }),
+                    )
+                    .child(
+                        Label::new(tr("显示所有数据库"))
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground),
+                    )
+                    .into_any_element()
             }
-            let label = spec
-                .map(|f| f.label.clone())
-                .unwrap_or_else(|| fallback.to_string());
-            body = body.child(form_row(
-                theme,
-                &label,
-                Input::new(&input).disabled(form_disabled),
-            ));
-        }
+            Some(DriverExtra::OracleNaming) => {
+                let cell = Rc::clone(&state.oracle_naming);
+                let entity_opt = entity.clone();
+                let selected = match cell.get() {
+                    OracleNaming::Service => 0,
+                    OracleNaming::Sid => 1,
+                };
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        Label::new(tr("连接方式"))
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground),
+                    )
+                    .child(
+                        TabBar::new("oracle-naming")
+                            .segmented()
+                            .with_size(Size::Small)
+                            .selected_index(selected)
+                            .children(
+                                OracleNaming::LABELS.iter().map(|l| Tab::new().label(tr(*l))),
+                            )
+                            .on_click(move |ix, _window, app| {
+                                cell.set(if *ix == 1 {
+                                    OracleNaming::Sid
+                                } else {
+                                    OracleNaming::Service
+                                });
+                                entity_opt.update(app, |_, cx| cx.notify());
+                            }),
+                    )
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        };
+        let db_row = div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(db_label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(rems(0.))
+                    .child(Input::new(&db_input).disabled(form_disabled || uri_editable)),
+            )
+            .child(extras);
+
+        body = body
+            .child(mode_row)
+            .child(uri_row)
+            .child(host_port_row)
+            .child(db_row);
         if form_fields.is_empty() && !form_disabled {
             body = body.child(hint_line(theme, "驱动未声明连接字段：按内置字段展示"));
         }
-        body = body.child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new("import-uri")
-                        .ghost()
-                        .label(tr("从剪贴板导入 URI"))
-                        .disabled(form_disabled)
-                        .tooltip(tr("把剪贴板里的整条连接串解析成主机 / 端口 / 数据库"))
-                        .on_click({
-                            let entity = entity.clone();
-                            let host_input = host_input.clone();
-                            let port_input = port_input.clone();
-                            let db_input = db_input.clone();
-                            let result = result.clone();
-                            let driver_id_now =
-                                current_driver.map(|d| d.id.clone()).unwrap_or_default();
-                            move |_, window, app| {
-                                let text = app
-                                    .read_from_clipboard()
-                                    .and_then(|item| item.text().map(|s| s.to_string()))
-                                    .unwrap_or_default();
-                                let text = text.trim().to_string();
-                                if text.is_empty() {
-                                    set_result(
-                                        &result,
-                                        ResultLevel::Warning,
-                                        tr("剪贴板里没有文本可导入"),
-                                    );
-                                    let _ = entity.update(app, |_, cx| cx.notify());
-                                    return;
-                                }
-                                let (h, p, d) = crate::services::data_source_service::parse_url_host_port_db(
-                                    &driver_id_now,
-                                    &text,
-                                );
-                                if h.is_none() && d.is_none() {
-                                    set_result(
-                                        &result,
-                                        ResultLevel::Error,
-                                        "未能从剪贴板文本解析出地址（需要完整连接串，如 mysql://user@host:3306/db）",
-                                    );
-                                    let _ = entity.update(app, |_, cx| cx.notify());
-                                    return;
-                                }
-                                set_input_value(&host_input, h.unwrap_or_default(), window, app);
-                                set_input_value(
-                                    &port_input,
-                                    p.map(|v| v.to_string()).unwrap_or_default(),
-                                    window,
-                                    app,
-                                );
-                                set_input_value(&db_input, d.unwrap_or_default(), window, app);
-                                set_result_ok(&result, true, tr("已从剪贴板导入地址（URI 将随之重建）"));
-                                let _ = entity.update(app, |_, cx| cx.notify());
-                            }
-                        }),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("字段是地址的唯一来源；上方 URI 由字段自动生成（只读）")),
-                ),
-        );
         body
     };
 
-    // 卡片 2：数据库认证（引用已保存配置 + 管理入口）。
-    // 认证方法下拉：选项来自当前驱动的 supported_auth_types；
-    // 引用认证配置时以配置声明的类型为准（只读展示）。
+    // 卡片 2：数据库认证（用户 2026-11-30 口径 → 三行结构）。
+    // 行 1：认证方式 +「管理」+ 引用显示框；行 2：用户；行 3：密码。
+    // 下方行随认证方式而变：引用档案时只留说明；非密码类方法不出用户/密码。
     let auth_method_now = auth_method
         .read(cx)
         .selected_value()
@@ -2911,14 +3588,17 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
         .unwrap_or_default()
         .to_string();
     let driver_has_auth_types = !derived.auth_types.is_empty();
-    let auth_method_row = {
+    // 「用用户名 / 密码」判定：空 = 未选（驱动默认第一个方法，历史口径按密码认证处理）。
+    let auth_uses_credentials = auth_method_now.trim().is_empty()
+        || auth_method_now.to_ascii_lowercase().contains("password");
+    let auth_row1 = {
         let mut row = div().h_flex().items_center().gap_2().child(
             div()
                 .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
                 .flex_shrink_0()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("认证方法")),
+                .child(tr("认证方式")),
         );
         let cell = if is_auth_ref {
             // 引用档案：方法由档案声明，不可在此改。
@@ -2936,39 +3616,56 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
                 .placeholder(tr("选择认证方法…"))
                 .into_any_element()
         };
-        row = row.child(div().flex_1().min_w(rems(0.)).child(cell));
+        row = row
+            // 认证方式：固定宽度（用户 2026-11-30）——不随窗口 / 标签长短伸缩，右侧留给管理与引用框。
+            .child(
+                div()
+                    .w(rems(12.))
+                    .flex_shrink_0()
+                    .child(cell),
+            )
+            // 管理入口挨着认证方式：打开凭据中心（新建 / 编辑认证档案）。
+            .child(
+                Button::new("mgr-auth")
+                    .secondary()
+                    .with_size(Size::XSmall)
+                    .label(tr("管理"))
+                    .tooltip(tr("管理认证档案（凭据中心）"))
+                    .on_click({
+                        let shared = shared.clone();
+                        move |_, window, app| {
+                            shared.show_config_center(ManagerKind::Auth, window, app);
+                        }
+                    }),
+            )
+            // 引用显示框：值 = 当前引用的认证档案名；没引用时占位说明「走下方凭据」。
+            // 载体是通用「凭据引用器」（可检索 + 行内带类型 / 更新日 + 底部管理入口）。
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(rems(0.))
+                    .child(ref_picker_ui(
+                        &state.auth_picker,
+                        "未引用（用下方凭据）",
+                        form_disabled,
+                        "管理凭证中心",
+                        {
+                            let shared = shared.clone();
+                            move |window, app| {
+                                shared.show_config_center(ManagerKind::Auth, window, app);
+                            }
+                        },
+                        "打开凭证中心：新建 / 编辑认证档案",
+                        "搜索认证档案…",
+                        "还没有匹配的认证档案：在「管理凭证中心」新建后回到这里引用",
+                    )),
+            );
         row
     };
     let auth_body = div()
         .v_flex()
-        .gap_1()
-        .child(auth_method_row)
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("引用配置")),
-                )
-                .child(
-                    div().flex_1().min_w(rems(0.)).child(
-                        Select::new(auth_ref)
-                            .placeholder(tr("引用已保存配置…"))
-                            .disabled(form_disabled),
-                    ),
-                )
-                .child(Button::new("mgr-auth").ghost().label(tr("管理")).on_click({
-                    let shared = shared.clone();
-                    move |_, window, app| {
-                        shared.show_config_center(ManagerKind::Auth, window, app);
-                    }
-                })),        )
+        .gap(rems(GAP_SM))
+        .child(auth_row1)
         .child(if is_auth_ref {
             reuse_note(
                 theme,
@@ -2981,7 +3678,7 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
                     }
                 ),
             )
-        } else {
+        } else if auth_uses_credentials {
             div()
                 .w_full()
                 .v_flex()
@@ -3002,15 +3699,24 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
                     // 掩码只影响显示，`value()` 仍是真实文本（保存/测试拿到的是明文）。
                     Input::new(pass).mask_toggle().disabled(form_disabled),
                 ))
+        } else {
+            let note = format!(
+                "当前认证方式「{auth_method_now}」不使用用户名 / 密码（驱动声明：{}）",
+                derived.auth_types.join(" / ")
+            );
+            hint_line(theme, &note)
         })
-        // 「保存凭据」开关（P0-4，2026-10-24，对齐 DBeaver `setSavePassword(true)`）：
-        // 关 = 密码不落库（仅本次会话可用）；引用档案时密文在档案里，开关置灰。
+        // 「保存到凭证中心」开关（P0-4，2026-10-24，对齐 DBeaver `setSavePassword(true)`）：
+        // 关 = 密码不写入凭证中心（仅本次会话可用）；引用档案时密文在档案里，开关置灰。
         .child(form_row(
             theme,
-            tr("保存凭据"),
+            tr("保存到凭证中心"),
             Switch::new("save-credentials")
                 .checked(save_credentials.get())
-                .disabled(form_disabled || is_auth_ref)
+                .disabled(form_disabled || is_auth_ref || !auth_uses_credentials)
+                .tooltip(tr(
+                    "开：密码写入凭证中心（下次自动带出）；关：只在本次会话里用",
+                ))
                 .on_click({
                     let save_credentials = save_credentials.clone();
                     let entity = entity.clone();
@@ -3022,6 +3728,7 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
         ));
 
     // 卡片 3：连接安全（SSL/TLS）——**按驱动声明显示**（supported_auth_types 含 ssl）。
+    // 卡片总开关在标题行右侧（用户 2026-11-30）：默认关 → 卡片收起 + 字段禁用 + 不落 ssl 覆盖。
     let driver_declares_ssl = derived.auth_types.iter().any(|m| m == "ssl");
     let ssl_selected = ssl_mode
         .read(cx)
@@ -3029,6 +3736,8 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
         .cloned()
         .unwrap_or_default()
         .to_string();
+    let ssl_on = state.ssl_enabled.get();
+    let ssl_disabled = form_disabled || !ssl_on;
     let ssl_body = div()
         .w_full()
         .v_flex()
@@ -3038,7 +3747,7 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
             tr("模式"),
             Select::new(ssl_mode)
                 .placeholder(tr("选择 SSL 模式…"))
-                .disabled(form_disabled),
+                .disabled(ssl_disabled),
         ))
         .child(if ssl_selected == "disable" {
             div()
@@ -3055,135 +3764,34 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
                 .child(form_row(
                     theme,
                     tr("CA 证书"),
-                    Input::new(ssl_ca).disabled(form_disabled),
+                    Input::new(ssl_ca).disabled(ssl_disabled),
                 ))
                 .child(form_row(
                     theme,
                     tr("客户端证书"),
-                    Input::new(ssl_cert).disabled(form_disabled),
+                    Input::new(ssl_cert).disabled(ssl_disabled),
                 ))
                 .child(form_row(
                     theme,
                     tr("私钥"),
-                    Input::new(ssl_key).disabled(form_disabled),
+                    Input::new(ssl_key).disabled(ssl_disabled),
                 ))
         });
-
-    // 卡片 4：组织（标签 + 项目分组勾选；分组为项目级能力）。
-    let mut org_body = div()
-        .w_full()
-        .v_flex()
-        .gap(rems(GAP_SM))
-        .child(form_row(
-            theme,
-            tr("标签"),
-            Input::new(tags_input).disabled(form_disabled),
-        ))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.colors.muted_foreground)
-                .child(tr("多个标签用逗号分隔（导航检索用）")),
-        );
-    {
-        let checks = group_checks.borrow().clone();
-        if !has_project {
-            org_body = org_body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("分组：打开项目后可用（分组为项目级）")),
-            );
-        } else if checks.is_empty() {
-            org_body = org_body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("分组：本项目暂无分组")),
-            );
-        } else {
-            let mut list = div().v_flex().gap_0p5();
-            for (gid, gname, checked) in checks.iter() {
-                list = list.child(
-                    Checkbox::new(SharedString::from(format!("grp-{gid}")))
-                        .label(gname.clone())
-                        .checked(*checked)
-                        .disabled(form_disabled)
-                        .on_click({
-                            let state = state.clone();
-                            let entity = entity.clone();
-                            let gid = gid.clone();
-                            move |now, _, app| {
-                                if let Some((_, _, c)) = state
-                                    .group_checks
-                                    .borrow_mut()
-                                    .iter_mut()
-                                    .find(|(id, _, _)| *id == gid)
-                                {
-                                    *c = *now;
-                                }
-                                entity.update(app, |_, cx| cx.notify());
-                            }
-                        }),
-                );
-            }
-            org_body = org_body.child(
-                div()
-                    .v_flex()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(tr("分组")),
-                    )
-                    .child(list),
-            );
-        }
-    }
-
-    // 「＋ 新建分组」输入行（#7）：分组为项目级能力，未打开项目不提供入口。
-    // 点击展开输入行（纯 UI 态 `group_new_open`），名称非空才创建（`submit_group_new`，
-    // 与服务层 `create_group` 闭环——建完导航栏立即可见）。
-    if has_project {
-        let mut group_new = div().v_flex().gap_0p5().child(
-            Button::new(SharedString::from("conn-group-new-toggle"))
-                .ghost()
-                .icon(IconName::Plus)
-                .label(tr("新建分组"))
-                .with_size(Size::XSmall)
-                .on_click({
-                    let state = state.clone();
-                    let entity = entity.clone();
-                    move |_, _, app| {
-                        state.group_new_open.set(!state.group_new_open.get());
-                        entity.update(app, |_, cx| cx.notify());
-                    }
+    // 标题行右侧的滑动开关（开关与折叠触发器是兄弟，不嵌套可点元素）。
+    let ssl_switch = {
+        let cell = Rc::clone(&state.ssl_enabled);
+        let entity_switch = entity.clone();
+        div().pr(rems(GAP_SM)).child(
+            Switch::new("ssl-enabled")
+                .checked(ssl_on)
+                .disabled(form_disabled)
+                .on_click(move |want, _window, app| {
+                    cell.set(*want);
+                    entity_switch.update(app, |_, cx| cx.notify());
                 }),
-        );
-        if group_new_open.get() {
-            group_new = group_new.child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(Input::new(group_new_name).disabled(form_disabled))
-                    .child(
-                        Button::new(SharedString::from("conn-group-new-submit"))
-                            .label(tr("创建"))
-                            .with_size(Size::Small)
-                            .disabled(form_disabled)
-                            .on_click({
-                                let state = state.clone();
-                                move |_, window, app| {
-                                    state.submit_group_new(window, app);
-                                }
-                            }),
-                    ),
-            );
-        }
-        org_body = org_body.child(group_new);
-    }
+        )
+    };
+
 
     // 首次使用引导（#29）：仅在“未选类型 + 名称/地址都还空”时出现，选完类型即自动消失
     // （不占老手版面）；文案只陈述可执行动作与快捷键，不引外链。
@@ -3246,22 +3854,31 @@ fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div {
             auth_body,
         ));
         if driver_declares_ssl || form_disabled {
-            outline = outline.child(make_section(
+            // 安全连接分组：标题行右侧带总开关（默认关 = 收起、字段禁用、不落 ssl 覆盖）。
+            // 点标题行也等于切换开关——卡片只有一个「开 / 关」语义，不叠第二套折叠记忆。
+            let ssl_collapsed = !ssl_on;
+            let ssl_toggle = {
+                let cell = Rc::clone(&state.ssl_enabled);
+                let entity_toggle = entity.clone();
+                move |_window: &mut Window, app: &mut App| {
+                    cell.set(!cell.get());
+                    entity_toggle.update(app, |_, cx| cx.notify());
+                }
+            };
+            outline = outline.child(outline_section_with_trailing(
+                theme,
                 "ssl",
                 lucide("icons/shield-check.svg"),
                 theme.colors.info,
                 tr("连接安全（SSL/TLS）"),
+                ssl_collapsed,
+                ssl_toggle,
+                Some(ssl_switch.into_any_element()),
                 ssl_body,
             ));
         }
     }
-    outline.child(make_section(
-        "org",
-        lucide("icons/tag.svg"),
-        theme.colors.success,
-        tr("组织（标签 / 分组）"),
-        org_body,
-    ))
+    outline
 }
 
 struct Header<'a, H: 'static> {
@@ -3275,18 +3892,24 @@ struct Header<'a, H: 'static> {
     scope: &'a Entity<SelectState<SearchableVec<SharedString>>>,
     /// 作用域当前值（已过 `scope_label_or_default`，显示与落库共用）。
     scope_value: &'a str,
-    /// 备注。
+    /// 备注（名称输入框右侧的「备注」弹层；有内容时悬停名称可见）。
     remark: &'a Entity<InputState>,
-    /// 地址（文件型 = 库文件路径；网络型 = 派生展示的 URI）。
-    url: &'a Entity<InputState>,
     /// 项目下拉（项目名 + 路径；末项「＋ 新增项目」）。
     project_sel: &'a Entity<SelectState<SearchableVec<ProjectItem>>>,
+    /// 分组勾选态（`(id, name, checked)`；Header 只做单选，保存仍按勾选态）。
+    group_checks: &'a Rc<RefCell<Vec<(String, String, bool)>>>,
+    /// 分组下拉（单分组；与导航栏同一份项目分组）。
+    group_sel: &'a Entity<SelectState<SearchableVec<SharedString>>>,
+    /// 已选标签（调用方从 `tags_input` 解析后传入；芯片按它渲染）。
+    tags: Vec<String>,
+    /// 标签加号弹层里的「新标签」输入。
+    tag_entry: &'a Entity<InputState>,
+    /// 标签加号弹层里的「已有标签」候选（与导航检索同一批 `connection_tags`）。
+    tag_suggestions: &'a Rc<RefCell<Vec<String>>>,
     /// 驱动目录快照（判该类型有没有可用驱动）。
     drivers: &'a [Driver],
     /// 当前类型 id（按它查驱动）。
     selected_type_id: &'a str,
-    /// 文件型：地址在「常规 → 连接设置」编辑，Header 只显示路径。
-    is_file_db: bool,
     /// 作用域是否含项目（「仅全局」时项目栏禁用占位）。
     includes_project: bool,
     /// 作用域为「仅项目」但项目根为空（保存会被拦，标签先染 danger）。
@@ -3297,24 +3920,25 @@ struct Header<'a, H: 'static> {
     blocked_hint: &'a Rc<Cell<bool>>,
     /// 名称缺口的标签染色。
     missing_name: bool,
-    /// 地址缺口的标签染色。
-    missing_url: bool,
     /// 驱动缺口的标签染色。
     missing_driver: bool,
-    /// 要 notify 的实体（作用域分段点击后刷新）。
+    /// 要 notify 的实体（作用域分段 / 分组选择后刷新）。
     entity: &'a Entity<H>,
+    /// 对话框状态（作用域切到「全局」时清空项目下拉选中值，切回「项目」时拨回）。
+    state: &'a Rc<ConnectionDialogState<H>>,
     /// 取色。
     theme: &'a Theme,
 }
 
-/// Header：三行固定布局，不随任何 Tab 切换而变化。
+/// Header：**两行固定布局**，不随任何 Tab 切换而变化（用户 2026-11-30 口径）。
 ///
-/// ① 类型徽标 · 名称 · 作用域分段（+ `?` 语义提示）；② 备注 · 项目下拉；
-/// ③ 驱动下拉 · 地址（网络型为**只读派生** URI，文件型为路径文本）。
+/// ① 名称（含右缀「备注」弹层）· 类型徽标 · 作用域分段（+ `?` 语义提示）；
+/// ② 驱动类型 · 项目 · 分组（单个下拉，与导航栏同一份分组）· 标签。
 ///
-/// 这里只负责版面与控件形态：地址解析 / 写回分别由 `state` 的字段同步与
-/// 「常规 → 连接设置」的导入按钮负责；作用域点击只写 `scope` 的选择值。
-fn header_ui<H: 'static>(p: Header<'_, H>, cx: &App) -> Div {
+/// 地址从 Header 下沉到「常规 → 连接设置」（那里本来就是唯一编辑位）；备注不再占行，
+/// 收进名称输入框右缀，有内容时把鼠标放在名称上会浮出备注卡片。
+/// 这里只负责版面与控件形态：作用域点击只写 `scope` 的选择值，分组点击只写勾选态。
+fn header_ui<H: 'static>(p: Header<'_, H>) -> Div {
     let Header {
         type_badge,
         name,
@@ -3322,67 +3946,56 @@ fn header_ui<H: 'static>(p: Header<'_, H>, cx: &App) -> Div {
         scope,
         scope_value,
         remark,
-        url,
         project_sel,
+        group_checks,
+        group_sel,
+        tags,
+        tag_entry,
+        tag_suggestions,
         drivers,
         selected_type_id,
-        is_file_db,
         includes_project,
         needs_project,
         has_project,
         blocked_hint,
         missing_name,
-        missing_url,
         missing_driver,
         entity,
+        state,
         theme,
     } = p;
     let entity = entity.clone();
     let scope = scope.clone();
 
-    // 项目栏：固定位置（备注行右侧）与定宽 `PROJECT_W`；「仅全局」不参与落库 → 禁用占位，
-    // 保证三态切换时布局不跳动。缺项目被拦过一次后，标签与其它缺口一样染 danger 色。
-    let project_ui = {
-        let mut wrap = div()
-            .h_flex()
+    // 项目：第二行的一个控件位（图标由调用行给出）。作用域 =「全局」时不参与落库 →
+    // 同一个位置显示「全局」（禁用态），既说明这一项此刻不是项目，也不让布局跳动。
+    let project_control = if includes_project {
+        Select::new(project_sel)
+            .placeholder(tr("选择项目…"))
+            .into_any_element()
+    } else {
+        Select::new(project_sel)
+            .placeholder(tr("全局"))
+            .disabled(true)
+            .into_any_element()
+    };
+
+    // 分组：单分组下拉（与驱动 / 项目同一个控件族：一个输入框 + 尾部箭头，不是分体按钮）。
+    // 选项 = 项目分组 + 末尾「未分组」；未打开项目（或作用域为全局）时置灰——分组是项目级能力。
+    let group_picker = {
+        // 分组是连接元数据（挂到项目分组树上）：作用域为「全局」时同样可选手头项目的分组
+        // （用户 2026-11-30：全局也能归到某个分组）。只要有项目根与分组目录就可用。
+        let enabled = has_project && !group_checks.borrow().is_empty();
+        div()
+            .w(rems(GROUP_W))
             .flex_shrink_0()
-            .items_center()
-            .gap(rems(GAP_MD))
-            .w(rems(PROJECT_W))
             .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(
-                        if blocked_hint.get() && needs_project && !has_project {
-                            theme.colors.danger
-                        } else {
-                            theme.colors.muted_foreground
-                        },
-                    )
-                    .child(tr("项目")),
-            );
-        if includes_project {
-            wrap = wrap.child(
-                div()
-                    .flex_1()
-                    .min_w(rems(0.))
-                    .child(Select::new(project_sel).placeholder(tr("选择项目…"))),
-            );
-        } else {
-            // 仅全局：项目不参与落库，仍以禁用下拉占位（保持控件形态与行高一致）。
-            wrap = wrap.child(
-                div()
-                    .flex_1()
-                    .min_w(rems(0.))
-                    .child(
-                        Select::new(project_sel)
-                            .placeholder(tr("仅全局不需要"))
-                            .disabled(true),
-                    ),
-            );
-        }
-        wrap
+                // `Select` 不支持 tooltip（分体按钮才带）：语义放在占位文案上——
+                // 全局连接置灰后显示「未分组」，项目和组名由值本身表达。
+                Select::new(group_sel)
+                    .placeholder(tr("未分组"))
+                    .disabled(!enabled),
+            )
     };
 
     // 作用域：三态分段（`TabBar::segmented`，决策 #84）——短标签只用于显示（可 i18n），
@@ -3408,9 +4021,21 @@ fn header_ui<H: 'static>(p: Header<'_, H>, cx: &App) -> Div {
             .on_click({
                 let scope = scope.clone();
                 let entity = entity.clone();
+                let state = Rc::clone(state);
+                let project_path = state.project_path.clone();
                 move |ix, window, app| {
                     if let Some((_, full)) = scope_seg_labels().get(*ix) {
                         set_select_value(&scope, full, window, app);
+                        // 全局：项目不参与落库 → 清掉项目下拉的选中值，控件显示「全局」；
+                        // 项目：把项目根重新拨回下拉（切回来不该看到空框）。
+                        if scope_from_label(full).includes_project() {
+                            let path = project_path.read(app).value().to_string();
+                            state.sync_project_selection(&path, window, app);
+                        } else {
+                            state
+                                .project_sel
+                                .update(app, |s, cx| s.set_selected_index(None, window, cx));
+                        }
                         entity.update(app, |_, cx| cx.notify());
                     }
                 }
@@ -3471,83 +4096,272 @@ fn header_ui<H: 'static>(p: Header<'_, H>, cx: &App) -> Div {
             .child(select)
     };
 
-    // 地址列：文件型只显示路径（编辑在「常规 → 连接设置」，避免两个地址输入框）；
-    // 网络型 URI 是**派生展示**，恒 `disabled`——粘贴导入走「常规 → 连接设置」的按钮。
-    let address_ui = if is_file_db {
-        let path_now = url.read(cx).value().to_string();
-        let text = if path_now.trim().is_empty() {
-            tr("在「常规 → 连接设置」选择或新建数据库文件").to_string()
-        } else {
-            path_now
+    // 名称控件：右缀是「备注」弹层（点开写，不占 Header 行）；有备注时悬停名称浮出只读卡片。
+    let name_input_ui = {
+        let remark_edit = remark.clone();
+        let remark_hint = remark.clone();
+        let trigger_style = {
+            let mut probe = div().flex_1().min_w(rems(0.));
+            probe.style().clone()
         };
+        HoverCard::new("name-remark-hint")
+            .appearance(false)
+            .open_delay(std::time::Duration::from_millis(350))
+            .trigger_style(trigger_style)
+            .trigger(
+                Input::new(name).suffix(
+                    Popover::new("name-remark-pop")
+                        .trigger(
+                            Button::new("name-remark")
+                                // 次级按钮（带底 + 描边）：ghost 裸文字贴着输入框太突兀、没边界。
+                                .secondary()
+                                .label(tr("备注"))
+                                .with_size(Size::XSmall)
+                                .tooltip(tr("备注（可选）：填写后把鼠标放在名称上可见")),
+                        )
+                        .content(move |_, _, cx| {
+                            div()
+                                .w(rems(18.))
+                                .v_flex()
+                                .gap(rems(GAP_SM))
+                                .child(Label::new(tr("备注")).text_xs().text_color(
+                                    cx.theme().colors.muted_foreground,
+                                ))
+                                .child(Input::new(&remark_edit))
+                        }),
+                ),
+            )
+            .content(move |_, _, cx| {
+                let text = remark_hint.read(cx).value().to_string();
+                let trimmed = text.trim().to_string();
+                if trimmed.is_empty() {
+                    return div().into_any_element();
+                }
+                let theme = cx.theme();
+                div()
+                    .max_w(rems(26.))
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.popover)
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .child(trimmed)
+                    .into_any_element()
+            })
+    };
+
+    // 第二行的字段标识：**驱动用文字标签**（与上一行「名称」同一 `LABEL_W` 标签列，左边缘对齐），
+    // 其余三项（项目 / 分组 / 标签）仍用 16px 定宽图标——同样的宽度下，项目名与标签能多拿 60+px。
+    let field_icon = |path: &'static str, color: Hsla| {
         div()
+            .w(rems(1.))
+            .flex_shrink_0()
+            .h_flex()
+            .items_center()
+            .justify_center()
+            .child(lucide(path).size(rems(1.)).text_color(color))
+    };
+    let icon_color = theme.colors.muted_foreground;
+    let project_icon_color = if blocked_hint.get() && needs_project && !has_project {
+        theme.colors.danger
+    } else {
+        icon_color
+    };
+
+    // 标签芯片编辑器（用户 2026-11-30 口径）：**不再露输入框**——
+    // 只显示已选标签（每个带 × 可删）+ 一个「＋」按钮；点 ＋ 弹层里可输入新标签、也可点选已有标签。
+    let tags_ui = {
+        let mut row = div()
             .flex_1()
             .min_w(rems(0.))
-            .overflow_hidden()
-            .text_xs()
-            .text_ellipsis()
-            .text_color(theme.colors.muted_foreground)
-            .child(text)
-            .into_any_element()
-    } else {
-        Input::new(url)
-            .disabled(true)
-            .flex_1()
-            .into_any_element()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .overflow_hidden();
+
+        for (ix, tag) in tags.iter().enumerate() {
+            let name = tag.clone();
+            let name_for_del = name.clone();
+            let state_for_del = Rc::clone(state);
+            let entity_for_del = entity.clone();
+            row = row.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .max_w(rems(10.))
+                    .h(rems(1.75))
+                    .pl_2()
+                    .pr_1()
+                    .rounded(rems(GAP_SM))
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.popover)
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(name),
+                    )
+                    .child(
+                        Button::new(format!("tag-del-{ix}"))
+                            .ghost()
+                            .icon(lucide("icons/x.svg").size(rems(0.75)))
+                            .with_size(Size::XSmall)
+                            .tooltip(tr("移除标签"))
+                            .on_click(move |_, window, app| {
+                                state_for_del.remove_tag(&name_for_del, window, app);
+                                entity_for_del.update(app, |_, cx| cx.notify());
+                            }),
+                    ),
+            );
+        }
+
+        // 「＋」：弹层 = 新标签输入（回车添加）+ 已有标签列表（点一下即选中）。
+        let entry = tag_entry.clone();
+        let suggestions = Rc::clone(tag_suggestions);
+        let chosen = tags.clone();
+        let state_for_add = Rc::clone(state);
+        let entity_for_add = entity.clone();
+        row = row.child(
+            Popover::new("tag-add-pop")
+                .trigger(
+                    Button::new("tag-add")
+                        .ghost()
+                        .icon(lucide("icons/plus.svg").size(rems(0.875)))
+                        .with_size(Size::XSmall)
+                        .tooltip(tr("添加标签")),
+                )
+                .content(move |_, _window, cx| {
+                    let available: Vec<String> = suggestions
+                        .borrow()
+                        .iter()
+                        .filter(|t| !chosen.iter().any(|c| c.as_str() == t.as_str()))
+                        .cloned()
+                        .collect();
+
+                    // 输入框的回车 = 添加（`Input` 只 emit `Enter` 并冒泡，由这一层接管）。
+                    let state_enter = Rc::clone(&state_for_add);
+                    let entity_enter = entity_for_add.clone();
+                    let entry_ui = div()
+                        .on_action(move |action: &InputEnter, window, app| {
+                            if action.secondary {
+                                return;
+                            }
+                            state_enter.submit_tag_entry(window, app);
+                            entity_enter.update(app, |_, cx| cx.notify());
+                        })
+                        .child(Input::new(&entry));
+
+                    let mut body = div()
+                        .w(rems(14.))
+                        .v_flex()
+                        .gap(rems(GAP_SM))
+                        .child(
+                            Label::new(tr("标签"))
+                                .text_xs()
+                                .text_color(cx.theme().colors.muted_foreground),
+                        )
+                        .child(entry_ui);
+
+                    if !available.is_empty() {
+                        body = body.child(
+                            Label::new(tr("已有标签"))
+                                .text_xs()
+                                .text_color(cx.theme().colors.muted_foreground),
+                        );
+                        for (ix, name) in available.into_iter().enumerate() {
+                            let name_for_pick = name.clone();
+                            let state_pick = Rc::clone(&state_for_add);
+                            let entity_pick = entity_for_add.clone();
+                            body = body.child(
+                                Button::new(format!("tag-pick-{ix}"))
+                                    .ghost()
+                                    .label(name)
+                                    .with_size(Size::XSmall)
+                                    .on_click(move |_, window, app| {
+                                        state_pick.add_tag(&name_for_pick, window, app);
+                                        entity_pick.update(app, |_, cx| cx.notify());
+                                    }),
+                            );
+                        }
+                    }
+                    body
+                }),
+        );
+
+        row
     };
 
     div()
         .v_flex()
+        // 两行之间 8px：行内是 8px（标签→控件）与 12px（控件→控件），行距不能比行内还紧。
         .gap(rems(GAP_MD))
-        .pb(rems(GAP_MD))
+        // 整块底色（用户 2026-11-30 口径）：Header 是表单的「块头」，与暂存区块头同一个
+        // `muted` 语汇——下方 Tab 内容仍是页面底色，两行才有一个明确的区域起点。
+        .bg(theme.colors.muted)
+        // 左右 12px：与内容区卡片左边缘对齐；上下各 12px，让底色不贴着边框。
+        .px(rems(GAP_LG))
+        .py(rems(GAP_LG))
         .border_b_1()
         .border_color(theme.colors.border)
         .child(
             div()
                 .h_flex()
                 .items_center()
-                .gap(rems(GAP_LG))
+                .gap(rems(GAP_MD))
                 .min_w(rems(0.))
-                .child(type_badge_ui)
                 .child(header_label_state(theme, tr("名称"), missing_name))
-                .child(Input::new(name).flex_1())
-                .child(scope_seg)
-                // 规则 1（决策 #110）：作用域三态旁 `?` 徽标，悬停提示三态落库语义。
+                .child(name_input_ui)
+                // 数据库微标跟在连接名称后面（它是名称的类型注脚，不是行首图标）。
+                .child(type_badge_ui)
                 .child(
-                    Button::new("scope-help")
-                        .ghost()
-                        .icon(gpui_kit::assets::IconName::BadgeQuestionMark)
-                        .tooltip(
-                            "仅全局：写入 global.db，所有项目可见（ID G_…）；\
-                             仅项目：写入当前项目 .RSmeta/project.db（ID P_…）；\
-                             全局+项目：全局定义 + 项目快照引用（ID GP_…）",
+                    // 分段 + 帮助按钮是一个控件簇：两者之间只留 4px，簇前留 12px。
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .ml(rems(GAP_SM))
+                        .child(scope_seg)
+                        // 规则 1（决策 #110）：作用域旁 `?` 徽标，悬停提示两态落库语义。
+                        .child(
+                            Button::new("scope-help")
+                                .ghost()
+                                .icon(gpui_kit::assets::IconName::BadgeQuestionMark)
+                                .tooltip(
+                                    "全局：写入 global.db，所有项目可见（ID G_…）；\
+                                     项目：写入当前项目 .RSmeta/project.db（ID P_…）",
+                                ),
                         ),
                 ),
         )
         .child(
+            // 第二行 = 驱动 + 项目归属（项目 / 分组 / 标签）。
             div()
                 .h_flex()
                 .items_center()
-                .gap(rems(GAP_LG))
+                .gap(rems(GAP_MD))
                 .min_w(rems(0.))
-                .child(header_label(theme, tr("备注")))
-                .child(Input::new(remark).flex_1())
-                .child(project_ui),
-        )
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap(rems(GAP_LG))
-                .min_w(rems(0.))
-                .child(header_label_state(theme, tr("驱动类型"), missing_driver))
+                // 驱动用文字标签，占同一标签列（与上一行「名称」左边缘对齐）。
+                .child(header_label_state(theme, tr("驱动"), missing_driver))
                 .child(driver_ui)
-                .child(header_label_state(
-                    theme,
-                    address_label(is_file_db),
-                    missing_url,
-                ))
-                .child(address_ui),
+                .child(field_icon("icons/folder.svg", project_icon_color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(0.))
+                        .child(project_control),
+                )
+                // 分组图标不用 layers（用户 2026-11-30）：folders 更贴「分组」语义（一叠目录）。
+                .child(field_icon("icons/folders.svg", icon_color))
+                .child(group_picker)
+                .child(field_icon("icons/tag.svg", icon_color))
+                .child(tags_ui),
         )
 }
-

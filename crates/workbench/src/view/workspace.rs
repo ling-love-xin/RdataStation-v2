@@ -992,16 +992,14 @@ impl WorkbenchView {
             let area_for_cc = area.clone();
             let panel_for_open = panel;
             let shared_for_cc = shared.clone();
-            *shared.open_config_center.borrow_mut() = Some(Rc::new(
-                move |kind, window: &mut Window, cx: &mut App| {
-                    let project_root = shared_for_cc
-                        .current_project()
-                        .map(|p| p.root.to_string_lossy().to_string());
-                    panel_for_open.update(cx, |panel, cx| {
-                        panel.show_domain(kind, project_root, window, cx);
-                    });
-                    let id = PanelId::from(panel_for_open.entity_id());
-                    let present = area_for_cc.update(cx, |area, cx| {
+            // 呈现（聚焦已有 tab / 挂进中央 Dock）两路共用：只有「落域方式」不同
+            // （「管理」只切域，「编辑此档案」还要定位到某条）。
+            let present_cc: Rc<dyn Fn(&mut Window, &mut App)> = {
+                let area = area_for_cc.clone();
+                let panel = panel_for_open.clone();
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let id = PanelId::from(panel.entity_id());
+                    let held = area.update(cx, |area, cx| {
                         let held = [
                             DockPlacement::Center,
                             DockPlacement::Left,
@@ -1018,9 +1016,9 @@ impl WorkbenchView {
                         }
                         held
                     });
-                    if !present {
-                        let handle = panel_handle(panel_for_open.clone());
-                        area_for_cc.update(cx, |area, cx| {
+                    if !held {
+                        let handle = panel_handle(panel.clone());
+                        area.update(cx, |area, cx| {
                             area.add_panel_view(
                                 handle,
                                 DockPlacement::Center,
@@ -1030,7 +1028,34 @@ impl WorkbenchView {
                             );
                         });
                     }
-                    crate::panels::focus_config_center_tab(&panel_for_open, window, cx);
+                    crate::panels::focus_config_center_tab(&panel, window, cx);
+                })
+            };
+            *shared.open_config_center.borrow_mut() = {
+                let present = present_cc.clone();
+                let shared = shared_for_cc.clone();
+                let panel = panel_for_open.clone();
+                Some(Rc::new(
+                    move |kind, window: &mut Window, cx: &mut App| {
+                        let project_root = shared
+                            .current_project()
+                            .map(|p| p.root.to_string_lossy().to_string());
+                        panel.update(cx, |panel, cx| {
+                            panel.show_domain(kind, project_root, window, cx);
+                        });
+                        present(window, cx);
+                    },
+                ))
+            };
+            *shared.open_config_center_at.borrow_mut() = Some(Rc::new(
+                move |kind, name: String, window: &mut Window, cx: &mut App| {
+                    let project_root = shared_for_cc
+                        .current_project()
+                        .map(|p| p.root.to_string_lossy().to_string());
+                    panel_for_open.update(cx, |panel, cx| {
+                        panel.show_domain_at(kind, &name, project_root, window, cx);
+                    });
+                    present_cc(window, cx);
                 },
             ));
         }

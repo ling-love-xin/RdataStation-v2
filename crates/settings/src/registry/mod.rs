@@ -18,6 +18,7 @@
 #[cfg(test)]
 use serde_json::Value;
 mod entries;
+pub mod nav_groups;
 use shared::i18n::tr;
 use std::sync::OnceLock;
 

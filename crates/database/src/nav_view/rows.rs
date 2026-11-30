@@ -1490,7 +1490,6 @@ impl NavView {
             // #4 归属域与连接状态交互：Global 未连接=灰（无色）、连接成功也要给彩色，
             // 否则「连接成功显示颜色」在全局域永远不成立（此前该域连接前后都是灰）。
             NavSource::Global => cx.theme().colors.cyan,
-            NavSource::Shared => cx.theme().colors.primary,
         };
 
         // D12 连接行主机名副标：档案默认开（SQLite / DuckDB 本地库默认关）；host 为空不显，
@@ -2050,9 +2049,8 @@ impl NavView {
                                 m
                             });
                         }
-                        // 复制（模板）/ 共享 / 删除：连接自身的管理动作。
-                        // 共享快照（GP_）本身即副本，不提供复制。
-                        if source != NavSource::Shared {
+                        // 复制（模板）/ 删除：连接自身的管理动作。
+                        {
                             let e = entity.clone();
                             let cid = conn_id.clone();
                             menu = menu.separator().item(
@@ -2066,34 +2064,6 @@ impl NavView {
                                         });
                                     },
                                 ),
-                            );
-                        }
-                        if source == NavSource::Global {
-                            let e = entity.clone();
-                            let cid = conn_id.clone();
-                            let name = conn_name.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(tr("共享至项目")).on_click(move |_, _, app| {
-                                    let cid = cid.clone();
-                                    let name = name.clone();
-                                    e.update(app, |this, cx| {
-                                        this.share_connection_to_project(&cid, &name, cx)
-                                    });
-                                }),
-                            );
-                        }
-                        if source == NavSource::Shared {
-                            let e = entity.clone();
-                            let cid = conn_id.clone();
-                            let name = conn_name.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(tr("取消共享")).on_click(move |_, _, app| {
-                                    let cid = cid.clone();
-                                    let name = name.clone();
-                                    e.update(app, |this, cx| {
-                                        this.unshare_connection_from_project(&cid, &name, cx)
-                                    });
-                                }),
                             );
                         }
                         {

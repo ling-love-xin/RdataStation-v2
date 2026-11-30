@@ -332,6 +332,20 @@ mod tests {
 
     // ===== RowRef 判别与取值 =====
 
+    /// 每行视图元素的大小（设计文档 §8「`RowRef` 精确大小」、§11 内存估算的输入）。
+    ///
+    /// 三个变体里最大的是 `ArrayChild`（3 × `usize` = 24B），加上判别位与对齐后为 32B；
+    /// 一亿行的视图数组因此是 ~3.2 GB（物化时才付），这是"不物化"这条不变量的量化依据。
+    /// **这条断言是文档推算的唯一验证手段**：改 `RowRef` 形状时它会第一时间把文档打脸。
+    #[test]
+    fn row_ref_is_32_bytes() {
+        assert_eq!(
+            std::mem::size_of::<RowRef>(),
+            32,
+            "RowRef 尺寸变了：设计文档 §8/§11 的内存估算要同步订正"
+        );
+    }
+
     #[test]
     fn row_ref_discriminates_data_and_local() {
         let data = RowRef::data(7);

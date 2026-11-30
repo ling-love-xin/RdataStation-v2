@@ -136,7 +136,7 @@ fn two_connections_staged_then_batch_committed(cx: &mut TestAppContext) {
     assert!(names.contains(&"conn_two"), "{names:?}");
 }
 
-/// 「保存并退出」批量提交中的**编辑条目**走 update 路由（saved_id 前缀 G_/P_/GP_），
+/// 「保存并退出」批量提交中的**编辑条目**走 update 路由（saved_id 前缀 G_/P_），
 /// 成功后同样清空草稿箱。
 #[gpui_kit::test]
 fn batch_commit_updates_editing_entry(cx: &mut TestAppContext) {

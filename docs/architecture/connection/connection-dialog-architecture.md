@@ -1,5 +1,7 @@
 # 数据源连接模块 · 设计架构与数据流（M3）
 
+> 口径提示（2026-11-30）：`GP_`（全局+项目快照）已**整体退役**，现行作用域只有「全局 / 项目」。本文涉及三态作用域、`GP_` 快照同步、`generate_gpid` 的段落均为历史记录（决策 / 问题台账按日期保留），现行口径以 `scope-and-reuse-rules.md` §8 为准。
+
 > 状态：Phase A/B + Phase C（C1–C3、C5–C18）已实现；C4（模板导入导出）能力与 UI 入口**均已就绪**（2026-11-18 入口实装，见 dev-plan C4/C12）；Tab 已于 2026-11-18 收敛为三页（常规 / 网络 / 高级；文件型两页）；已知缺口见 §14
 > 版本声明（2026-10-02，2026-10-11 / 2026-11-18 更新）：本文历史决策中的「gpui-kit 0.6 / 0.6.1 / 0.7.x」均为**当时锁定版本**的陈述；组件库现已升级 **0.9.0**（gpui-pre `=0.3.11` + gpui-fast `0.1.13`，vendor `gpui-component` 同源；迁移差异见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md` 与 0.9.0 升级分支记录）。历史能力判断如需引用，请先对照 0.9.0 源码复核。
 > 关联：`connection-prototype-design.md`（原型设计，含 §2.2 暂存列表规格）、`connection-dialog-prototype.html`（交互稿）、`connection-dev-plan.md`（开发方案与逐轮记录）、`../../theme/ui-constraints.md`（尺寸与控件约束）

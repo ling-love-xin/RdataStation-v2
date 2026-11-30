@@ -60,6 +60,32 @@ impl ConfigCenterPanel {
         cx.notify();
     }
 
+    /// 打开并切域，同时选中某条档案的编辑表单（连接对话框「编辑此档案」深链）。
+    ///
+    /// 与 [`Self::show_domain`] 的差别只在 `name`：页面按名称查一次列表，
+    /// 找到就直接展开那张表单；找不到就切域并把搜索词设成该名称（列表显式空态）。
+    pub fn show_domain_at(
+        &mut self,
+        kind: ManagerKind,
+        name: &str,
+        project_root: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.page {
+            Some(page) => {
+                page.set_project_root(project_root);
+                page.switch_at(kind, name, window, cx);
+            }
+            None => {
+                let page = Rc::new(ConfigCenterPage::new(kind, project_root, window, cx));
+                page.switch_at(kind, name, window, cx);
+                self.page = Some(page);
+            }
+        }
+        cx.notify();
+    }
+
     /// 当前域（`None` = 页面还没建）。测试与宿主据此判断落点。
     pub fn current_kind(&self) -> Option<ManagerKind> {
         self.page.as_ref().map(|page| page.kind())

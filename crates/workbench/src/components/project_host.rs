@@ -145,7 +145,7 @@ pub fn build_host(
     };
 
     // #21：关闭项目 → 连接列表按无项目作用域刷新（只剩全局 G_），清掉残留
-    // P_/GP_；选中与导航缓存一并归零（同一 refresh_after_open 逻辑，root=None）。
+    // P_；选中与导航缓存一并归零（同一 refresh_after_open 逻辑，root=None）。
     let on_closed = {
         let shared = shared.clone();
         Rc::new(move |cx: &mut App| {
@@ -297,7 +297,7 @@ fn clear_file_views() {
 /// 打开项目后的宿主刷新：连接列表、选中项、导航缓存与结果归属都归零，
 /// 避免残留上一项目的数据。
 fn refresh_after_open(shared: &Shared, cx: &mut App) {
-    // 项目打开/切换后：列表按作用域合一（全局 + 该项目 P_/GP_）。
+    // 项目打开/切换后：列表按作用域合一（全局 + 该项目 P_）。
     let root = shared.project.borrow().as_ref().map(|p| p.root.clone());
 
     // M8：告知洞察规则监听器当前项目——监听器每轮读这个值现算目录，
@@ -326,7 +326,7 @@ fn refresh_after_open(shared: &Shared, cx: &mut App) {
     // 换项目 = 分析库整份换掉、连接清册整份换掉 → 数据对象清单必然过期
     shared.mark_data_objects_dirty(cx);
     // M7：上面的 `clear_mock_temp_tables` 先跑的，那时连接清册还是**上一个项目**的
-    // （作用域含旧项目的 `P_` / `GP_`）；清册换掉后再让 Mock 面板从新的清册派生一次，
+    // （作用域含旧项目的 `P_`）；清册换掉后再让 Mock 面板从新的清册派生一次，
     // 否则「导入结构」的候选会挂着旧项目的连接。
     shared.refresh_mock_connections(cx);
 }

@@ -104,7 +104,11 @@ pub fn should_marquee(text_width: f32, space: f32) -> bool {
 /// 两端各停 [`MARQUEE_DWELL`]，中间用 smoothstep 缓慢起停：线性匀速看着像机器在抽搐。
 pub fn marquee_offset(travel: f32, delta: f32) -> f32 {
     // 三角波：0→1→0，滚到头再滚回来（滚到头瞬移回起点会像卡了一下）
-    let t = if delta < 0.5 { delta * 2.0 } else { (1.0 - delta) * 2.0 };
+    let t = if delta < 0.5 {
+        delta * 2.0
+    } else {
+        (1.0 - delta) * 2.0
+    };
     let span = 1.0 - MARQUEE_DWELL * 2.0;
     let eased = if t <= MARQUEE_DWELL {
         0.0

@@ -14,7 +14,8 @@ use gpui_kit::*;
 
 use super::config_center_vault::VaultView;
 use super::connection_dialog::{
-    manager_panel_ui, manager_workspace, prepare_manager_domain, ManagerKind, ManagerWorkspace,
+    begin_edit_item, manager_panel_ui, manager_workspace, prepare_manager_domain, ManagerKind,
+    ManagerWorkspace,
 };
 use shared::i18n::tr;
 
@@ -92,6 +93,30 @@ impl ConfigCenterPage {
         let project_root = self.mgr.borrow().project_root.clone();
         prepare_manager_domain(kind, &self.mgr, project_root, window, cx);
         self.remember_count(kind);
+    }
+
+    /// 切域并直接打开某条档案的编辑表单（连接对话框「编辑此档案」深链）。
+    ///
+    /// 同名条目不存在时只切域 + 把搜索词设成该名称：列表会显示「一条都没有」，
+    /// 用户看得到档案已被删掉，而不是被悄悄带到一张空的编辑表单。
+    pub fn switch_at(
+        &self,
+        kind: ManagerKind,
+        name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.switch(kind, window, cx);
+        self.remember_count(kind);
+        let exists = self.mgr.borrow().items.iter().any(|i| i.name == name);
+        if exists {
+            begin_edit_item(kind, &self.mgr, name, window, cx);
+        } else {
+            self.mgr
+                .borrow()
+                .filter_text
+                .update(cx, |s, cx| s.set_value(name.to_string(), window, cx));
+        }
     }
 
     /// 左栏（三域导航）。
@@ -264,6 +289,27 @@ impl ConfigCenterPage {
                 total.saturating_sub(referenced),
                 theme.colors.muted_foreground,
             ))
+    }
+
+    /// 只出域正文（供设置页内嵌）。
+    ///
+    /// 与 `render` 的差别：不画左域导航、面包屑与三格统计——那三样是「配置中心
+    /// 整页」的壳，嵌进设置页会与设置页自己的侧栏 / 页头叠成双重导航。
+    /// `notify` 由调用方给（设置页传它自己的重绘回调，见 `PanelRenderWithNotify`）。
+    pub fn render_body(
+        self: &Rc<Self>,
+        notify: &Rc<dyn Fn(&mut App)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        if self.vault.borrow().open {
+            let view = self.vault.clone();
+            let vault_ref = view.borrow();
+            return vault_ref.render(notify, &view, &theme).into_any_element();
+        }
+        let kind = self.kind();
+        manager_panel_ui(kind, &self.mgr, notify, window, cx)
     }
 
     /// 右栏（面包屑 + 域头 + 三域共用面板体；密钥域走独立正文）。

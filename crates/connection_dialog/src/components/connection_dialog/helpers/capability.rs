@@ -300,6 +300,35 @@ pub(crate) fn outline_section(
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
     body: Div,
 ) -> Div {
+    outline_section_with_trailing(
+        theme,
+        id,
+        icon,
+        icon_color,
+        title,
+        collapsed,
+        on_toggle,
+        None,
+        body,
+    )
+}
+
+/// 同 [`outline_section`]，但标题行右侧可再挂一个控件（`trailing`）。
+///
+/// 用于「连接安全」卡片的总开关（用户 2026-11-30）：开关**不能**嵌在折叠触发器 Button 里
+/// （可点元素套可点元素会抢焦点 / 丢 a11y），所以拆成「标题行 flex：触发器 flex_1 + 尾部控件」，
+/// 底部通栏分隔线画在这一行容器上，折叠触发器的按钮不再自带边框。
+pub(crate) fn outline_section_with_trailing(
+    theme: &Theme,
+    id: &'static str,
+    icon: Icon,
+    icon_color: Hsla,
+    title: &str,
+    collapsed: bool,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+    trailing: Option<AnyElement>,
+    body: Div,
+) -> Div {
     // 标题行：**语义 `Button`**（ghost）——悬停 / 焦点 / 键盘 Enter·Space / a11y 都由组件给，
     // 不再是 `cursor_pointer` + `on_click` 的 div（决策 #108；上一批 #107 是侧栏两处列表）。
     let trigger = Button::new(ElementId::Name(SharedString::from(format!("sec-{id}"))))
@@ -310,8 +339,6 @@ pub(crate) fn outline_section(
         .justify_start()
         // 直角：底部一条通栏分隔线要贴齐面板内宽（面板圆角在外层，标题行在里面）。
         .rounded(ButtonRounded::None)
-        .border_b_1()
-        .border_color(theme.colors.border)
         .tooltip(if collapsed {
             tr("展开分组")
         } else {
@@ -319,6 +346,25 @@ pub(crate) fn outline_section(
         })
         .on_click(move |_, window, cx| on_toggle(window, cx))
         .child(section_header(theme, icon, icon_color, title, collapsed));
+    // 无尾部控件：分隔线挂在按钮上（原形态，零结构变化）；
+    // 有尾部控件：分隔线改挂到行容器，按钮让出 flex 空间，控件不吞点击。
+    let header_row = match trailing {
+        None => div().w_full().child(
+            trigger
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .into_any_element(),
+        ),
+        Some(extra) => div()
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .child(div().flex_1().min_w(rems(0.)).child(trigger))
+            .child(extra),
+    };
     let collapsible = Collapsible::new()
         // 稳定 identity：同一 id 才能让揭示动效量到高度变化（组件内的 spring 用它）。
         .motion_id(ElementId::Name(SharedString::from(format!(
@@ -338,7 +384,7 @@ pub(crate) fn outline_section(
                 ))))
                 .test_support()
                 .w_full()
-                .child(trigger),
+                .child(header_row),
         )
         .content(
             div()

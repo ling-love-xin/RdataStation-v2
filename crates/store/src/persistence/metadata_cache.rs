@@ -82,8 +82,8 @@ impl MetadataCacheManager {
     /// 未登记 / 不可共享（内存库、地址空）→ 回退 `conn_{safe_id}.sqlite`（每连接独立）。
     ///
     /// **域隔离（用户约束）**：存储目录按作用域域分离——
-    /// - 全局连接（`G_` / `GP_` 全局侧）：`<RDS_HOME>/data/system/global_metadata/`
-    /// - 项目连接（`P_` / `GP_` 项目侧）：`{project_path}/meta/connection_metadata/`
+    /// - 全局连接（`G_`）：`<RDS_HOME>/data/system/global_metadata/`
+    /// - 项目连接（`P_`）：`{project_path}/meta/connection_metadata/`
     ///
     /// 指纹只在**域内**共享：同一物理库的全局连接共享全局目录的 `meta_{fp}.sqlite`，
     /// 项目连接共享项目目录的 `meta_{fp}.sqlite`——全局与项目**互不互通**。

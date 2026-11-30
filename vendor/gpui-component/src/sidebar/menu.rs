@@ -76,7 +76,7 @@ impl SidebarItem for SidebarMenu {
             .gap_2()
             .refine_style(&self.style)
             .children(self.items.into_iter().enumerate().map(|(ix, item)| {
-                let id = SharedString::from(format!("{}-{}", id, ix));
+                let id = item.element_id(&id, ix);
                 item.collapsed(self.collapsed)
                     .render(id, window, cx)
                     .into_any_element()
@@ -93,6 +93,12 @@ impl Styled for SidebarMenu {
 /// Menu item for the [`SidebarMenu`]
 #[derive(Clone)]
 pub struct SidebarMenuItem {
+    /// Stable element id (falls back to the menu index when unset).
+    ///
+    /// Needed for nodes whose position in the list can change — a filtered menu
+    /// drops items, and an index-based id would carry the keyed open state over
+    /// to whatever item slid into that slot.
+    key: Option<SharedString>,
     icon: Option<Icon>,
     label: SharedString,
     accessibility_label: Option<SharedString>,
@@ -114,6 +120,7 @@ impl SidebarMenuItem {
     /// Create a new [`SidebarMenuItem`] with a label.
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
+            key: None,
             icon: None,
             label: label.into(),
             accessibility_label: None,
@@ -135,6 +142,15 @@ impl SidebarMenuItem {
     /// Set the icon for the menu item
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Set a stable element id for the item.
+    ///
+    /// Use it when the item's index is not stable (filtered lists). Without it
+    /// the id falls back to the item's index in the parent menu.
+    pub fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.key = Some(key.into());
         self
     }
 
@@ -226,6 +242,16 @@ impl SidebarMenuItem {
 
     fn is_submenu(&self) -> bool {
         self.children.len() > 0
+    }
+
+    /// Element id of this item under `parent` at index `ix`.
+    ///
+    /// A stable `key` wins so that filtered menus keep the keyed open state on
+    /// the right node instead of on whatever slid into that index.
+    fn element_id(&self, parent: &ElementId, ix: usize) -> SharedString {
+        self.key
+            .clone()
+            .unwrap_or_else(|| SharedString::from(format!("{}-{}", parent, ix)))
     }
 
     fn collapsed_tooltip(&self) -> Option<SharedString> {
@@ -445,7 +471,7 @@ impl SidebarItem for SidebarMenuItem {
                         .ps(gpui::rems(0.625), cx)
                         .py_0p5()
                         .children(self.children.into_iter().enumerate().map(|(ix, item)| {
-                            let id = format!("{}-{}", id, ix);
+                            let id = item.element_id(&id, ix);
                             item.render(id, window, cx).into_any_element()
                         })),
                 )

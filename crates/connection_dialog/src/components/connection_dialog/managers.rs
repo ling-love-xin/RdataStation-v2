@@ -156,6 +156,51 @@ pub(crate) fn prepare_manager_domain(
     });
 }
 
+/// 在管理器里打开某条档案的编辑表单（列表行「编辑」与连接对话框「编辑此档案」共用）。
+///
+/// 名称由调用方给：认证 / 网络域必须按真实字段回填（只回填名称会让保存把已有
+/// `config` / `auth_data` 覆盖成空），所以类型、字段输入、原始 JSON 一次性填全。
+pub(crate) fn begin_edit_item(
+    kind: ManagerKind,
+    mgr: &Rc<RefCell<ManagerWorkspace>>,
+    item_name: &str,
+    window: &mut Window,
+    app: &mut App,
+) {
+    let mut m = mgr.borrow_mut();
+    m.editing = Some(item_name.to_string());
+    m.form_open = true;
+    m.msg = Some(format!("编辑中：{item_name}（保存后更新既有条目）"));
+    m.new_name
+        .update(app, |s, cx| s.set_value(item_name.to_string(), window, cx));
+    if kind.has_type_column() {
+        let loaded = if kind.is_auth() {
+            load_auth_config_by_name(item_name, app)
+        } else {
+            load_network_config_by_name(item_name, app)
+        };
+        if let Some((ty, config)) = loaded {
+            m.new_data
+                .update(app, |s, cx| s.set_value(config.clone(), window, cx));
+            let values = if kind.is_auth() {
+                auth_config_values(&ty, &config)
+            } else {
+                network_config_values(&ty, &config)
+            };
+            for (key, value) in values {
+                if let Some(input) = net_input_entity(&m, &key) {
+                    input.update(app, |s, cx| s.set_value(value.clone(), window, cx));
+                }
+            }
+            m.new_type.update(app, |s, cx| {
+                s.set_selected_value(&SharedString::from(ty.clone()), window, cx)
+            });
+            // 类型可能已变：立即按新类型重算字段声明（渲染期只读缓存）。
+            let _ = meta_field_specs_now(&m, kind, &ty);
+        }
+    }
+}
+
 /// 刷新管理器列表（block_on stores + 引用计数）。
 ///
 /// 引用范围：全局库全部连接 + 当前项目根（`mgr.project_root`；未打开项目时仅全局）。
@@ -708,43 +753,7 @@ pub(crate) fn manager_panel_ui(
                                 let mgr = mgr.clone();
                                 let notify = notify.clone();
                                 move |_, window, app| {
-                                    let item_name = item.name.clone();
-                                    let mut m = mgr.borrow_mut();
-                                    m.editing = Some(item_name.clone());
-                                    m.form_open = true;
-                                    m.msg = Some(format!("编辑中：{item_name}（保存后更新既有条目）"));
-                                    m.new_name.update(app, |s, cx| s.set_value(item_name.clone(), window, cx));
-                                    // 认证与网络：回填真实字段（此前只回填名称 →
-                                    // 保存会把已有 config / auth_data 覆盖成空）。
-                                    if kind.has_type_column() {
-                                        let loaded = if kind.is_auth() {
-                                            load_auth_config_by_name(&item_name, app)
-                                        } else {
-                                            load_network_config_by_name(&item_name, app)
-                                        };
-                                        if let Some((ty, config)) = loaded {
-                                            m.new_data
-                                                .update(app, |s, cx| s.set_value(config.clone(), window, cx));
-                                            let values = if kind.is_auth() {
-                                                auth_config_values(&ty, &config)
-                                            } else {
-                                                network_config_values(&ty, &config)
-                                            };
-                                            for (key, value) in values {
-                                                if let Some(input) = net_input_entity(&m, &key) {
-                                                    input.update(app, |s, cx| {
-                                                        s.set_value(value.clone(), window, cx)
-                                                    });
-                                                }
-                                            }
-                                            m.new_type.update(app, |s, cx| {
-                                                s.set_selected_value(&SharedString::from(ty.clone()), window, cx)
-                                            });
-                                            // 类型可能已变：立即按新类型重算字段声明（渲染期只读缓存）。
-                                            let _ = meta_field_specs_now(&m, kind, &ty);
-                                        }
-                                    }
-                                    drop(m);
+                                    begin_edit_item(kind, &mgr, &item.name, window, app);
                                     notify(app);
                                 }
                             }),

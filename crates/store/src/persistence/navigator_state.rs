@@ -29,7 +29,7 @@ use shared::error::{CoreError, StorageError};
 
 /// 导航状态里**面板级**那一行保留的 `conn_id`（选中 / 搜索词）。
 ///
-/// 它不是连接 id（真实 id 有 `G_` / `P_` / `GP_` / 遗留 `conn-` 前缀），不会撞车；
+/// 它不是连接 id（真实 id 有 `G_` / `P_` / 遗留 `conn-` 前缀），不会撞车；
 /// 与 `UNGROUPED_SCOPE` 同一类「保留键」做法：表结构不变，语义由常量指名。
 pub const PANEL_STATE_CONN_ID: &str = "__panel__";
 

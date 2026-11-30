@@ -1,4 +1,4 @@
-﻿//! `ui` 模块的窗口级测试（GPUI headless 窗口）。
+//! `ui` 模块的窗口级测试（GPUI headless 窗口）。
 //!
 //! 用真实窗口验证视图行为：选择器 / 设置 / 菜单内容渲染不 panic、语义对话框开得起来、
 //! 未保存拦截与校验走对分支、宿主回调（重绘 / 排序持久化）被调用。
@@ -281,7 +281,7 @@ fn request_close_intercepts_dirty_editor(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn do_close_clears_session_and_triggers_on_closed(cx: &mut TestAppContext) {
     // 回归点（#21）：关闭项目后连接列表必须按无项目作用域刷新（宿主 `on_closed`），
-    // 否则残留上一项目的 P_/GP_ 连接（`project_root=None` 下点连接/编辑必失败）。
+    // 否则残留上一项目的 P_ 连接（`project_root=None` 下点连接/编辑必失败）。
     cx.update(gpui_kit::init);
     let rec = Rc::new(Recorder::default());
     let host = test_host(&rec);

@@ -1,0 +1,1581 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>新增数据源 · 原型</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231F1F1F'/%3E%3Cellipse cx='11' cy='7' rx='6' ry='2.4' fill='none' stroke='%23E8846F' stroke-width='1.6'/%3E%3Cpath d='M5 7v9c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V7' fill='none' stroke='%23E8846F' stroke-width='1.6'/%3E%3Cpath d='M18 15v6M15 18h6' stroke='%23E8846F' stroke-width='1.6'/%3E%3C/svg%3E">
+<style>
+/* ============================================================
+   设计 token：直接取 assets/themes/rds-theme.json 的暗/亮两套
+   ============================================================ */
+:root[data-theme="dark"]{
+  --bg:#1F1F1F; --bg-app:#181818; --bg-3:#252526; --bg-4:#2A2D2E;
+  --fg:#CCCCCC; --fg-muted:#969696; --fg-dim:#6E6E6E;
+  --border:#3C3C3C; --border-weak:#2B2B2B;
+  --hover:#2A2D2E; --selected:rgba(232,132,111,.16);
+  --accent:#E8846F; --accent-fg:#1E1E1E; --accent-soft:rgba(232,132,111,.10);
+  --ok:#89D185; --warn:#E3B341; --err:#F14C4C; --info:#3794FF;
+  --input:#252526; --code:#171717; --code-fg:#B9B9B9;
+  --shadow:0 28px 70px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06);
+  --scrim:rgba(10,10,10,.62);
+  --chip:#2B2B2B;
+}
+:root[data-theme="light"]{
+  --bg:#FFFFFF; --bg-app:#F8F8F8; --bg-3:#F5F5F5; --bg-4:#EFEFEF;
+  --fg:#333333; --fg-muted:#616161; --fg-dim:#8A8A8A;
+  --border:#D4D4D4; --border-weak:#E7E7E7;
+  --hover:#F0F0F0; --selected:rgba(188,83,64,.12);
+  --accent:#BC5340; --accent-fg:#FFFFFF; --accent-soft:rgba(188,83,64,.08);
+  --ok:#15803D; --warn:#A16207; --err:#B91C1C; --info:#1D4ED8;
+  --input:#FFFFFF; --code:#F7F7F7; --code-fg:#4A4A4A;
+  --shadow:0 24px 64px rgba(31,31,31,.22), 0 0 0 1px rgba(0,0,0,.06);
+  --scrim:rgba(40,40,40,.38);
+  --chip:#EFEFEF;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg-app); color:var(--fg);
+  font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  font-size:13px; line-height:1.5; -webkit-font-smoothing:antialiased;
+  overflow:hidden;
+}
+.mono{font-family:"Cascadia Mono","Consolas","JetBrains Mono",ui-monospace,monospace}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+input,select{font:inherit;color:inherit}
+:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
+
+/* ============ 应用外壳（原型背景，证明落在真实工作台里） ============ */
+.app{height:100vh;display:grid;grid-template-rows:34px 1fr 24px}
+.titlebar{
+  display:flex;align-items:center;gap:10px;padding:0 0 0 12px;
+  background:var(--bg-app);border-bottom:1px solid var(--border-weak);
+  font-size:12px;color:var(--fg-muted);user-select:none;
+}
+.brand{display:flex;align-items:center;gap:7px;color:var(--fg)}
+.brand svg{width:16px;height:16px}
+.brand b{font-weight:600;letter-spacing:.2px}
+.crumb{margin-left:8px;display:flex;align-items:center;gap:6px;color:var(--fg-dim)}
+.crumb .sep{opacity:.5}
+.titlebar .spacer{flex:1}
+.tb-btn{width:28px;height:34px;display:grid;place-items:center;color:var(--fg-muted)}
+.tb-btn:hover{background:var(--hover);color:var(--fg)}
+.win-ctl{display:flex;height:34px}
+.win-ctl button{width:44px;height:34px;display:grid;place-items:center;color:var(--fg-muted)}
+.win-ctl button:hover{background:var(--hover);color:var(--fg)}
+.win-ctl button.close:hover{background:#C42B1C;color:#fff}
+
+.shell{display:grid;grid-template-columns:48px 248px 1fr;min-height:0;background:var(--bg)}
+.rail{background:var(--bg-app);border-right:1px solid var(--border-weak);display:flex;flex-direction:column;align-items:center;padding-top:6px;gap:2px}
+.rail button{width:48px;height:44px;display:grid;place-items:center;color:var(--fg-dim);position:relative}
+.rail button:hover{color:var(--fg)}
+.rail button.on{color:var(--fg)}
+.rail button.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;background:var(--accent)}
+.rail svg{width:20px;height:20px}
+
+.navtree{background:var(--bg-app);border-right:1px solid var(--border-weak);padding:10px 8px;font-size:12px;overflow:hidden}
+.nt-head{display:flex;align-items:center;justify-content:space-between;color:var(--fg-muted);padding:2px 4px 8px;font-size:11px;letter-spacing:.4px}
+.nt-row{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:3px;color:var(--fg-muted)}
+.nt-row.conn{color:var(--fg)}
+.nt-row .cnt{margin-left:auto;color:var(--fg-dim);font-size:11px}
+.nt-sub{padding-left:22px}
+.nt-sub .nt-row{padding-top:2px;padding-bottom:2px}
+
+.canvas{background:var(--bg);display:grid;place-items:center;position:relative;overflow:hidden}
+.canvas-empty{text-align:center;color:var(--fg-dim);font-size:12px;line-height:2}
+.canvas-empty .kbd{font-family:"Cascadia Mono",monospace;border:1px solid var(--border);padding:1px 5px;border-radius:3px;color:var(--fg-muted)}
+.statusbar{display:flex;align-items:center;gap:14px;padding:0 10px;background:var(--bg-app);border-top:1px solid var(--border-weak);font-size:11px;color:var(--fg-muted)}
+.statusbar .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:5px;vertical-align:1px}
+.statusbar .spacer{flex:1}
+
+/* ============ 遮罩 + 对话框 ============ */
+.scrim{position:fixed;inset:0;background:var(--scrim);backdrop-filter:blur(.5px);z-index:10}
+.dialog{
+  position:fixed;z-index:11;
+  left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(1160px,calc(100vw - 64px));
+  height:min(772px,calc(100vh - 76px));
+  background:var(--bg);border:1px solid var(--border);border-radius:6px;
+  box-shadow:var(--shadow);
+  display:grid;grid-template-rows:auto 1fr auto;
+  overflow:hidden;
+}
+.dlg-head{
+  display:flex;align-items:flex-start;gap:14px;
+  padding:16px 18px 14px;border-bottom:1px solid var(--border-weak);background:var(--bg);
+}
+.dlg-head h1{margin:0;font-size:16px;font-weight:600;letter-spacing:.2px}
+.dlg-head p{margin:2px 0 0;font-size:12px;color:var(--fg-muted);max-width:640px}
+.dlg-head .head-tools{margin-left:auto;display:flex;align-items:center;gap:8px;padding-top:2px}
+.seg{display:flex;border:1px solid var(--border);border-radius:4px;overflow:hidden}
+.seg button{padding:4px 9px;font-size:11px;color:var(--fg-muted)}
+.seg button.on{background:var(--accent-soft);color:var(--accent)}
+.icon-btn{width:28px;height:28px;display:grid;place-items:center;border-radius:3px;color:var(--fg-muted)}
+.icon-btn:hover{background:var(--hover);color:var(--fg)}
+
+.dlg-body{display:grid;grid-template-columns:196px minmax(0,1fr) 372px;min-height:0}
+.dlg-body.no-inspector{grid-template-columns:196px minmax(0,1fr) 0}
+.dlg-body.no-inspector .contract{display:none}
+
+/* 左：步骤轨 */
+.steps{list-style:none;margin:0;padding:16px 10px;border-right:1px solid var(--border-weak);display:flex;flex-direction:column;gap:2px}
+.steps li{position:relative}
+.step-btn{display:flex;align-items:center;gap:9px;width:100%;padding:8px 8px;border-radius:4px;text-align:left;color:var(--fg-muted)}
+.step-btn:hover{background:var(--hover)}
+.step-btn.active{background:var(--accent-soft);color:var(--fg)}
+.step-btn.done{color:var(--fg-muted)}
+.step-btn:disabled{opacity:.42;cursor:default}
+.step-btn:disabled:hover{background:none}
+.step-no{width:18px;height:18px;flex:0 0 18px;display:grid;place-items:center;border:1px solid var(--border);border-radius:50%;font-size:10px;color:var(--fg-muted)}
+.step-btn.active .step-no{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.step-btn.done .step-no{border-color:var(--accent);color:var(--accent)}
+.step-btn .t{font-size:12px}
+.step-btn .s{display:block;font-size:10.5px;color:var(--fg-dim);padding-left:27px;margin-top:-2px}
+.steps .fill{flex:1}
+.steps .rail-note{margin-top:auto;padding:10px 8px 2px;font-size:10.5px;line-height:1.6;color:var(--fg-dim);border-top:1px solid var(--border-weak)}
+
+/* 中：内容 */
+.stage{min-width:0;overflow:auto;padding:18px 20px 20px}
+.stage-head{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}
+.stage-head h2{margin:0;font-size:14px;font-weight:600}
+.stage-head .hint{font-size:11.5px;color:var(--fg-muted)}
+.stage-lead{margin:0 0 14px;font-size:12px;color:var(--fg-muted);max-width:72ch}
+
+/* 族列表 */
+.fam-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.fam{
+  display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid var(--border-weak);
+  border-radius:4px;background:var(--bg);text-align:left;min-width:0;position:relative;
+}
+.fam:hover{background:var(--hover);border-color:var(--border)}
+.fam[aria-pressed="true"]{border-color:var(--accent);background:var(--selected)}
+.fam.disabled{opacity:.55}
+.fam .ic{width:30px;height:30px;flex:0 0 30px;display:grid;place-items:center;border:1px solid var(--border-weak);border-radius:4px;color:var(--fg-muted);background:var(--bg-3)}
+.fam[aria-pressed="true"] .ic{color:var(--accent);border-color:var(--accent)}
+.fam .name{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fam .cat{font-size:10.5px;color:var(--fg-dim)}
+.fam .meta{margin-left:auto;text-align:right;font-size:10.5px;color:var(--fg-muted);flex:0 0 auto}
+.fam .meta .z{color:var(--warn)}
+.fam .meta .none{color:var(--fg-dim)}
+
+/* 实现列表 */
+.prov-list{display:flex;flex-direction:column;gap:8px}
+.prov{display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border:1px solid var(--border-weak);border-radius:4px;background:var(--bg);text-align:left;width:100%}
+.prov:hover{background:var(--hover);border-color:var(--border)}
+.prov[aria-pressed="true"]{border-color:var(--accent);background:var(--selected)}
+.prov.uninstalled{opacity:.6}
+.prov .p-main{min-width:0;flex:1}
+.prov .p-line1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.prov .p-name{font-size:13px;font-weight:600}
+.prov .p-id{font-size:10.5px;color:var(--fg-dim)}
+.prov .p-line2{margin-top:3px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.prov .p-note{margin-top:6px;font-size:11px;color:var(--fg-muted);line-height:1.55}
+.prov .p-right{flex:0 0 auto;text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.badge{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:3px;font-size:10.5px;border:1px solid var(--border);background:var(--chip);color:var(--fg-muted);white-space:nowrap}
+.badge.strong{color:var(--fg);border-color:var(--border)}
+.badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
+.badge.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,transparent)}
+.badge.err{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent)}
+.badge.accent{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:var(--accent-soft)}
+.chip{font-size:10.5px;color:var(--fg-muted);border:1px solid var(--border-weak);border-radius:3px;padding:1px 5px;white-space:nowrap}
+.chip.no{color:var(--fg-dim)}
+.prov-empty{padding:14px;border:1px dashed var(--border);border-radius:4px;color:var(--fg-muted);font-size:12px;line-height:1.7}
+
+/* 表单 */
+.dsn-bar{display:flex;gap:8px;margin-bottom:14px}
+.dsn-bar .wrap{flex:1;position:relative}
+.dsn-bar input{width:100%;height:32px;padding:0 10px;background:var(--input);border:1px solid var(--border);border-radius:4px;font-family:"Cascadia Mono",monospace;font-size:12px;color:var(--fg)}
+.dsn-bar input::placeholder{color:var(--fg-dim)}
+.btn{height:32px;padding:0 13px;border-radius:4px;border:1px solid var(--border);background:var(--bg-3);color:var(--fg);font-size:12px;white-space:nowrap}
+.btn:hover{background:var(--bg-4)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.primary:disabled{opacity:.4;filter:none;cursor:default}
+.btn.ghost{background:none;border-color:transparent;color:var(--fg-muted)}
+.btn.ghost:hover{background:var(--hover);color:var(--fg)}
+.btn.small{height:26px;padding:0 9px;font-size:11px}
+
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
+.field{min-width:0}
+.field.wide{grid-column:1/-1}
+.field label{display:block;font-size:11px;color:var(--fg-muted);margin-bottom:5px}
+.field label .req{color:var(--accent);margin-left:3px}
+.field .ctl{width:100%;height:32px;padding:0 9px;background:var(--input);border:1px solid var(--border);border-radius:4px;font-size:12.5px;color:var(--fg)}
+.field .ctl:focus{border-color:var(--accent);outline:none}
+.field .ctl.mono{font-family:"Cascadia Mono",monospace;font-size:12px}
+.field .help{margin-top:4px;font-size:10.5px;color:var(--fg-dim)}
+.file-pick{display:flex;gap:6px}
+.file-pick .ctl{flex:1}
+.adv{margin-top:18px;border-top:1px solid var(--border-weak);padding-top:12px}
+.adv-tabs{display:flex;gap:2px;margin-bottom:10px}
+.adv-tab{padding:4px 10px;font-size:11px;border-radius:3px;color:var(--fg-muted)}
+.adv-tab.on{background:var(--bg-3);color:var(--fg)}
+.adv-body{background:var(--bg-3);border:1px solid var(--border-weak);border-radius:4px;padding:12px}
+.adv-body .form-grid{gap:10px 12px}
+.adv-note{font-size:10.5px;color:var(--fg-muted);margin-top:8px;line-height:1.6}
+.adv-tabs .absent{font-size:10.5px;color:var(--fg-dim);padding:5px 8px;margin-left:auto}
+
+/* 测试 */
+.endpoint{display:flex;align-items:center;gap:10px;padding:9px 11px;background:var(--bg-3);border:1px solid var(--border-weak);border-radius:4px;font-size:11.5px;margin-bottom:12px;flex-wrap:wrap}
+.endpoint .ep-mono{font-family:"Cascadia Mono",monospace;color:var(--fg);font-size:11.5px}
+.endpoint .spacer{flex:1}
+.scenarios{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.scn{padding:3px 8px;font-size:10.5px;border:1px solid var(--border-weak);border-radius:3px;color:var(--fg-muted)}
+.scn:hover{background:var(--hover)}
+.scn.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.stages{display:flex;flex-direction:column;border:1px solid var(--border-weak);border-radius:4px;overflow:hidden}
+.stg{display:grid;grid-template-columns:22px 112px 1fr 72px;align-items:center;gap:8px;padding:9px 11px;border-bottom:1px solid var(--border-weak);background:var(--bg)}
+.stg:last-child{border-bottom:none}
+.stg .ico{width:16px;height:16px;display:grid;place-items:center}
+.stg .nm{font-size:11.5px;color:var(--fg)}
+.stg .dt{font-size:11px;color:var(--fg-muted);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stg .tm{text-align:right;font-size:10.5px;color:var(--fg-dim);font-family:"Cascadia Mono",monospace}
+.stg.fail{background:color-mix(in srgb,var(--err) 6%,var(--bg))}
+.stg.warn{background:color-mix(in srgb,var(--warn) 6%,var(--bg))}
+.stg.skip{opacity:.5}
+.stg.running{background:var(--accent-soft)}
+.ico.ok{color:var(--ok)} .ico.err{color:var(--err)} .ico.warn{color:var(--warn)} .ico.dim{color:var(--fg-dim)} .ico.run{color:var(--accent)}
+.diag{margin-top:12px;border:1px solid color-mix(in srgb,var(--err) 35%,var(--border));border-left:2px solid var(--err);border-radius:4px;padding:10px 12px;background:color-mix(in srgb,var(--err) 5%,var(--bg))}
+.diag.warn{border-color:color-mix(in srgb,var(--warn) 35%,var(--border));border-left-color:var(--warn);background:color-mix(in srgb,var(--warn) 5%,var(--bg))}
+.diag .d-t{font-size:12px;font-weight:600;margin-bottom:2px}
+.diag .d-where{font-size:10.5px;color:var(--fg-dim);font-family:"Cascadia Mono",monospace;margin-bottom:6px}
+.diag .d-fix{font-size:11.5px;color:var(--fg-muted);line-height:1.65}
+
+/* 确认 */
+.sum-card{border:1px solid var(--border-weak);border-radius:4px;overflow:hidden;margin-bottom:16px}
+.sum-row{display:grid;grid-template-columns:96px 1fr;gap:10px;padding:8px 12px;font-size:12px;border-bottom:1px solid var(--border-weak)}
+.sum-row:last-child{border-bottom:none}
+.sum-row .k{color:var(--fg-muted);font-size:11px}
+.sum-row .v{min-width:0}
+.cap-table{width:100%;border-collapse:collapse;font-size:11.5px;table-layout:fixed}
+.cap-table col.c1{width:34%}.cap-table col.c2{width:18%}.cap-table col.c3{width:18%}.cap-table col.c4{width:30%}
+.cap-table th{text-align:left;padding:7px 8px;font-size:10.5px;font-weight:500;color:var(--fg-muted);background:var(--bg-3);border-bottom:1px solid var(--border-weak)}
+.cap-table td{padding:6px 8px;border-bottom:1px solid var(--border-weak);vertical-align:middle}
+.cap-table tr:hover td{background:var(--hover)}
+.cap-name{color:var(--fg)}
+.cap-sub{display:block;font-size:10px;color:var(--fg-dim);margin-top:-1px}
+.tone-ok{color:var(--ok)} .tone-warn{color:var(--warn)} .tone-dim{color:var(--fg-dim)} .tone-info{color:var(--info)}
+.cap-note{margin-top:10px;font-size:10.5px;color:var(--fg-muted);line-height:1.7;border-left:2px solid var(--border);padding-left:9px}
+
+/* 完成态 */
+.done-wrap{display:grid;grid-template-columns:1fr 1fr;gap:18px;min-height:0}
+.done-left h3{margin:0 0 6px;font-size:13px}
+.done-left p{margin:0 0 14px;font-size:11.5px;color:var(--fg-muted);line-height:1.7}
+.tree{border:1px solid var(--border-weak);border-radius:4px;padding:10px 8px;background:var(--bg-3);font-size:11.5px}
+.tree .r{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:3px}
+.tree .r:hover{background:var(--hover)}
+.tree .r.h{depth:0}
+.tree .nm{color:var(--fg)}
+.tree .meta{color:var(--fg-dim);font-size:10.5px}
+.tree .ct{margin-left:auto;color:var(--fg-muted);font-size:10.5px}
+.tree .na .ct{color:var(--fg-dim);font-style:italic}
+.tree .ind{padding-left:18px}
+.tree .ind2{padding-left:34px}
+
+/* 右：契约面板 */
+.contract{border-left:1px solid var(--border-weak);background:var(--bg-app);display:flex;flex-direction:column;min-width:0}
+.c-head{padding:12px 14px 8px;border-bottom:1px solid var(--border-weak)}
+.c-title{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
+.c-title .dot{width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.c-sub{margin-top:3px;font-size:10.5px;color:var(--fg-dim);line-height:1.6}
+.c-tabs{display:flex;gap:2px;padding:8px 10px 0;border-bottom:1px solid var(--border-weak);flex-wrap:wrap}
+.c-tab{padding:4px 8px;font-size:10.5px;color:var(--fg-muted);border-bottom:2px solid transparent}
+.c-tab.on{color:var(--fg);border-bottom-color:var(--accent)}
+.c-body{flex:1;overflow:auto;padding:12px 14px;min-height:0}
+.code{background:var(--code);border:1px solid var(--border-weak);border-radius:4px;padding:10px 11px;font-family:"Cascadia Mono",monospace;font-size:10.5px;line-height:1.65;color:var(--code-fg);white-space:pre;overflow:auto}
+.code .k{color:#9CDCFE} .code .s{color:#CE9178} .code .c{color:#6A9955} .code .h{color:var(--accent)}
+:root[data-theme="light"] .code .k{color:#0451A5}:root[data-theme="light"] .code .s{color:#A31515}:root[data-theme="light"] .code .c{color:#008000}:root[data-theme="light"] .code .h{color:var(--accent)}
+.map-row{display:grid;grid-template-columns:1fr 16px 1fr;gap:6px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--border-weak);font-size:10.5px}
+.map-row .src{font-family:"Cascadia Mono",monospace;color:var(--fg-muted)}
+.map-row .dst{color:var(--fg)}
+.map-row .ar{color:var(--fg-dim);text-align:center}
+.c-note{margin-top:12px;font-size:10.5px;color:var(--fg-muted);line-height:1.7}
+.level{display:flex;align-items:center;gap:8px;margin:8px 0;padding:8px 9px;border:1px solid var(--border-weak);border-radius:4px;background:var(--bg)}
+.level .no{font-size:10px;color:var(--fg-dim);width:16px}
+.level .t{font-size:11px}
+.level .v{margin-left:auto;font-size:10.5px;color:var(--fg-muted)}
+.formula{margin:10px 0 4px;padding:8px 10px;border-left:2px solid var(--accent);background:var(--accent-soft);font-size:11px;line-height:1.6}
+.empty-note{padding:12px;border:1px dashed var(--border);border-radius:4px;font-size:11px;color:var(--fg-muted);line-height:1.7}
+
+/* 底部栏 */
+.dlg-foot{display:flex;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--border-weak);background:var(--bg)}
+.dlg-foot .f-hint{font-size:10.5px;color:var(--fg-dim);max-width:52ch;line-height:1.5}
+.dlg-foot .spacer{flex:1}
+
+/* toast */
+.toast{position:fixed;left:50%;bottom:44px;transform:translate(-50%,10px);z-index:20;background:var(--bg-3);border:1px solid var(--border);border-radius:4px;padding:8px 12px;font-size:11.5px;color:var(--fg);box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;max-width:70ch}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* 动效与响应式 */
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1s linear infinite}
+@media (prefers-reduced-motion: reduce){.spin{animation:none} .toast{transition:none}}
+@media (max-width:1240px){
+  .dlg-body{grid-template-columns:196px minmax(0,1fr) 0}
+  .dlg-body .contract{display:none}
+  .dlg-body.inspector-open{grid-template-columns:196px minmax(0,1fr) 340px}
+  .dlg-body.inspector-open .contract{display:flex}
+}
+@media (max-width:980px){
+  .dialog{width:calc(100vw - 24px);height:calc(100vh - 24px);border-radius:0}
+  .shell{grid-template-columns:48px 1fr}
+  .navtree{display:none}
+  .fam-grid{grid-template-columns:1fr}
+  .done-wrap{grid-template-columns:1fr}
+}
+@media (max-width:760px){
+  .dlg-body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  .steps{flex-direction:row;overflow:auto;border-right:none;border-bottom:1px solid var(--border-weak);padding:8px;gap:4px}
+  .steps .rail-note,.steps .fill{display:none}
+  .step-btn{padding:6px 8px;white-space:nowrap}
+  .step-btn .s{display:none}
+  .stage{padding:14px 12px}
+  .form-grid{grid-template-columns:1fr}
+  .sum-row{grid-template-columns:78px 1fr}
+  .stg{grid-template-columns:20px 92px 1fr;row-gap:2px}
+  .stg .tm{display:none}
+  .dlg-foot{flex-wrap:wrap}
+  .dlg-foot .f-hint{max-width:none;flex-basis:100%}
+  .dlg-head p{display:none}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <span class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><ellipse cx="12" cy="6.5" rx="6.5" ry="2.6"/><path d="M5.5 6.5V18c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6V6.5"/><path d="M5.5 12c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6"/></svg>
+      <b>RdataStation</b>
+    </span>
+    <span class="crumb"><span class="sep">/</span><span>RdataStation-v2</span><span class="sep">/</span><span>数据源</span><span class="sep">/</span><span style="color:var(--fg)">新建</span></span>
+    <span class="spacer"></span>
+    <button class="tb-btn" data-act="theme" title="切换明暗主题" aria-label="切换明暗主题">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+    <div class="win-ctl">
+      <button data-act="toast" data-arg="原型：最小化不入演示" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 6h8" stroke="currentColor"/></svg></button>
+      <button data-act="toast" data-arg="原型：最大化不入演示" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"><rect x="2.5" y="2.5" width="7" height="7"/></svg></button>
+      <button class="close" data-act="toast" data-arg="原型：关闭窗口不入演示" aria-label="关闭"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor"/></svg></button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="rail" aria-label="活动栏">
+      <button class="on" data-act="toast" data-arg="原型：已在数据源面板" title="数据源">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><ellipse cx="12" cy="6" rx="6" ry="2.4"/><path d="M6 6v12c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V6"/></svg>
+      </button>
+      <button data-act="toast" data-arg="原型：SQL 编辑器不在本轮范围" title="SQL 编辑器">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5h16M4 10h10M4 15h16M4 20h7"/></svg>
+      </button>
+      <button data-act="toast" data-arg="原型：文件浏览不在本轮范围" title="文件">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+      </button>
+      <button data-act="toast" data-arg="原型：设置面板不在本轮范围" title="设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
+      </button>
+    </nav>
+
+    <aside class="navtree" aria-label="数据源导航">
+      <div class="nt-head"><span>数据源</span><span>3</span></div>
+      <div class="nt-row conn" data-act="toast" data-arg="原型：该连接示例，不可操作">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><ellipse cx="12" cy="6" rx="6" ry="2.4"/><path d="M6 6v12c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V6"/></svg>
+        warehouse<span class="cnt">513 schema</span>
+      </div>
+      <div class="nt-sub">
+        <div class="nt-row" data-act="toast" data-arg="原型：树节点不可操作"><span>表</span><span class="cnt">1284</span></div>
+        <div class="nt-row" data-act="toast" data-arg="原型：树节点不可操作"><span>视图</span><span class="cnt">37</span></div>
+      </div>
+      <div class="nt-row conn" data-act="toast" data-arg="原型：该连接示例，不可操作">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>
+        oracle_prod<span class="cnt">v0.2.3</span>
+      </div>
+      <div class="nt-row conn" data-act="toast" data-arg="原型：该连接示例，不可操作">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3l7 4v10l-7 4-7-4V7z"/></svg>
+        analytics<span class="cnt">local</span>
+      </div>
+    </aside>
+
+    <main class="canvas">
+      <div class="canvas-empty">
+        <div>未打开编辑器</div>
+        <div>按 <span class="kbd">Ctrl</span> + <span class="kbd">K</span> 选择对象，或从左侧新建一个数据源</div>
+      </div>
+    </main>
+  </div>
+
+  <footer class="statusbar">
+    <span><i class="dot"></i>就绪</span><span>4 个内置实现 · 3 个插件</span><span>3 个连接</span>
+    <span class="spacer"></span><span>分析引擎 空闲</span><span>v2.6.0</span>
+  </footer>
+</div>
+
+<div class="scrim" aria-hidden="true"></div>
+
+<section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+  <header class="dlg-head">
+    <div style="min-width:0">
+      <h1 id="dlgTitle">新建数据源</h1>
+      <p>族只负责分组与默认模板；连接、执行、内省、方言全部由实现声明。界面里没有这个库的专用分支。</p>
+    </div>
+    <div class="head-tools">
+      <div class="seg" id="inspToggle" role="group" aria-label="契约面板">
+        <button class="on" data-act="inspector">契约来源</button>
+        <button data-act="inspector-off">全屏</button>
+      </div>
+      <button class="icon-btn" data-act="cancel" title="关闭" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19" stroke="currentColor" stroke-width="1.6"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="dlg-body" id="dlgBody">
+    <ol class="steps" id="steps"></ol>
+    <div class="stage" id="stage"></div>
+    <aside class="contract" id="contract">
+      <div class="c-head">
+        <div class="c-title"><span class="dot"></span>这份界面从哪来</div>
+        <div class="c-sub">右侧所有内容都是数据，不是应用里的分支。</div>
+      </div>
+      <div class="c-tabs" id="cTabs"></div>
+      <div class="c-body" id="cBody"></div>
+    </aside>
+  </div>
+
+  <footer class="dlg-foot" id="foot"></footer>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+/* ============================================================
+   1. 数据：族目录 / 实现清单 / 能力表（全部是“包”的内容）
+   ============================================================ */
+const FAMILIES = [
+  {id:"postgresql", name:"PostgreSQL", cat:"relational", icon:"db",  enabled:true},
+  {id:"mysql",      name:"MySQL",      cat:"relational", icon:"db",  enabled:true},
+  {id:"mariadb",    name:"MariaDB",    cat:"relational", icon:"db",  enabled:true, hint:"暂无实现；MySQL 实现可在清单里声明 family=mariadb"},
+  {id:"oracle",     name:"Oracle Database", cat:"relational", icon:"db", enabled:true},
+  {id:"mssql",      name:"SQL Server", cat:"relational", icon:"db",  enabled:true},
+  {id:"sqlite",     name:"SQLite",     cat:"file-based", icon:"file",enabled:true},
+  {id:"duckdb",     name:"DuckDB",     cat:"analytics",  icon:"bolt",enabled:true},
+  {id:"clickhouse", name:"ClickHouse", cat:"analytics",  icon:"bolt",enabled:true, hint:"暂无实现；可在插件页查看商店"},
+  {id:"mongodb",    name:"MongoDB",    cat:"nosql",      icon:"docs",enabled:false},
+  {id:"redis",      name:"Redis",      cat:"nosql",      icon:"kv",  enabled:false}
+];
+
+const CAP_KEYS = [
+  {k:"transaction",  label:"事务",          sub:"提交 / 回滚写操作"},
+  {k:"stream",       label:"流式结果",       sub:"大结果集边读边出"},
+  {k:"cancel",       label:"取消查询",       sub:"中断正在跑的语句"},
+  {k:"rename",       label:"对象改名",       sub:"表 / 视图 / 序列"},
+  {k:"drop",         label:"删除对象",       sub:"DROP TABLE / VIEW / SEQUENCE"},
+  {k:"truncate",     label:"清空表",         sub:"SQLite 走 DELETE FROM"},
+  {k:"columns",      label:"列详情与引用",   sub:"序号 / 外键目标"},
+  {k:"index",        label:"索引",           sub:"属性面板索引分区"},
+  {k:"constraint",   label:"约束",           sub:"主键 / 外键 / 唯一 / 检查"},
+  {k:"routine",      label:"例程列表",       sub:"存储过程与函数"},
+  {k:"routine_src",  label:"例程源码",       sub:"查看定义原文"},
+  {k:"sequence",     label:"序列",           sub:"导航序列文件夹"},
+  {k:"trigger",      label:"触发器",         sub:"含所属表"},
+  {k:"ddl_source",   label:"源版 DDL",       sub:"库里的原文，不是合成"},
+  {k:"federation",   label:"联邦查询",       sub:"DuckDB 挂载参与 join"},
+  {k:"table_editor", label:"表编辑器",       sub:"功能未实现，不计入能力"}
+];
+
+const FULL = {
+  transaction:"full", stream:"full", cancel:"full", rename:"full", drop:"full",
+  truncate:"full", columns:"full", index:"full", constraint:"full", routine:"full",
+  routine_src:"partial", sequence:"full", trigger:"full", ddl_source:"none",
+  federation:"read-only", table_editor:"notbuilt"
+};
+
+const PROVIDERS = [
+  {
+    id:"postgres_native", family:"postgresql", name:"PostgreSQL (Official)", short:"Official",
+    origin:"builtin", version:"内核", verified:"full", report:"2026-11-24 · PG 16.4 · 18/18",
+    transport:"network", scheme:"postgres", port:5432,
+    tls:["sslmode","sslrootcert","sslcert","sslkey"], ssh:true, proxy:true,
+    fields:[
+      {key:"host", label:"主机", ph:"10.0.0.12", req:true, wide:false},
+      {key:"port", label:"端口", ph:"5432", req:true, mono:true},
+      {key:"database", label:"数据库", ph:"warehouse", req:true},
+      {key:"user", label:"用户", ph:"rds_reader", req:true},
+      {key:"password", label:"口令", type:"password", ph:"••••••", req:true}
+    ],
+    caps:Object.assign({},FULL,{ddl_source:"none",federation:"full"}),
+    note:"与同族插件实现共享同一份 L2 元数据缓存（按族归一）；PG 给不出源版 DDL，恒走合成。"
+  },
+  {
+    id:"postgresql", family:"postgresql", name:"PostgreSQL", short:"postgres-py",
+    origin:"plugin", version:"1.4.0", verified:"partial", report:"2026-11-20 · PG 15.8 · 12/18",
+    transport:"network", scheme:"postgres", port:5432,
+    tls:["sslmode"], ssh:true, proxy:true,
+    fields:[
+      {key:"host", label:"主机", ph:"127.0.0.1", req:true},
+      {key:"port", label:"端口", ph:"5432", req:true, mono:true},
+      {key:"database", label:"数据库", ph:"postgres", req:true},
+      {key:"user", label:"用户", ph:"postgres", req:true},
+      {key:"password", label:"口令", type:"password", ph:"••••••", req:true}
+    ],
+    caps:Object.assign({},FULL,{ddl_source:"none",stream:"partial",routine_src:"none",federation:"full"}),
+    note:"Python 壳实现：连通与查询已验收，索引 / 约束内省未验收，属性面板会明说。"
+  },
+  {
+    id:"mysql_native", family:"mysql", name:"MySQL (Official)", short:"Official",
+    origin:"builtin", version:"内核", verified:"full", report:"2026-11-24 · MySQL 8.4 · 17/18",
+    transport:"network", scheme:"mysql", port:3306,
+    tls:["ssl-mode","ssl-ca","ssl-cert","ssl-key"], ssh:true, proxy:true,
+    fields:[
+      {key:"host", label:"主机", ph:"10.0.0.21", req:true},
+      {key:"port", label:"端口", ph:"3306", req:true, mono:true},
+      {key:"database", label:"数据库", ph:"shop", req:true},
+      {key:"user", label:"用户", ph:"rds", req:true},
+      {key:"password", label:"口令", type:"password", ph:"••••••", req:true}
+    ],
+    caps:Object.assign({},FULL,{sequence:"na",trigger:"full",ddl_source:"partial",federation:"read-only"}),
+    note:"MySQL 无序列对象（清单声明 sequence=not-applicable），导航不显示空文件夹而注明不适用。"
+  },
+  {
+    id:"mysql", family:"mysql", name:"MySQL (sqlx)", short:"sqlx",
+    origin:"plugin", version:"0.9.1", verified:"none", report:"无一致性报告",
+    uninstalled:true,
+    transport:"network", scheme:"mysql", port:3306,
+    tls:["ssl-mode","ssl-ca"], ssh:false, proxy:false,
+    fields:[
+      {key:"host", label:"主机", ph:"10.0.0.21", req:true},
+      {key:"port", label:"端口", ph:"3306", req:true, mono:true},
+      {key:"database", label:"数据库", ph:"shop", req:true},
+      {key:"user", label:"用户", ph:"root", req:true},
+      {key:"password", label:"口令", type:"password", ph:"••••••", req:true}
+    ],
+    caps:Object.assign({},FULL,{sequence:"na",ddl_source:"partial",federation:"read-only"}),
+    note:"插件尚未安装。清单已注册，安装后自动出现在这里，不需要改应用。"
+  },
+  {
+    id:"oracle_rust", family:"oracle", name:"Oracle Database (Rust 原生)", short:"oracle-rust",
+    origin:"plugin", version:"0.2.3", verified:"full", report:"2026-11-18 · Oracle 19.3 · 16/18（序列源版不适用）",
+    transport:"network", scheme:"oracle", port:1521,
+    tls:["ssl","ssl_ca"], ssh:true, proxy:true,
+    fields:[
+      {key:"host", label:"主机", ph:"10.0.0.12", req:true},
+      {key:"port", label:"端口", ph:"1521", req:true, mono:true},
+      {key:"service", label:"服务名", ph:"ORCLPDB1", req:true, help:"清单声明 service_name 与 SID 是两种输入，不做猜测"},
+      {key:"user", label:"用户", ph:"scott", req:true},
+      {key:"password", label:"口令", type:"password", ph:"••••••", req:true},
+      {key:"role", label:"连接角色", type:"select", options:["normal","sysdba","sysoper"], req:true}
+    ],
+    caps:Object.assign({},FULL,{federation:"read-only",routine_src:"none",ddl_source:"none"}),
+    note:"与 JDBC 桥同族：两者可共存，停用本实现时同族 JDBC 会接住已有连接（能力会降级，界面如实标注）。"
+  },
+  {
+    id:"oracle_jdbc", family:"oracle", name:"Oracle Database (JDBC 桥)", short:"oracle-jdbc",
+    origin:"plugin", version:"0.9.0", verified:"none", report:"无一致性报告（内省未实现）",
+    transport:"network", scheme:"oracle", port:1521,
+    tls:["ssl"], ssh:false, proxy:false,
+    fields:[
+      {key:"host", label:"主机", ph:"10.0.0.12", req:true},
+      {key:"port", label:"端口", ph:"1521", req:true, mono:true},
+      {key:"service", label:"服务名 / SID", ph:"ORCLPDB1", req:true},
+      {key:"user", label:"用户", ph:"scott", req:true},
+      {key:"password", label:"口令", type:"password", ph:"••••••", req:true}
+    ],
+    caps:{
+      transaction:"full", stream:"partial", cancel:"full", rename:"none", drop:"none",
+      truncate:"none", columns:"partial", index:"none", constraint:"none", routine:"none",
+      routine_src:"none", sequence:"none", trigger:"none", ddl_source:"none",
+      federation:"read-only", table_editor:"notbuilt"
+    },
+    note:"只有 SQL 执行：没有元数据浏览器，导航树会为空；清单没声明 ssh，所以界面也不会出现 SSH 页。"
+  },
+  {
+    id:"sqlite", family:"sqlite", name:"SQLite (rusqlite)", short:"Official",
+    origin:"builtin", version:"内核", verified:"full", report:"2026-11-24 · SQLite 3.46 · 18/18",
+    transport:"file", scheme:"sqlite", port:null, tls:[], ssh:false, proxy:false,
+    fields:[
+      {key:"file", label:"数据库文件", type:"file", ph:"选择 .db / .sqlite 文件", req:true, wide:true},
+      {key:"mode", label:"打开模式", type:"select", options:["只读","读写","读写创建"], req:true}
+    ],
+    caps:Object.assign({},FULL,{
+      stream:"none", cancel:"partial", constraint:"partial", routine:"na", routine_src:"na",
+      sequence:"na", ddl_source:"full", federation:"read-only"
+    }),
+    note:"文件型没有主机 / TLS / SSH——不是隐藏了控件，是清单里根本没有这些段。"
+  },
+  {
+    id:"duckdb", family:"duckdb", name:"DuckDB (duckdb-rs)", short:"Official",
+    origin:"builtin", version:"内核", verified:"full", report:"2026-11-24 · DuckDB 1.2 · 17/18",
+    transport:"file", scheme:"duckdb", port:null, tls:[], ssh:false, proxy:false,
+    fields:[
+      {key:"file", label:"数据库文件", type:"file", ph:"选择 .duckdb 文件或 :memory:", req:true, wide:true},
+      {key:"memory_limit", label:"内存上限", ph:"1GB（留空不限制）", help:"清单声明由驱动在开库时 SET，并读回比对"}
+    ],
+    caps:Object.assign({},FULL,{
+      sequence:"partial", trigger:"na", routine:"na", routine_src:"na",
+      ddl_source:"full", federation:"full"
+    }),
+    note:"分析引擎本体：全部联邦查询的宿主，能力表里 federation 是 full 而不是 read-only。"
+  },
+  {
+    id:"mssql", family:"mssql", name:"SQL Server (Rust)", short:"mssql-rust",
+    origin:"plugin", version:"1.1.2", verified:"partial", report:"2026-11-15 · MSSQL 2022 · 9/18（下推未验收）",
+    transport:"network", scheme:"mssql", port:1433,
+    tls:["encrypt","trust_server_certificate"], ssh:true, proxy:true,
+    fields:[
+      {key:"host", label:"主机", ph:"10.0.0.31", req:true},
+      {key:"port", label:"端口", ph:"1433", req:true, mono:true},
+      {key:"database", label:"数据库", ph:"adventure", req:true},
+      {key:"user", label:"用户", ph:"sa", req:true},
+      {key:"password", label:"口令", type:"password", ph:"••••••", req:true}
+    ],
+    caps:Object.assign({},FULL,{
+      stream:"partial", cancel:"partial", rename:"partial", drop:"partial", truncate:"partial",
+      columns:"partial", index:"partial", constraint:"partial", routine:"partial",
+      routine_src:"none", sequence:"partial", trigger:"partial", ddl_source:"none"
+    }),
+    note:"连通已验收；谓词下推与分批拉取还没真机证据，能力表标「部分」而不是打勾。"
+  }
+];
+
+const MANIFESTS = {
+  oracle_rust:`[source]
+id = "oracle_rust"
+family = "oracle"
+display_name = "Oracle Database (Rust 原生)"
+version = "0.2.3"
+publisher = "rds.driver.oracle-rust"
+
+[transport]
+kind = "network"
+scheme = "oracle"
+default_port = 1521
+tls = ["ssl", "ssl_ca"]
+ssh = true
+proxy = true
+auth = ["password"]
+
+[[form.fields]]
+key = "service"
+label = "服务名"
+required = true
+placeholder = "ORCLPDB1"
+
+[[form.fields]]
+key = "role"
+label = "连接角色"
+type = "select"
+options = ["normal", "sysdba", "sysoper"]
+default = "normal"
+
+[capabilities]
+transaction = "full"
+stream = "client"
+cancel = "kill"
+ddl = ["rename", "drop", "truncate"]
+introspect = ["table", "view", "column", "index", "constraint", "routine", "sequence", "trigger"]
+ddl_source = false
+federation = "read-only"`,
+  oracle_jdbc:`[source]
+id = "oracle_jdbc"
+family = "oracle"
+display_name = "Oracle Database (JDBC 桥)"
+version = "0.9.0"
+publisher = "rds.driver.oracle-jdbc"
+
+[transport]
+kind = "network"
+scheme = "oracle"
+default_port = 1521
+tls = ["ssl"]
+ssh = false          # 未声明 → 界面不出现 SSH 页
+proxy = false
+auth = ["password"]
+
+[capabilities]
+query = "full"
+transaction = "full"
+cancel = "kill"
+introspect = []      # 空：没有元数据浏览器，导航树为空
+ddl = []             # 不改结构
+ddl_source = false`,
+  postgres_native:`[source]
+id = "postgres_native"
+family = "postgresql"
+display_name = "PostgreSQL (Official)"
+version = "内核"
+
+[transport]
+kind = "network"
+scheme = "postgres"
+default_port = 5432
+# 该客户端库真认的 TLS 词汇，别的键写了也不生效
+tls = ["sslmode", "sslrootcert", "sslcert", "sslkey"]
+ssh = true
+proxy = true
+auth = ["password"]
+
+[capabilities]
+transaction = "full"
+stream = "server"
+cancel = "protocol"
+ddl = ["rename", "drop", "truncate"]
+introspect = ["table", "view", "column", "index", "constraint", "routine", "sequence", "trigger"]
+ddl_source = false   # PG 没有等价原文，恒合成
+federation = "full"`,
+  mysql_native:`[source]
+id = "mysql_native"
+family = "mysql"
+display_name = "MySQL (Official)"
+version = "内核"
+
+[transport]
+kind = "network"
+scheme = "mysql"
+default_port = 3306
+tls = ["ssl-mode", "ssl-ca", "ssl-cert", "ssl-key"]
+ssh = true
+proxy = true
+
+[capabilities]
+transaction = "full"
+stream = "client"
+cancel = "kill"
+sequence = "not-applicable"
+ddl_source = true
+federation = "read-only"`,
+  sqlite:`[source]
+id = "sqlite"
+family = "sqlite"
+display_name = "SQLite (rusqlite)"
+version = "内核"
+
+[transport]
+kind = "file"
+scheme = "sqlite"
+file_ext = [".db", ".sqlite", ".sqlite3"]
+# 没有 host / port / tls / ssh：文件型就是这样
+bootstrap = ["journal_mode", "synchronous", "busy_timeout", "foreign_keys"]
+
+[capabilities]
+transaction = "full"
+stream = "none"
+cancel = "kill"
+ddl = ["rename", "drop", "truncate"]   # truncate 走 DELETE FROM
+sequence = "not-applicable"
+routine = "not-applicable"
+ddl_source = true
+federation = "read-only"`,
+  duckdb:`[source]
+id = "duckdb"
+family = "duckdb"
+display_name = "DuckDB (duckdb-rs)"
+version = "内核"
+
+[transport]
+kind = "file"
+scheme = "duckdb"
+file_ext = [".duckdb", ".ddb"]
+
+[capabilities]
+transaction = "full"
+stream = "client"
+sequence = "partial"      # 有序列对象，但内省未实现 → 如实标部分
+trigger = "not-applicable"
+routine = "not-applicable"
+ddl_source = true
+federation = "host"
+memory_limit = true`,
+  mssql:`[source]
+id = "mssql"
+family = "mssql"
+display_name = "SQL Server (Rust)"
+version = "1.1.2"
+
+[transport]
+kind = "network"
+scheme = "mssql"
+default_port = 1433
+tls = ["encrypt", "trust_server_certificate"]
+ssh = true
+proxy = true
+
+[capabilities]
+transaction = "full"
+stream = "partial"
+ddl = ["rename", "drop", "truncate"]
+introspect = ["table", "view", "column", "index", "constraint", "routine", "trigger"]
+ddl_source = false`,
+  postgresql:`[source]
+id = "postgresql"
+family = "postgresql"
+display_name = "PostgreSQL"
+version = "1.4.0"
+publisher = "rds.driver.postgres-py"
+
+[transport]
+kind = "network"
+scheme = "postgres"
+default_port = 5432
+tls = ["sslmode"]
+ssh = true
+proxy = true
+# 该实现只声明自己验证过的内省面
+[capabilities]
+introspect = ["table", "view", "column", "routine"]
+stream = "partial"`,
+  mysql:`[source]
+id = "mysql"
+family = "mysql"
+display_name = "MySQL (sqlx)"
+version = "0.9.1"
+publisher = "rds.driver.sqlx"
+# 插件尚未安装：清单已注册，安装后自动出现`,
+};
+
+const FAMILY_TEMPLATES = {
+  postgresql:{level:"catalog → schema", folders:"表 / 视图 / 例程 / 序列 / 触发器", search:"注释：表·视图·列·例程；定义：例程·视图", inline:"主机名 / 大小"},
+  mysql:{level:"库即 schema", folders:"表 / 视图 / 例程 / 触发器", search:"注释：表·列·例程；定义：例程", inline:"主机名 / 大小"},
+  mariadb:{level:"库即 schema", folders:"表 / 视图 / 例程 / 触发器", search:"注释：表·列；定义：例程", inline:"主机名 / 大小"},
+  oracle:{level:"schema → 对象", folders:"表 / 视图 / 例程 / 序列 / 触发器", search:"注释：表·列；定义：例程", inline:"主机名 / 大小"},
+  mssql:{level:"database → schema", folders:"表 / 视图 / 例程 / 序列 / 触发器", search:"注释：表·列；定义：例程", inline:"主机名 / 大小"},
+  sqlite:{level:"单库", folders:"表 / 视图 / 触发器", search:"注释：表·列", inline:"大小"},
+  duckdb:{level:"单库 + main schema", folders:"表 / 视图 / 序列", search:"注释：表·列", inline:"大小"},
+  clickhouse:{level:"database → table", folders:"表 / 视图", search:"注释：表", inline:"大小"},
+  mongodb:{level:"database → collection", folders:"集合", search:"—", inline:"—"},
+  redis:{level:"database → key", folders:"键", search:"—", inline:"—"}
+};
+
+/* ============================================================
+   2. 状态与工具
+   ============================================================ */
+const S = {
+  step:1, family:null, provider:null, form:{}, test:"idle", scenario:"ok",
+  report:null, saved:false, tab:"manifest", inspector:true, theme:"dark"
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+
+function fam(id){ return FAMILIES.find(f=>f.id===id); }
+function prov(id){ return PROVIDERS.find(p=>p.id===id); }
+function current(){ return S.provider ? prov(S.provider) : null; }
+function providersOf(fid){ return PROVIDERS.filter(p=>p.family===fid); }
+function installedOf(fid){ return providersOf(fid).filter(p=>!p.uninstalled); }
+
+function icon(name, cls){
+  const c = cls||"";
+  const p = {
+    db:'<ellipse cx="12" cy="6" rx="6" ry="2.4"/><path d="M6 6v12c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V6"/>',
+    file:'<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
+    bolt:'<path d="M13 3L5 14h6l-1 7 9-11h-6z"/>',
+    docs:'<rect x="4" y="7" width="12" height="13" rx="1.5"/><path d="M8 4h10v13"/>',
+    kv:'<circle cx="9" cy="12" r="3"/><path d="M12 12h8M17 12v3"/>',
+    check:'<path d="M4.5 12.5l4.5 4.5 10-10"/>',
+    x:'<path d="M6 6l12 12M18 6L6 18"/>',
+    alert:'<path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17.2v.1"/>',
+    chev:'<path d="M9 5l7 7-7 7"/>',
+    plus:'<path d="M12 5v14M5 12h14"/>',
+    arrow:'<path d="M4 12h15M13 5l7 7-7 7"/>',
+    search:'<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
+    table:'<rect x="4" y="5" width="16" height="14" rx="1.5"/><path d="M4 10h16M9.3 10v9"/>',
+    eye:'<path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/>',
+    fn:'<rect x="4" y="5" width="16" height="14" rx="1.5"/><path d="M9 9c3 0 3 6 6 6"/>',
+    list:'<path d="M8 6h12M8 12h12M8 18h12M4 6v.1M4 12v.1M4 18v.1"/>',
+    zap:'<path d="M13 2L4 13h6l-1 9 9-11h-6z"/>',
+    spinner:'<circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="12 30"/>',
+    dash:'<path d="M5 12h14"/>'
+  }[name] || "";
+  return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" class="'+c+'" aria-hidden="true">'+p+'</svg>';
+}
+
+function toast(msg){
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._h); toast._h = setTimeout(()=>t.classList.remove("show"), 2200);
+}
+
+/* ============================================================
+   3. 步骤轨
+   ============================================================ */
+const STEP_DEF = [
+  {t:"选择类型", s:"族 + 默认模板"},
+  {t:"选择实现", s:"内置或插件"},
+  {t:"连接参数", s:"清单生成表单"},
+  {t:"测试连接", s:"分阶段诊断"},
+  {t:"确认能力", s:"声明 / 实测 / 界面"}
+];
+
+function renderSteps(){
+  const box = $("steps");
+  box.innerHTML = STEP_DEF.map((d,i)=>{
+    const n = i+1;
+    const disabled = n>1 && !S.family;
+    const done = n < S.step;
+    return '<li><button class="step-btn '+(S.step===n?"active":"")+(done?" done":"")+'" data-act="goto" data-arg="'+n+'"'+(disabled?" disabled":"")+'>'+
+      '<span class="step-no">'+(done?icon("check"):n)+'</span><span class="t">'+d.t+'</span></button>'+
+      '<span class="s">'+d.s+'</span></li>';
+  }).join("")+
+  '<li class="fill"></li>'+
+  '<li class="rail-note">'+
+    '<div>族：语义分组<br>实现：唯一注册键<br>连接：引用实现</div>'+
+    '<div style="margin-top:8px;color:var(--fg-dim)">本页没有任何按数据库名写的分支。</div>'+
+  '</li>';
+}
+
+/* ============================================================
+   4. 中部内容
+   ============================================================ */
+function renderStage(){
+  const box = $("stage");
+  if(S.step===1) box.innerHTML = viewFamily();
+  else if(S.step===2) box.innerHTML = viewProvider();
+  else if(S.step===3) box.innerHTML = viewForm();
+  else if(S.step===4) box.innerHTML = viewTest();
+  else box.innerHTML = S.saved ? viewSaved() : viewConfirm();
+  renderFoot();
+}
+
+/* ---- 步骤 1：族 ---- */
+function viewFamily(){
+  const groups = [
+    {k:"relational", label:"关系型"},
+    {k:"file-based", label:"文件型"},
+    {k:"analytics", label:"分析型"},
+    {k:"nosql", label:"文档 / 键值"}
+  ];
+  let html = '<div class="stage-head"><h2>选择类型</h2><span class="hint">10 个族，按分类归组</span></div>'+
+    '<p class="stage-lead">族是语义分组：决定图标、导航分组与默认模板，不承担行为。同一个族可以有多个实现，数量来自注册表，不是写死的。</p>';
+  groups.forEach(g=>{
+    const list = FAMILIES.filter(f=>f.cat===g.k);
+    if(!list.length) return;
+    html += '<div style="margin:2px 0 8px;font-size:11px;color:var(--fg-muted);letter-spacing:.3px">'+g.label+'</div>';
+    html += '<div class="fam-grid" style="margin-bottom:14px">'+list.map(f=>{
+      const ps = providersOf(f.id), ins = installedOf(f.id);
+      const verified = ins.filter(p=>p.verified==="full").length;
+      let meta;
+      if(!f.enabled) meta = '<span class="none">已停用</span>';
+      else if(!providersOf(f.id).length) meta = '<span class="none">暂无实现</span>';
+      else meta = providersOf(f.id).length+' 个实现'+(verified?' · <span style="color:var(--ok)">'+verified+' 已验收</span>':'');
+      return '<button class="fam'+(f.enabled?"":" disabled")+'" data-act="family" data-arg="'+f.id+'" aria-pressed="'+(S.family===f.id)+'">'+
+        '<span class="ic">'+icon(f.icon)+'</span>'+
+        '<span style="min-width:0"><span class="name">'+f.name+'</span><span class="cat">'+f.cat+'</span></span>'+
+        '<span class="meta">'+meta+'</span></button>';
+    }).join("")+'</div>';
+  });
+  const sel = S.family ? fam(S.family) : null;
+  if(sel && sel.hint){
+    html += '<div class="empty-note">'+esc(sel.hint)+'</div>';
+  } else if(sel){
+    const t = FAMILY_TEMPLATES[sel.id] || {};
+    html += '<div class="empty-note">该族默认模板：层级 '+esc(t.level||"—")+'；文件夹 '+esc(t.folders||"—")+'。这些只是默认值，实现可以在清单里覆盖。</div>';
+  }
+  return html;
+}
+
+/* ---- 步骤 2：实现 ---- */
+function viewProvider(){
+  const f = fam(S.family);
+  const list = providersOf(S.family);
+  let html = '<div class="stage-head"><h2>选择实现</h2><span class="hint">'+list.length+' 个 · '+f.name+'</span></div>'+
+    '<p class="stage-lead">实现有自己的注册键、版本与验收报告。下拉里同时标出来源：内置写「内置」，插件写插件短码——同族两个实现看起来才不是同一个。</p>';
+
+  if(!list.length){
+    html += '<div class="prov-empty">这个族还没有任何实现。<br>可以先安装同族插件，或让现有实现在清单里声明 <span class="mono">family = "'+esc(S.family)+'"</span>——不需要改应用。</div>';
+    return html;
+  }
+
+  html += '<div class="prov-list">'+list.map(p=>{
+    const verBadge = p.verified==="full" ? '<span class="badge ok">已验收</span>'
+      : p.verified==="partial" ? '<span class="badge warn">部分验收</span>'
+      : '<span class="badge err">未验收</span>';
+    const src = p.origin==="builtin" ? '<span class="badge strong">内置</span>'
+      : '<span class="badge accent">插件 · '+esc(p.short)+'</span>';
+    const chips = capChips(p);
+    return '<button class="prov'+(p.uninstalled?" uninstalled":"")+'" data-act="provider" data-arg="'+p.id+'" aria-pressed="'+(S.provider===p.id)+'">'+
+      '<span class="p-main">'+
+        '<span class="p-line1"><span class="p-name">'+esc(p.name)+'</span>'+src+(p.uninstalled?'<span class="badge">未安装</span>':'')+'</span>'+
+        '<span class="p-line2"><span class="p-id mono">'+esc(p.id)+'</span><span class="chip">v'+esc(p.version)+'</span>'+chips+'</span>'+
+        '<span class="p-note">'+esc(p.note)+'</span>'+
+      '</span>'+
+      '<span class="p-right">'+verBadge+'<span style="font-size:10px;color:var(--fg-dim);max-width:130px;text-align:right;line-height:1.45">'+esc(p.report)+'</span></span>'+
+    '</button>';
+  }).join("")+'</div>';
+
+  const p = current();
+  if(p){
+    html += '<div style="margin-top:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
+      '<span class="badge">差异只在清单里</span>'+
+      '<span style="font-size:11px;color:var(--fg-muted)">切到 <button class="btn ghost small" data-act="jump-sqlite">SQLite（文件型）</button> 看表单整体变形——应用没有为它写过界面。</span>'+
+    '</div>';
+  }
+  return html;
+}
+
+function capChips(p){
+  const yes = [];
+  if(p.caps.transaction==="full"||p.caps.transaction==="partial") yes.push("事务");
+  if(p.caps.introspect!==undefined && p.caps.routine==="full") yes.push("例程");
+  if(p.caps.ddl_source==="full") yes.push("源版 DDL");
+  if(p.caps.federation==="full") yes.push("联邦宿主");
+  const no = CAP_KEYS.filter(k=>k.k!=="table_editor").filter(k=>{
+    const v = p.caps[k.k]; return v==="none"||v==="na";
+  }).length;
+  let out = yes.slice(0,3).map(t=>'<span class="chip">'+t+'</span>').join("");
+  if(no) out += '<span class="chip no">'+no+' 项不适用</span>';
+  return out;
+}
+
+/* ---- 步骤 3：表单 ---- */
+function viewForm(){
+  const p = current();
+  if(!p) return '<div class="prov-empty">先回到第 2 步选一个实现。</div>';
+  const file = p.transport==="file";
+  let html = '<div class="stage-head"><h2>连接参数</h2><span class="hint">'+esc(p.name)+' · '+esc(p.scheme)+'://</span></div>'+
+    '<p class="stage-lead">下面的输入框、端口默认值、高级页，全部来自这份清单的 <span class="mono">[transport]</span> 与 <span class="mono">[[form.fields]]</span>。换实现就换表单，应用侧零改动。</p>'+
+    '<div class="dsn-bar">'+
+      '<div class="wrap"><input id="dsn" class="mono" placeholder="'+(file?'粘贴文件路径，或选择文件':'粘贴连接串，自动反填字段')+'" value="'+esc(S.dsn||"")+'" aria-label="粘贴连接串"></div>'+
+      '<button class="btn" data-act="parse-dsn">解析</button>'+
+      '<button class="btn ghost" data-act="fill-demo">填入示例</button>'+
+    '</div>';
+
+  html += '<div class="form-grid">'+p.fields.map(f=>{
+    const val = S.form[f.key]!==undefined ? S.form[f.key] : (f.key==="port" ? String(p.port||"") : "");
+    const cls = "ctl"+(f.mono?" mono":"");
+    let ctl;
+    if(f.type==="select"){
+      ctl = '<select class="'+cls+'" data-field="'+f.key+'">'+f.options.map(o=>'<option'+(String(val)===o?" selected":"")+'>'+esc(o)+'</option>').join("")+'</select>';
+    } else if(f.type==="file"){
+      ctl = '<div class="file-pick"><input class="'+cls+'" data-field="'+f.key+'" value="'+esc(val)+'" placeholder="'+esc(f.ph||"")+'"><button class="btn" data-act="toast" data-arg="原型：系统文件选择器不入演示">浏览…</button></div>';
+    } else {
+      ctl = '<input class="'+cls+'" type="'+(f.type==="password"?"password":"text")+'" data-field="'+f.key+'" value="'+esc(val)+'" placeholder="'+esc(f.ph||"")+'">';
+    }
+    return '<div class="field'+(f.wide?" wide":"")+'"><label>'+esc(f.label)+(f.req?'<span class="req">*</span>':'')+'</label>'+ctl+(f.help?'<div class="help">'+esc(f.help)+'</div>':'')+'</div>';
+  }).join("")+'</div>';
+
+  /* 高级页：只在清单声明时出现 */
+  const advs = [];
+  if(p.tls && p.tls.length) advs.push("tls");
+  if(p.ssh) advs.push("ssh");
+  if(p.proxy) advs.push("proxy");
+  const absent = [];
+  if(!p.tls || !p.tls.length) absent.push("TLS 未声明");
+  if(!p.ssh) absent.push("SSH 未声明");
+  if(!p.proxy) absent.push("代理未声明");
+
+  if(advs.length || absent.length){
+    if(S.advTab && advs.indexOf(S.advTab)<0) S.advTab = advs[0] || null;
+    if(!S.advTab) S.advTab = advs[0] || null;
+    html += '<div class="adv"><div class="adv-tabs">'+
+      advs.map(t=>'<button class="adv-tab '+(S.advTab===t?"on":"")+'" data-act="adv" data-arg="'+t+'">'+({tls:"TLS",ssh:"SSH 隧道",proxy:"代理"})[t]+'</button>').join("")+
+      (absent.length?'<span class="absent">'+absent.join(" · ")+'</span>':'')+
+    '</div><div class="adv-body">'+advBody(p,S.advTab)+'</div></div>';
+  }
+
+  if(file){
+    html += '<div class="adv-note" style="margin-top:12px">文件型驱动的属性由驱动在<b>开库时</b>应用（PRAGMA / SET），白名单校验并读回比对；做不到就报错，不静默降级。</div>';
+  } else {
+    html += '<div class="adv-note" style="margin-top:12px">TLS 参数按这个客户端库真认的词汇下发：<span class="mono">'+esc(p.tls.join(" / "))+'</span>。写成别的键不会生效——所以清单里只写它认的。</div>';
+  }
+  return html;
+}
+
+function advBody(p,tab){
+  if(!tab) return '<div class="adv-note">该实现没有声明任何高级传输项。</div>';
+  if(tab==="tls"){
+    const vocab = p.tls.join(" · ");
+    const sel = (p.tls[0]==="sslmode") ? '<div class="field"><label>校验级别</label><select class="ctl"><option>require</option><option>prefer</option><option>verify-ca</option><option>verify-full</option></select></div>' : '';
+    return '<div class="form-grid">'+sel+
+      '<div class="field"><label>CA 证书</label><input class="ctl mono" placeholder="选择或输入 .pem 路径"></div>'+
+      '<div class="field"><label>客户端证书</label><input class="ctl mono" placeholder="可选"></div>'+
+      '<div class="field"><label>客户端私钥</label><input class="ctl mono" placeholder="可选"></div>'+
+      '</div><div class="adv-note">本实现认的参数：<span class="mono">'+esc(vocab)+'</span>。'+
+      (p.id==="mysql_native"?'客户端证书只接受 PKCS#12（.p12/.pfx）；PEM 两件套会报可见错误并引导换实现。':'')+'</div>';
+  }
+  if(tab==="ssh"){
+    return '<div class="form-grid">'+
+      '<div class="field"><label>跳板机</label><input class="ctl mono" placeholder="10.0.0.5"></div>'+
+      '<div class="field"><label>端口</label><input class="ctl mono" placeholder="22"></div>'+
+      '<div class="field"><label>用户</label><input class="ctl" placeholder="jump"></div>'+
+      '<div class="field"><label>认证</label><select class="ctl"><option>私钥</option><option>口令</option><option>代理转发</option></select></div>'+
+      '<div class="field wide"><label>私钥路径</label><input class="ctl mono" placeholder="~/.ssh/id_ed25519"></div>'+
+      '</div><div class="adv-note">隧道由应用侧建立，实现只拿到最终地址——所以任何一个实现都不需要自己会 SSH。</div>';
+  }
+  return '<div class="form-grid">'+
+    '<div class="field"><label>类型</label><select class="ctl"><option>HTTP</option><option>SOCKS5</option></select></div>'+
+    '<div class="field"><label>地址</label><input class="ctl mono" placeholder="127.0.0.1:7890"></div>'+
+    '<div class="field"><label>认证</label><input class="ctl" placeholder="可选"></div>'+
+    '</div><div class="adv-note">代理同样属于传输链，不属于源。</div>';
+}
+
+/* ---- 步骤 4：测试 ---- */
+function buildStages(p, scenario){
+  const isFile = p.transport==="file";
+  const ep = endpointOf(p);
+  const arr = [];
+  if(isFile){
+    arr.push({name:"打开文件", ok:true, detail:esc(ep.path)+" · 可读写", t:"1 ms"});
+    arr.push({name:"校验文件头", ok:true, detail:"SQLite 3 格式 · 页大小 4096", t:"2 ms"});
+    arr.push({name:"读取元数据", ok:true, detail:"4 个对象 · 1 个 schema", t:"9 ms"});
+    arr.push({name:"试读表", ok:true, detail:"SELECT 1 LIMIT 1 返回 1 行", t:"12 ms"});
+  } else {
+    arr.push({name:"解析地址", ok:true, detail:esc(ep.host)+":"+esc(String(p.port)), t:"0 ms"});
+    arr.push({name:"建立 TCP", ok:true, detail:"直连成功", t:"8 ms"});
+    if(p.tls && p.tls.length){
+      arr.push({name:"TLS 握手", ok: scenario!=="tls", detail: scenario==="tls" ? "证书链终止于自签根，主机名未校验" : "TLS 1.3 · 证书链完整 · 主机名匹配", t: scenario==="tls"?"31 ms":"24 ms"});
+    }
+    arr.push({name:"身份认证", ok: scenario!=="auth", detail: scenario==="auth" ? "服务端拒绝凭据（ORA-01017）" : "口令认证通过 · role=normal", t: scenario==="auth"?"46 ms":"39 ms"});
+    arr.push({name:"读取版本", ok:true, detail:"Oracle 19.3.0.0.0 · 服务端字符集 AL32UTF8", t:"7 ms"});
+    arr.push({name:"试读元数据", ok:true, warn: scenario==="introspect", detail: scenario==="introspect" ? "表 / 视图 / 例程已返回；约束与索引该实现未实现" : "4 个 schema · 128 张表 · 37 个视图 · 6 个例程", t:"62 ms"});
+  }
+  if(scenario==="auth" || scenario==="tls"){
+    /* 后续阶段跳过 */
+    let failed=false;
+    return arr.map(s=>{
+      if(!s.ok) { failed=true; return s; }
+      return failed ? Object.assign({},s,{skip:true}) : s;
+    });
+  }
+  return arr;
+}
+
+function endpointOf(p){
+  if(p.transport==="file"){
+    return {path: S.form.file || (p.id==="duckdb" ? "D:\\data\\analytics.duckdb" : "D:\\data\\shop.db")};
+  }
+  const host = S.form.host || "10.0.0.12";
+  const db = S.form.service || S.form.database || "ORCLPDB1";
+  return {host, db, url: p.scheme+"://"+(S.form.user||"scott")+":•••@"+host+":"+(p.port||"")+"/"+db};
+}
+
+function viewTest(){
+  const p = current();
+  if(!p) return '<div class="prov-empty">先回到第 2 步选一个实现。</div>';
+  const ep = endpointOf(p);
+  const isFile = p.transport==="file";
+  let html = '<div class="stage-head"><h2>测试连接</h2><span class="hint">'+esc(p.id)+'</span></div>'+
+    '<p class="stage-lead">分阶段回报：错在哪一段、下一步做什么，都写在对应那一行。不用一整段错误文本去猜。</p>';
+
+  html += '<div class="endpoint"><span class="ep-mono">'+esc(isFile?ep.path:(p.scheme+"://"+ep.host+":"+p.port+"/"+ep.db))+'</span>'+
+    '<span class="spacer"></span><span class="badge">'+esc(p.name)+'</span>'+
+    '<span class="badge">'+(isFile?"文件":"TCP"+(p.ssh?" / SSH":"")+(p.tls&&p.tls.length?" / TLS":""))+'</span></div>';
+
+  html += '<div class="scenarios"><span style="font-size:10.5px;color:var(--fg-dim);align-self:center;margin-right:2px">模拟：</span>'+
+    [["ok","正常"],["auth","认证失败"],["tls","证书不受信"],["introspect","内省不完整"]].map(([k,t])=>
+      '<button class="scn '+(S.scenario===k?"on":"")+'" data-act="scenario" data-arg="'+k+'">'+t+'</button>').join("")+'</div>';
+
+  if(S.test==="idle"){
+    html += '<div class="empty-note">还没测。点右下角「测试连接」——六段跑完会给出端点摘要与能力预览。</div>';
+    return html;
+  }
+
+  const st = S.report;
+  html += '<div class="stages">'+st.stages.map((s,i)=>{
+    let cls="", ic="dim";
+    if(s.skip){ cls="skip"; ic="dash"; }
+    else if(s.state==="running"){ cls="running"; ic="run"; }
+    else if(s.state==="pending"){ ic="dim"; }
+    else if(s.warn){ cls="warn"; ic="warn"; }
+    else if(s.ok){ ic="ok"; }
+    else { cls="fail"; ic="err"; }
+    const iconHtml = s.state==="running" ? '<span class="spin">'+icon("spinner","run")+'</span>' : icon(ic);
+    return '<div class="stg '+cls+'"><span class="ico '+ic+'">'+iconHtml+'</span>'+
+      '<span class="nm">'+esc(s.name)+'</span><span class="dt">'+(s.state==="pending"?"等待上一阶段…":esc(s.detail||""))+'</span>'+
+      '<span class="tm">'+(s.t||"")+'</span></div>';
+  }).join("")+'</div>';
+
+  if(S.test==="fail"){
+    const failStage = st.stages.find(s=>!s.ok && !s.skip) || {};
+    html += diagFor(p, failStage.name);
+  } else if(S.test==="ok" && S.scenario==="introspect"){
+    html += diagFor(p,"试读元数据",true);
+  } else if(S.test==="ok"){
+    html += '<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">'+
+      '<span class="badge ok">6 段全通过</span>'+
+      '<span style="font-size:11px;color:var(--fg-muted)">可以进入下一步；能力清单会按「声明 / 实测 / 界面」三列展示。</span></div>';
+  }
+  return html;
+}
+
+function diagFor(p, stage, warn){
+  const map = {
+    "TLS 握手":{t:"证书链不可信", where:p.id+" · tls = [\""+(p.tls||[]).join("\", \"")+"\"]", fix:"把服务端 CA 导入系统信任库，或在「TLS」页显式允许自签。显式允许会在能力表里标为降级（例如 verify-ca → 无）。"},
+    "身份认证":{t:"凭据被拒绝", where:p.id+" · auth = [\"password\"]", fix:"确认服务名与 SID 不是同一个字段（清单声明的是 service_name），并检查账号是否被锁（ORA-28000）。改完点「重新测试」，不用重填其它字段。"},
+    "试读元数据":{t:"部分对象读不到", where:p.id+" · introspect 未声明 constraint / index", fix:"这不是连接失败：该实现没声明约束与索引内省，导航会照常打开这两个文件夹但注明「该源不提供」。要补齐得在实现里加，不是在界面里配。"}
+  };
+  const d = map[stage] || {t:"阶段失败", where:p.id, fix:"查看实现日志；这一段没有通过，后续阶段未执行。"};
+  return '<div class="diag'+(warn?" warn":"")+'">'+
+    '<div class="d-t">'+esc(d.t)+'</div>'+
+    '<div class="d-where">'+esc(d.where)+'</div>'+
+    '<div class="d-fix">'+esc(d.fix)+'</div></div>';
+}
+
+/* ---- 步骤 5：确认 / 完成 ---- */
+function viewConfirm(){
+  const p = current();
+  if(!p) return '<div class="prov-empty">先回到第 2 步选一个实现。</div>';
+  const f = fam(p.family);
+  const ep = endpointOf(p);
+  const isFile = p.transport==="file";
+
+  let html = '<div class="stage-head"><h2>确认能力</h2><span class="hint">保存前先说清楚</span></div>'+
+    '<p class="stage-lead">界面取「声明 / 实测 / 界面」里最弱的一级：清单说支持但报告没验过，就不打勾；清单没声明，就明说不提供。</p>';
+
+  html += '<div class="sum-card">'+
+    row("族", f.name+" · <span class='mono'>"+esc(p.family)+"</span>")+
+    row("实现", esc(p.name)+" · <span class='mono'>"+esc(p.id)+"</span> · "+(p.origin==="builtin"?"内置":"插件 "+esc(p.short)))+
+    row("端点", "<span class='mono'>"+esc(isFile?ep.path:(p.scheme+"://"+ep.host+":"+p.port+"/"+ep.db))+"</span>")+
+    row("传输链", isFile?"本地文件":("直连"+(p.ssh?" → SSH 可选":"")+(p.tls&&p.tls.length?" → TLS":"")+" · "+esc((p.tls||[]).join(" / "))||"—"))+
+    row("一致性报告", esc(p.report))+
+  '</div>';
+
+  html += '<table class="cap-table"><colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"></colgroup>'+
+    '<thead><tr><th>能力</th><th>清单声明</th><th>一致性报告</th><th>界面显示</th></tr></thead><tbody>'+
+    CAP_KEYS.map(k=>{
+      const v = p.caps[k.k] || "none";
+      const d = declaredLabel(v);
+      const r = reportLabel(p,v);
+      const u = uiLabel(p,v);
+      return '<tr><td><span class="cap-name">'+k.label+'</span><span class="cap-sub">'+k.sub+'</span></td>'+
+        '<td class="tone-dim">'+d+'</td>'+
+        '<td class="'+r.cls+'">'+r.text+'</td>'+
+        '<td class="'+u.cls+'">'+u.text+'</td></tr>';
+    }).join("")+'</tbody></table>';
+
+  const nots = CAP_KEYS.filter(k=>{
+    const v=p.caps[k.k]; return v==="none"||v==="na";
+  }).map(k=>k.label);
+  if(nots.length){
+    html += '<div class="cap-note"><b style="color:var(--fg)">这个源不能做的：</b>'+nots.join(" · ")+
+      '。界面里这些入口会置灰并写明原因，不做成空列表。</div>';
+  }
+  return html;
+}
+
+function row(k,v){ return '<div class="sum-row"><span class="k">'+k+'</span><span class="v">'+v+'</span></div>'; }
+
+function declaredLabel(v){
+  return {full:"支持", "read-only":"只读", partial:"部分", none:"不提供", na:"不适用", notbuilt:"未实现"}[v] || "—";
+}
+function reportLabel(p,v){
+  if(v==="none"||v==="na"||v==="notbuilt") return {text:"—",cls:"tone-dim"};
+  if(p.verified==="none") return {text:"未验收",cls:"tone-warn"};
+  if(p.verified==="partial" || v==="partial") return {text:"部分通过",cls:"tone-warn"};
+  return {text:"通过",cls:"tone-ok"};
+}
+function uiLabel(p,v){
+  if(v==="notbuilt") return {text:"功能未实现",cls:"tone-dim"};
+  if(v==="none"||v==="na") return {text:"该源不提供",cls:"tone-dim"};
+  if(v==="read-only") return {text:"只读",cls:"tone-info"};
+  if(p.verified==="none") return {text:"未验收",cls:"tone-warn"};
+  if(p.verified==="partial" || v==="partial") return {text:"部分支持",cls:"tone-warn"};
+  return {text:"支持",cls:"tone-ok"};
+}
+
+function viewSaved(){
+  const p = current();
+  const f = fam(p.family);
+  return '<div class="stage-head"><h2>已保存</h2><span class="hint">oracle_prod · '+esc(p.name)+'</span></div>'+
+    '<p class="stage-lead">连接已落库，引用的是实现 id，不是族名。同族还有其它实现时，可以在这里切换，不用新建连接。</p>'+
+    '<div class="done-wrap"><div class="done-left">'+
+      '<h3>导航树</h3><p>空文件夹与「不提供」现在是两件事。</p>'+
+      treeHtml()+
+    '</div><div>'+
+      '<h3 style="margin:0 0 6px;font-size:13px">接下来</h3><p style="margin:0 0 14px;font-size:11.5px;color:var(--fg-muted);line-height:1.7">双击连接打开工作区；或在连接属性里查看完整能力表。</p>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
+        '<button class="btn" data-act="toast" data-arg="原型：打开属性面板不入演示">打开连接</button>'+
+        '<button class="btn ghost" data-act="restart">再建一个</button>'+
+      '</div>'+
+      '<div class="cap-note" style="margin-top:18px">保存时一并写入了三项：实现 id、能力快照、报告指纹。实现升级后能力变了，界面能立刻看出「已验收」是否失效。</div>'+
+    '</div></div>';
+}
+
+function treeHtml(){
+  const p = current();
+  const seq = p.caps.sequence;
+  const rout = p.caps.routine;
+  const trg = p.caps.trigger;
+  const ddl = p.caps.ddl_source;
+  return '<div class="tree">'+
+    '<div class="r"><span style="color:var(--accent)">'+icon("db")+'</span><span class="nm">oracle_prod</span><span class="meta">Oracle · '+esc(p.short||"内置")+'</span><span class="ct">v'+esc(p.version)+'</span></div>'+
+    '<div class="ind"><div class="r" data-act="toast" data-arg="原型：树节点不可操作"><span style="color:var(--fg-muted)">'+icon("table")+'</span><span class="nm">表</span><span class="ct">128</span></div></div>'+
+    '<div class="ind"><div class="r" data-act="toast" data-arg="原型：树节点不可操作"><span style="color:var(--fg-muted)">'+icon("eye")+'</span><span class="nm">视图</span><span class="ct">37</span></div></div>'+
+    '<div class="ind"><div class="r'+(rout==="na"||rout==="none"?" na":"")+'" data-act="toast" data-arg="原型：树节点不可操作"><span style="color:var(--fg-muted)">'+icon("fn")+'</span><span class="nm">例程</span><span class="ct">'+(rout==="na"||rout==="none"?"该源不提供":"6")+'</span></div></div>'+
+    '<div class="ind"><div class="r'+(seq==="na"||seq==="none"?" na":"")+'" data-act="toast" data-arg="原型：树节点不可操作"><span style="color:var(--fg-muted)">'+icon("list")+'</span><span class="nm">序列</span><span class="ct">'+(seq==="na"||seq==="none"?"该源不提供":"0")+'</span></div></div>'+
+    '<div class="ind"><div class="r'+(trg==="na"||trg==="none"?" na":"")+'" data-act="toast" data-arg="原型：树节点不可操作"><span style="color:var(--fg-muted)">'+icon("zap")+'</span><span class="nm">触发器</span><span class="ct">'+(trg==="na"||trg==="none"?"该源不提供":"3")+'</span></div></div>'+
+    '<div class="ind"><div class="r" style="color:var(--fg-dim)"><span style="opacity:.6">'+icon("dash")+'</span><span class="nm" style="color:var(--fg-dim)">DDL 来源</span><span class="ct">'+(ddl==="full"?"源版原文":"合成")+'</span></div></div>'+
+  '</div>';
+}
+
+/* ============================================================
+   5. 契约面板
+   ============================================================ */
+const TAB_DEF = [
+  {k:"manifest", t:"清单"},
+  {k:"map", t:"生成映射"},
+  {k:"caps", t:"能力推导"},
+  {k:"family", t:"族模板"}
+];
+
+function renderInspector(){
+  const body = $("dlgBody");
+  body.classList.toggle("no-inspector", !S.inspector);
+  body.classList.toggle("inspector-open", S.inspector);
+
+  $("cTabs").innerHTML = TAB_DEF.map(t=>
+    '<button class="c-tab '+(S.tab===t.k?"on":"")+'" data-act="tab" data-arg="'+t.k+'">'+t.t+'</button>').join("");
+
+  const p = current();
+  const cBody = $("cBody");
+  if(S.tab==="family"){
+    const f = S.family ? fam(S.family) : null;
+    const t = f ? (FAMILY_TEMPLATES[f.id]||{}) : {};
+    cBody.innerHTML = '<div class="c-sub" style="margin-bottom:10px">族只提供默认值。下面每一行都可以被实现的清单覆盖。</div>'+
+      '<div class="map-row"><span class="src">family</span><span class="ar">→</span><span class="dst">'+(f?esc(f.id):"—")+'</span></div>'+
+      '<div class="map-row"><span class="src">层级</span><span class="ar">→</span><span class="dst">'+esc(t.level||"—")+'</span></div>'+
+      '<div class="map-row"><span class="src">文件夹</span><span class="ar">→</span><span class="dst">'+esc(t.folders||"—")+'</span></div>'+
+      '<div class="map-row"><span class="src">搜索范围</span><span class="ar">→</span><span class="dst">'+esc(t.search||"—")+'</span></div>'+
+      '<div class="map-row"><span class="src">行内统计</span><span class="ar">→</span><span class="dst">'+esc(t.inline||"—")+'</span></div>'+
+      '<div class="c-note">未登记的族不再「全关」：拿到通用可用档案，差异由实现声明覆盖，界面不假装它什么都不支持。</div>';
+    return;
+  }
+  if(!p){
+    cBody.innerHTML = '<div class="empty-note">选一个实现后，这里显示它的清单；第 1 步只显示族模板。</div>';
+    return;
+  }
+  if(S.tab==="manifest"){
+    cBody.innerHTML = '<div class="c-sub" style="margin-bottom:8px"><span class="mono">'+esc(p.id)+'</span> · schema v1</div>'+
+      '<div class="code">'+toml(MANIFESTS[p.id]||"# 该实现暂无清单")+'</div>'+
+      '<div class="c-note">清单在装载期校验；同族的差异（少序列、没有源版 DDL、TLS 词汇不同）都只写在这一份里。</div>';
+    return;
+  }
+  if(S.tab==="map"){
+    const isFile = p.transport==="file";
+    const rows = [
+      ["[source].display_name","第 2 步列表标题"],
+      ["[transport].scheme","端点摘要 · DSN 解析"],
+      ["[transport].default_port", isFile?"—（文件型无端口）":"端口默认 "+p.port],
+      ["[transport].tls","第 3 步高级页的 TLS 页"],
+      ["[transport].ssh / proxy", (p.ssh||p.proxy)?"高级页出现对应标签":"该页不出现"],
+      ["[[form.fields]]","第 3 步表单的第 "+(isFile?"1、2":"1–"+p.fields.length)+" 个控件"],
+      ["[capabilities].ddl","第 5 步第 4–6 行"],
+      ["[capabilities].introspect","第 5 步第 7–13 行"],
+      ["[capabilities].federation","第 5 步第 15 行"],
+      ["[probe]","第 4 步的 "+(isFile?4:6)+" 段"]
+    ];
+    cBody.innerHTML = '<div class="c-sub" style="margin-bottom:8px">同一份清单 → 这一页的每个部件</div>'+
+      rows.map(r=>'<div class="map-row"><span class="src">'+esc(r[0])+'</span><span class="ar">→</span><span class="dst">'+esc(r[1])+'</span></div>').join("")+
+      '<div class="c-note">应用层没有 <span class="mono">match family</span>：出现数据库名字面量，测试直接红。</div>';
+    return;
+  }
+  /* caps */
+  cBody.innerHTML = '<div class="c-sub" style="margin-bottom:4px">三级取最弱，界面永远不乐观</div>'+
+    '<div class="level"><span class="no">1</span><span class="t">清单声明</span><span class="v">'+(p.origin==="builtin"?"内置包":"插件包")+'</span></div>'+
+    '<div class="level"><span class="no">2</span><span class="t">门控消费方</span><span class="v">'+(p.uninstalled?"未安装，不生效":"每个键都有读者")+'</span></div>'+
+    '<div class="level"><span class="no">3</span><span class="t">一致性报告</span><span class="v">'+(p.verified==="full"?"全绿":p.verified==="partial"?"部分用例":"无报告")+'</span></div>'+
+    '<div class="formula">界面显示 = 最弱一级。<br>没报告 → 「未验收」；清单没声明 → 「该源不提供」。</div>'+
+    '<div class="c-note">没有消费者的键不许进字典——所以不会出现「声明支持但点了没反应」。当前实现仍把这层做成测试，而不是接口约束。</div>';
+  return;
+}
+
+function toml(src){
+  return src.split("\n").map(line=>{
+    if(/^\s*#/.test(line)) return '<span class="c">'+esc(line)+'</span>';
+    if(/^\[/.test(line.trim())) return '<span class="h">'+esc(line)+'</span>';
+    const m = line.match(/^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)(\s*=\s*)(.*)$/);
+    if(m) return esc(m[1])+'<span class="k">'+esc(m[2])+'</span>'+esc(m[3])+'<span class="s">'+esc(m[4])+'</span>';
+    return esc(line);
+  }).join("\n");
+}
+
+/* ============================================================
+   6. 底栏
+   ============================================================ */
+function renderFoot(){
+  const foot = $("foot");
+  if(S.saved){
+    foot.innerHTML = '<span class="f-hint">连接已保存为 oracle_prod，引用实现 <span class="mono">'+esc(S.provider)+'</span>。</span><span class="spacer"></span>'+
+      '<button class="btn ghost" data-act="restart">再建一个</button>'+
+      '<button class="btn primary" data-act="done">完成</button>';
+    return;
+  }
+  const hint = {
+    1:"选族只决定分组与默认模板；下一步才选具体实现。",
+    2:"同族多实现可以共存；停用一个时同族其它实现接住已有连接。",
+    3:"表单由清单生成——切到文件型实现会整块消失。",
+    4:"测试报告会一并存进连接，之后能力变化能对比出来。",
+    5:"保存时写入实现 id、能力快照与报告指纹。"
+  }[S.step];
+  const canNext = S.step===1 ? !!S.family : S.step===2 ? !!S.provider : S.step===3 ? true : S.test==="ok";
+  let primary = "";
+  if(S.step<4){
+    primary = '<button class="btn primary" data-act="next"'+(canNext?"":" disabled")+'>下一步</button>';
+  } else if(S.step===4){
+    primary = (S.test==="idle"?'<button class="btn primary" data-act="test">测试连接</button>':'<button class="btn" data-act="test">重新测试</button><button class="btn primary" data-act="next"'+(canNext?"":" disabled")+'>下一步</button>');
+  } else {
+    primary = '<button class="btn primary" data-act="save">保存并连接</button>';
+  }
+  foot.innerHTML = '<span class="f-hint">'+hint+'</span><span class="spacer"></span>'+
+    '<button class="btn ghost" data-act="cancel">取消</button>'+
+    '<button class="btn" data-act="back"'+(S.step===1?" disabled":"")+'>上一步</button>'+primary;
+}
+
+/* ============================================================
+   7. 交互
+   ============================================================ */
+function goStep(n){
+  if(n>1 && !S.family){ toast("先选择类型"); return; }
+  if(n>2 && !S.provider){ toast("先选择一个实现"); return; }
+  S.step = n;
+  if(n===4){ S.test="idle"; S.report=null; }
+  if(n!==4) { /* 保留测试结果以便返回 */ }
+  S.tab = n===1||n===2 ? "manifest" : n===3 ? "map" : n===4 ? "manifest" : "caps";
+  renderAll();
+}
+
+function renderAll(){ renderSteps(); renderStage(); renderInspector(); }
+
+function runTest(){
+  const p = current();
+  const stages = buildStages(p, S.scenario);
+  S.test = "running";
+  S.report = {stages: stages.map(s=>({name:s.name, detail:s.detail, t:s.t, ok:s.ok, warn:!!s.warn, skip:!!s.skip, state:"pending"}))};
+  renderStage();
+  let i = 0;
+  function tick(){
+    if(i>=S.report.stages.length){
+      const anyFail = S.report.stages.some(s=>!s.ok);
+      S.test = anyFail ? "fail" : "ok";
+      renderStage();
+      return;
+    }
+    const cur = S.report.stages[i];
+    cur.state = "running";
+    renderStage();
+    setTimeout(()=>{
+      if(cur.skip){ cur.state="done"; }
+      else cur.state="done";
+      i++;
+      renderStage();
+      setTimeout(tick, 120);
+    }, 380);
+  }
+  setTimeout(tick, 200);
+}
+
+document.addEventListener("click", (e)=>{
+  const el = e.target.closest("[data-act]");
+  if(!el) return;
+  const act = el.dataset.act, arg = el.dataset.arg;
+  switch(act){
+    case "family":
+      S.family = arg;
+      S.provider = null;
+      S.test="idle"; S.report=null;
+      renderAll();
+      break;
+    case "provider":
+      S.provider = arg;
+      S.test="idle"; S.report=null; S.form={};
+      S.tab = "manifest";
+      renderAll();
+      break;
+    case "goto": goStep(parseInt(arg,10)); break;
+    case "next": goStep(S.step+1); break;
+    case "back": goStep(S.step-1); break;
+    case "adv": S.advTab = arg; renderStage(); break;
+    case "scenario": S.scenario = arg; runTest(); break;
+    case "test": runTest(); break;
+    case "parse-dsn":
+      parseDsn(); break;
+    case "fill-demo":
+      fillDemo(); break;
+    case "jump-sqlite":
+      S.family="sqlite"; S.provider="sqlite"; S.form={}; S.advTab=null;
+      S.tab="map"; S.test="idle"; S.report=null; S.step=3;
+      renderAll(); toast("已切到文件型实现：表单整块换了，应用没有为它写界面");
+      break;
+    case "save":
+      S.saved = true;
+      renderAll();
+      toast("已保存：oracle_prod · "+(current()?current().name:""));
+      break;
+    case "restart":
+      S.step=1; S.family=null; S.provider=null; S.form={}; S.saved=false; S.test="idle"; S.report=null; S.dsn="";
+      S.tab="manifest"; renderAll();
+      break;
+    case "done": toast("原型：完成动作不入演示"); break;
+    case "cancel": toast("原型：取消返回工作台"); break;
+    case "tab": S.tab = arg; renderInspector(); break;
+    case "inspector":
+      S.inspector = true; renderInspector();
+      $("inspToggle").querySelector('[data-act="inspector"]').classList.add("on");
+      $("inspToggle").querySelector('[data-act="inspector-off"]').classList.remove("on");
+      break;
+    case "inspector-off":
+      S.inspector = false; renderInspector();
+      $("inspToggle").querySelector('[data-act="inspector"]').classList.remove("on");
+      $("inspToggle").querySelector('[data-act="inspector-off"]').classList.add("on");
+      break;
+    case "theme":
+      S.theme = S.theme==="dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", S.theme);
+      break;
+    case "toast": toast(arg || "原型"); break;
+  }
+});
+
+document.addEventListener("input", (e)=>{
+  const el = e.target;
+  if(el.dataset && el.dataset.field){
+    S.form[el.dataset.field] = el.value;
+  }
+  if(el.id==="dsn") S.dsn = el.value;
+});
+
+function parseDsn(){
+  const p = current();
+  const raw = ($("dsn") && $("dsn").value || "").trim();
+  if(!raw){ toast("先粘贴一条连接串"); return; }
+  if(p.transport==="file"){
+    S.form.file = raw.replace(/^sqlite:\/\//,"").replace(/^duckdb:\/\//,"");
+    S.dsn = raw;
+    renderStage(); toast("已按文件路径反填");
+    return;
+  }
+  try{
+    const url = new URL(raw);
+    const user = decodeURIComponent(url.username||"");
+    const pass = decodeURIComponent(url.password||"");
+    const host = url.hostname;
+    const port = url.port || String(p.port||"");
+    const db = decodeURIComponent((url.pathname||"").replace(/^\//,""));
+    if(host) S.form.host = host;
+    if(port) S.form.port = port;
+    if(db) { S.form.service = db; S.form.database = db; }
+    if(user) S.form.user = user;
+    if(pass) S.form.password = pass;
+    const role = url.searchParams.get("role");
+    if(role && p.fields.some(f=>f.key==="role")) S.form.role = role;
+    renderStage(); toast("已解析："+host+(port?":"+port:"")+(db?"/"+db:"")+" · 字段已反填");
+  }catch(err){
+    toast("这不是合法 URL：可试 scheme://user:pass@host:port/db");
+  }
+}
+
+function fillDemo(){
+  const p = current();
+  if(p.transport==="file"){
+    S.dsn = (p.id==="duckdb" ? "duckdb://D:\\data\\analytics.duckdb" : "sqlite://D:\\data\\shop.db");
+  } else {
+    const db = p.family==="oracle" ? "ORCLPDB1" : p.family==="mysql" ? "shop" : "warehouse";
+    S.dsn = p.scheme+"://scott:tiger@"+(p.id==="mssql"?"10.0.0.31":"10.0.0.12")+":"+p.port+"/"+db+(p.family==="oracle"?"?role=normal":"");
+  }
+  const inp = $("dsn"); if(inp) inp.value = S.dsn;
+  parseDsn();
+}
+
+/* 初始化 */
+renderAll();
+</script>
+</body>
+</html>

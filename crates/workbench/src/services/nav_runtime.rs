@@ -43,7 +43,7 @@ pub(crate) fn bridge_runtime() -> Result<&'static tokio::runtime::Runtime, Strin
         .ok_or_else(|| "运行时初始化失败".to_string())
 }
 
-/// 解析导航树入口的连接记录（项目侧 `P_`/`GP_` 只存项目库，必须带项目根）。
+/// 解析导航树入口的连接记录（项目侧 `P_` 只存项目库，必须带项目根）。
 pub fn load_entry(conn_id: &str, project_path: Option<&str>) -> Result<DataSource, String> {
     let service = DataSourceService::global().map_err(|e| e.to_string())?;
     load_entry_with(&service, conn_id, project_path)
@@ -156,7 +156,7 @@ pub fn build_connect_request(
     network_method: Option<connection::config::ConnectionMethod>,
 ) -> Result<ConnectRequest, String> {
     let url = connection::url::build_connection_url(ds)?;
-    // 存于项目库（P_/GP_）→ Project；其余（G_ 与遗留 conn-）→ Global。
+    // 存于项目库（P_）→ Project；其余（G_ 与遗留 conn-）→ Global。
     // 与 `DataSourceService` 同一判定（`id_prefix::uses_project_storage`），
     // 不再各自实现前缀推导（遗留 ID 曾在此被误归项目）。
     let connection_type = if engine::persistence::id_prefix::uses_project_storage(&ds.id) {

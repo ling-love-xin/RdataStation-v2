@@ -289,10 +289,7 @@ pub trait NavHost: 'static {
     /// 按模板复制连接（新名称；不含密码）。项目根由宿主自持。
     fn copy_connection(&self, from_id: &str, new_name: &str) -> Result<(), String>;
 
-    /// 把全局连接共享进当前项目（`GP_` 快照）；未打开项目 → `Err`。
-    fn share_connection(&self, conn_id: &str) -> Result<(), String>;
-
-    /// 删除连接记录；项目侧 `GP_` 走同一条路（删掉即「取消共享」，全局定义保留）。
+    /// 删除连接记录（G_ 删全局行，P_ 删项目行）。
     ///
     /// 返回服务层的可展示文案。调用方负责随后 [`NavHost::disconnect`]（缓存保留）。
     fn delete_connection(&self, conn_id: &str) -> Result<String, String>;

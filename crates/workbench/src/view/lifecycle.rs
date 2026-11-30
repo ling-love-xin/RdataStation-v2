@@ -33,7 +33,7 @@ impl StartupLock {
 impl WorkbenchView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // P0：先解析当前项目会话（环境变量 → 设置「启动时恢复上次项目」→ 空态），供列表
-        // 作用域 / 标题栏 / 草稿箱共用；**连接列表必须按作用域加载**（全局 + 项目 P_/GP_），
+        // 作用域 / 标题栏 / 草稿箱共用；**连接列表必须按作用域加载**（全局 + 项目 P_），
         // 否则启动后只看到全局连接，要等重新打开项目才出现项目侧连接。
         // 默认（开关关）解析结果为 `None` → 中央欢迎页，用户自己点项目进来。
         let project = crate::services::project_session::resolve(cx);

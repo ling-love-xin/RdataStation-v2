@@ -28,7 +28,7 @@ use gpui_kit::*;
 use crate::SettingsService;
 use crate::bridge;
 use crate::registry::{SettingKind, SettingSpec, SettingValue};
-use crate::settings_page::{PanelRender, SettingsHost};
+use crate::settings_page::{PanelRender, PanelRenderWithNotify, SettingsHost};
 
 /// 生成一个「值行」设置项（`Bool` / `BoolPair` / `Enum` / `Number`）。
 ///
@@ -187,6 +187,19 @@ pub fn action_row(
 pub fn panel_item(render: PanelRender) -> SettingItem {
     SettingItem::render(move |_options, window, cx| render(window, cx))
         // 整块内容不是设置项：永远不参与页面级 reset-all。
+        .on_reset(|_| false, |_, _| {})
+}
+
+/// 同 [`panel_item`]，但把设置页的「重绘宿主」回调一并交给内容。
+///
+/// 资源域（认证 / 网络 / 环境 / 密钥）的保存、删除、切档都发生在面板内部，
+/// 设置页收不到这些写操作；只有把 `notify` 传进去，面板完成后才能触发重绘。
+/// `notify` 在 `skeleton::build` 装配期绑定——那是设置页唯一持有它的地方。
+pub fn panel_item_with_notify(
+    render: PanelRenderWithNotify,
+    notify: Rc<dyn Fn(&mut App)>,
+) -> SettingItem {
+    SettingItem::render(move |_options, window, cx| render(window, cx, &notify))
         .on_reset(|_| false, |_, _| {})
 }
 

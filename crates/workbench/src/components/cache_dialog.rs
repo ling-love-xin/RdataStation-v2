@@ -62,7 +62,7 @@ fn collect_orphans() -> Vec<engine::persistence::OrphanCacheEntry> {
     }
 }
 
-/// 连接 ID 前缀 → 元数据缓存归属（`G_` 全局目录；`P_`/`GP_` 项目目录）。
+/// 连接 ID 前缀 → 元数据缓存归属（`G_` 全局目录；`P_` 项目目录）。
 fn conn_type(conn_id: &str) -> ConnectionType {
     if conn_id.starts_with("G_") {
         ConnectionType::Global

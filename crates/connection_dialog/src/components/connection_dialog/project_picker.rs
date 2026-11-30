@@ -14,8 +14,8 @@ pub const PROJECT_NEW_LABEL: &str = "＋ 新增项目";
 /// 「打开现有目录…」选项的显示值（选中即请求宿主打开「打开现有目录」对话框）。
 pub const PROJECT_OPEN_LABEL: &str = "打开现有目录…";
 
-/// 「不需要项目（仅全局）」选项的显示值：选中即把作用域切为「仅全局」。
-pub const PROJECT_NONE_LABEL: &str = "不需要项目（仅全局）";
+/// 「不需要项目」选项的显示值：选中即把作用域切为「全局」。
+pub const PROJECT_NONE_LABEL: &str = "不需要项目（全局）";
 
 /// 下拉项类别：数据项与三个动作项（动作项不带路径，选中后置位宿主请求标记或改作用域）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

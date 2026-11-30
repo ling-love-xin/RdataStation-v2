@@ -43,6 +43,21 @@ pub trait ConnectionDialogHost {
     /// 调用方回落到旧的内层对话框，不让「管理」按钮变哑。
     fn show_config_center(&self, kind: ManagerKind, window: &mut Window, cx: &mut App) -> bool;
 
+    /// 打开 / 聚焦「配置中心」并尽量定位到某条档案（连接对话框「编辑此档案」）。
+    ///
+    /// 默认实现只切域、不定位：宿主没接深链时行为与「管理」按钮一致，
+    /// 不假装打开了某条档案。
+    fn show_config_center_at(
+        &self,
+        kind: ManagerKind,
+        name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let _ = name;
+        self.show_config_center(kind, window, cx)
+    }
+
     /// 批量保存成功后的宿主副作用（对应 workbench `Shared` 的
     /// `connections` 替换 + `refresh_mock_connections` + `notice` 提示）。
     ///

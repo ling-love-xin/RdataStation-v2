@@ -833,14 +833,6 @@ impl NavView {
                 muted,
                 accent,
                 cx,
-            ))
-            .child(self.nav_source_chip(
-                "共享",
-                Some(NavSource::Shared),
-                source_filter,
-                muted,
-                accent,
-                cx,
             ));
 
         // 可见行一次算好（顺序权威）：虚拟列表、键盘漫游序列、滚动定位都读它。
@@ -1807,7 +1799,6 @@ impl NavView {
             match view.source_filter {
                 Some(NavSource::Project) => parts.push("归属域：项目".to_string()),
                 Some(NavSource::Global) => parts.push("归属域：全局".to_string()),
-                Some(NavSource::Shared) => parts.push("归属域：共享".to_string()),
                 None => {}
             }
             if let Some(t) = view.type_filter.as_deref() {

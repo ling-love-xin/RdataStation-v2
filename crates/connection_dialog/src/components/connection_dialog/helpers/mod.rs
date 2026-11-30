@@ -1,5 +1,5 @@
 use super::*;
-use shared::i18n::tr;
+use shared::i18n::{tr, tr_dyn};
 
 /// 按资产路径加载 Lucide 图标。
 /// 组件默认集（`IconName`）不含数据库 / 锁 / 盾牌等图标；应用注册的是全量
@@ -44,34 +44,35 @@ pub(crate) fn set_select_value(
 
 pub(crate) use crate::ui::{
     DIALOG_BADGE_HEIGHT as BADGE_H, DIALOG_BADGE_WIDTH as BADGE_W, DIALOG_DRIVER_WIDTH as DRIVER_W,
-    DIALOG_FORM_LABEL_WIDTH as LABEL_COL_W, DIALOG_PROJECT_WIDTH as PROJECT_W,
+    // 表单标签列统一用对话框标签列宽（5.75rem）：连接设置里「主机 + 端口 / 数据库 + 附加项」
+    // 是自定义行、用 `DIALOG_LABEL_COLUMN_WIDTH` 排版，`form_row` 若继续用 4.25rem 会让
+    // URI / 连接方式两行的控件左边缘错位 1.5rem（用户 2026-11-30 反馈）。
+    DIALOG_LABEL_COLUMN_WIDTH as LABEL_COL_W, DIALOG_GROUP_WIDTH as GROUP_W,
     DIALOG_ROW_HEIGHT as ROW_H, DIALOG_STAGING_HEIGHT as STAGING_H, GAP_LG, GAP_MD, GAP_SM,
 };
 
-/// Header 标签列宽（rem）：按最长标签「驱动类型」（4 字）定，其余标签（名称 / 备注 / 地址）
-/// 共享同一列宽，保证各行控件起点对齐——这正是这列存在的目的；只给长标签加宽会让驱动行的
-/// Select 比其它行靠右，视觉磕绊比标签后的留白更明显。
+/// Header 标签列宽（rem）：按最长标签「名称」（2 字）定。第二行的四个字段标识已改成
+/// 纯图标（16px），不再占用文字标签列；只有第一行的「名称」还用这列宽。
 pub(crate) const LABEL_W: f32 = 3.25;
 
-/// Header 统一标签列（固定宽度，保证各行标签左对齐，减少视觉磕绊）。
-pub(crate) fn header_label(theme: &Theme, text: &'static str) -> Div {
-    header_label_state(theme, text, false)
-}
-
+/// Header 统一标签列（固定宽度，保证标签左对齐，减少视觉磕绊）。
+///
+/// 用组件 `Label` 渲染而不是手写 `div().child(text)`：字号 / 行高 / 文本色 / 无障碍节点
+/// 都由组件给出，多行标签才不会各写各的（用户 2026-11-30：标签看起来不像系统生成的）。
+///
 /// 同上，但可标出「这个字段还差着」：只换颜色（`danger`），**不加图标 / 不加行**——
-/// Header 是三行定高结构，插东西会推挤后续元素（布局不跳动的硬约束）。
-pub(crate) fn header_label_state(theme: &Theme, text: &'static str, missing: bool) -> Div {
+/// Header 是两行定高结构，插东西会推挤后续元素（布局不跳动的硬约束）。
+pub(crate) fn header_label_state(theme: &Theme, text: &'static str, missing: bool) -> Label {
     let color = if missing {
         theme.colors.danger
     } else {
         theme.colors.muted_foreground
     };
-    div()
+    Label::new(text)
         .w(rems(LABEL_W))
         .flex_shrink_0()
         .text_xs()
         .text_color(color)
-        .child(text)
 }
 
 // ===== 侧栏类型筛选与行高（纯函数：渲染与键盘路径共用同一份判据）=====
@@ -226,10 +227,134 @@ pub(crate) fn url_from_fields(
     )
 }
 
+// ===== 连接设置：连接方式（主机 / URI）与驱动附加项（第四行）=====
+
+/// 连接设置第一行「连接方式」两态。
+///
+/// - `Host`：主机 / 端口 / 数据库是编辑位，URI 由字段派生（决策 #110 的旧口径）；
+/// - `Uri`：URI 是编辑位，输入后反解析回字段（保存仍以字段为准）。
+///
+/// 对话框级状态（不落草稿、不落库）：同一连接换个界面方式再看，语义不变。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnMode {
+    #[default]
+    Host,
+    Uri,
+}
+
+impl ConnMode {
+    /// 显示标签（只用于显示位；`tr` 在渲染层包）。
+    pub(crate) const LABELS: [&'static str; 2] = ["主机", "URI"];
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            ConnMode::Host => 0,
+            ConnMode::Uri => 1,
+        }
+    }
+
+    pub(crate) fn from_index(ix: usize) -> Self {
+        if ix == 1 {
+            ConnMode::Uri
+        } else {
+            ConnMode::Host
+        }
+    }
+}
+
+/// Oracle 第四行的连接命名方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OracleNaming {
+    #[default]
+    Service,
+    Sid,
+}
+
+impl OracleNaming {
+    pub(crate) const LABELS: [&'static str; 2] = ["服务名", "SID"];
+
+    /// 落 `options` JSON 的稳定值（不跟语言变）。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            OracleNaming::Service => "service",
+            OracleNaming::Sid => "sid",
+        }
+    }
+
+    pub(crate) fn from_str(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("sid") {
+            OracleNaming::Sid
+        } else {
+            OracleNaming::Service
+        }
+    }
+}
+
+/// 第四行要出的驱动附加项（按驱动 `type_id` 判，不按驱动 id 判）。
+///
+/// 目前只有两项（用户 2026-11-30 口径）：
+/// - `postgres` → 「显示所有数据库」开关（`options.show_all_databases`）；
+/// - `oracle` → 「服务名 / SID」二选一（`options.oracle_naming`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DriverExtra {
+    ShowAllDatabases,
+    OracleNaming,
+}
+
+pub(crate) fn driver_extra(type_id: &str) -> Option<DriverExtra> {
+    match type_id.trim().to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" => Some(DriverExtra::ShowAllDatabases),
+        "oracle" => Some(DriverExtra::OracleNaming),
+        _ => None,
+    }
+}
+
+/// 附加项 → 连接 `options` JSON（空 = 该类型没有附加项，不写）。
+///
+/// 只写与驱动相关的键：给 PostgreSQL 的连接塞 `oracle_naming` 是噪声。
+pub(crate) fn driver_options_json(
+    type_id: &str,
+    show_all_databases: bool,
+    oracle_naming: OracleNaming,
+) -> Option<String> {
+    match driver_extra(type_id)? {
+        DriverExtra::ShowAllDatabases => Some(
+            serde_json::json!({ "show_all_databases": show_all_databases }).to_string(),
+        ),
+        DriverExtra::OracleNaming => {
+            Some(serde_json::json!({ "oracle_naming": oracle_naming.as_str() }).to_string())
+        }
+    }
+}
+
+/// 连接 `options` JSON → 附加项回读（缺失 / 非法 → 默认值，不报错）。
+///
+/// `type_id` 只用于签名对齐（将来若按类型分键回读）：两个键互不干扰，读哪份都安全。
+pub(crate) fn driver_options_from_json(
+    _type_id: &str,
+    json: Option<&str>,
+) -> (bool, OracleNaming) {
+    let value = json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok());
+    let show_all = value
+        .as_ref()
+        .and_then(|v| v.get("show_all_databases"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let naming = value
+        .as_ref()
+        .and_then(|v| v.get("oracle_naming"))
+        .and_then(|v| v.as_str())
+        .map(OracleNaming::from_str)
+        .unwrap_or_default();
+    (show_all, naming)
+}
+
 // ===== 标签文本 ↔ JSON（UI 逗号分隔 ⇄ 落库 / 回读）=====
 
-/// 标签文本 → JSON 数组（支持中英文逗号；空列表返回 None，避免写入空串）。
-pub(crate) fn tags_to_json(text: &str) -> Option<String> {
+/// 标签文本 → 标签集合（支持中英文逗号；去空白、去重、保序）。
+///
+/// 三处共用一份口径：保存（`tags_to_json`）、Header 的标签芯片（渲染）、加/删标签后的写回。
+pub(crate) fn parse_tags(text: &str) -> Vec<String> {
     let mut list: Vec<String> = Vec::new();
     for part in text.split([',', '，']) {
         let t = part.trim();
@@ -237,6 +362,17 @@ pub(crate) fn tags_to_json(text: &str) -> Option<String> {
             list.push(t.to_string());
         }
     }
+    list
+}
+
+/// 标签集合 → 输入框文本（`a, b, c`）；空集合 → 空串。
+pub(crate) fn join_tags(tags: &[String]) -> String {
+    tags.join(", ")
+}
+
+/// 标签文本 → JSON 数组（支持中英文逗号；空列表返回 None，避免写入空串）。
+pub(crate) fn tags_to_json(text: &str) -> Option<String> {
+    let list = parse_tags(text);
     if list.is_empty() {
         None
     } else {
@@ -466,7 +602,16 @@ pub(crate) fn enabled_drivers_of_type(drivers: &[Driver], type_id: &str) -> Vec<
 mod capability;
 mod fields;
 mod files;
+mod net_summary;
+mod ref_picker;
 mod summary;
+
+pub use ref_picker::{RefEntries, RefEntry};
+pub(crate) use net_summary::{network_route_view, NetHopView, NetRouteView};
+pub(crate) use ref_picker::{
+    auth_ref_entries, network_ref_entries, new_auth_ref_picker, new_network_ref_picker,
+    ref_picker_ui,
+};
 #[cfg(test)]
 mod tests;
 

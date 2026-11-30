@@ -1,6 +1,6 @@
 //! 连接作用域可见性与运行态测试（M3 + M4 衔接）
 //!
-//! - `load_connections_for_scope`：未打开项目仅全局可见；打开项目后合并 P_/GP_；
+//! - `load_connections_for_scope`：未打开项目仅全局可见；打开项目后合并 P_；
 //! - `connected` 字段来自连接管理器运行态（不再冒充记录有效性 is_active）。
 //!
 //! 单例按进程只可设置一次：本文件启动时注入临时全局库（与其余测试二进制隔离）。
@@ -76,14 +76,9 @@ fn scope_visibility_and_runtime_state() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let root_str = project_root.to_string_lossy().to_string();
 
-    // 三种作用域各落一条。
+    // 两种作用域各落一条。
     rt.block_on(service.save(&sqlite_input("only_global", "/tmp/g.db"), None))
         .expect("save global");
-    let mut gp = sqlite_input("both_scopes", "/tmp/b.db");
-    gp.scope = ConnectionScope::GlobalAndProject;
-    let gp_id = rt
-        .block_on(service.save(&gp, Some(&root_str)))
-        .expect("save global+project");
     let mut p = sqlite_input("only_project", "/tmp/p.db");
     p.scope = ConnectionScope::Project;
     let p_id = rt
@@ -96,17 +91,15 @@ fn scope_visibility_and_runtime_state() {
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert!(ids.contains(&"G_conn_only_global"), "{ids:?}");
     assert!(
-        !ids.iter()
-            .any(|id| id.starts_with("P_") || id.starts_with("GP_")),
+        !ids.iter().any(|id| id.starts_with("P_")),
         "未打开项目不应出现项目侧连接：{ids:?}"
     );
 
-    // 打开项目：全局 + P_ + GP_ 合并可见。
+    // 打开项目：全局 + P_ 合并可见。
     let (items, notice) = load_connections_for_scope(Some(&project_root));
     assert!(notice.is_none(), "{notice:?}");
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert!(ids.contains(&"G_conn_only_global"), "{ids:?}");
-    assert!(ids.contains(&gp_id.as_str()), "{ids:?}");
     assert!(ids.contains(&p_id.as_str()), "{ids:?}");
 
     // 运行态：尚未连接 → 全部 false。
@@ -163,7 +156,7 @@ fn scope_visibility_and_runtime_state() {
         "已注册连接应为已连接"
     );
     assert!(
-        !by_id(&gp_id).expect("exists").connected,
-        "未连接的项目快照应为 false"
+        !by_id(&p_id).expect("exists").connected,
+        "未连接的项目连接应为 false"
     );
 }

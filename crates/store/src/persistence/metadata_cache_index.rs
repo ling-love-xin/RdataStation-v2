@@ -41,9 +41,9 @@ fn set_index_path_override_for_tests(path: PathBuf) {
 /// 缓存作用域域（与 `id_prefix::uses_project_storage` 同源判定，域内共享）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheScope {
-    /// 全局域（`G_` / `GP_` 全局侧）
+    /// 全局域（`G_`）
     Global,
-    /// 项目域（`P_` / `GP_` 项目侧）
+    /// 项目域（`P_`）
     Project,
 }
 
@@ -441,16 +441,10 @@ mod tests {
         isolated(|| {
             record("fp_idx_p", "P_conn_idx_x", "项目连接").unwrap();
             record("fp_idx_g", "G_conn_idx_x", "全局连接").unwrap();
-            record("fp_idx_gp", "GP_conn_idx_y", "GP 项目侧").unwrap();
 
             let all = list().unwrap();
             assert_eq!(by_fp("fp_idx_p", &all).unwrap().scope, CacheScope::Project);
             assert_eq!(by_fp("fp_idx_g", &all).unwrap().scope, CacheScope::Global);
-            assert_eq!(
-                by_fp("fp_idx_gp", &all).unwrap().scope,
-                CacheScope::Project,
-                "GP_ 项目侧归项目域"
-            );
         });
     }
 

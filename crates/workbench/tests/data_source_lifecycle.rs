@@ -439,82 +439,60 @@ fn project_scope_requires_project_path_and_writes_nothing() {
 }
 
 #[test]
-fn global_and_project_scope_writes_both_sides() {
-    let dir = temp_dir("gp-scope");
+fn global_scope_is_reusable_without_project_copy() {
+    let dir = temp_dir("global-reuse");
     let project_root = dir.join("proj");
     std::fs::create_dir_all(project_root.join(".RSmeta")).expect("mkdir .RSmeta");
     let service = make_service(&dir);
     let rt = runtime();
 
-    let mut i = input("gp_pg", "postgres", "postgres://u:p@127.0.0.1:5432/gpdb");
-    i.scope = ConnectionScope::GlobalAndProject;
+    let mut i = input("shared_pg", "postgres", "postgres://u:p@127.0.0.1:5432/shareddb");
+    i.scope = ConnectionScope::Global;
     i.username = Some("carol".into());
     i.password = Some("pw".into());
     let path = project_root.to_string_lossy().to_string();
 
-    let pid = rt.block_on(service.save(&i, Some(&path))).expect("save gp");
-    assert!(
-        pid.starts_with("GP_conn_"),
-        "全局+项目应返回 GP_ 快照 ID：{pid}"
-    );
+    let id = rt
+        .block_on(service.save(&i, Some(&path)))
+        .expect("save global");
+    assert!(id.starts_with("G_conn_"), "全局作用域应返回 G_ ID：{id}");
 
-    // 全局侧：G_ 定义可回读。
+    // 全局侧：定义可回读，字段与输入一致。
     let list = rt.block_on(service.list()).unwrap();
-    assert_eq!(list.len(), 1);
-    assert!(list[0].id.starts_with("G_conn_"), "全局侧应为 G_ 定义");
-
-    // 项目侧：GP_ 快照可回读（含加密凭据），字段与输入一致。
-    let proj = rt
-        .block_on(async {
-            let store = open_project_store(&project_root).await;
-            store.get_connection(&pid).await
-        })
-        .expect("get project conn")
-        .expect("项目连接存在");
-    assert_eq!(proj.name, "gp_pg");
-    assert_eq!(proj.driver, "postgres");
-    assert_eq!(proj.host.as_deref(), Some("127.0.0.1"));
-    assert_eq!(proj.port, Some(5432));
-    assert_eq!(proj.database.as_deref(), Some("gpdb"));
-    assert!(proj.password_encrypted.is_some(), "项目侧凭据应加密");
-
-    // 对话框编辑回读路径（`get_with_project`）：项目侧连接必须带项目根才取得到。
+    assert_eq!(list.len(), 1, "全局库只有这一条定义");
     let ds = rt
-        .block_on(service.get_with_project(&pid, Some(&path)))
+        .block_on(service.get_with_project(&id, Some(&path)))
         .expect("get_with_project")
-        .expect("项目侧连接应可读回");
-    assert_eq!(ds.name, "gp_pg");
+        .expect("全局连接应可读回");
+    assert_eq!(ds.name, "shared_pg");
     assert_eq!(ds.db_type, "postgres");
     assert_eq!(ds.host.as_deref(), Some("127.0.0.1"));
     assert_eq!(ds.port, Some(5432));
-    assert_eq!(ds.database.as_deref(), Some("gpdb"));
+    assert_eq!(ds.database.as_deref(), Some("shareddb"));
     assert_eq!(ds.username.as_deref(), Some("carol"));
-    assert_eq!(
-        ds.scope,
-        ConnectionScope::GlobalAndProject,
-        "GP_ 应回读为全局+项目"
-    );
-    // 不带项目根：项目侧取不到（不报错，由 UI 降级）；全局 `get` 也查不到 GP_ 行。
-    assert!(
-        rt.block_on(service.get_with_project(&pid, None))
-            .unwrap()
-            .is_none()
-    );
-    assert!(rt.block_on(service.get_global(&pid)).unwrap().is_none());
+    assert_eq!(ds.scope, ConnectionScope::Global, "全局连接回读仍是全局");
 
-    // 项目侧删除：路由到项目库，不误删全局定义。
-    rt.block_on(service.delete(&pid, Some(&path)))
-        .expect("delete project side");
-    assert_eq!(
-        rt.block_on(service.list()).unwrap().len(),
-        1,
-        "全局定义仍在"
+    // 项目侧不产生副本：全局连接就是「所有项目可引用」，不再往项目库复制第二份。
+    let proj = rt
+        .block_on(async {
+            let store = open_project_store(&project_root).await;
+            store.get_connection(&id).await
+        })
+        .expect("query");
+    assert!(proj.is_none(), "项目侧不应存在全局连接的副本");
+
+    // 不带项目根同样可读回（全局连接与项目无关）。
+    assert!(
+        rt.block_on(service.get_with_project(&id, None))
+            .unwrap()
+            .is_some(),
+        "全局连接不需要项目根"
     );
-    let gone = rt.block_on(async {
-        let store = open_project_store(&project_root).await;
-        store.get_connection(&pid).await
-    });
-    assert!(gone.expect("query").is_none(), "项目连接应已删除");
+
+    // 删除全局连接：全局库里消失。
+    rt.block_on(service.delete(&id, Some(&path)))
+        .expect("delete global");
+    assert!(rt.block_on(service.list()).unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -570,21 +548,11 @@ fn file_db_path_survives_save_and_readback() {
     // 文件型连接：地址（路径）必须落 `database`（引擎 `build_connection_url` 与编辑回读
     // 都从这一列取路径），且要去掉 scheme / 多余前导斜杠。
     let mut i = input("local_sqlite", "sqlite", "sqlite:///C:/data/app.db");
-    i.scope = ConnectionScope::GlobalAndProject;
-    let pid = rt.block_on(service.save(&i, Some(&path))).expect("save gp");
-    assert!(pid.starts_with("GP_conn_"), "{pid}");
-
-    let list = rt.block_on(service.list()).expect("list");
-    let g = list
-        .iter()
-        .find(|d| d.id.starts_with("G_conn_"))
-        .expect("全局定义应存在");
-    assert_eq!(
-        g.database.as_deref(),
-        Some("C:/data/app.db"),
-        "全局侧路径应落 database"
-    );
-    assert!(blank(g.host.as_deref()), "文件型不应写主机：{:?}", g.host);
+    i.scope = ConnectionScope::Project;
+    let pid = rt
+        .block_on(service.save(&i, Some(&path)))
+        .expect("save project");
+    assert!(pid.starts_with("P_conn_"), "{pid}");
 
     let ds = rt
         .block_on(service.get_with_project(&pid, Some(&path)))
@@ -593,7 +561,7 @@ fn file_db_path_survives_save_and_readback() {
     assert_eq!(
         ds.database.as_deref(),
         Some("C:/data/app.db"),
-        "项目侧同样保留路径"
+        "项目侧路径应落 database"
     );
     assert!(blank(ds.host.as_deref()), "文件型不应写主机：{:?}", ds.host);
     // 连接 URL 只从 database 列还原：项目侧文件连接此前因缺路径会直接报“缺少数据库路径”。
@@ -642,11 +610,7 @@ fn project_scope_rejects_non_project_root() {
     );
     assert!(!bogus.join(".RSmeta").exists(), "读路径不得创建项目骨架");
 
-    // 同步 / 删除（项目侧）同样被拦。
-    assert!(
-        rt.block_on(service.sync_snapshot_from_global("GP_conn_probe_20260912", &path))
-            .is_err()
-    );
+    // 删除（项目侧）同样被拦。
     assert!(
         rt.block_on(service.delete("P_conn_probe", Some(&path)))
             .is_err()
@@ -704,104 +668,6 @@ fn project_update_keeps_password_when_blank() {
     // 时间戳不得为空（旧实现会把项目侧 created_at / updated_at 写成空串 → 脏数据）。
     assert!(!after.created_at.is_empty(), "created_at 不应为空");
     assert!(!after.updated_at.is_empty(), "updated_at 不应为空");
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn snapshot_sync_pulls_latest_global_definition() {
-    use engine::persistence::id_prefix;
-
-    let dir = temp_dir("snap-sync");
-    let project_root = dir.join("proj");
-    std::fs::create_dir_all(project_root.join(".RSmeta")).expect("mkdir .RSmeta");
-    let service = make_service(&dir);
-    let rt = runtime();
-    let path = project_root.to_string_lossy().to_string();
-
-    // 1) 建「全局+项目」连接 → 全局定义 G_ + 项目快照 GP_。
-    let mut i = input(
-        "sync_gp",
-        "postgres",
-        "postgres://carol:pw1@127.0.0.1:5432/db1",
-    );
-    i.scope = ConnectionScope::GlobalAndProject;
-    i.password = Some("pw1".into());
-    i.tags = Some(r#"["old"]"#.to_string());
-    let pid = rt.block_on(service.save(&i, Some(&path))).expect("save gp");
-    let gid = id_prefix::source_global_id(&pid).expect("GP_ 可反查全局源 ID");
-
-    // 标签权威表（connection_tags）在项目库侧：保存时已同步为快照的标签。
-    let project_org = engine::persistence::ConnectionOrgStore::open_at(
-        project_root.join(".RSmeta").join("project.db"),
-        true,
-    )
-    .expect("open project org");
-    assert_eq!(project_org.list_tags(&pid), vec!["old".to_string()]);
-
-    // 2) 改全局定义（名称 / 端口 / 密码 / 标签）——快照是独立副本，此时不同步。
-    let mut upd = input(
-        "sync_gp",
-        "postgres",
-        "postgres://carol:pw2@127.0.0.1:5433/db2",
-    );
-    upd.password = Some("pw2".into());
-    upd.tags = Some(r#"["new"]"#.to_string());
-    rt.block_on(service.update(&gid, &upd, None))
-        .expect("update global");
-
-    let read = |rt: &tokio::runtime::Runtime| {
-        rt.block_on(async {
-            let store = open_project_store(&project_root).await;
-            store.get_connection(&pid).await
-        })
-        .expect("get")
-        .expect("快照存在")
-    };
-    let stale = read(&rt);
-    assert_eq!(stale.port, Some(5432), "同步前快照仍是旧配置");
-    assert_eq!(stale.database.as_deref(), Some("db1"));
-    let stale_pw = stale.password_encrypted.clone();
-
-    // 3) 显式同步 → 配置与凭据密文均来自全局定义；ID / 创建时间保留；
-    //    标签权威表（`connection_tags`）也必须跟着快照一起更新（否则 tag 检索读到旧值）。
-    assert_eq!(
-        project_org.list_tags(&pid),
-        vec!["old".to_string()],
-        "快照独立：同步前项目侧标签不变"
-    );
-    rt.block_on(service.sync_snapshot_from_global(&pid, &path))
-        .expect("sync snapshot");
-    assert_eq!(
-        project_org.list_tags(&pid),
-        vec!["new".to_string()],
-        "同步后项目侧标签权威表应更新"
-    );
-    let synced = read(&rt);
-    assert_eq!(synced.port, Some(5433), "同步后应使用全局定义的新端口");
-    assert_eq!(synced.database.as_deref(), Some("db2"));
-    assert_eq!(synced.id, pid, "快照 ID 不应变化");
-    assert!(
-        synced.password_encrypted.is_some() && synced.password_encrypted != stale_pw,
-        "凭据密文应随全局定义更新"
-    );
-    assert!(!synced.updated_at.is_empty(), "时间戳应写入");
-
-    // 4) 错误路径：非快照 ID / 缺项目路径 / 全局定义已删除。
-    let err = rt
-        .block_on(service.sync_snapshot_from_global(&gid, &path))
-        .expect_err("G_ 不是快照");
-    assert!(err.to_string().contains("快照连接"), "{err}");
-    let err = rt
-        .block_on(service.sync_snapshot_from_global(&pid, "  "))
-        .expect_err("缺项目路径应报错");
-    assert!(err.to_string().contains("项目路径"), "{err}");
-    rt.block_on(service.delete(&gid, None))
-        .expect("删除全局定义");
-    let err = rt
-        .block_on(service.sync_snapshot_from_global(&pid, &path))
-        .expect_err("全局定义不存在应报错");
-    assert!(err.to_string().contains("不存在"), "{err}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

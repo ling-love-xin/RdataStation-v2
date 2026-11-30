@@ -7,8 +7,9 @@
 //!
 //! ## 三条硬约束（改这个文件前先读）
 //!
-//! 1. **行只能来自登记表**：分节用 `registry::sections()`、行用 `registry::page_rows()`，
-//!    页面不自己排顺序、不自己加设置行（见 `docs/architecture/settings/settings-architecture.md` §7.1）。
+//! 1. **行只能来自登记表**：分节用 `registry::nav_groups::ordered_sections()`（组顺序）、
+//!    行用 `registry::page_rows()`，页面不自己排顺序、不自己加设置行（见
+//!    `docs/architecture/settings/settings-architecture.md` §7.1）。
 //! 2. **写只走 `SettingsService::apply_by_key`**（唯一写入者）：页面 / `bridge` 不直接改 model、不落盘。
 //! 3. **render 是纯读路径**：不读盘、不写盘、不改状态；副作用只在事件路径。
 //!
@@ -30,6 +31,14 @@ use workbench_shell::ui;
 
 /// 宿主注入的整块内容渲染（窗口 + App → 任意元素）；见 `SettingsHost::projects_panel`。
 pub type PanelRender = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// 带「重绘宿主」回调的整块内容渲染（资源域面板用）。
+///
+/// 与 [`PanelRender`] 只差一个 `notify`：`manager_panel_ui` 的写路径（保存 / 删除 /
+/// 切密钥档）完成后要宿主重绘，否则面板停在上一次读到的列表上。设置页自身的外层
+/// notify 在 `skeleton::build` 里拿到，装配时就绑进去（见 `fields::panel_item_with_notify`）。
+pub type PanelRenderWithNotify =
+    Rc<dyn Fn(&mut Window, &mut App, &Rc<dyn Fn(&mut App)>) -> AnyElement>;
 
 /// 宿主桥：页面的副作用由宿主提供。
 ///
@@ -61,6 +70,18 @@ pub struct SettingsHost {
     /// 与 `projects_panel` 分开放：两者数据来源不同（列表是名册，设置块是当前
     /// 项目快照），宿主也要各自决定高度 / 占位（无项目时只画列表）。
     pub project_settings_panel: Option<PanelRender>,
+    /// 资源域的三个面板（`auth` / `network` / `env` 三节）。
+    ///
+    /// 为什么不 import：这三块是 `global.db` 的 CRUD 界面（属 `rds-connection-dialog`），
+    /// 本 crate「不得反向依赖特性 crate」，故与 `projects_panel` 同法由宿主注入。
+    /// 用 `PanelRenderWithNotify` 而不是 `PanelRender`：域内写操作完成后要宿主重绘。
+    /// `None` = 该节仍出现在侧栏（页恒在），组内给一句占位说明。
+    ///
+    /// 没有第四个「密钥来源」面板：`scope-and-reuse-rules.md` §9 U2 定不做第四类资源
+    /// （凭据只经认证档案解析），配置中心整页上的第四格是加密档选择，不进设置侧栏。
+    pub auth_panel: Option<PanelRenderWithNotify>,
+    pub network_panel: Option<PanelRenderWithNotify>,
+    pub env_panel: Option<PanelRenderWithNotify>,
 }
 
 /// 设置页实体（宿主把本实体放在 overlay 层渲染）。
@@ -254,6 +275,9 @@ mod tests {
             on_settings_changed: Rc::new(|_| {}),
             projects_panel: None,
             project_settings_panel: None,
+            auth_panel: None,
+            network_panel: None,
+            env_panel: None,
         }
     }
 

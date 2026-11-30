@@ -1,51 +1,47 @@
 //! rds-connection — 数据源连接领域模型（Phase A）。
 //!
 //! 字段对齐 `global_connections` 表列（engine/persistence/global_db.rs）与
-//! v1 `DATA-SOURCE-MODULE.md` 表设计；ID 前缀双轨制见 engine `id_prefix.rs`：
-//!   - `G_xxx`   仅全局（global.db / global_connections）
-//!   - `P_xxx`   仅项目（project.db / connections）
-//!   - `GP_xxx`  项目引用全局快照（保存全局定义 + 项目共享快照）
+//! v1 `DATA-SOURCE-MODULE.md` 表设计；ID 前缀见 engine `id_prefix.rs`：
+//!   - `G_xxx`   全局（global.db / global_connections），所有项目可见
+//!   - `P_xxx`   项目（project.db / connections），仅当前项目
+//!
+//! 历史 `GP_xxx`（项目内保存的全局快照）已退役：作用域只有「全局 / 项目」两值，
+//! 全局的意义就是「所有项目都能引用」，不再往项目库里落第二份快照。
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-/// 连接作用域（双轨制，可"全局+项目"同属）。
+/// 连接作用域（二选一，没有第三态）。
 ///
-/// 后端语义：
-/// - `Global`：仅存全局（G_xxx）
-/// - `Project`：仅存当前项目（P_xxx）
-/// - `GlobalAndProject`：保存全局定义（G_xxx）+ 共享至当前项目（GP_xxx 快照）；
-///   规则：项目可引用全局，全局不可引用项目私有配置。
+/// - `Global`：存全局（G_xxx），所有项目可见 / 可引用
+/// - `Project`：存当前项目（P_xxx），仅本项目可见
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionScope {
-    /// 仅全局
+    /// 全局（所有项目可见）
     #[default]
     Global,
-    /// 仅项目
+    /// 仅当前项目
     Project,
-    /// 全局＋项目（G_ 定义 + GP_ 快照）
-    GlobalAndProject,
 }
 
 impl ConnectionScope {
-    /// 是否包含全局侧
+    /// 是否包含全局侧（恒为真，仅 `Global` 一档）。
     pub fn includes_global(&self) -> bool {
-        matches!(self, Self::Global | Self::GlobalAndProject)
+        matches!(self, Self::Global)
     }
 
-    /// 是否包含项目侧
+    /// 是否包含项目侧（恒为真，仅 `Project` 一档）。
     pub fn includes_project(&self) -> bool {
-        matches!(self, Self::Project | Self::GlobalAndProject)
+        matches!(self, Self::Project)
     }
 
-    /// UI 提示文案：说明保存作用域与落库位置（G_/P_/GP_ 前缀）。
+    /// UI 提示文案：说明保存作用域与落库位置（G_/P_ 前缀）。
     /// 原型 v2（§2.1/§7 #6）已移除「行内落点提示行」，此处仅为保存时的作用域说明文本。
     pub fn hint(&self) -> &'static str {
         match self {
-            Self::Global => "仅全局 → 保存至 global_connections（G_xxx）",
-            Self::Project => "仅项目 → 保存至当前项目 project.db（P_xxx）",
-            Self::GlobalAndProject => "全局＋项目 → 保存全局（G_xxx）并共享至当前项目（GP_xxx）",
+            Self::Global => "全局 → 保存至 global_connections（G_xxx），所有项目可见",
+            Self::Project => "项目 → 保存至当前项目 project.db（P_xxx）",
         }
     }
 }
@@ -56,7 +52,7 @@ impl ConnectionScope {
 /// （`password_encrypted`，engine `shared::crypto::encrypt_password`）。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct DataSource {
-    /// 连接 ID（G_/P_/GP_ 前缀，engine id_prefix 生成）
+    /// 连接 ID（G_/P_ 前缀，engine id_prefix 生成）
     pub id: String,
     /// 连接名称（全局唯一，大写检查见 global_db）
     pub name: String,
@@ -364,10 +360,8 @@ mod tests {
         assert!(!ConnectionScope::Global.includes_project());
         assert!(ConnectionScope::Project.includes_project());
         assert!(!ConnectionScope::Project.includes_global());
-        assert!(ConnectionScope::GlobalAndProject.includes_global());
-        assert!(ConnectionScope::GlobalAndProject.includes_project());
         assert!(ConnectionScope::Global.hint().contains("G_"));
-        assert!(ConnectionScope::GlobalAndProject.hint().contains("GP_"));
+        assert!(ConnectionScope::Project.hint().contains("P_"));
     }
 
     #[test]
@@ -385,31 +379,28 @@ mod tests {
     #[test]
     fn test_save_input_serde_roundtrip() {
         let input = DataSourceSaveInput {
-            scope: ConnectionScope::GlobalAndProject,
+            scope: ConnectionScope::Project,
             ..DataSourceSaveInput::new("demo", "postgres", "postgres://h:5432/db")
         };
         let json = serde_json::to_string(&input).expect("serialize");
-        assert!(json.contains("\"global_and_project\""));
+        assert!(json.contains("\"project\""));
         let back: DataSourceSaveInput = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.scope, ConnectionScope::GlobalAndProject);
+        assert_eq!(back.scope, ConnectionScope::Project);
         assert_eq!(back.name, "demo");
     }
 
     #[test]
     fn test_scope_hint_texts() {
-        // 与原型「作用域三态」落库语义一致（prototype-design §2.1）
+        // 作用域只有「全局 / 项目」两值（GlobalAndProject 已退役）
         assert_eq!(
             ConnectionScope::Global.hint(),
-            "仅全局 → 保存至 global_connections（G_xxx）"
+            "全局 → 保存至 global_connections（G_xxx），所有项目可见"
         );
         assert_eq!(
             ConnectionScope::Project.hint(),
-            "仅项目 → 保存至当前项目 project.db（P_xxx）"
+            "项目 → 保存至当前项目 project.db（P_xxx）"
         );
-        assert_eq!(
-            ConnectionScope::GlobalAndProject.hint(),
-            "全局＋项目 → 保存全局（G_xxx）并共享至当前项目（GP_xxx）"
-        );
+
     }
 
     #[test]
@@ -417,7 +408,6 @@ mod tests {
         for scope in [
             ConnectionScope::Global,
             ConnectionScope::Project,
-            ConnectionScope::GlobalAndProject,
         ] {
             let json = serde_json::to_string(&scope).unwrap();
             let back: ConnectionScope = serde_json::from_str(&json).unwrap();
@@ -449,7 +439,7 @@ mod tests {
             tags: Some("[\"prod\",\"core\"]".to_string()),
             metadata_path: Some("/cache/meta".to_string()),
             server_version: Some("16.4".to_string()),
-            scope: ConnectionScope::GlobalAndProject,
+            scope: ConnectionScope::Project,
             is_active: true,
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),

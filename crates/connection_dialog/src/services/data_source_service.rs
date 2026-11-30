@@ -9,10 +9,11 @@
 //! （engine → connection，connection 不得反向依赖 engine）调整至 workbench，
 //! 与遗留 `connection_service.rs`（v1 迁移）同层；领域模型仍在 connection crate。
 //!
-//! ## 作用域（双轨制）
-//! - `ConnectionScope::Global`：仅全局（G_xxx）
+//! ## 作用域（二选一）
+//! - `ConnectionScope::Global`：全局（G_xxx），所有项目可见 / 可引用
 //! - `ConnectionScope::Project`：仅项目（P_xxx）
-//! - `ConnectionScope::GlobalAndProject`：保存全局定义（G_xxx）+ 项目快照（GP_xxx）
+//!
+//! 历史 `GP_` 快照已退役：全局连接就是「所有项目可引用」，不再往项目库复制第二份。
 //!
 //! 写入前做项目路径预检与同名检查（见 `save`），避免半成品落库与静默覆盖。
 
@@ -60,7 +61,7 @@ impl ReferenceField {
 pub struct ReferenceCount {
     /// 全局库连接（G_ 定义与遗留 conn-）
     pub global: usize,
-    /// 当前打开项目的 P_/GP_ 连接
+    /// 当前打开项目的 P_ 连接
     pub project: usize,
     /// 其它已登记项目里命中该元数据的**项目名**（去重；#33：不再漏掉未打开的项目）
     pub other: Vec<String>,
@@ -624,6 +625,22 @@ impl DataSourceService {
             .unwrap_or_default()
     }
 
+    /// 本项目已有标签名（按使用次数降序；供 Header 标签加号的「选择已有标签」列表）。
+    ///
+    /// 与新建数据源/连接保存写的是同一张 `connection_tags`，所以这里列出的就是导航侧
+    /// 检索用的那批标签——不是另立一份字典。
+    pub fn list_tag_names(&self, project_path: Option<&str>) -> Vec<String> {
+        open_org_store(self.global_db, project_path)
+            .map(|store| {
+                store
+                    .list_all_tags()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// 新建分组（项目级；未打开项目 → Err，分组只存在于项目库）。
     ///
     /// 与导航侧分组管理同一存储（`ConnectionOrgStore`）：对话框内新建的分组
@@ -720,7 +737,7 @@ impl DataSourceService {
 
     /// 按 ID 读取**全局侧**数据源（只查 `global_connections`）。
     ///
-    /// 项目侧连接（`P_`/`GP_`）请用 [`Self::get_with_project`]；重命名为 `get_global` 是
+    /// 项目侧连接（`P_`）请用 [`Self::get_with_project`]；重命名为 `get_global` 是
     /// 为了在调用点就能看出“只查全局库”这个前提（历史上有两处因此踩坑：对话框编辑回读、
     /// 导航树「连接」入口）。
     pub async fn get_global(&self, conn_id: &str) -> Result<Option<DataSource>, CoreError> {
@@ -729,7 +746,7 @@ impl DataSourceService {
 
     /// 按 ID 读取数据源（按 ID 前缀路由到全局库 / 项目库）。
     ///
-    /// 项目侧连接（`P_` / `GP_` 快照）只存在项目库里，`get` 查不到；编辑回读 / 详情
+    /// 项目侧连接（`P_` 快照）只存在项目库里，`get` 查不到；编辑回读 / 详情
     /// 必须走本方法并带项目根，否则表现为“点编辑后字段全空”。未打开项目（无项目根）
     /// 时项目侧返回 `None`（不报错，由 UI 降级）。
     pub async fn get_with_project(
@@ -768,9 +785,8 @@ impl DataSourceService {
     ///
     /// 返回生成的连接 ID。保存成功后联动注册 DuckDB Secret（联邦加速，失败仅告警）。
     ///
-    /// 作用域落库：Global → global_connections（G_）；Project → 项目库（P_）；
-    /// GlobalAndProject → 全局定义（G_）+ 项目快照（GP_）。
-    /// `project_path` 在作用域含项目侧时必需（项目根目录，内含 .RSmeta/project.db）。
+    /// 作用域落库：Global → global_connections（G_，所有项目可见）；Project → 项目库（P_）。
+    /// `project_path` 在项目作用域下必需（项目根目录，内含 .RSmeta/project.db）。
     pub async fn save(
         &self,
         input: &DataSourceSaveInput,
@@ -785,7 +801,7 @@ impl DataSourceService {
         let project_store = if project_side {
             let Some(path) = project_path.filter(|p| !p.trim().is_empty()) else {
                 return Err(CoreError::common(shared::error::CommonError::General(
-                    "未打开项目：项目/全局+项目作用域需要项目路径（.RSmeta）".to_string(),
+                    "未打开项目：项目作用域需要项目路径（.RSmeta）".to_string(),
                 )));
             };
             ensure_project_root(path)?;
@@ -845,13 +861,9 @@ impl DataSourceService {
             None
         };
 
-        // 项目侧：P_ 本地连接 / GP_ 全局快照连接（引用共享；快照深度复制见 Phase C 深化）。
+        // 项目侧：P_ 本地连接（GP_ 快照已退役，项目侧不再保存全局副本）。
         if let Some((path, store)) = project_store {
-            let pid = if input.scope == ConnectionScope::GlobalAndProject {
-                id_prefix::generate_gpid("conn", &input.name)
-            } else {
-                id_prefix::generate_pid("conn")
-            };
+            let pid = id_prefix::generate_pid("conn");
             let proj = project_connection_from_input(&pid, input, &url)?;
             store.create_connection(&proj).await?;
             sync_connection_tags(self.global_db, &pid, input.tags.as_deref(), Some(&path));
@@ -865,7 +877,7 @@ impl DataSourceService {
                 &input.db_type,
                 &url,
             );
-            // 指纹接线：项目域登记（GP_ 项目快照侧同样走项目域）。
+            // 指纹接线：项目域登记。
             register_identity_fp(
                 &pid,
                 &input.db_type,
@@ -884,78 +896,6 @@ impl DataSourceService {
         })?;
         tracing::info!(target: "data_source_service", conn_id = %conn_id, name = %input.name, "数据源已保存（仅全局）");
         Ok(conn_id)
-    }
-
-    /// 用全局定义刷新「全局+项目」快照（`GP_`）——显式同步入口。
-    ///
-    /// 语义：把全局侧（`G_`）的配置字段与凭据（密文）复制到项目侧快照；项目侧的分组关系、
-    /// 记录 ID 与创建时间保持不变。快照是**独立副本**，全局定义后续修改不会自动跟随——
-    /// 需要同步时显式调用本方法。全局定义不存在时报错（不静默降级）。
-    pub async fn sync_snapshot_from_global(
-        &self,
-        snapshot_id: &str,
-        project_path: &str,
-    ) -> Result<(), CoreError> {
-        if project_path.trim().is_empty() {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                "未打开项目：同步快照需要项目路径（.RSmeta）".to_string(),
-            )));
-        }
-        ensure_project_root(project_path)?;
-        let Some(global_id) = id_prefix::source_global_id(snapshot_id) else {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                "仅「全局+项目」快照连接（GP_）支持从全局定义同步".to_string(),
-            )));
-        };
-        let Some(src) = self.get_global(&global_id).await? else {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                format!("全局定义 {global_id} 不存在（可能已被删除），无法同步"),
-            )));
-        };
-        let store = open_project_store(project_path).await?;
-        let Some(mut row) = store.get_connection(snapshot_id).await? else {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                format!("项目侧快照 {snapshot_id} 不存在"),
-            )));
-        };
-        // 只覆盖配置字段与凭据密文；`id` / `created_at` / 分组关系保留项目侧现状。
-        row.name = src.name.clone();
-        row.driver = src.db_type.clone();
-        row.host = src.host.clone();
-        row.port = src.port.map(|p| p as i32);
-        row.database = src.database.clone();
-        row.schema_name = src.schema_name.clone();
-        row.username = src.username.clone();
-        row.password_encrypted = src.password_encrypted.clone();
-        row.options = src.options.clone();
-        row.tags = src.tags.clone();
-        row.metadata_path = src.metadata_path.clone();
-        row.description = src.description.clone();
-        row.driver_id = src.driver_id.clone();
-        row.environment_id = src.environment_id.clone();
-        row.auth_config_id = src.auth_config_id.clone();
-        row.auth_method = src.auth_method.clone();
-        row.network_config_id = src.network_config_id.clone();
-        row.driver_properties = src.driver_properties.clone();
-        row.advanced_options = src.advanced_options.clone();
-        // 时间戳格式与全局库一致（SQLite CURRENT_TIMESTAMP）。
-        row.updated_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        store.update_connection(&row).await?;
-        // 标签双源一致：快照的 JSON 投影更新后，权威检索表（`connection_tags`）必须跟着变，
-        // 否则 `tag:x` 检索与导航标签视图会读到同步前的旧标签。
-        sync_connection_tags(
-            self.global_db,
-            snapshot_id,
-            row.tags.as_deref(),
-            Some(project_path),
-        );
-        tracing::info!(
-            target: "data_source_service",
-            snapshot_id = %snapshot_id,
-            global_id = %global_id,
-            "项目快照已从全局定义同步"
-        );
-        Ok(())
     }
 
     /// 更新连接（密码为空时保留现有密文，见 engine update_global_connection）。
@@ -1155,7 +1095,6 @@ impl DataSourceService {
     /// 复制为「模板」连接：拷贝配置字段与**引用关系**，但**不带明文凭据**（密码丢弃）。
     ///
     /// - 全局源（`G_`）→ 新建全局连接；项目源（`P_`）→ 新建项目连接；
-    /// - 共享快照（`GP_`）不支持复制（先「取消共享」再复制源连接）；
     /// - 新名与全局 / 当前项目任一可见连接同名直接报错。
     pub async fn duplicate_as_template(
         &self,
@@ -1167,11 +1106,6 @@ impl DataSourceService {
         if new_name.is_empty() {
             return Err(CoreError::common(shared::error::CommonError::General(
                 "连接名称不能为空".to_string(),
-            )));
-        }
-        if id_prefix::is_snapshot(conn_id) {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                "共享连接不支持复制，请先「取消共享」后复制源连接".to_string(),
             )));
         }
         let ds = self
@@ -1228,89 +1162,6 @@ impl DataSourceService {
         Ok(new_id)
     }
 
-    /// 共享至当前项目：为全局连接（`G_`）在项目侧创建 `GP_` 快照（独立副本，含凭据密文）。
-    ///
-    /// 快照 ID 由 `G_` 确定性推导（`id_prefix::to_snapshot_id`），因此重复共享会被识别；
-    /// 后续全局侧变更不会自动跟随，需显式 [`Self::sync_snapshot_from_global`]。
-    pub async fn share_to_project(
-        &self,
-        conn_id: &str,
-        project_path: &str,
-    ) -> Result<String, CoreError> {
-        if project_path.trim().is_empty() {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                "未打开项目：共享需要项目路径（.RSmeta）".to_string(),
-            )));
-        }
-        ensure_project_root(project_path)?;
-        if !id_prefix::is_global(conn_id) {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                "仅全局连接（G_）支持共享至项目".to_string(),
-            )));
-        }
-        let Some(pid) = id_prefix::to_snapshot_id(conn_id) else {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                "无法由当前连接 ID 推导共享快照 ID".to_string(),
-            )));
-        };
-        let Some(src) = self.get_global(conn_id).await? else {
-            return Err(CoreError::common(shared::error::CommonError::General(
-                format!("全局定义 {conn_id} 不存在（可能已被删除），无法共享"),
-            )));
-        };
-        let store = open_project_store(project_path).await?;
-        // 已共享判定：按项目侧快照的**来源全局 id** 匹配，而不是只比当天的快照 id——
-        // `to_snapshot_id` 带日期，跳天再共享会得到不同 id，仅按当天 id 判重会漏。
-        for existing in store.get_all_connections().await? {
-            if id_prefix::source_global_id(&existing.id).as_deref() == Some(conn_id) {
-                return Err(CoreError::common(shared::error::CommonError::General(
-                    format!("「{}」已共享至当前项目", src.name),
-                )));
-            }
-        }
-        let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let row = ProjectConnection {
-            id: pid.clone(),
-            name: src.name.clone(),
-            driver: src.db_type.clone(),
-            host: src.host.clone(),
-            port: src.port.map(|p| p as i32),
-            database: src.database.clone(),
-            schema_name: src.schema_name.clone(),
-            username: src.username.clone(),
-            password_encrypted: src.password_encrypted.clone(),
-            options: src.options.clone(),
-            tags: src.tags.clone(),
-            metadata_path: src.metadata_path.clone(),
-            is_active: true,
-            server_version: src.server_version.clone(),
-            description: src.description.clone(),
-            driver_id: src.driver_id.clone(),
-            environment_id: src.environment_id.clone(),
-            auth_config_id: src.auth_config_id.clone(),
-            auth_method: src.auth_method.clone(),
-            network_config_id: src.network_config_id.clone(),
-            driver_properties: src.driver_properties.clone(),
-            advanced_options: src.advanced_options.clone(),
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        store.create_connection(&row).await?;
-        sync_connection_tags(
-            self.global_db,
-            &pid,
-            src.tags.as_deref(),
-            Some(project_path),
-        );
-        tracing::info!(
-            target: "data_source_service",
-            global_id = %conn_id,
-            snapshot_id = %pid,
-            "已共享至当前项目"
-        );
-        Ok(pid)
-    }
-
     // ==================== 测试连接 ====================
 
     /// 测试连接（独立会话：构建 DriverConnectionConfig → engine connection_probe）。
@@ -1319,7 +1170,7 @@ impl DataSourceService {
     /// 驱动属性与高级选项均走 `ConnectionService::build_probe_config`，与 `connect`
     /// 同一套规则；不注册连接池 / 管理器，不写库。
     ///
-    /// `project_path` 用于解析 P_/GP_ 前缀的档案（项目根，含 `.RSmeta`）。
+    /// `project_path` 用于解析 P_ 前缀的档案（项目根，含 `.RSmeta`）。
     pub async fn test(
         &self,
         input: &DataSourceSaveInput,
@@ -1369,7 +1220,7 @@ impl DataSourceService {
     /// 测试**已保存**连接（导航侧入口）：回读记录 → 组装 `DataSourceSaveInput` → 走
     /// [`Self::test`]（同一套凭据注入 / 隧道 / 驱动属性规则，不注册连接池、不写库）。
     ///
-    /// 密码从记录的密文列解密（仅测试用，不回显）；`project_path` 用于解析 P_/GP_ 档案。
+    /// 密码从记录的密文列解密（仅测试用，不回显）；`project_path` 用于解析 P_ 档案。
     pub async fn test_saved(
         &self,
         conn_id: &str,
@@ -1731,7 +1582,7 @@ pub fn parse_url_host_port_db(
 ///
 /// principal 优先显式用户名，回退 URL 内凭据；schema 参与指纹（可见对象集合）。
 /// 不可共享（内存库 / 地址空 / 驱动族未知）→ 静默跳过（缓存路径回退 conn_id 分文件）。
-/// 域隔离由缓存目录保证（全局域 / 项目域分离，互不互通；GP_ 项目侧走项目域）。
+/// 域隔离由缓存目录保证（全局域 / 项目域分离，互不互通）。
 fn register_identity_fp(
     conn_id: &str,
     db_type: &str,
@@ -1801,12 +1652,12 @@ fn project_connection_from_input(
 }
 
 /// GlobalConnectionInfo → DataSource（作用域按 ID 前缀推导，遗留 `conn-` 视为全局）。
+///
+/// 历史 `GP_` 行（已退役的项目内全局快照）按项目侧读出，不再产生第四种语义。
 fn map_info_to_data_source(
     info: engine::persistence::global_db::GlobalConnectionInfo,
 ) -> DataSource {
-    let scope = if id_prefix::is_snapshot(&info.id) {
-        ConnectionScope::GlobalAndProject
-    } else if id_prefix::is_global_connection(&info.id) {
+    let scope = if id_prefix::is_global_connection(&info.id) {
         ConnectionScope::Global
     } else {
         ConnectionScope::Project
@@ -1841,15 +1692,11 @@ fn map_info_to_data_source(
     }
 }
 
-/// ProjectConnection → DataSource（作用域按 ID 前缀推导：P_ = 仅项目，GP_ = 全局+项目快照）。
+/// ProjectConnection → DataSource（项目库里的行一律按「仅项目」读出；`GP_` 快照已退役）。
 ///
 /// 项目库不存 URL（只有 host/port/database），回读时由对话框用 `reconstruct_url` 重拼。
 fn map_project_connection_to_data_source(row: ProjectConnection) -> DataSource {
-    let scope = if id_prefix::is_snapshot(&row.id) {
-        ConnectionScope::GlobalAndProject
-    } else {
-        ConnectionScope::Project
-    };
+    let scope = ConnectionScope::Project;
     DataSource {
         id: row.id,
         name: row.name,
@@ -2063,9 +1910,10 @@ mod tests {
             map_info_to_data_source(info_with_id("P_conn_x")).scope,
             ConnectionScope::Project
         );
+        // 历史 GP_ 行（已退役）按项目侧读出，不再有第四种作用域。
         assert_eq!(
             map_info_to_data_source(info_with_id("GP_conn_demo_20260910")).scope,
-            ConnectionScope::GlobalAndProject
+            ConnectionScope::Project
         );
     }
 

@@ -163,9 +163,6 @@ mod stub_host {
         fn copy_connection(&self, _from_id: &str, _new_name: &str) -> Result<(), String> {
             Ok(())
         }
-        fn share_connection(&self, _conn_id: &str) -> Result<(), String> {
-            Ok(())
-        }
         fn delete_connection(&self, _conn_id: &str) -> Result<String, String> {
             Ok(String::new())
         }
@@ -2631,12 +2628,8 @@ fn type_labels_prefer_the_catalog_over_the_builtin_table() {
 
 #[test]
 fn scope_tooltip_explains_each_domain() {
-    // 归属域短码是系统事实但不是自解释的（原型设计 §2.3）：三档都要给一句人话。
-    for (source, needle) in [
-        (NavSource::Project, "项目"),
-        (NavSource::Global, "全局"),
-        (NavSource::Shared, "共享"),
-    ] {
+    // 归属域短码是系统事实但不是自解释的（原型设计 §2.3）：每档都要给一句人话。
+    for (source, needle) in [(NavSource::Project, "项目"), (NavSource::Global, "全局")] {
         let text = nav_scope_tooltip(source);
         assert!(text.starts_with("归属域："), "{text}");
         assert!(text.contains(needle), "{text}");

@@ -3,6 +3,9 @@
 //! 自 `view.rs` 拆分（行为不变）。
 
 use shared::i18n::tr;
+use std::cell::RefCell;
+use connection_dialog::host::ConnectionDialogHost as _;
+use connection_dialog::{ConfigCenterPage, ManagerKind};
 use super::status::{mock_status_chip, render_lsp_manager, sb_toggle, toggle_sidebar_hidden};
 use super::*;
 impl WorkbenchView {
@@ -40,6 +43,8 @@ impl WorkbenchView {
     pub(crate) fn open_settings_at(
         &mut self,
         section: Option<&'static str>,
+        // 窗口本体这里用不到：三个资源域面板都是懒建闭包，各自的 `&mut Window`
+        // 由调用它的渲染帧传入（见 `domain_panel` 的闭包参数）。
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -175,6 +180,48 @@ impl WorkbenchView {
                     .into_any_element(),
             },
         );
+        // 资源域四叶（认证档案 / 网络链路 / 连接环境 / 密钥来源）：页面本体是
+        // `global.db` 的 CRUD 界面（属 rds-connection-dialog），settings 不能反向依赖，
+        // 故与项目面板同法由宿主注入。`project_root` 供引用计数按项目口径过滤，
+        // 取法与连接对话框「管理」入口一致（`workspace.rs` 的 Dock 注册处）。
+        let project_root = self
+            .shared
+            .current_project()
+            .map(|p| p.root.to_string_lossy().to_string());
+        // 每域一个懒建槽：`ConfigCenterPage::new` 会读一次表算引用计数（导航 chip 的数字），
+        // 想把这个成本推到「点开该页」那一帧，不要在打开设置时把四张表全扫一遍。
+        // 同时槽也保证同一次设置窗口会话里翻来翻去不重置正在编的表单。
+        let domain_panel = |kind: ManagerKind| {
+            let slot: Rc<RefCell<Option<Rc<ConfigCenterPage>>>> = Rc::new(RefCell::new(None));
+            let root = project_root.clone();
+            let panel: settings::settings_page::PanelRenderWithNotify =
+                Rc::new(move |window, cx, notify| {
+                    let page = {
+                        let mut guard = slot.borrow_mut();
+                        match guard.as_ref() {
+                            Some(page) => page.clone(),
+                            None => {
+                                let page = Rc::new(ConfigCenterPage::new(
+                                    kind,
+                                    root.clone(),
+                                    &mut *window,
+                                    &mut *cx,
+                                ));
+                                *guard = Some(page.clone());
+                                page
+                            }
+                        }
+                    };
+                    page.render_body(notify, window, cx)
+                });
+            panel
+        };
+        let auth_panel = domain_panel(ManagerKind::Auth);
+        let network_panel = domain_panel(ManagerKind::Network);
+        let env_panel = domain_panel(ManagerKind::Env);
+        // 没有第四个「密钥来源」面板：`scope-and-reuse-rules.md` §9 U2 定不做第四类资源
+        // （凭据只经认证档案解析 `kss://auth/<id>/<field>`），配置中心整页上的第四格
+        // 是加密档选择而非可复用资源，不进设置侧栏。
         let host = SettingsHost {
             on_open_cache,
             on_open_log_dir,
@@ -184,6 +231,9 @@ impl WorkbenchView {
             on_settings_changed,
             projects_panel: Some(projects_panel),
             project_settings_panel: Some(project_settings_panel),
+            auth_panel: Some(auth_panel),
+            network_panel: Some(network_panel),
+            env_panel: Some(env_panel),
         };
         // 独立窗口：`TitleBar::window_options()` 提供原生标题栏（拖拽 + 系统窗口控制），
         // 经 `cx.open_window` 挂到新窗口；窗口根由 `base::Root` 包一层（对话框层宿主）。

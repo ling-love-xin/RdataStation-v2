@@ -303,7 +303,10 @@ fn type_list_is_keyboard_navigable(cx: &mut TestAppContext) {
     cx.update(|window, cx| list.update(cx, |st, cx| st.focus(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    // ↓ 选中第一行（MySQL）→ Enter 确认；再 ↓ 到第二行（SQLite，无启用驱动）→ Enter。
+    // ↓ 第一行是分类头（关系型）→ ↓ 第二次落到 MySQL → Enter 选中；再 ↓ 到 SQLite → Enter。
+    // （2026-11-30 分类改成可折叠的树行后，键盘路径多了一行分类头，这是树的标准行为：
+    //   分类头也能被选中，Enter 在它上面是折叠 / 展开，不是选类型。）
+    cx.simulate_keystrokes("down");
     cx.simulate_keystrokes("down");
     cx.simulate_keystrokes("enter");
     assert_eq!(
@@ -311,6 +314,8 @@ fn type_list_is_keyboard_navigable(cx: &mut TestAppContext) {
         "mysql",
         "↑↓ + Enter 应能选中类型（键盘路径）"
     );
+    // 再 ↓ 到「文件型」分类头，再 ↓ 到 SQLite → Enter：无驱动类型给原因、不改选中。
+    cx.simulate_keystrokes("down");
     cx.simulate_keystrokes("down");
     cx.simulate_keystrokes("enter");
     assert_eq!(
@@ -412,8 +417,10 @@ fn outline_section_collapses_from_its_whole_title_row(cx: &mut TestAppContext) {
         cx.update(|_, _cx| dialog.section_collapsed(id))
     };
     // 下一个分组的标题行底边（“布局真的变短了”的直接证据）。
+    // 探针用「数据库认证」（`auth`）：它是 `conn` 之后第一个**必然存在**的分组
+    // （`ssl` 要驱动声明、`org` 已随标签/分组搬到 Header 而移除）。
     let next_row_bottom = |cx: &mut VisualTestContext| {
-        let b = snap(cx, "conn-sec-org").bounds();
+        let b = snap(cx, "conn-sec-auth").bounds();
         b.origin.y + b.size.height
     };
 
@@ -449,13 +456,11 @@ fn outline_section_collapses_from_its_whole_title_row(cx: &mut TestAppContext) {
         "标题行宽度不因折叠而变（整行仍是按钮）"
     );
     assert!(
-        !is_collapsed(cx, "org"),
+        !is_collapsed(cx, "auth"),
         "只该收起被切换的那个分组（旁边的分组仍是展开态）"
     );
     // 下面这句同时是断言：取不到快照就 panic（相邻分组不得因折叠被移除）。
-    // 注意：`org` 在滚动区之下，`visible()` 为假（被视口裁掉）——所以判据是它的**位置**，
-    // 不是可见性（这正是 `find` 比 `debug_bounds` 多出来的信息：旧写法看不出来这一点）。
-    let _org_row = snap(cx, "conn-sec-org");
+    let _auth_row = snap(cx, "conn-sec-auth");
 
     // 再展开：回到原高（揭示动效是可逆的，不是只能单向收起）。
     cx.update(|_, _| dialog.toggle_section("conn"));
@@ -575,10 +580,10 @@ fn uri_is_derived_from_fields(cx: &mut TestAppContext) {
     );
 }
 
-/// 无驱动类型：侧栏常驻「N 个类型暂无驱动 + 安装驱动」入口。
+/// 无驱动类型：类型区块头常驻「安装驱动」入口（2026-11-30 起不再在区内放提示行）。
 ///
 /// 灰色「暂无驱动」只说明了事实，没给出下一步——用户得自己知道去插件管理页。
-/// 这条用例守「入口存在且可点」：没有它，类型目录里没驱动的那几族永远是死路。
+/// 这条用例守「入口存在」：没有它，类型目录里没驱动的那几族永远是死路。
 #[gpui_kit::test]
 fn driverless_types_offer_an_install_entry(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -597,10 +602,13 @@ fn driverless_types_offer_an_install_entry(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
-        visible(cx, "conn-driver-install"),
-        "存在无驱动类型时，侧栏必须给出安装入口"
+        visible(cx, "install-driver-entry"),
+        "存在无驱动类型时，类型区块头必须换成安装入口"
     );
-    assert!(visible(cx, "install-drivers"), "安装入口要可点");
+    assert!(
+        !visible(cx, "conn-driver-install"),
+        "区内那条「N 个类型暂无驱动」提示行已按用户口径撤掉"
+    );
 }
 
 /// 无驱动类型行：**真的能点**。
@@ -683,27 +691,27 @@ fn driverless_type_row_opens_plugin_manager(cx: &mut TestAppContext) {
     );
 }
 
-/// 侧栏信息架构：**类型目录在上、暂存列表在下**。
+/// 侧栏信息架构：**暂存列表在上、数据源类型在下**（2026-11-30 调整为“先攒草稿、再挑类型”）。
 ///
-/// 新建流程的第一个动作是选类型；暂存列表是回访产物（用户知道自己在攒草稿时才关心）。
-/// 顺序反了不会报错、不会崩，只会让每次新建都多滑一次眼——所以只能靠几何断言守。
+/// 两块各自收在自己的区域里、可独立折叠；顺序反了不会报错、不会崩，只会让用户
+/// 每次都要多滑一次眼——所以只能靠几何断言守。
 #[gpui_kit::test]
-fn type_list_sits_above_staging_list(cx: &mut TestAppContext) {
+fn staging_list_sits_above_type_tree(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (harness, cx) = open_harness(cx);
     open_new(&harness, cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    assert!(visible(cx, "conn-type-list"), "类型列表应可见");
+    assert!(visible(cx, "conn-type-list"), "类型树应可见");
     assert!(visible(cx, "conn-staging-scroll"), "暂存列表应可见");
 
     let types = snap(cx, "conn-type-list").bounds();
     let staging = snap(cx, "conn-staging-scroll").bounds();
     assert!(
-        types.origin.y < staging.origin.y,
-        "类型目录应在暂存列表之上：types.y={:?}，staging.y={:?}",
-        types.origin.y,
-        staging.origin.y
+        staging.origin.y < types.origin.y,
+        "暂存列表应在类型树之上：staging.y={:?}，types.y={:?}",
+        staging.origin.y,
+        types.origin.y
     );
     // 顺序换了，两块的约束不许跟着换：暂存区仍是固定高度，类型区仍吃剩余高度。
     assert!(
@@ -712,4 +720,72 @@ fn type_list_sits_above_staging_list(cx: &mut TestAppContext) {
         types.size.height,
         staging.size.height
     );
+}
+
+/// 搜索框在**最上面**（2026-11-30 用户口径：搜索框 → 暂存区 → 数据源类型）。
+///
+/// 它只筛类型树，但位置属于侧栏的全局入口；落回类型区里会让顺序变成
+/// 「暂存 → 搜索 → 类型」，用户找东西先看到草稿、再看到搜索。
+#[gpui_kit::test]
+fn search_sits_above_staging_region(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (harness, cx) = open_harness(cx);
+    open_new(&harness, cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(visible(cx, "side-search"), "搜索框应可见");
+    assert!(visible(cx, "staging-region"), "暂存区应可见");
+
+    let search = snap(cx, "side-search").bounds();
+    let staging = snap(cx, "staging-region").bounds();
+    assert!(
+        search.origin.y < staging.origin.y,
+        "搜索框应在暂存区之上：search.y={:?}，staging.y={:?}",
+        search.origin.y,
+        staging.origin.y
+    );
+}
+
+/// 类型分类**可折叠**：点分类头 → 其下类型行收起；再点一次 → 回来。
+///
+/// `List` 的小节头是不可点的装饰行，所以分类头改成了普通行（点击经 `confirm` 翻折叠位）。
+/// 这条用例守的就是「折叠真的作用在行上」——只翻状态位不重建行，用户点了会“没反应”。
+#[gpui_kit::test]
+fn category_row_collapses_its_types(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (harness, cx) = open_harness(cx);
+    open_new(&harness, cx);
+    let dialog = cx.update(|_, cx| harness.read(cx).dialog(cx));
+    cx.update(|_, _cx| {
+        *dialog.types.borrow_mut() = vec![
+            ds_type("mysql", "MySQL", "relational"),
+            ds_type("postgres", "PostgreSQL", "relational"),
+            ds_type("sqlite", "SQLite", "file-based"),
+        ];
+        *dialog.drivers.borrow_mut() = vec![
+            driver("mysql", "mysql", "MySQL (sqlx)", true),
+            driver("postgres", "postgres", "PostgreSQL (sqlx)", true),
+            driver("sqlite", "sqlite", "SQLite (rusqlite)", true),
+        ];
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(visible(cx, "type-mysql"), "默认展开：类型行可见");
+    let head = snap(cx, "type-cat-relational");
+    cx.simulate_click(head.bounds().center(), gpui_kit::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        !visible(cx, "type-mysql"),
+        "点分类头后，关系型的类型行应收起"
+    );
+    assert!(
+        visible(cx, "type-cat-relational"),
+        "分类头本身必须还在（否则没有重新展开的入口）"
+    );
+
+    let head = snap(cx, "type-cat-relational");
+    cx.simulate_click(head.bounds().center(), gpui_kit::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visible(cx, "type-mysql"), "再点一次应重新展开");
 }

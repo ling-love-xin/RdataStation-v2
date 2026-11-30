@@ -384,6 +384,8 @@ pub const DIALOG_STAGING_HEIGHT: f32 = 7.5;
 pub const DIALOG_DRIVER_WIDTH: f32 = 11.0;
 /// Header 项目栏定宽（17rem = 272px）
 pub const DIALOG_PROJECT_WIDTH: f32 = 17.0;
+/// Header 分组下拉定宽（8rem = 128px；标签自带「分组：X」，不需要单独标签列）
+pub const DIALOG_GROUP_WIDTH: f32 = 8.0;
 /// Header 类型徽标宽（1.75rem ≈ 28px，仅图标）
 pub const DIALOG_BADGE_WIDTH: f32 = 1.75;
 /// Header 类型徽标高（1.5rem = 24px）

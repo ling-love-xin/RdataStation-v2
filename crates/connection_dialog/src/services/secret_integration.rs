@@ -230,8 +230,8 @@ pub fn has_federable_extension(db_type: &str) -> bool {
 ///
 /// 用户规则（2026-10-03）：本地加速使用的实例是**全局或项目的分析库**——
 /// 全局侧连接（`G_`）→ 全局分析库（`{system}/shared.duckdb` 系）；
-/// 项目侧连接（`P_` / `GP_` 项目快照）→ 项目分析库（`{项目}/.RSmeta/analytics.duckdb`）。
-/// 与身份指纹的域隔离同源（`GP_` 项目侧归项目域）。
+/// 项目侧连接（`P_` 项目快照）→ 项目分析库（`{项目}/.RSmeta/analytics.duckdb`）。
+/// 与身份指纹的域隔离同源（项目侧归项目域）。
 pub fn analysis_db_for_scope(
     conn_id: &str,
     project_path: Option<&str>,
@@ -460,17 +460,13 @@ mod tests {
     fn test_analysis_db_for_scope_routes_by_domain() {
         // 全局侧（G_）→ 全局分析库（真实路径由环境决定，只验证 Some）
         assert!(analysis_db_for_scope("G_conn_prod", None).is_some());
-        // 项目侧（P_ / GP_ 项目快照）→ 项目分析库 {项目}/.RSmeta/analytics.duckdb
+        // 项目侧（P_）→ 项目分析库 {项目}/.RSmeta/analytics.duckdb
         let p = analysis_db_for_scope("P_conn_a1b2c3d4", Some("C:/proj/rds-demo"))
             .expect("项目路径存在");
         assert!(
             p.ends_with(".RSmeta\\analytics.duckdb") || p.ends_with(".RSmeta/analytics.duckdb")
         );
-        let gp = analysis_db_for_scope("GP_conn_prod_20261003", Some("C:/proj/rds-demo"))
-            .expect("GP_ 项目侧应归项目域");
-        assert_eq!(gp, p, "GP_ 项目快照侧与 P_ 同为项目分析库（域隔离同源）");
         // 项目侧但项目路径缺失 → None（调用方跳过，不静默写错位置）
         assert!(analysis_db_for_scope("P_conn_x", None).is_none());
-        assert!(analysis_db_for_scope("GP_conn_x_20261003", None).is_none());
     }
 }

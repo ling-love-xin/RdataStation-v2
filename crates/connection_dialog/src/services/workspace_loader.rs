@@ -6,7 +6,7 @@
 //!
 //! 职责：
 //! - `load_persisted_connections`：全局连接（单例优先，路径注入降级）；
-//! - `load_connections_for_scope`：全局 + 当前项目侧（P_/GP_）合并（项目打开时可见）；
+//! - `load_connections_for_scope`：全局 + 当前项目侧（P_）合并（项目打开时可见）；
 //! - 统一填充运行时连接状态（连接服务/连接管理器维护，非记录字段）；
 //! - `delete_connection`：委托 `DataSourceService`（作用域路由 + Secret 清理）。
 
@@ -73,9 +73,9 @@ pub fn load_persisted_connections_from(dir: &Path) -> (Vec<ConnectionItem>, Opti
     }
 }
 
-/// 加载连接列表（全局 + 当前项目侧 P_/GP_ 合并）。
+/// 加载连接列表（全局 + 当前项目侧 P_ 合并）。
 ///
-/// - `project_root` 提供时，追加项目库连接（P_ 本地 / GP_ 共享快照）；
+/// - `project_root` 提供时，追加项目库连接（P_ 本地）；
 ///   未打开项目时仅全局可见（与作用域语义一致）。
 /// - 项目侧与全局同 ID 时以先到者为准（ID 前缀已区分来源，正常不冲突）。
 /// - 统一填充运行时连接状态。
@@ -105,12 +105,12 @@ pub fn load_connections_for_scope(
     (items, notice)
 }
 
-/// 删除连接（委托 M3 服务：作用域路由 G_/P_/GP_ + DuckDB Secret 联动清理）。
+/// 删除连接（委托 M3 服务：作用域路由 G_/P_ + DuckDB Secret 联动清理）。
 ///
 /// `project_path` 为当前项目根（含 .RSmeta）；项目作用域连接必需，
 /// 未打开项目时传 `None`（仅全局连接可删）。
 /// 服务未就绪时返回错误，不做"只删 global 表"的静默降级——
-/// 否则 P_/GP_ 项目连接会表现为删掉了、实则仍在项目库中。
+/// 否则 P_ 项目连接会表现为删掉了、实则仍在项目库中。
 pub fn delete_connection(conn_id: &str, project_path: Option<&str>) -> Result<(), String> {
     let service = crate::services::data_source_service::DataSourceService::global()
         .map_err(|e| format!("服务未就绪: {e}"))?;
@@ -173,7 +173,7 @@ pub(crate) fn is_project_root(root: &std::path::Path) -> bool {
     }
 }
 
-/// 读取项目库连接（P_ 本地 / GP_ 共享快照）。
+/// 读取项目库连接（P_ 本地）。
 ///
 /// 预检项目根（含 `.RSmeta`）：否则 `ProjectDatabaseManager::open` 会
 /// `create_dir_all(.RSmeta)`——一次列表刷新就能在磁盘上造出假项目骨架。

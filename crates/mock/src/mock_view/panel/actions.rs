@@ -17,7 +17,7 @@ impl MockPanel {
         // 另一个项目 = 另一个分析库：上一项目的落库记录、「追加到既有表」候选在这里都不成立
         self.landed_tables.clear();
         self.existing_tables.clear();
-        // 连接清册也随作用域变（全局 + 该项目的 `P_` / `GP_`）：宿主在切项目后会重读，
+        // 连接清册也随作用域变（全局 + 该项目的 `P_`）：宿主在切项目后会重读，
         // 真没重读也不打紧——导入对话框在清册为空时会自己拉一次
         self.sources.clear();
         self.error = None;

@@ -3,13 +3,9 @@ use shared::i18n::tr;
 
 use engine::persistence::connection_draft_store::{ConnectionDraftRow, ConnectionDraftStore};
 
-/// 已保存条目的来源短码（暂存列表徽标）：P 仅项目 / G 仅全局 / GP 全局快照到项目。
-///
-/// 仅在 `GP_` 之前判定 `G_` 会误判，故按最长前缀优先。
+/// 已保存条目的来源短码（暂存列表徽标）：G 全局 / P 项目。
 pub(crate) fn saved_scope_short(id: &str) -> Option<&'static str> {
-    if id.starts_with("GP_") {
-        Some("GP")
-    } else if id.starts_with("G_") {
+    if id.starts_with("G_") {
         Some("G")
     } else if id.starts_with("P_") {
         Some("P")
@@ -115,6 +111,15 @@ pub struct ConnectionDraft {
     pub save_credentials: bool,
     /// 「显示系统对象」开关（P1 导航设置，2026-10-25）：`true` = 导航树不隐藏系统 catalog/schema。
     pub show_system_objects: bool,
+    /// 第四行 PostgreSQL 附加项「显示所有数据库」（落连接 `options.show_all_databases`）。
+    ///
+    /// 仅进程内存：草稿行没有对应列（暂存表结构不动），跨重启不保留；已保存连接走
+    /// `options` JSON 回读，不受影响。
+    pub show_all_databases: bool,
+    /// 第四行 Oracle 附加项「服务名 / SID」（落连接 `options.oracle_naming`；同上，仅内存）。
+    pub oracle_naming: OracleNaming,
+    /// 「连接安全」卡片总开关（关 = 收起卡片、不写 ssl 覆盖；仅内存，与 ssl 字段同款）。
+    pub ssl_enabled: bool,
 }
 
 impl ConnectionDraft {
@@ -211,6 +216,14 @@ impl<H: 'static> ConnectionDialogState<H> {
             save_credentials: true,
             // 草稿行无此列：编辑回读默认现状（隐藏系统对象；用户可再开）。
             show_system_objects: false,
+            // 草稿行无此列：编辑回读默认（不列全部库 / Oracle 服务名）。已保存连接由 options 回读。
+            show_all_databases: false,
+            oracle_naming: OracleNaming::Service,
+            // 草稿行无开关列：按 ssl 字段是否真有值推断（与 `load_from_ds` 同一口径）。
+            ssl_enabled: (!r.ssl_mode.is_empty() && r.ssl_mode != "disable")
+                || !r.ssl_ca.trim().is_empty()
+                || !r.ssl_cert.trim().is_empty()
+                || !r.ssl_key.trim().is_empty(),
             active_tab: r.active_tab.max(0) as usize,
             // `r.hops_json` 列保留但不再回填（旧草稿里的占位链直接忽略）。
             props: serde_json::from_str(&r.props_json).unwrap_or_default(),
@@ -287,6 +300,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             cache_path: self.cache_path.read(cx).value().to_string(),
             save_credentials: self.save_credentials.get(),
             show_system_objects: self.show_system_objects.get(),
+            show_all_databases: self.show_all_databases.get(),
+            oracle_naming: self.oracle_naming.get(),
+            ssl_enabled: self.ssl_enabled.get(),
             active_tab: self.active_tab.get(),
             props: self.props.borrow().clone(),
             sec_overrides: self.policy_override_keys.borrow().clone(),
@@ -418,7 +434,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         };
         if let Some(id) = d.saved_id.clone() {
             *self.editing_id.borrow_mut() = Some(id.clone());
-            // 项目侧（P_/GP_）连接只存项目库：优先用条目记录的项目路径，
+            // 项目侧（P_）连接只存项目库：优先用条目记录的项目路径，
             // 旧条目无路径时回退当前会话项目根（否则回读取不到记录）。
             let root = if d.project_path.trim().is_empty() {
                 self.session_project
@@ -451,6 +467,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                 *checked = d.groups.iter().any(|x| x == gid);
             }
         }
+        // 下拉跟随勾选态（下拉是唯一编辑位，草稿回读时也要把它拨到对应项）。
+        self.sync_group_selection(window, cx);
         self.project_path
             .update(cx, |s, cx| s.set_value(d.project_path.clone(), window, cx));
         // 项目栏显示同步（下拉命中 / 手动输入）。
@@ -486,6 +504,11 @@ impl<H: 'static> ConnectionDialogState<H> {
         }
         // 空作用域（旧草稿 / 未选过）按新建默认「仅项目」回填，与 collect 同一口径。
         set_select_value(&self.scope, &scope_label_or_default(&d.scope), window, cx);
+        // 全局草稿：项目不参与落库 → 项目下拉回到空选中（显示「全局」占位）。
+        if !scope_from_label(&scope_label_or_default(&d.scope)).includes_project() {
+            self.project_sel
+                .update(cx, |s, cx| s.set_selected_index(None, window, cx));
+        }
         set_select_value(&self.ssl_mode, &d.ssl_mode, window, cx);
         set_select_value(
             &self.auth_ref,
@@ -506,6 +529,10 @@ impl<H: 'static> ConnectionDialogState<H> {
             .set(normalize_tab_index(d.active_tab, false));
         *self.props.borrow_mut() = d.props;
         *self.policy_override_keys.borrow_mut() = d.sec_overrides;
+        // 第四行驱动附加项（草稿仅内存保存这两个值；已保存连接由 options 回读覆盖）。
+        self.show_all_databases.set(d.show_all_databases);
+        self.oracle_naming.set(d.oracle_naming);
+        self.ssl_enabled.set(d.ssl_enabled);
         set_select_value(&self.auth_method, d.auth_method.as_str(), window, cx);
         // 认证方法选项依赖驱动：切条目后重新按驱动解析（避免显示旧驱动的选项）。
         *self.auth_method_loaded_for.borrow_mut() = None;

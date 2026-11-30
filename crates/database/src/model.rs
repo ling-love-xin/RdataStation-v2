@@ -5,7 +5,7 @@
 //! 由 `navigator_service` 负责映射。
 //!
 //! 设计对应 `docs/architecture/database/database-navigator-prototype-design.md`：
-//! - 来源短码 `P` / `G` / `GP`（§2.3）
+//! - 来源短码 `P` / `G`（§2.3）
 //! - 分组多对多 + 标签多值（§2.2）
 //! - 导航状态持久化（§6.4）
 
@@ -14,15 +14,13 @@ use serde::{Deserialize, Serialize};
 
 /// 连接来源标识（决定可见性与生命周期）。
 ///
-/// 与 engine `id_prefix` 一一对应：`P_`/`G_`/`GP_`。
+/// 与 engine `id_prefix` 一一对应：`P_` / `G_`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NavSource {
     /// 项目连接（`P_`，仅当前项目可见）
     Project,
     /// 全局连接（`G_`，所有项目可见）
     Global,
-    /// 项目引用全局快照（`GP_`，共享至当前项目）
-    Shared,
 }
 
 impl Default for NavSource {
@@ -37,7 +35,6 @@ impl NavSource {
         match self {
             Self::Project => "P",
             Self::Global => "G",
-            Self::Shared => "GP",
         }
     }
 
@@ -46,36 +43,31 @@ impl NavSource {
         match self {
             Self::Project => "项目",
             Self::Global => "全局",
-            Self::Shared => "共享",
         }
     }
 
     /// 从连接 ID 前缀解析来源。
     pub fn from_conn_id(conn_id: &str) -> Self {
-        if conn_id.starts_with("GP_") {
-            Self::Shared
-        } else if conn_id.starts_with("G_") {
+        if conn_id.starts_with("G_") {
             Self::Global
         } else {
             Self::Project
         }
     }
 
-    /// 持久化 / 搜索语法用的稳定小写键（`project` / `global` / `shared`）。
+    /// 持久化 / 搜索语法用的稳定小写键（`project` / `global`）。
     pub fn key(self) -> &'static str {
         match self {
             Self::Project => "project",
             Self::Global => "global",
-            Self::Shared => "shared",
         }
     }
 
-    /// 从键或短码解析来源（`project`/`p`、`global`/`g`、`shared`/`gp`）。
+    /// 从键或短码解析来源（`project`/`p`、`global`/`g`）。
     pub fn from_key(key: &str) -> Option<Self> {
         match key.to_ascii_lowercase().as_str() {
             "project" | "p" => Some(Self::Project),
             "global" | "g" => Some(Self::Global),
-            "shared" | "gp" => Some(Self::Shared),
             _ => None,
         }
     }
@@ -409,16 +401,14 @@ mod tests {
     fn source_from_conn_id() {
         assert_eq!(NavSource::from_conn_id("P_conn_1"), NavSource::Project);
         assert_eq!(NavSource::from_conn_id("G_conn_1"), NavSource::Global);
-        assert_eq!(NavSource::from_conn_id("GP_conn_1"), NavSource::Shared);
     }
 
     #[test]
     fn source_key_roundtrip() {
-        for src in [NavSource::Project, NavSource::Global, NavSource::Shared] {
+        for src in [NavSource::Project, NavSource::Global] {
             assert_eq!(NavSource::from_key(src.key()), Some(src));
         }
         // 短码与大小写宽容。
-        assert_eq!(NavSource::from_key("GP"), Some(NavSource::Shared));
         assert_eq!(NavSource::from_key("Global"), Some(NavSource::Global));
         assert_eq!(NavSource::from_key("unknown"), None);
     }
@@ -427,8 +417,7 @@ mod tests {
     fn source_code_and_label() {
         assert_eq!(NavSource::Project.code(), "P");
         assert_eq!(NavSource::Global.code(), "G");
-        assert_eq!(NavSource::Shared.code(), "GP");
-        assert_eq!(NavSource::Shared.label(), "共享");
+        assert_eq!(NavSource::Global.label(), "全局");
     }
 
     #[test]

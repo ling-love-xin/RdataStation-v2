@@ -12,8 +12,8 @@ use crate::{
 };
 use gpui::{
     App, AppContext as _, Axis, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, StyleRefinement, Styled, Window, container_query, div,
-    prelude::FluentBuilder as _, px, relative,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window,
+    container_query, div, prelude::FluentBuilder as _, px, relative,
 };
 use rust_i18n::t;
 
@@ -151,6 +151,114 @@ impl Settings {
         )
     }
 
+    /// Sidebar 节点：先把可见页聚成「组 → 页 → 节内组」三层，再交给 `SidebarMenu`。
+    ///
+    /// 聚合按**连续**同组名进行：跨组重复声明的组名会形成两个独立组节点，
+    /// 不在全局范围内归并（页顺序由调用方决定，这里不做重排）。
+    fn sidebar_items(
+        &self,
+        state: &Entity<SettingsState>,
+        filter: &SettingsFilter,
+        cx: &App,
+    ) -> Vec<SidebarMenuItem> {
+        let selected_index = state.read(cx).selected_index;
+
+        let page_item = |page_ix: usize| -> SidebarMenuItem {
+            let page = &self.pages[page_ix];
+            let groups = &filter.groups[page_ix];
+            let is_page_active = selected_index.page_ix == page_ix
+                && (selected_index.group_ix.is_none() || groups.len() == 1);
+            // Going to a page opens its groups; clicking the title of
+            // the page on display again folds or unfolds them.
+            let is_page_shown = selected_index.page_ix == page_ix;
+            SidebarMenuItem::new(page.title.clone())
+                // 过滤会改变列表长度，所以页节点也钉稳定 id，
+                // 避免选中/展开态按位置滑到别的页上。
+                .key(format!("settings-page-{page_ix}"))
+                .click_to_open(!is_page_shown)
+                .click_to_toggle(is_page_shown)
+                .when_some(page.icon.clone(), |this, icon| this.icon(icon))
+                .default_open(page.default_open)
+                .active(is_page_active)
+                .on_click({
+                    let state = state.clone();
+                    move |_, _, cx| {
+                        state.update(cx, |state, cx| {
+                            state.selected_index = SelectIndex {
+                                page_ix,
+                                ..Default::default()
+                            };
+                            state.deferred_scroll_group_ix = None;
+                            cx.notify();
+                        })
+                    }
+                })
+                .when(groups.len() > 1, |this| {
+                    this.children(
+                        groups
+                            .iter()
+                            .copied()
+                            .filter(|&ix| page.groups[ix].title.is_some())
+                            .map(|group_ix| {
+                                let group = &page.groups[group_ix];
+                                let is_active = selected_index.page_ix == page_ix
+                                    && selected_index.group_ix == Some(group_ix);
+                                let title = group.title.clone().unwrap_or_default();
+
+                                SidebarMenuItem::new(title).active(is_active).on_click({
+                                    let state = state.clone();
+                                    move |_, _, cx| {
+                                        state.update(cx, |state, cx| {
+                                            state.selected_index = SelectIndex {
+                                                page_ix,
+                                                group_ix: Some(group_ix),
+                                            };
+                                            state.deferred_scroll_group_ix = Some(group_ix);
+                                            cx.notify();
+                                        })
+                                    }
+                                })
+                            }),
+                    )
+                })
+        };
+
+        fn nav_group_item(group: &SharedString, children: Vec<SidebarMenuItem>) -> SidebarMenuItem {
+            // 组节点只负责展开 / 收起，不参与选中：点击不切页，只折叠。
+            SidebarMenuItem::new(group.clone())
+                .key(format!("settings-nav-group-{group}"))
+                .default_open(true)
+                .click_to_toggle(true)
+                .children(children)
+        }
+
+        let mut items = Vec::new();
+        let mut pending: Option<(SharedString, Vec<SidebarMenuItem>)> = None;
+        for page_ix in filter.visible_pages() {
+            let nav_group = self.pages[page_ix].nav_group.clone();
+            match (nav_group, pending.take()) {
+                (Some(group), Some((cur, mut run))) if cur.as_ref() == group.as_ref() => {
+                    run.push(page_item(page_ix));
+                    pending = Some((cur, run));
+                }
+                (Some(group), Some((cur, run))) => {
+                    items.push(nav_group_item(&cur, run));
+                    pending = Some((group, vec![page_item(page_ix)]));
+                }
+                (Some(group), None) => pending = Some((group, vec![page_item(page_ix)])),
+                (None, Some((cur, run))) => {
+                    items.push(nav_group_item(&cur, run));
+                    items.push(page_item(page_ix));
+                }
+                (None, None) => items.push(page_item(page_ix)),
+            }
+        }
+        if let Some((cur, run)) = pending {
+            items.push(nav_group_item(&cur, run));
+        }
+        items
+    }
+
     fn render_sidebar(
         &self,
         state: &Entity<SettingsState>,
@@ -158,7 +266,6 @@ impl Settings {
         _: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let selected_index = state.read(cx).selected_index;
         let search_input = state.read(cx).search_input.clone();
 
         Sidebar::new("settings-sidebar")
@@ -189,64 +296,7 @@ impl Settings {
                     })
                     .child(Input::new(&search_input).prefix(IconName::Search)),
             )
-            .child(
-                SidebarMenu::new().children(filter.visible_pages().map(|page_ix| {
-                    let page = &self.pages[page_ix];
-                    let groups = &filter.groups[page_ix];
-                    let is_page_active = selected_index.page_ix == page_ix
-                        && (selected_index.group_ix.is_none() || groups.len() == 1);
-                    // Going to a page opens its groups; clicking the title of
-                    // the page on display again folds or unfolds them.
-                    let is_page_shown = selected_index.page_ix == page_ix;
-                    SidebarMenuItem::new(page.title.clone())
-                        .click_to_open(!is_page_shown)
-                        .click_to_toggle(is_page_shown)
-                        .when_some(page.icon.clone(), |this, icon| this.icon(icon))
-                        .default_open(page.default_open)
-                        .active(is_page_active)
-                        .on_click({
-                            let state = state.clone();
-                            move |_, _, cx| {
-                                state.update(cx, |state, cx| {
-                                    state.selected_index = SelectIndex {
-                                        page_ix,
-                                        ..Default::default()
-                                    };
-                                    state.deferred_scroll_group_ix = None;
-                                    cx.notify();
-                                })
-                            }
-                        })
-                        .when(groups.len() > 1, |this| {
-                            this.children(
-                                groups
-                                    .iter()
-                                    .copied()
-                                    .filter(|&ix| page.groups[ix].title.is_some())
-                                    .map(|group_ix| {
-                                        let group = &page.groups[group_ix];
-                                        let is_active = selected_index.page_ix == page_ix
-                                            && selected_index.group_ix == Some(group_ix);
-                                        let title = group.title.clone().unwrap_or_default();
-
-                                        SidebarMenuItem::new(title).active(is_active).on_click({
-                                            let state = state.clone();
-                                            move |_, _, cx| {
-                                                state.update(cx, |state, cx| {
-                                                    state.selected_index = SelectIndex {
-                                                        page_ix,
-                                                        group_ix: Some(group_ix),
-                                                    };
-                                                    state.deferred_scroll_group_ix = Some(group_ix);
-                                                    cx.notify();
-                                                })
-                                            }
-                                        })
-                                    }),
-                            )
-                        })
-                })),
-            )
+            .child(SidebarMenu::new().children(self.sidebar_items(state, filter, cx)))
     }
 }
 
@@ -264,10 +314,22 @@ struct SettingsFilter {
 
 impl SettingsFilter {
     fn new(pages: &[SettingPage], query: &str, cx: &App) -> Self {
+        // 组名命中的页保留其全部节内组：搜「资源」时该组下的认证 / 网络 /
+        // 环境 / 密钥四页都要留在侧栏里，否则只有标题恰好含关键词的页搜得到。
+        // 与 dbflux `sidebar_nav.rs` 的 `group_matches` 同一口径。
+        let q = query.trim().to_lowercase();
         Self {
             groups: pages
                 .iter()
                 .map(|page| {
+                    let group_hit = !q.is_empty()
+                        && page
+                            .nav_group
+                            .as_ref()
+                            .map_or(false, |g| g.to_lowercase().contains(&q));
+                    if group_hit {
+                        return (0..page.groups.len()).collect::<Vec<usize>>();
+                    }
                     page.groups
                         .iter()
                         .enumerate()

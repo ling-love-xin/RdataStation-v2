@@ -79,7 +79,7 @@ pub struct ProbeConfigInput<'a> {
     pub auth_config_id: Option<&'a str>,
     pub auth_method: Option<&'a str>,
     pub network_config_id: Option<&'a str>,
-    /// 项目根（含 `.RSmeta`）；用于解析 P_/GP_ 前缀的档案。
+    /// 项目根（含 `.RSmeta`）；用于解析 P_ 前缀的档案。
     pub project_path: Option<&'a str>,
     pub driver_properties: Option<&'a str>,
     pub advanced_options: Option<&'a str>,
@@ -101,7 +101,7 @@ pub struct ProbeConfigInput<'a> {
 /// 元数据 CRUD / 显式保存 / 分组）职责分离：
 /// - 本服务的落库只是**建连即存的副作用**（`skip_persistence` 可跳过；项目连接不落全局库，
 ///   由 `DataSourceService::save` 写项目库），不是数据源的权威保存入口。
-/// - ID 一律使用 `engine::persistence::id_prefix` 体系（`G_` 全局 / `P_` 项目 / `GP_` 快照）。
+/// - ID 一律使用 `engine::persistence::id_prefix` 体系（`G_` 全局 / `P_` 项目）。
 pub struct ConnectionService {
     manager: Arc<ConnectionManager>,
     /// 隧道租约（协议链执行产物；断开时统一释放）。
@@ -196,7 +196,7 @@ impl ConnectionService {
         // 在这里派生（而不是等 URL 处理完）：下面所有建配置的分支（含重连回退）都要用它。
         let tls = tls_request_of(network_method.as_ref(), advanced_options.as_deref());
 
-        // 生成连接 ID：统一走 `engine::persistence::id_prefix` 识别体系（G_/P_/GP_），
+        // 生成连接 ID：统一走 `engine::persistence::id_prefix` 识别体系（G_/P_），
         // 保留 URL 哈希的确定性——同一 URL 复用同一连接（文件锁 / 连接池去重）。
         // 旧 `global-…`/`project-…` 格式不被 `uses_project_storage` 识别：项目测试连接
         // 的分析库 / secret 曾被当全局处理（ID 双轨，与 `DataSourceService::save` 的
@@ -235,7 +235,7 @@ impl ConnectionService {
 
         // 对于文件型数据库，额外检查是否有相同 URL 的连接（避免文件锁冲突）。
         // 命中时**别名**复用同一物理连接：把同一 `Arc<dyn Database>` 再挂到请求的
-        // `conn_id` 下，使两个逻辑 id（`G_`/`P_`/`GP_`）都能查到。否则先连的那条会
+        // `conn_id` 下，使两个逻辑 id（`G_`/`P_`）都能查到。否则先连的那条会
         // 抢占唯一注册，后连的按请求 id 加载恒报 `CONN_NOT_FOUND`。文件真正只打开一次；
         // 断开只摘除该 id 的映射，最后一个引用释放时才真正关连接。
         if url.starts_with("sqlite://") || url.starts_with("duckdb://") {
@@ -301,7 +301,7 @@ impl ConnectionService {
                         {
                             Ok(()) => {
                                 // 门控注册：有对应 DuckDB 扩展才注册（能力判据）；
-                                // 目标分析库按作用域（G_→全局 / P_、GP_→项目）。
+                                // 目标分析库按作用域（G_→全局 / P_→项目）。
                                 crate::services::secret_integration::ensure_secret_registered_gated(
                                     crate::services::secret_integration::analysis_db_for_scope(
                                         &conn_id,
@@ -537,7 +537,7 @@ impl ConnectionService {
 
         // M3 本地加速：连接建立成功后注册 DuckDB Secret（联邦查询直连源库）。
         // 门控规则（2026-11-27 解耦）：只按能力——驱动有对应 DuckDB 扩展就注册；
-        // 目标分析库按作用域（全局侧 → 全局分析库，项目侧 P_/GP_ → 项目分析库）；
+        // 目标分析库按作用域（全局侧 → 全局分析库，项目侧 P_ → 项目分析库）；
         // 失败仅告警，不影响连接本身。「要不要用它当源」看项目意图清单，与 Secret 无关。
         crate::services::secret_integration::ensure_secret_registered_gated(
             crate::services::secret_integration::analysis_db_for_scope(
@@ -552,7 +552,7 @@ impl ConnectionService {
 
         // 指纹接线（2026-10-02）：登记 conn_id → 身份指纹，使指向同一物理库的多条连接
         // （改名 / 改密码 / 加参数）在**作用域域内**共享同一份 L2 元数据缓存（meta_{fp}.sqlite）。
-        // 域隔离：全局连接在全局域、项目连接在项目域，互不互通；GP_ 项目侧走项目域。
+        // 域隔离：全局连接在全局域、项目连接在项目域，互不互通。
         // 不可共享（内存库 / 地址空）→ 不登记，缓存路径回退 conn_id 分文件。
         self.register_identity_fingerprint(&conn_id, &db_type, &url, schema_name.as_deref());
 
@@ -561,7 +561,7 @@ impl ConnectionService {
 
         // 对于全局连接，保存到全局 SQLite 数据库（skip_persistence 时跳过）。
         // 职责：**建连即存的副作用**（最近一次成功建连落库，供导航/历史复用）；
-        // 与 `DataSourceService::save` 的显式保存（同名检查 + G_/P_/GP_ 分侧落库）不同，
+        // 与 `DataSourceService::save` 的显式保存（同名检查 + G_/P_ 分侧落库）不同，
         // 这里只覆盖全局侧、无同名预检，失败仅告警不阻断建连。
         if !skip_persistence.unwrap_or(false) && connection_type == ConnectionType::Global {
             // 从 URL 中解析 username 和 password
@@ -670,7 +670,7 @@ impl ConnectionService {
     ///
     /// 查询优先级：全局 DB → 项目 DB（project_path 存在时，不依赖 connection_type，
     /// 与 load_auth_data_from_db_for_network 行为一致，确保 test_connection（Global 类型）
-    /// 也能查询到项目级 P_/GP_ 认证配置）
+    /// 也能查询到项目级 P_ 认证配置）
     ///
     /// `global_db` 为 `None` 时回退进程全局单例（连接入口的既有行为）；
     /// 持有库句柄的调用方（如 `DataSourceService`）可传入自己的库，测试可注入临时库。
@@ -1148,7 +1148,7 @@ impl ConnectionService {
         self.release_tunnels(conn_id, "关闭连接").await;
 
         // 断开回收 DuckDB Secret（2026-10-03 规则："加速关 / 断开 → 移除"）。
-        // 目标分析库按作用域（P_/GP_ 项目侧需要项目路径，从连接信息取）；
+        // 目标分析库按作用域（P_ 项目侧需要项目路径，从连接信息取）；
         // 未注册过不算失败；重连时连接路径会按门控重新注册。
         let project_id = self
             .manager

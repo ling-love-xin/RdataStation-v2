@@ -484,6 +484,11 @@ pub struct Shared {
     ///
     /// 带域参数：页是单实例，已经在别的域时只需切域 + 聚焦，不能重建上下文。
     pub open_config_center: Rc<RefCell<Option<Rc<dyn Fn(ManagerKind, &mut Window, &mut App)>>>>,
+    /// 打开 / 聚焦「配置中心」并定位到某条档案（连接对话框「编辑此档案」深链）。
+    ///
+    /// 与 `open_config_center` 拆成两路：定位要带档案名，而「管理」按钮只需要落域。
+    pub open_config_center_at:
+        Rc<RefCell<Option<Rc<dyn Fn(ManagerKind, String, &mut Window, &mut App)>>>>,
     /// 搜索结果标签页（「搜索: query」，中央 Dock 独立 tab，2026-10-10 VSCode 对齐）：
     /// 全局数据源——`ScratchpadHost::show_search_results` 写这里，标签页每帧从这里读。
     pub scratchpad_search: Rc<RefCell<Option<ScratchpadSearchView>>>,
@@ -585,6 +590,7 @@ impl Shared {
             open_property: Rc::new(RefCell::new(None)),
             open_plugin_manager: Rc::new(RefCell::new(None)),
             open_config_center: Rc::new(RefCell::new(None)),
+            open_config_center_at: Rc::new(RefCell::new(None)),
             scratchpad_search: Rc::new(RefCell::new(None)),
             search_results_panel: Rc::new(RefCell::new(None)),
             dashboard_panel: Rc::new(RefCell::new(None)),
@@ -929,6 +935,23 @@ impl Shared {
             return false;
         };
         open(kind, window, cx);
+        true
+    }
+
+    /// 打开 / 聚焦配置中心并定位到某条档案（连接对话框「编辑此档案」）。
+    ///
+    /// 宿主没挂深链回调时退化为 [`Self::show_config_center`]：只落域，不假装选中。
+    pub fn show_config_center_at(
+        &self,
+        kind: ManagerKind,
+        name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(open) = self.open_config_center_at.borrow().clone() else {
+            return self.show_config_center(kind, window, cx);
+        };
+        open(kind, name.to_string(), window, cx);
         true
     }
 
@@ -1351,6 +1374,16 @@ impl ConnectionDialogHost for Shared {
 
     fn show_config_center(&self, kind: ManagerKind, window: &mut Window, cx: &mut App) -> bool {
         Shared::show_config_center(self, kind, window, cx)
+    }
+
+    fn show_config_center_at(
+        &self,
+        kind: ManagerKind,
+        name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        Shared::show_config_center_at(self, kind, name, window, cx)
     }
 
     fn apply_saved_connections(&self, items: Vec<ConnectionItem>, notice: String, cx: &mut App) {

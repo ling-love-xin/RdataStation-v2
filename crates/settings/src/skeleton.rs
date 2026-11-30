@@ -12,8 +12,8 @@ use gpui_kit::App;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::setting::{SelectIndex, SettingGroup, SettingPage, Settings};
-use gpui_kit::component::{IconName, Sizable as _};
-use gpui_kit::px;
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::{IntoElement as _, ParentElement as _, Styled as _, div, px};
 
 use crate::fields;
 use crate::registry::{self};
@@ -45,7 +45,13 @@ pub fn build(
             group_ix: None,
         });
 
-    for (ix, (section, section_label)) in registry::sections().into_iter().enumerate() {
+    // 页序 = 导航分组顺序（`nav_groups::ordered_sections()`），不是登记顺序：
+    // 侧栏按「连续同组」聚合成组节点，登记顺序会让同一组被别的组隔断（见
+    // `registry/nav_groups.rs` 的连续性约束）。登记表本身与持久化 key 不动。
+    for (ix, (section, section_label)) in registry::nav_groups::ordered_sections()
+        .into_iter()
+        .enumerate()
+    {
         // 行按子分组归入带标题的分组卡片（对齐 gpui-kit demo 的两级导航）；
         // 单分组节（`group_label == None`，如布局 / 资产库）渲染为无名分组，
         // 对齐 demo 的 General 页。
@@ -125,6 +131,11 @@ pub fn build(
             groups.push(SettingGroup::new().title(tr("操作")).items(actions));
         }
         let mut page = SettingPage::new(section_label).groups(groups);
+        // 侧栏归属组（`tr` 在渲染出口做，表里存原文——见 gpui-kit-dev 的
+        // 「翻译三条铁律」第 1 条）。
+        if let Some(group) = registry::nav_groups::group_of(section) {
+            page = page.nav_group(tr(group));
+        }
         // 页面级一句总览（登记表 label 归纳；分组 description 是组内细节）。
         if let Some(desc) = page_description(section) {
             page = page.description(desc);
@@ -148,6 +159,46 @@ pub fn build(
         }
         settings = settings.page(page);
     }
+
+    // 资源域三叶（原配置中心的认证 / 网络 / 环境）。三个页**恒在**：
+    // 宿主没注入面板时组内给一句占位，而不是让侧栏出现一个点开空白的页
+    // （页号也因此稳定，`page_index_for` 不依赖宿主状态）。
+    //
+    // 为什么不是四叶：`scope-and-reuse-rules.md` §9 U2 定不做「密钥来源」第四类资源。
+    //
+    // 顺序上排在最后——`ordered_sections()` 只有登记表的 14 节，这里追加的页
+    // 天然落在「系统」组之后，形成第 6 个组「资源」。
+    for &(section, label) in registry::nav_groups::RESOURCE_SECTIONS {
+        let panel = match section {
+            "auth" => host.auth_panel.clone(),
+            "network" => host.network_panel.clone(),
+            "env" => host.env_panel.clone(),
+            _ => None,
+        };
+        let item = match panel {
+            Some(panel) => fields::panel_item_with_notify(panel, notify.clone()),
+            None => {
+                let placeholder: crate::settings_page::PanelRender =
+                    Rc::new(|_window, cx| {
+                        div()
+                            .w_full()
+                            .p_4()
+                            .text_sm()
+                            .text_color(cx.theme().colors.muted_foreground)
+                            .child(tr("资源面板尚未装配（首次渲染后可用）"))
+                            .into_any_element()
+                    });
+                fields::panel_item(placeholder)
+            }
+        };
+        let mut page = SettingPage::new(tr(label))
+            .nav_group(tr(registry::nav_groups::RESOURCE_GROUP))
+            .group(SettingGroup::new().item(item));
+        if let Some(desc) = page_description(section) {
+            page = page.description(desc);
+        }
+        settings = settings.page(page);
+    }
     settings
 }
 
@@ -163,15 +214,21 @@ pub(crate) fn settings_id(section_seq: usize) -> String {
 /// 节 id → 骨架里的页序号（`None` / 未知 id → 0 = 首页）。
 ///
 /// 侧栏导航由 gpui-kit `setting` 组件按 `SelectIndex { page_ix }` 选址，页面顺序与
-/// `registry::sections()` 一致；「从结果集齿轮进来直接落在结果集页」就靠它
-/// （对齐 DBeaver `ConfigAction` → `PrefPageResultSetMain.PAGE_ID`）。
+/// `nav_groups::ordered_sections()` **一致**（不是登记顺序）；「从结果集齿轮进来
+/// 直接落在结果集页」就靠它（对齐 DBeaver `ConfigAction` →
+/// `PrefPageResultSetMain.PAGE_ID`）。
 pub(crate) fn page_index_for(section: Option<&str>) -> usize {
-    section
-        .and_then(|id| {
-            registry::sections()
-                .into_iter()
-                .position(|(key, _)| key == id)
-        })
+    let Some(id) = section else { return 0 };
+    let ordered = registry::nav_groups::ordered_sections();
+    if let Some(ix) = ordered.iter().position(|(key, _)| *key == id) {
+        return ix;
+    }
+    // 资源域四叶没有 SettingSpec（不进 `sections()`），页号接在登记节之后；
+    // 四个页恒在（见 `build` 末尾），所以「14 + 资源索引」是稳定映射。
+    registry::nav_groups::RESOURCE_SECTIONS
+        .iter()
+        .position(|(key, _)| *key == id)
+        .map(|ix| ordered.len() + ix)
         .unwrap_or(0)
 }
 
@@ -187,13 +244,20 @@ fn page_description(section: &str) -> Option<&'static str> {
         "navigator" => Some("对象树显示（标签 / 徽标 / 筛选）与自动连接"),
         "notifications" => Some("自动消失、同类合并与弹出 / 系统通知开关"),
         "projects" => Some("项目列表（选择 / 切换 / 新建 / 管理）、当前项目设置与列表排序"),
-        "resources" => Some("资源库历史保留、排序与分组"),
+        "resources" => Some(
+            "归档（资产库）：表型资产的版本保留、资产列表排序、分组折叠与归档时预选分组",
+        ),
         "result_panel" => Some("结果集网格的值呈现（对齐 / 着色 / 数据与显示）"),
         "scratchpad" => Some("便签工具栏与分区高度"),
         "sql_format" => Some(
             "SQL 格式化输出风格（Ctrl+Shift+F 与保存时格式化共用）；排版只调空白、不按方言（方言只用于转译与语义分析）",
         ),
         "startup" => Some("启动时显示的模块"),
+        "auth" => Some("认证档案（global.db 表）：新建 / 编辑 / 删除，含被连接引用的计数"),
+        "network" => Some("网络链路：SSH 隧道 / 代理 / SSL / 代理链，按类型填不同字段"),
+        "env" => Some(
+            "连接环境（dev / staging 等分组）与其安全策略：写操作确认、schema 白 / 黑名单",
+        ),
         _ => None,
     }
 }
@@ -250,7 +314,9 @@ mod tests {
     /// （不是硬编码 0，否则「从结果集进来」会落到首页）；未知 id / None 回首页。
     #[test]
     fn page_index_lands_on_the_requested_section() {
-        let sections = crate::registry::sections();
+        // 期望取自**建页用的**同一份顺序（`ordered_sections`），而不是登记顺序：
+        // 侧栏页号以骨架的 page 顺序为准（见 `page_index_for` 的注释）。
+        let sections = crate::registry::nav_groups::ordered_sections();
         let expected = sections
             .iter()
             .position(|(id, _)| *id == "result_panel")
@@ -267,5 +333,24 @@ mod tests {
         assert_eq!(settings_id(0), settings_id(0));
         assert_ne!(settings_id(0), settings_id(1));
         assert_ne!(settings_id(7), settings_id(8));
+    }
+
+    /// 资源域四叶的页号接在登记节之后，且彼此相邻、顺序与 `RESOURCE_SECTIONS` 一致。
+    ///
+    /// 这条是装配契约：`build` 在 14 页之后追加四页，`page_index_for` 若算错，
+    /// 「打开设置 → 落在认证档案」会静默跳到别的页。
+    #[test]
+    fn resource_pages_sit_right_after_the_registry_sections() {
+        let ordered_len = crate::registry::nav_groups::ordered_sections().len();
+        for (ix, (id, _)) in crate::registry::nav_groups::RESOURCE_SECTIONS
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                page_index_for(Some(*id)),
+                ordered_len + ix,
+                "资源叶 {id} 的页号应为 {ordered_len} + {ix}"
+            );
+        }
     }
 }

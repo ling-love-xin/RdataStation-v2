@@ -188,14 +188,12 @@ pub(crate) fn scope_label(s: &ConnectionScope) -> &'static str {
     match s {
         ConnectionScope::Global => "仅全局",
         ConnectionScope::Project => "仅项目",
-        ConnectionScope::GlobalAndProject => "全局+项目",
     }
 }
 
 pub(crate) fn scope_from_label(l: &str) -> ConnectionScope {
     match l {
         "仅项目" => ConnectionScope::Project,
-        "全局+项目" => ConnectionScope::GlobalAndProject,
         _ => ConnectionScope::Global,
     }
 }

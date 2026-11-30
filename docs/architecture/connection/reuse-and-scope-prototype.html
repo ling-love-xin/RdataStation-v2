@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>连接复用与作用域 · 原型</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231F1F1F'/%3E%3Cellipse cx='11' cy='7' rx='6' ry='2.4' fill='none' stroke='%23E8846F' stroke-width='1.6'/%3E%3Cpath d='M5 7v9c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V7' fill='none' stroke='%23E8846F' stroke-width='1.6'/%3E%3Cpath d='M18 15v6M15 18h6' stroke='%23E8846F' stroke-width='1.6'/%3E%3C/svg%3E">
+<style>
+:root[data-theme="dark"]{
+  --bg:#1F1F1F; --bg-app:#181818; --bg-3:#252526; --bg-4:#2A2D2E;
+  --fg:#CCCCCC; --fg-muted:#969696; --fg-dim:#6E6E6E;
+  --border:#3C3C3C; --border-weak:#2B2B2B;
+  --hover:#2A2D2E; --selected:rgba(232,132,111,.16);
+  --accent:#E8846F; --accent-fg:#1E1E1E; --accent-soft:rgba(232,132,111,.10);
+  --ok:#89D185; --warn:#E3B341; --err:#F14C4C; --info:#3794FF;
+  --input:#252526; --code:#171717; --code-fg:#B9B9B9;
+  --shadow:0 22px 60px rgba(0,0,0,.5);
+  --chip:#2B2B2B;
+}
+:root[data-theme="light"]{
+  --bg:#FFFFFF; --bg-app:#F8F8F8; --bg-3:#F5F5F5; --bg-4:#EFEFEF;
+  --fg:#333333; --fg-muted:#616161; --fg-dim:#8A8A8A;
+  --border:#D4D4D4; --border-weak:#E7E7E7;
+  --hover:#F0F0F0; --selected:rgba(188,83,64,.12);
+  --accent:#BC5340; --accent-fg:#FFFFFF; --accent-soft:rgba(188,83,64,.07);
+  --ok:#15803D; --warn:#A16207; --err:#B91C1C; --info:#1D4ED8;
+  --input:#FFFFFF; --code:#F7F7F7; --code-fg:#4A4A4A;
+  --shadow:0 20px 56px rgba(31,31,31,.2);
+  --chip:#EFEFEF;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg-app);color:var(--fg);font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;font-size:13px;line-height:1.5;overflow:hidden}
+.mono{font-family:"Cascadia Mono","Consolas","JetBrains Mono",ui-monospace,monospace}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+input,select{font:inherit;color:inherit}
+:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:5px}
+::-webkit-scrollbar-track{background:transparent}
+
+.app{height:100vh;display:grid;grid-template-rows:36px 1fr 24px}
+.titlebar{display:flex;align-items:center;gap:10px;padding:0 10px 0 12px;background:var(--bg-app);border-bottom:1px solid var(--border-weak)}
+.brand{display:flex;align-items:center;gap:7px;color:var(--fg)}
+.brand svg{width:16px;height:16px}
+.brand b{font-weight:600;letter-spacing:.2px;font-size:12.5px}
+.tag-proto{font-size:10px;color:var(--fg-dim);border:1px solid var(--border);border-radius:3px;padding:1px 5px;margin-left:2px}
+.spacer{flex:1}
+.proj-switch{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--fg-muted)}
+.psbtn{height:24px;padding:0 9px;border:1px solid var(--border);border-radius:3px;font-size:11px;color:var(--fg-muted);display:flex;align-items:center;gap:5px}
+.psbtn.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.icon-btn{width:28px;height:28px;display:grid;place-items:center;border-radius:3px;color:var(--fg-muted)}
+.icon-btn:hover{background:var(--hover);color:var(--fg)}
+
+.body{display:grid;grid-template-columns:212px minmax(0,1fr) 356px;min-height:0}
+.rail{background:var(--bg-app);border-right:1px solid var(--border-weak);padding:12px 8px;overflow:auto}
+.rail h3{margin:0 0 8px;padding:0 6px;font-size:10.5px;font-weight:600;letter-spacing:.4px;color:var(--fg-dim)}
+.scn{display:block;width:100%;text-align:left;padding:8px 8px 8px 9px;border-radius:4px;color:var(--fg-muted);margin-bottom:2px;position:relative}
+.scn:hover{background:var(--hover)}
+.scn.on{background:var(--accent-soft);color:var(--fg)}
+.scn.on::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;background:var(--accent)}
+.scn .no{font-size:10px;color:var(--fg-dim);margin-right:6px}
+.scn b{font-weight:600;font-size:12px}
+.scn .d{display:block;font-size:10.5px;color:var(--fg-dim);margin-top:2px;line-height:1.5}
+.rail-note{margin-top:14px;padding:9px 8px;border-top:1px solid var(--border-weak);font-size:10.5px;color:var(--fg-dim);line-height:1.7}
+
+.stage{min-width:0;overflow:auto;padding:18px 22px 26px;background:var(--bg)}
+.scene-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px}
+.scene-head h1{margin:0;font-size:15px;font-weight:600}
+.scene-head p{margin:3px 0 0;font-size:11.5px;color:var(--fg-muted);max-width:76ch;line-height:1.65}
+.scene-head .tools{margin-left:auto;display:flex;gap:6px;flex-shrink:0}
+
+.card{border:1px solid var(--border-weak);border-radius:4px;background:var(--bg)}
+.card-h{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--border-weak);font-size:11.5px;color:var(--fg-muted)}
+.card-h b{color:var(--fg);font-weight:600;font-size:12px}
+.card-b{padding:12px}
+
+.btn{height:30px;padding:0 12px;border-radius:4px;border:1px solid var(--border);background:var(--bg-3);color:var(--fg);font-size:12px;white-space:nowrap}
+.btn:hover{background:var(--bg-4)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.primary:disabled{opacity:.4;cursor:default;filter:none}
+.btn.ghost{background:none;border-color:transparent;color:var(--fg-muted)}
+.btn.ghost:hover{background:var(--hover);color:var(--fg)}
+.btn.danger{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,var(--border))}
+.btn.sm{height:24px;padding:0 8px;font-size:10.5px}
+.badge{display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 6px;border-radius:3px;font-size:10.5px;border:1px solid var(--border);background:var(--chip);color:var(--fg-muted);white-space:nowrap}
+.badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 38%,transparent)}
+.badge.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 38%,transparent)}
+.badge.err{color:var(--err);border-color:color-mix(in srgb,var(--err) 38%,transparent)}
+.badge.info{color:var(--info);border-color:color-mix(in srgb,var(--info) 38%,transparent)}
+.badge.accent{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:var(--accent-soft)}
+.chip{font-size:10px;color:var(--fg-muted);border:1px solid var(--border-weak);border-radius:3px;padding:1px 5px;white-space:nowrap}
+.ctl{width:100%;height:30px;padding:0 8px;background:var(--input);border:1px solid var(--border);border-radius:4px;font-size:12px}
+.ctl:focus{border-color:var(--accent);outline:none}
+.ctl.mono{font-family:"Cascadia Mono",monospace;font-size:11.5px}
+.lbl{display:block;font-size:10.5px;color:var(--fg-muted);margin-bottom:4px}
+.hint{font-size:10.5px;color:var(--fg-dim);line-height:1.6}
+.empty{padding:12px;border:1px dashed var(--border);border-radius:4px;font-size:11px;color:var(--fg-muted);line-height:1.7}
+
+/* S1 */
+.verbar{display:flex;align-items:center;gap:9px;padding:8px 11px;border:1px solid color-mix(in srgb,var(--warn) 35%,var(--border));border-left:2px solid var(--warn);border-radius:4px;background:color-mix(in srgb,var(--warn) 5%,var(--bg));margin-bottom:14px;flex-wrap:wrap}
+.verbar .vt{font-size:11.5px;color:var(--fg)}
+.verbar .vs{font-size:10.5px;color:var(--fg-muted)}
+.refs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ref{border:1px solid var(--border-weak);border-radius:4px;padding:10px 11px;background:var(--bg);min-width:0}
+.ref .rh{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--fg-muted);margin-bottom:7px}
+.ref .rh .n{color:var(--fg);font-weight:600;font-size:12px}
+.ref .rh .scope{margin-left:auto;font-size:9.5px;color:var(--fg-dim);border:1px solid var(--border-weak);border-radius:2px;padding:0 4px}
+.ref select{width:100%;height:29px;padding:0 6px;background:var(--input);border:1px solid var(--border);border-radius:4px;font-size:11.5px}
+.ref .rd{margin-top:7px;font-size:10.5px;color:var(--fg-muted);line-height:1.6;min-height:32px}
+.ref .ra{margin-top:8px;display:flex;gap:6px}
+.ref.off{opacity:.75}
+.ovr{margin-top:14px;border-top:1px solid var(--border-weak);padding-top:10px}
+.ovr-h{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--fg-muted)}
+.ovr-row{display:grid;grid-template-columns:20px 1fr 150px;gap:8px;align-items:center;padding:5px 0;font-size:11px}
+.ovr-row .on-t{color:var(--fg)}
+.ovr-row .dim{color:var(--fg-dim)}
+.ovr-row input[type=checkbox]{accent-color:var(--accent);width:13px;height:13px}
+.ovr-row .ctl{height:26px;font-size:11px}
+.ovr-row input.ctl:disabled{opacity:.45}
+
+.chain{margin-top:16px}
+.chain-t{font-size:10.5px;color:var(--fg-dim);margin-bottom:6px;letter-spacing:.3px}
+.chain-flow{display:flex;align-items:stretch;gap:0;overflow:auto;padding-bottom:2px}
+.node{flex:0 0 auto;border:1px solid var(--border-weak);border-radius:4px;padding:7px 9px;background:var(--bg-3);min-width:96px;position:relative}
+.node .nh{font-size:9.5px;color:var(--fg-dim);letter-spacing:.3px}
+.node .nv{font-size:11px;color:var(--fg);margin-top:1px;white-space:nowrap}
+.node .ov{position:absolute;top:-6px;right:-4px;font-size:9px;background:var(--accent);color:var(--accent-fg);border-radius:2px;padding:0 3px}
+.node.eq{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+.node.end{background:var(--accent-soft);border-color:var(--accent)}
+.ar{flex:0 0 18px;display:grid;place-items:center;color:var(--fg-dim);font-size:11px}
+.chain-out{margin-top:8px;font-family:"Cascadia Mono",monospace;font-size:11px;color:var(--fg-muted);background:var(--code);border:1px solid var(--border-weak);border-radius:4px;padding:7px 9px;overflow:auto;white-space:nowrap}
+
+.tgrid{display:grid;grid-template-columns:1.05fr .95fr;gap:14px;margin-top:16px}
+.stg{display:grid;grid-template-columns:18px 104px 1fr 54px;align-items:center;gap:7px;padding:7px 9px;border-bottom:1px solid var(--border-weak);font-size:11px}
+.stg:last-child{border-bottom:none}
+.stg .nm{color:var(--fg)}
+.stg .dt{color:var(--fg-muted);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stg .tm{text-align:right;color:var(--fg-dim);font-size:10px;font-family:"Cascadia Mono",monospace}
+.stg.fail{background:color-mix(in srgb,var(--err) 6%,transparent)}
+.stg.warn{background:color-mix(in srgb,var(--warn) 6%,transparent)}
+.i-ok{color:var(--ok)} .i-err{color:var(--err)} .i-warn{color:var(--warn)} .i-dim{color:var(--fg-dim)} .i-run{color:var(--accent)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1s linear infinite;display:inline-block}
+.save-note{border:1px solid color-mix(in srgb,var(--ok) 35%,var(--border));border-left:2px solid var(--ok);background:color-mix(in srgb,var(--ok) 5%,transparent);border-radius:4px;padding:9px 11px;font-size:11px;line-height:1.7;color:var(--fg-muted)}
+.save-note b{color:var(--fg)}
+
+/* S2 */
+.lib{display:grid;grid-template-columns:minmax(0,1fr) 344px;gap:14px;min-height:0}
+.lib-table{width:100%;border-collapse:collapse;font-size:11.5px;table-layout:fixed}
+.lib-table col.c1{width:30%}.lib-table col.c2{width:14%}.lib-table col.c3{width:30%}.lib-table col.c4{width:12%}.lib-table col.c5{width:14%}
+.lib-table th{text-align:left;padding:6px 8px;font-size:10.5px;font-weight:500;color:var(--fg-muted);background:var(--bg-3);border-bottom:1px solid var(--border-weak)}
+.lib-table td{padding:7px 8px;border-bottom:1px solid var(--border-weak);vertical-align:middle}
+.lib-table tr{cursor:pointer}
+.lib-table tr:hover td{background:var(--hover)}
+.lib-table tr.on td{background:var(--selected)}
+.lib-table .id{font-family:"Cascadia Mono",monospace;font-size:10px;color:var(--fg-dim)}
+.lib-table .cnt{color:var(--fg-muted)}
+.lib-table .cnt.z{color:var(--warn)}
+.grp-h{display:flex;align-items:center;gap:8px;padding:9px 2px 6px;font-size:10.5px;color:var(--fg-dim);letter-spacing:.4px}
+.grp-h .ln{flex:1;height:1px;background:var(--border-weak)}
+.detail{border:1px solid var(--border-weak);border-radius:4px;background:var(--bg-app);display:flex;flex-direction:column;min-height:0;max-height:calc(100vh - 130px)}
+.detail-h{padding:11px 12px;border-bottom:1px solid var(--border-weak)}
+.detail-h .t{font-size:12.5px;font-weight:600}
+.detail-h .s{font-size:10px;color:var(--fg-dim);font-family:"Cascadia Mono",monospace;margin-top:2px}
+.detail-b{padding:11px 12px;overflow:auto;flex:1;min-height:0}
+.kv{display:grid;grid-template-columns:78px 1fr;gap:6px 8px;font-size:11px;margin-bottom:12px}
+.kv .k{color:var(--fg-muted)}
+.kv .v{color:var(--fg);min-width:0;overflow-wrap:anywhere}
+.refs-list{border-top:1px solid var(--border-weak);padding-top:9px}
+.refs-list .rt{font-size:10.5px;color:var(--fg-muted);margin-bottom:6px}
+.ref-item{display:flex;align-items:center;gap:6px;padding:5px 6px;border-radius:3px;font-size:11px;width:100%;text-align:left}
+.ref-item:hover{background:var(--hover)}
+.ref-item .ar{margin-left:auto;color:var(--fg-dim);font-size:10px}
+.detail-f{padding:10px 12px;border-top:1px solid var(--border-weak);display:flex;gap:6px}
+.warn-note{margin-top:9px;font-size:10.5px;color:var(--warn);line-height:1.6;background:color-mix(in srgb,var(--warn) 6%,transparent);border:1px solid color-mix(in srgb,var(--warn) 30%,var(--border));border-radius:3px;padding:7px 8px}
+
+/* S3 */
+.proj-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.proj{border:1px solid var(--border-weak);border-radius:4px;background:var(--bg);overflow:hidden}
+.proj.active{border-color:var(--accent)}
+.proj-h{display:flex;align-items:center;gap:8px;padding:9px 11px;border-bottom:1px solid var(--border-weak);background:var(--bg-3)}
+.proj-h b{font-size:12px}
+.proj-h .meta{font-size:10px;color:var(--fg-dim)}
+.proj-h .spacer{flex:1}
+.conn-card{padding:11px 12px}
+.conn-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.conn-top .nm{font-size:12.5px;font-weight:600}
+.conn-top .gy{font-size:10px;color:var(--fg-dim);border:1px solid var(--border-weak);border-radius:2px;padding:0 4px}
+.attr{margin-top:10px;display:grid;grid-template-columns:64px 1fr;gap:7px 9px;align-items:start;font-size:11px}
+.attr .k{color:var(--fg-muted);padding-top:2px}
+.attr .v{display:flex;gap:5px;flex-wrap:wrap;align-items:center;min-height:18px}
+.attr .v.empty-v{color:var(--fg-dim);font-style:italic}
+.tagx{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:2px;font-size:10.5px;background:var(--chip);border:1px solid var(--border-weak);color:var(--fg-muted)}
+.tagx b{color:var(--fg);font-weight:500}
+.tagx .x{color:var(--fg-dim);cursor:pointer;font-size:11px}
+.tagx .x:hover{color:var(--err)}
+.iso{padding:9px 11px;border-top:1px solid var(--border-weak);font-size:10.5px;color:var(--fg-dim);line-height:1.65;background:var(--bg-app)}
+.iso b{color:var(--fg-muted)}
+.rule-strip{margin-top:16px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.rs{border:1px solid var(--border-weak);border-radius:4px;padding:10px;background:var(--bg)}
+.rs .t{font-size:11px;color:var(--fg);margin-bottom:3px}
+.rs .d{font-size:10.5px;color:var(--fg-muted);line-height:1.6}
+
+/* S4 */
+.exp-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:16px}
+.pkg{border:1px solid var(--border-weak);border-radius:4px;overflow:hidden}
+.pkg-row{display:grid;grid-template-columns:18px 1fr auto;gap:8px;align-items:center;padding:8px 11px;border-bottom:1px solid var(--border-weak);font-size:11px}
+.pkg-row:last-child{border-bottom:none}
+.pkg-row .t{color:var(--fg)}
+.pkg-row .d{display:block;font-size:10px;color:var(--fg-dim);margin-top:1px}
+.pkg-row .v{color:var(--fg-muted);font-size:10.5px}
+.pkg-row.deny{background:color-mix(in srgb,var(--err) 5%,transparent)}
+.pkg-row.deny .t{color:var(--err)}
+.confl{border:1px solid var(--border-weak);border-radius:4px;overflow:hidden;margin-top:12px}
+.confl-row{display:grid;grid-template-columns:1fr 108px;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--border-weak);font-size:11px}
+.confl-row:last-child{border-bottom:none}
+.confl-row select{height:26px;font-size:10.5px;background:var(--input);border:1px solid var(--border);border-radius:3px;padding:0 5px;width:100%}
+.out-tree{border:1px solid var(--border-weak);border-radius:4px;background:var(--code);padding:10px 11px;font-family:"Cascadia Mono",monospace;font-size:10.5px;line-height:1.75;color:var(--code-fg);white-space:pre;overflow:auto}
+.lim{margin-top:10px;font-size:10.5px;color:var(--fg-muted);line-height:1.7;border-left:2px solid var(--border);padding-left:9px}
+
+/* S5 / 抽屉 */
+.sheet-scrim{position:fixed;inset:0;background:rgba(0,0,0,.42);z-index:30;display:none}
+.sheet-scrim.on{display:block}
+.sheet{position:fixed;right:0;top:36px;bottom:24px;width:min(560px,92vw);background:var(--bg);border-left:1px solid var(--border);box-shadow:var(--shadow);z-index:31;display:none;flex-direction:column}
+.sheet.on{display:flex}
+.sheet-h{display:flex;align-items:center;gap:9px;padding:12px 14px;border-bottom:1px solid var(--border-weak)}
+.sheet-h h2{margin:0;font-size:13.5px;font-weight:600}
+.sheet-h .spacer{flex:1}
+.sheet-b{flex:1;overflow:auto;padding:13px 14px;min-height:0}
+.sheet-f{padding:11px 14px;border-top:1px solid var(--border-weak);display:flex;gap:8px;justify-content:flex-end}
+.cap-t{width:100%;border-collapse:collapse;font-size:11px;margin-top:4px}
+.cap-t th{text-align:left;padding:6px;font-size:10px;font-weight:500;color:var(--fg-muted);border-bottom:1px solid var(--border-weak)}
+.cap-t td{padding:6px;border-bottom:1px solid var(--border-weak)}
+.t-ok{color:var(--ok)} .t-warn{color:var(--warn)} .t-dim{color:var(--fg-dim)} .t-err{color:var(--err)}
+
+/* 规则面板 */
+.rules{background:var(--bg-app);border-left:1px solid var(--border-weak);display:flex;flex-direction:column;min-height:0}
+.rl-h{padding:12px 13px 9px;border-bottom:1px solid var(--border-weak)}
+.rl-h .t{font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+.rl-h .t .dot{width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.rl-h .s{font-size:10px;color:var(--fg-dim);margin-top:3px;line-height:1.6}
+.rl-b{flex:1;overflow:auto;padding:11px 13px;min-height:0}
+.law{display:flex;gap:8px;padding:8px 0;border-bottom:1px dashed var(--border-weak)}
+.law .n{flex:0 0 18px;height:18px;display:grid;place-items:center;border:1px solid var(--border);border-radius:3px;font-size:9.5px;color:var(--fg-dim)}
+.law.hot .n{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.law .tx{font-size:10.5px;line-height:1.65;color:var(--fg-muted)}
+.law.hot .tx{color:var(--fg)}
+.rl-sub{margin:13px 0 2px;font-size:10px;color:var(--fg-dim);letter-spacing:.3px}
+.rl-do{font-size:10.5px;color:var(--fg-muted);line-height:1.7;padding-left:2px}
+.rl-do li{margin-bottom:3px}
+.rl-do li b{color:var(--fg)}
+.toast{position:fixed;left:50%;bottom:40px;transform:translate(-50%,8px);background:var(--bg-3);border:1px solid var(--border);border-radius:4px;padding:8px 12px;font-size:11.5px;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:.16s;z-index:40;max-width:76ch}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.stat{display:flex;align-items:center;gap:12px;padding:0 10px;background:var(--bg-app);border-top:1px solid var(--border-weak);font-size:10.5px;color:var(--fg-muted)}
+.stat .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:4px;vertical-align:1px}
+
+@media (prefers-reduced-motion:reduce){.spin{animation:none}.toast{transition:none}}
+@media (max-width:1380px){
+  .body{grid-template-columns:196px minmax(0,1fr) 320px}
+  .tgrid{grid-template-columns:1fr}
+  .lib{grid-template-columns:minmax(0,1fr) 300px}
+}
+@media (max-width:1120px){
+  .body{grid-template-columns:180px minmax(0,1fr)}
+  .rules{display:none}
+  .refs{grid-template-columns:1fr}
+  .proj-grid,.exp-grid,.lib{grid-template-columns:1fr}
+  .rule-strip{grid-template-columns:1fr}
+}
+@media (max-width:760px){
+  .body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  .rail{display:flex;overflow-x:auto;border-right:none;border-bottom:1px solid var(--border-weak);padding:6px}
+  .scn{min-width:118px;margin-bottom:0;margin-right:4px}
+  .rail h3,.rail-note{display:none}
+  .stage{padding:14px 12px}
+  .stg{grid-template-columns:16px 88px 1fr;row-gap:2px}
+  .stg .tm{display:none}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <span class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><ellipse cx="12" cy="6.5" rx="6.5" ry="2.6"/><path d="M5.5 6.5V18c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6V6.5"/><path d="M5.5 12c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6"/></svg>
+      <b>RdataStation</b>
+    </span>
+    <span class="tag-proto">原型 · 未接生产代码</span>
+    <span class="spacer"></span>
+    <span class="proj-switch">
+      <span style="color:var(--fg-dim)">项目</span>
+      <button class="psbtn on" data-act="project" data-arg="A">Project A</button>
+      <button class="psbtn" data-act="project" data-arg="B">Project B</button>
+    </span>
+    <button class="icon-btn" data-act="theme" title="切换明暗">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+  </header>
+
+  <div class="body">
+    <aside class="rail" id="rail"></aside>
+    <main class="stage" id="stage"></main>
+    <aside class="rules">
+      <div class="rl-h">
+        <div class="t"><span class="dot"></span>这一段依据</div>
+        <div class="s" id="rlSub"></div>
+      </div>
+      <div class="rl-b" id="rlBody"></div>
+    </aside>
+  </div>
+
+  <footer class="stat">
+    <span><i class="dot"></i>全局资源 9 · 项目 A 引用 3</span>
+    <span>当前项目：<b id="statProj" style="color:var(--fg-muted);font-weight:500">Project A</b></span>
+    <span class="spacer" style="flex:1"></span>
+    <span>规则：scope-and-reuse-rules.md</span>
+  </footer>
+</div>
+
+<div class="sheet-scrim" id="scrim" data-act="close-sheet"></div>
+<aside class="sheet" id="sheet">
+  <div class="sheet-h">
+    <h2 id="sheetTitle">能力差异</h2>
+    <span class="spacer"></span>
+    <button class="icon-btn" data-act="close-sheet" aria-label="关闭">
+      <svg width="14" height="14" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
+  </div>
+  <div class="sheet-b" id="sheetBody"></div>
+  <div class="sheet-f" id="sheetFoot"></div>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+/* ================= 数据 ================= */
+const RES = [
+  {id:"AUTH_ora_scott", kind:"auth", name:"Oracle · scott", desc:"口令认证 · 凭据来自主密码档", scope:"全局", refs:["oracle_prod"], fields:[["认证方式","口令"],["用户名","scott"],["凭据来源","vault/master"],["引用协议","kss://auth/AUTH_ora_scott/password"]]},
+  {id:"AUTH_pg_reader", kind:"auth", name:"PostgreSQL · rds_reader", desc:"口令认证 · 只读账号", scope:"全局", refs:["pg_warehouse"], fields:[["认证方式","口令"],["用户名","rds_reader"],["凭据来源","vault/os"],["引用协议","kss://auth/AUTH_pg_reader/password"]]},
+  {id:"AUTH_mssql_sa", kind:"auth", name:"SQL Server · sa", desc:"口令认证 · 未启用", scope:"全局", refs:[], fields:[["认证方式","口令"],["用户名","sa"],["凭据来源","vault/machine"],["引用协议","kss://auth/AUTH_mssql_sa/password"]]},
+  {id:"NET_bastion_ssh", kind:"net", name:"公司跳板 · 代理 + SSH", desc:"HTTP 代理 10.0.0.2:8080 → SSH jump@10.0.0.5:22", scope:"全局", refs:["oracle_prod","pg_warehouse"], fields:[["代理","HTTP 10.0.0.2:8080"],["SSH","jump@10.0.0.5:22"],["认证","私钥 ~/.ssh/id_ed25519"],["链路顺序","代理 → SSH"]]},
+  {id:"NET_direct", kind:"net", name:"直连 · 无代理", desc:"不走代理与隧道", scope:"全局", refs:["mssql_report"], fields:[["代理","无"],["SSH","无"],["链路顺序","直接拨号"]]},
+  {id:"ENV_prod_cn", kind:"env", name:"生产 · 中国区", desc:"UTF8 · +08:00 · 2 条初始化 SQL", scope:"全局", refs:["oracle_prod"], fields:[["字符集","UTF8"],["时区","+08:00"],["初始化","ALTER SESSION SET …（2 条）"],["只读会话","否"]]},
+  {id:"ENV_readonly", kind:"env", name:"只读会话", desc:"会话级只读 · 禁用写语句", scope:"全局", refs:["pg_warehouse","mssql_report"], fields:[["字符集","跟随驱动"],["时区","跟随驱动"],["初始化","SET TRANSACTION READ ONLY"],["只读会话","是"]]},
+  {id:"DRV_pg_native", kind:"drv", name:"PostgreSQL (Official)", desc:"内置 · 0.10.0 · 已验收 18/18", scope:"全局", refs:["pg_warehouse"], fields:[["实现 id","postgres_native"],["版本","0.10.0"],["来源","内置"],["一致性报告","2026-11-24 · 全绿"]]},
+  {id:"DRV_oracle_rust", kind:"drv", name:"Oracle (Rust 原生)", desc:"插件 oracle-rust · 0.2.3 → 当前 0.2.5", scope:"全局", refs:["oracle_prod"], fields:[["实现 id","oracle_rust"],["版本","0.2.3（钉住）"],["来源","插件 · oracle-rust"],["一致性报告","2026-11-18"]]}
+];
+const KIND_LABEL = {auth:"认证档案", net:"网络链路", env:"连接环境", drv:"驱动"};
+const KIND_ICON = {auth:"key", net:"route", env:"sliders", drv:"chip"};
+
+const CONNS = [
+  {id:"oracle_prod", name:"oracle_prod", res:"Oracle", refs:{auth:"AUTH_ora_scott", net:"NET_bastion_ssh", env:"ENV_prod_cn", drv:"DRV_oracle_rust"}, scope:"全局", endpoint:"10.0.0.12:1521/ORCLPDB1", pinned:"0.2.3", actual:"0.2.5"},
+  {id:"pg_warehouse", name:"pg_warehouse", res:"PostgreSQL", refs:{auth:"AUTH_pg_reader", net:"NET_bastion_ssh", env:"ENV_readonly", drv:"DRV_pg_native"}, scope:"全局", endpoint:"10.0.0.21:5432/warehouse", pinned:"0.10.0", actual:"0.10.0"},
+  {id:"mssql_report", name:"mssql_report", res:"SQL Server", refs:{auth:"AUTH_mssql_sa", net:"NET_direct", env:"ENV_readonly", drv:"DRV_mssql"}, scope:"项目", endpoint:"10.0.0.31:1433/adventure", pinned:"1.1.2", actual:"1.1.2"}
+];
+
+/* 项目侧视图：只存标签分组 */
+const VIEWS = {
+  A:{ oracle_prod:{alias:"生产库", tags:["生产","只读"], group:"报表"}, pg_warehouse:{alias:"数仓", tags:["查询"], group:"日常"}, mssql_report:{alias:"", tags:[], group:"未分组"} },
+  B:{ oracle_prod:{alias:"", tags:[], group:"未分组"} }
+};
+
+const CAP_DIFF = [
+  ["例程源码", "支持", "不提供", "降级"],
+  ["序列内省", "支持", "部分", "降级"],
+  ["向量索引", "无", "支持", "增强"]
+];
+
+const S = {
+  scene:"s1", theme:"dark", project:"A",
+  refs:{auth:"AUTH_ora_scott", net:"NET_bastion_ssh", env:"ENV_prod_cn"},
+  ovr:{tz:false, sshPort:false},
+  test:"idle", report:null, actualVersion:null, banner:false, saved:false,
+  libSel:"AUTH_ora_scott",
+  exporting:false, pwd:"", exported:false,
+  conflicts:{c1:"overwrite", c2:"merge", c3:"skip"}
+};
+
+const $ = (id)=>document.getElementById(id);
+const esc = (s)=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const resById = (id)=>RES.find(r=>r.id===id);
+
+function icon(n){
+  const p={
+    key:'<circle cx="8" cy="12" r="3.2"/><path d="M11 12h9M17 12v3.2M14.5 12v2.2"/>',
+    route:'<circle cx="5.5" cy="7" r="2.2"/><circle cx="18.5" cy="17" r="2.2"/><path d="M5.5 9.2v4.6a3 3 0 003 3h7.8"/>',
+    sliders:'<path d="M5 7h14M5 12h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/>',
+    chip:'<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 4v3M14 4v3M10 17v3M14 17v3M4 10h3M4 14h3M17 10h3M17 14h3"/>',
+    db:'<ellipse cx="12" cy="6" rx="6" ry="2.4"/><path d="M6 6v12c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V6"/>',
+    check:'<path d="M4.5 12.5l4.5 4.5 10-10"/>',
+    x:'<path d="M6 6l12 12M18 6L6 18"/>',
+    alert:'<path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17.2v.1"/>',
+    dash:'<path d="M5 12h14"/>',
+    spinner:'<circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="12 30"/>',
+    arrow:'<path d="M4 12h15M13 5l7 7-7 7"/>',
+    lock:'<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/>',
+    box:'<path d="M3 8l9-4 9 4-9 4z"/><path d="M3 8v8l9 4 9-4V8"/><path d="M12 12v8"/>'
+  }[n]||"";
+  return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">'+p+'</svg>';
+}
+
+let toastH=null;
+function toast(m){ const t=$("toast"); t.textContent=m; t.classList.add("on"); clearTimeout(toastH); toastH=setTimeout(()=>t.classList.remove("on"),2400); }
+
+/* ================= 场景导航 ================= */
+const SCENES = [
+  {k:"s1", n:"01", t:"新建连接 · 三段引用", d:"选档案而不是填参数；覆盖留在连接上"},
+  {k:"s2", n:"02", t:"全局资源库", d:"只读全局；被引用时不能删"},
+  {k:"s3", n:"03", t:"项目侧标签与分组", d:"同一连接，两个项目互不影响"},
+  {k:"s4", n:"04", t:"导出 · 项目可迁移", d:"口令信封，不含本机密钥"}
+];
+
+function renderRail(){
+  $("rail").innerHTML = '<h3>原型场景</h3>' + SCENES.map(s=>
+    '<button class="scn '+(S.scene===s.k?"on":"")+'" data-act="scene" data-arg="'+s.k+'">'+
+      '<span class="no">'+s.n+'</span><b>'+s.t+'</b><span class="d">'+s.d+'</span></button>').join("")+
+    '<div class="rail-note">全局只有定义，项目只存引用与标签分组。切换项目看同一连接的差异。</div>';
+  $("statProj").textContent = "Project " + S.project;
+  document.querySelectorAll(".psbtn").forEach(b=>b.classList.toggle("on", b.dataset.arg===S.project));
+}
+
+/* ================= S1 ================= */
+const STAGES_BASE = ["应用环境","通过代理","SSH 隧道","TLS 握手","身份认证","读取版本","试读元数据"];
+
+function chainNodes(){
+  const a = resById(S.refs.auth), n = resById(S.refs.net), e = resById(S.refs.env);
+  const nodes = [];
+  nodes.push({k:"环境", v:e?e.name:"未使用", eq:true, over:S.ovr.tz?"+09:00":""});
+  if(n){
+    nodes.push({k:"代理", v:n.id==="NET_direct"?"直连":"HTTP 10.0.0.2:8080", eq:false});
+    if(n.id!=="NET_direct") nodes.push({k:"SSH", v:"jump@10.0.0.5:"+(S.ovr.sshPort?"2222":"22"), eq:true, over:S.ovr.sshPort?"端口":""});
+  }
+  nodes.push({k:"TLS", v:"ssl = require", eq:false});
+  nodes.push({k:"认证", v:a?a.name:"未选", eq:false});
+  return nodes;
+}
+
+function renderS1(){
+  const c = CONNS[0];
+  const nodes = chainNodes();
+  let html = '<div class="scene-head"><div><h1>新建连接 · 三段引用</h1>'+
+    '<p>主机与库名属于这条连接；认证、网络、环境全部来自全局档案。界面里没有“填密码”这一步——凭据只以引用 id 出现。</p></div>'+
+    '<div class="tools"><span class="badge">oracle_rust · v'+c.pinned+'</span><span class="badge accent">定义存全局</span></div></div>';
+
+  if(S.banner){
+    html += '<div class="verbar">'+
+      '<span class="badge warn">能力降级 2 项</span>'+
+      '<span class="vt">实现已从 <b>'+c.pinned+'</b> 升到 <b>'+c.actual+'</b>，能力基线不一致</span>'+
+      '<span class="vs">版本号不同不拦连接；差异逐项列给你</span>'+
+      '<span style="flex:1"></span>'+
+      '<button class="btn sm" data-act="diff">查看差异</button>'+
+      '<button class="btn sm" data-act="repin">接受并更新基线</button>'+
+      '<button class="btn sm" data-act="toast" data-arg="原型：切换实现会重算能力，不演示">换实现</button>'+
+    '</div>';
+  }
+
+  html += '<div class="refs">'+[["auth","认证","必选"],["net","网络","可选"],["env","环境","可选"]].map(([k,label,req])=>{
+    const cur = resById(S.refs[k]);
+    const list = RES.filter(r=>r.kind===k);
+    const opts = (k!=="auth"?'<option value="">（不使用）</option>':"") + list.map(r=>'<option value="'+r.id+'"'+(S.refs[k]===r.id?" selected":"")+'>'+esc(r.name)+'</option>').join("");
+    return '<div class="ref'+(cur?"":" off")+'">'+
+      '<div class="rh"><span style="color:var(--fg-muted)">'+icon(KIND_ICON[k])+'</span><span class="n">'+label+'</span>'+
+        '<span class="scope">'+req+'</span></div>'+
+      '<select data-ref="'+k+'">'+opts+'</select>'+
+      '<div class="rd">'+(cur?esc(cur.desc)+'<br><span style="color:var(--fg-dim)">被 '+cur.refs.length+' 条连接引用</span>':'未选择')+'</div>'+
+      '<div class="ra"><button class="btn sm ghost" data-act="goto-lib" data-arg="'+k+'">去资源库</button>'+
+        '<button class="btn sm ghost" data-act="toast" data-arg="原型：新建档案走资源库页">新建档案</button></div>'+
+    '</div>';
+  }).join("")+'</div>';
+
+  html += '<div class="ovr"><div class="ovr-h"><span style="color:var(--fg-muted)">'+icon("sliders")+'</span>'+
+    '本条连接覆盖 <span class="hint" style="margin-left:auto">覆盖只写在连接上，不回写档案</span></div>'+
+    '<div class="ovr-row"><input type="checkbox" data-ovr="tz"'+(S.ovr.tz?" checked":"")+'>'+
+      '<span class="'+(S.ovr.tz?"on-t":"dim")+'">环境 · 时区 <span class="mono" style="font-size:10px;color:var(--fg-dim)">ENV_prod_cn = +08:00</span></span>'+
+      '<input class="ctl mono" value="'+(S.ovr.tz?"+09:00":"+08:00")+'"'+(S.ovr.tz?"":" disabled")+'>'+
+    '</div>'+
+    '<div class="ovr-row"><input type="checkbox" data-ovr="sshPort"'+(S.ovr.sshPort?" checked":"")+'>'+
+      '<span class="'+(S.ovr.sshPort?"on-t":"dim")+'">网络 · SSH 端口 <span class="mono" style="font-size:10px;color:var(--fg-dim)">NET_bastion_ssh = 22</span></span>'+
+      '<input class="ctl mono" value="'+(S.ovr.sshPort?"2222":"22")+'"'+(S.ovr.sshPort?"":" disabled")+'>'+
+    '</div></div>';
+
+  html += '<div class="chain"><div class="chain-t">解析后的链路（从外到内）</div><div class="chain-flow">'+
+    nodes.map((n,i)=>(i?'<span class="ar">→</span>':"")+
+      '<div class="node'+(n.eq?" eq":"")+(i===nodes.length-1?" end":"")+'">'+
+        (n.over?'<span class="ov">'+esc(n.over)+'</span>':'')+
+        '<div class="nh">'+n.k+'</div><div class="nv">'+esc(n.v)+'</div></div>').join("")+
+    '<span class="ar">→</span><div class="node end"><div class="nh">端点</div><div class="nv">'+c.endpoint+'</div></div>'+
+    '</div><div class="chain-out">oracle://scott:***@10.0.0.12:1521/ORCLPDB1 · tls=require · via proxy=10.0.0.2:8080 · ssh=jump@10.0.0.5'+(S.ovr.sshPort?":2222":":22")+'</div></div>';
+
+  html += '<div class="tgrid">'+
+    '<div class="card"><div class="card-h"><b>连接测试</b><span class="hint" style="margin-left:auto">分阶段；连不上才报错</span></div>'+
+      '<div class="card-b" style="padding:0">'+testBlock()+'</div></div>'+
+    '<div class="card"><div class="card-h"><b>保存后写到哪</b></div><div class="card-b">'+
+      '<div class="kv" style="margin:0">'+
+        '<span class="k">定义</span><span class="v">全局库 · <span class="mono">G_conn_oracle_prod</span></span>'+
+        '<span class="k">引用</span><span class="v mono" style="font-size:10.5px">kss://auth/AUTH_ora_scott/password</span>'+
+        '<span class="k">标签</span><span class="v">项目 A：生产 · 只读</span>'+
+        '<span class="k">分组</span><span class="v">项目 A：报表</span>'+
+        '<span class="k">项目 B</span><span class="v" style="color:var(--fg-dim)">未归置（不存在记录）</span>'+
+      '</div>'+
+      (S.saved?'<div class="save-note"><b>已保存。</b>定义进全局库，标签与分组只写当前项目。切到 Project B 会显示为“未归置”，不是被清空。</div>':'')+
+      '<div style="display:flex;gap:7px;margin-top:12px"><button class="btn" data-act="test">'+(S.test==="idle"?"测试连接":"重新测试")+'</button>'+
+      '<button class="btn primary" data-act="save"'+(S.test==="ok"?"":" disabled")+'>保存连接</button></div>'+
+    '</div></div>'+
+  '</div>';
+  return html;
+}
+
+function testBlock(){
+  if(S.test==="idle") return '<div style="padding:12px" class="empty">还没测。点“测试连接”，七段跑完会返回实现版本与元数据摘要。</div>';
+  return '<div>'+S.report.stages.map(s=>{
+    let cls="", ic="i-dim";
+    if(s.skip){ cls=""; ic="i-dim"; }
+    else if(s.state==="running"){ ic="i-run"; }
+    else if(s.warn){ cls="warn"; ic="i-warn"; }
+    else if(s.ok){ ic="i-ok"; }
+    else { cls="fail"; ic="i-err"; }
+    const ic2 = s.state==="running" ? '<span class="spin">'+icon("spinner")+'</span>' : icon(ic);
+    return '<div class="stg '+cls+'"><span class="'+ic+'">'+ic2+'</span><span class="nm">'+esc(s.name)+'</span>'+
+      '<span class="dt">'+(s.state==="pending"?"等待上一段…":esc(s.detail||""))+'</span><span class="tm">'+(s.t||"")+'</span></div>';
+  }).join("")+'</div>';
+}
+
+function renderS2(){
+  let html = '<div class="scene-head"><div><h1>全局资源库</h1>'+
+    '<p>认证、网络、环境、驱动都记在全局库，项目只能引用。删除前列出引用方；没有副本可留。</p></div>'+
+    '<div class="tools"><button class="btn" data-act="toast" data-arg="原型：新建档案不入演示">新建档案</button></div></div>';
+
+  html += '<div class="lib"><div>';
+  ["auth","net","env","drv"].forEach(k=>{
+    const list = RES.filter(r=>r.kind===k);
+    html += '<div class="grp-h">'+KIND_LABEL[k]+'<span class="ln"></span><span>'+list.length+'</span></div>';
+    html += '<table class="lib-table"><colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"><col class="c5"></colgroup>'+
+      '<thead><tr><th>名称</th><th>作用域</th><th>摘要</th><th>被引用</th><th>来源</th></tr></thead><tbody>'+
+      list.map(r=>'<tr data-act="lib-sel" data-arg="'+r.id+'"'+(S.libSel===r.id?' class="on"':"")+'>'+
+        '<td><div style="color:var(--fg)">'+esc(r.name)+'</div><div class="id">'+esc(r.id)+'</div></td>'+
+        '<td><span class="badge">'+r.scope+'</span></td>'+
+        '<td><span style="font-size:10.5px;color:var(--fg-muted)">'+esc(r.desc)+'</span></td>'+
+        '<td><span class="cnt'+(r.refs.length?" z":"")+'">'+r.refs.length+' 条</span></td>'+
+        '<td><span style="font-size:10.5px;color:var(--fg-dim)">'+(k==="drv"?"内置 / 插件":"全局库")+'</span></td>'+
+      '</tr>').join("")+'</tbody></table>';
+  });
+  html += '</div>';
+  html += libDetail();
+  html += '</div>';
+  return html;
+}
+
+function libDetail(){
+  const r = resById(S.libSel);
+  if(!r) return '<div class="detail"><div class="detail-b"><div class="empty">选一条资源</div></div></div>';
+  const refConns = r.refs.map(id=>CONNS.find(c=>c.id===id)).filter(Boolean);
+  return '<div class="detail">'+
+    '<div class="detail-h"><div class="t">'+esc(r.name)+'</div><div class="s">'+esc(r.id)+' · '+KIND_LABEL[r.kind]+'</div></div>'+
+    '<div class="detail-b">'+
+      '<div class="kv">'+r.fields.map(([k,v])=>'<span class="k">'+esc(k)+'</span><span class="v">'+esc(v)+'</span>').join("")+'</div>'+
+      '<div class="refs-list"><div class="rt">被引用清单 · '+refConns.length+' 条（点击跳到连接）</div>'+
+        (refConns.length?refConns.map(c=>'<button class="ref-item" data-act="open-conn" data-arg="'+c.id+'">'+
+          '<span style="color:var(--fg-muted)">'+icon("db")+'</span><span>'+esc(c.name)+'</span>'+
+          '<span class="ar">切换到场景 01 →</span></button>').join(""):'<div class="empty">暂无连接引用，可以删除</div>')+
+      '</div>'+
+      (refConns.length?'<div class="warn-note">删除会被拒绝：先在被引用清单里改指向，或确认这些连接不再需要该档案。不会静默断开。</div>':'')+
+    '</div>'+
+    '<div class="detail-f">'+
+      '<button class="btn sm danger" data-act="'+(refConns.length?"del-blocked":"toast")+'"'+(refConns.length?' data-arg="被 '+refConns.length+' 条连接引用，先改指向"':' data-arg="原型：删除不入演示"')+'>删除</button>'+
+      '<button class="btn sm" data-act="toast" data-arg="原型：编辑全局档案在另一个页面">编辑</button>'+
+      '<button class="btn sm ghost" data-act="toast" data-arg="原型：审计日志不入演示">变更历史</button>'+
+    '</div></div>';
+}
+
+function renderS3(){
+  const c = CONNS[0];
+  let html = '<div class="scene-head"><div><h1>项目侧标签与分组</h1>'+
+    '<p>同一条全局连接，A 项目叫“生产库”、归在报表组；B 项目从未归置过。两个项目同时可见，改一个另一个不动。</p></div>'+
+    '<div class="tools"><span class="badge">连接定义：全局</span></div></div>';
+
+  html += '<div class="proj-grid">'+["A","B"].map(p=>{
+    const v = VIEWS[p][c.id] || {alias:"", tags:[], group:"未分组"};
+    const isOpen = S.project===p;
+    return '<div class="proj'+(isOpen?" active":"")+'">'+
+      '<div class="proj-h">'+icon("box")+'<b>Project '+p+'</b><span class="meta">'+(isOpen?"当前打开":"未打开")+'</span><span class="spacer"></span>'+
+        (v.alias?'<span class="badge ok">已归置</span>':'<span class="badge">未归置</span>')+'</div>'+
+      '<div class="conn-card">'+
+        '<div class="conn-top"><span style="color:var(--fg-muted)">'+icon("db")+'</span>'+
+          '<span class="nm">'+esc(v.alias||c.name)+'</span><span class="gy">全局连接</span>'+
+          (v.alias?'<span class="badge">显示别名</span>':'')+
+          '<span class="spacer" style="flex:1"></span><span class="chip">'+esc(c.endpoint)+'</span></div>'+
+        '<div class="attr">'+
+          '<span class="k">标签</span><span class="v">'+(v.tags.length?v.tags.map(t=>'<span class="tagx"><b>'+esc(t)+'</b><span class="x" data-act="rmtag" data-arg="'+p+'">×</span></span>').join(""):'<span class="empty-v">无（该项目的视图记录不存在）</span>')+'</span>'+
+          '<span class="k">分组</span><span class="v">'+(v.group==="未分组"?'<span class="empty-v">未分组</span>':'<span class="tagx"><b>'+esc(v.group)+'</b></span>')+'</span>'+
+          '<span class="k">排序</span><span class="v" style="color:var(--fg-dim)">'+(v.group==="未分组"?"—":"第 3 位")+'</span>'+
+        '</div>'+
+        '<div style="display:flex;gap:7px;margin-top:12px;flex-wrap:wrap">'+
+          '<button class="btn sm" data-act="settle" data-arg="'+p+'">'+(v.group==="未分组"?"归置到分组":"改标签分组")+'</button>'+
+          '<button class="btn sm ghost" data-act="open-proj" data-arg="'+p+'">打开该项目</button>'+
+          (v.alias?'<button class="btn sm ghost" data-act="clear-alias" data-arg="'+p+'">清除显示名</button>':'')+
+        '</div>'+
+        '<div class="iso"><b>隔离：</b>标签「'+v.tags.join("、")+'」与分组「'+v.group+'」只存在 Project '+p+' 的库里。'+ (p==="A"?"<b> Project B 看不到、也不会继承。</b>":"<b> Project A 的那份仍然保留。</b>") +'</div>'+
+      '</div></div>';
+  }).join("")+'</div>';
+
+  html += '<div class="rule-strip">'+
+    rs("定义唯一","连接参数只写一次，在全局库。项目不存副本，只存指向。")+
+    rs("展示归项目","标签、分组、别名、排序按项目各一份，默认显示全局名。")+
+    rs("隔离是默认","未在该项目归置过 = 不存在记录，显示未归置；不是清空。")+
+  '</div>';
+  return html;
+}
+
+function rs(t,d){ return '<div class="rs"><div class="t">'+t+'</div><div class="d">'+d+'</div></div>'; }
+
+function renderS4(){
+  let html = '<div class="scene-head"><div><h1>导出 · 让项目可迁移</h1>'+
+    '<p>直接拷文件夹打不开——全局环境和凭据都在本机。导出把被引用的档案拷成只读冻结副本，并用口令重新封装凭据。</p></div>'+
+    '<div class="tools">'+(S.exported?'<span class="badge ok">已生成</span>':'<span class="badge warn">未生成</span>')+'</div></div>';
+
+  html += '<div class="exp-grid"><div>'+
+    '<div class="card"><div class="card-h"><b>包内容</b><span class="hint" style="margin-left:auto">Project A · 3 条连接</span></div>'+
+    '<div style="padding:0">'+
+      pkgRow("活动连接定义","oracle_prod / pg_warehouse / mssql_report · 引用已改写为包内 id","3 条",false)+
+      pkgRow("随包档案（只读）","认证 2 · 网络 1 · 环境 1 · 驱动声明 1","5 份",false)+
+      pkgRow("凭据信封","用户口令 → Argon2id → AES-256-GCM","1 份",false)+
+      pkgRow("本机密钥材料","data/encryption-salt · machine-id · vault-os-key · vault-master-key","禁止打包",true)+
+    '</div></div>'+
+    '<div class="confl"><div class="pkg-row" style="border-bottom:1px solid var(--border-weak)"><span></span><span class="t">导入时冲突策略<span class="d">逐条让用户选，不自动决策</span></span><span class="v">3 项</span></div>'+
+      conflRow("AUTH_ora_scott","本机已存在同名全局档案")+
+      conflRow("NET_bastion_ssh","包内版本与本机不同")+
+      conflRow("DRV_oracle_rust","本机无此实现")+
+    '</div>'+
+  '</div>';
+
+  html += '<div class="card"><div class="card-h"><b>导出设置</b></div><div class="card-b">'+
+    '<label class="lbl">包口令（用于重新封装凭据）</label>'+
+    '<input class="ctl mono" type="password" data-pwd placeholder="至少 12 位；导入端必须输入同一口令" value="'+esc(S.pwd)+'">'+
+    '<div class="hint" style="margin-top:5px">口令只用于包内信封，不参与本机 vault。忘掉口令 = 凭据不可恢复。</div>'+
+    '<label class="lbl" style="margin-top:12px">包含范围</label>'+
+    '<select class="ctl"><option>仅被连接引用的（5 份档案）</option><option>整个全局资源库（9 份）</option></select>'+
+    '<div style="display:flex;gap:7px;margin-top:14px">'+
+      '<button class="btn primary" data-act="export">生成包</button>'+
+      '<button class="btn ghost" data-act="toast" data-arg="原型：另存为对话框不入演示">另存为…</button></div>'+
+    '</div></div>';
+
+  if(S.exported){
+    html += '<div class="card" style="grid-column:1/-1"><div class="card-h"><b>包结构</b><span class="badge ok" style="margin-left:auto">sha256 4f2a…c81e</span></div>'+
+      '<div class="card-b"><div class="out-tree">project-A.rdsx\n'+
+'├─ manifest.json          # 版本、导出时间、来源项目\n'+
+'├─ connections/\n'+
+'│  ├─ oracle_prod.json    # 引用 → PKG_AUTH_ora_scott\n'+
+'│  ├─ pg_warehouse.json\n'+
+'│  └─ mssql_report.json\n'+
+'├─ resources/             # 只读冻结副本\n'+
+'│  ├─ auth/AUTH_ora_scott.json     (source_id=G_…, origin=bundle)\n'+
+'│  ├─ net/NET_bastion_ssh.json\n'+
+'│  └─ env/ENV_prod_cn.json\n'+
+'└─ secrets.vault          # 口令信封，AES-256-GCM</div>'+
+      '<div class="lim"><b>已知限制：</b>包内不含任何本机密钥材料，换机导入时必须输入同一口令。<br><b>回来合并：</b>若本机仍存在同 <span class="mono">source_id</span> 的全局档案，导入后提示“可回到引用全局”，默认不改写。</div>'+
+      '</div></div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function pkgRow(t,d,v,deny){
+  return '<div class="pkg-row'+(deny?" deny":"")+'"><span style="color:'+(deny?"var(--err)":"var(--fg-dim)")+'">'+icon(deny?"lock":"box")+'</span>'+
+    '<span class="t">'+t+'<span class="d">'+d+'</span></span><span class="v">'+v+'</span></div>';
+}
+function conflRow(id,d){
+  const key = id==="AUTH_ora_scott"?"c1":id==="NET_bastion_ssh"?"c2":"c3";
+  const opts = [["overwrite","覆盖本机"],["merge","并存"],["skip","跳过"]].map(([k,t])=>
+    '<option value="'+k+'"'+(S.conflicts[key]===k?" selected":"")+'>'+t+'</option>').join("");
+  return '<div class="confl-row"><span><span class="mono" style="font-size:10px">'+id+'</span><span class="d" style="display:block;font-size:10px;color:var(--fg-dim)">'+d+'</span></span>'+
+    '<select data-confl="'+key+'">'+opts+'</select></div>';
+}
+
+/* ================= 规则面板 ================= */
+const RULE_TEXT = {
+  s1:{sub:"新建连接时的四条约束", laws:[
+    ["定义唯一","主机、库名、驱动属于连接；认证、网络、环境只引用全局档案，界面不出现密码输入。"],
+    ["凭据只给引用","`kss://auth/<id>/<field>`，明文不进连接行，也不进长期驻留的 params。"],
+    ["覆盖不回写","个别字段可在连接上覆盖，标“覆盖自 X”；档案本身不动。"],
+    ["软钉版本","不预拦连接；连上才比能力基线，降级才说话，连不上才报错。"]
+  ],do:["不做“项目级档案”","不做加载期版本硬校验","不在表单里填凭据"]},
+  s2:{sub:"全局资源库的边界", laws:[
+    ["全局独有","认证 / 网络 / 环境 / 驱动只有一份，在全局库；项目零副本。"],
+    ["引用即计数","被引用数实时来自连接表，不是缓存字段。"],
+    ["删除有门槛","默认拒绝并列出引用方；改指向才允许删，不静默断开。"],
+    ["驱动也全局","插件安装/升级全项目生效；能力差异按基线提示。"]
+  ],do:["不做项目副本区","不做隐式断开","不做“空=未引用”的表达"]},
+  s3:{sub:"项目隔离的表述口径", laws:[
+    ["展示归项目","标签、分组、别名、排序、置顶、最近使用，按项目各一份。"],
+    ["不存在≠清空","未归置 = 没有视图记录，显示“未归置”；切回原项目数据仍在。"],
+    ["不跨项目同步","任何项目都不继承另一个项目的标签分组。"],
+    ["全局名兜底","项目没设别名就显示全局名，不给空标题。"]
+  ],do:["不做跨项目继承","不做“切换即清空”","不做项目间通信"]},
+  s4:{sub:"导出的硬约束", laws:[
+    ["包自成一体","连接引用改写成包内 id，包内档案只读、带 source_id。"],
+    ["口令重封装","Argon2id 派生 KEK + AES-256-GCM；本机三档 vault 不适用于跨机。"],
+    ["禁止带密钥","data/ 下的盐、machine-id、vault-os-key、vault-master-key 一律不进包。"],
+    ["冲突让用户选","覆盖 / 并存 / 跳过，逐条，不自动决策。"]
+  ],do:["不打包本机密钥","不把只读副本变成可编辑档案","不自动合并同 source_id"]}
+};
+
+function renderRules(){
+  const r = RULE_TEXT[S.scene];
+  $("rlSub").textContent = r.sub;
+  $("rlBody").innerHTML = r.laws.map(([t,d],i)=>
+    '<div class="law hot"><span class="n">'+(i+1)+'</span><span class="tx"><b style="color:var(--fg)">'+t+'</b><br>'+d.replace(/`([^`]+)`/g,'<span class="mono" style="font-size:10px;color:var(--accent)">$1</span>')+'</span></div>').join("")+
+    '<div class="rl-sub">这一段明确不做</div><ul class="rl-do">'+r.do.map(d=>'<li>'+d+'</li>').join("")+'</ul>'+
+    '<div class="rl-sub">未决</div><ul class="rl-do"><li>覆盖字段范围：全部字段还是仅主机端口库名</li><li>密钥来源是否并入认证档案</li><li>运行环境是否算可复用资源</li></ul>';
+}
+
+/* ================= 渲染 ================= */
+function render(){
+  renderRail();
+  if(S.scene==="s1") $("stage").innerHTML = renderS1();
+  else if(S.scene==="s2") $("stage").innerHTML = renderS2();
+  else if(S.scene==="s3") $("stage").innerHTML = renderS3();
+  else $("stage").innerHTML = renderS4();
+  renderRules();
+  document.querySelectorAll(".psbtn").forEach(b=>b.classList.toggle("on", b.dataset.arg===S.project));
+}
+
+function openSheet(){
+  $("scrim").classList.add("on"); $("sheet").classList.add("on");
+}
+function closeSheet(){
+  $("scrim").classList.remove("on"); $("sheet").classList.remove("on");
+}
+function showDiff(){
+  $("sheetTitle").textContent = "能力差异 · 0.2.3 → 0.2.5";
+  $("sheetBody").innerHTML =
+    '<div class="hint" style="margin-bottom:8px">基线取自保存时的能力位快照，与新版本实际能力逐项比对。版本号不同本身不算问题。</div>'+
+    '<table class="cap-t"><thead><tr><th>能力</th><th>基线 0.2.3</th><th>当前 0.2.5</th><th>处置</th></tr></thead><tbody>'+
+    CAP_DIFF.map(([k,a,b,d])=>
+      '<tr><td>'+k+'</td><td class="'+(a==="不提供"?"t-dim":"t-ok")+'">'+a+'</td>'+
+      '<td class="'+(d==="降级"?"t-warn":"t-ok")+'">'+b+'</td>'+
+      '<td class="'+(d==="降级"?"t-warn":"t-dim")+'">'+d+'</td></tr>').join("")+
+    '</tbody></table>'+
+    '<div class="lim" style="margin-top:12px"><b>降级两项涉及写能力：</b>例程源码只影响属性面板；序列内省会让导航序列文件夹如实标注“部分”。<br>若事务或删除能力降级，执行写操作前会再提示一次。</div>';
+  $("sheetFoot").innerHTML = '<button class="btn" data-act="close-sheet">关闭</button>'+
+    '<button class="btn primary" data-act="repin" data-arg="sheet">接受并更新基线</button>';
+  openSheet();
+}
+
+/* ================= 交互 ================= */
+document.addEventListener("click",(e)=>{
+  const el = e.target.closest("[data-act]");
+  if(!el) return;
+  const act = el.dataset.act, arg = el.dataset.arg;
+  switch(act){
+    case "scene": S.scene = arg; render(); break;
+    case "theme":
+      S.theme = S.theme==="dark"?"light":"dark";
+      document.documentElement.setAttribute("data-theme",S.theme); break;
+    case "project":
+      S.project = arg; render();
+      toast("当前打开 Project "+arg+"；标签与分组按项目各一份");
+      break;
+    case "goto-lib": S.scene="s2"; S.libSel = S.refs[arg] || S.libSel; render(); break;
+    case "lib-sel": S.libSel = arg; render(); break;
+    case "open-conn": S.scene="s1"; render(); toast("从引用清单跳到连接"); break;
+    case "del-blocked": toast(arg||"删除被拒绝：仍被引用"); break;
+    case "test": runTest(); break;
+    case "diff": showDiff(); break;
+    case "repin":
+      S.banner=false; S.saved=false; if(arg==="sheet") closeSheet();
+      render(); toast("已接受 0.2.5：能力基线更新，差异归档");
+      break;
+    case "save":
+      S.saved=true; render();
+      toast("已保存：定义在全局库，标签分组在当前项目");
+      break;
+    case "close-sheet": closeSheet(); break;
+    case "settle":
+      settle(arg); break;
+    case "rmtag": removeTag(arg); break;
+    case "open-proj": S.project=arg; render(); toast("已打开 Project "+arg); break;
+    case "clear-alias":
+      VIEWS[arg][CONNS[0].id].alias=""; render(); toast("已清除项目 "+arg+" 的显示名，回落到全局名");
+      break;
+    case "export":
+      doExport(); break;
+    case "toast": toast(arg||"原型"); break;
+  }
+});
+
+document.addEventListener("change",(e)=>{
+  const t = e.target;
+  if(t.dataset.ref){
+    S.refs[t.dataset.ref] = t.value;
+    S.test="idle"; S.report=null; S.saved=false;
+    render();
+    return;
+  }
+  if(t.dataset.ovr){
+    S.ovr[t.dataset.ovr] = t.checked;
+    S.test="idle"; S.report=null;
+    render();
+    return;
+  }
+  if(t.dataset.confl){ S.conflicts[t.dataset.confl]=t.value; }
+});
+
+document.addEventListener("input",(e)=>{
+  if(e.target.hasAttribute("data-pwd")) S.pwd = e.target.value;
+});
+
+function settle(p){
+  const v = VIEWS[p][CONNS[0].id] || (VIEWS[p][CONNS[0].id]={alias:"",tags:[],group:"未分组"});
+  if(v.group==="未分组"){ v.group="报表"; v.tags=["生产"]; if(!v.alias) v.alias="生产库"; toast("已在 Project "+p+" 归置：分组「报表」，标签「生产」"); }
+  else { v.group="未分组"; v.tags=[]; toast("已清除 Project "+p+" 的分组与标签，另一个项目不受影响"); }
+  render();
+}
+function removeTag(p){
+  const v = VIEWS[p][CONNS[0].id]; if(!v) return;
+  v.tags = v.tags.slice(0,-1); render();
+}
+
+function runTest(){
+  const c = CONNS[0];
+  const stages = [
+    {name:"应用环境", ok:true, detail:"UTF8 · 时区 "+(S.ovr.tz?"+09:00（覆盖）":"+08:00")+" · 2 条初始化", t:"3 ms"},
+    {name:"通过代理", ok:true, detail:"HTTP 10.0.0.2:8080 · CONNECT 200", t:"18 ms"},
+    {name:"SSH 隧道", ok:true, detail:"jump@10.0.0.5:"+(S.ovr.sshPort?"2222":"22")+" · 转发到 10.0.0.12:1521", t:"41 ms"},
+    {name:"TLS 握手", ok:true, detail:"ssl=require · 服务端证书 2048 位", t:"26 ms"},
+    {name:"身份认证", ok:true, detail:"AUTH_ora_scott · 凭据由宿主解析，插件只收引用", t:"37 ms"},
+    {name:"读取版本", ok:true, detail:"实现 0.2.5（基线 0.2.3）· Oracle 19.3", t:"9 ms"},
+    {name:"试读元数据", ok:true, warn:true, detail:"128 表 · 37 视图 · 序列内省部分可用", t:"58 ms"}
+  ];
+  S.test="running";
+  S.report = {stages: stages.map(s=>({name:s.name,detail:s.detail,t:s.t,ok:s.ok,warn:s.warn,state:"pending"}))};
+  render();
+  let i=0;
+  (function tick(){
+    if(i>=S.report.stages.length){
+      S.test="ok"; S.banner=true; render(); return;
+    }
+    S.report.stages[i].state="running"; render();
+    setTimeout(()=>{
+      S.report.stages[i].state="done"; i++; render();
+      setTimeout(tick,110);
+    },330);
+  })();
+}
+
+function doExport(){
+  if(!S.pwd || S.pwd.length<6){ toast("先输入包口令（演示：至少 6 位）"); return; }
+  S.exported=true; render(); toast("包已生成：5 份只读档案 + 口令信封，未包含任何本机密钥");
+}
+
+/* 初始化 */
+render();
+</script>
+</body>
+</html>

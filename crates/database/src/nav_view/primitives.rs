@@ -58,19 +58,16 @@ pub(super) fn parse_nav_search(raw: &str) -> NavSearchFacets {
     out
 }
 
-/// 归属域短码 / 文字的 tooltip 文案（§2.3 的三档）。
+/// 归属域短码 / 文字的 tooltip 文案（§2.3 的两档）。
 /// 消费方：连接行唯一那张 hover 卡的首行（卡挂归属域格，见 `rows.rs` 的 scope 列）。
 pub(super) fn nav_scope_tooltip(source: NavSource) -> String {
     match source {
         NavSource::Project => "归属域：项目连接（仅本项目可见）".to_string(),
         NavSource::Global => "归属域：全局连接（所有项目可见）".to_string(),
-        NavSource::Shared => {
-            "归属域：项目 + 全局区域（共享连接同时出现在「项目」与「全局」两处）".to_string()
-        }
     }
 }
 
-/// 剥离连接名里的区域前缀（`[项目] / [全局] / [共享] `）。
+/// 剥离连接名里的区域前缀（`[项目] / [全局] `）。
 /// 区域信息由「归属域」列承载；名称里的重复前缀只挤占宽度（设置项可开关）。
 pub(super) fn strip_nav_scope_prefix(name: &str) -> String {
     let name = name.trim_start();

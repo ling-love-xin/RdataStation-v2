@@ -44,6 +44,12 @@ pub struct EditorPanel {
     _dialog_sub: Option<Subscription>,
     /// 环境下拉确认订阅（切环境刷新策略覆盖；仅持有，回调不重入面板）。
     _env_sub: Option<Subscription>,
+    /// 连接对话框分组下拉确认订阅（单选收敛勾选态；仅持有）。
+    _group_sub: Option<Subscription>,
+    /// 连接对话框认证档案「凭据引用器」确认订阅（选中 → 写回 auth_ref；仅持有）。
+    _auth_ref_sub: Option<Subscription>,
+    /// 连接对话框网络档案「引用器」确认订阅（选中 → 写回 network_ref；仅持有）。
+    _network_ref_sub: Option<Subscription>,
     /// Round 25：连接详情卡「分析库元数据树」缓存（哪个连接加载的 + 表列表）。
     ///
     /// 宿主 / 项目宿主 / Mock 宿主**不直接读写这里**：它们只递增
@@ -64,6 +70,9 @@ impl EditorPanel {
             dialog: None,
             _dialog_sub: None,
             _env_sub: None,
+            _group_sub: None,
+            _auth_ref_sub: None,
+            _network_ref_sub: None,
             nav_for: Rc::new(RefCell::new(None)),
             nav_tables: Rc::new(RefCell::new(Vec::new())),
             nav_cache_epoch: 0,
@@ -152,6 +161,19 @@ impl EditorPanel {
         // 环境下拉确认订阅（切环境 → 刷新策略覆盖；句柄同样由面板持有）。
         if self._env_sub.is_none() {
             self._env_sub = Some(dialog.subscribe_env_confirm(&cx.entity(), window, cx));
+        }
+        // 分组下拉确认订阅（Header 单分组：选中即写勾选态，与导航栏同一份存储）。
+        if self._group_sub.is_none() {
+            self._group_sub = Some(dialog.subscribe_group_confirm(&shared_host, window, cx));
+        }
+        // 认证档案「凭据引用器」确认订阅（选中档案 → 写回 auth_ref 名称）。
+        if self._auth_ref_sub.is_none() {
+            self._auth_ref_sub = Some(dialog.subscribe_auth_ref_confirm(&shared_host, window, cx));
+        }
+        // 网络档案「引用器」确认订阅（选中档案 → 写回 network_ref 名称）。
+        if self._network_ref_sub.is_none() {
+            self._network_ref_sub =
+                Some(dialog.subscribe_network_ref_confirm(&shared_host, window, cx));
         }
     }
 
