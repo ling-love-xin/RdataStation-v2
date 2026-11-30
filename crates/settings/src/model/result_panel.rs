@@ -310,10 +310,10 @@ fn default_result_sidebar_width() -> i64 {
     320
 }
 
-/// 「一段」默认行数：1000（= `result_panel::ui::RESULT_SEGMENT_ROWS_DEFAULT` 与编辑器
-/// `execution::SEGMENT_ROWS` 同值；常量在那两处定义，此处只写数值并保持一致）。
+/// 「一段」默认行数：500（= `result_panel::ui::RESULT_SEGMENT_ROWS_DEFAULT`；
+/// 与 engine 取数口径同档——默认 500、滚动一次 500）。
 fn default_result_segment_rows() -> i64 {
-    1000
+    500
 }
 
 /// 状态栏隐藏命令的出厂值：撤销 / 重做（DBeaver `plugin.xml:1381-1397` 里仅这两项

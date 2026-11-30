@@ -19,8 +19,9 @@
 //!
 //! - 本模块 = **声明与类型**（三组正交能力 + 计划/交付/事实）。
 //! - 驱动侧通道已落：`Database::execute_paged` 默认实现 + 四库覆写，各有 `*_paged_fetch` 集成套件。
-//! - **消费侧尚未接线**：`sql_service` 仍是「一次取完 + 事后截断」（`MAX_QUERY_ROWS`），
-//!   `Applied` / `FetchLimits` 在产品路径上没有消费者。`fetch` 能力键因此仍标 `NotBuilt`。
+//! - 消费侧已接线：`engine/services/fetch_exec.rs` 逐页消费（首屏 500 / 页 500，
+//!   `cap = None` 表示「直接取全部」），`SqlExecuteResult.applied` 把事实带回产品路径；
+//!   `fetch` 能力键因此已是 `Ready`（见 `capability.rs`）。
 //! - `streaming` 四库全 `false`、`server_cursor` 四库全 `false` —— 这是**实测真相**，不是保守估计。
 //! - 值必须绑**驱动所用客户端库版本**：换库/升版会变行为（DBeaver 世界同样如此），
 //!   不绑版本的能力声明一年后就是谣言。
@@ -202,20 +203,21 @@ pub fn caps_for(driver_id: &str) -> Option<&'static CapabilityEntry> {
 /// （`QueryRequest.max_rows` 默认 1000），「0 = 不限」这类约定必然被误用，用类型禁掉。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchLimits {
-    /// 首屏（出厂 500，对齐 DBeaver 200 档的「先看得见」）。
+    /// 首屏（出厂 500：先让人看见前 500 行，`SELECT *` 一张百万行的表不再全量物化）。
     pub first_page: NonZeroU32,
-    /// 单次续取（出厂 1000，对齐 editor 的 `SEGMENT_ROWS`）。
+    /// 单次续取（出厂 500，与首屏同档：滚动一次取 500，口径统一在 `result_panel.segment_rows`）。
     pub page: NonZeroU32,
-    /// 单结果集总量（出厂 1,000,000）；超出转「取全量」显式动作，不静默截断。
+    /// 单结果集总量（出厂 1,000,000）；"直接取全部"由调用方传 `cap = None`（见
+    /// `engine::services::fetch_exec`），不是把这个数调大——两者语义不同：
+    /// 达到 cap=1e6 是「还有更多、要你决定」，取全部是「一直取到底」。
     pub cap: u64,
 }
 
 impl FetchLimits {
-    /// 出厂三档（契约 §3.2）。与 `SEGMENT_ROWS = 1000` 对齐，避免同一份结果在两处
-    /// 用两个不同的「一页」。
+    /// 出厂三档（2026-12-01 口径：默认取值 500、滚动每次 500）。
     pub const DEFAULT: Self = Self {
         first_page: nz(500),
-        page: nz(1000),
+        page: nz(500),
         cap: 1_000_000,
     };
 }
@@ -498,12 +500,12 @@ mod tests {
         }
     }
 
-    /// 出厂三档必须与契约一致，且页 ≤ 总量（否则第一页就触碰总量上限，三档互相打脸）。
+    /// 出厂三档必须与口径一致（默认取值 500、滚动每次 500），且页 ≤ 总量。
     #[test]
     fn default_limits_match_the_contract_and_are_ordered() {
         let limits = FetchLimits::default();
-        assert_eq!(limits.first_page.get(), 500);
-        assert_eq!(limits.page.get(), 1000);
+        assert_eq!(limits.first_page.get(), 500, "首屏 500");
+        assert_eq!(limits.page.get(), 500, "滚动一次 500（与首屏同档）");
         assert_eq!(limits.cap, 1_000_000);
         assert!(u64::from(limits.first_page.get()) <= limits.cap);
         assert!(u64::from(limits.page.get()) <= limits.cap);

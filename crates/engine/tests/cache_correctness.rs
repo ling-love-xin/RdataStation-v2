@@ -33,6 +33,7 @@ fn opts(use_cache: bool) -> SqlExecuteOptions {
         channel: None,
         lineage: None,
         dml_confirmed: false,
+        fetch_all: false,
     }
 }
 

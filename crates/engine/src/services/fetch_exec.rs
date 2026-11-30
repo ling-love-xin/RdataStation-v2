@@ -6,6 +6,9 @@
 //! 是消费方的意图，不该塞进驱动。本模块把意图变成循环，并把 `Applied`
 //! （实际在哪一层停、是否到底、扫了多少）如实带回给调用方。
 //!
+//! 档位（2026-12-01 口径）：首屏 **500**、每次续取 **500**；`cap = None` 表示
+//! 「直接取全部」（用户在设置里选了取全部），一直翻页到驱动报到底。
+//!
 //! ## 与旧路径的区别（这是本模块存在的唯一理由）
 //!
 //! 旧路径 `db.query()` + `result.truncate(cap)`：**全量物化后再丢**——一张
@@ -33,10 +36,10 @@ use crate::driver::traits::DynDatabase;
 use shared::error::{CoreError, DatabaseError};
 use shared::models::{ArrowBatch, QueryResult, Value};
 
-/// 首屏档位（契约 §3.2 出厂 500）。
+/// 首屏档位（出厂 500：先让人看见前 500 行）。
 pub const FIRST_PAGE: u32 = 500;
-/// 单次续取档位（对齐契约 `FetchLimits::DEFAULT.page`）。
-pub const PAGE: u32 = 1000;
+/// 单次续取档位（与首屏同档：滚动一次取 500，对齐 `FetchLimits::DEFAULT.page`）。
+pub const PAGE: u32 = 500;
 
 /// 一次取数的产出：结果 + 实际生效的事实 + 用了几页。
 #[derive(Debug)]
@@ -96,16 +99,28 @@ impl PageSink for PageBuffer {
 }
 
 /// 本轮的计划档位：`page` 必须按**剩余额度**收窄——`FetchLimits` 是意图，
-/// 若 `page` 固定 1000 而只剩 20 行额度，驱动会多取 980 行再由上层截掉，
+/// 若 `page` 固定 500 而只剩 20 行额度，驱动会多取 480 行再由上层截掉，
 /// 结果行数对、`Applied.truncated` 却会撒谎（最后一页「自然到底」）。
-fn limits_for(cap: u64, fetched: u64) -> FetchLimits {
-    let remaining = cap.saturating_sub(fetched).max(1);
-    let first = cap.min(u64::from(FIRST_PAGE)).max(1) as u32;
-    let page = remaining.min(u64::from(PAGE)) as u32;
+///
+/// `cap = None` 是「直接取全部」：不设总量、不按剩余收窄，一直翻到驱动报到底。
+fn limits_for(cap: Option<u64>, fetched: u64) -> FetchLimits {
+    let first = match cap {
+        Some(limit) => limit.min(u64::from(FIRST_PAGE)).max(1) as u32,
+        None => FIRST_PAGE,
+    };
+    let page = match cap {
+        Some(limit) => limit
+            .saturating_sub(fetched)
+            .min(u64::from(PAGE))
+            .max(1) as u32,
+        None => PAGE,
+    };
     FetchLimits {
-        first_page: NonZeroU32::new(first).expect("cap > 0 时 first_page ≥ 1"),
-        page: NonZeroU32::new(page).expect("remaining ≥ 1 时 page ≥ 1"),
-        cap,
+        first_page: NonZeroU32::new(first).expect("first_page ≥ 1"),
+        page: NonZeroU32::new(page).expect("page ≥ 1"),
+        // 不限时用 `u64::MAX`：驱动只是拿它跟「读到第几行」比较，不会溢出；
+        // 这样 `FetchLimits` 不必为一个「本来就允许无上限」的类型承载 Option。
+        cap: cap.unwrap_or(u64::MAX),
     }
 }
 
@@ -120,15 +135,16 @@ fn cancelled_error(sql: &str) -> CoreError {
 
 /// 按 `cap` 逐页取数，直到自然到底、达到上限或被取消。
 ///
-/// 超时由调用方包（`tokio::time::timeout`）——本函数不持有时间概念，
-/// 这样测试可以直接跑，不必等一个假超时。
+/// `cap = None` = 直接取全部（用户在设置里选了「取全部」时）：一直翻页到驱动报到底。
+/// 这条路径**没有**内存上界，它的价值是「仍然逐页取、每页之间可取消」，
+/// 不是「不会再吃内存」——把全表拉进堆是它的代价，调用方自己选。
 pub async fn fetch(
     db: &DynDatabase,
     sql: &str,
-    cap: u64,
+    cap: Option<u64>,
     cancel: CancellationToken,
 ) -> Result<FetchOutcome, CoreError> {
-    if cap == 0 {
+    if cap == Some(0) {
         return Ok(FetchOutcome {
             result: QueryResult::empty(),
             applied: Applied {
@@ -148,12 +164,9 @@ pub async fn fetch(
     let mut fetched = 0u64;
     let mut scanned = 0u64;
     let mut pages = 0u32;
-    let mut last = Applied {
-        limit: LimitImpl::None,
-        truncated: false,
-        exhausted: Exhausted::Unknown,
-        scanned_hint: None,
-    };
+    // 循环至少执行一次（`cap = Some(0)` 已在上面提前返回），所以 `None` 只是
+    // 给编译器看的初值，不是「可能没有事实」的语义。
+    let mut last: Option<Applied> = None;
 
     loop {
         if cancel.is_cancelled() {
@@ -194,18 +207,21 @@ pub async fn fetch(
             return Err(cancelled_error(sql));
         }
 
-        last = applied;
+        last = Some(applied);
 
         if applied.exhausted == Exhausted::Yes {
             break;
         }
-        if fetched >= cap {
-            break;
+        if let Some(limit) = cap {
+            if fetched >= limit {
+                break;
+            }
         }
         // 下一轮按剩余额度收窄单页上限（见 `limits_for` 的注释）
         limits = limits_for(cap, fetched);
     }
 
+    let last = last.expect("循环至少执行一次：`cap = Some(0)` 已提前返回");
     let has_more = last.exhausted != Exhausted::Yes;
     let applied = Applied {
         limit: last.limit,
@@ -224,8 +240,11 @@ pub async fn fetch(
     }
 
     // 保险：页档与 cap 不整除时（环境策略给的任意值）多取的行在这里切掉。
-    if result.total_rows() as u64 > cap {
-        result.truncate(cap as usize);
+    // 「取全部」（cap=None）不做这一步——那正是它要的东西。
+    if let Some(limit) = cap {
+        if result.total_rows() as u64 > limit {
+            result.truncate(limit as usize);
+        }
     }
 
     Ok(FetchOutcome {
@@ -262,7 +281,7 @@ mod tests {
     #[tokio::test]
     async fn cap_is_enforced_across_pages() {
         let db = db_with_rows(600).await;
-        let outcome = fetch(&db, "SELECT n FROM t", 520, CancellationToken::new())
+        let outcome = fetch(&db, "SELECT n FROM t", Some(520), CancellationToken::new())
             .await
             .expect("分页取数");
 
@@ -277,7 +296,7 @@ mod tests {
     #[tokio::test]
     async fn natural_end_does_not_report_more() {
         let db = db_with_rows(500).await;
-        let outcome = fetch(&db, "SELECT n FROM t", 10_000, CancellationToken::new())
+        let outcome = fetch(&db, "SELECT n FROM t", Some(10_000), CancellationToken::new())
             .await
             .expect("分页取数");
 
@@ -287,11 +306,31 @@ mod tests {
         assert_eq!(outcome.applied.exhausted, Exhausted::Yes);
     }
 
+    /// 「直接取全部」（`cap = None`）：600 行两页取完、如实报到底，不误报「还有更多」。
+    /// 这条路径没有内存上界——它验的是「确实一直取到驱动报到底」，不是省内存。
+    #[tokio::test]
+    async fn fetch_all_takes_every_page() {
+        let db = db_with_rows(600).await;
+        let outcome = fetch(&db, "SELECT n FROM t", None, CancellationToken::new())
+            .await
+            .expect("取全部");
+
+        assert_eq!(outcome.result.total_rows(), 600, "一行都不许少");
+        assert_eq!(outcome.pages, 2, "500 + 100 两页");
+        assert!(!outcome.applied.truncated, "取到底不是截断");
+        assert_eq!(outcome.applied.exhausted, Exhausted::Yes);
+        assert_eq!(
+            outcome.result.columns,
+            vec!["n".to_string()],
+            "表头仍来自第一页"
+        );
+    }
+
     /// 上限 0：一行都不取，也不假装「查询成功且没有数据」。
     #[tokio::test]
     async fn zero_cap_returns_empty_and_reports_more() {
         let db = db_with_rows(10).await;
-        let outcome = fetch(&db, "SELECT n FROM t", 0, CancellationToken::new())
+        let outcome = fetch(&db, "SELECT n FROM t", Some(0), CancellationToken::new())
             .await
             .expect("上限 0");
 
@@ -307,7 +346,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
 
-        let error = fetch(&db, "SELECT n FROM t", 10_000, cancel)
+        let error = fetch(&db, "SELECT n FROM t", Some(10_000), cancel)
             .await
             .expect_err("已取消必须报错");
         assert!(error.to_string().contains("cancelled"), "错误要能说明是取消");

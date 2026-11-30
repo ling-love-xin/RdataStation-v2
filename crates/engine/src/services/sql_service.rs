@@ -81,8 +81,11 @@ impl AuditMark {
     }
 }
 
-/// 单次查询最大返回行数
-pub const MAX_QUERY_ROWS: usize = 10_000;
+/// 单次查询默认返回行数（2026-12-01 口径：首屏 500，滚动一次也取 500）。
+///
+/// 「直接取全部」由 [`SqlExecuteOptions::fetch_all`] 表达（`cap = None`），
+/// **不是**把这个数调大——达到上限是「还有更多、要你决定」，取全部是「一直取到底」。
+pub const DEFAULT_FETCH_ROWS: usize = 500;
 
 /// 默认连接键名（无显式连接 ID 时的回退值）
 const DEFAULT_CONN_KEY: &str = "active";
@@ -118,6 +121,12 @@ pub struct SqlExecuteOptions {
     /// 由 UI 在确认弹窗点「执行」后置真；不置真时引擎只**兜底拒绝**（`ENV_POLICY_DML_CONFIRM`），
     /// 不让“绕过 UI 的调用方”静默写生产库。
     pub dml_confirmed: bool,
+    /// 【取数口径】直接取全部结果集（用户在设置里勾了「取全部」）
+    ///
+    /// `false`（默认）= 首屏 [`DEFAULT_FETCH_ROWS`] 行、环境策略还可再压低；
+    /// `true` = `cap = None`，一直翻页到驱动报到底。代价如实说：**没有内存上界**，
+    /// 且**不进查询缓存**——缓存里存的是某一档行数，拿它冒充「全部」就是失真。
+    pub fetch_all: bool,
 }
 
 /// 把一条查询套成**窗口**（`LIMIT n OFFSET m`）——分段抓取的取数方式
@@ -512,6 +521,8 @@ impl SqlService {
                     schema,
                     lineage: None,
                     dml_confirmed: false,
+                    // 分段抓取自己就是「一段」，不该再被"取全部"放大成一次拉满
+                    fetch_all: false,
                 },
             )
             .await;
@@ -755,7 +766,7 @@ impl SqlService {
             .map(str::to_string)
             .or_else(|| applied_schema.clone());
         let query_cache = get_query_cache();
-        if options.use_cache && !options.use_transaction && is_dql && !in_transaction {
+        if options.use_cache && !options.fetch_all && !options.use_transaction && is_dql && !in_transaction {
             let connection_id = conn_id.as_deref().unwrap_or(DEFAULT_CONN_KEY);
             if let Some(cached_result) = query_cache
                 .get_scoped(connection_id, cache_schema.as_deref(), sql)
@@ -792,8 +803,17 @@ impl SqlService {
         // 这里不用 `?` 提前返回：失败也要写历史（v1 只在成功时记，失败查询在历史里不可见）。
         // 【B3】取数通道：只读、非事务的语句走 `execute_paged`（逐页取、到上限就停）；
         // 事务内与写语句保持原路径（事务对象没有分页通道，写的价值是影响行数）。
-        // 上限算法不变：环境值与该全局上限取小（`policies.row_cap`）。
-        let row_cap = policies.row_cap(MAX_QUERY_ROWS);
+        //
+        // 上限（2026-12-01 口径）：
+        // - 默认首屏 `DEFAULT_FETCH_ROWS = 500`，环境策略只能再压低（`row_cap` 取小）；
+        // - `fetch_all` → `cap = None`（一直取到底），此时只受环境策略约束
+        //   （环境设了行数上限就问它，没设就是真的不设上限）。
+        let fetch_all = options.fetch_all;
+        let cap: Option<u64> = if fetch_all {
+            policies.env_row_limit().map(|limit| limit as u64)
+        } else {
+            Some(policies.row_cap(DEFAULT_FETCH_ROWS) as u64)
+        };
         let query_result: Result<(QueryResult, Option<Applied>), CoreError> = if in_transaction || auto_begin {
             // T2c-1：schema 上下文作为**事务内首条语句**（与用户语句同一事务连接）。
             // PG 的 `SET search_path` 走 prepared 正常；MySQL 的 `USE` 走 prepared 会被拒
@@ -865,7 +885,7 @@ impl SqlService {
                     sql,
                     effective_timeout,
                     &conn_key,
-                    row_cap as u64,
+                    cap,
                 )
                 .await
                 .map(|(r, a)| (r, Some(a)))
@@ -907,15 +927,19 @@ impl SqlService {
             let _ = query_cache.clear_by_connection(&conn_key).await;
         }
 
-        // 应用行数限制：paged 通道内部已按 `row_cap` 停止，`Applied.truncated` 就是
+        // 应用行数限制：paged 通道内部已按 `cap` 停止，`Applied.truncated` 就是
         // 「还有更多没取」；老路径（事务 / 写 / 命中缓存）仍是「全取完再截」，语义同旧。
+        // `cap = None`（取全部）在这条路径上不截——它要的就是全部。
         let truncated = match applied_fact {
             Some(fact) => fact.truncated,
-            None => result.truncate(row_cap) > 0,
+            None => match cap {
+                Some(limit) => result.truncate(limit as usize) > 0,
+                None => false,
+            },
         };
 
         // 将结果存入缓存（仅当启用缓存、非事务操作、会话不在事务中、且为 SELECT 查询时）
-        if options.use_cache && !options.use_transaction && is_dql && !in_transaction {
+        if options.use_cache && !options.fetch_all && !options.use_transaction && is_dql && !in_transaction {
             let connection_id = match conn_id.as_deref() {
                 Some(id) => id,
                 None => DEFAULT_CONN_KEY,
@@ -1390,7 +1414,7 @@ async fn run_plain_paged(
     sql: &str,
     timeout_ms: Option<u64>,
     conn_key: &String,
-    cap: u64,
+    cap: Option<u64>,
 ) -> Result<(QueryResult, Applied), CoreError> {
     let request_id = manager.new_request_id(conn_key);
     let cancel_token = manager.create_cancel_token(&request_id, conn_key).await;
@@ -1520,13 +1544,11 @@ mod tests {
         let _ = std::fs::remove_file(paths::temp_dir().join("engine-tx-timeout-test.db"));
     }
 
-    /// 【B3】只读非事务语句必须走取数通道（`execute_paged`），并带回 `Applied`。
-    ///
-    /// 这条同时钉两件事：接线真的发生了（`applied.is_some()`），以及小结果
-    /// 不被误报成截断（`truncated == false`、`exhausted == Yes`）。
+    /// 【B3】只读非事务语句必须走取数通道（`execute_paged`），并带回 `Applied`；
+    /// 默认档位是 **500**（首屏 500），600 行的表因此报「还有更多」，而不是全取 600。
     #[tokio::test]
     async fn select_goes_through_paged_channel() {
-        use crate::driver::fetch::Exhausted;
+        use crate::driver::fetch::{Exhausted, LimitImpl};
         use crate::{AutoDriverRegistrar, DriverConnectionConfig};
 
         AutoDriverRegistrar::register_builtin_drivers();
@@ -1563,11 +1585,69 @@ mod tests {
             .await
             .expect("查询");
 
-        assert_eq!(out.result.total_rows(), 600);
+        assert_eq!(out.result.total_rows(), 500, "默认首屏 500 行");
         assert_eq!(out.result.columns, vec!["n".to_string()], "表头来自第一页");
         let applied = out.applied.expect("只读非事务语句必须走取数通道");
-        assert_eq!(applied.exhausted, Exhausted::Yes, "600 行表已取完");
-        assert!(!out.truncated, "取完不算截断");
+        assert_eq!(applied.exhausted, Exhausted::No, "600 行表没取完");
+        assert_eq!(
+            applied.limit,
+            LimitImpl::ClientSideStop,
+            "SQLite 是客户端读到 500 行就停，不是服务端上限"
+        );
+        assert!(out.truncated, "还有 100 行没取，必须如实说「还有更多」");
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 「直接取全部」：同一个 600 行表，开了 `fetch_all` 就要 600 行、报到底。
+    ///
+    /// 这一条同时钉住「取全部不进查询缓存」的必要性：缓存命中会拿到 500 行那档，
+    /// 若还读缓存，用户选了取全部却只得到 500 行 —— 这就是失真。
+    #[tokio::test]
+    async fn fetch_all_takes_whole_result() {
+        use crate::driver::fetch::Exhausted;
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-fetch-all-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("取全部单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        db.query("CREATE TABLE t (n INTEGER)")
+            .await
+            .expect("建表");
+        db.query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await
+        .expect("灌数据");
+
+        let service = SqlService::new(manager.clone());
+        let out = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t",
+                SqlExecuteOptions {
+                    record_history: false,
+                    fetch_all: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("查询");
+
+        assert_eq!(out.result.total_rows(), 600, "取全部必须一行不少");
+        let applied = out.applied.expect("取全部也走取数通道");
+        assert_eq!(applied.exhausted, Exhausted::Yes);
+        assert!(!out.truncated, "取到底不算截断");
 
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(&path);

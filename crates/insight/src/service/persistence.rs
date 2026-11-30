@@ -376,6 +376,7 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
                 schema: None,
                 lineage: None,
                 dml_confirmed: false,
+                fetch_all: false,
             };
             let sql = format!("SELECT * FROM ({inner}) AS rds_cols LIMIT 0");
             let result = service
@@ -431,6 +432,7 @@ async fn count_source_rows(conn_id: &str, source: &SampleSource) -> Result<u64, 
         schema: None,
         lineage: None,
         dml_confirmed: false,
+        fetch_all: false,
     };
     let inner = source.sql.trim().trim_end_matches(';');
     let count_sql = format!("SELECT COUNT(*) FROM ({inner}) AS rds_count");
@@ -470,6 +472,7 @@ async fn sample_from_connection(
         schema: None,
         lineage: None,
         dml_confirmed: false,
+        fetch_all: false,
     };
     let result = service
         .execute(Some(conn_id.to_string()), sample_sql, opts)

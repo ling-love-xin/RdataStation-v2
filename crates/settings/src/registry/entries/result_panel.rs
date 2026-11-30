@@ -142,11 +142,11 @@ pub fn entries() -> Vec<SettingSpec> {
             kind: SettingKind::Number,
             presets: &[
                 (200, "200 行"),
-                (500, "500 行"),
-                (1000, "1000 行（默认）"),
+                (500, "500 行（默认）"),
+                (1000, "1000 行"),
                 (2000, "2000 行"),
             ],
-            default_json: "1000",
+            default_json: "500",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
             consumer: "crates/editor/src/view/host/construct.rs（面板创建时注入初值）\
