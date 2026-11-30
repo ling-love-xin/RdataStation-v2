@@ -471,6 +471,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                             items: Rc::new(auth_ref_entries(&state.auth_list.borrow())),
                             filter: Rc::clone(&state.auth_ref_kind),
                             selected: auth_ref_id.clone(),
+                            selected_name: auth_ref_selected.as_ref().map(|n| n.to_string()),
                             labels: RefModalLabels::auth(),
                             placeholder: "未引用（用下方凭据）",
                             disabled: form_disabled,

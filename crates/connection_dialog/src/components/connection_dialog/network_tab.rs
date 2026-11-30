@@ -304,6 +304,9 @@ pub(crate) fn network_tab_ui<H: 'static>(
                                 items: Rc::new(network_ref_entries(&state.network_list.borrow())),
                                 filter: Rc::clone(&state.network_ref_kind),
                                 selected: selected_id.clone(),
+                                selected_name: selected_name
+                                    .as_ref()
+                                    .map(|n| n.to_string()),
                                 labels: RefModalLabels::network(),
                                 placeholder: "不引用（直连）",
                                 disabled: false,

@@ -214,6 +214,9 @@ pub(crate) struct RefField {
     pub filter: Rc<RefCell<Option<String>>>,
     /// 当前引用 id（空串 = 未引用）。
     pub selected: Option<String>,
+    /// 当前引用的**名称**（`selected` 在目录里找不到时用：档案被删 / 改名后仍显示旧名，
+    /// 不让字段位退回「未引用」而卡片还是只读态）。
+    pub selected_name: Option<String>,
     pub labels: RefModalLabels,
     /// 未引用时的占位文案。
     pub placeholder: &'static str,
@@ -233,7 +236,15 @@ pub(crate) fn ref_field_ui(field: RefField, cx: &App) -> AnyElement {
         .as_deref()
         .filter(|id| !id.is_empty())
         .and_then(|id| field.items.iter().find(|e| e.id == id))
-        .map(|e| e.name.clone());
+        .map(|e| e.name.clone())
+        // 目录里找不到（档案被删 / 改名）：仍显示引用时记下的名称，别退回「未引用」。
+        .or_else(|| {
+            field
+                .selected_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .map(|name| name.to_string())
+        });
     let is_empty = selected_name.is_none();
     let row = div()
         .id(field.labels.id_prefix)
