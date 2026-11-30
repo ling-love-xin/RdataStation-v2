@@ -25,8 +25,6 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 内核 `Editor` 组件没有透传口，宽度只能设在 `EditorState` 上；条带是几何原语，
     // 跟着 rem 缩放会让标记列随字号变宽、挤占正文。旧栈同口径（书签标记列固定宽）。
     ("crates/editor/ui/src/body/mod.rs", 0, 1),
-    ("crates/editor/src/lsp/document_color.rs", 1, 0),
-    ("crates/editor/src/support/ui.rs", 0, 2),
     ("crates/mock/src/mock_view/progress.rs", 0, 3),
     // 3 = 几何原语，都是**物理像素**、不随字号缩放，放在本文件（样式原语层）单一来源：
     // `px(0.)` 标识条左缘归零 · `px(1.)` 卡片内分隔发丝线 · `px(3.)` chip 圆角。

@@ -9,7 +9,6 @@ members = [
     "crates/connection",
     "crates/database",
     "crates/property",
-    "crates/editor",
     "crates/editor/model",
     "crates/editor/ui",
     "crates/editor/runtime",
@@ -70,10 +69,10 @@ engine = { path = "crates/engine", package = "rds-engine" }
 connection = { path = "crates/connection", package = "rds-connection" }
 database = { path = "crates/database", package = "rds-database" }
 property = { path = "crates/property", package = "rds-property" }
-editor = { path = "crates/editor", package = "rds-editor" }
 # ===== 编辑器重构四 crate（分支 feat/editor-refactor）=====
 # 依赖只向下：model ← ui / runtime / services ← app（唯一装配点）。
-# 旧 `editor`（rds-editor）在 M5 切走后、M6 删除，迁移期不保留空壳/facade。
+# 旧 `editor`（rds-editor）已于 2026-11-30（M6-3）整删：`crates/editor/src`（198 文件）+
+# 它的 Cargo 成员登记与 workspace 依赖一并退场，不保留空壳/facade。
 # 设计与文件结构见 docs/architecture/editor/editor-design-optimal-2026-11.md §2 / §10。
 editor_model = { path = "crates/editor/model", package = "rds-editor-model" }
 editor_ui = { path = "crates/editor/ui", package = "rds-editor-ui" }
@@ -103,7 +102,7 @@ rds-driver = { path = "crates/driver", package = "rds-driver" }
 # 见 docs/architecture/plugin/sqlx-driver-extraction-plan.md §7-D1
 rds-driver-sql = { path = "crates/driver-sql", package = "rds-driver-sql" }
 # 结果集面板（DBeaver Data Editor 方向）：结果域视图 + 结果存储独立成 crate，
-# 依赖方向 result_panel → {engine, gpui-kit, workbench_shell}，editor 依赖它、它不反向依赖 editor
+# 依赖方向 result_panel → {engine, gpui-kit, workbench_shell}，app / workbench 依赖它、它不反向依赖编辑器
 notification = { path = "crates/notification", package = "rds-notification" }
 result_panel = { path = "crates/result_panel", package = "rds-result-panel" }
 # 文件元信息（Sidecar 快照：书签 / 连接 / 视图），编辑器书签接入
