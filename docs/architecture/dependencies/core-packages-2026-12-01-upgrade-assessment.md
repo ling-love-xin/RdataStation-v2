@@ -276,13 +276,13 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | `group_headers` / `render_group_th` | 无多级/分组表头（结果集无此场景，可明确划掉） | — |
 | `render_last_empty_col` / `clear_selection` / `refresh_header_layout` / `dump_range` / `headers` | 空白列填充、清空选择、表头布局显式刷新、区域导出都没走组件入口 | P3（见下） |
 
-**绕开组件自管（不是缺口，但有分叉风险）**
+**看起来绕开了组件、实际同源（三条已核，前两条是假风险）**
 
-| 项 | 现状 | 风险 |
+| 项 | 现状 | 核查结论 |
 |---|---|---|
-| 右键定位 | 不读 `right_clicked_row` / `right_clicked_cell`，用 `cell_at_point` 自算（`grid/menu.rs` 59 处） | 右键格与组件内部选中态可能不同源 |
-| 选择模式 | 读 `selected_cell`(9) / `selected_row`(6) / `selected_col`(3)，但从不读 `selection()` | 拖拽/键盘由组件驱动时，我们的 `selection.rs` 可能与 `TableState` 分叉 |
-| 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径与组件 `dump` 可能不同（行号列、固定列顺序） |
+| 右键定位 | 走的是组件钩子 `context_menu(row_ix, …)`（`grid/table_impl.rs:156-167`），目标格由本仓在 `render_td` 的右键 handler 里记一笔（`grid/cell.rs:370` 行号槽 / `:582` 数据格） | **同源，无分叉**：组件在 td 外层 wrap 挂右键（`table/state.rs:2892-2894`），本仓 `render_td` 是它的 inner child（`:2868`），事件从内层冒出时两边拿到同一个 `(row_ix, col_ix)` 字面值；组件的 `right_clicked_cell` 只用来画描边（`:2844`）。**`cell_at_point` 全仓只在测试出现，不存在坐标反推** |
+| 选择模式 | 读 `selected_cell` / `selected_row` / `selected_col`，不读 `selection()` | **同源，无分叉**：`selection()` 就是这三个 accessor 按 行→列→格 优先级合并（`table/state.rs:567-577`），不带来新信息 |
+| 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径差异是真的（行号列、固定列顺序），但 `dump_range` 属 P3 便捷项，不是缺口 |
 
 **结论**：能力释放度约是「行为主干全通、周边接口没接」。主干（选择/列宽/排序/固定/分页/空态/右键）都在用；
 本轮四项候选全部有定论：`cell_label`/`row_label` 读屏文本（`22f67e02`）与 `Column::max_width`（`4258d5ec`，上限 600px）**已落地**；
