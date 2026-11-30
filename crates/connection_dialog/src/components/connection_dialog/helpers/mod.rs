@@ -60,19 +60,32 @@ pub(crate) const LABEL_W: f32 = 3.25;
 /// 用组件 `Label` 渲染而不是手写 `div().child(text)`：字号 / 行高 / 文本色 / 无障碍节点
 /// 都由组件给出，多行标签才不会各写各的（用户 2026-11-30：标签看起来不像系统生成的）。
 ///
-/// 同上，但可标出「这个字段还差着」：只换颜色（`danger`），**不加图标 / 不加行**——
-/// Header 是两行定高结构，插东西会推挤后续元素（布局不跳动的硬约束）。
-pub(crate) fn header_label_state(theme: &Theme, text: &'static str, missing: bool) -> Label {
-    let color = if missing {
-        theme.colors.danger
-    } else {
-        theme.colors.muted_foreground
-    };
-    Label::new(text)
+/// 同上，但可标出「这个字段还差着」：**语义色只留一颗 `danger` 圆点**，文字一律
+/// `foreground`——`danger` 压 `muted` 暗色只有 3.06:1，12px 正文不合格；而换块底 / 加
+/// 下划线都会动 Header 两行定高结构（布局不跳动的硬约束）。圆点 4px 小于行高，不推挤。
+pub(crate) fn header_label_state(theme: &Theme, text: &'static str, missing: bool) -> Div {
+    let mut row = div()
         .w(rems(LABEL_W))
         .flex_shrink_0()
-        .text_xs()
-        .text_color(color)
+        .h_flex()
+        .items_center()
+        .gap_1();
+    if missing {
+        row = row.child(
+            div()
+                .w(rems(0.25))
+                .h(rems(0.25))
+                .rounded_full()
+                .bg(theme.colors.danger),
+        );
+    }
+    row.child(
+        // Header 整块底色是 `muted`，而 `muted_foreground` 压 `muted` 暗色只有 3.16:1
+        // （12px 正文不合格）；正常态与缺失态文字都走 `foreground`（明暗 11.39 / 6.80）。
+        Label::new(text)
+            .text_xs()
+            .text_color(theme.colors.foreground),
+    )
 }
 
 // ===== 侧栏类型筛选与行高（纯函数：渲染与键盘路径共用同一份判据）=====
@@ -603,14 +616,16 @@ mod capability;
 mod fields;
 mod files;
 mod net_summary;
+mod password_strength;
 mod ref_picker;
 mod summary;
 
-pub use ref_picker::{RefEntries, RefEntry};
 pub(crate) use net_summary::{network_route_view, NetHopView, NetRouteView};
+#[cfg(test)]
+pub(crate) use ref_picker::RefEntry;
+pub(crate) use password_strength::password_strength_meter;
 pub(crate) use ref_picker::{
-    auth_ref_entries, network_ref_entries, new_auth_ref_picker, new_network_ref_picker,
-    ref_picker_ui,
+    auth_ref_entries, network_ref_entries, ref_field_ui, RefField, RefModalLabels,
 };
 #[cfg(test)]
 mod tests;

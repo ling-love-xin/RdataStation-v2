@@ -100,6 +100,14 @@
 > `history_panel`（M7 F-8 系列）同属「宿主级插口」：编辑器历史面板迁到新栈后，右栏 / 右栏 tab
 > 只用这个工厂插座渲染面板本体，工厂由 app 侧 `install_history_panel` 装入——工作台不建面板、
 > 也不持历史数据（`HistoryView` 退役后不留第二份状态）。
+>
+> 结果区那三个口（2026-12-01 补登记，同属「宿主级插口、不跨模块」）：`export_path_slot` 是导出
+> 选路径（弹系统文件对话框，`None` = 用户取消，与另存为同口径）；`reveal_object_slot` 是引用页
+> 「打开目标对象」的导航定位（形状 `Fn(engine::ObjectRef)`，`engine` 是两边都认的类型，不破门禁 ②）；
+> `result_style_slot` 是设置页改结果集偏好后让**已上屏**面板即时重读的口（`Fn(&mut App)`，不带
+> `Window`——借设置窗口的渲染上下文去刷别处的面板是错的）。三者都由 `rds-app` 装配、工作台只转发。
+> 同批补登记的 `open_config_center_at` 是配置中心的**深链**：与 `open_config_center` 分两路——
+> 定位要带档案名（连接对话框「编辑此档案」），「管理」按钮只需要落域。
 
 ## 4. 与 gpui-kit 约束的差距（审计）
 

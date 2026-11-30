@@ -323,6 +323,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 > 取证：`.rds/tmp/comp_audit.py` → `comp_audit.txt`；`.rds/tmp/comp_tokens.py` → `comp_tokens.txt`。
 > 这是**粗口径**（标识符是否出现），不等于调用次数；只用来定位"能力在不在线"，不用于宣称功能完整度。
+>
+> **逐组件完整版**：`docs/architecture/ui/gpui-kit-0.10-component-capability-matrix.md`
+> （全部 70 个 `pub mod` + 14 个门面，逐条给"性质 / 真实公开方法名 / 路径引用次数"，本节的百分数是它的粗口径前置）。
 
 我们一共接了 40+ 个模块。按引用量：`button`(93) `input`(73) `dock`(66) `table`(45) `dialog`(40)
 `menu`(38) `scroll`(33) `list`(23) `empty`(19) `tab`(16) `separator`(12) `checkbox`(11) `tag`(10) `switch`(10)。
@@ -480,6 +483,12 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **`accordion`**：`keep_mounted` **R1**（收起不再卸载重建）。
 
+**`alert`**：**R3 主动不释放**（2026-12-01 实测 `vendor/gpui-component/src/alert.rs`）。`Alert` 只有 `icon` / `title` / `message` / `on_close` 四个槽、**无子元素槽**，且强制 `w_full()` + 固定内距（Small 档 12/8px）+ 整块 `AlertVariant::fg` 语义色文字（`Error → theme.danger`）。本仓两处候选都因此不成立：
+- `connection_dialog` 结果行（`result_row.rs`）要「摘要 + 可展开详情（滚动）+ 详情/复制两个按钮」，Alert 装不下复合结构；整块语义色文字还会推翻「语义色只留图标、正文走 foreground」的既有修复（暗色 danger 压灰面 3.06:1）。
+- 网络页断链卡（`network_tab.rs`）是横向通路行内的紧凑节点（`text_xs` 两行、随链路排布），`w_full()` 与 12/8px 内距会把通路线撑开、破坏行高断言。
+**复核触发条件**：上游给 `Alert` 加子元素槽或可定制内距/宽度（0.11 / 0.12 公开面未见）。
+
+
 **`notification`**：`NotificationSettings`（系统/应用内开关）**R3/待产品**——系统通知是产品决策，不是能力缺口。
 
 **`button` / `menu`**：`ButtonGroup`/`ToggleGroup` **R3**（无分段控件场景）；`ContextMenuState`/`menu_element*` **R3**（`PopupMenuItem` 等价）。
@@ -564,6 +573,141 @@ R2 两项（六个弹层迁 `open_dialog`——**已收口（6/6 迁完 + 收口
 | `render_th` / `render_td` / `render_tr` / `render_header` / `render_empty` | 组件的 delegate 扩展点 —— 在这里自绘是**正常用法**，不是绕开 |
 
 一句话：模块内真正的「绕开」只有 6 项（六个弹层、筛选历史浮层、`kv_row`、三处空态、状态行分隔线、排序图标），其余自绘都发生在组件给的 hook 里。这 6 项里**三处空态与状态行分隔线已于 2026-12-01 收口**（`db285062` / `e16fcfb3`），**六个弹层已全部收口**（取全部确认 / 自动刷新配置 / 跳转到列 / 复制列名选项 / 筛选设置 / SQL 全文本），余下按 §5.9 各自档位推进（只剩收口刀）。
+
+### 5.11 第一铁律落地：未触达组件全清单（防再造）
+
+> **铁律（2026-12-01 定，已写入 `AGENTS.md`）**：能用原生能力就直接用原生能力。自建 UI 前必须查
+> `vendor/gpui-component` 公开面；确需自建要在 §5.9 台账登记档位与理由，未登记的"手搓"视为违规。
+
+写完 §5.7–§5.9 后又补了一轮**反向扫描**：把 vendor 里的组件模块与我们 `crates/` 的引用面对撞，
+找出"组件存在但我们从没碰过"的模块——这类才是"再造"的真正温床。
+
+**A. 真·从未触达，而我们有自建**
+
+| 组件 | 原生体量 | 我们的自建 | 判定 |
+|---|---|---|---|
+| `command`（命令面板） | 123 KB（`state.rs` 103 KB）；`Command`/`CommandState`/`CommandItem`/`CommandGroup`，自带 `filterable`、`highlight_matches`、`keywords`、`empty`、`footer`、`is_loading` | `crates/workbench/src/quick_open/` 22 个文件 **160 KB**（`palette.rs` 16 KB、`host.rs` 12 KB、`groups.rs` 13+9 KB、`scoring.rs`、`sources.rs`…） | **R3 暂不换**：自建带产品态（对象源 / SQL 源 / 文件 / goto / 自有评分），换壳要重接全部源。复核条件：新增第 3 个 palette 入口时先试组件壳 |
+| `highlighter`（tree-sitter 高亮） | 5051 行总账，但按 feature 三分，本仓实际只编译 501 行 stub（详见 §5.12） | `crates/editor/ui/src/body/highlight.rs` 的 `LexHighlighter` **545 行** | **判定已修正 → 见 §5.12**：这不是两套实现二选一，我们的 `LexHighlighter` 就是组件 `InputHighlighter` 接缝上的实现；剩余待释放的是「语法上下文 + SQL 编辑规则」两段 |
+
+**B. 真·从未触达、也没有自建（能力空档，不是再造）**
+
+`kbd`（快捷键徽标 342 行）、`pagination`（页码导航 289 行）、`stepper`（步骤条 568 行）、
+`breadcrumb`（185 行，我们只有 `breadcrumb: Option<String>` 字段，没有 UI 组件）、`slider`（438）、
+`color_picker`（853）、`native_menu`（Windows 原生菜单 1386）、`inspector`（689，开发调试用）、
+`shimmer`（658，`Skeleton` 内部已用）、`marker`（536，是否被 list/table 内部引用待核实）、
+`time`（1543，`date_picker` 可能内部依赖，待核实）。
+
+对数据库 IDE 有实际意义的只有三项：**`kbd`（快捷键提示）**、**`breadcrumb`（路径面包屑）**、**`pagination`（按页取数）**，
+体量都在 400 行以内，接入成本低。
+
+**C. 自动化扫成"未导入"但其实在用的（假阴性，必须纠正）**
+
+| 模块 | 实际入口 | 证据 |
+|---|---|---|
+| `sheet` | `WindowExt::open_sheet` | 18 处（`workbench/src/components/*`） |
+| `dialog` | `WindowExt::open_dialog` / `close_dialog` | 多处 |
+| `notification` | `Root::push_notification` | 9 处引用 |
+| `title_bar` / `theme` / `icon` / `root` / `sizing` | 类型经 `component::` 重导出 | `TitleBar` / `Theme` / `Icon` / `Root` / `Size` |
+
+> **审计口径修正**：`.rds/tmp/comp_modules.py` 只匹配 `component::<模块>` 路径，会漏掉**扩展 trait**
+> （`WindowExt` / `Root`）和**重导出类型**——本次 43 个"未导入"里有 8 个属于此类。下次审计要加
+> `WindowExt::` / `Root::` 调用名匹配，否则会把"在用"误报成"未用"。
+
+**净结论**：仓库里真正的"再造"只有一处（命令面板 160 KB）；`LexHighlighter` 经 §5.12 复核属**组件接缝上的
+合法实现**，不算再造。其余未触达模块中，值得接的只有 `kbd`/`breadcrumb`/`pagination` 三项空档。
+
+### 5.12 `highlighter` 深挖：5051 行是什么、我们该释放哪一段
+
+用户要求"释放 highlighter 组件、最好把自建补丁进去"。实测后**框架需要修正**：我们从未绕开组件，
+`LexHighlighter` 就是组件 `InputHighlighter` 接缝上的实现。证据链如下。
+
+**① 5051 行按 feature 三分，本仓只编译 501 行 stub**
+
+| 文件 | 行数 | 编译条件 | 本仓是否编译 |
+|---|---|---|---|
+| `highlighter.rs` | 1765 | `feature = "tree-sitter"` | ✗ |
+| `languages.rs` | 686 | 同上 | ✗ |
+| `registry.rs` | 753 | 同上 | ✗ |
+| `input_adapter.rs` | 241 | 同上 | ✗ |
+| `syntect_backend.rs` | 545 | `syntect` 且非 `tree-sitter` | ✗ |
+| `wasm_stub.rs` | 501 | 两者皆无 | **✓（唯一编译的）** |
+| `mod.rs` / `language_name.rs` / `diagnostic_styles.rs` | 41 / 36 / 30 | 总是 | ✓ |
+
+依据：`Cargo.toml:130` 只开 `features = ["gpui-fast"]`；`Cargo.lock` 里 `tree-sitter*` 与 `syntect` **各 0 条**。
+所以那 3990 行解析器栈从不参与编译，`SyntaxHighlighter::new(lang).highlight(text)` 恒返回空
+（`wasm_stub.rs:20/26`）。
+
+**② 我们用的是接缝，不是"组件外的替代品"**
+
+- `gpui_base::input::InputHighlighter`（`input/editor/highlighting.rs:30`）：`language` / `update` /
+  `update_batch`（有默认体）/ `styles` / `fold_ranges` / `fold_ranges_for_edit`（有默认体）。
+  文档原话："Parser-independent syntax highlighting seam… Implementations own parsing… Base only asks for
+  styled ranges and fold candidates."
+- 装配点 `crates/editor/ui/src/body/mod.rs:129`：`state.set_highlighter_factory(Rc::new(|_lang| Box::new(BodyHighlighter{ lex, fold })))`；
+  `BodyHighlighter` = `LexHighlighter`（着色）+ `fold::ranges`（折叠），把两个接缝合成内核只认的那一个。
+- 组件自己的默认由 `ensure_highlighter_factory`（`state.rs:1239`，语义是"不覆盖宿主已装的"）在
+  `input/input.rs:575` 装入 → 与我们的装配不冲突。
+
+**③ 真正没释放的两段（都零新依赖、零补丁）**
+
+| 段 | 现状 | 组件公开面 | 缺的后果 |
+|---|---|---|---|
+| 着色 `styles` | 已用 | `InputHighlighter::styles` | — |
+| 折叠 `fold_ranges` | 已用（走 `fold::ranges`） | `fold_ranges` / `fold_ranges_for_edit` | 未实现 `_for_edit`，退化为全量重算 |
+| **语法上下文 `SyntaxContext`** | **未接** | `SyntaxContextProvider` + `register_syntax_context_provider`（`input/mod.rs:22`，**我们自己的 patch**，见 §8.2 清单 `SyntaxContextFactory · register_syntax_context_provider`） | `context_at` 恒 `Code` → 在字符串/注释里也自动补引号（`AutoClosingPair::not_in([String, Comment])` 形同虚设） |
+| **SQL 编辑规则 `LanguageConfig`** | **未接** | `set_language_config`（`input/mod.rs:57` 公开） | `sql` 落到 `ComponentLanguages::fallback`（`input/language_config.rs:38`）= `LanguageConfig::default()`：括号对 `()[]{}`、自动补 `"` `'`，SQL 里 `{}` 无意义；无 `indentation_rules`（Enter 不按括号缩进） |
+
+补丁钩子的注释甚至点名了用途（`syntax_context.rs:40`："自定义注册优先（自研 SQL 词法判定）"）——
+说明这条注入路径当初就是为本仓词法准备的，只是**app 侧从未注册**。
+
+**④ 释放方案（app 侧接线，不动 vendor）**
+
+关键耦合：内核查 `LanguageConfig` 和 `SyntaxContextProvider` 用的都是 **`EditorState` 的语言名**
+（`state.rs:1197 set_highlighter(name)` → `language.set_name`；`language.rs:121/136` 再拿这个名字去查 provider），
+**不是** `InputHighlighter::language()` 的返回值。而本仓 `crates/` 里 `set_highlighter(` / `set_language_config(` /
+`register_syntax_context_provider(` **各 0 次调用** —— 语言名因此是默认空串，两项能力全部落空。
+所以接线是三步，缺一步都不生效：
+
+```rust
+// 1) 建 state 时给语言名（否则下面两条查不到）
+state.set_highlighter("sql", cx);
+
+// 2) 语法上下文：自定义 provider 优先于 grammar（syntax_context.rs:41/:56）
+gpui_kit::component::input::register_syntax_context_provider(
+    "sql",
+    Arc::new(|| Some(Rc::new(SqlSyntaxContext::default()) as Rc<dyn SyntaxContextProvider>)),
+);
+
+// 3) SQL 编辑规则（省略 indentation_rules 时走 brackets 的"结尾是否是开括号"回退，
+//    不需要引入 regex）
+gpui_kit::component::input::set_language_config(
+    "sql",
+    LanguageConfig::default()
+        .brackets([BracketPair::new("(", ")")])
+        .auto_closing_pairs([
+            AutoClosingPair::new("'", "'").not_in([SyntaxContext::String, SyntaxContext::Comment]),
+            AutoClosingPair::new("\"", "\"").not_in([SyntaxContext::String, SyntaxContext::Comment]),
+        ]),
+);
+```
+
+`SqlSyntaxContext::context_at(text, offset)` 复用 `editor_ui::body::plan_spans` 的区间：
+offset 落在 `TokenClass::String` → `SyntaxContext::String`，`TokenClass::Comment` → `Comment`，其余 `Code`。
+provider 必须无状态（`syntax_context.rs:13` 注释：`context_at` 每次对全文判定，内核按语言缓存 provider）。
+
+**⑤ 为什么仍不开 `tree-sitter` feature**
+
+- 代价：新增 `tree-sitter`、`tree-sitter-json`、`tree-sitter-sequel` 三个依赖 + C 编译，三平台 release 的
+  构建时间与二进制同步上涨，`Cargo.lock` 变更牵动 §2 版本台账与 0.12 整代升的重打成本。
+- 收益被覆盖：开了之后组件默认 factory 仍会被我们的 `set_highlighter_factory` 盖住（`ensure` 语义），
+  **同时活着两套解析器**，只有 `SyntaxContext` 会走树——而这段用词法 40 行就能答，且 `tree-sitter-sequel`
+  不区分 PG/MySQL 方言书写差异（我们的词法区分 `#` 注释与反引号标识符）。
+- 唯一值得重新评估的场景：做"多语言只读预览"（`text::TextView` 代码块 / `diff::DiffState::with_syntax_highlighter`
+  这条独立注入口）。当前只有 SQL 一种语言，不值得为它整包开 feature。
+
+**台账更新**：R1 新增 3 项（`set_highlighter("sql")` 给语言名、`register_syntax_context_provider("sql")`、
+`set_language_config("sql")`），R2 新增 1 项（`fold_ranges_for_edit` 增量折叠）。四项都不需要改 vendor、
+不需要新依赖。
 
 ## 6. 我们实际建在哪一层（证据）
 

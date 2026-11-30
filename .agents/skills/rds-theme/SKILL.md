@@ -97,3 +97,60 @@ settings::product_tokens::get(cx).search_match_background(cx.theme())
 - **改任何 crate 的视图代码后跑** `cargo test -p rds-ui-guard`：全工作区守门（25 个 crate，不只 workbench/insight）。口径是「冻结基线、只拦新增」——存量命中登记在 `BASELINE` 里（多为 `ui.rs` 的合法常量定义），**命中数上升即失败**，新增豁免必须同步上调基线并写明理由
 - **gpui-kit 升级后跑** `python tools/gen_theme_keys.py`：重建 `assets/themes/theme-keys.json`（启动期键名白名单）。键名写错是静默失败（无 `deny_unknown_fields`），未知键会让该 token 回退默认蓝主题
 - `overlay` 是**一键两用**（模态遮罩 + Quick Open 遮罩，无 `scrim` 键可拆档），改它前先看色板 §4.1
+
+## 文字 × 底面对照表（WCAG，2026-12-01 对 `assets/themes/rds-theme.json` 实测）
+
+口径：只读主题资产；半透明底（如 `list.head.background` 的 `#252526CC`）先按 alpha 混合到同主题 `background` 再算相对亮度。单元格 = **亮 / 暗**，`✗` = 低于 4.5:1（12px 正文不合格），`!` = 3.0–4.5（只够大字号/图标）。复算脚本 `.rds/tmp/contrast_matrix.py`（过程产物，不入库）。
+
+| 文字色 | background | muted | list | list.head | group_box | sidebar | popover |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `foreground` | 12.63 / 10.26 | 11.39 / 6.80 | 12.63 / 10.26 | 12.10 / 9.78 | 11.59 / 11.16 | 11.90 / 11.06 | 12.63 / 10.15 |
+| `muted_foreground` | 5.10 / 4.77 | **4.60 / 3.16 ✗** | 5.10 / 4.77 | 4.89 / 4.55 | 4.68 / 5.19 | 4.80 / 5.14 | 5.10 / 4.72 |
+| `primary` | 4.72 / 6.25 | **4.25 ✗ / 4.14 ✗** | 4.72 / 6.25 | 4.52 / 5.95 | **4.33 ✗ / 6.80** | **4.44 ✗ / 6.73** | 4.72 / 6.18 |
+| `danger` | 6.47 / 4.61 | **5.83 / 3.06 ✗** | 6.47 / 4.61 | 6.20 / **4.40 ✗** | 5.93 / 5.02 | 6.09 / 4.97 | 6.47 / 4.56 |
+| `warning` | 4.92 / 8.47 | **4.44 ✗ / 5.61** | 4.92 / 8.47 | 4.72 / 8.07 | 4.52 / 9.21 | 4.64 / 9.12 | 4.92 / 8.37 |
+| `success` | 5.02 / 9.04 | 4.52 / 5.99 | 5.02 / 9.04 | 4.81 / 8.62 | 4.60 / 9.84 | 4.72 / 9.74 | 5.02 / 8.94 |
+| `info` | 6.70 / 8.29 | 6.04 / 5.49 | 6.70 / 8.29 | 6.42 / 7.90 | 6.15 / 9.02 | 6.31 / 8.93 | 6.70 / 8.20 |
+
+三条可直接照用的结论：
+
+1. **`muted` 面只配 `foreground`**：`muted_foreground` 暗色 3.16、`primary`/`danger` 暗色 3.06–4.14，全部不合格；对话框把选项卡内容区定在 `muted` 就是这个坑（`connection_dialog` 踩过三处，`1c2a9779` 修的）。
+2. **语义色不当小字号正文**：`danger` / `primary` / `warning` 在 `muted` / `list.head` 面上普遍 < 4.5；语义色留给图标、描边、圆点，正文走 `foreground`（明暗都 ≥ 6.8）。
+3. **`primary` 文字只在 `background` / `list` / `popover` 上安全**，亮色其余面 4.25–4.44 一律不够。
+
+## 内联提示条口径（页面内一句/一块反馈用哪个）
+
+| 场景 | 用 | 不要 |
+| --- | --- | --- |
+| 整块无数据（列表空、搜索无结果） | `empty::Empty`（标题 + 说明两槽） | 一条灰字 + 大留白 |
+| 行内/列表内一句提示（如草稿列表空行） | 纯文本 `text_xs` + `muted_foreground`，**底必须是 `background` / `group_box` / `sidebar`** | 压 `muted` 面（暗色 3.16） |
+| 行内状态点 / 强度档（如密码强度三点） | 语义色只给**圆点**（`danger` / `warning` / `success`），档位字 `text_xs` + `foreground`；未点亮圆点用 `border` | 语义色当档位字（压 `muted` 暗色 < 4.5）；空值画灰点占位 |
+| 需要语义级告警（断链、失败原因） | 自绘卡片：语义色只给图标 + 描边，正文 `foreground`，卡片底给 `background` | 语义色通铺文字（暗色跌破 4.5） |
+| 底部固定高度反馈条（结果行） | 自绘复合结构（摘要 + 可展开详情 + 操作按钮），占位高度用 `ui::DIALOG_HINT_PLACEHOLDER_HEIGHT` | `alert::Alert`（见下） |
+
+**密码强度判档口径**（唯一实现在 `connection_dialog/helpers/password_strength.rs`）：空值不出提示；长度 < 8 或缺字母/数字/符号任意两类以上 → 弱；≥ 12 且三类齐全 → 强；其余（≥ 8 且至少两类）→ 中。改规则时同步该文件头注释与本节。
+
+**`alert::Alert` 当前不释放**（台账 `core-packages-2026-12-01-upgrade-assessment.md` §5.9 记 R3）：vendor 0.10.0 `alert.rs::render` 只有 `icon` / `title` / `message` / `on_close` 四个槽、没有子元素槽，且强制 `w_full()` + 固定内距（Small 档 12/8px）+ **整块 `AlertVariant::fg` 语义色文字**：
+- 结果行要「摘要 + 可展开详情（可滚动）+ 详情/复制两个按钮」，装不下；整块语义色文字还会推翻第 2 条结论。
+- 网络页断链卡是横向通路行内的紧凑节点（`text_xs` 两行、随链路排布），`w_full()` 会把通路线撑开、破坏行高断言。
+- 复核触发条件：上游给 `Alert` 加子槽或可定制内距/宽度（0.11/0.12 公开面未见）再评估。
+
+## 对话框 surface 词表（`connection_dialog` 口径，新面板照抄）
+
+| 位置 | 用 | 别用 |
+| --- | --- | --- |
+| 选项卡内容面 / 表单区 | `muted`（正文必须 `foreground`） | `background`（与弹层底同色，分不出层级） |
+| 侧栏正文（列表容器底） | `list` | `muted` |
+| 侧栏列表表头 / 分隔条底 | `list.head.background` | `border` 当填充 |
+| 块头（分组标题条） | `group_box`（明暗都比正文暗一档） | `muted`（暗色比正文亮，辅助文字只剩 3.16） |
+| 内嵌卡片 / 需要"凸出"的块（如断链卡） | `background` | 半透明遮罩色 |
+| 下拉、浮层、Popover 内容 | `popover` | `overlay` |
+| 行选中 / 悬停 | `list_active` / `list_hover` | **`sidebar_accent`**（只属侧栏选中态，对话框内禁用） |
+
+## 禁用态覆盖清单（新增控件前逐条打勾）
+
+1. 每个可交互控件都吃一个**统一禁用源**（本模块是 `form_disabled`，如「未选类型 / 未选驱动」），逐控件 `.disabled(...)`：`Button`、`Input`（本体方法，不是 `Disableable`）、`Switch`、`Select`、明细折叠按钮。
+2. 条件禁用要叠在统一源上，别另起一个开关：本模块的 `ssl_disabled = form_disabled || !ssl_on`、`uri_editable` 反向禁用 host/port/db 三件套就是模板。
+3. 自绘可点元素先换语义控件——换完才有 hover / 焦点 / 键盘 / disabled 四件套（`Button` 激活在 **KeyUp**）。
+4. 禁用外观只降文字/图标到 `muted_foreground`，**不要 `.opacity()` 糊整块**：透明度叠在既有底色上，暗色会把对比度压到 3 以下且不可预测。
+5. 验收断言：降级路径（未选类型 / 无驱动 / 断链）走 `connection_render_matrix::dialog_state_matrix_renders_on_degraded_path`，改禁用逻辑后必跑。

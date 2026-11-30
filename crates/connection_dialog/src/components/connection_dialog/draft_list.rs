@@ -175,7 +175,7 @@ impl<H: 'static> ListDelegate for DraftListDelegate<H> {
                             .w(rems(crate::ui::ICON_SIZE_MD))
                             .h(rems(crate::ui::ICON_SIZE_MD))
                             .rounded(cx.theme().radius)
-                            .bg(cx.theme().colors.sidebar_accent)
+                            .bg(cx.theme().colors.muted)
                             .child(icon),
                         None => div()
                             .w(rems(crate::ui::DIALOG_STATUS_DOT_SIZE))

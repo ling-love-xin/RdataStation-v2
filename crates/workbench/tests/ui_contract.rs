@@ -1143,6 +1143,9 @@ fn shared_fields_are_whitelisted() {
         // 编辑器网关插口（M7 F-6c / B-2 系列）：`Rc<dyn EditorGateway>` 的宿主级插座，
         // 工作台经它读面板 / 发送信号，**不 import 任何编辑器 crate**（门禁 ②）。
         "editor_gateway",
+        // 结果区导出选路径口（2026-12-01）：导出要弹系统文件对话框，工作台装配、`rds-app`
+        // 结果区按需取用；只转发「问用户」，不持结果数据。
+        "export_path_slot",
         // 历史面板插座（M7 F-8 系列）：编辑器历史迁到新栈后，右栏那块面板由 app 侧安装工厂、
         // 工作台只在自己的 dock 里渲染它——与 `editor_gateway` 同属「宿主装配、工作台只转请求」。
         "history_panel",
@@ -1163,6 +1166,9 @@ fn shared_fields_are_whitelisted() {
         "notice",
         // 配置中心（2026-11-20）：宿主级开关（谁都能「打开配置中心」），不携带状态本体。
         "open_config_center",
+        // 配置中心深链（2026-12-01）：连接对话框「编辑此档案」要落域 + 定位到某条档案。
+        // 与上一条拆两路——定位要带档案名，「管理」按钮只落域。
+        "open_config_center_at",
         // 统计看板唤起请求标志（2026-11-25）：状态栏 chip 置位，render defer 建 / 聚焦面板。
         "open_dashboard_request",
         "open_mock_detail",
@@ -1183,6 +1189,12 @@ fn shared_fields_are_whitelisted() {
         "repair_dialog",
         "resources_bridge",
         "resources_panel",
+        // 结果集样式重应用口（2026-12-01，M7 F-1）：设置页改结果集偏好后由工作台调它，
+        // 让已上屏的结果面板立刻换样式；实现方在 `rds-app`（它持结果区宿主）。
+        "result_style_slot",
+        // 结果区导航定位口（2026-12-01）：引用页「打开目标对象」把引擎对象定位到导航树，
+        // 形状是 `Fn(ObjectRef)`，不破门禁 ②。
+        "reveal_object_slot",
         "right_mode",
         "right_mode_before_hidden",
         "right_open_panels",

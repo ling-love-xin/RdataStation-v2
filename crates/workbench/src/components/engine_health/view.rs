@@ -22,6 +22,7 @@ use gpui_kit::*;
 use shared::i18n::tr;
 use super::format::{chip_text, clock_text, human_bytes, percent_text};
 use super::sections;
+use super::ui;
 use crate::view::WorkbenchView;
 
 /// 一次采样的结果（引擎没起 / 采到了 / 采样失败）。
@@ -193,7 +194,7 @@ pub fn open_engine_sheet(
                             .child(format!("{version} · 单实例")),
                     ),
             )
-            .size(px(460.))
+            .size(rems(ui::SHEET_HEIGHT))
             .resizable(true)
             .footer(sections::footer(&title_view, workbench.clone(), cx))
             .child(title_view.clone())

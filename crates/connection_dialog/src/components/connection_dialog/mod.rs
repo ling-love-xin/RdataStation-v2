@@ -27,6 +27,8 @@ use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::popover::Popover;
 // 折叠加揭示动效（`motion_id` → 组件内 spring），分组标题行与内容体走它（决策 #108）。
 use gpui_kit::component::collapsible::Collapsible;
+// 列表空态（媒体槽 + 标题 + 说明）走组件 `Empty`，替代手搓的灰字提示。
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputState};
 // 字段标签走组件 `Label`（字号 / 行高 / 文本色 / 无障碍节点统一，替代手写 div 文本）。
 use gpui_kit::component::label::Label;
@@ -34,8 +36,6 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-// 通用「凭据引用器」：可检索凭据档案选择器（认证卡片先用，网络档案复用同一套）。
-use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 // Tab 条 / 分段控件 / 开关：gpui-kit 0.7.1 组件（`Sizable` 提供 `.with_size(Size::…)`）。
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -122,19 +122,35 @@ const CAP_EMPTY_HINT: &str = "该驱动未声明任何能力（drivers.capabilit
 /// `chain` 类型没有结构化字段（直接填 JSON），不在其列；JSON 里的密码明文由用户自担。
 const SECRET_FIELD_KEYS: [&str; 2] = ["password", "passphrase"];
 
+// 页/块级拆分：原 `render.rs` 4300+ 行的巨型闭包按「页 + 块」切成独立文件，
+// render.rs 只保留主闭包与 `ConnectionDialogState` 的装配逻辑。
+mod advanced_tab;
 mod draft_list;
+mod footer;
+mod general_tab;
+mod header;
 mod helpers;
 mod managers;
+mod network_tab;
+mod panels;
 mod project_picker;
 mod render;
+mod result_row;
+mod side_panel;
 mod staging;
 mod state;
 mod type_tree;
 
+pub(crate) use advanced_tab::*;
+pub(crate) use footer::*;
+pub(crate) use general_tab::*;
+pub(crate) use header::*;
+pub(crate) use network_tab::*;
+pub(crate) use panels::*;
+pub(crate) use result_row::*;
+pub(crate) use side_panel::*;
 pub use draft_list::DraftListDelegate;
 pub(crate) use helpers::*;
-// 引用器类型对外可见（公开字段 `auth_picker` 的类型链要求），其余 helper 仍 crate 内。
-pub use helpers::{RefEntries, RefEntry};
 pub(crate) use managers::*;
 pub use project_picker::{
     PROJECT_NEW_LABEL, PROJECT_NONE_LABEL, PROJECT_OPEN_LABEL, ProjectItem, ProjectItemKind,
@@ -484,18 +500,22 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 认证方法选项已按哪个驱动值加载（驱动变化时重建；None = 尚未加载）。
     pub auth_method_loaded_for: Rc<RefCell<Option<String>>>,
     pub auth_ref: Entity<SelectState<SearchableVec<SharedString>>>,
-    /// 认证档案「凭据引用器」（用户 2026-11-30：接入通用引用器）。
+    /// 认证引用模态里的类型 chips 当前筛选（跨帧保留；`None` = 全部）。
     ///
-    /// `auth_ref` 仍是**数据载体**（保存 / 回读 / 判定只读都读它），引用器只负责选择交互：
-    /// 确认时由宿主订阅把档案名写回 `auth_ref`，清空（选「不使用档案」）则写空串。
-    pub auth_picker: Entity<ComboboxState<RefEntries>>,
+    /// 引用选择本身不再有独立实体：字段位直接由 `auth_list`（目录）+ `auth_ref`（名称）推出来，
+    /// 选择动作经 `apply_auth_ref_pick` 写回 `auth_ref`。
+    pub auth_ref_kind: Rc<RefCell<Option<String>>>,
     pub network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
-    /// 网络档案引用器（与 `auth_picker` 同构，只换条目来源；落库键仍是 `network_ref` 的名称）。
-    pub network_picker: Entity<ComboboxState<RefEntries>>,
+    /// 网络引用模态的类型 chips 当前筛选（同 `auth_ref_kind`）。
+    pub network_ref_kind: Rc<RefCell<Option<String>>>,
     /// 当前引用档案的「出口路径」视图（JSON 在状态里解析一次，render 只读）。
     pub(crate) network_route: Rc<RefCell<Option<NetRouteView>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,
     pub network_list: Rc<RefCell<Vec<NetworkConfig>>>,
+    /// 「被引用 N 处」计数缓存（档案 id → 引用处数）：与目录同一批在 `refresh_meta` 里取齐，
+    /// render 只按当前引用的 id 查表，不做 I/O。
+    pub auth_ref_counts: Rc<RefCell<std::collections::HashMap<String, usize>>>,
+    pub network_ref_counts: Rc<RefCell<std::collections::HashMap<String, usize>>>,
     /// 「保存凭据」开关（P0-4，2026-10-24）：`false` = 密码不落库（仅会话可用）。
     pub save_credentials: Rc<Cell<bool>>,
     /// 「显示系统对象」开关（P1 导航设置，2026-10-25）：`true` = 导航树不隐藏系统 catalog/schema。
@@ -596,8 +616,6 @@ pub struct ConnectionDialogState<H: 'static> {
     pub draft_list: Rc<RefCell<Option<Entity<ListState<DraftListDelegate<H>>>>>>,
     /// 当前编辑条目索引（暂存列表光标）。
     pub draft_cursor: Rc<Cell<usize>>,
-    /// 是否已从 `connection_drafts` 表恢复过（进程内只恢复一次，避免覆盖会话内编辑）。
-    pub drafts_restored: Rc<Cell<bool>>,
     /// 元数据（引用列表 / 类型 / 驱动目录）是否已拉取：
     /// dialog builder 每次渲染都会执行，不加标记会反复建 runtime + 查库（hover 即卡顿）。
     /// 每次「打开对话框」入口会重置为 false（见 `EditorPanel::request_*`）。

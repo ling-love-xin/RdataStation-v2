@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::data_source_service::ReferenceField;
 
 impl<H: 'static> ConnectionDialogState<H> {
     /// 当前结果行级别（无提示 → `None`；UI 与测试共用）。
@@ -64,8 +65,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                     cx,
                 )
             }),
-            // 引用器先建空表（条目在 `refresh_meta` 拿到认证目录后灌入）。
-            auth_picker: new_auth_ref_picker(&[], window, cx),
+            // 引用字段没有独立实体：条目在 `refresh_meta` 灌进 `auth_list`，字段位按目录现算。
+            // 类型 chips 的筛选（`refresh_meta` 换条目时不重置，用户的选择跨刷新保留）。
+            auth_ref_kind: Rc::new(RefCell::new(None)),
             network_ref: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),
@@ -74,11 +76,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                     cx,
                 )
             }),
-            // 网络档案引用器同样先建空表（条目在 `refresh_meta` 拿到网络目录后灌入）。
-            network_picker: new_network_ref_picker(&[], window, cx),
+            network_ref_kind: Rc::new(RefCell::new(None)),
             network_route: Rc::new(RefCell::new(None)),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
+            auth_ref_counts: Rc::new(RefCell::new(Default::default())),
+            network_ref_counts: Rc::new(RefCell::new(Default::default())),
             save_credentials: Rc::new(Cell::new(true)),
             show_system_objects: Rc::new(Cell::new(false)),
             conn_mode: Rc::new(Cell::new(ConnMode::Host)),
@@ -144,7 +147,6 @@ impl<H: 'static> ConnectionDialogState<H> {
             ssl_key,
             drafts: Rc::new(RefCell::new(vec![ConnectionDraft::empty()])),
             draft_cursor: Rc::new(Cell::new(0)),
-            drafts_restored: Rc::new(Cell::new(false)),
             meta_refreshed: Rc::new(Cell::new(false)),
             project_sel: cx.new(|cx| {
                 SelectState::new(
@@ -206,37 +208,72 @@ impl<H: 'static> ConnectionDialogState<H> {
                     service.driver_sources(),
                 )
             });
+            // 「被引用 N 处」：卡片上要的是**当前已引用**的那条档案被多少连接引用。
+            // 只数已选中的那 0～2 条——新建连接没有引用就完全不查库（`count_references_batch`
+            // 每调一次要逐个打开名册里的项目库，代价与条数无关，不能无条件发）。换引用时由
+            // 确认订阅补一次单条（见 `refresh_ref_count`）。
+            let root_now = self.project_path.read(cx).value().to_string();
+            let root_now = if root_now.trim().is_empty() {
+                None
+            } else {
+                Some(root_now)
+            };
+            let auth_now_id = self
+                .auth_ref
+                .read(cx)
+                .selected_value()
+                .map(|v| v.to_string())
+                .and_then(|name| {
+                    auth.as_ref().ok().and_then(|l| {
+                        l.iter()
+                            .find(|a| a.name.as_deref() == Some(name.as_str()))
+                            .map(|a| a.id.clone())
+                    })
+                });
+            let net_now_id = self
+                .network_ref
+                .read(cx)
+                .selected_value()
+                .map(|v| v.to_string())
+                .and_then(|name| {
+                    network.as_ref().ok().and_then(|l| {
+                        l.iter()
+                            .find(|n| n.name.as_deref() == Some(name.as_str()))
+                            .map(|n| n.id.clone())
+                    })
+                });
+            if auth_now_id.is_some() || net_now_id.is_some() {
+                let auth_ids: Vec<String> = auth_now_id.into_iter().collect();
+                let net_ids: Vec<String> = net_now_id.into_iter().collect();
+                let (ca, cn) = rt.block_on(async {
+                    tokio::join!(
+                        service.count_references_batch(
+                            ReferenceField::AuthConfig,
+                            &auth_ids,
+                            root_now.as_deref()
+                        ),
+                        service.count_references_batch(
+                            ReferenceField::NetworkConfig,
+                            &net_ids,
+                            root_now.as_deref()
+                        ),
+                    )
+                });
+                *self.auth_ref_counts.borrow_mut() =
+                    ca.into_iter().map(|(k, c)| (k, c.total())).collect();
+                *self.network_ref_counts.borrow_mut() =
+                    cn.into_iter().map(|(k, c)| (k, c.total())).collect();
+            }
             if let Ok(list) = auth {
                 let names: Vec<SharedString> = list
                     .iter()
                     .filter_map(|a| a.name.clone())
                     .map(SharedString::from)
                     .collect();
-                // 引用器条目随认证目录一起刷新（`auth_ref` 仍是数据载体，选择值按名称存）。
-                let entries = RefEntries::new(auth_ref_entries(&list));
+                // 目录是引用字段的唯一数据源（字段位按 `auth_ref` 的名称反查条目，无独立选择实体）。
                 *self.auth_list.borrow_mut() = list;
                 self.auth_ref.update(cx, |s, cx| {
                     s.set_items(SearchableVec::new(names), window, cx)
-                });
-                self.auth_picker
-                    .update(cx, |s, cx| s.set_items(entries, window, cx));
-                // 回读 / 上一次选择：按 `auth_ref` 的名称反查 id 灌回引用器。
-                let name = self
-                    .auth_ref
-                    .read(cx)
-                    .selected_value()
-                    .cloned()
-                    .unwrap_or_default()
-                    .to_string();
-                let id = self
-                    .auth_list
-                    .borrow()
-                    .iter()
-                    .find(|a| a.name.as_deref() == Some(name.as_str()))
-                    .map(|a| a.id.clone());
-                self.auth_picker.update(cx, |s, cx| match id {
-                    Some(id) => s.set_selected_values(&[id], window, cx),
-                    None => s.clear_selection(cx),
                 });
             }
             if let Ok(list) = network {
@@ -245,22 +282,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     .filter_map(|n| n.name.clone())
                     .map(SharedString::from)
                     .collect();
-                // 引用器按 id 记选中，先灌条目再按当前名称反查回填（无则保持未选 = 直连）。
-                let current = self.network_ref.read(cx).selected_value().cloned();
-                let selected_id = current.as_ref().and_then(|name| {
-                    list.iter()
-                        .find(|n| n.name.as_deref() == Some(name.as_str()))
-                        .map(|n| n.id.clone())
-                });
-                let entries = RefEntries::new(network_ref_entries(&list));
                 *self.network_list.borrow_mut() = list;
-                self.network_picker.update(cx, |s, cx| {
-                    s.set_items(entries, window, cx);
-                    match selected_id {
-                        Some(id) => s.set_selected_values(&[id], window, cx),
-                        None => s.clear_selection(cx),
-                    }
-                });
                 self.network_ref.update(cx, |s, cx| {
                     s.set_items(SearchableVec::new(names), window, cx)
                 });
@@ -463,6 +485,41 @@ impl<H: 'static> ConnectionDialogState<H> {
         })()
         .unwrap_or_default();
         *self.env_policies.borrow_mut() = rows;
+    }
+
+    /// 换引用后补一次「被引用 N 处」（单条档案，同步 `block_on`；与 `load_for_edit` 同代价）。
+    ///
+    /// 只查这一条：`count_references_batch` 会逐个打开名册里的项目库，代价与条数无关，
+    /// 所以不能每帧 / 每次目录刷新都发。空 id = 清空引用 → 清掉缓存里的上一条。
+    pub(crate) fn refresh_ref_count(&self, field: ReferenceField, id: &str, cx: &App) {
+        let cache = match field {
+            ReferenceField::AuthConfig => &self.auth_ref_counts,
+            ReferenceField::NetworkConfig => &self.network_ref_counts,
+            ReferenceField::Environment => return,
+        };
+        if id.trim().is_empty() {
+            cache.borrow_mut().clear();
+            return;
+        }
+        let Some(rt) = crate::services::rt::runtime() else {
+            return;
+        };
+        let Ok(service) = DataSourceService::global() else {
+            return;
+        };
+        let root = {
+            let v = self.project_path.read(cx).value().to_string();
+            if v.trim().is_empty() {
+                None
+            } else {
+                Some(v)
+            }
+        };
+        let ids = vec![id.to_string()];
+        let counts = rt.block_on(service.count_references_batch(field, &ids, root.as_deref()));
+        let mut c = cache.borrow_mut();
+        c.clear();
+        c.extend(counts.into_iter().map(|(k, v)| (k, v.total())));
     }
 
     /// 按当前选中的环境**异步**加载启用策略（数据源：`environment_policies`）。
@@ -1186,11 +1243,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                     let n = n.clone();
                     self.network_ref.update(cx, |s, cx| {
                         s.set_selected_value(&SharedString::from(n), window, cx)
-                    });
-                    // 引用器按 id 记选中，回读时同步一次（否则触发器仍显示占位）。
-                    let id = nid.clone();
-                    self.network_picker.update(cx, |s, cx| {
-                        s.set_selected_values(&[id], window, cx)
                     });
                     // 回读后重算出口路径（目录已在 refresh_meta 就绪）。
                     self.refresh_network_route(cx);

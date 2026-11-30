@@ -15,6 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, Theme, WindowExt
 use gpui_kit::*;
 
 use super::format::{self, HealthLevel, TASK_SQL_CHARS};
+use super::ui;
 use super::view::{self, EngineHealthView};
 use crate::view::WorkbenchView;
 
@@ -239,7 +240,7 @@ fn limits_block(
     mem_row = mem_row
         .child(
             div()
-                .w(px(88.))
+                .w(rems(ui::MEMORY_INPUT_WIDTH))
                 .child(Input::new(view.mem_input()).small()),
         )
         .child(
@@ -280,7 +281,7 @@ fn limits_block(
     temp_row = temp_row
         .child(
             div()
-                .w(px(72.))
+                .w(rems(ui::TEMP_INPUT_WIDTH))
                 .child(Input::new(view.temp_input()).small()),
         )
         .child(
@@ -323,13 +324,13 @@ fn limit_row(theme: &Theme, label: &str, content: impl IntoElement) -> Div {
         .gap_2()
         .child(
             div()
-                .w(px(64.))
+                .w(rems(ui::LIMIT_LABEL_WIDTH))
                 .flex_none()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w(px(0.)).child(content))
+        .child(div().flex_1().min_w(rems(0.)).child(content))
 }
 
 /// 内存去向（§2.3）：只列非零 tag；超过 4 个合并成「其它」。
@@ -380,13 +381,13 @@ fn tag_row(theme: &Theme, index: usize, label: &str, bytes: u64, used: u64) -> D
         .text_xs()
         .child(
             div()
-                .w(px(112.))
+                .w(rems(ui::TAG_LABEL_WIDTH))
                 .flex_none()
                 .text_color(theme.colors.foreground)
                 .child(format!("{label} {}", format::human_bytes(bytes))),
         )
         .child(
-            div().flex_1().min_w(px(0.)).child(
+            div().flex_1().min_w(rems(0.)).child(
                 Progress::new(format!("engine-health-tag-{index}"))
                     .value(ratio * 100.0)
                     .color(theme.colors.primary)
@@ -442,7 +443,7 @@ fn tasks_block(
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
+                            .min_w(rems(0.))
                             .text_xs()
                             .text_color(theme.colors.foreground)
                             .child(format::sql_head(&session.label, 28)),
@@ -589,7 +590,7 @@ fn storage_block(theme: &Theme, snapshot: &EngineSnapshot) -> Div {
                 .text_xs()
                 .child(
                     div()
-                        .w(px(80.))
+                        .w(rems(ui::STORAGE_LABEL_WIDTH))
                         .flex_none()
                         .text_color(theme.colors.foreground)
                         .child(format::database_label(&database.name)),
@@ -639,7 +640,7 @@ fn storage_block(theme: &Theme, snapshot: &EngineSnapshot) -> Div {
 /// 行内提示（§5）：成功 / 被拦一句话，不弹 toast。
 fn note_line(theme: &Theme, view: &EngineHealthView) -> Div {
     let Some(note) = &view.note else {
-        return div().h(px(0.));
+        return div().h(rems(0.));
     };
     let color = if note.contains("只读") || note.contains("失败") || note.contains("接受") {
         theme.colors.warning
