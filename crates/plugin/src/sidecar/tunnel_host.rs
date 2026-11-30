@@ -109,6 +109,15 @@ impl HostSshTunnel for PluginTunnelHost {
                 detail: "remote_port 不能为 0".to_string(),
             });
         }
+        // 请求固定本地端口：**明确拒绝**，不静默当作「自动分配」。
+        // 共享语义是「同一目标共用一个端口」（`open_ssh_forward_for` 命中即返回 existing），
+        // 指定端口与复用天然冲突；固定端口还带来越权监听风险。
+        if params.local_port.is_some() {
+            return Err(HostApiError::Rejected {
+                detail: "暂不支持指定 local_port：本地端口由宿主按共享语义分配"
+                    .to_string(),
+            });
+        }
         let ssh_config = self.source.resolve(&params.ssh_connection_id).map_err(|detail| {
             HostApiError::Rejected {
                 detail: format!("SSH 连接 {} 不可用：{detail}", params.ssh_connection_id),
@@ -170,7 +179,6 @@ mod tests {
             remote_host: "127.0.0.1".into(),
             remote_port,
             local_port: None,
-            idle_secs: 600,
         }
     }
 
@@ -199,6 +207,24 @@ mod tests {
             .unwrap_err();
         match err {
             HostApiError::Rejected { detail } => assert!(detail.contains("未找到"), "{detail}"),
+            other => panic!("期望 Rejected，得到 {other:?}"),
+        }
+    }
+
+    /// 请求固定本地端口 → `Rejected`（**不**静默改成自动分配）。
+    #[tokio::test]
+    async fn fixed_local_port_is_rejected() {
+        let host = host(Arc::new(FnSshConfigSource(|_: &str| {
+            Err("不该被调用".to_string())
+        })));
+        let mut p = open_params(5432);
+        p.local_port = Some(15432);
+        let err = tokio::task::spawn_blocking(move || host.open_tunnel(&p))
+            .await
+            .expect("blocking 不应 panic")
+            .unwrap_err();
+        match err {
+            HostApiError::Rejected { detail } => assert!(detail.contains("local_port"), "{detail}"),
             other => panic!("期望 Rejected，得到 {other:?}"),
         }
     }

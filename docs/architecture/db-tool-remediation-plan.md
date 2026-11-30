@@ -107,8 +107,9 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 `resolve_network_method_with_project` 运行时解析）。缺的是**运行时**：`TunnelRegistry` 是 `HashMap<conn_id, Vec<TunnelGuard>>`
 （`connection/src/chain.rs:26-28`），`TunnelGuard` 是所有权式（`connector/mod.rs:71-82`，drop 即关），
 `SshTunnelConnector` 每连接新建一条 russh 会话 → **N 个连接 = N 条 SSH 会话**。
-插件侧的申请通道也已设计好（`sidecar/host.rs:335-365` 的 `SshOpenTunnelParams{ssh_connection_id, remote_host, remote_port, local_port, idle_secs}`
-+ 权限 `host.ssh_tunnel`），只是 `DefaultHostProvider::ssh_open_tunnel` 返回 `Unsupported`（`host.rs:458-466`）。
+插件侧的申请通道也已设计好（`sidecar/host.rs` 的 `SshOpenTunnelParams{ssh_connection_id, remote_host, remote_port, local_port}`
++ 权限 `host.ssh_tunnel`），当时 `DefaultHostProvider::ssh_open_tunnel` 返回 `Unsupported`；**现已由 S5b 落地**
+（`PluginTunnelHost` 接 `open_ssh_forward_for`，与数据库连接同一池同一键）。
 
 对齐结论：**共享键必须能从配置 id 反解**（插件手里只有 id）；**凭据指纹必须进键**（不同凭据绝不共享会话）；
 **本地端口一旦分配不再变**（listener 常驻、后端通道热替换，这样会话失效重连时 `Endpoint.dial` 不变）。

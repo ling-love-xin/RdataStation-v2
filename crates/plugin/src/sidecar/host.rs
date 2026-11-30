@@ -349,20 +349,15 @@ pub struct SshOpenTunnelParams {
     #[serde(default = "default_tunnel_host")]
     pub remote_host: String,
     pub remote_port: u16,
-    /// 本地映射端口，`None` 表示自动分配。
+    /// 请求固定本地端口。**当前实现明确拒绝**（`Rejected`），不静默忽略：
+    /// 宿主按「同一目标共用一个端口」的共享语义分配，固定端口会与复用冲突，
+    /// 还带来越权监听风险。字段保留是因为将来若做白名单端口，语义在这里。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_port: Option<u16>,
-    /// 隧道空闲超时（秒）；0 表示常驻直到扩展关闭。
-    #[serde(default = "default_tunnel_idle_secs")]
-    pub idle_secs: u32,
 }
 
 fn default_tunnel_host() -> String {
     "127.0.0.1".into()
-}
-
-fn default_tunnel_idle_secs() -> u32 {
-    600
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -681,7 +676,6 @@ mod tests {
         let p: SshOpenTunnelParams =
             serde_json::from_str(r#"{"ssh_connection_id":"s1","remote_port":3306}"#).unwrap();
         assert_eq!(p.remote_host, "127.0.0.1");
-        assert_eq!(p.idle_secs, 600);
         assert!(p.local_port.is_none());
     }
 
