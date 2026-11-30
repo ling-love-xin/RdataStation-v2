@@ -236,8 +236,10 @@ fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContex
             host.queue().push(ResultRequest::Refresh);
             // 翻页 / 跳行自 M7-3-4b-2b-2 起已由宿主就地落地（见 `editor_result_nav`），
             // 这里换一条仍要交回执行层的带参请求来验「参数不得丢」。
+            // 下发筛选自 M7-3-4b-2b-2b-3 起是「本地先定稿 + 仍交回重查」两段（见
+            // `editor_result_actions` 的对应分支），所以它既落地又交回。
             host.queue().push(ResultRequest::PushdownFilter {
-                value: "id > 1".to_string(),
+                value: "7".to_string(),
             });
             host.queue().push(ResultRequest::SetAutoRefresh {
                 enabled: true,
@@ -252,8 +254,13 @@ fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContex
             "交回的必须正是未接线的那条，不能被错配"
         );
         assert!(
-            matches!(&rest[1], ResultRequest::PushdownFilter { value } if value == "id > 1"),
+            matches!(&rest[1], ResultRequest::PushdownFilter { value } if value == "7"),
             "带参请求交回时参数不得丢"
+        );
+        assert_eq!(
+            host.read(cx).panel().read(cx).filter_text(),
+            "7",
+            "下发筛选词要先落到面板（本地过滤立即生效，不等一次往返）"
         );
         assert_eq!(
             host.read(cx).panel().read(cx).segment_rows(),

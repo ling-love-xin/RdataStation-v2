@@ -243,6 +243,101 @@ fn reference_rows_open_a_new_result_set() {
     assert_eq!(placement, Placement::NewSet);
 }
 
+// ---------------- 下发筛选（关键词 → 每列 CAST … LIKE） ----------------
+
+#[test]
+fn pushdown_expands_each_column_into_a_like_and_opens_a_new_set() {
+    // 断言口径对齐旧宿主：关键词不是一条 WHERE 条件，而是**每列**都转成文本后 LIKE；
+    // 结局面是新结果集（原结果保留，原型 §5.5）
+    let item = entry("select a from t", Some("c1"));
+    let facts = PanelFacts {
+        dialect: Some("mysql".to_string()),
+        ..PanelFacts::default()
+    };
+    let (sql, placement, connection, _, show_sql) = run(plan(
+        &ResultRequest::PushdownFilter {
+            value: "7".to_string(),
+        },
+        Some(&item),
+        &facts,
+    ));
+    assert_eq!(
+        sql,
+        "SELECT * FROM (\nselect a from t\n) AS rds_filtered\nWHERE (CAST(a AS CHAR) LIKE '%7%' ESCAPE '!')",
+        "MySQL 侧 CAST 目标是 CHAR，不是 TEXT；原查询被包成子查询（列名据此保持原样）"
+    );
+    assert_eq!(placement, Placement::NewSet, "下发产生新结果集，不替换当前结果");
+    assert_eq!(connection.as_deref(), Some("c1"));
+    assert!(show_sql, "改写后的语句要让用户看得见");
+}
+
+#[test]
+fn pushdown_cast_type_follows_the_dialect() {
+    use rds_app::editor_result_exec::filter_cast_type;
+    assert_eq!(filter_cast_type("mysql"), Some("CHAR"));
+    assert_eq!(filter_cast_type("oracle"), Some("VARCHAR2(4000)"));
+    assert_eq!(filter_cast_type("mssql"), Some("NVARCHAR(MAX)"));
+    for dialect in ["postgres", "duckdb", "sqlite", "ansi"] {
+        assert_eq!(filter_cast_type(dialect), Some("TEXT"), "{dialect} 用 TEXT");
+    }
+    assert_eq!(filter_cast_type("foxpro"), None, "认不出的方言不许猜一个类型");
+}
+
+#[test]
+fn pushdown_without_dialect_is_refused() {
+    let item = entry("select a from t", Some("c1"));
+    let refusal = match plan(
+        &ResultRequest::PushdownFilter {
+            value: "7".to_string(),
+        },
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
+        Plan::Refused(text) => text,
+        other => panic!("期望拒绝，得到 {other:?}"),
+    };
+    assert!(refusal.contains("方言"), "拒绝文案要说清是方言读不到：{refusal}");
+}
+
+#[test]
+fn pushdown_with_unknown_dialect_is_refused_not_guessed() {
+    let item = entry("select a from t", Some("c1"));
+    let facts = PanelFacts {
+        dialect: Some("foxpro".to_string()),
+        ..PanelFacts::default()
+    };
+    let refusal = match plan(
+        &ResultRequest::PushdownFilter {
+            value: "7".to_string(),
+        },
+        Some(&item),
+        &facts,
+    ) {
+        Plan::Refused(text) => text,
+        other => panic!("期望拒绝，得到 {other:?}"),
+    };
+    assert!(refusal.contains("foxpro"), "拒绝文案要点名是哪个方言：{refusal}");
+}
+
+#[test]
+fn pushdown_with_empty_needle_is_refused() {
+    let item = entry("select a from t", Some("c1"));
+    let facts = PanelFacts {
+        dialect: Some("postgres".to_string()),
+        ..PanelFacts::default()
+    };
+    assert!(matches!(
+        plan(
+            &ResultRequest::PushdownFilter {
+                value: "   ".to_string(),
+            },
+            Some(&item),
+            &facts,
+        ),
+        Plan::Refused(_)
+    ));
+}
+
 // ---------------- 交回上层（不假装能翻） ----------------
 
 #[test]

@@ -768,7 +768,25 @@ impl EditorResultHost {
                 ResultRequest::CommitPending => Some(self.commit_draft(cx)),
                 _ => None,
             },
+            // 方言只有「下发筛选」用（那条要按方言挑 `CAST` 的文本类型）：
+            // 别为一条不相关的请求去读连接记录（`load_entry` 是同步磁盘读）
+            dialect: match request {
+                ResultRequest::PushdownFilter { .. } => self.active_connection_dialect(cx),
+                _ => None,
+            },
         }
+    }
+
+    /// 活动结果所在连接的方言（下发筛选用：`CAST` 的文本类型按方言挑）
+    ///
+    /// 走导航侧的连接记录同步读（与 `editor_ports::connections::identity` 同一口径），
+    /// 取不到就返回 `None`——翻译层据此如实回绝，而不是猜一个类型拼出一条跑不起来的语句。
+    fn active_connection_dialect(&self, cx: &App) -> Option<String> {
+        let document = self.document(cx);
+        let store = self.store.borrow();
+        let connection = store.store().active(&document)?.connection.clone()?;
+        let entry = workbench::services::nav_runtime::load_entry(&connection, None).ok()?;
+        crate::editor_ports::connections::dialect_of(&entry.db_type).map(str::to_string)
     }
 
     /// 写回提交草稿（`CommitPending` 用）：宿主侧把「结果条目 + 变更集 + 行叠加层」拼成一批语句

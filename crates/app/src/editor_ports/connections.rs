@@ -161,7 +161,7 @@ fn endpoint_digest(
 ///
 /// `pg` 判定必须放在 `postgres` 之后仍安全（两者都映射到 `postgres`），但**不能**放宽成
 /// 任意包含匹配：驱动名里带 `pg` 字样的第三方驱动会被误判成 PostgreSQL。
-fn dialect_of(driver: &str) -> Option<&'static str> {
+pub(crate) fn dialect_of(driver: &str) -> Option<&'static str> {
     let normalized = driver.trim().to_ascii_lowercase();
     if normalized.is_empty() {
         return None;

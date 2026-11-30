@@ -11,4 +11,7 @@
 // - `rewrite_with_where_order`：多一个自定义 ORDER BY，给了就替换原排序；
 // - 两者都会去掉原查询的顶层 LIMIT，`dropped_limit` 交回给界面提示（不说用户会以为行变多了）。
 
-pub use rds_sql::{rewrite_with_where, rewrite_with_where_order, Rewrite as SqlRewrite};
+pub use rds_sql::{
+    rewrite_with_filter, rewrite_with_grouping, rewrite_with_where, rewrite_with_where_order,
+    Rewrite as SqlRewrite,
+};

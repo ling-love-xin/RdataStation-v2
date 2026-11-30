@@ -865,15 +865,32 @@ impl EditorResultHost {
                 None
             }
 
+            // ---------- 下发筛选（M7-3-4b-2b-2b-3）：两段都要，本地先定稿再交回重查 ----------
+            // 面板这条请求是「整列网格的即时过滤」与「下发到库里重查」两件事的合体：
+            // - 保留部分（本地）：`set_filter_value_dispatch(requeue=false)` 立刻把关键词套到
+            //   已抓行上，用户看到网格变化不等一次往返；`requeue=false` 是为了不再入队同一条
+            //   请求（否则队列自喂，旧宿主注释记过这个坑）。
+            // - 交回部分（下发）：`Some(request)` 交给执行出口，翻译层拼成
+            //   `每列 CAST(...) LIKE '%词%'` 的语句、`NewSet` 在旁边开一份结果集。
+            // 顺序固定：先本地定稿再交回——反过来的话，回执落新集时本地筛选会被覆盖一次。
+            ResultRequest::PushdownFilter { value } => {
+                let value = value.clone();
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_filter_value_dispatch(&value, cx);
+                });
+                Some(ResultRequest::PushdownFilter { value })
+            }
+
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
             // Refresh / FetchMore / FetchAll / AskFetchAll / CountRows /
-            // RunFilterAsQuery / NavigateHistory(To) / PushdownFilter / ApplyFilterSettings /
+            // RunFilterAsQuery / NavigateHistory(To) / ApplyFilterSettings /
             // CommitPending / Analysis / AnalysisCustom /
             // RequestInsightColumn / OpenReferenceRows /
             // LocateError / RunGroupingQuery
             // （Export / LoadReferences / OpenReferenceTarget / SaveValue /
             //  OpenValueExternally 已在上方就地落在宿主，见 `editor_result_io`；
-            //  GoPage / GoRow 见 `editor_result_nav`；OpenResultPanelSettings 已派发窗口动作）
+            //  GoPage / GoRow 见 `editor_result_nav`；OpenResultPanelSettings 已派发窗口动作；
+            //  PushdownFilter 已在上方「先本地定稿再交回」）
             other => Some(other),
         }
     }

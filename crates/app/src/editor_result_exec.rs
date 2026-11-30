@@ -32,7 +32,9 @@ use std::rc::Rc;
 
 use crate::editor_result_store::{CommitInFlight, EditorResultStore};
 
-use editor_services::sql::rewrite::{rewrite_with_where, rewrite_with_where_order};
+use editor_services::sql::rewrite::{
+    rewrite_with_filter, rewrite_with_where, rewrite_with_where_order,
+};
 
 /// 面板侧的事实（翻译要用、但不在结果条目里的那几项）。
 ///
@@ -52,6 +54,32 @@ pub struct PanelFacts {
     /// - 内层 `Err` = 算了但**因为真实原因算不出来**（没有待提交变更 / 抽不出来源表 /
     ///   没有定位键 / 键列不在结果列里），原因原样带到拒绝文案里，不在这里重新猜一遍。
     pub commit: Option<Result<CommitDraft, String>>,
+    /// 这份结果的连接方言（`mysql` / `postgres` / …；`None` = 宿主没解析出来）
+    ///
+    /// 只有「下发筛选」要看它：那条要按**每列 `CAST(col AS <方言的文本类型>) LIKE '%词%'`**
+    /// 拼条件（`rewrite_with_filter`），而文本类型的名字各方言不同（MySQL `CHAR`、
+    /// Oracle `VARCHAR2`、SQL Server `NVARCHAR(MAX)`、其余 `TEXT`）。方言在宿主侧从
+    /// 连接记录同步读（`nav_runtime::load_entry`），翻译层只拿结果、不碰 I/O。
+    pub dialect: Option<String>,
+}
+
+/// 方言 → `CAST` 的目标类型（`None` = 这个方言拼不出来，如实回绝而不是猜一个）。
+///
+/// 为什么必须分方言写：`CAST(x AS TEXT)` 在 MySQL 上直接语法错（那边要 `CHAR`），
+/// `VARCHAR2` 只有 Oracle 认，`NVARCHAR(MAX)` 只有 SQL Server 认——猜错不是少个过滤，
+/// 是下发一条跑不起来的语句。
+pub fn filter_cast_type(dialect: &str) -> Option<&'static str> {
+    match dialect {
+        // MySQL / MariaDB：`CAST(... AS CHAR)` 是那边把任意值转文本的标准写法
+        "mysql" => Some("CHAR"),
+        // Oracle 没有 `TEXT` 类型，字符类型叫 `VARCHAR2`（`4000` 是它的通用上限）
+        "oracle" => Some("VARCHAR2(4000)"),
+        // SQL Server 的 `TEXT` 已废弃且不可用于 `LIKE`，用 `NVARCHAR(MAX)`
+        "mssql" => Some("NVARCHAR(MAX)"),
+        // PG / DuckDB / SQLite / 通用 ANSI 都认 `TEXT`
+        "postgres" | "duckdb" | "sqlite" | "ansi" => Some("TEXT"),
+        _ => None,
+    }
 }
 
 /// 写回提交的草稿（宿主算好、出口原样发出去的一批语句）
@@ -209,6 +237,47 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 Ok(rewritten) => Plan::Run(SqlRun {
                     sql: rewritten.sql,
                     placement: Placement::Replace,
+                    connection: entry.connection.clone(),
+                    history_pos: None,
+                    show_sql: true,
+                    notice: rewritten.dropped_limit.map(dropped_notice),
+                }),
+                Err(reason) => Plan::Refused(rewrite_refusal(&reason)),
+            }
+        }
+        // ---------- 下发筛选：每列 CAST 后 LIKE，产生**新结果集**（原结果保留）----------
+        //
+        // 与「按条件重查」的区别（旧宿主 `host/results/{filter,sort}.rs` 同一套口径）：
+        // - 按条件重查：用户给的是**一条 WHERE 条件**，原样拼进去，`Replace` 换掉当前结果；
+        // - 下发筛选：用户给的是**关键词**，展开成「每列 `CAST(col AS <文本类型>) LIKE '%词%'`」，
+        //   `NewSet` 在旁边开一份（原型 §5.5：下发产生新结果集，原结果保留）。
+        //
+        // 结果集的 `sql` 记**改写后的语句**：`Pushdown` 原料字段（`ResultEntry::pushdown`）
+        // 在回执里没有通道可带（`ExecRequest` 目前只有 code / placement），所以刷新会重跑这条
+        // 已包一层的语句——功能对、形状会多一层 `rds_filtered`。等执行契约扩了下发载荷再收口。
+        ResultRequest::PushdownFilter { value } => {
+            let needle = value.trim();
+            if needle.is_empty() {
+                return Plan::Refused("先填一个筛选词再下发".to_string());
+            }
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("没有可下发的结果集".to_string());
+            };
+            let Some(dialect) = facts.dialect.as_deref() else {
+                return Plan::Refused(
+                    "读不到这份结果所在连接的方言，拼不出发下条件（连接记录缺失 / 未注册）"
+                        .to_string(),
+                );
+            };
+            let Some(cast) = filter_cast_type(dialect) else {
+                return Plan::Refused(format!(
+                    "这个方言（{dialect}）的文本类型本仓还没接，拼不出下发条件；改用筛选条「运行」"
+                ));
+            };
+            match rewrite_with_filter(&entry.sql, &entry.columns, needle, cast) {
+                Ok(rewritten) => Plan::Run(SqlRun {
+                    sql: rewritten.sql,
+                    placement: Placement::NewSet,
                     connection: entry.connection.clone(),
                     history_pos: None,
                     show_sql: true,
