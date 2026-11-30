@@ -5866,7 +5866,7 @@ fn filter_settings_open_close_and_apply_carry_the_draft(cx: &mut gpui_kit::TestA
     );
 
     // 2) 关闭：标志位回落，浮层从元素树消失
-    cx.update(|_window, app| panel.update(app, |p, cx| p.close_filter_settings(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.close_filter_settings(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         cx.debug_bounds("editor-result-filter-settings-card").is_none(),
@@ -5881,7 +5881,7 @@ fn filter_settings_open_close_and_apply_carry_the_draft(cx: &mut gpui_kit::TestA
         let input = panel.read(app).filter_order_input.clone();
         input.update(app, |state, cx| state.set_value("id DESC", window, cx));
     });
-    cx.update(|_window, app| panel.update(app, |p, cx| p.apply_filter_settings(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_filter_settings(window, cx)));
 
     let drained = cx.update(|_window, app| panel.read(app).queue.drain());
     assert_eq!(drained.len(), 1, "应用只该入队一条请求");

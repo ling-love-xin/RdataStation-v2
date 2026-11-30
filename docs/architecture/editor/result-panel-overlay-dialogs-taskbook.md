@@ -1,6 +1,6 @@
 # 结果集六个弹层迁移 `open_dialog` 任务书
 
-- 状态：**进行中**（第 1、3、4、5 刀已落地，第 2 刀的「让路」随刀 1 同批落地，见 §4 与 §3.1 决策记录；余 3 刀未动）
+- 状态：**进行中**（第 1、3、4、5、6 刀已落地，第 2 刀的「让路」随刀 1 同批落地，见 §4 与 §3.1 决策记录；余 2 刀未动：SQL 预览 / 收口）
 - 归属：`core-packages-2026-12-01-upgrade-assessment.md` §5.9「结果集非表格区」六个弹层（**R2**）、§5.10 表一第一行 / 表二第一行
 - 口径：**功能与交互对齐 DBeaver，视觉走 RdataStation 自研**（`result-panel-visual-spec.md` §0）；第一铁律「能用原生能力就直接用」
 - 关联：`result-panel-visual-spec.md`、`result-panel.md` §9.68（自动刷新三处有意差异）
@@ -87,7 +87,7 @@
 | 3 | 自动刷新配置（有 `InputState` + 勾选，验证「开前建实体」的写法） | 同上 + 焦点落在输入框 | ✅ 见 §4.2（3 条口径）：`cargo check`（result-panel + app）通过；单测 543 全绿（补了焦点断言）；`preview` 示例另有一处**与本刀无关的既有编译错**（见 §4.2 尾注） |
 | 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 | ✅ 见 §4.3：`cargo check`（result-panel）通过；单测 543 全绿（失败不关层 + 成功收层的断言都在）；同时发现**键位入口断链**（见 §4.3 尾注） |
 | 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | ✅ 见 §4.4：`cargo check`（result-panel + app）通过；单测 543 全绿（「打开不写剪贴板」「取消不写剪贴板」「确定按对话框分隔符拼」三条断言都在） |
-| 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | 未动 |
+| 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | ✅ 见 §4.5：`cargo check`（result-panel + app）通过；单测 543 全绿（开关 / 应用两条用例 + 列序几何断言全部保留，`-card` 断言改由窗口层承载仍绿） |
 | 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 | 未动 |
 | 8 | 收口：删六个 hand-rolled 背板与卡片壳、`dialog.rs` 顶部过期的「kit Div 无 on_click」注释（`:38`）、`ui.rs` 里只为卡片宽服务的常量复核 | `cargo check` + 全量 543 基线 | 未动 |
 
@@ -165,6 +165,31 @@
   单测 **543 passed / 0 failed**（与刀 4 同数）。
 
 - 守卫：`cargo test -p rds-ui-guard -j 1` **5 passed**（本刀一度把 `panel/dialog.rs` 的裸 `px` 计数从 5 顶到 7，提常量后回落）——以后改 `dialog.rs` 宽度一律走 `ui.rs` 常量。
+
+### 4.5 第 6 刀落地明细（筛选设置）
+
+- `panel/dialog.rs`：`render_filter_settings(&self, cx: &App)` → `open_filter_settings_dialog(&self, window, cx)`
+  （原 `:845-1019` 整段替换，175 行 → 180 行）。宽度保原值 560px（`RESULT_FILTER_SETTINGS_WIDTH × 16.0`）；
+  `.overlay_closable(false)`（口径同前几刀：本层有排序草稿，误点背板丢内容更贵）。
+- **内距归零一处**：组件内容区是 `paddings = Edges::all(16px)`（`dialog/dialog.rs:697`），原卡片边缘是 12px。
+  为免「16 + 12 = 28px」的双内距，正文三块（页签条 / 两个页 / 页脚）的 `px_3` 全部去掉、垂直 `pt_2`/`pt_3` 保留，
+  视觉改为统一的 16px 内距（原 12px，差 4px，记入 §3.1 视觉缺口）。
+- 结构照搬：标题取 `tr("筛选设置")`；`TabBar::segmented` 两页签（列约束 / 自定义条件，点击仍发
+  `SetFilterSettingsTab`）；页内容走原来的 `render_filter_settings_columns` / `render_filter_settings_custom`
+  （函数体只去掉 `px_3`，逻辑一字未动）；页脚仍自排 `justify_between`（左提示 + 取消 / 应用），
+  不用 `DialogFooter`（纯右对齐放不下左侧提示）。
+- 自绘 ✕ 与 `CloseFilterSettings` 走按钮的那条路径删除：关闭统一走组件 ✕ / `ESC` / 取消钮 / 应用。
+  `on_close` 里回收 `filter_settings_open`（仅当标志仍为真，避免与面板出口重复 notify）。
+- `panel/events.rs`：`open_filter_settings` 在「回填 → 交焦点 → 置标志」之后调 `open_filter_settings_dialog`；
+  `close_filter_settings(window, cx)` 与 `apply_filter_settings(window, cx)` 先收标志再 `has_active_dialog` 守卫下
+  `close_dialog`（应用路径同时入队 `ApplyFilterSettings`，语义不变）；`dismiss_overlay` 分支补 `window`。
+- `panel/render.rs`：删面板内挂载点（原 `:1784-1787`），`render.rs:657` 注释改指新入口。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs` 两处；`panel/tests.rs` 两处（闭包参数 `_window` → `window`）。
+- 测试语义未改：列序几何断言（`pos < vis < pin < criteria`）与「开关 / 应用只入一条请求」全部保留；
+  `-card` 断言现在由窗口层承载（`panel_harness` 的 `Root` 会画 dialog 层，见 §5 实测补充）。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0（本 crate 无新 warning；`rds-driver` 那条既有 warning 照旧）；
+  `cargo check -p rds-app --lib` exit 0；单测 **543 passed / 0 failed**。
+
 
 ## 5. 测试影响（迁移前必须核到的点）
 

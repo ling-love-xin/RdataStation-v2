@@ -842,180 +842,187 @@ impl ResultPanel {
             .into_any_element()
     }
 
-    /// 【筛选设置】自定义条件 / 排序浮层
+    /// 【筛选设置】列约束 / 自定义条件对话框
     ///
-    /// 对齐 DBeaver `FilterSettingsDialog` 的 **Custom** 页签（`createCustomFilters`，
-    /// `FilterSettingsDialog.java:425-451`）：两个自由文本 `whereText` / `orderText`，
-    /// 应用时 `setWhere(this.getText())` / `setOrder(this.getText())`（`:493-500`）；
-    /// 另有警告文案「自定义排序会禁用列排序」（`controls_resultset_filter_warning_custom_order_disabled`）。
+    /// 对齐 DBeaver `FilterSettingsDialog`（筛选条右列第一颗 `filtersCustomButton` 主点击打开，
+    /// `ResultSetFilterPanel.java:330-338`）：两页签——列约束（名称 / 位置 / 可见 / 固定 …，
+    /// `FilterSettingsDialog.java:129-243`）与自定义（`whereText` / `orderText`，`:425-451`，
+    /// 应用时 `setWhere` / `setOrder`，`:493-500`）。
     ///
     /// 本仓口径差异（有意）：
-    /// - WHERE 一栏**只读回显**当前筛选文本，不在浮层里放第二个输入源——筛选框本体就是它的
+    /// - WHERE 一栏**只读回显**当前筛选文本，不在对话框里放第二个输入源——筛选框本体就是它的
     ///   唯一编辑处（「同一个 `InputState` 只渲染一处」，见 gpui-kit-dev 规范）。
-    /// - 浮层是本面板内的 absolute 遮罩（与 SQL 预览弹窗同一范式），不是窗口级 dialog：
-    ///   面板拿不到 `&mut Window` 的 render 路径，且宿主已用同一范式落地。
-    pub(crate) fn render_filter_settings(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
+    /// - 列约束页的「可见 / 冻结」即时生效（改网格 delegate + `ColumnLayoutChanged` 落盘，
+    ///   与列头菜单同一条路）；条件 / 排序只读投影，不摆假控件。
+    ///
+    /// 【弹层迁移刀 6】口径同前几刀：整窗覆盖、`.overlay_closable(false)`（取消 / Esc / ✕ 同一出口）、
+    /// `ESC` 交给层的 `keyboard`、宽度保原值 560px（`RESULT_FILTER_SETTINGS_WIDTH × 16.0`，组件默认 448px）。
+    /// 正文不再叠自己的 `px_3`：组件内容区已有 16px 内距（原卡片 12px，见任务书 §3.1 视觉缺口表），
+    /// 再叠 12px 会变成 28px 的双内距。排序输入框实体在构造期就存在，开层前回填、交焦点；
+    /// 关闭时由 `on_close` 回收开关（`✕` / `ESC` 不经过面板出口）。
+    pub(crate) fn open_filter_settings_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.weak_entity();
+        let on_close_panel = panel.clone();
         let close_queue = self.queue.clone();
-        let close_queue2 = self.queue.clone();
         let apply_queue = self.queue.clone();
-        let order = self.filter_order_input.clone();
-        // WHERE 摘要：当前筛选文本（空则提示去哪填）
-        let where_text: SharedString = match self.filter_text.trim() {
-            "" => "（空）在筛选框里填条件".into(),
-            text => text.to_string().into(),
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.colors.overlay)
-            .debug_selector(|| "editor-result-filter-settings".to_string())
-            // 【第 81 批】`ESC` 收起统一由面板根的 `DismissOverlay` 收口（原 `on_key_down` 已删）
-            .child(
-                div()
-                    .relative()
-                    .flex_col()
-                    .w(px(ui::RESULT_FILTER_SETTINGS_WIDTH * 16.0))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .bg(theme.colors.background)
-                    .overflow_hidden()
-                    .debug_selector(|| "editor-result-filter-settings-card".to_string())
-                    // 标题行：标题 + ✕
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .border_b(ui::HAIRLINE)
-                            .border_color(theme.colors.border)
-                            .child(div().text_sm().child(tr("筛选设置")))
-                            .child(
-                                Button::new("editor-result-filter-settings-close")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::X)
-                                    .debug_selector(|| {
-                                        "editor-result-filter-settings-close".to_string()
-                                    })
-                                    .tooltip(tr("关闭").to_string())
-                                    .on_click(move |_, _window, app| {
-                                        close_queue2.request(ResultRequest::CloseFilterSettings, app);
-                                    }),
-                            ),
-                    )
-                    // 页签条：列约束 / 自定义（DBeaver 对话框的两页，默认列页）
-                    .child(
-                        div()
-                            .px_3()
-                            .pt_2()
-                            .debug_selector(|| "editor-result-filter-settings-tabs".to_string())
-                            .child({
-                                let tabs_queue = self.queue.clone();
-                                let selected = match self.filter_settings_tab {
-                                    FilterSettingsTab::Columns => 0,
-                                    FilterSettingsTab::Custom => 1,
-                                };
-                                TabBar::new("editor-result-filter-settings-tabbar")
-                                    .segmented()
-                                    .selected_index(selected)
-                                    .children([
-                                        {
-                                            let queue = tabs_queue.clone();
-                                            Tab::new().label(tr("列约束")).on_click(
-                                                move |_, _window, app| {
-                                                    queue.request(
-                                                        ResultRequest::SetFilterSettingsTab(
-                                                            FilterSettingsTab::Columns,
-                                                        ),
-                                                        app,
-                                                    );
-                                                },
-                                            )
-                                        },
-                                        {
-                                            let queue = tabs_queue.clone();
-                                            Tab::new().label(tr("自定义条件")).on_click(
-                                                move |_, _window, app| {
-                                                    queue.request(
-                                                        ResultRequest::SetFilterSettingsTab(
-                                                            FilterSettingsTab::Custom,
-                                                        ),
-                                                        app,
-                                                    );
-                                                },
-                                            )
-                                        },
-                                    ])
-                            }),
-                    )
-                    // 页内容：列约束 / 自定义
-                    .child(match self.filter_settings_tab {
-                        FilterSettingsTab::Columns => self.render_filter_settings_columns(cx),
-                        FilterSettingsTab::Custom => self.render_filter_settings_custom(
-                            cx,
-                            where_text,
-                            order.clone(),
-                        ),
-                    })
-                    .child(
+        let tabs_queue = self.queue.clone();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            // builder 是 `Fn`（每帧重跑）：捕获的句柄必须在本帧重新 clone 出去
+            let panel = panel.clone();
+            let on_close_panel = on_close_panel.clone();
+            let close_queue = close_queue.clone();
+            let apply_queue = apply_queue.clone();
+            let tabs_queue = tabs_queue.clone();
+            let theme = cx.theme();
+            let Some(panel) = panel.upgrade() else {
+                // 面板已经没了：不再画内容（层随后会随窗口一起收）
+                return dialog;
+            };
+            let (tab, where_text, order) = {
+                let read = panel.read(cx);
+                // WHERE 摘要：当前筛选文本（空则提示去哪填）
+                let where_text: SharedString = match read.filter_text.trim() {
+                    "" => "（空）在筛选框里填条件".into(),
+                    text => text.to_string().into(),
+                };
+                (
+                    read.filter_settings_tab,
+                    where_text,
+                    read.filter_order_input.clone(),
+                )
+            };
+            let selected = match tab {
+                FilterSettingsTab::Columns => 0,
+                FilterSettingsTab::Custom => 1,
+            };
+            dialog
+                .title(div().text_sm().child(tr("筛选设置")))
+                // 宽度保原值（560px）
+                .w(px(ui::RESULT_FILTER_SETTINGS_WIDTH * 16.0))
+                .overlay_closable(false)
+                // ✕ / `ESC` 走组件 `on_close`（不经过面板出口），这里回收开关
+                .on_close(move |_, _window, cx| {
+                    if let Some(panel) = on_close_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            if panel.filter_settings_open {
+                                panel.filter_settings_open = false;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .child(
+                    div()
+                        .v_flex()
+                        // 选择器沿用迁移前的名字：用例按 id 找这一段
+                        .debug_selector(|| "editor-result-filter-settings-card".to_string())
+                        // 页签条：列约束 / 自定义（DBeaver 对话框的两页，默认列页）
+                        .child(
+                            div()
+                                .debug_selector(|| "editor-result-filter-settings-tabs".to_string())
+                                .child(
+                                    TabBar::new("editor-result-filter-settings-tabbar")
+                                        .segmented()
+                                        .selected_index(selected)
+                                        .children([
+                                            {
+                                                let queue = tabs_queue.clone();
+                                                Tab::new().label(tr("列约束")).on_click(
+                                                    move |_, _window, app| {
+                                                        queue.request(
+                                                            ResultRequest::SetFilterSettingsTab(
+                                                                FilterSettingsTab::Columns,
+                                                            ),
+                                                            app,
+                                                        );
+                                                    },
+                                                )
+                                            },
+                                            {
+                                                let queue = tabs_queue.clone();
+                                                Tab::new().label(tr("自定义条件")).on_click(
+                                                    move |_, _window, app| {
+                                                        queue.request(
+                                                            ResultRequest::SetFilterSettingsTab(
+                                                                FilterSettingsTab::Custom,
+                                                            ),
+                                                            app,
+                                                        );
+                                                    },
+                                                )
+                                            },
+                                        ]),
+                                ),
+                        )
+                        // 页内容：列约束 / 自定义
+                        .child({
+                            let read = panel.read(cx);
+                            match tab {
+                                FilterSettingsTab::Columns => {
+                                    read.render_filter_settings_columns(cx)
+                                }
+                                FilterSettingsTab::Custom => {
+                                    read.render_filter_settings_custom(cx, where_text, order)
+                                }
+                            }
+                        })
                         // 页脚：提示 + 取消 / 应用（列约束页只在自定义页可「应用」）
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(match self.filter_settings_tab {
-                                        FilterSettingsTab::Columns => {
-                                            "列约束改完即时生效（与列头菜单同一通道落盘）"
-                                        }
-                                        FilterSettingsTab::Custom => {
-                                            "应用后按条件重查源库，替换当前结果集"
-                                        }
-                                    }),
-                            )
-                            .child(
-                                Button::new("editor-result-filter-settings-cancel")
-                                    .ghost()
-                                    .small()
-                                    .label(tr("取消"))
-                                    .debug_selector(|| {
-                                        "editor-result-filter-settings-cancel".to_string()
-                                    })
-                                    .on_click(move |_, _window, app| {
-                                        close_queue.request(ResultRequest::CloseFilterSettings, app);
-                                    }),
-                            )
-                            .child(
-                                Button::new("editor-result-filter-settings-apply")
-                                    .primary()
-                                    .small()
-                                    .label(tr("应用"))
-                                    .disabled(self.filter_settings_tab != FilterSettingsTab::Custom)
-                                    .debug_selector(|| {
-                                        "editor-result-filter-settings-apply".to_string()
-                                    })
-                                    .on_click(move |_, _window, app| {
-                                        apply_queue.request(ResultRequest::CommitFilterSettings, app);
-                                    }),
-                            ),
-                    ),
-            )
-            .into_any_element()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .pt_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(match tab {
+                                            FilterSettingsTab::Columns => {
+                                                "列约束改完即时生效（与列头菜单同一通道落盘）"
+                                            }
+                                            FilterSettingsTab::Custom => {
+                                                "应用后按条件重查源库，替换当前结果集"
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("editor-result-filter-settings-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label(tr("取消"))
+                                        .debug_selector(|| {
+                                            "editor-result-filter-settings-cancel".to_string()
+                                        })
+                                        .on_click(move |_, _window, app| {
+                                            close_queue.request(
+                                                ResultRequest::CloseFilterSettings,
+                                                app,
+                                            );
+                                        }),
+                                )
+                                .child(
+                                    Button::new("editor-result-filter-settings-apply")
+                                        .primary()
+                                        .small()
+                                        .label(tr("应用"))
+                                        .disabled(tab != FilterSettingsTab::Custom)
+                                        .debug_selector(|| {
+                                            "editor-result-filter-settings-apply".to_string()
+                                        })
+                                        .on_click(move |_, _window, app| {
+                                            apply_queue.request(
+                                                ResultRequest::CommitFilterSettings,
+                                                app,
+                                            );
+                                        }),
+                                ),
+                        ),
+                )
+        });
     }
 
     /// 【筛选设置 · 列约束】列清单（列名 / 可见 / 冻结 / 条件 / 排序 / 位置）+ 页内工具条。
@@ -1297,7 +1304,6 @@ impl ResultPanel {
         div()
             .v_flex()
             .gap_1()
-            .px_3()
             .pt_3()
             .child(toolbar)
             // 表头：与行同布局（列名 / # / 可见 / 冻结 / 条件 / 排序）。
@@ -1332,7 +1338,6 @@ impl ResultPanel {
         div()
             .v_flex()
             .gap_2()
-            .px_3()
             .pt_3()
             // 条件行（只读）
             .child(

@@ -251,12 +251,12 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::CloseFilterSettings => {
-                self.panel.update(cx, |p, cx| p.close_filter_settings(cx));
+                self.panel.update(cx, |p, cx| p.close_filter_settings(window, cx));
                 None
             }
             ResultRequest::CommitFilterSettings => {
                 // 「应用」只入队无参请求：读输入框值要 `&mut Context`，面板自己读并入队带参那条。
-                self.panel.update(cx, |p, cx| p.apply_filter_settings(cx));
+                self.panel.update(cx, |p, cx| p.apply_filter_settings(window, cx));
                 None
             }
             ResultRequest::SaveFilterSetting => {

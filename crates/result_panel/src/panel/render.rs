@@ -654,7 +654,7 @@ impl ResultPanel {
             // ——`compactMode` 下 clear / history 都不建，这一颗仍然在）。主点击开
             // `FilterSettingsDialog`（列约束表 + 自定义 WHERE/ORDER 两页）。
             //
-            // 本仓落点：打开「筛选设置」浮层（见 `dialog.rs::render_filter_settings`）。
+            // 本仓落点：打开「筛选设置」对话框（见 `dialog.rs::open_filter_settings_dialog`，
             // 与 DBeaver 的差异在册：浮层里 WHERE 一栏只读回显（筛选框本体才是它的输入源），
             // 真正新增的能力是**自定义 ORDER BY**（本仓此前只有按列排序下发）。
             //
@@ -1780,11 +1780,9 @@ impl ResultPanel {
             // 【2026-10-28 微调】SQL 预览弹窗**最后挂**（绘制顺序在全部内容之上，
             // 浮层才能盖住工具栏 / 主体；遮罩 absolute inset_0 铺满面板根）
             .children(self.sql_dialog_open.then(|| self.render_sql_dialog(cx)))
-            // 【筛选设置】浮层同样最后挂（与 SQL 弹窗同层的模态遮罩）
-            .children(
-                self.filter_settings_open
-                    .then(|| self.render_filter_settings(cx)),
-            )
+            // 【筛选设置】已改挂窗口级 `Dialog`（弹层迁移刀 6，
+            // `events.rs::open_filter_settings` → `panel/dialog.rs::open_filter_settings_dialog`），
+            // 面板内不再有挂载点；`filter_settings_open` 只做「层是否开」的投影。
             // 【弹层迁移第 1 刀】取全部确认已改挂窗口级 `Dialog`
             // （`events.rs::open_fetch_all_confirm` → `panel/dialog.rs::open_fetch_all_confirm_dialog`），
             // 不再走面板内 absolute 遮罩，所以这里不再有条件挂载点。

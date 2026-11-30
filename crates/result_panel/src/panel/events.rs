@@ -1709,21 +1709,31 @@ impl ResultPanel {
     //   其中 Custom 页签是 `whereText` + `orderText` 两个自由文本框，应用时
     //   `setWhere` / `setOrder`（`FilterSettingsDialog.java:435/493-500`）。
 
-    /// 打开浮层：把**已生效**的自定义排序回填输入框（WHERE 一栏不在这里编辑——
-    /// 筛选框本体就是它的唯一输入源），并把焦点交给排序框。
+    /// 打开对话框：把**已生效**的自定义排序回填输入框（WHERE 一栏不在这里编辑——
+    /// 筛选框本体就是它的唯一输入源），并把焦点交给排序框，然后开窗口层。
     pub fn open_filter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.filter_order.clone();
         let input = self.filter_order_input.clone();
         input.update(cx, |state, cx| state.set_value(order, window, cx));
         input.update(cx, |state, cx| state.focus(window, cx));
         self.filter_settings_open = true;
+        // 【弹层迁移刀 6】挂窗口级 `Dialog`（排序输入框实体在构造期已就绪）
+        self.open_filter_settings_dialog(window, cx);
         cx.notify();
     }
 
-    /// 关闭浮层：丢弃草稿（不改任何已生效状态；重新打开会按已生效值回填）
-    pub fn close_filter_settings(&mut self, cx: &mut Context<Self>) {
-        self.filter_settings_open = false;
-        cx.notify();
+    /// 关闭对话框：丢弃草稿（不改任何已生效状态；重新打开会按已生效值回填）
+    ///
+    /// 【弹层迁移刀 6】先收标志再 `close_dialog`（`has_active_dialog` 守卫）；
+    /// `✕` / `ESC` 走组件 `on_close`，那条路径也收标志（见 `open_filter_settings_dialog`）。
+    pub fn close_filter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_settings_open {
+            self.filter_settings_open = false;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            cx.notify();
+        }
     }
 
     /// 【第 81 批】`ESC` 收起当前打开的浮层：一次只关**最上面**那个（`render` 的最后挂载
@@ -1745,7 +1755,7 @@ impl ResultPanel {
         } else if self.fetch_all_confirm_open {
             self.close_fetch_all_confirm(window, cx);
         } else if self.filter_settings_open {
-            self.close_filter_settings(cx);
+            self.close_filter_settings(window, cx);
         } else if self.auto_refresh_dialog_open {
             self.close_auto_refresh_config(window, cx);
         } else if self.copy_names_dialog.is_some() {
@@ -1801,7 +1811,7 @@ impl ResultPanel {
 
     /// 应用：读出排序草稿 → 入队 [`ResultRequest::ApplyFilterSettings`]
     /// （WHERE 取筛选框当前文本，重查由宿主完成——面板不持有执行能力）
-    pub fn apply_filter_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn apply_filter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let order = self
             .filter_order_input
             .read(cx)
@@ -1810,6 +1820,10 @@ impl ResultPanel {
             .to_string();
         self.filter_order = order.clone();
         self.filter_settings_open = false;
+        // 【弹层迁移刀 6】应用即关层（标志已先收，`on_close` 不会重复处理）
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         self.queue.request(
             ResultRequest::ApplyFilterSettings {
                 where_text: self.filter_text.trim().to_string(),

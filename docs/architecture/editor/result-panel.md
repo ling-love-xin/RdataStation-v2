@@ -9847,9 +9847,9 @@ editor（`view/tests/results_a.rs`）：
 
 #### 9.63.4 有意差异（沿用既有口径）
 
-- **模态对话框 → 面板内浮层**：上游是 SWT `StatusDialog`；本仓是面板内 absolute 遮罩 + 卡片
-  （自 1.2 批起的既有落法，`dialog.rs::render_filter_settings` 注释里记过理由）。
-  **待改**：六弹层迁移任务书刀 6 会把本层也换成窗口级 `Dialog`（已迁 4/6，本层排刀 6）。
+- **模态对话框 → 窗口级 `Dialog`**：上游是 SWT `StatusDialog`；本仓原先是面板内 absolute 遮罩 + 卡片
+  （自 1.2 批起的既有落法），**2026-12-01 弹层迁移刀 6 已换成窗口级 `Dialog`**
+  （`open_filter_settings_dialog`，容器管遮罩 / 焦点 / `ESC`，卡片视觉仍自研）。
 - **打开时把焦点交给排序输入框**：本仓浮层的 WHERE 一栏由筛选框本体承担，浮层里只有「自定义排序」
   一个输入，所以打开即聚焦它（上游对话框由 SWT 决定初始焦点）。
 
@@ -9904,6 +9904,23 @@ binding 命中了、`propagate` 只会往上找 binding」）**都不是实测�
 - 整包门禁复查：等并行线把未跟踪的 `crates/workbench/src/components/version_dialog.rs` 修好
   （§9.63.6 记的 3 处编译错），再跑一次 `cargo check --workspace --all-targets`；
 - 「复制配置」对话框（§9.62.5）。
+
+#### 9.63.9 弹层迁移（2026-12-01，任务书刀 6）
+
+- `panel/dialog.rs::render_filter_settings(&self, cx: &App)` → `open_filter_settings_dialog(&self, window, cx)`：
+  宽度保原值 560px（`RESULT_FILTER_SETTINGS_WIDTH × 16.0`）、`.overlay_closable(false)`。
+- 结构照搬：标题 + `TabBar::segmented` 两页签（列约束 / 自定义条件）+ 页内容 + 自排页脚
+  （左提示 + 取消 / 应用，没用 `DialogFooter`——纯右对齐放不下左侧提示）。
+  `render_filter_settings_columns` / `render_filter_settings_custom` 逻辑一字未动，只去掉 `px_3`：
+  组件内容区自带 16px 内距，原卡片边缘 12px，再叠 12px 会成 28px 双内距。
+- 自绘 ✕（`editor-result-filter-settings-close`）随迁移删除，关闭改走组件 ✕ / `ESC` / 取消按钮 / 应用；
+  组件路径的 `on_close` 回收 `filter_settings_open`；面板出口 `close_filter_settings` / `apply_filter_settings`
+  补 `window` 并在 `has_active_dialog` 守卫下 `close_dialog`。
+- `panel/render.rs` 删面板内挂载点；`filter_settings_open` 只做「层是否开」的投影。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs` 两处、`panel/tests.rs` 两处。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0、`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**（列序几何断言与开关 / 应用断言全部保留，`-card` 改由窗口层承载）。
+
 
 ### 9.64 第 81 批：`ESC` 收起四个结果集浮层（app 级 keystroke interceptor）
 
@@ -11001,7 +11018,7 @@ preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options
 
 | 差异 | 出处 |
 | --- | --- |
-| 模态对话框 → 窗口级 `Dialog`（已迁 4/6：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5）；未迁两层仍是面板内 absolute 遮罩 + 卡片（SQL 预览、筛选设置 §9.63.4） | §9.58.6、§9.63.4、§9.73.3、§9.73.5 |
+| 模态对话框 → 窗口级 `Dialog`（已迁 5/6：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5、筛选设置 §9.63.9）；未迁一层仍是面板内 absolute 遮罩 + 卡片（SQL 预览） | §9.58.6、§9.63.4、§9.63.9、§9.73.3、§9.73.5 |
 | 筛选设置打开即把焦点交给「自定义排序」输入框 | §9.63.4 |
 | `ESC` 走 app 级 interceptor（不可重绑、设置页不列）；无浮层时零影响 | §9.64.5 |
 | 鼠标 ✕ 三条出口不交回焦点（只收 `cx`、没有 window） | §9.64.8 |
