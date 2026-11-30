@@ -453,3 +453,35 @@ pub struct ConnectCaps {
 - **不做 mmap 文件档**、不做后台异步物化 / 后台预取（C 档落盘是显式动作）；
 - **不在 `render` 路径做 I/O 或大集合解析**（GPUI-kit 纪律）；
 - **不新增第五类驱动通道**（T0–T3 之外不开口子）。
+
+## 12. 服务端游标评估（2026-12-01，按实现实测）
+
+**结论先行**：作为「内核四驱统一能力位」——**不合理**；作为「PG 专属 / 插件通道的可选执行会话」——**合理，但代价必须写进契约**。当前 `server_cursor = false` 不是保守估计，是四驱的真实形态。
+
+### 12.1 四驱续取的真实形态（代码位置）
+
+| 驱动 | `Next{offset}` 怎么实现 | 服务端成本 | 快照 |
+|---|---|---|---|
+| PG | `postgres_native.rs:820-876`：**每次调用新开一个事务** → `prepare` → `bind` portal → 用 `query_portal(≤1000)` **真消耗** skip 行（行数据经 socket 到客户端再 `drop`）→ 取 `want+1` 行 → `drop(portal)` + `rollback`（portal 随之消亡） | `O(skip + page)`，portal 在 `max_rows` 处挂起，**真省当前页扫描**；但被消耗的 skip 行实打实传输 | 每次调用一个新事务 → 每次都是**新快照**（RC 下按语句） |
+| MySQL | `mysql_native.rs:846-892`：`query_iter` 从头重跑，逐行 drain 到 skip | 服务端**全量跑**（无挂起），`QueryResult` 无 `Drop`，连接归还时 `drop_result` 把剩余 socket 读完 | 新语句 → 新快照 |
+| SQLite | `sqlite.rs:666-705`：`prepare` + `query([])`，从头 `step` 过 skip | 进程内重扫，`O(skip + page)` | 进程内，期间有写入则漂移 |
+| DuckDB | `duckdb.rs:556-631`：同 SQLite（`prepare` + `query([])` 逐行 drain） | 列存重扫；**没有用 `LIMIT/OFFSET` 改写**（改写属"不改用户 SQL"红线之外的手段，本刀未开） | 同上 |
+
+因此 `Control::server_cursor`（`fetch.rs:85-90`，注释已写明"有游标才能保证续取看到同一快照"）在全表四驱上都只能是 `false`，守护测试 `no_driver_claims_a_server_cursor_it_has_not_built`（`fetch.rs:491`）就是拦这个。
+
+### 12.2 为什么（判据，不是偏好）
+
+1. **只有 PG 有真游标**：portal 的生命周期 = 事务。要跨两次 `execute_paged` 保留，必须"一条连接 + 长事务 + 不 rollback 直到用户关闭结果集"。MySQL 没有服务端游标 API（`mysql_async` 只有单向流式消费）；SQLite/DuckDB 是进程内引擎，没有"服务端会话"这个东西。**给四驱声明统一的 `server_cursor` 只能是假的**。
+2. **代价从内存转到连接契约**：真游标意味着一个结果集独占一条连接 + 一个长事务（持锁、压 vacuum、影响连接池与事务亲和）。当前模型是"一次执行一事务、`rollback` 即释放"，两者冲突。
+3. **收益边界很窄**：游标换来的是「不重复跳行 + 同一快照」。但深分页的痛点是 `O(skip)` 的**重复扫描**，这个问题 **B6（顺序读 + 客户端窗口/落盘）对四驱一视同仁地解决**，且不占连接、不污染事务。
+4. **插件通道已经留了位**：`fetch-contract.md:303` 的 T3 协议已参数化 `cursor_id` —— JDBC/ODBC 插件可以自己提供真游标（JDBC `fetchSize` + `useCursorFetch`），宿主只需记账（`Applied`），不需要在内核里造。
+
+对照 DBeaver（只对齐功能、不抄实现）：PG 默认也是"每次执行一批 `fetchSize`"，长游标不是默认行为；MySQL 的 `useCursorFetch` 走 JDBC 层逐批 fetch，本质仍是"顺序读 + 分批"。**"服务端游标"在成熟工具里也不是通吃机制**。
+
+### 12.3 建议路线（待拍板）
+
+1. **保持现状**：`server_cursor = false`，`Next{offset}` 无状态跳行，`scanned_hint` 如实报 `skip + 实取`（已落）。不动能力位语义。
+2. **优先 B6**（顺序读 + 本地窗口/落盘）：四驱通吃、不占连接，这是"看全部大结果集"的正解。游标只是它的可选优化。
+3. **若要 PG 游标，升级成执行会话而非能力位**：`open_session(sql) -> SessionId` / `session.fetch(n)` / `session.close()`；会话绑定 `(conn, tx, portal)`，生命周期 = 结果集页签，关闭/超时必须 `rollback`；能力字典新增 `session_cursor` 键，只有 PG 声明（守护测试沿用现在的"未实现不许声明"）。
+4. **补真实缺口（比游标更该先做）**：`Applied` 现在有 `limit/truncated/exhausted/scanned_hint`（`fetch.rs:326-335`），**没有"续取是否同一快照"**。建议增 `consistency: Snapshot{Moving|Stable}`；四驱当前一律 `Moving`，PG 有会话游标后才 `Stable`。否则"数据可能因并发写入而变"只写在代码注释里，用户界面上看不见——这才是当前最该补的失真记账。
+
