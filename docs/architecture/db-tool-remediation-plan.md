@@ -784,3 +784,15 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 
 **未做**：engine 侧真机端到端（PG 600 行经 `fetch()` → `Stable`）；目前是驱动真机套件
 + engine 假会话两头夹。
+
+**刀 N：端到端真机取证**
+
+合并 L/M 进 main（`a6913e47`）后补中间那段，`crates/engine/tests/pg_cursor_end_to_end.rs`：
+
+| 用例 | 结果 |
+|---|---|
+| `pg_fetch_goes_through_the_cursor_session`（真机 PG 600 行） | 600 行 / `pages == 2` / `Stable` / `ServerSide` |
+| `sqlite_fetch_stays_moving_without_a_cursor`（内存库同形状） | `Moving`（对照：分歧由能力决定） |
+| 反向（会话分支强制 `None`） | **红**：`left: Moving, right: Stable` |
+
+反向是核心证据：`Stable` 只可能来自会话路径，不是别处漏进来的。
