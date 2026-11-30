@@ -267,9 +267,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 | 钩子 / API | 不接的后果 | 优先级 |
 |---|---|---|
-| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 |
+| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 ✅ 已接（`22f67e02`） |
 | `visible_columns_changed` | 横向滚动/列数变化时无回调，宽表无法按可见列做按需准备（我们 54 处 `visible_rows` 只覆盖了行方向） | **P0（宽表）** |
-| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 |
+| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 ✅ 已接（`4258d5ec`，上限 600px） |
 | `loading` / `render_loading` | 表内无加载行，分页取数只能靠状态栏提示 | P1 |
 | `Column::fixed_right` / `ColumnFixed::Right` | 只能左固定，不能右固定（DBeaver 场景弱需求） | P2 |
 | `scrollbar_mode` / `scrollbar_visible`（1 处）/ `scroll_bounce` / `fixed_cols_border` | 滚动条形态、回弹、固定列分隔线全部用默认，DBeaver 风格细常显滚动条无法对齐 | P2 |
@@ -285,8 +285,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径与组件 `dump` 可能不同（行号列、固定列顺序） |
 
 **结论**：能力释放度约是「行为主干全通、周边接口没接」。主干（选择/列宽/排序/固定/分页/空态/右键）都在用；
-真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `max_width`、`loading` 行、
-`cell_label`/`row_label` 读屏文本**——这四项都直接对应我们的既有痛点（宽表、10 亿级分页、a11y）。
+真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `loading` 行**——
+`cell_label`/`row_label` 读屏文本（`22f67e02`）与 `Column::max_width`（`4258d5ec`，上限 600px）已落地，
+剩下两项同样直击既有痛点（宽表、10 亿级分页）。
 
 **能不能不升级就补齐？能。**
 
@@ -401,7 +402,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 |---|---|---|
 | 排序图标与点击 | **R1（新增，翻转自 §5.8 B）** | 删 `grid/header.rs` 自绘 `sort_control`，`column()` 设 `sort(ColumnSort::Default)`；组件 `render_sort_icon` 自带 `perform_sort` listener（`state.rs:2087-2123`），循环 降→升→清（`:1606-1610`），点其他列自动复位（`:1612-1620`）；我们的 `perform_sort` 已实现（`grid/table_impl.rs`）。连带退役 `grid/sort_icon.rs` 与相关断言 |
 | `visible_columns_changed` | R1 | 实现 trait 方法，可见列 `Range` 变化时按列刷新（宽表） |
-| `Column::max_width` | R1 | `column()` 给文本列加 `max_width`（`state.rs:1580` 在 `fit_col` 里 clamp） |
+| `Column::max_width` | R1 | ✅ **已落地**（`4258d5ec`）：`ui::RESULT_COLUMN_MAX_WIDTH = px(600.)`，数据列与转置的字段/值两列都挂；超宽的历史落盘值在 builder 阶段被拉回（`column.rs:239-243`），拖拽与 `fit_col` 另由 `state.rs:1578` 的 `.min(max_width)` 兜住 |
 | `loading` / `render_loading` | R1 | `loading()` 返回分页取数中，行内骨架用默认实现 |
 | `cell_label` / `row_label` | R1 | ✅ **已在做**（`22f67e02` 接上无障碍的 cell_label/row_label） |
 | `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | R1 | `DataTable::new(..)` 上链三处；理由与 DBeaver 无关 = 可发现性 |
@@ -445,7 +446,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **`scroll`**：`scroll_bounce` **R1**（一行）。
 
-**汇总：R1 共 13 项，可一次性打包**（table 6 + theme 2 + dock 1 + tab 1 + dialog 2 + tooltip 1 + accordion 1 + scroll 1 − 已完成的 cell_label/row_label），
+**汇总：R1 共 13 项，可一次性打包**（table 6 + theme 2 + dock 1 + tab 1 + dialog 2 + tooltip 1 + accordion 1 + scroll 1 − 已完成 3 项：`cell_label`/`row_label`、`Column::max_width`），
 全部是调用点级改动，无结构性风险；R2 三项（list 迁移 / popover 受控 / dock 快照）需要独立任务书；R3 已写明理由，不再讨论。
 
 **"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
