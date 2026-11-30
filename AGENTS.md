@@ -17,6 +17,16 @@
 3. 写/改 GPUI 视图代码前，**必须**先读 `.agents/skills/gpui-kit-dev/SKILL.md`（GPUI-kit 视图开发规范：依赖只向下、主题取色、组件选型禁手搓、动效、API 查证路径；0.7.1 实测细节见 skill 内标注，0.8.0 升级差异见 `docs/architecture/ui/gpui-kit-0.8.0-upgrade-report.md`）。该 skill 的查证路径即本地索引/本地源码，与第 1 条一致。
 4. 遇到 API 不确定时：先在索引里确认存在与签名（`get_code_snippet` 读源码），**再**决定写法；不得凭记忆或在线资料猜测。
 
+## 第一铁律：能用原生能力就直接用原生能力
+
+新增/重写任何 UI 前，先做三步自查（约 2 分钟），禁止直接手搓：
+
+1. `Get-ChildItem vendor/gpui-component/src` — 组件模块是否已存在（含通过 `WindowExt` / `Root` 扩展 trait 提供的 `open_dialog` / `open_sheet` / `push_notification`）；
+2. `rg "pub fn " vendor/gpui-component/src/<模块>` — 看公开面，尤其 `Delegate` / `Provider` / `Renderer` / `State` 这类扩展点；
+3. `rg -n "<能力关键词>" crates/` — 是否已有自建；有则先读它，不许开第二条实现。
+
+确需自建时，必须在 `docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md` §5.9 台账登记档位（R1 立即释放 / R2 排期 / R3 主动不释放）与书面理由；未登记的"手搓"视为违规。
+
 ## 过程产物约定
 
 过程产物（验证日志、一次性脚本、命令输出）落盘位置遵循 `.agents/AGENTS.md`：一律 `.rds/tmp/` 或 `tools/_archive/`，不入库、不留当前工作目录。

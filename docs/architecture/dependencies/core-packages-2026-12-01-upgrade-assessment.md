@@ -454,6 +454,48 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 3. R1 每项验收 = 一条断言或快照；R2 验收 = 任务书里的验收条件；
 4. 本文档只在一处维护（当前多分支有副本，合并到 `main` 时以最新一份为准）。
 
+### 5.10 第一铁律落地：未触达组件全清单（防再造）
+
+> **铁律（2026-12-01 定，已写入 `AGENTS.md`）**：能用原生能力就直接用原生能力。自建 UI 前必须查
+> `vendor/gpui-component` 公开面；确需自建要在 §5.9 台账登记档位与理由，未登记的"手搓"视为违规。
+
+写完 §5.7–§5.9 后又补了一轮**反向扫描**：把 vendor 里的组件模块与我们 `crates/` 的引用面对撞，
+找出"组件存在但我们从没碰过"的模块——这类才是"再造"的真正温床。
+
+**A. 真·从未触达，而我们有自建（两处，均是重度自建）**
+
+| 组件 | 原生体量 | 我们的自建 | 判定 |
+|---|---|---|---|
+| `command`（命令面板） | 123 KB（`state.rs` 103 KB）；`Command`/`CommandState`/`CommandItem`/`CommandGroup`，自带 `filterable`、`highlight_matches`、`keywords`、`empty`、`footer`、`is_loading` | `crates/workbench/src/quick_open/` 22 个文件 **160 KB**（`palette.rs` 16 KB、`host.rs` 12 KB、`groups.rs` 13+9 KB、`scoring.rs`、`sources.rs`…） | **R3 暂不换**：自建带产品态（对象源 / SQL 源 / 文件 / goto / 自有评分），换壳要重接全部源。复核条件：新增第 3 个 palette 入口时先试组件壳 |
+| `highlighter`（tree-sitter 高亮） | 5051 行；`input_adapter` 直接吃 `BaseInputEdit`，含 `extract_fold_ranges`（折叠区间）与 grammar 管理 | `crates/editor/ui/src/body/highlight.rs` 的 `LexHighlighter` **545 行**（词法级，方言走 sqlglot） | **R3 暂不换**：我们只需 SQL 方言着色，tree-sitter 无对应方言语法。复核条件：需要多语言高亮或多语言折叠时，组件这条路更省 |
+
+**B. 真·从未触达、也没有自建（能力空档，不是再造）**
+
+`kbd`（快捷键徽标 342 行）、`pagination`（页码导航 289 行）、`stepper`（步骤条 568 行）、
+`breadcrumb`（185 行，我们只有 `breadcrumb: Option<String>` 字段，没有 UI 组件）、`slider`（438）、
+`color_picker`（853）、`native_menu`（Windows 原生菜单 1386）、`inspector`（689，开发调试用）、
+`shimmer`（658，`Skeleton` 内部已用）、`marker`（536，是否被 list/table 内部引用待核实）、
+`time`（1543，`date_picker` 可能内部依赖，待核实）。
+
+对数据库 IDE 有实际意义的只有三项：**`kbd`（快捷键提示）**、**`breadcrumb`（路径面包屑）**、**`pagination`（按页取数）**，
+体量都在 400 行以内，接入成本低。
+
+**C. 自动化扫成"未导入"但其实在用的（假阴性，必须纠正）**
+
+| 模块 | 实际入口 | 证据 |
+|---|---|---|
+| `sheet` | `WindowExt::open_sheet` | 18 处（`workbench/src/components/*`） |
+| `dialog` | `WindowExt::open_dialog` / `close_dialog` | 多处 |
+| `notification` | `Root::push_notification` | 9 处引用 |
+| `title_bar` / `theme` / `icon` / `root` / `sizing` | 类型经 `component::` 重导出 | `TitleBar` / `Theme` / `Icon` / `Root` / `Size` |
+
+> **审计口径修正**：`.rds/tmp/comp_modules.py` 只匹配 `component::<模块>` 路径，会漏掉**扩展 trait**
+> （`WindowExt` / `Root`）和**重导出类型**——本次 43 个"未导入"里有 8 个属于此类。下次审计要加
+> `WindowExt::` / `Root::` 调用名匹配，否则会把"在用"误报成"未用"。
+
+**净结论**：仓库里真正的"再造"只有两处（命令面板 160 KB、高亮器 545 行），且都是重度自建、有产品态理由；
+其余未触达模块中，值得接的只有 `kbd`/`breadcrumb`/`pagination` 三项空档。
+
 ## 6. 我们实际建在哪一层（证据）
 
 `crates/editor/ui` 的依赖语句（逐条取自源码）：
