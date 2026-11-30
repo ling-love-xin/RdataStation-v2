@@ -1355,7 +1355,8 @@ impl Entry {
         if !self.views.borrow().contains_key(id) {
             return Ran::NoDocument;
         }
-        let Some(target) = target_for(kind, &command.text, &command.offsets) else {
+        let Some(target) = target_for(kind, &command.text, &command.offsets, command.selection)
+        else {
             return Ran::Refused;
         };
         let outcome = self

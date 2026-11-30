@@ -134,7 +134,8 @@ fn menu_covers_every_menu_command_exactly_once() {
     ui.dirty = true;
     let model = menu::build(&spec, &ui, false, false);
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
-    assert_eq!(ids.len(), 18, "菜单必须覆盖全部 18 条命令");
+    // 22 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    assert_eq!(ids.len(), 22, "菜单必须覆盖全部 22 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

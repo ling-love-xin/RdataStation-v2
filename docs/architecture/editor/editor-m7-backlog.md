@@ -2,7 +2,7 @@
 
 - 记录时间：2026-12-01
 - 分支 / HEAD：`feat/editor-refactor` @ `7cd029bd`（记录时）
-- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日两刀已接 `CountRows`（`0bfe5491`）与 `RunGroupingQuery`（见 §2.1），复核结论随之更新
+- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日 `CountRows`（`0bfe5491`）、`RunGroupingQuery`（§2.1）、工具栏 `F-4a` 四条命令（§4.1）相继落 `main`，复核结论随之更新
 - 目标：把 M7 已完成的全部改动合入 `main`，把**未完成部分**原样记录在此，供合并后从整个项目视角复核。
 
 ## 0 结论
@@ -61,12 +61,38 @@
 - **F-1 结果集即时换样式**：**已落地**（`016c163c`，2026-12-01）。新增 `ResultStylePort` 接缝 + `EditorResultHost::reapply_result_style` + 工作台 `on_settings_changed` 调用，行为测试 `crates/app/tests/editor_result_style.rs`（改设置不重开文档，已上屏面板读到新值）。
   - 复核提醒：`git grep -E "apply_result_style|result_style" -- crates` 的 12 个命中是 `workbench_shell::result_style::*` **类型模块**（`ColumnHeaderExtra` / `TypeStylePrefs` / `NumberFormatPref` 等偏好枚举），不是入口函数；按命中数判断「是否落地」会误判，必须看有没有「重读并重绘已上屏面板」的调用点。
 
-## 4 工具栏 F-4：被前置阻塞，不能单独做
+## 4 工具栏 F-4：前置已落 4 条（F-4a），剩 5 条缺能力
 
-- 新面板工具栏渲染的是 `editor_model::command::placed(Place::Toolbar)` 的 **10 条文档命令**（`crates/editor/ui/src/panel/view.rs:632` → `chrome/toolbar.rs::build`）。
+- 新面板工具栏渲染的是 `editor_model::command::placed(Place::Toolbar)` 的命令（`crates/editor/ui/src/panel/view.rs:632` → `chrome/toolbar.rs::build`），**仍不读 `ToolbarLayout`**——布局的可见性 / 顺序 / 折叠还没被消费。
 - `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），两套 id 空间交集只有 `execute` / `format`。
-- 12 项里 **9 项此刻没有任何实现方**：`ExecNewSet` / `ExecCurrent` / `ExecSelection` / `ExecBatch` / `Explain` / `Translate` / `Template` / `TxAutoCommit` / `History` —— 命令表没有、dispatch 没有 tag、渲染没有按钮。
-- 结论：F-4 = 先补 9 条命令 + 动作契约，再让渲染消费 `ToolbarLayout`。单独做渲染消费会产出一排空壳按钮。
+- 12 项里 **9 项原本没有任何实现方**：`ExecNewSet` / `ExecCurrent` / `ExecSelection` / `ExecBatch` / `Explain` / `Translate` / `Template` / `TxAutoCommit` / `History` —— 命令表没有、dispatch 没有 tag、渲染没有按钮。
+- **F-4a（2026-12-01 第五刀）已补 4 条**：`ExecCurrent` / `ExecSelection` / `ExecNewSet` / `History`，命令、动作、dispatch、执行入口与工作台口全部接通（细节见 §4.1）。
+- **剩 5 条没有补，因为它们缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
+
+| 目录项 | 缺什么（实证位置） |
+|---|---|
+| `ExecBatch` | 「多条语句分开提交、各自一个结果集」的通道。`crates/editor/services/src/sql/scope.rs` 只有 `target_at` / `statement_at` / `all`，没有批拆分出口；`EditorAdapter::run_with` 一次只吃一段文本 |
+| `Explain` | 方言前缀规则。方言**可得**（`crates/app/src/editor_ports/connections.rs:164` `dialect_of` → `mysql`/`postgres`/`sqlite`/`duckdb`/`mssql`/`oracle`/`ansi`），但仓内没有「按方言拼 EXPLAIN 并下发」的函数；`explain` 只命中 `crates/driver/src/utils.rs` 的只读判定与 `crates/store/src/persistence/metadata_cache.rs` 的 `EXPLAIN QUERY PLAN` 测试 |
+| `Translate` | SQL 方言转换函数。`crates/sql/src` 只有 `translate_time_format`（时间格式串），没有 `parse(from) → generate(to)` 的 SQL 级出口；源/目标方言的选择 UI 也不存在 |
+| `Template` | 编辑器侧片段/模板库。全仓「模板」命中都是连接模板（`connection_dialog` 的「复制为模板」）与 `crates/database/src/sql_gen.rs` 的 DML 模板 |
+| `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中 |
+
+- 结论：F-4 剩余 = **主体**（渲染消费 `ToolbarLayout`，届时把 §4.1 那 4 条的 `places` 一并扩到 `Toolbar`）+ 上述 5 项各自的能力前置。两件事都不宜与本刀混做。
+
+### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
+
+1. **取段**（`crates/editor/services/src/sql/scope.rs`）：新增 `statement_only(text, cursor) -> Option<RunTarget>`（来源标签 `Statement`，**忽略选区**）与 `selection_only(text, selection) -> Option<RunTarget>`（只吃选区，空选区返回 `None` 而**不回退**到光标语句）。测试 `crates/editor/services/tests/sql_scope.rs` 加 2 条。
+2. **执行入口**（`crates/app/src/editor_run.rs`）：`RunCommand` 由三档扩到六档（`Execute` / `ExecuteCurrent` / `ExecuteSelection` / `ExecuteNewSet` / `ExecuteAll` / `Script`），`parse` 认三个新标签，`placement()` 一律 `NewSet`。`ExecuteNewSet` 与主执行取段相同、落位也相同——**本仓执行类已固定新结果集**（`editor_run.rs` 原注释：旧实现 2026-10-27 口径），两项同义是既成事实，等主执行改回「覆盖当前结果」才分家。
+3. **命令表 / 动作 / dispatch**：`crates/editor/model/src/command.rs` 加 4 条 `CommandSpec`（`editor.execute-current` / `editor.execute-selection` / `editor.execute-new-set` / `editor.history`）与新谓词 `runnable_with_selection`；`crates/editor/ui/src/commands.rs` 加 4 个 `doc_action!`（`ALL` 17 → 21）；`crates/editor/ui/src/body/edit_commands.rs::route` 加 4 个标签到 `Route::Host`；`crates/editor/ui/src/panel/dispatch.rs::HANDLED` 18 → 22；`crates/editor/ui/src/chrome/toolbar.rs::group_of` 补 4 条映射（`Run` 组三条 + `History` 归 `File`）。
+4. **落位暂不进工具栏**：4 条命令的 `places` 取 `PALETTE_AND_MENU`。原因写在表上方注释里——工具栏渲染**还没读 `ToolbarLayout`**，此刻把「执行当前语句 / 执行选区」放进 `Place::Toolbar` 会让目录声明「默认隐藏」的两项变成常驻按钮（UI 回归）。F-4 主体接通布局消费时改这一处即可。
+5. **历史面板**（`crates/workbench/src/view/workspace.rs`）：`view.history` 走**已有的** `doc_commands` 命令标签口，落点是 `WorkbenchView::open_right_panel(RightPanel::History, window, cx)`——tab 挂载/激活只在本视图的 DockArea 上做得到，`Shared::open_right_panel` 只改状态。右侧历史 tab（`HistoryPanelTab`）与实体装配在 `crates/app/src/history_panel_install.rs` + `crates/workbench/src/panels/right_tabs.rs:251` 早已存在，缺的正是这个入口。
+6. **顺手修掉「选区恒为空」的前置缺陷**（做第 2 条时暴露）：`HostCommand.offsets` 来自 `gpui-base` 的 `cursor_offsets()`，语义是**每个 selection 的游标**（`vendor/gpui-base/src/input/base/state.rs:3732`），单光标时只有一项、**不含锚点**；而 `HostCommand` 的注释与 `editor_run::selection_of` 都按 `[cursor, anchor, ..]` 解析 → app 侧算出的选区恒为 `cursor..cursor`，主执行的「选区优先」实际从未生效（实测 `run.execute` 提交的是光标那条语句，不是选中文本）。改法：`HostCommand` 增 `selection: Option<(usize, usize)>`（`crates/editor/ui/src/panel/view.rs`），由 `EditorBody::selection_offsets(cx)`（`crates/editor/ui/src/body/mod.rs`，读内核 `selected_range`，空选区返回 `None`）在两个构造点（`handle` 的 `Route::Host` 与 `fire`）填好；`target_for(..., selection)` 只认这一项，`offsets` 退为「光标落点」，旧注释同步改写。
+
+**验证**（`D:\RdataStation\RDS\wt-tb`，共享 `CARGO_TARGET_DIR`，`-j 1`）：
+
+- `cargo check --offline -p rds-editor-model -p rds-editor-services -p rds-editor-ui` exit 0（仅既有 `unused variable: schema` 警告）；`cargo check --offline -p rds-app -p rds-workbench --tests` exit 0。
+- 全绿：`sql_scope` 14（新增 2）、`command_table` 9、`chrome` 16、`edit_commands` 9、`panel_view` 25、`panel` 20、`editor_gateway` **58**（新增 4，56 → 58）。
+- 期间两条红（`the_explicit_selection_command_takes_only_the_selection` / `execute_current_ignores_the_selection_and_runs_the_caret_statement`）由第 6 条修掉；测试夹具同时改成「先 `reveal` 落光标、再 `select_range`」——顺序反了会被内核的 `set_cursor_position` 清掉选区。
 
 ## 5 契约缺口（跨项的共性问题）
 
@@ -85,7 +111,7 @@
 | 待核项 | 复核方式 |
 |---|---|
 | 结果区其余 8 条是否已有人在别处接上 | `git grep -n "PushdownFilter\|RunGroupingQuery\|RequestInsightColumn\|LocateError\|CountRows" -- crates/result_panel crates/app crates/editor` |
-| 工具栏 12 项是否已有命令 | `git grep -n "ExecNewSet\|ExecAll\|TxAutoCommit" -- crates/editor/model/src/command.rs crates/editor/ui/src` |
+| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；其余 5 项（`ExecBatch`/`Explain`/`Translate`/`Template`/`TxAutoCommit`）按 §4 表的「缺什么」逐条回查 |
 | F-1 结果样式是否已落地 | `git grep -n -E "apply_result_style\|result_style" -- crates` |
 | 列类型化编辑器进度 | `git grep -n "editable" -- crates/result_panel/src` |
 | 分段取数载荷是否已进契约 | `git grep -n "segment\|offset\|limit" -- crates/editor/model/src/contract/exec.rs` |
@@ -113,7 +139,7 @@
 | 待核项 | 实测 | 结论 |
 |---|---|---|
 | 结果区 8 条是否已有人在别处接上 | 命中只有「请求枚举定义 + 面板发送点 + app catch-all 注释」三类（`crates/result_panel/src/ports.rs:217/242/290/294/301/309/337/569`、`crates/app/src/editor_result_actions.rs:885-889`、`crates/result_panel/src/panel/{render,tabs,events,dialog}.rs`） | **仍未接线**；其中 `CloseFetchAllConfirm` 已在宿主落地（`editor_result_actions.rs:437`），`FetchAll` 本体仍交回 |
-| 工具栏 9 条命令是否已有 | `crates/editor/model/src/command.rs` 与 `crates/editor/ui/src` **零命中** | 仍未补，F-4 仍被前置阻塞 |
+| 工具栏 9 条命令是否已有 | 记录时 `crates/editor/model/src/command.rs` 与 `crates/editor/ui/src` **零命中** | 复核实测为「未补」；本次已由 F-4a（2026-12-01 第五刀，见 §4.1）补上 4 条，剩 5 条按 §4 表各自缺能力 |
 | F-1 是否已落地 | 12 个命中全是 `workbench_shell::result_style::*` 类型 | 记录时未落地；本次已由 `016c163c` 接上（见 §3） |
 | 列类型化编辑器进度 | `crates/result_panel/src` 已有完整 `editable` 机制（`grid/edit.rs::can_edit_cell`、`delegate.editable`、菜单的 `add`/`copy`/`delete` 判据） | 机制在，**仅 SQL 结果集**的产品口径仍未落到"非结果集一律 false"的开关点 |
 | 分段取数载荷是否已进契约 | `crates/editor/model/src/contract/exec.rs` 里 `segment` / `offset` / `limit` **零命中** | 仍未进契约；但驱动层已在另一条线推进（见 §10） |
@@ -131,6 +157,6 @@
 
 - `FetchMore` / `FetchAll` / `AskFetchAll`（缺分段载荷）**不在本线接**：撞同一批文件，等该线合入 main 后从整仓视角接。
 - `LocateError`（缺执行错误点位）**不在本线接**：点位要引擎侧提取并随回执带回，落点正是 `sql_service.rs` / `fetch_exec.rs`。
-- 其余项（`AnalysisCustom` / F-4 工具栏 / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）与 `RunGroupingQuery`（本刀）已按此路径落 main。
+- 其余项（`AnalysisCustom` / F-4 主体 / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（本刀，§4.1）已按此路径落 main。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支，均不在该线手上。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。

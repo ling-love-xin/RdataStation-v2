@@ -3,7 +3,7 @@
 // 只声明类型与 `TAG` 常量，不含任何行为：动作按下后一律交给 `EditView::handle(tag)`，
 // 分派表仍然只有 `body::edit_commands::route` 一份（这里不复制路由，也不判可点性）。
 //
-// 边界：只收 `editor` 面板的文档命令（17 条，= `panel::dispatch::HANDLED` 去掉结果集专属的
+// 边界：只收 `editor` 面板的文档命令（21 条，= `panel::dispatch::HANDLED` 去掉结果集专属的
 // `result.export`）。结果网格 / 结果面板的动作随结果集切片搬——这里提前声明就会出现
 // "动作在、没人接"的空壳。键位的实际注册仍在 `crates/app`（唯一注册点）。
 //
@@ -44,6 +44,14 @@ doc_action!(FormatDocument => "edit.format");
 doc_action!(ExecuteSql => "run.execute");
 // 执行全部
 doc_action!(ExecuteAll => "run.execute-all");
+// 执行当前语句（忽略选区）
+doc_action!(ExecuteCurrent => "run.execute-current");
+// 执行选区（空选区拒绝）
+doc_action!(ExecuteSelection => "run.execute-selection");
+// 在新结果标签中执行
+doc_action!(ExecuteNewSet => "run.execute-new-set");
+// 打开历史面板
+doc_action!(ShowHistory => "view.history");
 // 执行脚本
 doc_action!(RunScript => "run.script");
 // 手动触发补全（内核动作）
@@ -76,6 +84,10 @@ pub const ALL: &[&str] = &[
     FormatDocument::TAG,
     ExecuteSql::TAG,
     ExecuteAll::TAG,
+    ExecuteCurrent::TAG,
+    ExecuteSelection::TAG,
+    ExecuteNewSet::TAG,
+    ShowHistory::TAG,
     RunScript::TAG,
     TriggerCompletion::TAG,
     SignatureHelp::TAG,

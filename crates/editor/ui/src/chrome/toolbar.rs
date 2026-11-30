@@ -130,13 +130,20 @@ pub fn build(spec: &SpecView, ui: &UiState, bookmarked: bool, lsp_on: bool) -> T
     ToolbarModel { entries }
 }
 
-/// 命令 id → 组（唯一映射表；**全部 18 条命令都必须在这里登记**，
+/// 命令 id → 组（唯一映射表；**命令表里每一条都必须在这里登记**，
 /// 工具栏只取其中 `Place::Toolbar` 的那几条，菜单取全部）
 pub fn group_of(id: CommandId) -> Option<Group> {
     let group = match id.as_str() {
-        "editor.save" | "editor.save-as" | "editor.open" | "editor.close" => Group::File,
+        "editor.save" | "editor.save-as" | "editor.open" | "editor.close" | "editor.history" => {
+            Group::File
+        }
         "editor.toggle-comment" | "editor.format" | "editor.complete" => Group::Edit,
-        "editor.execute" | "editor.run-script" | "editor.execute-all" => Group::Run,
+        "editor.execute"
+        | "editor.execute-current"
+        | "editor.execute-selection"
+        | "editor.execute-new-set"
+        | "editor.run-script"
+        | "editor.execute-all" => Group::Run,
         "editor.toggle-bookmark"
         | "editor.next-bookmark"
         | "editor.prev-bookmark"

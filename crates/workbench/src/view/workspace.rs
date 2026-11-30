@@ -693,6 +693,9 @@ impl WorkbenchView {
         // 交成命令标签，由**本视图**落地——系统文件对话框、活动文档指针、未保存三态确认
         // 都只在这边。动作类型留在上游（工作台不 import 编辑器 crate，门禁 ② 之三），
         // 两边只用命令标签对齐。
+        //
+        // `view.history`（M7-F-4a）同走这个口：编辑器工具栏/命令面板的「历史」要打开的是
+        // **右 dock 的历史 tab**，而 tab 挂载与激活只在本视图的 DockArea 上做得到。
         {
             let weak = cx.entity().downgrade();
             shared.install_doc_commands(Rc::new(move |tag, window, cx| {
@@ -704,6 +707,9 @@ impl WorkbenchView {
                     "doc.save" => view.save_active_editor(window, cx),
                     "doc.save-as" => view.save_active_editor_as(window, cx),
                     "panel.close" => view.close_active_editor(window, cx),
+                    "view.history" => {
+                        view.open_right_panel(crate::view::RightPanel::History, window, cx)
+                    }
                     _ => tracing::debug!(tag, "文档命令未接线"),
                 });
             }));

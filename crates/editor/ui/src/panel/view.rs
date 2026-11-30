@@ -45,8 +45,17 @@ pub struct HostCommand {
     pub tag: &'static str,
     /// 面板当前文本
     pub text: String,
-    /// 内核光标偏移表（`[cursor, anchor, ..]`，至少一项；出口据此判选区与所在语句）
+    /// 内核光标偏移表（**每个 selection 一个游标**，活动在前，至少一项）
+    ///
+    /// 注意：这是游标位置，**不含锚点**——多光标时能区分出"几个游标"，但判不出
+    /// "选中了哪一段"。选区要看 [`HostCommand::selection`]。
     pub offsets: Vec<usize>,
+    /// 面板当前的选区（字节 `[start, end)`；`None` = 只有光标）
+    ///
+    /// 由 `EditorBody::selection_offsets` 直接取内核的 `selected_range`：`offsets` 那套
+    /// 只给游标，靠它拼不出选区（M7-F-4a 实测：单光标时偏移表只有一项，`[cursor, anchor]`
+    /// 的旧注释与实现不符）。执行入口的「选区优先」「执行选区」都读这一项。
+    pub selection: Option<(usize, usize)>,
 }
 
 /// 命令出口：工具栏每格按下后把动作交给宿主（M5-4 的键位层复用同一个出口）
@@ -462,6 +471,7 @@ impl EditorView {
                         tag,
                         text: self.text(cx),
                         offsets: self.body.read(cx).cursor_offsets(cx),
+                        selection: self.body.read(cx).selection_offsets(cx),
                     };
                     sink(command, window, cx);
                     Landing::Host
@@ -623,6 +633,7 @@ impl EditorView {
                 tag,
                 text: self.text(cx),
                 offsets: self.body.read(cx).cursor_offsets(cx),
+                selection: self.body.read(cx).selection_offsets(cx),
             };
             sink(command, window, cx);
         }

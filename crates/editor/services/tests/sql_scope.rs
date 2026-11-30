@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
-use rds_editor_services::sql::scope::{all, statement_at, target_at, RunScope};
+use rds_editor_services::sql::scope::{
+    all, selection_only, statement_at, statement_only, target_at, RunScope,
+};
 use rds_sql::split_statements;
 
 const TWO: &str = "select 1;\nselect 2;\n";
@@ -58,6 +60,31 @@ fn statement_selection_ignores_the_selection_on_purpose() {
     let without = target_at(TWO, 0..0, 0).expect("有语句");
     assert_eq!(with_selection, without.code);
     assert_eq!(with_selection, "select 1");
+}
+
+#[test]
+fn statement_only_reports_statement_scope_and_ignores_a_selection() {
+    // 光标在第二句、选区在外面（覆盖第一句）：显式「执行当前语句」只跑光标那句
+    let target = statement_only(TWO, 10).expect("光标在第二条语句里");
+    assert_eq!(target.scope, RunScope::Statement, "来源标签是「当前语句」");
+    assert_eq!(target.code, "select 2", "选中的第一句不参与");
+
+    // 与 `target_at` 同一段文本、同一光标但**带选区**的结果对比：两者必须不同
+    let via_main = target_at(TWO, 0..8, 10).expect("选区优先");
+    assert_eq!(via_main.scope, RunScope::Selection);
+    assert_eq!(via_main.code, "select 1");
+}
+
+#[test]
+fn a_blank_selection_has_no_target_for_the_explicit_selection_command() {
+    // 空选区 / 只有空白：不回退到光标语句，直接 `None`（调用方提示"先选一段"）
+    assert!(selection_only(TWO, 0..0).is_none(), "空选区");
+    assert!(selection_only(TWO, 9..10).is_none(), "选中的是换行：trim 后为空");
+    assert!(selection_only("", 0..0).is_none(), "空文档");
+
+    let target = selection_only(TWO, 10..18).expect("选中第二句");
+    assert_eq!(target.scope, RunScope::Selection);
+    assert_eq!(target.code, "select 2");
 }
 
 #[test]
