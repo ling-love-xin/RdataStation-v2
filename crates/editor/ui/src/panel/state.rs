@@ -1,6 +1,9 @@
-// 责任: PanelState——每个面板自己的视图状态（滚动位置 / 折叠集合 / 书签集合 + 书签说明 / 结果区高度）。
-// 只存"看得见但不算文档"的东西：文档内容与撤销栈归内核 `EditorState`，元数据归 `DocumentStore`，
-// 执行状态归 `SessionStore`（设计 §4 状态所有权表）。
+// 责任: PanelState——每个面板自己的视图状态（滚动位置 / 折叠集合 / 书签集合 + 书签说明 / 结果区高度 /
+// 最近一次执行的审计徽标）。只存"看得见但不算文档"的东西：文档内容与撤销栈归内核 `EditorState`，
+// 元数据归 `DocumentStore`，执行状态归 `SessionStore`（设计 §4 状态所有权表）。
+//
+// 审计徽标（C6e）为什么在这里：它是「最近一次回填的回执」的**展示快照**，由宿主在回执到达时推过来
+// （权威在回执信封的 `ExecMeta::audit`，本层只负责摆进状态栏）；不落盘、不参与任何执行判据。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +21,8 @@ pub struct PanelState {
     /// 书签说明（行号 0 起 → 说明文本；没有说明的书签只存行号）
     notes: BTreeMap<usize, String>,
     result_height: f32,
+    /// 最近一次执行的审计留痕徽标（成品文案，如 `已记入审计 · prod`；`None` = 没写审计 / 失败回执）
+    audit: Option<String>,
 }
 
 impl Default for PanelState {
@@ -28,6 +33,7 @@ impl Default for PanelState {
             bookmarks: BTreeSet::new(),
             notes: BTreeMap::new(),
             result_height: DEFAULT_RESULT_HEIGHT,
+            audit: None,
         }
     }
 }
@@ -152,6 +158,23 @@ impl PanelState {
             return;
         }
         self.result_height = height.max(MIN_RESULT_HEIGHT);
+    }
+
+    // ---------------------------------------------------------------- 审计徽标（C6e）
+
+    /// 最近一次执行的审计徽标（`None` = 这次没写审计，状态栏不摆——不把「已记入审计」凭空说出口）
+    pub fn audit(&self) -> Option<&str> {
+        self.audit.as_deref()
+    }
+
+    /// 回写审计徽标（宿主在回执到达时推过来；空白文案按 `None` 处理）；返回是否真的变了
+    pub fn set_audit(&mut self, audit: Option<String>) -> bool {
+        let next = audit.filter(|text| !text.trim().is_empty());
+        if self.audit == next {
+            return false;
+        }
+        self.audit = next;
+        true
     }
 
     // ---------------------------------------------------------------- 重置

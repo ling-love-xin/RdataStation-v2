@@ -11,7 +11,9 @@
 //     两种类型都登记会让一条回执被两个宿主各画一遍；
 //   - **失败回流**（N5-3）：失败回执除了入槽（结果区自己画错误卡），还要被宿主拿去弹一次全局通知。
 //     泵只把"哪份文档失败了、失败原因是什么"交出去，弹不弹、怎么弹是宿主的事——旧
-//     `EditorHostEvent::ExecutionFailed` 的对应物，但去掉了"必须由面板发事件"这一层。
+//     `EditorHostEvent::ExecutionFailed` 的对应物，但去掉了"必须由面板发事件"这一层；
+//   - **审计回流**（C6e）：终态信封带的审计徽标（`ExecMeta::audit`，成品文案）交回去写进该文档的
+//     状态栏。泵不判断"算不算记入审计"（判据在引擎），只搬运；失败回执徽标是 `None`，照样交。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -87,6 +89,8 @@ pub struct ExecPump {
     failure_sink: Option<Rc<dyn Fn(&[Failure], &mut App)>>,
     /// 成功回流口（装配点设一次；`None` = 成功回执不出本泵，草稿元数据不更新）
     success_sink: Option<Rc<dyn Fn(&[DocumentId], &mut App)>>,
+    /// 审计回流口（C6e；`None` = 徽标不出本泵，状态栏不摆审计段）
+    audit_sink: Option<Rc<dyn Fn(&DocumentId, Option<&str>, &mut App)>>,
 }
 
 impl ExecPump {
@@ -97,6 +101,7 @@ impl ExecPump {
             hosts: Vec::new(),
             failure_sink: None,
             success_sink: None,
+            audit_sink: None,
         }
     }
 
@@ -111,6 +116,14 @@ impl ExecPump {
     /// **这一份文档真跑成功**时才该动；这是旧 `ExecReceipt.succeeded` 的承接位。
     pub fn set_success_sink(&mut self, sink: Rc<dyn Fn(&[DocumentId], &mut App)>) {
         self.success_sink = Some(sink);
+    }
+
+    /// 设审计回流口（装配点调用；重复设置以后设的为准）
+    ///
+    /// 每条终态信封交一次 `(文档, 徽标文案)`；`None` 也是事实（这次没写审计），照交——
+    /// 状态栏据此把上一条的「已记入审计」摘掉。
+    pub fn set_audit_sink(&mut self, sink: Rc<dyn Fn(&DocumentId, Option<&str>, &mut App)>) {
+        self.audit_sink = Some(sink);
     }
 
     /// 登记一份文档的 SQL 结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
@@ -155,6 +168,14 @@ impl ExecPump {
                 ExecEvent::Chunk { .. } => pumped.chunks += 1,
                 ExecEvent::Finished { envelope } => {
                     pumped.finished += 1;
+                    // 审计徽标先于落库交出去：它说的是「这一次执行」的留痕，与结果落成什么形态无关
+                    if let Some(sink) = &self.audit_sink {
+                        sink(
+                            envelope.document(),
+                            envelope.meta().audit.as_deref(),
+                            cx,
+                        );
+                    }
                     let recorded = self.store.borrow_mut().record(&envelope);
                     // 成功判据：落表 / 写回一定成功；输出类看终态是不是错误或取消；
                     // 「取段失败保留分支」（`Skipped`）不是成功——旧 `ExecReceipt` 也不含它。

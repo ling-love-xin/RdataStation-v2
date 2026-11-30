@@ -30,6 +30,7 @@ fn meta(sql: &str, placement: Placement) -> ExecMeta {
         placement,
         affected_rows: None,
         has_more: false,
+        audit: None,
     }
 }
 

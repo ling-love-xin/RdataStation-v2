@@ -37,6 +37,7 @@ fn meta() -> ExecMeta {
         placement: Placement::NewSet,
         affected_rows: Some(3),
         has_more: true,
+        audit: None,
     }
 }
 

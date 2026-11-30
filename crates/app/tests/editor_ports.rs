@@ -719,3 +719,58 @@ fn exec_channel_reports_the_write_refusal_when_the_channel_does_not_allow_source
         other => panic!("期望错误，实际 {other:?}"),
     }
 }
+
+/// 【C6e】引擎执行产出 → 回执：表之外的两项伴随事实只做搬运——
+/// 审计徽标问引擎的成品文案，影响行数照抄驱动报的数（没报就是 `None`，不编 0）。
+#[test]
+fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
+    use engine::services::sql_service::{AuditMark, SqlExecuteResult};
+    use rds_app::editor_ports::sql::outcome;
+    use shared::models::{QueryResult, Value};
+
+    let mut result = QueryResult::empty();
+    result.columns = vec!["a".to_string()];
+    result.column_types = vec!["Int64".to_string()];
+    result.rows = vec![vec![Value::Int(7)]];
+    result.affected_rows = Some(3);
+
+    let audited = outcome(&SqlExecuteResult {
+        result: result.clone(),
+        elapsed_ms: 12,
+        truncated: false,
+        audit: AuditMark {
+            written: true,
+            environment: Some("prod".to_string()),
+        },
+    })
+    .expect("行宽一致");
+    assert_eq!(audited.affected_rows, Some(3), "驱动报了就带回");
+    assert_eq!(
+        audited.audit.as_deref(),
+        Some("已记入审计 · prod"),
+        "徽标是引擎的成品文案，桥不改写"
+    );
+    assert_eq!(audited.table.rows().len(), 1);
+
+    // 没写审计（档位没开 / 缓存命中）：没有徽标，不凭空说「已记入审计」
+    let plain = outcome(&SqlExecuteResult {
+        result: result.clone(),
+        elapsed_ms: 12,
+        truncated: false,
+        audit: AuditMark::default(),
+    })
+    .expect("行宽一致");
+    assert_eq!(plain.audit, None);
+
+    // 驱动没报影响行数：缺省，不编 0
+    result.affected_rows = None;
+    let unreported = outcome(&SqlExecuteResult {
+        result,
+        elapsed_ms: 12,
+        truncated: true,
+        audit: AuditMark::default(),
+    })
+    .expect("行宽一致");
+    assert_eq!(unreported.affected_rows, None);
+    assert!(unreported.table.truncated(), "截断标记照搬引擎");
+}

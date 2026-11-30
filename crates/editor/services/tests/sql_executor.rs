@@ -330,9 +330,64 @@ fn the_envelope_carries_the_meta_the_result_panel_reads() {
     );
     assert_eq!(
         meta.affected_rows, None,
-        "写语句行数没有驱动口径：宁可缺省，不编 0"
+        "端口没给写语句行数：宁可缺省，不编 0"
     );
+    assert_eq!(meta.audit, None, "端口没给审计徽标：不摆");
     assert!(!meta.has_more, "未截断的表不该亮'还有下一段'");
+}
+
+/// 带伴随事实的端口：覆写 `query_with_meta`，表之外多给影响行数与审计徽标（C6e）
+struct MetaGateway(Arc<FakeGateway>);
+
+impl SqlGateway for MetaGateway {
+    fn query(&self, conn_id: &str, sql: &str) -> Result<TableData, ContractError> {
+        self.0.query(conn_id, sql)
+    }
+
+    fn query_with_meta(
+        &self,
+        conn_id: &str,
+        sql: &str,
+    ) -> Result<rds_editor_services::sql::executor::QueryOutcome, ContractError> {
+        self.query(conn_id, sql).map(|table| {
+            rds_editor_services::sql::executor::QueryOutcome {
+                table,
+                affected_rows: Some(3),
+                audit: Some("已记入审计 · prod".to_string()),
+            }
+        })
+    }
+}
+
+#[test]
+fn the_gateway_may_bring_back_affected_rows_and_the_audit_badge() {
+    // 【C6e】端口给了就随信封带回——影响行数走 `ResultEntry.affected_rows` 进网格状态行，
+    // 审计徽标走 `ExecMeta.audit` 进编辑器状态栏；两条链都只认这一个来源
+    let gateway = Arc::new(MetaGateway(FakeGateway::ok()));
+    let executor = ConnectionExecutor::new(gateway, ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request("doc-A", "h-10", connection("c1"), "update t set a = 1"),
+    ))
+    .expect("跑得通");
+    assert_eq!(envelope.meta().affected_rows, Some(3), "驱动报了就带回");
+    assert_eq!(
+        envelope.meta().audit.as_deref(),
+        Some("已记入审计 · prod"),
+        "审计徽标原样带回，执行器不改写文案"
+    );
+
+    // 失败回执：两项都清空——失败的语句没写审计，更不该顶着上一份的徽标
+    let failing = Arc::new(MetaGateway(FakeGateway::failing("syntax error")));
+    let executor = ConnectionExecutor::new(failing, ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request("doc-A", "h-11", connection("c1"), "selec 1"),
+    ))
+    .expect("失败也是一张信封");
+    assert!(matches!(envelope.outcome(), Outcome::Error(_)));
+    assert_eq!(envelope.meta().audit, None, "失败回执不带徽标");
+    assert_eq!(envelope.meta().affected_rows, None);
 }
 
 #[test]

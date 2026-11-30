@@ -453,6 +453,11 @@ impl EditorView {
             },
             Route::Host => match self.sink.clone() {
                 Some(sink) => {
+                    // 【C6e】发起执行先摘掉上一份审计徽标：上一条语句的「已记入审计」不能留在
+                    // 状态栏冒充这一次（失败回执同样没有徽标，等回执到达再按事实摆）
+                    if tag.starts_with("run.") && self.panel.set_audit(None) {
+                        cx.emit(EditorViewEvent::StatusChanged);
+                    }
                     let command = HostCommand {
                         tag,
                         text: self.text(cx),
@@ -464,6 +469,22 @@ impl EditorView {
                 None => Landing::NoHost,
             },
         }
+    }
+
+    /// 回写最近一次执行的审计徽标（宿主在回执到达时调；`None` = 这次没写审计）
+    ///
+    /// 文案是回执信封给的**成品**（判据在引擎侧），本层只摆进状态栏；真的变了才发事件与重绘。
+    pub fn set_audit(&mut self, audit: Option<String>, cx: &mut Context<Self>) {
+        if !self.panel.set_audit(audit) {
+            return;
+        }
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+    }
+
+    /// 最近一次执行的审计徽标（`None` = 没写审计）
+    pub fn audit(&self) -> Option<&str> {
+        self.panel.audit()
     }
 
     /// 落一条书签说明：对话框「保存」与测试共用**同一个**入口（行号 **0 起**）。
@@ -636,6 +657,7 @@ impl EditorView {
             schema: self.panel.session().schema(),
             lsp: self.panel.lsp_enabled().then_some("语言服务"),
             lsp_ready: self.panel.lsp_active(),
+            audit: self.panel.audit(),
             cursor: Some(CursorSpot {
                 line: (line as u32).saturating_add(1),
                 column: (column as u32).saturating_add(1),

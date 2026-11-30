@@ -87,6 +87,17 @@ pub fn install(shared: &Shared) -> Result<(), String> {
             }
         }));
     }
+    // 审计回流（C6e）：回执泵把每条终态信封的审计徽标交过来，网关写进该文档的状态栏。
+    // 同样用弱引用捕获网关（泵被网关持有，强持有就是 Rc 环）。
+    {
+        let weak_gateway = Rc::downgrade(&gateway);
+        pump.borrow_mut().set_audit_sink(Rc::new(move |document, audit, cx| {
+            let Some(gateway) = weak_gateway.upgrade() else {
+                return;
+            };
+            gateway.push_audit(document, audit, cx);
+        }));
+    }
     let socket: Rc<dyn workbench::editor_seam::EditorGateway> = gateway;
     shared.install_editor_gateway(socket);
     // 属性面板扩组：同一个装配点顺手装"文档元数据读取器"（不依赖执行通道成败，

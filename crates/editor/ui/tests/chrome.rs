@@ -1,6 +1,7 @@
 // 责任: chrome 三层的 L1 断言——工具栏分组与置灰、菜单节划分与覆盖、状态栏三段文案与色调。
 // 不含窗口：渲染归 M5（`Toolbar` / `PopupMenu` / `StatusBar` 组件拼装 + 点击回跳）。
 
+use editor_model::channel::ExecChannel;
 use editor_model::command::{SpecView, UiState};
 use editor_model::ids::CommandId;
 use editor_model::lang::registry::SQL_PROFILE;
@@ -192,6 +193,7 @@ fn status_left_reports_document_identity() {
         schema: None,
         lsp: None,
         lsp_ready: false,
+        audit: None,
         cursor: None,
         selections: 0,
         diagnostics: Some(&summary),
@@ -218,6 +220,7 @@ fn status_badge_names_a_project_lock() {
         channel: None,
         schema: None,
         lsp: None,
+        audit: None,
         lsp_ready: false,
         cursor: None,
         selections: 0,
@@ -241,6 +244,7 @@ fn status_center_reports_executor_and_language_service() {
         channel: None,
         schema: None,
         lsp: None,
+        audit: None,
         lsp_ready: false,
         cursor: None,
         selections: 0,
@@ -292,6 +296,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         channel: None,
         schema: None,
         lsp: None,
+        audit: None,
         lsp_ready: false,
         cursor: Some(CursorSpot { line: 12, column: 5 }),
         selections: 3,
@@ -316,6 +321,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         channel: None,
         schema: None,
         lsp: None,
+        audit: None,
         lsp_ready: false,
         cursor: None,
         selections: 1,
@@ -343,6 +349,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         channel: None,
         schema: None,
         lsp: None,
+        audit: None,
         lsp_ready: false,
         cursor: Some(CursorSpot { line: 1, column: 1 }),
         selections: 1,
@@ -363,6 +370,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         channel: None,
         schema: None,
         lsp: None,
+        audit: None,
         lsp_ready: false,
         cursor: None,
         selections: 0,
@@ -436,4 +444,50 @@ fn chrome_heights_are_rem_multiples_not_pixels() {
     );
     // 描边是物理 1px，按设计不参与缩放
     assert_eq!(rds_editor_ui::chrome::CHROME_BORDER, px(1.));
+}
+
+/// 【C6e】审计徽标：给了就摆在中段（跟在执行器 / 通道之后），没给就不摆——
+/// 不能把「已记入审计」凭空说出口；文案原样，本层不改写。
+#[test]
+fn status_center_shows_the_audit_badge_only_when_given() {
+    let summary = Summary::default();
+    let base = |audit: Option<&'static str>| Input {
+        title: "query.sql",
+        dirty: false,
+        lock: ReadOnly::NONE,
+        tier: FileTier::Normal,
+        shape: Shape::Single,
+        exec: Some(BackendKind::Connection),
+        channel: Some(ExecChannel::Source),
+        schema: None,
+        lsp: None,
+        lsp_ready: false,
+        audit,
+        cursor: None,
+        selections: 0,
+        diagnostics: Some(&summary),
+    };
+    let without = status_bar::build(&base(None));
+    assert_eq!(
+        without.text_for(Slot::Center).as_deref(),
+        Some("SQL 连接 · 源库"),
+        "没写审计：中段只有执行器与通道"
+    );
+
+    let with = status_bar::build(&base(Some("已记入审计 · prod")));
+    assert_eq!(
+        with.text_for(Slot::Center).as_deref(),
+        Some("SQL 连接 · 源库 · 已记入审计 · prod"),
+        "审计徽标跟在通道之后"
+    );
+    let badge = with
+        .segments()
+        .iter()
+        .find(|segment| segment.text == "已记入审计 · prod")
+        .expect("审计徽标要作为独立的一段出现");
+    assert_eq!(
+        badge.tone,
+        Tone::Success,
+        "记入审计是一件成事了的事：成功色调"
+    );
 }

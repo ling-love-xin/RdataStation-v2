@@ -370,6 +370,7 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
                     placement: Placement::Replace,
                     affected_rows: None,
                     has_more: false,
+                    audit: None,
                 },
             ),
         );
@@ -434,4 +435,63 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
         store.borrow().commit_in_flight().is_none(),
         "宿主只算草稿，不发也不登记：登记在途是出口发出去之后的事"
     );
+}
+
+/// 审计回流（C6e）：每条终态信封都把 `(文档, 徽标)` 交给回流口——`None` 也交（这次没写审计），
+/// 没设口则不交。面板侧 `set_audit` 真的变了才发 `StatusChanged`。
+#[gpui_kit::test]
+fn every_receipt_hands_its_audit_badge_to_the_sink_and_the_view_shows_it(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Table(table()),
+    ));
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let seen: Rc<RefCell<Vec<(DocumentId, Option<String>)>>> = Rc::new(RefCell::new(Vec::new()));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+    let editor = cx.update(|_window, cx| host.read(cx).editor().clone());
+    let editor_in = editor.downgrade();
+    let seen_in = Rc::clone(&seen);
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
+        // 回流口里直接把徽标写进面板（装配点经网关做同一件事，这里不装整套网关）
+        pump.set_audit_sink(Rc::new(move |document, audit, cx| {
+            seen_in.borrow_mut().push((document.clone(), audit.map(str::to_string)));
+            if let Some(view) = editor_in.upgrade() {
+                view.update(cx, |view, view_cx| {
+                    view.set_audit(audit.map(str::to_string), view_cx)
+                });
+            }
+        }));
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-1", "select 1");
+    cx.update(|_window, cx| pump.borrow_mut().pump(cx));
+
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "一条终态交一次：{seen:?}");
+    assert_eq!(seen[0].0, doc(), "要记住是哪份文档");
+    assert_eq!(
+        seen[0].1, None,
+        "假后端的信封没带徽标：照实交 `None`，不编一句「已记入审计」"
+    );
+
+    // 面板侧：给了就摆；`None` 把上一条摘掉（失败回执不该顶着上一条的徽标）
+    cx.update(|window, cx| {
+        editor.update(cx, |view, view_cx| {
+            view.set_audit(Some("已记入审计 · prod".to_string()), view_cx);
+            assert_eq!(view.audit(), Some("已记入审计 · prod"));
+            view.set_audit(None, view_cx);
+            assert_eq!(view.audit(), None);
+        });
+        let _ = window;
+    });
 }

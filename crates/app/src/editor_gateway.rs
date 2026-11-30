@@ -224,6 +224,18 @@ impl AppEditorGateway {
         }
     }
 
+    /// 把一条终态回执的审计徽标写进该文档的面板状态栏（C6e；回执泵的审计回流口调用）
+    ///
+    /// 文案原样交 `EditorView::set_audit`（它自己判"变没变"，没变不发事件）；文档没挂面板时
+    /// 什么都不做——徽标是"当下这一次"的展示快照，不为它留副本。
+    pub fn push_audit(&self, document: &DocumentId, audit: Option<&str>, cx: &mut App) {
+        let view = self.views.borrow().get(document).cloned();
+        let Some(view) = view else {
+            return;
+        };
+        view.update(cx, |view, view_cx| view.set_audit(audit.map(str::to_string), view_cx));
+    }
+
     /// 关一份文档的两档（`discard = true` 是用户已确认「不保存」，不看脏标）。
     ///
     /// 顺序有意：**先摘 Dock 面板**。Dock 移除会回调面板自己的 `on_removed`，

@@ -58,6 +58,7 @@ fn envelope() -> Envelope {
         placement: Placement::Replace,
         affected_rows: None,
         has_more: false,
+        audit: None,
     })
 }
 

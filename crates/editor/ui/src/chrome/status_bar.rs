@@ -1,7 +1,7 @@
-// 责任: 面板状态栏的内容模型——左（文档）中（执行器 / 语言服务）右（光标 / 诊断）三段文案，
+// 责任: 面板状态栏的内容模型——左（文档）中（执行器 / 语言服务 / 审计徽标）右（光标 / 诊断）三段文案，
 // 每段带语义色调；渲染侧只用 `status_bar::StatusBar` 摆位，本层不碰组件。
 //
-// 边界：文案全部由入参现算（标题、脏点、只读、文档形状、执行器种类、语言服务标签、光标、
+// 边界：文案全部由入参现算（标题、脏点、只读、文档形状、执行器种类、语言服务标签、审计徽标、光标、
 // 选区数、诊断摘要），本层不持有面板状态、不读 store、不查注册表——换来状态栏可在单测里
 // 逐条钉文案，且"同一状态只出一种文案"。
 
@@ -68,6 +68,10 @@ pub struct Input<'a> {
     pub lsp: Option<&'a str>,
     /// 语言服务是否就绪（决定语言服务标签的色调）
     pub lsp_ready: bool,
+    /// 审计留痕徽标（`已记入审计` / `已记入审计 · prod`；`None` = 这次执行没写审计）
+    ///
+    /// 文案是引擎给的成品（C6e）：是否写审计、绑定哪个环境，判据都在引擎侧，本层不另算。
+    pub audit: Option<&'a str>,
     pub cursor: Option<CursorSpot>,
     /// 选区/光标个数（多光标 > 1）
     pub selections: usize,
@@ -199,6 +203,14 @@ pub fn build(input: &Input) -> StatusBarModel {
             slot: Slot::Center,
             text: label.to_string(),
             tone: if input.lsp_ready { Tone::Normal } else { Tone::Muted },
+        });
+    }
+    if let Some(badge) = input.audit {
+        // 跟在执行器 / 通道之后：它说的是「刚才那一次」在哪留了痕，不是文档属性
+        segments.push(Segment {
+            slot: Slot::Center,
+            text: badge.to_string(),
+            tone: Tone::Success,
         });
     }
 

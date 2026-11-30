@@ -6,6 +6,8 @@
 //   - 通道闸在这里**只调一次** `channel::statement_allowed`：写源库的拒绝原因与菜单共用同一份文案，
 //     执行器不另写一套拒绝话术。
 //   - 结果形态只有表格：连接后端的产品形态就是结果集；流 / 富输出属于进程与内核。
+//   - 表之外的两项执行事实（写语句影响行数 / 审计徽标，C6e）由端口随表带回（`query_with_meta`），
+//     落在 `ExecMeta` 上而不是 `TableData` 里；端口不给就是 `None`，执行器不编。
 //   - 取消是能力不是承诺：`SqlGateway::cancel` 不受理时 `ExecBackend::cancel` 照实返回 false。
 
 use std::collections::BTreeMap;
@@ -20,6 +22,30 @@ use editor_model::session::{BackendKind, ExecTarget};
 
 use crate::sql::channel::statement_allowed;
 
+/// 一次查询的完整产出：表本体 + 表之外的两项伴随事实（C6e 审计徽标 / 写语句影响行数）
+///
+/// 为什么不塞进 `TableData`：`TableData` 是"结果内容"（列 / 行 / 截断），而审计留痕与影响行数
+/// 是"这次执行"的属性（失败回执也可能有审计、没有表）；混在一起会让 `Outcome::Error` 路径
+/// 无处携带它们。它们最终落在 `ExecMeta` 上，与 `sql` / `connection` / `channel` 同级。
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryOutcome {
+    pub table: TableData,
+    /// 写语句的真实影响行数（驱动没报就是 `None`，界面不编 0）
+    pub affected_rows: Option<u32>,
+    /// 审计徽标成品文案（引擎 `AuditMark::badge()`；`None` = 这次没写审计）
+    pub audit: Option<String>,
+}
+
+impl From<TableData> for QueryOutcome {
+    fn from(table: TableData) -> Self {
+        Self {
+            table,
+            affected_rows: None,
+            audit: None,
+        }
+    }
+}
+
 /// 真正跑 SQL 的端口（宿主实现：app 适配 engine / 连接管理器）
 ///
 /// 实现方负责：拿连接、发语句、把驱动结果翻成 `TableData`（含 `truncated` 标记）。
@@ -30,6 +56,14 @@ pub trait SqlGateway: Send + Sync {
     /// 失败原因（连接断开 / 驱动报错 / 语法错）一律包成 `ContractError`；
     /// `retryable = true` 只用于"重连一次可能就好"的瞬时错误。
     fn query(&self, conn_id: &str, sql: &str) -> Result<TableData, ContractError>;
+
+    /// 与 [`Self::query`] 同一次执行，但把表之外的两项伴随事实一起带回（影响行数 / 审计徽标）。
+    ///
+    /// 默认退化为 `query`（两项都是 `None`）：只实现 `query` 的端口（测试替身、无审计后端）
+    /// 照旧能用，不强迫每个实现方都关心审计。有这两项事实的端口覆写它即可。
+    fn query_with_meta(&self, conn_id: &str, sql: &str) -> Result<QueryOutcome, ContractError> {
+        self.query(conn_id, sql).map(QueryOutcome::from)
+    }
 
     /// 尽力中断该连接上正在跑的语句（不受理返回 false，调用方照实显示"无法中断"）
     fn cancel(&self, conn_id: &str) -> bool {
@@ -119,11 +153,11 @@ impl ConnectionExecutor {
     /// 为什么要整段而不是逐条：写回提交是一批"要么全成、要么全不成"的语句
     /// （新增行 + 改格 + 删行），逐条隐式提交会让前半批留在库里、后半批报错。
     /// 回滚失败不吞原错——两个原因都写给用户，比只剩一句"出错了"有用。
-    fn run_atomic(&self, conn: &str, code: &str) -> Result<TableData, ContractError> {
+    fn run_atomic(&self, conn: &str, code: &str) -> Result<QueryOutcome, ContractError> {
         self.gateway.begin(conn)?;
-        match self.gateway.query(conn, code) {
-            Ok(table) => match self.gateway.commit(conn) {
-                Ok(()) => Ok(table),
+        match self.gateway.query_with_meta(conn, code) {
+            Ok(executed) => match self.gateway.commit(conn) {
+                Ok(()) => Ok(executed),
                 Err(error) => {
                     // 引擎的提交失败会把句柄摘掉，回滚是尽力而为
                     let _ = self.gateway.rollback(conn);
@@ -183,24 +217,29 @@ impl ExecBackend for ConnectionExecutor {
             let result = if request.atomic() {
                 self.run_atomic(&conn, request.code())
             } else {
-                self.gateway.query(&conn, request.code())
+                self.gateway.query_with_meta(&conn, request.code())
             };
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).ok();
             self.forget(&handle);
 
-            let outcome = match result {
-                Ok(table) => Outcome::Table(table),
-                Err(error) => Outcome::Error(error.message().to_string()),
+            let (outcome, affected_rows, audit) = match result {
+                Ok(executed) => {
+                    let QueryOutcome { table, affected_rows, audit } = executed;
+                    (Outcome::Table(table), affected_rows, audit)
+                }
+                Err(error) => (Outcome::Error(error.message().to_string()), None, None),
             };
-            // 伴随信息随信封一起回去：结果区标签的 SQL / 连接 / 通道 / 落位都从这里读。
-            // 影响行数不在这里编：`TableData` 不带写语句行数（驱动口径未迁移），宁可 `None`。
+            // 伴随信息随信封一起回去：结果区标签的 SQL / 连接 / 通道 / 落位都从这里读；
+            // 影响行数与审计徽标由端口随表带回（C6e），失败回执两项都是 `None`——
+            // 失败的语句没写审计，也不该顶着上一份的「已记入审计」。
             let has_more = matches!(&outcome, Outcome::Table(table) if table.truncated());
             let meta = ExecMeta {
                 sql: request.code().to_string(),
                 connection: Some(conn.clone()),
                 channel: self.channel,
                 placement: request.placement(),
-                affected_rows: None,
+                affected_rows,
+                audit,
                 has_more,
             };
             Ok(Envelope::new(

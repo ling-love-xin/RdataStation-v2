@@ -395,6 +395,12 @@ pub struct ExecMeta {
     pub affected_rows: Option<u32>,
     /// 这一段拿满了（可能还有下一段；界面据此摆「取下一段」）
     pub has_more: bool,
+    /// 本次执行是否进了审计（引擎 `AuditMark::badge()` 的成品文案，如 `已记入审计 · prod`）；
+    /// `None` = 没写审计（审计档位没开 / 缓存命中 / 被策略拦截 / 失败回执）
+    ///
+    /// 为什么是成品文案而不是结构化标记：判据（`written` + 环境名）在引擎侧，编辑器不另写一套
+    /// 「算不算记入审计」的规则；ui 只负责把它摆进状态栏（C6e 口径，旧宿主 `last_audit` 同形）。
+    pub audit: Option<String>,
 }
 
 /// 回执信封：runtime 交给 ui 的最小单元

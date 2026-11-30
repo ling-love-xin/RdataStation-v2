@@ -40,6 +40,7 @@ fn meta(channel: ExecChannel, sql: &str) -> ExecMeta {
         placement: Placement::Replace,
         affected_rows: None,
         has_more: false,
+        audit: None,
     }
 }
 

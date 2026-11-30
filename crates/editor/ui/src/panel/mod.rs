@@ -288,6 +288,16 @@ impl EditorPanel {
         self.session.schema = normalize_schema(schema);
     }
 
+    /// 最近一次执行的审计徽标（`None` = 没写审计 / 失败回执；状态栏据此决定摆不摆）
+    pub fn audit(&self) -> Option<&str> {
+        self.state.audit()
+    }
+
+    /// 宿主在回执到达时回写审计徽标（成品文案来自回执信封，面板不改写）；返回是否真的变了
+    pub fn set_audit(&mut self, audit: Option<String>) -> bool {
+        self.state.set_audit(audit)
+    }
+
     /// 当前工具栏布局（会话落盘与会话恢复读这一份）
     pub fn toolbar_layout(&self) -> &ToolbarLayout {
         &self.toolbar

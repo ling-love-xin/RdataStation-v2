@@ -7,24 +7,24 @@
 // 本身可能就在另一个 tokio runtime 里（在那个 runtime 里 `block_on` 会 panic）。
 //
 // 已知缺口（写进头注释，不假装）：
-//   - 新 `TableData` 只有 列 / 行 / 截断 三项：引擎返回的 `affected_rows`（DML 影响行数）、
-//     `total_rows` 与历史/通道信息没有承载位，**目前丢掉**——等结果通道（`ResultPlacement`）
-//     落地再补，别在 `TableData` 上偷偷加字段；
+//   - `TableData` 只有 列 / 行 / 截断 三项；表之外的两项执行事实（C6e：写语句影响行数 / 审计徽标）
+//     由 [`SqlGateway::query_with_meta`] 随表一起带回（落在回执的 `ExecMeta` 上），不往 `TableData`
+//     上偷偷加字段；引擎返回的 `total_rows` 仍无承载位；
 //   - 不设 `schema` 上下文（`SqlExecuteOptions::schema = None`）：绑定 schema 的口径在 A 类
 //     `EditorShared` 落地后再接，否则这里只能猜；
 //   - DML 确认（`dml_confirmed`）恒 `false`：引擎会兜底拒绝写生产库 —— 这正是当前期望的行为，
 //     确认弹窗接线属于后续 UI 工作；
 //   - `cancel` 走 `ConnectionManager::cancel_query`，引擎不支持取消的驱动照旧返回 `false`。
 //
-// 测试：`table()` 投影是纯函数（用 `QueryResult` 直接断言）；`query` 走真引擎，只在集成环境
-// 里验（本套不连真库）。
+// 测试：`table()` / `outcome()` 投影是纯函数（用 `SqlExecuteResult` 直接断言）；`query` 走真引擎，
+// 只在集成环境里验（本套不连真库）。
 
 use std::sync::mpsc;
 
 use editor_model::contract::ContractError;
 use editor_model::result::{CellValue, Column, TableData};
-use editor_services::sql::executor::SqlGateway;
-use engine::services::sql_service::{SqlExecuteOptions, SqlService};
+use editor_services::sql::executor::{QueryOutcome, SqlGateway};
+use engine::services::sql_service::{SqlExecuteOptions, SqlExecuteResult, SqlService};
 use shared::models::{QueryResult, Value};
 
 pub struct WorkbenchSqlGateway {
@@ -79,6 +79,12 @@ impl WorkbenchSqlGateway {
 
 impl SqlGateway for WorkbenchSqlGateway {
     fn query(&self, conn_id: &str, sql: &str) -> Result<TableData, ContractError> {
+        self.query_with_meta(conn_id, sql).map(|executed| executed.table)
+    }
+
+    /// 一次执行把表与两项伴随事实一起带回（C6e）：影响行数取 `QueryResult::affected_rows`
+    /// （驱动没报就是 `None`，界面不编 0），审计徽标取引擎 `AuditMark::badge()` 的成品文案。
+    fn query_with_meta(&self, conn_id: &str, sql: &str) -> Result<QueryOutcome, ContractError> {
         let (sender, receiver) = mpsc::channel();
         let conn = conn_id.to_string();
         let code = sql.to_string();
@@ -119,7 +125,7 @@ impl SqlGateway for WorkbenchSqlGateway {
 }
 
 /// 真执行：引擎一侧的 async 入口
-async fn run_engine(conn: String, sql: String) -> Result<TableData, ContractError> {
+async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractError> {
     let manager = engine::connection_manager::get_connection_manager().clone();
     let service = SqlService::new(manager);
     let executed = service
@@ -134,7 +140,19 @@ async fn run_engine(conn: String, sql: String) -> Result<TableData, ContractErro
         )
         .await
         .map_err(|error| ContractError::new(error.to_string()))?;
-    table(&executed.result, executed.truncated)
+    outcome(&executed)
+}
+
+/// 引擎执行产出 → 编辑器回执（纯函数，逐条可断言）
+///
+/// 两项伴随事实只做搬运：审计徽标问引擎 `AuditMark::badge()`（写没写、绑定哪个环境的判据在引擎），
+/// 影响行数照抄驱动报的数——没报就 `None`，不编 0。
+pub fn outcome(executed: &SqlExecuteResult) -> Result<QueryOutcome, ContractError> {
+    Ok(QueryOutcome {
+        table: table(&executed.result, executed.truncated)?,
+        affected_rows: executed.result.affected_rows,
+        audit: executed.audit.badge(),
+    })
 }
 
 /// 引擎结果 → 编辑器表（纯函数，逐条可断言）
