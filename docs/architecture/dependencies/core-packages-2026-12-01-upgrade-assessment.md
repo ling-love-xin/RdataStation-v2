@@ -263,14 +263,14 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 分页加载 | delegate `has_more` / `load_more` + `visible_rows_changed` |
 | 空态 / 表头渲染 / 右键菜单 | delegate `render_empty`、`render_header`、`render_th`、`context_menu` |
 
-**组件给了、我们没接（真实缺口）**
+**组件给了、我们没接（含已核销项）**
 
 | 钩子 / API | 不接的后果 | 优先级 |
 |---|---|---|
 | `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 ✅ 已接（`22f67e02`） |
-| `visible_columns_changed` | 横向滚动/列数变化时无回调，宽表无法按可见列做按需准备（我们 54 处 `visible_rows` 只覆盖了行方向） | **P0（宽表）** |
+| `visible_columns_changed` | 经核销：**无消费场景**。一格的文本全部在内存（`grid/text.rs:49-71` 的 `row_cell_text` 只读 `rows` / `local` / 展开快照，形状见 `panel/data.rs:117-120` 的 `Vec<Vec<String>>`），事实帧只服务排序比较（`grid/view_rows.rs:756-769`）；横向虚拟化本就跳过不可见列（`table/state.rs:2410`）→ 回调到了也无事可做 | **P0 → 核销（不释放）** |
 | `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 ✅ 已接（`4258d5ec`，上限 600px） |
-| `loading` / `render_loading` | 表内无加载行，分页取数只能靠状态栏提示 | P1 |
+| `loading` / `render_loading` | 经核销：`loading == true` 时组件**整表替换**（`table/state.rs:3185-3189` 只挂 `loading_view`，`!loading` 才挂 `inner_table`，列头一起消失），而本仓翻页是追加式（`load_more` 追加进 `rows`）、执行期保留上一份结果（同步只在结果到达时下发，`panel/lifecycle.rs:954-989`）——接上会在翻页瞬间抹掉已显示的行 | **P1 → 核销（不释放）** |
 | `Column::fixed_right` / `ColumnFixed::Right` | 只能左固定，不能右固定（DBeaver 场景弱需求） | P2 |
 | `scrollbar_mode` / `scrollbar_visible`（1 处）/ `scroll_bounce` / `fixed_cols_border` | 滚动条形态、回弹、固定列分隔线全部用默认，DBeaver 风格细常显滚动条无法对齐 | P2 |
 | `group_headers` / `render_group_th` | 无多级/分组表头（结果集无此场景，可明确划掉） | — |
@@ -285,9 +285,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径与组件 `dump` 可能不同（行号列、固定列顺序） |
 
 **结论**：能力释放度约是「行为主干全通、周边接口没接」。主干（选择/列宽/排序/固定/分页/空态/右键）都在用；
-真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `loading` 行**——
-`cell_label`/`row_label` 读屏文本（`22f67e02`）与 `Column::max_width`（`4258d5ec`，上限 600px）已落地，
-剩下两项同样直击既有痛点（宽表、10 亿级分页）。
+本轮四项候选全部有定论：`cell_label`/`row_label` 读屏文本（`22f67e02`）与 `Column::max_width`（`4258d5ec`，上限 600px）**已落地**；
+`visible_columns_changed`（P0）与 `loading`/`render_loading`（P1）**经核销为不释放**——不是遗留缺口，而是本仓数据模型与组件语义对不上
+（全量文本在内存、追加式分页、执行期保留旧结果）。剩下的是 P2 视觉项（滚动条形态 / 右固定）与 P3 便捷项。
 
 **能不能不升级就补齐？能。**
 
@@ -401,9 +401,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 能力 | 档 | 做法 |
 |---|---|---|
 | 排序图标与点击 | **R1（新增，翻转自 §5.8 B）** | 删 `grid/header.rs` 自绘 `sort_control`，`column()` 设 `sort(ColumnSort::Default)`；组件 `render_sort_icon` 自带 `perform_sort` listener（`state.rs:2087-2123`），循环 降→升→清（`:1606-1610`），点其他列自动复位（`:1612-1620`）；我们的 `perform_sort` 已实现（`grid/table_impl.rs`）。连带退役 `grid/sort_icon.rs` 与相关断言 |
-| `visible_columns_changed` | R1 | 实现 trait 方法，可见列 `Range` 变化时按列刷新（宽表） |
+| `visible_columns_changed` | **R3** | 核销：本仓没有「按可见列准备」的数据——`row_cell_text` 全读内存（`grid/text.rs:49-71`），横向虚拟化已由组件内建（`table/state.rs:2410` 跳过不可见列）；接线只是空转 |
 | `Column::max_width` | R1 | ✅ **已落地**（`4258d5ec`）：`ui::RESULT_COLUMN_MAX_WIDTH = px(600.)`，数据列与转置的字段/值两列都挂；超宽的历史落盘值在 builder 阶段被拉回（`column.rs:239-243`），拖拽与 `fit_col` 另由 `state.rs:1578` 的 `.min(max_width)` 兜住 |
-| `loading` / `render_loading` | R1 | `loading()` 返回分页取数中，行内骨架用默认实现 |
+| `loading` / `render_loading` | **R3** | 核销：组件语义是整表替换（`table/state.rs:3185-3189`），与「追加式分页 + 执行期保留旧结果」冲突；要表尾加载行得等上游先有「追加行」能力 |
 | `cell_label` / `row_label` | R1 | ✅ **已在做**（`22f67e02` 接上无障碍的 cell_label/row_label） |
 | `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | R1 | `DataTable::new(..)` 上链三处；理由与 DBeaver 无关 = 可发现性 |
 | `fixed_right` | R2 | 有"操作列"再上 |
@@ -446,7 +446,8 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **`scroll`**：`scroll_bounce` **R1**（一行）。
 
-**汇总：R1 共 13 项，可一次性打包**（table 6 + theme 2 + dock 1 + tab 1 + dialog 2 + tooltip 1 + accordion 1 + scroll 1 − 已完成 3 项：`cell_label`/`row_label`、`Column::max_width`），
+**汇总：R1 是可一次性打包的调用点级改动**（table / theme / dock / tab / dialog / tooltip / accordion / scroll 各段之和，
+已完成 3 项：`cell_label`/`row_label`、`Column::max_width`；核销转 R3 2 项：`visible_columns_changed`、`loading`/`render_loading`），
 全部是调用点级改动，无结构性风险；R2 三项（list 迁移 / popover 受控 / dock 快照）需要独立任务书；R3 已写明理由，不再讨论。
 
 **"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
