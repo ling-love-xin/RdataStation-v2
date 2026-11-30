@@ -634,10 +634,6 @@ fn view_layer_has_no_raw_size_literals() {
             include_str!("../../editor/src/view/results/sets.rs"),
         ),
         (
-            "editor/view/history.rs",
-            include_str!("../../editor/src/view/history.rs"),
-        ),
-        (
             "editor/view/highlight.rs",
             include_str!("../../editor/src/view/highlight.rs"),
         ),
@@ -1270,10 +1266,6 @@ fn ui_sources_have_no_raw_color_literals() {
             include_str!("../../editor/src/view/results/sets.rs"),
         ),
         (
-            "editor/view/history.rs",
-            include_str!("../../editor/src/view/history.rs"),
-        ),
-        (
             "editor/view/highlight.rs",
             include_str!("../../editor/src/view/highlight.rs"),
         ),
@@ -1531,6 +1523,9 @@ fn shared_fields_are_whitelisted() {
         // 编辑器网关插口（M7 F-6c / B-2 系列）：`Rc<dyn EditorGateway>` 的宿主级插座，
         // 工作台经它读面板 / 发送信号，**不 import 任何编辑器 crate**（门禁 ②）。
         "editor_gateway",
+        // 历史面板插座（M7 F-8 系列）：编辑器历史迁到新栈后，右栏那块面板由 app 侧安装工厂、
+        // 工作台只在自己的 dock 里渲染它——与 `editor_gateway` 同属「宿主装配、工作台只转请求」。
+        "history_panel",
         "host_redraw",
         "insight_panel",
         "insight_workspace_panel",
