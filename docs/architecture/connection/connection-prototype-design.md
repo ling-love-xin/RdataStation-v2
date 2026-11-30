@@ -186,6 +186,8 @@ info-banner（类型 · 驱动短名 · 特性）        ← 常驻，不参与�
 > 2. **不再经过 `Combobox`**：原型要的标题 / 定宽 / 说明三段在 `Combobox` 弹层里没有槽位（`render_popup_shell` = `List` + 可选 footer），其列表又托管在 `pub(crate) SearchableListAdapter`（`searchable_list.rs:1`，未导出），取不到句柄塞进 `Dialog`。现改为 `Dialog` + `Input`（搜索，左侧放大镜 + 可清空）+ `Button`（类型 chips）+ 点击行（`list_hover` 悬停底 / 选中勾）拼装；行集合 ≤ 几十条，**不做虚拟滚动**（`ListState` + `ListDelegate` 那一套对本题量级没有收益）。
 > 3. **分组维度**仍是 `kind`（认证方式 / 网络类型的中文短名），原型是 `group`——数据模型里没有 group 字段；首行哨兵（「不使用档案」/「不引用（直连）」，`kind` 为空）在任何筛选下都保留。
 > 4. **选择写回路径**：引用不再有独立选择实体（原 `auth_picker` / `network_picker: ComboboxState`），`auth_ref` / `network_ref`（存档案**名**）就是唯一数据载体；模态确认 → `apply_auth_ref_pick` / `apply_network_ref_pick` 写回名称，并重算「被引用 N 处」与网络出口路径。宿主侧的 `subscribe_*_ref_confirm` 订阅随之删除（workbench `editor.rs` 不再持有这两个句柄）。
+> 5. **键盘与焦点**：打开模态即把焦点交给搜索框（延到下一帧）；`↑↓` 在行间漫游（高亮底 = `list_active`，与列表选中同源，到边界夹住不环绕），`Enter` 确认高亮行、无高亮时确认第一行；改搜索词或换类型 chip 时高亮重置。原 `Combobox` 的键盘行为通过 `MoveUp` / `MoveDown` / `InputEvent::PressEnter` 复刻。
+> 6. **悬垂引用**（引用的档案被删 / 改名）：字段位仍显示当初引用时记下的名称，不退回占位文案——此时卡片处于「引用 → 只读」态，退回「未引用」会自相矛盾；真正的报错由连接 / 测试连接给出（见上条 A2 严格模式）。
 
 ## 4. 关键交互
 
