@@ -1377,7 +1377,7 @@ fn last_submitted(exec: &Arc<FakeExec>) -> ExecRequest {
 
 // ---------- 刀 B-1b：宿主类文档命令都交到工作台的文档命令口 ----------
 
-/// 四条文档命令（打开 / 保存 / 另存为 / 关闭）**都不在本网关落地**，只按标签转交工作台。
+/// 宿主类文档命令（打开 / 保存 / 另存为 / 关闭 / 历史）**都不在本网关落地**，只按标签转交工作台。
 ///
 /// 为什么钉这条：面板把 `doc.*` / `panel.close` 当宿主命令交出来，而落点（系统文件对话框、
 /// 「当前是哪份文档」、未保存三态确认）全在工作台。工作台不许 import 编辑器动作类型
@@ -1400,7 +1400,7 @@ fn host_document_commands_are_handed_to_the_workbench_port(cx: &mut TestAppConte
         "文档命令不该提交 SQL 执行"
     );
 
-    // ② 装口后：四条逐条按标签转交，且执行通道依旧干净
+    // ② 装口后：五条逐条按标签转交，且执行通道依旧干净
     let seen: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
     let seen_in = Rc::clone(&seen);
     let port: workbench::editor_seam::DocCommandPort = Rc::new(
@@ -1410,14 +1410,26 @@ fn host_document_commands_are_handed_to_the_workbench_port(cx: &mut TestAppConte
     );
     gateway.attach_doc_commands(Rc::new(RefCell::new(Some(port))));
 
-    for tag in ["doc.open", "doc.save", "doc.save-as", "panel.close"] {
+    for tag in [
+        "doc.open",
+        "doc.save",
+        "doc.save-as",
+        "panel.close",
+        "view.history",
+    ] {
         press(&gateway, &key, tag, cx);
     }
 
     assert_eq!(
         *seen.borrow(),
-        vec!["doc.open", "doc.save", "doc.save-as", "panel.close"],
-        "每条都要按原标签交到工作台"
+        vec![
+            "doc.open",
+            "doc.save",
+            "doc.save-as",
+            "panel.close",
+            "view.history"
+        ],
+        "每条都要按原标签交到工作台（历史面板的 tab 挂载只在那一边做得到）"
     );
     assert!(
         exec.submitted.lock().expect("锁没坏").is_empty(),
@@ -1472,6 +1484,116 @@ fn execute_all_takes_the_whole_document(cx: &mut TestAppContext) {
     assert_eq!(request.code(), "select 1;\nselect 2;", "整篇，不丢语句");
     assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
 }
+
+// ---------- M7-F-4a：工具栏目录里补的四条命令 ----------
+// 四条都只是"命令 → 取哪一段"的差别：选区 / 光标语句的取舍在 `editor_run`，这里钉住
+// 命令标签确实接到了那条路上（标签拼错就会退回 `Ran::Unrouted`，一条都不会提交）。
+
+/// 选中整篇（光标被内核放到选区尾端），然后按「执行选区」
+fn select_everything(
+    gateway: &Rc<AppEditorGateway>,
+    key: &DocKey,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
+    // 顺序必须"先光标后选区"：内核的 `set_cursor_position` 会清掉选区，反过来选区就没了
+    cx.update(|window, cx| gateway.reveal(key, 1, 0, window, cx))
+        .expect("定位第二行");
+    let view = gateway.view_of(key).expect("面板已挂");
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.body()
+                .update(cx, |body, cx| body.select_range(0, 20, cx));
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_explicit_selection_command_takes_only_the_selection(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    select_everything(&gateway, &key, cx);
+    press(&gateway, &key, "run.execute-selection", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(request.code(), "select 1;\nselect 2;", "选区就是提交内容");
+    assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
+    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只提交一条");
+}
+
+#[gpui_kit::test]
+fn execute_current_ignores_the_selection_and_runs_the_caret_statement(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    // 同一份夹具里选区覆盖整篇：主执行会吃选区，显式「执行当前语句」必须不吃
+    select_everything(&gateway, &key, cx);
+    press(&gateway, &key, "run.execute", cx);
+    assert_eq!(
+        last_submitted(&exec).code(),
+        "select 1;\nselect 2;",
+        "夹具前提：主执行走选区"
+    );
+    press(&gateway, &key, "run.execute-current", cx);
+    assert_eq!(
+        last_submitted(&exec).code(),
+        "select 2",
+        "光标在文末（选区尾端）：只跑光标那条语句，选区不参与"
+    );
+}
+
+#[gpui_kit::test]
+fn the_selection_command_is_refused_when_nothing_is_selected(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute-selection", cx);
+
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "没有选区就不提交：显式命令不回退到光标语句"
+    );
+}
+
+#[gpui_kit::test]
+fn execute_new_set_uses_the_main_target_and_lands_in_a_new_set(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    // 光标在文首、无选区：取段口径与主执行一致（第一条语句）
+    press(&gateway, &key, "run.execute-new-set", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(request.code(), "select 1", "取段同主执行：光标所在语句");
+    assert_eq!(
+        request.placement(),
+        editor_model::result::Placement::NewSet,
+        "落新结果集"
+    );
+    assert_eq!(request.document().as_str(), key.as_str(), "归属不能错");
+}
+
 
 #[gpui_kit::test]
 fn an_empty_document_is_refused_without_submitting_anything(cx: &mut TestAppContext) {

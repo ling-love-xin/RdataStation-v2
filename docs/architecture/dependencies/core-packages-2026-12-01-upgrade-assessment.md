@@ -267,9 +267,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 | 钩子 / API | 不接的后果 | 优先级 |
 |---|---|---|
-| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 |
+| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 ✅ 已接（`22f67e02`） |
 | `visible_columns_changed` | 横向滚动/列数变化时无回调，宽表无法按可见列做按需准备（我们 54 处 `visible_rows` 只覆盖了行方向） | **P0（宽表）** |
-| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 |
+| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 ✅ 已接（`4258d5ec`，上限 600px） |
 | `loading` / `render_loading` | 表内无加载行，分页取数只能靠状态栏提示 | P1 |
 | `Column::fixed_right` / `ColumnFixed::Right` | 只能左固定，不能右固定（DBeaver 场景弱需求） | P2 |
 | `scrollbar_mode` / `scrollbar_visible`（1 处）/ `scroll_bounce` / `fixed_cols_border` | 滚动条形态、回弹、固定列分隔线全部用默认，DBeaver 风格细常显滚动条无法对齐 | P2 |
@@ -285,8 +285,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径与组件 `dump` 可能不同（行号列、固定列顺序） |
 
 **结论**：能力释放度约是「行为主干全通、周边接口没接」。主干（选择/列宽/排序/固定/分页/空态/右键）都在用；
-真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `max_width`、`loading` 行、
-`cell_label`/`row_label` 读屏文本**——这四项都直接对应我们的既有痛点（宽表、10 亿级分页、a11y）。
+真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `loading` 行**——
+`cell_label`/`row_label` 读屏文本（`22f67e02`）与 `Column::max_width`（`4258d5ec`，上限 600px）已落地，
+剩下两项同样直击既有痛点（宽表、10 亿级分页）。
 
 **能不能不升级就补齐？能。**
 
@@ -379,6 +380,80 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | TabBar 空白区 | `last_empty_space` **0 次** | 空白区双击/拖拽新建未做（需求本身也未定） |
 | Tab 读屏 | `aria_label` **0 次** | 页签对读屏无名 |
 | List 右键 | `right_clicked_index` **0 次** | 右键行定位与组件不同源 |
+
+### 5.9 释放台账：哪些必须释放、哪些写清理由、各怎么做
+
+> **决策变更（2026-12-01，用户明确）**：**不再以 DBeaver 像素级视觉为基准**。
+> §5.8 B 类里"真值 16px 单支带杆箭头"这条理由随之失效——表格排序图标从"不该换"翻转为"可直接释放"
+> （组件 0.10 本来就提供**可点击的三态排序**，见下）。
+
+四档判据，每项能力必须落进一档，档位本身就是"已处理"的证明：
+
+| 档 | 定义 | 处理方式 |
+|---|---|---|
+| **R1 立即释放** | 改 1–2 处调用、无回归面 | 进当前迭代，每项配一条断言 |
+| **R2 排期释放** | 结构性（跨 crate / 迁移原语 / 需序列化） | 单独任务书，按 crate 分批 |
+| **R3 主动不释放** | 自建替代更合适 / 无产品场景 | 写明理由 + 复核触发条件，不进待办 |
+| **R4 靠补丁** | 上游未公开（`pub(super)` 或不存在） | 记入 §8.2 补丁清单，升级时重打 |
+
+**`table`（结果集）**
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| 排序图标与点击 | **R1（新增，翻转自 §5.8 B）** | 删 `grid/header.rs` 自绘 `sort_control`，`column()` 设 `sort(ColumnSort::Default)`；组件 `render_sort_icon` 自带 `perform_sort` listener（`state.rs:2087-2123`），循环 降→升→清（`:1606-1610`），点其他列自动复位（`:1612-1620`）；我们的 `perform_sort` 已实现（`grid/table_impl.rs`）。连带退役 `grid/sort_icon.rs` 与相关断言 |
+| `visible_columns_changed` | R1 | 实现 trait 方法，可见列 `Range` 变化时按列刷新（宽表） |
+| `Column::max_width` | R1 | ✅ **已落地**（`4258d5ec`）：`ui::RESULT_COLUMN_MAX_WIDTH = px(600.)`，数据列与转置的字段/值两列都挂；超宽的历史落盘值在 builder 阶段被拉回（`column.rs:239-243`），拖拽与 `fit_col` 另由 `state.rs:1578` 的 `.min(max_width)` 兜住 |
+| `loading` / `render_loading` | R1 | `loading()` 返回分页取数中，行内骨架用默认实现 |
+| `cell_label` / `row_label` | R1 | ✅ **已在做**（`22f67e02` 接上无障碍的 cell_label/row_label） |
+| `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | R1 | `DataTable::new(..)` 上链三处；理由与 DBeaver 无关 = 可发现性 |
+| `fixed_right` | R2 | 有"操作列"再上 |
+| `group_headers` / `render_group_th` / `col_span` | R3 | 结果集无分组表头场景 |
+| `render_last_empty_col` / `dump_range` / `headers` | R3 | 默认实现够用；导出走自实现 TSV，口径已自有测试 |
+
+**`list`（列表/树）**
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| 行选中/右键/搜索 | **R2** | `workbench_shell/src/tree.rs`（398 行原语）改 `ListItem`；`set_selectable`、`right_clicked_index`、`set_searchable` 替代自管。影响 `database/nav_view/rows.rs`(3551)、`scratchpad/rows.rs`(1022) 等约 20 处行级命中 |
+| `ListEvent` / `on_mouse_enter` | R3 | 自管等价，无收益 |
+
+**`theme`**：`set_scrollbar_mode` + `sync_scrollbar_appearance` **R1**（启动一次）；`MotionTokens`/`with_motion` **R2**（动效统一）；`ResizableTheme`/`ScrollbarTheme` **R3**。
+
+**`dock`**：`dock_locked` **R1**（布局锁定一键，正是我们提过的需求）；`DockAreaState` 快照/恢复 **R2**（需序列化 + 兼容校验）；`TabGroupRenderer`/`PanelBuilder` **R3**。
+
+**`tab`**：`aria_label` **R1**（逐页签加，读屏）；`last_empty_space` **R3/待产品**（空白区双击新建尚未定需求）。
+
+**`dialog`**：`close_on_escape` / `close_on_backdrop_press` **R1**（先核对我们现有 Esc/背板关闭是否为自实现，是则换）；`entrance` **R3**；`DialogFooterButton`/`DialogClose` **R3**（footer 已统一在 `workbench/src/components/dialog_helpers.rs`）。
+
+**`tooltip`**：`show_delay`/`grace_period` **R1**（全局统一提示延迟）；`key_binding` **R2**（菜单项显示快捷键）。
+
+**`popover`**：`set_open`/`toggle_open`/`set_on_open_change` **R2**（受控开合，涉及结果集浮层表）。
+
+**`select`**：`highlight_matches` / `accessibility_value` **R1**（搜索命中高亮 + 读屏值）。
+
+**`setting`**：`number_input` **R2（候选）**——自动刷新间隔现在用普通输入框 + 解析兜底（`result_panel/src/auto_refresh.rs:143` 注释），组件数值输入能从根上消掉那段兜底；`resettable` **R2**；`sidebar_*` **R3**。
+
+**`resizable`**：`reset_panel` / `ResizableState` **R2**（布局重置）；`with_appearance` **R3**。
+
+**`accordion`**：`keep_mounted` **R1**（收起不再卸载重建）。
+
+**`notification`**：`NotificationSettings`（系统/应用内开关）**R3/待产品**——系统通知是产品决策，不是能力缺口。
+
+**`button` / `menu`**：`ButtonGroup`/`ToggleGroup` **R3**（无分段控件场景）；`ContextMenuState`/`menu_element*` **R3**（`PopupMenuItem` 等价）。
+
+**`input`（489 项里未接的 307）**：全部 **R3**——`body/completion.rs`（187 行）等为自建替代，弃用等于重做 LSP UI。
+**复核触发条件**：上游若把补全/悬停做成可接线的 delegate（0.12 的公开面差异里未见），再重新评估。
+
+**`scroll`**：`scroll_bounce` **R1**（一行）。
+
+**汇总：R1 共 13 项，可一次性打包**（table 6 + theme 2 + dock 1 + tab 1 + dialog 2 + tooltip 1 + accordion 1 + scroll 1 − 已完成 3 项：`cell_label`/`row_label`、`Column::max_width`），
+全部是调用点级改动，无结构性风险；R2 三项（list 迁移 / popover 受控 / dock 快照）需要独立任务书；R3 已写明理由，不再讨论。
+
+**"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
+1. 每次代际升级前重跑 `.rds/tmp/comp_audit.py`，与台账 diff，新增/消失的符号必须归入某一档；
+2. R4 项随 §8.2 补丁清单联动，补丁能退役时台账同步销号；
+3. R1 每项验收 = 一条断言或快照；R2 验收 = 任务书里的验收条件；
+4. 本文档只在一处维护（当前多分支有副本，合并到 `main` 时以最新一份为准）。
 
 ## 6. 我们实际建在哪一层（证据）
 

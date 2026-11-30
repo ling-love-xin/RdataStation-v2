@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 use editor_model::ids::DocumentId;
 use editor_model::result::{Envelope, Outcome, Placement, ResultKind};
-use result_panel::store::{ResultEntry, ResultStore};
+use result_panel::store::{CountState, ResultEntry, ResultStore};
 
 use crate::editor_result::{entry_of, placement_of};
 
@@ -41,6 +41,17 @@ pub enum Recorded {
     /// `ok` = 这批写成功（失败回执一律按 conflict 回投）；`marked` = 变更集真的在、
     /// 标记已落（没在途登记 / 变更集已被替换掉时为 `false`，调用方据此只显示提示）。
     Commit { ok: bool, marked: bool },
+    /// 「统计行数」的回执（`Placement::Count`，**不落槽**）
+    ///
+    /// `rows` = 计出来的总行数；`None` = 没计出来（原因已经记在槽位的 `CountState::Failed`
+    /// 上，投影时由 `sync_input` 读出进状态提示），或回执到时那份结果已经没了。
+    /// 只放一个 `Option<u64>` 是为了保住本枚举的 `Copy`——失败原文不该在这里再存一份。
+    Count { rows: Option<u64> },
+    /// 「分组」重查的回执（`Placement::Grouping`，**不落槽**）
+    ///
+    /// `ok` = 分组查成功了（表格走面板的 `set_group_projection`，失败走 `clear_group_projection`）。
+    /// 存储层只报结局：分组投影是面板态，不在这里留副本——留着就会出现「两个分组视图谁对」。
+    Grouped { ok: bool },
 }
 
 /// 非表格回执的留存：卡片要的全部（正文 + 耗时）
@@ -126,6 +137,16 @@ impl EditorResultStore {
 
     /// 收下一次执行的回执
     pub fn record(&mut self, envelope: &Envelope) -> Recorded {
+        // 「分组」重查的回执（`Grouping`）：不落槽，表格由宿主交给面板的分组页
+        if envelope.meta().placement == Placement::Grouping {
+            return Recorded::Grouped {
+                ok: !matches!(envelope.outcome(), Outcome::Error(_)),
+            };
+        }
+        // 「统计行数」的回执（`Count`）：不落槽，只把首格数字记到那份结果上
+        if envelope.meta().placement == Placement::Count {
+            return self.record_count(envelope);
+        }
         // 写回语句的回执（`NoSet`）：不落任何结果槽，只回投变更集标记（3-6-4）
         if envelope.meta().placement == Placement::NoSet {
             return self.record_commit(envelope);
@@ -170,6 +191,39 @@ impl EditorResultStore {
         } else {
             Recorded::Table { sets, active }
         }
+    }
+
+    /// 「统计行数」的回执：不落槽，只把 `COUNT(*)` 的首格记到**当前选中**的那份结果上
+    ///
+    /// 为什么认领选中项而不是按 SQL 反查：用户点的就是当时选中那份的「统计行数」。
+    /// 回执到时结果已被替换 / 文档已关 → 直接丢弃——把 A 的行数标到 B 头上，
+    /// 比什么都不显示更糟。
+    fn record_count(&mut self, envelope: &Envelope) -> Recorded {
+        let document = envelope.document().clone();
+        let Some(index) = self.store.active_index(&document) else {
+            return Recorded::Count { rows: None };
+        };
+        let state = match envelope.outcome() {
+            Outcome::Table(table) => {
+                let first = table
+                    .rows()
+                    .first()
+                    .and_then(|row| row.first())
+                    .and_then(|cell| cell.as_text().trim().parse::<u64>().ok());
+                match first {
+                    Some(rows) => CountState::Known(rows),
+                    None => CountState::Failed("计数回执里读不到一个整数".to_string()),
+                }
+            }
+            Outcome::Error(text) => CountState::Failed(text.clone()),
+            other => CountState::Failed(format!("没拿到计数回执（{}）", other.summary())),
+        };
+        let rows = match &state {
+            CountState::Known(rows) => Some(*rows),
+            CountState::Failed(_) => None,
+        };
+        self.store.set_count_state(&document, index, state);
+        Recorded::Count { rows }
     }
 
     /// 登记一次在途写回提交（提交请求**已成功发出**之后调用；发不出去不要登记）

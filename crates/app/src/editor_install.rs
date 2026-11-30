@@ -72,6 +72,19 @@ pub fn install(shared: &Shared) -> Result<(), String> {
         shared.export_path_slot.clone(),
         shared.reveal_object_slot.clone(),
     );
+    // 结果集样式重应用口（M7 F-1）：设置页改了结果集偏好 → 工作台 `on_settings_changed`
+    // 调这个口，由本网关把改动重灌到所有**已打开**的结果区宿主（`ResultStylePort` 无
+    // `Window` 参数：重灌的是面板字段，下一帧自己重绘）。
+    // 用弱引用捕获：`Shared` 持有这个口，口若强持网关就是 `Shared → 口 → 网关` 的 Rc 环
+    // （与上面几个 sink 同一条口径）。
+    {
+        let weak_gateway = Rc::downgrade(&gateway);
+        shared.install_result_style(Rc::new(move |app: &mut gpui_kit::App| {
+            if let Some(gateway) = weak_gateway.upgrade() {
+                gateway.reapply_result_style(app);
+            }
+        }));
+    }
     // 失败回流（N5-3）：结果槽里的错误卡由结果区自己画。**全局红条只由工作台订阅弹**
     // （`EditorSignal::ExecutionFailed` → `notification::notify_error`）：刀 B-1b 之后
     // 工作台已接管编辑区，这里再弹一次就是同一次失败两条红条。sink 只留日志（诊断用）。

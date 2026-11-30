@@ -65,8 +65,12 @@ pub struct Pumped {
     pub skipped: usize,
     /// 写回语句的回执（不落槽，只回投变更集标记）
     pub committed: usize,
+    /// 「统计行数」的回执（不落槽，只登记到那份结果上）
+    pub counted: usize,
     /// 被通知的宿主个数
     pub notified: usize,
+    /// 「分组」重查的回执（不落槽，写进面板分组页的内嵌网格；成功 / 失败都计一次）
+    pub grouped: usize,
     /// 本轮出现的失败回执（给宿主做全局通知用；不入槽的形态不会出现在这里）
     pub failures: Vec<Failure>,
     /// 本轮**成功**执行过的文档（去重；草稿元数据回写用，与 `failures` 互斥）
@@ -181,6 +185,10 @@ impl ExecPump {
                     // 「取段失败保留分支」（`Skipped`）不是成功——旧 `ExecReceipt` 也不含它。
                     let succeeded = match &recorded {
                         Recorded::Table { .. } | Recorded::Commit { .. } => true,
+                        // 分组回执：查成功才算成功（失败已由面板在原处分摆原因）
+                        Recorded::Grouped { ok } => *ok,
+                        // 计数回执：数成功才算成功（失败原因已经记到那份结果上）
+                        Recorded::Count { rows, .. } => rows.is_some(),
                         Recorded::Output { .. } => {
                             !matches!(envelope.outcome(), Outcome::Error(_) | Outcome::Cancelled)
                         }
@@ -202,8 +210,24 @@ impl ExecPump {
                             }
                         }
                         Recorded::Commit { .. } => pumped.committed += 1,
+                        Recorded::Count { .. } => pumped.counted += 1,
+                        Recorded::Grouped { .. } => pumped.grouped += 1,
                     }
                     let document = envelope.document().clone();
+                    // 分组回执不走「投影重算」：它的目标是面板分组页的内嵌网格，
+                    // 主结果集与标签条都不该动（动了用户会以为又跑出一份结果）。
+                    if matches!(recorded, Recorded::Grouped { .. }) {
+                        for (known, host) in &self.hosts {
+                            if known != &document {
+                                continue;
+                            }
+                            if let HostRef::Sql(weak) = host {
+                                if let Some(host) = weak.upgrade() {
+                                    host.update(cx, |host, cx| host.apply_group_reply(&envelope, cx));
+                                }
+                            }
+                        }
+                    }
                     if succeeded && !pumped.succeeded.contains(&document) {
                         pumped.succeeded.push(document.clone());
                     }

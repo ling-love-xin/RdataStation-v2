@@ -539,6 +539,33 @@ pub fn reveal_object(slot: &RevealObjectSlot) -> Option<RevealObjectPort> {
     slot.borrow().clone()
 }
 
+/// 结果集样式偏好的重应用口：设置页改了结果集偏好之后，让**已经上屏**的结果面板
+/// 立刻重读并重绘（M7 F-1「结果集即时换样式」）。
+///
+/// 为什么两端都要这个口：改值的是设置窗口，它只认 `on_settings_changed`
+/// （`settings::SettingsHost`）；而持有结果面板实体的在 `rds-app`（门禁 ② 之三：
+/// 工作台不依赖任何 editor crate）。两边唯一都认的形状就是这个 `Rc<dyn Fn(&mut App)>`
+/// ——工作台在设置变更回调里调它，实现方（`rds-app`）在里面遍历已开的结果区宿主。
+///
+/// 为什么不带 `&mut Window`：重灌的是面板字段 + `cx.notify()`，下一帧自己重绘。
+/// 借设置窗口的 `Window` 去刷别的窗口里的面板是错的（拿错窗口的渲染上下文）。
+///
+/// `None` = 未装配：设置改动照旧落盘，只是要重开文档才看到新样式（如实退化，不假装生效）。
+pub type ResultStylePort = Rc<dyn Fn(&mut App)>;
+
+/// 结果集样式重应用口的插座。
+pub type ResultStyleSlot = Rc<RefCell<Option<ResultStylePort>>>;
+
+/// 空插座。
+pub fn result_style_slot() -> ResultStyleSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取重应用口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn result_style(slot: &ResultStyleSlot) -> Option<ResultStylePort> {
+    slot.borrow().clone()
+}
+
 /// 文档元数据检查器：绝对路径 + 当前项目根（`None` = 项目外）→ 属性面板要画的分组
 /// （空 vec = 这份文件没有文档级元数据）。
 ///

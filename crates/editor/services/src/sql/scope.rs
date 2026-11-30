@@ -65,6 +65,25 @@ pub fn target_at(text: &str, selection: Range<usize>, cursor: usize) -> Option<R
 }
 
 /// 只看光标所在语句（忽略选区）：显式「执行当前语句」用它
+pub fn statement_only(text: &str, cursor: usize) -> Option<RunTarget> {
+    statement_at(text, cursor).map(|code| RunTarget {
+        scope: RunScope::Statement,
+        code,
+    })
+}
+
+/// 只跑选区：显式「执行选区」用它
+///
+/// 与 [`target_at`] 的差别只在**不回退**：选区为空（或只有空白）时返回 `None`，
+/// 调用方据此提示"先选一段"——显式命令不该悄悄改成跑光标那句。
+pub fn selection_only(text: &str, selection: Range<usize>) -> Option<RunTarget> {
+    trimmed(slice(text, &selection)).map(|code| RunTarget {
+        scope: RunScope::Selection,
+        code: code.to_string(),
+    })
+}
+
+/// 光标所在语句的原文（不带来源标签；`None` = 切不出语句）
 pub fn statement_at(text: &str, cursor: usize) -> Option<String> {
     let cursor = cursor.min(text.len());
     let spans = split_statements(text);

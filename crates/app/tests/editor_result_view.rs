@@ -689,3 +689,113 @@ fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {
         assert!(!still_hidden, "全部显示要撤销上面的隐藏");
     });
 }
+
+// ---------------- 统计行数（CountRows 回执 → 投影） ----------------
+
+/// 计数回执：**不落槽**，只把数字记到原结果上；投影把「共 N 行」并到工具栏。
+#[test]
+fn a_count_reply_lands_on_the_same_result_without_a_new_tab() {
+    let counted = TableData::new(
+        vec![Column::new("count", "int8")],
+        vec![vec![CellValue::Int(12_345)]],
+        false,
+    )
+    .expect("行宽一致");
+    let count = Envelope::new("doc-1", "run-3", Some(40), Outcome::Table(counted))
+        .with_meta(meta("SELECT COUNT(*) FROM (…) rds_count", Placement::Count));
+    let store = landed(&[
+        table_envelope("select id, name from t", Placement::Replace),
+        count,
+    ]);
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+
+    assert_eq!(input.tabs.len(), 1, "计数不该多出一个结果集标签");
+    assert_eq!(
+        input.toolbar.as_ref().and_then(|t| t.actual_rows),
+        Some(12_345),
+        "数出来的总数要上工具栏"
+    );
+    assert_eq!(
+        input.toolbar.as_ref().map(|t| t.rows),
+        Some(Some(2)),
+        "已抓行数不变（总数是另一件事）"
+    );
+    assert_eq!(
+        input.status.as_ref().map(|s| s.total_rows),
+        Some(2),
+        "状态行仍摆已抓行数，不被总数顶掉"
+    );
+}
+
+/// 计数失败：原因进状态提示，工具栏不摆总数（不编 0）。
+#[test]
+fn a_failed_count_reports_the_reason_in_the_notice() {
+    let failed = Envelope::new("doc-1", "run-4", Some(7), Outcome::Error("权限不足".into()))
+        .with_meta(meta("SELECT COUNT(*) FROM (…) rds_count", Placement::Count));
+    let store = landed(&[
+        table_envelope("select id, name from t", Placement::Replace),
+        failed,
+    ]);
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+
+    assert_eq!(input.tabs.len(), 1, "失败回执同样不该多出标签");
+    assert_eq!(
+        input.notice.as_deref(),
+        Some("统计行数失败：权限不足"),
+        "失败原因要让用户看得见"
+    );
+    assert_eq!(
+        input.toolbar.as_ref().and_then(|t| t.actual_rows),
+        None,
+        "没数出来就不摆总数"
+    );
+}
+
+/// 分组回执只写面板「分组」页：主结果与结果标签条都不动（`Placement::Grouping` 的宿主侧合同）
+#[gpui_kit::test]
+fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    // 主结果先上屏（真实路径里是执行通道写完再通知宿主重投影）
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+
+    let grouped = table_envelope(
+        "select \"name\", count(*) as count from (select id, name from t) as src group by \"name\"",
+        Placement::Grouping,
+    );
+    cx.update(|_window, cx| {
+        host.update(cx, |host, cx| host.apply_group_reply(&grouped, cx));
+    });
+
+    cx.update(|_window, cx| {
+        let grouped_sql = host
+            .read(cx)
+            .panel()
+            .read(cx)
+            .group_query()
+            .map(str::to_string);
+        assert_eq!(
+            grouped_sql.as_deref(),
+            Some(
+                "select \"name\", count(*) as count from (select id, name from t) as src group by \"name\""
+            ),
+            "分组页要记住这条分组语句（工具条说明位读它）"
+        );
+        assert_eq!(
+            store.borrow().set_count(&doc()),
+            1,
+            "分组结果不建结果槽，主结果仍是唯一一份"
+        );
+    });
+}

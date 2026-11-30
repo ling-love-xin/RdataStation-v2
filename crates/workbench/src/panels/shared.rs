@@ -369,6 +369,10 @@ pub struct Shared {
     /// 历史面板挂载闭包（M7 F-8b）：面板实体归 `rds-app`（只有它认识 `editor_ui`），
     /// 工作台只摆位；`None` = 未装配（右栏历史 tab 显示空态）。
     pub history_panel: crate::editor_seam::HistoryPanelSlot,
+    /// 结果集样式重应用口（M7 F-1）：设置页改结果集偏好后，由工作台的
+    /// `on_settings_changed` 调它，让已上屏的结果面板立刻换样式。由 `rds-app`
+    /// 装配期放入（只有它持有结果区宿主）；`None` = 未装配（改设置要重开文档才生效）。
+    pub result_style_slot: crate::editor_seam::ResultStyleSlot,
     /// 连接对话框的项目下拉选中「＋ 新增项目」→ 宿主打开项目新建入口（由 `WorkbenchView` 消费）。
     pub project_new_request: Rc<Cell<bool>>,
     /// 连接对话框的项目下拉选中「打开现有目录…」→ 宿主打开目录选择（由 `WorkbenchView` 消费）。
@@ -566,6 +570,7 @@ impl Shared {
             reveal_object_slot: crate::editor_seam::reveal_object_slot(),
             doc_meta: crate::editor_seam::meta_slot(),
             history_panel: crate::editor_seam::history_slot(),
+            result_style_slot: crate::editor_seam::result_style_slot(),
             mock_panel: Rc::new(RefCell::new(None)),
             pending_temp_cleanup: Rc::new(Cell::new(false)),
             insight_panel: Rc::new(RefCell::new(None)),
@@ -805,6 +810,16 @@ impl Shared {
     /// 取结果区导航定位口（未装配时为 `None`：引用页按钮如实说“未接入导航定位”）。
     pub fn reveal_object(&self) -> Option<crate::editor_seam::RevealObjectPort> {
         crate::editor_seam::reveal_object(&self.reveal_object_slot)
+    }
+
+    /// 装配期放入结果集样式重应用口（`rds-app` 调用；重复安装 = 替换）。
+    pub fn install_result_style(&self, port: crate::editor_seam::ResultStylePort) {
+        *self.result_style_slot.borrow_mut() = Some(port);
+    }
+
+    /// 取结果集样式重应用口（未装配时为 `None`：设置改动照旧落盘，重开文档才生效）。
+    pub fn result_style(&self) -> Option<crate::editor_seam::ResultStylePort> {
+        crate::editor_seam::result_style(&self.result_style_slot)
     }
 
     /// 装配期放入文档元数据检查器（`rds-app` 调用；重复安装 = 替换）。

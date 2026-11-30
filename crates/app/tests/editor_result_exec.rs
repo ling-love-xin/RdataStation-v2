@@ -353,13 +353,113 @@ fn segmented_fetch_is_left_to_the_execution_layer() {
     }
 }
 
+// ---------------- 统计行数（CountRows） ----------------
+
 #[test]
-fn row_count_is_left_to_the_execution_layer() {
-    let item = entry("select 1", Some("c1"));
-    assert_eq!(
+fn row_count_runs_a_count_query_without_touching_the_slot() {
+    // 已接（M7 缺口 `CountRows`）：包成 `SELECT COUNT(*)` 下发，落位 `Count`——
+    // 原结果必须留着，用户要的只是「一共多少行」，不是一份新结果
+    let item = entry("select * from orders ORDER BY id LIMIT 100", Some("c1"));
+    match plan(&ResultRequest::CountRows, Some(&item), &PanelFacts::default()) {
+        Plan::Run(run) => {
+            assert_eq!(
+                run.sql, "SELECT COUNT(*) FROM (\nselect * from orders\n) rds_count",
+                "只包一层，顶层 ORDER BY / LIMIT 都去掉：{}",
+                run.sql
+            );
+            assert_eq!(run.placement, Placement::Count, "计数不落槽");
+            assert_eq!(run.connection.as_deref(), Some("c1"));
+            assert!(
+                !run.show_sql,
+                "计数语句是自动生成的，摊到「执行SQL」页签会让人以为自己执行了它"
+            );
+            let notice = run.notice.expect("去掉了 LIMIT 要说明，否则数字变大无从解释");
+            assert!(notice.contains("LIMIT 100"), "{notice}");
+        }
+        other => panic!("期望可以提交，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn row_count_without_result_is_refused() {
+    assert!(matches!(
+        plan(&ResultRequest::CountRows, None, &PanelFacts::default()),
+        Plan::Refused(_)
+    ));
+}
+
+#[test]
+fn row_count_of_analysis_result_is_refused() {
+    // 分析结果是当时那份已抓行算出来的：它的 SQL 数不到源表总行数，如实拒绝
+    let item = entry("select 1", Some("c1")).with_analysis(true);
+    assert!(matches!(
         plan(&ResultRequest::CountRows, Some(&item), &PanelFacts::default()),
-        Plan::Unrouted
-    );
+        Plan::Refused(_)
+    ));
+}
+
+#[test]
+fn grouping_runs_a_group_query_and_keeps_the_main_result() {
+    // 已接（M7 缺口 `RunGroupingQuery`）：分组落 `Grouping` 档——表不进结果槽，
+    // 由执行泵交给面板「分组」页的内嵌网格（DBeaver `GroupingResultsContainer` 同口径）
+    let item = entry("select id, name from users ORDER BY id LIMIT 100", Some("c1"));
+    match plan(
+        &ResultRequest::RunGroupingQuery {
+            columns: vec!["name".to_string()],
+            duplicates_only: true,
+        },
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
+        Plan::Run(run) => {
+            assert_eq!(
+                run.sql,
+                "SELECT name, COUNT(*) AS count\nFROM (\nselect id, name from users\n) AS src\nGROUP BY name\nHAVING COUNT(*) > 1",
+                "分组包一层派生表（分组键是结果集的列），顶层 ORDER BY / LIMIT 都去掉：{}",
+                run.sql
+            );
+            assert_eq!(run.placement, Placement::Grouping, "分组结果不顶主结果");
+            assert_eq!(run.connection.as_deref(), Some("c1"));
+            assert!(
+                !run.show_sql,
+                "分组语句是替用户拼的，不摊到「执行SQL」页签"
+            );
+            let notice = run.notice.expect("去掉的 LIMIT 要说明，否则分组数变小无从解释");
+            assert!(notice.contains("LIMIT 100"), "{notice}");
+        }
+        other => panic!("期望可以提交，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn grouping_without_columns_is_refused() {
+    let item = entry("select id from users", Some("c1"));
+    match plan(
+        &ResultRequest::RunGroupingQuery {
+            columns: Vec::new(),
+            duplicates_only: false,
+        },
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
+        Plan::Refused(reason) => assert!(reason.contains("分组列"), "{reason}"),
+        other => panic!("期望拒绝，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn grouping_without_result_is_refused() {
+    match plan(
+        &ResultRequest::RunGroupingQuery {
+            columns: vec!["id".to_string()],
+            duplicates_only: false,
+        },
+        None,
+        &PanelFacts::default(),
+    ) {
+        Plan::Refused(reason) => assert!(reason.contains("没有可分组"), "{reason}"),
+        other => panic!("期望拒绝，得到 {other:?}"),
+    }
 }
 
 #[test]

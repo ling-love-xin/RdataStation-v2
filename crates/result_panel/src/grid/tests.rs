@@ -1784,6 +1784,63 @@ fn dragged_column_widths_are_remembered_by_column_name(cx: &mut gpui_kit::TestAp
     });
 }
 
+/// 【能力台账 R】列宽上限：每组列都带 `RESULT_COLUMN_MAX_WIDTH`，超宽的历史落盘值
+/// 在 builder 阶段被拉回（vendor `table/column.rs:239-243`）；拖拽与双击自适应另由
+/// 组件 `resize_cols` 的 `.min(max_width)` 兜（`table/state.rs:1578`）。
+#[gpui_kit::test]
+fn no_column_grows_past_the_max_width(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut grid = grid();
+    cx.update(|cx: &mut App| {
+        assert_eq!(
+            grid.column(1, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "数据列带上限"
+        );
+        assert_eq!(
+            grid.column(2, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "每一列都带，不只在首列"
+        );
+    });
+
+    // 历史落盘 / 会话恢复带来的超宽值：`.width(900)` 之后 `.max_width(600)` 把它拉回
+    grid.set_column_widths(&[crate::ui::RESULT_ROW_NUMBER_WIDTH, gpui_kit::px(900.)]);
+    cx.update(|cx: &mut App| {
+        assert_eq!(
+            grid.column(1, cx).width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "900px 的历史宽度被夹到上限"
+        );
+    });
+
+    // 上限之内的用户宽度原样保留：这道闸只拦超限
+    grid.set_column_widths(&[crate::ui::RESULT_ROW_NUMBER_WIDTH, gpui_kit::px(240.)]);
+    cx.update(|cx: &mut App| {
+        assert_eq!(
+            grid.column(1, cx).width,
+            gpui_kit::px(240.),
+            "240 在档内，不改动"
+        );
+    });
+
+    // 转置视图的「字段 / 值」两列走同一档上限（行号槽仍由自己的 400 + 不可拖兜住）
+    grid.set_transposed(true, 1);
+    cx.update(|cx: &mut App| {
+        assert_eq!(grid.columns_count(cx), 3);
+        assert_eq!(
+            grid.column(1, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "转置字段列同上限"
+        );
+        assert_eq!(
+            grid.column(2, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "转置值列同上限"
+        );
+    });
+}
+
 /// 【P1-5】列宽事件下标是视图列序：隐藏列后要经 `data_column` 换算，
 /// 宽度才落到对得上名的数据列上（否则隐藏一列后续列宽度整体错位）。
 #[gpui_kit::test]
@@ -1825,6 +1882,33 @@ fn the_first_column_is_a_row_number_gutter(cx: &mut gpui_kit::TestAppContext) {
         assert_eq!(grid.cell_text(1, 0, cx), "2");
         assert_eq!(grid.cell_text(0, 1, cx), "1", "数据从第 2 列开始");
         assert_eq!(grid.cell_text(1, 2, cx), "NULL");
+    });
+}
+
+/// 无障碍：单元格与整行的读屏文本必须接上（不接时每格只有 role、没有内容）
+///
+/// 组件只在 a11y 激活或 `test-support` 下取这两个钩子
+/// （`vendor/gpui-component/src/table/state.rs:1824` / `:2561`），没开读屏一律不调用。
+#[gpui_kit::test]
+fn a11y_labels_carry_cell_text(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let grid = grid();
+    cx.update(|cx: &mut App| {
+        // 行号槽读「第几行」
+        assert_eq!(grid.cell_label(0, 0, cx).as_deref(), Some("1"));
+        // 数据列读值；真 NULL 与导出同一口径（`NULL_TEXT`）
+        assert_eq!(grid.cell_label(0, 1, cx).as_deref(), Some("1"));
+        assert_eq!(grid.cell_label(1, 2, cx).as_deref(), Some("NULL"));
+        // 整行只报行号，不把整行几十列拼成噪音。
+        // 必须走全限定：裸写 `grid.row_label(1, cx)` 会被同名的**固有**方法
+        // （`view_rows.rs:682`，单参数）遮蔽，根本解析不到 trait 的那一个。
+        assert_eq!(
+            <ResultGridDelegate as gpui_kit::component::table::TableDelegate>::row_label(
+                &grid, 1, cx
+            )
+            .as_deref(),
+            Some("2")
+        );
     });
 }
 
@@ -1880,6 +1964,24 @@ fn toolbar_segments_follow_the_prototype_order() {
 
     // 什么都没执行过：一段都不摆
     assert!(ResultToolbar::default().segments().is_empty());
+}
+
+/// 统计行数之后：`行数 N / 共 M`——截断过的结果不会再看起来像「只有这些」
+#[test]
+fn toolbar_shows_the_actual_total_next_to_the_captured_rows() {
+    let counted = ResultToolbar {
+        rows: Some(500),
+        actual_rows: Some(12_345),
+        ..Default::default()
+    };
+    assert_eq!(counted.segments(), ["行数 500 / 共 12,345"]);
+
+    // 没数过（或者数失败）：仍只摆已抓行数，与今天完全一致
+    let plain = ResultToolbar {
+        rows: Some(500),
+        ..Default::default()
+    };
+    assert_eq!(plain.segments(), ["行数 500"]);
 }
 
 /// 状态行：`共 N 行` │ `已选第 M 行`，没选中就直说

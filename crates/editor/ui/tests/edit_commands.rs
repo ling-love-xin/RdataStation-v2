@@ -1,4 +1,4 @@
-// 责任: 编辑落点表的断言——命令表 18 条全部有落点、四类分类正确、只读态只拦改文本的动作、
+// 责任: 编辑落点表的断言——命令表 22 条全部有落点、四类分类正确、只读态只拦改文本的动作、
 // 行注释的纯计算与语言能力一致。
 //
 // 断言口径: 只测表与纯函数。真正由内核执行的部分（`input::*` 动作、`replace` 落回）需要有窗口的
@@ -179,7 +179,8 @@ fn doc_actions_close_over_the_handler_table_both_ways() {
         );
         assert!(route(tag).is_some(), "动作声明的标签没有落点: {tag}");
     }
-    assert_eq!(commands::ALL.len(), 17, "编辑器面板文档命令是 17 条");
+    // 21 = 原有 17 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    assert_eq!(commands::ALL.len(), 21, "编辑器面板文档命令是 21 条");
     let mut unique = commands::ALL.to_vec();
     unique.sort_unstable();
     unique.dedup();

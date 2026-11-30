@@ -245,6 +245,7 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
         tag,
         text: "SELECT 1;".to_string(),
         offsets: vec![0],
+        selection: None,
     };
     cx.update(|window, cx| sink(command("run.execute"), window, cx));
     cx.update(|window, cx| sink(command("doc.save"), window, cx));

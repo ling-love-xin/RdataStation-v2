@@ -1,8 +1,8 @@
 # 设置页导航分组 + 资源域并入：改动任务书
 
-状态：**三刀全部落地并验证**（侧栏 6 组 17 页）；资源组 3 叶（无「密钥来源」）；
-遗留见 §6
-更新：2026-11-30（第四叶「密钥来源」按铁律 §9 U2 撤除；`resources` 按归档模块口径改归「结果与分析」）
+状态：**侧栏 6 组 17 页已落地并验证**；第二轮页内分组整理 3 刀落地（含预览页，见 §8）；
+遗留见 §6 / §8.4
+更新：2026-12-01（第二轮：外观页合并、SQL 格式化拆组、设置页预览 HTML）
 
 ## 1. 目标与边界
 
@@ -187,3 +187,93 @@
 - 不动 `ConnectionScope` 三值枚举的迁移（数据源线的事，另案）。
 - 不动工作树里已有的在途改动（`result_panel/grid/header.rs`、`rowset.rs`、
   `workbench/components/data_objects/layout.rs`）。
+
+## 8. 第二轮：页内分组整理（2026-12-01）
+
+第一轮把「侧栏」理顺到 6 组 17 页；第二轮处理**页内**：同一页里若干组之间的
+标题、顺序与薄卡（1 项单独成卡）。
+
+### 8.1 实测基线（解析 `entries/*.rs`，非估计）
+
+登记 126 个 `SettingSpec`，其中 11 个 `entry: SettingEntry::Module`（navigator 7、
+resources 2、projects 1、scratchpad 1）不参与页面渲染（`registry::page_rows()` 过滤），
+**页面可见 115 行**。
+
+| 页（section） | 可见项 | 组数 | 组（标题 + 项数） |
+|---|---|---|---|
+| 外观 `appearance` | 7 | 2 | 主题与语言 4 / 窗口与标签栏 3 |
+| 布局 `layout` | 4 | 1 | 单组（无组标题，页级 description 兜住） |
+| 编辑器 `editor` | 16 | 3 | 编辑行为 11 / 新文档默认值 4 / 执行 1 |
+| SQL 分析 `sql_analysis` | 3 | 1 | 单组（**页级 description 缺**） |
+| SQL 格式化 `sql_format` | 12 | 3 | 排版 8 / 忽略标记 2 / 保存与运算符 2 |
+| 结果集面板 `result_panel` | 40 | 4 | 数据与显示 7 / 选择与操作 8 / 布局 5 / 类型样式 20（矩阵） |
+| 洞察 `insight` | 6 | 1 | 单组 |
+| 资产库 `resources` | 2 | 1 | 单组 |
+| 数据源导航 `navigator` | 8 | 2 | 名称与标签 4 / 行内信息 4（`filter` 组 7 项全是 Module，不渲染） |
+| 连接默认值 `connection` | 2 | 1 | 单组 |
+| 项目 `projects` | 1 | 1 | 单组 |
+| 通知 `notifications` | 11 | 4 | 静音（全局）2 / 弹出与消失 4 / 系统通知 4 / 同类合并 1 |
+| 启动 `startup` | 2 | 1 | 单组 |
+| 日志 `logging` | 1 | 1 | 单组（另有 2 个动作行） |
+| 认证档案 / 网络链路 / 连接环境 | — | — | 面板型，无 SettingSpec |
+
+> **勘误**：第一版解析把 `group_label: Some("…")` 判成了 `None`（正则只认裸字符串），
+> 一度得出「12 个组无标题」，并据此写了整改项。修正解析后实测——**多组页的组标题是全的**
+> （编辑器 3 组、结果集 4 组、导航 2 组、通知 4 组都有标题）。单组页
+> （布局 / SQL 分析 / 洞察 / 资产库 / 连接默认值 / 项目 / 启动 / 日志）没有组标题，
+> 那是单组页的正常形态，不是缺陷。
+
+由此真正可挑的两点（不是审美判断）：
+
+1. **薄卡**：`editor/exec`「执行」1 项（脚本执行超时）、`notifications/merge`「同类合并」
+   1 项、`logging` 整页 1 项（+2 动作行）、`projects` 1 项。都是 1 项自成一张卡。
+2. **页级描述缺一处**：`sql_analysis` 在 `page_description` 的 `match` 里没有分支，
+   页头是空白。
+
+### 8.2 已落地（3 刀，均通过 `cargo test -p rds-settings --lib -j 1` → 56 passed）
+
+| # | 提交 | 改动 | 效果 |
+|---|---|---|---|
+| 1 | `9dca4637` | `appearance.rs`：`tab_bar_max_width` / `tab_bar_variant` / `window_material` 三条的 `group` 统一为 `chrome`、`group_label` 统一为「窗口与标签栏」 | 外观页 3 组 → 2 组，消掉「窗口材质」1 项薄卡 |
+| 2 | `0cbd79f3` | `sql_format.rs`：12 条从 `group: "sql_format"` + `group_label: None` 拆为 `sql_layout`「排版」8 / `sql_ignore`「忽略标记」2 / `sql_behavior`「保存与运算符」2 | 全站最长单组（12 行平铺）变成 3 个有标题的组合组 |
+| 3 | `2d9a5203`（cherry-pick 自 `d1bc0896`） | `skeleton.rs`：`page_index_for` 旁的注释「资源域四叶」→「三叶」 | 注释与 `nav_groups::RESOURCE_SECTIONS`（3 叶）一致 |
+
+分组契约（`registry/mod.rs` 的 `groups_are_contiguous_and_consistently_named`）全程未破：
+同节内组必须连续、同 `(section, group)` 的 `group_label` 必须一致、`page_groups()`
+顺序 = 登记顺序、多分组节的每组必须有标题。
+
+### 8.3 设置页预览（`prototypes/settings-preview.html`）
+
+**用途**：在不启动应用、不改生产 UI 的前提下，把「侧栏 6 组 17 页 + 页内分组」按
+真实登记数据渲染出来，用于评审分组是否还乱。
+
+- 数据来源：`crates/settings/src/registry/entries/*.rs` 的 115 条可见行（含 `group` /
+  `group_label` / `label` / `hint` / `kind` / `default_json` / `disabled`）、
+  `nav_groups::NAV_GROUPS` + `RESOURCE_SECTIONS`、`skeleton::page_description`。
+- 复刻了三处渲染层行为，避免预览与真实界面不符：`result_panel` 的
+  对齐 / 着色 / 背景 / 字体 → 一张「类型样式」矩阵（20 项）；`layout` 与 `sql_format`
+  首组顶部的预览卡；`navigator` / `logging` 的「操作」组（动作行）。
+- 组标题缺失的组显式标「（无分组标题 · group_label: None）」——这正是 8.1 的问题 1，
+  预览页把它暴露出来，而不是用推断标题掩盖。
+- 交互：点组折叠、点页切换、搜索（页名 / 组名 / 项文案）、明暗切换；控件只是示意，
+  不写 `settings.json`。
+- 生成脚本：`.rds/tmp/gen_settings_preview.py`（过程脚本，不入库）；模板
+  `prototypes/_settings-preview.tpl.html`，改动登记表后重跑脚本即可刷新。
+
+### 8.4 遗留（未做，按优先级）
+
+1. **薄组**：`editor/exec`「执行」（1 项，脚本执行超时）与同页另两组的语义不同
+   （它管运行、那两组管编辑与默认值），建议保留独立组、组下补一句
+   `SettingGroup::description` 说明；`notifications/merge`「同类合并」（1 项）与
+   「静音（全局）」都属抑制重复，但一个是「静音」、一个是「合并窗口」，并入会让标题失配。
+   两项都需你拍板「并」还是「留 + 补说明」。
+2. **薄页**：`logging`（1 项 + 2 动作行）、`projects`（1 项）。页粒度合并会改变侧栏页数
+   （现 17 页）与 `page_index_for` 的「14 + 资源索引」映射，需单独立案，本轮不动。
+3. **`sql_analysis` 缺 `page_description`**：`page_description` 的 `match` 里没有该分支，
+   页头是空白（其余 16 页都有）。
+4. **语义错位两项**（改动会牵动行的连续性，需单独评估）：`navigator/filter` 里的
+   「启动时自动连接上次打开的连接」属连接行为而非过滤；`result_panel/data` 里的
+   「取段行数」属分页而非值呈现。
+5. **单组页无页内层次**（洞察 6 项、布局 4 项、资产库 2 项…）：一页一组，组标题意义
+   有限，靠页级 `description` 兜住即可，暂不做。
+

@@ -196,6 +196,43 @@ fn a_failed_append_keeps_the_rows_already_captured() {
     assert_eq!(host.set_count(&document("doc-1")), 1);
 }
 
+/// 分组回执（`Grouping`）：不落槽、不覆盖当前结果，只把「查成功 / 查失败」报给面板分组页
+#[test]
+fn a_grouping_receipt_never_touches_the_result_slots() {
+    let mut host = EditorResultStore::new();
+    let main = Envelope::new("doc-1", "h", Some(9), table(vec![row(1, "a", None)], false))
+        .with_meta(meta("select id, name, note from t", Placement::Replace));
+    host.record(&main);
+
+    let grouped = Envelope::new("doc-1", "h", Some(21), table(vec![row(2, "a", None)], false))
+        .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
+    assert_eq!(
+        host.record(&grouped),
+        Recorded::Grouped { ok: true },
+        "分组成功只报结局，不建槽"
+    );
+    assert_eq!(host.set_count(&document("doc-1")), 1, "槽位数量不变");
+    assert_eq!(
+        host.active(&document("doc-1")).expect("主结果还在").sql,
+        "select id, name, note from t",
+        "主结果不能被分组结果顶掉"
+    );
+
+    let failed = Envelope::new(
+        "doc-1",
+        "h",
+        Some(4),
+        Outcome::Error("分组重查超时".to_string()),
+    )
+    .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
+    assert_eq!(
+        host.record(&failed),
+        Recorded::Grouped { ok: false },
+        "分组失败也只报结局（原因由面板原地摆）"
+    );
+    assert_eq!(host.set_count(&document("doc-1")), 1, "失败也不建槽");
+}
+
 /// 新开一份（`NewSet`）：追加成第二个标签并选中它（"每次执行看新结果"）
 #[test]
 fn a_new_set_lands_as_a_second_tab_and_gets_selected() {

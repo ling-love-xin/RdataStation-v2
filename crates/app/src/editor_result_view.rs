@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
+use editor_model::result::{Envelope, Outcome};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
@@ -31,9 +32,10 @@ use result_panel::grid::{
 use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
 use result_panel::sets::ResultSetTab;
-use result_panel::store::ResultStore;
+use result_panel::store::{CountState, ResultStore};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
+use crate::editor_result::entry_of;
 use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
 use crate::editor_result_exec::{
     build_commit, CommitDraft, ExecSink, PanelFacts, PanelWrite, Reply,
@@ -72,6 +74,18 @@ pub fn sync_input(
     let sets = store.sets(document);
     let active = store.active_index(document).unwrap_or(0);
     let entry = store.active(document);
+    // 【CountRows】这份结果的实际总行数（用户点过「统计行数」才有）：工具栏据此把
+    // 「行数 500」写成「行数 500 / 共 12,345」，失败原因进状态提示——两处都只读槽位事实，
+    // 不在投影层另存一份（否则「数没数过」会出现两个真相）。
+    let count = store.count_state(document, active);
+    let actual_rows = match count {
+        Some(CountState::Known(rows)) => Some(usize::try_from(*rows).unwrap_or(usize::MAX)),
+        _ => None,
+    };
+    let count_notice = match count {
+        Some(CountState::Failed(text)) => Some(format!("统计行数失败：{text}")),
+        _ => None,
+    };
     // 编辑域（M6a-3-6-2）：判据由宿主给（通道 / 项目锁 / 文档只读 / 行定位），
     // 变更集 / 撤销栈读面板 `ResultStore` 的 per-slot 槽——两者都是现成快照，不做 I/O。
     let changes = store.change_set(document, active);
@@ -146,6 +160,7 @@ pub fn sync_input(
 
     let toolbar = entry.map(|item| ResultToolbar {
         rows: Some(row_count),
+        actual_rows,
         affected_rows: item.affected_rows,
         failed: item.failed(),
         elapsed_ms: Some(item.elapsed_ms),
@@ -186,7 +201,7 @@ pub fn sync_input(
     ResultSyncInput {
         tabs,
         active,
-        notice: None,
+        notice: count_notice,
         toolbar,
         status,
         grid,
@@ -430,10 +445,14 @@ impl EditorResultHost {
         self
     }
 
-    /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
+    /// 运行时可变的那批结果集偏好（M7 F-1）：列头附加 / 类型样式 / 侧栏宽 / 状态栏显隐 /
+    /// 选区统计 / 筛选栏开关。
     ///
-    /// 全局设置缺失（测试 / 早期启动）时静默跳过：面板自带默认值。
-    fn apply_settings(panel: &mut ResultPanel, window: &mut Window, cx: &mut Context<ResultPanel>) {
+    /// 为什么与 `apply_settings` 里的 `*_initial` 那批分开：那几项（分段行数 / 右侧标签 /
+    /// 统计数据项 / 分组偏好）的语义是"下一份结果或下次重开才用新值"（它们要在拿到
+    /// `Window` 时重建表格状态或标签条），设置页中途改它们不该打断用户正在看的结果。
+    /// 本函数只动字段，不要 `Window`，因此设置变更事件里可以直接调。
+    fn apply_runtime_settings(panel: &mut ResultPanel, cx: &mut Context<ResultPanel>) {
         let Some(settings) = cx.try_global::<settings::model::Settings>() else {
             return;
         };
@@ -442,16 +461,6 @@ impl EditorResultHost {
         let column_header_extra = settings.result_panel.column_header_extra;
         let type_style = settings.result_panel.type_style();
         let sidebar_width = settings.result_panel.sidebar_width as f32;
-        let segment_rows = settings.result_panel.segment_rows.max(0) as usize;
-        let stats_items = settings.result_panel.stats_items.clone();
-        let group_sort = settings.result_panel.group_sort.clone();
-        let group_duplicates_only = settings.result_panel.group_duplicates_only;
-        let open_tabs: Vec<RightTab> = settings
-            .result_panel
-            .open_tabs
-            .split(',')
-            .filter_map(|part| RightTab::parse(part.trim()))
-            .collect();
         let hidden_commands =
             StatusCommand::parse_hidden_list(&settings.result_panel.hidden_status_commands);
         let stat_prefs = SelectionStatPrefs {
@@ -467,14 +476,92 @@ impl EditorResultHost {
         panel.set_hidden_status_commands(hidden_commands, cx);
         panel.set_selection_stat_prefs(stat_prefs, cx);
         panel.set_show_filter_panel(show_filter_panel, cx);
+    }
+
+    /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
+    ///
+    /// 全局设置缺失（测试 / 早期启动）时静默跳过：面板自带默认值。
+    fn apply_settings(panel: &mut ResultPanel, window: &mut Window, cx: &mut Context<ResultPanel>) {
+        Self::apply_runtime_settings(panel, cx);
+        let Some(settings) = cx.try_global::<settings::model::Settings>() else {
+            return;
+        };
+        let segment_rows = settings.result_panel.segment_rows.max(0) as usize;
+        let stats_items = settings.result_panel.stats_items.clone();
+        let group_sort = settings.result_panel.group_sort.clone();
+        let group_duplicates_only = settings.result_panel.group_duplicates_only;
+        let open_tabs: Vec<RightTab> = settings
+            .result_panel
+            .open_tabs
+            .split(',')
+            .filter_map(|part| RightTab::parse(part.trim()))
+            .collect();
+
         panel.set_segment_rows_initial(segment_rows, window, cx);
         panel.set_stats_items_initial(&stats_items, cx);
         panel.set_group_prefs_initial(&group_sort, group_duplicates_only, cx);
         panel.set_open_tabs_initial(&open_tabs, cx);
     }
 
-    /// 事件路径的同步入口：重算投影并灌进面板。
+    /// 设置页改了结果集样式偏好 → 立刻重灌到**已上屏**的这份面板（M7 F-1）。
     ///
+    /// 调用方：网关的 `reapply_result_style`（经 `Shared::result_style` 插座由工作台
+    /// 在设置变更回调里触发）。只重灌 [`Self::apply_runtime_settings`] 那一批；不重建
+    /// 表格状态，所以不丢当前结果、不丢选区。
+    pub fn reapply_result_style(&mut self, cx: &mut Context<Self>) {
+        let panel = self.panel.clone();
+        panel.update(cx, |panel, cx| {
+            Self::apply_runtime_settings(panel, cx);
+        });
+        cx.notify();
+    }
+
+    /// 【D14 分组页】把一份 `Placement::Grouping` 回执写进面板「分组」页的内嵌网格
+    ///
+    /// 调用方：执行泵（[`ExecPump::pump`](crate::editor_exec_pump::ExecPump::pump) 认到
+    /// `Recorded::Grouped` 后按文档找到本宿主逐次调）。
+    /// 为什么**不**走 [`Self::refresh`]：`resync` 是「主结果集投影」，分组结果若走它
+    /// 会被当成一次主网格替换——用户会看到正在看的结果被分组结果顶掉。这里只碰面板
+    /// 分组页（`set_group_projection` / `clear_group_projection`），主网格与结果标签条不动。
+    pub fn apply_group_reply(&mut self, envelope: &Envelope, cx: &mut Context<Self>) {
+        let meta_sql = envelope.meta().sql.clone();
+        match envelope.outcome() {
+            Outcome::Table(_) => {
+                let Some(entry) = entry_of(envelope) else {
+                    self.panel.update(cx, |panel, cx| {
+                        panel.clear_group_projection(
+                            "分组回执不是表格，读不出列与行",
+                            Some(meta_sql),
+                            cx,
+                        );
+                    });
+                    return;
+                };
+                let sql = entry.sql.clone();
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_group_projection(
+                        entry.columns,
+                        entry.rows,
+                        entry.column_types,
+                        entry.column_annotations,
+                        entry.nulls,
+                        sql,
+                        cx,
+                    );
+                });
+            }
+            Outcome::Error(reason) => {
+                let reason = reason.clone();
+                self.panel.update(cx, |panel, cx| {
+                    panel.clear_group_projection(&reason, Some(meta_sql), cx);
+                });
+            }
+            // 取消 / 流 / 提示：分组页保持原样——不拿一条「没跑完」去清掉上一次的投影。
+            _ => {}
+        }
+    }
+
+    /// 事件路径的同步入口：重算投影并灌进面板。    ///
     /// 何时被调：执行回执落进 `EditorResultStore` 之后、切文档之后、面板动作改变了结果集之后
     /// （3-5 接在 `EditorView` 的回执落点）。**不在** `render` 里调。
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {

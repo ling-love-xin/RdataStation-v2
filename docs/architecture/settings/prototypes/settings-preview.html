@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置页预览 · 6 组 17 页 · RdataStation</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23C25B46'/%3E%3Cpath d='M9 11h14M9 16h14M9 21h8' stroke='%23fff' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --pagebg:#ECECEC; --bg:#FFFFFF; --fg:#333333; --border:#D4D4D4; --input-border:#B0B0B0; --group-box:#F5F5F5;
+  --sidebar:#F3F3F3; --sidebar-border:#E7E7E7; --accent:#E4E4E4; --hover:#F0F0F0;
+  --active-border:#C25B46; --muted:#8E8E8E; --primary:#C25B46; --primary-fg:#FFFFFF; --primary-hover:#A84A38;
+  --success:#16A34A; --success-bg:#F0FDF4; --warning:#B45309; --warning-bg:#FFFBEB;
+  --info:#2563EB; --info-bg:#EFF6FF; --danger:#DC2626; --danger-bg:#FEF2F2;
+  --shadow:0 18px 50px rgba(20,20,30,.14), 0 2px 8px rgba(20,20,30,.07);
+}
+[data-theme="dark"]{
+  --pagebg:#141414; --bg:#1E1E1E; --fg:#CCCCCC; --border:#3C3C3C; --input-border:#4F4F4F; --group-box:#171717;
+  --sidebar:#252526; --sidebar-border:#333333; --accent:#37373D; --hover:#2A2D2E;
+  --active-border:#E8846F; --muted:#8A8A8A; --primary:#E8846F; --primary-fg:#1E1E1E; --primary-hover:#F5A188;
+  --success:#89D185; --success-bg:#14532D; --warning:#CCA700; --warning-bg:#3A3105;
+  --info:#3794FF; --info-bg:#0F2A4A; --danger:#F14C4C; --danger-bg:#4A1A1A;
+  --shadow:0 20px 56px rgba(0,0,0,.55), 0 2px 10px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:system-ui,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;background:var(--pagebg);color:var(--fg);padding:18px 12px 44px;font-size:13px;-webkit-font-smoothing:antialiased;}
+button,input,select{font-family:inherit;}
+
+/* 页头 */
+.head{max-width:1180px;margin:0 auto 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.logo{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#F5A188,#C25B46);display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.logo svg{width:14px;height:14px;}
+.head h1{font-size:15px;font-weight:700;letter-spacing:.2px;}
+.head .sub{color:var(--muted);font-size:11.5px;margin-top:3px;line-height:1.6;}
+.head .sp{flex:1;}
+.theme-toggle{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 11px;font-size:12px;cursor:pointer;}
+.theme-toggle:hover{background:var(--hover);border-color:var(--active-border);}
+.theme-toggle svg{width:12px;height:12px;color:var(--muted);}
+
+/* 窗口 */
+.win{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:1fr;border:1px solid var(--border);border-radius:12px;background:var(--bg);box-shadow:var(--shadow);overflow:hidden;}
+@media (min-width:880px){.win{grid-template-columns:214px minmax(0,1fr);}}
+
+/* 侧栏 */
+.side{background:var(--sidebar);border-bottom:1px solid var(--sidebar-border);padding:9px 10px 12px;}
+@media (min-width:880px){.side{border-bottom:none;border-right:1px solid var(--sidebar-border);padding:11px 10px;max-height:calc(100vh - 150px);overflow:auto;}}
+.sbox{display:flex;align-items:center;gap:6px;border:1px solid var(--input-border);background:var(--bg);border-radius:7px;padding:4px 8px;margin-bottom:9px;}
+.sbox svg{width:12px;height:12px;color:var(--muted);flex-shrink:0;}
+.sbox input{border:none;outline:none;background:transparent;color:var(--fg);font-size:12px;width:100%;min-width:0;padding:2px 0;}
+.nvg{margin-bottom:5px;}
+.nvg-t{display:flex;align-items:center;gap:6px;width:100%;background:transparent;border:none;color:var(--fg);font-size:11.5px;font-weight:700;cursor:pointer;padding:4px 3px;text-align:left;border-radius:5px;}
+.nvg-t:hover{background:var(--hover);}
+.nvg-t .cv{width:11px;height:11px;color:var(--muted);transition:transform .15s;flex-shrink:0;}
+.nvg.collapsed .cv{transform:rotate(-90deg);}
+.nvg-t .cnt{margin-left:auto;color:var(--muted);font-size:10px;font-weight:400;}
+.nvg-pages{margin-left:4px;}
+.nvg.collapsed .nvg-pages{display:none;}
+.nvp{display:flex;align-items:center;gap:6px;width:100%;background:transparent;border:none;border-radius:6px;color:var(--fg);font-size:12px;cursor:pointer;padding:4px 9px;text-align:left;}
+.nvp:hover{background:var(--hover);}
+.nvp.on{background:color-mix(in srgb,var(--active-border) 12%,transparent);color:var(--active-border);font-weight:600;}
+.nvp .pc{margin-left:auto;font-size:10px;color:var(--muted);font-weight:400;}
+.nvp.on .pc{color:var(--active-border);}
+.nores{color:var(--muted);font-size:11px;padding:10px 6px;line-height:1.7;}
+
+/* 窄屏：侧栏转成横向流 */
+@media (max-width:879px){
+  .side{padding:8px 10px;}
+  .nvg{display:inline-block;vertical-align:top;margin:0 8px 2px 0;max-width:100%;}
+  .nvg-t{display:inline-flex;padding:3px 6px;}
+  .nvg-pages{display:inline-flex;flex-wrap:wrap;gap:4px;margin-left:0;}
+  .nvp{display:inline-flex;width:auto;border:1px solid var(--border);border-radius:999px;padding:2px 9px;font-size:11.5px;}
+  .nvp .pc{display:none;}
+}
+
+/* 主体 */
+.main{padding:13px 14px 20px;min-width:0;}
+@media (min-width:880px){.main{padding:16px 22px 28px;max-height:calc(100vh - 150px);overflow:auto;}}
+.ph{border-bottom:1px solid var(--sidebar-border);padding-bottom:11px;margin-bottom:13px;}
+.ph h2{font-size:16.5px;font-weight:700;letter-spacing:.2px;}
+.ph p{color:var(--muted);font-size:11.5px;line-height:1.7;margin-top:5px;}
+.ph .meta{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;}
+.tag{font-size:10px;border:1px solid var(--border);border-radius:999px;padding:0 8px;line-height:17px;color:var(--muted);}
+.tag.g{color:#7C3AED;border-color:color-mix(in srgb,#7C3AED 35%,transparent);background:color-mix(in srgb,#7C3AED 9%,transparent);}
+.tag.ok{color:var(--success);border-color:color-mix(in srgb,var(--success) 35%,transparent);background:var(--success-bg);}
+
+/* 分组卡 */
+.grp{border:1px solid var(--border);border-radius:10px;background:var(--bg);margin-bottom:11px;overflow:hidden;}
+.grp-h{display:flex;align-items:center;gap:8px;padding:9px 12px;background:var(--group-box);border-bottom:1px solid var(--sidebar-border);flex-wrap:wrap;}
+.grp-h h3{font-size:12.5px;font-weight:700;}
+.grp-h .gn{margin-left:auto;font-size:10px;color:var(--muted);}
+.grp-d{padding:7px 12px 0;color:var(--muted);font-size:11px;line-height:1.7;}
+.grp.plain .grp-h{background:transparent;border-bottom:none;padding-bottom:2px;}
+.grp-h h3.notitle{color:var(--muted);font-weight:400;font-size:11.5px;}
+.pvc{border:1px dashed color-mix(in srgb,var(--info) 40%,var(--border));background:var(--info-bg);color:var(--info);border-radius:8px;padding:8px 10px;margin:9px 12px 3px;font-size:11px;line-height:1.65;display:flex;gap:7px;align-items:flex-start;}
+.pvc svg{width:12px;height:12px;flex-shrink:0;margin-top:2px;}
+.btn-s{border:1px solid var(--input-border);background:var(--bg);color:var(--fg);border-radius:7px;padding:4px 10px;font-size:11.5px;cursor:pointer;white-space:nowrap;}
+.btn-s:hover{border-color:var(--active-border);color:var(--active-border);}
+
+/* 行 */
+.row{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-top:1px solid var(--sidebar-border);}
+.row:first-child{border-top:none;}
+@media (min-width:620px){.row{flex-direction:row;align-items:flex-start;gap:14px;}}
+.rt{min-width:0;flex:1;}
+.rl{font-size:12.5px;font-weight:600;display:block;}
+.rh{color:var(--muted);font-size:10.5px;line-height:1.65;margin-top:3px;display:block;}
+.rc{flex-shrink:0;display:flex;align-items:center;gap:6px;}
+@media (min-width:620px){.rc{width:216px;justify-content:flex-end;}}
+.inp{border:1px solid var(--input-border);border-radius:7px;background:var(--bg);color:var(--fg);padding:4px 9px;font-size:12px;outline:none;min-width:0;}
+.inp:focus{border-color:var(--active-border);}
+.sel{min-width:150px;cursor:pointer;}
+.num{width:86px;text-align:right;font-variant-numeric:tabular-nums;}
+.txt{width:200px;}
+.sw{position:relative;display:inline-block;width:34px;height:19px;flex-shrink:0;}
+.sw input{opacity:0;width:0;height:0;}
+.sw .tr{position:absolute;inset:0;background:var(--input-border);border-radius:999px;transition:background .15s;cursor:pointer;}
+.sw .tr::before{content:'';position:absolute;width:13px;height:13px;border-radius:50%;background:#fff;top:3px;left:3px;transition:left .15s;}
+.sw input:checked + .tr{background:var(--primary);}
+.sw input:checked + .tr::before{left:18px;}
+.row.off .rt{opacity:.6;}
+.row.off .rc{opacity:.6;}
+.offtag{font-size:10px;color:var(--muted);border:1px dashed var(--border);border-radius:4px;padding:0 5px;line-height:15px;}
+
+/* 面板型页 */
+.panel{border:1px solid color-mix(in srgb,var(--active-border) 35%,var(--border));border-radius:10px;background:var(--bg);padding:12px 13px;}
+.panel h3{font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
+.panel p{color:var(--muted);font-size:11.5px;line-height:1.75;margin-top:6px;}
+.panel ul{margin:8px 0 0 16px;color:var(--muted);font-size:11.5px;line-height:1.9;}
+.panel ul li::marker{color:var(--active-border);}
+
+/* 页脚 */
+.foot{max-width:1180px;margin:14px auto 0;padding:10px 12px;border:1px dashed var(--border);border-radius:10px;color:var(--muted);font-size:11px;line-height:1.75;}
+.foot b{color:var(--fg);}
+code{font-family:ui-monospace,Consolas,monospace;font-size:10.5px;background:var(--group-box);border:1px solid var(--border);border-radius:4px;padding:0 4px;}
+.hidden{display:none !important;}
+.toast{position:fixed;left:50%;transform:translateX(-50%) translateY(8px);bottom:22px;background:var(--fg);color:var(--bg);padding:7px 14px;border-radius:8px;font-size:12px;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:20;max-width:82vw;}
+.toast.on{opacity:.94;transform:translateX(-50%) translateY(0);}
+::-webkit-scrollbar{width:9px;height:9px;}
+::-webkit-scrollbar-thumb{background:var(--input-border);border-radius:5px;border:2px solid transparent;background-clip:content-box;}
+</style>
+</head>
+<body>
+
+<header class="head">
+  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M6 7h12M6 12h12M6 17h7"/></svg></div>
+  <div style="min-width:0">
+    <h1>设置页预览 · 6 组 17 页</h1>
+    <div class="sub">左侧是导航分组，右侧是页内分组；数据取自 <code>registry</code> 真实登记项，不是示意</div>
+  </div>
+  <div class="sp"></div>
+  <button class="theme-toggle" id="themeBtn" type="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/></svg>
+    <span id="themeTxt">深色</span>
+  </button>
+</header>
+
+<div class="win">
+  <aside class="side">
+    <div class="sbox">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
+      <input id="q" type="search" placeholder="搜索页名 / 组名 / 设置项">
+    </div>
+    <div id="nav"></div>
+  </aside>
+  <main class="main">
+    <header class="ph">
+      <h2 id="pTitle">—</h2>
+      <p id="pDesc"></p>
+      <div class="meta" id="pMeta"></div>
+    </header>
+    <div id="pBody"></div>
+  </main>
+</div>
+
+<footer class="foot">
+  <b>数据来源。</b><code>crates/settings/src/registry/entries/*.rs</code> 的 SettingSpec 登记项（共 <b id="footCount">0</b> 项），
+  导航分组取自 <code>registry/nav_groups.rs</code>，页序按 <code>ordered_sections()</code>。
+  控件为静态示意，不读写 <code>settings.json</code>；「资源」组三页是面板型，无 SettingSpec。
+</footer>
+
+<div class="toast" id="toast"></div>
+
+<script>
+var DATA = [{"k":"appearance.theme_mode","s":"appearance","sl":"外观","g":"theme","gl":"主题与语言","l":"主题模式","h":"立即切换明暗配色并持久化；「跟随系统」随系统外观实时变化","t":"enum","v":"","o":[["light","浅色"],["dark","深色"],["system","跟随系统"]],"d":false},{"k":"appearance.theme_pack","s":"appearance","sl":"外观","g":"theme","gl":"主题与语言","l":"主题方案","h":"整套配色方案（含明暗两套与产品语义色）；切换即时生效并持久化，只内置已校验过对比度的方案","t":"enum","v":"","o":[["rds","RDS 经典"],["qinghua","青花"]],"d":false},{"k":"appearance.font_size","s":"appearance","sl":"外观","g":"theme","gl":"主题与语言","l":"界面字号","h":"整界面缩放（主题字号与窗口 rem 基准同步）；档位越小控件越紧凑，改完立即生效","t":"number","v":16,"d":false},{"k":"appearance.locale","s":"appearance","sl":"外观","g":"theme","gl":"主题与语言","l":"界面语言","h":"中英双语界面文案即时切换并持久化（未登记词回退中文）","t":"enum","v":"","o":[["zh","中文"],["en","English"]],"d":false},{"k":"appearance.tab_bar_max_width","s":"appearance","sl":"外观","g":"chrome","gl":"窗口与标签栏","l":"标签栏最大宽度","h":"窗口多 / 连接名长时的标签宽度上限（px）；标签文字省略，关闭按钮 ✕ 保持完整","t":"number","v":200,"d":false},{"k":"appearance.tab_bar_variant","s":"appearance","sl":"外观","g":"chrome","gl":"窗口与标签栏","l":"标签栏样式","h":"标签条形态：标签页 / 描边 / 胶囊 / 分段 / 下划线（对应 TabVariant 五态）","t":"enum","v":"","o":[["tab","标签页"],["outline","描边"],["pill","胶囊"],["segmented","分段"],["underline","下划线"]],"d":false},{"k":"appearance.window_material","s":"appearance","sl":"外观","g":"chrome","gl":"窗口与标签栏","l":"窗口材质","h":"让系统背景（Windows 11 的 Mica / Mica Alt）从窗口透出来；只调标题栏 / 状态栏 / 标签条 / 侧栏的不透明度，内容区保持不透明以保证可读性。非 Windows 系统不生效","t":"enum","v":"","o":[["off","关闭"],["mica","云母 Mica"],["mica_alt","云母 Alt"]],"d":false},{"k":"connection_defaults.connect_timeout_ms","s":"connection","sl":"连接默认值","g":"connection","l":"建连超时","h":"超时判定本次尝试失败并自动重试一次；对之后新建的连接生效","t":"number","v":15000,"d":false},{"k":"connection_defaults.lan_disable_tls","s":"connection","sl":"连接默认值","g":"connection","l":"LAN 直连 TLS","h":"LAN / 本机直连时显式关闭 TLS（sqlx 与 tokio-postgres 默认都先试 TLS，握手会卡）；公网不受影响，mysql_async（MySQL Official）本就不加密、不受此开关影响","t":"text","v":true,"d":false},{"k":"editor.show_line_numbers","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"显示行号","h":"编辑区行号槽（已开文档立即生效；行号槽收窄的折叠入口不随此开关恢复）","t":"bool","v":true,"d":false},{"k":"editor.bookmark_hover_note","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"悬停显示书签说明","h":"指针停在有说明的书签行时显示说明文本（默认开；关闭后只保留图标，不弹提示）","t":"bool","v":true,"d":false},{"k":"editor.bookmark_column","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"常显书签列","h":"代码编辑器左侧书签槽常显（默认开）：空文档也能悬停出淡书签、点击即加书签；关闭后只在已有书签时出现（已有书签照旧显示）","t":"bool","v":true,"d":false},{"k":"editor.show_folds","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"代码折叠","h":"显示/隐藏代码折叠（默认开；关闭时折叠槽与 chevron 一并消失，大文件档位仍自动降级）","t":"bool","v":true,"d":false},{"k":"editor.indent_folding","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"基于缩进的折叠","h":"VS Code 风格：只要下一行缩进比当前行大就出现折叠按钮（默认开；关闭后只保留括号和关键字折叠）","t":"bool","v":true,"d":false},{"k":"editor.fold_open_keywords","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"折叠开块关键字","h":"逗号分隔的关键字列表，大写匹配（默认：CASE,BEGIN,IF,LOOP,WHILE,FOR,REPEAT）","t":"text","v":"","d":false},{"k":"editor.fold_close_keywords","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"折叠闭块关键字","h":"逗号分隔的关键字列表，大写匹配（默认：END，含 END IF / END CASE 等复合词）","t":"text","v":"","d":false},{"k":"editor.soft_wrap","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"自动换行","h":"长行是否软换行（默认开；关闭后长行横向滚动，状态栏不再挤占换行微标）","t":"bool","v":true,"d":false},{"k":"editor.auto_close","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"自动闭合括号","h":"输入 ( [ { 与引号时自动补全另一半（默认开；关闭后需手动补全）","t":"bool","v":true,"d":false},{"k":"editor.smart_indent","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"智能缩进","h":"回车后按括号结构与语言规则自动选择缩进（默认开；关闭后回车固定行首）","t":"bool","v":true,"d":false},{"k":"editor.inline_completion","s":"editor","sl":"编辑器","g":"editing","gl":"编辑行为","l":"AI 补全（Inline Completion）","h":"输入停顿后由 AI 建议后续代码（灰字预览，Tab 接受）——能力已预留，当前版本暂不可用，放开后此开关立即生效","t":"bool","v":false,"d":true},{"k":"editor.default_tab_size","s":"editor","sl":"编辑器","g":"defaults","gl":"新文档默认值","l":"默认缩进","h":"新文档的缩进宽度（空格数）；已开文档用「重设 ▾」单独改","t":"number","v":4,"d":false},{"k":"editor.default_hard_tabs","s":"editor","sl":"编辑器","g":"defaults","gl":"新文档默认值","l":"默认缩进用制表符","h":"新文档缩进用 Tab（与「默认缩进」宽度并存：Tab = 该宽度）；已开文档用「重设 ▾」单独改","t":"bool","v":false,"d":false},{"k":"editor.default_line_ending","s":"editor","sl":"编辑器","g":"defaults","gl":"新文档默认值","l":"默认换行","h":"新文档的换行符（LF / CRLF）；已开文档用「重设 ▾」单独改","t":"enum","v":"","o":[["LF","LF"],["CRLF","CRLF"]],"d":false},{"k":"editor.default_encoding","s":"editor","sl":"编辑器","g":"defaults","gl":"新文档默认值","l":"默认编码","h":"新文档的保存编码（与「重设 ▾」同一套编码档）；已开文档用「重设 ▾」单独改","t":"enum","v":"","o":[["UTF-8","UTF-8"],["UTF-8-BOM","UTF-8 (BOM)"],["GBK","GBK"],["UTF-16LE","UTF-16 LE"],["UTF-16BE","UTF-16 BE"]],"d":false},{"k":"editor.env_timeout_ms","s":"editor","sl":"编辑器","g":"exec","gl":"执行","l":"脚本执行超时","h":"本地脚本（Python / R / Rustc）跑超过这个时间就杀进程树，结论标注「已超时」（默认 60000 毫秒 = 60 秒）；数据库查询不受此项影响，改后下一次执行即用","t":"number","v":60000,"d":false},{"k":"insight.memory_limit_mb","s":"insight","sl":"洞察","g":"insight","l":"分析引擎内存上限","h":"内存 DuckDB（洞察 / 结果集 / Mock 临时表共享）的内存上限（MB）；超限溢写到磁盘临时目录；改完立即生效，已在内存的数据不因此释放","t":"number","v":2048,"d":false},{"k":"insight.full_scan_confirm","s":"insight","sl":"洞察","g":"insight","l":"全量统计前确认","h":"源目标切「全量」口径前先弹确认（大表全量会慢且占内存）；关闭后点「全量统计」直接执行","t":"bool","v":true,"d":false},{"k":"insight.work_set_limit","s":"insight","sl":"洞察","g":"insight","l":"工作集提示阈值","h":"洞察集合内表数超过该值，集合卡以警告色提示先清理（集合表跳过 TTL / 上限清理，一直占内存）；0 = 不提示","t":"number","v":30,"d":false},{"k":"insight.status_usage","s":"insight","sl":"洞察","g":"insight","l":"显示内存占用","h":"中间页工具栏显示分析引擎内存占用（「内存 X MB / 上限 · 临时表 N」）；关闭后停止轮询采样","t":"bool","v":true,"d":false},{"k":"insight.statement_timeout_ms","s":"insight","sl":"洞察","g":"insight","l":"语句超时","h":"分析实例上每条语句的默认超时（毫秒）；超时只中断这一条语句、会话仍可继续用；0 = 不限时","t":"number","v":30000,"d":false},{"k":"insight.max_temp_size_gb","s":"insight","sl":"洞察","g":"insight","l":"临时溢写上限","h":"分析引擎溢写（内存放不下的中间结果落临时目录）的磁盘上限；0 = 跟随磁盘（DuckDB 默认取可用空间的 90%）；超限的查询会失败而不是把磁盘写满","t":"number","v":0,"d":false},{"k":"layout.locked","s":"layout","sl":"布局","g":"layout","l":"锁定布局","h":"开启后用户不能通过拖动调整面板大小或位置","t":"bool","v":false,"d":false},{"k":"layout.dashboard_enabled","s":"layout","sl":"布局","g":"layout","l":"统计看板","h":"关闭后状态栏不显示看板入口，也不发起概览统计取数","t":"bool","v":true,"d":false},{"k":"layout.left_sidebar_width","s":"layout","sl":"布局","g":"layout","l":"左侧侧边栏宽度","h":"基准字号（16px）下的 px，实际按当前界面字号同比例缩放；上方示意图显示占比","t":"number","v":320,"d":false},{"k":"layout.right_sidebar_width","s":"layout","sl":"布局","g":"layout","l":"右侧侧边栏宽度","h":"基准字号（16px）下的 px，实际按当前界面字号同比例缩放；上方示意图显示占比","t":"number","v":352,"d":false},{"k":"logging.min_level","s":"logging","sl":"日志","g":"logging","l":"日志级别","h":"低于该级别的记录不写文件也不落库（改完立即生效；排障时可临时调成 DEBUG）","t":"enum","v":"","o":[["TRACE","TRACE"],["DEBUG","DEBUG"],["INFO","INFO"],["WARN","WARN"],["ERROR","ERROR"]],"d":false},{"k":"navigator.source_short_code","s":"navigator","sl":"数据源导航","g":"names","gl":"名称与标签","l":"来源标识","h":"连接行右端显示短码或文字（同一列，宽度随模式切换）","t":"text","v":true,"d":false},{"k":"navigator.show_tags","s":"navigator","sl":"数据源导航","g":"names","gl":"名称与标签","l":"显示标签","h":"连接行名称下方最多 2 个标签 chip，其余折叠为 +N","t":"bool","v":false,"d":false},{"k":"navigator.show_scope","s":"navigator","sl":"数据源导航","g":"names","gl":"名称与标签","l":"显示归属域","h":"「来源标识」的一部分：行尾右对齐的归属域列（可独立于短码开关关闭；关闭后整列隐藏）","t":"bool","v":true,"d":false},{"k":"navigator.show_name_type_short","s":"navigator","sl":"数据源导航","g":"names","gl":"名称与标签","l":"连接名称显示类型简称","h":"名称前以方括号显示类型简称（如 `[MY] 192.168.3.138`；简称表可在「类型简称映射…」弹窗维护，默认同徽标缩写）","t":"bool","v":true,"d":false},{"k":"navigator.row_estimate","s":"navigator","sl":"数据源导航","g":"inline","gl":"行内信息","l":"行估计徽标","h":"表/视图行尾显示后台回填的行数估计（≈ N）；关闭后不排估计任务、不显示徽标。PG 取 reltuples、MySQL 取 TABLE_ROWS，其余驱动不支持","t":"bool","v":true,"d":false},{"k":"navigator.show_inline_stats","s":"navigator","sl":"数据源导航","g":"inline","gl":"行内信息","l":"表行统计徽标","h":"表/视图行右侧统计徽标总开关（注释副标、≈ KB 大小、分区·继承等）；关闭则全部不显，子开关语义不冲突","t":"bool","v":true,"d":false},{"k":"navigator.show_inline_comment","s":"navigator","sl":"数据源导航","g":"inline","gl":"行内信息","l":"表行注释副标","h":"表/视图行显示对象注释副标（总开关开时仍受此开关）","t":"bool","v":true,"d":false},{"k":"navigator.show_inline_size","s":"navigator","sl":"数据源导航","g":"inline","gl":"行内信息","l":"表行大小徽标","h":"表/视图行显示 ≈ KB 大小徽标（总开关开时仍受此开关）","t":"bool","v":true,"d":false},{"k":"notifications.silent_in_app","s":"notifications","sl":"通知","g":"mute","gl":"静音（全局）","l":"静音弹出通知","h":"不弹 in-app 通知；历史照常记录，系统通知仍按类型开关","t":"bool","v":false,"d":false},{"k":"notifications.silent_system","s":"notifications","sl":"通知","g":"mute","gl":"静音（全局）","l":"静音系统通知","h":"不推送到操作系统通知中心；in-app 通知仍按类型与时长弹出","t":"bool","v":false,"d":false},{"k":"notifications.success_autohide_secs","s":"notifications","sl":"通知","g":"popup","gl":"弹出与消失","l":"成功自动消失","h":"操作成功类通知自动消失的秒数；0 = 不自动消失","t":"number","v":3,"d":false},{"k":"notifications.info_autohide_secs","s":"notifications","sl":"通知","g":"popup","gl":"弹出与消失","l":"信息自动消失","h":"普通信息类通知自动消失的秒数；0 = 不自动消失","t":"number","v":3,"d":false},{"k":"notifications.warning_autohide_secs","s":"notifications","sl":"通知","g":"popup","gl":"弹出与消失","l":"警告自动消失","h":"警告类通知自动消失的秒数；0 = 不自动消失","t":"number","v":5,"d":false},{"k":"notifications.error_autohide_secs","s":"notifications","sl":"通知","g":"popup","gl":"弹出与消失","l":"错误自动消失","h":"错误类通知自动消失的秒数；0 = 不自动消失（默认，避免漏掉错误）","t":"number","v":0,"d":false},{"k":"notifications.error_to_system","s":"notifications","sl":"通知","g":"system","gl":"系统通知","l":"错误推送到系统通知","h":"错误通知同时推送到操作系统通知中心；停留时长由系统决定","t":"bool","v":true,"d":false},{"k":"notifications.warning_to_system","s":"notifications","sl":"通知","g":"system","gl":"系统通知","l":"警告推送到系统通知","h":"警告通知同时推送到操作系统通知中心；停留时长由系统决定","t":"bool","v":false,"d":false},{"k":"notifications.success_to_system","s":"notifications","sl":"通知","g":"system","gl":"系统通知","l":"成功推送到系统通知","h":"成功通知同时推送到操作系统通知中心；停留时长由系统决定","t":"bool","v":false,"d":false},{"k":"notifications.info_to_system","s":"notifications","sl":"通知","g":"system","gl":"系统通知","l":"信息推送到系统通知","h":"普通信息通知同时推送到操作系统通知中心；停留时长由系统决定","t":"bool","v":false,"d":false},{"k":"notifications.merge_window_secs","s":"notifications","sl":"通知","g":"merge","gl":"同类合并","l":"合并窗口","h":"短时间内连续多个同类通知合并为一个计数（toast 与通知中心同源）；0 = 不合并","t":"number","v":2,"d":false},{"k":"projects.sort_mode","s":"projects","sl":"项目","g":"projects","l":"列表排序","h":"项目选择器的排序方式（选择器内也有循环按钮）","t":"enum","v":"","o":[["last_opened","最近打开"],["name","名称"],["created","创建时间"]],"d":false},{"k":"resources.keep_versions","s":"resources","sl":"资产库","g":"resources","l":"全局表版本保留","h":"全局表型资产每版一张表；这里决定升级后保留几张历史表（当前表与引用钉住的表永远保留）。文件资产按不可变版本全量保留，不受此项影响","t":"number","v":5,"d":false},{"k":"resources.default_sort","s":"resources","sl":"资产库","g":"resources","l":"默认排序","h":"资产的列表排序字段（在面板里点排序会记住上次的选择；方向按字段惯例：名称升序，时间 / 大小 / 版本降序）","t":"enum","v":"","o":[["name","名称"],["archived_at","归档时间"],["updated_at","更新时间"],["size","大小"],["version","版本号"]],"d":false},{"k":"result_panel.fact_storage","s":"result_panel","sl":"结果集面板","g":"data","gl":"数据与显示","l":"事实档载体","h":"进分析 / 带类型导出 / 表格快照时事实数据的存放方式：自动按估算水位分流（8 MiB 上界 / 3 MiB 滞回线）；强制内存档常驻 Rust 堆；强制表档进 DuckDB 常驻表（表档 B 批接通，未接通时按降级档处理）；网格渲染与文本导出不受此偏好影响","t":"enum","v":"","o":[["auto","自动"],["memory","内存档"],["table","表档"]],"d":false},{"k":"result_panel.column_header_extra","s":"result_panel","sl":"结果集面板","g":"data","gl":"数据与显示","l":"列头附加内容","h":"列名下方第二行画什么：无 / 字段注释 / 数据类型（对齐 DBeaver 结果集呈现页的「列头附加内容」三档，出厂「无」）。选后两档时表头抬成两行，文字截短 + 悬停看全；该档没有内容的列不占位","t":"enum","v":"","o":[["nothing","无"],["description","字段注释"],["data_type","数据类型"]],"d":false},{"k":"result_panel.show_type_badge","s":"result_panel","sl":"结果集面板","g":"data","gl":"数据与显示","l":"列头显示类型徽标","h":"开启后列名前显示类型符号徽标（123=数字、Aa=字符、◷=日期、✓=布尔、01=二进制）","t":"bool","v":true,"d":false},{"k":"result_panel.number_format","s":"result_panel","sl":"结果集面板","g":"data","gl":"数据与显示","l":"数字显示格式","h":"数字族（整数 / 浮点 / 定点小数）的显示格式：原始值 / 千分位 / 两位小数 / 科学计数。只影响网格显示，复制与导出仍用原始值","t":"enum","v":"","o":[["raw","原始值"],["grouped","千分位"],["fixed2","两位小数"],["scientific","科学计数"]],"d":false},{"k":"result_panel.null_placeholder","s":"result_panel","sl":"结果集面板","g":"data","gl":"数据与显示","l":"NULL 显示占位","h":"NULL 值的显示占位（判定仍按原始值 `NULL`；灰斜体渲染不变）：NULL 原文 / ∅ / 破折号","t":"enum","v":"","o":[["null","NULL"],["emptyset","∅"],["dash","—"]],"d":false},{"k":"result_panel.bool_display","s":"result_panel","sl":"结果集面板","g":"data","gl":"数据与显示","l":"布尔显示映射","h":"布尔列的显示形态：true/false / 是/否 / 1/0（等宽字体渲染不变）","t":"enum","v":"","o":[["true_false","true / false"],["cn","是 / 否"],["digits","1 / 0"]],"d":false},{"k":"result_panel.segment_rows","s":"result_panel","sl":"结果集面板","g":"data","gl":"数据与显示","l":"取段行数","h":null,"t":"number","v":1000,"d":false},{"k":"result_panel.loop_selection","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"键盘循环选择","h":"键盘导航到末尾后循环回开头（关闭则到末尾停止）","t":"bool","v":true,"d":false},{"k":"result_panel.select_on_modifier_click","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"Ctrl+点击多选","h":"开启后 Ctrl+点击可多选行/列/单元格","t":"bool","v":true,"d":false},{"k":"result_panel.persist_column_widths","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"列宽跨会话持久化","h":"开启后列宽随会话落库：重启 / 同文档重跑按列名恢复（关掉则只在本次会话内记）","t":"bool","v":true,"d":false},{"k":"result_panel.stats_items","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"计算页启用统计项","h":null,"t":"text","v":"","d":false},{"k":"result_panel.group_sort","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"分组结果排序口径","h":null,"t":"text","v":"","d":false},{"k":"result_panel.group_duplicates_only","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"分组仅显示重复","h":null,"t":"bool","v":false,"d":false},{"k":"result_panel.open_tabs","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"右栏启用的页","h":null,"t":"text","v":"","d":false},{"k":"result_panel.hidden_status_commands","s":"result_panel","sl":"结果集面板","g":"interaction","gl":"选择与操作","l":"状态栏隐藏的命令","h":null,"t":"text","v":"","d":false},{"k":"result_panel.selection_stat_rows","s":"result_panel","sl":"结果集面板","g":"layout","gl":"布局","l":"状态栏显示选定的行数","h":null,"t":"bool","v":false,"d":false},{"k":"result_panel.selection_stat_columns","s":"result_panel","sl":"结果集面板","g":"layout","gl":"布局","l":"状态栏显示选定的列数","h":"开启后状态行显示「列数: N」；本轮态下整行选中时等于可见列数","t":"bool","v":false,"d":false},{"k":"result_panel.selection_stat_cells","s":"result_panel","sl":"结果集面板","g":"layout","gl":"布局","l":"状态栏显示选定的单元格数","h":"开启后状态行显示「单元格数: N」；本轮态下整行选中时等于可见列数","t":"bool","v":false,"d":false},{"k":"result_panel.show_filter_panel","s":"result_panel","sl":"结果集面板","g":"layout","gl":"布局","l":"显示过滤器面板","h":null,"t":"bool","v":true,"d":false},{"k":"result_panel.sidebar_width","s":"result_panel","sl":"结果集面板","g":"layout","gl":"布局","l":"右栏宽度","h":null,"t":"number","v":320,"d":false},{"k":"result_panel.align_numeric","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"对齐 · 对齐：数字","h":"数字族的对齐覆盖（继承 = 数字默认右对齐）","t":"enum","v":"","o":[["inherit","继承默认"],["left","左对齐"],["center","居中"],["right","右对齐"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.align_text","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"对齐 · 对齐：文本","h":"文本族（文本 / JSON / UUID / 未知）的对齐覆盖（继承 = 左对齐）","t":"enum","v":"","o":[["inherit","继承默认"],["left","左对齐"],["center","居中"],["right","右对齐"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.align_temporal","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"对齐 · 对齐：时间","h":"时间族（时间戳 / 日期 / 时间）的对齐覆盖（继承 = 左对齐 + 等宽）","t":"enum","v":"","o":[["inherit","继承默认"],["left","左对齐"],["center","居中"],["right","右对齐"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.align_bool","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"对齐 · 对齐：布尔","h":"布尔族的对齐覆盖（继承 = 左对齐 + 等宽）","t":"enum","v":"","o":[["inherit","继承默认"],["left","左对齐"],["center","居中"],["right","右对齐"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.align_blob","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"对齐 · 对齐：BLOB","h":"BLOB 族的对齐覆盖（继承 = 左对齐；BLOB 摘要格）","t":"enum","v":"","o":[["inherit","继承默认"],["left","左对齐"],["center","居中"],["right","右对齐"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.color_numeric","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"着色 · 前景色：数字","h":"数字族的前景色角色（预设色板从主题语义 token 派生，明暗主题自动适配；继承 = 不染色）","t":"enum","v":"","o":[["inherit","不染色"],["info","信息蓝"],["success","成功绿"],["warning","警告橙"],["danger","危险红"],["primary","主品牌"],["muted","弱化灰"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.color_text","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"着色 · 前景色：文本","h":"文本族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）","t":"enum","v":"","o":[["inherit","不染色"],["info","信息蓝"],["success","成功绿"],["warning","警告橙"],["danger","危险红"],["primary","主品牌"],["muted","弱化灰"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.color_temporal","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"着色 · 前景色：时间","h":"时间族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）","t":"enum","v":"","o":[["inherit","不染色"],["info","信息蓝"],["success","成功绿"],["warning","警告橙"],["danger","危险红"],["primary","主品牌"],["muted","弱化灰"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.color_bool","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"着色 · 前景色：布尔","h":"布尔族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）","t":"enum","v":"","o":[["inherit","不染色"],["info","信息蓝"],["success","成功绿"],["warning","警告橙"],["danger","危险红"],["primary","主品牌"],["muted","弱化灰"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.color_blob","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"着色 · 前景色：BLOB","h":"BLOB 族的前景色角色（预设色板从主题语义 token 派生；继承 = 不染色）","t":"enum","v":"","o":[["inherit","不染色"],["info","信息蓝"],["success","成功绿"],["warning","警告橙"],["danger","危险红"],["primary","主品牌"],["muted","弱化灰"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.bg_numeric","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"背景 · 背景色：数字","h":"数字族的背景色（语义角色浅底；继承 = 无背景；自定义 hex 走 settings.json 手写）","t":"enum","v":"","o":[["inherit","无背景"],["info","信息蓝浅底"],["success","成功绿浅底"],["warning","警告橙浅底"],["danger","危险红浅底"],["primary","主品牌浅底"],["muted","弱化灰浅底"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.bg_text","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"背景 · 背景色：文本","h":"文本族（文本 / JSON / UUID / 未知）的背景色（语义角色浅底；继承 = 无背景）","t":"enum","v":"","o":[["inherit","无背景"],["info","信息蓝浅底"],["success","成功绿浅底"],["warning","警告橙浅底"],["danger","危险红浅底"],["primary","主品牌浅底"],["muted","弱化灰浅底"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.bg_temporal","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"背景 · 背景色：时间","h":"时间族的背景色（语义角色浅底；继承 = 无背景）","t":"enum","v":"","o":[["inherit","无背景"],["info","信息蓝浅底"],["success","成功绿浅底"],["warning","警告橙浅底"],["danger","危险红浅底"],["primary","主品牌浅底"],["muted","弱化灰浅底"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.bg_bool","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"背景 · 背景色：布尔","h":"布尔族的背景色（语义角色浅底；继承 = 无背景）","t":"enum","v":"","o":[["inherit","无背景"],["info","信息蓝浅底"],["success","成功绿浅底"],["warning","警告橙浅底"],["danger","危险红浅底"],["primary","主品牌浅底"],["muted","弱化灰浅底"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.bg_blob","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"背景 · 背景色：BLOB","h":"BLOB 族的背景色（语义角色浅底；继承 = 无背景）","t":"enum","v":"","o":[["inherit","无背景"],["info","信息蓝浅底"],["success","成功绿浅底"],["warning","警告橙浅底"],["danger","危险红浅底"],["primary","主品牌浅底"],["muted","弱化灰浅底"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.font_numeric","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"字体 · 字体：数字","h":"数字族的字体样式（继承 = 跟随类型默认——NULL 斜体等既有语义不变）","t":"enum","v":"","o":[["inherit","继承默认"],["bold","粗体"],["italic","斜体"],["underline","下划线"],["line_through","删除线"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.font_text","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"字体 · 字体：文本","h":"文本族（文本 / JSON / UUID / 未知）的字体样式（继承 = 跟随类型默认）","t":"enum","v":"","o":[["inherit","继承默认"],["bold","粗体"],["italic","斜体"],["underline","下划线"],["line_through","删除线"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.font_temporal","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"字体 · 字体：时间","h":"时间族的字体样式（继承 = 跟随类型默认——等宽保持）","t":"enum","v":"","o":[["inherit","继承默认"],["bold","粗体"],["italic","斜体"],["underline","下划线"],["line_through","删除线"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.font_bool","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"字体 · 字体：布尔","h":"布尔族的字体样式（继承 = 跟随类型默认——等宽保持）","t":"enum","v":"","o":[["inherit","继承默认"],["bold","粗体"],["italic","斜体"],["underline","下划线"],["line_through","删除线"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"result_panel.font_blob","s":"result_panel","sl":"结果集面板","g":"type_style","gl":"类型样式","l":"字体 · 字体：BLOB","h":"BLOB 族的字体样式（继承 = 跟随类型默认）","t":"enum","v":"","o":[["inherit","继承默认"],["bold","粗体"],["italic","斜体"],["underline","下划线"],["line_through","删除线"]],"d":false,"gd":"按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置对齐、着色、背景与字体；页面用矩阵渲染，不是逐项开关"},{"k":"sql_analysis.semantic_diagnostics","s":"sql_analysis","sl":"SQL 分析","g":"sql_analysis","l":"语义诊断","h":"打字期报「未知表 / 未知列」（需要表目录：未绑定连接时不生效）；关闭后只留词法层诊断（未闭合引号、括号不平衡），省下每次解析开销","t":"bool","v":true,"d":false},{"k":"sql_analysis.predicate_pushdown","s":"sql_analysis","sl":"SQL 分析","g":"sql_analysis","l":"谓词下推改写","h":"代码动作里给一条「把 WHERE 下推进子查询」，把外层过滤条件推到派生表里少扫行（只读语法树，结果就地替换那句 SQL）；关闭后这条动作不出现","t":"bool","v":true,"d":false},{"k":"sql_analysis.hover_scope","s":"sql_analysis","sl":"SQL 分析","g":"sql_analysis","l":"悬停显示来源表","h":"悬停列 / 表时补一行「来源：orders、totals」（读语法树作用域，不依赖连接）；关闭后悬停只给原有的表名 / 函数签名","t":"bool","v":true,"d":false},{"k":"sql_format.keyword_case","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"关键字大小写","h":"格式化后关键字统一大小写（只改关键字，字符串与注释内容不动）；判定走 sqlglot 词法器（跨方言 200+ 关键字变体），不经排版引擎的通用词表","t":"enum","v":"","o":[["preserve","保持原样"],["upper","大写"],["lower","小写"]],"d":false},{"k":"sql_format.indent_char","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"缩进字符","h":"空格按宽度缩进；Tab 每级一个制表符（宽度档不参与）；多行字符串内的缩进是内容，不受影响","t":"enum","v":"","o":[["space","空格（默认）"],["tab","Tab"]],"d":false},{"k":"sql_format.indent_width","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"缩进宽度","h":"空格缩进时的行首缩进空格数（选 Tab 缩进时此项不参与）","t":"number","v":2,"d":false},{"k":"sql_format.comma_style","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"逗号风格","h":"SELECT 项列表的逗号位置：尾随（col1, 换行 col2）或前导（col1 换行 , col2）；只迁移行尾逗号，字符串与注释里的逗号不动。注意前导与排版引擎的折行方向相反，同一段反复格式化可能来回迁移（不承诺幂等）","t":"enum","v":"","o":[["trailing","尾随（默认）"],["leading","前导"]],"d":false},{"k":"sql_format.blank_lines_between","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"语句间空行","h":"多条语句之间隔几个空行（默认 1 行 = `;` 后空一行再起下一条；语句之间的注释不受影响，原样保留）","t":"number","v":1,"d":false},{"k":"sql_format.line_width","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"行宽","h":"一行最多多少列（超宽才折行）；默认 120 与 dprint 推荐值一致，SQL 想更紧凑可调 80 / 100","t":"number","v":120,"d":false},{"k":"sql_format.clause_style","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"子句布局","h":"展开：每个子句关键字独占一行、子句体缩进其下、逗号分隔项一行一项（DataGrip 观感，默认）；紧凑：子句内按行宽打包，超出才折行","t":"enum","v":"","o":[["fill","紧凑"],["expanded","展开（默认）"]],"d":false},{"k":"sql_format.new_line_kind","s":"sql_format","sl":"SQL 格式化","g":"sql_layout","gl":"排版","l":"换行符","h":"跟随原文（默认，按整篇多数换行决定，不改你的文件风格）；LF / CRLF 强制统一。语句体与语句之间的换行始终一致，不会混排","t":"enum","v":"","o":[["auto","跟随原文（默认）"],["lf","LF"],["crlf","CRLF"]],"d":false},{"k":"sql_format.ignore_node_comment_text","s":"sql_format","sl":"SQL 格式化","g":"sql_ignore","gl":"忽略标记","l":"节点忽略标记","h":"注释里出现这段文字时，该语法节点原样保留、不参与排版；标记必须独占一行、紧贴在要保护的那条语句上方（写在语句行尾不生效，且只作用于紧跟的第一条）。留空会匹配任何注释、等于全篇不排版，所以不允许留空","t":"text","v":"","d":false},{"k":"sql_format.ignore_file_comment_text","s":"sql_format","sl":"SQL 格式化","g":"sql_ignore","gl":"忽略标记","l":"整篇忽略标记","h":"文件开头注释里出现这段文字时，整篇不排版（保留原样）；同样不允许留空","t":"text","v":"","d":false},{"k":"sql_format.format_on_save","s":"sql_format","sl":"SQL 格式化","g":"sql_behavior","gl":"保存与运算符","l":"保存时自动格式化","h":"Ctrl+S 落盘前先格式化（排版引擎不拒绝任何输入，正在写的半截语句也会被排版）；仅 SQL / 通用模式生效","t":"bool","v":false,"d":false},{"k":"sql_format.normalize_operators","s":"sql_format","sl":"SQL 格式化","g":"sql_behavior","gl":"保存与运算符","l":"运算符两侧补空格","h":"把 `a=1` 补成 `a = 1`（= <> != <= >= < > + - * / % ||）；一元与通配形态不动（-1、count(*)、select *、t.*），`::` / `->` / `->>` / `#>` / `@` 不动；只补不删，已有空格与换行保持原样","t":"bool","v":false,"d":false},{"k":"startup.default_left_panel","s":"startup","sl":"启动","g":"startup","l":"启动时默认显示的模块","h":"应用启动时左侧栏默认停在哪一个模块（活动栏也可以随时切换）","t":"enum","v":"","o":[["database","数据库导航"],["draft","草稿箱"],["resources","资产库"],["plugin","插件"]],"d":false},{"k":"startup.restore_last_workspace","s":"startup","sl":"启动","g":"startup","l":"启动时恢复上次项目","h":"打开时默认进入欢迎页；打开本项后启动会接着上次打开的项目（下次启动生效）","t":"bool","v":false,"d":false}];
+var PAGES = [{"id":"appearance","label":"外观","desc":"主题模式、界面字号、界面语言与标签栏外观","panel":false},{"id":"layout","label":"布局","desc":"主窗口布局锁定与侧边栏宽度","panel":false,"preview":{"group":"layout","text":"左右侧边栏占比预览示意图（插在首组顶部）"}},{"id":"editor","label":"编辑器","desc":"编辑行为与代码折叠（缩进 / 换行 / 格式化）","panel":false},{"id":"sql_analysis","label":"SQL 分析","desc":"","panel":false},{"id":"sql_format","label":"SQL 格式化","desc":"SQL 格式化输出风格（Ctrl+Shift+F 与保存时格式化共用）；排版只调空白、不按方言（方言只用于转译与语义分析）","panel":false,"preview":{"group":"sql_layout","text":"SQL 格式化实时预览卡（改任何旋钮立即看到效果；插在首组顶部）"}},{"id":"result_panel","label":"结果集面板","desc":"结果集网格的值呈现（对齐 / 着色 / 数据与显示）","panel":false},{"id":"insight","label":"洞察","desc":"分析引擎内存 / 语句超时 / 临时溢写上限与统计确认","panel":false},{"id":"resources","label":"资产库","desc":"归档（资产库）：表型资产的版本保留、资产列表排序、分组折叠与归档时预选分组","panel":false},{"id":"navigator","label":"数据源导航","desc":"对象树显示（标签 / 徽标 / 筛选）与自动连接","panel":false,"actions":[["缓存","动作行（不是设置项）：打开缓存对话框，清理元数据缓存"],["类型简称映射","动作行（不是设置项）：维护「数据库类型 → 简称」映射表"]]},{"id":"connection","label":"连接默认值","desc":"新建连接的默认行为（超时与传输安全）","panel":false},{"id":"projects","label":"项目","desc":"项目列表（选择 / 切换 / 新建 / 管理）、当前项目设置与列表排序","panel":false},{"id":"notifications","label":"通知","desc":"自动消失、同类合并与弹出 / 系统通知开关","panel":false},{"id":"startup","label":"启动","desc":"启动时显示的模块","panel":false},{"id":"logging","label":"日志","desc":"日志级别与动作入口","panel":false,"actions":[["查看日志","动作行（不是设置项）：打开日志查看对话框（最近 500 条，可按级别与关键字筛）"],["日志目录","动作行（不是设置项）：在系统文件管理器里打开日志所在目录"]]},{"id":"auth","label":"认证档案","desc":"认证档案（global.db 表）：新建 / 编辑 / 删除，含被连接引用的计数","panel":"面板型页：global.db 的 auth_configs 表 CRUD（新建 / 编辑 / 删除），右栏显示被连接 / 网络档案引用的计数。凭据只在这一处落库，其余位置一律引用。","panelTitle":"认证档案","panelList":["一行 = 一个认证档案（名称 + 认证类型 + 字段组）","密码字段以 AES 逐字段加解密，不落明文","被引用时显示「被 N 个连接引用」，点开可看清单"]},{"id":"network","label":"网络链路","desc":"网络链路：SSH 隧道 / 代理 / SSL / 代理链，按类型填不同字段","panel":"面板型页：网络档案（SSH 隧道 / 代理 / SSL / 代理链）的增删改；按类型填不同字段，口令可内联自存，也可改为引用认证档案。","panelTitle":"网络链路","panelList":["类型 → 字段组的二段式表单，切换类型不丢已填","口令与私钥口令可切「自存 / 引用认证档案」","引用后运行时注入覆盖内联字段"]},{"id":"env","label":"连接环境","desc":"连接环境（dev / staging 等分组）与其安全策略：写操作确认、schema 白 / 黑名单","panel":"面板型页：dev / staging / prod 等环境分组与安全策略（写操作确认、schema 白黑名单），连接按环境归组，策略在环境层统一生效。","panelTitle":"连接环境","panelList":["环境 = 一组连接的命名作用域 + 一套策略","写操作确认、schema 白 / 黑名单按环境配置","连接侧只选环境，不再重复填策略"]}];
+var GROUPS = [{"name":"界面","sections":["appearance","layout"]},{"name":"编辑器与 SQL","sections":["editor","sql_analysis","sql_format"]},{"name":"结果与分析","sections":["result_panel","insight","resources"]},{"name":"数据源","sections":["navigator","connection","projects"]},{"name":"系统","sections":["notifications","startup","logging"]},{"name":"资源","sections":["auth","network","env"]}];
+
+(function(){
+  'use strict';
+  var $ = function(id){ return document.getElementById(id); };
+  var cur = PAGES.length ? PAGES[0].id : null;
+  var collapsed = {};
+
+  /* ===== 主题 ===== */
+  $('themeBtn').addEventListener('click', function(){
+    var root = document.documentElement;
+    var dark = root.getAttribute('data-theme') === 'dark';
+    root.setAttribute('data-theme', dark ? 'light' : 'dark');
+    $('themeTxt').textContent = dark ? '深色' : '浅色';
+  });
+
+  /* ===== 派生索引 ===== */
+  var bySection = {};
+  DATA.forEach(function(d){ (bySection[d.s] = bySection[d.s] || []).push(d); });
+
+  function pageOf(id){
+    for (var i = 0; i < PAGES.length; i++) { if (PAGES[i].id === id) return PAGES[i]; }
+    return null;
+  }
+  function groupOfSection(id){
+    for (var i = 0; i < GROUPS.length; i++) {
+      if (GROUPS[i].sections.indexOf(id) >= 0) return GROUPS[i];
+    }
+    return null;
+  }
+
+  /* ===== 搜索 ===== */
+  var q = '';
+  $('q').addEventListener('input', function(){ q = this.value.trim().toLowerCase(); renderNav(); });
+
+  function hit(d){
+    if (!q) return true;
+    return (d.l || '').toLowerCase().indexOf(q) >= 0
+        || (d.h || '').toLowerCase().indexOf(q) >= 0
+        || (d.g || '').toLowerCase().indexOf(q) >= 0
+        || (d.gl || '').toLowerCase().indexOf(q) >= 0;
+  }
+  function pageVisible(p){
+    if (!q) return true;
+    if (p.label.toLowerCase().indexOf(q) >= 0) return true;
+    var grp = groupOfSection(p.id);
+    if (grp && grp.name.toLowerCase().indexOf(q) >= 0) return true;
+    var rows = bySection[p.id] || [];
+    for (var i = 0; i < rows.length; i++) { if (hit(rows[i])) return true; }
+    if (p.panel && p.panel.toLowerCase().indexOf(q) >= 0) return true;
+    return false;
+  }
+
+  /* ===== 导航 ===== */
+  function renderNav(){
+    var nav = $('nav');
+    nav.innerHTML = '';
+    var any = false;
+    GROUPS.forEach(function(g){
+      var pages = PAGES.filter(function(p){
+        return g.sections.indexOf(p.id) >= 0 && pageVisible(p);
+      });
+      if (!pages.length) return;
+      any = true;
+      var box = document.createElement('div');
+      box.className = 'nvg' + (collapsed[g.name] ? ' collapsed' : '');
+
+      var t = document.createElement('button');
+      t.type = 'button';
+      t.className = 'nvg-t';
+      t.innerHTML = '<svg class="cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>'
+        + '<span>' + esc(g.name) + '</span><span class="cnt">' + pages.length + '</span>';
+      t.addEventListener('click', function(){
+        collapsed[g.name] = !collapsed[g.name];
+        renderNav();
+      });
+      box.appendChild(t);
+
+      var list = document.createElement('div');
+      list.className = 'nvg-pages';
+      pages.forEach(function(p){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'nvp' + (p.id === cur ? ' on' : '');
+        var n = (bySection[p.id] || []).length;
+        b.innerHTML = '<span>' + esc(p.label) + '</span>'
+          + (p.panel ? '<span class="pc">面板</span>' : '<span class="pc">' + n + '</span>');
+        b.addEventListener('click', function(){ show(p.id); });
+        list.appendChild(b);
+      });
+      box.appendChild(list);
+      nav.appendChild(box);
+    });
+    if (!any) {
+      var e = document.createElement('div');
+      e.className = 'nores';
+      e.textContent = '没有匹配的页或设置项。';
+      nav.appendChild(e);
+    }
+  }
+
+  /* ===== 控件 ===== */
+  function ctrl(d){
+    var off = d.d ? ' disabled' : '';
+    if (d.t === 'bool') {
+      return '<label class="sw"><input type="checkbox"' + (d.v === true ? ' checked' : '') + off + '><span class="tr"></span></label>';
+    }
+    if (d.t === 'enum') {
+      var opts = (d.o || []).map(function(p){
+        return '<option' + (p[0] === d.v ? ' selected' : '') + '>' + esc(p[1]) + '</option>';
+      }).join('');
+      return '<select class="inp sel"' + off + '>' + opts + '</select>';
+    }
+    if (d.t === 'number') {
+      return '<input class="inp num" type="number" value="' + esc(d.v) + '"' + off + '>';
+    }
+    return '<input class="inp txt" value="' + esc(d.v === null || d.v === undefined ? '' : d.v) + '"' + off + '>';
+  }
+
+  function esc(s){
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function toast(msg){
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('on');
+    clearTimeout(t._h);
+    t._h = setTimeout(function(){ t.classList.remove('on'); }, 1600);
+  }
+
+  /* ===== 页面 ===== */
+  function show(id){
+    var p = pageOf(id);
+    if (!p) return;
+    cur = id;
+    renderNav();
+
+    $('pTitle').textContent = p.label;
+    $('pDesc').textContent = p.desc || '';
+    $('pDesc').style.display = p.desc ? '' : 'none';
+
+    var meta = $('pMeta');
+    meta.innerHTML = '';
+    var grp = groupOfSection(id);
+    if (grp) meta.innerHTML += '<span class="tag">' + esc(grp.name) + '</span>';
+    if (p.panel) {
+      meta.innerHTML += '<span class="tag g">面板型 · 无 SettingSpec</span>';
+    } else {
+      var n = (bySection[id] || []).length;
+      var groups = {};
+      (bySection[id] || []).forEach(function(d){ groups[d.g] = 1; });
+      meta.innerHTML += '<span class="tag ok">' + n + ' 项</span>';
+      meta.innerHTML += '<span class="tag">' + Object.keys(groups).length + ' 个组</span>';
+    }
+
+    var body = $('pBody');
+    body.innerHTML = '';
+
+    if (p.panel) {
+      var box = document.createElement('div');
+      box.className = 'panel';
+      box.innerHTML = '<h3>' + esc(p.panelTitle || p.label) + ' <span class="tag g">global.db 表</span></h3>'
+        + '<p>' + esc(p.panel) + '</p>'
+        + (p.panelList ? '<ul>' + p.panelList.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' : '');
+      body.appendChild(box);
+      return;
+    }
+
+    var rows = bySection[id] || [];
+    var gids = [];
+    rows.forEach(function(d){ if (gids.indexOf(d.g) < 0) gids.push(d.g); });
+
+    gids.forEach(function(gid){
+      var members = rows.filter(function(d){ return d.g === gid; });
+      var label = members[0].gl;
+      var card = document.createElement('section');
+      card.className = 'grp' + (label ? '' : ' plain');
+
+      if (label) {
+        var h = document.createElement('div');
+        h.className = 'grp-h';
+        h.innerHTML = '<h3>' + esc(label) + '</h3><span class="gn">' + members.length + ' 项</span>';
+        card.appendChild(h);
+        if (members[0].gd) {
+          var dd = document.createElement('div');
+          dd.className = 'grp-d';
+          dd.textContent = members[0].gd;
+          card.appendChild(dd);
+        }
+      } else {
+        var h0 = document.createElement('div');
+        h0.className = 'grp-h';
+        h0.innerHTML = '<h3 class="notitle">（无分组标题 · group_label: None）</h3>'
+          + '<span class="gn">' + members.length + ' 项</span>';
+        card.appendChild(h0);
+      }
+
+      if (p.preview && p.preview.group === gid) {
+        var pv = document.createElement('div');
+        pv.className = 'pvc';
+        pv.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">'
+          + '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>'
+          + '<span>' + esc(p.preview.text) + '</span>';
+        card.appendChild(pv);
+      }
+
+      members.forEach(function(d){
+        if (q && !hit(d)) return;
+        var row = document.createElement('div');
+        row.className = 'row' + (d.d ? ' off' : '');
+        row.innerHTML = '<div class="rt"><span class="rl">' + esc(d.l) + '</span>'
+          + (d.h ? '<span class="rh">' + esc(d.h) + '</span>' : '')
+          + (d.d ? '<span class="offtag" style="margin-top:4px;display:inline-block">当前不生效</span>' : '')
+          + '</div><div class="rc">' + ctrl(d) + '</div>';
+        card.appendChild(row);
+      });
+      body.appendChild(card);
+    });
+
+    if (p.actions) {
+      var ac = document.createElement('section');
+      ac.className = 'grp';
+      var ah = document.createElement('div');
+      ah.className = 'grp-h';
+      ah.innerHTML = '<h3>操作</h3><span class="gn">' + p.actions.length + ' 个动作行</span>';
+      ac.appendChild(ah);
+      p.actions.forEach(function(a){
+        var r = document.createElement('div');
+        r.className = 'row';
+        r.innerHTML = '<div class="rt"><span class="rl">' + esc(a[0]) + '</span>'
+          + '<span class="rh">' + esc(a[1]) + '</span></div>'
+          + '<div class="rc"><button class="btn-s" type="button">' + esc(a[0]) + '…</button></div>';
+        r.querySelector('.btn-s').addEventListener('click', function(){
+          toast('预览页不触发真实动作：' + a[0]);
+        });
+        ac.appendChild(r);
+      });
+      body.appendChild(ac);
+    }
+
+    if (!gids.length) {
+      var empty = document.createElement('div');
+      empty.className = 'nores';
+      empty.textContent = '这一页没有登记项。';
+      body.appendChild(empty);
+    }
+  }
+
+  /* ===== 初始化 ===== */
+  $('footCount').textContent = DATA.length;
+  renderNav();
+  show(cur);
+})();
+</script>
+</body>
+</html>

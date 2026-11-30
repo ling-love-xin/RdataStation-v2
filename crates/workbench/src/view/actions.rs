@@ -116,16 +116,19 @@ impl WorkbenchView {
         // 设置（即时生效），面板偏好（内存显示开关 / 工作集阈值）转发给面板实体。
         // 与 sink（`install_insight_memory_limit_sink`）双写幂等，这里兜底启动与面板重建。
         let shared_for_insight = self.shared.clone();
-        // 【类型样式】结果集偏好（13 项）变更 → 旧实现遍历编辑器宿主推 `apply_result_style`
-        // 即时生效。刀 B-1b 后工作台不再持编辑器面板实体，而新栈（`editor_ui`）眼下没有
-        // 对应的"重读样式"入口——结果集模块按用户口径本轮**不动**，所以这条即时生效链路
-        // 是**已知缺口**（已上屏的网格要重开文档才换样式）；记在
-        // `docs/architecture/editor/editor-m6-switch-matrix.md` §F。
+        // 【类型样式】结果集偏好（13 项）变更 → 让**已上屏**的结果面板即时换样式（M7 F-1）。
+        // 面板实体在 `rds-app`（门禁 ② 之三：工作台不依赖 editor crate），所以走
+        // `ResultStylePort` 插座：装配期由 `editor_install` 放进 `Shared`，这里只负责在设置
+        // 变更时调它。未装配时这条链路按"如实缺席"处理——改动照旧落盘，重开文档才生效。
+        let shared_for_result_style = self.shared.clone();
         let on_settings_changed: Rc<dyn Fn(&mut App)> = Rc::new(move |app| {
             if let Some(skin) = &dock_skin {
                 Self::apply_tab_bar_settings(skin, app);
             }
             crate::components::insight_actions::apply_insight_prefs(&shared_for_insight, app);
+            if let Some(port) = shared_for_result_style.result_style() {
+                port(app);
+            }
         });
         // 「项目」页的项目列表：设置层不依赖 project crate（依赖只向下），由这里
         // 注入整块 Element。复用 `render_picker`（与中央「项目」tab 同一份 host /

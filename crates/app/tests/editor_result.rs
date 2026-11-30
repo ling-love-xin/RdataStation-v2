@@ -119,4 +119,14 @@ fn placement_maps_three_ways_and_defaults_to_replace() {
         None,
         "写回语句的回执没有结果槽落位（不落槽是语义，不是缺省档）"
     );
+    assert_eq!(
+        placement_of(Placement::Count),
+        None,
+        "计数回执不落槽（`record` 在映射之前就截走了）"
+    );
+    assert_eq!(
+        placement_of(Placement::Grouping),
+        Some(ResultPlacement::Grouping),
+        "分组回执映射到面板的分组档——真值，且 `ResultStore::push` 对 Grouping 不建槽"
+    );
 }

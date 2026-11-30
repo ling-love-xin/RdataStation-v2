@@ -251,6 +251,21 @@ impl AppEditorGateway {
         Rc::clone(&self.store)
     }
 
+    /// 把结果集样式偏好的改动重灌到所有**已打开**的结果区宿主（M7 F-1）。
+    ///
+    /// 由工作台经 `Shared::result_style` 插座在设置变更时调入（`editor_install` 装配）。
+    /// 没有打开的 SQL 文档 = 无事可做：下次打开时 `EditorResultHost::new` 会按最新设置建面板。
+    ///
+    /// 先克隆一遍句柄再 `update`：`panels` 的 `RefCell` 不能跨越实体更新持有——宿主在
+    /// 重灌期间的回调可能反过来读这张表（`BorrowMutError`）。
+    pub fn reapply_result_style(&self, cx: &mut App) {
+        let hosts: Vec<Entity<EditorResultHost>> =
+            self.panels.borrow().values().cloned().collect();
+        for host in hosts {
+            host.update(cx, |host, cx| host.reapply_result_style(cx));
+        }
+    }
+
     /// 记一条"这份文档执行成功了"（回执泵的成功回流口调用；同一拍内去重）。
     ///
     /// 传 `DocumentId` 而不是 `DocKey`：泵手里只有文档 id，`DocKey` 的解释权在本模块
@@ -1340,7 +1355,8 @@ impl Entry {
         if !self.views.borrow().contains_key(id) {
             return Ran::NoDocument;
         }
-        let Some(target) = target_for(kind, &command.text, &command.offsets) else {
+        let Some(target) = target_for(kind, &command.text, &command.offsets, command.selection)
+        else {
             return Ran::Refused;
         };
         let outcome = self

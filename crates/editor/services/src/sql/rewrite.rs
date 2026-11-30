@@ -12,6 +12,6 @@
 // - 两者都会去掉原查询的顶层 LIMIT，`dropped_limit` 交回给界面提示（不说用户会以为行变多了）。
 
 pub use rds_sql::{
-    rewrite_with_filter, rewrite_with_grouping, rewrite_with_where, rewrite_with_where_order,
-    Rewrite as SqlRewrite,
+    rewrite_as_count, rewrite_with_filter, rewrite_with_grouping, rewrite_with_where,
+    rewrite_with_where_order, Rewrite as SqlRewrite,
 };
