@@ -346,7 +346,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | `resizable` | 39 / 25 | `ResizableState`、`ResizeHandle(Renderer/State)`、`reset_panel`、`insert_panel`、`with_appearance` | 只用 `h_resizable`/`v_resizable`/`resize_handle` 三件套 |
 | `setting` | 58 / 41 | 字段渲染器整体绕开（理由见 §5.9 的 `setting` 条）；`resettable`、`number_input`、`sidebar_size_range`、`with_disabled`、`group_variant` | 行框架全释放；控件层主动自建（分段档位对齐 DBeaver）；`layout` 与 a11y 已释放 |
 | `accordion` | 23 / 17 | `keep_mounted`、`AccordionItem`、`title_style` | 收起态卸载，长内容会重建 |
-| **已满** | — | `empty` 14/14、`tag` 15/15、`toolbar` 10/10、`description_list` 16/16、`badge` 7/7、`progress` 8/8、`status_bar` 4/4、`collapsible` 6/6（`switch`/`checkbox`/`radio` 只差 Styles 类型） | — |
+| **已满** | — | `empty` 14/14、`tag` 15/15、`toolbar` 10/10、`description_list` 16/16、`badge` 7/7、`progress` 8/8、`status_bar` 4/4、`collapsible` 6/6（`switch`/`checkbox`/`radio` 只差 Styles 类型） | 口径是**全仓**；其中 `empty` / `description_list` / `status_bar` / `badge` / `tag` / `progress` 在**结果集模块内仍是 0 引用**，模块内有同构自建，见 §5.10 表二 |
 
 一句话：**除表格外，释放度最低的三块是 `input`（37%，但属于主动自建）、`list`（关键选择语义没接）、
 `theme`（滚动条/动效）**；`dock` 差的是"布局锁定/快照"这类我们明确提过需求的能力。
@@ -367,7 +367,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 | 位置 | 为什么手搓 |
 |---|---|
-| `grid/header.rs:209-216` 排序图标 | 组件 `render_sort_icon` 是 12px 双 chevron；DBeaver 真值 16px 单支带杆三态（`GridColumnRenderer.java:43-50`） |
+| `grid/header.rs:209-216` 排序图标 | 组件 `render_sort_icon` 是 12px 双 chevron；DBeaver 真值 16px 单支带杆三态（`GridColumnRenderer.java:43-50`）——**2026-12-01 已翻转**：视觉口径改为自研后「DBeaver 真值」不再是硬理由，见 §5.9 首段与 `table` 表首行（R1） |
 | `grid/header.rs:232-233` 16px 图标槽 | `Button` 自带 padding/焦点线会把 16px 槽撑开 |
 | `grid/cell.rs:383/597/627` 单元格 | td 由 `render_td` 产出，命中与拖拽选格依赖补丁 `cell_at_point` |
 | `panel/tabs.rs` TabBar 宽度 | 组件 `max_width` 字段是 `pub(super)`（`tab/tab.rs:564`、`:765`），无公开 setter → patch `set_tab_bar_max_width` 是唯一路径 |
@@ -410,6 +410,25 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | `group_headers` / `render_group_th` / `col_span` | R3 | 结果集无分组表头场景 |
 | `render_last_empty_col` / `dump_range` / `headers` | R3 | 默认实现够用；导出走自实现 TSV，口径已自有测试 |
 | 网格外观三点（斑马 / 竖线 / 密度） | **R1（新增，2026-12-01）** | 做成**设置项**由用户自选，不由产品定值：`result_panel.grid_zebra` / `grid_rules` / `grid_density`（「结果集面板 › 布局」组，全部 `Immediate`）。不留补丁、不重建表格状态：组件的 `DataTable` 每帧把 options 灌进 `TableState`（`table/data_table.rs:224`），渲染处读 delegate 即生效。**竖线是本仓自绘**（`grid/cell.rs:516` 与 `grid/header.rs:387/510` 的左缘 `border_l`，组件数据列间没有这个能力），本轮只加开关、不改既有形态；出厂三项都等于引入开关前的现状 |
+
+**结果集非表格区（弹层 / 右栏 / 状态行，2026-12-01 盘点新增）**
+
+> 反查口径与证据见 §5.10；本节只给档位与做法。
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| 六个弹层：`panel/dialog.rs` 的 SQL 预览(:25) / 跳转到列(:152) / 取全部确认(:286) / 自动刷新配置(:435) / 复制列名选项(:665) / 筛选设置(:877) | **R2** | 现状是自绘浮层（六处同款 `.absolute().inset_0()` 遮罩 + 手写卡片，`.absolute()` 在 :29/:159/:293/:444/:687/:889）。容器语义（模态层级 / 焦点陷阱 / ESC / 背板关闭）应由 `WindowExt::open_dialog`（`window_ext.rs:75`，`impl WindowExt for Window :176`）与 `Dialog`（`dialog/dialog.rs:314`）管，视觉仍自研。工作量集中在焦点链与逐层退出顺序，需独立任务书；迁移时删掉 `dialog.rs:38` 已过期的「kit Div 无 on_click」注释 |
+| 筛选历史浮层（`panel/render.rs:1837` `render_filter_history_table`） | **R1** | 自绘 `div` 列表 + 手写行 hover/选中 → `PopupMenu`（本仓 12 个文件已用）。开合态 `filter_history_popup_open` 自管，迁 `popover` 受控开合归 §5.9 `popover` 段（R2），两步分开做 |
+| 右栏键值行 `kv_row`（`panel/tabs.rs:1886`） | **R1** | 手写 label 定宽列 + 值截断 → `DescriptionList`（`description_list.rs:11`，有 `label_width` / `layout` / `columns`）。调用点在统计页与列浏览器明细 |
+| 空态三处：`render_empty`（`grid/table_impl.rs:373-387`）、`sidebar_empty` / `sidebar_empty_lines`（`panel/tabs.rs:1762/1769`） | **R1** | 居中灰字 → `Empty`（`empty.rs:14`，Header/Media/Title/Description/Content 五槽）。文案与居中语义保留，只换骨架 |
+| 状态行分隔线（`grid/status.rs:715`） | **R1** | `div().w_px().h_3().bg(border)` 自画 1px → `Separator`（本仓 `panel/dialog.rs:12` 已在别处 import） |
+| 行号槽（`grid/cell.rs:291-412`） | **R3** | 自绘整块（底色 / 加粗 / 三角 / 缩进 / 右键记录 / 调试选择器）；组件的 `row_header(true)`（`state.rs:483`）给不了选中染色与展开三角，自研视觉下继续自绘 |
+| 状态行外壳（`grid/status.rs:643-917`） | **R3** | 组件 `StatusBar`（`status_bar.rs:33`）只是三段文本容器，换等于重写布局；段内控件（`Button` / `Input` / 选中统计）本仓已用成品 |
+| 翻页四钮 + 段大小框（`grid/status.rs:775-891`） | **R3** | 组件 `Pagination`（`pagination.rs:42`）是页码 + 每页条数形态，与「首页/上页/下页/末页 + 段大小」不同构 |
+| 列类型徽标（表头 `show_type_badge`） | **R3** | `Badge`（`badge.rs:32`）/`Tag`（`tag.rs:124`）是 pill 形态，塞不进 12px 表头槽；自研视觉下徽标走字号/字色表达 |
+| 统计页 / 分组页结果表（`panel/tabs.rs:785/1276`） | **R3** | 右栏小面板内嵌 `Table` 会引入第二套虚拟化与选择态，收益不抵成本 |
+| 执行中 / 导出进度（`Spinner` / `Skeleton` / `Shimmer` / `Progress`） | **R3** | 目前只有状态行文字与 `loading_more` / `committing` 字段；`loading` 已核销（`table` 表），接 spinner 无独立承载位，等右栏有长任务面板再评估 |
+| 即时反馈（`WindowExt::push_notification`，`window_ext.rs:118/218`） | **R2** | 导出完成 / 复制成功现在只在状态行改字；通知层属宿主级统一，等通知中心收口时一起接，不在本模块单独开 |
 
 **`list`（列表/树）**
 
@@ -459,13 +478,67 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **汇总：R1 是可一次性打包的调用点级改动**（table / theme / dock / tab / dialog / tooltip / accordion / scroll 各段之和，
 已完成 3 项：`cell_label`/`row_label`、`Column::max_width`；核销转 R3 2 项：`visible_columns_changed`、`loading`/`render_loading`），
-全部是调用点级改动，无结构性风险；R2 三项（list 迁移 / popover 受控 / dock 快照）需要独立任务书；R3 已写明理由，不再讨论。
+全部是调用点级改动，无结构性风险；R2 四项（list 迁移 / popover 受控 / dock 快照 / **结果集六个弹层迁 `open_dialog`**）需要独立任务书；R3 已写明理由，不再讨论。
+
+**2026-12-01 盘点新增**（§5.10，结果集模块）：R1 五项（排序图标 / 筛选历史浮层 / `kv_row` / 三处空态 / 状态行分隔线，均未落地）、
+R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`）、R3 六项（行号槽 / 状态行外壳 / 翻页 / 表头徽标 / 统计与分组结果表 / 执行中进度）。
 
 **"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
 1. 每次代际升级前重跑 `.rds/tmp/comp_audit.py`，与台账 diff，新增/消失的符号必须归入某一档；
 2. R4 项随 §8.2 补丁清单联动，补丁能退役时台账同步销号；
 3. R1 每项验收 = 一条断言或快照；R2 验收 = 任务书里的验收条件；
 4. 本文档只在一处维护（当前多分支有副本，合并到 `main` 时以最新一份为准）。
+
+### 5.10 结果集模块组件覆盖盘点（2026-12-01）
+
+> 口径：`crates/result_panel/src` 共 49 个 `.rs`（`panel/tests.rs` 与 `grid/tests.rs` 两个测试文件不计），逐文件核对
+> `gpui_kit::component::*` 实际引用（16 个模块：alert / button / checkbox / date_picker / input / list / menu /
+> popover / resizable / scroll / separator / tab / table / toolbar / tooltip / tree）、
+> `div()` 手搓密度、`table/delegate.rs` 的 25 个 trait 方法实现（18 个）、vendor 公开面零引用模块。
+> 反查得到的每一项都已落档位，见 §5.9「结果集非表格区」段与 `table` 段。
+
+**表一：模块内没用 gpui-kit、自建的（正查）**
+
+| 位置 | 现状 | `div()` 计数 | 档 |
+|---|---|---|---|
+| `panel/dialog.rs` 六个弹层 | 自绘遮罩 + 手写卡片（`.absolute()` 六处） | 85 | R2 |
+| `panel/render.rs:1837` 筛选历史浮层 | 自绘列表 + 手写行 hover/选中 | 36（整文件） | R1 |
+| `panel/tabs.rs:1886` `kv_row` | 手写两列键值行 | 50（整文件，含右栏各页） | R1 |
+| `grid/table_impl.rs:373-387` `render_empty` + `panel/tabs.rs:1762/1769` 两处空态 | 居中灰字 | 3 / 50 | R1 |
+| `grid/status.rs:715` 状态行分隔线 | `div().w_px().h_3()` 自画 1px | 17（整文件） | R1 |
+| `grid/header.rs:217-248` 排序图标 | 自绘三态 16px SVG（`grid/sort_icon.rs`），`Column::sort` 传 `None` 关组件槽（`table_impl.rs:362-367`） | 14（整文件） | R1（`table` 表首行） |
+| `grid/status.rs:643-917` 状态行外壳 / `:775-891` 翻页 / 表头徽标 / `panel/tabs.rs:785/1276` 统计与分组结果表 | 自绘布局与四钮翻页 | — | R3（理由见 §5.9） |
+
+**表二：组件有、模块内没接（反查）**
+
+| 组件 / 能力 | 公开面锚点 | 模块内引用 | 对应自建物或现状 | 档 |
+|---|---|---|---|---|
+| `Dialog` / `WindowExt::open_dialog` / `Root::open_sheet_at` | `dialog/dialog.rs:314`、`window_ext.rs:75`+`:176`、`root.rs:525` | 0 | 六个自绘弹层 | R2 |
+| `PopupMenu`（列表型菜单） | `menu/` | 已用（12 个文件） | 仅筛选历史浮层例外 | R1 |
+| `DescriptionList` | `description_list.rs:11` | 0 | `kv_row` | R1 |
+| `Empty` | `empty.rs:14` | 0 | 三处空态 | R1 |
+| `Separator` | `separator.rs` | 3 个文件（状态行不在其中） | 状态行分隔线 | R1 |
+| `StatusBar` / `Pagination` / `Badge` / `Tag` | `status_bar.rs:33` / `pagination.rs:42` / `badge.rs:32` / `tag.rs:124` | 0 | 状态行外壳 / 翻页 / 表头徽标 | R3 |
+| `Spinner` / `Skeleton` / `Shimmer` / `Progress` | `spinner.rs` / `skeleton.rs` / `shimmer.rs` / `progress.rs` | 0 | 只有状态行文字 + `loading_more` / `committing` 字段 | R3 |
+| `Notification`（`push_notification`） | `window_ext.rs:118`+`:218` | 0 | 导出完成 / 复制成功只改状态行文字 | R2 |
+| `HoverCard` / `Kbd` / `Radio` / `Switch` / `Select` / `Combobox` / `ColorPicker` / `SearchableList` / `GroupBox` / `Accordion` / `Sidebar` / `Inspector` | 各模块根 | 0 | **无模块内场景**：自定义颜色入口在设置页、分组折叠不在结果集、无单选/开关需求 | 不出档 |
+| `table` 钩子 7 个：`group_headers` / `render_group_th` / `render_last_empty_col` / `load_more_threshold` / `loading` / `render_loading` / `visible_columns_changed` | `table/delegate.rs` | 18/25 实现 | 见 `table` 段 | R1/R3 |
+| `table` builder 4 个：`scrollbar_mode` / `scrollbar_visible` / `scroll_bounce` / `fixed_cols_border`；API 3 个：`clear_selection` / `headers` / `dump_range`；`Column::fixed_right` | `data_table.rs:185/171/137/165`、`state.rs:732/752/780`、`column.rs:179` | 0 | 见 `table` 段 | R1/R2/R3 |
+
+**表三：已经是组件、别再当手搓（防误判）**
+
+| 位置 | 用的组件 |
+|---|---|
+| `sets.rs:302` 结果集标签条、`panel/sidebars.rs:578` 右栏页签、`panel/dialog.rs:945` 设置页签 | `TabBar` |
+| `panel/sidebars.rs:18/775` 右栏拖拽 | `resizable::resize_handle`（`HandleEdge::Leading`） |
+| `column_browser.rs:38` 列浏览器 | `List` / `ListState` / `ListDelegate` |
+| `panel/tabs.rs:494` JSON 树 | `component::tree::tree` |
+| `grid/status.rs:347` 上方工具栏 | `toolbar::Toolbar` |
+| 右键菜单、列头菜单、筛选设置菜单 | `PopupMenu` / `ContextMenuExt` |
+| 按钮 / 输入 / 多行文本 / 勾选 / 日期 / 提示卡 | `Button` / `Input` / `Textarea` / `Checkbox` / `DatePicker` / `Alert` |
+| `render_th` / `render_td` / `render_tr` / `render_header` / `render_empty` | 组件的 delegate 扩展点 —— 在这里自绘是**正常用法**，不是绕开 |
+
+一句话：模块内真正的「绕开」只有 6 项（六个弹层、筛选历史浮层、`kv_row`、三处空态、状态行分隔线、排序图标），其余自绘都发生在组件给的 hook 里。
 
 ## 6. 我们实际建在哪一层（证据）
 
