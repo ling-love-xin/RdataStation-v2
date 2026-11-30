@@ -322,6 +322,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 > 取证：`.rds/tmp/comp_audit.py` → `comp_audit.txt`；`.rds/tmp/comp_tokens.py` → `comp_tokens.txt`。
 > 这是**粗口径**（标识符是否出现），不等于调用次数；只用来定位"能力在不在线"，不用于宣称功能完整度。
+>
+> **逐组件完整版**：`docs/architecture/ui/gpui-kit-0.10-component-capability-matrix.md`
+> （全部 70 个 `pub mod` + 14 个门面，逐条给"性质 / 真实公开方法名 / 路径引用次数"，本节的百分数是它的粗口径前置）。
 
 我们一共接了 40+ 个模块。按引用量：`button`(93) `input`(73) `dock`(66) `table`(45) `dialog`(40)
 `menu`(38) `scroll`(33) `list`(23) `empty`(19) `tab`(16) `separator`(12) `checkbox`(11) `tag`(10) `switch`(10)。
