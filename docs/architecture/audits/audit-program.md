@@ -16,7 +16,7 @@
 | 稳定性归因（闪退 + 卡顿） | `docs/architecture/ui/stability-and-capability-release-triage.md` | 45 条 panic 归 7 类；卡顿=UI 线程 `block_on` + 每操作新建 runtime（notify 过宽一项已作废） |
 | **A2 运行时生命周期** | `docs/architecture/audits/a2-a3-blocking-and-runtime-audit.md` §2 | 非测试/非 examples 实测 **28 处**；2 处进程单例、1 处书面论证的短命 runtime、1 处内核线程 1:1（合理），其余 24 处按操作新建；仓库已有 3 个正确样板但未共用 |
 | **A3 点击路径阻塞** | 同上 §3–§4 | 5 类阻塞点；最重是 source picker 展开节点＝**每 schema 一套 runtime + 一次网络往返，全在 UI 线程**；`plugin_tab` 10 处 `cx.spawn` 内 `block_on` 且注释把 foreground 误写成 background；渲染期 notify/refresh 实测 **0 处** |
-| SQL 高亮接缝 | 同上评估文档 §5.11 | 3990 行 highlighter 因 feature 未开从不编译；缺的是接线不是补丁 |
+| SQL 高亮接缝 | 同上评估文档 §5.12 | 3990 行 highlighter 因 feature 未开从不编译；缺的是接线不是补丁 |
 | 发布流程 | `.github/workflows/release.yml` | tag↔版本号对账 + 发布说明存在性 + ui-guard 均已设门禁 |
 
 ## 2. 仍空白的审计（按优先级）

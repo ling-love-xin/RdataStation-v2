@@ -1,7 +1,7 @@
 # gpui-kit 0.10 组件能力矩阵（逐组件核实）
 
 > 配套文档：`docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md` §5.7（释放度）/
-> §5.9（台账）/ §5.10（未触达）/ §5.11（highlighter 深挖）。
+> §5.9（台账）/ §5.10（结果集盘点）/ §5.11（未触达）/ §5.12（highlighter 深挖）。
 > 本文回答三件事：**每个组件到底是什么**（性质）、**它真正能做什么**（能力，只列源码里真有的公开方法名）、
 > **我们用到什么程度**（状态，附证据）。
 >
@@ -112,7 +112,7 @@
 | 组件 | 行数/pubfn | 性质 | 能力 | 我们 |
 |---|---|---|---|---|
 | `text` | 3961/43 | **兼容门面**（富文本已归 `gpui-base`） | `TextView`/`TextViewStyle`/`Plugin`；`new`/`markdown`/`html`/`image_source`/`style`/`selectable`/`max_lines`/`scrollable`/`stream_fade`/`motion`/`selection_format`/`inline_code_style`/`list_style`/`blockquote_style`/`code_block_actions`/`table_actions`/`on_link_click`/`link_tooltip`/`on_task_toggle`/`on_reveal`/`markdown_extensions`/`markdown_mdx`/`plugin`/`get_text` | ⛔ 0 处。我们只按文件类型识别 `"md"`，**没有任何 markdown 渲染** → 真空档 |
-| `highlighter` | 5051/106 | 重型设施，**按 feature 三分**：tree-sitter(3445) / syntect(545) / stub(501) | `SyntaxHighlighter`：`new`/`tree`/`edit_tree`/`language`/`language_name`/`text`/`update`/`update_edits`/`update_input`/`styles`/`unique_styles`/`style`/`style_for_index`/`injection_parse_data`/`compute_injection_layers`/`input_highlighter_factory`/`has_grammar`；`HighlightTheme`/`SyntaxColors`/`LanguageRegistry`/`Language` | 🟡 见 §5.11：着色接缝已接（`LexHighlighter`），**语法上下文与 SQL 编辑规则未接线**；3990 行因 feature 未开从不编译 |
+| `highlighter` | 5051/106 | 重型设施，**按 feature 三分**：tree-sitter(3445) / syntect(545) / stub(501) | `SyntaxHighlighter`：`new`/`tree`/`edit_tree`/`language`/`language_name`/`text`/`update`/`update_edits`/`update_input`/`styles`/`unique_styles`/`style`/`style_for_index`/`injection_parse_data`/`compute_injection_layers`/`input_highlighter_factory`/`has_grammar`；`HighlightTheme`/`SyntaxColors`/`LanguageRegistry`/`Language` | 🟡 见 §5.12：着色接缝已接（`LexHighlighter`），**语法上下文与 SQL 编辑规则未接线**；3990 行因 feature 未开从不编译 |
 | `diff` | 9409/223 | 重型复合：diff 查看器 | `DiffState`/`DiffFile`/`DiffMode`/`DiffAnnotation`/`DiffGutterMarker`/`DiffHunkSeparator`；`parse_conflicts`（Git 冲突标记）/`with_syntax_highlighter`（宿主注高亮）/`with_background`/`with_label`/`current_lines`/`base_lines`/`incoming_lines` | ⚪ 1 处（`analytics_resource/dialogs/version_diff.rs`） |
 | `chart` | 6655/208 | 重型复合：图表族 | `LineChart`/`BarChart`/`AreaChart`/`PieChart`/`RadarChart`/`CandlestickChart`/`SankeyChart`；`x_axis`/`y_axis`/`y_domain`/`grid`/`grid_columns`/`grid_dashed`/`reference_line`/`tooltip`/`interactive`/`appear`/`point_count`/`y_tick_format` | ⚪ 1 处（`insight/workspace/view/column.rs`） |
 | `plot` | 663/29 | **皮肤层**（scale/shape/axis 归 base） | `new`/`band`/`span`/`h_span`/`progress`/`glide`/`focus`/`halo`/`stroke`/`fill`/`cross_line`/`dots`/`title`/`row`/`plain_row`/`show_vertical`/`show_horizontal` | ⛔ 0 处 |
