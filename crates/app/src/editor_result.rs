@@ -7,7 +7,9 @@
 //   - 流 / 富输出 / 提示 / 取消**不落结果条目**：它们走面板的文本卡与提示各自的入口，
 //     结果槽只装表格与失败（`None` 交给调用方决定显示哪张卡）；
 //   - 耗时取信封的 `elapsed_ms`，缺省按 0：结果区只显示「N ms」，不编"未知"；
-//   - 三档落位一一映射到 `ResultPlacement`（`Grouping` 不在模型侧出现：分组页是面板内部态）。
+//   - 落位按 `Placement` 映射到 `ResultPlacement`；`Grouping` 也在模型侧出现了——分组重查
+//     的结论不进结果槽，由执行泵交给面板「分组」页（见 `editor_result_view::apply_group_reply`），
+//     本函数对它同样只做形态搬运（`apply_group_reply` 复用它取列 / 行 / 类型）。
 
 use editor_model::result::{CellValue, Envelope, Outcome, Placement};
 use result_panel::store::{ResultEntry, ResultPlacement};
@@ -60,7 +62,7 @@ pub fn entry_of(envelope: &Envelope) -> Option<ResultEntry> {
     }
 }
 
-/// 落位映射（模型侧三档 → 结果区三档；`Grouping` 由面板内部处理，不在此出现）
+/// 落位映射（模型侧 `Placement` → 结果区 `ResultPlacement`；`NoSet` / `Count` 不进槽）
 ///
 /// `Placement::NoSet`（写回语句的回执）**没有结果区落位**：它连槽都不进，由
 /// [`EditorResultStore::record`](crate::editor_result_store::EditorResultStore::record)
@@ -76,6 +78,11 @@ pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
         // 只把首格数字记到那份结果上。走到这里说明那条截取被绕过了——返回 `None`
         // （落 `Skipped`，不落槽）比塞个假档安全。
         Placement::Count => return None,
+        // 分组回执也不进槽：它落的是面板「分组」页的内嵌网格（`ResultPlacement::Grouping`
+        // 在 `ResultStore::push` 里也是直接返回、不建槽）。`record` 会先把它截走交给面板；
+        // 走到这里说明截取被绕过了——返回 `Some(Grouping)` 仍不会建槽（push 里挡着），
+        // 比 `None` 更贴近真值。
+        Placement::Grouping => ResultPlacement::Grouping,
     })
 }
 

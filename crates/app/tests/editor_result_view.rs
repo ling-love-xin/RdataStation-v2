@@ -750,3 +750,52 @@ fn a_failed_count_reports_the_reason_in_the_notice() {
         "没数出来就不摆总数"
     );
 }
+
+/// 分组回执只写面板「分组」页：主结果与结果标签条都不动（`Placement::Grouping` 的宿主侧合同）
+#[gpui_kit::test]
+fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    // 主结果先上屏（真实路径里是执行通道写完再通知宿主重投影）
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+    });
+
+    let grouped = table_envelope(
+        "select \"name\", count(*) as count from (select id, name from t) as src group by \"name\"",
+        Placement::Grouping,
+    );
+    cx.update(|_window, cx| {
+        host.update(cx, |host, cx| host.apply_group_reply(&grouped, cx));
+    });
+
+    cx.update(|_window, cx| {
+        let grouped_sql = host
+            .read(cx)
+            .panel()
+            .read(cx)
+            .group_query()
+            .map(str::to_string);
+        assert_eq!(
+            grouped_sql.as_deref(),
+            Some(
+                "select \"name\", count(*) as count from (select id, name from t) as src group by \"name\""
+            ),
+            "分组页要记住这条分组语句（工具条说明位读它）"
+        );
+        assert_eq!(
+            store.borrow().set_count(&doc()),
+            1,
+            "分组结果不建结果槽，主结果仍是唯一一份"
+        );
+    });
+}

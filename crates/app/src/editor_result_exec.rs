@@ -33,7 +33,8 @@ use std::rc::Rc;
 use crate::editor_result_store::{CommitInFlight, EditorResultStore};
 
 use editor_services::sql::rewrite::{
-    rewrite_as_count, rewrite_with_filter, rewrite_with_where, rewrite_with_where_order,
+    rewrite_as_count, rewrite_with_filter, rewrite_with_grouping, rewrite_with_where,
+    rewrite_with_where_order,
 };
 
 /// 面板侧的事实（翻译要用、但不在结果条目里的那几项）。
@@ -226,6 +227,36 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                     }),
                 }),
                 Err(reason) => Plan::Refused(format!("这条查询数不了行数（{reason}）")),
+            }
+        }
+        // ---------- 分组：`GROUP BY` 重查，结论只进「分组」页的内嵌网格（`Grouping` 落位） ----------
+        //
+        // 口径对齐 DBeaver：分组是「换视角看当前结果」，不是又跑出一份结果——所以落位给
+        // `Grouping`（不建槽），回执由执行泵交给面板的 `set_group_projection`。分组键取面板
+        // 给的列名（那是**当前结果**的列清单，不是原始表的列），因此分组作用在结果集的
+        // 派生表上而不动原表。
+        ResultRequest::RunGroupingQuery {
+            columns,
+            duplicates_only,
+        } => {
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("这份结果没有可分组的数据".to_string());
+            };
+            if columns.is_empty() {
+                return Plan::Refused("先选至少一个分组列".to_string());
+            }
+            match rewrite_with_grouping(&entry.sql, columns, *duplicates_only) {
+                Ok(rewritten) => Plan::Run(SqlRun {
+                    sql: rewritten.sql,
+                    placement: Placement::Grouping,
+                    connection: entry.connection.clone(),
+                    history_pos: None,
+                    // 分组语句是替用户拼的，不摊进「执行SQL」页签（那一页只该有用户写过的语句）；
+                    // 「查的是哪句分组」由面板分组页自己的说明位（`group_query`）展示。
+                    show_sql: false,
+                    notice: rewritten.dropped_limit.map(dropped_notice),
+                }),
+                Err(reason) => Plan::Refused(rewrite_refusal(&reason)),
             }
         }
         // ---------- 筛选框「运行」：select * from (原SQL) where 条件 ----------

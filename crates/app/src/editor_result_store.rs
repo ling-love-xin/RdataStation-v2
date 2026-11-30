@@ -47,6 +47,11 @@ pub enum Recorded {
     /// 上，投影时由 `sync_input` 读出进状态提示），或回执到时那份结果已经没了。
     /// 只放一个 `Option<u64>` 是为了保住本枚举的 `Copy`——失败原文不该在这里再存一份。
     Count { rows: Option<u64> },
+    /// 「分组」重查的回执（`Placement::Grouping`，**不落槽**）
+    ///
+    /// `ok` = 分组查成功了（表格走面板的 `set_group_projection`，失败走 `clear_group_projection`）。
+    /// 存储层只报结局：分组投影是面板态，不在这里留副本——留着就会出现「两个分组视图谁对」。
+    Grouped { ok: bool },
 }
 
 /// 非表格回执的留存：卡片要的全部（正文 + 耗时）
@@ -132,6 +137,12 @@ impl EditorResultStore {
 
     /// 收下一次执行的回执
     pub fn record(&mut self, envelope: &Envelope) -> Recorded {
+        // 「分组」重查的回执（`Grouping`）：不落槽，表格由宿主交给面板的分组页
+        if envelope.meta().placement == Placement::Grouping {
+            return Recorded::Grouped {
+                ok: !matches!(envelope.outcome(), Outcome::Error(_)),
+            };
+        }
         // 「统计行数」的回执（`Count`）：不落槽，只把首格数字记到那份结果上
         if envelope.meta().placement == Placement::Count {
             return self.record_count(envelope);

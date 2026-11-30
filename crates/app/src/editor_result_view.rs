@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
+use editor_model::result::{Envelope, Outcome};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
@@ -34,6 +35,7 @@ use result_panel::sets::ResultSetTab;
 use result_panel::store::{CountState, ResultStore};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
+use crate::editor_result::entry_of;
 use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
 use crate::editor_result_exec::{
     build_commit, CommitDraft, ExecSink, PanelFacts, PanelWrite, Reply,
@@ -514,8 +516,52 @@ impl EditorResultHost {
         cx.notify();
     }
 
-    /// 事件路径的同步入口：重算投影并灌进面板。
+    /// 【D14 分组页】把一份 `Placement::Grouping` 回执写进面板「分组」页的内嵌网格
     ///
+    /// 调用方：执行泵（[`ExecPump::pump`](crate::editor_exec_pump::ExecPump::pump) 认到
+    /// `Recorded::Grouped` 后按文档找到本宿主逐次调）。
+    /// 为什么**不**走 [`Self::refresh`]：`resync` 是「主结果集投影」，分组结果若走它
+    /// 会被当成一次主网格替换——用户会看到正在看的结果被分组结果顶掉。这里只碰面板
+    /// 分组页（`set_group_projection` / `clear_group_projection`），主网格与结果标签条不动。
+    pub fn apply_group_reply(&mut self, envelope: &Envelope, cx: &mut Context<Self>) {
+        let meta_sql = envelope.meta().sql.clone();
+        match envelope.outcome() {
+            Outcome::Table(_) => {
+                let Some(entry) = entry_of(envelope) else {
+                    self.panel.update(cx, |panel, cx| {
+                        panel.clear_group_projection(
+                            "分组回执不是表格，读不出列与行",
+                            Some(meta_sql),
+                            cx,
+                        );
+                    });
+                    return;
+                };
+                let sql = entry.sql.clone();
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_group_projection(
+                        entry.columns,
+                        entry.rows,
+                        entry.column_types,
+                        entry.column_annotations,
+                        entry.nulls,
+                        sql,
+                        cx,
+                    );
+                });
+            }
+            Outcome::Error(reason) => {
+                let reason = reason.clone();
+                self.panel.update(cx, |panel, cx| {
+                    panel.clear_group_projection(&reason, Some(meta_sql), cx);
+                });
+            }
+            // 取消 / 流 / 提示：分组页保持原样——不拿一条「没跑完」去清掉上一次的投影。
+            _ => {}
+        }
+    }
+
+    /// 事件路径的同步入口：重算投影并灌进面板。    ///
     /// 何时被调：执行回执落进 `EditorResultStore` 之后、切文档之后、面板动作改变了结果集之后
     /// （3-5 接在 `EditorView` 的回执落点）。**不在** `render` 里调。
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {

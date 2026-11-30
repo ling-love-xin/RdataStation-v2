@@ -374,6 +374,15 @@ pub enum Placement {
     /// 宿主收到这一档时不 push 结果槽、不改「最近一次回执是网格还是卡片」，
     /// 只把首格数字（或失败原因）写进面板状态行。
     Count,
+    /// **不占结果槽**：`GROUP BY` 重查的结论写进结果面板「分组」页的**内嵌网格**
+    ///
+    /// 对齐 DBeaver `GroupingResultsContainer.rebuildGrouping:249-265`：分组结果只喂那一页
+    /// 里嵌着的 `ResultSetViewer`，主结果集与结果标签条都不动——分组是对当前结果的
+    /// 一种「换视角看」，不是又跑出一份结果。
+    ///
+    /// 宿主收到这一档时不 push 结果槽，直接把表格交给面板的 `set_group_projection`
+    /// （失败则 `clear_group_projection` 在原处分摆原因，主网格不被清掉）。
+    Grouping,
     /// **不占结果槽**：要一条回执，但这次执行的结论不是"一份可看的结果"
     ///
     /// 用于写回类语句（结果格编辑提交的 `UPDATE …`）：旧实现 `exec/queue.rs:550`

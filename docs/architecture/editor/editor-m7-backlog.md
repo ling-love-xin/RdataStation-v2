@@ -2,7 +2,7 @@
 
 - 记录时间：2026-12-01
 - 分支 / HEAD：`feat/editor-refactor` @ `7cd029bd`（记录时）
-- 复核：2026-12-01，`main` @ `016c163c`（已合入，见 §9）
+- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日两刀已接 `CountRows`（`0bfe5491`）与 `RunGroupingQuery`（见 §2.1），复核结论随之更新
 - 目标：把 M7 已完成的全部改动合入 `main`，把**未完成部分**原样记录在此，供合并后从整个项目视角复核。
 
 ## 0 结论
@@ -27,20 +27,30 @@
 | `3a384fd5` | 结果区五条（翻页 / 跳行 / 保存值 / 外部打开 / 打开设置页） |
 | `7cd029bd` | 结果区「下发筛选」（关键词 → 每列 `CAST … LIKE`，`NewSet`） |
 
-## 2 结果区执行类：17 条里 9 条已接，8 条挂起
+## 2 结果区执行类：17 条里 11 条已接，6 条挂起
 
-已接：Export / LoadReferences / OpenReferenceTarget / GoPage / GoRow / SaveValue / OpenValueExternally / OpenResultPanelSettings / PushdownFilter。
+已接：Export / LoadReferences / OpenReferenceTarget / GoPage / GoRow / SaveValue / OpenValueExternally / OpenResultPanelSettings / PushdownFilter / **CountRows**（`0bfe5491`）/ **RunGroupingQuery**（2026-12-01 第四刀，见 §2.1）。
 
-挂起的 8 条（当前行为一律是 `Plan::Unrouted` 交回，上层 catch-all 也交回 → 点击后无可见效果）：
+挂起的 6 条（当前行为一律是 `Plan::Unrouted` 交回，上层 catch-all 也交回 → 点击后无可见效果）：
 
 | 请求 | 卡点（附位置） |
 |---|---|
-| `FetchMore` / `FetchAll` / `AskFetchAll` | `Placement::Append`（`crates/editor/model/src/result.rs:369`，"接在选中那份后面（取下一段）"）**已为分段取数预留**；真正缺的是**请求载荷**——下一段的 offset/limit 不在 `ExecRequest` 里（`crates/editor/model/src/contract/exec.rs`） |
-| `CountRows` | 需要一条「取回执、但不落结果槽、只读首格数字」的通道。`Placement::NoSet` 的语义是「不占槽」，但回执仍会被判成网格/卡片，没有「只读一格」的路径 |
-| `RunGroupingQuery` | 缺 `Placement` 的分组档（旧 `ResultPlacement::Grouping` 语义是「不入槽位、由回执泵直接写面板分组网格」）；面板侧亦无 `group_query` / `group_key_names` 公开 API |
+| `FetchMore` / `FetchAll` / `AskFetchAll` | `Placement::Append`（`crates/editor/model/src/result.rs`，"接在选中那份后面（取下一段）"）**已为分段取数预留**；真正缺的是**请求载荷**——下一段的 offset/limit 不在 `ExecRequest` 里（`crates/editor/model/src/contract/exec.rs`） |
 | `AnalysisCustom` | 旧实现要开自定义分析对话框（`request_custom_analysis_via_window`），新栈无此窗 |
-| `RequestInsightColumn` | **已定：本版不提供**（不是遗漏，见 §9）。`set_insight_available(false)` 在两处显式调用（`crates/app/src/editor_result_view.rs:206`、`:562`），`crates/workbench/src/view/lifecycle.rs:104` 注释写明「「洞察此列」显式 `insight_available: false`（本版不提供）」，测试 `crates/app/tests/editor_result_view.rs:127` 断言 `!insight_available`。接它等于推翻既有产品决定，不在遗留范围内 |
+| `RequestInsightColumn` | **已定：本版不提供**（不是遗漏，见 §9）。`set_insight_available(false)` 在两处显式调用（`crates/app/src/editor_result_view.rs`），`crates/workbench/src/view/lifecycle.rs:104` 注释写明「「洞察此列」显式 `insight_available: false`（本版不提供）」，测试 `crates/app/tests/editor_result_view.rs` 断言 `!insight_available`。接它等于推翻既有产品决定，不在遗留范围内 |
 | `LocateError` | 新栈无「执行错误点位」承载（旧 `apply_error_marks` 是三源合一 + `jump_to_error_site` = `set_selected_range` + `focus`） |
+
+### 2.1 `RunGroupingQuery` 已接（2026-12-01 第四刀）
+
+面板层本来就已经全套做好（`ResultRequest::RunGroupingQuery { columns, duplicates_only }`、`ResultPlacement::Grouping` 在 `ResultStore::push` 里直接返回不建槽、`set_group_projection` / `write_group_grid` / `group_key_names` / `group_query` / `clear_group_projection`、分组页工具条与 `crates/sql/src/filter.rs::rewrite_with_grouping`）——**缺的只有三处接线**，本刀补齐：
+
+1. 契约层 `Placement::Grouping`（`crates/editor/model/src/result.rs`）：不占结果槽，结论写进面板「分组」页的内嵌网格；
+2. `EditorResultStore::record` 在映射之前截走它（`Recorded::Grouped { ok }`，保住 `Copy`），`placement_of` 给 `Some(ResultPlacement::Grouping)`（真值；即便被绕过，`push` 里也不建槽）；
+3. 回执写路径：`ExecPump::pump` 认到 `Grouped` 后按文档找宿主调 `EditorResultHost::apply_group_reply`——**不**走 `resync`（`resync` 是主结果集投影，分组若走它会看起来像又跑出一份结果）。成功 `set_group_projection`、失败 `clear_group_projection` 原地摆原因、取消/流/提示保持原样不清上一次投影。
+
+翻译层 `plan()` 走 `rewrite_with_grouping`（分组键取**当前结果**的列名 → 包派生表，顶层 `LIMIT`/`ORDER BY` 去掉，`HAVING COUNT(*) > 1` 表达「只看重复行」），`show_sql: false`（替用户拼的语句不摊进「执行SQL」页签）。
+
+验证：`cargo check -p rds-app --tests` 通过；`editor_result` 4 / `editor_result_exec` 29 / `editor_result_store` 7 / `editor_result_view` 19 / `editor_exec_pump` 9 / `rds-sql` 257+10 / `rds-result-panel --lib` 540 全绿。
 
 **已接但有一处形状差异**（`7cd029bd` 已写在代码注释里）：`ExecRequest` 无下发载荷，新结果条目的 `pushdown` 仍为 `None`，刷新会重跑「已包一层 `rds_filtered`」的语句——功能对、形状多一层。
 
@@ -62,10 +72,11 @@
 
 | 缺口 | 位置 |
 |---|---|
-| `ExecRequest` 无下发载荷（filter / segment offset / grouping） | `crates/editor/model/src/contract/exec.rs` |
-| `ExecMeta` 无错误点位（`LocateError` 依赖它） | `crates/editor/model/src/result.rs:385` |
+| `ExecRequest` 无下发载荷（filter / segment offset） | `crates/editor/model/src/contract/exec.rs` |
+| `ExecMeta` 无错误点位（`LocateError` 依赖它） | `crates/editor/model/src/result.rs` 的 `ExecMeta` |
 | kernel 会话容器未落地（分析模式 / 变量浏览器依赖它） | 台账 2026-11-28 记「必经拍板项」 |
-| `Placement` 缺分组档 | `crates/editor/model/src/result.rs:362`（现为 Replace / NewSet / Append / NoSet） |
+
+（原「`Placement` 缺分组档」已随 `RunGroupingQuery` 落地销号，见 §2.1。）
 
 ## 6 合并后需复核的项（可能已被主分支或其他分支的功能覆盖）
 
@@ -120,6 +131,6 @@
 
 - `FetchMore` / `FetchAll` / `AskFetchAll`（缺分段载荷）**不在本线接**：撞同一批文件，等该线合入 main 后从整仓视角接。
 - `LocateError`（缺执行错误点位）**不在本线接**：点位要引擎侧提取并随回执带回，落点正是 `sql_service.rs` / `fetch_exec.rs`。
-- 其余项（`CountRows` / `RunGroupingQuery` / `AnalysisCustom` / F-4 工具栏 / 7-6 / 7-7）与该线不共享文件，可独立开刀。
+- 其余项（`AnalysisCustom` / F-4 工具栏 / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）与 `RunGroupingQuery`（本刀）已按此路径落 main。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。

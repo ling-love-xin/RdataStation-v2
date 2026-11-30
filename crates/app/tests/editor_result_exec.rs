@@ -399,6 +399,70 @@ fn row_count_of_analysis_result_is_refused() {
 }
 
 #[test]
+fn grouping_runs_a_group_query_and_keeps_the_main_result() {
+    // 已接（M7 缺口 `RunGroupingQuery`）：分组落 `Grouping` 档——表不进结果槽，
+    // 由执行泵交给面板「分组」页的内嵌网格（DBeaver `GroupingResultsContainer` 同口径）
+    let item = entry("select id, name from users ORDER BY id LIMIT 100", Some("c1"));
+    match plan(
+        &ResultRequest::RunGroupingQuery {
+            columns: vec!["name".to_string()],
+            duplicates_only: true,
+        },
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
+        Plan::Run(run) => {
+            assert_eq!(
+                run.sql,
+                "SELECT name, COUNT(*) AS count\nFROM (\nselect id, name from users\n) AS src\nGROUP BY name\nHAVING COUNT(*) > 1",
+                "分组包一层派生表（分组键是结果集的列），顶层 ORDER BY / LIMIT 都去掉：{}",
+                run.sql
+            );
+            assert_eq!(run.placement, Placement::Grouping, "分组结果不顶主结果");
+            assert_eq!(run.connection.as_deref(), Some("c1"));
+            assert!(
+                !run.show_sql,
+                "分组语句是替用户拼的，不摊到「执行SQL」页签"
+            );
+            let notice = run.notice.expect("去掉的 LIMIT 要说明，否则分组数变小无从解释");
+            assert!(notice.contains("LIMIT 100"), "{notice}");
+        }
+        other => panic!("期望可以提交，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn grouping_without_columns_is_refused() {
+    let item = entry("select id from users", Some("c1"));
+    match plan(
+        &ResultRequest::RunGroupingQuery {
+            columns: Vec::new(),
+            duplicates_only: false,
+        },
+        Some(&item),
+        &PanelFacts::default(),
+    ) {
+        Plan::Refused(reason) => assert!(reason.contains("分组列"), "{reason}"),
+        other => panic!("期望拒绝，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn grouping_without_result_is_refused() {
+    match plan(
+        &ResultRequest::RunGroupingQuery {
+            columns: vec!["id".to_string()],
+            duplicates_only: false,
+        },
+        None,
+        &PanelFacts::default(),
+    ) {
+        Plan::Refused(reason) => assert!(reason.contains("没有可分组"), "{reason}"),
+        other => panic!("期望拒绝，得到 {other:?}"),
+    }
+}
+
+#[test]
 fn row_editing_requests_are_left_to_m7() {
     let item = entry("select 1", Some("c1"));
     for request in [
