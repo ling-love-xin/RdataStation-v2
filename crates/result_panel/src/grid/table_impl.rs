@@ -7,8 +7,8 @@
 
 use std::ops::Range;
 
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::empty::Empty;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -376,11 +376,16 @@ impl TableDelegate for ResultGridDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let muted = cx.theme().colors.muted_foreground;
-        div()
-            .v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
+        // 【空态 2026-12-01】改用组件 `empty::Empty`（第一铁律：空态有现成组件）。
+        // 组件默认是「虚线框 + 24px 内距 + 16px 行距 + foreground 前景」的页面级空态，
+        // 这里是在表格内容区里塞一句灰字，所以逐项归零回原像素：去虚框（`border_0`）、
+        // 去内距（`p_0`），字号与颜色仍取原值（`text_xs` + `muted_foreground`）。
+        // 圆角保持组件默认——没有边框与底色时它不上色，不影响观感。
+        // 高度口径不变：组件根是 `flex_1 + w_full`，宿主 `state.rs:3067` 给的是
+        // `div().size_full()`（flex 列），与原来的 `size_full` 等价。
+        Empty::new()
+            .p_0()
+            .border_0()
             .text_xs()
             .text_color(muted)
             .child(self.empty_text.clone())

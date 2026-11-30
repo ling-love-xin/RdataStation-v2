@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::empty::Empty;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -1767,14 +1768,18 @@ impl ResultPanel {
     /// 见 `ValueViewerPanel.createContents:89-106`：第一行 `value_viewer_select_view_message`
     /// 画在 y=0，第二行 `value_viewer_hide_panel_message` 画在 y=30）。
     pub(crate) fn sidebar_empty_lines(&self, lines: &[&str], cx: &App) -> AnyElement {
-        div()
-            .flex_1()
+        // 【空态 2026-12-01】改用组件 `empty::Empty`（第一铁律），逐项归零回原像素：
+        // 组件默认 `p_6` + 虚线框 + `gap_4` + `foreground` 是页面级空态，右栏页内要的是
+        // 「`gap_1` 多行灰字、左右 `px_2`」的紧凑版，所以 `.p_0()`（内距归零）→ `.px_2()`
+        // （只留原左右内距）、`.gap_1()`、`.border_0()`、`.text_xs()`、`muted_foreground`。
+        // 另外补 `.min_h_0()`：原实现有它（右栏高度不够时要能被压扁），组件的根只有
+        // `min_w_0`。居中、`flex_1`、`v_flex` 由组件根提供，与原来同口径。
+        Empty::new()
             .min_h_0()
-            .v_flex()
-            .items_center()
-            .justify_center()
-            .gap_1()
+            .p_0()
             .px_2()
+            .gap_1()
+            .border_0()
             .text_xs()
             .text_color(cx.theme().colors.muted_foreground)
             .children(
