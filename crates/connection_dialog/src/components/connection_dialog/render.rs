@@ -75,92 +75,58 @@ impl<H: 'static> ConnectionDialogState<H> {
         )
     }
 
-    /// 认证档案「凭据引用器」确认订阅（用户 2026-11-30）。
+    /// 认证档案引用确认（「选择认证档案」模态里点一行时由模态回调直接调用）。
     ///
-    /// 引用器自己只记选中 id；落库 / 只读判定都读 `auth_ref`（名称）。所以确认时把
-    /// **档案名**写回 `auth_ref`，选「不使用档案」（值 = 空串）则清空选择。
-    /// 与其它下拉订阅同一约定：由宿主入口建立并持有句柄。
-    pub fn subscribe_auth_ref_confirm(
+    /// 引用字段位不持有选择实体：「选中项」就是 `auth_ref` 里的名称，落库 / 只读判定都读它。
+    /// 所以这里把**档案名**写回 `auth_ref`，点哨兵行（值 = 空串）则清空引用。
+    pub fn apply_auth_ref_pick(
         self: &Rc<Self>,
+        id: &str,
         shared: &Rc<dyn ConnectionDialogHost>,
         window: &mut Window,
-        cx: &mut Context<H>,
-    ) -> Subscription {
-        let state = Rc::clone(self);
-        let shared_sel = shared.clone();
-        cx.subscribe_in(
-            &self.auth_picker,
-            window,
-            move |_editor, _picker, event: &ComboboxEvent<RefEntries>, window, cx| {
-                let ComboboxEvent::Confirm(values) = event else {
-                    return;
-                };
-                let id = values.first().cloned().unwrap_or_default();
-                let name = if id.is_empty() {
-                    None
-                } else {
-                    state
-                        .auth_list
-                        .borrow()
-                        .iter()
-                        .find(|a| a.id == id)
-                        .and_then(|a| a.name.clone())
-                };
-                // 清空时同步把引用器自身的选中态收掉（否则触发器仍显示上一行名称）。
-                if name.is_none() {
-                    let picker = state.auth_picker.clone();
-                    picker.update(cx, |s, cx| s.clear_selection(cx));
-                }
-                set_select_value(&state.auth_ref, name.as_deref().unwrap_or(""), window, cx);
-                // 换引用 → 重算「被引用 N 处」（卡片说明行用；空 id 直接清缓存）。
-                state.refresh_ref_count(ReferenceField::AuthConfig, &id, cx);
-                shared_sel.dialog_redraw(cx);
-            },
-        )
+        cx: &mut App,
+    ) {
+        let name = if id.is_empty() {
+            None
+        } else {
+            self.auth_list
+                .borrow()
+                .iter()
+                .find(|a| a.id == id)
+                .and_then(|a| a.name.clone())
+        };
+        set_select_value(&self.auth_ref, name.as_deref().unwrap_or(""), window, cx);
+        // 换引用 → 重算「被引用 N 处」（卡片说明行用；空 id 直接清缓存）。
+        self.refresh_ref_count(ReferenceField::AuthConfig, id, cx);
+        shared.dialog_redraw(cx);
     }
 
-    /// 网络档案「引用器」确认订阅（与 `subscribe_auth_ref_confirm` 同构）。
+    /// 网络档案引用确认（与 `apply_auth_ref_pick` 同构）。
     ///
     /// 数据载体仍是 `network_ref`（存档案**名**，保存 / 回读 / 路径预览都读它）；
-    /// 选「不引用（直连）」（值 = 空串）则清空引用。
-    pub fn subscribe_network_ref_confirm(
+    /// 点「不引用（直连）」（值 = 空串）则清空引用。
+    pub fn apply_network_ref_pick(
         self: &Rc<Self>,
+        id: &str,
         shared: &Rc<dyn ConnectionDialogHost>,
         window: &mut Window,
-        cx: &mut Context<H>,
-    ) -> Subscription {
-        let state = Rc::clone(self);
-        let shared_sel = shared.clone();
-        cx.subscribe_in(
-            &self.network_picker,
-            window,
-            move |_editor, _picker, event: &ComboboxEvent<RefEntries>, window, cx| {
-                let ComboboxEvent::Confirm(values) = event else {
-                    return;
-                };
-                let id = values.first().cloned().unwrap_or_default();
-                let name = if id.is_empty() {
-                    None
-                } else {
-                    state
-                        .network_list
-                        .borrow()
-                        .iter()
-                        .find(|n| n.id == id)
-                        .and_then(|n| n.name.clone())
-                };
-                if name.is_none() {
-                    let picker = state.network_picker.clone();
-                    picker.update(cx, |s, cx| s.clear_selection(cx));
-                }
-                set_select_value(&state.network_ref, name.as_deref().unwrap_or(""), window, cx);
-                // 换引用 → 重算「被引用 N 处」（网络档案摘要行用）。
-                state.refresh_ref_count(ReferenceField::NetworkConfig, &id, cx);
-                // 引用变了 → 出口路径跟着重算（解析在状态里，render 只读缓存）。
-                state.refresh_network_route(cx);
-                shared_sel.dialog_redraw(cx);
-            },
-        )
+        cx: &mut App,
+    ) {
+        let name = if id.is_empty() {
+            None
+        } else {
+            self.network_list
+                .borrow()
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| n.name.clone())
+        };
+        set_select_value(&self.network_ref, name.as_deref().unwrap_or(""), window, cx);
+        // 换引用 → 重算「被引用 N 处」（网络档案摘要行用）。
+        self.refresh_ref_count(ReferenceField::NetworkConfig, id, cx);
+        // 引用变了 → 出口路径跟着重算（解析在状态里，render 只读缓存）。
+        self.refresh_network_route(cx);
+        shared.dialog_redraw(cx);
     }
 
     /// 环境下拉确认订阅（切环境 → 异步刷新启用策略；`EditorPanel` 持有句柄）。

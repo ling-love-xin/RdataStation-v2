@@ -65,8 +65,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     cx,
                 )
             }),
-            // 引用器先建空表（条目在 `refresh_meta` 拿到认证目录后灌入）。
-            auth_picker: new_auth_ref_picker(&[], window, cx),
+            // 引用字段没有独立实体：条目在 `refresh_meta` 灌进 `auth_list`，字段位按目录现算。
             // 类型 chips 的筛选（`refresh_meta` 换条目时不重置，用户的选择跨刷新保留）。
             auth_ref_kind: Rc::new(RefCell::new(None)),
             network_ref: cx.new(|cx| {
@@ -77,8 +76,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                     cx,
                 )
             }),
-            // 网络档案引用器同样先建空表（条目在 `refresh_meta` 拿到网络目录后灌入）。
-            network_picker: new_network_ref_picker(&[], window, cx),
             network_ref_kind: Rc::new(RefCell::new(None)),
             network_route: Rc::new(RefCell::new(None)),
             auth_list: Rc::new(RefCell::new(Vec::new())),
@@ -273,31 +270,10 @@ impl<H: 'static> ConnectionDialogState<H> {
                     .filter_map(|a| a.name.clone())
                     .map(SharedString::from)
                     .collect();
-                // 引用器条目随认证目录一起刷新（`auth_ref` 仍是数据载体，选择值按名称存）。
-                let entries = RefEntries::new(auth_ref_entries(&list));
+                // 目录是引用字段的唯一数据源（字段位按 `auth_ref` 的名称反查条目，无独立选择实体）。
                 *self.auth_list.borrow_mut() = list;
                 self.auth_ref.update(cx, |s, cx| {
                     s.set_items(SearchableVec::new(names), window, cx)
-                });
-                self.auth_picker
-                    .update(cx, |s, cx| s.set_items(entries, window, cx));
-                // 回读 / 上一次选择：按 `auth_ref` 的名称反查 id 灌回引用器。
-                let name = self
-                    .auth_ref
-                    .read(cx)
-                    .selected_value()
-                    .cloned()
-                    .unwrap_or_default()
-                    .to_string();
-                let id = self
-                    .auth_list
-                    .borrow()
-                    .iter()
-                    .find(|a| a.name.as_deref() == Some(name.as_str()))
-                    .map(|a| a.id.clone());
-                self.auth_picker.update(cx, |s, cx| match id {
-                    Some(id) => s.set_selected_values(&[id], window, cx),
-                    None => s.clear_selection(cx),
                 });
             }
             if let Ok(list) = network {
@@ -306,22 +282,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                     .filter_map(|n| n.name.clone())
                     .map(SharedString::from)
                     .collect();
-                // 引用器按 id 记选中，先灌条目再按当前名称反查回填（无则保持未选 = 直连）。
-                let current = self.network_ref.read(cx).selected_value().cloned();
-                let selected_id = current.as_ref().and_then(|name| {
-                    list.iter()
-                        .find(|n| n.name.as_deref() == Some(name.as_str()))
-                        .map(|n| n.id.clone())
-                });
-                let entries = RefEntries::new(network_ref_entries(&list));
                 *self.network_list.borrow_mut() = list;
-                self.network_picker.update(cx, |s, cx| {
-                    s.set_items(entries, window, cx);
-                    match selected_id {
-                        Some(id) => s.set_selected_values(&[id], window, cx),
-                        None => s.clear_selection(cx),
-                    }
-                });
                 self.network_ref.update(cx, |s, cx| {
                     s.set_items(SearchableVec::new(names), window, cx)
                 });
@@ -1282,11 +1243,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                     let n = n.clone();
                     self.network_ref.update(cx, |s, cx| {
                         s.set_selected_value(&SharedString::from(n), window, cx)
-                    });
-                    // 引用器按 id 记选中，回读时同步一次（否则触发器仍显示占位）。
-                    let id = nid.clone();
-                    self.network_picker.update(cx, |s, cx| {
-                        s.set_selected_values(&[id], window, cx)
                     });
                     // 回读后重算出口路径（目录已在 refresh_meta 就绪）。
                     self.refresh_network_route(cx);

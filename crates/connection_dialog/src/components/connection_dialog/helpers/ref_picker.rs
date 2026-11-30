@@ -1,83 +1,33 @@
-//! 通用「凭据引用器」：可检索的凭据档案选择器。
+//! 通用「凭据引用器」：引用字段（触发器）+「选择档案」模态。
 //!
 //! 交互语汇取自原型 `docs/architecture/connection/prototypes/credential-ref-pickers.html`：
-//! 触发器显示当前引用（未引用时显示占位）→ 弹层里搜索 + 行（名称 / 类型 / 更新日）→
-//! 点一行即生效（单选、立刻关闭）→ 底部「管理凭证中心」跳资产管理。
+//! 字段位显示当前引用（未引用时显示占位）→ 点开 **540px 居中模态**（标题 + 「全局库」标签 + 关闭、
+//! 搜索框、类型 chips、行列表、底部说明与「新建档案 / 取消」）→ 点一行即生效并关闭。
 //!
-//! 实现载体是组件 `Combobox`（`SearchableListState` 提供搜索、键盘上下选择、失焦关闭），
-//! 行内容由 `SearchableListItem::render` 定制（名称 + 类型 + 更新日），不手搓列表。
-//! 首个条目固定是「不使用档案（走本机填写）」，值 = 空串 = 清空引用。
-#![allow(dead_code)] // 「网络」Tab 复用同一套条目 / 构造器，认证侧先用。
+//! 为什么不用 `Combobox`：原型要的模态有标题 / 尺寸 / 底部说明三块，`Combobox` 的弹层只有
+//! 「搜索 + 列表 + 可选 footer」三段；列表本体又托管在 `pub(crate)` 的适配器里，取不到句柄
+//! （证据与代价见 docs/architecture/connection/connection-prototype-design.md §3.6）。
+//! 因此模态改由组件 `Dialog` 承载（`window.open_dialog`），卡片内部只用现有原语拼装：
+//! 搜索是 `Input`、筛选是 `Button` chips、行是带 hover / 选中勾的点击行（行集合 ≤ 几十条，不做虚拟滚动）。
+//!
+//! 首个条目固定是「不使用档案（走本机填写）」/「不引用（直连）」，值 = 空串 = 清空引用。
 use super::*;
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::combobox::{Combobox, ComboboxState};
-use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem};
+use gpui_kit::component::input::InputEvent;
 
 /// 引用器一行。`id` 是落库键，其余只用于显示与检索。
 #[derive(Clone)]
-pub struct RefEntry {
-    pub(crate) id: String,
-    pub(crate) name: String,
+pub(crate) struct RefEntry {
+    pub id: String,
+    pub name: String,
     /// 类型短标签（认证方式 / 网络类型的中文短名）。
-    pub(crate) kind: String,
+    pub kind: String,
     /// 右侧附注（更新日 / 来源摘要）。
-    pub(crate) note: String,
+    pub note: String,
 }
 
-impl SearchableListItem for RefEntry {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        SharedString::from(self.name.clone())
-    }
-
-    /// 弹层行：名称（主）+ 类型徽标（次）+ 附注（右）。
-    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let is_clear = self.id.is_empty();
-        div()
-            .w_full()
-            .h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .text_xs()
-                    .when(is_clear, |d| {
-                        d.text_color(cx.theme().colors.muted_foreground)
-                    })
-                    .when(!is_clear, |d| d.text_color(cx.theme().colors.foreground))
-                    .child(self.name.clone()),
-            )
-            .when(!self.kind.is_empty(), |d| {
-                d.child(
-                    div()
-                        .px_1()
-                        .rounded(cx.theme().radius)
-                        // 类型芯片底是 `muted`，12px 字压上去用 `muted_foreground` 暗色只有
-                        // 3.16:1；改 `foreground`（明暗 11.39 / 6.80）。
-                        .bg(cx.theme().colors.muted)
-                        .text_xs()
-                        .text_color(cx.theme().colors.foreground)
-                        .child(self.kind.clone()),
-                )
-            })
-            .child(div().flex_1())
-            .when(!self.note.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().colors.muted_foreground)
-                        .child(self.note.clone()),
-                )
-            })
-    }
-
-    fn value(&self) -> &String {
-        &self.id
-    }
-
+impl RefEntry {
     /// 检索面：名称 / 类型 / 附注都参与（与原型「按名称或账号搜」一致）。
-    fn matches(&self, query: &str) -> bool {
+    pub(crate) fn matches(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
             return true;
@@ -88,49 +38,25 @@ impl SearchableListItem for RefEntry {
     }
 }
 
-/// 引用器的数据源：保留全量条目的同时，按 `perform_search` 维护可见行下标。
-pub struct RefEntries {
-    items: Vec<RefEntry>,
-    /// 当前可见行的全量下标（空查询 = 全部）。
-    rows: Vec<usize>,
-    /// 类型筛选（`None` = 全部）。按 `RefEntry.kind` 比；哨兵行（kind 为空）永远可见。
-    kind_filter: Option<String>,
+/// 可见行：类型筛选（`None` = 全部）之上再走关键词。
+///
+/// 哨兵行（`kind` 为空）不受类型筛选影响，否则用户会把「走本机填写 / 直连」筛掉。
+pub(crate) fn filter_rows(items: &[RefEntry], kind_filter: Option<&str>, query: &str) -> Vec<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| {
+            let kind_ok = match kind_filter {
+                None => true,
+                Some(k) => it.kind.is_empty() || it.kind == k,
+            };
+            kind_ok && it.matches(query)
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
-impl RefEntries {
-    pub(crate) fn new(items: Vec<RefEntry>) -> Self {
-        Self::with_kind_filter(items, None)
-    }
-
-    pub(crate) fn with_kind_filter(items: Vec<RefEntry>, kind_filter: Option<String>) -> Self {
-        let mut e = Self {
-            items,
-            rows: Vec::new(),
-            kind_filter,
-        };
-        e.rows = e.visible_rows("");
-        e
-    }
-
-    /// 当前筛选下的可见行（查询为空时就是全量减去类型筛选）。
-    fn visible_rows(&self, query: &str) -> Vec<usize> {
-        self.items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| {
-                // 哨兵行（「不使用档案 / 不引用」）不受类型筛选影响，否则用户会把「走本机填写」筛掉。
-                let kind_ok = match &self.kind_filter {
-                    None => true,
-                    Some(k) => it.kind.is_empty() || &it.kind == k,
-                };
-                kind_ok && it.matches(query)
-            })
-            .map(|(i, _)| i)
-            .collect()
-    }
-}
-
-/// 引用器弹层里可选的类型 chips（去重后的非空 `kind`，按出现顺序）。
+/// 弹层里可选的类型 chips（去重后的非空 `kind`，按出现顺序）。
 pub(crate) fn ref_kind_chips(items: &[RefEntry]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for it in items {
@@ -139,34 +65,6 @@ pub(crate) fn ref_kind_chips(items: &[RefEntry]) -> Vec<String> {
         }
     }
     out
-}
-
-impl SearchableListDelegate for RefEntries {
-    type Item = RefEntry;
-
-    fn items_count(&self, _section: usize) -> usize {
-        self.rows.len()
-    }
-
-    fn item(&self, ix: IndexPath) -> Option<&RefEntry> {
-        self.rows.get(ix.row).and_then(|i| self.items.get(*i))
-    }
-
-    fn position<V>(&self, value: &V) -> Option<IndexPath>
-    where
-        RefEntry: SearchableListItem<Value = V>,
-        V: PartialEq,
-    {
-        self.rows
-            .iter()
-            .position(|i| self.items[*i].value() == value)
-            .map(IndexPath::new)
-    }
-
-    fn perform_search(&mut self, query: &str, _window: &mut Window, _cx: &mut App) -> Task<()> {
-        self.rows = self.visible_rows(query);
-        Task::ready(())
-    }
 }
 
 /// 认证档案 → 引用器条目（`AuthConfig` 只有 id / 名称 / 类型 / 更新时间）。
@@ -204,15 +102,6 @@ fn auth_kind_label(kind: &str) -> &'static str {
         "proxy_pwd" => "代理密码",
         _ => "档案",
     }
-}
-
-/// 构造引用器实体（`window` / `cx` 由状态初始化点提供）。
-pub(crate) fn new_auth_ref_picker(
-    list: &[AuthConfig],
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<ComboboxState<RefEntries>> {
-    cx.new(|cx| ComboboxState::new(RefEntries::new(auth_ref_entries(list)), Vec::new(), window, cx))
 }
 
 /// 网络档案 → 引用器条目（`NetworkConfig` 同样只有 id / 名称 / 类型 / 更新时间）。
@@ -254,148 +143,416 @@ fn network_kind_label(kind: &str) -> &'static str {
     }
 }
 
-/// 网络页的引用器实体（同构：同一个 `RefEntries` 委托，只换条目来源）。
-pub(crate) fn new_network_ref_picker(
-    list: &[NetworkConfig],
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<ComboboxState<RefEntries>> {
-    cx.new(|cx| {
-        ComboboxState::new(
-            RefEntries::new(network_ref_entries(list)),
-            Vec::new(),
-            window,
-            cx,
-        )
-    })
+// ===== 模态文案（两处各一套；`&'static str` 一律是 i18n key，渲染期过 `tr`）=====
+
+#[derive(Clone)]
+pub(crate) struct RefModalLabels {
+    /// 标题（如「选择认证档案」）。
+    pub title: &'static str,
+    /// 标题右侧的来源标签（原型 `<span class="taglite g">全局库</span>`）。
+    pub tag: &'static str,
+    pub search_placeholder: &'static str,
+    /// 列表下方的一行说明（原型 `.note.info`）。
+    pub hint: &'static str,
+    /// footer 左：「新建档案」。
+    pub new_label: &'static str,
+    pub empty: &'static str,
+    pub cancel: &'static str,
+    /// 测试 / 观测锚点前缀（`ref-auth` / `ref-network`）。
+    pub id_prefix: &'static str,
 }
 
-/// 类型 chips 的两样输入：条目来源（渲染期现算一次）与当前筛选（跨帧保留）。
-pub(crate) struct RefPickerChips {
+impl RefModalLabels {
+    pub(crate) fn auth() -> Self {
+        Self {
+            title: "选择认证档案",
+            tag: "全局库",
+            search_placeholder: "搜索名称或账号",
+            hint: "点一行即生效，不需要再点确定。档案只存全局库，项目里引用的是同一条。",
+            new_label: "新建认证档案",
+            empty: "还没有匹配的认证档案：在「凭证中心」新建后回到这里引用",
+            cancel: "取消",
+            id_prefix: "ref-auth",
+        }
+    }
+
+    pub(crate) fn network() -> Self {
+        Self {
+            title: "选择网络档案",
+            tag: "全局库",
+            search_placeholder: "搜索名称或类型",
+            hint: "点一行即生效，不需要再点确定。档案只存全局库，项目里引用的是同一条。",
+            new_label: "新建网络档案",
+            empty: "还没有匹配的网络档案：在「配置中心」新建后回到这里引用",
+            cancel: "取消",
+            id_prefix: "ref-network",
+        }
+    }
+}
+
+// ===== 字段触发器 ====
+
+/// 引用字段的渲染参数（认证卡片行 1 / 网络 Tab 复用同一套构建）。
+pub(crate) struct RefField {
+    /// 条目来源（渲染期现算一次；目录是几十条量级，克隆可接受）。
     pub items: Rc<Vec<RefEntry>>,
+    /// 类型筛选（跨帧保留；换引用不清筛选）。
     pub filter: Rc<RefCell<Option<String>>>,
+    /// 当前引用 id（空串 = 未引用）。
+    pub selected: Option<String>,
+    pub labels: RefModalLabels,
+    /// 未引用时的占位文案。
+    pub placeholder: &'static str,
+    /// 卡片处于只读态（文件型 / 未选驱动）：字段不出点击态。
+    pub disabled: bool,
+    /// 确认回调：`None` = 清空引用（对应哨兵行）。
+    pub on_pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
+    /// 「新建档案」：跳对应管理中心（新建入口在那边）。
+    pub on_new: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
-/// 渲染引用器（认证卡片行 1 的引用显示框位；网络 Tab 复用同一套构建）。
-///
-/// - `chips`：弹层 footer 的「全部 / 各类型」筛选（`Combobox` 弹层只有列表 + footer 两段，
-///   原型里 chips 在搜索框下方的位置没有槽位，落在 footer 与「管理入口」同区）；
-/// - `disabled`：卡片处于只读态（文件型 / 未选驱动）；
-/// - `manage_label` / `manage_tip` / `manage`：底部管理入口（认证 → 凭证中心，网络 → 配置中心）；
-///   跳转由宿主提供，避免本模块依赖 `Shared`。
-pub(crate) fn ref_picker_ui(
-    state: &Entity<ComboboxState<RefEntries>>,
-    chips: RefPickerChips,
-    placeholder: &'static str,
-    disabled: bool,
-    manage_label: &'static str,
-    manage: impl Fn(&mut Window, &mut App) + 'static,
-    manage_tip: &'static str,
-    search_hint: &'static str,
-    empty_hint: &'static str,
-) -> impl IntoElement {
-    // 管理入口要被 footer 闭包反复调用（`Fn`），先包一层 `Rc` 再逐次 clone。
-    let manage = Rc::new(manage);
-    let chips_items = Rc::clone(&chips.items);
-    let chips_filter = Rc::clone(&chips.filter);
-    let chips_state = state.clone();
-    Combobox::new(state)
-        .placeholder(tr(placeholder))
-        .search_placeholder(tr(search_hint))
-        .menu_width(rems(24.))
-        .menu_max_h(rems(16.))
-        .disabled(disabled)
-        // 选中行尾的对勾由组件画（`searchable_list` 的默认 checked 标记）。
-        .check_icon(lucide("icons/circle-check.svg"))
-        .empty(move |_, cx| {
+/// 渲染引用字段：一块可点击的「当前引用」条，点开即弹「选择档案」模态。
+pub(crate) fn ref_field_ui(field: RefField, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let selected_name = field
+        .selected
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| field.items.iter().find(|e| e.id == id))
+        .map(|e| e.name.clone());
+    let is_empty = selected_name.is_none();
+    let row = div()
+        .id(field.labels.id_prefix)
+        .h(rems(ROW_H))
+        .h_flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.background)
+        .overflow_hidden()
+        .child(
             div()
-                .px_2()
-                .py_2()
+                .flex_1()
+                .min_w(rems(0.))
+                .overflow_hidden()
                 .text_xs()
-                .text_color(cx.theme().colors.foreground)
-                .child(tr(empty_hint))
+                .text_color(if is_empty {
+                    theme.colors.muted_foreground
+                } else {
+                    theme.colors.foreground
+                })
+                .child(match &selected_name {
+                    Some(name) => name.clone(),
+                    None => tr(field.placeholder).to_string(),
+                }),
+        )
+        .child(lucide("icons/chevron-down.svg").size_3());
+    if field.disabled {
+        // 只读态：不改底色（改底色会误读成「可用」），只收掉点击态。
+        return row.text_color(theme.colors.muted_foreground).into_any_element();
+    }
+    let modal_items = Rc::clone(&field.items);
+    let modal_filter = Rc::clone(&field.filter);
+    let modal_selected = field.selected.clone();
+    let modal_labels = field.labels.clone();
+    let modal_pick = Rc::clone(&field.on_pick);
+    let modal_new = Rc::clone(&field.on_new);
+    row.cursor_pointer()
+        .hover(|h| h.bg(theme.colors.list_hover))
+        .on_click(move |_, window, cx| {
+            // 实体要在 `cx.new` 里建：搜索框的变更订阅只能挂在 `Context<RefModal>` 上。
+            let items = modal_items.as_ref().clone();
+            let filter_now = modal_filter.borrow().clone();
+            let selected = modal_selected.clone();
+            let labels = modal_labels.clone();
+            let pick = Rc::clone(&modal_pick);
+            let new = Rc::clone(&modal_new);
+            let modal = cx.new(|cx| {
+                RefModal::new(items, filter_now, selected, labels, pick, new, window, cx)
+            });
+            open_ref_modal(modal, window, cx);
         })
-        .footer(move |_window, _cx| {
-            // 分隔线与内边距由组件给（footer 外层已是 `border_t_1 + p_1`），这里只放内容。
-            let manage = Rc::clone(&manage);
-            let items_now = Rc::clone(&chips_items);
-            let active = chips_filter.borrow().clone();
-            let mut chip_row = div().h_flex().flex_wrap().gap_1().pb_1().w_full();
-            // 「全部」+ 每个类型一枚 chip；选中的那枚走 `secondary`（与管理器类型 chips 同款）。
-            let all_state = chips_state.clone();
-            let all_items = Rc::clone(&chips_items);
-            let all_filter = Rc::clone(&chips_filter);
-            let mut all_btn = Button::new("ref-kind-all").label(tr("全部"));
-            all_btn = if active.is_none() {
-                all_btn.secondary()
+        .into_any_element()
+}
+
+/// 打开「选择档案」模态（`Dialog` 承载；卡片宽度 / 说明 / 底部按钮都在这层）。
+fn open_ref_modal(modal: Entity<RefModal>, window: &mut Window, cx: &mut App) {
+    let (labels, on_new) = {
+        let body = modal.read(cx);
+        (body.labels.clone(), Rc::clone(&body.on_new))
+    };
+    window.open_dialog(cx, move |dialog, _window, cx| {
+        let theme = cx.theme();
+        let labels = labels.clone();
+        let on_new = Rc::clone(&on_new);
+        dialog
+            .title(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(theme.colors.foreground)
+                    .child(tr(labels.title))
+                    .child(
+                        // 「全局库」来源标签：与管理器列表的类型芯片同款（`muted` 底 + 正文色）。
+                        div()
+                            .px_1()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.muted)
+                            .text_xs()
+                            .text_color(theme.colors.foreground)
+                            .child(tr(labels.tag)),
+                    ),
+            )
+            .w(cx.theme().font_size * crate::ui::DIALOG_REF_PICKER_WIDTH)
+            .overlay(true)
+            .overlay_closable(true)
+            .keyboard(true)
+            .child(modal.clone())
+            .footer(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        Button::new("ref-modal-new")
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .label(tr(labels.new_label))
+                            .on_click({
+                                let on_new = Rc::clone(&on_new);
+                                move |_, window, cx| on_new(window, cx)
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("ref-modal-cancel")
+                            .secondary()
+                            .with_size(Size::XSmall)
+                            .label(tr(labels.cancel))
+                            .on_click(move |_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+    });
+}
+
+// ===== 模态本体 =====
+
+pub(crate) struct RefModal {
+    items: Vec<RefEntry>,
+    filter: Option<String>,
+    selected: Option<String>,
+    labels: RefModalLabels,
+    search: Entity<InputState>,
+    on_pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
+    on_new: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// 搜索框变更 → 重筛行（`Subscription` 随实体存活，丢掉即退订）。
+    _search_sub: Subscription,
+}
+
+impl RefModal {
+    fn new(
+        items: Vec<RefEntry>,
+        filter: Option<String>,
+        selected: Option<String>,
+        labels: RefModalLabels,
+        on_pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
+        on_new: Rc<dyn Fn(&mut Window, &mut App)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = labels.search_placeholder;
+        let search = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_placeholder(tr(placeholder), window, cx);
+            s
+        });
+        let _search_sub = cx.subscribe_in(&search, window, |_this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        Self {
+            items,
+            filter,
+            selected,
+            labels,
+            search,
+            on_pick,
+            on_new,
+            _search_sub,
+        }
+    }
+
+    /// 切换类型筛选（再点一次当前类型 = 回到「全部」）。
+    fn set_filter(&mut self, next: Option<String>, cx: &mut Context<Self>) {
+        self.filter = next;
+        cx.notify();
+    }
+
+    /// 点一行：写回引用（`None` = 清空）并关掉模态。
+    fn pick(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = id.clone();
+        (self.on_pick)(id, window, cx);
+        window.close_dialog(cx);
+    }
+}
+
+impl Render for RefModal {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let query = self.search.read(cx).value().to_string();
+        let rows = filter_rows(&self.items, self.filter.as_deref(), &query);
+        let chips = ref_kind_chips(&self.items);
+        let prefix = self.labels.id_prefix;
+
+        // 类型 chips：全部 + 每个类型；选中那枚走 `secondary`（与管理器类型 chips 同款）。
+        let mut chip_row = div().h_flex().flex_wrap().gap_1().w_full();
+        {
+            let mut all = Button::new(format!("{prefix}-chip-all")).label(tr("全部"));
+            all = if self.filter.is_none() {
+                all.secondary()
             } else {
-                all_btn.ghost()
+                all.ghost()
             };
             chip_row = chip_row.child(
-                all_btn.with_size(Size::XSmall).on_click(move |_, window, app| {
-                    apply_kind_filter(&all_state, &all_items, &all_filter, None, window, app);
-                }),
+                all.with_size(Size::XSmall)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_filter(None, cx))),
             );
-            for (ix, kind) in ref_kind_chips(items_now.as_ref()).into_iter().enumerate() {
-                let st = chips_state.clone();
-                let items_for = Rc::clone(&chips_items);
-                let filter_for = Rc::clone(&chips_filter);
-                let is_active = active.as_deref() == Some(kind.as_str());
-                let mut btn = Button::new(format!("ref-kind-{ix}")).label(kind.clone());
-                btn = if is_active {
-                    btn.secondary()
-                } else {
-                    btn.ghost()
-                };
-                chip_row = chip_row.child(btn.with_size(Size::XSmall).on_click(
-                    move |_, window, app| {
-                        // 再点一次当前类型 = 回到「全部」。
-                        let next = if is_active { None } else { Some(kind.clone()) };
-                        apply_kind_filter(&st, &items_for, &filter_for, next, window, app);
-                    },
-                ));
-            }
-            div()
-                .w_full()
-                .v_flex()
-                .gap_1()
-                .child(chip_row)
-                .child(
-                    Button::new("ref-picker-manage")
-                        .ghost()
-                        .with_size(Size::XSmall)
-                        .label(tr(manage_label))
-                        .tooltip(tr(manage_tip))
-                        .on_click(move |_, window, app| manage(window, app)),
-                )
-        })
-}
+        }
+        for (ix, kind) in chips.iter().enumerate() {
+            let is_active = self.filter.as_deref() == Some(kind.as_str());
+            let mut btn = Button::new(format!("{prefix}-chip-{ix}")).label(kind.clone());
+            btn = if is_active {
+                btn.secondary()
+            } else {
+                btn.ghost()
+            };
+            let kind_for_click = kind.clone();
+            chip_row = chip_row.child(btn.with_size(Size::XSmall).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let next = if this.filter.as_deref() == Some(kind_for_click.as_str()) {
+                        None
+                    } else {
+                        Some(kind_for_click.clone())
+                    };
+                    this.set_filter(next, cx);
+                },
+            )));
+        }
 
-/// 切换类型筛选：换一份带筛选的委托（`Combobox` 只能通过 `set_items` 换数据源），
-/// 再把当前搜索词重放一遍，免得上一次关键词的过滤结果被换表动作丢掉。
-fn apply_kind_filter(
-    state: &Entity<ComboboxState<RefEntries>>,
-    items: &Rc<Vec<RefEntry>>,
-    filter: &Rc<RefCell<Option<String>>>,
-    next: Option<String>,
-    window: &mut Window,
-    app: &mut App,
-) {
-    *filter.borrow_mut() = next.clone();
-    let query = state.read(app).query(app).to_string();
-    let rebuilt = RefEntries::with_kind_filter(items.as_ref().clone(), next);
-    // 换表与重放查询词放在同一次 update 里：先 `read` 再 `update` 会在 `app` 上撞借用（E0502）。
-    state.update(app, |s, cx| {
-        s.set_items(rebuilt, window, cx);
-        s.set_query(query, window, cx);
-    });
+        // 行集合：等高的点击行（名称 + 类型徽标 + 更新日 + 选中勾）。
+        let mut list = div()
+            .id(format!("{prefix}-list"))
+            .v_flex()
+            .max_h(rems(crate::ui::DIALOG_REF_PICKER_LIST_MAX_HEIGHT))
+            .overflow_y_scroll();
+        if rows.is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .child(tr(self.labels.empty)),
+            );
+        }
+        for ix in rows {
+            let entry = &self.items[ix];
+            let is_clear = entry.id.is_empty();
+            let is_selected = match self.selected.as_deref() {
+                Some(s) => s == entry.id.as_str(),
+                None => is_clear,
+            };
+            let id_for_click = if is_clear {
+                None
+            } else {
+                Some(entry.id.clone())
+            };
+            let mut row = div()
+                .id(format!("{prefix}-row-{ix}"))
+                .h(rems(ROW_H))
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(|h| h.bg(theme.colors.list_hover))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if is_clear {
+                            theme.colors.muted_foreground
+                        } else {
+                            theme.colors.foreground
+                        })
+                        .child(entry.name.clone()),
+                )
+                .when(!entry.kind.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px_1()
+                            .rounded(theme.radius)
+                            // 类型芯片底是 `muted`，12px 字压上去用 `muted_foreground` 暗色只有
+                            // 3.16:1；改 `foreground`（明暗 11.39 / 6.80）。
+                            .bg(theme.colors.muted)
+                            .text_xs()
+                            .text_color(theme.colors.foreground)
+                            .child(entry.kind.clone()),
+                    )
+                })
+                .child(div().flex_1())
+                .when(!entry.note.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(entry.note.clone()),
+                    )
+                });
+            if is_selected {
+                row = row.child(lucide("icons/circle-check.svg").size_3());
+            }
+            list = list.child(row.on_click(cx.listener(move |this, _, window, cx| {
+                this.pick(id_for_click.clone(), window, cx);
+            })));
+        }
+
+        div()
+            .w_full()
+            .v_flex()
+            .gap_2()
+            .child(
+                Input::new(&self.search)
+                    // 搜索语境：左侧图标 + 有内容时的清空按钮（清空走普通编辑路径，会发 Change）。
+                    .prefix(Icon::new(IconName::Search).size_4())
+                    .cleanable(true),
+            )
+            .child(chip_row)
+            .child(list)
+            .child(
+                // 「点一行即生效」提示条：`muted` 底 + 正文色（`muted_foreground` 暗色压灰底不达标）。
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .bg(theme.colors.muted)
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .child(tr(self.labels.hint)),
+            )
+    }
 }
 
 #[cfg(test)]
 mod ref_picker_tests {
-    // 不通配导入：`use super::*` 会把 gpui 的 `test` 宏带进作用域。
-    use super::{ref_kind_chips, RefEntries, RefEntry};
-    use gpui_kit::component::searchable_list::SearchableListDelegate as _;
+    use super::{filter_rows, ref_kind_chips, RefEntry};
 
     fn entry(id: &str, kind: &str) -> RefEntry {
         RefEntry {
@@ -435,10 +592,22 @@ mod ref_picker_tests {
             entry("b", "LDAP"),
             entry("c", "密码"),
         ];
-        let all = RefEntries::new(items.clone());
-        assert_eq!(all.items_count(0), 4, "无筛选时全量可见");
-        let filtered = RefEntries::with_kind_filter(items, Some("密码".to_string()));
-        assert_eq!(filtered.items_count(0), 3, "哨兵 + 两条「密码」");
-        assert!(filtered.item(gpui_kit::component::IndexPath::new(0)).is_some());
+        assert_eq!(filter_rows(&items, None, "").len(), 4, "无筛选时全量可见");
+        assert_eq!(
+            filter_rows(&items, Some("密码"), "").len(),
+            3,
+            "哨兵 + 两条「密码」"
+        );
+        assert_eq!(filter_rows(&items, Some("密码"), "").first(), Some(&0));
+    }
+
+    #[test]
+    fn query_narrows_rows_and_keeps_sentinel_match() {
+        let items = vec![sentinel(), entry("a", "密码"), entry("b", "LDAP")];
+        // 关键词按名称 / 类型 / 附注匹配；哨兵行的名称含「不使用」。
+        assert_eq!(filter_rows(&items, None, "ldap"), vec![2]);
+        assert_eq!(filter_rows(&items, None, "不使用"), vec![0]);
+        // 类型筛选 + 关键词同时生效：哨兵名不含「密码」时被关键词筛掉。
+        assert_eq!(filter_rows(&items, Some("密码"), "密码"), vec![1]);
     }
 }

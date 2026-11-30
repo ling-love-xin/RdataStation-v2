@@ -36,8 +36,6 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-// 通用「凭据引用器」：可检索凭据档案选择器（认证卡片先用，网络档案复用同一套）。
-use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 // Tab 条 / 分段控件 / 开关：gpui-kit 0.7.1 组件（`Sizable` 提供 `.with_size(Size::…)`）。
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -153,8 +151,6 @@ pub(crate) use result_row::*;
 pub(crate) use side_panel::*;
 pub use draft_list::DraftListDelegate;
 pub(crate) use helpers::*;
-// 引用器类型对外可见（公开字段 `auth_picker` 的类型链要求），其余 helper 仍 crate 内。
-pub use helpers::{RefEntries, RefEntry};
 pub(crate) use managers::*;
 pub use project_picker::{
     PROJECT_NEW_LABEL, PROJECT_NONE_LABEL, PROJECT_OPEN_LABEL, ProjectItem, ProjectItemKind,
@@ -504,17 +500,13 @@ pub struct ConnectionDialogState<H: 'static> {
     /// 认证方法选项已按哪个驱动值加载（驱动变化时重建；None = 尚未加载）。
     pub auth_method_loaded_for: Rc<RefCell<Option<String>>>,
     pub auth_ref: Entity<SelectState<SearchableVec<SharedString>>>,
-    /// 认证档案「凭据引用器」（用户 2026-11-30：接入通用引用器）。
+    /// 认证引用模态里的类型 chips 当前筛选（跨帧保留；`None` = 全部）。
     ///
-    /// `auth_ref` 仍是**数据载体**（保存 / 回读 / 判定只读都读它），引用器只负责选择交互：
-    /// 确认时由宿主订阅把档案名写回 `auth_ref`，清空（选「不使用档案」）则写空串。
-    pub auth_picker: Entity<ComboboxState<RefEntries>>,
-    /// 认证引用器弹层的类型 chips 当前筛选（跨帧保留；`None` = 全部）。
+    /// 引用选择本身不再有独立实体：字段位直接由 `auth_list`（目录）+ `auth_ref`（名称）推出来，
+    /// 选择动作经 `apply_auth_ref_pick` 写回 `auth_ref`。
     pub auth_ref_kind: Rc<RefCell<Option<String>>>,
     pub network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
-    /// 网络档案引用器（与 `auth_picker` 同构，只换条目来源；落库键仍是 `network_ref` 的名称）。
-    pub network_picker: Entity<ComboboxState<RefEntries>>,
-    /// 网络引用器弹层的类型 chips 当前筛选（同 `auth_ref_kind`）。
+    /// 网络引用模态的类型 chips 当前筛选（同 `auth_ref_kind`）。
     pub network_ref_kind: Rc<RefCell<Option<String>>>,
     /// 当前引用档案的「出口路径」视图（JSON 在状态里解析一次，render 只读）。
     pub(crate) network_route: Rc<RefCell<Option<NetRouteView>>>,

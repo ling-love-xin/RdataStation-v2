@@ -103,8 +103,8 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
 
     let auth_ref_selected = auth_ref.read(cx).selected_value().cloned();
     let is_auth_ref = auth_ref_selected.is_some();
-    // 「被引用 N 处」：`auth_ref` 存的说明称，分数按 id 查表（表由 `refresh_meta` 批量填好）。
-    let auth_ref_count = auth_ref_selected
+    // 「被引用 N 处」与引用字段共用这条「名称 → id」反查（`auth_ref` 存的是档案名）。
+    let auth_ref_id = auth_ref_selected
         .as_ref()
         .map(|name| name.to_string())
         .and_then(|name| {
@@ -114,8 +114,11 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                 .iter()
                 .find(|a| a.name.as_deref() == Some(name.as_str()))
                 .map(|a| a.id.clone())
-        })
-        .and_then(|id| state.auth_ref_counts.borrow().get(&id).copied());
+        });
+    // 「被引用 N 处」：分数按 id 查表（表由 `refresh_meta` 批量填好）。
+    let auth_ref_count = auth_ref_id
+        .as_ref()
+        .and_then(|id| state.auth_ref_counts.borrow().get(id).copied());
 
     // 顶部信息条（info-banner）：类型 + 驱动实现（短名）。
     let type_label = type_badge
@@ -457,31 +460,40 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     }),
             )
             // 引用显示框：值 = 当前引用的认证档案名；没引用时占位说明「走下方凭据」。
-            // 载体是通用「凭据引用器」（可检索 + 行内带类型 / 更新日 + 底部管理入口）。
+            // 点开是「选择认证档案」模态（540px 卡片：搜索 + 类型 chips + 行 + 说明 + 底部按钮）。
             .child(
                 div()
                     .flex_1()
                     .min_w(rems(0.))
-                    .child(ref_picker_ui(
-                        &state.auth_picker,
-                        RefPickerChips {
-                            // chips 的条目源现算一份（认证目录是几十条量级，克隆可接受）；
-                            // render 仍是纯读，不碰 I/O。
+                    .child(ref_field_ui(
+                        RefField {
+                            // 条目源现算一份（认证目录是几十条量级，克隆可接受）；render 仍纯读。
                             items: Rc::new(auth_ref_entries(&state.auth_list.borrow())),
                             filter: Rc::clone(&state.auth_ref_kind),
+                            selected: auth_ref_id.clone(),
+                            labels: RefModalLabels::auth(),
+                            placeholder: "未引用（用下方凭据）",
+                            disabled: form_disabled,
+                            on_pick: {
+                                let state = Rc::clone(&state);
+                                let shared = Rc::clone(&shared);
+                                Rc::new(move |id: Option<String>, window, cx| {
+                                    state.apply_auth_ref_pick(
+                                        id.as_deref().unwrap_or(""),
+                                        &shared,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                            },
+                            on_new: {
+                                let shared = Rc::clone(&shared);
+                                Rc::new(move |window, app| {
+                                    shared.show_config_center(ManagerKind::Auth, window, app);
+                                })
+                            },
                         },
-                        "未引用（用下方凭据）",
-                        form_disabled,
-                        "管理凭证中心",
-                        {
-                            let shared = shared.clone();
-                            move |window, app| {
-                                shared.show_config_center(ManagerKind::Auth, window, app);
-                            }
-                        },
-                        "打开凭证中心：新建 / 编辑认证档案",
-                        "搜索认证档案…",
-                        "还没有匹配的认证档案：在「管理凭证中心」新建后回到这里引用",
+                        cx,
                     )),
             );
         row

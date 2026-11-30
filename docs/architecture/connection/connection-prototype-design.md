@@ -181,10 +181,11 @@ info-banner（类型 · 驱动短名 · 特性）        ← 常驻，不参与�
 
 > **实现状态（2026-09-12，A2）**：三种管理器的列表均已显示**被引用计数**，删除被引用的配置会被拦下（消息含引用数与范围）；引用的档案被删 / 类型未知时，**连接与测试连接都会报错**而不是静默直连（两个入口共用同一套严格模式）。计数范围：全局库全部连接 + 当前打开项目的 P_/GP_（未打开项目的引用不可见，见架构 §14 #33）。
 
-> **引用器与原型 `credential-ref-pickers.html` 的已知偏离（2026-12-01）**：
-> 1. **类型 chips 落点**：原型在弹层搜索框**下方**，实现落在弹层 **footer**（列表下方，与「管理凭证中心」同区）。原因：0.10.0 `Combobox` 的 `render_popup_shell` 结构是 `List`（自带搜索框）+ 可选 footer，**顶部没有槽位**（`combobox.rs:1078-1127`），公开面（`footer` / `render_trigger` / `empty` / `menu_width` / `menu_max_h` / `placeholder` / `icon` / `check_icon` / `highlight_matches` / `search_placeholder` / `cleanable` / `disabled` / `appearance`）也没有插入点。
-> 2. **形态**：原型是 **540px 模态弹层**（遮罩 + 标题 + 「全局库」标签 + 搜索 + chips + 列表 + 提示句 + 新建/取消），实现是**触发器锚定的下拉弹层**。要落成模态只能绕开 `Combobox`：它的列表托管在 `pub(crate) SearchableListAdapter`（`searchable_list.rs:1`，未导出），拿不到列表句柄塞进 `Dialog`；可行路线是 `ListState::new(..).searchable(true)` + `List::new()` + 自写 `ListDelegate`（`crates/mock/src/mock_view/panel/columns.rs:185` 有此范式），代价是把 `auth_picker` / `network_picker` 从 `ComboboxState` 整体换掉（约 250–300 行，并连带改 workbench 侧按 `set_selected_values` 写的用例）。当前下拉已具备搜索 / 键盘 ↑↓ + Enter / 点一行即生效 / chips 筛选，功能等价，**形态留作待定**。
-> 3. **分组维度**：原型 chips 按 `group`，当前按 `kind`（认证方式 / 网络类型的中文短名）——数据模型里没有 group 字段；首行哨兵（「不使用档案」/「不引用（直连）」，kind 为空）在任何筛选下都保留。
+> **引用器与原型 `credential-ref-pickers.html` 的对齐状态（2026-12-01 收口）**：
+> 1. **形态已落成 540px 模态**：由组件 `Dialog` 承载（`window.open_dialog` + `.w(font_size * ui::DIALOG_REF_PICKER_WIDTH)`，33.75rem = 540px；加 `overlay` / `keyboard`）。标题 = 「选择认证档案 / 选择网络档案」+「全局库」标签；正文 = 搜索框 + 类型 chips + 行列表 + 提示条「点一行即生效，不需要再点确定。档案只存全局库，项目里引用的是同一条。」；footer = 「新建认证 / 网络档案」+「取消」。入口是字段位触发器（当前引用名 / 占位 + chevron）。
+> 2. **不再经过 `Combobox`**：原型要的标题 / 定宽 / 说明三段在 `Combobox` 弹层里没有槽位（`render_popup_shell` = `List` + 可选 footer），其列表又托管在 `pub(crate) SearchableListAdapter`（`searchable_list.rs:1`，未导出），取不到句柄塞进 `Dialog`。现改为 `Dialog` + `Input`（搜索，左侧放大镜 + 可清空）+ `Button`（类型 chips）+ 点击行（`list_hover` 悬停底 / 选中勾）拼装；行集合 ≤ 几十条，**不做虚拟滚动**（`ListState` + `ListDelegate` 那一套对本题量级没有收益）。
+> 3. **分组维度**仍是 `kind`（认证方式 / 网络类型的中文短名），原型是 `group`——数据模型里没有 group 字段；首行哨兵（「不使用档案」/「不引用（直连）」，`kind` 为空）在任何筛选下都保留。
+> 4. **选择写回路径**：引用不再有独立选择实体（原 `auth_picker` / `network_picker: ComboboxState`），`auth_ref` / `network_ref`（存档案**名**）就是唯一数据载体；模态确认 → `apply_auth_ref_pick` / `apply_network_ref_pick` 写回名称，并重算「被引用 N 处」与网络出口路径。宿主侧的 `subscribe_*_ref_confirm` 订阅随之删除（workbench `editor.rs` 不再持有这两个句柄）。
 
 ## 4. 关键交互
 

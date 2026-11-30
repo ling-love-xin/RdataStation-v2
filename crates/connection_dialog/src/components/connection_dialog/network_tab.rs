@@ -16,8 +16,8 @@ pub(crate) fn network_tab_ui<H: 'static>(
     let shared_click = Rc::clone(shared);
     let selected_name = state.network_ref.read(cx).selected_value().cloned();
     let route = state.network_route.borrow().clone();
-    // 「被引用 N 处」：`network_ref` 存的说明称，分数按 id 查表（表由 `refresh_meta` 批量填好）。
-    let net_ref_count = selected_name
+    // 引用字段与「被引用 N 处」共用这条「名称 → id」反查（`network_ref` 存的是档案名）。
+    let selected_id = selected_name
         .as_ref()
         .map(|name| name.to_string())
         .and_then(|name| {
@@ -27,8 +27,11 @@ pub(crate) fn network_tab_ui<H: 'static>(
                 .iter()
                 .find(|n| n.name.as_deref() == Some(name.as_str()))
                 .map(|n| n.id.clone())
-        })
-        .and_then(|id| state.network_ref_counts.borrow().get(&id).copied());
+        });
+    // 「被引用 N 处」：分数按 id 查表（表由 `refresh_meta` 批量填好）。
+    let net_ref_count = selected_id
+        .as_ref()
+        .and_then(|id| state.network_ref_counts.borrow().get(id).copied());
 
     // ---- 路径节点（横向一排：本机 → 每跳 → 目标；宽度不够时横向滚动） ----
     //
@@ -296,24 +299,38 @@ pub(crate) fn network_tab_ui<H: 'static>(
                     div()
                         .flex_1()
                         .min_w(rems(0.))
-                        .child(ref_picker_ui(
-                            &state.network_picker,
-                            RefPickerChips {
+                        .child(ref_field_ui(
+                            RefField {
                                 items: Rc::new(network_ref_entries(&state.network_list.borrow())),
                                 filter: Rc::clone(&state.network_ref_kind),
+                                selected: selected_id.clone(),
+                                labels: RefModalLabels::network(),
+                                placeholder: "不引用（直连）",
+                                disabled: false,
+                                on_pick: {
+                                    let state = Rc::clone(state);
+                                    let shared = Rc::clone(&shared_click);
+                                    Rc::new(move |id: Option<String>, window, cx| {
+                                        state.apply_network_ref_pick(
+                                            id.as_deref().unwrap_or(""),
+                                            &shared,
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                },
+                                on_new: {
+                                    let shared = Rc::clone(&shared_click);
+                                    Rc::new(move |window, app| {
+                                        shared.show_config_center(
+                                            ManagerKind::Network,
+                                            window,
+                                            app,
+                                        );
+                                    })
+                                },
                             },
-                            "不引用（直连）",
-                            false,
-                            "管理网络档案",
-                            {
-                                let shared = shared_click.clone();
-                                move |window, app| {
-                                    shared.show_config_center(ManagerKind::Network, window, app);
-                                }
-                            },
-                            "打开配置中心：新建 / 编辑网络档案（SSH / 代理 / 多跳）",
-                            "搜索网络档案…",
-                            "还没有匹配的网络档案：在「管理网络档案」新建后回到这里引用",
+                            cx,
                         )),
                 ),
         );

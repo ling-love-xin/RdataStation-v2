@@ -94,10 +94,6 @@ impl ConnectionDialogHost for PreviewShared {
 struct PreviewHost {
     state: Rc<ConnectionDialogState<PreviewHost>>,
     shared: Rc<PreviewShared>,
-    /// 认证档案「凭据引用器」确认订阅（宿主只持有句柄，释放即取消）。
-    _auth_ref_sub: Option<Subscription>,
-    /// 网络档案「引用器」确认订阅（同上，另一路数据源）。
-    _network_ref_sub: Option<Subscription>,
 }
 
 impl Render for PreviewHost {
@@ -175,23 +171,8 @@ fn run_preview() {
                 let host = cx.new(|_cx| PreviewHost {
                     state: Rc::clone(&state),
                     shared: Rc::clone(&shared),
-                    _auth_ref_sub: None,
-                    _network_ref_sub: None,
                 });
                 *shared.host.borrow_mut() = Some(host.clone());
-
-                // 引用器确认订阅：工作台由面板入口建立，预览没有面板入口，改在宿主上下文里建
-                // （句柄必须由宿主持有，掉出作用域即取消）。
-                let shared_dyn: Rc<dyn ConnectionDialogHost> = shared.clone();
-                let sub = host.update(cx, |_host, cx| {
-                    state.subscribe_auth_ref_confirm(&shared_dyn, window, cx)
-                });
-                host.update(cx, |host, _cx| host._auth_ref_sub = Some(sub));
-                // 网络档案引用器同理（同一套宿主持有约定）。
-                let sub = host.update(cx, |_host, cx| {
-                    state.subscribe_network_ref_confirm(&shared_dyn, window, cx)
-                });
-                host.update(cx, |host, _cx| host._network_ref_sub = Some(sub));
 
                 // 窗口第一层必须是 Root：Input / Dropdown 等组件依赖它的插件层。
                 let root = cx.new(|cx| Root::new(host.clone(), window, cx));

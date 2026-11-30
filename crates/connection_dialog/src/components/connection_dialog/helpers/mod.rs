@@ -620,12 +620,12 @@ mod password_strength;
 mod ref_picker;
 mod summary;
 
-pub use ref_picker::{RefEntries, RefEntry};
 pub(crate) use net_summary::{network_route_view, NetHopView, NetRouteView};
+#[cfg(test)]
+pub(crate) use ref_picker::RefEntry;
 pub(crate) use password_strength::password_strength_meter;
 pub(crate) use ref_picker::{
-    auth_ref_entries, network_ref_entries, new_auth_ref_picker, new_network_ref_picker,
-    ref_picker_ui, RefPickerChips,
+    auth_ref_entries, network_ref_entries, ref_field_ui, RefField, RefModalLabels,
 };
 #[cfg(test)]
 mod tests;

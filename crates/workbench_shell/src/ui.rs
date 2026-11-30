@@ -420,6 +420,13 @@ pub const DIALOG_LABEL_COLUMN_WIDTH: f32 = 5.75;
 pub const DIALOG_HINT_PLACEHOLDER_HEIGHT: f32 = 1.125;
 /// 类型树小节头高（1.25rem = 20px；恒定高让 List 按同一高度测量，不随文字撑）
 pub const DIALOG_SECTION_HEADER_HEIGHT: f32 = 1.25;
+/// 「选择档案」模态宽（33.75rem = 540px；原型 `#pickerModal` 定宽，见
+/// docs/architecture/connection/prototypes/credential-ref-pickers.html）
+///
+/// 与 `DIALOG_CLOSE_DOC_WIDTH` 同样只在 `Dialog::w` 处按 `* BASE_FONT_SIZE` 换算。
+pub const DIALOG_REF_PICKER_WIDTH: f32 = 33.75;
+/// 「选择档案」模态里行列表的最大高度（12.5rem = 200px ≈ 7 行；超高滚动，卡片总高不撑爆屏幕）
+pub const DIALOG_REF_PICKER_LIST_MAX_HEIGHT: f32 = 12.5;
 
 // ===== 日志对话框（日志系统的读路径）专用尺寸 =====
 //
