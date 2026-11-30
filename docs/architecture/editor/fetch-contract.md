@@ -737,3 +737,35 @@ PG 覆写成 `Some(self)`。`fetch()` 里就一句判断：有会话 → `fetch_
 反向那条是这一刀的核心证据：它证明 `Stable` 不是从别处漏进来的，而是**只有会话路径
 才给得出**。否则一个「两页都报 Stable」的假断言也能绿。
 
+## 20. 取数事实进结果条目（刀 O2，2026-12-01）
+
+刀 A–N 把事实打到了 `SqlExecuteResult.applied`，但界面一直读不到：
+`crates/app/src/editor_ports/sql.rs::outcome` 只搬 `truncated`，`Applied` **在边界处被丢掉**。
+本刀补这条链，不改任何取数行为，只让事实走得更远：
+
+```
+Applied
+  → engine::services::sql_service::fetch_facts()   （自由函数 + SqlExecuteResult 方法）
+  → exec_channel::FetchFacts                        （limit / consistency 两维）
+  → TableData::with_fetch                           （#[serde(skip)]：运行态事实，不落盘）
+  → ResultEntry::with_fetch                         （结果条目）
+  → 状态栏                                           （下一刀接渲染）
+```
+
+三条硬口径：
+
+1. `applied = None` → 两项都是 `Unknown`，**不得**冒充 `ClientSideStop`。事务、写语句、
+   缓存命中都走这条；"不知道"必须显示成"无法判定"。
+2. `LimitImpl::None` 与 `LimitImpl::Unknown` 不合并：前者是"驱动说没有上限参数"（事实），
+   后者是"没探测"（不知道）。两种都得在 UI 上分得开。
+3. `scanned_hint` 不外带：诊断数字留在引擎日志，状态行不放冰冷的扫描量。
+
+类型为什么放 `exec-channel` 而不是 `editor-model` / `shared`：`editor-model` 是**零依赖契约层**
+（`Cargo.toml` 明写"不得引入 GPUI / tokio / 驱动 / 文件系统"），`result-panel` 又不反向依赖 editor。
+`FetchFacts` 属于"一次取数停在哪层"的通道语义，而两侧都已在读 `exec-channel` ——
+新增依赖边只会破坏分层。
+
+验证：`cargo test -p rds-engine --test fetch_facts` **4 passed**；
+`cargo test -p rds-app --test editor_result` **6 passed**（新增 2 条：事实原样落到条目 / 新表如实 `Unknown`）；
+`cargo test -p rds-result-panel --lib` **543 passed**。
+

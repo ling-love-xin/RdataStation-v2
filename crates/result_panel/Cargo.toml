@@ -12,6 +12,8 @@ engine.workspace = true
 # 共享纯数据模型（DocumentId / ExecChannel / ColumnAnnotation）+ 尺寸常量（ui）：
 # 结果面板与编辑器两侧都从 shell 命名，依赖方向只向下
 workbench_shell.workspace = true
+# 取数事实（`FetchFacts`：哪一层停 / 跨页稳不稳）——零依赖语义 crate，编辑器侧读同一份
+exec-channel.workspace = true
 # TSV 转义 / 通用字符串原语（剪贴板与导出共用同一份实现）
 shared.workspace = true
 

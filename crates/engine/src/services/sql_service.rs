@@ -9,7 +9,6 @@ use crate::sql::SqlEngine;
 use crate::sql::{SqlDialect, SqlStatementType};
 use shared::error::{CoreError, DatabaseError};
 use shared::models::QueryResult;
-
 /// 事务状态结果
 #[derive(Debug)]
 pub struct TransactionStatusResult {
@@ -50,6 +49,38 @@ pub struct SqlExecuteResult {
     /// 取数通道的**实际生效事实**（B3）：`Some` = 走了 `execute_paged`（逐页取、到上限停）；
     /// `None` = 老路径（事务 / 写语句 / 命中缓存），此时 `truncated` 仍是事后截断的结论。
     pub applied: Option<Applied>,
+}
+
+impl SqlExecuteResult {
+    /// 本次取数**实际**生效的事实 → 界面投影（`shared::fetch_facts`）
+    pub fn fetch_facts(&self) -> exec_channel::FetchFacts {
+        fetch_facts(self.applied)
+    }
+}
+
+/// 取数事实 → 界面投影（纯函数，`applied = None` 时两项都 `Unknown`）
+///
+/// "没走取数通道"（事务 / 写语句 / 命中缓存）不是 `ClientSideStop`，也不是 `None`：
+/// 那是"不知道"，界面必须显示"无法判定"。`scanned_hint` 不往外带（诊断数字留在引擎日志）。
+pub fn fetch_facts(applied: Option<Applied>) -> exec_channel::FetchFacts {
+    use crate::driver::fetch::{Consistency, LimitImpl};
+    use exec_channel::{FetchConsistency, FetchFacts, FetchLimit};
+
+    let Some(applied) = applied else {
+        return FetchFacts::default();
+    };
+    FetchFacts {
+        limit: match applied.limit {
+            LimitImpl::ServerSide => FetchLimit::ServerSide,
+            LimitImpl::ClientSideStop => FetchLimit::ClientSideStop,
+            LimitImpl::None => FetchLimit::None,
+            LimitImpl::Unknown => FetchLimit::Unknown,
+        },
+        consistency: match applied.consistency {
+            Consistency::Moving => FetchConsistency::Moving,
+            Consistency::Stable => FetchConsistency::Stable,
+        },
+    }
 }
 
 /// 本次执行是否进了审计、以及当时绑定的是哪个环境。

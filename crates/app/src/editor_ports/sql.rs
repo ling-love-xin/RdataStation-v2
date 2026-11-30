@@ -153,7 +153,8 @@ async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractE
 /// 影响行数照抄驱动报的数——没报就 `None`，不编 0。
 pub fn outcome(executed: &SqlExecuteResult) -> Result<QueryOutcome, ContractError> {
     Ok(QueryOutcome {
-        table: table(&executed.result, executed.truncated)?,
+        // 取数事实挂在表上（表是"这份数据"的载体），随 `TableData` 一路到状态栏
+        table: table(&executed.result, executed.truncated)?.with_fetch(executed.fetch_facts()),
         affected_rows: executed.result.affected_rows,
         audit: executed.audit.badge(),
     })

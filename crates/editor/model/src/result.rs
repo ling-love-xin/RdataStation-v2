@@ -144,6 +144,13 @@ pub struct TableData {
     rows: Vec<Vec<CellValue>>,
     /// 结果被截断（达到上限只取前 N 行）：状态栏必须说出来，不能假装这就是全部
     truncated: bool,
+    /// 本次取数**实际**生效的事实（`Default` = 没走取数通道 / 驱动没声明）
+    ///
+    /// 与 `truncated` 的分工：`truncated` 只说"结果不完整"，这里说"为什么、在哪一层停的"。
+    /// 由回执路径 `with_fetch` 补；`new` 恒为 `Unknown`，不得拿能力表声明值冒充。
+    /// 不参与序列化：它是**本次执行**的运行态事实，`TableData` 落盘/回放时不该带旧值。
+    #[serde(skip)]
+    fetch: FetchFacts,
 }
 
 impl TableData {
@@ -166,7 +173,19 @@ impl TableData {
             columns,
             rows,
             truncated,
+            fetch: FetchFacts::default(),
         })
+    }
+
+    /// 带上取数事实（回执路径在翻成表格后补；构造时恒为 `Unknown`）
+    pub fn with_fetch(mut self, fetch: FetchFacts) -> Self {
+        self.fetch = fetch;
+        self
+    }
+
+    /// 本次取数实际生效的事实（`Unknown` = 没走取数通道 / 驱动没声明）
+    pub fn fetch(&self) -> FetchFacts {
+        self.fetch
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -391,6 +410,9 @@ pub enum Placement {
     /// 也不改"最近一次回执是网格还是卡片"的判定。
     NoSet,
 }
+
+/// 本次取数实际生效的事实（定义在零依赖的 `exec-channel`，编辑器与结果集两侧共读）
+pub use exec_channel::{FetchConsistency, FetchFacts, FetchLimit};
 
 /// 回执的伴随信息：结果本体之外，结果区 / 历史 / 状态栏要的那些
 ///
