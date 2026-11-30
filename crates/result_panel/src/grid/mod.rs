@@ -228,6 +228,16 @@ actions!(
         /// 【第 83 批】`CTRL+ALT+F6`：显示 / 隐藏「计算」页（上游 `panelId=column-aggregate`，
         /// `plugin.xml:1111-1113`）
         ToggleStatsPanel,
+        /// 【B14】网格里的 `Ctrl+C`：复制选中的一格 / 一整行（键位在 `crates/app` 注册）
+        ///
+        /// 声明随结果面板（2026-11-30 由旧 `editor::commands` 搬来——旧 crate 退役前它的
+        /// 处理者在旧 `EditorHostPanel`，自 B-1b 起不上屏；**处理链随结果集切片接**，
+        /// 这里只保证键位表不断链、`Ctrl+C` 在网格里有一个可绑的动作名）。
+        CopyGridSelection,
+        /// 【撤销】网格里的 `Ctrl+Z`：撤销最近一次单元格编辑（同上，处理链随结果集切片接）
+        UndoResultEdit,
+        /// 【重做】网格里的 `Ctrl+Shift+Z`：恢复最近一次撤销（同上）
+        RedoResultEdit,
     ]
 );
 

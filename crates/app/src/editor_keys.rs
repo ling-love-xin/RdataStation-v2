@@ -9,8 +9,8 @@
 //! （gpui 同一 context 下重复绑同一个键是静默覆盖，最后一条赢，这种错不会报）；
 //! 摆 44 个 `KeyBinding::new` 就读不回来，只能靠肉眼。
 //!
-//! 边界：只收 `editor` / `editor::commands::RESULT_GRID_CONTEXT` /
-//! `editor::commands::RESULT_PANEL_CONTEXT` 三个 context。工作台、导航树、草稿箱、
+//! 边界：只收 `editor` / `result_panel::grid::RESULT_GRID_CONTEXT` /
+//! `result_panel::panel::RESULT_PANEL_CONTEXT` 三个 context。工作台、导航树、草稿箱、
 //! 设置页、连接对话框、洞察、Mock 的键位仍在 `main.rs`（它们不属于编辑器栈，
 //! M6 删旧 crate 时也不会跟着改动作类型）。
 
@@ -48,17 +48,21 @@ fn rows() -> Vec<Row> {
         OpenDocument, PrevBookmark, SaveDocument, SaveDocumentAs, SignatureHelp, ToggleBookmark,
         ToggleComment, TriggerCompletion,
     };
-    // 结果集：仍绑旧 crate 的动作（结果集模块按用户口径本轮**不动**，
-    // 网格 / 面板两个 context 与它的动作随结果集切片一起搬；见 switch-matrix §F）。
-    use editor::commands::{
+    // 结果集：动作与 context 本来就定义在 `result_panel`（2026-10-23 随结果面板下移），
+    // 旧 crate 只是重导出。M6-1b 起直接从 `result_panel` 引，不再经旧 `editor::commands`。
+    // `CopyGridSelection` / `UndoResultEdit` / `RedoResultEdit` 三条的动作声明同刀搬进
+    // `result_panel::grid`（它们原先声明在旧 crate、处理在旧 `EditorHostPanel`——处理链
+    // 随结果集切片接，键位表先不断链）。
+    use result_panel::grid::{
         CommitResultChanges, CopyColumnNames, CopyGridSelection, CopyRowValuesFromAbove,
         CopyRowValuesFromBelow, CycleResultPresentation, DeleteResultRow, DuplicateResultRow,
         EnterCellEdit, FetchAllData, FetchNextSegment, FocusRowJump, GotoColumn, HideCurrentColumn,
-        InsertResultRow, OpenFilterSettings, RejectPendingChanges, SelectCurrentColumn,
-        SelectCurrentRow, ShowHiddenColumns, SwitchFilterFocus, ToggleBrowserPanel, ToggleGroupPanel,
-        TogglePanels, ToggleReferencePanel, ToggleStatsPanel, ToggleValuePanel, UndoResultEdit,
-        RedoResultEdit, RESULT_GRID_CONTEXT, RESULT_PANEL_CONTEXT,
+        InsertResultRow, OpenFilterSettings, RedoResultEdit, RejectPendingChanges,
+        SelectCurrentColumn, SelectCurrentRow, ShowHiddenColumns, SwitchFilterFocus,
+        ToggleBrowserPanel, ToggleGroupPanel, TogglePanels, ToggleReferencePanel, ToggleStatsPanel,
+        ToggleValuePanel, UndoResultEdit, RESULT_GRID_CONTEXT,
     };
+    use result_panel::panel::RESULT_PANEL_CONTEXT;
 
     vec![
         // ── editor：文档级 ────────────────────────────────────────────────
