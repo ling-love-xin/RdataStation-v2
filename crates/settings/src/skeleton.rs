@@ -223,8 +223,8 @@ pub(crate) fn page_index_for(section: Option<&str>) -> usize {
     if let Some(ix) = ordered.iter().position(|(key, _)| *key == id) {
         return ix;
     }
-    // 资源域四叶没有 SettingSpec（不进 `sections()`），页号接在登记节之后；
-    // 四个页恒在（见 `build` 末尾），所以「14 + 资源索引」是稳定映射。
+    // 资源域三叶没有 SettingSpec（不进 `sections()`），页号接在登记节之后；
+    // 三页恒在（见 `build` 末尾），所以「14 + 资源索引」是稳定映射。
     registry::nav_groups::RESOURCE_SECTIONS
         .iter()
         .position(|(key, _)| *key == id)
