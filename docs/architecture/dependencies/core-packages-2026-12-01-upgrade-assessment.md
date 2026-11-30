@@ -288,6 +288,36 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `max_width`、`loading` 行、
 `cell_label`/`row_label` 读屏文本**——这四项都直接对应我们的既有痛点（宽表、10 亿级分页、a11y）。
 
+**能不能不升级就补齐？能。**
+
+上表每一项在 vendor 0.10.0 里都存在，且**都被组件内部真正消费**（不是只声明了没人调）：
+
+| 能力 | 0.10 消费点 |
+|---|---|
+| `visible_columns_changed` | `state.rs:1753`（可见列范围变化时组件自己回调） |
+| `cell_label` / `row_label` | `state.rs:1825`、`delegate.rs:162` / `state.rs:2562` |
+| `loading` / `render_loading` | `state.rs:3031` / `state.rs:3056` |
+| `Column::max_width` | `column.rs:235` 定义，`state.rs:1580` 在 `fit_col` 里 `.min(max_width)` |
+| `Column::fixed_right` | `column.rs:179` 定义，`state.rs:1874`/`2530` 右固定渲染与手柄 |
+| `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | `state.rs:2986`+`:3006` / `:3175` / `:2044` |
+| `render_last_empty_col` | `state.rs:2429`/`2458`/`2752`/`2826` |
+| `group_headers` / `render_group_th` | `state.rs:822` / `:2445`/`:2513` |
+| `clear_selection` | `state.rs:724`/`1182`（`TableSelection::None` 时组件自调） |
+| `refresh_header_layout` | `state.rs:801` 对外入口 |
+| `dump_range` / `headers` | `state.rs:770`/`795`（`to_csv`/`to_tsv` 系方法内部用） |
+
+**顺带纠正一处过时注释**：`crates/result_panel/src/grid/cell.rs:438` 写着"组件库只公开了 `right_clicked_row`"，
+但 0.10 的 `state.rs:618` 就有 `pub fn right_clicked_cell() -> Option<(usize, usize)>`。右键定位可以直接接组件，
+不必再自己用 `cell_at_point` 反推——这条注释建议在动手改右键时一并删掉。
+
+因此：**补能力不需要升级；0.12 换的是内部实现质量**（列侧虚拟化重构、`resize_handle_group` 修 #175 拖拽手柄 hover
+一致性、表头圆角）**和 `set_selected_*` 不再滚动这条语义翻转**，不是"解锁新 API"。补完钩子后若再升 0.12，这些钩子
+原样保留，不产生二次返工——这也是先补 0.10、后升代的依据。
+
+唯一需要留意的粒度差：`visible_columns_changed` 在 0.10 由重构前的代码触发（`state.rs:1753`），0.12 把列可见范围
+计算换成了 `visible_scrollable_col_range` / `prepare_visible_body_cols`，`scroll_to_col` 调用点 3→13。回调签名
+（可见列 `Range<usize>`）不变，但触发频次可能更细。按 0.10 写完不必改，升级后行为只会更准。
+
 ## 6. 我们实际建在哪一层（证据）
 
 `crates/editor/ui` 的依赖语句（逐条取自源码）：
