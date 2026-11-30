@@ -522,8 +522,12 @@ pub fn new_table_state(
             .col_selectable(true) // 选中整列
             .loop_selection(true) // 键盘导航循环选择
             .select_on_modifier_click(true) // Ctrl+点击多选
-            // 注：`stripe`（斑马线，默认 false，消费点 `table/state.rs:2585`）尚未接——
-            // 去竖线的视觉方案里它是配套项，待视觉稿拍板后再开
+            // 注：斑马线**不**在 `new_table_state` 里配。`DataTable` 每帧把自己那套
+            // options 灌进 `TableState`（`table/data_table.rs:224`），所以 `stripe` /
+            // 行高档的生效点在渲染处（本文件下面 `DataTable::new(state).stripe(true)`
+            // 与 `.with_size(...)`）；`TableState::new` 时给的 options 会被覆盖。
+            // 订正（2026-12-01）：先前把 stripe 记成「默认 false 尚未接」是错的，
+            // 本仓从渲染侧一直在开。
     })
 }
 
@@ -551,6 +555,13 @@ pub fn render(
     } = pane;
     // 有卡片就不画网格（网格里本来也没东西，画出来只是一块空白）
     let has_card = card.is_some();
+
+    // 【视觉自研】网格外观两项（斑马 / 密度）每次渲染从 delegate 读当前偏好。
+    // 组件的 `DataTable` 每帧把自己的 options 灌进 `TableState`
+    // （`vendor/gpui-component/src/table/data_table.rs:224`），所以设置变更后只需通知重绘，
+    // **不必重建表格状态**（选中 / 滚动位置 / 列宽都不丢）。
+    let grid_zebra = state.read(cx).delegate().grid_zebra();
+    let grid_density = state.read(cx).delegate().grid_density();
 
     div()
         .v_flex()
@@ -605,9 +616,12 @@ pub fn render(
                         // 表头带高由 delegate 恒给：单行 28 / 两行（注释或类型名小字）50，
                         // 真值 `GridColumn.getHeaderHeight:196-208`
                         DataTable::new(state)
-                            .stripe(true)
+                            // 【视觉自研】斑马 / 密度走设置项（`result_panel.grid_zebra` /
+                            // `result_panel.grid_density`），不再写死。密度三档
+                            // （紧凑 18 / 标准 20 / 宽松 24），不写 size 会落到组件默认 32。
+                            .stripe(grid_zebra)
                             .bordered(false)
-                            .with_size(ui::RESULT_TABLE_SIZE)
+                            .with_size(gpui_kit::component::Size::Size(px(grid_density.row_height())))
                             .when_some(
                                 state.read(cx).delegate().header_row_height(),
                                 |table, header_height| table.header_row_height(header_height),

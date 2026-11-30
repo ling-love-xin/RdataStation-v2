@@ -409,6 +409,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | `fixed_right` | R2 | 有"操作列"再上 |
 | `group_headers` / `render_group_th` / `col_span` | R3 | 结果集无分组表头场景 |
 | `render_last_empty_col` / `dump_range` / `headers` | R3 | 默认实现够用；导出走自实现 TSV，口径已自有测试 |
+| 网格外观三点（斑马 / 竖线 / 密度） | **R1（新增，2026-12-01）** | 做成**设置项**由用户自选，不由产品定值：`result_panel.grid_zebra` / `grid_rules` / `grid_density`（「结果集面板 › 布局」组，全部 `Immediate`）。不留补丁、不重建表格状态：组件的 `DataTable` 每帧把 options 灌进 `TableState`（`table/data_table.rs:224`），渲染处读 delegate 即生效。**竖线是本仓自绘**（`grid/cell.rs:516` 与 `grid/header.rs:387/510` 的左缘 `border_l`，组件数据列间没有这个能力），本轮只加开关、不改既有形态；出厂三项都等于引入开关前的现状 |
 
 **`list`（列表/树）**
 

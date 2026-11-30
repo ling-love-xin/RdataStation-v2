@@ -493,6 +493,11 @@ impl ResultPanel {
             renaming_input: None,
             // 列头附加内容出厂「无」（host 构造时按全局偏好覆盖）
             column_header_extra: workbench_shell::result_style::ColumnHeaderExtra::Nothing,
+            // 【视觉自研】网格外观出厂值：斑马开、密度标准档（= 引入前的 20px 行高）；
+            // host 构造时按全局偏好覆盖
+            grid_zebra: true,
+            grid_rules: true,
+            grid_density: workbench_shell::result_style::GridDensity::Normal,
             // 类型样式默认全继承 / 原始值（与渲染现状一致；host 构造时按全局偏好覆盖）
             type_style: TypeStylePrefs::default(),
         }

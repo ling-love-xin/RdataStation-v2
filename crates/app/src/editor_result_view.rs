@@ -469,6 +469,10 @@ impl EditorResultHost {
             cells: settings.result_panel.selection_stat_cells,
         };
         let show_filter_panel = settings.result_panel.show_filter_panel;
+        // 【视觉自研】网格外观三项：斑马 / 竖线 / 密度（渲染处每帧读 delegate，改完重绘即生效）
+        let grid_zebra = settings.result_panel.grid_zebra;
+        let grid_rules = settings.result_panel.grid_rules;
+        let grid_density = settings.result_panel.grid_density;
 
         panel.set_column_header_extra(column_header_extra, cx);
         panel.set_type_style(type_style, cx);
@@ -476,6 +480,7 @@ impl EditorResultHost {
         panel.set_hidden_status_commands(hidden_commands, cx);
         panel.set_selection_stat_prefs(stat_prefs, cx);
         panel.set_show_filter_panel(show_filter_panel, cx);
+        panel.set_grid_appearance(grid_zebra, grid_rules, grid_density, cx);
     }
 
     /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。

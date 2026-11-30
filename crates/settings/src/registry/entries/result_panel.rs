@@ -418,6 +418,75 @@ pub fn entries() -> Vec<SettingSpec> {
             disabled: false,
         },
         SettingSpec {
+            // 【视觉自研】斑马线：口径变更后视觉皮肤不逐像素对齐 DBeaver，斑马条是本仓
+            // 自己的横向参照（去掉数据列竖线后，唯一的行级线索）。生效点在渲染处的
+            // `DataTable::stripe`——`DataTable` 每帧把 options 灌进 `TableState`
+            // （`vendor/gpui-component/src/table/data_table.rs:224`），故改完重绘即生效。
+            key: "result_panel.grid_zebra",
+            section: "result_panel",
+            section_label: "结果集面板",
+            group: "layout",
+            group_label: Some("布局"),
+            label: "网格斑马线",
+            hint: "偶数行铺一层极浅底色（明暗主题各取自 table.even.background），长行横向对齐靠它；\
+                 关掉后所有行同色，只剩行底线分隔",
+            hint_inline: true,
+            kind: SettingKind::Bool,
+            presets: &[],
+            default_json: "true",
+            effect: SettingEffect::Immediate,
+            entry: SettingEntry::Page,
+            consumer: "crates/result_panel/src/grid/status.rs::render_grid（渲染处 DataTable::stripe）\
+                      / crates/result_panel/src/panel/events.rs::set_grid_appearance（偏好注入）",
+            composite: false,
+            disabled: false,
+        },
+        SettingSpec {
+            // 【视觉自研】竖线：本仓数据格与表头都在**左缘**画 1px 淡线（`grid/cell.rs:516`、
+            // `grid/header.rs:387/510`，口径对齐 DBeaver `LightGrid.linesVisible` 默认开）。
+            // 出厂开 = 现状；关掉后只剩行底线，横向靠斑马 + 对齐定位。
+            key: "result_panel.grid_rules",
+            section: "result_panel",
+            section_label: "结果集面板",
+            group: "layout",
+            group_label: Some("布局"),
+            label: "网格竖线",
+            hint: "列边界画 1px 淡线（数据区 + 表头，色取 table.row.border）；关掉后只留行底线，\
+                 列边界靠斑马条与文字对齐辨认",
+            hint_inline: true,
+            kind: SettingKind::Bool,
+            presets: &[],
+            default_json: "true",
+            effect: SettingEffect::Immediate,
+            entry: SettingEntry::Page,
+            consumer: "crates/result_panel/src/grid/cell.rs::render_td 与 grid/header.rs::render_th\
+                      （左缘 border_l） / crates/result_panel/src/panel/events.rs::set_grid_appearance",
+            composite: false,
+            disabled: false,
+        },
+        SettingSpec {
+            // 【视觉自研】密度三档：出厂标准 20 = 引入前的固定行高（RESULT_TABLE_SIZE），
+            // 默认观感不变。生效点同上一条（渲染处 `DataTable::with_size`）。
+            key: "result_panel.grid_density",
+            section: "result_panel",
+            section_label: "结果集面板",
+            group: "layout",
+            group_label: Some("布局"),
+            label: "网格密度",
+            hint: "表体行高三档：紧凑 18 像素（一屏多看几行）/ 标准 20 像素（出厂）/ \
+                 宽松 24 像素（行间更松）；只改行高，列宽与表头高不动",
+            hint_inline: true,
+            kind: SettingKind::Enum(&[("compact", "紧凑"), ("normal", "标准"), ("roomy", "宽松")]),
+            presets: &[],
+            default_json: "\"normal\"",
+            effect: SettingEffect::Immediate,
+            entry: SettingEntry::Page,
+            consumer: "crates/result_panel/src/grid/status.rs::render_grid（渲染处 DataTable::with_size）\
+                      / crates/result_panel/src/panel/events.rs::set_grid_appearance（偏好注入）",
+            composite: false,
+            disabled: false,
+        },
+        SettingSpec {
             // 【R5 对齐 DBeaver `viewerSash.setWeights`】右栏（页签侧栏）宽度：
             // DBeaver 的 `panelRatio` 按展示类型存千分比、跨结果集共用（`ResultSetViewer.java:1021-1033`
             // / `:1250-1268`）；本仓右栏是行内固定宽元素，改存 px（差异与理由见 model 注释）。

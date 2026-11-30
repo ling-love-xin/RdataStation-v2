@@ -2157,6 +2157,42 @@ impl ResultPanel {
         self.column_header_extra
     }
 
+    /// 【视觉自研】同步网格外观两项（斑马线 / 密度档）。
+    ///
+    /// 与 [`Self::set_column_header_extra`] 同一条分工：面板留一份权威值、同时写进网格
+    /// delegate，并让网格重绘。渲染处每帧从 delegate 读（`grid/status.rs::render`），
+    /// 组件侧重渲染不需要重建 `TableState`（`DataTable` 每帧覆盖 options）——
+    /// 所以选中 / 滚动 / 列宽都不受影响。
+    pub fn set_grid_appearance(
+        &mut self,
+        zebra: bool,
+        rules: bool,
+        density: workbench_shell::result_style::GridDensity,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid_zebra = zebra;
+        self.grid_rules = rules;
+        self.grid_density = density;
+        self.grid.update(cx, |state, cx| {
+            state
+                .delegate_mut()
+                .set_grid_appearance(zebra, rules, density);
+            state.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    /// 当前网格外观（宿主落盘 / 面板内读用；出厂三项 `true, true, Normal`）。
+    pub fn grid_appearance(
+        &self,
+    ) -> (
+        bool,
+        bool,
+        workbench_shell::result_style::GridDensity,
+    ) {
+        (self.grid_zebra, self.grid_rules, self.grid_density)
+    }
+
     /// 【类型样式】同步全局偏好（数字格式 / NULL 占位 / 布尔映射 / 按族对齐与前景色）。
     ///
     /// host 构造时（`settings.result_panel.type_style()`）与 workbench 设置变更钩子

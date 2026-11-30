@@ -515,6 +515,57 @@ impl ColumnHeaderExtra {
     }
 }
 
+/// 结果集网格密度档（**视觉自研项**，不来源于 DBeaver）。
+///
+/// 只决定表体行高；列宽、表头高、单元格内距仍由结果集自己的常量管。
+/// 出厂 [`GridDensity::Normal`] 取 20 像素，与引入档位之前的固定行高
+/// （`result_panel::ui::RESULT_TABLE_SIZE` 的自定义档）逐像素一致——
+/// 引入三档不改变默认观感，用户想换才换。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridDensity {
+    /// 紧凑 18px：小屏笔电一屏多看几行。
+    Compact,
+    /// 标准 20px（出厂）。
+    #[default]
+    Normal,
+    /// 宽松 24px：高分屏 / 外接屏，行间更松。
+    Roomy,
+}
+
+impl GridDensity {
+    /// 三档全量（设置页下拉与测试用）。
+    pub const ALL: [GridDensity; 3] = [GridDensity::Compact, GridDensity::Normal, GridDensity::Roomy];
+
+    /// 落盘 / 设置项取值（与 `SettingKind::Enum` 的键一致）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Normal => "normal",
+            Self::Roomy => "roomy",
+        }
+    }
+
+    /// 解析落盘值；未知值返回 `None`（设置文件被手改坏时由调用方拒绝写入）。
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "compact" => Some(Self::Compact),
+            "normal" => Some(Self::Normal),
+            "roomy" => Some(Self::Roomy),
+            _ => None,
+        }
+    }
+
+    /// 表体行高（px）。
+    pub fn row_height(self) -> f32 {
+        match self {
+            Self::Compact => 18.,
+            Self::Normal => 20.,
+            Self::Roomy => 24.,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,6 +598,35 @@ mod tests {
             FontStylePref::LineThrough
         );
         assert_eq!(FontStylePref::parse("x"), FontStylePref::Inherit);
+    }
+
+    #[test]
+    fn grid_density_parses_three_tiers_and_rejects_unknown() {
+        assert_eq!(GridDensity::parse("compact"), Some(GridDensity::Compact));
+        assert_eq!(GridDensity::parse("normal"), Some(GridDensity::Normal));
+        assert_eq!(GridDensity::parse("roomy"), Some(GridDensity::Roomy));
+        // 未知值 / 空串 / 大小写不符一律拒绝，由调用方（settings）决定是否落盘
+        assert_eq!(GridDensity::parse(""), None);
+        assert_eq!(GridDensity::parse("Normal"), None);
+        assert_eq!(GridDensity::parse("dense"), None);
+        // 落盘值往返
+        for tier in GridDensity::ALL {
+            assert_eq!(GridDensity::parse(tier.as_str()), Some(tier));
+        }
+    }
+
+    #[test]
+    fn grid_density_default_is_the_legacy_row_height() {
+        // 出厂档 = 引入档位之前的固定行高（20px）：引入三档不改变默认观感
+        assert_eq!(GridDensity::default(), GridDensity::Normal);
+        assert_eq!(GridDensity::Normal.row_height(), 20.);
+        // 三档单调递增，且都落在可用区间（不挤字、不再像组件默认 32 那么松）
+        assert!(
+            GridDensity::Compact.row_height() < GridDensity::Normal.row_height()
+                && GridDensity::Normal.row_height() < GridDensity::Roomy.row_height()
+        );
+        assert_eq!(GridDensity::Compact.row_height(), 18.);
+        assert_eq!(GridDensity::Roomy.row_height(), 24.);
     }
 
     #[test]

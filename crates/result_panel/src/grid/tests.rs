@@ -6771,3 +6771,36 @@ fn column_header_plan_excludes_cell_level_actions() {
         );
     }
 }
+
+/// 【视觉自研】网格外观偏好（斑马 / 密度）：默认值与写入读写。
+///
+/// 这两项不进 `TableState::new`——渲染处每帧从 delegate 读（`grid/status.rs::render`），
+/// 组件侧 `DataTable` 每帧覆盖 `TableState.options`，所以写偏好不需要重建表格状态。
+/// 这里的重点是**默认值**：斑马出厂开、密度出厂标准档（20px = 引入档位前的现状）。
+#[test]
+fn grid_appearance_defaults_and_updates() {
+    use workbench_shell::result_style::GridDensity;
+
+    let mut grid = ResultGridDelegate::default();
+    assert!(grid.grid_zebra(), "斑马出厂开（去掉竖线后是唯一的行级线索）");
+    assert!(grid.grid_rules(), "竖线出厂开（= 引入开关前的现状）");
+    assert_eq!(grid.grid_density(), GridDensity::Normal, "密度出厂标准档");
+    assert_eq!(grid.grid_density().row_height(), 20., "标准档 = 引入前的行高");
+
+    grid.set_grid_appearance(false, false, GridDensity::Compact);
+    assert!(!grid.grid_zebra());
+    assert!(!grid.grid_rules());
+    assert_eq!(grid.grid_density(), GridDensity::Compact);
+
+    grid.set_grid_appearance(true, true, GridDensity::Roomy);
+    assert!(grid.grid_zebra());
+    assert!(grid.grid_rules());
+    assert_eq!(grid.grid_density(), GridDensity::Roomy);
+
+    // 外观偏好不碰数据：改了之后行列与内容都在
+    grid.set_data(vec!["a".to_string()], vec![vec!["1".to_string()]]);
+    grid.set_grid_appearance(false, false, GridDensity::Normal);
+    assert_eq!(grid.columns.len(), 1);
+    assert_eq!(grid.rows.len(), 1);
+    assert_eq!(grid.rows[0][0], "1");
+}

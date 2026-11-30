@@ -25,9 +25,30 @@ pub struct ResultPanel {
     /// 【DBeaver 对齐】是否启用 Ctrl+点击多选（修饰键多选）。
     #[serde(default = "default_true")]
     pub select_on_modifier_click: bool,
+    /// 【视觉自研】网格竖线：列边界 1px 淡线（数据格左缘 + 表头左缘，色取
+    /// `table.row.border`）。
+    ///
+    /// 出厂开 = 现状。关掉后只留行底线（横线），靠斑马条 + 对齐定位列边界；
+    /// 与 [`Self::grid_zebra`] 的取舍见 `docs/architecture/editor/result-panel-visual-spec.md`。
+    #[serde(default = "default_true")]
+    pub grid_rules: bool,
     /// 【DBeaver 对齐】列宽是否跨会话持久化（关闭则只在当前会话内记忆）。
     #[serde(default = "default_true")]
     pub persist_column_widths: bool,
+    /// 【视觉自研】网格斑马线：偶数行极轻底色（`table.even.background`）。
+    ///
+    /// 出厂开。口径变更（2026-12-01）：视觉皮肤自研，不再逐像素对齐 DBeaver；
+    /// 去掉数据列之间的竖线后，斑马条是唯一的横向参照，关掉会让长行读串。
+    /// 生效点为渲染处 `DataTable::stripe`（`grid/status.rs`），改完需重绘。
+    #[serde(default = "default_true")]
+    pub grid_zebra: bool,
+    /// 【视觉自研】网格密度档：紧凑 18 / 标准 20 / 宽松 24 px（见
+    /// [`workbench_shell::result_style::GridDensity`]）。
+    ///
+    /// 出厂标准 = 20px，与引入档位之前的固定行高一致（默认观感不变）。
+    /// 生效点为渲染处 `DataTable::with_size`（`grid/status.rs`），改完需重绘。
+    #[serde(default)]
+    pub grid_density: workbench_shell::result_style::GridDensity,
     /// 【DBeaver 对齐】状态栏是否显示「选定的行数」（`resultset.show.selected.rows`，
     /// 出厂 `false`：DBeaver `DataEditorsPreferencesInitializer` 三颗全关）。
     #[serde(default)]
@@ -174,6 +195,11 @@ impl Default for ResultPanel {
             loop_selection: true,
             select_on_modifier_click: true,
             persist_column_widths: true,
+            // 【视觉自研】网格竖线出厂开（现状：数据格与表头都在左缘画 1px 淡线）
+            grid_rules: true,
+            // 【视觉自研】网格外观出厂值：斑马开、密度标准档（= 引入前的 20px 行高）
+            grid_zebra: true,
+            grid_density: workbench_shell::result_style::GridDensity::Normal,
             // 选中统计三项出厂全关（对齐 DBeaver `DataEditorsPreferencesInitializer:86-88`）
             selection_stat_rows: false,
             selection_stat_columns: false,

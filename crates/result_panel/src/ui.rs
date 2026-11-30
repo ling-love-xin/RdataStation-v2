@@ -227,6 +227,10 @@ pub const RESULT_ROW_EXPANDER_SPACING: Pixels = px(2.);
 /// 2. 走 `Size::Size` 的控件会按 `size * 0.875` 反推字号（`sizing.rs:245-252`）——编辑态的
 ///    日期选择器等控件**不能**跟着这个档走，改用 [`RESULT_TABLE_INPUT_SIZE`]。
 pub const RESULT_TABLE_SIZE: ComponentSize = ComponentSize::Size(px(20.));
+// 2026-12-01 订正：表体行高已改为**按用户设置**取（`result_panel.grid_density`，
+// 三档 18 / 20 / 24，见 `workbench_shell::result_style::GridDensity`），渲染处
+// `grid/status.rs` 不再固定用本常量。它保留作「标准档 = 20px」的等值基准与测试锚点
+// （`GridDensity::Normal.row_height()` 与它同值，`grid/tests.rs` 用它构造表格）。
 
 /// 表格里**内嵌控件**的密度档（编辑态日期选择器等，`grid/edit.rs`）
 ///

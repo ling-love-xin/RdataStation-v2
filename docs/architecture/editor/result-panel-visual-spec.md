@@ -21,7 +21,7 @@
 
 | 项 | 现值 |
 |---|---|
-| 表格尺寸档 | `RESULT_TABLE_SIZE = ComponentSize::Size(px(20.))` → 行高 **20px**（`sizing.rs:57-64`：`Size(n)` 直取，XSmall=26 / Small=30 / Large=40 / 默认 32） |
+| 表格尺寸档 | `RESULT_TABLE_SIZE = ComponentSize::Size(px(20.))` → 行高 **20px**（`sizing.rs:57-64`：`Size(n)` 直取，XSmall=26 / Small=30 / Large=40 / 默认 32）。**2026-12-01 起渲染处改读密度档**（`GridDensity`），本常量保留作「标准档 = 20px」的等值基准与测试锚点 |
 | 列宽 | `RESULT_COLUMN_WIDTH = px(128.)`；按类型分档：NUMERIC 130 / BOOLEAN 120 / DATE_TIME 120 / TIMESTAMP 210 / UUID 300 / JSON 260 / BINARY 160 / TEXT 200（`ui.rs:133-168`） |
 | 列宽下限 / 上限 | `RESULT_COLUMN_MIN_WIDTH = px(80.)` / `RESULT_COLUMN_MAX_WIDTH = px(600.)`（`ui.rs:246`、`:252`） |
 | 行号槽 | `RESULT_ROW_NUMBER_WIDTH = px(48.)`、`RESULT_ROW_NUMBER_MAX_WIDTH = px(400.)`、字号缩放 `RESULT_ROW_LABEL_FONT_SCALE = 0.75` |
@@ -46,11 +46,11 @@
 
 ## 2. 视觉决策
 
-| 维度 | 本项目取值 | 现状 | 来源 / 落点 |
+| 维度 | 本项目取值 | 现状（2026-12-01 订正） | 来源 / 落点 |
 |---|---|---|---|
-| **行高与密度** | 三档：紧凑 19 / 标准 22 / 宽松 26（字号 12 / 12.5 / 13） | 现值固定 20px、无档位 | `RESULT_TABLE_SIZE` 由固定值改为密度档映射；组件侧 `Size::Size(px(n))` 直取行高 |
-| **格线** | 只画行底 1px（暗色 20% 不透明），**不画竖线** | 组件已按 `table.row.border` 画行底（`table/state.rs:2583`）；无竖线 | `table.row.border` |
-| **斑马线** | 开，极轻 | **未开**：`stripe` 默认 `false`（`table/data_table.rs:54`），本仓 `new_table_state` 未接（`grid/status.rs:509-524`） | `.stripe(true)` + `table.even.background`（消费点 `table/state.rs:2585`、`:2811`） |
+| **行高与密度** | 三档：紧凑 18 / 标准 20 / 宽松 24（**设置项**，出厂 20） | 订正前固定 20px；现在由 `GridDensity` 驱动，出厂值 = 原 20px，默认观感不变 | `grid/status.rs` 的 `DataTable::with_size`；枚举在 `workbench_shell::result_style::GridDensity` |
+| **格线** | 横线：行底 1px（组件画）；竖线：列左缘 1px 淡线（**本仓自绘**，设置项，出厂开） | 行底线由组件画（`table/state.rs:2583`）；**竖线本仓一直在画**——`grid/cell.rs:516` 与 `grid/header.rs:387/510` 的 `border_l(HAIRLINE)`，口径对齐 DBeaver `linesVisible` 默认开（`:295`），订正前误记为「没有」 | `table.row.border` |
+| **斑马线** | 开，极轻（**设置项**，出厂开） | **已开**：渲染处 `DataTable::new(state).stripe(...)`（`grid/status.rs:607-610`，订正于 2026-12-01——先前误记为「未接」）；`DataTable` 每帧把 options 灌进 `TableState`（`table/data_table.rs:224`） | `table.even.background`（消费点 `table/state.rs:2547`、`:2585`） |
 | **焦点格** | 珊瑚橙 20% 填充 + 1px 实边；**行号槽同步染色** | 组件只给背景高亮，2px 框是 vendor 补丁（`vendor/.../table/state.rs` 选中覆盖层 `border_2`） | `table.active.background` / `table.active.border`；行号槽是 `render_td` 自绘，需补同步 |
 | **滚动条** | 自绘 9px、非活动低对比、悬停加深 | 用默认（`scrollbar_mode` / `scrollbar_visible` 未接，见台账 P2） | 组件 `scrollbar_mode`（`table/table.rs` 选项面） |
 | **NULL** | 灰斜体，字面仍写 `NULL` | 已实现（`grid/cell.rs` 判 `text == "NULL"` 灰 + 斜体） | 与 DBeaver 一致，保留 |
@@ -61,18 +61,34 @@
 
 ## 3. 落地映射（真要做时的改动面）
 
-| 决策 | 改动点 | 风险 / 验证 |
+**一处取舍要写明**：斑马与竖线互为替代线索。全关（无竖线 + 无斑马）时长行容易读串——这不是缺陷，是用户自选的结果，设置页 hint 已提示。
+
+## 3. 落地面（已实现，2026-12-01）
+
+| 决策 | 改动点 | 验证 |
 |---|---|---|
-| 斑马 | `grid/status.rs::new_table_state` 加 `.stripe(true)` | 组件在 `stripe=true` 时会补「填满空白区的行」（`table/state.rs:3045-3050`）——**必须验证空态与少行时不会多画斑马行**，`state.rs:3388` 有一条相关用例可参照 |
-| 密度三档 | `ui.rs` 把 `RESULT_TABLE_SIZE` 换成三档 + 设置项；`status.rs` 按档取值 | 行高变化会牵动 `grow_row_number_width`（`grid/table_impl.rs:256-273`）与 `fit_column` 的预留算术；密度切换需重算列宽 |
+| 斑马 | `grid/status.rs::render` 的 `DataTable::stripe(delegate.grid_zebra())` | `grid_appearance_defaults_and_updates`（`grid/tests.rs`）+ 全量 543 用例 |
+| 竖线 | `grid/cell.rs::render_td:516` 与 `grid/header.rs::render_th:387/510` 的左缘 `border_l` 加 `delegate.grid_rules()` 判定（一关全关，表头与数据区同步） | 同上 |
+| 密度 | `grid/status.rs` 的 `DataTable::with_size(Size::Size(px(delegate.grid_density().row_height())))` | `grid_density_parses_three_tiers_and_rejects_unknown` / `grid_density_default_is_the_legacy_row_height`（`result_style.rs`） |
+
+**生效方式**：三项全部 `Immediate`，且**不重建 `TableState`**——组件的 `DataTable` 每帧把自己的 options 灌进 `TableState`（`table/data_table.rs:224`），所以选中 / 滚动位置 / 列宽都不丢，改完重绘即生效。
+
+**已知牵连（未做）**：切密度档后行高变化，但已算过宽的行号槽 / 列宽不自动重算（下次双击列边界自适应时用新行高）。这是有意的——自动重算列宽会打断用户已经摆好的宽度。
+
 | 焦点行号槽同步 | `grid/cell.rs::render_td` 行号槽分支读当前焦点行 | 现有 `TableEvent::SelectCell` 已订阅（`panel/lifecycle.rs:520-648`），但**不订阅 `SelectRow`**——选整行时行号槽染色会滞后，需补订阅 |
 | 滚动条 | 接 `scrollbar_mode` / `scrollbar_visible` | 视觉项，无自动化判据；按 0.10 语义取值后由人在 GUI 确认 |
 
-## 4. 待拍板（三项）
+## 4. 三项视觉取舍改为设置项（2026-12-01 定）
 
-1. **斑马线开不开** —— 开了才能安全去掉竖线；要全框格就关斑马、回来竖线噪声。
-2. **竖线是否留一条极淡的** —— 当前默认完全没有；折中方案是只给表头画竖线、数据区不画。
-3. **默认密度档** —— 建议「标准 22px」，紧凑 19 留给小屏笔电。
+用户口径：**不由产品拍定值，交给每个用户在设置页自己选**。三项都在「结果集面板 › 布局」组：
+
+| 设置项 | 键 | 取值 | 出厂 |
+|---|---|---|---|
+| 网格斑马线 | `result_panel.grid_zebra` | 开 / 关 | **开** |
+| 网格竖线 | `result_panel.grid_rules` | 开 / 关 | **开**（= 改开关之前的现状） |
+| 网格密度 | `result_panel.grid_density` | 紧凑 18 / 标准 20 / 宽松 24 | **标准 20**（= 改开关之前的现状） |
+
+**出厂值一律等于引入开关之前的现状**，三项都不带来默认观感变化；想换成「全去线 + 强斑马」或「全框格 + 无斑马」是用户的自由组合。
 
 ## 5. 不做
 

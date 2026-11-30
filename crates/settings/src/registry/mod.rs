@@ -237,6 +237,12 @@ pub enum Slot {
     ResultPanelSelectOnModifierClick,
     /// 列宽是否跨会话持久化（关闭则只在当前会话内记忆）。
     ResultPanelPersistColumnWidths,
+    /// 【视觉自研】网格斑马线（偶数行极轻底色，出厂开）。
+    ResultPanelGridZebra,
+    /// 【视觉自研】网格竖线（列边界 1px 淡线，出厂开 = 现状）。
+    ResultPanelGridRules,
+    /// 【视觉自研】网格密度档（`compact` / `normal` / `roomy`；出厂 `normal` = 20px 现状）。
+    ResultPanelGridDensity,
     /// 【DBeaver 对齐】状态栏显示「选定的行数」（`resultset.show.selected.rows`，出厂关）。
     ResultPanelSelectionStatRows,
     /// 【DBeaver 对齐】状态栏显示「选定的列数」（`resultset.show.selected.columns`，出厂关）。
@@ -391,6 +397,9 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "result_panel.loop_selection" => Slot::ResultPanelLoopSelection,
         "result_panel.select_on_modifier_click" => Slot::ResultPanelSelectOnModifierClick,
         "result_panel.persist_column_widths" => Slot::ResultPanelPersistColumnWidths,
+        "result_panel.grid_zebra" => Slot::ResultPanelGridZebra,
+        "result_panel.grid_rules" => Slot::ResultPanelGridRules,
+        "result_panel.grid_density" => Slot::ResultPanelGridDensity,
         "result_panel.selection_stat_rows" => Slot::ResultPanelSelectionStatRows,
         "result_panel.selection_stat_columns" => Slot::ResultPanelSelectionStatColumns,
         "result_panel.selection_stat_cells" => Slot::ResultPanelSelectionStatCells,
@@ -508,10 +517,14 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::SqlAnalysisSemanticDiagnostics
         | Slot::SqlAnalysisPredicatePushdown
         | Slot::SqlAnalysisHoverScope => KindTag::Bool,
-        Slot::ResultPanelFactStorage | Slot::ResultPanelColumnHeaderExtra => KindTag::Enum,
+        Slot::ResultPanelFactStorage
+        | Slot::ResultPanelColumnHeaderExtra
+        | Slot::ResultPanelGridDensity => KindTag::Enum,
         Slot::ResultPanelShowTypeBadge
         | Slot::ResultPanelLoopSelection
         | Slot::ResultPanelSelectOnModifierClick
+        | Slot::ResultPanelGridZebra
+        | Slot::ResultPanelGridRules
         | Slot::ResultPanelPersistColumnWidths
         | Slot::ResultPanelSelectionStatRows
         | Slot::ResultPanelSelectionStatColumns

@@ -218,6 +218,12 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::ResultPanelPersistColumnWidths => {
             SettingValue::Bool(settings.result_panel.persist_column_widths)
         }
+        // 【视觉自研】网格斑马线 / 密度档
+        Slot::ResultPanelGridZebra => SettingValue::Bool(settings.result_panel.grid_zebra),
+        Slot::ResultPanelGridRules => SettingValue::Bool(settings.result_panel.grid_rules),
+        Slot::ResultPanelGridDensity => {
+            SettingValue::Text(settings.result_panel.grid_density.as_str().to_string())
+        }
         // 【抽取统计】状态栏三项选中计数（DBeaver `resultset.show.selected.*`，出厂全关）
         Slot::ResultPanelSelectionStatRows => {
             SettingValue::Bool(settings.result_panel.selection_stat_rows)
@@ -496,6 +502,9 @@ impl SettingsService {
             | Slot::ResultPanelGroupDuplicatesOnly
             | Slot::ResultPanelOpenTabs
             | Slot::ResultPanelPersistColumnWidths
+            | Slot::ResultPanelGridZebra
+            | Slot::ResultPanelGridRules
+            | Slot::ResultPanelGridDensity
             | Slot::ResultPanelSelectionStatRows
             | Slot::ResultPanelSelectionStatColumns
             | Slot::ResultPanelSelectionStatCells

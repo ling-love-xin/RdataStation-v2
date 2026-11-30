@@ -610,6 +610,15 @@ pub struct ResultPanel {
     /// 面板侧权威值，构造与设置变更时由 host 推 [`super::ResultPanel::set_column_header_extra`]；
     /// setter 同时写进网格 delegate，列头据此画第二行。
     pub(crate) column_header_extra: workbench_shell::result_style::ColumnHeaderExtra,
+    /// 【视觉自研】网格斑马线开关（面板侧权威值，出厂 `true`）：构造与设置变更时由 host
+    /// 推 [`super::ResultPanel::set_grid_appearance`]；setter 同时写进网格 delegate，
+    /// 渲染处每帧从 delegate 读。
+    pub(crate) grid_zebra: bool,
+    /// 【视觉自研】网格竖线开关（面板侧权威值，出厂 `true` = 现状）：`render_td` /
+    /// `render_th` 的左缘线据此判定。
+    pub(crate) grid_rules: bool,
+    /// 【视觉自研】网格密度档（面板侧权威值，出厂 `Normal` = 20px 现状）。
+    pub(crate) grid_density: workbench_shell::result_style::GridDensity,
     /// 【类型样式】全局偏好（数字格式 / NULL 占位 / 布尔映射 / 按族对齐与前景色）。
     /// host 构造时同步（settings.result_panel.type_style()），设置页变更由 workbench
     /// 钩子推 `set_type_style` 即时生效；只影响渲染显示。

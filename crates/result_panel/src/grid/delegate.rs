@@ -212,6 +212,16 @@ pub struct ResultGridDelegate {
     /// 【布局段】呈现方式镜像（面板态；右键菜单给「网格 / 文本」标勾选态用）。
     /// 与 `selection_stat_prefs` 同口径：视图偏好，不随 `set_data` 清。
     pub(crate) presentation_view: Presentation,
+    /// 【视觉自研】斑马线是否被**关闭**（面板态镜像；渲染处读）。
+    ///
+    /// 存反向布尔的理由与 [`Self::filter_panel_hidden`] 相同：本结构体 `derive(Default)`，
+    /// 出厂语义是「开」，而 `bool` 的 `Default` 只能给 `false`；存「关闭」正好让默认落在正确一侧。
+    pub(crate) grid_zebra_hidden: bool,
+    /// 【视觉自研】竖线是否被**关闭**（同上：`derive(Default)` 下反向存才能让出厂落「开」）。
+    pub(crate) grid_rules_hidden: bool,
+    /// 【视觉自研】密度档（决定表体行高 18 / 20 / 24）。
+    /// 与斑马同口径：视图偏好，渲染处读，不随 `set_data` 清；默认 `Normal` = 引入前的 20px。
+    pub(crate) grid_density: workbench_shell::result_style::GridDensity,
     /// 【布局段】筛选条是否被**隐藏**（面板态镜像；右键菜单的「✓ 显示过滤器面板」读它）。
     ///
     /// 存反向布尔是因为本结构体 `derive(Default)`：出厂语义是「显示」
@@ -964,6 +974,38 @@ impl ResultGridDelegate {
     /// 与 [`Self::set_column_header_extra`] 同口径：面板视图偏好，不随 `set_data` 清掉。
     pub fn set_selection_stat_prefs(&mut self, prefs: crate::grid::SelectionStatPrefs) {
         self.selection_stat_prefs = prefs;
+    }
+
+    /// 【视觉自研】同步网格外观两项（斑马 / 密度）：面板视图偏好，不随 `set_data` 清掉。
+    ///
+    /// 渲染处在每次组装 `DataTable` 时读（`grid/status.rs::render_grid`）：
+    /// 组件的 `DataTable` 每帧把自己的 options 灌进 `TableState`
+    /// （`vendor/gpui-component/src/table/data_table.rs:224`），所以**无需重建表格状态**
+    /// （选中 / 滚动位置 / 列宽都不丢），改完通知重绘即生效。
+    pub fn set_grid_appearance(
+        &mut self,
+        zebra: bool,
+        rules: bool,
+        density: workbench_shell::result_style::GridDensity,
+    ) {
+        self.grid_zebra_hidden = !zebra;
+        self.grid_rules_hidden = !rules;
+        self.grid_density = density;
+    }
+
+    /// 斑马线是否要开（渲染处读；出厂 `true`）。
+    pub fn grid_zebra(&self) -> bool {
+        !self.grid_zebra_hidden
+    }
+
+    /// 竖线是否要画（`render_td` / `render_th` 的左缘判定；出厂 `true`）。
+    pub fn grid_rules(&self) -> bool {
+        !self.grid_rules_hidden
+    }
+
+    /// 密度档（渲染处读；出厂 `GridDensity::Normal` = 20px）。
+    pub fn grid_density(&self) -> workbench_shell::result_style::GridDensity {
+        self.grid_density
     }
 
     /// 【布局段】面板同步呈现方式镜像（右键菜单给「网格 / 文本」标勾选态）。
