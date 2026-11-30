@@ -98,6 +98,23 @@ use gpui_kit::prelude::FluentBuilder as _;
 > 已知反例（技术债，不要照抄）：`panels/` 的 `tool_btn` / 树展开字符 / 文本按钮。反向结论（“库没有 Tabs/Switch/List”）已作废——`connection_dialog` 已在 2026-09-20 完成 TabBar / Switch / **List** 迁移（侧栏两处列表 = `list::{List, ListItem}` + 委托，行尾与添加动作 = `Button::ghost()`）。
 >
 > **已迁批次（2026-12-01，`connection_dialog`）**：侧栏两块头（暂存列表 / 数据源类型）的「折叠按钮 + 动作按钮行」= `toolbar::Toolbar`（`with_size(Size::XSmall)` + `.child(折叠按钮)` + `.content(div().flex_1())` 弹簧 + `.content(动作按钮行)`，块头底色/内距仍由外层 `div` 画）；`Managers` 列表空态 = `empty::Empty::new().header(EmptyHeader::new().title(…).description(…))`。换上去后 `connection_render_matrix` 14 条几何断言与 113 条单测全绿，块头高度未变。
+
+### 容器层迁移台账（2026-12-01 建，改任何「手搓容器」前先查这里）
+
+口径同 §5.9 台账：每项落一档；**R3 必须写理由**，未登记的"手搓"视为违规。
+
+| 位置 | 需求 | 档 | 结论 |
+| --- | --- | --- | --- |
+| `connection_dialog/side_panel.rs` 两块头 | 面板头命令按钮行 | ✅ 已迁 | `toolbar::Toolbar`（`51445438`） |
+| `connection_dialog/managers.rs` 列表空态 | 空态 | ✅ 已迁 | `empty::Empty`（`51445438`） |
+| `connection_dialog/draft_list.rs` `render_empty` | 列表内空行 | R3 | `ListDelegate` 的空行是「行」不是页面级空态；`Empty` 的居中大留白与 `flex_1` 会撑坏列表高度 |
+| `connection_dialog/managers.rs:1026`「该环境暂无策略」 | 行内提示 | R3 | 单句提示，走 `text_xs + muted_foreground`（见 rds-theme「内联提示条口径」） |
+| `connection_dialog/header.rs` 类型徽标 | 徽标 | R3 | 定宽槽（`BADGE_W`/`BADGE_H`）保证类型名长短不推移后续元素，组件 `Badge` 无定宽语义 |
+| `connection_dialog/draft_list.rs` 类型图标块 / 状态点 | 徽标 / 状态点 | R3 | `Badge` 是角标覆盖层（见容器层表），不能当独立行内徽章 |
+| `connection_dialog/{network_tab,result_row}.rs` 断链卡 / 结果行 | 语义告警块 | R3 | `alert::Alert` 无子槽、强制 `w_full()` 与整块语义色文字（`core-packages-2026-12-01-upgrade-assessment.md` §5.9 已登记） |
+| `database/src/nav_view/chrome.rs` | 面板头命令按钮行 | 待做（M1） | 计划迁 `Toolbar`，属 nav_view 批次，非本模块 |
+| `database/src/nav_view` 空态 | 空态 | 待做（M2） | `render_nav_empty_state` → `Empty` |
+| `database/src/nav_view` 徽标 | 徽标 | 待做（M3） | 连接状态点 / 待删除计数 → `Badge`（首次引入，注意角标语义） |
 >
 > **容器层反例（2026-10-28 审计登记）**：`crates/database/src/nav_view/chrome.rs` 面板头手篦 `div().h_flex().gap_1().child(Button)`（应迁 `toolbar::Toolbar`）；`render_nav_empty_state` 手篦居中图标块（应迁 `empty::Empty`）；连接状态点 / 待删除计数 / 预热计数手篦 div 徽标（应迁 `badge::Badge`，全仓首次引入）。迁移批次 M1（Toolbar+Separator）/ M2（Empty）/ M3（Badge）。
 >
