@@ -515,12 +515,15 @@ pub fn new_table_state(
             // 就是行把手，两条并列各能点一半是纯粹的干扰。关掉后仍能选整行——
             // **再点一下已选中的格子**升级为整行（组件自己的口径，`row_selectable` 已开）
             .row_header(false)
-            // 【DBeaver 对齐】释放 gpui-kit table 组件全部能力：
+            // 【交互对齐 DBeaver】释放 gpui-kit table 组件的交互能力（视觉形态另按
+            // `docs/architecture/editor/result-panel-visual-spec.md` 自研，不照皮）：
             .col_movable(true) // 列序拖拽（拖拽列头改变列顺序）
             .sortable(true) // 列头排序（点击列头排序）
             .col_selectable(true) // 选中整列
             .loop_selection(true) // 键盘导航循环选择
             .select_on_modifier_click(true) // Ctrl+点击多选
+            // 注：`stripe`（斑马线，默认 false，消费点 `table/state.rs:2585`）尚未接——
+            // 去竖线的视觉方案里它是配套项，待视觉稿拍板后再开
     })
 }
 
