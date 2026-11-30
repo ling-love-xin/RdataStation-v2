@@ -243,7 +243,7 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | B2 | `Database::execute_paged` 默认实现（一次取完、恰好推一页） | `execute_paged_default_tests` 4 |
 | B4（6 刀） | 原语保真：SQLite 形状判类型、时间/BLOB 口径归一、`i128` 统计、DuckDB 两遍转换、MySQL DECIMAL/UBIGINT/BINARY、PG `timetz`/`money`/`bit` | `sqlite_mixed_column_fidelity` 4 / `value_fidelity` 8 / `type_fidelity_matrix` 5 / `type_fidelity_remote` 8 |
 | B5（4 刀） | 真 push：PG `bind`+`query_portal`（`ServerSide`）、SQLite/MySQL/DuckDB 读到 n+1 即停（`ClientSideStop`） | `pg_paged_fetch` 7 / `sqlite_paged_fetch` 5 / `mysql_paged_fetch` 6 / `duckdb_paged_fetch` 6 |
-| B3（3 刀，第六轮） | 取数通道接线：`aef42472` `Page.columns`（表头随页，空页也有列名）→ `7f4845c4` `engine/services/fetch_exec.rs` 逐页消费（首屏 500 / 页 1000 / 到 cap 停、**单页额度按剩余量收窄**）+ `SqlExecuteResult.applied` → `15fd61a8` `fetch` 键 `Ready` + 四驱声明 + 与能力表双向互锁 | `fetch_exec` 4 / `select_goes_through_paged_channel` 1 / `rds-driver --lib` 134 / `acceptance_evidence_is_real` 2；反向三处（列名置空、绕过 paged、摘 SQLite 声明）均真红 |
+| B3（4 刀，第六轮） | 取数通道接线：`aef42472` `Page.columns`（表头随页，空页也有列名）→ `7f4845c4` `engine/services/fetch_exec.rs` 逐页消费（**单页额度按剩余量收窄**）+ `SqlExecuteResult.applied` → `15fd61a8` `fetch` 键 `Ready` + 四驱声明 + 与能力表双向互锁 → `0267cf8a` **档位 500 / 500 + `fetch_all`(cap=None) + 缓存旁路**（2026-12-01 拍板） | `fetch_exec` 5 / `select_goes_through_paged_channel` / `fetch_all_takes_whole_result` / `rds-driver --lib` 134 / `rds-engine --lib` 407 / `rds-settings` 56 / `rds-result-panel` 539；反向四处（列名置空、绕过 paged、摘 SQLite 声明、默认档位改回 1 万）均真红 |
 | C1 | `verify_server_cert` 成为唯一真源：勾了校验无 CA 也派 `VerifyCa`（用系统信任库）；反方向给 CA 不勾校验只 `warn` | `rds-connection --lib` 104 / `rds-connection-dialog --lib` 88 |
 | C2a | `host.secret.resolve` 宿主侧接线：`SecretStore` trait + `AuthConfigSecretStore`（读全局库 `auth_configs`，ref 词汇 `kss://auth/<id>/<field>`）+ `PluginRuntimeLoop::with_secret_store` + 生产装配 + `plugin_secret` 审计（只记 ref/字节数）；未注入后端仍 `Unsupported` | `rds-plugin --lib` 259（含 3 条新增）/ `--tests` 25 靶全绿 |
 | C3a | 插件 TLS 通道显式化：`sidecar/tls_intent.rs`（`params.tls = {mode, verify_chain, verify_hostname, require_encryption, ca, cert, key}`，词汇同 `SslMode::as_str()`）+ `factory::session_params` 唯一注入点 + `driver.describe` 后按 `structured_tls` 核对（要求校验而驱动没声明 → 关会话并 `ConnectionError::Tls` 拒绝） | `rds-plugin --lib` 268（含 9 条新增）/ `--tests` 25 靶全绿 |
@@ -603,17 +603,19 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 | `aef42472` | `fetch::Page` 增 `columns: Vec<String>`：此前只有 `rows`，0 行页 / 写回退页 / offset 耗尽空页推 `Values(空)` 时**表头无处可取**（界面会变成无列名的空网格）。9 处构造全改，PG 的列名定义前移到 `bind` 之后（空页也要表头）。顺带纠正模块头那句已过期的"trait 上没有 `execute_paged`" | `sqlite_paged_fetch` 5 / `duckdb_paged_fetch` 6；反向（sqlite 列名置空 → `列名要随页给出（表头唯一来源）` 真红） |
 | `7f4845c4` | `engine/services/fetch_exec.rs`：按 `FetchLimits` 逐页 `First` → `Next{offset}`，`tokio::select!` 与取消令牌竞速；`PageBuffer` 实现 `PageSink`。**`limits_for` 把单页额度按剩余量收窄**——否则 cap 只剩 20 行时驱动仍取 1000 行、上层再截，行数对但 `Applied.truncated` 会撒谎。`SqlService::execute` 把只读非事务语句改走 `run_plain_paged`（事务内 / 写语句 / 缓存命中不变），`SqlExecuteResult` 增 `applied: Option<Applied>`，`truncated` 统一为"还有更多没取" | `fetch_exec` 4（跨页 520 行且报还有更多 / 自然到底 / cap 0 / 开始前取消）/ `select_goes_through_paged_channel` 1（SQLite 600 行端到端）；反向（绕过 paged → 断言真红） |
 | `15fd61a8` | `fetch` 键 `Stage::Ready` + `verified("select_goes_through_paged_channel + sqlite_paged_fetch + pg_paged_fetch")`；四个内核驱动声明 `fetch`；守护测试反转为双向互锁（键必须 Ready 且已验收、每个 Native descriptor 必须同时有表条目与声明） | `rds-driver --lib` 134 / `acceptance_evidence_is_real` 2；反向（摘 SQLite 声明 → `sqlite 有分页通道，必须声明 fetch` 真红） |
+| `0267cf8a` | **档位口径（2026-12-01 拍板）**：默认取值 500、滚动每次 500；`fetch_all` 走 `cap = None`（不设上限，不是把上限调大）。driver `FetchLimits::DEFAULT` 500/500、engine `DEFAULT_FETCH_ROWS=500`（原 `MAX_QUERY_ROWS=10_000` 删除）、`SqlExecuteOptions::fetch_all`、环境策略只经 `PolicyGuard::env_row_limit`；**`fetch_all` 不进也不读查询缓存**（缓存存的是某一档行数，冒充"全部"就是失真）；UI 段默认 `RESULT_SEGMENT_ROWS_DEFAULT` 1000 → 500 | `fetch_exec` 5（含新增取全部）/ `select_goes_through_paged_channel`（默认 500、`ClientSideStop`、报还有更多）/ `fetch_all_takes_whole_result` / `rds-engine --lib` 407 / `rds-settings` 56 / `rds-result-panel` 539；反向（`DEFAULT_FETCH_ROWS` 改回 10_000 → `默认首屏 500 行` 真红，left 600 / right 500） |
 
 **这一刀没有改变的东西（如实记）**
 
 - 取消粒度仍是**一页之内不可中断**（四个客户端库都没有中途取消口），只有页间可取消——注释已写进 `fetch_exec`。
 - 服务端游标仍未做（四库 `server_cursor=false`，`Next{offset}` 是跳行读取）。这是 `fetch::Control` 的独立能力位，不是 `fetch` 键的事。
-- 三档上限：driver 层常量是 500 / 1000 / 1e6，但 engine 传入的 cap 仍是 `policies.row_cap(MAX_QUERY_ROWS)=10_000`。**产品默认取哪个数仍需拍板**（现行为：首屏 500、每次翻 1000、到 1 万停）。
+- `fetch_all` **没有内存上界**：它省的是「先取 500 就能看」，不是「全部也更省内存」。每页之间可取消，页内不可。
+- `fetch_all` 的**设置项 UI 与宿主网关接线未做**（要碰 `app/editor_result*.rs` / `result_panel/*`，那里正被另一条线占用）；能力已就位，任何调用方传 `SqlExecuteOptions::fetch_all = true` 即生效。
 - `window_sql` / `execute_segment` / `SEGMENT_ROWS` 仍在（B8 未做），自产路径不会再产生 `Applied{limit: SqlRewrite}`，但退役要等 B8。
-- UI 侧按 `Applied` 出文案（状态栏 / 结果面板）未做，`has_more` 走的是既有 `truncated → TableData::truncated → has_more` 链，语义已正确、文案未细化。
+- UI 侧按 `Applied` 出文案（状态栏 / 结果面板）未做，`has_more` 走的是既有 `truncated → TableData::truncated → has_more` 链，语义已正确、文案未细化（`result_panel/grid/status.rs` 里"对齐 `MAX_QUERY_ROWS = 10_000`"的注释已随口径过时，等 B6 一并改）。
 
-**测试快照（第六轮合并后）**：`rds-driver` **134** / `rds-engine --lib` **405 passed / 1 failed**
+**测试快照（第六轮合并后）**：`rds-driver` **134** / `rds-engine --lib` **407 passed / 1 failed**
 （唯一失败 `duckdb::health::tests::snapshot_reads_the_engine_structure_and_sessions`，
-`current_setting('threads')` 返回 BigInt 而代码按 i64 读——**既有问题**，本分支三刀均未触及
+`current_setting('threads')` 返回 BigInt 而代码按 i64 读——**既有问题**，本分支五刀均未触及
 `duckdb/health.rs`，刀 B 之前的基线同样是这一条红）/ `acceptance_evidence_is_real` 2 /
-`rds-app --tests` 编译通过。
+`rds-settings` **56** / `rds-result-panel` **539** / `rds-app --tests` 编译通过。
