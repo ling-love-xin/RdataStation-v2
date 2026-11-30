@@ -386,6 +386,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 > **决策变更（2026-12-01，用户明确）**：**不再以 DBeaver 像素级视觉为基准**。
 > §5.8 B 类里"真值 16px 单支带杆箭头"这条理由随之失效——表格排序图标从"不该换"翻转为"可直接释放"
 > （组件 0.10 本来就提供**可点击的三态排序**，见下）。
+> **同日补充（视觉复核）**：翻转的是"理由"，不等于"等值替换"——组件 `render_sort_icon`（`table/state.rs:2087`）
+> 给的是 12px 双 chevron 且无 `TableDelegate` 覆盖钩子，自绘是 16px 三态单支带杆（`grid/sort_icon.rs`）。
+> 换 = 排序图标**形态变更**（16px 三态单支带杆 → 12px 双 chevron，尺寸与笔画都变），因此该项标注**待拍板**，不是无条件 R1。
 
 四档判据，每项能力必须落进一档，档位本身就是"已处理"的证明：
 
@@ -418,10 +421,10 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 能力 | 档 | 做法 |
 |---|---|---|
 | 六个弹层：`panel/dialog.rs` 的 SQL 预览(:25) / 跳转到列(:152) / 取全部确认(:286) / 自动刷新配置(:435) / 复制列名选项(:665) / 筛选设置(:877) | **R2** | 现状是自绘浮层（六处同款 `.absolute().inset_0()` 遮罩 + 手写卡片，`.absolute()` 在 :29/:159/:293/:444/:687/:889）。容器语义（模态层级 / 焦点陷阱 / ESC / 背板关闭）应由 `WindowExt::open_dialog`（`window_ext.rs:75`，`impl WindowExt for Window :176`）与 `Dialog`（`dialog/dialog.rs:314`）管，视觉仍自研。工作量集中在焦点链与逐层退出顺序，需独立任务书；迁移时删掉 `dialog.rs:38` 已过期的「kit Div 无 on_click」注释 |
-| 筛选历史浮层（`panel/render.rs:1837` `render_filter_history_table`） | **R1** | 自绘 `div` 列表 + 手写行 hover/选中 → `PopupMenu`（本仓 12 个文件已用）。开合态 `filter_history_popup_open` 自管，迁 `popover` 受控开合归 §5.9 `popover` 段（R2），两步分开做 |
-| 右栏键值行 `kv_row`（`panel/tabs.rs:1886`） | **R1** | 手写 label 定宽列 + 值截断 → `DescriptionList`（`description_list.rs:11`，有 `label_width` / `layout` / `columns`）。调用点在统计页与列浏览器明细 |
-| 空态三处：`render_empty`（`grid/table_impl.rs:373-387`）、`sidebar_empty` / `sidebar_empty_lines`（`panel/tabs.rs:1762/1769`） | **R1** | 居中灰字 → `Empty`（`empty.rs:14`，Header/Media/Title/Description/Content 五槽）。文案与居中语义保留，只换骨架 |
-| 状态行分隔线（`grid/status.rs:715`） | **R1** | `div().w_px().h_3().bg(border)` 自画 1px → `Separator`（本仓 `panel/dialog.rs:12` 已在别处 import） |
+| 筛选历史浮层（`panel/render.rs:1837` `render_filter_history_table`） | **R1（待拍板）** | 自绘 `div` 列表 + 手写行 hover/选中 → `PopupMenu`（本仓 12 个文件已用）。开合态 `filter_history_popup_open` 自管，迁 `popover` 受控开合归 §5.9 `popover` 段（R2），两步分开做。**2026-12-01 源码复核**：`PopupMenu::new` 是 `pub(crate)`（`menu/popup_menu.rs:346`），外部只能 `PopupMenu::build(..)` 拿 `Entity`（`:372`）后自渲染；现状宿主是 `Popover::new(..)`（`render.rs:542-559`，锚 `TopLeft` + `offset 2px` + `on_open_change`），把菜单塞进 popover 会出现「菜单壳（自带 bg/border/阴影/内距）+ popover 壳」双层，且菜单行高 ≈28px vs 现 20px ⇒ 直接换不是等值替换，取「菜单壳替 popover 壳」或「popover 内改 `list::List`」需产品口径拍板 | 
+| 右栏键值行 `kv_row`（`panel/tabs.rs:1886`） | **R1（待拍板）** | 手写 label 定宽列 + 值截断 → `DescriptionList`（`description_list.rs:11`，有 `label_width` / `layout` / `columns`）。调用点在统计页与列浏览器明细。**2026-12-01 源码复核**：组件默认 `bordered=true`（label 列 `border_e` + `bg(description_list_label)`、行间 `border_b_1`）、`label_width=120px`、label **硬编码 `text_sm`（14px）**、值 `flex_1 + overflow_hidden` 且 **无 `text_ellipsis`**、`bordered(false)` 时 `padding=0` 且行距 = `base_gap`（Small/XSmall **2px**）；现 `kv_row` 是 `h_flex` + `px_2` + `h_5(20px)` + `text_xs(12px)` + 值 `text_ellipsis` ⇒ 换组件会改字号/定行高/行距/内距/label 取色/值省略号六项 | 
+| 空态三处：`render_empty`（`grid/table_impl.rs:373-387`）、`sidebar_empty` / `sidebar_empty_lines`（`panel/tabs.rs:1762/1769`） | **R1 ✅ 已落地 `db285062`** | 居中灰字 → `Empty`（`empty.rs:14`，Header/Media/Title/Description/Content 五槽）。文案与居中语义保留，只换骨架。做法：`Empty::new().p_0().border_0().text_xs().text_color(muted)`（表格空表）、`.min_h_0().p_0().px_2().gap_1()`（右栏页内）——组件默认是「虚线框 + `p_6` + `gap_4` + foreground」的页面级空态，逐项归零回原像素；右栏补 `min_h_0`（组件根只有 `min_w_0`）。圆角保持默认：无边框无底色时不上色 |
+| 状态行分隔线（`grid/status.rs:715`） | **R1 ✅ 已落地 `e16fcfb3`** | `div().w_px().h_3().bg(border)` 自画 1px → `Separator`（本仓 `panel/dialog.rs:12` 已在别处 import）。做法：`div().h_3().flex_none().child(Separator::vertical().w(HAIRLINE).h_full())`——`Separator` 内部线是 `.absolute()`，必须由外层壳给尺寸，写法对齐 `panel/render.rs:792` 既有先例 |
 | 行号槽（`grid/cell.rs:291-412`） | **R3** | 自绘整块（底色 / 加粗 / 三角 / 缩进 / 右键记录 / 调试选择器）；组件的 `row_header(true)`（`state.rs:483`）给不了选中染色与展开三角，自研视觉下继续自绘 |
 | 状态行外壳（`grid/status.rs:643-917`） | **R3** | 组件 `StatusBar`（`status_bar.rs:33`）只是三段文本容器，换等于重写布局；段内控件（`Button` / `Input` / 选中统计）本仓已用成品 |
 | 翻页四钮 + 段大小框（`grid/status.rs:775-891`） | **R3** | 组件 `Pagination`（`pagination.rs:42`）是页码 + 每页条数形态，与「首页/上页/下页/末页 + 段大小」不同构 |
@@ -480,7 +483,8 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 已完成 3 项：`cell_label`/`row_label`、`Column::max_width`；核销转 R3 2 项：`visible_columns_changed`、`loading`/`render_loading`），
 全部是调用点级改动，无结构性风险；R2 四项（list 迁移 / popover 受控 / dock 快照 / **结果集六个弹层迁 `open_dialog`**）需要独立任务书；R3 已写明理由，不再讨论。
 
-**2026-12-01 盘点新增**（§5.10，结果集模块）：R1 五项（排序图标 / 筛选历史浮层 / `kv_row` / 三处空态 / 状态行分隔线，均未落地）、
+**2026-12-01 盘点新增**（§5.10，结果集模块）：R1 五项里**已落地 2 项**——三处空态（`db285062`，`Empty`）、状态行分隔线（`e16fcfb3`，`Separator`）；
+另 3 项（排序图标 / 筛选历史浮层 / `kv_row`）经组件默认视觉复核后标注**待拍板**（组件形态与自研视觉不等值，见各行证据），拍板前不动代码。
 R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`）、R3 六项（行号槽 / 状态行外壳 / 翻页 / 表头徽标 / 统计与分组结果表 / 执行中进度）。
 
 **"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
@@ -502,22 +506,26 @@ R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`�
 | 位置 | 现状 | `div()` 计数 | 档 |
 |---|---|---|---|
 | `panel/dialog.rs` 六个弹层 | 自绘遮罩 + 手写卡片（`.absolute()` 六处） | 85 | R2 |
-| `panel/render.rs:1837` 筛选历史浮层 | 自绘列表 + 手写行 hover/选中 | 36（整文件） | R1 |
-| `panel/tabs.rs:1886` `kv_row` | 手写两列键值行 | 50（整文件，含右栏各页） | R1 |
-| `grid/table_impl.rs:373-387` `render_empty` + `panel/tabs.rs:1762/1769` 两处空态 | 居中灰字 | 3 / 50 | R1 |
-| `grid/status.rs:715` 状态行分隔线 | `div().w_px().h_3()` 自画 1px | 17（整文件） | R1 |
+| `panel/render.rs:1837` 筛选历史浮层 | 自绘列表 + 手写行 hover/选中 | 36（整文件） | R1（待拍板） |
+| `panel/tabs.rs:1886` `kv_row` | 手写两列键值行 | 50（整文件，含右栏各页） | R1（待拍板） |
+| `grid/table_impl.rs:373-387` `render_empty` + `panel/tabs.rs:1762/1769` 两处空态 | 居中灰字 | 3 / 50 | R1 ✅ `db285062` |
+| `grid/status.rs:715` 状态行分隔线 | `div().w_px().h_3()` 自画 1px | 17（整文件） | R1 ✅ `e16fcfb3` |
 | `grid/header.rs:217-248` 排序图标 | 自绘三态 16px SVG（`grid/sort_icon.rs`），`Column::sort` 传 `None` 关组件槽（`table_impl.rs:362-367`） | 14（整文件） | R1（`table` 表首行） |
 | `grid/status.rs:643-917` 状态行外壳 / `:775-891` 翻页 / 表头徽标 / `panel/tabs.rs:785/1276` 统计与分组结果表 | 自绘布局与四钮翻页 | — | R3（理由见 §5.9） |
+
+> **落地节奏（2026-12-01）**：表一里两行已落地——状态行分隔线（`e16fcfb3`）、三处空态（`db285062`，用 `Empty` 后归零虚线框/内距，保留原字号与灰字）。剩下两行（筛选历史浮层、`kv_row`）在动手前做了组件默认视觉复核，结论是**与自研视觉不等值**（证据见 §5.9 对应两行），因此档位保留 R1 但标注「待拍板」：接受组件默认形态就换，不接受就判 R3 并在台账写明理由，不做「换了再说」的折中。排序图标同属这一类（组件 `render_sort_icon` 是 12px 双 chevron，自绘是三态 16px 单支），见 `table` 段首行。
+
+**表二：组件有、模块内没接（反查）**
 
 **表二：组件有、模块内没接（反查）**
 
 | 组件 / 能力 | 公开面锚点 | 模块内引用 | 对应自建物或现状 | 档 |
 |---|---|---|---|---|
 | `Dialog` / `WindowExt::open_dialog` / `Root::open_sheet_at` | `dialog/dialog.rs:314`、`window_ext.rs:75`+`:176`、`root.rs:525` | 0 | 六个自绘弹层 | R2 |
-| `PopupMenu`（列表型菜单） | `menu/` | 已用（12 个文件） | 仅筛选历史浮层例外 | R1 |
-| `DescriptionList` | `description_list.rs:11` | 0 | `kv_row` | R1 |
-| `Empty` | `empty.rs:14` | 0 | 三处空态 | R1 |
-| `Separator` | `separator.rs` | 3 个文件（状态行不在其中） | 状态行分隔线 | R1 |
+| `PopupMenu`（列表型菜单） | `menu/` | 已用（12 个文件） | 仅筛选历史浮层例外（`new` 为 `pub(crate)`，只能 `build` 出 `Entity`；菜单壳与 popover 壳叠加） | R1（待拍板） |
+| `DescriptionList` | `description_list.rs:11` | 0 | `kv_row`（组件默认 14px label / 2px 行距 / 无 ellipsis，与现 12px 定行高不等值） | R1（待拍板） |
+| `Empty` | `empty.rs:14` | 2 个调用点（`table_impl.rs` 空表 + `tabs.rs::sidebar_empty_lines`；`sidebar_empty` 单行版委托它） | 三处空态 | R1 ✅ `db285062` |
+| `Separator` | `separator.rs` | 4 个文件（含状态行） | 状态行分隔线 | R1 ✅ `e16fcfb3` |
 | `StatusBar` / `Pagination` / `Badge` / `Tag` | `status_bar.rs:33` / `pagination.rs:42` / `badge.rs:32` / `tag.rs:124` | 0 | 状态行外壳 / 翻页 / 表头徽标 | R3 |
 | `Spinner` / `Skeleton` / `Shimmer` / `Progress` | `spinner.rs` / `skeleton.rs` / `shimmer.rs` / `progress.rs` | 0 | 只有状态行文字 + `loading_more` / `committing` 字段 | R3 |
 | `Notification`（`push_notification`） | `window_ext.rs:118`+`:218` | 0 | 导出完成 / 复制成功只改状态行文字 | R2 |
@@ -538,7 +546,7 @@ R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`�
 | 按钮 / 输入 / 多行文本 / 勾选 / 日期 / 提示卡 | `Button` / `Input` / `Textarea` / `Checkbox` / `DatePicker` / `Alert` |
 | `render_th` / `render_td` / `render_tr` / `render_header` / `render_empty` | 组件的 delegate 扩展点 —— 在这里自绘是**正常用法**，不是绕开 |
 
-一句话：模块内真正的「绕开」只有 6 项（六个弹层、筛选历史浮层、`kv_row`、三处空态、状态行分隔线、排序图标），其余自绘都发生在组件给的 hook 里。
+一句话：模块内真正的「绕开」只有 6 项（六个弹层、筛选历史浮层、`kv_row`、三处空态、状态行分隔线、排序图标），其余自绘都发生在组件给的 hook 里。这 6 项里**三处空态与状态行分隔线已于 2026-12-01 收口**（`db285062` / `e16fcfb3`），余下 4 项见 §5.9 各自档位。
 
 ## 6. 我们实际建在哪一层（证据）
 
