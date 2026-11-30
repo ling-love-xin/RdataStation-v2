@@ -25,8 +25,8 @@ use std::rc::Rc;
 use gpui_kit::base::Root;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
-use rds_settings::settings_page::{SettingsHost, SettingsPage};
 use rds_settings::SettingsService;
+use rds_settings::settings_page::{SettingsHost, SettingsPage};
 
 fn main() {
     // 与 app 同因：debug 构建下这条渲染链递归较深，Windows 主线程 1 MiB 栈会溢出。
