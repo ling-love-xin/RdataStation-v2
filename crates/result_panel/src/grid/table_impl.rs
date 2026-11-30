@@ -311,11 +311,13 @@ impl TableDelegate for ResultGridDelegate {
                 1 => Column::new("transpose-field", "字段")
                     .width(ui::RESULT_COLUMN_WIDTH)
                     .min_width(ui::RESULT_COLUMN_MIN_WIDTH)
+                    .max_width(ui::RESULT_COLUMN_MAX_WIDTH)
                     .paddings(cell_paddings())
                     .resizable(true),
                 _ => Column::new("transpose-value", "值")
                     .width(ui::RESULT_COLUMN_WIDTH)
                     .min_width(ui::RESULT_COLUMN_MIN_WIDTH)
+                    .max_width(ui::RESULT_COLUMN_MAX_WIDTH)
                     .paddings(cell_paddings())
                     .resizable(true),
             };
@@ -352,6 +354,10 @@ impl TableDelegate for ResultGridDelegate {
         Column::new(format!("col-{index}"), name)
             .width(width)
             .min_width(ui::RESULT_COLUMN_MIN_WIDTH)
+            // 【能力台账 R】列宽上限：拖拽与双击自适应在组件内都过 `resize_cols` 的
+            // `.min(max_width)`（vendor `state.rs:1578`），不设就吃默认 1200——超长文本列
+            // 一次自适应就能吃掉半屏。上限档位与算术见 `ui::RESULT_COLUMN_MAX_WIDTH`。
+            .max_width(ui::RESULT_COLUMN_MAX_WIDTH)
             .paddings(cell_paddings())
             // 【排序图标 2026-11-27】**故意不设 `sort`**：组件 `render_sort_icon`
             // （`vendor/gpui-component/src/table/state.rs:2087-2131`）画的是 12px 的 Lucide
