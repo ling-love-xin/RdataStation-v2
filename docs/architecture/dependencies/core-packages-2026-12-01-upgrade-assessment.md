@@ -243,6 +243,51 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 收益只有「退役 1 个补丁 + 一处 hover 修复 + 内部列虚拟化」。所以它不是升级的理由，而是升级时必须
 专门过一遍的回归面。
 
+### 5.6 表格组件能力覆盖度：没有完全释放（钩子缺 6 个、配置缺 5 个）
+
+口径：`vendor/gpui-component/src/table` 公开面 90 个符号 + `TableDelegate` 26 个方法，对照 `crates/` 实际调用点
+（`.rds/tmp/table_coverage.py` / `.rds/tmp/gap_check.py`）。注意 `new`/`child`/`id` 这类泛名统计会严重污染，
+下表只列语义唯一、可核实的项。
+
+**已接通（组件内部路径或我们主动驱动）**
+
+| 能力 | 走哪条路 |
+|---|---|
+| 单元格 / 行 / 列三种选择、`set_selection` | `set_selected_cell` 23 处、`set_selected_row` 15 处、`set_selected_col` 3 处、`set_selection` 5 处 |
+| 拖拽框选 | 我们的补丁 `SelectCellsDrag` / `begin_drag_at` / `drag_select_to` + `cell_at_point`（`grid/selection.rs`） |
+| 列宽拖拽 | 组件 resize handle 内部（`state.rs:1949` `resize_handle_band`） |
+| 双击列头自适应 | 组件内部 `click_count == 2 → view.fit_col(...)`（`state.rs:2019`）+ 我们的 `fit_column`（`table_impl.rs:171`） |
+| 列排序 / 列移动 | `Column::sort` + delegate `perform_sort`；`col_movable` + `move_column` |
+| 列固定（仅左侧） | `Column::fixed_left` 3 处 |
+| 斑马纹 / 边框 / 表头行高 / 内边距 | `stripe` 6、`bordered` 12、`header_row_height` 10、`paddings` 4 |
+| 分页加载 | delegate `has_more` / `load_more` + `visible_rows_changed` |
+| 空态 / 表头渲染 / 右键菜单 | delegate `render_empty`、`render_header`、`render_th`、`context_menu` |
+
+**组件给了、我们没接（真实缺口）**
+
+| 钩子 / API | 不接的后果 | 优先级 |
+|---|---|---|
+| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 |
+| `visible_columns_changed` | 横向滚动/列数变化时无回调，宽表无法按可见列做按需准备（我们 54 处 `visible_rows` 只覆盖了行方向） | **P0（宽表）** |
+| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 |
+| `loading` / `render_loading` | 表内无加载行，分页取数只能靠状态栏提示 | P1 |
+| `Column::fixed_right` / `ColumnFixed::Right` | 只能左固定，不能右固定（DBeaver 场景弱需求） | P2 |
+| `scrollbar_mode` / `scrollbar_visible`（1 处）/ `scroll_bounce` / `fixed_cols_border` | 滚动条形态、回弹、固定列分隔线全部用默认，DBeaver 风格细常显滚动条无法对齐 | P2 |
+| `group_headers` / `render_group_th` | 无多级/分组表头（结果集无此场景，可明确划掉） | — |
+| `render_last_empty_col` / `clear_selection` / `refresh_header_layout` / `dump_range` / `headers` | 空白列填充、清空选择、表头布局显式刷新、区域导出都没走组件入口 | P3（见下） |
+
+**绕开组件自管（不是缺口，但有分叉风险）**
+
+| 项 | 现状 | 风险 |
+|---|---|---|
+| 右键定位 | 不读 `right_clicked_row` / `right_clicked_cell`，用 `cell_at_point` 自算（`grid/menu.rs` 59 处） | 右键格与组件内部选中态可能不同源 |
+| 选择模式 | 读 `selected_cell`(9) / `selected_row`(6) / `selected_col`(3)，但从不读 `selection()` | 拖拽/键盘由组件驱动时，我们的 `selection.rs` 可能与 `TableState` 分叉 |
+| 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径与组件 `dump` 可能不同（行号列、固定列顺序） |
+
+**结论**：能力释放度约是「行为主干全通、周边接口没接」。主干（选择/列宽/排序/固定/分页/空态/右键）都在用；
+真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `max_width`、`loading` 行、
+`cell_label`/`row_label` 读屏文本**——这四项都直接对应我们的既有痛点（宽表、10 亿级分页、a11y）。
+
 ## 6. 我们实际建在哪一层（证据）
 
 `crates/editor/ui` 的依赖语句（逐条取自源码）：
