@@ -725,3 +725,18 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 | `paged_fetch_asks_for_a_page_and_reports_has_more` | 对端报 `client_side_stop` / `scanned=3000` / `moving`，宿主三条断言逐一相等 |
 | 反向（强制忽略 `peer_claims.limit`） | **红**：`left: Unknown, right: ClientSideStop` |
 | `cargo test -p rds-plugin`（全包） | 296（lib）+ 各集成全绿 |
+
+**刀 K：`session_cursor` 前置探针（真机 PG 18.6 @ 192.168.3.138）**
+
+合并 B3 线（刀 A–J）进 main（`3f0df942`）后开的分支。这一刀不写实现，只把「PG 服务端
+游标到底能不能做」实测清楚，两个坑都踩了：
+
+| 坑 | 实测 |
+|---|---|
+| `WITH HOLD` 的前提是同一物理连接 | `DECLARE probe_hold_cur CURSOR WITH HOLD FOR SELECT …` **成功**；语法是 `DECLARE name CURSOR [WITH HOLD] FOR`（写成 `WITH HOLD CURSOR` 报 `syntax error at or near "WITH"`） |
+| `FETCH` 被当成写语句 | `Database::query("FETCH FORWARD 500 FROM c")` 返回 `total_rows = 0`——`is_read_only_sql` 不认 `FETCH`/`DECLARE`/`CLOSE`，走了 `execute_writing` |
+
+结论写进 `fetch-contract.md` §16：实现顺序必须是「钉连接 → 游标三命令走底层
+`client.query`（不复用通用只读口径）→ 能力键 `session_cursor = Ready` → `CLOSE` 兜底」。
+探针 `hold_cursor_survives_across_transactions` 标 `#[ignore]` 留档，不假装绿。
+真机跑 `pg_paged_fetch`：**7 passed / 1 ignored**。

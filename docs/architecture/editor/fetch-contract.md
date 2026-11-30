@@ -609,3 +609,36 @@ pub struct ConnectCaps {
 **没做的**：`query.close`（协议里仍没有）——`applied` 只解决「报事实」，不解决
 「对端游标何时释放」；`scanned` 只是对端自报，宿主无法交叉验证（诊断用，不进决策）。
 
+## 16. `session_cursor` 的前置条件（刀 K 探针，2026-12-01，真机 PG 18.6）
+
+给 PG 加「服务端游标」之前，先把两个坑实测出来：
+
+**坑 1：`WITH HOLD` 的前提是「同一条 PG 连接」**
+`query_portal` 需要持有 `Transaction`（`deadpool_postgres::Transaction<'a>` 借用连接
+guard，不能跨请求存活）。替代是 `DECLARE c CURSOR WITH HOLD FOR …`——它在**声明它的
+事务提交后仍然存在**，之后每次 `FETCH FORWARD n FROM c` 都是新事务。代价是必须钉住
+同一物理连接（池每次给不同连接 → `cursor "c" does not exist`）。
+
+> 真机实测（`hold_cursor_survives_across_transactions`）：`DECLARE probe_hold_cur CURSOR
+> WITH HOLD FOR SELECT …` 在 PG 18.6 上**成功**。
+> 语法注意：`DECLARE name CURSOR [WITH HOLD] FOR`；写成 `DECLARE name WITH HOLD CURSOR FOR`
+> 会报 `syntax error at or near "WITH"`（第一次就踩了这个）。
+
+**坑 2：`FETCH` 目前被当成写语句**
+`is_read_only_sql`（`crate::utils`，六驱动共用）不认 `FETCH` / `DECLARE` / `CLOSE`，所以
+`Database::query("FETCH FORWARD 500 FROM c")` 走 `execute_writing` → `total_rows = 0`。
+
+> 真机实测：`db.query("FETCH FORWARD 500 FROM probe_hold_cur")` 返回 `total_rows = 0`
+> （`assert_eq!(500)` 失败，`left: 0`）。
+
+**因此 `session_cursor` 的实现清单（顺序不能反）**：
+
+1. 驱动内钉一条物理连接（专门持有，不复用「每次 `lock()` 取池」的路径）；
+2. 游标三命令走**查询通道**——不依赖通用 `is_read_only_sql` 口径，在 `session_cursor`
+   契约里直接调底层 `client.query`（这些命令本来也不该出现在 SQL 编辑器里）；
+3. 能力键 `session_cursor = Ready` 之后，`Applied.consistency = Stable` 才有真实来源；
+4. 释放：`CLOSE` + 连接归还兜底（`WITH HOLD` 游标在会话结束时自动关闭）。
+
+现状：`#[ignore]` 的 `hold_cursor_survives_across_transactions`（`pg_paged_fetch.rs`）
+是这条路线的真机探针，前置未就绪前保持忽略，不假装绿。
+
