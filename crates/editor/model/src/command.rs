@@ -274,11 +274,14 @@ const RUN_SCRIPT: CommandSpec = CommandSpec {
 // 不会再把目录声明"默认隐藏"的两项（执行当前语句 / 执行选区）变成常驻按钮——默认布局里
 // 它们仍然是隐藏的，用户在自定义面板里打开才出现。
 //
-// 其余五项（`ExecBatch` / `Explain` / `Translate` / `Template` / `TxAutoCommit`）**没有补**，
-// 因为它们缺的是能力而不是命令表条目：批量执行缺"多条语句分开提交"的通道、执行计划缺
-// 方言前缀规则、方言转换缺 SQL 层转换函数、模板缺片段库、自动提交缺事务状态端口。
+// 其余四项（`ExecBatch` / `Translate` / `Template` / `TxAutoCommit`）**没有补**，
+// 因为它们缺的是能力而不是命令表条目：批量执行缺"多条语句分开提交"的通道、方言转换缺
+// SQL 层转换函数、模板缺片段库、自动提交缺事务状态端口。
 // 先声明命令再让人接不上，正是 `ui/commands.rs` 文件头禁止的空壳；工具栏那边
-// `chrome::toolbar::command_of` 对这五项返回 `None`，布局里的这几格暂时不渲染。
+// `chrome::toolbar::command_of` 对这四项返回 `None`，布局里的这几格暂时不渲染。
+//
+// `Explain` 已于 2026-12-01 补上（见下方 `EXPLAIN_PLAN`）：方言前缀规则落在
+// `crates/app/src/editor_run.rs::explain_prefix`，执行链在网关按绑定连接的方言拼前缀。
 
 const EXECUTE_CURRENT: CommandSpec = CommandSpec {
     id: CommandId::new("editor.execute-current"),
@@ -301,6 +304,20 @@ const EXECUTE_NEW_SET: CommandSpec = CommandSpec {
     title: "在新结果标签中执行",
     when: runnable,
     action: ActionRef::new("run.execute-new-set"),
+    places: TOOLBAR_AND_MENU,
+};
+
+/// 执行计划（`EXPLAIN`）：取段同主执行，由网关按绑定连接的方言加前缀
+///
+/// `when` 用 `runnable`（有执行器且可编辑）：没有执行器就没有方言，拼不出前缀；
+/// 前缀表见 `crates/app/src/editor_run.rs::explain_prefix`（本刀只覆盖四家：
+/// postgres / mysql / duckdb 用 `EXPLAIN `，sqlite 用 `EXPLAIN QUERY PLAN `；
+/// mssql / oracle 的双语句下发与专用计划面板不在本刀范围，网关会明确拒绝而不是硬拼）
+const EXPLAIN_PLAN: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.explain"),
+    title: "执行计划",
+    when: runnable,
+    action: ActionRef::new("run.explain"),
     places: TOOLBAR_AND_MENU,
 };
 
@@ -397,6 +414,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     EXECUTE_CURRENT,
     EXECUTE_SELECTION,
     EXECUTE_NEW_SET,
+    EXPLAIN_PLAN,
     SHOW_HISTORY,
     RUN_SCRIPT,
     COMPLETE,

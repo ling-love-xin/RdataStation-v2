@@ -3,7 +3,7 @@
 //
 // 边界：顺序、可见性、分组**全部来自 `model::toolbar::ToolbarLayout`**（用户在自定义面板里排过的
 // 那一份，M7-F-4 主体）；命令的文案 / 谓词 / 标签来自 `model::command::COMMANDS`，本层只做三件事——
-//   1. 把布局的 12 项目录映射成命令（目录里有、能力还没接的 5 项不摆，见 backlog §4 缺口表）；
+//   1. 把布局的 12 项目录映射成命令（目录里有、能力还没接的 4 项不摆，见 backlog §4 缺口表）；
 //   2. 布局之外还留在 `Place::Toolbar` 上的命令（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
 //      收进**固定段**排在其后——它们不在自定义范围，与旧库「固定区」同口径；
 //   3. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`。
@@ -160,7 +160,7 @@ pub fn build(
         let mut entries = Vec::new();
         for item in &visible {
             let Some(id) = command_of(*item) else {
-                // 目录里有这一项，但命令/能力还没接（ExecBatch/Explain/Translate/Template/TxAutoCommit）
+                // 目录里有这一项，但命令/能力还没接（ExecBatch/Translate/Template/TxAutoCommit）
                 continue;
             };
             entries.push(entry_of(id, spec, ui, bookmarked, lsp_on));
@@ -220,7 +220,7 @@ pub fn build(
     ToolbarModel { sections }
 }
 
-/// 目录项 → 命令（12 项里已有命令的 7 项；其余 5 项缺能力，见 backlog §4 缺口表）
+/// 目录项 → 命令（12 项里已有命令的 8 项；其余 4 项缺能力，见 backlog §4 缺口表）
 ///
 /// 改这里等于改「工具栏上这一格按下去发什么」：只在目录项真正有命令时才接，
 /// 宁可这一段少一格，也不摆一个点了没反应的按钮（`ui/commands.rs` 文件头禁止空壳）。
@@ -231,10 +231,10 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::ExecCurrent => CommandId::new("editor.execute-current"),
         ToolbarItemId::ExecSelection => CommandId::new("editor.execute-selection"),
         ToolbarItemId::ExecNewSet => CommandId::new("editor.execute-new-set"),
+        ToolbarItemId::Explain => CommandId::new("editor.explain"),
         ToolbarItemId::Format => CommandId::new("editor.format"),
         ToolbarItemId::History => CommandId::new("editor.history"),
         ToolbarItemId::ExecBatch
-        | ToolbarItemId::Explain
         | ToolbarItemId::Translate
         | ToolbarItemId::Template
         | ToolbarItemId::TxAutoCommit => return None,
@@ -295,8 +295,9 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.execute-current"
         | "editor.execute-selection"
         | "editor.execute-new-set"
-        | "editor.run-script"
-        | "editor.execute-all" => Group::Run,
+        | "editor.execute-all"
+        | "editor.explain"
+        | "editor.run-script" => Group::Run,
         "editor.toggle-bookmark"
         | "editor.next-bookmark"
         | "editor.prev-bookmark"

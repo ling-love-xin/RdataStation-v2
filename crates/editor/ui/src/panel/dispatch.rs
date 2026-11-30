@@ -65,6 +65,7 @@ pub const HANDLED: &[&str] = &[
     "run.execute-current",
     "run.execute-selection",
     "run.execute-new-set",
+    "run.explain",
     "run.execute-all",
     "run.script",
     "view.history",

@@ -1,5 +1,8 @@
 // 责任: chrome 三层的 L1 断言——工具栏分组与置灰、菜单节划分与覆盖、状态栏三段文案与色调。
-// 不含窗口：渲染归 M5（`Toolbar` / `PopupMenu` / `StatusBar` 组件拼装 + 点击回跳）。
+//       不含窗口：渲染归 M5（`Toolbar` / `PopupMenu` / `StatusBar` 组件拼装 + 点击回跳）。
+// 不拆理由: 三层断言共用同一套夹具（`SpecView` / `UiState` / `ToolbarLayout` / `command_specs`），
+//           命令表增一条时三处都要跟着改；拆成三个测试目标会让夹具复制三份、且无法在同一次运行里
+//           断言"工具栏与菜单摆的是同一批命令"这条跨层一致性——那正是本文件存在的主要理由。
 
 use editor_model::channel::ExecChannel;
 use editor_model::command::{SpecView, UiState};
@@ -47,20 +50,28 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert!(first.tail_separator, "默认布局的执行组后面跟着竖线分隔符");
 
-    // 第二段 = 布局的分析组整段没有命令（执行计划 / 方言转换 / 模板都缺能力）→ 不生成空段
-    assert_eq!(model.sections()[1].title, "自动提交", "空段被跳过，第三组顶上来");
+    // 第二段 = 布局的分析组：执行计划已有命令（F-4-Explain），方言转换 / 模板还没有 → 只剩一格
+    assert_eq!(model.sections()[1].title, "执行计划");
     assert_eq!(
         model.sections()[1].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["editor.explain"],
+        "分析组里只有执行计划接了命令；没有命令的两项不摆"
+    );
+    assert!(model.sections()[1].tail_separator, "分析组后面同样跟着竖线分隔符");
+
+    assert_eq!(model.sections()[2].title, "自动提交", "第三段仍是自动提交组");
+    assert_eq!(
+        model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.format", "editor.history"],
         "自动提交那一项还没命令，摆出来的是格式化与历史"
     );
-    assert!(!model.sections()[1].tail_separator, "默认布局最后一组不带尾分隔符");
+    assert!(!model.sections()[2].tail_separator, "默认布局最后一组不带尾分隔符");
 
     // 布局之外仍声明在工具栏上的命令进固定段（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
     let fixed: Vec<&str> = model
         .sections()
         .iter()
-        .skip(2)
+        .skip(3)
         .flat_map(|section| section.entries.iter().map(|entry| entry.id.as_str()))
         .collect();
     assert_eq!(
@@ -79,8 +90,8 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert_eq!(
         model.entries().count(),
-        13,
-        "5 格布局段 + 8 格固定段：目录里没命令的项不摆，隐藏项不摆"
+        14,
+        "6 格布局段 + 8 格固定段：目录里没命令的项不摆，隐藏项不摆"
     );
 }
 
@@ -112,8 +123,8 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
     );
     assert!(first.tail_separator, "折叠不改段尾分隔符");
     // 折叠只是把两格收进菜单：段没少、固定段没动
-    assert_eq!(model.entries().count(), 11, "13 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 13, "在场项总数不变");
+    assert_eq!(model.entries().count(), 12, "14 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 14, "在场项总数不变");
     assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
 }
 
@@ -148,7 +159,7 @@ fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     assert!(!ids.contains(&"editor.execute-all"), "藏掉的项不摆");
     // `move_item` 把历史挪到格式化前面：工具栏顺序跟着布局走，不是跟命令表走
     assert_eq!(
-        model.sections()[1].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
         ["editor.history", "editor.format"],
         "段内顺序 = 布局顺序"
     );
@@ -195,6 +206,7 @@ fn toolbar_disables_what_predicates_forbid() {
         "editor.save",
         "editor.format",
         "editor.execute",
+        "editor.explain",
         "editor.toggle-comment",
         "editor.toggle-bookmark",
         "editor.toggle-lsp",
@@ -232,8 +244,8 @@ fn menu_covers_every_menu_command_exactly_once() {
     ui.dirty = true;
     let model = menu::build(&spec, &ui, false, false);
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
-    // 22 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
-    assert_eq!(ids.len(), 22, "菜单必须覆盖全部 22 条命令");
+    // 23 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）+ 执行计划
+    assert_eq!(ids.len(), 23, "菜单必须覆盖全部 23 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

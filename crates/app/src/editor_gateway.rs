@@ -48,14 +48,14 @@ use workbench::editor_seam::{
     EditorSignalSeat, ExportPathSlot, OpenedDoc, PanelFactory, RevealObjectSlot, SaveProblem,
 };
 
-use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, SaveError};
+use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, RunError, SaveError};
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_edit::EditInputs;
 use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
-use crate::editor_run::{target_for, Ran, RunCommand};
+use crate::editor_run::{explain_code, target_for, Ran, RunCommand};
 use editor_model::channel::ExecChannel;
 use result_panel::ports::ResultRequest;
 
@@ -80,6 +80,9 @@ struct Entry {
     store: Weak<RefCell<EditorResultStore>>,
     /// 文档命令口（宿主类命令 → 工作台）：装配点后到，未装 = `None`（按"未接线"丢弃）
     doc_slot: RefCell<DocCommandSlot>,
+    /// 诊断端口的同一份引用（`Rc` 共享而不是复制）：执行计划要按**绑定连接的方言**拼前缀，
+    /// 而命令出口是 `Entry`、端口装在网关上——两边必须看同一份，才不会被换成两套口径。
+    diag_ports: Rc<RefCell<Option<DiagPorts>>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -109,7 +112,7 @@ pub struct AppEditorGateway {
     exec_receipts: Rc<RefCell<Vec<DocKey>>>,
     /// 诊断要的两个端口（元数据 + 连接方言）：装配点后到；未装 = 不算诊断（词法层也不做，
     /// 与旧实现"语言服务没起就不出波浪线"同一退化）
-    diag_ports: RefCell<Option<DiagPorts>>,
+    diag_ports: Rc<RefCell<Option<DiagPorts>>>,
     /// 目录缓存：诊断与补全共用一份口径（TTL / 代际 / 失效走 `CatalogCache`）
     catalogs: RefCell<CatalogCache>,
     /// 上一次诊断的指纹：文本与目录代际都没变就不重复解析（1s 一拍不能变成每秒全量解析）
@@ -169,6 +172,7 @@ impl AppEditorGateway {
         let panels = Rc::new(RefCell::new(HashMap::new()));
         let outputs = Rc::new(RefCell::new(HashMap::new()));
         let store = Rc::new(RefCell::new(EditorResultStore::new()));
+        let diag_ports: Rc<RefCell<Option<DiagPorts>>> = Rc::new(RefCell::new(None));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
             views: Rc::clone(&views),
@@ -177,6 +181,7 @@ impl AppEditorGateway {
             pump: RefCell::new(None),
             store: Rc::downgrade(&store),
             doc_slot: RefCell::new(workbench::editor_seam::doc_slot()),
+            diag_ports: Rc::clone(&diag_ports),
         });
         Rc::new(Self {
             adapter,
@@ -190,7 +195,7 @@ impl AppEditorGateway {
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
-            diag_ports: RefCell::new(None),
+            diag_ports,
             catalogs: RefCell::new(CatalogCache::new()),
             diag_fingerprint: RefCell::new(None),
             result_io: RefCell::new(None),
@@ -876,6 +881,19 @@ fn save_problem(error: SaveError) -> SaveProblem {
     SaveProblem::Other(text)
 }
 
+/// 执行计划被拒的对外理由（`None` = 连方言都取不到）
+///
+/// 两句话分开说，是因为"没绑连接"和"绑了但不支持"对用户是两件事：前者去选执行器就解决，
+/// 后者这一版就是不行。文案同时点名本版覆盖哪几家，免得用户猜。
+fn explain_refusal(dialect: Option<&str>) -> String {
+    match dialect {
+        None => "执行计划：这份文档没有绑定可识别方言的 SQL 连接".to_string(),
+        Some(name) => format!(
+            "执行计划：方言 {name} 暂不支持（本版只覆盖 PostgreSQL / MySQL / SQLite / DuckDB）"
+        ),
+    }
+}
+
 /// 适配器执行期间的文本端口
 struct TextPort<'a> {
     views: &'a RefCell<HashMap<DocumentId, Entity<EditorView>>>,
@@ -1355,10 +1373,27 @@ impl Entry {
         if !self.views.borrow().contains_key(id) {
             return Ran::NoDocument;
         }
-        let Some(target) = target_for(kind, &command.text, &command.offsets, command.selection)
+        let Some(mut target) = target_for(kind, &command.text, &command.offsets, command.selection)
         else {
             return Ran::Refused;
         };
+        // 执行计划不是"换一段文本再跑"：前缀是方言的函数（见 `editor_run::explain_prefix`）。
+        // 方言取不到（未绑连接 / 认不出）或不在本刀覆盖范围内时**明确拒绝**，
+        // 不硬拼一条必然报错的 SQL——用户看到原因，比看到一个语法错误更接近真相。
+        if kind == RunCommand::Explain {
+            let dialect = self.dialect_of(id);
+            let Some(planned) = explain_code(dialect.as_deref(), &target.code) else {
+                let reason = explain_refusal(dialect.as_deref());
+                tracing::info!(
+                    tag = command.tag,
+                    document = id.as_str(),
+                    dialect = dialect.as_deref().unwrap_or("-"),
+                    "editor: 执行计划被拒（方言不在覆盖范围）"
+                );
+                return Ran::Failed(RunError::Submit(reason));
+            };
+            target.code = planned;
+        }
         let outcome = self
             .adapter
             .borrow_mut()
@@ -1381,6 +1416,25 @@ impl Entry {
                 Ran::Failed(error)
             }
         }
+    }
+
+    /// 这份文档绑定的连接方言（未绑连接 / 非 SQL 通道 → `None`）
+    ///
+    /// 与 `catalog_snapshot` 里的 `driver` 取同一个口（`ConnectionPort::dialect`）：目录补全
+    /// 认的方言和这里拼 EXPLAIN 前缀用的必须是同一个，否则会出现"补全按 mysql 解析、
+    /// 执行计划按 postgres 拼前缀"这种自相矛盾。
+    fn dialect_of(&self, id: &DocumentId) -> Option<String> {
+        let conn = {
+            let adapter = self.adapter.borrow();
+            match adapter.binding(id).and_then(|bind| bind.exec()) {
+                Some(ExecTarget::Connection(conn)) => conn.as_str().to_string(),
+                _ => return None,
+            }
+        };
+        self.diag_ports
+            .borrow()
+            .as_ref()
+            .and_then(|ports| ports.connection.dialect(&conn))
     }
 
     /// 结果区请求出口（3-4b-2b）：面板请求 → 重查参数 → 提交 → 登记 → 排泵。

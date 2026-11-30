@@ -57,6 +57,33 @@ impl ConnectionPort for Connected {
     }
 }
 
+/// 方言可配置的连接口：执行计划用例要证明「duckdb 加前缀、mssql 明确拒绝」两条都是真行为
+struct DialectPort(&'static str);
+
+impl ConnectionPort for DialectPort {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![ConnectionInfo {
+            id: "c1".to_string(),
+            name: "本地".to_string(),
+            driver: self.0.to_string(),
+            connected: true,
+        }]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id == "c1"
+    }
+    fn ensure_connected(&self, id: &str) -> Result<(), ContractError> {
+        if id == "c1" {
+            Ok(())
+        } else {
+            Err(ContractError::new("没有这条连接"))
+        }
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        Some(self.0.to_string())
+    }
+}
+
 struct EmptyMetadata;
 
 impl MetadataPort for EmptyMetadata {
@@ -290,6 +317,40 @@ fn adapter_with_file(exec: Arc<FakeExec>, file: Arc<FakeFile>) -> EditorAdapter 
         .build()
         .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
     EditorAdapter::new(ports, exec)
+}
+
+/// 方言由调用方指定的装配（执行计划用例专用）
+///
+/// 连接口同时喂给适配器与诊断端口（同一个 `Arc`）：执行计划读的就是诊断那个口，
+/// 装两份实例会让"目录认 duckdb、计划按 mssql 拒"这类分叉变得可能。
+fn boot_with_dialect<'a>(
+    cx: &'a mut TestAppContext,
+    exec: Arc<FakeExec>,
+    dialect: &'static str,
+) -> (Rc<AppEditorGateway>, &'a mut gpui_kit::VisualTestContext) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let connection: Arc<dyn ConnectionPort> = Arc::new(DialectPort(dialect));
+        let metadata: Arc<dyn MetadataPort> = Arc::new(EmptyMetadata);
+        let ports: Ports = Builder::new()
+            .connection(Arc::clone(&connection))
+            .metadata(Arc::clone(&metadata))
+            .file(Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")])))
+            .env(Arc::new(EmptyEnv))
+            .kernel(Arc::new(EmptyKernel))
+            .history(Arc::new(EmptyHistory))
+            .project(Arc::new(WritableProject))
+            .build()
+            .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+        let gateway =
+            AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), None);
+        gateway.attach_diagnostics(connection, metadata);
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
 }
 
 // ---------- 窗口夹具 ----------
@@ -1594,6 +1655,53 @@ fn execute_new_set_uses_the_main_target_and_lands_in_a_new_set(cx: &mut TestAppC
     assert_eq!(request.document().as_str(), key.as_str(), "归属不能错");
 }
 
+
+/// 执行计划：前缀是**方言的函数**，取段仍与主执行一致；结果落新结果集与原结果并排看
+#[gpui_kit::test]
+fn explain_wraps_the_statement_with_the_dialect_prefix(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot_with_dialect(cx, exec.clone(), "duckdb");
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.explain", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(
+        request.code(),
+        "EXPLAIN select 1",
+        "光标在文首：取第一条语句，前面加方言前缀"
+    );
+    assert_eq!(
+        request.placement(),
+        editor_model::result::Placement::NewSet,
+        "计划落新结果集：与上一条普通结果并排比对才有用"
+    );
+    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只提交一条");
+}
+
+/// 本刀不覆盖的方言（MSSQL / Oracle 要多条下发，超出「前缀 + 语句」的形态）必须**明确拒绝**：
+/// 不拼一条必然报错的 SQL，也不假装成功
+#[gpui_kit::test]
+fn explain_is_refused_for_a_dialect_out_of_scope(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot_with_dialect(cx, exec.clone(), "mssql");
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.explain", cx);
+
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "方言不支持时不许下发任何东西"
+    );
+}
 
 #[gpui_kit::test]
 fn an_empty_document_is_refused_without_submitting_anything(cx: &mut TestAppContext) {

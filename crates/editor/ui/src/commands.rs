@@ -50,6 +50,8 @@ doc_action!(ExecuteCurrent => "run.execute-current");
 doc_action!(ExecuteSelection => "run.execute-selection");
 // 在新结果标签中执行
 doc_action!(ExecuteNewSet => "run.execute-new-set");
+// 执行计划（EXPLAIN，前缀按连接方言在网关拼）
+doc_action!(ExplainPlan => "run.explain");
 // 打开历史面板
 doc_action!(ShowHistory => "view.history");
 // 执行脚本
@@ -87,6 +89,7 @@ pub const ALL: &[&str] = &[
     ExecuteCurrent::TAG,
     ExecuteSelection::TAG,
     ExecuteNewSet::TAG,
+    ExplainPlan::TAG,
     ShowHistory::TAG,
     RunScript::TAG,
     TriggerCompletion::TAG,

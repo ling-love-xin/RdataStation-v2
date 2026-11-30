@@ -2,7 +2,7 @@
 
 - 记录时间：2026-12-01
 - 分支 / HEAD：`feat/editor-refactor` @ `7cd029bd`（记录时）
-- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日 `CountRows`（`0bfe5491`）、`RunGroupingQuery`（§2.1）、工具栏 `F-4a` 四条命令（§4.1）、**F-4 主体「渲染消费 `ToolbarLayout`」**（§4.2）、**组折叠**（§4.3）、**书签按下态跟光标走**（§4.4）相继落 `main`，复核结论随之更新
+- 复核：2026-12-01，`main` @ `016c163c`（见 §9）；同日 `CountRows`（`0bfe5491`）、`RunGroupingQuery`（§2.1）、工具栏 `F-4a` 四条命令（§4.1）、**F-4 主体「渲染消费 `ToolbarLayout`」**（§4.2）、**组折叠**（§4.3）、**书签按下态跟光标走**（§4.4）、**执行计划 `EXPLAIN`**（§4.5）相继落 `main`，复核结论随之更新
 - 目标：把 M7 已完成的全部改动合入 `main`，把**未完成部分**原样记录在此，供合并后从整个项目视角复核。
 
 ## 0 结论
@@ -61,22 +61,21 @@
 - **F-1 结果集即时换样式**：**已落地**（`016c163c`，2026-12-01）。新增 `ResultStylePort` 接缝 + `EditorResultHost::reapply_result_style` + 工作台 `on_settings_changed` 调用，行为测试 `crates/app/tests/editor_result_style.rs`（改设置不重开文档，已上屏面板读到新值）。
   - 复核提醒：`git grep -E "apply_result_style|result_style" -- crates` 的 12 个命中是 `workbench_shell::result_style::*` **类型模块**（`ColumnHeaderExtra` / `TypeStylePrefs` / `NumberFormatPref` 等偏好枚举），不是入口函数；按命中数判断「是否落地」会误判，必须看有没有「重读并重绘已上屏面板」的调用点。
 
-## 4 工具栏 F-4：布局消费已落（主体），目录 12 项里 7 项有命令，剩 5 条缺能力
+## 4 工具栏 F-4：布局消费已落（主体），目录 12 项里 8 项有命令，剩 4 条缺能力
 
 - **渲染已按 `ToolbarLayout` 出按钮**（2026-12-01 第六刀，§4.2）：`crates/editor/ui/src/panel/view.rs` 的 `toolbar()` 把 `panel.toolbar_layout()` 传进 `chrome/toolbar.rs::build`；`build` 先按 `layout.groups()` 出**布局段**（段的标题、段内顺序、可见性全由布局决定），再把「命令表仍在 `Place::Toolbar`、但布局目录里没有对应项」的固定项按 `ORDER` 六组补在布局段之后——保存 / 另存为 / 打开 / 注释 / 脚本 / 书签上一处·下一处 / 导出结果 / 语言服务共 8 条，功能入口一个不丢。
-- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 7 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`Format`→`editor.format`、`History`→`editor.history`；另 5 项（`ExecBatch` / `Explain` / `Translate` / `Template` / `TxAutoCommit`）返回 `None`，不渲染按钮。
+- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 8 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`Explain`→`editor.explain`（第九刀，§4.5）、`Format`→`editor.format`、`History`→`editor.history`；另 4 项（`ExecBatch` / `Translate` / `Template` / `TxAutoCommit`）返回 `None`，不渲染按钮。
 - **F-4a（2026-12-01 第五刀）已补 4 条命令**：`ExecCurrent` / `ExecSelection` / `ExecNewSet` / `History`，命令、动作、dispatch、执行入口与工作台口全部接通（细节见 §4.1）。
-- **剩 5 条没有补，因为它们缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
+- **剩 4 条没有补，因为它们缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
 
 | 目录项 | 缺什么（实证位置） |
 |---|---|
 | `ExecBatch` | 「多条语句分开提交、各自一个结果集」的通道。`crates/editor/services/src/sql/scope.rs` 只有 `target_at` / `statement_at` / `all`，没有批拆分出口；`EditorAdapter::run_with` 一次只吃一段文本 |
-| `Explain` | 方言前缀规则。方言**可得**（`crates/app/src/editor_ports/connections.rs:164` `dialect_of` → `mysql`/`postgres`/`sqlite`/`duckdb`/`mssql`/`oracle`/`ansi`），但仓内没有「按方言拼 EXPLAIN 并下发」的函数；`explain` 只命中 `crates/driver/src/utils.rs` 的只读判定与 `crates/store/src/persistence/metadata_cache.rs` 的 `EXPLAIN QUERY PLAN` 测试 |
 | `Translate` | SQL 方言转换函数。`crates/sql/src` 只有 `translate_time_format`（时间格式串），没有 `parse(from) → generate(to)` 的 SQL 级出口；源/目标方言的选择 UI 也不存在 |
 | `Template` | 编辑器侧片段/模板库。全仓「模板」命中都是连接模板（`connection_dialog` 的「复制为模板」）与 `crates/database/src/sql_gen.rs` 的 DML 模板 |
 | `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中 |
 
-- 结论：F-4 剩余 = 上述 5 项各自的能力前置；**组折叠已落进渲染**（§4.3），但新栈还没有让用户"点折叠"的 UI 入口（旧库自定义面板的 `Switch` 未迁移），折叠态目前只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
+- 结论：F-4 剩余 = 上述 4 项各自的能力前置；**组折叠已落进渲染**（§4.3），但新栈还没有让用户"点折叠"的 UI 入口（旧库自定义面板的 `Switch` 未迁移），折叠态目前只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
 
 ### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
 
@@ -133,6 +132,24 @@
 
 **未做**：`bookmarked` 目前只覆盖「当前行是否已有书签」，不含"书签集合非空"这类更细的按钮语义；旧库是否按 `BTreeSet` 非空点亮按钮未核（本节不做推断）。
 
+### 4.5 执行计划（2026-12-01 第九刀）：`EXPLAIN` 按方言前缀下发
+
+1. **前缀表**（`crates/app/src/editor_run.rs::explain_prefix`）：`postgres` / `mysql` / `duckdb` → `EXPLAIN `；`sqlite` → `EXPLAIN QUERY PLAN `（裸 `EXPLAIN` 吐的是 VDBE 字节码，不是查询计划）。`mssql` / `oracle` / `ansi` 及方言不可得一律 `None`——**明确拒绝**，不硬拼一条必然报错的 SQL。`explain_code(dialect, code)` 负责拼装，`None` 即拒绝理由的来源。
+2. **方言来源**：`editor_gateway` 新增 `Entry::dialect_of(id)` —— 适配器 `binding(id).exec()` 取 `ExecTarget::Connection(ConnRef)`，再问 `Ports.connection.dialect(conn)`，与 `catalog_snapshot` 的 `driver` **同一个口**（补全认的方言与计划拼的前缀不许分叉）。为此 `diag_ports` 由 `RefCell<Option<DiagPorts>>` 改为 `Rc<RefCell<Option<DiagPorts>>>`，`Entry` 与网关共享同一份（端口只有一个真相）。
+3. **执行入口**（`editor_run.rs`）：`RunCommand` 六档 → 七档（新增 `Explain`），`parse` / `tag` / `placement`（`NewSet`，计划与普通结果并排比对才有用）/ `target_for`（取段同主执行：选区优先 → 光标语句）；`explain_refusal(dialect)` 给两句区分明确的理由（「没绑定可识别方言的连接」vs「方言 X 暂不支持」）。
+4. **命令表 / 动作 / dispatch / 路由 / 工具栏**：`command.rs` 加 `EXPLAIN_PLAN`（`editor.explain`，`when: runnable`，`TOOLBAR_AND_MENU`）并进 `COMMANDS`（22 → 23）；`ui/commands.rs` 加 `doc_action!(ExplainPlan => "run.explain")`（`ALL` 21 → 22）；`body/edit_commands.rs::route` 加 `run.explain` → `Route::Host`；`panel/dispatch.rs::HANDLED` 22 → 23；`chrome/toolbar.rs::command_of` 的 `Explain` 由 `None` 改为 `editor.explain`（12 项里 8 项有命令），`group_of` 把 `editor.explain` 归 `Run`。
+5. **布局后果**：布局第 2 段（组头 `Explain`，标题「执行计划」）此前整段无命令被跳过，本刀起该段只剩一格（`Translate` / `Template` 仍无命令）；默认工具栏 13 格 → **14 格**，段结构由「执行 / 自动提交 / 固定段」变为「执行 / 执行计划 / 自动提交 / 固定段」。`tests/chrome.rs` 的段结构、总格数、折叠后 12 格、菜单 23 条断言随之重算。
+6. **用例**：`editor_run.rs` 内联 6 条（前缀四家 / 越界方言拒绝 / 拼装与 `None` / 标签往返 / 取段同主执行 / 选区优先）；`crates/app/tests/editor_gateway.rs` 加 2 条端到端——`explain_wraps_the_statement_with_the_dialect_prefix`（`DialectPort("duckdb")` → 提交 `EXPLAIN select 1`、`NewSet`）、`explain_is_refused_for_a_dialect_out_of_scope`（`mssql` → **零提交**）；新增 `DialectPort` 夹具，连接口同一个 `Arc` 同时喂适配器与 `attach_diagnostics`。
+
+**验证**（`D:\RdataStation\RDS\wt-tb2`，共享 `CARGO_TARGET_DIR`，单命令单 target）：
+
+- `cargo check -p rds-editor-model --tests` / `-p rds-editor-ui --tests` / `-p rds-app --test editor_gateway --offline` 均 exit 0（仅既有 `unused variable: schema` 警告）。
+- 全绿：`chrome` **19**（改 4 条断言的数字，条数不变）、`panel_view` 26、`panel` 20、`edit_commands` 9、`rds-editor-model --lib` 27、`editor_gateway` **60**（58 → 60）。
+- 期间三条红都已修：① `edit_commands::every_command_has_a_route` 失败——`run.explain` 没进 `route` 表，补 `Route::Host`；② `E0433/E0609`——`RunError` 未导入、`Entry` 没有 `diag_ports` 字段，按第 2 条改成 Rc 共享；③ `boot_with_dialect` 的 `E0106`（`&mut TestAppContext` + `&'static str` 两个输入引用无法省略输出生命周期），显式 `'a`。
+- 另记一条**环境坑**（非代码问题）：共享 `CARGO_TARGET_DIR` 下第一次跑 app 测试时，`crates/settings` 报了 3 条 `cannot find GridDensity in workbench_shell::result_style`；单独 `cargo check -p rds-settings` exit 0，touch 相关源码后复跑即恢复——是陈旧制品的假错，别据此判断 main 基线坏了。
+
+**未做（本刀边界）**：MSSQL / Oracle 的 `SET SHOWPLAN_ALL ON` 三段下发与 Oracle `PLAN_TABLE` 读取、以及「专用计划面板」（图形化 / 树形展示，而非把计划当普通结果集看）都不在这一刀；两者都要跳出「前缀 + 语句」的形态。
+
 ## 5 契约缺口（跨项的共性问题）
 
 | 缺口 | 位置 |
@@ -150,7 +167,7 @@
 | 待核项 | 复核方式 |
 |---|---|
 | 结果区其余 8 条是否已有人在别处接上 | `git grep -n "PushdownFilter\|RunGroupingQuery\|RequestInsightColumn\|LocateError\|CountRows" -- crates/result_panel crates/app crates/editor` |
-| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；其余 5 项（`ExecBatch`/`Explain`/`Translate`/`Template`/`TxAutoCommit`）按 §4 表的「缺什么」逐条回查 |
+| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|run.explain\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；其余 4 项（`ExecBatch`/`Translate`/`Template`/`TxAutoCommit`）按 §4 表的「缺什么」逐条回查 |
 | F-1 结果样式是否已落地 | `git grep -n -E "apply_result_style\|result_style" -- crates` |
 | 列类型化编辑器进度 | `git grep -n "editable" -- crates/result_panel/src` |
 | 分段取数载荷是否已进契约 | `git grep -n "segment\|offset\|limit" -- crates/editor/model/src/contract/exec.rs` |
@@ -178,7 +195,7 @@
 | 待核项 | 实测 | 结论 |
 |---|---|---|
 | 结果区 8 条是否已有人在别处接上 | 命中只有「请求枚举定义 + 面板发送点 + app catch-all 注释」三类（`crates/result_panel/src/ports.rs:217/242/290/294/301/309/337/569`、`crates/app/src/editor_result_actions.rs:885-889`、`crates/result_panel/src/panel/{render,tabs,events,dialog}.rs`） | **仍未接线**；其中 `CloseFetchAllConfirm` 已在宿主落地（`editor_result_actions.rs:437`），`FetchAll` 本体仍交回 |
-| 工具栏 9 条命令是否已有 | 记录时 `crates/editor/model/src/command.rs` 与 `crates/editor/ui/src` **零命中** | 复核实测为「未补」；本次已由 F-4a（2026-12-01 第五刀，见 §4.1）补上 4 条，剩 5 条按 §4 表各自缺能力 |
+| 工具栏 9 条命令是否已有 | 记录时 `crates/editor/model/src/command.rs` 与 `crates/editor/ui/src` **零命中** | 复核实测为「未补」；本次已由 F-4a（2026-12-01 第五刀，见 §4.1）补上 4 条，第九刀（§4.5）再补 `Explain`，剩 4 条按 §4 表各自缺能力 |
 | F-1 是否已落地 | 12 个命中全是 `workbench_shell::result_style::*` 类型 | 记录时未落地；本次已由 `016c163c` 接上（见 §3） |
 | 列类型化编辑器进度 | `crates/result_panel/src` 已有完整 `editable` 机制（`grid/edit.rs::can_edit_cell`、`delegate.editable`、菜单的 `add`/`copy`/`delete` 判据） | 机制在，**仅 SQL 结果集**的产品口径仍未落到"非结果集一律 false"的开关点 |
 | 分段取数载荷是否已进契约 | `crates/editor/model/src/contract/exec.rs` 里 `segment` / `offset` / `limit` **零命中** | 仍未进契约；但驱动层已在另一条线推进（见 §10） |
@@ -196,6 +213,6 @@
 
 - `FetchMore` / `FetchAll` / `AskFetchAll`（缺分段载荷）**不在本线接**：撞同一批文件，等该线合入 main 后从整仓视角接。
 - `LocateError`（缺执行错误点位）**不在本线接**：点位要引擎侧提取并随回执带回，落点正是 `sql_service.rs` / `fetch_exec.rs`。
-- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。
+- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。**执行计划**（§4.5）只碰 `crates/editor/{model,ui}`、`crates/app/src/{editor_run,editor_gateway}.rs` 与 `crates/app/tests/editor_gateway.rs`，也不在该线手上。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。

@@ -179,8 +179,8 @@ fn doc_actions_close_over_the_handler_table_both_ways() {
         );
         assert!(route(tag).is_some(), "动作声明的标签没有落点: {tag}");
     }
-    // 21 = 原有 17 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
-    assert_eq!(commands::ALL.len(), 21, "编辑器面板文档命令是 21 条");
+    // 22 = 原有 17 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）+ 执行计划
+    assert_eq!(commands::ALL.len(), 22, "编辑器面板文档命令是 22 条");
     let mut unique = commands::ALL.to_vec();
     unique.sort_unstable();
     unique.dedup();

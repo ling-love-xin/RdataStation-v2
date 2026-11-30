@@ -151,7 +151,7 @@ pub fn route(tag: &str) -> Option<Route> {
         // —— 宿主：文件 / 执行 / 服务 / 对话框
         "doc.save" | "doc.save-as" | "doc.open" | "panel.close" | "edit.format" | "run.execute"
         | "run.execute-current" | "run.execute-selection" | "run.execute-new-set"
-        | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
+        | "run.explain" | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
         | "result.export" | "lsp.toggle" | "view.history" => Route::Host,
         // —— 本地文本改写
         "edit.toggle-comment" => Route::Text(TextAction::ToggleComment),
