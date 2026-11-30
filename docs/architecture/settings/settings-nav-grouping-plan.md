@@ -1,8 +1,8 @@
 # 设置页导航分组 + 资源域并入：改动任务书
 
 状态：**侧栏 6 组 17 页已落地并验证**；第二轮页内分组整理 3 刀落地（含预览页，见 §8）；
-遗留见 §6 / §8.4
-更新：2026-12-01（第二轮：外观页合并、SQL 格式化拆组、设置页预览 HTML）
+第三轮说明收敛 3 刀落地（见 §8.4）；遗留见 §6 / §8.5
+更新：2026-12-01（第三轮：行内说明 77→21、页级说明压成一句、独立预览窗口）
 
 ## 1. 目标与边界
 
@@ -260,7 +260,44 @@ resources 2、projects 1、scratchpad 1）不参与页面渲染（`registry::pag
 - 生成脚本：`.rds/tmp/gen_settings_preview.py`（过程脚本，不入库）；模板
   `prototypes/_settings-preview.tpl.html`，改动登记表后重跑脚本即可刷新。
 
-### 8.4 遗留（未做，按优先级）
+### 8.4 第三轮：说明收敛 + 独立预览窗口（2026-12-01，3 刀）
+
+**问题**：117 条 `SettingSpec` 里 77 条 `hint_inline: true`，其中相当多是把开发注释漏进了 UI
+（"sqlx 与 tokio-postgres 默认都先试 TLS""对应 TabVariant 五态"）。而标题与说明同字号
+（`item.rs:300` 与 `item.rs:305` 都用 `text_sm()`），说明又用更弱的 `muted_foreground`，
+叠加起来就是"每行两句、整页灰一片"。
+
+| # | 提交 | 改动 | 效果 |
+|---|---|---|---|
+| 1 | `87192c7b` | 新增 `crates/settings/examples/preview.rs`（134 行） | `cargo run -p rds-settings --example preview -- <section>` 起独立窗口；宿主桥 8 个字段全 noop，认证 / 网络 / 环境 / 项目四页显示宿主占位，不动生产 UI |
+| 2 | `f7d78ff3` | 9 个 `entries/*.rs`：`hint_inline` **77 → 21** | 56 条转 HoverCard；文案一字未改，信息不丢，只从常驻降级为悬停 |
+| 3 | `c8bf90ee` | `skeleton.rs` 8 处 | 删 3 条组说明（项目列表 / 当前项目设置 / 结果集 `data` 组）、缩 1 条（类型样式）、精简 4 条 `page_description`（projects / resources / sql_format / auth） |
+
+**保留行内说明的四条判据**（其余一律转悬停）：① 术语需解释；② 有非直觉副作用；
+③ 关键边界值（0 / 空 / 继承）；④ 能力当前不可用。
+
+- ① 术语：`connection_defaults.lan_disable_tls`、`sql_analysis.predicate_pushdown`、`sql_analysis.hover_scope`
+- ② 副作用：`resources.keep_versions`、`navigator.global_mask`、`sql_format.ignore_node_comment_text`、`sql_format.ignore_file_comment_text`
+- ③ 边界值：`connection_defaults.connect_timeout_ms`、`insight.memory_limit_mb`、`insight.statement_timeout_ms`、`insight.max_temp_size_gb`、`navigator.saved_views`、`navigator.visible_databases`、`resources.collapsed_groups`、`result_panel.number_format`
+- ④ 不可用：`editor.inline_completion`（全库唯一 `disabled: true`；`fields.rs:80` 的 disabled 分支会用「该能力已预留，尚未启用」盖掉原说明，故它必须留着 `hint_inline`）
+- 其余保留项属"标题不足以判断"：`editor.indent_folding`、`editor.fold_open_keywords`、`editor.fold_close_keywords`、`scratchpad.toolbar`、`sql_analysis.semantic_diagnostics`
+
+**说明为什么是浅灰**（实证，不是设计意图）：`vendor/gpui-component/src/setting/` 三处写死
+`text_sm().text_color(cx.theme().muted_foreground)`——行 `item.rs:305-306`、组 `group.rs:129-131`、
+页 `page.rs:301-303`；**标题也是 `text_sm()`**（`item.rs:300`），两者只靠颜色分层。
+本项目 `assets/themes/rds-theme.json`：Light `muted #6E6E6E` / `fg #333333` / bg `#FFFFFF`；
+Dark `muted #8A8A8A` / `fg #CCCCCC` / bg `#1F1F1F`。WCAG 实测对比度：Light muted 5.10:1、
+title 12.63:1；Dark muted 4.77:1（对 #1F1F1F）/ 4.72:1（对 #202020）、title 10.26:1。
+即**颜色合规（过 AA 4.5）但只有标题的约 40%**，再叠加同字号与条目数量，才有"灰一片"的观感。
+
+可选改法（均未执行，待拍板）：① 说明降为 `text_xs()`、颜色不动——靠字号分层，影响面最小，
+但需改 vendor 组件或自建行渲染；② 调 `muted.foreground`——一行主题改动，牵连所有次要文字；
+③ 维持现状（已过 AA，靠本轮说明收敛缓解密度）。
+
+复核口径：`.rds/tmp/hints.py` 抽取全部 `SettingSpec` 的 `hint_inline`（本轮基线 total 117 / inline 21）；
+`.rds/tmp/contrast.py` 重算上述四个对比度；预览窗口 `cargo build -p rds-settings --example preview -j 1`（约 20 秒增量）。
+
+### 8.5 遗留（未做，按优先级）
 
 1. **薄组**：`editor/exec`「执行」（1 项，脚本执行超时）与同页另两组的语义不同
    （它管运行、那两组管编辑与默认值），建议保留独立组、组下补一句
