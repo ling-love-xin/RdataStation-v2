@@ -721,33 +721,45 @@ impl ResultPanel {
             state.set_value("", window, inner);
             state.set_placeholder(hint, window, inner);
         });
+        // 【弹层迁移刀 4】挂窗口级 `Dialog`，再把焦点交给输入框（实体开窗前就存在）
+        self.open_goto_column_dialog(window, cx);
         let handle = self.goto_column_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
         true
     }
 
-    /// 关掉跳列浮层（取消 / Esc / ✕）：只收开关与错误，不动结果集，**焦点回网格**
+    /// 关掉跳列对话框（取消 / Esc / ✕）：只收开关与错误，不动结果集，**焦点回网格**
     /// （否则焦点留在已隐藏的输入框上，网格键位全部失效——与 `row_jump_focus` 同一条坑）。
+    ///
+    /// 【弹层迁移刀 4】标志先收，窗口层随后收（`close_dialog` 关最上层，叠放假设见任务书 §6）；
+    /// ✕ / `ESC` 走组件的 `on_close`，那条路径里也回焦点（见 `open_goto_column_dialog`）。
     pub fn close_goto_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.goto_column_open {
             return;
         }
         self.goto_column_open = false;
         self.goto_column_error = None;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         let handle = self.grid.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
     }
 
-    /// 提交跳列（输入框 `ENTER`）：解析 → 命中就跳并收浮层；没命中就把原因留在
-    /// 输入框下面，**浮层不关**（DBeaver 弹错后仍留在同一对话框，用户可以改了再试）。
+    /// 提交跳列（输入框 `ENTER`）：解析 → 命中就跳并收对话框；没命中就把原因留在
+    /// 输入框下面，**对话框不关**（DBeaver 弹错后仍留在同一对话框，用户可以改了再试）。
     pub fn submit_goto_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.goto_column_input.read(cx).value().to_string();
         match self.goto_column_target(&text, cx) {
             Ok(data_col) => {
                 self.goto_column_open = false;
                 self.goto_column_error = None;
+                // 【弹层迁移刀 4】命中即收层，再跳（关层后焦点回网格，跳转本身也要网格焦点）
+                if window.has_active_dialog(cx) {
+                    window.close_dialog(cx);
+                }
                 self.goto_column(data_col, cx);
                 let handle = self.grid.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);

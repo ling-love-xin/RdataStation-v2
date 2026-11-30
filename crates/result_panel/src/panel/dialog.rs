@@ -135,13 +135,12 @@ impl ResultPanel {
             .into_any_element()
     }
 
-    /// 【第 75 批】「跳转到列」浮层（DBeaver `CMD_GO_TO_COLUMN` → `askForColumnToGo`，
+    /// 【第 75 批】「跳转到列」对话框（DBeaver `CMD_GO_TO_COLUMN` → `askForColumnToGo`，
     /// `ResultSetHandlerMain:526-534 / 762-849`；标题文案取自 `bundle_zh.properties:252-253`
     /// 「跳转到列」）。
     ///
     /// **有意差异**（三处，都是为了本仓输入组件的能力边界）：
-    /// 1. 上游是 `InputDialog`（模态窗口），本仓做成面板内遮罩卡片——与 SQL 预览 /
-    ///    筛选设置 / 取全部确认同一范式（理由见 `render_filter_settings` 注释）；
+    /// 1. 上游是 `InputDialog`（模态窗口），本仓【弹层迁移刀 4】已对齐到窗口级 `Dialog`；
     /// 2. 上游预填当前属性名且默认全选，本仓把当前列名放 placeholder（`InputState`
     ///    没有 `select_all`，预填后敲字会拼成误值）；
     /// 3. 上游带后缀匹配的内容补全（`ContentAssistUtils.installContentProposal`，
@@ -149,125 +148,135 @@ impl ResultPanel {
     ///
     /// 提交路径与 Enter 同一条终点：这里只入队 `SubmitGotoColumn`，宿主拿 window 后调
     /// `ResultPanel::submit_goto_column`（解析 / 报错 / 焦点回收都在那边）。
-    pub(crate) fn render_goto_column(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
+    ///
+    /// 【弹层迁移刀 4】口径同刀 1 / 刀 3：整窗覆盖、`.overlay_closable(false)`（取消 / Esc / ✕
+    /// 三路同一出口）、`ESC` 交给层的 `keyboard`、宽度保原值 384px
+    /// （原卡片 `RESULT_GOTO_COLUMN_WIDTH × 16.0`，组件默认 448px）。
+    /// 输入框实体在面板构造期就存在（`data.rs:271`），builder 只每帧 clone 句柄、读实时
+    /// 错误行与列数；关闭时由 `on_close` 回收开关与错误行，并把焦点还回网格
+    /// （否则 ✕ 之后焦点留在已收起的输入框上，网格键位全部失效）。
+    pub(crate) fn open_goto_column_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.weak_entity();
+        let on_close_panel = panel.clone();
         let close_queue = self.queue.clone();
-        let cancel_queue = self.queue.clone();
         let submit_queue = self.queue.clone();
-        let columns = self.grid.read(cx).delegate().columns().len();
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.colors.overlay)
-            .debug_selector(|| "editor-result-goto-column".to_string())
-            // 【第 81 批】`ESC` 收起统一由面板根的 `DismissOverlay` 收口（原 `on_key_down` 已删）
-            .child(
-                div()
-                    .relative()
-                    .flex_col()
-                    .w(px(ui::RESULT_GOTO_COLUMN_WIDTH * 16.0))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .bg(theme.colors.background)
-                    .overflow_hidden()
-                    .debug_selector(|| "editor-result-goto-column-card".to_string())
-                    // 标题行：「跳转到列」+ ✕
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .border_b(ui::HAIRLINE)
-                            .border_color(theme.colors.border)
-                            .child(div().text_sm().child(tr("跳转到列")))
-                            .child(
-                                Button::new("editor-result-goto-column-close")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::X)
-                                    .debug_selector(|| "editor-result-goto-column-close".to_string())
-                                    .tooltip(tr("关闭").to_string())
-                                    .on_click(move |_, _window, app| {
-                                        close_queue.request(ResultRequest::CloseGotoColumn, app);
-                                    }),
-                            ),
-                    )
-                    // 正文：输入框 + 错误行 + 口径提示
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_3()
-                            .debug_selector(|| "editor-result-goto-column-body".to_string())
-                            .child(
-                                gpui_kit::component::input::Input::new(&self.goto_column_input)
-                                    .with_size(gpui_kit::component::Size::Small),
-                            )
-                            .children(self.goto_column_error.as_ref().map(|error| {
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.colors.danger)
-                                    .debug_selector(|| {
-                                        "editor-result-goto-column-error".to_string()
-                                    })
-                                    .child(error.clone())
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(SharedString::from(format!(
-                                        "共 {columns} 列；列名不区分大小写，也可输入从 1 起的序号。"
-                                    ))),
-                            ),
-                    )
-                    // 页脚：口径提示 + 取消 / 跳转
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(tr("跳转后保持当前行，只横向滚到该列。")),
-                            )
-                            .child(
-                                Button::new("editor-result-goto-column-cancel")
-                                    .ghost()
-                                    .small()
-                                    .label(tr("取消"))
-                                    .debug_selector(|| "editor-result-goto-column-cancel".to_string())
-                                    .on_click(move |_, _window, app| {
-                                        cancel_queue.request(ResultRequest::CloseGotoColumn, app);
-                                    }),
-                            )
-                            .child(
-                                Button::new("editor-result-goto-column-go")
-                                    .primary()
-                                    .small()
-                                    .label(tr("跳转"))
-                                    .debug_selector(|| "editor-result-goto-column-go".to_string())
-                                    .on_click(move |_, _window, app| {
-                                        submit_queue.request(ResultRequest::SubmitGotoColumn, app);
-                                    }),
-                            ),
-                    ),
-            )
-            .into_any_element()
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            // builder 是 `Fn`（每帧重跑）：捕获的句柄必须在本帧重新 clone 出去
+            let panel = panel.clone();
+            let on_close_panel = on_close_panel.clone();
+            let close_queue = close_queue.clone();
+            let submit_queue = submit_queue.clone();
+            let theme = cx.theme();
+            let Some(panel) = panel.upgrade() else {
+                // 面板已经没了：不再画内容（层随后会随窗口一起收）
+                return dialog;
+            };
+            let (columns, error, input) = {
+                let read = panel.read(cx);
+                (
+                    read.grid.read(cx).delegate().columns().len(),
+                    read.goto_column_error.clone(),
+                    read.goto_column_input.clone(),
+                )
+            };
+            dialog
+                .title(div().text_sm().child(tr("跳转到列")))
+                // 宽度保原值（384px）
+                .w(px(ui::RESULT_GOTO_COLUMN_WIDTH * 16.0))
+                .overlay_closable(false)
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_2()
+                        // 选择器沿用迁移前的名字：用例按 id 找这一段
+                        .debug_selector(|| "editor-result-goto-column-card".to_string())
+                        // 正文：输入框 + 错误行 + 口径提示
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_2()
+                                .debug_selector(|| "editor-result-goto-column-body".to_string())
+                                .child(Input::new(&input).small())
+                                .children(error.map(|error| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.colors.danger)
+                                        .debug_selector(|| {
+                                            "editor-result-goto-column-error".to_string()
+                                        })
+                                        .child(error)
+                                }))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(SharedString::from(format!(
+                                            "共 {columns} 列；列名不区分大小写，也可输入从 1 起的序号。"
+                                        ))),
+                                ),
+                        )
+                        // 页脚：口径提示 + 取消 / 跳转
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(tr("跳转后保持当前行，只横向滚到该列。")),
+                                )
+                                .child(
+                                    Button::new("editor-result-goto-column-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label(tr("取消"))
+                                        .debug_selector(|| {
+                                            "editor-result-goto-column-cancel".to_string()
+                                        })
+                                        .on_click(move |_, _window, app| {
+                                            close_queue
+                                                .request(ResultRequest::CloseGotoColumn, app);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("editor-result-goto-column-go")
+                                        .primary()
+                                        .small()
+                                        .label(tr("跳转"))
+                                        .debug_selector(|| {
+                                            "editor-result-goto-column-go".to_string()
+                                        })
+                                        .on_click(move |_, _window, app| {
+                                            submit_queue
+                                                .request(ResultRequest::SubmitGotoColumn, app);
+                                        }),
+                                ),
+                        ),
+                )
+                .on_close(move |_, window, cx| {
+                    if let Some(panel) = on_close_panel.upgrade() {
+                        let handle = panel.update(cx, |panel, cx| {
+                            if !panel.goto_column_open {
+                                // 走的是面板自己的出口（`close_goto_column` / `submit_goto_column`）：
+                                // 它们自己会回焦点，这里不重复
+                                return None;
+                            }
+                            panel.goto_column_open = false;
+                            panel.goto_column_error = None;
+                            cx.notify();
+                            Some(panel.grid.read(cx).focus_handle(cx))
+                        });
+                        if let Some(handle) = handle {
+                            window.focus(&handle, cx);
+                        }
+                    }
+                })
+        });
     }
 
     /// 【第 72 批】「获取全部数据」确认浮层

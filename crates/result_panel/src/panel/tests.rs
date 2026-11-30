@@ -6614,10 +6614,14 @@ fn goto_column_target_matches_its_name_then_its_one_based_index(
     });
 }
 
-/// 【第 75 批】跳列浮层：开 → 遮罩挂上；提交后 → 选中该列（**组件列 = 显示列 + 1**）、
-/// 行保持不动、浮层收掉。
+/// 【第 75 批】跳列浮层：开 → 层挂上；提交后 → 选中该列（**组件列 = 显示列 + 1**）、
+/// 行保持不动、层收掉。
+///
+/// 【弹层迁移刀 4】落地面换成窗口级 `Dialog`：断言补 `has_active_dialog`（层真的挂到窗口），
+/// 面板级遮罩选择器 `editor-result-goto-column` 已随迁移删除，改断 `-card` / `-go`。
 #[gpui_kit::test]
 fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     let grid = cx.update(|_w, app| panel.read(app).grid.clone());
@@ -6629,12 +6633,16 @@ fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::Te
     assert!(opened, "有列时可跳");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-goto-column").is_some(),
-        "打开后遮罩要挂上"
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "跳列应作为窗口级 dialog 挂上"
+    );
+    assert!(
+        cx.debug_bounds("editor-result-goto-column-card").is_some(),
+        "打开后对话框正文要挂上"
     );
     assert!(
         cx.debug_bounds("editor-result-goto-column-go").is_some(),
-        "浮层要有「跳转」钮"
+        "对话框要有「跳转」钮"
     );
 
     // 输列名「amount」（第 2 个数据列 → 组件列 2）并提交
@@ -6652,20 +6660,27 @@ fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::Te
         Some((1, 2)),
         "选中 amount（组件列 2），且**行保持 1**（上游是 scrollToRow(CURRENT)，不是跳首行）"
     );
-    assert!(!open, "提交后浮层要收");
+    assert!(!open, "提交后层要收");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-goto-column").is_none(),
-        "收掉后遮罩不应再渲染"
+        !cx.update(|window, cx| window.has_active_dialog(cx)),
+        "收掉后窗口层要一起收"
+    );
+    assert!(
+        cx.debug_bounds("editor-result-goto-column-card").is_none(),
+        "收掉后正文不应再渲染"
     );
 }
 
-/// 【第 75 批】跳列失败要**留在浮层里**说原因（DBeaver 弹错后不关对话框）：
-/// 未知列名、序号越界都不收浮层，错误行照常渲染出来。
+/// 【第 75 批】跳列失败要**留在对话框里**说原因（DBeaver 弹错后不关对话框）：
+/// 未知列名、序号越界都不收层，错误行照常渲染出来。
+///
+/// 【弹层迁移刀 4】层挪到窗口级 `Dialog`：断言补 `has_active_dialog`，遮罩选择器改断 `-card`。
 #[gpui_kit::test]
 fn an_unknown_column_keeps_the_overlay_open_with_the_reason(
     cx: &mut gpui_kit::TestAppContext,
 ) {
+    use gpui_kit::component::WindowExt as _;
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
@@ -6678,19 +6693,24 @@ fn an_unknown_column_keeps_the_overlay_open_with_the_reason(
 
     assert!(
         cx.update(|_w, app| panel.read(app).goto_column_for_test(app)),
-        "失败不能顺手关掉浮层"
+        "失败不能顺手关掉层"
+    );
+    assert!(
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "失败时窗口层要留着"
     );
     assert!(
         cx.debug_bounds("editor-result-goto-column-error").is_some(),
         "错误行要渲染出来"
     );
 
-    // 改成合法序号再提交：这次成功并收浮层
+    // 改成合法序号再提交：这次成功并收层
     cx.update(|window, app| {
         panel.update(app, |p, cx| p.set_goto_column_text_for_test("2", window, cx));
     });
     cx.update(|window, app| panel.update(app, |p, cx| p.submit_goto_column(window, cx)));
     assert!(!cx.update(|_w, app| panel.read(app).goto_column_for_test(app)));
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "成功后层要收");
 }
 
 /// 【第 76 批】`CTRL+ALT+C` 选列（DBeaver `CMD_SELECT_COLUMNS`，

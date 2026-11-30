@@ -85,7 +85,7 @@
 | 1 | **样板：取全部确认 → `Dialog`**（最小、只有确定/取消，无输入框） | `cargo check` + 单测；`editor-result-fetch-all-confirm*` 断言迁移到新渲染入口后仍绿 | ✅ 见下 |
 | 2 | `ESC` 让路：interceptor 里 `has_active_dialog` → `return` 不 `stop_propagation`；`dismiss_overlay` 对已迁层不再处理 | 一条「dialog 开着按 `ESC` 只关一次」的用例 | ✅ 让路已落地（与刀 1 同批，否则必双触发）；「只关一次」的按键用例**待补**（headless 下按键到 dialog 层需另起窗口，见 §5 注） |
 | 3 | 自动刷新配置（有 `InputState` + 勾选，验证「开前建实体」的写法） | 同上 + 焦点落在输入框 | ✅ 见 §4.2（3 条口径）：`cargo check`（result-panel + app）通过；单测 543 全绿（补了焦点断言）；`preview` 示例另有一处**与本刀无关的既有编译错**（见 §4.2 尾注） |
-| 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 | 未动 |
+| 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 | ✅ 见 §4.3：`cargo check`（result-panel）通过；单测 543 全绿（失败不关层 + 成功收层的断言都在）；同时发现**键位入口断链**（见 §4.3 尾注） |
 | 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | 未动 |
 | 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | 未动 |
 | 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 | 未动 |
@@ -115,6 +115,21 @@
 - 坑（本刀实测）：**一个元素只能挂一个 `debug_selector`**（后写覆盖前写，`gpui-pre/src/elements/div.rs:909` 是 `= Some(f())`），一开始在同一个 `div` 上同时挂 `-card` 与 `-settings`，导致 `-card` 查不到、用例红；收口为只留 `-card`。
 - 验证：`cargo check -p rds-result-panel --lib` exit 0（无新 warning）；`cargo check -p rds-app --lib` exit 0；单测 **543 passed / 0 failed**。
 - 尾注（**与本刀无关的既有问题**）：`cargo check -p rds-result-panel --examples` 报 `preview.rs:198 missing field actual_rows in initializer of ResultToolbar`——该字段由 `0bfe5491`（feat(app): 结果区「统计行数」接通）加入 `ResultToolbar`，当时没同步示例；不在本刀范围，未擅自改。
+
+### 4.3 第 4 刀落地明细（跳转到列）
+
+- `panel/dialog.rs`：`render_goto_column(&self, cx: &App) -> AnyElement` → `open_goto_column_dialog(&self, window, cx)`（原 `:138-271` 整段替换）。宽度保原值 384px（`RESULT_GOTO_COLUMN_WIDTH * 16.0`）。
+- 与前几刀不同的一处：本层的关闭路径要**回焦点到网格**。做法：
+  - `close_goto_column` / `submit_goto_column` 先收标志再 `close_dialog`，随后各自 `window.focus(grid)`；
+  - ✕ / `ESC` 走组件 `on_close`（不经过面板方法），所以 `on_close` 里**也**清标志 + 回焦点，
+    仅当标志还是 `true` 时执行（避免与面板出口重复聚焦）。
+  - 理由：焦点若不还回网格，`✕` 之后网格键位全部失效（第 70 批 `row_jump_focus` 同一条坑）。
+- builder 每帧读实时状态：`goto_column_error`（错误行随提交结果变）与 `columns().len()`（列数行）。
+- 测试：两条跳列用例补 `has_active_dialog`，遮罩选择器改名断 `-card`；其余语义不变。
+- 尾注（**既有问题，未擅自修**）：`ctrl-shift-g` 的 action `GotoColumn` 有绑定（`editor_keys.rs:125`）但
+  全仓没有处理器消费——文档里记的 `EditorHostPanel::on_goto_column`（`exec/edit_cmds.rs`）文件已不存在，
+  `ResultRequest` 里也没有 `AskGotoColumn` 变体。结论：**跳转到列当前只有测试能打开**（`open_goto_column`
+  在用例之外 0 调用点）。修法属行为改动（接 action 或补请求变体），留给用户决定。
 
 ## 5. 测试影响（迁移前必须核到的点）
 现在用例是在**面板渲染树**里找 selector。dialog 层属于 `Root`，面板单测若只画面板实体，selector 会查不到。迁移时每个弹层都要先确认用例的绘制入口：

@@ -9292,8 +9292,8 @@ if changed { /* 已撤销 */ } else { /* 没有可撤销 */ }
 | 面板提交 | `ResultPanel::submit_goto_column`：解析 → 命中跳 + 收浮层 + 焦点回网格；未命中把原因留在浮层（**不关**） |
 | 面板关闭 | `ResultPanel::close_goto_column`：收开关 + 焦点回网格 |
 | 端口 | `ResultRequest::SubmitGotoColumn` / `CloseGotoColumn`（浮层钮与 Esc 只有 `&App`，拿不到 window） |
-| 渲染 | `panel/dialog.rs::render_goto_column` + `panel/render.rs` 第四层浮层；宽度 `ui::RESULT_GOTO_COLUMN_WIDTH = 24.0` |
-| 键位 | `ctrl-shift-g` → `RESULT_GRID_CONTEXT`（`app/main.rs` + 测试 `bind_editor_keys`） |
+| 渲染 | 【弹层迁移刀 4】`panel/dialog.rs::open_goto_column_dialog`（窗口级 `Dialog`，宽保原值 `ui::RESULT_GOTO_COLUMN_WIDTH = 24.0` → 384px）；`panel/render.rs` 不再有面板内挂载点 |
+| 键位 | `ctrl-shift-g` → `RESULT_GRID_CONTEXT`（`app/main.rs` + 测试 `bind_editor_keys`）；**注意入口断链**（见 §9.58.9） |
 
 解析是纯函数 `goto_column_target(&self, input, cx) -> Result<usize, String>`：先名字
 （`eq_ignore_ascii_case`）→ 再 1 基序号 `1..=列数` → 不然「未知列名：…」。
@@ -9319,7 +9319,8 @@ Enter 与浮层「跳转」钮同一终点：前者在面板订阅里有 window�
 
 #### 9.58.6 有意差异
 
-- 上游是 `InputDialog`（模态窗口），本仓是面板内遮罩卡片（与 SQL 预览 / 筛选设置 / 取全部确认同范式）。
+- 【刀 4 已改】上游是 `InputDialog`（模态窗口），本仓原先是面板内遮罩卡片，**现为窗口级 `Dialog`**
+  （`open_goto_column_dialog`；整窗覆盖、背板不可点关、`ESC` 归层、✕ 由组件自带）。
 - 上游预填当前属性名且默认全选；本仓放 placeholder（`InputState` 无 `select_all`，预填会拼串，与第 70 批行号框同一条理由）。
 - 上游带内容补全；本仓 `InputState` 无补全通道。
 - 重名：上游 `put` 后到覆盖，本仓取**第一个**（列序稳定，跳转结果可预期）。
@@ -9367,6 +9368,28 @@ editor（`view/tests/results_a.rs`）：
   （`column_browser_filter_clears_on_escape`），补测留待统一处理；
 - `SHIFT+ENTER`、`ESC`（`cell.reset`）、`CTRL+BACKSPACE`、`CTRL+ALT+C` / `CTRL+ALT+R`、
   `ALT+SHIFT+ARROW` 仍未接，见 §9.48.5。
+
+#### 9.58.9 弹层迁移刀 4（落地面换窗口级 `Dialog`）+ 入口断链
+
+- 落地面：`panel/dialog.rs::render_goto_column(&self, cx: &App)` → `open_goto_column_dialog(&self, window, cx)`。
+  组件 `Dialog` 自带标题区与 ✕（自绘 ✕ 与 `close_queue2` 删除；取消钮复用 `close_queue`）；
+  宽度保原值 `px(RESULT_GOTO_COLUMN_WIDTH * 16.0)` = 384px；`.overlay_closable(false)`；`ESC` 归层的 `keyboard`。
+  builder 每帧读实时 `goto_column_error` 与列数（`grid.read(cx).delegate().columns().len()`），
+  输入框实体仍是构造期建好的 `goto_column_input`（只 clone 句柄，不在 builder 里建）。
+- `panel/events.rs`：`open_goto_column` 在回填后开层、再交焦点；`close_goto_column` /
+  `submit_goto_column` 先收标志再 `close_dialog`（`has_active_dialog` 守卫），各自把焦点还回网格；
+  ✕ / `ESC` 走组件 `on_close`，那条路径也清标志 + 回焦点（否则 ✕ 后网格键位全失效）。
+- `panel/render.rs`：删面板内挂载点（原 `:1791-1795`）。
+- 测试：`the_goto_column_overlay_jumps_and_keeps_the_current_row` 与
+  `an_unknown_column_keeps_the_overlay_open_with_the_reason` 补 `has_active_dialog` 断言，
+  遮罩选择器 `editor-result-goto-column` 改断 `-card`；其余语义（列映射 / 行保持 / 失败不关层）不变。
+  验证：`cargo check -p rds-result-panel --lib` exit 0；单测 543 passed。
+- **入口断链（本刀发现的既有问题，未擅自修）**：§9.58.4 记的宿主处理器
+  `EditorHostPanel::on_goto_column`（`exec/edit_cmds.rs`）在仓库里**已不存在**
+  （`crates/app/src/exec/` 整个目录没有，`on_goto_column` 全仓 0 命中），`ResultRequest` 里也没有
+  文档提到的 `AskGotoColumn` 变体；`ctrl-shift-g` 的 action `GotoColumn` 仍有绑定（`editor_keys.rs:125`）
+  但无处理器消费。即：**当前唯一能打开「跳转到列」的是测试代码**。修法两种（接 action → `open_goto_column`，
+  或补 `ResultRequest::AskGotoColumn`），都属行为改动，等用户指方向。
 
 ### 9.59 第 76 批：`CTRL+ALT+C` / `CTRL+ALT+R` 选列 / 选行（`CMD_SELECT_COLUMNS` / `CMD_SELECT_ROWS`）
 
