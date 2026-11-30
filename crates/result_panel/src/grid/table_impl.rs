@@ -384,4 +384,33 @@ impl TableDelegate for ResultGridDelegate {
     fn cell_text(&self, row_ix: usize, col_ix: usize, _cx: &App) -> String {
         self.cell(row_ix, col_ix)
     }
+
+    /// 无障碍：这一格读给屏幕阅读器的文本
+    ///
+    /// 组件只在 `window.is_a11y_active()` 或 `test-support` 下取它
+    /// （`vendor/gpui-component/src/table/state.rs:1824-1828`），没开读屏时**不调用**，
+    /// 生产环境零开销。`a11y_cell`（`:1804-1831`）给每格挂了 `GridCell` / `aria_selected`
+    /// / `aria_column_index`，唯独内容要由这里给——返回 `None` 时那一格对读屏就是空白。
+    ///
+    /// 文本与 [`Self::cell_text`] 同源，都走 `self.cell(row_ix, col_ix)`：行号槽给行号
+    /// （含数组子行的 `1.1` 形式），数据列给 `row_cell_text`，真 NULL 给 `NULL_TEXT`。
+    /// 读屏与导出各算一套只会漂移。
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _cx: &App) -> Option<SharedString> {
+        let text = self.cell(row_ix, col_ix);
+        (!text.is_empty()).then(|| text.into())
+    }
+
+    /// 无障碍：整行读给屏幕阅读器的名字
+    ///
+    /// 组件默认实现是把这一行**所有** `cell_label` 逗号拼起来
+    /// （`vendor/gpui-component/src/table/delegate.rs:159-171`）；结果集一行几十列，
+    /// 读出来是一串没人跟得上的噪音。这里只报行号槽文案（`3` / `1.1`），与 DBeaver、
+    /// Excel「选中行读第 N 行」一致，具体值仍由单元格自己读。
+    fn row_label(&self, row_ix: usize, _cx: &App) -> Option<SharedString> {
+        // 同名**固有**方法（`grid/view_rows.rs:682`，单参数）优先解析，算的是行号槽文案。
+        // 别写成 `TableDelegate::row_label(...)`——那会调回本方法，自递归。
+        // 同理，crate 内任何裸写的 `delegate.row_label(row, cx)` 都会被固有方法遮蔽，
+        // 要调 trait 这一个必须全限定（`grid/tests.rs` 的用例是现成写法）。
+        Some(self.row_label(row_ix).into())
+    }
 }
