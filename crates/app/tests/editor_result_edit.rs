@@ -201,7 +201,7 @@ fn a_commit_draft_carries_the_update_and_the_row_map() {
     });
 
     let entry = store.active(&doc()).expect("有一条结果");
-    let draft = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0)).expect("能生成");
+    let draft = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0), store.local_rows(&doc(), 0)).expect("能生成");
     assert!(
         draft.sql.contains("UPDATE t SET name = '乙'"),
         "生成的 UPDATE 要带来源表名与只改的列：{}",
@@ -219,7 +219,7 @@ fn a_commit_without_pending_changes_is_refused() {
     let store = store_with_key(Some(vec!["id".to_string()]), ExecChannel::Source);
     let entry = store.active(&doc()).expect("有一条结果");
     // 没有变更集槽时也报「没有待提交的变更」——入口提示同一句话
-    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0)).unwrap_err();
+    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0), store.local_rows(&doc(), 0)).unwrap_err();
     assert!(err.contains("没有变更集") || err.contains("没有待提交的变更"), "{err}");
 }
 
@@ -230,7 +230,7 @@ fn a_commit_without_a_row_key_is_refused_at_the_source() {
         changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
     });
     let entry = store.active(&doc()).expect("有一条结果");
-    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0)).unwrap_err();
+    let err = build_commit(&doc(), 0, entry, store.change_set(&doc(), 0), store.local_rows(&doc(), 0)).unwrap_err();
     assert!(err.contains("主键"), "没有主键就不能生成 UPDATE：{err}");
 }
 
@@ -252,6 +252,8 @@ fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
         document: doc(),
         set_index: 0,
         per_line: vec![(0, vec![1])],
+        inserts: Vec::new(),
+        deletes: Vec::new(),
         skipped: 0,
     };
 
@@ -317,4 +319,102 @@ fn a_commit_receipt_without_a_registration_touches_nothing() {
         "{recorded:?}"
     );
     assert!(store.store().active(&doc()).is_none(), "没有在途登记：也不落槽");
+}
+
+/// M7-2：草稿要带上行叠加层的两类——新增行出 `INSERT`、标删行出 `DELETE`，
+/// 且顺序是"先加后删"（外键约束下先插后删更安全），映射分三条渠道各记各的。
+#[test]
+fn a_commit_draft_carries_inserts_and_deletes_from_the_row_overlay() {
+    let mut store = store_with_key(Some(vec!["id".to_string()]), ExecChannel::Source);
+    // 新增一行（id = 3、name = 丙）
+    store.mutate_local_rows(&doc(), 0, |set| {
+        let id = set.next_id();
+        set.push_local(result_panel::rowset::LocalRow::new(
+            id,
+            vec!["3".to_string(), "丙".to_string()],
+        ));
+    });
+    // 删掉数据行 1（id = 2）
+    store.mutate_local_rows(&doc(), 0, |set| set.mark_deleted(1));
+
+    let entry = store.active(&doc()).expect("有一条结果");
+    let draft = build_commit(
+        &doc(),
+        0,
+        entry,
+        store.change_set(&doc(), 0),
+        store.local_rows(&doc(), 0),
+    )
+    .expect("行叠加层本身就能生成草稿");
+    assert!(
+        draft
+            .sql
+            .contains("INSERT INTO t (id, name) VALUES (3, '丙');"),
+        "{}",
+        draft.sql
+    );
+    assert!(draft.sql.contains("DELETE FROM t WHERE id = 2;"), "{}", draft.sql);
+    assert!(
+        draft.sql.find("INSERT").unwrap() < draft.sql.find("DELETE").unwrap(),
+        "先加后删：{}",
+        draft.sql
+    );
+    assert_eq!(draft.in_flight.inserts.len(), 1, "INSERT 按本地行 id 记");
+    assert_eq!(draft.in_flight.deletes, vec![1], "DELETE 按数据行号记");
+    assert!(draft.in_flight.per_line.is_empty(), "没有改格就没有 UPDATE");
+    assert_eq!(draft.in_flight.skipped, 0);
+}
+
+/// M7-2：新增行写成功后从叠加层摘掉——留在叠加层会在下一次提交时再插一遍。
+#[test]
+fn a_commit_receipt_drops_the_committed_local_rows() {
+    let mut store = EditorResultStore::new();
+    let mut entry = entry_of(&envelope(ExecChannel::Source)).expect("表格回执能转成条目");
+    entry.key_columns = Some(vec!["id".to_string()]);
+    store.store_mut().push(entry, ResultPlacement::Replace, None);
+    let mut local_id = 0u64;
+    store.store_mut().mutate_local_rows(&doc(), 0, |set| {
+        local_id = set.next_id();
+        set.push_local(result_panel::rowset::LocalRow::new(
+            local_id,
+            vec!["3".to_string(), "丙".to_string()],
+        ));
+    });
+    assert_eq!(
+        store.store().local_rows(&doc(), 0).map(|set| set.local_count()),
+        Some(1),
+        "先有一行待插入"
+    );
+
+    store.begin_commit(CommitInFlight {
+        document: doc(),
+        set_index: 0,
+        per_line: Vec::new(),
+        inserts: vec![local_id],
+        deletes: Vec::new(),
+        skipped: 0,
+    });
+    let receipt = Envelope::new(
+        "doc-1",
+        "commit-4",
+        Some(9),
+        Outcome::Message("1 行受影响".into()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::NoSet,
+        ..meta(ExecChannel::Source, "insert into t (id, name) values (3, '丙')")
+    });
+    let recorded = store.record(&receipt);
+    assert!(matches!(
+        recorded,
+        rds_app::editor_result_store::Recorded::Commit { ok: true, .. }
+    ));
+    assert_eq!(
+        store
+            .store()
+            .local_rows(&doc(), 0)
+            .map(|set| set.local_count()),
+        Some(0),
+        "写进库的本地行不该留在叠加层（否则下次提交重复插入）"
+    );
 }

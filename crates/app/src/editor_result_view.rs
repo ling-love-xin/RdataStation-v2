@@ -746,10 +746,10 @@ impl EditorResultHost {
         }
     }
 
-    /// 写回提交草稿（`CommitPending` 用）：宿主侧把「结果条目 + 变更集」拼成一批 `UPDATE`
+    /// 写回提交草稿（`CommitPending` 用）：宿主侧把「结果条目 + 变更集 + 行叠加层」拼成一批语句
     ///
-    /// 每一步失败都带**具体原因**（没有活动结果集 / 没有变更集 / 没有待提交变更 /
-    /// 没有定位键 / 抽不出来源表 / 键列不在结果列里），由 `plan` 原样翻成拒绝文案。
+    /// 每一步失败都带**具体原因**（没有活动结果集 / 没有待提交变更 / 没有定位键 /
+    /// 抽不出来源表 / 键列不在结果列里），由 `plan` 原样翻成拒绝文案。
     fn commit_draft(&self, cx: &App) -> Result<CommitDraft, String> {
         let document = self.document(cx);
         let store = self.store.borrow();
@@ -765,6 +765,7 @@ impl EditorResultHost {
             set_index,
             entry,
             store.change_set(&document, set_index),
+            store.local_rows(&document, set_index),
         )
     }
 

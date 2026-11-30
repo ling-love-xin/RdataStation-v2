@@ -1,5 +1,9 @@
 //! 结果集单元格变更集（T2a-3）：脏单元格的收集、撤销与批量提交的 UPDATE 生成
 //!
+//! M7-2 起同一模块也出**新增行 / 删除行**的提交文本（[`commit_inserts_rows`] /
+//! [`commit_deletes_rows`]）——三类语句共用一套标识符引用与字面量规则，避免写回文本
+//! 在「改一格」与「加一行」两处各长一套引号逻辑。
+//!
 //! 变更集是面板持有的**唯一权威**：网格只画（`grid` 的脏格标记由它投影），
 //! 批量提交只从这里取数，回执只改这里的状态。
 //!
@@ -7,9 +11,10 @@
 //! 提交只 `SET` **变更过的列**——用户改了一格，不该把整行重写成结果里的样子
 //! （那是导出语义，写回语义是"只改你改的那一格"，与 DBeaver 一致）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::export::{RowKey, cell_literal, is_null_cell, quote_ident};
+use crate::rowset::LocalRow;
 
 /// 一个单元格的变更
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,6 +399,161 @@ pub fn commit_updates_rows(
     })
 }
 
+/// 新增行批量提交的产物（M7-2 增删行写回，与 [`CommitUpdates`] 同构）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInserts {
+    /// 多条 `INSERT` 拼接（空行分隔）
+    pub sql: String,
+    /// 整行没有可写列而跳过的行数（新增行还一格没填）
+    pub skipped: usize,
+    /// 每条 `INSERT` 对应的本地行 `id`（与 `sql` 里语句顺序一一对应；回执凭它摘本地行）
+    pub per_line: Vec<u64>,
+}
+
+/// 新增行批量提交生成的 `INSERT` 文本（**每行一条**）
+///
+/// ## 语义（与 [`commit_updates_rows`] 同一套字面量规则，调用方不用再猜）
+///
+/// - 一行一条 `INSERT INTO <表> (<填过的列>) VALUES (<字面量>);`
+/// - **只带用户填过的列**（格值非空才进列表）：空串格留给数据库的默认值 / `NULL`，
+///   与 DBeaver「新增行先空着、填了哪格写哪格」同口径。全空的行不生成语句（计入
+///   [`CommitInserts::skipped`]）——`INSERT INTO t () VALUES ()` 不是能跑的语法。
+/// - 值字面量走 [`cell_literal`]（与 UPDATE 同一套启发式）。
+/// - 新增行 id 与语句顺序一一对应地记进 [`CommitInserts::per_line`]：回执回来时，
+///   面板凭它把「已写进库」的本地行从叠加层摘掉（不是按行号——行号会随插入移位）。
+///
+/// ## 返回
+///
+/// `Err(说明)`：没有本地行 / 所有行都一格没填。**不 Err 而是跳过**那些空行：
+/// 一次插入十行、只填了三行时，拒掉整批比跳过更让人难受。
+pub fn commit_inserts_rows(
+    table: &str,
+    columns: &[String],
+    locals: &[LocalRow],
+) -> Result<CommitInserts, String> {
+    if locals.is_empty() {
+        return Err("没有待插入的本地行".to_string());
+    }
+    let target = quote_ident(table);
+    let mut lines = Vec::with_capacity(locals.len());
+    let mut per_line = Vec::with_capacity(locals.len());
+    let mut skipped = 0usize;
+    for row in locals {
+        let filled: Vec<usize> = (0..columns.len())
+            .filter(|ix| {
+                row.cells
+                    .get(*ix)
+                    .is_some_and(|cell| !cell.trim().is_empty())
+            })
+            .collect();
+        if filled.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        let names = filled
+            .iter()
+            .map(|ix| quote_ident(&columns[*ix]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let values = filled
+            .iter()
+            .map(|ix| cell_literal(Some(row.cells[*ix].as_str())))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("INSERT INTO {target} ({names}) VALUES ({values});"));
+        per_line.push(row.id);
+    }
+    if lines.is_empty() {
+        return Err(format!(
+            "{skipped} 行的格全是空的，没有可插入的列（先填至少一格再提交）"
+        ));
+    }
+    Ok(CommitInserts {
+        sql: format!("{}\n", lines.join("\n")),
+        skipped,
+        per_line,
+    })
+}
+
+/// 删除行批量提交的产物（M7-2 增删行写回）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDeletes {
+    /// 多条 `DELETE` 拼接（空行分隔）
+    pub sql: String,
+    /// 键值是 `NULL` 而跳过的行数（定位不到唯一一行）
+    pub skipped: usize,
+    /// 每条 `DELETE` 对应的**数据行号**（与 `sql` 里语句顺序一一对应）
+    pub per_line: Vec<usize>,
+}
+
+/// 删除行批量提交生成的 `DELETE` 文本（**每行一条**，按定位键 `WHERE`）
+///
+/// ## 语义（与 [`commit_updates_rows`] 同一套定位口径）
+///
+/// - 一行一条 `DELETE FROM <表> WHERE <键列> = <原键值>;`——键值**从 `rows` 取**
+///   （本地行与底层行号都在 `rows` 里；行号顺序稳定，不会因删除而滑移）。
+/// - 多列键按 [`RowKey`] 顺序 `AND` 串。
+/// - 键值 `NULL`（或缺格）的行**跳过**：`WHERE k = NULL` 永远不成立，而 `IS NULL`
+///   删的不止一行——宁可少删一行并如实报告。
+/// - 键列不在结果列里 → 整份回绝（`Err`）：定位不到就删，是删错表的风险。
+pub fn commit_deletes_rows(
+    table: &str,
+    key: &RowKey,
+    columns: &[String],
+    rows: &[Vec<String>],
+    deleted: &BTreeSet<usize>,
+) -> Result<CommitDeletes, String> {
+    if deleted.is_empty() {
+        return Err("没有待删除的行".to_string());
+    }
+    let key_ix = key.indices(columns).ok_or_else(|| {
+        format!(
+            "键列 {} 不在结果列里（列名要按结果集里的原样给）",
+            key.columns().join(", ")
+        )
+    })?;
+    let target = quote_ident(table);
+    let mut lines = Vec::with_capacity(deleted.len());
+    let mut per_line = Vec::with_capacity(deleted.len());
+    let mut skipped = 0usize;
+    for row in deleted {
+        let Some(cells) = rows.get(*row) else {
+            skipped += 1;
+            continue;
+        };
+        let key_missing = key_ix
+            .iter()
+            .any(|ix| is_null_cell(cells.get(*ix).map(String::as_str)));
+        if key_missing {
+            skipped += 1;
+            continue;
+        }
+        let predicate = key_ix
+            .iter()
+            .map(|ix| {
+                format!(
+                    "{} = {}",
+                    quote_ident(&columns[*ix]),
+                    cell_literal(Some(cells[*ix].as_str()))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        lines.push(format!("DELETE FROM {target} WHERE {predicate};"));
+        per_line.push(*row);
+    }
+    if lines.is_empty() {
+        return Err(format!(
+            "{skipped} 行的键值是 NULL（定位不到一行），已全部跳过"
+        ));
+    }
+    Ok(CommitDeletes {
+        sql: format!("{}\n", lines.join("\n")),
+        skipped,
+        per_line,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,5 +800,113 @@ mod tests {
         assert!(!h.can_undo());
         assert!(!h.can_redo());
         assert_eq!(h.undo_len(), 0);
+    }
+
+    // ---------- M7-2：新增行 / 删除行的提交文本 ----------
+
+    #[test]
+    fn commit_inserts_rows_writes_only_filled_columns() {
+        let columns = vec!["id".to_string(), "name".to_string(), "price".to_string()];
+        let locals = vec![
+            LocalRow::new(1, vec![String::new(), "梨".to_string(), String::new()]),
+            LocalRow::new(
+                2,
+                vec!["9".to_string(), "O'Brien".to_string(), "4.5".to_string()],
+            ),
+        ];
+        let inserts = commit_inserts_rows("fruit", &columns, &locals).unwrap();
+        assert_eq!(inserts.skipped, 0);
+        // 只带填过的列：空串格留给数据库的默认值
+        assert!(
+            inserts
+                .sql
+                .contains("INSERT INTO fruit (name) VALUES ('梨');")
+        );
+        // 单引号双写；数字原样
+        assert!(
+            inserts.sql.contains(
+                "INSERT INTO fruit (id, name, price) VALUES (9, 'O''Brien', 4.5);"
+            )
+        );
+        assert_eq!(inserts.per_line, vec![1, 2], "按本地行 id 记，不按行号");
+    }
+
+    #[test]
+    fn commit_inserts_rows_skips_rows_with_no_filled_cell() {
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let locals = vec![
+            LocalRow::new(3, vec![String::new(), String::new()]),
+            LocalRow::new(4, vec!["  ".to_string(), "x".to_string()]),
+        ];
+        let inserts = commit_inserts_rows("t", &columns, &locals).unwrap();
+        assert_eq!(inserts.skipped, 1, "全空格的行不算填过");
+        assert_eq!(inserts.per_line, vec![4]);
+        assert!(inserts.sql.contains("INSERT INTO t (name) VALUES ('x');"));
+
+        let err = commit_inserts_rows(
+            "t",
+            &columns,
+            &[LocalRow::new(5, vec![String::new(); 2])],
+        )
+        .unwrap_err();
+        assert!(err.contains("全是空的"));
+    }
+
+    #[test]
+    fn commit_inserts_rows_refuses_without_local_rows() {
+        let err = commit_inserts_rows("t", &["id".to_string()], &[]).unwrap_err();
+        assert!(err.contains("没有待插入的本地行"));
+    }
+
+    #[test]
+    fn commit_deletes_rows_emits_one_delete_per_row() {
+        let key = RowKey::new(["a", "b"]).unwrap();
+        let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let rows = vec![
+            vec!["1".to_string(), "x".to_string(), "旧".to_string()],
+            vec!["2".to_string(), "y".to_string(), "旧2".to_string()],
+        ];
+        let deleted = BTreeSet::from([0usize, 1usize]);
+        let deletes = commit_deletes_rows("t", &key, &columns, &rows, &deleted).unwrap();
+        assert_eq!(deletes.skipped, 0);
+        assert!(
+            deletes
+                .sql
+                .contains("DELETE FROM t WHERE a = 1 AND b = 'x';")
+        );
+        assert!(
+            deletes
+                .sql
+                .contains("DELETE FROM t WHERE a = 2 AND b = 'y';")
+        );
+        assert_eq!(deletes.per_line, vec![0, 1]);
+    }
+
+    #[test]
+    fn commit_deletes_rows_skips_null_key() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let rows = vec![
+            vec!["NULL".to_string(), "无名".to_string()],
+            vec!["2".to_string(), "有号".to_string()],
+        ];
+        let deleted = BTreeSet::from([0usize, 1usize]);
+        let deletes = commit_deletes_rows("t", &key, &columns, &rows, &deleted).unwrap();
+        assert_eq!(deletes.skipped, 1);
+        assert!(!deletes.sql.contains("id = NULL"));
+        assert_eq!(deletes.per_line, vec![1]);
+    }
+
+    #[test]
+    fn commit_deletes_rows_refuses_when_key_column_missing() {
+        let key = RowKey::single("id");
+        let columns = vec!["name".to_string()];
+        let rows = vec![vec!["无名".to_string()]];
+        let deleted = BTreeSet::from([0usize]);
+        let err = commit_deletes_rows("t", &key, &columns, &rows, &deleted).unwrap_err();
+        assert!(err.contains("键列 id 不在结果列里"));
+
+        let err = commit_deletes_rows("t", &key, &columns, &rows, &BTreeSet::new()).unwrap_err();
+        assert!(err.contains("没有待删除的行"));
     }
 }

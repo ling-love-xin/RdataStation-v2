@@ -8,8 +8,9 @@
 //   - 只翻**查数据**的请求（刷新 / 按条件重查 / 筛选设置应用 / 历史导航 / 分析 / 引用行）；
 //   - 分段取数（取下一段 / 取全部 / 取全部确认）不在这里：新执行契约没有 `Segment` 形态，
 //     属执行通道扩展（矩阵 §3-1），这里不假装能翻；
-//   - 行编辑与变更集提交（`CommitPending` / 行增删 / 重置格）不在这里：写库路径归 M7-6，
-//     且用户口径对非结果集表格只要读 / 排序 / 筛选；
+//   - 写回提交（`CommitPending`）的语句生成在 [`build_commit`]：3-6-4 起是 `UPDATE`，
+//     M7-2 起含新增行的 `INSERT` 与删行的 `DELETE`；重置格 / 撤销 / 重做仍在
+//     `editor_result_edit`（那是纯内存，不写库）；
 //   - 洞察（缺口 2）与结果持久化（缺口 3）同样交回上层，各自有归属。
 //
 // 落位口径照旧宿主 `host/results/*`：
@@ -20,9 +21,12 @@
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
 use gpui_kit::{App, Window};
-use result_panel::changes::{commit_updates_rows, ChangeSet};
+use result_panel::changes::{
+    commit_deletes_rows, commit_inserts_rows, commit_updates_rows, ChangeSet,
+};
 use result_panel::export::table_from_sql;
 use result_panel::ports::ResultRequest;
+use result_panel::rowset::{LocalRow, LocalRowSet};
 use result_panel::store::ResultEntry;
 use std::rc::Rc;
 
@@ -41,7 +45,7 @@ pub struct PanelFacts {
     pub history: Option<(usize, String)>,
     /// 历史里指定下标的 SQL（箭头下拉选中某一条）
     pub history_at: Option<String>,
-    /// 写回提交的草稿（`CommitPending` 时由宿主算好：UPDATE 文本 + 逐条行映射 + 槽位）
+    /// 写回提交的草稿（`CommitPending` 时由宿主算好：语句文本 + 逐条映射 + 槽位）
     ///
     /// 为什么是 `Option<Result<…, String>>`：
     /// - 外层 `None` = 宿主没算（这条请求不是提交，或没有活动结果集）；
@@ -50,12 +54,13 @@ pub struct PanelFacts {
     pub commit: Option<Result<CommitDraft, String>>,
 }
 
-/// 写回提交的草稿（宿主算好、出口原样发出去的一批 `UPDATE`）
+/// 写回提交的草稿（宿主算好、出口原样发出去的一批语句）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitDraft {
-    /// 多条 `UPDATE` 拼接（空行分隔；面板 `commit_updates_rows` 生成）
+    /// 语句拼接（M7-2 起是三类：新增行的 `INSERT`、改格的 `UPDATE`、删行的 `DELETE`；
+    /// 每类内部空行分隔，类与类之间也空行分隔）
     pub sql: String,
-    /// 发出去之后登记在途的凭据（回执回来时按 `per_line` 逐格回投）
+    /// 发出去之后登记在途的凭据（回执回来时按 `per_line` / `inserts` / `deletes` 回投）
     pub in_flight: CommitInFlight,
 }
 
@@ -81,7 +86,8 @@ pub struct SqlRun {
 pub enum Plan {
     /// 可提交
     Run(SqlRun),
-    /// 写回提交（`CommitPending`）：在条目记的连接上发这批 `UPDATE`，**不落结果槽**
+    /// 写回提交（`CommitPending`）：在条目记的连接上发这批语句（`INSERT` / `UPDATE` /
+    /// `DELETE`），**不落结果槽**
     ///
     /// 为什么单独一档而不是塞进 `Run`：提交与重查的结局处理不同——重查要把回执落进
     /// 结果槽（`Replace`/`NewSet`），提交只能登记在途、等回执回投变更集标记；
@@ -276,7 +282,7 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                         show_sql: false,
                         notice: (draft.in_flight.skipped > 0).then(|| {
                             format!(
-                                "{} 行的键值是 NULL，已跳过（宁可少改一行，也不生成改不到行的 UPDATE）",
+                                "{} 行被跳过（键值为 NULL、或新增行一格没填）：宁可少写一行，也不生成定位不到行的语句",
                                 draft.in_flight.skipped
                             )
                         }),
@@ -292,40 +298,107 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
     }
 }
 
-/// 写回提交的草稿：把「结果条目 + 变更集」拼成一批 `UPDATE`（纯函数，单测直接喂数据）
+/// 写回提交的草稿：把「结果条目 + 变更集 + 行叠加层」拼成一批语句（纯函数，单测直接喂数据）
 ///
-/// 判定顺序照旧实现 `submit_pending_changes`（`editor_body.rs:218-319`）的后几道：
-/// ① 有变更集/有待提交变更 → ② 有定位键（`entry.key_columns`）→ ③ 有来源表名
-/// （旧 `default_table_name`）→ 生成 UPDATE（键列缺失 / 键值 NULL 在
-/// [`commit_updates_rows`] 里各自报）。**在途提交**那道不在这里：它由宿主在发之前看
-/// `commit_in_flight()`，出口在这里再判一次会因为"刚登记过"而误拒。
+/// 判定顺序照旧实现 `submit_pending_changes`（`editor_body.rs:218-319`）的后几道，M7-2 起
+/// 多了行叠加层的两类：
+/// ① 有来源表名（旧 `default_table_name`）——三类语句都要它，先判；
+/// ② 新增行（`locals.local_rows()`）：只带填过的列，整行全空的行跳过；
+/// ③ 改格（`changes.pending_by_row()`）：被标删的行上的格编辑不进 `UPDATE`（那行马上要删）；
+/// ④ 删行（`locals.deleted_rows()`）：按定位键 `WHERE`，键值 NULL 的行跳过；
+/// ⑤ 三类都空 → 拒绝（"没有待提交的变更"）。
+/// **在途提交**那道不在这里：它由宿主在发之前看 `commit_in_flight()`，出口在这里再判一次
+/// 会因为"刚登记过"而误拒。
 pub fn build_commit(
     document: &DocumentId,
     set_index: usize,
     entry: &ResultEntry,
     changes: Option<&ChangeSet>,
+    locals: Option<&LocalRowSet>,
 ) -> Result<CommitDraft, String> {
-    let Some(changes) = changes else {
-        return Err("这份结果没有变更集".to_string());
-    };
-    let pending = changes.pending_by_row();
-    if pending.is_empty() {
+    let table = table_from_sql(&entry.sql).ok_or_else(|| {
+        "这份结果的 SQL 抽不出来源表名，无法生成写回语句（先按表查询取结果）".to_string()
+    })?;
+    let deleted = locals.map(|set| set.deleted_rows().clone()).unwrap_or_default();
+    let pending = changes
+        .map(|changes| changes.pending_by_row())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(row, _)| !deleted.contains(row))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let local_rows: Vec<LocalRow> = locals
+        .map(|set| set.local_rows().to_vec())
+        .unwrap_or_default();
+    // 整行一格没填的"新增空行"不进语句：`INSERT INTO t () VALUES ()` 不是能跑的语法，
+    // 而且用户常常先插一行、还没填就要提交别的东西
+    let filled: Vec<LocalRow> = local_rows
+        .into_iter()
+        .filter(|row| row.cells.iter().any(|cell| !cell.trim().is_empty()))
+        .collect();
+
+    let mut statements: Vec<String> = Vec::new();
+    let mut inserts: Vec<u64> = Vec::new();
+    let mut per_line: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut deletes: Vec<usize> = Vec::new();
+    let mut skipped = 0usize;
+
+    // ① 新增行
+    if !filled.is_empty() {
+        let generated = commit_inserts_rows(&table, &entry.columns, &filled)?;
+        statements.push(generated.sql.trim_end().to_string());
+        skipped += generated.skipped;
+        inserts = generated.per_line;
+    }
+    // ② 改格
+    if !pending.is_empty() {
+        let Some(key) = entry.row_key() else {
+            return Err("这份结果没有主键/唯一键，无法定位要更新的行".to_string());
+        };
+        let updates = commit_updates_rows(&table, &key, &entry.columns, &entry.rows, &pending)?;
+        statements.push(updates.sql.trim_end().to_string());
+        skipped += updates.skipped;
+        per_line = updates.per_line;
+    }
+    // ③ 删行
+    if !deleted.is_empty() {
+        let Some(key) = entry.row_key() else {
+            return Err("这份结果没有主键/唯一键，无法定位要删除的行".to_string());
+        };
+        // 键列必须都在结果列里（`indices` 是私有读口，这里按同一判据判：每个键列都能在
+        // 结果列里按原名找到）——不在就整份回绝，不让它掉进下面"键值全 NULL"的跳过分支
+        if !key
+            .columns()
+            .iter()
+            .all(|name| entry.columns.iter().any(|column| column == name))
+        {
+            return Err(format!(
+                "键列 {} 不在结果列里（列名要按结果集里的原样给）",
+                key.columns().join(", ")
+            ));
+        }
+        // 键列已在列里，生成器此时只可能因为"键值全 NULL"报错——那些行一条也定位不到，
+        // 如实计进跳过，其余类别照常提交
+        match commit_deletes_rows(&table, &key, &entry.columns, &entry.rows, &deleted) {
+            Ok(generated) => {
+                statements.push(generated.sql.trim_end().to_string());
+                skipped += generated.skipped;
+                deletes = generated.per_line;
+            }
+            Err(_) => skipped += deleted.len(),
+        }
+    }
+    if statements.is_empty() {
         return Err("没有待提交的变更".to_string());
     }
-    let Some(key) = entry.row_key() else {
-        return Err("这份结果没有主键/唯一键，无法定位要更新的行".to_string());
-    };
-    let table = table_from_sql(&entry.sql).ok_or_else(|| {
-        "这份结果的 SQL 抽不出来源表名，无法生成 UPDATE（先按表查询取结果）".to_string()
-    })?;
-    let updates = commit_updates_rows(&table, &key, &entry.columns, &entry.rows, &pending)?;
     Ok(CommitDraft {
-        sql: updates.sql,
+        sql: format!("{}\n", statements.join("\n\n")),
         in_flight: CommitInFlight {
             document: document.clone(),
             set_index,
-            per_line: updates.per_line,
-            skipped: updates.skipped,
+            per_line,
+            inserts,
+            deletes,
+            skipped,
         },
     })
 }

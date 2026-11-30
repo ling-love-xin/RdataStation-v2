@@ -92,7 +92,13 @@ pub struct CommitInFlight {
     pub set_index: usize,
     /// 每条 `UPDATE` 对应的 `(数据行号, 变更列)`——逐格回投的依据
     pub per_line: Vec<(usize, Vec<usize>)>,
-    /// 因键值 NULL 被跳过的行数（提交了但没写；状态栏据此提示）
+    /// 每条 `INSERT` 对应的**本地行 id**（M7-2：写成功后凭它把本地行从叠加层摘掉，
+    /// 不按行号——行号会随插入移位，且本地行本来就没有库里的行号）
+    pub inserts: Vec<u64>,
+    /// 每条 `DELETE` 对应的**数据行号**（M7-2：写成功后删除标记保留——它表达的正是
+    /// 「库里这行没了」，清掉会让被删的行重新出现）
+    pub deletes: Vec<usize>,
+    /// 因键值 NULL / 整行为空被跳过的行数（提交了但没写；状态栏据此提示）
     pub skipped: usize,
 }
 
@@ -217,6 +223,18 @@ impl EditorResultStore {
         if marked {
             marked = self.store.change_set(&document, in_flight.set_index).is_some();
         }
+        // 新增行（M7-2）：写进库了就从叠加层摘掉——留在叠加层会在**下次提交时再插一遍**，
+        // 而库里那一行要等重查才会以数据行回来（摘掉后短暂"少一行"，比重复插入安全）。
+        if ok && !in_flight.inserts.is_empty() {
+            self.store
+                .mutate_local_rows(&document, in_flight.set_index, |set| {
+                    for id in &in_flight.inserts {
+                        set.remove_local(*id);
+                    }
+                });
+        }
+        // 删除行：删除标记**保留**——它表达的正是「库里这行没了」；清掉会让被删的行重新出现。
+        // 代价是叠加层仍显脏（状态栏计数不清零），这是"提交后需重查确认"的已知缺口。
         self.commit = None;
         Recorded::Commit { ok, marked }
     }
