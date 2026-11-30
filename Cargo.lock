@@ -8369,37 +8369,6 @@ name = "rds-driver-sql"
 version = "0.2.15"
 
 [[package]]
-name = "rds-editor"
-version = "0.2.15"
-dependencies = [
- "anyhow",
- "arrow",
- "base64 0.22.1",
- "chrono",
- "duckdb",
- "encoding_rs",
- "gpui-kit",
- "jupyter-protocol",
- "lsp-types",
- "rds-database",
- "rds-engine",
- "rds-file-meta",
- "rds-kernel",
- "rds-paths",
- "rds-property",
- "rds-result-panel",
- "rds-settings",
- "rds-shared",
- "rds-workbench-shell",
- "rfd",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "rds-editor-model"
 version = "0.2.15"
 dependencies = [
