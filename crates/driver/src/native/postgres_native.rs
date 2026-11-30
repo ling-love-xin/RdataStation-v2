@@ -1275,6 +1275,11 @@ impl Database for PostgresNativeDatabase {
         Some(self)
     }
 
+    fn cursor_session(&self) -> Option<&dyn crate::fetch::CursorSession> {
+        // `WITH HOLD` 游标 + 单连接：能力表里 `server_cursor = true` 的那一个。
+        Some(self)
+    }
+
     async fn list_catalogs(&self) -> Result<Vec<String>, CoreError> {
         self.get_catalogs()
             .await

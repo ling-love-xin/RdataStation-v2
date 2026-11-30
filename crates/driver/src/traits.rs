@@ -379,6 +379,15 @@ pub trait Database: Send + Sync {
         None
     }
 
+    /// 服务端游标会话（只有 `Control::server_cursor = true` 的驱动返回 `Some`）。
+    ///
+    /// 为什么挂在 `Database` 上而不是让消费方自己 downcast：engine 拿到的是
+    /// `DynDatabase`（`Arc<dyn Database>`），trait 上不给入口就永远够不到会话。
+    /// 默认 `None` = 该驱动只能走无状态分页（`execute_paged`）。
+    fn cursor_session(&self) -> Option<&dyn crate::fetch::CursorSession> {
+        None
+    }
+
     /// 获取连接池状态（仅池化数据库支持）
     ///
     /// 返回连接池的运行时指标。非池化数据库（如 SQLite/DuckDB 单连接）返回 None。

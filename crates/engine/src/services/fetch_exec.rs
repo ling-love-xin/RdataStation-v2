@@ -29,8 +29,8 @@ use std::num::NonZeroU32;
 use tokio_util::sync::CancellationToken;
 
 use crate::driver::fetch::{
-    Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl,
-    Page, PageRows, PageSink,
+    Applied, Consistency, CursorSession, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan,
+    Flow, LimitImpl, Page, PageRows, PageSink,
 };
 use crate::driver::traits::DynDatabase;
 use shared::error::{CoreError, DatabaseError};
@@ -133,6 +133,122 @@ fn cancelled_error(sql: &str) -> CoreError {
     })
 }
 
+/// 有服务端游标会话的驱动走这条：位置在服务端，跨页是**同一快照**。
+///
+/// 与 [`fetch`] 的差别只有两点：① 取数调 `fetch_cursor` 而不是 `execute_paged`
+/// （`want` 是「往后取多少」，不是「从第几行开始」）；② 汇总时**保留**会话自报的
+/// `consistency`——它本来就是 `Stable`，硬改成 `Moving` 等于把事实抹掉。
+///
+/// 游标必须关：成功关、失败也关（失败路径 `?` 会提前返回，所以这里把循环单独包一层）。
+async fn fetch_via_cursor(
+    session: &dyn CursorSession,
+    sql: &str,
+    cap: Option<u64>,
+    cancel: CancellationToken,
+) -> Result<FetchOutcome, CoreError> {
+    session.open_cursor(sql).await?;
+    let outcome = cursor_loop(session, sql, cap, cancel).await;
+    let close = session.close_cursor().await;
+    match outcome {
+        Ok(out) => {
+            close?;
+            Ok(out)
+        }
+        Err(err) => {
+            // 关不掉不算致命：`WITH HOLD` 游标在会话结束时由服务端清掉。
+            let _ = close;
+            Err(err)
+        }
+    }
+}
+
+async fn cursor_loop(
+    session: &dyn CursorSession,
+    sql: &str,
+    cap: Option<u64>,
+    cancel: CancellationToken,
+) -> Result<FetchOutcome, CoreError> {
+    let mut limits = limits_for(cap, 0);
+    let mut columns: Vec<String> = Vec::new();
+    let mut batches: Vec<ArrowBatch> = Vec::new();
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    let mut fetched = 0u64;
+    let mut scanned = 0u64;
+    let mut pages = 0u32;
+
+    let last = loop {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error(sql));
+        }
+        let want = if fetched == 0 {
+            limits.first_page.get()
+        } else {
+            limits.page.get()
+        };
+        let mut buffer = PageBuffer::new(cancel.clone());
+        let applied = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(cancelled_error(sql)),
+            outcome = session.fetch_cursor(want, &mut buffer) => outcome?,
+        };
+        pages += 1;
+
+        if columns.is_empty() && !buffer.columns.is_empty() {
+            columns = std::mem::take(&mut buffer.columns);
+        }
+        batches.extend(buffer.batches);
+        rows.extend(buffer.rows);
+        fetched += buffer.n;
+        scanned += applied.scanned_hint.unwrap_or(0);
+
+        // 取之前就被叫停：本页没推、事实 Unknown —— 按取消处理，不当成「查了 0 行」。
+        if buffer.n == 0 && applied.exhausted == Exhausted::Unknown {
+            return Err(cancelled_error(sql));
+        }
+
+        if applied.exhausted == Exhausted::Yes {
+            break applied;
+        }
+        if let Some(limit) = cap {
+            if fetched >= limit {
+                break applied;
+            }
+        }
+        limits = limits_for(cap, fetched);
+    };
+
+    let has_more = last.exhausted != Exhausted::Yes;
+    let applied = Applied {
+        limit: last.limit,
+        truncated: has_more,
+        exhausted: if has_more { Exhausted::No } else { Exhausted::Yes },
+        scanned_hint: Some(scanned),
+        // 会话自报的事实（`Stable`）：这正是它相对无状态分页的价值，不覆盖。
+        consistency: last.consistency,
+    };
+
+    let mut result = QueryResult::empty();
+    result.columns = columns;
+    if !batches.is_empty() {
+        result = QueryResult::with_batches(result.columns, batches, Some(true));
+    } else {
+        result.rows = rows;
+        result.total_rows = result.rows.len() as u32;
+    }
+
+    if let Some(limit) = cap {
+        if result.total_rows() as u64 > limit {
+            result.truncate(limit as usize);
+        }
+    }
+
+    Ok(FetchOutcome {
+        result,
+        applied,
+        pages,
+    })
+}
+
 /// 按 `cap` 逐页取数，直到自然到底、达到上限或被取消。
 ///
 /// `cap = None` = 直接取全部（用户在设置里选了「取全部」时）：一直翻页到驱动报到底。
@@ -160,6 +276,12 @@ pub async fn fetch(
     }
 
     let mut limits = limits_for(cap, 0);
+
+    // 有服务端游标会话的驱动优先用它：位置留在服务端，跨页同一快照（`Stable`）。
+    // 没有（SQLite/DuckDB/MySQL/插件）就还是无状态分页——两条路只在「位置在哪」不同。
+    if let Some(session) = db.cursor_session() {
+        return fetch_via_cursor(session, sql, cap, cancel).await;
+    }
     let mut columns: Vec<String> = Vec::new();
     let mut batches: Vec<ArrowBatch> = Vec::new();
     let mut rows: Vec<Vec<Value>> = Vec::new();
@@ -357,5 +479,116 @@ mod tests {
             .await
             .expect_err("已取消必须报错");
         assert!(error.to_string().contains("cancelled"), "错误要能说明是取消");
+    }
+
+    /// 假会话：按 `want` 往后给，位置存在自己身上（模拟 PG 的 `WITH HOLD` 游标）。
+    struct FakeCursor {
+        total: usize,
+        taken: std::sync::Mutex<usize>,
+        opened: std::sync::atomic::AtomicUsize,
+        closed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeCursor {
+        fn new(total: usize) -> Self {
+            Self {
+                total,
+                taken: std::sync::Mutex::new(0),
+                opened: std::sync::atomic::AtomicUsize::new(0),
+                closed: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CursorSession for FakeCursor {
+        async fn open_cursor(&self, _sql: &str) -> Result<(), CoreError> {
+            self.opened
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.taken.lock().expect("锁") = 0;
+            Ok(())
+        }
+
+        async fn fetch_cursor(
+            &self,
+            want: u32,
+            sink: &mut dyn PageSink,
+        ) -> Result<Applied, CoreError> {
+            let mut taken = self.taken.lock().expect("锁");
+            let start = *taken;
+            let end = (start + want as usize).min(self.total);
+            *taken = end;
+            let n = end - start;
+            let rows: Vec<Vec<Value>> = (start..end)
+                .map(|i| vec![Value::Int(i as i64 + 1)])
+                .collect();
+            let more = end < self.total;
+            let applied = Applied {
+                limit: LimitImpl::ServerSide,
+                truncated: more,
+                exhausted: if more { Exhausted::No } else { Exhausted::Yes },
+                scanned_hint: Some(n as u64),
+                consistency: Consistency::Stable,
+            };
+            sink.push(Page {
+                columns: vec!["n".to_string()],
+                rows: PageRows::Values(rows),
+                applied,
+            });
+            Ok(applied)
+        }
+
+        async fn close_cursor(&self) -> Result<(), CoreError> {
+            self.closed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn has_cursor(&self) -> bool {
+            self.opened.load(std::sync::atomic::Ordering::SeqCst)
+                > self.closed.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// 会话路径：三页 500/500/200，汇总必须是 `Stable`，且游标一定被关掉。
+    #[tokio::test]
+    async fn cursor_session_keeps_stable_and_closes() {
+        let cursor = FakeCursor::new(1200);
+        let outcome = fetch_via_cursor(&cursor, "SELECT n", Some(1200), CancellationToken::new())
+            .await
+            .expect("会话取数");
+
+        assert_eq!(outcome.result.total_rows(), 1200, "1200 行一行不少");
+        assert!(outcome.pages >= 3, "500 一页，1200 行至少三页");
+        assert_eq!(
+            outcome.applied.consistency,
+            Consistency::Stable,
+            "会话跨页同一快照：汇总不许被抹成 Moving"
+        );
+        assert_eq!(outcome.applied.limit, LimitImpl::ServerSide);
+        assert!(!outcome.applied.truncated, "取完了就不该报还有更多");
+        assert_eq!(
+            cursor.closed.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "成功路径必须关游标"
+        );
+        assert!(!cursor.has_cursor());
+    }
+
+    /// 上限先到：停在上限，剩余不取，游标同样要关。
+    #[tokio::test]
+    async fn cursor_session_stops_at_cap() {
+        let cursor = FakeCursor::new(3000);
+        let outcome = fetch_via_cursor(&cursor, "SELECT n", Some(700), CancellationToken::new())
+            .await
+            .expect("会话取数");
+
+        assert_eq!(outcome.result.total_rows(), 700, "上限 700 就取 700");
+        assert!(outcome.applied.truncated, "还有剩余，必须报 truncated");
+        assert_eq!(
+            cursor.closed.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "达到上限也不是取消：游标必须关"
+        );
     }
 }

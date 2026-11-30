@@ -689,3 +689,37 @@ pub trait CursorSession: Send + Sync {
 - 不支持跳行/`Range`：游标只前进，`fetch_cursor` 的 `want` 是「往后取多少」。
 - 代价：占住连接直到 `close_cursor`，所以它是**可选会话**，不是四驱统一能力位（§12 结论不变）。
 
+## 18. 消费侧接线：`fetch_exec` 按能力选路（刀 M，2026-12-01）
+
+驱动有了会话，engine 也得够得到它——`fetch_exec` 拿的是 `DynDatabase`
+（`Arc<dyn Database>`），不能 downcast。所以入口挂在 trait 上：
+
+```rust
+// traits.rs
+fn cursor_session(&self) -> Option<&dyn CursorSession> { None }   // 默认：只能无状态分页
+```
+
+PG 覆写成 `Some(self)`。`fetch()` 里就一句判断：有会话 → `fetch_via_cursor`，
+没有 → 原路径（`execute_paged` 循环）。
+
+**两条路只在「位置在哪」不同**：
+
+| | `execute_paged` 循环 | `fetch_via_cursor` |
+|---|---|---|
+| 取数调用 | `execute_paged(sql, First/Next{offset})` | `fetch_cursor(want)`（want = 往后取多少） |
+| 跨页一致性 | 每页重跑 → 汇总强制 `Moving` | 服务端位置 → 保留 `Stable` |
+| 释放 | 无状态，无需释放 | 必须 `close_cursor`（成功/失败都关） |
+
+**游标必须关**：`open_cursor` 成功后把循环单独包一层，`fetch_via_cursor` 无论 `Ok/Err`
+都调 `close_cursor`——失败路径 `?` 会提前返回，不包这一层就漏关。
+
+| 证据 | 结果 |
+|---|---|
+| `fetch_exec::cursor_session_keeps_stable_and_closes` | 假会话 1200 行 → 3 页、汇总 `Stable`、`limit = ServerSide`、`close` 恰好 1 次 |
+| `fetch_exec::cursor_session_stops_at_cap` | 上限 700 → 取 700、`truncated`、游标仍关 |
+| 反向（汇总强制 `Moving`） | **红**：`left: Moving, right: Stable` |
+| `cargo test -p rds-engine --lib fetch_exec` | **7 passed**（5 旧 + 2 新） |
+
+**未做（下一步）**：engine 侧的真机端到端（PG 600 行经 `fetch()` → `Stable`）还没写，
+目前由驱动套件（`pg_cursor_session` 3 条真机）+ engine 假会话用例两头夹住。
+

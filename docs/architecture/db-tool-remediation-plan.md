@@ -763,3 +763,24 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 
 **边界**：engine 尚未接线（`execute_paged` 仍是默认路径）；`Range`/跳行不支持；
 连接被替换时游标消失（`has_cursor` 是唯一判据）；占连接 → 可选会话，非统一能力位。
+
+**刀 M：消费侧接线（`fetch_exec` 按能力选路）**
+
+`fetch_exec` 拿的是 `DynDatabase`，够不到会话，所以入口挂到 `Database` 上：
+`fn cursor_session(&self) -> Option<&dyn CursorSession> { None }`，PG 覆写成 `Some(self)`。
+`fetch()` 一句判断：有会话走 `fetch_via_cursor`（`open → 循环 fetch_cursor → close`），
+没有就走原 `execute_paged` 循环。
+
+两处必须做对：
+- **游标一定关**：`open` 成功后把循环包一层，`Ok/Err` 都 `close`（失败路径 `?` 会提前返回）；
+- **`Stable` 不许被抹**：会话汇总保留 `last.consistency`，不沿用「跨页必 `Moving`」的旧规则。
+
+| 证据 | 结果 |
+|---|---|
+| `cursor_session_keeps_stable_and_closes`（假会话 1200 行） | 3 页、`Stable`、`close` 1 次 |
+| `cursor_session_stops_at_cap`（上限 700） | 取 700、`truncated`、游标仍关 |
+| 反向（汇总强制 `Moving`） | **红**：`left: Moving, right: Stable` |
+| `rds-engine --lib fetch_exec` | **7 passed** |
+
+**未做**：engine 侧真机端到端（PG 600 行经 `fetch()` → `Stable`）；目前是驱动真机套件
++ engine 假会话两头夹。
