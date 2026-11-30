@@ -79,7 +79,7 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 | **B1** | `fetch.rs`：`FetchCaps`（limit/transport/control 三组）/`FetchPlan`/`Applied`/`Provenance`/`Degradation`；descriptors 声明，值全 `unverified` | 新文件 `crates/driver/src/fetch.rs`、`registry/descriptors.rs` | 编译；字典测试强制每驱动表态 | S |
 | **B2** | `PageSink` + `Database::execute_paged` 默认实现（一次取完、push 一页） | `traits.rs`、四个 native | 既有全绿；mock 驱动断言 push 次数与 `Flow::Stop` | S |
 | **B3** | 三档上限 `first_page=500` / `page=1000` / `cap=1,000,000` + 状态栏按 `Applied` 出文案（含"受环境策略限制"取小规则） | `sql_service.rs`、`result_panel/grid/status.rs` | 文案矩阵；`has_more` 由 `Applied.exhausted` 表达（读到 n+1 行判定），不再 `rows.len()==limit` | M |
-| **B3 状态** | **引擎侧与接线已落**（第六轮，见 §15）：常量在 driver（**500 / 500**，2026-12-01 口径）、`fetch_exec` 逐页消费、`SqlExecuteResult.applied` 进产品路径、`has_more` 语义统一为"还有更多没取"；**刀 F（`c91ecf15`）**把「直接获取所有结果集」做成设置项（`result_panel.fetch_all`）并接进宿主网关（`cap = None`）。**UI 侧文案未做**（结果集窗口化 B6 一并处理，按用户口径冻结） | — | — | — |
+| **B3 状态** | **引擎侧与接线已落**（第六轮，见 §15）：常量在 driver（**500 / 500**，2026-12-01 口径）、`fetch_exec` 逐页消费、`SqlExecuteResult.applied` 进产品路径、`has_more` 语义统一为"还有更多没取"；**刀 F（`c91ecf15`）**把「直接获取所有结果集」做成设置项（`result_panel.fetch_all`）并接进宿主网关（`cap = None`）。**刀 G（`56af331b`）**把"续取可能漂移"记成事实（`Applied.consistency`：`Moving`/`Stable`，两页以上必 `Moving`）。**UI 侧文案未做**（结果集窗口化 B6 一并处理，按用户口径冻结） | — | — | — |
 | **B4** | **原语保真三清单**（见 `fetch-contract` §5.4）：NULL 口径统一、时间微秒/时区、Decimal256 + `i128` 统计、Bytes 编码、SQLite 解码失败不再填 NULL | `shared/src/fact.rs`、`shared/src/models.rs`、`sqlite.rs:635` | 每驱动一张类型保真矩阵逐格跑；`column_stats` 对 Decimal 返回精确值；>2^53 整数求和正确 | M |
 | **B5** | 真 push：PG `query_portal`、MySQL `query_iter`、sidecar `cursor_id`；DuckDB/SQLite 单次取够 n 行 | 四个 native + `plugin/src/sidecar/driver.rs` | `n=10` 只回 10 行；取够即停后服务端活动消失（A3 已修的前提下） | M–L |
 | **B6** | `RowWindow` + 窗口文本缓存 + **A 档去矩阵化** + delegate 接窗口 + 消费者六项迁移 | `result_panel/store/*`、`grid/delegate.rs`、`table_impl` | RSS 不随滚动增长；渲染逐像素不回归；编辑走变更集 | L |
@@ -243,7 +243,7 @@ A 线 12 刀 + B 线 11 刀已合并进 `main`，每刀独立分支、独立测�
 | B2 | `Database::execute_paged` 默认实现（一次取完、恰好推一页） | `execute_paged_default_tests` 4 |
 | B4（6 刀） | 原语保真：SQLite 形状判类型、时间/BLOB 口径归一、`i128` 统计、DuckDB 两遍转换、MySQL DECIMAL/UBIGINT/BINARY、PG `timetz`/`money`/`bit` | `sqlite_mixed_column_fidelity` 4 / `value_fidelity` 8 / `type_fidelity_matrix` 5 / `type_fidelity_remote` 8 |
 | B5（4 刀） | 真 push：PG `bind`+`query_portal`（`ServerSide`）、SQLite/MySQL/DuckDB 读到 n+1 即停（`ClientSideStop`） | `pg_paged_fetch` 7 / `sqlite_paged_fetch` 5 / `mysql_paged_fetch` 6 / `duckdb_paged_fetch` 6 |
-| B3（4 刀，第六轮） | 取数通道接线：`aef42472` `Page.columns`（表头随页，空页也有列名）→ `7f4845c4` `engine/services/fetch_exec.rs` 逐页消费（**单页额度按剩余量收窄**）+ `SqlExecuteResult.applied` → `15fd61a8` `fetch` 键 `Ready` + 四驱声明 + 与能力表双向互锁 → `0267cf8a` **档位 500 / 500 + `fetch_all`(cap=None) + 缓存旁路**（2026-12-01 拍板） | `fetch_exec` 5 / `select_goes_through_paged_channel` / `fetch_all_takes_whole_result` / `rds-driver --lib` 134 / `rds-engine --lib` 407 / `rds-settings` 56 / `rds-result-panel` 539；反向四处（列名置空、绕过 paged、摘 SQLite 声明、默认档位改回 1 万）均真红 |
+| B3（4 刀，第六轮） | 取数通道接线：`aef42472` `Page.columns`（表头随页，空页也有列名）→ `7f4845c4` `engine/services/fetch_exec.rs` 逐页消费（**单页额度按剩余量收窄**）+ `SqlExecuteResult.applied` → `15fd61a8` `fetch` 键 `Ready` + 四驱声明 + 与能力表双向互锁 → `0267cf8a` **档位 500 / 500 + `fetch_all`(cap=None) + 缓存旁路**（2026-12-01 拍板） | `fetch_exec` 5 / `select_goes_through_paged_channel` / `fetch_all_takes_whole_result` / `rds-driver --lib` 134→**135** / `rds-engine --lib` 407 / `rds-settings` 56 / `rds-result-panel` 539；反向四处（列名置空、绕过 paged、摘 SQLite 声明、默认档位改回 1 万）均真红 |
 | C1 | `verify_server_cert` 成为唯一真源：勾了校验无 CA 也派 `VerifyCa`（用系统信任库）；反方向给 CA 不勾校验只 `warn` | `rds-connection --lib` 104 / `rds-connection-dialog --lib` 88 |
 | C2a | `host.secret.resolve` 宿主侧接线：`SecretStore` trait + `AuthConfigSecretStore`（读全局库 `auth_configs`，ref 词汇 `kss://auth/<id>/<field>`）+ `PluginRuntimeLoop::with_secret_store` + 生产装配 + `plugin_secret` 审计（只记 ref/字节数）；未注入后端仍 `Unsupported` | `rds-plugin --lib` 259（含 3 条新增）/ `--tests` 25 靶全绿 |
 | C3a | 插件 TLS 通道显式化：`sidecar/tls_intent.rs`（`params.tls = {mode, verify_chain, verify_hostname, require_encryption, ca, cert, key}`，词汇同 `SslMode::as_str()`）+ `factory::session_params` 唯一注入点 + `driver.describe` 后按 `structured_tls` 核对（要求校验而驱动没声明 → 关会话并 `ConnectionError::Tls` 拒绝） | `rds-plugin --lib` 268（含 9 条新增）/ `--tests` 25 靶全绿 |
@@ -614,7 +614,8 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 - `window_sql` / `execute_segment` / `SEGMENT_ROWS` 仍在（B8 未做），自产路径不会再产生 `Applied{limit: SqlRewrite}`，但退役要等 B8。
 - UI 侧按 `Applied` 出文案（状态栏 / 结果面板）未做，`has_more` 走的是既有 `truncated → TableData::truncated → has_more` 链，语义已正确、文案未细化（`result_panel/grid/status.rs` 里"对齐 `MAX_QUERY_ROWS = 10_000`"的注释已随口径过时，等 B6 一并改）。
 
-**测试快照（第六轮合并后）**：`rds-driver` **134** / `rds-engine --lib` **407 passed / 1 failed**
+**测试快照（第六轮合并后，含刀 G）**：`rds-driver` **135** / `duckdb_paged_fetch` 6 /
+`sqlite_paged_fetch` 5 / `rds-engine --lib` **407 passed / 1 failed**
 （唯一失败 `duckdb::health::tests::snapshot_reads_the_engine_structure_and_sessions`，
 `current_setting('threads')` 返回 BigInt 而代码按 i64 读——**既有问题**，本分支五刀均未触及
 `duckdb/health.rs`，刀 B 之前的基线同样是这一条红）/ `acceptance_evidence_is_real` 2 /
@@ -636,3 +637,25 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 
 **没改的**：结果集侧不读这个开关（它只决定"下一次执行取多少"，不改变已加载数据的
 行为）；`fetch_all = true` 时引擎既不读也不写查询缓存（刀 E 已落）。
+
+**刀 G：`Applied.consistency`（把"续取可能漂移"从注释变成事实）**
+
+`FetchOp::Next{offset}` 是**无状态续取**：每个驱动重新执行语句再跳到 offset——PG 一次
+调用一个新事务（`postgres_native.rs` 里 `transaction` + portal + rollback）、MySQL
+`query_iter` 从头 drain、SQLite/DuckDB `prepare` 后从头 `step`。所以第 2 页可能是"新快照
+里的第 500-1000 行"，会有重复或漏行。这件事此前只写在 `FetchOp::Next` 的注释里，
+**界面与审计都看不见**——对"数据是否失真"这个问题，这是最该先记账的一笔。
+
+- `Consistency { Moving, Stable }`（`Default = Moving`，保守），`Applied` 增字段。
+- `Applied::complete` → `Stable`：不是夸口有游标，而是"没有下一页可能来自另一个快照"
+  这件事本身成立。
+- 四驱每页 → `Moving`；`fetch_exec` 汇总：**两页以上必 `Moving`**，单页按驱动自报。
+
+| 证据 | 结果 |
+|---|---|
+| `rds-driver --lib` | **135 passed / 0 failed**（新增 `complete_is_stable_while_paged_defaults_to_moving`） |
+| `duckdb_paged_fetch` / `sqlite_paged_fetch` | **6 / 5 passed**（各加 `consistency == Moving` 断言） |
+| `rds-engine --lib` | **407 passed / 1 failed**（唯一失败仍是既有 `duckdb::health`） |
+
+**刀 G 没做的**：不把 `Consistency` 呈现到界面（等 B6 与按钮文案一起）；不做 PG 会话游标
+（`fetch-contract.md` §12.3 已记路线：`open_session/fetch/close` + `session_cursor` 能力键）。
