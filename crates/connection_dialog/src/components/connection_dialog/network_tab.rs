@@ -16,6 +16,19 @@ pub(crate) fn network_tab_ui<H: 'static>(
     let shared_click = Rc::clone(shared);
     let selected_name = state.network_ref.read(cx).selected_value().cloned();
     let route = state.network_route.borrow().clone();
+    // 「被引用 N 处」：`network_ref` 存的说明称，分数按 id 查表（表由 `refresh_meta` 批量填好）。
+    let net_ref_count = selected_name
+        .as_ref()
+        .map(|name| name.to_string())
+        .and_then(|name| {
+            state
+                .network_list
+                .borrow()
+                .iter()
+                .find(|n| n.name.as_deref() == Some(name.as_str()))
+                .map(|n| n.id.clone())
+        })
+        .and_then(|id| state.network_ref_counts.borrow().get(&id).copied());
 
     // ---- 路径节点（横向一排：本机 → 每跳 → 目标；宽度不够时横向滚动） ----
     //
@@ -356,6 +369,10 @@ pub(crate) fn network_tab_ui<H: 'static>(
                     .child(digest_row("隧道出口", r.exit_text.clone()))
                     .child(digest_row("认证来源", auth))
                     .child(digest_row("更新时间", r.updated_at.clone()));
+                // 「被引用 N 处」（原型 #netCardRefs）：计数在 `refresh_meta` 按 id 批量取好。
+                if let Some(n) = net_ref_count.filter(|n| *n > 0) {
+                    archive_body = archive_body.child(digest_row("被引用", format!("{n} 处")));
+                }
             }
         }
         (Some(_), None) => {

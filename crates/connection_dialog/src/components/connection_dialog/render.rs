@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::data_source_service::ReferenceField;
 use shared::i18n::tr;
 
 /// 「保存并退出」批量提交的**后台结果**（用户决策 2026-10-02：批量落库暂存栏全部条目）。
@@ -111,6 +112,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     picker.update(cx, |s, cx| s.clear_selection(cx));
                 }
                 set_select_value(&state.auth_ref, name.as_deref().unwrap_or(""), window, cx);
+                // 换引用 → 重算「被引用 N 处」（卡片说明行用；空 id 直接清缓存）。
+                state.refresh_ref_count(ReferenceField::AuthConfig, &id, cx);
                 shared_sel.dialog_redraw(cx);
             },
         )
@@ -151,6 +154,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                     picker.update(cx, |s, cx| s.clear_selection(cx));
                 }
                 set_select_value(&state.network_ref, name.as_deref().unwrap_or(""), window, cx);
+                // 换引用 → 重算「被引用 N 处」（网络档案摘要行用）。
+                state.refresh_ref_count(ReferenceField::NetworkConfig, &id, cx);
                 // 引用变了 → 出口路径跟着重算（解析在状态里，render 只读缓存）。
                 state.refresh_network_route(cx);
                 shared_sel.dialog_redraw(cx);

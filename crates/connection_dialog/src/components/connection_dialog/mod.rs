@@ -520,6 +520,10 @@ pub struct ConnectionDialogState<H: 'static> {
     pub(crate) network_route: Rc<RefCell<Option<NetRouteView>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,
     pub network_list: Rc<RefCell<Vec<NetworkConfig>>>,
+    /// 「被引用 N 处」计数缓存（档案 id → 引用处数）：与目录同一批在 `refresh_meta` 里取齐，
+    /// render 只按当前引用的 id 查表，不做 I/O。
+    pub auth_ref_counts: Rc<RefCell<std::collections::HashMap<String, usize>>>,
+    pub network_ref_counts: Rc<RefCell<std::collections::HashMap<String, usize>>>,
     /// 「保存凭据」开关（P0-4，2026-10-24）：`false` = 密码不落库（仅会话可用）。
     pub save_credentials: Rc<Cell<bool>>,
     /// 「显示系统对象」开关（P1 导航设置，2026-10-25）：`true` = 导航树不隐藏系统 catalog/schema。

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::data_source_service::ReferenceField;
 
 impl<H: 'static> ConnectionDialogState<H> {
     /// 当前结果行级别（无提示 → `None`；UI 与测试共用）。
@@ -82,6 +83,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             network_route: Rc::new(RefCell::new(None)),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
+            auth_ref_counts: Rc::new(RefCell::new(Default::default())),
+            network_ref_counts: Rc::new(RefCell::new(Default::default())),
             save_credentials: Rc::new(Cell::new(true)),
             show_system_objects: Rc::new(Cell::new(false)),
             conn_mode: Rc::new(Cell::new(ConnMode::Host)),
@@ -208,6 +211,62 @@ impl<H: 'static> ConnectionDialogState<H> {
                     service.driver_sources(),
                 )
             });
+            // 「被引用 N 处」：卡片上要的是**当前已引用**的那条档案被多少连接引用。
+            // 只数已选中的那 0～2 条——新建连接没有引用就完全不查库（`count_references_batch`
+            // 每调一次要逐个打开名册里的项目库，代价与条数无关，不能无条件发）。换引用时由
+            // 确认订阅补一次单条（见 `refresh_ref_count`）。
+            let root_now = self.project_path.read(cx).value().to_string();
+            let root_now = if root_now.trim().is_empty() {
+                None
+            } else {
+                Some(root_now)
+            };
+            let auth_now_id = self
+                .auth_ref
+                .read(cx)
+                .selected_value()
+                .map(|v| v.to_string())
+                .and_then(|name| {
+                    auth.as_ref().ok().and_then(|l| {
+                        l.iter()
+                            .find(|a| a.name.as_deref() == Some(name.as_str()))
+                            .map(|a| a.id.clone())
+                    })
+                });
+            let net_now_id = self
+                .network_ref
+                .read(cx)
+                .selected_value()
+                .map(|v| v.to_string())
+                .and_then(|name| {
+                    network.as_ref().ok().and_then(|l| {
+                        l.iter()
+                            .find(|n| n.name.as_deref() == Some(name.as_str()))
+                            .map(|n| n.id.clone())
+                    })
+                });
+            if auth_now_id.is_some() || net_now_id.is_some() {
+                let auth_ids: Vec<String> = auth_now_id.into_iter().collect();
+                let net_ids: Vec<String> = net_now_id.into_iter().collect();
+                let (ca, cn) = rt.block_on(async {
+                    tokio::join!(
+                        service.count_references_batch(
+                            ReferenceField::AuthConfig,
+                            &auth_ids,
+                            root_now.as_deref()
+                        ),
+                        service.count_references_batch(
+                            ReferenceField::NetworkConfig,
+                            &net_ids,
+                            root_now.as_deref()
+                        ),
+                    )
+                });
+                *self.auth_ref_counts.borrow_mut() =
+                    ca.into_iter().map(|(k, c)| (k, c.total())).collect();
+                *self.network_ref_counts.borrow_mut() =
+                    cn.into_iter().map(|(k, c)| (k, c.total())).collect();
+            }
             if let Ok(list) = auth {
                 let names: Vec<SharedString> = list
                     .iter()
@@ -465,6 +524,41 @@ impl<H: 'static> ConnectionDialogState<H> {
         })()
         .unwrap_or_default();
         *self.env_policies.borrow_mut() = rows;
+    }
+
+    /// 换引用后补一次「被引用 N 处」（单条档案，同步 `block_on`；与 `load_for_edit` 同代价）。
+    ///
+    /// 只查这一条：`count_references_batch` 会逐个打开名册里的项目库，代价与条数无关，
+    /// 所以不能每帧 / 每次目录刷新都发。空 id = 清空引用 → 清掉缓存里的上一条。
+    pub(crate) fn refresh_ref_count(&self, field: ReferenceField, id: &str, cx: &App) {
+        let cache = match field {
+            ReferenceField::AuthConfig => &self.auth_ref_counts,
+            ReferenceField::NetworkConfig => &self.network_ref_counts,
+            ReferenceField::Environment => return,
+        };
+        if id.trim().is_empty() {
+            cache.borrow_mut().clear();
+            return;
+        }
+        let Some(rt) = crate::services::rt::runtime() else {
+            return;
+        };
+        let Ok(service) = DataSourceService::global() else {
+            return;
+        };
+        let root = {
+            let v = self.project_path.read(cx).value().to_string();
+            if v.trim().is_empty() {
+                None
+            } else {
+                Some(v)
+            }
+        };
+        let ids = vec![id.to_string()];
+        let counts = rt.block_on(service.count_references_batch(field, &ids, root.as_deref()));
+        let mut c = cache.borrow_mut();
+        c.clear();
+        c.extend(counts.into_iter().map(|(k, v)| (k, v.total())));
     }
 
     /// 按当前选中的环境**异步**加载启用策略（数据源：`environment_policies`）。

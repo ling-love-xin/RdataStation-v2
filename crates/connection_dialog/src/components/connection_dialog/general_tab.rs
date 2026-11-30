@@ -103,6 +103,19 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
 
     let auth_ref_selected = auth_ref.read(cx).selected_value().cloned();
     let is_auth_ref = auth_ref_selected.is_some();
+    // 「被引用 N 处」：`auth_ref` 存的说明称，分数按 id 查表（表由 `refresh_meta` 批量填好）。
+    let auth_ref_count = auth_ref_selected
+        .as_ref()
+        .map(|name| name.to_string())
+        .and_then(|name| {
+            state
+                .auth_list
+                .borrow()
+                .iter()
+                .find(|a| a.name.as_deref() == Some(name.as_str()))
+                .map(|a| a.id.clone())
+        })
+        .and_then(|id| state.auth_ref_counts.borrow().get(&id).copied());
 
     // 顶部信息条（info-banner）：类型 + 驱动实现（短名）。
     let type_label = type_badge
@@ -481,11 +494,16 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
             reuse_note(
                 theme,
                 &format!(
-                    "已引用认证档案 · 认证方法 {} · 用户名/密码只读（修改档案一处全量生效）",
+                    "已引用认证档案 · 认证方法 {} · 用户名/密码只读（修改档案一处全量生效）{}",
                     if auth_method_now.is_empty() {
                         tr("（未声明）").to_string()
                     } else {
                         auth_method_now.clone()
+                    },
+                    // 「被引用 N 处」：计数在 `refresh_meta` 里按 id 批量取好，这里只查表。
+                    match auth_ref_count {
+                        Some(n) if n > 0 => format!(" · 被 {n} 处引用"),
+                        _ => String::new(),
                     }
                 ),
             )
