@@ -389,6 +389,11 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 > **同日补充（视觉复核）**：翻转的是"理由"，不等于"等值替换"——组件 `render_sort_icon`（`table/state.rs:2087`）
 > 给的是 12px 双 chevron 且无 `TableDelegate` 覆盖钩子，自绘是 16px 三态单支带杆（`grid/sort_icon.rs`）。
 > 换 = 排序图标**形态变更**（16px 三态单支带杆 → 12px 双 chevron，尺寸与笔画都变），因此该项标注**待拍板**，不是无条件 R1。
+> **再一层证据（交互不同构）**：组件把排序态存在 `column.sort` 上并循环 `Default → Descending → Ascending`（`table/state.rs:1600-1620`，
+> 首次点击是**降序**、清空后回落 `Default` 仍画一枚淡化双箭头），本仓排序态存在 delegate（`apply_sort`）且清空态**不画图标**、
+> 循环是「未排 → 升 → 降 → 清空」。两套模型不同构：换组件槽 = 首次方向、清空语义、图标驻留行为同时变。
+> 另：组件图标 `on_click`（`state.rs:2122`）未 `stop_propagation`，而列头格 `on_click` 在其祖先层（`:2162`），
+> 点图标是否会连带触发「选中整列」**未实测**（自绘图标是显式 `stop_propagation` 的，`grid/header.rs:236-238`）。
 
 四档判据，每项能力必须落进一档，档位本身就是"已处理"的证明：
 
@@ -420,7 +425,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 | 能力 | 档 | 做法 |
 |---|---|---|
-| 六个弹层：`panel/dialog.rs` 的 SQL 预览(:25) / 跳转到列(:152) / 取全部确认(:286) / 自动刷新配置(:435) / 复制列名选项(:665) / 筛选设置(:877) | **R2** | 现状是自绘浮层（六处同款 `.absolute().inset_0()` 遮罩 + 手写卡片，`.absolute()` 在 :29/:159/:293/:444/:687/:889）。容器语义（模态层级 / 焦点陷阱 / ESC / 背板关闭）应由 `WindowExt::open_dialog`（`window_ext.rs:75`，`impl WindowExt for Window :176`）与 `Dialog`（`dialog/dialog.rs:314`）管，视觉仍自研。工作量集中在焦点链与逐层退出顺序，需独立任务书；迁移时删掉 `dialog.rs:38` 已过期的「kit Div 无 on_click」注释 |
+| 六个弹层：`panel/dialog.rs` 的 SQL 预览(:25) / 跳转到列(:152) / 取全部确认(:286) / 自动刷新配置(:435) / 复制列名选项(:665) / 筛选设置(:877) | **R2** | 现状是自绘浮层（六处同款 `.absolute().inset_0()` 遮罩 + 手写卡片，`.absolute()` 在 :29/:159/:293/:444/:687/:889）。容器语义（模态层级 / 焦点陷阱 / ESC / 背板关闭）应由 `WindowExt::open_dialog`（`window_ext.rs:75`，`impl WindowExt for Window :176`）与 `Dialog`（`dialog/dialog.rs:314`）管，视觉仍自研。工作量集中在焦点链与逐层退出顺序，需独立任务书；迁移时删掉 `dialog.rs:38` 已过期的「kit Div 无 on_click」注释。**任务书已出**：`docs/architecture/editor/result-panel-overlay-dialogs-taskbook.md`（含现状取证、5 条待拍板交互决策、8 刀迁移顺序） |
 | 筛选历史浮层（`panel/render.rs:1837` `render_filter_history_table`） | **R1（待拍板）** | 自绘 `div` 列表 + 手写行 hover/选中 → `PopupMenu`（本仓 12 个文件已用）。开合态 `filter_history_popup_open` 自管，迁 `popover` 受控开合归 §5.9 `popover` 段（R2），两步分开做。**2026-12-01 源码复核**：`PopupMenu::new` 是 `pub(crate)`（`menu/popup_menu.rs:346`），外部只能 `PopupMenu::build(..)` 拿 `Entity`（`:372`）后自渲染；现状宿主是 `Popover::new(..)`（`render.rs:542-559`，锚 `TopLeft` + `offset 2px` + `on_open_change`），把菜单塞进 popover 会出现「菜单壳（自带 bg/border/阴影/内距）+ popover 壳」双层，且菜单行高 ≈28px vs 现 20px ⇒ 直接换不是等值替换，取「菜单壳替 popover 壳」或「popover 内改 `list::List`」需产品口径拍板 | 
 | 右栏键值行 `kv_row`（`panel/tabs.rs:1886`） | **R1（待拍板）** | 手写 label 定宽列 + 值截断 → `DescriptionList`（`description_list.rs:11`，有 `label_width` / `layout` / `columns`）。调用点在统计页与列浏览器明细。**2026-12-01 源码复核**：组件默认 `bordered=true`（label 列 `border_e` + `bg(description_list_label)`、行间 `border_b_1`）、`label_width=120px`、label **硬编码 `text_sm`（14px）**、值 `flex_1 + overflow_hidden` 且 **无 `text_ellipsis`**、`bordered(false)` 时 `padding=0` 且行距 = `base_gap`（Small/XSmall **2px**）；现 `kv_row` 是 `h_flex` + `px_2` + `h_5(20px)` + `text_xs(12px)` + 值 `text_ellipsis` ⇒ 换组件会改字号/定行高/行距/内距/label 取色/值省略号六项 | 
 | 空态三处：`render_empty`（`grid/table_impl.rs:373-387`）、`sidebar_empty` / `sidebar_empty_lines`（`panel/tabs.rs:1762/1769`） | **R1 ✅ 已落地 `db285062`** | 居中灰字 → `Empty`（`empty.rs:14`，Header/Media/Title/Description/Content 五槽）。文案与居中语义保留，只换骨架。做法：`Empty::new().p_0().border_0().text_xs().text_color(muted)`（表格空表）、`.min_h_0().p_0().px_2().gap_1()`（右栏页内）——组件默认是「虚线框 + `p_6` + `gap_4` + foreground」的页面级空态，逐项归零回原像素；右栏补 `min_h_0`（组件根只有 `min_w_0`）。圆角保持默认：无边框无底色时不上色 |
@@ -510,7 +515,7 @@ R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`�
 | `panel/tabs.rs:1886` `kv_row` | 手写两列键值行 | 50（整文件，含右栏各页） | R1（待拍板） |
 | `grid/table_impl.rs:373-387` `render_empty` + `panel/tabs.rs:1762/1769` 两处空态 | 居中灰字 | 3 / 50 | R1 ✅ `db285062` |
 | `grid/status.rs:715` 状态行分隔线 | `div().w_px().h_3()` 自画 1px | 17（整文件） | R1 ✅ `e16fcfb3` |
-| `grid/header.rs:217-248` 排序图标 | 自绘三态 16px SVG（`grid/sort_icon.rs`），`Column::sort` 传 `None` 关组件槽（`table_impl.rs:362-367`） | 14（整文件） | R1（`table` 表首行） |
+| `grid/header.rs:217-248` 排序图标 | 自绘三态 16px SVG（`grid/sort_icon.rs`），`Column::sort` 传 `None` 关组件槽（`table_impl.rs:362-367`） | 14（整文件） | R1（待拍板；组件槽交互不同构，见 §5.9 `table` 段首注） |
 | `grid/status.rs:643-917` 状态行外壳 / `:775-891` 翻页 / 表头徽标 / `panel/tabs.rs:785/1276` 统计与分组结果表 | 自绘布局与四钮翻页 | — | R3（理由见 §5.9） |
 
 > **落地节奏（2026-12-01）**：表一里两行已落地——状态行分隔线（`e16fcfb3`）、三处空态（`db285062`，用 `Empty` 后归零虚线框/内距，保留原字号与灰字）。剩下两行（筛选历史浮层、`kv_row`）在动手前做了组件默认视觉复核，结论是**与自研视觉不等值**（证据见 §5.9 对应两行），因此档位保留 R1 但标注「待拍板」：接受组件默认形态就换，不接受就判 R3 并在台账写明理由，不做「换了再说」的折中。排序图标同属这一类（组件 `render_sort_icon` 是 12px 双 chevron，自绘是三态 16px 单支），见 `table` 段首行。
