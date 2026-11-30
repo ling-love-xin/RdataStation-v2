@@ -142,6 +142,13 @@ impl ResolvedPolicies {
         }
     }
 
+    /// 环境策略自己的行数上限（`None` = 未设）。
+    ///
+    /// 「直接取全部」只受这一条约束：环境设了就照办，没设才是真的不设上限。
+    pub fn env_row_limit(&self) -> Option<usize> {
+        self.max_rows.filter(|limit| *limit > 0)
+    }
+
     /// 该 schema 是否对导航可见（原型 ⑨ Tab2「schema 白/黑名单」）。
     ///
     /// - `include` 非空 = **白名单**：只放行命中项；

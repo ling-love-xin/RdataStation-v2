@@ -252,6 +252,26 @@ pub struct QueryPage {
     pub data: PageData,
     /// 对端顺带说的话（警告、`NOTICE` 之类）。
     pub notices: Vec<String>,
+    /// 对端自报的取数事实（协议 `applied`；H10）。`None` = 对端没给（老驱动）。
+    ///
+    /// 为什么需要它在线上：宿主看不见对端到底在**服务端挂起**（真上限）还是
+    /// **全取后按 `max_rows` 回传**（客户端停），也看不见它扫了多少行。宿主只能猜，
+    /// 而猜出来的 `Applied.limit` 会被界面当成事实展示（能力页/审计）。
+    pub applied: Option<WireApplied>,
+}
+
+/// 对端自报的取数事实（协议字段 `applied`）。
+///
+/// 三个字段都可缺：缺 = 对端没说，宿主按自己的观测推断（`has_more` / 回来行数），
+/// 并把「这是推断」写进注释——不把推断当对端的声明。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WireApplied {
+    /// 上限在哪一层生效（`"server_side"` / `"client_side_stop"` / `"none"` / `"unknown"`）。
+    pub limit: Option<LimitImpl>,
+    /// 对端实际扫了多少行（诊断用；拿不到就别填）。
+    pub scanned: Option<u64>,
+    /// 续取是否共享同一快照（`"moving"` / `"stable"`）。
+    pub consistency: Option<Consistency>,
 }
 
 impl QueryPage {
@@ -553,6 +573,34 @@ fn parse_descriptor(driver_id: &str, result: &Value) -> Result<DriverDescriptor,
     })
 }
 
+/// 解协议里的 `applied`（H10）。字段不认识/类型不对 → 当作没给，不报错。
+fn parse_wire_applied(result: &Value) -> Option<WireApplied> {
+    let applied = result.get("applied")?.as_object()?;
+    let limit = applied
+        .get("limit")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "server_side" => Some(LimitImpl::ServerSide),
+            "client_side_stop" => Some(LimitImpl::ClientSideStop),
+            "none" => Some(LimitImpl::None),
+            "unknown" => Some(LimitImpl::Unknown),
+            _ => None,
+        });
+    let consistency = applied
+        .get("consistency")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "moving" => Some(Consistency::Moving),
+            "stable" => Some(Consistency::Stable),
+            _ => None,
+        });
+    Some(WireApplied {
+        limit,
+        scanned: applied.get("scanned").and_then(Value::as_u64),
+        consistency,
+    })
+}
+
 /// 把响应的 `result` + 附件翻成 [`QueryPage`]。
 fn parse_page(
     result: &Value,
@@ -630,6 +678,7 @@ fn parse_page(
                     .collect()
             })
             .unwrap_or_default(),
+        applied: parse_wire_applied(result),
     };
 
     // 对端声称的行数与实际载荷不一致：不阻断（上层照实际数据画），但要留痕 ——
@@ -789,9 +838,13 @@ use std::sync::{Arc, Weak};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use engine::driver::fetch::{
+    Applied, Consistency, Exhausted, FetchOp, FetchPlan, LimitImpl, Page, PageRows, PageSink,
+    declared_limit,
+};
 use engine::driver::{
-    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail,
-    MetadataBrowser, NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
+    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail, MetadataBrowser,
+    NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
 };
 use shared::error::{CommonError, ConnectionError, CoreError, DatabaseError, PluginError};
 use shared::models::{QueryResult, Value as SharedValue};
@@ -845,6 +898,32 @@ fn normalize_batches(
         PageData::Arrow(batches) => Ok(batches),
         PageData::Rows(rows) => Ok(vec![json_rows_to_batch(columns, &rows)?]),
     }
+}
+
+/// 丢掉前 `skip` 行、再取至多 `take` 行（跨批边界也能接上）。
+///
+/// 逐批 `slice`（零拷贝：只改 offset/length，不复制数组），所以「跳行」的代价是
+/// 对端多传了几行，不是这边多复制了几行。
+fn slice_batches(batches: Vec<ArrowBatch>, skip: usize, take: usize) -> Vec<ArrowBatch> {
+    let mut drop = skip;
+    let mut left = take;
+    let mut out = Vec::new();
+    for batch in batches {
+        if left == 0 {
+            break;
+        }
+        let n = batch.num_rows();
+        if drop >= n {
+            drop -= n;
+            continue;
+        }
+        let start = drop;
+        drop = 0;
+        let len = (n - start).min(left);
+        out.push(batch.slice(start, len));
+        left -= len;
+    }
+    out
 }
 
 /// 一条 sidecar 会话包成的引擎驱动。
@@ -1126,6 +1205,121 @@ impl Database for SidecarDatabase {
 
         let page = page.map_err(|e| self.map_error(sql, e))?;
         page.into_query_result().map_err(|e| self.map_error(sql, e))
+    }
+
+    /// 推送式取数（B3 契约的 sidecar 覆写）。
+    ///
+    /// **为什么要覆写**：默认实现（`Database::execute_paged`）走 `query()`，而 sidecar
+    /// 每页受 `QueryRequest.max_rows`（默认 1000）约束，`into_query_result()` 又把
+    /// `has_more` / `cursor_id` / `truncated` 三个字段丢掉。结果是「超过 1000 行」的插件
+    /// 结果被**静默截成 1000 行**、并报 `Applied::complete`（刀 G 之后即 `Stable`）——
+    /// 界面显示「1000 行，已取完」，用户无法知道后面还有多少。这是插件通道上最大的
+    /// 一处失真，也是 `plugin-dev-plan.md` §3 记的那条既有坑。
+    ///
+    /// 这里自己发请求：
+    /// - `max_rows = skip + want + 1`：多要一行是判定「是否自然到底」的**唯一**办法
+    ///   （`rows == limit` 分不清「正好这么多」与「被截断」，见 `fetch::Exhausted`）；
+    /// - 丢掉前 `skip` 行：`Next{offset}` 是无状态续取（对端从头重跑），与内核四驱同语义；
+    /// - `has_more` / `truncated` 原样翻进 `Applied`，不再丢。
+    ///
+    /// **没有走 `query.fetch(cursor_id, offset, limit)`**：那条路径的 `offset` 是「游标内
+    /// 相对偏移」还是「结果集绝对行号」，协议文档（`plugin-dev-plan.md` §4.2.2 只有参数名）
+    /// 与参考实现都没有写死，猜错会重复或漏行。这一版先「重跑 + 跳行」，
+    /// `consistency = Moving` 如实标注可能漂移；对端语义真机核验后再开游标
+    /// （路线见 `docs/architecture/editor/fetch-contract.md` §12）。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &FetchPlan,
+        sink: &mut dyn PageSink,
+    ) -> Result<Applied, CoreError> {
+        // 一页都还没取就被叫停：什么都不做，也不报「取到 0 行」（那是「查了但没结果」）。
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::None,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+                consistency: Consistency::Moving,
+            });
+        }
+
+        let want = match plan.op {
+            FetchOp::First => plan.limits.first_page.get() as u64,
+            FetchOp::Next { .. } | FetchOp::Range { .. } => plan.limits.page.get() as u64,
+        };
+        let skip = match plan.op {
+            FetchOp::First => 0,
+            FetchOp::Next { offset } => offset,
+            FetchOp::Range { lo, .. } => lo,
+        };
+        let request_rows = skip.saturating_add(want).saturating_add(1);
+
+        let request = QueryRequest::new(self.next_request_id(), sql).with_max_rows(request_rows);
+        let conn = self.connection()?;
+        let page = SessionDriver::new(&conn, &self.session_id)
+            .execute(&request)
+            .await
+            .map_err(|e| self.map_error(sql, e))?;
+
+        if !page.notices.is_empty() {
+            tracing::debug!(session_id = %self.session_id, notices = ?page.notices, "驱动侧提示");
+        }
+
+        let QueryPage {
+            columns,
+            has_more,
+            truncated: cut_by_peer,
+            applied: peer_claims,
+            data,
+            ..
+        } = page;
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        let here = data.row_count() as u64;
+        let batches = normalize_batches(&columns, data).map_err(|e| self.map_error(sql, e))?;
+
+        // 对端每次重跑，行从 0 开始：先丢 `skip` 行，再取至多 `want` 行。
+        let rows = slice_batches(batches, skip as usize, want.min(here) as usize);
+
+        // 判定口径全部来自对端**明确说了什么**，不按「正好 equal」猜：
+        // - `has_more = true`：对端说还有（并给了 `cursor_id`）→ 没到底；
+        // - `truncated = true`：对端承认自己按 `max_rows` 截了 → 没到底；
+        // - 回来的行数 < 我们多要的那一行 → 对端把全部都给完了；
+        // - 否则（正好等于请求数）→ 分不清，记 `Unknown`，不谎报 `Yes`。
+        let exhausted = if has_more || cut_by_peer {
+            Exhausted::No
+        } else if here < request_rows {
+            Exhausted::Yes
+        } else {
+            Exhausted::Unknown
+        };
+        let truncated = has_more || cut_by_peer || here >= request_rows;
+
+        let applied = Applied {
+            // 对端自报了就以它的为准（H10）；它没说才落回能力表——插件不在表里
+            // → `Unknown`。不替对端宣称 `ClientSideStop` 或 `ServerSide`。
+            limit: peer_claims
+                .and_then(|w| w.limit)
+                .unwrap_or_else(|| declared_limit(self.db_type.as_str())),
+            truncated,
+            exhausted,
+            // 对端报了扫多少就用它的；没报才退到「这一页取回多少」（那是下界，不是扫描量）。
+            scanned_hint: peer_claims.and_then(|w| w.scanned).or(Some(here)),
+            // 对端知道自己有没有共享快照；它没说 → `Moving`（宁可保守，不谎报稳定）。
+            consistency: peer_claims
+                .and_then(|w| w.consistency)
+                .unwrap_or(Consistency::Moving),
+        };
+
+        // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。若对端已持游标，
+        // 协议没有 `query.close`（`method.rs` 的 method 表里没有），游标只能等会话收摊
+        // 一起释放 —— 这是已知缺口，不在这一刀里假装解决。
+        let _flow = sink.push(Page {
+            columns: names,
+            rows: PageRows::Arrow(rows),
+            applied,
+        });
+        Ok(applied)
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
@@ -1759,6 +1953,7 @@ mod database_tests {
             truncated: false,
             data: PageData::Rows(vec![json!({ "id": 7 })]),
             notices: Vec::new(),
+            applied: None,
         }
         .into_query_result()
         .unwrap();
@@ -1777,6 +1972,7 @@ mod database_tests {
             truncated: false,
             data: PageData::Arrow(vec![arrow_batch]),
             notices: Vec::new(),
+            applied: None,
         }
         .into_query_result()
         .unwrap();

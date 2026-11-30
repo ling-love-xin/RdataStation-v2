@@ -831,15 +831,19 @@ impl Database for MySqlNativeDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, declared_limit,
+        };
         use mysql_async::prelude::Queryable;
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ClientSideStop,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称客户端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
             });
         }
 
@@ -868,6 +872,7 @@ impl Database for MySqlNativeDatabase {
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns: result.columns,
                 rows: page_rows,
                 applied,
             });
@@ -921,7 +926,8 @@ impl Database for MySqlNativeDatabase {
             .map_err(|_| mysql_native_timeout_error(sql))??;
 
         let applied = Applied {
-            limit: LimitImpl::ClientSideStop,
+            // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+            limit: declared_limit("mysql_native"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No
@@ -929,6 +935,8 @@ impl Database for MySqlNativeDatabase {
                 Exhausted::Yes
             },
             scanned_hint: None,
+            // 续取 = 重新 `query_iter` + 逐行 drain：服务端全跑，快照逐语句变化。
+            consistency: Consistency::Moving,
         };
 
         let page_rows = if collected.is_empty() {
@@ -941,6 +949,7 @@ impl Database for MySqlNativeDatabase {
             )?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });

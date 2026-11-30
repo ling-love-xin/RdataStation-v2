@@ -542,14 +542,18 @@ impl Database for DuckDbDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, declared_limit,
+        };
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ClientSideStop,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称客户端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
             });
         }
 
@@ -577,6 +581,7 @@ impl Database for DuckDbDatabase {
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns: result.columns,
                 rows: page_rows,
                 applied,
             });
@@ -661,7 +666,8 @@ impl Database for DuckDbDatabase {
         })??;
 
         let applied = Applied {
-            limit: LimitImpl::ClientSideStop,
+            // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+            limit: declared_limit("duckdb"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No
@@ -669,6 +675,8 @@ impl Database for DuckDbDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(scanned),
+            // 续取 = 重新 `prepare` + 从头 drain：期间有写入就可能重复/漏行。
+            consistency: Consistency::Moving,
         };
 
         let page_rows = if data.is_empty() {
@@ -677,6 +685,7 @@ impl Database for DuckDbDatabase {
             PageRows::Arrow(vec![duckdb_rows_to_arrow(&columns, &data)?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });

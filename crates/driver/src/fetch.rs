@@ -15,12 +15,14 @@
 //! | [`Transport`] | 数据**怎么**回到我们手里 | 真流式 / 批量参数 |
 //! | [`Control`] | 能否**中途干预** | 协议取消 / 连接级 kill / 不能 |
 //!
-//! ## B1 的边界（写清楚，避免下一刀误读）
+//! ## 落地进度（写清楚，避免下一刀误读）
 //!
-//! - 本刀只落**声明与类型骨架**：`Database` trait 上没有 `execute_paged`，
-//!   `sql_service` 仍走「一次取完 + 事后截断」。所以表里 `streaming` 全 `false`、
-//!   `limit` 全 `None`——这是**实测真相**，不是保守估计。
-//! - `Applied` / `FetchPlan` / `PageSink` 只是形状，B2 接 push 默认实现、B3 接三档上限时才会被填。
+//! - 本模块 = **声明与类型**（三组正交能力 + 计划/交付/事实）。
+//! - 驱动侧通道已落：`Database::execute_paged` 默认实现 + 四库覆写，各有 `*_paged_fetch` 集成套件。
+//! - 消费侧已接线：`engine/services/fetch_exec.rs` 逐页消费（首屏 500 / 页 500，
+//!   `cap = None` 表示「直接取全部」），`SqlExecuteResult.applied` 把事实带回产品路径；
+//!   `fetch` 能力键因此已是 `Ready`（见 `capability.rs`）。
+//! - `streaming` 四库全 `false`、`server_cursor` 四库全 `false` —— 这是**实测真相**，不是保守估计。
 //! - 值必须绑**驱动所用客户端库版本**：换库/升版会变行为（DBeaver 世界同样如此），
 //!   不绑版本的能力声明一年后就是谣言。
 
@@ -195,26 +197,40 @@ pub fn caps_for(driver_id: &str) -> Option<&'static CapabilityEntry> {
         .find(|entry| entry.driver_id == driver_id)
 }
 
+/// 驱动**声明**的上限层（`Applied.limit` 的唯一来源）。
+///
+/// 为什么要有这个函数、而不是让各驱动在自己 `execute_paged` 里写字面量：
+/// `Applied.limit` 是「本次实际在哪一层停」，它必须与能力表里的声明是**同一个值**——
+/// 否则改表忘改驱动（或反之），能力页显示「服务端真上限」而实际在客户端停，两张皮。
+/// 未收录的驱动（插件 / 第三方）返回 [`LimitImpl::Unknown`]：不猜成 `None` 或
+/// `ClientSideStop`，界面按「无法判定」显示。
+pub fn declared_limit(driver_id: &str) -> LimitImpl {
+    caps_for(driver_id)
+        .map(|entry| entry.caps.limit)
+        .unwrap_or(LimitImpl::Unknown)
+}
+
 // ───────────────────────── 调用方意图（契约 §3.2）─────────────────────────
 
 /// 三档上限。`NonZeroU32` 不是洁癖：`window_sql` 曾把 `limit 0` 当作「不是一段」
 /// （`QueryRequest.max_rows` 默认 1000），「0 = 不限」这类约定必然被误用，用类型禁掉。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchLimits {
-    /// 首屏（出厂 500，对齐 DBeaver 200 档的「先看得见」）。
+    /// 首屏（出厂 500：先让人看见前 500 行，`SELECT *` 一张百万行的表不再全量物化）。
     pub first_page: NonZeroU32,
-    /// 单次续取（出厂 1000，对齐 editor 的 `SEGMENT_ROWS`）。
+    /// 单次续取（出厂 500，与首屏同档：滚动一次取 500，口径统一在 `result_panel.segment_rows`）。
     pub page: NonZeroU32,
-    /// 单结果集总量（出厂 1,000,000）；超出转「取全量」显式动作，不静默截断。
+    /// 单结果集总量（出厂 1,000,000）；"直接取全部"由调用方传 `cap = None`（见
+    /// `engine::services::fetch_exec`），不是把这个数调大——两者语义不同：
+    /// 达到 cap=1e6 是「还有更多、要你决定」，取全部是「一直取到底」。
     pub cap: u64,
 }
 
 impl FetchLimits {
-    /// 出厂三档（契约 §3.2）。与 `SEGMENT_ROWS = 1000` 对齐，避免同一份结果在两处
-    /// 用两个不同的「一页」。
+    /// 出厂三档（2026-12-01 口径：默认取值 500、滚动每次 500）。
     pub const DEFAULT: Self = Self {
         first_page: nz(500),
-        page: nz(1000),
+        page: nz(500),
         cap: 1_000_000,
     };
 }
@@ -285,6 +301,10 @@ pub enum PageRows {
 /// 一页 + 这一页实际生效的事实。
 #[derive(Debug)]
 pub struct Page {
+    /// 列名。**必须**由驱动给出：`PageRows::Arrow` 的 schema 只能证明「有哪几个类型」，
+    /// 0 行时连 schema 都没有（`Values(空)`），此时列名是唯一能画出表头的东西。
+    /// 空 vec 的语义只有一种：本页真的没有列（写语句 / 无 schema 通道），不是「没填」。
+    pub columns: Vec<String>,
     pub rows: PageRows,
     pub applied: Applied,
 }
@@ -315,6 +335,21 @@ pub enum Exhausted {
     Unknown,
 }
 
+/// 续取的**快照一致性**（事实，不是建议）。
+///
+/// 为什么必须有这个字段：`FetchOp::Next{offset}` 是**无状态续取**——每个驱动都会
+/// 重新执行语句并跳到 offset（见各自 `execute_paged`）。期间若有并发写入，第 2 页
+/// 可能是"新快照里的第 500-1000 行"，出现重复或漏行。这件事此前只写在
+/// `FetchOp::Next` 的注释里，界面与审计都看不见。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Consistency {
+    /// 续取是新语句 / 新事务（四个内核驱动的当前形态）：跨页**可能**漂移。
+    #[default]
+    Moving,
+    /// 续取共享同一服务端持有点（PG 会话游标），或本次已一次取完、不存在续取。
+    Stable,
+}
+
 /// 一次取数**实际**生效的事实（与声明分离：声明是能力，这里是本次发生了什么）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -325,16 +360,22 @@ pub struct Applied {
     pub exhausted: Exhausted,
     /// 服务端可能已扫多少（诊断用，能拿才拿；不拿就 `None`，不编）。
     pub scanned_hint: Option<u64>,
+    /// 本次的快照是否可能因续取而漂移（`Moving` 时审计/界面应如实提示）。
+    pub consistency: Consistency,
 }
 
 impl Applied {
     /// 「一次取完」：默认实现（无 push 通道的驱动）用它如实报告。
+    ///
+    /// 一次取完不存在续取，所以快照标 `Stable`——不是夸口有游标，而是"没有下一页
+    /// 可能来自另一个快照"这件事本身成立。
     pub const fn complete(rows: u64) -> Self {
         Self {
             limit: LimitImpl::None,
             truncated: false,
             exhausted: Exhausted::Yes,
             scanned_hint: Some(rows),
+            consistency: Consistency::Stable,
         }
     }
 }
@@ -375,6 +416,45 @@ mod tests {
             .collect()
     }
 
+    /// 快照一致性：一次取完 = 不存在续取 → `Stable`；分页通道的页由各驱动自报
+    /// `Moving`（`native/{postgres,mysql,sqlite,duckdb}.rs` 的 `execute_paged`）。
+    #[test]
+    fn complete_is_stable_while_paged_defaults_to_moving() {
+        assert_eq!(
+            Applied::complete(3).consistency,
+            Consistency::Stable,
+            "一次取完没有下一页，不该被判成可能漂移"
+        );
+        assert_eq!(
+            Consistency::default(),
+            Consistency::Moving,
+            "默认必须是保守值：没声明持有点就只能算可能漂移"
+        );
+    }
+
+    /// 声明值只能有一个来源：`declared_limit` 必须是能力表的投影。
+    ///
+    /// 各驱动 `execute_paged` 里的 `Applied.limit` 一律走这个函数——改表忘改驱动、
+    /// 或驱动里另写一个字面量，都会在集成测试（`sqlite_paged_fetch` /
+    /// `duckdb_paged_fetch` 直接用 `FETCH_CAPABILITY_TABLE` 断言）里露出来。
+    #[test]
+    fn declared_limit_reads_the_table_and_defaults_to_unknown() {
+        assert_eq!(declared_limit("postgres_native"), LimitImpl::ServerSide);
+        assert_eq!(declared_limit("sqlite"), LimitImpl::ClientSideStop);
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            assert_eq!(declared_limit(entry.driver_id), entry.caps.limit);
+        }
+        // 插件 / 第三方驱动未收录：只能报「未探测」，不得被当成 `None` 或
+        // `ClientSideStop`（那等于替对端宣称一个我们看不见的事实）。
+        for id in ["rds.driver.oracle", "jdbc.sqlserver", "brand_new"] {
+            assert_eq!(
+                declared_limit(id),
+                LimitImpl::Unknown,
+                "{id} 不在内核能力表里，上限层必须是 Unknown"
+            );
+        }
+    }
+
     /// 每个内核驱动都必须表态：表里漏一个就是「界面显示无法判定」的沉默缺陷。
     #[test]
     fn fetch_capability_table_covers_every_builtin_driver() {
@@ -396,8 +476,7 @@ mod tests {
 
     /// 能力必须绑客户端库版本：空版本等于「一年后没人知道当时是什么行为」。
     #[test]
-    fn every_entry_names_the_client_library_version() {
-        for entry in FETCH_CAPABILITY_TABLE.iter() {
+    fn every_entry_names_the_client_library_version() {        for entry in FETCH_CAPABILITY_TABLE.iter() {
             assert!(
                 !entry.driver_version.trim().is_empty(),
                 "{} 缺客户端库版本",
@@ -493,28 +572,53 @@ mod tests {
         }
     }
 
-    /// 出厂三档必须与契约一致，且页 ≤ 总量（否则第一页就触碰总量上限，三档互相打脸）。
+    /// 出厂三档必须与口径一致（默认取值 500、滚动每次 500），且页 ≤ 总量。
     #[test]
     fn default_limits_match_the_contract_and_are_ordered() {
         let limits = FetchLimits::default();
-        assert_eq!(limits.first_page.get(), 500);
-        assert_eq!(limits.page.get(), 1000);
+        assert_eq!(limits.first_page.get(), 500, "首屏 500");
+        assert_eq!(limits.page.get(), 500, "滚动一次 500（与首屏同档）");
         assert_eq!(limits.cap, 1_000_000);
         assert!(u64::from(limits.first_page.get()) <= limits.cap);
         assert!(u64::from(limits.page.get()) <= limits.cap);
     }
 
-    /// 能力字典里必须有 `fetch` 键，且功能未接前不得被任何驱动声明。
+    /// `fetch` 键进入 Ready 后：能力表里的内核驱动必须**都声明**它，
+    /// 且 Native descriptor 不许表里没有却声明（声明了没通道 = 把「没做」显示成「支持」）。
     #[test]
-    fn fetch_key_is_in_the_dictionary_but_unclaimed() {
+    fn fetch_key_is_declared_by_every_driver_that_has_a_channel() {
         let spec = crate::capability::spec("fetch").expect("字典缺 fetch 键");
-        assert!(matches!(spec.stage, crate::capability::Stage::NotBuilt));
+        assert!(
+            matches!(spec.stage, crate::capability::Stage::Ready),
+            "取数通道已接线（驱动覆写 + engine 消费侧），键必须是 Ready"
+        );
+        assert!(spec.acceptance.verified, "有端到端用例，必须标已验收");
+
         crate::AutoDriverRegistrar::register_builtin_drivers();
-        let declared: Vec<String> = crate::DriverRegistry::all_descriptors()
-            .into_iter()
-            .filter(|d| d.capability_keys().iter().any(|k| k == "fetch"))
-            .map(|d| d.id)
+        let table_ids: Vec<&str> = FETCH_CAPABILITY_TABLE
+            .iter()
+            .map(|entry| entry.driver_id)
             .collect();
-        assert!(declared.is_empty(), "取数通道未接，{declared:?} 不该声明 fetch");
+        let native = crate::DriverRegistry::all_descriptors()
+            .into_iter()
+            .filter(|d| d.driver_kind == DriverKind::Native)
+            .collect::<Vec<_>>();
+        assert!(!native.is_empty(), "内核驱动一个都没注册上");
+
+        for descriptor in native {
+            assert!(
+                table_ids.contains(&descriptor.id.as_str()),
+                "{} 没有取数能力表条目（能力表与驱动注册漂移了）",
+                descriptor.id
+            );
+            assert!(
+                descriptor
+                    .capability_keys()
+                    .iter()
+                    .any(|key| key == "fetch"),
+                "{} 有分页通道，必须声明 fetch",
+                descriptor.id
+            );
+        }
     }
 }

@@ -480,8 +480,20 @@ fn execute(fixture: &Fixture, id: Value, params: &Value) -> Option<Vec<OutFrame>
     }
 
     // `select rows=<n>` → 造 n 行；其他 `select …` → 一行回声
-    let rows = marker_number(&sql, "rows").unwrap_or(1);
-    Some(build_page(rows, Some(&sql)).frames(id, fixture.force_inline))
+    let total = marker_number(&sql, "rows").unwrap_or(1);
+    // `paged` 标记：模拟对端**真按 `max_rows` 截断**、并把 `has_more` / `cursor_id` /
+    // `truncated` 报出来（`execute_paged` 覆写的观测面）。不带标记的旧用例行为不变。
+    if sql.contains("paged") {
+        let max_rows = params
+            .get("max_rows")
+            .and_then(Value::as_u64)
+            .unwrap_or(1000) as usize;
+        let rows = total.min(max_rows);
+        return Some(
+            build_page_paged(rows, &sql, total, &request_id).frames(id, fixture.force_inline),
+        );
+    }
+    Some(build_page(total, Some(&sql)).frames(id, fixture.force_inline))
 }
 
 fn nested<'a>(params: &'a Value, key: &str) -> Option<&'a Value> {
@@ -507,6 +519,13 @@ struct Page {
     /// 存在的唯一理由：让"宿主到底把什么交给了插件进程"可以被一条 SQL 看见——
     /// 引用制（`credentials = "ref"`）要证明的是**线路上没有明文**，只能在靶子这一侧观测。
     session_seen: Option<String>,
+    /// 对端还有没读完的数据（配 `cursor_id` 用 `query.fetch` 继续）。
+    has_more: bool,
+    cursor_id: Option<String>,
+    /// 因 `max_rows` 截断了。
+    truncated: bool,
+    /// 对端自报的取数事实（协议 `applied`，H10）。`None` = 老驱动，不给这段。
+    applied: Option<Value>,
 }
 
 impl Page {
@@ -616,13 +635,16 @@ impl Page {
             "columns": self.columns(),
             "row_count": self.rows,
             "affected_rows": Value::Null,
-            "has_more": false,
-            "cursor_id": Value::Null,
-            "truncated": false,
+            "has_more": self.has_more,
+            "cursor_id": self.cursor_id.clone().map(Value::String).unwrap_or(Value::Null),
+            "truncated": self.truncated,
             "notices": [],
         });
         if let Some(sql) = &self.sql_echo {
             result["notices"] = json!([format!("fixture 收到 SQL：{sql}")]);
+        }
+        if let Some(applied) = &self.applied {
+            result["applied"] = applied.clone();
         }
         if let Some(frames) = attachment_frames {
             result["attachments"] =
@@ -637,6 +659,30 @@ fn build_page(rows: usize, sql: Option<&str>) -> Page {
         rows,
         sql_echo: sql.map(str::to_string),
         session_seen: None,
+        has_more: false,
+        cursor_id: None,
+        truncated: false,
+        applied: None,
+    }
+}
+
+/// 带「还有更多」的一页：模拟对端按 `max_rows` 截断后的响应（`paged` 标记的那条 SQL）。
+fn build_page_paged(rows: usize, sql: &str, total: usize, request_id: &str) -> Page {
+    let has_more = rows < total;
+    Page {
+        rows,
+        sql_echo: Some(sql.to_string()),
+        session_seen: None,
+        has_more,
+        cursor_id: has_more.then(|| format!("c-{request_id}")),
+        truncated: has_more,
+        // 对端自报：它在客户端停（`max_rows` 到了就切）、实际扫了 `total` 行、不共享快照。
+        // 宿主必须**原样转写**这三个值，不许自己猜——这就是 H10 要验证的东西。
+        applied: Some(json!({
+            "limit": "client_side_stop",
+            "scanned": total,
+            "consistency": "moving",
+        })),
     }
 }
 
@@ -645,6 +691,10 @@ fn build_page_with_session(rows: usize, sql: Option<&str>, session: Option<&str>
         rows,
         sql_echo: sql.map(str::to_string),
         session_seen: session.map(str::to_string),
+        has_more: false,
+        cursor_id: None,
+        truncated: false,
+        applied: None,
     }
 }
 

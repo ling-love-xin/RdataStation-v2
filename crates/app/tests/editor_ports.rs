@@ -742,6 +742,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
             written: true,
             environment: Some("prod".to_string()),
         },
+        applied: None,
     })
     .expect("行宽一致");
     assert_eq!(audited.affected_rows, Some(3), "驱动报了就带回");
@@ -758,6 +759,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
         elapsed_ms: 12,
         truncated: false,
         audit: AuditMark::default(),
+        applied: None,
     })
     .expect("行宽一致");
     assert_eq!(plain.audit, None);
@@ -769,6 +771,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
         elapsed_ms: 12,
         truncated: true,
         audit: AuditMark::default(),
+        applied: None,
     })
     .expect("行宽一致");
     assert_eq!(unreported.affected_rows, None);

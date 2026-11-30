@@ -3,7 +3,9 @@ use std::sync::Arc;
 use shared::error::{CoreError, DatabaseError};
 use shared::models::{QueryResult, Value};
 
-use crate::fetch::{Applied, Exhausted, FetchPlan, LimitImpl, Page, PageRows, PageSink};
+use crate::fetch::{
+    Applied, Consistency, Exhausted, FetchPlan, LimitImpl, Page, PageRows, PageSink,
+};
 
 // 数据库对象元数据 DTO 已下沉 `shared::meta`（engine 瘦身第二刀前置小手术）：
 // persistence::metadata_cache 与 driver 两侧共用，此处重导出保持路径不变。
@@ -328,6 +330,8 @@ pub trait Database: Send + Sync {
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                // 未取数：后续若续取，仍是重跑语句，按可能漂移记。
+                consistency: Consistency::Moving,
             });
         }
         let result = self.query(sql).await?;
@@ -346,6 +350,7 @@ pub trait Database: Send + Sync {
         // `Flow::Stop` 在这里只是「消费方不要了」：数据已经取完，不是被上限截断，
         // 所以 applied 仍报 exhausted = Yes（事实如此），不伪装成 truncated。
         let _flow = sink.push(Page {
+            columns: result.columns,
             rows: page_rows,
             applied,
         });

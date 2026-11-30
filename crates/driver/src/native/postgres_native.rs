@@ -770,14 +770,18 @@ impl Database for PostgresNativeDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, declared_limit,
+        };
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ServerSide,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称服务端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
             });
         }
 
@@ -807,6 +811,7 @@ impl Database for PostgresNativeDatabase {
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns: result.columns,
                 rows: page_rows,
                 applied,
             });
@@ -821,6 +826,12 @@ impl Database for PostgresNativeDatabase {
             .await
             .map_err(|e| query_error(sql, e))?;
         let stmt = tx.prepare(sql).await.map_err(|e| query_error(sql, e))?;
+        // 列名先捞出来：offset 耗尽那条路会推一个**空页**，此时也要有表头。
+        let columns: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
         let portal = tx
             .bind(&stmt, &[])
             .await
@@ -843,12 +854,16 @@ impl Database for PostgresNativeDatabase {
                 drop(portal);
                 let _ = tx.rollback().await;
                 let applied = Applied {
-                    limit: LimitImpl::ServerSide,
+                    // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+                    limit: declared_limit("postgres_native"),
                     truncated: false,
                     exhausted: Exhausted::Yes,
                     scanned_hint: Some(consumed),
+                    // 每次续取各开一个事务：portal 只活在一次调用内，跨页是新快照。
+                    consistency: Consistency::Moving,
                 };
                 let _flow = sink.push(Page {
+                    columns,
                     rows: PageRows::Values(Vec::new()),
                     applied,
                 });
@@ -863,12 +878,6 @@ impl Database for PostgresNativeDatabase {
             .await
             .map_err(|e| query_error(sql, e))?;
 
-        let columns: Vec<String> = stmt
-            .columns()
-            .iter()
-            .map(|c| c.name().to_string())
-            .collect();
-
         drop(portal);
         // 只读查询：rollback 与 commit 等价，rollback 不写 WAL、不等提交确认。
         let _ = tx.rollback().await;
@@ -878,7 +887,8 @@ impl Database for PostgresNativeDatabase {
         let keep = if extra { want } else { total } as usize;
 
         let applied = Applied {
-            limit: LimitImpl::ServerSide,
+            // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+            limit: declared_limit("postgres_native"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No
@@ -886,6 +896,7 @@ impl Database for PostgresNativeDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(consumed + total),
+            consistency: Consistency::Moving,
         };
 
         let page_rows = if keep == 0 {
@@ -897,6 +908,7 @@ impl Database for PostgresNativeDatabase {
             )?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });

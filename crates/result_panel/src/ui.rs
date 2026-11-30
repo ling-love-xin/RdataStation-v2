@@ -110,13 +110,13 @@ pub const RESULT_ROW_COUNT_BOX_WIDTH: f32 = 4.5;
 /// 够放 4~5 位数字，比行号框略窄）。
 pub const RESULT_SEGMENT_BOX_WIDTH: f32 = 4.0;
 
-/// 【段大小】取数「一段」的默认行数（= 1000，与编辑器 `execution::SEGMENT_ROWS` 同值）。
+/// 【段大小】取数「一段」的默认行数（= 500，与 engine 取数口径同档：默认 500、滚动一次 500）。
 ///
 /// 面板持有该值：`结果集「取下一段」`按它下发 `limit`（过去是编辑器侧的固定常量）。
 /// DBeaver 对应项是数据源偏好 `RESULT_SET_MAX_ROWS`（连接级、改完写偏好并落盘）；
 /// 本仓存全局偏好 `result_panel.segment_rows`（构造期注入 + 提交后写回，见
 /// `docs/architecture/editor/result-panel.md` §8.85 / §8.86）。
-pub const RESULT_SEGMENT_ROWS_DEFAULT: usize = 1000;
+pub const RESULT_SEGMENT_ROWS_DEFAULT: usize = 500;
 
 /// 【段大小】下限（DBeaver `ResultSetPreferences.MIN_SEGMENT_SIZE = 1`）：
 /// 输入 0 / 负数 / 非数字都不算有效值，保持原值（无失焦钩子，见 §8.85 缺口说明）。

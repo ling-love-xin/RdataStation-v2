@@ -142,16 +142,39 @@ pub fn entries() -> Vec<SettingSpec> {
             kind: SettingKind::Number,
             presets: &[
                 (200, "200 行"),
-                (500, "500 行"),
-                (1000, "1000 行（默认）"),
+                (500, "500 行（默认）"),
+                (1000, "1000 行"),
                 (2000, "2000 行"),
             ],
-            default_json: "1000",
+            default_json: "500",
             effect: SettingEffect::NextUse,
             entry: SettingEntry::Page,
             consumer: "crates/editor/src/view/host/construct.rs（面板创建时注入初值）\
                       / crates/editor/src/view/host/results/dispatch.rs::SetSegmentRows（提交后写回）\
                       / crates/editor/src/view/host/results/copy.rs::fetch_more（读面板当前值下发 limit）",
+            composite: false,
+            disabled: false,
+        },
+        SettingSpec {
+            // 【取数口径】默认 500、滚动每次 500；对「大结果集想一次看全」的人留一个开关
+            key: "result_panel.fetch_all",
+            section: "result_panel",
+            section_label: "结果集面板",
+            group: "data",
+            group_label: Some("数据与显示"),
+            label: "直接获取所有结果集",
+            hint: "开启后执行不分段，一直取到结果集到底（引擎侧不设行数上限）。\
+                 代价如实说：没有内存上界，且这一档不进查询缓存；\
+                 默认关——默认首屏 500 行、「取下一段」每次 500 行",
+            hint_inline: true,
+            kind: SettingKind::Bool,
+            presets: &[],
+            default_json: "false",
+            effect: SettingEffect::NextUse,
+            entry: SettingEntry::Page,
+            consumer: "crates/app/src/editor_ports/sql.rs（每次执行把开关翻成 \
+                      `SqlExecuteOptions::fetch_all`）/ crates/engine/src/services/sql_service.rs\
+                      （cap = None，不读也不写查询缓存）",
             composite: false,
             disabled: false,
         },

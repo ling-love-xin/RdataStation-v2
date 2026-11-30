@@ -48,6 +48,7 @@ fn options() -> SqlExecuteOptions {
         schema: None,
         lineage: None,
         dml_confirmed: false,
+        fetch_all: false,
     }
 }
 

@@ -224,3 +224,111 @@ async fn a_retired_session_reports_an_unusable_connection() {
         "连接不可用应当进连接域：{error:?}"
     );
 }
+
+/// 「超过一页」的插件结果：`execute_paged` 必须**按请求的上限只取一页**，并把对端说的
+/// `has_more` 翻成 `Applied` —— 而不是像默认实现那样一次取走、把多余的行和
+/// `has_more` 一起静默丢掉（那会让界面把 1000 行当成全部）。
+#[tokio::test]
+async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
+    use engine::driver::fetch::{
+        Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow,
+        LimitImpl, Page, PageRows, PageSink,
+    };
+
+    struct Collect {
+        pages: Vec<(usize, Applied)>,
+    }
+    impl PageSink for Collect {
+        fn push(&mut self, page: Page) -> Flow {
+            let rows = match &page.rows {
+                PageRows::Arrow(batches) => batches.iter().map(|b| b.num_rows()).sum(),
+                PageRows::Values(values) => values.len(),
+            };
+            self.pages.push((rows, page.applied));
+            Flow::Continue
+        }
+        fn should_stop(&self) -> bool {
+            false
+        }
+    }
+
+    let (_supervisor, _session, database) = database_for("test.database.paged").await;
+    let limits = FetchLimits::DEFAULT;
+
+    // 首页：对端总共 3000 行，宿主只要 500（`paged` 标记让靶子按 `max_rows` 真截断）
+    let mut sink = Collect { pages: Vec::new() };
+    let plan = FetchPlan {
+        limits,
+        mode: FetchMode::Auto,
+        op: FetchOp::First,
+    };
+    let applied = database
+        .execute_paged("select rows=3000 paged", &plan, &mut sink)
+        .await
+        .expect("首页应当成功");
+    assert_eq!(sink.pages.len(), 1, "一次调用只推一页");
+    assert_eq!(sink.pages[0].0, 500, "首页就是 500 行（不是 3000）");
+    assert!(applied.truncated, "还剩 2500 行没取，必须报 truncated");
+    assert_eq!(applied.exhausted, Exhausted::No, "对端明确说 has_more");
+    assert_eq!(
+        applied.scanned_hint,
+        Some(3000),
+        "对端自报了 `applied.scanned`：它从头扫了 3000 行——宿主原样转写，不拿「取回多少」冒充"
+    );
+    assert_eq!(
+        applied.consistency,
+        Consistency::Moving,
+        "续取是对端从头重跑：可能漂移，不能报 Stable"
+    );
+    assert_eq!(
+        applied.limit,
+        LimitImpl::ClientSideStop,
+        "对端在 `applied.limit` 里自报「客户端停」（H10）：宿主转写它的声明，不落回 Unknown"
+    );
+
+    // 续取第 2 页：对端仍从第 1 行开始给，宿主丢掉前 500 行
+    let mut sink = Collect { pages: Vec::new() };
+    let plan = FetchPlan {
+        limits,
+        mode: FetchMode::Auto,
+        op: FetchOp::Next { offset: 500 },
+    };
+    let applied = database
+        .execute_paged("select rows=3000 paged", &plan, &mut sink)
+        .await
+        .expect("续取应当成功");
+    assert_eq!(sink.pages[0].0, 500, "第 2 页也是 500 行");
+    assert_eq!(applied.exhausted, Exhausted::No);
+
+    // 翻到末尾之后：一页 0 行，但**不能**报成「查了 0 行」，而是「到底了」
+    let mut sink = Collect { pages: Vec::new() };
+    let plan = FetchPlan {
+        limits,
+        mode: FetchMode::Auto,
+        op: FetchOp::Next { offset: 3000 },
+    };
+    let applied = database
+        .execute_paged("select rows=3000 paged", &plan, &mut sink)
+        .await
+        .expect("越界页应当成功（空页不是错）");
+    assert_eq!(sink.pages[0].0, 0);
+    assert_eq!(applied.exhausted, Exhausted::Yes, "对端把全部 3000 行都给完了");
+    assert!(!applied.truncated);
+
+    // 小于一页的结果：一次就到底，不许谎报 truncated
+    let mut sink = Collect { pages: Vec::new() };
+    let plan = FetchPlan {
+        limits,
+        mode: FetchMode::Auto,
+        op: FetchOp::First,
+    };
+    let applied = database
+        .execute_paged("select rows=10", &plan, &mut sink)
+        .await
+        .expect("小结果应当成功");
+    assert_eq!(sink.pages[0].0, 10);
+    assert_eq!(applied.exhausted, Exhausted::Yes);
+    assert!(!applied.truncated);
+    assert_eq!(applied.scanned_hint, Some(10));
+}
+

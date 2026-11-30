@@ -36,6 +36,8 @@ pub async fn re_execute_with_filter(
         schema: None,
         lineage: None,
         dml_confirmed: false,
+        // 下发筛选走的是「一次取完」的加速路径，不受结果集取数口径影响
+        fetch_all: false,
     };
 
     let result = service

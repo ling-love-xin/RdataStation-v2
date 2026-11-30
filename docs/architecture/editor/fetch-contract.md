@@ -453,3 +453,159 @@ pub struct ConnectCaps {
 - **不做 mmap 文件档**、不做后台异步物化 / 后台预取（C 档落盘是显式动作）；
 - **不在 `render` 路径做 I/O 或大集合解析**（GPUI-kit 纪律）；
 - **不新增第五类驱动通道**（T0–T3 之外不开口子）。
+
+## 12. 服务端游标评估（2026-12-01，按实现实测）
+
+**结论先行**：作为「内核四驱统一能力位」——**不合理**；作为「PG 专属 / 插件通道的可选执行会话」——**合理，但代价必须写进契约**。当前 `server_cursor = false` 不是保守估计，是四驱的真实形态。
+
+### 12.1 四驱续取的真实形态（代码位置）
+
+| 驱动 | `Next{offset}` 怎么实现 | 服务端成本 | 快照 |
+|---|---|---|---|
+| PG | `postgres_native.rs:820-876`：**每次调用新开一个事务** → `prepare` → `bind` portal → 用 `query_portal(≤1000)` **真消耗** skip 行（行数据经 socket 到客户端再 `drop`）→ 取 `want+1` 行 → `drop(portal)` + `rollback`（portal 随之消亡） | `O(skip + page)`，portal 在 `max_rows` 处挂起，**真省当前页扫描**；但被消耗的 skip 行实打实传输 | 每次调用一个新事务 → 每次都是**新快照**（RC 下按语句） |
+| MySQL | `mysql_native.rs:846-892`：`query_iter` 从头重跑，逐行 drain 到 skip | 服务端**全量跑**（无挂起），`QueryResult` 无 `Drop`，连接归还时 `drop_result` 把剩余 socket 读完 | 新语句 → 新快照 |
+| SQLite | `sqlite.rs:666-705`：`prepare` + `query([])`，从头 `step` 过 skip | 进程内重扫，`O(skip + page)` | 进程内，期间有写入则漂移 |
+| DuckDB | `duckdb.rs:556-631`：同 SQLite（`prepare` + `query([])` 逐行 drain） | 列存重扫；**没有用 `LIMIT/OFFSET` 改写**（改写属"不改用户 SQL"红线之外的手段，本刀未开） | 同上 |
+
+因此 `Control::server_cursor`（`fetch.rs:85-90`，注释已写明"有游标才能保证续取看到同一快照"）在全表四驱上都只能是 `false`，守护测试 `no_driver_claims_a_server_cursor_it_has_not_built`（`fetch.rs:491`）就是拦这个。
+
+### 12.2 为什么（判据，不是偏好）
+
+1. **只有 PG 有真游标**：portal 的生命周期 = 事务。要跨两次 `execute_paged` 保留，必须"一条连接 + 长事务 + 不 rollback 直到用户关闭结果集"。MySQL 没有服务端游标 API（`mysql_async` 只有单向流式消费）；SQLite/DuckDB 是进程内引擎，没有"服务端会话"这个东西。**给四驱声明统一的 `server_cursor` 只能是假的**。
+2. **代价从内存转到连接契约**：真游标意味着一个结果集独占一条连接 + 一个长事务（持锁、压 vacuum、影响连接池与事务亲和）。当前模型是"一次执行一事务、`rollback` 即释放"，两者冲突。
+3. **收益边界很窄**：游标换来的是「不重复跳行 + 同一快照」。但深分页的痛点是 `O(skip)` 的**重复扫描**，这个问题 **B6（顺序读 + 客户端窗口/落盘）对四驱一视同仁地解决**，且不占连接、不污染事务。
+4. **插件通道已经留了位**：`fetch-contract.md:303` 的 T3 协议已参数化 `cursor_id` —— JDBC/ODBC 插件可以自己提供真游标（JDBC `fetchSize` + `useCursorFetch`），宿主只需记账（`Applied`），不需要在内核里造。
+
+对照 DBeaver（只对齐功能、不抄实现）：PG 默认也是"每次执行一批 `fetchSize`"，长游标不是默认行为；MySQL 的 `useCursorFetch` 走 JDBC 层逐批 fetch，本质仍是"顺序读 + 分批"。**"服务端游标"在成熟工具里也不是通吃机制**。
+
+### 12.3 建议路线（待拍板）
+
+1. **保持现状**：`server_cursor = false`，`Next{offset}` 无状态跳行，`scanned_hint` 如实报 `skip + 实取`（已落）。不动能力位语义。
+2. **优先 B6**（顺序读 + 本地窗口/落盘）：四驱通吃、不占连接，这是"看全部大结果集"的正解。游标只是它的可选优化。
+3. **若要 PG 游标，升级成执行会话而非能力位**：`open_session(sql) -> SessionId` / `session.fetch(n)` / `session.close()`；会话绑定 `(conn, tx, portal)`，生命周期 = 结果集页签，关闭/超时必须 `rollback`；能力字典新增 `session_cursor` 键，只有 PG 声明（守护测试沿用现在的"未实现不许声明"）。
+4. **补真实缺口（比游标更该先做）——已落（刀 G）**：`Applied` 增 `consistency: Consistency{Moving|Stable}`（`fetch.rs`，`Default` = `Moving`）。四驱 `execute_paged` 一律 `Moving`（各自 `execute_paged` 处有注释写明为什么）；`Applied::complete`（一次取完、无续取）为 `Stable`；`fetch_exec` 汇总时**两页以上必 `Moving`**（每页都是一次新的 `execute_paged`）。此前"续取可能因并发写入而变"只写在 `FetchOp::Next` 的注释里，用户与审计都看不见。
+   剩下的是**呈现**：状态栏/结果集按 `consistency` 提示（B6 一并做），以及 `Applied` 进审计记录（Provenance 已有 `applied` 字段，链路已通）。
+
+## 13. 插件通道（T3）的取数：修掉静默截断（刀 H，2026-12-01）
+
+**结论先行**：插件通道此前是**所有通道里唯一真的会「看错行数」的一条**——它会把 3000 行
+结果截成 1000 行，并报告「已取完」。这不是保守降级，是丢事实。
+
+### 13.1 旧形态（按代码实测）
+
+1. `SidecarDatabase` 只实现了 `query` / `query_with_params` / `query_with_cancel`
+   （`plugin/src/sidecar/driver.rs:1075-1129`），**没有覆写 `execute_paged`**；
+2. 因此走 `Database::execute_paged` 的默认实现（`driver/src/traits.rs:318`）→ 内部调
+   `query()` → `run()` 构造 `QueryRequest::new(..)`，`max_rows` 取默认 **1000**
+   （`driver.rs:293`）；
+3. 对端按 `max_rows` 截断后，`QueryPage::into_query_result()` 只取
+   `columns` / `affected_rows` / `data`（`driver.rs:801-807` 的 `..`）——
+   **`has_more` / `cursor_id` / `truncated` 三个字段被丢掉**；
+4. 默认实现再用 `Applied::complete(rows)` 收尾（刀 G 之后即 `consistency: Stable`）。
+
+于是：`select …` 一张 3000 行的表 → 界面拿到 1000 行 + 「已取完 / 快照稳定」，
+用户**没有任何途径**知道还有 2000 行。这比内核四驱的「`Next` 跳行可能漂移」严重得多：
+那个是"可能不准"，这个是"静默少给"。
+
+### 13.2 现在（刀 H）
+
+`SidecarDatabase::execute_paged`（`plugin/src/sidecar/driver.rs`，紧随
+`query_with_cancel`）自己发请求：
+
+- `max_rows = skip + want + 1`：**多要一行**是判定「是否自然到底」的唯一办法
+  （`rows == limit` 分不清「正好这么多」与「被截」，见 `fetch::Exhausted`）；
+- 丢掉前 `skip` 行（`slice_batches`：逐批 `ArrowBatch::slice` 零拷贝）——
+  `Next{offset}` 的无状态续取语义与内核四驱一致；
+- `has_more` / `truncated` 原样翻进 `Applied`：`has_more=true` 或对端承认
+  `truncated=true` → `exhausted: No`；回来的行数 < 请求数 → `Yes`；正好相等 →
+  `Unknown`（不谎报）；
+- `consistency: Moving`（对端每次都从头重跑）；
+- `limit: ClientSideStop` —— 宿主请求了 `max_rows` 并自己跳行，**对端是否真在服务端
+  挂起未核实**，不夸成 `ServerSide`。
+
+**没有走 `query.fetch(cursor_id, offset, limit)`**：协议表（`plugin-dev-plan.md` §4.2.2）
+只写了参数名，`offset` 是「游标内相对偏移」还是「结果集绝对行号」没有写死；参考实现不在
+本仓。猜错会重复或漏行，所以这一版先「重跑 + 跳行」，等对端语义真机核验后再开游标
+（与 §12.3 第 3 条的 `session_cursor` 是同一件事的两侧）。
+
+### 13.3 证据与剩余
+
+| 项 | 结果 |
+|---|---|
+| `database_real_process::paged_fetch_asks_for_a_page_and_reports_has_more` | **1 passed**（首页 500 行 / `truncated` / `exhausted=No` / `scanned=501` / `Moving`；续取 500 行；越界页 0 行且 `Yes`；小结果 10 行 `Yes` 不谎报） |
+| 反向（把覆写改名 → 走默认实现） | **红**（默认实现 3000 行进 `sink`、`exhausted=Yes`，与断言冲突，exit 101） |
+| `cargo test -p rds-plugin` 全量 | **19 个 test result 全 ok**（fixture 新增 `paged` 标记不影响旧用例） |
+| `cargo check -p rds-engine -p rds-plugin --lib` | 无 error |
+
+**没做的（如实记）**：
+
+1. **游标没有释放口**：`method.rs` 的 method 表里没有 `query.close`，对端若已持
+   `cursor_id`，只能等会话收摊一起释放。这是协议缺口，不在本刀里假装解决。
+2. **`Applied` 还没进插件协议**（`fetch-contract.md:416` 的 H10）：宿主能记账，但线格式
+   上仍只有 `has_more`/`truncated`；对端的 `scanned_hint` 与"在哪一层停"拿不到。
+3. **没有按 `Flow::Stop` 提前结束**：本实现每次调用只推一页，`Stop` 只是「这一页之外
+   不要了」——节约的是宿主内存，不是对端扫描（对端已经把这一页算完了）。
+
+## 14. 声明与事实对账：`Applied.limit` 的唯一来源（刀 I，2026-12-01）
+
+**问题**：`Applied.limit`（本次实际在哪一层停）此前是每个驱动在自己 `execute_paged`
+里**手写**的字面量（PG 写 `ServerSide`、另三个写 `ClientSideStop`），而
+`FETCH_CAPABILITY_TABLE` 里还有一份同样的声明。两份真源，改一处忘另一处就会出现
+「能力页说服务端真上限、实际在客户端停」这种两张皮。刀 H 里插件通道更糟：写
+`ClientSideStop` 纯属**替对端宣称**——对端在服务端挂起还是全取后按 `max_rows` 回传，
+宿主根本看不见。
+
+**改法**（`fetch::declared_limit(driver_id)`）：
+
+- 新增 `pub fn declared_limit(driver_id) -> LimitImpl`：能力表里有 → 声明值；
+  没有（插件 / 第三方）→ `LimitImpl::Unknown`，不猜成 `None` 或 `ClientSideStop`。
+- 四驱 `execute_paged` 的正常取数路径改用它（`sqlite` / `duckdb` / `mysql_native` /
+  `postgres_native`）；「一页都没取」的早退分支改报 `LimitImpl::None`（没取数就没有
+  「在哪一层停」这件事）。
+- 插件通道 `SidecarDatabase::execute_paged` 同样走它 → 插件驱动一律 `Unknown`。
+
+**为什么这才是"能力一块"该有的形状**：声明是给界面/门控看的，事实是给审计看的；
+两者必须同一个来源。插件驱动的**粗粒度**能力（是否支持 `fetch`）已经由清单
+`features` 声明（`factory.rs:566` → `with_capabilities`），但**细节**（上限层）清单里没有，
+协议里也没有 —— 所以只能是 `Unknown`，直到 H10 把 `applied` 放进 `QueryPage`。
+
+| 证据 | 结果 |
+|---|---|
+| `fetch::tests::declared_limit_reads_the_table_and_defaults_to_unknown` | **通过**（四驱与表逐一相等；`rds.driver.oracle` / `jdbc.sqlserver` / `brand_new` → `Unknown`） |
+| `sqlite_paged_fetch::first_page_stops_after_n_plus_one_rows` | 断言改成**读能力表**比对（不经 `declared_limit`），**通过** |
+| `duckdb_paged_fetch` 首屏用例 | 同上，**通过** |
+| 反向（把 sqlite 正常路径写成 `LimitImpl::ServerSide` 字面量） | **红**：`left: ServerSide, right: ClientSideStop`（`Applied.limit 必须等于能力表的声明`） |
+| `cargo test -p rds-driver --lib` / 两套 paged / `database_real_process` | **136 / 6 + 5 / 8 全绿** |
+
+## 15. 插件通道的 `applied`：把「对端的事实」搬过线路（刀 J，2026-12-01）
+
+刀 I 把 `Applied.limit` 收归能力表后，插件驱动的取值只能是 `Unknown`——因为**协议里
+根本没有这个字段**。宿主看不见两件事：
+
+1. 对端是在**服务端挂起**（真上限，扫描量 = 取回量）还是**全取后按 `max_rows` 回传**
+   （客户端停，扫描量远大于取回量）；
+2. 续取是不是同一快照（对端有没有游标 / 事务）。
+
+这两件事都不是宿主能推出来的（`row_count` / `has_more` 只说明「还有没有」）。
+把它们留给界面去猜，等于把推断标成事实。
+
+**改法**：`QueryPage` 增 `applied: Option<WireApplied>`，协议 `result.applied` 可选对象：
+
+| 字段 | 取值 | 缺省（宿主推断） |
+|---|---|---|
+| `limit` | `server_side` / `client_side_stop` / `none` / `unknown` | 落回 `declared_limit`（插件不在表里 → `Unknown`） |
+| `scanned` | 整数 | 退到「这一页取回多少」——那是下界，注释写清楚 |
+| `consistency` | `moving` / `stable` | 一律 `Moving`（宁可保守） |
+
+不认识的值/类型 → 该字段当作没给，不报错、不阻断（**这不是兼容层**：字段可选是协议
+形状，宿主永远按「缺 = 没声明」处理；对已有 `has_more` 语义不做双轨）。
+
+| 证据 | 结果 |
+|---|---|
+| `database_real_process::paged_fetch_asks_for_a_page_and_reports_has_more` | 对端自报 `client_side_stop` / `scanned=3000` / `moving`，宿主三条断言逐一相等（`scanned_hint` 从 501 变为 3000） |
+| 反向（把 `peer_claims.limit` 强制成 `None`） | **红**：`left: Unknown, right: ClientSideStop` |
+| `cargo test -p rds-plugin`（全包） | 296（lib）+ 各集成全绿；`database_real_process` 8 passed |
+
+**没做的**：`query.close`（协议里仍没有）——`applied` 只解决「报事实」，不解决
+「对端游标何时释放」；`scanned` 只是对端自报，宿主无法交叉验证（诊断用，不进决策）。
+
