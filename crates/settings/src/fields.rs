@@ -691,6 +691,10 @@ fn render_control(
             let host_changed = host_changed.clone();
             Switch::new(spec.key)
                 .checked(on)
+                // 读屏名 = 设置名：与组件原生 `BoolField` 同口径
+                // （`vendor/gpui-component/src/setting/fields/bool.rs`），
+                // 自拼控件不补的话开关在无障碍树里是匿名的。
+                .accessibility_label(tr(spec.label))
                 // 置灰项（能力存在但暂不可用）：禁用开关，未来放开即用
                 .disabled(options.is_disabled())
                 .on_click(move |want: &bool, window, app| {
@@ -810,7 +814,11 @@ fn render_control(
             // 宽度按行布局分支：竖排时占满剩余行宽（同行右侧还有恢复默认按钮，
             // 所以用 `flex_1` 而不是组件原生的 `w_full`——`w_full` 会把按钮挤出
             // 行外）；横排保持收缩优先。
-            let input = Input::new(&state).disabled(options.is_disabled());
+            let input = Input::new(&state)
+                // 读屏名 = 设置名（组件原生 `StringField` 同口径，见
+                // `vendor/gpui-component/src/setting/fields/string.rs`）。
+                .aria_label(tr(spec.label))
+                .disabled(options.is_disabled());
             let input = if matches!(options.layout(), Axis::Vertical) {
                 input.flex_1().min_w_0()
             } else {
