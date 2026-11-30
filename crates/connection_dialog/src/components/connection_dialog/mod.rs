@@ -27,6 +27,8 @@ use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::popover::Popover;
 // 折叠加揭示动效（`motion_id` → 组件内 spring），分组标题行与内容体走它（决策 #108）。
 use gpui_kit::component::collapsible::Collapsible;
+// 列表空态（媒体槽 + 标题 + 说明）走组件 `Empty`，替代手搓的灰字提示。
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputState};
 // 字段标签走组件 `Label`（字号 / 行高 / 文本色 / 无障碍节点统一，替代手写 div 文本）。
 use gpui_kit::component::label::Label;

@@ -676,15 +676,29 @@ pub(crate) fn manager_panel_ui(
             }
         }
         if visible_items.is_empty() {
-            let text = if !raw_query.is_empty() {
-                format!("没搜到「{}」", raw_query)
+            // 空态走 kit 的 `Empty`（标题 + 说明两槽，自带居中与留白），不再是一条手搓灰字。
+            let (title, desc) = if !raw_query.is_empty() {
+                (
+                    tr("没搜到匹配项").to_string(),
+                    format!("没搜到「{raw_query}」：换个关键词再试"),
+                )
             } else if type_filter.is_some() {
-                tr("该类型下暂无配置（点「全部」撤销筛选）").to_string()
+                (
+                    tr("该类型下暂无配置").to_string(),
+                    tr("点上方「全部」撤销类型筛选").to_string(),
+                )
             } else {
-                tr("暂无配置，点右上「新建」").to_string()
+                (
+                    tr("暂无配置").to_string(),
+                    tr("点右上「新建」建一条").to_string(),
+                )
             };
             rows = rows.child(
-                div().text_xs().text_color(theme.colors.muted_foreground).child(text),
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child(title))
+                        .description(EmptyDescription::new().child(desc)),
+                ),
             );
         }
         for (i, item) in visible_items.into_iter().enumerate() {

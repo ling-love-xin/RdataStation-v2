@@ -1,5 +1,7 @@
 use super::*;
 
+use gpui_kit::component::toolbar::Toolbar;
+
 /// 侧栏渲染所需的十样输入。
 ///
 /// 抽自 `render` 巨型闭包的第二块。写成参数结构体而非十个位置参数：侧栏依赖的东西多且
@@ -98,16 +100,18 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
         .overflow_hidden()
         .when_some(draft_list, |d, list| d.child(List::new(list)));
 
+    // 块头动作行走 kit 的 `Toolbar`（工具条语义 + 焦点在条内左右巡回），
+    // 不再手搓 `h_flex + justify_between`；块头底色/内距仍由块头自己拥有。
     let staging_header = div()
         .w_full()
-        .h_flex()
-        .items_center()
-        .justify_between()
         // 块头整条独占底色并铺满侧栏宽（不留左右外距），和正文的次底色拉开一档。
         .px_2()
         .py_1()
         .bg(theme.colors.group_box)
         .child(
+            Toolbar::new("staging-toolbar")
+                .with_size(Size::XSmall)
+                .child(
             Button::new("staging-collapse")
                 .ghost()
                 .with_size(Size::XSmall)
@@ -133,13 +137,15 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                         shared.dialog_redraw(app);
                     }
                 }),
-        )
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .child(
+            )
+            // 弹簧 spacer：折叠按钮 + 标题在左，动作按钮在右（`content` 槽放纯布局元素）。
+            .content(div().flex_1())
+            .content(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
                     // 「导入模板」（#5）：读剪贴板 JSON → 校验 → 追加为草稿并选中；
                     // 密码留空（模板不含凭据），导入后提示补填。
                     Button::new("staging-import")
@@ -224,7 +230,8 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                             }
                         }),
                 ),
-        );
+            ),
+    );
 
     // ---- 区域二：数据源类型树的正文（吃剩余高度；`List` 自带虚拟滚动与空态）----
     let types_body = div()
@@ -246,13 +253,13 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
 
     let types_header = div()
         .w_full()
-        .h_flex()
-        .items_center()
-        .justify_between()
         .px_2()
         .py_1()
         .bg(theme.colors.group_box)
         .child(
+            Toolbar::new("types-toolbar")
+                .with_size(Size::XSmall)
+                .child(
             Button::new("types-collapse")
                 .ghost()
                 .with_size(Size::XSmall)
@@ -278,8 +285,9 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                         shared.dialog_redraw(app);
                     }
                 }),
-        )
-        .child(
+            )
+            .content(div().flex_1())
+            .content(
             // 块头动作的观测锚点随状态换 id：无缺口 = 新增驱动，有缺口 = 安装驱动。
             // （`Button` 是 RenderOnce，kit 观测不到，只能包一层带 id 的 div。）
             div()
@@ -317,7 +325,8 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                             }
                         }),
                 ),
-        );
+            ),
+    );
 
     // 区域容器：块头自己一条底色、正文一条次底色，两段上下紧贴——边界只靠底色，
     // 不画描边、不留外距、也不加圆角（圆角会把通栏底色的直边切掉）。
