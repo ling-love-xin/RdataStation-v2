@@ -86,3 +86,50 @@ impl ExecChannel {
         }
     }
 }
+
+// ============================================================================
+// 取数事实（B3 的界面投影）
+// ============================================================================
+
+/// 一次取数**实际**生效的事实
+///
+/// 为什么不直接搬驱动的 `Applied`：那份住驱动层、还带 `scanned_hint`（诊断数字不进状态栏）；
+/// 而这份要同时被 `editor-model`（`TableData`）与 `result_panel`（状态栏）读。
+/// 为什么放在本 crate：它是「执行通道语义」的一部分（一次取数停在哪层、跨页稳不稳），
+/// 且两侧都已在读本 crate 的零依赖词汇表，不必为此新增一条依赖边。
+///
+/// `Unknown` 是**如实**值：没走取数通道（事务 / 写语句 / 命中缓存）或驱动 / 插件没声明时用它，
+/// 不得拿能力表声明值冒充本次生效值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FetchFacts {
+    /// 上限在哪一层生效
+    pub limit: FetchLimit,
+    /// 跨页是否共享同一服务端快照
+    pub consistency: FetchConsistency,
+}
+
+/// 上限在哪一层生效（不是 bool：两种实现的服务端代价差一个数量级）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FetchLimit {
+    /// 没走取数通道，或驱动 / 插件没声明（界面必须显示「无法判定」）
+    #[default]
+    Unknown,
+    /// 服务端真上限（只算 / 只扫这么多）
+    ServerSide,
+    /// 客户端读到上限就停（服务端可能已算完、已扫全表）
+    ClientSideStop,
+    /// 没有上限参数（只能全取，或由上层改写 SQL —— 改写不算驱动能力）
+    None,
+}
+
+/// 续取的一致性
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FetchConsistency {
+    /// 没走取数通道 / 本页一次取完，谈不上一致性
+    #[default]
+    Unknown,
+    /// 续取是新语句（跨页可能重复或跳过）
+    Moving,
+    /// 续取共享同一服务端持有点（服务端游标）
+    Stable,
+}

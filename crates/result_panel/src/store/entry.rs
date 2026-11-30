@@ -3,6 +3,7 @@
 //! 模块文档（结果集权威 / 每文档结果集列表 / 列类型口径）见父模块 `crate::store`。
 
 use crate::export::RowKey;
+use ::exec_channel::FetchFacts;
 use ::shared::nulls::NullBits;
 use ::shared::string::tsv_row;
 use workbench_shell::model::{ColumnAnnotation, DocumentId, ExecChannel};
@@ -308,6 +309,10 @@ pub struct ResultEntry {
     pub channel: ExecChannel,
     /// 【B5b】这一段拿满了没有（拿满 = 可能还有下一段；界面据此摆「取下一段」）
     pub has_more: bool,
+    /// 【B3】本次取数**实际**生效的事实（哪一层停 / 跨页稳不稳；`Unknown` = 没走取数通道）
+    ///
+    /// 与 `truncated` 的分工：`truncated` 只说"结果不完整"，这里说"为什么、在哪停的"。
+    pub fetch: FetchFacts,
     /// 【B10】结果集标签的自定义标题（`None` = 界面按序号给“结果 N”）
     ///
     /// 用在“这份结果横竖不是普通查询输出”的场合（执行计划 / **分析**）——
@@ -411,6 +416,8 @@ impl ResultEntry {
             channel: ExecChannel::default(),
             // 一次拿完的路径（非分段）没有“下一段”可言；分段抓取由 `has_more` 另行标
             has_more: truncated,
+            // 【B3】构造时如实未知：真值由回执路径 `with_fetch` 补（不得拿声明值冒充）
+            fetch: FetchFacts::default(),
             title: None,
             analysis: false,
             lineage: None,
@@ -532,6 +539,12 @@ impl ResultEntry {
         self
     }
 
+    /// 【B3】标上本次取数实际生效的事实（状态栏据此说清"在哪停的 / 跨页稳不稳"）
+    pub fn with_fetch(mut self, fetch: FetchFacts) -> Self {
+        self.fetch = fetch;
+        self
+    }
+
     /// 【B15】标记为分析结果（本地 DuckDB 产物；界面据此不摆“刷新”）
     pub fn with_analysis(mut self, analysis: bool) -> Self {
         self.analysis = analysis;
@@ -568,6 +581,8 @@ impl ResultEntry {
             connection: None,
             channel: ExecChannel::default(),
             has_more: false,
+            // 【B3】失败回执没有取数事实可言（`Unknown` 是如实值）
+            fetch: FetchFacts::default(),
             title: None,
             analysis: false,
             lineage: None,

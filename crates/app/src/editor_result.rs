@@ -49,6 +49,7 @@ pub fn entry_of(envelope: &Envelope) -> Option<ResultEntry> {
                 .with_column_types(&types)
                 .with_affected_rows(meta.affected_rows)
                 .with_has_more(meta.has_more)
+                .with_fetch(table.fetch())
                 .with_connection(meta.connection.clone())
                 .with_channel(meta.channel),
             )

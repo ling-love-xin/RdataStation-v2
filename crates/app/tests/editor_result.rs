@@ -42,6 +42,40 @@ fn meta() -> ExecMeta {
 }
 
 #[test]
+fn fetch_facts_land_on_the_entry_verbatim() {
+    use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit};
+
+    let facts = FetchFacts {
+        limit: FetchLimit::ClientSideStop,
+        consistency: FetchConsistency::Moving,
+    };
+    let envelope = Envelope::new(
+        "doc-1",
+        "run-1",
+        Some(35),
+        Outcome::Table(table(true).with_fetch(facts)),
+    )
+    .with_meta(meta());
+    let entry = entry_of(&envelope).expect("表格要落结果条目");
+    assert_eq!(
+        entry.fetch, facts,
+        "取数事实必须原样到结果条目，不能在路上悄悄降成 Unknown"
+    );
+}
+
+#[test]
+fn fresh_table_stays_unknown_instead_of_pretending_client_side() {
+    let envelope = Envelope::new("doc-1", "run-2", Some(35), Outcome::Table(table(false)))
+        .with_meta(meta());
+    let entry = entry_of(&envelope).expect("表格要落结果条目");
+    assert_eq!(
+        entry.fetch,
+        editor_model::result::FetchFacts::default(),
+        "没走取数通道就是 Unknown，不得冒充 ClientSideStop"
+    );
+}
+
+#[test]
 fn a_table_envelope_becomes_a_result_entry_with_null_kept_apart_from_empty_text() {
     let envelope = Envelope::new("doc-1", "run-1", Some(35), Outcome::Table(table(true)))
         .with_meta(meta());
