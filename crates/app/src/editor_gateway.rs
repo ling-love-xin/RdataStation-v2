@@ -1424,7 +1424,7 @@ impl Entry {
                 let outcome = self
                     .adapter
                     .borrow_mut()
-                    .run_on(id, target, &run.sql, run.placement);
+                    .run_commit(id, target, &run.sql, run.placement);
                 match outcome {
                     Ok(_) => {
                         // 先登记在途，再排泵：回执可能在下一帧就取到

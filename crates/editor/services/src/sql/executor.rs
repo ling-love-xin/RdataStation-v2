@@ -36,6 +36,29 @@ pub trait SqlGateway: Send + Sync {
         let _ = conn_id;
         false
     }
+
+    /// 在 `conn_id` 上开一个事务（`ExecRequest::atomic` 的请求用，M7-2）
+    ///
+    /// 默认是**不提供**：没有事务能力的端口宁可拒绝、也不假装"一批语句原子执行"。
+    /// 拒绝原因会原样回到用户眼前（"写回无法保证失败回滚"），不会悄悄降级成逐条提交。
+    fn begin(&self, conn_id: &str) -> Result<(), ContractError> {
+        let _ = conn_id;
+        Err(ContractError::new(
+            "这个执行端口不提供事务，写回无法保证失败回滚",
+        ))
+    }
+
+    /// 提交事务（默认空实现：只会在 `begin` 成功过之后被调用，不提供事务的端口走不到）
+    fn commit(&self, conn_id: &str) -> Result<(), ContractError> {
+        let _ = conn_id;
+        Ok(())
+    }
+
+    /// 回滚事务（默认空实现，理由同上；尽力而为，失败原因由调用方拼进错误里）
+    fn rollback(&self, conn_id: &str) -> Result<(), ContractError> {
+        let _ = conn_id;
+        Ok(())
+    }
 }
 
 /// 连接后端（`BackendKind::Connection`）
@@ -91,6 +114,37 @@ impl ConnectionExecutor {
             .and_then(|map| map.get(handle.key()).cloned())
     }
 
+    /// `atomic` 请求的执行：`begin` → 整段执行 → 成功 `commit` / 失败 `rollback`
+    ///
+    /// 为什么要整段而不是逐条：写回提交是一批"要么全成、要么全不成"的语句
+    /// （新增行 + 改格 + 删行），逐条隐式提交会让前半批留在库里、后半批报错。
+    /// 回滚失败不吞原错——两个原因都写给用户，比只剩一句"出错了"有用。
+    fn run_atomic(&self, conn: &str, code: &str) -> Result<TableData, ContractError> {
+        self.gateway.begin(conn)?;
+        match self.gateway.query(conn, code) {
+            Ok(table) => match self.gateway.commit(conn) {
+                Ok(()) => Ok(table),
+                Err(error) => {
+                    // 引擎的提交失败会把句柄摘掉，回滚是尽力而为
+                    let _ = self.gateway.rollback(conn);
+                    Err(ContractError::new(format!("提交失败，未写入：{error}")))
+                }
+            },
+            Err(error) => {
+                let rollback_failed = self
+                    .gateway
+                    .rollback(conn)
+                    .err()
+                    .map(|reason| reason.to_string());
+                let detail = match rollback_failed {
+                    Some(reason) => format!("{error}（回滚也失败：{reason}）"),
+                    None => format!("{error}（已回滚，没有写入）"),
+                };
+                Err(ContractError::new(detail))
+            }
+        }
+    }
+
     fn forget(&self, handle: &ExecHandle) {
         if let Ok(mut map) = self.in_flight.lock() {
             map.remove(handle.key());
@@ -126,7 +180,11 @@ impl ExecBackend for ConnectionExecutor {
             }
 
             let started = Instant::now();
-            let result = self.gateway.query(&conn, request.code());
+            let result = if request.atomic() {
+                self.run_atomic(&conn, request.code())
+            } else {
+                self.gateway.query(&conn, request.code())
+            };
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).ok();
             self.forget(&handle);
 

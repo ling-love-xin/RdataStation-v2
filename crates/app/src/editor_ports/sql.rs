@@ -31,6 +31,14 @@ pub struct WorkbenchSqlGateway {
     runtime: tokio::runtime::Runtime,
 }
 
+/// 事务三连（M7-2 写回提交用）
+#[derive(Clone, Copy)]
+enum TxStep {
+    Begin,
+    Commit,
+    Rollback,
+}
+
 impl WorkbenchSqlGateway {
     /// 建一条专用 runtime（失败 = 没有执行通道，调用方据此在启动日志里写清楚）
     pub fn new() -> Result<Self, ContractError> {
@@ -41,6 +49,31 @@ impl WorkbenchSqlGateway {
             .build()
             .map_err(|error| ContractError::new(format!("执行通道建不起来：{error}")))?;
         Ok(Self { runtime })
+    }
+
+    /// 事务三连：与 [`SqlGateway::query`] 同一条 spawn + recv 通道，engine 侧换事务入口。
+    ///
+    /// 为什么要走引擎的 `begin/commit/rollback_transaction` 而不是拼 `BEGIN;` 文本：
+    /// 引擎这边事务是**连接上的活动句柄**（`ConnectionManager` 的 `transactions`），
+    /// 事务内的语句自动走这个句柄；拼文本的话失败后没有可靠的回滚入口。
+    fn tx(&self, conn_id: &str, step: TxStep) -> Result<(), ContractError> {
+        let conn = conn_id.to_string();
+        let (sender, receiver) = mpsc::channel();
+        self.runtime.spawn(async move {
+            let manager = engine::connection_manager::get_connection_manager().clone();
+            let service = SqlService::new(manager);
+            let outcome = match step {
+                TxStep::Begin => service.begin_transaction(Some(conn)).await,
+                TxStep::Commit => service.commit_transaction(Some(conn)).await,
+                TxStep::Rollback => service.rollback_transaction(Some(conn)).await,
+            };
+            let _ = sender.send(outcome.map(|_| ()).map_err(|error| error.to_string()));
+        });
+        match receiver.recv() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) => Err(ContractError::new(reason)),
+            Err(_) => Err(ContractError::new("执行通道没有返回（后台任务被丢弃）")),
+        }
     }
 }
 
@@ -68,6 +101,18 @@ impl SqlGateway for WorkbenchSqlGateway {
             let _ = sender.send(cancelled);
         });
         receiver.recv().unwrap_or(false)
+    }
+
+    fn begin(&self, conn_id: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, TxStep::Begin)
+    }
+
+    fn commit(&self, conn_id: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, TxStep::Commit)
+    }
+
+    fn rollback(&self, conn_id: &str) -> Result<(), ContractError> {
+        self.tx(conn_id, TxStep::Rollback)
     }
 }
 

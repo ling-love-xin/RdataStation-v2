@@ -471,6 +471,30 @@ impl EditorAdapter {
         code: &str,
         placement: Placement,
     ) -> Result<RunOutcome, RunError> {
+        self.run_on_flagged(id, target, code, placement, false)
+    }
+
+    /// 写回提交（M7-2）：与 [`Self::run_on`] 同一条闸序，差别只在这个请求**整段当一个事务跑**
+    /// ——批内任一语句失败，引擎侧回滚，库里不留半批。
+    pub fn run_commit(
+        &mut self,
+        id: &DocumentId,
+        target: ExecTarget,
+        code: &str,
+        placement: Placement,
+    ) -> Result<RunOutcome, RunError> {
+        self.run_on_flagged(id, target, code, placement, true)
+    }
+
+    /// [`Self::run_on`] / [`Self::run_commit`] 的共同实现（闸序只有一份）
+    fn run_on_flagged(
+        &mut self,
+        id: &DocumentId,
+        target: ExecTarget,
+        code: &str,
+        placement: Placement,
+        atomic: bool,
+    ) -> Result<RunOutcome, RunError> {
         let lang = match self.views.get(id) {
             Some(view) if !view.spec.is_cells() => view.spec.lang(),
             Some(_) => return Err(RunError::NotSingle),
@@ -497,7 +521,8 @@ impl EditorAdapter {
             lang,
             code.to_string(),
         )
-        .with_placement(placement);
+        .with_placement(placement)
+        .with_atomic(atomic);
         let plan = self
             .exec
             .submit(request)

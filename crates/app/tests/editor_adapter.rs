@@ -287,6 +287,46 @@ fn conn(id: &str) -> ConnRef {
     ConnRef::new(id)
 }
 
+// ---------- 写回提交（M7-2） ----------
+
+/// 写回提交与普通重查走同一条闸序，唯一差别必须落在请求的 `atomic` 位上——
+/// 这是"失败能回滚"唯一的开关：漏了它，事务链整条是空转。
+#[test]
+fn run_commit_marks_the_request_atomic_and_run_on_does_not() {
+    let (mut adapter, exec, mut text, _) = setup(false);
+    let opened = adapter
+        .open_document(
+            OpenRequest::query("SELECT 1", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
+        .expect("打开");
+
+    adapter
+        .run_on(
+            &opened.id,
+            ExecTarget::Connection(conn("pg")),
+            "SELECT 1",
+            editor_model::result::Placement::Replace,
+        )
+        .expect("普通重查");
+    adapter
+        .run_commit(
+            &opened.id,
+            ExecTarget::Connection(conn("pg")),
+            "INSERT INTO t VALUES (1);",
+            editor_model::result::Placement::Replace,
+        )
+        .expect("写回提交");
+
+    let submitted = exec.submitted();
+    assert_eq!(submitted.len(), 2, "两次都应交到编排层");
+    assert!(
+        !submitted[0].atomic(),
+        "普通执行不额外开事务（事务会把用户的显式事务撞掉）"
+        );
+    assert!(submitted[1].atomic(), "写回提交必须整段一个事务");
+}
+
 // ---------- 打开 ----------
 
 #[test]

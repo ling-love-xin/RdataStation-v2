@@ -28,6 +28,11 @@ pub struct ExecRequest {
     code: String,
     /// 这份结论要落进结果区的哪一档（随请求走：执行器不得自己猜"替换还是新开"）
     placement: Placement,
+    /// 整段代码要当一个事务跑（M7-2 写回提交：批内任一语句失败就整体回滚）
+    ///
+    /// 缺省 `false`：普通查询与脚本照旧逐条执行、不额外开事务。只有写回这类
+    /// "一批要么全成、要么全不成"的请求才置真。
+    atomic: bool,
 }
 
 impl ExecRequest {
@@ -46,6 +51,7 @@ impl ExecRequest {
             code: code.into(),
             // 缺省仍是 Replace：直接调 `new` 的调用方（测试 / 取段的单次重查）口径不变
             placement: Placement::Replace,
+            atomic: false,
         }
     }
 
@@ -57,6 +63,16 @@ impl ExecRequest {
 
     pub fn placement(&self) -> Placement {
         self.placement
+    }
+
+    /// 整段代码当一个事务跑（见字段注释；只有写回提交这么要求）
+    pub fn with_atomic(mut self, atomic: bool) -> Self {
+        self.atomic = atomic;
+        self
+    }
+
+    pub fn atomic(&self) -> bool {
+        self.atomic
     }
 
     pub fn document(&self) -> &DocumentId {

@@ -34,6 +34,8 @@ struct FakeGateway {
     fail_with: Option<&'static str>,
     /// 返回的表是否"被截断"（结果区据此亮"还有下一段"）
     truncated: bool,
+    /// 事务三连的调用次序（M7-2：原子写回要能证明是 begin→commit 还是 begin→rollback）
+    tx: Mutex<Vec<String>>,
 }
 
 impl FakeGateway {
@@ -43,6 +45,7 @@ impl FakeGateway {
             cancels: AtomicUsize::new(0),
             fail_with: None,
             truncated: false,
+            tx: Mutex::new(Vec::new()),
         })
     }
 
@@ -53,6 +56,7 @@ impl FakeGateway {
             cancels: AtomicUsize::new(0),
             fail_with: None,
             truncated: true,
+            tx: Mutex::new(Vec::new()),
         })
     }
 
@@ -62,6 +66,7 @@ impl FakeGateway {
             cancels: AtomicUsize::new(0),
             fail_with: Some(message),
             truncated: false,
+            tx: Mutex::new(Vec::new()),
         })
     }
 
@@ -71,6 +76,10 @@ impl FakeGateway {
 
     fn cancels(&self) -> usize {
         self.cancels.load(Ordering::SeqCst)
+    }
+
+    fn tx(&self) -> Vec<String> {
+        self.tx.lock().unwrap().clone()
     }
 }
 
@@ -94,6 +103,24 @@ impl SqlGateway for FakeGateway {
     fn cancel(&self, _conn_id: &str) -> bool {
         self.cancels.fetch_add(1, Ordering::SeqCst);
         true
+    }
+
+    fn begin(&self, conn_id: &str) -> Result<(), ContractError> {
+        self.tx.lock().unwrap().push(format!("begin:{conn_id}"));
+        Ok(())
+    }
+
+    fn commit(&self, conn_id: &str) -> Result<(), ContractError> {
+        self.tx.lock().unwrap().push(format!("commit:{conn_id}"));
+        Ok(())
+    }
+
+    fn rollback(&self, conn_id: &str) -> Result<(), ContractError> {
+        self.tx
+            .lock()
+            .unwrap()
+            .push(format!("rollback:{conn_id}"));
+        Ok(())
     }
 }
 
@@ -333,4 +360,60 @@ fn a_failed_query_still_says_which_sql_and_connection_it_was() {
     assert_eq!(meta.sql, "SELECT * FROM t", "失败也得说明是哪句");
     assert_eq!(meta.connection.as_deref(), Some("c1"));
     assert!(!meta.has_more);
+}
+
+
+// ---- M7-2：原子写回（整段一个事务） ----------------------------------------------------------
+
+/// 成功路径：`begin` → 执行 → `commit`，一次查询、不多开事务。
+#[test]
+fn an_atomic_request_commits_the_whole_batch() {
+    let gateway = FakeGateway::ok();
+    let executor = executor(gateway.clone(), ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "INSERT INTO t VALUES (1);").with_atomic(true),
+    ))
+    .expect("原子写回成功应照常交信封");
+
+    assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
+    assert_eq!(
+        gateway.tx(),
+        vec!["begin:c1".to_string(), "commit:c1".to_string()],
+        "成功路径必须先开事务再提交"
+    );
+    assert_eq!(gateway.calls(), vec!["c1:INSERT INTO t VALUES (1);".to_string()]);
+}
+
+/// 失败路径：`begin` → 执行报错 → `rollback`；错误里要写明"已回滚"，不能只说失败。
+#[test]
+fn a_failed_atomic_request_rolls_the_batch_back() {
+    let gateway = FakeGateway::failing("duplicate key value violates unique constraint");
+    let executor = executor(gateway.clone(), ExecChannel::Source);
+    let envelope = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "INSERT INTO t VALUES (1);").with_atomic(true),
+    ))
+    .expect("驱动报错不是后端失败");
+
+    assert!(envelope.is_failure());
+    let summary = envelope.outcome().summary();
+    assert!(
+        summary.contains("已回滚"),
+        "失败必须说清楚没写进库：{summary}"
+    );
+    assert_eq!(
+        gateway.tx(),
+        vec!["begin:c1".to_string(), "rollback:c1".to_string()],
+        "失败路径必须回滚，且不回滚后再提交"
+    );
+}
+
+/// 普通查询不开事务：`atomic` 缺省为假，执行路径与 3-6-4 之前完全一致。
+#[test]
+fn a_plain_request_never_touches_transactions() {
+    let gateway = FakeGateway::ok();
+    let executor = executor(gateway.clone(), ExecChannel::Source);
+    let _ = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT 1")));
+    assert!(gateway.tx().is_empty(), "普通查询不该开事务");
 }
