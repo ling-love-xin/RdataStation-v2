@@ -430,10 +430,14 @@ impl EditorResultHost {
         self
     }
 
-    /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
+    /// 运行时可变的那批结果集偏好（M7 F-1）：列头附加 / 类型样式 / 侧栏宽 / 状态栏显隐 /
+    /// 选区统计 / 筛选栏开关。
     ///
-    /// 全局设置缺失（测试 / 早期启动）时静默跳过：面板自带默认值。
-    fn apply_settings(panel: &mut ResultPanel, window: &mut Window, cx: &mut Context<ResultPanel>) {
+    /// 为什么与 `apply_settings` 里的 `*_initial` 那批分开：那几项（分段行数 / 右侧标签 /
+    /// 统计数据项 / 分组偏好）的语义是"下一份结果或下次重开才用新值"（它们要在拿到
+    /// `Window` 时重建表格状态或标签条），设置页中途改它们不该打断用户正在看的结果。
+    /// 本函数只动字段，不要 `Window`，因此设置变更事件里可以直接调。
+    fn apply_runtime_settings(panel: &mut ResultPanel, cx: &mut Context<ResultPanel>) {
         let Some(settings) = cx.try_global::<settings::model::Settings>() else {
             return;
         };
@@ -442,16 +446,6 @@ impl EditorResultHost {
         let column_header_extra = settings.result_panel.column_header_extra;
         let type_style = settings.result_panel.type_style();
         let sidebar_width = settings.result_panel.sidebar_width as f32;
-        let segment_rows = settings.result_panel.segment_rows.max(0) as usize;
-        let stats_items = settings.result_panel.stats_items.clone();
-        let group_sort = settings.result_panel.group_sort.clone();
-        let group_duplicates_only = settings.result_panel.group_duplicates_only;
-        let open_tabs: Vec<RightTab> = settings
-            .result_panel
-            .open_tabs
-            .split(',')
-            .filter_map(|part| RightTab::parse(part.trim()))
-            .collect();
         let hidden_commands =
             StatusCommand::parse_hidden_list(&settings.result_panel.hidden_status_commands);
         let stat_prefs = SelectionStatPrefs {
@@ -467,10 +461,44 @@ impl EditorResultHost {
         panel.set_hidden_status_commands(hidden_commands, cx);
         panel.set_selection_stat_prefs(stat_prefs, cx);
         panel.set_show_filter_panel(show_filter_panel, cx);
+    }
+
+    /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
+    ///
+    /// 全局设置缺失（测试 / 早期启动）时静默跳过：面板自带默认值。
+    fn apply_settings(panel: &mut ResultPanel, window: &mut Window, cx: &mut Context<ResultPanel>) {
+        Self::apply_runtime_settings(panel, cx);
+        let Some(settings) = cx.try_global::<settings::model::Settings>() else {
+            return;
+        };
+        let segment_rows = settings.result_panel.segment_rows.max(0) as usize;
+        let stats_items = settings.result_panel.stats_items.clone();
+        let group_sort = settings.result_panel.group_sort.clone();
+        let group_duplicates_only = settings.result_panel.group_duplicates_only;
+        let open_tabs: Vec<RightTab> = settings
+            .result_panel
+            .open_tabs
+            .split(',')
+            .filter_map(|part| RightTab::parse(part.trim()))
+            .collect();
+
         panel.set_segment_rows_initial(segment_rows, window, cx);
         panel.set_stats_items_initial(&stats_items, cx);
         panel.set_group_prefs_initial(&group_sort, group_duplicates_only, cx);
         panel.set_open_tabs_initial(&open_tabs, cx);
+    }
+
+    /// 设置页改了结果集样式偏好 → 立刻重灌到**已上屏**的这份面板（M7 F-1）。
+    ///
+    /// 调用方：网关的 `reapply_result_style`（经 `Shared::result_style` 插座由工作台
+    /// 在设置变更回调里触发）。只重灌 [`Self::apply_runtime_settings`] 那一批；不重建
+    /// 表格状态，所以不丢当前结果、不丢选区。
+    pub fn reapply_result_style(&mut self, cx: &mut Context<Self>) {
+        let panel = self.panel.clone();
+        panel.update(cx, |panel, cx| {
+            Self::apply_runtime_settings(panel, cx);
+        });
+        cx.notify();
     }
 
     /// 事件路径的同步入口：重算投影并灌进面板。
