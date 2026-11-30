@@ -297,6 +297,33 @@ title 12.63:1；Dark muted 4.77:1（对 #1F1F1F）/ 4.72:1（对 #202020）、ti
 复核口径：`.rds/tmp/hints.py` 抽取全部 `SettingSpec` 的 `hint_inline`（本轮基线 total 117 / inline 21）；
 `.rds/tmp/contrast.py` 重算上述四个对比度；预览窗口 `cargo build -p rds-settings --example preview -j 1`（约 20 秒增量）。
 
+### 8.6 第四轮：文本项占位 + `sql_analysis` 页说明（2026-12-01，2 刀）
+
+**问题**：`fields.rs:795` 把 `InputState::placeholder` 直接喂 `tr(spec.hint)`——整段说明塞进输入框。
+9 个 Text 项里 6 条 hint 超过 85 字（`result_panel.hidden_status_commands` 362、
+`result_panel.stats_items` 249、`result_panel.group_sort` 99、
+`sql_format.ignore_node_comment_text` 98、`result_panel.open_tabs` 85、
+`editor.fold_open_keywords` 55），空输入时输入框里是一段话而不是"该填什么"。
+
+| # | 提交 | 改动 | 效果 |
+|---|---|---|---|
+| 1 | `3440a88d` | `fields.rs`：Text 项 `.placeholder(text_placeholder(spec))` | 占位改为短格式示例：命中示例表取示例；`hint_inline` 项留空（行内已有说明，不重复）；hint ≤40 字用原文；其余留空 |
+| 2 | `257491df` | `skeleton.rs`：补 `"sql_analysis"` 分支 | 页头「SQL 诊断、改写动作与悬停提示的范围」，补齐 17 页最后一个空页头 |
+
+示例表（`text_placeholder` 内的 `EXAMPLES`）：`result_panel.stats_items` → `count,countdistinct`；
+`result_panel.group_sort` → `none | value | countdesc`；`result_panel.open_tabs` → `value`；
+`result_panel.hidden_status_commands` → `undo,redo`；`projects.last_create_location` → 空。
+长说明仍在 HoverCard，信息不丢。
+
+验证：`cargo test -p rds-settings --lib -j 1` → **59 passed**（8.4 基线 58 + 新增单测
+`text_placeholder_never_repeats_a_paragraph`）。
+
+编译环境记录（本机 16 GB）：多会话并行时 `gpui-pre` 的 LLVM 会 `out of memory`（exit 101）。
+可过的组合是 `CARGO_PROFILE_DEV_DEBUG=0` + `CARGO_INCREMENTAL=0` +
+`CARGO_PROFILE_DEV_CODEGEN_UNITS=256` + `RUSTFLAGS=-C codegen-units=256`（减少单单元 codegen 峰值），
+并把编译放到独立进程（`Start-Process pwsh -File <script>`）里跑——放在 shell 工具后台任务里，
+工具超时转后台后任务记录会被回收、进程随之被杀，日志断流。
+
 ### 8.5 遗留（未做，按优先级）
 
 1. **薄组**：`editor/exec`「执行」（1 项，脚本执行超时）与同页另两组的语义不同
@@ -306,8 +333,7 @@ title 12.63:1；Dark muted 4.77:1（对 #1F1F1F）/ 4.72:1（对 #202020）、ti
    两项都需你拍板「并」还是「留 + 补说明」。
 2. **薄页**：`logging`（1 项 + 2 动作行）、`projects`（1 项）。页粒度合并会改变侧栏页数
    （现 17 页）与 `page_index_for` 的「14 + 资源索引」映射，需单独立案，本轮不动。
-3. **`sql_analysis` 缺 `page_description`**：`page_description` 的 `match` 里没有该分支，
-   页头是空白（其余 16 页都有）。
+3. ~~**`sql_analysis` 缺 `page_description`**~~：已在 8.6 刀 2 补齐。
 4. **语义错位两项**（改动会牵动行的连续性，需单独评估）：`navigator/filter` 里的
    「启动时自动连接上次打开的连接」属连接行为而非过滤；`result_panel/data` 里的
    「取段行数」属分页而非值呈现。
