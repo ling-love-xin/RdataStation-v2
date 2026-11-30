@@ -609,3 +609,117 @@ pub struct ConnectCaps {
 **没做的**：`query.close`（协议里仍没有）——`applied` 只解决「报事实」，不解决
 「对端游标何时释放」；`scanned` 只是对端自报，宿主无法交叉验证（诊断用，不进决策）。
 
+## 16. `session_cursor` 的前置条件（刀 K 探针，2026-12-01，真机 PG 18.6）
+
+给 PG 加「服务端游标」之前，先把两个坑实测出来：
+
+**坑 1：`WITH HOLD` 的前提是「同一条 PG 连接」**
+`query_portal` 需要持有 `Transaction`（`deadpool_postgres::Transaction<'a>` 借用连接
+guard，不能跨请求存活）。替代是 `DECLARE c CURSOR WITH HOLD FOR …`——它在**声明它的
+事务提交后仍然存在**，之后每次 `FETCH FORWARD n FROM c` 都是新事务。代价是必须钉住
+同一物理连接（池每次给不同连接 → `cursor "c" does not exist`）。
+
+> 真机实测（`hold_cursor_survives_across_transactions`）：`DECLARE probe_hold_cur CURSOR
+> WITH HOLD FOR SELECT …` 在 PG 18.6 上**成功**。
+> 语法注意：`DECLARE name CURSOR [WITH HOLD] FOR`；写成 `DECLARE name WITH HOLD CURSOR FOR`
+> 会报 `syntax error at or near "WITH"`（第一次就踩了这个）。
+
+**坑 2：`FETCH` 目前被当成写语句**
+`is_read_only_sql`（`crate::utils`，六驱动共用）不认 `FETCH` / `DECLARE` / `CLOSE`，所以
+`Database::query("FETCH FORWARD 500 FROM c")` 走 `execute_writing` → `total_rows = 0`。
+
+> 真机实测：`db.query("FETCH FORWARD 500 FROM probe_hold_cur")` 返回 `total_rows = 0`
+> （`assert_eq!(500)` 失败，`left: 0`）。
+
+**因此 `session_cursor` 的实现清单（顺序不能反）**：
+
+1. 驱动内钉一条物理连接（专门持有，不复用「每次 `lock()` 取池」的路径）；
+2. 游标三命令走**查询通道**——不依赖通用 `is_read_only_sql` 口径，在 `session_cursor`
+   契约里直接调底层 `client.query`（这些命令本来也不该出现在 SQL 编辑器里）；
+3. 能力键 `session_cursor = Ready` 之后，`Applied.consistency = Stable` 才有真实来源；
+4. 释放：`CLOSE` + 连接归还兜底（`WITH HOLD` 游标在会话结束时自动关闭）。
+
+这条路线已按 §17 落地：探针被 `pg_cursor_session` 真机套件取代（3 条，全绿）。
+
+## 17. `session_cursor` 落地（刀 L，2026-12-01）
+
+§16 的清单按顺序做完了，只有一处与预想不同——那是真机打出来的。
+
+**契约**（`fetch.rs`，对象安全，async_trait）：
+
+```rust
+pub trait CursorSession: Send + Sync {
+    async fn open_cursor(&self, sql: &str) -> Result<(), CoreError>;
+    async fn fetch_cursor(&self, want: u32, sink: &mut dyn PageSink) -> Result<Applied, CoreError>;
+    async fn close_cursor(&self) -> Result<(), CoreError>;   // 幂等
+    fn has_cursor(&self) -> bool;
+}
+```
+
+**PG 实现**（`postgres_native.rs`）：
+
+- 钉连接：这个驱动本来就是**单条** `tokio_postgres::Client`（不是池），无需改造；
+- `DECLARE rds_fetch_cursor CURSOR WITH HOLD FOR …`（`prepare` 先跑一次只为取列名，
+  空页也要表头）；`close_cursor` 先 `take` 再 `CLOSE`，关不掉不算致命（会话结束服务端清）；
+- 游标三命令**直接走底层 `client.query`**，不经过 `is_read_only_sql`（§16 坑 2）。
+
+**真机打出来的那个 bug（已修）**：用 `want + 1` 判「是否还有」——但 `FETCH` 不能回退，
+多读的那一行被游标吃掉，第 2 页从第 **502** 行开始。
+
+> 实测：`cursor_keeps_position_and_reports_stable` 首次红，
+> `left: [Some(502)] / right: [Some(501)]`。
+
+修法：驱动内留一行 **carry**（`cursor_pending: Vec<Row>`，最多 1 行）。下一页先交 carry
+再补取，位置与交付始终对齐。修完第 1/2/3 页首行 = **1 / 501 / 1001**。
+
+| 证据（真机 PG 18.6 @ 192.168.3.138） | 结果 |
+|---|---|
+| `pg_cursor_session::cursor_keeps_position_and_reports_stable` | 3 页 500/500/200，首行 1/501/1001，每页 `Stable` + `ServerSide`，第 4 次 `Exhausted::Yes` |
+| `pg_cursor_session::close_is_idempotent_and_open_replaces_the_old_cursor` | 连开两次不报 `cursor already exists`；连关两次成功；`has_cursor` 如实翻转 |
+| `pg_cursor_session::stop_before_fetch_reports_none_limit` | 取之前就停 → `LimitImpl::None`，不声称服务端停 |
+| `no_driver_claims_a_server_cursor_it_has_not_built`（白名单双向） | 表里只有 PG 为 `true`；反向（把 PG 改 `false`）→ **红** `left: false / right: true` |
+| `cargo test -p rds-driver --lib` | **136 passed** |
+
+**边界（写清楚，避免误读）**：
+
+- **engine 尚未接线**：`execute_paged` 仍是默认路径，`CursorSession` 目前只有驱动侧契约 +
+  真机用例。下一步是在 `fetch_exec` 里按 `server_cursor` 能力位选路（长结果集才用会话）。
+- `consistency = Stable` 只在**这条连接**上成立；连接被替换（重连/自愈）时游标随之消失，
+  调用方必须重新 `open_cursor`——`has_cursor` 是唯一判据。
+- 不支持跳行/`Range`：游标只前进，`fetch_cursor` 的 `want` 是「往后取多少」。
+- 代价：占住连接直到 `close_cursor`，所以它是**可选会话**，不是四驱统一能力位（§12 结论不变）。
+
+## 18. 消费侧接线：`fetch_exec` 按能力选路（刀 M，2026-12-01）
+
+驱动有了会话，engine 也得够得到它——`fetch_exec` 拿的是 `DynDatabase`
+（`Arc<dyn Database>`），不能 downcast。所以入口挂在 trait 上：
+
+```rust
+// traits.rs
+fn cursor_session(&self) -> Option<&dyn CursorSession> { None }   // 默认：只能无状态分页
+```
+
+PG 覆写成 `Some(self)`。`fetch()` 里就一句判断：有会话 → `fetch_via_cursor`，
+没有 → 原路径（`execute_paged` 循环）。
+
+**两条路只在「位置在哪」不同**：
+
+| | `execute_paged` 循环 | `fetch_via_cursor` |
+|---|---|---|
+| 取数调用 | `execute_paged(sql, First/Next{offset})` | `fetch_cursor(want)`（want = 往后取多少） |
+| 跨页一致性 | 每页重跑 → 汇总强制 `Moving` | 服务端位置 → 保留 `Stable` |
+| 释放 | 无状态，无需释放 | 必须 `close_cursor`（成功/失败都关） |
+
+**游标必须关**：`open_cursor` 成功后把循环单独包一层，`fetch_via_cursor` 无论 `Ok/Err`
+都调 `close_cursor`——失败路径 `?` 会提前返回，不包这一层就漏关。
+
+| 证据 | 结果 |
+|---|---|
+| `fetch_exec::cursor_session_keeps_stable_and_closes` | 假会话 1200 行 → 3 页、汇总 `Stable`、`limit = ServerSide`、`close` 恰好 1 次 |
+| `fetch_exec::cursor_session_stops_at_cap` | 上限 700 → 取 700、`truncated`、游标仍关 |
+| 反向（汇总强制 `Moving`） | **红**：`left: Moving, right: Stable` |
+| `cargo test -p rds-engine --lib fetch_exec` | **7 passed**（5 旧 + 2 新） |
+
+**未做（下一步）**：engine 侧的真机端到端（PG 600 行经 `fetch()` → `Stable`）还没写，
+目前由驱动套件（`pg_cursor_session` 3 条真机）+ engine 假会话用例两头夹住。
+
