@@ -27,6 +27,12 @@ pub struct CellChange {
     pub original: String,
     /// 改后的值
     pub edited: String,
+    /// 【N1】改后的值是不是**真 NULL**（写回 SQL 的 `SET` 字面量读这个，不再按文本猜）
+    ///
+    /// 现状：`pending()` 按历史口径派生（输入文本 `NULL` = 置空意图）。N2 会把「字面文本」
+    /// 与「置空」拆成两个入口（右键「置为 NULL」走 [`Self::pending_null`]），届时文本
+    /// `NULL` 不再自动解释成 NULL。
+    pub edited_null: bool,
     /// 状态（Pending → Committed / Conflict）
     pub status: CellChangeStatus,
 }
@@ -44,17 +50,48 @@ pub enum CellChangeStatus {
 
 impl CellChange {
     /// 新建一条待提交变更（原值/新值都不为空——空原值也该能改）
+    ///
+    /// 【N2】语义拆成两路：
+    /// - **空输入 = 置空意图**（`edited_null = true`，写回 SQL 即 `col = NULL`）——
+    ///   保住「清掉这一格」的键盘路径（选中内容 → Delete → Enter）；
+    /// - **其余文本按字面**（含 `NULL` → 字符串 `'NULL'`）。
+    ///
+    /// 为什么要拆：旧口径把文本 `NULL` 当置空，于是文本列**永远写不进**字面 `'NULL'`；
+    /// 两件事（"写一个叫 NULL 的字符串" / "把这一格置为空"）不能共用一条判据。
+    /// 显式置空入口见 [`Self::pending_null`]（右键「置为 NULL」）。
     pub fn pending(
         row: usize,
         column: usize,
         original: impl Into<String>,
         edited: impl Into<String>,
     ) -> Self {
+        let edited = edited.into();
+        let (edited, edited_null) = if edited.is_empty() {
+            (shared::nulls::NULL_TEXT.to_string(), true)
+        } else {
+            (edited, false)
+        };
         Self {
             row,
             column,
             original: original.into(),
-            edited: edited.into(),
+            edited,
+            edited_null,
+            status: CellChangeStatus::Pending,
+        }
+    }
+
+    /// 【N1】新建一条「把这一格置为真 NULL」的待提交变更
+    ///
+    /// 与 [`Self::pending`] 的区别只在一处：`edited_null` 恒真，写回 SQL 即 `col = NULL`，
+    /// 不再依赖「编辑文本恰好是 NULL 这个词」。N2 的右键入口会用它。
+    pub fn pending_null(row: usize, column: usize, original: impl Into<String>) -> Self {
+        Self {
+            row,
+            column,
+            original: original.into(),
+            edited: shared::nulls::NULL_TEXT.to_string(),
+            edited_null: true,
             status: CellChangeStatus::Pending,
         }
     }
@@ -323,6 +360,7 @@ pub fn commit_updates_rows(
     key: &RowKey,
     columns: &[String],
     rows: &[Vec<String>],
+    nulls: Option<&::shared::NullBits>,
     pending_by_row: &BTreeMap<usize, Vec<&CellChange>>,
 ) -> Result<CommitUpdates, String> {
     if pending_by_row.is_empty() {
@@ -336,14 +374,22 @@ pub fn commit_updates_rows(
     })?;
 
     let target = quote_ident(table);
+    // 【C8c】这一格是不是 NULL：有真值位图（`nulls` + 数据行号）就只读位图，
+    // 没有（`None`，如测试 / 手工组装）才退回文本判据。缺格（`None`）一律按 NULL：
+    // 那一格确实没有值可写。
+    let is_null_at = |row: usize, ix: usize, cell: Option<&str>| match (nulls, cell) {
+        (_, None) => true,
+        (None, Some(text)) => is_null_cell(Some(text)),
+        (Some(bits), Some(text)) => bits.is_null(row, ix, text),
+    };
     let mut lines = Vec::with_capacity(pending_by_row.len());
     let mut per_line = Vec::with_capacity(pending_by_row.len());
     let mut skipped = 0usize;
     for (row, changes) in pending_by_row {
         // 键列原值：从数据行取（键列下标在结果列里；行比列短 / 缺格按 NULL 处理）
-        let key_missing = key_ix
-            .iter()
-            .any(|ix| is_null_cell(rows.get(*row).and_then(|r| r.get(*ix)).map(String::as_str)));
+        let key_missing = key_ix.iter().any(|ix| {
+            is_null_at(*row, *ix, rows.get(*row).and_then(|r| r.get(*ix)).map(String::as_str))
+        });
         if key_missing {
             skipped += 1;
             continue;
@@ -356,7 +402,7 @@ pub fn commit_updates_rows(
                 format!(
                     "{} = {}",
                     quote_ident(&columns[change.column]),
-                    cell_literal(Some(change.edited.as_str()))
+                    cell_literal(Some(change.edited.as_str()), change.edited_null)
                 )
             })
             .collect::<Vec<_>>()
@@ -368,11 +414,11 @@ pub fn commit_updates_rows(
         let predicate = key_ix
             .iter()
             .map(|ix| {
-                let value = rows[*row][*ix].as_str();
+                let value = rows[*row].get(*ix).map(String::as_str);
                 format!(
                     "{} = {}",
                     quote_ident(&columns[*ix]),
-                    cell_literal(Some(value))
+                    cell_literal(value, is_null_at(*row, *ix, value))
                 )
             })
             .collect::<Vec<_>>()
@@ -457,7 +503,9 @@ pub fn commit_inserts_rows(
             .join(", ");
         let values = filled
             .iter()
-            .map(|ix| cell_literal(Some(row.cells[*ix].as_str())))
+            // 新增行填过的格一律按**字面**写：空串已在上面跳过，剩下的都不是「置空」意图
+            // （`false` 是 main 侧 C8c 加的第二参：真 NULL 只认显式路径，不由文本猜）
+            .map(|ix| cell_literal(Some(row.cells[*ix].as_str()), false))
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!("INSERT INTO {target} ({names}) VALUES ({values});"));
@@ -534,7 +582,8 @@ pub fn commit_deletes_rows(
                 format!(
                     "{} = {}",
                     quote_ident(&columns[*ix]),
-                    cell_literal(Some(cells[*ix].as_str()))
+                    // 键值 NULL 上面已整行跳过，走到这里的都是字面值
+                    cell_literal(Some(cells[*ix].as_str()), false)
                 )
             })
             .collect::<Vec<_>>()
@@ -630,7 +679,7 @@ mod tests {
         set.upsert(change(0, 2, "3.5", "3.0"));
         set.upsert(change(1, 2, "2.0", "1.8"));
         let by_row = set.pending_by_row();
-        let updates = commit_updates_rows("fruit", &key, &columns, &rows, &by_row).unwrap();
+        let updates = commit_updates_rows("fruit", &key, &columns, &rows, None, &by_row).unwrap();
         assert_eq!(updates.skipped, 0);
         assert!(
             updates
@@ -652,6 +701,78 @@ mod tests {
         );
     }
 
+    /// 【C8c】键值是**字符串** `'NULL'`（位图说不是 NULL）时：照常生成 UPDATE，
+    /// 不能按旧文本判据当成 NULL 跳过 / 写 `IS NULL`
+    #[test]
+    fn commit_updates_rows_trusts_the_bitmap_over_the_text() {
+        use ::shared::Value;
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string()];
+        // 两行展示文本完全一样：第 1 行键是真 NULL，第 2 行键是字符串 "NULL"
+        let rows = vec![
+            vec!["NULL".to_string(), "甲".to_string()],
+            vec!["NULL".to_string(), "乙".to_string()],
+        ];
+        let nulls = ::shared::NullBits::from_values(&[
+            vec![Value::Null, Value::Text("甲".to_string())],
+            vec![Value::Text("NULL".to_string()), Value::Text("乙".to_string())],
+        ]);
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 1, "甲", "甲2"));
+        set.upsert(change(1, 1, "乙", "乙2"));
+        let by_row = set.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, Some(&nulls), &by_row).unwrap();
+        assert_eq!(updates.skipped, 1, "只有真 NULL 的键被跳过");
+        assert!(
+            updates.sql.contains("WHERE id = 'NULL';"),
+            "字符串 'NULL' 作为键值要带引号：{}",
+            updates.sql
+        );
+        assert!(!updates.sql.contains("id = NULL"), "不许把字符串写成裸关键字");
+        assert_eq!(updates.per_line, vec![(1, vec![1])], "只剩第 2 行");
+    }
+
+    /// 【N2】置空与字面文本拆成两路：
+    /// - 空输入 / `pending_null` → `col = NULL`
+    /// - 文本 `NULL`（以及任何非空文本）→ 字面 `col = 'NULL'`
+    #[test]
+    fn pending_separates_the_null_intent_from_the_literal_text() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let rows = vec![vec!["1".to_string(), "a".to_string()]];
+
+        // ① 空输入 = 置空意图
+        let mut empty = ChangeSet::new();
+        empty.upsert(change(0, 1, "a", ""));
+        let by_row = empty.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
+        assert!(
+            updates.sql.contains("name = NULL"),
+            "空输入要写成裸 NULL：{}",
+            updates.sql
+        );
+
+        // ② 文本 NULL = 字面字符串（带引号）
+        let mut literal = ChangeSet::new();
+        literal.upsert(change(0, 1, "a", "NULL"));
+        let by_row = literal.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
+        assert!(
+            updates.sql.contains("name = 'NULL'"),
+            "文本 NULL 按字面写：{}",
+            updates.sql
+        );
+        assert!(!literal.peek(0, 1).unwrap().edited_null, "文本 NULL 不是置空");
+
+        // ③ 显式置空入口同样写裸 NULL
+        let mut explicit = ChangeSet::new();
+        explicit.upsert(CellChange::pending_null(0, 1, "a"));
+        let by_row = explicit.pending_by_row();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
+        assert!(updates.sql.contains("name = NULL"), "{}", updates.sql);
+        assert!(explicit.peek(0, 1).unwrap().edited_null);
+    }
+
     #[test]
     fn commit_updates_rows_skips_null_key() {
         let key = RowKey::single("id");
@@ -664,7 +785,7 @@ mod tests {
         set.upsert(change(0, 1, "无名", "改名"));
         set.upsert(change(1, 1, "有号", "改名2"));
         let by_row = set.pending_by_row();
-        let updates = commit_updates_rows("t", &key, &columns, &rows, &by_row).unwrap();
+        let updates = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap();
         assert_eq!(updates.skipped, 1);
         assert!(!updates.sql.contains("id = NULL"));
         assert!(updates.sql.contains("WHERE id = 2"));
@@ -680,7 +801,7 @@ mod tests {
         let mut set = ChangeSet::new();
         set.upsert(change(0, 0, "无名", "改名"));
         let by_row = set.pending_by_row();
-        let err = commit_updates_rows("t", &key, &columns, &rows, &by_row).unwrap_err();
+        let err = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap_err();
         assert!(err.contains("键列 id 不在结果列里"));
     }
 
@@ -690,7 +811,7 @@ mod tests {
         let columns = vec!["id".to_string(), "name".to_string()];
         let rows = vec![vec!["1".to_string(), "a".to_string()]];
         let by_row = BTreeMap::new();
-        let err = commit_updates_rows("t", &key, &columns, &rows, &by_row).unwrap_err();
+        let err = commit_updates_rows("t", &key, &columns, &rows, None, &by_row).unwrap_err();
         assert!(err.contains("没有待提交的变更"));
     }
 

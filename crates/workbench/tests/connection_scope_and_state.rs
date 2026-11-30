@@ -136,6 +136,7 @@ fn scope_visibility_and_runtime_state() {
         connection_type: engine::connection_manager::ConnectionType::Global,
         project_id: None,
         driver_id: None,
+        actual_driver_id: Some("sqlite".to_string()),
         environment_id: None,
         auth_config_id: None,
         auth_method: None,

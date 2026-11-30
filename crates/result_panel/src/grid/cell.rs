@@ -84,11 +84,26 @@ pub(crate) fn cell_style(kind: ColumnKind, prefs: &TypeStylePrefs) -> CellStyle 
 
 /// 【类型样式】单元格显示文本的纯函数：NULL 占位 / 布尔映射 / 数字格式。
 ///
-/// 输入**原始驱动文本**（`text == "NULL"` 判定在这里做，与渲染灰斜体口径同一处）；
-/// 只影响显示——复制 / 导出 / 编辑 / 悬停 tooltip 仍用原始值。
+/// **纯文本判据档**（`text == "NULL"` 当 NULL）：只有拿不到真值的地方才用它
+/// （CSV 一类没有真值来源的网格、纯函数单测、宽度测量的历史默认）。
+/// 结果网格渲染走 [`format_cell_text_with`]，NULL 由 validity 位图决定（C8c）。
 /// JSON 美化与 BLOB 摘要在渲染层先于本函数处理，不进这里（职责单一）。
 pub fn format_cell_text(kind: ColumnKind, text: &str, prefs: &TypeStylePrefs) -> String {
-    if text == "NULL" {
+    format_cell_text_with(kind, text, text == ::shared::NULL_TEXT, prefs)
+}
+
+/// 同 [`format_cell_text`]，但 **NULL 由调用方给定**（`is_null` = validity 位图 / 真值决定）
+///
+/// 字符串 `'NULL'` 在真值档里不是 NULL：这里会照常走类型格式化（文本列原样输出），
+/// 不会被换成 `null_placeholder`（"这一格没有值"）。只影响显示——复制 / 导出 / 编辑 /
+/// tooltip 仍用原始值。
+pub fn format_cell_text_with(
+    kind: ColumnKind,
+    text: &str,
+    is_null: bool,
+    prefs: &TypeStylePrefs,
+) -> String {
+    if is_null {
         return prefs.null_placeholder.rendered().to_string();
     }
     if kind == ColumnKind::Boolean {
@@ -157,13 +172,14 @@ pub(crate) fn pretty_json_display(text: &str) -> Option<String> {
 pub(crate) fn cell_display_text<'a>(
     text: &'a str,
     kind: ColumnKind,
+    is_null: bool,
     prefs: &TypeStylePrefs,
 ) -> Cow<'a, str> {
     let short = text.char_indices().nth(CELL_DISPLAY_LIMIT).is_none();
     if short {
         match pretty_json_display(text) {
             Some(pretty) => Cow::Owned(pretty),
-            None => Cow::Owned(format_cell_text(kind, text, prefs)),
+            None => Cow::Owned(format_cell_text_with(kind, text, is_null, prefs)),
         }
     } else {
         Cow::Borrowed(text)
@@ -397,7 +413,10 @@ pub(crate) fn render_td(
     }
 
     // `NULL` 是 SQL 里的一个真实值：灰 + 斜体，与字符串 "NULL" 区分开（原型 §2.4）
-    let is_null = text == "NULL";
+    // 【C8c】判据来自 validity 位图（`cell_is_null`）：库里的字符串 'NULL' 不是 NULL，
+    // 画成普通原文；只有真 NULL 才走占位 / 灰斜体。本地行 / 数组子行没有真值来源，
+    // 退回文本判据（与旧行为一致）。
+    let is_null = delegate.cell_is_null(row_ix, col_ix, &text);
     // 【#28-B4】行身份渲染标记：本地新增 / 复制行铺专用底色；被删底层行灰字 + 删除线，
     // 保留在网格内可见（对齐 DBeaver 默认删除呈现；撤销可恢复）。两类身份互斥。
     let is_deleted = delegate.is_deleted_row(row_ix);
@@ -412,7 +431,7 @@ pub(crate) fn render_td(
         // 【dbdelve 借鉴】展示派生统一走 `cell_display_text`：短值 JSON 美化 →
         // 类型格式化；超长值跳过解析零拷贝借原文（解析成本有上界），再统一裁剪。
         clip_cell_display(
-            &cell_display_text(&text, kind, &delegate.type_style),
+            &cell_display_text(&text, kind, is_null, &delegate.type_style),
             CELL_DISPLAY_LIMIT,
         )
     };

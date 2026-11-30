@@ -39,15 +39,15 @@ pub use shared::error::{
 // 重新导出驱动层
 pub use driver::{
     AutoDriverRegistrar, DataSourceMeta, Database, DbPool, DriverConnectionConfig,
-    DriverDescriptor, DriverFactory, DriverRegistry, DynDatabase, PoolStatus, SchemaObjectKind,
-    Transaction,
+    DriverDescriptor, DriverFactory, DriverRegistry, DriverResolution, DynDatabase, PoolStatus,
+    SchemaObjectKind, Transaction,
 };
 
 // 重新导出驱动注册表函数
 pub use driver::registry::{get_all_drivers, get_driver};
 
-// 重新导出数据源路由层
-pub use driver::router::DataSourceRouter;
+// 重新导出数据源路由层（`RoutedDatabase` 带「实际命中的驱动」，A7）
+pub use driver::router::{DataSourceRouter, RoutedDatabase};
 
 // 重新导出连接管理层
 pub use connection_manager::{

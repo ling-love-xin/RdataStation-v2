@@ -202,6 +202,45 @@ impl EditorHostPanel {
         }
     }
 
+    /// 【N2】右键「置为 NULL」：把这一格落成**置空**的待提交变更（`col = NULL`）
+    ///
+    /// 与 [`Self::reset_result_cell`] 的分工：那个是**撤销**这一格的变更、回到库里原值；
+    /// 这个是**新增**一条置空变更。门控与编辑同源：行号槽 / 本地行 / 数组子行都不落
+    /// （它们的格子不属变更集）；已经是真 NULL 的格也直接返回（不制造无意义的脏格 /
+    /// 历史步）。
+    pub(crate) fn set_result_cell_null(&mut self, view: usize, col: usize, cx: &mut Context<Self>) {
+        let Some(column) = col.checked_sub(1) else {
+            return;
+        };
+        let document = self.document.clone();
+        let (reference, original, already_null) = {
+            let delegate = self.grid.read(cx).delegate();
+            (
+                delegate.reference_of(view),
+                delegate.cell_text(view, col, cx),
+                delegate.is_null_view(view, col),
+            )
+        };
+        let Some(RowRef::Data(ix)) = reference else {
+            return;
+        };
+        if already_null {
+            return;
+        }
+        self.shared.update_results(|store| {
+            let active = store.active_index(&document).unwrap_or(0);
+            let change = CellChange::pending_null(ix, column, original);
+            store.mutate_change_set(&document, active, |changes| {
+                changes.upsert(change.clone());
+            });
+            // 与手敲编辑同一条撤销语义：置空是一次新的编辑，入格级历史栈
+            store.mutate_history(&document, active, |history| {
+                history.push(change);
+            });
+        });
+        self.sync_result_view(cx);
+    }
+
     /// 【第 55 批】把**相邻行**的值复制到当前行（对齐 DBeaver `copyRowValues:5062-5156`，
     /// 菜单命令 `CMD_ROW_COPY_FROM_ABOVE` / `_BELOW`）。
     ///

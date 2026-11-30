@@ -11,6 +11,18 @@ pub struct MetadataService {
     manager: Arc<ConnectionManager>,
 }
 
+/// 空 schema 一律当「没有 schema 层」。
+///
+/// 面板 / 导航给无 schema 层的驱动（MySQL、SQLite、DuckDB 的单库场景）传的 `schema`
+/// 是空串，而不是 `None`。驱动侧若把 `Some("")` 原样拿去拼 `TABLE_SCHEMA = ?` /
+/// `schema_name = ?`，会**静默返回 0 行**——面板显示「索引 (0)」「没有列」而不是报错。
+/// 这是本仓真机踩过两次的坑（`crates/database/tests/mysql_property_panel.rs`），
+/// 所以在唯一入口收口：空白一律转 `None`，由各驱动按自己的缺省（catalog / `main`）兜底。
+fn schema_arg(schema: &str) -> Option<&str> {
+    let trimmed = schema.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 impl MetadataService {
     pub fn new(manager: Arc<ConnectionManager>) -> Self {
         Self { manager }
@@ -202,7 +214,7 @@ impl MetadataService {
         if let Some(browser) = db.as_metadata_browser() {
             return browser.get_tables(catalog, schema).await;
         }
-        db.list_tables(catalog, Some(schema)).await
+        db.list_tables(catalog, schema_arg(schema)).await
     }
 
     pub async fn list_columns(
@@ -217,7 +229,7 @@ impl MetadataService {
             let detail = browser.get_table_detail(catalog, schema, table).await?;
             return Ok(detail.columns);
         }
-        db.list_columns(catalog, Some(schema), table).await
+        db.list_columns(catalog, schema_arg(schema), table).await
     }
 
     /// 批量列（列预热全量化）：网络驱动（sqlx PG/MySQL）复用常驻连接循环列 SQL，
@@ -233,7 +245,7 @@ impl MetadataService {
             return Ok(vec![]);
         }
         let db = self.database_for(conn_id, catalog).await?;
-        db.list_columns_batch(catalog, Some(schema), tables).await
+        db.list_columns_batch(catalog, schema_arg(schema), tables).await
     }
 
     pub async fn list_indexes(
@@ -247,7 +259,7 @@ impl MetadataService {
         if let Some(browser) = db.as_metadata_browser() {
             return browser.get_indexes(catalog, schema, table).await;
         }
-        db.list_indexes(catalog, Some(schema), table).await
+        db.list_indexes(catalog, schema_arg(schema), table).await
     }
 
     pub async fn list_constraints(
@@ -261,7 +273,7 @@ impl MetadataService {
         if let Some(browser) = db.as_metadata_browser() {
             return browser.get_constraints(catalog, schema, table).await;
         }
-        db.list_constraints(catalog, Some(schema), table).await
+        db.list_constraints(catalog, schema_arg(schema), table).await
     }
 
     /// 表汇总（索引个数 / 行数估计）。驱动没这条通道时返回 `None`，调用方回退明细计数。
@@ -273,7 +285,7 @@ impl MetadataService {
         table: &str,
     ) -> Result<Option<TableFacts>, CoreError> {
         let db = self.database_for(conn_id, catalog).await?;
-        db.table_facts(catalog, Some(schema), table).await
+        db.table_facts(catalog, schema_arg(schema), table).await
     }
 
     pub async fn list_procedures(
@@ -283,7 +295,7 @@ impl MetadataService {
         schema: &str,
     ) -> Result<Vec<NodeInfo>, CoreError> {
         let db = self.database_for(conn_id, catalog).await?;
-        db.list_procedures(catalog, Some(schema)).await
+        db.list_procedures(catalog, schema_arg(schema)).await
     }
 
     pub async fn list_functions(
@@ -293,7 +305,7 @@ impl MetadataService {
         schema: &str,
     ) -> Result<Vec<NodeInfo>, CoreError> {
         let db = self.database_for(conn_id, catalog).await?;
-        db.list_functions(catalog, Some(schema)).await
+        db.list_functions(catalog, schema_arg(schema)).await
     }
 
     pub async fn list_sequences(
@@ -312,7 +324,7 @@ impl MetadataService {
             // 回退 `Database::list_sequences`——否则驱动的真实实现会被默认空实现遮蔽
             // （PostgreSQL 即如此，「序列」文件夹永不出现）。
         }
-        db.list_sequences(catalog, Some(schema)).await
+        db.list_sequences(catalog, schema_arg(schema)).await
     }
 
     pub async fn list_triggers(
@@ -329,7 +341,7 @@ impl MetadataService {
             }
             // 同上：回退 `Database::list_triggers`（PostgreSQL 有真实实现，曾被遮蔽）。
         }
-        db.list_triggers(catalog, Some(schema)).await
+        db.list_triggers(catalog, schema_arg(schema)).await
     }
 
     /// **一次建连批量内省**（DBeaver 会话语义，2026-10-08 根治 prepared 复用挂起）：
@@ -355,7 +367,7 @@ impl MetadataService {
         kind: SchemaObjectKind,
     ) -> Result<Option<String>, CoreError> {
         let db = self.database_for(conn_id, catalog).await?;
-        db.get_routine_source(catalog, Some(schema), name, kind)
+        db.get_routine_source(catalog, schema_arg(schema), name, kind)
             .await
     }
 
@@ -371,6 +383,22 @@ impl MetadataService {
         table: &str,
     ) -> Result<Option<String>, CoreError> {
         let db = self.database_for(conn_id, catalog).await?;
-        db.get_table_ddl(catalog, Some(schema), table).await
+        db.get_table_ddl(catalog, schema_arg(schema), table).await
+    }
+}
+
+
+#[cfg(test)]
+mod schema_arg_tests {
+    use super::schema_arg;
+
+    /// 空 / 纯空白一律当「没有 schema 层」，否则驱动会把 `` 当字面量去匹配
+    /// `TABLE_SCHEMA` → 静默 0 行（真机故障见 `mysql_property_panel.rs`）。
+    #[test]
+    fn blank_is_none_and_names_pass_through() {
+        assert_eq!(schema_arg(""), None);
+        assert_eq!(schema_arg("   "), None);
+        assert_eq!(schema_arg("postgres"), Some("postgres"));
+        assert_eq!(schema_arg(" main "), Some("main"), "保留语义但去掉两侧空白");
     }
 }

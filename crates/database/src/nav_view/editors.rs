@@ -356,6 +356,40 @@ impl NavView {
         }
     }
 
+    /// 进入行内重命名（`F2` 与右键「重命名…」共用同一处理器）。
+    ///
+    /// 前置：已连接（改名是 DDL，要活连接）；连接行不归这里（走编辑对话框，由调用方分派）。
+    /// 不可重命名的类别（属性档案没有对应文件夹）直接不进入——不弹一个注定失败的框。
+    pub(super) fn begin_object_rename(
+        &mut self,
+        key: String,
+        conn_id: String,
+        property: PropertyRef,
+        driver: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.host.is_connected(&conn_id) {
+            self.host.notice("对象重命名需要先建立连接".into(), cx);
+            return;
+        }
+        let Some(folder) = family_profile::property_kind_to_folder(property.kind) else {
+            return;
+        };
+        self.nav.borrow_mut().object_rename_for = Some(ObjectRenameCtx {
+            key,
+            conn_id,
+            driver,
+            folder,
+            catalog: property.catalog.clone().unwrap_or_default(),
+            schema: property.schema.clone().unwrap_or_default(),
+            name: property.name.clone(),
+            parent: property.parent.clone(),
+        });
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
     /// 提交树对象内联重命名（S4-④）：
     /// 生成 DDL → `background_executor` 执行（对齐 `property_panel::run_property_edit` 模式，
     /// 不阻塞 UI 线程）→ 成功刷新该连接树，失败提示。

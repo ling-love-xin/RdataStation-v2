@@ -86,6 +86,9 @@ pub(crate) fn entry_from(
     let pushdown = outcome.pushdown;
     match outcome.result {
         Ok(data) => {
+            // 【C8a】NULL 真值要先取：字符串矩阵里 NULL 与文本 "NULL" 同形，真值只存在
+            // 事实档的 Arrow validity 位里（没有事实档就如实 Unknown）
+            let nulls = crate::ports::editor_exec::convert::null_bits_of(data.fact.as_deref());
             let fact = data.fact;
             let entry = ResultEntry::success(
                 outcome.document,
@@ -95,6 +98,7 @@ pub(crate) fn entry_from(
                 data.columns,
                 data.rows,
             )
+            .with_nulls(nulls)
             .with_affected_rows(data.affected_rows)
             .with_has_more(data.has_more)
             // 【Q6】列类型随结果一起进结果集（空 = 驱动报不出 → 网格走“无类型档”）

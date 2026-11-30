@@ -50,6 +50,7 @@ impl QueryRunner for CancellableRunner {
             return Err("Query cancelled".to_string());
         }
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()]],
             column_types: Vec::new(),

@@ -8,7 +8,7 @@
 //! 注意：这些模型会被 api 层重新导出，供前端使用
 
 use arrow::array::*;
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -389,14 +389,23 @@ pub(crate) fn arrow_value_at(array: &dyn Array, index: usize) -> Value {
     }
     // 时间族 → **格式化文本**（Value 无 DateTime 变体；网格显示按「YYYY-MM-DD HH:MM:SS」
     // 口径，与 MySQL 原文一致）。无时区语义（MySQL DATETIME 本就无时区），按 UTC 解释。
-    if let Some(arr) = array.as_any().downcast_ref::<TimestampMicrosecondArray>() {
-        return Value::Text(format_naive_datetime(arr.value(index), 1_000_000));
+    //
+    // 【B4b】四个 unit 走同一个 `format_timestamp`：旧实现把亚秒部分一律按毫秒截三位，
+    // 于是 123 微秒渲染成 `.000`（看着有精度、其实丢了值）。现在亚秒**有值才输出**，
+    // 位数按 unit 给（ms=3 / us=6 / ns=9），整数秒列一个字都不多。
+    // 时区名不进显示：我们的驱动要么本来无 tz（MySQL DATETIME），要么是绝对时刻
+    // （PG timestamptz），按 UTC 渲染即原值；标注留给类型保真矩阵，不在文本里编事实。
+    if let Some(arr) = array.as_any().downcast_ref::<TimestampSecondArray>() {
+        return Value::Text(format_timestamp(arr.value(index), TimeUnit::Second));
     }
     if let Some(arr) = array.as_any().downcast_ref::<TimestampMillisecondArray>() {
-        return Value::Text(format_naive_datetime(arr.value(index), 1_000));
+        return Value::Text(format_timestamp(arr.value(index), TimeUnit::Millisecond));
     }
-    if let Some(arr) = array.as_any().downcast_ref::<TimestampSecondArray>() {
-        return Value::Text(format_naive_datetime(arr.value(index), 1));
+    if let Some(arr) = array.as_any().downcast_ref::<TimestampMicrosecondArray>() {
+        return Value::Text(format_timestamp(arr.value(index), TimeUnit::Microsecond));
+    }
+    if let Some(arr) = array.as_any().downcast_ref::<TimestampNanosecondArray>() {
+        return Value::Text(format_timestamp(arr.value(index), TimeUnit::Nanosecond));
     }
     if let Some(arr) = array.as_any().downcast_ref::<Date32Array>() {
         let date = chrono::NaiveDate::from_num_days_from_ce_opt(arr.value(index) + 719_163);
@@ -405,12 +414,27 @@ pub(crate) fn arrow_value_at(array: &dyn Array, index: usize) -> Value {
             None => Value::Text("<date out of range>".into()),
         };
     }
-    if let Some(arr) = array.as_any().downcast_ref::<Time64MicrosecondArray>() {
-        let micros = arr.value(index);
-        return Value::Text(format_time(micros / 1_000_000, (micros % 1_000_000) as u32));
+    // 【B4b】Date64 是「毫秒 since epoch」的日期类型，语义与 Date32 同一个逻辑类型。
+    // 兜底会渲染成 `2024-01-01T00:00:00`（带 T 的 datetime），和 Date32 的 `2024-01-01`
+    // 在同一列里口径分裂——显式按日期输出。
+    if let Some(arr) = array.as_any().downcast_ref::<Date64Array>() {
+        let ms = arr.value(index);
+        return match chrono::DateTime::from_timestamp_millis(ms) {
+            Some(dt) => Value::Text(dt.format("%Y-%m-%d").to_string()),
+            None => Value::Text("<date out of range>".into()),
+        };
     }
     if let Some(arr) = array.as_any().downcast_ref::<Time32SecondArray>() {
-        return Value::Text(format_time(i64::from(arr.value(index)), 0));
+        return Value::Text(format_time(arr.value(index).into(), TimeUnit::Second));
+    }
+    if let Some(arr) = array.as_any().downcast_ref::<Time32MillisecondArray>() {
+        return Value::Text(format_time(arr.value(index).into(), TimeUnit::Millisecond));
+    }
+    if let Some(arr) = array.as_any().downcast_ref::<Time64MicrosecondArray>() {
+        return Value::Text(format_time(arr.value(index), TimeUnit::Microsecond));
+    }
+    if let Some(arr) = array.as_any().downcast_ref::<Time64NanosecondArray>() {
+        return Value::Text(format_time(arr.value(index), TimeUnit::Nanosecond));
     }
     // DECIMAL → **保精度文本**（i128 + scale 手写还原，不走 display 兜底——
     // 其对 Decimal 的分组/负数处理不透明）
@@ -421,8 +445,25 @@ pub(crate) fn arrow_value_at(array: &dyn Array, index: usize) -> Value {
     if let Some(arr) = array.as_any().downcast_ref::<BinaryArray>() {
         return Value::Bytes(arr.value(index).to_vec());
     }
-    // 兜底：交给 Arrow 的单值格式化（Decimal / Date / Timestamp 等能正常显示成文本）。
+    // 【B4b】LargeUtf8 / Utf8View / LargeBinary / FixedSizeBinary 显式取值。
+    // 此前它们落兜底：内容对，但 BLOB 变成「无 0x 前缀的十六进制文本」（`00ff`），
+    // 与纯 Binary 列的 `Bytes`（Display 是 `0x00ff`）又是两套口径。
+    if let Some(arr) = array.as_any().downcast_ref::<LargeStringArray>() {
+        return Value::Text(arr.value(index).to_string());
+    }
+    if let Some(arr) = array.as_any().downcast_ref::<StringViewArray>() {
+        return Value::Text(arr.value(index).to_string());
+    }
+    if let Some(arr) = array.as_any().downcast_ref::<LargeBinaryArray>() {
+        return Value::Bytes(arr.value(index).to_vec());
+    }
+    if let Some(arr) = array.as_any().downcast_ref::<FixedSizeBinaryArray>() {
+        return Value::Bytes(arr.value(index).to_vec());
+    }
+    // 兜底：交给 Arrow 的单值格式化（Decimal256 / Float16 / Interval / Struct 等能正常显示成文本）。
     // 旧实现是 `format!("{:?}", array)`——把**整列**打印进每个格子（既显示垃圾，又是 O(n²)）。
+    // Decimal256 实测走兜底即保精度（`1234567890.12345678901234567890`，scale 尾零也在），
+    // 所以不另写分支；`value_fidelity` 测试把它锁住。
     Value::Text(
         arrow::util::display::array_value_to_string(array, index)
             .unwrap_or_else(|_| format!("<{}>", array.data_type())),
@@ -450,32 +491,45 @@ fn format_decimal_i128(v: i128, scale: i8) -> String {
     }
 }
 
-/// 微秒时间戳 → "YYYY-MM-DD HH:MM:SS[.fff]"（`divisor` = 每秒的该单位数；
-/// 超秒部分按毫秒保留三位）。MySQL DATETIME 无时区语义，按 UTC 解释即原值。
-fn format_naive_datetime(v: i64, divisor: i64) -> String {
-    let secs = v.div_euclid(divisor);
-    let sub = v.rem_euclid(divisor);
+/// 整数秒 + unit → "YYYY-MM-DD HH:MM:SS[.亚秒]"。
+///
+/// 【B4b】亚秒**有值才输出**，位数按 unit 给（ms=3 / us=6 / ns=9）：
+/// 旧实现把任何亚秒一律按毫秒截三位，`…00.000123` 会渲染成 `…00.000`——
+/// 看着有精度、其实把值丢了。整秒值输出与旧口径逐字一致（不无故变宽）。
+fn format_timestamp(v: i64, unit: TimeUnit) -> String {
+    let (secs, sub, digits) = split_unit(v, unit);
     match chrono::DateTime::from_timestamp(secs, 0) {
         Some(dt) => {
             let base = dt.format("%Y-%m-%d %H:%M:%S").to_string();
-            if sub > 0 {
-                format!("{}.{}", base, format!("{:03}", (sub * 1000) / divisor))
-            } else {
+            if sub == 0 {
                 base
+            } else {
+                format!("{base}.{sub:0width$}", width = digits)
             }
         }
         None => format!("<timestamp {v}>"),
     }
 }
 
-/// 当日秒数 + 纳秒 → "HH:MM:SS[.fff]"。
-fn format_time(secs: i64, nanos: u32) -> String {
-    let (h, rem) = (secs / 3600, secs % 3600);
+/// 当日时间 + unit → "HH:MM:SS[.亚秒]"，位数规则同 [`format_timestamp`]。
+fn format_time(v: i64, unit: TimeUnit) -> String {
+    let (secs_of_day, sub, digits) = split_unit(v, unit);
+    let (h, rem) = (secs_of_day / 3600, secs_of_day % 3600);
     let (m, sec) = (rem / 60, rem % 60);
-    if nanos > 0 {
-        format!("{h:02}:{m:02}:{sec:02}.{:03}", nanos / 1_000_000)
-    } else {
+    if sub == 0 {
         format!("{h:02}:{m:02}:{sec:02}")
+    } else {
+        format!("{h:02}:{m:02}:{sec:02}.{sub:0width$}", width = digits)
+    }
+}
+
+/// 把某 unit 下的计数值拆成（整秒, 亚秒余数, 亚秒位数）。
+fn split_unit(v: i64, unit: TimeUnit) -> (i64, i64, usize) {
+    match unit {
+        TimeUnit::Second => (v, 0, 0),
+        TimeUnit::Millisecond => (v.div_euclid(1_000), v.rem_euclid(1_000), 3),
+        TimeUnit::Microsecond => (v.div_euclid(1_000_000), v.rem_euclid(1_000_000), 6),
+        TimeUnit::Nanosecond => (v.div_euclid(1_000_000_000), v.rem_euclid(1_000_000_000), 9),
     }
 }
 
@@ -561,16 +615,30 @@ impl fmt::Display for Value {
             Value::Int(v) => write!(f, "{}", v),
             Value::Float(v) => write!(f, "{}", v),
             Value::Text(v) => write!(f, "{}", v),
-            Value::Bytes(v) => write!(f, "{:?}", v),
+            // 【B4b】二进制统一成可逆的 `0x<小写hex>`。旧实现是 `{:?}`（`[0, 255]`），
+            // 而兜底出来的 BLOB 是 `00ff`、SQLite 混合列是 `0x00ff`——同一格数据三套口径，
+            // 且 `[0, 255]` 无法从文本还原回字节。
+            Value::Bytes(v) => write!(f, "{}", format_bytes_hex(v)),
         }
     }
+}
+
+/// 字节 → `0x<小写hex>`（可逆，跨「显示 / JSON / 洞察」统一的唯一口径）。
+pub fn format_bytes_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(2 + bytes.len() * 2);
+    out.push_str("0x");
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
 }
 
 impl Value {
     /// `Value` → JSON 值（建 DuckDB 临时表 / 跨进程契约用）。
     ///
-    /// `Bytes` 走有损 UTF-8：临时表要的是「能算的样本」，二进制列在洞察里只能当文本看
-    /// （真二进制统计本就没有意义），比整列变 `NULL` 有用。
+    /// `Bytes` 与显示口径一致走 `0x<hex>`：旧实现是有损 UTF-8（`[0, 255]` →
+    /// `"\0\u{FFFD}"`），非 UTF-8 字节变成替换符、不可逆；洞察里也只会被当文本看，
+    /// hex 至少能原样还原。
     pub fn to_json(self) -> serde_json::Value {
         match self {
             Value::Null => serde_json::Value::Null,
@@ -580,7 +648,7 @@ impl Value {
                 .map(serde_json::Value::Number)
                 .unwrap_or(serde_json::Value::Null),
             Value::Text(v) => serde_json::Value::String(v),
-            Value::Bytes(v) => serde_json::Value::String(String::from_utf8_lossy(&v).to_string()),
+            Value::Bytes(v) => serde_json::Value::String(format_bytes_hex(&v)),
         }
     }
 
@@ -621,14 +689,14 @@ impl Value {
         }
     }
 
-    /// 尝试转换为字符串
+    /// 尝试转换为字符串（文本化口径与 `Display` 一致：二进制走 `0x<hex>`）。
     pub fn as_text(&self) -> Option<String> {
         match self {
             Value::Text(v) => Some(v.clone()),
             Value::Int(v) => Some(v.to_string()),
             Value::Float(v) => Some(v.to_string()),
             Value::Bool(v) => Some(v.to_string()),
-            Value::Bytes(v) => Some(String::from_utf8_lossy(v).to_string()),
+            Value::Bytes(v) => Some(format_bytes_hex(v)),
             Value::Null => None,
         }
     }

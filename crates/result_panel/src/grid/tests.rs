@@ -7,7 +7,10 @@ use crate::grid::cell::{
     pretty_json_display,
 };
 use crate::grid::header::{column_header_extra_text, header_tooltip_lines};
-use crate::grid::stats::{distinct_count, fmt_grouped, fmt_stat_num, median_of, mode_of, text_minmax};
+use crate::grid::stats::{
+    column_stats_with, distinct_count, distinct_count_with, fmt_grouped, fmt_stat_num, median_of,
+    median_of_with, mode_of, mode_of_with, text_minmax, text_minmax_with,
+};
 use crate::grid::status::{
     ResultControls, format_integer_cell, render_status_row, render_toolbar,
 };
@@ -24,7 +27,8 @@ use crate::grid::{
     column_menu_items, column_stats, column_stats_from_values, context_menu_items, duration_text,
     fetch_more_hint, filter_panel_menu_item, filter_settings_menu_items, filters_menu_items,
     format_cell_text,
-    group_by_values, layout_presentation_menu_items, reset_cell_applicable, row_action_state,
+    format_cell_text_with,
+    layout_presentation_menu_items, reset_cell_applicable, row_action_state,
     row_number_menu_items, row_target_state,
     selection_stat_menu_items, selection_statistics, stats_lines, status_action_placeholders,
     status_segments, thousands, truncated_hint, truncation_notice, validate_edit_value,
@@ -33,7 +37,7 @@ use crate::grid::{
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
 use crate::store::{ColumnKind, ColumnType};
 use ::shared::{CurrentTier, FactFrame};
-use arrow::array::{ArrayRef, Float64Array, Int64Array, StringArray};
+use arrow::array::{ArrayRef, Int64Array, StringArray};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use gpui_kit::App;
@@ -818,6 +822,64 @@ fn reset_cell_item_appears_only_when_dirty_or_deleted() {
     );
 }
 
+/// 【N2】「置为 NULL」是**常驻项**（不是条件项）：编辑段只要成立就摆，落点与
+/// 「修改单元格」同一格；已删行灰掉（落变更集没有意义），记录视图整段不摆。
+#[test]
+fn set_cell_null_item_sits_in_the_edit_group() {
+    let mut cell = target("orders", "name", 1);
+    cell.editable = true;
+    let items = context_menu_items(&cell);
+    let item = items
+        .iter()
+        .find(|item| matches!(item.action, ContextAction::SetCellNull { .. }))
+        .expect("可编辑结果集要摆「置为 NULL」");
+    assert_eq!(
+        item.action,
+        ContextAction::SetCellNull { row: 0, column: 1 },
+        "落点同一格（`column` 是数据列下标，出菜单时 +1）"
+    );
+    assert_eq!(item.label, "置为 NULL");
+    assert!(!item.separator_before, "与编辑组同组，不插分隔线");
+    assert!(!item.disabled, "未删行可点");
+
+    // 排在「重置单元格」之后（重置为条件项时它紧跟「修改单元格」）
+    let mut dirty = target("orders", "name", 1);
+    dirty.editable = true;
+    dirty.cell_changed = true;
+    let dirty_items = context_menu_items(&dirty);
+    let reset_pos = dirty_items
+        .iter()
+        .position(|item| matches!(item.action, ContextAction::ResetCell { .. }))
+        .expect("改过的格要摆「重置单元格」");
+    assert!(
+        matches!(
+            dirty_items.get(reset_pos + 1).map(|item| &item.action),
+            Some(ContextAction::SetCellNull { .. })
+        ),
+        "「置为 NULL」紧跟「重置单元格」"
+    );
+
+    let mut deleted = target("orders", "name", 1);
+    deleted.editable = true;
+    deleted.is_deleted = true;
+    let deleted_items = context_menu_items(&deleted);
+    let null_item = deleted_items
+        .iter()
+        .find(|item| matches!(item.action, ContextAction::SetCellNull { .. }))
+        .expect("已删行也摆这一项（灰掉，不收起）");
+    assert!(null_item.disabled, "已删行上不能置空");
+
+    let mut record = target("orders", "name", 1);
+    record.editable = true;
+    record.record_mode = true;
+    assert!(
+        !context_menu_items(&record)
+            .iter()
+            .any(|item| matches!(item.action, ContextAction::SetCellNull { .. })),
+        "记录视图不摆置空项"
+    );
+}
+
 /// 【第 64 批】行级三钮可用态的真值表（DBeaver `PROP_EDITABLE` 的 `add` / `copy` / `delete`
 /// 三个分支，`ResultSetPropertyTester.java:137-158`）。与 `can_edit_cell` 的分工：
 /// 那条管「编辑某一格」，这条管「行级增删复制」。
@@ -1086,6 +1148,57 @@ fn row_json_and_insert_follow_the_view_order() {
     // 换数据（set_data）→ 表名跟着清（防旧表名插到新结果上）
     grid.set_data(vec!["x".to_string()], vec![vec!["y".to_string()]]);
     assert_eq!(grid.row_insert_text(0), "");
+}
+
+/// 【C8c】右击复制按真值走：字符串 `"NULL"` 在位图里不是 NULL 时，JSON 给引号串、INSERT 给 `'NULL'`
+///
+/// 同一份结果两行第 2 列展示文本完全一样（都是 `NULL`），真值一个是 `Value::Null`、
+/// 一个是 `Value::Text("NULL")`——复制出来的两种文本必须不同，否则拷回去就失真。
+#[test]
+fn row_copy_prefers_the_null_bitmap_over_the_cell_text() {
+    let mut grid = grid_with(&[&["1", "NULL"], &["2", "NULL"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            ::shared::Value::Text("1".to_string()),
+            ::shared::Value::Null,
+        ],
+        vec![
+            ::shared::Value::Text("2".to_string()),
+            ::shared::Value::Text("NULL".to_string()),
+        ],
+    ]));
+    grid.set_result_table(Some("orders".to_string()));
+
+    assert_eq!(grid.row_json_text(0), "{\n  \"id\": \"1\",\n  \"name\": null\n}");
+    assert_eq!(
+        grid.row_json_text(1),
+        "{\n  \"id\": \"2\",\n  \"name\": \"NULL\"\n}",
+        "字符串 \"NULL\" 复制成 JSON 时还是字符串"
+    );
+    assert_eq!(
+        grid.row_insert_text(1),
+        "INSERT INTO orders (id, name) VALUES (2, 'NULL');"
+    );
+}
+
+/// 【C8c】`set_nulls` 与 `set_data` 的时序：换数据必须把上一份位图清掉，不套到新行上
+#[test]
+fn set_data_drops_the_previous_null_bitmap() {
+    let mut grid = grid_with(&[&["1", "NULL"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[vec![
+        ::shared::Value::Text("1".to_string()),
+        ::shared::Value::Text("NULL".to_string()),
+    ]]));
+    assert!(!grid.is_null(0, 1, "NULL"), "位图说这是字符串");
+    grid.set_data(
+        vec!["id".to_string(), "name".to_string()],
+        vec![vec!["9".to_string(), "NULL".to_string()]],
+    );
+    assert!(
+        !grid.nulls().is_exact(),
+        "换了一批行，上一份的位图不能跟过来"
+    );
+    assert!(grid.is_null(0, 1, "NULL"), "退化档退回文本判据");
 }
 
 /// 【B15】冻结列：切换、换数据时清空（列都换了一批，旧列号没意义）
@@ -2420,18 +2533,26 @@ fn column_filter_scopes_to_column_and_stacks_with_global() {
     assert!(grid.column_filter().is_none());
 }
 
-/// 【类型感知】按列类型校验编辑值：数字列必须数字、布尔取值受限、UUID / 日期
-/// 查形状；空与 `NULL` 一律放行（清值是“删值”语义）；文本 / 未知列不校验
+/// 【类型感知 / N2】按列类型校验编辑值：数字列必须数字、布尔取值受限、UUID / 日期
+/// 查形状；**空输入放行**（= 置空意图）；文本 `NULL` 不再享有例外——数字列里它是非法值，
+/// 文本 / 未知列不校验
 #[test]
 fn edit_validation_is_type_aware_and_allows_clear() {
     use crate::store::ColumnKind as K;
-    // 整数：合法 / 非法 / 空与 NULL 放行
+    // 整数：合法 / 非法 / 空放行；文本 NULL 按字面校验 → 数字列非法
     assert!(validate_edit_value(K::Integer, "42").is_none());
     assert!(validate_edit_value(K::Integer, "-7").is_none());
     assert!(validate_edit_value(K::Integer, "3.14").is_some());
     assert!(validate_edit_value(K::Integer, "abc").is_some());
     assert!(validate_edit_value(K::Integer, "").is_none());
-    assert!(validate_edit_value(K::Integer, "NULL").is_none());
+    assert!(
+        validate_edit_value(K::Integer, "NULL").is_some(),
+        "N2 起 NULL 是字面文本：数字列要拒绝（清空请用空输入 / 右键置为 NULL）"
+    );
+    assert!(
+        validate_edit_value(K::Text, "NULL").is_none(),
+        "文本列的字面 'NULL' 是合法值"
+    );
     // 浮点 / 定点
     assert!(validate_edit_value(K::Float, "3.14").is_none());
     assert!(validate_edit_value(K::Decimal, "1e3").is_none());
@@ -2570,12 +2691,12 @@ fn overlong_values_skip_pretty_and_clip_original() {
 
     // 短 JSON 仍美化（行为不变）
     assert_eq!(
-        cell_display_text(r#"{"a":1}"#, ColumnKind::Json, &TypeStylePrefs::default()).as_ref(),
+        cell_display_text(r#"{"a":1}"#, ColumnKind::Json, false, &TypeStylePrefs::default()).as_ref(),
         "{\n  \"a\": 1\n}"
     );
     // 超长 JSON：不解析，原文零拷贝借出（无 pretty 缩进）
     let big = format!("{{\"a\":\"{}\"}}", "x".repeat(CELL_DISPLAY_LIMIT + 10));
-    let shown = cell_display_text(&big, ColumnKind::Json, &TypeStylePrefs::default());
+    let shown = cell_display_text(&big, ColumnKind::Json, false, &TypeStylePrefs::default());
     assert!(matches!(shown, Cow::Borrowed(_)), "超长值零拷贝借原文");
     // 统一裁剪收尾：前 300 字符 + 省略号，省略号不占额度
     let clipped = clip_cell_display(&shown, CELL_DISPLAY_LIMIT);
@@ -2584,9 +2705,76 @@ fn overlong_values_skip_pretty_and_clip_original() {
     // 非 JSON 超长文本同样跳过格式化（原文借出）
     let long_text = "plain ".repeat(CELL_DISPLAY_LIMIT);
     assert!(matches!(
-        cell_display_text(&long_text, ColumnKind::Text, &TypeStylePrefs::default()),
+        cell_display_text(&long_text, ColumnKind::Text, false, &TypeStylePrefs::default()),
         Cow::Borrowed(_)
     ));
+}
+
+/// 【C8c】显示判据：真 NULL 走占位，字符串 `"NULL"` 按原文显示（不被画成「没有值」）
+#[test]
+fn cell_display_text_takes_null_from_the_bitmap_not_the_text() {
+    let prefs = TypeStylePrefs {
+        null_placeholder: workbench_shell::result_style::NullPlaceholderPref::Dash,
+        ..Default::default()
+    };
+    // 纯文本判据档（CSV / 测量默认）：`NULL` 当 NULL——与改动前一致
+    assert_eq!(format_cell_text(ColumnKind::Text, "NULL", &prefs), "—");
+    // 真值档：同一份文本，位图说不 NULL 就照常格式化
+    assert_eq!(
+        format_cell_text_with(ColumnKind::Text, "NULL", false, &prefs),
+        "NULL",
+        "字符串 'NULL' 不该被换成 NULL 占位"
+    );
+    assert_eq!(format_cell_text_with(ColumnKind::Text, "NULL", true, &prefs), "—");
+    // `cell_display_text` 同一条路（渲染走它）
+    assert_eq!(
+        cell_display_text("NULL", ColumnKind::Text, false, &prefs).as_ref(),
+        "NULL"
+    );
+    assert_eq!(
+        cell_display_text("NULL", ColumnKind::Text, true, &prefs).as_ref(),
+        "—"
+    );
+}
+
+/// 【C8c】`cell_is_null`：视图列 → 数据列（隐藏列要跳过），视图行 → 数据行（排序后仍对位）
+#[test]
+fn cell_is_null_maps_view_coordinates_back_to_the_bitmap() {
+    let mut grid = grid_with(&[&["1", "NULL"], &["2", "NULL"]]);
+    // 两行 name 都是 NULL：
+    //  - (0,name) 是真 NULL
+    //  - (1,name) 是字符串 "NULL"
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            ::shared::Value::Text("1".to_string()),
+            ::shared::Value::Null,
+        ],
+        vec![
+            ::shared::Value::Text("2".to_string()),
+            ::shared::Value::Text("NULL".to_string()),
+        ],
+    ]));
+    // 视图列 1 = 数据列 0（id），视图列 2 = 数据列 1（name）
+    assert!(grid.cell_is_null(0, 2, "NULL"), "第 1 行 name 是真 NULL");
+    assert!(!grid.cell_is_null(1, 2, "NULL"), "第 2 行 name 是字符串");
+    // 行号槽永远不是 NULL（显示的是行号，不是数据；文本判据只在数据格上用）
+    assert!(!grid.cell_is_null(0, 0, "1"));
+
+    // 排序后视图行序变了：位图必须按数据行查，不能按视图行查
+    grid.apply_sort(Some((0, true))); // id 降序 → 视图第 0 行是数据第 1 行
+    assert!(
+        !grid.cell_is_null(0, 2, "NULL"),
+        "视图首行是数据第 2 行（字符串 \"NULL\"），不能读到数据第 1 行的真 NULL"
+    );
+    assert!(grid.cell_is_null(1, 2, "NULL"), "视图第 2 行才是真 NULL");
+
+    // 隐藏 id 列 → name 变成视图第 1 列（数据列仍是 1）
+    grid.apply_hidden_columns(&["id".to_string()]);
+    assert!(grid.cell_is_null(1, 1, "NULL"), "隐藏 id 后 name 落到视图列 1");
+    assert!(
+        !grid.cell_is_null(0, 1, "NULL"),
+        "视图首行（数据第 2 行）仍是字符串"
+    );
 }
 
 /// 【P2】整数单元格千分位：整数值三位一组加逗号、负数保留负号；小数 / 科学计数 /
@@ -2852,41 +3040,6 @@ fn text_presentation_skips_hidden_columns_and_follows_view_rows() {
     );
 }
 
-/// 【分组】本地 groupby 计数：保留首次出现顺序，NULL 独立成组
-#[test]
-fn group_by_count_keeps_order_and_null_group() {
-    let rows = vec![
-        vec!["a".to_string(), "x".to_string()],
-        vec!["b".to_string(), "NULL".to_string()],
-        vec!["a".to_string(), "x".to_string()],
-        vec!["c".to_string(), "y".to_string()],
-    ];
-    let groups = ResultGridDelegate::group_by_count(&rows, 0);
-    assert_eq!(
-        groups,
-        vec![
-            ("a".to_string(), 2),
-            ("b".to_string(), 1),
-            ("c".to_string(), 1),
-        ],
-        "首现顺序 + 计数"
-    );
-    let by_null = ResultGridDelegate::group_by_count(&rows, 1);
-    assert_eq!(
-        by_null,
-        vec![
-            ("x".to_string(), 2),
-            ("NULL".to_string(), 1),
-            ("y".to_string(), 1)
-        ],
-        "NULL 独立成组"
-    );
-    assert!(
-        ResultGridDelegate::group_by_count(&rows, 9).is_empty(),
-        "越界列空组"
-    );
-}
-
 /// 【P2-3】列统计：NULL 计空值，数值列给 min/max/avg/sum，文本列只给计数
 #[test]
 fn column_stats_count_nulls_and_numeric_bounds() {
@@ -2915,9 +3068,9 @@ fn column_stats_count_nulls_and_numeric_bounds() {
     assert_eq!(mixed.min, None, "x/y/z 解析不了数字");
 }
 
-/// 【P2-2】列级纯函数与矩阵版同口径：抽列后统计 / 分组结果逐项相等。
+/// 【P2-2】列级纯函数与矩阵版同口径：抽列后统计结果逐项相等。
 #[test]
-fn column_level_stats_and_grouping_match_matrix_versions() {
+fn column_level_stats_match_matrix_version() {
     let rows = vec![
         vec!["10".to_string(), "a".to_string()],
         vec!["20".to_string(), "NULL".to_string()],
@@ -2930,13 +3083,6 @@ fn column_level_stats_and_grouping_match_matrix_versions() {
         column_stats(&rows, 0),
         "统计列级内核与矩阵版一致"
     );
-
-    let name_values: Vec<String> = rows.iter().map(|row| row[1].clone()).collect();
-    assert_eq!(
-        group_by_values(&name_values),
-        ResultGridDelegate::group_by_count(&rows, 1),
-        "分组列级内核与矩阵版一致"
-    );
 }
 
 /// 【P2-2】delegate 列级访问器跟随筛选 / 排序后的**视图行序**，结果与矩阵
@@ -2945,18 +3091,9 @@ fn column_level_stats_and_grouping_match_matrix_versions() {
 fn delegate_column_accessors_follow_view_rows_like_matrix_version() {
     let mut grid = grid_with(&[&["10", "a"], &["20", "b"], &["NULL", "a"], &["30", "b"]]);
 
-    // 全量视图：统计 / 分组与矩阵版逐项相等
+    // 全量视图：统计与矩阵版逐项相等
     let rows = grid.visible_rows();
     assert_eq!(grid.column_stats_for(0), column_stats(&rows, 0));
-    assert_eq!(
-        grid.group_by_for(1),
-        ResultGridDelegate::group_by_count(&rows, 1)
-    );
-    assert_eq!(
-        grid.group_by_for(1),
-        vec![("a".to_string(), 2), ("b".to_string(), 2)],
-        "首现顺序 + 计数"
-    );
 
     // 筛选后只剩 name 含 a 的两行：访问器同样只统计视图行
     grid.set_filter("a");
@@ -2966,13 +3103,62 @@ fn delegate_column_accessors_follow_view_rows_like_matrix_version() {
         column_stats(&filtered, 0),
         "统计跟随筛选行序"
     );
-    assert_eq!(
-        grid.group_by_for(1),
-        ResultGridDelegate::group_by_count(&filtered, 1),
-        "分组跟随筛选行序"
-    );
     assert_eq!(grid.column_stats_for(0).count, 1, "10 那行非空");
     assert_eq!(grid.column_stats_for(0).nulls, 1, "NULL 那行被筛进来");
+}
+
+/// 【C8d2】列统计按真值：字符串 `"NULL"` 计入值 / 参与极值，真 NULL 才计空值。
+/// 纯函数两档 + delegate 两条访问器（整列 / 矩阵）同一口径。
+#[test]
+fn column_stats_prefers_the_null_bitmap_over_the_cell_text() {
+    let rows = vec![
+        vec!["NULL".to_string()],
+        vec!["NULL".to_string()],
+        vec!["7".to_string()],
+    ];
+    // 文本判据档（旧行为）：两个 "NULL" 都算空值
+    assert_eq!(column_stats(&rows, 0).nulls, 2);
+    assert_eq!(column_stats(&rows, 0).count, 1);
+    // 真值档：第 1 行是字符串、第 2 行是真 NULL、第 3 行是数字
+    let stats = column_stats_with(&rows, 0, &[false, true, false]);
+    assert_eq!((stats.count, stats.nulls), (2, 1));
+    assert_eq!(stats.min, Some(7.0), "字符串 'NULL' 不参与数值统计，数字 7 参与");
+    assert_eq!(stats.max, Some(7.0));
+
+    let values: Vec<String> = rows.iter().map(|row| row[0].clone()).collect();
+    let flags = [false, true, false];
+    assert_eq!(distinct_count_with(&values, Some(&flags)), 2, "'NULL' 与 '7' 是两个值");
+    assert_eq!(
+        text_minmax_with(&values, Some(&flags)),
+        (Some("7".to_string()), Some("NULL".to_string())),
+        "字符串 'NULL' 参与字典序极值，真 NULL 不进"
+    );
+    assert!(mode_of_with(&values, Some(&flags)).is_some(), "字符串 'NULL' 可以是众数");
+    // 只跳过真 NULL 之后，数值样本仍是 7
+    assert_eq!(median_of_with(&values, Some(&flags)), Some(7.0));
+}
+
+/// 【C8d2】delegate：整列 / 矩阵两条统计访问器都读位图（字符串 `"NULL"` 不是空值）
+#[test]
+fn delegate_column_stats_reads_the_bitmap_on_both_paths() {
+    let mut grid = grid_with(&[&["NULL", "a"], &["NULL", "b"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            ::shared::Value::Text("NULL".to_string()),
+            ::shared::Value::Text("a".to_string()),
+        ],
+        vec![
+            ::shared::Value::Null,
+            ::shared::Value::Text("b".to_string()),
+        ],
+    ]));
+    let column = grid.column_stats_for(0);
+    assert_eq!((column.count, column.nulls), (1, 1), "第 1 行是字符串，第 2 行是真 NULL");
+    let matrix = grid.column_stats_matrix(0);
+    assert_eq!((matrix.count, matrix.nulls), (1, 1), "矩阵档同一口径");
+    // 位图清空后（换结果集 / 数据重设）退回文本判据——诚实降级
+    grid.set_nulls(::shared::NullBits::Unknown);
+    assert_eq!(grid.column_stats_matrix(0).nulls, 2, "没有真值时按旧文本判据");
 }
 
 /// 【P2-3】展示行：数值给全，纯文本列只给计数两行
@@ -3072,6 +3258,71 @@ fn mode_of_picks_most_frequent_value_and_breaks_ties_by_first_occurrence() {
     assert_eq!(mode_of(&clear_winner).as_deref(), Some("y"));
     assert_eq!(mode_of(&["NULL".to_string()]), None);
     assert_eq!(mode_of(&[] as &[String]), None);
+}
+
+/// 【C8g】众数逐行判空：字符串 `'NULL'` 与真 NULL 同文本时必须分开计数。
+///
+/// 旧写法按文本分组、再拿该文本**首行**当整组的真值代表，于是两种值互相冒充：
+/// - 首行是真 NULL → 字符串 `'NULL'` 整组被丢掉（本例会错报 `x`）；
+/// - 首行是字符串 → 真 NULL 的计数并进字符串组（本例会错报 `NULL`）。
+#[test]
+fn mode_of_with_counts_the_null_text_and_the_real_null_separately() {
+    // ① 真 NULL 在前、字符串 'NULL' 在其后：字符串仍应可以成为众数。
+    let values = vec![
+        "NULL".to_string(),
+        "NULL".to_string(),
+        "x".to_string(),
+    ];
+    let flags = [true, false, false];
+    assert_eq!(
+        mode_of_with(&values, Some(&flags)).as_deref(),
+        Some("NULL"),
+        "字符串 'NULL' 与 x 各 1 次；首现更早的是字符串 'NULL'（真 NULL 不参赛）"
+    );
+
+    // ② 真 NULL 在尾部：它不能给字符串 'NULL' 加票（a 才是 2 次的真众数）。
+    let values = vec![
+        "NULL".to_string(),
+        "a".to_string(),
+        "a".to_string(),
+        "NULL".to_string(),
+    ];
+    let flags = [false, false, false, true];
+    assert_eq!(
+        mode_of_with(&values, Some(&flags)).as_deref(),
+        Some("a"),
+        "字符串 'NULL' 只有 1 次；真 NULL 不应被算进它的次数"
+    );
+
+    // ③ 全真 NULL → 没有众数；无真值档回退旧文本判据（"NULL" 视为空）。
+    assert_eq!(mode_of_with(&values[..], Some(&[true, true, true, true])), None);
+    assert_eq!(mode_of(&["NULL".to_string(), "NULL".to_string()]), None);
+}
+
+/// 【C8h】值页判空按真值：字符串 `'NULL'`（字面）有内容、真 NULL 没有；
+/// 行号槽恒空；越界视图行按空处理（不 panic）。
+#[test]
+fn is_null_view_reads_the_bitmap_and_the_row_number_slot() {
+    use ::shared::Value;
+
+    let mut grid = grid_with(&[&["NULL", "a"], &["NULL", "NULL"], &["x", "b"]]);
+    grid.set_nulls(::shared::NullBits::from_values(&[
+        vec![
+            Value::Text("NULL".to_string()),
+            Value::Text("a".to_string()),
+        ],
+        vec![Value::Null, Value::Null],
+        vec![Value::Text("x".to_string()), Value::Text("b".to_string())],
+    ]));
+    assert!(
+        !grid.is_null_view(0, 1),
+        "字符串 'NULL' 不是 NULL（值页应有内容可保存）"
+    );
+    assert!(grid.is_null_view(1, 1), "第 2 行第 1 列是真 NULL");
+    assert!(grid.is_null_view(1, 2), "第 2 行第 2 列也是真 NULL");
+    assert!(!grid.is_null_view(2, 2), "第 3 行第 2 列有值");
+    assert!(grid.is_null_view(0, 0), "行号槽恒空");
+    assert!(grid.is_null_view(99, 1), "越界视图行按空处理");
 }
 
 /// 【P2-1】隐藏到只剩 1 列就拒绝（全藏了表格没有内容）
@@ -3408,6 +3659,26 @@ fn export_sequence_drops_both_local_and_deleted_rows() {
     assert_eq!(rows, vec![vec!["1", "alice"], vec!["3", "carol"]]);
 }
 
+/// 导出序列的行下标与 [`visible_rows_for_export`] **同序同长**，且指回结果里的那一行
+///
+/// C8b：编码层拿这组下标去查 NULL 位图（位图按整份结果的行号索引）。被删的第 2 行
+/// （bob）不在序列里，下标必须是 0、2，而不是 0、1——后者会把 carol 的行真值错配成 bob 的。
+#[test]
+fn export_row_indices_line_up_with_the_exported_rows() {
+    let grid = grid_with_deleted_and_local();
+    let rows = grid.visible_rows_for_export();
+    let ixs = grid.export_row_indices();
+    assert_eq!(ixs.len(), rows.len(), "两组必须同长");
+    for (index, row) in ixs.iter().zip(rows.iter()) {
+        assert_eq!(
+            grid.rows.get(*index).map(Vec::as_slice),
+            Some(row.as_slice()),
+            "下标 {index} 必须指回导出的这一行"
+        );
+    }
+    assert_eq!(ixs, vec![0, 2], "被删的第 2 行（bob）不占下标");
+}
+
 /// 统计 / 分组取值（column_values）：本地排除、被删排除（D9 本期口径）。
 #[test]
 fn column_values_excludes_local_and_deleted_rows() {
@@ -3546,85 +3817,30 @@ fn column_stats_backs_off_to_matrix_when_fact_released() {
     assert_eq!(stats.min, Some(3.0));
 }
 
-/// 【B5】内存档数值列分组按原生值归一化键分组：整数统一写成整数字面量，
-/// 避免 `1.0` 与 `1` 被字符串等值拆成两组。
+/// 【B4c】整数列排序走 i128：`2^53` 与 `2^53+1` 在 f64 里相等（旧路径判并列，稳定排序
+/// 就保留原序），精确路径必须给出真实大小关系。
 #[test]
-fn group_by_fact_normalizes_integer_keys() {
-    let fact = fact_frame(
-        &["price"],
-        vec![Arc::new(Float64Array::from(vec![
-            Some(1.0),
-            Some(2.0),
-            Some(1.0),
-        ]))],
-    );
+fn sort_uses_exact_i128_for_large_integers() {
+    let big = 9_007_199_254_740_993i64; // 2^53 + 1：f64 舍成 2^53
+    let small = 9_007_199_254_740_992i64; // 2^53
+    let fact = fact_frame(&["id"], vec![Arc::new(Int64Array::from(vec![big, small]))]);
     let mut grid = ResultGridDelegate::empty("尚未执行");
+    // 原序 = 大在前；升序若按 f64 判等会保持原序（错的）
     grid.set_data(
-        vec!["price".to_string()],
-        vec![
-            vec!["1.0".to_string()],
-            vec!["2.0".to_string()],
-            vec!["1.0".to_string()],
-        ],
+        vec!["id".to_string()],
+        vec![vec![big.to_string()], vec![small.to_string()]],
     );
     grid.set_fact(Some(fact));
-    assert_eq!(
-        grid.group_by_for(0),
-        vec![("1".to_string(), 2), ("2".to_string(), 1)],
-        "整数归一化后 1.0 与 1 同组"
-    );
-}
 
-/// 【R3 多列归一化】多列分组里数值列同样按原生值取键：`2.0` 与 `2` 不会被拆成两组，
-/// 与单列 [`ResultGridDelegate::group_by_for`] 同口径；文本列仍按显示文本。
-#[test]
-fn group_by_columns_normalizes_numeric_keys_beside_text_columns() {
-    let fact = fact_frame(
-        &["price", "name"],
-        vec![
-            Arc::new(Float64Array::from(vec![
-                Some(2.0),
-                Some(2.0),
-                Some(3.0),
-            ])),
-            Arc::new(StringArray::from(vec![Some("a"), Some("a"), Some("b")])),
-        ],
-    );
-    let mut grid = ResultGridDelegate::empty("尚未执行");
-    grid.set_data(
-        vec!["price".to_string(), "name".to_string()],
-        vec![
-            vec!["2".to_string(), "a".to_string()],
-            // 同一数值的另一种显示文本：纯文本口径下会被拆成两组
-            vec!["2.0".to_string(), "a".to_string()],
-            vec!["3".to_string(), "b".to_string()],
-        ],
-    );
-    grid.set_fact(Some(fact));
+    grid.apply_sort(Some((0, false)));
     assert_eq!(
-        grid.group_by_columns_for(&[0, 1]),
-        vec![
-            (vec!["2".to_string(), "a".to_string()], 2),
-            (vec!["3".to_string(), "b".to_string()], 1),
-        ],
-        "数值列按原生值归一化，文本列按显示文本"
+        grid.column_text(0),
+        format!("{small}\n{big}"),
+        "升序要把 2^53 排在 2^53+1 前面（f64 判等时这里会是原序）"
     );
 
-    // 对照：同一份矩阵没有事实档时按文本等值分组，`2` / `2.0` 各自成组（老口径）
-    let mut plain = ResultGridDelegate::empty("尚未执行");
-    plain.set_data(
-        vec!["price".to_string(), "name".to_string()],
-        vec![
-            vec!["2".to_string(), "a".to_string()],
-            vec!["2.0".to_string(), "a".to_string()],
-            vec!["3".to_string(), "b".to_string()],
-        ],
-    );
-    assert_eq!(
-        plain.group_by_columns_for(&[0, 1]).len(),
-        3,
-        "无事实档无法归一化：2 与 2.0 各自成组"
-    );
+    grid.apply_sort(Some((0, true)));
+    assert_eq!(grid.column_text(0), format!("{big}\n{small}"));
 }
 
 /// 【B5】内存档数值列排序走原生数值比较（回归保护：事实档存在时排序仍正确）。

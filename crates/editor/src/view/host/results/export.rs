@@ -244,6 +244,14 @@ impl EditorHostPanel {
         self.grid.read(cx).delegate().visible_rows_for_export()
     }
 
+    /// 导出序列在**整份结果**里的行下标（与 [`Self::visible_rows_for_export`] 同序）
+    ///
+    /// 编码层的 NULL 真值按结果行号索引（`NullBits` 维度是整份结果），筛选 / 删行之后
+    /// 导出序列的行位序≠结果行号，必须把下标一起递下去，否则位图错位（C8b）。
+    pub(crate) fn visible_row_indices_for_export(&self, cx: &mut Context<Self>) -> Vec<usize> {
+        self.grid.read(cx).delegate().export_row_indices()
+    }
+
     /// 【B7 切片二】把行交给 DuckDB 落成 Parquet / XLSX（**后台线程**，不占执行位）
     ///
     /// 为什么不在这里同步写：XLSX 首次要 `INSTALL excel`（联网，探针实测本机 3–11 秒），
@@ -255,6 +263,7 @@ impl EditorHostPanel {
         index: usize,
         path: &std::path::Path,
         rows: Vec<Vec<String>>,
+        nulls: ::shared::NullBits,
         cx: &mut Context<Self>,
     ) {
         // 筛选中导出的是**筛后的行集**（原型 §5.5）：这个事实要跟着请求走，回执里要明示
@@ -276,6 +285,8 @@ impl EditorHostPanel {
             path: path.to_path_buf(),
             columns: entry.columns.clone(),
             rows,
+            // 【C8e】位图按整份结果行号索引，这里换成导出子集的行位序（否则错行）
+            nulls,
             filtered,
             fact,
             degraded,
@@ -311,8 +322,11 @@ impl EditorHostPanel {
     ) {
         // 【B7 切片二】筛选中就导出筛后的行（原型 §5.5：导出的就是当前筛选后的行集，并且要明示）
         let rows = self.visible_rows_for_export(cx);
+        let row_ixs = self.visible_row_indices_for_export(cx);
         if format.is_duckdb_backed() {
-            self.start_duckdb_export(entry, format, index, path, rows, cx);
+            // 【C8e】降级档落盘也要真值：按导出序列的行下标把位图搬成子集
+            let nulls = entry.nulls.gather_rows(&row_ixs);
+            self.start_duckdb_export(entry, format, index, path, rows, nulls, cx);
             return;
         }
         let table = export::default_table_name(Some(&entry.sql), index);
@@ -324,7 +338,15 @@ impl EditorHostPanel {
             .as_deref()
             .and_then(|conn| self.shared.table_key_columns(Some(conn), &table))
             .and_then(|columns| export::RowKey::new(columns));
-        let text = export::encode_rows_with_key(entry, format, &table, key.as_ref(), &rows);
+        // 行下标一起给：NULL 真值位图按结果行号索引（筛选 / 删行后位序≠行号，C8b）
+        let text = export::encode_rows_at(
+            entry,
+            format,
+            &table,
+            key.as_ref(),
+            &rows,
+            Some(&row_ixs),
+        );
         // INSERT 对空结果给空串（没有行就没有语句）；CSV / JSON 空结果仍有表头 / `[]`
         if text.is_empty() {
             self.set_message(Some("这份结果没有可导出的行".to_string()), cx);

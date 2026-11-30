@@ -247,7 +247,20 @@ pub fn inject_chain_ssl_params(
                 );
                 continue;
             }
-            // 档案只有 `verify_server_cert` 布尔（没有模式字段）：沿用收敛前的映射。
+            // 档案只有 `verify_server_cert` 布尔（没有模式字段）：由它派模式。
+            if !ssl_config.verify_server_cert {
+                if let Some(ca) = ssl_config
+                    .ca_cert_path
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                {
+                    tracing::warn!(
+                        target: "chain",
+                        ca = ca,
+                        "填了 CA 证书但未勾选「校验服务器证书」：该 CA 不会生效（只加密、不校验）"
+                    );
+                }
+            }
             let mode = SslMode::from_ssl_config(ssl_config);
             return append_ssl_params(url, driver, mode, ssl_config);
         }
@@ -454,12 +467,19 @@ impl SslMode {
 
     /// 网络档案（只有 `verify_server_cert` 布尔 + 可选 CA 路径）→ 模式。
     ///
-    /// 语义与收敛前保持一致：要校验证书且有 CA 路径 → `VERIFY_CA`；
-    /// 其余（含「要校验但没给 CA」）→ `REQUIRE`。
+    /// **`verify_server_cert` 是唯一真源**：勾了就要校验，`ca_cert_path` 只决定「用谁的根」——
+    /// 填了就用这份 CA，没填就用**系统信任库**（native-tls 的 schannel 后端默认加载
+    /// Windows 根存储，`add_root_certificate` 是追加而非替换）。
+    ///
+    /// C1 之前这里把「勾了但没填 CA」降成 `Require`，而 `Require` 在驱动侧
+    /// （`TlsRequest::verifies_chain` → `pg_tls_policy` / `mysql_async_ssl_opts`）
+    /// 等于 `danger_accept_invalid_certs(true)`：用户勾了校验、实际不校验，
+    /// 且 URL 与状态栏都没有任何提示 —— 静默降级。
     pub fn from_ssl_config(ssl: &SslConfig) -> Self {
-        match (ssl.verify_server_cert, ssl.ca_cert_path.is_some()) {
-            (true, true) => SslMode::VerifyCa,
-            _ => SslMode::Require,
+        if ssl.verify_server_cert {
+            SslMode::VerifyCa
+        } else {
+            SslMode::Require
         }
     }
 
@@ -1022,10 +1042,11 @@ mod tests {
             "postgres://h/db"
         );
 
+        // verify=true 无 CA → verify-ca（用系统信任库）；C1 前这条是 require（静默降级）
         let hops = vec![ChainHop::Ssl(ssl(true, None, None, None))];
         assert_eq!(
             inject_chain_ssl_params("postgres://h/db", &hops, "postgres").unwrap(),
-            "postgres://h/db?sslmode=require"
+            "postgres://h/db?sslmode=verify-ca"
         );
     }
 
@@ -1105,17 +1126,26 @@ mod tests {
             );
         }
 
-        // from_ssl_config：verify+CA → VerifyCa；其余（含「要校验但没给 CA」）→ Require
+        // from_ssl_config：verify=true 就是「要校验」，CA 有无只影响根来源（C1 修正）
         let with_ca = ssl(true, Some("/ca"), None, None);
         assert_eq!(SslMode::from_ssl_config(&with_ca), SslMode::VerifyCa);
 
         let verify_no_ca = ssl(true, None, None, None);
-        assert_eq!(SslMode::from_ssl_config(&verify_no_ca), SslMode::Require);
+        assert_eq!(
+            SslMode::from_ssl_config(&verify_no_ca),
+            SslMode::VerifyCa,
+            "勾了校验但没填 CA → 用系统信任库校验，不得降成 REQUIRE"
+        );
+        assert!(
+            SslMode::from_ssl_config(&verify_no_ca).requires_verification(),
+            "verify=true 派生的模式必须带校验语义（驱动侧 danger_accept_invalid_certs=false）"
+        );
 
         let no_verify_with_ca = ssl(false, Some("/ca"), None, None);
         assert_eq!(
             SslMode::from_ssl_config(&no_verify_with_ca),
-            SslMode::Require
+            SslMode::Require,
+            "明确不勾校验 → 只加密（CA 成为无用配置，仅打 warn）"
         );
 
         let none = ssl(false, None, None, None);

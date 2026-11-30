@@ -806,20 +806,25 @@ impl ResultPanel {
         mut rows: Vec<Vec<String>>,
         types: Vec<Option<crate::store::ColumnType>>,
         annotations: Vec<Option<workbench_shell::model::ColumnAnnotation>>,
+        // 【C8f】这份投影的 NULL 真值（宿主回执里 `entry.nulls` 带下来；`Unknown` 退文本判据）
+        nulls: ::shared::NullBits,
         sql: String,
         cx: &mut Context<Self>,
     ) {
         self.group_query = Some(sql);
         // 排序口径在客户端生效（DBeaver `rebuildGrouping:249-265` 也是 viewer 侧排序）
-        super::tabs::arrange_group_rows(&mut rows, self.group_sort);
+        let order = super::tabs::arrange_group_rows(&mut rows, self.group_sort);
+        // 行被重排了：位图必须按同一套置换搬，否则第 2 行的 NULL 算到第 1 行头上
+        let nulls = nulls.gather_rows(&order);
         // 留一份原始投影：排序口径切换时据此重排重灌，不必再发一次查询
         self.group_snapshot = Some((
             columns.clone(),
             rows.clone(),
             types.clone(),
             annotations.clone(),
+            nulls.clone(),
         ));
-        self.write_group_grid(columns, rows, types, annotations, cx);
+        self.write_group_grid(columns, rows, types, annotations, nulls, cx);
     }
 
     /// 【D14 分组页】把一份投影真正写进页内网格（[`Self::set_group_projection`] 与
@@ -830,6 +835,7 @@ impl ResultPanel {
         rows: Vec<Vec<String>>,
         types: Vec<Option<crate::store::ColumnType>>,
         annotations: Vec<Option<workbench_shell::model::ColumnAnnotation>>,
+        nulls: ::shared::NullBits,
         cx: &mut Context<Self>,
     ) {
         let Some(grid) = self.group_grid.clone() else {
@@ -837,6 +843,8 @@ impl ResultPanel {
         };
         grid.update(cx, |state, cx| {
             state.delegate_mut().set_data(columns, rows);
+            // 【C8f】`set_data` 会清位图，顺序不能反：先写数据再给真值
+            state.delegate_mut().set_nulls(nulls);
             state.delegate_mut().set_column_types(types);
             state.delegate_mut().set_column_annotations(annotations);
             state.delegate_mut().set_editable(false);
@@ -947,8 +955,13 @@ impl ResultPanel {
             match input.grid {
                 Some(payload) => {
                     // 【结果集 #296】先按持久化列名序重排（空 = 默认序，原样直通）
+                    // 【C8c】位图的列维要跟着同一套置换搬（先算置换，列 / 行随后被移走）
+                    let perm = super::order_perm(&self.column_order, &payload.columns);
+                    let nulls = payload.nulls.permute_columns(&perm);
                     let (columns, rows) = self.apply_column_order(payload.columns, payload.rows);
                     state.delegate_mut().set_data(columns, rows);
+                    // 【C8c】NULL 真值：与类型 / 注释同一时序（在 set_data 之后）
+                    state.delegate_mut().set_nulls(nulls);
                     // 【P1-3】持久化列宽**在 set_data（清空列宽表）之后**回填：按列名对，
                     // 对不上的列跳过（结果换了表 / 列名变了就回默认档）
                     let widths = self.column_widths.clone();

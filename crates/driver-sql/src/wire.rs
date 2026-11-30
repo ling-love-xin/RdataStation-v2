@@ -260,6 +260,91 @@ pub fn point_to_text(bytes: &[u8]) -> Result<String, String> {
     Ok(format!("({x},{y})"))
 }
 
+/// `TIMETZ`：`microseconds i64（自午夜）, zone i32（秒，**西为正**）`
+/// → `HH:MM:SS[.ffffff]±HH:MM[:SS]`（与 PG 的 `timetz_out` 同写法）。
+///
+/// B4e 真机实测：`'12:34:56+08'::timetz` 在官方驱动里取回 `Null` —— 因为没有解码器。
+pub fn timetz_to_text(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() < 12 {
+        return Err(format!("TIMETZ 的字节数不对：{} < 12", bytes.len()));
+    }
+    let micros = i64::from_be_bytes(bytes[0..8].try_into().expect("8 字节"));
+    let zone = i32::from_be_bytes(bytes[8..12].try_into().expect("4 字节"));
+
+    let abs = micros.unsigned_abs();
+    let (secs, micro) = (abs / 1_000_000, abs % 1_000_000);
+    let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
+    let mut text = format!(
+        "{}{h:02}:{m:02}:{s:02}",
+        if micros < 0 { "-" } else { "" }
+    );
+    if micro > 0 {
+        text.push('.');
+        text.push_str(format!("{micro:06}").trim_end_matches('0'));
+    }
+
+    // PG 的 `zone` 是「UTC 以西的秒数」，所以东八区是 -28800；对外打 +08。
+    //
+    // 写法按 PG 的 `EncodeTimeZone`：分秒都为 0 只打小时（`+08`），分非 0 打 `+08:05`，
+    // 秒非 0 才打三段（历史时区有秒偏移）。
+    let offset = -i64::from(zone);
+    let abs = offset.unsigned_abs();
+    let (oh, om, os) = (abs / 3600, (abs / 60) % 60, abs % 60);
+    text.push(if offset < 0 { '-' } else { '+' });
+    text.push_str(&format!("{oh:02}"));
+    if om != 0 || os != 0 {
+        text.push_str(&format!(":{om:02}"));
+    }
+    if os != 0 {
+        text.push_str(&format!(":{os:02}"));
+    }
+    Ok(text)
+}
+
+/// `MONEY`：`int64`（最小货币单位的百分数）→ `1234.56`（不带货币符号）。
+///
+/// 小数位按 PG 编译期 `lc_monetary` 的默认 **2 位**；非 2 位的构建（少数 locale）
+/// 会偏一个量级 —— 这是已知限制，写在这里而不是让它悄悄发生。
+pub fn money_to_text(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() < 8 {
+        return Err(format!("MONEY 的字节数不对：{} < 8", bytes.len()));
+    }
+    let raw = i64::from_be_bytes(bytes[0..8].try_into().expect("8 字节"));
+    let abs = raw.unsigned_abs();
+    let (int_part, frac) = (abs / 100, abs % 100);
+    Ok(format!(
+        "{}{int_part}.{frac:02}",
+        if raw < 0 { "-" } else { "" }
+    ))
+}
+
+/// `BIT` / `VARBIT`：`len i32（位数）` + 位数据（每字节 MSB 优先）→ `1010`。
+pub fn bit_to_text(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() < 4 {
+        return Err(format!("BIT 的字节数不对：{} < 4", bytes.len()));
+    }
+    let bits = i32::from_be_bytes(bytes[0..4].try_into().expect("4 字节"));
+    if bits < 0 {
+        return Err(format!("BIT 的位数是负数：{bits}"));
+    }
+    let bits = bits as usize;
+    let body = &bytes[4..];
+    let need = (bits + 7) / 8;
+    if body.len() < need {
+        return Err(format!(
+            "BIT 的位数据不足：{bits} 位需要 {need} 字节，实际 {}",
+            body.len()
+        ));
+    }
+    let mut out = String::with_capacity(bits);
+    for i in 0..bits {
+        let byte = body[i / 8];
+        let bit = (byte >> (7 - (i % 8))) & 1;
+        out.push(if bit == 1 { '1' } else { '0' });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +528,71 @@ mod tests {
         assert_eq!(point_to_text(&ints).unwrap(), "(1,2)");
 
         assert!(point_to_text(&[0; 8]).is_err());
+    }
+
+    /// `TIMETZ`：微秒 + 时区秒（西为正）。
+    #[test]
+    fn timetz_decodes_time_and_offset() {
+        let mut bytes = Vec::new();
+        // 12:34:56.123456 东八区
+        bytes.extend_from_slice(&((12 * 3600 + 34 * 60 + 56) as i64 * 1_000_000 + 123_456).to_be_bytes());
+        bytes.extend_from_slice(&(-28_800i32).to_be_bytes());
+        assert_eq!(timetz_to_text(&bytes).unwrap(), "12:34:56.123456+08");
+
+        // 无小数秒 + 西五区
+        let mut plain = Vec::new();
+        plain.extend_from_slice(&((9 * 3600 + 5 * 60) as i64 * 1_000_000).to_be_bytes());
+        plain.extend_from_slice(&(18_000i32).to_be_bytes());
+        assert_eq!(timetz_to_text(&plain).unwrap(), "09:05:00-05");
+
+        // 半小时时区（印度 +05:30）与带秒的历史时区
+        let mut half = Vec::new();
+        half.extend_from_slice(&0i64.to_be_bytes());
+        half.extend_from_slice(&(-19_800i32).to_be_bytes());
+        assert_eq!(timetz_to_text(&half).unwrap(), "00:00:00+05:30");
+
+        let mut odd = Vec::new();
+        odd.extend_from_slice(&0i64.to_be_bytes());
+        odd.extend_from_slice(&(-(3600 + 5 * 60 + 30) as i32).to_be_bytes());
+        assert_eq!(timetz_to_text(&odd).unwrap(), "00:00:00+01:05:30");
+
+        assert!(timetz_to_text(&[0; 8]).is_err());
+    }
+
+    /// `MONEY`：int64 百分数 → 两位小数。
+    #[test]
+    fn money_decodes_cents() {
+        assert_eq!(money_to_text(&1234i64.to_be_bytes()).unwrap(), "12.34");
+        assert_eq!(money_to_text(&(-1234i64).to_be_bytes()).unwrap(), "-12.34");
+        assert_eq!(money_to_text(&5i64.to_be_bytes()).unwrap(), "0.05");
+        assert!(money_to_text(&[0; 4]).is_err());
+    }
+
+    /// `BIT` / `VARBIT`：位数 + MSB 优先的位数据。
+    #[test]
+    fn bit_decodes_bit_string() {
+        // 4 位 1010 → 0b1010_0000
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&4i32.to_be_bytes());
+        bytes.push(0b1010_0000);
+        assert_eq!(bit_to_text(&bytes).unwrap(), "1010");
+
+        // 9 位跨字节：1 11111111
+        let mut nine = Vec::new();
+        nine.extend_from_slice(&9i32.to_be_bytes());
+        nine.push(0b1111_1111);
+        nine.push(0b1000_0000);
+        assert_eq!(bit_to_text(&nine).unwrap(), "111111111");
+
+        // 0 位是合法的空串（PG 允许 bit(0)）
+        let mut empty = Vec::new();
+        empty.extend_from_slice(&0i32.to_be_bytes());
+        assert_eq!(bit_to_text(&empty).unwrap(), "");
+
+        // 位数据不足 → 报错
+        let mut short = Vec::new();
+        short.extend_from_slice(&9i32.to_be_bytes());
+        short.push(0xff);
+        assert!(bit_to_text(&short).is_err());
     }
 }

@@ -42,6 +42,7 @@ use scratchpad::ScratchpadView;
 mod config_center;
 mod dashboard;
 mod data_objects_tab;
+mod audit_view;
 mod editor;
 mod left_tabs;
 mod metadata_search;
@@ -60,6 +61,7 @@ mod shared;
 pub use config_center::{ConfigCenterPanel, focus_config_center_tab};
 pub use dashboard::{DashboardPanel, focus_dashboard_tab};
 pub use data_objects_tab::DataObjectsTab;
+pub use audit_view::AuditPanelTab;
 pub use database::model::PropertyRequest;
 pub use editor::EditorPanel;
 pub use left_tabs::{DatabaseNavPanel, PluginPanel, ResourcePanelTab, ScratchPanel};
@@ -187,9 +189,17 @@ impl SidebarPanel {
         };
         let read_only = self.shared.project_ui.borrow().read_only;
         let state = VersionDialogState::new();
-        state.set_read_only(read_only || rows.global);
+        // 全局 scope 不等于“项目只读”：全局还原写的是全局实例，项目只读不该挡它。
+        state.set_read_only(read_only);
         state.set_global_scope(rows.global);
         state.set_rows(rows.seed.rows.clone());
+        let global = rows.global;
+        let global_table = rows
+            .seed
+            .rows
+            .first()
+            .map(|row| row.is_table)
+            .unwrap_or(false);
 
         let resource_id = rows.resource_id.clone();
         let name = rows.seed.name.clone();
@@ -214,7 +224,14 @@ impl SidebarPanel {
                 let resource_id = resource_id.clone();
                 let name = name.clone();
                 entity.update(cx, |this, cx| {
-                    this.request_version_action(&resource_id, &name, action, cx)
+                    this.request_version_action(
+                        &resource_id,
+                        &name,
+                        action,
+                        global,
+                        global_table,
+                        cx,
+                    )
                 });
             },
             move |_cx| {

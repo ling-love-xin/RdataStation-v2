@@ -141,6 +141,16 @@ impl FactFrame {
         self.row_count
     }
 
+    /// 逐格 NULL 真值（`batches` 的 validity 位）
+    ///
+    /// 这是「NULL 与字符串 "NULL" 分得开」的**唯一真值来源**：显示矩阵把两者压成同一个
+    /// 文本（[`crate::nulls::NULL_TEXT`]），下游想区分只能问它。
+    /// **表档释放 batches 之后返回 [`crate::nulls::NullBits::Unknown`]**——真值随之消失，
+    /// 那一刻只能退回文本判据，而不是编造"全是/全不是 NULL"。
+    pub fn null_bits(&self) -> crate::nulls::NullBits {
+        crate::nulls::NullBits::from_batches(&self.batches)
+    }
+
     /// 常驻表名（`None` = 尚未物化；已物化 = 重复分析复用这张表，不重建）。
     pub fn temp_table(&self) -> Option<&str> {
         self.temp_table.as_deref()
@@ -268,6 +278,11 @@ impl FactFrame {
     /// Bool 族只计非空与 NULL（无数值聚合）；Utf8 / Binary / Other 族返回 `None`，
     /// 由调用方回退显示矩阵的文本口径。
     ///
+    /// 【B4c】Int 族**内部用 i128 累计**：旧实现走 f64，`9007199254740993` 与
+    /// `…92` 会被当成同一个数（min/max 判等、sum 累计误差）。注意 `FactColumnStats`
+    /// 的字段仍是 `f64`（跨 crate 的窄结构），所以 >2^53 的 min/max 在**显示端**
+    /// 仍受 f64 限制——排序 / 分组请走 [`Self::column_i128`]，那里是真的精确。
+    ///
     /// 表档（batches 已释放）一律 `None`：表档本地统计走 SQL 下推，不回读 Rust 堆
     /// （方案 §4.1 表档边界）。
     pub fn column_stats(&self, col: usize) -> Option<FactColumnStats> {
@@ -280,10 +295,13 @@ impl FactFrame {
             return None;
         }
         let mut stats = FactColumnStats::default();
-        let mut min = f64::INFINITY;
-        let mut max = f64::NEG_INFINITY;
-        let mut sum = 0.0;
-        let mut numeric = 0usize;
+        // Int 与 Float 分开累计：只有整数能精确落在 i128 里。
+        let (mut imin, mut imax, mut isum) = (i128::MAX, i128::MIN, 0i128);
+        let mut inumeric = 0usize;
+        let mut fmin = f64::INFINITY;
+        let mut fmax = f64::NEG_INFINITY;
+        let mut fsum = 0.0f64;
+        let mut fnumeric = 0usize;
         for row in 0..self.row_count {
             let Ok(value) = self.value_at(row, col) else {
                 continue;
@@ -293,26 +311,65 @@ impl FactFrame {
                 continue;
             }
             stats.count += 1;
-            if matches!(kind, FactKind::Int | FactKind::Float) {
-                if let Some(number) = value.as_float() {
-                    min = min.min(number);
-                    max = max.max(number);
-                    sum += number;
-                    numeric += 1;
+            match kind {
+                FactKind::Int => {
+                    if let Some(number) = value_i128(&value) {
+                        imin = imin.min(number);
+                        imax = imax.max(number);
+                        isum += number;
+                        inumeric += 1;
+                    }
                 }
+                FactKind::Float => {
+                    if let Some(number) = value.as_float() {
+                        fmin = fmin.min(number);
+                        fmax = fmax.max(number);
+                        fsum += number;
+                        fnumeric += 1;
+                    }
+                }
+                // Bool：只有计数，无聚合。
+                _ => {}
             }
         }
-        if numeric > 0 {
-            stats.min = Some(min);
-            stats.max = Some(max);
-            stats.sum = Some(sum);
-            stats.avg = Some(sum / numeric as f64);
+        if inumeric > 0 {
+            stats.min = Some(imin as f64);
+            stats.max = Some(imax as f64);
+            stats.sum = Some(isum as f64);
+            stats.avg = Some(isum as f64 / inumeric as f64);
+        } else if fnumeric > 0 {
+            stats.min = Some(fmin);
+            stats.max = Some(fmax);
+            stats.sum = Some(fsum);
+            stats.avg = Some(fsum / fnumeric as f64);
         }
         Some(stats)
     }
 
+    /// 【B4c】整数族取**精确** i128：排序 / 分组用这个，别用 `column_number`。
+    ///
+    /// `column_number` 一律经 f64，`2^53 + 1` 与 `2^53` 在那里相等——排序会把两行
+    /// 当成并列、分组会把它们并成一组（值没丢，但顺序和分组错了）。
+    /// UInt64 越过 i64 的行在上面是十进制文本，这里按 i128 解析回来。
+    ///
+    /// 非整数族（Float / Bool / 文本 / 二进制 / Other）、表档、越界一律 `None`，
+    /// 调用方回退 f64 / 文本口径。
+    pub fn column_i128(&self, row: usize, col: usize) -> Option<i128> {
+        self.check_col(col).ok()?;
+        if self.batches.is_empty() {
+            return None;
+        }
+        if self.column_kind(col).ok()? != FactKind::Int {
+            return None;
+        }
+        value_i128(&self.value_at(row, col).ok()?)
+    }
+
     /// 【B5】内存档某格原生数值（排序用）：Int / Float 族返回 `f64`；Bool / 文本 /
     /// 二进制 / 其他族与 NULL 返回 `None`，调用方回退显示矩阵比较口径。
+    ///
+    /// 【B4c】整数组的 >2^53 值在这里会退化（f64 只剩 15-17 位有效数字）：排序列 /
+    /// 分组列应**先**试 [`Self::column_i128`]，两侧都取得到时按 i128 比较。
     ///
     /// 表档（batches 已释放）返回 `None`，不回读 Rust 堆。
     pub fn column_number(&self, row: usize, col: usize) -> Option<f64> {
@@ -359,6 +416,16 @@ pub struct FactColumnStats {
     pub sum: Option<f64>,
     /// 数值样本均值
     pub avg: Option<f64>,
+}
+
+/// 整数族的精确取值：`Int` 直接扩宽；UInt64 越过 i64 时 `arrow_value_at` 会保精度
+/// 成十进制文本，这里解析回来（解析失败 = 那种列本来就没有数值语义）。
+fn value_i128(value: &Value) -> Option<i128> {
+    match value {
+        Value::Int(v) => Some(i128::from(*v)),
+        Value::Text(t) => t.parse().ok(),
+        _ => None,
+    }
 }
 
 /// 形状校验：列数、列名、数据类型逐项一致；nullable 不参与（显示 / 分析路径不区分可空性）。
@@ -1015,6 +1082,94 @@ mod fact_tests {
         assert!(fact.column_number(0, 1).is_none(), "文本列无数值");
         assert!(fact.column_number(9, 0).is_none(), "越界行无数值");
         assert!(fact.column_number(0, 9).is_none(), "越界列无数值");
+    }
+
+    /// 【B4c】整数族精确取数：2^53 与 2^53+1 在 f64 里相等（`column_number` 判不出差别），
+    /// `column_i128` 必须给出真实值——排序 / 分组靠它才不会把两行并成一个。
+    #[test]
+    fn column_i128_keeps_values_beyond_f64_precision() {
+        let a = 9_007_199_254_740_993i64; // 2^53 + 1
+        let b = 9_007_199_254_740_992i64; // 2^53
+        let fact = fact_from_arrays(
+            &["id"],
+            vec![Arc::new(Int64Array::from(vec![Some(a), Some(b)]))],
+        );
+
+        // 前提：f64 路径确实分不开（旧实现就是在这里判等）
+        assert_eq!(
+            fact.column_number(0, 0),
+            fact.column_number(1, 0),
+            "前提：f64 下 2^53 与 2^53+1 相等"
+        );
+        assert_eq!(fact.column_i128(0, 0), Some(i128::from(a)));
+        assert_eq!(fact.column_i128(1, 0), Some(i128::from(b)));
+        assert!(fact.column_i128(0, 0) > fact.column_i128(1, 0));
+    }
+
+    /// 【B4c】`column_stats` 的 Int 聚合走 i128：`[2^53 + 1, 1]` 的和是 `2^53 + 2`
+    /// （偶数、f64 可表示）；旧 f64 先把 `2^53+1` 舍成 `2^53` 再加，和会差 2。
+    #[test]
+    fn column_stats_sums_large_ints_without_losing_the_carry() {
+        let big = 9_007_199_254_740_993i64; // 2^53 + 1
+        let fact = fact_from_arrays(
+            &["n"],
+            vec![Arc::new(Int64Array::from(vec![Some(big), Some(1)]))],
+        );
+        let stats = fact.column_stats(0).expect("Int 列有统计");
+        let two_pow_53_plus_two = 9_007_199_254_740_994.0f64;
+        assert_eq!(stats.count, 2);
+        assert_eq!(
+            stats.sum,
+            Some(two_pow_53_plus_two),
+            "i128 累计后再转 f64：和必须是 2^53+2"
+        );
+        assert_eq!(stats.avg, Some(two_pow_53_plus_two / 2.0));
+    }
+
+    /// 【B4c】`column_i128` 只服务整数族：Float / 文本 / NULL / 越界 / 表档一律 `None`，
+    /// 调用方按 `column_number` → 文本口径逐级回退。
+    #[test]
+    fn column_i128_only_answers_for_integer_columns() {
+        let fact = fact_from_arrays(
+            &["i", "f", "t"],
+            vec![
+                Arc::new(Int64Array::from(vec![Some(5), None])),
+                Arc::new(Float64Array::from(vec![Some(1.5), Some(2.5)])),
+                Arc::new(StringArray::from(vec![Some("a"), Some("b")])),
+            ],
+        );
+        assert_eq!(fact.column_i128(0, 0), Some(5));
+        assert_eq!(fact.column_i128(1, 0), None, "NULL 没有精确整数");
+        assert_eq!(fact.column_i128(0, 1), None, "Float 族不归 i128 管");
+        assert_eq!(fact.column_i128(0, 2), None, "文本族不归 i128 管");
+        assert_eq!(fact.column_i128(9, 0), None, "越界行");
+        assert_eq!(fact.column_i128(0, 9), None, "越界列");
+
+        let mut released = fact_from_arrays(
+            &["i"],
+            vec![Arc::new(Int64Array::from(vec![Some(5)]))],
+        );
+        released.release_batches();
+        assert_eq!(released.column_i128(0, 0), None, "表档不回读 Rust 堆");
+    }
+
+    /// 【B4c】UInt64 越过 i64 的行在 `arrow_value_at` 里是十进制文本，`column_i128` 要解析回来。
+    #[test]
+    fn column_i128_reads_uint64_beyond_i64() {
+        let fact = fact_from_arrays(
+            &["u"],
+            vec![Arc::new(UInt64Array::from(vec![Some(u64::MAX)]) )],
+        );
+        assert_eq!(
+            fact.column_i128(0, 0),
+            Some(i128::from(u64::MAX)),
+            "UInt64 上限必须精确成 i128，而不是解析失败"
+        );
+        assert_eq!(
+            fact.column_number(0, 0),
+            Some(u64::MAX as f64),
+            "f64 路径只保证量级（对照用）"
+        );
     }
 
     /// 【B5】表档释放 batches 后列式统计 / 数值取数一律 `None`：本地交互回退矩阵口径。

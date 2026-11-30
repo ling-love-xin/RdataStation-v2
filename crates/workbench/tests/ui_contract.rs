@@ -337,6 +337,16 @@ fn view_layer_has_no_raw_size_literals() {
             include_str!("../src/panels/search_results.rs"),
         ),
         ("panels/right.rs", include_str!("../src/panels/right.rs")),
+        // 审计视图（C6f，2026-11-28 由 main 带进来时漏了这两份清单）：补登记，
+        // 否则它对尺寸 / 颜色契约静默失效（本文件的契约 2c 会直接判红）
+        (
+            "panels/audit_view/mod.rs",
+            include_str!("../src/panels/audit_view/mod.rs"),
+        ),
+        (
+            "panels/audit_view/pure.rs",
+            include_str!("../src/panels/audit_view/pure.rs"),
+        ),
         // 数据对象面板（2026-11-16 补登记）：一直在盘却没进两份契约清单，
         // 之前它写什么尺寸/颜色都不会被扫到（漏登 = 契约对该文件静默失效）。
         (
@@ -968,6 +978,16 @@ fn ui_sources_have_no_raw_color_literals() {
             include_str!("../src/panels/search_results.rs"),
         ),
         ("panels/right.rs", include_str!("../src/panels/right.rs")),
+        // 审计视图（C6f，2026-11-28 由 main 带进来时漏了这两份清单）：补登记，
+        // 否则它对尺寸 / 颜色契约静默失效（本文件的契约 2c 会直接判红）
+        (
+            "panels/audit_view/mod.rs",
+            include_str!("../src/panels/audit_view/mod.rs"),
+        ),
+        (
+            "panels/audit_view/pure.rs",
+            include_str!("../src/panels/audit_view/pure.rs"),
+        ),
         // 数据对象面板（2026-11-16 补登记）：一直在盘却没进两份契约清单，
         // 之前它写什么尺寸/颜色都不会被扫到（漏登 = 契约对该文件静默失效）。
         (
@@ -1577,8 +1597,8 @@ fn shared_fields_are_whitelisted() {
         // 侧栏面板的弱句柄（2026-11-24）：数据对象面板据它开资产版本历史
         // （版本对话框的取数与轮询泵都在侧栏面板手里）。只转发请求，不持状态。
         "sidebar_panel",
-        // 「分析库已过期，是否发布」对话框的可见性标志（B-2 系列）：宿主级弹层开关，
-        // 面板不自持可见性（谁都能要求打开，只有 render 会建）。
+        // 陈旧发布确认流（2026-11-28，资源发布守卫）：待确认的恢复请求由面板写入、
+        // 宿主 render 消费（`panels::ensure_stale_publish_dialog`），属宿主级共享状态。
         "stale_publish_dialog",
         "tag_dialog",
         "trash_dialog",

@@ -4,7 +4,7 @@
 use gpui_kit::*;
 
 use super::delegate::{ColumnStatsHook, FindFilter, LoadMoreHook, ResultGridDelegate};
-use super::stats::{column_stats, group_by_values, stats_lines};
+use super::stats::stats_lines;
 use super::text::{FindMatcher, cell_matches};
 use crate::ports::FindCriteria;
 use crate::rowset::{LocalRow, RowRef};
@@ -154,7 +154,7 @@ impl ResultGridDelegate {
             return;
         };
         let name = self.columns.get(column).cloned().unwrap_or_default();
-        let text = stats_lines(&column_stats(&self.rows, column)).join("\n");
+        let text = stats_lines(&self.column_stats_matrix(column)).join("\n");
         hook(name, text, app);
     }
 
@@ -164,7 +164,7 @@ impl ResultGridDelegate {
     pub fn column_stats_payload(&self, column: usize) -> Option<(ColumnStatsHook, String, String)> {
         let hook = self.on_column_stats.clone()?;
         let name = self.columns.get(column).cloned().unwrap_or_default();
-        let text = stats_lines(&column_stats(&self.rows, column)).join("\n");
+        let text = stats_lines(&self.column_stats_matrix(column)).join("\n");
         Some((hook, name, text))
     }
 
@@ -387,6 +387,26 @@ impl ResultGridDelegate {
             .collect()
     }
 
+    /// 导出序列的底层行下标（与 [`Self::visible_rows_for_export`] 同序、同一条排除矩阵）
+    ///
+    /// 导出编码要拿它去查 NULL 真值位图（位图按**整份结果**的行号索引）：筛选 / 删行
+    /// 之后导出的行序与结果行序不再相等，只给文本矩阵会让位图错位。
+    pub fn export_row_indices(&self) -> Vec<usize> {
+        (0..self.view_len())
+            .filter_map(|view_ix| {
+                let data_ix = self.data_row(view_ix)?;
+                if self
+                    .local
+                    .as_ref()
+                    .is_some_and(|set| set.is_deleted(data_ix))
+                {
+                    return None;
+                }
+                Some(data_ix)
+            })
+            .collect()
+    }
+
     /// 【元数据】列注释访问器（与 `columns` 同序；空 = 这份结果没报注释）。
     /// 面板右栏「元数据」页用它画来源表 / 来源列 / 注释 / 类型 / 可空 / 默认值。
     pub fn column_annotations(&self) -> &[Option<ColumnAnnotation>] {
@@ -476,25 +496,6 @@ impl ResultGridDelegate {
             count += 1;
         }
         (lines.join("\n"), count)
-    }
-
-    /// 【分组】按一列本地分组计数（纯函数，不引 polars——见 result-panel.md §8.8 选型记录）。
-    ///
-    /// 保留首次出现顺序（与网格行序一致）；NULL 作为独立组值原样输出；
-    /// 越界列返回空组（面板侧先取可见列，防御性兜底）。
-    pub fn group_by_count(rows: &[Vec<String>], column: usize) -> Vec<(String, usize)> {
-        // 越界列：首行都没有这一列，说明列不存在（面板侧先取可见列，防御性兜底）
-        let Some(first) = rows.first() else {
-            return Vec::new();
-        };
-        if first.len() <= column {
-            return Vec::new();
-        }
-        let values: Vec<String> = rows
-            .iter()
-            .map(|row| row.get(column).cloned().unwrap_or_default())
-            .collect();
-        group_by_values(&values)
     }
 
     /// 【B15】当前排序（数据列下标，是否降序）
@@ -742,6 +743,10 @@ impl ResultGridDelegate {
     /// `"1.0"` 字符串分裂、避免大整数被 parse 截断口径外的字符串误判）；任一格取不到原生
     /// 数值（NULL / 文本族 / 表档 / 无事实档）整对回退显示矩阵的 [`compare_cells`]，
     /// 不出现同一列两套排序口径混排。
+    ///
+    /// 【B4c】整数列先试 `column_i128`：f64 只有 53 位尾数，`2^53 + 1` 与 `2^53` 在那里
+    /// 相等 —— 旧路径会把两行判成并列（顺序错，值不丢）。两侧都拿得到 i128 才按 i128 比，
+    /// 否则按原 f64 / 文本口径逐级回退。
     pub(crate) fn compare_rows(
         &self,
         left: usize,
@@ -749,6 +754,12 @@ impl ResultGridDelegate {
         column: usize,
     ) -> std::cmp::Ordering {
         if let Some(frame) = self.fact.as_ref() {
+            if let (Some(a), Some(b)) = (
+                frame.column_i128(left, column),
+                frame.column_i128(right, column),
+            ) {
+                return a.cmp(&b);
+            }
             if let (Some(a), Some(b)) = (
                 frame.column_number(left, column),
                 frame.column_number(right, column),

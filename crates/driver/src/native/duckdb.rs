@@ -206,6 +206,14 @@ fn attr_err(key: &str, value: &str, reason: &str) -> CoreError {
 pub struct DuckDbDatabase {
     conn: Arc<Mutex<Connection>>,
     server_version: Option<String>,
+    /// 事务门闩：`BEGIN TRANSACTION` 是**连接级状态**，事务期必须挡住其他入口，
+    /// 否则它们会落进未提交事务。`duckdb-rs` 是同步库、`conn` 是 `std::Mutex`，
+    /// guard 不能跨 `await` 持有，所以用一把独立的 tokio 门闩表达"事务占用中"。
+    tx_gate: Arc<tokio::sync::Mutex<()>>,
+    /// 事务句柄未 commit/rollback 就被丢弃时置位，下一次进入连接先补 `ROLLBACK`。
+    tx_leaked: Arc<std::sync::atomic::AtomicBool>,
+    /// 真取消句柄（A3）：`duckdb_interrupt` 能打断另一线程上正在跑的语句。
+    interrupt_handle: Arc<duckdb::InterruptHandle>,
 }
 
 impl DuckDbDatabase {
@@ -285,17 +293,43 @@ impl DuckDbDatabase {
         let server_version = conn
             .query_row("PRAGMA version", [], |row| row.get::<_, String>(0))
             .ok();
+        let interrupt_handle = conn.interrupt_handle();
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interrupt_handle,
         })
     }
 
     pub fn from_connection(conn: Connection) -> Self {
+        let interrupt_handle = conn.interrupt_handle();
         Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version: None,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interrupt_handle,
         }
+    }
+
+    /// 进入连接：先拿事务门闩（事务期会被一直挡住），再补掉上一次遗留的未提交事务。
+    ///
+    /// 返回的 guard 必须在整次取数期间持有——drop 即代表"本次没用连接"。
+    async fn enter_connection(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = Arc::clone(&self.tx_gate).lock_owned().await;
+        if self
+            .tx_leaked
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Ok(conn) = self.conn.lock() {
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!(target: "duckdb", "回滚遗留事务失败: {}", e);
+                }
+            }
+        }
+        gate
     }
 }
 
@@ -398,6 +432,7 @@ fn execute_writing(conn: &Connection, sql: &str) -> Result<QueryResult, CoreErro
 /// 然后将结果集转换为 Arrow `RecordBatch`。
 impl Database for DuckDbDatabase {
     async fn query(&self, sql: &str) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
@@ -489,11 +524,172 @@ impl Database for DuckDbDatabase {
         })?
     }
 
+    /// B5d：DuckDB 的真 push —— `Rows` 逐行迭代，读到 n+1 行就停。
+    ///
+    /// DuckDB 与 SQLite 同构：引擎在本进程内，`Rows` 一 drop 就不再执行剩余行，
+    /// 所以 `scanned_hint` 能报实读行数（这一条与 MySQL 不同 —— 那边
+    /// `QueryResult` 归还池时会把剩余结果 drain 掉，扫描量拿不到）。
+    ///
+    /// 走 `duckdb_rows_to_arrow`（不是 `PageRows::Values`）：首屏与全量必须用
+    /// **同一套** B4d 的列形状判定（`ColumnFlags` 两遍转换），否则保真只在
+    /// 「取完」那条路上成立。代价：分页时列形状只按本页判（前 n 行全整数、
+    /// 后面才出现文本时两页类型不同），与 SQLite / DBeaver 同一类行为。
+    ///
+    /// `Next{offset}`：DuckDB 没有游标，跳过的行仍要 `next()`——省的是保留，不是读取。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        // 非只读 / 不返回行的语句：退回默认形状（全取一页）。写语句走
+        // `execute_writing` 才拿得到真实影响行数，不为它开销逐行通道。
+        if !is_read_only_sql(sql) {
+            let result = self.query(sql).await?;
+            let (n, page_rows) = if result.batches.is_empty() {
+                (result.rows.len() as u64, PageRows::Values(result.rows))
+            } else {
+                (
+                    result
+                        .batches
+                        .iter()
+                        .map(|b| b.num_rows() as u64)
+                        .sum::<u64>(),
+                    PageRows::Arrow(result.batches),
+                )
+            };
+            let applied = Applied::complete(n);
+            let _flow = sink.push(Page {
+                rows: page_rows,
+                applied,
+            });
+            return Ok(applied);
+        }
+
+        let _gate = self.enter_connection().await;
+        let conn = Arc::clone(&self.conn);
+        let sql_owned = sql.to_string();
+
+        let (columns, data, extra, scanned) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<String>, Vec<Vec<duckdb::types::Value>>, bool, u64), CoreError> {
+                let conn = conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+
+                let mut stmt = conn
+                    .prepare(&sql_owned)
+                    .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+
+                let mut data: Vec<Vec<duckdb::types::Value>> = Vec::new();
+                let mut extra = false;
+                let mut position = 0u64;
+
+                {
+                    let mut rows = stmt
+                        .query([])
+                        .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+
+                    while let Some(row) = rows
+                        .next()
+                        .map_err(|e| duckdb_query_error(&sql_owned, &e))?
+                    {
+                        if position >= skip {
+                            if (data.len() as u64) < want {
+                                let mut values: Vec<duckdb::types::Value> = Vec::new();
+                                for i in 0.. {
+                                    match row.get::<usize, duckdb::types::Value>(i) {
+                                        Ok(v) => values.push(v),
+                                        Err(_) => break,
+                                    }
+                                }
+                                data.push(values);
+                            } else {
+                                // 第 want + 1 行：唯一可靠的「还有更多」判据。
+                                extra = true;
+                                position += 1;
+                                break;
+                            }
+                        }
+                        position += 1;
+                    }
+                }
+
+                // 列名要在 `rows` drop 之后取（`rows` 借用了 `stmt`）。
+                let column_count: usize = if let Some(first) = data.first() {
+                    first.len()
+                } else {
+                    stmt.column_count()
+                };
+                let columns: Vec<String> = (0..column_count)
+                    .map(|i| {
+                        stmt.column_name(i)
+                            .map_or("unknown".to_string(), |v| v.to_string())
+                    })
+                    .collect();
+
+                Ok((columns, data, extra, position))
+            },
+        )
+        .await
+        .map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "duckdb".to_string(),
+                operation: "spawn_blocking".to_string(),
+                source: e.to_string(),
+            })
+        })??;
+
+        let applied = Applied {
+            limit: LimitImpl::ClientSideStop,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: Some(scanned),
+        };
+
+        let page_rows = if data.is_empty() {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![duckdb_rows_to_arrow(&columns, &data)?])
+        };
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
+    }
+
     async fn query_with_params(
         &self,
         sql: &str,
         params: Vec<Value>,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
@@ -610,6 +806,7 @@ impl Database for DuckDbDatabase {
         sql: &str,
         cancel_token: tokio_util::sync::CancellationToken,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
         let sql_for_error = sql.to_string();
@@ -686,9 +883,12 @@ impl Database for DuckDbDatabase {
                 )))?
             }
             _ = cancel_token.cancelled() => {
+                // A3：真取消。`duckdb_interrupt` 从任意线程打断另一线程上正在跑的语句，
+                // 阻塞线程里的 `Rows::next` 会以 DuckDB 错误失败（不是继续扫完）。
+                self.interrupt_handle.interrupt();
                 Err(CoreError::database(DatabaseError::Query {
                     sql: sql_for_error,
-                    reason: "Query cancelled".to_string(),
+                    reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
                     position: None,
                     location: None,
                 }))
@@ -697,6 +897,9 @@ impl Database for DuckDbDatabase {
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
+        // 事务是**连接级状态**：门闩在这里拿到并移进事务句柄，commit/rollback 成功后释放。
+        // 原实现只 `BEGIN TRANSACTION` 就返回共享 `Arc<Mutex<conn>>`，别的查询会混进未提交事务。
+        let gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -712,8 +915,13 @@ impl Database for DuckDbDatabase {
                 source: e.to_string(),
             })
         })?;
+        drop(conn);
 
-        Ok(Box::new(DuckDbTransaction::new(Arc::clone(&self.conn))))
+        Ok(Box::new(DuckDbTransaction::new(
+            Arc::clone(&self.conn),
+            Arc::clone(&self.tx_leaked),
+            gate,
+        )))
     }
 
     fn meta(&self) -> DataSourceMeta {
@@ -724,6 +932,7 @@ impl Database for DuckDbDatabase {
     }
 
     async fn ping(&self) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -742,20 +951,21 @@ impl Database for DuckDbDatabase {
 
     async fn list_tables(
         &self,
-        _catalog: &str,
-        _schema: Option<&str>,
+        catalog: &str,
+        schema: Option<&str>,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        // 与浏览器同一份实现：单库场景下 catalog / schema 都是 `main`。
-        self.get_tables("main", "main").await
+        self.get_tables(catalog, schema.filter(|s| !s.trim().is_empty()).unwrap_or("main")).await
     }
 
     async fn list_columns(
         &self,
-        _catalog: &str,
-        _schema: Option<&str>,
+        catalog: &str,
+        schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ColumnDetail>, CoreError> {
-        let detail = self.get_table_detail("main", "main", table).await?;
+        let detail = self
+            .get_table_detail(catalog, schema.filter(|s| !s.trim().is_empty()).unwrap_or("main"), table)
+            .await?;
         Ok(detail.columns)
     }
 
@@ -775,12 +985,70 @@ impl Database for DuckDbDatabase {
     ///
     /// 注：DuckDB 的**主键 / 唯一**走 `duckdb_constraints()`，不在 `duckdb_indexes()` 里
     /// —— 所以这里列出的就是用户显式建的索引。
-    async fn list_indexes(
+    /// 列举序列 —— `supports_sequences`（default true）的实现面。
+    ///
+    /// 此前只声明了能力位、没有实现 → 导航「序列」分区显示了却**永远空**。
+    /// `duckdb_sequences()` 的列名是 `sequence_name`（真机核对；不是
+    /// `information_schema` 那套三层命名）。
+    async fn list_sequences(
         &self,
         _catalog: &str,
         _schema: Option<&str>,
+    ) -> Result<Vec<crate::NodeInfo>, CoreError> {
+        let result = self
+            .query("SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name")
+            .await?;
+        Ok(crate::utils::batch_to_string_rows(&result)
+            .into_iter()
+            .map(|row| {
+                crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Sequence)
+            })
+            .collect())
+    }
+
+    /// 表的汇总事实：行数估计 + 索引个数（一次查 `duckdb_tables()`）。
+    ///
+    /// 探针实测（本地文件库、2 行 1 索引）：
+    /// `estimated_size = 2`、`index_count = 1`、`column_count = 2`。`estimated_size`
+    /// 是 DuckDB 维护的**行数估计**（memory/parquet 上通常精确，压缩列存上是估计），
+    /// 所以只当估计用。`database_name` 必须一起过滤：attached database 里同名
+    /// schema.table 会串；查不到（catalog 对不上）回 `None`，不编 0。
+    async fn table_facts(
+        &self,
+        catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let schema_name = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
+        let result = self
+            .query_with_params(
+                "SELECT estimated_size, index_count FROM duckdb_tables() \
+                  WHERE database_name = ? AND schema_name = ? AND table_name = ?",
+                vec![
+                    Value::Text(catalog.to_string()),
+                    Value::Text(schema_name.to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        Ok(Some(crate::TableFacts {
+            index_count: row[1].parse::<u32>().ok(),
+            row_count: row[0].parse::<u64>().ok(),
+        }))
+    }
+
+    async fn list_indexes(
+        &self,
+        _catalog: &str,
+        schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -800,15 +1068,16 @@ impl Database for DuckDbDatabase {
                 "SELECT index_name, is_unique, is_primary,
                         COALESCE(array_to_string(expressions, ','), '')
                    FROM duckdb_indexes()
-                  WHERE table_name = ?
+                  WHERE schema_name = ? AND table_name = ?
                   ORDER BY index_name",
             )
             .map_err(|e| {
                 CoreError::database(DatabaseError::query("list_indexes", e.to_string()))
             })?;
 
+        let schema = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let rows = stmt
-            .query_map([table], |row| {
+            .query_map([schema, table], |row| {
                 Ok((
                     row.get::<_, String>(0)?,         // index_name
                     row.get::<_, bool>(1)?,           // is_unique
@@ -863,6 +1132,7 @@ impl Database for DuckDbDatabase {
         driver: &str,
         connection_string: &str,
     ) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -893,6 +1163,7 @@ impl Database for DuckDbDatabase {
         table_name: &str,
         external_table_name: &str,
     ) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -934,9 +1205,10 @@ impl Database for DuckDbDatabase {
     async fn list_constraints(
         &self,
         _catalog: &str,
-        _schema: Option<&str>,
+        schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "duckdb".to_string(),
@@ -955,15 +1227,16 @@ impl Database for DuckDbDatabase {
                         COALESCE(referenced_table, ''),
                         COALESCE(array_to_string(referenced_column_names, ','), '')
                    FROM duckdb_constraints()
-                  WHERE table_name = ? AND constraint_type <> 'NOT NULL'
+                  WHERE schema_name = ? AND table_name = ? AND constraint_type <> 'NOT NULL'
                   ORDER BY constraint_index",
             )
             .map_err(|e| {
                 CoreError::database(DatabaseError::query("list_constraints", e.to_string()))
             })?;
 
+        let schema = schema.filter(|s| !s.trim().is_empty()).unwrap_or("main");
         let rows = stmt
-            .query_map([table], |row| {
+            .query_map([schema, table], |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?, // constraint_name
                     row.get::<_, String>(1)?,         // constraint_type
@@ -1033,17 +1306,26 @@ impl Database for DuckDbDatabase {
 
 /// DuckDB 事务句柄
 ///
-/// 通过 `Arc<Mutex<Connection>>` 共享连接，支持 begin/commit/rollback。
-/// `committed` 标记用于 Drop 时判断是否需要自动回滚。
+/// 持有事务门闩（`OwnedMutexGuard<()>`）直到 commit/rollback：DuckDB 的
+/// `BEGIN TRANSACTION` 是连接级状态，不挡住其他入口就会被卷进未提交事务。
+/// 事务结束后立刻 `take()` 释放门闩；未结束就被丢弃则留标记，下一次进连接补 `ROLLBACK`。
 pub struct DuckDbTransaction {
     conn: Arc<Mutex<Connection>>,
+    leaked: Arc<std::sync::atomic::AtomicBool>,
+    gate: Option<tokio::sync::OwnedMutexGuard<()>>,
     committed: bool,
 }
 
 impl DuckDbTransaction {
-    fn new(conn: Arc<Mutex<Connection>>) -> Self {
+    fn new(
+        conn: Arc<Mutex<Connection>>,
+        leaked: Arc<std::sync::atomic::AtomicBool>,
+        gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
         Self {
             conn,
+            leaked,
+            gate: Some(gate),
             committed: false,
         }
     }
@@ -1052,6 +1334,13 @@ impl DuckDbTransaction {
 #[async_trait::async_trait]
 impl Transaction for DuckDbTransaction {
     async fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError> {
+        if self.gate.is_none() {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "duckdb".to_string(),
+                operation: "query".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        }
         // duckdb crate 是同步库：事务内语句必须挪进阻塞线程池，否则 (a) 单任务 runtime
         // 被 sync 代码占死，`tokio::time::timeout` 到点也无法 poll（事务超时是摆设）；
         // (b) 外层超时放弃等待后，阻塞线程里的语句虽会被继续执行，但连接关闭
@@ -1145,52 +1434,79 @@ impl Transaction for DuckDbTransaction {
 
     async fn commit(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "duckdb".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            conn.execute("COMMIT", []).map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "duckdb".to_string(),
-                    operation: "commit".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+                conn.execute("COMMIT", []).map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "commit".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+            }
 
             self.committed = true;
+            // 事务已结束：立刻释放连接，别再挡着后续查询。
+            self.gate.take();
         }
         Ok(())
     }
 
     async fn rollback(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "duckdb".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            let mut failed = false;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "duckdb".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            if let Err(e) = conn.execute("ROLLBACK", []) {
-                tracing::warn!("DuckDB transaction rollback error: {}", e);
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!("DuckDB transaction rollback error: {}", e);
+                    failed = true;
+                }
+            }
+
+            if failed {
+                // 连接状态未知：交给下一次进连接补 ROLLBACK。
+                self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             self.committed = true;
+            self.gate.take();
         }
         Ok(())
     }
 }
 
+impl Drop for DuckDbTransaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
+            tracing::warn!(
+                target: "duckdb",
+                "事务未经 commit/rollback 被丢弃：下次进连接会补 ROLLBACK"
+            );
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::MetadataBrowser for DuckDbDatabase {
+    /// DuckDB 的 schema 是**真实层级**（`CREATE SCHEMA s1` 是一等对象）。此前按
+    /// 「单库 main」压平（`has_schema_level = false`）→ 非 `main` schema 的对象在
+    /// 导航里完全不可见。现已按传入 schema 内省（表 / 列 / 索引 / 约束同步）。
     fn has_schema_level(&self) -> bool {
-        // 当前内省按固定 `main` schema 取表，未按传入 schema 区分；
-        // 单库场景下跳过 Schema 层，避免 `main → main` 重复层。
-        false
+        true
     }
 
     // S5-A① 能力位：DuckDB 支持视图 / 序列内省；无存储过程（标量/表函数
@@ -1211,16 +1527,33 @@ impl crate::MetadataBrowser for DuckDbDatabase {
     }
 
     async fn get_schemas(&self, _catalog: &str) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        // DuckDB 不区分 catalog/schema 层级（见 `has_schema_level`）。
-        Ok(vec![])
+        // `information_schema.schemata` 里每个 attached database 各给一行 `main`
+        // （探针实测同一库出现三次 main），所以用 DISTINCT 去重。系统 schema
+        // （information_schema / pg_catalog）的真值原样返回，是否显示由导航层的
+        // 「显示系统对象」开关决定 —— 驱动不替它做过滤。
+        let result = self
+            .query("SELECT DISTINCT schema_name FROM information_schema.schemata ORDER BY schema_name")
+            .await?;
+        Ok(crate::utils::batch_to_string_rows(&result)
+            .into_iter()
+            .map(|row| {
+                crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Schema)
+            })
+            .collect())
     }
 
     async fn get_tables(
         &self,
         _catalog: &str,
-        _schema: &str,
+        schema: &str,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        let result = self.query("SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = 'main' ORDER BY table_name").await?;
+        let result = self
+            .query_with_params(
+                "SELECT table_name, table_type FROM information_schema.tables \
+                 WHERE table_schema = ? ORDER BY table_name",
+                vec![Value::Text(schema.to_string())],
+            )
+            .await?;
         let nodes: Vec<crate::NodeInfo> = (0..result.total_rows())
             .filter_map(|row_idx| {
                 result.batches.iter().find_map(|batch| {
@@ -1254,14 +1587,17 @@ impl crate::MetadataBrowser for DuckDbDatabase {
     async fn get_table_detail(
         &self,
         _catalog: &str,
-        _schema: &str,
+        schema: &str,
         table: &str,
     ) -> Result<crate::NodeDetail, CoreError> {
-        // 列序契约见 `utils::PG_TABLE_DETAIL_SQL` 的文档；表名走参数绑定（不拼串）。
+        // 列序契约见 `utils::PG_TABLE_DETAIL_SQL` 的文档；schema 与表名都走参数绑定。
         let result = self
             .query_with_params(
                 crate::utils::DUCK_TABLE_DETAIL_SQL,
-                vec![Value::Text(table.to_string())],
+                vec![
+                    Value::Text(schema.to_string()),
+                    Value::Text(table.to_string()),
+                ],
             )
             .await?;
         let columns = crate::utils::columns_from_detail_rows(&result);
@@ -1300,6 +1636,210 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// DuckDB 的 schema 是**真实层级**：此前按「单库 main」压平
+    /// （`has_schema_level = false`），且表 / 列 / 索引 / 约束四处都硬编码
+    /// `main` → `CREATE SCHEMA s1` 里的对象在导航、属性面板里都不可见。
+    /// 属性面板要的「行数估计 + 索引个数」此前恒空（`table_facts` 未覆写）。
+    /// 探针核实 `duckdb_tables()` 带 `estimated_size` / `index_count`，一条 SQL 即可；
+    /// 这里同时钉住「非 main schema 也要按 schema 命中」与「查不到回 None」。
+    #[tokio::test]
+    async fn table_facts_reads_the_duck_catalog() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_facts_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("facts.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        db.query("DROP SCHEMA IF EXISTS s1 CASCADE").await?;
+        db.query("CREATE SCHEMA s1").await?;
+        db.query("CREATE TABLE s1.t(a INT, b INT)").await?;
+        db.query("CREATE INDEX i_a ON s1.t(a)").await?;
+        db.query("INSERT INTO s1.t VALUES (1,2),(3,4)").await?;
+
+        let facts = db
+            .table_facts("facts", Some("s1"), "t")
+            .await?
+            .expect("存在的表必须给出事实");
+        assert_eq!(facts.row_count, Some(2), "两行；estimated_size 即行数估计");
+        assert_eq!(facts.index_count, Some(1), "一个二级索引");
+
+        assert!(
+            db.table_facts("facts", Some("s1"), "nope").await?.is_none(),
+            "查不到的表不能编一个 0 出来"
+        );
+        Ok(())
+    }
+
+    /// 面板 / 导航给 DuckDB 传空 schema（无 schema 层调用方的默认）时，`table_schema = ?`
+    /// 绑定空串会**静默 0 行 / 0 列**——面板显示「没有列」而不是报错。真机踩过（见
+    /// `crates/database/tests/mysql_property_panel.rs` 的同构故障），这里把空串兜到 `main`。
+    #[tokio::test]
+    async fn blank_schema_falls_back_to_main() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_blank_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("blank.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        db.query("DROP TABLE IF EXISTS t").await?;
+        db.query("CREATE TABLE t(a INT, b TEXT)").await?;
+        db.query("CREATE INDEX i_a ON t(a)").await?;
+
+        let explicit = db.list_columns("main", Some("main"), "t").await?;
+        let blank = db.list_columns("main", Some(""), "t").await?;
+        let missing = db.list_columns("main", None, "t").await?;
+        assert_eq!(explicit.len(), 2, "对照：显式 main 应有两列");
+        assert_eq!(
+            blank.len(),
+            2,
+            "空 schema 必须兜到 main，不能静默 0 列：{:?}",
+            blank
+        );
+        assert_eq!(missing.len(), 2, "None 也走同一兜底");
+
+        let idx_explicit =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "main", "main", "t")
+                .await?;
+        let idx_blank =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_indexes(&db, "main", "", "t").await?;
+        assert_eq!(
+            idx_blank.len(),
+            idx_explicit.len(),
+            "空 schema 的索引条数必须与显式 main 一致"
+        );
+        assert!(!idx_blank.is_empty(), "索引不能是 0 条：{:?}", idx_blank);
+        Ok(())
+    }
+
+    /// trait 默认 `introspect_schema_objects` 的空 schema 口径。DuckDB 有真实 schema 层，
+    /// `list_tables` 会把空串原样绑进 `table_schema = ?` → 一条都列不出来；而导航
+    /// worker 对「无 schema 层调用方」传的正是空串。SQLite 对这个用例不敏感（它忽略
+    /// `schema` 只用 catalog），所以钉在 DuckDB 上。
+    #[tokio::test]
+    async fn introspect_schema_objects_accepts_blank_schema() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duck_introspect_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("introspect.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        db.query("DROP VIEW IF EXISTS v").await?;
+        db.query("DROP TABLE IF EXISTS t").await?;
+        db.query("CREATE TABLE t(a INT, b TEXT)").await?;
+        db.query("CREATE VIEW v AS SELECT a FROM t").await?;
+
+        let objs = <DuckDbDatabase as crate::Database>::introspect_schema_objects(&db, "main", "")
+            .await?;
+        let names: Vec<&str> = objs.tables.iter().map(|n| n.name.as_str()).collect();
+        assert!(
+            names.contains(&"t"),
+            "空 schema 必须兜到 main，实际 {names:?}"
+        );
+        assert!(
+            names.contains(&"v"),
+            "视图也在 list_tables 结果里，实际 {names:?}"
+        );
+
+        let control = db.list_tables("main", Some("main")).await?;
+        assert_eq!(
+            objs.tables.len(),
+            control.len(),
+            "空串口径必须与显式 main 一致"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn schema_layer_is_real_and_introspection_is_schema_aware() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_schema_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("schema.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+        assert!(
+            <DuckDbDatabase as crate::MetadataBrowser>::has_schema_level(&db),
+            "DuckDB 有真实 schema 层，导航不能把它压平成 main"
+        );
+
+        db.query("DROP SCHEMA IF EXISTS s1 CASCADE").await?;
+        db.query("CREATE SCHEMA s1").await?;
+        db.query("CREATE TABLE s1.t(a INT, b INT, PRIMARY KEY(b))")
+            .await?;
+        db.query("CREATE INDEX i_s1_t ON s1.t(a)").await?;
+        // 故意在 main 放同名表、列数不同（1 列）：若内省仍按 `main` 取，
+        // `s1.t` 的列详情会串成 `main.t` 的那一列。
+        db.query("DROP TABLE IF EXISTS main.t").await?;
+        db.query("CREATE TABLE main.t(x BIGINT)").await?;
+
+        let schemas =
+            <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "main").await?;
+        let names: Vec<&str> = schemas.iter().map(|n| n.name.as_str()).collect();
+        assert!(names.contains(&"main"), "main 必须在：{names:?}");
+        assert!(names.contains(&"s1"), "用户 schema 必须在：{names:?}");
+        assert_eq!(
+            names.iter().filter(|n| **n == "main").count(),
+            1,
+            "main 不能重复（schemata 每个 attached db 各给一行）：{names:?}"
+        );
+
+        let s1_tables = db.list_tables("main", Some("s1")).await?;
+        assert_eq!(s1_tables.len(), 1, "{s1_tables:?}");
+        assert_eq!(s1_tables[0].name, "t");
+
+        let main_tables = db.list_tables("main", None).await?;
+        assert!(
+            main_tables.iter().any(|n| n.name == "t"),
+            "main schema 里的同名表也必须在：{main_tables:?}"
+        );
+
+        let cols = db.list_columns("main", Some("s1"), "t").await?;
+        assert_eq!(
+            cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"],
+            "列详情必须按 schema 取（不能串到 main.t 的 x）"
+        );
+        assert!(
+            cols.iter().any(|c| c.is_primary_key),
+            "主键列要标出来：{cols:?}"
+        );
+
+        let idx = db.list_indexes("main", Some("s1"), "t").await?;
+        assert_eq!(idx.len(), 1, "{idx:?}");
+        assert_eq!(idx[0].name, "i_s1_t");
+
+        let cons = db.list_constraints("main", Some("s1"), "t").await?;
+        assert!(
+            cons.iter().any(|c| c.constraint_type == "PRIMARY KEY"),
+            "约束必须按 schema 取：{cons:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// 序列：`supports_sequences`（default true）必须有实现面，否则导航
+    /// 「序列」分区显示了却**永远空**。
+    #[tokio::test]
+    async fn list_sequences_reads_duckdb_catalog() -> Result<(), CoreError> {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("rds_duckdb_seq_{id}"));
+        std::fs::create_dir_all(&dir).ok();
+        let path = dir.join("seq.duckdb");
+        let db = DuckDbDatabase::new(&format!("duckdb://{}", path.display()))?;
+
+        // 临时库文件按序号命名，重跑会命中上一次的库文件；先清掉残留对象。
+        db.query("DROP SEQUENCE IF EXISTS seq_a").await?;
+        db.query("CREATE SEQUENCE seq_a START 1").await?;
+        let sequences = db.list_sequences("main", None).await?;
+        assert_eq!(sequences.len(), 1, "空库里只有这一条用户序列：{sequences:?}");
+        let found = sequences.iter().find(|n| n.name == "seq_a");
+        assert!(found.is_some(), "序列必须被内省出来：{sequences:?}");
+        assert_eq!(found.unwrap().kind, crate::SchemaObjectKind::Sequence);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 
     fn props(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
         pairs

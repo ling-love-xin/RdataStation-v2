@@ -50,6 +50,7 @@ impl QueryRunner for NotebookRunner {
             affected_rows: None,
             truncated: false,
             result: Ok(QueryData {
+            audit: None,
                 columns: vec!["n".to_string()],
                 rows: vec![vec!["1".to_string()]],
                 ..Default::default()

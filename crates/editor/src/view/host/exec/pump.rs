@@ -331,6 +331,8 @@ impl EditorHostPanel {
                             entry.rows,
                             entry.column_types,
                             entry.column_annotations,
+                            // 【C8f】分组页网格也按真值显示/判空（回执里带着位图）
+                            entry.nulls,
                             sql,
                             cx,
                         )
@@ -340,6 +342,12 @@ impl EditorHostPanel {
             }
             // 【B10】在途标题按位弹出
             let title = self.pending_labels.pop_front().flatten();
+            // 【C6e】审计徽标：这次回填带什么就摆什么（不带 = 清空——上一份的
+            // 「已记入审计」不能留在这条新结果上冒充）
+            self.last_audit = match &outcome.result {
+                Ok(data) => data.audit.clone(),
+                Err(_) => None,
+            };
             // 【B4】物化回执信号先取出（`entry_from` 会消费 `outcome`，之后不能再读）；
             // 失败回执不带表名信号 = `None`，回填段整体跳过。
             let fact_receipt = match &outcome.result {
@@ -377,6 +385,9 @@ impl EditorHostPanel {
                     ));
                 }
             }
+            // 【29b】执行计划回执：本地通道发的是 `EXPLAIN (FORMAT JSON)`，两列原文在这里
+            // 展平成结构化计划表（对不上就原样放行，源库方言的文本计划不受影响）
+            super::plan::flatten_explain_result(&mut entry);
             self.shared
                 .update_results(|store| store.push(entry, placement, fact));
             // 【B4】分析触发的物化回执：常驻表名回挂**原槽位**（`source_fact_set`），

@@ -119,6 +119,8 @@ impl EditorHostPanel {
                     (
                         entry.columns.clone(),
                         entry.rows.clone(),
+                        // 【C8c】NULL 真值跟数据同一份投影（`Unknown` = 退回文本判据）
+                        entry.nulls.clone(),
                         // 【Q6】列类型跟数据一起交给网格
                         entry.column_types.clone(),
                         // 【A9】来源表名（右键「为 INSERT」的目标；猜不到 = None → 不摆那一项）
@@ -343,9 +345,10 @@ impl EditorHostPanel {
             toolbar,
             status,
             grid: grid_data.map(
-                |(columns, rows, column_types, table, annotations, fact, local)| GridPayload {
+                |(columns, rows, nulls, column_types, table, annotations, fact, local)| GridPayload {
                     columns,
                     rows,
+                    nulls,
                     column_types,
                     table,
                     annotations,
@@ -406,6 +409,7 @@ impl EditorHostPanel {
                     entry.has_grid(),
                     entry.columns.clone(),
                     entry.rows.clone(),
+                    entry.nulls.clone(),
                     entry.column_types.clone(),
                     entry.column_annotations.clone(),
                 )
@@ -413,8 +417,9 @@ impl EditorHostPanel {
         };
         grid.update(cx, |state, cx| {
             match payload {
-                Some((true, columns, rows, types, annotations)) => {
+                Some((true, columns, rows, nulls, types, annotations)) => {
                     state.delegate_mut().set_data(columns, rows);
+                    state.delegate_mut().set_nulls(nulls);
                     state.delegate_mut().set_column_types(types);
                     state.delegate_mut().set_column_annotations(annotations);
                     // 对比栏只读：类型照摆（表头要看），但编辑 / 取段 / 洞察的语义
@@ -425,7 +430,7 @@ impl EditorHostPanel {
                     state.delegate_mut().set_insight_available(false);
                 }
                 // 对比条目还没有网格数据（未执行 / 已失效）：空态提示，不假装有内容
-                Some((false, _, _, _, _)) => state.delegate_mut().clear("未选择对比结果"),
+                Some((false, ..)) => state.delegate_mut().clear("未选择对比结果"),
                 None => state.delegate_mut().clear("未选择对比结果"),
             }
             state.refresh(cx);

@@ -34,6 +34,12 @@ pub enum NavActionId {
     DeleteObject,
     /// 清空表（B6 staged 缓冲：仅表，不删对象本身）。
     EmptyTable,
+    /// 重命名对象（S4-④ 行内重命名的**菜单入口**；与 `F2` 同一处理器）。
+    ///
+    /// 此前只有 `NavRename` 快捷键能进这条路径，右键菜单里没有——用户必须先知道
+    /// `F2` 才找得到「改名」，DBeaver 的右键 `Rename` 是常驻项。动作本身早已可用
+    /// （`nav_view/editors.rs::commit_object_rename`），本项只补发现性。
+    RenameObject,
 }
 
 /// 动作产出的靶类型（文档性声明；靶构造函数维持 `nav_view/primitives.rs` 现状，B4 不迁）。
@@ -60,7 +66,7 @@ pub enum ActionGroup {
     Generate,
     /// 对象本地操作：复制名称、复制限定名、刷新。
     Object,
-    /// 删除 / 清空（B6 staged 缓冲；rename 仍预留，不入本批）。
+    /// 删除 / 清空 / 重命名（B6 staged 缓冲；重命名是行内编辑入口，不入缓冲）。
     Manage,
 }
 
@@ -281,11 +287,27 @@ static ENTRIES: &[NavActionDescriptor] = &[
         destructive: false,
     },
     NavActionDescriptor {
+        id: NavActionId::RenameObject,
+        slug: "nav.rename-object",
+        label: "重命名…",
+        group: ActionGroup::Manage,
+        order: 0,
+        applies: &[ObjectKind::Table, ObjectKind::View],
+        op: Some(NavOp::Rename),
+        target: TargetKind::PropertyRef,
+        // `F2` 绑定在 `NavRename`（app keymap），本字段不登记：现有菜单不渲染快捷键提示，
+        // 登记了只会让 `only_properties_carries_shortcut_metadata` 的口径变假。
+        shortcut: None,
+        // 改名是 DDL，但不是「删除数据」：不进 staged 确认缓冲，直接进行内编辑
+        // （空串 / 未改动静默关闭，失败给 notice）。破坏性缓冲只收删/清。
+        destructive: false,
+    },
+    NavActionDescriptor {
         id: NavActionId::DeleteObject,
         slug: "nav.delete-object",
         label: "删除…",
         group: ActionGroup::Manage,
-        order: 0,
+        order: 1,
         applies: &[ObjectKind::Table, ObjectKind::View, ObjectKind::Sequence],
         op: Some(NavOp::Drop),
         target: TargetKind::PropertyRef,
@@ -297,7 +319,7 @@ static ENTRIES: &[NavActionDescriptor] = &[
         slug: "nav.empty-table",
         label: "清空…",
         group: ActionGroup::Manage,
-        order: 1,
+        order: 2,
         applies: &[ObjectKind::Table],
         op: Some(NavOp::Truncate),
         target: TargetKind::PropertyRef,
@@ -325,7 +347,7 @@ mod tests {
     fn registry_covers_all_action_ids() {
         // 登记表覆盖 NavActionId 全部变体（新增变体漏登记会在编译期穷尽性之外被本测试钉住）。
         let all = registry().all();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 12);
         for id in [
             NavActionId::ShowProperties,
             NavActionId::ViewData,
@@ -338,6 +360,7 @@ mod tests {
             NavActionId::RefreshProps,
             NavActionId::DeleteObject,
             NavActionId::EmptyTable,
+            NavActionId::RenameObject,
         ] {
             assert!(all.iter().any(|d| d.id == id), "缺动作 {id:?}");
         }
@@ -411,6 +434,49 @@ mod tests {
                 "{kind:?} 不应出现清空"
             );
         }
+    }
+
+    /// 重命名菜单入口（S4-④ 的可发现性补位）：表 / 视图常驻，其它类型不出现；
+    /// 断连时条目仍在但置灰（`enabled=false`，与删除 / 清空同口径——不隐藏只置灰）。
+    #[test]
+    fn rename_object_appears_for_table_and_view_only() {
+        let table = registry().entries_for(Some(ObjectKind::Table), true, &OpSet::EMPTY);
+        let found = table
+            .iter()
+            .find(|e| e.descriptor.id == NavActionId::RenameObject)
+            .expect("表应出现「重命名…」");
+        // 能力集为空 = 族未声明 Rename → 置灰（本测试只验条目存在与门控接线）。
+        assert!(!found.enabled, "OpSet 未声明 Rename 时应置灰");
+        assert_eq!(found.descriptor.slug, "nav.rename-object");
+        assert!(!found.descriptor.destructive, "改名不进 staged 缓冲");
+
+        let with_cap = registry().entries_for(
+            Some(ObjectKind::Table),
+            true,
+            &OpSet::EMPTY.add(NavOp::Rename),
+        );
+        let cap = with_cap
+            .iter()
+            .find(|e| e.descriptor.id == NavActionId::RenameObject)
+            .expect("表应出现「重命名…」");
+        assert!(cap.enabled, "族声明 Rename 且已连接时应可用");
+
+        for kind in [
+            ObjectKind::Sequence,
+            ObjectKind::Routine,
+            ObjectKind::Trigger,
+            ObjectKind::Schema,
+            ObjectKind::Column,
+        ] {
+            let got = ids(&registry().entries_for(Some(kind), true, &OpSet::EMPTY));
+            assert!(
+                !got.contains(&NavActionId::RenameObject),
+                "{kind:?} 不应出现重命名（各族对序列/例程/触发器的 RENAME 支持不一致）"
+            );
+        }
+        // 视图：内置四族都支持 `ALTER VIEW … RENAME TO`，常驻。
+        let view = ids(&registry().entries_for(Some(ObjectKind::View), true, &OpSet::EMPTY));
+        assert!(view.contains(&NavActionId::RenameObject), "视图应出现重命名");
     }
 
     #[test]

@@ -1161,10 +1161,13 @@ impl ResultPanel {
                 .iter()
                 .position(|candidate| candidate.eq_ignore_ascii_case(column))?;
             let text = delegate.row_cell_text(row, display_index + 1)?;
+            // 【C8d】真值：字符串 `'NULL'` 不能按 NULL 去查（会落到空值行）
+            let is_null = delegate.cell_is_null(row, display_index + 1, text);
             values.push(crate::references::ReferenceValue {
                 column: column.clone(),
                 value: text.to_string(),
                 data_type,
+                is_null,
             });
         }
         crate::references::reference_rows_sql(&key, &values)
@@ -1315,10 +1318,12 @@ impl ResultPanel {
         }
         self.group_sort = sort;
         if let Some(mut snapshot) = self.group_snapshot.clone() {
-            super::tabs::arrange_group_rows(&mut snapshot.1, sort);
+            let order = super::tabs::arrange_group_rows(&mut snapshot.1, sort);
+            // 【C8f】位图与行同一套置换（否则重排后 NULL 落到别的行）
+            snapshot.4 = snapshot.4.gather_rows(&order);
             self.group_snapshot = Some(snapshot.clone());
-            let (columns, rows, types, annotations) = snapshot;
-            self.write_group_grid(columns, rows, types, annotations, cx);
+            let (columns, rows, types, annotations, nulls) = snapshot;
+            self.write_group_grid(columns, rows, types, annotations, nulls, cx);
         }
         cx.notify();
     }
@@ -3680,6 +3685,33 @@ pub(crate) fn state_label(sql: &str) -> String {
 /// 【结果集 #296】按持久化列名序重排一份新结果的列与行（纯函数，测试直接覆盖）：
 /// 列名匹配（保留持久化序），未匹配列按数据序附加末尾——用户拖过的列还在就保持，
 /// 新列不猜。空 `order` = 默认序，原样直通。
+/// 持久化列序折算成**置换**：`perm[i]` = 重排后第 `i` 列在原列里是第几列
+///
+/// 与 [`reorder_by`] 同一套匹配口径（列名匹配 / 重复名只认第一次出现 / 未匹配列按数据序
+/// 收到末尾）。`order` 为空 = 恒等。列序重排会同时搬 `rows` 的格子，**NULL 位图的列维
+/// 也必须跟着搬**（[`shared::NullBits::permute_columns`]），否则第 2 列的真值会算到第 1 列。
+pub(crate) fn order_perm(order: &[String], columns: &[String]) -> Vec<usize> {
+    if order.is_empty() {
+        return (0..columns.len()).collect();
+    }
+    let mut ordered: Vec<&String> = Vec::new();
+    for column in order {
+        if columns.contains(column) && !ordered.iter().any(|c| *c == column) {
+            ordered.push(column);
+        }
+    }
+    let mut perm: Vec<usize> = ordered
+        .iter()
+        .filter_map(|column| columns.iter().position(|c| c == *column))
+        .collect();
+    for (at, column) in columns.iter().enumerate() {
+        if !order.contains(column) {
+            perm.push(at);
+        }
+    }
+    perm
+}
+
 pub(crate) fn reorder_by(
     order: &[String],
     columns: Vec<String>,

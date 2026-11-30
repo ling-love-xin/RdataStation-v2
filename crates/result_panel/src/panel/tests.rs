@@ -10,7 +10,6 @@ use super::tabs::StatExtras;
 use super::tabs::value_payload;
 use crate::column_browser::filter_browser_columns;
 use crate::grid::stats::ColumnStats;
-use super::tabs::arrange_groups;
 use crate::ports::{FindCriteria, GroupSort, RightTab, StatsItem, StatsMode};
 use crate::store::ColumnKind;
 use gpui_kit::Pixels;
@@ -894,6 +893,31 @@ fn reorder_keeps_only_matching_columns() {
     assert_eq!(out_rows, vec![vec!["1".to_string(), "2".to_string()]]);
 }
 
+/// 【C8c】`order_perm` 与 [`reorder_by`] 必须是同一套置换：列 / 行搬到哪，位图的列维就搬到哪
+#[test]
+fn order_perm_lines_up_with_the_reordered_rows() {
+    let order = vec!["b".to_string(), "a".to_string()];
+    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let rows = vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]];
+
+    // `NULL` 真值只标在第 1 列（a）；重排成 [b, a, c] 后它必须落到第 2 列
+    let bits = ::shared::NullBits::from_values(&[vec![
+        ::shared::Value::Null,
+        ::shared::Value::Text("2".to_string()),
+        ::shared::Value::Text("3".to_string()),
+    ]]);
+    let perm = super::order_perm(&order, &columns);
+    let (out_columns, out_rows) = reorder_by(&order, columns.clone(), rows.clone());
+    let moved = bits.permute_columns(&perm);
+
+    assert_eq!(perm, vec![1, 0, 2]);
+    // 置换后的位图逐列对得上重排后的列：列 b（文本 "2"）不 NULL，列 a（真 NULL）是 NULL
+    assert_eq!(out_columns, vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+    assert!(!moved.is_null(0, 0, out_rows[0][0].as_str()));
+    assert!(moved.is_null(0, 1, out_rows[0][1].as_str()));
+    assert!(!moved.is_null(0, 2, out_rows[0][2].as_str()));
+}
+
 /// 【2026-10-29】结果集 UI 渲染断言（gpui-kit 测试框架 `TestAppContext` /
 /// `TestWindowExt` / `VisualTestContext::debug_bounds`）：渲染**真实面板**（非纯函数），
 /// 断言本轮微调的关键 UI 元素存在且可见——**防回退**：
@@ -1455,49 +1479,6 @@ fn stats_group_by_splits_selected_columns_and_rows(cx: &mut gpui_kit::TestAppCon
     );
 }
 
-/// 【R3】分组排序 / 「仅重复」的纯函数口径（不依赖渲染）
-#[test]
-fn arrange_groups_sorts_and_filters() {
-    let mut groups = vec![
-        (vec!["b".to_string()], 1usize),
-        (vec!["a".to_string()], 3),
-        (vec!["c".to_string()], 1),
-    ];
-    // 不排序：保持首现顺序（对齐 DBeaver `RS_GROUPING_DEFAULT_SORTING=""` 不设 ORDER BY）
-    arrange_groups(&mut groups, GroupSort::None, false);
-    assert_eq!(
-        groups.iter().map(|(key, _)| key[0].as_str()).collect::<Vec<_>>(),
-        ["b", "a", "c"],
-        "「不排序」档必须原样保留首现顺序"
-    );
-
-    // 按值序
-    arrange_groups(&mut groups, GroupSort::Value, false);
-    assert_eq!(
-        groups.iter().map(|(key, _)| key[0].as_str()).collect::<Vec<_>>(),
-        ["a", "b", "c"]
-    );
-
-    // 按计数降序：热点在前，同数按值序兜底（b 在 c 前）
-    arrange_groups(&mut groups, GroupSort::CountDesc, false);
-    assert_eq!(groups[0], (vec!["a".to_string()], 3));
-    assert_eq!(groups[1], (vec!["b".to_string()], 1));
-    assert_eq!(groups[2], (vec!["c".to_string()], 1));
-
-    // 仅重复：只留行数 > 1 的组
-    arrange_groups(&mut groups, GroupSort::CountDesc, true);
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0], (vec!["a".to_string()], 3));
-
-    // 多列键按元组字典序比较（先比第一列，再比第二列）
-    let mut multi = vec![
-        (vec!["a".to_string(), "2".to_string()], 1usize),
-        (vec!["a".to_string(), "1".to_string()], 2),
-    ];
-    arrange_groups(&mut multi, GroupSort::Value, false);
-    assert_eq!(multi[0].0, vec!["a".to_string(), "1".to_string()]);
-}
-
 /// 【D14 分组页】页内嵌结果集的行按排序口径**在客户端**排（不动 SQL）。
 ///
 /// 对齐 DBeaver `GroupingResultsContainer.rebuildGrouping:249-265`：
@@ -1513,7 +1494,8 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
     ];
 
     // 按值：键列字典序（末列计数不参与比较）
-    arrange_group_rows(&mut rows, GroupSort::Value);
+    let order = arrange_group_rows(&mut rows, GroupSort::Value);
+    assert_eq!(order, vec![1, 0, 2], "返回值 = 新第 i 行取自旧第几行（位图按它搬）");
     assert_eq!(
         rows,
         vec![
@@ -1540,29 +1522,12 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
     assert_eq!(rows, before, "不排序就不该动顺序");
 }
 
-/// 【分组页表头】分组结果的列头形状：每个分组键一列，末列是函数列 `COUNT(*)`
-/// （对齐 DBeaver `GroupingResultsContainer` 的属性列 + 函数列 + `getDefaultFunction`）。
-///
-/// 【D14 起】分组页正文改成**页内嵌结果集**（列头由网格按查询列画），所以渲染断言
-/// 从「页内表头行」改成「工具条的重查按钮在」——那一页现在靠它触发 `GROUP BY` 重查。
-/// 纯函数部分（键列 + 末列 COUNT(*) 的形状）保留，它仍是本地分组算法的口径。
+/// 【D14 分组页】分组页正文改成**页内嵌结果集**（列头由网格按查询列画）：
+/// 渲染断言是「工具条的重查按钮在」——那一页现在靠它触发 `GROUP BY` 重查。
 #[gpui_kit::test]
 fn group_tab_shows_a_header_row_with_count_star(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use super::tabs::group_table_header;
-
-    // 纯函数：表头 = 键列名 + COUNT(*)，位置在末列
-    let names = vec!["id".to_string(), "amount".to_string()];
-    let header = group_table_header(&names);
-    assert_eq!(header.len(), names.len() + 1, "表头 = 键列 + 一个函数列");
-    assert_eq!(header[0], "id");
-    assert_eq!(header[1], "amount");
-    assert_eq!(header.last().unwrap(), "COUNT(*)");
-    // 单个键也一样
-    let single = group_table_header(&["id".to_string()]);
-    assert_eq!(single, vec!["id".to_string(), "COUNT(*)".to_string()]);
-
     // 渲染：显式选一个分组键 → 分组页常驻工具条，且「重查」按钮在（D14）
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
@@ -1635,6 +1600,8 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
                 ],
                 vec![None, None],
                 vec![None, None],
+                // 【C8f】无真值来源：判空回落文本
+                ::shared::NullBits::Unknown,
                 "SELECT amount, COUNT(*) AS count FROM src GROUP BY amount".to_string(),
                 cx,
             );
@@ -1645,7 +1612,6 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
         cx.debug_bounds("editor-result-group-grid").is_some(),
         "有分组结果后，分组页正文应换成页内嵌结果集（editor-result-group-grid）"
     );
-
     // ③ 主网格不受影响（分组结果写的是页内网格，不是主结果区）
     let main_rows = cx.update(|_, app| panel.read(app).grid.read(app).delegate().view_total());
     assert_eq!(main_rows, 2, "主网格仍是原来那 2 行（分组结果没写进去）");
@@ -1654,6 +1620,72 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
         cx.update(|_, app| panel.read(app).group_query.is_some()),
         "重查成功后应记下分组 SQL"
     );
+}
+
+/// 【C8f】分组页网格也按真值判空：回执位图随投影进页内网格，且换排序口径时
+/// 位图与行同一套置换（错位的话「某个分组的 NULL」会挂到隔壁分组头上）。
+#[gpui_kit::test]
+fn the_group_grid_keeps_the_null_bitmap_aligned_across_resorts(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::ports::GroupSort;
+
+    cx.update(gpui_kit::init);
+    let (panel, cx) = panel_harness(cx);
+    cx.update(|_, app| {
+        panel.update(app, |p, cx| {
+            p.toggle_group_column(1, cx);
+            // 第 1 组 = 文本 b（不空，计数 2）；第 2 组 = 真 NULL（计数 1）
+            p.set_group_projection(
+                vec!["v".to_string(), "count".to_string()],
+                vec![
+                    vec!["b".to_string(), "2".to_string()],
+                    vec!["NULL".to_string(), "1".to_string()],
+                ],
+                vec![None, None],
+                vec![None, None],
+                ::shared::NullBits::Exact {
+                    cols: 2,
+                    bits: std::sync::Arc::from(vec![false, false, true, false]),
+                },
+                "SELECT v, COUNT(*) AS count FROM src GROUP BY v".to_string(),
+                cx,
+            );
+        })
+    });
+    // 默认按值：'NULL' < 'b' → 行序被换过一次，位图必须跟着搬
+    // （视图第 0 列是行号槽，数据从视图第 1 列起）
+    let (null_first, first_text, b_is_null) = cx.update(|_, app| {
+        let grid = panel.read(app).group_grid.clone().expect("分组网格");
+        let grid = grid.read(app);
+        let delegate = grid.delegate();
+        (
+            delegate.cell_is_null(0, 1, "NULL"),
+            delegate.cell(0, 1).to_string(),
+            delegate.cell_is_null(1, 1, "b"),
+        )
+    });
+    assert_eq!(first_text, "NULL", "按值排序：NULL 组排第一");
+    assert!(null_first, "真 NULL 组排到第 1 行，位图也要跟过来");
+    assert!(!b_is_null, "文本 b 不是空值");
+
+    // 换成按计数降序：'b'（2）排到第 1 行，真 NULL 组（1）沉到第 2 行
+    cx.update(|_, app| {
+        panel.update(app, |p, cx| p.set_group_sort(GroupSort::CountDesc, cx))
+    });
+    let (b_first, b_is_null, null_second) = cx.update(|_, app| {
+        let grid = panel.read(app).group_grid.clone().expect("分组网格");
+        let grid = grid.read(app);
+        let delegate = grid.delegate();
+        (
+            delegate.cell(0, 1).to_string(),
+            delegate.cell_is_null(0, 1, "b"),
+            delegate.cell_is_null(1, 1, "NULL"),
+        )
+    });
+    assert_eq!(b_first, "b", "按计数降序：计数 2 的组排第一");
+    assert!(!b_is_null, "换序后第 1 行的位图跟着换成 b（不空）");
+    assert!(null_second, "真 NULL 组沉到第 2 行，位图同样跟过去");
 }
 
 /// 【R3 分组页】分组键顺序可上 / 下移：纯函数钉边界，面板态钉「顺序真的变了」。
@@ -3942,18 +3974,18 @@ fn right_tab_descriptions_are_distinct_and_non_empty() {
     assert_eq!(seen.len(), 5, "五页各一条提示");
 }
 
-/// 【值页动作可用性】「保存值到文件」的判据（对齐 DBeaver `!content.isNull()` 才贡献
-/// `saveToFile`）：NULL / 缺列 / 行号槽都不给入口，真实值才给。
+/// 【值页动作可用性 / C8h】「保存值到文件」的判据（对齐 DBeaver `!content.isNull()` 才
+/// 贡献 `saveToFile`）：判据是**这一格的真值**，不再按显示文本猜——字面字符串 `"NULL"`
+/// 有内容可保存，真 NULL 才不给入口。
 #[test]
-fn value_save_is_gated_by_null_and_row_number_slot() {
+fn value_save_is_gated_by_null_truth_not_by_cell_text() {
     use crate::panel::tabs::value_can_save_to_file;
 
-    assert!(value_can_save_to_file(1, Some("1234.5")));
-    assert!(value_can_save_to_file(2, Some("")));
-    assert!(!value_can_save_to_file(1, Some("NULL")));
-    assert!(!value_can_save_to_file(1, None));
-    // 行号槽（col == 0）显示的是视图行号，不是数据格
-    assert!(!value_can_save_to_file(0, Some("3")));
+    assert!(value_can_save_to_file(1, false));
+    assert!(!value_can_save_to_file(1, true));
+    // 行号槽（col == 0）显示的是视图行号，不是数据格：无论真值如何都不给入口
+    assert!(!value_can_save_to_file(0, false));
+    assert!(!value_can_save_to_file(0, true));
 }
 
 /// 【值页工具条】「在外部程序中打开」入口常驻（对齐 `ContentValueManager` 的
@@ -6387,6 +6419,7 @@ fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
             vec!["2".to_string(), "20".to_string()],
         ],
         column_types: vec![None, None],
+        nulls: ::shared::NullBits::Unknown,
         table: None,
         annotations: vec![None, None],
         fact: None,

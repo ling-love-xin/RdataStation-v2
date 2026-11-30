@@ -53,6 +53,7 @@ pub mod capability;
 pub mod declaration;
 pub mod error_location;
 pub mod factory;
+pub mod fetch;
 pub mod introspection;
 pub mod jdbc;
 pub mod loader;
@@ -79,6 +80,11 @@ pub use declaration::{DeclarationSync, DriverDeclaration, sync_driver_declaratio
 pub use factory::{
     DuckDbDriverFactory, MySqlNativeDriverFactory, PostgresNativeDriverFactory, SqliteDriverFactory,
 };
+pub use fetch::{
+    Applied, CancelMode, CapabilityEntry, Control, Degradation, Exhausted, FETCH_CAPABILITY_TABLE,
+    FetchCaps, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page, PageRows,
+    PageSink, Provenance, Transport, caps_for as fetch_caps_for,
+};
 pub use introspection::{IntrospectionLevel, get_level, remove_level, set_level};
 pub use loader::{BuiltinDriverDiscovery, DriverLoader, JdbcDriverDiscovery, WasmDriverDiscovery};
 pub use manager::{
@@ -91,8 +97,9 @@ pub use property_spec::{
 };
 pub use registry::{
     DriverConnectionConfig, DriverDescriptor, DriverFactory, DriverKind, DriverRegistry,
+    DriverResolution,
 };
-pub use router::DataSourceRouter;
+pub use router::{DataSourceRouter, RoutedDatabase};
 pub use smart_pool::{PoolStats, SmartPool, SmartPoolBuilder, SmartPoolConfig};
 pub use standard_pool::{StandardPool, StandardPoolBuilder, StandardPoolConfig, StandardPoolStats};
 pub use traits::{

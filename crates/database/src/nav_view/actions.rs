@@ -707,6 +707,47 @@ impl NavView {
         self.begin_reveal(target, &object.name, cx);
     }
 
+    /// 从外部（审计面板「在导航中定位」等）跳到**某个连接**：建连（如需要）→ 展开连接根
+    /// → 选中连接行。
+    ///
+    /// 与 [`Self::reveal_ref`] 共用底层（`ensure_connected_for_browse` /
+    /// `ensure_nav_loaded` / `set_nav_selected`），只是目标粒度停在连接这一层：
+    /// 审计事件只记到连接 id，没有 schema / 表归属，用 `RevealTarget` 那套会判成"不可定位"。
+    ///
+    /// 不可达的连接（未连接且建连失败）当场回一句可读理由——摆了入口却没反应是最伤的交互。
+    pub fn reveal_connection(&mut self, conn_id: &str, cx: &mut Context<Self>) {
+        let conn_id = conn_id.trim();
+        if conn_id.is_empty() {
+            self.nav.borrow_mut().reveal_note =
+                Some("这条事件没有记到连接（无主体可定位）".to_string());
+            cx.notify();
+            return;
+        }
+        self.nav.borrow_mut().reveal_note = None;
+        if !self.ensure_connected_for_browse(conn_id, cx) {
+            self.nav.borrow_mut().reveal_note = Some(format!("定位中断：连接 {conn_id} 不可用"));
+            cx.notify();
+            return;
+        }
+        // 展开连接根（已展开不重复建连；未加载则排一次本层加载）
+        self.nav.borrow_mut().expanded.insert(conn_id.to_string());
+        self.mark_nav_state_dirty(conn_id, cx);
+        if !self.nav.borrow().children.contains_key(conn_id) {
+            self.ensure_nav_loaded(
+                conn_id,
+                conn_id,
+                NavPath::Connection,
+                false,
+                JobPriority::User,
+                cx,
+            );
+        }
+        // 选中 + 滚进视口（与定位同一收尾：`set_nav_selected` 是写选中唯一入口）
+        self.set_nav_selected(Some(conn_id.to_string()), cx);
+        self.nav_pending_scroll = Some(conn_id.to_string());
+        cx.notify();
+    }
+
     /// 两个入口共用的一段：置意图并推一步；不可定位就**当场回一句可读理由**。
     pub(super) fn begin_reveal(
         &mut self,
@@ -1251,7 +1292,7 @@ impl NavView {
     /// S3-④：对刚加载完的「表」文件夹排一批行估计（per-conn 让位任务）。
     ///
     /// 触发口径（B 档文档 §1.4.2）：表数 ≥ [`ROW_ESTIMATE_MIN_TABLES`] 才排（小 schema
-    /// 不值得一次目录查询）；驱动不支持（SQLite / DuckDB / JDBC / wasm）不排；宿主
+    /// 不值得一次目录查询）；驱动不支持（SQLite / JDBC / wasm）不排；宿主
     /// 设置开关关掉不排；同 `(conn_id, schema)` 已在途不重复排。
     pub(super) fn maybe_estimate(
         &mut self,
@@ -1273,7 +1314,7 @@ impl NavView {
             }
         }
         // 驱动判定：取连接条目的 driver id；族是否支持行估计由 L3 方言 SPI 的
-        // `row_estimate_sql` 返回 `None` 判定（SQLite / DuckDB / JDBC / wasm 不支持）。
+        // `row_estimate_sql` 返回 `None` 判定（SQLite / JDBC / wasm 不支持）。
         let driver = self
             .host
             .connections()

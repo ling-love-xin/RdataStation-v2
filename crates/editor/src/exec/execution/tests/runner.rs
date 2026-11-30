@@ -44,6 +44,7 @@ fn lineage_names_where_a_result_came_from() {
             sql: "select count(*) from {table}".to_string(),
             columns: vec!["c".to_string()],
             rows: vec![vec!["1".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: None,
             pref: ::shared::StoragePref::Auto,
@@ -84,6 +85,7 @@ impl QueryRunner for FakeRunner {
             return Err("驱动报错：boom".to_string());
         }
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: vec![vec!["1".to_string()]],
             column_types: Vec::new(),
@@ -116,6 +118,7 @@ impl QueryRunner for FakeRunner {
             .expect("锁")
             .push(connection.map(str::to_string));
         Ok(QueryData {
+            audit: None,
             columns: vec!["n".to_string()],
             rows: (offset..offset + limit)
                 .map(|n| vec![n.to_string()])

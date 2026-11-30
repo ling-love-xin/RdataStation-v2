@@ -137,6 +137,7 @@ impl PermissionManager {
         p.frontend
             .iter()
             .chain(&p.wasm)
+            .chain(&p.host)
             .chain(&p.sidecar)
             .chain(&p.driver)
             .filter_map(|id| self.available_permissions.get(id).cloned())
@@ -153,6 +154,7 @@ impl PermissionManager {
         p.frontend
             .iter()
             .chain(&p.wasm)
+            .chain(&p.host)
             .chain(&p.sidecar)
             .chain(&p.driver)
             .filter(|id| !self.available_permissions.contains_key(*id))
@@ -445,6 +447,29 @@ fn register_builtin_permissions(permissions: &mut HashMap<String, Permission>) {
             Permission::new(id, PermissionType::Driver, desc, "Driver"),
         );
     }
+    // ---- 反向 Host API 的门控键（`sidecar/host.rs::permission_for` 的取值）----
+    //
+    // 这几个 id 是**运行时真的会拒**的那些（`HostApiHandler` 默认拒绝）：清单写错了
+    // 不是"少个能力"，而是插件每次调都拿到 `PermissionDenied`。登记在这里有两个现实
+    // 作用：安装页能显示它们的中文描述（否则进 `unknown_permissions` 显示成未知），
+    // 以及 `grant_permission` 不会因为"不认识这个 id"直接失败。
+    //
+    // 轨别取 `Sidecar`：调用方是 sidecar 扩展，危害面是**宿主的凭据与连接**；
+    // 运行时的把关在 `HostApiHandler`，这里只是登记与展示（`is_gating()` 为 false，
+    // 与 sidecar 轨其它项一致，不重复拦一道）。
+    for (id, desc) in [
+        ("secrets.read", "读取宿主凭据（只给引用，取值走 host.secret.resolve）"),
+        ("notifications.show", "在宿主界面弹通知"),
+        ("storage.read", "读取宿主分配的插件 KV"),
+        ("storage.write", "写入宿主分配的插件 KV"),
+        ("logs.write", "写宿主日志（进 app_logs，受体积截断）"),
+        ("host.ssh_tunnel", "在宿主 SSH 连接上开/关本地端口转发"),
+    ] {
+        permissions.insert(
+            id.to_string(),
+            Permission::new(id, PermissionType::Sidecar, desc, "Host"),
+        );
+    }
 }
 
 /// 全局权限管理器实例
@@ -563,5 +588,43 @@ wasm = ["db:query"]
         assert!(PermissionType::Wasm.is_gating());
         assert!(!PermissionType::Sidecar.is_gating());
         assert!(!PermissionType::Driver.is_gating());
+    }
+
+    /// 漂移告警：`host.rs::permission_for` 给出的每个门控键都必须在登记表里。
+    ///
+    /// 这条测试存在的理由：两套词汇（`data:read` 冒号风格 / `storage.read` 点号风格）
+    /// 各自演进时，最容易发生的就是"运行时要求一个安装页不认识的 id"——插件按清单
+    /// 声明了、宿主却把它显示成未知权限，用户看不出自己到底授了什么。
+    #[test]
+    fn every_host_gate_permission_is_registered() {
+        let mgr = PermissionManager::new();
+        let registered: Vec<String> = mgr
+            .get_all_permissions()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        for method in crate::sidecar::host::ALL_HOST_METHODS {
+            let required = crate::sidecar::host::permission_for(method)
+                .unwrap_or_else(|| panic!("{method} 缺 permission_for 映射"));
+            assert!(
+                registered.iter().any(|id| id == required),
+                "{method} 要求的 {required} 未登记（会被显示成未知权限）"
+            );
+        }
+    }
+
+    /// 反向：清单声明了 host 门控键后，`unknown_permissions` 里不再出现它。
+    #[test]
+    fn host_gate_permission_is_known_to_the_manifest_surface() {
+        let m = manifest(
+            r#"
+[permissions]
+host = ["storage.read", "no.such.thing"]
+"#,
+        );
+        assert_eq!(
+            PermissionManager::new().unknown_permissions(&m),
+            vec!["no.such.thing"]
+        );
     }
 }

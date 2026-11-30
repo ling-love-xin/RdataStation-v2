@@ -156,12 +156,15 @@ fn cells_width(
     let mut widest = Pixels::ZERO;
     for row_ix in 0..rows {
         let raw = delegate.cell(row_ix, col_ix);
+        // 【C8c】量宽与渲染同一份 NULL 判据（位图；本地行退回文本判据）——
+        // 否则字符串 `"NULL"` 那一格按 NULL 占位量宽，而实际显示的是原文，列宽会偏窄
+        let is_null = delegate.cell_is_null(row_ix, col_ix, &raw);
         // 与 `render_td` 同口径：二进制列画摘要，其余走「JSON 美化 / 类型格式化 → 裁剪」
-        let shown = if kind == ColumnKind::Binary && raw != "NULL" {
+        let shown = if kind == ColumnKind::Binary && !is_null {
             blob_summary(&raw)
         } else {
             Some(clip_cell_display(
-                &cell_display_text(&raw, kind, &delegate.type_style),
+                &cell_display_text(&raw, kind, is_null, &delegate.type_style),
                 CELL_DISPLAY_LIMIT,
             ))
         };

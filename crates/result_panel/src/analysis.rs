@@ -33,6 +33,8 @@ use std::sync::Arc;
 /// 【B3】`fact` 是当前结果集事实档的 `Arc` 快照（工作线程内只读，不回写原槽位）；
 /// `pref` 是宿主事件路径读设置快照带入的载体偏好（工作线程无 `cx`，不能自己读 global）。
 /// 【B4】`source_set` 是触发分析时的原槽位下标：物化回执据此回挂原结果集（不猜当前选中）。
+/// 【C8e】`nulls` 是这份结果的 NULL 真值位图：降级档桥接时字符串 `'NULL'` 不能被当成
+/// 空值（否则 DuckDB 里凭空多出 NULL，count / distinct 全错）。
 /// 含 `Arc<FactFrame>` 后不可逐值比较，故去掉 `PartialEq, Eq`（与 `QueryData` 同一口径）。
 #[derive(Debug, Clone)]
 pub struct AnalysisRequest {
@@ -42,6 +44,8 @@ pub struct AnalysisRequest {
     pub columns: Vec<String>,
     /// 桥接的行集（**已字符串化**，与网格一致；`NULL` 是字面量；仅降级档使用）
     pub rows: Vec<Vec<String>>,
+    /// 【C8e】与 `rows` 同形的 NULL 真值位图（降级档桥接判空唯一依据；`Unknown` = 回落文本）
+    pub nulls: ::shared::NullBits,
     /// 因为太大被截掉了多少行（0 = 没截）
     pub dropped_rows: usize,
     /// 事实档快照（`None` = 无事实档，走显示矩阵猜型降级档）
@@ -173,6 +177,8 @@ pub fn request_for(
         sql,
         columns: entry.columns.clone(),
         rows: entry.rows.clone(),
+        // 【C8e】降级档桥接也带真值：字符串 `'NULL'` 不是空值
+        nulls: entry.nulls.clone(),
         dropped_rows: 0,
         fact,
         pref,
@@ -222,9 +228,33 @@ mod tests {
         )
     }
 
+    /// 【C8e】分析请求必须把这份结果的 NULL 真值位图带下去：
+    /// 降级档桥接的判空只能看位，不能再看文本（字符串 `'NULL'` 不是空值）。
     #[test]
-    fn the_menu_offers_count_and_per_column_grouping() {
-        let items = menu_items(&entry(&["id", "tag"], &[&["1", "a"]]));
+    fn analysis_request_carries_the_null_bitmap_from_the_entry() {
+        let entry = entry(&["v"], &[&["NULL"], &["NULL"]])
+            .with_nulls(::shared::NullBits::Exact {
+                cols: 1,
+                bits: Arc::from(vec![false, true]),
+            });
+        let request = request_for(
+            &entry,
+            "SELECT count(*) FROM {table}".to_string(),
+            None,
+            ::shared::StoragePref::Auto,
+            3,
+        );
+        assert_eq!(request.nulls.shape(), Some((2, 1)), "位图随请求走");
+        assert!(
+            !request.nulls.is_null(0, 0, "NULL"),
+            "第 1 行是字符串 'NULL'（位图说不空）"
+        );
+        assert!(request.nulls.is_null(1, 0, "NULL"), "第 2 行才是真 NULL");
+        assert_eq!(request.source_set, 3);
+    }
+
+    #[test]
+    fn the_menu_offers_count_and_per_column_grouping() {        let items = menu_items(&entry(&["id", "tag"], &[&["1", "a"]]));
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
             labels,

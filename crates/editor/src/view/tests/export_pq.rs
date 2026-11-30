@@ -35,6 +35,7 @@ impl QueryRunner for DuckDbExportRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "tag".to_string()],
             rows: vec![
                 vec!["1".to_string(), "alpha".to_string()],

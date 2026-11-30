@@ -1690,6 +1690,11 @@ pub fn collect(shared: &Shared) -> Collected {
     // 底座也跟着清单同步一次：切项目不重启时，`analytics` / `rds_global` 的路径必须跟着换
     // （会话指纹含底座，下一次开联邦会话就会重建）
     crate::services::analysis_bases::sync(project.as_ref().map(|p| p.root.as_path()));
+    // C7c：面板每次按当前项目重算清单时，把插件隧道的项目路径同步上是同一时机
+    // （切项目不重启时，插件隧道必须用新项目的网络档案解析）
+    crate::services::plugin_tunnel::sync_active_project_root(
+        project.as_ref().map(|p| p.root.as_path()),
+    );
     let registered_conn_ids: Vec<&str> = registered_sources
         .iter()
         .filter_map(|row| row.connection_id.as_deref())

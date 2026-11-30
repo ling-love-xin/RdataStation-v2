@@ -72,12 +72,14 @@ mod tests {
             sql: "SELECT count(*) FROM {table}".to_string(),
             columns: vec!["id".to_string()],
             rows: vec![vec!["1".to_string()]],
+            nulls: ::shared::NullBits::Unknown,
             dropped_rows: 0,
             fact: None,
             pref: StoragePref::Auto,
             source_set: 0,
         };
         let data = QueryData {
+            audit: None,
             columns: vec!["行数".to_string()],
             rows: vec![vec!["1".to_string()]],
             elapsed_ms: 4,

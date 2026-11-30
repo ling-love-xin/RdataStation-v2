@@ -354,7 +354,15 @@ pub fn build_commit(
         let Some(key) = entry.row_key() else {
             return Err("这份结果没有主键/唯一键，无法定位要更新的行".to_string());
         };
-        let updates = commit_updates_rows(&table, &key, &entry.columns, &entry.rows, &pending)?;
+        let updates = commit_updates_rows(
+            &table,
+            &key,
+            &entry.columns,
+            &entry.rows,
+            // 真 NULL 位图随条目给到生成器（main 侧 C8c）：键值与 SET 值判 NULL 都以它为准
+            Some(&entry.nulls),
+            &pending,
+        )?;
         statements.push(updates.sql.trim_end().to_string());
         skipped += updates.skipped;
         per_line = updates.per_line;

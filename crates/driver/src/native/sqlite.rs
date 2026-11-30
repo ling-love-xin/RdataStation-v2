@@ -5,13 +5,14 @@
 //!
 //! ## 关键约束
 //! - SQLite 不支持 schema 层级 — list_schemas 返回空 vec
-//! - 查询结果通过 `RecordBatch` (Arrow) 返回，实现零拷贝传输
+//! - 查询结果转成 `RecordBatch` (Arrow) 返回（`sqlite_rows_to_arrow` 逐格转换，
+//!   不是零拷贝：SQLite 的 `Value` 与 Arrow 的物理布局无关）
 //! - 写操作使用 `query_row` 标记为只读检查（`is_read_only_sql`）
 
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use arrow::array::{ArrayRef, BinaryArray, BooleanArray, Float64Array, Int64Array, StringArray};
+use arrow::array::{ArrayRef, BinaryArray, Float64Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -25,7 +26,7 @@ use crate::{
     Transaction,
 };
 use shared::error::{CoreError, DatabaseError};
-use shared::models::{ArrowBatch, QueryResult, Value};
+use shared::models::{format_bytes_hex, ArrowBatch, QueryResult, Value};
 
 /// 连接属性 → 开库动作（纯函数产物，可测）。
 ///
@@ -260,6 +261,14 @@ fn attr_err(key: &str, value: &str, reason: &str) -> CoreError {
 pub struct SqliteDatabase {
     conn: Arc<Mutex<Connection>>,
     server_version: Option<String>,
+    /// 事务门闩：`BEGIN TRANSACTION` 是**连接级状态**，事务期必须挡住其他入口，
+    /// 否则它们会落进未提交事务。`rusqlite` 同步、`conn` 是 `std::Mutex`，
+    /// guard 不能跨 `await` 持有，所以用一把独立的 tokio 门闩表达"事务占用中"。
+    tx_gate: Arc<tokio::sync::Mutex<()>>,
+    /// 事务句柄未 commit/rollback 就被丢弃时置位，下一次进入连接先补 `ROLLBACK`。
+    tx_leaked: Arc<std::sync::atomic::AtomicBool>,
+    /// 真取消句柄（A3）：`sqlite3_interrupt` 能中断另一线程上正在跑的语句。
+    interrupt_handle: rusqlite::InterruptHandle,
 }
 
 impl SqliteDatabase {
@@ -320,17 +329,44 @@ impl SqliteDatabase {
         let server_version = conn
             .query_row("SELECT sqlite_version()", [], |row| row.get::<_, String>(0))
             .ok();
+        let interrupt_handle = conn.get_interrupt_handle();
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interrupt_handle,
         })
     }
 
     pub fn from_connection(conn: Connection) -> Self {
+        let interrupt_handle = conn.get_interrupt_handle();
         Self {
             conn: Arc::new(Mutex::new(conn)),
             server_version: None,
+            tx_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tx_leaked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interrupt_handle,
         }
+    }
+
+    /// 进入连接：先拿事务门闩（事务期会被一直挡住），再补掉上一次遗留的未提交事务。
+    ///
+    /// 返回的 guard 必须在整次取数期间持有——drop 即代表"本次没用连接"。
+    /// SQLite 在无事务态执行 `ROLLBACK` 会**报错**（不像 PG 只发 Notice），所以容忍并记 warn。
+    async fn enter_connection(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = Arc::clone(&self.tx_gate).lock_owned().await;
+        if self
+            .tx_leaked
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Ok(conn) = self.conn.lock() {
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!(target: "sqlite", "回滚遗留事务失败: {}", e);
+                }
+            }
+        }
+        gate
     }
 }
 
@@ -484,6 +520,7 @@ impl Database for SqliteDatabase {
         sql: &str,
         params: Vec<Value>,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
@@ -595,11 +632,144 @@ impl Database for SqliteDatabase {
         })?
     }
 
+    /// B5a：SQLite 的真 push —— 只读到 `n+1` 行就停。
+    ///
+    /// 为什么不用「拼 `LIMIT n`」：那是改写用户 SQL（`WITH` / 窗口函数 /
+    /// `ORDER BY ... LIMIT` 的语义都会被改坏），`FetchMode::SqlRewrite` 在契约里
+    /// 已明确**不作为新增方案**。`Rows` 逐个 `step` 才是原生上限：SQLite 是进程内
+    /// VM，`Rows` 一 drop 就不再 `step` 剩余行——停读就是真停。
+    ///
+    /// 本页走 `sqlite_rows_to_arrow`（不是 `PageRows::Values`）：首屏与全量必须用
+    /// **同一套**列形状判定，否则 B4a 的保真只在「取完」那条路上成立。代价是分页时
+    /// 列形状只按**本页**判：若前 n 行全是 INTEGER、后面才出现 REAL，两页的 Arrow
+    /// 类型会不同（DBeaver 同样按页缩放，这是分页的固有可能）。
+    ///
+    /// `FetchOp::Next{offset}` 要跳过 `offset` 行——SQLite 没有游标，跳过的行仍需
+    /// `step`。所以续取省的是**读取**，不省**扫描**；`scanned_hint` 如实报实扫行数。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            // SQLite 的 `server_cursor = false`，所以 `Range` 退化成「跳 lo、读 hi-lo」，
+            // 与 `Next` 等价；不假装有游标。
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        let _gate = self.enter_connection().await;
+        let conn = Arc::clone(&self.conn);
+        let sql_owned = sql.to_string();
+
+        let (columns, data, extra, scanned) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<String>, Vec<Vec<rusqlite::types::Value>>, bool, u64), CoreError> {
+                let conn = conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+
+                let mut stmt = conn
+                    .prepare(&sql_owned)
+                    .map_err(|e| sqlite_error(&sql_owned, e))?;
+                let columns: Vec<String> = stmt
+                    .column_names()
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect();
+
+                let mut rows = stmt.query([]).map_err(|e| sqlite_error(&sql_owned, e))?;
+                let mut data: Vec<Vec<rusqlite::types::Value>> = Vec::new();
+                let mut extra = false;
+                let mut position = 0u64;
+
+                while let Some(row) = rows.next().map_err(|e| sqlite_error(&sql_owned, e))? {
+                    if position >= skip {
+                        if (data.len() as u64) < want {
+                            // 逐格 `row.get` 失败只可能是列越界（`columns` 与 `row` 同源，
+                            // 正常不会），兜 `Null` 而不是让整页失败——与
+                            // `query_with_params` 保持同一行为。
+                            let values: Vec<rusqlite::types::Value> = columns
+                                .iter()
+                                .enumerate()
+                                .map(|(i, _)| {
+                                    row.get::<usize, rusqlite::types::Value>(i)
+                                        .unwrap_or(rusqlite::types::Value::Null)
+                                })
+                                .collect();
+                            data.push(values);
+                        } else {
+                            // 第 n+1 行读到了：这就是「自然到底」与否的唯一可靠判据。
+                            extra = true;
+                            position += 1;
+                            break;
+                        }
+                    }
+                    position += 1;
+                }
+
+                Ok((columns, data, extra, position))
+            },
+        )
+        .await
+        .map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "spawn_blocking".to_string(),
+                source: e.to_string(),
+            })
+        })??;
+
+        let n = data.len() as u64;
+        let applied = Applied {
+            limit: LimitImpl::ClientSideStop,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: Some(scanned),
+        };
+
+        // 0 行时与默认实现同形（`Values(空)`），不硬造一个 0 行的 `RecordBatch`
+        // ——那会把「没有列」和「有列但没有行」混成一件事。
+        let page_rows = if n == 0 {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![sqlite_rows_to_arrow(&columns, &data)?])
+        };
+        // `Flow::Stop` 只表示「消费方不要下一页」：本页已经推出去，事实照报。
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
+    }
+
     async fn query_with_cancel(
         &self,
         sql: &str,
         cancel_token: tokio_util::sync::CancellationToken,
     ) -> Result<QueryResult, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
         let sql_for_error = sql.to_string();
@@ -660,9 +830,12 @@ impl Database for SqliteDatabase {
                 )))?
             }
             _ = cancel_token.cancelled() => {
+                // A3：真取消。`sqlite3_interrupt` 从任意线程打断另一线程上正在跑的语句，
+                // 阻塞线程里的 `Rows::next` 会以 SQLITE_INTERRUPT 失败（不是继续扫完）。
+                self.interrupt_handle.interrupt();
                 Err(CoreError::database(DatabaseError::Query {
                     sql: sql_for_error,
-                    reason: "Query cancelled".to_string(),
+                    reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
                     position: None,
                     location: None,
                 }))
@@ -671,6 +844,8 @@ impl Database for SqliteDatabase {
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
+        // 事务是**连接级状态**：门闩在这里拿到并移进事务句柄，commit/rollback 成功后释放。
+        let gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -686,8 +861,13 @@ impl Database for SqliteDatabase {
                 source: e.to_string(),
             })
         })?;
+        drop(conn);
 
-        Ok(Box::new(SqliteTransaction::new(Arc::clone(&self.conn))))
+        Ok(Box::new(SqliteTransaction::new(
+            Arc::clone(&self.conn),
+            Arc::clone(&self.tx_leaked),
+            gate,
+        )))
     }
 
     fn meta(&self) -> DataSourceMeta {
@@ -698,6 +878,7 @@ impl Database for SqliteDatabase {
     }
 
     async fn ping(&self) -> Result<(), CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -719,6 +900,7 @@ impl Database for SqliteDatabase {
         _catalog: &str,
         _schema: Option<&str>,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -766,6 +948,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ColumnDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -876,6 +1059,65 @@ impl Database for SqliteDatabase {
         Ok(columns)
     }
 
+    /// 表的汇总事实：本轮只给 `index_count`（与导航「索引」分区**同源**：
+    /// `PRAGMA index_list`，含 `sqlite_autoindex_*` 隐式索引）。
+    ///
+    /// `row_count` 故意留 `None`：SQLite 没有统计目录，唯一拿真数的手段是全表
+    /// `SELECT COUNT(*)`；本仓是本地文件库，几十万行就能把属性面板卡住。
+    /// 上层对 `None` 显示「—」，比显示一个卡死的结果好。
+    async fn table_facts(
+        &self,
+        _catalog: &str,
+        _schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let _gate = self.enter_connection().await;
+        let conn = self.conn.lock().map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "lock".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+
+        // PRAGMA 对不存在的表只是返回 0 行，看不出「表不存在」；先判存在，
+        // 免得把「没有这张表」当成「0 个索引」。
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                  WHERE type IN ('table', 'view') AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("table_facts_exists", e.to_string()))
+            })?;
+        if exists == 0 {
+            return Ok(None);
+        }
+
+        let quoted = quote_identifier(table, '"');
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA index_list({})", quoted))
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("table_facts_indexes", e.to_string()))
+            })?;
+        let count = stmt
+            .query_map([], |_row| Ok(()))
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query(
+                    "table_facts_indexes_query",
+                    e.to_string(),
+                ))
+            })?
+            .count();
+
+        Ok(Some(crate::TableFacts {
+            index_count: Some(count as u32),
+            row_count: None,
+        }))
+    }
+
     /// 列举表的所有索引
     ///
     /// SQLite 通过 PRAGMA index_list(table) 获取索引列表，
@@ -886,6 +1128,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -994,6 +1237,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -1170,6 +1414,57 @@ impl Database for SqliteDatabase {
         Ok(out)
     }
 
+    /// 列举触发器：`sqlite_master` 内省 —— `supports_triggers` 默认 `true` 的实现面。
+    ///
+    /// 此前只声明了能力位、没有实现：导航的「触发器」分区会显示出来但**永远空**，
+    /// 且不留痕迹（trait 默认返回空 vec）。
+    async fn list_triggers(
+        &self,
+        _catalog: &str,
+        _schema: Option<&str>,
+    ) -> Result<Vec<crate::NodeInfo>, CoreError> {
+        let _gate = self.enter_connection().await;
+        let conn = self.conn.lock().map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "lock".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, tbl_name FROM sqlite_master \
+                 WHERE type = 'trigger' AND name NOT LIKE 'sqlite_%' \
+                 ORDER BY name",
+            )
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("list_triggers", e.to_string()))
+            })?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("list_triggers_q", e.to_string()))
+            })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            match row {
+                Ok((name, table)) => {
+                    // `parent_name` = 触发器所属表（NodeInfo 的唯一约定用途）。
+                    let mut node =
+                        crate::NodeInfo::new(name, crate::SchemaObjectKind::Trigger);
+                    node.parent_name = Some(table);
+                    out.push(node);
+                }
+                Err(e) => tracing::warn!("SQLite list_triggers row error: {}", e),
+            }
+        }
+        Ok(out)
+    }
+
     fn as_metadata_browser(&self) -> Option<&dyn crate::MetadataBrowser> {
         Some(self)
     }
@@ -1182,6 +1477,7 @@ impl Database for SqliteDatabase {
         _schema: Option<&str>,
         table: &str,
     ) -> Result<Option<String>, CoreError> {
+        let _gate = self.enter_connection().await;
         let conn = self.conn.lock().map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "sqlite".to_string(),
@@ -1277,13 +1573,21 @@ impl crate::MetadataBrowser for SqliteDatabase {
 
 pub struct SqliteTransaction {
     conn: Arc<Mutex<Connection>>,
+    leaked: Arc<std::sync::atomic::AtomicBool>,
+    gate: Option<tokio::sync::OwnedMutexGuard<()>>,
     committed: bool,
 }
 
 impl SqliteTransaction {
-    fn new(conn: Arc<Mutex<Connection>>) -> Self {
+    fn new(
+        conn: Arc<Mutex<Connection>>,
+        leaked: Arc<std::sync::atomic::AtomicBool>,
+        gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
         Self {
             conn,
+            leaked,
+            gate: Some(gate),
             committed: false,
         }
     }
@@ -1292,6 +1596,13 @@ impl SqliteTransaction {
 #[async_trait::async_trait]
 impl Transaction for SqliteTransaction {
     async fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError> {
+        if self.gate.is_none() {
+            return Err(CoreError::database(DatabaseError::Driver {
+                db_type: "sqlite".to_string(),
+                operation: "query".to_string(),
+                source: "Transaction already closed".to_string(),
+            }));
+        }
         // rusqlite 是同步库：事务内语句必须挪进阻塞线程池，否则 (a) 单任务 runtime
         // 被 sync 代码占死，`tokio::time::timeout` 到点也无法 poll（事务超时是摆设）；
         // (b) 外层超时放弃等待后，阻塞线程里的语句虽会被继续执行，但连接关闭
@@ -1365,141 +1676,210 @@ impl Transaction for SqliteTransaction {
 
     async fn commit(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "sqlite".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            conn.execute("COMMIT", []).map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "sqlite".to_string(),
-                    operation: "commit".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+                conn.execute("COMMIT", []).map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "commit".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
+            }
 
             self.committed = true;
+            // 事务已结束：立刻释放连接，别再挡着后续查询。
+            self.gate.take();
         }
         Ok(())
     }
 
     async fn rollback(&mut self) -> Result<(), CoreError> {
         if !self.committed {
-            let conn = self.conn.lock().map_err(|e| {
-                CoreError::database(DatabaseError::Driver {
-                    db_type: "sqlite".to_string(),
-                    operation: "lock".to_string(),
-                    source: e.to_string(),
-                })
-            })?;
+            let mut failed = false;
+            {
+                let conn = self.conn.lock().map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "lock".to_string(),
+                        source: e.to_string(),
+                    })
+                })?;
 
-            if let Err(e) = conn.execute("ROLLBACK", []) {
-                tracing::warn!("SQLite transaction rollback error: {}", e);
+                if let Err(e) = conn.execute("ROLLBACK", []) {
+                    tracing::warn!("SQLite transaction rollback error: {}", e);
+                    failed = true;
+                }
+            }
+
+            if failed {
+                // 连接状态未知：交给下一次进连接补 ROLLBACK。
+                self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             self.committed = true;
+            self.gate.take();
         }
         Ok(())
     }
 }
 
+impl Drop for SqliteTransaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.leaked.store(true, std::sync::atomic::Ordering::SeqCst);
+            tracing::warn!(
+                target: "sqlite",
+                "事务未经 commit/rollback 被丢弃：下次进连接会补 ROLLBACK"
+            );
+        }
+    }
+}
+
+/// SQLite 结果集 → Arrow 批次。
+///
+/// ## 为什么这里必须「先判形状、再填值」
+///
+/// SQLite 是**动态类型**：同一列的不同行可以是 INTEGER / REAL / TEXT / BLOB / NULL
+/// （`CREATE TABLE t(v)` 后 `INSERT 1, 'abc', 2.5, x'00ff'` 是合法数据）。Arrow 的列
+/// 必须是单一类型，所以要先看「这列有哪些类型」，再选一个能装下全部值的 Arrow 类型。
+///
+/// **旧实现的失真**（本刀修的）：它选「最宽类型」，却只为被选中的那一类填值——
+/// 一列里混进一个 TEXT，列类型变 Utf8，而所有 INTEGER / REAL / BLOB 行在
+/// `string_values` 里是 `None`，于是**被写成 NULL**。`SELECT 100, 'a' UNION SELECT 'x', 1`
+/// 这类查询里，100 会直接消失。这是数据丢失，不是显示问题。
+///
+/// ## 现行规则（宁可降级成文本，也不丢值）
+///
+/// | 列内类型集合 | Arrow 类型 | 依据 |
+/// | --- | --- | --- |
+/// | 纯 INTEGER | Int64 | 原样 |
+/// | 纯 REAL | Float64 | 原样 |
+/// | 纯 BLOB | Binary | 原样 |
+/// | 纯 TEXT / 全 NULL | Utf8 | 原样 |
+/// | INTEGER + REAL | Float64（整数都 ≤ 2^53） | f64 可精确表示；超过则落 Utf8 |
+/// | 其余任何混合 | Utf8 | 每个值按**自身类型**渲染（`0x<hex>` 表示 BLOB，可逆） |
+///
+/// 混合列落 Utf8 是**有意的降级**：SQLite 官方 CLI 也按值自身类型显示。比丢值好，
+/// 但分析侧会把它当文本——这类列的 `Degradation` 记录留给 B4b 的类型保真矩阵
+/// （`QueryResult` 目前没有承载 `degraded` 的字段，硬塞一个字符串进去等于又编了一份事实）。
 fn sqlite_rows_to_arrow(
     columns: &[String],
     rows: &[Vec<rusqlite::types::Value>],
 ) -> Result<ArrowBatch, CoreError> {
-    let num_rows = rows.len();
-    let num_cols = columns.len();
+    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(columns.len());
 
-    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(num_cols);
+    for (col_idx, name) in columns.iter().enumerate() {
+        let mut ints = 0usize;
+        let mut reals = 0usize;
+        let mut blobs = 0usize;
+        let mut texts = 0usize;
+        // 有超出 f64 精确整数范围的 INTEGER：`INTEGER + REAL` 就不能落 Float64。
+        let mut ints_beyond_f64 = false;
 
-    for col_idx in 0..num_cols {
-        let mut string_values: Vec<Option<String>> = Vec::with_capacity(num_rows);
-        let mut int_values: Vec<Option<i64>> = Vec::with_capacity(num_rows);
-        let mut float_values: Vec<Option<f64>> = Vec::with_capacity(num_rows);
-        let mut bool_values: Vec<Option<bool>> = Vec::with_capacity(num_rows);
-        let mut binary_values: Vec<Option<Vec<u8>>> = Vec::with_capacity(num_rows);
-
-        // 遍历所有行确定最宽类型并同时收集值（0=Null, 1=Int64, 2=Float64, 3=Blob, 4=Text）
-        let mut detected_rank: u8 = 0;
-
-        for row in rows {
-            if let Some(value) = row.get(col_idx) {
-                match value {
-                    rusqlite::types::Value::Null => {
-                        string_values.push(None);
-                        int_values.push(None);
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Integer(i) => {
-                        if detected_rank < 1 {
-                            detected_rank = 1;
-                        }
-                        string_values.push(None);
-                        int_values.push(Some(*i));
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Real(f) => {
-                        if detected_rank < 2 {
-                            detected_rank = 2;
-                        }
-                        string_values.push(None);
-                        int_values.push(None);
-                        float_values.push(Some(*f));
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Text(s) => {
-                        detected_rank = 4; // Text 为最宽类型
-                        string_values.push(Some(s.clone()));
-                        int_values.push(None);
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(None);
-                    }
-                    rusqlite::types::Value::Blob(b) => {
-                        if detected_rank < 3 {
-                            detected_rank = 3;
-                        }
-                        string_values.push(None);
-                        int_values.push(None);
-                        float_values.push(None);
-                        bool_values.push(None);
-                        binary_values.push(Some(b.clone()));
+        for (row_idx, row) in rows.iter().enumerate() {
+            match row.get(col_idx) {
+                // 行比列短：驱动内部错误。旧实现把它补成 NULL，等于把 bug 写成数据。
+                None => {
+                    return Err(CoreError::database(DatabaseError::Driver {
+                        db_type: "sqlite".to_string(),
+                        operation: "row_decode".to_string(),
+                        source: format!(
+                            "第 {row_idx} 行缺第 {col_idx} 列（{name}）：结果行数与列名不一致"
+                        ),
+                    }))
+                }
+                Some(rusqlite::types::Value::Null) => {}
+                Some(rusqlite::types::Value::Integer(i)) => {
+                    ints += 1;
+                    if i.unsigned_abs() > (1u64 << 53) {
+                        ints_beyond_f64 = true;
                     }
                 }
-            } else {
-                string_values.push(None);
-                int_values.push(None);
-                float_values.push(None);
-                bool_values.push(None);
-                binary_values.push(None);
+                Some(rusqlite::types::Value::Real(_)) => reals += 1,
+                Some(rusqlite::types::Value::Blob(_)) => blobs += 1,
+                Some(rusqlite::types::Value::Text(_)) => texts += 1,
             }
         }
 
-        let effective_type = match detected_rank {
-            1 => DataType::Int64,
-            2 => DataType::Float64,
-            3 => DataType::Binary,
+        // `(纯 INTEGER, 纯 REAL, 纯 BLOB, 纯 TEXT)` → Arrow 类型。
+        // 全 NULL（四项皆 0）落 Utf8：0 行无法从数据推断类型，文本是安全默认。
+        let data_type = match (ints > 0, reals > 0, blobs > 0, texts > 0) {
+            (true, false, false, false) => DataType::Int64,
+            (false, true, false, false) => DataType::Float64,
+            (false, false, true, false) => DataType::Binary,
+            (false, false, false, true) => DataType::Utf8,
+            (false, false, false, false) => DataType::Utf8,
+            (true, true, false, false) if !ints_beyond_f64 => DataType::Float64,
+            // 其余混合：Utf8，每个值按自身类型渲染（不丢值）。
             _ => DataType::Utf8,
         };
-        let array: ArrayRef = match effective_type {
-            DataType::Boolean => Arc::new(BooleanArray::from(bool_values)),
-            DataType::Int64 => Arc::new(Int64Array::from(int_values)),
-            DataType::Float64 => Arc::new(Float64Array::from(float_values)),
-            DataType::Binary => {
-                let refs: Vec<Option<&[u8]>> = binary_values
+
+        let array: ArrayRef = match data_type {
+            DataType::Int64 => {
+                let values: Vec<Option<i64>> = rows
                     .iter()
-                    .map(|opt| opt.as_ref().map(|v| v.as_slice()))
+                    .map(|row| row_value(row, col_idx))
+                    .map(|v| match v {
+                        rusqlite::types::Value::Integer(i) => Some(i),
+                        rusqlite::types::Value::Null => None,
+                        // 决策已保证这里只有 INTEGER；走到这里说明判定逻辑与填充逻辑分叉了。
+                        other => panic!("纯整数列出现非整数值：{other:?}"),
+                    })
                     .collect();
+                Arc::new(Int64Array::from(values))
+            }
+            DataType::Float64 => {
+                let values: Vec<Option<f64>> = rows
+                    .iter()
+                    .map(|row| row_value(row, col_idx))
+                    .map(|v| match v {
+                        rusqlite::types::Value::Integer(i) => Some(i as f64),
+                        rusqlite::types::Value::Real(f) => Some(f),
+                        rusqlite::types::Value::Null => None,
+                        other => panic!("纯浮点列出现非数值：{other:?}"),
+                    })
+                    .collect();
+                Arc::new(Float64Array::from(values))
+            }
+            DataType::Binary => {
+                // 先 clone 成拥有所有权的 Vec：`row_value` 返回临时值，直接借 `&[u8]`
+                // 会在 collect 之后悬空。Arrow 的 `from` 会把数据复制进自己的 buffer，
+                // 所以 `owned` 活到构造完成即可。
+                let owned: Vec<Option<Vec<u8>>> = rows
+                    .iter()
+                    .map(|row| match row_value(row, col_idx) {
+                        rusqlite::types::Value::Blob(b) => Some(b),
+                        rusqlite::types::Value::Null => None,
+                        // 决策已保证这里只有 BLOB；分叉说明判定与填充不一致。
+                        other => panic!("纯二进制列出现非二进制值：{other:?}"),
+                    })
+                    .collect();
+                let refs: Vec<Option<&[u8]>> =
+                    owned.iter().map(|opt| opt.as_deref()).collect();
                 Arc::new(BinaryArray::from(refs))
             }
-            _ => Arc::new(StringArray::from(string_values)),
+            _ => {
+                let values: Vec<Option<String>> = rows
+                    .iter()
+                    .map(|row| match row_value(row, col_idx) {
+                        rusqlite::types::Value::Null => None,
+                        rusqlite::types::Value::Integer(i) => Some(i.to_string()),
+                        rusqlite::types::Value::Real(f) => Some(format_real(f)),
+                        rusqlite::types::Value::Text(s) => Some(s),
+                        // BLOB 在混合列里用 `0x<hex>` 渲染：可逆，且与真实文本 `0x…` 的
+                        // 撞车概率远低于裸 hex（裸 hex 与普通字符串完全不可区分）。
+                        rusqlite::types::Value::Blob(b) => Some(format_bytes_hex(&b)),
+                    })
+                    .collect();
+                Arc::new(StringArray::from(values))
+            }
         };
 
         arrays.push(array);
@@ -1524,6 +1904,30 @@ fn sqlite_rows_to_arrow(
         })
     })
 }
+
+/// 取一行某列的值；缺列已在扫描阶段报错，这里只是把 `Option` 收成值。
+///
+/// 单列扫描已保证「行长度 ≥ 列数」，所以这里的 `None` 是**不可能**的；仍返回 `Null`
+/// 而不是 panic，是因为 panic 在驱动里会把整个应用带下去，而这处只影响一格显示。
+fn row_value(row: &[rusqlite::types::Value], col: usize) -> rusqlite::types::Value {
+    row.get(col)
+        .cloned()
+        .unwrap_or(rusqlite::types::Value::Null)
+}
+
+/// `f64` 的展示口径：保持最短往返表示（`1.5` 不会变成 `1.500000`）。
+fn format_real(f: f64) -> String {
+    if f == f.trunc() && f.abs() < 1e16 {
+        // SQLite 的 REAL 1.0 与 1 在值上是同一个数；保留 `.0` 会让它与整数列看起来不一样。
+        // 这里与 SQLite CLI 一致：整数值的 REAL 显示为 `1.0`（可区分存储类）。
+        format!("{f:.1}")
+    } else {
+        format!("{f}")
+    }
+}
+
+/// BLOB → `0x<hex>`：统一走 `shared::models::format_bytes_hex`，与 `Value::Display`
+/// / `to_json` / 洞察文本化同一套口径（B4b 之前这里有四套写法）。
 
 #[cfg(test)]
 mod tests {
@@ -1731,6 +2135,62 @@ mod tests {
         let path = temp_db_path("query")?;
         let db = SqliteDatabase::new(&path)?;
         db.query("SELECT sqlite_version() AS version").await?;
+        Ok(())
+    }
+
+    /// 触发器：`supports_triggers`（default true）必须有实现面，否则导航
+    /// 「触发器」分区**显示了却永远空**。
+    #[tokio::test]
+    async fn list_triggers_reads_sqlite_master() -> Result<(), CoreError> {
+        let path = temp_db_path("triggers")?;
+        let db = SqliteDatabase::new(&path)?;
+        db.query("CREATE TABLE t(a INTEGER)").await?;
+        db.query(
+            "CREATE TRIGGER tr_after_insert AFTER INSERT ON t \
+             BEGIN UPDATE t SET a = a; END",
+        )
+        .await?;
+
+        let triggers = db.list_triggers("main", None).await?;
+        assert_eq!(triggers.len(), 1, "{triggers:?}");
+        assert_eq!(triggers[0].name, "tr_after_insert");
+        assert_eq!(triggers[0].kind, crate::SchemaObjectKind::Trigger);
+        assert_eq!(
+            triggers[0].parent_name.as_deref(),
+            Some("t"),
+            "触发器的所属表要带出去（属性面板与树都用 parent_name）"
+        );
+        Ok(())
+    }
+
+    /// 表汇总事实：SQLite 只承诺索引个数，且必须与「索引」分区同源；
+    /// 行数故意不给（没有统计目录，`COUNT(*)` 会卡大表）。
+    #[tokio::test]
+    async fn table_facts_reports_the_index_partition_only() -> Result<(), CoreError> {
+        let path = temp_db_path("facts")?;
+        let db = SqliteDatabase::new(&path)?;
+        // 注意：`INTEGER PRIMARY KEY` 是 rowid 别名，SQLite **不**为它建独立索引
+        // （实测 `PRAGMA index_list` 只有 1 条）。要隐式索引得用非 INTEGER 的 PK。
+        db.query("CREATE TABLE t(a INT PRIMARY KEY, b TEXT)").await?;
+        db.query("CREATE INDEX i_b ON t(b)").await?;
+
+        let indexes = db.list_indexes("main", None, "t").await?;
+        let facts = db
+            .table_facts("main", None, "t")
+            .await?
+            .expect("存在的表必须给出事实");
+        assert_eq!(indexes.len(), 2, "PRIMARY KEY 自动索引 + i_b：{indexes:?}");
+        assert_eq!(
+            facts.index_count,
+            Some(indexes.len() as u32),
+            "事实与导航「索引」分区必须同源（含 autoindex）"
+        );
+        assert_eq!(facts.row_count, None, "行数不给，不扫全表");
+
+        assert!(
+            db.table_facts("main", None, "nope").await?.is_none(),
+            "查不到的表不能编一个 0 出来"
+        );
         Ok(())
     }
 

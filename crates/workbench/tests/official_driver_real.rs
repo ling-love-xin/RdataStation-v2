@@ -364,6 +364,7 @@ fn route(
     let config = engine::DriverConnectionConfig::new(driver).with_url_override(url.to_string());
     runtime
         .block_on(engine::driver::DataSourceRouter::route(config))
+        .map(|routed| routed.db)
         .map_err(|e| e.to_string())
 }
 

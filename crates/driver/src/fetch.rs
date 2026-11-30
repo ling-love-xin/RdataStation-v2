@@ -1,0 +1,520 @@
+//! 取数能力声明与取数策略（B1：**只声明，不实现**）。
+//!
+//! 契约：[`docs/architecture/editor/fetch-contract.md`]（§3 类型定义 / §3.4 四正交事实）。
+//!
+//! ## 为什么不是一组 bool
+//!
+//! 过去的 `DataSourceMeta.supports_streaming` 是个 bool，同一位上压了两种不同的问题：
+//! 「这个客户端库**具备**流式接口」和「我们**实现**了流式交付」。前者四个驱动里三个为真，
+//! 后者四个全为假——于是能力矩阵把「没做」显示成「支持」。本模块把取数能力拆成
+//! **三个正交组**（上限 / 传输 / 控制），每组各自回答一个问题，且**同名不同义就此消失**：
+//!
+//! | 组 | 回答的问题 | 关键取值 |
+//! | --- | --- | --- |
+//! | [`LimitImpl`] | 上限在**哪一层**生效 | 服务端真上限 / 客户端停 / 没有 / 未探测 |
+//! | [`Transport`] | 数据**怎么**回到我们手里 | 真流式 / 批量参数 |
+//! | [`Control`] | 能否**中途干预** | 协议取消 / 连接级 kill / 不能 |
+//!
+//! ## B1 的边界（写清楚，避免下一刀误读）
+//!
+//! - 本刀只落**声明与类型骨架**：`Database` trait 上没有 `execute_paged`，
+//!   `sql_service` 仍走「一次取完 + 事后截断」。所以表里 `streaming` 全 `false`、
+//!   `limit` 全 `None`——这是**实测真相**，不是保守估计。
+//! - `Applied` / `FetchPlan` / `PageSink` 只是形状，B2 接 push 默认实现、B3 接三档上限时才会被填。
+//! - 值必须绑**驱动所用客户端库版本**：换库/升版会变行为（DBeaver 世界同样如此），
+//!   不绑版本的能力声明一年后就是谣言。
+
+use std::num::NonZeroU32;
+
+use arrow::record_batch::RecordBatch;
+use shared::models::Value;
+
+use crate::capability::Acceptance;
+
+/// 上限在**哪一层**生效。不是 bool：`ServerSide` 与 `ClientSideStop` 的服务端代价差一个数量级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitImpl {
+    /// 真服务端上限：驱动把它变成方言子句或协议参数（服务端只算/只扫这么多）。
+    ServerSide,
+    /// 只在客户端读到 n 行就停：服务端可能已算完、已扫全表（首屏体验够，代价不省）。
+    ClientSideStop,
+    /// 没有上限参数（只能全取，或由上层改写 SQL —— 改写不算驱动能力）。
+    None,
+    /// 未探测（第三方 / 新插件）：界面必须显示「无法判定」，不得当成 `None` 或 `ServerSide`。
+    Unknown,
+}
+
+/// 能怎么中断一条正在跑的语句。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelMode {
+    /// 协议级取消（PG `CancelRequest`）：服务端收到并停止，连接本身不受影响。
+    Protocol,
+    /// 连接级干预：另开连接 `KILL QUERY`（MySQL）或连接句柄中断（SQLite/DuckDB `interrupt`）。
+    /// 语义比 `Protocol` 弱——`interrupt` 不会让服务端事务回滚，只是让当前语句提前失败。
+    ConnKill,
+    /// 不能中断。
+    None,
+}
+
+/// 数据**怎么**回到我们手里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transport {
+    /// 真流式（边取边交付，不是整包缓冲后一次返回）。
+    pub streaming: bool,
+    /// 客户端库有的批量参数（如 `fetch_size`）；`None` = 没有该参数。
+    pub batch_rows: Option<NonZeroU32>,
+    /// 该批量参数是否影响**服务端**行为（true = 服务端按批取；false = 只是客户端缓冲粒度）。
+    pub batch_param: bool,
+}
+
+impl Transport {
+    /// 一次取完（当前四个内置驱动的真实形态）。
+    pub const fn buffered() -> Self {
+        Self {
+            streaming: false,
+            batch_rows: None,
+            batch_param: false,
+        }
+    }
+}
+
+/// 能否在取数过程中干预。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Control {
+    pub cancel: CancelMode,
+    /// 能否持服务端游标 / portal（续取与「offset 无状态续取」不是一回事：
+    /// 有游标才能保证续取看到同一快照）。
+    pub server_cursor: bool,
+}
+
+/// 一个驱动的取数能力（三组正交）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchCaps {
+    pub limit: LimitImpl,
+    pub transport: Transport,
+    pub control: Control,
+}
+
+/// 能力声明条目：能力值**必须**绑驱动版本（升级会变行为）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapabilityEntry {
+    /// 驱动 id（与 `DriverDescriptor::id` 同一字符串）。
+    pub driver_id: &'static str,
+    /// 驱动所用客户端库 + 版本（`"mysql_async 0.37.1"`）。
+    /// 写库版本而不是驱动 id 的版本号：行为的分叉来自客户端库。
+    pub driver_version: &'static str,
+    pub caps: FetchCaps,
+    /// 真机验收状态（D10：未真机验收不算可用）。
+    pub acceptance: Acceptance,
+}
+
+/// 内核四个驱动（C7：内置不再增加，其余驱动一律从插件进入）的取数能力表。
+///
+/// 每个值都能回到代码：
+/// - `limit`：
+///   - `postgres_native` = `ServerSide` —— B5b 用 `bind` + `query_portal(max_rows)`，
+///     服务端在 `max_rows` 处挂起（`PortalSuspended`），真省扫描；
+///   - `sqlite` = `ClientSideStop` —— B5a 读到 n+1 行就 drop `Rows`。SQLite 的引擎
+///     与本进程同体，停 `step` 事实上也就停了计算；但触发点在客户端，所以按
+///     「谁决定停」报 `ClientSideStop`，不夸成 `ServerSide`；
+///   - `mysql_native` = `ClientSideStop` —— B5c 用 `query_iter` 逐行读到 n+1 行就停。
+///     **只省解码与内存**：`QueryResult` 没有 `Drop` impl，连接归还池时
+///     `Conn::drop_result()` 会把剩余 socket 数据读完丢弃，服务端该发多少还发多少。
+///     所以它的 `scanned_hint` 永远是 `None`（拿不到就不编）。
+///   - `duckdb` = `ClientSideStop` —— B5d 用 `stmt.query` 的 `Rows` 逐行读到 n+1 行
+///     就 drop。与 SQLite 同构（进程内引擎），`scanned_hint` 报实读行数。
+/// - `transport: buffered()` —— 四个实现仍是「取回一批再转 `RecordBatch`」：
+///   `query_portal` 返回 `Vec<Row>`、`query_iter` 的逐行是驱动内部的，都不是
+///   「边取边交付」的流式接口。
+/// - `cancel` —— A3 实测：PG `handle.cancel_query`（协议）；其余三个是连接级
+///   （MySQL `KILL QUERY` 另开连接、SQLite `InterruptHandle::interrupt`、
+///   DuckDB `InterruptHandle::interrupt`）。
+/// - `server_cursor: false` —— PG 的 `Portal` 只在创建它的事务内有效
+///   （`tokio-postgres` `portal.rs:29`），跨 `execute_paged` 调用无法复用；
+///   其余三个没有游标概念。
+pub static FETCH_CAPABILITY_TABLE: [CapabilityEntry; 4] = [
+    CapabilityEntry {
+        driver_id: "mysql_native",
+        driver_version: "mysql_async 0.37.1",
+        caps: FetchCaps {
+            limit: LimitImpl::ClientSideStop,
+            transport: Transport::buffered(),
+            control: Control {
+                cancel: CancelMode::ConnKill,
+                server_cursor: false,
+            },
+        },
+        acceptance: Acceptance::verified("mysql_paged_fetch 6 条（33306 真机；scanned 无值）"),
+    },
+    CapabilityEntry {
+        driver_id: "postgres_native",
+        driver_version: "tokio-postgres 0.7.18",
+        caps: FetchCaps {
+            limit: LimitImpl::ServerSide,
+            transport: Transport::buffered(),
+            control: Control {
+                cancel: CancelMode::Protocol,
+                server_cursor: false,
+            },
+        },
+        acceptance: Acceptance::verified("pg_paged_fetch 7 条（55432 真机，scanned=501）"),
+    },
+    CapabilityEntry {
+        driver_id: "sqlite",
+        driver_version: "rusqlite 0.40",
+        caps: FetchCaps {
+            limit: LimitImpl::ClientSideStop,
+            transport: Transport::buffered(),
+            control: Control {
+                cancel: CancelMode::ConnKill,
+                server_cursor: false,
+            },
+        },
+        acceptance: Acceptance::verified("sqlite_paged_fetch 5 条（内存库）"),
+    },
+    CapabilityEntry {
+        driver_id: "duckdb",
+        driver_version: "duckdb-rs 1.2.0",
+        caps: FetchCaps {
+            limit: LimitImpl::ClientSideStop,
+            transport: Transport::buffered(),
+            control: Control {
+                cancel: CancelMode::ConnKill,
+                server_cursor: false,
+            },
+        },
+        acceptance: Acceptance::verified("duckdb_paged_fetch 6 条（内存库；scanned=501）"),
+    },
+];
+
+/// 按驱动 id 取声明；未收录（插件驱动 / 拼错的 id）返回 `None`，调用方必须走
+/// `LimitImpl::Unknown` 与「无法判定」文案，不得猜成 `None`。
+pub fn caps_for(driver_id: &str) -> Option<&'static CapabilityEntry> {
+    FETCH_CAPABILITY_TABLE
+        .iter()
+        .find(|entry| entry.driver_id == driver_id)
+}
+
+// ───────────────────────── 调用方意图（契约 §3.2）─────────────────────────
+
+/// 三档上限。`NonZeroU32` 不是洁癖：`window_sql` 曾把 `limit 0` 当作「不是一段」
+/// （`QueryRequest.max_rows` 默认 1000），「0 = 不限」这类约定必然被误用，用类型禁掉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchLimits {
+    /// 首屏（出厂 500，对齐 DBeaver 200 档的「先看得见」）。
+    pub first_page: NonZeroU32,
+    /// 单次续取（出厂 1000，对齐 editor 的 `SEGMENT_ROWS`）。
+    pub page: NonZeroU32,
+    /// 单结果集总量（出厂 1,000,000）；超出转「取全量」显式动作，不静默截断。
+    pub cap: u64,
+}
+
+impl FetchLimits {
+    /// 出厂三档（契约 §3.2）。与 `SEGMENT_ROWS = 1000` 对齐，避免同一份结果在两处
+    /// 用两个不同的「一页」。
+    pub const DEFAULT: Self = Self {
+        first_page: nz(500),
+        page: nz(1000),
+        cap: 1_000_000,
+    };
+}
+
+impl Default for FetchLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `NonZeroU32` 的 const 构造（`Option::expect` 不是 const，`match` 是）。
+const fn nz(value: u32) -> NonZeroU32 {
+    match NonZeroU32::new(value) {
+        Some(v) => v,
+        None => panic!("FetchLimits 的档位不允许为 0"),
+    }
+}
+
+/// 取数模式。**只有两值**：`SqlRewrite` 不作为可配置模式——改写默认永不启用
+/// （`SELECT * FROM (Q) LIMIT n` 会把 `WITH`、窗口函数、`FOR UPDATE` 等语义改坏）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchMode {
+    /// 优先用驱动原生上限；没有就走「一次取完 + 客户端停」并如实标注。
+    Auto,
+    /// 只用原生通道：驱动无上限参数时直接全取，不试图省服务端扫描。
+    NativeOnly,
+}
+
+/// 一次取数动作。[`FetchOp::Range`] 是**半开区间** `[lo, hi)`：
+/// 续取语义里「上一页最后一行 + 1」比「含首含尾」少一类差一错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchOp {
+    First,
+    /// 无游标通道的无状态续取（可能因上层写入而看到不同的行，需在 `Applied` 里如实记录）。
+    Next { offset: u64 },
+    /// 已有游标时按窗口取（`server_cursor = true` 才可用）。
+    Range { lo: u64, hi: u64 },
+}
+
+/// 一次取数的完整意图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchPlan {
+    pub limits: FetchLimits,
+    pub mode: FetchMode,
+    pub op: FetchOp,
+}
+
+// ───────────────────────── 交付协议（契约 §3.3）─────────────────────────
+
+/// 消费方对每一页的回应。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// 继续取下一页。
+    Continue,
+    /// 够了：驱动应停止读取并释放游标/连接（不是「丢弃后续」——那仍会把服务端跑完）。
+    Stop,
+}
+
+/// 一页的行。
+#[derive(Debug)]
+pub enum PageRows {
+    /// 有类型时首选：直喂 `FactFrame`，不过 `Value` 六变体。
+    Arrow(Vec<RecordBatch>),
+    /// 仅降级源（无 batches 的通道：JSON 往返、插件文本协议）。
+    Values(Vec<Vec<Value>>),
+}
+
+/// 一页 + 这一页实际生效的事实。
+#[derive(Debug)]
+pub struct Page {
+    pub rows: PageRows,
+    pub applied: Applied,
+}
+
+/// 交付协议：驱动**推送**页，消费方按需叫停。
+///
+/// 为什么是 push 而不是 pull：pull 需要消费方先知道「要多少」，而「够不够」的判断
+/// （内存水位、首屏已画完、用户滚到底）只有消费方知道；push + [`Flow::Stop`] 让驱动
+/// 能在**第一页之后**就停，而不是取完全部再截。
+///
+/// `Send` 是必需的：它经 `&mut dyn PageSink` 进入 `Database::execute_paged` 的 future，
+/// 而 `Database: Send + Sync` 要求该 future 可跨线程。
+pub trait PageSink: Send {
+    fn push(&mut self, page: Page) -> Flow;
+    /// 每页前检查：取消 / 截止 / 关 tab。驱动在**开始下一页之前**调它。
+    fn should_stop(&self) -> bool;
+}
+
+// ───────────────────────── 实际生效方式（契约 §3.4）─────────────────────────
+
+/// 是否自然到底。唯一可靠来源是「读到 n+1 行」——`rows.len() == limit` 无法区分
+/// 「正好 n 行」和「被上限截断」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exhausted {
+    Yes,
+    No,
+    /// 驱动无法判定（`ClientSideStop` 且没读 n+1 行）。
+    Unknown,
+}
+
+/// 一次取数**实际**生效的事实（与声明分离：声明是能力，这里是本次发生了什么）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applied {
+    /// 实际在哪一层停的（不是声明值：本次可能因环境策略降级）。
+    pub limit: LimitImpl,
+    /// 被上限拦住（true 时 `exhausted` 必为 `No` 或 `Unknown`）。
+    pub truncated: bool,
+    pub exhausted: Exhausted,
+    /// 服务端可能已扫多少（诊断用，能拿才拿；不拿就 `None`，不编）。
+    pub scanned_hint: Option<u64>,
+}
+
+impl Applied {
+    /// 「一次取完」：默认实现（无 push 通道的驱动）用它如实报告。
+    pub const fn complete(rows: u64) -> Self {
+        Self {
+            limit: LimitImpl::None,
+            truncated: false,
+            exhausted: Exhausted::Yes,
+            scanned_hint: Some(rows),
+        }
+    }
+}
+
+/// 一处失真记录：哪个列、从什么降到什么、为什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Degradation {
+    pub col: usize,
+    /// 原始类型（`"DECIMAL(38,10)"`）。
+    pub from: &'static str,
+    /// 降级后（`"f64"`）。
+    pub to: &'static str,
+    pub reason: &'static str,
+}
+
+/// 一组取数的来源与失真记录（按**结果集**聚合，不按页）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Provenance {
+    pub sql_hash: String,
+    pub conn_id: String,
+    pub applied: Applied,
+    pub degraded: Vec<Degradation>,
+    /// F 档落盘快照时间；内存档为 `None`。
+    pub snapshot_at: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::DriverKind;
+
+    fn registered_native_ids() -> Vec<String> {
+        crate::AutoDriverRegistrar::register_builtin_drivers();
+        crate::DriverRegistry::all_descriptors()
+            .iter()
+            .filter(|d| d.driver_kind == DriverKind::Native)
+            .map(|d| d.id.clone())
+            .collect()
+    }
+
+    /// 每个内核驱动都必须表态：表里漏一个就是「界面显示无法判定」的沉默缺陷。
+    #[test]
+    fn fetch_capability_table_covers_every_builtin_driver() {
+        let registered = registered_native_ids();
+        for id in &registered {
+            assert!(
+                caps_for(id).is_some(),
+                "{id} 没有取数能力声明（新驱动必须同时登记 FetchCaps）"
+            );
+        }
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            assert!(
+                registered.iter().any(|id| id == entry.driver_id),
+                "{} 声明了取数能力但驱动没注册（拼错 id？）",
+                entry.driver_id
+            );
+        }
+    }
+
+    /// 能力必须绑客户端库版本：空版本等于「一年后没人知道当时是什么行为」。
+    #[test]
+    fn every_entry_names_the_client_library_version() {
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            assert!(
+                !entry.driver_version.trim().is_empty(),
+                "{} 缺客户端库版本",
+                entry.driver_id
+            );
+            assert!(
+                entry.driver_version.contains(char::is_numeric),
+                "{} 的版本串里没有版本号：{}",
+                entry.driver_id,
+                entry.driver_version
+            );
+        }
+    }
+
+    /// 上限声明必须与**代码里真有的通道**一致。B5 之后这条不再是「一律 None」：
+    /// - 声称了 `ServerSide` / `ClientSideStop` 的驱动，必须能指到 `execute_paged` 的覆写；
+    /// - 没接上的（MySQL / DuckDB）仍必须是 `None`，不许拿「以后会做」当声明。
+    ///
+    /// 反向验证记录在 `.rds/tmp/reverse-check-b5b.txt`（把 PG 改回 `None`）
+    /// 与 `.rds/tmp/reverse-check-b5a.txt`。
+    #[test]
+    fn limit_matches_the_implemented_channel() {
+        let cases = [
+            ("postgres_native", LimitImpl::ServerSide), // execute_paged: bind + query_portal
+            ("sqlite", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
+            ("mysql_native", LimitImpl::ClientSideStop), // execute_paged: query_iter 读到 n+1
+            ("duckdb", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
+        ];
+        for (id, expected) in cases {
+            let entry = caps_for(id).unwrap_or_else(|| panic!("{id} 未声明"));
+            assert_eq!(
+                entry.caps.limit, expected,
+                "{id} 的上限声明与代码不符（声称 {:?}）",
+                entry.caps.limit
+            );
+        }
+        // 声称了「真上限」的必须已验收：否则就是「声明跑在证据前面」。
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            if entry.caps.limit != LimitImpl::None {
+                assert!(
+                    entry.acceptance.verified,
+                    "{} 声称了 {:?} 却没有真机证据",
+                    entry.driver_id,
+                    entry.caps.limit
+                );
+            }
+        }
+    }
+
+    /// 取消方式必须与 A3 实测一致：把 MySQL/SQLite/DuckDB 写成 `Protocol` 会是安全的谎
+    /// （界面读成「协议级取消，服务端已停」），实际只是让当前语句提前失败。
+    #[test]
+    fn cancel_mode_matches_the_implemented_mechanism() {
+        let cases = [
+            ("postgres_native", CancelMode::Protocol),
+            ("mysql_native", CancelMode::ConnKill),
+            ("sqlite", CancelMode::ConnKill),
+            ("duckdb", CancelMode::ConnKill),
+        ];
+        for (id, expected) in cases {
+            let entry = caps_for(id).unwrap_or_else(|| panic!("{id} 未声明"));
+            assert_eq!(entry.caps.control.cancel, expected, "{id} 的取消方式");
+        }
+    }
+
+    /// 没有实现流式交付前，`streaming` 必须为 false——这正是过去 `supports_streaming`
+    /// 把「库有流式接口」错读成「我们支持流式」的纠偏。
+    #[test]
+    fn streaming_is_false_until_the_push_channel_exists() {
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            assert!(
+                !entry.caps.transport.streaming,
+                "{} 声称流式，但 `Database` 上没有 push 通道",
+                entry.driver_id
+            );
+            assert!(
+                entry.caps.transport.batch_rows.is_none(),
+                "{} 声称有批量参数，但驱动没有该参数",
+                entry.driver_id
+            );
+        }
+    }
+
+    /// 服务端游标同理：`server_cursor` 为 true 才能用 `FetchOp::Range`。
+    #[test]
+    fn no_driver_claims_a_server_cursor_it_has_not_built() {
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            assert!(
+                !entry.caps.control.server_cursor,
+                "{} 声称有服务端游标，但四个实现都没有 portal/游标续取",
+                entry.driver_id
+            );
+        }
+    }
+
+    /// 出厂三档必须与契约一致，且页 ≤ 总量（否则第一页就触碰总量上限，三档互相打脸）。
+    #[test]
+    fn default_limits_match_the_contract_and_are_ordered() {
+        let limits = FetchLimits::default();
+        assert_eq!(limits.first_page.get(), 500);
+        assert_eq!(limits.page.get(), 1000);
+        assert_eq!(limits.cap, 1_000_000);
+        assert!(u64::from(limits.first_page.get()) <= limits.cap);
+        assert!(u64::from(limits.page.get()) <= limits.cap);
+    }
+
+    /// 能力字典里必须有 `fetch` 键，且功能未接前不得被任何驱动声明。
+    #[test]
+    fn fetch_key_is_in_the_dictionary_but_unclaimed() {
+        let spec = crate::capability::spec("fetch").expect("字典缺 fetch 键");
+        assert!(matches!(spec.stage, crate::capability::Stage::NotBuilt));
+        crate::AutoDriverRegistrar::register_builtin_drivers();
+        let declared: Vec<String> = crate::DriverRegistry::all_descriptors()
+            .into_iter()
+            .filter(|d| d.capability_keys().iter().any(|k| k == "fetch"))
+            .map(|d| d.id)
+            .collect();
+        assert!(declared.is_empty(), "取数通道未接，{declared:?} 不该声明 fetch");
+    }
+}

@@ -293,11 +293,13 @@ impl EditorHostPanel {
         for change in &pending {
             by_row.entry(change.row).or_default().push(change);
         }
+        // 【C8c】真值位图一起给：键值 / 值字面量按位图判定 NULL，字符串 'NULL' 不再当作 NULL
         let updates = crate::changes::commit_updates_rows(
             &table,
             &key,
             &entry.columns,
             &entry.rows,
+            Some(&entry.nulls),
             &by_row,
         )?;
 

@@ -3,6 +3,8 @@ use std::sync::Arc;
 use shared::error::{CoreError, DatabaseError};
 use shared::models::{QueryResult, Value};
 
+use crate::fetch::{Applied, Exhausted, FetchPlan, LimitImpl, Page, PageRows, PageSink};
+
 // 数据库对象元数据 DTO 已下沉 `shared::meta`（engine 瘦身第二刀前置小手术）：
 // persistence::metadata_cache 与 driver 两侧共用，此处重导出保持路径不变。
 pub use shared::meta::{
@@ -158,7 +160,12 @@ pub struct DataSourceMeta {
     pub server_version: Option<String>,
     /// 是否支持事务
     pub supports_transaction: bool,
-    /// 是否支持流式查询（大数据集分批返回）
+    /// 客户端库**具备**流式取数接口（不等于我们实现了流式交付）。
+    ///
+    /// B1 起不再映射界面能力位（`capability::MetaBit` 已移除 `Streaming`）：取数侧
+    /// 「是否真流式」由 [`crate::fetch::Transport::streaming`] 逐驱动声明、绑客户端库版本。
+    /// 本字段保留给插件通道（sidecar 把插件的 `streaming` 声明写进来，C7 接线时从这里
+    /// 派生 FetchCaps），删了就是静默丢信息。
     pub supports_streaming: bool,
     /// 是否支持 Arrow 格式（用于插件通信）
     pub supports_arrow: bool,
@@ -253,6 +260,14 @@ pub trait Transaction: Send + Sync {
     async fn rollback(&mut self) -> Result<(), CoreError>;
 }
 
+/// 客户端取消查询时写进错误正文的**诚实措辞**（A2）。
+///
+/// 当前四个 native 驱动的取消都只是 `select!` 放弃等待：返回后那条语句在服务端/阻塞线程里
+/// **可能仍在执行**（见 `docs/architecture/db-tool-remediation-plan.md` A2/A3）。
+/// 所以文案不能写"已取消"——那是 A3（按驱动真取消：PG `CancelToken`、MySQL `KILL QUERY`、
+/// SQLite `InterruptHandle`、DuckDB `interrupt()`）落地之后才有资格说的话。
+pub const CANCELLED_BY_CLIENT_REASON: &str = "已放弃等待（服务端可能仍在执行该语句）";
+
 /// 数据库抽象接口
 #[async_trait::async_trait]
 pub trait Database: Send + Sync {
@@ -285,6 +300,57 @@ pub trait Database: Send + Sync {
         sql: &str,
         cancel_token: tokio_util::sync::CancellationToken,
     ) -> Result<QueryResult, CoreError>;
+
+    /* ===== 取数通道（B2） ===== */
+
+    /// 按取数计划**推送**结果页。默认实现 = 现状行为：一次取完、推一页。
+    ///
+    /// 为什么先摆这个默认实现（而不是等三档上限一起接）：消费方（结果面板 / 导出 /
+    /// 洞察）从第一天就走同一条交付路径，「取完再截」与「分页推送」的差异只体现在
+    /// 驱动覆写，不在调用方分叉——否则每条消费路径都要写两套。
+    ///
+    /// 默认实现**用不上 `plan.limits`**：`Database` 上没有上限参数（四个内置驱动的
+    /// `FetchCaps.limit` 均为 `LimitImpl::None`），所以它全取之后只推一页，并在
+    /// `Applied` 里如实报 `limit: None`；真正的服务端上限由驱动覆写逐个接。
+    /// `plan` 留在签名里是为了覆写时不动调用方。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &FetchPlan,
+        sink: &mut dyn PageSink,
+    ) -> Result<Applied, CoreError> {
+        let _ = plan;
+        // 一页都还没取就已经被叫停（关 tab / 用户取消）：什么都不做，也不要报「取到 0 行」
+        // ——那是「查了但没结果」，与「没查」是两件事。
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::None,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+        let result = self.query(sql).await?;
+        let (rows, page_rows) = if result.batches.is_empty() {
+            let n = result.rows.len() as u64;
+            (n, PageRows::Values(result.rows))
+        } else {
+            let n = result
+                .batches
+                .iter()
+                .map(|b| b.num_rows() as u64)
+                .sum::<u64>();
+            (n, PageRows::Arrow(result.batches))
+        };
+        let applied = Applied::complete(rows);
+        // `Flow::Stop` 在这里只是「消费方不要了」：数据已经取完，不是被上限截断，
+        // 所以 applied 仍报 exhausted = Yes（事实如此），不伪装成 truncated。
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+        Ok(applied)
+    }
 
     /// 开始事务
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError>;
@@ -448,17 +514,26 @@ pub trait Database: Send + Sync {
     /// 新建连接=每次新 prepared 无红字，探针每次新建 10-82ms 全快）。批量方法 = 一条
     /// 新连接 + 每类对象各执行一次不同 SQL（无重复 prepared），展开结束连接即弃。
     ///
-    /// 默认实现逐类别调用（无连接数优化，安全但慢）；PG/MySQL 覆盖为单连接批量。
+    /// 默认实现逐类别调用（无连接数优化，安全但慢）。
+    ///
+    /// **实测事实（2026-11-29 审计）**：目前**没有任何驱动覆写本方法**，PG / MySQL 也一样
+    /// —— 展开一个 schema 会走 5 次查询。此前的注释写「PG/MySQL 覆盖为单连接批量」，
+    /// 那是文档失真（grep `introspect_schema_objects` 全仓只有本处定义）。
     async fn introspect_schema_objects(
         &self,
         catalog: &str,
         schema: &str,
     ) -> Result<SchemaObjects, CoreError> {
-        let tables = self.list_tables(catalog, Some(schema)).await?;
-        let procedures = self.list_procedures(catalog, Some(schema)).await?;
-        let functions = self.list_functions(catalog, Some(schema)).await?;
-        let sequences = self.list_sequences(catalog, Some(schema)).await?;
-        let triggers = self.list_triggers(catalog, Some(schema)).await?;
+        // 无 schema 层的驱动（MySQL / SQLite / DuckDB 单库）调用方传的是空串。
+        // 这里**原样**包成 `Some(schema)`：空串 → 缺省的兜底在各驱动内部
+        // （`mysql_native` 回落 catalog、`duckdb` 回落 `main`，均已带用例），
+        // 不在 trait 层重复写一遍（写了也只是第三层冗余，反向验证时拆掉仍全绿）。
+        let schema = Some(schema);
+        let tables = self.list_tables(catalog, schema).await?;
+        let procedures = self.list_procedures(catalog, schema).await?;
+        let functions = self.list_functions(catalog, schema).await?;
+        let sequences = self.list_sequences(catalog, schema).await?;
+        let triggers = self.list_triggers(catalog, schema).await?;
         Ok(SchemaObjects {
             tables,
             procedures,
@@ -596,6 +671,175 @@ impl PoolStatus {
             max_connections: 10,
             min_connections: 2,
         }
+    }
+}
+
+#[cfg(test)]
+mod execute_paged_default_tests {
+    //! B2：`Database::execute_paged` 的默认实现（一次取完、推一页）。
+    //!
+    //! 默认实现是**所有驱动**的起点：四个内置驱动这一刀都不覆写，所以它报的
+    //! `Applied` 就是产品里真实发生的事。断言盯三件：
+    //! 推了几次（必须恰好一次）、有没有谎报上限（必须 `None`）、
+    //! 「没查」与「查了 0 行」是否被分开（`Unknown` vs `Yes`）。
+
+    use std::sync::Arc;
+
+    use arrow::array::Int64Array;
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use shared::models::QueryResult;
+
+    use super::*;
+    use crate::fetch::{Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page, PageRows, PageSink};
+
+    struct StubDb {
+        result: QueryResult,
+    }
+
+    #[async_trait::async_trait]
+    impl Database for StubDb {
+        async fn query(&self, _sql: &str) -> Result<QueryResult, CoreError> {
+            Ok(self.result.clone())
+        }
+
+        async fn query_with_cancel(
+            &self,
+            sql: &str,
+            _cancel_token: tokio_util::sync::CancellationToken,
+        ) -> Result<QueryResult, CoreError> {
+            self.query(sql).await
+        }
+
+        async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
+            Err(shared::error::not_supported("stub 不支持事务"))
+        }
+
+        fn meta(&self) -> DataSourceMeta {
+            DataSourceMeta::sqlite()
+        }
+    }
+
+    struct RecordingSink {
+        stop: bool,
+        reply: Flow,
+        pushes: Vec<(usize, Applied)>,
+    }
+
+    impl RecordingSink {
+        fn continuing() -> Self {
+            Self {
+                stop: false,
+                reply: Flow::Continue,
+                pushes: Vec::new(),
+            }
+        }
+    }
+
+    impl PageSink for RecordingSink {
+        fn push(&mut self, page: Page) -> Flow {
+            let rows = match page.rows {
+                PageRows::Arrow(batches) => batches.iter().map(|b| b.num_rows()).sum(),
+                PageRows::Values(rows) => rows.len(),
+            };
+            self.pushes.push((rows, page.applied));
+            self.reply
+        }
+
+        fn should_stop(&self) -> bool {
+            self.stop
+        }
+    }
+
+    fn plan() -> FetchPlan {
+        FetchPlan {
+            limits: FetchLimits::default(),
+            mode: FetchMode::Auto,
+            op: FetchOp::First,
+        }
+    }
+
+    fn typed_result(rows: usize) -> QueryResult {
+        let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        let values = Arc::new(Int64Array::from(
+            (0..rows as i64).collect::<Vec<i64>>(),
+        ));
+        let batch = RecordBatch::try_new(schema, vec![values]).expect("构造批次");
+        QueryResult::from_batches(vec!["n".to_string()], vec![batch])
+    }
+
+    /// 一次取完 → 恰好推一页，且报「自然到底」。
+    #[tokio::test]
+    async fn default_implementation_pushes_one_page_and_reports_completion() {
+        let db = StubDb {
+            result: typed_result(3),
+        };
+        let mut sink = RecordingSink::continuing();
+        let applied = db
+            .execute_paged("SELECT n FROM t", &plan(), &mut sink)
+            .await
+            .expect("默认实现不应失败");
+
+        assert_eq!(sink.pushes.len(), 1, "一次取完只该推一页");
+        assert_eq!(sink.pushes[0].0, 3, "页里应带 3 行");
+        assert_eq!(applied.exhausted, Exhausted::Yes, "取完了就是取完了");
+        assert!(!applied.truncated, "没有上限通道，谈何截断");
+        assert_eq!(applied.scanned_hint, Some(3), "能拿到的行数如实报");
+    }
+
+    /// 取数**开始前**就被叫停：一页都不推，且报 `Unknown`（不能报「0 行、已到底」）。
+    #[tokio::test]
+    async fn a_stop_before_reading_returns_unknown_without_pushing() {
+        let db = StubDb {
+            result: typed_result(3),
+        };
+        let mut sink = RecordingSink {
+            stop: true,
+            ..RecordingSink::continuing()
+        };
+        let applied = db
+            .execute_paged("SELECT n FROM t", &plan(), &mut sink)
+            .await
+            .expect("默认实现不应失败");
+
+        assert!(sink.pushes.is_empty(), "被叫停就不该推");
+        assert_eq!(applied.exhausted, Exhausted::Unknown, "没查 = 不知道有没有更多");
+        assert_eq!(applied.scanned_hint, None, "没扫就不能编一个数");
+    }
+
+    /// 只有 `rows` 的降级源（无 Arrow batches）：行数要按 `rows.len()` 报，不能报 0。
+    #[tokio::test]
+    async fn values_only_result_keeps_its_row_count() {
+        let mut result = QueryResult::empty();
+        result.rows = vec![
+            vec![Value::Int(1)],
+            vec![Value::Int(2)],
+        ];
+        let db = StubDb { result };
+        let mut sink = RecordingSink::continuing();
+        let applied = db
+            .execute_paged("SELECT n FROM t", &plan(), &mut sink)
+            .await
+            .expect("默认实现不应失败");
+
+        assert_eq!(sink.pushes.len(), 1);
+        assert_eq!(sink.pushes[0].0, 2, "降级源的行数来自 rows");
+        assert_eq!(applied.scanned_hint, Some(2));
+    }
+
+    /// 默认实现没有上限通道，**不许**报 `ServerSide`/`ClientSideStop`：
+    /// 消费方要靠 `applied.limit` 决定状态栏文案，编一个值就是给用户看假话。
+    #[tokio::test]
+    async fn default_implementation_never_claims_a_limit_it_does_not_have() {
+        let db = StubDb {
+            result: typed_result(1),
+        };
+        let mut sink = RecordingSink::continuing();
+        let applied = db
+            .execute_paged("SELECT n FROM t", &plan(), &mut sink)
+            .await
+            .expect("默认实现不应失败");
+        assert_eq!(applied.limit, LimitImpl::None);
     }
 }
 

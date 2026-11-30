@@ -53,6 +53,106 @@ pub enum ConnectionMethod {
     Chain(Vec<ChainHop>),
 }
 
+/// 一次连接「拨到哪」与「证书该认谁」的分离表达。
+///
+/// # 为什么必须分开（取证）
+///
+/// 现状把两件事压在同一条 URL 里：隧道起来后 URL 的 host 被改写成 `127.0.0.1`
+/// （`chain.rs:103` / `chain.rs:148`），而 TLS 连接器用的名字**来自这条 URL**——
+/// tokio-postgres 把连接串里的 host 当 SNI / 校验域名传给 `MakeTlsConnect`，
+/// `mysql_async` 用 `Opts` 的 host 当校验域名。
+/// 结果是「隧道 + verify-full」必然失败：证书上的名字是 `db.prod.example.com`，
+/// 而握手时报上去的名字是 `127.0.0.1`。
+///
+/// 三个字段各管一件事：`target` 留用户原貌（审计 / UI / 错误消息），
+/// `dial` 是实际拨号串（可能被隧道或代理改写），
+/// `server_name` 是证书校验用的名字（`None` = 与 `dial` 的 host 相同）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// 用户填的那份（`Endpoint` 派生自它，审计对照用）。
+    pub target: String,
+    /// 实际拨号串（可能是 `127.0.0.1:<local_port>`）。
+    pub dial: String,
+    /// 证书该认的名字。只有 `dial` 的 host 与 `target` 的 host 不同时才有值。
+    pub server_name: Option<String>,
+    /// 层清单（C5）：这个连接"怎么到"（`via()` 人读路径）以及后续扩展位。
+    /// 空清单 = 直连（或调用方还没接层）。
+    pub plan: crate::layer::LayerPlan,
+}
+
+impl Endpoint {
+    /// 无改写的直连：`dial == target`，不产生 `server_name`。
+    pub fn from_url(url: impl Into<String>) -> Self {
+        let url = url.into();
+        Self {
+            target: url.clone(),
+            dial: url,
+            server_name: None,
+            plan: crate::layer::LayerPlan::empty(),
+        }
+    }
+
+    /// 隧道 / 代理改写后重建：保留原貌，按 host 变化决定证书名。
+    ///
+    /// 判据是 **host 变了才算改写**：`Direct` 分支返回同一串，此时
+    /// `server_name = None`（行为与 C4 之前完全一致）；只有真把 host 换成
+    /// `127.0.0.1` 的场景才把原 host 抬成证书名。
+    pub fn rewritten(url: &str, dial_url: &str) -> Self {
+        let original_host = crate::url_params::parse_host_port_from_url(url)
+            .ok()
+            .map(|(h, _)| h);
+        let dial_host = crate::url_params::parse_host_port_from_url(dial_url)
+            .ok()
+            .map(|(h, _)| h);
+        let server_name = match (original_host, dial_host) {
+            (Some(orig), Some(dial)) if orig != dial => Some(orig),
+            _ => None,
+        };
+        Self {
+            target: url.to_string(),
+            dial: dial_url.to_string(),
+            server_name,
+            plan: crate::layer::LayerPlan::empty(),
+        }
+    }
+
+    /// 改写 + 挂层清单（C5）。
+    ///
+    /// **单向派生**：若层清单里的 TLS 注入层带了 `server_name` 而字段本身为空，
+    /// 就回填到字段（`server_name` 仍是唯一读取点，`plan` 只提供路径描述与扩展位），
+    /// 反向不做——避免两份真源互相覆盖。
+    pub fn rewritten_with_plan(url: &str, dial_url: &str, plan: crate::layer::LayerPlan) -> Self {
+        let mut ep = Self::rewritten(url, dial_url);
+        ep.attach_plan(plan);
+        ep
+    }
+
+    /// 挂上（或替换）层清单，并做上面的单向派生。
+    pub fn attach_plan(&mut self, plan: crate::layer::LayerPlan) {
+        if self.server_name.is_none() {
+            if let Some(tls) = plan.tls() {
+                self.server_name = tls.server_name.clone();
+            }
+        }
+        self.plan = plan;
+    }
+
+    /// 人读路径：`socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full`。
+    pub fn via(&self) -> String {
+        self.plan.via()
+    }
+
+    /// 证书校验该用的名字：显式覆盖优先，否则取 `dial` 的 host。
+    pub fn verify_name(&self) -> Option<String> {
+        if let Some(name) = self.server_name.as_ref() {
+            return Some(name.clone());
+        }
+        crate::url_params::parse_host_port_from_url(&self.dial)
+            .ok()
+            .map(|(h, _)| h)
+    }
+}
+
 /// 结构化 TLS 请求：URL 表达不了的那部分 TLS 配置。
 ///
 /// 为什么需要：连接串只能表达「要不要加密」（`ssl-mode` / `sslmode` / `require_ssl`），
@@ -102,7 +202,7 @@ fn non_empty(v: Option<&str>) -> Option<&str> {
 }
 
 /// SSL/TLS 配置
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash, Type)]
 pub struct SslConfig {
     /// 是否验证服务器证书
     #[serde(default = "default_true")]
@@ -119,7 +219,7 @@ pub struct SslConfig {
 }
 
 /// TLS 版本
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Type)]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
 pub enum TlsVersion {
@@ -188,7 +288,7 @@ pub enum SshAuth {
 }
 
 /// 代理配置（HTTP/HTTPS/SOCKS）
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Type)]
 pub struct ProxyConfig {
     /// 代理服务器主机
     pub host: String,
@@ -205,7 +305,7 @@ pub struct ProxyConfig {
 }
 
 /// 代理认证
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Type)]
 pub struct ProxyAuth {
     /// 用户名
     pub username: String,
@@ -571,5 +671,54 @@ mod tests {
         let json = serde_json::to_string(&direct).unwrap();
         let back: ConnectionConfig = serde_json::from_str(&json).unwrap();
         assert!(matches!(back.method, ConnectionMethod::Direct));
+    }
+
+    // ---- C5c：Endpoint 携带层清单 ----
+
+    #[test]
+    fn endpoint_without_plan_is_still_direct() {
+        let ep = Endpoint::from_url("postgres://db.prod.example.com:5432/app");
+        assert!(ep.plan.is_empty());
+        assert_eq!(ep.via(), "");
+        assert_eq!(ep.server_name, None);
+    }
+
+    #[test]
+    fn rewritten_with_plan_backfills_server_name_only_when_field_is_empty() {
+        // 场景：URL 本身已经是 127.0.0.1（上层给的就是 localhost），
+        // 但层清单里的 TLS 注入层知道"证书该认 db.prod.example.com"。
+        let mut plan = crate::layer::LayerPlan::empty();
+        plan.push(crate::layer::Layer::Forward(
+            crate::layer::ForwardLayer::ssh("bastion", 22),
+        ));
+        plan.push(crate::layer::Layer::Inject(
+            crate::layer::InjectLayer::new(TlsRequest::new(SslMode::VerifyFull, SslConfig::default()))
+                .with_server_name("db.prod.example.com"),
+        ));
+
+        let ep = Endpoint::rewritten_with_plan(
+            "postgres://127.0.0.1:41234/app",
+            "postgres://127.0.0.1:41234/app",
+            plan.clone(),
+        );
+        assert_eq!(ep.server_name.as_deref(), Some("db.prod.example.com"), "应回填");
+        assert_eq!(ep.via(), "ssh:bastion:22 → tls:verify-full");
+        assert_eq!(ep.plan, plan);
+    }
+
+    #[test]
+    fn rewritten_with_plan_never_overwrites_an_existing_server_name() {
+        // 反向：rewritten 已按 host 变化算出 db.prod.example.com，层清单不得覆盖它。
+        let mut plan = crate::layer::LayerPlan::empty();
+        plan.push(crate::layer::Layer::Inject(
+            crate::layer::InjectLayer::new(TlsRequest::new(SslMode::VerifyCa, SslConfig::default()))
+                .with_server_name("attacker.example"),
+        ));
+        let ep = Endpoint::rewritten_with_plan(
+            "postgres://db.prod.example.com:5432/app",
+            "postgres://127.0.0.1:41234/app",
+            plan,
+        );
+        assert_eq!(ep.server_name.as_deref(), Some("db.prod.example.com"));
     }
 }

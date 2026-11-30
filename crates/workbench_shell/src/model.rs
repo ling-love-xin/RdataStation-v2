@@ -43,6 +43,8 @@ pub enum RightPanel {
     Archive,
     /// 数据对象（洞察 / 分析 / 联邦共用的公共选择器：所有可参与分析的对象一处分览）
     DataObjects,
+    /// 审计（语句 / 连接 / 隧道三桶只读视图；C6f）
+    Audit,
 }
 
 /// 边栏三模式。
@@ -100,12 +102,13 @@ impl LeftPanel {
 }
 
 impl RightPanel {
-    pub const ALL: [RightPanel; 5] = [
+    pub const ALL: [RightPanel; 6] = [
         RightPanel::Insight,
         RightPanel::Mock,
         RightPanel::History,
         RightPanel::Archive,
         RightPanel::DataObjects,
+        RightPanel::Audit,
     ];
 
     pub fn label(self) -> &'static str {
@@ -115,6 +118,7 @@ impl RightPanel {
             RightPanel::History => "历史",
             RightPanel::Archive => "存档详情",
             RightPanel::DataObjects => "数据对象",
+            RightPanel::Audit => "审计",
         }
     }
 
@@ -126,6 +130,7 @@ impl RightPanel {
             RightPanel::History => "icons/clock.svg",
             RightPanel::Archive => "icons/file-text.svg",
             RightPanel::DataObjects => "icons/table.svg",
+            RightPanel::Audit => "icons/shield.svg",
         };
         Icon::default().path(path)
     }
@@ -253,6 +258,7 @@ mod activity_icon_tests {
                 RightPanel::History => "icons/clock.svg",
                 RightPanel::Archive => "icons/file-text.svg",
                 RightPanel::DataObjects => "icons/table.svg",
+                RightPanel::Audit => "icons/shield.svg",
             };
             assert!(
                 gpui_kit::assets::AllAssets::get(path).is_some(),

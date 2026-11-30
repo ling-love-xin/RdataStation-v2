@@ -43,8 +43,6 @@ pub struct DriverConnectionConfig {
     pub connect_timeout: Option<u32>,
     /// 查询超时（秒，来自 AdvancedTab 性能策略）
     pub query_timeout: Option<u32>,
-    /// 连接池大小（来自 AdvancedTab 性能策略）
-    pub pool_size: Option<u32>,
     /// 心跳间隔（秒，来自 AdvancedTab 性能策略）
     pub heartbeat_interval: Option<u32>,
     /// 最大重连次数（来自 AdvancedTab 性能策略）
@@ -62,6 +60,23 @@ pub struct DriverConnectionConfig {
     #[serde(skip)]
     #[specta(skip)]
     pub tls: Option<connection::config::TlsRequest>,
+    /// 证书该认谁（`Endpoint.server_name`）：隧道把拨号地址改写成 `127.0.0.1` 之后，
+    /// 证书上的名字仍是用户填的那个 host。不带着它，`verify-full` 在隧道下必然失败。
+    ///
+    /// 与 `tls` 不同，这项**进 serde**：插件驱动同样需要它（`link-contract.md` §3 的
+    /// `server_name`），由连接入口随 `session.open` 的 params 交出去。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    /// 凭据的**引用**形式（`kss://auth/<auth_config_id>/password`，见
+    /// [`connection::secret_ref`]）。
+    ///
+    /// 与 `password` / `url_override` 里的内联凭据**并存**（C2b 第一步，双轨一个版本）：
+    /// 连接入口在档案有 `auth_config_id` 时填它，插件可用 `host.secret.resolve` 换
+    /// 一次性值；不认识该字段的驱动忽略它，行为与此前完全一致。
+    /// 宿主只有在驱动**运行期**声明了引用能力（`driver.describe`，沿用 C3a 的口径：
+    /// 清单可以撒谎，进程不会）之后，才敢抽掉明文——那是 C2b 的第二步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_ref: Option<String>,
 }
 
 impl DriverConnectionConfig {
@@ -82,12 +97,13 @@ impl DriverConnectionConfig {
             options: HashMap::new(),
             connect_timeout: None,
             query_timeout: None,
-            pool_size: None,
             heartbeat_interval: None,
             max_reconnect: None,
             encoding: None,
             driver_properties: HashMap::new(),
             tls: None,
+            server_name: None,
+            auth_ref: None,
         }
     }
 
@@ -151,12 +167,6 @@ impl DriverConnectionConfig {
         self
     }
 
-    /// 设置连接池大小
-    pub fn with_pool_size(mut self, size: u32) -> Self {
-        self.pool_size = Some(size);
-        self
-    }
-
     /// 设置心跳间隔
     pub fn with_heartbeat_interval(mut self, secs: u32) -> Self {
         self.heartbeat_interval = Some(secs);
@@ -200,6 +210,14 @@ impl DriverConnectionConfig {
     /// 设置预构建的 URL（绕过 to_url 自动构建）
     pub fn with_url_override(mut self, url: impl Into<String>) -> Self {
         self.url_override = Some(url.into());
+        self
+    }
+
+    /// 设置凭据引用（`kss://auth/<id>/password`；见 `auth_ref` 字段文档）。
+    ///
+    /// 空串 / 空白视为「没有引用」，不会写进一个指向不存在档案的指针。
+    pub fn with_auth_ref(mut self, auth_ref: Option<impl Into<String>>) -> Self {
+        self.auth_ref = auth_ref.map(Into::into).filter(|r| !r.trim().is_empty());
         self
     }
 
@@ -392,5 +410,90 @@ mod tests {
             cfg.to_url().expect("url"),
             "mysql://root:pw@h:3306/db?charset=utf8mb4"
         );
+    }
+
+    /// `pool_size` 已从配置模型里删掉（内核没有消费点，留着就是「配了无效」）。
+    ///
+    /// 这条测试守住两件事：
+    /// 1. 历史 JSON 里带 `pool_size` 也必须能反序列化（旧数据不能被读挂）；
+    /// 2. 序列化输出里不能再出现它（不要把死字段以新名字接回来）。
+    #[test]
+    fn legacy_pool_size_is_ignored_and_never_serialized() {
+        let legacy = r#"{
+            "driver": "mysql",
+            "name": "old",
+            "options": {},
+            "pool_size": 10,
+            "driver_properties": {}
+        }"#;
+        let cfg: DriverConnectionConfig =
+            serde_json::from_str(legacy).expect("旧配置必须仍能反序列化");
+        assert_eq!(cfg.driver, "mysql");
+
+        let json = serde_json::to_string(&cfg).expect("序列化");
+        assert!(
+            !json.contains("pool_size"),
+            "pool_size 已退役，序列化不能再出现：{json}"
+        );
+    }
+
+    /// `server_name`（C4）：隧道把拨号 host 改写成 `127.0.0.1` 之后，证书要认的名字。
+    ///
+    /// 它必须能被序列化出去 —— 插件驱动的 `session.open params` 就是这张 struct 的 JSON，
+    /// 插件端要按它去校验证书；同时**默认不出现**在输出里（直连不该多一个键），
+    /// 且旧配置（没有该字段）照样能读。
+    #[test]
+    fn server_name_serializes_only_when_present() {
+        let direct = DriverConnectionConfig::new("postgres");
+        let json = serde_json::to_string(&direct).expect("序列化");
+        assert!(
+            !json.contains("server_name"),
+            "直连不该凭空带出 server_name：{json}"
+        );
+
+        let mut tunnelled = DriverConnectionConfig::new("postgres");
+        tunnelled.server_name = Some("db.prod.example.com".to_string());
+        let json = serde_json::to_string(&tunnelled).expect("序列化");
+        assert!(
+            json.contains("\"server_name\":\"db.prod.example.com\""),
+            "隧道场景必须把证书名交给插件：{json}"
+        );
+
+        // 旧配置（字段还没诞生）反序列化 → None，不报错
+        let legacy = r#"{"driver":"postgres","name":"old","options":{},"driver_properties":{}}"#;
+        let cfg: DriverConnectionConfig = serde_json::from_str(legacy).expect("旧配置可读");
+        assert_eq!(cfg.server_name, None);
+    }
+
+    /// `auth_ref`（C2b 第一步）：引用必须能交到插件侧，且**默认不出现**；
+    /// 空白 id 不产生指向不存在档案的指针。
+    #[test]
+    fn auth_ref_serializes_only_when_present_and_rejects_blank() {
+        let plain = DriverConnectionConfig::new("postgres").with_password("hunter2");
+        let json = serde_json::to_string(&plain).expect("序列化");
+        assert!(
+            !json.contains("auth_ref"),
+            "没有认证档案的连接不该凭空带出引用：{json}"
+        );
+
+        let referenced = DriverConnectionConfig::new("postgres")
+            .with_password("hunter2")
+            .with_auth_ref(Some("kss://auth/a1/password"));
+        let json = serde_json::to_string(&referenced).expect("序列化");
+        assert!(
+            json.contains("\"auth_ref\":\"kss://auth/a1/password\""),
+            "引用要随 session.open 交给插件：{json}"
+        );
+        // 双轨：明文仍在（这一步不改变线上行为）
+        assert!(json.contains("\"password\":\"hunter2\""));
+
+        // 空白引用 = 没有引用
+        let blank = DriverConnectionConfig::new("postgres").with_auth_ref(Some("   "));
+        assert_eq!(blank.auth_ref, None);
+
+        // 旧配置（字段还没诞生）反序列化 → None，不报错
+        let legacy = r#"{"driver":"postgres","name":"old","options":{},"driver_properties":{}}"#;
+        let cfg: DriverConnectionConfig = serde_json::from_str(legacy).expect("旧配置可读");
+        assert_eq!(cfg.auth_ref, None);
     }
 }

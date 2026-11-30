@@ -32,19 +32,18 @@ pub async fn test_connection(config: DriverConnectionConfig) -> Result<TestResul
 
     // 与 `DataSourceRouter::route` 同一条口径：先按实现 id 直查，再按族回退。
     // 「测试连接」与「真连」若走两套解析，会出现测试通过、保存后打不开的错位。
-    let (resolved_id, factory) =
-        DriverRegistry::resolve_family(&config.driver).ok_or_else(|| {
+    // 回退的日志与报告由 `resolve_with_report` 统一产出（A7）；这里只要工厂，
+    // 报告由建连路径落进连接信息与审计。
+    let (resolution, factory) =
+        DriverRegistry::resolve_with_report(&config.driver).ok_or_else(|| {
             CoreError::connection(ConnectionError::DriverNotFound {
                 driver: config.driver.clone(),
             })
         })?;
-    if resolved_id != config.driver {
-        tracing::warn!(
-            requested = %config.driver,
-            resolved = %resolved_id,
-            "测试连接：驱动未注册，已按同族回退"
-        );
-    }
+
+    // C7b：与 `DataSourceRouter::route` 同一道守门。测试连接若比真连"宽容"，
+    // 就会出现「测试通过、保存后打不开」，而用户只看到保存后失败。
+    crate::driver::router::ensure_server_name_is_usable(&config, &resolution.resolved)?;
 
     // 独立会话：create 返回的 db 在函数退出即 drop，不会进入连接池/管理器。
     let db = factory.create(config.clone()).await?;
@@ -115,5 +114,27 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let result = rt.block_on(test_connection(config));
         assert!(result.is_err());
+    }
+
+    /// C7b：测试连接与真连必须同一道守门——文件型驱动收到证书名时，
+    /// 测试连接就得拒，不能"测通了、保存后打不开"。
+    ///
+    /// 这里断言的是 `CONN_TLS` 而不是随便一个错误：文案要指向"驱动不支持证书名"，
+    /// 否则用户会去查证书。
+    #[test]
+    fn test_connection_applies_the_same_server_name_gate() {
+        crate::AutoDriverRegistrar::register_builtin_drivers();
+        let mut config = DriverConnectionConfig::new("sqlite")
+            .with_url_override("sqlite://:memory:");
+        config.server_name = Some("db.prod.example.com".to_string());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt.block_on(test_connection(config)).expect_err("应被守门拒绝");
+        match err {
+            CoreError::Connection(ConnectionError::Tls { reason, .. }) => {
+                assert!(reason.contains("server_name"), "文案要说明是证书名的问题：{reason}");
+            }
+            other => panic!("应是 CONN_TLS，实得 {other:?}"),
+        }
     }
 }

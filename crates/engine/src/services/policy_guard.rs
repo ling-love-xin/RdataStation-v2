@@ -418,6 +418,140 @@ pub async fn resolve_for_connection(
 // 审计与运行日志同一套留存/清理策略，不另建表；`fields` 里带 conn / environment / outcome
 // 供过滤。**不阻塞执行**：写成 tokio 任务，写失败只打 warn（审计库不可用不该让 SQL 失败）。
 
+/// 审计三档开关（C6）。
+///
+/// 现状只有一个 `audit` 布尔（环境策略里的一行），要么全记、要么全不记。三档把它拆开：
+///
+/// | 档 | 管什么 | 何时要看 |
+/// |---|---|---|
+/// | `operation_record` | 连接级事件 + **被拦 / 待确认**的语句 | 合规审计：谁在什么时候被拦 |
+/// | `sql_log` | **放行**的语句（含参数脱敏后的文本） | 排障：跑了什么 |
+/// | `sensitive_table_alert` | 命中敏感表的额外告警（C6b 接） | 数据安全 |
+///
+/// **兼容口径**：没在 `advanced_options` 里显式配置时，三档一律等于旧 `audit` 布尔
+/// （`AuditToggles::legacy`）——现网行为逐字不变，不存在"升级后审计突然没了"。
+///
+/// **安全底线**：`operation_record` 管拦截事件，`sql_log` 只管放行语句。把 `sql_log`
+/// 关掉不会让"被拦语句"消失（那是 `operation_record` 的职责）；反之亦然。两个都关 =
+/// 该连接完全不审计（与旧 `audit = false` 等价）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AuditToggles {
+    pub operation_record: bool,
+    pub sql_log: bool,
+    pub sensitive_table_alert: bool,
+}
+
+impl AuditToggles {
+    /// 旧布尔 → 三档（全开或全关）。
+    pub fn legacy(audit_enabled: bool) -> Self {
+        Self {
+            operation_record: audit_enabled,
+            sql_log: audit_enabled,
+            sensitive_table_alert: audit_enabled,
+        }
+    }
+
+    /// 从连接/档案的 `advanced_options` 读覆盖项，缺省继承旧布尔。
+    ///
+    /// 支持的写法（同一 `audit` 键三种形态，优先级从高到低）：
+    /// - `"audit": {"operation": true, "sql": false, "sensitive": true}`
+    /// - `"audit": true` / `"audit": false`（整体开关，等价 `{"enabled": bool}`）
+    /// - `"audit": {"enabled": bool}`（未列出的档继承 `enabled`）
+    ///
+    /// 解析失败（非法 JSON / 类型不对）按缺省处理，不 panic、不影响执行。
+    pub fn from_advanced_options(advanced_options: Option<&str>, audit_enabled: bool) -> Self {
+        let fallback = Self::legacy(audit_enabled);
+        let Some(json) = advanced_options else {
+            return fallback;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+            return fallback;
+        };
+        let Some(audit) = value.get("audit") else {
+            return fallback;
+        };
+
+        match audit {
+            serde_json::Value::Bool(b) => Self::legacy(*b),
+            serde_json::Value::Object(map) => {
+                let enabled = map
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(audit_enabled);
+                let base = Self::legacy(enabled);
+                Self {
+                    operation_record: map
+                        .get("operation")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(base.operation_record),
+                    sql_log: map
+                        .get("sql")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(base.sql_log),
+                    sensitive_table_alert: map
+                        .get("sensitive")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(base.sensitive_table_alert),
+                }
+                .normalized()
+            }
+            _ => fallback,
+        }
+    }
+
+    /// 任一档开着就值得给观察层记一笔（供 C5 的 `ObserveMode` 互推）。
+    pub fn any_enabled(self) -> bool {
+        self.operation_record || self.sql_log || self.sensitive_table_alert
+    }
+
+    /// 与 `connection::layer::ObserveMode` 互推的档位：
+    /// 全关 → `Off`；只开连接事件 → `Connection`；其余（含敏感告警）→ `Full`。
+    pub fn observe_mode(self) -> connection::layer::ObserveMode {
+        use connection::layer::ObserveMode;
+        if !self.any_enabled() {
+            ObserveMode::Off
+        } else if self.operation_record && !self.sql_log && !self.sensitive_table_alert {
+            ObserveMode::Connection
+        } else {
+            ObserveMode::Full
+        }
+    }
+
+    /// `ObserveMode` → 三档（连接详情展示用；`Full` 三档全开）。
+    pub fn from_observe_mode(mode: connection::layer::ObserveMode) -> Self {
+        use connection::layer::ObserveMode;
+        match mode {
+            ObserveMode::Off => Self::legacy(false),
+            ObserveMode::Connection => Self {
+                operation_record: true,
+                sql_log: false,
+                sensitive_table_alert: false,
+            },
+            ObserveMode::Full => Self::legacy(true),
+        }
+    }
+
+    /// 放行语句要不要落 SQL 审计。
+    pub fn writes_allow(self) -> bool {
+        self.sql_log
+    }
+
+    /// 拦截 / 待确认 / 失败要不要落审计（**与 `sql_log` 无关**：这是安全底线）。
+    pub fn writes_event(self) -> bool {
+        self.operation_record
+    }
+
+    /// 敏感表命中要不要额外告警（`sensitive_table_alert`；当前无消费者，C6b 接）。
+    pub fn alerts_sensitive(self) -> bool {
+        self.sensitive_table_alert
+    }
+
+    fn normalized(self) -> Self {
+        // `sensitive` 只在有 SQL 或事件可记时才有意义，但保留原值即可（消费者各自判断）。
+        self
+    }
+}
+
 /// 写一条 SQL 审计（`outcome` = `allowed` / `denied`；`detail` = 错误码等补充）。
 pub fn audit_sql(
     conn_key: &str,
@@ -479,6 +613,121 @@ pub fn build_audit_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- C6a：审计三档 ----
+
+    #[test]
+    fn legacy_bool_maps_to_all_three_tiers() {
+        let on = AuditToggles::legacy(true);
+        assert!(on.operation_record && on.sql_log && on.sensitive_table_alert);
+        let off = AuditToggles::legacy(false);
+        assert!(!off.any_enabled());
+    }
+
+    #[test]
+    fn missing_or_invalid_config_inherits_the_legacy_bool() {
+        assert_eq!(
+            AuditToggles::from_advanced_options(None, true),
+            AuditToggles::legacy(true)
+        );
+        assert_eq!(
+            AuditToggles::from_advanced_options(Some("not json"), true),
+            AuditToggles::legacy(true)
+        );
+        assert_eq!(
+            AuditToggles::from_advanced_options(Some(r#"{"other":1}"#), false),
+            AuditToggles::legacy(false)
+        );
+        assert_eq!(
+            AuditToggles::from_advanced_options(Some(r#"{"audit":"yes"}"#), true),
+            AuditToggles::legacy(true),
+            "类型不对按缺省处理"
+        );
+    }
+
+    #[test]
+    fn audit_bool_form_overrides_every_tier() {
+        assert_eq!(
+            AuditToggles::from_advanced_options(Some(r#"{"audit":true}"#), false),
+            AuditToggles::legacy(true)
+        );
+        assert_eq!(
+            AuditToggles::from_advanced_options(Some(r#"{"audit":false}"#), true),
+            AuditToggles::legacy(false)
+        );
+    }
+
+    #[test]
+    fn object_form_splits_the_tiers() {
+        // 只记事件、不记 SQL、不告警敏感表：合规场景（"谁被拦了"要留，"跑了什么"不留）
+        let t = AuditToggles::from_advanced_options(
+            Some(r#"{"audit":{"operation":true,"sql":false,"sensitive":false}}"#),
+            false,
+        );
+        assert!(t.writes_event());
+        assert!(!t.writes_allow());
+        assert!(!t.alerts_sensitive());
+    }
+
+    #[test]
+    fn partial_object_inherits_enabled() {
+        // `enabled: true` 打底，只关 `sql`
+        let t = AuditToggles::from_advanced_options(
+            Some(r#"{"audit":{"enabled":true,"sql":false}}"#),
+            true,
+        );
+        assert!(t.operation_record);
+        assert!(!t.sql_log);
+        assert!(t.sensitive_table_alert, "未列出的档继承 enabled");
+
+        // 没有 `enabled` 时继承旧布尔（这里旧布尔是 false）
+        let t = AuditToggles::from_advanced_options(Some(r#"{"audit":{"sql":true}}"#), false);
+        assert!(!t.operation_record);
+        assert!(t.sql_log);
+    }
+
+    #[test]
+    fn sql_log_off_does_not_silence_denied_events() {
+        let t = AuditToggles {
+            operation_record: true,
+            sql_log: false,
+            sensitive_table_alert: false,
+        };
+        assert!(t.writes_event(), "被拦语句属于事件档，不能被 sql_log 关掉");
+        assert!(!t.writes_allow());
+
+        let t = AuditToggles {
+            operation_record: false,
+            sql_log: true,
+            sensitive_table_alert: false,
+        };
+        assert!(!t.writes_event());
+        assert!(t.writes_allow());
+    }
+
+    #[test]
+    fn observe_mode_maps_both_ways() {
+        use connection::layer::ObserveMode;
+        assert_eq!(AuditToggles::legacy(false).observe_mode(), ObserveMode::Off);
+        assert_eq!(
+            AuditToggles {
+                operation_record: true,
+                sql_log: false,
+                sensitive_table_alert: false,
+            }
+            .observe_mode(),
+            ObserveMode::Connection
+        );
+        assert_eq!(AuditToggles::legacy(true).observe_mode(), ObserveMode::Full);
+        assert_eq!(
+            AuditToggles::from_observe_mode(ObserveMode::Full),
+            AuditToggles::legacy(true)
+        );
+        assert_eq!(
+            AuditToggles::from_observe_mode(ObserveMode::Off),
+            AuditToggles::legacy(false)
+        );
+    }
 
     const ALL: SqlStatementType = SqlStatementType::Select;
 

@@ -11,16 +11,18 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::traits::MetadataBrowser;
 use crate::utils::{
-    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, SqlFlavor, affected_rows_result,
-    batch_to_string_rows, byte_offset_for_char, is_read_only_sql as shared_is_read_only_sql,
-    pg_constraint_kind, pg_fk_action, returns_rows, split_csv,
+    PG_LIST_CONSTRAINTS_SQL, PG_LIST_INDEXES_SQL, PG_TABLE_FACTS_SQL, PG_VIEW_SOURCE_SQL, SqlFlavor,
+    affected_rows_result, batch_to_string_rows, byte_offset_for_char,
+    is_read_only_sql as shared_is_read_only_sql, pg_constraint_kind, pg_fk_action, returns_rows,
+    split_csv,
 };
 use crate::{
     ColumnDetail, ConstraintDetail, DataSourceMeta, Database, IndexDetail, NodeDetail, NodeInfo,
@@ -33,6 +35,59 @@ use shared::models::{ArrowBatch, QueryResult, Value};
 // PostgreSQL Native Database 结构体
 // ============================================================================
 
+/// 让证书校验认 `server_name`、拨号仍走连接串 host 的 `MakeTlsConnect`。
+///
+/// # 为什么必须自己包一层（取证）
+///
+/// `postgres-native-tls 0.5.3` 的 `MakeTlsConnector::make_tls_connect(&mut self, domain)`
+/// 直接把 tokio-postgres 传进来的 `domain` 当成 SNI / 校验域名（crate 源码 `src/lib.rs:94-96`），
+/// 而 tokio-postgres 的 `domain` 来自**连接串的 host**。隧道起来后连接串 host 被改写成
+/// `127.0.0.1`（`connection::chain::apply_network_method`），于是证书校验拿 `127.0.0.1`
+/// 去比 `db.prod.example.com` 的证书 —— `verify-full` 在隧道下必然失败。
+///
+/// 这一层只拦 `domain` 一件事，其余握手逻辑复用 crate 的 `TlsConnector` / `TlsStream`，
+/// 不再自己实现一遍 TLS 流。
+#[derive(Clone)]
+pub(crate) struct DomainTlsConnector {
+    connector: native_tls::TlsConnector,
+    /// `Some` 时忽略连接串的 host（那是拨号地址），用证书上的名字。
+    server_name: Option<String>,
+}
+
+impl DomainTlsConnector {
+    pub(crate) fn new(connector: native_tls::TlsConnector, server_name: Option<&str>) -> Self {
+        Self {
+            connector,
+            server_name: server_name.map(str::to_string),
+        }
+    }
+
+    /// 证书该校验哪个名字：有覆盖用覆盖，否则用拨号地址（= 连接串 host，旧行为）。
+    ///
+    /// 单独抽出来是为了可被单测锁住——`make_tls_connect` 只有真握手才会被调用，
+    /// 而"覆盖没被用上"正是本刀要防的那个回归。
+    fn cert_domain<'a>(&'a self, dial_domain: &'a str) -> &'a str {
+        self.server_name.as_deref().unwrap_or(dial_domain)
+    }
+}
+
+impl<S> tokio_postgres::tls::MakeTlsConnect<S> for DomainTlsConnector
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static + Send,
+{
+    type Stream = postgres_native_tls::TlsStream<S>;
+    type TlsConnect = postgres_native_tls::TlsConnector;
+    type Error = native_tls::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let effective = self.cert_domain(domain).to_owned();
+        Ok(postgres_native_tls::TlsConnector::new(
+            self.connector.clone(),
+            &effective,
+        ))
+    }
+}
+
 /// PostgreSQL 官方驱动数据库实例
 ///
 /// 封装 `tokio_postgres::Client`，通过 `Database` trait 提供统一的查询/执行接口。
@@ -41,6 +96,21 @@ use shared::models::{ArrowBatch, QueryResult, Value};
 pub struct PostgresNativeDatabase {
     client: Arc<Mutex<tokio_postgres::Client>>,
     server_version: Option<String>,
+    /// 事务对象未 commit/rollback 就被丢弃时置位。
+    ///
+    /// `BEGIN` 是**会话级状态**：事务句柄 drop 后会话仍停在事务里，若直接复用连接，
+    /// 后续查询会落进这个未提交事务（读到未提交数据、rollback 连带作废）。
+    /// 所以 drop 只能留标记，下一次取连接时补一次 `ROLLBACK` 自愈（见
+    /// [`heal_leaked_transaction`]）。
+    tx_leaked: Arc<AtomicBool>,
+    /// 真取消句柄（A3）：`CancelToken` 走**独立短连接**向服务端发 CancelRequest，
+    /// 服务端据此真正中断正在跑的语句。`from_client*` 构造没有建连过程，拿不到它。
+    cancel_token: Option<tokio_postgres::CancelToken>,
+    /// 取消请求要按建连时**同一款** TLS 连接器再握一次手（tokio-postgres 的接口要求）。
+    ///
+    /// 存的是带 `server_name` 覆盖的那一层（[`DomainTlsConnector`]），
+    /// 取消用的短连接也会认证书上的名字，而不是拨号地址。
+    tls_make: Option<DomainTlsConnector>,
 }
 
 impl PostgresNativeDatabase {
@@ -58,16 +128,34 @@ impl PostgresNativeDatabase {
         url: &str,
         tls_request: Option<&connection::config::TlsRequest>,
     ) -> Result<Self, CoreError> {
-        let tls_connector = pg_tls_connector(tls_request)?;
-        let tls = postgres_native_tls::MakeTlsConnector::new(tls_connector);
+        Self::new_with_tls_server_name(url, tls_request, None).await
+    }
 
-        let (client, connection) = tokio_postgres::connect(url, tls).await.map_err(|e| {
-            CoreError::database(DatabaseError::Driver {
-                db_type: "postgres_native".to_string(),
-                operation: "connect".to_string(),
-                source: e.to_string(),
-            })
-        })?;
+    /// 与 [`Self::new_with_tls`] 相同，但显式给出**证书该认的名字**。
+    ///
+    /// `server_name = None` 时行为与旧路径完全一致（用连接串的 host）。
+    /// 有值（隧道 / 代理改写后的场景）时，SNI 与证书校验都用它 —— 拨号地址仍是连接串里的
+    /// `127.0.0.1:<port>`。这就是"隧道 + verify-full 同时成立"的实现点。
+    pub async fn new_with_tls_server_name(
+        url: &str,
+        tls_request: Option<&connection::config::TlsRequest>,
+        server_name: Option<&str>,
+    ) -> Result<Self, CoreError> {
+        let tls_connector = pg_tls_connector(tls_request)?;
+        let tls_make = DomainTlsConnector::new(tls_connector, server_name);
+
+        let (client, connection) = tokio_postgres::connect(url, tls_make.clone())
+            .await
+            .map_err(|e| {
+                CoreError::database(DatabaseError::Driver {
+                    db_type: "postgres_native".to_string(),
+                    operation: "connect".to_string(),
+                    source: e.to_string(),
+                })
+            })?;
+
+        // 取消句柄必须在建连时取：它带着服务端分配的 backend pid + secret key
+        let cancel_token = client.cancel_token();
 
         // 在后台任务中驱动连接事件循环
         tokio::spawn(async move {
@@ -89,6 +177,9 @@ impl PostgresNativeDatabase {
         Ok(Self {
             client: Arc::new(Mutex::new(client)),
             server_version,
+            tx_leaked: Arc::new(AtomicBool::new(false)),
+            cancel_token: Some(cancel_token),
+            tls_make: Some(tls_make),
         })
     }
 
@@ -97,6 +188,9 @@ impl PostgresNativeDatabase {
         Self {
             client: Arc::new(Mutex::new(client)),
             server_version: None,
+            tx_leaked: Arc::new(AtomicBool::new(false)),
+            cancel_token: None,
+            tls_make: None,
         }
     }
 
@@ -108,6 +202,9 @@ impl PostgresNativeDatabase {
         Self {
             client: Arc::new(Mutex::new(client)),
             server_version,
+            tx_leaked: Arc::new(AtomicBool::new(false)),
+            cancel_token: None,
+            tls_make: None,
         }
     }
 }
@@ -314,6 +411,16 @@ fn pg_native_cell_as_text(row: &tokio_postgres::Row, idx: usize) -> Option<Strin
         return Some(v.0);
     }
     if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgPoint>>(idx) {
+        return Some(v.0);
+    }
+    // B4e：`timetz` / `money` / `bit`（`varbit`）此前同样取回 NULL（真机实测。
+    if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgTimeTz>>(idx) {
+        return Some(v.0);
+    }
+    if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgMoney>>(idx) {
+        return Some(v.0);
+    }
+    if let Ok(Some(v)) = row.try_get::<_, Option<pg_wire::PgBit>>(idx) {
         return Some(v.0);
     }
     // 数组：`postgres-types` 对 `Vec<T>`（`T: FromSql`）本来就有实现，只是从没试过
@@ -578,15 +685,34 @@ fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
     nodes
 }
 
+/// 自愈：上一次事务句柄未 commit/rollback 就被丢弃时，会话仍停在事务里。
+///
+/// 取到连接的第一件事就是补一次 `ROLLBACK`。PG 在"本来就不在事务中"时收到
+/// `ROLLBACK` 只发 Notice（warning）而不是 Error，所以无条件可调。
+async fn heal_leaked_transaction(client: &tokio_postgres::Client, leaked: &AtomicBool) {
+    if leaked.swap(false, Ordering::SeqCst) {
+        if let Err(e) = client.batch_execute("ROLLBACK").await {
+            tracing::warn!(target: "postgres_native", "回滚遗留事务失败: {}", e);
+        }
+    }
+}
+
 // ============================================================================
 // Database trait 实现
 // ============================================================================
+
+/// `query_portal` 的 `max_rows` 是 `i32`；`≤ 0` 在 tokio-postgres 里表示「全取」，
+/// 所以这里**永远不返回 0**（`want + 1` 至少是 1）。
+fn pg_portal_limit(rows: u64) -> i32 {
+    rows.max(1).min(i32::MAX as u64) as i32
+}
 
 #[async_trait::async_trait]
 impl Database for PostgresNativeDatabase {
     async fn query(&self, sql: &str) -> Result<QueryResult, CoreError> {
         let is_read_only = is_read_only_sql(sql);
         let client = self.client.lock().await;
+        heal_leaked_transaction(&client, &self.tx_leaked).await;
 
         // B5 / P0.6：不返回结果集的写语句走 `execute`，拿驱动的真实影响行数
         if !is_read_only && !returns_rows(sql) {
@@ -620,6 +746,164 @@ impl Database for PostgresNativeDatabase {
         build_query_result(&columns, &rows, is_read_only)
     }
 
+    /// B5b：PG 的真 push —— `bind` + `query_portal(max_rows)` 让**服务端**在
+    /// `max_rows` 处挂起（协议里的 `PortalSuspended`），而不是把全部行发回来再丢。
+    ///
+    /// 为什么必须借事务：`Portal` 只在创建它的事务内有效（tokio-postgres
+    /// `portal.rs:29` 的注释），`Client` 上没有 `bind` / `query_portal`——
+    /// 这两个方法只在 `Transaction` 上（`transaction.rs:214/246`）。只读查询
+    /// 用事务 + `rollback` 收尾：不提交任何写，语义与直接 `query` 等价。
+    ///
+    /// **一次往返判「到底没有」**：`max_rows = want + 1`。
+    /// - 返回 `want + 1` 行 ⇒ 服务端在挂起点被拦住、确实还有更多 → 取前 `want` 行、
+    ///   报 `truncated` / `Exhausted::No`；
+    /// - 返回 ≤ `want` 行 ⇒ 服务端在到达挂起点之前就给完了 → `Exhausted::Yes`。
+    ///
+    /// 这样不需要「再探一行」的第二次往返。
+    ///
+    /// `Next{offset}` 的 skip 必须**真消耗**：portal 只能前进。所以先按
+    /// `query_portal(≤1000)` 分块把 offset 行取走（每块立即 drop，内存恒定），
+    /// 再取下一页。跳过的行仍会被扫描——`scanned_hint` 如实报 `skip + 实取`。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ServerSide,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            // PG 的 `server_cursor = false`（portal 活不过这一次调用），所以 `Range`
+            // 按「跳 lo、取 hi-lo」处理，与 `Next` 同义。
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        // 非只读语句：不为它开 portal。写语句的价值是「影响行数」，那条路在
+        // `query` 的 `execute` 分支；这里退回默认实现的形状（全取一页）。
+        if !is_read_only_sql(sql) {
+            let result = self.query(sql).await?;
+            let (n, page_rows) = if result.batches.is_empty() {
+                (result.rows.len() as u64, PageRows::Values(result.rows))
+            } else {
+                (
+                    result
+                        .batches
+                        .iter()
+                        .map(|b| b.num_rows() as u64)
+                        .sum::<u64>(),
+                    PageRows::Arrow(result.batches),
+                )
+            };
+            let applied = Applied::complete(n);
+            let _flow = sink.push(Page {
+                rows: page_rows,
+                applied,
+            });
+            return Ok(applied);
+        }
+
+        let mut guard = self.client.lock().await;
+        heal_leaked_transaction(&guard, &self.tx_leaked).await;
+
+        let tx = guard
+            .transaction()
+            .await
+            .map_err(|e| query_error(sql, e))?;
+        let stmt = tx.prepare(sql).await.map_err(|e| query_error(sql, e))?;
+        let portal = tx
+            .bind(&stmt, &[])
+            .await
+            .map_err(|e| query_error(sql, e))?;
+
+        // ── 1) 消耗 offset（分块，内存恒定） ──
+        let mut remaining = skip;
+        let mut consumed = 0u64;
+        while remaining > 0 {
+            let chunk = remaining.min(1000);
+            let rows = tx
+                .query_portal(&portal, pg_portal_limit(chunk))
+                .await
+                .map_err(|e| query_error(sql, e))?;
+            let got = rows.len() as u64;
+            drop(rows);
+            consumed += got;
+            if got < chunk {
+                // 表比 offset 短：没有下一页，如实报「已到底」。
+                drop(portal);
+                let _ = tx.rollback().await;
+                let applied = Applied {
+                    limit: LimitImpl::ServerSide,
+                    truncated: false,
+                    exhausted: Exhausted::Yes,
+                    scanned_hint: Some(consumed),
+                };
+                let _flow = sink.push(Page {
+                    rows: PageRows::Values(Vec::new()),
+                    applied,
+                });
+                return Ok(applied);
+            }
+            remaining -= chunk;
+        }
+
+        // ── 2) 取本页（多要一行用来判到底） ──
+        let fetched = tx
+            .query_portal(&portal, pg_portal_limit(want + 1))
+            .await
+            .map_err(|e| query_error(sql, e))?;
+
+        let columns: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
+
+        drop(portal);
+        // 只读查询：rollback 与 commit 等价，rollback 不写 WAL、不等提交确认。
+        let _ = tx.rollback().await;
+
+        let total = fetched.len() as u64;
+        let extra = total > want;
+        let keep = if extra { want } else { total } as usize;
+
+        let applied = Applied {
+            limit: LimitImpl::ServerSide,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: Some(consumed + total),
+        };
+
+        let page_rows = if keep == 0 {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![postgres_native_rows_to_arrow(
+                &columns,
+                &fetched[..keep],
+            )?])
+        };
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
+    }
+
     async fn query_with_params(
         &self,
         sql: &str,
@@ -627,6 +911,7 @@ impl Database for PostgresNativeDatabase {
     ) -> Result<QueryResult, CoreError> {
         let is_read_only = is_read_only_sql(sql);
         let client = self.client.lock().await;
+        heal_leaked_transaction(&client, &self.tx_leaked).await;
 
         let pg_params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = params
             .iter()
@@ -690,11 +975,16 @@ impl Database for PostgresNativeDatabase {
         let sql_owned = sql.to_string();
         let sql_for_cancel = sql.to_string();
         let client = self.client.clone();
+        let leaked = self.tx_leaked.clone();
+        // A3 真取消：句柄与 TLS 连接器都可 Clone，移进 select 的取消分支。
+        let cancel_handle = self.cancel_token.clone();
+        let cancel_connector = self.tls_make.clone();
 
         tokio::select! {
             result = async move {
                 let is_read_only = is_read_only_sql(&sql_owned);
                 let guard = client.lock().await;
+                heal_leaked_transaction(&guard, &leaked).await;
 
                 // B5 / P0.6：不返回结果集的写语句走 `execute`，拿驱动的真实影响行数
                 if !is_read_only && !returns_rows(&sql_owned) {
@@ -726,9 +1016,19 @@ impl Database for PostgresNativeDatabase {
                 build_query_result(&columns, &rows, is_read_only)
             } => result,
             _ = cancel_token.cancelled() => {
+                // A3：**真取消**。`CancelToken` 里带着建连时服务端分配的 backend pid + secret key，
+                // 用一条独立短连接发 CancelRequest，服务端会真的中断正在跑的那条语句。
+                // 失败不升级为返回错误：取消本身就是"尽力而为"，且连接已断/语句已结束时
+                // 服务端也无从回报（tokio-postgres 文档：只有连不上才报错）。
+                if let (Some(handle), Some(connector)) = (cancel_handle, cancel_connector) {
+                    // 取消走独立短连接，也必须认同一张证书名（`DomainTlsConnector` 里带着它）
+                    if let Err(e) = handle.cancel_query(connector).await {
+                        tracing::warn!(target: "postgres_native", "发送取消请求失败: {}", e);
+                    }
+                }
                 Err(CoreError::database(DatabaseError::Query {
                     sql: sql_for_cancel,
-                    reason: "Query cancelled".to_string(),
+                    reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
                     position: None,
                     location: None,
                 }))
@@ -742,7 +1042,13 @@ impl Database for PostgresNativeDatabase {
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
-        let client = self.client.lock().await;
+        // 事务是**会话级状态**：整个事务期必须独占这条连接，否则并发查询会落进
+        // 这个未提交事务（`BEGIN` 之后同一会话的任何语句天然属于本事务）。
+        // 用 `lock_owned` 把 guard 直接移进事务句柄，commit/rollback 或 drop 时释放——
+        // 原先"BEGIN 后 drop(client)"的写法会让锁在事务期空转，等于没有隔离。
+        let client = Arc::clone(&self.client).lock_owned().await;
+        // 上一次事务句柄被丢弃时留下的未提交事务，先补一次 ROLLBACK（否则 BEGIN 会变成嵌套）。
+        heal_leaked_transaction(&client, &self.tx_leaked).await;
         client.batch_execute("BEGIN").await.map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "postgres_native".to_string(),
@@ -750,11 +1056,10 @@ impl Database for PostgresNativeDatabase {
                 source: e.to_string(),
             })
         })?;
-        // Drop the lock so transaction can use the client
-        drop(client);
 
         Ok(Box::new(PostgresNativeTransaction {
-            client: self.client.clone(),
+            client: Some(client),
+            leaked: Arc::clone(&self.tx_leaked),
             active: true,
         }))
     }
@@ -778,14 +1083,96 @@ impl Database for PostgresNativeDatabase {
     }
 
     async fn pool_status(&self) -> Option<PoolStatus> {
+        // A4：报真实占用，别再写死 `idle: 0 / active: 1`。
+        // 单连接模式下「锁是否被拿走」就是全部事实：能 try_lock 到 = 空闲，
+        // 拿不到 = 有人（事务 / 查询）正占着。A1 之后事务独占这条连接，
+        // 这里也就成了「事务正在占用」的可见信号。
+        let busy = self.client.try_lock().is_err();
         Some(PoolStatus {
             size: 1,
-            idle: 0,
-            active: 1,
+            idle: usize::from(!busy),
+            active: usize::from(busy),
             waiting: 0,
             max_connections: 1,
             min_connections: 1,
         })
+    }
+
+    /// 表的汇总事实：`pg_class.reltuples`（行数估计）+ `pg_index` 计数。
+    ///
+    /// **未 ANALYZE 过的表 `reltuples = -1`** → 这里返回 `None`（不知道），不把它
+    /// 当成 0 行；索引个数含主键索引（与 `list_indexes` 的明细同源）。
+    async fn table_facts(
+        &self,
+        _catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let result = self
+            .query_with_params(
+                PG_TABLE_FACTS_SQL,
+                vec![
+                    Value::Text(schema.unwrap_or("public").to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let row_count = row[0]
+            .parse::<i64>()
+            .ok()
+            .and_then(|n| (n >= 0).then_some(n as u64));
+        Ok(Some(crate::TableFacts {
+            index_count: row[1].parse::<u32>().ok(),
+            row_count,
+        }))
+    }
+
+    /// 视图 / 物化视图的**源版** `CREATE ... VIEW`；普通表返回 `None`（交给上层合成器）。
+    ///
+    /// `ddl_source` 此前只在 SQLite / DuckDB 上声明（PG 确实没有 `SHOW CREATE TABLE`），
+    /// 于是 PG 视图的「DDL」分区一直置灰。视图没有合成器（`create_table_ddl` 生不出
+    /// `CREATE VIEW`），源版是唯一来源，而 `relkind = 'v'|'m'` 的 `AS` 之后那段 SELECT
+    /// 在 catalog 里就是原文（`pg_get_viewdef`）。视图属性面板现在绕过驱动声明直接问一次
+    /// （见 `database::property_panel::should_query_ddl`），这里负责回答。
+    async fn get_table_ddl(
+        &self,
+        _catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let result = self
+            .query_with_params(
+                PG_VIEW_SOURCE_SQL,
+                vec![
+                    Value::Text(schema.unwrap_or("public").to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let body = row.get(1).map(String::as_str).unwrap_or("");
+        if body.trim().is_empty() {
+            return Ok(None);
+        }
+        let qualified = format!(
+            "{}.{}",
+            pg_quote_ident(schema.unwrap_or("public")),
+            pg_quote_ident(table)
+        );
+        match row[0].as_str() {
+            "v" => Ok(Some(format!("CREATE VIEW {qualified} AS\n{body}"))),
+            "m" => Ok(Some(format!("CREATE MATERIALIZED VIEW {qualified} AS\n{body}"))),
+            _ => Ok(None),
+        }
     }
 
     /// 列举索引 —— **与 `postgres`（sqlx）共用同一份 SQL**（`utils::PG_LIST_INDEXES_SQL`）。
@@ -989,29 +1376,32 @@ impl Database for PostgresNativeDatabase {
 
 /// PostgreSQL 本地事务句柄
 ///
-/// 与数据库共享同一个 `tokio_postgres::Client`，通过 BEGIN/COMMIT/ROLLBACK
-/// 管理事务生命周期。Drop 时若事务仍活跃则自动回滚。
+/// **持有连接独占锁**（`OwnedMutexGuard`）直到 commit/rollback。`BEGIN` 是会话级
+/// 状态，不独占就会出现"另一个查询落进本事务"（读未提交数据 / 被一起回滚）。
+/// commit/rollback 成功后立刻 `take()` 释放 guard——事务都结束了还占着连接，
+/// 会让后续查询白等到事务句柄被丢弃为止（A1 测试实测到这一点）。
+/// Drop 时若事务仍活跃，只能在数据库对象上留"待回滚"标记，由下一次取连接自愈。
 pub struct PostgresNativeTransaction {
-    client: Arc<Mutex<tokio_postgres::Client>>,
+    client: Option<OwnedMutexGuard<tokio_postgres::Client>>,
+    leaked: Arc<AtomicBool>,
     active: bool,
 }
 
 #[async_trait::async_trait]
 impl Transaction for PostgresNativeTransaction {
     async fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError> {
-        if !self.active {
+        let Some(client) = self.client.as_ref() else {
             return Err(CoreError::database(DatabaseError::Driver {
                 db_type: "postgres_native".to_string(),
                 operation: "query".to_string(),
                 source: "Transaction already closed".to_string(),
             }));
-        }
+        };
         let is_read_only = is_read_only_sql(sql);
-        let client = self.client.lock().await;
 
         // B5 / P0.6：事务内的写语句同样要真实影响行数
         if !is_read_only && !returns_rows(sql) {
-            return execute_writing(&client, sql).await;
+            return execute_writing(&**client, sql).await;
         }
 
         let rows = client
@@ -1021,7 +1411,7 @@ impl Transaction for PostgresNativeTransaction {
 
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
-            let columns = describe_columns_pg_native(&client, sql).await?;
+            let columns = describe_columns_pg_native(&**client, sql).await?;
             return Ok(QueryResult {
                 columns,
                 batches: vec![],
@@ -1043,8 +1433,13 @@ impl Transaction for PostgresNativeTransaction {
         if !self.active {
             return Ok(());
         }
-        let client = self.client.lock().await;
-        client.batch_execute("COMMIT").await.map_err(|e| {
+        let Some(client) = self.client.as_ref() else {
+            self.active = false;
+            return Ok(());
+        };
+        // 借用只跨这一句 await，随后才能 `take()` 释放
+        let outcome = client.batch_execute("COMMIT").await;
+        outcome.map_err(|e| {
             CoreError::database(DatabaseError::Driver {
                 db_type: "postgres_native".to_string(),
                 operation: "commit".to_string(),
@@ -1052,6 +1447,8 @@ impl Transaction for PostgresNativeTransaction {
             })
         })?;
         self.active = false;
+        // 立刻归还连接：事务已结束，不再需要独占
+        self.client.take();
         Ok(())
     }
 
@@ -1059,26 +1456,31 @@ impl Transaction for PostgresNativeTransaction {
         if !self.active {
             return Ok(());
         }
-        let client = self.client.lock().await;
-        if let Err(e) = client.batch_execute("ROLLBACK").await {
+        let Some(client) = self.client.as_ref() else {
+            self.active = false;
+            return Ok(());
+        };
+        let outcome = client.batch_execute("ROLLBACK").await;
+        if let Err(e) = outcome {
             tracing::warn!("PostgreSQL native transaction rollback error: {}", e);
+            // 回滚失败：保留 guard，交给 drop → 下一次取连接自愈，不能假装干净
+            return Ok(());
         }
         self.active = false;
+        self.client.take();
         Ok(())
     }
 }
 
 impl Drop for PostgresNativeTransaction {
     fn drop(&mut self) {
-        // If still active on drop, we can't do async cleanup here.
-        // The ROLLBACK will happen naturally when PostgreSQL detects
-        // the transaction is no longer in use, or it may be left open.
-        // In practice, the connection will be reused and any uncommitted
-        // changes won't be visible.
+        // 不能在这里做异步清理（drop 里没法 await），只能把"会话可能仍在事务中"
+        // 的事实留给数据库对象：下一次取连接时先补 ROLLBACK。
         if self.active {
+            self.leaked.store(true, Ordering::SeqCst);
             tracing::warn!(
                 "PostgresNativeTransaction dropped without commit/rollback; \
-                 transaction may remain open until connection reuse"
+                 the session will be rolled back on next connection use"
             );
         }
     }
@@ -1243,6 +1645,23 @@ impl MetadataBrowser for PostgresNativeDatabase {
     }
 }
 
+/// PG 标识符引用：双引号包住，内部的双引号按 SQL 规则翻倍。
+///
+/// 视图的 `CREATE VIEW` 文本要能直接粘回 psql 执行，所以名字必须带引号：`My View`
+/// 或不间大小写混排的标识符不加引号会变成另一张表。
+fn pg_quote_ident(ident: &str) -> String {
+    let mut out = String::with_capacity(ident.len() + 2);
+    out.push('"');
+    for ch in ident.chars() {
+        if ch == '"' {
+            out.push('"');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1251,6 +1670,14 @@ mod tests {
     const PG_URL: &str = "postgresql://postgres:postgresql@localhost:5432/business_db";
 
     /// 校验策略（纯函数）：无请求 = 历史行为（不校验）；verify 档才开校验，
+    /// 视图 DDL 里的标识符必须带引号：空格、混排大小写、内嵌双引号都要能原样拼回。
+    #[test]
+    fn view_ddl_identifiers_are_quoted() {
+        assert_eq!(super::pg_quote_ident("public"), "\"public\"");
+        assert_eq!(super::pg_quote_ident("My View"), "\"My View\"");
+        assert_eq!(super::pg_quote_ident("a\"b"), "\"a\"\"b\"");
+    }
+
     /// `verify-ca` 不校主机名、`verify-full` 两者都校。
     #[test]
     fn tls_policy_follows_the_request() {
@@ -1323,6 +1750,36 @@ mod tests {
 
         // 不提供任何请求：旧行为（不校验）仍然可构造连接器
         assert!(pg_tls_connector(None).is_ok());
+    }
+
+    /// C4a 回归：没有 `server_name` 时，证书认的就是连接串 host（旧行为逐字保持）。
+    #[test]
+    fn cert_domain_without_override_is_the_dial_host() {
+        let base = native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .expect("构造 TLS 连接器");
+        let connector = DomainTlsConnector::new(base, None);
+        assert_eq!(connector.cert_domain("127.0.0.1"), "127.0.0.1");
+        assert_eq!(connector.cert_domain("db.prod.example.com"), "db.prod.example.com");
+    }
+
+    /// C4a 回归：隧道把拨号地址改写成 127.0.0.1 之后，证书仍必须认原来那个 host。
+    ///
+    /// 这条是本刀的判据本身——`postgres-native-tls` 直接拿连接串 host 当 SNI/校验域名，
+    /// 没有这层覆盖，"隧道 + verify-full"必然校验失败。
+    #[test]
+    fn cert_domain_prefers_the_configured_server_name() {
+        let base = native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .expect("构造 TLS 连接器");
+        let connector = DomainTlsConnector::new(base, Some("db.prod.example.com"));
+        assert_eq!(
+            connector.cert_domain("127.0.0.1"),
+            "db.prod.example.com",
+            "拨号地址不能拿来校验证书"
+        );
     }
 
     /// 触发器结果集 → 对象列表：第 2 列（所属表）进 `parent_name`，NULL 时不填。

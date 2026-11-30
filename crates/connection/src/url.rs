@@ -60,20 +60,31 @@ pub fn build_connection_url(ds: &DataSource) -> Result<String, String> {
     Ok(format!("{driver}://{cred}{host}{port}/{database}"))
 }
 
+/// 把 URL 拆成 `(scheme://, userinfo, @host…路径)`。
+///
+/// **必须在 authority（到第一个 `/` 为止）里取"最后一个 `@`"**：用户手输的口令
+/// 常常带未转义的 `@`（`u:p@ss@db:5432`），按"第一个 `@`"会让 `ss@db:5432` 变成
+/// 主机段——密码被切掉前半截，剩下的 `ss` 直接留在"主机名"里。对脱敏函数来说这
+/// 是假脱敏（`******` 后面跟着半截口令）；对引用制的 `strip_password_from_url`
+/// 更糟：那半截口令会被当成主机名交给插件。
+fn split_authority(url: &str) -> Option<(&str, &str, &str)> {
+    let scheme_end = url.find("://")?;
+    let prefix = &url[..scheme_end + 3];
+    let rest = &url[scheme_end + 3..];
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let at = authority.rfind('@')?;
+    Some((prefix, &authority[..at], &rest[at..]))
+}
+
 /// 脱敏 URL 中的密码（`******`），用于日志与展示。
 pub fn mask_password_in_url(url: &str) -> String {
-    if let Some(scheme_end) = url.find("://") {
-        let prefix = &url[..scheme_end + 3];
-        let rest = &url[scheme_end + 3..];
-        if let Some(at_pos) = rest.find('@') {
-            let auth = &rest[..at_pos];
-            let host_part = &rest[at_pos..];
-            if let Some(colon_pos) = auth.find(':') {
-                let username = &auth[..colon_pos];
-                return format!("{}{}:******{}", prefix, username, host_part);
-            }
-            return format!("{}{}******{}", prefix, auth, host_part);
+    if let Some((prefix, auth, tail)) = split_authority(url) {
+        if let Some(colon_pos) = auth.find(':') {
+            let username = &auth[..colon_pos];
+            return format!("{}{}:******{}", prefix, username, tail);
         }
+        return format!("{}{}******{}", prefix, auth, tail);
     }
     url.to_string()
 }
@@ -82,36 +93,40 @@ pub fn mask_password_in_url(url: &str) -> String {
 ///
 /// 支持 `mysql://user:pass@host:port/database` 形式；文件库 URL 返回 `(None, None)`。
 pub fn extract_credentials_from_url(url: &str) -> (Option<String>, Option<String>) {
-    let clean_url = if let Some(pos) = url.find("://") {
-        &url[pos + 3..]
-    } else {
-        return (None, None);
-    };
-
-    if let Some(at_pos) = clean_url.find('@') {
-        let auth_part = &clean_url[..at_pos];
-        if let Some(colon_pos) = auth_part.find(':') {
-            let username = auth_part[..colon_pos].to_string();
-            let password = auth_part[colon_pos + 1..].to_string();
+    if let Some((_, auth, _)) = split_authority(url) {
+        if let Some(colon_pos) = auth.find(':') {
+            let username = auth[..colon_pos].to_string();
+            let password = auth[colon_pos + 1..].to_string();
             (Some(username), Some(password))
         } else {
-            (Some(auth_part.to_string()), None)
+            (Some(auth.to_string()), None)
         }
     } else {
         (None, None)
     }
 }
 
-/// URL 是否含明文密码（旧数据迁移检测：存在 `user:pass@` 且未脱敏）。
-pub fn url_has_plaintext_password(url: &str) -> bool {
-    if let Some(scheme_end) = url.find("://") {
-        let rest = &url[scheme_end + 3..];
-        if let Some(at_pos) = rest.find('@') {
-            let auth = &rest[..at_pos];
-            return auth.contains(':') && !auth.contains("******");
+/// 抹掉 URL 里的密码，**保留用户名**（引用制驱动用：口令由插件自己
+/// `host.secret.resolve` 换，URL 里只留 `user@host`）。
+///
+/// 与 [`mask_password_in_url`] 的分工：那个给日志/展示（`user:******@host`），
+/// 这个给**真的不想把口令交出去**的场合（`user@host`）。
+pub fn strip_password_from_url(url: &str) -> String {
+    if let Some((prefix, auth, tail)) = split_authority(url) {
+        if let Some(colon_pos) = auth.find(':') {
+            let username = &auth[..colon_pos];
+            return format!("{}{}{}", prefix, username, tail);
         }
     }
-    false
+    url.to_string()
+}
+
+/// URL 是否含明文密码（旧数据迁移检测：存在 `user:pass@` 且未脱敏）。
+pub fn url_has_plaintext_password(url: &str) -> bool {
+    match split_authority(url) {
+        Some((_, auth, _)) => auth.contains(':') && !auth.contains("******"),
+        None => false,
+    }
 }
 
 #[cfg(test)]
@@ -292,5 +307,57 @@ mod tests {
     fn test_plaintext_detection_encoded_still_flagged() {
         // 百分号编码的密码本质仍是明文（只是转义），应继续被识别为明文
         assert!(url_has_plaintext_password("mysql://root:sec%40ret@h/db"));
+    }
+
+    /// 引用制驱动：URL 交给插件前只留用户名，口令一个字节都不出去。
+    #[test]
+    fn test_strip_password_keeps_username_only() {
+        assert_eq!(
+            strip_password_from_url("mysql://root:secret@h:3306/db"),
+            "mysql://root@h:3306/db"
+        );
+        // 百分号编码的口令一样要抹
+        assert_eq!(
+            strip_password_from_url("postgres://u:p%40ss@h:5432/db"),
+            "postgres://u@h:5432/db"
+        );
+        // 只有用户名 / 文件型 / 无 scheme：原样
+        assert_eq!(
+            strip_password_from_url("mysql://root@h:3306/db"),
+            "mysql://root@h:3306/db"
+        );
+        assert_eq!(
+            strip_password_from_url("duckdb:///data/x.duckdb"),
+            "duckdb:///data/x.duckdb"
+        );
+    }
+
+    /// 口令里**未转义**的 `@`：按"第一个 @ 切"会把半截口令当成主机名留下。
+    ///
+    /// 用户手输口令时常见这种写法（`p@ss` 而不是 `p%40ss`）。脱敏函数若只抹掉
+    /// 前半截，日志里就还留着后半截；引用制下更严重——`strip_password_from_url`
+    /// 的产物要交给插件，残留的半截口令当成 host 一起过去了。
+    #[test]
+    fn test_password_with_raw_at_sign_is_fully_stripped() {
+        let url = "postgres://u:p@ss@db.example.com:5432/app";
+        assert_eq!(
+            strip_password_from_url(url),
+            "postgres://u@db.example.com:5432/app"
+        );
+        assert_eq!(
+            mask_password_in_url(url),
+            "postgres://u:******@db.example.com:5432/app"
+        );
+        assert_eq!(
+            extract_credentials_from_url(url),
+            (Some("u".into()), Some("p@ss".into())),
+            "口令应完整取出，不能被 @ 截断"
+        );
+        assert!(url_has_plaintext_password(url));
+
+        // 口令里带 `@` 且没有路径段（MySQL 常见）也要正确
+        let bare = "mysql://root:a@b@h:3306";
+        assert_eq!(strip_password_from_url(bare), "mysql://root@h:3306");
+        assert_eq!(mask_password_in_url(bare), "mysql://root:******@h:3306");
     }
 }

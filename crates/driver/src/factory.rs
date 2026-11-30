@@ -158,7 +158,13 @@ impl DriverFactory for MySqlNativeDriverFactory {
         Box::pin(async move {
             let url = mysql_native_url(&config)?;
             // 结构化 TLS 请求（证书路径 / 校验意图）：URL 表达不了的部分走这里
-            let db = MySqlNativeDatabase::new_with_tls(&url, config.tls.as_ref()).await?;
+            // `server_name`：隧道改写拨号地址后，域名校验要认的仍是原 host（C4b）
+            let db = MySqlNativeDatabase::new_with_tls_server_name(
+                &url,
+                config.tls.as_ref(),
+                config.server_name.as_deref(),
+            )
+            .await?;
             let db: DynDatabase = Arc::new(db);
             Ok(db)
         })
@@ -210,7 +216,15 @@ impl DriverFactory for PostgresNativeDriverFactory {
             let url = postgres_native_url(&config)?;
             // 结构化 TLS 请求：tokio-postgres 的连接串里没有证书参数与 verify 档，
             // 校验与证书都在驱动侧连接器上落实（见 `pg_tls_connector`）
-            let db = PostgresNativeDatabase::new_with_tls(&url, config.tls.as_ref()).await?;
+            //
+            // `server_name`：隧道把 URL 的 host 改成 127.0.0.1 之后，证书要认的还是原来那个
+            // host（见 `connection::config::Endpoint`）。不传它，"隧道 + verify-full"必失败。
+            let db = PostgresNativeDatabase::new_with_tls_server_name(
+                &url,
+                config.tls.as_ref(),
+                config.server_name.as_deref(),
+            )
+            .await?;
             let db: DynDatabase = Arc::new(db);
             Ok(db)
         })
@@ -237,7 +251,7 @@ mod tests {
             .with_driver_property("journal_mode", "wal");
 
         crate::AutoDriverRegistrar::register_builtin_drivers();
-        let _db = crate::DataSourceRouter::route(config)
+        let _routed = crate::DataSourceRouter::route(config)
             .await
             .expect("路由建连");
 

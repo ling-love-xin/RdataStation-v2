@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use connection::config::{ChainHop, ConnectionMethod, SslConfig};
-use connection::connector::TunnelGuard;
+use connection::chain::TunnelLease;
 use connection::url_params::SslMode;
 use engine::connection_manager::{ConnectionInfo, ConnectionManager, ConnectionType};
 use engine::driver::registry::DriverConnectionConfig;
@@ -104,8 +104,10 @@ pub struct ProbeConfigInput<'a> {
 /// - ID 一律使用 `engine::persistence::id_prefix` 体系（`G_` 全局 / `P_` 项目 / `GP_` 快照）。
 pub struct ConnectionService {
     manager: Arc<ConnectionManager>,
-    /// 隧道守卫（协议链执行产物；断开时统一释放）。
+    /// 隧道租约（协议链执行产物；断开时统一释放）。
     tunnels: connection::chain::TunnelRegistry,
+    /// 共享隧道池（S3）：与注册表同源挂在管理器上（见 `ConnectionManager::tunnel_pool`）。
+    tunnel_pool: connection::chain::TunnelPool,
 }
 
 impl ConnectionService {
@@ -116,7 +118,12 @@ impl ConnectionService {
     /// 传独立管理器的测试仍天然隔离。
     pub fn new(manager: Arc<ConnectionManager>) -> Self {
         let tunnels = manager.tunnels().clone();
-        Self { manager, tunnels }
+        let tunnel_pool = manager.tunnel_pool().clone();
+        Self {
+            manager,
+            tunnels,
+            tunnel_pool,
+        }
     }
 
     /// 创建或获取数据库连接（指定连接类型）
@@ -255,6 +262,11 @@ impl ConnectionService {
                             connection_type,
                             project_id: project_path.clone(),
                             driver_id: driver_id.clone().or_else(|| conn_info.driver_id.clone()),
+                            // 复用已有实例：实际驱动沿用那条连接，不重新解析
+                            actual_driver_id: conn_info
+                                .actual_driver_id
+                                .clone()
+                                .or_else(|| conn_info.driver_id.clone()),
                             environment_id: environment_id.clone(),
                             auth_config_id: auth_config_id.clone(),
                             auth_method: auth_method.clone(),
@@ -355,13 +367,29 @@ impl ConnectionService {
         }
 
         // 应用网络连接方式（SSH 隧道 / SSL / 代理；协议链执行在 connection::chain）
-        let (effective_url, tunnel_guards) = connection::chain::apply_network_method(
-            &url_with_auth,
-            &network_method,
-            &conn_id,
-            &db_type,
-        )
-        .await?;
+        //
+        // 用 `Endpoint` 版本：隧道会把 URL 的 host 改成 127.0.0.1，而证书要认的是原来那个
+        // host。这里取它的 `server_name`，随 config 传给驱动（见 `connection::config::Endpoint`）。
+        //
+        // 第四个参数必须是**实际实现 id**而不是族 id（C4b）：SSL 参数写法由客户端库决定，
+        // 内置 `postgres_native` 走 tokio-postgres 词汇（只认 disable|prefer|require），
+        // 插件 sqlx 驱动认 verify-ca/verify-full —— 混了就是 `invalid connection string`。
+        let ssl_driver = Self::ssl_vocabulary_driver(&db_type);
+        let (endpoint, tunnel_guards) =
+            connection::chain::apply_network_method_endpoint_with_tls(
+                &url_with_auth,
+                &network_method,
+                &conn_id,
+                &ssl_driver,
+                Some(&self.tunnel_pool),
+                tls.as_ref(),
+            )
+            .await?;
+        let server_name = endpoint.server_name.clone();
+        // C5：层清单的路径描述（`socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full`），
+        // 进连接日志；空串 = 直连（不刷一行噪声）。
+        let via = endpoint.via();
+        let effective_url = endpoint.dial;
         // 「连接安全」表单里的 SSL 覆盖（`advanced_options.ssl`）：档案没有 SSL 跳时生效
         // （档案优先），且必须在 `apply_lan_tls_default` 之前——后者只看 URL 里有没有 ssl 键。
         let effective_url = Self::apply_inline_ssl_override(
@@ -375,28 +403,30 @@ impl ConnectionService {
         let effective_url =
             Self::apply_lan_tls_default(effective_url, &db_type, network_method.as_ref());
 
-        // 注册隧道守卫，确保隧道在连接生命周期内保持存活
+        // 注册隧道租约，确保隧道在连接生命周期内保持存活
         if !tunnel_guards.is_empty() {
             self.tunnels.insert(&conn_id, tunnel_guards).await;
             tracing::info!(
                 conn_id = %conn_id,
                 count = self.tunnels.count(&conn_id).await,
-                "已注册隧道守卫"
+                "已注册隧道租约"
             );
         }
 
         tracing::info!(
             conn_id = %conn_id,
+            via = %via,
             effective_url_has_creds = effective_url.contains('@'),
-            "即将创建数据库连接（URL凭据={}）",
-            effective_url.contains('@')
+            "即将创建数据库连接（URL凭据={}，链路={}）",
+            effective_url.contains('@'),
+            if via.is_empty() { "直连" } else { &via }
         );
         // 建连超时可配（settings）+ 失败自动重试一次。
         let defaults = settings::connection_defaults();
         let timeout = std::time::Duration::from_millis(defaults.connect_timeout_ms.max(1_000));
         let max_attempts: u32 = 2;
         let mut attempt = 0u32;
-        let db = loop {
+        let routed = loop {
             attempt += 1;
             let created = tokio::time::timeout(
                 timeout,
@@ -405,11 +435,17 @@ impl ConnectionService {
                     &effective_url,
                     driver_properties.as_deref(),
                     tls.clone(),
+                    server_name.clone(),
+                    // 凭据引用（C2b 第一步）：档案有 auth_config_id 时带上指针，
+                    // 明文仍照旧在 URL 里（双轨一个版本）；不认识的驱动会忽略它
+                    auth_config_id
+                        .as_deref()
+                        .and_then(connection::secret_ref::credential_ref),
                 ),
             )
             .await;
             match created {
-                Ok(Ok(db)) => break db,
+                Ok(Ok(routed)) => break routed,
                 Ok(Err(e)) => {
                     if attempt < max_attempts {
                         tracing::warn!(
@@ -439,6 +475,11 @@ impl ConnectionService {
                 }
             }
         };
+        // A7：把路由结论拆开用 —— `db` 是实例，`resolution` 是「请求的驱动 vs 真正命中的实现」。
+        // 记录里写的是插件驱动（`mysql`）、实际可能回退到内置实现（`mysql_native`），
+        // 两个 id 必须分别落到 `driver_id`（意图）与 `actual_driver_id`（事实）。
+        let db = routed.db;
+        let actual_driver_id = routed.resolution.resolved.clone();
         let server_version = db.meta().server_version.clone();
         let safe_url = connection::url::mask_password_in_url(&url_with_auth);
 
@@ -452,6 +493,7 @@ impl ConnectionService {
             connection_type,
             project_id: project_path.clone(),
             driver_id: driver_id.clone(),
+            actual_driver_id: Some(actual_driver_id.clone()),
             environment_id: environment_id.clone(),
             auth_config_id: auth_config_id.clone(),
             auth_method: auth_method.clone(),
@@ -467,7 +509,13 @@ impl ConnectionService {
             engine::driver::registry::DriverConnectionConfig::new(db_type.clone())
                 .with_url_override(url.clone())
                 .with_name(&connection_name)
-                .with_tls(tls.clone());
+                .with_tls(tls.clone())
+                // 重连配置同样带引用（C2b 第一步），否则重连路径会丢掉档案指针
+                .with_auth_ref(
+                    auth_config_id
+                        .as_deref()
+                        .and_then(connection::secret_ref::credential_ref),
+                );
 
         if let Some(ref opts_json) = advanced_options {
             Self::apply_advanced_options(&mut driver_config, opts_json);
@@ -710,7 +758,7 @@ impl ConnectionService {
     /// advanced_options 结构（来自 AdvancedTab emit）：
     /// ```json
     /// {
-    ///   "performance": { "poolSize": 10, "queryTimeout": 60, "connectTimeout": 30, ... },
+    ///   "performance": { "queryTimeout": 60, "connectTimeout": 30, ... },
     ///   "connection": { "connectTimeout": 30, "queryTimeout": 0, ... },
     ///   "encoding": "UTF-8"
     /// }
@@ -725,9 +773,8 @@ impl ConnectionService {
         let Some(obj) = root.as_object() else { return };
 
         if let Some(perf) = obj.get("performance").and_then(|v| v.as_object()) {
-            if let Some(v) = perf.get("poolSize").and_then(|v| v.as_u64()) {
-                config.pool_size = Some(v as u32);
-            }
+            // 不从 `performance` 里读 `poolSize`：池大小由驱动自管，内核没有消费点。
+            // 历史上这里读进 `config.pool_size` 后就再没人用过——「配了无效」的典型。
             if let Some(v) = perf.get("queryTimeout").and_then(|v| v.as_u64()) {
                 if v > 0 {
                     config.query_timeout = Some(v as u32);
@@ -798,8 +845,8 @@ impl ConnectionService {
     /// 3. 驱动属性 / 高级选项照常应用；`username` / `password` 从最终 URL 回填
     ///    （`url_override` 以外的字段路径也需要它们，如驱动校验与旧版 URL 构建）。
     ///
-    /// 返回 `(配置, 隧道守卫, 说明)`：
-    /// - `隧道守卫` 必须在探测期间保持存活（drop 即关闭隧道），由调用方持有；
+    /// 返回 `(配置, 隧道租约, 说明)`：
+    /// - `隧道租约` 必须在探测期间保持存活（drop 即关闭隧道），由调用方持有；
     /// - `说明` 是 UI 可见的测试范围提示（档案已生效 / 隧道已建立）。
     ///
     /// **严格模式（A2）**：引用的认证 / 网络档案不存在、读不出或无法注入时**返回错误**，
@@ -813,7 +860,7 @@ impl ConnectionService {
     pub async fn build_probe_config(
         global_db: Option<&GlobalDatabaseManager>,
         input: ProbeConfigInput<'_>,
-    ) -> Result<(DriverConnectionConfig, Vec<TunnelGuard>, Vec<String>), CoreError> {
+    ) -> Result<(DriverConnectionConfig, Vec<TunnelLease>, Vec<String>), CoreError> {
         let mut notes: Vec<String> = Vec::new();
 
         // —— 1) 认证档案凭据（与 connect 同序：auth_method 优先，回退档案 auth_type）
@@ -837,25 +884,41 @@ impl ConnectionService {
 
         // —— 2) 网络档案：隧道在本函数调用方的作用域内建立与释放
         let mut effective_url = url;
-        let mut guards: Vec<TunnelGuard> = Vec::new();
+        let mut guards: Vec<TunnelLease> = Vec::new();
         let mut network_method: Option<ConnectionMethod> = None;
+        // 隧道改写后证书该认的名字（探测路径与真实连接同一口径）
+        let mut server_name: Option<String> = None;
         if let Some(net_id) = input.network_config_id {
             match resolve_network_method_with_project(Some(net_id), input.project_path).await {
                 Ok(Some(method)) => {
                     let probe_id = format!("probe-{}", input.name);
-                    match connection::chain::apply_network_method(
+                    let ssl_driver = Self::ssl_vocabulary_driver(input.db_type);
+                    // 探测的层清单也要真实（`notes` 会展示"链路：…"），TLS 意图与
+                    // 下面建 `tls` 时同一派生点，不猜。
+                    let tls_for_plan = tls_request_of(Some(&method), input.advanced_options);
+                    // 探测**不共享**（与 DBeaver `canShareSessionForConfiguration` 的测试连接
+                    // 例外一致）：测试连接不该抢走生产连接的隧道，也不该在池里留下一条
+                    // 由 probe 建立的隧道。probe 退出时自己的租约照常关闭。
+                    match connection::chain::apply_network_method_endpoint_with_tls(
                         &effective_url,
                         &Some(method.clone()),
                         &probe_id,
-                        input.db_type,
+                        &ssl_driver,
+                        None,
+                        tls_for_plan.as_ref(),
                     )
                     .await
                     {
-                        Ok((rewritten, g)) => {
+                        Ok((endpoint, g)) => {
                             if !g.is_empty() {
                                 notes.push("已建立网络档案隧道".to_string());
                             }
-                            effective_url = rewritten;
+                            let via = endpoint.via();
+                            effective_url = endpoint.dial;
+                            server_name = endpoint.server_name;
+                            if let Some(note) = path_note(&via) {
+                                notes.push(note);
+                            }
                             guards = g;
                         }
                         // 隧道建不起来 = 真实连接同样起不来：不拿未改写的地址探测
@@ -892,7 +955,15 @@ impl ConnectionService {
         let mut config = DriverConnectionConfig::new(input.db_type)
             .with_url_override(&effective_url)
             .with_name(input.name)
-            .with_tls(tls);
+            .with_tls(tls)
+            // 测试连接与真实连接同一口径（C2b 第一步）
+            .with_auth_ref(
+                input
+                    .auth_config_id
+                    .and_then(connection::secret_ref::credential_ref),
+            );
+        // 隧道把拨号地址改成 127.0.0.1 之后，证书要认的还是原来那个 host（C4）
+        config.server_name = server_name;
         let (url_user, url_pass) = connection::url::extract_credentials_from_url(&effective_url);
         if let Some(user) = input.username.map(str::to_string).or(url_user) {
             config = config.with_username(user);
@@ -908,6 +979,21 @@ impl ConnectionService {
         }
 
         Ok((config, guards, notes))
+    }
+
+    /// SSL 参数该按**哪个驱动的词汇**写（C4b）。
+    ///
+    /// 连接档案里存的是驱动族 id（`postgres` / `mysql`）；真正建连的可能是内置
+    /// `postgres_native`（tokio-postgres：只认 `sslmode=disable|prefer|require`）
+    /// 或插件贡献的 sqlx 驱动（认 `sslmode=verify-ca|verify-full`）。族 id 直接当实现 id
+    /// 用，等于把 sqlx 词汇塞给 tokio-postgres —— 真机报 `invalid connection string`。
+    ///
+    /// 解析走 A7 的 `resolve_with_report`：族回退时"实际在跑的实现"就是答案。
+    /// 注册表还没初始化（纯单测 / 启动早期）时回落族 id，行为与 C4b 之前一致。
+    fn ssl_vocabulary_driver(db_type: &str) -> String {
+        DriverRegistry::resolve_with_report(db_type)
+            .map(|(report, _)| report.resolved)
+            .unwrap_or_else(|| db_type.to_string())
     }
 
     /// 把「连接安全」表单里的 SSL 覆盖（`advanced_options.ssl`）应用到 URL。
@@ -996,13 +1082,19 @@ impl ConnectionService {
         url: &str,
         driver_properties: Option<&str>,
         tls: Option<connection::config::TlsRequest>,
-    ) -> Result<DynDatabase, CoreError> {
+        server_name: Option<String>,
+        auth_ref: Option<String>,
+    ) -> Result<engine::RoutedDatabase, CoreError> {
         let mut config = DriverConnectionConfig::new(db_type)
             .with_url_override(url)
-            .with_tls(tls);
+            .with_tls(tls)
+            .with_auth_ref(auth_ref);
+        // 隧道把拨号地址改成 127.0.0.1 之后，证书要认的还是原来那个 host（C4）
+        config.server_name = server_name;
         if let Some(props_json) = driver_properties {
             Self::apply_driver_properties(&mut config, props_json);
         }
+        // 返回路由结论而不只是实例：族回退时「实际在跑的驱动」要落进连接信息（A7）
         DataSourceRouter::route(config).await
     }
 
@@ -1038,11 +1130,11 @@ impl ConnectionService {
         }
     }
 
-    /// 回收某连接的隧道守卫（守卫 drop 即关闭本地端口与后台 accept 循环）。
+    /// 回收某连接的隧道租约（最后一个租约 drop 即关闭本地端口与后台 accept 循环）。
     async fn release_tunnels(&self, conn_id: &str, reason: &str) {
         let guards = self.tunnels.take(conn_id).await;
         if !guards.is_empty() {
-            tracing::info!(conn_id = %conn_id, count = guards.len(), reason, "清理隧道守卫");
+            tracing::info!(conn_id = %conn_id, count = guards.len(), reason, "清理隧道租约");
             drop(guards);
         }
     }
@@ -1052,7 +1144,7 @@ impl ConnectionService {
     /// 依据设计 `database-navigator-prototype-design.md` §5.2：断开只关闭运行时连接，
     /// 不删除 L2 元数据缓存（支持离线浏览 / 重连秒开）；清理仅经显式「缓存管理」入口。
     pub async fn close_connection(&self, conn_id: &str) -> Result<(), CoreError> {
-        // 清理隧道守卫（释放本地端口 + 取消后台任务）
+        // 清理隧道租约（释放本地端口 + 取消后台任务）
         self.release_tunnels(conn_id, "关闭连接").await;
 
         // 断开回收 DuckDB Secret（2026-10-03 规则："加速关 / 断开 → 移除"）。
@@ -1130,6 +1222,17 @@ fn method_has_ssl_hop(method: Option<&ConnectionMethod>) -> bool {
 ///
 /// 与 URL 注入同一套规则（`append_ssl_params` 写 URL、`TlsRequest` 进驱动），
 /// 两边必须成对使用：native 驱动的证书与 verify 档只能走后者。
+/// 层清单路径的展示文案（探测 `notes` 与连接详情共用口径）。
+///
+/// 空路径 = 直连：返回 `None`，调用方不刷一行"链路：直连"的噪声。
+fn path_note(via: &str) -> Option<String> {
+    if via.trim().is_empty() {
+        None
+    } else {
+        Some(format!("链路：{via}"))
+    }
+}
+
 fn tls_request_of(
     network_method: Option<&ConnectionMethod>,
     advanced_options: Option<&str>,
@@ -1225,11 +1328,26 @@ mod tests {
         assert_eq!(ssl.client_key_path.as_deref(), Some("/key.pem"));
     }
 
+    /// C5d：层清单路径的展示口径（探测 notes 的一条）。
+    #[test]
+    fn path_note_is_absent_for_a_direct_connection() {
+        assert_eq!(path_note(""), None);
+        assert_eq!(path_note("   "), None);
+    }
+
+    #[test]
+    fn path_note_carries_the_whole_chain_in_order() {
+        assert_eq!(
+            path_note("socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full").as_deref(),
+            Some("链路：socks_proxy:corp:1080 → ssh:bastion:22 → tls:verify-full")
+        );
+    }
+
     /// TLS 请求派生（与 URL 注入同一套规则，两边必须成对）：
     /// 档案 SSL 优先 → 内联覆盖次之；被代理接管的 SSL 跳**不给驱动**（那层 TLS 由嵌套层做）。
     #[test]
     fn tls_request_derivation_matches_url_injection_rules() {
-        // 档案 SSL 优先于内联覆盖；档案只有 verify 布尔（无 CA 路径）→ Require（既有映射）
+        // 档案 SSL 优先于内联覆盖；档案只有 verify 布尔（无 CA 路径）→ VerifyCa（C1 修正）
         let method = ConnectionMethod::Ssl(SslConfig {
             verify_server_cert: true,
             ..Default::default()
@@ -1238,9 +1356,14 @@ mod tests {
             .expect("档案 SSL 应派生请求");
         assert_eq!(
             got.mode,
-            SslMode::Require,
-            "档案 verify=true 但没给 CA → REQUIRE（与 SslMode::from_ssl_config 同一口径）"
+            SslMode::VerifyCa,
+            "档案 verify=true 但没给 CA → VERIFY_CA（用系统信任库），与 SslMode::from_ssl_config 同一口径"
         );
+        assert!(
+            got.verifies_chain(),
+            "勾了校验就必须走到 danger_accept_invalid_certs(false)：这条断言是 C1 的核心"
+        );
+        assert!(!got.verifies_hostname(), "verify-ca 不校主机名");
 
         // 档案带 CA 路径 → VERIFY_CA（并且内联覆盖仍被档案压住）
         let method_with_ca = ConnectionMethod::Ssl(SslConfig {
@@ -1434,5 +1557,33 @@ mod tests {
             apply("sqlite://D:\\data\\x.db", "sqlite"),
             "sqlite://D:\\data\\x.db"
         );
+    }
+
+    /// C4b：SSL 参数的写法必须跟着**实际实现**，不能跟族 id。
+    ///
+    /// 连接档案里存族 id（`postgres` / `mysql`），真正建连的是内置 `postgres_native`
+    /// （tokio-postgres：只认 `sslmode=disable|prefer|require`）或插件贡献的 sqlx 驱动
+    /// （认 `verify-ca` / `verify-full`）。族 id 直接当实现 id 用，就是给 tokio-postgres
+    /// 塞 sqlx 词汇 —— 真机报 `invalid connection string`，TLS 握手都到不了。
+    #[test]
+    fn ssl_vocabulary_follows_the_implementation_not_the_family() {
+        engine::AutoDriverRegistrar::register_builtin_drivers();
+
+        // 族 id → 内置实现 id（A7 的族回退结论就是答案）
+        assert_eq!(
+            ConnectionService::ssl_vocabulary_driver("postgres"),
+            "postgres_native"
+        );
+        assert_eq!(
+            ConnectionService::ssl_vocabulary_driver("mysql"),
+            "mysql_native"
+        );
+
+        // 已经是实现 id / 文件型：原样返回（没有无谓改写）
+        assert_eq!(
+            ConnectionService::ssl_vocabulary_driver("postgres_native"),
+            "postgres_native"
+        );
+        assert_eq!(ConnectionService::ssl_vocabulary_driver("sqlite"), "sqlite");
     }
 }

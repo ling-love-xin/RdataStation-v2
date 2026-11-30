@@ -44,6 +44,7 @@ impl QueryRunner for AnalysisRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "tag".to_string()],
             rows: vec![
                 vec!["1".to_string(), "a".to_string()],
@@ -69,6 +70,7 @@ impl QueryRunner for AnalysisRunner {
     ) -> Result<QueryData, String> {
         self.seen.lock().expect("锁").push(request.clone());
         Ok(QueryData {
+            audit: None,
             columns: vec!["行数".to_string()],
             rows: vec![vec![request.bridged_rows().to_string()]],
             column_types: Vec::new(),
@@ -283,6 +285,7 @@ impl QueryRunner for OrdersRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "name".to_string()],
             rows: vec![
                 vec!["1".to_string(), "alice".to_string()],
@@ -507,6 +510,7 @@ impl QueryRunner for CommitOrdersRunner {
         _options: execution::RunOptions,
     ) -> Result<QueryData, String> {
         Ok(QueryData {
+            audit: None,
             columns: vec!["id".to_string(), "name".to_string()],
             rows: vec![
                 vec!["1".to_string(), "alice".to_string()],
@@ -1263,6 +1267,64 @@ fn reset_cell_request_reverts_a_cell_change(cx: &mut TestAppContext) {
     assert!(
         cx.debug_bounds("editor-result-commit-group").is_none(),
         "重置后没有待提交变更，按钮组应消失（网格镜像的脏点也跟着消失）"
+    );
+}
+
+/// 【N2】右键「置为 NULL」的整链：`SetCellNull` 请求 → 宿主落一条**置空意图**的待提交
+/// 变更（`edited_null = true`）→ 变更集里这一格可查、计数为 1。
+///
+/// 与「重置单元格」相反方向：那个删条目、这个建条目；与手敲编辑的区别在 `edited_null`
+/// ——同样的 `edited == "NULL"`，一个写裸 `NULL`、一个写字面 `'NULL'`。
+#[gpui_kit::test]
+fn set_cell_null_request_marks_the_cell_as_null_intent(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    bind_editor_keys(cx);
+
+    let (shared, id) = edit_ready_shared("select * from orders");
+    let (panel, cx) = open_panel(cx, &shared, &id);
+    run_orders_result(cx, &panel);
+
+    // 前提：这一格是正文（`alice`，非空），置空是一次有效编辑
+    assert_eq!(
+        shared.results().change_set(&id, 0).map(|c| c.pending_count()),
+        Some(0),
+        "起手没有脏格"
+    );
+
+    cx.update(|window, cx| {
+        panel.update(cx, |host, cx| {
+            host.dispatch_result_request(
+                result_panel::ports::ResultRequest::SetCellNull { row: 0, col: 2 },
+                window,
+                cx,
+            );
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    {
+        let results = shared.results();
+        let changes = results.change_set(&id, 0).expect("这一份结果应有变更集");
+        let change = changes.peek(0, 1).expect("置空要落一条待提交变更");
+        assert!(change.edited_null, "置空意图落在字段上（提交即 `name = NULL`）");
+        assert_eq!(change.original, "alice", "原值留给撤销 / 冲突提示");
+        assert_eq!(changes.pending_count(), 1, "待提交计数 1");
+    }
+
+    // 幂等：同一格再置一次不新增计数（upsert 只留最新一条）
+    cx.update(|window, cx| {
+        panel.update(cx, |host, cx| {
+            host.dispatch_result_request(
+                result_panel::ports::ResultRequest::SetCellNull { row: 0, col: 2 },
+                window,
+                cx,
+            );
+        });
+    });
+    assert_eq!(
+        shared.results().change_set(&id, 0).map(|c| c.pending_count()),
+        Some(1),
+        "重复置空不叠加"
     );
 }
 

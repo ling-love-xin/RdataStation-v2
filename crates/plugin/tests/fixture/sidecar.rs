@@ -97,6 +97,8 @@ struct Fixture {
     cancelled: Arc<Mutex<HashSet<String>>>,
     /// 报成 `false` 的能力键（`--cap-na=` 给的）。
     cap_na: Vec<String>,
+    /// 最近一次 `session.open` 收到的连接参数（JSON 串；引用制测试靠它看线路上有什么）。
+    session_seen: Arc<Mutex<Option<String>>>,
 }
 
 impl Fixture {
@@ -153,6 +155,7 @@ fn main() {
         cap_na,
         out: Arc::new(Mutex::new(io::stdout())),
         cancelled: Arc::new(Mutex::new(HashSet::new())),
+        session_seen: Arc::new(Mutex::new(None)),
     };
 
     let stdin = io::stdin();
@@ -247,6 +250,11 @@ fn handle(fixture: &Fixture, payload: &[u8]) -> Option<Vec<OutFrame>> {
                     "fixture：连接失败（故意）",
                 ))])
             } else {
+                // 记下宿主到底把什么交了过来（引用制测试要在这条链路上取证）
+                *fixture.session_seen.lock().expect("会话参数锁中毒") = Some(
+                    serde_json::to_string(&params.get("params").cloned().unwrap_or(Value::Null))
+                        .unwrap_or_else(|_| "<unserializable>".to_string()),
+                );
                 Some(vec![OutFrame::json(reply(
                     id,
                     json!({
@@ -437,6 +445,7 @@ fn execute(fixture: &Fixture, id: Value, params: &Value) -> Option<Vec<OutFrame>
             out: Arc::clone(&fixture.out),
             cancelled: Arc::clone(&fixture.cancelled),
             cap_na: fixture.cap_na.clone(),
+            session_seen: Arc::clone(&fixture.session_seen),
         };
         std::thread::spawn(move || {
             // 每 10ms 醒一次看有没有被取消：真驱动会把取消下到库里，靶子用轮询模拟。
@@ -459,6 +468,15 @@ fn execute(fixture: &Fixture, id: Value, params: &Value) -> Option<Vec<OutFrame>
             }
         });
         return None;
+    }
+
+    // `select fixture.session` → 把 `session.open` 收到的参数原样放进 notices：
+    // 这是"引用制到底有没有把明文交出去"的唯一观测面。
+    if sql.contains("fixture.session") {
+        let seen = fixture.session_seen.lock().expect("会话参数锁中毒").clone();
+        return Some(vec![
+            OutFrame::json(build_page_with_session(1, Some(&sql), seen.as_deref()).json_reply(id)),
+        ]);
     }
 
     // `select rows=<n>` → 造 n 行；其他 `select …` → 一行回声
@@ -484,6 +502,11 @@ fn marker_number(sql: &str, key: &str) -> Option<usize> {
 struct Page {
     rows: usize,
     sql_echo: Option<String>,
+    /// 本次 `session.open` 里收到的连接参数（原样 JSON 串）。
+    ///
+    /// 存在的唯一理由：让"宿主到底把什么交给了插件进程"可以被一条 SQL 看见——
+    /// 引用制（`credentials = "ref"`）要证明的是**线路上没有明文**，只能在靶子这一侧观测。
+    session_seen: Option<String>,
 }
 
 impl Page {
@@ -499,12 +522,19 @@ impl Page {
     }
 
     /// 内联 JSON 行（小结果走这条；大结果走 Arrow）。
+    ///
+    /// `session_seen` 非空时（只由 `select fixture.session` 触发）把整串放进 `name`：
+    /// 引擎层的 `QueryResult` 不带 `notices`，只能靠一行真实数据把观测值带回来。
     fn json_rows(&self) -> Vec<Value> {
         (1..=self.rows)
             .map(|i| {
+                let name = match &self.session_seen {
+                    Some(seen) => seen.clone(),
+                    None => format!("row-{i}"),
+                };
                 json!({
                     "id": i as i64,
-                    "name": format!("row-{i}"),
+                    "name": name,
                     "amount": i as f64 * 1.5,
                     "flag": i % 2 == 0,
                     // 内联 JSON 没有时间类型：用 RFC3339 字符串（口径写进 dev-plan §4.2.2 附录）
@@ -606,6 +636,15 @@ fn build_page(rows: usize, sql: Option<&str>) -> Page {
     Page {
         rows,
         sql_echo: sql.map(str::to_string),
+        session_seen: None,
+    }
+}
+
+fn build_page_with_session(rows: usize, sql: Option<&str>, session: Option<&str>) -> Page {
+    Page {
+        rows,
+        sql_echo: sql.map(str::to_string),
+        session_seen: session.map(str::to_string),
     }
 }
 

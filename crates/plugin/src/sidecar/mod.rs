@@ -14,9 +14,11 @@
 //! | [`meta`] | `meta.*` 的线格式与引擎类型翻译（导航树 / 属性面板的那一份） |
 //! | [`method`] | 协议 method 常量表 + 声明白名单（`is_allowed_declaration`，防拼写错误悄悄变“不支持”） |
 //! | [`host`] | 反向 Host API（`host.*`）：扩展请求宿主做事（凭据 / 通知 / 存储 / 日志 / SSH 隧道） |
-//! | [`host_provider`] | 宿主默认实现：storage 落盘 + log，其余诚实 `Unsupported` |
+//! | [`host_provider`] | 宿主默认实现：storage 落盘 + log + 按设施接线 `secret.resolve` / `request_credential` / `notify` / SSH 隧道，其余诚实 `Unsupported` |
 //! | [`runtime`] | 运行时循环：tick 驱动事件落地 / 热插拔 / 回收 / 心跳 + 反向请求回帧 |
 //! | [`ssh`] | 正向 SSH 协议方法面（`x.ssh.*`）：SSH sidecar 插件的驱动契约（connect/exec/shell/forward/close） |
+//! | [`secret_store`] | 引用制凭据后端（`kss://auth/<id>/<field>`）：`host.secret.resolve` 的唯一读入口 |
+//! | [`tls_intent`] | 交给插件的 TLS 意图（`params.tls_intent`）：`tls` 字段 `#[serde(skip)]` 之后插件侧唯一的 TLS 语义来源 |
 //!
 //! # HTTP / 端口那条路已经删掉
 //!
@@ -43,5 +45,8 @@ pub mod process;
 pub mod proto;
 pub mod router;
 pub mod runtime;
+pub mod secret_store;
 pub mod ssh;
 pub mod supervisor;
+pub mod tls_intent;
+pub mod tunnel_host;

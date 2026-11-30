@@ -63,11 +63,29 @@ pub struct SessionInfo {
     pub label: String,
     /// 归属：文档 id / owner 之类的调用方口径，引擎不解释它
     pub owner: String,
+    /// 会话角色（用户 / 进程 / 系统）；健康度面板按它给行分类
+    pub role: SessionRole,
     pub created_at_ms: u64,
     pub last_used_ms: u64,
     pub queries: u64,
     pub open: bool,
+    /// 当前是否有一条语句在执行（含等待写车道的时间窗）
+    pub running: bool,
+    /// 正在执行的语句开头（最多 [`RUNNING_SQL_HEAD_CHARS`] 字）；空闲时为 `None`
+    pub current_sql: Option<String>,
+    /// 这条语句开始执行的时刻（毫秒时间戳）；空闲时为 `None`
+    pub running_since_ms: Option<u64>,
 }
+
+/// 正在执行的一条语句：只留开头若干字，避免长脚本常驻内存。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningQuery {
+    pub sql: String,
+    pub started_at_ms: u64,
+}
+
+/// `RunningQuery::sql` 保留的最多字数（按字符计，不是字节）。
+pub const RUNNING_SQL_HEAD_CHARS: usize = 200;
 
 /// 会话角色：决定它能不能写全局分析库 `rds_global`。
 ///
@@ -235,6 +253,11 @@ pub struct AnalysisSession {
     /// 与 [`Self::primary`] 同构：真值放在会话上，联邦门面 / 数据对象面板 / 源清单浮层
     /// 读的都是这一份，不再各自持一份副本。
     primary_note: Mutex<Option<String>>,
+    /// 正在执行的语句（健康度面板读它显示「当前语句」）。
+    ///
+    /// 置位/清位都走 [`RunningSqlGuard`]：清位靠 `Drop`，所以超时、中断、提前返回
+    /// 的路径都不会留下一条"永远在跑"的幽灵语句。
+    running_sql: Mutex<Option<RunningQuery>>,
     /// 弱引用：实例持有会话，会话反向取车道 / 登记册，不能成环
     instance: Weak<AnalysisInstance>,
 }
@@ -637,6 +660,7 @@ impl AnalysisInstance {
             default_catalog: Mutex::new("main".to_string()),
             primary: Mutex::new(None),
             primary_note: Mutex::new(None),
+            running_sql: Mutex::new(None),
             instance: Arc::downgrade(self),
         });
         state.sessions.insert(id.clone(), session.clone());
@@ -1241,14 +1265,23 @@ impl AnalysisSession {
     }
 
     pub fn info(&self) -> SessionInfo {
+        let running_sql = self
+            .running_sql
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         SessionInfo {
             id: self.id.clone(),
             label: self.label.clone(),
             owner: self.owner.clone(),
+            role: self.role,
             created_at_ms: self.created_at_ms.load(Ordering::SeqCst),
             last_used_ms: self.last_used_ms.load(Ordering::SeqCst),
             queries: self.queries.load(Ordering::SeqCst),
             open: self.is_open(),
+            running: running_sql.is_some(),
+            current_sql: running_sql.as_ref().map(|running| running.sql.clone()),
+            running_since_ms: running_sql.as_ref().map(|running| running.started_at_ms),
         }
     }
 
@@ -1355,6 +1388,9 @@ impl AnalysisSession {
 
         let done = Arc::new(AtomicBool::new(false));
         let timed_out = Arc::new(AtomicBool::new(false));
+        // 健康度面板要能说出「谁在跑、跑的是哪一条」：真正开跑前置位，
+        // 走人（含超时 / 中断 / 锁污染这些提前返回）由 `Drop` 清位。
+        let _running = RunningSqlGuard::enter(&self.running_sql, sql);
         let watchdog = spawn_watchdog(
             timeout,
             done.clone(),
@@ -1649,6 +1685,49 @@ impl AnalysisSession {
         self.interrupt();
         self.closed.store(true, Ordering::SeqCst);
     }
+}
+
+/// 「正在执行的语句」槽位的进入 / 离开守卫。
+///
+/// 清位放 `Drop` 而不是逐个 `return` 前手写：`run_with_timeout` 有五条提前返回
+/// （超时中断、取消中断、连接锁污染……），漏掉任何一条都会让健康度面板看到
+/// 一条永远在跑的幽灵语句。
+struct RunningSqlGuard<'a> {
+    slot: &'a Mutex<Option<RunningQuery>>,
+}
+
+impl<'a> RunningSqlGuard<'a> {
+    fn enter(slot: &'a Mutex<Option<RunningQuery>>, sql: &str) -> Self {
+        let mut current = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *current = Some(RunningQuery {
+            sql: running_sql_head(sql),
+            started_at_ms: now_ms(),
+        });
+        drop(current);
+        Self { slot }
+    }
+}
+
+impl Drop for RunningSqlGuard<'_> {
+    fn drop(&mut self) {
+        let mut current = self
+            .slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *current = None;
+    }
+}
+
+/// 记录用的语句开头：按字符裁到 [`RUNNING_SQL_HEAD_CHARS`]，超长补省略号。
+fn running_sql_head(sql: &str) -> String {
+    let trimmed = sql.trim();
+    let total = trimmed.chars().count();
+    if total <= RUNNING_SQL_HEAD_CHARS {
+        return trimmed.to_string();
+    }
+    let mut head: String = trimmed.chars().take(RUNNING_SQL_HEAD_CHARS).collect();
+    head.push('…');
+    head
 }
 
 fn spawn_watchdog(
@@ -2346,5 +2425,66 @@ mod tests {
             .run_with_timeout("SELECT * FROM lane_orders", Duration::from_secs(3))
             .expect("读");
         assert_eq!(count.total_rows, 2);
+    }
+
+    /// 记录用的语句头：按**字符**裁，不按字节；超长补省略号。
+    #[test]
+    fn running_sql_head_counts_characters_not_bytes() {
+        let short = "  SELECT 1  ";
+        assert_eq!(running_sql_head(short), "SELECT 1", "前后空白要去掉");
+
+        let cjk: String = "查".repeat(RUNNING_SQL_HEAD_CHARS + 5);
+        let head = running_sql_head(&cjk);
+        assert_eq!(
+            head.chars().count(),
+            RUNNING_SQL_HEAD_CHARS + 1,
+            "正好留 N 个字 + 一个省略号；按字节裁会把中文切坏"
+        );
+        assert!(head.ends_with('…'));
+        assert_eq!(
+            running_sql_head(&"查".repeat(RUNNING_SQL_HEAD_CHARS)),
+            "查".repeat(RUNNING_SQL_HEAD_CHARS),
+            "刚好 N 字不补省略号"
+        );
+    }
+
+    /// 置位/清位走同一把守卫：离开作用域（含提前返回）必须把槽位清回去。
+    #[test]
+    fn running_sql_guard_sets_and_clears_the_slot() {
+        let slot: Mutex<Option<RunningQuery>> = Mutex::new(None);
+        {
+            let _guard = RunningSqlGuard::enter(&slot, "SELECT 1");
+            let held = slot.lock().expect("锁").clone().expect("置位");
+            assert_eq!(held.sql, "SELECT 1");
+            assert!(held.started_at_ms > 0, "要记开始时刻，面板才算得出现在跑了多久");
+        }
+        assert!(
+            slot.lock().expect("锁").is_none(),
+            "守卫落了必须清位，否则面板会看到一条永远在跑的幽灵语句"
+        );
+    }
+
+    /// 会话摘要要自带角色与运行态；跑完一句之后必须回到「空闲」。
+    #[test]
+    fn session_info_carries_role_and_run_state() {
+        let instance = instance("t_info");
+        let session = instance.open_session("doc-a", "编辑器 A").expect("开 A");
+        let info = session.info();
+        assert_eq!(info.role, SessionRole::User);
+        assert!(!info.running, "还没跑就是空闲");
+        assert!(info.current_sql.is_none());
+        assert!(info.running_since_ms.is_none());
+
+        session
+            .run_with_timeout("SELECT 1", Duration::from_secs(3))
+            .expect("跑一句");
+
+        let info = session.info();
+        assert!(!info.running, "跑完必须清位");
+        assert!(
+            info.current_sql.is_none(),
+            "空闲时不该还挂着上一句 SQL：{info:?}"
+        );
+        assert_eq!(info.queries, 1, "查询计数照旧");
     }
 }

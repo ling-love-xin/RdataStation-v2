@@ -238,6 +238,8 @@ pub struct EditorStatusSnapshot {
     pub units: Option<String>,
     /// 动作失败提示；`None` = 无提示
     pub message: Option<String>,
+    /// 【C6e】本次结果是否已记入审计（`已记入审计 · prod`）；`None` = 没写审计 / 无结果
+    pub audit: Option<String>,
 }
 
 /// 编辑器面板状态变化事件：宿主订阅后刷新全局状态栏的活动文档上下文段。
@@ -297,6 +299,11 @@ pub struct EditorHostPanel {
     ///
     /// 有它才不会有“按了没反应”的动作：失败必须留下可见痕迹。成功即清空。
     pub(crate) message: Option<String>,
+    /// 【C6e】最近一次**回填成功**的结果所带的审计留痕徽标（`已记入审计 · prod`）。
+    ///
+    /// 每次结果回填覆盖（新结果没带徽标 = 这次执行没写审计 → 清空，不能把上一份的
+    /// 「已记入审计」留在状态栏冒充这一次）。
+    pub(crate) last_audit: Option<String>,
     /// 【T2c-3 收尾】编辑内容模式（行编辑 / 列编辑；面板内存态，不随会话持久化）
     pub(crate) edit_mode: EditMode,
     /// 是否已被 Dock 移除（移除即关闭文档，见 `Panel::on_removed`）

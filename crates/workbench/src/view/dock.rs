@@ -154,6 +154,11 @@ impl WorkbenchView {
                         handles.push(panel_handle(tab.clone()));
                     }
                 }
+                RightPanel::Audit => {
+                    if let Some(tab) = &self.right_audit_tab {
+                        handles.push(panel_handle(tab.clone()));
+                    }
+                }
             }
         }
         drop(open);
@@ -166,6 +171,7 @@ impl WorkbenchView {
                 RightPanel::History => self.right_history_tab.clone().map(panel_handle),
                 RightPanel::Archive => self.right_archive_tab.clone().map(panel_handle),
                 RightPanel::DataObjects => self.right_data_objects_tab.clone().map(panel_handle),
+                RightPanel::Audit => self.right_audit_tab.clone().map(panel_handle),
             };
             if let Some(handle) = tab {
                 handles.push(handle);
@@ -196,6 +202,7 @@ impl WorkbenchView {
             RightPanel::History => self.right_history_tab.clone().map(panel_handle),
             RightPanel::Archive => self.right_archive_tab.clone().map(panel_handle),
             RightPanel::DataObjects => self.right_data_objects_tab.clone().map(panel_handle),
+            RightPanel::Audit => self.right_audit_tab.clone().map(panel_handle),
         };
         let active_id = active_tab.as_ref().map(|handle| handle.panel_id(cx));
         area.update(cx, |area, cx| {
@@ -363,6 +370,14 @@ impl WorkbenchView {
                 None => return,
             },
             RightPanel::DataObjects => match self.right_data_objects_tab.clone() {
+                Some(tab) => {
+                    let handle = panel_handle(tab);
+                    let id = handle.panel_id(cx);
+                    (handle, id)
+                }
+                None => return,
+            },
+            RightPanel::Audit => match self.right_audit_tab.clone() {
                 Some(tab) => {
                     let handle = panel_handle(tab);
                     let id = handle.panel_id(cx);

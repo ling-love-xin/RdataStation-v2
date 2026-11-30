@@ -150,6 +150,11 @@ pub struct ReferenceValue {
     pub value: String,
     /// 驱动报的类型名（`ColumnAnnotation::data_type`；`None` = 拿不到）
     pub data_type: Option<String>,
+    /// 【C8d】这一格是不是**真 NULL**（validity 位图）；字符串 `"NULL"` 为 `false`
+    ///
+    /// 没有真值来源（`NullBits::Unknown` / 转置 / 本地行）时由调用方按文本判据给，
+    /// 与改动前一致（`cell_is_null` 自带这条回落）。
+    pub is_null: bool,
 }
 
 /// 值是否「看起来是 NULL」。驱动与各库的文本口径不一（`NULL` / `null` / 空串），
@@ -207,7 +212,17 @@ fn quote(value: &str) -> String {
 /// 3. 其余一律加引号（含布尔、日期：这两族各库字面量写法差异大，引号版本在
 ///    PostgreSQL / MySQL / SQL Server / SQLite 上都能隐式转换）。
 pub fn sql_literal(value: &str, data_type: Option<&str>) -> String {
-    if is_null_text(value) {
+    sql_literal_with(value, is_null_text(value), data_type)
+}
+
+/// 【C8d】同 [`sql_literal`]，但 **NULL 由调用方给定**（validity 位图 / 真值决定）
+///
+/// 字符串 `'NULL'`（真值档 `is_null=false`）是一个合法文本值：这里会加引号写成
+/// `'NULL'`，不会被当成 `NULL` 关键字。`IS NULL` / `= NULL` 的语义差一个宇宙——
+/// 前者命中空值行，后者**永远不成立**。
+pub fn sql_literal_with(value: &str, is_null: bool, data_type: Option<&str>) -> String {
+    if is_null {
+        // 空串没有类型信息时旧口径也落这一档（`sql_literal` 转发 `is_null_text`）
         return "NULL".to_string();
     }
     let raw = value.trim();
@@ -243,7 +258,9 @@ pub fn reference_rows_sql(key: &ReferenceKey, values: &[ReferenceValue]) -> Opti
         if value.column.is_empty() {
             return None;
         }
-        let literal = sql_literal(&value.value, value.data_type.as_deref());
+        // 【C8d】真值优先：字符串 `'NULL'` 必须写成 `'NULL'`（旧文本判据会写成
+        // `IS NULL`，查询直接跑到「空值行」上去）
+        let literal = sql_literal_with(&value.value, value.is_null, value.data_type.as_deref());
         if literal == "NULL" {
             clauses.push(format!("{target} IS NULL"));
         } else {
@@ -258,7 +275,7 @@ mod tests {
     // 安全模式：**不通配导入**
     use super::{
         ReferenceKey, ReferenceValue, ReferencesState, key_label, keys_from_constraints,
-        mapping_text, reference_rows_sql, sql_literal,
+        mapping_text, reference_rows_sql, sql_literal, sql_literal_with,
     };
     use shared::meta::ConstraintDetail;
 
@@ -388,7 +405,38 @@ mod tests {
             column: column.to_string(),
             value: value.to_string(),
             data_type: data_type.map(|t| t.to_string()),
+            // 旧口径：文本判据（真值位图拿不到时的回落，也是这些纯函数单测的默认）
+            is_null: value.trim().is_empty() || value.trim().eq_ignore_ascii_case("null"),
         }
+    }
+
+    /// 【C8d】真值档：字符串 `'NULL'` 是值不是 NULL——字面量必须加引号，
+    /// 查询条件必须是 `= 'NULL'`，绝不能落成 `IS NULL`（那是另一批行）
+    #[test]
+    fn literal_null_string_is_not_null_in_the_reference_query() {
+        let key = ReferenceKey {
+            table: "customers".to_string(),
+            constraint: "fk_customer".to_string(),
+            columns: vec!["code".to_string()],
+            target_columns: vec!["code".to_string()],
+        };
+        // 真值档：位图说不是 NULL
+        assert_eq!(
+            sql_literal_with("NULL", false, Some("varchar")),
+            "'NULL'",
+            "字符串 'NULL' 必须加引号"
+        );
+        let mut literal_string = value("code", "NULL", Some("varchar"));
+        literal_string.is_null = false;
+        let sql = reference_rows_sql(&key, &[literal_string]).expect("字符串值也能生成");
+        assert_eq!(sql, "SELECT * FROM customers WHERE code = 'NULL'");
+        // 真 NULL（数字列）：仍是 IS NULL
+        let mut true_null = value("code", "NULL", Some("bigint"));
+        true_null.is_null = true;
+        let sql = reference_rows_sql(&key, &[true_null]).expect("真 NULL 也能生成");
+        assert_eq!(sql, "SELECT * FROM customers WHERE code IS NULL");
+        // 旧签名（文本判据）行为不变：其它调用方不受影响
+        assert_eq!(sql_literal("NULL", Some("varchar")), "NULL");
     }
 
     /// 值 → 字面量：NULL 认三种文本；数值列裸拼、数值列上的非数字退回加引号；

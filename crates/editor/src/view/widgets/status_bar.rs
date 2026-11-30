@@ -97,6 +97,11 @@ pub struct StatusInputs<'a> {
     pub kernel: Option<&'a str>,
     /// 【§2.5 分析】单元计数段（`3 单元` / `3 单元（1 stale）`）；`None` = 非分析模式
     pub units: Option<&'a str>,
+    /// 【C6e】审计留痕段（`已记入审计` / `已记入审计 · prod`）；`None` = 这次执行没写审计
+    ///
+    /// 文案由引擎 `AuditMark::badge()` 生成，编辑器不另写一套判据——
+    /// 状态栏只负责摆在「提示」之前（它是这次执行的事实，不是文档属性）。
+    pub audit: Option<&'a str>,
 }
 
 /// 状态栏里的可交互控件（由面板构造：它知道点击该干什么）
@@ -317,6 +322,12 @@ pub fn labels(inputs: &StatusInputs) -> StatusLabels {
             None => body.push_str("执行中… · "),
         }
     }
+    // 【C6e】审计留痕段：紧跟在执行中之后、提示之前——它说的是「这次执行已经记进审计」，
+    // 与「提示」同属“刚才那个动作”的后果。没写审计（缓存命中 / 加速档）不摆，不猜。
+    if let Some(audit) = inputs.audit {
+        body.push_str(audit);
+        body.push_str(" · ");
+    }
     if let Some(message) = inputs.message {
         // 提示紧跟在左侧状态段之后：它是“刚才那个动作”的后果，不是文档属性
         body.push_str(&format!("{message} · "));
@@ -497,7 +508,44 @@ mod tests {
             session: None,
             kernel: None,
             units: None,
+            // 【C6e】审计徽标：默认没有（各测试按需给）
+            audit: None,
         }
+    }
+
+    #[test]
+    fn audit_segment_follows_the_executing_state_and_precedes_the_message() {
+        // 【C6e】有审计徽标：正文里出现，且排在「提示」之前（同属“刚才那个动作的后果”）
+        let mut audited = inputs(ReadOnly::none());
+        audited.audit = Some("已记入审计 · prod");
+        audited.message = Some("已插入模板");
+        let text = labels(&audited);
+        assert!(
+            text.body.contains("已记入审计 · prod"),
+            "审计段要出现在左段正文：{}",
+            text.body
+        );
+        let audit_at = text.body.find("已记入审计").expect("审计段存在");
+        let message_at = text.body.find("已插入模板").expect("提示段存在");
+        assert!(
+            audit_at < message_at,
+            "审计段必须在提示之前：audit={audit_at} message={message_at} body={}",
+            text.body
+        );
+
+        // 没写审计（缓存命中 / 加速档）→ 不摆：不能把「已记入审计」凭空说出口
+        let plain = inputs(ReadOnly::none());
+        assert!(
+            !labels(&plain).body.contains("审计"),
+            "没有徽标时正文不得出现审计字样：{}",
+            labels(&plain).body
+        );
+        // 徽标不进右段微标（右段窄，长文案会被裁）
+        assert!(
+            !labels(&audited).right.iter().any(|b| b.contains("审计")),
+            "审计段不该进右段微标：{:?}",
+            labels(&audited).right
+        );
     }
 
     #[test]

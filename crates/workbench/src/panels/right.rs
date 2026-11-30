@@ -41,6 +41,8 @@ pub struct RightSidebarPanel {
     _insight_dialog_sub: Subscription,
     /// 规则管理对话框的取数 / 写库请求订阅（仅持有）
     _rules_sub: Subscription,
+    /// 审计面板实体（C6f）：视图与状态在 `panels::audit_view`（定桶 / 翻页 / 读一页）
+    audit_panel: Entity<crate::panels::audit_view::AuditView>,
 }
 
 impl RightSidebarPanel {
@@ -54,6 +56,11 @@ impl RightSidebarPanel {
     /// Mock 面板实体（`right_tabs::MockPanelTab` 持有）。
     pub(crate) fn mock_entity(&self) -> Entity<MockPanel> {
         self.mock_panel.clone()
+    }
+
+    /// 审计视图实体（`audit_view::AuditPanelTab` 持有）。
+    pub(crate) fn audit_entity(&self) -> Entity<crate::panels::audit_view::AuditView> {
+        self.audit_panel.clone()
     }
 
     pub fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -97,6 +104,11 @@ impl RightSidebarPanel {
                 .map(|session| session.root.clone())
         });
 
+        // 审计面板要先拿到共享态（`shared` 会被 `Self` 持有，后面再 clone 就是 moved value）
+        let audit_panel = {
+            let audit_shared = shared.clone();
+            cx.new(move |cx| crate::panels::audit_view::AuditView::new(audit_shared, cx))
+        };
         Self {
             shared,
             focus_handle: cx.focus_handle(),
@@ -106,6 +118,7 @@ impl RightSidebarPanel {
             _insight_actions_sub,
             _insight_dialog_sub,
             _rules_sub,
+            audit_panel,
         }
     }
 
@@ -336,6 +349,11 @@ impl Render for RightSidebarPanel {
             RightPanel::History => self.render_history_panel(window, cx),
             RightPanel::Archive => self.render_archive_detail(cx),
             RightPanel::DataObjects => self.render_data_objects(cx),
+            RightPanel::Audit => div()
+                .v_flex()
+                .size_full()
+                .min_h_0()
+                .child(self.audit_panel.clone()),
         };
         div()
             .id("right-sidebar-panel")

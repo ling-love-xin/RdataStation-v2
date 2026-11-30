@@ -26,7 +26,9 @@ use super::events::{
 use crate::grid::cell::{
     HEX_DUMP_BYTES_PER_LINE, ViewerMode, classify_value, hex_lines, hex_to_bytes,
 };
-use crate::grid::stats::{ColumnStats, distinct_count, fmt_grouped, median_of, mode_of, text_minmax};
+use crate::grid::stats::{
+    ColumnStats, distinct_count_with, fmt_grouped, median_of_with, mode_of_with, text_minmax_with,
+};
 use crate::grid::{self as result_grid};
 use crate::ports::{
     GroupSort, ResultActionQueue, ResultRequest, RightTab, StatsItem, StatsMode, ValuePayload,
@@ -73,7 +75,7 @@ pub(crate) fn can_move_group_column(
 /// 【分组页】把分组键里某列上 / 下移一位；返回是否真的动了
 /// （列不在分组键里 / 已经到边界 = `false`，调用方据此决定要不要通知）。
 ///
-/// 这一层只动 `Vec<usize>` 顺序：分组行的键值排列由 `arrange_groups` 现算，
+/// 这一层只动 `Vec<usize>` 顺序：分组行的键值排列由 SQL 的 `GROUP BY` 决定，
 /// 顺序一变层级就跟着变，不需要在别处补状态。
 pub(crate) fn move_group_column_in_place(
     group_columns: &mut [usize],
@@ -322,7 +324,7 @@ impl ResultPanel {
         //
         // 【动作可用性】DBeaver 那份动作是**条件贡献**的：`if (!content.isNull())` 才加
         // `saveToFile`（`:92-99`）。本仓按同一口径置灰——NULL 格 / 行号槽没有内容可写。
-        let savable = value_can_save_to_file(col, delegate.row_cell_text(row, col));
+        let savable = value_can_save_to_file(col, delegate.is_null_view(row, col));
         let save = {
             let queue = self.queue.clone();
             Button::new("editor-result-value-save")
@@ -409,7 +411,7 @@ impl ResultPanel {
         let delegate = grid.delegate();
         // 【动作可用性】与页内「保存值」钮同一个判据：NULL 格 / 行号槽没有内容可写，
         // 给空载荷就是让宿主写一个内容为 `NULL` 的文件（DBeaver 干脆不贡献该动作）。
-        if !value_can_save_to_file(col, delegate.row_cell_text(row, col)) {
+        if !value_can_save_to_file(col, delegate.is_null_view(row, col)) {
             return None;
         }
         let value = delegate.cell_text(row, col, cx);
@@ -730,23 +732,39 @@ impl ResultPanel {
         // （数值口径的 min/max/avg/sum 走事实档列式统计，不必物化矩阵）
         let need_values = matches!(self.stats_mode, StatsMode::Text)
             || self.stats_items.iter().any(|item| item.needs_column_values());
-        let values: Option<Vec<String>> = match rows {
-            Some(region) => Some(delegate.column_values_in_rows(data_col, region)),
-            None => need_values.then(|| delegate.column_values(data_col)),
+        // 【C8d2】值与 NULL 真值同一趟取（选区 / 整列两条路径都带位图）：
+        // 字符串 `"NULL"` 计入值、真 NULL 才计空值——与 `column_stats` 显示口径一致
+        let (values, null_flags): (Option<Vec<String>>, Option<Vec<bool>>) = match rows {
+            Some(region) => {
+                let (values, flags) = delegate.column_values_in_rows_with_null(data_col, region);
+                (Some(values), Some(flags))
+            }
+            None if need_values => {
+                let (values, flags) = delegate.column_values_with_null(data_col);
+                (Some(values), Some(flags))
+            }
+            None => (None, None),
         };
         let stats = match rows {
-            Some(_) => {
-                crate::grid::stats::column_stats_from_values(values.as_deref().unwrap_or(&[]))
-            }
+            Some(_) => crate::grid::stats::column_stats_from_values_with(
+                values.as_deref().unwrap_or(&[]),
+                null_flags.as_deref(),
+            ),
             None => delegate.column_stats_for(data_col),
         };
         let text_extremes = matches!(self.stats_mode, StatsMode::Text)
-            .then(|| text_minmax(values.as_deref().unwrap_or(&[])));
+            .then(|| text_minmax_with(values.as_deref().unwrap_or(&[]), null_flags.as_deref()));
         let extras = StatExtras {
             text_extremes: text_extremes.as_ref(),
-            distinct: values.as_deref().map(distinct_count),
-            median: values.as_deref().and_then(median_of),
-            mode: values.as_deref().and_then(mode_of),
+            distinct: values
+                .as_deref()
+                .map(|values| distinct_count_with(values, null_flags.as_deref())),
+            median: values
+                .as_deref()
+                .and_then(|values| median_of_with(values, null_flags.as_deref())),
+            mode: values
+                .as_deref()
+                .and_then(|values| mode_of_with(values, null_flags.as_deref())),
         };
         self.stats_items
             .iter()
@@ -1819,24 +1837,10 @@ pub(crate) fn value_empty_lines() -> [&'static str; 2] {
 /// 才加，`:92-99`），NULL 值不给保存入口。本仓再加一条：`#` 行号槽不是数据格
 /// （`row_cell_text` 对它返回 `None`），显示的数字是视图行号，也按「没有内容」处理。
 ///
-/// 判据统一走 [`crate::export::is_null_cell`]（`None` / 字面 `NULL` 都算），
-/// 不另造一套"是不是空值"的规则。
-pub(crate) fn value_can_save_to_file(col_ix: usize, raw: Option<&str>) -> bool {
-    col_ix != 0 && !crate::export::is_null_cell(raw)
-}
-
-/// 【分组页表头】分组结果表的列头：每个分组键一列 + 末尾函数列 `COUNT(*)`。
-///
-/// 【D14 起不再由分组页调用】分组页正文已换成页内嵌结果集（列头由网格自己画，
-/// 列名来自查询列 —— 也就是 SQL 里 `<键…>, COUNT(*) AS count` 那份）。
-/// 函数保留给纯函数用例（`arrange_groups` / `group_table_header` 的排序口径仍是
-/// 本地即时分组算法的口径说明），并作为「本地分组 = 键列 + 一个计数函数」的
-/// 文档化落点；不删是为了不丢用例与口径。
-#[allow(dead_code)]
-pub(crate) fn group_table_header(names: &[String]) -> Vec<String> {
-    let mut header: Vec<String> = names.to_vec();
-    header.push("COUNT(*)".to_string());
-    header
+/// 判据 = **这一格的真值**：调用方先算好 [`ResultGridDelegate::is_null_view`]（行号槽 /
+/// 底层真 NULL 都为真），这里不再按显示文本猜——字符串 `"NULL"`（字面）也有内容可保存。
+pub(crate) fn value_can_save_to_file(col_ix: usize, is_null: bool) -> bool {
+    col_ix != 0 && !is_null
 }
 
 /// 【D14 分组页】对**页内嵌结果集的行**按排序口径客户端排序（纯函数，便于单测）。
@@ -1845,47 +1849,30 @@ pub(crate) fn group_table_header(names: &[String]) -> Vec<String> {
 /// `RS_GROUPING_DEFAULT_SORTING` 后对分组结果**在 viewer 里排序**（不动 SQL）；
 /// 本仓同一性质——行进网格前按末列（函数列 `count`）或键列排，SQL 里不写 ORDER BY。
 /// 行形状 = `<分组键…>, <函数列>`，所以末列是计数。
-pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) {
-    let count_of = |row: &Vec<String>| {
+pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) -> Vec<usize> {
+    let count_of = |row: &[String]| {
         row.last()
             .and_then(|cell| cell.parse::<i64>().ok())
             .unwrap_or(0)
     };
-    let keys_of = |row: &Vec<String>| row[..row.len().saturating_sub(1)].to_vec();
+    let keys_of = |row: &[String]| row[..row.len().saturating_sub(1)].to_vec();
+    let mut order: Vec<usize> = (0..rows.len()).collect();
     match sort {
         // 不排序 = 数据源给的顺序（DBeaver `RS_GROUPING_DEFAULT_SORTING=""`：不设排序）
         GroupSort::None => {}
-        GroupSort::Value => rows.sort_by(|a, b| keys_of(a).cmp(&keys_of(b))),
-        GroupSort::CountDesc => rows.sort_by(|a, b| {
-            count_of(b)
-                .cmp(&count_of(a))
-                .then_with(|| keys_of(a).cmp(&keys_of(b)))
+        GroupSort::Value => order.sort_by(|a, b| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b]))),
+        GroupSort::CountDesc => order.sort_by(|a, b| {
+            count_of(&rows[*b])
+                .cmp(&count_of(&rows[*a]))
+                .then_with(|| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b])))
         }),
     }
-}
-
-/// 【R3 分组页】分组结果排序 + 「仅重复」筛选（纯函数，便于单测）。
-///
-/// 【D14 起不再由分组页调用】这一页现在执行 `GROUP BY` 重查、结果进页内嵌结果集，
-/// 「仅重复」由 SQL 的 `HAVING COUNT(*) > 1` 表达（`rewrite_with_grouping`），
-/// 排序由数据源的 `GROUP BY` 顺序表达。函数保留：它仍是本地即时分组算法的口径
-/// （见 `group_by_columns_for`）与那批纯函数用例的被测目标。
-#[allow(dead_code)]
-pub(crate) fn arrange_groups(
-    groups: &mut Vec<(Vec<String>, usize)>,
-    sort: GroupSort,
-    duplicates_only: bool,
-) {
-    if duplicates_only {
-        groups.retain(|(_, count)| *count > 1);
+    if order.iter().enumerate().any(|(at, ix)| at != *ix) {
+        let src = std::mem::take(rows);
+        *rows = order.iter().map(|ix| src[*ix].clone()).collect();
     }
-    match sort {
-        // 不排序 = 沿用 `group_by_columns_for` 的首现顺序（DBeaver `RS_GROUPING_DEFAULT_SORTING=""`：
-        // 不设 ORDER BY，结果就是数据源/扫描顺序）
-        GroupSort::None => {}
-        GroupSort::Value => groups.sort_by(|a, b| a.0.cmp(&b.0)),
-        GroupSort::CountDesc => groups.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))),
-    }
+    // 【C8f】返回「新第 i 行 = 旧第几行」：调用方据此把 NULL 位图一起搬（行序≠原序就错位）
+    order
 }
 
 /// 【右栏】页签下标 → 枚举（TabBar 回调用；与 `RightTab` 定义顺序一致——

@@ -31,8 +31,8 @@ use workbench::commands::{
     NavCommitStaged, NavDeleteToStaged, NavDown, NavEnd, NavExpand, NavHome, NavOpenProperties,
     NavPageDown, NavPageUp, NavRename, NavReorderDown, NavReorderUp, NavRevertAllStaged, NavUp,
     QuickOpenLocate, SaveConnection, ScratchpadCancelEdit, ScratchpadDelete, ScratchpadDown,
-    ScratchpadNewFile, ScratchpadOpen, ScratchpadRename, ScratchpadSelectAll, ScratchpadUp,
-    SwitchProject, TestConnection, ToggleQuickGoto, ToggleQuickOpen,
+    ScratchpadNewFile, ScratchpadOpen, ScratchpadPaste, ScratchpadRename, ScratchpadSelectAll,
+    ScratchpadUp, SwitchProject, TestConnection, ToggleQuickGoto, ToggleQuickOpen,
 };
 use workbench::WorkbenchView;
 
@@ -344,7 +344,7 @@ fn run_app() {
                 KeyBinding::new("delete", NavDeleteToStaged, Some("database-nav")),
                 KeyBinding::new("ctrl-z", NavRevertAllStaged, Some("database-nav")),
                 KeyBinding::new("ctrl-s", NavCommitStaged, Some("database-nav")),
-                // M5 草稿箱：全选 / 重命名 / 删除 / 取消编辑 / 树内导航（仅当焦点在草稿箱面板内时生效）。
+                // M5 草稿箱：全选 / 重命名 / 删除 / 取消编辑 / 树内导航 / 粘贴（仅当焦点在草稿箱面板内时生效）。
                 KeyBinding::new("ctrl-a", ScratchpadSelectAll, Some("scratchpad")),
                 KeyBinding::new("f2", ScratchpadRename, Some("scratchpad")),
                 KeyBinding::new("delete", ScratchpadDelete, Some("scratchpad")),
@@ -353,6 +353,10 @@ fn run_app() {
                 KeyBinding::new("down", ScratchpadDown, Some("scratchpad")),
                 KeyBinding::new("enter", ScratchpadOpen, Some("scratchpad")),
                 KeyBinding::new("ctrl-n", ScratchpadNewFile, Some("scratchpad")),
+                // 粘贴剪贴板里的草稿（剪切 → 移动，复制 → 递归复制）。内联重命名输入
+                // 有自己的 `ctrl-v`（文本粘贴），Input 在更深层先消费按键；处理器另做
+                // 「编辑态早退」兜底，不会把文本粘贴误当草稿粘贴。
+                KeyBinding::new("ctrl-v", ScratchpadPaste, Some("scratchpad")),
                 // M6 资产库（仅当焦点在资产库面板内时生效）：`Ctrl+F` 聚焦搜索 /
                 // `Esc` 清搜索词 / `Delete` 移入回收站。`Ctrl+F` 与 workbench 的
                 // 「聚焦数据源导航搜索」、设置页的同名键均不冲突——各自绑在更深的
@@ -375,7 +379,7 @@ fn run_app() {
                 // 归档入口：落到面板头 `＋▾` 的第二项「从本地文件归档…」（处理器里写明
                 // "动作没有选菜单这一步，落到本地文件那条"）。草稿挑选那条没有键，草稿箱
                 // （`scratchpad` context）也**没有**同名键——它只绑了
-                // `ctrl-a` / `f2` / `delete` / `escape` / `up` / `down` / `enter` / `ctrl-n`。
+                // `ctrl-a` / `f2` / `delete` / `escape` / `up` / `down` / `enter` / `ctrl-n` / `ctrl-v`。
                 KeyBinding::new("ctrl-shift-a", RequestArchive, Some("analytics-resource")),
                 // M1 项目管理：切换项目（回选择器）/ 关闭项目。
                 KeyBinding::new("ctrl-shift-p", SwitchProject, Some("workbench")),
@@ -552,6 +556,21 @@ fn init_global_system() {
     // 插件运行时初始化（宿主接线，2026-10-15）：扫描 `<RDS_HOME>/plugins/` 的已安装
     // 插件并拉起运行时循环（sidecar 的心跳/空闲回收/反向 host.* 请求分发全靠它 tick）。
     // 失败不阻断启动（与全局库同口径）：插件不可用只影响扩展能力，不影响核心功能。
+    // 插件 SSH 隧道源（S5）：**必须在 `init_plugin_manager` 之前**注入——
+    // init 内部只在"已注入"时才把设施装进管理器（`manager.set_ssh_tunnel`）。
+    // 启动时通常还没打开项目，路径先给 `None`（只有全局档案可解）；
+    // 项目打开 / 切换时由 `workbench::services::plugin_tunnel::set_active_project_path`
+    // 更新槽，装配本身不再发生第二次。
+    let tunnel_installed = workbench::services::plugin_tunnel::install_shared(
+        runtime.handle().clone(),
+        None,
+        engine::connection_manager::get_connection_manager().clone(),
+    );
+    tracing::info!(
+        installed = tunnel_installed,
+        "插件 SSH 隧道源已装配（host.ssh.* 对插件可用）"
+    );
+
     let plugin_outcome = runtime.block_on(plugin::init_plugin_manager(paths::plugins_dir()));
     match &plugin_outcome {
         Ok(()) => tracing::info!("插件管理器已就绪（{}）", paths::plugins_dir().display()),

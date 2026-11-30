@@ -2,6 +2,13 @@
 //!
 //! 提供类似 DBeaver 的驱动描述模型，包括驱动字段、选项类型、
 //! 以及四种内置数据库（MySQL/PostgreSQL/SQLite/DuckDB）的驱动描述符。
+//!
+//! **取数能力不写在本结构里**：`FetchCaps`（上限 / 传输 / 控制三组）按驱动 id
+//! 登记在 [`crate::fetch::FETCH_CAPABILITY_TABLE`]，由 `fetch::tests` 强制每个内置
+//! 驱动表态。理由：本结构 `#[derive(Serialize, Deserialize, Type)]` 是**跨前端
+//! 与插件的 JSON 契约**，往里塞只有内核关心的取值（`NonZeroU32`、`&'static str`）
+//! 会改前端 schema，并让插件 JSON 反序列化缺默认值——能力该在能力表里，不该混进
+//! 「连接表单长什么样」的描述符。
 
 use std::collections::BTreeMap;
 
@@ -413,16 +420,17 @@ pub fn sqlite_driver() -> DriverDescriptor {
             "health_check".to_string(),
             "transactions".to_string(),
             "sql_autocomplete".to_string(),
-            // 元数据面：源版 DDL 来自 `sqlite_master.sql`（`native/sqlite.rs:1179`）。
-            // **不声明** `meta_routine_source`（SQLite 无存储过程）、`meta_sequences`、
-            // `meta_triggers`（`list_triggers` 没有覆写，导航会得到空文件夹——真缺口，
-            // 让消费方置灰说明，不假装支持）。
+            // 元数据面：源版 DDL 来自 `sqlite_master.sql`（`native/sqlite.rs:1474`）、
+            // 触发器来自 `sqlite_master` 的 `type='trigger'` 行（`native/sqlite.rs:1421`，
+            // 原先恒空，已补齐）。**不声明** `meta_routine_source`（SQLite 无存储过程）、
+            // `meta_sequences`（SQLite 无序列对象）——这两项是真不存在，不是缺口。
             "meta_index_detail".to_string(),
             "meta_constraint_detail".to_string(),
             "meta_ddl_source".to_string(),
             "meta_ddl_compose".to_string(),
             "meta_fk_target".to_string(),
             "meta_column_ordinal".to_string(),
+            "meta_triggers".to_string(),
         ])
         .with_supported_auth_types(vec!["password".to_string()])
         // 声明层面**不带默认属性**（有意）：属性现在真生效了（驱动侧 PRAGMA，见
@@ -467,15 +475,17 @@ pub fn duckdb_driver() -> DriverDescriptor {
             "analytics".to_string(),
             "federation".to_string(),
             // 元数据面：源版 DDL 来自 `duckdb_tables()` / `duckdb_views()` 的 `sql` 列
-            // （`native/duckdb.rs:1002`）。**不声明** `meta_routine_source`（无独立例程，
-            // 见 `supports_triggers` 附近的说明）；`list_sequences` / `list_triggers`
-            // 都没有覆写（DuckDB 有序列对象，这是真缺口——键缺席让消费方置灰）。
+            // （`native/duckdb.rs:1279`）；序列来自 `duckdb_sequences()`（`native/duckdb.rs:993`，
+            // 原先恒空，已补齐）。**不声明** `meta_routine_source`（无独立例程，见
+            // `supports_triggers` 附近的说明）、`meta_triggers`（DuckDB 没有触发器对象——
+            // 数据库本身不支持，不是我们的缺口）。
             "meta_index_detail".to_string(),
             "meta_constraint_detail".to_string(),
             "meta_ddl_source".to_string(),
             "meta_ddl_compose".to_string(),
             "meta_fk_target".to_string(),
             "meta_column_ordinal".to_string(),
+            "meta_sequences".to_string(),
         ])
         .with_supported_auth_types(vec!["password".to_string()])
         // 同 SQLite：属性真生效（驱动侧 `SET`，见 `native/duckdb.rs::plan_connection`），
@@ -531,11 +541,13 @@ pub fn mysql_native_driver() -> DriverDescriptor {
             "transactions".to_string(),
             "sql_autocomplete".to_string(),
             // 元数据面：约束明细 / 源版 DDL / 例程源码 / 外键目标 / 列序号都有
-            // （`native/mysql_native.rs:710/782/857`，列字段走 `utils::MY_TABLE_DETAIL_SQL`）。
-            // **索引明细缺席**：本实现没有 `list_indexes` 覆写，`get_indexes` 转到的是
-            // trait 默认空实现（`traits.rs:374`）——缺口如实声明，不假装支持。
-            // **触发器缺席**：同样没有 `introspect_schema_objects` / `list_triggers` 覆写。
+            // （`native/mysql_native.rs:1198/1270/1461`，列字段走 `utils::MY_TABLE_DETAIL_SQL`）。
+            // 索引明细（`native/mysql_native.rs:1362`）与触发器（`:1438`）原先没有覆写，
+            // 会让「0 条」冒充真值；两者现已补齐，所以这两键回到声明里。
+            // **不声明** `meta_sequences`：MySQL 没有序列对象（8.0 的自增列不是 sequence）。
             "meta_constraint_detail".to_string(),
+            "meta_index_detail".to_string(),
+            "meta_triggers".to_string(),
             "meta_ddl_source".to_string(),
             "meta_ddl_compose".to_string(),
             "meta_routine_source".to_string(),

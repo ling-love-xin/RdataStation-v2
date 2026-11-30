@@ -42,10 +42,17 @@ use shared::models::{ArrowBatch, QueryResult, Value};
 ///   PEM 证书 + 私钥两件套在该后端下无法表达 → 明确报错并引导用 sqlx 驱动，不静默丢弃。
 pub(crate) fn mysql_async_ssl_opts(
     req: &connection::config::TlsRequest,
+    server_name: Option<&str>,
 ) -> Result<mysql_async::SslOpts, CoreError> {
     let mut opts = mysql_async::SslOpts::default()
         .with_danger_accept_invalid_certs(!req.verifies_chain())
         .with_danger_skip_domain_validation(!req.verifies_hostname());
+    // 证书该校验哪个名字：隧道把拨号地址改写成 127.0.0.1 之后，证书仍是原来那个 host 的。
+    // `mysql_async` 自己拿 `host` 当校验域名，这里是它给的官方覆盖点（C4b，与 PG 的
+    // `DomainTlsConnector` 同一件事）。
+    if let Some(name) = server_name {
+        opts = opts.with_danger_tls_hostname_override(Some(name.to_string()));
+    }
 
     if let Some(ca) = req.ca_path() {
         opts = opts.with_root_certs(vec![std::path::PathBuf::from(ca).into()]);
@@ -115,6 +122,36 @@ pub struct MySqlNativeDatabase {
     server_version: Option<String>,
     max_connections: usize,
     min_connections: usize,
+    /// 取消用：建连参数副本。取消要在**另一条**连接上发 `KILL QUERY <thread_id>`，
+    /// 因为正在跑语句的那条连接被占住，发不出任何新语句。
+    kill_opts: mysql_async::Opts,
+}
+
+/// sqlx 词汇的 SSL 参数（`mysql` 驱动拼进 URL 的就是这一套）。
+///
+/// 内核把 `mysql` 这个名字解析到本驱动时，URL 里已经带着 `ssl-mode` / `ssl-ca` ……
+/// 而 `mysql_async::Opts::from_url` 遇到未知键**直接报错**（不是忽略），
+/// 于是「用 MySQL 官方实现 + 开了 SSL」会连不上。剥掉再解析，证书与校验语义由
+/// [`MySqlNativeDatabase::new_with_tls`] 的 `TlsRequest` 承担。
+fn strip_sqlx_ssl_params(url: &str) -> Option<String> {
+    const SQLX_ONLY: [&str; 4] = ["ssl-mode", "ssl-ca", "ssl-cert", "ssl-key"];
+    let (head, query) = url.split_once('?')?;
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or_default();
+            !SQLX_ONLY.iter().any(|name| key.eq_ignore_ascii_case(name))
+        })
+        .filter(|pair| !pair.is_empty())
+        .collect();
+    if kept.len() == query.split('&').filter(|p| !p.is_empty()).count() {
+        return None; // 没有 sqlx 专属参数，别动原串
+    }
+    Some(if kept.is_empty() {
+        head.to_string()
+    } else {
+        format!("{head}?{}", kept.join("&"))
+    })
 }
 
 impl MySqlNativeDatabase {
@@ -131,16 +168,46 @@ impl MySqlNativeDatabase {
         url: &str,
         tls: Option<&connection::config::TlsRequest>,
     ) -> Result<Self, CoreError> {
-        let opts = mysql_async::Opts::from_url(url).map_err(|e| {
-            CoreError::database(DatabaseError::Driver {
-                db_type: "mysql_native".to_string(),
-                operation: "parse_url".to_string(),
-                source: e.to_string(),
-            })
-        })?;
+        Self::new_with_tls_server_name(url, tls, None).await
+    }
+
+    /// 与 [`Self::new_with_tls`] 相同，但显式给出**证书该认的名字**（C4b）。
+    ///
+    /// `server_name = None` 时行为与旧路径完全一致（用连接串 host）。
+    /// 有值（隧道 / 代理改写后的场景）时，`mysql_async` 的域名校验用它，
+    /// 拨号地址仍是连接串里的 `127.0.0.1:<port>`。
+    pub async fn new_with_tls_server_name(
+        url: &str,
+        tls: Option<&connection::config::TlsRequest>,
+        server_name: Option<&str>,
+    ) -> Result<Self, CoreError> {
+        let opts = match mysql_async::Opts::from_url(url) {
+            Ok(opts) => opts,
+            Err(original) => {
+                // `mysql`（sqlx）词汇的 SSL 参数会原样带到这里：剥掉重试一次
+                let Some(cleaned) = strip_sqlx_ssl_params(url) else {
+                    return Err(CoreError::database(DatabaseError::Driver {
+                        db_type: "mysql_native".to_string(),
+                        operation: "parse_url".to_string(),
+                        source: original.to_string(),
+                    }));
+                };
+                tracing::warn!(
+                    "连接 URL 含 sqlx 专属 SSL 参数（ssl-mode / ssl-ca / ssl-cert / ssl-key），已剥离后解析；证书与校验走 TlsRequest"
+                );
+                mysql_async::Opts::from_url(&cleaned).map_err(|e| {
+                    CoreError::database(DatabaseError::Driver {
+                        db_type: "mysql_native".to_string(),
+                        operation: "parse_url".to_string(),
+                        source: e.to_string(),
+                    })
+                })?
+            }
+        };
+        let kill_opts = opts.clone();
         let mut builder = mysql_async::OptsBuilder::from_opts(opts);
         if let Some(req) = tls {
-            builder = builder.ssl_opts(Some(mysql_async_ssl_opts(req)?));
+            builder = builder.ssl_opts(Some(mysql_async_ssl_opts(req, server_name)?));
         }
         let pool = mysql_async::Pool::new(builder);
         // 验证连接并获取版本号
@@ -181,6 +248,7 @@ impl MySqlNativeDatabase {
             server_version,
             max_connections: 10,
             min_connections: 0,
+            kill_opts,
         })
     }
 }
@@ -200,6 +268,74 @@ const MYSQL_NATIVE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// 只读语句判定：口径表在 [`crate::utils::is_read_only_sql`]（六个驱动共用一份）。
 fn is_read_only_sql(sql: &str) -> bool {
     shared_is_read_only_sql(sql, SqlFlavor::MySql)
+}
+
+/// 每次查询独立的「正在跑的线程 id」登记槽。
+///
+/// 为什么是每次调用一个：驱动实例可以被并发调用，一个共享的 `Option<u64>` 会让
+/// 两次取消互相覆盖，`KILL QUERY` 就可能打到别人的查询上。
+///
+/// 为什么是 `u64` 而不是 `u32`：`CONNECTION_ID()` 的类型是 `BIGINT UNSIGNED`，
+/// 用 `u32` 解码会被 mysql_async 判类型不符而整体失败（一次真机测试就栽在这）。
+type ThreadSlot = Arc<std::sync::Mutex<Option<u64>>>;
+
+fn new_thread_slot() -> ThreadSlot {
+    Arc::new(std::sync::Mutex::new(None))
+}
+
+fn lock_slot(slot: &ThreadSlot) -> std::sync::MutexGuard<'_, Option<u64>> {
+    // 中毒（持锁线程 panic）时仍取回内层数据：这里只有 `Option<u64>`，不存在中间态
+    slot.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// 登记守卫：`Drop` 时清空槽位。
+///
+/// 必须 drop-safe：`query_with_cancel` 里有多条提前返回（会话语句、写语句、错误），
+/// 残留一个陈旧的线程 id，可能被服务端回收复用后打到别人的查询上。
+struct ActiveThread(ThreadSlot);
+
+impl Drop for ActiveThread {
+    fn drop(&mut self) {
+        *lock_slot(&self.0) = None;
+    }
+}
+
+fn register_active_thread(slot: &ThreadSlot, thread_id: u64) -> ActiveThread {
+    *lock_slot(slot) = Some(thread_id);
+    ActiveThread(Arc::clone(slot))
+}
+
+/// 「已放弃等待」错误：真取消已经发出，但极端情形（KILL 未生效）下语句仍可能在跑，
+/// 所以文案不承诺「已停止」（与其余驱动共用 [`crate::traits::CANCELLED_BY_CLIENT_REASON`]）。
+fn cancelled_query_error(sql: String) -> CoreError {
+    CoreError::database(DatabaseError::Query {
+        sql,
+        reason: crate::traits::CANCELLED_BY_CLIENT_REASON.to_string(),
+        position: None,
+        location: None,
+    })
+}
+
+/// 在**另一条**连接上执行 `KILL QUERY`。
+///
+/// 只能这样：正在跑语句的连接被占住，同一个连接发不出第二条语句。
+/// 失败只记账不报错——取消已经发出，此时把「杀不掉」升级成查询错误会掩盖
+/// 用户的真实意图（用户要的是停下来）。
+async fn kill_mysql_thread(opts: &mysql_async::Opts, thread_id: u64) {
+    use mysql_async::prelude::Queryable;
+    let mut killer = match mysql_async::Conn::new(opts.clone()).await {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::warn!("MySQL 取消：无法另开连接执行 KILL QUERY {thread_id}：{e}");
+            return;
+        }
+    };
+    // 文本协议：`KILL` 属于 MySQL 拒绝在 prepared 协议里执行的那批语句
+    match killer.query_drop(format!("KILL QUERY {thread_id}")).await {
+        // 语句已经自己跑完 / 连接已回收 → 服务端回 Unknown thread id，属正常竞态
+        Err(e) => tracing::debug!("MySQL 取消：KILL QUERY {thread_id} 未生效（多半已结束）：{e}"),
+        Ok(()) => tracing::debug!("MySQL 取消：已 KILL QUERY {thread_id}"),
+    }
 }
 
 /// 把记下的**会话级默认 schema**（最后一次 `USE ...`）补到本次拿到的连接上。
@@ -281,14 +417,168 @@ async fn execute_writing(
     Ok(affected_rows_result(conn.affected_rows()))
 }
 
+/// 文本协议版写语句（`query_drop`）。
+///
+/// MySQL 8 的 prepared 协议对 `CREATE TRIGGER / PROCEDURE / FUNCTION / EVENT`
+/// 等直接报 `ERROR 1295`（真机实证）。这些语句只能走文本协议；`affected_rows`
+/// 同样来自 OK packet，B5 的「真实影响行数」语义不变。
+async fn execute_writing_text(
+    conn: &mut mysql_async::Conn,
+    sql: &str,
+) -> Result<QueryResult, CoreError> {
+    use mysql_async::prelude::Queryable;
+    conn.query_drop(sql)
+        .await
+        .map_err(|e| mysql_native_query_error(sql, &e))?;
+    Ok(affected_rows_result(conn.affected_rows()))
+}
+
 // ============================================================================
 // Arrow 转换
 // ============================================================================
+
+/// 按列的**声明类型**决定 Arrow 类型。
+///
+/// 必须看声明，不能只看行值：`mysql_async` 走文本协议时数值也以 `Value::Bytes` 回，
+/// 按值猜会把 `INT` / `DECIMAL` 全判成字符串（真机实证：`CAST(1 AS SIGNED)` 得
+/// `Utf8`），下游（洞察判型 / 结果区列类型 / 取样保型）跟着一起失真。
+///
+/// 【B4e 真机实测，三处改判】
+/// - `DECIMAL` 过去落 `Float64`：`DECIMAL(38,10)` 取回 `Float(1e28)`，38 位有效数字
+///   全部丢光。文本协议与二进制协议下 `mysql_async` 都把它解成**精确十进制字符串**
+///   （实测 `Bytes("1234…0123456789")`），所以落 `Utf8` 即保精度（类型降级，值不丢）。
+/// - `BIGINT UNSIGNED` 过去落 `Int64`：文本协议解析失败 → 静默 `Null`；
+///   二进制协议 `UInt(18446744073709551615)` → `as i64` → `-1`。两种协议两种失真。
+///   现在**按取值判越界**：列里只要有一个值装不进 i64，整列升 `Utf8`（20 位十进制保精度）；
+///   不越界的 `UNSIGNED` 列仍是 `Int64`（不能只看声明——`CAST(42 AS UNSIGNED)` 也是
+///   `LONGLONG + UNSIGNED_FLAG`，按声明升文本会把正常整数一起降级）。
+/// - `BLOB` / `VARBINARY` / `BIT` / `GEOMETRY` 过去落 `Utf8`：二进制被
+///   `from_utf8_lossy` 洗成 `"\0\ufffd"`（0xFF → U+FFFD），**不可逆**。现在落 `Binary`。
+fn declared_arrow_type(column: &mysql_async::Column) -> DataType {
+    use mysql_async::consts::ColumnType;
+    match column.column_type() {
+        ColumnType::MYSQL_TYPE_TINY
+        | ColumnType::MYSQL_TYPE_SHORT
+        | ColumnType::MYSQL_TYPE_LONG
+        | ColumnType::MYSQL_TYPE_INT24
+        | ColumnType::MYSQL_TYPE_LONGLONG
+        | ColumnType::MYSQL_TYPE_YEAR => DataType::Int64,
+        ColumnType::MYSQL_TYPE_FLOAT | ColumnType::MYSQL_TYPE_DOUBLE => DataType::Float64,
+        // 值保真、类型降级：DECIMAL 的十进制文本原样保留（含 scale 尾零）。
+        ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL => DataType::Utf8,
+        // 二进制列：字节必须按字节取，不许当文本。
+        //
+        // 注意：`BLOB` 族（252/249/250/251）与 `STRING`/`VAR_STRING`（254/253）
+        // **同一组常量被文本列共用**（`TEXT` / `VARCHAR` / `CHAR` 也是这些类型），
+        // 协议里唯一的区分是字符集：二进制 collation id = 63。按类型名硬判会把
+        // 所有 VARCHAR 变成 BLOB，故必须看 `character_set()`。
+        ColumnType::MYSQL_TYPE_TINY_BLOB
+        | ColumnType::MYSQL_TYPE_BLOB
+        | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+        | ColumnType::MYSQL_TYPE_LONG_BLOB
+        | ColumnType::MYSQL_TYPE_STRING
+        | ColumnType::MYSQL_TYPE_VAR_STRING
+        | ColumnType::MYSQL_TYPE_VARCHAR => {
+            if column.character_set() == BINARY_CHARSET_ID {
+                DataType::Binary
+            } else {
+                DataType::Utf8
+            }
+        }
+        // 位串与几何：协议层无字符集，恒为字节。
+        ColumnType::MYSQL_TYPE_BIT | ColumnType::MYSQL_TYPE_GEOMETRY => DataType::Binary,
+        _ => DataType::Utf8,
+    }
+}
+
+/// MySQL 二进制字符集（binary collation）的 id。
+const BINARY_CHARSET_ID: u16 = 63;
+
+/// 取值成 `i64`：文本协议下数值以字节串回来，必须能解析。
+///
+/// `UInt` 不许 `as i64`（B4e 实测：`BIGINT UNSIGNED` 上限会变 `-1`）。
+fn value_as_i64(value: &mysql_async::Value) -> Option<i64> {
+    match value {
+        mysql_async::Value::Int(v) => Some(*v),
+        mysql_async::Value::UInt(v) => i64::try_from(*v).ok(),
+        mysql_async::Value::Bytes(b) => std::str::from_utf8(b).ok()?.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// 取值成 `f64`：同上，允许从字节串解析。
+fn value_as_f64(value: &mysql_async::Value) -> Option<f64> {
+    match value {
+        mysql_async::Value::Float(v) => Some(*v as f64),
+        mysql_async::Value::Double(v) => Some(*v),
+        mysql_async::Value::Int(v) => Some(*v as f64),
+        mysql_async::Value::UInt(v) => Some(*v as f64),
+        mysql_async::Value::Bytes(b) => std::str::from_utf8(b).ok()?.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// 没有列元数据时的兜底：遍历行值取最宽类型（0=Null, 1=Bool, 2=Int64, 3=Float64, 4=Binary, 5=Utf8）。
+fn detect_by_values(rows: &[mysql_async::Row], col_idx: usize) -> u8 {
+    let mut detected_rank: u8 = 0;
+    for row in rows {
+        let val: mysql_async::Value = row.get(col_idx).unwrap_or(mysql_async::Value::NULL);
+        let row_rank = match &val {
+            mysql_async::Value::NULL => 0,
+            mysql_async::Value::Int(0) | mysql_async::Value::Int(1) if detected_rank < 1 => 1,
+            mysql_async::Value::Int(_) => 2,
+            // 越界 u64 装不进 i64：按最宽类型收成文本（旧实现 `as i64` 会改值）。
+            mysql_async::Value::UInt(v) => {
+                if i64::try_from(*v).is_ok() {
+                    2
+                } else {
+                    5
+                }
+            }
+            mysql_async::Value::Float(_) | mysql_async::Value::Double(_) => 3,
+            mysql_async::Value::Bytes(b) => {
+                if std::str::from_utf8(b).is_ok() {
+                    5
+                } else {
+                    4
+                }
+            }
+            mysql_async::Value::Date(..) | mysql_async::Value::Time(..) => 5,
+        };
+        if row_rank > detected_rank {
+            detected_rank = row_rank;
+        }
+        if detected_rank == 5 {
+            break;
+        }
+    }
+    detected_rank
+}
+
+/// 整数列里是否有装不进 `i64` 的值。
+///
+/// 文本协议下数值以 `Bytes` 回（`"18446744073709551615"`），二进制协议下是 `UInt`。
+/// 两者都要判：能按 `u64` 解析但按 `i64` 解析失败的，就是越界。
+fn column_overflows_i64(rows: &[mysql_async::Row], col_idx: usize) -> bool {
+    rows.iter().any(|row| match row.get::<mysql_async::Value, _>(col_idx) {
+        None | Some(mysql_async::Value::NULL) => false,
+        Some(mysql_async::Value::UInt(v)) => i64::try_from(v).is_err(),
+        Some(mysql_async::Value::Bytes(b)) => match std::str::from_utf8(&b) {
+            Ok(s) => {
+                let t = s.trim();
+                t.parse::<i64>().is_err() && t.parse::<u64>().is_ok()
+            }
+            Err(_) => false,
+        },
+        Some(_) => false,
+    })
+}
 
 /// 将 mysql_async Row 转换为 Arrow 批处理
 fn mysql_native_rows_to_arrow(
     columns: &[String],
     rows: &[mysql_async::Row],
+    meta: Option<&[mysql_async::Column]>,
 ) -> Result<ArrowBatch, CoreError> {
     let num_rows = rows.len();
     let num_cols = columns.len();
@@ -301,80 +591,38 @@ fn mysql_native_rows_to_arrow(
         let mut bool_values: Vec<Option<bool>> = Vec::with_capacity(num_rows);
         let mut binary_values: Vec<Option<Vec<u8>>> = Vec::with_capacity(num_rows);
 
-        // 遍历所有行确定最宽类型（0=Null, 1=Bool, 2=Int64, 3=Float64, 4=Binary, 5=Utf8）
-        let mut detected_rank: u8 = 0;
-
-        for row in rows {
-            let val: mysql_async::Value = row.get(col_idx).unwrap_or(mysql_async::Value::NULL);
-            let row_rank = match &val {
-                mysql_async::Value::NULL => 0,
-                mysql_async::Value::Int(_) | mysql_async::Value::UInt(_) => {
-                    // Check if it could be a bool (0/1)
-                    match &val {
-                        mysql_async::Value::Int(0) | mysql_async::Value::Int(1)
-                            if detected_rank < 1 =>
-                        {
-                            1
-                        }
-                        _ => 2,
-                    }
-                }
-                mysql_async::Value::Float(_) | mysql_async::Value::Double(_) => 3,
-                mysql_async::Value::Bytes(b) => {
-                    if std::str::from_utf8(b).is_ok() {
-                        5
-                    } else {
-                        4
-                    }
-                }
-                mysql_async::Value::Date(..) | mysql_async::Value::Time(..) => 5,
-            };
-            if row_rank > detected_rank {
-                detected_rank = row_rank;
-            }
-            if detected_rank == 5 {
-                break; // Utf8 为最宽类型
-            }
-        }
-
-        // If the only non-null values are 0 and 1, treat as bool
-        let effective_type = match detected_rank {
-            1 => DataType::Boolean,
-            2 => DataType::Int64,
-            3 => DataType::Float64,
-            4 => DataType::Binary,
-            _ => DataType::Utf8,
+        // 有列元数据就按声明类型走（权威）；没有才退回「遍历行值取最宽类型」
+        let mut effective_type = match meta.and_then(|meta| meta.get(col_idx)) {
+            Some(column) => declared_arrow_type(column),
+            None => match detect_by_values(rows, col_idx) {
+                1 => DataType::Boolean,
+                2 => DataType::Int64,
+                3 => DataType::Float64,
+                4 => DataType::Binary,
+                _ => DataType::Utf8,
+            },
         };
+        // 声明是整数、但取值越过 i64（BIGINT UNSIGNED 上限）：整列升文本保精度。
+        if effective_type == DataType::Int64 && column_overflows_i64(rows, col_idx) {
+            effective_type = DataType::Utf8;
+        }
 
         for row in rows {
             let val: mysql_async::Value = row.get(col_idx).unwrap_or(mysql_async::Value::NULL);
             match effective_type {
                 DataType::Boolean => {
-                    let b = match &val {
-                        mysql_async::Value::Int(1) => Some(true),
-                        mysql_async::Value::Int(0) => Some(false),
-                        mysql_async::Value::NULL => None,
+                    let b = match value_as_i64(&val) {
+                        Some(1) => Some(true),
+                        Some(0) => Some(false),
                         _ => None,
                     };
                     bool_values.push(b);
                 }
                 DataType::Int64 => {
-                    let i = match &val {
-                        mysql_async::Value::Int(v) => Some(*v),
-                        mysql_async::Value::UInt(v) => Some(*v as i64),
-                        mysql_async::Value::NULL => None,
-                        _ => None,
-                    };
-                    int_values.push(i);
+                    int_values.push(value_as_i64(&val));
                 }
                 DataType::Float64 => {
-                    let f = match &val {
-                        mysql_async::Value::Float(v) => Some(*v as f64),
-                        mysql_async::Value::Double(v) => Some(*v),
-                        mysql_async::Value::NULL => None,
-                        _ => None,
-                    };
-                    float_values.push(f);
+                    float_values.push(value_as_f64(&val));
                 }
                 DataType::Binary => {
                     let b = match &val {
@@ -492,7 +740,8 @@ fn build_query_result(
             Some(is_read_only),
         ));
     }
-    let batch = mysql_native_rows_to_arrow(columns, rows)?;
+    let meta = rows.first().map(|row| row.columns_ref());
+    let batch = mysql_native_rows_to_arrow(columns, rows, meta)?;
     Ok(QueryResult::with_batches(
         columns.to_vec(),
         vec![batch],
@@ -524,8 +773,13 @@ impl Database for MySqlNativeDatabase {
             return run_session_statement(&self.session_sql, &mut conn, sql).await;
         }
 
-        // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数
+        // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数。
+        // 例外：prepared 协议不接受的 DDL（`CREATE TRIGGER / PROCEDURE / …`，报
+        // 1295）走文本协议；`affected_rows` 两边同源（OK packet）。
         if !is_read_only && !returns_rows(sql) {
+            if crate::utils::mysql_requires_text_protocol(sql) {
+                return execute_writing_text(&mut conn, sql).await;
+            }
             return execute_writing(&mut conn, sql, mysql_async::Params::Empty).await;
         }
 
@@ -551,6 +805,147 @@ impl Database for MySqlNativeDatabase {
         .map_err(|_| mysql_native_timeout_error(sql))??;
 
         build_query_result(&columns, &rows, is_read_only)
+    }
+
+    /// B5c：MySQL 的 `execute_paged` —— 逐行读到 n+1 行就停**解码**。
+    ///
+    /// 这一刀先说清它省什么、不省什么（否则就是自我表扬）：
+    ///
+    /// - **省**：不再把整张结果集解码成 `mysql_async::Row` 再转 Arrow。10 万行的表，
+    ///   首屏 500 只需 501 个 `Row` 留在内存里。
+    /// - **不省服务端扫描**：`QueryResult` 没有 `Drop` impl，连接归还池时
+    ///   `Conn::drop_result()`（`mysql_async conn/mod.rs:1328`）会把 socket 上剩下的
+    ///   结果**读完再丢**——服务端该发多少还是发多少。
+    /// - 所以 `scanned_hint` 报 `None`（契约 §3.4：能拿才拿，拿不到不编）。
+    ///   报 `Some(501)` 会让人以为「服务端只算了 501 行」，那是假数字；
+    ///   PG 那边敢报 501 是因为 `query_portal` 真让服务端在 501 处挂起，两库不是一回事。
+    ///
+    /// 想真省 MySQL 侧扫描只能改 SQL（`LIMIT`），而 `SqlRewrite` 在契约里
+    /// 明确不作为新增方案（会把 `WITH` / 窗口函数 / `FOR UPDATE` 改坏）。
+    ///
+    /// `Next{offset}` 的跳过行同样要 `next()` 读出来再丢：MySQL 没有游标，
+    /// 省的是「保留」不是「读取」。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &crate::fetch::FetchPlan,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use mysql_async::prelude::Queryable;
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+            });
+        }
+
+        let (want, skip) = match plan.op {
+            FetchOp::First => (u64::from(plan.limits.first_page.get()), 0u64),
+            FetchOp::Next { offset } => (u64::from(plan.limits.page.get()), offset),
+            // MySQL 的 `server_cursor = false`，`Range` 按「跳 lo、取 hi-lo」处理。
+            FetchOp::Range { lo, hi } => (hi.saturating_sub(lo), lo),
+        };
+
+        // 非只读语句：不为它开逐行通道（写语句的价值是影响行数，在 `query` 的
+        // `exec_drop` 分支）。退回默认实现的形状：全取一页。
+        if !is_read_only_sql(sql) {
+            let result = self.query(sql).await?;
+            let (n, page_rows) = if result.batches.is_empty() {
+                (result.rows.len() as u64, PageRows::Values(result.rows))
+            } else {
+                (
+                    result
+                        .batches
+                        .iter()
+                        .map(|b| b.num_rows() as u64)
+                        .sum::<u64>(),
+                    PageRows::Arrow(result.batches),
+                )
+            };
+            let applied = Applied::complete(n);
+            let _flow = sink.push(Page {
+                rows: page_rows,
+                applied,
+            });
+            return Ok(applied);
+        }
+
+        let mut conn = self.pool.get_conn().await.map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "mysql_native".to_string(),
+                operation: "acquire".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+        replay_session_sql(&self.session_sql, &mut conn).await?;
+
+        // 取数级 15s 超时（与 `query` 同口径）；超时后 conn 局部 drop，由池清理脏连接。
+        let (columns, meta, collected, extra) =
+            tokio::time::timeout(MYSQL_NATIVE_QUERY_TIMEOUT, async {
+                let mut result = conn
+                    .query_iter(sql)
+                    .await
+                    .map_err(|e| mysql_native_query_error(sql, &e))?;
+                let meta: Vec<mysql_async::Column> = result.columns_ref().to_vec();
+                let columns: Vec<String> = meta.iter().map(|c| c.name_str().to_string()).collect();
+
+                let mut collected: Vec<mysql_async::Row> = Vec::new();
+                let mut seen = 0u64;
+                let mut extra = false;
+                while let Some(row) = result
+                    .next()
+                    .await
+                    .map_err(|e| mysql_native_query_error(sql, &e))?
+                {
+                    if seen >= skip {
+                        if (collected.len() as u64) < want {
+                            collected.push(row);
+                        } else {
+                            // 第 want+1 行：唯一可靠的「还有更多」判据。
+                            extra = true;
+                            break;
+                        }
+                    }
+                    seen += 1;
+                }
+                // 这里 drop `result`：剩余的 socket 数据由池在归还时 `drop_result()` 读完。
+                Ok::<(Vec<String>, Vec<mysql_async::Column>, Vec<mysql_async::Row>, bool), CoreError>(
+                    (columns, meta, collected, extra),
+                )
+            })
+            .await
+            .map_err(|_| mysql_native_timeout_error(sql))??;
+
+        let applied = Applied {
+            limit: LimitImpl::ClientSideStop,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            scanned_hint: None,
+        };
+
+        let page_rows = if collected.is_empty() {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![mysql_native_rows_to_arrow(
+                &columns,
+                &collected,
+                Some(&meta),
+            )?])
+        };
+        let _flow = sink.push(Page {
+            rows: page_rows,
+            applied,
+        });
+
+        Ok(applied)
     }
 
     async fn query_with_params(
@@ -584,8 +979,12 @@ impl Database for MySqlNativeDatabase {
             })
             .collect();
 
-        // B5 / P0.6：带参数的写语句同样给真实影响行数
+        // B5 / P0.6：带参数的写语句同样给真实影响行数；prepared 不接受的 DDL
+        // （`CREATE PROCEDURE` 一类，报 1295）改走文本协议（DDL 不带占位符）。
         if !is_read_only && !returns_rows(sql) {
+            if crate::utils::mysql_requires_text_protocol(sql) {
+                return execute_writing_text(&mut conn, sql).await;
+            }
             return execute_writing(
                 &mut conn,
                 sql,
@@ -626,27 +1025,55 @@ impl Database for MySqlNativeDatabase {
     ) -> Result<QueryResult, CoreError> {
         let sql_owned = sql.to_string();
         let sql_for_cancel = sql.to_string();
-        let pool = self.pool.clone();
+        let is_read_only = is_read_only_sql(&sql_owned);
         let session = self.session_sql.clone();
+
+        if cancel_token.is_cancelled() {
+            return Err(cancelled_query_error(sql_for_cancel));
+        }
+
+        use mysql_async::prelude::Queryable;
+        // 取连接 + 登记线程 id 必须在 `select!` **外面**：取消分支胜出时，另一个分支的
+        // future 会先被 drop，future 里的局部变量与 Drop 守卫一起清空 —— 放在里面的话，
+        // 取消分支读到的永远是 `None`（真机测试里表现为「3s 后语句还在服务端跑」）。
+        let mut conn = self.pool.get_conn().await.map_err(|e| {
+            CoreError::database(DatabaseError::Driver {
+                db_type: "mysql_native".to_string(),
+                operation: "acquire".to_string(),
+                source: e.to_string(),
+            })
+        })?;
+        replay_session_sql(&session, &mut conn).await?;
+
+        let thread_slot = new_thread_slot();
+        let slot_for_cancel = Arc::clone(&thread_slot);
+        let thread_id = match conn.query_first::<u64, _>("SELECT CONNECTION_ID()").await {
+            Ok(Some(id)) => Some(id),
+            Ok(None) => None,
+            Err(e) => {
+                // 拿不到 id 只让取消退化为「放弃等待」，不打断查询本身；但必须留痕
+                tracing::warn!("MySQL 取消：取 CONNECTION_ID() 失败，取消将退化为放弃等待：{e}");
+                None
+            }
+        };
+        // 守卫绑在函数作用域（不是 future 里）：它到 `select!` 结束才 drop，
+        // 保证取消分支执行时仍能读到「要杀哪条线程」。
+        let _active = thread_id.map(|id| register_active_thread(&thread_slot, id));
+        let kill_opts = self.kill_opts.clone();
 
         tokio::select! {
             result = async move {
-                use mysql_async::prelude::Queryable;
-                let is_read_only = is_read_only_sql(&sql_owned);
-                let mut conn = pool.get_conn().await.map_err(|e| {
-                    CoreError::database(DatabaseError::Driver {
-                        db_type: "mysql_native".to_string(),
-                        operation: "acquire".to_string(),
-                        source: e.to_string(),
-                    })
-                })?;
-                replay_session_sql(&session, &mut conn).await?;
+
                 if crate::utils::is_session_schema_statement(&sql_owned) {
                     return run_session_statement(&session, &mut conn, &sql_owned).await;
                 }
 
-                // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数
+                // B5 / P0.6：不返回结果集的写语句走 `exec_drop`，拿驱动的真实影响行数；
+                // prepared 不接受的 DDL（1295）改走文本协议。
                 if !is_read_only && !returns_rows(&sql_owned) {
+                    if crate::utils::mysql_requires_text_protocol(&sql_owned) {
+                        return execute_writing_text(&mut conn, &sql_owned).await;
+                    }
                     return execute_writing(&mut conn, &sql_owned, mysql_async::Params::Empty)
                         .await;
                 }
@@ -668,12 +1095,13 @@ impl Database for MySqlNativeDatabase {
                 build_query_result(&columns, &rows, is_read_only)
             } => result,
             _ = cancel_token.cancelled() => {
-                Err(CoreError::database(DatabaseError::Query {
-                    sql: sql_for_cancel,
-                    reason: "Query cancelled".to_string(),
-                    position: None,
-                    location: None,
-                }))
+                // A3：真取消。取本次查询跑在哪条线程上，另开连接 `KILL QUERY`。
+                // 登记槽是本次调用独占的，不会被并发查询覆盖。
+                let thread_id = *lock_slot(&slot_for_cancel);
+                if let Some(id) = thread_id {
+                    kill_mysql_thread(&kill_opts, id).await;
+                }
+                Err(cancelled_query_error(sql_for_cancel))
             }
             // 查询级 15s 超时兜底：与取消分支并列竞争，先到先胜出；查询完成后 sleep 被 drop，
             // 无副作用。超时错误与 `Query cancelled` 分属两类，不混类。
@@ -733,12 +1161,31 @@ impl Database for MySqlNativeDatabase {
     }
 
     async fn pool_status(&self) -> Option<PoolStatus> {
-        // mysql_async Pool 不直接暴露连接数统计，返回固定值
+        // A4：`mysql_async::Pool::metrics()` 就是事实来源。
+        // 旧实现写死 `size = max_connections(10) / idle = 0 / active = 0`——
+        // 那不是「池的状态」，那是「配置的愿望」。
+        //
+        // 注意：**不要**用 `metrics.connection_count` 当 size。它背后是
+        // `exchange.exist`，把「正在创建」和「正在回收」的槽位也计入，而连接归还
+        // 是由 recycler 异步完成的。实测：刚跑完一条 `SELECT 1` 时它会给出
+        // `connection_count = 2 / in_pool = 1 / in_use = 0` —— 账当场就对不上
+        // （2 ≠ 1 + 0），报出去就是新的谎话。
+        // 池真正持有的连接 = 在池的 + 被借出去的，这个口径任何时刻都自洽。
+        let metrics = self.pool.metrics();
+        let idle = metrics
+            .connections_in_pool
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let active = metrics
+            .connections_in_use
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let waiting = metrics
+            .active_wait_requests
+            .load(std::sync::atomic::Ordering::Relaxed);
         Some(PoolStatus {
-            size: self.max_connections,
-            idle: 0,
-            active: 0,
-            waiting: 0,
+            size: idle + active,
+            idle,
+            active,
+            waiting,
             max_connections: self.max_connections,
             min_connections: self.min_connections,
         })
@@ -750,16 +1197,20 @@ impl Database for MySqlNativeDatabase {
     /// 驱动同样恒为空。
     async fn list_constraints(
         &self,
-        _catalog: &str,
+        catalog: &str,
         schema: Option<&str>,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
+        // MySQL 无 schema 层：`schema` 缺省时就是 catalog（database）。此前用
+        // `unwrap_or_default()`，调用方传 `Some("")` 或 `None` 都得到空串 →
+        // `TABLE_SCHEMA = ''` 静默 0 行（属性面板「约束 (0)」，真机已复现）。
+        let schema = schema.filter(|s| !s.is_empty()).unwrap_or(catalog);
         let sql = MY_LIST_CONSTRAINTS_SQL;
         let result = self
             .query_with_params(
                 sql,
                 vec![
-                    Value::Text(schema.unwrap_or_default().to_string()),
+                    Value::Text(schema.to_string()),
                     Value::Text(table.to_string()),
                 ],
             )
@@ -865,6 +1316,94 @@ impl Database for MySqlNativeDatabase {
         Ok(detail.columns)
     }
 
+    /// 表的汇总事实：行数估计 + 索引个数（属性面板与导航行尾徽标消费）。
+    ///
+    /// `information_schema.TABLES.TABLE_ROWS` 对 InnoDB 是**估算**（可能为 0，或
+    /// 与真实行数相差一个数量级），所以只当估计用，不承诺精确；MyISAM 则精确。
+    /// 取不到（NULL / 行不存在）就回 `None`——上层回退到自己的计数，不把未知当 0。
+    async fn table_facts(
+        &self,
+        catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::TableFacts>, CoreError> {
+        let schema = schema.unwrap_or(catalog);
+        let sql = "\
+            SELECT t.TABLE_ROWS, \
+                   (SELECT COUNT(DISTINCT s.INDEX_NAME) \
+                      FROM INFORMATION_SCHEMA.STATISTICS s \
+                     WHERE s.TABLE_SCHEMA = t.TABLE_SCHEMA \
+                       AND s.TABLE_NAME = t.TABLE_NAME) \
+              FROM INFORMATION_SCHEMA.TABLES t \
+             WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?";
+        let result = self
+            .query_with_params(
+                sql,
+                vec![
+                    Value::Text(schema.to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let rows = crate::utils::batch_to_string_rows(&result);
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        // 空串 = 该列为 NULL（C8 真值贯穿），`parse` 失败自然落成 `None`。
+        Ok(Some(crate::TableFacts {
+            index_count: row[1].parse::<u32>().ok(),
+            row_count: row[0].parse::<u64>().ok(),
+        }))
+    }
+
+    /// 列举索引 —— 导航树的「索引」分区与属性面板**共用这一条**。
+    ///
+    /// 此前本方法未覆写：`get_indexes` 虽然写了实现，但它内部调的正是
+    /// `self.list_indexes(...)`，落到 trait 默认空实现 → MySQL 的索引在导航与
+    /// 属性面板**两处都恒为空白**。这里按 `INFORMATION_SCHEMA.STATISTICS`
+    /// 逐列一行、按索引名聚合（列顺序即 `SEQ_IN_INDEX`）。
+    async fn list_indexes(
+        &self,
+        catalog: &str,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<IndexDetail>, CoreError> {        let schema = schema.unwrap_or(catalog);
+        let sql = "\
+            SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, INDEX_TYPE \
+              FROM INFORMATION_SCHEMA.STATISTICS \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
+             ORDER BY INDEX_NAME, SEQ_IN_INDEX";
+        let result = self
+            .query_with_params(
+                sql,
+                vec![
+                    Value::Text(schema.to_string()),
+                    Value::Text(table.to_string()),
+                ],
+            )
+            .await?;
+
+        let mut out: Vec<IndexDetail> = Vec::new();
+        for row in crate::utils::batch_to_string_rows(&result) {
+            let name = row[0].clone();
+            let column = row[1].clone();
+            match out.last_mut() {
+                Some(last) if last.name == name => last.column_names.push(column),
+                _ => out.push(IndexDetail {
+                    name: name.clone(),
+                    table_name: table.to_string(),
+                    column_names: vec![column],
+                    is_unique: row[2] == "0",
+                    is_primary: name == "PRIMARY",
+                    index_type: (!row[3].is_empty()).then(|| row[3].clone()),
+                    comment: None,
+                }),
+            }
+        }
+        Ok(out)
+    }
+
     async fn list_procedures(
         &self,
         catalog: &str,
@@ -893,6 +1432,34 @@ impl Database for MySqlNativeDatabase {
             .query_with_params(sql, vec![Value::Text(catalog.to_string())])
             .await?;
         Ok(rows_to_node_info(&result, SchemaObjectKind::Function))
+    }
+
+    /// 列举触发器 —— `supports_triggers` 默认 `true` 的实现面。
+    ///
+    /// 此前只声明了能力位、没有实现 → 导航「触发器」分区显示出来却**永远空**。
+    /// `INFORMATION_SCHEMA.TRIGGERS` 一表一名；`EVENT_OBJECT_TABLE` 是所属表，
+    /// 填进 `NodeInfo::parent_name`（NodeInfo 对该字段的唯一约定用途）。
+    async fn list_triggers(
+        &self,
+        catalog: &str,
+        _schema: Option<&str>,
+    ) -> Result<Vec<NodeInfo>, CoreError> {
+        let sql = "\
+            SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM INFORMATION_SCHEMA.TRIGGERS \
+             WHERE TRIGGER_SCHEMA = ? \
+             ORDER BY TRIGGER_NAME";
+        let result = self
+            .query_with_params(sql, vec![Value::Text(catalog.to_string())])
+            .await?;
+
+        Ok(crate::utils::batch_to_string_rows(&result)
+            .into_iter()
+            .map(|row| {
+                let mut node = NodeInfo::new(row[0].clone(), SchemaObjectKind::Trigger);
+                node.parent_name = Some(row[1].clone());
+                node
+            })
+            .collect())
     }
 
     async fn get_routine_source(
@@ -942,8 +1509,12 @@ impl Transaction for MySqlNativeTransaction {
                 return run_session_statement(&self.session_sql, conn, sql).await;
             }
 
-            // B5 / P0.6：事务内的写语句同样要真实影响行数
+            // B5 / P0.6：事务内的写语句同样要真实影响行数；prepared 不接受的
+            // DDL（`CREATE TRIGGER / PROCEDURE`，报 1295）改走文本协议。
             if !is_read_only && !returns_rows(sql) {
+                if crate::utils::mysql_requires_text_protocol(sql) {
+                    return execute_writing_text(conn, sql).await;
+                }
                 return execute_writing(conn, sql, mysql_async::Params::Empty).await;
             }
 
@@ -1090,7 +1661,11 @@ impl MetadataBrowser for MySqlNativeDatabase {
         schema: &str,
         table: &str,
     ) -> Result<Vec<IndexDetail>, CoreError> {
-        self.list_indexes(catalog, Some(schema), table).await
+        // MySQL 没有 schema 层，`MetadataBrowser` 的 `schema` 参数在这里没有意义：
+        // 唯一真相是 `catalog`（database）。此前传 `Some(schema)`，属性面板给的
+        // `schema=""` → `TABLE_SCHEMA=''` → 「索引 (0)」（真机已复现，见
+        // `crates/database/tests/mysql_property_panel.rs`）。
+        self.list_indexes(catalog, None, table).await
     }
 
     async fn get_constraints(
@@ -1099,7 +1674,8 @@ impl MetadataBrowser for MySqlNativeDatabase {
         schema: &str,
         table: &str,
     ) -> Result<Vec<ConstraintDetail>, CoreError> {
-        self.list_constraints(catalog, Some(schema), table).await
+        let _ = schema;
+        self.list_constraints(catalog, None, table).await
     }
 }
 
@@ -1109,6 +1685,35 @@ mod tests {
     use crate::Database;
 
     const MYSQL_URL: &str = "mysql://root:root@localhost:3306/";
+
+    /// 真机用例的唯一入口：`RDS_TEST_MYSQL_URL` 优先，缺省回落到 [`MYSQL_URL`]。
+    ///
+    /// 此前模块里两套口径并存（新用例读 env、旧用例直接吃常量），`--ignored` 一次跑
+    /// 整个模块时旧用例必红在「localhost 没有 MySQL」——那不是驱动坏了，是入口不统一。
+    fn mysql_test_url() -> String {
+        std::env::var("RDS_TEST_MYSQL_URL").unwrap_or_else(|_| MYSQL_URL.to_string())
+    }
+
+    /// sqlx 词汇的 SSL 参数必须剥掉：`mysql_async` 遇到未知键直接报错（真机实证：
+    /// 连接对话框按 `mysql` 拼了 `ssl-mode`，内核把 `mysql` 解析到本驱动后连不上）。
+    #[test]
+    fn sqlx_ssl_params_are_stripped_before_parsing() {
+        let cleaned = strip_sqlx_ssl_params(
+            "mysql://h:3306/db?ssl-mode=REQUIRED&ssl-ca=/ca.pem&sslmode=x",
+        )
+        .expect("应剥掉 sqlx 专属参数");
+        assert_eq!(cleaned, "mysql://h:3306/db?sslmode=x");
+        assert_eq!(
+            strip_sqlx_ssl_params("mysql://h:3306/db?ssl-mode=DISABLED").as_deref(),
+            Some("mysql://h:3306/db"),
+            "只剥不认识的键，其余原样保留"
+        );
+        assert!(
+            strip_sqlx_ssl_params("mysql://h:3306/db?require_ssl=true").is_none(),
+            "本驱动自己的词汇不该被动"
+        );
+        assert!(strip_sqlx_ssl_params("mysql://h:3306/db").is_none());
+    }
 
     /// TLS 请求 → `SslOpts`（纯函数，无需真机）：CA 落到 root_certs，
     /// PKCS#12 落到 client_identity，PEM 两件套（native-tls 后端不支持）**报错不静默丢弃**。
@@ -1127,14 +1732,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        let opts = mysql_async_ssl_opts(&req).expect("CA + PKCS#12 应可构造");
+        let opts = mysql_async_ssl_opts(&req, None).expect("CA + PKCS#12 应可构造");
         // `PathOrBuf` 未在 crate 根导出（不可命名），但方法可调用
         assert_eq!(opts.root_certs().len(), 1);
         assert!(opts.client_identity().is_some());
 
         // 不带任何 TLS 请求 → 只用 URL 上的三个布尔
         let plain = TlsRequest::new(SslMode::Disable, SslConfig::default());
-        let opts = mysql_async_ssl_opts(&plain).expect("空请求也可构造");
+        let opts = mysql_async_ssl_opts(&plain, None).expect("空请求也可构造");
         assert_eq!(opts.root_certs().len(), 0);
         assert!(opts.client_identity().is_none());
 
@@ -1148,7 +1753,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let err = mysql_async_ssl_opts(&pem).expect_err("PEM 两件套应报错");
+        let err = mysql_async_ssl_opts(&pem, None).expect_err("PEM 两件套应报错");
         assert!(err.to_string().contains("PKCS#12"), "{err}");
 
         // 只有私钥没有证书：同样报错
@@ -1160,20 +1765,20 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(mysql_async_ssl_opts(&key_only).is_err());
+        assert!(mysql_async_ssl_opts(&key_only, None).is_err());
     }
 
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_connect() {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await;
         assert!(db.is_ok(), "Failed to connect to MySQL: {:?}", db.err());
     }
 
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_query_select_one() -> Result<(), CoreError> {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await?;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await?;
         let result = db.query("SELECT 1 AS val").await?;
         assert_eq!(result.columns, vec!["val"]);
         Ok(())
@@ -1182,18 +1787,204 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_meta() -> Result<(), CoreError> {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await?;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await?;
         let meta = db.meta();
         assert!(meta.supports_transaction);
+        Ok(())
+    }
+
+    /// 导航（`list_indexes`）与属性面板（`get_indexes`）**同源**：一条 SQL 聚合出
+    /// 主键与二级索引，列顺序按 `SEQ_IN_INDEX`。此前 `list_indexes` 落到默认空实现，
+    /// 两处都恒为空白。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn list_indexes_reads_the_real_catalog() -> Result<(), CoreError> {
+        use crate::MetadataBrowser as _;
+
+        let url = mysql_test_url();
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_meta_probe").await?;
+        db.query("CREATE DATABASE rds_meta_probe").await?;
+        db.query(
+            "CREATE TABLE rds_meta_probe.t (\
+                 a INT NOT NULL, b VARCHAR(8), c INT, \
+                 PRIMARY KEY (a), INDEX idx_bc (b, c))",
+        )
+        .await?;
+
+        let via_nav = db.list_indexes("rds_meta_probe", None, "t").await?;
+        assert_eq!(via_nav.len(), 2, "主键 + 二级索引：{via_nav:?}");
+
+        let primary = via_nav.iter().find(|i| i.name == "PRIMARY").expect("主键索引");
+        assert!(primary.is_unique, "主键必须唯一");
+        assert!(primary.is_primary, "PRIMARY 必须标成主键");
+        assert_eq!(primary.column_names, vec!["a"]);
+
+        let secondary = via_nav.iter().find(|i| i.name == "idx_bc").expect("二级索引");
+        assert!(!secondary.is_unique, "普通 INDEX 不是唯一索引");
+        assert_eq!(secondary.column_names, vec!["b", "c"], "按 SEQ_IN_INDEX 排序");
+
+        let via_panel = db.get_indexes("rds_meta_probe", "rds_meta_probe", "t").await?;
+        assert_eq!(
+            via_nav.len(),
+            via_panel.len(),
+            "导航与属性面板必须同源（此前导航恒空）"
+        );
+
+        db.query("DROP DATABASE rds_meta_probe").await?;
+        Ok(())
+    }
+
+    /// 触发器：能力位（`supports_triggers` 默认 true）+ 实现必须一致 —— 此前只有
+    /// bit、没有 SQL，导航「触发器」分区显示了却恒空。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn list_triggers_reads_information_schema() -> Result<(), CoreError> {
+        let url = mysql_test_url();
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_trg_probe").await?;
+        db.query("CREATE DATABASE rds_trg_probe").await?;
+        db.query("CREATE TABLE rds_trg_probe.t (a INT)").await?;
+        // `CREATE TRIGGER` 不能走 prepared 协议（MySQL 8 报 1295）。写路径现在
+        // 已按语句类别切文本协议（`utils::mysql_requires_text_protocol`，见
+        // `create_procedure_goes_through_text_protocol`）；本用例仍用旁路连接，
+        // 目的是让「内省面」与「写路径」互不牵连。
+        {
+            use mysql_async::prelude::Queryable;
+            let opts = mysql_async::Opts::from_url(&url).map_err(|e| {
+                CoreError::database(DatabaseError::query("trg_opts", e.to_string()))
+            })?;
+            let mut conn = mysql_async::Conn::new(opts).await.map_err(|e| {
+                CoreError::database(DatabaseError::query("trg_conn", e.to_string()))
+            })?;
+            conn.query_drop(
+                "CREATE TRIGGER rds_trg_probe.tr_probe AFTER INSERT ON rds_trg_probe.t \
+                 FOR EACH ROW SET @probe = 1",
+            )
+            .await
+            .map_err(|e| {
+                CoreError::database(DatabaseError::query("trg_create", e.to_string()))
+            })?;
+            conn.disconnect().await.ok();
+        }
+
+        let triggers = db.list_triggers("rds_trg_probe", None).await?;
+        assert_eq!(triggers.len(), 1, "{triggers:?}");
+        assert_eq!(triggers[0].name, "tr_probe");
+        assert_eq!(triggers[0].kind, SchemaObjectKind::Trigger);
+        assert_eq!(
+            triggers[0].parent_name.as_deref(),
+            Some("t"),
+            "触发器的所属表要带出去（EVENT_OBJECT_TABLE）"
+        );
+
+        db.query("DROP DATABASE rds_trg_probe").await?;
+        Ok(())
+    }
+
+    /// `CREATE PROCEDURE / TRIGGER` 这类 DDL 在 prepared 协议下报 `ERROR 1295`。
+    /// 驱动的写路径必须按语句类别切到文本协议，否则用户建个存储过程就失败。
+    ///
+    /// 这里直接走**驱动**的 `query`（不是旁路连接）：能建成即证明 gate 生效；
+    /// 若 gate 被拿掉，MySQL 会回 1295，用例变红。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn create_procedure_goes_through_text_protocol() -> Result<(), CoreError> {
+        let url = mysql_test_url();
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_ddl_probe").await?;
+        db.query("CREATE DATABASE rds_ddl_probe").await?;
+        db.query("CREATE PROCEDURE rds_ddl_probe.p_probe() SELECT 1")
+            .await?;
+
+        let routines = db.list_procedures("rds_ddl_probe", None).await?;
+        assert!(
+            routines.iter().any(|p| p.name == "p_probe"),
+            "存储过程要能从真实目录读到：{routines:?}"
+        );
+
+        db.query("DROP PROCEDURE rds_ddl_probe.p_probe").await?;
+        db.query("DROP DATABASE rds_ddl_probe").await?;
+        Ok(())
+    }
+
+    /// 属性面板要的「行数 + 索引个数」此前恒空（`table_facts` 未覆写 → 默认 `None`）。
+    /// 这里用 MyISAM 表验证：它的 `TABLE_ROWS` 是**精确**的（InnoDB 是估算，
+    /// 不能用来断言具体数字）。同时钉住「查不到就 `None`」，别把未知当 0。
+    #[tokio::test]
+    #[ignore = "需要运行中的 MySQL 服务（RDS_TEST_MYSQL_URL，缺省 localhost:3306）"]
+    async fn table_facts_reads_the_real_catalog() -> Result<(), CoreError> {
+        let url = mysql_test_url();
+        let db = MySqlNativeDatabase::new(&url).await?;
+
+        db.query("DROP DATABASE IF EXISTS rds_facts_probe").await?;
+        db.query("CREATE DATABASE rds_facts_probe").await?;
+        db.query(
+            "CREATE TABLE rds_facts_probe.t (a INT, b INT, KEY i_a (a)) ENGINE=MyISAM",
+        )
+        .await?;
+        db.query("INSERT INTO rds_facts_probe.t VALUES (1,2),(3,4),(5,6)")
+            .await?;
+
+        let facts = db
+            .table_facts("rds_facts_probe", None, "t")
+            .await?
+            .expect("存在的表必须给出事实");
+        assert_eq!(facts.row_count, Some(3), "MyISAM 的 TABLE_ROWS 是精确值");
+        assert_eq!(facts.index_count, Some(1), "一个二级索引，主键不单列");
+
+        // 表不存在 → None（不是 0）
+        assert!(
+            db.table_facts("rds_facts_probe", None, "nope").await?.is_none(),
+            "查不到的表不能编一个 0 出来"
+        );
+
+        db.query("DROP DATABASE rds_facts_probe").await?;
         Ok(())
     }
 
     #[tokio::test]
     #[ignore = "需要运行中的 MySQL 服务"]
     async fn test_is_read_only_flag() -> Result<(), CoreError> {
-        let db = MySqlNativeDatabase::new(MYSQL_URL).await?;
+        let db = MySqlNativeDatabase::new(&mysql_test_url()).await?;
         let result = db.query("SELECT 1").await?;
         assert_eq!(result.is_read_only, Some(true));
         Ok(())
+    }
+
+    /// C4b：隧道改写拨号地址后，`mysql_async` 的域名校验必须认证书上的名字。
+    ///
+    /// 判据只看 `tls_hostname_override`：那是 `mysql_async` 唯一的覆盖点
+    /// （`opts/mod.rs:303-313` 明说用于"隧道里 host 与证书不一致"的场景）。
+    /// 不传覆盖时必须保持 None —— 直连行为不能被动到。
+    #[test]
+    fn ssl_opts_honour_the_server_name_override() {
+        use connection::config::{SslConfig, TlsRequest};
+        use connection::url_params::SslMode;
+
+        let req = TlsRequest::new(
+            SslMode::VerifyFull,
+            SslConfig {
+                verify_server_cert: true,
+                ..Default::default()
+            },
+        );
+
+        let opts = mysql_async_ssl_opts(&req, Some("db.prod.example.com")).expect("构造 SslOpts");
+        assert_eq!(opts.tls_hostname_override(), Some("db.prod.example.com"));
+        assert!(
+            !opts.skip_domain_validation(),
+            "verify-full 必须校域名（skip_domain_validation 应为 false）"
+        );
+
+        let opts = mysql_async_ssl_opts(&req, None).expect("构造 SslOpts");
+        assert_eq!(
+            opts.tls_hostname_override(),
+            None,
+            "没有覆盖时不能凭空改域名（旧行为）"
+        );
     }
 }

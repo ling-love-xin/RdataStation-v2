@@ -1,4 +1,9 @@
-//! DuckDB 方言 provider（B3 L3）：固定 main、不拼 Schema 前缀；表 / 视图 / 序列改名，触发器 / 例程不支持。
+//! DuckDB 方言 provider（B3 L3）：表 / 视图 / 序列改名与删除、清空表。
+//!
+//! 2026-11 订正：驱动侧已恢复**真实 schema 层**（`has_schema_level = true`，
+//! `crates/driver/src/native/duckdb.rs`），所以 `main` 之外的对象（`s1.t`）在
+//! 改名/删除/清空时必须带 schema 前缀——此前一律裸名，会静默打到 `main` 的同名
+//! 对象（或直接报「表不存在」）。触发器 / 例程仍不支持。
 
 use engine::ObjectKind;
 use shared::error::CoreError;
@@ -15,26 +20,18 @@ impl DialectSpi for DuckdbDialect {
     fn rename_sql(
         &self,
         kind: ObjectKind,
-        _schema: Option<&str>,
+        schema: Option<&str>,
         old: &str,
         _parent: Option<&str>,
         new: &str,
     ) -> Result<String, CoreError> {
         let new_ident = self.quote_ident(new);
+        let old_ref = self.object_ref(schema, old);
         match kind {
-            ObjectKind::Table => Ok(format!(
-                "ALTER TABLE {} RENAME TO {new_ident}",
-                self.quote_ident(old)
-            )),
+            ObjectKind::Table => Ok(format!("ALTER TABLE {old_ref} RENAME TO {new_ident}")),
             // ⚠️ 视图改名运行时未真机复核（§10 :768）；代码沿用现状分支。
-            ObjectKind::View => Ok(format!(
-                "ALTER VIEW {} RENAME TO {new_ident}",
-                self.quote_ident(old)
-            )),
-            ObjectKind::Sequence => Ok(format!(
-                "ALTER SEQUENCE {} RENAME TO {new_ident}",
-                self.quote_ident(old)
-            )),
+            ObjectKind::View => Ok(format!("ALTER VIEW {old_ref} RENAME TO {new_ident}")),
+            ObjectKind::Sequence => Ok(format!("ALTER SEQUENCE {old_ref} RENAME TO {new_ident}")),
             ObjectKind::Trigger => Err(unsupported_err(
                 self.family(),
                 "rename_sql",
@@ -56,14 +53,15 @@ impl DialectSpi for DuckdbDialect {
     fn drop_sql(
         &self,
         kind: ObjectKind,
-        _schema: Option<&str>,
+        schema: Option<&str>,
         name: &str,
         _parent: Option<&str>,
     ) -> Result<String, CoreError> {
+        let qualified = self.object_ref(schema, name);
         match kind {
-            ObjectKind::Table => Ok(format!("DROP TABLE {}", self.quote_ident(name))),
-            ObjectKind::View => Ok(format!("DROP VIEW {}", self.quote_ident(name))),
-            ObjectKind::Sequence => Ok(format!("DROP SEQUENCE {}", self.quote_ident(name))),
+            ObjectKind::Table => Ok(format!("DROP TABLE {qualified}")),
+            ObjectKind::View => Ok(format!("DROP VIEW {qualified}")),
+            ObjectKind::Sequence => Ok(format!("DROP SEQUENCE {qualified}")),
             other => Err(unsupported_err(
                 self.family(),
                 "drop_sql",
@@ -72,10 +70,35 @@ impl DialectSpi for DuckdbDialect {
         }
     }
 
-    fn truncate_table_sql(&self, _schema: Option<&str>, name: &str) -> Result<String, CoreError> {
-        Ok(format!("TRUNCATE TABLE {}", self.quote_ident(name)))
+    fn truncate_table_sql(&self, schema: Option<&str>, name: &str) -> Result<String, CoreError> {
+        Ok(format!("TRUNCATE TABLE {}", self.object_ref(schema, name)))
     }
-    // 行估计：None（DuckDB 目录统计口径另案，不发真 COUNT）。
+
+    /// 目录级行估计：`duckdb_tables().estimated_size` 就是行数估计（memory / parquet
+    /// 上通常精确，压缩列存上是估计）。`database_name` 必须限定到 `current_database()`：
+    /// attached 库的同名 `schema.table` 否则会混进同一份名单。
+    fn row_estimate_sql(&self, schema: &str) -> Option<String> {
+        let esc = schema.replace('\'', "''");
+        Some(format!(
+            "SELECT table_name, estimated_size FROM duckdb_tables() \
+             WHERE schema_name = '{esc}' AND database_name = current_database()"
+        ))
+    }
+    // 表数据段体积：None（DuckDB 目录没有字节统计，不编一个假数）。
+}
+
+impl DuckdbDialect {
+    /// 对象引用：`main`（或未给 schema）用裸名，其它 schema 带前缀。
+    ///
+    /// `RENAME TO` 之后的名字仍用裸名——DuckDB 只接受不带 schema 的新名。
+    fn object_ref(&self, schema: Option<&str>, name: &str) -> String {
+        match schema.map(str::trim) {
+            Some(s) if !s.is_empty() && s != "main" => {
+                format!("{}.{}", self.quote_ident(s), self.quote_ident(name))
+            }
+            _ => self.quote_ident(name),
+        }
+    }
 }
 
 pub(crate) fn register(registry: &mut DialectRegistry) {
@@ -88,9 +111,9 @@ mod tests {
     use engine::ObjectKind;
 
     #[test]
-    fn rename_table_and_sequence_omit_schema_prefix() {
+    fn rename_keeps_main_and_none_unqualified() {
         let d = DuckdbDialect;
-        // DuckDB 固定 main：schema 段不拼前缀（等价现状口径）。
+        // main / 未给 schema：裸名（等价现状口径）；非 main 见 non_main_schema_objects_are_qualified。
         assert_eq!(
             d.rename_sql(ObjectKind::Table, Some("main"), "t_user", None, "t_account")
                 .unwrap(),
@@ -116,16 +139,54 @@ mod tests {
         assert!(routine.to_string().contains("暂不支持"), "{routine}");
     }
 
+    /// 行估计已接上 `duckdb_tables().estimated_size`；表体积仍不支持（目录没有字节统计）。
     #[test]
-    fn row_estimate_not_supported() {
-        assert!(DuckdbDialect.row_estimate_sql("main").is_none());
+    fn row_estimate_uses_duckdb_tables_and_size_stays_unsupported() {
+        let sql = DuckdbDialect.row_estimate_sql("s1").expect("DuckDB 有行估计");
+        assert!(sql.contains("duckdb_tables()"), "{sql}");
+        assert!(sql.contains("estimated_size"), "{sql}");
+        assert!(sql.contains("schema_name = 's1'"), "{sql}");
+        assert!(
+            sql.contains("database_name = current_database()"),
+            "attached 库的同名 schema.table 不能混进名单：{sql}"
+        );
         assert!(DuckdbDialect.table_size_sql("main").is_none());
     }
 
+    /// 非 `main` schema 的改名 / 删除 / 清空必须带 schema 前缀：裸名会静默打到
+    /// `main` 里的同名对象（驱动侧 `has_schema_level = true` 之后这是真会发生的）。
     #[test]
-    fn drop_table_view_sequence_omit_schema_prefix() {
+    fn non_main_schema_objects_are_qualified() {
         let d = DuckdbDialect;
-        // DuckDB 固定 main：schema 段不拼前缀（等价 rename 现状口径）。
+        assert_eq!(
+            d.rename_sql(ObjectKind::Table, Some("s1"), "t", None, "t2")
+                .unwrap(),
+            "ALTER TABLE \"s1\".\"t\" RENAME TO \"t2\"",
+            "新名不带 schema（DuckDB 只接受裸名）"
+        );
+        assert_eq!(
+            d.drop_sql(ObjectKind::View, Some("s1"), "v", None).unwrap(),
+            "DROP VIEW \"s1\".\"v\""
+        );
+        assert_eq!(
+            d.truncate_table_sql(Some("s1"), "t").unwrap(),
+            "TRUNCATE TABLE \"s1\".\"t\""
+        );
+        // main 与 None 保持裸名（现状口径不变）
+        assert_eq!(
+            d.drop_sql(ObjectKind::Table, Some("main"), "t", None).unwrap(),
+            "DROP TABLE \"t\""
+        );
+        assert_eq!(
+            d.truncate_table_sql(None, "t").unwrap(),
+            "TRUNCATE TABLE \"t\""
+        );
+    }
+
+    #[test]
+    fn drop_main_and_none_are_unqualified() {
+        let d = DuckdbDialect;
+        // main / 未给 schema：裸名（等价 rename 现状口径）；非 main 见 non_main_schema_objects_are_qualified。
         assert_eq!(
             d.drop_sql(ObjectKind::Table, Some("main"), "t_user", None)
                 .unwrap(),

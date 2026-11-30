@@ -31,10 +31,11 @@ use rds_database::metadata_service::MetadataService;
 /// 表名词干：每例再加自己的后缀（并行跑，不能撞名 —— 与 `ddl_from_real_schema` 同规矩）。
 const TABLE_STEM: &str = "rds_src_ddl";
 
-async fn manager_with(url: &str, driver: &str) -> Arc<ConnectionManager> {
+/// `None` = 这个驱动 id 在本进程里没有实现（`mysql` / `postgres` 已剥离到侧车插件，
+/// 内核只有 `*_native`）：插件没装时这条跑不了，不该报成失败。
+async fn manager_with(url: &str, driver: &str) -> Option<Arc<ConnectionManager>> {
     AutoDriverRegistrar::auto_register();
-    let factory =
-        DriverRegistry::get(driver).unwrap_or_else(|| panic!("驱动 {driver} 应在注册表里"));
+    let factory = DriverRegistry::get(driver)?;
     let mut config = DriverConnectionConfig::new(driver);
     config.name = Some("src-ddl-probe".to_string());
     config.url_override = Some(url.to_string());
@@ -54,6 +55,7 @@ async fn manager_with(url: &str, driver: &str) -> Arc<ConnectionManager> {
                 connection_type: ConnectionType::Global,
                 project_id: None,
                 driver_id: Some(driver.to_string()),
+                actual_driver_id: Some(driver.to_string()),
                 environment_id: None,
                 auth_config_id: None,
                 auth_method: None,
@@ -67,7 +69,7 @@ async fn manager_with(url: &str, driver: &str) -> Arc<ConnectionManager> {
         )
         .await
         .expect("注册连接");
-    manager
+    Some(manager)
 }
 
 fn show(label: &str, ddl: &Option<String>) {
@@ -84,7 +86,10 @@ async fn source_ddl_from_a_real_mysql_schema() {
         eprintln!("⏭️  未设 RDS_TEST_MYSQL_URL，跳过");
         return;
     };
-    let manager = manager_with(&url, "mysql").await;
+    let Some(manager) = manager_with(&url, "mysql").await else {
+        eprintln!("⏭️  驱动 mysql 未注册（本进程没有该实现），跳过");
+        return;
+    };
     let key = "src-ddl-probe".to_string();
     let table = format!("{TABLE_STEM}_mysql");
     let view = format!("{TABLE_STEM}_mysql_v");
@@ -139,7 +144,10 @@ async fn source_ddl_from_a_real_official_mysql_schema() {
         eprintln!("⏭️  未设 RDS_TEST_MYSQL_URL，跳过");
         return;
     };
-    let manager = manager_with(&url, "mysql_native").await;
+    let Some(manager) = manager_with(&url, "mysql_native").await else {
+        eprintln!("⏭️  驱动 mysql_native 未注册（本进程没有该实现），跳过");
+        return;
+    };
     let key = "src-ddl-probe".to_string();
     let table = format!("{TABLE_STEM}_mysqlnative");
     let db = manager.get_connection(&key).await.expect("取连接");
@@ -171,7 +179,10 @@ async fn source_ddl_from_a_real_sqlite_schema() {
         eprintln!("⏭️  未设 RDS_TEST_SQLITE_PATH，跳过");
         return;
     };
-    let manager = manager_with(&path, "sqlite").await;
+    let Some(manager) = manager_with(&path, "sqlite").await else {
+        eprintln!("⏭️  驱动 sqlite 未注册（本进程没有该实现），跳过");
+        return;
+    };
     let key = "src-ddl-probe".to_string();
     let table = format!("{TABLE_STEM}_sqlite");
     let view = format!("{TABLE_STEM}_sqlite_v");
@@ -222,7 +233,10 @@ async fn source_ddl_from_a_real_duckdb_schema() {
         eprintln!("⏭️  未设 RDS_TEST_DUCKDB_PATH，跳过");
         return;
     };
-    let manager = manager_with(&path, "duckdb").await;
+    let Some(manager) = manager_with(&path, "duckdb").await else {
+        eprintln!("⏭️  驱动 duckdb 未注册（本进程没有该实现），跳过");
+        return;
+    };
     let key = "src-ddl-probe".to_string();
     let table = format!("{TABLE_STEM}_duckdb");
     let view = format!("{TABLE_STEM}_duckdb_v");
@@ -272,7 +286,10 @@ async fn postgres_has_no_source_ddl() {
         eprintln!("⏭️  未设 RDS_TEST_PG_URL，跳过");
         return;
     };
-    let manager = manager_with(&url, "postgres").await;
+    let Some(manager) = manager_with(&url, "postgres").await else {
+        eprintln!("⏭️  驱动 postgres 未注册（本进程没有该实现），跳过");
+        return;
+    };
     let key = "src-ddl-probe".to_string();
     let table = format!("{TABLE_STEM}_pg");
     let db = manager.get_connection(&key).await.expect("取连接");

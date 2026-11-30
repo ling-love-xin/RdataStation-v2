@@ -9,6 +9,9 @@ engine.workspace = true
 shared.workspace = true
 # 运行时数据路径唯一解析点（sidecar 的工作目录 / 日志 / 私有数据目录都从这里取）
 paths.workspace = true
+# TLS 意图（`sidecar/tls_intent.rs`）要拿 `TlsRequest` / `SslMode`；`connection` 只依赖
+# shared，不反向依赖 plugin，无环。
+connection.workspace = true
 
 # ===== Async 运行时 =====
 tokio.workspace = true
@@ -39,6 +42,9 @@ tracing.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 toml.workspace = true
+# `host.secret.resolve` 读全局库 auth_configs（引用制没有别的后端可选时用它兜底；
+# 见 sidecar/secret_store.rs 的 `AuthConfigSecretStore`）。只读打开，不参与写。
+rusqlite.workspace = true
 # 随包完整性（checksums.json 的 sha256；见 src/checksums.rs）
 sha2.workspace = true
 hex.workspace = true

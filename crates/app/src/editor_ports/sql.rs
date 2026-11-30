@@ -100,7 +100,9 @@ impl SqlGateway for WorkbenchSqlGateway {
             let cancelled = manager.cancel_query(&conn).await;
             let _ = sender.send(cancelled);
         });
-        receiver.recv().unwrap_or(false)
+        // 引擎侧改成「返回被取消的请求数」（main 侧单连接可并发多条）；接缝只要
+        // "有没有受理"这一位，因此 0 → 没取消到任何在跑的请求，如实回 false
+        receiver.recv().unwrap_or(0) > 0
     }
 
     fn begin(&self, conn_id: &str) -> Result<(), ContractError> {

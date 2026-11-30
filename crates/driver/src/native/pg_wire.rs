@@ -41,8 +41,8 @@
 // 纯解码实现在 `crates/driver-sql/src/wire.rs`（内核官方 PG 驱动 + sqlx 插件共用一份）；
 // 这里只 re-export，并把它挂到 `tokio_postgres::types::FromSql` 上。
 pub use rds_driver_sql::wire::{
-    array_literal, inet_to_text, interval_parts_to_text, interval_to_text, numeric_to_text,
-    point_to_text,
+    array_literal, bit_to_text, inet_to_text, interval_parts_to_text, interval_to_text,
+    money_to_text, numeric_to_text, point_to_text, timetz_to_text,
 };
 
 /// `NUMERIC` 的 OID（`pg_type.oid`；两个客户端库用同一套）。
@@ -53,6 +53,14 @@ const OID_INTERVAL: u32 = 1186;
 const OID_INET: u32 = 869;
 /// `POINT` 的 OID。
 const OID_POINT: u32 = 600;
+/// `TIMETZ` 的 OID（B4e 实测：没有解码器，取回 `Null`）。
+const OID_TIMETZ: u32 = 1266;
+/// `MONEY` 的 OID（同上）。
+const OID_MONEY: u32 = 790;
+/// `BIT` 的 OID。
+const OID_BIT: u32 = 1560;
+/// `VARBIT` 的 OID（与 `BIT` 同一套 wire 布局）。
+const OID_VARBIT: u32 = 1562;
 
 /// 给四类各生成一个「解出来就是文本」的包装类型，并挂到 tokio-postgres 的 `FromSql`
 /// 上（官方 `postgres_native` 驱动靠它取 `PgNumeric` / `PgInterval` / `PgInet` / `PgPoint`）。
@@ -107,4 +115,35 @@ pg_wire_type!(
     point_to_text,
     "`POINT` 的 wire 解码（两个客户端库都没有）。"
 );
+pg_wire_type!(
+    PgTimeTz,
+    OID_TIMETZ,
+    timetz_to_text,
+    "`TIMETZ` 的 wire 解码（`postgres-types` 没有 `FromSql`，实测取回 NULL）。"
+);
+pg_wire_type!(
+    PgMoney,
+    OID_MONEY,
+    money_to_text,
+    "`MONEY` 的 wire 解码（`postgres-types` 没有 `FromSql`，实测取回 NULL）。"
+);
+
+/// `BIT` / `VARBIT`：同一套 wire 布局（位数 + MSB 优先的位数据），两个 OID。
+///
+/// 不走 `pg_wire_type!` 是因为那个宏只接受一个 OID。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgBit(pub String);
+
+impl<'a> tokio_postgres::types::FromSql<'a> for PgBit {
+    fn from_sql(
+        _ty: &tokio_postgres::types::Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(bit_to_text(raw)?))
+    }
+
+    fn accepts(ty: &tokio_postgres::types::Type) -> bool {
+        ty.oid() == OID_BIT || ty.oid() == OID_VARBIT
+    }
+}
 

@@ -67,7 +67,14 @@ pub struct ConnectionInfo {
     pub server_version: Option<String>,
     pub connection_type: ConnectionType,
     pub project_id: Option<String>,
+    /// 连接记录里**配的**驱动（用户意图；可能是已停用的插件驱动 id）
     pub driver_id: Option<String>,
+    /// 建连时**真正命中**的驱动实现（A7）。
+    ///
+    /// 族回退时它与 `driver_id` 不同（连接记录写 `mysql`、实际跑 `mysql_native`）。
+    /// 分开两个字段而不是覆盖 `driver_id`：前者是用户配置的意图（表单回显要用），
+    /// 后者是运行时事实（状态栏 / 诊断要显示）。只有后者能回答「这条 SQL 是谁在跑」。
+    pub actual_driver_id: Option<String>,
     pub environment_id: Option<String>,
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
@@ -102,8 +109,23 @@ pub struct ConnectionManager {
     /// （每次调用新建服务），守卫若随实例释放，隧道刚建好就会被关掉——真机表现为
     /// 「配了跳板机 / 代理却直连或直接失败」。
     tunnels: connection::chain::TunnelRegistry,
-    /// 取消令牌映射（每个连接一个正在执行的查询令牌）
-    cancel_tokens: tokio::sync::RwLock<HashMap<ConnId, tokio_util::sync::CancellationToken>>,
+    /// 共享隧道池（S3）：会话身份 + 转发目标 → 隧道弱引用。
+    ///
+    /// 与 `tunnels` 同生命周期：注册表按**连接**记账（谁欠着一条隧道），池按**坐标**共享
+    /// （谁还能复用这条隧道）。两者必须挂在同一个管理器上，否则跨窗口复用会失效。
+    tunnel_pool: connection::chain::TunnelPool,
+    /// 隧道空闲回收任务（S4）：每 [`TUNNEL_REAP_INTERVAL`] 摘一次超过
+    /// [`TUNNEL_IDLE_SECS`] 未复用的池条目；`None` = 创建时不在 tokio runtime 内。
+    tunnel_reaper: Option<tokio::task::JoinHandle<()>>,
+    /// 取消令牌映射：**按请求登记**，不是按连接。
+    ///
+    /// 旧实现是 `HashMap<ConnId, Token>`，有两个真实缺陷：
+    /// 1. 同一连接上后发起的请求会**覆盖**前一个请求的令牌，前一个从此停不下来；
+    /// 2. 取消只能按 `conn_id` 定位，无法只停一个请求。
+    /// 现在键是请求标识（`{conn_id}#{seq}`），值是 `(所属连接, 令牌)`。
+    cancel_tokens: tokio::sync::RwLock<HashMap<String, (ConnId, tokio_util::sync::CancellationToken)>>,
+    /// 请求序号：请求标识的后半段，只用于区分同一连接上的多次执行。
+    request_seq: std::sync::atomic::AtomicU64,
     /// 【B4】活动事务：每个连接至多一个。
     ///
     /// 事务对象**持有那条物理连接**（驱动 `begin_transaction` 时拿的就是它），所以事务内的
@@ -145,6 +167,12 @@ impl ActiveTransaction {
 impl ConnectionManager {
     /// 创建新的连接管理器
     pub fn new() -> Self {
+        let tunnel_pool = connection::chain::TunnelPool::new();
+        // S4：空闲回收任务。只摘池条目（停止复用），不强断已有连接；
+        // 无 tokio runtime 的调用点（同步测试）跳过，不 panic。
+        let tunnel_reaper = tokio::runtime::Handle::try_current()
+            .ok()
+            .map(|handle| handle.spawn(reap_tunnels_forever(tunnel_pool.clone())));
         Self {
             connections: tokio::sync::RwLock::new(HashMap::new()),
             connection_info: tokio::sync::RwLock::new(HashMap::new()),
@@ -152,7 +180,10 @@ impl ConnectionManager {
             last_access: tokio::sync::RwLock::new(HashMap::new()),
             active_conn_id: tokio::sync::RwLock::new(None),
             tunnels: connection::chain::TunnelRegistry::new(),
+            tunnel_pool,
+            tunnel_reaper,
             cancel_tokens: tokio::sync::RwLock::new(HashMap::new()),
+            request_seq: std::sync::atomic::AtomicU64::new(0),
             transactions: tokio::sync::Mutex::new(HashMap::new()),
             scoped: tokio::sync::RwLock::new(HashMap::new()),
             current_catalog: tokio::sync::RwLock::new(HashMap::new()),
@@ -185,17 +216,12 @@ impl ConnectionManager {
         // 先按实现 id 直查，再按族回退：插件被停用 / 卸载后，同族的内置实现仍能接住。
         // 只有两级都落空才算「缺驱动」——回退成功不该被记成缺失，否则审计会把
         // 一条本来能开的连接报成「该去装插件」。
-        let factory = match DriverRegistry::resolve_family(driver_id) {
-            Some((resolved_id, f)) => {
-                if resolved_id != *driver_id {
-                    tracing::warn!(
-                        requested = %driver_id,
-                        resolved = %resolved_id,
-                        "驱动未注册，已按同族回退（插件可能已停用或卸载）"
-                    );
-                }
-                f
-            }
+        //
+        // A7：回退**不是**内部细节。日志由 `resolve_with_report` 统一写，结论落两处可见位置：
+        // `ConnectionInfo::actual_driver_id`（界面能显示真正在跑的驱动）与
+        // `driver_operations.driver_fallback`（审计能查到「什么时候、从谁换成了谁」）。
+        let (resolution, factory) = match DriverRegistry::resolve_with_report(driver_id) {
+            Some(pair) => pair,
             None => {
                 // 【D8c】缺驱动被拒要留痕：老连接在「插件没装 / 被停用」后就是这个死法，
                 // 而 D4 之后 `mysql` / `postgres` 已经由插件贡献——不记下来，用户只会
@@ -210,6 +236,13 @@ impl ConnectionManager {
                 }));
             }
         };
+        if resolution.is_fallback() {
+            crate::services::driver_audit::record_driver_fallback(
+                &resolution.requested,
+                &resolution.resolved,
+            )
+            .await;
+        }
 
         // 使用工厂创建数据库连接
         let db = factory.create(config.clone()).await?;
@@ -226,7 +259,10 @@ impl ConnectionManager {
             server_version: None,
             connection_type: ConnectionType::Global,
             project_id: None,
-            driver_id: None,
+            // 意图：这次建连请求的就是 `config.driver`（与旧实现写 `None` 不同——
+            // 旧值让状态栏/诊断无法回答「配的是谁、跑的是谁」）
+            driver_id: Some(driver_id.clone()),
+            actual_driver_id: Some(resolution.resolved.clone()),
             environment_id: None,
             auth_config_id: None,
             auth_method: None,
@@ -263,6 +299,15 @@ impl ConnectionManager {
         info: ConnectionInfo,
         config: DriverConnectionConfig,
     ) -> Result<(), CoreError> {
+        // 首次建连的审计在**注册这一刻**写（DBeaver 也只在这里留一次基线）：
+        // 之后的重连走 `Reopened`，断开走 `Closed`。少了这一条，日志里第一条
+        // 关于这条连接的记录会是"关闭"，看着像从未连上过。
+        // 凭据来源由 `config` 单向判出（`Opened` 只带分类词，不带值）。
+        let opened = crate::services::connection_audit::ConnectionAuditEvent::Opened {
+            credential: crate::services::connection_audit::CredentialSource::of_config(&config),
+        };
+        let audit_info = info.clone();
+
         let mut connections = self.connections.write().await;
         let mut conn_info = self.connection_info.write().await;
         let mut conn_configs = self.connection_configs.write().await;
@@ -276,8 +321,15 @@ impl ConnectionManager {
         // 如果没有活动连接，将此连接设为活动连接
         let mut active_conn = self.active_conn_id.write().await;
         if active_conn.is_none() {
-            *active_conn = Some(conn_id);
+            *active_conn = Some(conn_id.clone());
         }
+        drop(active_conn);
+        drop(access);
+        drop(conn_configs);
+        drop(conn_info);
+        drop(connections);
+
+        Self::audit_connection_event_with(Some(&audit_info), &conn_id, opened);
 
         Ok(())
     }
@@ -440,24 +492,18 @@ impl ConnectionManager {
             database
         ));
 
-        // 跨库浏览另开的这条连接与主连接同一个驱动，缺实现时同样按族回退
-        let factory = match crate::driver::DriverRegistry::resolve_family(&scoped_config.driver) {
-            Some((resolved_id, f)) => {
-                if resolved_id != scoped_config.driver {
-                    tracing::warn!(
-                        requested = %scoped_config.driver,
-                        resolved = %resolved_id,
-                        "跨库浏览：驱动未注册，已按同族回退"
-                    );
+        // 跨库浏览另开的这条连接与主连接同一个驱动，缺实现时同样按族回退。
+        // A7：派生物不单独落审计（主连接建立时已记过一次）；回退的日志由
+        // `resolve_with_report` 统一写，这里不看结论是有意的（一连接一条记录足够）。
+        let (_resolution, factory) =
+            match crate::driver::DriverRegistry::resolve_with_report(&scoped_config.driver) {
+                Some(pair) => pair,
+                None => {
+                    return Err(CoreError::database(DatabaseError::DriverNotFound {
+                        db_type: scoped_config.driver.clone(),
+                    }));
                 }
-                f
-            }
-            None => {
-                return Err(CoreError::database(DatabaseError::DriverNotFound {
-                    db_type: scoped_config.driver.clone(),
-                }));
-            }
-        };
+            };
         let db: DynDatabase = factory.create(scoped_config).await?;
         self.scoped.write().await.insert(key, db.clone());
         tracing::info!(conn_id = %conn_id, database = %database, "跨库浏览：已另开一条连到该库的连接");
@@ -509,6 +555,10 @@ impl ConnectionManager {
         if active_conn.as_ref() == Some(conn_id) {
             *active_conn = None;
         }
+        drop(active_conn);
+
+        // 连接没了，挂在上面的取消令牌也要清掉：否则"取消"会命中一个已不存在的连接
+        self.remove_cancel_tokens_for_connection(conn_id).await;
 
         // 清理与该连接相关的所有缓存
         let cache_manager = CacheManager::instance();
@@ -605,37 +655,105 @@ impl ConnectionManager {
     /// 如果连接存在并关闭成功返回 true，否则返回 false
     pub async fn close_connection(&self, conn_id: &ConnId) -> bool {
         if self.has_connection(conn_id).await {
+            // 审计开关要先从 info 读出来——`remove_connection` 会连带删掉 info，
+            // 之后就读不到 `advanced_options` 了（顺序写反 = 关闭事件永远丢）。
+            let info = self.get_connection_info(conn_id).await;
             self.remove_connection(conn_id).await;
+            Self::audit_connection_event_with(
+                info.as_ref(),
+                conn_id,
+                crate::services::connection_audit::ConnectionAuditEvent::Closed,
+            );
             true
         } else {
             false
         }
     }
 
-    /// 为指定连接创建取消令牌
+    /// 连接级审计（C6b）：只有 `operation_record` 档开着才写。
     ///
-    /// 取消旧令牌并创建新令牌，用于后续查询取消
+    /// 开关来源 = 连接自己的 `advanced_options.audit`（**不**回落到环境策略布尔：
+    /// 这里拿不到环境解析结果，按"未显式配置 = 不写"处理，保证升级不改变现网日志量）。
+    async fn audit_connection_event(
+        &self,
+        conn_id: &ConnId,
+        event: crate::services::connection_audit::ConnectionAuditEvent,
+    ) {
+        let info = self.get_connection_info(conn_id).await;
+        Self::audit_connection_event_with(info.as_ref(), conn_id, event);
+    }
+
+    fn audit_connection_event_with(
+        info: Option<&ConnectionInfo>,
+        conn_id: &ConnId,
+        event: crate::services::connection_audit::ConnectionAuditEvent,
+    ) {
+        let Some(info) = info else {
+            return;
+        };
+        let toggles = crate::services::policy_guard::AuditToggles::from_advanced_options(
+            info.advanced_options.as_deref(),
+            false,
+        );
+        if event.should_write(toggles) {
+            event.emit(conn_id);
+        }
+    }
+
+    /// 生成请求标识（`{conn_id}#{seq}`）：同一连接上的多次执行互不覆盖。
+    pub fn new_request_id(&self, conn_id: &str) -> String {
+        let seq = self
+            .request_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        format!("{conn_id}#{seq}")
+    }
+
+    /// 为**一次请求**登记取消令牌。
+    ///
+    /// 与旧实现不同：不再"每次插入覆盖同连接的旧令牌"，前一个请求的令牌仍然有效。
     pub async fn create_cancel_token(
         &self,
+        request_id: &str,
         conn_id: &ConnId,
     ) -> tokio_util::sync::CancellationToken {
         let token = tokio_util::sync::CancellationToken::new();
         let mut tokens = self.cancel_tokens.write().await;
-        tokens.insert(conn_id.clone(), token.clone());
+        tokens.insert(request_id.to_string(), (conn_id.clone(), token.clone()));
         token
     }
 
-    /// 取消指定连接的正在执行的查询
+    /// 取消该连接上**所有**在跑的请求，返回被取消的请求数。
     ///
-    /// 返回 true 表示存在并已触发取消，false 表示没有正在执行的查询
-    pub async fn cancel_query(&self, conn_id: &ConnId) -> bool {
+    /// 单连接串行时通常只有 1 个；排队中的请求在真正开始时发现令牌已取消就立刻退出——
+    /// 这正是"点一次停止"该有的效果，且不会波及**别的连接**上的请求。
+    pub async fn cancel_query(&self, conn_id: &ConnId) -> usize {
         let tokens = self.cancel_tokens.read().await;
-        if let Some(token) = tokens.get(conn_id) {
-            token.cancel();
-            true
-        } else {
-            false
+        let mut cancelled = 0;
+        for (_, (owner, token)) in tokens.iter() {
+            if owner == conn_id {
+                token.cancel();
+                cancelled += 1;
+            }
         }
+        cancelled
+    }
+
+    /// 按请求取消（比按连接更精确）：存在并已触发返回 true。
+    pub async fn cancel_request(&self, request_id: &str) -> bool {
+        let tokens = self.cancel_tokens.read().await;
+        match tokens.get(request_id) {
+            Some((_, token)) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 请求结束：**只删自己**的令牌，不误删同连接上其他请求的。
+    pub async fn remove_cancel_token(&self, request_id: &str) {
+        self.cancel_tokens.write().await.remove(request_id);
     }
 
     /* ===== 事务（B4） ===== */
@@ -770,18 +888,11 @@ impl ConnectionManager {
             .ok_or_else(|| CoreError::connection(ConnectionError::NotFound(conn_id.clone())))?;
 
         let driver_id = config.driver.clone();
-        // 重连同样按族回退：插件在会话期间被停用，不该让这条连接永久断掉
-        let factory = match DriverRegistry::resolve_family(&driver_id) {
-            Some((resolved_id, f)) => {
-                if resolved_id != driver_id {
-                    tracing::warn!(
-                        requested = %driver_id,
-                        resolved = %resolved_id,
-                        "重连：驱动未注册，已按同族回退"
-                    );
-                }
-                f
-            }
+        // 重连同样按族回退：插件在会话期间被停用，不该让这条连接永久断掉。
+        // A7：重连时回退要留审计——这是「同一个 conn_id 换了实现」的证据，
+        // 否则用户只会看到「重连成功」，不知道跑这条连接的已经是另一套驱动。
+        let (resolution, factory) = match DriverRegistry::resolve_with_report(&driver_id) {
+            Some(pair) => pair,
             None => {
                 // 【D8c】重连同样会因为「插件被停用/卸载」而缺驱动，这条也要留痕
                 crate::services::driver_audit::record_missing_driver(
@@ -794,6 +905,13 @@ impl ConnectionManager {
                 }));
             }
         };
+        if resolution.is_fallback() {
+            crate::services::driver_audit::record_driver_fallback(
+                &resolution.requested,
+                &resolution.resolved,
+            )
+            .await;
+        }
 
         let base_backoff_ms: u64 = 100;
         let max_retries: u32 = 3;
@@ -803,12 +921,21 @@ impl ConnectionManager {
                 Ok(db) => {
                     let mut connections = self.connections.write().await;
                     connections.insert(conn_id.clone(), db.clone());
+                    drop(connections);
                     info!(
                         conn_id = %conn_id,
                         driver = %driver_id,
                         attempt = attempt + 1,
                         "Connection re-established"
                     );
+                    self.audit_connection_event(
+                        conn_id,
+                        crate::services::connection_audit::ConnectionAuditEvent::Reopened {
+                            attempts: attempt + 1,
+                            driver: driver_id.clone(),
+                        },
+                    )
+                    .await;
                     return Ok(db);
                 }
                 Err(e) if attempt < max_retries => {
@@ -831,6 +958,14 @@ impl ConnectionManager {
                         error = %e,
                         "All reconnect attempts exhausted"
                     );
+                    self.audit_connection_event(
+                        conn_id,
+                        crate::services::connection_audit::ConnectionAuditEvent::ConnectFailed {
+                            attempts: attempt + 1,
+                            driver: driver_id.clone(),
+                        },
+                    )
+                    .await;
                     return Err(e);
                 }
             }
@@ -877,16 +1012,65 @@ impl ConnectionManager {
         &self.tunnels
     }
 
-    /// 移除指定连接的取消令牌（查询完成后清理）
-    pub async fn remove_cancel_token(&self, conn_id: &ConnId) {
+    /// 共享隧道池（S3）：同会话 + 同转发目标的连接复用同一条隧道。
+    ///
+    /// 与 [`Self::tunnels`] 同源（都挂在管理器上），保证跨服务实例、跨连接窗口的复用成立。
+    pub fn tunnel_pool(&self) -> &connection::chain::TunnelPool {
+        &self.tunnel_pool
+    }
+
+    /// 移除指定**连接**上的全部取消令牌（连接关闭时兜底清理）。
+    ///
+    /// 日常请求结束请用 [`Self::remove_cancel_token`]（按请求，只删自己那条）。
+    pub async fn remove_cancel_tokens_for_connection(&self, conn_id: &ConnId) {
         let mut tokens = self.cancel_tokens.write().await;
-        tokens.remove(conn_id);
+        tokens.retain(|_, (owner, _)| owner != conn_id);
+    }
+}
+
+impl Drop for ConnectionManager {
+    fn drop(&mut self) {
+        if let Some(task) = self.tunnel_reaper.take() {
+            task.abort();
+        }
     }
 }
 
 impl Default for ConnectionManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 隧道空闲回收的检查周期（S4）。
+const TUNNEL_REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 隧道/会话空闲多久后不再复用（S4）。
+///
+/// 与插件 `host.ssh_tunnel` 的 `idle_secs` 默认（600s）同口径：一半是"复用窗口"，
+/// 超时只停止复用，已有连接不受影响。
+const TUNNEL_IDLE_SECS: u64 = 600;
+
+/// 周期性摘除空闲隧道/会话池条目（S4）。
+async fn reap_tunnels_forever(pool: connection::chain::TunnelPool) {
+    let mut tick = tokio::time::interval(TUNNEL_REAP_INTERVAL);
+    // interval 的第一次 tick 立即就绪：跳过，避免启动瞬间就扫一遍空池
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let stats = pool.reap_idle(now, TUNNEL_IDLE_SECS);
+        if stats.forwards > 0 || stats.proxies > 0 || stats.sessions > 0 {
+            connection::chain::TunnelAuditEvent::Reaped {
+                forwards: stats.forwards,
+                proxies: stats.proxies,
+                sessions: stats.sessions,
+            }
+            .emit();
+        }
     }
 }
 

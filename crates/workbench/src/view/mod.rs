@@ -87,6 +87,8 @@ pub struct WorkbenchView {
     right_archive_tab: Option<Entity<ArchivePanel>>,
     /// 数据对象面板（所有可参与分析的对象一处分览；洞察 / 分析 / 联邦共用）
     right_data_objects_tab: Option<Entity<crate::panels::DataObjectsTab>>,
+    /// 审计面板（语句 / 连接 / 隧道三桶只读；C6f）
+    right_audit_tab: Option<Entity<crate::panels::AuditPanelTab>>,
     /// 首次切到联邦时是否已自动展开过数据对象面板（只展开一次，之后归用户管）
     federated_entry_expanded: bool,
     /// Quick Open 浮层实体（首帧渲染时懒创建）；浮层自持输入 / 结果 / 键盘通道。

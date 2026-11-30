@@ -185,28 +185,30 @@ pub const MY_TABLE_DETAIL_SQL: &str = "\
 pub const DUCK_TABLE_DETAIL_SQL: &str = "\
             SELECT c.column_name, c.data_type, c.is_nullable, CAST(c.ordinal_position AS VARCHAR) AS ordinal_position, \
                    CASE WHEN EXISTS (SELECT 1 FROM duckdb_constraints() k \
-                                      WHERE k.table_name = c.table_name \
+                                      WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
                                         AND k.constraint_type = 'PRIMARY KEY' \
                                         AND list_contains(k.constraint_column_names, c.column_name)) \
                         THEN 'PRI' ELSE '' END AS column_key, \
                    c.column_default, COALESCE(c.column_comment, '') AS column_comment, \
                    COALESCE((SELECT k.referenced_table FROM duckdb_constraints() k \
-                              WHERE k.table_name = c.table_name AND k.constraint_type = 'FOREIGN KEY' \
+                              WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
+                                AND k.constraint_type = 'FOREIGN KEY' \
                                 AND list_contains(k.constraint_column_names, c.column_name) \
                                 AND len(k.constraint_column_names) = 1 LIMIT 1), '') AS ref_table, \
                    COALESCE((SELECT array_to_string(k.referenced_column_names, ',') \
                                FROM duckdb_constraints() k \
-                              WHERE k.table_name = c.table_name AND k.constraint_type = 'FOREIGN KEY' \
+                              WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
+                                AND k.constraint_type = 'FOREIGN KEY' \
                                 AND list_contains(k.constraint_column_names, c.column_name) \
                                 AND len(k.constraint_column_names) = 1 LIMIT 1), '') AS ref_column, \
                    CASE WHEN EXISTS (SELECT 1 FROM duckdb_constraints() k \
-                                      WHERE k.table_name = c.table_name \
+                                      WHERE k.schema_name = c.table_schema AND k.table_name = c.table_name \
                                         AND k.constraint_type = 'FOREIGN KEY' \
                                         AND list_contains(k.constraint_column_names, c.column_name)) \
                         THEN '1' ELSE '' END AS is_fk, \
                    '' AS is_identity, '' AS identity_generation, '' AS collation \
               FROM information_schema.columns c \
-             WHERE c.table_schema = 'main' AND c.table_name = ? \
+             WHERE c.table_schema = ? AND c.table_name = ? \
              ORDER BY c.ordinal_position";
 
 /// MySQL：列出某表的约束（两个 MySQL 驱动共用，勿抄第二份）。
@@ -254,6 +256,33 @@ pub const PG_LIST_INDEXES_SQL: &str = "\
               LEFT JOIN pg_catalog.pg_am am ON am.oid = i.relam \
              WHERE n.nspname = $1 AND t.relname = $2 \
              ORDER BY i.relname";
+
+/// PostgreSQL：表的汇总事实（行数估计 + 索引个数，两个 PG 驱动共用）。
+///
+/// `reltuples` 是 `float4` 的优化器估计：**从未 ANALYZE 过的表是 `-1`**，所以上层
+/// 把负数当「不知道」（`None`），不编 0。`::text` 与其余 PG 列同口径（批读路径按
+/// `StringArray` 取）。
+pub const PG_TABLE_FACTS_SQL: &str = "\
+            SELECT c.reltuples::bigint::text AS row_est, \
+                   (SELECT COUNT(*) FROM pg_catalog.pg_index i \
+                     WHERE i.indrelid = c.oid)::text AS idx_cnt \
+              FROM pg_catalog.pg_class c \
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2";
+
+/// PostgreSQL：视图 / 物化视图的**源版定义**（两个 PG 驱动共用）。
+///
+/// PG 没有 `SHOW CREATE TABLE` 的等价物，表确实只能合成；但视图的另一半（`AS` 后面的
+/// 那条 SELECT）在 catalog 里是原文：`pg_get_viewdef(oid, true)` 就是 `CREATE VIEW`
+/// 语句体（`true` = 美化换行）。`relkind` 一并返回，调用方据此决定拼 `CREATE VIEW` 还是
+/// `CREATE MATERIALIZED VIEW`，并把普通表（`r`/`p`/`f`）判成「没有源版」。
+pub const PG_VIEW_SOURCE_SQL: &str = "\
+            SELECT c.relkind::text, \
+                   CASE WHEN c.relkind IN ('v','m') \
+                        THEN pg_catalog.pg_get_viewdef(c.oid, true) ELSE '' END \
+              FROM pg_catalog.pg_class c \
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2";
 
 /// PostgreSQL：列出某表的约束（两个 PG 驱动共用）。
 ///
