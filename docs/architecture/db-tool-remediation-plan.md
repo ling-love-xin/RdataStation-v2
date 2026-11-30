@@ -703,3 +703,25 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 | `sqlite_paged_fetch` / `duckdb_paged_fetch` 首屏断言 | 改成**读能力表**比对（不经 `declared_limit`），通过 |
 | 反向（sqlite 正常路径写死 `ServerSide`） | **红**：`left: ServerSide, right: ClientSideStop` |
 | `rds-driver --lib` / 两套 paged / `database_real_process` | **136 / 6+5 / 8 全绿** |
+
+**刀 J：插件通道的 `applied`（H10）——「对端的事实」搬过线路**
+
+刀 I 之后插件驱动的 `limit` 只能是 `Unknown`，因为协议里**没有这个字段**。宿主看不见
+对端在服务端挂起还是全取后回传，也看不见它扫了多少行——只能猜，而猜出来的值会被
+界面当事实展示。`QueryPage` 增 `applied: Option<WireApplied>`（协议 `result.applied`，
+可选对象，三个字段都可缺）：
+
+| 字段 | 取值 | 缺失时 |
+|---|---|---|
+| `limit` | `server_side` / `client_side_stop` / `none` / `unknown` | 落回能力表（插件 → `Unknown`） |
+| `scanned` | 整数 | 退到「这一页取回多少」（下界，注释写明） |
+| `consistency` | `moving` / `stable` | 一律 `Moving` |
+
+不认识的值/类型 → 该字段当作没给（不报错、不阻断）。字段可选是协议形状，**不是兼容
+层**：不按「老插件/新插件」分叉，`has_more` 语义也不做双轨。
+
+| 证据 | 结果 |
+|---|---|
+| `paged_fetch_asks_for_a_page_and_reports_has_more` | 对端报 `client_side_stop` / `scanned=3000` / `moving`，宿主三条断言逐一相等 |
+| 反向（强制忽略 `peer_claims.limit`） | **红**：`left: Unknown, right: ClientSideStop` |
+| `cargo test -p rds-plugin`（全包） | 296（lib）+ 各集成全绿 |

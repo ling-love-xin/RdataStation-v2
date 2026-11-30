@@ -222,10 +222,23 @@ Frame = [u32 BE total_len][u8 kind][payload]
   "columns":[{"name":"amount","type_raw":"numeric(38,10)","nullable":true}],
   "row_count":1000, "affected_rows":null,
   "has_more":true, "cursor_id":"c-1", "truncated":false,
+  "applied":{"limit":"client_side_stop","scanned":3000,"consistency":"moving"},
   "attachments":[{"id":0,"kind":"arrow-ipc-stream","frames":1}],
   "notices":[]
 }}
 ```
+
+**`applied`（2026-12-01 新增，可选）**：对端自报的取数事实，宿主**原样转写**成
+`Applied`，不再靠「回来多少行」去猜。
+
+| 字段 | 取值 | 缺省时宿主怎么处理 |
+| --- | --- | --- |
+| `limit` | `server_side` / `client_side_stop` / `none` / `unknown` | 落回能力表（插件不在表里 → `Unknown`） |
+| `scanned` | 整数，对端实际扫描的行数 | 退到「这一页取回多少」（那是**下界**，不是扫描量） |
+| `consistency` | `moving` / `stable`（续取是否共享同一快照） | 一律 `Moving`（宁可保守，不谎报稳定） |
+
+不认识的值/类型 → 该字段当作没给（不报错、不阻断）。宿主不看 `applied` 就给不出如实
+的「在哪一层停、扫了多少」，界面会把推断当事实展示——`fetch-contract.md` §15 有取证。
 
 对照：DBX 的 `stdio-framed` 是 5 字节头（1 字节 kind + 4 字节长度）上限 64 MiB，思路一致且已有上线验证。
 

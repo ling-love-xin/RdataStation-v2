@@ -524,6 +524,8 @@ struct Page {
     cursor_id: Option<String>,
     /// 因 `max_rows` 截断了。
     truncated: bool,
+    /// 对端自报的取数事实（协议 `applied`，H10）。`None` = 老驱动，不给这段。
+    applied: Option<Value>,
 }
 
 impl Page {
@@ -641,6 +643,9 @@ impl Page {
         if let Some(sql) = &self.sql_echo {
             result["notices"] = json!([format!("fixture 收到 SQL：{sql}")]);
         }
+        if let Some(applied) = &self.applied {
+            result["applied"] = applied.clone();
+        }
         if let Some(frames) = attachment_frames {
             result["attachments"] =
                 json!([{ "id": 0, "kind": "arrow-ipc-stream", "frames": frames }]);
@@ -657,6 +662,7 @@ fn build_page(rows: usize, sql: Option<&str>) -> Page {
         has_more: false,
         cursor_id: None,
         truncated: false,
+        applied: None,
     }
 }
 
@@ -670,6 +676,13 @@ fn build_page_paged(rows: usize, sql: &str, total: usize, request_id: &str) -> P
         has_more,
         cursor_id: has_more.then(|| format!("c-{request_id}")),
         truncated: has_more,
+        // 对端自报：它在客户端停（`max_rows` 到了就切）、实际扫了 `total` 行、不共享快照。
+        // 宿主必须**原样转写**这三个值，不许自己猜——这就是 H10 要验证的东西。
+        applied: Some(json!({
+            "limit": "client_side_stop",
+            "scanned": total,
+            "consistency": "moving",
+        })),
     }
 }
 
@@ -681,6 +694,7 @@ fn build_page_with_session(rows: usize, sql: Option<&str>, session: Option<&str>
         has_more: false,
         cursor_id: None,
         truncated: false,
+        applied: None,
     }
 }
 

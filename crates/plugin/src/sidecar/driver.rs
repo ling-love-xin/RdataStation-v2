@@ -252,6 +252,26 @@ pub struct QueryPage {
     pub data: PageData,
     /// 对端顺带说的话（警告、`NOTICE` 之类）。
     pub notices: Vec<String>,
+    /// 对端自报的取数事实（协议 `applied`；H10）。`None` = 对端没给（老驱动）。
+    ///
+    /// 为什么需要它在线上：宿主看不见对端到底在**服务端挂起**（真上限）还是
+    /// **全取后按 `max_rows` 回传**（客户端停），也看不见它扫了多少行。宿主只能猜，
+    /// 而猜出来的 `Applied.limit` 会被界面当成事实展示（能力页/审计）。
+    pub applied: Option<WireApplied>,
+}
+
+/// 对端自报的取数事实（协议字段 `applied`）。
+///
+/// 三个字段都可缺：缺 = 对端没说，宿主按自己的观测推断（`has_more` / 回来行数），
+/// 并把「这是推断」写进注释——不把推断当对端的声明。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WireApplied {
+    /// 上限在哪一层生效（`"server_side"` / `"client_side_stop"` / `"none"` / `"unknown"`）。
+    pub limit: Option<LimitImpl>,
+    /// 对端实际扫了多少行（诊断用；拿不到就别填）。
+    pub scanned: Option<u64>,
+    /// 续取是否共享同一快照（`"moving"` / `"stable"`）。
+    pub consistency: Option<Consistency>,
 }
 
 impl QueryPage {
@@ -553,6 +573,34 @@ fn parse_descriptor(driver_id: &str, result: &Value) -> Result<DriverDescriptor,
     })
 }
 
+/// 解协议里的 `applied`（H10）。字段不认识/类型不对 → 当作没给，不报错。
+fn parse_wire_applied(result: &Value) -> Option<WireApplied> {
+    let applied = result.get("applied")?.as_object()?;
+    let limit = applied
+        .get("limit")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "server_side" => Some(LimitImpl::ServerSide),
+            "client_side_stop" => Some(LimitImpl::ClientSideStop),
+            "none" => Some(LimitImpl::None),
+            "unknown" => Some(LimitImpl::Unknown),
+            _ => None,
+        });
+    let consistency = applied
+        .get("consistency")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "moving" => Some(Consistency::Moving),
+            "stable" => Some(Consistency::Stable),
+            _ => None,
+        });
+    Some(WireApplied {
+        limit,
+        scanned: applied.get("scanned").and_then(Value::as_u64),
+        consistency,
+    })
+}
+
 /// 把响应的 `result` + 附件翻成 [`QueryPage`]。
 fn parse_page(
     result: &Value,
@@ -630,6 +678,7 @@ fn parse_page(
                     .collect()
             })
             .unwrap_or_default(),
+        applied: parse_wire_applied(result),
     };
 
     // 对端声称的行数与实际载荷不一致：不阻断（上层照实际数据画），但要留痕 ——
@@ -1221,6 +1270,7 @@ impl Database for SidecarDatabase {
             columns,
             has_more,
             truncated: cut_by_peer,
+            applied: peer_claims,
             data,
             ..
         } = page;
@@ -1246,16 +1296,19 @@ impl Database for SidecarDatabase {
         let truncated = has_more || cut_by_peer || here >= request_rows;
 
         let applied = Applied {
-            // 插件驱动不在内核能力表里 → `declared_limit` 返回 `Unknown`。
-            // 这不是保守，是事实：对端到底在服务端挂起还是全取后按 `max_rows` 回传，
-            // 宿主看不见（协议没有 `applied` 字段，见 H10）。宁可显示「无法判定」，
-            // 也不替对端宣称 `ClientSideStop` 或 `ServerSide`。
-            limit: declared_limit(self.db_type.as_str()),
+            // 对端自报了就以它的为准（H10）；它没说才落回能力表——插件不在表里
+            // → `Unknown`。不替对端宣称 `ClientSideStop` 或 `ServerSide`。
+            limit: peer_claims
+                .and_then(|w| w.limit)
+                .unwrap_or_else(|| declared_limit(self.db_type.as_str())),
             truncated,
             exhausted,
-            // 对端报的行数，不编：它到底扫了多少我们看不见。
-            scanned_hint: Some(here),
-            consistency: Consistency::Moving,
+            // 对端报了扫多少就用它的；没报才退到「这一页取回多少」（那是下界，不是扫描量）。
+            scanned_hint: peer_claims.and_then(|w| w.scanned).or(Some(here)),
+            // 对端知道自己有没有共享快照；它没说 → `Moving`（宁可保守，不谎报稳定）。
+            consistency: peer_claims
+                .and_then(|w| w.consistency)
+                .unwrap_or(Consistency::Moving),
         };
 
         // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。若对端已持游标，
@@ -1900,6 +1953,7 @@ mod database_tests {
             truncated: false,
             data: PageData::Rows(vec![json!({ "id": 7 })]),
             notices: Vec::new(),
+            applied: None,
         }
         .into_query_result()
         .unwrap();
@@ -1918,6 +1972,7 @@ mod database_tests {
             truncated: false,
             data: PageData::Arrow(vec![arrow_batch]),
             notices: Vec::new(),
+            applied: None,
         }
         .into_query_result()
         .unwrap();

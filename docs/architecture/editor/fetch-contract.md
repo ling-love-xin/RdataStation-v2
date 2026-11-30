@@ -577,3 +577,35 @@ pub struct ConnectCaps {
 | 反向（把 sqlite 正常路径写成 `LimitImpl::ServerSide` 字面量） | **红**：`left: ServerSide, right: ClientSideStop`（`Applied.limit 必须等于能力表的声明`） |
 | `cargo test -p rds-driver --lib` / 两套 paged / `database_real_process` | **136 / 6 + 5 / 8 全绿** |
 
+## 15. 插件通道的 `applied`：把「对端的事实」搬过线路（刀 J，2026-12-01）
+
+刀 I 把 `Applied.limit` 收归能力表后，插件驱动的取值只能是 `Unknown`——因为**协议里
+根本没有这个字段**。宿主看不见两件事：
+
+1. 对端是在**服务端挂起**（真上限，扫描量 = 取回量）还是**全取后按 `max_rows` 回传**
+   （客户端停，扫描量远大于取回量）；
+2. 续取是不是同一快照（对端有没有游标 / 事务）。
+
+这两件事都不是宿主能推出来的（`row_count` / `has_more` 只说明「还有没有」）。
+把它们留给界面去猜，等于把推断标成事实。
+
+**改法**：`QueryPage` 增 `applied: Option<WireApplied>`，协议 `result.applied` 可选对象：
+
+| 字段 | 取值 | 缺省（宿主推断） |
+|---|---|---|
+| `limit` | `server_side` / `client_side_stop` / `none` / `unknown` | 落回 `declared_limit`（插件不在表里 → `Unknown`） |
+| `scanned` | 整数 | 退到「这一页取回多少」——那是下界，注释写清楚 |
+| `consistency` | `moving` / `stable` | 一律 `Moving`（宁可保守） |
+
+不认识的值/类型 → 该字段当作没给，不报错、不阻断（**这不是兼容层**：字段可选是协议
+形状，宿主永远按「缺 = 没声明」处理；对已有 `has_more` 语义不做双轨）。
+
+| 证据 | 结果 |
+|---|---|
+| `database_real_process::paged_fetch_asks_for_a_page_and_reports_has_more` | 对端自报 `client_side_stop` / `scanned=3000` / `moving`，宿主三条断言逐一相等（`scanned_hint` 从 501 变为 3000） |
+| 反向（把 `peer_claims.limit` 强制成 `None`） | **红**：`left: Unknown, right: ClientSideStop` |
+| `cargo test -p rds-plugin`（全包） | 296（lib）+ 各集成全绿；`database_real_process` 8 passed |
+
+**没做的**：`query.close`（协议里仍没有）——`applied` 只解决「报事实」，不解决
+「对端游标何时释放」；`scanned` 只是对端自报，宿主无法交叉验证（诊断用，不进决策）。
+

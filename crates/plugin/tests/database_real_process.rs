@@ -272,8 +272,8 @@ async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
     assert_eq!(applied.exhausted, Exhausted::No, "对端明确说 has_more");
     assert_eq!(
         applied.scanned_hint,
-        Some(501),
-        "多要的那一行就是判定「是否到底」的依据"
+        Some(3000),
+        "对端自报了 `applied.scanned`：它从头扫了 3000 行——宿主原样转写，不拿「取回多少」冒充"
     );
     assert_eq!(
         applied.consistency,
@@ -282,8 +282,8 @@ async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
     );
     assert_eq!(
         applied.limit,
-        LimitImpl::Unknown,
-        "插件驱动不在内核能力表里：上限层只能报「无法判定」，不替对端宣称"
+        LimitImpl::ClientSideStop,
+        "对端在 `applied.limit` 里自报「客户端停」（H10）：宿主转写它的声明，不落回 Unknown"
     );
 
     // 续取第 2 页：对端仍从第 1 行开始给，宿主丢掉前 500 行
