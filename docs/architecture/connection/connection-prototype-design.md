@@ -120,6 +120,7 @@ info-banner（类型 · 驱动短名 · 特性）        ← 常驻，不参与�
 | **文件型**（SQLite / DuckDB） | 连接设置 · 组织 | 连接设置 = `地址` 输入 + `打开文件…` / `新建文件…` |
 
 - **行样式**：标签列定宽 `4.25rem`（68px，贴近控件）+ 控件占满剩余宽度；连接设置三字段是**可编辑输入框**（白底 + `input` 边框，放在面板浅底上对比清晰）。
+- **驱动附加项（连接设置第四行）**：PostgreSQL 显示「显示所有数据库」开关，Oracle 显示「服务名 / SID」分段；两者只写 `connections.options.{show_all_databases,oracle_naming}`，**后端尚未消费**（2026-12-01 复核：`show_all_databases` / `oracle_naming` 在 `crates/` 里只出现在 `connection_dialog`；`driver-sql` 虽有 `PG_LIST_DATABASES_SQL`，但全仓无调用点）。要接通需要两件事：① 导航树按选项查询 `pg_database` 并逐库展开（现在只取 `current_database`）；② Oracle 侧存在能区分 SID 与 service name 的驱动实现（当前只有 `duckdb` 联邦的 `oracle://…/服务名` 形状），否则分段只能是视觉占位。**结论：按驱动能力具备再消费，不先造半截语义；在那之前选项落库保留，不做回读消费。**
 - **地址单一权威（2026-11-18 起）**：主机 / 端口 / 数据库是唯一真相源，Header URI **只读派生**（`Input` 恒 `disabled`；改字段即重建 URI，保留用户名密码与 `?参数`；端口空 → 驱动默认端口；数据库空 → 去路径段；主机空 → 不重建）；
   - 粘贴整条连接串不再走「改 URI 回填」这条隐式路径，改由「常规 → 连接设置」底部的**「从剪贴板导入 URI」**按钮显式解析一次（解析结果写三个字段，再派生 URI）；
   - 保存直接读三个字段（不再“以 URI 为权威”）；
