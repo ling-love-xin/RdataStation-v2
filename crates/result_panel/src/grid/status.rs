@@ -8,6 +8,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -712,7 +713,23 @@ pub fn render_status_row(
     // 【工具栏配置】显隐过滤：对齐 DBeaver 的 `defaultVisibility`（`plugin.xml:1381-1397`），
     // 撤销 / 重做 / 取下一段默认不显示；用户可在状态行末端的配置菜单里勾回来。
     let shown = |command: StatusCommand| !hidden_commands.contains(&command);
-    let separator = || div().w_px().h_3().flex_none().bg(border).into_any_element();
+    // 【组间分隔线 2026-12-01】走组件 `Separator`，不再自画 `div`：
+    // `Separator` 内部那根线是 `absolute` 定位，壳负责给它尺寸（高 12px，
+    // 与状态行按钮同档；宽 `HAIRLINE`），与筛选栏同款写法见
+    // `panel/render.rs:792-801`。颜色由组件默认取 `theme.border`，与原先
+    // 直接用 `border` 同色。
+    let separator = || {
+        div()
+            .h_3()
+            .flex_none()
+            .child(
+                Separator::vertical()
+                    .w(ui::HAIRLINE)
+                    .h_full()
+                    .into_any_element(),
+            )
+            .into_any_element()
+    };
     // 写操作段（对齐 DBeaver `toolbar:…status.editCmds`，plugin.xml:1407-1466）：
     // 前半 = 变更集动作「提交 · 回滚 · 撤销 · 重做」，后半（越过 `rowCmds.separator`）
     // = 行级动作「修改 · 新增行 · 复制行 · 删除行」。保存 / 回滚复用工具栏的提交 / 回滚对
