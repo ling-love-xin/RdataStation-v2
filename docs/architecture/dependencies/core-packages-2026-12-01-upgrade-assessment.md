@@ -318,6 +318,68 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 计算换成了 `visible_scrollable_col_range` / `prepare_visible_body_cols`，`scroll_to_col` 调用点 3→13。回调签名
 （可见列 `Range<usize>`）不变，但触发频次可能更细。按 0.10 写完不必改，升级后行为只会更准。
 
+### 5.7 逐组件释放度（口径：vendor 0.10 公开符号 vs `crates/` 出现过的标识符）
+
+> 取证：`.rds/tmp/comp_audit.py` → `comp_audit.txt`；`.rds/tmp/comp_tokens.py` → `comp_tokens.txt`。
+> 这是**粗口径**（标识符是否出现），不等于调用次数；只用来定位"能力在不在线"，不用于宣称功能完整度。
+
+我们一共接了 40+ 个模块。按引用量：`button`(93) `input`(73) `dock`(66) `table`(45) `dialog`(40)
+`menu`(38) `scroll`(33) `list`(23) `empty`(19) `tab`(16) `separator`(12) `checkbox`(11) `tag`(10) `switch`(10)。
+
+| 组件 | 公开/命中 | 释放不完全的关键能力 | 判定 |
+|---|---|---|---|
+| `input` | 489 / 182 | `CompletionMenu`(State)、`HoverPopover`/`HoverProvider`、`DiagnosticPopover`/`DiagnosticEntry`、`InlineToken` 全家、`CodeActionMenu`/`Provider`、`DocumentColorProvider`、semantic tokens provider、`FoldPlaceholderRenderer` | **主动自建替代**（`editor/ui/src/body/completion.rs`），不是漏接 |
+| `table` | 92 / 71 | 见 §5.6（6 个钩子 + 5 个配置） | 真缺口，可在 0.10 补 |
+| `dock` | 194 / 97 | `DockAreaState`、`dock_locked`、`TabGroupRenderer`、`PanelBuilder`、`is_dock_collapsible`、`DropPlaceholderBounds` | 布局锁定/快照需求没落在组件上 |
+| `tab` | 27 / 25 | `last_empty_space`（右侧空白区）、`aria_label` | 空白区新建/拖拽与读屏未接 |
+| `list` | 37 / 28 | `set_selectable`、`set_searchable`、`right_clicked_index`/`set_right_clicked_index`、`ListEvent`、`on_mouse_enter`、`ListSeparatorItem` | 行选中与右键**全自管** |
+| `theme` | 81 / 36 | `set_scrollbar_mode`、`sync_scrollbar_appearance`、`ScrollbarTheme`、`ResizableTheme`、`MotionTokens`/`with_motion` | 滚动条形态与动效令牌没接 |
+| `dialog` | 58 / 44 | `close_on_escape`、`close_on_backdrop_press`、`entrance`、`DialogFooterButton`、`DialogClose`、`margin_top` | 关闭行为吃默认 |
+| `menu` | 49 / 33 | `ContextMenuState`、`menu_element*` 系列、`AppMenuBar`、`check_side` | 菜单构造走 `PopupMenuItem`，等价 |
+| `button` | 60 / 46 | `ButtonGroup`、`ToggleGroup`/`ToggleVariant`、`ButtonIcon`、`loading_icon`、`tooltip_placement`、`shadow` | 按钮组/图标按钮未接 |
+| `tooltip` | 26 / 12 | `show_delay`、`grace_period`、`with_offset`、`key_binding`、`render_with` | 延迟与快捷键提示未接 |
+| `popover` | 26 / 17 | `set_open`/`toggle_open`/`sync_open`/`set_on_open_change`/`trigger_with` | 开合状态自管 |
+| `select` | 36 / 30 | `highlight_matches`、`on_dismiss`、`title_prefix`、`accessibility_value` | 搜索高亮未接 |
+| `scroll` | 4 / 3 | `scroll_bounce` | 未接 |
+| `notification` | 32 / 28 | `NotificationSettings`（`includes_in_app`/`includes_system`）、`NotificationDelivery` | 系统通知通道未接 |
+| `resizable` | 39 / 25 | `ResizableState`、`ResizeHandle(Renderer/State)`、`reset_panel`、`insert_panel`、`with_appearance` | 只用 `h_resizable`/`v_resizable`/`resize_handle` 三件套 |
+| `setting` | 58 / 41 | `resettable`、`number_input`、`sidebar_size_range`、`with_disabled`、`group_variant` | 复位/数值输入未接 |
+| `accordion` | 23 / 17 | `keep_mounted`、`AccordionItem`、`title_style` | 收起态卸载，长内容会重建 |
+| **已满** | — | `empty` 14/14、`tag` 15/15、`toolbar` 10/10、`description_list` 16/16、`badge` 7/7、`progress` 8/8、`status_bar` 4/4、`collapsible` 6/6（`switch`/`checkbox`/`radio` 只差 Styles 类型） | — |
+
+一句话：**除表格外，释放度最低的三块是 `input`（37%，但属于主动自建）、`list`（关键选择语义没接）、
+`theme`（滚动条/动效）**；`dock` 差的是"布局锁定/快照"这类我们明确提过需求的能力。
+
+### 5.8 组件已有、我们却在手搓：分三类，别一刀切
+
+**A. 可直接换，换完只有收益**
+
+| 位置 | 现状 | 组件已有 |
+|---|---|---|
+| `crates/insight/src/workspace/view/mod.rs:199` | 分隔线手搓 `div` | `Separator`（同文件 `:203` 已用 `Skeleton`，切换成本近零） |
+| 行级列表：`database/nav_view/rows.rs`（9 处 `cursor_pointer`）、`scratchpad/rows.rs`（4）、`workbench/panels`（3）、`content_search/view.rs`（2）、`mock/.../table_list.rs`（2），共用原语在 `workbench_shell/src/tree.rs:395-397` | 行 = `cursor_pointer + on_click`，选中/右键自己维护 | `List`/`ListItem` 自带 hover、键盘焦点、选中、`right_clicked_index`、`set_selectable`；`ListItem::new` 已在 12 个文件使用，迁移路径现成 | 
+| `crates/analytics_resource/src/dialogs/pick.rs:29` | 明确"不为对话框手搓虚拟化" | **这是克制的正确决定**，不是缺陷，列在此处只为避免后续被误判 |
+
+> 行级那条是**结构性迁移**（树形缩进 / 展开折叠要一起搬），按 crate 分批做，不是一行替换。
+
+**B. 有真值或像素理由，暂不该换（写清楚，免得下次又被当成手搓）**
+
+| 位置 | 为什么手搓 |
+|---|---|
+| `grid/header.rs:209-216` 排序图标 | 组件 `render_sort_icon` 是 12px 双 chevron；DBeaver 真值 16px 单支带杆三态（`GridColumnRenderer.java:43-50`） |
+| `grid/header.rs:232-233` 16px 图标槽 | `Button` 自带 padding/焦点线会把 16px 槽撑开 |
+| `grid/cell.rs:383/597/627` 单元格 | td 由 `render_td` 产出，命中与拖拽选格依赖补丁 `cell_at_point` |
+| `panel/tabs.rs` TabBar 宽度 | 组件 `max_width` 字段是 `pub(super)`（`tab/tab.rs:564`、`:765`），无公开 setter → patch `set_tab_bar_max_width` 是唯一路径 |
+
+**C. 不是手搓，是"默认态没对齐"**
+
+| 项 | 证据 | 后果 |
+|---|---|---|
+| 滚动条形态 | `scrollbar_mode` / `Theme::set_scrollbar_mode` / `sync_scrollbar_appearance` / `scroll_bounce` 全 **0 次** | DBeaver 细常显滚动条没做，全吃组件默认 |
+| TabBar 空白区 | `last_empty_space` **0 次** | 空白区双击/拖拽新建未做（需求本身也未定） |
+| Tab 读屏 | `aria_label` **0 次** | 页签对读屏无名 |
+| List 右键 | `right_clicked_index` **0 次** | 右键行定位与组件不同源 |
+
 ## 6. 我们实际建在哪一层（证据）
 
 `crates/editor/ui` 的依赖语句（逐条取自源码）：
