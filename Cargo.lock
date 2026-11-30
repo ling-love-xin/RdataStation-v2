@@ -8226,7 +8226,6 @@ dependencies = [
  "gpui-kit",
  "rds-analytics-resource",
  "rds-database",
- "rds-editor",
  "rds-editor-model",
  "rds-editor-runtime",
  "rds-editor-services",

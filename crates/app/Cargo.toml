@@ -18,9 +18,10 @@ workbench.workspace = true
 settings.workspace = true
 # 通知：启动期要设应用标识（Windows 系统通知的前提），退出前要把历史落盘
 notification.workspace = true
-# A10：编辑器的动作（Ctrl+S / Ctrl+/ / Ctrl+W）在 app 层统一绑键，需要它的 Action 类型
-editor.workspace = true
-# 编辑器重构四 crate：app 是唯一装配点（端口注入 + 事件接线），M5 起逐步替换上面的旧 `editor`
+# 编辑器重构四 crate：app 是唯一装配点（端口注入 + 事件接线）。
+# 旧 `rds-editor` 依赖 2026-11-30（M6-2a）退掉：结果集键位的动作 / context 本来就定义在
+# `result_panel`（旧 crate 只是重导出），M6-1b 起 `editor_keys.rs` 直引 `result_panel`，
+# `crates/app` 对 `editor::` 零引用（`git grep` 证实）。
 editor_model.workspace = true
 editor_ui.workspace = true
 editor_runtime.workspace = true
