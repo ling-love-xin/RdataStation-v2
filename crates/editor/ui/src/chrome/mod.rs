@@ -20,12 +20,14 @@ pub mod lsp_indicator;
 pub mod menu;
 pub mod status_bar;
 pub mod toolbar;
+pub mod toolbar_customize;
 
 pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRow};
 pub use lsp_indicator::{CapsSummary, Indicator as LspIndicator};
 pub use menu::{MenuModel, Section};
 pub use status_bar::{CursorSpot, Input as StatusInput, Slot, StatusBarModel, Tone};
 pub use toolbar::{Entry, Group, ToolbarModel};
+pub use toolbar_customize::{CustomizeModel, Row as CustomizeRow, ToolbarOp};
 
 /// 工具栏容器高（2.25rem = 36px @16px 基准；与面板头同档）
 ///
@@ -44,3 +46,14 @@ pub const STATUS_BAR_HEIGHT: f32 = 1.625;
 
 /// 工具栏与正文之间的分隔线粗细（物理 1px，不随字号缩放；与 `workbench_shell::ui::HAIRLINE` 同值）
 pub const CHROME_BORDER: Pixels = px(1.);
+
+/// 自定义工具栏面板宽（20rem = 320px @16px 基准，与旧库 `editor::support::ui::TOOLBAR_CUSTOMIZE_WIDTH` 同值）
+///
+/// 面板里要同时摆下「组名 + 折叠开关 + 两个移动按钮」与「最长的目录名（在新结果标签中执行）+
+/// 可见开关 + 两个移动按钮」，20rem 是旧库实测够用的宽度；再窄会让长标签折行、行高不齐。
+pub const TOOLBAR_CUSTOMIZE_WIDTH: f32 = 20.0;
+
+/// 自定义工具栏面板的最大高（26rem = 416px @16px 基准）
+///
+/// 默认布局 18 行 ≈ 430px，加上用户加的分隔符会继续长高；超过就滚动，不让弹层顶到窗口底。
+pub const TOOLBAR_CUSTOMIZE_MAX_HEIGHT: f32 = 26.0;

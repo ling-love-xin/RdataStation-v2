@@ -75,7 +75,7 @@
 | `Template` | 编辑器侧片段/模板库。全仓「模板」命中都是连接模板（`connection_dialog` 的「复制为模板」）与 `crates/database/src/sql_gen.rs` 的 DML 模板 |
 | `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中 |
 
-- 结论：F-4 剩余 = 上述 4 项各自的能力前置；**组折叠已落进渲染**（§4.3），但新栈还没有让用户"点折叠"的 UI 入口（旧库自定义面板的 `Switch` 未迁移），折叠态目前只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
+- 结论：F-4 剩余 = 上述 4 项各自的能力前置；**组折叠已落进渲染**（§4.3），**面板入口与折叠开关已随第十刀迁移**（§4.6：工具栏最右 `···` → 自定义面板，组头行自带折叠 `Switch`）；在此之前折叠态只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
 
 ### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
 
@@ -118,9 +118,9 @@
 
 **验证**：`cargo check -p rds-editor-ui --tests` exit 0（无 warning）；`chrome` **19**（+2）、`panel_view` 25、`panel` 20、`edit_commands` 9、`editor-model lib` 27、`editor_gateway` 58。
 
-**未做 / 已知缺口**：
-- **没有"点折叠"的 UI 入口**：`ToolbarLayout::toggle_collapsed` 在运行期零调用（只有测试调用）。旧库的开关在「自定义工具栏面板」的组头行（`Switch` + 折叠），该面板在新栈尚未迁移。折叠态可由会话恢复的布局串（`encode` 的 `;` 段）带进来——`decode` 会校验"折叠键必须是真实组头"（`crates/editor/model/src/toolbar.rs:480-495`），所以不是死分支。
-- **视觉未目视确认**：本刀只跑组件/模型层用例，未启动 GUI（按用户口径需人工确认后再说）。
+**未做 / 已知缺口**（本节记录的是第七刀当时的状态，折叠入口已由第十刀 §4.6 补上）：
+- ~~**没有"点折叠"的 UI 入口**~~：`ToolbarLayout::toggle_collapsed` 在第七刀时运行期零调用（只有测试调用）；旧库的开关在「自定义工具栏面板」组头行（`Switch` + 折叠），该面板当时尚未迁移。**第十刀已迁移**：`chrome/toolbar_customize.rs::render` 的组头行挂折叠 `Switch` → `EditorView::apply_toolbar_op(ToggleCollapsed)`，见 §4.6。折叠态另可由会话恢复的布局串（`encode` 的 `;` 段）带进来——`decode` 会校验"折叠键必须是真实组头"（`crates/editor/model/src/toolbar.rs:480-495`），所以不是死分支。
+- **视觉未目视确认**：第七刀只跑组件/模型层用例，未启动 GUI（按用户口径需人工确认后再说）；第十刀的呈现同样待人工确认。
 
 ### 4.4 书签按下态跟光标走（2026-12-01 第八刀）
 
@@ -149,6 +149,33 @@
 - 另记一条**环境坑**（非代码问题）：共享 `CARGO_TARGET_DIR` 下第一次跑 app 测试时，`crates/settings` 报了 3 条 `cannot find GridDensity in workbench_shell::result_style`；单独 `cargo check -p rds-settings` exit 0，touch 相关源码后复跑即恢复——是陈旧制品的假错，别据此判断 main 基线坏了。
 
 **未做（本刀边界）**：MSSQL / Oracle 的 `SET SHOWPLAN_ALL ON` 三段下发与 Oracle `PLAN_TABLE` 读取、以及「专用计划面板」（图形化 / 树形展示，而非把计划当普通结果集看）都不在这一刀；两者都要跳出「前缀 + 语句」的形态。
+
+### 4.6 工具栏自定义面板（2026-12-01 第十刀）：`···` 入口 + 三段面板
+
+1. **策略层**（`crates/editor/ui/src/chrome/toolbar_customize.rs`，新增）：`Row` 三态（`GroupHead` / `Item` / `Separator`）+ `ToolbarOp` 八变体（`SetVisible` / `MoveItem` / `MoveGroup` / `ToggleCollapsed` / `InsertSeparator` / `MoveSeparator` / `RemoveSeparator` / `Reset`）+ `build(layout) -> CustomizeModel` 纯函数。行序与组界一律复用 `ToolbarLayout::groups()`（面板看到的顺序**就是**工具栏上的顺序）；组尾分隔符跟在本组成员行之后，**没有归属组**的分隔符（前导 / 连续 / 末尾新增）补在末尾——否则用户加了分隔符却在面板上找不到、删不掉。
+2. **渲染**（同文件下半段；`panel/view.rs` 只留 4 行瘦委托 `toolbar_customize::render(cx.entity())`）：`Popover`（**不用** `DropdownMenu`——菜单实体是缓存的，切换可见性后内容陈旧；`Popover::content` 闭包每帧重建，旧库同口径）+ `Button(Ellipsis)` 触发。面板宽 `TOOLBAR_CUSTOMIZE_WIDTH = 20.0`rem、`TOOLBAR_CUSTOMIZE_MAX_HEIGHT = 26.0`rem（两常量在 `chrome/mod.rs`，与旧库 `support/ui.rs:88/110` 同口径）。控件全用 `Switch` / `Button` / `Separator`（禁手搓）：组头行 = 组名 + 折叠 `Switch` + 整组上/下移；成员行 = 标签 + 可见 `Switch`（`fixed_visible()` 置灰）+ 单项上/下移；分隔符行 = ┃ + 左/右移 + 删除；底部「添加竖线分隔符 / 重置默认」。
+3. **回调收口**（`panel/view.rs::apply_toolbar_op`）：面板所有操作走这一个入口（一个枚举 → `PanelState` 八个 `*_toolbar*` 方法），**真变化才** `emit(StatusChanged)`，恒 `notify`（没变化也让控件回弹到实际态）。宿主在退出快照里 `panel.toolbar_layout().encode()` 现取，所以面板上的改动天然随会话落盘，不需要面板自己写存储。
+4. **模型 bug 修复**（`crates/editor/model/src/toolbar.rs::move_group`）：旧实现把「整段含段尾分隔符」搬走，两组之间失去分隔符 → **直接并成一个组**（默认布局把末组左移可复现：三组并成两组，面板上「组上移」看起来像「组消失」）。改为**只交换两组的 `Item` 槽位、分隔符留在原处**（可见性跟着项走）；新增模型用例 `moving_a_group_swaps_items_and_keeps_both_boundaries`（含右移可逆性、隐藏项跟随、组数不变三重断言）。
+5. **用例**：`toolbar_customize.rs` 内 5 条纯函数单测（默认 3 组头 + 12 成员 + 2 分隔符 = **17 行**；隐藏 3 项 / 固定 1 项；折叠态与边缘禁用；末尾新增分隔符仍有行；整组移动后行序跟随）；`tests/panel_view.rs` 加 `toolbar_customize_ops_reshape_the_toolbar`（`cx.debug_bounds("editor-toolbar-customize")` 断言入口已渲染 → `SetVisible(ExecCurrent)` 后工具栏出现 `editor.execute-current` → `ToggleCollapsed(ExecRun)` 后 `section_of(editor.execute).folded.is_some()` 且 `entries().len() == 1` → `Reset` 后隐藏项消失、`folded.is_none()`）；`tests/host_events.rs` 加 `a_toolbar_customize_change_reports_status_changed`（真改报**一次** `StatusChanged`；隐藏 `ExecRun` 是空操作（模型 `set_visible` 对 `fixed_visible` 关闭返回 `false`），`changed == false` 且不得再报）。
+
+**验证**（`D:\RdataStation\RDS\wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：
+
+- `cargo check --offline -p rds-editor-ui --tests` exit 0（**0 error 0 warning**）。
+- 全绿：`rds-editor-ui --lib` 5、`chrome` 19、`panel_view` **27**（26 → +1）、`panel` 20、`edit_commands` 9、`host_events` **6**（5 → +1）、`rds-editor-model --lib` **28**（27 → +1）、`editor_gateway` 60。
+- `tools/editor-gates.ps1` 8/8 PASS（扫 182 个 `.rs`）。
+
+**编译期坑（记下来省下次）**：
+
+- `Popover::trigger` 的 bound 是 `Selectable`——`div()` 不满足，trigger 只能用 `Button` / `DropdownButton` 这类。
+- `IconName` 必须取 `gpui_kit::assets::IconName`（完整 Lucide）：`gpui_kit::component::IconName` 是旧子集，**没有 `RotateCcw` / `X`**（E0599）。
+- 返回 `impl IntoElement` 时在 Rust 2024 会捕获 `&mut cx` 的生命周期（E0502）→ 返回类型改 `AnyElement` + 末尾 `.into_any_element()`。
+- 文件顶部 `use gpui_kit::*;` 之后，`#[test]` 会被解析成 gpui 的 `test` 属性宏并展开到递归上限——`mod tests` **不能** `use super::*`，要显式导入（`use super::{build, Row}`）。
+- `panel/view.rs` 一度涨到 1221 行（门禁 ⑦ >1200 硬拦）→ 把面板渲染整段搬到 `chrome/toolbar_customize.rs`，`view.rs` 降到 932 行只留瘦委托。**教训：新增视图段先算行数预算再落笔。**
+
+**未做 / 已知缺口**：
+
+- **面板未目视**：只跑组件/模型/事件层用例，未启动 GUI（按用户口径，截图与目视仍需人工确认）。
+- 面板没有"恢复上一次会话面板展开态"之类的状态（Popover 每次重建，打开即最新布局）；旧库是否有该态未核（本节不做推断）。
 
 ## 5 契约缺口（跨项的共性问题）
 
@@ -213,6 +240,6 @@
 
 - `FetchMore` / `FetchAll` / `AskFetchAll`（缺分段载荷）**不在本线接**：撞同一批文件，等该线合入 main 后从整仓视角接。
 - `LocateError`（缺执行错误点位）**不在本线接**：点位要引擎侧提取并随回执带回，落点正是 `sql_service.rs` / `fetch_exec.rs`。
-- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。**执行计划**（§4.5）只碰 `crates/editor/{model,ui}`、`crates/app/src/{editor_run,editor_gateway}.rs` 与 `crates/app/tests/editor_gateway.rs`，也不在该线手上。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。
+- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。**执行计划**（§4.5）只碰 `crates/editor/{model,ui}`、`crates/app/src/{editor_run,editor_gateway}.rs` 与 `crates/app/tests/editor_gateway.rs`，也不在该线手上。**工具栏自定义面板**（§4.6）只碰 `crates/editor/model/src/toolbar.rs`、`crates/editor/ui/src/{chrome/{mod,toolbar_customize}.rs,panel/{mod,view}.rs}` 与 `crates/editor/ui/tests/{panel_view,host_events}.rs`，同样不在该线手上。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。

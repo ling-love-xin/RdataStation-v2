@@ -19,6 +19,7 @@ use editor_model::ids::DocumentId;
 use editor_model::lang::LangProfile;
 use editor_model::readonly::ReadOnly;
 use editor_model::recovery::SavedDoc;
+use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
@@ -32,7 +33,7 @@ use gpui_kit::*;
 use super::{dispatch, EditorPanel};
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, BodyEvent};
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
-use crate::chrome::toolbar;
+use crate::chrome::{toolbar, toolbar_customize};
 use crate::commands;
 use crate::dialogs::bookmark_note;
 
@@ -382,8 +383,45 @@ impl EditorView {
     }
 
     /// 当前工具栏布局（落盘与会话恢复读这一份）
-    pub fn toolbar_layout(&self) -> &editor_model::toolbar::ToolbarLayout {
+    pub fn toolbar_layout(&self) -> &ToolbarLayout {
         self.panel.toolbar_layout()
+    }
+
+    /// 自定义面板发出的一次布局改动：改面板状态 → 通知宿主 → 出帧
+    ///
+    /// 回调只经这一个入口（渲染侧按行挂 [`toolbar_customize::ToolbarOp`]）：布局是视图偏好，
+    /// 改完要落进 `SavedDoc.toolbar`（宿主在快照里 `toolbar_layout().encode()` 现取），所以
+    /// 真变了才发 `StatusChanged`；没变化（边缘移动 / 隐藏固定项）也 `notify`，让控件回弹到实际态。
+    pub fn apply_toolbar_op(
+        &mut self,
+        op: toolbar_customize::ToolbarOp,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use toolbar_customize::ToolbarOp;
+        let changed = match op {
+            ToolbarOp::SetVisible { id, on } => self.panel.set_toolbar_visible(id, on),
+            ToolbarOp::MoveItem { id, dir } => self.panel.move_toolbar_item(id, dir),
+            ToolbarOp::MoveGroup { head, dir } => self.panel.move_toolbar_group(head, dir),
+            ToolbarOp::ToggleCollapsed { head } => {
+                self.panel.toggle_toolbar_collapsed(head);
+                true
+            }
+            ToolbarOp::InsertSeparator => {
+                self.panel.insert_toolbar_separator();
+                true
+            }
+            ToolbarOp::MoveSeparator { slot, dir } => self.panel.move_toolbar_separator(slot, dir),
+            ToolbarOp::RemoveSeparator { slot } => self.panel.remove_toolbar_separator(slot),
+            ToolbarOp::Reset => {
+                self.panel.reset_toolbar();
+                true
+            }
+        };
+        if changed {
+            cx.emit(EditorViewEvent::StatusChanged);
+        }
+        cx.notify();
+        changed
     }
 
     /// 已注入的命令出口（宿主可取出复用；未注入为 `None`）
@@ -655,6 +693,11 @@ impl EditorView {
         )
     }
 
+    /// 自定义工具栏：`···` 按钮 + 设置面板（行投影与挂事件见 `chrome::toolbar_customize`）
+    fn render_toolbar_customize(&self, cx: &mut Context<Self>) -> AnyElement {
+        toolbar_customize::render(cx.entity())
+    }
+
     /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）
     ///
     /// 展开段与折叠段的组首都用它：折叠只改变"摆在哪"，不另立一条点击路径。
@@ -721,6 +764,8 @@ impl Render for EditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.toolbar(cx);
         let status = self.status(cx);
+        // 自定义入口要 `&mut Context`（trigger 里挂实体），先于 `cx.theme()` 的不可变借用算好
+        let customize = self.render_toolbar_customize(cx);
         let theme = cx.theme();
         let entity = cx.entity();
 
@@ -864,7 +909,10 @@ impl Render for EditorView {
                     .px_2()
                     .border_b_1()
                     .border_color(theme.colors.border)
-                    .child(toolbar),
+                    .child(toolbar)
+                    // 弹簧把「自定义」推到最右：它是视图偏好入口，不占执行组的视觉流
+                    .child(div().flex_1())
+                    .child(customize),
             )
             .children(tier_banner)
             .child(div().flex_1().min_h_0().child(self.body.clone()))

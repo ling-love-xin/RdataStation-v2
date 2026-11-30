@@ -227,3 +227,52 @@ fn a_session_restore_ends_with_one_status_change(cx: &mut TestAppContext) {
         "恢复只报一次状态（内部的 set_value / select_range 都不发事件）"
     );
 }
+
+/// 自定义工具栏改布局：真变了报一次状态（宿主靠这条重存 `SavedDoc.toolbar`），空操作不报
+#[gpui_kit::test]
+fn a_toolbar_customize_change_reports_status_changed(cx: &mut TestAppContext) {
+    use editor_model::toolbar::ToolbarItemId;
+    use rds_editor_ui::chrome::toolbar_customize::ToolbarOp;
+
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(), &SQL_PROFILE, "select 1", window, cx)
+    });
+    let (seen, _recorder, _sub) = cx.update(|window, cx| collect(&view, window, cx));
+
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| {
+            view.apply_toolbar_op(
+                ToolbarOp::SetVisible {
+                    id: ToolbarItemId::ExecCurrent,
+                    on: true,
+                },
+                cx,
+            );
+        });
+    });
+    assert_eq!(
+        seen.borrow().clone(),
+        vec![EditorViewEvent::StatusChanged],
+        "布局真改了必须报一次状态变化"
+    );
+
+    // 隐藏「执行」主按钮：模型按 `fixed_visible` 拒绝，属于空操作
+    cx.update(|_window, cx| {
+        let changed = view.update(cx, |view, cx| {
+            view.apply_toolbar_op(
+                ToolbarOp::SetVisible {
+                    id: ToolbarItemId::ExecRun,
+                    on: false,
+                },
+                cx,
+            )
+        });
+        assert!(!changed, "执行主按钮不可隐藏");
+    });
+    assert_eq!(
+        seen.borrow().clone(),
+        vec![EditorViewEvent::StatusChanged],
+        "空操作不得重复上报（宿主不该为一次没发生的变化重存）"
+    );
+}

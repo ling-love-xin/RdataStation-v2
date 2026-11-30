@@ -1098,3 +1098,93 @@ fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the
         assert_eq!(view.read(cx).toolbar_layout(), &moved, "回写口写进去的必须是读到的那一份");
     });
 }
+
+/// 自定义工具栏：入口真渲染，改动经 `apply_toolbar_op`（与面板按钮回调同一函数）落到模型
+///
+/// M7-F-4 的第二半：布局"能存能读"之外还要"用户排得动"。断言一律走生产出口，
+/// 不直接改面板字段——否则面板上的点击回路（弹出层 → 事件 → 布局 → 渲染）不会被覆盖。
+#[gpui_kit::test]
+fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
+    use rds_editor_ui::chrome::toolbar_customize::ToolbarOp;
+
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+    });
+    draw(&mut cx);
+
+    assert!(
+        cx.debug_bounds("editor-toolbar-customize").is_some(),
+        "工具栏右端必须有自定义入口（否则布局只能读不能排）"
+    );
+
+    // 打开默认隐藏项 → 工具栏多一格
+    let changed = cx.update(|_window, cx| {
+        view.update(cx, |view, cx| {
+            view.apply_toolbar_op(
+                ToolbarOp::SetVisible {
+                    id: ToolbarItemId::ExecCurrent,
+                    on: true,
+                },
+                cx,
+            )
+        })
+    });
+    assert!(changed, "打开一项必须报变化");
+    draw(&mut cx);
+    cx.update(|_window, cx| {
+        let ids: Vec<&str> = view
+            .read(cx)
+            .toolbar(cx)
+            .entries()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert!(
+            ids.contains(&"editor.execute-current"),
+            "打开后这一格必须出现在工具栏上：{ids:?}"
+        );
+    });
+
+    // 折叠首组 → 段内只剩组首，其余成员进 ▾
+    cx.update(|_window, cx| {
+        let changed = view.update(cx, |view, cx| {
+            view.apply_toolbar_op(
+                ToolbarOp::ToggleCollapsed {
+                    head: ToolbarItemId::ExecRun,
+                },
+                cx,
+            )
+        });
+        assert!(changed, "切换折叠必须报变化");
+    });
+    draw(&mut cx);
+    cx.update(|_window, cx| {
+        let model = view.read(cx).toolbar(cx);
+        let section = model
+            .section_of(editor_model::ids::CommandId::new("editor.execute"))
+            .expect("执行按钮所在段");
+        assert!(section.folded.is_some(), "折叠后该段应只剩组首 + ▾");
+        assert_eq!(section.entries.len(), 1, "段内只留组首一件");
+    });
+
+    // 重置 → 默认：隐藏项重新消失、折叠清空
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| {
+            view.apply_toolbar_op(ToolbarOp::Reset, cx);
+        });
+    });
+    draw(&mut cx);
+    cx.update(|_window, cx| {
+        let model = view.read(cx).toolbar(cx);
+        assert!(
+            !model
+                .entries()
+                .any(|entry| entry.id.as_str() == "editor.execute-current"),
+            "重置后默认隐藏项必须重新消失"
+        );
+        let section = model
+            .section_of(editor_model::ids::CommandId::new("editor.execute"))
+            .expect("执行按钮所在段");
+        assert!(section.folded.is_none(), "重置后折叠必须清空");
+    });
+}

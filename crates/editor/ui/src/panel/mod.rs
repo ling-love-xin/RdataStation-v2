@@ -25,7 +25,7 @@ use editor_model::channel::ExecChannel;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
-use editor_model::toolbar::ToolbarLayout;
+use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +307,48 @@ impl EditorPanel {
     /// 所以不要求宿主先"切换成功"，只要求改完调方自行 `notify`。
     pub fn set_toolbar_layout(&mut self, layout: ToolbarLayout) {
         self.toolbar = layout;
+    }
+
+    // ---------------------------------------------------------------- 工具栏自定义
+
+    /// 切换某一项的可见性；返回是否真的变了（`false` = 该项不可隐藏 / 本就不在该状态）
+    pub fn set_toolbar_visible(&mut self, id: ToolbarItemId, on: bool) -> bool {
+        self.toolbar.set_visible(id, on)
+    }
+
+    /// 单项移动（可跨组：跨过分隔符后自然形成新组）；返回是否真的移动了
+    pub fn move_toolbar_item(&mut self, id: ToolbarItemId, dir: MoveDir) -> bool {
+        self.toolbar.move_item(id, dir)
+    }
+
+    /// 整组移动（与相邻组整体换位）；返回是否真的移动了（边缘回 `false`）
+    pub fn move_toolbar_group(&mut self, head: ToolbarItemId, dir: MoveDir) -> bool {
+        self.toolbar.move_group(head, dir)
+    }
+
+    /// 切换某组折叠（只显示组首 + ▾）
+    pub fn toggle_toolbar_collapsed(&mut self, head: ToolbarItemId) {
+        self.toolbar.toggle_collapsed(head);
+    }
+
+    /// 在左区末尾补一条竖线分隔符（之后用 [`Self::move_toolbar_separator`] 移到想切的位置）
+    pub fn insert_toolbar_separator(&mut self) {
+        self.toolbar.insert_separator();
+    }
+
+    /// 移动某条竖线分隔符（`slot` 来自 `separator_positions`）
+    pub fn move_toolbar_separator(&mut self, slot: usize, dir: MoveDir) -> bool {
+        self.toolbar.move_separator(slot, dir)
+    }
+
+    /// 删除某条竖线分隔符
+    pub fn remove_toolbar_separator(&mut self, slot: usize) -> bool {
+        self.toolbar.remove_separator(slot)
+    }
+
+    /// 回到默认布局（清折叠 / 可见性回默认 / 删新增分隔符）
+    pub fn reset_toolbar(&mut self) {
+        self.toolbar.reset();
     }
 
     pub fn state(&self) -> &PanelState {

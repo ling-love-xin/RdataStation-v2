@@ -311,49 +311,45 @@ impl ToolbarLayout {
 
     /// 整体移动一个组（与相邻组整体交换）
     ///
-    /// 组的左边界是它头一个成员，右边界是它最后一个成员（含段尾分隔符）。
-    /// 实现：把本组的**整段槽位**摘出来，插到相邻组的外侧——两组整体换位。
+    /// 只交换两组的**成员槽位**（`Item` 连同各自的可见性一起搬），分隔符留在原处。
+    /// 组边界由分隔符界定、且分隔符归前一组尾：若把分隔符跟着组一起搬，两组之间会失去边界，
+    /// 直接并成一个组——面板上「组上移」就会变成「组消失」（默认布局把末组左移可复现：
+    /// 三个组并成两个）。所以换位只换项，不碰分隔符。
     pub fn move_group(&mut self, head: ToolbarItemId, dir: MoveDir) -> bool {
         let groups = self.groups();
         let Some(index) = groups.iter().position(|group| group.head == head) else {
             return false;
         };
-        let group = &groups[index];
-        let Some(start) = self.position_of(group.items[0]) else {
-            return false;
+        let neighbor = match dir {
+            MoveDir::Left if index > 0 => index - 1,
+            MoveDir::Right if index + 1 < groups.len() => index + 1,
+            _ => return false,
         };
-        let mut end = start + group.items.len() - 1;
-        if group.tail_separator && end + 1 < self.left.len() {
-            end += 1;
+        let mine_pos: Vec<usize> = groups[index]
+            .items
+            .iter()
+            .filter_map(|id| self.position_of(*id))
+            .collect();
+        let theirs_pos: Vec<usize> = groups[neighbor]
+            .items
+            .iter()
+            .filter_map(|id| self.position_of(*id))
+            .collect();
+        if mine_pos.len() != groups[index].items.len()
+            || theirs_pos.len() != groups[neighbor].items.len()
+        {
+            return false;
         }
-        match dir {
-            MoveDir::Left if index > 0 => {
-                // 左邻组：把本组整段摘出，插到它开头之前
-                let Some(prev_start) = self.position_of(groups[index - 1].items[0]) else {
-                    return false;
-                };
-                let slots: Vec<ToolbarSlot> = self.left.drain(start..=end).collect();
-                self.left.splice(prev_start..prev_start, slots);
-                true
-            }
-            MoveDir::Right if index + 1 < groups.len() => {
-                // 右邻组：把本组整段摘出，插到它末尾之后
-                let next = &groups[index + 1];
-                let Some(next_start) = self.position_of(next.items[0]) else {
-                    return false;
-                };
-                let mut next_end = next_start + next.items.len() - 1;
-                if next.tail_separator && next_end + 1 < self.left.len() {
-                    next_end += 1;
-                }
-                let next_len = next_end - next_start + 1;
-                let slots: Vec<ToolbarSlot> = self.left.drain(start..=end).collect();
-                // 摘出后右邻组左移了本组长度：它在 [start .. start + next_len - 1]
-                self.left.splice(start + next_len..start + next_len, slots);
-                true
-            }
-            _ => false,
+        let mine: Vec<ToolbarSlot> = mine_pos.iter().map(|pos| self.left[*pos].clone()).collect();
+        let theirs: Vec<ToolbarSlot> =
+            theirs_pos.iter().map(|pos| self.left[*pos].clone()).collect();
+        for (pos, slot) in theirs_pos.iter().zip(mine.iter()) {
+            self.left[*pos] = slot.clone();
         }
+        for (pos, slot) in mine_pos.iter().zip(theirs.iter()) {
+            self.left[*pos] = slot.clone();
+        }
+        true
     }
 
     /// 是否有「新增」的竖线分隔符（默认布局之外、由用户在自定义面板加的）
@@ -646,6 +642,45 @@ mod tests {
             6,
             "展开不改变组内成员数（折叠只是显示形态）"
         );
+    }
+
+    #[test]
+    fn moving_a_group_swaps_items_and_keeps_both_boundaries() {
+        let mut layout = ToolbarLayout::default_layout();
+        assert!(layout.move_group(ToolbarItemId::TxAutoCommit, MoveDir::Left));
+        let groups = layout.groups();
+        assert_eq!(groups.len(), 3, "换位不得把两组并成一个");
+        assert_eq!(groups[1].head, ToolbarItemId::TxAutoCommit);
+        assert_eq!(
+            groups[1].items,
+            vec![
+                ToolbarItemId::TxAutoCommit,
+                ToolbarItemId::Format,
+                ToolbarItemId::History
+            ]
+        );
+        assert!(groups[1].tail_separator, "分隔符留在原处，仍是这一组的尾");
+        assert_eq!(groups[2].head, ToolbarItemId::Explain);
+        assert_eq!(
+            groups[2].items,
+            vec![
+                ToolbarItemId::Explain,
+                ToolbarItemId::Translate,
+                ToolbarItemId::Template
+            ]
+        );
+        // 右移回来即回到默认序（换位可逆）
+        assert!(layout.move_group(ToolbarItemId::TxAutoCommit, MoveDir::Right));
+        assert_eq!(layout, ToolbarLayout::default_layout());
+
+        // 可见性跟着项走：隐藏项不因换组被翻成可见
+        let mut hidden = ToolbarLayout::default_layout();
+        assert!(hidden.move_group(ToolbarItemId::ExecRun, MoveDir::Right));
+        assert!(
+            !hidden.is_visible(ToolbarItemId::ExecCurrent),
+            "隐藏项随项搬到新组，仍是隐藏"
+        );
+        assert_eq!(hidden.groups().len(), 3, "组数不变");
     }
 
     #[test]
