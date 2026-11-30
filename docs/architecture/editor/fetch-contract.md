@@ -769,3 +769,27 @@ Applied
 `cargo test -p rds-app --test editor_result` **6 passed**（新增 2 条：事实原样落到条目 / 新表如实 `Unknown`）；
 `cargo test -p rds-result-panel --lib` **543 passed**。
 
+## 21. 状态行真把话说出来（刀 O3，2026-12-01）
+
+刀 O2 把事实送到了 `ResultEntry`，但**状态行没显示**——查证时发现更糟：
+
+- `ResultStatus.truncated_hint` 由 `editor_result_view` 写入，但渲染层**从未读过**它；
+- `truncation_notice` / `fetch_more_hint` / `window_fetch_active` 三个提示函数在 `grid/` 里
+  **没有任何调用点**（只有定义与测试）。
+
+也就是说"结果不完整必须说出来"此前只在数据层成立，界面一声不响。本刀做两件事：
+
+1. `editor_result_view::fetch_note(&ResultEntry) -> Option<String>`（纯函数，5 条断言）：
+   - 截断 → `结果不完整：<为什么>`；`why` 按 `FetchLimit` 分四档：
+     `已达服务端上限` / `客户端读到上限就停（服务端可能已扫全表）` /
+     `驱动没有上限参数，只能全取` / `上限方式无法判定`；
+   - 还有下一段 → 按 `FetchConsistency`：`Moving` 给「跨页可能重复或跳过（续取是新语句）」，
+     `Stable` 给「服务端游标 · 跨页稳定」，`Unknown` 不出声；
+   - 一次取完且没截断 → `None`（不为"有提示"编一句）。
+2. `grid/status.rs::status_bar` 在中段只读位之后渲染这个字段
+   （`editor-result-fetch-note` 调试选择器，`max_w 12rem` + `truncate`，muted 色）——
+   **不占**右段「内存 / 耗时 / 条数」三项（用户 2026-10-28 口径）。
+
+验证：`cargo test -p rds-app --test editor_result_view` **24 passed**（新增 5）；
+`cargo test -p rds-result-panel --lib` **543 passed**。
+

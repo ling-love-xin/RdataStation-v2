@@ -935,6 +935,21 @@ pub fn render_status_row(
                     d.child(SharedString::from(left))
                 }),
         )
+        // 【取数注意条】截断原因 / 跨页一致性（`ResultStatus.truncated_hint` 由回执路径按
+        // `FetchFacts` 生成）：摆在中段只读位之后，**不占**右段「内存 / 耗时 / 条数」三项。
+        // 此前这个字段写进去没人渲染（`truncation_notice` / `fetch_more_hint` 均无调用点），
+        // 于是「结果不完整」只在数据层成立、界面一声不响 —— 这里补上显示。
+        .when_some(status.and_then(|s| s.truncated_hint.clone()), |row, note| {
+            row.child(
+                div()
+                    .flex_none()
+                    .max_w(rems(12.0))
+                    .truncate()
+                    .text_color(muted)
+                    .debug_selector(|| "editor-result-fetch-note".to_string())
+                    .child(SharedString::from(note)),
+            )
+        })
         // 中段·「计算行数」（对齐 DBeaver `resultSetSize` 之后那颗 `rowCountLabel`：
         // 点一下对原 SQL 跑 `count(*)`，算完把总数就地显示在这颗钮上）
         .children(controls.count_rows)

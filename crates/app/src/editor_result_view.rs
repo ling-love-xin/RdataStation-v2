@@ -176,7 +176,7 @@ pub fn sync_input(
         total_rows: row_count,
         selected_row: None,
         selected_cell: None,
-        truncated_hint: item.truncated.then(|| "结果已按上限截断".to_string()),
+        truncated_hint: fetch_note(item),
         has_more: item.has_more,
         selected_rows: 0,
         selected_columns: 0,
@@ -1056,5 +1056,38 @@ impl Render for EditorResultHost {
             .size_full()
             .min_h_0()
             .child(div().flex_1().min_h_0().flex().flex_col().child(split))
+    }
+}
+
+/// 取数注意条：把 `FetchFacts` 翻成状态行说得出口的一句话（纯函数）
+///
+/// 为什么落在这个字段（`ResultStatus.truncated_hint`）：状态行中段只读位只认它，
+/// 而它此前**写进去没人渲染**（`truncation_notice` / `fetch_more_hint` 在 `grid/` 里无调用点）。
+/// 这里把两件事一起补齐：字段有值、状态行真显示。
+///
+/// 三种情形分开，不合并成"结果不完整"一句：
+/// - 截断：说清**在哪一层停的**（服务端真上限 vs 客户端读到就停，代价差一个数量级）；
+/// - 还有下一段：说清**跨页稳不稳**（`Moving` 可能重复或跳过，`Stable` 是服务端游标）；
+/// - 一次取完且没截断：没有注意条（不为"有提示"编一句）。
+pub fn fetch_note(item: &result_panel::store::ResultEntry) -> Option<String> {
+    use editor_model::result::{FetchConsistency, FetchLimit};
+
+    let facts = item.fetch;
+    if item.truncated {
+        let why = match facts.limit {
+            FetchLimit::ServerSide => "已达到服务端上限",
+            FetchLimit::ClientSideStop => "客户端读到上限就停（服务端可能已扫全表）",
+            FetchLimit::None => "驱动没有上限参数，只能全取",
+            FetchLimit::Unknown => "上限方式无法判定",
+        };
+        return Some(format!("结果不完整：{why}"));
+    }
+    if !item.has_more {
+        return None;
+    }
+    match facts.consistency {
+        FetchConsistency::Moving => Some("跨页可能重复或跳过（续取是新语句）".to_string()),
+        FetchConsistency::Stable => Some("服务端游标 · 跨页稳定".to_string()),
+        FetchConsistency::Unknown => None,
     }
 }

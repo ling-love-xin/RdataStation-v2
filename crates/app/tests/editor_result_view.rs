@@ -19,7 +19,7 @@ use gpui_kit::TestAppContext;
 use gpui_kit::AppContext as _;
 use rds_app::editor_result_edit::EditInputs;
 use rds_app::editor_result_store::EditorResultStore;
-use rds_app::editor_result_view::{sync_input, EditorResultHost};
+use rds_app::editor_result_view::{fetch_note, sync_input, EditorResultHost};
 use result_panel::ports::{PageTarget, ResultRequest};
 use result_panel::store::ResultStore;
 
@@ -798,4 +798,75 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
             "分组结果不建结果槽，主结果仍是唯一一份"
         );
     });
+}
+
+// ---------------------------------------------------------------------------
+// 取数注意条（刀 O3）：截断原因 / 跨页一致性必须说得出口
+// ---------------------------------------------------------------------------
+
+use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit};
+use result_panel::store::ResultEntry;
+
+fn note_entry(truncated: bool, has_more: bool, fetch: FetchFacts) -> ResultEntry {
+    ResultEntry::success(doc(), "select 1".into(), 12, truncated, vec!["id".into()], vec![])
+        .with_has_more(has_more)
+        .with_fetch(fetch)
+}
+
+/// 客户端停：必须明说"服务端可能已扫全表"，不能让用户以为省了钱。
+#[test]
+fn client_side_truncation_says_the_server_may_have_scanned_everything() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ClientSideStop,
+        consistency: FetchConsistency::Moving,
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, facts)).as_deref(),
+        Some("结果不完整：客户端读到上限就停（服务端可能已扫全表）")
+    );
+}
+
+/// 服务端真上限：同一句"结果不完整"要换成"已达服务端上限"，两种代价不能混说。
+#[test]
+fn server_side_truncation_is_a_different_sentence() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ServerSide,
+        consistency: FetchConsistency::Stable,
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, facts)).as_deref(),
+        Some("结果不完整：已达到服务端上限")
+    );
+}
+
+/// 还有下一段 + 新语句续取：跨页可能重复或跳过，这是用户判断"要不要翻页"的依据。
+#[test]
+fn moving_pages_warn_about_duplicates_and_skips() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ServerSide,
+        consistency: FetchConsistency::Moving,
+    };
+    assert_eq!(
+        fetch_note(&note_entry(false, true, facts)).as_deref(),
+        Some("跨页可能重复或跳过（续取是新语句）")
+    );
+}
+
+/// 一次取完且没截断：**没有**注意条（不许为了"有提示"编一句）。
+#[test]
+fn a_clean_single_page_has_no_note() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ServerSide,
+        consistency: FetchConsistency::Stable,
+    };
+    assert_eq!(fetch_note(&note_entry(false, false, facts)), None);
+}
+
+/// 没走取数通道（`Unknown`）：如实不说，不冒充任何一档。
+#[test]
+fn unknown_facts_stay_silent() {
+    assert_eq!(
+        fetch_note(&note_entry(false, true, FetchFacts::default())),
+        None
+    );
 }
