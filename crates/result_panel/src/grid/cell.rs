@@ -435,8 +435,10 @@ pub(crate) fn render_td(
             CELL_DISPLAY_LIMIT,
         )
     };
-    // 【B14】右键菜单要用“哪个单元格”：组件库只公开了 `right_clicked_row`，
-    // 没有单元格访问器，所以在单元格自己身上记一笔（事件从最内层派发，不会丢）
+    // 【B14】右键菜单要用“哪个单元格”：本仓在单元格自己身上记一笔（事件从最内层派发，不会丢）。
+    // 订正（2026-12-01）：原注释写「组件库只公开了 `right_clicked_row`，没有单元格访问器」已过时——
+    // vendor 0.10 的 `table/state.rs:613` 有 `right_clicked_row()`、`:618` 有 `right_clicked_cell()`，
+    // 将来改右键定位可直接读组件那一对，不必用 `cell_at_point` 反推。
     let table = cx.entity().clone();
     // 【刀2】数组列：`▶ 首值 [+N-1]`（三角在单元格内、文本前，间距 `INSIDE_MARGIN = 3`；
     // hint 在文本右侧，间距 `LEFT_MARGIN = 6` —— `GridCellRenderer.java:158-172` /
