@@ -76,7 +76,7 @@
 | `Template` | 编辑器侧片段/模板库。全仓「模板」命中都是连接模板（`connection_dialog` 的「复制为模板」）与 `crates/database/src/sql_gen.rs` 的 DML 模板 |
 | `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中 |
 
-- 结论：F-4 剩余 = 上述 5 项各自的能力前置 + **组折叠**（`ToolbarLayout.folded` 有状态、旧库有 `render_collapsed_group`，新实现当前按段平铺出按钮，折叠尚未进渲染）。
+- 结论：F-4 剩余 = 上述 5 项各自的能力前置；**组折叠已落进渲染**（§4.3），但新栈还没有让用户"点折叠"的 UI 入口（旧库自定义面板的 `Switch` 未迁移），折叠态目前只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
 
 ### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
 
@@ -108,7 +108,20 @@
 - 期间两条红都已修：① 编译 `E0599`（`model.entries().iter()`，`entries()` 已改成迭代器）；② `panel` 那条 `Toolbar <= Palette` 断言随布局扩品类失效，改成对各位置都包含于 `Menu`。
 - 落 `main` 前已 rebase 到当时最新 `main`（`a70e9a45`，含并行线三条 result_panel 文档提交）：`cargo check` 24.56s exit 0，六组测试重跑同步全绿（`chrome` 17 / `panel_view` 25 / `panel` 20 / `edit_commands` 9 / `editor_gateway` 58 / `editor-model lib` 27）。
 
-**未做**：组折叠（`ToolbarLayout.folded` 不进渲染）；§4 表里 5 项的能力前置。**既有缺陷（非本刀引入）**：`EditorView::toolbar()` 的 `bookmarked` 仍硬传 `false`（`crates/editor/ui/src/panel/view.rs:647`），所以工具栏上「书签」按钮的开关态在视图层永不亮——`PanelState::has_bookmark(line)` 已存在，卡点是 `toolbar()` 不取 `cx`、拿不到光标行；要修需改签名为 `toolbar(&self, cx: &App)` 并同步 `tests/panel_view.rs` 两处调用。**待拍板**：主执行是否改回 `Replace`（当前 `Execute` 与 `ExecuteNewSet` 同落 `NewSet`）。
+**未做**：§4 表里 5 项的能力前置。**既有缺陷（非本刀引入）**：`EditorView::toolbar()` 的 `bookmarked` 仍硬传 `false`（`crates/editor/ui/src/panel/view.rs:647`），所以工具栏上「书签」按钮的开关态在视图层永不亮——`PanelState::has_bookmark(line)` 已存在，卡点是 `toolbar()` 不取 `cx`、拿不到光标行；要修需改签名为 `toolbar(&self, cx: &App)` 并同步 `tests/panel_view.rs` 两处调用。**待拍板**：主执行是否改回 `Replace`（当前 `Execute` 与 `ExecuteNewSet` 同落 `NewSet`）。
+
+### 4.3 组折叠（2026-12-01 第七刀）：`folded` 进渲染
+
+1. **模型层**（`crates/editor/ui/src/chrome/toolbar.rs`）：`ToolbarSection` 增 `folded: Option<Vec<Entry>>`（`Some` = 本段已折叠，`entries` 只剩组首一件，其余在 ▾）；新增 `ToolbarModel::all_entries()`（段内 + 折叠菜单成员），`section_of()` 也认菜单成员。折叠判定与旧库同口径：`visible.len() >= 2 && layout.is_collapsed(group.head)`，且 ▾ 真收得出成员——收不出就保持展开（不给空下拉）。
+2. **菜单成员口径**：`FOLD_MENU_FAMILY` 只收执行族（旧库实证：非执行族动作要 `&mut Window`，菜单回调拿不到可靠窗口）。**比旧库多收 `ExecNewSet`**：它同为不需窗口的执行族，旧库清单（Run/All/Current/Selection/Batch）漏了它，折叠后会丢掉「在新结果标签中执行」入口——折叠是收纳，不该吞按钮。
+3. **渲染层**（`crates/editor/ui/src/panel/view.rs`）：抽出 `EditorView::command_button`（展开段的格与折叠组首都用它，点击仍走 `handle`）；折叠段用 vendor 的 `DropdownButton`（`gpui_kit::component::button::DropdownButton`，0.10.0 vendor 实证存在；`Sizable` 由 `gpui_kit::component::Sizable` 引入）+ `PopupMenuItem`：组首按钮 + ▾ 半区。
+4. **用例**（`tests/chrome.rs`，+2）：`toolbar_folds_a_group_into_head_plus_menu`（折第 0 段：段内只剩 `editor.execute`，▾ 成员 `[execute-all, execute-new-set]`，段尾分隔符不变，`entries()` 11 / `all_entries()` 13）；`toolbar_keeps_a_group_open_when_folding_would_leave_an_empty_menu`（藏掉另外两项后即使布局记着折叠也按展开摆）。
+
+**验证**：`cargo check -p rds-editor-ui --tests` exit 0（无 warning）；`chrome` **19**（+2）、`panel_view` 25、`panel` 20、`edit_commands` 9、`editor-model lib` 27、`editor_gateway` 58。
+
+**未做 / 已知缺口**：
+- **没有"点折叠"的 UI 入口**：`ToolbarLayout::toggle_collapsed` 在运行期零调用（只有测试调用）。旧库的开关在「自定义工具栏面板」的组头行（`Switch` + 折叠），该面板在新栈尚未迁移。折叠态可由会话恢复的布局串（`encode` 的 `;` 段）带进来——`decode` 会校验"折叠键必须是真实组头"（`crates/editor/model/src/toolbar.rs:480-495`），所以不是死分支。
+- **视觉未目视确认**：本刀只跑组件/模型层用例，未启动 GUI（按用户口径需人工确认后再说）。
 
 ## 5 契约缺口（跨项的共性问题）
 
@@ -173,6 +186,6 @@
 
 - `FetchMore` / `FetchAll` / `AskFetchAll`（缺分段载荷）**不在本线接**：撞同一批文件，等该线合入 main 后从整仓视角接。
 - `LocateError`（缺执行错误点位）**不在本线接**：点位要引擎侧提取并随回执带回，落点正是 `sql_service.rs` / `fetch_exec.rs`。
-- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）与 **F-4 主体**（§4.2）已按此路径落 main。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}` 与 `crates/editor/model/src/command.rs`，均不在该线手上。
+- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。

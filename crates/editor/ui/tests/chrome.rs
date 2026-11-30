@@ -85,6 +85,58 @@ fn toolbar_follows_the_layout_order_and_visibility() {
 }
 
 #[test]
+fn toolbar_folds_a_group_into_head_plus_menu() {
+    let spec = sql_spec(Shape::Single);
+    let mut layout = ToolbarLayout::default_layout();
+    assert!(
+        layout.toggle_collapsed(ToolbarItemId::ExecRun),
+        "默认展开，切一次应变成折叠"
+    );
+    let model = toolbar::build(&spec, &state(), false, false, &layout);
+
+    let first = &model.sections()[0];
+    assert_eq!(first.title, "执行");
+    assert_eq!(first.entries.len(), 1, "折叠后段内只剩组首一件");
+    assert_eq!(first.entries[0].id.as_str(), "editor.execute");
+    let members: Vec<&str> = first
+        .folded
+        .as_ref()
+        .expect("折了就该有 ▾ 成员")
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(
+        members,
+        ["editor.execute-all", "editor.execute-new-set"],
+        "▾ 成员 = 组内其余可见的执行族项，顺序仍取布局"
+    );
+    assert!(first.tail_separator, "折叠不改段尾分隔符");
+    // 折叠只是把两格收进菜单：段没少、固定段没动
+    assert_eq!(model.entries().count(), 11, "13 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 13, "在场项总数不变");
+    assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
+}
+
+#[test]
+fn toolbar_keeps_a_group_open_when_folding_would_leave_an_empty_menu() {
+    // 只剩组首一件时折叠没有意义（旧库同口径 `visible.len() >= 2`）：
+    // 藏掉另外两项后，即使布局记着折叠，也按展开摆
+    let spec = sql_spec(Shape::Single);
+    let mut layout = ToolbarLayout::default_layout();
+    assert!(layout.set_visible(ToolbarItemId::ExecAll, false));
+    assert!(layout.set_visible(ToolbarItemId::ExecNewSet, false));
+    assert!(layout.toggle_collapsed(ToolbarItemId::ExecRun));
+    let model = toolbar::build(&spec, &state(), false, false, &layout);
+
+    let first = &model.sections()[0];
+    assert!(first.folded.is_none(), "收不出成员就不折，不给空 ▾");
+    assert_eq!(
+        first.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["editor.execute"]
+    );
+}
+
+#[test]
 fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     let spec = sql_spec(Shape::Single);
     let mut layout = ToolbarLayout::default_layout();

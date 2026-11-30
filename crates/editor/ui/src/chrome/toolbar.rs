@@ -77,7 +77,29 @@ pub struct ToolbarSection {
     pub entries: Vec<Entry>,
     /// 本段尾部有竖线分隔符（与布局投影同源；固定段恒 `false`）
     pub tail_separator: bool,
+    /// `Some(其余成员)` = 本段**已折叠**：`entries` 只剩组首一件，其余在 ▾ 菜单里
+    ///
+    /// `None` = 展开（默认）。折叠判定与旧库同口径：可见项 ≥ 2 且布局记了
+    /// `is_collapsed(head)`；菜单只收执行族（见 [`FOLD_MENU_FAMILY`]）。
+    pub folded: Option<Vec<Entry>>,
 }
+
+/// 折叠 ▾ 菜单收哪些项
+///
+/// 只收执行族：旧库实证（`render_collapsed_group` 注释）——其余目录项的动作要
+/// `&mut Window`，而菜单回调拿不到可靠的窗口；执行族动作都不需要窗口。
+///
+/// 比旧库多收 `ExecNewSet` 一项（旧库清单是 Run/All/Current/Selection/Batch）：它同样是
+/// 不需窗口的执行族，漏收会让折叠后丢掉「在新结果标签中执行」这个入口——折叠是收纳，
+/// 不该吞按钮。
+const FOLD_MENU_FAMILY: &[ToolbarItemId] = &[
+    ToolbarItemId::ExecRun,
+    ToolbarItemId::ExecAll,
+    ToolbarItemId::ExecCurrent,
+    ToolbarItemId::ExecSelection,
+    ToolbarItemId::ExecBatch,
+    ToolbarItemId::ExecNewSet,
+];
 
 /// 一次渲染用的工具栏快照
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,16 +116,27 @@ impl ToolbarModel {
         self.sections.is_empty()
     }
 
-    /// 全部按钮（顺序 = 段顺序 + 段内顺序；用于"不漏命令"与开关态断言）
+    /// 摆出来的按钮（顺序 = 段顺序 + 段内顺序；折叠段的 ▾ 成员不在里面，见 [`Self::all_entries`]）
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.sections.iter().flat_map(|section| section.entries.iter())
     }
 
-    /// 某一格在哪一段（测试与日志定位用；不在场返回 `None`）
-    pub fn section_of(&self, id: CommandId) -> Option<&ToolbarSection> {
+    /// 全部在场项 = 段内按钮 + 折叠菜单成员（"不漏命令"与开关态断言按它来）
+    pub fn all_entries(&self) -> impl Iterator<Item = &Entry> {
         self.sections
             .iter()
-            .find(|section| section.entries.iter().any(|entry| entry.id == id))
+            .flat_map(|section| section.entries.iter().chain(section.folded.iter().flatten()))
+    }
+
+    /// 某一格在哪一段（测试与日志定位用；折叠菜单成员也算在本段；不在场返回 `None`）
+    pub fn section_of(&self, id: CommandId) -> Option<&ToolbarSection> {
+        self.sections.iter().find(|section| {
+            section.entries.iter().any(|entry| entry.id == id)
+                || section
+                    .folded
+                    .as_ref()
+                    .is_some_and(|members| members.iter().any(|entry| entry.id == id))
+        })
     }
 }
 
@@ -123,9 +156,10 @@ pub fn build(
 
     // 1) 布局段：目录 12 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）
     for group in layout.groups() {
+        let visible = group.visible_items(layout);
         let mut entries = Vec::new();
-        for item in group.visible_items(layout) {
-            let Some(id) = command_of(item) else {
+        for item in &visible {
+            let Some(id) = command_of(*item) else {
                 // 目录里有这一项，但命令/能力还没接（ExecBatch/Explain/Translate/Template/TxAutoCommit）
                 continue;
             };
@@ -134,10 +168,26 @@ pub fn build(
         if entries.is_empty() {
             continue;
         }
+        // 折叠：可见项 ≥ 2 才折（一项折叠没有意义），且 ▾ 菜单里真收得出成员；
+        // 收不出就保持展开——宁可多摆两格，也不给一个点了没内容的下拉
+        let mut folded = None;
+        if visible.len() >= 2 && layout.is_collapsed(group.head) {
+            let members: Vec<Entry> = visible
+                .iter()
+                .filter(|item| **item != group.head && FOLD_MENU_FAMILY.contains(item))
+                .filter_map(|item| command_of(*item))
+                .map(|id| entry_of(id, spec, ui, bookmarked, lsp_on))
+                .collect();
+            if !members.is_empty() {
+                entries.truncate(1); // 段内只留组首一件；其余进 ▾
+                folded = Some(members);
+            }
+        }
         sections.push(ToolbarSection {
             title: group.head.label(),
             entries,
             tail_separator: group.tail_separator,
+            folded,
         });
     }
 
@@ -163,6 +213,7 @@ pub fn build(
             title: group.title(),
             entries,
             tail_separator: false,
+            folded: None, // 固定段不在自定义范围，不折叠
         });
     }
 

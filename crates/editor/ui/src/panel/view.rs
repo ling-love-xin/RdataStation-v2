@@ -22,10 +22,11 @@ use editor_model::recovery::SavedDoc;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::*;
 
 use super::{dispatch, EditorPanel};
@@ -650,6 +651,23 @@ impl EditorView {
         )
     }
 
+    /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）
+    ///
+    /// 展开段与折叠段的组首都用它：折叠只改变"摆在哪"，不另立一条点击路径。
+    fn command_button(entry: &toolbar::Entry, entity: Entity<Self>) -> Button {
+        let action = entry.action;
+        Button::new(format!("editor-command-{}", entry.id.as_str()))
+            .label(entry.title)
+            .ghost()
+            .toggled(entry.toggled)
+            .disabled(!entry.enabled)
+            .on_click(move |_, window, cx| {
+                entity.update(cx, |this, this_cx| {
+                    this.handle(action, window, this_cx);
+                });
+            })
+    }
+
     /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
     pub fn status(&self, cx: &App) -> status_bar::StatusBarModel {
         let spec = self.panel.spec();
@@ -706,21 +724,41 @@ impl Render for EditorView {
         for (index, section) in model.sections().iter().enumerate() {
             // 段边界就是视觉分隔（布局的分隔符与固定分组都已折算成段）
             let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{index}"));
-            for entry in &section.entries {
-                let action = entry.action;
-                let entity = entity.clone();
-                let button = Button::new(format!("editor-command-{}", entry.id.as_str()))
-                    .label(entry.title)
-                    .ghost()
-                    .toggled(entry.toggled)
-                    .disabled(!entry.enabled)
-                    .on_click(move |_, window, cx| {
-                        // 点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面
-                        entity.update(cx, |this, this_cx| {
-                            this.handle(action, window, this_cx);
-                        });
-                    });
-                row = row.child(button);
+            match &section.folded {
+                Some(members) => {
+                    // 折叠组 = 组首按钮 + ▾（旧库 `DropdownButton` 同形）：段只剩组首一件，
+                    // 其余执行族成员在 ▾ 菜单里，点击仍回到同一个 `handle`
+                    let head = Self::command_button(&section.entries[0], entity.clone());
+                    let members = members.clone();
+                    let menu_entity = entity.clone();
+                    row = row.child(
+                        DropdownButton::new(format!("editor-toolbar-folded-{index}"))
+                            .small()
+                            .button(head)
+                            .dropdown_menu(move |menu, _window, _cx| {
+                                let mut menu = menu;
+                                for entry in members.iter() {
+                                    let action = entry.action;
+                                    let entry_entity = menu_entity.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(entry.title)
+                                            .disabled(!entry.enabled)
+                                            .on_click(move |_, window, cx| {
+                                                entry_entity.update(cx, |this, this_cx| {
+                                                    this.handle(action, window, this_cx);
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            }),
+                    );
+                }
+                None => {
+                    for entry in &section.entries {
+                        row = row.child(Self::command_button(entry, entity.clone()));
+                    }
+                }
             }
             toolbar = toolbar.child(row);
         }
