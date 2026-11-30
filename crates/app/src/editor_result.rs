@@ -72,6 +72,10 @@ pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
         Placement::NewSet => ResultPlacement::NewSet,
         Placement::Append => ResultPlacement::Append,
         Placement::NoSet => return None,
+        // 计数回执同样不进槽：`EditorResultStore::record` 在调本函数前就把它截走，
+        // 只把首格数字记到那份结果上。走到这里说明那条截取被绕过了——返回 `None`
+        // （落 `Skipped`，不落槽）比塞个假档安全。
+        Placement::Count => return None,
     })
 }
 

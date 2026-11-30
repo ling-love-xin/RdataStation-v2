@@ -38,6 +38,19 @@ fn merge_fact_state(current: &mut FactState, incoming: Option<Arc<FactFrame>>) {
     }
 }
 
+/// 「这份结果实际多少行」——执行通道单独跑一次 `COUNT(*)` 的产物（`CountRows`）
+///
+/// 为什么长在槽位上而不是 [`ResultEntry`] 里：它是**这份结果的一个附加事实**，不是结果本体
+/// （本体是列与行，来自查询本身）；替换 / 淘汰时随结果作废，与变更集 / 事实档同一生命周期，
+/// 所以和它们一起落在 [`SetSlot`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CountState {
+    /// 计出来了：源库里的总行数（**去掉顶层 `LIMIT` 之后**的真值）
+    Known(u64),
+    /// 没计出来：失败原文（进状态行；用户要看见原因，而不是点了没反应）
+    Failed(String),
+}
+
 /// 一份结果集的槽位：条目 + 与它同生命周期的全部伴生状态（2026-11-05 自七个平行数组收敛）
 ///
 /// 原先 `sets` / `changes` / `histories` / `locals` / `row_histories` / `facts` / `pinned`
@@ -68,6 +81,8 @@ struct SetSlot {
     /// 【C1】是否被用户钉住（钉住的槽位在 [`evict_oldest`] 里跳过——用户显式保留的
     /// 结果不能被 FIFO 挤掉；会话级，不落盘）
     pinned: bool,
+    /// 【CountRows】源库总行数（`None` = 用户没点过「统计行数」，或结果已被替换）
+    count: Option<CountState>,
 }
 
 impl SetSlot {
@@ -81,6 +96,7 @@ impl SetSlot {
             row_history: RowHistory::new(),
             fact,
             pinned: false,
+            count: None,
         }
     }
 
@@ -89,6 +105,7 @@ impl SetSlot {
     /// - 变更集 / 编辑历史 / 本地叠加层 / 行级历史随旧结果作废（新结果是新数据）；
     /// - 事实档换成新回执候选（无候选 = 降级档）；
     /// - 钉住态不继承（旧结果已被替换为新结果）；
+    /// - 计数态作废（数的是旧结果的总行数，新结果的还没数过）；
     /// - `locals.clear()` 保留本地行 id 计数器（[`LocalRowSet::clear`] 原口径）。
     fn reset_with(&mut self, entry: ResultEntry, fact: FactState) {
         self.entry = entry;
@@ -98,6 +115,7 @@ impl SetSlot {
         self.row_history.clear();
         self.fact = fact;
         self.pinned = false;
+        self.count = None;
     }
 }
 
@@ -251,6 +269,27 @@ impl ResultStore {
         self.slot(document)
             .filter(|slot| !slot.slots.is_empty())
             .map(|slot| slot.active)
+    }
+
+    /// 【CountRows】记下第 `index` 份结果的「实际总行数」
+    ///
+    /// `Known` / `Failed` 都记：数失败也要让状态行说得出原因，否则用户点了「统计行数」
+    /// 什么反应都没有。槽位不在（结果已被替换 / 文档已关）时静默丢弃——这条回执
+    /// 已经属于不存在的那份结果，不能往别人的槽位上记。
+    pub fn set_count_state(&mut self, document: &DocumentId, index: usize, state: CountState) {
+        if let Some(slot) = self
+            .slot_mut(document)
+            .and_then(|slot| slot.slots.get_mut(index))
+        {
+            slot.count = Some(state);
+        }
+    }
+
+    /// 【CountRows】第 `index` 份结果的实际总行数（没数过 = `None`）
+    pub fn count_state(&self, document: &DocumentId, index: usize) -> Option<&CountState> {
+        self.slot(document)
+            .and_then(|slot| slot.slots.get(index))
+            .and_then(|slot| slot.count.as_ref())
     }
 
     /// 【3-6-3】把主键探测的结果回填到某份结果的条目（写回的行定位依据）

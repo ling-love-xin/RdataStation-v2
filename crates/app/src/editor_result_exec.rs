@@ -33,7 +33,7 @@ use std::rc::Rc;
 use crate::editor_result_store::{CommitInFlight, EditorResultStore};
 
 use editor_services::sql::rewrite::{
-    rewrite_with_filter, rewrite_with_where, rewrite_with_where_order,
+    rewrite_as_count, rewrite_with_filter, rewrite_with_where, rewrite_with_where_order,
 };
 
 /// 面板侧的事实（翻译要用、但不在结果条目里的那几项）。
@@ -198,6 +198,35 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                     "已按原查询重跑（筛选下发形态的重查随执行通道扩展）".to_string()
                 }),
             })
+        }
+        // ---------- 统计行数：只数不落槽（`Count` 落位），原结果保持不动 ----------
+        //
+        // 为什么不读「已抓行数」：那受结果上限与 `LIMIT` 截断，用户问「一共多少行」要的是
+        // 源库里的真值。`rewrite_as_count` 负责去掉顶层 `LIMIT` / `ORDER BY`，被去掉的
+        // `LIMIT` 原文在这里如实提示——不说的话，数字变大了无从解释。
+        ResultRequest::CountRows => {
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("这份结果没有可计数的查询".to_string());
+            };
+            if entry.analysis {
+                return Plan::Refused(
+                    "分析结果是当时那份已抓行算出来的，它的 SQL 数不到源表总行数".to_string(),
+                );
+            }
+            match rewrite_as_count(&entry.sql) {
+                Ok(rewritten) => Plan::Run(SqlRun {
+                    sql: rewritten.sql,
+                    placement: Placement::Count,
+                    connection: entry.connection.clone(),
+                    history_pos: None,
+                    // 计数语句不摊进「执行SQL」页签：用户没写过这句，摆上去会让人以为自己执行了它
+                    show_sql: false,
+                    notice: rewritten.dropped_limit.map(|limit| {
+                        format!("已去掉原查询的 {limit}（数总行数不能被上限截断）")
+                    }),
+                }),
+                Err(reason) => Plan::Refused(format!("这条查询数不了行数（{reason}）")),
+            }
         }
         // ---------- 筛选框「运行」：select * from (原SQL) where 条件 ----------
         ResultRequest::RunFilterAsQuery => {

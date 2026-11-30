@@ -31,7 +31,7 @@ use result_panel::grid::{
 use result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
 use result_panel::ports::{ResultActionQueue, ResultRequest, RightTab, StatusCommand};
 use result_panel::sets::ResultSetTab;
-use result_panel::store::ResultStore;
+use result_panel::store::{CountState, ResultStore};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
 use crate::editor_result_edit::{probe_key_columns, result_editable, EditInputs};
@@ -72,6 +72,18 @@ pub fn sync_input(
     let sets = store.sets(document);
     let active = store.active_index(document).unwrap_or(0);
     let entry = store.active(document);
+    // 【CountRows】这份结果的实际总行数（用户点过「统计行数」才有）：工具栏据此把
+    // 「行数 500」写成「行数 500 / 共 12,345」，失败原因进状态提示——两处都只读槽位事实，
+    // 不在投影层另存一份（否则「数没数过」会出现两个真相）。
+    let count = store.count_state(document, active);
+    let actual_rows = match count {
+        Some(CountState::Known(rows)) => Some(usize::try_from(*rows).unwrap_or(usize::MAX)),
+        _ => None,
+    };
+    let count_notice = match count {
+        Some(CountState::Failed(text)) => Some(format!("统计行数失败：{text}")),
+        _ => None,
+    };
     // 编辑域（M6a-3-6-2）：判据由宿主给（通道 / 项目锁 / 文档只读 / 行定位），
     // 变更集 / 撤销栈读面板 `ResultStore` 的 per-slot 槽——两者都是现成快照，不做 I/O。
     let changes = store.change_set(document, active);
@@ -146,6 +158,7 @@ pub fn sync_input(
 
     let toolbar = entry.map(|item| ResultToolbar {
         rows: Some(row_count),
+        actual_rows,
         affected_rows: item.affected_rows,
         failed: item.failed(),
         elapsed_ms: Some(item.elapsed_ms),
@@ -186,7 +199,7 @@ pub fn sync_input(
     ResultSyncInput {
         tabs,
         active,
-        notice: None,
+        notice: count_notice,
         toolbar,
         status,
         grid,

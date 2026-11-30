@@ -249,6 +249,38 @@ pub fn rewrite_with_grouping(
     Ok(Rewrite { sql, dropped_limit })
 }
 
+/// 把「结果集的原查询」包成一条**计数**语句（结果区「统计行数」用）
+///
+/// ```sql
+/// SELECT COUNT(*) FROM (
+///   <原查询，去掉顶层 LIMIT 与 ORDER BY>
+/// ) rds_count
+/// ```
+///
+/// 口径与其它下发一致，但有两条必须写明的取舍：
+///
+/// - **去掉顶层 `LIMIT`**：否则数的是被上限截断的那几行，用户问「一共多少行」得到的却是
+///   `1,000` 这种上限值——比不数更糟（错得像个真值）。被去掉的原文照旧回给界面提示；
+/// - **去掉顶层 `ORDER BY`**：排序对计数没有意义，留着只是让源库白排一遍全表。
+///
+/// 别名用**裸的** `rds_count`（不带 `AS`）：Oracle 不接受给子查询加 `AS` 别名，而裸别名在
+/// MySQL / PG / DuckDB / SQLite / Oracle 五边都合法。既有 `rds_filtered` 用 `AS` 是因为它
+/// 只走 `LIKE` 下发，这里多改一处就少一个方言坑。
+pub fn rewrite_as_count(original: &str) -> Result<Rewrite, String> {
+    if original.trim().is_empty() {
+        return Err("没有可计数的查询".to_string());
+    }
+    let clauses = top_level_clauses(original);
+    let body_end = clauses.body_end(original.len());
+    let body = original[..body_end].trim_end();
+    if body.trim().is_empty() {
+        return Err("没有可计数的查询".to_string());
+    }
+    let dropped_limit = clauses.limit_text(original);
+    let sql = format!("SELECT COUNT(*) FROM (\n{body}\n) rds_count");
+    Ok(Rewrite { sql, dropped_limit })
+}
+
 /// 顶层（括号外）子句的位置
 struct TopLevelClauses {
     /// 顶层 ORDER BY 起点（字节）
@@ -389,12 +421,43 @@ fn quote_ident(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        rewrite_with_filter, rewrite_with_grouping, rewrite_with_order, rewrite_with_where,
-        rewrite_with_where_order, top_level_clauses,
+        rewrite_as_count, rewrite_with_filter, rewrite_with_grouping, rewrite_with_order,
+        rewrite_with_where, rewrite_with_where_order, top_level_clauses,
     };
 
     fn columns() -> Vec<String> {
         vec!["id".to_string(), "name".to_string()]
+    }
+
+    #[test]
+    fn count_wraps_the_body_and_drops_limit_and_order_by() {
+        let rewritten =
+            rewrite_as_count("SELECT * FROM orders ORDER BY id LIMIT 100").expect("能改写");
+        assert_eq!(
+            rewritten.sql,
+            "SELECT COUNT(*) FROM (\nSELECT * FROM orders\n) rds_count",
+            "{}",
+            rewritten.sql
+        );
+        assert_eq!(rewritten.dropped_limit.as_deref(), Some("LIMIT 100"));
+    }
+
+    #[test]
+    fn count_refuses_an_empty_query() {
+        assert!(rewrite_as_count("   ").is_err());
+    }
+
+    #[test]
+    fn count_keeps_a_limit_that_is_inside_a_subquery() {
+        // 括号里的 LIMIT 是原查询自己的一部分：只去顶层的那个，里面的原样留着
+        let rewritten =
+            rewrite_as_count("SELECT * FROM (SELECT * FROM t LIMIT 10) x LIMIT 5").expect("能改写");
+        assert_eq!(rewritten.dropped_limit.as_deref(), Some("LIMIT 5"));
+        assert!(
+            rewritten.sql.contains("SELECT * FROM t LIMIT 10"),
+            "内层 LIMIT 不该被动：{}",
+            rewritten.sql
+        );
     }
 
     #[test]

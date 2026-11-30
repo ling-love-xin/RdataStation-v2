@@ -65,6 +65,8 @@ pub struct Pumped {
     pub skipped: usize,
     /// 写回语句的回执（不落槽，只回投变更集标记）
     pub committed: usize,
+    /// 「统计行数」的回执（不落槽，只登记到那份结果上）
+    pub counted: usize,
     /// 被通知的宿主个数
     pub notified: usize,
     /// 本轮出现的失败回执（给宿主做全局通知用；不入槽的形态不会出现在这里）
@@ -181,6 +183,8 @@ impl ExecPump {
                     // 「取段失败保留分支」（`Skipped`）不是成功——旧 `ExecReceipt` 也不含它。
                     let succeeded = match &recorded {
                         Recorded::Table { .. } | Recorded::Commit { .. } => true,
+                        // 计数回执：数成功才算成功（失败原因已经记到那份结果上）
+                        Recorded::Count { rows, .. } => rows.is_some(),
                         Recorded::Output { .. } => {
                             !matches!(envelope.outcome(), Outcome::Error(_) | Outcome::Cancelled)
                         }
@@ -202,6 +206,7 @@ impl ExecPump {
                             }
                         }
                         Recorded::Commit { .. } => pumped.committed += 1,
+                        Recorded::Count { .. } => pumped.counted += 1,
                     }
                     let document = envelope.document().clone();
                     if succeeded && !pumped.succeeded.contains(&document) {

@@ -1882,6 +1882,24 @@ fn toolbar_segments_follow_the_prototype_order() {
     assert!(ResultToolbar::default().segments().is_empty());
 }
 
+/// 统计行数之后：`行数 N / 共 M`——截断过的结果不会再看起来像「只有这些」
+#[test]
+fn toolbar_shows_the_actual_total_next_to_the_captured_rows() {
+    let counted = ResultToolbar {
+        rows: Some(500),
+        actual_rows: Some(12_345),
+        ..Default::default()
+    };
+    assert_eq!(counted.segments(), ["行数 500 / 共 12,345"]);
+
+    // 没数过（或者数失败）：仍只摆已抓行数，与今天完全一致
+    let plain = ResultToolbar {
+        rows: Some(500),
+        ..Default::default()
+    };
+    assert_eq!(plain.segments(), ["行数 500"]);
+}
+
 /// 状态行：`共 N 行` │ `已选第 M 行`，没选中就直说
 #[test]
 fn status_segments_report_total_and_selection() {

@@ -50,4 +50,4 @@ mod store;
 pub use array::{ArrayItem, format_array_items, parse_pg_array_literal};
 pub use entry::{ColumnKind, ColumnType, MAX_RESULT_SETS, Pushdown, ResultEntry, ResultPlacement};
 pub use fact::FactState;
-pub use store::ResultStore;
+pub use store::{CountState, ResultStore};

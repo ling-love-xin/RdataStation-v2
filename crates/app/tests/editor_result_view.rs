@@ -689,3 +689,64 @@ fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {
         assert!(!still_hidden, "全部显示要撤销上面的隐藏");
     });
 }
+
+// ---------------- 统计行数（CountRows 回执 → 投影） ----------------
+
+/// 计数回执：**不落槽**，只把数字记到原结果上；投影把「共 N 行」并到工具栏。
+#[test]
+fn a_count_reply_lands_on_the_same_result_without_a_new_tab() {
+    let counted = TableData::new(
+        vec![Column::new("count", "int8")],
+        vec![vec![CellValue::Int(12_345)]],
+        false,
+    )
+    .expect("行宽一致");
+    let count = Envelope::new("doc-1", "run-3", Some(40), Outcome::Table(counted))
+        .with_meta(meta("SELECT COUNT(*) FROM (…) rds_count", Placement::Count));
+    let store = landed(&[
+        table_envelope("select id, name from t", Placement::Replace),
+        count,
+    ]);
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+
+    assert_eq!(input.tabs.len(), 1, "计数不该多出一个结果集标签");
+    assert_eq!(
+        input.toolbar.as_ref().and_then(|t| t.actual_rows),
+        Some(12_345),
+        "数出来的总数要上工具栏"
+    );
+    assert_eq!(
+        input.toolbar.as_ref().map(|t| t.rows),
+        Some(Some(2)),
+        "已抓行数不变（总数是另一件事）"
+    );
+    assert_eq!(
+        input.status.as_ref().map(|s| s.total_rows),
+        Some(2),
+        "状态行仍摆已抓行数，不被总数顶掉"
+    );
+}
+
+/// 计数失败：原因进状态提示，工具栏不摆总数（不编 0）。
+#[test]
+fn a_failed_count_reports_the_reason_in_the_notice() {
+    let failed = Envelope::new("doc-1", "run-4", Some(7), Outcome::Error("权限不足".into()))
+        .with_meta(meta("SELECT COUNT(*) FROM (…) rds_count", Placement::Count));
+    let store = landed(&[
+        table_envelope("select id, name from t", Placement::Replace),
+        failed,
+    ]);
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+
+    assert_eq!(input.tabs.len(), 1, "失败回执同样不该多出标签");
+    assert_eq!(
+        input.notice.as_deref(),
+        Some("统计行数失败：权限不足"),
+        "失败原因要让用户看得见"
+    );
+    assert_eq!(
+        input.toolbar.as_ref().and_then(|t| t.actual_rows),
+        None,
+        "没数出来就不摆总数"
+    );
+}

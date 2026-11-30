@@ -24,6 +24,9 @@ use ::shared::CurrentTier;
 pub struct ResultToolbar {
     /// 行数（`None` = 这次没有网格：写语句 / 失败）
     pub rows: Option<usize>,
+    /// 【CountRows】源库里这份查询的实际总行数（`None` = 还没数过；数过之后
+    /// 「行数」段显示成 `行数 500 / 共 12,345`——截断时用户才知道自己少看了多少）
+    pub actual_rows: Option<usize>,
     /// 写语句的影响行数（`Some` = 这次只有影响行数，没有结果集）
     pub affected_rows: Option<u32>,
     /// 这次执行失败了吗（原因在错误卡片里，这里只标一个「失败」）
@@ -51,7 +54,11 @@ impl ResultToolbar {
         if let Some(affected) = self.affected_rows {
             parts.push(format!("影响 {} 行", thousands(affected as usize)));
         } else if let Some(rows) = self.rows {
-            parts.push(format!("行数 {}", thousands(rows)));
+            // 数过总行数就并排摆出来：只写已抓行数时，截断的结果看起来像「全部只有这些」
+            parts.push(match self.actual_rows {
+                Some(actual) => format!("行数 {} / 共 {}", thousands(rows), thousands(actual)),
+                None => format!("行数 {}", thousands(rows)),
+            });
         }
         if let Some((visible, total)) = self.filtered {
             parts.push(format!(
