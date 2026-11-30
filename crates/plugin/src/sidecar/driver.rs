@@ -791,6 +791,7 @@ use tokio_util::sync::CancellationToken;
 
 use engine::driver::fetch::{
     Applied, Consistency, Exhausted, FetchOp, FetchPlan, LimitImpl, Page, PageRows, PageSink,
+    declared_limit,
 };
 use engine::driver::{
     ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail, MetadataBrowser,
@@ -1245,9 +1246,11 @@ impl Database for SidecarDatabase {
         let truncated = has_more || cut_by_peer || here >= request_rows;
 
         let applied = Applied {
-            // 宿主请求了 `max_rows` 并自己丢跳过的行：对端是否真在服务端挂起**没核实**，
-            // 所以不夸成 `ServerSide`（那是 PG `query_portal` 那种有协议证据的形态）。
-            limit: LimitImpl::ClientSideStop,
+            // 插件驱动不在内核能力表里 → `declared_limit` 返回 `Unknown`。
+            // 这不是保守，是事实：对端到底在服务端挂起还是全取后按 `max_rows` 回传，
+            // 宿主看不见（协议没有 `applied` 字段，见 H10）。宁可显示「无法判定」，
+            // 也不替对端宣称 `ClientSideStop` 或 `ServerSide`。
+            limit: declared_limit(self.db_type.as_str()),
             truncated,
             exhausted,
             // 对端报的行数，不编：它到底扫了多少我们看不见。

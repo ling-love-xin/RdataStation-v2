@@ -7,8 +7,8 @@
 //! 无需外部服务：in-memory DuckDB。
 
 use rds_driver::fetch::{
-    Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
-    PageSink, PageRows,
+    Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan,
+    FETCH_CAPABILITY_TABLE, Flow, LimitImpl, Page, PageSink, PageRows,
 };
 use rds_driver::native::duckdb::DuckDbDatabase;
 use rds_driver::traits::Database;
@@ -99,7 +99,14 @@ async fn first_page_stops_at_n_plus_one() {
     assert_eq!(sink.rows, vec![500], "首屏上限 500");
     assert_eq!(sink.columns[0], vec!["n".to_string()], "列名随页给出");
     assert_eq!(sink.first_cells[0].as_deref(), Some("1"));
-    assert_eq!(applied.limit, LimitImpl::ClientSideStop);
+    // 独立证据：与能力表里的声明对账（驱动里写死字面量或表改了没跟上都会红）。
+    let declared = FETCH_CAPABILITY_TABLE
+        .iter()
+        .find(|e| e.driver_id == "duckdb")
+        .expect("duckdb 必须在取数能力表里")
+        .caps
+        .limit;
+    assert_eq!(applied.limit, declared, "Applied.limit 必须等于能力表的声明");
     assert!(applied.truncated);
     assert_eq!(applied.exhausted, Exhausted::No);
     assert_eq!(applied.scanned_hint, Some(501), "进程内引擎：实读行数");

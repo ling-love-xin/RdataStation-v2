@@ -9,7 +9,7 @@
 //!
 //! 无需外部服务：in-memory SQLite，确定性可跑。
 
-use rds_driver::fetch::{Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page, PageSink, PageRows};
+use rds_driver::fetch::{Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, FETCH_CAPABILITY_TABLE, Flow, LimitImpl, Page, PageSink, PageRows};
 use rds_driver::native::sqlite::SqliteDatabase;
 use rds_driver::traits::Database;
 use rusqlite::Connection;
@@ -115,7 +115,15 @@ async fn first_page_stops_after_n_plus_one_rows() {
     assert_eq!(sink.pages.len(), 1, "一次 execute_paged 只推一页");
     assert_eq!(sink.pages[0].0, 500, "首屏上限 500");
     assert_eq!(sink.columns[0], vec!["n".to_string()], "列名要随页给出（表头唯一来源）");
-    assert_eq!(applied.limit, LimitImpl::ClientSideStop);
+    // 独立证据：拿**能力表**里的声明，而不是驱动返回的同一个常量 —— 驱动若自己
+    // 写死一个字面量、或表改了驱动没跟上，这里就红。
+    let declared = FETCH_CAPABILITY_TABLE
+        .iter()
+        .find(|e| e.driver_id == "sqlite")
+        .expect("sqlite 必须在取数能力表里")
+        .caps
+        .limit;
+    assert_eq!(applied.limit, declared, "Applied.limit 必须等于能力表的声明");
     assert!(applied.truncated, "第 501 行读到了 → 被拦住");
     assert_eq!(applied.exhausted, Exhausted::No);
     // 默认实现这里会是 600（全取）；覆写后必须是 501 量级。
@@ -178,6 +186,11 @@ async fn stop_before_any_work_reads_nothing() {
     assert!(sink.pages.is_empty(), "没开始就不该有页");
     assert_eq!(applied.exhausted, Exhausted::Unknown);
     assert_eq!(applied.scanned_hint, None, "没读就不能报扫描量");
+    assert_eq!(
+        applied.limit,
+        LimitImpl::None,
+        "一页都没取，就没有「在哪一层停」这件事"
+    );
 }
 
 /// `Next{offset}`：跳过 offset 行后继续取，首行是第 offset+1 行。

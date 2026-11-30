@@ -274,10 +274,12 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
     CapabilitySpec {
         key: "fetch",
         label: "取数策略",
-        // 通道已接线：驱动侧 `execute_paged`（四库覆写）+ 消费侧
-        // `engine/services/fetch_exec.rs`（首屏 500 / 页 1000 / 到 cap 停）。
+        // 通道已接线：驱动侧 `execute_paged`（四库覆写 + 插件通道覆写）+ 消费侧
+        // `engine/services/fetch_exec.rs`（首屏 500 / 页 500，达 cap 停；`fetch_all` = cap None）。
         // **仍未做**：服务端游标（四库 `server_cursor=false`，续取靠无状态跳行）——
         // 那是独立能力位（`fetch::Control::server_cursor`），不靠本键表达。
+        // 插件驱动是否声明本键，由清单 `features` 决定；上限层的**细节**（服务端/客户端）
+        // 不在这个键里，`Applied.limit` 一律走 `fetch::declared_limit`（未收录 = Unknown）。
         stage: Stage::Ready,
         scope: Scope::Driver,
         meta_bit: None,

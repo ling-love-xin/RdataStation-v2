@@ -686,3 +686,20 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 
 **刀 H 没做的**：游标无释放口（`method.rs` 没有 `query.close`，只能等会话收摊）；
 `Applied` 还没进插件线格式（H10）；`Flow::Stop` 只省宿主内存、不省对端扫描。
+
+**刀 I：`Applied.limit` 收归能力表（声明与事实对账）**
+
+`Applied.limit` 此前是各驱动手写的字面量，与 `FETCH_CAPABILITY_TABLE` 是两份真源；
+刀 H 里插件通道写 `ClientSideStop` 更是**替对端宣称**。改为唯一来源：
+
+- 新增 `fetch::declared_limit(driver_id)`：表里有 → 声明值；没有（插件/第三方）→ `Unknown`；
+- 四驱正常取数路径改用它；「一页没取」的早退改报 `LimitImpl::None`；
+- 插件通道同样走它 → 插件驱动一律 `Unknown`（对端到底在服务端停还是全取后按
+  `max_rows` 回传，宿主看不见，H10 才把细节放进协议）。
+
+| 证据 | 结果 |
+|---|---|
+| `fetch::tests::declared_limit_reads_the_table_and_defaults_to_unknown` | 通过（四驱与表逐一相等；三个未收录 id → `Unknown`） |
+| `sqlite_paged_fetch` / `duckdb_paged_fetch` 首屏断言 | 改成**读能力表**比对（不经 `declared_limit`），通过 |
+| 反向（sqlite 正常路径写死 `ServerSide`） | **红**：`left: ServerSide, right: ClientSideStop` |
+| `rds-driver --lib` / 两套 paged / `database_real_process` | **136 / 6+5 / 8 全绿** |

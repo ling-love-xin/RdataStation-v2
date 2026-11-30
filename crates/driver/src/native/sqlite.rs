@@ -652,11 +652,14 @@ impl Database for SqliteDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, declared_limit,
+        };
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ClientSideStop,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称客户端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
@@ -739,7 +742,9 @@ impl Database for SqliteDatabase {
 
         let n = data.len() as u64;
         let applied = Applied {
-            limit: LimitImpl::ClientSideStop,
+            // 声明值取能力表（`fetch::declared_limit`）：这里写死一个字面量，改表时就会
+            // 出现「界面说服务端停、实际客户端停」两张皮。
+            limit: declared_limit("sqlite"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No

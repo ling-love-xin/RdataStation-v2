@@ -770,11 +770,14 @@ impl Database for PostgresNativeDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, declared_limit,
+        };
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ServerSide,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称服务端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
@@ -851,7 +854,8 @@ impl Database for PostgresNativeDatabase {
                 drop(portal);
                 let _ = tx.rollback().await;
                 let applied = Applied {
-                    limit: LimitImpl::ServerSide,
+                    // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+                    limit: declared_limit("postgres_native"),
                     truncated: false,
                     exhausted: Exhausted::Yes,
                     scanned_hint: Some(consumed),
@@ -883,7 +887,8 @@ impl Database for PostgresNativeDatabase {
         let keep = if extra { want } else { total } as usize;
 
         let applied = Applied {
-            limit: LimitImpl::ServerSide,
+            // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+            limit: declared_limit("postgres_native"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No

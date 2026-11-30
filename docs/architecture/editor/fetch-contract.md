@@ -546,3 +546,34 @@ pub struct ConnectCaps {
 3. **没有按 `Flow::Stop` 提前结束**：本实现每次调用只推一页，`Stop` 只是「这一页之外
    不要了」——节约的是宿主内存，不是对端扫描（对端已经把这一页算完了）。
 
+## 14. 声明与事实对账：`Applied.limit` 的唯一来源（刀 I，2026-12-01）
+
+**问题**：`Applied.limit`（本次实际在哪一层停）此前是每个驱动在自己 `execute_paged`
+里**手写**的字面量（PG 写 `ServerSide`、另三个写 `ClientSideStop`），而
+`FETCH_CAPABILITY_TABLE` 里还有一份同样的声明。两份真源，改一处忘另一处就会出现
+「能力页说服务端真上限、实际在客户端停」这种两张皮。刀 H 里插件通道更糟：写
+`ClientSideStop` 纯属**替对端宣称**——对端在服务端挂起还是全取后按 `max_rows` 回传，
+宿主根本看不见。
+
+**改法**（`fetch::declared_limit(driver_id)`）：
+
+- 新增 `pub fn declared_limit(driver_id) -> LimitImpl`：能力表里有 → 声明值；
+  没有（插件 / 第三方）→ `LimitImpl::Unknown`，不猜成 `None` 或 `ClientSideStop`。
+- 四驱 `execute_paged` 的正常取数路径改用它（`sqlite` / `duckdb` / `mysql_native` /
+  `postgres_native`）；「一页都没取」的早退分支改报 `LimitImpl::None`（没取数就没有
+  「在哪一层停」这件事）。
+- 插件通道 `SidecarDatabase::execute_paged` 同样走它 → 插件驱动一律 `Unknown`。
+
+**为什么这才是"能力一块"该有的形状**：声明是给界面/门控看的，事实是给审计看的；
+两者必须同一个来源。插件驱动的**粗粒度**能力（是否支持 `fetch`）已经由清单
+`features` 声明（`factory.rs:566` → `with_capabilities`），但**细节**（上限层）清单里没有，
+协议里也没有 —— 所以只能是 `Unknown`，直到 H10 把 `applied` 放进 `QueryPage`。
+
+| 证据 | 结果 |
+|---|---|
+| `fetch::tests::declared_limit_reads_the_table_and_defaults_to_unknown` | **通过**（四驱与表逐一相等；`rds.driver.oracle` / `jdbc.sqlserver` / `brand_new` → `Unknown`） |
+| `sqlite_paged_fetch::first_page_stops_after_n_plus_one_rows` | 断言改成**读能力表**比对（不经 `declared_limit`），**通过** |
+| `duckdb_paged_fetch` 首屏用例 | 同上，**通过** |
+| 反向（把 sqlite 正常路径写成 `LimitImpl::ServerSide` 字面量） | **红**：`left: ServerSide, right: ClientSideStop`（`Applied.limit 必须等于能力表的声明`） |
+| `cargo test -p rds-driver --lib` / 两套 paged / `database_real_process` | **136 / 6 + 5 / 8 全绿** |
+

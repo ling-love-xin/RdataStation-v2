@@ -197,6 +197,19 @@ pub fn caps_for(driver_id: &str) -> Option<&'static CapabilityEntry> {
         .find(|entry| entry.driver_id == driver_id)
 }
 
+/// 驱动**声明**的上限层（`Applied.limit` 的唯一来源）。
+///
+/// 为什么要有这个函数、而不是让各驱动在自己 `execute_paged` 里写字面量：
+/// `Applied.limit` 是「本次实际在哪一层停」，它必须与能力表里的声明是**同一个值**——
+/// 否则改表忘改驱动（或反之），能力页显示「服务端真上限」而实际在客户端停，两张皮。
+/// 未收录的驱动（插件 / 第三方）返回 [`LimitImpl::Unknown`]：不猜成 `None` 或
+/// `ClientSideStop`，界面按「无法判定」显示。
+pub fn declared_limit(driver_id: &str) -> LimitImpl {
+    caps_for(driver_id)
+        .map(|entry| entry.caps.limit)
+        .unwrap_or(LimitImpl::Unknown)
+}
+
 // ───────────────────────── 调用方意图（契约 §3.2）─────────────────────────
 
 /// 三档上限。`NonZeroU32` 不是洁癖：`window_sql` 曾把 `limit 0` 当作「不是一段」
@@ -417,6 +430,29 @@ mod tests {
             Consistency::Moving,
             "默认必须是保守值：没声明持有点就只能算可能漂移"
         );
+    }
+
+    /// 声明值只能有一个来源：`declared_limit` 必须是能力表的投影。
+    ///
+    /// 各驱动 `execute_paged` 里的 `Applied.limit` 一律走这个函数——改表忘改驱动、
+    /// 或驱动里另写一个字面量，都会在集成测试（`sqlite_paged_fetch` /
+    /// `duckdb_paged_fetch` 直接用 `FETCH_CAPABILITY_TABLE` 断言）里露出来。
+    #[test]
+    fn declared_limit_reads_the_table_and_defaults_to_unknown() {
+        assert_eq!(declared_limit("postgres_native"), LimitImpl::ServerSide);
+        assert_eq!(declared_limit("sqlite"), LimitImpl::ClientSideStop);
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
+            assert_eq!(declared_limit(entry.driver_id), entry.caps.limit);
+        }
+        // 插件 / 第三方驱动未收录：只能报「未探测」，不得被当成 `None` 或
+        // `ClientSideStop`（那等于替对端宣称一个我们看不见的事实）。
+        for id in ["rds.driver.oracle", "jdbc.sqlserver", "brand_new"] {
+            assert_eq!(
+                declared_limit(id),
+                LimitImpl::Unknown,
+                "{id} 不在内核能力表里，上限层必须是 Unknown"
+            );
+        }
     }
 
     /// 每个内核驱动都必须表态：表里漏一个就是「界面显示无法判定」的沉默缺陷。

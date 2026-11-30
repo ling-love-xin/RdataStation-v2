@@ -231,8 +231,8 @@ async fn a_retired_session_reports_an_unusable_connection() {
 #[tokio::test]
 async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
     use engine::driver::fetch::{
-        Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, Page,
-        PageRows, PageSink,
+        Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow,
+        LimitImpl, Page, PageRows, PageSink,
     };
 
     struct Collect {
@@ -279,6 +279,11 @@ async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
         applied.consistency,
         Consistency::Moving,
         "续取是对端从头重跑：可能漂移，不能报 Stable"
+    );
+    assert_eq!(
+        applied.limit,
+        LimitImpl::Unknown,
+        "插件驱动不在内核能力表里：上限层只能报「无法判定」，不替对端宣称"
     );
 
     // 续取第 2 页：对端仍从第 1 行开始给，宿主丢掉前 500 行
