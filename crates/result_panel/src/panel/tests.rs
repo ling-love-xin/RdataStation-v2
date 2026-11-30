@@ -3902,7 +3902,7 @@ fn set_segment_rows_clamps_to_the_minimum(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(
         cx.update(|_, app| panel.read(app).segment_rows()),
         crate::ui::RESULT_SEGMENT_ROWS_DEFAULT,
-        "默认一段 = 1000 行（与编辑器 SEGMENT_ROWS 同值）"
+        "默认一段 = 500 行（与设置项 `result_panel.segment_rows` 的默认同值）"
     );
 
     cx.update(|_, app| panel.update(app, |p, cx| p.set_segment_rows(500, cx)));

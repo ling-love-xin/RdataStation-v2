@@ -169,39 +169,6 @@ pub fn status_segments(status: &ResultStatus) -> (String, String) {
     (left, right)
 }
 
-/// 单次查询的行数上限（对齐 engine `services/sql_service.rs` 的 `MAX_QUERY_ROWS = 10_000`；
-/// 本 crate 不跨模块搬 engine 常量，仅状态行文案引用同一口径）。
-pub const MAX_SINGLE_SEGMENT_ROWS: usize = 10_000;
-
-/// 窗口分段加载的代价说明（落实 engine `sql_service.rs:78-79`「这条取舍要写在界面上，
-/// 不能假装它和游标等价」）：每段重跑一次查询，`ORDER BY` 不稳时两段之间可能重复 /
-/// 跳过行。只挂在「还有更多」/「截断」提示的 tooltip 上，不常驻占状态行宽度。
-pub const WINDOW_FETCH_NOTICE: &str = "分段加载：每段重跑查询；无稳定 ORDER BY 时行可能重复或跳过";
-
-/// 状态行「还有更多」提示：这段拿满、可能还有下一段（`has_more`）。
-pub fn fetch_more_hint(status: &ResultStatus) -> Option<&'static str> {
-    status.has_more.then_some("还有更多 · 滚动到底继续加载")
-}
-
-/// 撞单段上限且已到底（`truncated_hint` 有值、`!has_more`）：文案明确是「被截断、结果
-/// 不完整」，区别于「正常取完」。分段中同时挂截断信号属防御组合，此处不重复出警告
-/// （旧 `truncated_hint` 由渲染层兜底显示）。
-pub fn truncation_notice(status: &ResultStatus) -> Option<String> {
-    if status.truncated_hint.is_some() && !status.has_more {
-        Some(format!(
-            "已达单段上限 {} 行 · 结果不完整",
-            thousands(MAX_SINGLE_SEGMENT_ROWS)
-        ))
-    } else {
-        None
-    }
-}
-
-/// 是否需要挂窗口代价 tooltip：分段中或被截断时给。
-pub fn window_fetch_active(status: &ResultStatus) -> bool {
-    status.has_more || status.truncated_hint.is_some()
-}
-
 /// 底部动作状态行的**占位动作钮**（写操作段仍未接线，翻页段已由面板注入真钮）。
 ///
 /// 顺序对齐 DBeaver 底部动作条（`plugin.xml` 的三个 status 子贡献点
@@ -432,13 +399,6 @@ pub fn status_config_items(
         .into_iter()
         .map(|command| (command, command.menu_label(), !hidden.contains(&command)))
         .collect()
-}
-
-/// 截断提示文案（达到驱动行数上限时；原型 §2.4 的口径是 `已截断至 N 行`）
-///
-/// 只报**我们真拿到多少行**；上限是驱动侧的事（`engine` 侧 10000 行），编辑器不猜那个数。
-pub fn truncated_hint(rows: usize) -> String {
-    format!("已截断至 {} 行", thousands(rows))
 }
 
 /// 千分位（原型里的 `1,204`；用于行数 / 统计计数等非负整数）

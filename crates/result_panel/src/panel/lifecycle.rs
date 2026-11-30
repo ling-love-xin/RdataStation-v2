@@ -462,7 +462,7 @@ impl ResultPanel {
             panel_maximized: false,
             // 【计算行数】还没算过总行数（钮显示图标 + 「计算行数」）
             row_count_note: None,
-            // 【R6 段大小】默认一段 1000 行（与编辑器 `execution::SEGMENT_ROWS` 同值，
+            // 【R6 段大小】默认一段 500 行（与设置项 `result_panel.segment_rows` 的默认同值，
             // 面板接管后编辑器按本值下发 limit）
             segment_rows: crate::ui::RESULT_SEGMENT_ROWS_DEFAULT,
             right_sidebar_height: px(crate::ui::RESULT_SIDEBAR_RIGHT_HEIGHT * 16.0),

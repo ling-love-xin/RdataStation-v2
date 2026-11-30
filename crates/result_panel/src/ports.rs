@@ -21,7 +21,8 @@ use crate::export::ExportFormat;
 /// 【分页】状态栏翻页目标（**纯视图滚动，不重查源库**）
 ///
 /// 为什么是滚动而不是带 OFFSET 重取：`fetch_next` 那套分段取数依赖源库给出**稳定顺序**，
-/// 无 `ORDER BY` 的查询上翻页会重复 / 跳行（`WINDOW_FETCH_NOTICE` 已就此提示）；而已抓到的
+/// 无 `ORDER BY` 的查询上翻页会重复 / 跳行（状态行的取数注意条已按 `FetchConsistency`
+/// 就此提示）；而已抓到的
 /// 行本来就在内存里，翻页只是把视口挪过去——零重查、零风险，且「末页」不需要下发 COUNT
 /// （末页 = 已抓到的最后一行，语义是"到底了"而不是"库里的第 N 页"）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

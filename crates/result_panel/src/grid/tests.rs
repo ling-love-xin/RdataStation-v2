@@ -20,19 +20,14 @@ use crate::grid::view_rows::compare_cells;
 use crate::ports::{FindCriteria, Presentation};
 use gpui_kit::ImageFormat;
 use crate::grid::{
-    CELL_DISPLAY_LIMIT, ContextAction, ContextTarget, GridSelection, MAX_SINGLE_SEGMENT_ROWS,
-    ResultGridDelegate, ResultMatch, ResultStatus, ResultToolbar, SelectionStatKind,
-    SelectionStatPrefs, WINDOW_FETCH_NOTICE, can_edit_cell, column_browser_menu_items,
-    column_distinct_values,
-    column_menu_items, column_stats, column_stats_from_values, context_menu_items, duration_text,
-    fetch_more_hint, filter_panel_menu_item, filter_settings_menu_items, filters_menu_items,
-    format_cell_text,
-    format_cell_text_with,
-    layout_presentation_menu_items, reset_cell_applicable, row_action_state,
-    row_number_menu_items, row_target_state,
-    selection_stat_menu_items, selection_statistics, stats_lines, status_action_placeholders,
-    status_segments, thousands, truncated_hint, truncation_notice, validate_edit_value,
-    window_fetch_active,
+    CELL_DISPLAY_LIMIT, ContextAction, ContextTarget, GridSelection, ResultGridDelegate,
+    ResultMatch, ResultStatus, ResultToolbar, SelectionStatKind, SelectionStatPrefs,
+    can_edit_cell, column_browser_menu_items, column_distinct_values, column_menu_items,
+    column_stats, column_stats_from_values, context_menu_items, duration_text,
+    filter_panel_menu_item, filter_settings_menu_items, filters_menu_items, format_cell_text,
+    format_cell_text_with, layout_presentation_menu_items, reset_cell_applicable, row_action_state,
+    row_number_menu_items, row_target_state, selection_stat_menu_items, selection_statistics,
+    stats_lines, status_action_placeholders, status_segments, thousands, validate_edit_value,
 };
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
 use crate::store::{ColumnKind, ColumnType};
@@ -1920,12 +1915,6 @@ fn an_empty_grid_has_no_gutter(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx: &mut App| assert_eq!(grid.columns_count(cx), 0));
 }
 
-/// 截断提示按原型 §2.4 的口径（`已截断至 N 行`），数字带千分位
-#[test]
-fn truncation_hint_names_the_real_row_count() {
-    assert_eq!(truncated_hint(10_000), "已截断至 10,000 行");
-}
-
 /// 工具栏左段：`行数 N` │ `耗时 1.2s` │ `来源摘要` │ `连接名`，没有的东西不占位
 #[test]
 fn toolbar_segments_follow_the_prototype_order() {
@@ -2024,63 +2013,6 @@ fn a_partial_result_shows_a_plus_after_the_count() {
         selected_cells: 0,
     };
     assert_eq!(status_segments(&partial).0, "共 1,000+ 行");
-}
-
-/// 【P0-2a】状态行分段语义：分段中提示「还有更多」；撞单段上限且到底才出「不完整」警告；
-/// 正常取完两者都不提示；窗口代价 tooltip 只在分段中 / 截断时挂。
-#[test]
-fn status_fetch_and_truncation_hints_follow_state_combination() {
-    // 正常取完：无任何额外提示
-    let done = ResultStatus {
-        total_rows: 120,
-        selected_row: None,
-        selected_cell: None,
-        truncated_hint: None,
-        has_more: false,
-        selected_rows: 0,
-        selected_columns: 0,
-        selected_cells: 0,
-    };
-    assert_eq!(fetch_more_hint(&done), None);
-    assert_eq!(truncation_notice(&done), None);
-    assert!(!window_fetch_active(&done));
-
-    // 分段中：「还有更多」，不出截断警告
-    let partial = ResultStatus {
-        has_more: true,
-        ..done.clone()
-    };
-    assert_eq!(
-        fetch_more_hint(&partial),
-        Some("还有更多 · 滚动到底继续加载")
-    );
-    assert_eq!(truncation_notice(&partial), None);
-    assert!(window_fetch_active(&partial));
-
-    // 撞上限、已到底：出「不完整」警告，文案点明 10,000 上限口径
-    let capped = ResultStatus {
-        truncated_hint: Some("已截断至 10,000 行".to_string()),
-        has_more: false,
-        ..done.clone()
-    };
-    assert_eq!(fetch_more_hint(&capped), None);
-    let notice = truncation_notice(&capped).expect("到底且截断必出警告");
-    assert!(notice.contains("10,000"), "文案须点明单段上限口径");
-    assert!(notice.contains("不完整"));
-    assert!(window_fetch_active(&capped));
-
-    // 防御组合（分段中 + 截断信号）：截断警告让位给「还有更多」，不重复出警告
-    let mixed = ResultStatus {
-        truncated_hint: Some("已截断至 10,000 行".to_string()),
-        has_more: true,
-        ..done.clone()
-    };
-    assert!(truncation_notice(&mixed).is_none());
-    assert!(window_fetch_active(&mixed));
-
-    // 窗口代价文案与 engine 分段取舍一致；上限口径对齐 engine MAX_QUERY_ROWS
-    assert!(WINDOW_FETCH_NOTICE.contains("ORDER BY"));
-    assert_eq!(MAX_SINGLE_SEGMENT_ROWS, 10_000);
 }
 
 /// 【#26】底部动作状态行占位钮清单：顺序对齐 DBeaver 三段（写操作 ‖ 翻页 ‖ 系统），
