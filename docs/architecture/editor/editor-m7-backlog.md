@@ -106,6 +106,7 @@
 - `cargo check --offline -p rds-editor-model -p rds-editor-ui --tests` exit 0（7m22s，无新增 warning）。
 - 全绿：`chrome` 17、`panel_view` 25、`panel` 20、`edit_commands` 9、`editor_gateway` 58、`rds-editor-model --lib` 27。
 - 期间两条红都已修：① 编译 `E0599`（`model.entries().iter()`，`entries()` 已改成迭代器）；② `panel` 那条 `Toolbar <= Palette` 断言随布局扩品类失效，改成对各位置都包含于 `Menu`。
+- 落 `main` 前已 rebase 到当时最新 `main`（`a70e9a45`，含并行线三条 result_panel 文档提交）：`cargo check` 24.56s exit 0，六组测试重跑同步全绿（`chrome` 17 / `panel_view` 25 / `panel` 20 / `edit_commands` 9 / `editor_gateway` 58 / `editor-model lib` 27）。
 
 **未做**：组折叠（`ToolbarLayout.folded` 不进渲染）；§4 表里 5 项的能力前置。**既有缺陷（非本刀引入）**：`EditorView::toolbar()` 的 `bookmarked` 仍硬传 `false`（`crates/editor/ui/src/panel/view.rs:647`），所以工具栏上「书签」按钮的开关态在视图层永不亮——`PanelState::has_bookmark(line)` 已存在，卡点是 `toolbar()` 不取 `cx`、拿不到光标行；要修需改签名为 `toolbar(&self, cx: &App)` 并同步 `tests/panel_view.rs` 两处调用。**待拍板**：主执行是否改回 `Replace`（当前 `Execute` 与 `ExecuteNewSet` 同落 `NewSet`）。
 
