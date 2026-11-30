@@ -32,7 +32,8 @@ pub(crate) struct SidePanel<'a, H: 'static> {
 ///
 /// 暂存区是列表（固定高度 + 内部滚动），块头动作 = 导入 / 导出 / 添加；
 /// 类型区是树（吃剩余高度，分类可折叠），块头动作 = 新增驱动（有缺口时改为安装驱动）。
-/// 两块**不画描边**，靠 `theme.colors.muted` 底色 + 间距区分边界，内容一直铺到右侧分隔线。
+/// 两块**不画描边**，靠块头 `theme.colors.group_box` / 正文 `theme.colors.list_head` 的底色差
+/// + 间距区分边界，内容一直铺到右侧分隔线。
 /// 折叠走 `Collapsible`，不手写 `when(!collapsed)`。
 /// 几何由 `connection_render_matrix` 与 `staging_list_sits_above_type_tree` 钉住。
 ///
@@ -89,8 +90,10 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
         .h(rems(STAGING_H))
         .min_h(rems(STAGING_H))
         .max_h(rems(STAGING_H))
-        // 内容区用「次背景色」：块头（muted）独占一档，正文只在它下面浅一档，
+        // 内容区用「列表底色」：块头（group_box）比正文暗一档，
         // 边界全靠底色区分，不描边（用户 2026-11-30 口径）。
+        // 块头不用 `muted`：暗色下 muted 比正文亮一大截（会成一条亮头带，且 12px 辅助文字
+        // 在 muted 上只有 3.16:1）；`group_box` 明暗两套都比正文暗、辅助文字 4.68 / 5.19 达标。
         .bg(theme.colors.list_head)
         .overflow_hidden()
         .when_some(draft_list, |d, list| d.child(List::new(list)));
@@ -103,7 +106,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
         // 块头整条独占底色并铺满侧栏宽（不留左右外距），和正文的次底色拉开一档。
         .px_2()
         .py_1()
-        .bg(theme.colors.muted)
+        .bg(theme.colors.group_box)
         .child(
             Button::new("staging-collapse")
                 .ghost()
@@ -248,7 +251,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
         .justify_between()
         .px_2()
         .py_1()
-        .bg(theme.colors.muted)
+        .bg(theme.colors.group_box)
         .child(
             Button::new("types-collapse")
                 .ghost()

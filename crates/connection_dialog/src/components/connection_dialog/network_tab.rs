@@ -187,6 +187,9 @@ pub(crate) fn network_tab_ui<H: 'static>(
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.colors.danger)
+                // 自带底面：断链文案是 danger 色，压在本页 muted 底色上暗色只有 3.06:1；
+                // 放到 `background` 上 4.61:1 达标，也让断点卡从路径里“凸”出来。
+                .bg(theme.colors.background)
                 .child(
                     div()
                         .text_xs()

@@ -34,9 +34,19 @@ pub(crate) fn result_row_ui<H: 'static>(
             .items_center()
             .gap_1()
             .text_xs()
-            .text_color(color)
-            .child(icon.size(rems(crate::ui::ICON_SIZE_SM)))
-            .child(line.summary.clone()),
+            // 语义色只给图标：12px 正文压在本页底色上时 danger / warning 在暗色只有 3.06 / 3.6，
+            // 语义色留在「图标」这一层做提示，文字统一走 foreground（明暗两套 ≥ 6.8:1）。
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(color)
+                    .child(icon.size(rems(crate::ui::ICON_SIZE_SM))),
+            )
+            .child(
+                div()
+                    .text_color(theme.colors.foreground)
+                    .child(line.summary.clone()),
+            ),
     );
     if result_needs_detail(&line.summary) || line.detail.is_some() {
         let is_expanded = expanded.get();
@@ -47,7 +57,7 @@ pub(crate) fn result_row_ui<H: 'static>(
                     // kit 观测：窗口用例断言「展开后正文才可见」。
                     .test_support()
                     .text_xs()
-                    .text_color(theme.colors.muted_foreground)
+                    .text_color(theme.colors.foreground)
                     .max_h(rems(6.))
                     .overflow_y_scroll()
                     .child(line.detail_text().to_string()),
@@ -66,7 +76,7 @@ pub(crate) fn result_row_ui<H: 'static>(
                     Button::new("conn-result-toggle")
                         .ghost()
                         .with_size(Size::XSmall)
-                        .text_color(theme.colors.primary)
+                        .text_color(theme.colors.foreground)
                         .child(if is_expanded {
                             tr("收起")
                         } else {
@@ -82,7 +92,7 @@ pub(crate) fn result_row_ui<H: 'static>(
                     Button::new("conn-result-copy")
                         .ghost()
                         .with_size(Size::XSmall)
-                        .text_color(theme.colors.primary)
+                        .text_color(theme.colors.foreground)
                         .child(tr("复制"))
                         .on_click(move |_, _, app| {
                             app.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
