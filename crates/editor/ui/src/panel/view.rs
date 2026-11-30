@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
 use editor_model::lang::LangProfile;
+use editor_model::readonly::ReadOnly;
 use editor_model::recovery::SavedDoc;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
@@ -167,6 +168,21 @@ impl EditorView {
     /// 翻转面板脏标（落盘成功后由宿主翻回 false；`panel_mut` 后调用方负责 `notify`）
     pub fn set_dirty(&mut self, dirty: bool) {
         self.panel.set_dirty(dirty);
+    }
+
+    /// 宿主回写锁快照（项目开关 / 连接策略变化时推过来）
+    ///
+    /// 面板快照与**内核只读位**必须一起走：只翻快照不翻内核，正文照样能敲字，
+    /// 状态栏又已经写着"只读"——那是最糟的一种不一致。变化才发事件与重绘（每帧调也不会抖动）。
+    pub fn set_lock(&mut self, lock: ReadOnly, cx: &mut Context<Self>) {
+        if !self.panel.set_lock(lock) {
+            return;
+        }
+        let read_only = !lock.can_edit();
+        self.body
+            .update(cx, |body, cx| body.set_read_only(read_only, cx));
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
     }
 
     /// 注入命令出口（重复注入以后一次为准）
@@ -607,7 +623,7 @@ impl EditorView {
         status_bar::build(&status_bar::Input {
             title: self.panel.title(),
             dirty: self.panel.dirty(),
-            read_only: self.panel.read_only(),
+            lock: self.panel.lock(),
             tier: self.panel.doc().tier(),
             shape: spec.shape,
             exec: self.panel.session().backend(),

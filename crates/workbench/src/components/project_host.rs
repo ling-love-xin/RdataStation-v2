@@ -129,6 +129,9 @@ pub fn build_host(
             let root = shared.project.borrow().as_ref().map(|p| p.root.clone());
             tracing::info!(root = ?root, "【探针】on_opened：项目已打开/切换完成，宿主刷新连接与资源");
             refresh_after_open(&shared, cx);
+            // 项目锁可能随这次打开换了一档（只读项目 / 另一实例占用）：已打开的文档要立刻
+            // 跟着变，不能等下次打开。工作台不认识锁的维度，只喊一声（M7-1c）。
+            refresh_editor_locks(&shared, cx);
             // M6：资产库列表随项目切换重新取数——面板可能正开着，不重取会一直
             // 显示上一项目的存档（“切了项目但内容没变”是最难发现的一类错）。
             // 草稿箱同一理由：loaded 缓存不失效会残留上一项目的内容（需手动刷新）。
@@ -145,7 +148,11 @@ pub fn build_host(
     // P_/GP_；选中与导航缓存一并归零（同一 refresh_after_open 逻辑，root=None）。
     let on_closed = {
         let shared = shared.clone();
-        Rc::new(move |cx: &mut App| refresh_after_open(&shared, cx))
+        Rc::new(move |cx: &mut App| {
+            refresh_after_open(&shared, cx);
+            // 关项目 = 解锁：还开着的文档必须立刻恢复可编辑（否则"关了项目还是打不了字"）
+            refresh_editor_locks(&shared, cx);
+        })
     };
 
     project::ui::ProjectUiHost::new(
@@ -171,6 +178,17 @@ pub fn build_host(
             settings::SettingsService::set_project_last_create_location(path, cx)
         }),
     )
+}
+
+/// 项目锁换了档 → 让编辑器重读全部已打开文档的锁（正文只读位 + 状态栏徽标一起走）。
+///
+/// 为什么放在这里：项目锁的写入点只有 project 侧（打开 / 关闭项目），工作台只是它的宿主；
+/// 编辑器接缝那侧不认"项目"这个概念，只知道"锁变了，重读一遍"。未装配时静默为空
+/// （与 `editor_gateway()` 的其余读口同口径）。
+fn refresh_editor_locks(shared: &Shared, cx: &mut App) {
+    if let Some(gateway) = shared.editor_gateway() {
+        gateway.refresh_locks(cx);
+    }
 }
 
 /// 默认连接的候选来源（U3）：把工作台当前的连接列表（全局 + 当前项目）投影成
@@ -618,6 +636,9 @@ mod tests {
 
         /// 假网关不产诊断：本用例只看草稿清单，泵喊一声即返回
         fn refresh_diagnostics(&self, _cx: &mut App) {}
+
+        /// 假网关没有面板实体，锁刷新无所指：本用例只验"喊了没喊"另在 seam 侧覆盖
+        fn refresh_locks(&self, _cx: &mut App) {}
     }
 
     fn face(key: &str, untitled: bool) -> DocumentFace {

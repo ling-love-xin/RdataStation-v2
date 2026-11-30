@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService};
@@ -22,7 +23,7 @@ use editor_model::limits::{HUGE_FILE_BYTES, LARGE_FILE_BYTES};
 use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
-use workbench::editor_seam::{DocKey, DocPreset, DocTier, EditorGateway};
+use workbench::editor_seam::{DocKey, DocPreset, DocTier, EditorGateway, EditorSignal};
 
 use rds_app::editor_adapter::EditorAdapter;
 use rds_app::editor_gateway::AppEditorGateway;
@@ -217,6 +218,18 @@ impl ProjectPort for WritableProject {
     }
 }
 
+/// 可切换锁的项目口：模拟"文档打开之后项目被锁上 / 又被解锁"（`project_ui.read_only` 的两种变化）
+struct LockableProject(Arc<AtomicBool>);
+
+impl ProjectPort for LockableProject {
+    fn root(&self) -> Option<String> {
+        Some("D:/proj".to_string())
+    }
+    fn read_only(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// 文档元数据口：只记下"本机层被写了什么"，读永远给空快照
 #[derive(Default)]
 struct FakeMeta {
@@ -320,6 +333,45 @@ fn boot_with_meta(
         let gateway = AppEditorGateway::new_with_meta(
             adapter_with_file(exec.clone(), Arc::clone(&file)),
             meta.clone(),
+        );
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
+}
+
+/// 项目锁可切换的装配（验证"文档打开之后锁还换得动"）
+fn adapter_with_lockable(
+    exec: Arc<FakeExec>,
+    file: Arc<FakeFile>,
+    lock: Arc<AtomicBool>,
+) -> EditorAdapter {
+    let ports: Ports = Builder::new()
+        .connection(Arc::new(Connected))
+        .metadata(Arc::new(EmptyMetadata))
+        .file(file)
+        .env(Arc::new(EmptyEnv))
+        .kernel(Arc::new(EmptyKernel))
+        .history(Arc::new(EmptyHistory))
+        .project(Arc::new(LockableProject(lock)))
+        .build()
+        .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+    EditorAdapter::new(ports, exec)
+}
+
+fn boot_with_lockable(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+    file: Arc<FakeFile>,
+    lock: Arc<AtomicBool>,
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let gateway = AppEditorGateway::new_with_meta(
+            adapter_with_lockable(exec.clone(), Arc::clone(&file), Arc::clone(&lock)),
+            None,
         );
         *slot_in.borrow_mut() = Some(gateway);
         Root::new(cx.new(|_| Blank), window, cx)
@@ -499,6 +551,73 @@ fn a_huge_file_opens_read_only_without_touching_the_disk(cx: &mut TestAppContext
     );
     let notice = face.notice.expect("只读原因必须说出来，不能静默变灰");
     assert!(notice.contains("未加载"), "{notice}");
+}
+
+/// 项目锁换档必须推到**已打开**的面板上（文档不重开、正文与徽标一起翻）。
+///
+/// 证据链分两段：这里验"接缝真把变化送了进去"——`refresh_locks` → `EditorView::set_lock`
+/// → 真的变了才 `emit(StatusChanged)`，信号座里新出现的这条就是"面板实体被 update 过"；
+/// "锁落到内核只读位 / 徽标说出原因"由 `ui/tests/panel_view.rs` 的 `set_lock` 用例闭合。
+#[gpui_kit::test]
+fn a_project_lock_flip_reaches_an_open_panel(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let path = "D:/proj/orders.sql";
+    let file = Arc::new(FakeFile::new(&[(path, "select 1;")]));
+    let lock = Arc::new(AtomicBool::new(false));
+    let (gateway, cx) = boot_with_lockable(cx, exec, file, Arc::clone(&lock));
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new(path), false, None, window, cx)
+            .expect("打开可写文件")
+            .key
+    });
+    let face = |key: &DocKey| {
+        gateway
+            .documents()
+            .into_iter()
+            .find(|face| &face.key == key)
+            .expect("文件应在文档清单里")
+    };
+    assert!(!face(&key).read_only, "未上锁时可编辑");
+
+    // 先建面板实体（进 `views` 缓存），再建信号座
+    let factory = gateway.panel(&key).expect("已打开文档必须有面板");
+    cx.update(|window, cx| factory(window, cx));
+    let seat = cx.update(|_, cx| gateway.signals(&key, cx)).expect("座");
+    cx.update(|_, cx| {
+        assert!(seat.read(cx).pending().is_empty(), "建面板本身不产信号");
+    });
+
+    // 上锁 → 推一次：面向宿主的一侧现读为只读，面板实体收到一条 StatusChanged
+    lock.store(true, Ordering::SeqCst);
+    assert!(face(&key).read_only, "文档面的只读位必须现读项目锁");
+    cx.update(|_, cx| gateway.refresh_locks(cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let signals = seat.read(cx).pending();
+        assert_eq!(signals.len(), 1, "锁变化恰好一条信号，实际 {signals:?}");
+        assert!(
+            matches!(&signals[0], EditorSignal::StatusChanged(k) if k == &key),
+            "只有 StatusChanged 才是「面板快照与内核一起翻了」"
+        );
+    });
+
+    // 解锁 → 再推一次：又来一条（"关了项目还是打不了字"由这一条挡住）
+    lock.store(false, Ordering::SeqCst);
+    cx.update(|_, cx| gateway.refresh_locks(cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(seat.read(cx).pending().len(), 2, "解锁同样要推");
+    });
+    assert!(!face(&key).read_only, "解锁后文档面恢复可编辑");
+
+    // 没变化不重发：宿主每秒泵可能反复喊，假信号会把订阅方刷满
+    cx.update(|_, cx| gateway.refresh_locks(cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(seat.read(cx).pending().len(), 2, "不变则不发");
+    });
 }
 
 /// 大文件（50 MiB–200 MiB）：照常读、仍可写，但档位与降级要说出来。

@@ -5,6 +5,7 @@ use editor_model::command::{SpecView, UiState};
 use editor_model::ids::CommandId;
 use editor_model::lang::registry::SQL_PROFILE;
 use editor_model::limits::FileTier;
+use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 
@@ -183,7 +184,7 @@ fn status_left_reports_document_identity() {
     let model = status_bar::build(&Input {
         title: "  ",
         dirty: true,
-        read_only: true,
+        lock: ReadOnly::NONE.with_view_only(true),
         tier: FileTier::Normal,
         shape: Shape::Cells,
         exec: None,
@@ -197,9 +198,35 @@ fn status_left_reports_document_identity() {
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("未命名 · 未保存 · 只读 · 单元格")
+        Some("未命名 · 未保存 · 只读 · 查看态文档 · 单元格"),
+        "徽标必须带原因：只给一个灰字，用户不知道为什么打不了字"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning, "脏点比只读更重");
+}
+
+#[test]
+fn status_badge_names_a_project_lock() {
+    // 项目锁与查看态都成立时，说项目那条（用户能自己解开的就是它）
+    let summary = Summary::default();
+    let model = status_bar::build(&Input {
+        title: "orders.sql",
+        dirty: false,
+        lock: ReadOnly::NONE.with_project(true).with_view_only(true),
+        tier: FileTier::Normal,
+        shape: Shape::Single,
+        exec: None,
+        channel: None,
+        schema: None,
+        lsp: None,
+        lsp_ready: false,
+        cursor: None,
+        selections: 0,
+        diagnostics: Some(&summary),
+    });
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("orders.sql · 只读 · 项目只读模式 · 单文档")
+    );
 }
 
 #[test]
@@ -207,7 +234,7 @@ fn status_center_reports_executor_and_language_service() {
     let mut model_input = Input {
         title: "query.sql",
         dirty: false,
-        read_only: false,
+        lock: ReadOnly::NONE,
         tier: FileTier::Normal,
         shape: Shape::Single,
         exec: None,
@@ -258,7 +285,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
     let model = status_bar::build(&Input {
         title: "a.sql",
         dirty: false,
-        read_only: false,
+        lock: ReadOnly::NONE,
         tier: FileTier::Normal,
         shape: Shape::Single,
         exec: Some(BackendKind::Connection),
@@ -282,7 +309,7 @@ fn status_right_is_empty_when_no_diagnostics() {
     let model = status_bar::build(&Input {
         title: "a.sql",
         dirty: false,
-        read_only: false,
+        lock: ReadOnly::NONE,
         tier: FileTier::Normal,
         shape: Shape::Single,
         exec: Some(BackendKind::Connection),
@@ -309,7 +336,7 @@ fn status_tone_only_upgrades_to_heaviest() {
     let model = status_bar::build(&Input {
         title: "a.sql",
         dirty: false,
-        read_only: false,
+        lock: ReadOnly::NONE,
         tier: FileTier::Normal,
         shape: Shape::Single,
         exec: Some(BackendKind::Process),
@@ -329,7 +356,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
     let base = |tier: FileTier| Input {
         title: "big.sql",
         dirty: false,
-        read_only: tier.read_only(),
+        lock: ReadOnly::from_tier(tier),
         tier,
         shape: Shape::Single,
         exec: None,

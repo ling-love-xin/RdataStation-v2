@@ -609,7 +609,7 @@ impl AppEditorGateway {
             return;
         }
 
-        let (spec, profile, doc, bind, read_only, title, tier) = {
+        let (spec, profile, doc, bind, lock, title, tier) = {
             let adapter = self.adapter.borrow();
             let spec = adapter.spec(id).unwrap_or(SQL_SPEC);
             let registry = LangRegistry::new();
@@ -619,10 +619,12 @@ impl AppEditorGateway {
                 .binding(id)
                 .cloned()
                 .unwrap_or_else(SessionBind::readonly);
-            let read_only = adapter.read_only(id);
+            // 整套锁快照过面板：状态栏要按 `LockCause` 说"为什么打不了字"，
+            // 只交一个布尔就只剩灰字（`ReadOnly::status_text` 的唯一消费点在这条链上）
+            let lock = adapter.lock(id);
             let title = adapter.title(id).unwrap_or_else(|| id.as_str().to_string());
             let tier = adapter.tier(id);
-            (spec, profile, doc, bind, read_only, title, tier)
+            (spec, profile, doc, bind, lock, title, tier)
         };
         // 两档分叉（矩阵 §0）：SQL 单篇 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
         // 其它可执行文档（.rdsnote 单元、有运行候选的语言）→ 输出区基础档；
@@ -637,7 +639,7 @@ impl AppEditorGateway {
             SpecView::new(spec.shape(), spec.lang()).with_profile(Some(profile)),
             DocView::new(title, rev)
                 .with_dirty(dirty)
-                .with_read_only(read_only)
+                .with_lock(lock)
                 // 档位带给面板：状态栏的档位段与"未加载内容"横幅都读这一份
                 .with_tier(tier),
             SessionView::new(bind.backend(), backend_label(bind.backend())),
@@ -1201,6 +1203,39 @@ impl EditorGateway for AppEditorGateway {
     /// 诊断一拍（工作台每秒泵调一次；口径全在 `pump_diagnostics` 上）
     fn refresh_diagnostics(&self, cx: &mut App) {
         self.pump_diagnostics(cx);
+    }
+
+    /// 项目锁 / 连接策略变化：逐份**现读**锁快照推回面板（正文只读位与徽标一起翻）
+    ///
+    /// 项目可能在文档打开之后被锁上（另一实例占用）或解锁（关闭项目），打开那一刻的快照
+    /// 不足以兑现"只读文档打不了字"。这里不缓存、不比对上次——比对交给 `EditorView::set_lock`
+    /// （它只在真的变了才 emit + notify，多喊几声也不会抖动）。
+    fn refresh_locks(&self, cx: &mut App) {
+        // 先取齐"文档 + 锁"，再逐个 update：借用 adapter 期间不能 update 实体（会再借 adapter）
+        let docs: Vec<(DocumentId, editor_model::readonly::ReadOnly)> = {
+            let adapter = self.adapter.borrow();
+            adapter
+                .store()
+                .docs()
+                .iter()
+                .map(|doc| (doc.id().clone(), adapter.lock(doc.id())))
+                .collect()
+        };
+        if docs.is_empty() {
+            return;
+        }
+        let views: Vec<(DocumentId, Entity<EditorView>)> = self
+            .views
+            .borrow()
+            .iter()
+            .map(|(id, view)| (id.clone(), view.clone()))
+            .collect();
+        for (id, lock) in docs {
+            let Some(view) = views.iter().find(|(key, _)| key == &id).map(|(_, v)| v) else {
+                continue;
+            };
+            view.update(cx, |view, view_cx| view.set_lock(lock, view_cx));
+        }
     }
 }
 

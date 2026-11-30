@@ -7,6 +7,7 @@
 
 use editor_model::channel::ExecChannel;
 use editor_model::limits::FileTier;
+use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 
@@ -52,7 +53,8 @@ pub struct Input<'a> {
     /// 文档标题（空串按"未命名"显示）
     pub title: &'a str,
     pub dirty: bool,
-    pub read_only: bool,
+    /// 只读锁（四维判据；徽标文案由 `ReadOnly::status_text()` 给，本层不自己拼原因）
+    pub lock: ReadOnly,
     /// 文件档位（`Normal` 不显示；大文件 / 超大文件要在状态栏说出来）
     pub tier: FileTier,
     pub shape: Shape,
@@ -113,6 +115,7 @@ impl StatusBarModel {
 /// 从左到右算状态栏
 pub fn build(input: &Input) -> StatusBarModel {
     let mut segments = Vec::new();
+    let locked = !input.lock.can_edit();
 
     // 左：文档身份与改动状态
     let title = if input.title.trim().is_empty() {
@@ -123,7 +126,7 @@ pub fn build(input: &Input) -> StatusBarModel {
     segments.push(Segment {
         slot: Slot::Left,
         text: title.to_string(),
-        tone: if input.read_only { Tone::Muted } else { Tone::Normal },
+        tone: if locked { Tone::Muted } else { Tone::Normal },
     });
     if input.dirty {
         segments.push(Segment {
@@ -133,10 +136,12 @@ pub fn build(input: &Input) -> StatusBarModel {
             tone: Tone::Warning,
         });
     }
-    if input.read_only {
+    if let Some(text) = input.lock.status_text() {
+        // 文案含原因（"只读 · 项目只读模式"）：只给一个灰字等于不回答"为什么打不了字"。
+        // 超大文件例外——只说"只读"，理由交给下面那一段（同一件事不说两遍）
         segments.push(Segment {
             slot: Slot::Left,
-            text: "只读".to_string(),
+            text: text.to_string(),
             tone: Tone::Muted,
         });
     }

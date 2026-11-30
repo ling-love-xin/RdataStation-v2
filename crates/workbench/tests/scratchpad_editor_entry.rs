@@ -237,6 +237,8 @@ impl EditorGateway for RecordingGateway {
 
     /// 诊断泵与本测试的合同（草稿入口）无关：喊一声不做事，别真的去读目录
     fn refresh_diagnostics(&self, _cx: &mut App) {}
+
+    fn refresh_locks(&self, _cx: &mut App) {}
 }
 
 /// 把工作台装进窗口（根视图包 `Root`：`WorkbenchView::render` 要挂对话框层），

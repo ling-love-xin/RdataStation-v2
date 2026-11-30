@@ -23,6 +23,7 @@ use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::DocumentId;
 use editor_model::channel::ExecChannel;
 use editor_model::limits::FileTier;
+use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
 use editor_model::toolbar::ToolbarLayout;
 
@@ -32,7 +33,8 @@ pub struct DocView {
     title: String,
     rev: u64,
     dirty: bool,
-    read_only: bool,
+    /// 只读锁的四维快照（`model::readonly`，唯一判据；状态栏按它说原因）
+    lock: ReadOnly,
     /// 文件档位（状态栏档位段与"未加载内容"横幅的判据；新建文档恒 `Normal`）
     tier: FileTier,
 }
@@ -43,7 +45,7 @@ impl DocView {
             title: title.into(),
             rev,
             dirty: false,
-            read_only: false,
+            lock: ReadOnly::NONE,
             tier: FileTier::Normal,
         }
     }
@@ -53,8 +55,15 @@ impl DocView {
         self
     }
 
+    /// 查看态（只置 `view_only` 一维：档位与项目锁各有自己的入口，不在这里混写）
     pub fn with_read_only(mut self, read_only: bool) -> Self {
-        self.read_only = read_only;
+        self.lock = self.lock.with_view_only(read_only);
+        self
+    }
+
+    /// 整套锁快照（宿主从适配器拿到 `ReadOnly` 后整份交过来）
+    pub fn with_lock(mut self, lock: ReadOnly) -> Self {
+        self.lock = lock;
         self
     }
 
@@ -75,8 +84,14 @@ impl DocView {
         self.dirty
     }
 
+    /// 能不能改（四维全放行）
     pub fn read_only(&self) -> bool {
-        self.read_only
+        !self.lock.can_edit()
+    }
+
+    /// 锁快照本体（状态栏据此说"为什么只读"）
+    pub fn lock(&self) -> ReadOnly {
+        self.lock
     }
 
     pub fn tier(&self) -> FileTier {
@@ -236,6 +251,20 @@ impl EditorPanel {
 
     pub fn read_only(&self) -> bool {
         self.doc.read_only()
+    }
+
+    /// 锁快照本体（状态栏据此说"为什么只读"）
+    pub fn lock(&self) -> ReadOnly {
+        self.doc.lock()
+    }
+
+    /// 宿主回写锁快照（项目开关 / 连接策略变化时推过来）；返回是否真的变了
+    pub fn set_lock(&mut self, lock: ReadOnly) -> bool {
+        if self.doc.lock() == lock {
+            return false;
+        }
+        self.doc = self.doc.clone().with_lock(lock);
+        true
     }
 
     // ---------------------------------------------------------------- 只读快照

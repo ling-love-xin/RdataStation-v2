@@ -16,6 +16,7 @@ use editor_model::channel::ExecChannel;
 use editor_model::command::{Place, SpecView};
 use editor_model::ids::DocumentId;
 use editor_model::lang::registry::{SQL, SQL_PROFILE};
+use editor_model::readonly::ReadOnly;
 use editor_model::recovery::SavedDoc;
 use editor_model::session::BackendKind;
 use editor_model::spec::{DocSpec, Shape};
@@ -41,6 +42,50 @@ fn sql_panel(read_only: bool, dirty: bool) -> EditorPanel {
 fn draw(cx: &mut gpui_kit::VisualTestContext) {
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
+    });
+}
+
+/// 宿主推锁（项目锁 / 连接策略）：**面板快照与内核只读位一起翻**，徽标说出原因。
+///
+/// 这条要的是"不重开文档也能变"：只翻快照不翻内核，状态栏写着"只读"、正文照样能敲，
+/// 是最糟的一种不一致。
+#[gpui_kit::test]
+fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        assert!(!view.read(cx).body().read(cx).read_only(), "初始可编辑");
+        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
+        assert!(!left.contains("只读"), "可编辑时不摆只读徽标：{left}");
+    });
+
+    // 上锁（项目维度）→ 内核立刻不可编辑，徽标带原因
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE.with_project(true), cx));
+    });
+    draw(&mut cx);
+    cx.update(|_window, cx| {
+        assert!(
+            view.read(cx).body().read(cx).read_only(),
+            "只读位必须落到内核，否则正文还能敲字"
+        );
+        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
+        assert!(left.contains("只读 · 项目只读模式"), "徽标要说原因：{left}");
+    });
+
+    // 解锁 → 同一份视图立刻恢复（"关了项目还打不了字"由这一条挡住）
+    cx.update(|_window, cx| {
+        view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE, cx));
+    });
+    draw(&mut cx);
+    cx.update(|_window, cx| {
+        assert!(!view.read(cx).body().read(cx).read_only(), "解锁后正文恢复可编辑");
+        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
+        assert!(!left.contains("只读"), "徽标随解锁撤掉：{left}");
     });
 }
 
