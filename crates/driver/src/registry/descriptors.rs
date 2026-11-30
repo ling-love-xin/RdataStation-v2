@@ -419,6 +419,8 @@ pub fn sqlite_driver() -> DriverDescriptor {
             "tree".to_string(),
             "health_check".to_string(),
             "transactions".to_string(),
+            // 取数通道：`execute_paged` 读到 n+1 行就停（客户端停，`sqlite_paged_fetch` 5 测）
+            "fetch".to_string(),
             "sql_autocomplete".to_string(),
             // 元数据面：源版 DDL 来自 `sqlite_master.sql`（`native/sqlite.rs:1474`）、
             // 触发器来自 `sqlite_master` 的 `type='trigger'` 行（`native/sqlite.rs:1421`，
@@ -470,6 +472,8 @@ pub fn duckdb_driver() -> DriverDescriptor {
             // DuckDB 支持事务（`DataSourceMeta::duckdb().supports_transaction == true`），
             // 且导航有 schema 层（main）——两键先前只写在种子迁移里，声明侧漏了
             "transactions".to_string(),
+            // 取数通道：`execute_paged` 读到 n+1 行就停（客户端停，`duckdb_paged_fetch` 6 测）
+            "fetch".to_string(),
             "sql_autocomplete".to_string(),
             "schema_browser".to_string(),
             "analytics".to_string(),
@@ -539,6 +543,8 @@ pub fn mysql_native_driver() -> DriverDescriptor {
             "tree".to_string(),
             "health_check".to_string(),
             "transactions".to_string(),
+            // 取数通道：`execute_paged` 逐行读到 n+1 就停解码（`mysql_paged_fetch` 8 测）
+            "fetch".to_string(),
             "sql_autocomplete".to_string(),
             // 元数据面：约束明细 / 源版 DDL / 例程源码 / 外键目标 / 列序号都有
             // （`native/mysql_native.rs:1198/1270/1461`，列字段走 `utils::MY_TABLE_DETAIL_SQL`）。
@@ -624,6 +630,8 @@ pub fn postgres_native_driver() -> DriverDescriptor {
             "tree".to_string(),
             "health_check".to_string(),
             "transactions".to_string(),
+            // 取数通道：`bind` + `query_portal(max_rows)` 服务端挂起（`pg_paged_fetch` 7 测）
+            "fetch".to_string(),
             "sql_autocomplete".to_string(),
             "schema_browser".to_string(),
             // 元数据面：与 sqlx 版同源（同一份 `PG_*` SQL）——索引/约束明细、序列、

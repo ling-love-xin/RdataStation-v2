@@ -509,17 +509,42 @@ mod tests {
         assert!(u64::from(limits.page.get()) <= limits.cap);
     }
 
-    /// 能力字典里必须有 `fetch` 键，且功能未接前不得被任何驱动声明。
+    /// `fetch` 键进入 Ready 后：能力表里的内核驱动必须**都声明**它，
+    /// 且 Native descriptor 不许表里没有却声明（声明了没通道 = 把「没做」显示成「支持」）。
     #[test]
-    fn fetch_key_is_in_the_dictionary_but_unclaimed() {
+    fn fetch_key_is_declared_by_every_driver_that_has_a_channel() {
         let spec = crate::capability::spec("fetch").expect("字典缺 fetch 键");
-        assert!(matches!(spec.stage, crate::capability::Stage::NotBuilt));
+        assert!(
+            matches!(spec.stage, crate::capability::Stage::Ready),
+            "取数通道已接线（驱动覆写 + engine 消费侧），键必须是 Ready"
+        );
+        assert!(spec.acceptance.verified, "有端到端用例，必须标已验收");
+
         crate::AutoDriverRegistrar::register_builtin_drivers();
-        let declared: Vec<String> = crate::DriverRegistry::all_descriptors()
-            .into_iter()
-            .filter(|d| d.capability_keys().iter().any(|k| k == "fetch"))
-            .map(|d| d.id)
+        let table_ids: Vec<&str> = FETCH_CAPABILITY_TABLE
+            .iter()
+            .map(|entry| entry.driver_id)
             .collect();
-        assert!(declared.is_empty(), "取数通道未接，{declared:?} 不该声明 fetch");
+        let native = crate::DriverRegistry::all_descriptors()
+            .into_iter()
+            .filter(|d| d.driver_kind == DriverKind::Native)
+            .collect::<Vec<_>>();
+        assert!(!native.is_empty(), "内核驱动一个都没注册上");
+
+        for descriptor in native {
+            assert!(
+                table_ids.contains(&descriptor.id.as_str()),
+                "{} 没有取数能力表条目（能力表与驱动注册漂移了）",
+                descriptor.id
+            );
+            assert!(
+                descriptor
+                    .capability_keys()
+                    .iter()
+                    .any(|key| key == "fetch"),
+                "{} 有分页通道，必须声明 fetch",
+                descriptor.id
+            );
+        }
     }
 }

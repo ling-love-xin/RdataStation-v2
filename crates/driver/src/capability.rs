@@ -274,12 +274,16 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
     CapabilitySpec {
         key: "fetch",
         label: "取数策略",
-        // 取数通道（上限/流式/游标）尚未接线，B1 只落了声明骨架（`crate::fetch`）。
-        // 功能落地（B2/B3）后改 `Ready` 并由真实现了的驱动声明。
-        stage: Stage::NotBuilt,
+        // 通道已接线：驱动侧 `execute_paged`（四库覆写）+ 消费侧
+        // `engine/services/fetch_exec.rs`（首屏 500 / 页 1000 / 到 cap 停）。
+        // **仍未做**：服务端游标（四库 `server_cursor=false`，续取靠无状态跳行）——
+        // 那是独立能力位（`fetch::Control::server_cursor`），不靠本键表达。
+        stage: Stage::Ready,
         scope: Scope::Driver,
         meta_bit: None,
-        acceptance: Acceptance::unverified(),
+        acceptance: Acceptance::verified(
+            "select_goes_through_paged_channel + sqlite_paged_fetch + pg_paged_fetch",
+        ),
     },
     CapabilitySpec {
         key: "health_check",
