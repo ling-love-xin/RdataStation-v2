@@ -122,15 +122,33 @@ const CAP_EMPTY_HINT: &str = "该驱动未声明任何能力（drivers.capabilit
 /// `chain` 类型没有结构化字段（直接填 JSON），不在其列；JSON 里的密码明文由用户自担。
 const SECRET_FIELD_KEYS: [&str; 2] = ["password", "passphrase"];
 
+// 页/块级拆分：原 `render.rs` 4300+ 行的巨型闭包按「页 + 块」切成独立文件，
+// render.rs 只保留主闭包与 `ConnectionDialogState` 的装配逻辑。
+mod advanced_tab;
 mod draft_list;
+mod footer;
+mod general_tab;
+mod header;
 mod helpers;
 mod managers;
+mod network_tab;
+mod panels;
 mod project_picker;
 mod render;
+mod result_row;
+mod side_panel;
 mod staging;
 mod state;
 mod type_tree;
 
+pub(crate) use advanced_tab::*;
+pub(crate) use footer::*;
+pub(crate) use general_tab::*;
+pub(crate) use header::*;
+pub(crate) use network_tab::*;
+pub(crate) use panels::*;
+pub(crate) use result_row::*;
+pub(crate) use side_panel::*;
 pub use draft_list::DraftListDelegate;
 pub(crate) use helpers::*;
 // 引用器类型对外可见（公开字段 `auth_picker` 的类型链要求），其余 helper 仍 crate 内。
