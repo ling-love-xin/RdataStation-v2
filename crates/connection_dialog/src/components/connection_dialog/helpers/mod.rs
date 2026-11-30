@@ -612,7 +612,7 @@ pub use ref_picker::{RefEntries, RefEntry};
 pub(crate) use net_summary::{network_route_view, NetHopView, NetRouteView};
 pub(crate) use ref_picker::{
     auth_ref_entries, network_ref_entries, new_auth_ref_picker, new_network_ref_picker,
-    ref_picker_ui,
+    ref_picker_ui, RefPickerChips,
 };
 #[cfg(test)]
 mod tests;

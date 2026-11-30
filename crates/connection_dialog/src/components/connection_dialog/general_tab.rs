@@ -451,6 +451,12 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     .min_w(rems(0.))
                     .child(ref_picker_ui(
                         &state.auth_picker,
+                        RefPickerChips {
+                            // chips 的条目源现算一份（认证目录是几十条量级，克隆可接受）；
+                            // render 仍是纯读，不碰 I/O。
+                            items: Rc::new(auth_ref_entries(&state.auth_list.borrow())),
+                            filter: Rc::clone(&state.auth_ref_kind),
+                        },
                         "未引用（用下方凭据）",
                         form_disabled,
                         "管理凭证中心",

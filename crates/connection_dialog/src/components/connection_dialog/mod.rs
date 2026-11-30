@@ -509,9 +509,13 @@ pub struct ConnectionDialogState<H: 'static> {
     /// `auth_ref` 仍是**数据载体**（保存 / 回读 / 判定只读都读它），引用器只负责选择交互：
     /// 确认时由宿主订阅把档案名写回 `auth_ref`，清空（选「不使用档案」）则写空串。
     pub auth_picker: Entity<ComboboxState<RefEntries>>,
+    /// 认证引用器弹层的类型 chips 当前筛选（跨帧保留；`None` = 全部）。
+    pub auth_ref_kind: Rc<RefCell<Option<String>>>,
     pub network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
     /// 网络档案引用器（与 `auth_picker` 同构，只换条目来源；落库键仍是 `network_ref` 的名称）。
     pub network_picker: Entity<ComboboxState<RefEntries>>,
+    /// 网络引用器弹层的类型 chips 当前筛选（同 `auth_ref_kind`）。
+    pub network_ref_kind: Rc<RefCell<Option<String>>>,
     /// 当前引用档案的「出口路径」视图（JSON 在状态里解析一次，render 只读）。
     pub(crate) network_route: Rc<RefCell<Option<NetRouteView>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,

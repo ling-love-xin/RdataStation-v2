@@ -285,6 +285,10 @@ pub(crate) fn network_tab_ui<H: 'static>(
                         .min_w(rems(0.))
                         .child(ref_picker_ui(
                             &state.network_picker,
+                            RefPickerChips {
+                                items: Rc::new(network_ref_entries(&state.network_list.borrow())),
+                                filter: Rc::clone(&state.network_ref_kind),
+                            },
                             "不引用（直连）",
                             false,
                             "管理网络档案",

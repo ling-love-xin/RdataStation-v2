@@ -66,6 +66,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             }),
             // 引用器先建空表（条目在 `refresh_meta` 拿到认证目录后灌入）。
             auth_picker: new_auth_ref_picker(&[], window, cx),
+            // 类型 chips 的筛选（`refresh_meta` 换条目时不重置，用户的选择跨刷新保留）。
+            auth_ref_kind: Rc::new(RefCell::new(None)),
             network_ref: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(Vec::<SharedString>::new()),
@@ -76,6 +78,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             }),
             // 网络档案引用器同样先建空表（条目在 `refresh_meta` 拿到网络目录后灌入）。
             network_picker: new_network_ref_picker(&[], window, cx),
+            network_ref_kind: Rc::new(RefCell::new(None)),
             network_route: Rc::new(RefCell::new(None)),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
