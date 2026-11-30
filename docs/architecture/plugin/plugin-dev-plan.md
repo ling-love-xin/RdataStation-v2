@@ -383,8 +383,9 @@ host.notify({level, title, body?, duration_ms?, actions?}) -> {clicked?}
 host.storage.get({key, namespace?}) -> {value?}
 host.storage.set({key, value, namespace?, ttl_secs?}) -> {}
 host.log({level, message, module?, fields?}) -> {}
-host.ssh.open_tunnel({ssh_connection_id, remote_host?, remote_port, local_port?, idle_secs?})
+host.ssh.open_tunnel({ssh_connection_id, remote_host?, remote_port, local_port?})
   -> {session_ref, local_port}                          # 宿主已有 SSH 连接上开隧道
+                     # local_port 目前明确 Rejected：端口由宿主按「同目标共用一个」共享语义分配
 ```
 
 **权限是方法级 glob**（`HostApiHandler` 构造时收扩展声明的权限列表，默认拒绝）：
