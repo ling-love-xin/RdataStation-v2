@@ -526,7 +526,21 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                         .unwrap_or("密码"),
                     // 凭据：默认掩码（眼睛按钮可临时查看）；
                     // 掩码只影响显示，`value()` 仍是真实文本（保存/测试拿到的是明文）。
-                    Input::new(pass).mask_toggle().disabled(form_disabled),
+                    // 右侧挂强度提示（三点 + 档位字）：空值 / 掩码无关，判的是真实文本。
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(rems(0.))
+                                .child(Input::new(pass).mask_toggle().disabled(form_disabled)),
+                        )
+                        .children(password_strength_meter(
+                            theme,
+                            &pass.read(cx).value().to_string(),
+                        )),
                 ))
         } else {
             let note = format!(

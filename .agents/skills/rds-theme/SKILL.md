@@ -124,8 +124,11 @@ settings::product_tokens::get(cx).search_match_background(cx.theme())
 | --- | --- | --- |
 | 整块无数据（列表空、搜索无结果） | `empty::Empty`（标题 + 说明两槽） | 一条灰字 + 大留白 |
 | 行内/列表内一句提示（如草稿列表空行） | 纯文本 `text_xs` + `muted_foreground`，**底必须是 `background` / `group_box` / `sidebar`** | 压 `muted` 面（暗色 3.16） |
+| 行内状态点 / 强度档（如密码强度三点） | 语义色只给**圆点**（`danger` / `warning` / `success`），档位字 `text_xs` + `foreground`；未点亮圆点用 `border` | 语义色当档位字（压 `muted` 暗色 < 4.5）；空值画灰点占位 |
 | 需要语义级告警（断链、失败原因） | 自绘卡片：语义色只给图标 + 描边，正文 `foreground`，卡片底给 `background` | 语义色通铺文字（暗色跌破 4.5） |
 | 底部固定高度反馈条（结果行） | 自绘复合结构（摘要 + 可展开详情 + 操作按钮），占位高度用 `ui::DIALOG_HINT_PLACEHOLDER_HEIGHT` | `alert::Alert`（见下） |
+
+**密码强度判档口径**（唯一实现在 `connection_dialog/helpers/password_strength.rs`）：空值不出提示；长度 < 8 或缺字母/数字/符号任意两类以上 → 弱；≥ 12 且三类齐全 → 强；其余（≥ 8 且至少两类）→ 中。改规则时同步该文件头注释与本节。
 
 **`alert::Alert` 当前不释放**（台账 `core-packages-2026-12-01-upgrade-assessment.md` §5.9 记 R3）：vendor 0.10.0 `alert.rs::render` 只有 `icon` / `title` / `message` / `on_close` 四个槽、没有子元素槽，且强制 `w_full()` + 固定内距（Small 档 12/8px）+ **整块 `AlertVariant::fg` 语义色文字**：
 - 结果行要「摘要 + 可展开详情（可滚动）+ 详情/复制两个按钮」，装不下；整块语义色文字还会推翻第 2 条结论。
