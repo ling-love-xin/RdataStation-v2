@@ -11,8 +11,6 @@ pub mod data_objects_load;
 // `crate::components::connection_dialog::*` 路径不变（editor.rs 等引用点零改动）。
 pub use connection_dialog::components::connection_dialog;
 pub mod dialog_helpers;
-/// 编辑器宿主端口实现（P2-a：`editor::host::EditorHost` 的 workbench 侧实现）
-pub mod editor_host;
 /// 数据对象文件段的动作宿主（外部文件 → 归档成快照，铁律 D 组）
 pub mod file_actions;
 /// 数据对象「导出」窗口（目的地 / 格式 / 文件名一次问清；格式不再是工具栏状态）

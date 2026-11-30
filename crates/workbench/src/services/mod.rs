@@ -24,6 +24,15 @@
 //! 收口（M7 F-5，口径 ①）：`editor_lsp` 重导（旧 `WorkbenchLsp`，Python 语言服务）已删——
 //! 其唯一调用者是自 B-1b 起不再上屏的旧 `EditorHostPanel`；本版如实不提供语言服务，
 //! 状态栏显示「本版未启用」（矩阵 §7.7）。
+//!
+//! 收口（M6，2026-11-30）：`editor_catalog / editor_channels / editor_completion /
+//! editor_connections / editor_files / editor_kernels / editor_project / editor_schema /
+//! editor_sources / editor_table_keys` 十条重导已删——生产侧（`view/lifecycle.rs::assemble`）
+//! 最后三条 attach 已整体退场，剩余消费者只有 `crates/workbench/tests/` 里直接测旧
+//! `EditorShared` / 旧执行链的真库端到端用例（`editor_exec_real` / `editor_session_real` /
+//! `federation_sources` / `history_editor_entry` / `insight_editor_entry` / `oracle_federation`）；
+//! 保留下来的 `editor_exec / editor_env / editor_session / editor_history / editor_insight`
+//! 五条只为这些用例续命，随 M6 删旧 crate 时一并处理（改写 vs 退役待拍板）。
 
 pub use connection_dialog::services::connection_service;
 pub use connection_dialog::services::data_source_service;
@@ -33,23 +42,13 @@ pub mod db_navigator;
 /// 数据对象「导出 / 存到草稿」的写盘通道（worker 线程 + 回执队列 + UI 泵；铁律 E 组第 25 条）
 pub mod export_jobs;
 pub use connection_dialog::services::driver_service;
-pub use editor::ports::editor_catalog;
-pub use editor::ports::editor_channels;
-pub use editor::ports::editor_completion;
-pub use editor::ports::editor_connections;
 pub use editor::ports::editor_env;
 pub use editor::ports::editor_exec;
-pub use editor::ports::editor_files;
 /// 编辑器文档的系统文件对话框（打开 / 另存为）——工作台自有实现，B-2 删旧 crate 后仍可用
 pub mod editor_file_dialogs;
 pub use editor::ports::editor_history;
 pub use editor::ports::editor_insight;
-pub use editor::ports::editor_kernels;
-pub use editor::ports::editor_project;
-pub use editor::ports::editor_schema;
 pub use editor::ports::editor_session;
-pub use editor::ports::editor_sources;
-pub use editor::ports::editor_table_keys;
 pub mod mock_generator;
 pub mod mock_jobs;
 pub mod nav_runtime;

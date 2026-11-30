@@ -97,22 +97,13 @@ impl WorkbenchView {
     ///
     /// 调用方负责先建好 `Shared`（带项目会话与连接快照），以及自己那档的启动副作用。
     pub(super) fn assemble(shared: Shared, cx: &mut Context<Self>) -> Self {
-        // B11：编辑器的共享状态**提前建好**——M1 项目桥（未保存草稿拦截）与连接端口都要它，
-        // 而下面 `build_host` 就会用到；它是 `Rc` 句柄（不是 gpui 实体），clone 很便宜。
-        let editor_service = editor::shared::EditorShared::new();
-        editor_service.open(editor::service::OpenRequest::untitled(
-            "",
-            editor::model::EditorMode::Sql,
-        ));
-        // P2-a：编辑器宿主端口（连接快照 / 项目根 / 项目锁 / 宿主命令转发给 Shared）——
-        // 已下沉 `editor::ports` 的端口实现（exec 等）只依赖这个 trait，不再碰 Shared 具体类型。
-        //
-        // 刀 B-2g：只剩两条 attach 还持它——结果集域（`editor_insight` 两条，用户口径
-        // 「结果集不要动」）与表结构端口（#18）。其余 attach 已按矩阵 §7.5 的实证退场。
-        let editor_host = Rc::new(WorkbenchEditorHost::new(shared.clone()));
-        // A14 / 【2b】执行端口与环境端口：**已退**（矩阵 §7.5 #1/#2）。
-        // 执行已由 app 侧 `ExecPump` 承接，端口槽的唯一读者是旧 `view/host/exec/**`；
-        // 环境端口属非 SQL 模式（用户口径「非 SQL 模式不做」）。
+        // B11 / 刀 B-2g / M6：旧 `editor::shared::EditorShared` 与其宿主端口 `WorkbenchEditorHost`
+        // **已整体退场**（矩阵 §7.5）：它最后三条 attach（`editor_insight` ×2 / `editor_table_keys`）
+        // 的读者全在自 B-1b 起不再上屏的旧 `view/host/**`（`sort.rs` / `grid.rs` / `export.rs`），
+        // 新栈结果区（`crates/app/src/editor_result_*`）对它们零引用——键列探测走
+        // `probe_key_columns`，「洞察此列」显式 `insight_available: false`（本版不提供）。
+        // 这里不再实例化旧 `EditorShared`，也不再构造旧宿主；项目桥 / 连接快照改经 `Shared`
+        // 的接缝插座（刀 B-2b 起），不依赖它。
         // 【LSP】语言服务端口（#3）**已退**（M7 F-5，矩阵 §7.7）：旧 `WorkbenchLsp` 只服务
         // Python（`.py` → jedi-language-server），其唯一调用者是自 B-1b 起不再上屏的旧
         // `EditorHostPanel`；新 `EditorView` 没有 LSP 的补全 / hover 接缝。用户口径
@@ -123,12 +114,8 @@ impl WorkbenchView {
         // `editor_file_dialogs`（B-2e），通道 / 连接 / 源清单由新栈 `SessionView` 与
         // 导航缓存承担——五条端口槽的读者全在不再上屏的旧 `view/host/**`。
         // B13 / T1.6：通道门控与源清单**已退**（同矩阵 §7.5 #7/#8）。
-        // M8：把「洞察此列」端口接上（结果集列头右键 → 右 Dock 洞察面板；未接时不摆这一项）
-        crate::services::editor_insight::attach(&editor_service, editor_host.clone());
-        // 【结果集二次分析】把「分析此结果集」端口接上（右键 → 物化 tmp_q_ → 洞察）
-        crate::services::editor_insight::attach_result_set(&editor_service, editor_host.clone());
         // 【B8 余项】「打开历史面板」端口与项目锁端口**已退**（矩阵 §7.5 #11/#12）：
-        // 前者读者是旧工具栏「⟲ 历史」按钮（右栏 `HistoryView` 的数据走 `HistoryPort`，
+        // 前者读者是旧工具栏「⟲ 历史」按钮（右栏历史 tab 的数据走 `HistoryPort`，
         // 不读此槽）；后者读者是旧执行路径，新栈 `editor_services::sql::executor` 自带
         // 「写源库拒绝」四道门（项目只读一档的等价性待核，见 §7.5.2 #12 备注）。
         // B9 补全端口（#13）**已退**（M7 F-6c，矩阵 §7.5 #13）：旧补全端口的唯一读者是
@@ -141,8 +128,8 @@ impl WorkbenchView {
         // T2c-1 / #20 的 schema 端口与内核注册表端口**已退**（矩阵 §7.5 #16/#17）：
         // 前者读者是旧状态栏面包屑（新栈 `set_schema` 由宿主回写、数据来自导航缓存），
         // 后者读者是旧执行源「内核」档菜单，且注入时会**后台探测一次内核**（实打实的启动开销）。
-        // B7 切片三：把表结构端口接上（导航缓存 → 导出 SQL Updates 的键列；未接时菜单不摆该档）
-        crate::services::editor_table_keys::attach(&editor_service, editor_host.clone());
+        // 【B7 切片三】表结构端口**已退**（M6）：旧读者是 `view/host/results/{grid,export}.rs`
+        // 的「导出 SQL Updates 键列」，新栈等价物是 `editor_result_edit::probe_key_columns`。
         // M1：排序偏好与首屏项目列表（无项目时）都在构造期完成，避免在 `render` 里做 I/O
         //（GPUI-kit 编码指南：副作用不得放在 render）。偏好走 `SettingsService`（唯一读路径），
         // 不直读 `settings.json`：`app` 已在开窗前 `SettingsService::init`（K1）。

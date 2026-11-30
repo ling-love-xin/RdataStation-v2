@@ -37,7 +37,6 @@ use crate::commands::{
     CloseProject, FocusNavSearch, HideSidebars, RestoreSidebars, SwitchProject, ToggleQuickGoto,
     ToggleQuickOpen,
 };
-use crate::components::editor_host::WorkbenchEditorHost;
 use crate::panels::{
     ArchivePanel, DatabaseNavPanel, EditorPanel, HistoryPanelTab, InsightPanelTab, MockPanelTab,
     PluginManagerPanel, PluginPanel, ProjectActionRequest, PropertyRequest, QueryRequest,

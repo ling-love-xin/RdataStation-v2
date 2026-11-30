@@ -63,6 +63,8 @@ pub use dashboard::{DashboardPanel, focus_dashboard_tab};
 pub use data_objects_tab::DataObjectsTab;
 pub use audit_view::AuditPanelTab;
 pub use database::model::PropertyRequest;
+// `EditorPanel` 是本 crate `panels/editor.rs` 自有的（中央编辑面板宿主）；旧 crate 的同名
+// `editor::EditorPanel` 是旧 `EditorHostPanel` 的壳，自 B-1b 起不再上屏——M6 退掉它的重导。
 pub use editor::EditorPanel;
 pub use left_tabs::{DatabaseNavPanel, PluginPanel, ResourcePanelTab, ScratchPanel};
 pub use metadata_search::{MetadataSearchHostPanel, focus_metadata_search_tab};
