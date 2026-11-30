@@ -1,6 +1,6 @@
 # 发布流水线：打标签 → 云端多平台构建 → Release Assets
 
-> 状态：**已落地（2026-09-21）** · 触发方式 `git push origin v*` · 关联：`runtime/data-paths.md`（资源与数据落点）、`dependencies/duckdb-linking.md`（动态链接的由来）、`dependencies/dependency-strategy.md`（`--locked` 的底气 = 版本唯一入口）
+> 状态：**已落地（2026-09-21）** · 2026-12-01 增补「版本锚点分支」（`release/<标签名>`，见 §4） · 触发方式 `git push origin v*` · 关联：`runtime/data-paths.md`（资源与数据落点）、`dependencies/duckdb-linking.md`（动态链接的由来）、`dependencies/dependency-strategy.md`（`--locked` 的底气 = 版本唯一入口）
 
 ## 1. 一句话
 
@@ -65,13 +65,27 @@ Release 正文取 `docs/release/notes/<标签名>.md`（手写，口径见 `docs
 #    （脚本只分组提交标题，句子要按 docs/release/README.md 的口径改写成用户视角）
 # 3. 提交
 git commit -am "Bump version to 0.1.1"
-# 4. 打标签推送（这一步就是发布动作）
+# 4. 打标签 + 建版本锚点分支（两者一起推，这一步就是发布动作）
 git tag v0.1.1
-git push origin main --tags
+git branch release/v0.1.1 v0.1.1        # 锚点：该版本源码树的长期指针
+git push origin main
+git push origin v0.1.1 release/v0.1.1
 ```
+
+**版本锚点分支规则（2026-12-01 起）**：每个版本除了标签，必须同时建 `release/<标签名>` 分支，
+指向与标签同一个提交。
+
+| 规则 | 说明 |
+| --- | --- |
+| 命名 | `release/<标签名>`，与标签逐字对应（`v0.1.1` → `release/v0.1.1`） |
+| 只建不删 | 不合入任何分支、不重写、不删除；它只作「该版本源码树在哪」的永久指针 |
+| 与标签的差别 | 标签可变（可删、可强移、可重建），分支在 GitHub 分支列表可见、可加保护规则；两者互为冗余 |
+| 用途 | 将来 main 大重构或历史整理后，仍能一条命令取回某个版本的完整源码 |
+| 取回 | `git switch -c tmp release/v0.1.1` 或 `git archive release/v0.1.1 \| tar -x` |
 
 发布后校对三件事：Actions 的 `preflight` 与四个构建 job 全绿 → Release 页有 8 个资产（4 归档 + 4 校验和）
 且正文是手写说明（不是一条 compare 链接）→ 下载 Windows 包解压直接跑（不改 PATH、不设环境变量）。
+再核一次锚点：`git ls-remote --heads origin 'release/*'` 应列出本版本的锚点分支。
 
 ## 5. 平台细节与已知限制
 
@@ -94,6 +108,7 @@ git push origin main --tags
 | 缓存只存 registry（`cache-targets: false`） | 本工作区一份 `target/` 数 GB，会挤爆仓库 10 GB 缓存预算，上传比省下的编译时间更贵 |
 | 不做 universal macOS 二进制 | 两份独立产物更简单，用户按芯片选；`lipo` 合并需要同一 runner 上编两遍再合并 |
 | 不在发布流水线里跑测试 | 4 个平台各跑一遍 2000+ 项测试成本翻倍且与产物无关；测试仍是本机 `cargo test-all`（口径见 `module-status.md`），PR 上的门禁只做编译（见 §9） |
+| 每个版本另建 `release/<标签名>` 锚点分支 | 标签可被删除或强移，Release 页只保证「有附件」不保证源码树可取；分支在 GitHub 列表里可见、可加保护、可按 sha 长期指向发布时的源码，与标签互为冗余 |
 
 ## 7. 故障排查
 
