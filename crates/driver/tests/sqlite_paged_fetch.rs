@@ -19,6 +19,7 @@ struct RecordingSink {
     stop_before_any: bool,
     flow: Flow,
     pages: Vec<(usize, Applied)>,
+    columns: Vec<Vec<String>>,
     first_cells: Vec<Option<String>>,
 }
 
@@ -28,6 +29,7 @@ impl RecordingSink {
             stop_before_any: false,
             flow,
             pages: Vec::new(),
+            columns: Vec::new(),
             first_cells: Vec::new(),
         }
     }
@@ -37,6 +39,7 @@ impl RecordingSink {
             stop_before_any: true,
             flow: Flow::Stop,
             pages: Vec::new(),
+            columns: Vec::new(),
             first_cells: Vec::new(),
         }
     }
@@ -65,6 +68,7 @@ impl PageSink for RecordingSink {
                 rows.len()
             }
         };
+        self.columns.push(page.columns.clone());
         self.pages.push((rows, page.applied));
         self.flow
     }
@@ -110,6 +114,7 @@ async fn first_page_stops_after_n_plus_one_rows() {
 
     assert_eq!(sink.pages.len(), 1, "一次 execute_paged 只推一页");
     assert_eq!(sink.pages[0].0, 500, "首屏上限 500");
+    assert_eq!(sink.columns[0], vec!["n".to_string()], "列名要随页给出（表头唯一来源）");
     assert_eq!(applied.limit, LimitImpl::ClientSideStop);
     assert!(applied.truncated, "第 501 行读到了 → 被拦住");
     assert_eq!(applied.exhausted, Exhausted::No);

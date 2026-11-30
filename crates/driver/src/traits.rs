@@ -346,6 +346,7 @@ pub trait Database: Send + Sync {
         // `Flow::Stop` 在这里只是「消费方不要了」：数据已经取完，不是被上限截断，
         // 所以 applied 仍报 exhausted = Yes（事实如此），不伪装成 truncated。
         let _flow = sink.push(Page {
+            columns: result.columns,
             rows: page_rows,
             applied,
         });

@@ -868,6 +868,7 @@ impl Database for MySqlNativeDatabase {
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns: result.columns,
                 rows: page_rows,
                 applied,
             });
@@ -941,6 +942,7 @@ impl Database for MySqlNativeDatabase {
             )?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });

@@ -757,6 +757,7 @@ impl Database for SqliteDatabase {
         };
         // `Flow::Stop` 只表示「消费方不要下一页」：本页已经推出去，事实照报。
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });

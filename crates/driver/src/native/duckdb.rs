@@ -577,6 +577,7 @@ impl Database for DuckDbDatabase {
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns: result.columns,
                 rows: page_rows,
                 applied,
             });
@@ -677,6 +678,7 @@ impl Database for DuckDbDatabase {
             PageRows::Arrow(vec![duckdb_rows_to_arrow(&columns, &data)?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });

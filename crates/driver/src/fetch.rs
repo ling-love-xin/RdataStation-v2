@@ -15,12 +15,13 @@
 //! | [`Transport`] | 数据**怎么**回到我们手里 | 真流式 / 批量参数 |
 //! | [`Control`] | 能否**中途干预** | 协议取消 / 连接级 kill / 不能 |
 //!
-//! ## B1 的边界（写清楚，避免下一刀误读）
+//! ## 落地进度（写清楚，避免下一刀误读）
 //!
-//! - 本刀只落**声明与类型骨架**：`Database` trait 上没有 `execute_paged`，
-//!   `sql_service` 仍走「一次取完 + 事后截断」。所以表里 `streaming` 全 `false`、
-//!   `limit` 全 `None`——这是**实测真相**，不是保守估计。
-//! - `Applied` / `FetchPlan` / `PageSink` 只是形状，B2 接 push 默认实现、B3 接三档上限时才会被填。
+//! - 本模块 = **声明与类型**（三组正交能力 + 计划/交付/事实）。
+//! - 驱动侧通道已落：`Database::execute_paged` 默认实现 + 四库覆写，各有 `*_paged_fetch` 集成套件。
+//! - **消费侧尚未接线**：`sql_service` 仍是「一次取完 + 事后截断」（`MAX_QUERY_ROWS`），
+//!   `Applied` / `FetchLimits` 在产品路径上没有消费者。`fetch` 能力键因此仍标 `NotBuilt`。
+//! - `streaming` 四库全 `false`、`server_cursor` 四库全 `false` —— 这是**实测真相**，不是保守估计。
 //! - 值必须绑**驱动所用客户端库版本**：换库/升版会变行为（DBeaver 世界同样如此），
 //!   不绑版本的能力声明一年后就是谣言。
 
@@ -285,6 +286,10 @@ pub enum PageRows {
 /// 一页 + 这一页实际生效的事实。
 #[derive(Debug)]
 pub struct Page {
+    /// 列名。**必须**由驱动给出：`PageRows::Arrow` 的 schema 只能证明「有哪几个类型」，
+    /// 0 行时连 schema 都没有（`Values(空)`），此时列名是唯一能画出表头的东西。
+    /// 空 vec 的语义只有一种：本页真的没有列（写语句 / 无 schema 通道），不是「没填」。
+    pub columns: Vec<String>,
     pub rows: PageRows,
     pub applied: Applied,
 }

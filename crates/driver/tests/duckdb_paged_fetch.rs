@@ -16,6 +16,7 @@ use rds_driver::traits::Database;
 struct RecordingSink {
     flow: Flow,
     rows: Vec<usize>,
+    columns: Vec<Vec<String>>,
     first_cells: Vec<Option<String>>,
 }
 
@@ -24,6 +25,7 @@ impl RecordingSink {
         Self {
             flow,
             rows: Vec::new(),
+            columns: Vec::new(),
             first_cells: Vec::new(),
         }
     }
@@ -31,6 +33,7 @@ impl RecordingSink {
 
 impl PageSink for RecordingSink {
     fn push(&mut self, page: Page) -> Flow {
+        self.columns.push(page.columns.clone());
         match &page.rows {
             PageRows::Arrow(batches) => {
                 self.rows.extend(batches.iter().map(|b| b.num_rows()));
@@ -94,6 +97,7 @@ async fn first_page_stops_at_n_plus_one() {
         .expect("分页取数");
 
     assert_eq!(sink.rows, vec![500], "首屏上限 500");
+    assert_eq!(sink.columns[0], vec!["n".to_string()], "列名随页给出");
     assert_eq!(sink.first_cells[0].as_deref(), Some("1"));
     assert_eq!(applied.limit, LimitImpl::ClientSideStop);
     assert!(applied.truncated);

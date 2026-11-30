@@ -807,6 +807,7 @@ impl Database for PostgresNativeDatabase {
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns: result.columns,
                 rows: page_rows,
                 applied,
             });
@@ -821,6 +822,12 @@ impl Database for PostgresNativeDatabase {
             .await
             .map_err(|e| query_error(sql, e))?;
         let stmt = tx.prepare(sql).await.map_err(|e| query_error(sql, e))?;
+        // 列名先捞出来：offset 耗尽那条路会推一个**空页**，此时也要有表头。
+        let columns: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
         let portal = tx
             .bind(&stmt, &[])
             .await
@@ -849,6 +856,7 @@ impl Database for PostgresNativeDatabase {
                     scanned_hint: Some(consumed),
                 };
                 let _flow = sink.push(Page {
+                    columns,
                     rows: PageRows::Values(Vec::new()),
                     applied,
                 });
@@ -862,12 +870,6 @@ impl Database for PostgresNativeDatabase {
             .query_portal(&portal, pg_portal_limit(want + 1))
             .await
             .map_err(|e| query_error(sql, e))?;
-
-        let columns: Vec<String> = stmt
-            .columns()
-            .iter()
-            .map(|c| c.name().to_string())
-            .collect();
 
         drop(portal);
         // 只读查询：rollback 与 commit 等价，rollback 不写 WAL、不等提交确认。
@@ -897,6 +899,7 @@ impl Database for PostgresNativeDatabase {
             )?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });
