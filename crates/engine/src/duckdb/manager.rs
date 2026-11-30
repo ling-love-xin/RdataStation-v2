@@ -240,6 +240,14 @@ impl DuckDBManager {
         Ok(())
     }
 
+    /// 最近一次**显式**设置的内存上限（字节）；`0` = 没设过（读数要回退解析 DuckDB 打印值）。
+    ///
+    /// 健康度快照走 `control` 连接读数（不抢用户会话的锁），但同样需要这份精确值，
+    /// 否则界面上会出现「1.9 GB / 2 GB」的怪样（见 [`LAST_MEMORY_LIMIT_BYTES`]）。
+    pub fn recorded_memory_limit_bytes() -> u64 {
+        LAST_MEMORY_LIMIT_BYTES.load(Ordering::Relaxed)
+    }
+
     /// 内存库可观测读数：上限 + 实际大小 + 临时表数量。
     ///
     /// 纯查询、拿锁后一次读完；**调用方不得持有该锁**（与 [`Self::in_memory_temp_tables`]
@@ -528,13 +536,15 @@ impl DuckDBManager {
     }
 }
 
-/// 把 DuckDB 的 `current_setting('memory_limit')` 值（`2GB` / `2048MB` / `1.8 GiB` /
-/// `1073741824`）解析成字节；认不得返回 `None`（调用方显示「—」而不是编一个数）。
+/// 把 DuckDB 打印的尺寸文本（`2GB` / `2048MB` / `1.8 GiB` / `1073741824` / `0 bytes`）
+/// 解析成字节；认不得返回 `None`（调用方显示「—」而不是编一个数）。
 ///
 /// DuckDB 1.5+ 对设置值做**人类可读重格式化**（`SET memory_limit='2GB'` 后读回是
 /// `1.8 GiB`——它按十进制 GB 存 2,000,000,000 字节、按二进制单位显示），所以
 /// 这里必须同时认二进制后缀（KiB / MiB / GiB / TiB，可带小数）与十进制后缀。
-fn parse_human_size(raw: &str) -> Option<u64> {
+///
+/// `duckdb` 内部模块（健康度快照）也要用它，所以放到 `pub(super)`。
+pub(super) fn parse_human_size(raw: &str) -> Option<u64> {
     let s = raw.trim();
     let split = s
         .find(|c: char| !c.is_ascii_digit() && c != '.')

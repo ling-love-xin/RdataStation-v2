@@ -192,3 +192,35 @@
 行数与测试（按 `\n` 口径实测，2026-11-24 覆盖层退役与项目设置并入设置页后）：`ui.rs` 675、`ui/host.rs` 83、`ui/actions.rs` 520、`ui/dialogs.rs` 862、`ui/picker.rs` 911、`ui/settings.rs` 778（合计 3829；原 `ui/hub.rs` 94 行已删）；`ui/tests.rs` 1808 行、**50 项**（31 窗口 + 19 纯函数），本 crate lib 共 64 项。
 
 验证：`cargo check -p rds-project --all-targets -j 1` 零告警；`cargo test -p rds-project -j 1` = 64 + 1 + 5 + 3 全过；`cargo clippy -p rds-project --all-targets -j 1` 无新增告警（基线两条仍在：`service.rs` 的 `OpenOutcome` 与 `ui/dialogs.rs::dialog_footer_three`，有意保留）；`cargo check -p rds-workbench --lib -j 1` 通过、`cargo test -p rds-workbench --lib -j 1` 194 项全过（③ 刀时 193，另笔提交 `e5d07590` 加 1 项）；`rustfmt --edition 2024 --check` 干净。
+
+## 2026-11-29 点「项目中心…」不再同步取快照（UI 线程阻塞）
+
+症状：点标题栏项目槽 → 菜单「项目中心…」→ `open_settings_at(Some("projects"))`，**在判断设置窗口是否已存在之前**先跑 `load_settings_snapshot`。那四步全是同步 I/O：名册 `list_all`（`service.rs` 内部 `runtime.block_on`）、逐项目的 `is_dir()` + `InstanceLock::probe`（`lock.rs` 每次 `OpenOptions::open`）、版本台账开 SQLite、`.RSmeta` 目录遍历。项目多、或名册里留着一个失效 / 断网盘的项目时，UI 线程就停在这几十毫秒到几秒里——用户看到的是「点了没反应」。
+
+| 改动 | 位置 | 接线 |
+| --- | --- | --- |
+| `SettingsCore` + `compute_settings_core(root)` | `crates/project/src/ui/settings.rs` | 只读磁盘 / 名册 / 版本台账的纯 I/O；不含 `connection_options`（宿主回调只能在主线程取），因此可 `Send` 到后台线程 |
+| `apply_settings_core(host, root, core, options, cx)` | 同上 | 主线程写 `state.settings` + `notify`；**`host.root()` 与取数时的根不一致就丢弃**（等待期间换了 / 关了项目，不能把上一个项目的结构树、版本台账画到新项目上） |
+| `load_settings_snapshot_async(host, cx)` | 同上 | 主线程取连接候选 → `cx.spawn`（前台 spawn，`&mut AsyncApp`，闭包可搬 `Rc` 宿主）→ `background_executor().spawn(compute_settings_core)` → `AsyncApp::update` 回投 `apply` |
+| `load_settings_snapshot`（保留） | 同上 | **仅测试**使用；文档注释写明主线程调用它本身就是卡死 |
+| 4 个 UI 调用点切异步 | `workbench/src/view/actions.rs::open_settings_at`、`ui/picker.rs`（改名后）、`ui/actions.rs::save_project_info`、`ui/settings.rs`「刷新列表与结构树」 | 全部 `load_settings_snapshot` → `load_settings_snapshot_async` |
+
+窗口行为：设置窗照常先开出来，快照未取到的字段渲染成「—」（`SettingsSnapshot::loaded` 的老语义），后台算完再 `notify` 重绘一次。回归：`settings_snapshot_applies_from_background`（点击回调返回时 `loaded == false`，泵完流程后才落状态）、`settings_snapshot_drops_result_for_stale_root`（等待期间换根 → 结果丢弃）。
+
+验证：`cargo check -p rds-project -p rds-workbench -j 2` 零告警；`cargo test -p rds-project --lib -- --test-threads=1` = 68 passed / 0 failed。
+
+## 2026-11-29 名册刷新同样改后台（同一类阻塞，第二处）
+
+`refresh_picker` → `load_picker` 也是同步 `list_recent(12)` / `list_all` / `list_removed` + 逐项目 `is_dir()` 与锁 `probe`，而它的调用点全在点击上（切 Tab、改排序、固定 / 移出 / 恢复 / 移出失效项、重新定位、删除确认、关闭项目、改名保存、设置页「刷新列表与结构树」、标题栏「最近使用」、`WorkbenchView::refresh_project_picker`）。
+
+| 改动 | 位置 | 接线 |
+| --- | --- | --- |
+| `compute_picker_items(tab)` | `crates/project/src/ui/picker.rs` | 纯 I/O，后台取；只按 Tab 选 `list_recent(12)` / `list_all` / `list_removed` |
+| `write_picker(host, tab, result) -> bool` | 同上 | 主线程写入；**Tab 与当前不一致就丢弃**（返回 `false`，不通知）；一致则按**写入时**的 `picker.sort` 排序，再写 `items` / `error` / `loaded` |
+| `refresh_picker_async(host, cx)` | 同上 | 捕获当前 Tab → `cx.spawn` → `background_executor().spawn(compute_picker_items)` → 回投 `write_picker` → `notify` |
+| `refresh_picker` / `load_picker`（保留） | 同上 | 同步版；只给测试与启动期预载（`install_startup_side_effects` 没有 `cx`，构造期仍同步读一次） |
+| 调用点切异步 | `ui/picker.rs::{set_tab,set_sort}`、`ui/dialogs.rs::{toggle_pin,soft_remove,restore,forget,submit_relocate,confirm_delete}`、`ui/actions.rs::{do_close,save_project_info}`、`ui/settings.rs` 刷新按钮、`workbench/src/panels/project_picker.rs`「最近使用」、`workbench/src/view/lifecycle.rs::refresh_project_picker` | 全部 `refresh_picker` → `refresh_picker_async` |
+
+回归：`picker_refresh_applies_from_background`、`picker_write_drops_result_after_tab_change`；`sort_persists_through_host_callback` 改为泵到回投后再断言重绘。
+
+验证：`cargo check -p rds-project -p rds-workbench -j 2` 零告警；`cargo test -p rds-project --lib -- --test-threads=1` = 70 passed / 0 failed；`cargo test -p rds-workbench --lib -- --test-threads=1` = 236 passed / 0 failed。

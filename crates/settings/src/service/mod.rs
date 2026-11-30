@@ -32,6 +32,7 @@ mod startup;
 // 副作用出口 sink 的 re-export：lib.rs 据此保持 `settings::install_*` 公共路径不变。
 pub use insight::install_insight_memory_limit_sink;
 pub use insight::install_insight_statement_timeout_sink;
+pub use insight::install_insight_max_temp_size_sink;
 pub use logging::install_log_level_sink;
 pub use sql_analysis::install_sql_analysis_sink;
 // SQL 格式化设置页的实时预览出口（格式化计算由装配层注入，本 crate 不依赖 engine）。
@@ -163,6 +164,7 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::InsightStatementTimeoutMs => {
             SettingValue::Number(settings.insight.statement_timeout_ms as f64)
         }
+        Slot::InsightMaxTempSizeGb => SettingValue::Number(settings.insight.max_temp_size_gb as f64),
         Slot::SqlAnalysisSemanticDiagnostics => {
             SettingValue::Bool(settings.sql_analysis.semantic_diagnostics)
         }
@@ -464,7 +466,8 @@ impl SettingsService {
             | Slot::InsightFullScanConfirm
             | Slot::InsightWorkSetLimit
             | Slot::InsightStatusUsage
-            | Slot::InsightStatementTimeoutMs => insight::apply_slot(slot, value, window, cx),
+            | Slot::InsightStatementTimeoutMs
+            | Slot::InsightMaxTempSizeGb => insight::apply_slot(slot, value, window, cx),
             Slot::SqlAnalysisSemanticDiagnostics
             | Slot::SqlAnalysisPredicatePushdown
             | Slot::SqlAnalysisHoverScope => sql_analysis::apply_slot(slot, value, window, cx),

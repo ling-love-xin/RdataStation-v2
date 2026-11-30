@@ -101,9 +101,9 @@ graph LR
 | `ui/host.rs` | `write_blocked`（按**目标项目**判定的只读守卫）/ `read_only_blocked`（目标=当前项目）/ `notify_success` / `notify_error` / `current_summary` |
 | `ui/actions.rs` | 打开 / **切换（`request_switch` / `switch_now`）** / 关闭 / 创建 / 重定位 / 删除 / 移出 / 归档 / 项目信息 / 默认连接 + 选择器加载与筛选；**动作投递** `dispatch_home` + `act_create_project` / `act_open_folder` / `act_sample` / `act_switch` / `act_close` / `act_open_hub`（有宿主投递口就交出去、否则就地执行） |
 | `ui/dialogs.rs` | 语义对话框与行内校验提示（`location_hint` / `folder_hint` / `target_preview` / `memo_hint` / footer） |
-| `ui/picker.rs` | 选择器渲染、卡片（含「当前」标记）、卡片菜单（只读置灰由 `item_write_locked` 按卡片判定）、标题栏项目菜单（入口全部走 `act_*`） |
-| `ui/settings.rs` | `SettingsSnapshot` / `load_settings_snapshot` / `render_current_settings`（全局设置「项目」页的第二块；有会话才返回元素，含版本台账删除） |
-| `ui/tests.rs` | 50 项测试（`use super::{...}` 照旧） |
+| `ui/picker.rs` | 选择器渲染、卡片（含「当前」标记）、卡片菜单（只读置灰由 `item_write_locked` 按卡片判定）、标题栏项目菜单（入口全部走 `act_*`）；名册刷新 `refresh_picker`（同步，测试 / 启动期）/ `refresh_picker_async`（UI 事件路径） |
+| `ui/settings.rs` | `SettingsSnapshot` / `load_settings_snapshot`（同步，仅测试与已在后台线程的位置）/ `load_settings_snapshot_async`（UI 事件路径）/ `render_current_settings`（全局设置「项目」页的第二块；有会话才返回元素，含版本台账删除） |
+| `ui/tests.rs` | 68 项测试（`use super::{...}` 照旧） |
 
 约定：子模块之间不互相 `use`，一律 `use super::*` 取公共面词汇表（依赖方向单向）；跨模块使用的原私有条目提为 `pub(super)`——对 `ui` 及其后代可见、不进公共面；`project::ui::*` 的对外路径由 `ui.rs` 末尾的 `pub use ...::*` 保持不变。拆分逐字搬迁、未改逻辑。
 
@@ -120,6 +120,33 @@ graph LR
 | 对话框内容（builder 闭包） | builder 是**每帧重跑的渲染闭包**（vendor 契约：cheap and idempotent），因此只读 state + 输入框；唯一的 I/O（`location_hint` / `folder_hint` 的目录探测）按「位置 / 名称 / 路径」做**局部 memo**——统一走 `ui::memo_hint`（单测 `memo_hint_recomputes_only_when_key_changes` 锁住"同 key 不重算 / 换 key 必重算 / None 也缓存"） | `ui.rs::open_create_dialog` / `ui.rs::open_folder_dialog` |
 | 设置窗口里的项目列表 | 同一份 `render_picker`，作为 `SettingsHost::projects_panel`（`PanelRender`）每帧被设置页骨架调用：只读 state，不加载 / 不写；点击只投递 `HomeAction` 回主窗口 | `settings/src/skeleton.rs` 调面板；`crates/workbench/src/view/actions.rs::open_settings_at` 装配 |
 | 设置窗口里的当前项目设置 | `render_current_settings` 作为 `SettingsHost::project_settings_panel`（同类型别名）每帧被调用：有会话才返回块，无项目时宿主给一句占位；快照仍只在事件路径取（进「项目」节 / 保存 / 归档后） | 同上；快照取数在 `open_settings_at`（`section == Some("projects")`）与 `ui/actions.rs` 的保存 / 归档路径 |
+
+#### 快照的线程约定（2026-11-29）
+
+`load_settings_snapshot` 的四步全同步阻塞：名册 `list_all`（内部 `block_on` 一个 tokio runtime）、逐项目的 `is_dir()` + 实例锁 `probe`（`OpenOptions::open`，失效 / 网络路径上会真卡住）、版本台账开 SQLite、`.RSmeta` 目录遍历。原先压在 `open_settings_at` 的点击回调里，项目一多（或名册里躺着一个断掉的网络盘）点「项目中心…」就是几秒无响应。
+
+现在拆成两半：
+
+| 函数 | 线程 | 做什么 |
+| --- | --- | --- |
+| `compute_settings_core(root) -> SettingsCore` | **后台**（`BackgroundExecutor`） | 只读磁盘 / 名册 / 版本台账；不碰 `cx`，也**不装** `connection_options`（宿主回调只能在主线程取） |
+| `apply_settings_core(host, root, core, options, cx)` | 主线程（`AsyncApp::update`） | 写 `state.settings` 并 `notify`；**根对不上就丢弃**——等待期间换了 / 关了项目，不能把上一个项目的结构树画到新项目上 |
+
+`load_settings_snapshot_async(host, cx)` = 主线程取连接候选 → `cx.spawn`（前台 spawn，闭包可搬 `Rc` 宿主）→ `background_executor().spawn(compute)` → 回投 `apply`。UI 事件路径（`open_settings_at`、改名后、保存后、「刷新列表与结构树」）一律用它；同步版 `load_settings_snapshot` 只留给测试。
+
+窗口先照常渲染（快照未取到的位置本来就渲染成「—」，不是「没有」），数据到了再重绘一次。回归：`settings_snapshot_applies_from_background`（点击回调返回时 `loaded == false`，流程泵完才落状态）、`settings_snapshot_drops_result_for_stale_root`（等待期间换根 → 结果丢弃）。
+
+#### 名册刷新的线程约定（2026-11-29）
+
+同一类问题的第二处：`refresh_picker` 走 `load_picker`，同样是同步 `list_recent(12)` / `list_all` / `list_removed` + 逐项目 `is_dir()` 与锁 `probe`。调用点都在点击上：切 Tab（`set_tab`）、改排序（`set_sort`）、固定 / 移出 / 恢复 / 移出失效项（`toggle_pin` / `soft_remove` / `restore` / `forget`）、重新定位（`submit_relocate`）、删除（`confirm_delete`）、关闭项目（`do_close`）、改名保存（`save_project_info`）、设置页「刷新列表与结构树」、标题栏「最近使用」、`WorkbenchView::refresh_project_picker`。
+
+| 函数 | 线程 | 做什么 |
+| --- | --- | --- |
+| `compute_picker_items(tab)` | **后台** | 只按 Tab 取名册（`list_recent(12)` / `list_all` / `list_removed`） |
+| `write_picker(host, tab, result) -> bool` | 主线程 | Tab 与当前不一致就丢弃（返回 `false`，不重绘）；一致则按**当前** `picker.sort` 排序后写入 `items` / `error`，`loaded = true` |
+| `refresh_picker_async(host, cx)` | 主线程入口 | 捕获当前 Tab → `cx.spawn` → `background_executor().spawn(compute)` → 回投 `write_picker` → `notify` |
+
+排序放在**写入时**算（不是取数时）：等待期间用户改了排序，回来的那份照样按新序。同步版 `refresh_picker` / `load_picker` 保留给测试与启动期预载（`install_startup_side_effects` 没有 `cx`，构造期仍同步读一次名册）。回归：`picker_refresh_applies_from_background`（点击回调返回时 `loaded == false`）、`picker_write_drops_result_after_tab_change`（Tab 切走后结果作废、不标已加载）、`sort_persists_through_host_callback`（改为泵到回投后再断言重绘）。
 
 ### 启动路径的可见状态（2026-11-27）
 

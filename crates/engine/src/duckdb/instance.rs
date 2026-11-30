@@ -474,6 +474,23 @@ impl AnalysisInstance {
         tracing::info!(timeout_ms = ms, "分析实例语句超时已更新");
     }
 
+    /// 设置临时目录溢写上限（GB；`0` = 恢复 DuckDB 默认「可用空间 90%」）。
+    ///
+    /// 2.0.1 实测（`docs/architecture/ui/status-bar-analysis-engine.md` §9）：
+    /// - 这个设置是**实例级**的：一条连接 `SET`，别的连接立刻读到同一个值；
+    /// - `SET … = '90%'` 是语法错误（解析器只认 KiB…TiB 单位），所以「跟随磁盘」只能 `RESET`；
+    /// - 回读会把 `2GB` 打印成 `1.8 GiB`（近似读数），所以界面显示要另给精确口径。
+    pub fn set_max_temp_size_gb(&self, gb: u64) -> Result<(), String> {
+        let sql = if gb == 0 {
+            "RESET max_temp_directory_size".to_string()
+        } else {
+            format!("SET max_temp_directory_size = '{gb}GB'")
+        };
+        self.run_control(&sql)?;
+        tracing::info!(gb, "分析引擎临时溢写上限已更新");
+        Ok(())
+    }
+
     /// 在控制连接上执行一句（底座挂载 / `rds_tmp` 维护用；不承载用户查询）。
     pub fn run_control(&self, sql: &str) -> Result<(), String> {
         let conn = self
@@ -748,6 +765,21 @@ impl AnalysisInstance {
             return Vec::new();
         };
         state.sessions.values().map(|s| s.info()).collect()
+    }
+
+    /// 自检专用：拿实例的 `control` 连接。
+    ///
+    /// 这条连接按设计**不承载用户查询**（只建会话 / 挂载 / 维护），所以健康度面板在它上面
+    /// 跑内省 SQL 不会被用户的长查询堵住——那正是「体检」能随时点开的前提。
+    ///
+    /// 可见性收到 `duckdb` 内部：对外的读数入口是 [`super::health::AnalysisInstance::snapshot`]，
+    /// 别让调用方拿着控制连接自己去跑任意 SQL。
+    pub(super) fn control_connection(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, duckdb::Connection>, CoreError> {
+        self.control
+            .lock()
+            .map_err(|_| common_error("控制连接锁被污染（上一次自检崩了），重启分析引擎再试"))
     }
 
     /// 一条会话是不是「分析会话」（联邦 / 全局分析那些挂着源、会进数据对象源段的会话）。

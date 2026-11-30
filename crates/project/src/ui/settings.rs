@@ -119,34 +119,111 @@ pub struct SettingsSnapshot {
     pub loaded: bool,
 }
 
-/// 重新取设置面板快照（打开设置 / 点「刷新列表」时调）。
-pub fn load_settings_snapshot(host: &ProjectUiHost, cx: &mut App) {
-    let Some(root) = host.root() else {
-        return;
-    };
+/// 快照里「只读磁盘 / 名册 / 版本台账」的那一半。
+///
+/// 拆出来是为了能在**后台线程**算：这半边的四步全是同步阻塞 I/O——名册查询（内部
+/// `block_on` 一个 tokio runtime）、逐项目的 `is_dir()` 与实例锁 `probe`（每次都
+/// `OpenOptions::open`，失效 / 网络路径上会真卡住）、版本台账开 SQLite、`.RSmeta`
+/// 目录遍历。整段压在一次点击里，项目一多（或名册里躺着一个断掉的网络盘）就是用户
+/// 说的「点不动」。
+///
+/// 刻意不装 `connection_options`：那个来源是宿主回调，只能在主线程取。
+#[derive(Default)]
+pub(super) struct SettingsCore {
+    meta_rows: Vec<MetaTreeRow>,
+    description: Option<String>,
+    status: Option<String>,
+    missing_drivers: Vec<String>,
+    default_connection: Option<String>,
+    versions: Vec<ProjectVersionRow>,
+    versions_error: Option<String>,
+}
+
+/// 纯 I/O 取数（**不得在 UI 线程调用**）：名册里找当前项目、版本台账、`.RSmeta`、默认连接。
+fn compute_settings_core(root: &std::path::Path) -> SettingsCore {
     let summary = project_service::list_all()
         .ok()
-        .and_then(|items| items.into_iter().find(|p| p.path == root));
+        .and_then(|items| items.into_iter().find(|p| p.path == *root));
     // 版本台账与磁盘/名册同一拍取齐：render 不查库（曾每帧开 SQLite 列版本表）。
-    let (versions, versions_error) = match project_service::list_versions(&root) {
+    let (versions, versions_error) = match project_service::list_versions(root) {
         Ok(versions) => (versions, None),
         Err(e) => (Vec::new(), Some(e)),
     };
-    let snapshot = SettingsSnapshot {
+    SettingsCore {
         meta_rows: meta_tree_rows(&root.join(project_service::RS_META_DIR_NAME)),
         description: summary.as_ref().and_then(|p| p.description.clone()),
         status: summary.as_ref().map(|p| p.status.clone()),
         missing_drivers: summary.map(|p| p.missing_drivers).unwrap_or_default(),
-        default_connection: project_service::load_default_connection(&root)
+        default_connection: project_service::load_default_connection(root)
             .ok()
             .flatten(),
-        connection_options: (host.connections)(cx),
         versions,
         versions_error,
+    }
+}
+
+/// 把算好的 core 装进快照并通知重绘（**主线程**）。
+///
+/// `root` 是取数时用的根：等待期间项目可能被关掉或换掉，根对不上就丢弃这份结果——
+/// 否则会把上一个项目的磁盘结构 / 版本台账画到新项目上。
+fn apply_settings_core(
+    host: &ProjectUiHost,
+    root: &std::path::Path,
+    core: SettingsCore,
+    connection_options: Vec<ConnectionOption>,
+    cx: &mut App,
+) {
+    if host.root().as_deref() != Some(root) {
+        return;
+    }
+    host.state.borrow_mut().settings = SettingsSnapshot {
+        meta_rows: core.meta_rows,
+        description: core.description,
+        status: core.status,
+        missing_drivers: core.missing_drivers,
+        default_connection: core.default_connection,
+        connection_options,
+        versions: core.versions,
+        versions_error: core.versions_error,
         loaded: true,
     };
-    host.state.borrow_mut().settings = snapshot;
     host.notify(cx);
+}
+
+/// 同步取快照：**给测试与已在后台线程的位置用**；UI 事件路径一律走
+/// [`load_settings_snapshot_async`]（这个版本跑在主线程上就是卡死本身）。
+pub fn load_settings_snapshot(host: &ProjectUiHost, cx: &mut App) {
+    let Some(root) = host.root() else {
+        return;
+    };
+    let core = compute_settings_core(&root);
+    let connection_options = (host.connections)(cx);
+    apply_settings_core(host, &root, core, connection_options, cx);
+}
+
+/// 取快照（打开项目中心 / 点「刷新列表」/ 改名后调）：I/O 丢后台，结果回投主线程。
+///
+/// `cx.spawn` 在前台跑（拿 `&mut AsyncApp`，闭包不必 `Send`，可以搬 `Rc` 宿主），
+/// 真正阻塞的 `compute_settings_core` 交给 `BackgroundExecutor`。窗开着照样先渲染一帧
+/// （`loaded = false` 的位置本来渲染成「—」），数据到了再 `notify` 一次。
+pub fn load_settings_snapshot_async(host: &ProjectUiHost, cx: &mut App) {
+    let Some(root) = host.root() else {
+        return;
+    };
+    // 候选连接只能在主线程取（宿主回调读的是 UI 状态）。
+    let connection_options = (host.connections)(cx);
+    let host_for_apply = host.clone();
+    let background_root = root.clone();
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let core = executor
+            .spawn(async move { compute_settings_core(&background_root) })
+            .await;
+        cx.update(move |cx| {
+            apply_settings_core(&host_for_apply, &root, core, connection_options, cx)
+        });
+    })
+    .detach();
 }
 
 // ==================== 项目设置 ====================
@@ -408,8 +485,8 @@ pub fn render_current_settings(
                             .secondary()
                             .label(tr("刷新列表与结构树"))
                             .on_click(move |_, _, app| {
-                                refresh_picker(&host_reload, app);
-                                load_settings_snapshot(&host_reload, app);
+                                refresh_picker_async(&host_reload, app);
+                                load_settings_snapshot_async(&host_reload, app);
                             }),
                     ),
             ),

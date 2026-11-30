@@ -132,7 +132,7 @@ impl Render for ProjectPickerPanel {
                             .label(tr("最近使用"))
                             .on_click(move |_, _, app| {
                                 // 刷新最近列表并停留（TabBar 默认「最近」，重绘即回到最近项目）。
-                                project::ui::refresh_picker(&host_recent, app);
+                                project::ui::refresh_picker_async(&host_recent, app);
                             }),
                     )
                     // 示例项目：内置 SQLite + DuckDB 双数据源（销售库 6/12 行），

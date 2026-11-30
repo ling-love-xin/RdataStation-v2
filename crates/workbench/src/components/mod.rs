@@ -11,6 +11,8 @@ pub mod data_objects_load;
 // `crate::components::connection_dialog::*` 路径不变（editor.rs 等引用点零改动）。
 pub use connection_dialog::components::connection_dialog;
 pub mod dialog_helpers;
+/// 分析引擎健康度面板（底栏「分析引擎」入口 → 底部 Sheet；只读快照 + 资源限制 + 会话处置）
+pub mod engine_health;
 /// 数据对象文件段的动作宿主（外部文件 → 归档成快照，铁律 D 组）
 pub mod file_actions;
 /// 数据对象「导出」窗口（目的地 / 格式 / 文件名一次问清；格式不再是工具栏状态）

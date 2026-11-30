@@ -5,25 +5,64 @@ use super::*;
 
 // ==================== 加载 / 刷新 ====================
 
-/// 刷新选择器列表（切换 / 关闭后调用，会重绘）。
+/// 刷新选择器列表（切换 / 关闭后调用，会重绘）：**同步版**，只给测试与启动期用。
 pub fn refresh_picker(host: &ProjectUiHost, cx: &mut App) {
     load_picker(host);
     host.notify(cx);
 }
 
-/// 加载列表（不 notify；供 render 首帧调用，避免 render 内 notify 循环）。
+/// 刷新选择器列表（UI 事件路径）：名册查询丢后台，结果回投主线程再重绘。
+///
+/// `list_recent` / `list_all` / `list_removed` 都要过全局库 + 逐项目 `is_dir()` 与实例锁
+/// `probe`（`OpenOptions::open`），同步跑在点击上就是「点一下卡一下」——切 Tab、归档、
+/// 删除后刷新、标题栏「最近使用」全走这里。
+pub fn refresh_picker_async(host: &ProjectUiHost, cx: &mut App) {
+    let tab = host.state.borrow().picker.tab;
+    let host_for_apply = host.clone();
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let result = executor
+            .spawn(async move { compute_picker_items(tab) })
+            .await;
+        cx.update(move |cx| {
+            // 等待期间切了 Tab：这份结果作废（新 Tab 的请求自己会回来）。
+            if write_picker(&host_for_apply, tab, result) {
+                host_for_apply.notify(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// 加载列表（不 notify；供启动期预载调用，避免构造期重绘）。
 pub fn load_picker(host: &ProjectUiHost) {
-    let (tab, sort) = {
-        let ui = host.state.borrow();
-        (ui.picker.tab, ui.picker.sort)
-    };
-    let result = match tab {
+    let tab = host.state.borrow().picker.tab;
+    let result = compute_picker_items(tab);
+    write_picker(host, tab, result);
+}
+
+/// 纯 I/O：按 Tab 取名册（**不得在 UI 线程调用**）。
+pub(super) fn compute_picker_items(tab: PickerTab) -> Result<Vec<ProjectSummary>, String> {
+    match tab {
         PickerTab::Recent => project_service::list_recent(12),
         PickerTab::All => project_service::list_all(),
         PickerTab::Removed => project_service::list_removed(),
-    };
+    }
+}
 
+/// 把名册结果写进状态（主线程）。`tab` 与当前 Tab 不一致就丢弃并返回 `false`。
+///
+/// 排序在**写入时**按当前 `picker.sort` 做：等待期间改了排序，回来的那份照样按新序。
+pub(super) fn write_picker(
+    host: &ProjectUiHost,
+    tab: PickerTab,
+    result: Result<Vec<ProjectSummary>, String>,
+) -> bool {
     let mut ui = host.state.borrow_mut();
+    if ui.picker.tab != tab {
+        return false;
+    }
+    let sort = ui.picker.sort;
     match result {
         Ok(mut items) => {
             sort_items(&mut items, sort);
@@ -36,6 +75,7 @@ pub fn load_picker(host: &ProjectUiHost) {
         }
     }
     ui.picker.loaded = true;
+    true
 }
 
 pub(super) fn sort_items(items: &mut [ProjectSummary], sort: ProjectSort) {
@@ -54,14 +94,14 @@ pub(super) fn sort_items(items: &mut [ProjectSummary], sort: ProjectSort) {
 pub fn set_tab(host: &ProjectUiHost, tab: PickerTab, cx: &mut App) {
     tracing::debug!(tab = %tab.key(), "项目选择器切换 Tab");
     host.state.borrow_mut().picker.tab = tab;
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
 }
 
 /// 直接设置排序（下拉菜单单选；交宿主持久化）并刷新。
 pub fn set_sort(host: &ProjectUiHost, sort: ProjectSort, cx: &mut App) {
     host.state.borrow_mut().picker.sort = sort;
     (host.save_sort)(sort, cx);
-    refresh_picker(host, cx);
+    refresh_picker_async(host, cx);
 }
 
 /// 直接设置状态筛选（下拉菜单单选；不持久化：临时视图状态，不影响查询）。
@@ -931,7 +971,8 @@ pub(super) fn attach_project_menu_handler(
                     .description
                     .update(app, |s, cx| s.set_value(description, window, cx));
                 // 设置页要显示磁盘结构树与描述：在事件路径取快照（render 不做 I/O）。
-                load_settings_snapshot(&host, app);
+                // 走异步版：这一路的 I/O 不能压在点击上，否则点开就卡住几秒。
+                load_settings_snapshot_async(&host, app);
                 act_open_hub(&host, window, app)
             })
         }

@@ -15,6 +15,9 @@ pub struct Insight {
     /// 每句语句超时（毫秒；`0` = 不限时）。
     #[serde(default = "default_insight_statement_timeout_ms")]
     pub statement_timeout_ms: i64,
+    /// 临时目录溢写上限（GB；`0` = 跟随磁盘「可用空间 90%」）。
+    #[serde(default = "default_insight_max_temp_size_gb")]
+    pub max_temp_size_gb: i64,
 }
 
 impl Default for Insight {
@@ -25,6 +28,7 @@ impl Default for Insight {
             work_set_limit: default_insight_work_set_limit(),
             status_usage: default_insight_status_usage(),
             statement_timeout_ms: default_insight_statement_timeout_ms(),
+            max_temp_size_gb: default_insight_max_temp_size_gb(),
         }
     }
 }
@@ -52,4 +56,9 @@ fn default_insight_status_usage() -> bool {
 /// 每句语句超时：默认 30 秒（与 `AnalysisInstance::DEFAULT_STATEMENT_TIMEOUT_MS` 一致）。
 fn default_insight_statement_timeout_ms() -> i64 {
     30_000
+}
+
+/// 临时目录溢写上限：默认 0 = 跟随磁盘（DuckDB 自身的「可用空间 90%」口径）。
+fn default_insight_max_temp_size_gb() -> i64 {
+    0
 }

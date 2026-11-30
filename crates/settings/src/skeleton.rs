@@ -181,7 +181,7 @@ fn page_description(section: &str) -> Option<&'static str> {
         "appearance" => Some("主题模式、界面字号、界面语言与标签栏外观"),
         "connection" => Some("新建连接的默认行为（超时与传输安全）"),
         "editor" => Some("编辑行为与代码折叠（缩进 / 换行 / 格式化）"),
-        "insight" => Some("分析引擎内存与统计确认"),
+        "insight" => Some("分析引擎内存 / 语句超时 / 临时溢写上限与统计确认"),
         "layout" => Some("主窗口布局锁定与侧边栏宽度"),
         "logging" => Some("日志级别与动作入口"),
         "navigator" => Some("对象树显示（标签 / 徽标 / 筛选）与自动连接"),

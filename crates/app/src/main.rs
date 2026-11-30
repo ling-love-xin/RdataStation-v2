@@ -188,6 +188,15 @@ fn run_app() {
                     eprintln!("[startup] 语句超时应用失败: {e}");
                 }
             });
+            // 溢写上限变更的出口：设置页 / 健康度面板改上限 → 落盘 + 调这个 sink →
+            // 分析实例 `SET/RESET max_temp_directory_size`（实例级设置，当场生效）。
+            settings::install_insight_max_temp_size_sink(|gb| {
+                if let Err(e) = engine::services::duckdb_service::DuckDbService::apply_max_temp_size_gb(
+                    gb.max(0) as u64,
+                ) {
+                    eprintln!("[startup] 临时溢写上限应用失败: {e}");
+                }
+            });
             // SQL 分析三开关的出口：设置页改开关 → 落盘 + 调这个 sink →
             // `rds_sql::analysis` 的进程内偏好即时生效（语言服务读侧无锁，下一帧就换口径）。
             settings::install_sql_analysis_sink(
