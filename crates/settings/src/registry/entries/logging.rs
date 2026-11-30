@@ -11,7 +11,7 @@ pub fn entries() -> Vec<SettingSpec> {
         group_label: None,
         label: "日志级别",
         hint: "低于该级别的记录不写文件也不落库（改完立即生效；排障时可临时调成 DEBUG）",
-        hint_inline: true,
+        hint_inline: false,
         kind: SettingKind::Enum(&[
             ("TRACE", "TRACE"),
             ("DEBUG", "DEBUG"),

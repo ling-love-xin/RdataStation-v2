@@ -66,9 +66,6 @@ pub fn build(
             groups.push(
                 SettingGroup::new()
                     .title(tr("项目列表"))
-                    .description(
-                        "选择、切换、新建与管理项目；点「打开」直接切到该项目（离开前会先拦截未保存草稿）",
-                    )
                     .item(fields::panel_item(panel.clone())),
             );
         }
@@ -78,9 +75,6 @@ pub fn build(
             groups.push(
                 SettingGroup::new()
                     .title("当前项目设置")
-                    .description(
-                        "作用于当前打开的项目：重命名 / 描述 / 默认连接 / 存储结构 / 依赖 / 版本快照 / 归档与删除",
-                    )
                     .item(fields::panel_item(panel.clone())),
             );
         }
@@ -93,7 +87,7 @@ pub fn build(
             if section == "result_panel" && *gid == "align" {
                 let mut group = SettingGroup::new()
                     .title(tr("类型样式"))
-                    .description("按数据族（数字 / 文本 / 时间 / 布尔 / BLOB）统一配置结果集网格的对齐、着色、背景与字体");
+                    .description("按数据族统一配置对齐、着色、背景与字体");
                 group = group.item(fields::type_style_matrix(host, notify));
                 groups.push(group);
                 continue;
@@ -104,11 +98,6 @@ pub fn build(
             let mut group = SettingGroup::new();
             if let Some(label) = glabel {
                 group = group.title(*label);
-            }
-            // 长节分组给一句说明（分组自解释，减少"杂乱"感）。
-            if section == "result_panel" && *gid == "data" {
-                group = group
-                    .description("列头与单元格的值呈现：注释 / 类型徽标 / 数字格式 / NULL / 布尔");
             }
             // 布局分节：顶部先放左右侧边栏占比预览示意图。
             if section == "layout" && *gid == page_groups[0].0 {
@@ -243,17 +232,13 @@ fn page_description(section: &str) -> Option<&'static str> {
         "logging" => Some("日志级别与动作入口"),
         "navigator" => Some("对象树显示（标签 / 徽标 / 筛选）与自动连接"),
         "notifications" => Some("自动消失、同类合并与弹出 / 系统通知开关"),
-        "projects" => Some("项目列表（选择 / 切换 / 新建 / 管理）、当前项目设置与列表排序"),
-        "resources" => Some(
-            "归档（资产库）：表型资产的版本保留、资产列表排序、分组折叠与归档时预选分组",
-        ),
+        "projects" => Some("项目列表、当前项目设置与排序"),
+        "resources" => Some("归档（资产库）：保留策略与列表默认"),
         "result_panel" => Some("结果集网格的值呈现（对齐 / 着色 / 数据与显示）"),
         "scratchpad" => Some("便签工具栏与分区高度"),
-        "sql_format" => Some(
-            "SQL 格式化输出风格（Ctrl+Shift+F 与保存时格式化共用）；排版只调空白、不按方言（方言只用于转译与语义分析）",
-        ),
+        "sql_format" => Some("SQL 格式化输出风格（Ctrl+Shift+F 与保存时共用）"),
         "startup" => Some("启动时显示的模块"),
-        "auth" => Some("认证档案（global.db 表）：新建 / 编辑 / 删除，含被连接引用的计数"),
+        "auth" => Some("认证档案：新建、编辑与引用计数"),
         "network" => Some("网络链路：SSH 隧道 / 代理 / SSL / 代理链，按类型填不同字段"),
         "env" => Some(
             "连接环境（dev / staging 等分组）与其安全策略：写操作确认、schema 白 / 黑名单",

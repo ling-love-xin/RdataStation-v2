@@ -36,7 +36,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: None,
             label: "全量统计前确认",
             hint: "源目标切「全量」口径前先弹确认（大表全量会慢且占内存）；关闭后点「全量统计」直接执行",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Bool,
             presets: &[],
             default_json: "true",
@@ -54,7 +54,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: None,
             label: "工作集提示阈值",
             hint: "洞察集合内表数超过该值，集合卡以警告色提示先清理（集合表跳过 TTL / 上限清理，一直占内存）；0 = 不提示",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Number,
             presets: &[
                 (0, "不提示"),
