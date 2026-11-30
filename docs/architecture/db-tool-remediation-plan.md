@@ -619,3 +619,20 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 `current_setting('threads')` 返回 BigInt 而代码按 i64 读——**既有问题**，本分支五刀均未触及
 `duckdb/health.rs`，刀 B 之前的基线同样是这一条红）/ `acceptance_evidence_is_real` 2 /
 `rds-settings` **56** / `rds-result-panel` **539** / `rds-app --tests` 编译通过。
+
+**刀 F：设置项 + 宿主网关接线（把上文"未做"那条补上）**
+
+`fetch_all` 之前只有引擎能力位（`SqlExecuteOptions::fetch_all`）而无人把设置翻进去，
+用户口径「也可以设置直接获取所有结果集」等于只落了引擎侧。这一刀补三层：
+
+- **设置项**：`result_panel.fetch_all`（布尔、默认关、"数据与显示"组、`NextUse`）。
+  提示文案如实写代价——无内存上界、这一档不进查询缓存、关闭时是「首屏 500 + 每次 500」。
+- **进程内镜像**：`settings::model::result_panel::fetch_all_now()` / `publish_fetch_all()`。
+  **唯一写入点**是 `persistence`（加载时与每次落盘同步），执行侧只读。为什么要有它：
+  执行网关在 tokio 线程里跑，没有 `App`，拿不到 `cx.global::<Settings>()`；
+  镜像只解决跨线程读取，不构成第二份真值（UI 仍以 `Settings` 为准）。
+- **网关**：`app/editor_ports/sql.rs::run_engine` 每次执行读镜像填
+  `SqlExecuteOptions::fetch_all`；`true` → 引擎 `cap = None` 一直取到底。
+
+**没改的**：结果集侧不读这个开关（它只决定"下一次执行取多少"，不改变已加载数据的
+行为）；`fetch_all = true` 时引擎既不读也不写查询缓存（刀 E 已落）。

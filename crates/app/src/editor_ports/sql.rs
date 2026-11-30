@@ -135,6 +135,10 @@ async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractE
             SqlExecuteOptions {
                 // 历史由执行路径记（这里不知道通道 / 血缘），本桥不重复写
                 record_history: false,
+                // 「直接获取所有结果集」（`result_panel.fetch_all`）：读设置镜像，
+                // 改成 true → 引擎侧 `cap = None`，一直取到结果集到底。
+                // 镜像由 `settings::persistence` 单点同步（这里在 tokio 线程，没有 `App`）。
+                fetch_all: settings::model::result_panel::fetch_all_now(),
                 ..Default::default()
             },
         )

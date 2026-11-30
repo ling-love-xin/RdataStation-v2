@@ -143,6 +143,17 @@ pub(crate) fn apply_slot(
             }
             persist(&cx.global::<Settings>().clone());
         }
+        Slot::ResultPanelFetchAll => {
+            // 【取数口径】取全部开关：布尔项，下次执行生效（不改已加载结果）。
+            let Some(on) = value.as_bool() else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.fetch_all = on;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
         Slot::ResultPanelSidebarWidth => {
             // 【R5】右栏宽度：数值项，超出 192~640 直接拒绝（不静默夹取 ——
             // 手柄拖拽路径自己夹，设置页手填则按登记范围报错）。

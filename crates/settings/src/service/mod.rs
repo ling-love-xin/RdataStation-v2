@@ -240,6 +240,8 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::ResultPanelSegmentRows => {
             SettingValue::Number(settings.result_panel.segment_rows as f64)
         }
+        // 【取数口径】直接获取所有结果集（默认关）
+        Slot::ResultPanelFetchAll => SettingValue::Bool(settings.result_panel.fetch_all),
         // 【工具条配置】隐藏命令 id 列表（逗号分隔自由文本）
         Slot::ResultPanelHiddenStatusCommands => {
             SettingValue::Text(settings.result_panel.hidden_status_commands.clone())
@@ -490,6 +492,7 @@ impl SettingsService {
             | Slot::ResultPanelSelectOnModifierClick
             | Slot::ResultPanelSidebarWidth
             | Slot::ResultPanelSegmentRows
+            | Slot::ResultPanelFetchAll
             | Slot::ResultPanelHiddenStatusCommands
             | Slot::ResultPanelStatsItems
             | Slot::ResultPanelGroupSort

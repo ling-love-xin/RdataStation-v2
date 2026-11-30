@@ -1,6 +1,26 @@
 //! 结果集面板设置 model（struct + 默认值 + 默认函数）。
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::default_true;
 use serde::{Deserialize, Serialize};
+
+/// 「直接获取所有结果集」的**进程内镜像**（由 `persistence` 在加载与每次落盘时同步）。
+///
+/// 为什么需要它：执行网关（`app/editor_ports/sql.rs`）在 tokio 线程里读这条设置，
+/// 那里没有 `App`，拿不到 `cx.global::<Settings>()`。镜像只许 `persistence` 写
+/// （单写入点），UI 与执行侧都只读——不会出现"两处各存一份真值"。
+static FETCH_ALL: AtomicBool = AtomicBool::new(false);
+
+/// 当前生效值（执行网关每次执行读一次；改了设置下一次执行即生效）。
+pub fn fetch_all_now() -> bool {
+    FETCH_ALL.load(Ordering::Relaxed)
+}
+
+/// 把已加载 / 已落盘的设置同步进镜像（`persistence` 专用）。
+pub(crate) fn publish_fetch_all(value: bool) {
+    FETCH_ALL.store(value, Ordering::Relaxed);
+}
+
 
 /// 带类型导出 / IronCalc 快照）在 B 批接通消费，渲染与文本导出不读本偏好。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +87,14 @@ pub struct ResultPanel {
     /// （连接级），本仓存**全局一份**（与右栏宽度同一作用域口径）。
     #[serde(default = "default_result_segment_rows")]
     pub segment_rows: i64,
+    /// 【取数口径】「直接获取所有结果集」：开启后执行不分段，一直取到结果集到底
+    /// （宿主网关把它翻成 `SqlExecuteOptions::fetch_all = true`，引擎侧 `cap = None`）。
+    ///
+    /// 默认关：默认首屏 500 行、「取下一段」每次 500 行。开启的代价如实说——
+    /// **没有内存上界**，且这一档**不进查询缓存**（缓存只存某一档行数，
+    /// 拿它冒充「全部」就是失真）。作用域 = 全局一份（与 `segment_rows` 同口径）。
+    #[serde(default)]
+    pub fetch_all: bool,
     /// 【DBeaver 对齐】状态栏被隐藏的命令 id（逗号分隔，如 `undo,redo`）。
     ///
     /// 对应 DBeaver 的「工具条配置」：`plugin.xml` 里每条结果集底部命令都挂了
@@ -183,6 +211,8 @@ impl Default for ResultPanel {
             // 右栏宽度出厂值 = `result_panel::ui::RESULT_SIDEBAR_RIGHT_WIDTH`（20rem @16px）
             sidebar_width: default_result_sidebar_width(),
             segment_rows: default_result_segment_rows(),
+            // 取全部出厂关（默认首屏 500、滚动每次 500）
+            fetch_all: false,
             hidden_status_commands: default_hidden_status_commands(),
             stats_items: default_result_stats_items(),
             group_sort: default_result_group_sort(),
