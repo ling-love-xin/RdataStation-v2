@@ -8402,7 +8402,7 @@ dependencies = [
 
 [[package]]
 name = "rds-editor-model"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "rds-exec-channel",
  "rds-ids",
@@ -8412,7 +8412,7 @@ dependencies = [
 
 [[package]]
 name = "rds-editor-runtime"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "rds-editor-model",
  "tokio",
@@ -8420,7 +8420,7 @@ dependencies = [
 
 [[package]]
 name = "rds-editor-services"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -8436,7 +8436,7 @@ dependencies = [
 
 [[package]]
 name = "rds-editor-ui"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "gpui-kit",
  "rds-editor-model",
@@ -8487,7 +8487,7 @@ dependencies = [
 
 [[package]]
 name = "rds-exec-channel"
-version = "0.2.14"
+version = "0.2.15"
 
 [[package]]
 name = "rds-file-meta"
@@ -8502,7 +8502,7 @@ dependencies = [
 
 [[package]]
 name = "rds-ids"
-version = "0.2.14"
+version = "0.2.15"
 
 [[package]]
 name = "rds-insight"
