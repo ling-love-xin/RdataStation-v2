@@ -1,6 +1,6 @@
 # 结果集六个弹层迁移 `open_dialog` 任务书
 
-- 状态：**进行中**（第 1、3、4、5、6、7 刀已落地，第 2 刀的「让路」随刀 1 同批落地，见 §4 与 §3.1 决策记录；余 1 刀未动：收口）。六层里只剩「收口」一件工程活——`panel/dialog.rs` 的 `.absolute()` 已清零（刀 7 收掉最后一处 SQL 预览遮罩）
+- 状态：**已完成**（第 1、3、4、5、6、7、8 刀全部落地，第 2 刀的「让路」随刀 1 同批落地，见 §4 与 §3.1 决策记录）。六层（取全部确认 / 自动刷新配置 / 跳转到列 / 复制列名选项 / 筛选设置 / SQL 全文本）已全部改挂窗口级 `Dialog`，`panel/dialog.rs` 的 `.absolute()` 归零、面板内不再有浮层挂载点
 - 归属：`core-packages-2026-12-01-upgrade-assessment.md` §5.9「结果集非表格区」六个弹层（**R2**）、§5.10 表一第一行 / 表二第一行
 - 口径：**功能与交互对齐 DBeaver，视觉走 RdataStation 自研**（`result-panel-visual-spec.md` §0）；第一铁律「能用原生能力就直接用」
 - 关联：`result-panel-visual-spec.md`、`result-panel.md` §9.68（自动刷新三处有意差异）
@@ -92,7 +92,7 @@
 | 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | ✅ 见 §4.4：`cargo check`（result-panel + app）通过；单测 543 全绿（「打开不写剪贴板」「取消不写剪贴板」「确定按对话框分隔符拼」三条断言都在） |
 | 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | ✅ 见 §4.5：`cargo check`（result-panel + app）通过；单测 543 全绿（开关 / 应用两条用例 + 列序几何断言全部保留，`-card` 断言改由窗口层承载仍绿） |
 | 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 | ✅ 见 §4.6：`cargo check`（result-panel + app）通过；单测 543 全绿（开关 / 关层 / 空态断言保留）；`rds-ui-guard` 5 绿 |
-| 8 | 收口：删六个 hand-rolled 背板与卡片壳、`dialog.rs` 顶部过期的「kit Div 无 on_click」注释（`:38`）、`ui.rs` 里只为卡片宽服务的常量复核 | `cargo check` + 全量 543 基线 | 未动 |
+| 8 | 收口：删六个 hand-rolled 背板与卡片壳、`dialog.rs` 顶部过期的「kit Div 无 on_click」注释（`:38`）、`ui.rs` 里只为卡片宽服务的常量复核 | `cargo check` + 全量 543 基线 | ✅ 见 §4.7：`cargo check` exit 0；单测 543 全绿；`rds-ui-guard` 5 绿。六层壳已随各刀逐个删净（刀 8 只余注释与常量清理） |
 
 ### 4.1 第 1 刀落地明细
 
@@ -214,6 +214,20 @@
 - 派发点补 `window`：`crates/app/src/editor_result_actions.rs` 的 `CloseSqlDialog` 一处；`panel/tests.rs` 两处（`close_sql_dialog` 调用）。
 - 验证：`cargo check -p rds-result-panel --lib` exit 0（`rds-driver` 那条既有 warning 照旧）；`cargo check -p rds-app --lib` exit 0；
   单测 **543 passed / 0 failed**；`cargo test -p rds-ui-guard` **5 passed**（裸 px 计数未涨）。
+### 4.7 第 8 刀落地明细（收口）
+
+- **壳已随各刀逐个删净**：六个自绘背板 / 卡片不是攒到最后一次删的，而是每刀随迁移一起消失（刀 1 :286-293、刀 3 :417-644、刀 4 :138-271、刀 5 :634-790、刀 6 :845-1019、刀 7 :25-136）。
+  收口时实测：`panel/dialog.rs` 的 `.absolute()` = **0**、`inset_0()` = 0；全 crate 剩余的 `.absolute()` 只有三处正当用途——
+  `cell.rs:563`（单元格编辑覆盖层）、`header.rs:109`（焦点列四边框）、`render.rs:1998`（列头内查找条），都与弹层无关。
+- **过期注释**：`dialog.rs` 顶部模块文档原写「SQL 预览弹出层（等效浮层 + kit Textarea）」，改为
+  「结果集六个浮层全部走窗口级 `Dialog`（`WindowExt::open_dialog`）」。台账里记的 `:38`「kit Div 无 on_click」那条在
+  迁移过程中已随整段删除（该注释所在的卡片壳在刀 1/4 就没了），本轮核到行号已空。
+- **只服务卡片宽的常量**：删掉 `ui::RESULT_FETCH_ALL_CONFIRM_WIDTH`（28rem = 448px）——刀 1 之后该层直接用组件默认宽度，
+  全仓已无引用（唯一提及是 `dialog.rs` 一条解释性注释，同步改写）。其余四个宽度常量都在用：
+  `RESULT_FILTER_SETTINGS_WIDTH`（560）→ 刀 6、`RESULT_GOTO_COLUMN_WIDTH`（384）→ 刀 4、
+  `RESULT_COPY_NAMES_WIDTH`（420）→ 刀 5、`RESULT_SQL_DIALOG_WIDTH`（680）→ 刀 7。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0（本 crate 无新 warning）；单测 **543 passed / 0 failed**；`rds-ui-guard` **5 passed**。
+
 ## 5. 测试影响（迁移前必须核到的点）
 
 现在用例是在**面板渲染树**里找 selector。dialog 层属于 `Root`，面板单测若只画面板实体，selector 会查不到。迁移时每个弹层都要先确认用例的绘制入口：

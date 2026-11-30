@@ -9943,6 +9943,14 @@ binding 命中了、`propagate` 只会往上找 binding」）**都不是实测�
 - 验证：`cargo check -p rds-result-panel --lib` exit 0、`cargo check -p rds-app --lib` exit 0；
   单测 **543 passed / 0 failed**；`cargo test -p rds-ui-guard` **5 passed**（裸 px 计数未涨）。
 
+#### 9.63.11 弹层迁移（2026-12-01，任务书刀 8：收口）
+
+- 壳已随各刀逐个删净，收口只做核账与清账：`panel/dialog.rs` 的 `.absolute()` / `inset_0()` 均为 **0**；
+  全 crate 剩三处 `.absolute()` 都是正当用途（`cell.rs:563` 单元格编辑层、`header.rs:109` 焦点列框、`render.rs:1998` 列头查找条）。
+- `dialog.rs` 模块文档由「SQL 预览弹出层（等效浮层 + kit Textarea）」改为「结果集六个浮层全部走窗口级 `Dialog`」。
+- 删 `ui::RESULT_FETCH_ALL_CONFIRM_WIDTH`（刀 1 后无引用，该层直接用组件默认 448px）；其余四个宽度常量在用。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0、单测 **543 passed / 0 failed**、`rds-ui-guard` **5 passed**。
+
 ### 9.64 第 81 批：`ESC` 收起四个结果集浮层（app 级 keystroke interceptor）
 
 #### 9.64.1 缺口
@@ -11039,7 +11047,7 @@ preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options
 
 | 差异 | 出处 |
 | --- | --- |
-| 模态对话框 → 窗口级 `Dialog`（已迁 6/6：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5、筛选设置 §9.63.9、SQL 全文本 §9.63.10）；面板内已无 absolute 遮罩 | §9.58.6、§9.63.4、§9.63.9、§9.63.10、§9.73.3、§9.73.5 |
+| 模态对话框 → 窗口级 `Dialog`（6/6 迁完并收口：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5、筛选设置 §9.63.9、SQL 全文本 §9.63.10、收口 §9.63.11）；面板内已无 absolute 遮罩与自绘壳 | §9.58.6、§9.63.4、§9.63.9、§9.63.10、§9.63.11、§9.73.3、§9.73.5 |
 | 筛选设置打开即把焦点交给「自定义排序」输入框 | §9.63.4 |
 | `ESC` 走 app 级 interceptor（不可重绑、设置页不列）；无浮层时零影响 | §9.64.5 |
 | 鼠标 ✕ 三条出口不交回焦点（只收 `cx`、没有 window） | §9.64.8 |

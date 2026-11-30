@@ -1,4 +1,4 @@
-//! 弹窗域（`panel/` 第五块）：SQL 预览弹出层（等效浮层 + kit Textarea）。
+//! 弹窗域（`panel/` 第五块）：结果集六个浮层全部走窗口级 `Dialog`（`WindowExt::open_dialog`）。
 
 use shared::i18n::tr;
 use gpui_kit::assets::IconName;
@@ -287,7 +287,7 @@ impl ResultPanel {
     /// - `ESC` 交给 `Dialog` 的 `keyboard(true)`（面板根的 interceptor 见活动 dialog 时让路，
     ///   避免两处同时收口）；
     /// - ✕ 用组件自带的 `close_button`（默认开），不再自绘；
-    /// - 宽度用组件默认 448px（原 `RESULT_FETCH_ALL_CONFIRM_WIDTH * 16.0` 也是 448px，数值不变），
+    /// - 宽度用组件默认 448px（原自绘卡片也是 448px，数值不变；那条只服务卡片宽的常量已随刀 8 删除），
     ///   内距用组件默认 16px（原来卡片自带 12px 内距，此处按组件口径）。
     ///
     /// `fetch_all_confirm_open` 仍是「是否开着」的唯一权威：任何关闭路径（✕ / `ESC` /
