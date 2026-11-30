@@ -789,9 +789,12 @@ use std::sync::{Arc, Weak};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use engine::driver::fetch::{
+    Applied, Consistency, Exhausted, FetchOp, FetchPlan, LimitImpl, Page, PageRows, PageSink,
+};
 use engine::driver::{
-    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail,
-    MetadataBrowser, NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
+    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail, MetadataBrowser,
+    NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
 };
 use shared::error::{CommonError, ConnectionError, CoreError, DatabaseError, PluginError};
 use shared::models::{QueryResult, Value as SharedValue};
@@ -845,6 +848,32 @@ fn normalize_batches(
         PageData::Arrow(batches) => Ok(batches),
         PageData::Rows(rows) => Ok(vec![json_rows_to_batch(columns, &rows)?]),
     }
+}
+
+/// 丢掉前 `skip` 行、再取至多 `take` 行（跨批边界也能接上）。
+///
+/// 逐批 `slice`（零拷贝：只改 offset/length，不复制数组），所以「跳行」的代价是
+/// 对端多传了几行，不是这边多复制了几行。
+fn slice_batches(batches: Vec<ArrowBatch>, skip: usize, take: usize) -> Vec<ArrowBatch> {
+    let mut drop = skip;
+    let mut left = take;
+    let mut out = Vec::new();
+    for batch in batches {
+        if left == 0 {
+            break;
+        }
+        let n = batch.num_rows();
+        if drop >= n {
+            drop -= n;
+            continue;
+        }
+        let start = drop;
+        drop = 0;
+        let len = (n - start).min(left);
+        out.push(batch.slice(start, len));
+        left -= len;
+    }
+    out
 }
 
 /// 一条 sidecar 会话包成的引擎驱动。
@@ -1126,6 +1155,115 @@ impl Database for SidecarDatabase {
 
         let page = page.map_err(|e| self.map_error(sql, e))?;
         page.into_query_result().map_err(|e| self.map_error(sql, e))
+    }
+
+    /// 推送式取数（B3 契约的 sidecar 覆写）。
+    ///
+    /// **为什么要覆写**：默认实现（`Database::execute_paged`）走 `query()`，而 sidecar
+    /// 每页受 `QueryRequest.max_rows`（默认 1000）约束，`into_query_result()` 又把
+    /// `has_more` / `cursor_id` / `truncated` 三个字段丢掉。结果是「超过 1000 行」的插件
+    /// 结果被**静默截成 1000 行**、并报 `Applied::complete`（刀 G 之后即 `Stable`）——
+    /// 界面显示「1000 行，已取完」，用户无法知道后面还有多少。这是插件通道上最大的
+    /// 一处失真，也是 `plugin-dev-plan.md` §3 记的那条既有坑。
+    ///
+    /// 这里自己发请求：
+    /// - `max_rows = skip + want + 1`：多要一行是判定「是否自然到底」的**唯一**办法
+    ///   （`rows == limit` 分不清「正好这么多」与「被截断」，见 `fetch::Exhausted`）；
+    /// - 丢掉前 `skip` 行：`Next{offset}` 是无状态续取（对端从头重跑），与内核四驱同语义；
+    /// - `has_more` / `truncated` 原样翻进 `Applied`，不再丢。
+    ///
+    /// **没有走 `query.fetch(cursor_id, offset, limit)`**：那条路径的 `offset` 是「游标内
+    /// 相对偏移」还是「结果集绝对行号」，协议文档（`plugin-dev-plan.md` §4.2.2 只有参数名）
+    /// 与参考实现都没有写死，猜错会重复或漏行。这一版先「重跑 + 跳行」，
+    /// `consistency = Moving` 如实标注可能漂移；对端语义真机核验后再开游标
+    /// （路线见 `docs/architecture/editor/fetch-contract.md` §12）。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &FetchPlan,
+        sink: &mut dyn PageSink,
+    ) -> Result<Applied, CoreError> {
+        // 一页都还没取就被叫停：什么都不做，也不报「取到 0 行」（那是「查了但没结果」）。
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::None,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+                consistency: Consistency::Moving,
+            });
+        }
+
+        let want = match plan.op {
+            FetchOp::First => plan.limits.first_page.get() as u64,
+            FetchOp::Next { .. } | FetchOp::Range { .. } => plan.limits.page.get() as u64,
+        };
+        let skip = match plan.op {
+            FetchOp::First => 0,
+            FetchOp::Next { offset } => offset,
+            FetchOp::Range { lo, .. } => lo,
+        };
+        let request_rows = skip.saturating_add(want).saturating_add(1);
+
+        let request = QueryRequest::new(self.next_request_id(), sql).with_max_rows(request_rows);
+        let conn = self.connection()?;
+        let page = SessionDriver::new(&conn, &self.session_id)
+            .execute(&request)
+            .await
+            .map_err(|e| self.map_error(sql, e))?;
+
+        if !page.notices.is_empty() {
+            tracing::debug!(session_id = %self.session_id, notices = ?page.notices, "驱动侧提示");
+        }
+
+        let QueryPage {
+            columns,
+            has_more,
+            truncated: cut_by_peer,
+            data,
+            ..
+        } = page;
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        let here = data.row_count() as u64;
+        let batches = normalize_batches(&columns, data).map_err(|e| self.map_error(sql, e))?;
+
+        // 对端每次重跑，行从 0 开始：先丢 `skip` 行，再取至多 `want` 行。
+        let rows = slice_batches(batches, skip as usize, want.min(here) as usize);
+
+        // 判定口径全部来自对端**明确说了什么**，不按「正好 equal」猜：
+        // - `has_more = true`：对端说还有（并给了 `cursor_id`）→ 没到底；
+        // - `truncated = true`：对端承认自己按 `max_rows` 截了 → 没到底；
+        // - 回来的行数 < 我们多要的那一行 → 对端把全部都给完了；
+        // - 否则（正好等于请求数）→ 分不清，记 `Unknown`，不谎报 `Yes`。
+        let exhausted = if has_more || cut_by_peer {
+            Exhausted::No
+        } else if here < request_rows {
+            Exhausted::Yes
+        } else {
+            Exhausted::Unknown
+        };
+        let truncated = has_more || cut_by_peer || here >= request_rows;
+
+        let applied = Applied {
+            // 宿主请求了 `max_rows` 并自己丢跳过的行：对端是否真在服务端挂起**没核实**，
+            // 所以不夸成 `ServerSide`（那是 PG `query_portal` 那种有协议证据的形态）。
+            limit: LimitImpl::ClientSideStop,
+            truncated,
+            exhausted,
+            // 对端报的行数，不编：它到底扫了多少我们看不见。
+            scanned_hint: Some(here),
+            consistency: Consistency::Moving,
+        };
+
+        // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。若对端已持游标，
+        // 协议没有 `query.close`（`method.rs` 的 method 表里没有），游标只能等会话收摊
+        // 一起释放 —— 这是已知缺口，不在这一刀里假装解决。
+        let _flow = sink.push(Page {
+            columns: names,
+            rows: PageRows::Arrow(rows),
+            applied,
+        });
+        Ok(applied)
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {

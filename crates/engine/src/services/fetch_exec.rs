@@ -166,11 +166,10 @@ pub async fn fetch(
     let mut fetched = 0u64;
     let mut scanned = 0u64;
     let mut pages = 0u32;
-    // 循环至少执行一次（`cap = Some(0)` 已在上面提前返回），所以 `None` 只是
-    // 给编译器看的初值，不是「可能没有事实」的语义。
-    let mut last: Option<Applied> = None;
 
-    loop {
+    // 循环至少执行一次（`cap = Some(0)` 已在上面提前返回）：`break` 直接携带本页的
+    // `Applied`，不用「给编译器看的 `None` 初值」——那种写法会让初值永远读不到。
+    let last = loop {
         if cancel.is_cancelled() {
             return Err(cancelled_error(sql));
         }
@@ -209,21 +208,18 @@ pub async fn fetch(
             return Err(cancelled_error(sql));
         }
 
-        last = Some(applied);
-
         if applied.exhausted == Exhausted::Yes {
-            break;
+            break applied;
         }
         if let Some(limit) = cap {
             if fetched >= limit {
-                break;
+                break applied;
             }
         }
         // 下一轮按剩余额度收窄单页上限（见 `limits_for` 的注释）
         limits = limits_for(cap, fetched);
-    }
+    };
 
-    let last = last.expect("循环至少执行一次：`cap = Some(0)` 已提前返回");
     let has_more = last.exhausted != Exhausted::Yes;
     // 跨页一定 `Moving`：本函数每页都是一次新的 `execute_paged`（各驱动内部重跑语句），
     // 只有"服务端持有点"（PG 会话游标，未实现）才能跨页标 `Stable`；单页时按驱动自报

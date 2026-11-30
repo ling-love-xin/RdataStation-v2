@@ -659,3 +659,30 @@ results 断言**暂停改动**（C8 第 2 条按可接受保留、第 5 条文�
 
 **刀 G 没做的**：不把 `Consistency` 呈现到界面（等 B6 与按钮文案一起）；不做 PG 会话游标
 （`fetch-contract.md` §12.3 已记路线：`open_session/fetch/close` + `session_cursor` 能力键）。
+
+**刀 H：插件通道（T3）的 `execute_paged`——修掉「静默少给行」**
+
+内核四驱都覆写了 `execute_paged`，插件通道一直没覆写，于是走默认实现：`query()` →
+`QueryRequest.max_rows`（默认 1000）→ `into_query_result()` 把 `has_more` /
+`cursor_id` / `truncated` **三个字段丢掉** → 收尾 `Applied::complete`（刀 G 之后即
+`Stable`）。结果是 3000 行的插件结果被截成 1000 行、还报「已取完」——这是所有通道里
+唯一真会「看错行数」的一条。
+
+- `SidecarDatabase::execute_paged` 自己发请求：`max_rows = skip + want + 1`（多要一行
+  才能判定「自然到底」），`slice_batches` 零拷贝丢掉前 `skip` 行，`has_more` /
+  `truncated` 原样翻进 `Applied`（`No` / `Yes` / 正好相等时 `Unknown`，不谎报）。
+- `consistency: Moving`（对端从头重跑）；`limit: ClientSideStop`（对端是否真在服务端
+  挂起未核实，不夸成 `ServerSide`）。
+- **不走 `query.fetch(cursor_id, offset, limit)`**：`offset` 语义（游标内相对 / 绝对行号）
+  协议未写死、参考实现不在本仓，猜错会重复或漏行；先「重跑 + 跳行」，真机核验后再开游标。
+- 测试靶子新增 `paged` 标记（按 `max_rows` 真截断 + 报 `has_more`/`cursor_id`），旧用例行为不变。
+
+| 证据 | 结果 |
+|---|---|
+| `database_real_process::paged_fetch_asks_for_a_page_and_reports_has_more` | **1 passed**（500 行首页 / `truncated` / `exhausted=No` / `scanned=501` / `Moving`；续取 500；越界页 0 行且 `Yes`；小结果 10 行不谎报） |
+| 反向（覆写改名 → 走默认实现） | **红**（默认实现把 3000 行全推、`exhausted=Yes`，exit 101） |
+| `cargo test -p rds-plugin` | **19 个 test result 全 ok** |
+| `cargo check -p rds-engine -p rds-plugin --lib` | 无 error（13.87s） |
+
+**刀 H 没做的**：游标无释放口（`method.rs` 没有 `query.close`，只能等会话收摊）；
+`Applied` 还没进插件线格式（H10）；`Flow::Stop` 只省宿主内存、不省对端扫描。

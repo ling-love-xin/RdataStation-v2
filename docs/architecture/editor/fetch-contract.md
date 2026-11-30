@@ -486,3 +486,63 @@ pub struct ConnectCaps {
 4. **补真实缺口（比游标更该先做）——已落（刀 G）**：`Applied` 增 `consistency: Consistency{Moving|Stable}`（`fetch.rs`，`Default` = `Moving`）。四驱 `execute_paged` 一律 `Moving`（各自 `execute_paged` 处有注释写明为什么）；`Applied::complete`（一次取完、无续取）为 `Stable`；`fetch_exec` 汇总时**两页以上必 `Moving`**（每页都是一次新的 `execute_paged`）。此前"续取可能因并发写入而变"只写在 `FetchOp::Next` 的注释里，用户与审计都看不见。
    剩下的是**呈现**：状态栏/结果集按 `consistency` 提示（B6 一并做），以及 `Applied` 进审计记录（Provenance 已有 `applied` 字段，链路已通）。
 
+## 13. 插件通道（T3）的取数：修掉静默截断（刀 H，2026-12-01）
+
+**结论先行**：插件通道此前是**所有通道里唯一真的会「看错行数」的一条**——它会把 3000 行
+结果截成 1000 行，并报告「已取完」。这不是保守降级，是丢事实。
+
+### 13.1 旧形态（按代码实测）
+
+1. `SidecarDatabase` 只实现了 `query` / `query_with_params` / `query_with_cancel`
+   （`plugin/src/sidecar/driver.rs:1075-1129`），**没有覆写 `execute_paged`**；
+2. 因此走 `Database::execute_paged` 的默认实现（`driver/src/traits.rs:318`）→ 内部调
+   `query()` → `run()` 构造 `QueryRequest::new(..)`，`max_rows` 取默认 **1000**
+   （`driver.rs:293`）；
+3. 对端按 `max_rows` 截断后，`QueryPage::into_query_result()` 只取
+   `columns` / `affected_rows` / `data`（`driver.rs:801-807` 的 `..`）——
+   **`has_more` / `cursor_id` / `truncated` 三个字段被丢掉**；
+4. 默认实现再用 `Applied::complete(rows)` 收尾（刀 G 之后即 `consistency: Stable`）。
+
+于是：`select …` 一张 3000 行的表 → 界面拿到 1000 行 + 「已取完 / 快照稳定」，
+用户**没有任何途径**知道还有 2000 行。这比内核四驱的「`Next` 跳行可能漂移」严重得多：
+那个是"可能不准"，这个是"静默少给"。
+
+### 13.2 现在（刀 H）
+
+`SidecarDatabase::execute_paged`（`plugin/src/sidecar/driver.rs`，紧随
+`query_with_cancel`）自己发请求：
+
+- `max_rows = skip + want + 1`：**多要一行**是判定「是否自然到底」的唯一办法
+  （`rows == limit` 分不清「正好这么多」与「被截」，见 `fetch::Exhausted`）；
+- 丢掉前 `skip` 行（`slice_batches`：逐批 `ArrowBatch::slice` 零拷贝）——
+  `Next{offset}` 的无状态续取语义与内核四驱一致；
+- `has_more` / `truncated` 原样翻进 `Applied`：`has_more=true` 或对端承认
+  `truncated=true` → `exhausted: No`；回来的行数 < 请求数 → `Yes`；正好相等 →
+  `Unknown`（不谎报）；
+- `consistency: Moving`（对端每次都从头重跑）；
+- `limit: ClientSideStop` —— 宿主请求了 `max_rows` 并自己跳行，**对端是否真在服务端
+  挂起未核实**，不夸成 `ServerSide`。
+
+**没有走 `query.fetch(cursor_id, offset, limit)`**：协议表（`plugin-dev-plan.md` §4.2.2）
+只写了参数名，`offset` 是「游标内相对偏移」还是「结果集绝对行号」没有写死；参考实现不在
+本仓。猜错会重复或漏行，所以这一版先「重跑 + 跳行」，等对端语义真机核验后再开游标
+（与 §12.3 第 3 条的 `session_cursor` 是同一件事的两侧）。
+
+### 13.3 证据与剩余
+
+| 项 | 结果 |
+|---|---|
+| `database_real_process::paged_fetch_asks_for_a_page_and_reports_has_more` | **1 passed**（首页 500 行 / `truncated` / `exhausted=No` / `scanned=501` / `Moving`；续取 500 行；越界页 0 行且 `Yes`；小结果 10 行 `Yes` 不谎报） |
+| 反向（把覆写改名 → 走默认实现） | **红**（默认实现 3000 行进 `sink`、`exhausted=Yes`，与断言冲突，exit 101） |
+| `cargo test -p rds-plugin` 全量 | **19 个 test result 全 ok**（fixture 新增 `paged` 标记不影响旧用例） |
+| `cargo check -p rds-engine -p rds-plugin --lib` | 无 error |
+
+**没做的（如实记）**：
+
+1. **游标没有释放口**：`method.rs` 的 method 表里没有 `query.close`，对端若已持
+   `cursor_id`，只能等会话收摊一起释放。这是协议缺口，不在本刀里假装解决。
+2. **`Applied` 还没进插件协议**（`fetch-contract.md:416` 的 H10）：宿主能记账，但线格式
+   上仍只有 `has_more`/`truncated`；对端的 `scanned_hint` 与"在哪一层停"拿不到。
+3. **没有按 `Flow::Stop` 提前结束**：本实现每次调用只推一页，`Stop` 只是「这一页之外
+   不要了」——节约的是宿主内存，不是对端扫描（对端已经把这一页算完了）。
+
