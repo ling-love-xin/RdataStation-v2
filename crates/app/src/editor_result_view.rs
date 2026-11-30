@@ -741,7 +741,7 @@ impl EditorResultHost {
                         .update(cx, |p, cx| p.set_auto_refresh(enabled, interval_secs, cx));
                     handled += 1;
                 }
-                // 「自定义...」：面板内配置浮层（要 window 回填输入框 + 交焦点）。
+                // 「自定义...」：配置对话框（窗口级 `Dialog`，要 window 回填输入框 + 交焦点）。
                 ResultRequest::ConfigureAutoRefresh => {
                     self.panel
                         .update(cx, |p, cx| p.open_auto_refresh_config(window, cx));
@@ -754,12 +754,12 @@ impl EditorResultHost {
                 }
                 ResultRequest::ApplyAutoRefreshSettings => {
                     self.panel
-                        .update(cx, |p, cx| p.apply_auto_refresh_settings(cx));
+                        .update(cx, |p, cx| p.apply_auto_refresh_settings(window, cx));
                     handled += 1;
                 }
                 ResultRequest::CloseAutoRefreshConfig => {
                     self.panel
-                        .update(cx, |p, cx| p.close_auto_refresh_config(cx));
+                        .update(cx, |p, cx| p.close_auto_refresh_config(window, cx));
                     handled += 1;
                 }
                 // 【1】复制列名：清单多选集合 + 「选项」浮层两出口。

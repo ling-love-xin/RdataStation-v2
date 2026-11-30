@@ -5332,7 +5332,7 @@ DBeaver 自己靠 `DBDAttributeBinding` 从结果集元数据推断），属于*
 | 行数框 | **「计算行数」动作**（异步算总行数） | 行号跳转输入框 | **差异**：本仓提供跳转，不是算总行数 |
 | 选区统计 | `selectionStatLabel` | 无 | **有意不摆**（用户 2026-10-28 口径：右段只留内存 / 耗时 / 条数） |
 | 状态长文本 | `statusLabel`（50 字宽） | 无（notice 行在网格上方） | 差异，登记 |
-| 自动刷新 | `AutoRefreshControl`（刷新钮 + 下拉菜单 + 定时 job） | 刷新钮带下拉菜单 + 面板内定时任务 | 已对齐（2026-11-25，§9.68；配置对话框未做） |
+| 自动刷新 | `AutoRefreshControl`（刷新钮 + 下拉菜单 + 定时 job） | 刷新钮带下拉菜单 + 面板内定时任务 | 已对齐（2026-11-25，§9.68；配置对话框 2026-12-01 迁窗口级 `Dialog`，§9.68.4） |
 | 齿轮 / 配置菜单 | `ConfigAction` + 工具条配置 | 齿轮 + `▾` 显隐菜单 | 已对齐 |
 | 布局 | `RowLayout(wrap=true)` | `h_flex` + 右段 `ml_auto` + 逐项 truncate | 等价 |
 | 左竖条分组 | RADIO 展示组 → 弹簧 → CHECK 记录模式 | 同（`render_vertical_bar`） | 已对齐（2026-11-18） |
@@ -10391,18 +10391,19 @@ panicked at gpui-fast-0.1.17/src/app.rs:2657: no state of type rds_settings::mod
 
 | 件 | 位置 |
 | --- | --- |
-| 浮层 | `panel/dialog.rs::render_auto_refresh_config`：遮罩 + 420px 卡片，debug `editor-result-auto-refresh-config` / `-card` / `-close` / `-settings` / `-interval` / `-stop-on-error` / `-cancel` / `-apply` |
-| 打开 | `panel/events.rs::open_auto_refresh_config`（按当时间隔回填输入、交焦点；间隔 0 → 留空） |
+| 层 | 【弹层迁移刀 3】窗口级 `Dialog`：`panel/dialog.rs::open_auto_refresh_config_dialog`（组件 `Dialog` + `window.open_dialog`，宽保原值 `w(px(420.))`；✕ 由组件自带）。debug `editor-result-auto-refresh-config-card` / `-interval` / `-stop-on-error` / `-stop-on-error-box` / `-cancel` / `-apply`（`-close` 随自绘 ✕ 删除） |
+| 打开 | `panel/events.rs::open_auto_refresh_config`（回填输入 → 置标志 → 开层 → 交焦点；间隔 0 → 留空） |
 | 勾选 | `panel/events.rs::set_auto_refresh_stop_on_error`（点即写） |
-| 确定 | `panel/events.rs::apply_auto_refresh_settings`（`auto_refresh::parse_interval_secs` 解析：空 / 0 / 非数字 / 溢出 → 保持原间隔；随后照真值**无条件** `set_auto_refresh(true, …)`） |
-| 取消 / Esc / ✕ | `panel/events.rs::close_auto_refresh_config`（已进 `dismiss_overlay` 链） |
+| 确定 | `panel/events.rs::apply_auto_refresh_settings`（先收标志 + `close_dialog`，再 `auto_refresh::parse_interval_secs` 解析：空 / 0 / 非数字 / 溢出 → 保持原间隔；随后照真值**无条件** `set_auto_refresh(true, …)`） |
+| 取消 / Esc / ✕ | `panel/events.rs::close_auto_refresh_config`（已进 `dismiss_overlay` 链；`ESC` 归 `Dialog` 的 `keyboard`，面板 interceptor 见 `has_active_dialog` 即让路） |
 | 队列 | `ResultRequest::{ConfigureAutoRefresh, SetAutoRefreshStopOnError, ApplyAutoRefreshSettings, CloseAutoRefreshConfig}`；`ConfigureAutoRefresh` 由宿主把 `&mut Window` 直传面板（同 `SubmitGotoColumn`） |
 | 文案 | `auto_refresh.rs` 六个常量（真值硬编码英文、未走 NLS，本仓直译） |
 
 **有意差异（四条）**：
 
-1. 面板内模态浮层，不是窗口级 `BaseDialog`（与 SQL 预览 / 筛选设置同一范式：面板 render
-   只有 `&App`，拿不到独立窗口）；
+1. 【刀 3 已改】原为「面板内模态浮层」，现为**窗口级 `Dialog`**（`open_dialog` 只能整窗）：
+   覆盖范围由「只遮结果集」变为整个窗口；背板不可点关（`.overlay_closable(false)`），只能取消 / `ESC` / ✕；
+   组件默认视觉（内距 16px、纵向偏上 10%、背板不压暗）见任务书 §3.1，未给 vendor 开口子（登记 R2）；
 2. 普通 `InputState` 不是只能输数字的 `Spinner` —— 非法输入不覆盖已生效间隔（兜底）；
 3. 标题不带图标（`IconName` 目录里没有 `UIIcon.CLOCK_START` 对应项，不拿别的图标顶替）；
 4. `stop_on_error` **只存态不生效**：刷新失败信号在宿主（执行是异步链），面板拿不到

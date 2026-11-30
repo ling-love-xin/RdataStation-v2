@@ -55,6 +55,9 @@
 | 4 初始焦点 | 本层无输入源，交给 `Dialog` 自身的焦点陷阱与首焦点 | 与迁移前一致（原来也不移交焦点） | 有输入框的第 3/4/5/6 刀再按「开框前建实体」沿用原焦点 |
 | 5 宽度 | 保原值 448px（组件 `DialogProps::width` 默认即 448px，与原 `28rem × 16` 同值） | 视觉等值 | `.w(px(..))` 显式写 |
 
+**第 3 刀（自动刷新配置）同口径落取值**：宽度保原值 `w(px(420.))`（原卡片宽，与组件默认 448 不同，故显式写）；
+背板不可关（间隔输入有未提交值，误点背板就丢）；`ESC` 归层；焦点由面板主动交给已存在的 `InputState`（不是等组件首焦点）。
+
 1. **覆盖范围**：面板内（现状）还是整窗模态（`open_dialog` 的默认效果）。整窗模态会顺带盖住左侧导航 / 顶部工具栏，观感与 DBeaver 的窗口级对话框一致，但会改变现有「浮层只遮结果集」的体验。
 2. **背板点击**：`overlay_closable(true)` 允许点背板关闭（DBeaver 多数对话框可），还是保持现状（只能 ✕ / 取消 / `ESC`）。允许关闭时，「复制列名选项」这类有未提交输入（`copy_names_dialog` 缓存的样式）的层要不要弹二次确认。
 3. **`ESC` 归属**：迁完后 `ESC` 由 `Dialog`（`keyboard(true)`）收，面板 `dismiss_overlay` 必须让路，否则一次 `ESC` 会同时触发两套关闭。让路的判据用 `window.has_active_dialog(cx)` 还是面板自己的开关字段，需要定一个**唯一权威来源**（现状是开关字段，迁完后 dialog 层会成为第二个状态源）。
@@ -81,7 +84,7 @@
 | 0 | 台账 / 本文档定稿（含 §3 决策记录） | 文档提交，无代码改动 | ✅ |
 | 1 | **样板：取全部确认 → `Dialog`**（最小、只有确定/取消，无输入框） | `cargo check` + 单测；`editor-result-fetch-all-confirm*` 断言迁移到新渲染入口后仍绿 | ✅ 见下 |
 | 2 | `ESC` 让路：interceptor 里 `has_active_dialog` → `return` 不 `stop_propagation`；`dismiss_overlay` 对已迁层不再处理 | 一条「dialog 开着按 `ESC` 只关一次」的用例 | ✅ 让路已落地（与刀 1 同批，否则必双触发）；「只关一次」的按键用例**待补**（headless 下按键到 dialog 层需另起窗口，见 §5 注） |
-| 3 | 自动刷新配置（有 `InputState` + 勾选，验证「开前建实体」的写法） | 同上 + 焦点落在输入框 | 未动 |
+| 3 | 自动刷新配置（有 `InputState` + 勾选，验证「开前建实体」的写法） | 同上 + 焦点落在输入框 | ✅ 见 §4.2（3 条口径）：`cargo check`（result-panel + app）通过；单测 543 全绿（补了焦点断言）；`preview` 示例另有一处**与本刀无关的既有编译错**（见 §4.2 尾注） |
 | 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 | 未动 |
 | 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | 未动 |
 | 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | 未动 |
@@ -98,8 +101,22 @@
 - `panel/tests.rs`：`fetch_all_confirm_renders_only_while_open` 补 `has_active_dialog` 断言（开 → 真、关 → 假），按钮/正文选择器保留原名。
 - 验证：`cargo check -p rds-result-panel --lib` 通过；`cargo check -p rds-app --lib` 通过；单测 **543 passed / 0 failed**（与迁移前同数，基线条数不变）。
 
-## 5. 测试影响（迁移前必须核到的点）
+### 4.2 第 3 刀落地明细（自动刷新配置）
 
+- `panel/dialog.rs`：`render_auto_refresh_config(&self, cx: &App) -> AnyElement` → `open_auto_refresh_config_dialog(&self, window: &mut Window, cx: &mut Context<Self>)`（原 `:417-644` 整段替换）。宽度**保原值 `w(px(420.))`**（组件默认 448px）；`.overlay_closable(false)`（口径同刀 1，防误点背板丢未保存的间隔）。
+- 三条口径（沿用刀 1 的「最小改动 / 保现状」，都是单行可逆开关）：
+  1. **开前建实体**：`InputState` 在面板构造期就存在（`data.rs:486`），本刀只是「开层后再 `focus`」，不在 builder 里建实体——builder 是 `Fn` 每帧重跑，建实体会每帧新建一个 Input；
+  2. **勾选「点即写」不变**：`Checkbox` 的 `on_click` 照旧入队 `SetAutoRefreshStopOnError`，不攒到「确定」；
+  3. **✕ 交组件**：原自绘 ✕ 的按钮 id 与 `close_queue2` 随迁移删除，只留「取消 / 确定」两钮；取消钮复用 `close_queue` 入队 `CloseAutoRefreshConfig`。
+- `panel/events.rs`：`open_auto_refresh_config` 顺序改为「回填 → 置标志 → 开层 → 交焦点」；`close_auto_refresh_config(window, cx)` 与 `apply_auto_refresh_settings(window, cx)` 都先收标志再 `close_dialog`（`has_active_dialog` 守卫）；`dismiss_overlay` 的 auto_refresh 分支传 `window`。
+- `panel/render.rs`：删掉 auto_refresh 的面板内挂载点（原 `:1796-1799`）。
+- `crates/app/src/editor_result_actions.rs` / `editor_result_view.rs`、`examples/preview.rs`：4 处派发/示例补 `window`。
+- `panel/tests.rs`：两条 auto refresh 用例改调用签名；`auto_refresh_config_dialog_applies_interval_and_enables` 补**焦点断言**（`Focusable::focus_handle(&self, cx).is_focused(window)`——`InputBaseState` 上没有零参 `focus_handle()`，见 `gpui-pre/src/window.rs:713`）。
+- 坑（本刀实测）：**一个元素只能挂一个 `debug_selector`**（后写覆盖前写，`gpui-pre/src/elements/div.rs:909` 是 `= Some(f())`），一开始在同一个 `div` 上同时挂 `-card` 与 `-settings`，导致 `-card` 查不到、用例红；收口为只留 `-card`。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0（无新 warning）；`cargo check -p rds-app --lib` exit 0；单测 **543 passed / 0 failed**。
+- 尾注（**与本刀无关的既有问题**）：`cargo check -p rds-result-panel --examples` 报 `preview.rs:198 missing field actual_rows in initializer of ResultToolbar`——该字段由 `0bfe5491`（feat(app): 结果区「统计行数」接通）加入 `ResultToolbar`，当时没同步示例；不在本刀范围，未擅自改。
+
+## 5. 测试影响（迁移前必须核到的点）
 现在用例是在**面板渲染树**里找 selector。dialog 层属于 `Root`，面板单测若只画面板实体，selector 会查不到。迁移时每个弹层都要先确认用例的绘制入口：
 
 - `panel/tests.rs:927-1172`：SQL 预览 / 取全部确认的 `visible()` 断言；

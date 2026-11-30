@@ -1793,11 +1793,8 @@ impl ResultPanel {
                 self.goto_column_open
                     .then(|| self.render_goto_column(cx)),
             )
-            // 【自动刷新】「自定义...」对话框：同范式最后挂（模态遮罩盖住整面板）
-            .children(
-                self.auto_refresh_dialog_open
-                    .then(|| self.render_auto_refresh_config(cx)),
-            )
+            // 【自动刷新】「自定义...」对话框：已改挂窗口级 `Dialog`（弹层迁移刀 3），
+            // 这里不再有条件挂载点。
             // 【复制列名】「选项」对话框（真值 `CopyConfigDialog("CopyGridNamesOptionsDialog")`）：
             // 同范式最后挂；只在多列复制时开（单列直接拷，不弹）
             .children(

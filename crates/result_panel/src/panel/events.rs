@@ -1494,6 +1494,9 @@ impl ResultPanel {
     ///
     /// 间隔为 0（从未配置，`RefreshSettings.java:26`）时输入框留空：比填 "0" 更贴近
     /// 「没有值」，确定时空/非法都保持原间隔（见 [`crate::auto_refresh::parse_interval_secs`]）。
+    ///
+    /// 【弹层迁移刀 3】落地面换成窗口级 `Dialog`：回填 → 开层 → 交焦点（层由组件自己
+    /// 持焦点陷阱，输入框是它的子元素，后交焦点不会被抢回）。
     pub fn open_auto_refresh_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = if self.auto_refresh_interval_secs > 0 {
             self.auto_refresh_interval_secs.to_string()
@@ -1502,18 +1505,24 @@ impl ResultPanel {
         };
         let input = self.auto_refresh_interval_input.clone();
         input.update(cx, |state, cx| state.set_value(text, window, cx));
-        input.update(cx, |state, cx| state.focus(window, cx));
         self.auto_refresh_dialog_open = true;
+        self.open_auto_refresh_config_dialog(window, cx);
+        input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
     /// 关掉对话框（取消 / Esc / ✕）：什么都不改（真值 `dialog.open() != OK` 时直接返回，
     /// `:188`）。
-    pub fn close_auto_refresh_config(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// 【弹层迁移刀 3】标志与窗口层一起收（`close_dialog` 关最上层，叠放假设见任务书 §6）。
+    pub fn close_auto_refresh_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.auto_refresh_dialog_open {
             return;
         }
         self.auto_refresh_dialog_open = false;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         cx.notify();
     }
 
@@ -1533,11 +1542,17 @@ impl ResultPanel {
     /// 解析失败（空 / 0 / 非数字）→ **保持当前间隔**：真值那个 `Spinner` 物理上输不进这些值，
     /// 本仓用普通输入框，按「非法输入不生效」兜底；但照真值**照样开启**
     /// （`enableAutoRefresh(true)` 是无条件动作）。
-    pub fn apply_auto_refresh_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn apply_auto_refresh_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.auto_refresh_interval_input.read(cx).value().to_string();
         let interval =
             crate::auto_refresh::parse_interval_secs(&text).unwrap_or(self.auto_refresh_interval_secs);
-        self.auto_refresh_dialog_open = false;
+        // 【弹层迁移刀 3】确定 = 关层 + 应用：先收标志再关窗（与 close_auto_refresh_config 同口径）
+        if self.auto_refresh_dialog_open {
+            self.auto_refresh_dialog_open = false;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+        }
         self.set_auto_refresh(true, interval, cx);
         cx.notify();
     }
@@ -1720,7 +1735,7 @@ impl ResultPanel {
         } else if self.filter_settings_open {
             self.close_filter_settings(cx);
         } else if self.auto_refresh_dialog_open {
-            self.close_auto_refresh_config(cx);
+            self.close_auto_refresh_config(window, cx);
         } else if self.copy_names_dialog.is_some() {
             // 【复制列名】「选项」浮层：`ESC` = 取消（不写剪贴板，真值 `!= OK_ID` 直接 return）
             self.close_copy_names_options(cx);

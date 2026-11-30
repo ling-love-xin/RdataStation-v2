@@ -650,12 +650,12 @@ impl EditorResultHost {
             }
             ResultRequest::ApplyAutoRefreshSettings => {
                 self.panel
-                    .update(cx, |p, cx| p.apply_auto_refresh_settings(cx));
+                    .update(cx, |p, cx| p.apply_auto_refresh_settings(window, cx));
                 None
             }
             ResultRequest::CloseAutoRefreshConfig => {
                 self.panel
-                    .update(cx, |p, cx| p.close_auto_refresh_config(cx));
+                    .update(cx, |p, cx| p.close_auto_refresh_config(window, cx));
                 None
             }
             ResultRequest::CopyColumnNames { names } => {

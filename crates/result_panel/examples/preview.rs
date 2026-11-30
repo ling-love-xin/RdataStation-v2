@@ -87,11 +87,12 @@ impl Render for PreviewHost {
                         .update(cx, |p, cx| p.set_auto_refresh_stop_on_error(on, cx));
                 }
                 ResultRequest::ApplyAutoRefreshSettings => {
-                    self.panel.update(cx, |p, cx| p.apply_auto_refresh_settings(cx));
+                    self.panel
+                        .update(cx, |p, cx| p.apply_auto_refresh_settings(window, cx));
                 }
                 ResultRequest::CloseAutoRefreshConfig => {
                     self.panel
-                        .update(cx, |p, cx| p.close_auto_refresh_config(cx));
+                        .update(cx, |p, cx| p.close_auto_refresh_config(window, cx));
                 }
                 // 【复制列名】清单多选集合 + 「选项」浮层两出口（真值 `CopyConfigDialog`）
                 ResultRequest::CopyColumnNames { names } => {

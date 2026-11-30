@@ -7486,6 +7486,23 @@ fn auto_refresh_config_dialog_applies_interval_and_enables(cx: &mut gpui_kit::Te
         panel.read_with(cx, |p, _| p.queue.is_empty()),
         "打开浮层不该入任何请求"
     );
+    // 【弹层迁移刀 3】焦点落在间隔输入框（迁移前也是开框即聚焦，这里钉住不回退）
+    // `InputBaseState` 上没有零参 `focus_handle()`，取句柄要走 `Focusable` trait
+    //（`gpui-pre/src/window.rs:713`），故本用例内显式引入该 trait。
+    {
+        use gpui::Focusable as _;
+        assert!(
+            cx.update(|window, app| {
+                panel
+                    .read(app)
+                    .auto_refresh_interval_input
+                    .read(app)
+                    .focus_handle(app)
+                    .is_focused(window)
+            }),
+            "打开后焦点落在间隔输入框"
+        );
+    }
 
     // 2) 填间隔 7 + 取消勾选（勾选点即写，真值 `:75-76`）
     cx.update(|window, app| {
@@ -7501,8 +7518,8 @@ fn auto_refresh_config_dialog_applies_interval_and_enables(cx: &mut gpui_kit::Te
     );
 
     // 3) 确定：关闭浮层 + 按新间隔开启（真值 OK 分支 `:188-191`）
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.apply_auto_refresh_settings(cx))
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx))
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
@@ -7543,8 +7560,8 @@ fn auto_refresh_config_cancel_and_invalid_input_keep_interval(cx: &mut gpui_kit:
         let input = panel.read(app).auto_refresh_interval_input.clone();
         input.update(app, |state, cx| state.set_value("30", window, cx));
     });
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.close_auto_refresh_config(cx))
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.close_auto_refresh_config(window, cx))
     });
     assert_eq!(panel.read_with(cx, |p, _| p.auto_refresh_interval_secs), 0);
     assert!(!panel.read_with(cx, |p, _| p.auto_refresh_enabled));
@@ -7555,8 +7572,8 @@ fn auto_refresh_config_cancel_and_invalid_input_keep_interval(cx: &mut gpui_kit:
         let input = panel.read(app).auto_refresh_interval_input.clone();
         input.update(app, |state, cx| state.set_value("abc", window, cx));
     });
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.apply_auto_refresh_settings(cx))
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx))
     });
     assert_eq!(
         panel.read_with(cx, |p, _| p.auto_refresh_interval_secs),
