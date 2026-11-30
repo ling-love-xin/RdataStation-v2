@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use editor_model::contract::svc::HistoryPort;
-use editor_model::history::{HistoryItem, HistoryQuery, PAGE_SIZE, revision};
+use editor_model::history::{HistoryItem, HistoryQuery, EXEC_HISTORY_PAGE_SIZE, revision};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
@@ -250,10 +250,10 @@ impl HistoryPanel {
     /// 「加载更多」：从当前 offset 继续取下一页，满页则还有更多
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
         let query = self.query();
-        match self.port.page(&query, PAGE_SIZE, self.offset + PAGE_SIZE) {
+        match self.port.page(&query, EXEC_HISTORY_PAGE_SIZE, self.offset + EXEC_HISTORY_PAGE_SIZE) {
             Ok(items) => {
-                self.has_more = items.len() == PAGE_SIZE;
-                self.offset += PAGE_SIZE;
+                self.has_more = items.len() == EXEC_HISTORY_PAGE_SIZE;
+                self.offset += EXEC_HISTORY_PAGE_SIZE;
                 self.items.extend(items);
                 self.error = None;
             }
@@ -267,12 +267,12 @@ impl HistoryPanel {
     /// 重新加载（**事件路径**：会读盘）
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let query = self.query();
-        let result = self.port.page(&query, PAGE_SIZE, self.offset);
+        let result = self.port.page(&query, EXEC_HISTORY_PAGE_SIZE, self.offset);
         self.loaded_revision = revision();
         self.loaded_once = true;
         match result {
             Ok(items) => {
-                self.has_more = items.len() == PAGE_SIZE;
+                self.has_more = items.len() == EXEC_HISTORY_PAGE_SIZE;
                 self.items = items;
                 self.error = None;
             }

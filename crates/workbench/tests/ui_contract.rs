@@ -1617,23 +1617,10 @@ fn shared_fields_are_whitelisted() {
     );
 }
 
-/// 契约 5：编辑器的高亮图例 ↔ 主题资产。
-///
-/// 内核按**名字**在活跃 `HighlightTheme` 里解析颜色，查不到就**静默跳过**该 token
-/// （不报错、不警告）：现象是“这几个词就是没颜色”，而原因在资产里而不是代码里。
-/// 明暗两套主题都要各声明一次（切主题不该掉色）。
-#[test]
-fn highlight_token_names_resolve_in_the_theme_asset() {
-    const THEME: &str = include_str!("../../../assets/themes/rds-theme.json");
-    for name in editor::view::highlight::TOKEN_NAMES {
-        let needle = format!("\"{name}\":");
-        assert_eq!(
-            THEME.matches(&needle).count(),
-            2,
-            "`{name}` 应在明暗两套主题的 `highlight.syntax` 里各声明一次"
-        );
-    }
-}
+/// 契约 5（编辑器高亮图例 ↔ 主题资产）已迁至 `crates/ui_guard/tests/workspace_ui_contract.rs`
+/// 的 `editor_highlight_vocabulary_names_exist_in_the_theme_asset`（2026-11-30，随旧 `rds-editor`
+/// crate 退役：新栈图例是 `editor_ui::body::highlight::TokenClass::theme_name()`，门禁 ② 不许
+/// workbench 依赖 `editor_ui`，所以在 `ui_guard` 用源码扫描核）。
 
 /// Quick Open 结构预算门禁（重构 S5，见 quick-open-structure-redesign.md §8）：
 /// 生产文件 ≤ 300 行、测试文件 ≤ 400 行。

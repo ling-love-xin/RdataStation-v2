@@ -8,6 +8,9 @@ pub mod cell_card;
 pub mod output;
 
 pub use cell_card::{
-    build as build_cells, card_of, preview, Card as CellCard, CellList, CellState, PREVIEW_CHARS,
+    build as build_cells, card_of, preview, Card as CellCard, CellList, CellState,
+    CELL_PREVIEW_CHARS,
 };
-pub use output::{render as render_output, Lines as OutputLines, MAX_LINES, MAX_TABLE_ROWS};
+pub use output::{
+    render as render_output, Lines as OutputLines, OUTPUT_MAX_LINES, MAX_TABLE_ROWS,
+};

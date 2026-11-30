@@ -7,7 +7,10 @@
 // 同一件事算四遍。
 
 /// 卡片内容总量上限（字节）。超限截断并标记，避免一个大 hover 把弹层撑到不可读。
-pub const MAX_BYTES: usize = 4096;
+///
+/// 名字带 `HOVER_` 前缀：与折叠计算的 `editor_model::fold::MAX_BYTES`（1 MB）不是一回事，
+/// 裸名 `MAX_BYTES` 在 `ui_guard` 的跨 crate 同名常量守门里撞成"分叉"。
+pub const HOVER_MAX_BYTES: usize = 4096;
 
 /// 卡片里的一段
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,12 +88,12 @@ pub fn from_markdown(markdown: &str) -> HoverContent {
     let mut truncated = false;
 
     for line in markdown.lines() {
-        if consumed >= MAX_BYTES {
+        if consumed >= HOVER_MAX_BYTES {
             truncated = true;
             break;
         }
         // 单行也可能自己就超限（服务端把整段塞成一行）：这一行只吃进还装得下的部分
-        let room = MAX_BYTES - consumed;
+        let room = HOVER_MAX_BYTES - consumed;
         let line = if line.len() > room {
             truncated = true;
             clip_to_bytes(line, room)

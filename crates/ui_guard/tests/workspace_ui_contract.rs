@@ -18,6 +18,13 @@ use std::path::{Path, PathBuf};
 
 /// (相对仓库根的路径, 裸颜色构造命中数, 裸 `px(<数字>` 命中数)
 const BASELINE: &[(&str, usize, usize)] = &[
+    // 1 = `CHROME_BORDER = px(1.)`：工具栏与正文之间的分隔线粗细，物理 1px、按设计不缩放
+    // （文件头「尺寸约定」写明唯一例外；与 `workbench_shell::ui::HAIRLINE` 同值）。
+    ("crates/editor/ui/src/chrome/mod.rs", 0, 1),
+    // 1 = 书签 gutter 条带宽度 `set_gutter_decorations_width(px(3.))`（`body/mod.rs:148`）：
+    // 内核 `Editor` 组件没有透传口，宽度只能设在 `EditorState` 上；条带是几何原语，
+    // 跟着 rem 缩放会让标记列随字号变宽、挤占正文。旧栈同口径（书签标记列固定宽）。
+    ("crates/editor/ui/src/body/mod.rs", 0, 1),
     ("crates/editor/src/lsp/document_color.rs", 1, 0),
     ("crates/editor/src/support/ui.rs", 0, 2),
     ("crates/mock/src/mock_view/progress.rs", 0, 3),
@@ -145,9 +152,43 @@ const CONST_DIVERGENCE_ALLOWED: &[(&str, &str)] = &[
         "ALL",
         "各模块的枚举全集关联常量（`Self::A, Self::B`），同名纯属巧合、语义无关",
     ),
+    // 关联常量惯用法（`Self { … }` 字面量）在各 newtype / 结构体上各自出现，不是同一口径：
+    // 2026-11-30 新四 crate（`editor/{model,ui,services}`）带入多份。
+    ("DEFAULT", "各结构体的默认实例关联常量（`Self { … }`），同名纯属巧合、语义无关"),
+    ("EMPTY", "各 newtype / 结构体的空实例关联常量（`Self { … }`），同名纯属巧合、语义无关"),
+    ("NONE", "各 newtype / 结构体的无实例关联常量（`Self { … }`），同名纯属巧合、语义无关"),
+    (
+        "SQL",
+        "`LangId::new(\"sql\")`（`editor/model/src/lang/registry.rs`）、语言预设 `lang::Preset::SQL` 与 \
+         折叠预设 `fold::Preset::SQL` 都是 `Self { … }` 关联常量——同指 SQL 这门语言，但各是各的 \
+         预设结构体，取值形态不同不是漂移",
+    ),
+    (
+        "CURRENT_SCHEMA_VERSION",
+        "编辑器文档元数据（`editor/model/src/meta/types.rs`，2）与文件元数据（`file-meta/src/lib.rs`，1）\
+         是两份不同的 schema，各自演进",
+    ),
     (
         "HISTORY_LIMIT",
         "editor 的撤销历史栈(500) 与 mock 的生成历史(20) 是两个功能，不是同一档口径",
+    ),
+    (
+        "TOOLBAR_HEIGHT",
+        "编辑器工具栏 2.25rem（对齐标题栏统一高，`editor/ui/src/chrome/mod.rs` 文件头）与 \
+         资产分析页工具栏 2.0rem（原型 §2.2，`analytics_resource/src/ui.rs`）是两个面板各自的 \
+         容器口径，各有原型依据；2026-11-30 登记时两处都在用，统一与否归 M7 工具栏切片决定",
+    ),
+    (
+        "MIN_NEEDLE_LEN",
+        "新栈编辑器 quick open（`editor/model/src/lang/quick_open.rs`，1：展示名允许单字符搜命令）\
+         与工作台 quick open（`workbench/src/quick_open/model/types.rs`，2：对齐导航搜索框）是 \
+         两套解析器各自的最小词长；M6 删旧 crate 后仍是两套，统一口径归 M7 决定",
+    ),
+    (
+        "PAGE_SIZE",
+        "导航树分页（`nav_jobs::PAGE_SIZE` = `NAV_FOLDER_PAGE_SIZE`）与审计页分页\
+         （`audit_view::pure::PAGE_SIZE` = 50）是两个列表各自的页长；main 的 C6f 审计面板\
+         （2026-11-30 合入）带入第二份，本分支合并 main 后随之上门禁，故在此登记",
     ),
 ];
 
@@ -518,5 +559,76 @@ fn product_tokens_use_declared_role_names() {
     assert!(
         unknown.is_empty(),
         "product-tokens.json 含未声明的角色名 —— ProductTokens 无此字段，值会被静默丢弃：{unknown:?}"
+    );
+}
+
+/// 编辑器高亮词汇名 ↔ 主题资产（原 `crates/workbench/tests/ui_contract.rs` 契约 5，
+/// 2026-11-30 随旧 `rds-editor` crate 退役迁到这里）。
+///
+/// 新栈 `editor_ui::body::highlight::TokenClass::theme_name()` 按名字在活跃 `HighlightTheme`
+/// 的 `syntax` 里解析颜色，查不到时内核**静默跳过**该 token（不报错、不警告）：现象是
+/// "这几个词就是没颜色"，原因在资产里。门禁 ② 不许 workbench 依赖 `editor_ui`，所以这里
+/// 用源码扫描：从 `theme_name()` 的 match 臂提取字面量，对明暗两套 `highlight.syntax`
+/// 各核一次存在性（切主题不该掉色）。
+#[test]
+fn editor_highlight_vocabulary_names_exist_in_the_theme_asset() {
+    let root = repo_root();
+    let source = fs::read_to_string(root.join("crates/editor/ui/src/body/highlight.rs"))
+        .expect("读 editor_ui 高亮源码");
+    // 只取 `fn theme_name` 到它下一个 `}` 之间的 match 臂字面量
+    let start = source
+        .find("pub fn theme_name(self) -> &'static str {")
+        .expect("找到 TokenClass::theme_name");
+    let body = &source[start..];
+    let end = body
+        .find("\n    }")
+        .expect("theme_name 函数体结束");
+    let body = &body[..end];
+    let mut names: Vec<&str> = Vec::new();
+    for line in body.lines() {
+        let Some((_, rhs)) = line.split_once("=> \"") else {
+            continue;
+        };
+        let Some((name, _)) = rhs.split_once('"') else {
+            continue;
+        };
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    // 去重（`Parameter` 与 `Variable` 都映到 `variable`）
+    names.sort_unstable();
+    names.dedup();
+    assert!(
+        names.len() >= 9,
+        "从 theme_name() 只提取到 {:?}，少于预期 9 个词汇名——提取口径失效",
+        names
+    );
+
+    let content =
+        fs::read_to_string(root.join("assets/themes/rds-theme.json")).expect("读主题资产");
+    let value: serde_json::Value = serde_json::from_str(&content).expect("解析主题资产");
+    let themes = value
+        .get("themes")
+        .and_then(|v| v.as_array())
+        .expect("themes 数组");
+    assert_eq!(themes.len(), 2, "主题资产应恰有明暗两套");
+    let mut missing = Vec::new();
+    for theme in themes {
+        let theme_name = theme.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+        let syntax = theme
+            .get("highlight")
+            .and_then(|h| h.get("syntax"))
+            .and_then(|s| s.as_object())
+            .unwrap_or_else(|| panic!("主题 `{theme_name}` 缺 highlight.syntax"));
+        for name in &names {
+            if !syntax.contains_key(*name) {
+                missing.push(format!("{theme_name}: {name}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "新栈高亮词汇名在主题资产里缺项 —— 内核静默跳过、这些词就是没颜色：{missing:?}"
     );
 }

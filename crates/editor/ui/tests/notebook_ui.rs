@@ -6,8 +6,8 @@ use editor_model::lang::registry::PYTHON_PROFILE;
 use editor_model::result::{CellValue, Column, Outcome, RichData, RichOutput, Stream, StreamChunk, TableData};
 
 use rds_editor_ui::chrome::status_bar::Tone;
-use rds_editor_ui::notebook::cell_card::{self, CellState, PREVIEW_CHARS};
-use rds_editor_ui::notebook::output::{self, MAX_LINES, MAX_TABLE_ROWS};
+use rds_editor_ui::notebook::cell_card::{self, CellState, CELL_PREVIEW_CHARS};
+use rds_editor_ui::notebook::output::{self, MAX_TABLE_ROWS, OUTPUT_MAX_LINES};
 
 fn cell(id: &str, body: &str) -> Cell {
     Cell::new(id, CellSpec::new(PYTHON_PROFILE.id), body)
@@ -28,9 +28,9 @@ fn card_preview_skips_blank_lines_and_collapses_space() {
     let body = "\n\n   import   pandas   as  pd   \nprint(1)\n";
     assert_eq!(cell_card::preview(body), "import pandas as pd");
     assert_eq!(cell_card::preview("   \n\t\n"), "（空单元格）");
-    let long = "x ".repeat(PREVIEW_CHARS);
+    let long = "x ".repeat(CELL_PREVIEW_CHARS);
     let preview = cell_card::preview(&long);
-    assert!(preview.chars().count() <= PREVIEW_CHARS + 1, "截断补一个省略号");
+    assert!(preview.chars().count() <= CELL_PREVIEW_CHARS + 1, "截断补一个省略号");
     assert!(preview.ends_with('…'));
 }
 
@@ -97,13 +97,16 @@ fn output_table_caps_rows_and_columns() {
 #[test]
 fn output_stream_keeps_tail_and_marks_stderr() {
     let mut chunks = Vec::new();
-    for i in 0..(MAX_LINES + 10) {
+    for i in 0..(OUTPUT_MAX_LINES + 10) {
         chunks.push(StreamChunk::new(Stream::Stdout, format!("line{i}\n")));
     }
     chunks.push(StreamChunk::new(Stream::Stderr, "Traceback\n".to_string()));
     let lines = output::render(&Outcome::Stream(chunks));
     assert!(lines.truncated());
-    assert_eq!(lines.lines()[0], format!("… 前 {} 行已省略", MAX_LINES + 11 - MAX_LINES));
+    assert_eq!(
+        lines.lines()[0],
+        format!("… 前 {} 行已省略", OUTPUT_MAX_LINES + 11 - OUTPUT_MAX_LINES)
+    );
     let last = lines.lines().last().map(|s| s.as_str());
     assert_eq!(last, Some("err│Traceback"), "末尾报错必须留下");
 }

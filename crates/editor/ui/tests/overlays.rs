@@ -12,7 +12,7 @@ use rds_editor_ui::body::decorations::{
     Decorations, DiagnosticLevel, Kind, Layer, OutOfOrder, ORDER,
 };
 use rds_editor_ui::body::diagnostics::{at, normalize, offset_of, summary, to_decorations, Diag};
-use rds_editor_ui::body::hover::{from_markdown, Block, MAX_BYTES};
+use rds_editor_ui::body::hover::{from_markdown, Block, HOVER_MAX_BYTES};
 use rds_editor_ui::body::signature::{from_help, SignatureView};
 
 fn item(label: &str, insert: &str, kind: CompletionKind) -> ModelItem {
@@ -127,7 +127,7 @@ fn hover_without_fence_is_one_text_block() {
 
 #[test]
 fn hover_caps_total_bytes_and_marks_truncation() {
-    let long = "x".repeat(MAX_BYTES + 100);
+    let long = "x".repeat(HOVER_MAX_BYTES + 100);
     let content = from_markdown(&long);
     assert!(content.truncated(), "超上限必须标记截断");
     assert!(content.summary().is_some());

@@ -3,13 +3,13 @@
 //
 // 边界：
 //   - 表格只展示前 `MAX_TABLE_ROWS` 行、前 `MAX_TABLE_COLUMNS` 列，超出补一行"N 行 / N 列未显示"；
-//   - 流输出保留**最后** `MAX_LINES` 行（报错多在末尾），被丢掉的行数写在首行；
+//   - 流输出保留**最后** `OUTPUT_MAX_LINES` 行（报错多在末尾），被丢掉的行数写在首行；
 //   - 富输出只给 MIME + 占位说明（图片 / 文本 / 二进制 / 文件路径），像素由宿主读。
 
 use editor_model::result::{Outcome, RichData};
 
-/// 文本行上限
-pub const MAX_LINES: usize = 30;
+/// 文本行上限（带 `OUTPUT_` 前缀：与结果 diff 的 `results::diff::DIFF_MAX_LINES` 不是一回事）
+pub const OUTPUT_MAX_LINES: usize = 30;
 /// 表格展示行上限
 pub const MAX_TABLE_ROWS: usize = 8;
 /// 表格展示列上限
@@ -158,9 +158,9 @@ fn render_rich(outputs: &[editor_model::result::RichOutput]) -> Lines {
     }
 }
 
-/// 只留最后 `MAX_LINES` 行；丢掉的行数写在首行
+/// 只留最后 `OUTPUT_MAX_LINES` 行；丢掉的行数写在首行
 fn cap_tail(lines: Vec<String>, min_keep: usize) -> Lines {
-    let keep = MAX_LINES.max(min_keep);
+    let keep = OUTPUT_MAX_LINES.max(min_keep);
     if lines.len() <= keep {
         return Lines {
             lines,

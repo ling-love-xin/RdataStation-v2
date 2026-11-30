@@ -71,8 +71,9 @@ pub struct Card {
     pub exec_override: bool,
 }
 
-/// 代码预览的字符上限
-pub const PREVIEW_CHARS: usize = 60;
+/// 代码预览的字符上限（单元格卡首行；与历史条目预览 `editor_model::history::PREVIEW_CHARS`
+/// 的 72 不是一回事，裸名在 `ui_guard` 同名常量守门里撞成分叉）
+pub const CELL_PREVIEW_CHARS: usize = 60;
 
 /// 一格的摘要
 pub fn card_of(index: usize, cell: &Cell, state: CellState, output_note: Option<String>) -> Card {
@@ -87,7 +88,7 @@ pub fn card_of(index: usize, cell: &Cell, state: CellState, output_note: Option<
     }
 }
 
-/// 首行预览：跳空行、折叠行内空白、超 `PREVIEW_CHARS` 截断补省略号
+/// 首行预览：跳空行、折叠行内空白、超 `CELL_PREVIEW_CHARS` 截断补省略号
 pub fn preview(body: &str) -> String {
     let first = body.lines().find(|line| !line.trim().is_empty());
     match first {
@@ -95,8 +96,8 @@ pub fn preview(body: &str) -> String {
         Some(line) => {
             let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
             let count = collapsed.chars().count();
-            if count > PREVIEW_CHARS {
-                let head: String = collapsed.chars().take(PREVIEW_CHARS).collect();
+            if count > CELL_PREVIEW_CHARS {
+                let head: String = collapsed.chars().take(CELL_PREVIEW_CHARS).collect();
                 format!("{head}…")
             } else {
                 collapsed

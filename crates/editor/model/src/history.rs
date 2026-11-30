@@ -14,7 +14,11 @@ use crate::channel::ExecChannel;
 pub const PREVIEW_CHARS: usize = 72;
 
 /// 历史面板一页取多少条（「加载更多」按这个步长翻页）
-pub const PAGE_SIZE: usize = 200;
+///
+/// 带 `EXEC_HISTORY_` 前缀：仓里 `PAGE_SIZE`（导航分页 / 审计页 / 日志对话框）与
+/// `HISTORY_PAGE_SIZE`（洞察列历史 10 条，`insight/src/model/history.rs`）都已各有所指，
+/// 裸名在 `ui_guard` 同名常量守门里撞成分叉。
+pub const EXEC_HISTORY_PAGE_SIZE: usize = 200;
 
 /// 历史内容版本号：宿主每次写入 / 删除 / 清空成功后 `bump()`，面板轮询它决定要不要重读
 ///

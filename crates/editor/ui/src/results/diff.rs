@@ -8,8 +8,8 @@
 
 use editor_model::diff::{hunks, DiffInput, DiffLine, DiffLineKind};
 
-/// 整段展示行上限（含块表头）
-pub const MAX_LINES: usize = 600;
+/// 整段展示行上限（含块表头；带 `DIFF_` 前缀：与笔记本输出的 `OUTPUT_MAX_LINES` 不是一回事）
+pub const DIFF_MAX_LINES: usize = 600;
 /// 块上下文的默认行数
 pub const DEFAULT_CONTEXT: usize = 3;
 
@@ -115,12 +115,12 @@ impl View {
     }
 }
 
-/// 按上下文切块并计算展示（`max_lines` 传 0 用 [`MAX_LINES`]）
+/// 按上下文切块并计算展示（`max_lines` 传 0 用 [`DIFF_MAX_LINES`]）
 pub fn view(input: &DiffInput, context: usize, max_lines: usize) -> View {
     let lines = input.lines();
     let stats = stats_of(&lines);
     let identical = input.is_identical();
-    let limit = if max_lines == 0 { MAX_LINES } else { max_lines };
+    let limit = if max_lines == 0 { DIFF_MAX_LINES } else { max_lines };
 
     let mut view_hunks: Vec<HunkView> = Vec::new();
     let mut budget = limit;
