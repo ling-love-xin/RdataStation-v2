@@ -66,7 +66,9 @@ pub(crate) fn header_label_state(theme: &Theme, text: &'static str, missing: boo
     let color = if missing {
         theme.colors.danger
     } else {
-        theme.colors.muted_foreground
+        // Header 整块底色是 `muted`，而 `muted_foreground` 压 `muted` 暗色只有 3.16:1
+        // （12px 正文不合格）；正常态改走 `foreground`（明暗 11.39 / 6.80）。
+        theme.colors.foreground
     };
     Label::new(text)
         .w(rems(LABEL_W))

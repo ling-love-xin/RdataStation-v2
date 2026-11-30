@@ -53,9 +53,11 @@ impl SearchableListItem for RefEntry {
                     div()
                         .px_1()
                         .rounded(cx.theme().radius)
+                        // 类型芯片底是 `muted`，12px 字压上去用 `muted_foreground` 暗色只有
+                        // 3.16:1；改 `foreground`（明暗 11.39 / 6.80）。
                         .bg(cx.theme().colors.muted)
                         .text_xs()
-                        .text_color(cx.theme().colors.muted_foreground)
+                        .text_color(cx.theme().colors.foreground)
                         .child(self.kind.clone()),
                 )
             })
