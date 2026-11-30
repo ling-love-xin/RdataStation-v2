@@ -816,7 +816,7 @@ impl EditorResultHost {
             }
 
             // ---------- 落盘 / 外键取数 / 导航定位（M7-3-4b-2b-2）：宿主自己就能做 ----------
-            // 这三条要的东西只有宿主有（保存对话框、连接身份、导航定位队列），见
+            // 这几条要的东西只有宿主有（保存对话框、连接身份、导航定位队列、系统默认程序），见
             // `editor_result_io` 文件头；都不下发给网关，也不回队列。
             ResultRequest::Export { format, all } => {
                 self.export_result(format, all, window, cx);
@@ -834,16 +834,46 @@ impl EditorResultHost {
                 self.open_reference_target(schema, table, cx);
                 None
             }
+            ResultRequest::SaveValue => {
+                self.save_selected_value(window, cx);
+                None
+            }
+            ResultRequest::OpenValueExternally => {
+                self.open_selected_value_externally(cx);
+                None
+            }
+
+            // ---------- 纯视图导航（M7-3-4b-2b-2）：行在内存里，不重查（见 `editor_result_nav`）----------
+            ResultRequest::GoPage(target) => {
+                self.go_page(target, cx);
+                None
+            }
+            ResultRequest::GoRow(row) => {
+                self.go_row(row, cx);
+                None
+            }
+
+            // ---------- 打开设置页（M7-3-4b-2b-2）：面板不认识 settings crate ----------
+            // 面板只入队请求，动作派发交给窗口（工作台已注册
+            // `settings::commands::OpenResultPanelSettings` 的 handler，那里负责开设置窗口并
+            // 定位到「结果集」节）。宿主在这里只把动作压进窗口，不自己开窗。
+            ResultRequest::OpenResultPanelSettings => {
+                window.dispatch_action(
+                    Box::new(settings::commands::OpenResultPanelSettings),
+                    cx,
+                );
+                None
+            }
 
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
-            // Refresh / FetchMore / FetchAll / AskFetchAll / CountRows / GoPage / GoRow /
+            // Refresh / FetchMore / FetchAll / AskFetchAll / CountRows /
             // RunFilterAsQuery / NavigateHistory(To) / PushdownFilter / ApplyFilterSettings /
             // CommitPending / Analysis / AnalysisCustom /
             // RequestInsightColumn / OpenReferenceRows /
-            // SaveValue / OpenValueExternally /
-            // LocateError / RunGroupingQuery / OpenResultPanelSettings
-            // （Export / LoadReferences / OpenReferenceTarget 已在上方就地落在宿主，见
-            //  `editor_result_io`）
+            // LocateError / RunGroupingQuery
+            // （Export / LoadReferences / OpenReferenceTarget / SaveValue /
+            //  OpenValueExternally 已在上方就地落在宿主，见 `editor_result_io`；
+            //  GoPage / GoRow 见 `editor_result_nav`；OpenResultPanelSettings 已派发窗口动作）
             other => Some(other),
         }
     }

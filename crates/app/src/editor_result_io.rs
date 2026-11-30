@@ -1,10 +1,13 @@
-// 责任: 结果区「需要宿主 I/O 的三条」(M7-3-4b-2b-2)——导出落盘、引用页取外键、引用页定位目标表。
+// 责任: 结果区「需要宿主 I/O 的几条」(M7-3-4b-2b-2)——导出落盘、引用页取外键、引用页定位目标表、
+//       值另存文件、值在外部程序中打开。
 //
 // 为什么这三条不留在面板里：面板只向下依赖（`result_panel` 不认识 `engine` / `database`），
 // 而这三件事各要一样面板拿不到的东西——
 // - **导出落盘**要一个系统保存对话框（`rfd` 只在工作台那层）→ 经 `ExportPathPort` 注入；
 // - **取外键**要连接身份与 `MetadataService`（`database` crate）→ 连接 id 只在宿主手里；
-// - **定位目标表**要导航树的 `request_reveal` 队列（工作台那层）→ 经 `RevealObjectPort` 注入。
+// - **定位目标表**要导航树的 `request_reveal` 队列（工作台那层）→ 经 `RevealObjectPort` 注入；
+// - **值另存 / 外部打开**要保存对话框与系统默认程序（都只有宿主那层有）→ 前者复用
+//   `ExportPathPort`，后者本模块自己起进程。
 //
 // 三条口径写死在这里：
 // 1. **编码是纯函数、落盘只有一次写**：先算好整段正文再问路径，用户取消就什么都不写
@@ -103,6 +106,88 @@ fn table_object(
     table: &str,
 ) -> engine::ObjectRef {
     engine::ObjectRef::table(connection, "" /* catalog */, schema, table)
+}
+
+/// 把面板给的建议文件名拆成 `(stem, 扩展名)`——保存对话框的预填按这两段拼。
+///
+/// 面板 [`result_panel::ports::ValuePayload::default_name`] 一定带扩展名（值形态决定的），
+/// 但它是**只在面板层算得出**的事实，宿主不能假设：拆不出来时退回整名 + `txt` 过滤档，
+/// 宁可多给一个过滤选项，也不给一个空字符串当扩展名（`add_filter("")` 在各平台行为不一）。
+pub(crate) fn split_value_name(default_name: &str) -> (String, String) {
+    match default_name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            (stem.to_string(), extension.to_string())
+        }
+        _ => (default_name.to_string(), "txt".to_string()),
+    }
+}
+
+/// 临时文件名清洗（对齐旧宿主 `host/results/export.rs:14-32`）：去掉目录分隔符与 Windows
+/// 非法字符，剥掉开头的点（防 `../../etc/passwd` 这类穿越写成隐藏文件）。
+pub(crate) fn external_file_name(default_name: &str) -> String {
+    let cleaned: String = default_name
+        .chars()
+        .map(|character| {
+            if character.is_control()
+                || matches!(character, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').to_string();
+    // 只剩分隔符替换出来的 `_`（如 `../` → `_`）也算没名字
+    if cleaned.is_empty() || cleaned.trim_matches('_').is_empty() {
+        "value.bin".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 用系统默认程序打开一个本地文件（宿主侧副作用，不进 render 路径）。
+///
+/// Windows 走 `cmd /C start "" <path>` 并用 `CREATE_NO_WINDOW` 藏掉控制台闪窗；
+/// macOS `open`、Linux `xdg-open`——与旧宿主 `host/results/export.rs:38-76` 同一口径。
+fn open_with_default_app(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let status = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("start")
+            .arg("")
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!("cmd start 退出码 {status}")))
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open").arg(path).status()?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!("open 退出码 {status}")))
+        };
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let status = std::process::Command::new("xdg-open").arg(path).status()?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!("xdg-open 退出码 {status}")))
+        };
+    }
+    #[allow(unreachable_code)]
+    Err(std::io::Error::other("当前平台不支持外部程序打开"))
 }
 
 impl EditorResultHost {
@@ -267,12 +352,110 @@ impl EditorResultHost {
         };
         port(table_object(&connection, &schema, &table));
     }
+
+    /// 值详情页「保存至文件…」（`SaveValue`）：字节与建议名由面板按值形态算好
+    /// （`ResultPanel::selected_value_payload`），宿主只选路径 + 写盘。
+    ///
+    /// 与导出同一口径：先拿到载荷再问路径（用户取消就什么都不写，不产出半截文件）。
+    pub(crate) fn save_selected_value(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let payload = {
+            let panel = self.panel.read(cx);
+            panel.selected_value_payload(cx)
+        };
+        let Some(payload) = payload else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some("先选中一个有值的单元格再保存值（NULL / 行号槽没有内容）".to_string()),
+                    cx,
+                );
+            });
+            return;
+        };
+        let Some(picker) = self.export_path.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("保存值未接入（宿主未注入路径选择器）".to_string()), cx);
+            });
+            return;
+        };
+        let (stem, extension) = split_value_name(&payload.default_name);
+        let Some(path) = picker(&stem, &extension, window, cx) else {
+            // 用户取消：不是错误，不弹提示（与导出 / 另存为同口径）
+            return;
+        };
+        match std::fs::write(&path, &payload.bytes) {
+            Ok(()) => {
+                let shown = path.display().to_string();
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("已保存值到 {shown}")), cx);
+                });
+            }
+            Err(error) => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("保存值失败：{error}")), cx);
+                });
+            }
+        }
+    }
+
+    /// 值详情页「在外部程序中打开」（`OpenValueExternally`）：落临时文件 → 唤起系统默认程序。
+    ///
+    /// 与「保存至文件」的区别是**不选路径**：写进会话临时目录，不打扰用户；
+    /// 失败（写盘 / 唤起）只提示，不改任何结果集状态。
+    pub(crate) fn open_selected_value_externally(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        let payload = {
+            let panel = self.panel.read(cx);
+            panel.selected_value_payload(cx)
+        };
+        let Some(payload) = payload else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some(
+                        "先选中一个有值的单元格再在外部程序打开（NULL / 行号槽没有内容）"
+                            .to_string(),
+                    ),
+                    cx,
+                );
+            });
+            return;
+        };
+        let dir = std::env::temp_dir().join("rds-value-preview");
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some(format!("创建临时目录失败：{error}")), cx);
+            });
+            return;
+        }
+        let path = dir.join(external_file_name(&payload.default_name));
+        if let Err(error) = std::fs::write(&path, &payload.bytes) {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some(format!("写临时文件失败：{error}")), cx);
+            });
+            return;
+        }
+        match open_with_default_app(&path) {
+            Ok(()) => {
+                let shown = path.display().to_string();
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("已在外部程序中打开 {shown}")), cx);
+                });
+            }
+            Err(error) => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("打开外部程序失败：{error}")), cx);
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::{export_body, table_object};
+    use super::{export_body, external_file_name, split_value_name, table_object};
     use editor_model::ids::DocumentId;
     use result_panel::export::ExportFormat;
     use result_panel::store::ResultEntry;
@@ -362,5 +545,41 @@ mod tests {
         assert_eq!(object.catalog, "");
         assert_eq!(object.schema, "public");
         assert_eq!(object.name, "orders");
+    }
+
+    /// 建议名拆成 (stem, 扩展名)：面板给的是带扩展名的，拆不出来时退回整名 + `txt` 过滤档
+    #[test]
+    fn value_name_splits_into_stem_and_extension() {
+        assert_eq!(
+            split_value_name("value-3-2.png"),
+            ("value-3-2".to_string(), "png".to_string())
+        );
+        // 面板若给了不带扩展名的名：整名当 stem，过滤档退回 txt（不给空扩展名）
+        assert_eq!(
+            split_value_name("value-3-2"),
+            ("value-3-2".to_string(), "txt".to_string())
+        );
+        // 只有个点（`.txt`）：剥出来是空 stem，按拆不出来处理，不产出空文件名
+        assert_eq!(
+            split_value_name(".txt"),
+            (".txt".to_string(), "txt".to_string())
+        );
+    }
+
+    /// 临时文件名清洗：目录穿越与 Windows 非法字符都要被换掉，空名有兜底
+    #[test]
+    fn external_file_name_is_path_safe() {
+        assert_eq!(external_file_name("value-1-2.txt"), "value-1-2.txt");
+        let sanitized = external_file_name("../../etc/passwd");
+        assert!(!sanitized.contains('/'), "{sanitized}");
+        assert!(!sanitized.contains('\\'), "{sanitized}");
+        assert!(!sanitized.starts_with('.'), "{sanitized}");
+        let sanitized = external_file_name("a<b>c:d*e?f\"g|h.png");
+        for bad in ['<', '>', ':', '*', '?', '"', '|'] {
+            assert!(!sanitized.contains(bad), "{sanitized} 仍含 {bad}");
+        }
+        assert_eq!(external_file_name(""), "value.bin");
+        assert_eq!(external_file_name("   "), "value.bin");
+        assert_eq!(external_file_name("../"), "value.bin");
     }
 }

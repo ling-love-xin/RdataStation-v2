@@ -234,7 +234,11 @@ fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContex
         host.update(cx, |host, _| {
             host.queue().push(ResultRequest::SetSegmentRows(8));
             host.queue().push(ResultRequest::Refresh);
-            host.queue().push(ResultRequest::GoPage(PageTarget::Last));
+            // 翻页 / 跳行自 M7-3-4b-2b-2 起已由宿主就地落地（见 `editor_result_nav`），
+            // 这里换一条仍要交回执行层的带参请求来验「参数不得丢」。
+            host.queue().push(ResultRequest::PushdownFilter {
+                value: "id > 1".to_string(),
+            });
             host.queue().push(ResultRequest::SetAutoRefresh {
                 enabled: true,
                 interval_secs: 30,
@@ -248,7 +252,7 @@ fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContex
             "交回的必须正是未接线的那条，不能被错配"
         );
         assert!(
-            matches!(rest[1], ResultRequest::GoPage(PageTarget::Last)),
+            matches!(&rest[1], ResultRequest::PushdownFilter { value } if value == "id > 1"),
             "带参请求交回时参数不得丢"
         );
         assert_eq!(
@@ -503,6 +507,139 @@ fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext
         notice.as_deref().unwrap_or_default().contains("未接入"),
         "必须如实报未装配：{notice:?}"
     );
+}
+
+/// 翻页 / 跳行（M7-3-4b-2b-2）：纯视图导航——落在网格状态上，不回队列、不重查。
+#[gpui_kit::test]
+fn go_row_and_go_page_land_on_the_grid(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        // 行号跳转（1 基）：第 2 行 → 网格选中下标 1
+        host.update(cx, |host, _| host.queue().push(ResultRequest::GoRow(2)));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "跳行在宿主就地落地，不该交回执行层");
+        assert_eq!(
+            host.read(cx).grids().0.read(cx).selected_row(),
+            Some(1),
+            "跳过去还要选中同一行"
+        );
+
+        // 越界夹到最后一行（1 基 9999 → 下标 1），不报错
+        host.update(cx, |host, _| host.queue().push(ResultRequest::GoRow(9_999)));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty());
+        assert_eq!(host.read(cx).grids().0.read(cx).selected_row(), Some(1));
+
+        // 翻页同样在宿主就地结案（目标行算法在 `editor_result_nav` 单测里逐条钉住）
+        for target in [
+            PageTarget::First,
+            PageTarget::Prev,
+            PageTarget::Next,
+            PageTarget::Last,
+        ] {
+            host.update(cx, |host, _| host.queue().push(ResultRequest::GoPage(target)));
+            let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+            assert!(rest.is_empty(), "{target:?} 不该交回执行层");
+        }
+    });
+}
+
+/// 保存值（M7-3-4b-2b-2）：字节与建议名取自面板，宿主只选路径 + 写盘。
+#[gpui_kit::test]
+fn save_value_writes_the_selected_cell_through_the_picker(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    let store_in = store.clone();
+    let target = std::env::temp_dir().join(format!(
+        "rds-value-picker-{}-{}.txt",
+        std::process::id(),
+        "editor_result_view"
+    ));
+    let target_for_picker = target.clone();
+    let picked = Rc::new(RefCell::new(None::<(String, String)>));
+    let picked_in = picked.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx).with_result_io(
+            Some(Rc::new(move |stem: &str, extension: &str, _window, _cx| {
+                *picked_in.borrow_mut() = Some((stem.to_string(), extension.to_string()));
+                Some(target_for_picker.clone())
+            })),
+            None,
+        )
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        // 选中第 1 行第 2 数据列（`col = 0` 是行号槽，列下标从这里起算：1 = id、2 = name）
+        host.update(cx, |host, cx| {
+            let panel = host.panel().clone();
+            panel.update(cx, |panel, cx| panel.set_selection_pos(Some((0, 2)), window, cx));
+        });
+        host.update(cx, |host, _| host.queue().push(ResultRequest::SaveValue));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "保存值在宿主就地落地");
+    });
+
+    let written = std::fs::read_to_string(&target).expect("值必须真的写到选定的路径");
+    assert_eq!(written, "甲", "写的是单元格原文：{written}");
+    assert_eq!(
+        picked.borrow().clone(),
+        Some(("value_r1_c2".to_string(), "txt".to_string())),
+        "建议名按面板算的 `value_r行_c列.扩展名` 拆开"
+    );
+    let _ = std::fs::remove_file(&target);
+}
+
+/// 没选中格（或被选中的是 NULL 格）→ 保存值 / 外部打开都如实报「先选中」，不写空文件。
+#[gpui_kit::test]
+fn value_actions_report_missing_selection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+
+        host.update(cx, |host, _| host.queue().push(ResultRequest::SaveValue));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "回绝不等于交回");
+        let notice = host.read(cx).panel().read(cx).notice().map(str::to_string);
+        assert!(
+            notice.as_deref().unwrap_or_default().contains("先选中"),
+            "{notice:?}"
+        );
+
+        host.update(cx, |host, _| host.queue().push(ResultRequest::OpenValueExternally));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty());
+        let notice = host.read(cx).panel().read(cx).notice().map(str::to_string);
+        assert!(
+            notice.as_deref().unwrap_or_default().contains("先选中"),
+            "{notice:?}"
+        );
+    });
 }
 
 /// 列显隐直达网格 delegate：单列开关与「全部显示」都要改到表格状态，而不是只改面板。
