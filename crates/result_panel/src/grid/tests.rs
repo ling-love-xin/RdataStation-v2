@@ -1828,6 +1828,33 @@ fn the_first_column_is_a_row_number_gutter(cx: &mut gpui_kit::TestAppContext) {
     });
 }
 
+/// 无障碍：单元格与整行的读屏文本必须接上（不接时每格只有 role、没有内容）
+///
+/// 组件只在 a11y 激活或 `test-support` 下取这两个钩子
+/// （`vendor/gpui-component/src/table/state.rs:1824` / `:2561`），没开读屏一律不调用。
+#[gpui_kit::test]
+fn a11y_labels_carry_cell_text(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let grid = grid();
+    cx.update(|cx: &mut App| {
+        // 行号槽读「第几行」
+        assert_eq!(grid.cell_label(0, 0, cx).as_deref(), Some("1"));
+        // 数据列读值；真 NULL 与导出同一口径（`NULL_TEXT`）
+        assert_eq!(grid.cell_label(0, 1, cx).as_deref(), Some("1"));
+        assert_eq!(grid.cell_label(1, 2, cx).as_deref(), Some("NULL"));
+        // 整行只报行号，不把整行几十列拼成噪音。
+        // 必须走全限定：裸写 `grid.row_label(1, cx)` 会被同名的**固有**方法
+        // （`view_rows.rs:682`，单参数）遮蔽，根本解析不到 trait 的那一个。
+        assert_eq!(
+            <ResultGridDelegate as gpui_kit::component::table::TableDelegate>::row_label(
+                &grid, 1, cx
+            )
+            .as_deref(),
+            Some("2")
+        );
+    });
+}
+
 /// 空网格不画行号槽（没数据时那一列是空的）
 #[gpui_kit::test]
 fn an_empty_grid_has_no_gutter(cx: &mut gpui_kit::TestAppContext) {

@@ -1,0 +1,652 @@
+# 核心包代际评估：gpui-kit 0.12.0 / gpui-fast 0.1.20（2026-12-01）
+
+> 本文回答两个问题：**gpui-fast 单独升有没有必要**、**gpui-kit 0.12 这一代对我们具体有什么用处**。
+> 所有数字来自本地源码、`Cargo.lock`、crates.io API 与镜像 sparse index 实测，取证命令见 §11。
+> 上一代评估见 [`core-packages-2026-11-22-upgrade-assessment.md`](./core-packages-2026-11-22-upgrade-assessment.md)；
+> 0.11 单版评估见 [`gpui-kit-0.11.0-impact-assessment.md`](./gpui-kit-0.11.0-impact-assessment.md)。
+
+## 1. 结论摘要
+
+1. **gpui-fast 不能单独升。** 它被 `gpui-pre` 精确版本锁在代际内：`gpui-kit` 0.10.0 / `vendor/gpui-base` /
+   `vendor/gpui-component` 三处都要求 `gpui-pre =0.3.12`，而 gpui-fast 0.1.19 要求 0.3.14、0.1.20 要求 0.3.15。
+   单独改 gpui-fast 会拉入第二套 `gpui-pre-*` 支撑 crate，`SharedString` / `SumTree` 类型不同源，编译即断。
+   **换 gpui-fast 的唯一路径是整代升级。**
+
+2. **当前不建议升，理由是可获取性 + 时机，不是价值。** 镜像 sparse index 实测：`gpui-kit` / `gpui-base` /
+   `gpui-component` 只到 **0.11.0**，**0.12.0 未同步**（0.12.0 于 2026-11-30 22:58 北京时间发布，本篇写于
+   12-01 凌晨 02:21，距今约 3.5 小时）；同期 `gpui-fast` 已到 0.1.20、`gpui-pre` 已到 0.3.15。要装 0.12.0
+   只能走 git 依赖或官方 sparse index，不在既有构建假设内。
+
+3. **收益真实存在，且集中在四处**：Windows 端渲染健康（软渲染 / RDP / 窗口生命周期 / 高密度浮层）、
+   大列表与结果集布局（列表层策略 + 保留布局节点）、右键菜单与 a11y 语义化、**编辑器能力从"我们手搓"变成
+   "base 层公开 API"**（折叠批量控制、gutter 左右与顺序、命中测试、亚像素滚动、IME 组字状态）。
+
+4. **勘误（相对上一轮口头结论）**：上一轮说"gpui-kit 高层 Editor 组件功能丰富、我们吃不到"，这个判断不成立。
+   实测 `component/input/editor.rs` 只有 **12 个公共项**（`Editor`/`new`/`appearance`/`aria_label`/`bordered`/
+   `context_menu`/`disabled`/`h`/`on_paste`/`readonly`/`role`/`tab_index`），是个薄壳，0.12 仅多 `gutter_style`。
+   真正的编辑器能力全在 `gpui-base` 的 `input` 层——**我们正好建在这一层**（见 §6），所以新版编辑器能力
+   绝大部分**用得到**。
+
+5. **代价确定**：整代升 + 两个 vendor 包重打私有 patch——补丁面 **16 个源文件、约 +1459 −100**
+   （审计文档前次记 93 hunk，最后一版未重数），上游一个都没有的 public 符号实测 **41 个**（base 24 +
+   component 17，详见 §8.2）。其中 gutter 一组与上游新增的 gutter API 语义重叠，需合并而非覆盖；另需改
+   `Keystroke::parse` / `KeyBinding::new` 59 处，并全量复跑 142 个目标。
+
+6. **结果集表格是反例（§5.5）**：`component::table` 的公开面 0.10→0.12 **83 个符号一字不差**，
+   8 个文件里 5 个字节完全相同。唯一实质变化是 `set_selected_*` **不再自动滚动**——编译不报错、
+   行为静默翻转，命中我们 36 处调用点。收益只有「退役 1 个补丁 + 列宽拖拽手柄 hover 修复 + 内部列虚拟化」。
+   所以表格不是升级理由，而是升级时**必须单独过一遍的回归面**。
+
+## 2. 版本事实与可获取性（实测）
+
+| 包 | 我们锁的版本 | crates.io 最新 | 清华镜像 sparse index | 备注 |
+|---|---|---|---|---|
+| gpui-kit | 0.10.0 | 0.12.0（11-30 22:58） | **仅到 0.11.0** | 0.12.0 未同步 |
+| gpui-base | 0.10.0（vendor） | 0.12.0 | **仅到 0.11.0** | 同上 |
+| gpui-component | 0.10.0（vendor） | 0.12.0 | 仅到 0.11.0 | 同上 |
+| gpui-pre | 0.3.12 | 0.3.15 | 0.3.15 ✅ | 精确钉死，项目不直接使用 |
+| gpui-fast | 0.1.17（11-17） | 0.1.20（11-30 10:16） | 0.1.20 ✅ | 由 gpui-kit 的 `gpui-fast` feature 带入 |
+
+发布节奏（crates.io）：
+
+- gpui-fast：0.1.16（11-16）→ 0.1.17（11-17）→ 0.1.19（11-23）→ 0.1.20（11-30）
+- gpui-kit：0.10.0（11-16）→ 0.11.0（11-23）→ 0.12.0（11-30）
+
+## 3. 代际绑定关系（硬约束）
+
+| 代际 | gpui-kit | gpui-base / component | gpui-pre | gpui-fast |
+|---|---|---|---|---|
+| **当前** | 0.10.0 | ^0.10.0 | **=0.3.12** | ^0.1.16 → 实锁 0.1.17 |
+| 中间代 | 0.11.0 | ^0.11.0 | =0.3.14 | ^0.1.19 |
+| 目标代 | 0.12.0 | ^0.12.0 | =0.3.15 | ^0.1.20 |
+
+`vendor/gpui-base` 与 `vendor/gpui-component` 自身还硬钉了一组支撑 crate：
+
+```
+gpui =0.3.12 · gpui_macros =0.3.12 · sum-tree =0.3.12
+```
+
+gpui-fast 0.1.17 同样把自己钉在 `=0.3.12`（`collections` / `scheduler` / `sum_tree` / `refineable` /
+`gpui_util` / `gpui_shared_string` / `http_client` / `bench_metrics`）。两侧一致，所以现在能编；
+一旦 gpui-fast 换代而 base 不动，这组类型就会分裂。
+
+## 4. 收益一：gpui-fast 0.1.17 → 0.1.20（渲染内核）
+
+| 变化 | 内容 | 对我们的落点 |
+|---|---|---|
+| 渲染管线重写（0.1.19, zed#66806–66812） | 手工裁剪基元几何、路径分块、基元批处理、depth-buffer overdraw 降低、Levien 阴影近似；wgpu/Metal/DX 全量移植 | 结果集网格重绘、ER 图路径（`crates/database/src/er/view.rs`）、面板阴影 |
+| Windows 遮挡剔除（#149） | 被后续不透明矩形/图片覆盖的基元跳过绘制 | 多层 Dock + 浮层 HoverCard 叠加 |
+| 软件适配器部分重绘（#150） | 无独显 / 远程桌面（WARP）走增量重绘 | RDP、虚拟机、老机器 |
+| 窗口生命周期（#186 / #190 / #198） | VSync 循环跳过已销毁窗口；空闲唤醒不等 VSync 出首帧；`WM_DESTROY` 后不再调销毁 | 频繁开关面板/对话框、切回窗口时的卡白帧 |
+| 图层与列表（#169 / #170 / #171 / #181） | 出屏行布局节点设上限；列表层只重绘可见行；每帧剧变的层自动降级；动态纹理复用场景 | 结果集虚拟滚动、数据源树、Mock 生成器长列表 |
+| 布局复用（#199, zed#67222/23） | 上游保留布局节点；测量未变则不重新布局；新增 `request_keyed_measured_layout` | 大表格/网格的静止帧布局成本 |
+| 交互正确性（#175 / #174 / #191） | hover 样式与实际绘制对齐；按下即取消挂起 tooltip；指针离开窗口清除 hover / group_hover | 我们 Tooltip 相关 421 处 / 91 文件 |
+| 无障碍（#184 / #188 / #189） | prepaint 失败回滚 a11y 节点；重复跟踪的 focus handle 合并为一个 Tab 停靠点；a11y 节点仅在可见可命中处响应 | 我们 a11y 相关 102 处 / 55 文件；此前踩过 A11y 重复 ID 闪退 |
+| 字体与文本（#200 / #177） | 无字体可解析不 panic；缺斜体字面时合成斜体 | 特殊字体健壮性、SQL 注释斜体 |
+
+**性能幅度要说实话**：上游只公布了 0.1.20 的 headless 结果——65 个场景每帧指令数**中位数 −1.53%**，
+最差场景 +0.30%。0.1.19 的渲染器重写未公开幅度。所以这一层的价值是**架构换代 + 正确性**，不是可量化的帧率跃升。
+
+## 5. 收益二：gpui-kit 0.12（组件与输入层）
+
+### 5.1 `gpui-base` 的 `input/base/state.rs`：0.12 新增 21 项公共 API（全表）
+
+```
+fold_all · unfold_all · fold_at_level · set_folded · fold_candidates
+gutter_side · gutter_order · set_gutter_side · set_gutter_order
+hit_test · context_menu_hit · row_bounds
+scroll_y_f64 · set_scroll_y_f64 · scroll_by_y_f64 · content_height_f64
+scrollbar_placement · set_scrollbar_placement
+is_composing
+active_line_only_when_focused · set_active_line_only_when_focused
+```
+
+口径说明：其中 `set_folded` 在 0.10 已存在于 `DisplayMap` 层（`display_map/display_map.rs:138`，`pub fn`），
+`fold_candidates` 在 0.10 只是 `FoldMap` 的 `pub(super)`（外部不可达）；0.12 的实质提升是**把它们搬到
+`InputState` 公开面**，并补齐批量（`fold_all` / `unfold_all`）与层级（`fold_at_level`）命令。其余 17 项 0.10 完全没有。
+
+新增文件（0.10 均无）：
+
+| 文件 | 归属 | 内容 |
+|---|---|---|
+| `input/editor/line_decorations.rs` | gpui-base | `LineDecoration` 行装饰（书签/行标记） |
+| `input/editor/spacers.rs` | gpui-base | `Spacer` / `SpacerProvider` 间隔行（折叠占位、分组分隔、内联承载）；投影层 `SpacerMap` / `SpacerRows` 为 `pub(super)` |
+| `input/base/spelling.rs` | gpui-base | 拼写检查 |
+| `src/live_region.rs` | gpui-component | `LiveRegion` 无障碍播报 |
+
+### 5.2 组件层（我们确实在用 component 组件，故可直接受益）
+
+| 变化 | 对我们的落点 |
+|---|---|
+| `PopupMenuItem::ElementItem` 增 `accessibility_label`、`Item` 增 `danger` | 右键菜单 464 处 / 56 文件；`danger` 补上 rds-design「危险操作要明确」缺的那一环 |
+| `Table::set_selected_*` 不再自动滚动；仅主键拖动滚动条；隐藏面板不参与 resize | 结果集选格/多选、Dock 分隔条 |
+| Tabs 指针按下即聚焦 | 焦点管理 390 处 / 68 文件 |
+| Popover 关闭后按受控方式恢复焦点 | 浮层焦点归属 |
+| Dialog backdrop 收进 client frame；通知层位于模态之上 | 弹窗层级正确性 |
+| 左侧竖滚动条、`DockSkin` 隐藏静止分隔线、resizable 拖拽状态 | Dock 视觉细节 |
+| `LiveRegion` + 菜单/对话框/图表/侧栏读屏覆盖 | a11y 语义补齐 |
+
+### 5.3 `gpui-component::input::Editor`：我们在用，但它是个壳
+
+**先纠正一个此前说错的事实**：我们**在用它**——`crates/editor/ui/src/body/mod.rs:435` 就是
+`Editor::new(&self.state)`。此前"我们没采用高层 Editor"的说法不成立。
+
+壳层的公开方法实测（`pub fn` 计数）：
+
+| 版本 | 公开方法 | 清单 |
+|---|---|---|
+| 0.10 | **11** | `new` / `appearance` / `aria_label` / `bordered` / `context_menu` / `disabled` / `h` / `on_paste` / `readonly` / `role` / `tab_index` |
+| 0.12 | **12** | 上述 11 项 + **`gutter_style`** |
+
+所以"好多功能用不上"的真实成因不是壳缺功能，而是**壳只做属性装配、不做行为透传**。这一点在我们代码里
+有直接物证——`body/mod.rs:142` 的注释原文：
+
+> 书签 gutter：条带宽度只能设在状态上（`Editor` 组件没有透传口），集合先建空的——
+
+即：想配置任何语义能力，都必须绕过 `Editor::new`，自己拿 `EditorState` → `InputState` 去设。
+0.12 给壳补的 `gutter_style` 是**唯一**一项新增透传口，其余 20 项状态层 API 仍要走状态层。这不是缺陷，
+但决定了我们的用法：**壳负责外观，能力全在状态层**。
+
+### 5.4 编辑器能力可得性总表（"到底哪些功能我们现在用不上"）
+
+逐项回答"0.10 我们只能怎样 → 0.12 能怎样 → 落到哪个模块"。表内"现状"一列全部来自 `crates/` 实测。
+
+| 能力 | 0.10 现在的做法 | 0.12 提供的 | 我们的落点 | 性质 |
+|---|---|---|---|---|
+| 批量折叠 / 按层级折叠 | 只能逐条 `DisplayMap::set_folded`；候选集 `pub(super)` 读不到，嵌套层级要自己算 | `fold_all` / `unfold_all` / `fold_at_level(level)` / `fold_candidates` | 编辑器折叠 15 处 / 6 文件；"折叠全部""按层级折叠"命令 | 去掉自算 |
+| 整行背景带（不只是 gutter） | 无。`GutterDecoration` 只能画行号槽 | `LineDecoration { row, background, gutter_icon }` + `LineDecorationProvider`（每帧按可见行询问，颜色可跟主题） | 书签与行标记 **264 处 / 35 文件**；出错行、当前执行行、搜索命中行着色 | 替代自绘 |
+| 行间插入空行（承载内容） | 无 | `Spacer::below/above(line, rows).with_background(..)` + `set_spacer_provider` + `refresh_spacers`（`spacers.rs:88/103`，均为 `pub`） | **分析模式内联结果块**（SQL 语句下方直接摊开结果/图，不必另开面板）；折叠占位；分组间隔 | **纯新增能力** |
+| gutter 左右与顺序 | 只能设宽度（壳无透传口，见 §5.3） | `gutter_side` / `gutter_order` / `set_gutter_side` / `set_gutter_order` | 行号槽置左、书签列紧邻行号（对齐 DBeaver 习惯） | 配置能力 |
+| 坐标命中 | 自算偏移量 | `hit_test(pos) -> Option<InputHit>` / `context_menu_hit` / `row_bounds` | 双击跳转、右键菜单定位行（右键菜单 **464 处 / 56 文件**） | 去掉自算 |
+| 亚像素滚动 | 整像素 | `scroll_y_f64` / `set_scroll_y_f64` / `scroll_by_y_f64` / `content_height_f64` / `scrollbar_placement` | 长 SQL 滚动位置保存与恢复、滚动条位置精确 | 精度补齐 |
+| 中文输入法组字期 | 无法判断，组字中仍可能触发补全/快捷键 | `is_composing` | 补全 **170 处 / 34 文件**（`body/completion.rs` 17 处） | 正确性修复 |
+| 活动行高亮作用域 | 恒高亮 | `active_line_only_when_focused` / `set_active_line_only_when_focused` | 三预设共用一份视图、Dock 内可能并排多个编辑器时不串高亮 | 正确性修复 |
+| 拼写检查 | 无 | `input/base/spelling.rs` | `.rdsnote` 分析笔记 | 纯新增能力 |
+| 壳层 gutter 样式 | 必须绕 `Editor::new` 去 `EditorState` 设 | `Editor::gutter_style` | `body/mod.rs:435` 一处配好 | 少一次绕道 |
+
+**仍然拿不到（诚实边界）**：
+
+- 壳层其余语义仍不透传：20 项状态 API 全部要走 `EditorState` / `InputState`，`Editor::new` 只管外观。
+- `SpacerMap` / `SpacerRows` / `DisplayRow` 都是 `pub(super)`，投影逻辑不可自定义；能用的只有
+  `Spacer` / `SpacerProvider` 这一对公开入口，且折叠隐藏行上的 spacer 不显示。
+- `LineDecoration` 只有"整行背景 + 一个 gutter 图标"两个字段，没有前景色/边框/圆角；
+  复杂样式（例如整段 diff 的左右分栏着色）仍需自绘。
+- 0.12 新增的 13 项之外，我们的 13 个补丁方法上游一个都没有（§8.2），**升级会先丢能力、再补回来**。
+
+### 5.5 结果集表格（`component::table`）：公开面**零变化**，但行为变了
+
+比对方法：拉未打补丁的 `gpui-component-0.10.0.crate` 解包（`.rds/tmp/gp10/`），与 `vendor/gpui-component`
+（0.10 + 私有 patch）、`gpui-component-0.12.0`（`.rds/tmp/gp12/`）三份逐文件做 MD5 + `pub` 符号集合差。
+
+| 文件 | 原始 0.10 | vendor | 0.12 | 10 vs 12 |
+|---|---|---|---|---|
+| `data_table.rs` | 14152 | 14549 | 14152 | **字节相同** |
+| `delegate.rs` | 9465 | 9752 | 9465 | **字节相同** |
+| `loading.rs` | 3089 | 3089 | 3089 | **字节相同** |
+| `mod.rs` | 257 | 282 | 257 | **字节相同** |
+| `table.rs` | 18502 | 19212 | 18502 | **字节相同** |
+| `column.rs` | 9954 | 10275 | 10069 | 有改动 |
+| `state.rs` | 127441 | 141962 | 145613 | 有改动 |
+| `hit.rs` | — | 6174 | — | **纯补丁新增文件** |
+
+公开符号：原始 0.10 = **83**、0.12 = **83**，集合完全相同 → **上游 0.10→0.12 新增 0 项、删除 0 项**。
+vendor 多出的 7 项全部是我们的私有 patch：
+
+```
+CellHitGeometry · cell_at_point · SelectCellsDrag · begin_drag_at
+drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
+```
+
+#### 唯一的真实变化：选中 API 不再滚动（编译不报错，行为翻转）
+
+| 版本 | `set_selected_cell` | `set_selected_row` |
+|---|---|---|
+| 原始 0.10 / vendor | `scroll_to_item(row, ScrollStrategy::Center)` + `scroll_to_col(col)`——**会滚** | 按方向 `Bottom` / `Top`——**会滚** |
+| 0.12 | `select_cell(row, col, **false**)`（`state.rs:850` → `:854`）——**不滚** | `select_row(row, **false**)`（`state.rs:745` → `:749`）——**不滚** |
+
+0.12 新增私有方法 `select_row(row, scroll: bool)`（`:749`）、`select_col(..)`、`select_cell(row, col, scroll)`
+（`:854`）：`set_selected_*` 传 `false`，点击与键盘路径传 `true`。上游自己的测试名把意图写明了：
+`programmatic_selection_keeps_the_viewport_but_keyboard_reveals`。
+
+**我们的调用点实测 36 处**：
+
+| API | 处数（含测试） | 非测试关键点 |
+|---|---|---|
+| `set_selected_cell` | 22 | `panel/events.rs:413/813/2843`、`panel/lifecycle.rs:541/700` |
+| `set_selected_row` | 13 | `app/src/editor_result_nav.rs:89`、`panel/lifecycle.rs:532/608/617/653/701`、`panel/events.rs:2575/2576` |
+| `set_selected_cell_without_scroll`（补丁） | 1 | `grid/header.rs:360`（左上角全选，本就要求不滚） |
+
+升级后这 36 处**全部不再把选中行滚进视口**——编辑器结果导航跳行、切换结果集恢复选中、搜索定位命中
+都会停在视口外。必须逐点判定，需要露出的显式补 `scroll_to_row` / `scroll_to_col`（两者 0.10 已有）。
+
+#### 净收益（都很小，只有一条是实打实的）
+
+1. **可退役 1 个补丁**：`set_selected_cell_without_scroll` 的存在理由（0.10 的 Center 居中）在 0.12 消失，
+   `grid/header.rs:360` 可改回 `set_selected_cell`。
+2. **列宽拖拽手柄 hover 一致性**：`column.rs` 唯一改动是新增私有字段 `resize_handle_group: SharedString`
+   （拖拽手柄的 hover group 缓存），即 0.1.19 的 #175「hover 样式与实际绘制一致」落到了表格 resize 手柄。
+3. **列侧内部虚拟化重构（间接，API 驱动不了）**：`state.rs` 生产代码 **+561 / −213 行**（不含测试；
+   测试从 264 行增到 476 行），新增 `visible_scrollable_col_range`、`prepare_visible_body_cols`、
+   `render_scrollable_cell`、`rebuild_col_origins`、`horizontal_offset_for_col_in`、`table_cell_id`、
+   `header_corner_radius`，并把 `scroll_to_col` 调用点从 3 处扩到 13 处。公开面没变，所以对我们只是
+   「少 prepaint 一些列」的间接收益；宽表能否实测受益**未验证**。
+4. **表头圆角** `header_corner_radius`——视觉细节。
+
+#### 代价：4 个补丁必须继续挂
+
+`hit.rs`（6174 字节）在原始 0.10 与 0.12 里都不存在，是纯新增文件：公开项 `CellHitGeometry` /
+`cell_at_point` + 5 个测试。实测它**不访问任何私有字段**（`self.xxx` / `state.xxx` 零命中），只走公开取值
+方法，重打成本低但必须做——`grid/selection.rs:271` 依赖它，`SelectCellsDrag` / `begin_drag_at` /
+`drag_select_to` / `debug_hit_geometry` 会一并消失。
+
+**一句话结论**：结果集这一块的升级动机远弱于编辑器（零 API 新增），真正的风险是那条**静默的行为变更**；
+收益只有「退役 1 个补丁 + 一处 hover 修复 + 内部列虚拟化」。所以它不是升级的理由，而是升级时必须
+专门过一遍的回归面。
+
+### 5.6 表格组件能力覆盖度：没有完全释放（钩子缺 6 个、配置缺 5 个）
+
+口径：`vendor/gpui-component/src/table` 公开面 90 个符号 + `TableDelegate` 26 个方法，对照 `crates/` 实际调用点
+（`.rds/tmp/table_coverage.py` / `.rds/tmp/gap_check.py`）。注意 `new`/`child`/`id` 这类泛名统计会严重污染，
+下表只列语义唯一、可核实的项。
+
+**已接通（组件内部路径或我们主动驱动）**
+
+| 能力 | 走哪条路 |
+|---|---|
+| 单元格 / 行 / 列三种选择、`set_selection` | `set_selected_cell` 23 处、`set_selected_row` 15 处、`set_selected_col` 3 处、`set_selection` 5 处 |
+| 拖拽框选 | 我们的补丁 `SelectCellsDrag` / `begin_drag_at` / `drag_select_to` + `cell_at_point`（`grid/selection.rs`） |
+| 列宽拖拽 | 组件 resize handle 内部（`state.rs:1949` `resize_handle_band`） |
+| 双击列头自适应 | 组件内部 `click_count == 2 → view.fit_col(...)`（`state.rs:2019`）+ 我们的 `fit_column`（`table_impl.rs:171`） |
+| 列排序 / 列移动 | `Column::sort` + delegate `perform_sort`；`col_movable` + `move_column` |
+| 列固定（仅左侧） | `Column::fixed_left` 3 处 |
+| 斑马纹 / 边框 / 表头行高 / 内边距 | `stripe` 6、`bordered` 12、`header_row_height` 10、`paddings` 4 |
+| 分页加载 | delegate `has_more` / `load_more` + `visible_rows_changed` |
+| 空态 / 表头渲染 / 右键菜单 | delegate `render_empty`、`render_header`、`render_th`、`context_menu` |
+
+**组件给了、我们没接（真实缺口）**
+
+| 钩子 / API | 不接的后果 | 优先级 |
+|---|---|---|
+| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 |
+| `visible_columns_changed` | 横向滚动/列数变化时无回调，宽表无法按可见列做按需准备（我们 54 处 `visible_rows` 只覆盖了行方向） | **P0（宽表）** |
+| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 |
+| `loading` / `render_loading` | 表内无加载行，分页取数只能靠状态栏提示 | P1 |
+| `Column::fixed_right` / `ColumnFixed::Right` | 只能左固定，不能右固定（DBeaver 场景弱需求） | P2 |
+| `scrollbar_mode` / `scrollbar_visible`（1 处）/ `scroll_bounce` / `fixed_cols_border` | 滚动条形态、回弹、固定列分隔线全部用默认，DBeaver 风格细常显滚动条无法对齐 | P2 |
+| `group_headers` / `render_group_th` | 无多级/分组表头（结果集无此场景，可明确划掉） | — |
+| `render_last_empty_col` / `clear_selection` / `refresh_header_layout` / `dump_range` / `headers` | 空白列填充、清空选择、表头布局显式刷新、区域导出都没走组件入口 | P3（见下） |
+
+**绕开组件自管（不是缺口，但有分叉风险）**
+
+| 项 | 现状 | 风险 |
+|---|---|---|
+| 右键定位 | 不读 `right_clicked_row` / `right_clicked_cell`，用 `cell_at_point` 自算（`grid/menu.rs` 59 处） | 右键格与组件内部选中态可能不同源 |
+| 选择模式 | 读 `selected_cell`(9) / `selected_row`(6) / `selected_col`(3)，但从不读 `selection()` | 拖拽/键盘由组件驱动时，我们的 `selection.rs` 可能与 `TableState` 分叉 |
+| 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径与组件 `dump` 可能不同（行号列、固定列顺序） |
+
+**结论**：能力释放度约是「行为主干全通、周边接口没接」。主干（选择/列宽/排序/固定/分页/空态/右键）都在用；
+真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `max_width`、`loading` 行、
+`cell_label`/`row_label` 读屏文本**——这四项都直接对应我们的既有痛点（宽表、10 亿级分页、a11y）。
+
+**能不能不升级就补齐？能。**
+
+上表每一项在 vendor 0.10.0 里都存在，且**都被组件内部真正消费**（不是只声明了没人调）：
+
+| 能力 | 0.10 消费点 |
+|---|---|
+| `visible_columns_changed` | `state.rs:1753`（可见列范围变化时组件自己回调） |
+| `cell_label` / `row_label` | `state.rs:1825`、`delegate.rs:162` / `state.rs:2562` |
+| `loading` / `render_loading` | `state.rs:3031` / `state.rs:3056` |
+| `Column::max_width` | `column.rs:235` 定义，`state.rs:1580` 在 `fit_col` 里 `.min(max_width)` |
+| `Column::fixed_right` | `column.rs:179` 定义，`state.rs:1874`/`2530` 右固定渲染与手柄 |
+| `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | `state.rs:2986`+`:3006` / `:3175` / `:2044` |
+| `render_last_empty_col` | `state.rs:2429`/`2458`/`2752`/`2826` |
+| `group_headers` / `render_group_th` | `state.rs:822` / `:2445`/`:2513` |
+| `clear_selection` | `state.rs:724`/`1182`（`TableSelection::None` 时组件自调） |
+| `refresh_header_layout` | `state.rs:801` 对外入口 |
+| `dump_range` / `headers` | `state.rs:770`/`795`（`to_csv`/`to_tsv` 系方法内部用） |
+
+**顺带纠正一处过时注释**：`crates/result_panel/src/grid/cell.rs:438` 写着"组件库只公开了 `right_clicked_row`"，
+但 0.10 的 `state.rs:618` 就有 `pub fn right_clicked_cell() -> Option<(usize, usize)>`。右键定位可以直接接组件，
+不必再自己用 `cell_at_point` 反推——这条注释建议在动手改右键时一并删掉。
+
+因此：**补能力不需要升级；0.12 换的是内部实现质量**（列侧虚拟化重构、`resize_handle_group` 修 #175 拖拽手柄 hover
+一致性、表头圆角）**和 `set_selected_*` 不再滚动这条语义翻转**，不是"解锁新 API"。补完钩子后若再升 0.12，这些钩子
+原样保留，不产生二次返工——这也是先补 0.10、后升代的依据。
+
+唯一需要留意的粒度差：`visible_columns_changed` 在 0.10 由重构前的代码触发（`state.rs:1753`），0.12 把列可见范围
+计算换成了 `visible_scrollable_col_range` / `prepare_visible_body_cols`，`scroll_to_col` 调用点 3→13。回调签名
+（可见列 `Range<usize>`）不变，但触发频次可能更细。按 0.10 写完不必改，升级后行为只会更准。
+
+### 5.7 逐组件释放度（口径：vendor 0.10 公开符号 vs `crates/` 出现过的标识符）
+
+> 取证：`.rds/tmp/comp_audit.py` → `comp_audit.txt`；`.rds/tmp/comp_tokens.py` → `comp_tokens.txt`。
+> 这是**粗口径**（标识符是否出现），不等于调用次数；只用来定位"能力在不在线"，不用于宣称功能完整度。
+
+我们一共接了 40+ 个模块。按引用量：`button`(93) `input`(73) `dock`(66) `table`(45) `dialog`(40)
+`menu`(38) `scroll`(33) `list`(23) `empty`(19) `tab`(16) `separator`(12) `checkbox`(11) `tag`(10) `switch`(10)。
+
+| 组件 | 公开/命中 | 释放不完全的关键能力 | 判定 |
+|---|---|---|---|
+| `input` | 489 / 182 | `CompletionMenu`(State)、`HoverPopover`/`HoverProvider`、`DiagnosticPopover`/`DiagnosticEntry`、`InlineToken` 全家、`CodeActionMenu`/`Provider`、`DocumentColorProvider`、semantic tokens provider、`FoldPlaceholderRenderer` | **主动自建替代**（`editor/ui/src/body/completion.rs`），不是漏接 |
+| `table` | 92 / 71 | 见 §5.6（6 个钩子 + 5 个配置） | 真缺口，可在 0.10 补 |
+| `dock` | 194 / 97 | `DockAreaState`、`dock_locked`、`TabGroupRenderer`、`PanelBuilder`、`is_dock_collapsible`、`DropPlaceholderBounds` | 布局锁定/快照需求没落在组件上 |
+| `tab` | 27 / 25 | `last_empty_space`（右侧空白区）、`aria_label` | 空白区新建/拖拽与读屏未接 |
+| `list` | 37 / 28 | `set_selectable`、`set_searchable`、`right_clicked_index`/`set_right_clicked_index`、`ListEvent`、`on_mouse_enter`、`ListSeparatorItem` | 行选中与右键**全自管** |
+| `theme` | 81 / 36 | `set_scrollbar_mode`、`sync_scrollbar_appearance`、`ScrollbarTheme`、`ResizableTheme`、`MotionTokens`/`with_motion` | 滚动条形态与动效令牌没接 |
+| `dialog` | 58 / 44 | `close_on_escape`、`close_on_backdrop_press`、`entrance`、`DialogFooterButton`、`DialogClose`、`margin_top` | 关闭行为吃默认 |
+| `menu` | 49 / 33 | `ContextMenuState`、`menu_element*` 系列、`AppMenuBar`、`check_side` | 菜单构造走 `PopupMenuItem`，等价 |
+| `button` | 60 / 46 | `ButtonGroup`、`ToggleGroup`/`ToggleVariant`、`ButtonIcon`、`loading_icon`、`tooltip_placement`、`shadow` | 按钮组/图标按钮未接 |
+| `tooltip` | 26 / 12 | `show_delay`、`grace_period`、`with_offset`、`key_binding`、`render_with` | 延迟与快捷键提示未接 |
+| `popover` | 26 / 17 | `set_open`/`toggle_open`/`sync_open`/`set_on_open_change`/`trigger_with` | 开合状态自管 |
+| `select` | 36 / 30 | `highlight_matches`、`on_dismiss`、`title_prefix`、`accessibility_value` | 搜索高亮未接 |
+| `scroll` | 4 / 3 | `scroll_bounce` | 未接 |
+| `notification` | 32 / 28 | `NotificationSettings`（`includes_in_app`/`includes_system`）、`NotificationDelivery` | 系统通知通道未接 |
+| `resizable` | 39 / 25 | `ResizableState`、`ResizeHandle(Renderer/State)`、`reset_panel`、`insert_panel`、`with_appearance` | 只用 `h_resizable`/`v_resizable`/`resize_handle` 三件套 |
+| `setting` | 58 / 41 | `resettable`、`number_input`、`sidebar_size_range`、`with_disabled`、`group_variant` | 复位/数值输入未接 |
+| `accordion` | 23 / 17 | `keep_mounted`、`AccordionItem`、`title_style` | 收起态卸载，长内容会重建 |
+| **已满** | — | `empty` 14/14、`tag` 15/15、`toolbar` 10/10、`description_list` 16/16、`badge` 7/7、`progress` 8/8、`status_bar` 4/4、`collapsible` 6/6（`switch`/`checkbox`/`radio` 只差 Styles 类型） | — |
+
+一句话：**除表格外，释放度最低的三块是 `input`（37%，但属于主动自建）、`list`（关键选择语义没接）、
+`theme`（滚动条/动效）**；`dock` 差的是"布局锁定/快照"这类我们明确提过需求的能力。
+
+### 5.8 组件已有、我们却在手搓：分三类，别一刀切
+
+**A. 可直接换，换完只有收益**
+
+| 位置 | 现状 | 组件已有 |
+|---|---|---|
+| `crates/insight/src/workspace/view/mod.rs:199` | 分隔线手搓 `div` | `Separator`（同文件 `:203` 已用 `Skeleton`，切换成本近零） |
+| 行级列表：`database/nav_view/rows.rs`（9 处 `cursor_pointer`）、`scratchpad/rows.rs`（4）、`workbench/panels`（3）、`content_search/view.rs`（2）、`mock/.../table_list.rs`（2），共用原语在 `workbench_shell/src/tree.rs:395-397` | 行 = `cursor_pointer + on_click`，选中/右键自己维护 | `List`/`ListItem` 自带 hover、键盘焦点、选中、`right_clicked_index`、`set_selectable`；`ListItem::new` 已在 12 个文件使用，迁移路径现成 | 
+| `crates/analytics_resource/src/dialogs/pick.rs:29` | 明确"不为对话框手搓虚拟化" | **这是克制的正确决定**，不是缺陷，列在此处只为避免后续被误判 |
+
+> 行级那条是**结构性迁移**（树形缩进 / 展开折叠要一起搬），按 crate 分批做，不是一行替换。
+
+**B. 有真值或像素理由，暂不该换（写清楚，免得下次又被当成手搓）**
+
+| 位置 | 为什么手搓 |
+|---|---|
+| `grid/header.rs:209-216` 排序图标 | 组件 `render_sort_icon` 是 12px 双 chevron；DBeaver 真值 16px 单支带杆三态（`GridColumnRenderer.java:43-50`） |
+| `grid/header.rs:232-233` 16px 图标槽 | `Button` 自带 padding/焦点线会把 16px 槽撑开 |
+| `grid/cell.rs:383/597/627` 单元格 | td 由 `render_td` 产出，命中与拖拽选格依赖补丁 `cell_at_point` |
+| `panel/tabs.rs` TabBar 宽度 | 组件 `max_width` 字段是 `pub(super)`（`tab/tab.rs:564`、`:765`），无公开 setter → patch `set_tab_bar_max_width` 是唯一路径 |
+
+**C. 不是手搓，是"默认态没对齐"**
+
+| 项 | 证据 | 后果 |
+|---|---|---|
+| 滚动条形态 | `scrollbar_mode` / `Theme::set_scrollbar_mode` / `sync_scrollbar_appearance` / `scroll_bounce` 全 **0 次** | DBeaver 细常显滚动条没做，全吃组件默认 |
+| TabBar 空白区 | `last_empty_space` **0 次** | 空白区双击/拖拽新建未做（需求本身也未定） |
+| Tab 读屏 | `aria_label` **0 次** | 页签对读屏无名 |
+| List 右键 | `right_clicked_index` **0 次** | 右键行定位与组件不同源 |
+
+### 5.9 释放台账：哪些必须释放、哪些写清理由、各怎么做
+
+> **决策变更（2026-12-01，用户明确）**：**不再以 DBeaver 像素级视觉为基准**。
+> §5.8 B 类里"真值 16px 单支带杆箭头"这条理由随之失效——表格排序图标从"不该换"翻转为"可直接释放"
+> （组件 0.10 本来就提供**可点击的三态排序**，见下）。
+
+四档判据，每项能力必须落进一档，档位本身就是"已处理"的证明：
+
+| 档 | 定义 | 处理方式 |
+|---|---|---|
+| **R1 立即释放** | 改 1–2 处调用、无回归面 | 进当前迭代，每项配一条断言 |
+| **R2 排期释放** | 结构性（跨 crate / 迁移原语 / 需序列化） | 单独任务书，按 crate 分批 |
+| **R3 主动不释放** | 自建替代更合适 / 无产品场景 | 写明理由 + 复核触发条件，不进待办 |
+| **R4 靠补丁** | 上游未公开（`pub(super)` 或不存在） | 记入 §8.2 补丁清单，升级时重打 |
+
+**`table`（结果集）**
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| 排序图标与点击 | **R1（新增，翻转自 §5.8 B）** | 删 `grid/header.rs` 自绘 `sort_control`，`column()` 设 `sort(ColumnSort::Default)`；组件 `render_sort_icon` 自带 `perform_sort` listener（`state.rs:2087-2123`），循环 降→升→清（`:1606-1610`），点其他列自动复位（`:1612-1620`）；我们的 `perform_sort` 已实现（`grid/table_impl.rs`）。连带退役 `grid/sort_icon.rs` 与相关断言 |
+| `visible_columns_changed` | R1 | 实现 trait 方法，可见列 `Range` 变化时按列刷新（宽表） |
+| `Column::max_width` | R1 | `column()` 给文本列加 `max_width`（`state.rs:1580` 在 `fit_col` 里 clamp） |
+| `loading` / `render_loading` | R1 | `loading()` 返回分页取数中，行内骨架用默认实现 |
+| `cell_label` / `row_label` | R1 | ✅ **已在做**（`22f67e02` 接上无障碍的 cell_label/row_label） |
+| `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | R1 | `DataTable::new(..)` 上链三处；理由与 DBeaver 无关 = 可发现性 |
+| `fixed_right` | R2 | 有"操作列"再上 |
+| `group_headers` / `render_group_th` / `col_span` | R3 | 结果集无分组表头场景 |
+| `render_last_empty_col` / `dump_range` / `headers` | R3 | 默认实现够用；导出走自实现 TSV，口径已自有测试 |
+
+**`list`（列表/树）**
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| 行选中/右键/搜索 | **R2** | `workbench_shell/src/tree.rs`（398 行原语）改 `ListItem`；`set_selectable`、`right_clicked_index`、`set_searchable` 替代自管。影响 `database/nav_view/rows.rs`(3551)、`scratchpad/rows.rs`(1022) 等约 20 处行级命中 |
+| `ListEvent` / `on_mouse_enter` | R3 | 自管等价，无收益 |
+
+**`theme`**：`set_scrollbar_mode` + `sync_scrollbar_appearance` **R1**（启动一次）；`MotionTokens`/`with_motion` **R2**（动效统一）；`ResizableTheme`/`ScrollbarTheme` **R3**。
+
+**`dock`**：`dock_locked` **R1**（布局锁定一键，正是我们提过的需求）；`DockAreaState` 快照/恢复 **R2**（需序列化 + 兼容校验）；`TabGroupRenderer`/`PanelBuilder` **R3**。
+
+**`tab`**：`aria_label` **R1**（逐页签加，读屏）；`last_empty_space` **R3/待产品**（空白区双击新建尚未定需求）。
+
+**`dialog`**：`close_on_escape` / `close_on_backdrop_press` **R1**（先核对我们现有 Esc/背板关闭是否为自实现，是则换）；`entrance` **R3**；`DialogFooterButton`/`DialogClose` **R3**（footer 已统一在 `workbench/src/components/dialog_helpers.rs`）。
+
+**`tooltip`**：`show_delay`/`grace_period` **R1**（全局统一提示延迟）；`key_binding` **R2**（菜单项显示快捷键）。
+
+**`popover`**：`set_open`/`toggle_open`/`set_on_open_change` **R2**（受控开合，涉及结果集浮层表）。
+
+**`select`**：`highlight_matches` / `accessibility_value` **R1**（搜索命中高亮 + 读屏值）。
+
+**`setting`**：`number_input` **R2（候选）**——自动刷新间隔现在用普通输入框 + 解析兜底（`result_panel/src/auto_refresh.rs:143` 注释），组件数值输入能从根上消掉那段兜底；`resettable` **R2**；`sidebar_*` **R3**。
+
+**`resizable`**：`reset_panel` / `ResizableState` **R2**（布局重置）；`with_appearance` **R3**。
+
+**`accordion`**：`keep_mounted` **R1**（收起不再卸载重建）。
+
+**`notification`**：`NotificationSettings`（系统/应用内开关）**R3/待产品**——系统通知是产品决策，不是能力缺口。
+
+**`button` / `menu`**：`ButtonGroup`/`ToggleGroup` **R3**（无分段控件场景）；`ContextMenuState`/`menu_element*` **R3**（`PopupMenuItem` 等价）。
+
+**`input`（489 项里未接的 307）**：全部 **R3**——`body/completion.rs`（187 行）等为自建替代，弃用等于重做 LSP UI。
+**复核触发条件**：上游若把补全/悬停做成可接线的 delegate（0.12 的公开面差异里未见），再重新评估。
+
+**`scroll`**：`scroll_bounce` **R1**（一行）。
+
+**汇总：R1 共 13 项，可一次性打包**（table 6 + theme 2 + dock 1 + tab 1 + dialog 2 + tooltip 1 + accordion 1 + scroll 1 − 已完成的 cell_label/row_label），
+全部是调用点级改动，无结构性风险；R2 三项（list 迁移 / popover 受控 / dock 快照）需要独立任务书；R3 已写明理由，不再讨论。
+
+**"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
+1. 每次代际升级前重跑 `.rds/tmp/comp_audit.py`，与台账 diff，新增/消失的符号必须归入某一档；
+2. R4 项随 §8.2 补丁清单联动，补丁能退役时台账同步销号；
+3. R1 每项验收 = 一条断言或快照；R2 验收 = 任务书里的验收条件；
+4. 本文档只在一处维护（当前多分支有副本，合并到 `main` 时以最新一份为准）。
+
+## 6. 我们实际建在哪一层（证据）
+
+`crates/editor/ui` 的依赖语句（逐条取自源码）：
+
+```
+// 渲染壳 + 状态（body/mod.rs:43）
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
+// 语义能力（全 crate 多处）
+use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration,
+                            GutterDecorationCollection, InputEdit, InputHighlighter,
+                            RopeExt as _, TabSize};
+use gpui_kit::base::input::{HighlightStyleResolver, InputHighlighter};
+use gpui_kit::base::input;
+```
+
+结论是**两层**，不是一个：
+
+| 层 | 我们用它做什么 | 0.12 新增能力是否可达 |
+|---|---|---|
+| `component::input::Editor`（壳） | `Editor::new(&state)` 组装外观（body/mod.rs:435） | 仅 `gutter_style`（壳唯一新增透传口） |
+| `component::input::EditorState` / `base::input::InputState`（状态） | 折叠、装饰、高亮、滚动、光标、补全的全部语义 | **21 项状态 API + 4 个新类型/模块全部可达** |
+
+因此"新编辑器能力吃不到"是错的：`base/input/base/state.rs` 的 21 项、`input/editor/line_decorations.rs`、
+`input/editor/spacers.rs`、`input/base/spelling.rs` 全在可达范围；真正够不着的只有壳层的装配便利，
+而壳层 0.12 本来就只补了 `gutter_style` 一项。
+
+这也解释了 0.11 评估中"折叠变成公开命令"的价值判断——0.10 我们只能逐条调 `DisplayMap::set_folded`
+（`display_map/display_map.rs:138` 为 `pub fn`），而候选集是 `FoldMap` 的 `pub(super)`
+（`fold_map.rs:235`），外部拿不到，批量折叠与按层级折叠只能自己算嵌套深度；0.12 把这一整套搬到
+`InputState` 公开面（`fold_all` / `unfold_all` / `fold_at_level` / `fold_candidates`）。
+
+## 7. 对我们各模块的具体用处
+
+| 模块 / 现状 | 命中面（实测，`crates/` 内） | 0.12 能接管什么 |
+|---|---|---|
+| 编辑器折叠 | 15 处 / 6 文件 | `fold_all` / `unfold_all` / `fold_at_level` / `fold_candidates` 替代自维护遍历；`SpacerRow` 承担折叠占位与分组间隔 |
+| 书签与行标记 | **264 处 / 35 文件**（`editor/model/src/meta/resolve.rs` 21、`editor/ui/src/panel/view.rs` 19） | `LineDecoration` 注册式行装饰替代自绘；`hit_test` 支撑双击跳转，不必自算坐标 |
+| 行号槽 / gutter | — | `gutter_side` / `gutter_order` 可配左右与顺序（对齐 DBeaver 行号槽习惯） |
+| 右键菜单 | **464 处 / 56 文件**（`result_panel/src/grid/menu.rs` 59） | `PopupMenuItem::Item` 的 `danger` 语义色 + `accessibility_label`；`context_menu_hit` 给出命中的行/位置 |
+| 补全弹层 | 170 处 / 34 文件（`editor/ui/src/body/completion.rs` 17） | 输入层 IME `is_composing` 保证中文组字期不误触发补全/快捷键 |
+| Tooltip / HoverCard | **421 处 / 91 文件** | hover 与绘制对齐、指针离开窗口清除 hover、按下取消 tooltip（内核修复，非 API） |
+| 无障碍 | 102 处 / 55 文件 | a11y 节点仅在可见可命中处响应、重复 focus handle 合并、prepaint 失败回滚 |
+| 焦点 / Tab | 390 处 / 68 文件 | Tabs 指针按下即聚焦、Popover 受控恢复焦点 |
+| 大结果集 / 长列表 | 结果集网格、数据源树 | 列表层策略 + 保留布局节点 + 出屏行布局节点上限 |
+| 分析模式笔记（`.rdsnote`） | — | `spelling.rs` 拼写检查 |
+| 滚动 | — | `scroll_y_f64` / `content_height_f64` / `scrollbar_placement` 亚像素精确滚动与滚动条位置 |
+
+## 8. 成本与断裂面
+
+### 8.1 代码改造（实测命中）
+
+| 变更 | 命中 |
+|---|---|
+| `Keystroke::parse` / `KeyBinding::new` 需静态字符串；`Modifiers::secondary()` 需 `&App` | **59 处 / 7 文件**（`app/src/editor_keys.rs`、`app/src/main.rs`、`workbench/quick_open`、`source_picker` 等） |
+| `Path` 不再泛型 | 1 处（`crates/database/src/er/view.rs:99`，`Option<Path<Pixels>>`） |
+| `PlatformInput::ScrollWheel` → `Scroll`（带 `source`） | 0 处 |
+| `PopupMenuItem` 变体加字段、`InputMode::Extras` 改 `TextareaExtras`、自写 `impl IntoElement` | 0 处 |
+| `gpui-pre` 变默认 feature、WebView 由 `lb-wry` 换 wry 0.57.3 | 需复核 `Cargo.toml` 与 `crates/app/build.rs`（未验证） |
+
+### 8.2 私有 patch 重打（上游 0.11 / 0.12 均 0 命中，一条都少不了）
+
+**先纠正口径**：早前写"16 个补丁符号"是误读。`gpui-kit-0.10.0-private-patch-support-audit.md` §1 里的
+"16" 是**源文件数**（约 `+1459 −100`，口径 `git diff --no-index --ignore-cr-at-eol` vs 纯净 0.10.0 发布包；
+前次记 93 hunk，最后一版未重数）。符号数另算，本轮实测结果如下。
+
+包级聚合（原始 0.10.0 发布包 vs vendor，`.rds/tmp/patch_pkg.py`）：
+
+| 包 | 上游公开符号 | vendor | 仅 vendor 有 | 上游被我方删掉的 |
+|---|---:|---:|---:|---|
+| gpui-base | 1763 | 1787 | **24** | **0** |
+| gpui-component | 1238 | 1255 | **17** | **0** |
+
+```
+gpui-base 24 项：
+  GutterMarker · GutterMarkerKind · gutter_markers · set_gutter_markers · set_gutter_marker_column
+  gutter_note_pin · set_gutter_note_pin · LineDelta · take_last_edit_delta
+  cursor_offsets · cursor_count · collapse_cursors
+  add_cursor_above · add_cursor_below · add_cursor_below_line · select_columnar_block
+  TabReorder · on_reorder · has_fold_candidates
+  GroupChrome · chrome · with_chrome
+  A11yDisabled · A11yDisabledExt
+
+gpui-component 17 项：
+  CellHitGeometry · cell_at_point · SelectCellsDrag · begin_drag_at · drag_select_to
+  debug_hit_geometry · set_selected_cell_without_scroll
+  SyntaxContextFactory · register_syntax_context_provider
+  set_tab_bar_max_width · set_tab_bar_variant · CloseRequest
+  on_context_menu · key · nav_group · timeout
+```
+
+口径说明（避免把"可见性放宽"当成"新 API"）：
+
+- `A11yDisabled` / `A11yDisabledExt`（`gpui-base/src/a11y_disabled.rs`）上游 0.10 就有，但声明是
+  `pub(crate)`；component 的 `on_context_menu` 上游也是 `pub(crate) fn`（`input/state.rs:151`）。
+  这三项属**可见性放宽**。
+- 其余按审计文档 §1 的 16 文件表逐文件对得上（gutter 书签列、多光标/列选择、`LineDelta`、标签拖拽重排、
+  dock 三层 chrome、语法上下文、通知时长、标签右键/悬停）。`key` / `nav_group` / `timeout` 三个泛名经
+  原始包全量 grep 确认零命中，是新增。
+- **好消息**：上游没有任何 public 符号被我们删掉（两包均为 0），所以补丁不会造成"上游有、我们用不了"。
+
+**state.rs 层面的逐方法差集（最硬的一条证据）**：对 `vendor/gpui-base/src/input/base/state.rs`（0.10）
+与 0.12 同名文件做 `pub fn` 集合差：
+
+```
+0.10 = 155 个公开方法 · 0.12 = 163 个 → 新增 21、消失 13
+消失的 13 项全部是我们的补丁方法：
+  add_cursor_above · add_cursor_below · add_cursor_below_line · collapse_cursors
+  cursor_count · cursor_offsets · gutter_markers · gutter_note_pin
+  select_columnar_block · set_gutter_marker_column · set_gutter_markers
+  set_gutter_note_pin · take_last_edit_delta
+```
+
+这 13 项"消失"不是上游删了、而是上游**从未有**——它们只存在于我们的 vendor 副本里。所以升 0.12 的编辑器
+回归面不只是 API 改名，还包括**多光标（5 项）、gutter 书签列（5 项）、列选择（1 项）、编辑 delta（2 项）
+四组功能必须先摘掉再打回去**，否则直接静默丢能力。
+
+**冲突提示**：上游 0.12 新增的 `gutter_side` / `gutter_order` / `set_gutter_side` / `set_gutter_order`
+与我们的 `set_gutter_markers` / `set_gutter_marker_column` 同处 gutter 语义区，重打补丁时需**合并语义**，
+不能机械覆盖。这是 0.11 评估里"书签列 / 折叠说明两块补丁要重做"的延续。
+
+**另有一条可退役的**：我们的 `has_fold_candidates()` 补丁（`display_map.rs +9`）与 0.12 公开的
+`fold_candidates()` 功能重叠，重打时可评估合并成一次调用。
+
+### 8.3 工程成本
+
+- `vendor/gpui-base`（62 文件 `+7466 −1900`）、`vendor/gpui-component`（48 文件 `+3026 −546`）的 0.10→0.11 改动量来自 0.11 评估；0.11→0.12 增量未逐文件统计（**未做**）。
+- `crates/app/build.rs` 的 Windows manifest 契约（`windows-manifest-provided-by-host`）复核。
+- 全量复跑：`cargo test --workspace -j 2 --no-fail-fast`。README §质量与验证记录的最近一次全量基线是
+  **2026-10-23（r9）108 个 Running 目标 + 21 个 Doc-tests 段 · 3162 通过 · 1 失败 · 48 忽略**（唯一失败为
+  `quick_open` 鼠标点击用例，已明确暂停）。该基线早于 0.2.7 与新编辑器栈落地，**升级前必须重新测一次基线**，
+  不能拿 10-23 的数字直接对照。
+
+## 9. 无法兑现的部分（明确划掉）
+
+| 项 | 原因 |
+|---|---|
+| macOS CADisplayLink / iOS 键盘遮挡 / 死键合成 | Windows 单平台 |
+| wasm 线程、`gpui-pre-web` | 不构建 wasm |
+| X11 / Wayland | 不构建 Linux |
+| WebView（wry 0.57.3 / macOS 无缝隙 / Windows 部分可见裁剪） | 当前不使用 WebView |
+| `LiveRegion` 直接调用 | 我们不用该组件本身，但确实在用 component 的 `button` / `alert` / `menu` / `tab` / `dock` / `list` / `status_bar` / `toolbar`；这些是否已在 0.12 内部接入 `LiveRegion` **未验证** |
+
+## 10. 建议
+
+1. **现在不升 0.12**：镜像未收录（0.11 已收录），0.12.0 / gpui-fast 0.1.20 均不足 24 小时，首发期回归未知。
+2. **也不建议单独动 gpui-fast**：技术上不成立（§3），且没有对应症状。
+3. **触发条件**（满足任一再动手）：
+   - 出现 Windows 端实测症状：hover 残留、tooltip 不消失、窗口销毁后崩溃、RDP / 软渲染掉帧、a11y 崩溃；
+   - 启动 10 亿级结果集渲染专项，需要列表层策略与保留布局节点；
+   - 需要 `LineDecoration` / `fold_all` / `gutter_side` / `is_composing` 这类能力以减少手搓；
+   - 镜像收录 0.12.x 且上游已出 0.12.1+ 补丁版。
+4. **执行顺序（真要升时）**：
+   1. 先等镜像收录（或临时改用官方 sparse index / git 依赖，需在分支上验证可复现）；
+   2. 开 `upgrade/core-2026-12` 隔离分支，**一步跳到 0.12.0**，不做 0.10→0.11→0.12 两段；
+   3. 重打 16 个源文件的补丁（41 个 public 符号，§8.2），处理 gutter 语义合并，并清掉升级后才空出来的
+      `set_selected_cell_without_scroll`；
+   4. 按 §8.1 改造 59 处 keystroke + 1 处 `Path`；
+   5. 编译阶梯验证 → 全量 142 目标 → 真机目视 hover/a11y/滚动/RDP；
+   6. 合流 main 前清空工作区未提交改动。
+
+## 11. 取证命令（可复跑）
+
+过程脚本落在 `.rds/tmp/`（gitignore，不入库）：
+
+| 脚本 | 用途 |
+|---|---|
+| `.rds/tmp/check_mirror.py` | 镜像 sparse index 收录情况 |
+| `.rds/tmp/locate_api.py` | 新 API 落点（base vs component）与两代符号计数 |
+| `.rds/tmp/diff_editor_api.py` | 编辑器公共 API 逐项差集 |
+| `.rds/tmp/list_editor_items.py` | component Editor 12 项 / base state 新增 21 项 / 补丁独有 16 项 |
+| `.rds/tmp/scan_breakpoints.py` | 破坏性变更在 `crates/` 的命中统计 |
+| `.rds/tmp/scan_handcraft.py` | 折叠 / 书签 / hover / 菜单 / a11y / 焦点等自实现面统计 |
+| `.rds/tmp/check_editor_layer.py` | 编辑器实际依赖层核实（含 `Editor::new` 调用点） |
+| `.rds/tmp/diff_editor_api2.py` | Editor 壳层公开方法计数 + `state.rs` 公开方法差集（新增 21 / 消失 13） |
+| `.rds/tmp/check_spacer_api.py` | `Spacer` / `SpacerProvider` / `LineDecoration` 落点与可见性 |
+| `.rds/tmp/check_index2.py` | 清华镜像 vs 官方源 sparse index 收录对照（输出落 `.rds/tmp/idx.txt`） |
+| `.rds/tmp/diff_table_api.py` | table 模块公开项差集 + 我们代码里的 table/grid 导入与关键词用量（`.rds/tmp/table_report.txt`） |
+| `.rds/tmp/diff_table_3way.py` | 原始 0.10 / vendor / 0.12 三方文件清单与符号差集（`.rds/tmp/table_3way.txt`） |
+| `.rds/tmp/cmp_hash.py` | table 各文件 MD5 对照 + 0.10 是否已有 `scroll_to_row/col` + `select_cell` 定义（`.rds/tmp/table_hash.txt`） |
+| `.rds/tmp/cmp_sel.py` | 三版 `set_selected_cell/row` 实现逐行对照（`.rds/tmp/sel_compare.txt`） |
+| `.rds/tmp/cmp_hit.py` | 补丁 `hit.rs` 依赖面 + `column.rs` 差异 + 选中调用点清单（`.rds/tmp/hit_and_col.txt`） |
+| `.rds/tmp/cmp_state_scope.py` | `table/state.rs` 生产代码与测试的变更归属统计（`.rds/tmp/state_scope.txt`） |
+| `.rds/tmp/patch_pkg.py` | 补丁符号包级聚合（排除上游换文件误判，`.rds/tmp/patch_pkg.txt`） |
+| `.rds/tmp/patch_inventory.py` | 逐文件补丁清点与新增文件（`.rds/tmp/patch_inventory.txt`，注意行尾噪声） |
+
+原始 `gpui-component-0.10.0.crate` / `gpui-base-0.10.0.crate` 解包在 `.rds/tmp/gp10/`（未入库）。
+
+0.12.0 与 0.11/0.12 源码包解压在 `.rds/tmp/kit012/`（未入库）。
+
+## 12. 本次未做（明确记账）
+
+- 0.11→0.12 的逐文件改动量统计（只做了符号级与公共 API 级）。
+- `Cargo.toml` / `crates/app/build.rs` 在 0.12 下的实际可行性验证（未拉分支编译）。
+- `LiveRegion` 是否已被 component 内部组件接入（未读 0.12 全部组件源码）。
+- 0.12 下 `gpui-fast` 与 `gpui-pre` 双核心是否仍"同编不双份"的实证（依据上游 release 说明，未本地验证）。
+- 真机性能与 RDP 表现（无升级分支，无从测量）。
