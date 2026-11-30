@@ -79,7 +79,7 @@ D 线（产品补齐，可最后做）  D1 对象写 → D2 数据导入 → D3 
 | **B1** | `fetch.rs`：`FetchCaps`（limit/transport/control 三组）/`FetchPlan`/`Applied`/`Provenance`/`Degradation`；descriptors 声明，值全 `unverified` | 新文件 `crates/driver/src/fetch.rs`、`registry/descriptors.rs` | 编译；字典测试强制每驱动表态 | S |
 | **B2** | `PageSink` + `Database::execute_paged` 默认实现（一次取完、push 一页） | `traits.rs`、四个 native | 既有全绿；mock 驱动断言 push 次数与 `Flow::Stop` | S |
 | **B3** | 三档上限 `first_page=500` / `page=1000` / `cap=1,000,000` + 状态栏按 `Applied` 出文案（含"受环境策略限制"取小规则） | `sql_service.rs`、`result_panel/grid/status.rs` | 文案矩阵；`has_more` 由 `Applied.exhausted` 表达（读到 n+1 行判定），不再 `rows.len()==limit` | M |
-| **B3 状态** | **引擎侧已落**（第六轮，见 §15）：三档常量在 driver、`fetch_exec` 逐页消费、`SqlExecuteResult.applied` 进产品路径、`has_more` 语义统一为"还有更多没取"。**UI 侧文案未做**（结果集窗口化 B6 一并处理，按用户口径冻结） | — | — | — |
+| **B3 状态** | **引擎侧与接线已落**（第六轮，见 §15）：常量在 driver（**500 / 500**，2026-12-01 口径）、`fetch_exec` 逐页消费、`SqlExecuteResult.applied` 进产品路径、`has_more` 语义统一为"还有更多没取"；**刀 F（`c91ecf15`）**把「直接获取所有结果集」做成设置项（`result_panel.fetch_all`）并接进宿主网关（`cap = None`）。**UI 侧文案未做**（结果集窗口化 B6 一并处理，按用户口径冻结） | — | — | — |
 | **B4** | **原语保真三清单**（见 `fetch-contract` §5.4）：NULL 口径统一、时间微秒/时区、Decimal256 + `i128` 统计、Bytes 编码、SQLite 解码失败不再填 NULL | `shared/src/fact.rs`、`shared/src/models.rs`、`sqlite.rs:635` | 每驱动一张类型保真矩阵逐格跑；`column_stats` 对 Decimal 返回精确值；>2^53 整数求和正确 | M |
 | **B5** | 真 push：PG `query_portal`、MySQL `query_iter`、sidecar `cursor_id`；DuckDB/SQLite 单次取够 n 行 | 四个 native + `plugin/src/sidecar/driver.rs` | `n=10` 只回 10 行；取够即停后服务端活动消失（A3 已修的前提下） | M–L |
 | **B6** | `RowWindow` + 窗口文本缓存 + **A 档去矩阵化** + delegate 接窗口 + 消费者六项迁移 | `result_panel/store/*`、`grid/delegate.rs`、`table_impl` | RSS 不随滚动增长；渲染逐像素不回归；编辑走变更集 | L |
