@@ -9849,6 +9849,7 @@ editor（`view/tests/results_a.rs`）：
 
 - **模态对话框 → 面板内浮层**：上游是 SWT `StatusDialog`；本仓是面板内 absolute 遮罩 + 卡片
   （自 1.2 批起的既有落法，`dialog.rs::render_filter_settings` 注释里记过理由）。
+  **待改**：六弹层迁移任务书刀 6 会把本层也换成窗口级 `Dialog`（已迁 4/6，本层排刀 6）。
 - **打开时把焦点交给排序输入框**：本仓浮层的 WHERE 一栏由筛选框本体承担，浮层里只有「自定义排序」
   一个输入，所以打开即聚焦它（上游对话框由 SWT 决定初始焦点）。
 
@@ -10876,8 +10877,11 @@ element 是 `Collection` 就返回 `col.toArray()`）。
 
 #### 9.73.3 差异（登记，勿当 bug 修）
 
-1. **浮层形态**：本仓是面板内 `absolute` 遮罩卡片，不是窗口级 `BaseDialog`（面板 `render` 只有 `&App`），
-   因此没有真值标题栏的 −/□/× 三个按钮（本仓用卡片右上角的 ✕）。
+1. **浮层形态**：~~本仓是面板内 `absolute` 遮罩卡片，不是窗口级 `BaseDialog`（面板 `render` 只有 `&App`），
+   因此没有真值标题栏的 −/□/× 三个按钮（本仓用卡片右上角的 ✕）。~~
+   **【刀 5 已改】现为窗口级 `Dialog`（`open_copy_names_options_dialog`）**：容器（遮罩 / 焦点陷阱 / `ESC` /
+   关闭顺序）交 gpui-kit，卡片视觉仍自研。真值的 −/□/× 三钮仍没有（组件只给一颗 ✕，见 §9.73.5），
+   这一条其余半边继续有效。
 2. **三行控件的可编辑性已对齐**（2026-11-26 第二轮）：真值 `Combo` 无 `READ_ONLY` → 本仓 `Input` 可手输，
    候选只是右侧 caret 的快捷填入。仍存的形态差：真值是一个「输入框 + 内嵌下拉箭头」的 `Combo`，
    本仓是「`Input` + 右邻独立 caret 按钮」两个控件（gpui-kit 的 `Input` 无内嵌下拉后缀，不手搓）。
@@ -10900,6 +10904,25 @@ element 是 `Collection` 就返回 `col.toArray()`）。
 清单集合取法）。`copying_column_names_*` 用例按新语义断言（多列 → `Options(2)` + 确认前剪贴板为空 +
 把列分隔符改成 `,` 后确定得到 `id,amount`）。`cargo check -p rds-editor --lib` 通过（仅并行线 warning）。
 preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options(8))`，浮层随窗口起即出，无 stderr 异常。
+
+#### 9.73.5 弹层迁移（2026-12-01，任务书刀 5）
+
+- `panel/dialog.rs::render_copy_names_options(&self, cx: &App)` → `open_copy_names_options_dialog(&self, window, cx)`：
+  宽度**保原值 `w(px(420.))`**（组件默认 448px）、`.overlay_closable(false)`（口径同刀 1/3/4：三行输入框是未保存的编辑）。
+- 正文结构照搬，只换容器：标题取 `COPY_NAMES_OPTIONS_TITLE`；三行仍是 `render_copy_names_row`（`Input` + 候选 caret，
+  函数未动）；热键提示行 `COPY_NAMES_HOTKEY_HINT`。
+- **页脚不用 `DialogFooter`**：左侧要摆「将复制 N 个列名（分隔符 X）」预览串，而 `DialogFooter` 是
+  `h_flex().justify_flex_end()` 纯右对齐（`dialog/footer.rs`）；故页脚自排 `h_flex().justify_between()`
+  （左预览 / 右「取消 + 确定」）挂在正文末尾。预览串每帧按第一行输入框的**当前显示串**重算（builder 是 `Fn`），
+  改分隔符即跟着变，不另设事件与入队请求。
+- 缓存语义不变：`copy_names_dialog` 是唯一真值，只做「层是否开」的投影；✕ / `ESC` 走组件 `on_close` 时 `take()` 收缓存。
+- `panel/events.rs`：`copy_names_for` 开层；`apply_copy_names_options(window, cx)` / `close_copy_names_options(window, cx)`
+  先收缓存再 `has_active_dialog` 守卫下 `close_dialog`；`dismiss_overlay` 的 copy_names 分支补 `window`。
+- `panel/render.rs`：删面板内挂载点（原「浮层链最后」那段），注释改说明已迁窗口层。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs`、`editor_result_view.rs`、`examples/preview.rs` 各 2 处。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0（无新 warning）、`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**（三条剪贴板语义断言一字未改，只改调用签名）。
+
 
 ## 20. 有意差异汇总
 
@@ -10978,7 +11001,7 @@ preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options
 
 | 差异 | 出处 |
 | --- | --- |
-| 模态对话框 → 面板内 absolute 遮罩 + 卡片（五个浮层同范式，含「复制列名选项」§9.73） | §9.58.6、§9.63.4、§9.73.3 |
+| 模态对话框 → 窗口级 `Dialog`（已迁 4/6：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5）；未迁两层仍是面板内 absolute 遮罩 + 卡片（SQL 预览、筛选设置 §9.63.4） | §9.58.6、§9.63.4、§9.73.3、§9.73.5 |
 | 筛选设置打开即把焦点交给「自定义排序」输入框 | §9.63.4 |
 | `ESC` 走 app 级 interceptor（不可重绑、设置页不列）；无浮层时零影响 | §9.64.5 |
 | 鼠标 ✕ 三条出口不交回焦点（只收 `cx`、没有 window） | §9.64.8 |

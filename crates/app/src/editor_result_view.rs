@@ -771,12 +771,12 @@ impl EditorResultHost {
                 }
                 ResultRequest::ApplyCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.apply_copy_names_options(cx));
+                        .update(cx, |p, cx| p.apply_copy_names_options(window, cx));
                     handled += 1;
                 }
                 ResultRequest::CloseCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.close_copy_names_options(cx));
+                        .update(cx, |p, cx| p.close_copy_names_options(window, cx));
                     handled += 1;
                 }
                 // 【2】【3】留给后续切片，见上方注释。

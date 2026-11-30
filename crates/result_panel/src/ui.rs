@@ -457,6 +457,10 @@ pub const RESULT_FETCH_ALL_CONFIRM_WIDTH: f32 = 28.0;
 /// 【第 75 批】跳列浮层卡片宽度（rem）：输入框 + 一行错误 / 口径提示够用即可
 pub const RESULT_GOTO_COLUMN_WIDTH: f32 = 24.0;
 
+/// 【复制列名 · 选项】对话框宽度（26.25rem = 420px）：三行「label + 输入框 + 候选 caret」
+/// 加一行提示与页脚（预览串 + 取消 / 确定），比跳列宽、比筛选设置窄。
+pub const RESULT_COPY_NAMES_WIDTH: f32 = 26.25;
+
 /// 右栏「计算 / 列浏览器明细」键值行的**标签列宽**（4.5rem = 72px）：
 /// 「最小值 / 来源表 / 默认值」这类最长约四个字，72px 放下不挤值列
 pub const RESULT_SIDEBAR_KV_LABEL_WIDTH: f32 = 4.5;

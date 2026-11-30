@@ -643,150 +643,147 @@ impl ResultPanel {
     /// 「确定」时逐行 `unescape`（`CommonUtils.unescapeDisplayString`，`:178-180`）还原成
     /// 控制字符再拼文本。
     ///
-    /// 登记差异（`result-panel.md` §9.73.3）：面板内 absolute 遮罩，不是窗口级 `BaseDialog`
-    /// （面板 render 拿不到 `&mut Window`）；提示行按真值中文原文固定显示。
-    pub(crate) fn render_copy_names_options(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
+    /// 【弹层迁移刀 5】落地面从面板内浮层换成窗口级 `Dialog`（口径同刀 1 / 3 / 4）：
+    /// 宽度保原值 420px、`.overlay_closable(false)`（三行输入未提交时误点背板就丢）、
+    /// `ESC` 交给层的 `keyboard`、自绘 ✕ 与 `close_queue2` 删除（取消钮复用 `close_queue`）。
+    /// 三个输入框实体在构造期就存在（`copy_names_inputs`），builder 每帧只 clone 句柄 +
+    /// 读实时显示串拼「将复制 N 个列名」预览；关闭时 `on_close` 收掉 `copy_names_dialog`
+    /// 缓存（**取消不写剪贴板**这条语义因此只落在 `apply_copy_names_options` 里）。
+    pub(crate) fn open_copy_names_options_dialog(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.weak_entity();
+        let on_close_panel = panel.clone();
         let close_queue = self.queue.clone();
-        let close_queue2 = self.queue.clone();
         let apply_queue = self.queue.clone();
-        let count = self
-            .copy_names_dialog
-            .as_ref()
-            .map(|dialog| dialog.names.len())
-            .unwrap_or(0);
-        // 行尾预览：直接用第一行输入框里的显示串（空 = 无分隔符，会拼成一串）
-        let delimiter_preview = self.copy_names_inputs
-            [crate::copy_names::CopyNamesField::ColumnDelimiter.index()]
-        .read(cx)
-        .value()
-        .to_string();
-        let preview_note = if delimiter_preview.is_empty() {
-            format!("将复制 {count} 个列名（无分隔符）")
-        } else {
-            format!("将复制 {count} 个列名（分隔符 {delimiter_preview}）")
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.colors.overlay)
-            .debug_selector(|| "editor-result-copy-names".to_string())
-            // `ESC` 收起同样由面板根的 `DismissOverlay` 收口（= 取消，不写剪贴板）
-            .child(
-                div()
-                    .relative()
-                    .flex_col()
-                    .w(px(420.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .bg(theme.colors.background)
-                    .overflow_hidden()
-                    .debug_selector(|| "editor-result-copy-names-card".to_string())
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .border_b(ui::HAIRLINE)
-                            .border_color(theme.colors.border)
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(crate::copy_names::COPY_NAMES_OPTIONS_TITLE),
-                            )
-                            .child(
-                                Button::new("editor-result-copy-names-close")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::X)
-                                    .tooltip(tr("关闭").to_string())
-                                    .on_click(move |_, _window, app| {
-                                        close_queue.request(
-                                            ResultRequest::CloseCopyNamesOptions,
-                                            app,
-                                        );
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_2()
-                            .m_3()
-                            .child(self.render_copy_names_row(
-                                "column-delimiter",
-                                crate::copy_names::COPY_NAMES_COLUMN_DELIMITER_LABEL,
-                                crate::copy_names::CopyNamesField::ColumnDelimiter,
-                                &crate::copy_names::COLUMN_DELIMITER_CANDIDATES,
-                            ))
-                            .child(self.render_copy_names_row(
-                                "row-delimiter",
-                                crate::copy_names::COPY_NAMES_ROW_DELIMITER_LABEL,
-                                crate::copy_names::CopyNamesField::RowDelimiter,
-                                &crate::copy_names::ROW_DELIMITER_CANDIDATES,
-                            ))
-                            .child(self.render_copy_names_row(
-                                "quote",
-                                crate::copy_names::COPY_NAMES_QUOTE_LABEL,
-                                crate::copy_names::CopyNamesField::QuoteString,
-                                &crate::copy_names::QUOTE_CANDIDATES,
-                            ))
-                            // 提示行：真值 `copy_special_hint_for_hotkey`（截图同一行文案）
-                            .child(
-                                div()
-                                    .pt_1()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(crate::copy_names::COPY_NAMES_HOTKEY_HINT),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .pb_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(SharedString::from(preview_note)),
-                            )
-                            .child(
-                                Button::new("editor-result-copy-names-cancel")
-                                    .ghost()
-                                    .small()
-                                    .label(tr("取消"))
-                                    .on_click(move |_, _window, app| {
-                                        close_queue2.request(
-                                            ResultRequest::CloseCopyNamesOptions,
-                                            app,
-                                        );
-                                    }),
-                            )
-                            .child(
-                                Button::new("editor-result-copy-names-apply")
-                                    .primary()
-                                    .small()
-                                    .label(tr("确定"))
-                                    .on_click(move |_, _window, app| {
-                                        apply_queue
-                                            .request(ResultRequest::ApplyCopyNamesOptions, app);
-                                    }),
-                            ),
-                    ),
-            )
-            .into_any_element()
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            // builder 是 `Fn`（每帧重跑）：捕获的句柄必须在本帧重新 clone 出去
+            let panel = panel.clone();
+            let on_close_panel = on_close_panel.clone();
+            let close_queue = close_queue.clone();
+            let apply_queue = apply_queue.clone();
+            let theme = cx.theme();
+            let Some(panel) = panel.upgrade() else {
+                // 面板已经没了：不再画内容（层随后会随窗口一起收）
+                return dialog;
+            };
+            let read = panel.read(cx);
+            let count = read
+                .copy_names_dialog
+                .as_ref()
+                .map(|dialog| dialog.names.len())
+                .unwrap_or(0);
+            // 行尾预览：直接用第一行输入框里的显示串（空 = 无分隔符，会拼成一串）
+            let delimiter_preview = read.copy_names_inputs
+                [crate::copy_names::CopyNamesField::ColumnDelimiter.index()]
+            .read(cx)
+            .value()
+            .to_string();
+            let preview_note = if delimiter_preview.is_empty() {
+                format!("将复制 {count} 个列名（无分隔符）")
+            } else {
+                format!("将复制 {count} 个列名（分隔符 {delimiter_preview}）")
+            };
+            dialog
+                .title(div().text_sm().child(crate::copy_names::COPY_NAMES_OPTIONS_TITLE))
+                // 宽度保原值（原卡片 420px，组件默认 448px）
+                .w(px(crate::ui::RESULT_COPY_NAMES_WIDTH * 16.0))
+                .overlay_closable(false)
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_2()
+                        // 选择器沿用迁移前的名字：用例按 id 找这一段
+                        .debug_selector(|| "editor-result-copy-names-card".to_string())
+                        .child(read.render_copy_names_row(
+                            "column-delimiter",
+                            crate::copy_names::COPY_NAMES_COLUMN_DELIMITER_LABEL,
+                            crate::copy_names::CopyNamesField::ColumnDelimiter,
+                            &crate::copy_names::COLUMN_DELIMITER_CANDIDATES,
+                        ))
+                        .child(read.render_copy_names_row(
+                            "row-delimiter",
+                            crate::copy_names::COPY_NAMES_ROW_DELIMITER_LABEL,
+                            crate::copy_names::CopyNamesField::RowDelimiter,
+                            &crate::copy_names::ROW_DELIMITER_CANDIDATES,
+                        ))
+                        .child(read.render_copy_names_row(
+                            "quote",
+                            crate::copy_names::COPY_NAMES_QUOTE_LABEL,
+                            crate::copy_names::CopyNamesField::QuoteString,
+                            &crate::copy_names::QUOTE_CANDIDATES,
+                        ))
+                        // 提示行：真值 `copy_special_hint_for_hotkey`（截图同一行文案）
+                        .child(
+                            div()
+                                .pt_1()
+                                .text_xs()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(crate::copy_names::COPY_NAMES_HOTKEY_HINT),
+                        )
+                        // 页脚：预览 + 取消 / 确定（`DialogFooter` 是纯右对齐，左侧预览装不下，
+                        // 所以这行用普通行交给正文）
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .debug_selector(|| {
+                                            "editor-result-copy-names-preview".to_string()
+                                        })
+                                        .child(SharedString::from(preview_note)),
+                                )
+                                .child(
+                                    Button::new("editor-result-copy-names-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label(tr("取消"))
+                                        .debug_selector(|| {
+                                            "editor-result-copy-names-cancel".to_string()
+                                        })
+                                        .on_click(move |_, _window, app| {
+                                            close_queue.request(
+                                                ResultRequest::CloseCopyNamesOptions,
+                                                app,
+                                            );
+                                        }),
+                                )
+                                .child(
+                                    Button::new("editor-result-copy-names-apply")
+                                        .primary()
+                                        .small()
+                                        .label(tr("确定"))
+                                        .debug_selector(|| {
+                                            "editor-result-copy-names-apply".to_string()
+                                        })
+                                        .on_click(move |_, _window, app| {
+                                            apply_queue.request(
+                                                ResultRequest::ApplyCopyNamesOptions,
+                                                app,
+                                            );
+                                        }),
+                                ),
+                        ),
+                )
+                .on_close(move |_, _window, cx| {
+                    if let Some(panel) = on_close_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            if panel.copy_names_dialog.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+        });
     }
 
     /// 「选项」对话框的一行：label + **可编辑输入框** + 右侧候选下拉（只画 caret）。

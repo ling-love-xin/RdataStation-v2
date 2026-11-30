@@ -7017,7 +7017,7 @@ fn copying_column_names_uses_the_current_cell_then_every_visible_column(
                 .update(cx, |state, cx| state.set_value(",", window, cx))
         })
     });
-    cx.update(|_w, app| panel.update(app, |p, cx| p.apply_copy_names_options(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_copy_names_options(window, cx)));
     assert_eq!(
         clipboard(cx).as_deref(),
         Some("id,amount"),
@@ -7635,7 +7635,7 @@ fn copy_names_options_cancel_leaves_clipboard_and_settings_untouched(
                 .update(cx, |state, cx| state.set_value(";", window, cx))
         })
     });
-    cx.update(|_w, app| panel.update(app, |p, cx| p.close_copy_names_options(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.close_copy_names_options(window, cx)));
     assert_eq!(
         cx.update(|_w, app| app.read_from_clipboard().and_then(|item| item.text())),
         None,
@@ -7680,7 +7680,7 @@ fn copy_names_options_field_values_arrive_as_display_literals(
         "输入框里是显示串 `\\t`（两个字面字符）"
     );
 
-    cx.update(|_w, app| panel.update(app, |p, cx| p.apply_copy_names_options(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_copy_names_options(window, cx)));
     assert_eq!(
         cx.update(|_w, app| app.read_from_clipboard().and_then(|item| item.text())),
         Some("id\tamount".to_string()),

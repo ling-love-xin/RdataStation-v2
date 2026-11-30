@@ -1,6 +1,6 @@
 # 结果集六个弹层迁移 `open_dialog` 任务书
 
-- 状态：**进行中**（第 1 刀 + 第 2 刀的「让路」已落地，见 §4 与 §3.1 决策记录；其余 5 刀未动）
+- 状态：**进行中**（第 1、3、4、5 刀已落地，第 2 刀的「让路」随刀 1 同批落地，见 §4 与 §3.1 决策记录；余 3 刀未动）
 - 归属：`core-packages-2026-12-01-upgrade-assessment.md` §5.9「结果集非表格区」六个弹层（**R2**）、§5.10 表一第一行 / 表二第一行
 - 口径：**功能与交互对齐 DBeaver，视觉走 RdataStation 自研**（`result-panel-visual-spec.md` §0）；第一铁律「能用原生能力就直接用」
 - 关联：`result-panel-visual-spec.md`、`result-panel.md` §9.68（自动刷新三处有意差异）
@@ -86,7 +86,7 @@
 | 2 | `ESC` 让路：interceptor 里 `has_active_dialog` → `return` 不 `stop_propagation`；`dismiss_overlay` 对已迁层不再处理 | 一条「dialog 开着按 `ESC` 只关一次」的用例 | ✅ 让路已落地（与刀 1 同批，否则必双触发）；「只关一次」的按键用例**待补**（headless 下按键到 dialog 层需另起窗口，见 §5 注） |
 | 3 | 自动刷新配置（有 `InputState` + 勾选，验证「开前建实体」的写法） | 同上 + 焦点落在输入框 | ✅ 见 §4.2（3 条口径）：`cargo check`（result-panel + app）通过；单测 543 全绿（补了焦点断言）；`preview` 示例另有一处**与本刀无关的既有编译错**（见 §4.2 尾注） |
 | 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 | ✅ 见 §4.3：`cargo check`（result-panel）通过；单测 543 全绿（失败不关层 + 成功收层的断言都在）；同时发现**键位入口断链**（见 §4.3 尾注） |
-| 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | 未动 |
+| 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | ✅ 见 §4.4：`cargo check`（result-panel + app）通过；单测 543 全绿（「打开不写剪贴板」「取消不写剪贴板」「确定按对话框分隔符拼」三条断言都在） |
 | 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | 未动 |
 | 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 | 未动 |
 | 8 | 收口：删六个 hand-rolled 背板与卡片壳、`dialog.rs` 顶部过期的「kit Div 无 on_click」注释（`:38`）、`ui.rs` 里只为卡片宽服务的常量复核 | `cargo check` + 全量 543 基线 | 未动 |
@@ -131,14 +131,51 @@
   `ResultRequest` 里也没有 `AskGotoColumn` 变体。结论：**跳转到列当前只有测试能打开**（`open_goto_column`
   在用例之外 0 调用点）。修法属行为改动（接 action 或补请求变体），留给用户决定。
 
+### 4.4 第 5 刀落地明细（复制列名选项）
+
+- `panel/dialog.rs`：`render_copy_names_options(&self, cx: &App) -> AnyElement` → `open_copy_names_options_dialog(&self, window, cx)`
+  （原 `:634-790` 整段替换，157 行 → 154 行）。宽度保原值 420px，提到 `ui::RESULT_COPY_NAMES_WIDTH`（26.25rem，写作 `px(RESULT_COPY_NAMES_WIDTH * 16.0)`，与跳列同口径——裸 `px(420.)` 会触 `rds-ui-guard` 的硬编码 px 守卫）；`.overlay_closable(false)`
+  （口径同刀 1/3：本层三行输入框是「未保存的编辑」，误点背板丢内容比误触关层更贵）。
+- 内容与自绘卡片逐项对应：
+  - 标题取 `crate::copy_names::COPY_NAMES_OPTIONS_TITLE`（文案常量，不在本层硬编码）；
+  - 正文 `div().v_flex().gap_2().debug_selector("...-card")` 里串三次 `read.render_copy_names_row(...)`
+    （`read = panel.read(cx)`，`render_copy_names_row` 辅助函数**原样保留**：label + `Input` + 候选下拉）；
+  - 热键提示行 `COPY_NAMES_HOTKEY_HINT`；
+  - 页脚行**不是 `DialogFooter`**：左侧要放「将复制 N 个列名（分隔符 X）」预览串，而 `DialogFooter` 是
+    `h_flex().justify_flex_end()` 纯右对齐（`dialog/footer.rs`）。做法：页脚仍 `h_flex().justify_between()`，
+    左侧 `-preview`、右侧「取消 `-cancel` / 确定 `-apply`」两钮 → 挂在 `.footer(...)` 之外、正文末尾。
+- **预览串每帧重算**：builder 是 `Fn` 每帧重跑，正好读第一行（列分隔符）输入框的**当前显示串**再
+  `unescape`，所以改分隔符时预览跟着变，不需要额外事件。数量取缓存里的 `names.len()`。
+- 缓存语义不变：`copy_names_dialog: Option<CopyNamesDialog>` 仍是唯一真值来源，只做「层是否开」的投影；
+  组件 `on_close` 里 `copy_names_dialog.take()` 收缓存（✕ / `ESC` 两条组件路径都会走到）。
+- `panel/events.rs`：
+  - `copy_names_for` 多列分支：`fill_copy_names_inputs` → 置缓存 → `open_copy_names_options_dialog(window, cx)` → `Ok(Options(n))`；
+  - `apply_copy_names_options(window, cx)`：`take()` 缓存 → 逐字段 `unescape` 写 settings → 拼文本写剪贴板 →
+    存 `copy_names_settings` → `has_active_dialog` 守卫下 `close_dialog`；
+  - `close_copy_names_options(window, cx)`：`take()` 成功才关层（缓存已空说明层已关，直接返回）；
+  - `dismiss_overlay` 的 copy_names 分支改传 `window`（面板 `ESC` 路径，与组件 `ESC` 互为兜底，
+    实际先到达的是组件那条——interceptor 已让路）。
+- `panel/render.rs`：删掉 `copy_names_dialog.is_some().then(|| self.render_copy_names_options(cx))` 挂载点
+  （原 `:1796-1803`），注释改为说明「挂载已迁窗口层、字段只是缓存标志」。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs`、`editor_result_view.rs`、`examples/preview.rs` 各 2 处（共 6 处）。
+- `panel/tests.rs`：3 处调用改签名（`apply` 两处、`close` 一处，闭包参数由 `|_w, app|` 改 `|window, app|`）；
+  **断言语义一个字没改**——「打开对话框本身不写剪贴板」「取消不写剪贴板且不改记忆样式」
+  「输入框显示串 `\t` 经 `unescape` 还原后按对话框分隔符拼」全部保留。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0（无新 warning）；`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**（与刀 4 同数）。
+
+- 守卫：`cargo test -p rds-ui-guard -j 1` **5 passed**（本刀一度把 `panel/dialog.rs` 的裸 `px` 计数从 5 顶到 7，提常量后回落）——以后改 `dialog.rs` 宽度一律走 `ui.rs` 常量。
+
 ## 5. 测试影响（迁移前必须核到的点）
+
 现在用例是在**面板渲染树**里找 selector。dialog 层属于 `Root`，面板单测若只画面板实体，selector 会查不到。迁移时每个弹层都要先确认用例的绘制入口：
 
 - `panel/tests.rs:927-1172`：SQL 预览 / 取全部确认的 `visible()` 断言；
 - `panel/tests.rs:5798-5883`：筛选设置列约束的几何断言（4 个 `debug_bounds`）；
 - `panel/tests.rs:6615-6667`：跳转到列的开关与错误行；
 - `panel/tests.rs:7464-7502`：自动刷新卡片；
-- `panel/tests.rs:7602` 起：复制列名 `escape_display_string` / `unescape_display_string` 往返（纯逻辑，不受迁移影响）。
+- `panel/tests.rs:7602` 起：复制列名 `escape_display_string` / `unescape_display_string` 往返（纯逻辑，不受迁移影响）；
+  外层两条用例（`:7602` 前）已随第 5 刀改调用签名（`apply` / `close` 补 `window`），断言未动。
 
 处置原则：**不改断言语义**（该断的仍然断），只改查找入口；若某条断言依赖「浮层在面板子树内」这一事实本身（例如相对面板的绝对坐标），改为断 `Dialog` 层的存在与内容，不保留旧坐标口径。
 

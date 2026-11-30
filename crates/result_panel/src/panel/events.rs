@@ -1749,8 +1749,8 @@ impl ResultPanel {
         } else if self.auto_refresh_dialog_open {
             self.close_auto_refresh_config(window, cx);
         } else if self.copy_names_dialog.is_some() {
-            // 【复制列名】「选项」浮层：`ESC` = 取消（不写剪贴板，真值 `!= OK_ID` 直接 return）
-            self.close_copy_names_options(cx);
+            // 【复制列名】「选项」对话框：`ESC` = 取消（不写剪贴板，真值 `!= OK_ID` 直接 return）
+            self.close_copy_names_options(window, cx);
         } else if self.sql_dialog_open {
             self.close_sql_dialog(cx);
         } else {
@@ -2840,6 +2840,8 @@ impl ResultPanel {
         if crate::copy_names::copy_names_needs_dialog(count) {
             self.fill_copy_names_inputs(window, cx);
             self.copy_names_dialog = Some(crate::panel::data::CopyNamesDialog { names: picked });
+            // 【弹层迁移刀 5】挂窗口级 `Dialog`（输入框实体已在构造期就绪）
+            self.open_copy_names_options_dialog(window, cx);
             cx.notify();
             return Ok(crate::copy_names::CopyColumnNamesOutcome::Options(count));
         }
@@ -2869,10 +2871,13 @@ impl ResultPanel {
         }
     }
 
-    /// 【复制列名】「选项」浮层「确定」：读三行输入框（显示串 → `unescape` 还原成真值）
-    /// → 用列分隔符拼文本 → 写剪贴板 → 记忆样式 → 关闭
+    /// 【复制列名】「选项」对话框「确定」：读三行输入框（显示串 → `unescape` 还原成真值）
+    /// → 用列分隔符拼文本 → 写剪贴板 → 记忆样式 → 关层
     /// （真值 `ResultSetHandlerCopySpecial.okPressed:177-186` + `ResultSetHandlerMain:359-374`）
-    pub fn apply_copy_names_options(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// 【弹层迁移刀 5】先 `take()` 收掉缓存（`on_close` 见缓存已空就不再重复收），再写剪贴板，
+    /// 最后关窗口层；写剪贴板与关层的次序不影响语义（两者互不依赖）。
+    pub fn apply_copy_names_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.copy_names_dialog.take() else {
             return;
         };
@@ -2891,13 +2896,22 @@ impl ResultPanel {
             crate::copy_names::join_column_names(&dialog.names, &settings.column_delimiter);
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         self.copy_names_settings = settings;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         cx.notify();
     }
 
-    /// 【复制列名】「选项」浮层「取消」/ `ESC`：不写剪贴板、不改记忆的样式
+    /// 【复制列名】「选项」对话框「取消」/ `ESC` / ✕：不写剪贴板、不改记忆的样式
     /// （真值 `open() != IDialogConstants.OK_ID` → 直接 return，`:353-355`）
-    pub fn close_copy_names_options(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// 【弹层迁移刀 5】标志（`copy_names_dialog`）与窗口层一起收；✕ / `ESC` 走组件 `on_close`，
+    /// 那条路径也 `take()` 缓存（见 `open_copy_names_options_dialog`）。
+    pub fn close_copy_names_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.copy_names_dialog.take().is_some() {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
             cx.notify();
         }
     }

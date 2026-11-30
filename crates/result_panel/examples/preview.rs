@@ -103,11 +103,11 @@ impl Render for PreviewHost {
                 }
                 ResultRequest::ApplyCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.apply_copy_names_options(cx));
+                        .update(cx, |p, cx| p.apply_copy_names_options(window, cx));
                 }
                 ResultRequest::CloseCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.close_copy_names_options(cx));
+                        .update(cx, |p, cx| p.close_copy_names_options(window, cx));
                 }
                 _ => {}
             }

@@ -666,12 +666,12 @@ impl EditorResultHost {
             }
             ResultRequest::ApplyCopyNamesOptions => {
                 self.panel
-                    .update(cx, |p, cx| p.apply_copy_names_options(cx));
+                    .update(cx, |p, cx| p.apply_copy_names_options(window, cx));
                 None
             }
             ResultRequest::CloseCopyNamesOptions => {
                 self.panel
-                    .update(cx, |p, cx| p.close_copy_names_options(cx));
+                    .update(cx, |p, cx| p.close_copy_names_options(window, cx));
                 None
             }
 

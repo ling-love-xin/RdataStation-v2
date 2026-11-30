@@ -1793,13 +1793,9 @@ impl ResultPanel {
             // 这里不再有条件挂载点。
             // 【自动刷新】「自定义...」对话框：已改挂窗口级 `Dialog`（弹层迁移刀 3），
             // 这里不再有条件挂载点。
-            // 【复制列名】「选项」对话框（真值 `CopyConfigDialog("CopyGridNamesOptionsDialog")`）：
-            // 同范式最后挂；只在多列复制时开（单列直接拷，不弹）
-            .children(
-                self.copy_names_dialog
-                    .is_some()
-                    .then(|| self.render_copy_names_options(cx)),
-            )
+            // 【复制列名】「选项」对话框：已改挂窗口级 `Dialog`（弹层迁移刀 5），
+            // 这里不再有条件挂载点（`copy_names_dialog.is_some()` 只是缓存标志，
+            // 由 `events.rs::copy_names_for` → `open_copy_names_options_dialog` 开层）。
             .into_any_element()
     }
 
