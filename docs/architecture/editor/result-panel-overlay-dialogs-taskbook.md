@@ -1,6 +1,6 @@
 # 结果集六个弹层迁移 `open_dialog` 任务书
 
-- 状态：**待拍板**（交互决策 5 条未定，见 §3；未动任何代码）
+- 状态：**进行中**（第 1 刀 + 第 2 刀的「让路」已落地，见 §4 与 §3.1 决策记录；其余 5 刀未动）
 - 归属：`core-packages-2026-12-01-upgrade-assessment.md` §5.9「结果集非表格区」六个弹层（**R2**）、§5.10 表一第一行 / 表二第一行
 - 口径：**功能与交互对齐 DBeaver，视觉走 RdataStation 自研**（`result-panel-visual-spec.md` §0）；第一铁律「能用原生能力就直接用」
 - 关联：`result-panel-visual-spec.md`、`result-panel.md` §9.68（自动刷新三处有意差异）
@@ -44,27 +44,59 @@
 
 ## 3. 必须拍板的 5 条（拍板前不动代码）
 
+> **第 1 刀落地时采取的口径**（用户只给了「继续」，未逐条答复，故按**最小改动 / 保现状**取值；
+> 每条都是一行可逆的开关，改起来只需改 `open_fetch_all_confirm_dialog` 里对应那一句）：
+
+| # | 落取值 | 理由 | 反转方式 |
+|---|---|---|---|
+| 1 覆盖范围 | 整窗（组件默认） | `open_dialog` 只能整窗，面板内模态不是组件选项；与 DBeaver 窗口级对话框观感一致 | 无（除非放弃迁移） |
+| 2 背板点击 | `.overlay_closable(false)` | 保现状：确认层误点背板会丢确认，代价偏高 | 改 `true` |
+| 3 `ESC` 归属 | **层**权威（`Dialog` 的 `keyboard(true)`），面板 interceptor 见 `has_active_dialog` 即让路 | 组件已提供关闭语义，重复收口会双触发；标志仍由 `on_close` 回收，状态不双源 | —— |
+| 4 初始焦点 | 本层无输入源，交给 `Dialog` 自身的焦点陷阱与首焦点 | 与迁移前一致（原来也不移交焦点） | 有输入框的第 3/4/5/6 刀再按「开框前建实体」沿用原焦点 |
+| 5 宽度 | 保原值 448px（组件 `DialogProps::width` 默认即 448px，与原 `28rem × 16` 同值） | 视觉等值 | `.w(px(..))` 显式写 |
+
 1. **覆盖范围**：面板内（现状）还是整窗模态（`open_dialog` 的默认效果）。整窗模态会顺带盖住左侧导航 / 顶部工具栏，观感与 DBeaver 的窗口级对话框一致，但会改变现有「浮层只遮结果集」的体验。
 2. **背板点击**：`overlay_closable(true)` 允许点背板关闭（DBeaver 多数对话框可），还是保持现状（只能 ✕ / 取消 / `ESC`）。允许关闭时，「复制列名选项」这类有未提交输入（`copy_names_dialog` 缓存的样式）的层要不要弹二次确认。
 3. **`ESC` 归属**：迁完后 `ESC` 由 `Dialog`（`keyboard(true)`）收，面板 `dismiss_overlay` 必须让路，否则一次 `ESC` 会同时触发两套关闭。让路的判据用 `window.has_active_dialog(cx)` 还是面板自己的开关字段，需要定一个**唯一权威来源**（现状是开关字段，迁完后 dialog 层会成为第二个状态源）。
 4. **初始焦点**：四层现在把焦点交给 `InputState`。迁到 dialog 后沿用（在 builder 里首帧 `focus`，参照 `window_ext.rs:58-74` 的示例写法），还是交给 dialog 自己的首个可聚焦控件。
 5. **宽度与位置**：现在卡片宽 680 / 420 / 384 / 448 / 560px、居中。`Dialog::w()` 的单位是 `Pixels`，迁过去要不要保住原宽（保住 = 视觉等值；不保 = 吃 `Dialog` 的默认宽度与内距）。
 
+### 3.1 第 1 刀实测到的视觉缺口（组件侧限制，不是漏做）
+
+| 缺口 | 事实 | 影响 |
+|---|---|---|
+| 背板不压暗 | `DialogProps::overlay_visible` 默认 `false`，遮罩只在 `overlay_visible` 为真时 `bg(overlay_color)`（`dialog/dialog.rs:749-751`）；该字段 `pub(crate)`，**没有公开 setter**（公开面只有 `overlay(bool)`） | 迁移前是 `bg(theme.colors.overlay)` 压暗，现在是「拦输入但不上色」。观感差异明确存在 |
+| 内距 | 层根 `paddings = Edges::all(px(16.))`（`dialog/dialog.rs:697`），由 `pl/pr` 传给 header / body / footer | 原卡片自带 12px 内距，现为 16px |
+| 位置 | `centered` 默认 `false`，纵向按 `viewport.height / 10.`（`:675`） | 原来是正居中，现在偏上 10% |
+| ✕ 归属 | 组件自带 ✕ 走 base 的 `Cancel`（`gpui-base/src/dialog.rs:581-594` → `on_close` → 再 `request_close`） | 与自绘 ✕ 行为等价，区别是我们不再需要自己接一支按钮 |
+
+处置：这三条要「压暗 / 正居中 / 12px 内距」需要么给 vendor `Dialog` 补公开 setter（登记为 R2 待上游开口子），要么接受组件默认。**未在本次擅自改 vendor**。
+
 ## 4. 迁移顺序（一刀一 commit）
 
 前置：先加一条「dialog 开着时面板 `ESC` 让路」的断言，再动第一个弹层，保证两套 `ESC` 不会双触发。
 
-| 刀 | 内容 | 验收 |
-|---|---|---|
-| 0 | 台账 / 本文档定稿（含 §3 决策记录） | 文档提交，无代码改动 |
-| 1 | **样板：取全部确认 → `open_alert_dialog`**（最小、只有确定/取消，无输入框） | `cargo check` + 单测；`editor-result-fetch-all-confirm*` 断言迁移到新渲染入口后仍绿 |
-| 2 | `ESC` 让路：interceptor 里 `has_active_dialog` → `return` 不 `stop_propagation`；`dismiss_overlay` 对已迁层不再处理 | 一条「dialog 开着按 `ESC` 只关一次」的用例 |
-| 3 | 自动刷新配置（有 `InputState` + 勾选，验证「开前建实体」的写法） | 同上 + 焦点落在输入框 |
-| 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 |
-| 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 |
-| 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 |
-| 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 |
-| 8 | 收口：删六个 hand-rolled 背板与卡片壳、`dialog.rs` 顶部过期的「kit Div 无 on_click」注释（`:38`）、`ui.rs` 里只为卡片宽服务的常量复核 | `cargo check` + 全量 543 基线 |
+| 刀 | 内容 | 验收 | 状态 |
+|---|---|---|---|
+| 0 | 台账 / 本文档定稿（含 §3 决策记录） | 文档提交，无代码改动 | ✅ |
+| 1 | **样板：取全部确认 → `Dialog`**（最小、只有确定/取消，无输入框） | `cargo check` + 单测；`editor-result-fetch-all-confirm*` 断言迁移到新渲染入口后仍绿 | ✅ 见下 |
+| 2 | `ESC` 让路：interceptor 里 `has_active_dialog` → `return` 不 `stop_propagation`；`dismiss_overlay` 对已迁层不再处理 | 一条「dialog 开着按 `ESC` 只关一次」的用例 | ✅ 让路已落地（与刀 1 同批，否则必双触发）；「只关一次」的按键用例**待补**（headless 下按键到 dialog 层需另起窗口，见 §5 注） |
+| 3 | 自动刷新配置（有 `InputState` + 勾选，验证「开前建实体」的写法） | 同上 + 焦点落在输入框 | 未动 |
+| 4 | 跳转到列（有校验与错误行，验证 builder 重建时读实时状态） | 同上 + 反例：非法列名报错行仍上屏 | 未动 |
+| 5 | 复制列名选项（有 `copy_names_dialog` 缓存 + `unescape` 语义，验证关闭时清理缓存） | 同上 + 「取消不写剪贴板」用例保留 | 未动 |
+| 6 | 筛选设置（最大一层，含 TabBar 页签与列约束表） | 同上 + 页签切换与列约束几何断言迁移 | 未动 |
+| 7 | SQL 预览（`Textarea` 只读长文 + 复制按钮） | 同上 + 空态/长文滚动 | 未动 |
+| 8 | 收口：删六个 hand-rolled 背板与卡片壳、`dialog.rs` 顶部过期的「kit Div 无 on_click」注释（`:38`）、`ui.rs` 里只为卡片宽服务的常量复核 | `cargo check` + 全量 543 基线 | 未动 |
+
+### 4.1 第 1 刀落地明细
+
+- `panel/dialog.rs`：`render_fetch_all_confirm(&self, cx: &App) -> AnyElement` → `open_fetch_all_confirm_dialog(&self, window: &mut Window, cx: &mut Context<Self>)`。`&mut Context<Self>` 能直接当 `&mut App` 传给 `window.open_dialog`（gpui-pre 0.3.12 的 `Context` 实现了 `DerefMut<Target = App>`，`app/context.rs:25-37`）。
+- `panel/events.rs`：`open_fetch_all_confirm` / `close_fetch_all_confirm` 补 `&mut Window`；关闭时先收标志再 `window.close_dialog(cx)`（`has_active_dialog` 守卫），`on_close` 负责回收标志（✕ / `ESC` 走 base 的 `Cancel` 时会先 `request_close` 再 `on_close`）。
+- `panel/render.rs`：删掉面板内挂载点（原 `:1790-1793`）。
+- `panel/lifecycle.rs`：`ESC` interceptor 在 `has_active_dialog` 时 `return`（让路）。
+- `crates/app/src/editor_result_actions.rs`：`CloseFetchAllConfirm` 派发改传 `window`。
+- `panel/tests.rs`：`fetch_all_confirm_renders_only_while_open` 补 `has_active_dialog` 断言（开 → 真、关 → 假），按钮/正文选择器保留原名。
+- 验证：`cargo check -p rds-result-panel --lib` 通过；`cargo check -p rds-app --lib` 通过；单测 **543 passed / 0 failed**（与迁移前同数，基线条数不变）。
 
 ## 5. 测试影响（迁移前必须核到的点）
 
@@ -78,6 +110,8 @@
 
 处置原则：**不改断言语义**（该断的仍然断），只改查找入口；若某条断言依赖「浮层在面板子树内」这一事实本身（例如相对面板的绝对坐标），改为断 `Dialog` 层的存在与内容，不保留旧坐标口径。
 
+实测补充（第 1 刀）：`panel_harness`（`tests.rs:2097`）已经把宿主包在 `Root::new(host, window, cx)` 里，`Root` 自己挂 `WindowStateLayers`（`root.rs:784-794`，含 `dialog_layer`），所以迁移后 `window.draw(cx)` 能画出对话框层、`debug_bounds` 也能登记层内 selector——**不需要给测试补绘制入口**。真正受限的是**鼠标**：headless 下点击到不了 deferred 的对话框子树（gpui-kit-dev「窗口测试」一节已记），所以按钮行为仍靠「直接调同一提交函数 / 队列」钉，不靠点击。
+
 ## 6. 风险
 
 | 风险 | 说明 | 处置 |
@@ -87,6 +121,7 @@
 | 模态范围变化 | 面板内 → 整窗，会改变「浮层开着时左侧还能不能点」 | §3.1 拍板，并在视觉规格补一条 |
 | builder 重入 | `open_dialog` 的 builder 会重建时再跑；捕获快照会显示旧值 | builder 内只读 `WeakEntity<ResultPanel>` 的实时状态 |
 | 实体生命周期 | `InputState` 必须在开框前创建（`window_ext.rs:58-74` 明写「not inside the builder」） | 沿用现有「开框时建实体」的路径，不新建 |
+| `close_dialog` 只认「最上一层」 | `WindowState::close_dialog_internal` 取 `rposition(!closing)`（`root.rs:429-432`），没有按 id 关单层的公开面。若面板的 dialog 被别的 dialog 压在下面，外部收标志时会误关上层 | **当前假设：本模块六层与其他 dialog 不叠放**（六层彼此互斥，面板也不主动开别的 dialog）。若后续出现叠放（如分析引擎弹窗压在确认层上），改为「标志只做投影 + 由 dialog 自身 `on_close` 收」而不在路上调 `close_dialog` |
 
 ## 7. 不做的事
 

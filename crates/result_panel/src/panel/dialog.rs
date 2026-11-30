@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::toolbar::Toolbar;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 
 // 【B5】事实帧只读句柄随网格投影进 delegate（列式统计 / 原生数值排序交互派生时读取）
@@ -282,141 +282,136 @@ impl ResultPanel {
     /// 「会花费」。第二段另加一句本仓事实：当前已取多少行——DBeaver 只说「会花时间
     /// 和内存」，用户点下去前其实不知道规模；这里把已抓行数摆出来（0 行也有意义）。
     ///
-    /// 与 SQL 预览 / 筛选设置同一范式：面板内 absolute 遮罩，不是窗口级 dialog。
-    pub(crate) fn render_fetch_all_confirm(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let close_queue = self.queue.clone();
-        let close_queue2 = self.queue.clone();
+    /// **落地面已迁移**（弹层迁移第 1 刀）：原「面板内 absolute 遮罩 + 自绘卡片」换成
+    /// 组件的窗口级 `Dialog`（台账 §5.10 表一 ①、任务书 `result-panel-overlay-dialogs-taskbook.md`）。
+    ///
+    /// 逐条口径（与迁移前的差异都记在任务书 §3 / §6，不是随手改）：
+    /// - 覆盖范围：面板内 → **整窗**（`open_dialog` 的层铺满窗口并拦背景输入）；
+    /// - 背景**不压暗**：组件 `DialogProps::overlay_visible` 默认 `false` 且没有公开 setter，
+    ///   遮罩只拦输入不上色（迁移前是 `bg(theme.colors.overlay)`，属已知视觉缺口）；
+    /// - 背板点击**不关闭**（`.overlay_closable(false)`，与迁移前一致，避免误点丢确认）；
+    /// - `ESC` 交给 `Dialog` 的 `keyboard(true)`（面板根的 interceptor 见活动 dialog 时让路，
+    ///   避免两处同时收口）；
+    /// - ✕ 用组件自带的 `close_button`（默认开），不再自绘；
+    /// - 宽度用组件默认 448px（原 `RESULT_FETCH_ALL_CONFIRM_WIDTH * 16.0` 也是 448px，数值不变），
+    ///   内距用组件默认 16px（原来卡片自带 12px 内距，此处按组件口径）。
+    ///
+    /// `fetch_all_confirm_open` 仍是「是否开着」的唯一权威：任何关闭路径（✕ / `ESC` /
+    /// 外部 `close_dialog`）都经 `on_close` 回到这里回收标志。
+    pub(crate) fn open_fetch_all_confirm_dialog(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.weak_entity();
+        let on_close_panel = panel.clone();
+        let cancel_queue = self.queue.clone();
         let go_queue = self.queue.clone();
-        let rows = self.status.as_ref().map(|status| status.total_rows);
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.colors.overlay)
-            .debug_selector(|| "editor-result-fetch-all-confirm".to_string())
-            // 【第 81 批】`ESC` 收起统一由面板根的 `DismissOverlay` 收口（原 `on_key_down` 已删）
-            .child(
-                div()
-                    .relative()
-                    .flex_col()
-                    .w(px(ui::RESULT_FETCH_ALL_CONFIRM_WIDTH * 16.0))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .bg(theme.colors.background)
-                    .overflow_hidden()
-                    .debug_selector(|| "editor-result-fetch-all-confirm-card".to_string())
-                    // 标题行：警告图标 + 「读取所有行」+ ✕
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .border_b(ui::HAIRLINE)
-                            .border_color(theme.colors.border)
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(
-                                        Icon::new(IconName::TriangleAlert)
-                                            .text_color(theme.colors.warning),
-                                    )
-                                    .child(div().text_sm().child(tr("读取所有行"))),
-                            )
-                            .child(
-                                Button::new("editor-result-fetch-all-confirm-close")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::X)
-                                    .debug_selector(|| {
-                                        "editor-result-fetch-all-confirm-close".to_string()
-                                    })
-                                    .tooltip(tr("关闭").to_string())
-                                    .on_click(move |_, _window, app| {
-                                        close_queue
-                                            .request(ResultRequest::CloseFetchAllConfirm, app);
-                                    }),
-                            ),
-                    )
-                    // 正文：两段（警告 + 问句），再补一行本仓事实
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_2()
-                            .px_3()
-                            .py_3()
-                            .debug_selector(|| {
-                                "editor-result-fetch-all-confirm-body".to_string()
-                            })
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(tr("读取结果集中的所有行会花费大量时间和内存。")),
-                            )
-                            .child(div().text_sm().child(tr("确定要获取所有行吗？")))
-                            .children(rows.map(|rows| {
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .debug_selector(|| {
-                                        "editor-result-fetch-all-confirm-rows".to_string()
-                                    })
-                                    .child(SharedString::from(format!(
-                                        "当前已取 {rows} 行，新抓到的行会接在后面。"
-                                    )))
-                            })),
-                    )
-                    // 页脚：提示 + 取消 / 继续
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(tr("取数期间切换结果集会取消这次取全部。")),
-                            )
-                            .child(
-                                Button::new("editor-result-fetch-all-cancel")
-                                    .ghost()
-                                    .small()
-                                    .label(tr("取消"))
-                                    .debug_selector(|| {
-                                        "editor-result-fetch-all-cancel".to_string()
-                                    })
-                                    .on_click(move |_, _window, app| {
-                                        close_queue2
-                                            .request(ResultRequest::CloseFetchAllConfirm, app);
-                                    }),
-                            )
-                            .child(
-                                Button::new("editor-result-fetch-all-go")
-                                    .primary()
-                                    .small()
-                                    .label(tr("继续"))
-                                    .debug_selector(|| "editor-result-fetch-all-go".to_string())
-                                    .on_click(move |_, _window, app| {
-                                        go_queue.request(ResultRequest::FetchAll, app);
-                                    }),
-                            ),
-                    ),
-            )
-            .into_any_element()
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            // builder 是 `Fn`（每次重渲染都会再跑一遍），捕获的句柄必须在本帧重新 clone 出去
+            let panel = panel.clone();
+            let on_close_panel = on_close_panel.clone();
+            let cancel_queue = cancel_queue.clone();
+            let go_queue = go_queue.clone();
+            let theme = cx.theme();
+            // 行数是实时读数：builder 每帧重建，不能把开窗那一刻的旧值搬进来
+            let rows = panel
+                .upgrade()
+                .and_then(|panel| panel.read(cx).status.as_ref().map(|status| status.total_rows));
+            dialog
+                .title(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(Icon::new(IconName::TriangleAlert).text_color(theme.colors.warning))
+                        .child(div().text_sm().child(tr("读取所有行"))),
+                )
+                .overlay_closable(false)
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_2()
+                        // 选择器沿用迁移前的名字：用例按 id 找这一段，名字变了等于悄悄改断言
+                        .debug_selector(|| "editor-result-fetch-all-confirm-card".to_string())
+                        .child(
+                            div()
+                                .v_flex()
+                                .gap_2()
+                                .debug_selector(|| {
+                                    "editor-result-fetch-all-confirm-body".to_string()
+                                })
+                                .child(div().text_sm().child(tr(
+                                    "读取结果集中的所有行会花费大量时间和内存。",
+                                )))
+                                .child(div().text_sm().child(tr("确定要获取所有行吗？")))
+                                .children(rows.map(|rows| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .debug_selector(|| {
+                                            "editor-result-fetch-all-confirm-rows".to_string()
+                                        })
+                                        .child(SharedString::from(format!(
+                                            "当前已取 {rows} 行，新抓到的行会接在后面。"
+                                        )))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                // 页脚左提示 + 右两颗按钮：`DialogFooter` 是纯右对齐，装不下左侧提示，
+                                // 所以这里用普通行交给 `.footer()` 槽
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(tr("取数期间切换结果集会取消这次取全部。")),
+                                )
+                                .child(
+                                    Button::new("editor-result-fetch-all-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label(tr("取消"))
+                                        .debug_selector(|| {
+                                            "editor-result-fetch-all-cancel".to_string()
+                                        })
+                                        .on_click(move |_, _window, app| {
+                                            cancel_queue.request(
+                                                ResultRequest::CloseFetchAllConfirm,
+                                                app,
+                                            );
+                                        }),
+                                )
+                                .child(
+                                    Button::new("editor-result-fetch-all-go")
+                                        .primary()
+                                        .small()
+                                        .label(tr("继续"))
+                                        .debug_selector(|| "editor-result-fetch-all-go".to_string())
+                                        .on_click(move |_, _window, app| {
+                                            go_queue.request(ResultRequest::FetchAll, app);
+                                        }),
+                                ),
+                        ),
+                )
+                .on_close(move |_, _window, cx| {
+                    if let Some(panel) = on_close_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            if panel.fetch_all_confirm_open {
+                                panel.fetch_all_confirm_open = false;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+        });
     }
 
     /// 【自动刷新】「自定义...」配置对话框（`AutoRefreshConfigDialog.java:31-79`）。

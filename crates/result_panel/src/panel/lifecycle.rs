@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 use gpui_kit::base::TreeState;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::list::ListState;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
@@ -306,6 +307,12 @@ impl ResultPanel {
             if event.keystroke.key != "escape"
                 || event.keystroke.modifiers.number_of_modifiers() != 0
             {
+                return;
+            }
+            // 【弹层迁移第 1 刀】窗口级 `Dialog` 自己收 `ESC`（`keyboard(true)` → base 的
+            // `Cancel` action）。这里必须让路，否则一次 `ESC` 两处都动：dialog 在收，
+            // 面板这边又把标志收一遍（标志与窗口层各走一半，状态就分叉了）。
+            if window.has_active_dialog(cx) {
                 return;
             }
             let handled = panel.update(cx, |this, cx| this.dismiss_overlay(window, cx));

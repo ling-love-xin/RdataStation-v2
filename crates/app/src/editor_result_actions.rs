@@ -435,7 +435,8 @@ impl EditorResultHost {
                 None
             }
             ResultRequest::CloseFetchAllConfirm => {
-                self.panel.update(cx, |p, cx| p.close_fetch_all_confirm(cx));
+                self.panel
+                    .update(cx, |p, cx| p.close_fetch_all_confirm(window, cx));
                 None
             }
 

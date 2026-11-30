@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::table::{TableDelegate as _, TableEvent, TableState};
 use gpui_kit::Focusable as _;
@@ -1554,21 +1555,32 @@ impl ResultPanel {
     /// 问才调这里。所以本方法只置标志，不再做一遍判定——两处真值表迟早会分叉。
     ///
     /// 不开 `filter_settings_open` 那类「回填输入框 + 交焦点」的活：浮层只有两颗
-    /// 按钮，没有输入源，`&mut Window` 不是必需品（与 SQL 预览同一签名）。
-    pub fn open_fetch_all_confirm(&mut self, cx: &mut Context<Self>) {
+    /// 按钮，没有输入源。
+    ///
+    /// 【弹层迁移第 1 刀】落地面换成窗口级 `Dialog`（`open_fetch_all_confirm_dialog`），
+    /// 所以这里要 `&mut Window`：`open_dialog` 必须挂到窗口层才画得出来。
+    pub fn open_fetch_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.fetch_all_confirm_open {
             return;
         }
         self.fetch_all_confirm_open = true;
+        self.open_fetch_all_confirm_dialog(window, cx);
         cx.notify();
     }
 
-    /// 【第 72 批】关掉确认浮层（取消 / Esc / ✕）：只收标志，不动结果集
-    pub fn close_fetch_all_confirm(&mut self, cx: &mut Context<Self>) {
+    /// 【第 72 批】关掉确认浮层（取消 / Esc / ✕）：只收标志，不动结果集。
+    ///
+    /// 【弹层迁移第 1 刀】标志与窗口层要一起收：`Dialog` 不读标志，只认 `active_dialogs`。
+    /// `close_dialog` 关的是「最新一层未关闭的 dialog」——本模块弹层与其他 dialog 的
+    /// 叠放次序假设登记在任务书 §6（本模块六层彼此互斥，不会被别的弹层压在下面）。
+    pub fn close_fetch_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.fetch_all_confirm_open {
             return;
         }
         self.fetch_all_confirm_open = false;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         cx.notify();
     }
 
@@ -1704,7 +1716,7 @@ impl ResultPanel {
         if self.goto_column_open {
             self.close_goto_column(window, cx);
         } else if self.fetch_all_confirm_open {
-            self.close_fetch_all_confirm(cx);
+            self.close_fetch_all_confirm(window, cx);
         } else if self.filter_settings_open {
             self.close_filter_settings(cx);
         } else if self.auto_refresh_dialog_open {

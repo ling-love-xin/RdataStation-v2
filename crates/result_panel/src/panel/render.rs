@@ -1785,12 +1785,9 @@ impl ResultPanel {
                 self.filter_settings_open
                     .then(|| self.render_filter_settings(cx)),
             )
-            // 【第 72 批】取全部确认浮层：与上面两层同范式、最后挂（它只可能在
-            // 用户刚点过按钮的瞬间出现，与另两层不会同时开）
-            .children(
-                self.fetch_all_confirm_open
-                    .then(|| self.render_fetch_all_confirm(cx)),
-            )
+            // 【弹层迁移第 1 刀】取全部确认已改挂窗口级 `Dialog`
+            // （`events.rs::open_fetch_all_confirm` → `panel/dialog.rs::open_fetch_all_confirm_dialog`），
+            // 不再走面板内 absolute 遮罩，所以这里不再有条件挂载点。
             // 【第 75 批】跳列浮层：同范式最后挂（只在键位刚按下的那一刻出现）
             .children(
                 self.goto_column_open

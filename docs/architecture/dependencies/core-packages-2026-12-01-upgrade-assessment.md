@@ -429,7 +429,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 | 能力 | 档 | 做法 |
 |---|---|---|
-| 六个弹层：`panel/dialog.rs` 的 SQL 预览(:25) / 跳转到列(:152) / 取全部确认(:286) / 自动刷新配置(:435) / 复制列名选项(:665) / 筛选设置(:877) | **R2** | 现状是自绘浮层（六处同款 `.absolute().inset_0()` 遮罩 + 手写卡片，`.absolute()` 在 :29/:159/:293/:444/:687/:889）。容器语义（模态层级 / 焦点陷阱 / ESC / 背板关闭）应由 `WindowExt::open_dialog`（`window_ext.rs:75`，`impl WindowExt for Window :176`）与 `Dialog`（`dialog/dialog.rs:314`）管，视觉仍自研。工作量集中在焦点链与逐层退出顺序，需独立任务书；迁移时删掉 `dialog.rs:38` 已过期的「kit Div 无 on_click」注释。**任务书已出**：`docs/architecture/editor/result-panel-overlay-dialogs-taskbook.md`（含现状取证、5 条待拍板交互决策、8 刀迁移顺序） |
+| 六个弹层：`panel/dialog.rs` 的 SQL 预览(:25) / 跳转到列(:152) / 取全部确认(:286) / 自动刷新配置(:435) / 复制列名选项(:665) / 筛选设置(:877) | **R2** | 现状是自绘浮层（六处同款 `.absolute().inset_0()` 遮罩 + 手写卡片，`.absolute()` 在 :29/:159/:293/:444/:687/:889）。容器语义（模态层级 / 焦点陷阱 / ESC / 背板关闭）应由 `WindowExt::open_dialog`（`window_ext.rs:75`，`impl WindowExt for Window :176`）与 `Dialog`（`dialog/dialog.rs:314`）管，视觉仍自研。工作量集中在焦点链与逐层退出顺序，需独立任务书；迁移时删掉 `dialog.rs:38` 已过期的「kit Div 无 on_click」注释。**任务书已出**：`docs/architecture/editor/result-panel-overlay-dialogs-taskbook.md`（含现状取证、5 条待拍板交互决策、8 刀迁移顺序）。**进度 1/6**：取全部确认已迁 `Dialog`（`open_fetch_all_confirm_dialog`，`panel/dialog.rs`），标志由 `on_close` 回收、`ESC` 让路给层（`has_active_dialog`），测试补 `has_active_dialog` 断言；`cargo check`（result-panel + app）+ 单测 543 全绿。剩余五层（SQL 预览 / 跳转到列 / 自动刷新 / 复制列名 / 筛选设置）按任务书刀 3-7 推进 |
 | 筛选历史浮层（`panel/render.rs:1837` `render_filter_history_table`） | **R3** | **2026-12-01 判 R3（用户确认修订方向）**：组件侧没有等值通道——`PopupMenu::new` 是 `pub(crate)`（`menu/popup_menu.rs:346`），外部只能 `PopupMenu::build(..)` 拿 `Entity`（`:372`）后自渲染；宿主现为 `Popover::new(..)`（`render.rs:542-559`，锚 `TopLeft` + `offset 2px` + `on_open_change`），把菜单塞进 popover 会出现「菜单壳（bg/border/阴影/内距）+ popover 壳」双层，且菜单行高 ≈28px（现 20px）、菜单项 label 是 `SharedString`（等宽字体与 `text_ellipsis` 都给不了）。该层是「多条历史口径的单行表格」（要等宽展示 SQL 片段 + 截断），与菜单项语义不同构。**复核触发条件**：组件提供可自定义字体/行高的列表型菜单项，或 `Popover` 内容可换 `list::List` 且行高可控——届时重评 |
 | 右栏键值行 `kv_row`（`panel/tabs.rs:1886`） | **R3** | **2026-12-01 判 R3（用户确认修订方向）**：`DescriptionList` 默认是表单式属性表——`bordered=true`（label 列 `border_e` + `bg(description_list_label)`、行间 `border_b_1`）、`label_width=120px`、label **硬编码 `text_sm`（14px）**、值 `flex_1 + overflow_hidden` 且**无 `text_ellipsis`**；`bordered(false)` 时 `padding=0`、行距 = `base_gap`（Small/XSmall **2px**）。现 `kv_row` 是 `h_flex` + `px_2` + `h_5(20px)` + `text_xs(12px)` + 值 `text_ellipsis`，右栏是长列表、靠 20px 定行高维持密度。换组件要改字号/定行高/行距/内距/label 取色/值省略号六项，等于换一种信息密度。**复核触发条件**：组件暴露 label 字号与行高，或右栏改为表单式呈现 |
 | 空态三处：`render_empty`（`grid/table_impl.rs:373-387`）、`sidebar_empty` / `sidebar_empty_lines`（`panel/tabs.rs:1762/1769`） | **R1 ✅ 已落地 `db285062`** | 居中灰字 → `Empty`（`empty.rs:14`，Header/Media/Title/Description/Content 五槽）。文案与居中语义保留，只换骨架。做法：`Empty::new().p_0().border_0().text_xs().text_color(muted)`（表格空表）、`.min_h_0().p_0().px_2().gap_1()`（右栏页内）——组件默认是「虚线框 + `p_6` + `gap_4` + foreground」的页面级空态，逐项归零回原像素；右栏补 `min_h_0`（组件根只有 `min_w_0`）。圆角保持默认：无边框无底色时不上色 |
@@ -494,7 +494,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **2026-12-01 盘点新增**（§5.10，结果集模块）：R1 五项里**已落地 2 项**——三处空态（`db285062`，`Empty`）、状态行分隔线（`e16fcfb3`，`Separator`）；
 另 3 项（排序图标 / 筛选历史浮层 / `kv_row`）经复核判**R3 保留自绘**——组件形态与自研视觉不等值、且排序图标一项连交互模型都不同构（见各行理由与复核触发条件）。
-R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`）、R3 六项（行号槽 / 状态行外壳 / 翻页 / 表头徽标 / 统计与分组结果表 / 执行中进度）。
+R2 两项（六个弹层迁 `open_dialog`——**已进 1/6**、即时反馈接 `push_notification`）、R3 六项（行号槽 / 状态行外壳 / 翻页 / 表头徽标 / 统计与分组结果表 / 执行中进度）。
 
 **"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
 1. 每次代际升级前重跑 `.rds/tmp/comp_audit.py`，与台账 diff，新增/消失的符号必须归入某一档；
@@ -514,7 +514,7 @@ R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`�
 
 | 位置 | 现状 | `div()` 计数 | 档 |
 |---|---|---|---|
-| `panel/dialog.rs` 六个弹层 | 自绘遮罩 + 手写卡片（`.absolute()` 六处） | 85 | R2 |
+| `panel/dialog.rs` 六个弹层 | 自绘遮罩 + 手写卡片（`.absolute()` 剩 5 处，`div()` 85 → 83） | 83（刀 1 后实测） | R2，**1/6 已落地**：取全部确认 → `Dialog`（见 §5.9 与任务书 §4.1） |
 | `panel/render.rs:1837` 筛选历史浮层 | 自绘列表 + 手写行 hover/选中 | 36（整文件） | R3（不等值，理由见 §5.9） |
 | `panel/tabs.rs:1886` `kv_row` | 手写两列键值行 | 50（整文件，含右栏各页） | R3（不等值，理由见 §5.9） |
 | `grid/table_impl.rs:373-387` `render_empty` + `panel/tabs.rs:1762/1769` 两处空态 | 居中灰字 | 3 / 50 | R1 ✅ `db285062` |
@@ -522,13 +522,14 @@ R2 两项（六个弹层迁 `open_dialog`、即时反馈接 `push_notification`�
 | `grid/header.rs:217-248` 排序图标 | 自绘三态 16px SVG（`grid/sort_icon.rs`），`Column::sort` 传 `None` 关组件槽（`table_impl.rs:362-367`） | 14（整文件） | R3（交互不同构，理由见 §5.9 `table` 段首注） |
 | `grid/status.rs:643-917` 状态行外壳 / `:775-891` 翻页 / 表头徽标 / `panel/tabs.rs:785/1276` 统计与分组结果表 | 自绘布局与四钮翻页 | — | R3（理由见 §5.9） |
 
-> **落地节奏（2026-12-01）**：表一里两行已落地——状态行分隔线（`e16fcfb3`）、三处空态（`db285062`，用 `Empty` 后归零虚线框/内距，保留原字号与灰字）。另三行（筛选历史浮层、`kv_row`、排序图标）动手前做了组件默认视觉复核，结论是**与自研视觉不等值**、排序图标连交互模型都不同构（证据见 §5.9 对应条目），已判 **R3 保留自绘**并写明复核触发条件：不做「换了再说」的折中。
+> **落地节奏（2026-12-01）**：表一里三行已落地——状态行分隔线（`e16fcfb3`）、三处空态（`db285062`，用 `Empty` 后归零虚线框/内距，保留原字号与灰字）、六个弹层里的**第 1 层**（取全部确认 → 窗口级 `Dialog`，本刀）。另三行（筛选历史浮层、`kv_row`、排序图标）动手前做了组件默认视觉复核，结论是**与自研视觉不等值**、排序图标连交互模型都不同构（证据见 §5.9 对应条目），已判 **R3 保留自绘**并写明复核触发条件：不做「换了再说」的折中。
+> 刀 1 的同类视觉缺口（遮罩不压暗 / 内距 16px / 纵向偏上 10%）不是漏做：`DialogProps::overlay_visible` 是 `pub(crate)` 且无公开 setter（`dialog/dialog.rs:749-751`），要压暗得给 vendor 开口子，已登记为 R2 待办，不擅自改 vendor。
 
 **表二：组件有、模块内没接（反查）**
 
 | 组件 / 能力 | 公开面锚点 | 模块内引用 | 对应自建物或现状 | 档 |
 |---|---|---|---|---|
-| `Dialog` / `WindowExt::open_dialog` / `Root::open_sheet_at` | `dialog/dialog.rs:314`、`window_ext.rs:75`+`:176`、`root.rs:525` | 0 | 六个自绘弹层 | R2 |
+| `Dialog` / `WindowExt::open_dialog` / `Root::open_sheet_at` | `dialog/dialog.rs:314`、`window_ext.rs:75`+`:176`、`root.rs:525` | 1（`panel/dialog.rs` 刀 1） | 六个自绘弹层（剩 5） | R2，**1/6 已落地** |
 | `PopupMenu`（列表型菜单） | `menu/` | 已用（12 个文件） | 仅筛选历史浮层例外（`new` 为 `pub(crate)`，只能 `build` 出 `Entity`；菜单壳与 popover 壳叠加、行高/字体不可定制） | R3（不等值） |
 | `DescriptionList` | `description_list.rs:11` | 0 | `kv_row`（组件默认 14px label / 2px 行距 / 无 ellipsis，与现 12px 定行高不等值） | R3（不等值） |
 | `Empty` | `empty.rs:14` | 2 个调用点（`table_impl.rs` 空表 + `tabs.rs::sidebar_empty_lines`；`sidebar_empty` 单行版委托它） | 三处空态 | R1 ✅ `db285062` |
