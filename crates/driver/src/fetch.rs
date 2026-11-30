@@ -322,6 +322,21 @@ pub enum Exhausted {
     Unknown,
 }
 
+/// 续取的**快照一致性**（事实，不是建议）。
+///
+/// 为什么必须有这个字段：`FetchOp::Next{offset}` 是**无状态续取**——每个驱动都会
+/// 重新执行语句并跳到 offset（见各自 `execute_paged`）。期间若有并发写入，第 2 页
+/// 可能是"新快照里的第 500-1000 行"，出现重复或漏行。这件事此前只写在
+/// `FetchOp::Next` 的注释里，界面与审计都看不见。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Consistency {
+    /// 续取是新语句 / 新事务（四个内核驱动的当前形态）：跨页**可能**漂移。
+    #[default]
+    Moving,
+    /// 续取共享同一服务端持有点（PG 会话游标），或本次已一次取完、不存在续取。
+    Stable,
+}
+
 /// 一次取数**实际**生效的事实（与声明分离：声明是能力，这里是本次发生了什么）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -332,16 +347,22 @@ pub struct Applied {
     pub exhausted: Exhausted,
     /// 服务端可能已扫多少（诊断用，能拿才拿；不拿就 `None`，不编）。
     pub scanned_hint: Option<u64>,
+    /// 本次的快照是否可能因续取而漂移（`Moving` 时审计/界面应如实提示）。
+    pub consistency: Consistency,
 }
 
 impl Applied {
     /// 「一次取完」：默认实现（无 push 通道的驱动）用它如实报告。
+    ///
+    /// 一次取完不存在续取，所以快照标 `Stable`——不是夸口有游标，而是"没有下一页
+    /// 可能来自另一个快照"这件事本身成立。
     pub const fn complete(rows: u64) -> Self {
         Self {
             limit: LimitImpl::None,
             truncated: false,
             exhausted: Exhausted::Yes,
             scanned_hint: Some(rows),
+            consistency: Consistency::Stable,
         }
     }
 }
@@ -382,6 +403,22 @@ mod tests {
             .collect()
     }
 
+    /// 快照一致性：一次取完 = 不存在续取 → `Stable`；分页通道的页由各驱动自报
+    /// `Moving`（`native/{postgres,mysql,sqlite,duckdb}.rs` 的 `execute_paged`）。
+    #[test]
+    fn complete_is_stable_while_paged_defaults_to_moving() {
+        assert_eq!(
+            Applied::complete(3).consistency,
+            Consistency::Stable,
+            "一次取完没有下一页，不该被判成可能漂移"
+        );
+        assert_eq!(
+            Consistency::default(),
+            Consistency::Moving,
+            "默认必须是保守值：没声明持有点就只能算可能漂移"
+        );
+    }
+
     /// 每个内核驱动都必须表态：表里漏一个就是「界面显示无法判定」的沉默缺陷。
     #[test]
     fn fetch_capability_table_covers_every_builtin_driver() {
@@ -403,8 +440,7 @@ mod tests {
 
     /// 能力必须绑客户端库版本：空版本等于「一年后没人知道当时是什么行为」。
     #[test]
-    fn every_entry_names_the_client_library_version() {
-        for entry in FETCH_CAPABILITY_TABLE.iter() {
+    fn every_entry_names_the_client_library_version() {        for entry in FETCH_CAPABILITY_TABLE.iter() {
             assert!(
                 !entry.driver_version.trim().is_empty(),
                 "{} 缺客户端库版本",

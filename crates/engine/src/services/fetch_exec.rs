@@ -29,8 +29,8 @@ use std::num::NonZeroU32;
 use tokio_util::sync::CancellationToken;
 
 use crate::driver::fetch::{
-    Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
-    PageRows, PageSink,
+    Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl,
+    Page, PageRows, PageSink,
 };
 use crate::driver::traits::DynDatabase;
 use shared::error::{CoreError, DatabaseError};
@@ -152,6 +152,8 @@ pub async fn fetch(
                 truncated: true,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: Some(0),
+                // cap=0：没取数，后续续取仍是重跑语句。
+                consistency: Consistency::Moving,
             },
             pages: 0,
         });
@@ -223,11 +225,20 @@ pub async fn fetch(
 
     let last = last.expect("循环至少执行一次：`cap = Some(0)` 已提前返回");
     let has_more = last.exhausted != Exhausted::Yes;
+    // 跨页一定 `Moving`：本函数每页都是一次新的 `execute_paged`（各驱动内部重跑语句），
+    // 只有"服务端持有点"（PG 会话游标，未实现）才能跨页标 `Stable`；单页时按驱动自报
+    // （`Applied::complete` = 一次取完、无续取 → `Stable`）。
+    let consistency = if pages > 1 {
+        Consistency::Moving
+    } else {
+        last.consistency
+    };
     let applied = Applied {
         limit: last.limit,
         truncated: has_more,
         exhausted: if has_more { Exhausted::No } else { Exhausted::Yes },
         scanned_hint: Some(scanned),
+        consistency,
     };
 
     let mut result = QueryResult::empty();

@@ -652,7 +652,7 @@ impl Database for SqliteDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows};
 
         if sink.should_stop() {
             return Ok(Applied {
@@ -660,6 +660,7 @@ impl Database for SqliteDatabase {
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
             });
         }
 
@@ -746,6 +747,8 @@ impl Database for SqliteDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(scanned),
+            // 续取 = 重新 `prepare` + 从头 `step`：期间有写入就可能重复/漏行。
+            consistency: Consistency::Moving,
         };
 
         // 0 行时与默认实现同形（`Values(空)`），不硬造一个 0 行的 `RecordBatch`

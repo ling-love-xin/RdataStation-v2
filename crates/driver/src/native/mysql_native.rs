@@ -831,7 +831,7 @@ impl Database for MySqlNativeDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows};
         use mysql_async::prelude::Queryable;
 
         if sink.should_stop() {
@@ -840,6 +840,7 @@ impl Database for MySqlNativeDatabase {
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
             });
         }
 
@@ -930,6 +931,8 @@ impl Database for MySqlNativeDatabase {
                 Exhausted::Yes
             },
             scanned_hint: None,
+            // 续取 = 重新 `query_iter` + 逐行 drain：服务端全跑，快照逐语句变化。
+            consistency: Consistency::Moving,
         };
 
         let page_rows = if collected.is_empty() {

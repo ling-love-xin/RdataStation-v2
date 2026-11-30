@@ -542,7 +542,7 @@ impl Database for DuckDbDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows};
 
         if sink.should_stop() {
             return Ok(Applied {
@@ -550,6 +550,7 @@ impl Database for DuckDbDatabase {
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
             });
         }
 
@@ -670,6 +671,8 @@ impl Database for DuckDbDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(scanned),
+            // 续取 = 重新 `prepare` + 从头 drain：期间有写入就可能重复/漏行。
+            consistency: Consistency::Moving,
         };
 
         let page_rows = if data.is_empty() {

@@ -483,5 +483,6 @@ pub struct ConnectCaps {
 1. **保持现状**：`server_cursor = false`，`Next{offset}` 无状态跳行，`scanned_hint` 如实报 `skip + 实取`（已落）。不动能力位语义。
 2. **优先 B6**（顺序读 + 本地窗口/落盘）：四驱通吃、不占连接，这是"看全部大结果集"的正解。游标只是它的可选优化。
 3. **若要 PG 游标，升级成执行会话而非能力位**：`open_session(sql) -> SessionId` / `session.fetch(n)` / `session.close()`；会话绑定 `(conn, tx, portal)`，生命周期 = 结果集页签，关闭/超时必须 `rollback`；能力字典新增 `session_cursor` 键，只有 PG 声明（守护测试沿用现在的"未实现不许声明"）。
-4. **补真实缺口（比游标更该先做）**：`Applied` 现在有 `limit/truncated/exhausted/scanned_hint`（`fetch.rs:326-335`），**没有"续取是否同一快照"**。建议增 `consistency: Snapshot{Moving|Stable}`；四驱当前一律 `Moving`，PG 有会话游标后才 `Stable`。否则"数据可能因并发写入而变"只写在代码注释里，用户界面上看不见——这才是当前最该补的失真记账。
+4. **补真实缺口（比游标更该先做）——已落（刀 G）**：`Applied` 增 `consistency: Consistency{Moving|Stable}`（`fetch.rs`，`Default` = `Moving`）。四驱 `execute_paged` 一律 `Moving`（各自 `execute_paged` 处有注释写明为什么）；`Applied::complete`（一次取完、无续取）为 `Stable`；`fetch_exec` 汇总时**两页以上必 `Moving`**（每页都是一次新的 `execute_paged`）。此前"续取可能因并发写入而变"只写在 `FetchOp::Next` 的注释里，用户与审计都看不见。
+   剩下的是**呈现**：状态栏/结果集按 `consistency` 提示（B6 一并做），以及 `Applied` 进审计记录（Provenance 已有 `applied` 字段，链路已通）。
 

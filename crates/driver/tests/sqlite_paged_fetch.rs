@@ -9,7 +9,7 @@
 //!
 //! 无需外部服务：in-memory SQLite，确定性可跑。
 
-use rds_driver::fetch::{Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page, PageSink, PageRows};
+use rds_driver::fetch::{Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page, PageSink, PageRows};
 use rds_driver::native::sqlite::SqliteDatabase;
 use rds_driver::traits::Database;
 use rusqlite::Connection;
@@ -120,6 +120,11 @@ async fn first_page_stops_after_n_plus_one_rows() {
     assert_eq!(applied.exhausted, Exhausted::No);
     // 默认实现这里会是 600（全取）；覆写后必须是 501 量级。
     assert_eq!(applied.scanned_hint, Some(501), "只 step 到第 501 行");
+    assert_eq!(
+        applied.consistency,
+        Consistency::Moving,
+        "分页通道是无状态续取：必须如实报「跨页可能漂移」"
+    );
 }
 
 /// 行数小于上限：自然到底，不算截断。

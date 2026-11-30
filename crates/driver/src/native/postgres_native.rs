@@ -770,7 +770,7 @@ impl Database for PostgresNativeDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows};
 
         if sink.should_stop() {
             return Ok(Applied {
@@ -778,6 +778,7 @@ impl Database for PostgresNativeDatabase {
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
             });
         }
 
@@ -854,6 +855,8 @@ impl Database for PostgresNativeDatabase {
                     truncated: false,
                     exhausted: Exhausted::Yes,
                     scanned_hint: Some(consumed),
+                    // 每次续取各开一个事务：portal 只活在一次调用内，跨页是新快照。
+                    consistency: Consistency::Moving,
                 };
                 let _flow = sink.push(Page {
                     columns,
@@ -888,6 +891,7 @@ impl Database for PostgresNativeDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(consumed + total),
+            consistency: Consistency::Moving,
         };
 
         let page_rows = if keep == 0 {

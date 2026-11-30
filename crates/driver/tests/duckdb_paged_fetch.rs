@@ -7,7 +7,7 @@
 //! 无需外部服务：in-memory DuckDB。
 
 use rds_driver::fetch::{
-    Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
+    Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
     PageSink, PageRows,
 };
 use rds_driver::native::duckdb::DuckDbDatabase;
@@ -103,6 +103,11 @@ async fn first_page_stops_at_n_plus_one() {
     assert!(applied.truncated);
     assert_eq!(applied.exhausted, Exhausted::No);
     assert_eq!(applied.scanned_hint, Some(501), "进程内引擎：实读行数");
+    assert_eq!(
+        applied.consistency,
+        Consistency::Moving,
+        "分页通道是无状态续取：必须如实报「跨页可能漂移」"
+    );
 }
 
 /// 小结果自然到底。

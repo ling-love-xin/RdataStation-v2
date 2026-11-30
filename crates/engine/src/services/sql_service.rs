@@ -1595,6 +1595,11 @@ mod tests {
             "SQLite 是客户端读到 500 行就停，不是服务端上限"
         );
         assert!(out.truncated, "还有 100 行没取，必须如实说「还有更多」");
+        assert_eq!(
+            applied.consistency,
+            crate::driver::fetch::Consistency::Moving,
+            "续取是重新执行 + 跳行：跨页可能因并发写入漂移，必须如实报"
+        );
 
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(&path);
@@ -1648,6 +1653,11 @@ mod tests {
         let applied = out.applied.expect("取全部也走取数通道");
         assert_eq!(applied.exhausted, Exhausted::Yes);
         assert!(!out.truncated, "取到底不算截断");
+        assert_eq!(
+            applied.consistency,
+            crate::driver::fetch::Consistency::Moving,
+            "两页以上必是多次 execute_paged：不能标 Stable"
+        );
 
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(&path);
