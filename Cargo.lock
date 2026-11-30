@@ -8790,7 +8790,6 @@ dependencies = [
  "rds-connection",
  "rds-connection-dialog",
  "rds-database",
- "rds-editor",
  "rds-engine",
  "rds-insight",
  "rds-kernel",

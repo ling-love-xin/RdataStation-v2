@@ -630,7 +630,7 @@ PR 与 `main` 上另有一套轻量编译门禁（Linux + Windows 跑 `clippy-al
 >
 > **口径**：85 个目标里有 1 个是 `rds-workbench --test zz_fixture_probe`——一个**本机专用诊断脚本**（四条真机连接自检），已从版本控制中移除并加入忽略规则（本机文件保留）。去掉它，**项目自身套件 = 84 个目标 / 2004 项通过**。它本轮通过；上一轮曾因目标 DuckDB 文件被别的程序占用而失败（`File is already open in … dbeaver.exe`），**与代码无关**。同一轮里该脚本的 MySQL / PostgreSQL / SQLite 六条链路（测试连接 + 真实连接）**全部通过**。
 
-真机探针（需环境变量，默认不跑）：`editor_exec_real`（6 驱动）· `duckdb_accel_probe` · `duckdb_export_probe` · `federation_probe` · `federation_credentials_probe` · `oracle_probe` / `oracle_federation` · `sqlglot_capabilities` · `transaction_affinity` · `insight_schema_real` / `insight_source_real`。
+真机探针（需环境变量，默认不跑）：`duckdb_accel_probe` · `duckdb_export_probe` · `federation_probe` · `federation_credentials_probe` · `oracle_probe` · `sqlglot_capabilities` · `transaction_affinity` · `official_driver_real` · `insight_schema_real` / `insight_source_real`。（旧编辑器执行链的 `editor_exec_real` / `editor_session_real` / `federation_sources` / `oracle_federation` 已于 2026-11-30 随旧 `rds-editor` crate 退役；新栈执行链的真库覆盖待补，见 `docs/architecture/editor/editor-progress.md`。）
 
 ### 这个项目如何对待自己的缺陷
 

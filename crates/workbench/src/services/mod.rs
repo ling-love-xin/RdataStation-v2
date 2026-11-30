@@ -3,8 +3,11 @@
 //! - `connection_service`：用户数据源连接管理（测试/CRUD/路由）
 //! - `data_source_service`：数据源连接服务（Phase A：元数据 + 测试 + CRUD）
 //! - `driver_service`：驱动管理（注册/文件/数据源类型）
-//! - `editor_*`：编辑器的宿主端口实现（执行 / 连接 / 补全 / schema / 会话 / 文件对话框 /
-//!   通道 / 联邦源等，见 `editor::ports`）
+//! - `editor_file_dialogs`：编辑器文档的系统文件对话框（打开 / 另存为）
+//!
+//! 编辑器本身的宿主端口实现（执行 / 连接 / 补全 / schema / 会话 / 通道 / 联邦源）自 M6 起
+//! 不在本层：新栈由 `crates/app` 的 `editor_ports::*` 直接装配（门禁 ②：只有 `rds-app`
+//! 可以依赖 editor_* 四 crate），工作台不再经 `pub use` 中转。
 //!
 //! 下沉（2026-10-15）：`connection_service` / `data_source_service` / `driver_service` /
 //! `workspace_loader` / `secret_integration` 已迁至 `rds-connection-dialog`（只依赖 engine /
@@ -28,11 +31,15 @@
 //! 收口（M6，2026-11-30）：`editor_catalog / editor_channels / editor_completion /
 //! editor_connections / editor_files / editor_kernels / editor_project / editor_schema /
 //! editor_sources / editor_table_keys` 十条重导已删——生产侧（`view/lifecycle.rs::assemble`）
-//! 最后三条 attach 已整体退场，剩余消费者只有 `crates/workbench/tests/` 里直接测旧
-//! `EditorShared` / 旧执行链的真库端到端用例（`editor_exec_real` / `editor_session_real` /
-//! `federation_sources` / `history_editor_entry` / `insight_editor_entry` / `oracle_federation`）；
-//! 保留下来的 `editor_exec / editor_env / editor_session / editor_history / editor_insight`
-//! 五条只为这些用例续命，随 M6 删旧 crate 时一并处理（改写 vs 退役待拍板）。
+//! 最后三条 attach 已整体退场。
+//!
+//! 收口（M6-2b，2026-11-30）：余下 `editor_env / editor_exec / editor_history / editor_insight /
+//! editor_session` 五条重导随旧 `rds-editor` crate 整体退役——它们唯一的消费者是
+//! `crates/workbench/tests/` 里直接测旧 `EditorShared` / 旧执行链的四个真库用例
+//! （`editor_exec_real` / `editor_session_real` / `federation_sources` / `oracle_federation`），
+//! 这四个用例连同旧 crate 一并退役（备份标签 `backup/m6-pre-delete-old-crate-20261130`）。
+//! 新栈执行链（`editor_services::sql::executor::ConnectionExecutor` + `crates/app` 的
+//! `WorkbenchSqlGateway`）的真库覆盖是待补项，见 `docs/architecture/editor/editor-progress.md` M6-2b。
 
 pub use connection_dialog::services::connection_service;
 pub use connection_dialog::services::data_source_service;
@@ -42,13 +49,8 @@ pub mod db_navigator;
 /// 数据对象「导出 / 存到草稿」的写盘通道（worker 线程 + 回执队列 + UI 泵；铁律 E 组第 25 条）
 pub mod export_jobs;
 pub use connection_dialog::services::driver_service;
-pub use editor::ports::editor_env;
-pub use editor::ports::editor_exec;
-/// 编辑器文档的系统文件对话框（打开 / 另存为）——工作台自有实现，B-2 删旧 crate 后仍可用
+/// 编辑器文档的系统文件对话框（打开 / 另存为）——工作台自有实现，不依赖编辑器 crate
 pub mod editor_file_dialogs;
-pub use editor::ports::editor_history;
-pub use editor::ports::editor_insight;
-pub use editor::ports::editor_session;
 pub mod mock_generator;
 pub mod mock_jobs;
 pub mod nav_runtime;

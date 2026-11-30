@@ -266,8 +266,10 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
         stage: Stage::Ready,
         scope: Scope::Driver,
         meta_bit: None,
-        // 导航树读元数据：真机覆盖面见 `db_navigator` / `editor_exec_real`（四库导航对象已跑通）
-        acceptance: Acceptance::verified("db_navigator + editor_exec_real"),
+        // 导航树读元数据：真机覆盖面见 `db_navigator`（四库导航对象已跑通）。
+        // 原并列的 `editor_exec_real` 是旧编辑器执行链的端到端用例，2026-11-30（M6）随旧
+        // `rds-editor` crate 退役；引擎侧 `SqlService` 的真机覆盖见 `transaction_affinity`。
+        acceptance: Acceptance::verified("db_navigator"),
     },
     CapabilitySpec {
         key: "fetch",
@@ -294,7 +296,9 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
         stage: Stage::Ready,
         scope: Scope::Driver,
         meta_bit: Some(MetaBit::Transaction),
-        acceptance: Acceptance::verified("editor_exec_real（四库事务：回滚作废/提交生效）"),
+        // 四库事务（回滚作废 / 提交生效）：原凭据 `editor_exec_real` 随旧 crate 退役（M6），
+        // 改指引擎探针 `transaction_affinity`（BEGIN 与后续语句同连接 + ROLLBACK 归零，四库）。
+        acceptance: Acceptance::verified("transaction_affinity（四库事务：回滚作废/提交生效）"),
     },
     CapabilitySpec {
         key: "index_analysis",
@@ -335,8 +339,9 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
         stage: Stage::Ready,
         scope: Scope::Driver,
         meta_bit: None,
-        // 结果二次分析/本地加速：`editor_exec_real` 的加速通道（DuckDB 真机）
-        acceptance: Acceptance::verified("editor_exec_real（本地加速通道）"),
+        // 结果二次分析/本地加速：原凭据 `editor_exec_real` 的加速通道随旧 crate 退役（M6），
+        // 改指引擎探针 `duckdb_accel_probe`（MySQL / PG / SQLite 三种源只读挂载，DuckDB 真机）。
+        acceptance: Acceptance::verified("duckdb_accel_probe（本地加速通道）"),
     },
     CapabilitySpec {
         key: "federation",
@@ -344,7 +349,10 @@ pub const CAPABILITY_DICTIONARY: [CapabilitySpec; 25] = [
         stage: Stage::Ready,
         scope: Scope::Driver,
         meta_bit: Some(MetaBit::Federated),
-        acceptance: Acceptance::verified("federation_sources（mysql_native 跨源）"),
+        // 联邦跨源：原凭据 `federation_sources`（旧编辑器执行器驱动的跨源用例）随旧 crate
+        // 退役（M6），改指引擎探针 `federation_probe`（MySQL + SQLite 同会话跨源 + 写拒绝，
+        // 真机）；Oracle L2 路径另见 `oracle_probe`。
+        acceptance: Acceptance::verified("federation_probe（mysql + sqlite 跨源）"),
     },
     CapabilitySpec {
         key: "export",

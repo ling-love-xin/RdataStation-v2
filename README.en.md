@@ -487,7 +487,7 @@ The table below is the **2026-09-19 per-package snapshot** (same `cargo test-all
 >
 > **Scope**: 1 of those 85 targets is `rds-workbench --test zz_fixture_probe` — a **local-only diagnostic script** (self-checking four real connections) that has been removed from version control and added to the ignore rules (the local file is kept). Excluding it, **the project's own suite is 84 targets / 2004 passed**. It passes this round; in the previous round it failed because the target DuckDB file was locked by another program (`File is already open in … dbeaver.exe`), which is **unrelated to the code**. In the same run, that script's MySQL / PostgreSQL / SQLite paths — six checks in total — **all passed**.
 
-Real-machine probes (environment variables required, not run by default): `editor_exec_real` (6 drivers) · `duckdb_accel_probe` · `duckdb_export_probe` · `federation_probe` · `federation_credentials_probe` · `oracle_probe` / `oracle_federation` · `sqlglot_capabilities` · `transaction_affinity` · `insight_schema_real` / `insight_source_real`.
+Real-machine probes (environment variables required, not run by default): `duckdb_accel_probe` · `duckdb_export_probe` · `federation_probe` · `federation_credentials_probe` · `oracle_probe` · `sqlglot_capabilities` · `transaction_affinity` · `official_driver_real` · `insight_schema_real` / `insight_source_real`. (The legacy editor execution-chain probes `editor_exec_real` / `editor_session_real` / `federation_sources` / `oracle_federation` were retired on 2026-11-30 together with the old `rds-editor` crate; real-database coverage of the new execution chain is still to be added — see `docs/architecture/editor/editor-progress.md`.)
 
 ### How this project treats its own defects
 
