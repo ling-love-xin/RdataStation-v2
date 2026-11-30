@@ -439,6 +439,11 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **`accordion`**：`keep_mounted` **R1**（收起不再卸载重建）。
 
+**`alert`**：**R3 主动不释放**（2026-12-01 实测 `vendor/gpui-component/src/alert.rs`）。`Alert` 只有 `icon` / `title` / `message` / `on_close` 四个槽、**无子元素槽**，且强制 `w_full()` + 固定内距（Small 档 12/8px）+ 整块 `AlertVariant::fg` 语义色文字（`Error → theme.danger`）。本仓两处候选都因此不成立：
+- `connection_dialog` 结果行（`result_row.rs`）要「摘要 + 可展开详情（滚动）+ 详情/复制两个按钮」，Alert 装不下复合结构；整块语义色文字还会推翻「语义色只留图标、正文走 foreground」的既有修复（暗色 danger 压灰面 3.06:1）。
+- 网络页断链卡（`network_tab.rs`）是横向通路行内的紧凑节点（`text_xs` 两行、随链路排布），`w_full()` 与 12/8px 内距会把通路线撑开、破坏行高断言。
+**复核触发条件**：上游给 `Alert` 加子元素槽或可定制内距/宽度（0.11 / 0.12 公开面未见）。
+
 **`notification`**：`NotificationSettings`（系统/应用内开关）**R3/待产品**——系统通知是产品决策，不是能力缺口。
 
 **`button` / `menu`**：`ButtonGroup`/`ToggleGroup` **R3**（无分段控件场景）；`ContextMenuState`/`menu_element*` **R3**（`PopupMenuItem` 等价）。
