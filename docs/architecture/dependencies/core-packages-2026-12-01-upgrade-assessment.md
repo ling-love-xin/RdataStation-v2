@@ -12,9 +12,10 @@
    单独改 gpui-fast 会拉入第二套 `gpui-pre-*` 支撑 crate，`SharedString` / `SumTree` 类型不同源，编译即断。
    **换 gpui-fast 的唯一路径是整代升级。**
 
-2. **当前不建议升，理由是可获取性 + 时机，不是价值。** 镜像 sparse index 实测：`gpui-kit` / `gpui-base`
-   只到 **0.11.0**，**0.12.0 尚未同步**（0.12.0 于 2026-11-30 15:07 发布，距今不足 24 小时）；同期
-   `gpui-fast` 已到 0.1.20、`gpui-pre` 已到 0.3.15。要装 0.12.0 只能走 git 依赖或官方源，不在既有构建假设内。
+2. **当前不建议升，理由是可获取性 + 时机，不是价值。** 镜像 sparse index 实测：`gpui-kit` / `gpui-base` /
+   `gpui-component` 只到 **0.11.0**，**0.12.0 未同步**（0.12.0 于 2026-11-30 22:58 北京时间发布，本篇写于
+   12-01 凌晨 02:21，距今约 3.5 小时）；同期 `gpui-fast` 已到 0.1.20、`gpui-pre` 已到 0.3.15。要装 0.12.0
+   只能走 git 依赖或官方 sparse index，不在既有构建假设内。
 
 3. **收益真实存在，且集中在四处**：Windows 端渲染健康（软渲染 / RDP / 窗口生命周期 / 高密度浮层）、
    大列表与结果集布局（列表层策略 + 保留布局节点）、右键菜单与 a11y 语义化、**编辑器能力从"我们手搓"变成
@@ -26,15 +27,21 @@
    真正的编辑器能力全在 `gpui-base` 的 `input` 层——**我们正好建在这一层**（见 §6），所以新版编辑器能力
    绝大部分**用得到**。
 
-5. **代价确定**：整代升 + 两个 vendor 包重打私有 patch（16 个补丁独有符号上游 0.11/0.12 均无，其中 gutter
-   一组与上游新增的 gutter API 语义重叠，需合并而非覆盖）+ `Keystroke::parse` / `KeyBinding::new` 59 处机械改造
-   + 全量 142 目标复跑。
+5. **代价确定**：整代升 + 两个 vendor 包重打私有 patch——补丁面 **16 个源文件、约 +1459 −100**
+   （审计文档前次记 93 hunk，最后一版未重数），上游一个都没有的 public 符号实测 **41 个**（base 24 +
+   component 17，详见 §8.2）。其中 gutter 一组与上游新增的 gutter API 语义重叠，需合并而非覆盖；另需改
+   `Keystroke::parse` / `KeyBinding::new` 59 处，并全量复跑 142 个目标。
+
+6. **结果集表格是反例（§5.5）**：`component::table` 的公开面 0.10→0.12 **83 个符号一字不差**，
+   8 个文件里 5 个字节完全相同。唯一实质变化是 `set_selected_*` **不再自动滚动**——编译不报错、
+   行为静默翻转，命中我们 36 处调用点。收益只有「退役 1 个补丁 + 列宽拖拽手柄 hover 修复 + 内部列虚拟化」。
+   所以表格不是升级理由，而是升级时**必须单独过一遍的回归面**。
 
 ## 2. 版本事实与可获取性（实测）
 
 | 包 | 我们锁的版本 | crates.io 最新 | 清华镜像 sparse index | 备注 |
 |---|---|---|---|---|
-| gpui-kit | 0.10.0 | 0.12.0（11-30 15:07） | **仅到 0.11.0** | 0.12.0 未同步 |
+| gpui-kit | 0.10.0 | 0.12.0（11-30 22:58） | **仅到 0.11.0** | 0.12.0 未同步 |
 | gpui-base | 0.10.0（vendor） | 0.12.0 | **仅到 0.11.0** | 同上 |
 | gpui-component | 0.10.0（vendor） | 0.12.0 | 仅到 0.11.0 | 同上 |
 | gpui-pre | 0.3.12 | 0.3.15 | 0.3.15 ✅ | 精确钉死，项目不直接使用 |
@@ -166,6 +173,76 @@ active_line_only_when_focused · set_active_line_only_when_focused
   复杂样式（例如整段 diff 的左右分栏着色）仍需自绘。
 - 0.12 新增的 13 项之外，我们的 13 个补丁方法上游一个都没有（§8.2），**升级会先丢能力、再补回来**。
 
+### 5.5 结果集表格（`component::table`）：公开面**零变化**，但行为变了
+
+比对方法：拉未打补丁的 `gpui-component-0.10.0.crate` 解包（`.rds/tmp/gp10/`），与 `vendor/gpui-component`
+（0.10 + 私有 patch）、`gpui-component-0.12.0`（`.rds/tmp/gp12/`）三份逐文件做 MD5 + `pub` 符号集合差。
+
+| 文件 | 原始 0.10 | vendor | 0.12 | 10 vs 12 |
+|---|---|---|---|---|
+| `data_table.rs` | 14152 | 14549 | 14152 | **字节相同** |
+| `delegate.rs` | 9465 | 9752 | 9465 | **字节相同** |
+| `loading.rs` | 3089 | 3089 | 3089 | **字节相同** |
+| `mod.rs` | 257 | 282 | 257 | **字节相同** |
+| `table.rs` | 18502 | 19212 | 18502 | **字节相同** |
+| `column.rs` | 9954 | 10275 | 10069 | 有改动 |
+| `state.rs` | 127441 | 141962 | 145613 | 有改动 |
+| `hit.rs` | — | 6174 | — | **纯补丁新增文件** |
+
+公开符号：原始 0.10 = **83**、0.12 = **83**，集合完全相同 → **上游 0.10→0.12 新增 0 项、删除 0 项**。
+vendor 多出的 7 项全部是我们的私有 patch：
+
+```
+CellHitGeometry · cell_at_point · SelectCellsDrag · begin_drag_at
+drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
+```
+
+#### 唯一的真实变化：选中 API 不再滚动（编译不报错，行为翻转）
+
+| 版本 | `set_selected_cell` | `set_selected_row` |
+|---|---|---|
+| 原始 0.10 / vendor | `scroll_to_item(row, ScrollStrategy::Center)` + `scroll_to_col(col)`——**会滚** | 按方向 `Bottom` / `Top`——**会滚** |
+| 0.12 | `select_cell(row, col, **false**)`（`state.rs:850` → `:854`）——**不滚** | `select_row(row, **false**)`（`state.rs:745` → `:749`）——**不滚** |
+
+0.12 新增私有方法 `select_row(row, scroll: bool)`（`:749`）、`select_col(..)`、`select_cell(row, col, scroll)`
+（`:854`）：`set_selected_*` 传 `false`，点击与键盘路径传 `true`。上游自己的测试名把意图写明了：
+`programmatic_selection_keeps_the_viewport_but_keyboard_reveals`。
+
+**我们的调用点实测 36 处**：
+
+| API | 处数（含测试） | 非测试关键点 |
+|---|---|---|
+| `set_selected_cell` | 22 | `panel/events.rs:413/813/2843`、`panel/lifecycle.rs:541/700` |
+| `set_selected_row` | 13 | `app/src/editor_result_nav.rs:89`、`panel/lifecycle.rs:532/608/617/653/701`、`panel/events.rs:2575/2576` |
+| `set_selected_cell_without_scroll`（补丁） | 1 | `grid/header.rs:360`（左上角全选，本就要求不滚） |
+
+升级后这 36 处**全部不再把选中行滚进视口**——编辑器结果导航跳行、切换结果集恢复选中、搜索定位命中
+都会停在视口外。必须逐点判定，需要露出的显式补 `scroll_to_row` / `scroll_to_col`（两者 0.10 已有）。
+
+#### 净收益（都很小，只有一条是实打实的）
+
+1. **可退役 1 个补丁**：`set_selected_cell_without_scroll` 的存在理由（0.10 的 Center 居中）在 0.12 消失，
+   `grid/header.rs:360` 可改回 `set_selected_cell`。
+2. **列宽拖拽手柄 hover 一致性**：`column.rs` 唯一改动是新增私有字段 `resize_handle_group: SharedString`
+   （拖拽手柄的 hover group 缓存），即 0.1.19 的 #175「hover 样式与实际绘制一致」落到了表格 resize 手柄。
+3. **列侧内部虚拟化重构（间接，API 驱动不了）**：`state.rs` 生产代码 **+561 / −213 行**（不含测试；
+   测试从 264 行增到 476 行），新增 `visible_scrollable_col_range`、`prepare_visible_body_cols`、
+   `render_scrollable_cell`、`rebuild_col_origins`、`horizontal_offset_for_col_in`、`table_cell_id`、
+   `header_corner_radius`，并把 `scroll_to_col` 调用点从 3 处扩到 13 处。公开面没变，所以对我们只是
+   「少 prepaint 一些列」的间接收益；宽表能否实测受益**未验证**。
+4. **表头圆角** `header_corner_radius`——视觉细节。
+
+#### 代价：4 个补丁必须继续挂
+
+`hit.rs`（6174 字节）在原始 0.10 与 0.12 里都不存在，是纯新增文件：公开项 `CellHitGeometry` /
+`cell_at_point` + 5 个测试。实测它**不访问任何私有字段**（`self.xxx` / `state.xxx` 零命中），只走公开取值
+方法，重打成本低但必须做——`grid/selection.rs:271` 依赖它，`SelectCellsDrag` / `begin_drag_at` /
+`drag_select_to` / `debug_hit_geometry` 会一并消失。
+
+**一句话结论**：结果集这一块的升级动机远弱于编辑器（零 API 新增），真正的风险是那条**静默的行为变更**；
+收益只有「退役 1 个补丁 + 一处 hover 修复 + 内部列虚拟化」。所以它不是升级的理由，而是升级时必须
+专门过一遍的回归面。
+
 ## 6. 我们实际建在哪一层（证据）
 
 `crates/editor/ui` 的依赖语句（逐条取自源码）：
@@ -227,17 +304,47 @@ use gpui_kit::base::input;
 
 ### 8.2 私有 patch 重打（上游 0.11 / 0.12 均 0 命中，一条都少不了）
 
+**先纠正口径**：早前写"16 个补丁符号"是误读。`gpui-kit-0.10.0-private-patch-support-audit.md` §1 里的
+"16" 是**源文件数**（约 `+1459 −100`，口径 `git diff --no-index --ignore-cr-at-eol` vs 纯净 0.10.0 发布包；
+前次记 93 hunk，最后一版未重数）。符号数另算，本轮实测结果如下。
+
+包级聚合（原始 0.10.0 发布包 vs vendor，`.rds/tmp/patch_pkg.py`）：
+
+| 包 | 上游公开符号 | vendor | 仅 vendor 有 | 上游被我方删掉的 |
+|---|---:|---:|---:|---|
+| gpui-base | 1763 | 1787 | **24** | **0** |
+| gpui-component | 1238 | 1255 | **17** | **0** |
+
 ```
-GutterMarker · GutterMarkerKind · gutter_markers · set_gutter_markers · set_gutter_marker_column
-gutter_note_pin · set_gutter_note_pin
-LineDelta · take_last_edit_delta
-cursor_offsets · cursor_count · collapse_cursors
-add_cursor_above · add_cursor_below · add_cursor_below_line
-select_columnar_block
+gpui-base 24 项：
+  GutterMarker · GutterMarkerKind · gutter_markers · set_gutter_markers · set_gutter_marker_column
+  gutter_note_pin · set_gutter_note_pin · LineDelta · take_last_edit_delta
+  cursor_offsets · cursor_count · collapse_cursors
+  add_cursor_above · add_cursor_below · add_cursor_below_line · select_columnar_block
+  TabReorder · on_reorder · has_fold_candidates
+  GroupChrome · chrome · with_chrome
+  A11yDisabled · A11yDisabledExt
+
+gpui-component 17 项：
+  CellHitGeometry · cell_at_point · SelectCellsDrag · begin_drag_at · drag_select_to
+  debug_hit_geometry · set_selected_cell_without_scroll
+  SyntaxContextFactory · register_syntax_context_provider
+  set_tab_bar_max_width · set_tab_bar_variant · CloseRequest
+  on_context_menu · key · nav_group · timeout
 ```
 
-**这 16 个不是估的，是逐方法差集算出来的。** 脚本对 `vendor/gpui-base/src/input/base/state.rs`
-（0.10）与 0.12 同名文件做 `pub fn` 集合差：
+口径说明（避免把"可见性放宽"当成"新 API"）：
+
+- `A11yDisabled` / `A11yDisabledExt`（`gpui-base/src/a11y_disabled.rs`）上游 0.10 就有，但声明是
+  `pub(crate)`；component 的 `on_context_menu` 上游也是 `pub(crate) fn`（`input/state.rs:151`）。
+  这三项属**可见性放宽**。
+- 其余按审计文档 §1 的 16 文件表逐文件对得上（gutter 书签列、多光标/列选择、`LineDelta`、标签拖拽重排、
+  dock 三层 chrome、语法上下文、通知时长、标签右键/悬停）。`key` / `nav_group` / `timeout` 三个泛名经
+  原始包全量 grep 确认零命中，是新增。
+- **好消息**：上游没有任何 public 符号被我们删掉（两包均为 0），所以补丁不会造成"上游有、我们用不了"。
+
+**state.rs 层面的逐方法差集（最硬的一条证据）**：对 `vendor/gpui-base/src/input/base/state.rs`（0.10）
+与 0.12 同名文件做 `pub fn` 集合差：
 
 ```
 0.10 = 155 个公开方法 · 0.12 = 163 个 → 新增 21、消失 13
@@ -246,16 +353,18 @@ select_columnar_block
   cursor_count · cursor_offsets · gutter_markers · gutter_note_pin
   select_columnar_block · set_gutter_marker_column · set_gutter_markers
   set_gutter_note_pin · take_last_edit_delta
-+ 3 个补丁类型（GutterMarker · GutterMarkerKind · LineDelta）= 16
 ```
 
-注意：这 13 项"消失"不是上游删了、而是上游**从未有**——它们只存在于我们的 vendor 副本里。
-所以升 0.12 的编辑器回归面不只是 API 改名，还包括**多光标（5 项）、gutter 书签列（5 项）、
-列选择（1 项）、编辑 delta（2 项）四组功能必须重新挂回去**，否则直接静默丢能力。
+这 13 项"消失"不是上游删了、而是上游**从未有**——它们只存在于我们的 vendor 副本里。所以升 0.12 的编辑器
+回归面不只是 API 改名，还包括**多光标（5 项）、gutter 书签列（5 项）、列选择（1 项）、编辑 delta（2 项）
+四组功能必须先摘掉再打回去**，否则直接静默丢能力。
 
 **冲突提示**：上游 0.12 新增的 `gutter_side` / `gutter_order` / `set_gutter_side` / `set_gutter_order`
 与我们的 `set_gutter_markers` / `set_gutter_marker_column` 同处 gutter 语义区，重打补丁时需**合并语义**，
 不能机械覆盖。这是 0.11 评估里"书签列 / 折叠说明两块补丁要重做"的延续。
+
+**另有一条可退役的**：我们的 `has_fold_candidates()` 补丁（`display_map.rs +9`）与 0.12 公开的
+`fold_candidates()` 功能重叠，重打时可评估合并成一次调用。
 
 ### 8.3 工程成本
 
@@ -288,7 +397,8 @@ select_columnar_block
 4. **执行顺序（真要升时）**：
    1. 先等镜像收录（或临时改用官方 sparse index / git 依赖，需在分支上验证可复现）；
    2. 开 `upgrade/core-2026-12` 隔离分支，**一步跳到 0.12.0**，不做 0.10→0.11→0.12 两段；
-   3. 重打 16 个补丁符号，处理 gutter 语义合并；
+   3. 重打 16 个源文件的补丁（41 个 public 符号，§8.2），处理 gutter 语义合并，并清掉升级后才空出来的
+      `set_selected_cell_without_scroll`；
    4. 按 §8.1 改造 59 处 keystroke + 1 处 `Path`；
    5. 编译阶梯验证 → 全量 142 目标 → 真机目视 hover/a11y/滚动/RDP；
    6. 合流 main 前清空工作区未提交改动。
@@ -309,6 +419,16 @@ select_columnar_block
 | `.rds/tmp/diff_editor_api2.py` | Editor 壳层公开方法计数 + `state.rs` 公开方法差集（新增 21 / 消失 13） |
 | `.rds/tmp/check_spacer_api.py` | `Spacer` / `SpacerProvider` / `LineDecoration` 落点与可见性 |
 | `.rds/tmp/check_index2.py` | 清华镜像 vs 官方源 sparse index 收录对照（输出落 `.rds/tmp/idx.txt`） |
+| `.rds/tmp/diff_table_api.py` | table 模块公开项差集 + 我们代码里的 table/grid 导入与关键词用量（`.rds/tmp/table_report.txt`） |
+| `.rds/tmp/diff_table_3way.py` | 原始 0.10 / vendor / 0.12 三方文件清单与符号差集（`.rds/tmp/table_3way.txt`） |
+| `.rds/tmp/cmp_hash.py` | table 各文件 MD5 对照 + 0.10 是否已有 `scroll_to_row/col` + `select_cell` 定义（`.rds/tmp/table_hash.txt`） |
+| `.rds/tmp/cmp_sel.py` | 三版 `set_selected_cell/row` 实现逐行对照（`.rds/tmp/sel_compare.txt`） |
+| `.rds/tmp/cmp_hit.py` | 补丁 `hit.rs` 依赖面 + `column.rs` 差异 + 选中调用点清单（`.rds/tmp/hit_and_col.txt`） |
+| `.rds/tmp/cmp_state_scope.py` | `table/state.rs` 生产代码与测试的变更归属统计（`.rds/tmp/state_scope.txt`） |
+| `.rds/tmp/patch_pkg.py` | 补丁符号包级聚合（排除上游换文件误判，`.rds/tmp/patch_pkg.txt`） |
+| `.rds/tmp/patch_inventory.py` | 逐文件补丁清点与新增文件（`.rds/tmp/patch_inventory.txt`，注意行尾噪声） |
+
+原始 `gpui-component-0.10.0.crate` / `gpui-base-0.10.0.crate` 解包在 `.rds/tmp/gp10/`（未入库）。
 
 0.12.0 与 0.11/0.12 源码包解压在 `.rds/tmp/kit012/`（未入库）。
 
