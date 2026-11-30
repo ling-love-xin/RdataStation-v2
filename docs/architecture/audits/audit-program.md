@@ -13,7 +13,9 @@
 |---|---|---|
 | 依赖版本与升级可行性（gpui-kit 0.10→0.12） | `docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md` | `gpui-fast` 被 `gpui-pre =0.3.12` 锁死，只能整代升；升级收益小、代价是 16 个源文件私有 patch 重打 |
 | 组件能力释放度（逐组件） | `docs/architecture/ui/gpui-kit-0.10-component-capability-matrix.md` | 70 模块四类性质；✅8 / 🟡18 / ⚪18 / 🔵1 / 🧱1 / ⛔24 |
-| 稳定性归因（闪退 + 卡顿） | `docs/architecture/ui/stability-and-capability-release-triage.md` | 45 条 panic 归 7 类；卡顿=UI 线程 `block_on` + notify 过宽 |
+| 稳定性归因（闪退 + 卡顿） | `docs/architecture/ui/stability-and-capability-release-triage.md` | 45 条 panic 归 7 类；卡顿=UI 线程 `block_on` + 每操作新建 runtime（notify 过宽一项已作废） |
+| **A2 运行时生命周期** | `docs/architecture/audits/a2-a3-blocking-and-runtime-audit.md` §2 | 非测试/非 examples 实测 **28 处**；2 处进程单例、1 处书面论证的短命 runtime、1 处内核线程 1:1（合理），其余 24 处按操作新建；仓库已有 3 个正确样板但未共用 |
+| **A3 点击路径阻塞** | 同上 §3–§4 | 5 类阻塞点；最重是 source picker 展开节点＝**每 schema 一套 runtime + 一次网络往返，全在 UI 线程**；`plugin_tab` 10 处 `cx.spawn` 内 `block_on` 且注释把 foreground 误写成 background；渲染期 notify/refresh 实测 **0 处** |
 | SQL 高亮接缝 | 同上评估文档 §5.11 | 3990 行 highlighter 因 feature 未开从不编译；缺的是接线不是补丁 |
 | 发布流程 | `.github/workflows/release.yml` | tag↔版本号对账 + 发布说明存在性 + ui-guard 均已设门禁 |
 
@@ -26,9 +28,9 @@
 | # | 审计项 | 现状证据 | 不做的后果 | 产出 | 规模 | 优先级 |
 |---|---|---|---|---|---|---|
 | A1 | **panic 可达性审计**（只审可达路径，不全量清 unwrap） | 非测试代码：`unwrap` **1319**、`expect` **3064**、`panic!` **177**；高发 crate：`store` 705、`analytics_resource` 620、`engine` 556、`plugin` 453 | 8 条 PG 解码 `unwrap` 就是这类，崩一次丢一次会话；新 unwrap 无门禁会持续增加 | 可达 panic 清单（UI 线程 / 数据解码 / 异步边界三张表）+ 分级处置建议 | 只审三张表覆盖的 ~200 处，**2–3 人日** | **P0** |
-| A2 | **Tokio 运行时生命周期审计** | 非测试代码 `Runtime::new()` **34 处**；`block_on` **225**；`thread::sleep` **38** | 每建一个 Runtime 就起一组 worker 线程；`render.rs:491` 是"每次点测试连接新建一个 Runtime"→ 线程回收滞后、点击变迟钝 | 34 处的调用频次表（一次性 / 每次交互）+ 应改共享 runtime 的清单 | **1–1.5 人日** | **P0** |
-| A3 | **渲染与通知审计** | `cx.notify()` **846**（`result_panel` 151、`workbench` 167、`database` 106、`insight` 101、`mock` 92）；`window.refresh()` 63 | 一次交互触发多实体全量重绘 → "点一下卡一下"的结构性来源 | 热路径通知图（谁 notify 谁、一帧内多少次）+ 收敛方案 | **3–4 人日**（与 triage 文档 P1-⑦ 同一件事） | **P0** |
-| A4 | **性能基线审计** | `benches/` **0 个文件** | 没有基线，"卡顿有没有变好"只能靠感觉；A3 的改动无法验证收益 | 4 个关键场景的基线数字：冷启动、打开 100 万行结果集、滚动帧率、空闲内存 | **1.5–2 人日**（写 bench + 跑一次基线） | **P0**（A3 的前置） |
+| A2 | ~~Tokio 运行时生命周期审计~~ | **✅ 已完成** → `a2-a3-blocking-and-runtime-audit.md` | — | — | — |
+| A3 | ~~渲染与通知审计~~ | **✅ 已完成**（同上）；渲染期 notify 实测 0 处，"notify 过宽"假设被推翻 | — | — | — |
+| A4 | **性能基线审计** | `benches/` **0 个文件** | 没有基线，"卡顿有没有变好"只能靠感觉；A2/A3 已定位的 5 类阻塞点改完无法验证收益 | 4 个关键场景的基线数字：冷启动、打开 100 万行结果集、滚动帧率、空闲内存 | **1.5–2 人日**（写 bench + 跑一次基线） | **P0**（改造前的前置，建议先做） |
 | A5 | **资源泄漏审计** | 临时文件、连接池、runtime、`.rds/tmp`、日志目录：`panic-*.log` 已累积 45 个无清理策略 | 长期运行后句柄/磁盘增长；beta 用户侧表现为"越用越慢" | 句柄/临时文件/日志增长的生命周期表 + 上限策略 | **1 人日** | P1 |
 | A6 | **崩溃可观测性审计** | 有 panic hook 写 `.rds/logs/panic-*.log`（45 条）；无版本聚合、无符号化、无上报 | 45 条日志靠人工读；用户报"闪退"时拿不到对应栈 | 崩溃标识（版本+commit+场景）+ 本地聚合脚本 + 上报方案（可选） | **1–1.5 人日** | P1 |
 
@@ -65,7 +67,7 @@
 |---|---|
 | 逐行清 `unwrap` / `expect`（4610 处全量） | 收益低、回归风险高；只审 A1 的三张可达表 |
 | vendor 内部实现审计（`vendor/gpui-base`、`vendor/gpui-component` 本体） | 以 0.10.0 发布包为权威；只审**我们的私有 patch**（已在 §8.2 清单登记） |
-| 与 DBeaver 的视觉对齐审计 | 已定口径：只对齐功能与交互，皮肤走自研方案 |
+| 与 DBeaver 的**视觉**对齐审计 | 已定口径（用户 2026-12-01 再次确认）：**视觉皮肤走 RdataStation 自研方案，永久退出审计范围**；功能覆盖与交互语义的对齐仍属审计范围（见 D2/E 类） |
 | 微性能优化（如 px 计算、字符串分配） | 没有 A4 基线之前做微优化等于猜 |
 | 升级到 gpui-kit 0.12 | 评估文档已结论：收益小、代价大（16 个 patch 重打），不做 |
 
@@ -74,7 +76,7 @@
 1. 每项审计独立成文，落 `docs/architecture/` 对应主题目录；原始数据/脚本落 `.rds/tmp/`，不入库。
 2. 结论只用实测证据，数字注明口径与统计范围（本文件即按此写）。
 3. 审计**不改代码**；需要改的，登记进 `stability-and-capability-release-triage.md` 的 P0–P2 与评估文档 §5.9 台账，等拍板。
-4. 顺序建议：A4（基线）→ A1/A2/A3（稳定与卡顿）→ B1（凭据）→ C1/D2（门禁）→ 其余。
+4. 顺序建议：A4（基线）→ A1（panic 可达性）→ A2/A3 已定位的 5 类阻塞点改造 → B1（凭据）→ C1/D2（门禁）→ 其余。
    先有基线，后面所有"改好了"才有对照。
 
 ## 5. 本轮统计修正记录（留痕，避免下次重犯）
