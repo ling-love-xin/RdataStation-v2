@@ -83,7 +83,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 | --- | --- | --- |
 | 面板头 / 工具条命令按钮行 | `toolbar::{Toolbar, ToolbarGroup}`（`Toolbar::new(id).children([...])`，自带 roving 方向键焦点 + toolbar a11y 语义 + 统一 size 托管；背景/边框/高度外层自己画；标题/徽标/弹簧走 `.content()` 槽） | `div().h_flex().gap_1().child(Button)` 手搓按钮行 |
 | 空态（无数据 / 无连接 / 空搜索结果） | `empty::Empty::new().header(EmptyHeader::new().media(EmptyMedia::new()).title("…").description("…"))`（自带居中布局 + 虚线框 + 图标变体；主按钮走 `.content()` 槽） | 手搓 `div().v_flex().items_center().justify_center().child(图标块).child(标题).child(说明).child(按钮)` |
-| 计数 / 状态点 / 图标徽标 | `badge::Badge::new().dot()` / `.count(n).max(n)` / `.icon(IconName::…).color(hsla)` | 手搓 `div().rounded_full().bg(color).child(计数)` |
+| 计数 / 状态点 / 图标徽标 | `badge::Badge::new().dot()` / `.count(n).max(n)` / `.icon(IconName::…).color(hsla)`。**注意它是角标覆盖层**（vendor 0.10.0 `badge.rs::render` = `div().relative()` + 绝对定位的徽标）：必须挂在宿主子元素（头像 / 图标 / 按钮）上，挂到零尺寸空 `div` 上只会得到一圈浮空角标，做「独立行内徽章 / 状态点」仍要自绘 | 手搓 `div().rounded_full().bg(color).child(计数)` |
 | 工具栏 / 菜单分组间视觉分隔 | `separator::Separator`（菜单里 `.separator()` 已有先例；工具栏垂直分隔 `Separator::vertical()`） | 手搓 `div().w_px().bg(…)` 或 `gap_1` 无分隔 |
 | 悬停触发明细卡片 | `hover_card::HoverCard::new(id).open_delay(Duration).trigger(el).content(|_,_,cx| …)` | 用 `Popover` 做 hover 触发（Popover 是点击触发） |
 | 通知 / 反馈消息 | `notification::{Notification, NotificationList, NotificationType}`（`Notification::info/success/warning/error(msg)`） | 手搓 toast div |
@@ -96,6 +96,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 > **折叠分组例外**：`accordion::Accordion` / `collapsible::Collapsible` 是面板级折叠（手风琴内容块），不是树节点展开/收起子树；树行折叠用 `tree::disclosure_slot()` + `tree::disclosure_icon()` 共享原语。
 
 > 已知反例（技术债，不要照抄）：`panels/` 的 `tool_btn` / 树展开字符 / 文本按钮。反向结论（“库没有 Tabs/Switch/List”）已作废——`connection_dialog` 已在 2026-09-20 完成 TabBar / Switch / **List** 迁移（侧栏两处列表 = `list::{List, ListItem}` + 委托，行尾与添加动作 = `Button::ghost()`）。
+>
+> **已迁批次（2026-12-01，`connection_dialog`）**：侧栏两块头（暂存列表 / 数据源类型）的「折叠按钮 + 动作按钮行」= `toolbar::Toolbar`（`with_size(Size::XSmall)` + `.child(折叠按钮)` + `.content(div().flex_1())` 弹簧 + `.content(动作按钮行)`，块头底色/内距仍由外层 `div` 画）；`Managers` 列表空态 = `empty::Empty::new().header(EmptyHeader::new().title(…).description(…))`。换上去后 `connection_render_matrix` 14 条几何断言与 113 条单测全绿，块头高度未变。
 >
 > **容器层反例（2026-10-28 审计登记）**：`crates/database/src/nav_view/chrome.rs` 面板头手篦 `div().h_flex().gap_1().child(Button)`（应迁 `toolbar::Toolbar`）；`render_nav_empty_state` 手篦居中图标块（应迁 `empty::Empty`）；连接状态点 / 待删除计数 / 预热计数手篦 div 徽标（应迁 `badge::Badge`，全仓首次引入）。迁移批次 M1（Toolbar+Separator）/ M2（Empty）/ M3（Badge）。
 >
