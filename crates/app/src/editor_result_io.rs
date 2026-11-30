@@ -1,0 +1,366 @@
+// 责任: 结果区「需要宿主 I/O 的三条」(M7-3-4b-2b-2)——导出落盘、引用页取外键、引用页定位目标表。
+//
+// 为什么这三条不留在面板里：面板只向下依赖（`result_panel` 不认识 `engine` / `database`），
+// 而这三件事各要一样面板拿不到的东西——
+// - **导出落盘**要一个系统保存对话框（`rfd` 只在工作台那层）→ 经 `ExportPathPort` 注入；
+// - **取外键**要连接身份与 `MetadataService`（`database` crate）→ 连接 id 只在宿主手里；
+// - **定位目标表**要导航树的 `request_reveal` 队列（工作台那层）→ 经 `RevealObjectPort` 注入。
+//
+// 三条口径写死在这里：
+// 1. **编码是纯函数、落盘只有一次写**：先算好整段正文再问路径，用户取消就什么都不写
+//    （不产出半截文件）；写失败只报一句人话，不留残片处理。
+// 2. **取数不在 UI 线程 await**：外键查询放 `background_executor`，回来经
+//    `ResultPanel::set_references` 回填（与导航 M4 同一纪律）。
+// 3. **驱动读不到外键时静默成「无引用」**（DBeaver `ReferencesResultsContainer.java:347-350`
+//    原文即「References or FKs may be unsupported by current database」，那边只 `log.debug`）；
+//    只有本仓自身原因（未绑定连接）才落 `Failed` 给用户看。
+
+use result_panel::export::{self, ExportFormat, RowKey};
+use result_panel::references::{keys_from_constraints, ReferencesState};
+use result_panel::store::ResultEntry;
+
+use crate::editor_result_view::EditorResultHost;
+
+/// 导出准备的纯结果：`(正文, 扩展名, 默认文件名 stem, 行数)`。
+///
+/// 单独成纯函数是为了能逐条断言：格式支持面、缺键时的回绝、表名猜不出时的回退，
+/// 都在测试里钉死，不靠 UI 手点。
+#[derive(Debug)]
+pub(crate) struct ExportBody {
+    /// 要写进文件的全部文本
+    pub body: String,
+    /// 扩展名（不含点）
+    pub extension: &'static str,
+    /// 默认文件名（不带扩展名；工作台拼 `<stem>.<extension>` 给对话框预填）
+    pub stem: String,
+    /// 正文覆盖多少行（提示文案用）
+    pub rows: usize,
+}
+
+/// 把一份结果编码成导出文本；回绝时给一句能照着改原因的话。
+///
+/// 支持面（如实）：
+/// - CSV / JSON / INSERT / WHERE 子句：纯文本，**本版可导出**；
+/// - SQL Updates：要键列（`ResultEntry::key_columns`），没探测到就回绝——猜键列去 `UPDATE`
+///   的代价是改错行，宁可不出文件；
+/// - Parquet / XLSX：要走 DuckDB 临时表 + `COPY`（列式 / OOXML 拼不出来），
+///   结果区尚未接这条通道 → 回绝并指出可用的几档。
+pub(crate) fn export_body(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    index: usize,
+) -> Result<ExportBody, String> {
+    if !entry.has_grid() {
+        return Err("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string());
+    }
+    let stem = export::default_table_name(Some(entry.sql.as_str()), index);
+    let file_stem = export::default_file_name(Some(entry.sql.as_str()), index, format);
+    // 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）
+    let stem_only = file_stem
+        .rsplit_once('.')
+        .map(|(head, _)| head.to_string())
+        .unwrap_or(stem.clone());
+
+    let body = match format {
+        ExportFormat::Csv | ExportFormat::Json | ExportFormat::WhereClause => {
+            export::encode(entry, format, "")
+        }
+        ExportFormat::Insert => export::encode(entry, format, &stem),
+        ExportFormat::SqlUpdates => {
+            let Some(key) = entry
+                .key_columns
+                .as_ref()
+                .and_then(|columns| RowKey::new(columns.clone()))
+            else {
+                return Err(
+                    "这份结果没拿到键列（哪几列能唯一定位一行），UPDATE 语句不知道 WHERE 什么；\
+                     先刷新一次结果让行定位依据探测跑一遍"
+                        .to_string(),
+                );
+            };
+            export::encode_rows_at(entry, format, &stem, Some(&key), &entry.rows, None)
+        }
+        ExportFormat::Parquet | ExportFormat::Xlsx => {
+            return Err(format!(
+                "{} 导出要走 DuckDB 临时表 `COPY`（列式 / OOXML 拼不出来），结果区尚未接这条通道；\
+                 可用 CSV / JSON / INSERT / SQL 文本几档",
+                format.label()
+            ));
+        }
+    };
+    Ok(ExportBody {
+        body,
+        extension: format.extension(),
+        stem: stem_only,
+        rows: entry.rows.len(),
+    })
+}
+
+/// 「在树中定位」用的对象引用：目录层本仓暂不解析（与取外键同口径传空串）。
+fn table_object(
+    connection: &str,
+    schema: &str,
+    table: &str,
+) -> engine::ObjectRef {
+    engine::ObjectRef::table(connection, "" /* catalog */, schema, table)
+}
+
+impl EditorResultHost {
+    /// 导出当前结果集（`Export{format, all}`）：编码 → 选路径 → 一次写盘。
+    ///
+    /// `all` 是面板菜单里的「全部」档：那份结果还有未抓取的段时**回绝**——本版结果区
+    /// 尚未接分段取数（`FetchAll` 是另一条），先导出已抓到的行才是如实行为，
+    /// 不能把「导出全部」缩水成「导出已抓」还不说。
+    pub(crate) fn export_result(
+        &mut self,
+        format: ExportFormat,
+        all: bool,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let document = self.document(cx);
+        let prepared: Result<(ExportBody, bool), String> = {
+            let store = self.store.borrow();
+            let index = store.store().active_index(&document).unwrap_or(0);
+            match crate::editor_result_exec::active_entry(&store, &document) {
+                Some(entry) => export_body(entry, format, index).map(|body| (body, entry.has_more)),
+                None => Err("这份文档还没有结果集".to_string()),
+            }
+        };
+        let (body, has_more) = match prepared {
+            Ok(value) => value,
+            Err(reason) => {
+                self.panel.update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                return;
+            }
+        };
+        if all && has_more {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some(
+                        "「导出全部」要先把结果抓全，而这份结果还有未抓取的段（分段取数尚未接入）；\
+                         先导出已抓取的行，或等分段取数接上再试"
+                            .to_string(),
+                    ),
+                    cx,
+                );
+            });
+            return;
+        }
+        let Some(picker) = self.export_path.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
+            });
+            return;
+        };
+        // 用户在对话框里取消：`None` → 什么都不写，也不报错（取消不是失败）。
+        let Some(path) = picker(&body.stem, body.extension, window, cx) else {
+            return;
+        };
+        match std::fs::write(&path, body.body.as_bytes()) {
+            Ok(()) => {
+                let shown = path.display().to_string();
+                tracing::debug!(path = %shown, rows = body.rows, format = format.label(), "editor: 结果集已导出");
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(
+                        Some(format!("已导出 {} 行 → {shown}", body.rows)),
+                        cx,
+                    );
+                });
+            }
+            Err(error) => {
+                let shown = path.display().to_string();
+                tracing::debug!(path = %shown, %error, "editor: 结果集写盘失败");
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("写文件失败（{shown}）：{error}")), cx);
+                });
+            }
+        }
+    }
+
+    /// 取当前结果来源表的外键清单（`LoadReferences`），后台跑、回来回填面板。
+    ///
+    /// 面板已经把状态置成 `Loading`（`begin_references_load`），这里只负责把结果落到
+    /// `Loaded` / `Failed`；两种失败处理口径见文件头第 3 条。
+    pub(crate) fn load_references(
+        &mut self,
+        schema: String,
+        table: String,
+        visible_columns: Vec<String>,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let document = self.document(cx);
+        let connection = {
+            let store = self.store.borrow();
+            crate::editor_result_exec::active_entry(&store, &document)
+                .and_then(|entry| entry.connection.clone())
+        };
+        let Some(connection) = connection else {
+            // 本仓自身原因（不是驱动不支持）：给用户一句能去修的话
+            self.panel.update(cx, |panel, cx| {
+                panel.set_references(
+                    ReferencesState::Failed("未绑定连接，读不到外键".to_string()),
+                    cx,
+                );
+            });
+            return;
+        };
+
+        let panel = self.panel.clone();
+        let executor = cx.background_executor().clone();
+        let metadata = database::metadata_service::MetadataService::new(
+            engine::get_connection_manager().clone(),
+        );
+        let table_for_log = table.clone();
+        cx.spawn(async move |_this, cx| {
+            // 连接身份 / schema / 表都在后台任务里用，不占 UI 线程
+            let query = executor.spawn(async move {
+                metadata
+                    .list_constraints(&connection, "", &schema, &table)
+                    .await
+            });
+            let state = match query.await {
+                Ok(constraints) => {
+                    ReferencesState::Loaded(keys_from_constraints(&constraints, &visible_columns))
+                }
+                Err(error) => {
+                    // 驱动不支持外键 → 按 DBeaver 口径静默成「无引用」，只记 debug
+                    tracing::debug!(
+                        table = %table_for_log,
+                        "【引用页】读外键失败，按 DBeaver 口径当作无引用：{error}"
+                    );
+                    ReferencesState::Loaded(Vec::new())
+                }
+            };
+            let _ = panel.update(cx, |panel, cx| panel.set_references(state, cx));
+        })
+        .detach();
+    }
+
+    /// 把引用目标表在导航树里定位出来（`OpenReferenceTarget`）。
+    ///
+    /// 与 Quick Open 的「在树中定位」同一条端口：只入队 `request_reveal`，
+    /// 导航面板下一帧消费；本次宿主不直接操作导航实体。
+    pub(crate) fn open_reference_target(
+        &mut self,
+        schema: String,
+        table: String,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let document = self.document(cx);
+        let connection = {
+            let store = self.store.borrow();
+            crate::editor_result_exec::active_entry(&store, &document)
+                .and_then(|entry| entry.connection.clone())
+        };
+        let Some(connection) = connection else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("未绑定连接，无法定位目标表".to_string()), cx);
+            });
+            return;
+        };
+        let Some(port) = self.reveal_object.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("宿主未接入导航定位".to_string()), cx);
+            });
+            return;
+        };
+        port(table_object(&connection, &schema, &table));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
+    use super::{export_body, table_object};
+    use editor_model::ids::DocumentId;
+    use result_panel::export::ExportFormat;
+    use result_panel::store::ResultEntry;
+
+    fn entry(sql: &str, columns: &[&str], rows: Vec<Vec<&str>>) -> ResultEntry {
+        ResultEntry::success(
+            DocumentId::new("d1"),
+            sql.to_string(),
+            3,
+            false,
+            columns.iter().map(|column| column.to_string()).collect(),
+            rows.into_iter()
+                .map(|row| row.into_iter().map(str::to_string).collect())
+                .collect(),
+        )
+    }
+
+    /// CSV 导出：表名从 SQL 里猜、扩展名按格式给、正文按展示文本逐行
+    #[test]
+    fn csv_export_uses_table_name_and_rows() {
+        let entry = entry(
+            "SELECT * FROM orders",
+            &["id", "name"],
+            vec![vec!["1", "a"], vec!["2", "b"]],
+        );
+        let body = export_body(&entry, ExportFormat::Csv, 1).expect("CSV 应当能导出");
+        assert_eq!(body.stem, "orders");
+        assert_eq!(body.extension, "csv");
+        assert_eq!(body.rows, 2);
+        assert!(body.body.contains("id,name"), "表头在正文里：{}", body.body);
+        assert!(body.body.contains("1,a"));
+    }
+
+    /// INSERT 用源表名（猜不出时回退 `result_N`），不产出空文件
+    #[test]
+    fn insert_falls_back_to_result_index_name() {
+        let entry = entry("SELECT 1", &["a"], vec![vec!["1"]]);
+        let body = export_body(&entry, ExportFormat::Insert, 3).expect("INSERT 应当能导出");
+        assert_eq!(body.stem, "result_3");
+        assert!(
+            body.body.contains("INSERT INTO result_3"),
+            "表名回退不带 schema：{}",
+            body.body
+        );
+    }
+
+    /// SQL Updates 没有键列 → 回绝（不猜 WHERE 列），有键列才出 UPDATE
+    #[test]
+    fn sql_updates_requires_key_columns() {
+        let mut entry = entry("SELECT * FROM orders", &["id", "name"], vec![vec!["1", "a"]]);
+        let refused = export_body(&entry, ExportFormat::SqlUpdates, 1).expect_err("缺键必须回绝");
+        assert!(refused.contains("键列"), "回绝理由要说清缺什么：{refused}");
+        entry.key_columns = Some(vec!["id".to_string()]);
+        let body = export_body(&entry, ExportFormat::SqlUpdates, 1).expect("有键就能出");
+        assert!(body.body.contains("UPDATE orders SET"), "{}", body.body);
+        assert!(body.body.contains("WHERE id = 1"), "{}", body.body);
+    }
+
+    /// Parquet / XLSX 不在本版支持面内：回绝并指出可用档，绝不返回空串当成功
+    #[test]
+    fn duckdb_formats_are_refused_honestly() {
+        let entry = entry("SELECT * FROM orders", &["id"], vec![vec!["1"]]);
+        for format in [ExportFormat::Parquet, ExportFormat::Xlsx] {
+            let refused = export_body(&entry, format, 1).expect_err("DuckDB 两档必须回绝");
+            assert!(refused.contains("DuckDB"), "{}：{refused}", format.label());
+        }
+    }
+
+    /// 没有网格（失败 / 写语句结果）→ 回绝，不能导出一个空文件冒充成功
+    #[test]
+    fn failed_entry_is_refused() {
+        let failed = ResultEntry::failure(
+            DocumentId::new("d1"),
+            "SELECT * FROM nope".to_string(),
+            "表不存在".to_string(),
+            3,
+        );
+        let refused = export_body(&failed, ExportFormat::Csv, 0).expect_err("失败结果不该导出");
+        assert!(refused.contains("网格"), "{refused}");
+    }
+
+    /// 定位对象与取外键同口径：目录层留空，表在 schema 内定位
+    #[test]
+    fn table_object_keeps_catalog_empty() {
+        let object = table_object("conn-1", "public", "orders");
+        assert_eq!(object.conn_id, "conn-1");
+        assert_eq!(object.catalog, "");
+        assert_eq!(object.schema, "public");
+        assert_eq!(object.name, "orders");
+    }
+}

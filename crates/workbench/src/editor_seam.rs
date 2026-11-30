@@ -499,6 +499,46 @@ pub fn doc_commands(slot: &DocCommandSlot) -> Option<DocCommandPort> {
     slot.borrow().clone()
 }
 
+/// 结果区「导出选路径」口：建议文件名（不含扩展名）+ 扩展名 → 用户选定的绝对路径。
+///
+/// 为什么在工作台：导出要弹系统文件对话框（`rfd`），而 `rds-app` 的结果区不认识
+/// 对话框；两者的分叉点与 `doc.save-as` 同一条——凡是"系统层面问用户"的都留在工作台。
+/// `None` = 用户取消（不是错误，不弹提示，与另存为同口径）。
+pub type ExportPathPort =
+    Rc<dyn Fn(&str, &str, &mut Window, &mut App) -> Option<std::path::PathBuf>>;
+
+/// 导出选路径口的插座。
+pub type ExportPathSlot = Rc<RefCell<Option<ExportPathPort>>>;
+
+/// 空插座。
+pub fn export_path_slot() -> ExportPathSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取导出选路径口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn export_path(slot: &ExportPathSlot) -> Option<ExportPathPort> {
+    slot.borrow().clone()
+}
+
+/// 结果区「导航定位」口：把引擎对象在导航树里定位出来（DBeaver `refs_open_target` 的等价物）。
+///
+/// 为什么不在编辑器端口七槽里：它只服务结果集引用页的一个按钮，读者不在
+/// 编辑器契约上；`engine::ObjectRef` 是两边都认的类型，不破门禁 ②。
+pub type RevealObjectPort = Rc<dyn Fn(engine::ObjectRef)>;
+
+/// 导航定位口的插座。
+pub type RevealObjectSlot = Rc<RefCell<Option<RevealObjectPort>>>;
+
+/// 空插座。
+pub fn reveal_object_slot() -> RevealObjectSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取导航定位口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn reveal_object(slot: &RevealObjectSlot) -> Option<RevealObjectPort> {
+    slot.borrow().clone()
+}
+
 /// 文档元数据检查器：绝对路径 + 当前项目根（`None` = 项目外）→ 属性面板要画的分组
 /// （空 vec = 这份文件没有文档级元数据）。
 ///

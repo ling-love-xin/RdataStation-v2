@@ -420,6 +420,91 @@ fn compare_mode_picks_a_default_set_and_clears_it_on_toggle_off(cx: &mut TestApp
     });
 }
 
+/// 导出（M7-3-4b-2b-2）：宿主自己落盘——选路径口给到哪就写到哪，写完不回队列；
+/// 没装端口时不写文件、不假装成功（只给一句「未接入」）。
+#[gpui_kit::test]
+fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    let store_in = store.clone();
+    // 目标文件放临时目录，用例自己清掉（不写用户目录）
+    let target = std::env::temp_dir().join(format!(
+        "rds-export-picker-{}-{}.csv",
+        std::process::id(),
+        "editor_result_view"
+    ));
+    let target_for_picker = target.clone();
+    let picked_stem = Rc::new(RefCell::new(None::<String>));
+    let picked_stem_in = picked_stem.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx).with_result_io(
+            Some(Rc::new(move |stem: &str, _extension: &str, _window, _cx| {
+                *picked_stem_in.borrow_mut() = Some(stem.to_string());
+                Some(target_for_picker.clone())
+            })),
+            None,
+        )
+    });
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::Export {
+                format: result_panel::export::ExportFormat::Csv,
+                all: false,
+            })
+        });
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "导出在宿主就地落地，不该再交回执行层");
+    });
+
+    let written = std::fs::read_to_string(&target).expect("导出的文件必须真的写出来");
+    assert!(written.contains("id,name"), "CSV 表头要写进文件：{written}");
+    assert!(written.contains("甲"), "行值要写进文件：{written}");
+    assert_eq!(
+        picked_stem.borrow().as_deref(),
+        Some("t"),
+        "对话框预填名取自源表名（`select … from t`）"
+    );
+    let _ = std::fs::remove_file(&target);
+}
+
+/// 没装选路径口 → 导出如实报「未接入」，既不写文件也不留半截。
+#[gpui_kit::test]
+fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    store
+        .borrow_mut()
+        .record(&table_envelope("select id, name from t", Placement::Replace));
+    let store_in = store.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        EditorResultHost::new(editor, store_in, window, cx)
+    });
+
+    let notice = cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::Export {
+                format: result_panel::export::ExportFormat::Csv,
+                all: false,
+            })
+        });
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "回绝不等于交回：这条在宿主就地结案");
+        host.read(cx).panel().read(cx).notice().map(str::to_string)
+    });
+    assert!(
+        notice.as_deref().unwrap_or_default().contains("未接入"),
+        "必须如实报未装配：{notice:?}"
+    );
+}
+
 /// 列显隐直达网格 delegate：单列开关与「全部显示」都要改到表格状态，而不是只改面板。
 #[gpui_kit::test]
 fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {

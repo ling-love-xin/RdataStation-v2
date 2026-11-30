@@ -708,6 +708,27 @@ impl WorkbenchView {
                 });
             }));
         }
+        // 结果区 I/O 口（M7-3-4b-2b-2）：导出要弹系统保存对话框、引用页「打开目标对象」
+        // 要回树定位——两件事都只有工作台能做（`rfd` 与本视图的 `Shared` 都在这一层）。
+        // 结果区（`rds-app`）只递"建议名 + 扩展名"与"引擎对象"，落地都在这里。
+        {
+            shared.install_export_path(Rc::new(|stem: &str, extension: &str, _window, _cx| {
+                let file_name = format!("{stem}.{extension}");
+                rfd::FileDialog::new()
+                    .set_title("导出结果集")
+                    .set_file_name(&file_name)
+                    .add_filter(extension.to_uppercase(), &[extension])
+                    .save_file()
+            }));
+            let shared_for_reveal = shared.clone();
+            shared.install_reveal_object(Rc::new(move |object| {
+                // 与 Quick Open「在树中定位」同一口径：切左面板到数据源 + 入队定位请求，
+                // 导航面板下一帧消费（`consume_reveal`）。不在本回调里直接操作导航实体。
+                shared_for_reveal.active_left.set(LeftPanel::Database);
+                shared_for_reveal.left_mode.set(SidebarMode::Expanded);
+                shared_for_reveal.request_reveal(object);
+            }));
+        }
         // 草稿箱命令端口（编辑区「全部替换」需要草稿箱轮询在跑）。
         crate::panels::install_scratchpad_bridge(&shared, sidebar.clone());
         // M6：资产库刷新端口（归档 / 取回完成后，发起方只有 `Shared`，而刷新归侧栏面板）。

@@ -251,6 +251,12 @@ pub struct EditorResultHost {
     /// 行定位探测（M6a-3-6-3）：`(连接 id, 裸表名) → 主键列`。由网关用 `Ports::metadata`
     /// 装配（读导航缓存快照，不做 I/O）；`None` = 不探测（测试 / 未装配 → 条目恒无键 → 只读）。
     pub(crate) key_probe: Option<Rc<dyn Fn(&str, &str) -> Option<Vec<String>>>>,
+    /// 导出选路径口（M7-3-4b-2b-2）：`(默认文件名 stem, 扩展名, window, cx) → 用户选的路径`。
+    /// `None` = 未装配 → 导出如实报「未接入保存对话框」，不假装写完。
+    pub(crate) export_path: Option<workbench::editor_seam::ExportPathPort>,
+    /// 导航定位口（M7-3-4b-2b-2）：引用页「打开目标对象」把目标表交给工作台 `request_reveal`。
+    /// `None` = 未装配 → 如实报「未接入导航定位」。
+    pub(crate) reveal_object: Option<workbench::editor_seam::RevealObjectPort>,
 }
 
 impl EditorResultHost {
@@ -370,6 +376,8 @@ impl EditorResultHost {
             edit_inputs: EditInputs::default(),
             edit_target,
             key_probe: None,
+            export_path: None,
+            reveal_object: None,
         }
     }
 
@@ -405,6 +413,20 @@ impl EditorResultHost {
         probe: Rc<dyn Fn(&str, &str) -> Option<Vec<String>>>,
     ) -> Self {
         self.key_probe = Some(probe);
+        self
+    }
+
+    /// 装结果区两条 I/O 口（M7-3-4b-2b-2）：导出选路径 + 引用页导航定位。
+    ///
+    /// 两支都可缺省（`None`）：缺了不是「差不多能跑」，是**如实报未装配**——
+    /// 导出不会写出一个假文件，定位不会静默吞掉点击。
+    pub fn with_result_io(
+        mut self,
+        export_path: Option<workbench::editor_seam::ExportPathPort>,
+        reveal_object: Option<workbench::editor_seam::RevealObjectPort>,
+    ) -> Self {
+        self.export_path = export_path;
+        self.reveal_object = reveal_object;
         self
     }
 

@@ -815,13 +815,35 @@ impl EditorResultHost {
                 None
             }
 
+            // ---------- 落盘 / 外键取数 / 导航定位（M7-3-4b-2b-2）：宿主自己就能做 ----------
+            // 这三条要的东西只有宿主有（保存对话框、连接身份、导航定位队列），见
+            // `editor_result_io` 文件头；都不下发给网关，也不回队列。
+            ResultRequest::Export { format, all } => {
+                self.export_result(format, all, window, cx);
+                None
+            }
+            ResultRequest::LoadReferences {
+                schema,
+                table,
+                visible_columns,
+            } => {
+                self.load_references(schema, table, visible_columns, cx);
+                None
+            }
+            ResultRequest::OpenReferenceTarget { schema, table } => {
+                self.open_reference_target(schema, table, cx);
+                None
+            }
+
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
             // Refresh / FetchMore / FetchAll / AskFetchAll / CountRows / GoPage / GoRow /
             // RunFilterAsQuery / NavigateHistory(To) / PushdownFilter / ApplyFilterSettings /
-            // Export / CommitPending / Analysis / AnalysisCustom /
-            // RequestInsightColumn / LoadReferences / OpenReferenceTarget / OpenReferenceRows /
+            // CommitPending / Analysis / AnalysisCustom /
+            // RequestInsightColumn / OpenReferenceRows /
             // SaveValue / OpenValueExternally /
             // LocateError / RunGroupingQuery / OpenResultPanelSettings
+            // （Export / LoadReferences / OpenReferenceTarget 已在上方就地落在宿主，见
+            //  `editor_result_io`）
             other => Some(other),
         }
     }

@@ -45,7 +45,7 @@ use gpui_kit::{
 };
 use workbench::editor_seam::{
     DocCommandSlot, DocKey, DocPreset, DocTier, DocumentFace, EditorGateway, EditorSignal,
-    EditorSignalSeat, OpenedDoc, PanelFactory, SaveProblem,
+    EditorSignalSeat, ExportPathSlot, OpenedDoc, PanelFactory, RevealObjectSlot, SaveProblem,
 };
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, SaveError};
@@ -114,6 +114,21 @@ pub struct AppEditorGateway {
     catalogs: RefCell<CatalogCache>,
     /// 上一次诊断的指纹：文本与目录代际都没变就不重复解析（1s 一拍不能变成每秒全量解析）
     diag_fingerprint: RefCell<Option<DiagFingerprint>>,
+    /// 结果区两条 I/O 口（M7-3-4b-2b-2）：导出选路径 + 引用页导航定位。
+    ///
+    /// 存的是**插座**而不是回调：工作台在首帧装配（`init_workspace`）里才注入，
+    /// 而本口在 `editor_install` 之后就建好了——共用 `Rc<RefCell<Option<..>>>` 才能后装先见
+    /// （与 `attach_doc_commands` 同一条理由）。
+    result_io: RefCell<Option<ResultIoSlots>>,
+}
+
+/// 结果区 I/O 的两支插座（由工作台经端口注入，能力本身只在工作台那层）
+#[derive(Clone)]
+pub struct ResultIoSlots {
+    /// 导出选路径（`rfd` 保存对话框在工作台）
+    pub export_path: workbench::editor_seam::ExportPathSlot,
+    /// 引用页「打开目标对象」→ 导航树定位（`Shared::request_reveal`）
+    pub reveal_object: workbench::editor_seam::RevealObjectSlot,
 }
 
 /// 诊断链路要的两个端口
@@ -178,6 +193,7 @@ impl AppEditorGateway {
             diag_ports: RefCell::new(None),
             catalogs: RefCell::new(CatalogCache::new()),
             diag_fingerprint: RefCell::new(None),
+            result_io: RefCell::new(None),
         })
     }
 
@@ -204,6 +220,30 @@ impl AppEditorGateway {
     /// `editor_install` 之后就建好了——共用一个 `Rc<RefCell<Option<..>>>` 才能后装先见。
     pub fn attach_doc_commands(&self, slot: DocCommandSlot) {
         *self.entry.doc_slot.borrow_mut() = slot;
+    }
+
+    /// 接上结果区两条 I/O 插座（`editor_install` 装配时递进来；工作台首帧再往里注入端口）。
+    ///
+    /// 递插座不递回调：与本结构里 `attach_doc_commands` 同一条时序理由（见该函数注释）。
+    pub fn attach_result_io(&self, export_path: ExportPathSlot, reveal_object: RevealObjectSlot) {
+        *self.result_io.borrow_mut() = Some(ResultIoSlots {
+            export_path,
+            reveal_object,
+        });
+    }
+
+    /// 当前两条端口（插座里还没注入时给 `None`：宿主会如实报「未接入」）
+    fn result_io_ports(&self) -> (
+        Option<workbench::editor_seam::ExportPathPort>,
+        Option<workbench::editor_seam::RevealObjectPort>,
+    ) {
+        match self.result_io.borrow().as_ref() {
+            Some(slots) => (
+                slots.export_path.borrow().clone(),
+                slots.reveal_object.borrow().clone(),
+            ),
+            None => (None, None),
+        }
     }
 
     /// 结果存储（与回执泵共用同一份：泵写入、宿主投影，不各建一份）
@@ -703,6 +743,10 @@ impl AppEditorGateway {
                 });
             let project_read_only = self.adapter.borrow().ports().project.read_only();
             let editor_read_only = self.adapter.borrow().read_only(&id);
+            // 结果区两条 I/O 口（导出选路径 / 导航定位）：建宿主时从插座取一次。
+            // 装配时序：install 先挂插座、工作台首帧再注入端口，文档通常在这之后才打开；
+            // 这份来早了（端口还没注入）就是 `None`，宿主如实报「未接入」而不是猜默认。
+            let (export_path, reveal_object) = self.result_io_ports();
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_exec_sink(Rc::new(
@@ -730,6 +774,7 @@ impl AppEditorGateway {
                         },
                     ))
                     .with_key_probe(key_probe)
+                    .with_result_io(export_path, reveal_object)
                     // 编辑判据（M6a-3-6-4）：项目锁 / 文档只读从端口与视图取；
                     // 连接只读按旧 `read_only_flags`（`editor_body.rs:187-196`）口径折成项目锁——
                     // 旧 `ReadOnly{editor,connection}` 的 connection 维在生产代码里没有独立写入点
