@@ -11,10 +11,21 @@
 //! | AST 差异 | `diff::diff_sql` | 否 | [`diff_summaries`] |
 //! | 谓词下推 | `optimizer::pushdown_predicates` | 否 | [`pushdown_sql`] |
 //! | 本地计划 | `planner::plan` | 否 | [`plan_summary`] |
+//! | 血缘图输出 | `LineageGraph::to_mermaid` / `to_dot` | 是 | [`lineage_diagram`] |
+//! | 类型串解析 | `parser::parse_data_type_with_udt` | 否 | [`normalize_type_name`] |
+//! | 目录按需查询 | 本模块 [`TableCatalog`]（按 SQL 实际表名要列） | 是 | [`column_types_with`] / [`lineage_diagram_with`] |
+//! | 整条优化管线 | `optimizer::optimize` | 否 | [`optimize_sql`] |
 //!
 //! 另有两个轻量出口：方言时间格式串转换 [`translate_time_format`]（上游
 //! `dialects::time::format_time_dialect`）与目标方言兼容性预检
 //! [`unsupported_for_target`]（上游 `validate_dialect_support`，0.11.1 新增）。
+//!
+//! ## 目录按需查询为什么不是上游 `Schema` trait
+//!
+//! 上游的 `annotate_types` / `lineage` 签名要求**具体类型** `&MappingSchema`，不接受
+//! `&dyn Schema`；`Schema` trait 只能拿来做注册（`add_table`），做不到"按需拉取"。
+//! 所以对外给 [`TableCatalog`] 回调，内部只按 SQL 里实际出现的表去要列定义，再填进
+//! `MappingSchema`——调用方不必先把整库灌成 `Vec<TypedTable>`。
 //!
 //! ## 口径（与上游/产品一致的边界）
 //!
@@ -186,6 +197,73 @@ fn table_path(table: &TableRef) -> String {
 }
 
 // ===========================================================================
+// 1.5 目录按需查询
+// ===========================================================================
+
+/// 目录回调：**按 SQL 里实际出现的表名**要列定义
+///
+/// 返回 `None` = 目录里没有这张表（与"这张表没有列"区分）；调用方可以走懒加载 / 查库，
+/// 不必先把整库灌成 `Vec<TypedTable>`。上游 `Schema` trait 只做注册、且
+/// `annotate_types` / `lineage` 只收 `&MappingSchema`，所以按需拉取只能在这一层做。
+pub trait TableCatalog {
+    /// 一张表的列定义：`(列名, 驱动报的类型名)`；`None` = 目录里没有
+    fn columns_of(&self, table: &str) -> Option<Vec<(String, String)>>;
+}
+
+/// `&[TypedTable]` 的目录适配（旧入口仍走它，调用方不用改）
+struct SliceCatalog<'a>(&'a [TypedTable]);
+
+impl TableCatalog for SliceCatalog<'_> {
+    fn columns_of(&self, table: &str) -> Option<Vec<(String, String)>> {
+        let hit = self
+            .0
+            .iter()
+            .find(|typed| typed.qualified_name == table)
+            // SQL 写裸名 `t`、目录里是 `s.t`：按末段匹配
+            .or_else(|| {
+                self.0
+                    .iter()
+                    .find(|typed| typed.qualified_name.rsplit('.').next() == Some(table))
+            })?;
+        Some(hit.columns.clone())
+    }
+}
+
+/// 只按 SQL 实际引用的表去要列定义，填成上游要的 `MappingSchema`
+///
+/// 目录里没有的表**跳过**（上游会当未知表，这正是"目录不全"该有的表现，不自己编列）。
+fn schema_from_catalog(
+    dialect: SqlDialect,
+    sql: &str,
+    catalog: &dyn TableCatalog,
+) -> Result<MappingSchema, String> {
+    let inner = to_inner_dialect(dialect);
+    let mut schema = MappingSchema::new(inner);
+    let mut seen = std::collections::HashSet::new();
+    for path in super::tables::table_paths(sql, dialect)? {
+        let qualified = path.qualified();
+        if !seen.insert(qualified.clone()) {
+            continue;
+        }
+        let Some(columns) = catalog
+            .columns_of(&qualified)
+            .or_else(|| catalog.columns_of(path.last()))
+        else {
+            continue;
+        };
+        let parts: Vec<&str> = path.parts.iter().map(String::as_str).collect();
+        let columns: Vec<(String, DataType)> = columns
+            .iter()
+            .map(|(name, ty)| (name.clone(), parse_type_name(ty, inner)))
+            .collect();
+        schema
+            .replace_table(&parts, columns)
+            .map_err(|e| format!("表目录组装失败（{qualified}）：{e}"))?;
+    }
+    Ok(schema)
+}
+
+// ===========================================================================
 // 2. 类型标注（需要表目录）
 // ===========================================================================
 
@@ -221,12 +299,24 @@ pub fn column_types(
     if tables.is_empty() {
         return Ok(Vec::new());
     }
+    column_types_with(sql, dialect, &SliceCatalog(tables))
+}
+
+/// 类型标注（目录按需拉取）：只问 SQL 里出现的表
+///
+/// 目录里查不到的表由上游当未知表处理；一张都没查到 → 结果为空，调用方据此判断
+/// "没有元数据"（与旧 `column_types` 的空目录口径一致）。
+pub fn column_types_with(
+    sql: &str,
+    dialect: SqlDialect,
+    catalog: &dyn TableCatalog,
+) -> Result<Vec<TypedColumn>, String> {
     let inner = to_inner_dialect(dialect);
     let statement = parse(sql, inner).map_err(|e| e.to_string())?;
     let Statement::Select(select) = &statement else {
         return Ok(Vec::new());
     };
-    let schema = mapping_schema(inner, tables)?;
+    let schema = schema_from_catalog(dialect, sql, catalog)?;
     let annotations = annotate_types(&statement, &schema);
 
     Ok(select
@@ -250,36 +340,26 @@ pub fn column_types(
         .collect())
 }
 
-/// 列定义类型名 → `ast::DataType`（认不出的按 `Text` 兜底：标类型只用于展示）
-fn parse_type_name(name: &str) -> DataType {
-    let lower = name.trim().to_ascii_lowercase();
-    // 去掉长度/精度括号：`decimal(12,2)` → `decimal`
-    let base = lower.split('(').next().unwrap_or(&lower).trim();
-    match base {
-        "tinyint" => DataType::TinyInt,
-        "smallint" => DataType::SmallInt,
-        "int" | "integer" | "int4" => DataType::Int,
-        "bigint" | "int8" | "long" => DataType::BigInt,
-        "float" | "real" | "float4" => DataType::Float,
-        "double" | "float8" | "double precision" => DataType::Double,
-        "decimal" | "numeric" | "number" => DataType::Decimal {
-            precision: None,
-            scale: None,
-        },
-        "varchar" | "character varying" | "string" | "varchar2" => DataType::Varchar(None),
-        "char" | "nchar" => DataType::Char(None),
-        "text" | "clob" | "longtext" => DataType::Text,
-        "boolean" | "bool" => DataType::Boolean,
-        "date" => DataType::Date,
-        "datetime" => DataType::DateTime,
-        "timestamp" | "timestamptz" => DataType::Timestamp {
-            precision: None,
-            with_tz: base.ends_with("tz"),
-        },
-        "time" => DataType::Time { precision: None },
-        "blob" | "bytea" | "binary" | "varbinary" => DataType::Blob,
-        _ => DataType::Text,
+/// 类型串 → `ast::DataType`：交给上游解析器，而不是手写 match
+///
+/// 旧实现是 18 条 `match` + `Text` 兜底，两个真实缺陷：`varchar(255)` 的长度被丢掉、
+/// 自定义域类型（`my_domain`）被错标成 TEXT。上游 `parse_data_type_with_udt` 认长度/精度，
+/// 认不出的类型按 `UserDefined` **原样保留**（不再假装它是 TEXT）。
+fn parse_type_name(name: &str, dialect: Dialect) -> DataType {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return DataType::Text;
     }
+    sqlglot_rust::parse_data_type_with_udt(trimmed, dialect)
+        .unwrap_or_else(|_| DataType::UserDefined(trimmed.to_string()))
+}
+
+/// 类型串规范化（对外出口）：驱动 / 目录报的类型名 → 展示用规范标签
+///
+/// 只出 `String`，不把上游 `DataType` 漏出 crate；口径与 [`data_type_label`] 一致。
+#[must_use]
+pub fn normalize_type_name(name: &str, dialect: SqlDialect) -> String {
+    data_type_label(&parse_type_name(name, to_inner_dialect(dialect)))
 }
 
 /// 类型 → 展示标签（只覆盖驱动常见类型，其余退化为 Debug 文本）
@@ -318,26 +398,13 @@ pub fn data_type_label(data_type: &DataType) -> String {
             }
         }
         DataType::Blob => "BLOB".to_string(),
+        // 自定义域 / 未知类型：保留名字本身。`format!("{other:?}")` 会输出
+        // `UserDefined("my_domain")` 这种开发者串，用户看不懂，也不能拿去做匹配
+        DataType::UserDefined(name) | DataType::Unknown(name) => name.to_uppercase(),
         other => format!("{other:?}"),
     }
 }
 
-/// 调用方表目录 → `MappingSchema`
-fn mapping_schema(dialect: Dialect, tables: &[TypedTable]) -> Result<MappingSchema, String> {
-    let mut schema = MappingSchema::new(dialect);
-    for table in tables {
-        let path: Vec<&str> = table.qualified_name.split('.').collect();
-        let columns: Vec<(String, DataType)> = table
-            .columns
-            .iter()
-            .map(|(name, ty)| (name.clone(), parse_type_name(ty)))
-            .collect();
-        schema
-            .replace_table(&path, columns)
-            .map_err(|e| format!("表目录组装失败（{}）：{e}", table.qualified_name))?;
-    }
-    Ok(schema)
-}
 
 // ===========================================================================
 // 3. 列级血缘（需要表目录）
@@ -356,25 +423,15 @@ pub struct LineageStep {
 
 /// 追一条输出列的列级血缘（`column` 是输出列名或别名）
 ///
-/// `tables` 为空 → 返回空（没有元数据时上游只能给空图，报错反而更吵）。
+/// 纯表达式列（`amount * 2 AS doubled`）不靠目录也能追出结构；要穿透到**源表列**
+/// （`source_name` 非空）才需要目录。所以不再"没目录就返回空"。
 pub fn lineage_of_column(
     sql: &str,
     dialect: SqlDialect,
     column: &str,
     tables: &[TypedTable],
 ) -> Result<Vec<LineageStep>, String> {
-    if tables.is_empty() {
-        return Ok(Vec::new());
-    }
-    let inner = to_inner_dialect(dialect);
-    let schema = mapping_schema(inner, tables)?;
-    let config = LineageConfig {
-        dialect: inner,
-        trim_qualifiers: true,
-        sources: Default::default(),
-    };
-    let graph =
-        sqlglot_rust::lineage_sql(column, sql, &schema, &config).map_err(|e| e.to_string())?;
+    let graph = lineage_graph_with(sql, dialect, column, &SliceCatalog(tables))?;
     let mut steps = Vec::new();
     collect_lineage(&graph.node, &mut steps);
     Ok(steps)
@@ -389,6 +446,73 @@ fn collect_lineage(node: &LineageNode, out: &mut Vec<LineageStep>) {
     for child in &node.downstream {
         collect_lineage(child, out);
     }
+}
+
+// ===========================================================================
+// 3.5 血缘图输出（mermaid / dot）
+// ===========================================================================
+
+/// 血缘图：**图**给界面（mermaid / dot），扁平 [`LineageStep`] 给逐行列表
+///
+/// 旧出口把上游的图拍平成 `Vec<LineageStep>`，把现成的 `to_mermaid` / `to_dot` 丢了；
+/// 血缘面板要画图就得再用这层。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageDiagram {
+    /// mermaid 流程图（可直接贴进文档 / 面板 / Markdown 预览）
+    pub mermaid: String,
+    /// Graphviz dot（要离线出图或接 dot 渲染时用）
+    pub dot: String,
+    /// 这条链路上游到的表（去重后的全限定名）
+    pub tables: Vec<String>,
+    /// 这条链路上游到的列（节点名）
+    pub columns: Vec<String>,
+}
+
+/// 列级血缘图（目录来自 `&[TypedTable]`，旧调用不用改签名）
+pub fn lineage_diagram(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    tables: &[TypedTable],
+) -> Result<LineageDiagram, String> {
+    lineage_diagram_with(sql, dialect, column, &SliceCatalog(tables))
+}
+
+/// 列级血缘图（目录按需拉取：只问 SQL 里出现的表）
+pub fn lineage_diagram_with(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    catalog: &dyn TableCatalog,
+) -> Result<LineageDiagram, String> {
+    let graph = lineage_graph_with(sql, dialect, column, catalog)?;
+    Ok(LineageDiagram {
+        mermaid: graph.to_mermaid(),
+        dot: graph.to_dot(),
+        tables: graph.source_tables(),
+        columns: graph
+            .source_columns()
+            .into_iter()
+            .map(|node| node.name.clone())
+            .collect(),
+    })
+}
+
+/// 上游血缘图（**私有**：`LineageGraph` 是外部类型，不出 crate）
+fn lineage_graph_with(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    catalog: &dyn TableCatalog,
+) -> Result<sqlglot_rust::LineageGraph, String> {
+    let inner = to_inner_dialect(dialect);
+    let schema = schema_from_catalog(dialect, sql, catalog)?;
+    let config = LineageConfig {
+        dialect: inner,
+        trim_qualifiers: true,
+        sources: Default::default(),
+    };
+    sqlglot_rust::lineage_sql(column, sql, &schema, &config).map_err(|e| e.to_string())
 }
 
 // ===========================================================================
@@ -477,6 +601,22 @@ pub fn pushdown_sql(sql: &str, dialect: SqlDialect) -> Result<String, String> {
     let statement = parse(sql, inner).map_err(|e| e.to_string())?;
     let rewritten: Statement = pushdown_predicates(statement);
     Ok(generate(&rewritten, inner))
+}
+
+// ===========================================================================
+// 5.5 整条优化管线
+// ===========================================================================
+
+/// 跑上游 `optimize` 全管线，返回改写后的 SQL（原方言重新生成）
+///
+/// 与 [`pushdown_sql`] 的差别：那个只做谓词下推；这个连**常量折叠、布尔化简、
+/// 子查询展开**一起做（上游 `optimizer::optimize` 的四段）。上游返回 `Err` 时原样透传，
+/// 不自己吞掉——"改了但没告诉你"比"没改"更糟。
+pub fn optimize_sql(sql: &str, dialect: SqlDialect) -> Result<String, String> {
+    let inner = to_inner_dialect(dialect);
+    let statement = parse(sql, inner).map_err(|e| e.to_string())?;
+    let optimized = sqlglot_rust::optimizer::optimize(statement).map_err(|e| e.to_string())?;
+    Ok(generate(&optimized, inner))
 }
 
 // ===========================================================================
