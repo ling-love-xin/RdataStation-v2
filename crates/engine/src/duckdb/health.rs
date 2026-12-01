@@ -156,10 +156,12 @@ fn read_version(conn: &Connection) -> Result<String, CoreError> {
 fn read_settings(conn: &Connection) -> Result<EngineSettingsView, CoreError> {
     let raw = conn
         .query_row(
+            // `threads` 在新版 DuckDB 里是 BIGINT 而不是 VARCHAR（旧版是字符串），
+            // 统一 CAST 成字符串再取，避免逐版本分支。
             "SELECT current_setting('memory_limit'), \
                     current_setting('temp_directory'), \
                     current_setting('max_temp_directory_size'), \
-                    current_setting('threads')",
+                    CAST(current_setting('threads') AS VARCHAR)",
             [],
             |row| {
                 Ok((
