@@ -4053,6 +4053,30 @@ fn edit_overlay_wins_over_base_rows_without_mutating_them() {
     assert!(matches!(grid.rows.cell(0, 1), Some(CellValue::Text(v)) if v == "keep"));
 }
 
+/// 【E 刀】导出列序：按用户显示序，隐藏列仍留在序里（只调序不删列）
+#[test]
+fn ordered_column_indices_keeps_hidden_columns_in_display_order() {
+    use crate::store::Rows;
+    let rows = Rows::from_text(vec![vec![
+        "1".to_string(),
+        "2".to_string(),
+        "3".to_string(),
+    ]]);
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        rows,
+    );
+    grid.set_display_order(vec!["c".to_string(), "a".to_string(), "b".to_string()]);
+    grid.hide_column(1); // 隐藏 b
+    assert_eq!(grid.view_column_indices(), vec![2, 0], "可见序跳过隐藏列");
+    assert_eq!(
+        grid.ordered_column_indices(),
+        vec![2, 0, 1],
+        "导出序保留隐藏列，只按显示序排"
+    );
+}
+
 /// 【C2 刀】同一份数据（同修订号 + 同列形状）再同步：行缓冲不重灌，视图状态不被拆掉；
 /// 内容真变了（新修订号）必须重灌。
 #[test]

@@ -32,6 +32,53 @@ pub fn encode_rows(
     encode_rows_at(entry, format, table, None, rows, None)
 }
 
+/// 【E】按**用户可见列序**编码（`order[i]` = 视图第 `i` 列对应的数据列下标）。
+///
+/// 口径（已拍板）：
+/// - **只调列序，隐藏列仍导出**：隐藏只影响画不画，不影响导出内容；
+/// - 顺序由网格给（`ResultGridDelegate::ordered_column_indices`），导出层不自己猜；
+/// - 行文本 / NULL 位图一起按同一套 `order` 投影——位图不跟序，NULL 会算到别人头上。
+///
+/// `order` 为空或正好是数据序时退化为 [`encode_rows_at`]（不多做一次投影）。
+pub fn encode_view(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    table: &str,
+    key: Option<&RowKey>,
+    order: &[usize],
+) -> String {
+    if !entry.has_grid() {
+        return String::new();
+    }
+    // 只接受落在结果列范围内的下标；越界项丢弃（宁可比给错列，也不给错位）
+    let order: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|&column| column < entry.columns.len())
+        .collect();
+    let identity =
+        order.len() == entry.columns.len() && order.iter().enumerate().all(|(ix, &data)| ix == data);
+    if order.is_empty() || identity {
+        return encode_rows_at(entry, format, table, key, &entry.rows.matrix_text(), None);
+    }
+    // 行文本按视图列序投影：**一次边界物化**（与 identity 档的整份文本同一量级）
+    let rows: Vec<Vec<String>> = (0..entry.rows.len())
+        .map(|row| {
+            order
+                .iter()
+                .map(|&column| entry.rows.text_at(row, column).unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    let mut view = entry.clone();
+    view.columns = order
+        .iter()
+        .map(|&column| entry.columns[column].clone())
+        .collect();
+    view.nulls = entry.nulls.permute_columns(&order);
+    encode_rows_at(&view, format, table, key, &rows, None)
+}
+
 /// 一行的 NULL 真值来源：**整份结果的行下标** + 整份结果的 validity 位图
 ///
 /// 导出时 `rows` 可能只是整份结果的子集（筛选后导出），行下标要跟着走，否则位图会错位
@@ -668,6 +715,37 @@ mod tests {
             text, "id,name,note\n1,\"a,b\",\"say \"\"hi\"\"\"\n2,\"line\nbreak\",",
             "逗号 / 引号 / 换行按 RFC 4180 转义；无位图时文本 NULL 仍判空 → 裸空字段（C8i）"
         );
+    }
+
+    /// 【E】按视图列序导出：列名 / 值 / NULL 位图同一套置换；隐藏列只是不画，不影响导出
+    #[test]
+    fn encode_view_reorders_columns_and_keeps_null_alignment() {
+        use ::shared::Value;
+        let entry = entry(
+            &["id", "name", "note"],
+            &[&["1", "a", "NULL"], &["2", "b", "note"]],
+        )
+        .with_nulls(::shared::NullBits::from_values(&[
+            vec![
+                Value::Text("1".to_string()),
+                Value::Text("a".to_string()),
+                Value::Null,
+            ],
+            vec![
+                Value::Text("2".to_string()),
+                Value::Text("b".to_string()),
+                Value::Text("note".to_string()),
+            ],
+        ]));
+        // 视图序：note, id, name（三列全在，隐藏列不排除）
+        let text = crate::export::encode_view(&entry, ExportFormat::Csv, "orders", None, &[2, 0, 1]);
+        assert_eq!(
+            text, "note,id,name\n,1,a\nnote,2,b",
+            "列名 / 值按同一置换；note 的真 NULL 置换后仍落在第一格（裸空）"
+        );
+        // 空序 / 数据序 = 与旧口径一致（不多做投影）
+        let same = crate::export::encode_view(&entry, ExportFormat::Csv, "orders", None, &[]);
+        assert_eq!(same, encode(&entry, ExportFormat::Csv, "orders"));
     }
 
     /// 【C8i】CSV 数据区按真值三分清：真 NULL → 裸空；空串 → `""`；字面 `NULL` → `NULL`

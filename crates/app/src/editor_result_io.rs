@@ -52,10 +52,13 @@ pub(crate) fn export_body(
     entry: &ResultEntry,
     format: ExportFormat,
     index: usize,
+    order: Option<&[usize]>,
 ) -> Result<ExportBody, String> {
     if !entry.has_grid() {
         return Err("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string());
     }
+    // 【E】导出按用户显示列序（隐藏列仍导出，只调序不删列）；拿不到视图序就按数据序
+    let order = order.unwrap_or(&[]);
     let stem = export::default_table_name(Some(entry.sql.as_str()), index);
     let file_stem = export::default_file_name(Some(entry.sql.as_str()), index, format);
     // 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）
@@ -66,9 +69,9 @@ pub(crate) fn export_body(
 
     let body = match format {
         ExportFormat::Csv | ExportFormat::Json | ExportFormat::WhereClause => {
-            export::encode(entry, format, "")
+            export::encode_view(entry, format, "", None, order)
         }
-        ExportFormat::Insert => export::encode(entry, format, &stem),
+        ExportFormat::Insert => export::encode_view(entry, format, &stem, None, order),
         ExportFormat::SqlUpdates => {
             let Some(key) = entry
                 .key_columns
@@ -81,7 +84,7 @@ pub(crate) fn export_body(
                         .to_string(),
                 );
             };
-            export::encode_rows_at(entry, format, &stem, Some(&key), &entry.rows.matrix_text(), None)
+            export::encode_view(entry, format, &stem, Some(&key), order)
         }
         ExportFormat::Parquet | ExportFormat::Xlsx => {
             return Err(format!(
@@ -205,11 +208,19 @@ impl EditorResultHost {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         let document = self.document(cx);
+        // 【E】用户当前显示序（隐藏列也在内）：导出跟着网格走，别自己猜
+        let order = self
+            .main_grid
+            .read(cx)
+            .delegate()
+            .ordered_column_indices();
         let prepared: Result<(ExportBody, bool), String> = {
             let store = self.store.borrow();
             let index = store.store().active_index(&document).unwrap_or(0);
             match crate::editor_result_exec::active_entry(&store, &document) {
-                Some(entry) => export_body(entry, format, index).map(|body| (body, entry.has_more)),
+                Some(entry) => {
+                    export_body(entry, format, index, Some(&order)).map(|body| (body, entry.has_more))
+                }
                 None => Err("这份文档还没有结果集".to_string()),
             }
         };
@@ -482,7 +493,7 @@ mod tests {
             &["id", "name"],
             vec![vec!["1", "a"], vec!["2", "b"]],
         );
-        let body = export_body(&entry, ExportFormat::Csv, 1).expect("CSV 应当能导出");
+        let body = export_body(&entry, ExportFormat::Csv, 1, None).expect("CSV 应当能导出");
         assert_eq!(body.stem, "orders");
         assert_eq!(body.extension, "csv");
         assert_eq!(body.rows, 2);
@@ -494,7 +505,7 @@ mod tests {
     #[test]
     fn insert_falls_back_to_result_index_name() {
         let entry = entry("SELECT 1", &["a"], vec![vec!["1"]]);
-        let body = export_body(&entry, ExportFormat::Insert, 3).expect("INSERT 应当能导出");
+        let body = export_body(&entry, ExportFormat::Insert, 3, None).expect("INSERT 应当能导出");
         assert_eq!(body.stem, "result_3");
         assert!(
             body.body.contains("INSERT INTO result_3"),
@@ -507,10 +518,11 @@ mod tests {
     #[test]
     fn sql_updates_requires_key_columns() {
         let mut entry = entry("SELECT * FROM orders", &["id", "name"], vec![vec!["1", "a"]]);
-        let refused = export_body(&entry, ExportFormat::SqlUpdates, 1).expect_err("缺键必须回绝");
+        let refused = export_body(&entry, ExportFormat::SqlUpdates, 1, None)
+            .expect_err("缺键必须回绝");
         assert!(refused.contains("键列"), "回绝理由要说清缺什么：{refused}");
         entry.key_columns = Some(vec!["id".to_string()]);
-        let body = export_body(&entry, ExportFormat::SqlUpdates, 1).expect("有键就能出");
+        let body = export_body(&entry, ExportFormat::SqlUpdates, 1, None).expect("有键就能出");
         assert!(body.body.contains("UPDATE orders SET"), "{}", body.body);
         assert!(body.body.contains("WHERE id = 1"), "{}", body.body);
     }
@@ -520,7 +532,7 @@ mod tests {
     fn duckdb_formats_are_refused_honestly() {
         let entry = entry("SELECT * FROM orders", &["id"], vec![vec!["1"]]);
         for format in [ExportFormat::Parquet, ExportFormat::Xlsx] {
-            let refused = export_body(&entry, format, 1).expect_err("DuckDB 两档必须回绝");
+            let refused = export_body(&entry, format, 1, None).expect_err("DuckDB 两档必须回绝");
             assert!(refused.contains("DuckDB"), "{}：{refused}", format.label());
         }
     }
@@ -534,7 +546,7 @@ mod tests {
             "表不存在".to_string(),
             3,
         );
-        let refused = export_body(&failed, ExportFormat::Csv, 0).expect_err("失败结果不该导出");
+        let refused = export_body(&failed, ExportFormat::Csv, 0, None).expect_err("失败结果不该导出");
         assert!(refused.contains("网格"), "{refused}");
     }
 
