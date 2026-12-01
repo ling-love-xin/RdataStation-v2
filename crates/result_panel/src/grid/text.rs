@@ -439,11 +439,10 @@ impl ResultGridDelegate {
     }
 
     /// 【P2】按可见列投影一行（隐藏列不参与复制 / 导出——用户看不到的不该拷走）；
+    /// 列序 = 用户显示序（[`ResultGridDelegate::view_column_indices`]）；
     /// 行身份两类：底层行从 `rows` 取，本地行从本地快照取，同一套可见列序。
     pub(crate) fn visible_row_values(&self, reference: RowRef) -> Vec<String> {
-        let visible: Vec<usize> = (0..self.columns.len())
-            .filter(|d| !self.is_hidden_column(*d))
-            .collect();
+        let visible = self.view_column_indices();
         match reference {
             RowRef::Data(data_ix) => visible
                 .into_iter()
@@ -481,8 +480,8 @@ impl ResultGridDelegate {
     /// 自带回落）。右击「复制整行为 JSON / INSERT」拿它与列名 / 值一并对齐。
     pub(crate) fn visible_null_flags(&self, data_ix: usize) -> Vec<bool> {
         let row = self.rows.get(data_ix);
-        (0..self.columns.len())
-            .filter(|d| !self.is_hidden_column(*d))
+        self.view_column_indices()
+            .into_iter()
             .map(|d| {
                 let text = row
                     .and_then(|cells| cells.get(d))
@@ -493,10 +492,10 @@ impl ResultGridDelegate {
             .collect()
     }
 
-    /// 【P2】可见列名（隐藏列不参与整行 JSON / INSERT）
+    /// 【P2】可见列名（隐藏列不参与整行 JSON / INSERT；列序 = 用户显示序）
     pub(crate) fn visible_column_names(&self) -> Vec<String> {
-        (0..self.columns.len())
-            .filter(|d| !self.is_hidden_column(*d))
+        self.view_column_indices()
+            .into_iter()
             .filter_map(|d| self.columns.get(d).cloned())
             .collect()
     }
