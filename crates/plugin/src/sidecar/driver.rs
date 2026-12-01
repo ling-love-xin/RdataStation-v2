@@ -1246,6 +1246,8 @@ impl Database for SidecarDatabase {
         };
 
         let page = page.map_err(|e| self.map_error(sql, e))?;
+        // 与 `run()` 同口径：这条路径也整份交付、不留游标，对端给了就当场释放。
+        release_cursor(&conn, &self.session_id, page.cursor_id.as_deref()).await;
         page.into_query_result().map_err(|e| self.map_error(sql, e))
     }
 
