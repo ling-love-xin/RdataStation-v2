@@ -268,12 +268,14 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | C1 | `5a7464c9`（merge `f7c56b64`） | `ResultEntry.rows: Rows`（`CellValue` 页 + `Arc<[Row]>` + revision；页 500 行）；追加推新页、改格只复制一页；文本只在边界物化；`is_null` 先认 `CellValue::Null` | 547 passed（含分页 / 快照 / 页级复制 5 条） |
 | C2 | `b85246ba`（merge `419245ec`） | `GridPayload.rows: Rows`；`delegate.set_data` 按（修订号 + 列形状）门控，同内容直接返回（sort / filter / 列宽不再被拆装）；`clear()` 复位修订号 | 548 passed（新增门控用例）；app 26+6+7 |
 | C3 | `a59d2e78`（merge `c2474e31`） | `delegate.rows: Rows`——网格不再物化整份文本矩阵；`Rows` 新增 `text_cow` / `grid_text_cow`（文本格借出、数值格现格式化）；取值 / 复制 / 查找 / 统计 / 文本视图 / 整份 TSV 全走 typed；排序换 typed 比较器（`Int` / `Float` 数值序、`Text` 数字串沿用旧 `parse` 口径、NULL 最前）；筛选逐格走 `CellValue` | 549 passed（新增 typed 渲染 / 排序用例）；app 26+6+7 |
+| C4 | `cut/c4-edit-overlay`（待合） | 编辑 overlay 落地：`ChangeSet::overlay()` 投影**所有状态**（Pending / Committed / Conflict）的改后值；`delegate.edits: BTreeMap<(行, 列), Option<CellValue>>`（`None` = 真 NULL）；`row_cell_text` 与 `cell_is_null` "overlay 优先、否则基座"，基座 `Rows` 不动（不 bump revision，排序 / 筛选 / 列宽不被拆）；`ResultSyncInput.edits` 随投影传入 | 550 passed（新增 overlay 显示 / 基座不变用例）；app 26+6+7 |
 
-**C3 之后的复制面**：
+**C4 之后的复制面**：
 
 - 主网格与 `ResultEntry` 共享同一 `Rows`（`clone` = 引用计数），层间**零整份复制**；单元格文本按格取（文本格借用），不再有"整集常驻第二份文本"；
 - 对比栏 / 分组页 / 输出视图各自仍会 `matrix_text()` 一份——它们是"另一份结果"或"排序后的投影"，与主网格不同源；真要收敛需先把分组投影改成 `Rows` 页重排（D 档）；
-- 编辑 overlay（`dirty` / `conflict` / `editing`）仍按 `(行, 列) -> 字符串` 存，尚未与 typed 基座对齐（下一刀）；
+- 编辑 overlay 已与 typed 基座对齐：`edits` 是独立一层（`Option<CellValue>`），渲染 / 复制 overlay 优先，基座保持原快照——提交成功后仍显示改后值（库里已写、本地不重查），重查刷新才换成新快照；
+- 导出 / 写回尚未合并 overlay（导出仍取基座 `matrix_text()`；写回以 `ChangeSet` 原文为准，两条口径当前一致）；
 - 导出 / 剪贴板 / 洞察端口是**边界物化**，按设计保留。
 
 D 档目标不变：64–128 MiB 切 packed 文本、100 万行 / 256 MiB 落盘 DuckDB、`FactFrame::value_at` 按行号窗口读；导出按视图列序。
