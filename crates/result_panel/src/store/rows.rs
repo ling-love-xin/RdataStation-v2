@@ -12,6 +12,7 @@
 //! （`as_grid_text` / `as_text`）。文本物化只发生在边界（导出、剪贴板、洞察端口），
 //! 用 [`Rows::matrix_text`] / [`Rows::row_text`] 显式取。
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -133,6 +134,24 @@ impl Rows {
     /// 一格的复制 / 导出口径文本（NULL 是空串）
     pub fn text_at(&self, row: usize, column: usize) -> Option<String> {
         self.cell(row, column).map(CellValue::as_text)
+    }
+
+    /// 一格的网格文本（借用版）：`Text` 直接借出字符串，数值 / NULL / 二进制才现场格式化
+    ///
+    /// 渲染每帧逐格取文本，走的都是这条——文本格零分配，数值格只分配这一格的短串。
+    pub fn grid_text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
+        self.cell(row, column).map(|value| match value {
+            CellValue::Text(text) => Cow::Borrowed(text.as_str()),
+            other => Cow::Owned(other.as_grid_text()),
+        })
+    }
+
+    /// 一格的复制 / 导出口径文本（借用版）
+    pub fn text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
+        self.cell(row, column).map(|value| match value {
+            CellValue::Text(text) => Cow::Borrowed(text.as_str()),
+            other => Cow::Owned(other.as_text()),
+        })
     }
 
     /// 一行按复制 / 导出口径物化（**边界**：导出 / 剪贴板 / 洞察端口）

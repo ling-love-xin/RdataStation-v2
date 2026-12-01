@@ -1175,7 +1175,7 @@ impl ResultPanel {
                 .position(|candidate| candidate.eq_ignore_ascii_case(column))?;
             let text = delegate.row_cell_text(row, display_index + 1)?;
             // 【C8d】真值：字符串 `'NULL'` 不能按 NULL 去查（会落到空值行）
-            let is_null = delegate.cell_is_null(row, display_index + 1, text);
+            let is_null = delegate.cell_is_null(row, display_index + 1, text.as_ref());
             values.push(crate::references::ReferenceValue {
                 column: column.clone(),
                 value: text.to_string(),

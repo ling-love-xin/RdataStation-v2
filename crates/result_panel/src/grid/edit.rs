@@ -165,8 +165,8 @@ impl ResultGridDelegate {
         let column = self.data_column(col_ix - 1);
         let original = self
             .row_cell_text(view_row, col_ix)
-            .unwrap_or_default()
-            .to_string();
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default();
         self.editing = Some(CellEdit {
             view_row,
             reference,
