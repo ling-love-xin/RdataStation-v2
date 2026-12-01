@@ -377,8 +377,13 @@ pub fn persist_table_at(db_path: &Path, info: &MockGenInfo) -> Result<i64, Strin
     if name.is_empty() {
         return Err("目标表名不能为空".to_string());
     }
-    // 同名表检查用一条短连接（读一眼就关）：报错要早、要好懂；文件不存在时顺带建好
-    {
+    // 同名表检查用一条短连接（读一眼就关）：报错要早、要好懂。
+    //
+    // **库文件还不存在时跳过这次预开**：没有表可撞，而「先创建文件 → 关掉 → 再 ATTACH」
+    // 会在 Windows 上留下一个瞬时窗口——刚创建的库文件可能被杀软 / 索引器抓在手里，
+    // 紧随其后的 ATTACH 就会以「另一个程序正在使用此文件」失败（全量测试里实测偶发一次）。
+    // 交给引擎一次 ATTACH 创建文件，就没有这个窗口了。
+    if db_path.exists() {
         let conn = open_analysis_db(db_path)?;
         if analysis_tables(&conn)?.iter().any(|t| t == &name) {
             return Err(format!("项目分析库已存在表 {name}：请改用「追加到既有表」"));
