@@ -1355,6 +1355,89 @@ fn switching_language_in_the_view_writes_the_portable_layer(cx: &mut TestAppCont
     assert!(docs[0].1.bookmarks.is_empty(), "书签不动");
 }
 
+/// 打开路径的读侧（B 口径）：便携层 `DocMeta.mode` 优先于扩展名推断的形态。
+///
+/// 夹具是 `.md`（按扩展名推通用）被上次切成分析：只按扩展名判的实现会让这条红；
+/// "覆盖生效"要求外壳也换（分析 = 全文一个单元卡），只看 `mode` 字段的假恢复会在这条上暴露。
+#[gpui_kit::test]
+fn opening_honours_the_mode_override_in_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/notes.md", "# hi")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.mode = Some("analysis".to_string());
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/notes.md"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert_eq!(
+            view.read(cx).mode(),
+            Mode::Analysis,
+            "便携层模式覆盖必须压过 .md 后缀"
+        );
+        assert_eq!(
+            view.read(cx).spec().shape,
+            Shape::Cells,
+            "覆盖生效后外壳也要换（分析不换单元卡不算）"
+        );
+    });
+}
+
+/// 切换模式的写侧（B 口径）：视图事件 → 便携层 `DocMeta.mode`，且按合并语义不冲掉别的字段。
+///
+/// 走真实入口 `EditorView::set_mode`（模式选择器点下去的就是它）；夹具的便携层预置了
+/// `binding`，断言它原样还在——整份重造的实现会在这条上把绑定冲掉。
+#[gpui_kit::test]
+fn switching_mode_in_the_view_writes_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.binding = Some(declared_binding("digest-c1"));
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)),
+            "换模式要报告已换"
+        );
+    });
+
+    let docs = meta.docs.lock().map(|docs| docs.clone()).unwrap_or_default();
+    assert_eq!(docs.len(), 1, "切一次模式写一次便携层");
+    assert_eq!(docs[0].0, "D:/proj/a.sql", "写回原路径");
+    assert_eq!(
+        docs[0].1.mode.as_deref(),
+        Some("analysis"),
+        "模式写进便携层（`Mode::key()`，打开侧按 `of_key` 认回来）"
+    );
+    assert!(
+        docs[0].1.binding.is_some(),
+        "合并写回：`binding` 不能被模式落盘冲掉"
+    );
+}
+
 /// 便携层绑定意图的夹具：只有 `declared` 指纹（无钉住），指纹对齐 `Connected::identity`
 fn declared_binding(digest: &str) -> BindingIntent {
     BindingIntent {

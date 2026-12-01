@@ -425,6 +425,51 @@ impl AppEditorGateway {
         }
     }
 
+    /// 便携层模式覆盖（打开路径的读侧，B 口径）：`DocMeta.mode` 在场时优先于扩展名推断的形态。
+    ///
+    /// 与语言覆盖同一时序（`materialize` 之前）：模式决定结果区档位与正文外壳，晚一步首帧就按
+    /// 错的分叉摆。`mode` 存的是 `Mode::key()`（`text` / `sql` / `analysis`）；认不出的值按扩展名，
+    /// 不悄悄换成通用（写坏的值应该看得见地失效，而不是看起来生效）。
+    fn apply_mode_override(&self, id: &DocumentId, cx: &mut App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let path = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        let target = path.display().to_string();
+        let Ok(snapshot) = meta.snapshot(&target) else {
+            tracing::debug!(document = id.as_str(), "editor: 模式覆盖跳过（便携层读失败）");
+            return;
+        };
+        let Some(key) = snapshot.portable.mode.as_deref() else {
+            return;
+        };
+        let Some(mode) = Mode::of_key(key) else {
+            tracing::debug!(
+                document = id.as_str(),
+                mode = key,
+                "editor: 便携层模式认不出，按扩展名推断"
+            );
+            return;
+        };
+        if !self.adapter.borrow_mut().set_mode(id, mode) {
+            return;
+        }
+        // 视图已在（复用 / 仅激活）：外壳也要跟上，否则状态栏写着分析而正文还是裸编辑器
+        if let Some(entity) = self.views.borrow().get(id).cloned() {
+            entity.update(cx, |view, view_cx| {
+                view.set_mode(mode, view_cx);
+            });
+        }
+    }
+
     /// 适配器规格 → 视图档案（`save_as` 换扩展名后的对齐）。
     ///
     /// 只走公开入口 `EditorView::set_language`：它一次换掉面板快照、正文档案与状态栏文案，
@@ -500,13 +545,15 @@ impl AppEditorGateway {
         self.lang_subs.borrow_mut().insert(id.clone(), sub);
     }
 
-    /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照。
+    /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照 + 便携层落盘。
     ///
-    /// 三条落点（共识 §5「模式 → 绑定」）：
+    /// 四条落点（共识 §5「模式 → 绑定」+ B 口径持久化）：
     /// - 切到 SQL：按便携层 `DocMeta.binding` **先钉住后指纹**匹配连接池，匹配到就重连；
     ///   匹配不到就保持只读，并在面板上说清"上次是哪条"（不静默绑到别的库）；
     /// - 切到通用 / 分析：解绑（session 变只读，执行按钮随谓词自然熄灭）；
-    /// - 模式本身**不落盘**（A 口径）：重会话切过的形态，重开按扩展名回原样。
+    /// - 模式落 `DocMeta.mode`（`Mode::key()`）：切过的外壳跟着文件走，重开由
+    ///   `apply_mode_override` 在建面板前恢复（与语言覆盖同口径，显式值优先于扩展名）；
+    /// - 写盘失败只记日志、不回滚：本会话的外壳已经摆好，回滚会把"点了没反应"变成"点了又跳回去"。
     fn subscribe_mode(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
         let weak = view.downgrade();
         let adapter = Rc::clone(&self.adapter);
@@ -524,6 +571,30 @@ impl AppEditorGateway {
                 return;
             }
             adapter.borrow_mut().set_mode(&document, *mode);
+            // 便携层落盘（B 口径）：显式记下这一份文档的运行时外壳
+            let path = adapter
+                .borrow()
+                .store()
+                .get(&document)
+                .and_then(|doc| doc.path().cloned());
+            if let (Some(meta), Some(path)) = (meta.as_ref(), path) {
+                let target = path.display().to_string();
+                if let Ok(snapshot) = meta.snapshot(&target) {
+                    let mut portable = snapshot.portable;
+                    // 与已存值相同就跳过（打开时的覆盖会触发一次 `ModeChanged` 重入）
+                    if portable.mode.as_deref() != Some(mode.key()) {
+                        portable.mode = Some(mode.key().to_string());
+                        if let Err(error) = meta.save_doc(&target, &portable) {
+                            tracing::warn!(
+                                document = document.as_str(),
+                                mode = mode.key(),
+                                %error,
+                                "editor: 模式落盘失败"
+                            );
+                        }
+                    }
+                }
+            }
             let (bind, missing) = match *mode {
                 Mode::Sql => match resolve_rebind(&adapter, &meta, &document) {
                     Rebind::Bound(bind, _) => (bind, None),
@@ -849,6 +920,8 @@ impl AppEditorGateway {
         // 便携层语言覆盖要在建面板之前生效：`materialize` 按适配器规格选档案，
         // 先换规格，首帧才是用户上次选的那门语言（现按扩展名判出来的只是默认）
         self.apply_language_override(&opened.id, cx);
+        // 模式同理（B 口径）：先换适配器模式，`materialize` 才知道结果区按哪一档分叉
+        self.apply_mode_override(&opened.id, cx);
         self.materialize(&opened.id, text, window, cx);
         Ok((DocKey::new(opened.id.as_str()), opened.how))
     }
@@ -889,11 +962,12 @@ impl AppEditorGateway {
             let mode = adapter.mode(id).unwrap_or(Mode::General);
             (spec, profile, doc, bind, lock, title, tier, mode)
         };
-        // 两档分叉（矩阵 §0）：SQL 单篇 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
-        // 其它可执行文档（.rdsnote 单元、有运行候选的语言）→ 输出区基础档；
-        // 剩下通用文本（Markdown / 日志）永远跑不出东西，不占分栏。
-        let is_sql = !spec.is_cells() && spec.lang() == editor_model::lang::registry::SQL;
-        let has_output = !is_sql && (spec.is_cells() || !profile.runnables.is_empty());
+        // 两档分叉（矩阵 §0）：SQL 模式 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
+        // 分析模式 / 有运行候选的非 SQL 文档 → 输出区基础档；其余通用文本永远跑不出东西、不占分栏。
+        // 判据取**模式**（已含便携层覆盖）而不是只看打开时的 spec：上次存成分析的 Markdown，
+        // 重开就应该带输出区，否则「外壳是分析、结果区按通用摆」两边各说一套。
+        let is_sql = mode == Mode::Sql;
+        let has_output = !is_sql && (mode == Mode::Analysis || !profile.runnables.is_empty());
 
         let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
         let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);

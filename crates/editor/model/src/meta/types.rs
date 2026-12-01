@@ -87,6 +87,12 @@ pub struct DocMeta {
     /// 语言覆盖（认扩展名之外时用；`None` = 按路径判）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// 运行期模式覆盖（`DocMeta.mode`，值取 `Mode::key()`：`text` / `sql` / `analysis`；
+    /// `None` = 按扩展名 / 预设推断）
+    ///
+    /// 与 `language` 是两个轴：模式只决定外壳（单元卡 / 结果区形态），不影响着色与执行语义。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,6 +112,7 @@ impl Default for DocMeta {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             language: None,
+            mode: None,
             encoding: None,
             newline: None,
             tab_size: None,
@@ -120,6 +127,7 @@ impl DocMeta {
     /// 这份文件有没有值得随文件走的元数据（空则不必建 sidecar）
     pub fn is_empty(&self) -> bool {
         self.language.is_none()
+            && self.mode.is_none()
             && self.encoding.is_none()
             && self.newline.is_none()
             && self.tab_size.is_none()
