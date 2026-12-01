@@ -760,6 +760,14 @@ impl ResultGridDelegate {
             ) {
                 return a.cmp(&b);
             }
+            // 【S1】Decimal 列取原始 i128（同列 scale 一致，精确）；此前落 `Other`
+            // 走文本序，`9.5` 会排在 `10.5` 之后。
+            if let (Some(a), Some(b)) = (
+                frame.column_decimal_i128(left, column),
+                frame.column_decimal_i128(right, column),
+            ) {
+                return a.cmp(&b);
+            }
             if let (Some(a), Some(b)) = (
                 frame.column_number(left, column),
                 frame.column_number(right, column),
