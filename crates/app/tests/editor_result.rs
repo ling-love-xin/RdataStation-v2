@@ -43,11 +43,13 @@ fn meta() -> ExecMeta {
 
 #[test]
 fn fetch_facts_land_on_the_entry_verbatim() {
-    use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit};
+    use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 
     let facts = FetchFacts {
         limit: FetchLimit::ClientSideStop,
         consistency: FetchConsistency::Moving,
+        // 本次是「取全部」撞到行数闸门：原因也要原样到条目（这正是新增字段的价值）。
+        stop: FetchStop::RowBudget,
     };
     let envelope = Envelope::new(
         "doc-1",

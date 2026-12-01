@@ -384,6 +384,28 @@ pub enum Consistency {
     Stable,
 }
 
+/// 一次取数**为什么停在这里**（`truncated = true` 时用户一定会问「为什么」）
+///
+/// `limit` 只回答「在哪一层停」（服务端 / 客户端）；同是 `ClientSideStop`，
+/// 「取全部到 100 万行」与「取全部到 256 MiB」对用户的处置建议完全不同
+/// （前者改筛选条件，后者该落盘 / 换表档），所以必须分开报，不能合并成一句「已截断」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StopReason {
+    /// 自然到底（驱动报 `exhausted = Yes`）
+    #[default]
+    Exhausted,
+    /// 驱动 / 服务端自己的上限（`LimitImpl::ServerSide` 或驱动 `extra` 判据）
+    ServerLimit,
+    /// 本次调用的页上限 `cap`（首屏 500 / 滚动续取 500 / 调用方给的任意上限）
+    Cap,
+    /// 「取全部」的**行数**闸门（引擎 `FetchAllBudget::rows`，默认 1,000,000）
+    RowBudget,
+    /// 「取全部」的**估算内存**闸门（引擎 `FetchAllBudget::bytes`，默认 256 MiB）
+    ByteBudget,
+    /// 说不清（一页都没取 / 插件对端没报原因）：如实留白，不猜
+    Unstated,
+}
+
 /// 一次取数**实际**生效的事实（与声明分离：声明是能力，这里是本次发生了什么）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -396,6 +418,8 @@ pub struct Applied {
     pub scanned_hint: Option<u64>,
     /// 本次的快照是否可能因续取而漂移（`Moving` 时审计/界面应如实提示）。
     pub consistency: Consistency,
+    /// 停下的**具体原因**（`limit` 只说层次；行数闸门与内存闸门的处置建议不同）
+    pub stop: StopReason,
 }
 
 impl Applied {
@@ -410,6 +434,7 @@ impl Applied {
             exhausted: Exhausted::Yes,
             scanned_hint: Some(rows),
             consistency: Consistency::Stable,
+            stop: StopReason::Exhausted,
         }
     }
 }

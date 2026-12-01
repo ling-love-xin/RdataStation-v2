@@ -63,8 +63,8 @@ impl SqlExecuteResult {
 /// "没走取数通道"（事务 / 写语句 / 命中缓存）不是 `ClientSideStop`，也不是 `None`：
 /// 那是"不知道"，界面必须显示"无法判定"。`scanned_hint` 不往外带（诊断数字留在引擎日志）。
 pub fn fetch_facts(applied: Option<Applied>) -> exec_channel::FetchFacts {
-    use crate::driver::fetch::{Consistency, LimitImpl};
-    use exec_channel::{FetchConsistency, FetchFacts, FetchLimit};
+    use crate::driver::fetch::{Consistency, LimitImpl, StopReason};
+    use exec_channel::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 
     let Some(applied) = applied else {
         return FetchFacts::default();
@@ -79,6 +79,15 @@ pub fn fetch_facts(applied: Option<Applied>) -> exec_channel::FetchFacts {
         consistency: match applied.consistency {
             Consistency::Moving => FetchConsistency::Moving,
             Consistency::Stable => FetchConsistency::Stable,
+        },
+        stop: match applied.stop {
+            StopReason::Exhausted => FetchStop::Exhausted,
+            StopReason::ServerLimit => FetchStop::ServerLimit,
+            StopReason::Cap => FetchStop::PageCap,
+            StopReason::RowBudget => FetchStop::RowBudget,
+            StopReason::ByteBudget => FetchStop::ByteBudget,
+            // 驱动的「说不清」到界面同样是「说不清」：不把它抬成任何一个具体原因。
+            StopReason::Unstated => FetchStop::Unknown,
         },
     }
 }

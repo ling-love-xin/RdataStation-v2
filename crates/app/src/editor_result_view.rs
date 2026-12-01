@@ -1075,15 +1075,27 @@ impl Render for EditorResultHost {
 /// - 还有下一段：说清**跨页稳不稳**（`Moving` 可能重复或跳过，`Stable` 是服务端游标）；
 /// - 一次取完且没截断：没有注意条（不为"有提示"编一句）。
 pub fn fetch_note(item: &result_panel::store::ResultEntry) -> Option<String> {
-    use editor_model::result::{FetchConsistency, FetchLimit};
+    use editor_model::result::{FetchConsistency, FetchLimit, FetchStop};
 
     let facts = item.fetch;
     if item.truncated {
-        let why = match facts.limit {
-            FetchLimit::ServerSide => "已达到服务端上限",
-            FetchLimit::ClientSideStop => "客户端读到上限就停（服务端可能已扫全表）",
-            FetchLimit::None => "驱动没有上限参数，只能全取",
-            FetchLimit::Unknown => "上限方式无法判定",
+        // 先看**为什么停**（行数闸门 / 内存闸门 / 页上限各自该给不同的下一步），
+        // 看不出原因时才退回「停在哪一层」的说法。
+        let why = match facts.stop {
+            FetchStop::RowBudget => "取全部到行数上限（1,000,000 行）——加筛选条件或减少列".to_string(),
+            FetchStop::ByteBudget => {
+                "取全部到内存上限（约 256 MiB，估算）——该落盘或改用表档".to_string()
+            }
+            FetchStop::PageCap => "已取到本次页上限".to_string(),
+            FetchStop::ServerLimit => "已达到服务端上限".to_string(),
+            _ => match facts.limit {
+                FetchLimit::ServerSide => "已达到服务端上限".to_string(),
+                FetchLimit::ClientSideStop => {
+                    "客户端读到上限就停（服务端可能已扫全表）".to_string()
+                }
+                FetchLimit::None => "驱动没有上限参数，只能全取".to_string(),
+                FetchLimit::Unknown => "上限方式无法判定".to_string(),
+            },
         };
         return Some(format!("结果不完整：{why}"));
     }

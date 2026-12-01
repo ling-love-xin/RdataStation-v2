@@ -876,7 +876,7 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
 // 取数注意条（刀 O3）：截断原因 / 跨页一致性必须说得出口
 // ---------------------------------------------------------------------------
 
-use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit};
+use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 use result_panel::store::ResultEntry;
 
 fn note_entry(truncated: bool, has_more: bool, fetch: FetchFacts) -> ResultEntry {
@@ -891,10 +891,34 @@ fn client_side_truncation_says_the_server_may_have_scanned_everything() {
     let facts = FetchFacts {
         limit: FetchLimit::ClientSideStop,
         consistency: FetchConsistency::Moving,
+        ..Default::default()
     };
     assert_eq!(
         fetch_note(&note_entry(true, false, facts)).as_deref(),
         Some("结果不完整：客户端读到上限就停（服务端可能已扫全表）")
+    );
+}
+
+/// 【#6】两道预算闸门必须分开说：行数到顶该改筛选条件，内存到顶该落盘 / 换表档。
+#[test]
+fn fetch_all_budget_reasons_are_told_apart() {
+    let rows = FetchFacts {
+        limit: FetchLimit::ClientSideStop,
+        consistency: FetchConsistency::Moving,
+        stop: FetchStop::RowBudget,
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, rows)).as_deref(),
+        Some("结果不完整：取全部到行数上限（1,000,000 行）——加筛选条件或减少列")
+    );
+
+    let bytes = FetchFacts {
+        stop: FetchStop::ByteBudget,
+        ..rows
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, bytes)).as_deref(),
+        Some("结果不完整：取全部到内存上限（约 256 MiB，估算）——该落盘或改用表档")
     );
 }
 
@@ -904,6 +928,7 @@ fn server_side_truncation_is_a_different_sentence() {
     let facts = FetchFacts {
         limit: FetchLimit::ServerSide,
         consistency: FetchConsistency::Stable,
+        ..Default::default()
     };
     assert_eq!(
         fetch_note(&note_entry(true, false, facts)).as_deref(),
@@ -917,6 +942,7 @@ fn moving_pages_warn_about_duplicates_and_skips() {
     let facts = FetchFacts {
         limit: FetchLimit::ServerSide,
         consistency: FetchConsistency::Moving,
+        ..Default::default()
     };
     assert_eq!(
         fetch_note(&note_entry(false, true, facts)).as_deref(),
@@ -930,6 +956,7 @@ fn a_clean_single_page_has_no_note() {
     let facts = FetchFacts {
         limit: FetchLimit::ServerSide,
         consistency: FetchConsistency::Stable,
+        ..Default::default()
     };
     assert_eq!(fetch_note(&note_entry(false, false, facts)), None);
 }

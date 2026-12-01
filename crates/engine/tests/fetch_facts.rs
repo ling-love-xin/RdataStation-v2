@@ -3,8 +3,8 @@
 // 为什么单独一个文件：这条映射是"引擎事实"跨到"界面语义"的唯一一道门，
 // 少一条分支就可能让状态栏把 `Unknown` 说成 `ClientSideStop`（用户看到的是假话）。
 
-use exec_channel::{FetchConsistency, FetchFacts, FetchLimit};
-use rds_engine::driver::fetch::{Applied, Consistency, Exhausted, LimitImpl};
+use exec_channel::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
+use rds_engine::driver::fetch::{Applied, Consistency, Exhausted, LimitImpl, StopReason};
 use rds_engine::services::sql_service::fetch_facts;
 
 fn applied(limit: LimitImpl, consistency: Consistency) -> Applied {
@@ -14,6 +14,12 @@ fn applied(limit: LimitImpl, consistency: Consistency) -> Applied {
         exhausted: Exhausted::Unknown,
         scanned_hint: Some(501),
         consistency,
+        stop: if limit == LimitImpl::ServerSide {
+            StopReason::ServerLimit
+        } else {
+            // 只验层次映射的用例：原因留「说不清」，别让它们顺带断言一个编出来的原因。
+            StopReason::Unstated
+        },
     }
 }
 
@@ -32,6 +38,7 @@ fn server_cursor_maps_to_stable_and_server_side() {
         FetchFacts {
             limit: FetchLimit::ServerSide,
             consistency: FetchConsistency::Stable,
+            stop: FetchStop::ServerLimit,
         }
     );
 }
@@ -48,7 +55,42 @@ fn client_side_stop_maps_to_moving() {
         FetchFacts {
             limit: FetchLimit::ClientSideStop,
             consistency: FetchConsistency::Moving,
+            // 这一条只验层次映射：原因由 `stop` 单独一条盯着（默认 = 没说原因）。
+            stop: FetchStop::Unknown,
         }
+    );
+}
+
+/// 【#6】两道预算闸门与页上限必须映射成不同的界面原因：同一句「已截断」，
+/// 「到 100 万行」与「到 256 MiB」的下一步完全不同。
+#[test]
+fn budget_reasons_reach_the_ui_distinctly() {
+    use rds_engine::driver::fetch::StopReason;
+
+    let with = |stop: StopReason| Applied {
+        limit: LimitImpl::ClientSideStop,
+        truncated: true,
+        exhausted: Exhausted::No,
+        scanned_hint: Some(1_000_000),
+        consistency: Consistency::Moving,
+        stop,
+    };
+    assert_eq!(
+        fetch_facts(Some(with(StopReason::RowBudget))).stop,
+        FetchStop::RowBudget
+    );
+    assert_eq!(
+        fetch_facts(Some(with(StopReason::ByteBudget))).stop,
+        FetchStop::ByteBudget
+    );
+    assert_eq!(
+        fetch_facts(Some(with(StopReason::Cap))).stop,
+        FetchStop::PageCap
+    );
+    // 驱动的「说不清」不得被抬成任何一个具体原因（否则界面会编理由）。
+    assert_eq!(
+        fetch_facts(Some(with(StopReason::Unstated))).stop,
+        FetchStop::Unknown
     );
 }
 

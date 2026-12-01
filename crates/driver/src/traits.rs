@@ -332,6 +332,8 @@ pub trait Database: Send + Sync {
                 scanned_hint: None,
                 // 未取数：后续若续取，仍是重跑语句，按可能漂移记。
                 consistency: Consistency::Moving,
+                // 一页都没取：没有「为什么停」这件事，如实留白。
+                stop: crate::fetch::StopReason::Unstated,
             });
         }
         let result = self.query(sql).await?;

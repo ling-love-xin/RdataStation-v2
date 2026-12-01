@@ -106,6 +106,27 @@ pub struct FetchFacts {
     pub limit: FetchLimit,
     /// 跨页是否共享同一服务端快照
     pub consistency: FetchConsistency,
+    /// 本次**为什么停**（`limit` 只说层次；同是 `ClientSideStop`，「到 100 万行」与
+    /// 「到 256 MiB」的处置建议完全不同）
+    pub stop: FetchStop,
+}
+
+/// 本次取数停下的原因（界面据此给可操作的建议，不给一句笼统的「已截断」）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FetchStop {
+    /// 没走取数通道 / 插件对端没报原因 / 一页都没取（界面只说「已截断」，不猜原因）
+    #[default]
+    Unknown,
+    /// 自然到底（本来就没有下一段）
+    Exhausted,
+    /// 驱动 / 服务端自己的上限
+    ServerLimit,
+    /// 本次调用的页上限（首屏 500 / 滚动续取 500）：还有下一段
+    PageCap,
+    /// 「取全部」的行数闸门（默认 1,000,000 行）：该加筛选条件 / 少选列
+    RowBudget,
+    /// 「取全部」的估算内存闸门（默认 256 MiB）：该落盘 / 用表档，而不是加行数
+    ByteBudget,
 }
 
 /// 上限在哪一层生效（不是 bool：两种实现的服务端代价差一个数量级）
