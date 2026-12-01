@@ -6470,7 +6470,8 @@ fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
         rows: vec![
             vec!["1".to_string(), "10".to_string()],
             vec!["2".to_string(), "20".to_string()],
-        ],
+        ]
+        .into(),
         column_types: vec![None, None],
         nulls: ::shared::NullBits::Unknown,
         table: None,
@@ -7098,7 +7099,7 @@ fn copying_column_names_is_refused_without_columns(cx: &mut gpui_kit::TestAppCon
     cx.update(|_w, app| {
         let grid = panel.read(app).grid.clone();
         grid.update(app, |state, cx| {
-            state.delegate_mut().set_data(Vec::new(), Vec::new());
+            state.delegate_mut().set_data(Vec::new(), Vec::<Vec<String>>::new());
             state.refresh(cx);
         });
     });
