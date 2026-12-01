@@ -143,7 +143,7 @@ pub fn sync_input(
 
     let grid = entry.filter(|item| item.has_grid()).map(|item| GridPayload {
         columns: item.columns.clone(),
-        rows: item.rows.matrix_text(),
+        rows: item.rows.clone(),
         // 单元格的「真 NULL」随网格走（main 侧 C8c 加的第 5 项）：网格画 NULL、导出/写回
         // 判 NULL 都读这一份位图，不再按文本猜
         nulls: item.nulls.clone(),
@@ -640,7 +640,7 @@ impl EditorResultHost {
                 (
                     entry.has_grid(),
                     entry.columns.clone(),
-                    entry.rows.matrix_text(),
+                    entry.rows.clone(),
                     entry.column_types.clone(),
                     entry.column_annotations.clone(),
                 )

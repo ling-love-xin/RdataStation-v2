@@ -17,7 +17,7 @@ use super::selection::{CellRange, GridKeyStep};
 use super::view_rows::TextFingerprint;
 use crate::ports::Presentation;
 use crate::rowset::{LocalRowSet, RowRef};
-use crate::store::ColumnType;
+use crate::store::{ColumnType, Rows};
 use ::shared::FactFrame;
 use workbench_shell::model::ColumnAnnotation;
 use workbench_shell::result_style::{ColumnHeaderExtra, TypeStylePrefs};
@@ -176,6 +176,11 @@ pub struct ResultGridDelegate {
     /// 的列名匹配会是 O(n²)）。
     pub(crate) order_cache: Vec<usize>,
     pub(crate) rows: Vec<Vec<String>>,
+    /// 【所有权 C2 刀】当前 `rows` 对应的内容修订号（`ResultEntry.rows.revision()`）。
+    ///
+    /// `set_data` 收到同一份数据（同修订号 + 同列形状）就直接返回：不重灌、不重置
+    /// 排序 / 筛选 / 列宽。`0` = 还没有数据。
+    pub(crate) data_revision: u64,
     /// 【C8c】每格 NULL 真值（与 `rows` 同一份形状；`Unknown` = 没有真值，按文本判据）
     ///
     /// `set_data` 会清成 `Unknown`（与类型 / 注释同一条时序）：面板在它之后紧跟
@@ -836,7 +841,17 @@ impl ResultGridDelegate {
     ///
     /// 这里确实持有一份行缓冲（渲染期工作副本），但**权威是 `ResultEntry`**：网格不拥有真值，
     /// 也不负责持久化。（旧注释写"网格不持有第二份真值"与事实不符，已按实际改口。）
-    pub fn set_data(&mut self, columns: Vec<String>, rows: Vec<Vec<String>>) {
+    ///
+    /// 【所有权 C2 刀】同一份数据（修订号 + 列形状都没变）再进来时**直接返回**：切签、固定、
+    /// 切对比栏这类"内容没变的同步"不会重灌行、也不会把 sort / filter / 列宽 / 隐藏 / 冻结拆掉
+    /// 再回填。文本物化（`mut` 之后那一次 `matrix_text`）只在内容真变了时才发生。
+    pub fn set_data(&mut self, columns: Vec<String>, rows: impl Into<Rows>) {
+        let rows = rows.into();
+        if self.data_revision == rows.revision() && self.columns == columns {
+            return;
+        }
+        self.data_revision = rows.revision();
+        let rows = rows.matrix_text();
         // 【空态】0 行时塞一行全空数据：DataTable 组件在 rows=0 时切到 render_empty 不画表头，
         // 用户要求空结果集也要看到字段名（DBeaver 口径）。塞一行空行让组件画表头 + 空白数据区，
         // 空态文案在状态栏/工具栏显示，不在网格里画。
@@ -1415,6 +1430,8 @@ impl ResultGridDelegate {
     pub fn clear(&mut self, text: impl Into<String>) {
         self.columns.clear();
         self.rows.clear();
+        // 【C2 刀】清空后没有任何内容可认：下一份 `set_data` 必须照常重灌
+        self.data_revision = 0;
         // 【D10-3】没行也没列时不存在「空态占位行」
         self.placeholder_row = false;
         self.column_types.clear();

@@ -116,7 +116,9 @@ impl SavedFilterSetting {
 #[derive(Debug, Clone)]
 pub struct GridPayload {
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
+    /// 行数据句柄（[`crate::store::Rows`]）：`clone` 只加一次引用计数（O(1)），
+    /// 网格按 `revision` 门控决定是否重灌——同一份数据的重复同步不再复制矩阵。
+    pub rows: crate::store::Rows,
     /// 【C8c】每格 NULL 真值（`Unknown` = 没有真值，网格退回文本判据）
     pub nulls: shared::NullBits,
     pub column_types: Vec<Option<crate::store::ColumnType>>,
