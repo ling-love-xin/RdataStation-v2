@@ -479,6 +479,19 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 - `SettingPage::icon` **R2**：17 页只有 3 页有图标，一致性待补（纯视觉）。
 - `header_style` / `sidebar_style` / `sidebar_size_range` / `pages()` **R3**：侧栏固定 200px、页头留默认内距，无定制需求。
 
+**`highlighter`（编辑器着色，2026-12-01 刀 1 起）**
+
+> §5.12 回答"这 5051 行是什么、该释放哪一段"；这里落档位。
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| `tree-sitter` / `tree-sitter-python` / `tree-sitter-sql` feature | **R1 ✅ 已落地（刀 1）** | 根 `Cargo.toml` 的 `gpui-kit` features 加三项，**不碰** `tree-sitter-languages` 全家桶（30+ grammar 全编）。`wasm_stub` 不再编。断言：`crates/editor/ui/tests/ts_highlight.rs::python_source_is_highlighted`（真拿到 keyword/function 词汇名，不是 inert 空跑） |
+| 非 SQL 着色适配器（`crates/editor/ui/src/body/ts_highlight.rs`） | **R2 ✅ 已落地（刀 1）** | 上游 `TreeSitterInputHighlighter` 与 `input_highlighter_factory()` 均 `pub(crate)`（`highlighter/mod.rs:14`）；自建薄适配器只吃 `SyntaxHighlighter` 的 `new` / `update` / `styles` 三个公开口。**复核触发**：上游公开 factory 即改为直接用 |
+| 样式"完整覆盖"收口（`fill_runs`） | **R2 ✅ 已落地（刀 1）** | 上游 `unique_styles` 裁重叠但不保证两头贴边，内核契约要求完整覆盖；ui 侧统一补 `HighlightStyle::default()`。断言：`fill_runs_pads_gaps_and_keeps_styles` / `fill_runs_drops_overlap` |
+| 后台异步 parse（150 ms debounce） | **R2（未释放）** | 依赖 `parse_input_bytes` / `apply_background_tree` / `compute_injection_layers`（全 `pub(crate)`）；现状退成 2 ms 限时同步 parse，超时保留旧树（着色停在上次成功结果）。**复核触发**：上游公开增量 / 后台口 |
+| tree-sitter 折叠（`extract_fold_ranges`） | **R2（未释放）** | `extract_fold_ranges` / `_in_range` 是 `pub(crate)`；折叠仍走 model 层 `fold::ranges`（纯文本启发）。**复核触发**：上游公开即释放 |
+| SQL 交给 tree-sitter | **R3** | 用户拍板"SQL 是核心模块"：SQL 走自研词法器，`tree-sitter-sql` 只做 >1 MB 兜底（词法对超阈值文本返回空 = 整篇不上色）。**复核触发**：词法在方言书写差异上被 `tree-sitter-sequel` 反超 |
+
 **`resizable`**：`reset_panel` / `ResizableState` **R2**（布局重置）；`with_appearance` **R3**。
 
 **`accordion`**：`keep_mounted` **R1**（收起不再卸载重建）。
@@ -621,21 +634,21 @@ R2 两项（六个弹层迁 `open_dialog`——**已收口（6/6 迁完 + 收口
 用户要求"释放 highlighter 组件、最好把自建补丁进去"。实测后**框架需要修正**：我们从未绕开组件，
 `LexHighlighter` 就是组件 `InputHighlighter` 接缝上的实现。证据链如下。
 
-**① 5051 行按 feature 三分，本仓只编译 501 行 stub**
+**① 5051 行按 feature 三分（刀 1 起树栈参与编译）**
 
 | 文件 | 行数 | 编译条件 | 本仓是否编译 |
 |---|---|---|---|
-| `highlighter.rs` | 1765 | `feature = "tree-sitter"` | ✗ |
-| `languages.rs` | 686 | 同上 | ✗ |
-| `registry.rs` | 753 | 同上 | ✗ |
-| `input_adapter.rs` | 241 | 同上 | ✗ |
+| `highlighter.rs` | 1765 | `feature = "tree-sitter"` | **✓（2026-12-01 刀 1 起）** |
+| `languages.rs` | 686 | 同上 | **✓（同上）** |
+| `registry.rs` | 753 | 同上 | **✓（同上）** |
+| `input_adapter.rs` | 241 | 同上 | **✓（同上；类型与 factory 均 `pub(crate)`，外部不可直接用）** |
 | `syntect_backend.rs` | 545 | `syntect` 且非 `tree-sitter` | ✗ |
-| `wasm_stub.rs` | 501 | 两者皆无 | **✓（唯一编译的）** |
+| `wasm_stub.rs` | 501 | 两者皆无 | ✗（刀 1 后不再编译） |
 | `mod.rs` / `language_name.rs` / `diagnostic_styles.rs` | 41 / 36 / 30 | 总是 | ✓ |
 
-依据：`Cargo.toml:130` 只开 `features = ["gpui-fast"]`；`Cargo.lock` 里 `tree-sitter*` 与 `syntect` **各 0 条**。
-所以那 3990 行解析器栈从不参与编译，`SyntaxHighlighter::new(lang).highlight(text)` 恒返回空
-（`wasm_stub.rs:20/26`）。
+> 以上是**刀 1 之前**的实测（`Cargo.toml:130` 只开 `features = ["gpui-fast"]`，`Cargo.lock` 里 `tree-sitter*` 与 `syntect` 各 0 条）。
+> **2026-12-01 刀 1 已改**：features 加 `tree-sitter-python` + `tree-sitter-sql`，树栈 4 个文件开始参与编译；
+> `wasm_stub.rs` 不再编。代价与断言见 §5.12 ⑤ 与 §5.9 的 `highlighter` 段。
 
 **② 我们用的是接缝，不是"组件外的替代品"**
 
@@ -643,8 +656,8 @@ R2 两项（六个弹层迁 `open_dialog`——**已收口（6/6 迁完 + 收口
   `update_batch`（有默认体）/ `styles` / `fold_ranges` / `fold_ranges_for_edit`（有默认体）。
   文档原话："Parser-independent syntax highlighting seam… Implementations own parsing… Base only asks for
   styled ranges and fold candidates."
-- 装配点 `crates/editor/ui/src/body/mod.rs:129`：`state.set_highlighter_factory(Rc::new(|_lang| Box::new(BodyHighlighter{ lex, fold })))`；
-  `BodyHighlighter` = `LexHighlighter`（着色）+ `fold::ranges`（折叠），把两个接缝合成内核只认的那一个。
+- 装配点 `crates/editor/ui/src/body/mod.rs` 的 `set_highlighter_factory`：按 `HighlightPlan` 分派——`TreeSitter` 给 `TreeSitterHighlighter`（tree-sitter），其余给 `BodyHighlighter`（自研词法 + 折叠 + SQL >1 MB 降级）；
+  `BodyHighlighter` = `LexHighlighter`（着色）+ `fold::ranges`（折叠）+ `TreeSitterHighlighter`（仅 SQL 超阈值兜底），把接缝合成内核只认的那一个。
 - 组件自己的默认由 `ensure_highlighter_factory`（`state.rs:1239`，语义是"不覆盖宿主已装的"）在
   `input/input.rs:575` 装入 → 与我们的装配不冲突。
 
@@ -695,19 +708,25 @@ gpui_kit::component::input::set_language_config(
 offset 落在 `TokenClass::String` → `SyntaxContext::String`，`TokenClass::Comment` → `Comment`，其余 `Code`。
 provider 必须无状态（`syntax_context.rs:13` 注释：`context_at` 每次对全文判定，内核按语言缓存 provider）。
 
-**⑤ 为什么仍不开 `tree-sitter` feature**
+**⑤ feature 已开（2026-12-01，刀 1）——原"不开"的三条理由逐条重判**
 
-- 代价：新增 `tree-sitter`、`tree-sitter-json`、`tree-sitter-sequel` 三个依赖 + C 编译，三平台 release 的
-  构建时间与二进制同步上涨，`Cargo.lock` 变更牵动 §2 版本台账与 0.12 整代升的重打成本。
-- 收益被覆盖：开了之后组件默认 factory 仍会被我们的 `set_highlighter_factory` 盖住（`ensure` 语义），
-  **同时活着两套解析器**，只有 `SyntaxContext` 会走树——而这段用词法 40 行就能答，且 `tree-sitter-sequel`
-  不区分 PG/MySQL 方言书写差异（我们的词法区分 `#` 注释与反引号标识符）。
-- 唯一值得重新评估的场景：做"多语言只读预览"（`text::TextView` 代码块 / `diff::DiffState::with_syntax_highlighter`
-  这条独立注入口）。当前只有 SQL 一种语言，不值得为它整包开 feature。
+- 原理由 1（代价）：**接受**。只开 `tree-sitter-python` + `tree-sitter-sql`（各自带 `tree-sitter` 核心与
+  `tree-sitter-json`），**不碰** `tree-sitter-languages` 全家桶（那会把 30+ grammar 全编进来）。
+  实测 `Cargo.lock` 新增 5 个包：`tree-sitter` 0.26.13 / `tree-sitter-language` 0.1.9 /
+  `tree-sitter-python` 0.23.6 / `tree-sitter-json` 0.24.8 / `tree-sitter-sequel` 0.3.13。
+- 原理由 2（两套解析器并存）：**在 SQL 上成立、在非 SQL 上不成立**。SQL 仍走 `set_highlighter_factory`
+  （自研词法）；非 SQL（Python 等）走 `HighlightPlan::TreeSitter` → 新适配器。两者按 `LangProfile.highlight`
+  分派，**同一文档只跑一套**（`body/mod.rs` 的 factory `match`）。
+- 原理由 3（唯一值得的场景是"多语言预览"）：**场景已出现**——M7 刀 1 要求"释放非 SQL 语言的着色"，
+  打开 `.py` 就要上色，正是原来说的"多语言"。方言覆盖度问题仍成立（`tree-sitter-sequel` 不区分 PG/MySQL），
+  所以 SQL 主路径不换，只做 >1 MB 兜底（方案 A）。
 
-**台账更新**：R1 新增 3 项（`set_highlighter("sql")` 给语言名、`register_syntax_context_provider("sql")`、
-`set_language_config("sql")`），R2 新增 1 项（`fold_ranges_for_edit` 增量折叠）。四项都不需要改 vendor、
-不需要新依赖。
+④ 的接线三步（`set_highlighter("sql")` / `register_syntax_context_provider` / `set_language_config`）**仍待做**，
+与刀 1 不冲突：它们服务 SQL 的语法上下文与编辑规则，不在本次范围。
+
+**台账更新**：R1 新增 3 项（同上，仍待做）+ R1 已落地 1 项（feature 开启，刀 1）；R2 新增 1 项
+（`fold_ranges_for_edit` 增量折叠，仍待做）+ R2 已落地 1 项（非 SQL 薄适配器，刀 1）；
+R3 新增 1 项（SQL 不交给 tree-sitter）。
 
 ## 6. 我们实际建在哪一层（证据）
 

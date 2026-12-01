@@ -15,6 +15,8 @@
 // 口径：
 //   - 只与 `LangProfile.highlight`（`HighlightPlan`）对齐：`None` 不上色；`Sql{dialect}` 按方言
 //     开关 `#` 行注释与反引号标识符（MySQL 系 / SQLite / DuckDB 的书写习惯差异）。
+//   - `TreeSitter` 不归这里（那是 `ts_highlight` 的活）；SQL 文档超过 `HIGHLIGHT_MAX_BYTES` 时
+//     由 `body/mod.rs` 的 `BodyHighlighter` 降级到 tree-sitter-sql（方案 A，见 `ts_highlight.rs`）。
 //   - 超过 `HIGHLIGHT_MAX_BYTES` 不上色：词法扫描是 O(n)，大文件不该每帧跑一遍。
 //   - 未闭合字符串 / 块注释按“到行尾”收尾，不影响后续 token。
 
@@ -466,6 +468,8 @@ pub fn plan_spans(text: &str, plan: HighlightPlan) -> Vec<Span> {
     match plan {
         HighlightPlan::None => Vec::new(),
         HighlightPlan::Sql { dialect } => sql_spans(text, Dialect::from_name(dialect)),
+        // 树着色不归词法层：`TreeSitter` 由 `ts_highlight::TreeSitterHighlighter` 直接接内核
+        HighlightPlan::TreeSitter { .. } => Vec::new(),
     }
 }
 

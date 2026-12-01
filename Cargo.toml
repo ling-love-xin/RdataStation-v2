@@ -127,7 +127,14 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # gpui-fast：换渲染内核（gpui-fast / gpui-fast-platform / gpui-fast-web 一并进图，
 # 与 gpui-pre 两套核心同编，二进制不双份）。开启后宿主 exe 必须自带 Windows
 # manifest（gpui-fast 的 windows-manifest-provided-by-host），见 crates/app/build.rs。
-gpui-kit = { version = "0.10.0", features = ["gpui-fast"] }
+# tree-sitter 只在**非 SQL 语言**上着色（SQL 仍是自研词法器，见
+# `crates/editor/ui/src/body/highlight.rs`）；`tree-sitter-sql` 只为 SQL 文档超过 1 MB 时兜底。
+# 语法包按语言单独开（`tree-sitter-languages` 是全家桶，会把 30+ grammar 全编进来）。
+gpui-kit = { version = "0.10.0", features = [
+    "gpui-fast",
+    "tree-sitter-python",
+    "tree-sitter-sql",
+] }
 
 # ===== 分析引擎与数据库驱动 =====
 # arrow 主版本由 duckdb 决定（两端之间传 RecordBatch，必须是同一 arrow），

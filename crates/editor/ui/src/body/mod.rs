@@ -14,6 +14,7 @@ pub mod highlight;
 pub mod hover;
 pub mod inlay;
 pub mod signature;
+pub mod ts_highlight;
 
 pub use colsel::{is_multi_line, normalize_offsets, BlockSelect};
 pub use completion::{build as build_completion, CompletionView, Item as CompletionViewItem, Match};
@@ -30,6 +31,7 @@ pub use highlight::{
     plan_spans, sql_spans, Dialect, LexHighlighter, Span, TokenClass, HIGHLIGHT_MAX_BYTES,
 };
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
+pub use ts_highlight::{fill_runs, TreeSitterHighlighter, SYNC_PARSE_TIMEOUT};
 pub use signature::{from_help as signature_help, ParamSegment, SignatureHelpView, SignatureView};
 
 use std::ops::Range;
@@ -37,7 +39,7 @@ use std::rc::Rc;
 
 use editor_model::fold::FoldPlan;
 use editor_model::indent::IndentRules;
-use editor_model::lang::{HighlightPlan, LangProfile};
+use editor_model::lang::{HighlightPlan, LangProfile, TREE_SITTER_SQL_LANG};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration, GutterDecorationCollection,
     InputEdit, InputHighlighter, RopeExt as _, TabSize,
@@ -47,8 +49,20 @@ use gpui_kit::*;
 
 /// 正文高亮器：词法着色 + 折叠候选，两个内核接缝合成一个（内核只认一个 `InputHighlighter`）
 struct BodyHighlighter {
+    /// 着色方案（决定 `>1 MB` 的 SQL 是否要降级到 tree-sitter）
+    plan: HighlightPlan,
     lex: LexHighlighter,
+    /// SQL 文档超过 `HIGHLIGHT_MAX_BYTES` 时的兜底（方案 A：自研词法不扫大文本，交给 tree-sitter-sql）
+    ts: Option<TreeSitterHighlighter>,
+    /// 本次走的是 ts 还是词法（`styles` 是只读口，判据得由 `update` 记住）
+    ts_active: bool,
     fold: FoldPlan,
+}
+
+impl BodyHighlighter {
+    fn new(plan: HighlightPlan, fold: FoldPlan) -> Self {
+        Self { plan, lex: LexHighlighter::new(plan), ts: None, ts_active: false, fold }
+    }
 }
 
 impl InputHighlighter for BodyHighlighter {
@@ -64,6 +78,16 @@ impl InputHighlighter for BodyHighlighter {
         window: &mut Window,
         cx: &mut Context<EditorState>,
     ) {
+        // 方案 A：SQL 仍走自研词法器；只有超过阈值的 SQL 文档才把着色交给 tree-sitter-sql
+        // （词法器对 >1 MB 直接返回空，等于整篇不上色——这正是这里要补的洞）。
+        if text.len() > HIGHLIGHT_MAX_BYTES && matches!(self.plan, HighlightPlan::Sql { .. }) {
+            let fold = self.fold;
+            let ts = self.ts.get_or_insert_with(|| TreeSitterHighlighter::with_fold(TREE_SITTER_SQL_LANG, fold));
+            ts.update(edit, text, folding, window, cx);
+            self.ts_active = true;
+            return;
+        }
+        self.ts_active = false;
         self.lex.update(edit, text, folding, window, cx);
     }
 
@@ -72,6 +96,11 @@ impl InputHighlighter for BodyHighlighter {
         range: &std::ops::Range<usize>,
         resolver: &dyn gpui_kit::base::input::HighlightStyleResolver,
     ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+        if self.ts_active {
+            if let Some(ts) = self.ts.as_ref() {
+                return ts.styles(range, resolver);
+            }
+        }
         self.lex.styles(range, resolver)
     }
 
@@ -128,12 +157,16 @@ impl EditorBody {
             let mut state = EditorState::new(window, cx);
             state.set_value(text, window, cx);
             if needs_highlighter {
+                // 分派：非 SQL 语言交给 tree-sitter；SQL 走自研词法（>1 MB 时 BodyHighlighter 内部降级）
                 state.set_highlighter_factory(
                     Rc::new(move |_language: &str| {
-                        Some(Box::new(BodyHighlighter {
-                            lex: LexHighlighter::new(plan),
-                            fold,
-                        }) as Box<dyn InputHighlighter>)
+                        let highlighter: Box<dyn InputHighlighter> = match plan {
+                            HighlightPlan::TreeSitter { lang } => {
+                                Box::new(TreeSitterHighlighter::with_fold(lang, fold))
+                            }
+                            _ => Box::new(BodyHighlighter::new(plan, fold)),
+                        };
+                        Some(highlighter)
                     }),
                     cx,
                 );
