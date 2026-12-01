@@ -158,6 +158,18 @@ pub struct SqlExecuteOptions {
     /// `true` = `cap = None`，一直翻页到驱动报到底。代价如实说：**没有内存上界**，
     /// 且**不进查询缓存**——缓存里存的是某一档行数，拿它冒充「全部」就是失真。
     pub fetch_all: bool,
+    /// 【续取】从已加载行之后继续：`None` = 首屏 / 整取；`Some(n)` = 跳过前 n 行再取一页
+    ///
+    /// 由结果区「取下一段」填（`n` = 当前已加载行数）。引擎把它落成窗口包装
+    /// （[`window_sql`]：先跳 `offset` 再 `LIMIT`），所以**续取是重跑**：`ORDER BY`
+    /// 不稳时两页之间可能重复 / 跳过行 —— 事实经 `Applied.consistency = Moving`
+    /// 如实上报，界面不许说成稳定游标。
+    ///
+    /// 边界两条：
+    /// - `Some(0)` 与 `None` 等价（首屏没有「跳过 0 行」这回事）；
+    /// - 与 `fetch_all` 同置时 `after_row` 被忽略：取全部是「从头一直到底」，
+    ///   续取一页是「从第 n 行再拿 500」，两者不是同一件事，引擎不替调用方猜。
+    pub after_row: Option<usize>,
 }
 
 /// 把一条查询套成**窗口**（`LIMIT n OFFSET m`）——分段抓取的取数方式
@@ -554,6 +566,8 @@ impl SqlService {
                     dml_confirmed: false,
                     // 分段抓取自己就是「一段」，不该再被"取全部"放大成一次拉满
                     fetch_all: false,
+                    // 窗口已经在 `window.sql` 里（本函数自己算的 offset），不让引擎再跳一次
+                    after_row: None,
                 },
             )
             .await;
@@ -910,13 +924,30 @@ impl SqlService {
                 self.remember_schema(&tx_key, desired_schema);
             }
             if is_dql {
+                // 【续取】`after_row > 0` 且不是「取全部」：先跳行、再取一页。
+                //
+                // 跳行落在 SQL 里（`window_sql`）而不是驱动游标：四个内置驱动的取数路径
+                // 都是一次拿全，用窗口是四个方言都认的写法（取舍见 `window_sql` 注释）。
+                // 走到这里说明调用方明确要「从第 n 行再拿一页」，引擎不猜它想要什么。
+                let (fetch_sql, fetch_cap) = match options.after_row {
+                    Some(offset) if offset > 0 && !fetch_all => {
+                        let page = cap.unwrap_or(DEFAULT_FETCH_ROWS as u64) as usize;
+                        match window_sql(sql, page, offset) {
+                            Some(wrapped) => (wrapped, Some(page as u64)),
+                            // `is_dql` 已保证是查询；分类与包装算法不一致时按首屏处理，
+                            // 不编一个「续取成功」。
+                            None => (sql.to_string(), cap),
+                        }
+                    }
+                    _ => (sql.to_string(), cap),
+                };
                 run_plain_paged(
                     &self.manager,
                     &db,
-                    sql,
+                    &fetch_sql,
                     effective_timeout,
                     &conn_key,
-                    cap,
+                    fetch_cap,
                 )
                 .await
                 .map(|(r, a)| (r, Some(a)))
@@ -998,8 +1029,7 @@ impl SqlService {
                 elapsed_ms,
                 None,
                 if is_dql {
-                    // 用方法而**不是字段**：native 驱动只填 Arrow `batches`，
-                    // `QueryResult.total_rows` 字段恒为 0（见架构 §12 #21）
+                    // 行数从载荷现算（S0a-2 起载荷唯一权威：行式数长度 / 列式累加批行数）
                     Some(result.total_rows() as u64)
                 } else {
                     None
@@ -1689,6 +1719,104 @@ mod tests {
             crate::driver::fetch::Consistency::Moving,
             "两页以上必是多次 execute_paged：不能标 Stable"
         );
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 【续取】`after_row` = 已加载行数：跳过前 n 行再拿一页，末尾如实报到底。
+    ///
+    /// 钉住三件事：① 真的跳行了（600 行表首屏 500，续取只剩 100，而不是又给 500）；
+    /// ② 续取是重跑（`Moving`），不许标 Stable；③ `Some(0)` 与 `None` 等价。
+    #[tokio::test]
+    async fn after_row_continues_from_the_next_page() {
+        use crate::driver::fetch::{Consistency, Exhausted};
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-after-row-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("续取单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        db.query("CREATE TABLE t (n INTEGER)")
+            .await
+            .expect("建表");
+        db.query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await
+        .expect("灌数据");
+
+        let service = SqlService::new(manager.clone());
+
+        // 首屏：500 行，还有 100 行没取
+        let first = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                SqlExecuteOptions {
+                    record_history: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("首屏");
+        let first_applied = first.applied.expect("走取数通道");
+        assert_eq!(first.result.total_rows(), 500, "首屏 500");
+        assert_ne!(
+            first_applied.exhausted,
+            Exhausted::Yes,
+            "600 行只拿了 500，不许报到底"
+        );
+
+        // 续取：跳过前 500 行再拿一页 → 只剩最后 100 行
+        let next = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                SqlExecuteOptions {
+                    record_history: false,
+                    after_row: Some(500),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("续取");
+        let next_applied = next.applied.expect("续取也走取数通道");
+        assert_eq!(
+            next.result.total_rows(),
+            100,
+            "跳行没生效就会又给 500 行——这一行就是证据"
+        );
+        assert_eq!(next_applied.exhausted, Exhausted::Yes, "这一页就是到底");
+        assert!(!next.truncated, "取到底不算截断");
+        assert_eq!(
+            next_applied.consistency,
+            Consistency::Moving,
+            "续取是重跑 + 跳行：跨页可能漂移，不许标 Stable"
+        );
+
+        // 边界：`Some(0)` 与 `None` 等价（首屏），不是「续取 0 行」
+        let zero = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                SqlExecuteOptions {
+                    record_history: false,
+                    after_row: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("after_row=0");
+        assert_eq!(zero.result.total_rows(), 500, "跳过 0 行 != 续取");
 
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(&path);

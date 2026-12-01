@@ -440,6 +440,28 @@ impl EditorResultHost {
                 None
             }
 
+            // ---------- 取全部的第一跳（刀 1b）：先问一声，用户点「继续」才真发 ----------
+            //
+            // 对齐 DBeaver `readAllData` 的次序（`ResultSetViewer:4426-4459`）：
+            // !isHasMoreData() 静默返回 → 确认弹窗 → 确认过了才 `runDataPump`。
+            // 判定读当前条目（`ResultEntry::can_fetch_more`）：没有下一段时不弹、
+            // 不重跑，只回一句「已经取完了」——白弹一次确认框才是失礼。
+            ResultRequest::AskFetchAll => {
+                let more = {
+                    let store = self.store.borrow();
+                    store.active(&document).is_some_and(|entry| entry.can_fetch_more())
+                };
+                if more {
+                    self.panel
+                        .update(cx, |p, cx| p.open_fetch_all_confirm(window, cx));
+                } else {
+                    self.panel.update(cx, |p, cx| {
+                        p.set_notice(Some("已经取完了：这份结果没有更多行".into()), cx)
+                    });
+                }
+                None
+            }
+
             // ---------- 标签重命名态（要 window 建/回填输入框）----------
             ResultRequest::BeginRename(index) => {
                 self.panel
@@ -883,11 +905,12 @@ impl EditorResultHost {
             }
 
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
-            // Refresh / FetchMore / FetchAll / AskFetchAll / CountRows /
+            // Refresh / FetchMore / FetchAll / CountRows /
             // RunFilterAsQuery / NavigateHistory(To) / ApplyFilterSettings /
             // CommitPending / Analysis / AnalysisCustom /
             // RequestInsightColumn / OpenReferenceRows /
             // LocateError / RunGroupingQuery
+            // （AskFetchAll 已在上方就地拦下：弹确认浮层是宿主的事，不进执行队列）
             // （Export / LoadReferences / OpenReferenceTarget / SaveValue /
             //  OpenValueExternally 已在上方就地落在宿主，见 `editor_result_io`；
             //  GoPage / GoRow 见 `editor_result_nav`；OpenResultPanelSettings 已派发窗口动作；

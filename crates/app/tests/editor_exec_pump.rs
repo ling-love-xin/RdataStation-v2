@@ -362,7 +362,7 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
     {
         let mut landed = store.borrow_mut();
         landed.record(
-            &Envelope::new("doc-1", "run-1", Some(10), Outcome::Table(two_columns())).with_meta(
+            Envelope::new("doc-1", "run-1", Some(10), Outcome::Table(two_columns())).with_meta(
                 ExecMeta {
                     sql: "select id, name from t".to_string(),
                     connection: Some("本地 DuckDB".to_string()),

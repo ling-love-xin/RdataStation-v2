@@ -34,7 +34,7 @@ use crate::driver::fetch::{
 };
 use crate::driver::traits::DynDatabase;
 use shared::error::{CoreError, DatabaseError};
-use shared::models::{ArrowBatch, QueryResult, Value};
+use shared::models::{ArrowBatch, QueryPayload, QueryResult, Value};
 
 /// 首屏档位（出厂 500：先让人看见前 500 行）。
 pub const FIRST_PAGE: u32 = 500;
@@ -227,14 +227,16 @@ async fn cursor_loop(
         consistency: last.consistency,
     };
 
-    let mut result = QueryResult::empty();
-    result.columns = columns;
-    if !batches.is_empty() {
-        result = QueryResult::with_batches(result.columns, batches, Some(true));
+    // 装配：批优先（列式单一权威），批全空才说明驱动走的是降级行值通道
+    let mut result = if !batches.is_empty() {
+        QueryResult::with_batches(columns, batches, Some(true))
     } else {
-        result.rows = rows;
-        result.total_rows = result.rows.len() as u32;
-    }
+        QueryResult {
+            columns,
+            payload: QueryPayload::Rows(rows),
+            ..Default::default()
+        }
+    };
 
     if let Some(limit) = cap {
         if result.total_rows() as u64 > limit {
@@ -359,14 +361,16 @@ pub async fn fetch(
         consistency,
     };
 
-    let mut result = QueryResult::empty();
-    result.columns = columns;
-    if !batches.is_empty() {
-        result = QueryResult::with_batches(result.columns, batches, Some(true));
+    // 装配：批优先（列式单一权威），批全空才说明驱动走的是降级行值通道
+    let mut result = if !batches.is_empty() {
+        QueryResult::with_batches(columns, batches, Some(true))
     } else {
-        result.rows = rows;
-        result.total_rows = result.rows.len() as u32;
-    }
+        QueryResult {
+            columns,
+            payload: QueryPayload::Rows(rows),
+            ..Default::default()
+        }
+    };
 
     // 保险：页档与 cap 不整除时（环境策略给的任意值）多取的行在这里切掉。
     // 「取全部」（cap=None）不做这一步——那正是它要的东西。

@@ -441,11 +441,11 @@ pub async fn load_properties(
                 )
                 .await
             {
-                if res.rows.is_empty() {
+                let rows = res.to_rows();
+                if rows.is_empty() {
                     continue;
                 }
-                let values: Vec<String> = res
-                    .rows
+                let values: Vec<String> = rows
                     .iter()
                     .filter_map(|r| r.first().map(|v| v.to_string()))
                     .collect();

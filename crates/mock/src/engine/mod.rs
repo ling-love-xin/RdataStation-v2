@@ -769,11 +769,7 @@ impl MockEngine {
         let arrow_batch = duckdb_rows_to_arrow(&columns, &row_data)?;
         let _total = arrow_batch.num_rows();
 
-        Ok(QueryResult {
-            columns,
-            batches: vec![arrow_batch],
-            ..Default::default()
-        })
+        Ok(QueryResult::from_batches(columns, vec![arrow_batch]))
     }
 }
 

@@ -119,7 +119,7 @@ impl MetadataCacheManager {
 
         // 指纹路径（域内共享）；不可共享 / 未登记时回退 conn_id 分文件。
         let file = match crate::persistence::identity_fingerprint(conn_id) {
-            Some(fp) => format!("meta_{}.sqlite", fp),
+            Some(fp) => crate::persistence::cache_file_name(&fp),
             None => {
                 let safe_id = Self::sanitize_conn_id_for_filename(conn_id);
                 format!("conn_{}.sqlite", safe_id)
@@ -4588,7 +4588,7 @@ mod tests {
         let manager = MetadataCacheManager::new(conn_id, ConnectionType::Global, None).unwrap();
         assert_eq!(
             manager.db_path().file_name().unwrap().to_string_lossy(),
-            format!("meta_{}.sqlite", fp)
+            crate::persistence::cache_file_name(&fp)
         );
 
         // 指向同一物理库的另一条连接（不同名称）共享同一文件

@@ -66,8 +66,10 @@ pub fn columns_from_detail_rows(result: &QueryResult) -> Vec<crate::ColumnDetail
 ///
 /// **不 panic、也不吞行**：取不到值的单元格就是空串（调用方按 `is_empty` 判空）。
 pub fn batch_to_string_rows(result: &QueryResult) -> Vec<Vec<String>> {
-    let Some(batch) = result.batches.first() else {
-        return Vec::new();
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(batches) if !batches.is_empty() => &batches[0],
+        // 行式载荷（或空批）没有可读批：如实返回空（调用方按空判无内省结果）
+        _ => return Vec::new(),
     };
     let cols = batch.num_columns();
     (0..batch.num_rows())
@@ -335,13 +337,11 @@ pub fn escape_identifier(input: &str) -> String {
 ///
 /// 界面上 DML / DDL 成功时显示“影响 N 行”。`u32` 溢出按上限饱和——不假装是个精确值。
 pub fn affected_rows_result(affected: u64) -> shared::models::QueryResult {
-    shared::models::QueryResult {
-        columns: Vec::new(),
-        batches: Vec::new(),
-        affected_rows: Some(affected.min(u64::from(u32::MAX)) as u32),
-        is_read_only: Some(false),
-        ..Default::default()
-    }
+    shared::models::QueryResult::simple(
+        Vec::new(),
+        Some(affected.min(u64::from(u32::MAX)) as u32),
+        Some(false),
+    )
 }
 
 /// 取语句的首个关键字（跳过前置注释与空白）
@@ -869,7 +869,7 @@ mod tests {
         let small = affected_rows_result(3);
         assert_eq!(small.affected_rows, Some(3));
         assert!(small.columns.is_empty());
-        assert!(small.batches.is_empty());
+        assert!(small.payload_is_empty_rows());
         assert_eq!(small.is_read_only, Some(false));
 
         let huge = affected_rows_result(u64::from(u32::MAX) + 10);
@@ -1142,11 +1142,10 @@ mod columns_detail_tests {
                 )) as std::sync::Arc<dyn arrow::array::Array>
             })
             .collect();
-        let qr = shared::models::QueryResult {
-            columns: (0..13).map(|i| format!("c{i}")).collect(),
-            batches: vec![ArrowBatch::try_new(schema, arrays).expect("批")],
-            ..Default::default()
-        };
+        let qr = shared::models::QueryResult::from_batches(
+            (0..13).map(|i| format!("c{i}")).collect(),
+            vec![ArrowBatch::try_new(schema, arrays).expect("批")],
+        );
 
         let cols = columns_from_detail_rows(&qr);
         assert_eq!(cols.len(), 2);
@@ -1192,11 +1191,10 @@ mod columns_detail_tests {
                 )) as std::sync::Arc<dyn arrow::array::Array>
             })
             .collect();
-        let qr = shared::models::QueryResult {
-            columns: (0..13).map(|i| format!("c{i}")).collect(),
-            batches: vec![ArrowBatch::try_new(schema, arrays).expect("批")],
-            ..Default::default()
-        };
+        let qr = shared::models::QueryResult::from_batches(
+            (0..13).map(|i| format!("c{i}")).collect(),
+            vec![ArrowBatch::try_new(schema, arrays).expect("批")],
+        );
 
         let cols = columns_from_detail_rows(&qr);
         assert!(cols[0].is_identity);
@@ -1217,11 +1215,10 @@ mod columns_detail_tests {
         let schema = std::sync::Arc::new(Schema::new(vec![Field::new("c0", DataType::Utf8, true)]));
         let arrays: Vec<std::sync::Arc<dyn arrow::array::Array>> =
             vec![std::sync::Arc::new(StringArray::from(vec!["id"]))];
-        let qr = shared::models::QueryResult {
-            columns: vec!["c0".to_string()],
-            batches: vec![ArrowBatch::try_new(schema, arrays).expect("批")],
-            ..Default::default()
-        };
+        let qr = shared::models::QueryResult::from_batches(
+            vec!["c0".to_string()],
+            vec![ArrowBatch::try_new(schema, arrays).expect("批")],
+        );
 
         let cols = columns_from_detail_rows(&qr);
         assert_eq!(cols.len(), 1);

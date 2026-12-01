@@ -38,6 +38,8 @@ pub async fn re_execute_with_filter(
         dml_confirmed: false,
         // 下发筛选走的是「一次取完」的加速路径，不受结果集取数口径影响
         fetch_all: false,
+        // 这条路径自己已经把窗口写进 SQL（`rewrite_with_where` 等），不让引擎再跳行
+        after_row: None,
     };
 
     let result = service

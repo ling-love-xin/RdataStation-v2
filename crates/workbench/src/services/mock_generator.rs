@@ -524,13 +524,11 @@ pub fn temp_table_row_count(temp_table: &str) -> Result<Option<i64>, String> {
         .map_err(|e| format!("重读临时表行数失败：{e}"))
 }
 
-/// 预览：Arrow 批次 → 字符串网格（视图层不依赖 Arrow）。
+/// 预览：载荷行值 → 字符串网格（视图层不依赖 Arrow）。
 ///
-/// `read_preview` 只填 `batches`（`rows` 为空），取值必须经 `QueryResult::from_batches`。
+/// `read_preview` 只交付列式载荷，行值经 [`QueryResult::to_rows`] 统一取。
 fn flatten_preview(preview: &shared::models::QueryResult) -> MockPreview {
-    let rows =
-        shared::models::QueryResult::from_batches(preview.columns.clone(), preview.batches.clone())
-            .rows;
+    let rows = preview.to_rows();
     MockPreview {
         columns: preview.columns.clone(),
         rows: rows

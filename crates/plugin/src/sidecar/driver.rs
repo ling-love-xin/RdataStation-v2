@@ -863,14 +863,10 @@ impl QueryPage {
         let types: Vec<String> = columns.iter().map(|c| c.type_raw.clone()).collect();
         let batches = normalize_batches(&columns, data)?;
 
-        let total_rows = batches.iter().map(|b| b.num_rows() as u32).sum();
         Ok(QueryResult {
             columns: names,
             column_types: types,
-            // 前端 JSON 契约的那两个字段由上层按 `batches` 现算（架构 §12 #21），驱动不填
-            rows: Vec::new(),
-            total_rows,
-            batches,
+            payload: shared::models::QueryPayload::Batches(batches),
             affected_rows: affected_rows.map(|n| n as u32),
             // 影响行数只有写语句才会报：拿它当"是否只读"的提示（不复制第六份 SQL 首词启发式）
             is_read_only: Some(affected_rows.is_none()),
@@ -1978,12 +1974,11 @@ mod database_tests {
         .unwrap();
 
         for result in [&inline, &arrow] {
-            assert_eq!(result.total_rows, 1);
-            assert_eq!(result.batches.len(), 1);
+            assert_eq!(result.total_rows(), 1);
+            assert!(matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1));
             assert_eq!(result.columns, vec!["id".to_string()]);
             assert_eq!(result.column_types, vec!["bigint".to_string()]);
-            // 驱动契约：只填 batches，`rows` 留空（架构 §12 #21）
-            assert!(result.rows.is_empty());
+            // 驱动契约：纯列式载荷（S0a-2：行式权威不存在，行数从载荷现算）
             assert_eq!(result.is_read_only, Some(true));
         }
         assert_eq!(inline.total_rows(), arrow.total_rows());

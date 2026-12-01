@@ -89,12 +89,15 @@ pub struct FactFrame {
 }
 
 impl FactFrame {
-    /// 从 `QueryResult` 构造事实档；batches 为空（无类型化回执）返回 `None`，由调用方走降级档。
+    /// 从 `QueryResult` 构造事实档；载荷不是非空列式（无类型化回执）返回 `None`，
+    /// 由调用方走降级档。
     pub fn from_query_result(result: &QueryResult) -> Option<Self> {
-        if result.batches.is_empty() {
-            return None;
+        match &result.payload {
+            crate::models::QueryPayload::Batches(batches) if !batches.is_empty() => {
+                Self::new(result.columns.clone(), batches.clone()).ok()
+            }
+            _ => None,
         }
-        Self::new(result.columns.clone(), result.batches.clone()).ok()
     }
 
     /// 显式构造：空 batches 或批次间形状不一致返回 [`FactError`]。

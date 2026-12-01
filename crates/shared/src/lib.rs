@@ -38,7 +38,7 @@ pub use error::{
 };
 
 // 重新导出模型层
-pub use models::{QueryResult, Row, Value};
+pub use models::{QueryPayload, QueryResult, Row, Value};
 
 // 重新导出 NULL 真值层（显示文本与"是不是 NULL"分开携带，见 docs 与 `nulls.rs` 头注释）
 pub use nulls::{NULL_TEXT, NullBits};

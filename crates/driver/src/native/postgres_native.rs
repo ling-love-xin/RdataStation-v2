@@ -656,12 +656,12 @@ fn build_query_result(
 }
 
 fn rows_to_node_info(result: &QueryResult, kind: SchemaObjectKind) -> Vec<NodeInfo> {
-    use arrow::array::StringArray;
+    use arrow::array::{Array, StringArray};
     let mut nodes: Vec<NodeInfo> = Vec::new();
-    for row_idx in 0..result.total_rows() {
-        if let Some(batch) = result.batches.first() {
-            if row_idx < batch.num_rows() {
-                if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+    if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+        for batch in batches {
+            if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+                for row_idx in 0..arr.len() {
                     let name = arr.value(row_idx);
                     if !name.is_empty() {
                         nodes.push(NodeInfo::new(name.to_string(), kind.clone()));
@@ -677,16 +677,15 @@ fn rows_to_node_info(result: &QueryResult, kind: SchemaObjectKind) -> Vec<NodeIn
 fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
     use arrow::array::{Array, StringArray};
     let mut nodes: Vec<NodeInfo> = Vec::new();
-    for row_idx in 0..result.total_rows() {
-        let Some(batch) = result.batches.first() else {
-            break;
-        };
-        if row_idx >= batch.num_rows() {
-            continue;
-        }
-        let Some(name_arr) = batch.column(0).as_any().downcast_ref::<StringArray>() else {
-            continue;
-        };
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(batches) if !batches.is_empty() => &batches[0],
+        // 行式载荷（或空批）没有可读批：没有触发器可解析
+        _ => return nodes,
+    };
+    let Some(name_arr) = batch.column(0).as_any().downcast_ref::<StringArray>() else {
+        return nodes;
+    };
+    for row_idx in 0..name_arr.len() {
         let name = name_arr.value(row_idx);
         if name.is_empty() {
             continue;
@@ -746,12 +745,7 @@ impl Database for PostgresNativeDatabase {
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
             let columns = describe_columns_pg_native(&client, sql).await?;
-            return Ok(QueryResult {
-                columns,
-                batches: vec![],
-                is_read_only: Some(is_read_only),
-                ..Default::default()
-            });
+            return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }
 
         let columns: Vec<String> = rows[0]
@@ -814,21 +808,23 @@ impl Database for PostgresNativeDatabase {
         // `query` 的 `execute` 分支；这里退回默认实现的形状（全取一页）。
         if !is_read_only_sql(sql) {
             let result = self.query(sql).await?;
-            let (n, page_rows) = if result.batches.is_empty() {
-                (result.rows.len() as u64, PageRows::Values(result.rows))
-            } else {
-                (
-                    result
-                        .batches
-                        .iter()
-                        .map(|b| b.num_rows() as u64)
-                        .sum::<u64>(),
-                    PageRows::Arrow(result.batches),
-                )
+            let QueryResult {
+                columns,
+                payload,
+                ..
+            } = result;
+            let (n, page_rows) = match payload {
+                shared::models::QueryPayload::Rows(rows) => {
+                    (rows.len() as u64, PageRows::Values(rows))
+                }
+                shared::models::QueryPayload::Batches(batches) => (
+                    batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                    PageRows::Arrow(batches),
+                ),
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
-                columns: result.columns,
+                columns,
                 rows: page_rows,
                 applied,
             });
@@ -979,12 +975,7 @@ impl Database for PostgresNativeDatabase {
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
             let columns = describe_columns_pg_native(&client, sql).await?;
-            return Ok(QueryResult {
-                columns,
-                batches: vec![],
-                is_read_only: Some(is_read_only),
-                ..Default::default()
-            });
+            return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }
 
         let columns: Vec<String> = rows[0]
@@ -1028,12 +1019,7 @@ impl Database for PostgresNativeDatabase {
                 if rows.is_empty() {
                     // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
                     let columns = describe_columns_pg_native(&guard, &sql_owned).await?;
-                    return Ok(QueryResult {
-                        columns,
-                        batches: vec![],
-                        is_read_only: Some(is_read_only),
-                        ..Default::default()
-                    });
+                    return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
                 }
 
                 let columns: Vec<String> = rows[0]
@@ -1389,14 +1375,16 @@ impl Database for PostgresNativeDatabase {
                 ],
             )
             .await?;
-        if let Some(batch) = result.batches.first() {
-            if batch.num_rows() > 0 {
-                if let Some(col) = batch
-                    .column(0)
-                    .as_any()
-                    .downcast_ref::<arrow::array::StringArray>()
-                {
-                    return Ok(Some(col.value(0).to_string()));
+        if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+            if let Some(batch) = batches.first() {
+                if batch.num_rows() > 0 {
+                    if let Some(col) = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<arrow::array::StringArray>()
+                    {
+                        return Ok(Some(col.value(0).to_string()));
+                    }
                 }
             }
         }
@@ -1446,12 +1434,7 @@ impl Transaction for PostgresNativeTransaction {
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
             let columns = describe_columns_pg_native(&**client, sql).await?;
-            return Ok(QueryResult {
-                columns,
-                batches: vec![],
-                is_read_only: Some(is_read_only),
-                ..Default::default()
-            });
+            return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }
 
         let columns: Vec<String> = rows[0]
@@ -1565,13 +1548,13 @@ impl MetadataBrowser for PostgresNativeDatabase {
             .query_with_params(sql, vec![Value::Text(schema.to_string())])
             .await?;
         let mut nodes: Vec<NodeInfo> = Vec::new();
-        for row_idx in 0..result.total_rows() {
-            if let Some(batch) = result.batches.first() {
-                if row_idx < batch.num_rows() {
-                    if let (Some(name_arr), Some(type_arr)) = (
-                        batch.column(0).as_any().downcast_ref::<StringArray>(),
-                        batch.column(1).as_any().downcast_ref::<StringArray>(),
-                    ) {
+        if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+            for batch in batches {
+                if let (Some(name_arr), Some(type_arr)) = (
+                    batch.column(0).as_any().downcast_ref::<StringArray>(),
+                    batch.column(1).as_any().downcast_ref::<StringArray>(),
+                ) {
+                    for row_idx in 0..batch.num_rows() {
                         let table_type = type_arr.value(row_idx);
                         let kind = if table_type == "VIEW" {
                             SchemaObjectKind::View
@@ -1969,11 +1952,10 @@ mod tests {
             ],
         )
         .expect("构造批次");
-        let result = QueryResult {
-            columns: vec!["trigger_name".to_string(), "event_object_table".to_string()],
-            batches: vec![batch],
-            ..Default::default()
-        };
+        let result = QueryResult::from_batches(
+            vec!["trigger_name".to_string(), "event_object_table".to_string()],
+            vec![batch],
+        );
 
         let nodes = names_to_trigger_nodes(&result);
         assert_eq!(nodes.len(), 2);

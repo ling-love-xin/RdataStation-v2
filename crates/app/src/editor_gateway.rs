@@ -1497,7 +1497,7 @@ impl Entry {
                 let outcome = self
                     .adapter
                     .borrow_mut()
-                    .run_on(id, target, &run.sql, run.placement);
+                    .run_on(id, target, &run.sql, run.placement, run.fetch);
                 match outcome {
                     Ok(_) => {
                         self.pump_after_submit(id, window);

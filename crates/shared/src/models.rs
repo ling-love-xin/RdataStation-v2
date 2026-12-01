@@ -17,18 +17,36 @@ use std::fmt;
 /// Arrow 批处理类型
 pub type ArrowBatch = RecordBatch;
 
+/// 结果载荷：**同一时刻只持一份权威形态**（编译期杜绝双存回潮）。
+///
+/// - [`QueryPayload::Rows`]：行式权威——DML/DDL 回执、跨进程 JSON 反序列化、插件文本源；
+/// - [`QueryPayload::Batches`]：列式权威——驱动 Arrow 交付（列类型的唯一来源）。
+///
+/// 需要另一形态时按需转换（[`QueryResult::to_rows`]），转换产生的是**消费副本**，
+/// 不是第二份权威。S0a-2 之前的形态是 `rows` + `batches` 双字段并存，
+/// `with_batches` 无条件把每个批反展开成行值——一份结果物化两遍（台账 #3）。
+#[derive(Debug, Clone)]
+pub enum QueryPayload {
+    /// 行式权威（`Vec<Vec<Value>>`）
+    Rows(Vec<Vec<Value>>),
+    /// 列式权威（Arrow `RecordBatch` 序列）
+    Batches(Vec<ArrowBatch>),
+}
+
+impl Default for QueryPayload {
+    fn default() -> Self {
+        Self::Rows(Vec::new())
+    }
+}
+
 /// 统一的查询结果
 #[derive(Debug, Clone, Type, Default)]
 pub struct QueryResult {
     pub columns: Vec<String>,
     /// 列类型名称（从 Arrow Schema 提取）
     pub column_types: Vec<String>,
-    /// 行数据（Vec<Vec<Value>>）
-    pub rows: Vec<Vec<Value>>,
-    /// 总行数
-    pub total_rows: u32,
     #[specta(skip)]
-    pub batches: Vec<ArrowBatch>,
+    pub payload: QueryPayload,
     /// 影响的行数（对于 INSERT/UPDATE/DELETE）
     pub affected_rows: Option<u32>,
     /// 是否是只读查询（SELECT）
@@ -41,15 +59,13 @@ impl QueryResult {
         Self {
             columns: vec![],
             column_types: vec![],
-            rows: vec![],
-            total_rows: 0,
-            batches: vec![],
+            payload: QueryPayload::Rows(vec![]),
             affected_rows: None,
             is_read_only: None,
         }
     }
 
-    /// 创建不含 Arrow 数据的简单查询结果（用于 DML/DDL 等场景）
+    /// 创建不含行数据的简单查询结果（用于 DML/DDL 等场景）
     pub fn simple(
         columns: Vec<String>,
         affected_rows: Option<u32>,
@@ -58,9 +74,7 @@ impl QueryResult {
         Self {
             columns,
             column_types: vec![],
-            rows: vec![],
-            total_rows: 0,
-            batches: vec![],
+            payload: QueryPayload::Rows(vec![]),
             affected_rows,
             is_read_only,
         }
@@ -77,6 +91,9 @@ impl QueryResult {
     /// 结果集类型的**唯一来源**——驱动别处再手写 `QueryResult { .. }` 构造时
     /// 不补 `column_types`，列类型就静默丢在无类型档（历史教训见 P0 记录）。
     /// 空 `batches`（0 行结果）没有 schema → 列类型为空 vec（界面按无类型档渲染）。
+    ///
+    /// S0a-2 起**不再预展开行值**：载荷保持列式单一权威，行式形态由消费方
+    /// 经 [`Self::to_rows`] 按需物化（消费副本，非第二份权威）。
     pub fn with_batches(
         columns: Vec<String>,
         batches: Vec<ArrowBatch>,
@@ -92,24 +109,10 @@ impl QueryResult {
         } else {
             vec![]
         };
-        let rows: Vec<Vec<Value>> = batches
-            .iter()
-            .flat_map(|batch| {
-                let num_rows = batch.num_rows();
-                (0..num_rows).map(move |row_idx| {
-                    (0..batch.num_columns())
-                        .map(|col_idx| arrow_value_at(batch.column(col_idx), row_idx))
-                        .collect()
-                })
-            })
-            .collect();
-        let total_rows = rows.len() as u32;
         Self {
             columns,
             column_types,
-            rows,
-            total_rows,
-            batches,
+            payload: QueryPayload::Batches(batches),
             // 行结果集不声明「影响行数」：v1 曾把 `total_rows` 当作 `affected_rows`，
             // 使 SELECT 也带影响行数、DML 的真实影响行数反而不可信。
             // 写语句的真实影响行数需由驱动层提供（待办见 docs/architecture/editor/editor-dev-plan.md）。
@@ -118,16 +121,14 @@ impl QueryResult {
         }
     }
 
-    /// 获取总行数。
+    /// 总行数：从载荷现算（行式数长度、列式累加批行数）。
     ///
-    /// **两条来源合一**：有 Arrow `batches` 时以它为准（驱动产出的形态），否则回退到已物化的
-    /// `rows` 字段（跨进程反序列化出来的形态——那里没有 Arrow，见 [`Self::to_rows`] 与
-    /// `Serialize` 的说明）。此前只认 `batches`，于是 JSON 往返过的结果「明明有行、报 0 行」。
+    /// **两条来源合一**：此前 `rows` / `batches` 并存时只认 `batches`，
+    /// JSON 往返过的结果「明明有行、报 0 行」。
     pub fn total_rows(&self) -> usize {
-        if self.batches.is_empty() {
-            self.rows.len()
-        } else {
-            self.batches.iter().map(|b| b.num_rows()).sum()
+        match &self.payload {
+            QueryPayload::Rows(rows) => rows.len(),
+            QueryPayload::Batches(batches) => batches.iter().map(|b| b.num_rows()).sum(),
         }
     }
 
@@ -143,150 +144,160 @@ impl QueryResult {
         if total <= max_rows {
             return 0;
         }
-        if self.batches.is_empty() {
-            // 只有 `rows` 字段的形态（JSON 往返）：就地截字段，别报一个没做成的截断数。
-            self.rows.truncate(max_rows);
-            self.total_rows = self.rows.len() as u32;
-            return total - max_rows;
+        match &mut self.payload {
+            QueryPayload::Rows(rows) => {
+                rows.truncate(max_rows);
+            }
+            QueryPayload::Batches(batches) => {
+                let mut remaining = max_rows;
+                batches.retain_mut(|batch| {
+                    if remaining == 0 {
+                        return false;
+                    }
+                    let batch_rows = batch.num_rows();
+                    if batch_rows <= remaining {
+                        remaining -= batch_rows;
+                        true
+                    } else {
+                        let truncated_batch = batch.slice(0, remaining);
+                        *batch = truncated_batch;
+                        remaining = 0;
+                        true
+                    }
+                });
+            }
         }
-        let mut remaining = max_rows;
-        self.batches.retain_mut(|batch| {
-            if remaining == 0 {
-                return false;
-            }
-            let batch_rows = batch.num_rows();
-            if batch_rows <= remaining {
-                remaining -= batch_rows;
-                true
-            } else {
-                let truncated_batch = batch.slice(0, remaining);
-                *batch = truncated_batch;
-                remaining = 0;
-                true
-            }
-        });
-        self.recompute_computed_fields();
         total - max_rows
     }
 
     /// 按行范围切片（offset, limit）
     /// 保留指定范围的行，丢弃其余
     pub fn slice(&mut self, offset: usize, limit: usize) {
-        if self.batches.is_empty() {
-            // 只有 `rows` 字段的形态：就地切字段（同 `truncate`）。
-            if !self.rows.is_empty() {
-                let start = offset.min(self.rows.len());
-                let end = (offset + limit).min(self.rows.len());
-                self.rows = self.rows[start..end].to_vec();
-                self.total_rows = self.rows.len() as u32;
+        match &mut self.payload {
+            QueryPayload::Rows(rows) => {
+                if !rows.is_empty() {
+                    let start = offset.min(rows.len());
+                    rows.drain(..start);
+                    rows.truncate(limit);
+                }
             }
-            return;
+            QueryPayload::Batches(batches) => {
+                let mut new_batches = Vec::new();
+                let mut row_offset = 0usize;
+                for batch in batches.drain(..) {
+                    let batch_rows = batch.num_rows();
+                    let batch_end = row_offset + batch_rows;
+                    if batch_end <= offset {
+                        row_offset = batch_end;
+                        continue;
+                    }
+                    if row_offset >= offset + limit {
+                        break;
+                    }
+                    let local_start = offset.saturating_sub(row_offset);
+                    let local_end = ((offset + limit).saturating_sub(row_offset)).min(batch_rows);
+                    if local_start < local_end {
+                        let sliced = batch.slice(local_start, local_end - local_start);
+                        new_batches.push(sliced);
+                    }
+                    row_offset = batch_end;
+                    if row_offset >= offset + limit {
+                        break;
+                    }
+                }
+                *batches = new_batches;
+            }
         }
-        let mut new_batches = Vec::new();
-        let mut row_offset = 0usize;
-        for batch in self.batches.drain(..) {
-            let batch_rows = batch.num_rows();
-            let batch_end = row_offset + batch_rows;
-            if batch_end <= offset {
-                row_offset = batch_end;
-                continue;
-            }
-            if row_offset >= offset + limit {
-                break;
-            }
-            let local_start = offset.saturating_sub(row_offset);
-            let local_end = ((offset + limit).saturating_sub(row_offset)).min(batch_rows);
-            if local_start < local_end {
-                let sliced = batch.slice(local_start, local_end - local_start);
-                new_batches.push(sliced);
-            }
-            row_offset = batch_end;
-            if row_offset >= offset + limit {
-                break;
-            }
-        }
-        self.batches = new_batches;
-        self.recompute_computed_fields();
     }
 
-    /// 从 batches 重新计算 rows / total_rows
-    fn recompute_computed_fields(&mut self) {
-        self.rows = self
-            .batches
-            .iter()
-            .flat_map(|batch| {
-                let num_rows = batch.num_rows();
-                (0..num_rows).map(move |row_idx| {
-                    (0..batch.num_columns())
-                        .map(|col_idx| arrow_value_at(batch.column(col_idx), row_idx))
+    /// 结果的行数据（`Vec<Vec<Value>>`）——**消费副本**，不是权威的替身。
+    ///
+    /// 载荷是 [`QueryPayload::Rows`] 就直接克隆；是列式就按需物化（`arrow_value_at`
+    /// 逐格取值）。**这一层是行数据的统一口径**——读结果请走它，别直接读载荷。
+    pub fn to_rows(&self) -> Vec<Vec<Value>> {
+        match &self.payload {
+            QueryPayload::Rows(rows) => rows.clone(),
+            QueryPayload::Batches(batches) => batches_to_rows(batches, self.columns.len()),
+        }
+    }
+
+    /// 消费式取行：载荷为行式时零克隆直接移交所有权，列式时按需物化。
+    pub fn into_rows(self) -> Vec<Vec<Value>> {
+        match self.payload {
+            QueryPayload::Rows(rows) => rows,
+            QueryPayload::Batches(batches) => batches_to_rows(&batches, self.columns.len()),
+        }
+    }
+
+    /// 消费式拆解：列名 / 列类型 / 行值（列式载荷在此按需物化成行值）。
+    ///
+    /// 供跨 crate 的消费边界一次拿全（如 `editor_ports` 的 `table()`），
+    /// 不让上层为拿到行值而直接触碰 Arrow。
+    pub fn into_parts(self) -> (Vec<String>, Vec<String>, Vec<Vec<Value>>) {
+        let Self {
+            columns,
+            column_types,
+            payload,
+            ..
+        } = self;
+        let rows = match payload {
+            QueryPayload::Rows(rows) => rows,
+            QueryPayload::Batches(batches) => batches_to_rows(&batches, columns.len()),
+        };
+        (columns, column_types, rows)
+    }
+
+    /// 载荷是否为空的行式（无数据也无 schema——DML/DDL 回执的形态）。
+    pub fn payload_is_empty_rows(&self) -> bool {
+        matches!(&self.payload, QueryPayload::Rows(rows) if rows.is_empty())
+    }
+
+    /// 从 Arrow Schema 提取列类型名称（载荷为行式时回退字段值）
+    pub fn column_types(&self) -> Vec<String> {
+        match &self.payload {
+            QueryPayload::Rows(_) => self.column_types.clone(),
+            QueryPayload::Batches(batches) => batches
+                .first()
+                .map(|batch| {
+                    batch
+                        .schema()
+                        .fields()
+                        .iter()
+                        .map(|f| {
+                            match f.data_type() {
+                                DataType::Int8
+                                | DataType::Int16
+                                | DataType::Int32
+                                | DataType::Int64
+                                | DataType::UInt8
+                                | DataType::UInt16
+                                | DataType::UInt32
+                                | DataType::UInt64 => "INTEGER",
+                                DataType::Float16 | DataType::Float32 | DataType::Float64 => {
+                                    "FLOAT"
+                                }
+                                DataType::Utf8 | DataType::LargeUtf8 => "TEXT",
+                                DataType::Boolean => "BOOLEAN",
+                                DataType::Null => "NULL",
+                                DataType::Binary
+                                | DataType::LargeBinary
+                                | DataType::FixedSizeBinary(_) => "BYTES",
+                                // 时间族（2026-11-06 类型面扩展：MySQL DATETIME/DATE/TIME
+                                // 直取 Arrow 时间类型后，粗粒度徽标不能再兜底成 TEXT）
+                                DataType::Timestamp(_, _) => "DATETIME",
+                                DataType::Date32 | DataType::Date64 => "DATE",
+                                DataType::Time32(_) | DataType::Time64(_) => "TIME",
+                                DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => {
+                                    "DECIMAL"
+                                }
+                                _ => "TEXT",
+                            }
+                            .to_string()
+                        })
                         .collect()
                 })
-            })
-            .collect();
-        self.total_rows = self.rows.len() as u32;
-    }
-
-    /// 结果的行数据（`Vec<Vec<Value>>`）。
-    ///
-    /// 有 `batches` 就从它现算（驱动路径）；没有就回退已物化的 `rows` 字段
-    /// （JSON 往返路径）。**这一层是行数据的权威口径**——读结果请走它，别直接读字段。
-    pub fn to_rows(&self) -> Vec<Vec<Value>> {
-        if self.batches.is_empty() {
-            return self.rows.clone();
+                .unwrap_or_default(),
         }
-        let mut rows = Vec::with_capacity(self.total_rows());
-        for batch in &self.batches {
-            let num_rows = batch.num_rows();
-            for row_idx in 0..num_rows {
-                let mut row = Vec::with_capacity(self.columns.len());
-                for col_idx in 0..batch.num_columns() {
-                    row.push(arrow_value_at(batch.column(col_idx), row_idx));
-                }
-                rows.push(row);
-            }
-        }
-        rows
-    }
-
-    /// 从 Arrow Schema 提取列类型名称
-    pub fn column_types(&self) -> Vec<String> {
-        self.batches
-            .first()
-            .map(|batch| {
-                batch
-                    .schema()
-                    .fields()
-                    .iter()
-                    .map(|f| {
-                        match f.data_type() {
-                            DataType::Int8
-                            | DataType::Int16
-                            | DataType::Int32
-                            | DataType::Int64
-                            | DataType::UInt8
-                            | DataType::UInt16
-                            | DataType::UInt32
-                            | DataType::UInt64 => "INTEGER",
-                            DataType::Float16 | DataType::Float32 | DataType::Float64 => "FLOAT",
-                            DataType::Utf8 | DataType::LargeUtf8 => "TEXT",
-                            DataType::Boolean => "BOOLEAN",
-                            DataType::Null => "NULL",
-                            DataType::Binary
-                            | DataType::LargeBinary
-                            | DataType::FixedSizeBinary(_) => "BYTES",
-                            // 时间族（2026-11-06 类型面扩展：MySQL DATETIME/DATE/TIME
-                            // 直取 Arrow 时间类型后，粗粒度徽标不能再兜底成 TEXT）
-                            DataType::Timestamp(_, _) => "DATETIME",
-                            DataType::Date32 | DataType::Date64 => "DATE",
-                            DataType::Time32(_) | DataType::Time64(_) => "TIME",
-                            DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => "DECIMAL",
-                            _ => "TEXT",
-                        }
-                        .to_string()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 }
 
@@ -337,6 +348,22 @@ fn arrow_type_to_column_type(data_type: &DataType) -> String {
         _ => "TEXT",
     }
     .to_string()
+}
+
+/// 列式载荷 → 行值（消费副本）。`to_rows` / `into_parts` 共用的物化实现。
+fn batches_to_rows(batches: &[ArrowBatch], columns_len: usize) -> Vec<Vec<Value>> {
+    let mut rows = Vec::with_capacity(batches.iter().map(|b| b.num_rows()).sum());
+    for batch in batches {
+        let num_rows = batch.num_rows();
+        for row_idx in 0..num_rows {
+            let mut row = Vec::with_capacity(columns_len);
+            for col_idx in 0..batch.num_columns() {
+                row.push(arrow_value_at(batch.column(col_idx), row_idx));
+            }
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 /// 从 Arrow 数组中提取值（crate 内事实档访问器复用同一取值口径）
@@ -535,11 +562,11 @@ fn split_unit(v: i64, unit: TimeUnit) -> (i64, i64, usize) {
 
 /// 序列化支持
 ///
-/// `rows` / `total_rows` 是**跨进程契约字段**（前端 / 插件的 JSON），而驱动只填 Arrow
-/// `batches`，这两个字段在驱动产出的实例里是默认空值（架构 §12 #21）。所以它们在这里
-/// **按 `batches` 现算**：直接发字段的话，JSON 里 `rows` 恒为 `[]`、`total_rows` 恒为 0，
-/// 读它的消费者拿到的是「有列名、零行」——洞察侧为此踩过一次空表
-/// （见 `insight::service::result_columns_and_rows` 的注释与回归）。
+/// `rows` / `total_rows` 是**跨进程契约字段**（前端 / 插件的 JSON），而驱动交付的
+/// 是 Arrow `Batches` 载荷。所以这两个字段在这里**按载荷现算**：直接发载荷的话，
+/// JSON 里 `rows` 恒为 `[]`、`total_rows` 恒为 0，读它的消费者拿到的是「有列名、
+/// 零行」——洞察侧为此踩过一次空表（见 `insight::service::result_columns_and_rows`
+/// 的注释与回归）。
 ///
 /// 进程内消费者**不必**经过这里：直接 [`QueryResult::to_rows`] 更省一次物化。
 impl Serialize for QueryResult {
@@ -548,11 +575,10 @@ impl Serialize for QueryResult {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        // 已经物化过（`from_batches` / `truncate` / JSON 往返）的直接发，别白算一遍。
-        let (rows, total_rows) = if self.rows.is_empty() && !self.batches.is_empty() {
-            (self.to_rows(), self.total_rows() as u32)
-        } else {
-            (self.rows.clone(), self.total_rows)
+        // 载荷为行式（JSON 往返 / DML 回执）直接发；列式才按需物化，别白算一遍。
+        let (rows, total_rows) = match &self.payload {
+            QueryPayload::Rows(rows) => (rows.clone(), rows.len() as u32),
+            QueryPayload::Batches(_) => (self.to_rows(), self.total_rows() as u32),
         };
         let mut state = serializer.serialize_struct("QueryResult", 6)?;
         state.serialize_field("columns", &self.columns)?;
@@ -575,6 +601,8 @@ impl<'de> Deserialize<'de> for QueryResult {
             columns: Vec<String>,
             column_types: Option<Vec<String>>,
             rows: Option<Vec<Vec<Value>>>,
+            // 兼容旧 JSON（载荷行数现算，不落字段）
+            #[allow(dead_code)]
             total_rows: Option<u32>,
             affected_rows: Option<u32>,
             is_read_only: Option<bool>,
@@ -583,9 +611,7 @@ impl<'de> Deserialize<'de> for QueryResult {
         Ok(Self {
             columns: helper.columns,
             column_types: helper.column_types.unwrap_or_default(),
-            rows: helper.rows.unwrap_or_default(),
-            total_rows: helper.total_rows.unwrap_or(0),
-            batches: vec![],
+            payload: QueryPayload::Rows(helper.rows.unwrap_or_default()),
             affected_rows: helper.affected_rows,
             is_read_only: helper.is_read_only,
         })
@@ -798,13 +824,14 @@ mod value_mapping_tests {
                 Arc::new(Float32Array::from(vec![Some(1.5), None])),
             ],
         );
+        let rows = result.to_rows();
 
-        assert_eq!(result.rows[0][0], Value::Int(7));
-        assert_eq!(result.rows[1][0], Value::Null);
-        assert_eq!(result.rows[0][1], Value::Int(9), "UInt64 必须映射为整数");
-        assert_eq!(result.rows[1][1], Value::Int(11));
-        assert_eq!(result.rows[0][2], Value::Float(1.5));
-        assert_eq!(result.rows[1][2], Value::Null);
+        assert_eq!(rows[0][0], Value::Int(7));
+        assert_eq!(rows[1][0], Value::Null);
+        assert_eq!(rows[0][1], Value::Int(9), "UInt64 必须映射为整数");
+        assert_eq!(rows[1][1], Value::Int(11));
+        assert_eq!(rows[0][2], Value::Float(1.5));
+        assert_eq!(rows[1][2], Value::Null);
     }
 
     #[test]
@@ -814,7 +841,7 @@ mod value_mapping_tests {
             vec![Arc::new(Date32Array::from(vec![Some(19_000)]))],
         );
 
-        match &result.rows[0][0] {
+        match &result.to_rows()[0][0] {
             Value::Text(text) => {
                 assert!(!text.contains("Array"), "兜底不应是数组 Debug 文本：{text}");
                 assert!(!text.is_empty(), "兜底应有可读内容");
@@ -831,13 +858,13 @@ mod value_mapping_tests {
         );
 
         assert_eq!(
-            result.rows[0][0],
+            result.to_rows()[0][0],
             Value::Text(u64::MAX.to_string()),
             "超出 i64 的无符号值必须保留精度，不得静默截断"
         );
     }
 
-    /// **只填 `batches`** 的实例（native 驱动的形态）序列化时，`rows` / `total_rows`
+    /// **纯列式载荷**（native 驱动的形态）序列化时，`rows` / `total_rows`
     /// 必须按 Arrow 现算出来。
     ///
     /// 回归：此前直接发字段 → JSON 里 `rows: []` / `total_rows: 0`，读 JSON 的消费者
@@ -853,13 +880,12 @@ mod value_mapping_tests {
             vec![Arc::new(Int64Array::from(vec![7, 9]))],
         )
         .expect("构造 RecordBatch");
-        let mut result = QueryResult::empty();
-        result.columns = vec!["id".to_string()];
-        result.batches = vec![batch];
+        let result = QueryResult::from_batches(vec!["id".to_string()], vec![batch]);
         assert!(
-            result.rows.is_empty() && result.total_rows == 0,
-            "前提：驱动只填 batches，字段保持默认空值"
+            matches!(&result.payload, QueryPayload::Batches(batches) if batches.len() == 1),
+            "前提：驱动交付纯列式载荷，不存在行式权威"
         );
+        assert_eq!(result.total_rows(), 2);
 
         let json = serde_json::to_value(&result).expect("序列化");
         assert_eq!(json["columns"][0], "id");
@@ -870,18 +896,17 @@ mod value_mapping_tests {
             "`Value` 是 untagged：整数就是 JSON 数字"
         );
 
-        // 往返一趟：这份实例的 `batches` 是空的、行在字段里 —— 三个口径（字段 / batches / 方法）
-        // 必须给出同一个答案（此前方法只认 `batches`，于是「明明有行、报 0 行」）。
+        // 往返一趟：反序列化出来的载荷是行式 —— 三个口径（载荷 / 方法 / to_rows）
+        // 必须给出同一个答案。
         let back: QueryResult = serde_json::from_value(json).expect("反序列化");
-        assert_eq!(back.rows.len(), 2);
-        assert_eq!(back.total_rows, 2);
-        assert_eq!(back.total_rows(), 2, "方法要认字段这一条来源");
+        assert_eq!(back.total_rows(), 2);
         assert_eq!(back.to_rows().len(), 2, "`to_rows()` 同理");
         assert!(!back.is_empty());
     }
 
     /// P0：`with_batches` 必须从 Arrow schema 提取 `column_types`（驱动直连路径的
     /// 列类型唯一来源），`is_read_only` 按调用方给；空 batches 给空类型。
+    /// S0a-2 回归：载荷必须是纯 `Batches` 形态，不再预展开行值。
     #[test]
     fn with_batches_extracts_column_types_and_read_only() {
         let result = from_arrays(
@@ -898,6 +923,10 @@ mod value_mapping_tests {
         );
         // from_batches 固定 is_read_only = Some(true)
         assert_eq!(result.is_read_only, Some(true));
+        // S0a-2：不预展开行值——载荷是列式单一权威，行数从载荷现算
+        assert!(matches!(&result.payload, QueryPayload::Batches(_)));
+        assert_eq!(result.total_rows(), 1);
+        assert_eq!(result.to_rows()[0][0], Value::Int(1));
 
         let empty = QueryResult::with_batches(vec!["id".to_string()], vec![], Some(false));
         assert!(
@@ -905,7 +934,10 @@ mod value_mapping_tests {
             "空 batches 无 schema → 无类型档"
         );
         assert_eq!(empty.is_read_only, Some(false), "is_read_only 由调用方透传");
-        assert!(empty.rows.is_empty() && empty.total_rows == 0);
+        assert!(
+            empty.is_empty()
+                && matches!(empty.payload, QueryPayload::Batches(batches) if batches.is_empty())
+        );
     }
 }
 

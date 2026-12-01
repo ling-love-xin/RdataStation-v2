@@ -20,7 +20,10 @@ fn open_db() -> SqliteDatabase {
 }
 
 fn string_column(result: &shared::models::QueryResult) -> (&StringArray, DataType) {
-    let batch = result.batches.first().expect("应有批次");
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(b) => b.first().expect("应有批次"),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
     let data_type = batch.schema().field(0).data_type().clone();
     let array = batch
         .column(0)
@@ -70,7 +73,10 @@ async fn a_pure_integer_column_stays_int64() {
         .expect("插入");
 
     let result = db.query("SELECT i FROM t").await.expect("查询");
-    let batch = result.batches.first().expect("应有批次");
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(b) => b.first().expect("应有批次"),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
     assert_eq!(batch.schema().field(0).data_type(), &DataType::Int64);
     let array = batch
         .column(0)
@@ -92,7 +98,10 @@ async fn int_and_real_merge_to_float64_when_exactly_representable() {
         .expect("插入");
 
     let result = db.query("SELECT n FROM t").await.expect("查询");
-    let batch = result.batches.first().expect("应有批次");
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(b) => b.first().expect("应有批次"),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
     assert_eq!(batch.schema().field(0).data_type(), &DataType::Float64);
     let array = batch
         .column(0)

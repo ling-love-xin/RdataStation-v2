@@ -1,6 +1,6 @@
-//! 元数据缓存身份指纹（纯计算，未接线）
+//! 元数据缓存身份指纹（已接线：缓存路径按指纹分文件）
 //!
-//! 解决的问题：目前 L2 元数据缓存按**连接 ID** 分文件（`conn_{id}.sqlite`），于是
+//! 解决的问题：L2 元数据缓存若按**连接 ID** 分文件（`conn_{id}.sqlite`），则
 //! 指向同一个物理库的多条连接（改名、改密码、换驱动实现、加 SSL 参数）会各自重建缓存。
 //! 本模块定义「目标身份」并给出规范化串与指纹，让这些连接可以共享同一份缓存。
 //!
@@ -16,9 +16,11 @@
 //!
 //! 指纹只作**缓存键**，不作连接主键与唯一性约束（连接 ID 规则见 `id_prefix`）。
 //!
-//! 落地状态：本模块只提供纯函数与单测，**不改动任何缓存路径**；路径切换（`meta_{fp}.sqlite`）
-//! 与索引表（占用 / 孤儿 / 可读描述）在导航接入 L2 的那一轮进行，
-//! 见 `docs/architecture/connection/connection-dialog-architecture.md` §3.6。
+//! 落地状态：`identity_fingerprint()` 已接入 `metadata_cache`——登记身份后
+//! 缓存路径切到 `meta_{fp}.sqlite`（同一物理库的多条连接在作用域域内共享一份，
+//! 回归见 `metadata_cache` 测试 `fingerprint_registration_switches_to_meta_path`）。
+//! 索引表（占用 / 孤儿 / 可读描述）另见
+//! `docs/architecture/connection/connection-dialog-architecture.md` §3.6。
 
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
@@ -149,7 +151,7 @@ impl ConnectionIdentity {
         Some(hex[..FINGERPRINT_LEN].to_string())
     }
 
-    /// 计划中的缓存文件名 `meta_{fp}.sqlite`（**未接线**，切换时机见模块文档）。
+    /// 缓存文件名 `meta_{fp}.sqlite`（已接线：`metadata_cache` 的落盘路径按它分文件）。
     pub fn cache_file_name(&self) -> Option<String> {
         self.fingerprint().as_deref().map(cache_file_name)
     }

@@ -209,5 +209,5 @@ async fn non_read_only_falls_back() {
     assert_eq!(applied.exhausted, Exhausted::Yes);
     // 表真的建出来了。
     let r = db.query("SELECT n FROM w").await.expect("查新表");
-    assert!(r.batches.is_empty() || r.batches[0].num_rows() == 0);
+    assert!(r.total_rows() == 0);
 }

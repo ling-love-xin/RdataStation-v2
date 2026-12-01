@@ -394,11 +394,7 @@ mod tests {
         let connection_id = "test-conn";
         let sql = "SELECT * FROM users";
         let (columns, batch) = make_single_row_batch();
-        let result = QueryResult {
-            columns,
-            batches: vec![batch],
-            ..Default::default()
-        };
+        let result = QueryResult::from_batches(columns, vec![batch]);
 
         // 测试存储和获取
         cache.set(connection_id, sql, result, None).await?;
@@ -414,11 +410,7 @@ mod tests {
 
         // 测试清空
         let (columns2, batch2) = make_single_row_batch();
-        let result2 = QueryResult {
-            columns: columns2,
-            batches: vec![batch2],
-            ..Default::default()
-        };
+        let result2 = QueryResult::from_batches(columns2, vec![batch2]);
         cache.set(connection_id, sql, result2, None).await?;
         assert_eq!(cache.size().await, 1);
         cache.clear().await?;
@@ -437,11 +429,7 @@ mod tests {
         let connection_id = "test-conn";
         let sql = "SELECT * FROM users";
         let (columns, batch) = make_id_only_batch();
-        let result = QueryResult {
-            columns,
-            batches: vec![batch],
-            ..Default::default()
-        };
+        let result = QueryResult::from_batches(columns, vec![batch]);
 
         // 存储缓存
         cache.set(connection_id, sql, result, None).await?;
@@ -462,11 +450,7 @@ mod tests {
         let connection_id = "test-conn";
         let sql = "SELECT * FROM users";
         let (columns, batch) = make_id_only_batch();
-        let result = QueryResult {
-            columns,
-            batches: vec![batch],
-            ..Default::default()
-        };
+        let result = QueryResult::from_batches(columns, vec![batch]);
 
         // 测试未命中
         assert!(cache.get(connection_id, sql).await.is_none());
@@ -496,11 +480,7 @@ mod tests {
     async fn test_clear_by_connection_only_targets_its_connection() -> Result<(), CoreError> {
         let cache = QueryCache::new(None);
         let (columns, batch) = make_id_only_batch();
-        let payload = || QueryResult {
-            columns: columns.clone(),
-            batches: vec![batch.clone()],
-            ..Default::default()
-        };
+        let payload = || QueryResult::from_batches(columns.clone(), vec![batch.clone()]);
 
         cache.set("conn-a", "SELECT 1", payload(), None).await?;
         cache.set("conn-a", "SELECT 2", payload(), None).await?;
@@ -528,11 +508,7 @@ mod tests {
     async fn test_schema_is_part_of_the_key() -> Result<(), CoreError> {
         let cache = QueryCache::new(None);
         let (columns, batch) = make_id_only_batch();
-        let payload = || QueryResult {
-            columns: columns.clone(),
-            batches: vec![batch.clone()],
-            ..Default::default()
-        };
+        let payload = || QueryResult::from_batches(columns.clone(), vec![batch.clone()]);
         let sql = "SELECT * FROM t";
 
         cache
