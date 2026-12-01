@@ -420,7 +420,22 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 ### 12.7 sqlglot C 组四项已释放（刀 5a，2026-12-02）
 
-`crates/sql/src/analysis.rs` 原有六项出口（`scope_report` / `column_types` / `lineage_of_column` / `diff_summaries` / `pushdown_sql` / `plan_summary`）**全部零生产调用**——设置项 `settings/src/registry/entries/sql_analysis.rs:42` 登记的 consumer 是 `crates/editor/src/language/language_service/face_actions.rs`，该路径在新树里不存在（`crates/editor/src` 整个目录都没有）；`translate_time_format` / `unsupported_for_target` 是仅有两项真接线的。本次补齐上游仍空着的四项：
+`crates/sql/src/analysis.rs` 的六项出口（`scope_report` / `column_types` / `lineage_of_column` / `diff_summaries` / `pushdown_sql` / `plan_summary`）现在**全部零生产调用**，但成因不是"从没接过线"，分两类（`99a5c4e4` 出生 → `9afa711a` M6-3 整删旧 crate）：
+
+| 项 | 出生时（2026-11-08） | 现在 | 断点 |
+|---|---|---|---|
+| `scope_report` | 有：旧栈 `lsp/sql_hover.rs:74` 给 hover 补"来源：a、b"一行 | 0 | 新栈没有 SQL hover **供给层**（只有 LSP 协议解析 `lsp/parse.rs::hover` 与 UI 渲染），产品面空缺 |
+| `pushdown_sql` | 有：旧栈 `language_service/face_actions.rs:58` 产「把 WHERE 下推进子查询」动作 | 0 | 新栈没有 SQL code action **供给层**（`ToggleCodeActions` 只是转发 gpui input 内置命令） |
+| `column_types` | 无（grep 命中的全是 driver / result 的**同名结构体字段**，不是本函数） | 0 | 等结果集列头类型化（M7-7-6） |
+| `lineage_of_column` | 无 | 0 | 等血缘面板（刀 7） |
+| `diff_summaries` | 无 | 0 | 等差异视图（未排期） |
+| `plan_summary` | 无 | 0 | 等执行计划面板（`Explain` 现只回文本） |
+
+机制上有三处要记住：① `99a5c4e4` 一次铺 8 项出口、message 只承诺"编辑器侧接线三处"（`semantic_diagnostics` / `predicate_pushdown` / `hover_scope`），另 4 项是**预备 API**，出生即无消费；② M6-3 判定"已无运行时消费者"指的是**旧链整体**（app / workbench 依赖已退），不等于这些功能已在新栈重建——两个消费点随 198 个文件一起消失，且没有交接清单；③ M6-3 把 `consumer:` 字符串登记为"已知残留（注释内历史路径……未改）"，把"丢失"记成了"来源说明"，审计时容易误读（本轮曾据它判断，方向对但漏了"曾经真接过"）。
+
+用户侧后果：3 个设置开关里 `semantic_diagnostics` 新栈接了（`editor_gateway.rs:725` 传 `diagnostics.rs`），`predicate_pushdown` / `hover_scope` 只有 `app/src/main.rs` 灌值、**没有读点**——开关可拨但无效果。
+
+`translate_time_format` / `unsupported_for_target` 仍真接线（`editor/services/src/sql/format.rs`）。本次补齐上游仍空着的四项：
 
 | 能力 | 出口 | 口径 |
 |---|---|---|
