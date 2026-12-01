@@ -22,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_model::command::SpecView;
 use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
-use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::limits::FileTier;
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
@@ -37,6 +37,7 @@ use editor_services::sql::completion::{CatalogCache, Lookup};
 use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
 use editor_services::sql::metadata::{catalog_from_port, Catalog};
 use editor_ui::body::decorations::DiagnosticLevel;
+use editor_ui::chrome::DialectChoice;
 use editor_ui::body::diagnostics::Diag;
 use editor_ui::chrome::status_bar::backend_label;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, SessionView};
@@ -84,6 +85,9 @@ struct Entry {
     /// 诊断端口的同一份引用（`Rc` 共享而不是复制）：执行计划要按**绑定连接的方言**拼前缀，
     /// 而命令出口是 `Entry`、端口装在网关上——两边必须看同一份，才不会被换成两套口径。
     diag_ports: Rc<RefCell<Option<DiagPorts>>>,
+    /// 便携层读口（与网关同一份）：方言初值要读 `DocMeta.dialect`，而语言切回 `sql` 的重算
+    /// 发生在视图订阅的回调里（那里只拿得到 `Entry`，拿不到网关）
+    meta: Option<Rc<dyn MetaPort>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -113,6 +117,9 @@ pub struct AppEditorGateway {
     /// 模式订阅（每份挂过面板的文档一份：视图 `ModeChanged` → 解绑 / 按便携层
     /// `DocMeta.binding` 指纹重连）。与 `lang_subs` 分开的理由相同：从面板建好那刻就接上。
     mode_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 方言落盘订阅（每份挂过面板的文档一份：视图 `DialectChanged` → 便携层
+    /// `DocMeta.dialect`）。与上面两份分开的同一理由：从面板建好那刻就接上。
+    dialect_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
     /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
     area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
     /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
@@ -190,6 +197,7 @@ impl AppEditorGateway {
             store: Rc::downgrade(&store),
             doc_slot: RefCell::new(workbench::editor_seam::doc_slot()),
             diag_ports: Rc::clone(&diag_ports),
+            meta: meta.clone(),
         });
         Rc::new(Self {
             adapter,
@@ -203,6 +211,7 @@ impl AppEditorGateway {
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
             lang_subs: Rc::new(RefCell::new(HashMap::new())),
             mode_subs: Rc::new(RefCell::new(HashMap::new())),
+            dialect_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
             diag_ports,
@@ -500,12 +509,30 @@ impl AppEditorGateway {
         let adapter = Rc::clone(&self.adapter);
         let meta = self.meta.clone();
         let document = id.clone();
-        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, _cx| {
+        let weak = view.downgrade();
+        let weak_entry = Rc::downgrade(&self.entry);
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
             let EditorViewEvent::LanguageChanged { document: changed, lang } = event else {
                 return;
             };
             if changed != &document {
                 return;
+            }
+            // 方言段随语言切换：`sql` 才有方言；切走收起、切回按便携层 / 连接方言重算。
+            // 便携层里存的值不删——那是"这份文档的 sql 写法"，切回来要恢复
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            if *lang == LangId::new("sql") {
+                if let Some(entry) = weak_entry.upgrade() {
+                    if let Some(choice) = entry.open_dialect(&document) {
+                        view.update(cx, |view, view_cx| {
+                            view.set_dialect(choice, view_cx);
+                        });
+                    }
+                }
+            } else {
+                view.update(cx, |view, view_cx| view.clear_dialect(view_cx));
             }
             // 规格是同一份权威：视图已经切了渲染，适配器这边的规格必须同步，
             // 否则下次 materialize / 执行取规格会退回旧语言
@@ -543,6 +570,60 @@ impl AppEditorGateway {
             }
         });
         self.lang_subs.borrow_mut().insert(id.clone(), sub);
+    }
+
+    /// 方言落盘订阅（写侧）：视图 `DialectChanged` → 便携层 `DocMeta.dialect`。
+    ///
+    /// 只有用户**显式**换方言才走这里（打开时的默认值不 emit，见 `EditorView::with_dialect`）：
+    /// 便携层记的是"用户选的写法"，不是"当前连接碰巧是什么"。写盘失败只记日志、不回滚
+    /// （本会话的解析口径已经切好，回滚会把"点了没反应"变成"点了又跳回去"）。
+    fn subscribe_dialect(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let adapter = Rc::clone(&self.adapter);
+        let meta = self.meta.clone();
+        let document = id.clone();
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, _cx| {
+            let EditorViewEvent::DialectChanged {
+                document: changed,
+                dialect,
+            } = event
+            else {
+                return;
+            };
+            if changed != &document {
+                return;
+            }
+            let Some(meta) = meta.clone() else {
+                return;
+            };
+            let path = adapter
+                .borrow()
+                .store()
+                .get(&document)
+                .and_then(|doc| doc.path().cloned());
+            let Some(path) = path else {
+                return;
+            };
+            let target = path.display().to_string();
+            let Ok(snapshot) = meta.snapshot(&target) else {
+                tracing::debug!(document = document.as_str(), "editor: 方言落盘跳过（便携层读失败）");
+                return;
+            };
+            let mut portable = snapshot.portable;
+            // 与已存值相同就跳过（打开时的覆盖不 emit，但用户点回同一项仍可能到）
+            if portable.dialect.as_deref() == Some(dialect.as_str()) {
+                return;
+            }
+            portable.dialect = Some(dialect.clone());
+            if let Err(error) = meta.save_doc(&target, &portable) {
+                tracing::warn!(
+                    document = document.as_str(),
+                    dialect = dialect.as_str(),
+                    %error,
+                    "editor: 方言落盘失败"
+                );
+            }
+        });
+        self.dialect_subs.borrow_mut().insert(id.clone(), sub);
     }
 
     /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照 + 便携层落盘。
@@ -969,6 +1050,13 @@ impl AppEditorGateway {
         let is_sql = mode == Mode::Sql;
         let has_output = !is_sql && (mode == Mode::Analysis || !profile.runnables.is_empty());
 
+        // 方言（A2）只跟**语言**走，不跟模式走：通用模式下也能读 SQL 文本、也能选写法。
+        // 值序 = 便携层 `DocMeta.dialect` → 绑定连接方言 → 标准 SQL（`open_dialect` 里定）
+        let dialect = if profile.id == LangId::new("sql") {
+            self.entry.open_dialect(id)
+        } else {
+            None
+        };
         let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
         let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);
         let panel = EditorPanel::new(
@@ -1012,6 +1100,9 @@ impl AppEditorGateway {
             // 模板表由宿主注入（编辑器 UI 不依赖 store）：读不到库就给空表，
             // 工具栏那一格置灰，编辑本身不受影响
             view.set_templates(template_rows(), view_cx);
+            view = view
+                .with_dialects(dialect_choices())
+                .with_dialect(dialect.clone());
             view
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
@@ -1019,6 +1110,8 @@ impl AppEditorGateway {
         self.subscribe_language(id, &entity, cx);
         // 模式订阅同一时机：视图切模式 → 适配器规格 + 执行绑定（解绑 / 指纹重连）
         self.subscribe_mode(id, &entity, cx);
+        // 方言落盘同一时机：视图换方言 → 便携层 `DocMeta.dialect`
+        self.subscribe_dialect(id, &entity, cx);
         if is_sql {
             let store = Rc::clone(&self.store);
             // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。
@@ -1594,6 +1687,8 @@ impl EditorGateway for AppEditorGateway {
                     // 模式切换同理：绑定由 `subscribe_mode` 直接收口，工作台不认识模式
                     // （它只在状态栏看到文案；外壳与执行谓词都在视图 / 适配器内部换）
                     EditorViewEvent::ModeChanged { .. } => return,
+                    // 方言落盘同理：`subscribe_dialect` 直接写便携层，工作台不认识方言
+                    EditorViewEvent::DialectChanged { .. } => return,
                 };
                 seat_in_cb.update(cx, |seat, cx| seat.push(signal, cx));
             },
@@ -1811,6 +1906,38 @@ impl Entry {
             .borrow()
             .as_ref()
             .and_then(|ports| ports.connection.dialect(&conn))
+    }
+
+    /// 这份文档打开时的方言（A2）：便携层 `DocMeta.dialect` → 绑定连接方言 → 标准 SQL。
+    ///
+    /// 只由 `materialize`（判明语言是 `sql` 之后）与语言切回 `sql` 时调用。
+    /// 认不出的 slug（写坏 / 上游改名）直接退回连接方言，不显示"未知"——方言是解析口径，
+    /// 总得有一个；与语言覆盖"认不出就按路径"同一条纪律：坏值看得见地失效，而不是看起来生效。
+    fn open_dialect(&self, id: &DocumentId) -> Option<DialectChoice> {
+        let portable = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned())
+            .and_then(|path| self.portable_dialect(&path));
+        let slug = portable.or_else(|| self.dialect_of(id));
+        let dialect = slug
+            .as_deref()
+            .and_then(|name| rds_sql::SqlDialect::from_name(name))
+            .unwrap_or(rds_sql::SqlDialect::Ansi);
+        dialect_choices()
+            .into_iter()
+            .find(|choice| choice.slug == dialect.name())
+    }
+
+    /// 便携层里的方言 slug（读不到 / 未写 → `None`，由调用方退回连接方言）
+    fn portable_dialect(&self, path: &Path) -> Option<String> {
+        let meta = self.meta.clone()?;
+        let target = path.display().to_string();
+        meta.snapshot(&target)
+            .ok()
+            .and_then(|snapshot| snapshot.portable.dialect)
     }
 
     /// 结果区请求出口（3-4b-2b）：面板请求 → 重查参数 → 提交 → 登记 → 排泵。
@@ -2052,4 +2179,29 @@ fn template_rows() -> Vec<editor_ui::chrome::TemplateRow> {
             Vec::new()
         }
     }
+}
+
+/// 方言表折成 UI 能收的形状：18 官方在前（可点）+ 12 社区在后（置灰）。
+///
+/// 顺序由 `SqlDialect::ALL` / `community()` 钉死，UI 不再分类也不再排序：
+/// 选择器只回答"点哪一项"，方言身份的权威只有 `rds_sql::SqlDialect` 一份。
+fn dialect_choices() -> Vec<DialectChoice> {
+    let mut choices: Vec<DialectChoice> = rds_sql::SqlDialect::all()
+        .iter()
+        .map(|dialect| DialectChoice {
+            slug: dialect.name().to_string(),
+            label: dialect.label().to_string(),
+            selectable: true,
+        })
+        .collect();
+    choices.extend(
+        rds_sql::SqlDialect::community()
+            .iter()
+            .map(|(slug, label)| DialectChoice {
+                slug: slug.to_string(),
+                label: label.to_string(),
+                selectable: false,
+            }),
+    );
+    choices
 }

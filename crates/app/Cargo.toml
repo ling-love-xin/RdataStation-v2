@@ -53,6 +53,9 @@ result_panel.workspace = true
 rds-kernel.workspace = true
 # 文档元数据端口：便携层复用 file-meta 的同目录 sidecar（结构不改，新语义走 `extra`）
 file_meta.workspace = true
+# 方言身份（A2）：状态栏方言段的候选来自 `rds_sql::SqlDialect`（18 官方 + 12 社区），
+# app 是唯一装配点，折成 `DialectChoice` 后注入编辑器视图
+rds-sql.workspace = true
 # 元数据原子写的序列化（`serde::Serialize` 出现在公共写入函数签名上）
 serde.workspace = true
 # 属性面板"上次使用"时间戳 → 本地时间（便携/本机两层的展示口径）

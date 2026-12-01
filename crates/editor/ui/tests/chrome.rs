@@ -346,6 +346,7 @@ fn status_left_reports_document_identity() {
         cursor: None,
         selections: 0,
         language: None,
+        dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -375,6 +376,7 @@ fn status_badge_names_a_project_lock() {
         cursor: None,
         selections: 0,
         language: None,
+        dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -400,6 +402,7 @@ fn status_center_reports_executor_and_language_service() {
         cursor: None,
         selections: 0,
         language: None,
+        dialect: None,
         diagnostics: None,
     };
     let model = status_bar::build(&model_input);
@@ -453,6 +456,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         cursor: Some(CursorSpot { line: 12, column: 5 }),
         selections: 3,
         language: None,
+        dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -479,6 +483,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         cursor: None,
         selections: 1,
         language: None,
+        dialect: None,
         diagnostics: Some(&Summary::default()),
     });
     assert_eq!(model.text_for(Slot::Right), None, "无光标无问题则不显示右段");
@@ -508,6 +513,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         cursor: Some(CursorSpot { line: 1, column: 1 }),
         selections: 1,
         language: None,
+        dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
@@ -530,6 +536,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         cursor: None,
         selections: 0,
         language: None,
+        dialect: None,
         diagnostics: None,
     };
 
@@ -622,6 +629,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         cursor: None,
         selections: 0,
         language: None,
+        dialect: None,
         diagnostics: Some(&summary),
     };
     let without = status_bar::build(&base(None));
@@ -674,6 +682,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         cursor: Some(CursorSpot { line: 2, column: 3 }),
         selections: 2,
         language: Some("Python"),
+        dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -698,6 +707,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         cursor: None,
         selections: 1,
         language: Some("Python"),
+        dialect: None,
         diagnostics: None,
     });
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));

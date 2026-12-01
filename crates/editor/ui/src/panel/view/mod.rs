@@ -32,7 +32,9 @@ use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
-use crate::chrome::{template_picker, toolbar, toolbar_customize, toolbar_right, TemplateRow};
+use crate::chrome::{
+    template_picker, toolbar, toolbar_customize, toolbar_right, DialectChoice, TemplateRow,
+};
 use crate::commands;
 use crate::panel::{dispatch, EditorPanel};
 
@@ -137,6 +139,14 @@ pub enum EditorViewEvent {
         document: DocumentId,
         mode: Mode,
     },
+    /// 用户换了文档方言（A2：语言 `sql` 下的写法，如 `postgres` → `athena`）。
+    ///
+    /// 方言是宿主要落盘的事实（便携层 `DocMeta.dialect`）；本会话的解析口径与状态栏
+    /// 文案同步完成，落盘失败不回滚（只影响下次打开）。事件带 slug，宿主不必回来再问。
+    DialectChanged {
+        document: DocumentId,
+        dialect: String,
+    },
 }
 
 /// 文档面板的渲染态
@@ -153,6 +163,11 @@ pub struct EditorView {
     templates: Vec<TemplateRow>,
     /// 模板选择器是否展开（受控 `Popover`：菜单 / 键位那条路径也要能开它）
     template_picker_open: bool,
+    /// 文档方言（A2：宿主注入；`None` = 非 SQL 文档或尚未确定，此时状态栏不摆方言段）
+    dialect: Option<DialectChoice>,
+    /// 选择器可列的全部方言（宿主把 `SqlDialect::ALL` + `community()` 折好注入：
+    /// 前 18 项可点、后 12 项置灰；本层不生成、不排序）
+    dialects: Vec<DialectChoice>,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -196,6 +211,8 @@ impl EditorView {
             on_change: None,
             templates: Vec::new(),
             template_picker_open: false,
+            dialect: None,
+            dialects: Vec::new(),
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
@@ -297,6 +314,66 @@ impl EditorView {
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
         true
+    }
+
+    /// 注入方言表（宿主把 18 可选 + 12 社区一次折成 `DialectChoice` 给全）
+    ///
+    /// 与 `set_templates` 同一条纪律：本层不查注册表、不生成列表，宿主给什么就摆什么；
+    /// 空表 = 选择器里只有当前项，没得挑（不编"自动"之类哨兵项）。
+    pub fn with_dialects(mut self, dialects: Vec<DialectChoice>) -> Self {
+        self.dialects = dialects;
+        self
+    }
+
+    /// 注入**初始**方言（打开时由宿主按便携层 / 连接方言定好）。
+    ///
+    /// 与 `set_dialect` 分开：初值不是用户选择，不发 `DialectChanged`——否则每次打开
+    /// 都会触发一次"落盘"，把连接方言当成用户的显式选择写进文件。
+    pub fn with_dialect(mut self, dialect: Option<DialectChoice>) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
+    /// 当前文档方言（状态栏左段与测试读口；`None` = 非 SQL 文档，不摆方言段）
+    pub fn dialect(&self) -> Option<&DialectChoice> {
+        self.dialect.as_ref()
+    }
+
+    /// 选择器可列的方言（含置灰项；宿主与测试读口）
+    pub fn dialects(&self) -> &[DialectChoice] {
+        &self.dialects
+    }
+
+    /// 设文档方言：只改**解析口径**与状态栏文案，文本 / 版本 / 执行绑定一律不动。
+    ///
+    /// 这是视图层换方言的唯一落点（方言选择器 / 宿主回写都走它）：
+    /// - 同方言 → `false`（重复点当前项不该重绘）；
+    /// - 与 [`Self::clear_dialect`] 成对：切到非 SQL 语言时只收起显示、不抹记忆。
+    pub fn set_dialect(&mut self, dialect: DialectChoice, cx: &mut Context<Self>) -> bool {
+        if self.dialect.as_ref() == Some(&dialect) {
+            return false;
+        }
+        let slug = dialect.slug.clone();
+        self.dialect = Some(dialect);
+        cx.emit(EditorViewEvent::DialectChanged {
+            document: self.panel.document_id().clone(),
+            dialect: slug,
+        });
+        // 状态栏左段按新方言出文案：沿用"面板可观察状态变了"这条通道
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
+    /// 收起方言段（语言切到非 SQL 时由宿主调用）：只动显示，不发 `DialectChanged`。
+    ///
+    /// 为什么不清便携层：方言说的是"这份文档的 sql 写法"，切到 Markdown 只是这一段不适用，
+    /// 切回来应当恢复；顺藤抹掉会让一次误点永久丢记忆。
+    pub fn clear_dialect(&mut self, cx: &mut Context<Self>) {
+        if self.dialect.take().is_some() {
+            cx.emit(EditorViewEvent::StatusChanged);
+            cx.notify();
+        }
     }
 
     /// 宿主回写会话快照（模式切换后解绑 / 重连落到视图上：状态栏中段与右簇都要跟着变）

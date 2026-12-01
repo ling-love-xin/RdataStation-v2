@@ -11,6 +11,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 use super::EditorView;
+use crate::chrome::dialect_picker;
 use crate::chrome::language_picker;
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 
@@ -46,6 +47,8 @@ impl EditorView {
             // 语言名取档案的展示名（`SQL` / `Python` / `纯文本` / `Markdown`）：
             // 它就是注册表里那份档案的 label，不另做一套界面别名
             language: Some(self.profile.label),
+            // 方言只在 SQL 文档摆（宿主没注入就是 `None`，段落自然不出现）
+            dialect: self.dialect.as_ref().map(|choice| choice.label.as_str()),
             diagnostics: Some(&diagnostics),
         })
     }
@@ -105,6 +108,14 @@ impl EditorView {
                 Some(status_bar::SegmentAction::PickLanguage) => {
                     // 控件自己出文案（读同一个档案 label）；模型层的 `text` 仍留给测试钉字符串
                     row = row.child(language_picker::render(self.profile.id, entity.clone()));
+                }
+                Some(status_bar::SegmentAction::PickDialect) => {
+                    // 候选表由宿主注入（18 可选 + 12 社区置灰）；本层只摆，不生成
+                    row = row.child(dialect_picker::render(
+                        self.dialect.clone(),
+                        self.dialects.clone(),
+                        entity.clone(),
+                    ));
                 }
                 None => {
                     row = row.child(

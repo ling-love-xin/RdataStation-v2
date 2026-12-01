@@ -8245,6 +8245,7 @@ dependencies = [
  "rds-result-panel",
  "rds-settings",
  "rds-shared",
+ "rds-sql",
  "rds-workbench",
  "rds-workbench-shell",
  "serde",

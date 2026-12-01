@@ -50,6 +50,8 @@ pub struct Segment {
 pub enum SegmentAction {
     /// 语言段：点开语言选择器（切当前文档的解读语言）
     PickLanguage,
+    /// 方言段：点开方言选择器（A2：切 `sql` 语言下的写法）
+    PickDialect,
 }
 
 impl Segment {
@@ -104,6 +106,12 @@ pub struct Input<'a> {
     /// 放右段：右段是"这份文档此刻以什么身份被解读"的区（语言 / 诊断），
     /// 与左段的文档身份、中段的执行事实分开；`None` = 语言没注册过，不摆。
     pub language: Option<&'a str>,
+    /// 文档方言的展示名（如 `PostgreSQL` / `标准 SQL`；仅 SQL 文档有）
+    ///
+    /// 放**左段**：它与档位 / 形状同属"这份文档是什么"，与右段的语言是两个轴——
+    /// 语言 `sql` 是集合，方言是这个集合下的写法（A2 裁决，共识 §2.3 / §12.6）。
+    /// 只有一份可读文案，控件形态由视图层换（`SegmentAction::PickDialect`）。
+    pub dialect: Option<&'a str>,
     pub diagnostics: Option<&'a DiagSummary>,
 }
 
@@ -179,6 +187,14 @@ pub fn build(input: &Input) -> StatusBarModel {
         ));
     }
     segments.push(Segment::new(Slot::Left, shape_label(input.shape).to_string(), Tone::Muted));
+    if let Some(dialect) = input.dialect {
+        // 方言紧跟文档形状：它也是"这份东西是什么"，不是"此刻怎么执行"。
+        // 可点（切写法），但只改解析口径，不改中段的执行事实
+        segments.push(
+            Segment::new(Slot::Left, dialect.to_string(), Tone::Muted)
+                .with_action(SegmentAction::PickDialect),
+        );
+    }
 
     // 中：执行器 + 语言服务
     match input.exec {
