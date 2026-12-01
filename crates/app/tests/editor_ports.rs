@@ -575,15 +575,31 @@ fn sql_bridge_maps_engine_values_to_cells_and_pads_missing_column_types() {
     result.column_types = vec!["Int64".to_string()];
     result.rows = vec![vec![Value::Int(7), Value::Null], vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])]];
 
-    let data = table(&result, true).expect("列宽一致");
+    let data = table(result, true).expect("列宽一致");
     assert_eq!(data.truncated(), true);
     let columns: Vec<_> = data.columns().iter().map(|c| (c.name().to_string(), c.type_name().to_string())).collect();
     assert_eq!(columns, vec![("id".to_string(), "Int64".to_string()), ("note".to_string(), String::new())]);
 
     // NULL 与空串必须分得开；二进制只留长度
-    assert_eq!(cell(&Value::Null), editor_model::result::CellValue::Null);
-    assert_eq!(cell(&Value::Text(String::new())), editor_model::result::CellValue::Text(String::new()));
-    assert_eq!(cell(&Value::Bytes(vec![1, 2, 3])), editor_model::result::CellValue::Bytes(3));
+    assert_eq!(cell(Value::Null), editor_model::result::CellValue::Null);
+    assert_eq!(cell(Value::Text(String::new())), editor_model::result::CellValue::Text(String::new()));
+    assert_eq!(cell(Value::Bytes(vec![1, 2, 3])), editor_model::result::CellValue::Bytes(3));
+}
+
+#[test]
+fn sql_bridge_moves_text_values_without_copying_the_string_buffer() {
+    use rds_app::editor_ports::sql::cell;
+    use shared::models::Value;
+
+    let text = "一段足够长、必然在堆上分配的文本".repeat(4);
+    let before = text.as_ptr();
+    match cell(Value::Text(text)) {
+        editor_model::result::CellValue::Text(after) => {
+            assert_eq!(after.as_ptr(), before, "文本值应 move，不得 clone 出第二份堆缓冲");
+            assert_eq!(after, "一段足够长、必然在堆上分配的文本".repeat(4));
+        }
+        other => panic!("文本值应保持 Text 变体，实际：{other:?}"),
+    }
 }
 
 #[test]
@@ -597,7 +613,7 @@ fn sql_bridge_refuses_a_row_whose_width_does_not_match_the_columns() {
     // 少一列：#翻译层 bug 不能被网格吞掉
     result.rows = vec![vec![Value::Int(1)]];
 
-    let error = table(&result, false).expect_err("行宽不符要报错");
+    let error = table(result, false).expect_err("行宽不符要报错");
     assert!(error.message().contains('列') || error.message().contains("column"), "{}", error.message());
 }
 // ---- 执行通道 ---------------------------------------------------------------------------------
@@ -734,7 +750,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
     result.rows = vec![vec![Value::Int(7)]];
     result.affected_rows = Some(3);
 
-    let audited = outcome(&SqlExecuteResult {
+    let audited = outcome(SqlExecuteResult {
         result: result.clone(),
         elapsed_ms: 12,
         truncated: false,
@@ -754,7 +770,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
     assert_eq!(audited.table.rows().len(), 1);
 
     // 没写审计（档位没开 / 缓存命中）：没有徽标，不凭空说「已记入审计」
-    let plain = outcome(&SqlExecuteResult {
+    let plain = outcome(SqlExecuteResult {
         result: result.clone(),
         elapsed_ms: 12,
         truncated: false,
@@ -766,7 +782,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
 
     // 驱动没报影响行数：缺省，不编 0
     result.affected_rows = None;
-    let unreported = outcome(&SqlExecuteResult {
+    let unreported = outcome(SqlExecuteResult {
         result,
         elapsed_ms: 12,
         truncated: true,

@@ -144,50 +144,68 @@ async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractE
         )
         .await
         .map_err(|error| ContractError::new(error.to_string()))?;
-    outcome(&executed)
+    outcome(executed)
 }
 
 /// 引擎执行产出 → 编辑器回执（纯函数，逐条可断言）
 ///
 /// 两项伴随事实只做搬运：审计徽标问引擎 `AuditMark::badge()`（写没写、绑定哪个环境的判据在引擎），
 /// 影响行数照抄驱动报的数——没报就 `None`，不编 0。
-pub fn outcome(executed: &SqlExecuteResult) -> Result<QueryOutcome, ContractError> {
+///
+/// **消费式**：`SqlExecuteResult` / `QueryResult` 的行值以所有权 move 进 `TableData`，
+/// 不再逐格 clone。这是「一份成本」的 S0a-1 刀，消除 `db-core-design.md` 台账 #2
+/// 所记的第一处 borrow + clone 峰值双份。调用方若要复用原结果，须自行 clone。
+pub fn outcome(executed: SqlExecuteResult) -> Result<QueryOutcome, ContractError> {
+    // `fetch_facts()` 借 `&self`，须在解构前取出；`applied` 的事实不随数据走
+    let fetch = executed.fetch_facts();
+    let SqlExecuteResult {
+        result,
+        truncated,
+        audit,
+        ..
+    } = executed;
+    let affected_rows = result.affected_rows;
     Ok(QueryOutcome {
         // 取数事实挂在表上（表是"这份数据"的载体），随 `TableData` 一路到状态栏
-        table: table(&executed.result, executed.truncated)?.with_fetch(executed.fetch_facts()),
-        affected_rows: executed.result.affected_rows,
-        audit: executed.audit.badge(),
+        table: table(result, truncated)?.with_fetch(fetch),
+        affected_rows,
+        audit: audit.badge(),
     })
 }
 
 /// 引擎结果 → 编辑器表（纯函数，逐条可断言）
-pub fn table(result: &QueryResult, truncated: bool) -> Result<TableData, ContractError> {
-    let columns: Vec<Column> = result
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            let type_name = result.column_types.get(index).cloned().unwrap_or_default();
-            Column::new(name.clone(), type_name)
-        })
+///
+/// 消费式：列名、列类型、行值全部 move，不产生第二份矩阵。
+pub fn table(result: QueryResult, truncated: bool) -> Result<TableData, ContractError> {
+    let QueryResult {
+        columns,
+        column_types,
+        rows,
+        ..
+    } = result;
+    let mut types = column_types.into_iter();
+    let columns: Vec<Column> = columns
+        .into_iter()
+        .map(|name| Column::new(name, types.next().unwrap_or_default()))
         .collect();
-    let rows: Vec<Vec<CellValue>> = result
-        .rows
-        .iter()
-        .map(|row| row.iter().map(cell).collect())
+    let rows: Vec<Vec<CellValue>> = rows
+        .into_iter()
+        .map(|row| row.into_iter().map(cell).collect())
         .collect();
     TableData::new(columns, rows, truncated)
         .map_err(|shape| ContractError::new(shape.to_string()))
 }
 
 /// 一个引擎值 → 一个网格值（NULL 与空串必须分得开）
-pub fn cell(value: &Value) -> CellValue {
+///
+/// 消费式：`Text(String)` 的堆缓冲直接 move，零 clone、零 memcpy。
+pub fn cell(value: Value) -> CellValue {
     match value {
         Value::Null => CellValue::Null,
-        Value::Bool(inner) => CellValue::Bool(*inner),
-        Value::Int(inner) => CellValue::Int(*inner),
-        Value::Float(inner) => CellValue::Float(*inner),
-        Value::Text(inner) => CellValue::Text(inner.clone()),
+        Value::Bool(inner) => CellValue::Bool(inner),
+        Value::Int(inner) => CellValue::Int(inner),
+        Value::Float(inner) => CellValue::Float(inner),
+        Value::Text(inner) => CellValue::Text(inner),
         // 二进制只在网格里显示长度，内容留在驱动侧
         Value::Bytes(inner) => CellValue::Bytes(inner.len()),
     }
