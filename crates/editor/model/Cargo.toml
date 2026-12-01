@@ -9,6 +9,8 @@ description = "编辑器契约与纯逻辑：文档 / 会话 / 单元 / 文本 /
 ids.workspace = true
 # 执行通道语义的唯一实现点（编辑器与工作台共读）
 exec-channel.workspace = true
+# 单元格值（`CellValue`）的唯一定义处：只依赖 serde，结果面板读同一份（本 crate 只 re-export）
+cell.workspace = true
 # `.rdsnote` 的落盘形状与版本分派（M1-4）。serde 只带来派生宏；serde_json 只用来做
 # "先看 version 再决定用哪个形状解析"的分派，两者都不碰 GPUI / tokio / 文件系统。
 serde.workspace = true

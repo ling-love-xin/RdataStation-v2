@@ -8256,6 +8256,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rds-cell"
+version = "0.2.16"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "rds-connection"
 version = "0.2.16"
 dependencies = [
@@ -8376,6 +8383,7 @@ version = "0.2.16"
 name = "rds-editor-model"
 version = "0.2.16"
 dependencies = [
+ "rds-cell",
  "rds-exec-channel",
  "rds-ids",
  "serde",
