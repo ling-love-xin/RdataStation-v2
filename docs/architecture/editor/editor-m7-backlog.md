@@ -230,6 +230,7 @@
 | F-1 结果样式是否已落地 | `git grep -n -E "apply_result_style\|result_style" -- crates` |
 | 列类型化编辑器进度 | `git grep -n "editable" -- crates/result_panel/src` |
 | 分段取数载荷是否已进契约 | `git grep -n "segment\|offset\|limit" -- crates/editor/model/src/contract/exec.rs` |
+| LSP 响应解析是否已在别处落地 | `git grep -n "CompletionList\|HoverInfo\|SignatureHelp\|DefinitionTarget" -- crates/editor/services/src`（记录时 0 命中，第十二刀起 `lsp/parse.rs` 有） |
 
 ## 7 与本分支无关的既有问题（合并后不应算在 M7 头上）
 
@@ -245,7 +246,9 @@
 - `tools/editor-gates.ps1` → 8/8 PASS（扫 181 个 `.rs`）
 - 工作树 `git status --porcelain` 为空
 
-合并为 fast-forward，不引入新代码，因此合并后 `main` 的代码状态即上表所验证的状态；全仓 `--workspace --tests` 尚未在本分支跑过，作为合并后的待办（注意本机内存/D 盘余量限制）。
+合并为 fast-forward，不引入新代码，因此合并后 `main` 的代码状态即上表所验证的状态。
+
+原「全仓 `--workspace --tests` 尚未跑」的待办已销号：2026-12-01 在 `main` @ `6e98d9dd` 上跑 `cargo check --offline -j 1 --workspace --tests` → **exit 0**（`Finished dev profile in 5m 27s`），12 条 warning 全部落在并行线文件上（`rds-driver` lib 的 `unused variable: schema`、`rds-connection-dialog` lib test 的 `unused import`、`rds-driver` 三个测试各一条），编辑器四 crate 0 warning。
 
 ## 9 合入 main 后的复核实测（2026-12-01，`main` @ `016c163c`）
 
@@ -275,3 +278,48 @@
 - 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。**执行计划**（§4.5）只碰 `crates/editor/{model,ui}`、`crates/app/src/{editor_run,editor_gateway}.rs` 与 `crates/app/tests/editor_gateway.rs`，也不在该线手上。**工具栏自定义面板**（§4.6）只碰 `crates/editor/model/src/toolbar.rs`、`crates/editor/ui/src/{chrome/{mod,toolbar_customize}.rs,panel/{mod,view}.rs}` 与 `crates/editor/ui/tests/{panel_view,host_events}.rs`，同样不在该线手上。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。**模板插入**（§4.7）只碰 `crates/editor/ui/src/{chrome/{mod,toolbar,template_picker}.rs,commands.rs,body/{mod,edit_commands}.rs,panel/{view,dispatch}.rs}`、`crates/editor/model/src/command.rs`、`crates/app/src/editor_gateway.rs` 与 `crates/editor/ui/tests/{chrome,edit_commands,toolbar_panel}.rs`（`tests/panel_view.rs` 复归 main 版本，只减不增），同样不在该线手上。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。
+
+**LSP 响应解析**（§11）只碰 `crates/editor/services/src/lsp/{mod,parse}.rs`，与 `driver` / `engine` / `editor/{model,ui}` 全无交集，不在该线手上。
+
+## 11 LSP 侧（7-3 / 7-4 前置）：响应解析层已落地（2026-12-01 第十二刀）
+
+### 11.1 开工前的实证（原清单「前置为整套 LSP 运行时未建」需拆开看）
+
+| 事实 | 查法 | 结论 |
+|---|---|---|
+| `LspService` trait 无任何生产实现 | `rg "impl LspService for" crates` | 只有测试桩 `OffService`（`crates/editor/model/tests/contract_exec_lsp.rs:261`） |
+| 契约里没有 rename | 读 `crates/editor/model/src/contract/lsp.rs` | `ServerCaps` 已预留 `rename: bool`（33–39 行），但 trait 只有 status/start/stop/completion/hover/signature_help/definition |
+| `rename_params` 无人调用 | `rg "rename_params" crates` | 仅 `crates/editor/services/src/lsp/client.rs:273` 定义 + `tests/lsp_caps_client.rs:221` 一处测试调用 |
+| 响应 JSON → 契约类型的解析层不存在 | `rg -e CompletionList -e HoverInfo -e SignatureHelp -e DefinitionTarget -e CompletionItem crates/editor/services/src` | **0 命中**（契约类型只在 model 侧定义） |
+| 内核无 inlay hint | `rg -e InlayHint -e inlay_hint vendor/gpui-base/src` | 0 命中 → 7-4 落地前必须先改 vendor 内核，不能靠上层拼出来 |
+
+结论：「整套运行时」不是一块，至少可拆 3 层——**解析（纯函数）** / 连接（spawn + 管道 + JSON-RPC 请求关联）/ 契约（rename、inlay）。7-4 另有 vendor 前置。
+
+### 11.2 本刀范围：解析层（`crates/editor/services/src/lsp/parse.rs`）
+
+四个纯函数，入参一律 `serde_json::Value`，出参只有契约类型：
+
+| 函数 | 对应请求 | 兼容的协议形状 |
+|---|---|---|
+| `completion(&Value) -> CompletionList` | `textDocument/completion` | `CompletionItem[]` 与 `{ isIncomplete, items }` 两种等价写法；`textEdit.newText` → `insertText` → `label` 三级取值 |
+| `hover(&Value) -> Option<HoverInfo>` | `textDocument/hover` | `MarkedString` / `MarkedString[]` / `MarkupContent`（`{kind,value}`）；空文本与 `null` 统一回 `None` |
+| `signature_help(&Value) -> SignatureHelp` | `textDocument/signatureHelp` | 参数标签为字符串或 `[起,止]`（UTF-16 偏移，按签名 label 切片） |
+| `definition(&Value) -> Vec<DefinitionTarget>` | `textDocument/definition` | `Location` / `Location[]` / `LocationLink`（取 `targetSelectionRange`，回退 `targetRange`）/ 单个对象 / `null` |
+
+**显式不做的转换**（写进文件头，避免被读成漏项）：
+
+- completion 的 `textEdit.range` 不参与——契约只有 `insert_text`，按范围替换属内核职责。
+- snippet 格式（`insertTextFormat == 2`）的占位符（`${1:item}`）**原样透传**，展开属内核职责。
+- `labelDetails` 忽略，`label` 仍是显示名。
+- `CompletionKind` 只映射 4 个协议 kind（`2 Method`/`3 Function` → `Function`，`14 Keyword`，`15 Snippet`），其余 `Other`；`Table`/`Column` 由 SQL 自研补全给，不来自 LSP。
+
+**验证**：`cargo check -p rds-editor-services --tests` exit 0（0 error，编辑器四 crate 0 warning）；`cargo test -p rds-editor-services --lib` **8 passed**（本刀新增 8 条，覆盖上述每种协议形状各一条）；`tools/editor-gates.ps1` **8/8 PASS**（扫 185 个 `.rs`，较第十一刀 +1）。
+
+首个用例实现缺陷（已修，留档）：UTF-16 切片初版把「起点落在字符内部」和「区间超出文本」混在一个标志位里判，且测试取的是 `[8,12]`（实际 `text` 占 `[7,11)`）——`cargo test` 直接报红，按用例定位后重写为「先找起点、再逐字符推进到端点」的线性版本。
+
+### 11.3 仍缺（按依赖顺序）
+
+1. **连接层**：`spawn` + stdin/stdout 管道 + `initialize`/`initialized` 握手 + 请求 id 关联 + 超时与取消。零件已在 `framing`（编解码）、`client`（构造/识别）、`launch`（拉起计划）、`LspHub`（状态机），但**没有任何一处把它们串起来**。
+2. **落点判据**：门禁 ② 的 `$allowedDeps` 里 `rds-editor-runtime` 只许 `editor_model + tokio`，用不了 `framing`/`client`/`caps`，因此运行时必须在 `rds-editor-services` 内新开模块（`lsp/mod.rs` 旧注释写「在 runtime（M3）」与白名单不符，已在头注释中更正）。
+3. **契约侧**：trait 缺 `rename`、缺 `didChange` 增量（现在是 `did_change_params` 整篇替换）、缺 `codeAction`；`ExecMeta` 类错误点位与本项无关。
+4. **7-4 inlay hint**：需先改 `vendor/gpui-base`（内核无此原语），再谈服务端下发。
