@@ -185,6 +185,35 @@ sqlx 静默忽略、mysql_async 报未知参数。接受键清单与测试见
 **关键**：`Database::list_*` 与 `MetadataBrowser::get_*` 现在返回**同一套类型**（`NodeInfo` / `ColumnDetail` / `IndexDetail` / `ConstraintDetail`），
 实现了浏览器的驱动直接转发（`list_tables` → `get_tables`），**不再需要写一遍降级映射**（2026-09-19 统一，此前 5 个驱动共约 120 行空转）。
 
+### 3.5 取数能力位（`execute_paged` 是契约，游标只是加速档）
+
+**契约**：`Database::execute_paged`（`crates/driver/src/traits.rs`，默认实现落到 `query` 后 `slice`）。
+一个驱动「能不能续取」看这一个方法，**不看**有没有游标。
+
+| 面 | 谁声明 | 现状（代码实测） |
+| --- | --- | --- |
+| 上限在哪层生效（`LimitImpl`） | `crates/driver/src/fetch.rs` 的 `FETCH_CAPABILITY_TABLE` | 四库各自一行，`ServerSide` / `ClientSideStop` 分开写——`ServerSide` 与「拉回来再丢」的服务端代价差一个数量级 |
+| 流式（`Transport::streaming`） | 同上 | **四库全 `false`**（`duckdb` 走 `stream_arrow` 是批级直读，不是逐行流式交付） |
+| 控制（`Control::{cancel, server_cursor}`） | 同上 | `server_cursor` **只有 `postgres_native` 为 `true`**，且由单测 `no_driver_claims_a_server_cursor_it_has_not_built` 盯住「实现了 `CursorSession` 才许声明」 |
+
+**`CursorSession`（`crates/driver/src/fetch.rs`）的定位——读这段前先记住三条**：
+
+1. **它是可选加速档，不是契约**。契约是 `execute_paged`；没有游标的驱动照样续取，靠
+   `LIMIT/OFFSET` 窗口 SQL（`sql_service::window_sql`）或方言不认时的客户端跳行
+   （`Continuation::ClientSideSkip`，等价 DBeaver 的 `setMaxRows(offset+limit)` + 跳行）。
+   删掉 `CursorSession` 整个产品功能不缺，只少一条「不重跑查询」的快路径。
+2. **目前只有 `postgres_native` 实现**（`WITH HOLD` 游标 + 单连接）。另外三个在
+   `postgres`（sqlx）/ `mysql` / `mysql_native` / `sqlite` / `duckdb` 上都**没有**游标概念，
+   它们的 `server_cursor = false` 是**如实**，不是没做。
+3. **代价写在能力位里**：一条游标会话要**独占一条连接**并**把事务开着**（`WITH HOLD` 才能活过
+   `COMMIT`），所以它是「长查询 + 多次翻页」才划算的档——普通取数走无状态窗口即可。
+   `fetch_exec` 的 `cursor_loop` 因此必须保证会话关闭（`cursor_session_keeps_stable_and_closes` 钉住）。
+
+> **与 DBeaver 的差别（不是缺陷）**：DBeaver 读路径是「单次 execute 内 JDBC forward-only 游标逐行 `nextRow()`」，
+> **跨段续取 = 重新执行整条 SQL**（`ResultSetJobDataRead.java:129-137`），`RESULT_SET_REREAD_ON_SCROLLING`
+> 打开时用 `maxRows += offset; offset = 0`；写走 `executeStatement()` 取 update count——**写从不走结果集游标**。
+> 我们的 `execute_paged` + 窗口/跳行是同一族做法（都靠「重跑 + 跳过」），游标档是我们多出来的**可选**能力。
+
 ---
 
 ## 4. 联邦 scanner 矩阵（DuckDB 连）

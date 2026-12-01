@@ -180,9 +180,11 @@ pub struct SqlExecuteOptions {
 /// - [`Continuation::ClientSideSkip`]：方言不认（SQL Server / 插件未知方言），
 ///   发**原句**并取 `offset + page` 行，再由引擎切掉前 `offset` 行；
 /// - [`Continuation::Whole`]：包不了（非查询 / 元信息语句），按原句整取。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Continuation {
-    Windowed(String),
+    /// 窗口版：带着「原句落在哪、我们加了什么」的元信息，报错时才有得还原
+    /// （见 [`unwrap_segment_error`]）。只带字符串就还原不了位置。
+    Windowed(WindowedSegment),
     ClientSideSkip,
     Whole,
 }
@@ -194,8 +196,8 @@ fn continuation_plan(
     offset: usize,
     page: usize,
 ) -> Continuation {
-    match window_sql(sql, page, offset) {
-        Some(wrapped) if supports_window => Continuation::Windowed(wrapped),
+    match window_segment(sql, page, offset) {
+        Some(window) if supports_window => Continuation::Windowed(window),
         // 包得出来但方言不认：**不**发那条必然语法错误的 SQL，退回客户端跳行。
         Some(_) => Continuation::ClientSideSkip,
         None => Continuation::Whole,
@@ -212,8 +214,8 @@ fn continuation_plan(
 ///
 /// 不返回行的语句（DML / DDL / 事务控制）没有“分段”可言 → `None`。
 ///
-/// 包装**不对外可见**：`execute_segment` / `execute_first_segment` 会把报错里的位置与回显的
-/// SQL 还原成用户的原句（见 [`unwrap_segment_error`]），界面上不会冒出 `rds_segment`。
+/// 包装**不对外可见**：续取路径与 [`unwrap_segment_error`] 配对使用，报错里的位置与回显的
+/// SQL 会还原成用户的原句，界面上不会冒出 `rds_segment`。
 ///
 /// **方言前提**：本函数只负责拼，**不判断**对方认不认。认不认由驱动能力位
 /// `Database::supports_offset_fetch()` 回答，续取落法见 [`continuation_plan`]：
@@ -233,7 +235,8 @@ const WRAP_ALIAS: &str = "rds_segment";
 /// 包装是内部实现（用户从没写过 `rds_segment`）：驱动报的位置、错误消息里回显的 SQL 都是
 /// 相对**发出去的这段文本**的，要还原回用户的原句就得知道原句落在哪、我们加了哪两段（见
 /// [`unwrap_segment_error`]）。
-struct WindowedSegment {
+#[derive(Debug)]
+pub struct WindowedSegment {
     /// 真正发给驱动的文本
     sql: String,
     /// 原句裁掉首尾空白与尾分号后，在 `sql` 里的字节区间
@@ -274,11 +277,14 @@ fn window_segment(sql: &str, limit: usize, offset: usize) -> Option<WindowedSegm
 /// 包装不该泄漏到界面上：错误消息里回显的 SQL 换成用户写的那句，位置平移到原句坐标。
 /// 位置落在包装部分（`SELECT * FROM (` 或 `) AS rds_segment LIMIT …`）上时**不给位置**——
 /// 给个错的位置比不给更糟（用户会照着找，还以为自己的 SQL 没问题）。
-fn unwrap_segment_error(
-    result: Result<SqlExecuteResult, CoreError>,
+///
+/// 泛型是刻意的：续取路径拿到的是 `(QueryResult, Applied)` 而不是 `SqlExecuteResult`，
+/// 错误还原只关心 `Err` 那一半，不该为它把成功值重新包一遍。
+fn unwrap_segment_error<T>(
+    result: Result<T, CoreError>,
     original: &str,
     window: &WindowedSegment,
-) -> Result<SqlExecuteResult, CoreError> {
+) -> Result<T, CoreError> {
     match result {
         Err(CoreError::Database(err)) => match *err {
             DatabaseError::Query {
@@ -442,83 +448,6 @@ impl SqlService {
         }
     }
 
-    /// 执行一句：**查询只取第一段**（`limit` 行），写语句走原来的路（B5b）
-    ///
-    /// 与 [`Self::execute`] 的区别只有一件事：查询会被套成窗口（见 [`window_sql`]）。
-    /// 历史记的是**用户执行的原 SQL**（不是套了 `LIMIT` 的变身）——历史面板上出现的
-    /// 应当是人写的那句，否则“重放”会变成重放一个带窗口的别名查询。
-    ///
-    /// 分段抓取的开头一句走这里；后续段走 [`Self::execute_segment`]。
-    pub async fn execute_first_segment(
-        &self,
-        conn_id: Option<String>,
-        sql: &str,
-        limit: usize,
-        options: SqlExecuteOptions,
-    ) -> Result<SqlExecuteResult, CoreError> {
-        let Some(window) = window_segment(sql, limit, 0) else {
-            // 写语句 / 无结果集：没有分段可言，原路执行（历史也由原路记）
-            return self.execute(conn_id, sql, options).await;
-        };
-
-        let started = std::time::Instant::now();
-        let record_history = options.record_history;
-        // 通道要先拷出来：下面 `SqlExecuteOptions { ..options }` 会把整个 options 移进内层执行
-        let channel = options.channel.clone();
-        // 【B5 余项】血缘同通道一起拷（同一条历史要用它）
-        let lineage = options.lineage.clone();
-        let result = self
-            .execute(
-                conn_id.clone(),
-                &window.sql,
-                SqlExecuteOptions {
-                    record_history: false,
-                    ..options
-                },
-            )
-            .await;
-        // 报错要按**用户写的那句**报（位置与回显的 SQL 都是）
-        let result = unwrap_segment_error(result, sql, &window);
-
-        if record_history {
-            let conn_key = self
-                .conn_key_for(&conn_id)
-                .await
-                .unwrap_or_else(|_| DEFAULT_CONN_KEY.to_string());
-            match &result {
-                Ok(outcome) => {
-                    self.record_history(
-                        conn_id.as_deref(),
-                        &conn_key,
-                        sql,
-                        outcome.elapsed_ms,
-                        None,
-                        Some(outcome.result.total_rows() as u64),
-                        None,
-                        channel.as_deref(),
-                        lineage.as_deref(),
-                    )
-                    .await;
-                }
-                Err(error) => {
-                    self.record_history(
-                        conn_id.as_deref(),
-                        &conn_key,
-                        sql,
-                        started.elapsed().as_millis() as u64,
-                        Some(error.to_string()),
-                        None,
-                        None,
-                        channel.as_deref(),
-                        lineage.as_deref(),
-                    )
-                    .await;
-                }
-            }
-        }
-        result
-    }
-
     /// 写一条执行历史（与 [`Self::execute`] 里那两处同一张表）
     #[allow(clippy::too_many_arguments)]
     async fn record_history(
@@ -557,56 +486,6 @@ impl SqlService {
         if let Err(e) = history_store::save_sql_history(sql, &entry) {
             tracing::error!(error = %e, "Failed to save SQL history");
         }
-    }
-
-    /// 分段抓取的**一段**：把原 SQL 套成窗口（[`window_sql`]）再跑一次
-    ///
-    /// 每段都走普通执行路径（超时 / 取消 / 事务都一样），只是**不记历史、不用缓存**——
-    /// 分段抓取不该把同一句的历史写十几遍，缓存也不该按“带 LIMIT 的变身”去命中。
-    ///
-    /// 判断“还有没有下一段”由调用方做：一段拿满 `limit` 行就**可能**还有（拿不满就是到底了），
-    /// 引擎不去问总数（`COUNT(*)` 对一条重查询是另一笔开销）。
-    pub async fn execute_segment(
-        &self,
-        conn_id: Option<String>,
-        sql: &str,
-        limit: usize,
-        offset: usize,
-        timeout_ms: Option<u64>,
-        schema: Option<String>,
-    ) -> Result<SqlExecuteResult, CoreError> {
-        let Some(window) = window_segment(sql, limit, offset) else {
-            return Err(CoreError::database(DatabaseError::Query {
-                sql: sql.to_string(),
-                reason: "这条语句没有结果集，不能分段抓取".to_string(),
-                position: None,
-                location: None,
-            }));
-        };
-        let result = self
-            .execute(
-                conn_id,
-                &window.sql,
-                SqlExecuteOptions {
-                    record_history: false,
-                    use_transaction: false,
-                    timeout_ms,
-                    use_cache: false,
-                    // 分段抓取本身不记历史（第一段那条已经记了），通道也无需带
-                    channel: None,
-                    // T2c-1：后续段必须落在**同一 schema**（首段是在这个 schema 上下文里取的）
-                    schema,
-                    lineage: None,
-                    dml_confirmed: false,
-                    // 分段抓取自己就是「一段」，不该再被"取全部"放大成一次拉满
-                    fetch_all: false,
-                    // 窗口已经在 `window.sql` 里（本函数自己算的 offset），不让引擎再跳一次
-                    after_row: None,
-                },
-            )
-            .await;
-        // 同上：分段执行也不能把包装掉包给用户看
-        unwrap_segment_error(result, sql, &window)
     }
 
     /// 这条语句在这条连接上是否需要「写确认」；`None` = 不需要。
@@ -971,11 +850,16 @@ impl SqlService {
                     .filter(|offset| *offset > 0)
                     .filter(|_| !fetch_all)
                     .map(|_| cap.unwrap_or(DEFAULT_FETCH_ROWS as u64) as usize);
+                let mut windowed: Option<WindowedSegment> = None;
                 let (fetch_sql, fetch_cap, client_skip) = match options.after_row {
                     Some(offset) if after_row_page.is_some() => {
                         let page = after_row_page.expect("filter 已保证有值");
                         match continuation_plan(db.supports_offset_fetch(), sql, offset, page) {
-                            Continuation::Windowed(wrapped) => (wrapped, Some(page as u64), None),
+                            Continuation::Windowed(window) => {
+                                let text = window.sql.clone();
+                                windowed = Some(window);
+                                (text, Some(page as u64), None)
+                            }
                             Continuation::ClientSideSkip => (
                                 sql.to_string(),
                                 Some(offset.saturating_add(page) as u64),
@@ -986,7 +870,7 @@ impl SqlService {
                     }
                     _ => (sql.to_string(), cap, None),
                 };
-                run_plain_paged(
+                let plain = run_plain_paged(
                     &self.manager,
                     &db,
                     &fetch_sql,
@@ -994,8 +878,13 @@ impl SqlService {
                     &conn_key,
                     fetch_cap,
                 )
-                .await
-                .map(|(mut r, a)| {
+                .await;
+                // 包装不该泄漏到界面：续取报错按**用户原句**还原（位置 / 回显 SQL / 原因文本）
+                let plain = match windowed.as_ref() {
+                    Some(window) => unwrap_segment_error(plain, sql, window),
+                    None => plain,
+                };
+                plain.map(|(mut r, a)| {
                     // 客户端跳行：把已取到的 `offset + page` 行切出这一段。
                     // `Applied` 原样保留——它报的是**这次取数**的事实（取了多少、被
                     // cap 截断与否），切行不改这些事实。
@@ -1785,18 +1674,25 @@ mod tests {
     fn continuation_plan_respects_dialect_capability() {
         let sql = "SELECT n FROM t";
         match continuation_plan(true, sql, 500, 100) {
-            Continuation::Windowed(wrapped) => {
+            Continuation::Windowed(window) => {
+                let wrapped = &window.sql;
                 assert!(wrapped.contains("LIMIT 100"), "窗口必须带 LIMIT 100：{wrapped}");
                 assert!(
                     wrapped.contains("OFFSET 500"),
                     "窗口必须带 OFFSET 500：{wrapped}"
                 );
+                assert!(
+                    !window.body.is_empty(),
+                    "窗口要带原句坐标，续取报错才能还原到用户那句"
+                );
             }
             other => panic!("认方言时必须套窗口，实际 {other:?}"),
         }
-        assert_eq!(
-            continuation_plan(false, sql, 500, 100),
-            Continuation::ClientSideSkip,
+        assert!(
+            matches!(
+                continuation_plan(false, sql, 500, 100),
+                Continuation::ClientSideSkip
+            ),
             "方言不认窗口：退回客户端跳行，不发必然语法错误的 SQL"
         );
     }
@@ -1804,14 +1700,14 @@ mod tests {
     /// 【#7】包不了的语句（元信息 / 非查询）不套窗口，也不落成客户端跳行。
     #[test]
     fn continuation_plan_keeps_whole_for_unwrappable_sql() {
-        assert_eq!(
+        assert!(matches!(
             continuation_plan(true, "EXPLAIN SELECT 1", 10, 5),
             Continuation::Whole
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             continuation_plan(false, "EXPLAIN SELECT 1", 10, 5),
             Continuation::Whole
-        );
+        ));
     }
 
     /// 【续取】`after_row` = 已加载行数：跳过前 n 行再拿一页，末尾如实报到底。
@@ -1993,7 +1889,7 @@ mod tests {
         // 先确认场景成立：包装确实把原句推后了（不然这条测试什么都没盯住）
         assert!(typo_at > 0, "原句不在包装的开头");
 
-        let mapped =
+        let mapped: Result<(), CoreError> =
             unwrap_segment_error(Err(query_error_at(&window.sql, typo_at)), original, &window);
         let Err(CoreError::Database(err)) = mapped else {
             panic!("应当仍是查询错误");
@@ -2011,7 +1907,7 @@ mod tests {
 
         // 位置落在包装上（`AS rds_segment` 那一带）→ 不给位置（给错位置比不给更糟）
         let tail = window.sql.find("AS rds_segment").expect("有别名");
-        let tailed =
+        let tailed: Result<(), CoreError> =
             unwrap_segment_error(Err(query_error_at(&window.sql, tail)), original, &window);
         assert!(
             matches!(
@@ -2026,7 +1922,7 @@ mod tests {
         let indented = "   SELECT no_such_column_xyz FROM t";
         let window = window_segment(indented, 10, 0).expect("能分段");
         let typo_at = window.sql.find("no_such_column_xyz").expect("有");
-        let mapped =
+        let mapped: Result<(), CoreError> =
             unwrap_segment_error(Err(query_error_at(&window.sql, typo_at)), indented, &window);
         let Err(CoreError::Database(err)) = mapped else {
             panic!("应当仍是查询错误");
@@ -2042,7 +1938,7 @@ mod tests {
         );
 
         // 不是查询错误就原样放行（位置平移到别的错误域上就是胡乱改）
-        let untouched = unwrap_segment_error(
+        let untouched: Result<(), CoreError> = unwrap_segment_error(
             Err(CoreError::database(DatabaseError::TableNotFound {
                 table: "t".to_string(),
             })),
