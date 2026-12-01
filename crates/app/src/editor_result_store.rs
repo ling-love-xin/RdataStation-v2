@@ -135,61 +135,62 @@ impl EditorResultStore {
         }
     }
 
-    /// 收下一次执行的回执
-    pub fn record(&mut self, envelope: &Envelope) -> Recorded {
+    /// 收下一次执行的回执（消费式：信封整体 move 进存储 / 条目，不再整集克隆）
+    ///
+    /// 返回 `(落库结果, 未消费的信封)`：唯一退回信封的是分组回执——它不落槽，
+    /// 表格要交给面板的分组页（见 `editor_result_view::apply_group_reply`），
+    /// 存储不能既消费它又把它交出去。
+    pub fn record(&mut self, envelope: Envelope) -> (Recorded, Option<Envelope>) {
         // 「分组」重查的回执（`Grouping`）：不落槽，表格由宿主交给面板的分组页
         if envelope.meta().placement == Placement::Grouping {
-            return Recorded::Grouped {
-                ok: !matches!(envelope.outcome(), Outcome::Error(_)),
-            };
+            let ok = !matches!(envelope.outcome(), Outcome::Error(_));
+            return (Recorded::Grouped { ok }, Some(envelope));
         }
         // 「统计行数」的回执（`Count`）：不落槽，只把首格数字记到那份结果上
         if envelope.meta().placement == Placement::Count {
-            return self.record_count(envelope);
+            return (self.record_count(&envelope), None);
         }
         // 写回语句的回执（`NoSet`）：不落任何结果槽，只回投变更集标记（3-6-4）
         if envelope.meta().placement == Placement::NoSet {
-            return self.record_commit(envelope);
+            return (self.record_commit(&envelope), None);
         }
-        let document = envelope.document().clone();
-        // 非表格形态：留卡片。**不清结果槽**——同一份 SQL 文档的提示（"影响 0 行"）不该
-        // 顺手抹掉上一次的网格；"该看谁"由 `latest()` 回答，由宿主自己选。
+        // 非表格形态：留卡片（消费式：`outcome` 整个 move 进快照，不再 clone）。
+        // **不清结果槽**——同一份 SQL 文档的提示（"影响 0 行"）不该顺手抹掉上一次的网格；
+        // "该看谁"由 `latest()` 回答，由宿主自己选。
         if !matches!(envelope.outcome(), Outcome::Table(_) | Outcome::Error(_)) {
-            let kind = envelope.outcome().kind();
-            self.outputs.insert(
-                document.clone(),
-                Captured {
-                    outcome: envelope.outcome().clone(),
-                    elapsed_ms: envelope.elapsed_ms(),
-                },
-            );
+            let (document, elapsed_ms, outcome, _) = envelope.into_parts();
+            let kind = outcome.kind();
+            self.outputs
+                .insert(document.clone(), Captured { outcome, elapsed_ms });
             self.last.insert(document, Latest::Card);
-            return Recorded::Output { kind };
+            return (Recorded::Output { kind }, None);
         }
+        // 表格 / 失败进槽；placement 是 Copy，消费前先取（entry_of 会吃掉信封）
+        let placement = envelope.meta().placement;
         let Some(entry) = entry_of(envelope) else {
-            return Recorded::Skipped;
+            return (Recorded::Skipped, None);
         };
         let document = entry.document.clone();
-        let Some(placement) = placement_of(envelope.meta().placement) else {
-            return Recorded::Skipped;
+        let Some(placement) = placement_of(placement) else {
+            return (Recorded::Skipped, None);
         };
         // 取段失败不进槽（`ResultStore` 也会 skip，但这里要先报对，不能落进 Failure 分支）
         if entry.failed() && placement == result_panel::store::ResultPlacement::Append {
-            return Recorded::Skipped;
+            return (Recorded::Skipped, None);
         }
         let failed = entry.failed();
         self.store.push(entry, placement, None);
         let Some(active) = self.store.active_index(&document) else {
-            return Recorded::Skipped;
+            return (Recorded::Skipped, None);
         };
         // 落槽成功才算"最新是表格"：跳过的那条不该抢走当前样子
         self.outputs.remove(&document);
         self.last.insert(document.clone(), Latest::Table);
         let sets = self.store.set_count(&document);
         if failed {
-            Recorded::Failure { sets, active }
+            (Recorded::Failure { sets, active }, None)
         } else {
-            Recorded::Table { sets, active }
+            (Recorded::Table { sets, active }, None)
         }
     }
 

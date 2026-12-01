@@ -84,7 +84,7 @@ fn boot<'a>(
 
 /// 造一份「有主键 + 有活动槽」的结果，宿主投影一次（网格与存储对齐）。
 fn push_result(store: &Rc<RefCell<EditorResultStore>>, host: &Entity<EditorResultHost>, cx: &mut VisualTestContext) {
-    let mut entry = entry_of(&envelope()).expect("表格回执能转成条目");
+    let mut entry = entry_of(envelope()).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
     store
         .borrow_mut()

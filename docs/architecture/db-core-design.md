@@ -160,7 +160,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 
 `rows` 在 `store/entry.rs:348-351` 注释里自认「已字符串化；NULL 与字符串 "NULL" 同形」，靠 `NullBits` 补区分；改类型会牵动 26 个 crate 文件，所以先留位图。
 
-**两次全量复制**［验］：`editor_ports/sql.rs:157` `table(&executed.result,…)` 按引用借用、`cell()` 内 `Text(s) => s.clone()`；`editor_result.rs:35-39` 再 `map(cell_text)`。稳态仍是 1 份，但中途**两次峰值 2 份**。真问题是「该 move 的地方用了 borrow + clone」。
+**两次全量复制**［验］：`editor_ports/sql.rs:157` `table(&executed.result,…)` 按引用借用、`cell()` 内 `Text(s) => s.clone()`；`editor_result.rs:35-39` 再 `map(cell_text)`。稳态仍是 1 份，但中途**两次峰值 2 份**。真问题是「该 move 的地方用了 borrow + clone」。**两处均已消除**：第一处在 S0a-1（`15c25173`，`outcome/table/cell` 消费式）；第二处在 S0a-1b（信封消费式落库：`entry_of`/`record`/`apply_group_reply`/执行泵全链路 move，非表格回执的 `Captured` 也由 clone 改整份 move）。
 
 **命名冲突提醒**：`result_panel/src/rowset.rs` 已占用「行级叠加层」（本地新增行 / 删除标记 / `RowRef`），**不是**数据持有层。将来引入「唯一持有层」请另取名（如 `TableBuffer`），不要叫 `RowSet`。
 
@@ -212,7 +212,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | # | 问题 | 证据 | 处理方向 |
 | --- | --- | --- | --- |
 | 1 | 「取下一段 / 取全部」按钮仍 `Plan::Unrouted`，宿主 `Reply::Unrouted => {}` | `editor_result_exec.rs:426`、`editor_result_view.rs:838` | 刀 1b：`FetchMore/FetchAll → Plan::Run(+after_row/all)`，改掉 `:344-354` 的 Unrouted 断言 |
-| 2 | 两次全量复制（borrow + clone） | `editor_ports/sql.rs:157,190`、`editor_result.rs:35-39` | 改 move：`QueryResult` 消费式转 `TableData`；`entry_of` 直接接 `CellValue` |
+| 2 | 两次全量复制（borrow + clone） | `editor_ports/sql.rs:157,190`、`editor_result.rs:35-39` | **已兑现**：S0a-1（`15c25173`）+ S0a-1b（信封消费式落库）——`QueryResult` 消费式转 `TableData`；`entry_of` 按值接信封，`CellValue`/`Text` 行值整页 move |
 | 3 | Arrow 与展开行双存（`QueryResult` 同时持 `batches` 与展开后的 `rows`） | `shared/src/models.rs:22-36,95-105` | 枚举化 `QueryPayload = Rows \| Batches`（设计稿 S0a-2 / R4），编译期杜绝双存。**不写「Arrow 为唯一来源」**：PG/MySQL/SQLite 原生行式，载体由驱动协议决定（`result-buffer-single-copy-design.md` §3） |
 | 4 | 权威表示全字符串化（每格 ~32-40B） | `store/entry.rs:352` 自认 | `ResultEntry` 改持原值；显示期 `as_display()`；`nulls` 位图退役 |
 | 5 | 类型族窄（无 Decimal / Date / Time / Timestamp） | `shared/src/fact.rs:25-32`（`Date32 → Other` 断言 `:632-633`） | 扩 `FactKind` 与 `CellValue`，同步 Arrow 映射 |

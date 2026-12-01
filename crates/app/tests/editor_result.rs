@@ -56,7 +56,7 @@ fn fetch_facts_land_on_the_entry_verbatim() {
         Outcome::Table(table(true).with_fetch(facts)),
     )
     .with_meta(meta());
-    let entry = entry_of(&envelope).expect("表格要落结果条目");
+    let entry = entry_of(envelope).expect("表格要落结果条目");
     assert_eq!(
         entry.fetch, facts,
         "取数事实必须原样到结果条目，不能在路上悄悄降成 Unknown"
@@ -67,7 +67,7 @@ fn fetch_facts_land_on_the_entry_verbatim() {
 fn fresh_table_stays_unknown_instead_of_pretending_client_side() {
     let envelope = Envelope::new("doc-1", "run-2", Some(35), Outcome::Table(table(false)))
         .with_meta(meta());
-    let entry = entry_of(&envelope).expect("表格要落结果条目");
+    let entry = entry_of(envelope).expect("表格要落结果条目");
     assert_eq!(
         entry.fetch,
         editor_model::result::FetchFacts::default(),
@@ -79,7 +79,7 @@ fn fresh_table_stays_unknown_instead_of_pretending_client_side() {
 fn a_table_envelope_becomes_a_result_entry_with_null_kept_apart_from_empty_text() {
     let envelope = Envelope::new("doc-1", "run-1", Some(35), Outcome::Table(table(true)))
         .with_meta(meta());
-    let entry = entry_of(&envelope).expect("表格要落结果条目");
+    let entry = entry_of(envelope).expect("表格要落结果条目");
 
     assert_eq!(entry.sql, "select id, name, note from t");
     assert_eq!(entry.elapsed_ms, 35);
@@ -108,7 +108,7 @@ fn an_error_envelope_becomes_a_failed_entry_that_keeps_where_it_ran() {
     meta.has_more = false;
     let envelope = Envelope::new("doc-2", "run-2", Some(7), Outcome::Error("boom".into()))
         .with_meta(meta);
-    let entry = entry_of(&envelope).expect("失败也要落条目（结果区要画错误卡）");
+    let entry = entry_of(envelope).expect("失败也要落条目（结果区要画错误卡）");
 
     assert_eq!(entry.error.as_deref(), Some("boom"));
     assert_eq!(entry.elapsed_ms, 7);
@@ -125,7 +125,7 @@ fn stream_message_and_cancel_do_not_land_in_the_result_slot() {
         Outcome::Cancelled,
     ] {
         let envelope = Envelope::new("doc-3", "run-3", None, outcome);
-        assert!(entry_of(&envelope).is_none(), "提示与取消不进结果槽");
+        assert!(entry_of(envelope).is_none(), "提示与取消不进结果槽");
     }
 }
 

@@ -1,6 +1,6 @@
 # 结果集唯一持有层设计稿：一份成本 / 零复制 / 显示期格式化
 
-> 状态：**设计定稿**，S0a-1（消费式结果转换）已落地，其余为待办。
+> 状态：**设计定稿**，S0a-1（消费式结果转换）与 S0a-1b（信封消费式落库）已落地，其余为待办。
 > 基线：`feat/fetch-spec` @ `11508227`。本文的行号除特别注明外，均指该基线。
 > 关系：本文覆盖 `db-core-design.md` 台账 #3 与 `fetch-contract.md` §5 的「Arrow 为唯一来源」口径；冲突项集中列在 §9，不在本刀里改旧文档，留作独立一刀。
 
@@ -78,7 +78,8 @@ R5 的候选命名：`TIER_SWITCH_BYTES`（建议 64–128 MiB）/ `FETCH_HARD_C
 
 | 刀 | 内容 | 验证口径 |
 |---|---|---|
-| **S0a-1**（本刀，已落） | `outcome` / `table` / `cell` 改消费式，消除第一处 borrow + clone | 新增指针断言：`Value::Text` 的堆缓冲指针在转换后不变 |
+| **S0a-1**（已落，`15c25173`） | `outcome` / `table` / `cell` 改消费式，消除第一处 borrow + clone | 新增指针断言：`Value::Text` 的堆缓冲指针在转换后不变 |
+| **S0a-1b**（已落） | 信封消费式落库：`entry_of` / `record` / `apply_group_reply` / 执行泵改消费式，消除第二处 borrow + clone（`editor_result.rs:35-39` 的 `map(cell_text)`）；非表格回执 `Captured` 从 `outcome.clone()` 改整份 move | `cargo check -p rds-app --tests` 通过；既有回执落库断言（`editor_result*` 系列）全绿 |
 | S0a-2 | `QueryResult` 改 `enum QueryPayload { Rows, Batches }`，编译期杜绝双存；驱动直产目标值类型 | 编译通过即证明无双存路径；四个驱动单测全绿 |
 | S0b | 停 `SetSlot` 双份；`fact` 成为 `TableBuffer` 的一个后端而非并列字段 | 同槽内存断言（槽只持一份） |
 | S1 | `CellValue` 补 Decimal/Date/Time/Timestamp + BlobRef + `as_display() -> Cow` + `as_edit_value()`；`editor_ports` 不再降字符串 | 类型保真矩阵、`NULL` 与空串区分、编辑键值测试 |
@@ -96,6 +97,16 @@ R5 的候选命名：`TIER_SWITCH_BYTES`（建议 64–128 MiB）/ `FETCH_HARD_C
 - **验证**：`cargo test -p rds-app --test editor_ports`。新增 `sql_bridge_moves_text_values_without_copying_the_string_buffer`，断言转换前后 `String::as_ptr()` 相同——若实现退回 clone，指针必变，断言即失败。原有四个执行桥断言（列宽补齐、NULL/空串区分、Bytes 只留长度、行宽不符报错、审计徽标搬运）保持不变。
 
 明确**不在本刀**：`QueryResult` 枚举化、驱动直产、`ResultEntry` 去字符串矩阵、表档窗口读、按钮接线、文档旧条款修正。
+
+## 7b. 刀 S0a-1b 的范围（信封消费式落库）
+
+台账 #2 第二处的消除。改动：`crates/editor/model/src/result.rs`（`Envelope::into_parts` / `TableData::into_parts` / `Column::into_name_type` 三个消费式拆解口）、`crates/app/src/{editor_result.rs, editor_result_store.rs, editor_result_view.rs, editor_exec_pump.rs}`、对应测试（`editor_result*.rs` 的 `record`/`entry_of`/`apply_group_reply` 调用点去引用）。
+
+- `entry_of(Envelope)`：信封拆解后**全字段 move**——列名/列类型（`Column::into_name_type`）、`Text` 行值（零 clone）、`meta.sql` / `meta.connection` / 错误原文。
+- `record(Envelope) -> (Recorded, Option<Envelope>)`：信封所有权落入存储；**唯一退回**的是分组回执（不落槽，面板分组页还要用表格）；非表格回执的 `Captured` 由 `outcome.clone()` 改为**整份 move**（流/富输出/提示的快照不再复制一份）。
+- 执行泵：`document` 与失败原因在消费前先取（一条短文本的 clone，非全量复制）；输出类成功判据改用回执自带的 `kind`，不再借信封。
+- **附带收益**：分组页投影（`apply_group_reply`）原先经 `entry_of(&envelope)` 全量克隆一份字符串矩阵，现在同样零拷贝 move。
+- 明确**不在本刀**：`ResultEntry.rows` 仍是 `Vec<Vec<String>>`（去字符串化是 S1/S2）；`Recorded` 枚举形态、泵的成功判据语义均不变。
 
 ## 8. 超出本稿规格的更优方案（供后续评估，均未落地）
 
@@ -141,7 +152,7 @@ R5 的候选命名：`TIER_SWITCH_BYTES`（建议 64–128 MiB）/ `FETCH_HARD_C
 | `db-core-design.md` 台账 #3（`:177`） | `with_batches` 懒展开，**Arrow 批次为唯一来源** | **冲突**：行式源不产 Arrow；Arrow 只在支路按需构造 |
 | `fetch-contract.md:206` §5 | A 档「Arrow 唯一持有 + 窗口文本缓存」 | **冲突**：同上；A 档应为类型化行值 |
 | `fetch-contract.md:203` | 废弃 8 MiB / 3 MiB 双水位滞回 | 一致，保留 |
-| `db-core-design.md:124` 台账 #2 | 两次 borrow + clone、峰值 2 份 | S0a-1 已消第一处；第二处（`editor_result.rs:35-39`）待 S1 |
+| `db-core-design.md:124` 台账 #2 | 两次 borrow + clone、峰值 2 份 | S0a-1 已消第一处；S0a-1b 已消第二处（`editor_result.rs:35-39` 信封消费式落库） |
 | `shared/src/fact.rs:15-16` | `FactState::None` 把加速档/联邦档归为「无事实档」 | 概念混淆：建议把「显示档 / 事实载体 / 执行通道」三词分开 |
 
 ## 10. 反向断言守护

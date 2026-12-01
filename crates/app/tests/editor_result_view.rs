@@ -64,7 +64,7 @@ fn failed_envelope() -> Envelope {
 fn landed(envelopes: &[Envelope]) -> EditorResultStore {
     let mut store = EditorResultStore::new();
     for envelope in envelopes {
-        store.record(envelope);
+        store.record(envelope.clone());
     }
     store
 }
@@ -150,7 +150,7 @@ fn a_failed_entry_projects_an_error_card_without_grid() {
 #[test]
 fn a_second_set_keeps_two_tabs_and_reports_the_active_one() {
     let mut store = landed(&[table_envelope("select 1", Placement::Replace)]);
-    store.record(&table_envelope("select 2", Placement::NewSet));
+    store.record(table_envelope("select 2", Placement::NewSet));
     store.store_mut().toggle_pin(&doc(), 0);
 
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
@@ -206,7 +206,7 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
     // 回执先落到存储（真实路径里是执行通道写完再通知宿主）。
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
 
     cx.update(|window, cx| {
         host.update(cx, |host, cx| host.refresh(window, cx));
@@ -278,10 +278,10 @@ fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select 1", Placement::Replace));
+        .record(table_envelope("select 1", Placement::Replace));
     store
         .borrow_mut()
-        .record(&table_envelope("select 2", Placement::NewSet));
+        .record(table_envelope("select 2", Placement::NewSet));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -331,7 +331,7 @@ fn a_key_probe_backfills_the_row_key_and_unlocks_editing(cx: &mut TestAppContext
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -383,10 +383,10 @@ fn compare_mode_picks_a_default_set_and_clears_it_on_toggle_off(cx: &mut TestApp
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select 1", Placement::Replace));
+        .record(table_envelope("select 1", Placement::Replace));
     store
         .borrow_mut()
-        .record(&table_envelope("select 2", Placement::NewSet));
+        .record(table_envelope("select 2", Placement::NewSet));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -439,7 +439,7 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     // 目标文件放临时目录，用例自己清掉（不写用户目录）
     let target = std::env::temp_dir().join(format!(
@@ -491,7 +491,7 @@ fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -523,7 +523,7 @@ fn go_row_and_go_page_land_on_the_grid(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -569,7 +569,7 @@ fn save_value_writes_the_selected_cell_through_the_picker(cx: &mut TestAppContex
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let target = std::env::temp_dir().join(format!(
         "rds-value-picker-{}-{}.txt",
@@ -619,7 +619,7 @@ fn value_actions_report_missing_selection(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -656,7 +656,7 @@ fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -765,7 +765,7 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
     // 主结果先上屏（真实路径里是执行通道写完再通知宿主重投影）
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     cx.update(|window, cx| {
         host.update(cx, |host, cx| host.refresh(window, cx));
     });
@@ -775,7 +775,7 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
         Placement::Grouping,
     );
     cx.update(|_window, cx| {
-        host.update(cx, |host, cx| host.apply_group_reply(&grouped, cx));
+        host.update(cx, |host, cx| host.apply_group_reply(grouped, cx));
     });
 
     cx.update(|_window, cx| {

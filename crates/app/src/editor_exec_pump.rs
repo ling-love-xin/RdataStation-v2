@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use editor_model::contract::exec::{ExecEvent, ExecService};
 use editor_model::ids::DocumentId;
-use editor_model::result::Outcome;
+use editor_model::result::{Outcome, ResultKind};
 use gpui_kit::{App, WeakEntity, Window};
 
 use crate::editor_output_view::EditorOutputHost;
@@ -174,23 +174,27 @@ impl ExecPump {
                     pumped.finished += 1;
                     // 审计徽标先于落库交出去：它说的是「这一次执行」的留痕，与结果落成什么形态无关
                     if let Some(sink) = &self.audit_sink {
-                        sink(
-                            envelope.document(),
-                            envelope.meta().audit.as_deref(),
-                            cx,
-                        );
+                        sink(envelope.document(), envelope.meta().audit.as_deref(), cx);
                     }
-                    let recorded = self.store.borrow_mut().record(&envelope);
-                    // 成功判据：落表 / 写回一定成功；输出类看终态是不是错误或取消；
-                    // 「取段失败保留分支」（`Skipped`）不是成功——旧 `ExecReceipt` 也不含它。
+                    let document = envelope.document().clone();
+                    // 失败原因先取：record 消费信封后不可再借（一条短文本，非全量复制）
+                    let failure_reason = match envelope.outcome() {
+                        Outcome::Error(reason) => Some(reason.clone()),
+                        _ => None,
+                    };
+                    // 消费式落库：信封 move 进存储；分组回执例外，由 record 原样退回
+                    let (recorded, grouped) = self.store.borrow_mut().record(envelope);
+                    // 成功判据：落表 / 写回一定成功；输出类看终态是不是错误或取消
+                    // （`kind` 是回执自带的，不再借信封）；「取段失败保留分支」（`Skipped`）
+                    // 不是成功——旧 `ExecReceipt` 也不含它。
                     let succeeded = match &recorded {
                         Recorded::Table { .. } | Recorded::Commit { .. } => true,
                         // 分组回执：查成功才算成功（失败已由面板在原处分摆原因）
                         Recorded::Grouped { ok } => *ok,
                         // 计数回执：数成功才算成功（失败原因已经记到那份结果上）
                         Recorded::Count { rows, .. } => rows.is_some(),
-                        Recorded::Output { .. } => {
-                            !matches!(envelope.outcome(), Outcome::Error(_) | Outcome::Cancelled)
+                        Recorded::Output { kind } => {
+                            !matches!(kind, ResultKind::Error | ResultKind::Cancelled)
                         }
                         Recorded::Failure { .. } | Recorded::Skipped => false,
                     };
@@ -202,10 +206,10 @@ impl ExecPump {
                             pumped.recorded += 1;
                             // 失败原因取自信封本体（结果区那张错误卡也用同一段原文）：
                             // 泵不重写文案，也不把"取段失败"之类的保留分支算进失败。
-                            if let Outcome::Error(reason) = envelope.outcome() {
+                            if let Some(reason) = failure_reason {
                                 pumped.failures.push(Failure {
-                                    document: envelope.document().clone(),
-                                    reason: reason.clone(),
+                                    document: document.clone(),
+                                    reason,
                                 });
                             }
                         }
@@ -213,17 +217,20 @@ impl ExecPump {
                         Recorded::Count { .. } => pumped.counted += 1,
                         Recorded::Grouped { .. } => pumped.grouped += 1,
                     }
-                    let document = envelope.document().clone();
                     // 分组回执不走「投影重算」：它的目标是面板分组页的内嵌网格，
                     // 主结果集与标签条都不该动（动了用户会以为又跑出一份结果）。
-                    if matches!(recorded, Recorded::Grouped { .. }) {
-                        for (known, host) in &self.hosts {
-                            if known != &document {
-                                continue;
-                            }
-                            if let HostRef::Sql(weak) = host {
-                                if let Some(host) = weak.upgrade() {
-                                    host.update(cx, |host, cx| host.apply_group_reply(&envelope, cx));
+                    // 信封由 record 原样退回，这里整体交给宿主（消费式）。
+                    let mut grouped = grouped;
+                    for (known, host) in &self.hosts {
+                        if known != &document {
+                            continue;
+                        }
+                        if let HostRef::Sql(weak) = host {
+                            if let Some(host) = weak.upgrade() {
+                                if let Some(envelope) = grouped.take() {
+                                    host.update(cx, |host, cx| {
+                                        host.apply_group_reply(envelope, cx)
+                                    });
                                 }
                             }
                         }

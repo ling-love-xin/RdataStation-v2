@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
-use editor_model::result::{Envelope, Outcome};
+use editor_model::result::{Envelope, Outcome, ResultKind};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
@@ -528,10 +528,11 @@ impl EditorResultHost {
     /// 为什么**不**走 [`Self::refresh`]：`resync` 是「主结果集投影」，分组结果若走它
     /// 会被当成一次主网格替换——用户会看到正在看的结果被分组结果顶掉。这里只碰面板
     /// 分组页（`set_group_projection` / `clear_group_projection`），主网格与结果标签条不动。
-    pub fn apply_group_reply(&mut self, envelope: &Envelope, cx: &mut Context<Self>) {
+    pub fn apply_group_reply(&mut self, envelope: Envelope, cx: &mut Context<Self>) {
         let meta_sql = envelope.meta().sql.clone();
-        match envelope.outcome() {
-            Outcome::Table(_) => {
+        // 先按终态分流再消费信封：Table 走 entry_of 整体 move，Error 取原文，其余不动
+        match envelope.kind() {
+            ResultKind::Table => {
                 let Some(entry) = entry_of(envelope) else {
                     self.panel.update(cx, |panel, cx| {
                         panel.clear_group_projection(
@@ -555,8 +556,12 @@ impl EditorResultHost {
                     );
                 });
             }
-            Outcome::Error(reason) => {
-                let reason = reason.clone();
+            ResultKind::Error => {
+                // 消费式：错误原文 move，不再 clone
+                let (_, _, outcome, _) = envelope.into_parts();
+                let Outcome::Error(reason) = outcome else {
+                    unreachable!("kind 已判 Error，outcome 必为 Error");
+                };
                 self.panel.update(cx, |panel, cx| {
                     panel.clear_group_projection(&reason, Some(meta_sql), cx);
                 });

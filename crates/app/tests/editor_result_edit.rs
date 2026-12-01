@@ -57,7 +57,7 @@ fn envelope(channel: ExecChannel) -> Envelope {
 /// 一份落进槽位的表格结果；`key` 就是条目自带的 `key_columns`（主键探测的产物）
 fn store_with_key(key: Option<Vec<String>>, channel: ExecChannel) -> ResultStore {
     let mut store = ResultStore::new();
-    let mut entry = entry_of(&envelope(channel)).expect("表格回执能转成条目");
+    let mut entry = entry_of(envelope(channel)).expect("表格回执能转成条目");
     entry.key_columns = key;
     store.push(entry, ResultPlacement::Replace, None);
     store
@@ -137,7 +137,7 @@ fn a_row_key_outside_the_result_columns_keeps_it_read_only() {
     .expect("行宽一致");
     let envelope = Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(data))
         .with_meta(meta(ExecChannel::Source, "select name from t"));
-    let mut entry = entry_of(&envelope).expect("表格回执能转成条目");
+    let mut entry = entry_of(envelope).expect("表格回执能转成条目");
     // 表里确实有主键 `id`（探测是成功的），只是结果没选它
     entry.key_columns = Some(vec!["id".to_string()]);
     let mut store = ResultStore::new();
@@ -240,7 +240,7 @@ fn a_commit_without_a_row_key_is_refused_at_the_source() {
 fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
     fn store_with_pending() -> EditorResultStore {
         let mut store = EditorResultStore::new();
-        let mut entry = entry_of(&envelope(ExecChannel::Source)).expect("表格回执能转成条目");
+        let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
         entry.key_columns = Some(vec!["id".to_string()]);
         store.store_mut().push(entry, ResultPlacement::Replace, None);
         store.store_mut().mutate_change_set(&doc(), 0, |changes| {
@@ -266,7 +266,7 @@ fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
             placement: Placement::NoSet,
             ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
         });
-    let recorded = ok.record(&receipt);
+    let recorded = ok.record(receipt).0;
     assert!(
         matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: true, marked: true }),
         "{recorded:?}"
@@ -291,7 +291,7 @@ fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
             placement: Placement::NoSet,
             ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
         });
-    let recorded = bad.record(&receipt);
+    let recorded = bad.record(receipt).0;
     assert!(
         matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: false, marked: true }),
         "{recorded:?}"
@@ -314,7 +314,7 @@ fn a_commit_receipt_without_a_registration_touches_nothing() {
             ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
         });
     let mut store = EditorResultStore::new();
-    let recorded = store.record(&receipt);
+    let recorded = store.record(receipt).0;
     assert!(
         matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: false, marked: false }),
         "{recorded:?}"
@@ -370,7 +370,7 @@ fn a_commit_draft_carries_inserts_and_deletes_from_the_row_overlay() {
 #[test]
 fn a_commit_receipt_drops_the_committed_local_rows() {
     let mut store = EditorResultStore::new();
-    let mut entry = entry_of(&envelope(ExecChannel::Source)).expect("表格回执能转成条目");
+    let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
     store.store_mut().push(entry, ResultPlacement::Replace, None);
     let mut local_id = 0u64;
@@ -405,7 +405,7 @@ fn a_commit_receipt_drops_the_committed_local_rows() {
         placement: Placement::NoSet,
         ..meta(ExecChannel::Source, "insert into t (id, name) values (3, '丙')")
     });
-    let recorded = store.record(&receipt);
+    let recorded = store.record(receipt).0;
     assert!(matches!(
         recorded,
         rds_app::editor_result_store::Recorded::Commit { ok: true, .. }

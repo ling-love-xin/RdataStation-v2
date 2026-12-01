@@ -138,6 +138,11 @@ impl Column {
     pub fn type_name(&self) -> &str {
         &self.type_name
     }
+
+    /// 拆出名字与类型（消费式）：两串都 move，调用方不再各 clone 一份
+    pub fn into_name_type(self) -> (String, String) {
+        (self.name, self.type_name)
+    }
 }
 
 /// 表格结果
@@ -189,6 +194,14 @@ impl TableData {
     /// 本次取数实际生效的事实（`Unknown` = 没走取数通道 / 驱动没声明）
     pub fn fetch(&self) -> FetchFacts {
         self.fetch
+    }
+
+    /// 拆解（消费式）：列 / 行 / 截断 / 取数事实全 move
+    ///
+    /// 行值里的 `Text` 堆缓冲随拆解转移到消费方，不再整集克隆；
+    /// 要留第二份时才用借用访问器（`columns` / `rows`）。
+    pub fn into_parts(self) -> (Vec<Column>, Vec<Vec<CellValue>>, bool, FetchFacts) {
+        (self.columns, self.rows, self.truncated, self.fetch)
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -512,6 +525,14 @@ impl Envelope {
     /// 拆出结果本体（ui 要在 `match` 里拿 `&TableData` 时用；保留信封里的归属信息）
     pub fn into_outcome(self) -> Outcome {
         self.outcome
+    }
+
+    /// 拆解（消费式）：文档 / 耗时 / 结果本体 / 伴随信息，全 move 不 clone
+    ///
+    /// `handle` 是运行期路由凭据，落结果条目用不到，随拆解丢弃。
+    /// 调用方要拿走数据（不再需要信封）时用这个；只要归属信息时用借用访问器。
+    pub fn into_parts(self) -> (DocumentId, Option<u64>, Outcome, ExecMeta) {
+        (self.document, self.elapsed_ms, self.outcome, self.meta)
     }
 
     /// 状态栏一行：摘要 + 耗时（缺耗时就不写，不显示 "0 ms"）
