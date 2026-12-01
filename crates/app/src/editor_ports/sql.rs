@@ -23,6 +23,7 @@ use std::sync::mpsc;
 
 use editor_model::contract::ContractError;
 use editor_model::result::{CellValue, Column, TableData};
+use editor_model::contract::exec::FetchDirective;
 use editor_services::sql::executor::{QueryOutcome, SqlGateway};
 use engine::services::sql_service::{SqlExecuteOptions, SqlExecuteResult, SqlService};
 use shared::models::{QueryResult, Value};
@@ -82,6 +83,27 @@ impl SqlGateway for WorkbenchSqlGateway {
         self.query_with_meta(conn_id, sql).map(|executed| executed.table)
     }
 
+    /// 带**取数指令**的一次执行（刀 1b）：`after_row` / `all` 直通引擎
+    /// `SqlExecuteOptions`——跳行在引擎侧落成 `LIMIT/OFFSET` 窗口，取全部落成 `cap=None`。
+    /// 缺省指令与 [`Self::query_with_meta`] 完全同一条路（首屏一页 / 设置勾了「取全部」）。
+    fn query_directed(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        fetch: FetchDirective,
+    ) -> Result<QueryOutcome, ContractError> {
+        let (sender, receiver) = mpsc::channel();
+        let conn = conn_id.to_string();
+        let code = sql.to_string();
+        self.runtime.spawn(async move {
+            let outcome = run_engine(conn, code, fetch).await;
+            let _ = sender.send(outcome);
+        });
+        receiver
+            .recv()
+            .map_err(|_| ContractError::new("执行通道没有返回（后台任务被丢弃）"))?
+    }
+
     /// 一次执行把表与两项伴随事实一起带回（C6e）：影响行数取 `QueryResult::affected_rows`
     /// （驱动没报就是 `None`，界面不编 0），审计徽标取引擎 `AuditMark::badge()` 的成品文案。
     fn query_with_meta(&self, conn_id: &str, sql: &str) -> Result<QueryOutcome, ContractError> {
@@ -90,7 +112,7 @@ impl SqlGateway for WorkbenchSqlGateway {
         let code = sql.to_string();
         // `spawn` 而不是 `block_on`：调用线程可能已经在别的 runtime 里
         self.runtime.spawn(async move {
-            let outcome = run_engine(conn, code).await;
+            let outcome = run_engine(conn, code, FetchDirective::default()).await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -124,8 +146,12 @@ impl SqlGateway for WorkbenchSqlGateway {
     }
 }
 
-/// 真执行：引擎一侧的 async 入口
-async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractError> {
+/// 真执行：引擎一侧的 async 入口（刀 1b 起带取数指令）
+async fn run_engine(
+    conn: String,
+    sql: String,
+    fetch: FetchDirective,
+) -> Result<QueryOutcome, ContractError> {
     let manager = engine::connection_manager::get_connection_manager().clone();
     let service = SqlService::new(manager);
     let executed = service
@@ -138,7 +164,11 @@ async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractE
                 // 「直接获取所有结果集」（`result_panel.fetch_all`）：读设置镜像，
                 // 改成 true → 引擎侧 `cap = None`，一直取到结果集到底。
                 // 镜像由 `settings::persistence` 单点同步（这里在 tokio 线程，没有 `App`）。
-                fetch_all: settings::model::result_panel::fetch_all_now(),
+                // 「请求自己说要全部」（刀 1b 的取全部按钮）与它同效：两个来源取或。
+                fetch_all: fetch.all || settings::model::result_panel::fetch_all_now(),
+                // 【续取】从已加载行之后继续：跳行与截断都在引擎侧落
+                // （`window_sql` 的取舍见那边的注释），本桥只透传意图
+                after_row: fetch.after_row,
                 ..Default::default()
             },
         )

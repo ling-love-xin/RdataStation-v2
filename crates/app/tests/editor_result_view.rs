@@ -61,6 +61,13 @@ fn failed_envelope() -> Envelope {
         .with_meta(meta("select * from nope", Placement::Replace))
 }
 
+/// 报过「还有下一段」的表格条目（刀 1b 取数按钮的判据）
+fn more_envelope() -> Envelope {
+    let mut more = meta("select id, name from t", Placement::Replace);
+    more.has_more = true;
+    Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(table_row("甲"))).with_meta(more)
+}
+
 fn landed(envelopes: &[Envelope]) -> EditorResultStore {
     let mut store = EditorResultStore::new();
     for envelope in envelopes {
@@ -216,6 +223,71 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
     });
     cx.update(|_window, cx| {
         assert!(host.read(cx).has_content(cx), "有条目后结果区要出现");
+    });
+}
+
+/// 「取全部」第一跳（刀 1b）：宿主按 `can_fetch_more` 决定弹确认浮层还是回一句
+/// 「已经取完了」——两条都不进执行队列（真执行是浮层点「继续」后的 `FetchAll`）。
+///
+/// 窗口要包 `Root`：确认浮层是窗口级 `Dialog`，没有组件根挂不上
+/// （同 `result_panel` 侧 `panel_harness` 的包法）。
+#[gpui_kit::test]
+fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
+
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let host_slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
+        Rc::new(RefCell::new(None));
+    let slot_in = host_slot.clone();
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, store_in, window, cx));
+        *slot_in.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host = host_slot.borrow().clone().expect("宿主已创建");
+
+    // 这份结果报过「还有下一段」：按「取全部」要弹确认浮层，不直接开跑
+    store.borrow_mut().record(more_envelope());
+    cx.update(|window, cx| {
+        host.update(cx, |host, _| host.queue().push(ResultRequest::AskFetchAll));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "AskFetchAll 在宿主就地拦下，不交回执行层");
+        assert!(
+            host.read(cx).panel().read(cx).fetch_all_confirm_state(),
+            "还有下一段时要弹「获取全部数据」确认浮层"
+        );
+    });
+
+    // 没有下一段的（has_more=false）→ 不弹浮层，只回一句
+    let drained = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in2 = drained.clone();
+    let host_slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
+        Rc::new(RefCell::new(None));
+    let slot2 = host_slot2.clone();
+    let (_root2, cx2) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, store_in2, window, cx));
+        *slot2.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host2 = host_slot2.borrow().clone().expect("宿主已创建");
+    drained.borrow_mut().record(table_envelope("select 2", Placement::Replace));
+    cx2.update(|window, cx| {
+        host2.update(cx, |host, _| host.queue().push(ResultRequest::AskFetchAll));
+        let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "没有下一段时同样不交回执行层");
+        assert!(
+            !host2.read(cx).panel().read(cx).fetch_all_confirm_state(),
+            "没有下一段不弹浮层"
+        );
+        let notice = host2.read(cx).panel().read(cx).notice();
+        assert!(
+            notice.is_some_and(|text| text.contains("取完")),
+            "要在状态行回一句「已经取完了」，得到 {notice:?}"
+        );
     });
 }
 

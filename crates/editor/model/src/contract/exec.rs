@@ -18,6 +18,41 @@ use crate::ids::{DocumentId, LangId};
 use crate::result::{Envelope, Placement, StreamChunk};
 use crate::session::{BackendKind, ExecTarget};
 
+/// 取数指令（刀 1b）：一次执行「取多少」的口径，从结果区请求一路带到 SQL 端口
+///
+/// 两档语义与引擎 `SqlExecuteOptions` 的两字段一一对应（那边是注释权威，这里只装意图）：
+/// - `after_row = Some(n)`：**续取**——跳过前 n 行再取一页（n = 已加载行数）；
+/// - `all = true`：**取全部**——从头一直取到驱动报到底（`after_row` 随之作废，见引擎口径）。
+///
+/// 为什么是两个独立字段而不是一个枚举：`all` 的决定权在**用户**（确认浮层点了「继续」），
+/// `after_row` 的决定权在**已加载行数**（面板事实）；两者来源不同、恰好互斥，引擎侧
+/// 同置时按「取全部」优先，不替调用方猜。缺省（`None` + `false`）= 普通首屏一页。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FetchDirective {
+    /// 从已加载行之后继续（`Some(0)` 与 `None` 等价：首屏没有「跳过 0 行」这回事）
+    pub after_row: Option<usize>,
+    /// 直接取全部（没有内存上界，代价如实说，见引擎 `SqlExecuteOptions::fetch_all`）
+    pub all: bool,
+}
+
+impl FetchDirective {
+    /// 续取：从已加载 `loaded` 行之后取下一页
+    pub fn page_after(loaded: usize) -> Self {
+        Self {
+            after_row: Some(loaded),
+            all: false,
+        }
+    }
+
+    /// 取全部：从头一直到底
+    pub fn everything() -> Self {
+        Self {
+            after_row: None,
+            all: true,
+        }
+    }
+}
+
 /// 一次执行请求
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecRequest {
@@ -33,6 +68,8 @@ pub struct ExecRequest {
     /// 缺省 `false`：普通查询与脚本照旧逐条执行、不额外开事务。只有写回这类
     /// "一批要么全成、要么全不成"的请求才置真。
     atomic: bool,
+    /// 取数指令（刀 1b：取下一段 / 取全部随请求走；缺省 = 普通一页）
+    fetch: FetchDirective,
 }
 
 impl ExecRequest {
@@ -52,6 +89,7 @@ impl ExecRequest {
             // 缺省仍是 Replace：直接调 `new` 的调用方（测试 / 取段的单次重查）口径不变
             placement: Placement::Replace,
             atomic: false,
+            fetch: FetchDirective::default(),
         }
     }
 
@@ -73,6 +111,16 @@ impl ExecRequest {
 
     pub fn atomic(&self) -> bool {
         self.atomic
+    }
+
+    /// 取数指令（刀 1b）：取下一段 / 取全部的意图随请求走，执行器不猜
+    pub fn with_fetch(mut self, fetch: FetchDirective) -> Self {
+        self.fetch = fetch;
+        self
+    }
+
+    pub fn fetch(&self) -> FetchDirective {
+        self.fetch
     }
 
     pub fn document(&self) -> &DocumentId {

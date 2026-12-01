@@ -13,7 +13,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService};
+use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective};
 use editor_model::contract::ContractError;
 use editor_model::doc::Doc;
 use editor_model::ids::{ConnRef, DocumentId};
@@ -457,21 +457,25 @@ impl EditorAdapter {
         let Some(target) = target else {
             return Err(RunError::NotRunnable);
         };
-        self.run_on(id, target, code, placement)
+        self.run_on(id, target, code, placement, FetchDirective::default())
     }
 
     /// 跑**指定目标**的文本（结果区重查用：连接取条目里记的那条，不跟会话绑定走）。
     ///
     /// 与 [`Self::run_with`] 同一条闸序，差别只在"目标从哪来"：重跑一份结果时，
     /// 用户可能已经把编辑器切到别的连接，必须按结果当初的连接重查，否则会跑在错的库上。
+    ///
+    /// `fetch`（刀 1b）：取数指令随请求走——取下一段给 `after_row`、取全部给 `all`；
+    /// 普通重查给缺省值，行为与改动前一致。
     pub fn run_on(
         &mut self,
         id: &DocumentId,
         target: ExecTarget,
         code: &str,
         placement: Placement,
+        fetch: FetchDirective,
     ) -> Result<RunOutcome, RunError> {
-        self.run_on_flagged(id, target, code, placement, false)
+        self.run_on_flagged(id, target, code, placement, fetch, false)
     }
 
     /// 写回提交（M7-2）：与 [`Self::run_on`] 同一条闸序，差别只在这个请求**整段当一个事务跑**
@@ -483,7 +487,7 @@ impl EditorAdapter {
         code: &str,
         placement: Placement,
     ) -> Result<RunOutcome, RunError> {
-        self.run_on_flagged(id, target, code, placement, true)
+        self.run_on_flagged(id, target, code, placement, FetchDirective::default(), true)
     }
 
     /// [`Self::run_on`] / [`Self::run_commit`] 的共同实现（闸序只有一份）
@@ -493,6 +497,7 @@ impl EditorAdapter {
         target: ExecTarget,
         code: &str,
         placement: Placement,
+        fetch: FetchDirective,
         atomic: bool,
     ) -> Result<RunOutcome, RunError> {
         let lang = match self.views.get(id) {
@@ -522,6 +527,7 @@ impl EditorAdapter {
             code.to_string(),
         )
         .with_placement(placement)
+        .with_fetch(fetch)
         .with_atomic(atomic);
         let plan = self
             .exec
