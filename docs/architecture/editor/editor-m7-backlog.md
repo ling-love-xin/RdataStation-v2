@@ -388,3 +388,46 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 **已知不一致（记着，未修）**：模式下拉由渲染层固定拼在前置区，书签 / 函数手册由 `ToolbarModel::prefix` 承载——但这两条仍在 `ToolbarItemId::ALL` 的目录里，而自定义面板（`···`）的显隐 / 折叠开关只作用于**布局段**条目，对前置区无效。两种收口方向：把这两条从 `ALL` 目录摘掉、由面板特判"固定不可关"，或让面板同时读前置区。当前不实现，避免在刀 4b 里扩口。
 
+### 12.6 状态栏：既定三段定义与方言位落点（2026-12-02 排查）
+
+**结论：语言段本来就在，缺的是方言位。**
+
+`chrome/status_bar.rs` 头注释给状态栏定了三段，逐段职责写在 `Input` 的字段注释里，并非临时拼：
+
+| 段 | 职责 | 现有内容 |
+|---|---|---|
+| 左 | 文档身份与改动状态 | 标题 · 未保存 · 只读 · 档位 · `shape_label`（单文档 / 单元格） |
+| 中 | 执行事实 | 执行器 · 通道 · `schema` · 语言服务 · 审计徽标 |
+| 右 | 这份文档此刻以什么身份被解读 | 光标 · 选区 · **语言** · 诊断 |
+
+- 右段语言是**活的**：`panel/view/status.rs:48` 传 `language: Some(self.profile.label)`；`SegmentAction::PickLanguage`（刀 3）把它换成语言选择器。`Input.language` 的注释写明"放右段，与左段的文档身份、中段的执行事实分开"。
+- 此前口头判断"状态栏没有语言位"**是错的**（把 `query.sql` 的文件名后缀当成唯一语言显示），以本节为准。
+
+**缺的是方言位**，三处既有口径都要求它：
+
+| 口径 | 位置 | 原文要点 |
+|---|---|---|
+| 共识 §2.2 | `.rds/tmp/编辑器链路共识整理.md:57` | 转译后视图方言跟随目标：**状态栏标示**、高亮、提示跟着变 |
+| 共识 §7 | 同上 `:156` | `HighlightPlan::Sql{dialect}` 由语言级下放到文档级 + **状态栏标示**（现在写在 `SQL_PROFILE`，多文档共享会串） |
+| 共识 §7 | 同上 `:188` | 方言双轨：文档方言管高亮 / 转译源，连接方言管诊断，**不一致时状态栏给对照** |
+
+落点（随刀 5b（A2 方言扩容）一起做，刀 5a 不摆空壳）：
+
+1. 方言位进**左段**，紧接 `shape_label` 之后（用户口径：`Athena` / `ClickHouse` / … 放左侧，语言 `SQL` 留右段）；
+2. 数据源是 `DocMeta.dialect`——现在方言写在 `SQL_PROFILE` 全局共享，同一时刻所有 SQL 文档共用一个值，先加段只会摆一个不随文档变的空壳；
+3. 文档方言与连接方言不一致时补一段对照（`Tone::Warning`，如 `文档 PostgreSQL · 连接 MySQL`），对齐共识 `:188`；
+4. `SegmentAction` 增 `PickDialect`（可点换方言），选择器形态对齐 `language_picker.rs` / `mode_picker.rs`。
+
+### 12.7 sqlglot C 组四项已释放（刀 5a，2026-12-02）
+
+`crates/sql/src/analysis.rs` 原有六项出口（`scope_report` / `column_types` / `lineage_of_column` / `diff_summaries` / `pushdown_sql` / `plan_summary`）**全部零生产调用**——设置项 `settings/src/registry/entries/sql_analysis.rs:42` 登记的 consumer 是 `crates/editor/src/language/language_service/face_actions.rs`，该路径在新树里不存在（`crates/editor/src` 整个目录都没有）；`translate_time_format` / `unsupported_for_target` 是仅有两项真接线的。本次补齐上游仍空着的四项：
+
+| 能力 | 出口 | 口径 |
+|---|---|---|
+| 类型串解析 | `normalize_type_name` | 上游 `parse_data_type_with_udt` 替掉手写 18 条 match；补回长度 / 精度，UDT 保留名字（不再错标 TEXT） |
+| 目录按需查询 | `TableCatalog` + `column_types_with` / `lineage_diagram_with` | 只按 `table_paths` 抽出的实际表名要列；上游 `annotate_types` / `lineage` 只收 `&MappingSchema`，`Schema` trait 只做注册、做不到按需拉取，故回调放在本层 |
+| 血缘图输出 | `lineage_diagram` / `LineageDiagram` | mermaid + dot + 源表 + 源列；`lineage_of_column` 去掉空目录短路（纯表达式列不靠目录也能出结构） |
+| 整条优化管线 | `optimize_sql` | 常量折叠 + 布尔化简 + 子查询展开 + 谓词下推四段 |
+
+**下一步（刀 7）**：血缘按钮与「SQL 资源预览」面板。资源预览选 A 口径——静态资源清单（表 / 视图 / CTE / 列），由 `table_paths` + `scope_report` 支撑，不需要连接；表数据行预览（点表名看前 N 行）走既有执行通道，与 sqlglot 无关。
+
