@@ -54,6 +54,12 @@ const ORDER: &[Group] = &[
     Group::Lsp,
 ];
 
+/// 最左固定前置的命令（旧栈「三颗固定前置」的后两颗；首位是模式下拉控件）
+///
+/// 它们不进布局段、不进固定段、不进自定义面板：位置固定在最左、不参与横向滚动，
+/// 与旧栈 `toolbar_render` 的固定前置同口径（共识 §1.1）。
+pub const PREFIX_COMMANDS: &[&str] = &["editor.toggle-bookmark", "editor.function-manual"];
+
 /// 工具栏里的一格
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -102,18 +108,27 @@ const FOLD_MENU_FAMILY: &[ToolbarItemId] = &[
 ];
 
 /// 一次渲染用的工具栏快照
+///
+/// `prefix` 是最左固定前置（模式下拉 / 书签 / 函数手册）：与旧栈「固定前置三颗」同口径，
+/// 不参与横向滚动、不进自定义面板；`sections` 才是可滚动的布局段与固定段。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolbarModel {
+    prefix: Vec<Entry>,
     sections: Vec<ToolbarSection>,
 }
 
 impl ToolbarModel {
+    /// 最左固定前置（按旧栈顺序：书签 → 函数手册；模式下拉是控件，由渲染层拼在首位）
+    pub fn prefix(&self) -> &[Entry] {
+        &self.prefix
+    }
+
     pub fn sections(&self) -> &[ToolbarSection] {
         &self.sections
     }
 
     pub fn is_empty(&self) -> bool {
-        self.sections.is_empty()
+        self.prefix.is_empty() && self.sections.is_empty()
     }
 
     /// 摆出来的按钮（顺序 = 段顺序 + 段内顺序；折叠段的 ▾ 成员不在里面，见 [`Self::all_entries`]）
@@ -157,6 +172,12 @@ pub fn build(
 ) -> ToolbarModel {
     let mut sections: Vec<ToolbarSection> = Vec::new();
 
+    // 0) 最左固定前置：书签 / 函数手册不跟布局走（旧栈同口径）
+    let prefix: Vec<Entry> = PREFIX_COMMANDS
+        .iter()
+        .map(|id| entry_of(CommandId::new(*id), spec, ui, bookmarked, lsp_on, template_count))
+        .collect();
+
     // 1) 布局段：目录 12 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）
     for group in layout.groups() {
         let visible = group.visible_items(layout);
@@ -166,6 +187,9 @@ pub fn build(
                 // 目录里有这一项，但命令/能力还没接（ExecBatch/Translate/TxAutoCommit）
                 continue;
             };
+            if PREFIX_COMMANDS.contains(&id.as_str()) {
+                continue; // 已固定在最左，布局段不再摆第二份
+            }
             entries.push(entry_of(id, spec, ui, bookmarked, lsp_on, template_count));
         }
         if entries.is_empty() {
@@ -201,6 +225,9 @@ pub fn build(
             if item_of(command.id).is_some() {
                 continue; // 已在布局段里摆过
             }
+            if PREFIX_COMMANDS.contains(&command.id.as_str()) {
+                continue; // 已固定在最左
+            }
             let Some(entry_group) = group_of(command.id) else {
                 continue;
             };
@@ -220,7 +247,7 @@ pub fn build(
         });
     }
 
-    ToolbarModel { sections }
+    ToolbarModel { prefix, sections }
 }
 
 /// 目录项 → 命令（12 项里已有命令的 9 项；其余 3 项缺能力，见 backlog §4 缺口表）

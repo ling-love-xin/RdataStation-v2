@@ -9,7 +9,7 @@ use editor_model::channel::ExecChannel;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
-use editor_model::spec::mode::Mode;
+use editor_model::spec::Shape;
 
 use crate::body::diagnostics::Summary as DiagSummary;
 
@@ -50,8 +50,6 @@ pub struct Segment {
 pub enum SegmentAction {
     /// 语言段：点开语言选择器（切当前文档的解读语言）
     PickLanguage,
-    /// 模式段：点开模式选择器（切当前文档的运行期外壳：通用 / SQL / 分析）
-    PickMode,
 }
 
 impl Segment {
@@ -83,11 +81,7 @@ pub struct Input<'a> {
     pub lock: ReadOnly,
     /// 文件档位（`Normal` 不显示；大文件 / 超大文件要在状态栏说出来）
     pub tier: FileTier,
-    /// 运行期模式（通用 / SQL / 分析）——左段的模式段，可点开模式选择器
-    ///
-    /// 与「文档形状」的关系：模式**派生**形态（分析 = 单元序列），所以状态栏只摆模式一段，
-    /// 不再另摆"单文档 / 单元格"（同一件事说两遍会让用户以为它们是两个开关）。
-    pub mode: Mode,
+    pub shape: Shape,
     /// 会话绑定的执行器种类（`None` = 未绑定）
     pub exec: Option<BackendKind>,
     /// 执行通道（源库 / 本地加速 / 联邦；`None` = 未绑定执行器，不提通道）
@@ -184,12 +178,7 @@ pub fn build(input: &Input) -> StatusBarModel {
             if input.tier.read_only() { Tone::Warning } else { Tone::Muted },
         ));
     }
-    // 模式段可点（刀 4）：点开 = 换外壳（通用 / SQL / 分析），文案仍是模式的展示名，
-    // 不在模型层拼"切换"之类动词（与语言段同一口径）
-    segments.push(
-        Segment::new(Slot::Left, input.mode.label().to_string(), Tone::Muted)
-            .with_action(SegmentAction::PickMode),
-    );
+    segments.push(Segment::new(Slot::Left, shape_label(input.shape).to_string(), Tone::Muted));
 
     // 中：执行器 + 语言服务
     match input.exec {
@@ -258,6 +247,14 @@ pub fn build(input: &Input) -> StatusBarModel {
     }
 
     StatusBarModel { segments }
+}
+
+/// 文档形状在状态栏的展示名
+pub fn shape_label(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Single => "单文档",
+        Shape::Cells => "单元格",
+    }
 }
 
 /// 执行器种类在状态栏的展示名（`None` 不在这里出现：未绑定由调用方走 "未绑定执行器" 文案）

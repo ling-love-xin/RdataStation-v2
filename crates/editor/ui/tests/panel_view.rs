@@ -417,7 +417,7 @@ fn status_bar_reports_executor_and_shape(cx: &mut TestAppContext) {
         let left = status.text_for(Slot::Left).unwrap_or_default();
         let center = status.text_for(Slot::Center).unwrap_or_default();
         assert!(left.contains("query.sql"), "左段必须是文档标题：{left}");
-        assert!(left.contains("SQL"), "左段要带模式（刀 4 起形态改由模式段说）：{left}");
+        assert!(left.contains("单文档"), "左段要带文档形态：{left}");
         assert!(center.contains("SQL 连接"), "中段必须是执行器：{center}");
     });
 }
@@ -813,11 +813,13 @@ fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
     };
     let toggle_state = |cx: &mut gpui_kit::VisualTestContext| {
         cx.update(|_window, cx| {
-            view.read(cx)
-                .toolbar(cx)
-                .entries()
+            let toolbar = view.read(cx).toolbar(cx);
+            toolbar
+                .prefix()
+                .iter()
+                .chain(toolbar.all_entries())
                 .find(|entry| entry.id.as_str() == "editor.toggle-bookmark")
-                .expect("工具栏固定段必须有「切换书签」")
+                .expect("工具栏最左固定前置必须有「切换书签」")
                 .toggled
         })
     };

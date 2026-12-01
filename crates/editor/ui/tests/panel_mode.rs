@@ -1,8 +1,9 @@
-// 责任: 刀 4（模式切换）的窗口级断言——模式段是可点段、触发器真画出来、
-// 切到分析把全文包成**一个**单元外壳、切回 SQL 拆掉外壳，语言与模式两轴互不动。
+// 责任: 刀 4（模式切换）的窗口级断言——模式入口在**工具栏最左固定前置**、触发器真画出来、
+// 切到分析把全文包成**一个**单元外壳、切回 SQL 拆掉外壳，语言与模式两轴互不动；
+// 状态栏保持刀 3 形态（左段只有标题 / 脏点 / 只读 / 档位 / 单文档，不承载模式段）。
 //
 // 与 `tests/panel_language.rs` 分工：那条钉语言轴（着色 / 缩进重装），这边钉外壳轴——
-// 只改状态栏文案却没换渲染外壳的实现，会让状态栏写着「分析」而正文还是裸编辑器。
+// 只改文案却没换渲染外壳的实现，会让按钮写着「分析」而正文还是裸编辑器。
 //
 // 纪律同 `panel_toolbar_chrome.rs`：`#[gpui_kit::test]` 下不通配导入，实体访问包在 `cx.update` 里。
 
@@ -64,7 +65,9 @@ fn collect(
 }
 
 #[gpui_kit::test]
-fn the_mode_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppContext) {
+fn the_mode_picker_is_drawn_in_the_toolbar_prefix_and_the_status_bar_stays_clean(
+    cx: &mut TestAppContext,
+) {
     cx.update(gpui_kit::init);
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel("query.sql"), &SQL_PROFILE, "select 1;", window, cx)
@@ -73,17 +76,21 @@ fn the_mode_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppContext
 
     cx.update(|_window, cx| {
         let model = view.read(cx).status(cx);
-        let mode = model
-            .segments()
-            .iter()
-            .find(|segment| segment.slot == Slot::Left && segment.text == "SQL")
-            .expect("左段必须有点名模式的那一段");
+        // 状态栏回到刀 3 形态：左段只有文档身份 + 形态，没有任何模式文案
+        let left = model.text_for(Slot::Left).unwrap_or_default();
         assert_eq!(
-            mode.action,
-            Some(SegmentAction::PickMode),
-            "模式段必须标成可点（否则刀 4 的入口又退回成纯文字）"
+            left, "query.sql · 单文档",
+            "状态栏左段不得再摆模式（模式入口只在工具栏最左）"
         );
-        // 反证：右段语言段仍是自己的动作，没被模式段顶掉
+        // 左段没有可点段（语言段在右段，仍是自己的动作）
+        assert!(
+            model
+                .segments()
+                .iter()
+                .filter(|segment| segment.slot != Slot::Right)
+                .all(|segment| segment.action.is_none()),
+            "状态栏左 / 中段不得有可点入口"
+        );
         let language = model
             .segments()
             .iter()
@@ -93,8 +100,12 @@ fn the_mode_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppContext
     });
 
     assert!(
+        cx.debug_bounds("editor-toolbar-prefix").is_some(),
+        "工具栏最左固定前置区必须真画出来"
+    );
+    assert!(
         cx.debug_bounds("editor-mode").is_some(),
-        "模式段的触发器必须真画进状态栏（有 `PickMode` 不等于有人画控件）"
+        "模式下拉的触发器必须画在工具栏前置区（有按钮模型不等于有人画控件）"
     );
 }
 
@@ -136,8 +147,11 @@ fn switching_to_analysis_wraps_the_whole_text_in_one_cell(cx: &mut TestAppContex
             .status(cx)
             .text_for(Slot::Left)
             .unwrap_or_default();
-        assert!(left.contains("分析"), "状态栏模式段跟着换：{left}");
-        assert!(!left.contains("SQL"), "旧模式不得残留在左段：{left}");
+        assert_eq!(
+            left, "query.sql · 单元格",
+            "状态栏只跟随形态（单文档 → 单元格），不出现模式名"
+        );
+        assert!(!left.contains("分析"), "状态栏不得出现模式文案：{left}");
     });
     draw(&mut cx);
     assert!(

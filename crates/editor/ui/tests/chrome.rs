@@ -11,7 +11,6 @@ use editor_model::lang::registry::SQL_PROFILE;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
-use editor_model::spec::mode::Mode;
 use editor_model::spec::Shape;
 use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 
@@ -69,7 +68,8 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert!(!model.sections()[2].tail_separator, "默认布局最后一组不带尾分隔符");
 
-    // 布局之外仍声明在工具栏上的命令进固定段（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
+    // 布局之外仍声明在工具栏上的命令进固定段（保存 / 打开 / 注释 / 脚本 / 导出 / 语言服务）；
+    // 书签与函数手册不在段里：它们在可滚区之外的最左固定前置（旧栈三颗固定前置的后两颗）
     let fixed: Vec<&str> = model
         .sections()
         .iter()
@@ -84,16 +84,24 @@ fn toolbar_follows_the_layout_order_and_visibility() {
             "editor.open",
             "editor.toggle-comment",
             "editor.run-script",
-            "editor.toggle-bookmark",
             "editor.export-result",
             "editor.toggle-lsp",
         ],
         "固定段收布局目录外的工具栏命令，按 Group 顺序"
     );
     assert_eq!(
+        model
+            .prefix()
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["editor.toggle-bookmark", "editor.function-manual"],
+        "最左固定前置 = 书签 → 函数手册（模式下拉是控件，由渲染层拼在首位）"
+    );
+    assert_eq!(
         model.entries().count(),
-        15,
-        "7 格布局段 + 8 格固定段：目录里没命令的项不摆，隐藏项不摆"
+        14,
+        "7 格布局段 + 7 格固定段；两颗固定前置不在段内"
     );
 }
 
@@ -125,8 +133,8 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
     );
     assert!(first.tail_separator, "折叠不改段尾分隔符");
     // 折叠只是把两格收进菜单：段没少、固定段没动
-    assert_eq!(model.entries().count(), 13, "15 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 15, "在场项总数不变");
+    assert_eq!(model.entries().count(), 12, "14 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 14, "在场项总数不变");
     assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
 }
 
@@ -172,7 +180,12 @@ fn toolbar_covers_every_layout_command() {
     let spec = sql_spec(Shape::Single);
     let layout = ToolbarLayout::default_layout();
     let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
-    let ids: Vec<&str> = model.entries().map(|entry| entry.id.as_str()).collect();
+    let ids: Vec<&str> = model
+        .prefix()
+        .iter()
+        .chain(model.entries())
+        .map(|entry| entry.id.as_str())
+        .collect();
     // 目录里凡有命令且默认可见的项都必须在场；没有命令的五项允许缺席（缺能力，不是漏按钮）
     for item in ToolbarItemId::ALL.iter().copied() {
         match toolbar::command_of(item) {
@@ -199,7 +212,9 @@ fn toolbar_disables_what_predicates_forbid() {
     let model = toolbar::build(&spec, &ui, false, false, &layout, 3);
     let enabled = |id: &str| {
         model
-            .entries()
+            .prefix()
+            .iter()
+            .chain(model.entries())
             .find(|entry| entry.id.as_str() == id)
             .map(|entry| entry.enabled)
     };
@@ -245,7 +260,9 @@ fn toolbar_reports_toggle_states() {
     let model = toolbar::build(&spec, &ui, true, true, &layout, 3);
     let toggled = |id: &str| {
         model
-            .entries()
+            .prefix()
+            .iter()
+            .chain(model.entries())
             .find(|entry| entry.id.as_str() == id)
             .map(|entry| entry.toggled)
     };
@@ -319,7 +336,7 @@ fn status_left_reports_document_identity() {
         dirty: true,
         lock: ReadOnly::NONE.with_view_only(true),
         tier: FileTier::Normal,
-        mode: Mode::Analysis,
+        shape: Shape::Single,
         exec: None,
         channel: None,
         schema: None,
@@ -333,7 +350,7 @@ fn status_left_reports_document_identity() {
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("未命名 · 未保存 · 只读 · 查看态文档 · 分析"),
+        Some("未命名 · 未保存 · 只读 · 查看态文档 · 单文档"),
         "徽标必须带原因：只给一个灰字，用户不知道为什么打不了字"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning, "脏点比只读更重");
@@ -348,7 +365,7 @@ fn status_badge_names_a_project_lock() {
         dirty: false,
         lock: ReadOnly::NONE.with_project(true).with_view_only(true),
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: None,
         channel: None,
         schema: None,
@@ -362,7 +379,7 @@ fn status_badge_names_a_project_lock() {
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("orders.sql · 只读 · 项目只读模式 · SQL")
+        Some("orders.sql · 只读 · 项目只读模式 · 单文档")
     );
 }
 
@@ -373,7 +390,7 @@ fn status_center_reports_executor_and_language_service() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: None,
         channel: None,
         schema: None,
@@ -426,7 +443,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: Some(BackendKind::Connection),
         channel: None,
         schema: None,
@@ -452,7 +469,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: Some(BackendKind::Connection),
         channel: None,
         schema: None,
@@ -481,7 +498,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: Some(BackendKind::Process),
         channel: None,
         schema: None,
@@ -503,7 +520,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         dirty: false,
         lock: ReadOnly::from_tier(tier),
         tier,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: None,
         channel: None,
         schema: None,
@@ -518,7 +535,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
 
     // 常规档不摆档位段（"常规"是一个没有信息量的词）
     let model = status_bar::build(&base(FileTier::Normal));
-    assert_eq!(model.text_for(Slot::Left).as_deref(), Some("big.sql · SQL"));
+    assert_eq!(model.text_for(Slot::Left).as_deref(), Some("big.sql · 单文档"));
     assert_eq!(
         model.tone_for(Slot::Left),
         Tone::Normal,
@@ -530,7 +547,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
     let model = status_bar::build(&base(FileTier::Large));
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("big.sql · 大文件 · SQL")
+        Some("big.sql · 大文件 · 单文档")
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Normal);
     assert!(
@@ -548,7 +565,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
     let model = status_bar::build(&base(FileTier::Huge));
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("big.sql · 只读 · 超大文件 · SQL")
+        Some("big.sql · 只读 · 超大文件 · 单文档")
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning);
 }
@@ -595,7 +612,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: Some(BackendKind::Connection),
         channel: Some(ExecChannel::Source),
         schema: None,
@@ -647,7 +664,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: None,
         channel: None,
         schema: None,
@@ -671,7 +688,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        mode: Mode::Sql,
+        shape: Shape::Single,
         exec: None,
         channel: None,
         schema: None,
@@ -686,8 +703,8 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
     assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
 
-    // 刀 3：右槽只有语言段可作为入口点（光标 / 选区 / 诊断仍是纯文案）；
-    // 左槽的模式段是刀 4 自己的入口（`PickMode`），不在本条范围
+    // 刀 3：只有语言段可作为入口点（光标 / 选区 / 诊断仍是纯文案）；
+    // 模式入口在工具栏最左固定前置，状态栏不承载任何模式段（刀 4 修正）
     let language = model
         .segments()
         .iter()
