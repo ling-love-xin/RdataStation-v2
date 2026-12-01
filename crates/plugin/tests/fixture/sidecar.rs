@@ -382,6 +382,17 @@ fn handle(fixture: &Fixture, payload: &[u8]) -> Option<Vec<OutFrame>> {
             }
         }
 
+        "query.close" => {
+            // 【#9】宿主取完一页就释放游标：对端**实现了**这个方法，回空对象即可。
+            // 老驱动不实现它只会回 `-32601`，宿主侧是 best-effort，不许因此丢掉数据。
+            let cursor_id = params
+                .get("cursor_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            eprintln!("fixture: 释放游标 cursor_id={cursor_id}");
+            Some(vec![OutFrame::json(reply(id, json!({})))])
+        }
+
         "query.cancel" => {
             if fixture.lacks("cancel") {
                 return Some(vec![OutFrame::json(error(
@@ -669,6 +680,18 @@ fn build_page(rows: usize, sql: Option<&str>) -> Page {
 /// 带「还有更多」的一页：模拟对端按 `max_rows` 截断后的响应（`paged` 标记的那条 SQL）。
 fn build_page_paged(rows: usize, sql: &str, total: usize, request_id: &str) -> Page {
     let has_more = rows < total;
+    // 对端自报：它在客户端停（`max_rows` 到了就切）、实际扫了 `total` 行、不共享快照。
+    // 宿主必须**原样转写**这三个值，不许自己猜——这就是 H10 要验证的东西。
+    let mut applied = json!({
+        "limit": "client_side_stop",
+        "scanned": total,
+        "consistency": "moving",
+    });
+    // `servercap` 标记：这一页是**对端自己的上限**卡住的（不是宿主 `max_rows`），
+    // 于是它有资格报 `stop`；宿主应当把这个原因一路带到 `Applied.stop`。
+    if sql.contains("servercap") {
+        applied["stop"] = json!("server_limit");
+    }
     Page {
         rows,
         sql_echo: Some(sql.to_string()),
@@ -676,13 +699,7 @@ fn build_page_paged(rows: usize, sql: &str, total: usize, request_id: &str) -> P
         has_more,
         cursor_id: has_more.then(|| format!("c-{request_id}")),
         truncated: has_more,
-        // 对端自报：它在客户端停（`max_rows` 到了就切）、实际扫了 `total` 行、不共享快照。
-        // 宿主必须**原样转写**这三个值，不许自己猜——这就是 H10 要验证的东西。
-        applied: Some(json!({
-            "limit": "client_side_stop",
-            "scanned": total,
-            "consistency": "moving",
-        })),
+        applied: Some(applied),
     }
 }
 

@@ -272,6 +272,11 @@ pub struct WireApplied {
     pub scanned: Option<u64>,
     /// 续取是否共享同一快照（`"moving"` / `"stable"`）。
     pub consistency: Option<Consistency>,
+    /// 这一页**为什么停**（`"exhausted"` / `"server_limit"`）。
+    ///
+    /// 只收驱动自己知道的两种：`row_budget` / `byte_budget` / `page_cap` 是宿主的闸门，
+    /// 对端上报它们既不知情也没意义，一律当没给（宿主自己会报）。
+    pub stop: Option<StopReason>,
 }
 
 impl QueryPage {
@@ -623,10 +628,19 @@ fn parse_wire_applied(result: &Value) -> Option<WireApplied> {
             "stable" => Some(Consistency::Stable),
             _ => None,
         });
+    let stop = applied
+        .get("stop")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "exhausted" => Some(StopReason::Exhausted),
+            "server_limit" => Some(StopReason::ServerLimit),
+            _ => None,
+        });
     Some(WireApplied {
         limit,
         scanned: applied.get("scanned").and_then(Value::as_u64),
         consistency,
+        stop,
     })
 }
 
@@ -1342,13 +1356,13 @@ impl Database for SidecarDatabase {
             consistency: peer_claims
                 .and_then(|w| w.consistency)
                 .unwrap_or(Consistency::Moving),
-            // 协议目前不带「为什么停」：对端截断了也只能如实报 `Unstated`，
-            // 不替它猜是行数闸门还是内存闸门。
-            stop: if truncated {
+            // 对端自报了「为什么停」就照抄（它知道自己是到底还是撞了服务端上限）；
+            // 没说才退回旧口径：截断了也不知道原因 → `Unstated`，不替它猜。
+            stop: peer_claims.and_then(|w| w.stop).unwrap_or(if truncated {
                 StopReason::Unstated
             } else {
                 StopReason::Exhausted
-            },
+            }),
         };
 
         // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。

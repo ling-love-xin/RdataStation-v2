@@ -222,7 +222,7 @@ Frame = [u32 BE total_len][u8 kind][payload]
   "columns":[{"name":"amount","type_raw":"numeric(38,10)","nullable":true}],
   "row_count":1000, "affected_rows":null,
   "has_more":true, "cursor_id":"c-1", "truncated":false,
-  "applied":{"limit":"client_side_stop","scanned":3000,"consistency":"moving"},
+  "applied":{"limit":"client_side_stop","scanned":3000,"consistency":"moving","stop":"server_limit"},
   "attachments":[{"id":0,"kind":"arrow-ipc-stream","frames":1}],
   "notices":[]
 }}
@@ -236,6 +236,7 @@ Frame = [u32 BE total_len][u8 kind][payload]
 | `limit` | `server_side` / `client_side_stop` / `none` / `unknown` | 落回能力表（插件不在表里 → `Unknown`） |
 | `scanned` | 整数，对端实际扫描的行数 | 退到「这一页取回多少」（那是**下界**，不是扫描量） |
 | `consistency` | `moving` / `stable`（续取是否共享同一快照） | 一律 `Moving`（宁可保守，不谎报稳定） |
+| `stop` | `exhausted` / `server_limit`（**这一页为什么停**） | 截断了 → `Unstated`；没截断 → `Exhausted`（不替对端猜原因） |
 
 不认识的值/类型 → 该字段当作没给（不报错、不阻断）。宿主不看 `applied` 就给不出如实
 的「在哪一层停、扫了多少」，界面会把推断当事实展示——`fetch-contract.md` §15 有取证。
@@ -311,8 +312,14 @@ session.ping({session_id})
 ```
 query.execute({session_id, sql, params?, max_rows, timeout_ms}) -> QueryPage
 query.fetch({session_id, cursor_id, offset, limit}) -> QueryPage
+query.close({session_id, cursor_id})
 query.cancel({session_id, request_id})
 ```
+
+> **宿主必须发 `query.close`**（2026-12-01 新增）：宿主这一版不用 `query.fetch` 续取，
+> 对端为 `has_more` 挂上的游标一旦没人释放就只能活到 `session.close`。两个出口
+> （`query` 整份交付、`execute_paged` 首屏）都在拿到 `cursor_id` 后 best-effort 发一次；
+> 老驱动回 `-32601` 只记 debug，**不允许**因为清理失败把已经取到的数据丢掉。
 
 **事务**
 ```

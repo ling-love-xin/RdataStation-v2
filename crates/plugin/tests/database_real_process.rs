@@ -235,7 +235,7 @@ async fn a_retired_session_reports_an_unusable_connection() {
 async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
     use engine::driver::fetch::{
         Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow,
-        LimitImpl, Page, PageRows, PageSink,
+        LimitImpl, Page, PageRows, PageSink, StopReason,
     };
 
     struct Collect {
@@ -333,5 +333,28 @@ async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
     assert_eq!(applied.exhausted, Exhausted::Yes);
     assert!(!applied.truncated);
     assert_eq!(applied.scanned_hint, Some(10));
+
+    // 【#6】对端自报了「为什么停」（`applied.stop = server_limit`）→ 原样转写；
+    // 它没说时（上面那几次）宿主不许替它猜，只能是 `Unstated`。
+    let mut sink = Collect { pages: Vec::new() };
+    let plan = FetchPlan {
+        limits,
+        mode: FetchMode::Auto,
+        op: FetchOp::First,
+    };
+    let applied = database
+        .execute_paged("select rows=3000 paged servercap", &plan, &mut sink)
+        .await
+        .expect("带原因页应当成功");
+    assert_eq!(
+        applied.stop,
+        StopReason::ServerLimit,
+        "对端说它是撞了服务端上限，宿主就照抄"
+    );
+    assert_eq!(
+        sink.pages[0].1.stop,
+        StopReason::ServerLimit,
+        "这个原因必须跟着 Page 一起推给上层，不能只留在返回值里"
+    );
 }
 
