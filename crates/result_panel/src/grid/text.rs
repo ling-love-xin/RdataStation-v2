@@ -36,6 +36,12 @@ impl ResultGridDelegate {
             return text == ::shared::NULL_TEXT;
         }
         let column = self.data_column(col_ix - 1);
+        // 【所有权 C4】编辑 overlay 里"置为 NULL"的格子：真值以 overlay 为准（基座不动）
+        if let Some(RowRef::Data(data_ix)) = self.row_ref(row_ix) {
+            if let Some(edit) = self.edits.get(&(data_ix, column)) {
+                return edit.is_none();
+            }
+        }
         match self.row_ref(row_ix) {
             Some(RowRef::Data(data_ix)) => self.nulls.is_null(data_ix, column, text),
             _ => text == ::shared::NULL_TEXT,
@@ -57,7 +63,17 @@ impl ResultGridDelegate {
         }
         let column = self.data_column(col_ix - 1);
         match self.row_ref(row_ix)? {
-            RowRef::Data(data_ix) => self.rows.text_cow(data_ix, column),
+            RowRef::Data(data_ix) => {
+                // 【所有权 C4】编辑 overlay 优先：基座不动，改后的值在这里盖一层
+                if let Some(value) = self.edits.get(&(data_ix, column)) {
+                    return Some(match value {
+                        // 置为真 NULL：文本口径是空串，显示由 null 占位（`cell_is_null` 认 overlay）
+                        None => Cow::Borrowed(""),
+                        Some(value) => Cow::Owned(value.as_text()),
+                    });
+                }
+                self.rows.text_cow(data_ix, column)
+            }
             RowRef::Local(id) => self.local_cell(id, column).map(Cow::Borrowed),
             // 【刀3 / 分层 2026-11-27】数组子行：只有被展开的那一列有值（其它列空白，
             // 对齐 `SpreadsheetPresentation.getCellValue:2571` 的 `DBDVoid.INSTANCE`）

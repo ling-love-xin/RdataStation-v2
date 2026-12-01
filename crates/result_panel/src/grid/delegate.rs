@@ -355,6 +355,12 @@ pub struct ResultGridDelegate {
     pub(crate) panels_menu_builder: Option<crate::grid::PanelsMenuBuilder>,
     /// 【T2a-3】脏格集合（**数据行序**，含列序；面板从权威变更集投影，标底色）
     pub(crate) dirty: Vec<(usize, usize)>,
+    /// 【所有权 C4】编辑 overlay：待提交 / 已提交 / 冲突格的「改后值」，按**数据行 / 数据列**索引。
+    ///
+    /// 基座（`rows` 那份 `Rows`）**不动**——编辑只往这里记一层：渲染 / 复制 / 行文本取
+    /// "overlay 优先，否则基座"；`None` = 这一格被置为真 NULL（显示 null 占位）。
+    /// 面板每次投影从权威变更集重建（[`crate::changes::ChangeSet::overlay`]）。
+    pub(crate) edits: std::collections::BTreeMap<(usize, usize), Option<cell::CellValue>>,
     /// 【T2a-6】冲突格集合（提交回执标过 `Conflict` 的格子；面板从权威变更集投影）
     ///
     /// 与 `dirty` 分开：冲突格**不是**待提交的变更（提交已结束），它是「这一格没写进去、
@@ -900,6 +906,8 @@ impl ResultGridDelegate {
         self.editing = None;
         self.dirty.clear();
         self.conflict.clear();
+        // 【所有权 C4】换了一批数据 = 旧的编辑 overlay 指向的行/列已不存在（随后由面板重投影）
+        self.edits.clear();
         // 类型是**这一份结果自己的**：先把上一份的清掉，等面板紧跟着给新的一份
         // （漏给就是“没类型”，不会错套到新数据上）
         self.column_types.clear();
@@ -1458,6 +1466,8 @@ impl ResultGridDelegate {
         self.editing = None;
         self.dirty.clear();
         self.conflict.clear();
+        // 【所有权 C4】没有结果就没有可叠加的编辑
+        self.edits.clear();
         // 【P2-4】转置行身份复位（空结果里没有可竖排的行）
         self.transposed = false;
         self.transpose_row = RowRef::Data(0);

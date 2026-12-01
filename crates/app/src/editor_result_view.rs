@@ -111,6 +111,9 @@ pub fn sync_input(
                 .collect()
         })
         .unwrap_or_default();
+    // 【所有权 C4】编辑 overlay：所有状态（待提交 / 已提交 / 冲突）的「改后值」，
+    // 交给网格按 "overlay 优先、否则基座" 显示——基座不动，提交成功后也不会弹回旧值。
+    let edits = changes.map(|set| set.overlay()).unwrap_or_default();
     let conflict: Vec<(usize, usize)> = changes.map(|set| set.conflicts()).unwrap_or_default();
     let pending_changes = changes.map(|set| set.pending_count()).unwrap_or(0);
     // 【#28-B3】组合撤销 / 重做栈状态：格级 `EditHistory` 与行级 `RowHistory` 任一非空即
@@ -215,6 +218,7 @@ pub fn sync_input(
         // 结果格编辑（面板自带编辑域 + 本宿主给判据、记变更集；写库另算 M6a-3-6-4）。
         editable,
         dirty,
+        edits,
         conflict,
         has_more: entry.map(|item| item.has_more).unwrap_or(false),
         loading_more: false,

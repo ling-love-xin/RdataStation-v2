@@ -4030,6 +4030,29 @@ fn typed_rows_render_and_sort_without_a_text_matrix() {
     assert_eq!(labels, vec!["", "9", "10"]);
 }
 
+/// 【C4 刀】编辑 overlay：基座不动，改后的值优先显示；overlay 置 NULL 走 null 判据
+#[test]
+fn edit_overlay_wins_over_base_rows_without_mutating_them() {
+    use crate::store::Rows;
+    let rows = Rows::from_matrix(vec![
+        vec![CellValue::Text("old".to_string()), CellValue::Text("keep".to_string())],
+    ]);
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(vec!["a".to_string(), "b".to_string()], rows);
+
+    grid.set_edits(vec![
+        (0, 0, Some(CellValue::Text("new".to_string()))),
+        (0, 1, None),
+    ]);
+
+    assert_eq!(grid.cell(0, 1), "new", "改后的值盖在基座之上");
+    assert_eq!(grid.cell(0, 2), "", "overlay 置 NULL 的复制口径是空串");
+    assert!(grid.cell_is_null(0, 2, &grid.cell(0, 2)), "overlay NULL 是真 NULL");
+    // 基座没被改：行缓冲里仍是旧值 / 原值
+    assert!(matches!(grid.rows.cell(0, 0), Some(CellValue::Text(v)) if v == "old"));
+    assert!(matches!(grid.rows.cell(0, 1), Some(CellValue::Text(v)) if v == "keep"));
+}
+
 /// 【C2 刀】同一份数据（同修订号 + 同列形状）再同步：行缓冲不重灌，视图状态不被拆掉；
 /// 内容真变了（新修订号）必须重灌。
 #[test]

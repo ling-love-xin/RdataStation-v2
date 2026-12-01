@@ -13,6 +13,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cell::CellValue;
+
 use crate::export::{RowKey, cell_literal, is_null_cell, quote_ident};
 use crate::rowset::LocalRow;
 
@@ -175,6 +177,26 @@ impl ChangeSet {
         self.cells
             .iter()
             .filter(|change| change.status == CellChangeStatus::Pending)
+            .collect()
+    }
+
+    /// 【所有权 C4】编辑 overlay 投影：**所有状态**的变更（Pending / Committed / Conflict）
+    /// 各自的「改后的值」，交给网格按"overlay 优先、否则基座"显示。
+    ///
+    /// 为什么包含 Committed：提交成功只代表库里写进去了，本仓的基座（`ResultEntry.rows`）
+    /// 不动、等重查刷新——不把已提交的值继续摆在 overlay 上，格子会在提交瞬间"弹回旧值"。
+    /// `None` = 这一格被置为真 NULL（`edited_null`），显示走 null 占位，不是字面 `NULL`。
+    pub fn overlay(&self) -> Vec<(usize, usize, Option<CellValue>)> {
+        self.cells
+            .iter()
+            .map(|change| {
+                let value = if change.edited_null {
+                    None
+                } else {
+                    Some(CellValue::Text(change.edited.clone()))
+                };
+                (change.row, change.column, value)
+            })
             .collect()
     }
 

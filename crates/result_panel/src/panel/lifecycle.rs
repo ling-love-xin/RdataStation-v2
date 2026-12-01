@@ -1010,6 +1010,8 @@ impl ResultPanel {
             state.delegate_mut().set_editable(input.editable);
             state.delegate_mut().set_dirty(input.dirty);
             state.delegate_mut().set_conflict(input.conflict);
+            // 【所有权 C4】编辑 overlay：基座不动，改后的值盖一层（渲染 / 复制 overlay 优先）
+            state.delegate_mut().set_edits(input.edits.clone());
             state.refresh(cx);
         });
 
