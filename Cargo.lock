@@ -8229,6 +8229,7 @@ dependencies = [
  "encoding_rs",
  "gpui-kit",
  "rds-analytics-resource",
+ "rds-cell",
  "rds-database",
  "rds-editor-model",
  "rds-editor-runtime",

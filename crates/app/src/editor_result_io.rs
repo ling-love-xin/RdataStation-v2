@@ -40,14 +40,132 @@ pub(crate) struct ExportBody {
     pub rows: usize,
 }
 
-/// 把一份结果编码成导出文本；回绝时给一句能照着改原因的话。
+/// 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）后的 stem。
+pub(crate) fn export_stem(entry: &ResultEntry, index: usize, format: ExportFormat) -> String {
+    let file_stem = export::default_file_name(Some(entry.sql.as_str()), index, format);
+    file_stem
+        .rsplit_once('.')
+        .map(|(head, _)| head.to_string())
+        .unwrap_or(file_stem)
+}
+
+/// 【G】把结果行按**用户显示列序**转成 DuckDB 建表要的 `(列名, JSON 值行)`。
+///
+/// 口径：
+/// - **NULL → JSON null**（`CellValue::Null` 或位图判空，两条来源都认）；
+/// - **整列同族才给真类型**：一列非 NULL 值全是 `Int` / `Float`（且浮点有限）→ JSON number，
+///   全是 `Bool` → JSON bool；其余（含 `Text` 混排 / `Bytes`）一律字符串 → `VARCHAR`。
+///   这样数字列在 Parquet / XLSX 里是真数值，混排列也不会因类型推断失败而导不出；
+/// - `order[i]` = 视图第 `i` 列对应的数据列下标（隐藏列也在内，只调序不删列）；
+///   越界项丢弃，全部越界时退回数据序。
+pub(crate) fn duckdb_view_rows(
+    rows: &result_panel::store::Rows,
+    nulls: &shared::NullBits,
+    names: &[String],
+    order: &[usize],
+) -> (Vec<String>, Vec<Vec<serde_json::Value>>) {
+    let order: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|&column| column < names.len())
+        .collect();
+    let order = if order.is_empty() {
+        (0..names.len()).collect()
+    } else {
+        order
+    };
+    let columns: Vec<String> = order
+        .iter()
+        .map(|&column| names[column].clone())
+        .collect();
+    let shapes = column_shapes(rows, &order);
+    let rows: Vec<Vec<serde_json::Value>> = (0..rows.len())
+        .map(|row| {
+            order
+                .iter()
+                .zip(&shapes)
+                .map(|(&column, shape)| json_cell(rows, nulls, row, column, *shape))
+                .collect()
+        })
+        .collect();
+    (columns, rows)
+}
+
+/// 一列在 DuckDB 建表里的形态（**只看非 NULL 值**；混族一律退回文本）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DuckShape {
+    Number,
+    Bool,
+    Text,
+}
+
+fn column_shapes(
+    rows: &result_panel::store::Rows,
+    order: &[usize],
+) -> Vec<DuckShape> {
+    use cell::CellValue;
+    order
+        .iter()
+        .map(|&column| {
+            let mut shape = None;
+            for row in 0..rows.len() {
+                match rows.cell(row, column) {
+                    None | Some(CellValue::Null) => continue,
+                    Some(value) => {
+                        let this = match value {
+                            CellValue::Int(_) => DuckShape::Number,
+                            CellValue::Float(float) if float.is_finite() => DuckShape::Number,
+                            CellValue::Bool(_) => DuckShape::Bool,
+                            _ => DuckShape::Text,
+                        };
+                        shape = match shape {
+                            None => Some(this),
+                            Some(previous) if previous == this => Some(previous),
+                            // 混族（Text / 非有限浮点 / Bytes）→ 整列按文本，避免推断翻车
+                            Some(_) => return DuckShape::Text,
+                        };
+                    }
+                }
+            }
+            shape.unwrap_or(DuckShape::Text)
+        })
+        .collect()
+}
+
+fn json_cell(
+    rows: &result_panel::store::Rows,
+    nulls: &shared::NullBits,
+    row: usize,
+    column: usize,
+    shape: DuckShape,
+) -> serde_json::Value {
+    use cell::CellValue;
+    let text = rows.text_at(row, column).unwrap_or_default();
+    let cell = rows.cell(row, column);
+    let is_null = cell.map(|value| value.is_null()).unwrap_or(true)
+        || nulls.is_null(row, column, &text);
+    if is_null {
+        return serde_json::Value::Null;
+    }
+    match (shape, cell) {
+        (DuckShape::Number, Some(CellValue::Int(value))) => {
+            serde_json::Value::Number(serde_json::Number::from(*value))
+        }
+        (DuckShape::Number, Some(CellValue::Float(value))) => serde_json::Number::from_f64(*value)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(text)),
+        (DuckShape::Bool, Some(CellValue::Bool(value))) => serde_json::Value::Bool(*value),
+        _ => serde_json::Value::String(text),
+    }
+}
+/// 把一份结果编码成**文本**导出正文（CSV / JSON / INSERT / SQL Updates / WHERE）。
 ///
 /// 支持面（如实）：
 /// - CSV / JSON / INSERT / WHERE 子句：纯文本，**本版可导出**；
 /// - SQL Updates：要键列（`ResultEntry::key_columns`），没探测到就回绝——猜键列去 `UPDATE`
 ///   的代价是改错行，宁可不出文件；
-/// - Parquet / XLSX：要走 DuckDB 临时表 + `COPY`（列式 / OOXML 拼不出来），
-///   结果区尚未接这条通道 → 回绝并指出可用的几档。
+/// - Parquet / XLSX 不在本函数：它们走 DuckDB 临时表 + `COPY`（见 `export_result` 的
+///   DuckDB 分支），这里仍回绝，防止有人误调纯编码层拿到空正文。
 pub(crate) fn export_body(
     entry: &ResultEntry,
     format: ExportFormat,
@@ -60,12 +178,7 @@ pub(crate) fn export_body(
     // 【E】导出按用户显示列序（隐藏列仍导出，只调序不删列）；拿不到视图序就按数据序
     let order = order.unwrap_or(&[]);
     let stem = export::default_table_name(Some(entry.sql.as_str()), index);
-    let file_stem = export::default_file_name(Some(entry.sql.as_str()), index, format);
-    // 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）
-    let stem_only = file_stem
-        .rsplit_once('.')
-        .map(|(head, _)| head.to_string())
-        .unwrap_or(stem.clone());
+    let stem_only = export_stem(entry, index, format);
 
     let body = match format {
         ExportFormat::Csv | ExportFormat::Json | ExportFormat::WhereClause => {
@@ -214,6 +327,11 @@ impl EditorResultHost {
             .read(cx)
             .delegate()
             .ordered_column_indices();
+        // 【G】Parquet / XLSX：结果行灌 DuckDB 临时表 → `COPY` 落盘（不在 UI 线程做）
+        if format.is_duckdb_backed() {
+            self.export_via_duckdb(document, format, all, order, window, cx);
+            return;
+        }
         let prepared: Result<(ExportBody, bool), String> = {
             let store = self.store.borrow();
             let index = store.store().active_index(&document).unwrap_or(0);
@@ -273,6 +391,108 @@ impl EditorResultHost {
                 });
             }
         }
+    }
+
+    /// 【G】Parquet / XLSX：结果行 → DuckDB 临时表 → `COPY` 落盘（后台线程，不在 UI 线程）。
+    ///
+    /// 与文本档的分工：文本档在 UI 线程纯编码 + 一次写；这两档要建表 + 扩展（XLSX），
+    /// 走 `engine` 的 `export_rows_via_duckdb`（临时表成败都收、不静默联网装扩展）。
+    /// 列序取用户显示序（隐藏列不删），行值为展示文本、NULL 走 JSON `null`。
+    fn export_via_duckdb(
+        &mut self,
+        document: editor_model::ids::DocumentId,
+        format: ExportFormat,
+        all: bool,
+        order: Vec<usize>,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let prepared = {
+            let store = self.store.borrow();
+            let index = store.store().active_index(&document).unwrap_or(0);
+            match crate::editor_result_exec::active_entry(&store, &document) {
+                Some(entry) if entry.has_grid() => Some((
+                    entry.rows.clone(),
+                    entry.nulls.clone(),
+                    entry.columns.clone(),
+                    entry.has_more,
+                    export_stem(entry, index, format),
+                    entry.rows.len(),
+                )),
+                _ => None,
+            }
+        };
+        let Some((rows, nulls, columns, has_more, stem, row_count)) = prepared else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string()),
+                    cx,
+                );
+            });
+            return;
+        };
+        if all && has_more {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some(
+                        "「导出全部」要先把结果抓全，而这份结果还有未抓取的段（分段取数尚未接入）；\
+                         先导出已抓取的行，或等分段取数接上再试"
+                            .to_string(),
+                    ),
+                    cx,
+                );
+            });
+            return;
+        }
+        let Some(picker) = self.export_path.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
+            });
+            return;
+        };
+        let Some(path) = picker(&stem, format.extension(), window, cx) else {
+            return;
+        };
+        let duckdb_format = match format {
+            ExportFormat::Parquet => engine::services::execution_service::DuckDbExportFormat::Parquet,
+            ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
+            // 调用方只在 `is_duckdb_backed` 为真时进来；其余档是编码 bug，不是数据问题
+            _ => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("{} 不走 DuckDB 导出", format.label())), cx);
+                });
+                return;
+            }
+        };
+        let shown = path.display().to_string();
+        let shown_for_log = shown.clone();
+        let panel = self.panel.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_this, cx| {
+            // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
+            let job = executor.spawn(async move {
+                let (columns, rows) = duckdb_view_rows(&rows, &nulls, &columns, &order);
+                engine::services::execution_service::export_rows_via_duckdb(
+                    &columns,
+                    &rows,
+                    &path,
+                    duckdb_format,
+                )
+            });
+            let outcome = job.await;
+            let message = match outcome {
+                Ok(stats) => format!(
+                    "已导出 {} 行 → {shown}（{}，{} ms）",
+                    stats.rows,
+                    format.label(),
+                    stats.elapsed_ms
+                ),
+                Err(error) => format!("导出失败（{shown}）：{error}"),
+            };
+            let _ = panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
+        })
+        .detach();
+        tracing::debug!(path = %shown_for_log, rows = row_count, format = format.label(), "editor: 结果集导出已交给 DuckDB");
     }
 
     /// 取当前结果来源表的外键清单（`LoadReferences`），后台跑、回来回填面板。
@@ -467,7 +687,7 @@ impl EditorResultHost {
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::{export_body, external_file_name, split_value_name, table_object};
+    use super::{duckdb_view_rows, export_body, external_file_name, split_value_name, table_object};
     use editor_model::ids::DocumentId;
     use result_panel::export::ExportFormat;
     use result_panel::store::ResultEntry;
@@ -499,6 +719,55 @@ mod tests {
         assert_eq!(body.rows, 2);
         assert!(body.body.contains("id,name"), "表头在正文里：{}", body.body);
         assert!(body.body.contains("1,a"));
+    }
+
+    /// 【G】DuckDB 导出的行：按显示列序、NULL 走 JSON null、整列同族给真类型
+    #[test]
+    fn duckdb_rows_follow_view_order_and_keep_nulls() {
+        use cell::CellValue;
+        use result_panel::store::Rows;
+        use shared::Value;
+        // 文本入口（历史回执）：值全按 Text 收 → 数值列也是 VARCHAR
+        let entry = entry(
+            "SELECT * FROM orders",
+            &["id", "name", "note"],
+            vec![vec!["1", "a", "NULL"], vec!["2", "b", "note"]],
+        )
+        .with_nulls(shared::NullBits::from_values(&[
+            vec![
+                Value::Text("1".to_string()),
+                Value::Text("a".to_string()),
+                Value::Null,
+            ],
+            vec![
+                Value::Text("2".to_string()),
+                Value::Text("b".to_string()),
+                Value::Text("note".to_string()),
+            ],
+        ]));
+        let (columns, rows) = duckdb_view_rows(&entry.rows, &entry.nulls, &entry.columns, &[2, 0, 1]);
+        assert_eq!(columns, vec!["note", "id", "name"], "列名按显示序");
+        assert_eq!(rows[0][0], serde_json::Value::Null, "真 NULL → JSON null");
+        assert_eq!(rows[0][1], serde_json::Value::String("1".to_string()));
+        assert_eq!(rows[1][0], serde_json::Value::String("note".to_string()));
+        assert_eq!(rows[1][2], serde_json::Value::String("b".to_string()));
+
+        // typed 入口：整列 Int → JSON number（Parquet / XLSX 里是真数值）
+        let typed = ResultEntry::success_cells(
+            DocumentId::new("d2"),
+            "SELECT * FROM t".to_string(),
+            3,
+            false,
+            vec!["n".to_string(), "s".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Int(10), CellValue::Text("x".to_string())],
+                vec![CellValue::Int(9), CellValue::Null],
+            ]),
+        );
+        let (_, rows) = duckdb_view_rows(&typed.rows, &typed.nulls, &typed.columns, &[]);
+        assert_eq!(rows[0][0], serde_json::json!(10), "Int 落 JSON number");
+        assert_eq!(rows[1][1], serde_json::Value::Null, "typed NULL 也是 null");
+        assert_eq!(rows[0][1], serde_json::Value::String("x".to_string()));
     }
 
     /// INSERT 用源表名（猜不出时回退 `result_N`），不产出空文件

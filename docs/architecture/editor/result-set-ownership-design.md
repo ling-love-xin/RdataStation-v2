@@ -269,7 +269,8 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | C2 | `b85246ba`（merge `419245ec`） | `GridPayload.rows: Rows`；`delegate.set_data` 按（修订号 + 列形状）门控，同内容直接返回（sort / filter / 列宽不再被拆装）；`clear()` 复位修订号 | 548 passed（新增门控用例）；app 26+6+7 |
 | C3 | `a59d2e78`（merge `c2474e31`） | `delegate.rows: Rows`——网格不再物化整份文本矩阵；`Rows` 新增 `text_cow` / `grid_text_cow`（文本格借出、数值格现格式化）；取值 / 复制 / 查找 / 统计 / 文本视图 / 整份 TSV 全走 typed；排序换 typed 比较器（`Int` / `Float` 数值序、`Text` 数字串沿用旧 `parse` 口径、NULL 最前）；筛选逐格走 `CellValue` | 549 passed（新增 typed 渲染 / 排序用例）；app 26+6+7 |
 | C4 | `8e1855b2`（merge `aeb05022`；转置补 `3a081462`）+ `82a3ffe6` | 编辑 overlay 落地：`ChangeSet::overlay()` 投影**所有状态**（Pending / Committed / Conflict）的改后值；`delegate.edits: BTreeMap<(行, 列), Option<CellValue>>`（`None` = 真 NULL）；`row_cell_text` 与 `cell_is_null` "overlay 优先、否则基座"，基座 `Rows` 不动（不 bump revision，排序 / 筛选 / 列宽不被拆）；`ResultSyncInput.edits` 随投影传入；转置视图同口径（`transpose_cell` / `cell_is_null` 也 overlay 优先） | 550 passed（新增 overlay 显示 / 基座不变用例）；app 26+6+7 |
-| E | `cut/e-export-view-order`（待合） | 导出按**用户显示列序**（`delegate.ordered_column_indices()` = 全部列按显示序，**隐藏列仍导出**）；`export::encode_view` 把列名 / 行文本 / `NullBits` 同一套置换后复用既有编码；app 导出时从主网格取当前序，拿不到就按数据序 | 552 passed（新增列序 + NULL 对齐用例）；app 26+6+7 |
+| E | `85516327`（merge `418da72d`）+ `762b32f8` | 导出按**用户显示列序**（`delegate.ordered_column_indices()` = 全部列按显示序，**隐藏列仍导出**）；`export::encode_view` 把列名 / 行文本 / `NullBits` 同一套置换后复用既有编码；app 导出时从主网格取当前序，拿不到就按数据序 | 552 passed（新增列序 + NULL 对齐用例）；app 26+6+7 |
+| G | `cut/g-duckdb-export`（待合） | Parquet / XLSX 改走 **DuckDB COPY**：`export_result` 判 `format.is_duckdb_backed()` → `export_via_duckdb`（后台调 `engine::services::execution_service::export_rows_via_duckdb`，临时表必 DROP）；`duckdb_view_rows` 把 `Rows` 按显示列序转 `(列名, JSON 行)`——NULL 走 JSON null；**整列非 NULL 值同族才给真类型**（全 `Int`/有限 `Float` → number，全 `Bool` → bool，混族 → `VARCHAR` 展示文本），避免 JSON 推断失败；文本档仍走 `export_body`（纯编码层对这两档回绝，防误调） | engine `duckdb_export_probe` 3 passed；app lib 41 passed（新增「列序 + NULL + typed 数值」用例）；app 26+6+7 |
 
 **C4 之后的复制面**：
 
@@ -277,7 +278,8 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 - 对比栏 / 分组页 / 输出视图各自仍会 `matrix_text()` 一份——它们是"另一份结果"或"排序后的投影"，与主网格不同源；真要收敛需先把分组投影改成 `Rows` 页重排（D 档）；
 - 编辑 overlay 已与 typed 基座对齐：`edits` 是独立一层（`Option<CellValue>`），渲染 / 复制 overlay 优先，基座保持原快照——提交成功后仍显示改后值（库里已写、本地不重查），重查刷新才换成新快照；
 - 导出 / 写回尚未合并 overlay（导出仍取基座 `matrix_text()`；写回以 `ChangeSet` 原文为准，两条口径当前一致）；
-- 导出 / 剪贴板 / 洞察端口是**边界物化**，按设计保留；导出列序 = 用户显示序（隐藏列不删）。
+- 导出 / 剪贴板 / 洞察端口是**边界物化**，按设计保留；导出列序 = 用户显示序（隐藏列不删）；
+- Parquet / XLSX 不再由编辑器自己拼文件，而是把行交 DuckDB `COPY`（引擎侧建临时表 → 导出 → DROP）：这是**一次性边界物化**，不进常驻链路；类型按来源 `CellValue` 族决定（历史文本回执的列只能落 `VARCHAR`，typed 结果的真数值列落 `BIGINT` / `DOUBLE`）；仍只导已抓行（`has_more` 时「导出全部」回绝）。
 
 D 档目标不变：64–128 MiB 切 packed 文本、100 万行 / 256 MiB 落盘 DuckDB、`FactFrame::value_at` 按行号窗口读。
 
