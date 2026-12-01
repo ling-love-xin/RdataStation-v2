@@ -86,7 +86,7 @@ impl ExportFormat {
             Self::Insert => "INSERT 语句（每 200 行一条）",
             Self::SqlUpdates => "UPDATE 语句（每行一条；要表结构里的键列）",
             Self::WhereClause => "WHERE 谓词（按键列或全部列匹配这些行）",
-            Self::Parquet => "Parquet（列式，数字列保留数值类型）",
+            Self::Parquet => "Parquet（列式，数字列尽量保留数值类型）",
             Self::Xlsx => "Excel 工作簿（要 excel 扩展，首次装一次）",
         }
     }
