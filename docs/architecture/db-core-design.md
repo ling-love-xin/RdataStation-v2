@@ -217,7 +217,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 2 | 两次全量复制（borrow + clone） | `editor_ports/sql.rs:157,190`、`editor_result.rs:35-39` | **已兑现**：S0a-1（`15c25173`）+ S0a-1b（信封消费式落库）——`QueryResult` 消费式转 `TableData`；`entry_of` 按值接信封，`CellValue`/`Text` 行值整页 move |
 | 3 | Arrow 与展开行双存（`QueryResult` 同时持 `batches` 与展开后的 `rows`） | ~~`shared/src/models.rs:22-36,95-105`~~ | **已兑现**（S0a-2）：`QueryResult` 枚举化 `payload: QueryPayload = Rows \| Batches`，`with_batches` 不再预展开行值，`total_rows` 字段与 `recompute_computed_fields` 删除（行数从载荷现算），编译期杜绝双存。载体由驱动协议决定，不写「Arrow 为唯一来源」（`result-buffer-single-copy-design.md` §3） |
 | 4 | 权威表示全字符串化（每格 ~32-40B） | `store/entry.rs:352` 自认 | `ResultEntry` 改持原值；显示期 `as_display()`；`nulls` 位图退役 |
-| 5 | 类型族窄（无 Decimal / Date / Time / Timestamp） | `shared/src/fact.rs:25-32`（`Date32 → Other` 断言 `:632-633`） | 扩 `FactKind` 与 `CellValue`，同步 Arrow 映射 |
+| 5 | ~~类型族窄（无 Decimal / Date / Time / Timestamp）~~ | ~~`shared/src/fact.rs:25-32`（`Date32 → Other` 断言）~~ | **已兑现**（`fa7b7cd2`，S1 首刀）：`FactKind` 增补 `Decimal / Date / Time / Timestamp`，Arrow 映射同步；**Decimal 是真缺陷**——文本序里 `"9.50" > "10.50"`，排序错、统计不出，现走原始 i128 精确键（`column_decimal_i128`，与整数 i128 分用）+ `column_stats` i128 累计。时间族 ISO 文本序 == 时间序，排序走文本兜底正确，统计按文本口径算完整结果（`column_stats` 返回 `None`，不出半截统计）。**剩余**：`CellValue` 仍五变体（十进制右对齐 / 日期类型标注属显示层重写，随 #4 走） |
 | 6 | `fetch_all` 无内存上界 | `fetch_exec.rs:123`（`cap.unwrap_or(u64::MAX)`） | 双闸门：1M 行 ∧ 256MB（**内存数值待拍板**），触发时 `ClientSideStop` + 原因「内存预算」 |
 | 7 | `window_sql` 假设方言支持 `LIMIT/OFFSET` | `sql_service.rs:175` | 加能力位 `supports_limit_offset`；JDBC/ODBC 通道改 DBeaver 式 `setMaxRows` + 客户端跳行 |
 | 8 | `CursorSession` 定位未成文，易被误读为「所有驱动都要有」 | `driver/src/fetch.rs:25-26` | 文档 + 能力表写死「可选加速」；补 PG cursor vs OFFSET 的耗时/内存量化 |
@@ -236,6 +236,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 续取跳行 | `engine/src/services/sql_service.rs::after_row_continues_from_the_next_page` | 600 行表首屏 500、续取 100、`exhausted=Yes`、`Moving` |
 | 状态行文案 | `app/tests/editor_result_view.rs`（5 条 `fetch_note`） | 逐字校验（反向改文案即红） |
 | 结果进条目 | `app/tests/editor_result.rs`（2 条 fetch 断言） | 事实原样落到 `ResultEntry.fetch` |
+| Decimal 精确序 | `result_panel/src/grid/tests.rs::sort_decimal_column_ignores_text_order` | 文本序反例（10.50 / 9.50）升序必须给 9.50 在前；改回文本比较即红 |
 
 复跑命令（真机 PG 见 `crates/driver/tests/pg_*.rs`，env `RDS_TEST_PG_URL`）：
 
