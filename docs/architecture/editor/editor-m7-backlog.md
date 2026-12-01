@@ -386,3 +386,5 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 **模式持久化按 B 口径落 `DocMeta.mode`（2026-12-02 定）**：值是 `Mode::key()`（`text` / `sql` / `analysis`）；写侧在 `subscribe_mode` 里按**合并**语义写回（读 snapshot → 只改 `mode` → `save_doc`，不整份重造，`binding` / `bookmarks` 不被冲掉）；读侧 `apply_mode_override` 与语言覆盖同序（`materialize` 之前生效），显式值优先于扩展名推断，认不出的值按扩展名。结果区分叉同步改按恢复后的模式判定（`is_sql = mode == Sql`、`has_output = Analysis || 有运行候选`），否则会出现"外壳是分析、结果区按通用摆"。未列入：`save_as` 后新模式路径不继承旧路径的 `mode`（按扩展名重推），重开按新扩展名即可。
 
+**已知不一致（记着，未修）**：模式下拉由渲染层固定拼在前置区，书签 / 函数手册由 `ToolbarModel::prefix` 承载——但这两条仍在 `ToolbarItemId::ALL` 的目录里，而自定义面板（`···`）的显隐 / 折叠开关只作用于**布局段**条目，对前置区无效。两种收口方向：把这两条从 `ALL` 目录摘掉、由面板特判"固定不可关"，或让面板同时读前置区。当前不实现，避免在刀 4b 里扩口。
+
