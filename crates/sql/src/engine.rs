@@ -20,6 +20,46 @@ pub enum SqlDialect {
     Redshift,
 }
 
+impl SqlDialect {
+    /// 连接端给的方言名（小写）→ 枚举；未知名回 `None`
+    ///
+    /// 命名口径与 `serde` 的 `rename_all = "lowercase"` 一致（`MsSQL` ↔ `mssql`），
+    /// 也是 `explain_sql` / `transpile_with_report` 等函数接受的那套名字。**调用方不得
+    /// 自己写一份 match**：方言名 ↔ 枚举的唯一真相源在这里，否则两边一旦不同步，
+    /// 表现就是"某个方言悄悄变成不支持"。
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ansi" => Some(Self::Ansi),
+            "mysql" => Some(Self::Mysql),
+            "postgres" => Some(Self::Postgres),
+            "sqlite" => Some(Self::Sqlite),
+            "duckdb" => Some(Self::Duckdb),
+            "mssql" => Some(Self::MsSQL),
+            "oracle" => Some(Self::Oracle),
+            "snowflake" => Some(Self::Snowflake),
+            "bigquery" => Some(Self::BigQuery),
+            "redshift" => Some(Self::Redshift),
+            _ => None,
+        }
+    }
+
+    /// 反向：[`Self::from_name`] 的同口径名字（日志 / 文案用）
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ansi => "ansi",
+            Self::Mysql => "mysql",
+            Self::Postgres => "postgres",
+            Self::Sqlite => "sqlite",
+            Self::Duckdb => "duckdb",
+            Self::MsSQL => "mssql",
+            Self::Oracle => "oracle",
+            Self::Snowflake => "snowflake",
+            Self::BigQuery => "bigquery",
+            Self::Redshift => "redshift",
+        }
+    }
+}
+
 /// SQL 语句类型（智能路由用）
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum SqlStatementType {
@@ -279,5 +319,46 @@ impl SqlEngine {
     pub fn parse_ddl(_sql: &str, _dialect: SqlDialect) -> DdlInfo {
         tracing::warn!("DDL parser not yet implemented, returning empty DdlInfo");
         DdlInfo::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 安全模式：**不通配导入**
+    use super::SqlDialect;
+
+    #[test]
+    fn every_variant_round_trips_through_its_name() {
+        for dialect in [
+            SqlDialect::Ansi,
+            SqlDialect::Mysql,
+            SqlDialect::Postgres,
+            SqlDialect::Sqlite,
+            SqlDialect::Duckdb,
+            SqlDialect::MsSQL,
+            SqlDialect::Oracle,
+            SqlDialect::Snowflake,
+            SqlDialect::BigQuery,
+            SqlDialect::Redshift,
+        ] {
+            assert_eq!(
+                SqlDialect::from_name(dialect.name()),
+                Some(dialect),
+                "{dialect:?} 的名字与反解不同步"
+            );
+        }
+        assert_eq!(SqlDialect::from_name("mssql"), Some(SqlDialect::MsSQL));
+        assert_eq!(SqlDialect::from_name("bigquery"), Some(SqlDialect::BigQuery));
+    }
+
+    #[test]
+    fn unknown_or_differently_cased_names_are_refused() {
+        for name in ["", "PostgreSQL", "Postgres", "sql server", "unknown"] {
+            assert_eq!(
+                SqlDialect::from_name(name),
+                None,
+                "{name:?} 不该被猜成某个方言"
+            );
+        }
     }
 }

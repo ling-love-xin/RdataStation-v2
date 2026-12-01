@@ -9,6 +9,7 @@
 
 use editor_model::result::Placement;
 use editor_services::sql::scope::{self, RunTarget};
+use engine::sql::{explain_sql, SqlDialect};
 
 use crate::editor_adapter::RunError;
 
@@ -137,25 +138,18 @@ pub fn target_for(
 // 再读 `PLAN_TABLE`；两者都超出"前缀 + 语句"的形态，另起一刀连同专用计划面板一起做。
 // 所以这两个方言返回 `None` —— 网关据此明确拒绝并说明原因，而不是硬拼一条必然报错的 SQL。
 
-/// 方言 → EXPLAIN 前缀（`None` = 本刀不支持这个方言）
+/// 把取好的一段语句包成执行计划语句（`None` = 方言不可得或该方言不支持）
 ///
-/// `dialect` 取 `Ports.connection.dialect(conn)` 的口径：`postgres` / `mysql` / `sqlite` /
-/// `duckdb`（另有可能出现 `mssql` / `oracle` / `ansi`，一律 `None`）。
-pub fn explain_prefix(dialect: &str) -> Option<&'static str> {
-    match dialect {
-        "postgres" | "mysql" | "duckdb" => Some("EXPLAIN "),
-        "sqlite" => Some("EXPLAIN QUERY PLAN "),
-        _ => None,
-    }
-}
-
-/// 把取好的一段语句包成执行计划语句（`None` = 方言不可得或不支持）
+/// 前缀与「哪些方言能靠前缀表达」的口径**不在本模块**：统一走 `rds_sql::explain_sql`
+/// （`crates/sql/src/explain.rs`）——那里有 SQLite 的 `EXPLAIN QUERY PLAN`，也有
+/// MSSQL（`SET SHOWPLAN_ALL`）/ Oracle（`EXPLAIN PLAN FOR` + 查视图）这类"多步、不是前缀"
+/// 的明确拒绝，并顺带裁掉尾部多余分号（`EXPLAIN SELECT 1;;` 是语法错误）。
 ///
-/// 前缀直接粘在 `code` 前：`code` 已由 `scope` 去掉首尾空白，不会出现 `EXPLAIN  SELECT`
-/// 这种多空格；语句本身的换行保持原样（网关按整段提交，不做二次切分）。
+/// 本模块只回答一件事：`Ports.connection.dialect(conn)` 给的方言名（`postgres` / `mysql` /
+/// `sqlite` / `duckdb` …）怎么变成枚举——这一步同样归 `SqlDialect::from_name`，不在这里再写
+/// 一份 match。
 pub fn explain_code(dialect: Option<&str>, code: &str) -> Option<String> {
-    let prefix = explain_prefix(dialect?)?;
-    Some(format!("{prefix}{code}"))
+    explain_sql(SqlDialect::from_name(dialect?)?, code)
 }
 
 #[cfg(test)]
@@ -165,39 +159,57 @@ mod tests {
     const SQL: &str = "SELECT 1;\nSELECT 2 FROM t;";
 
     #[test]
-    fn explain_prefix_covers_the_four_dialects() {
-        assert_eq!(explain_prefix("postgres"), Some("EXPLAIN "));
-        assert_eq!(explain_prefix("mysql"), Some("EXPLAIN "));
-        assert_eq!(explain_prefix("duckdb"), Some("EXPLAIN "));
-        // SQLite 的裸 EXPLAIN 吐的是 VDBE 字节码，只有 QUERY PLAN 才是计划
-        assert_eq!(explain_prefix("sqlite"), Some("EXPLAIN QUERY PLAN "));
-    }
-
-    #[test]
-    fn explain_prefix_refuses_dialects_out_of_scope() {
-        for dialect in ["mssql", "oracle", "ansi", "", "PostgreSQL"] {
-            assert_eq!(
-                explain_prefix(dialect),
-                None,
-                "{dialect} 不在本刀范围内，必须明确拒绝而不是硬拼前缀"
-            );
-        }
-    }
-
-    #[test]
-    fn explain_code_needs_a_known_dialect() {
+    fn explain_code_wraps_the_four_dialects() {
         let code = "SELECT 1";
+        assert_eq!(
+            explain_code(Some("postgres"), code).as_deref(),
+            Some("EXPLAIN SELECT 1")
+        );
         assert_eq!(
             explain_code(Some("mysql"), code).as_deref(),
             Some("EXPLAIN SELECT 1")
         );
         assert_eq!(
+            explain_code(Some("duckdb"), code).as_deref(),
+            Some("EXPLAIN SELECT 1")
+        );
+        // SQLite 的裸 EXPLAIN 吐的是 VDBE 字节码，只有 QUERY PLAN 才是计划
+        assert_eq!(
             explain_code(Some("sqlite"), code).as_deref(),
             Some("EXPLAIN QUERY PLAN SELECT 1")
         );
-        assert_eq!(explain_code(Some("mssql"), code), None);
-        // 方言不可得（未绑定连接 / 认不出）与不支持同样拒绝
-        assert_eq!(explain_code(None, code), None);
+    }
+
+    #[test]
+    fn explain_code_refuses_dialects_out_of_scope() {
+        let code = "SELECT 1";
+        for dialect in [
+            Some("mssql"),
+            Some("oracle"),
+            Some("ansi"),
+            Some(""),
+            Some("PostgreSQL"),
+            None,
+        ] {
+            assert_eq!(
+                explain_code(dialect, code),
+                None,
+                "{dialect:?} 必须明确拒绝（多步或认不出），不能硬拼前缀"
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_semicolons_are_trimmed_before_the_prefix() {
+        // `EXPLAIN SELECT 1;;` 的第二个分号会变成空语句 → 语法错误，必须裁掉
+        assert_eq!(
+            explain_code(Some("mysql"), "SELECT 1;").as_deref(),
+            Some("EXPLAIN SELECT 1")
+        );
+        assert_eq!(
+            explain_code(Some("mysql"), "SELECT 1;;").as_deref(),
+            Some("EXPLAIN SELECT 1")
+        );
     }
 
     #[test]

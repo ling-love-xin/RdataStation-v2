@@ -135,7 +135,7 @@
 
 ### 4.5 执行计划（2026-12-01 第九刀）：`EXPLAIN` 按方言前缀下发
 
-1. **前缀表**（`crates/app/src/editor_run.rs::explain_prefix`）：`postgres` / `mysql` / `duckdb` → `EXPLAIN `；`sqlite` → `EXPLAIN QUERY PLAN `（裸 `EXPLAIN` 吐的是 VDBE 字节码，不是查询计划）。`mssql` / `oracle` / `ansi` 及方言不可得一律 `None`——**明确拒绝**，不硬拼一条必然报错的 SQL。`explain_code(dialect, code)` 负责拼装，`None` 即拒绝理由的来源。
+1. **前缀表**（**原实现** `crates/app/src/editor_run.rs::explain_prefix`，已于 S1 收敛到 `rds_sql::explain_sql`，见本节末「后续修正」）：`postgres` / `mysql` / `duckdb` → `EXPLAIN `；`sqlite` → `EXPLAIN QUERY PLAN `（裸 `EXPLAIN` 吐的是 VDBE 字节码，不是查询计划）。`mssql` / `oracle` / `ansi` 及方言不可得一律 `None`——**明确拒绝**，不硬拼一条必然报错的 SQL。`explain_code(dialect, code)` 负责拼装，`None` 即拒绝理由的来源。
 2. **方言来源**：`editor_gateway` 新增 `Entry::dialect_of(id)` —— 适配器 `binding(id).exec()` 取 `ExecTarget::Connection(ConnRef)`，再问 `Ports.connection.dialect(conn)`，与 `catalog_snapshot` 的 `driver` **同一个口**（补全认的方言与计划拼的前缀不许分叉）。为此 `diag_ports` 由 `RefCell<Option<DiagPorts>>` 改为 `Rc<RefCell<Option<DiagPorts>>>`，`Entry` 与网关共享同一份（端口只有一个真相）。
 3. **执行入口**（`editor_run.rs`）：`RunCommand` 六档 → 七档（新增 `Explain`），`parse` / `tag` / `placement`（`NewSet`，计划与普通结果并排比对才有用）/ `target_for`（取段同主执行：选区优先 → 光标语句）；`explain_refusal(dialect)` 给两句区分明确的理由（「没绑定可识别方言的连接」vs「方言 X 暂不支持」）。
 4. **命令表 / 动作 / dispatch / 路由 / 工具栏**：`command.rs` 加 `EXPLAIN_PLAN`（`editor.explain`，`when: runnable`，`TOOLBAR_AND_MENU`）并进 `COMMANDS`（22 → 23）；`ui/commands.rs` 加 `doc_action!(ExplainPlan => "run.explain")`（`ALL` 21 → 22）；`body/edit_commands.rs::route` 加 `run.explain` → `Route::Host`；`panel/dispatch.rs::HANDLED` 22 → 23；`chrome/toolbar.rs::command_of` 的 `Explain` 由 `None` 改为 `editor.explain`（12 项里 8 项有命令），`group_of` 把 `editor.explain` 归 `Run`。
@@ -148,6 +148,13 @@
 - 全绿：`chrome` **19**（改 4 条断言的数字，条数不变）、`panel_view` 26、`panel` 20、`edit_commands` 9、`rds-editor-model --lib` 27、`editor_gateway` **60**（58 → 60）。
 - 期间三条红都已修：① `edit_commands::every_command_has_a_route` 失败——`run.explain` 没进 `route` 表，补 `Route::Host`；② `E0433/E0609`——`RunError` 未导入、`Entry` 没有 `diag_ports` 字段，按第 2 条改成 Rc 共享；③ `boot_with_dialect` 的 `E0106`（`&mut TestAppContext` + `&'static str` 两个输入引用无法省略输出生命周期），显式 `'a`。
 - 另记一条**环境坑**（非代码问题）：共享 `CARGO_TARGET_DIR` 下第一次跑 app 测试时，`crates/settings` 报了 3 条 `cannot find GridDensity in workbench_shell::result_style`；单独 `cargo check -p rds-settings` exit 0，touch 相关源码后复跑即恢复——是陈旧制品的假错，别据此判断 main 基线坏了。
+
+**后续修正（S1，2026-12-01）：本刀是重复实现，已收敛到 `rds-sql`**
+
+- 事实：`crates/sql/src/explain.rs` 从 `19` 起就有 `pub fn explain_sql(dialect: SqlDialect, sql: &str) -> Option<String>`，语义与本刀手写的 `explain_prefix` / `explain_code` **完全同构**（MySQL / PG / DuckDB → `EXPLAIN`，SQLite → `EXPLAIN QUERY PLAN`，MsSQL / Oracle / Ansi → `None`），并且多做一件本刀没做的事：**裁掉尾部多余分号**（`EXPLAIN SELECT 1;;` 会拆出空语句而报语法错误）。全仓 `explain_sql` 在修正前**零生产调用**，只有自身测试。
+- 修法：`SqlDialect` 增 `from_name(&str) -> Option<Self>` 与反向 `name()`（方言名 ↔ 枚举的唯一真相源，避免各处再写一份 match）；`editor_run.rs` 的 `explain_prefix` 删除，`explain_code` 收敛成一行 `explain_sql(SqlDialect::from_name(dialect?)?, code)`。
+- 行为变化（属修复）：带尾分号的语句现在会被裁干净再拼前缀。
+- 教训：这与 §4.7 是同一条教训的两面——判"有没有能力"必须按**能力对象名**在 `crates/sql/src/lib.rs` 的 `pub use` 全表里核（`explain_sql` / `transpile_with_report` 都在那儿），不能凭"我搜过关键词"下结论。
 
 **未做（本刀边界）**：MSSQL / Oracle 的 `SET SHOWPLAN_ALL ON` 三段下发与 Oracle `PLAN_TABLE` 读取、以及「专用计划面板」（图形化 / 树形展示，而非把计划当普通结果集看）都不在这一刀；两者都要跳出「前缀 + 语句」的形态。
 
@@ -323,3 +330,30 @@
 2. **落点判据**：门禁 ② 的 `$allowedDeps` 里 `rds-editor-runtime` 只许 `editor_model + tokio`，用不了 `framing`/`client`/`caps`，因此运行时必须在 `rds-editor-services` 内新开模块（`lsp/mod.rs` 旧注释写「在 runtime（M3）」与白名单不符，已在头注释中更正）。
 3. **契约侧**：trait 缺 `rename`、缺 `didChange` 增量（现在是 `did_change_params` 整篇替换）、缺 `codeAction`；`ExecMeta` 类错误点位与本项无关。
 4. **7-4 inlay hint**：需先改 `vendor/gpui-base`（内核无此原语），再谈服务端下发。
+
+## 12 旧栈 → 新栈能力迁移台账（工具栏）：差异从何而来
+
+> 回答"新版工具栏和旧版差好多"这类疑问的唯一可信依据。旧栈源码仍在历史里：`git show 7044c5d6:crates/editor/src/view/host/toolbar/render_buttons.rs`（390 行，删除前最后一版）。**开工前先按这张表对照，不要凭记忆判断"新功能"还是"补迁移"。**
+
+### 12.1 机制：不是 UI 改设计，是换 crate 时能力没一并搬
+
+M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / services / ui` 四层重建（`docs/architecture/editor/editor-dev-plan-2026-11.md`）。旧工具栏是一整块 `impl EditorHostPanel` 的 `render_*` 方法（依赖旧 crate 的 `view/host` 结构与 `shared` 端口），新栈无法原样搬——UI 是按契约重建的。重建时优先落「骨架 + 命令契约」，各按钮的迁移被记成 M7 遗留项，于是对外表现就是"先退步、再一项项补回来"。
+
+### 12.2 逐项对照（旧栈 `7044c5d6` ↔ 当前 main）
+
+| 旧栈能力（`render_buttons.rs`） | 旧栈形态 | 新栈现状 |
+|---|---|---|
+| `render_format_button` | 常驻按钮 → `format_document` | 有命令 + 渲染（§4.1） |
+| `render_history_button` | 常驻；未接 `open_history_port` 时置灰，点了给状态栏原因 | 有命令（`view.history`） |
+| `render_explain_button` | 常驻（2026-10-11 从"更多"提升）→ `explain_current` | 第九刀接线（§4.5）；**S1 收敛到 `rds_sql::explain_sql`** |
+| `render_translate_button` | `dropdown_menu` → 子菜单「转译为」→ `translate::targets_for(source)`（源方言已知则排除自身）→ `transpile_document(dialect)` | **缺**：无命令、无 UI。底层 `rds_sql::transpile_with_report` 齐备（切分 + 注释保留 + `kept_verbatim` 计数），另有 `SqlEngine::transpile_report` 薄封装 |
+| `render_template_button` | 常驻；无模板时 `.disabled`；`dropdown_menu` 列模板名 → `insert_template(index)` | 第十一刀补回（§4.7，形态改为受控 `Popover` 选择器） |
+| `render_tx_auto_commit_button` | 常驻开关：`.toggled(self.autocommit)` + `toggle_autocommit`（从状态栏 TX 区移到工具栏，原型 §2.2「事务开关常显」） | **缺**：`crates/result_panel/src/auto_refresh.rs:33-34` 明确"本仓没有事务状态端口可问" |
+| `render_toolbar_customize` | 最右 `···` + `Popover`；三栏（图标功能｜可见 ▢｜移动 ↑↓）+ 组头行（折叠 `Switch`）+ 分隔符行（┃ + ✕）+ 底部（＋分隔符｜↺ 重置） | 第十刀补回（§4.6） |
+| 执行簇 `ExecRun/ExecAll/ExecCurrent/ExecSelection/ExecBatch/ExecNewSet` | 6 格（后三项默认隐藏） | 5 项有命令；`ExecBatch` 缺多语句分批通道 + 单结果集模型 |
+
+### 12.3 结论
+
+工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 3 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛），剩 3 项：`Translate`（底层齐备，只差命令 + UI）、`TxAutoCommit`（缺事务状态端口）、`ExecBatch`（缺多结果集容器）。
+
+因此开工顺序应按「旧栈已有什么 → 新栈还差什么」排，而不是按"看起来像新功能"排；**凡旧栈已有的交互，新栈复原即可，不要重新发明**（与"DBeaver 只对齐功能与交互、视觉走自研"的口径一致）。
