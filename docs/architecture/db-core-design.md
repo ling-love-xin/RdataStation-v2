@@ -246,6 +246,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 续取报错还原（活路径） | `engine/src/services/sql_service.rs` 的 `unwrap_segment_error` 一组 | 位置落在写错的词上、落在包装上给 `None`、回显 SQL 换原句；**必须挂在续取活路径**（本刀把死 API 删掉后才真的挂上） |
 | 截断原因分档 | `engine/src/services/fetch_exec.rs` 的 3 条预算用例 + `engine/tests/fetch_facts.rs::budget_reasons_reach_the_ui_distinctly` + `app/tests/editor_result_view.rs::fetch_all_budget_reasons_are_told_apart` | `RowBudget` / `ByteBudget` / `Cap` 三档必须映射成不同文案；把任一档并回另一档即红（同一句「已截断」给不出正确的下一步） |
 | 插件游标释放 | `plugin/src/sidecar/driver.rs::a_page_that_hands_out_a_cursor_keeps_it_for_release` + `plugin/tests/database_real_process.rs::paged_fetch_asks_for_a_page_and_reports_has_more` | 带 `cursor_id` 的页解析不许丢它（丢了就没人发 `query.close`）；对端自报 `applied.stop` 必须原样进 `Applied.stop` 并随 `Page` 推给上层 |
+| 游标 vs 窗口的代价（真机测量） | `driver/tests/pg_cursor_vs_offset_cost.rs`（`#[ignore]`，需 `RDS_TEST_PG_URL`） | 100 万行 / 每页 500 / 20 页：游标 279.8 ms vs 窗口 12,455.4 ms（约 44×）；深跳 `OFFSET 900,000` 一页 17,350.1 ms 且游标做不了 ⇒ 默认窗口，游标只作「长查询 + 连续下翻」加速档 |
 
 复跑命令（真机 PG 见 `crates/driver/tests/pg_*.rs`，env `RDS_TEST_PG_URL`）：
 
