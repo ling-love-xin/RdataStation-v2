@@ -81,7 +81,7 @@ pub(crate) fn export_body(
                         .to_string(),
                 );
             };
-            export::encode_rows_at(entry, format, &stem, Some(&key), &entry.rows, None)
+            export::encode_rows_at(entry, format, &stem, Some(&key), &entry.rows.matrix_text(), None)
         }
         ExportFormat::Parquet | ExportFormat::Xlsx => {
             return Err(format!(

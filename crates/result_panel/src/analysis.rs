@@ -176,7 +176,7 @@ pub fn request_for(
     AnalysisRequest {
         sql,
         columns: entry.columns.clone(),
-        rows: entry.rows.clone(),
+        rows: entry.rows.matrix_text(),
         // 【C8e】降级档桥接也带真值：字符串 `'NULL'` 不是空值
         nulls: entry.nulls.clone(),
         dropped_rows: 0,

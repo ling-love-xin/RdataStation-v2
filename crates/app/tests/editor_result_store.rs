@@ -68,12 +68,13 @@ fn a_table_receipt_lands_in_the_document_slot() {
     assert_eq!(entry.elapsed_ms, 45);
     assert_eq!(entry.columns, ["id", "name", "note"]);
     assert_eq!(entry.row_count(), 2);
-    assert_eq!(entry.rows[0][1], "a");
+    assert_eq!(entry.rows.grid_text_at(0, 1).as_deref(), Some("a"));
     assert_eq!(
-        entry.rows[0][2], "NULL",
+        entry.rows.grid_text_at(0, 2).as_deref(),
+        Some("NULL"),
         "NULL 落字面，与真空串区分"
     );
-    assert_eq!(entry.rows[1][2], "", "真空串保持空串");
+    assert_eq!(entry.rows.grid_text_at(1, 2).as_deref(), Some(""), "真空串保持空串");
     assert_eq!(entry.connection.as_deref(), Some("conn-a"));
     assert_eq!(entry.channel, ExecChannel::Accelerated);
     assert!(!entry.truncated);

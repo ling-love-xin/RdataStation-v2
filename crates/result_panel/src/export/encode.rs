@@ -14,7 +14,7 @@ const INSERT_ROWS_PER_STATEMENT: usize = 200;
 /// [`default_table_name`] 的结果）。没有网格（失败 / 写语句）时返回空串——调用方该先看
 /// [`ResultEntry::has_grid`]。
 pub fn encode(entry: &ResultEntry, format: ExportFormat, table: &str) -> String {
-    encode_rows_at(entry, format, table, None, &entry.rows, None)
+    encode_rows_at(entry, format, table, None, &entry.rows.matrix_text(), None)
 }
 
 /// 编码指定的行集（**本地筛选后导出**走这里：原型 §5.5 的口径是“导出的是当前筛选后的行集”）
@@ -765,7 +765,7 @@ mod tests {
                 &entry,
                 "orders",
                 &RowKey::single("id"),
-                &entry.rows,
+                &entry.rows.matrix_text(),
                 &entry.nulls,
                 None
             ),
@@ -774,12 +774,12 @@ mod tests {
         );
         // WHERE（全列）：`IS NULL` 只给真 NULL，字符串走 `= 'NULL'`
         assert_eq!(
-            encode_where(&entry, None, &entry.rows, &entry.nulls, None),
+            encode_where(&entry, None, &entry.rows.matrix_text(), &entry.nulls, None),
             "WHERE\n  (id = 1 AND note IS NULL)\n  OR (id = 2 AND note = 'NULL');\n"
         );
 
         // 子集导出：只导第 2 行时，行下标必须跟着走（否则位图错位，字符串又变 NULL）
-        let subset = vec![entry.rows[1].clone()];
+        let subset = vec![entry.rows.row_text(1).expect("row 1")];
         assert_eq!(
             encode_rows_at(
                 &entry,
@@ -800,7 +800,7 @@ mod tests {
                 ExportFormat::Json,
                 "orders",
                 None,
-                &entry.rows,
+                &entry.rows.matrix_text(),
                 None
             )
         );
@@ -950,7 +950,7 @@ mod tests {
                 &entry,
                 "orders",
                 &RowKey::single("id"),
-                &entry.rows,
+                &entry.rows.matrix_text(),
                 &entry.nulls,
                 None
             ),
@@ -960,7 +960,7 @@ mod tests {
         );
         // 无键的 WHERE：条件列 = **全部列**，每行一个括号
         assert_eq!(
-            encode_where(&entry, None, &entry.rows, &entry.nulls, None),
+            encode_where(&entry, None, &entry.rows.matrix_text(), &entry.nulls, None),
             "WHERE\n  (id = 1 AND name = 'o''brien' AND ok = TRUE AND note IS NULL)\n  \
              OR (id = 2.5 AND name = '中文' AND ok = FALSE AND note = -1e3);\n",
             "`= NULL` 永远不成立，要写 `IS NULL`"
@@ -970,7 +970,7 @@ mod tests {
             encode_where(
                 &entry,
                 Some(&RowKey::single("id")),
-                &entry.rows,
+                &entry.rows.matrix_text(),
                 &entry.nulls,
                 None
             ),
@@ -992,7 +992,7 @@ mod tests {
         );
         let key = RowKey::new(["tenant", "id"]).expect("两列复合键");
         assert_eq!(
-            encode_updates(&entry, "orders", &key, &entry.rows, &entry.nulls, None),
+            encode_updates(&entry, "orders", &key, &entry.rows.matrix_text(), &entry.nulls, None),
             "-- 无法生成：1 行的键值是 NULL（定位不到一行），已跳过\n\
              UPDATE orders SET name = 'x' WHERE tenant = 'a' AND id = 1;\n\
              UPDATE orders SET name = 'z' WHERE tenant = 'b' AND id = 3;\n",
@@ -1005,7 +1005,7 @@ mod tests {
     fn sql_text_format_refusals_say_why() {
         let grid = entry(&["id", "name"], &[&["1", "x"]]);
         assert_eq!(
-            encode_updates(&grid, "orders", &RowKey::single("oid"), &grid.rows, &grid.nulls, None),
+            encode_updates(&grid, "orders", &RowKey::single("oid"), &grid.rows.matrix_text(), &grid.nulls, None),
             "-- 无法生成：键列 oid 不在结果列里（列名要按结果集里的原样给）\n",
             "键列不在结果里：不静默降级成“拿第一列当键”"
         );
@@ -1013,7 +1013,7 @@ mod tests {
             encode_where(
                 &grid,
                 Some(&RowKey::single("oid")),
-                &grid.rows,
+                &grid.rows.matrix_text(),
                 &grid.nulls,
                 None
             ),
@@ -1025,7 +1025,7 @@ mod tests {
                 &only_key,
                 "orders",
                 &RowKey::single("id"),
-                &only_key.rows,
+                &only_key.rows.matrix_text(),
                 &only_key.nulls,
                 None
             ),
@@ -1050,7 +1050,7 @@ mod tests {
                 &all_null_keys,
                 "orders",
                 &RowKey::single("id"),
-                &all_null_keys.rows,
+                &all_null_keys.rows.matrix_text(),
                 &all_null_keys.nulls,
                 None
             ),
@@ -1082,7 +1082,7 @@ mod tests {
                 &entry,
                 "orders",
                 &RowKey::single("id"),
-                &entry.rows,
+                &entry.rows.matrix_text(),
                 &entry.nulls,
                 None
             ),
@@ -1105,7 +1105,7 @@ mod tests {
                 &entry,
                 "orders",
                 &RowKey::single("id"),
-                &entry.rows,
+                &entry.rows.matrix_text(),
                 &entry.nulls,
                 None
             )
@@ -1117,7 +1117,7 @@ mod tests {
                 &entry,
                 "orders",
                 &RowKey::single("ID"),
-                &entry.rows,
+                &entry.rows.matrix_text(),
                 &entry.nulls,
                 None
             ),
@@ -1136,13 +1136,13 @@ mod tests {
                 ExportFormat::SqlUpdates,
                 "orders",
                 Some(&key),
-                &grid.rows
+                &grid.rows.matrix_text()
             ),
             "UPDATE orders SET name = 'x' WHERE id = 1;\n",
             "有键时 SQL Updates 真的出得来"
         );
         assert_eq!(
-            encode_rows_with_key(&grid, ExportFormat::SqlUpdates, "orders", None, &grid.rows),
+            encode_rows_with_key(&grid, ExportFormat::SqlUpdates, "orders", None, &grid.rows.matrix_text()),
             encode(&grid, ExportFormat::SqlUpdates, "orders"),
             "没键时回绝的口径与 `encode_rows` 一致"
         );
@@ -1153,7 +1153,7 @@ mod tests {
             ExportFormat::WhereClause,
         ] {
             assert_eq!(
-                encode_rows_with_key(&grid, format, "orders", Some(&key), &grid.rows),
+                encode_rows_with_key(&grid, format, "orders", Some(&key), &grid.rows.matrix_text()),
                 encode(&grid, format, "orders"),
                 "{} 不受键影响",
                 format.label()

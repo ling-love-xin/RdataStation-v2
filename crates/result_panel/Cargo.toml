@@ -16,6 +16,8 @@ workbench_shell.workspace = true
 exec-channel.workspace = true
 # TSV 转义 / 通用字符串原语（剪贴板与导出共用同一份实现）
 shared.workspace = true
+# 单元格值的唯一类型（`CellValue`）：编辑器契约层与结果域共用，两边不能再各抄一份文本口径
+cell.workspace = true
 
 # ===== 时间与标识 =====
 chrono.workspace = true

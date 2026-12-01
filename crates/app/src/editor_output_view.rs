@@ -145,7 +145,7 @@ impl EditorOutputHost {
                 Some(Latest::Table) => entry.filter(|entry| entry.has_grid()).map(|entry| {
                     (
                         entry.columns.clone(),
-                        entry.rows.clone(),
+                        entry.rows.matrix_text(),
                         entry.column_types.clone(),
                     )
                 }),
