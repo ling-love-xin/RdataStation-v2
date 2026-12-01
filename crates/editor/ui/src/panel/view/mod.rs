@@ -15,11 +15,13 @@
 
 use std::rc::Rc;
 
+use editor_model::command::SpecView;
 use editor_model::ids::{DocumentId, LangId};
 use editor_model::lang::registry::LangRegistry;
 use editor_model::lang::LangProfile;
 use editor_model::readonly::ReadOnly;
 use editor_model::recovery::SavedDoc;
+use editor_model::spec::mode::Mode;
 use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
@@ -37,11 +39,13 @@ use crate::chrome::{
     template_picker, toolbar, toolbar_customize, toolbar_right, TemplateRow,
 };
 use crate::commands;
-use crate::dialogs::bookmark_note;
 use crate::panel::{dispatch, EditorPanel};
 
 /// 状态栏这一屏的 View 侧装配（`status()` / 三段摆放）——拆出去只为过规模上限
 mod status;
+
+/// 书签说明与 gutter 投影——同理由拆出（刀 4 加模式外壳后主文件触到 1200 行硬拦）
+mod bookmarks;
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
 ///
@@ -122,6 +126,17 @@ pub enum EditorViewEvent {
     LanguageChanged {
         document: DocumentId,
         lang: LangId,
+    },
+    /// 用户换了运行期模式（刀 4：通用 / SQL / 分析）。
+    ///
+    /// 模式只说明"外壳该长什么样"；**执行绑定怎么动**是宿主的事：切到 SQL 要按便携层
+    /// `DocMeta.binding` 指纹重连，切到通用 / 分析要解绑（共识 §5「模式 → 绑定」）。
+    /// 所以事件只带模式，不带连接 id——宿主自己去连接池匹配，面板不查池。
+    ///
+    /// 按 A 口径（共识 §7 待定项默认）模式**不落盘**：本会话切过的形态，重开按扩展名回原样。
+    ModeChanged {
+        document: DocumentId,
+        mode: Mode,
     },
 }
 
@@ -206,6 +221,16 @@ impl EditorView {
         self.panel.set_dirty(dirty);
     }
 
+    /// 当前会话快照（执行目标 / 通道 / schema；宿主与测试读口——解绑后这里立刻变 `None`）
+    pub fn session(&self) -> &crate::panel::SessionView {
+        self.panel.session()
+    }
+
+    /// 当前面板快照（形状 / 语言 / 能力位；宿主断言外壳形态与测试读口用）
+    pub fn spec(&self) -> SpecView {
+        self.panel.spec()
+    }
+
     /// 当前语言档案（状态栏语言段与测试读口；切语言后由本对象自己更新的那一份）
     pub fn profile(&self) -> &'static LangProfile {
         self.profile
@@ -244,6 +269,44 @@ impl EditorView {
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
         true
+    }
+
+    /// 当前运行期模式（状态栏模式段 / 模式选择器读口）
+    ///
+    /// 与 [`Self::language`] 是两条独立的轴：模式决定外壳（工具栏槽 / 结果区 / 单元容器），
+    /// 语言决定怎么读（着色 / 折叠 / 注释 / 运行候选）。
+    pub fn mode(&self) -> Mode {
+        self.panel.mode()
+    }
+
+    /// 换运行期模式：只改**外壳**（形态位 + 渲染），语言、文本、撤销栈一律不动。
+    ///
+    /// 这是视图层切模式的唯一落点（模式指示器 / 键位 / 宿主回写都走它）：
+    /// - 同模式 → `false`（重复点当前模式不该整篇重排）；
+    /// - 切到分析 → 形态位变 `Cells`（全文就是**一个**单元，不另存为、不拆多单元，共识 §7.1）；
+    /// - 执行绑定**不在本层动**：宿主订阅 [`EditorViewEvent::ModeChanged`] 后解绑或按
+    ///   `DocMeta.binding` 指纹重连（面板不查连接池）。
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
+        if !self.panel.set_mode(mode) {
+            return false;
+        }
+        cx.emit(EditorViewEvent::ModeChanged {
+            document: self.panel.document_id().clone(),
+            mode,
+        });
+        // 状态栏模式段 / 工具栏槽显隐 / 命令谓词都按新形态出结果：走"面板可观察状态变了"通道
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
+    /// 宿主回写会话快照（模式切换后解绑 / 重连落到视图上：状态栏中段与右簇都要跟着变）
+    ///
+    /// 与 [`Self::set_lock`] 同一条纪律：事实由宿主给，本层只翻快照并重绘，不查连接池。
+    pub fn bind_session(&mut self, session: crate::panel::SessionView, cx: &mut Context<Self>) {
+        self.panel.bind_session(session);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
     }
 
     /// 宿主回写锁快照（项目开关 / 连接策略变化时推过来）
@@ -685,38 +748,6 @@ impl EditorView {
         self.panel.audit()
     }
 
-    /// 落一条书签说明：对话框「保存」与测试共用**同一个**入口（行号 **0 起**）。
-    ///
-    /// 返回是否真的写了。无改动 / 超长（`MAX_CHARS`）/ "本来就没有说明又清空一遍"，都算没写，
-    /// 面板状态一动不动——点保存不该凭空造出一个空说明。校验与定稿全在
-    /// [`bookmark_note::Note`]，本层不重复判长度、不自己截断。
-    ///
-    /// 落状态后自己同步 gutter（与 `nav.toggle-bookmark` 分支同一条纪律：状态是权威、
-    /// 记号是它的投影，投影只在落状态这一处更新，别让调用方记得再画一次）。
-    pub fn apply_bookmark_note(
-        &mut self,
-        line: usize,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let initial = self
-            .panel
-            .state()
-            .bookmark_note(line)
-            .unwrap_or_default()
-            .to_string();
-        // `Note` 的行号口径是「界面上看得见的行号」（1 起，`title()` 直接印出来），这里换算一次
-        let mut note = bookmark_note::Note::new(line.saturating_add(1), initial);
-        note.set_draft(text);
-        let Some(label) = note.apply() else {
-            return false;
-        };
-        self.panel.state_mut().set_bookmark_note(line, Some(label));
-        self.sync_bookmarks(cx);
-        cx.emit(EditorViewEvent::StatusChanged);
-        true
-    }
-
     /// 报告一次执行失败（宿主订阅后弹全局错误通知；本层不弹、不吞）。
     ///
     /// 调用方：app 侧的执行泵（`editor_exec_pump` 已把失败收进 `Pumped.failures`），
@@ -732,86 +763,6 @@ impl EditorView {
     /// 报告"首次切到联邦通道"（宿主据此展开右侧数据对象面板）。
     pub fn report_federated_channel(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorViewEvent::FederatedChannelActivated);
-    }
-
-    /// 给某行（**0 起**）弹书签说明输入框。
-    ///
-    /// 输入实体必须在**开窗前**建好：`window.open_dialog` 的 builder 每次重绘都会重跑，
-    /// 在 builder 里 `cx.new` 会一帧造一个实体。预填 = 该行现有说明；没有说明就是空框
-    /// （旧实现填「行号文本」是为了 sidecar 的 label 字段非空，新栈用 `Option` 表达同一件事）。
-    fn open_bookmark_note_dialog(&self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::button::ButtonVariant;
-        use gpui_kit::component::dialog::DialogFooter;
-        use gpui_kit::component::input::{Input, InputState};
-        use gpui_kit::component::{Sizable as _, WindowExt as _};
-
-        let initial = self
-            .panel
-            .state()
-            .bookmark_note(line)
-            .unwrap_or_default()
-            .to_string();
-        let line_1 = line.saturating_add(1);
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
-            state.set_value(initial, window, cx);
-            state
-        });
-        let entity = cx.entity();
-
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let muted = cx.theme().colors.muted_foreground;
-            let body = div()
-                .v_flex()
-                .w_full()
-                .gap_2()
-                .child(div().text_xs().text_color(muted).child(format!(
-                    "第 {line_1} 行 · 写一句为什么记在这里（最多 {} 字）",
-                    bookmark_note::MAX_CHARS
-                )))
-                .child(Input::new(&input));
-
-            let cancel = Button::new("editor-bookmark-note-cancel")
-                .with_variant(ButtonVariant::Ghost)
-                .small()
-                .label("取消")
-                .on_click(|_, window, cx| window.close_dialog(cx));
-            let save = Button::new("editor-bookmark-note-save")
-                .with_variant(ButtonVariant::Primary)
-                .small()
-                .label("保存")
-                .on_click({
-                    let entity = entity.clone();
-                    let input = input.clone();
-                    move |_, window, cx| {
-                        // `read` 只要 `&App`：显式重借用，别让同一个 `cx` 被推断成不可变的
-                        let text = input.read(&*cx).value().to_string();
-                        window.close_dialog(cx);
-                        entity.update(cx, |this, this_cx| {
-                            // 无改动时 `apply` 只返回 false，不必刷新；有改动它会自己同步 gutter
-                            this.apply_bookmark_note(line, &text, this_cx);
-                            this_cx.notify();
-                        });
-                    }
-                });
-
-            dialog
-                .title(format!("书签说明 · 第 {line_1} 行"))
-                .child(body)
-                .footer(DialogFooter::new().child(cancel).child(save))
-        });
-    }
-
-    /// 把面板的书签集合画到 gutter（颜色取主题 accent Token，本层不造色）
-    fn sync_bookmarks(&mut self, cx: &mut Context<Self>) {
-        let lines: Vec<usize> = self.panel.state().bookmarks().iter().copied().collect();
-        // 没装主题全局（headless 测试）时取不到 Token：这一帧就不画，而不是崩——
-        // 书签本身在面板状态里，装到有主题的界面时下一次同步自然补上
-        let Some(color) = cx.try_global::<Theme>().map(|theme| theme.colors.accent) else {
-            return;
-        };
-        self.body
-            .update(cx, |body, body_cx| body.set_bookmarks(&lines, color, body_cx));
     }
 
     /// 走一遍命令出口（与工具栏回调同一个函数：测试可断言"按下会发命令"）
@@ -960,6 +911,56 @@ impl Render for EditorView {
         }
 
         let bar = self.status_bar(&status, theme, entity.clone());
+
+        // 正文外壳：分析模式下正文外面套一个单元卡（"单元 1" + 当前语言档名）。
+        //
+        // 形态切换只改外壳，不动文本：全文就是**一个**单元（共识 §7.1：不另存为、不拆多单元、
+        // 解析/序列化留给 #16，`.rdsnote` 此刻仍是文本）。通用 / SQL 仍是裸正文。
+        let content = if self.mode() == Mode::Analysis {
+            div()
+                .id("editor-cell-container")
+                .test_support()
+                .debug_selector(|| "editor-cell-container".into())
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .p_2()
+                .child(
+                    div()
+                        .id("editor-cell-1")
+                        .test_support()
+                        .debug_selector(|| "editor-cell-1".into())
+                        .v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .border_1()
+                        .rounded_md()
+                        .border_color(theme.colors.border)
+                        .child(
+                            div()
+                                .id("editor-cell-1-header")
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(theme.colors.border)
+                                .text_color(theme.colors.muted_foreground)
+                                .child("单元 1")
+                                // 语言档名与状态栏语言段同一个来源（`profile.label`），不另起别名
+                                .child(self.profile.label),
+                        )
+                        .child(div().flex_1().min_h_0().child(self.body.clone())),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.body.clone())
+                .into_any_element()
+        };
 
         // 档位提示：超大文件的内容根本没加载，空编辑器不说一句就成了"文件坏了"。
         // 用组件库的 `Alert` banner（描边 / 图标 / 配色都是它的现成能力），只在
@@ -1177,7 +1178,7 @@ impl Render for EditorView {
                     .child(customize),
             )
             .children(tier_banner)
-            .child(div().flex_1().min_h_0().child(self.body.clone()))
+            .child(content)
             .child(
                 div()
                     .id("editor-status-frame")

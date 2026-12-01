@@ -11,6 +11,7 @@ use editor_model::lang::registry::SQL_PROFILE;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
+use editor_model::spec::mode::Mode;
 use editor_model::spec::Shape;
 use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
 
@@ -318,7 +319,7 @@ fn status_left_reports_document_identity() {
         dirty: true,
         lock: ReadOnly::NONE.with_view_only(true),
         tier: FileTier::Normal,
-        shape: Shape::Cells,
+        mode: Mode::Analysis,
         exec: None,
         channel: None,
         schema: None,
@@ -332,7 +333,7 @@ fn status_left_reports_document_identity() {
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("未命名 · 未保存 · 只读 · 查看态文档 · 单元格"),
+        Some("未命名 · 未保存 · 只读 · 查看态文档 · 分析"),
         "徽标必须带原因：只给一个灰字，用户不知道为什么打不了字"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning, "脏点比只读更重");
@@ -347,7 +348,7 @@ fn status_badge_names_a_project_lock() {
         dirty: false,
         lock: ReadOnly::NONE.with_project(true).with_view_only(true),
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: None,
         channel: None,
         schema: None,
@@ -361,7 +362,7 @@ fn status_badge_names_a_project_lock() {
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("orders.sql · 只读 · 项目只读模式 · 单文档")
+        Some("orders.sql · 只读 · 项目只读模式 · SQL")
     );
 }
 
@@ -372,7 +373,7 @@ fn status_center_reports_executor_and_language_service() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: None,
         channel: None,
         schema: None,
@@ -425,7 +426,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: Some(BackendKind::Connection),
         channel: None,
         schema: None,
@@ -451,7 +452,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: Some(BackendKind::Connection),
         channel: None,
         schema: None,
@@ -480,7 +481,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: Some(BackendKind::Process),
         channel: None,
         schema: None,
@@ -502,7 +503,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         dirty: false,
         lock: ReadOnly::from_tier(tier),
         tier,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: None,
         channel: None,
         schema: None,
@@ -517,7 +518,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
 
     // 常规档不摆档位段（"常规"是一个没有信息量的词）
     let model = status_bar::build(&base(FileTier::Normal));
-    assert_eq!(model.text_for(Slot::Left).as_deref(), Some("big.sql · 单文档"));
+    assert_eq!(model.text_for(Slot::Left).as_deref(), Some("big.sql · SQL"));
     assert_eq!(
         model.tone_for(Slot::Left),
         Tone::Normal,
@@ -529,7 +530,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
     let model = status_bar::build(&base(FileTier::Large));
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("big.sql · 大文件 · 单文档")
+        Some("big.sql · 大文件 · SQL")
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Normal);
     assert!(
@@ -547,7 +548,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
     let model = status_bar::build(&base(FileTier::Huge));
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("big.sql · 只读 · 超大文件 · 单文档")
+        Some("big.sql · 只读 · 超大文件 · SQL")
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning);
 }
@@ -594,7 +595,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: Some(BackendKind::Connection),
         channel: Some(ExecChannel::Source),
         schema: None,
@@ -646,7 +647,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: None,
         channel: None,
         schema: None,
@@ -670,7 +671,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dirty: false,
         lock: ReadOnly::NONE,
         tier: FileTier::Normal,
-        shape: Shape::Single,
+        mode: Mode::Sql,
         exec: None,
         channel: None,
         schema: None,
@@ -685,24 +686,24 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
     assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
 
-    // 刀 3：这一槽里只有语言段是可点入口（光标 / 选区 / 诊断仍是纯文案）
-    let language = bare
+    // 刀 3：右槽只有语言段可作为入口点（光标 / 选区 / 诊断仍是纯文案）；
+    // 左槽的模式段是刀 4 自己的入口（`PickMode`），不在本条范围
+    let language = model
         .segments()
         .iter()
-        .find(|segment| segment.text == "Python")
+        .find(|segment| segment.slot == Slot::Right && segment.text == "Python")
         .expect("语言段要作为独立一段出现");
     assert_eq!(
         language.action,
         Some(rds_editor_ui::chrome::status_bar::SegmentAction::PickLanguage),
         "语言段必须标成可点：点开 = 换语言"
     );
-    let others: Vec<_> = bare
-        .segments()
-        .iter()
-        .filter(|segment| segment.text != "Python")
-        .collect();
     assert!(
-        others.iter().all(|segment| segment.action.is_none()),
-        "同槽其它段不得被顺带标成可点"
+        model
+            .segments()
+            .iter()
+            .filter(|segment| segment.slot == Slot::Right && segment.text != "Python")
+            .all(|segment| segment.action.is_none()),
+        "右槽其它段不得被顺带标成可点"
     );
 }

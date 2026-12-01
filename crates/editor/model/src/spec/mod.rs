@@ -10,6 +10,7 @@
 
 use crate::ids::LangId;
 
+pub mod mode;
 pub mod preset;
 
 /// 文档形态

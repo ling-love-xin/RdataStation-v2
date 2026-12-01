@@ -30,8 +30,9 @@ use editor_model::recovery::SavedDoc;
 use crate::editor_ports::WorkbenchSessions;
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
-use editor_model::session::{ExecTarget, SessionBind};
+use editor_model::session::{ExecTarget, Presentation, SessionBind};
 use editor_model::spec::DocSpec;
+use editor_model::spec::mode::Mode;
 use editor_services::sql::completion::{CatalogCache, Lookup};
 use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
 use editor_services::sql::metadata::{catalog_from_port, Catalog};
@@ -109,6 +110,9 @@ pub struct AppEditorGateway {
     /// 便携层 `DocMeta.language`）。与 `seat_subs` 分开：座是惰性建立的工作台通道，
     /// 语言落盘必须从面板建好那一刻就接上，不等有人来订阅状态。
     lang_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 模式订阅（每份挂过面板的文档一份：视图 `ModeChanged` → 解绑 / 按便携层
+    /// `DocMeta.binding` 指纹重连）。与 `lang_subs` 分开的理由相同：从面板建好那刻就接上。
+    mode_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
     /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
     area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
     /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
@@ -198,6 +202,7 @@ impl AppEditorGateway {
             seats: Rc::new(RefCell::new(HashMap::new())),
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
             lang_subs: Rc::new(RefCell::new(HashMap::new())),
+            mode_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
             diag_ports,
@@ -344,6 +349,8 @@ impl AppEditorGateway {
         self.seat_subs.borrow_mut().remove(&id);
         // 语言落盘订阅同理：文档关了，视图事件源也没了，留着订阅只是白占
         self.lang_subs.borrow_mut().remove(&id);
+        // 模式订阅同一条寿命线
+        self.mode_subs.borrow_mut().remove(&id);
         Ok(())
     }
 
@@ -491,6 +498,57 @@ impl AppEditorGateway {
             }
         });
         self.lang_subs.borrow_mut().insert(id.clone(), sub);
+    }
+
+    /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照。
+    ///
+    /// 三条落点（共识 §5「模式 → 绑定」）：
+    /// - 切到 SQL：按便携层 `DocMeta.binding` **先钉住后指纹**匹配连接池，匹配到就重连；
+    ///   匹配不到就保持只读，并在面板上说清"上次是哪条"（不静默绑到别的库）；
+    /// - 切到通用 / 分析：解绑（session 变只读，执行按钮随谓词自然熄灭）；
+    /// - 模式本身**不落盘**（A 口径）：重会话切过的形态，重开按扩展名回原样。
+    fn subscribe_mode(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let weak = view.downgrade();
+        let adapter = Rc::clone(&self.adapter);
+        let meta = self.meta.clone();
+        let document = id.clone();
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
+            let EditorViewEvent::ModeChanged {
+                document: changed,
+                mode,
+            } = event
+            else {
+                return;
+            };
+            if changed != &document {
+                return;
+            }
+            adapter.borrow_mut().set_mode(&document, *mode);
+            let (bind, missing) = match *mode {
+                Mode::Sql => match resolve_rebind(&adapter, &meta, &document) {
+                    Rebind::Bound(bind, _) => (bind, None),
+                    Rebind::Missing(label) => (SessionBind::readonly(), Some(label)),
+                    Rebind::Unknown => (SessionBind::readonly(), None),
+                },
+                Mode::General | Mode::Analysis => (SessionBind::readonly(), None),
+            };
+            adapter.borrow_mut().set_binding(&document, bind.clone());
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            let session = session_view(&bind);
+            view.update(cx, |view, view_cx| {
+                view.bind_session(session, view_cx);
+                if let Some(label) = missing {
+                    // 文案按共识给的样例：说清"上次是哪条"，让人知道该重选而不是以为坏了
+                    view.report_failure(
+                        format!("上次是 {label}，当前不可用，请重选连接"),
+                        view_cx,
+                    );
+                }
+            });
+        });
+        self.mode_subs.borrow_mut().insert(id.clone(), sub);
     }
 
     /// 把当前视图的位置记进本机层（光标 + 选区）。
@@ -811,7 +869,7 @@ impl AppEditorGateway {
             return;
         }
 
-        let (spec, profile, doc, bind, lock, title, tier) = {
+        let (spec, profile, doc, bind, lock, title, tier, mode) = {
             let adapter = self.adapter.borrow();
             let spec = adapter.spec(id).unwrap_or(SQL_SPEC);
             let registry = LangRegistry::new();
@@ -826,7 +884,10 @@ impl AppEditorGateway {
             let lock = adapter.lock(id);
             let title = adapter.title(id).unwrap_or_else(|| id.as_str().to_string());
             let tier = adapter.tier(id);
-            (spec, profile, doc, bind, lock, title, tier)
+            // 模式在适配器里随打开那一刻定型（按 `DocPreset` / 扩展名），这里只搬过来：
+            // 面板拿它决定外壳（分析 = 单元容器），不回头按 `spec.lang` 反推
+            let mode = adapter.mode(id).unwrap_or(Mode::General);
+            (spec, profile, doc, bind, lock, title, tier, mode)
         };
         // 两档分叉（矩阵 §0）：SQL 单篇 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
         // 其它可执行文档（.rdsnote 单元、有运行候选的语言）→ 输出区基础档；
@@ -848,7 +909,8 @@ impl AppEditorGateway {
                 // 工具栏连接槽要「连接 conn-1」这句原文：`backend` 只说哪一类后端，
                 // 具体绑的是哪个连接只有 `ExecTarget` 自己知道（只传事实，不改行为）
                 .with_exec(bind.exec().cloned()),
-        );
+        )
+        .with_mode(mode);
         let body = text.unwrap_or_default();
         // 变更出口：视图只翻自己的面板快照；这里的 store 才是 `documents().dirty` 的读数源
         let adapter = Rc::clone(&self.adapter);
@@ -881,6 +943,8 @@ impl AppEditorGateway {
         self.views.borrow_mut().insert(id.clone(), entity.clone());
         // 语言落盘订阅随面板一起建：视图换语言 → 适配器规格 + 便携层 `DocMeta.language`
         self.subscribe_language(id, &entity, cx);
+        // 模式订阅同一时机：视图切模式 → 适配器规格 + 执行绑定（解绑 / 指纹重连）
+        self.subscribe_mode(id, &entity, cx);
         if is_sql {
             let store = Rc::clone(&self.store);
             // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。
@@ -966,6 +1030,96 @@ impl AppEditorGateway {
 /// `DocKey` → `DocumentId`：解释权只在本模块
 fn id_of(key: &DocKey) -> DocumentId {
     DocumentId::new(key.as_str())
+}
+
+/// 绑定 → 视图会话快照（状态栏中段 / 右簇 / 执行按钮谓词同一份口径）
+fn session_view(bind: &SessionBind) -> SessionView {
+    SessionView::new(bind.backend(), backend_label(bind.backend())).with_exec(bind.exec().cloned())
+}
+
+/// 切回 SQL 的重连解析结果
+enum Rebind {
+    /// 匹配到：连接 id 与可直接挂上的绑定
+    Bound(SessionBind, String),
+    /// 上次有绑定、池里找不到 —— 带上的 label 是给人看的线索
+    Missing(String),
+    /// 没有可解析的绑定意图（未命名 / 从未用过连接）：留只读，不提示
+    Unknown,
+}
+
+/// 从便携层 `DocMeta.binding` 还原"该连哪条"：**钉住优先，其次指纹**。
+///
+/// 钉住（`pinned.id`）命中就直接用，不做指纹校验（用户明说过"就这条"）；
+/// 指纹只比方言 + 端点摘要 + 库名三项，**不比 label**——label 可改名，是线索不是身份。
+/// 读失败 / 无路径 / 无绑定意图一律 `Unknown`：不猜，宁可留在只读。
+fn resolve_rebind(
+    adapter: &Rc<RefCell<EditorAdapter>>,
+    meta: &Option<Rc<dyn MetaPort>>,
+    id: &DocumentId,
+) -> Rebind {
+    let Some(meta) = meta.clone() else {
+        return Rebind::Unknown;
+    };
+    let path = adapter
+        .borrow()
+        .store()
+        .get(id)
+        .and_then(|doc| doc.path().cloned());
+    let Some(path) = path else {
+        return Rebind::Unknown;
+    };
+    let target = path.display().to_string();
+    let Ok(snapshot) = meta.snapshot(&target) else {
+        return Rebind::Unknown;
+    };
+    let Some(binding) = snapshot.portable.binding.as_ref() else {
+        return Rebind::Unknown;
+    };
+    let connection = adapter.borrow().ports().connection.clone();
+    if let Some(conn) = match_connection(binding, &*connection) {
+        let bind = SessionBind::new(
+            Some(ExecTarget::Connection(ConnRef::new(conn.clone()))),
+            Presentation::Dock,
+        );
+        if let Ok(bind) = bind {
+            return Rebind::Bound(bind, conn);
+        }
+    }
+    let label = binding
+        .pinned
+        .as_ref()
+        .and_then(|pinned| pinned.fingerprint.as_ref())
+        .map(|fingerprint| fingerprint.label.clone())
+        .or_else(|| binding.declared.as_ref().map(|declared| declared.label.clone()));
+    match label {
+        Some(label) => Rebind::Missing(label),
+        None => Rebind::Unknown,
+    }
+}
+
+/// 绑定意图 → 连接池里的 id（钉住命中优先，其次按指纹找）
+fn match_connection(
+    binding: &editor_model::meta::types::BindingIntent,
+    connection: &dyn ConnectionPort,
+) -> Option<String> {
+    let pool = connection.list();
+    if let Some(pinned) = binding.pinned.as_ref() {
+        if pool.iter().any(|row| row.id == pinned.id) {
+            return Some(pinned.id.clone());
+        }
+    }
+    let wanted = binding
+        .pinned
+        .as_ref()
+        .and_then(|pinned| pinned.fingerprint.as_ref())
+        .or(binding.declared.as_ref())?;
+    pool.iter().find_map(|row| {
+        let identity = connection.identity(&row.id)?;
+        (identity.dialect == wanted.dialect
+            && identity.endpoint_digest == wanted.endpoint_digest
+            && identity.database == wanted.database)
+            .then(|| row.id.clone())
+    })
 }
 
 /// 工作台的形态 ← 编辑器规格（`Cells` = 分析笔记；SQL 语言 = SQL；其余算通用文本）
@@ -1363,6 +1517,9 @@ impl EditorGateway for AppEditorGateway {
                     // 语言落盘由面板建好时的 `subscribe_language` 直接接住（适配器 + 便携层），
                     // 不走工作台通道：工作台不认识语言，也不该为了元数据再绕一圈
                     EditorViewEvent::LanguageChanged { .. } => return,
+                    // 模式切换同理：绑定由 `subscribe_mode` 直接收口，工作台不认识模式
+                    // （它只在状态栏看到文案；外壳与执行谓词都在视图 / 适配器内部换）
+                    EditorViewEvent::ModeChanged { .. } => return,
                 };
                 seat_in_cb.update(cx, |seat, cx| seat.push(signal, cx));
             },

@@ -6,6 +6,7 @@
 
 use crate::ids::LangId;
 use crate::lang::registry as lang_ids;
+use crate::spec::mode::Mode;
 use crate::spec::{DocSpec, Shape};
 
 /// 一套预设
@@ -30,6 +31,18 @@ impl Preset {
 
     pub fn lang(self) -> LangId {
         self.spec.lang()
+    }
+
+    /// 这份预设对应的运行期模式（单向对应：模式反过来不能推出"该用哪个预设"）
+    ///
+    /// 按 `key` 判而不按 `spec` 判：切过语言的文档（`.sql` 被切成 python）仍是 SQL 模式，
+    /// 模式与语言互不决定——用 `spec.lang()` 反推会把 SQL 模式读成通用。
+    pub fn mode(self) -> Mode {
+        match self.key {
+            "analysis" => Mode::Analysis,
+            "sql" => Mode::Sql,
+            _ => Mode::General,
+        }
     }
 }
 

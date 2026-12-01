@@ -8,9 +8,9 @@
 //   - 不依赖 runtime / services：本 crate 只有 `editor_model` + `gpui-kit`（门禁 ②）。
 //     本文件只落结构与判据（连 gpui 都不用）；渲染与组件拼装在 `view.rs`（M5-3a）。
 //
-// 不拆理由: 换语言（`set_language`）要同时改 `SpecView` 的语言位、保住 shape 与能力位，
-// 而 shape / 绑定 / 只读位 / 工具栏快照都压在同一份 `PanelState` + `SpecView` 上——拆开就得
-// 让两半共享同一份"原始规格"，等于把不变量复制成两份判据。
+// 不拆理由: 换语言（`set_language`）与换模式（`set_mode`）要同时改 `SpecView` 的语言位 / 形态位、
+// 保住彼此与能力位，而 shape / 绑定 / 只读位 / 工具栏快照都压在同一份 `PanelState` + `SpecView` 上——
+// 拆开就得让两半共享同一份"原始规格"，等于把不变量复制成两份判据。
 
 mod dispatch;
 mod dock;
@@ -30,6 +30,8 @@ use editor_model::lang::LangProfile;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{BackendKind, ExecTarget};
+use editor_model::spec::mode::Mode;
+use editor_model::spec::Shape;
 use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
@@ -196,10 +198,28 @@ fn normalize_schema(schema: Option<String>) -> Option<String> {
     })
 }
 
+/// 打开那一刻的默认模式（没有宿主给的 `Mode` 时的唯一推断）
+///
+/// 只按形态与语言判：单元序列 = 分析；单文档用 SQL 语言 = SQL；其余通用。
+/// 这条推断**有意**不覆盖"切过语言的 `.sql`"（那会读成通用）——所以宿主打开文件后
+/// 一律用 [`EditorPanel::with_mode`] 按 `DocPreset` 定型，推断只服务测试与直连构造。
+fn inferred_mode(spec: SpecView) -> Mode {
+    match spec.shape {
+        Shape::Cells => Mode::Analysis,
+        Shape::Single if spec.lang == editor_model::lang::registry::SQL => Mode::Sql,
+        Shape::Single => Mode::General,
+    }
+}
+
 /// 编辑器面板
 #[derive(Debug, Clone)]
 pub struct EditorPanel {
     id: DocumentId,
+    /// 运行期模式（决定外壳：工具栏槽 / 结果区 / 单元容器；不决定能力）
+    ///
+    /// 与 `spec.lang` 是**两轴**：切模式不动语言、切语言不动模式（用户已定 VSCode 式）。
+    /// `spec.shape` 由它派生（`Mode::shape`），改模式必须同时改形态位，见 [`Self::set_mode`]。
+    mode: Mode,
     spec: SpecView,
     doc: DocView,
     session: SessionView,
@@ -224,6 +244,7 @@ impl EditorPanel {
         life.activate();
         Self {
             id,
+            mode: inferred_mode(spec),
             spec,
             doc,
             session,
@@ -245,6 +266,36 @@ impl EditorPanel {
 
     pub fn spec(&self) -> SpecView {
         self.spec
+    }
+
+    /// 当前运行期模式（状态栏模式段与模式选择器读它）
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// 新建面板时按宿主给的模式定型（打开文件路径的权威在宿主：`DocPreset` 比"按 lang 反推"准）
+    ///
+    /// 只改形态位，不动语言与能力位：`SpecView::shape` 是 `Mode::shape` 的派生，而
+    /// `can_line_comment` / `has_runnable` 由语言档案决定，换形态不该把它们清零。
+    pub fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self.spec.shape = mode.shape();
+        self
+    }
+
+    /// 换运行期模式（**外壳**：形态位跟着变，语言与能力位不动）
+    ///
+    /// 与 [`Self::set_language`] 是两条独立的轴：切模式不换语言（`.py` 切到 SQL 模式仍按
+    /// python 着色），切语言不换模式（`.sql` 切成 python 仍是 SQL 模式）。
+    /// 执行绑定不在这里改：解绑 / 按元数据指纹重连是宿主的动作（模式只说明"外壳该长什么样"）。
+    /// 同一模式重复点返回 `false`，调用方据此不重排。
+    pub fn set_mode(&mut self, mode: Mode) -> bool {
+        if self.mode == mode {
+            return false;
+        }
+        self.mode = mode;
+        self.spec.shape = mode.shape();
+        true
     }
 
     /// 当前语言

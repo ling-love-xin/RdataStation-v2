@@ -19,6 +19,7 @@ pub mod executor_picker;
 pub mod language_picker;
 pub mod lsp_indicator;
 pub mod menu;
+pub mod mode_picker;
 pub mod status_bar;
 pub mod template_picker;
 pub mod toolbar;
@@ -82,3 +83,9 @@ pub const TEMPLATE_PICKER_MAX_HEIGHT: f32 = 24.0;
 /// 只摆档案名一行一个（最长「纯文本」3 字），10rem 已经足够宽；定这个下限是为了让
 /// 弹层不比状态栏里那个触发器窄太多（弹出面板比按钮还窄会像"点错了"）。
 pub const LANGUAGE_PICKER_MIN_WIDTH: f32 = 10.0;
+
+/// 模式选择面板的最小宽（10rem = 160px @16px 基准；与语言选择器同档）
+///
+/// 只摆三条模式名（最长「通用」2 字）+ 一行尾注，宽度与语言选择器保持一致，
+/// 两个弹层并排出现时不会一大一小。
+pub const MODE_PICKER_MIN_WIDTH: f32 = 10.0;

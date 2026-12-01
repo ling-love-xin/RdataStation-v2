@@ -12,12 +12,12 @@ use gpui_kit::*;
 
 use super::EditorView;
 use crate::chrome::language_picker;
+use crate::chrome::mode_picker;
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 
 impl EditorView {
     /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
     pub fn status(&self, cx: &App) -> status_bar::StatusBarModel {
-        let spec = self.panel.spec();
         let selections = self.body.read(cx).cursor_offsets(cx).len();
         let (line, column) = self.cursor_position(cx);
         // 诊断摘要与波浪线同一份数据（`EditorBody::set_diagnostics` 的视图副本），不另算
@@ -27,7 +27,7 @@ impl EditorView {
             dirty: self.panel.dirty(),
             lock: self.panel.lock(),
             tier: self.panel.doc().tier(),
-            shape: spec.shape,
+            mode: self.panel.mode(),
             exec: self.panel.session().backend(),
             channel: self
                 .panel
@@ -106,6 +106,10 @@ impl EditorView {
                 Some(status_bar::SegmentAction::PickLanguage) => {
                     // 控件自己出文案（读同一个档案 label）；模型层的 `text` 仍留给测试钉字符串
                     row = row.child(language_picker::render(self.profile.id, entity.clone()));
+                }
+                Some(status_bar::SegmentAction::PickMode) => {
+                    // 模式段同理：控件从面板的当前模式出文案，模型层的 `text` 仍按 `Mode::label`
+                    row = row.child(mode_picker::render(self.mode(), entity.clone()));
                 }
                 None => {
                     row = row.child(

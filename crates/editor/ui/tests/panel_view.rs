@@ -417,7 +417,7 @@ fn status_bar_reports_executor_and_shape(cx: &mut TestAppContext) {
         let left = status.text_for(Slot::Left).unwrap_or_default();
         let center = status.text_for(Slot::Center).unwrap_or_default();
         assert!(left.contains("query.sql"), "左段必须是文档标题：{left}");
-        assert!(left.contains("单文档"), "左段要带形状：{left}");
+        assert!(left.contains("SQL"), "左段要带模式（刀 4 起形态改由模式段说）：{left}");
         assert!(center.contains("SQL 连接"), "中段必须是执行器：{center}");
     });
 }

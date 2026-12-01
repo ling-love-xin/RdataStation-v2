@@ -20,7 +20,10 @@ use editor_model::contract::svc::{
 use editor_model::contract::ContractError;
 use editor_model::ids::DocumentId;
 use editor_model::limits::{HUGE_FILE_BYTES, LARGE_FILE_BYTES};
-use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
+use editor_model::meta::types::{BindingIntent, ConnFingerprint, ConnIdentity, CursorSpot, DocMeta, LocalDocState};
+use editor_model::session::ExecTarget;
+use editor_model::spec::mode::Mode;
+use editor_model::spec::Shape;
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
 use workbench::editor_seam::{DocKey, DocPreset, DocTier, EditorGateway, EditorSignal};
@@ -54,6 +57,16 @@ impl ConnectionPort for Connected {
     }
     fn dialect(&self, _id: &str) -> Option<String> {
         Some("duckdb".to_string())
+    }
+    /// 刀 4 的指纹重连要读它：固定一份身份（端点摘要 / 库名），供便携层 `binding` 对上
+    fn identity(&self, id: &str) -> Option<ConnIdentity> {
+        (id == "c1").then(|| ConnIdentity {
+            id: "c1".to_string(),
+            label: "本地".to_string(),
+            dialect: "duckdb".to_string(),
+            endpoint_digest: "digest-c1".to_string(),
+            database: Some("sales".to_string()),
+        })
     }
 }
 
@@ -1340,6 +1353,127 @@ fn switching_language_in_the_view_writes_the_portable_layer(cx: &mut TestAppCont
     );
     assert_eq!(docs[0].1.tab_size, None, "只改语言，不顺手写别的字段");
     assert!(docs[0].1.bookmarks.is_empty(), "书签不动");
+}
+
+/// 便携层绑定意图的夹具：只有 `declared` 指纹（无钉住），指纹对齐 `Connected::identity`
+fn declared_binding(digest: &str) -> BindingIntent {
+    BindingIntent {
+        declared: Some(ConnFingerprint {
+            dialect: "duckdb".to_string(),
+            endpoint_digest: digest.to_string(),
+            database: Some("sales".to_string()),
+            label: "销售库".to_string(),
+        }),
+        pinned: None,
+    }
+}
+
+/// 切模式的宿主动作（刀 4）：SQL → 分析解绑执行目标，切回 SQL 按便携层指纹重连。
+///
+/// 走真实入口 `EditorView::set_mode`（模式选择器点下去的就是它），不直接调适配器——
+/// 要钉的是"点一下之后绑定真的解了 / 真的接回去了"，以及 `subscribe_mode` 的接线在。
+#[gpui_kit::test]
+fn switching_to_analysis_unbinds_and_switching_back_reconnects_by_fingerprint(
+    cx: &mut TestAppContext,
+) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.binding = Some(declared_binding("digest-c1"));
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert_eq!(view.read(cx).mode(), Mode::Sql, ".sql 打开即 SQL 模式");
+        assert!(
+            view.read(cx).session().exec().is_some(),
+            "打开时绑着连接（前提：否则解绑断言没有对照）"
+        );
+        assert!(
+            view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)),
+            "切分析要报告已换"
+        );
+    });
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.read(cx).session().exec().is_none(),
+            "切到分析必须解绑执行目标（否则还能往源库跑）"
+        );
+        assert_eq!(view.read(cx).spec().shape, Shape::Cells);
+        assert!(view.update(cx, |view, cx| view.set_mode(Mode::Sql, cx)));
+    });
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let target = view.read(cx).session().exec().cloned();
+        assert!(
+            matches!(target, Some(ExecTarget::Connection(ref conn)) if conn.as_str() == "c1"),
+            "切回 SQL 必须按端点指纹重连到 c1：{target:?}"
+        );
+    });
+}
+
+/// 切回 SQL 但连接池里没有那条：不解绑成"随便绑一条"，而是保持只读并说清上次是哪条。
+#[gpui_kit::test]
+fn switching_back_to_sql_says_which_connection_is_gone(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.binding = Some(declared_binding("digest-gone"));
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)));
+    });
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(view.update(cx, |view, cx| view.set_mode(Mode::Sql, cx)));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.read(cx).session().exec().is_none(),
+            "指纹对不上不得乱绑（绑错库比不绑更糟）"
+        );
+        let pending = seat.read(cx).pending();
+        assert!(
+            pending.iter().any(|signal| matches!(
+                signal,
+                EditorSignal::ExecutionFailed { reason, .. } if reason.contains("上次是 销售库")
+            )),
+            "必须说清上次是哪条连接，而不是只说不可用：{pending:?}"
+        );
+    });
 }
 
 /// 保存后同一份文档回到洁净：store 与视图两侧都要翻回（视图不翻回就永远显示"未保存"）

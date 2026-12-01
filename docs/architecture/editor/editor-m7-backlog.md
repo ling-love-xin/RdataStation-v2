@@ -373,3 +373,14 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | 现有导出源码（`.rds/tmp/old-stack/status_bar.rs`、`toolbar_render.rs`）里 **0 处** `language` / `Language` 字样 | 刀 2 落地「只显示」的语言段（`LangProfile::label`，注册表顺序）；刀 3 落地「可点切换」：`chrome/language_picker.rs` 每个档案一行 → `EditorView::set_language` 一次换面板快照 / 正文档案 / 状态栏，并把覆盖写进便携层 `DocMeta.language`（下次打开优先于扩展名） |
 
 所以语言切换**不是"补迁移"**，是按用户口径（VSCode 式：语言只决定渲染、与模式互不决定）新增的能力；若日后在旧栈历史（`7044c5d6` 及更早）里查到语言入口，本条要改成"迁移"并补一行对照。
+
+### 12.5 相邻项：状态栏模式段（刀 4）
+
+模式段挂**面板状态栏**左段（在文档标题之后），刀 4 起从"只显示形态（单文档 / 单元格）"改为"可点切换（通用 / SQL / 分析）"：
+
+| 旧栈证据 | 新栈现状 |
+|---|---|
+| 旧栈状态栏左段只拼 `shape_label`（"单文档 / 单元格"）纯文案，没有切换入口 | 刀 4 落地：`Mode` 三档（`model/spec/mode.rs`）+ `Preset::mode()` 单向对应；状态栏左段 `SegmentAction::PickMode` → `chrome/mode_picker.rs`；`EditorView::set_mode` 一次换面板 `mode`（`spec.shape` 由它派生）与渲染外壳（分析 = 全文一个单元卡）。**模式不落盘**（A 口径）：重开按扩展名回原形态 |
+
+口径两条（已定）：模式不由 `spec.lang` 反推（`.sql` 被刀 3 切成 python 后仍应是 SQL 模式）；切模式的执行绑定变化是**宿主动作**——`editor_gateway::subscribe_mode` 解绑 / 按便携层 `DocMeta.binding`（钉住优先、其次指纹）重连，匹配不到只提示"上次是哪条"（不静默绑别的库）。
+
