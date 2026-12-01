@@ -268,7 +268,7 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | C1 | `5a7464c9`（merge `f7c56b64`） | `ResultEntry.rows: Rows`（`CellValue` 页 + `Arc<[Row]>` + revision；页 500 行）；追加推新页、改格只复制一页；文本只在边界物化；`is_null` 先认 `CellValue::Null` | 547 passed（含分页 / 快照 / 页级复制 5 条） |
 | C2 | `b85246ba`（merge `419245ec`） | `GridPayload.rows: Rows`；`delegate.set_data` 按（修订号 + 列形状）门控，同内容直接返回（sort / filter / 列宽不再被拆装）；`clear()` 复位修订号 | 548 passed（新增门控用例）；app 26+6+7 |
 | C3 | `a59d2e78`（merge `c2474e31`） | `delegate.rows: Rows`——网格不再物化整份文本矩阵；`Rows` 新增 `text_cow` / `grid_text_cow`（文本格借出、数值格现格式化）；取值 / 复制 / 查找 / 统计 / 文本视图 / 整份 TSV 全走 typed；排序换 typed 比较器（`Int` / `Float` 数值序、`Text` 数字串沿用旧 `parse` 口径、NULL 最前）；筛选逐格走 `CellValue` | 549 passed（新增 typed 渲染 / 排序用例）；app 26+6+7 |
-| C4 | `cut/c4-edit-overlay`（待合） | 编辑 overlay 落地：`ChangeSet::overlay()` 投影**所有状态**（Pending / Committed / Conflict）的改后值；`delegate.edits: BTreeMap<(行, 列), Option<CellValue>>`（`None` = 真 NULL）；`row_cell_text` 与 `cell_is_null` "overlay 优先、否则基座"，基座 `Rows` 不动（不 bump revision，排序 / 筛选 / 列宽不被拆）；`ResultSyncInput.edits` 随投影传入 | 550 passed（新增 overlay 显示 / 基座不变用例）；app 26+6+7 |
+| C4 | `cut/c4-edit-overlay`（待合） | 编辑 overlay 落地：`ChangeSet::overlay()` 投影**所有状态**（Pending / Committed / Conflict）的改后值；`delegate.edits: BTreeMap<(行, 列), Option<CellValue>>`（`None` = 真 NULL）；`row_cell_text` 与 `cell_is_null` "overlay 优先、否则基座"，基座 `Rows` 不动（不 bump revision，排序 / 筛选 / 列宽不被拆）；`ResultSyncInput.edits` 随投影传入；转置视图同口径（`transpose_cell` / `cell_is_null` 也 overlay 优先） | 550 passed（新增 overlay 显示 / 基座不变用例）；app 26+6+7 |
 
 **C4 之后的复制面**：
 
