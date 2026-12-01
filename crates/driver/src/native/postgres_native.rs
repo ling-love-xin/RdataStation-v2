@@ -782,7 +782,8 @@ impl Database for PostgresNativeDatabase {
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
         use crate::fetch::{
-            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, declared_limit,
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, StopReason,
+            declared_limit,
         };
 
         if sink.should_stop() {
@@ -793,6 +794,7 @@ impl Database for PostgresNativeDatabase {
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
                 consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -874,6 +876,8 @@ impl Database for PostgresNativeDatabase {
                     scanned_hint: Some(consumed),
                     // 每次续取各开一个事务：portal 只活在一次调用内，跨页是新快照。
                     consistency: Consistency::Moving,
+                    // 表比 offset 还短 = 自然到底，不是被谁拦住。
+                    stop: StopReason::Exhausted,
                 };
                 let _flow = sink.push(Page {
                     columns,
@@ -910,6 +914,12 @@ impl Database for PostgresNativeDatabase {
             },
             scanned_hint: Some(consumed + total),
             consistency: Consistency::Moving,
+            // `extra` = 多要一行判到底：停下就是驱动/语句自己的上限。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
         };
 
         let page_rows = if keep == 0 {
@@ -1726,7 +1736,9 @@ impl crate::fetch::CursorSession for PostgresNativeDatabase {
         want: u32,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Consistency, Exhausted, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, LimitImpl, Page, PageRows, StopReason,
+        };
 
         let (name, columns) = {
             let guard = self.cursor.lock().await;
@@ -1740,6 +1752,7 @@ impl crate::fetch::CursorSession for PostgresNativeDatabase {
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
                 consistency: Consistency::Stable,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -1783,6 +1796,12 @@ impl crate::fetch::CursorSession for PostgresNativeDatabase {
             scanned_hint: Some(total as u64),
             // 同一快照：这是与 `execute_paged` 的本质差别。
             consistency: Consistency::Stable,
+            // 游标一次 `FETCH` 不多读时就是自然到底；多读了 1 行 = 还有下一页。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
         };
 
         let page_rows = if keep == 0 {

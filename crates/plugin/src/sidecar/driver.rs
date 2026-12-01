@@ -840,7 +840,7 @@ use tokio_util::sync::CancellationToken;
 
 use engine::driver::fetch::{
     Applied, Consistency, Exhausted, FetchOp, FetchPlan, LimitImpl, Page, PageRows, PageSink,
-    declared_limit,
+    StopReason, declared_limit,
 };
 use engine::driver::{
     ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail, MetadataBrowser,
@@ -1237,6 +1237,7 @@ impl Database for SidecarDatabase {
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
                 consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -1305,6 +1306,13 @@ impl Database for SidecarDatabase {
             consistency: peer_claims
                 .and_then(|w| w.consistency)
                 .unwrap_or(Consistency::Moving),
+            // 协议目前不带「为什么停」：对端截断了也只能如实报 `Unstated`，
+            // 不替它猜是行数闸门还是内存闸门。
+            stop: if truncated {
+                StopReason::Unstated
+            } else {
+                StopReason::Exhausted
+            },
         };
 
         // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。若对端已持游标，

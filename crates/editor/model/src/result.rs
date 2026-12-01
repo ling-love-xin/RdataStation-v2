@@ -428,7 +428,7 @@ pub enum Placement {
 }
 
 /// 本次取数实际生效的事实（定义在零依赖的 `exec-channel`，编辑器与结果集两侧共读）
-pub use exec_channel::{FetchConsistency, FetchFacts, FetchLimit};
+pub use exec_channel::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 
 /// 回执的伴随信息：结果本体之外，结果区 / 历史 / 状态栏要的那些
 ///

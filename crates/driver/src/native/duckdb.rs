@@ -543,7 +543,8 @@ impl Database for DuckDbDatabase {
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
         use crate::fetch::{
-            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, declared_limit,
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, StopReason,
+            declared_limit,
         };
 
         if sink.should_stop() {
@@ -554,6 +555,7 @@ impl Database for DuckDbDatabase {
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
                 consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -705,6 +707,12 @@ impl Database for DuckDbDatabase {
             scanned_hint: Some(scanned),
             // 续取 = 重新 `prepare` + 从头 drain：期间有写入就可能重复/漏行。
             consistency: Consistency::Moving,
+            // `extra` = 多读一行判到底。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
         };
 
         let page_rows = if batches.is_empty() {

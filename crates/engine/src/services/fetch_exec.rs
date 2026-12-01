@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::driver::fetch::{
     Applied, Consistency, CursorSession, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan,
-    Flow, LimitImpl, Page, PageRows, PageSink,
+    Flow, LimitImpl, Page, PageRows, PageSink, StopReason,
 };
 use crate::driver::traits::DynDatabase;
 use shared::error::{CoreError, DatabaseError};
@@ -271,7 +271,16 @@ async fn cursor_loop(
         }
         if let Some(limit) = cap {
             if fetched >= limit {
-                break applied;
+                // 到 `cap` 是**本次调用**的页上限（首屏 / 滚动续取），不是驱动上限：
+                // 界面据此说「还有下一段」，而不是「服务端算不动」。
+                break Applied {
+                    limit: applied.limit,
+                    truncated: true,
+                    exhausted: Exhausted::No,
+                    scanned_hint: Some(scanned),
+                    consistency: applied.consistency,
+                    stop: StopReason::Cap,
+                };
             }
         } else if fetched_bytes >= budget.bytes {
             // 「取全部」的城内预算：页边界判定，如实报「客户端预算停」
@@ -281,6 +290,7 @@ async fn cursor_loop(
                 exhausted: Exhausted::No,
                 scanned_hint: Some(scanned),
                 consistency: applied.consistency,
+                stop: StopReason::ByteBudget,
             };
         }
         limits = limits_for(cap, fetched);
@@ -294,6 +304,13 @@ async fn cursor_loop(
         scanned_hint: Some(scanned),
         // 会话自报的事实（`Stable`）：这正是它相对无状态分页的价值，不覆盖。
         consistency: last.consistency,
+        // 还有下一页 = 本次是被某道闸门拦下的（`Cap` / `RowBudget` / `ByteBudget` /
+        // 驱动自报的服务端上限）；自然到底才报 `Exhausted`。
+        stop: if has_more {
+            last.stop
+        } else {
+            StopReason::Exhausted
+        },
     };
 
     // 装配：批优先（列式单一权威），批全空才说明驱动走的是降级行值通道
@@ -353,6 +370,8 @@ pub async fn fetch_with_budget(
                 scanned_hint: Some(0),
                 // cap=0：没取数，后续续取仍是重跑语句。
                 consistency: Consistency::Moving,
+                // 一行都没取（调用方给的页上限是 0）：不是预算闸门，如实留白。
+                stop: StopReason::Unstated,
             },
             pages: 0,
         });
@@ -420,17 +439,30 @@ pub async fn fetch_with_budget(
         }
         if let Some(limit) = cap {
             if fetched >= limit {
-                break applied;
+                break Applied {
+                    limit: applied.limit,
+                    truncated: true,
+                    exhausted: Exhausted::No,
+                    scanned_hint: Some(scanned),
+                    consistency: applied.consistency,
+                    stop: StopReason::Cap,
+                };
             }
         } else if fetched >= budget.rows || fetched_bytes >= budget.bytes {
             // 「取全部」双闸门：行数或估算字节到顶。页边界判定（最多超出当前一页），
-            // 如实报「客户端预算停」，不冒充驱动到底。
+            // 如实报「客户端预算停」，不冒充驱动到底。**两道闸门分别报**：行数到顶该改
+            // 筛选条件，内存到顶该落盘 / 换表档，处置建议不同，不能合并成一句。
             break Applied {
                 limit: LimitImpl::ClientSideStop,
                 truncated: true,
                 exhausted: Exhausted::No,
                 scanned_hint: Some(scanned),
                 consistency: applied.consistency,
+                stop: if fetched >= budget.rows {
+                    StopReason::RowBudget
+                } else {
+                    StopReason::ByteBudget
+                },
             };
         }
         // 下一轮按剩余额度收窄单页上限（见 `limits_for` 的注释）
@@ -452,6 +484,11 @@ pub async fn fetch_with_budget(
         exhausted: if has_more { Exhausted::No } else { Exhausted::Yes },
         scanned_hint: Some(scanned),
         consistency,
+        stop: if has_more {
+            last.stop
+        } else {
+            StopReason::Exhausted
+        },
     };
 
     // 装配：批优先（列式单一权威），批全空才说明驱动走的是降级行值通道
@@ -543,6 +580,9 @@ mod tests {
             LimitImpl::ClientSideStop,
             "预算停是客户端停，不冒充驱动到底"
         );
+        // 【#6 原因细分】行闸门必须自报 `RowBudget`：界面的下一步是「加筛选 / 少取列」，
+        // 与内存闸门的「落盘 / 换表档」不是同一句话。
+        assert_eq!(outcome.applied.stop, StopReason::RowBudget);
     }
 
     /// 「取全部」字节闸门：第一页落袋后估算占用就过预算 → 立刻停。
@@ -565,6 +605,8 @@ mod tests {
         assert_eq!(outcome.result.total_rows(), 500, "页边界判定：第一页停");
         assert!(outcome.applied.truncated, "还有下一页没取");
         assert_eq!(outcome.applied.exhausted, Exhausted::No);
+        // 同一句「已截断」，原因是**内存**而不是行数：界面给的建议必须不同。
+        assert_eq!(outcome.applied.stop, StopReason::ByteBudget);
     }
 
     /// 滚动档（`cap = Some`）不受「取全部」预算影响：预算再小也按 cap 取满。
@@ -583,6 +625,8 @@ mod tests {
 
         assert_eq!(outcome.result.total_rows(), 520, "cap 是唯一口径");
         assert!(outcome.applied.truncated);
+        // 被 cap 拦住 ≠ 撞预算：滚动续取的「还有下一段」原因单独一格。
+        assert_eq!(outcome.applied.stop, StopReason::Cap);
     }
 
     /// 500 行表 + 不设小上限：一页取完、如实报「到底」。
@@ -693,6 +737,11 @@ mod tests {
                 exhausted: if more { Exhausted::No } else { Exhausted::Yes },
                 scanned_hint: Some(n as u64),
                 consistency: Consistency::Stable,
+                stop: if more {
+                    StopReason::ServerLimit
+                } else {
+                    StopReason::Exhausted
+                },
             };
             sink.push(Page {
                 columns: vec!["n".to_string()],
