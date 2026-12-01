@@ -1,0 +1,259 @@
+# 结果集数据所有权设计：层间零复制 + 分页快照 + 版本门控
+
+> 状态：**方案稿（待评审）**。基线：`wt-tb` @ `4c86d653`（`CellValue` 已抽成 `rds-cell`）。
+> 关系：本文承接 `result-buffer-single-copy-design.md`（S0a/S0b/S1/S2/S3 那条线）与 `fetch-contract.md` 的取数契约，**不推翻**它们，只把「结果集内部常驻几份、谁来拥有」定死。
+> 范围：只覆盖结果集这条链（`ResultEntry` → 面板 → 网格 → 导出/写回/洞察）。连接、导航、编辑器文本缓冲不在本文。
+
+## 0. 结论摘要
+
+现状不是"某处手滑多克隆一次"，而是**四层各自拥有整份数据、又没有共享句柄**：
+
+- 权威层 `ResultEntry.rows: Vec<Vec<String>>`；
+- 网格层 `ResultGridDelegate.rows: Vec<Vec<String>>`（另一份常驻）；
+- 每次 `resync` 的投影 `GridPayload.rows`（整集克隆）；
+- 列序重排 `reorder_by`（**逐格** `clone`）与洞察/分组投影的额外克隆。
+
+修法（本方案）：
+
+1. **单一所有者**：结果集数据只由 `ResultBuffer` 拥有，分页不可变；
+2. **分页 Arc 快照**：追加 = 推入一页（O(1)），快照 = 克隆页指针表（O(页数)，几 KB）；
+3. **版本门控同步**：内容没变（`(槽位, revision)` 相同）就不重灌，只同步状态；
+4. **列序视图化**：显示顺序只做列索引映射，永不搬行；
+5. **编辑 overlay**：基座不动，脏格另存；
+6. **边界物化**：只有显示窗口、导出、IPC、落盘才生成文本/字节。
+
+比"对齐 dbflux 一份 typed"更进一层的地方：dbflux 一份 typed 但**追加是 O(N) 重分配**、且只有单一消费者；本方案在"一份"之上再拿到 **O(1) 追加 + 多消费者共享（主网格/对比栏/分组页/洞察）+ 可按档降级**。
+
+## 1. 现状取证（可复查）
+
+### 1.1 一条数据的四段行程
+
+```
+驱动原生行（shared::Value）
+  └─(1 次归一，move)─▶ CellValue（editor_ports::sql::cell）
+        └─(落库即格式化，editor_result::cell_text)─▶ ResultEntry.rows: Vec<Vec<String>>   ← 权威（第 1 份）
+              ├─(每次 resync，clone)─▶ GridPayload.rows                                  ← 第 2 份（瞬时）
+              │     └─(move)─▶ delegate.rows: Vec<Vec<String>>                            ← 第 3 份（常驻到下次 sync）
+              ├─(每次 resync，clone)─▶ 对比栏 compare_grid.rows
+              ├─(洞察，clone)─▶ InsightRequest.rows
+              └─(分组页，clone)─▶ group_snapshot.rows + 网格另一份
+```
+
+### 1.2 复制点清单
+
+| # | 位置 | 动作 | 触发频率 |
+|---|---|---|---|
+| 1 | `app/src/editor_result_view.rs:144-159` | `rows: item.rows.clone()` | 每次 `resync` |
+| 2 | `app/src/editor_result_view.rs:600, 635-648` | `sync_compare_grid` 再 `entry.rows.clone()` | 每次 `resync`（有对比结果时） |
+| 3 | `result_panel/src/panel/events.rs:3860-3868` | `reorder_by` 对每行逐格 `row[*at].clone()` | 每次 sync 且 `column_order` 非空 |
+| 4 | `result_panel/src/panel/lifecycle.rs:973-974` | `set_data` 接受整份行，旧份才释放 | 每次 sync（常驻第 2 份） |
+| 5 | `result_panel/src/analysis.rs:179` | 洞察请求 `rows: entry.rows.clone()` | 每次洞察 |
+| 6 | `result_panel/src/panel/lifecycle.rs:832-839` | 分组投影 snapshot `rows.clone()` | 每次分组页重排 |
+| 7 | `app/src/editor_output_view.rs:148` | 输出视图 `entry.rows.clone()` | 每次输出视图刷新 |
+
+`resync` 的调用点有 20+（`editor_result_actions.rs` 的复制/导出/筛选/排序/固定/切签、`editor_exec_pump.rs` 落库点等）。**结果区每做一次动作，就整集复制一遍。**
+
+### 1.3 代价量化（实测，非估算）
+
+`rustc` 实测本仓 `CellValue` 布局：**32 B/格**；`String` **24 B**；`Vec<u8>` 24 B；20 列一行 = 640 B（typed 头）。
+
+- 20 万行 × 20 列 = 400 万格：**96 MB/份**（只算 `String` 头，文本堆另计）；
+- 常驻两份 = 192 MB；每次 `reorder_by` 再逐格克隆一遍（文本堆也复制）；
+- 100 万行 × 20 列：头 480 MB/份，两份 960 MB。
+
+### 1.4 为什么会这样（四个叠加原因）
+
+1. **所有权不可共享**：每层都是 `Vec<Vec<String>>` 所有权值；Rust 下"源保留 + 目标持有"只能 clone，没有 `Arc`/句柄。
+2. **投影被设计成值快照**：`GridPayload` 是纯值结构，**没有 revision**，于是每次 sync 都重建一次快照。设计意图（render 纯读、面板吃不可变输入）是对的，缺的是"这份和上一份一样吗"。
+3. **为了绕开迁移，主动把 `rows` 固定成字符串**：`result_panel/src/store/entry.rs:348-359` 注释写明："`rows: Vec<Vec<String>>` 有 300+ 处构造点…改类型要牵动 26 个 crate 文件"，所以另加 `nulls` 位图而不改行类型。代价是字符串形态被固化，后续所有消费者都围着字符串长。
+4. **列序用"搬数据"实现**：`reorder_by` 把"用户拖出来的显示顺序"当成数据顺序，逐格重排。而 delegate 本来就有 `order_cache` / `data_column()`（`grid/view_rows.rs:265-282`）这套视图列映射。
+
+### 1.5 哪些复制是必要的（不要一起砍）
+
+| 复制 | 判断 | 边界理由 |
+|---|---|---|
+| entry ↔ 网格 / 对比栏 / 分组 | **浪费** | 同进程、同生命周期，应共享句柄 |
+| 每次 `resync` 的 `GridPayload.rows` | **浪费** | 数据没变也复制，应由 revision 拦掉 |
+| `reorder_by` 逐格重排 | **浪费** | 列序是视图属性 |
+| 洞察请求、分组 snapshot | **可降为共享** | 同进程；仅跨进程才物化 |
+| 显示窗口文本（每帧可见格） | **必要** | 成本 ∝ 屏幕面积（现有 R2） |
+| 导出/落盘缓冲 | **必要** | 目标格式需要连续字节 |
+| 撤销栈旧值 | **必要但应缩小** | 只存被编辑的格，不存整集 |
+| IPC / 持久化序列化 | **必要** | 进程边界 |
+
+一句话：**必要的复制只发生在离开进程、离开内存、离开可见窗口这三条边界上；现在的浪费全部发生在同进程的层与层之间。**
+
+## 2. 设计不变式（R1–R6）
+
+| # | 不变式 | 为什么 |
+|---|---|---|
+| R1 | 结果集数据**只有一个所有者**（`ResultBuffer`） | 多所有者必然多份 |
+| R2 | 快照**不可变**；追加产出**新快照**（共享旧页），原子替换 | 读方（渲染/导出）永远看到一致版本 |
+| R3 | 层间只传**句柄**（`Arc` + `revision`），不传整集 | 复制与行数解耦 |
+| R4 | 写入（追加/编辑/清空）**必须 bump revision**；同步以 revision 判等 | 内容变化才重灌 |
+| R5 | 列序/筛选/排序是**视图**，永不改数据；导出按视图列序、写回按逻辑列序 | 两种顺序本来就是两件事 |
+| R6 | 文本/字节只在边界生成（窗口、导出、IPC、落盘） | 显示期格式化，成本随窗口 |
+
+## 3. 数据结构原型
+
+### 3.1 权威缓冲
+
+```rust
+/// 结果集的唯一所有者。分页不可变：追加只推入新页，旧页地址不变。
+pub struct ResultBuffer {
+    pages: Vec<Arc<[Row]>>,     // 一页 = 一次取数/一段追加
+    len: usize,                 // 总行数（冗余保存，避免每次求和）
+    revision: Revision,
+    columns: Vec<String>,
+    column_types: Vec<Option<ColumnType>>,
+    nulls: NullBits,            // 与 pages 同形；随页一起增长
+    meta: EntryMeta,            // sql / connection / channel / fetch facts / key_columns ...
+}
+
+/// 阶段 1 用 `String`（行为不变，先解结构）；阶段 2 换 `CellValue`（对齐 dbflux 的保真）。
+type Row = Vec<String>;        // → Vec<CellValue>
+
+/// 快照：克隆只复制页指针表，不复制任何一格的文本。
+#[derive(Clone)]
+pub struct Snapshot {
+    pages: Arc<[Arc<[Row]>]>,  // 追加时新建外层 Arc 数组（长度 = 页数，通常 < 200）
+    len: usize,
+    revision: Revision,
+    // 其余元数据用 Arc 共享
+}
+```
+
+要点：
+
+- **为什么外层也 `Arc<[...]>` 而不是 `Vec`**：外层数组长度是页数（500 行/页、100 万行 = 2000 页 → 2000 × 16 B = 32 KB），追加时复制它可忽略；而页内数据一个字节都不动。
+- **为什么不用整块 `Arc<Vec<Vec<_>>>`**：整块 Arc 一旦共享，追加必须 `make_mut` 复制前 N 行——分页追加（这正是我们的取数形态）会退化成 O(N²)。
+- **为什么不用 `RwLock` 共享可变缓冲**：渲染期逐格读会撞锁；GPUI 每帧的可见窗口读取不该有锁竞争。
+- **为什么不引 `im` 等持久化容器**：每格一个节点头，内存反而比 `String` 更差；分页粒度已经够细。
+
+### 3.2 消费面（唯一入口，读方只认它）
+
+```rust
+impl Snapshot {
+    pub fn len(&self) -> usize;
+    pub fn cell(&self, row: RowIx, col: ColIx) -> CellRef<'_>;   // 借用，不分配
+    pub fn text(&self, row: RowIx, col: ColIx, mode: TextMode) -> Cow<'_, str>;
+    pub fn iter_rows(&self, from: RowIx, count: usize) -> impl Iterator<Item = RowRef<'_>>;
+}
+
+pub enum TextMode { Grid, Copy, Export }   // Grid → as_grid_text（NULL 字面）；Copy/Export → as_text（NULL 空字段）
+```
+
+- `RowIx → (page, offset)`：页大小固定时 O(1)；不固定时用**页前缀和 + 二分**（页数 ≤ 2000，log2 ≈ 11 次比较）。
+- `text()` 对 `String` 载体近乎零成本（`Cow::Borrowed`）；对 typed 载体只对可见格格式化（`Cow::Owned`）。
+- **复制 / 导出 / 写回都走 `iter_rows`**，不再要求"整份 `&[Vec<String>]`"签名——这是砍掉克隆的关键：签名一改成切片，调用方就必须先物化一份。
+
+### 3.3 列序：视图映射，不搬数据
+
+```rust
+/// 视图列序（用户拖拽/隐藏/冻结的结果）→ 逻辑列序。渲染、导出、复制按它取列。
+pub struct ViewColumns {
+    order: Vec<usize>,           // 逻辑列下标序列（已剔除隐藏列）
+    frozen: Vec<usize>,
+}
+```
+
+- 删掉 `reorder_by` 的搬行，`set_data` 只接收"逻辑行列 + ViewColumns"；
+- **写回 SQL / INSERT / UPDATE 仍用逻辑列序**（现状就是：`editor_result_exec.rs:548-590` 用的是 `entry.columns` + `entry.rows`）；
+- **导出按视图列序**（用户看到什么导出什么），由 `encode` 接受 `ViewColumns` 做列映射，而不是喂一份已重排的行。
+
+> 现状偏差记录：`encode_rows_at`（`export/encode.rs:70-99`）的表头用的是 `entry.columns`（逻辑序），而 `visible_rows_for_export()` 给出的是视图序——两者一旦同时启用就会错列。这也是"搬行"方案的副作用；视图化后这个歧义消失。
+
+### 3.4 编辑 overlay
+
+```rust
+pub struct Edits {
+    cells: BTreeMap<(RowIx, ColIx), Option<String>>,  // None = 标记为 NULL
+    revision: Revision,                                // 编辑也要 bump，让网格重画而不重灌
+}
+```
+
+- 基座（Snapshot）不动；渲染/导出/写回取 "overlay 优先，否则快照"；
+- 与 RustGrid 同形态（`edits: BTreeMap<(usize, usize), Option<String>>`，`session.rs:825`），但**撤销栈只存被编辑格**，不存整集；
+- 行级新增/删除仍走现有的 `rowset` 叠加层，不并入 Buffer（保持职责分离）。
+
+## 4. 同步协议（版本门控）
+
+`GridPayload` 从"整集数据快照"改成"句柄 + 版本"：
+
+```rust
+pub struct GridPayload {
+    pub snapshot: SnapshotSlot,   // Empty | Handle(Snapshot) | Placeholder
+    pub revision: Revision,       // 与 entry 的 revision 同源
+    // 列/类型/注释/null 全部从 Snapshot 读，不再逐项搬
+}
+```
+
+面板侧：
+
+```
+if (slot_id, revision) == last_synced { 只同步状态（选中/工具条/可编辑/脏格），不碰 set_data }
+else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows; last_synced = (slot, revision) }
+```
+
+收益：
+
+- 切签、固定、导出、复制、切对比栏 —— **0 次整集复制**；
+- 顺带修一个现存隐患：`set_data` 会清 `sort / filter / column_widths / hidden / frozen`（`grid/delegate.rs:851-895`），现在每次 sync 都重灌再回填，属于"无谓重置"；门控后状态不再被反复拆装。
+
+## 5. 分档（与既有取数契约咬合）
+
+同一消费面，三种后端：
+
+| 档 | 载体 | 触发 | 常驻成本 |
+|---|---|---|---|
+| 1 主档 | 堆内分页 typed（`Vec<CellValue>`） | 默认 | 32 B/格 + 文本堆 |
+| 2 紧凑档 | 堆内分页 packed 文本（`Box<str>` + `[u32]` 偏移，dbdelve 形态） | 超 `TIER_SWITCH_BYTES`（建议 64–128 MiB） | 4 B/格 + 文本 |
+| 3 底盘档 | DuckDB 表 / parquet（行号窗口读） | 超内存闸门（256 MiB）或硬上限（100 万行） | Rust 堆 ≈ 可见窗口 |
+
+- 阈值命名沿用设计稿 R5：转档阈值必须严格小于取数硬上限；
+- 档间切换是 **move + 释放**（R2），不"先建新的再删旧的"；
+- 档 3 需要补"按行号窗口读 DuckDB 表"（现状 `FactFrame::value_at` 在表档释放列式数据后直接报 `RowIndexOutOfRange`，`shared/src/fact.rs:209-226`）——这是 S3 的内容。
+
+## 6. 与竞品的取舍（为什么"更优"而不是"照抄"）
+
+| | 单份 | 追加成本 | 多消费者共享 | 类型保真 | 大结果 |
+|---|---|---|---|---|---|
+| dbflux | 是（typed `Vec<Vec<Value>>`） | **O(N) 重分配**（编辑器又限 1 万行，掩盖了这一点） | 单消费者 | 强（Decimal/时间/JSON） | 不支持（截断） |
+| RustGrid | 是（`Arc<Vec<Vec<CellValue>>>`） | 每页新建整块 Arc（O(N)，封顶 20 万行） | 网格共享 | 中（7 变体，无 Decimal/时间） | 封顶 20 万 |
+| DBeaver | 是（`List<Object[]>`） | 分页 200，续取重跑 SQL | 单视图 | 强（JDBC 类型 + LOB 惰性） | 靠分页，不靠内存 |
+| dbdelve | 是（packed 文本） | O(页) | 单视图 | 弱（仅列级） | 强（内存最省） |
+| **本方案** | 是（分页 Arc 快照） | **O(1) 追加 + O(页数) 快照** | **是（主/对比/分组/洞察）** | 分阶段：先 String，后 typed | 三档 |
+
+本方案的"更优"只在三点上成立，也只在三点上要求验证：
+
+1. **追加不是 O(N)**——滚动取数 500 行/页时，dbflux/RustGrid 的整块 Arc 都会随页数变慢；
+2. **多消费者共享**——对比栏、分组页、洞察不需要各自复制一份；
+3. **可按档降级**——dbflux/RustGrid 到上限只能截断，我们有 DuckDB 可接。
+
+代价也要写清：**多一层消费面（`Snapshot::text`），所有读行的地方都要改用它**；`CellValue` 的 typed 化会牵动 300+ 夹具（放到阶段 2，且可用 `From<Vec<Vec<String>>>` 让夹具只改类型别名）。
+
+## 7. 落地刀序（每刀：分支 → 一刀 → 验证 → 提交 → 合 main → 删分支）
+
+| 刀 | 内容 | 验证（反向断言） |
+|---|---|---|
+| **A** | 列序视图化：删 `reorder_by` 搬行；delegate `set_data` 只收逻辑行 + `ViewColumns`；导出/复制按视图列序映射 | 切换列序前后 **行数据指针不变**（`String::as_ptr` 断言）；导出表头与数据列对齐 |
+| **B** | 版本门控：`ResultEntry` 加 `revision`（落库/追加/编辑 bump）；`GridPayload` 带 `(slot, revision)`；相同则跳过 `set_data` | 切签/固定/导出后，网格持有的行缓冲**指针与 entry 相同**；`sort/filter/列宽` 不再被重置 |
+| **C1** | `ResultBuffer` + `Snapshot`（**仍用 `String` 载体**）；`set_data` 换 `set_snapshot`；主网格/对比栏/分组/洞察全部持快照 | 追加 2 页后：旧页 `Arc::as_ptr` 不变、快照克隆计数 +1；常驻份数 = 1（用强引用计数断言） |
+| **C2** | 载体换 `Vec<CellValue>`（对齐 dbflux 类型集合：Decimal(String)/Date/Time/DateTime/Json/Bytes/BlobRef）；排序写类型比较器（Decimal 按 scale）；编辑 overlay | `NULL ≠ "NULL"`、`Float(1.0) ≠ "1"`、`Decimal("9.9") > "10.0"` 的排序断言；导出文本与阶段 1 逐字节一致 |
+| **D** | 分档：`TIER_SWITCH_BYTES` 触发 packed 档；`FETCH_HARD_CAP_BYTES` 触发落盘；补 DuckDB 按行号窗口读 | 100 万行落盘后窗口读回内容一致；Rust 堆不随行数增长 |
+
+> A/B 与类型无关，风险最低，先止血；C1 把"一份"变成结构保证；C2 才谈保真；D 才谈大结果。**不要先做 C2 再做 C1**——否则 300+ 夹具改两遍。
+
+## 8. 明确不做
+
+- **不做零转换投影**（`ValueRef<'a>` 直接借驱动缓冲）：生命周期绑到结果槽、跨 IPC 要物化、四驱各写一套 `RowSource`；收益（省掉 32 B/格）与代价不匹配，留作后续评估（见 `result-buffer-single-copy-design.md` §8.1）。
+- **不做"Arrow 为唯一来源"**：行式协议转列式是纯往返，已被 S0a 系列纠正。
+- **不改必要的边界复制**（导出缓冲、IPC、落盘）。
+- **不在本方案里导入/迁移/库间对比**（用户已划出的独立大块）。
+
+## 9. 待拍板（评审时定）
+
+1. **C1 载体**：先 `String` 还是直接 `CellValue`？我推荐先 `String`（隔离类型迁移风险），C2 再换——但若接受"一次做完"，可合并为单刀，代价是单刀体量大。
+2. **导出列序**：按视图列序（用户所见）还是逻辑列序（现状 `entry.columns`）？我推荐视图列序，并在 `encode` 里显式映射。
+3. **BLOB 阈值**：`BlobRef` 在多少字节以上不进内存（建议 1 MiB/格，与 DBeaver 的 LOB 惰性口径一致）。
+4. **A 刀是否顺带修 `delegate.rs:834` 的错误注释**（"网格不持有第二份真值"与事实不符）。
