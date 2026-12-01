@@ -47,6 +47,13 @@ impl Database for JdbcDriver {
         self.meta.clone()
     }
 
+    /// JDBC 面按「未知方言」处理：这条通道保底要接 SQL Server / Oracle 这类
+    /// **不认 `LIMIT/OFFSET`** 的库，引擎的窗口包装会直接语法错误。
+    /// 退回客户端跳行（取 `offset+page` 再切行）比拼错 SQL 强。
+    fn supports_offset_fetch(&self) -> bool {
+        false
+    }
+
     async fn list_catalogs(&self) -> Result<Vec<String>, CoreError> {
         Ok(vec![])
     }

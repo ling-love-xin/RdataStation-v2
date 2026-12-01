@@ -364,6 +364,24 @@ pub trait Database: Send + Sync {
     /// 获取数据源元数据
     fn meta(&self) -> DataSourceMeta;
 
+    /// 本驱动的方言是否原生支持引擎的**窗口包装**
+    /// （`SELECT * FROM (Q) rds_segment LIMIT n OFFSET m`，见 `engine::window_sql`）。
+    ///
+    /// 默认 `true`：四个内置驱动（PG / MySQL / SQLite / DuckDB）的方言都认
+    /// `LIMIT/OFFSET`，续取一页是服务端只算一页。
+    ///
+    /// 不认的驱动**必须覆盖为 `false`**——已知反例是 SQL Server（`LIMIT` 是语法错误，
+    /// 正解是 `OFFSET … FETCH NEXT` 或 `TOP`）。引擎见到 `false` 会退回
+    /// **客户端跳行**：取 `offset + page` 行，再由引擎切掉前 `offset` 行
+    /// （与 DBeaver 的 `setMaxRows(offset+limit)` + 跳行同一机制）。代价写明：
+    /// 跳过的行**客户端要收、服务端要算**，只是不会拼出语法错误，也不会把
+    /// 「语法错误」误报成「续取失败」。
+    ///
+    /// 为什么不按数据库族给：同 `DataSourceMeta` 的原则——按驱动实现给，不按族给。
+    fn supports_offset_fetch(&self) -> bool {
+        true
+    }
+
     /// 连接健康检查（ping）
     ///
     /// 执行轻量级查询验证连接是否存活。

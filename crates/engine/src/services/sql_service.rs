@@ -174,6 +174,34 @@ pub struct SqlExecuteOptions {
     pub after_row: Option<usize>,
 }
 
+/// 续取一页的落法（方言决定，不靠猜）
+///
+/// - [`Continuation::Windowed`]：方言认 `LIMIT/OFFSET`，套窗口，服务端只算一页；
+/// - [`Continuation::ClientSideSkip`]：方言不认（SQL Server / 插件未知方言），
+///   发**原句**并取 `offset + page` 行，再由引擎切掉前 `offset` 行；
+/// - [`Continuation::Whole`]：包不了（非查询 / 元信息语句），按原句整取。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Continuation {
+    Windowed(String),
+    ClientSideSkip,
+    Whole,
+}
+
+/// 续取的落法判定（纯函数：`supports_window` 来自驱动能力位，不读全局状态）
+fn continuation_plan(
+    supports_window: bool,
+    sql: &str,
+    offset: usize,
+    page: usize,
+) -> Continuation {
+    match window_sql(sql, page, offset) {
+        Some(wrapped) if supports_window => Continuation::Windowed(wrapped),
+        // 包得出来但方言不认：**不**发那条必然语法错误的 SQL，退回客户端跳行。
+        Some(_) => Continuation::ClientSideSkip,
+        None => Continuation::Whole,
+    }
+}
+
 /// 把一条查询套成**窗口**（`LIMIT n OFFSET m`）——分段抓取的取数方式
 ///
 /// 为什么套子查询而不是让驱动持游标：四个内置驱动的取数路径都是“一次拿全”，持游标要改四份
@@ -186,6 +214,10 @@ pub struct SqlExecuteOptions {
 ///
 /// 包装**不对外可见**：`execute_segment` / `execute_first_segment` 会把报错里的位置与回显的
 /// SQL 还原成用户的原句（见 [`unwrap_segment_error`]），界面上不会冒出 `rds_segment`。
+///
+/// **方言前提**：本函数只负责拼，**不判断**对方认不认。认不认由驱动能力位
+/// `Database::supports_offset_fetch()` 回答，续取落法见 [`continuation_plan`]：
+/// 认 → 用本函数的窗口；不认（SQL Server / 插件未知方言）→ 客户端跳行。
 pub fn window_sql(sql: &str, limit: usize, offset: usize) -> Option<String> {
     window_segment(sql, limit, offset).map(|window| window.sql)
 }
@@ -928,20 +960,31 @@ impl SqlService {
             if is_dql {
                 // 【续取】`after_row > 0` 且不是「取全部」：先跳行、再取一页。
                 //
-                // 跳行落在 SQL 里（`window_sql`）而不是驱动游标：四个内置驱动的取数路径
-                // 都是一次拿全，用窗口是四个方言都认的写法（取舍见 `window_sql` 注释）。
-                // 走到这里说明调用方明确要「从第 n 行再拿一页」，引擎不猜它想要什么。
-                let (fetch_sql, fetch_cap) = match options.after_row {
-                    Some(offset) if offset > 0 && !fetch_all => {
-                        let page = cap.unwrap_or(DEFAULT_FETCH_ROWS as u64) as usize;
-                        match window_sql(sql, page, offset) {
-                            Some(wrapped) => (wrapped, Some(page as u64)),
-                            // `is_dql` 已保证是查询；分类与包装算法不一致时按首屏处理，
-                            // 不编一个「续取成功」。
-                            None => (sql.to_string(), cap),
+                // 跳行有两条落法（**按驱动方言选，不靠猜**）：
+                // ① 方言认 `LIMIT/OFFSET`（四个内置驱动）→ 套窗口，服务端只算一页；
+                // ② 不认（SQL Server 走 JDBC/ODBC、插件方言未知）→ **客户端跳行**：
+                //    取 `offset + page` 行，再由引擎切掉前 `offset` 行
+                //    （同 DBeaver 的 `setMaxRows(offset+limit)` + 跳行）。
+                //    代价如实说：跳过的行客户端要收、服务端要算，但不会拼出语法错误。
+                let after_row_page = options
+                    .after_row
+                    .filter(|offset| *offset > 0)
+                    .filter(|_| !fetch_all)
+                    .map(|_| cap.unwrap_or(DEFAULT_FETCH_ROWS as u64) as usize);
+                let (fetch_sql, fetch_cap, client_skip) = match options.after_row {
+                    Some(offset) if after_row_page.is_some() => {
+                        let page = after_row_page.expect("filter 已保证有值");
+                        match continuation_plan(db.supports_offset_fetch(), sql, offset, page) {
+                            Continuation::Windowed(wrapped) => (wrapped, Some(page as u64), None),
+                            Continuation::ClientSideSkip => (
+                                sql.to_string(),
+                                Some(offset.saturating_add(page) as u64),
+                                Some((offset, page)),
+                            ),
+                            Continuation::Whole => (sql.to_string(), cap, None),
                         }
                     }
-                    _ => (sql.to_string(), cap),
+                    _ => (sql.to_string(), cap, None),
                 };
                 run_plain_paged(
                     &self.manager,
@@ -952,7 +995,15 @@ impl SqlService {
                     fetch_cap,
                 )
                 .await
-                .map(|(r, a)| (r, Some(a)))
+                .map(|(mut r, a)| {
+                    // 客户端跳行：把已取到的 `offset + page` 行切出这一段。
+                    // `Applied` 原样保留——它报的是**这次取数**的事实（取了多少、被
+                    // cap 截断与否），切行不改这些事实。
+                    if let Some((offset, page)) = client_skip {
+                        r.slice(offset, page);
+                    }
+                    (r, Some(a))
+                })
             } else {
                 run_plain(&self.manager, &db, sql, effective_timeout, &conn_key)
                     .await
@@ -1724,6 +1775,43 @@ mod tests {
 
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 【#7】方言能力位决定续取落法：认 `LIMIT/OFFSET` → 套窗口；不认 → 客户端跳行。
+    ///
+    /// 这条钉的是「**不靠猜**」：SQL Server 走 JDBC/ODBC 时不认 `LIMIT`，
+    /// 引擎不能再把 `SELECT * FROM (Q) … LIMIT n OFFSET m` 发过去。
+    #[test]
+    fn continuation_plan_respects_dialect_capability() {
+        let sql = "SELECT n FROM t";
+        match continuation_plan(true, sql, 500, 100) {
+            Continuation::Windowed(wrapped) => {
+                assert!(wrapped.contains("LIMIT 100"), "窗口必须带 LIMIT 100：{wrapped}");
+                assert!(
+                    wrapped.contains("OFFSET 500"),
+                    "窗口必须带 OFFSET 500：{wrapped}"
+                );
+            }
+            other => panic!("认方言时必须套窗口，实际 {other:?}"),
+        }
+        assert_eq!(
+            continuation_plan(false, sql, 500, 100),
+            Continuation::ClientSideSkip,
+            "方言不认窗口：退回客户端跳行，不发必然语法错误的 SQL"
+        );
+    }
+
+    /// 【#7】包不了的语句（元信息 / 非查询）不套窗口，也不落成客户端跳行。
+    #[test]
+    fn continuation_plan_keeps_whole_for_unwrappable_sql() {
+        assert_eq!(
+            continuation_plan(true, "EXPLAIN SELECT 1", 10, 5),
+            Continuation::Whole
+        );
+        assert_eq!(
+            continuation_plan(false, "EXPLAIN SELECT 1", 10, 5),
+            Continuation::Whole
+        );
     }
 
     /// 【续取】`after_row` = 已加载行数：跳过前 n 行再拿一页，末尾如实报到底。
