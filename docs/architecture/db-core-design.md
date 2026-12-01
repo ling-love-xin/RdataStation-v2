@@ -78,6 +78,45 @@
   - `server_cursor` 只有 `postgres_native` 为 `true`（`WITH HOLD` 游标 + 单连接）；
   - 其余三库无游标概念 → 走无状态分页（`FetchOp::First/Next{offset}`）。
 
+### 4.1 新增一个驱动要写什么（插件 / SDK 契约）
+
+**渲染永远只有宿主一份**——这是类型层面的事实，不是约定：
+
+- `crates/result_panel/Cargo.toml:9-18` 的生产依赖是 `gpui-kit / engine / workbench_shell / exec-channel / shared / chrono / tracing / serde_json / serde / regex`，**不含 `rds-driver`**；`arrow` 只在 `[dev-dependencies]`（`:36-42`）。驱动数量对渲染层不可见。
+- 渲染读的是 `ResultEntry`（`store/entry.rs:296-374`）与 `FetchFacts`（`exec-channel`），不读任何驱动类型。
+- 驱动与宿主之间只有一个类型面：`Page { columns, rows: PageRows::{Values|Arrow}, applied }`（`driver/src/fetch.rs:306-315`）。
+
+**必写三项**（`trait Database`，`traits.rs:275-395`）：
+
+| 项 | 作用 | 位置 |
+| --- | --- | --- |
+| `query(&str) -> QueryResult` | 唯一数据出入口：行放 `rows`，或 Arrow 放 `batches` | `traits.rs:279` |
+| `meta() -> DataSourceMeta` | 能力声明；`supports_arrow` 决定页类型走哪条 | `traits.rs:364` |
+| `begin_transaction()` | 不支持就显式 `NotSupported`，不许静默退化成「没有事务」 | `traits.rs:361`；`sidecar/driver.rs:1325-1338` 即此例 |
+
+**可选覆写**：
+
+- `execute_paged`（`traits.rs:318-358`）：默认实现 = 调 `query()` 一次、推一页、`Applied::complete`。**只有对端有真实分页 / 上限语义才覆写**。sidecar 覆写了（`sidecar/driver.rs:1230-1323`），因为必须把 `has_more / truncated` 翻进 `Applied`，否则超过 `max_rows` 的结果被静默截断（`:1212-1217` 自述这是一处已知失真）。
+- `cursor_session`（`traits.rs:387`）：实现了才许声明 `server_cursor: true`，且必须进白名单（`fetch.rs:602`），否则守护测试红。
+- 元数据树（`list_catalogs / list_schemas / list_tables / list_columns`）：导航要显示才写。
+
+**驱动不用写**：格式化、类型→显示文本、NULL 呈现、截断提示文案、分页策略、降级判断——全在宿主（`store/entry.rs`、`grid/`、`grid/status.rs`）。
+
+**驱动自己承担的两件事（属「协议差异」，不属「渲染差异」）**：原生类型→`Value`/`FactValue` 的解码；原生错误→`CoreError` 的映射。
+
+**现状**：`wasm/driver.rs:30` 与 `jdbc/driver.rs:30` 是桩（`query` 返回 `NotSupported`）；真正能出数的是 sidecar 通道（`plugin/src/sidecar/driver.rs:1154` `impl Database for SidecarDatabase`；`:854` `into_query_result` 只填 `batches`；`:1317-1321` 推 `Page { rows: PageRows::Arrow }`）。所以「插件新增一个库」= 在 sidecar 端写一个实现 + 宿主侧零改动。
+
+### 4.2 DuckDB 原生 Arrow 直读（S0c，待落）
+
+能力已在：`duckdb = { version = "=1.20001.0", features = ["appender-arrow"] }`（`Cargo.toml:154`），该 feature 带 `Statement::query_arrow`（`Cargo.toml:147-150` 注释即此用途；crate 侧 `duckdb-1.20001.0/src/arrow_batch.rs:13-48`）。
+
+当前驱动走「行 → Arrow 转置」：`duckdb.rs:502/685` 调 `shared::duckdb_rows_to_arrow(&columns, &row_data)`。S0c = 换成 `stmt.query_arrow([])?.collect::<Vec<RecordBatch>>()`，列名取 `stmt.columns()`，直接推 `PageRows::Arrow`。
+
+- **收益**：省一次全量转置；类型保真（Arrow schema 带 DECIMAL / DATE / TIMESTAMP）；与分析引擎 `append_record_batch`（`duckdb_service.rs:274-282`）同构，结果集→分析表零转换。
+- **前提**：必须排在 S0a-2（`QueryResult` 枚举化）之后，否则 `with_batches`（`models.rs:95-105`）会把 Arrow 反展开成行，收益被吃掉一半。
+- **等价性**：`Arrow<'stmt>` 生命周期绑 statement，`collect()` 物化整批——与现在一次拿全行为相同，不新增峰值。
+- **错误映射**：`query_arrow` 失败要走 `duckdb_query_arrow_error`，映射为 `CoreError`。
+
 ## 5. 执行层
 
 `SqlService::execute`（`sql_service.rs:600` 起）顺序固定：
@@ -174,7 +213,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | --- | --- | --- | --- |
 | 1 | 「取下一段 / 取全部」按钮仍 `Plan::Unrouted`，宿主 `Reply::Unrouted => {}` | `editor_result_exec.rs:426`、`editor_result_view.rs:838` | 刀 1b：`FetchMore/FetchAll → Plan::Run(+after_row/all)`，改掉 `:344-354` 的 Unrouted 断言 |
 | 2 | 两次全量复制（borrow + clone） | `editor_ports/sql.rs:157,190`、`editor_result.rs:35-39` | 改 move：`QueryResult` 消费式转 `TableData`；`entry_of` 直接接 `CellValue` |
-| 3 | Arrow 与展开行双存 | `shared/src/models.rs:95-105` | `with_batches` 懒展开，Arrow 批次为唯一来源 |
+| 3 | Arrow 与展开行双存（`QueryResult` 同时持 `batches` 与展开后的 `rows`） | `shared/src/models.rs:22-36,95-105` | 枚举化 `QueryPayload = Rows \| Batches`（设计稿 S0a-2 / R4），编译期杜绝双存。**不写「Arrow 为唯一来源」**：PG/MySQL/SQLite 原生行式，载体由驱动协议决定（`result-buffer-single-copy-design.md` §3） |
 | 4 | 权威表示全字符串化（每格 ~32-40B） | `store/entry.rs:352` 自认 | `ResultEntry` 改持原值；显示期 `as_display()`；`nulls` 位图退役 |
 | 5 | 类型族窄（无 Decimal / Date / Time / Timestamp） | `shared/src/fact.rs:25-32`（`Date32 → Other` 断言 `:632-633`） | 扩 `FactKind` 与 `CellValue`，同步 Arrow 映射 |
 | 6 | `fetch_all` 无内存上界 | `fetch_exec.rs:123`（`cap.unwrap_or(u64::MAX)`） | 双闸门：1M 行 ∧ 256MB（**内存数值待拍板**），触发时 `ClientSideStop` + 原因「内存预算」 |
@@ -182,6 +221,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 8 | `CursorSession` 定位未成文，易被误读为「所有驱动都要有」 | `driver/src/fetch.rs:25-26` | 文档 + 能力表写死「可选加速」；补 PG cursor vs OFFSET 的耗时/内存量化 |
 | 9 | 插件协议缺 `query.close`，`StreamData/StreamEof` 宿主无消费者 | `plugin/src/sidecar/driver.rs:1315` 自认；`runtime.rs:39` 只打 debug | 补关闭语义；或明确「不接终端面板」并从协议删字段 |
 | 10 | 文档失真：`duckdb/federation/bridge.rs:15` 仍称「复用 `execute_segment` 分页」 | `window_sql`/`execute_segment` 生产调用点为 0 | 改注释指向真实链路（`fetch_exec`） |
+| 11 | DuckDB 结果走「行 → Arrow 转置」而非引擎原生 Arrow（优化项，非缺陷） | `duckdb.rs:502/685`；`Cargo.toml:154` 已启 `appender-arrow` | S0c：`Statement::query_arrow` 直读（§4.2），排在 S0a-2 之后 |
 
 ---
 
