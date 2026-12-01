@@ -106,16 +106,18 @@
 
 **现状**：`wasm/driver.rs:30` 与 `jdbc/driver.rs:30` 是桩（`query` 返回 `NotSupported`）；真正能出数的是 sidecar 通道（`plugin/src/sidecar/driver.rs:1154` `impl Database for SidecarDatabase`；`:854` `into_query_result` 只填 `batches`；`:1317-1321` 推 `Page { rows: PageRows::Arrow }`）。所以「插件新增一个库」= 在 sidecar 端写一个实现 + 宿主侧零改动。
 
-### 4.2 DuckDB 原生 Arrow 直读（S0c，待落）
+### 4.2 DuckDB 原生 Arrow 直读（S0c，已落 `60af5f64`）
 
-能力已在：`duckdb = { version = "=1.20001.0", features = ["appender-arrow"] }`（`Cargo.toml:154`），该 feature 带 `Statement::query_arrow`（`Cargo.toml:147-150` 注释即此用途；crate 侧 `duckdb-1.20001.0/src/arrow_batch.rs:13-48`）。
+能力已在：`duckdb = { version = "=1.20001.0", features = ["appender-arrow"] }`（`Cargo.toml:154`），该 feature 带 `Statement::query_arrow` / `stream_arrow`（`Cargo.toml:147-150` 注释即此用途；crate 侧 `duckdb-1.20001.0/src/arrow_batch.rs`）。
 
-当前驱动走「行 → Arrow 转置」：`duckdb.rs:502/685` 调 `shared::duckdb_rows_to_arrow(&columns, &row_data)`。S0c = 换成 `stmt.query_arrow([])?.collect::<Vec<RecordBatch>>()`，列名取 `stmt.columns()`，直接推 `PageRows::Arrow`。
+落地前驱动走「行 → Arrow 转置」：`duckdb.rs` 调 `shared::duckdb_rows_to_arrow(&columns, &row_data)`。S0c 换成 `stmt.stream_arrow` 批级直读，列名取执行后的 `stmt.column_name(i)`，直接推 `PageRows::Arrow`。
+
+**为什么是 `stream_arrow` 而不是 `query_arrow`**：`Arrow` 迭代器在取批 / 转 Arrow 失败时 `panic!`（`arrow_batch.rs:48`），错误退化成 `JoinError`；`ArrowStream` 把同样条件作为 `Err` 项返回（`arrow_batch.rs:78-96`），错误保真不受损。
 
 - **收益**：省一次全量转置；类型保真（Arrow schema 带 DECIMAL / DATE / TIMESTAMP）；与分析引擎 `append_record_batch`（`duckdb_service.rs:274-282`）同构，结果集→分析表零转换。
-- **前提**：必须排在 S0a-2（`QueryResult` 枚举化）之后，否则 `with_batches`（`models.rs:95-105`）会把 Arrow 反展开成行，收益被吃掉一半。
-- **等价性**：`Arrow<'stmt>` 生命周期绑 statement，`collect()` 物化整批——与现在一次拿全行为相同，不新增峰值。
-- **错误映射**：`query_arrow` 失败要走 `duckdb_query_arrow_error`，映射为 `CoreError`。
+- **分页**：`RecordBatch::slice` 零拷贝切窗口——整批在 skip 之前的直接丢，跨边界那批切出 `[local_start, local_start+take)`；「多要一行」仍是到底判据，出页前裁掉。
+- **前提**：排在 S0a-2（`QueryResult` 枚举化）之后，否则 `with_batches` 会把 Arrow 反展开成行，收益被吃掉一半。
+- **`scanned_hint` 口径**：批级一次交付 2048 行，报下界 `min(已交付行数, skip+want+1)`，与逐行通道「读到 n+1 就停」一致（`driver/tests/duckdb_paged_fetch.rs` 断言 `Some(501)` 即守此口径）。
 
 ## 5. 执行层
 
@@ -211,7 +213,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 
 | # | 问题 | 证据 | 处理方向 |
 | --- | --- | --- | --- |
-| 1 | 「取下一段 / 取全部」按钮仍 `Plan::Unrouted`，宿主 `Reply::Unrouted => {}` | `editor_result_exec.rs:426`、`editor_result_view.rs:838` | 刀 1b：`FetchMore/FetchAll → Plan::Run(+after_row/all)`，改掉 `:344-354` 的 Unrouted 断言 |
+| 1 | ~~「取下一段 / 取全部」按钮仍 `Plan::Unrouted`~~ | ~~`editor_result_exec.rs:426`、`editor_result_view.rs:838`~~ | **已兑现**（`ce3a71e2`）：`FetchDirective{after_row,all}` 随 `ExecRequest` 全链透传；`FetchMore → Run(Append)`、`FetchAll → Run(Replace)`；`AskFetchAll` 由宿主按 `can_fetch_more` 弹确认 / 回「已经取完了」 |
 | 2 | 两次全量复制（borrow + clone） | `editor_ports/sql.rs:157,190`、`editor_result.rs:35-39` | **已兑现**：S0a-1（`15c25173`）+ S0a-1b（信封消费式落库）——`QueryResult` 消费式转 `TableData`；`entry_of` 按值接信封，`CellValue`/`Text` 行值整页 move |
 | 3 | Arrow 与展开行双存（`QueryResult` 同时持 `batches` 与展开后的 `rows`） | ~~`shared/src/models.rs:22-36,95-105`~~ | **已兑现**（S0a-2）：`QueryResult` 枚举化 `payload: QueryPayload = Rows \| Batches`，`with_batches` 不再预展开行值，`total_rows` 字段与 `recompute_computed_fields` 删除（行数从载荷现算），编译期杜绝双存。载体由驱动协议决定，不写「Arrow 为唯一来源」（`result-buffer-single-copy-design.md` §3） |
 | 4 | 权威表示全字符串化（每格 ~32-40B） | `store/entry.rs:352` 自认 | `ResultEntry` 改持原值；显示期 `as_display()`；`nulls` 位图退役 |
@@ -221,7 +223,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 8 | `CursorSession` 定位未成文，易被误读为「所有驱动都要有」 | `driver/src/fetch.rs:25-26` | 文档 + 能力表写死「可选加速」；补 PG cursor vs OFFSET 的耗时/内存量化 |
 | 9 | 插件协议缺 `query.close`，`StreamData/StreamEof` 宿主无消费者 | `plugin/src/sidecar/driver.rs:1315` 自认；`runtime.rs:39` 只打 debug | 补关闭语义；或明确「不接终端面板」并从协议删字段 |
 | 10 | 文档失真：`duckdb/federation/bridge.rs:15` 仍称「复用 `execute_segment` 分页」 | `window_sql`/`execute_segment` 生产调用点为 0 | 改注释指向真实链路（`fetch_exec`） |
-| 11 | DuckDB 结果走「行 → Arrow 转置」而非引擎原生 Arrow（优化项，非缺陷） | `duckdb.rs:502/685`；`Cargo.toml:154` 已启 `appender-arrow` | S0c：`Statement::query_arrow` 直读（§4.2），排在 S0a-2 之后 |
+| 11 | ~~DuckDB 结果走「行 → Arrow 转置」而非引擎原生 Arrow~~ | ~~`duckdb.rs:502/685`~~；`Cargo.toml:154` 已启 `appender-arrow` | **已兑现**（`60af5f64`，S0c）：`stmt.stream_arrow` 批级直读（可失败迭代，不用会 panic 的 `query_arrow`）；分页靠批切片；`scanned_hint` 取下界 `min(交付, skip+want+1)` |
 
 ---
 
