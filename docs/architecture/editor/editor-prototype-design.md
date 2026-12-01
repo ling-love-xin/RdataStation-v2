@@ -287,14 +287,14 @@
 
 | 扩展名 | 语言 | 高亮 | 执行 |
 | --- | --- | --- | --- |
-| `.py` | Python | 🟡（grammar，需开 `tree-sitter-python` feature） | ✅ 外部解释器（缺则入口不亮） |
+| `.py` | Python | ✅（`tree-sitter-python`，2026-12-01 刀 1 起已开） | ✅ 外部解释器（缺则入口不亮） |
 | `.r` | R | ❌（组件库 `Language` 枚举**无 R**） | ✅ 外部解释器（缺则入口不亮） |
 | `.rs` | Rust | 🟡（grammar，需开 `tree-sitter-rust` feature） | ✅ Extism/WASM（需工具链） |
 | `.md` | Markdown | 🟡（grammar，需开 `tree-sitter-markdown` feature） | ❌ |
 | `.json` | JSON | ✅（组件库无条件内置） | ❌ |
 | `.log` / `.txt` 等 | 纯文本 | ❌（无 grammar） | ❌ |
 
-> **高亮诚实档位（2026-10-11 核实）**：组件库 grammar 全靠 feature 开关（`gpui-kit` 的 `tree-sitter` 不在 default；本仓各 crate 只开 `test-support`）——**当前构建未启用任何 grammar**，通用模式打开 `.py` / `.md` / `.rs` 等实际是纯文本无色；`R` 连 grammar 都没有（`Language` 枚举无此变体）。通用模式高亮（含 feature 开启与语言注册）是**实现侧要补的**（与 SQL 语义高亮无关——SQL 走自研词法 provider，已接线）。
+> **高亮诚实档位（2026-12-01 更新）**：2026-10-11 核实时组件库 grammar 未开（`tree-sitter` 不在 default），`.py` / `.md` / `.rs` 全是纯文本无色。**刀 1（2026-12-01）已开 `tree-sitter-python` + `tree-sitter-sql`**——`.py` 现在真上色（`crates/editor/ui/tests/ts_highlight.rs::python_source_is_highlighted` 断言拿到 keyword/function 词汇名，不是 inert 空跑）。`.rs` / `.md` 仍未开：grammar 按语言单独开（不引 `tree-sitter-languages` 全家桶），需要时加一行 feature 即可。**SQL 不交给 tree-sitter**：主语种仍是自研词法器（写不完的 SQL 也能着色）；`tree-sitter-sql` 只作 >1 MB 文档的兜底（方案 A，`body/mod.rs` 的降级路由）。
 
 - 「只读 ⓘ」仅在文档只读时出现；只读时编辑区不可输入、无补全。
 - 用途：打开任意文本 / 日志 / 草稿箱的 `.md` `.txt`（`.csv` / `.xlsx` 走共用表格，§1.5 B）；也是"SQL → 通用"降级后的形态（结果保留但标灰，连接已断开）。

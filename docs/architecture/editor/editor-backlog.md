@@ -216,7 +216,7 @@ DBeaver 式参数绑定（B16，2026-10-24 盘点确认已落地）→
 
 ### A 方案：SQL 语法上下文自研封装（2026-10-27 落地，commit 见本线提交）
 
-- **动机**：不装 tree-sitter-sql（避免「内核 grammar 理解 vs 自研 sqlglot 理解」两套偏差），
+- **动机**：不装 tree-sitter-sql（避免「内核 grammar 理解 vs 自研 sqlglot 理解」两套偏差；2026-12-01 刀 1 起 `tree-sitter-sql` 已编入但**只作 >1 MB 兜底**，SQL 上下文仍走本 provider），
   字符串/注释判定**收口到自研词法器**，与高亮同源。
 - **落地**：① vendor patch `gpui-component/input/syntax_context.rs` 新增
   `register_syntax_context_provider`（自定义 provider **优先于** tree-sitter grammar；
