@@ -29,11 +29,29 @@ impl ResultGridDelegate {
     /// 【C8c】这一格（视图行 / 视图列）是不是真 NULL —— 渲染 / 量宽共用这一条
     ///
     /// 真值档：底层行按 validity 位图（字符串 `"NULL"` 不是 NULL）；
-    /// 本地行 / 数组子行 / 转置视图 / 行号槽没有真值来源，退回文本判据（`NullBits::is_null`
+    /// 转置视图按锚定行该列的真值；编辑 overlay 置 NULL 以 overlay 为准；
+    /// 本地行 / 数组子行 / 行号槽没有真值来源，退回文本判据（`NullBits::is_null`
     /// 自带回落，越界也不 panic）。
     pub fn cell_is_null(&self, row_ix: usize, col_ix: usize, text: &str) -> bool {
-        if self.transposed || Self::is_row_number(col_ix) {
+        if Self::is_row_number(col_ix) {
             return text == ::shared::NULL_TEXT;
+        }
+        // 【P2-4】转置视图：第 1 列是列名（没有真值），其余格取锚定行该列的真值；
+        // 编辑 overlay 优先（与正向视图同一口径）
+        if self.transposed {
+            let Some(data_col) = self.transpose_columns().get(row_ix).copied() else {
+                return text == ::shared::NULL_TEXT;
+            };
+            if col_ix == 1 {
+                return text == ::shared::NULL_TEXT;
+            }
+            return match self.transpose_row {
+                RowRef::Data(data_ix) => match self.edits.get(&(data_ix, data_col)) {
+                    Some(edit) => edit.is_none(),
+                    None => self.nulls.is_null(data_ix, data_col, text),
+                },
+                _ => text == ::shared::NULL_TEXT,
+            };
         }
         let column = self.data_column(col_ix - 1);
         // 【所有权 C4】编辑 overlay 里"置为 NULL"的格子：真值以 overlay 为准（基座不动）
