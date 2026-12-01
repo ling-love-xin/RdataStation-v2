@@ -1,0 +1,76 @@
+// 责任: 工具栏右对齐簇内容模型的行为合同——三格各自何时出现、文案取自哪个事实、只读提示两种态。
+//
+// 全部是纯函数断言（`chrome::toolbar_right::build` 不碰窗口、不碰 `Button`），
+// 窗口级的"真画出来了没有"由 `tests/panel_view.rs` 的 `the_toolbar_right_cluster_...` 负责。
+
+use editor_model::channel::ExecChannel;
+use editor_model::ids::{ConnRef, KernelRef};
+use editor_model::session::{ExecTarget, RunSpec};
+use rds_editor_ui::chrome::toolbar_right;
+
+#[test]
+fn no_binding_means_no_channel_and_no_connection_slot() {
+    // 只读会话：即使调用方硬塞一个通道，也不该摆出"在哪跑"和"连的谁"
+    let cluster = toolbar_right::build(None, Some(ExecChannel::Source), Some("sales"), false);
+    assert!(cluster.channel().is_none(), "没有执行器就不谈在哪跑");
+    assert!(cluster.connection().is_none(), "没有执行器就没有连接可摆");
+    assert!(!cluster.user_lock());
+    assert_eq!(cluster.lock_tooltip(), "编辑（点击切换为只读）");
+}
+
+#[test]
+fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
+    let target = ExecTarget::Connection(ConnRef::new("conn-1"));
+
+    let bare = toolbar_right::build(Some(&target), Some(ExecChannel::Source), None, false);
+    assert_eq!(bare.channel().expect("通道格").text(), "源库");
+    assert_eq!(
+        bare.channel().expect("通道格").tooltip(),
+        "执行通道：源库",
+        "提示要说清这格是通道"
+    );
+    // 连接槽用的是 `ExecTarget::label()` 的原文：不编连接显示名
+    assert_eq!(bare.connection().expect("连接格").text(), "连接 conn-1");
+    assert_eq!(
+        bare.connection().expect("连接格").tooltip(),
+        "当前连接：连接 conn-1"
+    );
+
+    let bound = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Federated),
+        Some("sales"),
+        false,
+    );
+    assert_eq!(bound.channel().expect("通道格").text(), "联邦", "通道跟着事实走");
+    assert_eq!(
+        bound.connection().expect("连接格").text(),
+        "连接 conn-1 · sales",
+        "绑了 schema 就拼在后面（与状态栏同一口径）"
+    );
+}
+
+#[test]
+fn a_process_or_kernel_target_uses_its_own_label() {
+    let process = ExecTarget::Process(RunSpec::new("python"));
+    let cluster = toolbar_right::build(Some(&process), None, None, true);
+    assert!(cluster.channel().is_none(), "没给通道就不摆通道格");
+    assert_eq!(cluster.connection().expect("连接格").text(), "python");
+    assert!(cluster.user_lock());
+    assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
+
+    let kernel = ExecTarget::Kernel(KernelRef::new("k-7"));
+    let cluster = toolbar_right::build(Some(&kernel), Some(ExecChannel::Source), None, false);
+    assert_eq!(cluster.connection().expect("连接格").text(), "内核 k-7");
+}
+
+#[test]
+fn a_blank_schema_is_not_rendered_as_a_binding() {
+    // 上游 `with_schema` 已把空白串归一成 `None`；纯函数层也自护，
+    // 免得出现 `连接 conn-1 · ` 这种尾巴
+    let target = ExecTarget::Connection(ConnRef::new("conn-1"));
+    for blank in [Some(""), Some("   ")] {
+        let cluster = toolbar_right::build(Some(&target), Some(ExecChannel::Source), blank, false);
+        assert_eq!(cluster.connection().expect("连接格").text(), "连接 conn-1");
+    }
+}

@@ -24,6 +24,10 @@ fn each_dimension_locks_on_its_own() {
     let connection = ReadOnly::NONE.with_connection(true);
     assert_eq!(connection.first(), Some(LockCause::Connection));
 
+    let user = ReadOnly::NONE.with_user(true);
+    assert!(user.locked() && !user.can_edit());
+    assert_eq!(user.first(), Some(LockCause::User));
+
     let too_large = ReadOnly::from_tier(FileTier::for_size(HUGE_FILE_BYTES));
     assert!(too_large.locked());
     assert_eq!(too_large.first(), Some(LockCause::TooLarge));
@@ -65,6 +69,24 @@ fn badge_names_the_cause_when_nothing_else_can() {
         ReadOnly::NONE.with_connection(true).status_text(),
         Some("只读 · 连接为只读")
     );
+    // 用户自己切的开关要说出"是你自己切的"，不能冒充"查看态文档"
+    assert_eq!(
+        ReadOnly::NONE.with_user(true).status_text(),
+        Some("只读 · 手动切换")
+    );
+}
+
+#[test]
+fn user_lock_does_not_impersonate_a_view_only_document() {
+    // 两维同时成立时说查看态（文档本身的属性压过用户自己的开关）；
+    // 关掉查看态之后，用户那一维必须还在——不能顺手被一起清掉。
+    let both = ReadOnly::NONE.with_view_only(true).with_user(true);
+    assert_eq!(both.first(), Some(LockCause::ViewOnly));
+
+    let user_only = both.with_view_only(false);
+    assert_eq!(user_only.first(), Some(LockCause::User));
+    assert!(user_only.user, "关别的维不该动用户开关");
+    assert_eq!(user_only.status_text(), Some("只读 · 手动切换"));
 }
 
 #[test]
@@ -73,6 +95,7 @@ fn cause_texts_are_never_empty() {
         LockCause::Project,
         LockCause::TooLarge,
         LockCause::ViewOnly,
+        LockCause::User,
         LockCause::Connection,
     ] {
         assert!(!cause.text().is_empty(), "原因要给界面展示，不能空");

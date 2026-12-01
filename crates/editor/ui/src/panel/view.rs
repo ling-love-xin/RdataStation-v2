@@ -22,6 +22,7 @@ use editor_model::recovery::SavedDoc;
 use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::menu::PopupMenuItem;
@@ -33,7 +34,7 @@ use gpui_kit::*;
 use super::{dispatch, EditorPanel};
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
-use crate::chrome::{template_picker, toolbar, toolbar_customize, TemplateRow};
+use crate::chrome::{template_picker, toolbar, toolbar_customize, toolbar_right, TemplateRow};
 use crate::commands;
 use crate::dialogs::bookmark_note;
 
@@ -115,6 +116,9 @@ pub struct EditorView {
     panel: EditorPanel,
     body: Entity<EditorBody>,
     focus: FocusHandle,
+    /// 这份文档的语言档案（状态栏语言段直接读它的展示名，
+    /// 不再回注册表查一次：同一份档案在 `new` 时已经确定了）
+    profile: &'static LangProfile,
     sink: Option<CommandSink>,
     on_change: Option<ChangeSink>,
     /// 宿主注入的模板表（空 = 工具栏「插入模板」置灰；本层不查存储）
@@ -159,6 +163,7 @@ impl EditorView {
             panel,
             body,
             focus: cx.focus_handle(),
+            profile,
             sink: None,
             on_change: None,
             templates: Vec::new(),
@@ -191,7 +196,17 @@ impl EditorView {
     ///
     /// 面板快照与**内核只读位**必须一起走：只翻快照不翻内核，正文照样能敲字，
     /// 状态栏又已经写着"只读"——那是最糟的一种不一致。变化才发事件与重绘（每帧调也不会抖动）。
+    ///
+    /// `user` 一维**按位合并**：它是用户自己在工具栏上切的那一下（[`Self::toggle_user_lock`]），
+    /// 宿主推快照时并不认识这一维，整份覆盖会把刚点下的 roLock 悄悄抹掉。
     pub fn set_lock(&mut self, lock: ReadOnly, cx: &mut Context<Self>) {
+        // 宿主快照不带 `user` 维（它不认识工具栏那个开关）：按位合并，保住用户自己的那一下
+        let merged = lock.with_user(self.panel.lock().user);
+        self.apply_lock(merged, cx);
+    }
+
+    /// 把一份**完整**锁快照落到面板与内核（内部唯一落点，不做 `user` 合并）
+    fn apply_lock(&mut self, lock: ReadOnly, cx: &mut Context<Self>) {
         if !self.panel.set_lock(lock) {
             return;
         }
@@ -200,6 +215,21 @@ impl EditorView {
             .update(cx, |body, cx| body.set_read_only(read_only, cx));
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
+    }
+
+    /// 用户只读开关（工具栏 roLock）：只翻 `user` 一维，其余锁原样保留
+    ///
+    /// 语义是"我现在只想看"：不改文档身份、不改项目锁；再点一下回到可编辑。
+    /// 走 `apply_lock` 而不是 `set_lock`——后者的合并会把这个刚翻的值当"宿主不认识的那一维"
+    /// 用旧值盖回去，点一下就成了空转。
+    pub fn toggle_user_lock(&mut self, cx: &mut Context<Self>) {
+        let lock = self.panel.lock();
+        self.apply_lock(lock.with_user(!lock.user), cx);
+    }
+
+    /// 用户是否手动切成了只读（工具栏 roLock 的按下态）
+    pub fn user_locked(&self) -> bool {
+        self.panel.lock().user
     }
 
     /// 注入命令出口（重复注入以后一次为准）
@@ -765,6 +795,21 @@ impl EditorView {
         toolbar_customize::render(cx.entity())
     }
 
+    /// 本帧右对齐簇（通道 / 连接 / 只读开关的文案与按下态）
+    ///
+    /// 三格的事实来源全是会话绑定与锁快照：本层不查连接池、不问存储。
+    /// `···` 不在这里——它是视图偏好入口，渲染上固定在最右、不随簇移动。
+    pub fn right_cluster(&self) -> toolbar_right::RightCluster {
+        let session = self.panel.session();
+        toolbar_right::build(
+            session.exec(),
+            // 没有执行器时不提通道（"在哪跑"要有执行器才有意义）
+            session.backend().map(|_| session.channel()),
+            session.schema(),
+            self.user_locked(),
+        )
+    }
+
     /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）
     ///
     /// 展开段与折叠段的组首都用它：折叠只改变"摆在哪"，不另立一条点击路径。
@@ -811,6 +856,9 @@ impl EditorView {
                 column: (column as u32).saturating_add(1),
             }),
             selections,
+            // 语言名取档案的展示名（`SQL` / `Python` / `纯文本` / `Markdown`）：
+            // 它就是注册表里那份档案的 label，不另做一套界面别名
+            language: Some(self.profile.label),
             diagnostics: Some(&diagnostics),
         })
     }
@@ -828,11 +876,17 @@ fn tone_color(tone: Tone, theme: &Theme) -> Hsla {    let colors = &theme.colors
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.toolbar(cx);
+        let cluster = self.right_cluster();
         let status = self.status(cx);
         // 自定义入口要 `&mut Context`（trigger 里挂实体），先于 `cx.theme()` 的不可变借用算好
         let customize = self.render_toolbar_customize(cx);
+        // 工具栏横向滚动句柄：与旧栈同用窗口级 keyed state，重绘之间不重置偏移
+        let scroll_handle: ScrollHandle = window
+            .use_keyed_state("editor-toolbar-scroll", cx, |_, _| ScrollHandle::default())
+            .read(cx)
+            .clone();
         let theme = cx.theme();
         let entity = cx.entity();
 
@@ -976,6 +1030,135 @@ impl Render for EditorView {
             this.handle(commands::ToggleLsp::TAG, window, cx);
         }));
 
+        // 工具栏：左边是可横向滚动的按钮区（溢出时两端浮出箭头），右边是固定右对齐簇，
+        // 最右是 `···` 定制入口。滚区独占弹性宽度：窄窗口先挤按钮区，不动右簇。
+        let offset_x = scroll_handle.offset().x;
+        let max_off = scroll_handle.max_offset().x;
+        // 内容宽于视口时 `max_offset` 为负（与 offset 同向，与旧栈同一判据）
+        let has_overflow = max_off < Pixels::from(0.);
+        let show_left = has_overflow && offset_x < Pixels::from(0.);
+        let show_right = has_overflow && offset_x > max_off;
+        // 单步约五个小图标按钮宽（工具栏 small 档按钮 ≈32px）
+        let arrow_step = Pixels::from(160.);
+        let mut viewport_box = div()
+            .id("editor-toolbar-viewport-box")
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .id("editor-toolbar-viewport")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    // 原生横向滚动而不是 kit `Scrollable`：后者把内层元素 id 换成 `(id,"content")`，
+                    // `editor-toolbar-customize` 等会脱离测试观测（旧栈实测结论，行为与 TabBar 同构）
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll_handle)
+                    .child(toolbar),
+            );
+        if show_left {
+            let handle = scroll_handle.clone();
+            viewport_box = viewport_box.child(
+                div()
+                    .absolute()
+                    .left(Pixels::from(0.))
+                    .top(Pixels::from(2.))
+                    .bottom(Pixels::from(2.))
+                    .v_flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Button::new("editor-toolbar-scroll-left")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ChevronLeft)
+                            .tooltip("向左滚动工具栏")
+                            .bg(theme.colors.background.opacity(0.9))
+                            .on_click(move |_, _, _| {
+                                // 回看左侧：offset 趋近 0，最左即 0
+                                let cur = handle.offset().x;
+                                let next = (cur + arrow_step).min(Pixels::from(0.));
+                                handle.set_offset(point(next, Pixels::from(0.)));
+                            }),
+                    ),
+            );
+        }
+        if show_right {
+            let handle = scroll_handle.clone();
+            viewport_box = viewport_box.child(
+                div()
+                    .absolute()
+                    .right(Pixels::from(0.))
+                    .top(Pixels::from(2.))
+                    .bottom(Pixels::from(2.))
+                    .v_flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Button::new("editor-toolbar-scroll-right")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ChevronRight)
+                            .tooltip("向右滚动工具栏")
+                            .bg(theme.colors.background.opacity(0.9))
+                            .on_click(move |_, _, _| {
+                                // 看右侧：offset 减小（更负），最右 clamp 到 max_offset
+                                let cur = handle.offset().x;
+                                let next = (cur - arrow_step).max(max_off);
+                                handle.set_offset(point(next, Pixels::from(0.)));
+                            }),
+                    ),
+            );
+        }
+
+        // 右对齐簇：通道 / 连接 / 只读开关。前两格只显示（切换要重装配执行目标，属会话层），
+        // 置灰态配合 tooltip 说明"这是当前事实而不是可点入口"——不摆点了没反应的按钮。
+        let mut right = div()
+            .id("editor-toolbar-right")
+            .test_support()
+            .h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1();
+        if let Some(slot) = cluster.channel() {
+            right = right.child(
+                Button::new("editor-toolbar-channel")
+                    .ghost()
+                    .small()
+                    .label(slot.text().to_string())
+                    .tooltip(slot.tooltip().to_string())
+                    .debug_selector(|| "editor-toolbar-channel".to_string())
+                    .disabled(true),
+            );
+        }
+        if let Some(slot) = cluster.connection() {
+            right = right.child(
+                Button::new("editor-toolbar-connection")
+                    .ghost()
+                    .small()
+                    .label(slot.text().to_string())
+                    .tooltip(slot.tooltip().to_string())
+                    .debug_selector(|| "editor-toolbar-connection".to_string())
+                    .disabled(true),
+            );
+        }
+        let lock_entity = entity.clone();
+        let lock_tooltip = cluster.lock_tooltip();
+        right = right.child(
+            Button::new("editor-ro-lock")
+                .ghost()
+                .small()
+                .icon(IconName::Lock)
+                .toggled(cluster.user_lock())
+                .tooltip(lock_tooltip)
+                .debug_selector(|| "editor-ro-lock".to_string())
+                .on_click(move |_, _window, cx| {
+                    lock_entity.update(cx, |this, cx| this.toggle_user_lock(cx));
+                }),
+        );
+
         root.child(
                 div()
                     .id("editor-toolbar-frame")
@@ -984,9 +1167,8 @@ impl Render for EditorView {
                     .px_2()
                     .border_b_1()
                     .border_color(theme.colors.border)
-                    .child(toolbar)
-                    // 弹簧把「自定义」推到最右：它是视图偏好入口，不占执行组的视觉流
-                    .child(div().flex_1())
+                    .child(viewport_box)
+                    .child(right)
                     .child(customize),
             )
             .children(tier_banner)

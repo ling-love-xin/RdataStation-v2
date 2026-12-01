@@ -327,6 +327,7 @@ fn status_left_reports_document_identity() {
         audit: None,
         cursor: None,
         selections: 0,
+        language: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -355,6 +356,7 @@ fn status_badge_names_a_project_lock() {
         lsp_ready: false,
         cursor: None,
         selections: 0,
+        language: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -379,6 +381,7 @@ fn status_center_reports_executor_and_language_service() {
         lsp_ready: false,
         cursor: None,
         selections: 0,
+        language: None,
         diagnostics: None,
     };
     let model = status_bar::build(&model_input);
@@ -431,6 +434,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         lsp_ready: false,
         cursor: Some(CursorSpot { line: 12, column: 5 }),
         selections: 3,
+        language: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -456,6 +460,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         lsp_ready: false,
         cursor: None,
         selections: 1,
+        language: None,
         diagnostics: Some(&Summary::default()),
     });
     assert_eq!(model.text_for(Slot::Right), None, "无光标无问题则不显示右段");
@@ -484,6 +489,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         lsp_ready: false,
         cursor: Some(CursorSpot { line: 1, column: 1 }),
         selections: 1,
+        language: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
@@ -505,6 +511,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         lsp_ready: false,
         cursor: None,
         selections: 0,
+        language: None,
         diagnostics: None,
     };
 
@@ -596,6 +603,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         audit,
         cursor: None,
         selections: 0,
+        language: None,
         diagnostics: Some(&summary),
     };
     let without = status_bar::build(&base(None));
@@ -621,4 +629,59 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         Tone::Success,
         "记入审计是一件成事了的事：成功色调"
     );
+}
+
+/// 语言段（刀 2）：夹在选区之后、诊断之前——与 VSCode 同位置，诊断永远压轴。
+#[test]
+fn status_right_puts_the_language_between_selection_and_diagnostics() {
+    let diags = vec![Diag::new(
+        0,
+        1,
+        rds_editor_ui::body::decorations::DiagnosticLevel::Error,
+        "e",
+    )];
+    let summary = rds_editor_ui::body::diagnostics::summary(&diags);
+    let model = status_bar::build(&Input {
+        title: "a.py",
+        dirty: false,
+        lock: ReadOnly::NONE,
+        tier: FileTier::Normal,
+        shape: Shape::Single,
+        exec: None,
+        channel: None,
+        schema: None,
+        lsp: None,
+        audit: None,
+        lsp_ready: false,
+        cursor: Some(CursorSpot { line: 2, column: 3 }),
+        selections: 2,
+        language: Some("Python"),
+        diagnostics: Some(&summary),
+    });
+    assert_eq!(
+        model.text_for(Slot::Right).as_deref(),
+        Some("行 2, 列 3 · 2 处选区 · Python · 1 个错误"),
+        "语言在选区之后、诊断之前"
+    );
+
+    // 没有光标也没有问题时，语言自己也要摆出来（否则"这是什么语言"只能靠猜后缀）
+    let bare = status_bar::build(&Input {
+        title: "a.py",
+        dirty: false,
+        lock: ReadOnly::NONE,
+        tier: FileTier::Normal,
+        shape: Shape::Single,
+        exec: None,
+        channel: None,
+        schema: None,
+        lsp: None,
+        audit: None,
+        lsp_ready: false,
+        cursor: None,
+        selections: 1,
+        language: Some("Python"),
+        diagnostics: None,
+    });
+    assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
+    assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
 }

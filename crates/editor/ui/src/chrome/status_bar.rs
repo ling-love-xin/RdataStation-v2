@@ -1,8 +1,8 @@
-// 责任: 面板状态栏的内容模型——左（文档）中（执行器 / 语言服务 / 审计徽标）右（光标 / 诊断）三段文案，
+// 责任: 面板状态栏的内容模型——左（文档）中（执行器 / 语言服务 / 审计徽标）右（光标 / 选区 / 语言 / 诊断）三段文案，
 // 每段带语义色调；渲染侧只用 `status_bar::StatusBar` 摆位，本层不碰组件。
 //
 // 边界：文案全部由入参现算（标题、脏点、只读、文档形状、执行器种类、语言服务标签、审计徽标、光标、
-// 选区数、诊断摘要），本层不持有面板状态、不读 store、不查注册表——换来状态栏可在单测里
+// 选区数、语言名、诊断摘要），本层不持有面板状态、不读 store、不查注册表——换来状态栏可在单测里
 // 逐条钉文案，且"同一状态只出一种文案"。
 
 use editor_model::channel::ExecChannel;
@@ -75,6 +75,11 @@ pub struct Input<'a> {
     pub cursor: Option<CursorSpot>,
     /// 选区/光标个数（多光标 > 1）
     pub selections: usize,
+    /// 文档语言在状态栏的展示名（`LangProfile::label` 原文，如 `SQL` / `Python` / `纯文本`）
+    ///
+    /// 放右段：右段是"这份文档此刻以什么身份被解读"的区（语言 / 诊断），
+    /// 与左段的文档身份、中段的执行事实分开；`None` = 语言没注册过，不摆。
+    pub language: Option<&'a str>,
     pub diagnostics: Option<&'a DiagSummary>,
 }
 
@@ -214,7 +219,7 @@ pub fn build(input: &Input) -> StatusBarModel {
         });
     }
 
-    // 右：光标 / 选区 / 诊断
+    // 右：光标 / 选区 / 语言 / 诊断
     if let Some(spot) = input.cursor {
         segments.push(Segment {
             slot: Slot::Right,
@@ -226,6 +231,15 @@ pub fn build(input: &Input) -> StatusBarModel {
         segments.push(Segment {
             slot: Slot::Right,
             text: format!("{} 处选区", input.selections),
+            tone: Tone::Muted,
+        });
+    }
+    if let Some(language) = input.language {
+        // 语言是"这份文档按什么规则上色 / 折叠 / 补全"，放最右与 VSCode 同位置；
+        // 它不随只读变色——只读锁说的是能不能改，不是怎么读
+        segments.push(Segment {
+            slot: Slot::Right,
+            text: language.to_string(),
             tone: Tone::Muted,
         });
     }

@@ -24,7 +24,7 @@ use editor_model::ids::DocumentId;
 use editor_model::channel::ExecChannel;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
-use editor_model::session::BackendKind;
+use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
@@ -104,6 +104,9 @@ impl DocView {
 pub struct SessionView {
     backend: Option<BackendKind>,
     label: String,
+    /// 执行目标本体（`ExecTarget::label()` 是工具栏连接槽的原文：`连接 conn-1` / `内核 …` /
+    /// `python -u …`）；`None` = 只读会话，工具栏不摆连接格
+    exec: Option<ExecTarget>,
     /// 执行通道：决定语句在哪跑、能不能写源库（`Source` 以外只读）
     channel: ExecChannel,
     /// 文档绑定的 schema（`None` = 用连接默认；空串也按 `None` 归一）
@@ -115,6 +118,7 @@ impl SessionView {
         Self {
             backend: Some(backend),
             label: label.into(),
+            exec: None,
             channel: ExecChannel::Source,
             schema: None,
         }
@@ -125,9 +129,19 @@ impl SessionView {
         Self {
             backend: None,
             label: "只读".to_string(),
+            exec: None,
             channel: ExecChannel::Source,
             schema: None,
         }
+    }
+
+    /// 带上执行目标本体（工具栏连接槽要它的原文标签，状态栏只读它不出文案）
+    ///
+    /// 与 `backend` 并列而不是从 `backend` 反推：`backend` 只说是哪一类后端，
+    /// 而"绑的是哪个连接 / 哪个内核 / 哪条命令"只有 `ExecTarget` 自己知道。
+    pub fn with_exec(mut self, exec: Option<ExecTarget>) -> Self {
+        self.exec = exec;
+        self
     }
 
     /// 换执行通道（源库 / 本地加速 / 联邦）
@@ -149,6 +163,11 @@ impl SessionView {
 
     pub fn backend(&self) -> Option<BackendKind> {
         self.backend
+    }
+
+    /// 执行目标本体（`None` = 只读会话；工具栏连接槽读它的 `label()`）
+    pub fn exec(&self) -> Option<&ExecTarget> {
+        self.exec.as_ref()
     }
 
     pub fn label(&self) -> &str {

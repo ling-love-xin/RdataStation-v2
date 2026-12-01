@@ -22,6 +22,7 @@ pub mod status_bar;
 pub mod template_picker;
 pub mod toolbar;
 pub mod toolbar_customize;
+pub mod toolbar_right;
 
 pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRow};
 pub use lsp_indicator::{CapsSummary, Indicator as LspIndicator};
@@ -30,6 +31,7 @@ pub use status_bar::{CursorSpot, Input as StatusInput, Slot, StatusBarModel, Ton
 pub use template_picker::TemplateRow;
 pub use toolbar::{Entry, Group, ToolbarModel};
 pub use toolbar_customize::{CustomizeModel, Row as CustomizeRow, ToolbarOp};
+pub use toolbar_right::{RightCluster, Slot as RightSlot};
 
 /// 工具栏容器高（2.25rem = 36px @16px 基准；与面板头同档）
 ///

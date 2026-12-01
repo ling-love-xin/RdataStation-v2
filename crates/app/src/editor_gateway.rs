@@ -714,7 +714,10 @@ impl AppEditorGateway {
                 .with_lock(lock)
                 // 档位带给面板：状态栏的档位段与"未加载内容"横幅都读这一份
                 .with_tier(tier),
-            SessionView::new(bind.backend(), backend_label(bind.backend())),
+            SessionView::new(bind.backend(), backend_label(bind.backend()))
+                // 工具栏连接槽要「连接 conn-1」这句原文：`backend` 只说哪一类后端，
+                // 具体绑的是哪个连接只有 `ExecTarget` 自己知道（只传事实，不改行为）
+                .with_exec(bind.exec().cloned()),
         );
         let body = text.unwrap_or_default();
         // 变更出口：视图只翻自己的面板快照；这里的 store 才是 `documents().dirty` 的读数源

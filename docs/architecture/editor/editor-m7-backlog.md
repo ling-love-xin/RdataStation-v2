@@ -349,11 +349,17 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | `render_translate_button` | `dropdown_menu` → 子菜单「转译为」→ `translate::targets_for(source)`（源方言已知则排除自身）→ `transpile_document(dialect)` | **缺**：无命令、无 UI。底层 `rds_sql::transpile_with_report` 齐备（切分 + 注释保留 + `kept_verbatim` 计数），另有 `SqlEngine::transpile_report` 薄封装 |
 | `render_template_button` | 常驻；无模板时 `.disabled`；`dropdown_menu` 列模板名 → `insert_template(index)` | 第十一刀补回（§4.7，形态改为受控 `Popover` 选择器） |
 | `render_tx_auto_commit_button` | 常驻开关：`.toggled(self.autocommit)` + `toggle_autocommit`（从状态栏 TX 区移到工具栏，原型 §2.2「事务开关常显」） | **缺**：`crates/result_panel/src/auto_refresh.rs:33-34` 明确"本仓没有事务状态端口可问" |
+| `render_channel_control` | 通道 pill（DropdownButton：源库 / 本地加速 / 联邦），切换即 `set_channel` + 重装配执行目标 | **刀 2 补回只显示格**（`crates/editor/ui/src/chrome/toolbar_right.rs`）：`ExecChannel::label()` + tooltip「执行通道：…」。**下拉仍未接**——`crates/app/src/editor_install.rs:30-40` 注释原文「用户切通道是会话层的事，尚未接」，`assemble_exec(..., ExecChannel::Source, ...)` 写死 |
+| `render_conn_slots` | 连接名 + `schema@db`（固定宽 + 截断） | **刀 2 补回一格**：`ExecTarget::label()` 原文（`连接 conn-1` / `内核 k-7` / `python`），绑了 schema 拼 ` · sales`；绑定为空时整格不摆。**没有连接显示名**（宿主未提供，不编造） |
+| `render_ro_lock_button` | `Button("editor-ro-lock")` 翻「窗口级合成只读」，tooltip 两态 | **刀 2 补回**，语义收敛为 `ReadOnly` 新增第五维 `user`（不借 `view_only`）：点击落到内核只读位，状态栏「只读 · 手动切换」，宿主推快照按位合并、不清这一维 |
+| 溢出滚动（`editor-toolbar-viewport` + 两端箭头） | 原生 `overflow_x_scroll` + `track_scroll`（**不用** kit `Scrollable`，后者把内层 id 换成 `(id,"content")`、测试观测不到）；`has_overflow = max_offset.x < 0`，`160px` 步长箭头按 `offset.x` 显隐 | **刀 2 补回同构实现**（`crates/editor/ui/src/panel/view.rs`）；新增：右簇固定在最右、不参与滚动 |
 | `render_toolbar_customize` | 最右 `···` + `Popover`；三栏（图标功能｜可见 ▢｜移动 ↑↓）+ 组头行（折叠 `Switch`）+ 分隔符行（┃ + ✕）+ 底部（＋分隔符｜↺ 重置） | 第十刀补回（§4.6） |
 | 执行簇 `ExecRun/ExecAll/ExecCurrent/ExecSelection/ExecBatch/ExecNewSet` | 6 格（后三项默认隐藏） | 5 项有命令；`ExecBatch` 缺多语句分批通道 + 单结果集模型 |
 
 ### 12.3 结论
 
 工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 3 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛），剩 3 项：`Translate`（底层齐备，只差命令 + UI）、`TxAutoCommit`（缺事务状态端口）、`ExecBatch`（缺多结果集容器）。
+
+刀 2 另补回**工具栏右簇与溢出滚动**（通道格 / 连接槽 / roLock / 原生横滚 + 两端箭头，见 §12.2 四行）；其中通道下拉与连接显示名两处仍缺宿主事实（`editor_install` 尚未接通道切换、连接池未给显示名），当前形态是"只显示现状、不摆空壳入口"。逐条实测数字见 `editor-progress.md` 同日行。
 
 因此开工顺序应按「旧栈已有什么 → 新栈还差什么」排，而不是按"看起来像新功能"排；**凡旧栈已有的交互，新栈复原即可，不要重新发明**（与"DBeaver 只对齐功能与交互、视觉走自研"的口径一致）。
