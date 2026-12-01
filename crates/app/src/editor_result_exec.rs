@@ -559,7 +559,7 @@ pub fn build_commit(
             &table,
             &key,
             &entry.columns,
-            &entry.rows,
+            &entry.rows.matrix_text(),
             // 真 NULL 位图随条目给到生成器（main 侧 C8c）：键值与 SET 值判 NULL 都以它为准
             Some(&entry.nulls),
             &pending,
@@ -587,7 +587,7 @@ pub fn build_commit(
         }
         // 键列已在列里，生成器此时只可能因为"键值全 NULL"报错——那些行一条也定位不到，
         // 如实计进跳过，其余类别照常提交
-        match commit_deletes_rows(&table, &key, &entry.columns, &entry.rows, &deleted) {
+        match commit_deletes_rows(&table, &key, &entry.columns, &entry.rows.matrix_text(), &deleted) {
             Ok(generated) => {
                 statements.push(generated.sql.trim_end().to_string());
                 skipped += generated.skipped;

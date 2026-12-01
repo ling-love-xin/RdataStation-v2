@@ -119,7 +119,11 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     let grid = input.grid.as_ref().expect("表格要有网格");
     assert_eq!(grid.columns, vec!["id", "name"]);
     assert_eq!(grid.rows.len(), 2);
-    assert_eq!(grid.rows[1][1], "NULL", "NULL 落字面，不被当成空串");
+    assert_eq!(
+        grid.rows.grid_text_at(1, 1).as_deref(),
+        Some("NULL"),
+        "NULL 落字面，不被当成空串"
+    );
     assert_eq!(grid.column_types.len(), 2);
     assert!(grid.fact.is_none(), "本切片无事实档，不许伪造空帧");
 

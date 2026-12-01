@@ -8633,6 +8633,7 @@ dependencies = [
  "arrow",
  "chrono",
  "gpui-kit",
+ "rds-cell",
  "rds-engine",
  "rds-exec-channel",
  "rds-paths",

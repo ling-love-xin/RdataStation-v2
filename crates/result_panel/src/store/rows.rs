@@ -1,0 +1,342 @@
+//! 结果集行数据：**分页、不可变、可共享**的行缓冲（`Rows`）。
+//!
+//! 为什么不是 `Vec<Vec<String>>`：
+//!
+//! - 一份结果在"权威 → 对比栏 → 分组页 → 洞察"之间要用同一批数据，值语义容器只能靠克隆，
+//!   每次同步都是整集复制（见 `docs/architecture/editor/result-set-ownership-design.md`）；
+//! - 追加是**一页一页**来的（每段 500 行），分页让追加只推入一页指针（页内一个字节不动）；
+//! - 快照 = `Rows::clone()`：外层 `Arc<Vec<Arc<[Row]>>>` 一次引用计数 +1，**O(1)**，
+//!   追加时 `Arc::make_mut` 只复制外层指针数组（页数级，几 KB）。
+//!
+//! 单元格是 [`CellValue`]：NULL / 数值 / 文本在类型上分得开，显示与导出各取自己的口径
+//! （`as_grid_text` / `as_text`）。文本物化只发生在边界（导出、剪贴板、洞察端口），
+//! 用 [`Rows::matrix_text`] / [`Rows::row_text`] 显式取。
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use cell::CellValue;
+
+/// 一页多少行。取数分段的默认段大小是 500（DBeaver 默认 200 / 本仓 500），
+/// 页与段同粒度：一段恰好一页，索引换算最省。
+pub const PAGE_ROWS: usize = 500;
+
+/// 一行数据
+pub type Row = Vec<CellValue>;
+
+/// 内容版本：每次构造 / 追加 / 改格都换一个新值。
+///
+/// 只用来做"这份数据是不是同一份"的快速判据（同步门控），**不是**内容的哈希：
+/// 内容相同但各建一次的两份数据 revision 不同——保守方向（多同步一次），不会错。
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 结果行数据（分页、不可变页、可共享）
+#[derive(Debug, Clone, Default)]
+pub struct Rows {
+    /// 外层指针表：`Arc` 让 `clone` 变成一次引用计数；
+    /// 追加时 `Arc::make_mut` 复制这张表（长度 = 页数），**页内数据不复制**。
+    pages: Arc<Vec<Arc<[Row]>>>,
+    /// 每页首行的全局行号（前缀和）：`cell()` 二分成页号 + 页内偏移。
+    starts: Arc<Vec<usize>>,
+    len: usize,
+    revision: u64,
+}
+
+impl Rows {
+    /// 空（`Default` 的修订号是 0：没有内容，也没有"这一份"的身份）
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// 从整块矩阵建（按 [`PAGE_ROWS`] 切页；矩阵整体搬进页里，不逐格克隆）
+    pub fn from_matrix(rows: Vec<Row>) -> Self {
+        if rows.is_empty() {
+            return Self::empty();
+        }
+        let len = rows.len();
+        let mut pages: Vec<Arc<[Row]>> = Vec::with_capacity(len.div_ceil(PAGE_ROWS));
+        let mut starts: Vec<usize> = Vec::with_capacity(pages.capacity());
+        let mut iter = rows.into_iter().peekable();
+        let mut at = 0usize;
+        while iter.peek().is_some() {
+            starts.push(at);
+            let page: Vec<Row> = iter.by_ref().take(PAGE_ROWS).collect();
+            at += page.len();
+            pages.push(Arc::from(page.into_boxed_slice()));
+        }
+        Self {
+            pages: Arc::new(pages),
+            starts: Arc::new(starts),
+            len,
+            revision: next_revision(),
+        }
+    }
+
+    /// 从文本矩阵建（测试夹具 / 插件旧口径的入口；每格按 [`CellValue::Text`] 收）
+    ///
+    /// 注意：文本 `"NULL"` 是**字面字符串**，不是 SQL NULL——真值只看结果条目的 `nulls` 位图，
+    /// 这里不猜。
+    pub fn from_text(rows: Vec<Vec<String>>) -> Self {
+        Self::from_matrix(
+            rows.into_iter()
+                .map(|row| row.into_iter().map(CellValue::Text).collect())
+                .collect(),
+        )
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// 内容版本（构造 / 追加 / 改格都会换新值）
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// 第 `index` 页的指针（测试用：断言"追加不动旧页、快照与权威同页"）
+    pub fn page_ptr(&self, index: usize) -> Option<*const [Row]> {
+        self.pages.get(index).map(|page| Arc::as_ptr(page) as *const [Row])
+    }
+
+    /// 一行（借用）
+    pub fn row(&self, index: usize) -> Option<&[CellValue]> {
+        if index >= self.len {
+            return None;
+        }
+        let page = self.page_of(index)?;
+        let offset = index - self.starts[page];
+        self.pages[page].get(offset).map(|row| row.as_slice())
+    }
+
+    /// 一格（借用）
+    pub fn cell(&self, row: usize, column: usize) -> Option<&CellValue> {
+        self.row(row)?.get(column)
+    }
+
+    /// 一格的网格文本（NULL 落字面 `NULL`）
+    pub fn grid_text_at(&self, row: usize, column: usize) -> Option<String> {
+        self.cell(row, column).map(CellValue::as_grid_text)
+    }
+
+    /// 一格的复制 / 导出口径文本（NULL 是空串）
+    pub fn text_at(&self, row: usize, column: usize) -> Option<String> {
+        self.cell(row, column).map(CellValue::as_text)
+    }
+
+    /// 一行按复制 / 导出口径物化（**边界**：导出 / 剪贴板 / 洞察端口）
+    pub fn row_text(&self, index: usize) -> Option<Vec<String>> {
+        self.row(index)
+            .map(|row| row.iter().map(CellValue::as_text).collect())
+    }
+
+    /// 整份矩阵按复制 / 导出口径物化（**边界**）
+    pub fn matrix_text(&self) -> Vec<Vec<String>> {
+        self.iter().map(|row| row.iter().map(CellValue::as_text).collect()).collect()
+    }
+
+    /// 逐行遍历（借用）
+    pub fn iter(&self) -> impl Iterator<Item = &[CellValue]> {
+        (0..self.len).filter_map(|index| self.row(index))
+    }
+
+    /// 接一段（取下一段 / 追加；**新页**，旧页指针不变）
+    ///
+    /// 段大小通常就是 [`PAGE_ROWS`]，所以一段一页；段更小时仍各占一页
+    /// （页大小不要求相等，索引靠前缀和）。
+    pub fn push_matrix(&mut self, rows: Vec<Row>) {
+        if rows.is_empty() {
+            return;
+        }
+        let added = rows.len();
+        let pages = Arc::make_mut(&mut self.pages);
+        let starts = Arc::make_mut(&mut self.starts);
+        starts.push(self.len);
+        pages.push(Arc::from(rows.into_boxed_slice()));
+        self.len += added;
+        self.revision = next_revision();
+    }
+
+    /// 清空（换结果 / 失败结果）
+    pub fn clear(&mut self) {
+        self.pages = Arc::new(Vec::new());
+        self.starts = Arc::new(Vec::new());
+        self.len = 0;
+        self.revision = next_revision();
+    }
+
+    /// 改一格（编辑提交后的本地应用）：只复制**那一页**，其余页共享
+    ///
+    /// 越界返回 `false`（调用方已验证过；宁可不改也不改错格）。
+    pub fn set_cell(&mut self, row: usize, column: usize, value: CellValue) -> bool {
+        if row >= self.len {
+            return false;
+        }
+        let Some(page_ix) = self.page_of(row) else {
+            return false;
+        };
+        let offset = row - self.starts[page_ix];
+        let pages = Arc::make_mut(&mut self.pages);
+        let page = Arc::make_mut(&mut pages[page_ix]);
+        let Some(cell) = page.get_mut(offset).and_then(|row| row.get_mut(column)) else {
+            return false;
+        };
+        *cell = value;
+        self.revision = next_revision();
+        true
+    }
+
+    fn page_of(&self, index: usize) -> Option<usize> {
+        if self.pages.is_empty() || index >= self.len {
+            return None;
+        }
+        // 最后一个 `starts[i] <= index` 的页
+        Some(self.starts.partition_point(|start| *start <= index).saturating_sub(1))
+    }
+}
+
+impl PartialEq for Rows {
+    /// 先比指针（同一份数据 = 相等，O(1)）；不同再逐页比内容（测试 / 断言用）
+    fn eq(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.pages, &other.pages) {
+            return true;
+        }
+        self.len == other.len && self.iter().eq(other.iter())
+    }
+}
+
+impl From<Vec<Row>> for Rows {
+    fn from(rows: Vec<Row>) -> Self {
+        Self::from_matrix(rows)
+    }
+}
+
+impl From<Vec<Vec<String>>> for Rows {
+    fn from(rows: Vec<Vec<String>>) -> Self {
+        Self::from_text(rows)
+    }
+}
+
+impl From<Rows> for Vec<Row> {
+    /// 物化成整块矩阵（**边界**：测试 / 旧签名）
+    fn from(rows: Rows) -> Self {
+        rows.iter().map(<[CellValue]>::to_vec).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> CellValue {
+        CellValue::Text(value.to_string())
+    }
+
+    /// 分页切分 + 索引换算覆盖边界（首页 / 页界 / 末页 / 越界）
+    #[test]
+    fn pages_split_at_the_page_size_and_index_across_boundaries() {
+        let rows: Vec<Row> = (0..(PAGE_ROWS * 2 + 1))
+            .map(|index| vec![text(&index.to_string())])
+            .collect();
+        let buffer = Rows::from_matrix(rows);
+
+        assert_eq!(buffer.len(), PAGE_ROWS * 2 + 1);
+        assert_eq!(buffer.page_count(), 3);
+        for index in [0, PAGE_ROWS - 1, PAGE_ROWS, PAGE_ROWS * 2, PAGE_ROWS * 2] {
+            assert_eq!(
+                buffer.grid_text_at(index, 0).as_deref(),
+                Some(index.to_string().as_str()),
+                "第 {index} 行取得到自己"
+            );
+        }
+        assert!(buffer.cell(PAGE_ROWS * 2 + 1, 0).is_none(), "越界 = None");
+    }
+
+    /// 快照是 O(1)：克隆后仍指向同一批页；追加只推入新页，旧页指针一字不动
+    #[test]
+    fn snapshot_shares_pages_and_appending_keeps_old_pages() {
+        let original = Rows::from_text(vec![vec!["1".to_string()], vec!["2".to_string()]]);
+        let snapshot = original.clone();
+
+        assert_eq!(
+            original.page_ptr(0),
+            snapshot.page_ptr(0),
+            "快照与权威同页（克隆没有复制任何一格）"
+        );
+
+        let mut grown = original.clone();
+        grown.push_matrix(vec![vec![text("3")], vec![text("4")]]);
+        assert_eq!(grown.len(), 4);
+        assert_eq!(grown.page_count(), 2, "追加 = 新页");
+        assert_eq!(
+            grown.page_ptr(0),
+            snapshot.page_ptr(0),
+            "旧页指针不变（共享，不复制）"
+        );
+        assert_eq!(snapshot.len(), 2, "快照看不到追加之后的行");
+    }
+
+    /// 改一格只复制那一页：别的页仍与旧快照共享
+    #[test]
+    fn editing_one_cell_clones_only_that_page() {
+        let rows: Vec<Row> = (0..(PAGE_ROWS * 2))
+            .map(|i| vec![text(&i.to_string())])
+            .collect();
+        let base = Rows::from_matrix(rows);
+        let snapshot = base.clone();
+        let mut edited = base.clone();
+
+        assert!(edited.set_cell(PAGE_ROWS, 0, text("x")));
+        assert_eq!(edited.grid_text_at(PAGE_ROWS, 0).as_deref(), Some("x"));
+        assert_eq!(
+            edited.page_ptr(0),
+            snapshot.page_ptr(0),
+            "没动的页仍共享"
+        );
+        assert_ne!(edited.page_ptr(1), snapshot.page_ptr(1), "被改的页换成新页");
+        assert_eq!(
+            snapshot.grid_text_at(PAGE_ROWS, 0).as_deref(),
+            Some(PAGE_ROWS.to_string().as_str()),
+            "快照看不到这次编辑"
+        );
+    }
+
+    /// NULL / 数值 / 字面 `NULL` 在 typed 容器里分得开，两套文本口径各归各
+    #[test]
+    fn typed_cells_keep_null_numbers_and_literal_null_apart() {
+        let buffer = Rows::from_matrix(vec![vec![
+            CellValue::Null,
+            CellValue::Int(42),
+            CellValue::Float(1.0),
+            text("NULL"),
+        ]]);
+
+        assert_eq!(buffer.grid_text_at(0, 0).as_deref(), Some("NULL"));
+        assert_eq!(buffer.text_at(0, 0).as_deref(), Some(""), "导出口径 NULL = 空字段");
+        assert_eq!(buffer.text_at(0, 1).as_deref(), Some("42"));
+        assert_eq!(buffer.text_at(0, 2).as_deref(), Some("1.0"));
+        assert_eq!(buffer.text_at(0, 3).as_deref(), Some("NULL"), "字面 NULL 原样");
+
+        let matrix = buffer.matrix_text();
+        assert_eq!(matrix, vec![vec!["".to_string(), "42".to_string(), "1.0".to_string(), "NULL".to_string()]]);
+    }
+
+    /// 文本矩阵入口（测试夹具用）不把 `NULL` 变成 SQL NULL
+    #[test]
+    fn text_matrix_keeps_the_literal_null_as_text() {
+        let buffer = Rows::from_text(vec![vec!["NULL".to_string(), String::new()]]);
+        assert!(matches!(buffer.cell(0, 0), Some(CellValue::Text(text)) if text == "NULL"));
+        assert!(matches!(buffer.cell(0, 1), Some(CellValue::Text(text)) if text.is_empty()));
+    }
+}

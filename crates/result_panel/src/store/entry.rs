@@ -3,10 +3,13 @@
 //! 模块文档（结果集权威 / 每文档结果集列表 / 列类型口径）见父模块 `crate::store`。
 
 use crate::export::RowKey;
+use ::cell::CellValue;
 use ::exec_channel::FetchFacts;
 use ::shared::nulls::NullBits;
 use ::shared::string::tsv_row;
 use workbench_shell::model::{ColumnAnnotation, DocumentId, ExecChannel};
+
+use super::rows::Rows;
 
 /// 结果落到哪里（B2）：执行族里「批量执行」与「在新结果标签中执行」的差别只在这一维
 ///
@@ -292,7 +295,9 @@ impl ColumnType {
 }
 
 /// 一次执行在结果区的完整记录（= 一个结果集）
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Eq` 不再派生：行数据是 [`Rows`]（`CellValue::Float(f64)`），浮点没有全序。
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResultEntry {
     pub document: DocumentId,
     /// 实际执行的 SQL（结果区标题与历史用；结果集标签的悬停摘要也用它）
@@ -345,17 +350,18 @@ pub struct ResultEntry {
     pub key_columns: Option<Vec<String>>,
     /// 列名（失败时为空）
     pub columns: Vec<String>,
-    /// 行数据（已字符串化；失败时为空）
+    /// 行数据（typed、分页、可共享，见 [`Rows`]；失败时为空）
     ///
-    /// **NULL 与字符串 `"NULL"` 在这一层已经同形**（都是 [`shared::nulls::NULL_TEXT`]）：
-    /// 想区分只能问 [`ResultEntry::is_null`]，它读 `nulls`。
-    pub rows: Vec<Vec<String>>,
+    /// 为什么不是 `Vec<Vec<String>>`：值语义容器每层都要克隆（每次同步整集复制）；
+    /// [`Rows`] 用不可变页 + `Arc` 快照，克隆是 O(1)，追加只推入新页。NULL 在类型上
+    /// 就是 `CellValue::Null`（与字面 `"NULL"` 的文本不同形）；历史回执仍可能只给文本
+    /// 矩阵，那种入口（[`ResultEntry::success`]）按 `CellValue::Text` 收，真值照旧读位图。
+    pub rows: Rows,
     /// 逐格 NULL 真值（来自驱动回执的 Arrow validity 位；`Unknown` = 没真值来源）
     ///
-    /// 为什么单独带一份而不是改 `rows` 的类型：`rows: Vec<Vec<String>>` 有 300+ 处构造点
-    /// （含测试夹具），改类型要牵动 26 个 crate 文件；而「是不是 NULL」是一维的、只读的，
-    /// 位图比换行类型便宜得多。位图**不与 `rows` 同形绑定**：越界时 `is_null` 退回文本
-    /// 判据（裁剪 / 追加 / 编辑后仍自洽，见 [`shared::nulls`] 头注释）。
+    /// `rows` 现在已是 typed（`CellValue::Null` 本身即 NULL），位图为**文本矩阵回执**保留：
+    /// 那种入口只能给出字面 `"NULL"`，分不出「SQL NULL」与「内容就是 NULL 的字符串」。
+    /// 两条来源都走 [`ResultEntry::is_null`]，调用方不必区分。
     pub nulls: NullBits,
     /// **每列的类型**（与 `columns` 同序；失败时为空）
     ///
@@ -396,7 +402,10 @@ impl ResultEntry {
         matches!(statement_type, engine::SqlStatementType::Select)
     }
 
-    /// 成功的执行结果
+    /// 成功的执行结果（行数据是文本矩阵：历史回执 / 测试夹具入口）
+    ///
+    /// 只给文本的回执分不出「SQL NULL」与「内容就是 `NULL` 的字符串」，真值仍由 `with_nulls`
+    /// 的位图补；typed 回执请直接走 [`ResultEntry::success_cells`]，省去这一层转换。
     pub fn success(
         document: DocumentId,
         sql: String,
@@ -404,6 +413,18 @@ impl ResultEntry {
         truncated: bool,
         columns: Vec<String>,
         rows: Vec<Vec<String>>,
+    ) -> Self {
+        Self::success_cells(document, sql, elapsed_ms, truncated, columns, rows.into())
+    }
+
+    /// 成功的执行结果（行数据已是 typed 的 [`Rows`]）
+    pub fn success_cells(
+        document: DocumentId,
+        sql: String,
+        elapsed_ms: u64,
+        truncated: bool,
+        columns: Vec<String>,
+        rows: Rows,
     ) -> Self {
         Self {
             document,
@@ -507,12 +528,13 @@ impl ResultEntry {
     /// 有真值位图就只读位图；没有（`Unknown`）才退回「文本 == [`shared::nulls::NULL_TEXT`]」
     /// 的历史判据。渲染 / 导出 / 桥接三条路径都必须走这里，别再各写 `text == "NULL"`。
     pub fn is_null(&self, row: usize, col: usize) -> bool {
-        let text = self
-            .rows
-            .get(row)
-            .and_then(|row| row.get(col))
-            .map_or("", String::as_str);
-        self.nulls.is_null(row, col, text)
+        // typed 载体：`CellValue::Null` 本身就是 NULL，不必再看位图或文本
+        if matches!(self.rows.cell(row, col), Some(CellValue::Null)) {
+            return true;
+        }
+        // 文本回执的旧路径：位图知道就只读位图，不知道才退回「文本像不像 NULL」
+        let text = self.rows.grid_text_at(row, col).unwrap_or_default();
+        self.nulls.is_null(row, col, text.as_str())
     }
 
     /// 带上写语句的影响行数（结果区显示「影响 N 行」；没有就不要填）
@@ -588,7 +610,7 @@ impl ResultEntry {
             lineage: None,
             key_columns: None,
             columns: Vec::new(),
-            rows: Vec::new(),
+            rows: Rows::empty(),
             // 失败结果没有格可判：如实"不知道"（也不会有人去读它）
             nulls: NullBits::Unknown,
             column_types: Vec::new(),
@@ -613,13 +635,21 @@ impl ResultEntry {
         self.error.is_none() && self.columns == columns
     }
 
-    /// 【B5b】把新抓到的这一段接在后面（取下一段）
+    /// 【B5b】把新抓到的这一段接在后面（取下一段；文本矩阵入口）
     ///
     /// 调用方必须先过 [`ResultEntry::accepts_columns`]（形状不一致时这句会写进错的行形状里）。
     /// 行按**移动**接收（不拷贝）；耗时取**累加**（抓取这份结果总共花了多久）；`has_more`
-    /// 以最后一段为准。
+    /// 以最后一段为准。typed 回执直接用 [`ResultEntry::append_row_matrix`]。
     pub fn append_rows(&mut self, rows: Vec<Vec<String>>, elapsed_ms: u64, has_more: bool) {
-        self.rows.extend(rows);
+        self.append_row_matrix(rows.into(), elapsed_ms, has_more);
+    }
+
+    /// 【B5b】把新抓到的这一段接在后面（行数据已是 typed）
+    ///
+    /// 追加**只推入新页**：已抓到的页一个字节不动（快照仍然看得见旧值），
+    /// 外层指针表在最坏情况下复制一次（页数级，几 KB）。
+    pub fn append_row_matrix(&mut self, rows: Rows, elapsed_ms: u64, has_more: bool) {
+        self.rows.push_matrix(rows.into());
         self.elapsed_ms = self.elapsed_ms.saturating_add(elapsed_ms);
         self.has_more = has_more;
     }
@@ -643,15 +673,9 @@ impl ResultEntry {
     ///
     /// 与"重查刷新"的区别：本地应用不丢排序 / 筛选 / 选中，且回执已确认落库成功。
     /// 行 / 列越界返回 `false`（调用方应已校验过；宁可不改也不改错行）。
+    /// 只复制**那一页**：同一份数据在其他视图里的旧快照不受影响。
     pub fn apply_cell(&mut self, row: usize, column: usize, value: impl Into<String>) -> bool {
-        let Some(row_data) = self.rows.get_mut(row) else {
-            return false;
-        };
-        let Some(cell) = row_data.get_mut(column) else {
-            return false;
-        };
-        *cell = value.into();
-        true
+        self.rows.set_cell(row, column, CellValue::Text(value.into()))
     }
 
     /// 是否可渲染成网格（成功且有列）
@@ -682,9 +706,12 @@ impl ResultEntry {
             return String::new();
         }
         let mut text = tsv_row(&self.columns);
-        for row in &self.rows {
+        for index in 0..self.rows.len() {
+            let Some(row) = self.rows.row_text(index) else {
+                continue;
+            };
             text.push('\n');
-            text.push_str(&tsv_row(row));
+            text.push_str(&tsv_row(&row));
         }
         text
     }
@@ -890,7 +917,8 @@ mod tests {
             vec!["2".to_string(), "two\tcells".to_string()],
             vec!["3".to_string(), "line\nbreak".to_string()],
             vec!["4".to_string(), "say \"hi\"".to_string()],
-        ];
+        ]
+        .into();
         assert_eq!(
             entry.to_tsv(),
             "id\tnote\n1\tplain\n2\t\"two\tcells\"\n3\t\"line\nbreak\"\n4\t\"say \"\"hi\"\"\""

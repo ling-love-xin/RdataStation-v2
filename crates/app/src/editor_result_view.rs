@@ -547,7 +547,7 @@ impl EditorResultHost {
                 self.panel.update(cx, |panel, cx| {
                     panel.set_group_projection(
                         entry.columns,
-                        entry.rows,
+                        entry.rows.matrix_text(),
                         entry.column_types,
                         entry.column_annotations,
                         entry.nulls,

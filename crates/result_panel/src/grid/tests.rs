@@ -79,8 +79,12 @@ fn grid_with(rows: &[&[&str]]) -> ResultGridDelegate {
     grid.set_data(
         vec!["id".to_string(), "name".to_string()],
         rows.iter()
-            .map(|row| row.iter().map(|cell| cell.to_string()).collect())
-            .collect(),
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.to_string())
+                    .collect::<Vec<String>>()
+            })
+            .collect::<Vec<Vec<String>>>(),
     );
     grid
 }
@@ -3952,16 +3956,15 @@ fn bench_text_presentation_large_set() {
 
 /// 【P2 摸底】`sync()` 全量重投影的成本探针（50k × 8，与文本视图基准同规格）。
 ///
-/// `ResultPanel::sync()` 每次都把 `GridPayload.rows` 灌进 `set_data`（含视图行重建），
-/// 编辑提交回执 / 脏格更新这些轻量状态变化也走同一条路。本探针量出两段成本：
+/// 探索两段成本：
 /// 1. `set_display_order` **立映射**（A 刀之后列序只剩视图映射：50k 行一格都不搬，
 ///    成本应与行数无关）；
-/// 2. `set_data` **全量重灌**（sync 的主体成本；第二次灌入 = 编辑回执后的重投影）。
+/// 2. `set_data` 的**门控短路**（C2 刀：同一份 `Rows` 修订号再同步 = 直接返回）；
+/// 3. `set_data` 的**全量重灌**（内容真变了才付：整集文本物化 + 视图行重建）。
 ///
 /// 观察口径：release 模式 `cargo test -p rds-result-panel --release bench_set_data -- --nocapture`；
 /// 分段抓取默认 200 行时这些成本无感，只有 FetchAll 到几万行后才可能成为「编辑卡一下」
-/// 的来源——数据超过百毫秒量级时再考虑投影代次短路（`GridPayload` 指纹跳过 `set_data`，
-/// 见 `docs/architecture/editor/result-set-ownership-design.md` B 刀）。
+/// 的来源。
 #[test]
 fn bench_set_data_resync_large_set() {
     let cols: Vec<String> = (0..8).map(|i| format!("col{}", i)).collect();
@@ -3971,23 +3974,55 @@ fn bench_set_data_resync_large_set() {
 
     // 1) 列序视图化：倒序列序立映射（不搬行）
     let mut grid = ResultGridDelegate::default();
-    grid.set_data(cols.clone(), rows.clone());
+    grid.set_data(cols.clone(), crate::store::Rows::from_text(rows.clone()));
     let order: Vec<String> = cols.iter().rev().cloned().collect();
     let t0 = std::time::Instant::now();
     grid.set_display_order(order);
     let order_mapping = t0.elapsed();
 
-    // 2) set_data 全量重灌：第二次计时（模拟编辑回执后的重投影）
-    let cols_c = cols;
-    let rows_c = rows;
+    // 2) 内容没变的重复同步：同一份 Rows（同修订号）→ 门控直接返回
+    let buffer = crate::store::Rows::from_text(rows.clone());
+    grid.set_data(cols.clone(), buffer.clone());
     let t2 = std::time::Instant::now();
-    grid.set_data(cols_c, rows_c);
-    let resync = t2.elapsed();
+    grid.set_data(cols.clone(), buffer);
+    let gated = t2.elapsed();
+
+    // 3) 内容真变了：另一份 Rows（整集文本物化 + 视图行重建）
+    let cols_c = cols;
+    let t3 = std::time::Instant::now();
+    grid.set_data(cols_c, crate::store::Rows::from_text(rows));
+    let resync = t3.elapsed();
 
     eprintln!(
-        "BENCH sync projection 50k x 8: order mapping={:?} set_data resync={:?}",
-        order_mapping, resync
+        "BENCH sync projection 50k x 8: order mapping={:?} gated={:?} set_data resync={:?}",
+        order_mapping, gated, resync
     );
+}
+
+/// 【C2 刀】同一份数据（同修订号 + 同列形状）再同步：行缓冲不重灌，视图状态不被拆掉；
+/// 内容真变了（新修订号）必须重灌。
+#[test]
+fn set_data_with_the_same_revision_keeps_buffer_and_view_state() {
+    use crate::store::Rows;
+    let cols = vec!["a".to_string(), "b".to_string()];
+    let buffer = Rows::from_text(vec![vec!["1".to_string(), "2".to_string()]]);
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(cols.clone(), buffer.clone());
+    let row_ptr = grid.rows[0].as_ptr();
+    let reversed = vec!["b".to_string(), "a".to_string()];
+    grid.set_display_order(reversed.clone());
+
+    grid.set_data(cols.clone(), buffer);
+
+    assert_eq!(grid.rows[0].as_ptr(), row_ptr, "同修订号 = 不重灌行缓冲");
+    assert_eq!(
+        grid.display_order, reversed,
+        "内容没变就不该把列序视图拆回逻辑序"
+    );
+
+    let newer = Rows::from_text(vec![vec!["9".to_string(), "8".to_string()]]);
+    grid.set_data(cols, newer);
+    assert_ne!(grid.rows[0].as_ptr(), row_ptr, "内容变了必须重灌");
 }
 
 /// 只为了拿到 `Window`（文本测量需要 `window.text_system()`）的空视图
@@ -5582,7 +5617,7 @@ fn presentation_cycles_between_grid_and_text_and_mirrors_into_delegate() {
     grid.set_presentation_view(Presentation::Text);
     assert_eq!(grid.presentation_view(), Presentation::Text);
     // 换一批结果：呈现方式是面板视图偏好，不随数据清掉
-    grid.set_data(vec!["id".into()], vec![vec!["2".into()]]);
+    grid.set_data(vec!["id".to_string()], vec![vec!["2".to_string()]]);
     assert_eq!(
         grid.presentation_view(),
         Presentation::Text,
@@ -5625,7 +5660,7 @@ fn delegate_mirrors_filter_panel_visibility_and_defaults_to_shown() {
     grid.set_show_filter_panel(false);
     assert!(!grid.show_filter_panel());
     // 换一批结果：显隐是面板视图偏好，不随数据清掉
-    grid.set_data(vec!["id".into()], vec![vec!["2".into()]]);
+    grid.set_data(vec!["id".to_string()], vec![vec!["2".to_string()]]);
     assert!(
         !grid.show_filter_panel(),
         "筛选条显隐镜像不该被 set_data 复位"

@@ -98,9 +98,9 @@ fn a_table_envelope_becomes_a_result_entry_with_null_kept_apart_from_empty_text(
     assert_eq!(entry.column_type(2), None);
 
     // NULL 落字面，空串仍是空串：两者必须区分得开
-    assert_eq!(entry.rows[0][2], "NULL");
-    assert_eq!(entry.rows[1][2], "");
-    assert_eq!(entry.rows[0][1], "甲");
+    assert_eq!(entry.rows.grid_text_at(0, 2).as_deref(), Some("NULL"));
+    assert_eq!(entry.rows.grid_text_at(1, 2).as_deref(), Some(""));
+    assert_eq!(entry.rows.grid_text_at(0, 1).as_deref(), Some("甲"));
 }
 
 #[test]
