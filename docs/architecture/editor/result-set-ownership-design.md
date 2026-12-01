@@ -257,3 +257,22 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 2. **导出列序**：按视图列序（用户所见）还是逻辑列序（现状 `entry.columns`）？我推荐视图列序，并在 `encode` 里显式映射。
 3. **BLOB 阈值**：`BlobRef` 在多少字节以上不进内存（建议 1 MiB/格，与 DBeaver 的 LOB 惰性口径一致）。
 4. **A 刀是否顺带修 `delegate.rs:834` 的错误注释**（"网格不持有第二份真值"与事实不符）。
+
+## 10. 实施记录（与 §9 的裁决）
+
+已拍板：**直接 `CellValue`**（不做 String→typed 迁移）；导出按视图列序；`BlobRef` 阈值 1 MiB；修错误注释并删脏代码。据此刀序调整为 A → C1（typed 容器）→ C2（句柄 + 修订号门控）→ C3（typed 网格）→ D。
+
+| 刀 | 提交 | 落点 | 验证 |
+|---|---|---|---|
+| A | `8e33bac3`（merge `50ee57e6`） | 列序只做视图映射；删 `reorder_by` / `apply_column_order` 搬行；`view_column_indices` 成为"用户看到的列序"唯一来源 | 542 passed；`set_display_order` 成本与行数无关 |
+| C1 | `5a7464c9`（merge `f7c56b64`） | `ResultEntry.rows: Rows`（`CellValue` 页 + `Arc<[Row]>` + revision；页 500 行）；追加推新页、改格只复制一页；文本只在边界物化；`is_null` 先认 `CellValue::Null` | 547 passed（含分页 / 快照 / 页级复制 5 条） |
+| C2 | `b85246ba`（merge `419245ec`） | `GridPayload.rows: Rows`；`delegate.set_data` 按（修订号 + 列形状）门控，同内容直接返回（sort / filter / 列宽不再被拆装）；`clear()` 复位修订号 | 548 passed（新增门控用例）；app 26+6+7 |
+
+**还剩的复制点**（下一刀 C3 要动的）：
+
+- `delegate.rows: Vec<Vec<String>>` 仍是渲染期的一份**整集文本副本**（`set_data` 里 `matrix_text()` 物化；内容变了才付，但量仍是整份）；
+- 对比栏 / 分组页 / 输出视图仍各自 `matrix_text()` 物化一份（它们是"另一份结果"或"排序后的投影"，与主网格不同源，暂可接受）；
+- 编辑 overlay（`dirty` / `conflict` / `editing`）仍按 `(行, 列) -> 字符串` 存，尚未与 typed 基座对齐。
+
+C3 的目标：delegate 持 `Rows` 句柄 + 显示文本**按窗口/按需**物化（文本缓存仍可留，但不再是"整集常驻第二份"），顺序/筛选/搜索用 `CellValue` 比较器；导出仍走边界 `matrix_text()`。
+
