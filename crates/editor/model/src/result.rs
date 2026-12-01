@@ -59,62 +59,10 @@ impl ResultKind {
 
 /// 一个单元格的显示值
 ///
-/// 保留变体而不是统一成 `String`：网格靠变体决定对齐、NULL 的灰显与"这一列是不是数字"，
-/// 导出（CSV / 剪贴板）靠变体决定要不要加引号。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum CellValue {
-    /// 数据库 NULL（**与空串不同**：导出时是空字段，网格里是灰字）
-    Null,
-    /// 整数
-    Int(i64),
-    /// 浮点
-    Float(f64),
-    /// 布尔
-    Bool(bool),
-    /// 文本
-    Text(String),
-    /// 二进制（只记长度，内容留在驱动侧；网格显示 `(N 字节)`）
-    Bytes(usize),
-}
-
-impl CellValue {
-    /// 显示文本（导出与复制用同一份口径）
-    pub fn as_text(&self) -> String {
-        match self {
-            Self::Null => String::new(),
-            Self::Int(value) => value.to_string(),
-            Self::Float(value) => format_float(*value),
-            Self::Bool(value) => {
-                if *value {
-                    "true".to_string()
-                } else {
-                    "false".to_string()
-                }
-            }
-            Self::Text(text) => text.clone(),
-            Self::Bytes(len) => format!("({len} 字节)"),
-        }
-    }
-
-    /// 数值（网格右对齐的依据）：NULL 与文本都返回 `None`
-    pub fn is_numeric(&self) -> bool {
-        matches!(self, Self::Int(_) | Self::Float(_))
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-}
-
-/// 浮点显示：`1.0` 不该显示成 `1`（与数据库客户端一致），`NaN` / `inf` 原样
-fn format_float(value: f64) -> String {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
-        format!("{value:.1}")
-    } else {
-        value.to_string()
-    }
-}
+/// **定义已搬到 `rds-cell`**（只依赖 serde 的小 crate）：结果面板不得反向依赖编辑器，
+/// 两边要共用同一套格式化规则就只能把类型放在更低处。这里 `pub use` 保持公开面不变
+/// （`editor_model::result::CellValue` 照旧可用），显示口径也仍然只有一份。
+pub use cell::CellValue;
 
 /// 列定义：只带显示所需的两项（类型名来自驱动，不做类型归一）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
