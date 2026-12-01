@@ -584,7 +584,8 @@ pub fn is_read_only_sql(sql: &str, flavor: SqlFlavor) -> bool {
 ///   （在有些库里连“子查询里出现”都不合法）。
 ///
 /// 拿不准的一律**按能包**算（`select` / `with` / `values` / `table` 等正常查询）；
-/// 包不了的那些走 `execute_first_segment` 的“原路执行”分支（那段代码本就在）。
+/// 包不了的那些在引擎侧落成 `Continuation::Whole`（发原句整取，不再有
+/// “原路执行的分段包装”那套旧 API——`execute_first_segment` 已删）。
 pub fn wrappable_in_subquery(sql: &str) -> bool {
     const UNWRAPPABLE: [&str; 11] = [
         "explain",
