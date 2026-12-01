@@ -149,7 +149,13 @@
 | `Applied.exhausted` | `Yes / No / Unknown` | 是否还有更多 |
 | `Applied.consistency` | `Moving / Stable / Unknown` | 续取提示（「跨页可能重复或跳过」/「服务端游标 · 跨页稳定」） |
 
-**闸门（待落）**：`fetch_all` 时 `cap = None`，当前**没有内存上界**（`fetch_exec.rs:123`）。已拍板 1,000,000 行；内存门槛建议 256MB 估算字节，**尚未拍板**。
+**闸门（已落 `FetchAllBudget`，提交见台账 #6）**：`fetch_all` 时 `cap = None`，但双闸门生效——**1,000,000 行 ∧ 256 MiB 估算占用**，任一触发即停：
+
+- 行闸门精确（`fetched >= budget.rows`，页边界判定，最多超出当前一页 ≤500 行）；
+- 字节闸门口径：Arrow 页取**真实分配量**（`Array::get_array_memory_size` 逐列累加），行值页按 `Value` 变体估算（`Text`/`Bytes` 含堆缓冲长度 + 每格 24B + 每行 24B），不按列宽猜；
+- 上报：`limit = ClientSideStop`、`truncated = true`、`exhausted = No`，**不冒充驱动到底**；原因细分（行数 / 内存）暂不单列字段，界面统一文案「客户端读到上限就停」；
+- 只在 `cap = None` 生效：滚动续取（`cap = Some`）口径不变，预算再小也不影响；
+- 阈值可配：`fetch_with_budget(...)` 供测试与将来的设置项使用，`fetch()` 走出厂 `FetchAllBudget::DEFAULT`。
 
 ## 7. 结果集层
 
@@ -218,7 +224,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 3 | Arrow 与展开行双存（`QueryResult` 同时持 `batches` 与展开后的 `rows`） | ~~`shared/src/models.rs:22-36,95-105`~~ | **已兑现**（S0a-2）：`QueryResult` 枚举化 `payload: QueryPayload = Rows \| Batches`，`with_batches` 不再预展开行值，`total_rows` 字段与 `recompute_computed_fields` 删除（行数从载荷现算），编译期杜绝双存。载体由驱动协议决定，不写「Arrow 为唯一来源」（`result-buffer-single-copy-design.md` §3） |
 | 4 | 权威表示全字符串化（每格 ~32-40B） | `store/entry.rs:352` 自认 | `ResultEntry` 改持原值；显示期 `as_display()`；`nulls` 位图退役 |
 | 5 | ~~类型族窄（无 Decimal / Date / Time / Timestamp）~~ | ~~`shared/src/fact.rs:25-32`（`Date32 → Other` 断言）~~ | **已兑现**（`fa7b7cd2`，S1 首刀）：`FactKind` 增补 `Decimal / Date / Time / Timestamp`，Arrow 映射同步；**Decimal 是真缺陷**——文本序里 `"9.50" > "10.50"`，排序错、统计不出，现走原始 i128 精确键（`column_decimal_i128`，与整数 i128 分用）+ `column_stats` i128 累计。时间族 ISO 文本序 == 时间序，排序走文本兜底正确，统计按文本口径算完整结果（`column_stats` 返回 `None`，不出半截统计）。**剩余**：`CellValue` 仍五变体（十进制右对齐 / 日期类型标注属显示层重写，随 #4 走） |
-| 6 | `fetch_all` 无内存上界 | `fetch_exec.rs:123`（`cap.unwrap_or(u64::MAX)`） | 双闸门：1M 行 ∧ 256MB（**内存数值待拍板**），触发时 `ClientSideStop` + 原因「内存预算」 |
+| 6 | ~~`fetch_all` 无内存上界~~ | ~~`fetch_exec.rs:123`（`cap.unwrap_or(u64::MAX)`）~~ | **已兑现**（`FetchAllBudget`）：`cap = None` 时双闸门 1,000,000 行 ∧ 256 MiB；行闸门精确、字节闸门按 Arrow 真实分配量 + 行值估算累计；触发即 `ClientSideStop` + `truncated` + `exhausted = No`；`fetch_with_budget` 可调阈值（测试用窄预算替代 100 万行）。原因细分（行数 / 内存）待给 `Applied` 加字段后再做 |
 | 7 | `window_sql` 假设方言支持 `LIMIT/OFFSET` | `sql_service.rs:175` | 加能力位 `supports_limit_offset`；JDBC/ODBC 通道改 DBeaver 式 `setMaxRows` + 客户端跳行 |
 | 8 | `CursorSession` 定位未成文，易被误读为「所有驱动都要有」 | `driver/src/fetch.rs:25-26` | 文档 + 能力表写死「可选加速」；补 PG cursor vs OFFSET 的耗时/内存量化 |
 | 9 | 插件协议缺 `query.close`，`StreamData/StreamEof` 宿主无消费者 | `plugin/src/sidecar/driver.rs:1315` 自认；`runtime.rs:39` 只打 debug | 补关闭语义；或明确「不接终端面板」并从协议删字段 |

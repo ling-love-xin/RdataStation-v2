@@ -26,6 +26,7 @@
 
 use std::num::NonZeroU32;
 
+use arrow::array::Array;
 use tokio_util::sync::CancellationToken;
 
 use crate::driver::fetch::{
@@ -40,6 +41,52 @@ use shared::models::{ArrowBatch, QueryPayload, QueryResult, Value};
 pub const FIRST_PAGE: u32 = 500;
 /// 单次续取档位（与首屏同档：滚动一次取 500，对齐 `FetchLimits::DEFAULT.page`）。
 pub const PAGE: u32 = 500;
+
+/// 「取全部」的双闸门：行数硬上限 ∧ 估算内存预算，任一触发即停（**只对 `cap = None` 生效**）。
+///
+/// 为什么需要它：`cap = None` 原口径是「一直翻页到底」——真表 5000 万行时会把整表
+/// 拉进 Rust 堆（`fetch()` 旧注释自认「没有内存上界」）。行数是用户拍板的 1,000,000；
+/// 字节是估算预算 256 MiB（口径见 `fetch-contract.md`:Arrow 数组 `get_array_memory_size`
+/// 是**真实分配量**，行值按 `Value` 变体加堆缓冲长度估算，不按列宽猜）。
+///
+/// 触发时的上报口径：`limit = ClientSideStop` + `truncated = true` + `exhausted = No`
+/// （**不**冒充「驱动到底」）。原因细分（行数 / 内存）目前不单列字段：两者都是「客户端
+/// 预算停」，界面文案统一为「客户端读到上限就停」——要精确到原因需给 `Applied` 加字段，
+/// 属后续刀，不在本刀伪造。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchAllBudget {
+    /// 行数硬上限（精确：按剩余额度收窄最后一页，不会冲过这个数）。
+    pub rows: u64,
+    /// 估算字节预算（软闸门：页边界判定，最多超出当前一页的实际分配量）。
+    pub bytes: u64,
+}
+
+impl FetchAllBudget {
+    /// 出厂口径：100 万行 ∧ 256 MiB。
+    pub const DEFAULT: Self = Self {
+        rows: 1_000_000,
+        bytes: 256 * 1024 * 1024,
+    };
+}
+
+/// 行值通道的单行估算：`Vec<Value>` 头 + 每格变体大小（`Text` / `Bytes` 含堆缓冲）。
+fn rows_bytes(rows: &[Vec<Value>]) -> u64 {
+    const ROW_HEADER: u64 = 24;
+    const CELL: u64 = 24;
+    rows.iter()
+        .map(|row| {
+            ROW_HEADER
+                + row
+                    .iter()
+                    .map(|value| match value {
+                        Value::Text(text) => CELL + text.len() as u64,
+                        Value::Bytes(bytes) => CELL + bytes.len() as u64,
+                        _ => CELL,
+                    })
+                    .sum::<u64>()
+        })
+        .sum()
+}
 
 /// 一次取数的产出：结果 + 实际生效的事实 + 用了几页。
 #[derive(Debug)]
@@ -57,6 +104,8 @@ struct PageBuffer {
     batches: Vec<ArrowBatch>,
     rows: Vec<Vec<Value>>,
     n: u64,
+    /// 本页估算占用（Arrow 走真实分配量，行值走变体估算）；页落袋时并入累计。
+    bytes: u64,
 }
 
 impl PageBuffer {
@@ -67,6 +116,7 @@ impl PageBuffer {
             batches: Vec::new(),
             rows: Vec::new(),
             n: 0,
+            bytes: 0,
         }
     }
 }
@@ -79,10 +129,16 @@ impl PageSink for PageBuffer {
         match page.rows {
             PageRows::Arrow(batches) => {
                 self.n += batches.iter().map(|b| b.num_rows() as u64).sum::<u64>();
+                self.bytes += batches
+                    .iter()
+                    .flat_map(|batch| batch.columns())
+                    .map(|array| array.get_array_memory_size() as u64)
+                    .sum::<u64>();
                 self.batches.extend(batches);
             }
             PageRows::Values(rows) => {
                 self.n += rows.len() as u64;
+                self.bytes += rows_bytes(&rows);
                 self.rows.extend(rows);
             }
         }
@@ -145,9 +201,10 @@ async fn fetch_via_cursor(
     sql: &str,
     cap: Option<u64>,
     cancel: CancellationToken,
+    budget: FetchAllBudget,
 ) -> Result<FetchOutcome, CoreError> {
     session.open_cursor(sql).await?;
-    let outcome = cursor_loop(session, sql, cap, cancel).await;
+    let outcome = cursor_loop(session, sql, cap, cancel, budget).await;
     let close = session.close_cursor().await;
     match outcome {
         Ok(out) => {
@@ -167,6 +224,7 @@ async fn cursor_loop(
     sql: &str,
     cap: Option<u64>,
     cancel: CancellationToken,
+    budget: FetchAllBudget,
 ) -> Result<FetchOutcome, CoreError> {
     let mut limits = limits_for(cap, 0);
     let mut columns: Vec<String> = Vec::new();
@@ -175,6 +233,7 @@ async fn cursor_loop(
     let mut fetched = 0u64;
     let mut scanned = 0u64;
     let mut pages = 0u32;
+    let mut fetched_bytes = 0u64;
 
     let last = loop {
         if cancel.is_cancelled() {
@@ -199,6 +258,7 @@ async fn cursor_loop(
         batches.extend(buffer.batches);
         rows.extend(buffer.rows);
         fetched += buffer.n;
+        fetched_bytes += buffer.bytes;
         scanned += applied.scanned_hint.unwrap_or(0);
 
         // 取之前就被叫停：本页没推、事实 Unknown —— 按取消处理，不当成「查了 0 行」。
@@ -213,6 +273,15 @@ async fn cursor_loop(
             if fetched >= limit {
                 break applied;
             }
+        } else if fetched_bytes >= budget.bytes {
+            // 「取全部」的城内预算：页边界判定，如实报「客户端预算停」
+            break Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: true,
+                exhausted: Exhausted::No,
+                scanned_hint: Some(scanned),
+                consistency: applied.consistency,
+            };
         }
         limits = limits_for(cap, fetched);
     };
@@ -253,14 +322,26 @@ async fn cursor_loop(
 
 /// 按 `cap` 逐页取数，直到自然到底、达到上限或被取消。
 ///
-/// `cap = None` = 直接取全部（用户在设置里选了「取全部」时）：一直翻页到驱动报到底。
-/// 这条路径**没有**内存上界，它的价值是「仍然逐页取、每页之间可取消」，
-/// 不是「不会再吃内存」——把全表拉进堆是它的代价，调用方自己选。
+/// `cap = None` = 直接取全部（用户在设置里选了「取全部」时）：一直翻页到驱动报到底，
+/// 但受 [`FetchAllBudget`] 双闸门约束（行数 / 估算字节，任一触发即停）。
+/// 这条路径的价值仍是「逐页取、每页之间可取消」；闸门保证它**不会**把整表无界拉进堆。
 pub async fn fetch(
     db: &DynDatabase,
     sql: &str,
     cap: Option<u64>,
     cancel: CancellationToken,
+) -> Result<FetchOutcome, CoreError> {
+    fetch_with_budget(db, sql, cap, cancel, FetchAllBudget::DEFAULT).await
+}
+
+/// 同一条取数通道的预算可配版：`fetch` 用出厂 [`FetchAllBudget::DEFAULT`]，
+/// 测试与将来的「设置里改预算」走这里，避免为调阈值再造第二条循环。
+pub async fn fetch_with_budget(
+    db: &DynDatabase,
+    sql: &str,
+    cap: Option<u64>,
+    cancel: CancellationToken,
+    budget: FetchAllBudget,
 ) -> Result<FetchOutcome, CoreError> {
     if cap == Some(0) {
         return Ok(FetchOutcome {
@@ -282,7 +363,7 @@ pub async fn fetch(
     // 有服务端游标会话的驱动优先用它：位置留在服务端，跨页同一快照（`Stable`）。
     // 没有（SQLite/DuckDB/MySQL/插件）就还是无状态分页——两条路只在「位置在哪」不同。
     if let Some(session) = db.cursor_session() {
-        return fetch_via_cursor(session, sql, cap, cancel).await;
+        return fetch_via_cursor(session, sql, cap, cancel, budget).await;
     }
     let mut columns: Vec<String> = Vec::new();
     let mut batches: Vec<ArrowBatch> = Vec::new();
@@ -290,6 +371,7 @@ pub async fn fetch(
     let mut fetched = 0u64;
     let mut scanned = 0u64;
     let mut pages = 0u32;
+    let mut fetched_bytes = 0u64;
 
     // 循环至少执行一次（`cap = Some(0)` 已在上面提前返回）：`break` 直接携带本页的
     // `Applied`，不用「给编译器看的 `None` 初值」——那种写法会让初值永远读不到。
@@ -324,6 +406,7 @@ pub async fn fetch(
         batches.extend(buffer.batches);
         rows.extend(buffer.rows);
         fetched += buffer.n;
+        fetched_bytes += buffer.bytes;
         scanned += applied.scanned_hint.unwrap_or(0);
 
         // 驱动在 push 前就看到取消：本页没推、事实是 Unknown —— 按取消处理，
@@ -339,6 +422,16 @@ pub async fn fetch(
             if fetched >= limit {
                 break applied;
             }
+        } else if fetched >= budget.rows || fetched_bytes >= budget.bytes {
+            // 「取全部」双闸门：行数或估算字节到顶。页边界判定（最多超出当前一页），
+            // 如实报「客户端预算停」，不冒充驱动到底。
+            break Applied {
+                limit: LimitImpl::ClientSideStop,
+                truncated: true,
+                exhausted: Exhausted::No,
+                scanned_hint: Some(scanned),
+                consistency: applied.consistency,
+            };
         }
         // 下一轮按剩余额度收窄单页上限（见 `limits_for` 的注释）
         limits = limits_for(cap, fetched);
@@ -423,6 +516,73 @@ mod tests {
         assert!(outcome.applied.truncated, "表里还有 80 行没取");
         assert_eq!(outcome.applied.exhausted, Exhausted::No);
         assert_eq!(outcome.result.columns, vec!["n".to_string()], "表头来自第一页");
+    }
+
+    /// 「取全部」行闸门：用窄预算替身验证闸门本身（不等 100 万行进测试）。
+    #[tokio::test]
+    async fn fetch_all_stops_at_row_budget() {
+        let db = db_with_rows(600).await;
+        let outcome = fetch_with_budget(
+            &db,
+            "SELECT n FROM t",
+            None,
+            CancellationToken::new(),
+            FetchAllBudget {
+                rows: 500,
+                bytes: u64::MAX,
+            },
+        )
+        .await
+        .expect("取全部");
+
+        assert_eq!(outcome.result.total_rows(), 500, "取满行预算即停");
+        assert!(outcome.applied.truncated, "表里还有 100 行没取");
+        assert_eq!(outcome.applied.exhausted, Exhausted::No);
+        assert_eq!(
+            outcome.applied.limit,
+            LimitImpl::ClientSideStop,
+            "预算停是客户端停，不冒充驱动到底"
+        );
+    }
+
+    /// 「取全部」字节闸门：第一页落袋后估算占用就过预算 → 立刻停。
+    #[tokio::test]
+    async fn fetch_all_stops_at_byte_budget() {
+        let db = db_with_rows(600).await;
+        let outcome = fetch_with_budget(
+            &db,
+            "SELECT n FROM t",
+            None,
+            CancellationToken::new(),
+            FetchAllBudget {
+                rows: u64::MAX,
+                bytes: 1,
+            },
+        )
+        .await
+        .expect("取全部");
+
+        assert_eq!(outcome.result.total_rows(), 500, "页边界判定：第一页停");
+        assert!(outcome.applied.truncated, "还有下一页没取");
+        assert_eq!(outcome.applied.exhausted, Exhausted::No);
+    }
+
+    /// 滚动档（`cap = Some`）不受「取全部」预算影响：预算再小也按 cap 取满。
+    #[tokio::test]
+    async fn capped_fetch_ignores_fetch_all_budget() {
+        let db = db_with_rows(600).await;
+        let outcome = fetch_with_budget(
+            &db,
+            "SELECT n FROM t",
+            Some(520),
+            CancellationToken::new(),
+            FetchAllBudget { rows: 1, bytes: 1 },
+        )
+        .await
+        .expect("按 cap 取数");
+
+        assert_eq!(outcome.result.total_rows(), 520, "cap 是唯一口径");
+        assert!(outcome.applied.truncated);
     }
 
     /// 500 行表 + 不设小上限：一页取完、如实报「到底」。
@@ -558,9 +718,15 @@ mod tests {
     #[tokio::test]
     async fn cursor_session_keeps_stable_and_closes() {
         let cursor = FakeCursor::new(1200);
-        let outcome = fetch_via_cursor(&cursor, "SELECT n", Some(1200), CancellationToken::new())
-            .await
-            .expect("会话取数");
+        let outcome = fetch_via_cursor(
+            &cursor,
+            "SELECT n",
+            Some(1200),
+            CancellationToken::new(),
+            FetchAllBudget::DEFAULT,
+        )
+        .await
+        .expect("会话取数");
 
         assert_eq!(outcome.result.total_rows(), 1200, "1200 行一行不少");
         assert!(outcome.pages >= 3, "500 一页，1200 行至少三页");
@@ -583,9 +749,15 @@ mod tests {
     #[tokio::test]
     async fn cursor_session_stops_at_cap() {
         let cursor = FakeCursor::new(3000);
-        let outcome = fetch_via_cursor(&cursor, "SELECT n", Some(700), CancellationToken::new())
-            .await
-            .expect("会话取数");
+        let outcome = fetch_via_cursor(
+            &cursor,
+            "SELECT n",
+            Some(700),
+            CancellationToken::new(),
+            FetchAllBudget::DEFAULT,
+        )
+        .await
+        .expect("会话取数");
 
         assert_eq!(outcome.result.total_rows(), 700, "上限 700 就取 700");
         assert!(outcome.applied.truncated, "还有剩余，必须报 truncated");
