@@ -61,21 +61,22 @@
 - **F-1 结果集即时换样式**：**已落地**（`016c163c`，2026-12-01）。新增 `ResultStylePort` 接缝 + `EditorResultHost::reapply_result_style` + 工作台 `on_settings_changed` 调用，行为测试 `crates/app/tests/editor_result_style.rs`（改设置不重开文档，已上屏面板读到新值）。
   - 复核提醒：`git grep -E "apply_result_style|result_style" -- crates` 的 12 个命中是 `workbench_shell::result_style::*` **类型模块**（`ColumnHeaderExtra` / `TypeStylePrefs` / `NumberFormatPref` 等偏好枚举），不是入口函数；按命中数判断「是否落地」会误判，必须看有没有「重读并重绘已上屏面板」的调用点。
 
-## 4 工具栏 F-4：布局消费已落（主体），目录 12 项里 8 项有命令，剩 4 条缺能力
+## 4 工具栏 F-4：布局消费已落（主体），目录 12 项里 9 项有命令，剩 3 条缺能力
 
 - **渲染已按 `ToolbarLayout` 出按钮**（2026-12-01 第六刀，§4.2）：`crates/editor/ui/src/panel/view.rs` 的 `toolbar()` 把 `panel.toolbar_layout()` 传进 `chrome/toolbar.rs::build`；`build` 先按 `layout.groups()` 出**布局段**（段的标题、段内顺序、可见性全由布局决定），再把「命令表仍在 `Place::Toolbar`、但布局目录里没有对应项」的固定项按 `ORDER` 六组补在布局段之后——保存 / 另存为 / 打开 / 注释 / 脚本 / 书签上一处·下一处 / 导出结果 / 语言服务共 8 条，功能入口一个不丢。
-- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 8 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`Explain`→`editor.explain`（第九刀，§4.5）、`Format`→`editor.format`、`History`→`editor.history`；另 4 项（`ExecBatch` / `Translate` / `Template` / `TxAutoCommit`）返回 `None`，不渲染按钮。
+- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 9 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`Explain`→`editor.explain`（第九刀，§4.5）、`Format`→`editor.format`、`History`→`editor.history`、`Template`→`editor.insert-template`（第十一刀，§4.7）；另 3 项（`ExecBatch` / `Translate` / `TxAutoCommit`）返回 `None`，不渲染按钮。
 - **F-4a（2026-12-01 第五刀）已补 4 条命令**：`ExecCurrent` / `ExecSelection` / `ExecNewSet` / `History`，命令、动作、dispatch、执行入口与工作台口全部接通（细节见 §4.1）。
-- **剩 4 条没有补，因为它们缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
+- **剩 3 条没有补，因为它们缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
 
 | 目录项 | 缺什么（实证位置） |
 |---|---|
 | `ExecBatch` | 「多条语句分开提交、各自一个结果集」的通道。`crates/editor/services/src/sql/scope.rs` 只有 `target_at` / `statement_at` / `all`，没有批拆分出口；`EditorAdapter::run_with` 一次只吃一段文本 |
 | `Translate` | SQL 方言转换函数。`crates/sql/src` 只有 `translate_time_format`（时间格式串），没有 `parse(from) → generate(to)` 的 SQL 级出口；源/目标方言的选择 UI 也不存在 |
-| `Template` | 编辑器侧片段/模板库。全仓「模板」命中都是连接模板（`connection_dialog` 的「复制为模板」）与 `crates/database/src/sql_gen.rs` 的 DML 模板 |
 | `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中 |
 
-- 结论：F-4 剩余 = 上述 4 项各自的能力前置；**组折叠已落进渲染**（§4.3），**面板入口与折叠开关已随第十刀迁移**（§4.6：工具栏最右 `···` → 自定义面板，组头行自带折叠 `Switch`）；在此之前折叠态只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
+- `Template` 一行已于第十一刀销号（§4.7）。**原表对它的判断是错的**：写「全仓模板命中都是连接模板与 `sql_gen.rs` 的 DML 模板」，而 `crates/store/src/persistence/sql_template_store.rs` 早就有 SQL 模板库（6 条内置、`get_all()` 出口）。教训：判「有没有能力」要按**能力对象名**（template store / snippet / library）在各 crate 的 `src` 里搜，不能只搜「模板」这一个词的中文实现。
+
+- 结论：F-4 剩余 = 上述 3 项各自的能力前置；**组折叠已落进渲染**（§4.3），**面板入口与折叠开关已随第十刀迁移**（§4.6：工具栏最右 `···` → 自定义面板，组头行自带折叠 `Switch`）；在此之前折叠态只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
 
 ### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
 
@@ -177,6 +178,37 @@
 - **面板未目视**：只跑组件/模型/事件层用例，未启动 GUI（按用户口径，截图与目视仍需人工确认）。
 - 面板没有"恢复上一次会话面板展开态"之类的状态（Popover 每次重建，打开即最新布局）；旧库是否有该态未核（本节不做推断）。
 
+### 4.7 模板插入（2026-12-01 第十一刀）：`Template` 从缺能力到接通
+
+1. **前一版判断有误**（§4 表已更正）：SQL 模板库**早就在 store 层存在**——`crates/store/src/persistence/sql_template_store.rs`：`SqlTemplate { id, name, content, db_type, category, description, tags, is_builtin, created_at_ms, updated_at_ms }`，`SqlTemplateStore::new(pool)` 自建表 + `seed_builtin_templates`（6 条内置，正文均含 `{table}`），`get_all() -> Result<Vec<SqlTemplate>, CoreError>`；读库通道 `global_db.rs::get_sql_template_store()`，app 侧 `engine::migration::get_global_db_manager()`。缺的只是**端口 + 命令 + 渲染**三件，不是"没有模板库"。
+2. **新文件** `crates/editor/ui/src/chrome/template_picker.rs`（新增，184 行）：`TemplateRow { name, content, category }` + `new()`；`placeholder_range(content) -> Option<(usize, usize)>` 返回**字符偏移**（`content[..byte].chars().count()`）；`render(view, entity) -> AnyElement` 用**受控 `Popover`**（`.open(view.template_picker_open())` + `.on_open_change` 回写视图字段，旧库 `render_template_button` 的 `DropdownButton + PopupMenuItem` 是同一交互的另一种实现）+ `Button(IconName::FilePlus).label("模板")` 触发，每条模板一个 `Button`（`editor-template-item-{index}`，点击 → `EditorView::insert_template`）。4 条纯函数单测（ASCII 前缀 `(14, 21)`、中文前缀 `(30, 37)`、无占位返回 `None`、行字段保持宿主顺序）。
+3. **占位符口径差异（本刀修掉的隐患）**：旧库 `language/completion.rs::placeholder_range` 给的是**字节**区间，而内核 `EditorState::cursor()` / `set_selected_range` 都按**字符**计。模板正文一旦有中文前缀（内置模板就有），旧口径会选错位。本刀统一取字符偏移，并在 `insert_template` 里用 `content[..byte].chars().count()` 换算后再 `set_selected_range`。
+4. **命令链**：`crates/editor/model/src/command.rs` 新增 `INSERT_TEMPLATE`（`editor.insert-template`，title「插入模板」，`when: editable`，action `edit.insert-template`，`places: TOOLBAR_AND_MENU`），`COMMANDS` 23 → **24**；`crates/editor/ui/src/commands.rs` 加 `doc_action!(InsertTemplate => "edit.insert-template")`，`ALL` 22 → **23**；`crates/editor/ui/src/body/edit_commands.rs` 加 `ViewAction::InsertTemplate` 与 `Route::View`（`mutates_text() == true`）；`crates/editor/ui/src/panel/dispatch.rs::HANDLED` 23 → 24（含 `result.export`）。
+5. **宿主注入**（`crates/app/src/editor_gateway.rs`）：`materialize` 建完 `EditorView` 后 `view.set_templates(template_rows(), cx)`；`fn template_rows() -> Vec<TemplateRow>` 走 `get_global_db_manager() → get_sql_template_store() → get_all()` 映射，读不到就空表（`tracing::warn`/`debug` 各一条）——**空表不是静默降级**：工具栏「模板」格同时置灰（见 6）。
+6. **格态随宿主数据**（第十一刀给 `chrome/toolbar.rs::build` 加了第 6 个参数 `template_count: usize`）：`id == "editor.insert-template" && template_count == 0` → `entry.enabled = false`。命令谓词看不见宿主数据，置灰只能由工具栏模型判；这也是第一个"命令行表存在、按钮按宿主数据灰/亮"的项。
+7. **插入行为**（`panel/view.rs::insert_template`）：先 `set_template_picker_open(false)` → 只读文档直接 return（第二道拦截，谓词已置灰）→ `EditorState::insert(content)`（光标处写入、忽略选区、光标落在插入末尾）→ `placeholder_range` 命中则 `set_selected_range(start..end)`（选区正好是 `{table}`，含花括号）→ `emit(StatusChanged)`。
+8. **布局后果**：默认布局第 2 组 `[Explain, Translate, Template]` 里 `Template` 本就在场、因缺命令不渲染，现在渲染 → 默认工具栏 **14 → 15 格**（布局段 7 + 固定段 8），折叠态 **12 → 13**；菜单 **23 → 24** 条。
+9. **用例**：`tests/chrome.rs` 7 处 `build` 补第 6 参数、段 2 断言改 `["editor.explain","editor.insert-template"]`、格数 15 / 折叠后 13 / 在场 15、只读置灰列表加该项，新增 `toolbar_disables_the_template_button_when_the_host_injected_nothing`（count 0 置灰、3 可点）；`tests/edit_commands.rs` 22 → 23；`tests/toolbar_panel.rs`（**新文件**）两条：`inserting_a_template_writes_it_and_selects_the_placeholder`（无模板置灰 → 注入后可点 → `handle("edit.insert-template")` 打开选择器（`Landing::Done`）→ `insert_template` 后正文含模板、`selection_offsets` 切片 == `"{table}"`、面板收起）、`inserting_a_template_into_a_readonly_document_is_refused`（只读文档文本不变）。
+
+**验证**（`D:\RdataStation\RDS\wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：
+
+- `cargo check --offline -p rds-editor-ui --tests` exit 0（**0 error 0 warning**）；`-p rds-app --tests` exit 0（仅既有 `rds-driver` 的 `unused variable: schema` 警告）。
+- 全绿：`rds-editor-ui --lib` **9**（5 → +4）、`chrome` **20**（19 → +1）、`panel_view` 26（27 → -1，工具栏交互三条迁出）、`toolbar_panel` **3**（新）、`panel` 20、`edit_commands` 9、`host_events` 6、`rds-editor-model --lib` **28**、`editor_gateway` 60。
+- `tools/editor-gates.ps1` **8/8 PASS**（扫 184 个 `.rs`）。
+
+**编译期坑（本刀新增）**：
+
+- `use gpui_kit::*;` **不含** `Popover` / `Button` / `IconName` / `Separator` / `SharedString`，要用就照 `toolbar_customize.rs` 的显式 import 头写全。
+- `ToolbarGroup::child` 的 bound 是 `Sizable + IntoElement`——`AnyElement` 与 `Div` 都不满足（弹层入口不是尺寸控件）。改用 `ToolbarGroup::content(impl IntoElement)`（无 bound、可多次 push）。
+- 门禁 ⑤（`\.unwrap\(\)|\.expect\(`）**扫内联 `#[cfg(test)] mod tests`**——单测里也不能用 `expect`，改 `if let Some(..)` 断言。
+- 门禁 ⑦ `tests/` 同样计入 1200 行硬拦：`tests/panel_view.rs` 涨到 1291 → 把「工具栏自定义 + 插入模板」三条迁到 `tests/toolbar_panel.rs`（自备 `sql_panel` / `draw` 夹具），`panel_view.rs` 回到 1100 行。
+
+**未做 / 已知缺口**：
+
+- **选择器未目视**：只跑组件/模型/事件层用例，未启动 GUI（同 §4.6 口径）。
+- 模板**只能在选择器里挑内置/已有条目**，没有编辑器侧的新建-编辑-删除入口（store 有 `save` / `delete` 一类能力未接 UI），也不做"模板分类筛选"。
+- 插入不替换选区（与旧库一致：忽略选区、按光标落点写）。
+
 ## 5 契约缺口（跨项的共性问题）
 
 | 缺口 | 位置 |
@@ -194,7 +226,7 @@
 | 待核项 | 复核方式 |
 |---|---|
 | 结果区其余 8 条是否已有人在别处接上 | `git grep -n "PushdownFilter\|RunGroupingQuery\|RequestInsightColumn\|LocateError\|CountRows" -- crates/result_panel crates/app crates/editor` |
-| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|run.explain\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；其余 4 项（`ExecBatch`/`Translate`/`Template`/`TxAutoCommit`）按 §4 表的「缺什么」逐条回查 |
+| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|run.explain\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；其余 3 项（`ExecBatch`/`Translate`/`TxAutoCommit`）按 §4 表的「缺什么」逐条回查 |
 | F-1 结果样式是否已落地 | `git grep -n -E "apply_result_style\|result_style" -- crates` |
 | 列类型化编辑器进度 | `git grep -n "editable" -- crates/result_panel/src` |
 | 分段取数载荷是否已进契约 | `git grep -n "segment\|offset\|limit" -- crates/editor/model/src/contract/exec.rs` |
@@ -222,7 +254,7 @@
 | 待核项 | 实测 | 结论 |
 |---|---|---|
 | 结果区 8 条是否已有人在别处接上 | 命中只有「请求枚举定义 + 面板发送点 + app catch-all 注释」三类（`crates/result_panel/src/ports.rs:217/242/290/294/301/309/337/569`、`crates/app/src/editor_result_actions.rs:885-889`、`crates/result_panel/src/panel/{render,tabs,events,dialog}.rs`） | **仍未接线**；其中 `CloseFetchAllConfirm` 已在宿主落地（`editor_result_actions.rs:437`），`FetchAll` 本体仍交回 |
-| 工具栏 9 条命令是否已有 | 记录时 `crates/editor/model/src/command.rs` 与 `crates/editor/ui/src` **零命中** | 复核实测为「未补」；本次已由 F-4a（2026-12-01 第五刀，见 §4.1）补上 4 条，第九刀（§4.5）再补 `Explain`，剩 4 条按 §4 表各自缺能力 |
+| 工具栏 9 条命令是否已有 | 记录时 `crates/editor/model/src/command.rs` 与 `crates/editor/ui/src` **零命中** | 复核实测为「未补」；本次已由 F-4a（2026-12-01 第五刀，见 §4.1）补上 4 条，第九刀（§4.5）再补 `Explain`，第十一刀（§4.7）再补 `Template`，剩 3 条按 §4 表各自缺能力 |
 | F-1 是否已落地 | 12 个命中全是 `workbench_shell::result_style::*` 类型 | 记录时未落地；本次已由 `016c163c` 接上（见 §3） |
 | 列类型化编辑器进度 | `crates/result_panel/src` 已有完整 `editable` 机制（`grid/edit.rs::can_edit_cell`、`delegate.editable`、菜单的 `add`/`copy`/`delete` 判据） | 机制在，**仅 SQL 结果集**的产品口径仍未落到"非结果集一律 false"的开关点 |
 | 分段取数载荷是否已进契约 | `crates/editor/model/src/contract/exec.rs` 里 `segment` / `offset` / `limit` **零命中** | 仍未进契约；但驱动层已在另一条线推进（见 §10） |
@@ -240,6 +272,6 @@
 
 - `FetchMore` / `FetchAll` / `AskFetchAll`（缺分段载荷）**不在本线接**：撞同一批文件，等该线合入 main 后从整仓视角接。
 - `LocateError`（缺执行错误点位）**不在本线接**：点位要引擎侧提取并随回执带回，落点正是 `sql_service.rs` / `fetch_exec.rs`。
-- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。**执行计划**（§4.5）只碰 `crates/editor/{model,ui}`、`crates/app/src/{editor_run,editor_gateway}.rs` 与 `crates/app/tests/editor_gateway.rs`，也不在该线手上。**工具栏自定义面板**（§4.6）只碰 `crates/editor/model/src/toolbar.rs`、`crates/editor/ui/src/{chrome/{mod,toolbar_customize}.rs,panel/{mod,view}.rs}` 与 `crates/editor/ui/tests/{panel_view,host_events}.rs`，同样不在该线手上。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。
+- 其余项（`AnalysisCustom` / 7-6 / 7-7）与该线不共享文件，可独立开刀；`CountRows`（`0bfe5491`）、`RunGroupingQuery`、工具栏 `F-4a`（§4.1）、**F-4 主体**（§4.2）与**组折叠**（§4.3）已按此路径落 main。**执行计划**（§4.5）只碰 `crates/editor/{model,ui}`、`crates/app/src/{editor_run,editor_gateway}.rs` 与 `crates/app/tests/editor_gateway.rs`，也不在该线手上。**工具栏自定义面板**（§4.6）只碰 `crates/editor/model/src/toolbar.rs`、`crates/editor/ui/src/{chrome/{mod,toolbar_customize}.rs,panel/{mod,view}.rs}` 与 `crates/editor/ui/tests/{panel_view,host_events}.rs`，同样不在该线手上。F-4a 只碰 `crates/editor/{model,services,ui}`（含 `ui/src/panel/view.rs` 的 `HostCommand` 契约加 `selection` 字段）、`crates/app/src/editor_run.rs` 与 `editor_gateway.rs` 一行调用、`crates/workbench/src/view/workspace.rs` 一处 match 分支；F-4 主体与折叠只碰 `crates/editor/ui/src/{chrome/toolbar.rs,panel/view.rs,panel/mod.rs}`、`crates/editor/model/src/command.rs` 与 `crates/editor/ui/tests/{chrome,panel,panel_view}.rs`，均不在该线手上。**模板插入**（§4.7）只碰 `crates/editor/ui/src/{chrome/{mod,toolbar,template_picker}.rs,commands.rs,body/{mod,edit_commands}.rs,panel/{view,dispatch}.rs}`、`crates/editor/model/src/command.rs`、`crates/app/src/editor_gateway.rs` 与 `crates/editor/ui/tests/{chrome,edit_commands,toolbar_panel}.rs`（`tests/panel_view.rs` 复归 main 版本，只减不增），同样不在该线手上。
 
 处置节奏按用户口径：**开分支 → 一刀一验证一提交 → 删分支**。合入方式用 fast-forward（`git push . <sha>:refs/heads/main`）或 `--no-ff`，每次推送后核对 `main == origin/main`。

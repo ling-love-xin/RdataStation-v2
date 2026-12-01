@@ -66,6 +66,7 @@ pub const HANDLED: &[&str] = &[
     "run.execute-selection",
     "run.execute-new-set",
     "run.explain",
+    "edit.insert-template",
     "run.execute-all",
     "run.script",
     "view.history",

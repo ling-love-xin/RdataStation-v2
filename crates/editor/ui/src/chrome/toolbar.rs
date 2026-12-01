@@ -3,7 +3,7 @@
 //
 // 边界：顺序、可见性、分组**全部来自 `model::toolbar::ToolbarLayout`**（用户在自定义面板里排过的
 // 那一份，M7-F-4 主体）；命令的文案 / 谓词 / 标签来自 `model::command::COMMANDS`，本层只做三件事——
-//   1. 把布局的 12 项目录映射成命令（目录里有、能力还没接的 4 项不摆，见 backlog §4 缺口表）；
+//   1. 把布局的 12 项目录映射成命令（目录里有、能力还没接的 3 项不摆，见 backlog §4 缺口表）；
 //   2. 布局之外还留在 `Place::Toolbar` 上的命令（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
 //      收进**固定段**排在其后——它们不在自定义范围，与旧库「固定区」同口径；
 //   3. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`。
@@ -144,13 +144,16 @@ impl ToolbarModel {
 ///
 /// 布局段是**权威**：顺序、可见性、分组都按它；固定段只收布局目录之外、仍声明要在工具栏上
 /// 出现的命令（它们排不进自定义面板，与旧库「固定区」同口径）。
-/// `bookmarked` = 光标所在行已有书签；`lsp_on` = 语言服务对本文档处于开启态。
+/// `bookmarked` = 光标所在行已有书签；`lsp_on` = 语言服务对本文档处于开启态；
+/// `template_count` = 宿主注入的模板条数（0 → 「插入模板」这一格置灰：命令谓词只看
+/// `SpecView` / `UiState`，看不见模板表）。
 pub fn build(
     spec: &SpecView,
     ui: &UiState,
     bookmarked: bool,
     lsp_on: bool,
     layout: &ToolbarLayout,
+    template_count: usize,
 ) -> ToolbarModel {
     let mut sections: Vec<ToolbarSection> = Vec::new();
 
@@ -160,10 +163,10 @@ pub fn build(
         let mut entries = Vec::new();
         for item in &visible {
             let Some(id) = command_of(*item) else {
-                // 目录里有这一项，但命令/能力还没接（ExecBatch/Translate/Template/TxAutoCommit）
+                // 目录里有这一项，但命令/能力还没接（ExecBatch/Translate/TxAutoCommit）
                 continue;
             };
-            entries.push(entry_of(id, spec, ui, bookmarked, lsp_on));
+            entries.push(entry_of(id, spec, ui, bookmarked, lsp_on, template_count));
         }
         if entries.is_empty() {
             continue;
@@ -176,7 +179,7 @@ pub fn build(
                 .iter()
                 .filter(|item| **item != group.head && FOLD_MENU_FAMILY.contains(item))
                 .filter_map(|item| command_of(*item))
-                .map(|id| entry_of(id, spec, ui, bookmarked, lsp_on))
+                .map(|id| entry_of(id, spec, ui, bookmarked, lsp_on, template_count))
                 .collect();
             if !members.is_empty() {
                 entries.truncate(1); // 段内只留组首一件；其余进 ▾
@@ -204,7 +207,7 @@ pub fn build(
             if entry_group != *group {
                 continue;
             }
-            entries.push(entry_of(command.id, spec, ui, bookmarked, lsp_on));
+            entries.push(entry_of(command.id, spec, ui, bookmarked, lsp_on, template_count));
         }
         if entries.is_empty() {
             continue;
@@ -220,7 +223,7 @@ pub fn build(
     ToolbarModel { sections }
 }
 
-/// 目录项 → 命令（12 项里已有命令的 8 项；其余 4 项缺能力，见 backlog §4 缺口表）
+/// 目录项 → 命令（12 项里已有命令的 9 项；其余 3 项缺能力，见 backlog §4 缺口表）
 ///
 /// 改这里等于改「工具栏上这一格按下去发什么」：只在目录项真正有命令时才接，
 /// 宁可这一段少一格，也不摆一个点了没反应的按钮（`ui/commands.rs` 文件头禁止空壳）。
@@ -234,10 +237,10 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::Explain => CommandId::new("editor.explain"),
         ToolbarItemId::Format => CommandId::new("editor.format"),
         ToolbarItemId::History => CommandId::new("editor.history"),
-        ToolbarItemId::ExecBatch
-        | ToolbarItemId::Translate
-        | ToolbarItemId::Template
-        | ToolbarItemId::TxAutoCommit => return None,
+        ToolbarItemId::Template => CommandId::new("editor.insert-template"),
+        ToolbarItemId::ExecBatch | ToolbarItemId::Translate | ToolbarItemId::TxAutoCommit => {
+            return None
+        }
     };
     Some(id)
 }
@@ -257,6 +260,7 @@ fn entry_of(
     ui: &UiState,
     bookmarked: bool,
     lsp_on: bool,
+    template_count: usize,
 ) -> Entry {
     let Some(command) = editor_model::command::by_id(id) else {
         // `COMMANDS` 是唯一清单，调用方给的都是表内 id；真给了表外 id 就摆一格"永远灰"的按钮，
@@ -274,11 +278,13 @@ fn entry_of(
         "editor.toggle-lsp" => lsp_on,
         _ => false,
     };
+    // 模板表是宿主注入的运行期数据，谓词看不见它：没有模板时这一格置灰（点了只会弹一个空面板）
+    let no_templates = id.as_str() == "editor.insert-template" && template_count == 0;
     Entry {
         id,
         title: command.title,
         action: command.action.tag(),
-        enabled: command.enabled(spec, ui),
+        enabled: command.enabled(spec, ui) && !no_templates,
         toggled,
     }
 }
@@ -290,7 +296,9 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         "editor.save" | "editor.save-as" | "editor.open" | "editor.close" | "editor.history" => {
             Group::File
         }
-        "editor.toggle-comment" | "editor.format" | "editor.complete" => Group::Edit,
+        "editor.toggle-comment" | "editor.format" | "editor.complete" | "editor.insert-template" => {
+            Group::Edit
+        }
         "editor.execute"
         | "editor.execute-current"
         | "editor.execute-selection"

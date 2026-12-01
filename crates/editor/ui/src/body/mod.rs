@@ -21,7 +21,9 @@ pub use decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, OutOfOrder, ORDER,
 };
 pub use diagnostics::{at as diag_at, normalize as normalize_diags, Diag, Summary as DiagSummary};
-pub use edit_commands::{allowed, comment_plan, KernelAction, Refusal, Route, TextAction};
+pub use edit_commands::{
+    allowed, comment_plan, KernelAction, Refusal, Route, TextAction, ViewAction,
+};
 pub use hover::{from_markdown as hover_content, Block as HoverBlock, HoverContent};
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{

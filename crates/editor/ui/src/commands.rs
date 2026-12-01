@@ -3,9 +3,10 @@
 // 只声明类型与 `TAG` 常量，不含任何行为：动作按下后一律交给 `EditView::handle(tag)`，
 // 分派表仍然只有 `body::edit_commands::route` 一份（这里不复制路由，也不判可点性）。
 //
-// 边界：只收 `editor` 面板的文档命令（21 条，= `panel::dispatch::HANDLED` 去掉结果集专属的
-// `result.export`）。结果网格 / 结果面板的动作随结果集切片搬——这里提前声明就会出现
-// "动作在、没人接"的空壳。键位的实际注册仍在 `crates/app`（唯一注册点）。
+// 边界：只收 `editor` 面板的文档命令（= `panel::dispatch::HANDLED` 去掉结果集专属的
+// `result.export`，条数以 `ALL` 为准，不在此处写死数字）。结果网格 / 结果面板的动作随
+// 结果集切片搬——这里提前声明就会出现 "动作在、没人接" 的空壳。键位的实际注册仍在
+// `crates/app`（唯一注册点）。
 //
 // 命名空间是 `editor_ui`：动作名与旧 `editor::*` 不同，所以**同一份键位表不能同时绑两套**
 // （否则一个键触发两次）。键位表换到本命名空间的时机是"用户入口切到新栈"那一刀，
@@ -52,6 +53,8 @@ doc_action!(ExecuteSelection => "run.execute-selection");
 doc_action!(ExecuteNewSet => "run.execute-new-set");
 // 执行计划（EXPLAIN，前缀按连接方言在网关拼）
 doc_action!(ExplainPlan => "run.explain");
+// 插入模板（弹出模板选择器，选中后写进文档并把 `{table}` 选中）
+doc_action!(InsertTemplate => "edit.insert-template");
 // 打开历史面板
 doc_action!(ShowHistory => "view.history");
 // 执行脚本
@@ -90,6 +93,7 @@ pub const ALL: &[&str] = &[
     ExecuteSelection::TAG,
     ExecuteNewSet::TAG,
     ExplainPlan::TAG,
+    InsertTemplate::TAG,
     ShowHistory::TAG,
     RunScript::TAG,
     TriggerCompletion::TAG,

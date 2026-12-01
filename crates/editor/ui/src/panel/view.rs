@@ -31,9 +31,9 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::*;
 
 use super::{dispatch, EditorPanel};
-use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, BodyEvent};
+use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
-use crate::chrome::{toolbar, toolbar_customize};
+use crate::chrome::{template_picker, toolbar, toolbar_customize, TemplateRow};
 use crate::commands;
 use crate::dialogs::bookmark_note;
 
@@ -117,6 +117,10 @@ pub struct EditorView {
     focus: FocusHandle,
     sink: Option<CommandSink>,
     on_change: Option<ChangeSink>,
+    /// 宿主注入的模板表（空 = 工具栏「插入模板」置灰；本层不查存储）
+    templates: Vec<TemplateRow>,
+    /// 模板选择器是否展开（受控 `Popover`：菜单 / 键位那条路径也要能开它）
+    template_picker_open: bool,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -157,6 +161,8 @@ impl EditorView {
             focus: cx.focus_handle(),
             sink: None,
             on_change: None,
+            templates: Vec::new(),
+            template_picker_open: false,
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
@@ -203,6 +209,60 @@ impl EditorView {
     ) -> Self {
         self.sink = Some(Rc::new(sink));
         self
+    }
+
+    /// 宿主注入模板表（`EditorPanel::new` 之后、首帧之前调一次；重复注入以后一次为准）
+    ///
+    /// 模板来自全局库（`store::persistence::sql_template_store`），由 app 侧宿主读出后交进来：
+    /// 编辑器 UI crate 不依赖 store（门禁 ②），也不该自己开库连接。
+    pub fn set_templates(&mut self, rows: Vec<TemplateRow>, cx: &mut Context<Self>) {
+        if self.templates == rows {
+            return;
+        }
+        self.templates = rows;
+        cx.notify();
+    }
+
+    /// 宿主注入的模板表（渲染侧只读）
+    pub fn templates(&self) -> &[TemplateRow] {
+        &self.templates
+    }
+
+    /// 模板选择器是否展开
+    pub fn template_picker_open(&self) -> bool {
+        self.template_picker_open
+    }
+
+    /// 记下选择器的开关态（受控 `Popover` 的 `on_open_change` 回写到这）
+    pub fn set_template_picker_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.template_picker_open == open {
+            return;
+        }
+        self.template_picker_open = open;
+        cx.notify();
+    }
+
+    /// 把一条模板正文插到光标处，并选中 `{table}` 占位符（旧库 `insert_template` 同语义）
+    ///
+    /// 只读拦截放在这一层：谓词置灰只是第一道（`editable` 是装配时算的），菜单 / 键位 /
+    /// 并发改锁都可能让"按下时"与"装配谓词时"不是同一个状态，最终写不写以这里为准。
+    pub fn insert_template(&mut self, content: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_template_picker_open(false, cx);
+        if self.panel.read_only() {
+            return;
+        }
+        let state = self.body.read(cx).state().clone();
+        let start = state.read(cx).cursor();
+        state.update(cx, |state, cx| {
+            state.insert(content.to_string(), window, cx);
+            // 内核 `insert` 把光标移到插入末尾；占位符按「插入起点 + 字符偏移」重算后选中，
+            // 用户接着打字就顶掉 `{table}`
+            if let Some((from, to)) = template_picker::placeholder_range(content) {
+                state.set_selected_range(start + from..start + to, cx);
+            }
+        });
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
     }
 
     pub fn panel(&self) -> &EditorPanel {
@@ -498,6 +558,12 @@ impl EditorView {
                 }
                 _ => Landing::Unwired,
             },
+            // 视图就地能力在**本层**落地：模板选择器要 `&mut Window` 与弹层，
+            // 宿主既拿不到锚点也不该管"哪一条模板插在哪"
+            Route::View(ViewAction::InsertTemplate) => {
+                self.set_template_picker_open(true, cx);
+                Landing::Done
+            }
             Route::Host => match self.sink.clone() {
                 Some(sink) => {
                     // 【C6e】发起执行先摘掉上一份审计徽标：上一条语句的「已记入审计」不能留在
@@ -690,6 +756,7 @@ impl EditorView {
             bookmarked,
             self.panel.lsp_enabled(),
             self.panel.toolbar_layout(),
+            self.templates.len(),
         )
     }
 
@@ -805,6 +872,14 @@ impl Render for EditorView {
                 }
                 None => {
                     for entry in &section.entries {
+                        // 「插入模板」这一格是弹层入口：模板表会随宿主注入变化，按钮本身
+                        // 带不了下拉（`Entry` 是单命令格），所以这一格换成选择器
+                        if entry.id.as_str() == "editor.insert-template" {
+                            // `child` 要 `Sizable`（用来把尺寸传给控件），弹层入口不是控件，
+                            // 走 `content` 这条"非尺寸内容"通道摆同一格里
+                            row = row.content(template_picker::render(self, entity.clone()));
+                            continue;
+                        }
                         row = row.child(Self::command_button(entry, entity.clone()));
                     }
                 }

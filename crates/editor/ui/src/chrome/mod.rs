@@ -19,6 +19,7 @@ pub mod executor_picker;
 pub mod lsp_indicator;
 pub mod menu;
 pub mod status_bar;
+pub mod template_picker;
 pub mod toolbar;
 pub mod toolbar_customize;
 
@@ -26,6 +27,7 @@ pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRo
 pub use lsp_indicator::{CapsSummary, Indicator as LspIndicator};
 pub use menu::{MenuModel, Section};
 pub use status_bar::{CursorSpot, Input as StatusInput, Slot, StatusBarModel, Tone};
+pub use template_picker::TemplateRow;
 pub use toolbar::{Entry, Group, ToolbarModel};
 pub use toolbar_customize::{CustomizeModel, Row as CustomizeRow, ToolbarOp};
 
@@ -57,3 +59,14 @@ pub const TOOLBAR_CUSTOMIZE_WIDTH: f32 = 20.0;
 ///
 /// 默认布局 18 行 ≈ 430px，加上用户加的分隔符会继续长高；超过就滚动，不让弹层顶到窗口底。
 pub const TOOLBAR_CUSTOMIZE_MAX_HEIGHT: f32 = 26.0;
+
+/// 模板选择器面板宽（18rem = 288px @16px 基准）
+///
+/// 只摆「模板名」一行一个（内置模板名最长「查询所有记录」6 字，另加自定义模板可能更长），
+/// 18rem 够放下且比工具栏自定义面板窄——两者不在同一列出现，宽度各按内容定。
+pub const TEMPLATE_PICKER_WIDTH: f32 = 18.0;
+
+/// 模板选择器面板的最大高（24rem = 384px @16px 基准）
+///
+/// 内置 6 条 + 用户自建若干：超过就滚动，不让弹层顶到窗口底（与自定义面板同口径）。
+pub const TEMPLATE_PICKER_MAX_HEIGHT: f32 = 24.0;

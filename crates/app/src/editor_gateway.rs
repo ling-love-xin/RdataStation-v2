@@ -724,7 +724,7 @@ impl AppEditorGateway {
         let entry = Rc::downgrade(&self.entry);
         let command_id = id.clone();
         let entity = cx.new(|view_cx| {
-            EditorView::new(panel, profile, body, window, view_cx)
+            let mut view = EditorView::new(panel, profile, body, window, view_cx)
                 .with_change_sink(move |id: &DocumentId, _window, _cx| {
                     if id != &sink_id {
                         return;
@@ -739,7 +739,11 @@ impl AppEditorGateway {
                     let tag = command.tag;
                     let ran = entry.run_command(command, &command_id, window, cx);
                     tracing::debug!(tag, document = command_id.as_str(), ?ran, "editor: 命令出口落地");
-                })
+                });
+            // 模板表由宿主注入（编辑器 UI 不依赖 store）：读不到库就给空表，
+            // 工具栏那一格置灰，编辑本身不受影响
+            view.set_templates(template_rows(), view_cx);
+            view
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
         if is_sql {
@@ -1651,5 +1655,29 @@ mod save_problem_tests {
             "登记失败有自己的口吻，不能被当成写盘失败：{}",
             problem
         );
+    }
+}
+
+/// 编辑器可用的模板（宿主是唯一读库的地方：模板存在全局库的 `sql_template_store`）
+///
+/// 读不到库（headless / 初始化失败）就给空表：工具栏那一格置灰，不拦任何编辑——
+/// 模板是附加工具，缺它不该让编辑器起不来。
+fn template_rows() -> Vec<editor_ui::chrome::TemplateRow> {
+    let Some(manager) = engine::migration::get_global_db_manager() else {
+        return Vec::new();
+    };
+    let Ok(store) = manager.get_sql_template_store() else {
+        tracing::debug!("editor: 模板库不可用，工具栏模板格置灰");
+        return Vec::new();
+    };
+    match store.get_all() {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|row| editor_ui::chrome::TemplateRow::new(row.name, row.content, row.category))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "editor: 模板列表读取失败");
+            Vec::new()
+        }
     }
 }

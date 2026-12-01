@@ -38,7 +38,7 @@ fn state() -> UiState {
 fn toolbar_follows_the_layout_order_and_visibility() {
     let spec = sql_spec(Shape::Single);
     let layout = ToolbarLayout::default_layout();
-    let model = toolbar::build(&spec, &state(), false, false, &layout);
+    let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
     // 第一段 = 布局的执行组：执行 / 全部运行 / 新结果集
     // （执行当前语句、执行选区默认隐藏；批量执行目录里有、命令还没有 → 不摆）
@@ -50,12 +50,13 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert!(first.tail_separator, "默认布局的执行组后面跟着竖线分隔符");
 
-    // 第二段 = 布局的分析组：执行计划已有命令（F-4-Explain），方言转换 / 模板还没有 → 只剩一格
+    // 第二段 = 布局的分析组：执行计划（第九刀）与模板（第十一刀）都已有命令，
+    // 方言转换还没有 → 两格
     assert_eq!(model.sections()[1].title, "执行计划");
     assert_eq!(
         model.sections()[1].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        ["editor.explain"],
-        "分析组里只有执行计划接了命令；没有命令的两项不摆"
+        ["editor.explain", "editor.insert-template"],
+        "分析组里执行计划与模板都接了命令；方言转换没有命令，不摆"
     );
     assert!(model.sections()[1].tail_separator, "分析组后面同样跟着竖线分隔符");
 
@@ -90,8 +91,8 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert_eq!(
         model.entries().count(),
-        14,
-        "6 格布局段 + 8 格固定段：目录里没命令的项不摆，隐藏项不摆"
+        15,
+        "7 格布局段 + 8 格固定段：目录里没命令的项不摆，隐藏项不摆"
     );
 }
 
@@ -103,7 +104,7 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
         layout.toggle_collapsed(ToolbarItemId::ExecRun),
         "默认展开，切一次应变成折叠"
     );
-    let model = toolbar::build(&spec, &state(), false, false, &layout);
+    let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
     let first = &model.sections()[0];
     assert_eq!(first.title, "执行");
@@ -123,8 +124,8 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
     );
     assert!(first.tail_separator, "折叠不改段尾分隔符");
     // 折叠只是把两格收进菜单：段没少、固定段没动
-    assert_eq!(model.entries().count(), 12, "14 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 14, "在场项总数不变");
+    assert_eq!(model.entries().count(), 13, "15 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 15, "在场项总数不变");
     assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
 }
 
@@ -137,7 +138,7 @@ fn toolbar_keeps_a_group_open_when_folding_would_leave_an_empty_menu() {
     assert!(layout.set_visible(ToolbarItemId::ExecAll, false));
     assert!(layout.set_visible(ToolbarItemId::ExecNewSet, false));
     assert!(layout.toggle_collapsed(ToolbarItemId::ExecRun));
-    let model = toolbar::build(&spec, &state(), false, false, &layout);
+    let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
     let first = &model.sections()[0];
     assert!(first.folded.is_none(), "收不出成员就不折，不给空 ▾");
@@ -153,7 +154,7 @@ fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     let mut layout = ToolbarLayout::default_layout();
     assert!(layout.set_visible(ToolbarItemId::ExecAll, false));
     assert!(layout.move_item(ToolbarItemId::History, editor_model::toolbar::MoveDir::Left));
-    let model = toolbar::build(&spec, &state(), false, false, &layout);
+    let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
 
     let ids: Vec<&str> = model.entries().map(|entry| entry.id.as_str()).collect();
     assert!(!ids.contains(&"editor.execute-all"), "藏掉的项不摆");
@@ -169,7 +170,7 @@ fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
 fn toolbar_covers_every_layout_command() {
     let spec = sql_spec(Shape::Single);
     let layout = ToolbarLayout::default_layout();
-    let model = toolbar::build(&spec, &state(), false, false, &layout);
+    let model = toolbar::build(&spec, &state(), false, false, &layout, 3);
     let ids: Vec<&str> = model.entries().map(|entry| entry.id.as_str()).collect();
     // 目录里凡有命令且默认可见的项都必须在场；没有命令的五项允许缺席（缺能力，不是漏按钮）
     for item in ToolbarItemId::ALL.iter().copied() {
@@ -194,7 +195,7 @@ fn toolbar_disables_what_predicates_forbid() {
     ui.read_only = true;
     let spec = sql_spec(Shape::Single);
     let layout = ToolbarLayout::default_layout();
-    let model = toolbar::build(&spec, &ui, false, false, &layout);
+    let model = toolbar::build(&spec, &ui, false, false, &layout, 3);
     let enabled = |id: &str| {
         model
             .entries()
@@ -207,6 +208,7 @@ fn toolbar_disables_what_predicates_forbid() {
         "editor.format",
         "editor.execute",
         "editor.explain",
+        "editor.insert-template",
         "editor.toggle-comment",
         "editor.toggle-bookmark",
         "editor.toggle-lsp",
@@ -216,13 +218,30 @@ fn toolbar_disables_what_predicates_forbid() {
 }
 
 #[test]
+fn toolbar_disables_the_template_button_when_the_host_injected_nothing() {
+    // 模板表是宿主注入的运行期数据，谓词看不见它：没有模板时这一格必须置灰
+    let spec = sql_spec(Shape::Single);
+    let layout = ToolbarLayout::default_layout();
+    let empty = toolbar::build(&spec, &state(), false, false, &layout, 0);
+    let filled = toolbar::build(&spec, &state(), false, false, &layout, 3);
+    let enabled = |model: &rds_editor_ui::chrome::ToolbarModel| {
+        model
+            .entries()
+            .find(|entry| entry.id.as_str() == "editor.insert-template")
+            .map(|entry| entry.enabled)
+    };
+    assert_eq!(enabled(&empty), Some(false), "没有模板时置灰");
+    assert_eq!(enabled(&filled), Some(true), "有模板时可点");
+}
+
+#[test]
 fn toolbar_reports_toggle_states() {
     let spec = sql_spec(Shape::Single);
     let mut ui = state();
     ui.dirty = true;
     ui.exec = Some(BackendKind::Connection);
     let layout = ToolbarLayout::default_layout();
-    let model = toolbar::build(&spec, &ui, true, true, &layout);
+    let model = toolbar::build(&spec, &ui, true, true, &layout, 3);
     let toggled = |id: &str| {
         model
             .entries()
@@ -244,8 +263,9 @@ fn menu_covers_every_menu_command_exactly_once() {
     ui.dirty = true;
     let model = menu::build(&spec, &ui, false, false);
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
-    // 23 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）+ 执行计划
-    assert_eq!(ids.len(), 23, "菜单必须覆盖全部 23 条命令");
+    // 24 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    //      + 执行计划（第九刀）+ 插入模板（第十一刀）
+    assert_eq!(ids.len(), 24, "菜单必须覆盖全部 24 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

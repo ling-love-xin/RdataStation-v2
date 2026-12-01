@@ -274,14 +274,16 @@ const RUN_SCRIPT: CommandSpec = CommandSpec {
 // 不会再把目录声明"默认隐藏"的两项（执行当前语句 / 执行选区）变成常驻按钮——默认布局里
 // 它们仍然是隐藏的，用户在自定义面板里打开才出现。
 //
-// 其余四项（`ExecBatch` / `Translate` / `Template` / `TxAutoCommit`）**没有补**，
+// 其余三项（`ExecBatch` / `Translate` / `TxAutoCommit`）**没有补**，
 // 因为它们缺的是能力而不是命令表条目：批量执行缺"多条语句分开提交"的通道、方言转换缺
-// SQL 层转换函数、模板缺片段库、自动提交缺事务状态端口。
+// SQL 层转换函数、自动提交缺事务状态端口。
 // 先声明命令再让人接不上，正是 `ui/commands.rs` 文件头禁止的空壳；工具栏那边
-// `chrome::toolbar::command_of` 对这四项返回 `None`，布局里的这几格暂时不渲染。
+// `chrome::toolbar::command_of` 对这三项返回 `None`，布局里的这几格暂时不渲染。
 //
 // `Explain` 已于 2026-12-01 补上（见下方 `EXPLAIN_PLAN`）：方言前缀规则落在
 // `crates/app/src/editor_run.rs::explain_prefix`，执行链在网关按绑定连接的方言拼前缀。
+// `Template` 已于 2026-12-01 补上（见下方 `INSERT_TEMPLATE`）：模板表由宿主从
+// `store::persistence::sql_template_store` 读出、经 `EditorView::set_templates` 注入。
 
 const EXECUTE_CURRENT: CommandSpec = CommandSpec {
     id: CommandId::new("editor.execute-current"),
@@ -326,6 +328,21 @@ const SHOW_HISTORY: CommandSpec = CommandSpec {
     title: "历史",
     when: always,
     action: ActionRef::new("view.history"),
+    places: TOOLBAR_AND_MENU,
+};
+
+/// 插入模板：工具栏 12 项目录里的 `Template`
+///
+/// `when` 用 `editable`：插入模板就是改写文档，只读文档不接（视图层还会再拦一次，
+/// 因为"按下时文档已被切成只读"与"谓词装配时已只读"是两件事）。
+/// 总开关不在谓词里：模板表由宿主注入（`EditorView::set_templates`），谓词只看得见
+/// `SpecView` / `UiState`，所以"没有可用模板就置灰"这一层由 `chrome::toolbar::build`
+/// 按 `template_count` 决定。
+const INSERT_TEMPLATE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.insert-template"),
+    title: "插入模板",
+    when: editable,
+    action: ActionRef::new("edit.insert-template"),
     places: TOOLBAR_AND_MENU,
 };
 
@@ -416,6 +433,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     EXECUTE_NEW_SET,
     EXPLAIN_PLAN,
     SHOW_HISTORY,
+    INSERT_TEMPLATE,
     RUN_SCRIPT,
     COMPLETE,
     SIGNATURE_HELP,
