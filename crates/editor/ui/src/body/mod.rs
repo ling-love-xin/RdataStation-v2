@@ -3,6 +3,10 @@
 //
 // 本文件不做业务判断（脏点 / 执行 / 弹层都不在这里）：那是 `panel`（状态与判据）与 `chrome`
 // （命令入口）的事。`EditorBody` 只回答"正文怎么长出来"。
+//
+// 不拆理由: 着色器热换（`install_highlighter`）必须读同一份 `profile.highlight` / `profile.fold`
+// 并在 `new()` 的装配次序里装好，换语言时又要与 `set_indent` 同步落在同一个 `EditorState` 上；
+// 拆成子模块就得把 `&mut state` 在两处来回传，而装配次序的约束还是得写在一处。
 
 pub mod colsel;
 pub mod completion;
@@ -42,7 +46,7 @@ use editor_model::indent::IndentRules;
 use editor_model::lang::{HighlightPlan, LangProfile, TREE_SITTER_SQL_LANG};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration, GutterDecorationCollection,
-    InputEdit, InputHighlighter, RopeExt as _, TabSize,
+    InputEdit, InputHighlighter, InputHighlighterFactory, RopeExt as _, TabSize,
 };
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
@@ -121,6 +125,42 @@ pub enum BodyEvent {
 
 impl EventEmitter<BodyEvent> for EditorBody {}
 
+/// 按档案装着色工厂：非 SQL 语言交给 tree-sitter；SQL 走自研词法
+/// （>1 MB 时 `BodyHighlighter` 内部降级）。`new` 与 `set_profile` 共用这一份分派，
+/// 换语言时不会有第二条"怎么上色"的判据。
+fn highlighter_factory(plan: HighlightPlan, fold: FoldPlan) -> InputHighlighterFactory {
+    Rc::new(move |_language: &str| {
+        let highlighter: Box<dyn InputHighlighter> = match plan {
+            HighlightPlan::TreeSitter { lang } => {
+                Box::new(TreeSitterHighlighter::with_fold(lang, fold))
+            }
+            _ => Box::new(BodyHighlighter::new(plan, fold)),
+        };
+        Some(highlighter)
+    })
+}
+
+/// 装 / 换着色器并立刻重解析。
+///
+/// `plan` 与 `fold` 都空时也要装一个"返回 `None` 的工厂"：内核允许重复设工厂并会清掉旧实例
+/// （`vendor/gpui-base/src/input/base/mode.rs:359-369`），这是把上一档语言的着色**卸掉**的唯一路径
+/// —— 换到纯文本时若什么都不做，旧 SQL 的色块会留在屏上。
+fn install_highlighter(
+    state: &mut EditorState,
+    plan: HighlightPlan,
+    fold: FoldPlan,
+    cx: &mut Context<EditorState>,
+) {
+    let needs = !plan.is_none() || !fold.is_none();
+    let factory: InputHighlighterFactory = if needs {
+        highlighter_factory(plan, fold)
+    } else {
+        Rc::new(|_: &str| None)
+    };
+    state.set_highlighter_factory(factory, cx);
+    state.refresh(cx);
+}
+
 /// 正文：一个文档一个（与 `EditorPanel` 一一对应）
 pub struct EditorBody {
     state: Entity<EditorState>,
@@ -150,35 +190,21 @@ impl EditorBody {
         cx: &mut Context<Self>,
     ) -> Self {
         let text = text.into();
-        let needs_highlighter = !profile.highlight.is_none() || !profile.fold.is_none();
         let plan = profile.highlight;
         let fold = profile.fold;
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
             state.set_value(text, window, cx);
-            if needs_highlighter {
-                // 分派：非 SQL 语言交给 tree-sitter；SQL 走自研词法（>1 MB 时 BodyHighlighter 内部降级）
-                state.set_highlighter_factory(
-                    Rc::new(move |_language: &str| {
-                        let highlighter: Box<dyn InputHighlighter> = match plan {
-                            HighlightPlan::TreeSitter { lang } => {
-                                Box::new(TreeSitterHighlighter::with_fold(lang, fold))
-                            }
-                            _ => Box::new(BodyHighlighter::new(plan, fold)),
-                        };
-                        Some(highlighter)
-                    }),
-                    cx,
-                );
-                state.refresh(cx);
-            }
+            install_highlighter(&mut state, plan, fold, cx);
             state
         });
         // 书签 gutter：条带宽度只能设在状态上（`Editor` 组件没有透传口），集合先建空的——
         // 条带在就预留，文字不会因为打/撤书签而横向跳动。
         // 缩进宽度同样只能设在状态上：内核 `input::Indent` 取的就是 `state.mode.tab_size()`，
-        // 这里显式设一遍，不依赖内核默认值（两处默认值分别写在 `element.rs` 与 `state.rs`）
-        let indent = IndentRules::spaces_2();
+        // 这里显式设一遍，不依赖内核默认值（两处默认值分别写在 `element.rs` 与 `state.rs`）。
+        // 取档案的缩进而不是写死 2 空格：Python 是 4 空格（`PYTHON_PROFILE.indent`），
+        // 写死会让"这份文档按什么语言解读"在缩进这一维上撒谎。
+        let indent = profile.indent;
         let gutter = state.update(cx, |state, cx| {
             state.set_gutter_decorations_width(px(3.), cx);
             state.set_tab_size(
@@ -207,6 +233,34 @@ impl EditorBody {
 
     pub fn fold_plan(&self) -> FoldPlan {
         self.profile.fold
+    }
+
+    /// 当前语言档案（着色 / 折叠 / 缩进 / 行注释判据的唯一来源）
+    pub fn profile(&self) -> &'static LangProfile {
+        self.profile
+    }
+
+    /// 换语言档案：着色器重装 + 重解析，缩进跟随档案。
+    ///
+    /// 这是换语言的**唯一落点**（渲染层）：面板上的语言名、状态栏语言段、命令谓词
+    /// （可不可以行注释 / 有没有运行方式）都由调用方按同一份档案各取所需，本层不另存一份。
+    /// 同档案直接返回 `false`——重复点当前语言不该让整篇重排、丢失折叠状态。
+    ///
+    /// 文本、撤销栈、光标全在内核里，换档案不碰它们：语言只决定"怎么读"，不决定"读什么"。
+    pub fn set_profile(&mut self, profile: &'static LangProfile, cx: &mut Context<Self>) -> bool {
+        if self.profile.id == profile.id {
+            return false;
+        }
+        self.profile = profile;
+        let plan = profile.highlight;
+        let fold = profile.fold;
+        self.state.update(cx, |state, inner| {
+            install_highlighter(state, plan, fold, inner);
+        });
+        // 缩进随语言（Python 4 空格 / SQL·纯文本 2 空格）：与 `set_indent` 同一条落点，不另写一份
+        self.set_indent(profile.indent, cx);
+        cx.notify();
+        true
     }
 
     /// 当前文本（权威读口，供 panel 的脏点比较与执行取代码）

@@ -7,6 +7,10 @@
 //     `SessionStore`、`result_panel`。面板拿 `DocumentId` 去取，不存副本。
 //   - 不依赖 runtime / services：本 crate 只有 `editor_model` + `gpui-kit`（门禁 ②）。
 //     本文件只落结构与判据（连 gpui 都不用）；渲染与组件拼装在 `view.rs`（M5-3a）。
+//
+// 不拆理由: 换语言（`set_language`）要同时改 `SpecView` 的语言位、保住 shape 与能力位，
+// 而 shape / 绑定 / 只读位 / 工具栏快照都压在同一份 `PanelState` + `SpecView` 上——拆开就得
+// 让两半共享同一份"原始规格"，等于把不变量复制成两份判据。
 
 mod dispatch;
 mod dock;
@@ -20,8 +24,9 @@ pub use state::{PanelState, DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT};
 pub use view::{CommandSink, EditorView, EditorViewEvent, HostCommand, Landing};
 
 use editor_model::command::{self, Place, SpecView};
-use editor_model::ids::DocumentId;
+use editor_model::ids::{DocumentId, LangId};
 use editor_model::channel::ExecChannel;
+use editor_model::lang::LangProfile;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{BackendKind, ExecTarget};
@@ -240,6 +245,26 @@ impl EditorPanel {
 
     pub fn spec(&self) -> SpecView {
         self.spec
+    }
+
+    /// 当前语言
+    pub fn language(&self) -> LangId {
+        self.spec.lang
+    }
+
+    /// 换语言档案（**渲染层**：形状不变，只换 `lang` 与两个谓词能力位）
+    ///
+    /// 形状（单文档 / 单元格）与语言互不决定：非 SQL 文件切到 SQL 仍是单文档，只是按 SQL 解读。
+    /// 变了才返回 `true`——同语言重复点不该重排（正文重排由视图层按同一个返回值决定）。
+    pub fn set_language(&mut self, profile: &LangProfile) -> bool {
+        if self.spec.lang == profile.id {
+            return false;
+        }
+        let shape = self.spec.shape;
+        // 能力位从档案重算（`can_line_comment` / `has_runnable`）：换语言后行注释与运行入口
+        // 跟着变，这是 `SpecView::with_profile` 唯一职责，不需要另存整份档案
+        self.spec = SpecView::new(shape, profile.id).with_profile(Some(profile));
+        true
     }
 
     pub fn title(&self) -> &str {

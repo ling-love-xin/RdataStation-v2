@@ -16,7 +16,7 @@ use std::sync::Arc;
 use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective};
 use editor_model::contract::ContractError;
 use editor_model::doc::Doc;
-use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::lang::registry::{LangRegistry, SQL};
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
@@ -338,6 +338,23 @@ impl EditorAdapter {
     /// 文档规格（高亮 / 折叠 / 执行语言都从它派生）
     pub fn spec(&self, id: &DocumentId) -> Option<DocSpec> {
         self.views.get(id).map(|view| view.spec)
+    }
+
+    /// 换这份文档的解读语言（**只改规格里的语言**：形态 / 执行绑定 / 只读位 / 档位都不动）
+    ///
+    /// 语言只决定渲染（着色 / 折叠 / 缩进 / 能力位），不决定执行语义：绑的是哪个连接、
+    /// 走哪条通道与"按什么语言读"是两件事（用户已定：语言与模式互不决定）。
+    /// 落盘不在本层：宿主订阅视图的 `LanguageChanged` 后写便携层 `DocMeta.language`，
+    /// 本层只改内存规格，未打开的文档 / 同语言都返回 `false`。
+    pub fn set_language(&mut self, id: &DocumentId, lang: LangId) -> bool {
+        let Some(view) = self.views.get_mut(id) else {
+            return false;
+        };
+        if view.spec.lang() == lang {
+            return false;
+        }
+        view.spec = view.spec.with_lang(lang);
+        true
     }
 
     /// 展示标题（tab 条 / 状态栏左段用；未打开为 `None`）

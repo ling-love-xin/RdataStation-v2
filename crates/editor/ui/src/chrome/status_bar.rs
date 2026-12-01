@@ -38,6 +38,30 @@ pub struct Segment {
     pub slot: Slot,
     pub text: String,
     pub tone: Tone,
+    /// 这一段是不是**可点**的入口（`None` = 纯文案）
+    ///
+    /// 模型只说"这里是哪种交互"，不持有实体也不画控件：点击落到哪里由视图层决定
+    /// （语言段 → 语言选择器），文案层仍然可以逐条钉字符串单测。
+    pub action: Option<SegmentAction>,
+}
+
+/// 段上的交互种类（渲染侧按它换控件，模型层不关心控件长什么样）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentAction {
+    /// 语言段：点开语言选择器（切当前文档的解读语言）
+    PickLanguage,
+}
+
+impl Segment {
+    pub fn new(slot: Slot, text: impl Into<String>, tone: Tone) -> Self {
+        Self { slot, text: text.into(), tone, action: None }
+    }
+
+    /// 标成可点段（与文案同格：文字仍是模型给的，控件只换承载方式）
+    pub fn with_action(mut self, action: SegmentAction) -> Self {
+        self.action = Some(action);
+        self
+    }
 }
 
 /// 光标位置（1 基行列，与编辑器界面习惯一致）
@@ -132,116 +156,82 @@ pub fn build(input: &Input) -> StatusBarModel {
     } else {
         input.title.trim()
     };
-    segments.push(Segment {
-        slot: Slot::Left,
-        text: title.to_string(),
-        tone: if locked { Tone::Muted } else { Tone::Normal },
-    });
+    segments.push(Segment::new(
+        Slot::Left,
+        title.to_string(),
+        if locked { Tone::Muted } else { Tone::Normal },
+    ));
     if input.dirty {
-        segments.push(Segment {
-            slot: Slot::Left,
-            text: "未保存".to_string(),
-            // 脏点是内容事实，不随权限变色（只读通常也脏不了，真脏了更要看见）
-            tone: Tone::Warning,
-        });
+        // 脏点是内容事实，不随权限变色（只读通常也脏不了，真脏了更要看见）
+        segments.push(Segment::new(Slot::Left, "未保存", Tone::Warning));
     }
     if let Some(text) = input.lock.status_text() {
         // 文案含原因（"只读 · 项目只读模式"）：只给一个灰字等于不回答"为什么打不了字"。
         // 超大文件例外——只说"只读"，理由交给下面那一段（同一件事不说两遍）
-        segments.push(Segment {
-            slot: Slot::Left,
-            text: text.to_string(),
-            tone: Tone::Muted,
-        });
+        segments.push(Segment::new(Slot::Left, text.to_string(), Tone::Muted));
     }
     if input.tier != FileTier::Normal {
         // 档位是"为什么有些能力不在"的原因：超大文件连内容都没加载，比只读更重
-        segments.push(Segment {
-            slot: Slot::Left,
-            text: input.tier.label().to_string(),
-            tone: if input.tier.read_only() {
-                Tone::Warning
-            } else {
-                Tone::Muted
-            },
-        });
+        segments.push(Segment::new(
+            Slot::Left,
+            input.tier.label().to_string(),
+            if input.tier.read_only() { Tone::Warning } else { Tone::Muted },
+        ));
     }
-    segments.push(Segment {
-        slot: Slot::Left,
-        text: shape_label(input.shape).to_string(),
-        tone: Tone::Muted,
-    });
+    segments.push(Segment::new(Slot::Left, shape_label(input.shape).to_string(), Tone::Muted));
 
     // 中：执行器 + 语言服务
     match input.exec {
-        None => segments.push(Segment {
-            slot: Slot::Center,
-            text: "未绑定执行器".to_string(),
-            tone: Tone::Muted,
-        }),
-        Some(kind) => segments.push(Segment {
-            slot: Slot::Center,
-            text: backend_label(kind).to_string(),
-            tone: Tone::Normal,
-        }),
+        None => segments.push(Segment::new(Slot::Center, "未绑定执行器", Tone::Muted)),
+        Some(kind) => {
+            segments.push(Segment::new(Slot::Center, backend_label(kind).to_string(), Tone::Normal))
+        }
     }
     if let Some(channel) = input.channel {
         // 通道与执行器并列显示：同一句话里"在哪跑"和"跑什么引擎"是两件事，
         // 而通道会改变写语句能不能过（`write_refusal_reason`），不能只藏在菜单里
-        segments.push(Segment {
-            slot: Slot::Center,
-            text: channel.label().to_string(),
-            tone: Tone::Normal,
-        });
+        segments.push(Segment::new(Slot::Center, channel.label().to_string(), Tone::Normal));
     }
     if let Some(schema) = input.schema {
         // schema 决定未限定名解析到哪、补全看哪份目录；`None` = 用连接默认，此时不显示
         // （显示"连接默认"会把"没有库"和"用默认库"混成一件事）
-        segments.push(Segment {
-            slot: Slot::Center,
-            text: format!("schema {schema}"),
-            tone: Tone::Muted,
-        });
+        segments.push(Segment::new(Slot::Center, format!("schema {schema}"), Tone::Muted));
     }
     if let Some(label) = input.lsp {
-        segments.push(Segment {
-            slot: Slot::Center,
-            text: label.to_string(),
-            tone: if input.lsp_ready { Tone::Normal } else { Tone::Muted },
-        });
+        segments.push(Segment::new(
+            Slot::Center,
+            label.to_string(),
+            if input.lsp_ready { Tone::Normal } else { Tone::Muted },
+        ));
     }
     if let Some(badge) = input.audit {
         // 跟在执行器 / 通道之后：它说的是「刚才那一次」在哪留了痕，不是文档属性
-        segments.push(Segment {
-            slot: Slot::Center,
-            text: badge.to_string(),
-            tone: Tone::Success,
-        });
+        segments.push(Segment::new(Slot::Center, badge.to_string(), Tone::Success));
     }
 
     // 右：光标 / 选区 / 语言 / 诊断
     if let Some(spot) = input.cursor {
-        segments.push(Segment {
-            slot: Slot::Right,
-            text: format!("行 {}, 列 {}", spot.line, spot.column),
-            tone: Tone::Muted,
-        });
+        segments.push(Segment::new(
+            Slot::Right,
+            format!("行 {}, 列 {}", spot.line, spot.column),
+            Tone::Muted,
+        ));
     }
     if input.selections > 1 {
-        segments.push(Segment {
-            slot: Slot::Right,
-            text: format!("{} 处选区", input.selections),
-            tone: Tone::Muted,
-        });
+        segments.push(Segment::new(
+            Slot::Right,
+            format!("{} 处选区", input.selections),
+            Tone::Muted,
+        ));
     }
     if let Some(language) = input.language {
         // 语言是"这份文档按什么规则上色 / 折叠 / 补全"，放最右与 VSCode 同位置；
-        // 它不随只读变色——只读锁说的是能不能改，不是怎么读
-        segments.push(Segment {
-            slot: Slot::Right,
-            text: language.to_string(),
-            tone: Tone::Muted,
-        });
+        // 它不随只读变色——只读锁说的是能不能改，不是怎么读。
+        // 这一段可点（刀 3）：点开 = 换语言，文案仍是档案的 label，不在模型层拼"切换"之类动词
+        segments.push(
+            Segment::new(Slot::Right, language.to_string(), Tone::Muted)
+                .with_action(SegmentAction::PickLanguage),
+        );
     }
     if let Some(summary) = input.diagnostics {
         if let Some(label) = summary.label() {
@@ -252,11 +242,7 @@ pub fn build(input: &Input) -> StatusBarModel {
             } else {
                 Tone::Muted
             };
-            segments.push(Segment {
-                slot: Slot::Right,
-                text: label,
-                tone,
-            });
+            segments.push(Segment::new(Slot::Right, label, tone));
         }
     }
 

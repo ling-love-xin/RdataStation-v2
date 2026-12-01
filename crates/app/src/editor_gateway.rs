@@ -105,6 +105,10 @@ pub struct AppEditorGateway {
     seats: Rc<RefCell<HashMap<DocumentId, Entity<EditorSignalSeat>>>>,
     /// 座背后的上游订阅（必须与座同生共死：订阅一被丢，工作台就再也收不到信号）
     seat_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 语言落盘订阅（每份挂过面板的文档一份：视图 `LanguageChanged` → 适配器规格 +
+    /// 便携层 `DocMeta.language`）。与 `seat_subs` 分开：座是惰性建立的工作台通道，
+    /// 语言落盘必须从面板建好那一刻就接上，不等有人来订阅状态。
+    lang_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
     /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
     area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
     /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
@@ -193,6 +197,7 @@ impl AppEditorGateway {
             meta,
             seats: Rc::new(RefCell::new(HashMap::new())),
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
+            lang_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
             diag_ports,
@@ -337,6 +342,8 @@ impl AppEditorGateway {
         // 座与订阅一起摘：留着一个指向已关文档的座，等于给死实体留信使
         self.seats.borrow_mut().remove(&id);
         self.seat_subs.borrow_mut().remove(&id);
+        // 语言落盘订阅同理：文档关了，视图事件源也没了，留着订阅只是白占
+        self.lang_subs.borrow_mut().remove(&id);
         Ok(())
     }
 
@@ -364,6 +371,126 @@ impl AppEditorGateway {
     /// 这份文档的输出区宿主（非 SQL 可执行文档才有；测试与诊断读口）
     pub fn output_host_of(&self, key: &DocKey) -> Option<Entity<EditorOutputHost>> {
         self.outputs.borrow().get(&id_of(key)).cloned()
+    }
+
+    /// 便携层语言覆盖（打开路径的读侧）：`DocMeta.language` 在场时优先于扩展名判定。
+    ///
+    /// 语义以 `model::meta::DocMeta::language` 的注释为准：它是"认扩展名之外时用"的显式覆盖。
+    /// 读不到 / 没写 / 名字认不出三种情形都**保持**适配器按路径判出来的语言，不做任何兜底
+    /// （认不出就按路径，不悄悄换成纯文本——那会让"写错的名字"看起来像是生效了）。
+    fn apply_language_override(&self, id: &DocumentId, cx: &mut App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let path = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        let target = path.display().to_string();
+        let Ok(snapshot) = meta.snapshot(&target) else {
+            tracing::debug!(document = id.as_str(), "editor: 语言覆盖跳过（便携层读失败）");
+            return;
+        };
+        let Some(name) = snapshot.portable.language.as_deref() else {
+            return;
+        };
+        let Some(profile) = LangRegistry::new().resolve(name) else {
+            tracing::debug!(
+                document = id.as_str(),
+                language = name,
+                "editor: 便携层语言认不出，按扩展名判定"
+            );
+            return;
+        };
+        if !self.adapter.borrow_mut().set_language(id, profile.id) {
+            return;
+        }
+        // 视图已在（复用 / 仅激活）：规格换了还得让渲染跟上，否则状态栏与着色仍是旧语言
+        if let Some(entity) = self.views.borrow().get(id).cloned() {
+            entity.update(cx, |view, view_cx| {
+                view.set_language(profile.id, view_cx);
+            });
+        }
+    }
+
+    /// 适配器规格 → 视图档案（`save_as` 换扩展名后的对齐）。
+    ///
+    /// 只走公开入口 `EditorView::set_language`：它一次换掉面板快照、正文档案与状态栏文案，
+    /// 并发出 `LanguageChanged`（语言的订阅会顺带写一次便携层——写前比对已存值，等同就跳过）。
+    /// 规格里的语言与视图一致时 `set_language` 自己返回 false，这里不做二次判断。
+    fn sync_view_language(&self, id: &DocumentId, cx: &mut App) {
+        let lang = match self.adapter.borrow().spec(id).map(|spec| spec.lang()) {
+            Some(lang) => lang,
+            None => return,
+        };
+        let Some(entity) = self.views.borrow().get(id).cloned() else {
+            return;
+        };
+        entity.update(cx, |view, view_cx| {
+            view.set_language(lang, view_cx);
+        });
+    }
+
+    /// 语言落盘订阅（写侧）：视图 `LanguageChanged` → 适配器规格 + 便携层 `DocMeta.language`。
+    ///
+    /// 为什么在这里而不在 `signals()`：座是惰性建立的**工作台通道**，没被订阅就没有实体可转；
+    /// 语言落盘从面板建好那一刻就必须接上，与有没有人来读状态无关。
+    ///
+    /// 写盘失败只记日志、不回滚：本会话的渲染已经按新语言摆好（语言只决定"怎么读"），
+    /// 回滚会把"点了没反应"变成"点了又跳回去"。无路径文档（查询面板 / 未命名）不写——
+    /// 语言只在本会话有效，便携层只跟文件走。
+    fn subscribe_language(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let adapter = Rc::clone(&self.adapter);
+        let meta = self.meta.clone();
+        let document = id.clone();
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, _cx| {
+            let EditorViewEvent::LanguageChanged { document: changed, lang } = event else {
+                return;
+            };
+            if changed != &document {
+                return;
+            }
+            // 规格是同一份权威：视图已经切了渲染，适配器这边的规格必须同步，
+            // 否则下次 materialize / 执行取规格会退回旧语言
+            adapter.borrow_mut().set_language(&document, *lang);
+            let Some(meta) = meta.clone() else {
+                return;
+            };
+            let path = adapter
+                .borrow()
+                .store()
+                .get(&document)
+                .and_then(|doc| doc.path().cloned());
+            let Some(path) = path else {
+                return;
+            };
+            let target = path.display().to_string();
+            let Ok(snapshot) = meta.snapshot(&target) else {
+                tracing::debug!(document = document.as_str(), "editor: 语言落盘跳过（便携层读失败）");
+                return;
+            };
+            let mut portable = snapshot.portable;
+            // 与已存值相同就跳过（打开时的覆盖会触发一次 `LanguageChanged` 重入，写一遍没意义）
+            if portable.language.as_deref() == Some(lang.as_str()) {
+                return;
+            }
+            // 写档案 id（`python` / `sql` / `plain` / `markdown`）：打开侧用 `resolve` 认回来
+            portable.language = Some(lang.as_str().to_string());
+            if let Err(error) = meta.save_doc(&target, &portable) {
+                tracing::warn!(
+                    document = document.as_str(),
+                    language = lang.as_str(),
+                    %error,
+                    "editor: 语言落盘失败"
+                );
+            }
+        });
+        self.lang_subs.borrow_mut().insert(id.clone(), sub);
     }
 
     /// 把当前视图的位置记进本机层（光标 + 选区）。
@@ -661,6 +788,9 @@ impl AppEditorGateway {
                 .map_err(|error| error.to_string())?
         };
         let text = writes.remove(&opened.id);
+        // 便携层语言覆盖要在建面板之前生效：`materialize` 按适配器规格选档案，
+        // 先换规格，首帧才是用户上次选的那门语言（现按扩展名判出来的只是默认）
+        self.apply_language_override(&opened.id, cx);
         self.materialize(&opened.id, text, window, cx);
         Ok((DocKey::new(opened.id.as_str()), opened.how))
     }
@@ -749,6 +879,8 @@ impl AppEditorGateway {
             view
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
+        // 语言落盘订阅随面板一起建：视图换语言 → 适配器规格 + 便携层 `DocMeta.language`
+        self.subscribe_language(id, &entity, cx);
         if is_sql {
             let store = Rc::clone(&self.store);
             // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。
@@ -1125,6 +1257,9 @@ impl EditorGateway for AppEditorGateway {
                 view_cx.notify();
             });
         }
+        // 换扩展名 = 换了"按什么语言读"：适配器规格已按新路径重判，视图档案必须跟着换，
+        // 否则状态栏与着色停在旧语言（`save_as` 历来只改规格、不通知视图一侧）
+        self.sync_view_language(&id_of(key), cx);
         // `documents()` 每帧现取，标题 / 规格下一帧自然就是新值，不需要额外通知
         Ok(())
     }
@@ -1225,6 +1360,9 @@ impl EditorGateway for AppEditorGateway {
                         document: doc_key.clone(),
                         reason: reason.clone(),
                     },
+                    // 语言落盘由面板建好时的 `subscribe_language` 直接接住（适配器 + 便携层），
+                    // 不走工作台通道：工作台不认识语言，也不该为了元数据再绕一圈
+                    EditorViewEvent::LanguageChanged { .. } => return,
                 };
                 seat_in_cb.update(cx, |seat, cx| seat.push(signal, cx));
             },

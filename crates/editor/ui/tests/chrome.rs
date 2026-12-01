@@ -684,4 +684,25 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
     });
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
     assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
+
+    // 刀 3：这一槽里只有语言段是可点入口（光标 / 选区 / 诊断仍是纯文案）
+    let language = bare
+        .segments()
+        .iter()
+        .find(|segment| segment.text == "Python")
+        .expect("语言段要作为独立一段出现");
+    assert_eq!(
+        language.action,
+        Some(rds_editor_ui::chrome::status_bar::SegmentAction::PickLanguage),
+        "语言段必须标成可点：点开 = 换语言"
+    );
+    let others: Vec<_> = bare
+        .segments()
+        .iter()
+        .filter(|segment| segment.text != "Python")
+        .collect();
+    assert!(
+        others.iter().all(|segment| segment.action.is_none()),
+        "同槽其它段不得被顺带标成可点"
+    );
 }

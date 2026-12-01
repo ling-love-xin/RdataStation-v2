@@ -15,7 +15,8 @@
 
 use std::rc::Rc;
 
-use editor_model::ids::DocumentId;
+use editor_model::ids::{DocumentId, LangId};
+use editor_model::lang::registry::LangRegistry;
 use editor_model::lang::LangProfile;
 use editor_model::readonly::ReadOnly;
 use editor_model::recovery::SavedDoc;
@@ -31,12 +32,16 @@ use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::*;
 
-use super::{dispatch, EditorPanel};
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
-use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
-use crate::chrome::{template_picker, toolbar, toolbar_customize, toolbar_right, TemplateRow};
+use crate::chrome::{
+    template_picker, toolbar, toolbar_customize, toolbar_right, TemplateRow,
+};
 use crate::commands;
 use crate::dialogs::bookmark_note;
+use crate::panel::{dispatch, EditorPanel};
+
+/// 状态栏这一屏的 View 侧装配（`status()` / 三段摆放）——拆出去只为过规模上限
+mod status;
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
 ///
@@ -86,7 +91,8 @@ pub enum Landing {
 /// 视图只翻自己的面板快照，不同步落盘、不进 I/O）
 pub type ChangeSink = Rc<dyn Fn(&DocumentId, &mut Window, &mut App)>;
 
-/// 面板对外事件：宿主**唯一**的订阅源，三个变体与旧宿主 `EditorHostEvent` 一一对应。
+/// 面板对外事件：宿主**唯一**的订阅源。前三者与旧宿主 `EditorHostEvent` 一一对应；
+/// `LanguageChanged` 是刀 3 新增的落盘信号（旧栈把语言当视图态，没有对应事件）。
 ///
 /// 为什么要事件而不是让宿主自己轮询：宿主（workbench）按门禁不许 import 编辑器 crate，
 /// 拿不到 `Entity<EditorView>` 的类型，只有 app 侧的 adapter 认识它。adapter 在这里订阅、
@@ -109,6 +115,14 @@ pub enum EditorViewEvent {
     /// 只在**进入联邦**那一下发；重复切换不重发（"用户关掉之后不再抢回来"由宿主判定，
     /// 面板只报告"这次切的是联邦"）。
     FederatedChannelActivated,
+    /// 用户换了文档的解读语言（刀 3）。
+    ///
+    /// 语言是宿主要落盘的事实（便携层 `DocMeta.language`）：事件把语言一并带出，
+    /// 宿主不必回来再问一次；落盘失败不影响本会话已经切好的渲染（语言只决定"怎么读"）。
+    LanguageChanged {
+        document: DocumentId,
+        lang: LangId,
+    },
 }
 
 /// 文档面板的渲染态
@@ -190,6 +204,46 @@ impl EditorView {
     /// 翻转面板脏标（落盘成功后由宿主翻回 false；`panel_mut` 后调用方负责 `notify`）
     pub fn set_dirty(&mut self, dirty: bool) {
         self.panel.set_dirty(dirty);
+    }
+
+    /// 当前语言档案（状态栏语言段与测试读口；切语言后由本对象自己更新的那一份）
+    pub fn profile(&self) -> &'static LangProfile {
+        self.profile
+    }
+
+    /// 当前语言 id（宿主落盘 / 测试断言用；与 `profile().id` 同值）
+    pub fn language(&self) -> LangId {
+        self.panel.language()
+    }
+
+    /// 换语言：面板快照 + 正文档案一起换，然后发事件。
+    ///
+    /// 这是视图层换语言的**唯一落点**（语言选择器、键位、宿主回写都走它）：
+    /// - 档案查不到 → 不动（不兜底成纯文本，免得把"名字写错"悄悄变成"换成纯文本"）；
+    /// - 同档案 → 不动（重复点当前语言不该整篇重排、丢折叠状态）；
+    /// - 换档只碰渲染（着色 / 折叠 / 缩进 / 命令谓词），文本与撤销栈全在内核里，不重开文档。
+    ///
+    /// 事件里的语言是**宿主落盘要用的那一份**（`DocMeta.language`），不是让宿主回来再读视图。
+    pub fn set_language(&mut self, lang: LangId, cx: &mut Context<Self>) -> bool {
+        let Some(profile) = LangRegistry::new().get(lang) else {
+            return false;
+        };
+        if self.profile.id == profile.id {
+            return false;
+        }
+        self.panel.set_language(profile);
+        self.body.update(cx, |body, body_cx| {
+            body.set_profile(profile, body_cx);
+        });
+        self.profile = profile;
+        cx.emit(EditorViewEvent::LanguageChanged {
+            document: self.panel.document_id().clone(),
+            lang,
+        });
+        // 状态栏语言段 / 命令谓词都按新档案出文案：沿用"面板可观察状态变了"这条通道
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
     }
 
     /// 宿主回写锁快照（项目开关 / 连接策略变化时推过来）
@@ -827,51 +881,15 @@ impl EditorView {
             })
     }
 
-    /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
-    pub fn status(&self, cx: &App) -> status_bar::StatusBarModel {
-        let spec = self.panel.spec();
-        let selections = self.body.read(cx).cursor_offsets(cx).len();
-        let (line, column) = self.cursor_position(cx);
-        // 诊断摘要与波浪线同一份数据（`EditorBody::set_diagnostics` 的视图副本），不另算
-        let diagnostics = self.body.read(cx).diagnostic_summary();
-        status_bar::build(&status_bar::Input {
-            title: self.panel.title(),
-            dirty: self.panel.dirty(),
-            lock: self.panel.lock(),
-            tier: self.panel.doc().tier(),
-            shape: spec.shape,
-            exec: self.panel.session().backend(),
-            channel: self
-                .panel
-                .session()
-                .backend()
-                .map(|_| self.panel.session().channel()),
-            // schema 是文档绑定的事实，与是否绑定执行器无关（只读文档也能显示它）
-            schema: self.panel.session().schema(),
-            lsp: self.panel.lsp_enabled().then_some("语言服务"),
-            lsp_ready: self.panel.lsp_active(),
-            audit: self.panel.audit(),
-            cursor: Some(CursorSpot {
-                line: (line as u32).saturating_add(1),
-                column: (column as u32).saturating_add(1),
-            }),
-            selections,
-            // 语言名取档案的展示名（`SQL` / `Python` / `纯文本` / `Markdown`）：
-            // 它就是注册表里那份档案的 label，不另做一套界面别名
-            language: Some(self.profile.label),
-            diagnostics: Some(&diagnostics),
-        })
-    }
-}
-
-/// 色调 → 主题色（不造色：`Tone` 五档一一对应主题字段）
-fn tone_color(tone: Tone, theme: &Theme) -> Hsla {    let colors = &theme.colors;
-    match tone {
-        Tone::Normal => colors.foreground,
-        Tone::Muted => colors.muted_foreground,
-        Tone::Success => colors.success,
-        Tone::Warning => colors.warning,
-        Tone::Danger => colors.danger,
+    /// 状态栏三段（左 / 中 / 右）摆成 `StatusBar`；装配（`status()`）与逐段渲染都在 `status.rs`，
+    /// 本文件只负责把它挂进布局
+    fn status_bar(
+        &self,
+        status: &crate::chrome::status_bar::StatusBarModel,
+        theme: &Theme,
+        entity: Entity<Self>,
+    ) -> StatusBar {
+        self.status_bar_parts(status, theme, entity)
     }
 }
 
@@ -941,20 +959,7 @@ impl Render for EditorView {
             toolbar = toolbar.child(row);
         }
 
-        let mut bar = StatusBar::new();
-        for slot in [Slot::Left, Slot::Center, Slot::Right] {
-            let Some(text) = status.text_for(slot) else {
-                continue;
-            };
-            let label = div()
-                .text_color(tone_color(status.tone_for(slot), &theme))
-                .child(text);
-            bar = match slot {
-                Slot::Left => bar.left(label),
-                Slot::Center => bar.child(label),
-                Slot::Right => bar.right(label),
-            };
-        }
+        let bar = self.status_bar(&status, theme, entity.clone());
 
         // 档位提示：超大文件的内容根本没加载，空编辑器不说一句就成了"文件坏了"。
         // 用组件库的 `Alert` banner（描边 / 图标 / 配色都是它的现成能力），只在

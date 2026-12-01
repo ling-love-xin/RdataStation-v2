@@ -257,20 +257,28 @@ impl ProjectPort for LockableProject {
     }
 }
 
-/// 文档元数据口：只记下"本机层被写了什么"，读永远给空快照
+/// 文档元数据口：只记下"本机层 / 便携层被写了什么"，读给的快照由夹具按需指定
 #[derive(Default)]
 struct FakeMeta {
     saved: Mutex<Vec<(String, LocalDocState)>>,
+    /// 便携层写的每一份（刀 3：语言落盘要断言）
+    docs: Mutex<Vec<(String, DocMeta)>>,
+    /// `snapshot` 返回的便携层（默认空；"按元数据覆盖语言"的用例往里塞 `language`）
+    portable: Mutex<DocMeta>,
 }
 
 impl MetaPort for FakeMeta {
     fn snapshot(&self, _path: &str) -> Result<DocSnapshot, ContractError> {
+        let portable = self.portable.lock().map(|meta| meta.clone()).unwrap_or_default();
         Ok(DocSnapshot {
-            portable: DocMeta::default(),
+            portable,
             local: LocalDocState::default(),
         })
     }
-    fn save_doc(&self, _path: &str, _meta: &DocMeta) -> Result<(), ContractError> {
+    fn save_doc(&self, path: &str, meta: &DocMeta) -> Result<(), ContractError> {
+        if let Ok(mut docs) = self.docs.lock() {
+            docs.push((path.to_string(), meta.clone()));
+        }
         Ok(())
     }
     fn save_local(&self, path: &str, state: &LocalDocState) -> Result<(), ContractError> {
@@ -1250,6 +1258,88 @@ fn closing_remembers_the_caret_before_letting_go(cx: &mut TestAppContext) {
         "关掉之前的位置也要记下"
     );
     assert!(gateway.documents().is_empty(), "文档确实已关掉");
+}
+
+/// 打开路径的读侧（刀 3）：便携层 `DocMeta.language` 优先于扩展名判定。
+///
+/// 夹具故意让扩展名（`.sql`）与覆盖（`python`）不一致：只按路径判的实现会让这条红，
+/// 而"覆盖生效"不仅要求状态栏换字，还要求正文缩进跟着换（Python 4 空格）——
+/// 只改了规格没换正文档案的假切换同样会在这条上暴露。
+#[gpui_kit::test]
+fn opening_honours_the_language_override_in_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "print(1)")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.language = Some("python".to_string());
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert_eq!(
+            view.read(cx).language(),
+            editor_model::lang::registry::PYTHON,
+            "便携层语言覆盖必须压过 .sql 后缀"
+        );
+        assert_eq!(
+            view.read(cx).body().read(cx).indent().tab_size(),
+            4,
+            "覆盖生效后正文缩进也要按 Python（只换状态栏不算）"
+        );
+    });
+}
+
+/// 切换语言的写侧（刀 3）：视图事件 → 适配器规格 + 便携层 `DocMeta.language`。
+///
+/// 走真实入口 `EditorView::set_language`（语言选择器点下去的就是它），不直接调适配器——
+/// 要钉的是"点一下之后盘上真写了"，而不是"有个函数能写"。
+#[gpui_kit::test]
+fn switching_language_in_the_view_writes_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.update(cx, |view, cx| {
+                view.set_language(editor_model::lang::registry::PYTHON, cx)
+            }),
+            "换语言要报告已换"
+        );
+        assert_eq!(view.read(cx).language(), editor_model::lang::registry::PYTHON);
+    });
+
+    let docs = meta.docs.lock().map(|docs| docs.clone()).unwrap_or_default();
+    assert_eq!(docs.len(), 1, "切一次语言应写一次便携层");
+    assert_eq!(docs[0].0, "D:/proj/a.sql", "写回原路径（不是另存路径）");
+    assert_eq!(
+        docs[0].1.language.as_deref(),
+        Some("python"),
+        "语言覆盖写进便携层（打开侧按 `resolve` 认回来）"
+    );
+    assert_eq!(docs[0].1.tab_size, None, "只改语言，不顺手写别的字段");
+    assert!(docs[0].1.bookmarks.is_empty(), "书签不动");
 }
 
 /// 保存后同一份文档回到洁净：store 与视图两侧都要翻回（视图不翻回就永远显示"未保存"）

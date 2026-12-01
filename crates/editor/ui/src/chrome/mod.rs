@@ -16,6 +16,7 @@
 use gpui_kit::{px, Pixels};
 
 pub mod executor_picker;
+pub mod language_picker;
 pub mod lsp_indicator;
 pub mod menu;
 pub mod status_bar;
@@ -27,7 +28,10 @@ pub mod toolbar_right;
 pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRow};
 pub use lsp_indicator::{CapsSummary, Indicator as LspIndicator};
 pub use menu::{MenuModel, Section};
-pub use status_bar::{CursorSpot, Input as StatusInput, Slot, StatusBarModel, Tone};
+pub use status_bar::{
+    CursorSpot, Input as StatusInput, Segment as StatusSegment, SegmentAction, Slot,
+    StatusBarModel, Tone,
+};
 pub use template_picker::TemplateRow;
 pub use toolbar::{Entry, Group, ToolbarModel};
 pub use toolbar_customize::{CustomizeModel, Row as CustomizeRow, ToolbarOp};
@@ -72,3 +76,9 @@ pub const TEMPLATE_PICKER_WIDTH: f32 = 18.0;
 ///
 /// 内置 6 条 + 用户自建若干：超过就滚动，不让弹层顶到窗口底（与自定义面板同口径）。
 pub const TEMPLATE_PICKER_MAX_HEIGHT: f32 = 24.0;
+
+/// 语言选择面板的最小宽（10rem = 160px @16px 基准）
+///
+/// 只摆档案名一行一个（最长「纯文本」3 字），10rem 已经足够宽；定这个下限是为了让
+/// 弹层不比状态栏里那个触发器窄太多（弹出面板比按钮还窄会像"点错了"）。
+pub const LANGUAGE_PICKER_MIN_WIDTH: f32 = 10.0;
