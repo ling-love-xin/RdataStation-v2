@@ -248,6 +248,13 @@ impl ResultGridDelegate {
                     {
                         return None;
                     }
+                    // 【所有权 C4】编辑 overlay 优先（转置只读、不能编辑；已改的值仍要显示新值）
+                    if let Some(value) = self.edits.get(&(data_ix, data_col)) {
+                        return Some(match value {
+                            None => Cow::Borrowed(""),
+                            Some(value) => Cow::Owned(value.as_text()),
+                        });
+                    }
                     self.rows.text_cow(data_ix, data_col)
                 }
                 RowRef::Local(id) => self.local_cell(id, data_col).map(Cow::Borrowed),
