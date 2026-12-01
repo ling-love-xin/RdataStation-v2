@@ -267,12 +267,15 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | A | `8e33bac3`（merge `50ee57e6`） | 列序只做视图映射；删 `reorder_by` / `apply_column_order` 搬行；`view_column_indices` 成为"用户看到的列序"唯一来源 | 542 passed；`set_display_order` 成本与行数无关 |
 | C1 | `5a7464c9`（merge `f7c56b64`） | `ResultEntry.rows: Rows`（`CellValue` 页 + `Arc<[Row]>` + revision；页 500 行）；追加推新页、改格只复制一页；文本只在边界物化；`is_null` 先认 `CellValue::Null` | 547 passed（含分页 / 快照 / 页级复制 5 条） |
 | C2 | `b85246ba`（merge `419245ec`） | `GridPayload.rows: Rows`；`delegate.set_data` 按（修订号 + 列形状）门控，同内容直接返回（sort / filter / 列宽不再被拆装）；`clear()` 复位修订号 | 548 passed（新增门控用例）；app 26+6+7 |
+| C3 | `a59d2e78`（merge `c2474e31`） | `delegate.rows: Rows`——网格不再物化整份文本矩阵；`Rows` 新增 `text_cow` / `grid_text_cow`（文本格借出、数值格现格式化）；取值 / 复制 / 查找 / 统计 / 文本视图 / 整份 TSV 全走 typed；排序换 typed 比较器（`Int` / `Float` 数值序、`Text` 数字串沿用旧 `parse` 口径、NULL 最前）；筛选逐格走 `CellValue` | 549 passed（新增 typed 渲染 / 排序用例）；app 26+6+7 |
 
-**还剩的复制点**（下一刀 C3 要动的）：
+**C3 之后的复制面**：
 
-- `delegate.rows: Vec<Vec<String>>` 仍是渲染期的一份**整集文本副本**（`set_data` 里 `matrix_text()` 物化；内容变了才付，但量仍是整份）；
-- 对比栏 / 分组页 / 输出视图仍各自 `matrix_text()` 物化一份（它们是"另一份结果"或"排序后的投影"，与主网格不同源，暂可接受）；
-- 编辑 overlay（`dirty` / `conflict` / `editing`）仍按 `(行, 列) -> 字符串` 存，尚未与 typed 基座对齐。
+- 主网格与 `ResultEntry` 共享同一 `Rows`（`clone` = 引用计数），层间**零整份复制**；单元格文本按格取（文本格借用），不再有"整集常驻第二份文本"；
+- 对比栏 / 分组页 / 输出视图各自仍会 `matrix_text()` 一份——它们是"另一份结果"或"排序后的投影"，与主网格不同源；真要收敛需先把分组投影改成 `Rows` 页重排（D 档）；
+- 编辑 overlay（`dirty` / `conflict` / `editing`）仍按 `(行, 列) -> 字符串` 存，尚未与 typed 基座对齐（下一刀）；
+- 导出 / 剪贴板 / 洞察端口是**边界物化**，按设计保留。
 
-C3 的目标：delegate 持 `Rows` 句柄 + 显示文本**按窗口/按需**物化（文本缓存仍可留，但不再是"整集常驻第二份"），顺序/筛选/搜索用 `CellValue` 比较器；导出仍走边界 `matrix_text()`。
+D 档目标不变：64–128 MiB 切 packed 文本、100 万行 / 256 MiB 落盘 DuckDB、`FactFrame::value_at` 按行号窗口读；导出按视图列序。
+
 
