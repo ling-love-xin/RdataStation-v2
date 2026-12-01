@@ -12,7 +12,6 @@ use gpui_kit::component::date_picker::DatePickerState;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
-use super::menu::column_distinct_values;
 use super::selection::{CellRange, GridKeyStep};
 use super::view_rows::TextFingerprint;
 use crate::ports::Presentation;
@@ -175,7 +174,11 @@ pub struct ResultGridDelegate {
     /// 缓存是为了让 `data_column` 在逐格渲染里保持 O(n)（每格现算 `display_order`
     /// 的列名匹配会是 O(n²)）。
     pub(crate) order_cache: Vec<usize>,
-    pub(crate) rows: Vec<Vec<String>>,
+    /// 【所有权 C3 刀】行数据：`Rows` 句柄（`clone` = 一次引用计数，**不再持有整份文本副本**）。
+    ///
+    /// 渲染 / 取值走 `text_cow` / `grid_text_cow`（文本格借出、数值格现格式化成短串）；
+    /// 整份文本只在导出 / 交给旧签名的边界处 [`Rows::matrix_text`] 显式物化。
+    pub(crate) rows: Rows,
     /// 【所有权 C2 刀】当前 `rows` 对应的内容修订号（`ResultEntry.rows.revision()`）。
     ///
     /// `set_data` 收到同一份数据（同修订号 + 同列形状）就直接返回：不重灌、不重置
@@ -839,19 +842,20 @@ impl ResultGridDelegate {
     /// 换一批数据（整批换行）：`columns` / `rows` 一律按**逻辑序**给——列序是视图映射，
     /// 由 [`Self::set_display_order`] 在 `set_data` 之后单独设置。
     ///
-    /// 这里确实持有一份行缓冲（渲染期工作副本），但**权威是 `ResultEntry`**：网格不拥有真值，
-    /// 也不负责持久化。（旧注释写"网格不持有第二份真值"与事实不符，已按实际改口。）
+    /// 这里确实持有行数据（渲染期工作副本，`Rows` 句柄），但**权威是 `ResultEntry`**：
+    /// 网格不拥有真值，也不负责持久化。
     ///
     /// 【所有权 C2 刀】同一份数据（修订号 + 列形状都没变）再进来时**直接返回**：切签、固定、
     /// 切对比栏这类"内容没变的同步"不会重灌行、也不会把 sort / filter / 列宽 / 隐藏 / 冻结拆掉
-    /// 再回填。文本物化（`mut` 之后那一次 `matrix_text`）只在内容真变了时才发生。
+    /// 再回填。
+    /// 【所有权 C3 刀】不再在入口物化整份文本矩阵：`Rows` 原样接住，显示文本逐格按需取
+    /// （`text_cow` / `grid_text_cow`）。
     pub fn set_data(&mut self, columns: Vec<String>, rows: impl Into<Rows>) {
-        let rows = rows.into();
+        let mut rows = rows.into();
         if self.data_revision == rows.revision() && self.columns == columns {
             return;
         }
         self.data_revision = rows.revision();
-        let rows = rows.matrix_text();
         // 【空态】0 行时塞一行全空数据：DataTable 组件在 rows=0 时切到 render_empty 不画表头，
         // 用户要求空结果集也要看到字段名（DBeaver 口径）。塞一行空行让组件画表头 + 空白数据区，
         // 空态文案在状态栏/工具栏显示，不在网格里画。
@@ -859,11 +863,12 @@ impl ResultGridDelegate {
         // 【D10-3】这一行是**占位**不是数据：记到 `placeholder_row`，全选据此按 DBeaver
         // `getItemCount() == 0` 的口径什么都不选（状态行也就不会把空结果报成 1 行）。
         let placeholder_row = rows.is_empty() && !columns.is_empty();
-        let rows = if placeholder_row {
-            vec![vec![String::new(); columns.len()]]
-        } else {
-            rows
-        };
+        if placeholder_row {
+            rows = Rows::from_matrix(vec![vec![
+                cell::CellValue::Text(String::new());
+                columns.len()
+            ]]);
+        }
         self.columns = columns;
         self.rows = rows;
         self.placeholder_row = placeholder_row;
@@ -955,9 +960,8 @@ impl ResultGridDelegate {
         let column = self.data_column(col_ix - 1);
         let text = self
             .row_cell_text(view_row, col_ix)
-            .unwrap_or_default()
-            .to_string();
-        self.is_null(data_row, column, &text)
+            .unwrap_or_default();
+        self.is_null(data_row, column, text.as_ref())
     }
 
     /// 同步每列的类型（**与 `set_data` 同一次同步里、在它之后调**）
@@ -1291,11 +1295,11 @@ impl ResultGridDelegate {
             return false;
         }
         let text = if path.is_empty() {
-            // 顶层：值来自结果矩阵那一格
-            let Some(text) = self.rows.get(data_row).and_then(|row| row.get(column)) else {
+            // 顶层：值来自结果那一格
+            let Some(text) = self.rows.text_at(data_row, column) else {
                 return false;
             };
-            text.clone()
+            text
         } else {
             // 更深一层：父条目必须还展开着（父收着就没有挂点），值取父条目里那个元素
             let Some(parent) = self.find_expansion(data_row, column, &path[..path.len() - 1]) else {
@@ -1349,23 +1353,25 @@ impl ResultGridDelegate {
         if self.transposed {
             return Vec::new();
         }
-        let Some(row) = self.rows.get(data_row) else {
+        if data_row >= self.rows.len() {
             return Vec::new();
-        };
+        }
         (0..self.visible_column_count())
             .map(|view_col| self.data_column(view_col))
             .filter(|column| self.column_kind(column + 1) == crate::store::ColumnKind::Array)
             .filter(|column| {
-                row.get(*column).is_some_and(|text| {
-                    !matches!(
-                        super::array_cell::array_cell_display(
-                            crate::store::ColumnKind::Array,
-                            text,
-                            false
-                        ),
-                        super::array_cell::ArrayCellDisplay::Plain
-                    )
-                })
+                self.rows
+                    .text_cow(data_row, *column)
+                    .is_some_and(|text| {
+                        !matches!(
+                            super::array_cell::array_cell_display(
+                                crate::store::ColumnKind::Array,
+                                text.as_ref(),
+                                false
+                            ),
+                            super::array_cell::ArrayCellDisplay::Plain
+                        )
+                    })
             })
             .collect()
     }
@@ -1585,6 +1591,6 @@ impl ResultGridDelegate {
     /// 【筛选】这一列的去重取值（列头菜单值列表）：已抓行里按出现顺序去重，最多
     /// `COLUMN_FILTER_VALUE_LIMIT` 个；列越界 = 空切片。只读行数据，不碰网格状态。
     pub fn column_distinct_values(&self, column: usize) -> Vec<String> {
-        column_distinct_values(&self.rows, column, COLUMN_FILTER_VALUE_LIMIT)
+        super::menu::column_distinct_values_of(&self.rows, column, COLUMN_FILTER_VALUE_LIMIT)
     }
 }

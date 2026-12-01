@@ -863,11 +863,19 @@ fn display_order_is_a_view_mapping_not_a_row_move() {
     );
     assert_eq!(grid.data_column(0), 1);
     assert_eq!(grid.data_column(1), 0);
-    assert_eq!(grid.row_cell_text(0, 1), Some("2"), "席位 0 取到 b 的值");
-    assert_eq!(grid.row_cell_text(0, 2), Some("1"), "席位 1 取到 a 的值");
     assert_eq!(
-        grid.rows[0],
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
+        grid.row_cell_text(0, 1).as_deref(),
+        Some("2"),
+        "席位 0 取到 b 的值"
+    );
+    assert_eq!(
+        grid.row_cell_text(0, 2).as_deref(),
+        Some("1"),
+        "席位 1 取到 a 的值"
+    );
+    assert_eq!(
+        grid.rows.row_text(0),
+        Some(vec!["1".to_string(), "2".to_string(), "3".to_string()]),
         "数据矩阵一格都没搬"
     );
 }
@@ -890,7 +898,7 @@ fn display_order_skips_unknown_columns_and_falls_back() {
         vec![0, 1],
         "未知列名全跳过 → 不猜，回数据序"
     );
-    assert_eq!(grid.row_cell_text(0, 1), Some("1"));
+    assert_eq!(grid.row_cell_text(0, 1).as_deref(), Some("1"));
 }
 
 /// 【C8c / A 刀】隐藏列参与显示序但不进可见列序；NULL 真值按**数据列下标**读，

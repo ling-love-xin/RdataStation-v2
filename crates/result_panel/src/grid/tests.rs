@@ -32,6 +32,7 @@ use crate::grid::{
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
 use crate::store::{ColumnKind, ColumnType};
 use ::shared::{CurrentTier, FactFrame};
+use cell::CellValue;
 use arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
@@ -1242,19 +1243,24 @@ fn filtering_keeps_matching_rows_in_place() {
     assert_eq!(grid.visible_rows()[2][1], "orders_archive");
 }
 
+/// 【C3】排序比较器的文本夹具：统一用 `CellValue::Text`（与驱动兜底列的形态一致）
+fn text_cell(value: &str) -> CellValue {
+    CellValue::Text(value.to_string())
+}
+
 /// 【B15】排序：数字按数值比（`1, 2, 10` 不该排成 `1, 10, 2`），字符串按字典序
 #[test]
 fn sorting_is_numeric_when_the_values_look_numeric() {
     assert_eq!(
-        compare_cells(Some(&"2".to_string()), Some(&"10".to_string())),
+        compare_cells(Some(&text_cell("2")), Some(&text_cell("10"))),
         std::cmp::Ordering::Less
     );
     assert_eq!(
-        compare_cells(Some(&"b".to_string()), Some(&"a".to_string())),
+        compare_cells(Some(&text_cell("b")), Some(&text_cell("a"))),
         std::cmp::Ordering::Greater
     );
     assert_eq!(
-        compare_cells(None, Some(&"1".to_string())),
+        compare_cells(None, Some(&text_cell("1"))),
         std::cmp::Ordering::Greater,
         "缺列排在最后"
     );
@@ -3397,11 +3403,11 @@ fn transpose_shows_one_row_as_field_value_pairs() {
     assert_eq!(grid.transpose_row(), RowRef::Data(1));
     // 三行 = 三个可见字段
     assert_eq!(grid.transpose_columns(), vec![0, 1, 2]);
-    assert_eq!(grid.transpose_cell(0, 1), Some("id"));
-    assert_eq!(grid.transpose_cell(0, 2), Some("2"), "第 2 行的 id 值");
-    assert_eq!(grid.transpose_cell(1, 1), Some("name"));
-    assert_eq!(grid.transpose_cell(1, 2), Some("bob"));
-    assert_eq!(grid.transpose_cell(2, 2), Some("ccdd"));
+    assert_eq!(grid.transpose_cell(0, 1).as_deref(), Some("id"));
+    assert_eq!(grid.transpose_cell(0, 2).as_deref(), Some("2"), "第 2 行的 id 值");
+    assert_eq!(grid.transpose_cell(1, 1).as_deref(), Some("name"));
+    assert_eq!(grid.transpose_cell(1, 2).as_deref(), Some("bob"));
+    assert_eq!(grid.transpose_cell(2, 2).as_deref(), Some("ccdd"));
     assert_eq!(grid.row_text(0), "id\t2", "转置一行 = 字段名 + 值");
     // 只读视图：不脏、不冲突、不进编辑（菜单短路在 context_menu 方法）
     assert!(!grid.is_dirty(0, 2));
@@ -3436,8 +3442,8 @@ fn transpose_skips_hidden_columns() {
         vec![0, 2],
         "隐藏的 name 不参与转置"
     );
-    assert_eq!(grid.transpose_cell(1, 1), Some("blob"));
-    assert_eq!(grid.transpose_cell(1, 2), Some("aabb"));
+    assert_eq!(grid.transpose_cell(1, 1).as_deref(), Some("blob"));
+    assert_eq!(grid.transpose_cell(1, 2).as_deref(), Some("aabb"));
 }
 
 /// 【P2-4】换数据自动退出转置（行与列都换了，旧转置行无意义）
@@ -3649,9 +3655,9 @@ fn transpose_reads_local_row_cells_when_anchored_to_local() {
     ])));
     grid.set_transposed(true, 1);
     assert_eq!(grid.transpose_row(), RowRef::Local(1));
-    assert_eq!(grid.transpose_cell(0, 1), Some("id"));
-    assert_eq!(grid.transpose_cell(0, 2), Some("9"), "本地行 id 列快照值");
-    assert_eq!(grid.transpose_cell(1, 2), Some("zoe"));
+    assert_eq!(grid.transpose_cell(0, 1).as_deref(), Some("id"));
+    assert_eq!(grid.transpose_cell(0, 2).as_deref(), Some("9"), "本地行 id 列快照值");
+    assert_eq!(grid.transpose_cell(1, 2).as_deref(), Some("zoe"));
 }
 
 /// 本地行不下发 INSERT：行级新增本期不进提交批次（#28-B1 排除矩阵）。
@@ -3708,9 +3714,10 @@ fn export_row_indices_line_up_with_the_exported_rows() {
     let ixs = grid.export_row_indices();
     assert_eq!(ixs.len(), rows.len(), "两组必须同长");
     for (index, row) in ixs.iter().zip(rows.iter()) {
+        let expected: Vec<CellValue> = row.iter().cloned().map(CellValue::Text).collect();
         assert_eq!(
-            grid.rows.get(*index).map(Vec::as_slice),
-            Some(row.as_slice()),
+            grid.rows.row(*index),
+            Some(expected.as_slice()),
             "下标 {index} 必须指回导出的这一行"
         );
     }
@@ -3999,6 +4006,30 @@ fn bench_set_data_resync_large_set() {
     );
 }
 
+/// 【C3 刀】typed 行直接进委托：不再物化整份文本矩阵，数值格按自己族取值/排序
+#[test]
+fn typed_rows_render_and_sort_without_a_text_matrix() {
+    use crate::store::Rows;
+    let rows = Rows::from_matrix(vec![
+        vec![CellValue::Int(10), CellValue::Text("b".to_string())],
+        vec![CellValue::Int(9), CellValue::Text("c".to_string())],
+        vec![CellValue::Null, CellValue::Text("a".to_string())],
+    ]);
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(vec!["n".to_string(), "t".to_string()], rows);
+
+    // 取值：数值格现场格式化，文本格原样
+    assert_eq!(grid.cell(0, 1), "10");
+    assert_eq!(grid.cell(0, 2), "b");
+    assert_eq!(grid.cell(2, 1), "", "NULL 的复制口径是空串");
+    assert!(matches!(grid.rows.cell(2, 0), Some(CellValue::Null)));
+
+    // 排序：typed 数值按数值序（不是字典序 `10 < 9`），NULL 排最前
+    grid.apply_sort(Some((0, false)));
+    let labels: Vec<String> = (0..3).map(|row| grid.cell(row, 1)).collect();
+    assert_eq!(labels, vec!["", "9", "10"]);
+}
+
 /// 【C2 刀】同一份数据（同修订号 + 同列形状）再同步：行缓冲不重灌，视图状态不被拆掉；
 /// 内容真变了（新修订号）必须重灌。
 #[test]
@@ -4008,13 +4039,13 @@ fn set_data_with_the_same_revision_keeps_buffer_and_view_state() {
     let buffer = Rows::from_text(vec![vec!["1".to_string(), "2".to_string()]]);
     let mut grid = ResultGridDelegate::default();
     grid.set_data(cols.clone(), buffer.clone());
-    let row_ptr = grid.rows[0].as_ptr();
+    let row_ptr = grid.rows.page_ptr(0);
     let reversed = vec!["b".to_string(), "a".to_string()];
     grid.set_display_order(reversed.clone());
 
     grid.set_data(cols.clone(), buffer);
 
-    assert_eq!(grid.rows[0].as_ptr(), row_ptr, "同修订号 = 不重灌行缓冲");
+    assert_eq!(grid.rows.page_ptr(0), row_ptr, "同修订号 = 不重灌行缓冲");
     assert_eq!(
         grid.display_order, reversed,
         "内容没变就不该把列序视图拆回逻辑序"
@@ -4022,7 +4053,7 @@ fn set_data_with_the_same_revision_keeps_buffer_and_view_state() {
 
     let newer = Rows::from_text(vec![vec!["9".to_string(), "8".to_string()]]);
     grid.set_data(cols, newer);
-    assert_ne!(grid.rows[0].as_ptr(), row_ptr, "内容变了必须重灌");
+    assert_ne!(grid.rows.page_ptr(0), row_ptr, "内容变了必须重灌");
 }
 
 /// 只为了拿到 `Window`（文本测量需要 `window.text_system()`）的空视图
@@ -6787,5 +6818,9 @@ fn grid_appearance_defaults_and_updates() {
     grid.set_grid_appearance(false, false, GridDensity::Normal);
     assert_eq!(grid.columns.len(), 1);
     assert_eq!(grid.rows.len(), 1);
-    assert_eq!(grid.rows[0][0], "1");
+    assert_eq!(
+        grid.rows.text_at(0, 0).as_deref(),
+        Some("1"),
+        "外观偏好不碰数据"
+    );
 }

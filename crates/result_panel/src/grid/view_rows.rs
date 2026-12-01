@@ -9,8 +9,10 @@ use super::text::{FindMatcher, cell_matches};
 use crate::ports::FindCriteria;
 use crate::rowset::{LocalRow, RowRef};
 use crate::store::{ColumnKind, ColumnType};
+use cell::CellValue;
 use ::shared::string::tsv_cell;
 use gpui_kit::component::table::ColumnSort;
+use std::borrow::Cow;
 use workbench_shell::model::ColumnAnnotation;
 /// 【文本视图】TSV 文本指纹（缓存 key）：任何影响文本输出的状态变化都会改变指纹。
 /// 指纹不依赖逐个方法标脏——排序 / 筛选 / 隐藏 / 数据行数变化都直接反映在上面；
@@ -29,13 +31,13 @@ pub(crate) struct TextFingerprint {
 
 /// 一行 TSV（借 `&str` 版）：与 `shared::string::tsv_row` 同口径（逐格转义、Tab 分隔），
 /// 但不要求先把整行克隆成 `Vec<String>` —— 整份复制 / 文本视图都只是边界物化。
-fn tsv_line(cells: &[&str]) -> String {
+fn tsv_line(cells: &[Cow<'_, str>]) -> String {
     let mut line = String::new();
     for (index, cell) in cells.iter().enumerate() {
         if index > 0 {
             line.push('\t');
         }
-        line.push_str(&tsv_cell(cell));
+        line.push_str(&tsv_cell(cell.as_ref()));
     }
     line
 }
@@ -226,13 +228,16 @@ impl ResultGridDelegate {
 
     /// 转置视图的单元格：第 1 列 = 原列名，第 2 列 = 锚定行该列的值
     /// （`#` 行号槽不是数据，返回 `None`）；锚定本地行时从本地快照取值。
-    pub(crate) fn transpose_cell(&self, row_ix: usize, col_ix: usize) -> Option<&str> {
+    pub(crate) fn transpose_cell(&self, row_ix: usize, col_ix: usize) -> Option<Cow<'_, str>> {
         if Self::is_row_number(col_ix) {
             return None;
         }
         let data_col = *self.transpose_columns().get(row_ix)?;
         match col_ix {
-            1 => self.columns.get(data_col).map(String::as_str),
+            1 => self
+                .columns
+                .get(data_col)
+                .map(|name| Cow::Borrowed(name.as_str())),
             _ => match self.transpose_row {
                 RowRef::Data(data_ix) => {
                     // 被删底层行不进转置视图（#28-B1 排除矩阵：转置排除被删行）
@@ -243,9 +248,9 @@ impl ResultGridDelegate {
                     {
                         return None;
                     }
-                    self.rows.get(data_ix)?.get(data_col).map(String::as_str)
+                    self.rows.text_cow(data_ix, data_col)
                 }
-                RowRef::Local(id) => self.local_cell(id, data_col),
+                RowRef::Local(id) => self.local_cell(id, data_col).map(Cow::Borrowed),
                 // 【刀3】转置视图的行是「字段」，数组子行在转置里没有位置
                 RowRef::ArrayChild { .. } => None,
             },
@@ -391,7 +396,7 @@ impl ResultGridDelegate {
                     {
                         return None;
                     }
-                    self.rows.get(data_ix).cloned()
+                    self.rows.row_text(data_ix)
                 }
                 RowRef::Local(id) => self
                     .local
@@ -418,7 +423,7 @@ impl ResultGridDelegate {
                 {
                     return None;
                 }
-                self.rows.get(data_ix).cloned()
+                self.rows.row_text(data_ix)
             })
             .collect()
     }
@@ -493,7 +498,7 @@ impl ResultGridDelegate {
             let Some(reference) = self.row_ref(view_ix) else {
                 continue;
             };
-            let cells: Vec<&str> = match reference {
+            let cells: Vec<Cow<'_, str>> = match reference {
                 RowRef::Data(data_ix) => {
                     if self
                         .local
@@ -502,18 +507,16 @@ impl ResultGridDelegate {
                     {
                         continue;
                     }
-                    match self.rows.get(data_ix) {
-                        Some(row) => visible
-                            .iter()
-                            .filter_map(|col| row.get(*col).map(String::as_str))
-                            .collect(),
-                        None => continue,
-                    }
+                    visible
+                        .iter()
+                        .filter_map(|col| self.rows.text_cow(data_ix, *col))
+                        .collect()
                 }
                 RowRef::Local(id) => match self.local.as_ref().and_then(|set| set.local_row(id)) {
                     Some(row) => visible
                         .iter()
-                        .filter_map(|col| row.cells.get(*col).map(String::as_str))
+                        .filter_map(|col| row.cells.get(*col))
+                        .map(|text| Cow::Borrowed(text.as_str()))
                         .collect(),
                     None => continue,
                 },
@@ -542,7 +545,7 @@ impl ResultGridDelegate {
             let Some(reference) = self.row_ref(view_ix) else {
                 continue;
             };
-            let cells: Vec<&str> = match reference {
+            let cells: Vec<Cow<'_, str>> = match reference {
                 RowRef::Data(data_ix) => {
                     if self
                         .local
@@ -551,10 +554,11 @@ impl ResultGridDelegate {
                     {
                         continue;
                     }
-                    match self.rows.get(data_ix) {
+                    match self.rows.row(data_ix) {
                         Some(row) => visible
                             .iter()
-                            .filter_map(|col| row.get(*col).map(String::as_str))
+                            .filter_map(|col| row.get(*col))
+                            .map(|value| Cow::Owned(value.as_text()))
                             .collect(),
                         None => continue,
                     }
@@ -562,7 +566,8 @@ impl ResultGridDelegate {
                 RowRef::Local(id) => match self.local.as_ref().and_then(|set| set.local_row(id)) {
                     Some(row) => visible
                         .iter()
-                        .filter_map(|col| row.cells.get(*col).map(String::as_str))
+                        .filter_map(|col| row.cells.get(*col))
+                        .map(|text| Cow::Borrowed(text.as_str()))
                         .collect(),
                     None => continue,
                 },
@@ -852,17 +857,14 @@ impl ResultGridDelegate {
                 return a.total_cmp(&b);
             }
         }
-        compare_cells(
-            self.rows.get(left).and_then(|row| row.get(column)),
-            self.rows.get(right).and_then(|row| row.get(column)),
-        )
+        compare_cells(self.rows.cell(left, column), self.rows.cell(right, column))
     }
 
     /// 这一行有没有单元格命中筛选词（大小写不敏感的子串，与 DBeaver 的本地筛选同类）
     pub(crate) fn row_matches(&self, row_ix: usize, needle: &str) -> bool {
         self.rows
-            .get(row_ix)
-            .is_some_and(|row| row.iter().any(|cell| cell_matches(cell, needle)))
+            .row(row_ix)
+            .is_some_and(|row| row.iter().any(|cell| cell_text_matches(cell, needle)))
     }
 
     /// 【筛选】这一行是否过列级筛选（单列包含匹配；没有列筛选 = 恒过）
@@ -871,9 +873,8 @@ impl ResultGridDelegate {
             return true;
         };
         self.rows
-            .get(row_ix)
-            .and_then(|row| row.get(*column))
-            .is_some_and(|cell| cell_matches(cell, value))
+            .cell(row_ix, *column)
+            .is_some_and(|cell| cell_text_matches(cell, value))
     }
 
     /// 【结果内查找】底层行是否过给定匹配器（所有列、逐格判定）
@@ -882,8 +883,8 @@ impl ResultGridDelegate {
     /// 能匹配空串的正则（如 `a*`）在空格上也应算命中。
     pub(crate) fn row_matches_find(&self, row_ix: usize, matcher: &FindMatcher) -> bool {
         self.rows
-            .get(row_ix)
-            .is_some_and(|row| row.iter().any(|cell| matcher.matches(cell)))
+            .row(row_ix)
+            .is_some_and(|row| row.iter().any(|cell| matcher.matches(&cell_text(cell))))
     }
 
     /// 【结果内查找】本地行是否过给定匹配器
@@ -1092,7 +1093,7 @@ impl ResultGridDelegate {
 ///
 /// 两边都像数字就按**数值**比（`1, 2, 10` 不该排成 `1, 10, 2`——展示文本是字符串，
 /// 但用户看的是数）；否则按字符串比。`None`（缺列）排在最后。
-pub(crate) fn compare_cells(left: Option<&String>, right: Option<&String>) -> std::cmp::Ordering {
+pub(crate) fn compare_cells(left: Option<&CellValue>, right: Option<&CellValue>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (Some(left), Some(right)) = (left, right) else {
         return match (left.is_some(), right.is_some()) {
@@ -1102,8 +1103,42 @@ pub(crate) fn compare_cells(left: Option<&String>, right: Option<&String>) -> st
             (true, true) => Ordering::Equal,
         };
     };
-    if let (Ok(left), Ok(right)) = (left.parse::<f64>(), right.parse::<f64>()) {
-        return left.partial_cmp(&right).unwrap_or(Ordering::Equal);
+    // typed：数值按数值比（`1, 2, 10` 不该排成 `1, 10, 2`）；文本里的纯数字串仍按数值比
+    // （驱动给的 `Text` 兜底列也要保持旧口径）；NULL 排最前；跨族（数值 vs 文本）回落文本序。
+    match (left, right) {
+        (CellValue::Null, CellValue::Null) => Ordering::Equal,
+        (CellValue::Null, _) => Ordering::Less,
+        (_, CellValue::Null) => Ordering::Greater,
+        (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),
+        (CellValue::Text(a), CellValue::Text(b)) => match (a.parse::<f64>(), b.parse::<f64>()) {
+            (Ok(a), Ok(b)) => a.total_cmp(&b),
+            _ => a.cmp(b),
+        },
+        _ => match (cell_number(left), cell_number(right)) {
+            (Some(a), Some(b)) => a.total_cmp(&b),
+            _ => left.as_text().cmp(&right.as_text()),
+        },
     }
-    left.cmp(right)
+}
+
+/// 格的数值视图（排序用）：`Int` / `Float` 原生，`Text` 按旧的 `parse::<f64>` 口径兜底
+fn cell_number(value: &CellValue) -> Option<f64> {
+    match value {
+        CellValue::Int(value) => Some(*value as f64),
+        CellValue::Float(value) => Some(*value),
+        CellValue::Text(text) => text.parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// 格的复制口径文本（文本格借出、其它族现格式化）——筛选 / 查找走这条，不物化整行
+fn cell_text(value: &CellValue) -> Cow<'_, str> {
+    match value {
+        CellValue::Text(text) => Cow::Borrowed(text.as_str()),
+        other => Cow::Owned(other.as_text()),
+    }
+}
+
+fn cell_text_matches(value: &CellValue, needle: &str) -> bool {
+    cell_matches(&cell_text(value), needle)
 }
