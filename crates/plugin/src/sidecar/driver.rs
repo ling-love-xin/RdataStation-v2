@@ -524,6 +524,19 @@ impl<'a> SessionDriver<'a> {
             .map_err(|e| DriverError::from_call(method::QUERY_CANCEL, e))
     }
 
+    /// 释放对端持有的游标（§4.2.2 `query.close`）。
+    ///
+    /// **best-effort**：老驱动不认这个方法（回「method 不存在」）不算错误——宿主的目的
+    /// 是「别让游标活到会话结束」，做不到就留给会话收摊，不把取数路径搞挂。
+    pub async fn close_cursor(&self, cursor_id: &str) -> Result<(), DriverError> {
+        let params = json!({ "session_id": self.session_id, "cursor_id": cursor_id });
+        self.conn
+            .call(method::QUERY_CLOSE, params, CANCEL_RPC_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(|e| DriverError::from_call(method::QUERY_CLOSE, e))
+    }
+
     /// 这条会话还活着吗（§4.2.2 `session.ping`；进程级探活是 supervisor 的 `ping()`）。
     pub async fn session_ping(&self) -> Result<(), DriverError> {
         let params = json!({ "session_id": self.session_id });
@@ -532,6 +545,22 @@ impl<'a> SessionDriver<'a> {
             .await
             .map(|_| ())
             .map_err(|e| DriverError::from_call(method::SESSION_PING, e))
+    }
+}
+
+/// 释放对端游标（`query.close`）的**唯一**入口：整份交付的路径都要调它。
+///
+/// 为什么 best-effort 而不是 `?`：老驱动不认这个方法（回 `-32601 method not found`），
+/// 但「宿主把数据已经拿到了」这件事仍然成立 —— 把取数路径搞挂换取一次清理，是更坏的交易。
+async fn release_cursor(conn: &Arc<SidecarConn>, session_id: &str, cursor_id: Option<&str>) {
+    let Some(id) = cursor_id else { return };
+    if let Err(err) = SessionDriver::new(conn, session_id).close_cursor(id).await {
+        tracing::debug!(
+            session_id = %session_id,
+            cursor_id = id,
+            error = %err,
+            "对端未能释放游标（可能不支持 query.close），留给会话收摊"
+        );
     }
 }
 
@@ -1004,6 +1033,9 @@ impl SidecarDatabase {
             .execute(&request)
             .await
             .map_err(|e| self.map_error(sql, e))?;
+        // 这条路径整份交付、不留游标：对端给了 `cursor_id` 就当场释放（否则它只能活到
+        // 会话收摊，长会话里就是泄漏）。best-effort，失败只记 debug。
+        release_cursor(&conn, &self.session_id, page.cursor_id.as_deref()).await;
 
         // 对端顺带说的话（警告 / NOTICE）：P1 只落日志 —— `QueryResult` 没有承载位，
         // 等 P2.5 的 `ResultSet` 补上（那时它才有一个像样的去处）。
@@ -1269,8 +1301,12 @@ impl Database for SidecarDatabase {
             truncated: cut_by_peer,
             applied: peer_claims,
             data,
+            cursor_id,
             ..
         } = page;
+        // 宿主这一版不用 `query.fetch` 续取（见上方说明），对端若为 `has_more` 挂了游标，
+        // **当场释放**：不放就是「活到会话收摊」的游标泄漏（#9）。
+        release_cursor(&conn, &self.session_id, cursor_id.as_deref()).await;
         let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         let here = data.row_count() as u64;
         let batches = normalize_batches(&columns, data).map_err(|e| self.map_error(sql, e))?;
@@ -1315,9 +1351,9 @@ impl Database for SidecarDatabase {
             },
         };
 
-        // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。若对端已持游标，
-        // 协议没有 `query.close`（`method.rs` 的 method 表里没有），游标只能等会话收摊
-        // 一起释放 —— 这是已知缺口，不在这一刀里假装解决。
+        // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。
+        // 对端若给了 `cursor_id`，在上面已当场 `query.close`（宿主这一版不走
+        // `query.fetch` 续取），所以这里没有「持有中的游标」需要对账。
         let _flow = sink.push(Page {
             columns: names,
             rows: PageRows::Arrow(rows),
@@ -1947,6 +1983,22 @@ mod database_tests {
             json_rows_to_batch(&[], &rows),
             Err(DriverError::Protocol { .. })
         ));
+    }
+
+    /// 【#9】对端给了 `cursor_id` 时**必须留到最后**才丢：宿主整份交付后要拿它
+    /// 发 `query.close`，提前丢了就等于游标泄漏（这一层只验「解析没丢」）。
+    #[test]
+    fn a_page_that_hands_out_a_cursor_keeps_it_for_release() {
+        let payload = json!({
+            "columns": [{ "name": "id", "type_raw": "int8", "nullable": false }],
+            "row_count": 1,
+            "has_more": true,
+            "cursor_id": "cur-9",
+            "rows": [{ "id": 1 }],
+        });
+        let page = parse_page(&payload, &[]).expect("带游标的页");
+        assert_eq!(page.cursor_id.as_deref(), Some("cur-9"));
+        assert!(page.has_more);
     }
 
     /// 两条承载方式在 `QueryResult` 这一层必须看不出区别（§4.2.1.2）。
