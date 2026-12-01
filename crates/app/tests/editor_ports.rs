@@ -649,14 +649,20 @@ fn exec_channel_registers_connection_and_process_and_runs_one_query_end_to_end()
     let plan = service.submit(request).expect("第一次提交不该被拒");
     assert!(plan.is_immediate(), "没有在跑的东西，应该是立即开跑");
 
-    // 真正的执行发生在另一条 runtime 的线程上：这里只能等事件
+    // 真正的执行发生在另一条 runtime 的线程上：这里只能等事件。
+    // 通道会先交 `Started`（排队结束，见 `ExecEvent` 文档）、完成时才交 `Finished`——
+    // 所以要找的是**终态**事件，不能「pop 一个就断言是 Finished」：那样只要 `Started`
+    // 先到就 panic（实测偶发：`期望 Finished，实际 Started { document: doc-exec … }`，
+    // 只是事件顺序，不是通道丢结果）。`envelope()` 只有终态才有。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let event = loop {
-        let mut events = service.drain();
-        if let Some(event) = events.pop() {
+        if let Some(event) = service.drain().into_iter().find(|e| e.envelope().is_some()) {
             break event;
         }
-        assert!(std::time::Instant::now() < deadline, "执行通道五秒内没有交回事件");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "执行通道五秒内没有交回终态事件"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let ExecEvent::Finished { envelope, .. } = &event else {
@@ -699,13 +705,16 @@ fn exec_channel_reports_the_write_refusal_when_the_channel_does_not_allow_source
     );
     service.submit(request).expect("通道闸是执行期的判断，不是提交期的");
 
+    // 同上：要的是**终态**事件（`Started` 可能先到，`envelope()` 只有终态才有）
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let event = loop {
-        let mut events = service.drain();
-        if let Some(event) = events.pop() {
+        if let Some(event) = service.drain().into_iter().find(|e| e.envelope().is_some()) {
             break event;
         }
-        assert!(std::time::Instant::now() < deadline, "执行通道五秒内没有交回事件");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "执行通道五秒内没有交回终态事件"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let editor_model::contract::exec::ExecEvent::Finished { envelope, .. } = &event else {
