@@ -9,7 +9,7 @@ use super::text::{FindMatcher, cell_matches};
 use crate::ports::FindCriteria;
 use crate::rowset::{LocalRow, RowRef};
 use crate::store::{ColumnKind, ColumnType};
-use ::shared::string::tsv_row;
+use ::shared::string::tsv_cell;
 use gpui_kit::component::table::ColumnSort;
 use workbench_shell::model::ColumnAnnotation;
 /// 【文本视图】TSV 文本指纹（缓存 key）：任何影响文本输出的状态变化都会改变指纹。
@@ -20,10 +20,26 @@ pub(crate) struct TextFingerprint {
     col_count: usize,
     view_len: usize,
     hidden: Vec<usize>,
+    /// 列序缓存（显示序折算出的数据列下标序）：拖列 / 重置会改变文本视图的列序
+    order: Vec<usize>,
     filter: String,
     column_filter: Option<(usize, String)>,
     sort: Option<(usize, bool)>,
 }
+
+/// 一行 TSV（借 `&str` 版）：与 `shared::string::tsv_row` 同口径（逐格转义、Tab 分隔），
+/// 但不要求先把整行克隆成 `Vec<String>` —— 整份复制 / 文本视图都只是边界物化。
+fn tsv_line(cells: &[&str]) -> String {
+    let mut line = String::new();
+    for (index, cell) in cells.iter().enumerate() {
+        if index > 0 {
+            line.push('\t');
+        }
+        line.push_str(&tsv_cell(cell));
+    }
+    line
+}
+
 impl ResultGridDelegate {
     // ---------- 【P2】隐藏列：视图列序 ↔ 数据列序 ----------
 
@@ -203,11 +219,9 @@ impl ResultGridDelegate {
         self.transpose_row
     }
 
-    /// 转置投影的数据列（跳过隐藏列——转置也只投影用户看得见的列）
+    /// 转置投影的数据列（显示序 × 跳过隐藏列——转置也只投影用户看得见的列）
     pub(crate) fn transpose_columns(&self) -> Vec<usize> {
-        (0..self.columns.len())
-            .filter(|d| !self.is_hidden_column(*d))
-            .collect()
+        self.view_column_indices()
     }
 
     /// 转置视图的单元格：第 1 列 = 原列名，第 2 列 = 锚定行该列的值
@@ -242,7 +256,7 @@ impl ResultGridDelegate {
     ///
     /// `display_order` 里出现但本份结果没有的列名（上一份结果残留）跳过；
     /// 本份结果里没进 `display_order` 的列（新出现的列）按数据序补在末尾——
-    /// 与 [`crate::panel::events::reorder_by`] 的「不猜」口径一致。
+    /// 与拖拽 / 持久化恢复的「不猜」口径一致。
     pub(crate) fn rebuild_column_order(&mut self) {
         let mut cache: Vec<usize> = Vec::with_capacity(self.columns.len());
         let mut used = vec![false; self.columns.len()];
@@ -292,6 +306,28 @@ impl ResultGridDelegate {
             .enumerate()
             .filter(|(_, data)| !self.is_hidden_column(*data))
             .position(|(_, data)| data == data_col)
+    }
+
+    /// 可见列的数据列下标序：**用户显示序**（[`Self::order_cache`]）× 跳过隐藏列。
+    ///
+    /// 这是"用户看到的列序"的唯一来源：渲染走 `data_column` 逐格换算，复制 / 文本视图 /
+    /// 列名清单走这里一次取全。数据永远按逻辑序存——列序只活在视图层。
+    pub fn view_column_indices(&self) -> Vec<usize> {
+        self.order_cache
+            .iter()
+            .copied()
+            .filter(|data| !self.is_hidden_column(*data))
+            .collect()
+    }
+
+    /// 设置显示序（列名序；空 = 数据序）。
+    ///
+    /// **只改视图映射**：`columns` / `rows` 一律不动。未知列名由
+    /// [`Self::rebuild_column_order`] 跳过，`order` 里没提到的列按数据序补在末尾
+    /// ——与拖拽、持久化恢复同一套「不猜」口径。
+    pub fn set_display_order(&mut self, order: Vec<String>) {
+        self.display_order = order;
+        self.rebuild_column_order();
     }
 
     /// 【B15】冻结 / 取消冻结（切换；返回切换后的状态）
@@ -427,6 +463,7 @@ impl ResultGridDelegate {
             col_count: self.columns.len(),
             view_len: self.view_len(),
             hidden: self.hidden.clone(),
+            order: self.order_cache.clone(),
             filter: self.filter.clone(),
             column_filter: self.column_filter.clone(),
             sort: self.sort,
@@ -442,20 +479,47 @@ impl ResultGridDelegate {
     }
 
     /// 【文本视图】TSV 拼接本体（`text_presentation` 缓存未命中时调用）
+    ///
+    /// 列序 / 列名取 [`Self::view_column_indices`]（显示序 × 跳过隐藏列）；行按视图行序
+    /// 逐行投影，**不整行克隆**（文本视图是边界物化，只物化输出串本身）。
     pub(crate) fn compute_text_presentation(&self) -> String {
-        let visible: Vec<usize> = (0..self.columns.len())
-            .filter(|col| !self.hidden.contains(col))
-            .collect();
+        let visible = self.view_column_indices();
         let header: Vec<&str> = visible
             .iter()
             .map(|col| self.columns[*col].as_str())
             .collect();
         let mut lines = vec![header.join("\t")];
-        for row in self.visible_rows() {
-            let cells: Vec<&str> = visible
-                .iter()
-                .filter_map(|col| row.get(*col).map(String::as_str))
-                .collect();
+        for view_ix in 0..self.view_len() {
+            let Some(reference) = self.row_ref(view_ix) else {
+                continue;
+            };
+            let cells: Vec<&str> = match reference {
+                RowRef::Data(data_ix) => {
+                    if self
+                        .local
+                        .as_ref()
+                        .is_some_and(|set| set.is_deleted(data_ix))
+                    {
+                        continue;
+                    }
+                    match self.rows.get(data_ix) {
+                        Some(row) => visible
+                            .iter()
+                            .filter_map(|col| row.get(*col).map(String::as_str))
+                            .collect(),
+                        None => continue,
+                    }
+                }
+                RowRef::Local(id) => match self.local.as_ref().and_then(|set| set.local_row(id)) {
+                    Some(row) => visible
+                        .iter()
+                        .filter_map(|col| row.cells.get(*col).map(String::as_str))
+                        .collect(),
+                    None => continue,
+                },
+                // 【刀3】文本视图 / 整份 TSV 是「一行数据一条」，数组子行不铺进来
+                RowRef::ArrayChild { .. } => continue,
+            };
             lines.push(cells.join("\t"));
         }
         lines.join("\n")
@@ -465,14 +529,20 @@ impl ResultGridDelegate {
     ///
     /// 返回 `(TSV 文本, 数据行数)`，计数与文本同一口径；不再走 `entry.to_tsv()` 全量底层行
     /// （那条路既漏本地行、又把被删行拷走）。表头一行 + 数据行，Tab 分隔、行末不带 `\t`。
+    /// 列序 = 用户显示序（[`Self::view_column_indices`]），与网格/文本视图同一份口径。
     pub fn active_result_tsv(&self) -> (String, usize) {
-        let mut lines = vec![self.columns.join("\t")];
+        let visible = self.view_column_indices();
+        let header: Vec<&str> = visible
+            .iter()
+            .map(|col| self.columns[*col].as_str())
+            .collect();
+        let mut lines = vec![header.join("\t")];
         let mut count = 0usize;
         for view_ix in 0..self.view_len() {
             let Some(reference) = self.row_ref(view_ix) else {
                 continue;
             };
-            let cells: Vec<String> = match reference {
+            let cells: Vec<&str> = match reference {
                 RowRef::Data(data_ix) => {
                     if self
                         .local
@@ -481,18 +551,25 @@ impl ResultGridDelegate {
                     {
                         continue;
                     }
-                    self.rows.get(data_ix).cloned().unwrap_or_default()
+                    match self.rows.get(data_ix) {
+                        Some(row) => visible
+                            .iter()
+                            .filter_map(|col| row.get(*col).map(String::as_str))
+                            .collect(),
+                        None => continue,
+                    }
                 }
-                RowRef::Local(id) => self
-                    .local
-                    .as_ref()
-                    .and_then(|set| set.local_row(id))
-                    .map(|row| row.cells.clone())
-                    .unwrap_or_default(),
+                RowRef::Local(id) => match self.local.as_ref().and_then(|set| set.local_row(id)) {
+                    Some(row) => visible
+                        .iter()
+                        .filter_map(|col| row.cells.get(*col).map(String::as_str))
+                        .collect(),
+                    None => continue,
+                },
                 // 【刀3】子行不参与整份复制
                 RowRef::ArrayChild { .. } => continue,
             };
-            lines.push(tsv_row(&cells));
+            lines.push(tsv_line(&cells));
             count += 1;
         }
         (lines.join("\n"), count)

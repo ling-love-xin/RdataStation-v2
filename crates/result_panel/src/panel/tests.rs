@@ -3,7 +3,6 @@
 use super::clamp_right_sidebar_height;
 use super::clamp_right_sidebar_width;
 use super::next_right_edge_state;
-use super::reorder_by;
 use super::sidebar_width_anim;
 use super::tabs::stat_value;
 use super::tabs::StatExtras;
@@ -844,79 +843,107 @@ fn stats_defaults_are_the_dbeaver_default_set_in_display_order() {
     assert_eq!(StatsMode::Text.toggled(), StatsMode::Numeric);
 }
 
-/// 【结果集 #296】空列序 = 默认序原样直通（列 / 行一字不差）
+/// 【结果集 #296 / 所有权 A 刀】列序是**视图映射**：设置显示序不搬数据矩阵，
+/// 数据永远按逻辑序，`data_column` / `view_column_indices` 负责换算。
 #[test]
-fn empty_order_passes_columns_through_unchanged() {
-    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    let rows = vec![
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
-        vec!["4".to_string(), "5".to_string(), "6".to_string()],
-    ];
-    let (out_columns, out_rows) = reorder_by(&[], columns.clone(), rows.clone());
-    assert_eq!(out_columns, columns);
-    assert_eq!(out_rows, rows);
-}
+fn display_order_is_a_view_mapping_not_a_row_move() {
+    use crate::grid::ResultGridDelegate;
 
-/// 【结果集 #296】按持久化列名序重排：列序与行内容同步换位
-#[test]
-fn reorder_moves_columns_and_rows_together() {
-    let order = vec!["b".to_string(), "a".to_string()];
-    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    let rows = vec![
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
-        vec!["4".to_string(), "5".to_string(), "6".to_string()],
-    ];
-    let (out_columns, out_rows) = reorder_by(&order, columns, rows);
-    assert_eq!(
-        out_columns,
-        vec!["b".to_string(), "a".to_string(), "c".to_string()],
-        "持久化序在前，未匹配列（c）按数据序附加末尾"
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]],
     );
+    grid.set_display_order(vec!["b".to_string(), "a".to_string()]);
+
     assert_eq!(
-        out_rows,
-        vec![
-            vec!["2".to_string(), "1".to_string(), "3".to_string()],
-            vec!["5".to_string(), "4".to_string(), "6".to_string()],
-        ],
-        "行按列同序换位"
+        grid.view_column_indices(),
+        vec![1, 0, 2],
+        "显示席位 0 = 数据列 1（b）；未列出的 c 按数据序补末尾"
+    );
+    assert_eq!(grid.data_column(0), 1);
+    assert_eq!(grid.data_column(1), 0);
+    assert_eq!(grid.row_cell_text(0, 1), Some("2"), "席位 0 取到 b 的值");
+    assert_eq!(grid.row_cell_text(0, 2), Some("1"), "席位 1 取到 a 的值");
+    assert_eq!(
+        grid.rows[0],
+        vec!["1".to_string(), "2".to_string(), "3".to_string()],
+        "数据矩阵一格都没搬"
     );
 }
 
-/// 【结果集 #296】持久化序里的列已不在新结果里 → 只匹配存在的；全不匹配 = 数据序
+/// 【结果集 #296】空显示序 = 数据序；未知列名跳过；全不匹配也退回数据序。
 #[test]
-fn reorder_keeps_only_matching_columns() {
-    let order = vec!["gone".to_string(), "x".to_string()];
-    let columns = vec!["a".to_string(), "b".to_string()];
-    let rows = vec![vec!["1".to_string(), "2".to_string()]];
-    let (out_columns, out_rows) = reorder_by(&order, columns, rows);
-    assert_eq!(out_columns, vec!["a".to_string(), "b".to_string()]);
-    assert_eq!(out_rows, vec![vec!["1".to_string(), "2".to_string()]]);
+fn display_order_skips_unknown_columns_and_falls_back() {
+    use crate::grid::ResultGridDelegate;
+
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string()],
+        vec![vec!["1".to_string(), "2".to_string()]],
+    );
+    assert_eq!(grid.view_column_indices(), vec![0, 1], "空序 = 数据序");
+
+    grid.set_display_order(vec!["gone".to_string(), "x".to_string()]);
+    assert_eq!(
+        grid.view_column_indices(),
+        vec![0, 1],
+        "未知列名全跳过 → 不猜，回数据序"
+    );
+    assert_eq!(grid.row_cell_text(0, 1), Some("1"));
 }
 
-/// 【C8c】`order_perm` 与 [`reorder_by`] 必须是同一套置换：列 / 行搬到哪，位图的列维就搬到哪
+/// 【C8c / A 刀】隐藏列参与显示序但不进可见列序；NULL 真值按**数据列下标**读，
+/// 列序映射不搬位图（位图与数据同一逻辑序）。
 #[test]
-fn order_perm_lines_up_with_the_reordered_rows() {
-    let order = vec!["b".to_string(), "a".to_string()];
-    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    let rows = vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]];
+fn hidden_columns_are_skipped_without_moving_nulls() {
+    use crate::grid::ResultGridDelegate;
+    use ::shared::Value;
 
-    // `NULL` 真值只标在第 1 列（a）；重排成 [b, a, c] 后它必须落到第 2 列
-    let bits = ::shared::NullBits::from_values(&[vec![
-        ::shared::Value::Null,
-        ::shared::Value::Text("2".to_string()),
-        ::shared::Value::Text("3".to_string()),
-    ]]);
-    let perm = super::order_perm(&order, &columns);
-    let (out_columns, out_rows) = reorder_by(&order, columns.clone(), rows.clone());
-    let moved = bits.permute_columns(&perm);
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]],
+    );
+    grid.set_display_order(vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+    grid.hide_column(0); // 藏 a（数据列 0）
+    grid.set_nulls(::shared::NullBits::from_values(&[vec![
+        Value::Null,
+        Value::Text("2".to_string()),
+        Value::Text("3".to_string()),
+    ]]));
 
-    assert_eq!(perm, vec![1, 0, 2]);
-    // 置换后的位图逐列对得上重排后的列：列 b（文本 "2"）不 NULL，列 a（真 NULL）是 NULL
-    assert_eq!(out_columns, vec!["b".to_string(), "a".to_string(), "c".to_string()]);
-    assert!(!moved.is_null(0, 0, out_rows[0][0].as_str()));
-    assert!(moved.is_null(0, 1, out_rows[0][1].as_str()));
-    assert!(!moved.is_null(0, 2, out_rows[0][2].as_str()));
+    assert_eq!(
+        grid.view_column_indices(),
+        vec![1, 2],
+        "a 被隐藏后可见列序 = b, c（显示序 × 跳过隐藏）"
+    );
+    // 席位 0（b，数据列 1）不空；a 的真 NULL 不因为列序映射跑到 b 上
+    assert!(!grid.cell_is_null(0, 1, "2"));
 }
+
+/// 【文本视图 / 整份复制】与网格同一份显示序：表头与逐行投影都按 `view_column_indices`。
+#[test]
+fn text_paths_follow_the_display_order() {
+    use crate::grid::ResultGridDelegate;
+
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string()],
+        vec![vec!["1".to_string(), "2".to_string()]],
+    );
+    grid.set_display_order(vec!["b".to_string(), "a".to_string()]);
+
+    assert_eq!(
+        grid.compute_text_presentation(),
+        "b\ta\n2\t1",
+        "文本视图的列头与数据同按用户显示序"
+    );
+    let (tsv, rows) = grid.active_result_tsv();
+    assert_eq!(tsv, "b\ta\n2\t1", "整份复制跟随显示序");
+    assert_eq!(rows, 1);
+}
+
 
 /// 【2026-10-29】结果集 UI 渲染断言（gpui-kit 测试框架 `TestAppContext` /
 /// `TestWindowExt` / `VisualTestContext::debug_bounds`）：渲染**真实面板**（非纯函数），
