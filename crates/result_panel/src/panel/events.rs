@@ -2264,7 +2264,9 @@ impl ResultPanel {
     /// （设置页改动 → 遍历 editor_hosts → 本方法）都会调用；面板再把偏好推给 delegate，
     /// 由 delegate 的 `render_td` / `render_th` 消费——不经过 `set_data`，不会丢。
     /// 【结果集 #296】宿主注入持久化的列序（重启恢复；空 = 默认序）。
-    /// 只在文档重开时调用一次，换结果集不清空（列名匹配由 `apply_column_order` 做）。
+    /// 只在文档重开时调用一次，换结果集不清空（列名匹配由 delegate 的
+    /// [`crate::grid::ResultGridDelegate::set_display_order`] 在每次 sync 做——
+    /// 只立视图映射，不动数据）。
     pub fn set_column_order(&mut self, order: Vec<String>) {
         self.column_order = order;
     }
@@ -2304,16 +2306,6 @@ impl ResultPanel {
     /// 【列布局落盘】注入持久化冻结列（会话恢复时宿主调）
     pub fn set_column_frozen(&mut self, frozen: Vec<String>) {
         self.column_frozen = frozen;
-    }
-
-    /// 【结果集 #296】按持久化列名序重排一份新结果的列与行（列名匹配，未匹配列
-    /// 保持数据序附加在末尾——用户拖过的列还在就保持，新列不猜）。
-    pub(crate) fn apply_column_order(
-        &self,
-        columns: Vec<String>,
-        rows: Vec<Vec<String>>,
-    ) -> (Vec<String>, Vec<Vec<String>>) {
-        reorder_by(&self.column_order, columns, rows)
     }
 
     pub fn set_type_style(&mut self, prefs: TypeStylePrefs, cx: &mut Context<Self>) {
@@ -3795,76 +3787,4 @@ pub(crate) fn state_label(sql: &str) -> String {
     let mut out: String = flat.chars().take(MAX).collect();
     out.push('…');
     out
-}
-
-/// 【结果集 #296】按持久化列名序重排一份新结果的列与行（纯函数，测试直接覆盖）：
-/// 列名匹配（保留持久化序），未匹配列按数据序附加末尾——用户拖过的列还在就保持，
-/// 新列不猜。空 `order` = 默认序，原样直通。
-/// 持久化列序折算成**置换**：`perm[i]` = 重排后第 `i` 列在原列里是第几列
-///
-/// 与 [`reorder_by`] 同一套匹配口径（列名匹配 / 重复名只认第一次出现 / 未匹配列按数据序
-/// 收到末尾）。`order` 为空 = 恒等。列序重排会同时搬 `rows` 的格子，**NULL 位图的列维
-/// 也必须跟着搬**（[`shared::NullBits::permute_columns`]），否则第 2 列的真值会算到第 1 列。
-pub(crate) fn order_perm(order: &[String], columns: &[String]) -> Vec<usize> {
-    if order.is_empty() {
-        return (0..columns.len()).collect();
-    }
-    let mut ordered: Vec<&String> = Vec::new();
-    for column in order {
-        if columns.contains(column) && !ordered.iter().any(|c| *c == column) {
-            ordered.push(column);
-        }
-    }
-    let mut perm: Vec<usize> = ordered
-        .iter()
-        .filter_map(|column| columns.iter().position(|c| c == *column))
-        .collect();
-    for (at, column) in columns.iter().enumerate() {
-        if !order.contains(column) {
-            perm.push(at);
-        }
-    }
-    perm
-}
-
-pub(crate) fn reorder_by(
-    order: &[String],
-    columns: Vec<String>,
-    rows: Vec<Vec<String>>,
-) -> (Vec<String>, Vec<Vec<String>>) {
-    if order.is_empty() {
-        return (columns, rows);
-    }
-    // 先按持久化序收集匹配列（重复列名只取第一个出现；去重防双写）
-    let mut ordered: Vec<String> = Vec::new();
-    for column in order {
-        if columns.contains(column) && !ordered.contains(column) {
-            ordered.push(column.clone());
-        }
-    }
-    // 未匹配列按数据序附加末尾（新列不猜位置）
-    let leftover: Vec<String> = columns
-        .iter()
-        .filter(|c| !order.contains(*c))
-        .cloned()
-        .collect();
-    ordered.extend(leftover);
-    // 行按同序重排（行宽与列数不符时原样保留——不猜形状）
-    let row_len = columns.len();
-    let mut perm: Vec<usize> = Vec::with_capacity(row_len);
-    for column in &ordered {
-        if let Some(at) = columns.iter().position(|c| c == column) {
-            perm.push(at);
-        }
-    }
-    let rows = rows
-        .into_iter()
-        .map(|row| {
-            if row.len() != row_len {
-                return row;
-            }
-            perm.iter().map(|at| row[*at].clone()).collect()
-        })
-        .collect();
-    (ordered, rows)
 }

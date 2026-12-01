@@ -966,14 +966,14 @@ impl ResultPanel {
         self.grid.update(cx, |state, cx| {
             match input.grid {
                 Some(payload) => {
-                    // 【结果集 #296】先按持久化列名序重排（空 = 默认序，原样直通）
-                    // 【C8c】位图的列维要跟着同一套置换搬（先算置换，列 / 行随后被移走）
-                    let perm = super::order_perm(&self.column_order, &payload.columns);
-                    let nulls = payload.nulls.permute_columns(&perm);
-                    let (columns, rows) = self.apply_column_order(payload.columns, payload.rows);
-                    state.delegate_mut().set_data(columns, rows);
-                    // 【C8c】NULL 真值：与类型 / 注释同一时序（在 set_data 之后）
-                    state.delegate_mut().set_nulls(nulls);
+                    // 【结果集 #296 / 所有权 A 刀】列与行一律按**逻辑序**灌进网格；
+                    // 持久化列序只是视图映射，在 set_data 之后单独设置——
+                    // 不再把整份矩阵按列重排（那一刀是每次 sync 的逐格克隆）。
+                    state.delegate_mut().set_data(payload.columns, payload.rows);
+                    // 【C8c】NULL 真值：与数据同一列序（视图只是映射，位图不需要跟着搬）
+                    state.delegate_mut().set_nulls(payload.nulls);
+                    // 列序视图化：`display_order` 只改映射；未知列名跳过、未列出列按数据序补末尾
+                    state.delegate_mut().set_display_order(self.column_order.clone());
                     // 【P1-3】持久化列宽**在 set_data（清空列宽表）之后**回填：按列名对，
                     // 对不上的列跳过（结果换了表 / 列名变了就回默认档）
                     let widths = self.column_widths.clone();

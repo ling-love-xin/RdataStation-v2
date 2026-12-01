@@ -831,7 +831,11 @@ impl ResultGridDelegate {
         }
     }
 
-    /// 换一批数据（结果集变化时从权威拷贝一次；网格不持有第二份真值）
+    /// 换一批数据（整批换行）：`columns` / `rows` 一律按**逻辑序**给——列序是视图映射，
+    /// 由 [`Self::set_display_order`] 在 `set_data` 之后单独设置。
+    ///
+    /// 这里确实持有一份行缓冲（渲染期工作副本），但**权威是 `ResultEntry`**：网格不拥有真值，
+    /// 也不负责持久化。（旧注释写"网格不持有第二份真值"与事实不符，已按实际改口。）
     pub fn set_data(&mut self, columns: Vec<String>, rows: Vec<Vec<String>>) {
         // 【空态】0 行时塞一行全空数据：DataTable 组件在 rows=0 时切到 render_empty 不画表头，
         // 用户要求空结果集也要看到字段名（DBeaver 口径）。塞一行空行让组件画表头 + 空白数据区，
@@ -852,8 +856,8 @@ impl ResultGridDelegate {
         // 也会清 `selectedCells`），连同整行镜像一起复位
         self.cell_range = None;
         self.selected_row = None;
-        // 【结果集 #296】新结果 = 新一批列：显示序重置为数据序（恢复重排在面板层做——
-        // set_data 前按持久化列名序重排 columns，这里以重排后的为准）
+        // 【结果集 #296】新结果 = 新一批列：显示序先回到逻辑序；持久化列序由面板在
+        // `set_data` 之后紧跟 `set_display_order` 立映射（这里只负责"旧映射作废"）
         self.display_order = self.columns.clone();
         // 【列序】显示序换了名字集合 → 折算缓存必须重建（`data_column` 读它）
         self.rebuild_column_order();
@@ -899,8 +903,8 @@ impl ResultGridDelegate {
 
     /// 【C8c】同步每格 NULL 真值（与 `set_data` 同一次同步里、在它之后调）
     ///
-    /// 位图按 `rows` 的行 / 列序索引（数据行序 = 结果行序；列序若被持久化列序重排过，
-    /// 调用方必须先 `NullBits::permute_columns` 换成同一套列序再给）。
+    /// 位图按 `rows` 的行 / **逻辑列**序索引（数据行序 = 结果行序）。列序是视图映射，
+    /// 位图不需要跟着显示序搬——显示期由 `data_column` 把席位换算成数据列再查它。
     /// 与 [`Self::set_column_types`] 同款时序：`set_data` 清掉上一份，面板紧跟给新的一份。
     pub fn set_nulls(&mut self, nulls: shared::NullBits) {
         self.nulls = nulls;
