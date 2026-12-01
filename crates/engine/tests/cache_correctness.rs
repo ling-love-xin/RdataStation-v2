@@ -34,6 +34,7 @@ fn opts(use_cache: bool) -> SqlExecuteOptions {
         lineage: None,
         dml_confirmed: false,
         fetch_all: false,
+        after_row: None,
     }
 }
 

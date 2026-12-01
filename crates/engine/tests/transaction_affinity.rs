@@ -49,6 +49,8 @@ fn options() -> SqlExecuteOptions {
         lineage: None,
         dml_confirmed: false,
         fetch_all: false,
+        // 探针一次取完，不分段续取
+        after_row: None,
     }
 }
 
