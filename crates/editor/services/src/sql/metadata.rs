@@ -215,20 +215,11 @@ pub fn dialect_for_driver(driver: &str) -> Option<SqlDialect> {
     }
 }
 
-/// 方言的展示名（状态栏 / 下拉菜单用；`SqlDialect` 自身没有 `label`）
+/// 方言的展示名（状态栏 / 下拉菜单用）
+///
+/// 薄委托：[`SqlDialect::label`] 是唯一实现，18 项口径与选择器同一份。
 pub fn dialect_label(dialect: SqlDialect) -> &'static str {
-    match dialect {
-        SqlDialect::Ansi => "标准 SQL",
-        SqlDialect::Mysql => "MySQL",
-        SqlDialect::Postgres => "PostgreSQL",
-        SqlDialect::Sqlite => "SQLite",
-        SqlDialect::Duckdb => "DuckDB",
-        SqlDialect::MsSQL => "SQL Server",
-        SqlDialect::Oracle => "Oracle",
-        SqlDialect::Snowflake => "Snowflake",
-        SqlDialect::BigQuery => "BigQuery",
-        SqlDialect::Redshift => "Redshift",
-    }
+    dialect.label()
 }
 
 /// 从 `MetadataPort` 的内存快照装一份目录（**同步 + 纯内存**，不触发加载）

@@ -26,6 +26,7 @@
 use sqlglot_rust::{Dialect, transpile as sqlglot_transpile, transpile_with_comments};
 
 use super::engine::SqlDialect;
+use super::refs::to_inner_dialect;
 use super::rewrite::rewrite_statements;
 
 /// 转译的结果（给界面用：**翻了几条 / 哪几条没动**都要说得清）
@@ -63,21 +64,6 @@ fn transpile_single(body: &str, source: Dialect, target: Dialect) -> Option<Stri
         return None;
     }
     Some(text)
-}
-
-fn to_inner_dialect(dialect: SqlDialect) -> Dialect {
-    match dialect {
-        SqlDialect::Ansi => Dialect::Ansi,
-        SqlDialect::Mysql => Dialect::Mysql,
-        SqlDialect::Postgres => Dialect::Postgres,
-        SqlDialect::Sqlite => Dialect::Sqlite,
-        SqlDialect::Duckdb => Dialect::DuckDb,
-        SqlDialect::MsSQL => Dialect::Tsql,
-        SqlDialect::Oracle => Dialect::Oracle,
-        SqlDialect::Snowflake => Dialect::Snowflake,
-        SqlDialect::BigQuery => Dialect::BigQuery,
-        SqlDialect::Redshift => Dialect::Redshift,
-    }
 }
 
 /// 转译单条 SQL（**旧接口，只吃单条**）
