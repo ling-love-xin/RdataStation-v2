@@ -7,7 +7,7 @@
 //! 无需外部服务：in-memory DuckDB。
 
 use rds_driver::fetch::{
-    Applied, Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan,
+    Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan,
     FETCH_CAPABILITY_TABLE, Flow, LimitImpl, Page, PageSink, PageRows,
 };
 use rds_driver::native::duckdb::DuckDbDatabase;

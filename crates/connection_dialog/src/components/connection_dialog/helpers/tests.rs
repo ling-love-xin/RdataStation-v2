@@ -1487,7 +1487,6 @@ fn auth_ref_entries_fall_back_to_a_placeholder_name() {
 
 #[test]
 fn ref_picker_search_matches_name_kind_and_note() {
-    use gpui_kit::component::searchable_list::SearchableListItem as _;
     let e = RefEntry {
         id: "a1".into(),
         name: "生产库密码".into(),

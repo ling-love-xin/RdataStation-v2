@@ -1674,6 +1674,8 @@ impl MetadataBrowser for MySqlNativeDatabase {
         // 唯一真相是 `catalog`（database）。此前传 `Some(schema)`，属性面板给的
         // `schema=""` → `TABLE_SCHEMA=''` → 「索引 (0)」（真机已复现，见
         // `crates/database/tests/mysql_property_panel.rs`）。
+        // `schema` 同上：MySQL 只有 database 层，这里的 `schema` 参数不参与查询条件
+        let _ = schema;
         self.list_indexes(catalog, None, table).await
     }
 

@@ -7,9 +7,9 @@
 //! 装配路径与 `src/panel/tests.rs::panel_harness` 同源（生产入口，不是另造一套）：
 //! `ResultPanel::new` → `set_grids` → `sync`（宿主投影入口）→ `render`。
 //!
-//! 运行：
+//! 运行（target 名带 crate 前缀：三个 crate 的预览文件同名，cargo 只按 target 名出文件）：
 //! ```powershell
-//! cargo run -p rds-result-panel --example preview
+//! cargo run -p rds-result-panel --example result-panel-preview
 //! ```
 //!
 //! 宿主职责的占位：真实宿主会把 [`ResultActionQueue`] 里的动作分派给执行引擎（重查 /
@@ -197,6 +197,8 @@ fn demo_input() -> ResultSyncInput {
         notice: Some("预览窗口：数据是造的，动作用不到执行引擎（只打印到控制台）".to_string()),
         toolbar: Some(ResultToolbar {
             rows: Some(8),
+            // 演示「数过总行数」的截断态：状态栏会摆成 `行数 8 / 共 12,345`
+            actual_rows: Some(12345),
             affected_rows: None,
             failed: false,
             elapsed_ms: Some(1200),
