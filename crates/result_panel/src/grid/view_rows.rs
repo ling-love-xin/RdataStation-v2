@@ -332,6 +332,14 @@ impl ResultGridDelegate {
             .collect()
     }
 
+    /// 【E】导出列序：**全部列按用户显示序**（隐藏列也在内，只调序不删列）。
+    ///
+    /// 与 [`Self::view_column_indices`] 的区别只在于是否跳过隐藏列：导出按产品口径
+    /// "隐藏列仍导出"，所以这里直接给 `order_cache` 的全量顺序。
+    pub fn ordered_column_indices(&self) -> Vec<usize> {
+        self.order_cache.clone()
+    }
+
     /// 设置显示序（列名序；空 = 数据序）。
     ///
     /// **只改视图映射**：`columns` / `rows` 一律不动。未知列名由
