@@ -154,12 +154,15 @@ fn read_version(conn: &Connection) -> Result<String, CoreError> {
 }
 
 fn read_settings(conn: &Connection) -> Result<EngineSettingsView, CoreError> {
+    // 四个读数一律显式转 `VARCHAR`：DuckDB 2.0.1 的 `current_setting('threads')`
+    // 回的是 `BIGINT`（1.5 时是文本），按 `String` 取会报
+    // `Invalid column type BigInt at index: 3`——类型由内核版本决定，不能靠猜。
     let raw = conn
         .query_row(
-            "SELECT current_setting('memory_limit'), \
-                    current_setting('temp_directory'), \
-                    current_setting('max_temp_directory_size'), \
-                    current_setting('threads')",
+            "SELECT current_setting('memory_limit')::VARCHAR, \
+                    current_setting('temp_directory')::VARCHAR, \
+                    current_setting('max_temp_directory_size')::VARCHAR, \
+                    current_setting('threads')::VARCHAR",
             [],
             |row| {
                 Ok((
