@@ -1353,6 +1353,13 @@ impl Database for SidecarDatabase {
         }
     }
 
+    /// 插件驱动的方言**宿主不知道**（可能是 SQL Server / Oracle）：声明「不认窗口」，
+    /// 让引擎走客户端跳行而不是拼 `LIMIT/OFFSET` 赌博。等插件协议里有方言声明
+    /// （或「SQL 能力」位）再按声明放行——不靠猜。
+    fn supports_offset_fetch(&self) -> bool {
+        false
+    }
+
     /* ===== 对象树能力（导航树 / 属性面板 / `#` 内容档）===== */
 
     /// 全部走 `meta.*`（P2 落地，§4.2.2.1）；错误按域映射，能力的门控在 P2 收尾那一刀接。

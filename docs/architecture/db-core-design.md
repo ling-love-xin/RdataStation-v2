@@ -139,7 +139,7 @@
 
 1. 驱动有 `cursor_session()` → `cursor_loop`：位置留服务端，跨页同快照 → `Consistency::Stable`（当前只有 PG）；
 2. 无游标 → 无状态分页：每页一次 `execute_paged`，`FetchOp::Next{offset: fetched}` → `Moving`；
-3. **跨请求续取**（用户点「取下一段」）→ 新一次 execute 带 `after_row`，引擎包 `SELECT * FROM (Q) .. LIMIT n OFFSET m` → `Moving`。
+3. **跨请求续取**（用户点「取下一段」）→ 新一次 execute 带 `after_row`；落法按**驱动能力位**选（`Database::supports_offset_fetch()`）：认 `LIMIT/OFFSET` → 引擎包 `SELECT * FROM (Q) .. LIMIT n OFFSET m`；不认（SQL Server 的 JDBC/ODBC、插件方言未知）→ **客户端跳行**（取 `offset+page` 再切掉前 `offset` 行），两条都 `Moving`。
 
 **事实三件套**：
 
@@ -225,7 +225,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 4 | 权威表示全字符串化（每格 ~32-40B） | `store/entry.rs:352` 自认 | `ResultEntry` 改持原值；显示期 `as_display()`；`nulls` 位图退役 |
 | 5 | ~~类型族窄（无 Decimal / Date / Time / Timestamp）~~ | ~~`shared/src/fact.rs:25-32`（`Date32 → Other` 断言）~~ | **已兑现**（`fa7b7cd2`，S1 首刀）：`FactKind` 增补 `Decimal / Date / Time / Timestamp`，Arrow 映射同步；**Decimal 是真缺陷**——文本序里 `"9.50" > "10.50"`，排序错、统计不出，现走原始 i128 精确键（`column_decimal_i128`，与整数 i128 分用）+ `column_stats` i128 累计。时间族 ISO 文本序 == 时间序，排序走文本兜底正确，统计按文本口径算完整结果（`column_stats` 返回 `None`，不出半截统计）。**剩余**：`CellValue` 仍五变体（十进制右对齐 / 日期类型标注属显示层重写，随 #4 走） |
 | 6 | ~~`fetch_all` 无内存上界~~ | ~~`fetch_exec.rs:123`（`cap.unwrap_or(u64::MAX)`）~~ | **已兑现**（`FetchAllBudget`）：`cap = None` 时双闸门 1,000,000 行 ∧ 256 MiB；行闸门精确、字节闸门按 Arrow 真实分配量 + 行值估算累计；触发即 `ClientSideStop` + `truncated` + `exhausted = No`；`fetch_with_budget` 可调阈值（测试用窄预算替代 100 万行）。原因细分（行数 / 内存）待给 `Applied` 加字段后再做 |
-| 7 | `window_sql` 假设方言支持 `LIMIT/OFFSET` | `sql_service.rs:175` | 加能力位 `supports_limit_offset`；JDBC/ODBC 通道改 DBeaver 式 `setMaxRows` + 客户端跳行 |
+| 7 | ~~`window_sql` 假设方言支持 `LIMIT/OFFSET`~~ | ~~`sql_service.rs` 续取分支~~ | **已兑现**：能力位 `Database::supports_offset_fetch()`（默认 `true` = 四个内置驱动；JDBC 面与插件 sidecar 覆盖为 `false`）；`continuation_plan()` 纯函数决定落法——认 → 窗口；不认 → **客户端跳行**（发原句、取 `offset+page`、`QueryResult::slice` 切掉前 `offset` 行，等价 DBeaver `setMaxRows(offset+limit)` + 跳行）。附带修掉一个老坑：`window_sql` 返回 `None` 时原来回落成「重取首屏」，现在按客户端跳行正确续取 |
 | 8 | `CursorSession` 定位未成文，易被误读为「所有驱动都要有」 | `driver/src/fetch.rs:25-26` | 文档 + 能力表写死「可选加速」；补 PG cursor vs OFFSET 的耗时/内存量化 |
 | 9 | 插件协议缺 `query.close`，`StreamData/StreamEof` 宿主无消费者 | `plugin/src/sidecar/driver.rs:1315` 自认；`runtime.rs:39` 只打 debug | 补关闭语义；或明确「不接终端面板」并从协议删字段 |
 | 10 | 文档失真：`duckdb/federation/bridge.rs:15` 仍称「复用 `execute_segment` 分页」 | `window_sql`/`execute_segment` 生产调用点为 0 | 改注释指向真实链路（`fetch_exec`） |
