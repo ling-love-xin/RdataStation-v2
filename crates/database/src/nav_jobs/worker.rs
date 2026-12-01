@@ -1001,7 +1001,7 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
                         .await
                     });
                     match outcome {
-                        Ok(Ok(result)) => parse_name_value_pairs(result.rows),
+                        Ok(Ok(result)) => parse_name_value_pairs(result.to_rows()),
                         _ => Vec::new(),
                     }
                 }
@@ -1018,7 +1018,7 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
                         .await
                     });
                     match outcome {
-                        Ok(Ok(result)) => parse_name_value_pairs(result.rows),
+                        Ok(Ok(result)) => parse_name_value_pairs(result.to_rows()),
                         _ => Vec::new(),
                     }
                 }

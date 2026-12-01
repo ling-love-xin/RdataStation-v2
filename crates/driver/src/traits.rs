@@ -335,22 +335,23 @@ pub trait Database: Send + Sync {
             });
         }
         let result = self.query(sql).await?;
-        let (rows, page_rows) = if result.batches.is_empty() {
-            let n = result.rows.len() as u64;
-            (n, PageRows::Values(result.rows))
-        } else {
-            let n = result
-                .batches
-                .iter()
-                .map(|b| b.num_rows() as u64)
-                .sum::<u64>();
-            (n, PageRows::Arrow(result.batches))
+        let shared::models::QueryResult {
+            columns,
+            payload,
+            ..
+        } = result;
+        let (rows, page_rows) = match payload {
+            shared::models::QueryPayload::Rows(rows) => (rows.len() as u64, PageRows::Values(rows)),
+            shared::models::QueryPayload::Batches(batches) => (
+                batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                PageRows::Arrow(batches),
+            ),
         };
         let applied = Applied::complete(rows);
         // `Flow::Stop` 在这里只是「消费方不要了」：数据已经取完，不是被上限截断，
         // 所以 applied 仍报 exhausted = Yes（事实如此），不伪装成 truncated。
         let _flow = sink.push(Page {
-            columns: result.columns,
+            columns,
             rows: page_rows,
             applied,
         });
@@ -824,11 +825,13 @@ mod execute_paged_default_tests {
     /// 只有 `rows` 的降级源（无 Arrow batches）：行数要按 `rows.len()` 报，不能报 0。
     #[tokio::test]
     async fn values_only_result_keeps_its_row_count() {
-        let mut result = QueryResult::empty();
-        result.rows = vec![
-            vec![Value::Int(1)],
-            vec![Value::Int(2)],
-        ];
+        let result = QueryResult {
+            payload: shared::models::QueryPayload::Rows(vec![
+                vec![Value::Int(1)],
+                vec![Value::Int(2)],
+            ]),
+            ..Default::default()
+        };
         let db = StubDb { result };
         let mut sink = RecordingSink::continuing();
         let applied = db

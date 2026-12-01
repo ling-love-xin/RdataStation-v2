@@ -213,7 +213,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | --- | --- | --- | --- |
 | 1 | 「取下一段 / 取全部」按钮仍 `Plan::Unrouted`，宿主 `Reply::Unrouted => {}` | `editor_result_exec.rs:426`、`editor_result_view.rs:838` | 刀 1b：`FetchMore/FetchAll → Plan::Run(+after_row/all)`，改掉 `:344-354` 的 Unrouted 断言 |
 | 2 | 两次全量复制（borrow + clone） | `editor_ports/sql.rs:157,190`、`editor_result.rs:35-39` | **已兑现**：S0a-1（`15c25173`）+ S0a-1b（信封消费式落库）——`QueryResult` 消费式转 `TableData`；`entry_of` 按值接信封，`CellValue`/`Text` 行值整页 move |
-| 3 | Arrow 与展开行双存（`QueryResult` 同时持 `batches` 与展开后的 `rows`） | `shared/src/models.rs:22-36,95-105` | 枚举化 `QueryPayload = Rows \| Batches`（设计稿 S0a-2 / R4），编译期杜绝双存。**不写「Arrow 为唯一来源」**：PG/MySQL/SQLite 原生行式，载体由驱动协议决定（`result-buffer-single-copy-design.md` §3） |
+| 3 | Arrow 与展开行双存（`QueryResult` 同时持 `batches` 与展开后的 `rows`） | ~~`shared/src/models.rs:22-36,95-105`~~ | **已兑现**（S0a-2）：`QueryResult` 枚举化 `payload: QueryPayload = Rows \| Batches`，`with_batches` 不再预展开行值，`total_rows` 字段与 `recompute_computed_fields` 删除（行数从载荷现算），编译期杜绝双存。载体由驱动协议决定，不写「Arrow 为唯一来源」（`result-buffer-single-copy-design.md` §3） |
 | 4 | 权威表示全字符串化（每格 ~32-40B） | `store/entry.rs:352` 自认 | `ResultEntry` 改持原值；显示期 `as_display()`；`nulls` 位图退役 |
 | 5 | 类型族窄（无 Decimal / Date / Time / Timestamp） | `shared/src/fact.rs:25-32`（`Date32 → Other` 断言 `:632-633`） | 扩 `FactKind` 与 `CellValue`，同步 Arrow 映射 |
 | 6 | `fetch_all` 无内存上界 | `fetch_exec.rs:123`（`cap.unwrap_or(u64::MAX)`） | 双闸门：1M 行 ∧ 256MB（**内存数值待拍板**），触发时 `ClientSideStop` + 原因「内存预算」 |

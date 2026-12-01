@@ -573,7 +573,7 @@ fn sql_bridge_maps_engine_values_to_cells_and_pads_missing_column_types() {
     result.columns = vec!["id".to_string(), "note".to_string()];
     // 只给一列类型：第二列按空串（不在翻译层编类型名）
     result.column_types = vec!["Int64".to_string()];
-    result.rows = vec![vec![Value::Int(7), Value::Null], vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])]];
+    result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(7), Value::Null], vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])]]);
 
     let data = table(result, true).expect("列宽一致");
     assert_eq!(data.truncated(), true);
@@ -611,7 +611,7 @@ fn sql_bridge_refuses_a_row_whose_width_does_not_match_the_columns() {
     result.columns = vec!["a".to_string(), "b".to_string()];
     result.column_types = vec!["Int64".to_string(), "Utf8".to_string()];
     // 少一列：#翻译层 bug 不能被网格吞掉
-    result.rows = vec![vec![Value::Int(1)]];
+    result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(1)]]);
 
     let error = table(result, false).expect_err("行宽不符要报错");
     assert!(error.message().contains('列') || error.message().contains("column"), "{}", error.message());
@@ -747,7 +747,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
     let mut result = QueryResult::empty();
     result.columns = vec!["a".to_string()];
     result.column_types = vec!["Int64".to_string()];
-    result.rows = vec![vec![Value::Int(7)]];
+    result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(7)]]);
     result.affected_rows = Some(3);
 
     let audited = outcome(SqlExecuteResult {

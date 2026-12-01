@@ -117,7 +117,7 @@ fn ensure_alias_attached(
     ));
     let mounted = match attached {
         Ok(result) => result
-            .rows
+            .to_rows()
             .first()
             .and_then(|row| row.first())
             .map(|cell| match cell {
@@ -196,7 +196,7 @@ pub fn global_tables(owner: &str) -> Result<Vec<String>, CoreError> {
         "select table_name from duckdb_tables() where database_name = '{GLOBAL_ALIAS}' order by table_name"
     ))?;
     let tables = result
-        .rows
+        .to_rows()
         .iter()
         .filter_map(|row| row.first())
         .map(|cell| match cell {

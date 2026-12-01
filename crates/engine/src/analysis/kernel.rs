@@ -439,7 +439,7 @@ mod tests {
         let result = handle
             .run("SELECT count(*) FROM _kernel_process_probe")
             .expect("查询");
-        assert_eq!(result.rows.len(), 1, "应有一行 count");
+        assert_eq!(result.total_rows(), 1, "应有一行 count");
     }
 
     #[test]

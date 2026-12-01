@@ -2255,7 +2255,7 @@ mod tests {
         tx.commit().await?;
 
         let result = db.query("SELECT COUNT(*) AS cnt FROM t").await?;
-        assert!(!result.batches.is_empty());
+        assert!(!result.is_empty());
         Ok(())
     }
 
@@ -2273,9 +2273,7 @@ mod tests {
         let result = db
             .query("SELECT COUNT(*) AS cnt FROM t WHERE id = 999")
             .await?;
-        if let Some(batch) = result.batches.first() {
-            assert_eq!(batch.num_rows(), 1);
-        }
+        assert_eq!(result.total_rows(), 1);
         Ok(())
     }
 

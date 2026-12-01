@@ -21,7 +21,7 @@ use crate::utils::{
 use crate::{ColumnDetail, ConstraintDetail, DataSourceMeta, Database, IndexDetail, Transaction};
 use shared::duckdb_rows::duckdb_rows_to_arrow;
 use shared::error::{CoreError, DatabaseError};
-use shared::models::{QueryResult, Value};
+use shared::models::{QueryPayload, QueryResult, Value};
 
 /// 连接属性 → 开库动作（纯函数产物，可测）。
 ///
@@ -567,21 +567,23 @@ impl Database for DuckDbDatabase {
         // `execute_writing` 才拿得到真实影响行数，不为它开销逐行通道。
         if !is_read_only_sql(sql) {
             let result = self.query(sql).await?;
-            let (n, page_rows) = if result.batches.is_empty() {
-                (result.rows.len() as u64, PageRows::Values(result.rows))
-            } else {
-                (
-                    result
-                        .batches
-                        .iter()
-                        .map(|b| b.num_rows() as u64)
-                        .sum::<u64>(),
-                    PageRows::Arrow(result.batches),
-                )
+            let QueryResult {
+                columns,
+                payload,
+                ..
+            } = result;
+            let (n, page_rows) = match payload {
+                QueryPayload::Rows(rows) => {
+                    (rows.len() as u64, PageRows::Values(rows))
+                }
+                QueryPayload::Batches(batches) => (
+                    batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                    PageRows::Arrow(batches),
+                ),
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
-                columns: result.columns,
+                columns,
                 rows: page_rows,
                 applied,
             });
@@ -1563,33 +1565,32 @@ impl crate::MetadataBrowser for DuckDbDatabase {
                 vec![Value::Text(schema.to_string())],
             )
             .await?;
-        let nodes: Vec<crate::NodeInfo> = (0..result.total_rows())
-            .filter_map(|row_idx| {
-                result.batches.iter().find_map(|batch| {
-                    if row_idx < batch.num_rows() {
-                        if let (Some(name_arr), Some(type_arr)) = (
-                            batch.column(0).as_any().downcast_ref::<StringArray>(),
-                            batch.column(1).as_any().downcast_ref::<StringArray>(),
-                        ) {
-                            let table_type = type_arr.value(row_idx);
-                            let kind = if table_type == "VIEW" {
-                                crate::SchemaObjectKind::View
-                            } else {
-                                crate::SchemaObjectKind::Table
-                            };
-                            Some(crate::NodeInfo::new(
-                                name_arr.value(row_idx).to_string(),
-                                kind,
-                            ))
+        let nodes: Vec<crate::NodeInfo> = match &result.payload {
+            QueryPayload::Batches(batches) => batches
+                .iter()
+                .flat_map(|batch| (0..batch.num_rows()).map(move |row_idx| (batch, row_idx)))
+                .filter_map(|(batch, row_idx)| {
+                    if let (Some(name_arr), Some(type_arr)) = (
+                        batch.column(0).as_any().downcast_ref::<StringArray>(),
+                        batch.column(1).as_any().downcast_ref::<StringArray>(),
+                    ) {
+                        let table_type = type_arr.value(row_idx);
+                        let kind = if table_type == "VIEW" {
+                            crate::SchemaObjectKind::View
                         } else {
-                            None
-                        }
+                            crate::SchemaObjectKind::Table
+                        };
+                        Some(crate::NodeInfo::new(
+                            name_arr.value(row_idx).to_string(),
+                            kind,
+                        ))
                     } else {
                         None
                     }
                 })
-            })
-            .collect();
+                .collect(),
+            QueryPayload::Rows(_) => Vec::new(),
+        };
         Ok(nodes)
     }
 

@@ -1029,8 +1029,7 @@ impl SqlService {
                 elapsed_ms,
                 None,
                 if is_dql {
-                    // 用方法而**不是字段**：native 驱动只填 Arrow `batches`，
-                    // `QueryResult.total_rows` 字段恒为 0（见架构 §12 #21）
+                    // 行数从载荷现算（S0a-2 起载荷唯一权威：行式数长度 / 列式累加批行数）
                     Some(result.total_rows() as u64)
                 } else {
                     None

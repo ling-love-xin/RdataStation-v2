@@ -176,13 +176,10 @@ pub fn outcome(executed: SqlExecuteResult) -> Result<QueryOutcome, ContractError
 /// 引擎结果 → 编辑器表（纯函数，逐条可断言）
 ///
 /// 消费式：列名、列类型、行值全部 move，不产生第二份矩阵。
+/// 列式载荷（驱动 Arrow 交付）在 [`QueryResult::into_parts`] 内按需物化成行值——
+/// 全链路只此一次物化，行式载荷则零克隆直接移交（S0a-2：载荷唯一权威）。
 pub fn table(result: QueryResult, truncated: bool) -> Result<TableData, ContractError> {
-    let QueryResult {
-        columns,
-        column_types,
-        rows,
-        ..
-    } = result;
+    let (columns, column_types, rows) = result.into_parts();
     let mut types = column_types.into_iter();
     let columns: Vec<Column> = columns
         .into_iter()

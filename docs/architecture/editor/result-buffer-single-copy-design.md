@@ -1,6 +1,6 @@
 # 结果集唯一持有层设计稿：一份成本 / 零复制 / 显示期格式化
 
-> 状态：**设计定稿**，S0a-1（消费式结果转换）与 S0a-1b（信封消费式落库）已落地，其余为待办。
+> 状态：**设计定稿**，S0a-1（消费式结果转换）、S0a-1b（信封消费式落库）与 S0a-2（`QueryPayload` 枚举化）已落地，其余为待办。
 > 基线：`feat/fetch-spec` @ `11508227`。本文的行号除特别注明外，均指该基线。
 > 关系：本文覆盖 `db-core-design.md` 台账 #3 与 `fetch-contract.md` §5 的「Arrow 为唯一来源」口径；冲突项集中列在 §9，不在本刀里改旧文档，留作独立一刀。
 
@@ -80,7 +80,7 @@ R5 的候选命名：`TIER_SWITCH_BYTES`（建议 64–128 MiB）/ `FETCH_HARD_C
 |---|---|---|
 | **S0a-1**（已落，`15c25173`） | `outcome` / `table` / `cell` 改消费式，消除第一处 borrow + clone | 新增指针断言：`Value::Text` 的堆缓冲指针在转换后不变 |
 | **S0a-1b**（已落） | 信封消费式落库：`entry_of` / `record` / `apply_group_reply` / 执行泵改消费式，消除第二处 borrow + clone（`editor_result.rs:35-39` 的 `map(cell_text)`）；非表格回执 `Captured` 从 `outcome.clone()` 改整份 move | `cargo check -p rds-app --tests` 通过；既有回执落库断言（`editor_result*` 系列）全绿 |
-| S0a-2 | `QueryResult` 改 `enum QueryPayload { Rows, Batches }`，编译期杜绝双存；驱动直产目标值类型 | 编译通过即证明无双存路径；四个驱动单测全绿 |
+| **S0a-2**（已落） | `QueryResult` 改 `enum QueryPayload { Rows, Batches }`，`with_batches` 不再预展开行值；删 `total_rows` 字段（从载荷现算）与 `recompute_computed_fields`；新增 `to_rows` / `into_rows` / `into_parts` 统一取行口径；`table()` 经 `into_parts` 一次物化 | 编译通过即证明无双存路径；`models.rs` 单测（载荷形态断言 + 序列化契约回归）全绿 |
 | S0b | 停 `SetSlot` 双份；`fact` 成为 `TableBuffer` 的一个后端而非并列字段 | 同槽内存断言（槽只持一份） |
 | S1 | `CellValue` 补 Decimal/Date/Time/Timestamp + BlobRef + `as_display() -> Cow` + `as_edit_value()`；`editor_ports` 不再降字符串 | 类型保真矩阵、`NULL` 与空串区分、编辑键值测试 |
 | S2 | 统一消费面 `value_at` + 消费者迁移（渲染/复制/排序/过滤/编辑旧值/导出） | `view_rows.rs` 排序筛选、`changes.rs` 编辑旧值回归 |

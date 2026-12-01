@@ -24,7 +24,10 @@ async fn still_running(db: &MySqlNativeDatabase) -> i64 {
     let sql = "SELECT COUNT(*) FROM information_schema.processlist \
                WHERE info LIKE '%SLEEP(6)%' AND id <> CONNECTION_ID()";
     let result = db.query(sql).await.expect("查 processlist");
-    let batch = result.batches.first().expect("processlist 有结果");
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(b) => b.first().expect("processlist 有结果"),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
     use arrow::array::Int64Array;
     let col = batch
         .column(0)

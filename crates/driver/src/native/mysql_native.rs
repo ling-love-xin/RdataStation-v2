@@ -706,12 +706,12 @@ fn mysql_native_rows_to_arrow(
 
 /// 单列名字结果集 → 对象列表（catalog / schema / 例程等只在内省里露名字的类别）。
 fn rows_to_node_info(result: &QueryResult, kind: SchemaObjectKind) -> Vec<NodeInfo> {
-    use arrow::array::StringArray;
+    use arrow::array::{Array, StringArray};
     let mut nodes: Vec<NodeInfo> = Vec::new();
-    for row_idx in 0..result.total_rows() {
-        if let Some(batch) = result.batches.first() {
-            if row_idx < batch.num_rows() {
-                if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+    if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+        for batch in batches {
+            if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+                for row_idx in 0..arr.len() {
                     let name = arr.value(row_idx);
                     if !name.is_empty() {
                         nodes.push(NodeInfo::new(name.to_string(), kind.clone()));
@@ -858,21 +858,23 @@ impl Database for MySqlNativeDatabase {
         // `exec_drop` 分支）。退回默认实现的形状：全取一页。
         if !is_read_only_sql(sql) {
             let result = self.query(sql).await?;
-            let (n, page_rows) = if result.batches.is_empty() {
-                (result.rows.len() as u64, PageRows::Values(result.rows))
-            } else {
-                (
-                    result
-                        .batches
-                        .iter()
-                        .map(|b| b.num_rows() as u64)
-                        .sum::<u64>(),
-                    PageRows::Arrow(result.batches),
-                )
+            let QueryResult {
+                columns,
+                payload,
+                ..
+            } = result;
+            let (n, page_rows) = match payload {
+                shared::models::QueryPayload::Rows(rows) => {
+                    (rows.len() as u64, PageRows::Values(rows))
+                }
+                shared::models::QueryPayload::Batches(batches) => (
+                    batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                    PageRows::Arrow(batches),
+                ),
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
-                columns: result.columns,
+                columns,
                 rows: page_rows,
                 applied,
             });
@@ -1226,8 +1228,10 @@ impl Database for MySqlNativeDatabase {
             .await?;
 
         let mut out: Vec<ConstraintDetail> = Vec::new();
-        let Some(batch) = result.batches.first() else {
-            return Ok(out);
+        let batch = match &result.payload {
+            shared::models::QueryPayload::Batches(batches) if !batches.is_empty() => &batches[0],
+            // 行式载荷（或空批）没有可读批：没有外键细节可解析
+            _ => return Ok(out),
         };
         let col = |name: &str| {
             batch
@@ -1617,13 +1621,13 @@ impl MetadataBrowser for MySqlNativeDatabase {
             .query_with_params(sql, vec![Value::Text(catalog.to_string())])
             .await?;
         let mut nodes: Vec<NodeInfo> = Vec::new();
-        for row_idx in 0..result.total_rows() {
-            if let Some(batch) = result.batches.first() {
-                if row_idx < batch.num_rows() {
-                    if let (Some(name_arr), Some(type_arr)) = (
-                        batch.column(0).as_any().downcast_ref::<StringArray>(),
-                        batch.column(1).as_any().downcast_ref::<StringArray>(),
-                    ) {
+        if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+            for batch in batches {
+                if let (Some(name_arr), Some(type_arr)) = (
+                    batch.column(0).as_any().downcast_ref::<StringArray>(),
+                    batch.column(1).as_any().downcast_ref::<StringArray>(),
+                ) {
+                    for row_idx in 0..batch.num_rows() {
                         let table_type = type_arr.value(row_idx);
                         let kind = if table_type == "VIEW" {
                             SchemaObjectKind::View

@@ -1905,7 +1905,7 @@ mod tests {
                 Duration::from_secs(3),
             )
             .expect("B 读 A 建的表");
-        assert_eq!(result.total_rows, 2, "catalog 共享：B 应看到 A 的持久表");
+        assert_eq!(result.total_rows(), 2, "catalog 共享：B 应看到 A 的持久表");
 
         instance.close_all_sessions();
     }
@@ -1952,7 +1952,7 @@ mod tests {
         let seen = right
             .run_with_timeout("SELECT * FROM rds_tmp.result_set_1", Duration::from_secs(3))
             .expect("B 读共享临时");
-        assert_eq!(seen.total_rows, 3, "rds_tmp 跨会话可见");
+        assert_eq!(seen.total_rows(), 3, "rds_tmp 跨会话可见");
 
         assert_eq!(instance.temps().len(), 1, "只登记一件");
         assert!(
@@ -2310,7 +2310,7 @@ mod tests {
         let after = session
             .run_with_timeout("SELECT 1 AS ok", Duration::from_secs(3))
             .expect("中断后仍可用");
-        assert_eq!(after.total_rows, 1);
+        assert_eq!(after.total_rows(), 1);
     }
 
     /// 超时值可运行时改（设置页「语句超时」走这条），并且**会话 `run` 每次都现读**。
@@ -2338,7 +2338,7 @@ mod tests {
         let ok = session
             .run("SELECT count(*) AS n FROM range(0, 1000)")
             .expect("不限时该跑完");
-        assert_eq!(ok.total_rows, 1);
+        assert_eq!(ok.total_rows(), 1);
     }
 
     /// 挂源入口：整批失败（别名重复）不留半挂状态，会话照常可用。
@@ -2456,7 +2456,7 @@ mod tests {
         let count = session
             .run_with_timeout("SELECT * FROM lane_orders", Duration::from_secs(3))
             .expect("读");
-        assert_eq!(count.total_rows, 2);
+        assert_eq!(count.total_rows(), 2);
     }
 
     /// 记录用的语句头：按**字符**裁，不按字节；超长补省略号。

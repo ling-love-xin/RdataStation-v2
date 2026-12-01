@@ -164,7 +164,7 @@ async fn scalar(conn_id: &str, sql: &str) -> Option<String> {
     eprintln!(
         "🔎 `{sql}` → columns={:?} batches={} 行={}",
         result.result.columns,
-        result.result.batches.len(),
+        result.result.total_rows(),
         rows.len()
     );
     rows.first()

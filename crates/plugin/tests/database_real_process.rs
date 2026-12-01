@@ -66,10 +66,12 @@ async fn a_big_result_arrives_as_batches() {
         .expect("查询应当成功");
 
     // 驱动契约（架构 §12 #21）：只填 batches，`rows` 字段留空
-    assert!(result.rows.is_empty(), "驱动不该填 rows 字段");
-    assert_eq!(result.batches.len(), 1);
+    assert!(
+        matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1),
+        "驱动交付纯列式载荷"
+    );
     assert_eq!(result.total_rows(), 3000);
-    assert_eq!(result.total_rows, 3000, "字段也应当是真实值");
+    assert_eq!(result.total_rows(), 3000, "行数从载荷现算");
     assert_eq!(
         result.columns,
         vec!["id", "name", "amount", "flag", "ts"]
@@ -98,7 +100,7 @@ async fn an_inline_result_also_arrives_as_batches() {
 
     let result = database.query("select rows=5").await.expect("查询应当成功");
     assert_eq!(result.total_rows(), 5);
-    assert_eq!(result.batches.len(), 1);
+    assert!(matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1));
     assert_eq!(result.columns[0], "id");
 
     let rows = result.to_rows();
@@ -106,10 +108,11 @@ async fn an_inline_result_also_arrives_as_batches() {
     assert_eq!(rows[0][1].to_string(), "row-1");
     // 内联那条路是按值形状推断的（Arrow 那条路才带保真类型）
     use arrow::datatypes::DataType;
-    assert_eq!(
-        result.batches[0].schema().field(1).data_type(),
-        &DataType::LargeUtf8
-    );
+    let data_type = match &result.payload {
+        shared::models::QueryPayload::Batches(b) => b[0].schema().field(1).data_type().clone(),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
+    assert_eq!(data_type, DataType::LargeUtf8);
 }
 
 /// **真取消**：令牌响 → `query.cancel` 递过去 → 对端 `-32004` → 引擎拿到"已取消"。

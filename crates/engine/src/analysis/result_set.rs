@@ -116,7 +116,7 @@ mod tests {
         let result = handle
             .run(&format!("SELECT count(*) FROM {table}"))
             .expect("查询");
-        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.total_rows(), 1);
         // 收尾（单例是进程级的，别留给别的用例）
         handle
             .run(&format!("DROP TABLE IF EXISTS {table}"))

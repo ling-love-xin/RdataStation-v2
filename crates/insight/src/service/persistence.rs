@@ -486,7 +486,12 @@ async fn sample_from_connection(
     // **Arrow 直灌优先**（P1-8b 第一步，2026-11-06）：类型从 Arrow schema 直接映射
     // （时间列保真，不再 JSON 打型成 VARCHAR）；批次缺失 / 空行回退 JSON 打型路径
     // （保列名，K20 已保证空结果也有列）。
-    if let Some(batch) = result.result.batches.first() {
+    let first_batch = match &result.result.payload {
+        shared::models::QueryPayload::Batches(batches) => batches.first(),
+        // 行式载荷（JSON 往返）没有 schema 可直灌，走下方 JSON 打型路径
+        shared::models::QueryPayload::Rows(_) => None,
+    };
+    if let Some(batch) = first_batch {
         if !batch.schema().fields().is_empty() {
             let duckdb = insight_engine::get_or_create_duckdb()?;
             let conn = duckdb.lock().map_err(|e| {
