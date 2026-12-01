@@ -32,7 +32,7 @@ use crate::grid::{
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
 use crate::store::{ColumnKind, ColumnType};
 use ::shared::{CurrentTier, FactFrame};
-use arrow::array::{ArrayRef, Int64Array, StringArray};
+use arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use gpui_kit::App;
@@ -3893,6 +3893,32 @@ fn sort_fact_orders_native_numeric() {
     grid.apply_sort(Some((0, false)));
     assert_eq!(grid.visible_rows()[0][0], "2");
     assert_eq!(grid.visible_rows()[1][0], "10");
+}
+
+/// 【S1】Decimal 列排序走原始 i128：文本序里 `"9.50" < "10.50"`（首字符 `9` > `1`），
+/// 所以升序会把 10.50 排在前——精确键必须给出真实大小关系。
+#[test]
+fn sort_decimal_column_ignores_text_order() {
+    let fact = fact_frame(
+        &["amount"],
+        vec![Arc::new(
+            Decimal128Array::from(vec![Some(1050i128), Some(950i128)])
+                .with_precision_and_scale(10, 2)
+                .expect("decimal 列"),
+        )],
+    );
+    let mut grid = ResultGridDelegate::empty("尚未执行");
+    grid.set_data(
+        vec!["amount".to_string()],
+        vec![vec!["10.50".to_string()], vec!["9.50".to_string()]],
+    );
+    grid.set_fact(Some(fact));
+
+    grid.apply_sort(Some((0, false)));
+    assert_eq!(grid.column_text(0), "9.50\n10.50", "升序按数值，不按文本");
+
+    grid.apply_sort(Some((0, true)));
+    assert_eq!(grid.column_text(0), "10.50\n9.50");
 }
 
 /// 【基准】文本视图 TSV 拼接：首拼全量 50k 行 ~120ms，指纹缓存命中后应接近 0
