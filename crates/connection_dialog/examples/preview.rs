@@ -9,9 +9,9 @@
 //! 主视图上叠一层 dialog 遮罩。工作台里仍然走 `open()` 的 dialog 路径——两者共用
 //! `panel_ui()` 那份实现，所以布局 / 交互 / 测试 id 完全一致。
 //!
-//! 运行：
+//! 运行（target 名带 crate 前缀：三个 crate 的预览文件同名，cargo 只按 target 名出文件）：
 //! ```powershell
-//! cargo run -p rds-connection-dialog --example preview
+//! cargo run -p rds-connection-dialog --example connection-dialog-preview
 //! ```
 
 use std::cell::RefCell;

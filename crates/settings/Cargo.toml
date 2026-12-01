@@ -22,3 +22,12 @@ serde_json.workspace = true
 paths = { workspace = true, features = ["test-support"] }
 # 窗口级测试：headless 窗口需要 gpui 的 test-support（仅在测试构建启用）
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+# 设置页独立预览窗口。三个 crate 的预览文件都叫 `examples/preview.rs`，而 cargo 按
+# **target 名**决定输出文件名——同名会让 `rds-settings` / `rds-result-panel` /
+# `rds-connection-dialog` 三家在同一 target 目录里抢 `preview.exe` / `preview.pdb`
+# （cargo 报 “output filename collision”，并提示未来可能变成硬错误）。
+# 文件名保持不变，只把 target 名各自带上 crate 前缀。
+[[example]]
+name = "settings-preview"
+path = "examples/preview.rs"

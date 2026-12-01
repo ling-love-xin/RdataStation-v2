@@ -129,8 +129,13 @@
 所以结果集 UI 可以**单独开窗调**，不必起整台工作台（省掉解锁窗、设置装配、Dock 布局）。
 
 ```powershell
-cargo run -p rds-result-panel --example preview
+cargo run -p rds-result-panel --example result-panel-preview
 ```
+
+> target 名带 crate 前缀：`rds-settings` / `rds-result-panel` / `rds-connection-dialog` 三家的
+> 预览文件都叫 `examples/preview.rs`，而 cargo 按 **target 名**决定输出文件名，同名会在同一
+> target 目录里抢 `preview.exe` / `preview.pdb`（cargo 报 “output filename collision”）。
+> 文件名不变，只在各自 `Cargo.toml` 里用 `[[example]]` 给不同 target 名。
 
 | 项 | 事实 |
 | --- | --- |
@@ -145,7 +150,7 @@ cargo run -p rds-result-panel --example preview
 | 诊断 | `PREVIEW_STAGE=1` 只开空窗口、`=2` 只渲染面板（不订阅宿主）、不设 = 完整。一次编译三次运行即可判「框架层还是面板层」，也是当初定位上面那次爆栈的手段 |
 | 不覆盖 | 键盘快捷键（要 app 层 `bind_keys`）、主题明暗切换与持久化设置（要 settings 服务）、真实 SQL 执行 |
 
-改完 `preview.rs` 后直接重跑即可；调 lib 里的 UI 代码则 `cargo build -p rds-result-panel --example preview` 会连带重编。
+改完 `preview.rs` 后直接重跑即可；调 lib 里的 UI 代码则 `cargo build -p rds-result-panel --example result-panel-preview` 会连带重编。
 
 ## 1. 目标
 

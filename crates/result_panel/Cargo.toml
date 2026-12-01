@@ -40,3 +40,10 @@ paths = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 # 仅测试 fixture：事实档入槽 / 分段合并用例需要直接构造 Arrow 批；生产依赖图不引 arrow
 arrow.workspace = true
+
+# 结果集独立预览窗口（文件仍叫 `examples/preview.rs`）。target 名带 crate 前缀，避开
+# 与 `rds-settings` / `rds-connection-dialog` 同名 example 的输出文件名冲突
+# （cargo: “output filename collision … preview.exe/.pdb”）。
+[[example]]
+name = "result-panel-preview"
+path = "examples/preview.rs"

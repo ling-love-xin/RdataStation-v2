@@ -12,12 +12,13 @@
 //! 数据根隔离：example 属 dev 构建，`paths` 的 test-support 特性把根指向临时目录，
 //! 预览里改的值只落在隔离的 settings.json，不碰产品配置。
 //!
-//! 运行（默认落在「SQL 格式化」页，该页 2 个自由文本项）：
+//! 运行（默认落在「SQL 格式化」页，该页 2 个自由文本项）。target 名带 crate 前缀
+//! （`settings-preview`），因为三个 crate 的预览文件同名，cargo 只按 target 名出文件：
 //! ```powershell
-//! cargo run -p rds-settings --example preview
-//! cargo run -p rds-settings --example preview -- editor         # 编辑器页（2 个文本项）
-//! cargo run -p rds-settings --example preview -- result_panel   # 结果集页（4 个文本项）
-//! cargo run -p rds-settings --example preview -- appearance     # 外观页（看分组卡片）
+//! cargo run -p rds-settings --example settings-preview
+//! cargo run -p rds-settings --example settings-preview -- editor         # 编辑器页（2 个文本项）
+//! cargo run -p rds-settings --example settings-preview -- result_panel   # 结果集页（4 个文本项）
+//! cargo run -p rds-settings --example settings-preview -- appearance     # 外观页（看分组卡片）
 //! ```
 
 use std::rc::Rc;
