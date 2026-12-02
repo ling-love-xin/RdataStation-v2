@@ -13,8 +13,79 @@
 //! 与「内容就是 NULL 四个字母的字符串」在类型上是两个变体，永远分得开。
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// BLOB 内联上限（1 MiB/格，与 DBeaver 的 LOB 惰性口径一致）
+///
+/// 小于等于这个值的字节留在 `CellValue` 里（复制 / 另存 / 将来导出都能拿到真内容）；
+/// 超过它只记长度，字节在驱动边界释放——避免一份结果集把几百 MiB 的 LOB 全驻在堆上。
+pub const BLOB_INLINE_LIMIT: usize = 1024 * 1024;
+
+/// 一个二进制单元格的引用：长度 +（可选）内联字节
+///
+/// 序列化仍按**长度**（与旧 `CellValue::Bytes(usize)` 的 wire 形态一致）：单元格过 IPC / JSON
+/// 时不搬运最多 1 MiB 的字节，读回来的 `data` 是 `None`，但 `len` 对得上。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlobRef {
+    len: usize,
+    data: Option<Arc<[u8]>>,
+}
+
+impl BlobRef {
+    /// 从驱动给的字节造一个：≤ [`BLOB_INLINE_LIMIT`] 保留内容，超出只记长度
+    pub fn new(bytes: Vec<u8>) -> Self {
+        let len = bytes.len();
+        let data = if len <= BLOB_INLINE_LIMIT {
+            Some(Arc::from(bytes))
+        } else {
+            None
+        };
+        Self { len, data }
+    }
+
+    /// 只有长度、没有内容（反序列化 / 测试夹具）
+    pub fn from_len(len: usize) -> Self {
+        Self { len, data: None }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// 内联字节（有内容才返回；超出阈值的格是 `None`）
+    pub fn inline(&self) -> Option<&[u8]> {
+        self.data.as_deref()
+    }
+
+    /// 是不是"只记了长度、内容已丢"的那一档
+    pub fn is_len_only(&self) -> bool {
+        self.data.is_none()
+    }
+}
+
+impl Serialize for BlobRef {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u64(self.len as u64)
+    }
+}
+
+impl<'de> Deserialize<'de> for BlobRef {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Self::from_len(usize::deserialize(deserializer)?))
+    }
+}
 
 /// 一个单元格的显示值
 ///
@@ -33,8 +104,8 @@ pub enum CellValue {
     Bool(bool),
     /// 文本
     Text(String),
-    /// 二进制（只记长度，内容留在驱动侧；网格显示 `(N 字节)`）
-    Bytes(usize),
+    /// 二进制（≤1 MiB 保留内容，超出只记长度；网格显示 `(N 字节)`）
+    Bytes(BlobRef),
 }
 
 /// NULL 的显示文本（与 `shared::NULL_TEXT` 同值；本 crate 不引 `shared`，故本地定义一份常量）
@@ -58,7 +129,8 @@ impl CellValue {
                 }
             }
             Self::Text(text) => text.clone(),
-            Self::Bytes(len) => {
+            Self::Bytes(blob) => {
+                let len = blob.len();
                 let mut out = String::with_capacity(16);
                 let _ = write!(out, "({len} 字节)");
                 out
@@ -133,12 +205,32 @@ mod tests {
         assert_eq!(CellValue::Float(f64::INFINITY).as_text(), "inf");
     }
 
-    /// 二进制只报长度（内容在驱动侧），数值判定不含布尔与文本。
+    /// 二进制只报长度（网格显示口径），数值判定不含布尔与文本。
     #[test]
     fn bytes_report_length_and_numeric_excludes_text() {
-        assert_eq!(CellValue::Bytes(2048).as_text(), "(2048 字节)");
+        assert_eq!(CellValue::Bytes(BlobRef::from_len(2048)).as_text(), "(2048 字节)");
         assert!(CellValue::Int(1).is_numeric());
         assert!(!CellValue::Bool(true).is_numeric());
         assert!(!CellValue::Text("1".into()).is_numeric());
+    }
+
+    /// ≤1 MiB 保留真实字节，超过阈值只记长度；序列化只走长度（旧 wire 形态不变）。
+    #[test]
+    fn blob_ref_keeps_small_bytes_and_drops_large_ones() {
+        let small = BlobRef::new(vec![1, 2, 3]);
+        assert_eq!(small.len(), 3);
+        assert_eq!(small.inline(), Some([1u8, 2, 3].as_slice()));
+        assert!(!small.is_len_only());
+
+        let large = BlobRef::new(vec![7u8; BLOB_INLINE_LIMIT + 1]);
+        assert_eq!(large.len(), BLOB_INLINE_LIMIT + 1);
+        assert_eq!(large.inline(), None);
+        assert!(large.is_len_only());
+
+        // wire 形态仍是长度数字，读回来只有长度
+        let wire = serde_json::to_string(&CellValue::Bytes(small)).expect("序列化");
+        assert_eq!(wire, r#"{"type":"bytes","value":3}"#);
+        let back: CellValue = serde_json::from_str(&wire).expect("反序列化");
+        assert_eq!(back, CellValue::Bytes(BlobRef::from_len(3)));
     }
 }

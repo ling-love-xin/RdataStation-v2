@@ -4131,6 +4131,22 @@ fn null_cell_has_no_value_payload(cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[test]
+fn blob_value_payload_writes_inline_bytes_only() {
+    use super::tabs::blob_payload;
+
+    let small = cell::BlobRef::new(vec![1, 2, 3]);
+    let payload = blob_payload(&small, 0, 2).expect("≤1 MiB 应有落盘载荷");
+    assert_eq!(payload.bytes, vec![1, 2, 3], "写的是真字节，不是「(3 字节)」");
+    assert_eq!(payload.default_name, "value_r1_c2.bin");
+
+    let len_only = cell::BlobRef::from_len(cell::BLOB_INLINE_LIMIT + 1);
+    assert!(
+        blob_payload(&len_only, 0, 2).is_none(),
+        "超过阈值的 BLOB 没有内容可写，不能造空文件"
+    );
+}
+
+#[test]
 fn hex_page_clamps_to_the_last_page() {
     use crate::panel::tabs::hex_page_clamp;
 

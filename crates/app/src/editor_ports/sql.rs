@@ -233,7 +233,7 @@ pub fn cell(value: Value) -> CellValue {
         Value::Int(inner) => CellValue::Int(inner),
         Value::Float(inner) => CellValue::Float(inner),
         Value::Text(inner) => CellValue::Text(inner),
-        // 二进制只在网格里显示长度，内容留在驱动侧
-        Value::Bytes(inner) => CellValue::Bytes(inner.len()),
+        // ≤1 MiB 保留真实字节（复制 / 另存拿得到内容），超出只记长度
+        Value::Bytes(inner) => CellValue::Bytes(cell::BlobRef::new(inner)),
     }
 }

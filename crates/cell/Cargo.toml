@@ -7,3 +7,7 @@ description = "单元格值（CellValue）的唯一类型定义：编辑器契�
 [dependencies]
 # 只带派生宏：这个 crate 的存在理由是「两侧都能安全依赖」，多一个依赖就失去意义
 serde.workspace = true
+
+[dev-dependencies]
+# wire 形态回归（长度序列化）只在测试里用
+serde_json.workspace = true

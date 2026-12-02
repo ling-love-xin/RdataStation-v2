@@ -951,6 +951,25 @@ impl ResultGridDelegate {
         &self.nulls
     }
 
+    /// 【值页 / 保存值】按**视图行 + 网格列号**取 typed 值（overlay 优先、基座兜底）
+    ///
+    /// 与 [`Self::row_cell_text`] 同一套行 / 列换算；行号槽（`col == 0`）、本地行与数组子行
+    /// 没有底层 typed 值，返回 `None`。BLOB 的内联字节只能从这里拿（文本口径只有长度）。
+    pub fn cell_value(&self, view_row: usize, col_ix: usize) -> Option<&cell::CellValue> {
+        if col_ix == 0 {
+            return None;
+        }
+        let RowRef::Data(data_row) = self.reference_of(view_row)? else {
+            return None;
+        };
+        let column = self.data_column(col_ix - 1);
+        match self.edits.get(&(data_row, column)) {
+            // overlay 的 `None` = 用户把它改成了 NULL：不再露出基座的旧值
+            Some(pending) => pending.as_ref(),
+            None => self.rows.cell(data_row, column),
+        }
+    }
+
     /// 【C8h】按**视图行 + 网格列号**判空（只有显示行与「第几格」的地方用，如值详情页
     /// 「保存值 / 在外部程序打开」的可用性）：行号槽恒空（它显示的不是值），
     /// 本地行 / 数组子行按非 NULL（内容是用户写的文本 / 展开出来的元素），
