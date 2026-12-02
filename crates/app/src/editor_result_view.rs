@@ -645,6 +645,7 @@ impl EditorResultHost {
                     entry.has_grid(),
                     entry.columns.clone(),
                     entry.rows.clone(),
+                    entry.nulls.clone(),
                     entry.column_types.clone(),
                     entry.column_annotations.clone(),
                 )
@@ -652,8 +653,11 @@ impl EditorResultHost {
         };
         self.compare_grid.update(cx, |state, cx| {
             match payload {
-                Some((true, columns, rows, types, annotations)) => {
+                Some((true, columns, rows, nulls, types, annotations)) => {
                     state.delegate_mut().set_data(columns, rows);
+                    // 位图必须跟着数据走：typed 行里字面 "NULL" 是 `Text`，不给位图会被
+                    // 历史文本判据误当成 SQL NULL（对比栏是只读，只影响判空显示 / 详情）。
+                    state.delegate_mut().set_nulls(nulls);
                     state.delegate_mut().set_column_types(types);
                     state.delegate_mut().set_column_annotations(annotations);
                     // 对比栏只读：编辑 / 取段 / 洞察的语义都归主栏。
@@ -663,7 +667,7 @@ impl EditorResultHost {
                     state.delegate_mut().set_insight_available(false);
                 }
                 // 对比条目还没有网格数据（未执行 / 已失效）：空态提示，不假装有内容。
-                Some((false, _, _, _, _)) | None => {
+                Some((false, _, _, _, _, _)) | None => {
                     state.delegate_mut().clear("未选择对比结果")
                 }
             }
