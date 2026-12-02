@@ -74,14 +74,33 @@ pub fn apply_migrations(
     // 按版本顺序执行并记录
     let mut applied = 0usize;
     for (version, name, sql) in migrations {
-        conn.execute_batch(&sql)
-            .map_err(|e| persistence_error(&format!("migrate_{name}"), e))?;
+        apply_one(conn, version, &name, &sql)?;
+        tracing::info!("Applied DuckDB migration {} (version {})", name, version);
+        applied += 1;
+    }
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+    Ok(applied)
+}
 
+/// 单条迁移：**把「执行 SQL」与「写版本账本」放进同一个事务**。
+///
+/// 不分事务的代价：一条迁移里 `CREATE` 成功、后面的语句失败，前面建出来的表就留在库里，
+/// 而 `schema_version` 没有这一版——下次启动会再跑一遍，撞上「表已存在」永久卡住，
+/// 或把半套结构当完整迁移用下去。DuckDB 的 DDL 是事务性的，回滚能把半截结构收干净。
+fn apply_one(
+    conn: &Connection,
+    version: u32,
+    name: &str,
+    sql: &str,
+) -> Result<(), CoreError> {
+    conn.execute_batch("BEGIN TRANSACTION")
+        .map_err(|e| persistence_error(&format!("begin_{name}"), e))?;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let body = conn.execute_batch(sql).and_then(|()| {
         conn.execute(
             "INSERT INTO schema_version (version, name, applied_at) VALUES (?1, ?2, ?3)",
             [
@@ -90,13 +109,24 @@ pub fn apply_migrations(
                 &now as &dyn duckdb::ToSql,
             ],
         )
-        .map_err(|e| persistence_error("record_version", e))?;
+        .map(|_| ())
+    });
 
-        tracing::info!("Applied DuckDB migration {} (version {})", name, version);
-        applied += 1;
+    match body {
+        Ok(()) => conn
+            .execute_batch("COMMIT")
+            .map_err(|e| persistence_error(&format!("commit_{name}"), e)),
+        Err(error) => {
+            if let Err(rollback) = conn.execute_batch("ROLLBACK") {
+                tracing::warn!(
+                    migration = name,
+                    error = %rollback,
+                    "迁移失败后回滚也失败：该连接上的后续迁移不可信"
+                );
+            }
+            Err(persistence_error(name, error))
+        }
     }
-
-    Ok(applied)
 }
 
 /// 按路径创建 / 打开 DuckDB 文件并执行指定类型的迁移，返回本次应用条数。
@@ -206,6 +236,48 @@ mod tests {
             )
             .expect("查询存储后端");
         assert_eq!(backend, "duckdb");
+    }
+
+    /// 一条迁移中途失败必须整条回滚：半截结构留在库里、账本却没记版本，
+    /// 下次启动会撞「表已存在」或把半套结构当完整迁移用下去。
+    #[test]
+    fn failed_migration_rolls_back_partial_schema() {
+        let path = temp_db_path("rollback");
+        std::fs::create_dir_all(path.parent().expect("父目录")).expect("建目录");
+        let conn = Connection::open(&path).expect("打开分析库");
+        conn.execute_batch(
+            "CREATE TABLE schema_version (
+                version     INTEGER PRIMARY KEY,
+                name        TEXT NOT NULL,
+                applied_at  INTEGER NOT NULL
+            )",
+        )
+        .expect("建账本");
+
+        let error = apply_one(
+            &conn,
+            7,
+            "half_done",
+            "CREATE TABLE half_made (id BIGINT); SELECT * FROM no_such_table;",
+        )
+        .expect_err("语句失败必须报错");
+
+        let created: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'half_made'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("查表");
+        assert_eq!(created, 0, "失败迁移建出来的表必须被回滚掉");
+        let recorded: i64 = conn
+            .query_row("SELECT count(*) FROM schema_version", [], |row| row.get(0))
+            .expect("查账本");
+        assert_eq!(recorded, 0, "失败迁移不能留下版本记录");
+        assert!(
+            error.to_string().contains("half_done"),
+            "错误要指出是哪条迁移，实际：{error}"
+        );
     }
 
     /// 重跑必须幂等（账本落在 DuckDB 自己的 schema_version 表里）。

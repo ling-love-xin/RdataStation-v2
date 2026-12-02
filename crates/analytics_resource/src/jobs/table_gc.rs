@@ -129,6 +129,16 @@ async fn gc_project(root: &std::path::Path, grace: Duration) -> Result<GcReport,
         if finished {
             report.dropped += 1;
         } else {
+            // DROP 与结算之间又冒出引用：物理表已经删了，不能再留 `live` 骗读侧。
+            // 落 missing 后，读取/回退/检出都会明确拒绝，GC 下次只清元数据。
+            tracing::warn!(
+                snapshot = %candidate.snapshot_id,
+                "项目快照 DROP 后重新出现版本引用：物理表已删，快照落 missing"
+            );
+            let conn = pool.acquire().await.map_err(|e| e.to_string())?;
+            let inner = conn.inner().map_err(|e| e.to_string())?;
+            gc::mark_snapshot_missing(inner, &candidate.snapshot_id)
+                .map_err(|e| e.to_string())?;
             report.kept += 1;
         }
     }

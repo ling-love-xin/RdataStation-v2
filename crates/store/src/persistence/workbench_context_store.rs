@@ -352,14 +352,32 @@ impl WorkbenchContextStore {
     }
 
     /// 保存编辑器上下文
+    ///
+    /// 用 upsert 而不是 `INSERT OR REPLACE`：`OR REPLACE` 会先删整行再插，把
+    /// **结果集六列（`result_*`）** 一起写成新栈默认值（`LEGACY_RESULT_PANE_HEIGHT` +
+    /// 空串），等于旧写者存在那里的布局/列宽/筛选被一次保存抹掉。新栈本来就不参与
+    /// 结果集那一层，这里只更新自己拥有的列，`result_*` 交给仍然是它们主人的代码路径。
     pub fn save_editor_context(&self, context: &EditorContext) -> Result<(), CoreError> {
         self.with_connection(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO editor_contexts
+                "INSERT INTO editor_contexts
                  (id, connection_id, mode, channel, content, cursor_position, selection_start, selection_end,
                   toolbar, schema, tab_size, hard_tabs, result_height, result_column_order, result_column_widths,
                   result_column_hidden, result_column_frozen, updated_at_ms, result_saved_filter)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                 ON CONFLICT(id) DO UPDATE SET
+                     connection_id   = excluded.connection_id,
+                     mode            = excluded.mode,
+                     channel         = excluded.channel,
+                     content         = excluded.content,
+                     cursor_position = excluded.cursor_position,
+                     selection_start = excluded.selection_start,
+                     selection_end   = excluded.selection_end,
+                     toolbar         = excluded.toolbar,
+                     schema          = excluded.schema,
+                     tab_size        = excluded.tab_size,
+                     hard_tabs       = excluded.hard_tabs,
+                     updated_at_ms   = excluded.updated_at_ms",
                 params![
                     context.id,
                     context.connection_id,
@@ -823,6 +841,56 @@ mod tests {
         assert_eq!(loaded.cursor_position, 4);
         assert_eq!(loaded.selection_start, Some(1));
         assert_eq!(loaded.selection_end, Some(3));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 【B5 P-19】保存只能动自己拥有的列：旧写者留在 `result_*` 列里的东西不能被抹掉
+    ///
+    /// 触发路径：旧代码写过一行（结果集高度/列序/筛选都在），新栈打开同一文件再保存一次
+    /// （`row_from_saved` 交来的是「没存过」的默认形）。`INSERT OR REPLACE` 会把整行换成
+    /// 默认值——布局没了但界面看着正常，属静默数据丢失。
+    #[test]
+    fn saving_keeps_the_result_columns_an_old_writer_left_behind() {
+        let (dir, db) = temp_db("legacy_result_cols");
+        let store = open_store(&db);
+
+        store
+            .save_editor_context(&context("doc.sql", "sql"))
+            .expect("seed");
+        // 扮演旧写者：直接把结果集六列改成真实值（新栈不碰这些列）。
+        {
+            let raw = rusqlite::Connection::open(&db).expect("raw conn");
+            raw.execute(
+                "UPDATE editor_contexts
+                    SET result_height = 31.5,
+                        result_column_order = '[\"b\",\"a\"]',
+                        result_column_widths = '{\"a\":120}',
+                        result_column_hidden = '[\"c\"]',
+                        result_saved_filter = 'uid > 10',
+                        result_column_frozen = '[\"a\"]'
+                  WHERE id = 'doc.sql'",
+                [],
+            )
+            .expect("seed legacy result columns");
+        }
+
+        // 新栈保存：这六列在 `context()` 里全是默认形（18.0 / 空串）。
+        store
+            .save_editor_context(&context("doc.sql", "analysis"))
+            .expect("save again");
+
+        let loaded = store
+            .load_editor_context("doc.sql")
+            .expect("load")
+            .expect("存在");
+        assert_eq!(loaded.mode, "analysis", "自己拥有的列照常更新");
+        assert_eq!(loaded.result_height, 31.5, "结果集高度不能被覆盖");
+        assert_eq!(loaded.result_column_order, "[\"b\",\"a\"]");
+        assert_eq!(loaded.result_column_widths, "{\"a\":120}");
+        assert_eq!(loaded.result_column_hidden, "[\"c\"]");
+        assert_eq!(loaded.result_saved_filter, "uid > 10");
+        assert_eq!(loaded.result_column_frozen, "[\"a\"]");
 
         let _ = std::fs::remove_dir_all(dir);
     }

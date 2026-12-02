@@ -52,19 +52,57 @@ pub fn settings_path() -> PathBuf {
     config_dir().join("settings.json")
 }
 
-/// 从指定路径加载设置；文件不存在或解析失败时回退默认值（**不覆盖**坏文件）。
+/// 从指定路径加载设置；文件不存在时用默认值，**文件在但读不动**时先试 `.bak`，
+/// 仍不行才回退默认值并明确告警（不覆盖坏文件）。
 pub fn load_settings_from(path: &std::path::Path) -> Settings {
-    let settings = match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let migrated = migrate_editor_format_keys(&text);
-            serde_json::from_str(&migrated).unwrap_or_default()
+    let settings = if path.exists() {
+        match read_settings_file(path) {
+            Ok(settings) => settings,
+            Err(reason) => {
+                // 静默回退默认等于把用户配置全丢掉，还让人以为"设置没了"是本机问题；
+                // 先把坏因说出来，再尝试上一次保存留下的备份。
+                eprintln!(
+                    "[settings] {} 解析失败（{reason}）；原文件保持不动",
+                    path.display()
+                );
+                let backup = backup_path(path);
+                match read_settings_file(&backup) {
+                    Ok(settings) => {
+                        eprintln!(
+                            "[settings] 本次用备份 {} 的值恢复（下一次保存会覆盖主文件）",
+                            backup.display()
+                        );
+                        settings
+                    }
+                    Err(backup_reason) => {
+                        eprintln!(
+                            "[settings] 备份 {} 也不可用（{backup_reason}）；本次用默认值",
+                            backup.display()
+                        );
+                        Settings::default()
+                    }
+                }
+            }
         }
-        Err(_) => Settings::default(),
+    } else {
+        Settings::default()
     };
     // 取全部开关的进程内镜像随加载同步（执行网关在 tokio 线程里读它，见
     // `model::result_panel::fetch_all_now` 的注释）。
     crate::model::result_panel::publish_fetch_all(settings.result_panel.fetch_all);
     settings
+}
+
+/// 读一个设置文件并解析（含 JSON 级迁移）；错误带上可读原因。
+fn read_settings_file(path: &std::path::Path) -> Result<Settings, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读取失败：{e}"))?;
+    serde_json::from_str(&migrate_editor_format_keys(&text))
+        .map_err(|e| format!("JSON 解析失败：{e}"))
+}
+
+/// 上一次保存的备份路径：`settings.json` → `settings.json.bak`。
+fn backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("json.bak")
 }
 
 /// 【2026-11-19】旧 `editor.format_*` 三键 → `sql_format.*` 迁移（JSON 级预变换）。
@@ -114,27 +152,63 @@ pub fn load_settings() -> Settings {
     load_settings_from(&settings_path())
 }
 
-/// 保存到指定路径：**原子写**（临时文件 + rename）。
+/// 保存到指定路径：**原子写**（唯一临时文件 + fsync + rename），并留一份 `.bak`。
 ///
 /// 为什么不是直写：直写时进程在写一半退出，`settings.json` 就会是半截 JSON——
 /// 下次启动解析失败即回退默认，等于把用户配置全丢了。
+/// 为什么临时文件名带 pid + 纳秒：两个实例同时保存时，原来的固定 `json.tmp`
+/// 会被对方改写/删掉，最后 rename 上去的可能是一份别人的半截内容。
+/// 为什么先 `sync_all`：rename 只是改目录项，数据可能还在页缓存里；掉电后
+/// 会出现"文件存在但内容为新旧混合"的 JSON——比没有备份更难诊断。
 pub fn save_settings_to(path: &std::path::Path, settings: &Settings) -> Result<(), String> {
+    use std::io::Write;
+
     let dir = path
         .parent()
         .ok_or_else(|| format!("配置路径没有父目录：{}", path.display()))?;
     let text = serde_json::to_string_pretty(settings).map_err(|e| format!("序列化失败：{e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    let result = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&tmp, &text))
-        .and_then(|()| std::fs::rename(&tmp, path));
-    match result {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            // 失败的临时文件不留在用户配置目录里。
-            let _ = std::fs::remove_file(&tmp);
-            Err(format!("未能写入 {}：{e}", path.display()))
-        }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!(
+        "{}.{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("settings.json"),
+        std::process::id(),
+        stamp
+    ));
+
+    let write_tmp = std::fs::create_dir_all(dir)
+        .map_err(|e| format!("未能写入：建配置目录失败：{e}"))
+        .and_then(|()| {
+            let mut file = std::fs::File::create(&tmp)
+                .map_err(|e| format!("未能写入：建临时文件失败：{e}"))?;
+            file.write_all(text.as_bytes())
+                .map_err(|e| format!("未能写入：写临时文件失败：{e}"))?;
+            // 先把内容刷到磁盘，再让 rename 生效（否则掉电后可能拿到空/半截文件）。
+            file.sync_all()
+                .map_err(|e| format!("未能写入：刷盘失败：{e}"))
+        })
+        .and_then(|()| {
+            // 备份上一次的好文件；备份失败不阻断保存（没有备份也比不保存强）。
+            if path.exists() {
+                if let Err(e) = std::fs::copy(path, backup_path(path)) {
+                    eprintln!("[settings] 写备份失败（已跳过）：{e}");
+                }
+            }
+            Ok(())
+        })
+        .and_then(|()| {
+            std::fs::rename(&tmp, path)
+                .map_err(|e| format!("未能写入 {}：{e}", path.display()))
+        });
+
+    if let Err(error) = write_tmp {
+        // 失败的临时文件不留在用户配置目录里。
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
+    Ok(())
 }
 
 /// 上一次落盘失败的原因（不清除；下一次成功后自动清空）。
@@ -227,5 +301,55 @@ mod tests {
         let settings: super::Settings = serde_json::from_str(&migrated).unwrap();
         assert_eq!(settings.sql_format.keyword_case, "upper");
         assert_eq!(settings.sql_format.indent_width, 8);
+    }
+
+    /// 每次保存的文件路径（各用例独立目录，避免互相干扰）。
+    fn temp_settings_path(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rds_settings_persist_{}_{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建目录");
+        dir.join("settings.json")
+    }
+
+    /// 保存前先备份它要替换的那份文件：主文件被写坏时才有东西可回。
+    #[test]
+    fn save_backs_up_the_file_it_replaces() {
+        let path = temp_settings_path("backup");
+        std::fs::write(&path, r#"{"marker":"old"}"#).expect("预置旧文件");
+
+        super::save_settings_to(&path, &super::Settings::default()).expect("保存");
+
+        let backup = std::fs::read_to_string(super::backup_path(&path)).expect("读备份");
+        assert_eq!(backup, r#"{"marker":"old"}"#, "备份必须是上一次文件的原文");
+        let text = std::fs::read_to_string(&path).expect("读主文件");
+        serde_json::from_str::<serde_json::Value>(&text).expect("主文件必须是合法 JSON");
+    }
+
+    /// 主文件是半截 JSON 时用备份的值，并且**不覆盖**坏文件（留给用户/诊断）。
+    #[test]
+    fn broken_main_file_falls_back_to_the_backup() {
+        let path = temp_settings_path("broken");
+        let good = serde_json::to_string(&super::Settings::default()).expect("序列化默认值");
+        std::fs::write(super::backup_path(&path), &good).expect("写备份");
+        std::fs::write(&path, "{ \"appearance\": {").expect("写坏主文件");
+
+        let loaded = super::load_settings_from(&path);
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("读坏文件"),
+            "{ \"appearance\": {",
+            "加载不得改写坏文件"
+        );
+        let loaded_value =
+            serde_json::to_value(&loaded).expect("序列化加载结果");
+        let backup_value: serde_json::Value =
+            serde_json::from_str(&good).expect("解析备份内容");
+        assert_eq!(
+            loaded_value, backup_value,
+            "坏主文件必须回落到备份的值，而不是静默默认"
+        );
     }
 }
