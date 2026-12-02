@@ -57,6 +57,9 @@ mod dialect;
 /// 状态栏三段详情弹层（文件信息 / 转到行列 / 选区详情）——刀 10 的数据面接上交互后拆出
 mod status_dialogs;
 
+/// 缩进的两条"转换"动作（从内容检测 / 换成空格 / 换成制表符）——刀 13 接 VSCode 口径后拆出
+mod indent;
+
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
 /// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
@@ -70,6 +73,10 @@ pub enum HostCommandArgs {
     TranslateTo { from: Option<String>, to: String },
     /// 状态栏行尾段选了另一项：宿主据此改 `Doc.newline`（磁盘格式是宿主的存储）
     Newline(editor_model::doc::Newline),
+    /// 状态栏编码段选了一项：`doc.reopen-encoding` 按它重读磁盘，`doc.save-encoding` 按它写盘
+    ///
+    /// 两个 tag 共用这一个参数：语义由 tag 决定，编码只是"这次用哪一档"（`Encoding::ALL` 唯一来源）。
+    Encoding(editor_model::doc::Encoding),
 }
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
@@ -898,6 +905,38 @@ impl EditorView {
         );
     }
 
+    /// 状态栏编码段选了「用其他编码重新打开」：交宿主按该编码重读磁盘
+    ///
+    /// 重开等于丢弃未保存改动——是否提示由宿主判（脏文档宿主要拒绝或先确认，UI 不猜）。
+    pub fn request_reopen_encoding(
+        &self,
+        encoding: editor_model::doc::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fire_args(
+            "doc.reopen-encoding",
+            Some(HostCommandArgs::Encoding(encoding)),
+            window,
+            cx,
+        );
+    }
+
+    /// 状态栏编码段选了「以其他编码保存」：交宿主按该编码写给磁盘（正文不动）
+    pub fn request_save_encoding(
+        &self,
+        encoding: editor_model::doc::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fire_args(
+            "doc.save-encoding",
+            Some(HostCommandArgs::Encoding(encoding)),
+            window,
+            cx,
+        );
+    }
+
     /// 磁盘格式（编码 + 换行）；`None` = 未命名草稿（状态栏不摆两格）
     pub fn format(&self) -> Option<editor_model::doc::FileFormat> {
         self.panel.doc().format()
@@ -911,6 +950,12 @@ impl EditorView {
     ) {
         self.panel.set_doc_format(format);
         cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+    }
+
+    /// 宿主改写磁盘字节数后回写快照（重开 / 以指定编码保存后文件大小会变）
+    pub fn set_doc_disk_bytes(&mut self, bytes: Option<u64>, cx: &mut Context<Self>) {
+        self.panel.set_doc_disk_bytes(bytes);
         cx.notify();
     }
 

@@ -203,6 +203,25 @@ impl EditorView {
                         entity.clone(),
                     ));
                 }
+                Some(status_bar::SegmentAction::PickEncoding) => {
+                    // 当前编码取面板的磁盘格式快照；未命名草稿没有格式 → 退回纯文字
+                    match self.format() {
+                        Some(format) => {
+                            row = row.child(crate::chrome::status_pickers::render_encoding(
+                                Some(format),
+                                entity.clone(),
+                            ));
+                        }
+                        None => {
+                            row = row.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(tone_color(segment.tone, theme))
+                                    .child(segment.text.clone()),
+                            );
+                        }
+                    }
+                }
                 Some(status_bar::SegmentAction::FileInfo) => {
                     // 外层只摆磁盘大小，点开才是三项事实（磁盘 / 内存字节数 / 总行数）
                     row = row.child(segment_button(
@@ -210,7 +229,7 @@ impl EditorView {
                         segment.text.clone(),
                         "文件信息（磁盘大小 / 字节数 / 总行数）",
                         entity.clone(),
-                        EditorView::open_file_info_dialog,
+                        EditorView::open_file_info_sheet,
                     ));
                 }
                 Some(status_bar::SegmentAction::GotoPosition) => {
@@ -219,7 +238,7 @@ impl EditorView {
                         segment.text.clone(),
                         "转到行列（输入行号或「行:列」）",
                         entity.clone(),
-                        EditorView::open_goto_dialog,
+                        EditorView::open_goto_sheet,
                     ));
                 }
                 Some(status_bar::SegmentAction::SelectionStat) => {
@@ -228,7 +247,7 @@ impl EditorView {
                         segment.text.clone(),
                         "选区详情（起止行列 / 行数 / 字符数）",
                         entity.clone(),
-                        EditorView::open_selection_dialog,
+                        EditorView::open_selection_sheet,
                     ));
                 }
                 // 编码 / 不可见字符两段的弹层随后一刀接上；在此之前按纯文字摆，

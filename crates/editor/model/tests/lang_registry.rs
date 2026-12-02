@@ -7,13 +7,13 @@ use rds_editor_model::lang::{
 use rds_editor_model::lang::registry::LangRegistry;
 
 #[test]
-fn four_builtins_are_registered_with_distinct_ids() {
+fn every_builtin_is_registered_with_a_distinct_id() {
     let all = LangRegistry::new().all();
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 5, "plain / sql / python / json / markdown");
     let mut ids: Vec<&str> = all.iter().map(|profile| profile.id.as_str()).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 4, "id 必须互不相同: {ids:?}");
+    assert_eq!(ids.len(), 5, "id 必须互不相同: {ids:?}");
     assert_eq!(LangRegistry::new().get(registry::PLAIN).map(|p| p.label), Some("纯文本"));
     assert_eq!(LangRegistry::new().get(registry::SQL).map(|p| p.label), Some("SQL"));
     assert_eq!(
@@ -21,8 +21,33 @@ fn four_builtins_are_registered_with_distinct_ids() {
         Some("Python")
     );
     assert_eq!(
+        LangRegistry::new().get(registry::JSON).map(|p| p.label),
+        Some("JSON")
+    );
+    assert_eq!(
         LangRegistry::new().get(registry::MARKDOWN).map(|p| p.label),
         Some("Markdown")
+    );
+}
+
+#[test]
+fn json_owns_the_json_family_and_highlights_with_tree_sitter() {
+    let json = LangRegistry::new().get(registry::JSON).expect("json 已注册");
+    assert_eq!(
+        json.highlight,
+        HighlightPlan::TreeSitter { lang: "json" },
+        "本构建编进了 tree-sitter-json，JSON 不该再当纯文本"
+    );
+    assert_eq!(json.comment, CommentSyntax::NONE, "标准 JSON 没有行注释");
+    assert_eq!(json.fold, FoldPlan::CODE);
+    // `.json` 已从纯文本的扩展名清单里摘掉，两个档案不能同时认领它
+    assert_eq!(
+        LangRegistry::new().by_extension("json").map(|p| p.id),
+        Some(registry::JSON)
+    );
+    assert_eq!(
+        LangRegistry::new().resolve("json").map(|p| p.id),
+        Some(registry::JSON)
     );
 }
 

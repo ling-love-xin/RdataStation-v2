@@ -168,6 +168,8 @@ struct FakeFile {
     files: Mutex<HashMap<String, String>>,
     /// 写口收到的内容（另存为要断言「写出来的就是编辑器里的当前文本」）
     writes: Mutex<Vec<(String, String)>>,
+    /// 写口收到的格式（`Save with Encoding` 要断言"落盘时用的是所选编码"）
+    write_formats: Mutex<Vec<(String, FileFormat)>>,
     /// 声明的文件大小（档位用例：真造 50 MiB 文本没有意义，`size()` 在真端口里本来就
     /// 是独立于 `read()` 的 `fs::metadata`，替身也要能独立声明）
     sizes: Mutex<HashMap<String, u64>>,
@@ -185,6 +187,7 @@ impl FakeFile {
                     .collect(),
             ),
             writes: Mutex::new(Vec::new()),
+            write_formats: Mutex::new(Vec::new()),
             sizes: Mutex::new(HashMap::new()),
             reads: Mutex::new(Vec::new()),
         }
@@ -238,9 +241,12 @@ impl FilePort for FakeFile {
             })
             .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
     }
-    fn write(&self, path: &str, text: &str, _format: FileFormat) -> Result<(), ContractError> {
+    fn write(&self, path: &str, text: &str, format: FileFormat) -> Result<(), ContractError> {
         if let Ok(mut writes) = self.writes.lock() {
             writes.push((path.to_string(), text.to_string()));
+        }
+        if let Ok(mut formats) = self.write_formats.lock() {
+            formats.push((path.to_string(), format));
         }
         Ok(())
     }
@@ -1810,6 +1816,170 @@ fn reloading_a_pathless_document_is_refused(cx: &mut TestAppContext) {
     assert!(
         error.contains("落点"),
         "拒绝理由要说明没有磁盘版本可读，实际：{error}"
+    );
+}
+
+// ---------- 刀 12：状态栏编码段（Reopen / Save with Encoding） ----------
+
+/// `Reopen with Encoding`：按指定编码重读磁盘，整篇换缓冲区并把格式改成实际识别到的档。
+///
+/// 为什么让磁盘先变一版再重开：缓冲区与磁盘不同才看得出"重开真的重新读了盘"，
+/// 否则内容恰好相同，就算命令没落地也照样通过。
+#[gpui_kit::test]
+fn reopening_with_another_encoding_rereads_the_disk_and_swaps_the_buffer(cx: &mut TestAppContext) {
+    use editor_model::doc::Encoding;
+
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/gbk.sql", "select 1;")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/gbk.sql"), false, Some("c1"), window, cx)
+            .expect("打开文件")
+            .key
+    });
+    let view = gateway.view_of(&key).expect("面板在");
+    file.put("D:/proj/gbk.sql", "select 2; -- 按 GBK 重读的磁盘版");
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.request_reopen_encoding(Encoding::Gbk, window, view_cx);
+        });
+    });
+    // 正文回写在 `window.defer` 里（命令分发退栈后才改视图，见网关注释）
+    cx.run_until_parked();
+
+    let text = cx.update(|_, cx| gateway.text_of(&key, cx)).expect("内容可读");
+    assert_eq!(text, "select 2; -- 按 GBK 重读的磁盘版", "重开必须整篇换成磁盘版");
+    let format = cx.update(|_, cx| view.read(cx).format());
+    assert_eq!(
+        format.map(|format| format.encoding),
+        Some(Encoding::Gbk),
+        "格式要跟着换成 GBK（状态栏编码格读这一份）"
+    );
+    assert!(
+        !cx.update(|_, _cx| gateway.documents()[0].dirty),
+        "重开后与磁盘一致，store 不得仍脏"
+    );
+    assert!(
+        !cx.update(|_, cx| view.read(cx).panel().dirty()),
+        "视图脏标也必须同帧翻回"
+    );
+}
+
+/// 脏缓冲区上重开必须被拒：重开等于丢弃未保存改动，宿主这一层不替用户做决定。
+///
+/// 拒绝原因要走到座（工作台据此弹错误通知）——只回 `Ran::Failed` 的话用户什么都看不见。
+#[gpui_kit::test]
+fn reopening_with_another_encoding_is_refused_while_the_buffer_is_dirty(cx: &mut TestAppContext) {
+    use editor_model::doc::Encoding;
+    use workbench::editor_seam::EditorSignal;
+
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let (gateway, cx) = boot_with_file(cx, exec, file);
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .expect("打开文件")
+            .key
+    });
+    let view = gateway.view_of(&key).expect("面板在");
+    // 造一次真正的用户改动（`replace_text` 走内核 Change → 变更出口把 store 标脏）
+    let body = cx.update(|_, cx| view.read(cx).body().clone());
+    cx.update(|window, cx| {
+        body.update(cx, |body, body_cx| {
+            body.replace_text("select 1; -- 还没保存的改动", window, body_cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|_, _cx| gateway.documents()[0].dirty),
+        "夹具前提：这次改动必须真的把文档标脏"
+    );
+
+    // 先挂座再发命令：失败原因是在 defer 里 emit 的，座必须已在订阅侧
+    let seat = cx.update(|_, cx| gateway.signals(&key, cx)).expect("已开文档必须有座");
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.request_reopen_encoding(Encoding::Utf8, window, view_cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.update(|_, cx| gateway.text_of(&key, cx)).expect("内容可读"),
+        "select 1; -- 还没保存的改动",
+        "被拒之后缓冲区一个字都不许动"
+    );
+    let pending = cx.update(|_, cx| seat.read(cx).pending().to_vec());
+    assert!(
+        pending.iter().any(|signal| matches!(
+            signal,
+            EditorSignal::ExecutionFailed { reason, .. } if reason.contains("未保存改动")
+        )),
+        "拒绝原因要走到座（工作台据此弹通知），实际：{pending:?}"
+    );
+}
+
+/// `Save with Encoding`：按所选编码写回当前路径、正文取视图此刻的内容、换行沿用原值。
+///
+/// 三件事一起钉：写出来的**编码**是所选档、写出来的**正文**是缓冲区里的当前文本、
+/// 写完后文档的磁盘格式与脏标一起更新（否则下次普通保存又回到旧编码 / 状态栏仍说脏）。
+#[gpui_kit::test]
+fn saving_with_another_encoding_writes_with_it_and_keeps_the_text(cx: &mut TestAppContext) {
+    use editor_model::doc::{Encoding, Newline};
+
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let (gateway, cx) = boot_with_file(cx, exec, Arc::clone(&file));
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+            .expect("打开文件")
+            .key
+    });
+    let view = gateway.view_of(&key).expect("面板在");
+    // 缓冲里改成"用户想存出去的那一版"（走内核 Change：脏标与正文都变）
+    let body = cx.update(|_, cx| view.read(cx).body().clone());
+    cx.update(|window, cx| {
+        body.update(cx, |body, body_cx| {
+            body.replace_text("select 2; -- 用 GBK 存", window, body_cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.request_save_encoding(Encoding::Gbk, window, view_cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let format = file
+        .write_formats
+        .lock()
+        .expect("锁没坏")
+        .last()
+        .cloned()
+        .expect("应以所选编码写过盘");
+    assert_eq!(format.0, "D:/proj/a.sql", "写回的是文档当前路径");
+    assert_eq!(format.1.encoding, Encoding::Gbk, "落盘编码必须是所选的 GBK");
+    assert_eq!(format.1.newline, Newline::Lf, "换行沿用原来那一档，不跟着一起换");
+    assert_eq!(
+        file.written("D:/proj/a.sql").as_deref(),
+        Some("select 2; -- 用 GBK 存"),
+        "写出去的是缓冲区此刻的正文"
+    );
+    let now = cx.update(|_, cx| view.read(cx).format());
+    assert_eq!(
+        now.map(|format| format.encoding),
+        Some(Encoding::Gbk),
+        "写完文档格式要换成 GBK（否则下次普通保存又回 UTF-8）"
+    );
+    assert!(
+        !cx.update(|_, _cx| gateway.documents()[0].dirty),
+        "写盘成功即与磁盘一致，脏标翻回"
     );
 }
 

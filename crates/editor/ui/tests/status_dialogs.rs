@@ -23,6 +23,8 @@ use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 
 fn draw(cx: &mut gpui_kit::VisualTestContext) {
     cx.update(|window, cx| {
+        // 锚定层（菜单 / sheet）的定位在 `refresh` 那一拍才算出来；只 `draw` 会让内容层不挂
+        window.refresh();
         window.draw(cx).clear(cx);
     });
 }
@@ -110,15 +112,18 @@ fn selection_rows_cover_start_end_lines_chars_and_longest() {
     assert_eq!(rows[4].1, "20 字符", "最长一行正是状态栏'列'那一格的来源");
 }
 
-/// 三段入口真接线：点状态栏那三格，窗口里必须真开一个对话框（不是只画了个按钮）。
+/// 三段入口真接线：点状态栏那三格，窗口里必须真开一个 sheet（不是只画了个按钮）。
+///
+/// 口径变更（刀 13）：这三格从居中 `Dialog` 改成右侧 `Sheet`——状态栏详情是"看一眼就走"
+/// 的轻交互，不该压暗整个正文；断言也随之从 `has_active_dialog` 换成 `has_active_sheet`。
 #[gpui_kit::test]
-fn each_status_segment_opens_its_dialog(cx: &mut TestAppContext) {
+fn each_status_segment_opens_its_sheet(cx: &mut TestAppContext) {
     use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity, Modifiers};
 
     cx.update(gpui_kit::init);
-    // 对话框归窗口 Root 的插件层：不装这一层，`open_dialog` 会当场报 state 缺失
+    // 抽屉归窗口 Root 的插件层：不装这一层，`open_sheet` 会当场报 state 缺失
     cx.update(gpui_kit::component::init);
     let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
@@ -144,9 +149,9 @@ fn each_status_segment_opens_its_dialog(cx: &mut TestAppContext) {
             .debug_bounds(id)
             .unwrap_or_else(|| panic!("{id} 必须真画进状态栏"));
         cx.simulate_click(bounds.center(), Modifiers::default());
-        let opened = cx.update(|window, cx| window.has_active_dialog(cx));
-        assert!(opened, "点 {id} 必须开一个对话框，而不是只画个按钮");
-        cx.update(|window, cx| window.close_all_dialogs(cx));
+        let opened = cx.update(|window, cx| window.has_active_sheet(cx));
+        assert!(opened, "点 {id} 必须开一个右侧抽屉，而不是只画个按钮");
+        cx.update(|window, cx| window.close_sheet(cx));
     }
 
     // 选区段：先造一段选区，它才出现在状态栏；点它开的是"选区详情"
@@ -158,10 +163,118 @@ fn each_status_segment_opens_its_dialog(cx: &mut TestAppContext) {
         .expect("有选区时状态栏必须摆选区统计段");
     cx.simulate_click(bounds.center(), Modifiers::default());
     assert!(
-        cx.update(|window, cx| window.has_active_dialog(cx)),
-        "点选区统计必须开详情框"
+        cx.update(|window, cx| window.has_active_sheet(cx)),
+        "点选区统计必须开详情抽屉"
     );
-    cx.update(|window, cx| window.close_all_dialogs(cx));
+    cx.update(|window, cx| window.close_sheet(cx));
+}
+
+/// 编码段落地：有磁盘格式时，这一段是**可点的选择器触发器**，不是一段死文字。
+///
+/// 菜单里的候选不做无头断言：`DropdownMenu` 的菜单实体挂在窗口锚定层上，本项目的测试壳
+/// （`Root` + `add_window_view`）在 headless 下点不开它——`window.refresh()` 后连画
+/// 两帧，`debug_bounds("editor-save-GBK")` 仍为 `None`；vendor 自测
+/// （`vendor/gpui-component/src/popover.rs:892`）用的是自家 `test_redraw` 且 harness 不包
+/// `Root`。候选的可达性改由真机点验，见 `docs/architecture/editor/editor-m7-backlog.md` §12.12。
+#[gpui_kit::test]
+fn encoding_segment_renders_a_picker_trigger(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
+    use gpui_kit::{AppContext as _, Entity};
+
+    cx.update(gpui_kit::init);
+    cx.update(gpui_kit::component::init);
+    let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            EditorView::new(
+                panel_with_file_facts(),
+                &SQL_PROFILE,
+                "SELECT a;\n",
+                window,
+                cx,
+            )
+        });
+        *slot_in.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+
+    let trigger = cx
+        .debug_bounds("editor-encoding")
+        .expect("有磁盘格式时编码段必须真摆出来（不是纯文字）");
+    assert!(
+        trigger.size.width > gpui_kit::px(0.),
+        "编码段触发器要有宽，不能是零宽占位"
+    );
+
+    // 草稿（无磁盘格式）时这一段退回纯文字：没有触发器就不该有可点区域
+    let (_draft_root, mut draft_cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            let panel = EditorPanel::new(
+                DocumentId::new("doc-draft"),
+                SpecView::new(Shape::Single, SQL),
+                DocView::new("未命名.sql", 1),
+                SessionView::new(BackendKind::Connection, "本地 DuckDB"),
+            );
+            EditorView::new(panel, &SQL_PROFILE, "SELECT a;\n", window, cx)
+        });
+        Root::new(view, window, cx)
+    });
+    draw(&mut draft_cx);
+    assert!(
+        draft_cx.debug_bounds("editor-encoding").is_none(),
+        "没落过盘的草稿不该出现编码选择器"
+    );
+}
+
+/// 两个入口各发什么命令：编码是动态值，必须随 `args` 带出去（不能塞进 `tag`）。
+#[gpui_kit::test]
+fn encoding_requests_carry_the_chosen_encoding(cx: &mut TestAppContext) {
+    use rds_editor_ui::panel::{HostCommand, HostCommandArgs};
+
+    cx.update(gpui_kit::init);
+    let fired: Rc<RefCell<Vec<(&'static str, Option<HostCommandArgs>)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let sink = {
+        let fired = Rc::clone(&fired);
+        move |command: HostCommand, _: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+            fired.borrow_mut().push((command.tag, command.args.clone()));
+        }
+    };
+    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(
+            panel_with_file_facts(),
+            &SQL_PROFILE,
+            "SELECT a;\n",
+            window,
+            cx,
+        )
+        .with_command_sink(sink)
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.request_reopen_encoding(Encoding::Gbk, window, view_cx);
+            view.request_save_encoding(Encoding::Utf16Le, window, view_cx);
+        });
+    });
+
+    assert_eq!(        *fired.borrow(),
+        vec![
+            (
+                "doc.reopen-encoding",
+                Some(HostCommandArgs::Encoding(Encoding::Gbk))
+            ),
+            (
+                "doc.save-encoding",
+                Some(HostCommandArgs::Encoding(Encoding::Utf16Le))
+            ),
+        ],
+        "两个入口各发一条带编码参数的宿主命令"
+    );
 }
 
 /// 转到行列端到端：解析 → `reveal`（对话框按钮与这条断言走同一个入口）。

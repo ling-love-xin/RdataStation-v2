@@ -1,4 +1,4 @@
-// 责任: 语言注册表——内建四个语言档案（plain / sql / python / markdown）+ 三种查表方式
+// 责任: 语言注册表——内建语言档案（plain / sql / python / json / markdown）+ 三种查表方式
 // （按 id、按扩展名、按路径）；查不到就是 `None`，不静默兜底成别的语言。
 //
 // 边界（设计 §7 / §10.2）：
@@ -21,13 +21,17 @@ use crate::lang::{
 pub const PLAIN: LangId = LangId::new("plain");
 pub const SQL: LangId = LangId::new("sql");
 pub const PYTHON: LangId = LangId::new("python");
+pub const JSON: LangId = LangId::new("json");
 pub const MARKDOWN: LangId = LangId::new("markdown");
 
 /// SQL 扩展名（沿用现状 `mode::SQL_EXTENSIONS` 的清单）
 const SQL_EXTENSIONS: &[&str] = &["sql", "mysql", "pgsql", "psql", "ddl", "tsql"];
 const PYTHON_EXTENSIONS: &[&str] = &["py", "pyw"];
+/// JSON 家族（`jsonc` / `geojson` 共用同一份 grammar 与同一套折叠口径）
+const JSON_EXTENSIONS: &[&str] = &["json", "jsonc", "geojson"];
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown"];
-const PLAIN_EXTENSIONS: &[&str] = &["txt", "log", "csv", "json", "yaml", "yml", "toml", "ini"];
+// `json` 已独立成档（本构建编进了 `tree-sitter-json`），纯文本不再认领它
+const PLAIN_EXTENSIONS: &[&str] = &["txt", "log", "csv", "yaml", "yml", "toml", "ini"];
 
 /// `jedi-language-server` 的首选与回退（现状 `ports/editor_lsp.rs` 实测口径：
 /// 0.4x 起包内没有 `__main__`，`python -m jedi_language_server` 会 "No module named ...__main__"）
@@ -97,6 +101,25 @@ pub const PYTHON_PROFILE: LangProfile = LangProfile {
     fold: FoldPlan::CODE,
 };
 
+/// JSON：本构建编进了 `tree-sitter-json`（`gpui-kit` 的 `tree-sitter` 特性 → `Language::all()`
+/// 含 `json`），所以它不再落进纯文本，而是真上色 + 按括号折叠。
+///
+/// 注释口径取 `NONE`：标准 JSON 没有注释，`Ctrl+/` 往 `{}` 里写 `//` 会直接写坏文件；
+/// `jsonc` 的注释由 grammar 自己着色，不需要行注释前缀。
+pub const JSON_PROFILE: LangProfile = LangProfile {
+    id: JSON,
+    label: "JSON",
+    extensions: JSON_EXTENSIONS,
+    highlight: HighlightPlan::TreeSitter { lang: "json" },
+    // JSON 生态的通行缩进是 2 空格（`prettier` / `JSON.stringify(v, null, 2)` 同口径）
+    indent: IndentRules::spaces_2(),
+    completion: &[],
+    lsp: LspPolicy::Off,
+    runnables: &[],
+    comment: CommentSyntax::NONE,
+    fold: FoldPlan::CODE,
+};
+
 pub const MARKDOWN_PROFILE: LangProfile = LangProfile {
     id: MARKDOWN,
     label: "Markdown",
@@ -110,11 +133,13 @@ pub const MARKDOWN_PROFILE: LangProfile = LangProfile {
     fold: FoldPlan::INDENT,
 };
 
-/// 注册顺序 = 状态栏 / 语言选择列表的顺序
+/// 注册顺序（`plain` 固定第一）。状态栏语言列表另行按展示名排序，
+/// 本表顺序只保证"纯文本永远在最前"和"id 查表稳定"。
 pub const BUILTINS: &[LangProfile] = &[
     PLAIN_PROFILE,
     SQL_PROFILE,
     PYTHON_PROFILE,
+    JSON_PROFILE,
     MARKDOWN_PROFILE,
 ];
 

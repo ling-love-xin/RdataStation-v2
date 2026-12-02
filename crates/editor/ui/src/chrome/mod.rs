@@ -23,6 +23,7 @@ pub mod menu;
 pub mod mode_picker;
 pub mod sql_panel;
 pub mod status_bar;
+pub mod status_menu;
 pub mod status_pickers;
 pub mod template_picker;
 pub mod toolbar;
@@ -83,21 +84,10 @@ pub const TEMPLATE_PICKER_WIDTH: f32 = 18.0;
 /// 内置 6 条 + 用户自建若干：超过就滚动，不让弹层顶到窗口底（与自定义面板同口径）。
 pub const TEMPLATE_PICKER_MAX_HEIGHT: f32 = 24.0;
 
-/// 语言选择面板的最小宽（10rem = 160px @16px 基准）
-///
-/// 只摆档案名一行一个（最长「纯文本」3 字），10rem 已经足够宽；定这个下限是为了让
-/// 弹层不比状态栏里那个触发器窄太多（弹出面板比按钮还窄会像"点错了"）。
-pub const LANGUAGE_PICKER_MIN_WIDTH: f32 = 10.0;
-
-/// 行尾选择弹层的最小宽（8rem = 128px @16px 基准）
-///
-/// 只有 `LF` / `CRLF` 两行，比语言选择器再窄一档；下限只是不让弹层窄于触发器。
-pub const NEWLINE_PICKER_MIN_WIDTH: f32 = 8.0;
-
-/// 缩进选择弹层的最小宽（10rem = 160px @16px 基准）
-///
-/// 四行（`Spaces: 2/4/8` + `Tab`），与语言选择器同宽。
-pub const INDENT_PICKER_MIN_WIDTH: f32 = 10.0;
+// 状态栏"选项型"入口（语言 / 方言 / 行尾 / 缩进 / 编码）自刀 13 起统一改走组件库原生
+// `DropdownMenu`（`Button::dropdown_menu_with_anchor(Anchor::BottomLeft, …)`），菜单宽度由
+// `PopupMenu` 按内容自适应，不再逐段手写下限——原先的 `LANGUAGE_PICKER_MIN_WIDTH` /
+// `NEWLINE_PICKER_MIN_WIDTH` / `INDENT_PICKER_MIN_WIDTH` / `ENCODING_PICKER_MIN_WIDTH` 已随之删除。
 
 // 模式入口自刀 10-补 起改用组件库原生 `DropdownMenu`（旧栈同范式），菜单宽度由组件库
 // 按内容自适应，不再需要自定义下限——原先的 `MODE_PICKER_MIN_WIDTH` 已随之删除。
