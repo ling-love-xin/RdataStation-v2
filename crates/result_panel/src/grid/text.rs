@@ -90,7 +90,7 @@ impl ResultGridDelegate {
                         Some(value) => Cow::Owned(value.as_text()),
                     });
                 }
-                self.rows.text_cow(data_ix, column)
+                self.data_text_cow(data_ix, column)
             }
             RowRef::Local(id) => self.local_cell(id, column).map(Cow::Borrowed),
             // 【刀3 / 分层 2026-11-27】数组子行：只有被展开的那一列有值（其它列空白，
@@ -395,8 +395,8 @@ impl ResultGridDelegate {
     /// 【C8d2】矩阵口径列统计（表头菜单 / 列统计弹窗用）：与 [`Self::column_stats`]
     /// 同一基（`rows` 全量数据行，含被删行），NULL 走 validity 位图。
     pub fn column_stats_matrix(&self, column: usize) -> ColumnStats {
-        let values: Vec<String> = (0..self.rows.len())
-            .map(|data_ix| self.rows.text_at(data_ix, column).unwrap_or_default())
+        let values: Vec<String> = (0..self.data_len())
+            .map(|data_ix| self.data_text_at(data_ix, column).unwrap_or_default())
             .collect();
         column_stats_from_values_with(&values, Some(&self.column_null_flags(column)))
     }
@@ -405,11 +405,10 @@ impl ResultGridDelegate {
     /// 给只拿得到 `&delegate.rows` 的矩阵口径统计（表头 / 右键菜单 / 统计弹窗）用。
     /// 本地行 / 数组子行不在 `rows` 里，不占位。
     pub fn column_null_flags(&self, column: usize) -> Vec<bool> {
-        (0..self.rows.len())
+        (0..self.data_len())
             .map(|data_ix| {
                 let text = self
-                    .rows
-                    .text_cow(data_ix, column)
+                    .data_text_cow(data_ix, column)
                     .unwrap_or(Cow::Borrowed(""));
                 self.nulls.is_null(data_ix, column, text.as_ref())
             })
@@ -477,7 +476,7 @@ impl ResultGridDelegate {
         match reference {
             RowRef::Data(data_ix) => visible
                 .into_iter()
-                .filter_map(|d| self.rows.text_cow(data_ix, d))
+                .filter_map(|d| self.data_text_cow(data_ix, d))
                 .map(Cow::into_owned)
                 .collect(),
             RowRef::Local(id) => self

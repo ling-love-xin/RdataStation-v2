@@ -263,6 +263,8 @@ impl TableDelegate for ResultGridDelegate {
         // 就是视口容量（DBeaver `getVisibleGridHeight()`），所以 `len` 必须跟着存。
         self.visible_top = visible_range.start;
         self.visible_len = visible_range.len();
+        // 【D1a-4】落表档在这里预取可见窗口（`&mut`，渲染期只借不改）；内存档是空操作
+        self.prefetch_window();
         // 【行号槽宽】真值在 `computeHeaderSizes` 里逐行量行号文本宽、clamp 后「只在变大时」
         // 改槽宽（`LightGrid.java:1884-1897`）。这里取同一处时机（滚动/筛选/排序都会回调），
         // 只量这一屏（视口容量几十行），量到更宽才 notify——否则每帧都会触发重排。
