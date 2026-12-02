@@ -48,6 +48,9 @@ pub(crate) struct ExportBody {
 
 /// DuckDB 导出每批转多少行（峰值 ≈ 这批的 JSON 值，约 10k × 列数 × 几十字节）
 const DUCK_EXPORT_BATCH: usize = 10_000;
+/// 含 BLOB 列时的每批行数：一个 1 MiB 的内联字节转成十六进制就是 2 MiB，
+/// 64 行封顶约 128 MiB 的临时 JSON，不把 10k 行的二进制一次摊在堆上。
+const DUCK_EXPORT_BLOB_BATCH: usize = 64;
 
 /// 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）后的 stem。
 pub(crate) fn export_stem(entry: &ResultEntry, index: usize, format: ExportFormat) -> String {
@@ -73,6 +76,19 @@ pub(crate) struct DuckExportPlan {
     pub select: Option<String>,
     order: Vec<usize>,
     shapes: Vec<DuckShape>,
+    /// 这批计划里是否有 BLOB 列（有则降低每批行数，二进制内联字节 × 批量不能失控）
+    binary: bool,
+}
+
+impl DuckExportPlan {
+    /// 按计划选批量：普通列 10k，含 BLOB 降到 64（见 `DUCK_EXPORT_BLOB_BATCH`）。
+    pub(crate) fn batch_rows(&self) -> usize {
+        if self.binary {
+            DUCK_EXPORT_BLOB_BATCH
+        } else {
+            DUCK_EXPORT_BATCH
+        }
+    }
 }
 
 /// 口径：
@@ -87,6 +103,7 @@ pub(crate) fn duckdb_export_plan(
     names: &[String],
     order: &[usize],
     column_types: &[Option<ColumnType>],
+    allow_binary: bool,
 ) -> DuckExportPlan {
     let order: Vec<usize> = order
         .iter()
@@ -102,7 +119,7 @@ pub(crate) fn duckdb_export_plan(
         .iter()
         .map(|&column| names[column].clone())
         .collect();
-    let shapes = column_shapes(rows, &order);
+    let shapes = column_shapes(rows, &order, allow_binary);
     let types: Vec<String> = order
         .iter()
         .zip(&shapes)
@@ -138,12 +155,16 @@ pub(crate) fn duckdb_export_plan(
             .collect::<Vec<_>>()
             .join(", ")
     });
+    let shapes_has_binary = shapes
+        .iter()
+        .any(|shape| matches!(shape, DuckShape::Binary));
     DuckExportPlan {
         columns,
         types,
         select,
         order,
         shapes,
+        binary: shapes_has_binary,
     }
 }
 
@@ -345,6 +366,7 @@ fn column_type(
     match shape {
         DuckShape::Bool => "BOOLEAN".to_string(),
         DuckShape::Text => "VARCHAR".to_string(),
+        DuckShape::Binary => "BLOB".to_string(),
         DuckShape::Number => {
             for row in 0..rows.len() {
                 match rows.cell(row, column) {
@@ -384,11 +406,14 @@ enum DuckShape {
     Number,
     Bool,
     Text,
+    /// 整列都是带内联字节的 BLOB（只有 Parquet 导出允许：XLSX 扩展不认 BLOB）
+    Binary,
 }
 
 fn column_shapes(
     rows: &result_panel::store::Rows,
     order: &[usize],
+    allow_binary: bool,
 ) -> Vec<DuckShape> {
     use cell::CellValue;
     order
@@ -403,12 +428,17 @@ fn column_shapes(
                             CellValue::Int(_) => DuckShape::Number,
                             CellValue::Float(float) if float.is_finite() => DuckShape::Number,
                             CellValue::Bool(_) => DuckShape::Bool,
+                            CellValue::Bytes(blob)
+                                if allow_binary && blob.inline().is_some() =>
+                            {
+                                DuckShape::Binary
+                            }
                             _ => DuckShape::Text,
                         };
                         shape = match shape {
                             None => Some(this),
                             Some(previous) if previous == this => Some(previous),
-                            // 混族（Text / 非有限浮点 / Bytes）→ 整列按文本，避免推断翻车
+                            // 混族（Text / 非有限浮点 / 超阈值 BLOB）→ 整列按文本，避免推断翻车
                             Some(_) => return DuckShape::Text,
                         };
                     }
@@ -442,8 +472,25 @@ fn json_cell(
             .map(serde_json::Value::Number)
             .unwrap_or_else(|| serde_json::Value::String(text)),
         (DuckShape::Bool, Some(CellValue::Bool(value))) => serde_json::Value::Bool(*value),
+        (DuckShape::Binary, Some(CellValue::Bytes(blob))) => match blob.inline() {
+            Some(bytes) => serde_json::json!({ "$rds_blob_hex": hex_bytes(bytes) }),
+            // 形态已保证内联；这里只防两遍扫描之间被换掉（退回文本，不造空 BLOB）
+            None => serde_json::Value::String(text),
+        },
         _ => serde_json::Value::String(text),
     }
+}
+
+/// 字节 → `0x…` 十六进制（BLOB 导出哨兵；与 `BlobRef` 的 wire 只传长度不同，
+/// 这条路径本来就要把字节交给 DuckDB，绕不开一份十六进制文本）。
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(2 + bytes.len() * 2);
+    text.push_str("0x");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 /// 把一份结果编码成**文本**导出正文（CSV / JSON / INSERT / SQL Updates / WHERE）。
 ///
@@ -695,12 +742,18 @@ fn write_full_export(
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
         };
-        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[], &entry.column_types);
+        let plan = duckdb_export_plan(
+            &entry.rows,
+            &entry.columns,
+            &[],
+            &entry.column_types,
+            matches!(format, ExportFormat::Parquet),
+        );
         let stats = engine::services::execution_service::export_rows_via_duckdb_batched(
             &plan.columns,
             &plan.types,
             entry.rows.len(),
-            DUCK_EXPORT_BATCH,
+            plan.batch_rows(),
             |start, len| duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, start, len),
             path,
             duckdb_format,
@@ -976,13 +1029,19 @@ impl EditorResultHost {
         cx.spawn(async move |_this, cx| {
             // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
             let job = executor.spawn(async move {
-                let plan = duckdb_export_plan(&rows, &columns, &[], &column_types);
+                let plan = duckdb_export_plan(
+                    &rows,
+                    &columns,
+                    &[],
+                    &column_types,
+                    matches!(format, ExportFormat::Parquet),
+                );
                 let row_count = rows.len();
                 engine::services::execution_service::export_rows_via_duckdb_batched(
                     &plan.columns,
                     &plan.types,
                     row_count,
-                    DUCK_EXPORT_BATCH,
+                    plan.batch_rows(),
                     |start, len| duckdb_rows_chunk(&rows, &nulls, &plan, start, len),
                     &path,
                     duckdb_format,
@@ -1284,7 +1343,7 @@ mod tests {
                 Value::Text("note".to_string()),
             ],
         ]));
-        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[2, 0, 1], &[]);
+        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[2, 0, 1], &[], false);
         let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, 0, entry.rows.len());
         assert_eq!(plan.columns, vec!["note", "id", "name"], "列名按显示序");
         assert_eq!(plan.types, vec!["VARCHAR", "VARCHAR", "VARCHAR"], "全文本列不给假类型");
@@ -1305,7 +1364,7 @@ mod tests {
                 vec![CellValue::Int(9), CellValue::Null],
             ]),
         );
-        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &[]);
+        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &[], false);
         let rows = duckdb_rows_chunk(&typed.rows, &typed.nulls, &plan, 0, typed.rows.len());
         assert_eq!(plan.types, vec!["BIGINT", "VARCHAR"], "Int 列真类型");
         assert_eq!(rows[0][0], serde_json::json!(10), "Int 落 JSON number");
@@ -1352,7 +1411,7 @@ mod tests {
             "time".to_string(),
             "timestamptz".to_string(),
         ]);
-        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &typed.column_types);
+        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &typed.column_types, false);
         let select = plan.select.as_deref().expect("四列都能无损 CAST");
         assert!(select.contains("CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\""));
         assert!(select.contains("CAST(\"d\" AS DATE) AS \"d\""));
@@ -1374,7 +1433,7 @@ mod tests {
             Rows::from_matrix(vec![vec![CellValue::Text("1,234.00".to_string())]]),
         )
         .with_column_types(&["numeric(10,2)".to_string()]);
-        let plan = duckdb_export_plan(&dirty.rows, &dirty.columns, &[], &dirty.column_types);
+        let plan = duckdb_export_plan(&dirty.rows, &dirty.columns, &[], &dirty.column_types, false);
         assert!(plan.select.is_none(), "值放不进 DECIMAL 就保留 VARCHAR");
 
         // 整数位超过声明精度也不能 CAST（否则 123456789.00 会在 DECIMAL(10,2) 静默舍入）
@@ -1387,8 +1446,61 @@ mod tests {
             Rows::from_matrix(vec![vec![CellValue::Text("123456789.00".to_string())]]),
         )
         .with_column_types(&["numeric(10,2)".to_string()]);
-        let plan = duckdb_export_plan(&overflow.rows, &overflow.columns, &[], &overflow.column_types);
+        let plan = duckdb_export_plan(&overflow.rows, &overflow.columns, &[], &overflow.column_types, false);
         assert!(plan.select.is_none(), "放不下就不 CAST");
+    }
+
+    /// 【W2】BLOB 只在 Parquet 档按真二进制导出：临时表声明 `BLOB`、行值走十六进制哨兵；
+    /// XLSX 档仍按文本（扩展不认 BLOB），混族列也退回文本。
+    #[test]
+    fn blob_columns_export_as_binary_only_for_parquet() {
+        use cell::{BlobRef, CellValue};
+        use result_panel::store::Rows;
+
+        let entry = ResultEntry::success_cells(
+            DocumentId::new("d6"),
+            "SELECT payload FROM t".to_string(),
+            1,
+            false,
+            vec!["payload".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Bytes(BlobRef::new(vec![1, 2, 3]))],
+                vec![CellValue::Null],
+            ]),
+        );
+        let binary = duckdb_export_plan(&entry.rows, &entry.columns, &[], &[], true);
+        assert_eq!(binary.types, vec!["BLOB"]);
+        assert!(binary.binary, "含 BLOB 的计划要降批量");
+        assert_eq!(binary.batch_rows(), 64);
+        let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &binary, 0, entry.rows.len());
+        assert_eq!(
+            rows[0][0],
+            serde_json::json!({ "$rds_blob_hex": "0x010203" }),
+            "字节按十六进制过桥，不落成「(3 字节)」"
+        );
+        assert_eq!(rows[1][0], serde_json::Value::Null);
+
+        // XLSX 档不允许 BLOB：同一份值声明 VARCHAR，走文本口径
+        let text = duckdb_export_plan(&entry.rows, &entry.columns, &[], &[], false);
+        assert_eq!(text.types, vec!["VARCHAR"]);
+        assert!(!text.binary);
+        assert_eq!(text.batch_rows(), 10_000);
+
+        // BLOB 与文本混排 → 不是纯二进制列，整列退回文本
+        let mixed = ResultEntry::success_cells(
+            DocumentId::new("d7"),
+            "SELECT payload FROM t".to_string(),
+            1,
+            false,
+            vec!["payload".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Bytes(BlobRef::new(vec![1]))],
+                vec![CellValue::Text("x".to_string())],
+            ]),
+        );
+        let plan = duckdb_export_plan(&mixed.rows, &mixed.columns, &[], &[], true);
+        assert_eq!(plan.types, vec!["VARCHAR"], "混族不硬塞 BLOB");
+        assert!(!plan.binary);
     }
 
 

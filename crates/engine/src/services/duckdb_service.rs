@@ -421,8 +421,31 @@ pub(crate) fn json_to_duckdb_value(v: &serde_json::Value) -> duckdb::types::Valu
             .or_else(|| n.as_i64().map(duckdb::types::Value::BigInt))
             .unwrap_or(duckdb::types::Value::Text(n.to_string())),
         serde_json::Value::String(s) => duckdb::types::Value::Text(s.clone()),
+        // 导出桥接的 BLOB 哨兵：`{"$rds_blob_hex":"0x…"}`。JSON 本身没有二进制，
+        // 只能借这个单键对象过一手，落库参数是真 `Blob`，临时表声明 BLOB。
+        serde_json::Value::Object(map) => {
+            if let Some(bytes) = map
+                .get("$rds_blob_hex")
+                .and_then(|value| value.as_str())
+                .and_then(blob_from_hex)
+            {
+                return duckdb::types::Value::Blob(bytes);
+            }
+            duckdb::types::Value::Text(v.to_string())
+        }
         _ => duckdb::types::Value::Text(v.to_string()),
     }
+}
+
+fn blob_from_hex(text: &str) -> Option<Vec<u8>> {
+    let hex = text.strip_prefix("0x").unwrap_or(text);
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|start| u8::from_str_radix(&hex[start..start + 2], 16).ok())
+        .collect()
 }
 
 pub fn duckdb_value_to_json(v: &duckdb::types::Value) -> serde_json::Value {

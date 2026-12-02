@@ -693,6 +693,43 @@ mod export_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// 【W2】Parquet 导出 BLOB 不再落成「(N 字节)」文本：临时表声明 BLOB，
+    /// 行值走十六进制哨兵，写出去再读回来字节还在。
+    #[test]
+    fn parquet_export_keeps_blob_bytes() {
+        let dir = std::env::temp_dir().join(format!("rds_export_blob_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("blob.parquet");
+        std::fs::remove_file(&path).ok();
+
+        let columns = vec!["payload".to_string()];
+        let types = vec!["BLOB".to_string()];
+        let rows = vec![
+            vec![json!({ "$rds_blob_hex": "0x010203" })],
+            vec![Value::Null],
+        ];
+        let stats =
+            export_rows_via_duckdb_batched(&columns, &types, rows.len(), 2, |start, len| {
+                rows[start..start + len].to_vec()
+            }, &path, DuckDbExportFormat::Parquet, None)
+            .expect("BLOB 导出应当成功");
+        assert_eq!(stats.rows, 2);
+
+        let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+        let mut conn = duckdb.lock().expect("锁");
+        let file = path.to_string_lossy().replace('\\', "/");
+        let (_, got) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!("SELECT payload FROM read_parquet('{file}')"),
+        )
+        .expect("读回 Parquet 应当成功");
+        assert_eq!(got[0][0], json!("0x010203"), "字节经 BLOB 落盘后仍是原值");
+        assert_eq!(got[1][0], Value::Null);
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// 【类型保真】DuckDB 查询回执不再把 DECIMAL / 日期时间 / BLOB 落成 NULL：
     /// 以前 `duckdb_value_to_json` 只认基础数值与文本，其余全走 `_ => Null`。
     #[test]
