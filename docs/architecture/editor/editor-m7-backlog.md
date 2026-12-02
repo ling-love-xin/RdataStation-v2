@@ -7,7 +7,7 @@
 
 ## 0 结论
 
-1. 这些遗留**不阻塞合并**：全部表现为「入口存在、请求交回上层后无人消费」或「能力尚未接线」，编译、单测、门禁均通过（见 §8 的实测数字）。
+1. 这些遗留**不阻塞合并**：记录时全部表现为「入口存在、请求交回上层后无人消费」或「能力尚未接线」，编译、单测、门禁均通过（见 §8 的实测数字）。**2026-12-02 复核**后，§2 的执行类只剩 `LocateError` 一条真缺口（见 §2.4），其余已接或已定为不提供。
 2. 合并形态：`main` 为 `05bb46bf`，是 `feat/editor-refactor` 的直接祖先（`git merge-base --is-ancestor main feat/editor-refactor` → 0），可 fast-forward；待合并提交 4 个（`4931a666` / `94970478` / `3a384fd5` / `7cd029bd`）。
 3. 本清单**只记录事实与卡点**，不含方案推测；每条都给出可复核的文件位置或命令。
 
@@ -27,18 +27,19 @@
 | `3a384fd5` | 结果区五条（翻页 / 跳行 / 保存值 / 外部打开 / 打开设置页） |
 | `7cd029bd` | 结果区「下发筛选」（关键词 → 每列 `CAST … LIKE`，`NewSet`） |
 
-## 2 结果区执行类：17 条里 11 条已接，6 条挂起
+## 2 结果区执行类：17 条里 16 条已接（1 条明确不做、1 条仍挂起）
 
-已接：Export / LoadReferences / OpenReferenceTarget / GoPage / GoRow / SaveValue / OpenValueExternally / OpenResultPanelSettings / PushdownFilter / **CountRows**（`0bfe5491`）/ **RunGroupingQuery**（2026-12-01 第四刀，见 §2.1）。
+已接：Export / LoadReferences / OpenReferenceTarget / GoPage / GoRow / SaveValue / OpenValueExternally / OpenResultPanelSettings / PushdownFilter / **CountRows**（`0bfe5491`）/ **RunGroupingQuery**（§2.1）/ **FetchMore / FetchAll / AskFetchAll**（刀 1b 起已接，2026-12-02 复核更正，见 §2.2）/ **AnalysisCustom**（2026-12-02 刀 10，见 §2.3）。
 
-挂起的 6 条（当前行为一律是 `Plan::Unrouted` 交回，上层 catch-all 也交回 → 点击后无可见效果）：
+明确不做：`RequestInsightColumn`（本版不提供，是既有产品决定，不是遗漏：`set_insight_available(false)` 在 `crates/app/src/editor_result_view.rs` 两处显式调用，`crates/workbench/src/view/lifecycle.rs:104` 注释写明理由，`crates/app/tests/editor_result_view.rs` 断言 `!insight_available`）。
+
+仍挂起 1 条：
 
 | 请求 | 卡点（附位置） |
 |---|---|
-| `FetchMore` / `FetchAll` / `AskFetchAll` | `Placement::Append`（`crates/editor/model/src/result.rs`，"接在选中那份后面（取下一段）"）**已为分段取数预留**；真正缺的是**请求载荷**——下一段的 offset/limit 不在 `ExecRequest` 里（`crates/editor/model/src/contract/exec.rs`） |
-| `AnalysisCustom` | 旧实现要开自定义分析对话框（`request_custom_analysis_via_window`），新栈无此窗 |
-| `RequestInsightColumn` | **已定：本版不提供**（不是遗漏，见 §9）。`set_insight_available(false)` 在两处显式调用（`crates/app/src/editor_result_view.rs`），`crates/workbench/src/view/lifecycle.rs:104` 注释写明「「洞察此列」显式 `insight_available: false`（本版不提供）」，测试 `crates/app/tests/editor_result_view.rs` 断言 `!insight_available`。接它等于推翻既有产品决定，不在遗留范围内 |
-| `LocateError` | 新栈无「执行错误点位」承载（旧 `apply_error_marks` 是三源合一 + `jump_to_error_site` = `set_selected_range` + `focus`） |
+| `LocateError` | 新栈没有「执行错误位点」的承载：`ExecMeta` / `ExecResult`（`crates/editor/model/src/contract/exec.rs`）无 line / column / offset / span 字段，`crates/app/src/editor_result_view.rs` 的 `ErrorCard { location: None }` 因此永远不摆「跳到错误处」。要先在模型层定「位点挂在哪、各驱动能否给出」，再谈按钮，见 §2.4 |
+
+（原表里 `FetchMore` / `FetchAll` / `AskFetchAll` 的「挂起」与 `AnalysisCustom` 的「新栈无此窗」两条已作废：前者刀 1b 就接了，后者刀 10 换了通道落地。）
 
 ### 2.1 `RunGroupingQuery` 已接（2026-12-01 第四刀）
 
@@ -53,6 +54,52 @@
 验证：`cargo check -p rds-app --tests` 通过；`editor_result` 4 / `editor_result_exec` 29 / `editor_result_store` 7 / `editor_result_view` 19 / `editor_exec_pump` 9 / `rds-sql` 257+10 / `rds-result-panel --lib` 540 全绿。
 
 **已接但有一处形状差异**（`7cd029bd` 已写在代码注释里）：`ExecRequest` 无下发载荷，新结果条目的 `pushdown` 仍为 `None`，刷新会重跑「已包一层 `rds_filtered`」的语句——功能对、形状多一层。
+
+### 2.2 `FetchMore` / `FetchAll` / `AskFetchAll` 的现状更正（2026-12-02 复核）
+
+§2 原文写「挂起、缺请求载荷」，**实际刀 1b 起已接线**。本轮逐处核对：
+
+- `FetchMore`：`crates/app/src/editor_result_exec.rs` 翻成 `Placement::Append` + `FetchDirective::page_after(已加载行数)`；
+- `FetchAll`：同文件翻成 `Placement::Replace` + `FetchDirective::everything()`（从第 0 行取到底，不能接在已加载段后面，否则整段重行）；
+- `AskFetchAll`：宿主 `crates/app/src/editor_result_actions.rs` 按 `entry.can_fetch_more()` 决定弹确认浮层还是回一句「已经取完了」，确认后把 `FetchAll` 推进队列；
+- 用例：`crates/app/tests/editor_result_exec.rs` 的 `fetch_more_appends_the_next_page_from_loaded_rows` / `fetch_more_without_more_is_refused_not_rerun` / `fetch_all_reruns_everything_and_replaces_the_slot` / `ask_fetch_all_is_left_to_the_host_not_the_translator`，`crates/app/tests/editor_result_view.rs` 的 `ask_fetch_all_is_intercepted_by_the_host_not_the_executor`。
+
+两条都是**重跑**语义（不是流式续传）：引擎落成 `LIMIT/OFFSET` 窗口，原查询 `ORDER BY` 不稳时两段之间可能重复或跳过行。这句取舍写在 `notice` 里，用户点「下一段」时能看到。
+
+### 2.3 `AnalysisCustom` 已接（2026-12-02 第十刀）
+
+**口径**：分析对象 = 当前活动结果；`{table}` 是唯一占位符，由执行器替换（界面不拼串）；数据源是**已经抓到的那批行**（不重跑源库）；执行在**进程内 DuckDB 单例**；落位 = 新开一份结果集并带 `analysis` 标记。
+
+**链路**（右键「分析这份结果集…」→ 新集）：
+
+1. 网格 delegate 的 `analyze_result_set_hook`（`crates/result_panel/src/grid/delegate.rs`）入队 `ResultRequest::AnalysisCustom`；
+2. 宿主 `EditorResultHost::dispatch_requests` 就地开确认对话框（`crates/app/src/editor_result_actions.rs::open_analysis_dialog`：标题 / 默认 `SELECT count(*) AS "行数" FROM {table}` / 行数提示 / 取消 +「运行分析」）；
+3. 确认后回队 `Analysis { sql }`，宿主 `run_analysis` 在后台跑 `crates/app/src/editor_result_analysis.rs::run`——`materialize_rows` 建 `tmp_q_*` 桥接表 → 替换 `{table}` → `open_for_result_set("结果集分析").run(sql)` → 回成 `TableData`；
+4. `analysis_done` 记一条 `Envelope`（`Placement::Analysis`）落新集，提示「分析完成：N 行 · X ms（桥接 N 行，按显示文本建表）」。
+
+**落位与展示**：`Placement::Analysis` 是 `crates/editor/model/src/result.rs` 的新变体，和 `NewSet` 的唯一差别是「条目带 analysis 标记、不参与重跑源库语义」；`EditorResultStore::placement_of` 仍映射成 `ResultPlacement::NewSet`（建槽），`entry_of` 把 `analysis` 写进条目；面板标签徽标对分析结果显示「本地」（不显示通道、不算「·旧」）。
+
+**拒绝口径**：`plan()` 对 `entry.analysis` 的 `Refresh` / `FetchMore` / `FetchAll` 一律如实拒绝（桥接临时表已不在，重跑源库取不回这份数据）；`plan()` 收到 `Analysis` 也拒绝——分析不经执行通道，归属是宿主 + 进程内 DuckDB。
+
+**边界（如实记录）**：
+
+- 桥接走**显示矩阵档**：值按网格展示文本进 DuckDB，类型由 JSON 值推断，数值列可能整列 `VARCHAR`（`count(*)` 不受影响，做着比较的 SQL 要自己 `CAST`）。Arrow 事实档直灌缺原语——`create_analysis_temp_table_arrow` 只建洞察前缀 `tmp_i_`，查询前缀 `tmp_q_` 没有 Arrow 入口，混进洞察列表就是错口径，故不硬接；
+- 分析 SQL 不做语法校验，DuckDB 报错原样回显；
+- 空结果 / 失败回执不参与分析（宿主回「没有可分析的结果」），已在测试里钉住；
+- 分析结果是否自动切为活动集依赖 `ResultStore::push(NewSet)` 的既有行为，本轮未单独断言。
+
+**验证**：`crates/app/src/editor_result_analysis.rs` 内 5 条（含真库 e2e：3 行 2 列 → `tmp_q_` → `count(*)` 得 3）；`editor_result_view` 28 条（+2：分析回执落新集且徽标「本地」、钩子装上并被宿主拦下）；`editor_result_exec` 的 `analysis_opens_a_new_result_set` 改为 `analysis_is_not_the_exec_channel_business`（断言拒绝）；`rds-result-panel` / `rds-editor-model` 全量绿；`tools/editor-gates.ps1` 全部 PASS。
+
+### 2.4 `LocateError` 为何仍挂起（2026-12-02 复核）
+
+按钮的问题不是「没接线」，而是**模型层没有位点可接**：`ExecMeta` / `ExecResult`（`crates/editor/model/src/contract/exec.rs`）里没有 line / column / offset / span，`crates/app/src/editor_result_view.rs` 只能写死 `ErrorCard { location: None }`，「跳到错误处」按钮因此永不出现。
+
+要收它得先答两个问题（本轮未做）：
+
+1. 位点挂在哪：`ExecMeta`（元数据，跟回执走）还是 `ExecResult`（结果体）？关系到所有驱动的一致形状与序列化；
+2. 各驱动能否稳定给出位点：DuckDB / MySQL / PostgreSQL 的错误文本格式不同，能否解析出可靠位点需逐驱动实测；给不出的驱动要允许 `None` 而不是编位点。
+
+按「按顺序继续」的口径，这一条留作下一刀。
 
 ## 3 结果集模块（按用户口径暂缓）
 
@@ -542,3 +589,23 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 踩坑：① 首跑 `editor_gateway` 一红——`sql.tx` 分支里 `view.read(cx)` 撞 `cannot read rds_editor_ui::panel::view::EditorView while it is already being updated`：这条命令由 `EditorView::fire`（`&self` 借用期内）同步转进网关，与刀 6 / 刀 7 同一个坑。改成连接 id 走 `EditorAdapter::binding`（不碰实体）、视图回写放 `window.defer`，测试两处 `press` 后补 `cx.run_until_parked()` 等退栈。② 这批改动里 `crates/app/tests/editor_gateway.rs` 被二次 CRLF 化成 `\r\r\n`（3120 处裸 CR = 6298 − 3178），rustc 报 `bare CR not allowed in doc-comment` 145 条；按字节循环归一 `\r\r\n → \r\n` 后 `CR == CRLF`、`git diff --numstat` 从 `3179/3036` 回到真实的 +145/−2。
 
 边界 / 未做：① 状态栏 TX 段**不带秒**（旧栈是「TX 已开启 3.4s」，秒级刷新要定时 repaint，未接），且**「TX 未开启」不占位**（与连接方言段同一纪律：无信息不抢位置，`Input::in_transaction == false` 时整段不产）；② 事务开关是**连接级**事实、不是文档级：同一连接上两个文档的「事务」格同亮；③ `tx_open` 是**进程内快照**——外部开的事务看不见、重启前开的看不见、连接断开后引擎已回收的事务不会自动清位（端口与实现注释已写明）；④ 未目视真窗口里「事务」格按下态与 TX 段 `Tone::Warning` 的观感；⑤ 结果面板按事务态切 refresh hint 未接（见上）。
+
+### 12.10 结果集本地分析（刀 10：`AnalysisCustom`，2026-12-02）
+
+**缺口（原 §2 表里最后一条「新栈无此窗」）**：面板模型层早已齐备（`result_panel::analysis` 的 `AnalysisRequest` / `menu_items` / `request_for` / `CUSTOM_TITLE` / `CUSTOM_DEFAULT_SQL` / `custom_hint` / `is_runnable`、结果集标签右键 `on_analyze`、`ResultGridDelegate` 的 `on_analyze_result_set` + `set_analyze_result_set_hook`），但 app **从未注入 hook**、`AnalysisRequest` 在生产代码里**零消费**、`SqlRun` 无 analysis 标记——右键菜单项因为 hook 不存在而永不出现。
+
+**口径**：分析对象 = 当前活动结果；`{table}` 是唯一占位符，由执行器替换（界面不拼串）；数据源是**已经抓到的那批行**（不重跑源库）；执行在**进程内 DuckDB 单例**；落位 = 新开一份 + `analysis` 标记（用来分辨「本地算出来的」，并据此拒绝刷新 / 取段）。
+
+分层落点（每层只做一件事）：
+
+- `editor/model/src/result.rs`：`Placement` 加 `Analysis`——与 `NewSet` 的唯一差别是「条目带 analysis 标记、不参与重跑源库语义」；
+- `app/src/editor_result_analysis.rs`（新）：`run(&AnalysisRequest)`——`is_runnable` 校验 → `materialize_rows(&columns, &json_rows, "editor-analysis")` 建 `tmp_q_*` → `sql.replace("{table}", name)` → `open_for_result_set("结果集分析").run(sql)` → `editor_ports::sql::table(result, false)` 回成 `TableData`；`NullBits::Unknown` **退回文本判据**（文本 `"NULL"` 算空，与面板 `entry.is_null` 同源），不是「按字符串处理」；
+- `app/src/editor_result.rs`：`placement_of` 补 `Analysis => ResultPlacement::NewSet`（建槽）；`entry_of` 把 `analysis` 写进条目（成功与失败两支都写）；
+- `app/src/editor_result_view.rs`：`main_grid` 的 delegate 注入 `set_analyze_result_set_hook(Rc::new(move |app| queue.request(AnalysisCustom, app)))`——钩子只给 `&mut App`，开不了对话框，故只入队；`sync_input` 把 `analysis` 带进 `ResultSetTab`；
+- `app/src/editor_result_actions.rs`：`AnalysisCustom` → `open_analysis_dialog`（判「当前条形目有网格且未失败」，否则回「没有可分析的结果」；`Input` + 默认 `SELECT count(*) AS "行数" FROM {table}` + 行数提示 + 取消 /「运行分析」）；`Analysis { sql }` → `run_analysis`（后台 `spawn` 跑 `editor_result_analysis::run`，`cx.spawn` 回来 `analysis_done`）；`analysis_done` 记 `Envelope`（`ExecMeta{ placement: Analysis, channel: Source, … }`）落新集，提示「分析完成：N 行 · X ms（桥接 N 行，按显示文本建表）」；
+- `crates/result_panel/src/sets.rs`：`ResultSetTab` 加 `analysis: bool`；`badge()` 对分析结果显示「本地」（不看通道、不加「·旧」），`tabs()` 的 `stale` 不算它；
+- `app/src/editor_result_exec.rs`：`Analysis` 分支从「翻成 `NewSet` 重跑」改为**拒绝**（分析不经执行通道，归属是宿主 + 进程内 DuckDB）；`Refresh` / `FetchMore` / `FetchAll` 对 `entry.analysis` 一律拒绝（桥接临时表已不在，重跑源库取不回这份数据）。
+
+验证（实测，`wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：`editor_result_analysis` **5 passed**（含真库 e2e：3 行 2 列 → `tmp_q_` → `count(*)` 得 3）；`editor_result_view` **28 目标 / 28 passed**（+2：`an_analysis_receipt_lands_a_new_set_badged_local`、`the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host`）；`editor_result_exec`（`analysis_opens_a_new_result_set` 换成 `analysis_is_not_the_exec_channel_business`）全绿；`rds-app` **21 目标 / 329 passed**；`rds-result-panel`、`rds-editor-model` 全量绿；`tools/editor-gates.ps1` 8/8 PASS（211 个 `.rs`）。
+
+边界 / 未做：① 桥接走**显示矩阵档**——值按网格展示文本进 DuckDB，类型由 JSON 值推断，数值列可能整列 `VARCHAR`（`count(*)` 不受影响，做数值比较的 SQL 要自己 `CAST`）；Arrow 事实档直灌缺原语（`create_analysis_temp_table_arrow` 只建洞察前缀 `tmp_i_`，查询前缀 `tmp_q_` 没有 Arrow 入口，混进洞察列表就是错口径，故不硬接）；② 分析 SQL 不做语法校验，DuckDB 报错原样回显；③ 空结果 / 失败回执不参与分析（宿主回「没有可分析的结果」），已在测试里钉住；④ 分析结果是否自动切为活动集依赖 `ResultStore::push(NewSet)` 的既有行为，本轮未单独断言；⑤ 未目视真窗口里「本地」徽标与确认对话框的观感；⑥ `LocateError` 仍未做（见 §2.4）。

@@ -21,6 +21,8 @@ use result_panel::store::{ResultEntry, ResultPlacement};
 /// 所记的第二处 borrow + clone 峰值双份）。调用方要复用信封须自行 clone。
 pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
     let (document, elapsed_ms, outcome, meta) = envelope.into_parts();
+    // 本地二次分析的回执：落位是「新开一份」，条目还要带 `analysis` 标记（刷新 / 取段要拒）
+    let analysis = meta.placement == Placement::Analysis;
     match outcome {
         Outcome::Table(table) => {
             let (owned_columns, rows, truncated, fetch) = table.into_parts();
@@ -51,13 +53,15 @@ pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
                 .with_has_more(meta.has_more)
                 .with_fetch(fetch)
                 .with_connection(meta.connection)
-                .with_channel(meta.channel),
+                .with_channel(meta.channel)
+                .with_analysis(analysis),
             )
         }
         Outcome::Error(text) => Some(
             ResultEntry::failure(document, meta.sql, text, elapsed_ms.unwrap_or(0))
                 .with_connection(meta.connection)
-                .with_channel(meta.channel),
+                .with_channel(meta.channel)
+                .with_analysis(analysis),
         ),
         _ => None,
     }
@@ -73,6 +77,8 @@ pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
     Some(match placement {
         Placement::Replace => ResultPlacement::Replace,
         Placement::NewSet => ResultPlacement::NewSet,
+        // 本地二次分析：落位就是「新开一份」，分析属性由 `entry_of` 另外标（见该函数）
+        Placement::Analysis => ResultPlacement::NewSet,
         Placement::Append => ResultPlacement::Append,
         Placement::NoSet => return None,
         // 计数回执同样不进槽：`EditorResultStore::record` 在调本函数前就把它截走，

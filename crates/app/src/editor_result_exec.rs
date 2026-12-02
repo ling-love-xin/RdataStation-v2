@@ -5,7 +5,7 @@
 // 「重查按哪条连接」；翻译只吃「结果条目 + 面板事实」，是纯函数，便于逐条断言。
 //
 // 边界（矩阵 §0 / §3）：
-//   - 只翻**查数据**的请求（刷新 / 按条件重查 / 筛选设置应用 / 历史导航 / 分析 / 引用行）；
+//   - 只翻**查数据**的请求（刷新 / 按条件重查 / 筛选设置应用 / 历史导航 / 引用行）；
 //   - 分段取数（取下一段 / 取全部）自刀 1b 起也在这里：引擎已给 `after_row` / `fetch_all`
 //     两档入口（`SqlExecuteOptions`），翻成 `Run(Append + after_row)` 与 `Run(Replace + all)`；
 //     「取全部确认」（AskFetchAll）仍是宿主的事（弹确认浮层），不进翻译层；
@@ -16,9 +16,11 @@
 //
 // 落位口径照旧宿主 `host/results/*`：
 //   - 刷新 / 按条件重查 / 筛选设置 / 历史导航 / 取全部 → `Replace`（原位换掉当前结果集）；
-//   - 分析 / 引用行 → `NewSet`（原结果保留，另起一份）；
+//   - 引用行 → `NewSet`（原结果保留，另起一份）；
 //   - 取下一段 → `Append`（新段 move 并入当前那份，形状不一致由存储侧如实换掉）；
-//   - 分组重查要 `Grouping` 落位（分组页内嵌），新 `Placement` 只有三档，故暂不翻（交回）。
+//   - 分组重查 → `Grouping`（分组页内嵌，不占结果槽）；
+//   - 分析**不翻**：刀 10 起由宿主拦下，走进程内 DuckDB 桥接表（见 `editor_result_analysis`），
+//     本层遇到它只给拒绝理由。
 
 use editor_model::contract::exec::FetchDirective;
 use editor_model::ids::DocumentId;
@@ -382,21 +384,16 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             }),
             None => Plan::Refused("这条历史已经不在状态里了".to_string()),
         },
-        // ---------- 分析 / 引用行：另起一份结果 ----------
-        ResultRequest::Analysis { sql } => {
-            if sql.trim().is_empty() {
-                return Plan::Refused("这条分析没有可执行的 SQL".to_string());
-            }
-            Plan::Run(SqlRun {
-                sql: sql.clone(),
-                placement: Placement::NewSet,
-                connection: entry.and_then(|item| item.connection.clone()),
-                history_pos: None,
-                show_sql: false,
-                notice: None,
-                fetch: FetchDirective::default(),
-            })
-        }
+        // ---------- 分析：**不**由执行通道承担（刀 10）----------
+        //
+        // 宿主已在 `dispatch_requests` 里就地拦下 `AnalysisCustom` / `Analysis`
+        // （进程内 DuckDB 的桥接表执行，见 `editor_result_analysis`）。走到这里说明有
+        // 人绕过了宿主——如实拒绝，比拿源库连接去跑一条引用 `tmp_q_` 表的语句（源库
+        // 上必然「表不存在」）安全。
+        ResultRequest::Analysis { .. } => Plan::Refused(
+            "分析走本地 DuckDB 桥接（见 editor_result_analysis），不经执行通道".to_string(),
+        ),
+        // ---------- 引用行：另起一份结果 ----------
         ResultRequest::OpenReferenceRows { sql } => {
             if sql.trim().is_empty() {
                 return Plan::Refused("这条引用行查询没有可执行的 SQL".to_string());

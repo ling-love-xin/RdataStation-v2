@@ -131,6 +131,7 @@ pub fn sync_input(
             label: tab_label(item.title.as_deref(), index),
             failed: item.failed(),
             channel: item.channel,
+            analysis: item.analysis,
             stale: false,
             pinned: store.is_pinned(document, index),
             sql: item.sql.clone(),
@@ -367,6 +368,21 @@ impl EditorResultHost {
                             });
                     },
                 ));
+            });
+        }
+
+        // 【结果集二次分析】右键「分析这份结果集…」（M7 台账 §2 `AnalysisCustom` 刀）：
+        // 钩子只入队一条 `AnalysisCustom`，**不开对话框**——开的对话框要 `&mut Window`，
+        // 而钩子签名只有 `&mut App`。真正的确认框在宿主 `dispatch_requests` 里
+        // （那里有 window），确认后回队一条 `Analysis { sql }` 由同一条分派链执行。
+        {
+            let queue_for_analyze = queue.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_analyze_result_set_hook(Rc::new(move |app| {
+                        queue_for_analyze.request(ResultRequest::AnalysisCustom, app);
+                    }));
             });
         }
 

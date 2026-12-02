@@ -14,9 +14,17 @@
 //   - **会话**落盘（`ColumnOrderChanged` / `ColumnWidthsChanged` / `ColumnLayoutChanged` /
 //     `SavedFilterChanged`）只取快照，不写会话文件——那是缺口 3（矩阵 §3-3），3-5 接。
 
+use editor_model::channel::ExecChannel;
+use editor_model::ids::DocumentId;
+use editor_model::result::{Envelope, ExecMeta, Outcome, Placement};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use result_panel::ports::{ResultRequest, StatusCommand};
 
+use crate::editor_result_analysis::AnalysisOutcome;
 use crate::editor_result_exec::PanelWrite;
 use crate::editor_result_view::EditorResultHost;
 
@@ -904,13 +912,26 @@ impl EditorResultHost {
                 Some(ResultRequest::PushdownFilter { value })
             }
 
+            // ---------- 结果集二次分析（M7 刀 10）：宿主自己就能做 ----------
+            // 右键「分析这份结果集…」→ delegate 钩子入队 `AnalysisCustom` → 这里开确认框
+            // （钩子没有 `&mut Window`，开框只能在这里）；确认后回队一条 `Analysis { sql }`，
+            // 由下一臂交给执行器（进程内 DuckDB 桥接表，不重跑源库）。
+            ResultRequest::AnalysisCustom => {
+                self.open_analysis_dialog(window, cx);
+                None
+            }
+            ResultRequest::Analysis { sql } => {
+                self.run_analysis(sql, cx);
+                None
+            }
+
             // ---------- 执行类：交回（3-4b-2b / 3-5）----------
             // Refresh / FetchMore / FetchAll / CountRows /
             // RunFilterAsQuery / NavigateHistory(To) / ApplyFilterSettings /
-            // CommitPending / Analysis / AnalysisCustom /
-            // RequestInsightColumn / OpenReferenceRows /
+            // CommitPending / RequestInsightColumn / OpenReferenceRows /
             // LocateError / RunGroupingQuery
-            // （AskFetchAll 已在上方就地拦下：弹确认浮层是宿主的事，不进执行队列）
+            // （AskFetchAll 已在上方就地拦下：弹确认浮层是宿主的事，不进执行队列；
+            //  AnalysisCustom / Analysis 已在上方就地落在宿主，见 `editor_result_analysis`）
             // （Export / LoadReferences / OpenReferenceTarget / SaveValue /
             //  OpenValueExternally 已在上方就地落在宿主，见 `editor_result_io`；
             //  GoPage / GoRow 见 `editor_result_nav`；OpenResultPanelSettings 已派发窗口动作；
@@ -972,5 +993,185 @@ impl EditorResultHost {
         self.with_settings(cx, |cx| {
             settings::SettingsService::set_result_panel_group_duplicates_only(on, cx)
         });
+    }
+
+    /// 【M7 刀 10】打开「自定义分析 SQL」确认框。
+    ///
+    /// 入口只有一条（结果集标签 / 网格右键的「分析这份结果集…」）：分析对象就是**当前
+    /// 活动的那份结果**，不另选。默认 SQL 取模型层的 `CUSTOM_DEFAULT_SQL`——里面带
+    /// `{table}` 占位符，表名由执行器替换，界面不拼串。确认后回队一条 `Analysis { sql }`，
+    /// 由 [`Self::run_analysis`] 在后台跑；取消什么都不做。
+    fn open_analysis_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.document(cx);
+        let usable = {
+            let store = self.store.borrow();
+            store
+                .active(&document)
+                .is_some_and(|entry| entry.has_grid() && !entry.failed())
+        };
+        if !usable {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some("没有可分析的结果（空结果 / 失败回执不参与分析）".to_string()),
+                    cx,
+                )
+            });
+            return;
+        }
+        let rows = {
+            let store = self.store.borrow();
+            store
+                .active(&document)
+                .map(|entry| entry.row_count())
+                .unwrap_or(0)
+        };
+
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(result_panel::analysis::CUSTOM_PLACEHOLDER)
+                .default_value(result_panel::analysis::CUSTOM_DEFAULT_SQL)
+        });
+        let host = cx.entity();
+        let hint = result_panel::analysis::custom_hint(rows, 0);
+        let input_for_dialog = input.clone();
+        let input_for_run = input.clone();
+        let host_for_run = host.clone();
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let muted = cx.theme().colors.muted_foreground;
+            let cancel = Button::new("analysis-custom-cancel")
+                .secondary()
+                .small()
+                .label("取消")
+                .on_click(|_, window, cx| window.close_dialog(cx));
+            let run = Button::new("analysis-custom-run")
+                .with_variant(ButtonVariant::Primary)
+                .small()
+                .label("运行分析")
+                .on_click({
+                    let host = host_for_run.clone();
+                    let input = input_for_run.clone();
+                    move |_, window, cx| {
+                        let sql = input.read(cx).value().to_string();
+                        window.close_dialog(cx);
+                        let _ = host.update(cx, |host, cx| host.run_analysis(sql, cx));
+                    }
+                });
+            dialog.title(result_panel::analysis::CUSTOM_TITLE).child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .min_w(rems(34.0))
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(SharedString::from(hint.clone())),
+                    )
+                    .child(Input::new(&input_for_dialog))
+                    .child(div().text_xs().text_color(muted).child(SharedString::from(
+                        "`{table}` 指当前结果已抓到的行；执行在本地 DuckDB 上，不重跑源库，结果落成新的一份。",
+                    )))
+                    .child(
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .justify_end()
+                            .gap_2()
+                            .child(cancel)
+                            .child(run),
+                    ),
+            )
+        });
+    }
+
+    /// 【M7 刀 10】跑一条分析 SQL：物化当前结果 → 进程内 DuckDB 执行 → 后台回来落新集。
+    ///
+    /// 同步阻塞副作用（建表 + 查询）压在 `background_executor` 上，UI 线程只收结果；
+    /// 回执按 `Placement::Analysis` 落位——`entry_of` 会置 `analysis` 标记，标签徽标说「本地」，
+    /// 刷新 / 取段在 `editor_result_exec::plan` 里被拒（分析对象的临时表早就不在了）。
+    fn run_analysis(&mut self, sql: String, cx: &mut Context<Self>) {
+        let document = self.document(cx);
+        let request = {
+            let store = self.store.borrow();
+            store.active(&document).and_then(|entry| {
+                if !entry.has_grid() || entry.failed() {
+                    return None;
+                }
+                let index = store.store().active_index(&document).unwrap_or(0);
+                Some(result_panel::analysis::request_for(
+                    entry,
+                    sql.clone(),
+                    None,
+                    shared::StoragePref::Auto,
+                    index,
+                ))
+            })
+        };
+        let Some(request) = request else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("没有可分析的结果".to_string()), cx)
+            });
+            return;
+        };
+        self.panel
+            .update(cx, |panel, cx| panel.set_notice(Some("分析中…".to_string()), cx));
+
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = executor
+                .spawn(async move { crate::editor_result_analysis::run(&request) })
+                .await;
+            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, cx));
+        })
+        .detach();
+    }
+
+    /// 分析回执落新集（后台线程回来调；`document` / `sql` 是发起时的那一份）。
+    fn analysis_done(
+        &mut self,
+        document: DocumentId,
+        sql: String,
+        outcome: Result<AnalysisOutcome, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            Ok(outcome) => {
+                let rows = outcome.table.rows().len();
+                let envelope = Envelope::new(
+                    document.as_str().to_string(),
+                    "analysis",
+                    Some(outcome.elapsed_ms),
+                    Outcome::Table(outcome.table),
+                )
+                .with_meta(ExecMeta {
+                    sql,
+                    connection: None,
+                    channel: ExecChannel::Source,
+                    placement: Placement::Analysis,
+                    affected_rows: None,
+                    has_more: false,
+                    audit: None,
+                });
+                self.store_mut().record(envelope);
+                // 切到新落的那份：分析是用户主动要的第二份结果，不切过去等于白跑
+                self.resync(cx);
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(
+                        Some(format!(
+                            "分析完成：{rows} 行 · {} ms（桥接 {} 行，按显示文本建表）",
+                            outcome.elapsed_ms, outcome.bridged_rows
+                        )),
+                        cx,
+                    )
+                });
+            }
+            Err(message) => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("分析失败：{message}")), cx)
+                });
+            }
+        }
     }
 }

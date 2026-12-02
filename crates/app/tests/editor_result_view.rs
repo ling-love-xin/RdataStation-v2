@@ -138,6 +138,28 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
 }
 
+/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记、标签徽标说「本地」。
+///
+/// 为什么徽标要单独钉：分析结果的 `channel` 是 `Source`（进程内 DuckDB 没有自己的通道档），
+/// 直接按通道画徽标会说「源库」——那是错的（数据根本没回源库跑），而且切通道后会被判「旧」。
+#[test]
+fn an_analysis_receipt_lands_a_new_set_badged_local() {
+    let store = landed(&[table_envelope(
+        "SELECT count(*) AS \"行数\" FROM tmp_q_demo",
+        Placement::Analysis,
+    )]);
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+
+    assert_eq!(input.tabs.len(), 1, "分析结果落成新的一份");
+    assert!(input.tabs[0].analysis, "标签要知道这是分析产物");
+    assert_eq!(input.tabs[0].badge(), "本地", "徽标不许说「源库」");
+    assert!(!input.tabs[0].stale, "分析对象是快照，不属于「切通道标旧」");
+
+    let entry = store.store().active(&doc()).expect("落了一份");
+    assert!(entry.analysis, "条目必须带标记：刷新 / 取段要拒");
+    assert_eq!(entry.channel, ExecChannel::Source, "落位不变，只是徽标口径另算");
+}
+
 /// 失败条目：标签标红、正文是错误卡、没有网格、不能复制。
 #[test]
 fn a_failed_entry_projects_an_error_card_without_grid() {
@@ -291,6 +313,74 @@ fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppCon
         assert!(
             notice.is_some_and(|text| text.contains("取完")),
             "要在状态行回一句「已经取完了」，得到 {notice:?}"
+        );
+    });
+}
+
+/// 【刀 10】右键「分析这份结果集…」的出口确实在宿主里：网格钩子装上了，
+/// `AnalysisCustom` 进队列后被宿主就地开框（不交回执行层）；没有可分析的行时回一句提示。
+#[gpui_kit::test]
+fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::Root;
+
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, store_in, window, cx));
+        *slot_in.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host = slot.borrow().clone().expect("宿主已创建");
+    store
+        .borrow_mut()
+        .record(table_envelope("select id, name from t", Placement::Replace));
+
+    cx.update(|window, cx| {
+        let installed = host
+            .read(cx)
+            .grids()
+            .0
+            .read(cx)
+            .delegate()
+            .has_analyze_result_set_hook();
+        assert!(
+            installed,
+            "网格要装「分析此结果集」钩子——没装的话右键菜单项根本不出现"
+        );
+
+        host.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "AnalysisCustom 在宿主就地开框，不交回执行层");
+        let notice = host.read(cx).panel().read(cx).notice();
+        assert!(notice.is_none(), "有可分析的行时不回提示，得到 {notice:?}");
+    });
+
+    // 空结果（没有行）→ 不开框，回一句能解释原因的话
+    let empty = Rc::new(RefCell::new(EditorResultStore::new()));
+    let empty_in = empty.clone();
+    let slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
+    let slot2_in = slot2.clone();
+    let (_root2, cx2) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, empty_in, window, cx));
+        *slot2_in.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host2 = slot2.borrow().clone().expect("宿主已创建");
+    cx2.update(|window, cx| {
+        host2.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
+        let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "没有结果时同样不交回执行层");
+        let notice = host2.read(cx).panel().read(cx).notice();
+        assert!(
+            notice.is_some_and(|text| text.contains("没有可分析")),
+            "空态要给一句原因，得到 {notice:?}"
         );
     });
 }
