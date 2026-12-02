@@ -81,6 +81,58 @@ fn parquet_export_lands_and_reads_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// D 档前置探针：50 万行 × 20 列的表，按窗口取 500 行到底要多久。
+///
+/// 两种取法都要测——`LIMIT/OFFSET` 在无 ORDER BY 时会从头扫，`rowid` 区间才可能
+/// 走到块定位。这个数字决定"表后端 + 窗口读"能不能撑住滚动，而不是靠猜。
+///
+/// ```text
+/// cargo test -p rds-engine --test duckdb_export_probe window_read_latency -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "容量探针，默认不跑"]
+fn window_read_latency_on_half_million_rows() {
+    let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+    let mut conn = duckdb.lock().expect("锁");
+
+    let build = std::time::Instant::now();
+    conn.execute_batch(
+        "CREATE OR REPLACE TABLE probe_wide AS SELECT i AS id, \
+         i + 1 AS c1, i + 2 AS c2, i + 3 AS c3, i + 4 AS c4, i + 5 AS c5, \
+         i + 6 AS c6, i + 7 AS c7, i + 8 AS c8, i + 9 AS c9, i + 10 AS c10, \
+         i + 11 AS c11, i + 12 AS c12, i + 13 AS c13, i + 14 AS c14, i + 15 AS c15, \
+         i + 16 AS c16, i + 17 AS c17, i + 18 AS c18, i + 19 AS c19 \
+         FROM range(500000) tbl(i)",
+    )
+    .expect("建宽表");
+    println!("建表 50 万 × 20：{} ms", build.elapsed().as_millis());
+
+    let queries = [
+        ("offset 0", "SELECT * FROM probe_wide LIMIT 500 OFFSET 0"),
+        ("offset 250k", "SELECT * FROM probe_wide LIMIT 500 OFFSET 250000"),
+        ("offset 499k", "SELECT * FROM probe_wide LIMIT 500 OFFSET 499500"),
+        (
+            "rowid 250k",
+            "SELECT * FROM probe_wide WHERE rowid >= 250000 AND rowid < 250500",
+        ),
+        (
+            "rowid 499k",
+            "SELECT * FROM probe_wide WHERE rowid >= 499500 AND rowid < 500000",
+        ),
+    ];
+    // 预热一次，别把首次 prepare 记到第一档
+    let _ = DuckDbService::query_duckdb(&mut conn, "SELECT * FROM probe_wide LIMIT 500").expect("预热");
+
+    for (label, sql) in queries {
+        let start = std::time::Instant::now();
+        let (_, rows) = DuckDbService::query_duckdb(&mut conn, sql).expect("窗口读");
+        println!("{label}：{} 行 / {} µs", rows.len(), start.elapsed().as_micros());
+    }
+
+    let _ = conn.execute_batch("DROP TABLE probe_wide");
+    let _ = conn.execute_batch("CHECKPOINT");
+}
+
 /// 扩展到底装在哪、装没装上：这句话要写进文档与失败文案（“离线时把文件放哪”）
 #[test]
 fn excel_extension_state_is_visible() {
