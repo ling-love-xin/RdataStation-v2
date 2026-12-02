@@ -136,6 +136,18 @@ impl ProjectSqlitePool {
                 })
             })?;
 
+        // 并发兜底：同一个 project.db 会被「池里的连接 + 其他进程（另一个实例 / 只读
+        // 工具）」同时写，WAL 下写锁竞争仍会拿 SQLITE_BUSY。busy_timeout 让竞争方等
+        // 5s 而不是立刻失败——与 `metadata_cache.rs` 同一口径（那里有单测锁定）。
+        conn.query_row("PRAGMA busy_timeout=5000", [], |_| Ok(()))
+            .map_err(|e| {
+                CoreError::storage(StorageError::Persistence {
+                    store: "sqlite".to_string(),
+                    operation: "set_busy_timeout".to_string(),
+                    reason: e.to_string(),
+                })
+            })?;
+
         // 设置缓存大小（-2000 表示 2000 页，约 8MB）
         conn.execute("PRAGMA cache_size=-2000", []).map_err(|e| {
             CoreError::storage(StorageError::Persistence {
@@ -890,6 +902,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rdata_test_project_db_{}", name));
         let _ = std::fs::create_dir_all(&dir);
         dir
+    }
+
+    /// 池里每条连接都必须带 `busy_timeout`：并发写撞上 SQLITE_BUSY 时应当等，
+    /// 而不是立刻失败——后者在界面上表现为「偶尔保存失败」，且不可复现。
+    #[tokio::test]
+    async fn pool_connections_wait_on_busy() {
+        let project_path = test_temp_dir("busy_timeout");
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path, 1).await.expect("建池");
+
+        let conn = pool.acquire().await.expect("取连接");
+        let timeout: i64 = conn
+            .inner()
+            .expect("连接可用")
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .expect("读 busy_timeout");
+        assert_eq!(timeout, 5000, "池连接必须带 5s 的 busy_timeout");
     }
 
     #[tokio::test]

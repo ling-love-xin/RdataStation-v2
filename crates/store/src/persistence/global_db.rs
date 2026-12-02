@@ -166,6 +166,18 @@ impl GlobalSqlitePool {
                 })
             })?;
 
+        // 并发兜底：global.db 同样可能被多连接 / 多进程并发写，WAL 下写锁竞争仍会
+        // 拿 SQLITE_BUSY。busy_timeout 让竞争方等 5s 而不是立刻失败（与
+        // `metadata_cache.rs` 同一口径）。
+        conn.query_row("PRAGMA busy_timeout=5000", [], |_| Ok(()))
+            .map_err(|e| {
+                CoreError::storage(StorageError::Persistence {
+                    store: "sqlite".to_string(),
+                    operation: "set_busy_timeout".to_string(),
+                    reason: e.to_string(),
+                })
+            })?;
+
         // 设置缓存大小（-2000 表示 2000 页，约 8MB）
         conn.execute("PRAGMA cache_size=-2000", []).map_err(|e| {
             CoreError::storage(StorageError::Persistence {
