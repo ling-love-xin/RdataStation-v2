@@ -2,8 +2,9 @@
 //       只做形态与字段搬运，不做 I/O、不碰网格。
 //
 // 边界：
-//   - `CellValue::Null` 落字面 `"NULL"`：结果网格与导出都以这个字面认 NULL（`result_panel`
-//     的 `references` / `export` 口径），落空串会让 NULL 与真空串混成一格；
+//   - 行值**原样保留 `CellValue`**（J 刀）：NULL 是真 `CellValue::Null`，字面 `"NULL"` 是
+//     `CellValue::Text`，两者在网格显示（`as_grid_text` → "NULL"）与导出口径（`as_text` → 空段
+//     配 `nulls` 位图）各自成立；不再在入口把 typed 行逐格转成字符串（那是最后一处类型丢失点）；
 //   - 流 / 富输出 / 提示 / 取消**不落结果条目**：它们走面板的文本卡与提示各自的入口，
 //     结果槽只装表格与失败（`None` 交给调用方决定显示哪张卡）；
 //   - 耗时取信封的 `elapsed_ms`，缺省按 0：结果区只显示「N ms」，不编"未知"；
@@ -11,8 +12,8 @@
 //     的结论不进结果槽，由执行泵交给面板「分组」页（见 `editor_result_view::apply_group_reply`），
 //     本函数对它同样只做形态搬运（`apply_group_reply` 复用它取列 / 行 / 类型）。
 
-use editor_model::result::{CellValue, Envelope, Outcome, Placement};
-use result_panel::store::{ResultEntry, ResultPlacement};
+use editor_model::result::{Envelope, Outcome, Placement};
+use result_panel::store::{ResultEntry, ResultPlacement, Rows};
 
 /// 回执 → 结果条目；非表格、非失败形态返回 `None`
 ///
@@ -32,20 +33,20 @@ pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
                 columns.push(name);
                 types.push(type_name);
             }
-            // 行值消费式：`Text` 的堆缓冲直接 move，零 clone、零 memcpy
-            let rows: Vec<Vec<String>> = rows
-                .into_iter()
-                .map(|row| row.into_iter().map(cell_text).collect())
-                .collect();
+            // 行值消费式 move 进 typed 容器：`Text` 堆缓冲直接转移，NULL 仍是 `CellValue::Null`
+            let buffer = Rows::from_matrix(rows);
+            // NULL 真值随之从 typed 载体读出（逐格 `CellValue`，不靠文本像不像 "NULL"）
+            let nulls = buffer.null_bits();
             Some(
-                ResultEntry::success(
+                ResultEntry::success_cells(
                     document,
                     meta.sql,
                     elapsed_ms.unwrap_or(0),
                     truncated,
                     columns,
-                    rows,
+                    buffer,
                 )
+                .with_nulls(nulls)
                 .with_column_types(&types)
                 .with_affected_rows(meta.affected_rows)
                 .with_has_more(meta.has_more)
@@ -85,13 +86,4 @@ pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
         // 比 `None` 更贴近真值。
         Placement::Grouping => ResultPlacement::Grouping,
     })
-}
-
-/// 单元格显示文本（消费式）：NULL 走字面 `"NULL"`，`Text` 直接 move 堆缓冲，其余按显示口径格式化
-fn cell_text(value: CellValue) -> String {
-    match value {
-        CellValue::Text(text) => text,
-        CellValue::Null => "NULL".to_string(),
-        other => other.as_text(),
-    }
 }
