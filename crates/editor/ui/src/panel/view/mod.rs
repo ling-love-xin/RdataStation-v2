@@ -28,6 +28,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
@@ -903,19 +904,29 @@ impl EditorView {
 
     /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）
     ///
+    /// 形态对齐旧栈（删除前提交 `9afa711a^`）：**图标 + tooltip**，small 档；文字留 tooltip，
+    /// 不占横向空间。唯一的例外是「执行」——旧栈 `editor-exec-run` 是 `primary()` 主按钮，
+    /// 这里保持同形（工具栏上要有一眼可见的主操作）。
+    ///
     /// 展开段与折叠段的组首都用它：折叠只改变"摆在哪"，不另立一条点击路径。
     pub(super) fn command_button(entry: &toolbar::Entry, entity: Entity<Self>) -> Button {
         let action = entry.action;
-        Button::new(format!("editor-command-{}", entry.id.as_str()))
-            .label(entry.title)
-            .ghost()
+        let button = Button::new(format!("editor-command-{}", entry.id.as_str()))
+            .small()
+            .icon(entry.icon)
+            .tooltip(entry.title)
             .toggled(entry.toggled)
-            .disabled(!entry.enabled)
-            .on_click(move |_, window, cx| {
-                entity.update(cx, |this, this_cx| {
-                    this.handle(action, window, this_cx);
-                });
-            })
+            .disabled(!entry.enabled);
+        let button = if entry.id.as_str() == "editor.execute" {
+            button.primary()
+        } else {
+            button.ghost()
+        };
+        button.on_click(move |_, window, cx| {
+            entity.update(cx, |this, this_cx| {
+                this.handle(action, window, this_cx);
+            });
+        })
     }
 
     /// 状态栏三段（左 / 中 / 右）摆成 `StatusBar`；装配（`status()`）与逐段渲染都在 `status.rs`，

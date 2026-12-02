@@ -3,17 +3,21 @@
 //
 // 边界: 文案与色调由 `chrome::status_bar::build` 决定，本文件不重算任何字面串；渲染只做摆放。
 // 「点一下换语言」的语义在注入的选择器控件里（`EditorView::set_language`）。
+// 形态对齐旧栈（`9afa711a^:crates/editor/src/view/widgets/status_bar.rs`）：
+//   左段 = 文本身份（`flex_1` + 单行省略号，超宽时收缩而不是把右段推出窗口）；
+//   右段 = 徽标条（语义徽标带图标、数据徽标纯文字，徽标之间 1px 竖线），`flex_none` 不被挤走。
 // 拆出本文件只为给 `panel::view` 的 `render()` 让出规模上限（门禁 ⑦：>1200 行硬拦），职责不变。
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::Theme;
+use gpui_kit::component::{Icon, Theme};
 use gpui_kit::*;
 
 use super::EditorView;
 use crate::chrome::dialect_picker;
 use crate::chrome::language_picker;
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
+use crate::chrome::STATUS_BAR_HEIGHT;
 
 impl EditorView {
     /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
@@ -54,10 +58,20 @@ impl EditorView {
             // 事务态同理：宿主在事务动作成功后回写到会话快照
             in_transaction: self.panel.session().in_transaction(),
             diagnostics: Some(&diagnostics),
+            // 右段数据徽标：缩进取内核那份规则（与自动缩进同一个对象），大小走轻量读口；
+            // 生产环境标记新栈还没有来源，暂不摆（缺口记在 M7 backlog）
+            badges: status_bar::Badges {
+                indent: Some(self.body.read(cx).indent()),
+                bytes: Some(self.body.read(cx).text_len(cx)),
+                prod: None,
+            },
         })
     }
 
-    /// 三段摆放：每个非空槽摆一行，空槽不占位（状态栏不留空档）
+    /// 两区摆放：左区 = 文档事实 + 执行通道（旧栈把通道控件摆在左段里，不是居中浮着），
+    /// 右区 = 徽标条。空区不占位（状态栏不留空档）。
+    ///
+    /// 容器口径对齐旧栈：侧栏底色 + 顶部 1px 分隔线 + 固定高（24px @16px 基准）。
     pub(crate) fn status_bar_parts(
         &self,
         status: &status_bar::StatusBarModel,
@@ -65,24 +79,26 @@ impl EditorView {
         entity: Entity<Self>,
     ) -> StatusBar {
         let mut bar = StatusBar::new();
-        for slot in [Slot::Left, Slot::Center, Slot::Right] {
-            let Some(label) = self.status_slot(status, slot, theme, entity.clone()) else {
-                continue;
-            };
-            bar = match slot {
-                Slot::Left => bar.left(label),
-                Slot::Center => bar.child(label),
-                Slot::Right => bar.right(label),
-            };
+        if let Some(left) = self.status_slot(status, Slot::Left, theme, entity.clone()) {
+            bar = bar.left(left);
+        }
+        if let Some(right) = self.status_slot(status, Slot::Right, theme, entity) {
+            bar = bar.right(right);
         }
         bar
+            // 组件自带 `py_1` + `text_xs` + `border_t_1`；这里只覆盖底色、线色与高度
+            .py_0()
+            .h(rems(STATUS_BAR_HEIGHT))
+            .bg(theme.colors.sidebar)
+            .border_color(theme.colors.border)
     }
 
-    /// 一个槽的渲染：段间用 " · " 分隔，语言段换成选择器（其余段仍是纯文案）
+    /// 一个区的渲染：左区把 `Center` 段一并接在 `Left` 之后（旧栈的通道控件就在左段），
+    /// 段间用 " · " 分隔；右区用 1px 竖线分隔。语言/方言段换成选择器。
     ///
     /// 为什么逐段而不把整段拼成一个字符串：语言段要可点（刀 3），拼成一句话就没法只把
     /// 其中一段换成控件；分隔符与色调仍按段逐个取，与 `text_for` / `tone_for` 同一口径。
-    /// 槽内无段时返回 `None`（该槽不摆，状态栏不留空位）。
+    /// 区里无段时返回 `None`（该区不摆，状态栏不留空位）。
     fn status_slot(
         &self,
         status: &status_bar::StatusBarModel,
@@ -90,23 +106,53 @@ impl EditorView {
         theme: &Theme,
         entity: Entity<Self>,
     ) -> Option<AnyElement> {
+        // 左区 = 左段 + 中段（模型仍按三槽分开，只有渲染把它们接成一排）
+        let slots: &[Slot] = match slot {
+            Slot::Left => &[Slot::Left, Slot::Center],
+            _ => &[slot],
+        };
         let segments: Vec<&status_bar::Segment> = status
             .segments()
             .iter()
-            .filter(|segment| segment.slot == slot)
+            .filter(|segment| slots.contains(&segment.slot))
             .collect();
         if segments.is_empty() {
             return None;
         }
-        let mut row = div().h_flex().items_center();
+        let muted = theme.colors.muted_foreground;
+        let border = theme.colors.border;
+
+        let mut row = div().h_flex().items_center().gap_1().text_xs();
+        row = if slot == Slot::Right {
+            // 右段不被正文挤走（旧栈 `flex_none`）
+            row.flex_none().text_color(muted)
+        } else {
+            // 左/中段可收缩（旧栈左段 `flex_1 min_w_0`）
+            row.flex_1().min_w_0().text_color(muted)
+        };
+
+        // 左区的"正文"格 = 文档身份（区里的第一个纯文案段）：超宽时它收缩截断，
+        // 后面的通道 / 徽标不被推出窗口（旧栈同一分工）
+        let ellipsis_at = (slot == Slot::Left)
+            .then(|| {
+                segments
+                    .iter()
+                    .position(|segment| segment.action.is_none() && !segment.chip)
+            })
+            .flatten();
+
         for (index, segment) in segments.iter().enumerate() {
             if index > 0 {
-                row = row.child(
+                row = row.child(if slot == Slot::Right {
+                    // 徽标之间的竖线：半高、1px，取边框色
                     div()
-                        .px_1()
-                        .text_color(theme.colors.muted_foreground)
-                        .child("·"),
-                );
+                        .h(rems(STATUS_BAR_HEIGHT * 0.5))
+                        .w_px()
+                        .bg(border)
+                        .into_any_element()
+                } else {
+                    div().px_1().text_color(muted).child("·").into_any_element()
+                });
             }
             match segment.action {
                 Some(status_bar::SegmentAction::PickLanguage) => {
@@ -122,11 +168,38 @@ impl EditorView {
                     ));
                 }
                 None => {
-                    row = row.child(
-                        div()
-                            .text_color(tone_color(segment.tone, theme))
-                            .child(segment.text.clone()),
-                    );
+                    if segment.chip {
+                        // 危险色 chip（旧栈 `PROD` 标记：`danger` 字 + 16% 底块）
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded_sm()
+                                .bg(theme.colors.danger.opacity(0.16))
+                                .text_color(theme.colors.danger)
+                                .child(segment.text.clone()),
+                        );
+                        continue;
+                    }
+                    let mut content = div().h_flex().items_center().gap_0p5();
+                    if let Some(icon) = segment.icon {
+                        // 语义徽标：图标取 muted，与旧栈同（`Icon::size_3`）
+                        content = content.child(Icon::new(icon).size_3().text_color(muted));
+                    }
+                    content = content.child(segment.text.clone());
+                    let mut badge = div()
+                        .flex_none()
+                        .debug_selector({
+                            let index = index;
+                            move || format!("status-badge-{index}")
+                        })
+                        .child(content)
+                        .text_color(tone_color(segment.tone, theme));
+                    if Some(index) == ellipsis_at {
+                        // 左段正文收缩截断：不把右段推出窗口
+                        badge = badge.flex_1().min_w_0().text_ellipsis().text_color(muted);
+                    }
+                    row = row.child(badge);
                 }
             }
         }
@@ -135,11 +208,13 @@ impl EditorView {
 }
 
 /// 色调 → 主题色（不造色：`Tone` 五档一一对应主题字段）
+///
+/// `Normal` 取 muted 而不是 `foreground`：旧栈整条状态栏是弱色文字，只有危险 / 警告 /
+/// 成功三类"事实"才上色——把常规段写成 `foreground` 会让状态栏比旧栈抢眼一档。
 fn tone_color(tone: Tone, theme: &Theme) -> Hsla {
     let colors = &theme.colors;
     match tone {
-        Tone::Normal => colors.foreground,
-        Tone::Muted => colors.muted_foreground,
+        Tone::Normal | Tone::Muted => colors.muted_foreground,
         Tone::Success => colors.success,
         Tone::Warning => colors.warning,
         Tone::Danger => colors.danger,

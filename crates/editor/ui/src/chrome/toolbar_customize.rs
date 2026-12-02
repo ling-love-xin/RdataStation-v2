@@ -208,6 +208,21 @@ pub fn render(entity: Entity<EditorView>) -> AnyElement {
         .into_any_element()
 }
 
+/// 面板里的「图标功能」列（旧栈 `item_icon_row` 同形：宽 4 / 居中 / muted）
+fn icon_cell(icon: Option<IconName>, muted: Hsla) -> AnyElement {
+    match icon {
+        Some(icon) => div()
+            .w_4()
+            .h_flex()
+            .items_center()
+            .justify_center()
+            .text_color(muted)
+            .child(icon)
+            .into_any_element(),
+        None => div().w_4().into_any_element(),
+    }
+}
+
 /// 面板里的一行（组头 / 成员 / 竖线分隔符）；点击一律回 [`EditorView::apply_toolbar_op`]
 fn row(row: &Row, entity: &Entity<EditorView>, muted: Hsla) -> AnyElement {
     match row {
@@ -227,6 +242,10 @@ fn row(row: &Row, entity: &Entity<EditorView>, muted: Hsla) -> AnyElement {
                 .h_flex()
                 .items_center()
                 .gap_1()
+                .child(icon_cell(
+                    crate::chrome::toolbar::icon_of_item(head),
+                    muted,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -283,6 +302,7 @@ fn row(row: &Row, entity: &Entity<EditorView>, muted: Hsla) -> AnyElement {
                 .items_center()
                 .gap_1()
                 .pl_3()
+                .child(icon_cell(crate::chrome::toolbar::icon_of_item(id), muted))
                 .child(
                     div()
                         .flex_1()

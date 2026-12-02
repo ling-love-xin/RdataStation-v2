@@ -268,6 +268,14 @@ impl EditorBody {
         self.state.read(cx).value().to_string()
     }
 
+    /// 当前文本的字节数（状态栏大小徽标用；**不克隆全文**）
+    ///
+    /// 状态栏每帧都要摆大小，`text()` 会整篇拷贝一遍——滚动 / 输入时白付一次 O(n)。
+    /// 这里只读内核那句 `value().len()`。
+    pub fn text_len(&self, cx: &App) -> usize {
+        self.state.read(cx).value().len()
+    }
+
     /// 程序化写入（与用户敲键区分：`set_value` 不发 `InputEvent::Change`，所以不会触发
     /// 「用户改了才做」的副作用）
     ///

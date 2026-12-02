@@ -11,7 +11,9 @@
 
 use editor_model::command::{Place, SpecView, UiState};
 use editor_model::ids::CommandId;
+use editor_model::spec::mode::Mode;
 use editor_model::toolbar::{ToolbarItemId, ToolbarLayout};
+use gpui_kit::assets::IconName;
 
 /// 固定段 / 菜单的分组（从左到右的顺序即枚举顺序）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -65,6 +67,9 @@ pub const PREFIX_COMMANDS: &[&str] = &["editor.toggle-bookmark", "editor.functio
 pub struct Entry {
     pub id: CommandId,
     pub title: &'static str,
+    /// 格子的图标（旧栈 `support/toolbar.rs::ToolbarItemId::icon` 的同一张表；
+    /// 旧栈工具栏是「图标 + tooltip」按钮，不是文字按钮，见 `command_button`）
+    pub icon: IconName,
     /// `dispatch` 的稳定标签（点下去交给 ui dispatch 映射）
     pub action: &'static str,
     pub enabled: bool,
@@ -286,6 +291,66 @@ pub fn item_of(id: CommandId) -> Option<ToolbarItemId> {
         .find(|item| command_of(*item) == Some(id))
 }
 
+/// 命令 → 图标（一格一图，工具栏按图标摆，文案进 tooltip）
+///
+/// 目录 12 项与旧栈 `crates/editor/src/support/toolbar.rs::ToolbarItemId::icon`
+/// （删除前提交 `9afa711a^`）逐项同值；固定段 / 前置命令按旧栈各自按钮的图标补齐，
+/// 使工具栏形态回到「图标 + tooltip」而不是文字按钮。
+pub fn icon_of(id: CommandId) -> IconName {
+    match id.as_str() {
+        // 目录 12 项（与旧栈 ToolbarItemId::icon 同值）
+        "editor.execute" => IconName::Play,
+        "editor.execute-all" => IconName::SquareTerminal,
+        "editor.execute-current" => IconName::Play,
+        "editor.execute-selection" => IconName::Square,
+        "editor.execute-batch" => IconName::Menu,
+        "editor.execute-new-set" => IconName::SquarePlus,
+        "editor.explain" => IconName::Braces,
+        "editor.translate" => IconName::ArrowRightLeft,
+        "editor.insert-template" => IconName::FilePlus,
+        "editor.tx-auto-commit" => IconName::ArrowUpDown,
+        "editor.format" => IconName::Replace,
+        "editor.history" => IconName::Timeline,
+        // 固定段 / 最左前置
+        "editor.save" => IconName::Save,
+        "editor.save-as" => IconName::SaveAll,
+        "editor.open" => IconName::FolderOpen,
+        "editor.close" => IconName::X,
+        "editor.toggle-comment" => IconName::MessageSquare,
+        "editor.run-script" => IconName::Terminal,
+        "editor.complete" => IconName::Sparkles,
+        "editor.signature-help" => IconName::Info,
+        "editor.function-manual" => IconName::BookMarked,
+        "editor.toggle-bookmark" => IconName::Bookmark,
+        "editor.next-bookmark" => IconName::ChevronDown,
+        "editor.prev-bookmark" => IconName::ChevronUp,
+        "editor.bookmark-note" => IconName::StickyNote,
+        "editor.export-result" => IconName::Download,
+        "editor.toggle-lsp" => IconName::Zap,
+        "editor.lineage" => IconName::GitBranch,
+        "editor.resources" => IconName::Database,
+        // 表外 id（拼错时）也给一个确定图标：与 entry_of 的"永远灰"同一防御
+        _ => IconName::Square,
+    }
+}
+
+/// 模式 → 图标（工具栏最左模式入口的「图标 + 模式名」）
+///
+/// 与旧栈 `crates/editor/src/support/toolbar.rs::mode_icon`（`9afa711a^`）逐项同值：
+/// 图标是**工具栏概念**，放这里而不是 `Mode`——模型层不依赖图标资产。
+pub fn mode_icon(mode: Mode) -> IconName {
+    match mode {
+        Mode::General => IconName::FileCode,
+        Mode::Sql => IconName::Database,
+        Mode::Analysis => IconName::Notebook,
+    }
+}
+
+/// 目录项 → 图标（自定义面板的「图标功能」列用；没接命令的目录项返回 `None`，不摆空格子）
+pub fn icon_of_item(item: ToolbarItemId) -> Option<IconName> {
+    command_of(item).map(icon_of)
+}
+
 /// 一条命令 → 一格（谓词与文案取命令表，开关态取面板当前状态）
 fn entry_of(
     id: CommandId,
@@ -301,6 +366,7 @@ fn entry_of(
         return Entry {
             id,
             title: id.as_str(),
+            icon: icon_of(id),
             action: "",
             enabled: false,
             toggled: false,
@@ -318,6 +384,7 @@ fn entry_of(
     Entry {
         id,
         title: command.title,
+        icon: icon_of(id),
         action: command.action.tag(),
         enabled: command.enabled(spec, ui) && !no_templates,
         toggled,

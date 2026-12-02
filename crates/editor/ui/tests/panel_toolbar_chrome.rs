@@ -101,8 +101,8 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
             view.read(cx).body().read(cx).read_only(),
             "手动只读必须落到内核，否则状态栏写着只读、正文照样能敲"
         );
-        let left = view.read(cx).status(cx).text_for(Slot::Left).unwrap_or_default();
-        assert!(left.contains("只读 · 手动切换"), "徽标要说清是用户自己切的：{left}");
+        let badge = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        assert!(badge.contains("只读 · 手动切换"), "徽标要说清是用户自己切的：{badge}");
     });
 
     // 再点一下 → 回到可编辑
@@ -142,8 +142,8 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     draw(&mut cx);
     cx.update(|_window, cx| {
         assert!(view.read(cx).user_locked(), "宿主快照不得清掉用户自己的开关");
-        let left = view.read(cx).status(cx).text_for(Slot::Left).unwrap_or_default();
-        assert!(left.contains("项目只读模式"), "更强的成因先说项目：{left}");
+        let badge = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        assert!(badge.contains("项目只读模式"), "更强的成因先说项目：{badge}");
     });
 
     // 项目锁解除后，用户那一维必须还在（不是被一起放掉）
@@ -154,7 +154,7 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     cx.update(|_window, cx| {
         assert!(view.read(cx).user_locked());
         assert!(view.read(cx).body().read(cx).read_only(), "仍然只读");
-        let left = view.read(cx).status(cx).text_for(Slot::Left).unwrap_or_default();
-        assert!(left.contains("只读 · 手动切换"), "回到了用户自己那一维：{left}");
+        let badge = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        assert!(badge.contains("只读 · 手动切换"), "回到了用户自己那一维：{badge}");
     });
 }

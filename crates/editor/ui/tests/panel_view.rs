@@ -63,8 +63,8 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
 
     cx.update(|_window, cx| {
         assert!(!view.read(cx).body().read(cx).read_only(), "初始可编辑");
-        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
-        assert!(!left.contains("只读"), "可编辑时不摆只读徽标：{left}");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        assert!(!right.contains("只读"), "可编辑时不摆只读徽标：{right}");
     });
 
     // 上锁（项目维度）→ 内核立刻不可编辑，徽标带原因
@@ -77,8 +77,8 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
             view.read(cx).body().read(cx).read_only(),
             "只读位必须落到内核，否则正文还能敲字"
         );
-        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
-        assert!(left.contains("只读 · 项目只读模式"), "徽标要说原因：{left}");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        assert!(right.contains("只读 · 项目只读模式"), "徽标要说原因：{right}");
     });
 
     // 解锁 → 同一份视图立刻恢复（"关了项目还打不了字"由这一条挡住）
@@ -88,8 +88,8 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     draw(&mut cx);
     cx.update(|_window, cx| {
         assert!(!view.read(cx).body().read(cx).read_only(), "解锁后正文恢复可编辑");
-        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
-        assert!(!left.contains("只读"), "徽标随解锁撤掉：{left}");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        assert!(!right.contains("只读"), "徽标随解锁撤掉：{right}");
     });
 }
 
@@ -399,8 +399,8 @@ fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
         assert!(!body.state().read(cx).is_editable(), "只读位必须落到内核");
         let status = v.status(cx);
         assert!(
-            status.text_for(Slot::Left).unwrap_or_default().contains("只读"),
-            "只读文档的状态栏必须明示"
+            status.text_for(Slot::Right).unwrap_or_default().contains("只读"),
+            "只读文档的状态栏必须明示（右段徽标）"
         );
     });
 }
@@ -457,7 +457,7 @@ fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppC
         );
         // 状态栏读的是内核同一份行列（界面按 1 基显示）
         let right = view.status(cx).text_for(Slot::Right).unwrap_or_default();
-        assert!(right.contains("行 201, 列 1"), "状态栏要显示内核行列：{right}");
+        assert!(right.contains("Ln 201, Col 1"), "状态栏要显示内核行列：{right}");
     });
 }
 

@@ -357,14 +357,20 @@ fn status_left_reports_document_identity() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("未命名 · 未保存 · 只读 · 查看态文档 · 单文档"),
-        "徽标必须带原因：只给一个灰字，用户不知道为什么打不了字"
+        Some("未命名 · 未保存 · 单文档"),
+        "左段只摆文档身份；只读改在右段徽标（旧栈口径）"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning, "脏点比只读更重");
+    assert_eq!(
+        model.text_for(Slot::Right).as_deref(),
+        Some("只读 · 查看态文档"),
+        "只读徽标必须带原因：只给一个灰字，用户不知道为什么打不了字"
+    );
 }
 
 #[test]
@@ -389,11 +395,16 @@ fn status_badge_names_a_project_lock() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("orders.sql · 只读 · 项目只读模式 · 单文档")
+        Some("orders.sql · 单文档")
+    );
+    assert_eq!(
+        model.text_for(Slot::Right).as_deref(),
+        Some("只读 · 项目只读模式")
     );
 }
 
@@ -417,6 +428,7 @@ fn status_center_reports_executor_and_language_service() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: None,
     };
     let model = status_bar::build(&model_input);
@@ -473,11 +485,12 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
         model.text_for(Slot::Right).as_deref(),
-        Some("行 12, 列 5 · 3 处选区 · 1 个错误 · 1 个警告")
+        Some("Ln 12, Col 5 · 3 光标 · 1 个错误 · 1 个警告")
     );
     assert_eq!(model.tone_for(Slot::Right), Tone::Danger, "有错误取错误色");
 }
@@ -502,6 +515,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&Summary::default()),
     });
     assert_eq!(model.text_for(Slot::Right), None, "无光标无问题则不显示右段");
@@ -534,6 +548,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
@@ -559,6 +574,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: None,
     };
 
@@ -590,11 +606,16 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         model.segments()
     );
 
-    // 超大文件：只读 + 档位，且用 Warning（内容没加载比"只读"更值得看见）
+    // 超大文件：只读（右段徽标）+ 档位（左段），且用 Warning（内容没加载比"只读"更值得看见）
     let model = status_bar::build(&base(FileTier::Huge));
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
-        Some("big.sql · 只读 · 超大文件 · 单文档")
+        Some("big.sql · 超大文件 · 单文档")
+    );
+    assert_eq!(
+        model.text_for(Slot::Right).as_deref(),
+        Some("只读"),
+        "超大文件的理由交给左段档位段（同一件事不说两遍）"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning);
 }
@@ -621,6 +642,7 @@ fn status_left_contrasts_the_connection_dialect_when_it_differs() {
         dialect: Some("MySQL"),
         connection_dialect: Some("PostgreSQL"),
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -662,6 +684,7 @@ fn status_left_omits_the_contrast_when_dialects_agree_or_one_side_is_absent() {
         dialect: document,
         connection_dialect: connection,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: None,
     };
 
@@ -706,8 +729,8 @@ fn chrome_heights_are_rem_multiples_not_pixels() {
     );
     assert_eq!(
         rems(rds_editor_ui::chrome::STATUS_BAR_HEIGHT).to_pixels(rem16),
-        px(26.),
-        "状态栏容器高在 16px 基准下应等值 26px"
+        px(24.),
+        "状态栏容器高在 16px 基准下应等值 24px（与旧栈 EDITOR_STATUS_BAR_HEIGHT 同值）"
     );
     // 真正的诉求：界面字号变了，高度要跟着变，不能是固定像素
     assert_eq!(
@@ -717,7 +740,7 @@ fn chrome_heights_are_rem_multiples_not_pixels() {
     );
     assert_eq!(
         rems(rds_editor_ui::chrome::STATUS_BAR_HEIGHT).to_pixels(px(20.)),
-        px(32.5),
+        px(30.),
         "字号 20px 时状态栏高应按比例变化"
     );
     // 描边是物理 1px，按设计不参与缩放
@@ -747,6 +770,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&summary),
     };
     let without = status_bar::build(&base(None));
@@ -802,11 +826,12 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
         model.text_for(Slot::Right).as_deref(),
-        Some("行 2, 列 3 · 2 处选区 · Python · 1 个错误"),
+        Some("Ln 2, Col 3 · 2 光标 · Python · 1 个错误"),
         "语言在选区之后、诊断之前"
     );
 
@@ -829,6 +854,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        badges: Default::default(),
         diagnostics: None,
     });
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
@@ -915,6 +941,7 @@ fn status_bar_shows_the_tx_segment_only_inside_a_transaction() {
         dialect: Some("PostgreSQL"),
         connection_dialect: None,
         in_transaction,
+        badges: Default::default(),
         diagnostics: None,
     };
 

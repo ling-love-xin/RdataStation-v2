@@ -57,7 +57,7 @@ fn the_language_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppCon
         let cursor = model
             .segments()
             .iter()
-            .find(|segment| segment.slot == Slot::Right && segment.text.starts_with("行 "))
+            .find(|segment| segment.slot == Slot::Right && segment.text.starts_with("Ln "))
             .expect("光标段在右段第一位");
         assert_eq!(cursor.action, None, "只有语言段可点");
     });
