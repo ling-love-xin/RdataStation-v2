@@ -6935,3 +6935,52 @@ fn grid_appearance_defaults_and_updates() {
         "外观偏好不碰数据"
     );
 }
+
+/// 【D1a-4】落表档：所有读口只依赖可见窗口，内存里不再有全量行。
+///
+/// 这是接线前的"读口收敛"验收：只要有哪一处还在读 `rows`，这里的行数 / 行文本
+/// 就会是 0 或空，测试立刻红。
+#[test]
+fn spilled_grid_reads_only_through_the_window() {
+    use crate::store::RowSource;
+    use engine::analysis::result_set::ResultSpill;
+
+    let columns = vec!["id".to_string(), "name".to_string()];
+    let types = vec!["BIGINT".to_string(), "VARCHAR".to_string()];
+    let spill =
+        ResultSpill::create(&columns, &types, "spilled-grid-window", "test").expect("建落表");
+    let batch: Vec<Vec<serde_json::Value>> = (0..600)
+        .map(|ix| vec![serde_json::json!(ix as i64), serde_json::json!(format!("row-{ix}"))])
+        .collect();
+    spill.append(&batch).expect("追加");
+
+    let mut grid = ResultGridDelegate::empty("尚未执行");
+    // 先按"空结果 + 有列"进占位行，再整份换成落表档（模拟接线后的换数动作）
+    grid.set_data(columns.clone(), Vec::<Vec<String>>::new());
+    grid.set_spilled_source_for_test(RowSource::spilled(spill, 600, 9), columns);
+
+    grid.visible_top = 100;
+    grid.visible_len = 50;
+    grid.prefetch_window();
+
+    // 行列总数读的是表，不是窗口长度
+    assert_eq!(grid.data_len(), 600);
+    assert_eq!(grid.row_count_for_test(), 600);
+    assert_eq!(grid.view_len(), 600);
+    // 窗口内：文本 / typed / 整行三条读口都取得到
+    assert_eq!(grid.data_text_at(120, 1).as_deref(), Some("row-120"));
+    assert_eq!(grid.data_cell_value(500, 0), Some(cell::CellValue::Int(500)));
+    assert_eq!(
+        grid.data_row_text(120).as_deref(),
+        Some(&["120".to_string(), "row-120".to_string()][..])
+    );
+    // 窗口外：取不到——落表档不再有"全量行兜底"（这正是省内存的那条线）
+    assert!(grid.data_cell_value(10, 0).is_none());
+    assert!(grid.data_text_at(10, 1).is_none());
+    // 视口回第一屏后重新预取，又能取到
+    grid.visible_top = 0;
+    grid.visible_len = 50;
+    grid.prefetch_window();
+    assert_eq!(grid.data_cell_value(10, 0), Some(cell::CellValue::Int(10)));
+}
+

@@ -255,7 +255,7 @@ impl ResultGridDelegate {
                             Some(value) => Cow::Owned(value.as_text()),
                         });
                     }
-                    self.rows.text_cow(data_ix, data_col)
+                    self.data_text_cow(data_ix, data_col)
                 }
                 RowRef::Local(id) => self.local_cell(id, data_col).map(Cow::Borrowed),
                 // 【刀3】转置视图的行是「字段」，数组子行在转置里没有位置
@@ -411,7 +411,7 @@ impl ResultGridDelegate {
                     {
                         return None;
                     }
-                    self.rows.row_text(data_ix)
+                    self.data_row_text(data_ix)
                 }
                 RowRef::Local(id) => self
                     .local
@@ -438,7 +438,7 @@ impl ResultGridDelegate {
                 {
                     return None;
                 }
-                self.rows.row_text(data_ix)
+                self.data_row_text(data_ix)
             })
             .collect()
     }
@@ -524,7 +524,7 @@ impl ResultGridDelegate {
                     }
                     visible
                         .iter()
-                        .filter_map(|col| self.rows.text_cow(data_ix, *col))
+                        .filter_map(|col| self.data_text_cow(data_ix, *col))
                         .collect()
                 }
                 RowRef::Local(id) => match self.local.as_ref().and_then(|set| set.local_row(id)) {
@@ -569,7 +569,7 @@ impl ResultGridDelegate {
                     {
                         continue;
                     }
-                    match self.rows.row(data_ix) {
+                    match self.data_cells(data_ix) {
                         Some(row) => visible
                             .iter()
                             .filter_map(|col| row.get(*col))
@@ -642,7 +642,7 @@ impl ResultGridDelegate {
             .find_filter
             .as_ref()
             .map(|find| FindMatcher::new(find.criteria, &find.needle));
-        let mut data: Vec<usize> = (0..self.rows.len())
+        let mut data: Vec<usize> = (0..self.data_len())
             .filter(|ix| {
                 !self.local.as_ref().is_some_and(|set| set.is_deleted(*ix))
                     && (filter.is_empty() || self.row_matches(*ix, &filter))
@@ -872,7 +872,7 @@ impl ResultGridDelegate {
                 return a.total_cmp(&b);
             }
         }
-        compare_cells(self.rows.cell(left, column), self.rows.cell(right, column))
+        compare_cells(self.data_cell(left, column), self.data_cell(right, column))
     }
 
     /// 这一行有没有单元格命中筛选词（大小写不敏感的子串，与 DBeaver 的本地筛选同类）
@@ -926,13 +926,13 @@ impl ResultGridDelegate {
         match &self.view_rows {
             Some(view) => view.get(row_ix).copied(),
             None => {
-                if row_ix < self.rows.len() {
+                if row_ix < self.data_len() {
                     Some(RowRef::Data(row_ix))
                 } else {
                     let local = self.local.as_ref()?;
                     local
                         .local_rows()
-                        .get(row_ix - self.rows.len())
+                        .get(row_ix - self.data_len())
                         .map(|row| RowRef::Local(row.id))
                 }
             }
@@ -987,7 +987,7 @@ impl ResultGridDelegate {
     pub fn view_len(&self) -> usize {
         match &self.view_rows {
             Some(view) => view.len(),
-            None => self.rows.len() + self.local_count(),
+            None => self.data_len() + self.local_count(),
         }
     }
 
@@ -1036,7 +1036,7 @@ impl ResultGridDelegate {
 
     /// 网格里的行数（供测试断言）
     pub fn row_count_for_test(&self) -> usize {
-        self.rows.len()
+        self.data_len()
     }
 
     /// 筛选后能看见多少行（视图行数）
@@ -1046,7 +1046,7 @@ impl ResultGridDelegate {
 
     /// 这份结果一共抓到多少行（数据行数，与筛选无关）
     pub fn data_row_count(&self) -> usize {
-        self.rows.len()
+        self.data_len()
     }
 
     /// 第 `col_ix` 列是不是行号槽（首列；没有数据时不画它）
