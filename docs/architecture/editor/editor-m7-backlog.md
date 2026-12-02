@@ -422,6 +422,8 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 **遗留（5b-2 真见了但有意未动）**：`crates/engine/src/services/sql_parser_service.rs` 有第二份 `SqlDialect`（10 项，`Generic` 代 `Ansi`，带 `specta::Type`）+ `to_engine_dialect`；其 `transpile_sql` 全仓零调用、该枚举无外部引用（`rg` 只命中定义本身）。判定为旧架构残留，未并入 `rds_sql::SqlDialect`——并入等于把"方言身份"变成两份都能被调用的公开面。原计划刀 6（Translate 复原）时一并处理；**刀 6 实际未动**：删枚举会改 `engine` crate 的公开面（`specta::Type` 供导出），属独立清理项，需单独一刀并重跑 `engine` / `app` 全量，故顺延记在这里（`transpile_sql` 仍是零调用，不构成新隐患）。
 
+**已处理（2026-12-02，刀 6d）**：复查发现"该枚举无外部引用"这句不准——同文件的 `FormatRequest` / `TranspileRequest` / `ValidateRequest` 三个 DTO 的字段在用这个枚举，只是它们自己也零消费（`rg` 全仓只命中本文件，`engine/src/lib.rs` 未 re-export 该模块，`specta` 绑定列表里也不含这些 DTO）。因此本刀**整模块删除**而不是只删枚举：`crates/engine/src/services/sql_parser_service.rs`（179 行：`SqlDialect` + `to_engine_dialect` + 5 个 pub 函数 + 7 个 DTO）连同 `services/mod.rs` 的声明与文档条目一起删；`crates/engine/README.md` 模块表、`crates/sql/src/transpiler.rs` 头注释（原写"`sql_parser_service::transpile_sql` 在用"）同步改为事实。保留 `SqlEngine::{validate, format, transpile, split_statements}` 不动——它们是 `engine::sql` 的公开面，`SqlEngine::split_statements` 仍是语句切分唯一入口。
+
 ### 12.7 sqlglot C 组四项已释放（刀 5a，2026-12-02）
 
 `crates/sql/src/analysis.rs` 的六项出口（`scope_report` / `column_types` / `lineage_of_column` / `diff_summaries` / `pushdown_sql` / `plan_summary`）现在**全部零生产调用**，但成因不是"从没接过线"，分两类（`99a5c4e4` 出生 → `9afa711a` M6-3 整删旧 crate）：

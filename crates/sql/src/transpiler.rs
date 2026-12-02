@@ -9,7 +9,8 @@
 //!
 //! 所以脚本转译走 [`super::script::rewrite_statements`]：**先按词法切分，再逐条转译**，
 //! 回填原位。这同时解决了另外两件事：一条解析不了不影响其它条；语句外的注释与空行原样保留。
-//! 面向单条的旧接口 [`transpile`] 保留（`sql_parser_service::transpile_sql` 在用）。
+//! 面向单条的旧接口 [`transpile`] 保留（`SqlEngine::transpile` 的唯一落点，现仅测试消费；
+//! 编辑器侧走 [`transpile_with_report`]）。
 //!
 //! ## 判定“解析不了”的结果
 //!

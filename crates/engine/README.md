@@ -61,7 +61,7 @@ commands ──► services ──► driver ──► native
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/services/` | `sql_service`（统一执行入口：连接管理 + 缓存 + 历史）、`sql_parser_service`（解析 / 语句类型）、`duckdb_service`（临时表 / 行转 Arrow / 列洞察数据）、`execution_service`（串行并发编排）、`result_types`、`connection_probe`（测试连接） |
+| `src/services/` | `sql_service`（统一执行入口：连接管理 + 缓存 + 历史）、`duckdb_service`（临时表 / 行转 Arrow / 列洞察数据）、`execution_service`（串行并发编排）、`result_types`、`connection_probe`（测试连接） |
 | `src/driver/` | `traits.rs` + `registry` / `router.rs` / `factory.rs`（注册与构造）、`smart_pool` / `standard_pool`（连接池）、`introspection.rs` / `metadata.rs`（元数据）、`native/`（duckdb · mysql · postgres · sqlite，各带连接池）、`jdbc/` `wasm/` `missing_driver.rs` |
 | `src/duckdb/` | 分析引擎封装：连接池、临时表、联邦查询（`federation/`）、本地加速（`accel.rs`）、导入导出、FTS、计划分析（`explain.rs`）、文件读取映射（`file_reader.rs`）、`snapshot.rs`、`metrics.rs` |
 | `src/sql/` | SQL 原语（**sqlglot 唯一接入点**）：`engine.rs`（`SqlEngine` 门面）、`parser.rs`、`split.rs`（自研切分）、`highlight.rs`、`builder.rs`、`formatter.rs`、`transpiler.rs` |
