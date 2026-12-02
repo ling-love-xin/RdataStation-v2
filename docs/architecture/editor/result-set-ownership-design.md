@@ -284,6 +284,7 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | R | `57c0a291`（merge `a16fac5f`） | **分析桥接改持 typed `Rows`**：`AnalysisRequest.rows` 由 `Vec<Vec<String>>` 改为 `Rows`，`request_for` 传 `entry.rows.clone()`（共享页，不物化矩阵）；执行侧按需逐格取文本，降级档才格式化。虽然当前仍无生产调用点，但先把接口钉成零复制口径，避免将来接线时再引入一份整集文本 | result_panel 557 passed（新增断言：桥接 `rows.revision()` 与 entry 相同，证明确实共享页） |
 | S | `45907715`（merge `6140317c`） | **DuckDB 导出保住声明类型（类型保真第一刀，不动载体）**：临时表仍按值的物理形态建（`VARCHAR` / `BIGINT` / `DOUBLE` / `BOOLEAN`），`COPY` 时按 `entry.column_types`（驱动原始类型名 + `ColumnKind`）生成投影 `CAST`——`DECIMAL` 按 `numeric(p,s)` 校验整数位/小数位、`DATE` / `TIME` / `TIMESTAMP` 按 chrono 校验（带时区落 `TIMETZ` / `TIMESTAMPTZ`）。值不规矩（千分位、超精度、MySQL 时长）→ 整列不 CAST、保留 `VARCHAR`，**不让 DuckDB 静默舍入、也不让一格脏文本整单失败**。`copy_table_to_file` 接受可选投影，`export_rows_via_duckdb_batched` 透传，app 两个 DuckDB 导出入口都从 `entry.column_types` 生成 | app lib 43 passed（新增 plan CAST：四类型 / 千分位回落 / 超精度回落）；engine export_tests 5 passed（真实 Parquet schema：`DECIMAL(10,2)` / `DATE`，值经 `CAST` 回 `VARCHAR` 仍在、NULL 仍 NULL） |
 | T | `5a9a37ad`（merge `5d29eccd`） | **DECIMAL 文本排序不再靠 f64**：`compare_cells` 的 `Text` 分支改走 `compare_numeric_text`——纯十进制文本（可选正负号、小数点）归一成「符号 + 去前导零整数位 + 去尾随零小数位」逐位比，`1.50 == 1.5`、`007 == 7`、`.5 == 0.5`、`-0 == 0`；超过 15 位有效数字的两个不同数不再被判相等。非纯十进制（指数 / 千分位 / 货币）仍走旧的 `parse::<f64>` / 文本口径 | panel 558 passed（新增 20 位整数 / 19 位小数 / 负数 / 归一 / 非十进制回落用例） |
+| U | `5341dfff`（merge `1650c679`） | **分组页按值排序与网格同口径**：`arrange_group_order` 不再把键列拼成 `String` 做字典序，改成逐单元格 `compare_cells`（数字按数值、DECIMAL 走 T 刀精确比、NULL 最前）；排序期不再为每行分配键字符串。`CountDesc` 的「同数按键值兜底」也走同一比较器 | panel 559 passed（新增 `10/2/1` 与超过 f64 精度的 DECIMAL 键用例） |
 
 **C4 之后的复制面**：
 
@@ -304,7 +305,7 @@ D 档原目标（packed 文本 64–128 MiB / 100 万行或 256 MiB 落盘 / 窗
 1. **导出侧先用列声明的类型**（S 刀已落）：按 `ColumnType` 给 `COPY` 加 `CAST`，Parquet / XLSX 的 schema 拿到真 `DECIMAL` / `DATE` / `TIMESTAMP`；校验不过就退回 `VARCHAR`，不猜、不静默舍入。
 2. **单元格侧暂不加 `Decimal(String)` 等变体**：加了也没有消费者（网格样式已按 `ColumnKind` 决定对齐、导出文本口径与 `Text` 相同），只会扩大 `CellValue` 的匹配面。等出现真消费者（如按 DECIMAL 精确排序、洞察按类型推断）再加，避免"先扩变体再补用途"。
 3. **A 到 D 的边界仍在**：`analyze` / 洞察如果直接从 `Rows` 建 DuckDB 临时表，同样按 `ColumnType` `CAST`（同一条规则），不另写一套推断。
-4. **已知未覆盖**：JSON 列仍是 `VARCHAR`（DuckDB 的 JSON 逻辑类型在 Parquet 里表达不稳定）；`Bytes` 仍只有长度（`BlobRef` 未落）；**分组页 `GroupSort::Value` 仍按显示文本字典序**（`arrange_group_order` 用 `as_grid_text` 拼 `String` 比较，DECIMAL 分组顺序还不对，T 刀只修了网格本地排序）；MySQL `TIME` 的时长形态（`838:59:59`）不 CAST。
+4. **已知未覆盖**：JSON 列仍是 `VARCHAR`（DuckDB 的 JSON 逻辑类型在 Parquet 里表达不稳定）；`Bytes` 仍只有长度（`BlobRef` 未落）；MySQL `TIME` 的时长形态（`838:59:59`）不 CAST；跨族比较（`Int` vs `Text` / `Float` vs `Text`）仍走 f64（同列 typed 时不会遇到）。
 
 
 
