@@ -139,3 +139,29 @@
 5. **待决（需真机验证，未做）**：把 SSH 隧道统一下放到插件代开、宿主只拿本地端口 + `auth_ref`。本机暂无可用的 SSH 靶机，不做此改动，避免“静态改完就宣称可用”。
 6. **纪律**：明文只允许存在于宿主进程内存，不进日志、不进错误串；审计日志只记 `auth_ref`（`factory.rs:176-181`）。
 
+## 12. 认证管理器能力盘点（2026-12-03）
+
+按「简易 KeePassXC + 引用」的口径逐项对账。行号以 `d76ea9f5` 为准；主线继续演进后可能漂移，以函数名为准。
+
+| 能力 | 状态 | 锚点 |
+|---|---|---|
+| 凭据加密落库（AES-256-GCM，`password` / `passphrase` / `clientSecret` 三字段加 `AES:` 前缀） | 具备 | `crates/store/src/persistence/auth_store.rs:60` 加密 / `:111` 解密 |
+| 全局库专用 CRUD | 具备 | `auth_store.rs:294` 新建 / `:314` 列表 |
+| 三档密钥来源与切档重加密 | 具备 | `crates/engine/src/services/vault_service.rs`、`connection_dialog/src/components/config_center_vault.rs` |
+| 认证域列表 / 表单 / 类型筛选 / 三格统计 | 具备 | `connection_dialog/src/components/config_center.rs` |
+| 设置页「认证」叶与配置中心同体 | 具备 | `crates/workbench/src/view/actions.rs`（`domain_panel` 槽化） |
+| 引用器（条目 + 「不使用档案」哨兵 + 字段回写） | 具备 | `helpers/ref_picker.rs:71` 认证条目 / `:111` 网络条目 / `:232` 字段 / `:307` 弹窗 |
+| 连接表单认证字段接引用器 | 具备 | `connection_dialog/.../general_tab.rs:456` |
+| 网络档案字段接引用器 | 具备 | `connection_dialog/.../network_tab.rs:302` |
+| 插件侧换密（`host.secret.resolve`） | 具备 | `crates/plugin/src/sidecar/host_provider.rs`、`secret_store.rs` |
+| 引用制驱动剥离明文（`credentials = "ref"`） | 具备，待清单启用 | `crates/plugin/src/sidecar/factory.rs:130` |
+| 档案口令一键生成 | 已补 `77706853` | `connection_dialog/.../helpers/password_gen.rs` |
+| 项目库认证死表清理 | 已补 `d4335e42` | `crates/store/src/persistence/project_db.rs` |
+
+三处未闭环与明确不做：
+
+1. **驱动清单未声明 `ref`**（外部插件仓）：本仓 `Glob **/manifest*.toml` 零命中。缺这步，上表第 10 行的机制空转（见 §11.3）。
+2. **宿主自开隧道的明文**：见 §11；需真机靶机验证后才谈「下放插件」。
+3. **口令强度实时提示、列表「复制口令」：未做**。前者要给输入实体加 `InputEvent` 订阅，而 `manager_panel_ui` 的上下文是 `&mut App`（`managers.rs:547-553`），订阅只能落在对话框 / 配置中心页两个宿主各自实现；后者要剪贴板写入 + 定时恢复原内容，在无 GUI 自动验证的条件下不做「点了没反应」的按钮。
+
+
