@@ -206,7 +206,19 @@ fn dialog_state_matrix_renders_on_degraded_path(cx: &mut TestAppContext) {
     //      body（`overflow_hidden`）裁掉，怎么滚都看不到。
     let row = snap(cx, "conn-body-row").bounds();
     let side = snap(cx, "conn-side-panel").bounds();
-    let result = snap(cx, "conn-result-row").bounds();
+    // 侧栏宽度受可拖动分栏约束（`side_panel_width_range`：下限 8rem、上限 = 行宽 2/5）：
+    // 默认宽必须落在范围里，否则拖动条一上手就把侧栏弹回去。
+    assert!(
+        side.size.width >= gpui_kit::Pixels::from(128.),
+        "侧栏宽不得低于下限 8rem（当前 {:?}）",
+        side.size.width
+    );
+    assert!(
+        side.size.width <= row.size.width * 0.4 + gpui_kit::Pixels::from(1.),
+        "侧栏宽不得超过行宽的 2/5（侧栏 {:?} / 行 {:?}）",
+        side.size.width,
+        row.size.width
+    );    let result = snap(cx, "conn-result-row").bounds();
     assert_eq!(
         side.size.height, row.size.height,
         "侧栏应填满行高（而不是按内容自适应）"

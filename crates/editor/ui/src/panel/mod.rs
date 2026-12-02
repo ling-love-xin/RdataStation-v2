@@ -21,7 +21,9 @@ mod view;
 pub use dispatch::{action_of, entries, handled_action, Entry, HANDLED};
 pub use lifecycle::{Lifecycle, Phase, RevTrace};
 pub use state::{PanelState, DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT};
-pub use view::{CommandSink, EditorView, EditorViewEvent, HostCommand, Landing};
+pub use view::{
+    CommandSink, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, Landing,
+};
 
 use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::{DocumentId, LangId};
@@ -118,6 +120,17 @@ pub struct SessionView {
     channel: ExecChannel,
     /// 文档绑定的 schema（`None` = 用连接默认；空串也按 `None` 归一）
     schema: Option<String>,
+    /// 连接自己的方言（展示名，如 `MySQL` / `PostgreSQL`；`None` = 没绑连接 / 认不出）
+    ///
+    /// 与文档方言（`EditorView::dialect`）分开存、由状态栏比对：文档写法与它实际跑在
+    /// 哪个库上不是一回事，两边不一致时状态栏要各说各的一份（共识 §12.3 第 3 项）。
+    /// 只存展示名——ui 不认方言枚举，比对的是宿主折好的同一份 label。
+    connection_dialect: Option<String>,
+    /// 绑定连接当前在不在事务里（刀 9：工具栏「事务」格开关态 + 状态栏 TX 段）
+    ///
+    /// 真相在宿主（`ConnectionPort::in_transaction`），本层只存最近一次回读的结果；
+    /// 事务开 / 提交由宿主在动作成功后回写（`EditorView::set_in_transaction`）。
+    in_transaction: bool,
 }
 
 impl SessionView {
@@ -128,6 +141,8 @@ impl SessionView {
             exec: None,
             channel: ExecChannel::Source,
             schema: None,
+            connection_dialect: None,
+            in_transaction: false,
         }
     }
 
@@ -139,6 +154,8 @@ impl SessionView {
             exec: None,
             channel: ExecChannel::Source,
             schema: None,
+            connection_dialect: None,
+            in_transaction: false,
         }
     }
 
@@ -168,6 +185,14 @@ impl SessionView {
         self
     }
 
+    /// 带上连接方言的展示名（`None` / 空串 = 没有可比的一份，状态栏不出对照段）
+    ///
+    /// 与 schema 同口径：空串按"没有"归一，不把空白当成一个方言。
+    pub fn with_connection_dialect(mut self, dialect: Option<String>) -> Self {
+        self.connection_dialect = normalize_schema(dialect);
+        self
+    }
+
     pub fn backend(&self) -> Option<BackendKind> {
         self.backend
     }
@@ -187,6 +212,25 @@ impl SessionView {
 
     pub fn schema(&self) -> Option<&str> {
         self.schema.as_deref()
+    }
+
+    /// 连接方言的展示名（`None` = 没绑连接 / 端口没给 / slug 认不出）
+    pub fn connection_dialect(&self) -> Option<&str> {
+        self.connection_dialect.as_deref()
+    }
+
+    /// 带上"绑定连接现在在不在事务里"（`true` = 已 `BEGIN` 未 `COMMIT`）
+    ///
+    /// 由宿主在事务动作成功后回写，ui 不自己推导；与 `connection_dialect` 同一层
+    /// （都是宿主折好的会话事实）。
+    pub fn with_in_transaction(mut self, in_transaction: bool) -> Self {
+        self.in_transaction = in_transaction;
+        self
+    }
+
+    /// 当前会话是否在事务里（工具栏开关态 / 状态栏 TX 段的唯一读口）
+    pub fn in_transaction(&self) -> bool {
+        self.in_transaction
     }
 }
 

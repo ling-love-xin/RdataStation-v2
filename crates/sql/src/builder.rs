@@ -5,23 +5,7 @@ use sqlglot_rust::ast::{
 use sqlglot_rust::builder::{select, select_all};
 use sqlglot_rust::{Dialect, generate};
 
-use super::engine::{AlterOperation, ColumnDefInfo, SqlDialect};
-
-#[allow(dead_code)]
-fn to_inner_dialect(dialect: SqlDialect) -> Dialect {
-    match dialect {
-        SqlDialect::Ansi => Dialect::Ansi,
-        SqlDialect::Mysql => Dialect::Mysql,
-        SqlDialect::Postgres => Dialect::Postgres,
-        SqlDialect::Sqlite => Dialect::Sqlite,
-        SqlDialect::Duckdb => Dialect::DuckDb,
-        SqlDialect::MsSQL => Dialect::Tsql,
-        SqlDialect::Oracle => Dialect::Oracle,
-        SqlDialect::Snowflake => Dialect::Snowflake,
-        SqlDialect::BigQuery => Dialect::BigQuery,
-        SqlDialect::Redshift => Dialect::Redshift,
-    }
-}
+use super::engine::{AlterOperation, ColumnDefInfo};
 
 fn make_table_ref(name: &str) -> TableRef {
     qualified_table_ref(None, None, name)

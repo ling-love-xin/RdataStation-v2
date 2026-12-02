@@ -464,7 +464,7 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 
 | 能力 | 落点 | 现状 |
 | --- | --- | --- |
-| SQL 解析/验证/转译/DDL 构建 | `engine::sql::SqlEngine`（`parser/builder/transpiler/formatter` + `services/sql_parser_service.rs`） | 无 UI 消费 |
+| SQL 解析/验证/转译/DDL 构建 | `engine::sql::SqlEngine`（`parser/builder/transpiler/formatter`） | 无 UI 消费（旧 `services/sql_parser_service.rs` 已于 2026-12-02 删除） |
 | 查询执行（连接路由 / 取消 / 超时 / 事务 / 缓存 / 联邦） | `engine::services::sql_service.rs`（`MAX_QUERY_ROWS = 10000`，L44） | 仅 insight/persistence 内部用 |
 | SQL 历史存储（过滤 / 统计 / 500 条族） | `engine::persistence::history_store.rs` | 被 `SqlService` 用（字段失真，见下） |
 | SQL 模板库（6 条内置 + CRUD） | `engine::persistence::sql_template_store.rs` | 零调用 |

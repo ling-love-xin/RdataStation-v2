@@ -49,115 +49,151 @@ impl TablePath {
 pub fn table_paths(sql: &str, dialect: SqlDialect) -> Result<Vec<TablePath>, String> {
     let statement = parse(sql, to_inner_dialect(dialect)).map_err(|error| error.to_string())?;
     let mut out = Vec::new();
-    collect_statement(&statement, &[], &mut out);
+    collect_statement(&statement, &[], &mut out, &mut |_| {});
     Ok(out)
 }
 
+/// 抽出语句里声明的 CTE 名（小写、按出现顺序、去重）。
+///
+/// 与 [`table_paths`] 共用同一趟整树遍历：CTE 名在 `table_paths` 里只用于建立作用域、
+/// 本身不会进结果，这里借同一个 `on_cte` 回调把它交出来。嵌套在派生表 / 子查询 / `UNION`
+/// 某一侧的 CTE 也会收集（它们同样是"这条语句的中间资源"）。
+pub fn cte_names(sql: &str, dialect: SqlDialect) -> Result<Vec<String>, String> {
+    let statement = parse(sql, to_inner_dialect(dialect)).map_err(|error| error.to_string())?;
+    let mut names: Vec<String> = Vec::new();
+    let mut paths: Vec<TablePath> = Vec::new();
+    // `paths` 这里只是遍历的副产品（CTE 名的收集不需要它），不对外
+    collect_statement(&statement, &[], &mut paths, &mut |name| push_cte(name, &mut names));
+    Ok(names)
+}
+
+/// CTE 名归一化：小写 + 去重（SQL 标识符大小写不敏感；同名重复声明是语法错，去重只为稳）
+fn push_cte(name: &str, out: &mut Vec<String>) {
+    let lower = name.to_lowercase();
+    if !out.iter().any(|seen| seen == &lower) {
+        out.push(lower);
+    }
+}
+
 /// CTE 名作用域：本层声明的 + 从外层继承的（子查询里引用外层 CTE 是合法写法）
-fn collect_statement(statement: &Statement, inherited: &[String], out: &mut Vec<TablePath>) {
+///
+/// `on_cte` 是只读旁听口：每遇到一个声明（含嵌套层的）就叫一次，`table_paths` 传空闭包、
+/// `cte_names` 用它收集。除了这一处回调，其余行为与"只抽表引用"完全一致。
+fn collect_statement(
+    statement: &Statement,
+    inherited: &[String],
+    out: &mut Vec<TablePath>,
+    on_cte: &mut dyn FnMut(&str),
+) {
     match statement {
         Statement::Select(select) => {
             let mut scope: Vec<String> = inherited.to_vec();
             for cte in &select.ctes {
+                on_cte(&cte.name);
                 scope.push(cte.name.to_lowercase());
-                collect_statement(&cte.query, &scope, out);
+                collect_statement(&cte.query, &scope, out, &mut *on_cte);
             }
             if let Some(from) = &select.from {
-                collect_source(&from.source, &scope, out);
+                collect_source(&from.source, &scope, out, &mut *on_cte);
             }
             for join in &select.joins {
-                collect_source(&join.table, &scope, out);
+                collect_source(&join.table, &scope, out, &mut *on_cte);
                 if let Some(on) = &join.on {
-                    collect_expr(on, &scope, out);
+                    collect_expr(on, &scope, out, &mut *on_cte);
                 }
             }
             for item in &select.columns {
                 if let SelectItem::Expr { expr, .. } = item {
-                    collect_expr(expr, &scope, out);
+                    collect_expr(expr, &scope, out, &mut *on_cte);
                 }
             }
             if let Some(expr) = &select.where_clause {
-                collect_expr(expr, &scope, out);
+                collect_expr(expr, &scope, out, &mut *on_cte);
             }
             for expr in &select.group_by {
-                collect_expr(expr, &scope, out);
+                collect_expr(expr, &scope, out, &mut *on_cte);
             }
             if let Some(expr) = &select.having {
-                collect_expr(expr, &scope, out);
+                collect_expr(expr, &scope, out, &mut *on_cte);
             }
             for item in &select.order_by {
-                collect_expr(&item.expr, &scope, out);
+                collect_expr(&item.expr, &scope, out, &mut *on_cte);
             }
             if let Some(expr) = &select.qualify {
-                collect_expr(expr, &scope, out);
+                collect_expr(expr, &scope, out, &mut *on_cte);
             }
             if let Some(expr) = &select.top {
-                collect_expr(expr, &scope, out);
+                collect_expr(expr, &scope, out, &mut *on_cte);
             }
             for expr in select.limit.iter().chain(select.offset.iter()) {
-                collect_expr(expr, &scope, out);
+                collect_expr(expr, &scope, out, &mut *on_cte);
             }
         }
         Statement::SetOperation(set) => {
-            collect_statement(&set.left, inherited, out);
-            collect_statement(&set.right, inherited, out);
+            collect_statement(&set.left, inherited, out, &mut *on_cte);
+            collect_statement(&set.right, inherited, out, &mut *on_cte);
             for item in &set.order_by {
-                collect_expr(&item.expr, inherited, out);
+                collect_expr(&item.expr, inherited, out, &mut *on_cte);
             }
         }
         Statement::Insert(insert) => {
             if let InsertSource::Query(query) = &insert.source {
-                collect_statement(query, inherited, out);
+                collect_statement(query, inherited, out, &mut *on_cte);
             }
         }
         Statement::Update(update) => {
             push_table(&update.table, inherited, out);
             if let Some(from) = &update.from {
-                collect_source(&from.source, inherited, out);
+                collect_source(&from.source, inherited, out, &mut *on_cte);
             }
             for join in &update.joins {
-                collect_source(&join.table, inherited, out);
+                collect_source(&join.table, inherited, out, &mut *on_cte);
             }
             for (_, expr) in &update.assignments {
-                collect_expr(expr, inherited, out);
+                collect_expr(expr, inherited, out, &mut *on_cte);
             }
             if let Some(expr) = &update.where_clause {
-                collect_expr(expr, inherited, out);
+                collect_expr(expr, inherited, out, &mut *on_cte);
             }
         }
         Statement::Delete(delete) => {
             push_table(&delete.table, inherited, out);
             if let Some(using) = &delete.using {
-                collect_source(&using.source, inherited, out);
+                collect_source(&using.source, inherited, out, &mut *on_cte);
             }
             if let Some(expr) = &delete.where_clause {
-                collect_expr(expr, inherited, out);
+                collect_expr(expr, inherited, out, &mut *on_cte);
             }
         }
         Statement::CreateTable(create) => {
             if let Some(query) = &create.as_select {
-                collect_statement(query, inherited, out);
+                collect_statement(query, inherited, out, &mut *on_cte);
             }
         }
-        Statement::CreateView(view) => collect_statement(&view.query, inherited, out),
+        Statement::CreateView(view) => collect_statement(&view.query, inherited, out, &mut *on_cte),
         Statement::Merge(merge) => {
             push_table(&merge.target, inherited, out);
-            collect_source(&merge.source, inherited, out);
-            collect_expr(&merge.on, inherited, out);
+            collect_source(&merge.source, inherited, out, &mut *on_cte);
+            collect_expr(&merge.on, inherited, out, &mut *on_cte);
         }
-        Statement::Expression(expr) => collect_expr(expr, inherited, out),
+        Statement::Expression(expr) => collect_expr(expr, inherited, out, &mut *on_cte),
         // DDL / 事务 / USE / 命令：没有可校验的表引用
         _ => {}
     }
 }
 
-fn collect_source(source: &TableSource, scope: &[String], out: &mut Vec<TablePath>) {
+fn collect_source(
+    source: &TableSource,
+    scope: &[String],
+    out: &mut Vec<TablePath>,
+    on_cte: &mut dyn FnMut(&str),
+) {
     match source {
         TableSource::Table(table) => push_table(table, scope, out),
-        TableSource::Subquery { query, .. } => collect_statement(query, scope, out),
-        TableSource::Lateral { source } => collect_source(source, scope, out),
+        TableSource::Subquery { query, .. } => collect_statement(query, scope, out, &mut *on_cte),
+        TableSource::Lateral { source } => collect_source(source, scope, out, &mut *on_cte),
         TableSource::Pivot { source, .. } | TableSource::Unpivot { source, .. } => {
-            collect_source(source, scope, out)
+            collect_source(source, scope, out, &mut *on_cte)
         }
         TableSource::TableFunction { .. } | TableSource::Unnest { .. } => {}
     }
@@ -166,11 +202,16 @@ fn collect_source(source: &TableSource, scope: &[String], out: &mut Vec<TablePat
 /// 表达式里的标量子查询 / `EXISTS`：递归进嵌套语句，表达式本身不产出表引用。
 ///
 /// `Expr::walk` 只走 `Expr` 树、不进 `Statement`，所以这里不会重复收集。
-fn collect_expr(expr: &Expr, scope: &[String], out: &mut Vec<TablePath>) {
+fn collect_expr(
+    expr: &Expr,
+    scope: &[String],
+    out: &mut Vec<TablePath>,
+    on_cte: &mut dyn FnMut(&str),
+) {
     expr.walk(&mut |node| {
         match node {
-            Expr::Subquery(statement) => collect_statement(statement, scope, out),
-            Expr::Exists { subquery, .. } => collect_statement(subquery, scope, out),
+            Expr::Subquery(statement) => collect_statement(statement, scope, out, &mut *on_cte),
+            Expr::Exists { subquery, .. } => collect_statement(subquery, scope, out, &mut *on_cte),
             _ => {}
         }
         true
@@ -195,7 +236,7 @@ fn push_table(table: &TableRef, scope: &[String], out: &mut Vec<TablePath>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{table_paths, TablePath};
+    use super::{cte_names, table_paths, TablePath};
     use crate::SqlDialect;
 
     fn shapes(sql: &str) -> Vec<String> {
@@ -286,5 +327,35 @@ mod tests {
         );
         assert_eq!(paths[0].depth(), 3);
         assert_eq!(paths[0].last(), "orders");
+    }
+
+    #[test]
+    fn cte_names_keep_declaration_order() {
+        let names = cte_names(
+            "WITH Totals AS (SELECT 1), second AS (SELECT * FROM totals) SELECT * FROM second",
+            SqlDialect::Duckdb,
+        )
+        .expect("应当能解析");
+        assert_eq!(names, vec!["totals", "second"], "小写 + 声明顺序");
+    }
+
+    #[test]
+    fn cte_names_reach_nested_scopes() {
+        // 派生表里的 CTE 同样是这条语句的中间资源，不能因为不在顶层就丢掉
+        // （`inner` 是保留字，这里用 `nested` 避免与 INNER JOIN 撞）
+        let names = cte_names(
+            "SELECT * FROM (WITH nested AS (SELECT 1) SELECT * FROM nested) x",
+            SqlDialect::Duckdb,
+        )
+        .expect("应当能解析");
+        assert_eq!(names, vec!["nested"]);
+    }
+
+    #[test]
+    fn cte_names_are_empty_without_ctes() {
+        assert_eq!(
+            cte_names("SELECT * FROM orders", SqlDialect::Duckdb).unwrap(),
+            Vec::<String>::new()
+        );
     }
 }

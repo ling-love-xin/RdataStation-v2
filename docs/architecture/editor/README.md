@@ -71,7 +71,7 @@
 | 执行通道与门控（源库 / 加速 / 联邦） | `crates/editor/src/channel.rs` + `crates/connection/src/secret.rs` + `crates/engine/src/duckdb/federation.rs` |
 | 筛选下发 / DuckDB 分析 | `crates/editor/src/execution.rs` + `crates/engine/src/services/execution_service.rs` |
 | 结果网格（渲染 + 就地编辑） | `crates/editor/src/view/results/grid.rs`（✅ 已落地；`GridEditSink` 形状的编辑逻辑在 `changes.rs` / `editability.rs` / `execution.rs`，**未抽公开 trait**，架构 §3.6） |
-| 语句切分（词法级） | `crates/engine/src/sql/split.rs`（✅ 已落地；`SqlEngine::split_statements` + `sql_parser_service::split_sql` 委托） |
+| 语句切分（词法级） | `crates/engine/src/sql/split.rs`（✅ 已落地；`SqlEngine::split_statements` 为唯一入口，`sql_parser_service` 已于 2026-12-02 删除） |
 | SQL 高亮区间 | `crates/engine/src/sql/highlight.rs`（✅ 已落地：tokenizer → 字节区间 + 类别，不上色） |
 | 结果集入库与淘汰 | `crates/editor/src/store.rs` |
 | 补全 | `crates/editor/src/completion.rs` + `crates/database/src/metadata_service.rs`（✅ B9 已消费；`primary_key` 方法供结果集编辑门控） |

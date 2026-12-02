@@ -24,6 +24,8 @@ pub enum RunCommand {
     ExecuteSelection,
     /// 取段同主执行，结果落**新结果集**（显式「在新结果标签中执行」）
     ExecuteNewSet,
+    /// 整篇按语句切开、逐条提交（每条各占一个结果集；失败不中断）
+    ExecuteBatch,
     /// 整篇（连到连接上执行）
     ExecuteAll,
     /// 执行计划：取段同主执行，**下发前按绑定连接的方言加前缀**（见 [`explain_code`]）
@@ -39,6 +41,7 @@ impl RunCommand {
             "run.execute-current" => Some(Self::ExecuteCurrent),
             "run.execute-selection" => Some(Self::ExecuteSelection),
             "run.execute-new-set" => Some(Self::ExecuteNewSet),
+            "run.execute-batch" => Some(Self::ExecuteBatch),
             "run.execute-all" => Some(Self::ExecuteAll),
             "run.explain" => Some(Self::Explain),
             "run.script" => Some(Self::Script),
@@ -63,6 +66,7 @@ impl RunCommand {
             | Self::ExecuteCurrent
             | Self::ExecuteSelection
             | Self::ExecuteNewSet
+            | Self::ExecuteBatch
             | Self::ExecuteAll
             | Self::Explain
             | Self::Script => Placement::NewSet,
@@ -75,6 +79,7 @@ impl RunCommand {
             Self::ExecuteCurrent => "run.execute-current",
             Self::ExecuteSelection => "run.execute-selection",
             Self::ExecuteNewSet => "run.execute-new-set",
+            Self::ExecuteBatch => "run.execute-batch",
             Self::ExecuteAll => "run.execute-all",
             Self::Explain => "run.explain",
             Self::Script => "run.script",
@@ -123,6 +128,9 @@ pub fn target_for(
         RunCommand::ExecuteCurrent => scope::statement_only(text, cursor),
         RunCommand::ExecuteSelection => scope::selection_only(text, selection),
         RunCommand::ExecuteAll | RunCommand::Script => scope::all(text),
+        // 批量执行不是"取一段"：它要整篇切成的**多条**（`scope::statements`），
+        // 由网关自己的批通道取（`Entry::start_batch`），这里不返回单一目标。
+        RunCommand::ExecuteBatch => None,
     }
 }
 

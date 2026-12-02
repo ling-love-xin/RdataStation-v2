@@ -15,17 +15,21 @@
 
 use gpui_kit::{px, Pixels};
 
+pub mod dialect_picker;
 pub mod executor_picker;
 pub mod language_picker;
 pub mod lsp_indicator;
 pub mod menu;
 pub mod mode_picker;
+pub mod sql_panel;
 pub mod status_bar;
 pub mod template_picker;
 pub mod toolbar;
 pub mod toolbar_customize;
 pub mod toolbar_right;
+pub mod translate_panel;
 
+pub use dialect_picker::DialectChoice;
 pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRow};
 pub use lsp_indicator::{CapsSummary, Indicator as LspIndicator};
 pub use menu::{MenuModel, Section};

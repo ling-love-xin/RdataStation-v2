@@ -31,6 +31,7 @@ pub fn ui_state(panel: &EditorPanel) -> UiState {
         has_result: panel.has_result(),
         exec: panel.session().backend(),
         lsp_ready: panel.lsp_active(),
+        in_transaction: panel.session().in_transaction(),
     }
 }
 
@@ -65,6 +66,7 @@ pub const HANDLED: &[&str] = &[
     "run.execute-current",
     "run.execute-selection",
     "run.execute-new-set",
+    "run.execute-batch",
     "run.explain",
     "edit.insert-template",
     "run.execute-all",
@@ -78,6 +80,10 @@ pub const HANDLED: &[&str] = &[
     "nav.prev-bookmark",
     "nav.bookmark-note",
     "result.export",
+    "sql.lineage",
+    "sql.resources",
+    "sql.translate",
+    "sql.tx",
     "lsp.toggle",
 ];
 

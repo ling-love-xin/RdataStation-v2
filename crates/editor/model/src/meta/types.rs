@@ -87,6 +87,20 @@ pub struct DocMeta {
     /// 语言覆盖（认扩展名之外时用；`None` = 按路径判）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// 运行期模式覆盖（`DocMeta.mode`，值取 `Mode::key()`：`text` / `sql` / `analysis`；
+    /// `None` = 按扩展名 / 预设推断）
+    ///
+    /// 与 `language` 是两个轴：模式只决定外壳（单元卡 / 结果区形态），不影响着色与执行语义。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// 文档方言覆盖（A2：语言 `sql` 下的写法，值取 `SqlDialect::name()`：
+    /// `postgres` / `mysql` / `athena` …；`None` = 按绑定连接方言，未绑则标准 SQL）
+    ///
+    /// 与 `language` / `mode` 是三个轴：语言决定"怎么读"，方言决定"按哪家的规则解析
+    /// 与转译"，模式决定外壳。方言只是解析口径的覆盖，**不参与执行**——真正跑库时
+    /// 仍按连接自己的方言拼语句（共识 §2.3 / §12.6）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,6 +120,8 @@ impl Default for DocMeta {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             language: None,
+            mode: None,
+            dialect: None,
             encoding: None,
             newline: None,
             tab_size: None,
@@ -120,6 +136,8 @@ impl DocMeta {
     /// 这份文件有没有值得随文件走的元数据（空则不必建 sidecar）
     pub fn is_empty(&self) -> bool {
         self.language.is_none()
+            && self.mode.is_none()
+            && self.dialect.is_none()
             && self.encoding.is_none()
             && self.newline.is_none()
             && self.tab_size.is_none()
@@ -241,5 +259,40 @@ impl LocalDocState {
             && self.last_line.is_none()
             && self.schema.is_none()
             && self.result.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 只有方言也必须建 sidecar：`is_empty` 漏一项就等于"用户选的写法重开就丢"
+    #[test]
+    fn a_dialect_alone_is_worth_a_sidecar() {
+        let mut meta = DocMeta::default();
+        assert!(meta.is_empty(), "全空才不建 sidecar");
+        meta.dialect = Some("postgres".into());
+        assert!(!meta.is_empty(), "只有方言时也要落盘");
+    }
+
+    /// 未设方言不写空字段（老文件不该因为新字段多出一行）；设了就原样往返
+    #[test]
+    fn dialect_is_omitted_when_absent_and_round_trips_when_set() {
+        let plain = DocMeta::default();
+        let Ok(json) = serde_json::to_string(&plain) else {
+            panic!("空元数据必须可序列化");
+        };
+        assert!(!json.contains("dialect"), "未设方言时不得写空字段：{json}");
+
+        let mut set = DocMeta::default();
+        set.dialect = Some("athena".into());
+        let Ok(json) = serde_json::to_string(&set) else {
+            panic!("带方言的元数据必须可序列化");
+        };
+        assert!(json.contains("\"dialect\":\"athena\""), "{json}");
+        let Ok(back) = serde_json::from_str::<DocMeta>(&json) else {
+            panic!("刚写出的 JSON 必须能读回");
+        };
+        assert_eq!(back.dialect.as_deref(), Some("athena"));
     }
 }

@@ -45,9 +45,11 @@ mod tables;
 mod transpiler;
 
 pub use analysis::{
-    AnalysisPrefs, ChangeSummary, LineageStep, PlanSummary, ScopeReport, ScopeSource, TypedColumn,
-    TypedTable, column_types, data_type_label, diff_summaries, lineage_of_column, plan_summary,
-    prefs, pushdown_sql, scope_report, set_prefs, translate_time_format, unsupported_for_target,
+    AnalysisPrefs, ChangeSummary, LineageDiagram, LineageStep, PlanSummary, ScopeReport,
+    ScopeSource, TableCatalog, TypedColumn, TypedTable, column_types, column_types_with,
+    data_type_label, diff_summaries, lineage_diagram, lineage_diagram_with, lineage_of_column,
+    normalize_type_name, optimize_sql, plan_summary, prefs, pushdown_sql, scope_report, set_prefs,
+    translate_time_format, unsupported_for_target,
 };
 pub use bind::{param_names, substitute_params};
 pub use builder::QualifiedTable;
@@ -69,8 +71,8 @@ pub use highlight::{ContextKind, HighlightSpan, TokenClass, context_kind_at, hig
 pub use hover::{HoverInfo, HoverKind, hover_at};
 pub use jump::{JumpKind, JumpTarget, jump_at};
 pub use parser::ProjectionSource;
-pub use rewrite::ScriptRewrite;
+pub use rewrite::{RewriteSegment, ScriptRewrite};
 pub use semantic::{CatalogTable, SemanticIssue, diagnose};
 pub use split::{SqlStatement, split_statements};
-pub use tables::{TablePath, table_paths};
-pub use transpiler::TranspileReport;
+pub use tables::{TablePath, cte_names, table_paths};
+pub use transpiler::{TranspileReport, transpile_with_report};

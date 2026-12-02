@@ -414,6 +414,10 @@ pub const DIALOG_NET_FIELD_WIDTH: f32 = 14.0;
 pub const DIALOG_NAME_INPUT_WIDTH: f32 = 11.25;
 /// 对话框侧栏宽（12.5rem = 200px；`conn-side-panel`，与「两列行」同底等高）
 pub const DIALOG_SIDEBAR_WIDTH: f32 = 12.5;
+/// 对话框侧栏可拖下限（8rem = 128px；再窄搜索框与类型名就放不下）
+pub const DIALOG_SIDEBAR_MIN_WIDTH: f32 = 8.0;
+/// 对话框侧栏可拖上限比例（两列行宽的 2/5；剩余给右列表单，用户 2026-12-03 口径）
+pub const DIALOG_SIDEBAR_MAX_RATIO: f32 = 0.4;
 /// 认证方法 / 引用配置标签列宽（5.75rem = 92px；`flex_shrink_0` 定宽让值列对齐）
 pub const DIALOG_LABEL_COLUMN_WIDTH: f32 = 5.75;
 /// 测试消息 / 结果占位高（1.125rem = 18px = `text_xs` 行高；无消息时空 div 占位防跳动）

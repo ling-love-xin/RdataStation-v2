@@ -128,17 +128,9 @@ pub fn collect_column_refs(select: &SelectStatement, out: &mut Vec<(String, Opti
 }
 
 /// 方言映射到 sqlglot（各模块统一入口）
+///
+/// 薄委托：[`SqlDialect::inner`] 是映射的唯一实现，这里只保留函数名给 crate 内
+/// 十余处 `use` 用（改签名会波及解析 / 悬停 / 跳转 / 语义 / 表引用各模块）。
 pub fn to_inner_dialect(dialect: SqlDialect) -> Dialect {
-    match dialect {
-        SqlDialect::Ansi => Dialect::Ansi,
-        SqlDialect::Mysql => Dialect::Mysql,
-        SqlDialect::Postgres => Dialect::Postgres,
-        SqlDialect::Sqlite => Dialect::Sqlite,
-        SqlDialect::Duckdb => Dialect::DuckDb,
-        SqlDialect::MsSQL => Dialect::Tsql,
-        SqlDialect::Oracle => Dialect::Oracle,
-        SqlDialect::Snowflake => Dialect::Snowflake,
-        SqlDialect::BigQuery => Dialect::BigQuery,
-        SqlDialect::Redshift => Dialect::Redshift,
-    }
+    dialect.inner()
 }

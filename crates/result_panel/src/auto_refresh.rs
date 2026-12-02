@@ -31,7 +31,10 @@ pub const AUTO_REFRESH_DEFAULTS: [u32; 6] = [1, 5, 10, 15, 30, 60];
 ///
 /// 真值的 hint 来自 `setHintSupplier`，按事务状态二选一（`AutoRefreshControl.java:292-302`）：
 /// autocommit → 本条；非 autocommit → `..._switch_autocommit_hint`（`:184`，「切换到自动提交
-/// 以查看外部更改」）。本仓没有事务状态端口可问，固定取 autocommit 口径，登记为有意差异。
+/// 以查看外部更改」）。事务状态端口已由刀 9 开出（`editor_model::contract::svc::ConnectionPort
+/// ::in_transaction`，编辑器状态栏 TX 段与工具栏「事务」格都在读），但结果面板这条链还没有
+/// 「当前连接」的入参（`ResultPanel` 不持 `ConnectionPort`），故仍固定取 autocommit 口径，
+/// 登记为有意差异；接线要把绑定连接随会话快照传进结果面板，属独立一刀。
 pub const AUTO_REFRESH_HINT: &str = "提示：频繁刷新可能会导致服务器负载过高";
 
 /// 菜单项点下去要做什么（真值 `:218-245` 三个入口）。

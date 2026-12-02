@@ -57,7 +57,7 @@ pub(crate) struct GeneralTab<'a, H: 'static> {
     /// 取色。
     pub(crate) theme: &'a Theme,
     /// 共用的分组大纲构造器。
-    pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, Div) -> Div,
+    pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
 }
 
 /// 常规页：单列分组大纲（顶部信息条常驻 + 四个分组，分组可折叠）。
@@ -173,11 +173,10 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
     // 文件型：地址输入 + 系统文件选择 / 新建（地址框唯一，Header 不再重复）；
     // 网络型：主机 / 端口 / 数据库为**可编辑字段，也是地址的唯一来源**；Header 的 URI 由这三项派生（只读）。
     let settings_body = if is_file_db {
-        div()
-            .w_full()
-            .v_flex()
-            .gap(rems(GAP_SM))
-            .child(form_row(
+        // 表单容器＝组件 `Form::horizontal`（单列网格）：标签列 / 行距由组件给，
+        // 不再手拼 `form_row` + `hint_line`（见 `helpers/form.rs`）。
+        dialog_form(theme)
+            .child(form_field(
                 theme,
                 addr_label,
                 div()
@@ -217,12 +216,12 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                             }),
                     ),
             ))
-            .child(hint_line(
+            .child(form_hint(
                 theme,
                 "本地文件路径；「新建文件…」创建库文件（DuckDB 立即初始化可用；SQLite 首次连接自动初始化结构）",
             ))
     } else {
-        let mut body = div().w_full().v_flex().gap(rems(GAP_SM));
+        let mut form = dialog_form(theme);
         let mode_now = state.conn_mode.get();
         let uri_editable = mode_now == ConnMode::Uri;
 
@@ -249,56 +248,47 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     state_mode.conn_mode.set(mode);
                     entity_mode.update(app, |_, cx| cx.notify());
                 });
-            form_row(theme, tr("连接方式"), mode_seg)
+            form_field(theme, tr("连接方式"), mode_seg)
         };
 
         // 行 2：URI。主机模式只读（由字段派生）；URI 模式可编辑（输入即反解析回字段）。
-        let uri_row = form_row(
+        let uri_row = form_field(
             theme,
             tr("URI"),
-            div()
-                .flex_1()
-                .min_w(rems(0.))
-                .child(Input::new(url).disabled(form_disabled || !uri_editable)),
+            Input::new(url).disabled(form_disabled || !uri_editable),
         );
 
         // 行 3：主机 + 端口（一行两个输入框；URI 模式下由 URI 反解析、整行置灰）。
         let host_label = field_spec(form_fields, "host")
             .map(|f| f.label.clone())
             .unwrap_or_else(|| tr("主机").to_string());
-        let host_port_row = div()
-            .w_full()
-            .h_flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(host_label),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(rems(0.))
-                    .child(Input::new(&host_input).disabled(form_disabled || uri_editable)),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("端口")),
-            )
-            .child(
-                div()
-                    .w(rems(6.))
-                    .flex_shrink_0()
-                    .child(Input::new(&port_input).disabled(form_disabled || uri_editable)),
-            );
-
+        let host_port_row = form_field(
+            theme,
+            host_label,
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(0.))
+                        .child(Input::new(&host_input).disabled(form_disabled || uri_editable)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("端口")),
+                )
+                .child(
+                    div()
+                        .w(rems(6.))
+                        .flex_shrink_0()
+                        .child(Input::new(&port_input).disabled(form_disabled || uri_editable)),
+                ),
+        );
         // 行 4：数据库 + 驱动附加项（PG「显示所有数据库」/ Oracle「服务名·SID」）。
         // 附加项按驱动 `type_id` 出（`helpers::driver_extra`），值落连接 `options` JSON。
         let db_label = field_spec(form_fields, "database")
@@ -324,6 +314,11 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     )
                     .child(
                         Label::new(tr("显示所有数据库"))
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground),
+                    )
+                    .child(
+                        Label::new(tr("（后端未接）"))
                             .text_xs()
                             .text_color(theme.colors.muted_foreground),
                     )
@@ -363,40 +358,40 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                                 entity_opt.update(app, |_, cx| cx.notify());
                             }),
                     )
+                    .child(
+                        Label::new(tr("（后端未接）"))
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground),
+                    )
                     .into_any_element()
             }
             None => div().into_any_element(),
         };
-        let db_row = div()
-            .w_full()
-            .h_flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(db_label),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(rems(0.))
-                    .child(Input::new(&db_input).disabled(form_disabled || uri_editable)),
-            )
-            .child(extras);
+        let db_row = form_field(
+            theme,
+            db_label,
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(0.))
+                        .child(Input::new(&db_input).disabled(form_disabled || uri_editable)),
+                )
+                .child(extras),
+        );
 
-        body = body
+        form = form
             .child(mode_row)
             .child(uri_row)
             .child(host_port_row)
             .child(db_row);
         if form_fields.is_empty() && !form_disabled {
-            body = body.child(hint_line(theme, "驱动未声明连接字段：按内置字段展示"));
+            form = form.child(form_hint(theme, "驱动未声明连接字段：按内置字段展示"));
         }
-        body
+        form
     };
 
     // 卡片 2：数据库认证（用户 2026-11-30 口径 → 三行结构）。
@@ -413,14 +408,6 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
     let auth_uses_credentials = auth_method_now.trim().is_empty()
         || auth_method_now.to_ascii_lowercase().contains("password");
     let auth_row1 = {
-        let mut row = div().h_flex().items_center().gap_2().child(
-            div()
-                .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(theme.colors.muted_foreground)
-                .child(tr("认证方式")),
-        );
         let cell = if is_auth_ref {
             // 引用档案：方法由档案声明，不可在此改。
             Select::new(auth_method)
@@ -437,151 +424,148 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                 .placeholder(tr("选择认证方法…"))
                 .into_any_element()
         };
-        row = row
-            // 认证方式：固定宽度（用户 2026-11-30）——不随窗口 / 标签长短伸缩，右侧留给管理与引用框。
-            .child(
-                div()
-                    .w(rems(12.))
-                    .flex_shrink_0()
-                    .child(cell),
-            )
-            // 管理入口挨着认证方式：打开凭据中心（新建 / 编辑认证档案）。
-            .child(
-                Button::new("mgr-auth")
-                    .secondary()
-                    .with_size(Size::XSmall)
-                    .label(tr("管理"))
-                    .tooltip(tr("管理认证档案（凭据中心）"))
-                    .on_click({
-                        let shared = shared.clone();
-                        move |_, window, app| {
-                            shared.show_config_center(ManagerKind::Auth, window, app);
-                        }
-                    }),
-            )
-            // 引用显示框：值 = 当前引用的认证档案名；没引用时占位说明「走下方凭据」。
-            // 点开是「选择认证档案」模态（540px 卡片：搜索 + 类型 chips + 行 + 说明 + 底部按钮）。
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(rems(0.))
-                    .child(ref_field_ui(
-                        RefField {
-                            // 条目源现算一份（认证目录是几十条量级，克隆可接受）；render 仍纯读。
-                            items: Rc::new(auth_ref_entries(&state.auth_list.borrow())),
-                            filter: Rc::clone(&state.auth_ref_kind),
-                            selected: auth_ref_id.clone(),
-                            selected_name: auth_ref_selected.as_ref().map(|n| n.to_string()),
-                            labels: RefModalLabels::auth(),
-                            placeholder: "未引用（用下方凭据）",
-                            disabled: form_disabled,
-                            on_pick: {
-                                let state = Rc::clone(&state);
-                                let shared = Rc::clone(&shared);
-                                Rc::new(move |id: Option<String>, window, cx| {
-                                    state.apply_auth_ref_pick(
-                                        id.as_deref().unwrap_or(""),
-                                        &shared,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            },
-                            on_new: {
-                                let shared = Rc::clone(&shared);
-                                Rc::new(move |window, app| {
-                                    shared.show_config_center(ManagerKind::Auth, window, app);
-                                })
-                            },
-                        },
-                        cx,
-                    )),
-            );
-        row
-    };
-    let auth_body = div()
-        .v_flex()
-        .gap(rems(GAP_SM))
-        .child(auth_row1)
-        .child(if is_auth_ref {
-            reuse_note(
-                theme,
-                &format!(
-                    "已引用认证档案 · 认证方法 {} · 用户名/密码只读（修改档案一处全量生效）{}",
-                    if auth_method_now.is_empty() {
-                        tr("（未声明）").to_string()
-                    } else {
-                        auth_method_now.clone()
-                    },
-                    // 「被引用 N 处」：计数在 `refresh_meta` 里按 id 批量取好，这里只查表。
-                    match auth_ref_count {
-                        Some(n) if n > 0 => format!(" · 被 {n} 处引用"),
-                        _ => String::new(),
-                    }
-                ),
-            )
-        } else if auth_uses_credentials {
-            div()
-                .w_full()
-                .v_flex()
-                .gap(rems(GAP_SM))
-                .child(form_row(
-                    theme,
-                    field_spec(form_fields, "username")
-                        .map(|f| f.label.as_str())
-                        .unwrap_or("用户名"),
-                    Input::new(user).disabled(form_disabled),
-                ))
-                .child(form_row(
-                    theme,
-                    field_spec(form_fields, "password")
-                        .map(|f| f.label.as_str())
-                        .unwrap_or("密码"),
-                    // 凭据：默认掩码（眼睛按钮可临时查看）；
-                    // 掩码只影响显示，`value()` 仍是真实文本（保存/测试拿到的是明文）。
-                    // 右侧挂强度提示（三点 + 档位字）：空值 / 掩码无关，判的是真实文本。
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(rems(0.))
-                                .child(Input::new(pass).mask_toggle().disabled(form_disabled)),
-                        )
-                        .children(password_strength_meter(
-                            theme,
-                            &pass.read(cx).value().to_string(),
-                        )),
-                ))
-        } else {
-            let note = format!(
-                "当前认证方式「{auth_method_now}」不使用用户名 / 密码（驱动声明：{}）",
-                derived.auth_types.join(" / ")
-            );
-            hint_line(theme, &note)
-        })
-        // 「保存到凭证中心」开关（P0-4，2026-10-24，对齐 DBeaver `setSavePassword(true)`）：
-        // 关 = 密码不写入凭证中心（仅本次会话可用）；引用档案时密文在档案里，开关置灰。
-        .child(form_row(
+        form_field(
             theme,
-            tr("保存到凭证中心"),
-            Switch::new("save-credentials")
-                .checked(save_credentials.get())
-                .disabled(form_disabled || is_auth_ref || !auth_uses_credentials)
-                .tooltip(tr(
-                    "开：密码写入凭证中心（下次自动带出）；关：只在本次会话里用",
-                ))
-                .on_click({
-                    let save_credentials = save_credentials.clone();
-                    let entity = entity.clone();
-                    move |want, _window, app| {
-                        save_credentials.set(*want);
-                        entity.update(app, |_, cx| cx.notify());
-                    }
-                }),
-        ));
+            tr("认证方式"),
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                // 认证方式：固定宽度（用户 2026-11-30）——不随窗口 / 标签长短伸缩，右侧留给管理与引用框。
+                .child(div().w(rems(12.)).flex_shrink_0().child(cell))
+                // 管理入口挨着认证方式：打开凭据中心（新建 / 编辑认证档案）。
+                .child(
+                    Button::new("mgr-auth")
+                        .secondary()
+                        .with_size(Size::XSmall)
+                        .label(tr("管理"))
+                        .tooltip(tr("管理认证档案（凭据中心）"))
+                        .on_click({
+                            let shared = shared.clone();
+                            move |_, window, app| {
+                                shared.show_config_center(ManagerKind::Auth, window, app);
+                            }
+                        }),
+                )
+                // 引用显示框：值 = 当前引用的认证档案名；没引用时占位说明「走下方凭据」。
+                // 点开是「选择认证档案」模态（540px 卡片：搜索 + 类型 chips + 行 + 说明 + 底部按钮）。
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(0.))
+                        .child(ref_field_ui(
+                            RefField {
+                                // 条目源现算一份（认证目录是几十条量级，克隆可接受）；render 仍纯读。
+                                items: Rc::new(auth_ref_entries(&state.auth_list.borrow())),
+                                filter: Rc::clone(&state.auth_ref_kind),
+                                selected: auth_ref_id.clone(),
+                                selected_name: auth_ref_selected.as_ref().map(|n| n.to_string()),
+                                labels: RefModalLabels::auth(),
+                                placeholder: "未引用（用下方凭据）",
+                                disabled: form_disabled,
+                                on_pick: {
+                                    let state = Rc::clone(&state);
+                                    let shared = Rc::clone(&shared);
+                                    Rc::new(move |id: Option<String>, window, cx| {
+                                        state.apply_auth_ref_pick(
+                                            id.as_deref().unwrap_or(""),
+                                            &shared,
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                },
+                                on_new: {
+                                    let shared = Rc::clone(&shared);
+                                    Rc::new(move |window, app| {
+                                        shared.show_config_center(ManagerKind::Auth, window, app);
+                                    })
+                                },
+                            },
+                            cx,
+                        )),
+                ),
+        )
+    };
+    // 认证卡＝一个 Form：认证方式 +（引用说明 / 用户名·密码 / 方法说明）+ 保存开关。
+    // 「保存到凭证中心」始终在，引用档案时置灰（开关语义由状态端点托底）。
+    let mut auth_form = dialog_form(theme).child(auth_row1);
+    if is_auth_ref {
+        auth_form = auth_form.child(form_note(reuse_note(
+            theme,
+            &format!(
+                "已引用认证档案 · 认证方法 {} · 用户名/密码只读（修改档案一处全量生效）{}",
+                if auth_method_now.is_empty() {
+                    tr("（未声明）").to_string()
+                } else {
+                    auth_method_now.clone()
+                },
+                // 「被引用 N 处」：计数在 `refresh_meta` 里按 id 批量取好，这里只查表。
+                match auth_ref_count {
+                    Some(n) if n > 0 => format!(" · 被 {n} 处引用"),
+                    _ => String::new(),
+                }
+            ),
+        )));
+    } else if auth_uses_credentials {
+        auth_form = auth_form
+            .child(form_field(
+                theme,
+                field_spec(form_fields, "username")
+                    .map(|f| f.label.clone())
+                    .unwrap_or_else(|| "用户名".to_string()),
+                Input::new(user).disabled(form_disabled),
+            ))
+            .child(form_field(
+                theme,
+                field_spec(form_fields, "password")
+                    .map(|f| f.label.clone())
+                    .unwrap_or_else(|| "密码".to_string()),
+                // 凭据：默认掩码（眼睛按钮可临时查看）；
+                // 掩码只影响显示，`value()` 仍是真实文本（保存/测试拿到的是明文）。
+                // 右侧挂强度提示（三点 + 档位字）：空值 / 掩码无关，判的是真实文本。
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(rems(0.))
+                            .child(Input::new(pass).mask_toggle().disabled(form_disabled)),
+                    )
+                    .children(password_strength_meter(
+                        theme,
+                        &pass.read(cx).value().to_string(),
+                    )),
+            ));
+    } else {
+        let note = format!(
+            "当前认证方式「{auth_method_now}」不使用用户名 / 密码（驱动声明：{}）",
+            derived.auth_types.join(" / ")
+        );
+        auth_form = auth_form.child(form_hint(theme, note));
+    }
+    // 「保存到凭证中心」开关（P0-4，2026-10-24，对齐 DBeaver `setSavePassword(true)`）：
+    // 关 = 密码不写入凭证中心（仅本次会话可用）；引用档案时密文在档案里，开关置灰。
+    let auth_body = auth_form.child(form_field(
+        theme,
+        tr("保存到凭证中心"),
+        Switch::new("save-credentials")
+            .checked(save_credentials.get())
+            .disabled(form_disabled || is_auth_ref || !auth_uses_credentials)
+            .tooltip(tr(
+                "开：密码写入凭证中心（下次自动带出）；关：只在本次会话里用",
+            ))
+            .on_click({
+                let save_credentials = save_credentials.clone();
+                let entity = entity.clone();
+                move |want, _window, app| {
+                    save_credentials.set(*want);
+                    entity.update(app, |_, cx| cx.notify());
+                }
+            }),
+    ));
 
     // 卡片 3：连接安全（SSL/TLS）——**按驱动声明显示**（supported_auth_types 含 ssl）。
     // 卡片总开关在标题行右侧（用户 2026-11-30）：默认关 → 卡片收起 + 字段禁用 + 不落 ssl 覆盖。
@@ -594,45 +578,39 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
         .to_string();
     let ssl_on = state.ssl_enabled.get();
     let ssl_disabled = form_disabled || !ssl_on;
-    let ssl_body = div()
-        .w_full()
-        .v_flex()
-        .gap(rems(GAP_SM))
-        .child(form_row(
+    let ssl_body = {
+        let mut form = dialog_form(theme).child(form_field(
             theme,
             tr("模式"),
             Select::new(ssl_mode)
                 .placeholder(tr("选择 SSL 模式…"))
                 .disabled(ssl_disabled),
-        ))
-        .child(if ssl_selected == "disable" {
-            div()
-                .text_xs()
-                .text_color(theme.colors.muted_foreground)
-                .child(tr(
-                    "未启用 TLS（disable / prefer / require / verify-ca / verify-full）",
-                ))
+        ));
+        if ssl_selected == "disable" {
+            form = form.child(form_hint(
+                theme,
+                tr("未启用 TLS（disable / prefer / require / verify-ca / verify-full）"),
+            ));
         } else {
-            div()
-                .w_full()
-                .v_flex()
-                .gap(rems(GAP_SM))
-                .child(form_row(
+            form = form
+                .child(form_field(
                     theme,
                     tr("CA 证书"),
                     Input::new(ssl_ca).disabled(ssl_disabled),
                 ))
-                .child(form_row(
+                .child(form_field(
                     theme,
                     tr("客户端证书"),
                     Input::new(ssl_cert).disabled(ssl_disabled),
                 ))
-                .child(form_row(
+                .child(form_field(
                     theme,
                     tr("私钥"),
                     Input::new(ssl_key).disabled(ssl_disabled),
-                ))
-        });
+                ));
+        }
+        form
+    };
     // 标题行右侧的滑动开关（开关与折叠触发器是兄弟，不嵌套可点元素）。
     let ssl_switch = {
         let cell = Rc::clone(&state.ssl_enabled);
@@ -697,7 +675,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
         lucide("icons/database.svg"),
         theme.colors.primary,
         tr("连接设置"),
-        settings_body,
+        settings_body.into_any_element(),
     ));
     // 认证 / SSL 仅网络型有意义：文件型只有「连接设置 + 组织」；
     // SSL 分组另按驱动声明（supported_auth_types 含 ssl）显示。
@@ -707,7 +685,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
             lucide("icons/lock.svg"),
             theme.colors.primary,
             tr("数据库认证"),
-            auth_body,
+            auth_body.into_any_element(),
         ));
         if driver_declares_ssl || form_disabled {
             // 安全连接分组：标题行右侧带总开关（默认关 = 收起、字段禁用、不落 ssl 覆盖）。
@@ -730,7 +708,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                 ssl_collapsed,
                 ssl_toggle,
                 Some(ssl_switch.into_any_element()),
-                ssl_body,
+                ssl_body.into_any_element(),
             ));
         }
     }

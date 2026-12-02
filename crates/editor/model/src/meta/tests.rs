@@ -207,6 +207,7 @@ fn doc_meta_round_trips_and_empty_stays_minimal() {
 
     let mut meta = DocMeta::default();
     meta.language = Some("sql".to_string());
+    meta.mode = Some("analysis".to_string());
     meta.tab_size = Some(4);
     meta.bookmarks.push(Bookmark {
         line: 3,
@@ -222,6 +223,20 @@ fn doc_meta_round_trips_and_empty_stays_minimal() {
     let value = codec::doc_meta_to_value(&meta).expect("serialize");
     let back = codec::doc_meta_from_value(&value).expect("deserialize");
     assert_eq!(meta, back);
+}
+
+#[test]
+fn mode_alone_makes_meta_worth_saving() {
+    let mut meta = DocMeta::default();
+    meta.mode = Some("sql".to_string());
+    assert!(!meta.is_empty(), "只切模式也必须建 sidecar，否则重开记不住");
+
+    let value = codec::doc_meta_to_value(&meta).expect("serialize");
+    assert_eq!(value["mode"], serde_json::json!("sql"));
+    // 未写的字段照旧不落（不因新增 mode 就把整份结构铺出来）
+    assert!(value.get("language").is_none());
+    let back = codec::doc_meta_from_value(&value).expect("deserialize");
+    assert_eq!(back.mode.as_deref(), Some("sql"));
 }
 
 #[test]

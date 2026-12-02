@@ -51,6 +51,8 @@ doc_action!(ExecuteCurrent => "run.execute-current");
 doc_action!(ExecuteSelection => "run.execute-selection");
 // 在新结果标签中执行
 doc_action!(ExecuteNewSet => "run.execute-new-set");
+// 分批执行（整篇按语句切开、逐条提交，每条各占一个结果集）
+doc_action!(ExecuteBatch => "run.execute-batch");
 // 执行计划（EXPLAIN，前缀按连接方言在网关拼）
 doc_action!(ExplainPlan => "run.explain");
 // 插入模板（弹出模板选择器，选中后写进文档并把 `{table}` 选中）
@@ -75,6 +77,14 @@ doc_action!(PrevBookmark => "nav.prev-bookmark");
 doc_action!(BookmarkNote => "nav.bookmark-note");
 // LSP 开关
 doc_action!(ToggleLsp => "lsp.toggle");
+// 列血缘（光标所在列的来源链；静态分析，对话框由宿主开）
+doc_action!(ShowLineage => "sql.lineage");
+// SQL 资源预览（语句引用的表 / CTE / 列；静态分析，对话框由宿主开）
+doc_action!(ShowResources => "sql.resources");
+// 方言转译（预览窗由宿主开：选目标方言 → 只读预览 → 确认后整篇替换，一个 undo）
+doc_action!(TranslateSql => "sql.translate");
+// 事务开关（刀 9）：不在事务里就 BEGIN，在就 COMMIT；落点在 `app::editor_gateway::Entry`
+doc_action!(TxAutoCommit => "sql.tx");
 
 /// 本层声明的全部动作标签（顺序 = 声明顺序）
 ///
@@ -92,6 +102,7 @@ pub const ALL: &[&str] = &[
     ExecuteCurrent::TAG,
     ExecuteSelection::TAG,
     ExecuteNewSet::TAG,
+    ExecuteBatch::TAG,
     ExplainPlan::TAG,
     InsertTemplate::TAG,
     ShowHistory::TAG,
@@ -104,4 +115,8 @@ pub const ALL: &[&str] = &[
     PrevBookmark::TAG,
     BookmarkNote::TAG,
     ToggleLsp::TAG,
+    ShowLineage::TAG,
+    ShowResources::TAG,
+    TranslateSql::TAG,
+    TxAutoCommit::TAG,
 ];

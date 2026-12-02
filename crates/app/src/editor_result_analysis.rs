@@ -1,0 +1,201 @@
+// 责任: 结果集二次分析的执行器（M7 台账 §2 `AnalysisCustom` 刀）——把一条 `AnalysisRequest`
+//       变成一份可落进结果区的新表，不做落位、不碰 store、不碰 UI。
+//
+// 口径（与 `result_panel::analysis` 的模型层对齐）：
+// - 数据来源是**当前结果已抓到的行**，不重跑源库：先物化成进程内 DuckDB 的 `tmp_q_`
+//   临时表（`analysis::result_set::materialize_rows`，建表即登记、归 `owner` 回收）；
+// - `{table}` 是分析 SQL 里唯一占位符，由这里替换成实际表名——模型层给的是带占位符的
+//   模板，替换只发生在引擎侧（不在界面拼字符串）；
+// - 执行跑在进程单例（`analysis::result_set::open_for_result_set`），与源库连接无关；
+// - 失败交给调用方一句可读原因；成功交 `TableData` + 耗时 + 桥接行数。
+//
+// **已知边界（本刀如实登记）**：桥接走的是**显示矩阵档**（值按网格里的展示文本进 DuckDB，
+// 列类型由 `infer_type` 按 JSON 值类型推断，整列可能落 `VARCHAR`）。事实档（Arrow 直灌、
+// 类型保真）这条路径的结果集原语还不存在——`create_analysis_temp_table_arrow` 建的是
+// `tmp_i_`（洞察样本前缀，混进洞察列表就是错的口径）。所以宿主在结果提示里必须写明
+// 「按显示文本建表」，不假装类型保真。
+
+use editor_model::result::TableData;
+use result_panel::analysis::AnalysisRequest;
+use serde_json::Value;
+
+/// 一次分析执行的结果（落位与 `analysis` 标记由宿主加，见 `editor_result::placement_of`）
+#[derive(Debug)]
+pub struct AnalysisOutcome {
+    /// 分析出来的表（列 / 行 / 截断位全在 `TableData` 里）
+    pub table: TableData,
+    /// 桥接用的 `tmp_q_` 临时表实际名（诊断 / 测试收尾用；界面不展示）
+    pub table_name: String,
+    /// 本次执行耗时（`None` = 没跑成，由调用方按错误处理，这里不带）
+    pub elapsed_ms: u64,
+    /// 桥接了多少行（结果提示文案用；与 `AnalysisRequest::bridged_rows` 同值，但这里按
+    /// **实际参与建表的行数**给，防止将来加了截断后提示还说全量）
+    pub bridged_rows: usize,
+}
+
+/// 跑一条分析请求：物化 → 替换 `{table}` → 在进程单例上执行。
+///
+/// 全程同步阻塞（DuckDB 调用本身是同步的）；调用方负责放到后台线程，别在 UI 线程直接调。
+pub fn run(request: &AnalysisRequest) -> Result<AnalysisOutcome, String> {
+    if !result_panel::analysis::is_runnable(&request.sql) {
+        return Err("没有可执行的分析 SQL（输入是空的）".to_string());
+    }
+    let started = std::time::Instant::now();
+    let bridged_rows = request.rows.len();
+    let table_name = materialize(request)?;
+    let sql = sql_for(&request.sql, &table_name);
+
+    let handle = engine::analysis::result_set::open_for_result_set("结果集分析")
+        .map_err(message)?;
+    let result = handle.run(&sql).map_err(message)?;
+    let elapsed_ms = elapsed(started);
+    let table = crate::editor_ports::sql::table(result, false).map_err(message)?;
+    Ok(AnalysisOutcome {
+        table,
+        table_name,
+        elapsed_ms,
+        bridged_rows,
+    })
+}
+
+/// 把请求里的行物化成 `tmp_q_` 临时表，返回实际表名。
+fn materialize(request: &AnalysisRequest) -> Result<String, String> {
+    let rows = json_rows(request);
+    engine::analysis::result_set::materialize_rows(&request.columns, &rows, "editor-analysis")
+        .map_err(message)
+}
+
+/// 桥接行 → `serde_json::Value`：NULL 真值只看位图，不拿字符串 `"NULL"` 猜。
+///
+/// 位图缺这一格（`Unknown` / 形状不齐）时由 `NullBits::is_null` 自己退回**文本判据**
+/// （文本 `== "NULL"` 才算空）——那是 `NullBits` 的既有口径，与结果面板
+/// `entry.is_null(row, col)` 同一条判断，不另写一套。
+fn json_rows(request: &AnalysisRequest) -> Vec<Vec<Value>> {
+    request
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(row, values)| {
+            values
+                .iter()
+                .enumerate()
+                .map(|(col, text)| {
+                    if request.nulls.is_null(row, col, text) {
+                        Value::Null
+                    } else {
+                        Value::String(text.clone())
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// 分析 SQL 的占位符替换（唯一一处；模型层只给带 `{table}` 的模板）
+fn sql_for(sql: &str, table: &str) -> String {
+    sql.replace("{table}", table)
+}
+
+fn elapsed(started: std::time::Instant) -> u64 {
+    // 替身：`Instant` 在测试里也走同一路径；毫秒下限给 0，不编「未知」
+    started.elapsed().as_millis() as u64
+}
+
+fn message(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    // 安全模式：不通配导入
+    use super::{json_rows, sql_for};
+    use serde_json::{Value, json};
+    use shared::StoragePref;
+    use shared::NullBits;
+    use result_panel::analysis::AnalysisRequest;
+
+    fn request(rows: Vec<Vec<&str>>, nulls: NullBits) -> AnalysisRequest {
+        AnalysisRequest {
+            sql: "SELECT count(*) FROM {table}".to_string(),
+            columns: vec!["v".to_string()],
+            rows: rows
+                .into_iter()
+                .map(|row| row.into_iter().map(|v| v.to_string()).collect())
+                .collect(),
+            nulls,
+            dropped_rows: 0,
+            fact: None,
+            pref: StoragePref::Auto,
+            source_set: 0,
+        }
+    }
+
+    /// 占位符替换：模板里 `{table}` → 实际表名，其余原样
+    #[test]
+    fn the_placeholder_is_replaced_with_the_bridge_table() {
+        let sql = sql_for(
+            "SELECT count(*) AS \"行数\" FROM {table}",
+            "tmp_q_result_1",
+        );
+        assert_eq!(sql, "SELECT count(*) AS \"行数\" FROM tmp_q_result_1");
+    }
+
+    /// 位图说空才是 NULL；字符串 `"NULL"` 在位图说「不空」时必须原样进库
+    /// （否则 DuckDB 里凭空多出 NULL，count / distinct 全错）
+    #[test]
+    fn the_bridge_takes_the_null_bitmap_not_the_literal_text() {
+        let nulls = NullBits::Exact {
+            cols: 1,
+            bits: std::sync::Arc::from(vec![false, true]),
+        };
+        let rows = json_rows(&request(vec![vec!["NULL"], vec!["x"]], nulls));
+        assert_eq!(rows[0][0], json!("NULL"), "第 1 行是字符串 'NULL'，不是空值");
+        assert_eq!(rows[1][0], Value::Null, "第 2 行才是真 NULL");
+    }
+
+    /// 位图 `Unknown` 时退回文本判据：文本 `"NULL"` 算空（历史行为，`NullBits` 常量口径）
+    #[test]
+    fn unknown_bits_judge_by_the_text() {
+        let rows = json_rows(&request(vec![vec!["NULL"]], NullBits::Unknown));
+        assert_eq!(rows[0][0], Value::Null);
+    }
+
+    /// 行宽与列宽一致（模型层已校验过；这里只钉「不做意外截断」）
+    #[test]
+    fn every_row_is_bridged_whole() {
+        let rows = json_rows(&request(
+            vec![vec!["1"], vec!["2"], vec!["3"]],
+            NullBits::Unknown,
+        ));
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.len() == 1));
+    }
+
+    /// 真库端到端：物化 → 替换占位符 → 在进程单例上执行 → 转 `TableData`。
+    ///
+    /// 这是「用可能失败的动作验证」那条：纯函数断言证明不了 `tmp_q_` 建表 / 句柄 / 查询
+    /// 三段真的能串起来。收尾要 DROP，别把表留给同进程的其它用例。
+    #[test]
+    fn the_count_analysis_runs_on_the_bridge_table() {
+        let nulls = NullBits::Exact {
+            cols: 2,
+            bits: std::sync::Arc::from(vec![false, false, true, false, false, false]),
+        };
+        let mut request = request(vec![vec!["1", "a"], vec!["2", "NULL"], vec!["3", "c"]], nulls);
+        request.columns = vec!["id".to_string(), "tag".to_string()];
+        request.sql = "SELECT count(*) AS \"行数\" FROM {table}".to_string();
+
+        let outcome = super::run(&request).expect("分析真跑通");
+        assert_eq!(outcome.bridged_rows, 3);
+        assert!(outcome.table_name.starts_with("tmp_q_"), "实际 {}", outcome.table_name);
+        assert_eq!(outcome.table.row_count(), 1);
+        assert_eq!(outcome.table.rows()[0][0].as_text(), "3");
+
+        // 收尾：进程单例是共享的
+        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
+            .expect("句柄");
+        handle
+            .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
+            .expect("删桥接表");
+    }
+}

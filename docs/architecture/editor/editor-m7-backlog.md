@@ -7,7 +7,7 @@
 
 ## 0 结论
 
-1. 这些遗留**不阻塞合并**：全部表现为「入口存在、请求交回上层后无人消费」或「能力尚未接线」，编译、单测、门禁均通过（见 §8 的实测数字）。
+1. 这些遗留**不阻塞合并**：记录时全部表现为「入口存在、请求交回上层后无人消费」或「能力尚未接线」，编译、单测、门禁均通过（见 §8 的实测数字）。**2026-12-02 复核**后，§2 的执行类只剩 `LocateError` 一条真缺口（见 §2.4），其余已接或已定为不提供。
 2. 合并形态：`main` 为 `05bb46bf`，是 `feat/editor-refactor` 的直接祖先（`git merge-base --is-ancestor main feat/editor-refactor` → 0），可 fast-forward；待合并提交 4 个（`4931a666` / `94970478` / `3a384fd5` / `7cd029bd`）。
 3. 本清单**只记录事实与卡点**，不含方案推测；每条都给出可复核的文件位置或命令。
 
@@ -27,18 +27,19 @@
 | `3a384fd5` | 结果区五条（翻页 / 跳行 / 保存值 / 外部打开 / 打开设置页） |
 | `7cd029bd` | 结果区「下发筛选」（关键词 → 每列 `CAST … LIKE`，`NewSet`） |
 
-## 2 结果区执行类：17 条里 11 条已接，6 条挂起
+## 2 结果区执行类：17 条里 16 条已接（1 条明确不做、1 条仍挂起）
 
-已接：Export / LoadReferences / OpenReferenceTarget / GoPage / GoRow / SaveValue / OpenValueExternally / OpenResultPanelSettings / PushdownFilter / **CountRows**（`0bfe5491`）/ **RunGroupingQuery**（2026-12-01 第四刀，见 §2.1）。
+已接：Export / LoadReferences / OpenReferenceTarget / GoPage / GoRow / SaveValue / OpenValueExternally / OpenResultPanelSettings / PushdownFilter / **CountRows**（`0bfe5491`）/ **RunGroupingQuery**（§2.1）/ **FetchMore / FetchAll / AskFetchAll**（刀 1b 起已接，2026-12-02 复核更正，见 §2.2）/ **AnalysisCustom**（2026-12-02 刀 10，见 §2.3）。
 
-挂起的 6 条（当前行为一律是 `Plan::Unrouted` 交回，上层 catch-all 也交回 → 点击后无可见效果）：
+明确不做：`RequestInsightColumn`（本版不提供，是既有产品决定，不是遗漏：`set_insight_available(false)` 在 `crates/app/src/editor_result_view.rs` 两处显式调用，`crates/workbench/src/view/lifecycle.rs:104` 注释写明理由，`crates/app/tests/editor_result_view.rs` 断言 `!insight_available`）。
+
+仍挂起 1 条：
 
 | 请求 | 卡点（附位置） |
 |---|---|
-| `FetchMore` / `FetchAll` / `AskFetchAll` | `Placement::Append`（`crates/editor/model/src/result.rs`，"接在选中那份后面（取下一段）"）**已为分段取数预留**；真正缺的是**请求载荷**——下一段的 offset/limit 不在 `ExecRequest` 里（`crates/editor/model/src/contract/exec.rs`） |
-| `AnalysisCustom` | 旧实现要开自定义分析对话框（`request_custom_analysis_via_window`），新栈无此窗 |
-| `RequestInsightColumn` | **已定：本版不提供**（不是遗漏，见 §9）。`set_insight_available(false)` 在两处显式调用（`crates/app/src/editor_result_view.rs`），`crates/workbench/src/view/lifecycle.rs:104` 注释写明「「洞察此列」显式 `insight_available: false`（本版不提供）」，测试 `crates/app/tests/editor_result_view.rs` 断言 `!insight_available`。接它等于推翻既有产品决定，不在遗留范围内 |
-| `LocateError` | 新栈无「执行错误点位」承载（旧 `apply_error_marks` 是三源合一 + `jump_to_error_site` = `set_selected_range` + `focus`） |
+| `LocateError` | 新栈没有「执行错误位点」的承载：`ExecMeta` / `ExecResult`（`crates/editor/model/src/contract/exec.rs`）无 line / column / offset / span 字段，`crates/app/src/editor_result_view.rs` 的 `ErrorCard { location: None }` 因此永远不摆「跳到错误处」。要先在模型层定「位点挂在哪、各驱动能否给出」，再谈按钮，见 §2.4 |
+
+（原表里 `FetchMore` / `FetchAll` / `AskFetchAll` 的「挂起」与 `AnalysisCustom` 的「新栈无此窗」两条已作废：前者刀 1b 就接了，后者刀 10 换了通道落地。）
 
 ### 2.1 `RunGroupingQuery` 已接（2026-12-01 第四刀）
 
@@ -54,6 +55,52 @@
 
 **已接但有一处形状差异**（`7cd029bd` 已写在代码注释里）：`ExecRequest` 无下发载荷，新结果条目的 `pushdown` 仍为 `None`，刷新会重跑「已包一层 `rds_filtered`」的语句——功能对、形状多一层。
 
+### 2.2 `FetchMore` / `FetchAll` / `AskFetchAll` 的现状更正（2026-12-02 复核）
+
+§2 原文写「挂起、缺请求载荷」，**实际刀 1b 起已接线**。本轮逐处核对：
+
+- `FetchMore`：`crates/app/src/editor_result_exec.rs` 翻成 `Placement::Append` + `FetchDirective::page_after(已加载行数)`；
+- `FetchAll`：同文件翻成 `Placement::Replace` + `FetchDirective::everything()`（从第 0 行取到底，不能接在已加载段后面，否则整段重行）；
+- `AskFetchAll`：宿主 `crates/app/src/editor_result_actions.rs` 按 `entry.can_fetch_more()` 决定弹确认浮层还是回一句「已经取完了」，确认后把 `FetchAll` 推进队列；
+- 用例：`crates/app/tests/editor_result_exec.rs` 的 `fetch_more_appends_the_next_page_from_loaded_rows` / `fetch_more_without_more_is_refused_not_rerun` / `fetch_all_reruns_everything_and_replaces_the_slot` / `ask_fetch_all_is_left_to_the_host_not_the_translator`，`crates/app/tests/editor_result_view.rs` 的 `ask_fetch_all_is_intercepted_by_the_host_not_the_executor`。
+
+两条都是**重跑**语义（不是流式续传）：引擎落成 `LIMIT/OFFSET` 窗口，原查询 `ORDER BY` 不稳时两段之间可能重复或跳过行。这句取舍写在 `notice` 里，用户点「下一段」时能看到。
+
+### 2.3 `AnalysisCustom` 已接（2026-12-02 第十刀）
+
+**口径**：分析对象 = 当前活动结果；`{table}` 是唯一占位符，由执行器替换（界面不拼串）；数据源是**已经抓到的那批行**（不重跑源库）；执行在**进程内 DuckDB 单例**；落位 = 新开一份结果集并带 `analysis` 标记。
+
+**链路**（右键「分析这份结果集…」→ 新集）：
+
+1. 网格 delegate 的 `analyze_result_set_hook`（`crates/result_panel/src/grid/delegate.rs`）入队 `ResultRequest::AnalysisCustom`；
+2. 宿主 `EditorResultHost::dispatch_requests` 就地开确认对话框（`crates/app/src/editor_result_actions.rs::open_analysis_dialog`：标题 / 默认 `SELECT count(*) AS "行数" FROM {table}` / 行数提示 / 取消 +「运行分析」）；
+3. 确认后回队 `Analysis { sql }`，宿主 `run_analysis` 在后台跑 `crates/app/src/editor_result_analysis.rs::run`——`materialize_rows` 建 `tmp_q_*` 桥接表 → 替换 `{table}` → `open_for_result_set("结果集分析").run(sql)` → 回成 `TableData`；
+4. `analysis_done` 记一条 `Envelope`（`Placement::Analysis`）落新集，提示「分析完成：N 行 · X ms（桥接 N 行，按显示文本建表）」。
+
+**落位与展示**：`Placement::Analysis` 是 `crates/editor/model/src/result.rs` 的新变体，和 `NewSet` 的唯一差别是「条目带 analysis 标记、不参与重跑源库语义」；`EditorResultStore::placement_of` 仍映射成 `ResultPlacement::NewSet`（建槽），`entry_of` 把 `analysis` 写进条目；面板标签徽标对分析结果显示「本地」（不显示通道、不算「·旧」）。
+
+**拒绝口径**：`plan()` 对 `entry.analysis` 的 `Refresh` / `FetchMore` / `FetchAll` 一律如实拒绝（桥接临时表已不在，重跑源库取不回这份数据）；`plan()` 收到 `Analysis` 也拒绝——分析不经执行通道，归属是宿主 + 进程内 DuckDB。
+
+**边界（如实记录）**：
+
+- 桥接走**显示矩阵档**：值按网格展示文本进 DuckDB，类型由 JSON 值推断，数值列可能整列 `VARCHAR`（`count(*)` 不受影响，做着比较的 SQL 要自己 `CAST`）。Arrow 事实档直灌缺原语——`create_analysis_temp_table_arrow` 只建洞察前缀 `tmp_i_`，查询前缀 `tmp_q_` 没有 Arrow 入口，混进洞察列表就是错口径，故不硬接；
+- 分析 SQL 不做语法校验，DuckDB 报错原样回显；
+- 空结果 / 失败回执不参与分析（宿主回「没有可分析的结果」），已在测试里钉住；
+- 分析结果是否自动切为活动集依赖 `ResultStore::push(NewSet)` 的既有行为，本轮未单独断言。
+
+**验证**：`crates/app/src/editor_result_analysis.rs` 内 5 条（含真库 e2e：3 行 2 列 → `tmp_q_` → `count(*)` 得 3）；`editor_result_view` 28 条（+2：分析回执落新集且徽标「本地」、钩子装上并被宿主拦下）；`editor_result_exec` 的 `analysis_opens_a_new_result_set` 改为 `analysis_is_not_the_exec_channel_business`（断言拒绝）；`rds-result-panel` / `rds-editor-model` 全量绿；`tools/editor-gates.ps1` 全部 PASS。
+
+### 2.4 `LocateError` 为何仍挂起（2026-12-02 复核）
+
+按钮的问题不是「没接线」，而是**模型层没有位点可接**：`ExecMeta` / `ExecResult`（`crates/editor/model/src/contract/exec.rs`）里没有 line / column / offset / span，`crates/app/src/editor_result_view.rs` 只能写死 `ErrorCard { location: None }`，「跳到错误处」按钮因此永不出现。
+
+要收它得先答两个问题（本轮未做）：
+
+1. 位点挂在哪：`ExecMeta`（元数据，跟回执走）还是 `ExecResult`（结果体）？关系到所有驱动的一致形状与序列化；
+2. 各驱动能否稳定给出位点：DuckDB / MySQL / PostgreSQL 的错误文本格式不同，能否解析出可靠位点需逐驱动实测；给不出的驱动要允许 `None` 而不是编位点。
+
+按「按顺序继续」的口径，这一条留作下一刀。
+
 ## 3 结果集模块（按用户口径暂缓）
 
 - **7-6 列类型化编辑器**：范围已收窄为**仅 SQL 结果集**（对齐 DBeaver）。非结果集表格（流输出 / 富输出 / 脚本输出 / CSV 预览 / 表数据浏览）一律 `editable = false`，只提供读、排序、筛选（台账 2026-11-29 记有用户原话）。
@@ -61,22 +108,22 @@
 - **F-1 结果集即时换样式**：**已落地**（`016c163c`，2026-12-01）。新增 `ResultStylePort` 接缝 + `EditorResultHost::reapply_result_style` + 工作台 `on_settings_changed` 调用，行为测试 `crates/app/tests/editor_result_style.rs`（改设置不重开文档，已上屏面板读到新值）。
   - 复核提醒：`git grep -E "apply_result_style|result_style" -- crates` 的 12 个命中是 `workbench_shell::result_style::*` **类型模块**（`ColumnHeaderExtra` / `TypeStylePrefs` / `NumberFormatPref` 等偏好枚举），不是入口函数；按命中数判断「是否落地」会误判，必须看有没有「重读并重绘已上屏面板」的调用点。
 
-## 4 工具栏 F-4：布局消费已落（主体），目录 12 项里 9 项有命令，剩 3 条缺能力
+## 4 工具栏 F-4：布局消费已落（主体），目录 12 项全部有命令（2026-12-02 刀 9 清零）
 
 - **渲染已按 `ToolbarLayout` 出按钮**（2026-12-01 第六刀，§4.2）：`crates/editor/ui/src/panel/view.rs` 的 `toolbar()` 把 `panel.toolbar_layout()` 传进 `chrome/toolbar.rs::build`；`build` 先按 `layout.groups()` 出**布局段**（段的标题、段内顺序、可见性全由布局决定），再把「命令表仍在 `Place::Toolbar`、但布局目录里没有对应项」的固定项按 `ORDER` 六组补在布局段之后——保存 / 另存为 / 打开 / 注释 / 脚本 / 书签上一处·下一处 / 导出结果 / 语言服务共 8 条，功能入口一个不丢。
-- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 9 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`Explain`→`editor.explain`（第九刀，§4.5）、`Format`→`editor.format`、`History`→`editor.history`、`Template`→`editor.insert-template`（第十一刀，§4.7）；另 3 项（`ExecBatch` / `Translate` / `TxAutoCommit`）返回 `None`，不渲染按钮。
+- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 11 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`ExecBatch`→`editor.execute-batch`（刀 8，§12.8）、`Explain`→`editor.explain`（第九刀，§4.5）、`Format`→`editor.format`、`History`→`editor.history`、`Template`→`editor.insert-template`（第十一刀，§4.7）、`Translate`→`editor.translate`（刀 6，§12.7）；`TxAutoCommit`→`editor.tx-auto-commit`（刀 9，§12.9）。**12 项全部接上，无 `None` 分支**。
 - **F-4a（2026-12-01 第五刀）已补 4 条命令**：`ExecCurrent` / `ExecSelection` / `ExecNewSet` / `History`，命令、动作、dispatch、执行入口与工作台口全部接通（细节见 §4.1）。
-- **剩 3 条没有补，因为它们缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
+- **原来的「缺能力」项 `TxAutoCommit` 已于 2026-12-02 随刀 9 销号**（§12.9）：`ConnectionPort` 加 `in_transaction` / `begin_transaction` / `commit_transaction` 三个带默认实现的端口方法，`WorkbenchConnections` 落**手动事务**（点一次 `BEGIN`、再点 `COMMIT`），状态栏加 TX 段、工具栏「事务」格带 `toggled`。下表整行留档，**已不再是现状**：
 
-| 目录项 | 缺什么（实证位置） |
+| 目录项 | 缺什么（实证位置，已销号） |
 |---|---|
-| `ExecBatch` | 「多条语句分开提交、各自一个结果集」的通道。`crates/editor/services/src/sql/scope.rs` 只有 `target_at` / `statement_at` / `all`，没有批拆分出口；`EditorAdapter::run_with` 一次只吃一段文本 |
-| `Translate` | SQL 方言转换函数。`crates/sql/src` 只有 `translate_time_format`（时间格式串），没有 `parse(from) → generate(to)` 的 SQL 级出口；源/目标方言的选择 UI 也不存在 |
-| `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中 |
+| `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中。**但事务底座已在**：`crates/app/src/editor_ports/sql.rs` 的 `WorkbenchSqlGateway` 走 `SqlService::{begin,commit,rollback}_transaction`、引擎侧 `sql_service.rs` 有 `is_in_transaction`，缺的是「把这条连接在不在事务里」暴露给编辑器（`SqlGateway` 无状态方法、`ConnectionPort` 无事务方法、状态栏无 TX 段）；另按钮语义（只读徽标 / 手动事务开关 / 自动提交开关）用户未拍板，见 §12.3 结论 |
+
+- `ExecBatch` / `Translate` 两行已分别随刀 8、刀 6 销号：`ExecBatch` 走「整篇切语句 → 逐条顺序提交 → 回执驱动续跑」（§12.8），`Translate` 走「先预览再确认」（§12.7）。
 
 - `Template` 一行已于第十一刀销号（§4.7）。**原表对它的判断是错的**：写「全仓模板命中都是连接模板与 `sql_gen.rs` 的 DML 模板」，而 `crates/store/src/persistence/sql_template_store.rs` 早就有 SQL 模板库（6 条内置、`get_all()` 出口）。教训：判「有没有能力」要按**能力对象名**（template store / snippet / library）在各 crate 的 `src` 里搜，不能只搜「模板」这一个词的中文实现。
 
-- 结论：F-4 剩余 = 上述 3 项各自的能力前置；**组折叠已落进渲染**（§4.3），**面板入口与折叠开关已随第十刀迁移**（§4.6：工具栏最右 `···` → 自定义面板，组头行自带折叠 `Switch`）；在此之前折叠态只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
+- 结论：F-4 目录 **12 项全部接通**，缺能力项清零（2026-12-02 刀 9 补上最后一项 `TxAutoCommit`）；**组折叠已落进渲染**（§4.3），**面板入口与折叠开关已随第十刀迁移**（§4.6：工具栏最右 `···` → 自定义面板，组头行自带折叠 `Switch`）；在此之前折叠态只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
 
 ### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
 
@@ -233,7 +280,7 @@
 | 待核项 | 复核方式 |
 |---|---|
 | 结果区其余 8 条是否已有人在别处接上 | `git grep -n "PushdownFilter\|RunGroupingQuery\|RequestInsightColumn\|LocateError\|CountRows" -- crates/result_panel crates/app crates/editor` |
-| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|run.explain\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；其余 3 项（`ExecBatch`/`Translate`/`TxAutoCommit`）按 §4 表的「缺什么」逐条回查 |
+| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|run.explain\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；另 3 项 `ExecBatch` / `Translate` / `TxAutoCommit` 已分别随刀 8 / 刀 6 / 刀 9 销号（§12.8 / §12.7 / §12.9） |
 | F-1 结果样式是否已落地 | `git grep -n -E "apply_result_style\|result_style" -- crates` |
 | 列类型化编辑器进度 | `git grep -n "editable" -- crates/result_panel/src` |
 | 分段取数载荷是否已进契约 | `git grep -n "segment\|offset\|limit" -- crates/editor/model/src/contract/exec.rs` |
@@ -346,7 +393,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | `render_format_button` | 常驻按钮 → `format_document` | 有命令 + 渲染（§4.1） |
 | `render_history_button` | 常驻；未接 `open_history_port` 时置灰，点了给状态栏原因 | 有命令（`view.history`） |
 | `render_explain_button` | 常驻（2026-10-11 从"更多"提升）→ `explain_current` | 第九刀接线（§4.5）；**S1 收敛到 `rds_sql::explain_sql`** |
-| `render_translate_button` | `dropdown_menu` → 子菜单「转译为」→ `translate::targets_for(source)`（源方言已知则排除自身）→ `transpile_document(dialect)` | **缺**：无命令、无 UI。底层 `rds_sql::transpile_with_report` 齐备（切分 + 注释保留 + `kept_verbatim` 计数），另有 `SqlEngine::transpile_report` 薄封装 |
+| `render_translate_button` | `dropdown_menu` → 子菜单「转译为」→ `translate::targets_for(source)`（源方言已知则排除自身）→ `transpile_document(dialect)` | **刀 6 补回**（§12.7）：工具栏「转译」→ 预览对话框（目标方言单选 → 只读预览、未转译段标红 → 「替换正文」一次撤销）。形态改为**先预览再确认**（旧栈是点选即替换），按用户裁决「方言切换 = 方言转换（预览窗确认）」 |
 | `render_template_button` | 常驻；无模板时 `.disabled`；`dropdown_menu` 列模板名 → `insert_template(index)` | 第十一刀补回（§4.7，形态改为受控 `Popover` 选择器） |
 | `render_tx_auto_commit_button` | 常驻开关：`.toggled(self.autocommit)` + `toggle_autocommit`（从状态栏 TX 区移到工具栏，原型 §2.2「事务开关常显」） | **缺**：`crates/result_panel/src/auto_refresh.rs:33-34` 明确"本仓没有事务状态端口可问" |
 | `render_channel_control` | 通道 pill（DropdownButton：源库 / 本地加速 / 联邦），切换即 `set_channel` + 重装配执行目标 | **刀 2 补回只显示格**（`crates/editor/ui/src/chrome/toolbar_right.rs`）：`ExecChannel::label()` + tooltip「执行通道：…」。**下拉仍未接**——`crates/app/src/editor_install.rs:30-40` 注释原文「用户切通道是会话层的事，尚未接」，`assemble_exec(..., ExecChannel::Source, ...)` 写死 |
@@ -354,11 +401,11 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | `render_ro_lock_button` | `Button("editor-ro-lock")` 翻「窗口级合成只读」，tooltip 两态 | **刀 2 补回**，语义收敛为 `ReadOnly` 新增第五维 `user`（不借 `view_only`）：点击落到内核只读位，状态栏「只读 · 手动切换」，宿主推快照按位合并、不清这一维 |
 | 溢出滚动（`editor-toolbar-viewport` + 两端箭头） | 原生 `overflow_x_scroll` + `track_scroll`（**不用** kit `Scrollable`，后者把内层 id 换成 `(id,"content")`、测试观测不到）；`has_overflow = max_offset.x < 0`，`160px` 步长箭头按 `offset.x` 显隐 | **刀 2 补回同构实现**（`crates/editor/ui/src/panel/view.rs`）；新增：右簇固定在最右、不参与滚动 |
 | `render_toolbar_customize` | 最右 `···` + `Popover`；三栏（图标功能｜可见 ▢｜移动 ↑↓）+ 组头行（折叠 `Switch`）+ 分隔符行（┃ + ✕）+ 底部（＋分隔符｜↺ 重置） | 第十刀补回（§4.6） |
-| 执行簇 `ExecRun/ExecAll/ExecCurrent/ExecSelection/ExecBatch/ExecNewSet` | 6 格（后三项默认隐藏） | 5 项有命令；`ExecBatch` 缺多语句分批通道 + 单结果集模型 |
+| 执行簇 `ExecRun/ExecAll/ExecCurrent/ExecSelection/ExecBatch/ExecNewSet` | 6 格（后三项默认隐藏） | **6 项全有命令**（`ExecBatch` 由刀 8 补，§12.8）；每条语句各占一个结果集（`Placement::NewSet`），逐条顺序提交、失败不中断 |
 
 ### 12.3 结论
 
-工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 3 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛），剩 3 项：`Translate`（底层齐备，只差命令 + UI）、`TxAutoCommit`（缺事务状态端口）、`ExecBatch`（缺多结果集容器）。
+工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 6 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛、方言转译 §12.7、分批执行 §12.8、事务开关 §12.9），**§12.3 台账已清零（2026-12-02）**。`TxAutoCommit` 落成**手动事务开关**（点一次 `BEGIN`、再点 `COMMIT`；不做 `SET autocommit` 通道）：`ConnectionPort` 加 `in_transaction` / `begin_transaction` / `commit_transaction` 三个带默认实现的事务方法，`WorkbenchConnections` 走引擎 `SqlService::{begin,commit}_transaction` 并把开关位记在内存集合里，状态栏 TX 段与工具栏 `toggled` 都读 `SessionView::in_transaction`。旧栈 `render_tx_auto_commit_button` 的真定义在本地源码不可查（`.rds/tmp/old-stack/toolbar_render.rs` 只有两处调用点，`grep "fn render_tx_auto_commit_button"` 全仓 0 命中），只有状态栏 TX 段的证据（`old-stack/status_bar.rs:833/855`：「TX 未开启 / TX 已开启 3.4s」，跟随连接段、无信息不占位）——秒级计时本刀未接、段位「无信息不占位」（详见 §12.9 边界）。
 
 刀 2 另补回**工具栏右簇与溢出滚动**（通道格 / 连接槽 / roLock / 原生横滚 + 两端箭头，见 §12.2 四行）；其中通道下拉与连接显示名两处仍缺宿主事实（`editor_install` 尚未接通道切换、连接池未给显示名），当前形态是"只显示现状、不摆空壳入口"。逐条实测数字见 `editor-progress.md` 同日行。
 
@@ -374,13 +421,191 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 所以语言切换**不是"补迁移"**，是按用户口径（VSCode 式：语言只决定渲染、与模式互不决定）新增的能力；若日后在旧栈历史（`7044c5d6` 及更早）里查到语言入口，本条要改成"迁移"并补一行对照。
 
-### 12.5 相邻项：状态栏模式段（刀 4）
+### 12.5 相邻项：工具栏模式下拉（刀 4，含 2026-12-02 修正）
 
-模式段挂**面板状态栏**左段（在文档标题之后），刀 4 起从"只显示形态（单文档 / 单元格）"改为"可点切换（通用 / SQL / 分析）"：
+模式入口挂**工具栏最左固定前置**（旧栈三颗固定前置之一：模式下拉 → 书签 → 函数手册），**不挂状态栏**：
 
 | 旧栈证据 | 新栈现状 |
 |---|---|
-| 旧栈状态栏左段只拼 `shape_label`（"单文档 / 单元格"）纯文案，没有切换入口 | 刀 4 落地：`Mode` 三档（`model/spec/mode.rs`）+ `Preset::mode()` 单向对应；状态栏左段 `SegmentAction::PickMode` → `chrome/mode_picker.rs`；`EditorView::set_mode` 一次换面板 `mode`（`spec.shape` 由它派生）与渲染外壳（分析 = 全文一个单元卡）。**模式不落盘**（A 口径）：重开按扩展名回原形态 |
+| 旧栈工具栏最左固定前置 = 模式下拉 / 书签 / 函数手册，不参与横向滚动；状态栏左段只拼 `shape_label`（"单文档 / 单元格"）纯文案，没有切换入口 | 刀 4：`Mode` 三档（`model/spec/mode.rs`）+ `Preset::mode()` 单向对应；`chrome/mode_picker.rs` 挂在 `editor-toolbar-prefix`（`ToolbarModel::prefix` 承载书签 / 函数手册，模式下拉由渲染层拼在首位）。`EditorView::set_mode` 一次换面板 `mode`（`spec.shape` 由它派生）与渲染外壳（分析 = 全文一个单元卡）。状态栏保持刀 3 形态：左段仍只有标题 / 脏点 / 只读 / 档位 / `shape_label`，无模式文案、无可点段 |
 
 口径两条（已定）：模式不由 `spec.lang` 反推（`.sql` 被刀 3 切成 python 后仍应是 SQL 模式）；切模式的执行绑定变化是**宿主动作**——`editor_gateway::subscribe_mode` 解绑 / 按便携层 `DocMeta.binding`（钉住优先、其次指纹）重连，匹配不到只提示"上次是哪条"（不静默绑别的库）。
 
+**模式持久化按 B 口径落 `DocMeta.mode`（2026-12-02 定）**：值是 `Mode::key()`（`text` / `sql` / `analysis`）；写侧在 `subscribe_mode` 里按**合并**语义写回（读 snapshot → 只改 `mode` → `save_doc`，不整份重造，`binding` / `bookmarks` 不被冲掉）；读侧 `apply_mode_override` 与语言覆盖同序（`materialize` 之前生效），显式值优先于扩展名推断，认不出的值按扩展名。结果区分叉同步改按恢复后的模式判定（`is_sql = mode == Sql`、`has_output = Analysis || 有运行候选`），否则会出现"外壳是分析、结果区按通用摆"。未列入：`save_as` 后新模式路径不继承旧路径的 `mode`（按扩展名重推），重开按新扩展名即可。
+
+**已知不一致（记着，未修）**：模式下拉由渲染层固定拼在前置区，书签 / 函数手册由 `ToolbarModel::prefix` 承载——但这两条仍在 `ToolbarItemId::ALL` 的目录里，而自定义面板（`···`）的显隐 / 折叠开关只作用于**布局段**条目，对前置区无效。两种收口方向：把这两条从 `ALL` 目录摘掉、由面板特判"固定不可关"，或让面板同时读前置区。当前不实现，避免在刀 4b 里扩口。
+
+### 12.6 状态栏：既定三段定义与方言位落点（2026-12-02 排查）
+
+**结论：语言段本来就在，缺的是方言位。**
+
+`chrome/status_bar.rs` 头注释给状态栏定了三段，逐段职责写在 `Input` 的字段注释里，并非临时拼：
+
+| 段 | 职责 | 现有内容 |
+|---|---|---|
+| 左 | 文档身份与改动状态 | 标题 · 未保存 · 只读 · 档位 · `shape_label`（单文档 / 单元格） |
+| 中 | 执行事实 | 执行器 · 通道 · `schema` · 语言服务 · 审计徽标 |
+| 右 | 这份文档此刻以什么身份被解读 | 光标 · 选区 · **语言** · 诊断 |
+
+- 右段语言是**活的**：`panel/view/status.rs:48` 传 `language: Some(self.profile.label)`；`SegmentAction::PickLanguage`（刀 3）把它换成语言选择器。`Input.language` 的注释写明"放右段，与左段的文档身份、中段的执行事实分开"。
+- 此前口头判断"状态栏没有语言位"**是错的**（把 `query.sql` 的文件名后缀当成唯一语言显示），以本节为准。
+
+**缺的是方言位**，三处既有口径都要求它：
+
+| 口径 | 位置 | 原文要点 |
+|---|---|---|
+| 共识 §2.2 | `.rds/tmp/编辑器链路共识整理.md:57` | 转译后视图方言跟随目标：**状态栏标示**、高亮、提示跟着变 |
+| 共识 §7 | 同上 `:156` | `HighlightPlan::Sql{dialect}` 由语言级下放到文档级 + **状态栏标示**（现在写在 `SQL_PROFILE`，多文档共享会串） |
+| 共识 §7 | 同上 `:188` | 方言双轨：文档方言管高亮 / 转译源，连接方言管诊断，**不一致时状态栏给对照** |
+
+落点（刀 5b-3 已落 1 / 2 / 3 / 4）：
+
+1. ✅ **已落**：方言位进**左段**，紧接 `shape_label` 之后——`status_bar::Input.dialect` + `SegmentAction::PickDialect`，`panel/view/status.rs` 装配、`status_slot` 换 `dialect_picker::render`；
+2. ✅ **已落**：数据源是 `DocMeta.dialect`（便携层，值取 `SqlDialect::name()`）。打开时 `Entry::open_dialect` 按「便携层 → 绑定连接方言 → 标准 SQL」定初值（`with_dialect` 注入、不 emit 事件）；用户换方言走 `set_dialect` → `DialectChanged` → `subscribe_dialect` 写回原路径。语言切到非 `sql` 只 `clear_dialect`（收起显示，不删便携层）；
+3. ✅ **已落**（2026-12-02）：文档方言与连接方言不一致时的对照段（`Tone::Warning`，对齐共识 `:188`）。连接方言这一面单独进会话快照——`SessionView` 加 `connection_dialect: Option<String>`（展示名；`with_connection_dialect` 空串按"没有"归一）+ 读口；app 侧 `session_view(bind, connection_dialect)` 由 `dialect_of` 的 slug 经 `SqlDialect::from_name(..).label()` 折成展示名，`materialize` 与 `subscribe_mode` 的重连回写两处都带上；`status_bar::Input.connection_dialect` 只在**文档方言与连接方言都存在且不同**时产一段 `连接 {…}`（`Tone::Warning`），一致 / 任一侧缺失都不占位（一致是常态，常态不抢位置）。本段只报事实、不提议改：执行仍按连接方言；
+4. ✅ **已落**：`chrome/dialect_picker.rs`（形态对齐 `language_picker.rs`）：18 官方可点 + 12 社区置灰（宿主把 `SqlDialect::ALL` / `community()` 折成 `DialectChoice{slug,label,selectable}` 注入，UI 侧因门禁 ② 不认识 `rds-sql`）。
+
+口径补充：方言**只改解析口径**（着色 / 诊断 / 转译源），不改执行——真正跑库仍按连接自己的方言（与 `run.explain` 取方言同一个 `dialect_of` 口）。
+
+**遗留（5b-2 真见了但有意未动）**：`crates/engine/src/services/sql_parser_service.rs` 有第二份 `SqlDialect`（10 项，`Generic` 代 `Ansi`，带 `specta::Type`）+ `to_engine_dialect`；其 `transpile_sql` 全仓零调用、该枚举无外部引用（`rg` 只命中定义本身）。判定为旧架构残留，未并入 `rds_sql::SqlDialect`——并入等于把"方言身份"变成两份都能被调用的公开面。原计划刀 6（Translate 复原）时一并处理；**刀 6 实际未动**：删枚举会改 `engine` crate 的公开面（`specta::Type` 供导出），属独立清理项，需单独一刀并重跑 `engine` / `app` 全量，故顺延记在这里（`transpile_sql` 仍是零调用，不构成新隐患）。
+
+**已处理（2026-12-02，刀 6d）**：复查发现"该枚举无外部引用"这句不准——同文件的 `FormatRequest` / `TranspileRequest` / `ValidateRequest` 三个 DTO 的字段在用这个枚举，只是它们自己也零消费（`rg` 全仓只命中本文件，`engine/src/lib.rs` 未 re-export 该模块，`specta` 绑定列表里也不含这些 DTO）。因此本刀**整模块删除**而不是只删枚举：`crates/engine/src/services/sql_parser_service.rs`（179 行：`SqlDialect` + `to_engine_dialect` + 5 个 pub 函数 + 7 个 DTO）连同 `services/mod.rs` 的声明与文档条目一起删；`crates/engine/README.md` 模块表、`crates/sql/src/transpiler.rs` 头注释（原写"`sql_parser_service::transpile_sql` 在用"）同步改为事实。保留 `SqlEngine::{validate, format, transpile, split_statements}` 不动——它们是 `engine::sql` 的公开面，`SqlEngine::split_statements` 仍是语句切分唯一入口。
+
+### 12.7 sqlglot C 组四项已释放（刀 5a，2026-12-02）
+
+`crates/sql/src/analysis.rs` 的六项出口（`scope_report` / `column_types` / `lineage_of_column` / `diff_summaries` / `pushdown_sql` / `plan_summary`）现在**全部零生产调用**，但成因不是"从没接过线"，分两类（`99a5c4e4` 出生 → `9afa711a` M6-3 整删旧 crate）：
+
+| 项 | 出生时（2026-11-08） | 现在 | 断点 |
+|---|---|---|---|
+| `scope_report` | 有：旧栈 `lsp/sql_hover.rs:74` 给 hover 补"来源：a、b"一行 | **已消费**（A 组 P1，2026-12-02） | ✅ 已补：`services/src/sql/hint.rs::hover_scope_markdown` → `app/src/sql_supply.rs` 的 `HoverProvider`，`materialize` 时装到内核 |
+| `pushdown_sql` | 有：旧栈 `language_service/face_actions.rs:58` 产「把 WHERE 下推进子查询」动作 | **已消费**（A 组 P1，2026-12-02） | ✅ 已补：`hint::pushdown_plan` → `SqlSupply` 的 `CodeActionProvider`，点选走 `EditorState::replace_all`（一次撤销回退整篇） |
+| `column_types` | 无（grep 命中的全是 driver / result 的**同名结构体字段**，不是本函数） | 0 | 等结果集列头类型化（M7-7-6） |
+| `lineage_of_column` | 无 | **已消费**（刀 7，2026-12-02） | ✅ 已补：`services/src/sql/lineage.rs::lineage_panel` → 工具栏「血缘」→ `app/src/sql_panel.rs` 弹层，静态追到输出列/来源，mermaid 源码同层可选 |
+| `diff_summaries` | 无 | 0 | 等差异视图（未排期） |
+| `plan_summary` | 无 | 0 | 等执行计划面板（`Explain` 现只回文本） |
+
+机制上有三处要记住：① `99a5c4e4` 一次铺 8 项出口、message 只承诺"编辑器侧接线三处"（`semantic_diagnostics` / `predicate_pushdown` / `hover_scope`），另 4 项是**预备 API**，出生即无消费；② M6-3 判定"已无运行时消费者"指的是**旧链整体**（app / workbench 依赖已退），不等于这些功能已在新栈重建——两个消费点随 198 个文件一起消失，且没有交接清单；③ M6-3 把 `consumer:` 字符串登记为"已知残留（注释内历史路径……未改）"，把"丢失"记成了"来源说明"，审计时容易误读（本轮曾据它判断，方向对但漏了"曾经真接过"）。
+
+用户侧后果：3 个设置开关里 `semantic_diagnostics` 新栈接了（`editor_gateway.rs:725` 传 `diagnostics.rs`），`predicate_pushdown` / `hover_scope` 只有 `app/src/main.rs` 灌值、**没有读点**——开关可拨但无效果。（**2026-12-02 起已有读点**：两个开关在 `services/src/sql/hint.rs` 的两个生产函数里读，经 `app/src/sql_supply.rs` 挂成内核 `HoverProvider` / `CodeActionProvider`；`main.rs` 那两处灌值不变。）
+
+`translate_time_format` / `unsupported_for_target` 仍真接线（`editor/services/src/sql/format.rs`）。本次补齐上游仍空着的四项：
+
+| 能力 | 出口 | 口径 |
+|---|---|---|
+| 类型串解析 | `normalize_type_name` | 上游 `parse_data_type_with_udt` 替掉手写 18 条 match；补回长度 / 精度，UDT 保留名字（不再错标 TEXT） |
+| 目录按需查询 | `TableCatalog` + `column_types_with` / `lineage_diagram_with` | 只按 `table_paths` 抽出的实际表名要列；上游 `annotate_types` / `lineage` 只收 `&MappingSchema`，`Schema` trait 只做注册、做不到按需拉取，故回调放在本层 |
+| 血缘图输出 | `lineage_diagram` / `LineageDiagram` | mermaid + dot + 源表 + 源列；`lineage_of_column` 去掉空目录短路（纯表达式列不靠目录也能出结构） |
+| 整条优化管线 | `optimize_sql` | 常量折叠 + 布尔化简 + 子查询展开 + 谓词下推四段 |
+
+**§12.7-1 A 组 P1 已落（2026-12-02，分支 `feat/m7-a-p1-sql-supply`）**：补齐上面两张断点表的**第一张**（hover 来源 + 谓词下推动作），只补供给层、不重算语义。落点：`crates/editor/services/src/sql/hint.rs`（`hover_scope_markdown` / `PushdownPlan` / `pushdown_plan`，纯数据，读 `AnalysisPrefs`）、`crates/app/src/sql_supply.rs`（`SqlSupply` 实现 `HoverProvider` + `CodeActionProvider`，`install_sql_supply` 幂等，悬停 `range: None` 交内核 `word_range`、动作点选走 `EditorState::replace_all` 保留一次撤销）；`crates/editor/ui` 只加 `EditorView::editor_state(cx)` 一句句柄转发（门禁 ② 不许 ui 引 `lsp_types`）。接线：`materialize` 装机、`subscribe_dialect` 换方言重建、`subscribe_language` 切走 `sql` 卸掉。验证：services 242 / ui 26 目标 244 / app 21 目标 315 全绿、三 crate check 0 warning、门禁 8/8（203 .rs）。**未做**：列级定位（只到「标识符 ← 来源表」一行，与旧栈同精度）、资源预览 A、血缘面板。
+
+**§12.7-2 刀 7 已落（2026-12-02，「血缘 + SQL 资源预览」两个按钮全链路接线）**：口径按用户裁决的 A——**静态资源清单**（语句引用的表 / 视图 / CTE / 列），不碰表数据行、不需要连接；血缘同理（只按语句与可选目录追，静态）。
+
+- 分层落点（门禁 ② 逼出来的）：ui 只许 `editor_model + gpui-kit`，故 **DTO 在 `editor_model`、解析在 `editor_services`、渲染体在 `ui`、对话框在 `app`**。
+- `crates/sql/src/tables.rs` 新增 `cte_names(sql, dialect)`（与 `table_paths` 共用同一套扫树，不复制第二份）：给 CTE 加 `on_cte` 回调，`table_paths` 传空闭包。
+- `editor/model/src/sql_panel.rs`：`SqlPanelKind{Resources, Lineage}`（`title` / `id`）、`PanelRow{label,value}`、`SqlPanelState{kind,summary,rows,detail,problem}` + builder。
+- `editor/model/src/toolbar.rs` / `command.rs`：`ToolbarItemId` 加 `Lineage` / `Resources`（目录 12 → 14、默认布局第 2 组 3 → 5 项），两条 `CommandSpec`（`editor.lineage` / `editor.resources`，`ActionRef` 分别 `sql.lineage` / `sql.resources`，`when: sql_doc`），`COMMANDS` 24 → 26。
+- `editor/services/src/sql/resources.rs`：`resource_panel`（`table_paths` 保序去重 + `cte_names` + `scope_report` 列/派生，派生名已在 CTE 名单里则跳过，避免同一实体两行）；summary `"{表} 张表/视图 · {CTE} 个 CTE · {列} 个列引用"`；解析失败把解析器原话放进 `problem`，全空给「没有引用任何表 / CTE / 列」。
+- `editor/services/src/sql/lineage.rs`：`lineage_panel(sql, offset, dialect)` + `identifier_at`（**字符**偏移扫标识符，光标停词尾/空格取前词，`o.amount` 上停在 `o` 会跳过点号取后段）；先直接 `lineage_of_column(..., &[])`，成功则按 `LineageStep` 出行（`depth==0` → 「输出列」，否则「第 N 跳」，有 `source` 则 `name（source）`），并附 `lineage_diagram` 的 mermaid 源码；**仅在 Err 分支**才用 `scope_report` 区分「点错列」与「追不到来源（需目录）」。
+- `editor/ui`：`chrome/sql_panel.rs::body(state, cx)`（`DescriptionList` 逐行 + `Separator` + 等宽 `detail` 块，零裸色），`commands.rs` 两条 `doc_action!`（`ALL` 23 → 25），`body/edit_commands.rs::route` 两条 `Route::Host`，`panel/dispatch.rs::HANDLED` +2，`chrome/toolbar.rs` 的 `command_of` / `group_of` 各 +2（归 `Group::Run`）。
+- `app`：新增 `sql_panel.rs`（`open_resources` / `open_lineage` / `resolve_dialect` / `show`），`run_command` 在 `RunCommand::parse` **之前**拦 `sql.resources | sql.lineage` 并 `return Ran::Delegated`；`resolve_dialect` 与 `Entry::open_dialect` 同口径（slug → `SqlDialect::from_name` → 缺省 Ansi，方言缺失不拒绝打开）。
+- **不走「回填 View」**：`Route::Host` 的 sink 在 `EditorView::handle` 的实体 `update` 内被调，回写会 `BorrowMutError`；`cx.defer_in` 首参仍是 `&mut T`（`vendor/gpui-component/src/select.rs:176` 实证）。故 dialog 在 sink 里直接开（不借实体；`bookmarks.rs` 同窗范式）。
+- 连带修：`ToolbarLayout::move_group` 在**两组项数不等**时按槽位逐格对调，短组会被邻居多出的项挤满（末组左移后中间组只剩 3 槽、另 2 项原地留下 → 组头变了但成员是拼盘）。改为「整段重填 + 分隔符按新前段长度落位」（向左 = 本组·分隔符·邻组）。
+- **未做**：真图渲染（gpui-kit 无 mermaid 渲染器，现给源码文本）；静态无法区分表与视图，行标签统一「表」、summary 写「表/视图」；无连接时只能追纯表达式列，穿透源表列给「需要该连接的表目录」降级文案；点选后自动收层同刀 2/3/4 遗留（需人工目视）。
+
+#### §12.7-3 刀 6 已落：Translate 复原（方言转译，2026-12-02）
+
+**形态按用户裁决改为「先预览再确认」**：旧栈 `render_translate_button` 是 `dropdown_menu` 点选方言即整篇替换（无预览、无撤销语义），新栈改为工具栏「转译」→ 对话框（目标方言单选 → 只读预览、未转译段标红 →「替换正文」一次撤销）。
+
+分层落点（每层只做一件事）：
+
+- `sql`：`rewrite::RewriteSegment{start,end,rewritten}` + `ScriptRewrite.segments`——`rewrite_statements_with_gap_nl` 逐条记输出文本的**字节区间**；`transpiler::TranspileReport.segments` 透传。`kept_verbatim` 只是计数，标红必须能定位到具体那一段，故必须带区间。`lib.rs` 补导出 `RewriteSegment` / `transpile_with_report`（后者原先未导出）。
+- `editor/model`：`translate_panel::TranslatePanelState{source,target,blocks,transpiled,kept_verbatim,problem}`；`TranslateBlock{text,converted}` 是渲染单元（`converted=false` 即未转译）。`command.rs` 新增谓词 `sql_doc_editable`（`lang=="sql" && !ui.read_only`）与命令 `TRANSLATE`（`editor.translate` /「转译」/ `sql.translate` / `TOOLBAR_AND_MENU`），`COMMANDS` 26 → 27（文件因此到 500 行，补 `// 不拆理由:`）。
+- `editor/services`：`sql::translate::{target_dialects, translate_panel}`。`target_dialects` = `SqlDialect::ALL` 去掉源方言（17 项）；`translate_panel` 只用 `TranspileReport.segments` 切块——被转译段 `converted=true`、语句间夹的注释/空行补成 `converted=true` 的普通段（**不是**标红，因为它们本来就无需翻译）。三种 `problem` 都**不给**「替换正文」：空文档、源=目标、一条都没翻成（`report.transpiled == 0`，文案带 `kept_verbatim` 计数）。
+- `editor/ui`：`chrome::translate_panel::preview` 纯渲染（统计行 `"{源} → {目标}：{n} 条已转译，{m} 条原样保留"`（`source` / `target` 存 `SqlDialect::label()`，如「MySQL → Postgres」）+ problem 用 `colors.danger` + 逐段等宽文本，未转译段 `danger`、其余 `muted_foreground`），零裸色；`commands::TranslateSql`（`ALL` 25 → 26）、`edit_commands::route` Host 组、`panel::dispatch::HANDLED`、`chrome::toolbar` 的 `command_of`（此前 `ToolbarItemId::Translate` 返回 `None` 被跳过）与 `group_of`（归 `Group::Run`）。`body::replace_text` + `panel/view::replace_text_keeping_undo`：走内核 `replace_all`（**保留撤销历史**，与 `set_value` 清栈相对），只读返回 `false`，成功 emit `StatusChanged`。
+- `app`：`sql_translate::{open_translate, TranslateDialog}`。目标方言缺省 `target_dialects(source).first()`；`RadioGroup::vertical` 列 17 项，`From<SharedString> for Radio` 让 id=label 天然唯一（避免 A11y 重复 id）；切换只重算预览不关窗；预览容器的 `debug_selector("sql-translate-body")` **挂在外层 div**（`overflow_y_scrollbar` 渲染时会把内层 id 改写成 `(caller,"content")`，挂内层测试取不到）。确认时先 `window.close_dialog` 再 `editor.update(|view,cx| view.replace_text_keeping_undo(text, window, cx))`——与刀 7 同理不在 `EditorView::handle` 内回写。`editor_gateway::run_command` 在 `sql.resources | sql.lineage` 块**之前**拦 `sql.translate`，源方言 = `open_dialect` 的 slug → `SqlDialect::from_name`，缺省 `Ansi`，返回 `Ran::Delegated`。
+
+**语义边界（有意不做）**：只替换正文，**不动 `DocMeta.dialect`**、**不改执行口径**——执行仍按连接方言；转译结果是用户手里的一份新文本，不替用户决定"这个文档现在算哪种方言"。「部分失败也能替换」是刻意的：`problem` 只拦"整篇没得换"的三种情形，逐段标红把取舍交给用户。状态栏方言切换**未**接到预览窗（`open_dialect` / `subscribe_dialect` 仍是直接 `set_dialect`），"方言切换 = 方言转换"目前只有工具栏一条入口，待单独一刀。
+
+验证（实测）：`cargo check --all-targets`（`rds-editor-ui` / `rds-app`）exit 0、0 warning；`cargo test -j 1`——`rds-sql` 270、`rds-editor-model` 37、`rds-editor-services` 26、`rds-editor-ui` 27 个 test result 全 ok（合计 248，含新增 `panel_view` 2 条整篇替换/只读拒绝）、`rds-app` 21 个 test result 全 ok（合计 317，含新增 `translate_opens_a_preview_and_never_reaches_the_exec_channel`）；门禁 8/8 PASS（210 个 `.rs`）。
+
+#### §12.7-4 刀 6b 已落：状态栏方言切换接到预览窗（2026-12-02）
+
+§12.7-3 收尾写下的「状态栏方言切换未接到预览窗」即本节补的缺口。用户裁决是「方言切换 = 方言转换（预览窗确认）」，刀 6 只落了工具栏一条入口，`chrome/dialect_picker.rs` 点选仍直接 `set_dialect`——正文不变、方言直接换，预览窗被绕过。
+
+- **为什么不能在 ui 层直接开窗**：`vendor/gpui-base` 内无 `App::active_window` / `windows()`（grep 0 命中），`cx.subscribe` 回调拿不到 window → 只能走既有的 `HostCommand` sink 交到 app 层开窗。
+- `panel/view/mod.rs`：新增 `pub enum HostCommandArgs { TranslateTo { from: Option<String>, to: String } }`；`HostCommand` 加 `pub args: Option<HostCommandArgs>`（`handle` 的 `Route::Host`、`fire`、测试夹具三处构造点全部补 `args: None`）。新增 `pub fn request_dialect(&mut self, dialect, window, cx) -> bool`——非空文档时**只构造请求**（tag `sql.translate.to`，带 `from` / `to` / 正文 / offsets / selection）交 sink，**不先换方言**。新增 `pub fn apply_translation(&mut self, text, commit: Option<DialectChoice>, window, cx) -> bool`——先 `replace_text_keeping_undo`，**成功才** `set_dialect`，「要么一起成、要么都不做」。
+- `chrome/dialect_picker.rs`：`set_dialect` → `request_dialect`，注释同步。
+- `app/src/sql_translate.rs`：`open_translate(..., commit: Option<DialectChoice>)`，`TranslateDialog.commit` 字段；确认走 `view.apply_translation(text, commit, window, view_cx)`；按钮文案在 `commit.is_some()` 时为「替换并切换方言」，否则「替换正文」。
+- `app/src/editor_gateway.rs`：`run_command` 在 `sql.translate` 分支**之前**新增 `sql.translate.to`——`views.borrow().get(id).cloned()` 取视图否则 `Ran::NoDocument`；解 `HostCommandArgs::TranslateTo{from,to}` 否则 `Refused`；source = `from` → `open_dialect` 兜底 → `Ansi`；target = `SqlDialect::from_name(&to)` 否则 `Refused`；`commit` = `dialect_choices()` 里 `slug == to` 的项（社区 12 项不在 choices，不可能被提交）；开窗后 `Ran::Delegated`。
+
+**语义（保守）**：只对**非空文档**弹预览；空文档 / 重复点同一项 / 无 sink 时仍直接 `set_dialect`（没有正文可转，弹窗无意义）。取消 = 方言与正文都不变。
+
+**两条入口有意不同**：工具栏「转译」= 换正文不换方言（`commit=None`，文档身份不动）；状态栏方言切换 = 正文与方言一起换（`commit=Some`，用户显式声明这篇按新方言解析）。是否统一未拍板。
+
+验证：`rds-editor-ui` **27 目标 / 252 passed**（`panel_dialect` 3 → **7**：请求转译不先换方言 / 空文档直接换 / `apply_translation` 文本与方言同换 / 只读拒绝且方言不动）、`rds-app` **21 目标 / 318 passed**（`editor_gateway` **69**，新增 `picking_a_dialect_in_the_status_bar_opens_the_translate_preview`）；门禁 8/8 PASS（210 个 `.rs`）。`app` 全量首跑 `rustc` OOM（`memory allocation of 2097152 bytes failed`，编译期内存不足、非代码问题，空闲 5.1G/16G），重试通过。`view/mod.rs` 已到 **1197** 行；随后已拆出 `panel/view/dialect.rs`（方言这一轴 8 个方法，纯移动），`view/mod.rs` 归 **1076** 行、门禁 8/8（**211** 个 `.rs`）。
+
+### 12.8 分批执行（刀 8：`ExecBatch`，2026-12-02）
+
+**缺口（原 §4 表）**：`crates/editor/services/src/sql/scope.rs` 只有 `target_at` / `statement_at` / `all`，没有批拆分出口；`EditorAdapter::run_with` 一次只吃一段文本；工具栏 `ExecBatch` 格在 `command_of` 里返回 `None`，装配时被跳过。
+
+**口径**：按 `editor-prototype-design.md:734` 的 **P4 批量执行 = 逐条独立（与 DBeaver 一致，失败不中断）**，不做"整篇 `;` 交给引擎一次跑"，而是**切语句 → 逐条提交 → 每条各占一个结果集**。
+
+分层落点（每层只做一件事）：
+
+- `editor/services/src/sql/scope.rs`：`RunScope` 加 `Batch`（`label()` = 「批量」）；新增 `statements(text) -> Vec<RunTarget>`——`split_statements` 逐条按 `span.start..span.end` 切片并 `trim`，**空文档 / 纯注释返回空 vec**（调用方据此拒绝，不拿空串或注释去 prepare）。切分器既有行为：**前导注释并进其后那条语句的 span**（与刀 6 `RewriteSegment` 同源），注释是合法 SQL 前缀，既不拆成另一条空语句、也不丢弃。
+- `editor/model/src/command.rs`：新增 `EXECUTE_BATCH`（`editor.execute-batch` /「分批执行」/ `run.execute-batch` / `TOOLBAR_AND_MENU`，`when: runnable`），`COMMANDS` 27 → 28；「其余三项没有补」的注释改写为「现只剩 `TxAutoCommit`」。
+- `editor/ui`：`commands::doc_action!(ExecuteBatch)`（`ALL` 26 → 27）、`panel::dispatch::HANDLED` 26 → 27、`body::edit_commands::route` Host 组、`chrome::toolbar` 的 `command_of`（`ToolbarItemId::ExecBatch` → `CommandId::new("editor.execute-batch")`，此前返回 `None`）与 `group_of`（归 `Group::Run`）；菜单按 `Place::Menu` 自动多收一条，`tests/chrome.rs` 的菜单计数 27 → 28、`tests/edit_commands.rs` 的 `ALL` 计数 26 → 27 同步。
+- `app/src/editor_run.rs`：`RunCommand` 加 `ExecuteBatch`（`parse` 认 `run.execute-batch`，`placement` = `NewSet`，`tag` 同表）；`target_for` 对它返回 `None`——批执行不由"取一段"决定，多条目标由网关自己拆。
+- `app/src/editor_gateway.rs`：`Entry` 加 `batch: RefCell<HashMap<DocumentId, VecDeque<RunTarget>>>`（注释写明"不并发提交同会话、逐条顺序、失败不中断，P4 口径"）；`run_command` 在 `views.contains_key` 之后、`target_for` 之前分叉——`scope::statements` 为空 → `Ran::Refused`，否则 `start_batch` 入队后立即发第一条 → `Ran::Submitted{scope: RunScope::Batch}`。`Entry::start_batch` 写队列后调 `advance_batch`；`Entry::advance_batch` `pop_front` 取下一条 → `adapter.borrow_mut().run_with(id, &target.code, Placement::NewSet)`；**提交失败清空队列并返回 Err**（不留下会无限重试的残队）。
+- `app/src/editor_exec_pump.rs`：`ExecPump` 加 `advance_sink: Option<Rc<dyn Fn(&DocumentId)>>` + `set_advance_sink`；`pump()` 的 `Finished` 分支在「落库 → 分组回执」之后调它——**成功与失败都推进**（P4 的"失败不中断"就落在这里）。
+- `app/src/editor_install.rs`：`set_audit_sink` 之后补 `set_advance_sink`（`Rc::downgrade(&gateway)` → `gateway.advance_batch_queue(document)`，与其余 sink 同一个弱句柄范式，不造 Rc 环）。
+- `AppEditorGateway::advance_batch_queue(&self, id)`：泵驱动续跑的**唯一**入口，转调 `Entry::advance_batch`，失败只 `tracing::warn`（一条失败不该让整个泵崩）。
+
+验证（实测，`wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：`sql_scope` **16**（+2：`a_batch_is_every_statement_split_and_trimmed` / `an_empty_batch_is_an_empty_vec_not_a_blank_statement`）；`rds-editor-model` 全量绿；`rds-editor-ui` **27 目标 / 255 passed**；`rds-app` **21 目标 / 322 passed**（+3：`batch_execution_submits_every_statement_one_at_a_time`、`a_batch_without_runnable_statements_is_refused`、`every_receipt_asks_the_advance_sink_whether_another_statement_is_queued`）；四 crate `cargo check --all-targets` exit 0、0 warning；门禁 8/8 PASS（**211** 个 `.rs`）。
+
+踩坑：① `split_statements` 返回 `SqlStatement`（带 `.start` / `.end` 字段），不能 `&text[span]`（E0277）→ `&text[span.start..span.end]`；② 首跑 `sql_scope` 一红——期望"注释与空白不进任何一条"与切分器实际（前导注释并进其后语句）冲突，改断言与文档注释接受该行为（与刀 6 `segments` 首跑同一个坑）；③ `TestAppContext::update` 在**未**经 `add_window_view` 重新绑定的测试里只收 1 参闭包（`|cx|`），照抄既有 `|_window, cx|` 是 E0593——`editor_exec_pump` 的新用例因此改了闭包形状。
+
+边界 / 未做：① 结果区会按语句条数堆 N 个结果标签（`Placement::NewSet` 的语义就是「新开一份并切到它」），没有「批完成 3/3」之类的汇总，是否需要状态栏汇总**未讨论**；② "失败不中断"的直接后果是连接已断时会连续产 N 条失败回执，未加"连续失败即停"的保护（P4 口径原样落地）；③ 未目视真窗口里逐条结果标签的切换观感。
+
+### 12.9 事务开关（刀 9：`TxAutoCommit`，2026-12-02）
+
+**缺口（原 §4 表最后一行）**：工具栏 12 项目录里只剩 `TxAutoCommit` 没有命令。编辑器侧拿不到「这条连接现在在不在事务里」——`SqlGateway` 全是无状态方法，`ConnectionPort` 只有连接清单 / 建连 / 方言 / 身份，状态栏也没有 TX 段。引擎侧底座其实齐全：`WorkbenchSqlGateway` 已有 `TxStep::{Begin,Commit,Rollback}`（落到 `SqlService::{begin,commit,rollback}_transaction`），`connection_manager` 有 `has_transaction`。
+
+**口径（对手动事务开关）**：同一颗按钮两态——不在事务里点 = `BEGIN`，已在事务里点 = `COMMIT`；**不做**「自动提交开关」形态（那要按连接跟踪 `SET autocommit` 会话变量，引擎没有这条通道，成本最高）。按钮不自存状态，两态都取宿主回读的事实；执行失败不留「假事务」。
+
+分层落点（每层只做一件事）：
+
+- `editor/model/src/contract/svc.rs`：`ConnectionPort` 加三个**带默认实现**的方法——`in_transaction(&self, id) -> bool`（默认 `false`；注释钉住「渲染路径可读、实现必须是内存快照、不得 `block_on`」）、`begin_transaction` / `commit_transaction`（默认 `Err("这个连接端口不支持事务")`，事件路径）。**不加第八个 `Ports` 槽**（`editor_wiring` 的 `TABLE: [Row; 7]` 被门禁 ① 钉死）。
+- `app/src/editor_ports/connections.rs`：`WorkbenchConnections` 加 `tx_rt: OnceLock<Runtime>`（惰性、单线程、线程名 `rds-editor-tx-rt`，与 `WorkbenchSqlGateway` 的 2 worker 执行 rt 分开）+ `tx_open: RefCell<HashSet<String>>`（内存快照）。`tx(id, begin)` 与网关同一手法：`spawn` + `std::mpsc::recv`，**不 `block_on`**；`begin` / `commit` **幂等**（已在事务里再点 `BEGIN`、不在事务里点 `COMMIT` 都直接成功）；只有引擎回报成功才写 / 删集合位。
+- `editor/model/src/command.rs`：新增 `TX_AUTO_COMMIT`（`editor.tx-auto-commit` /「事务」/ `sql.tx` / `TOOLBAR_AND_MENU` / `when: runnable`），`COMMANDS` 28 → **29**；`UiState` 加 `in_transaction: bool`（工具栏开关态与状态栏 TX 段的唯一输入）。
+- `editor/model/src/toolbar.rs`：`ToolbarItemId::TxAutoCommit` 显示名「自动提交」→**「事务」**（落的是手动事务，沿用旧名会误导）。
+- `editor/ui`：`commands::doc_action!(TxAutoCommit => "sql.tx")`（`ALL` 27 → **28**）、`panel::dispatch` 的 `HANDLED` 27 → **28**（`ui_state` 带 `in_transaction: panel.session().in_transaction()`）、`body::edit_commands::route` 的 Host 组、`chrome::toolbar` 的 `command_of`（`TxAutoCommit` → `editor.tx-auto-commit`，此前 `return None`）/ `toggled`（读 `ui.in_transaction`）/ `group_of`（归 `Group::Run`，文件头「14 项里 2 项不摆」改为「12 项目录全部接上」）；`panel/mod.rs` 的 `SessionView` 加 `in_transaction` + `with_in_transaction` / `in_transaction()`；`panel/view/mod.rs` 加 `EditorView::set_in_transaction`（同值返回 `false`，否则换会话快照 + `StatusChanged` + `notify`）；`chrome/status_bar.rs` 的 `Input` 加 `in_transaction`，`build` 在连接段之后**仅 `true` 时**产 `TX 已开启`（`Tone::Warning`）。
+- `app/src/editor_gateway.rs`：`run_command` 在 `sql.lineage` / `sql.resources` 之后、`RunCommand::parse` 之前拦 `sql.tx`——连接 id 走 `EditorAdapter::binding` + `bound_connection`（**不读视图实体**，见踩坑）；`in_transaction` 为真就 `commit`、否则 `begin`；成功才 `window.defer` 回写 `set_in_transaction`（命令分发退栈后再改会话快照）；未绑连接直接 `Ran::Refused`。`session_view(bind, connection_dialect, in_transaction)` 变三参，`bind_session` 弱句柄回调与 `materialize`（仅 `is_sql`）都在建视图时按绑定连接取一次开关位。
+- `crates/result_panel/src/auto_refresh.rs`：注释同步——事务状态端口已开出，但结果面板这条链没有「当前连接」入参（`ResultPanel` 不持 `ConnectionPort`），故仍固定取 autocommit 口径，登记为有意差异；接线要把绑定连接随会话快照传进结果面板，属独立一刀。
+
+验证（实测，`wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：`rds-editor-ui` **27 目标 / 257 passed**（`chrome` 23 → **25**：`tx_switch_reflects_the_session_and_carries_its_tag`（默认可见 + `!toggled` + `action == "sql.tx"` + 置真后 `toggled` + `exec = None` 置灰）、`status_bar_shows_the_tx_segment_only_inside_a_transaction`）；`rds-app` **21 目标 / 323 passed**（`editor_gateway` 72 → **73**：`the_tx_switch_begins_then_commits_on_the_bound_connection`——第一次点记 `begin`、会话开关位为真且 `exec.submitted` 为空，第二次点记 `begin,commit`、开关位回落）；`rds-editor-model` 全量绿、`rds-editor-services` **257 passed**；四 crate `cargo check --all-targets` exit 0、0 warning；门禁 8/8 PASS（**211** 个 `.rs`，与刀 8 同数——本刀只改既有文件、未新增）。合并 main（`c6fdb5cb`）后重跑同样三组全绿（门禁 exit 0 / ui 75 目标 775 passed / app 21 目标 323 passed）；其间 app 全量首轮撞两件环境事：`LNK1140`（程序数据库体积上限，PDB 写不全）与 D 盘满 `os error 112`——清掉 `target\debug\incremental`（16.8 GB，编译产物按约定直接删除）后重跑通过，与代码无关。
+
+踩坑：① 首跑 `editor_gateway` 一红——`sql.tx` 分支里 `view.read(cx)` 撞 `cannot read rds_editor_ui::panel::view::EditorView while it is already being updated`：这条命令由 `EditorView::fire`（`&self` 借用期内）同步转进网关，与刀 6 / 刀 7 同一个坑。改成连接 id 走 `EditorAdapter::binding`（不碰实体）、视图回写放 `window.defer`，测试两处 `press` 后补 `cx.run_until_parked()` 等退栈。② 这批改动里 `crates/app/tests/editor_gateway.rs` 被二次 CRLF 化成 `\r\r\n`（3120 处裸 CR = 6298 − 3178），rustc 报 `bare CR not allowed in doc-comment` 145 条；按字节循环归一 `\r\r\n → \r\n` 后 `CR == CRLF`、`git diff --numstat` 从 `3179/3036` 回到真实的 +145/−2。
+
+边界 / 未做：① 状态栏 TX 段**不带秒**（旧栈是「TX 已开启 3.4s」，秒级刷新要定时 repaint，未接），且**「TX 未开启」不占位**（与连接方言段同一纪律：无信息不抢位置，`Input::in_transaction == false` 时整段不产）；② 事务开关是**连接级**事实、不是文档级：同一连接上两个文档的「事务」格同亮；③ `tx_open` 是**进程内快照**——外部开的事务看不见、重启前开的看不见、连接断开后引擎已回收的事务不会自动清位（端口与实现注释已写明）；④ 未目视真窗口里「事务」格按下态与 TX 段 `Tone::Warning` 的观感；⑤ 结果面板按事务态切 refresh hint 未接（见上）。
+
+### 12.10 结果集本地分析（刀 10：`AnalysisCustom`，2026-12-02）
+
+**缺口（原 §2 表里最后一条「新栈无此窗」）**：面板模型层早已齐备（`result_panel::analysis` 的 `AnalysisRequest` / `menu_items` / `request_for` / `CUSTOM_TITLE` / `CUSTOM_DEFAULT_SQL` / `custom_hint` / `is_runnable`、结果集标签右键 `on_analyze`、`ResultGridDelegate` 的 `on_analyze_result_set` + `set_analyze_result_set_hook`），但 app **从未注入 hook**、`AnalysisRequest` 在生产代码里**零消费**、`SqlRun` 无 analysis 标记——右键菜单项因为 hook 不存在而永不出现。
+
+**口径**：分析对象 = 当前活动结果；`{table}` 是唯一占位符，由执行器替换（界面不拼串）；数据源是**已经抓到的那批行**（不重跑源库）；执行在**进程内 DuckDB 单例**；落位 = 新开一份 + `analysis` 标记（用来分辨「本地算出来的」，并据此拒绝刷新 / 取段）。
+
+分层落点（每层只做一件事）：
+
+- `editor/model/src/result.rs`：`Placement` 加 `Analysis`——与 `NewSet` 的唯一差别是「条目带 analysis 标记、不参与重跑源库语义」；
+- `app/src/editor_result_analysis.rs`（新）：`run(&AnalysisRequest)`——`is_runnable` 校验 → `materialize_rows(&columns, &json_rows, "editor-analysis")` 建 `tmp_q_*` → `sql.replace("{table}", name)` → `open_for_result_set("结果集分析").run(sql)` → `editor_ports::sql::table(result, false)` 回成 `TableData`；`NullBits::Unknown` **退回文本判据**（文本 `"NULL"` 算空，与面板 `entry.is_null` 同源），不是「按字符串处理」；
+- `app/src/editor_result.rs`：`placement_of` 补 `Analysis => ResultPlacement::NewSet`（建槽）；`entry_of` 把 `analysis` 写进条目（成功与失败两支都写）；
+- `app/src/editor_result_view.rs`：`main_grid` 的 delegate 注入 `set_analyze_result_set_hook(Rc::new(move |app| queue.request(AnalysisCustom, app)))`——钩子只给 `&mut App`，开不了对话框，故只入队；`sync_input` 把 `analysis` 带进 `ResultSetTab`；
+- `app/src/editor_result_actions.rs`：`AnalysisCustom` → `open_analysis_dialog`（判「当前条形目有网格且未失败」，否则回「没有可分析的结果」；`Input` + 默认 `SELECT count(*) AS "行数" FROM {table}` + 行数提示 + 取消 /「运行分析」）；`Analysis { sql }` → `run_analysis`（后台 `spawn` 跑 `editor_result_analysis::run`，`cx.spawn` 回来 `analysis_done`）；`analysis_done` 记 `Envelope`（`ExecMeta{ placement: Analysis, channel: Source, … }`）落新集，提示「分析完成：N 行 · X ms（桥接 N 行，按显示文本建表）」；
+- `crates/result_panel/src/sets.rs`：`ResultSetTab` 加 `analysis: bool`；`badge()` 对分析结果显示「本地」（不看通道、不加「·旧」），`tabs()` 的 `stale` 不算它；
+- `app/src/editor_result_exec.rs`：`Analysis` 分支从「翻成 `NewSet` 重跑」改为**拒绝**（分析不经执行通道，归属是宿主 + 进程内 DuckDB）；`Refresh` / `FetchMore` / `FetchAll` 对 `entry.analysis` 一律拒绝（桥接临时表已不在，重跑源库取不回这份数据）。
+
+验证（实测，`wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：`editor_result_analysis` **5 passed**（含真库 e2e：3 行 2 列 → `tmp_q_` → `count(*)` 得 3）；`editor_result_view` **28 目标 / 28 passed**（+2：`an_analysis_receipt_lands_a_new_set_badged_local`、`the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host`）；`editor_result_exec`（`analysis_opens_a_new_result_set` 换成 `analysis_is_not_the_exec_channel_business`）全绿；`rds-app` **21 目标 / 329 passed**；`rds-result-panel`、`rds-editor-model` 全量绿；`tools/editor-gates.ps1` 8/8 PASS（211 个 `.rs`）。合并 main（`ecc2ecb6`）后重跑同样全绿（门禁 exit 0 / ui 75 目标 775 passed / app 21 目标 329 passed）。
+
+边界 / 未做：① 桥接走**显示矩阵档**——值按网格展示文本进 DuckDB，类型由 JSON 值推断，数值列可能整列 `VARCHAR`（`count(*)` 不受影响，做数值比较的 SQL 要自己 `CAST`）；Arrow 事实档直灌缺原语（`create_analysis_temp_table_arrow` 只建洞察前缀 `tmp_i_`，查询前缀 `tmp_q_` 没有 Arrow 入口，混进洞察列表就是错口径，故不硬接）；② 分析 SQL 不做语法校验，DuckDB 报错原样回显；③ 空结果 / 失败回执不参与分析（宿主回「没有可分析的结果」），已在测试里钉住；④ 分析结果是否自动切为活动集依赖 `ResultStore::push(NewSet)` 的既有行为，本轮未单独断言；⑤ 未目视真窗口里「本地」徽标与确认对话框的观感；⑥ `LocateError` 仍未做（见 §2.4）。

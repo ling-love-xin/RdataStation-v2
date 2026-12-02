@@ -107,11 +107,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 | --- | --- | --- | --- |
 | `connection_dialog/side_panel.rs` 两块头 | 面板头命令按钮行 | ✅ 已迁 | `toolbar::Toolbar`（`51445438`） |
 | `connection_dialog/managers.rs` 列表空态 | 空态 | ✅ 已迁 | `empty::Empty`（`51445438`） |
+| `connection_dialog/render.rs` 两列行 | 左右分栏（可拖动） | ✅ 已迁 | `resizable::{h_resizable, resizable_panel}`：左列 `size_range(8rem .. 行宽 × 2/5)` + `fixed()`，宽度挂 `window.use_keyed_state`，拖拽手势与分隔条外观全由组件给（2026-12-03） |
+| `connection_dialog` 左栏本体 | 侧栏容器 | R3 | **不用 `sidebar::Sidebar`**：其子项必须是 `SidebarItem + Collapsible` 的导航组 / 菜单项（`SidebarMenuItem` 只有 `suffix` 一个槽），而左栏是搜索框 + 两段 `List`（自定义行、两块独立滚动、块内折叠）+ 块头 `Toolbar`，内容模型与导航栏不同；分栏交给 `resizable`，行交给 `List` |
 | `connection_dialog/draft_list.rs` `render_empty` | 列表内空行 | R3 | `ListDelegate` 的空行是「行」不是页面级空态；`Empty` 的居中大留白与 `flex_1` 会撑坏列表高度 |
 | `connection_dialog/managers.rs:1026`「该环境暂无策略」 | 行内提示 | R3 | 单句提示，走 `text_xs + muted_foreground`（见 rds-theme「内联提示条口径」） |
 | `connection_dialog/header.rs` 类型徽标 | 徽标 | R3 | 定宽槽（`BADGE_W`/`BADGE_H`）保证类型名长短不推移后续元素，组件 `Badge` 无定宽语义 |
 | `connection_dialog/draft_list.rs` 类型图标块 / 状态点 | 徽标 / 状态点 | R3 | `Badge` 是角标覆盖层（见容器层表），不能当独立行内徽章 |
 | `connection_dialog/{network_tab,result_row}.rs` 断链卡 / 结果行 | 语义告警块 | R3 | `alert::Alert` 无子槽、强制 `w_full()` 与整块语义色文字（`core-packages-2026-12-01-upgrade-assessment.md` §5.9 已登记） |
+| `connection_dialog/general_tab.rs` 常规 Tab 字段行（原 `form_row` / `hint_line`） | 表单行（label + 控件 + 提示） | ✅ 已迁 | `Form::horizontal()` + `Field`（`helpers/form.rs`：`dialog_form` / `form_field` / `form_hint` / `form_note`；标签走 `label_fn` 保持 `text_xs`+muted，列宽走 `theme.font_size × DIALOG_LABEL_COLUMN_WIDTH`；2026-12-03）。网络 / 高级 Tab 仍用旧原语，下一刀跟进 |
+| `connection_dialog/general_tab.rs` 文件型地址行（Input + 打开/新建） | 输入框内附加动作 | R3 | **不用 `input::InputGroup`**：组只收一个控件（`Input` / `Textarea`）且按钮会被降级成字段内 ghost + XSmall，两个动作按钮需要留在字段外保住「次级按钮」的视觉权重。2026-12-03 试点后按实测观感回退（`878675e1` → `ee4bb277`）；「主机 + 端口」一行两控件的行本来就不适用 |
 | `database/src/nav_view/chrome.rs` | 面板头命令按钮行 | 待做（M1） | 计划迁 `Toolbar`，属 nav_view 批次，非本模块 |
 | `database/src/nav_view` 空态 | 空态 | 待做（M2） | `render_nav_empty_state` → `Empty` |
 | `database/src/nav_view` 徽标 | 徽标 | 待做（M3） | 连接状态点 / 待删除计数 → `Badge`（首次引入，注意角标语义） |

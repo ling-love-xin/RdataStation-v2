@@ -11,8 +11,8 @@ use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 use super::EditorView;
+use crate::chrome::dialect_picker;
 use crate::chrome::language_picker;
-use crate::chrome::mode_picker;
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 
 impl EditorView {
@@ -27,7 +27,7 @@ impl EditorView {
             dirty: self.panel.dirty(),
             lock: self.panel.lock(),
             tier: self.panel.doc().tier(),
-            mode: self.panel.mode(),
+            shape: self.panel.spec().shape,
             exec: self.panel.session().backend(),
             channel: self
                 .panel
@@ -47,6 +47,12 @@ impl EditorView {
             // 语言名取档案的展示名（`SQL` / `Python` / `纯文本` / `Markdown`）：
             // 它就是注册表里那份档案的 label，不另做一套界面别名
             language: Some(self.profile.label),
+            // 方言只在 SQL 文档摆（宿主没注入就是 `None`，段落自然不出现）
+            dialect: self.dialect.as_ref().map(|choice| choice.label.as_str()),
+            // 连接方言同理由宿主注入；与文档方言不一致时 `build` 自己出对照段
+            connection_dialect: self.panel.session().connection_dialect(),
+            // 事务态同理：宿主在事务动作成功后回写到会话快照
+            in_transaction: self.panel.session().in_transaction(),
             diagnostics: Some(&diagnostics),
         })
     }
@@ -107,9 +113,13 @@ impl EditorView {
                     // 控件自己出文案（读同一个档案 label）；模型层的 `text` 仍留给测试钉字符串
                     row = row.child(language_picker::render(self.profile.id, entity.clone()));
                 }
-                Some(status_bar::SegmentAction::PickMode) => {
-                    // 模式段同理：控件从面板的当前模式出文案，模型层的 `text` 仍按 `Mode::label`
-                    row = row.child(mode_picker::render(self.mode(), entity.clone()));
+                Some(status_bar::SegmentAction::PickDialect) => {
+                    // 候选表由宿主注入（18 可选 + 12 社区置灰）；本层只摆，不生成
+                    row = row.child(dialect_picker::render(
+                        self.dialect.clone(),
+                        self.dialects.clone(),
+                        entity.clone(),
+                    ));
                 }
                 None => {
                     row = row.child(

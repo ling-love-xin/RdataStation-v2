@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use rds_editor_services::sql::scope::{
-    all, selection_only, statement_at, statement_only, target_at, RunScope,
+    all, selection_only, statement_at, statement_only, statements, target_at, RunScope,
 };
 use rds_sql::split_statements;
 
@@ -144,6 +144,38 @@ fn the_scope_label_is_the_one_the_ui_prints() {
     assert_eq!(RunScope::Selection.label(), "选区");
     assert_eq!(RunScope::Statement.label(), "当前语句");
     assert_eq!(RunScope::All.label(), "全部");
+    assert_eq!(RunScope::Batch.label(), "批量");
+}
+
+#[test]
+fn a_batch_is_every_statement_split_and_trimmed() {
+    // 批执行的口径：一条语句一个目标，不与"整篇"混（后者的 code 是整段原文）。
+    // 前导注释会并进**其后那条语句**的 span（`split_statements` 的既有行为，刀 6 亦已记录）：
+    // 注释是合法的 SQL 前缀，提交出去不改变语义，也不该被丢成"另一条空语句"。
+    let targets = statements("-- 备注\nselect 1;\n\nselect 2;  \nselect 3");
+    assert_eq!(targets.len(), 3, "三条语句各自一份：{targets:?}");
+    assert_eq!(
+        targets.iter().map(|t| t.code.as_str()).collect::<Vec<_>>(),
+        vec!["-- 备注\nselect 1", "select 2", "select 3"],
+        "首尾空白被削掉，注释跟着它后面的语句走"
+    );
+    assert!(
+        targets.iter().all(|t| t.scope == RunScope::Batch),
+        "来源标签必须是批量，不能借用「全部」"
+    );
+
+    // 与 `all` 对照：同一条文本，`all` 给整篇，`statements` 给逐条
+    assert_eq!(all("select 1;\nselect 2;").map(|t| t.code).as_deref(), Some("select 1;\nselect 2;"));
+}
+
+#[test]
+fn an_empty_batch_is_an_empty_vec_not_a_blank_statement() {
+    for text in ["", "   ", "\n\n", "-- 只有注释\n/* 还是注释 */"] {
+        assert!(
+            statements(text).is_empty(),
+            "没有可执行内容时不能凑出一条空语句：{text:?}"
+        );
+    }
 }
 
 #[test]

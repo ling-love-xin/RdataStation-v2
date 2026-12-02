@@ -11,19 +11,8 @@ use rds_editor_services::sql::format::{
 use rds_sql::{split_statements, FormatOptions, IndentChar, KeywordCase, NewLineKind, SqlDialect};
 use settings::model::SqlFormat;
 
-fn all_dialects() -> [SqlDialect; 10] {
-    [
-        SqlDialect::Ansi,
-        SqlDialect::Mysql,
-        SqlDialect::Postgres,
-        SqlDialect::Sqlite,
-        SqlDialect::Duckdb,
-        SqlDialect::MsSQL,
-        SqlDialect::Oracle,
-        SqlDialect::Snowflake,
-        SqlDialect::BigQuery,
-        SqlDialect::Redshift,
-    ]
+fn all_dialects() -> &'static [SqlDialect] {
+    SqlDialect::ALL
 }
 
 #[test]
@@ -187,11 +176,11 @@ fn every_dialect_is_offered_once_and_never_for_itself() {
     for dialect in all_dialects() {
         assert!(seen.insert(format!("{dialect:?}")), "目标表里有重复项");
     }
-    assert_eq!(TARGETS.len(), 10, "十个方言都要能作为目标");
+    assert_eq!(TARGETS.len(), 18, "十八个方言都要能作为目标");
 
-    for source in all_dialects() {
+    for &source in all_dialects() {
         let targets = targets_for(source);
-        assert_eq!(targets.len(), 9, "排除源方言自己");
+        assert_eq!(targets.len(), 17, "排除源方言自己");
         assert!(
             !targets.contains(&source),
             "{source:?} 不该出现在自己的目标菜单里"

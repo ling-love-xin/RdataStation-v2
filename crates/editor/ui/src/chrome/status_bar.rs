@@ -9,7 +9,7 @@ use editor_model::channel::ExecChannel;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
-use editor_model::spec::mode::Mode;
+use editor_model::spec::Shape;
 
 use crate::body::diagnostics::Summary as DiagSummary;
 
@@ -50,8 +50,8 @@ pub struct Segment {
 pub enum SegmentAction {
     /// 语言段：点开语言选择器（切当前文档的解读语言）
     PickLanguage,
-    /// 模式段：点开模式选择器（切当前文档的运行期外壳：通用 / SQL / 分析）
-    PickMode,
+    /// 方言段：点开方言选择器（A2：切 `sql` 语言下的写法）
+    PickDialect,
 }
 
 impl Segment {
@@ -83,11 +83,7 @@ pub struct Input<'a> {
     pub lock: ReadOnly,
     /// 文件档位（`Normal` 不显示；大文件 / 超大文件要在状态栏说出来）
     pub tier: FileTier,
-    /// 运行期模式（通用 / SQL / 分析）——左段的模式段，可点开模式选择器
-    ///
-    /// 与「文档形状」的关系：模式**派生**形态（分析 = 单元序列），所以状态栏只摆模式一段，
-    /// 不再另摆"单文档 / 单元格"（同一件事说两遍会让用户以为它们是两个开关）。
-    pub mode: Mode,
+    pub shape: Shape,
     /// 会话绑定的执行器种类（`None` = 未绑定）
     pub exec: Option<BackendKind>,
     /// 执行通道（源库 / 本地加速 / 联邦；`None` = 未绑定执行器，不提通道）
@@ -110,6 +106,22 @@ pub struct Input<'a> {
     /// 放右段：右段是"这份文档此刻以什么身份被解读"的区（语言 / 诊断），
     /// 与左段的文档身份、中段的执行事实分开；`None` = 语言没注册过，不摆。
     pub language: Option<&'a str>,
+    /// 文档方言的展示名（如 `PostgreSQL` / `标准 SQL`；仅 SQL 文档有）
+    ///
+    /// 放**左段**：它与档位 / 形状同属"这份文档是什么"，与右段的语言是两个轴——
+    /// 语言 `sql` 是集合，方言是这个集合下的写法（A2 裁决，共识 §2.3 / §12.6）。
+    /// 只有一份可读文案，控件形态由视图层换（`SegmentAction::PickDialect`）。
+    pub dialect: Option<&'a str>,
+    /// 连接自己的方言展示名（如 `MySQL`；`None` = 没绑连接 / 认不出）
+    ///
+    /// 与 `dialect`（文档方言）比对用：两者都存在且不同才出一段 `连接 {…}`，
+    /// 一致时不占位——一致是常态，常态不该在状态栏里抢位置（共识 §12.3 第 3 项）。
+    pub connection_dialect: Option<&'a str>,
+    /// 绑定连接是否在事务里（`true` = 已 `BEGIN` 未 `COMMIT`；`false` 不占位）
+    ///
+    /// 真相在宿主（`ConnectionPort::in_transaction`）；本层只出文案，不判"该不该提"。
+    /// 旧栈此段带秒（`TX 已开启 3.4s`），本刀不带秒：秒级刷新要定时 repaint，未接。
+    pub in_transaction: bool,
     pub diagnostics: Option<&'a DiagSummary>,
 }
 
@@ -184,12 +196,31 @@ pub fn build(input: &Input) -> StatusBarModel {
             if input.tier.read_only() { Tone::Warning } else { Tone::Muted },
         ));
     }
-    // 模式段可点（刀 4）：点开 = 换外壳（通用 / SQL / 分析），文案仍是模式的展示名，
-    // 不在模型层拼"切换"之类动词（与语言段同一口径）
-    segments.push(
-        Segment::new(Slot::Left, input.mode.label().to_string(), Tone::Muted)
-            .with_action(SegmentAction::PickMode),
-    );
+    segments.push(Segment::new(Slot::Left, shape_label(input.shape).to_string(), Tone::Muted));
+    if let Some(dialect) = input.dialect {
+        // 方言紧跟文档形状：它也是"这份东西是什么"，不是"此刻怎么执行"。
+        // 可点（切写法），但只改解析口径，不改中段的执行事实
+        segments.push(
+            Segment::new(Slot::Left, dialect.to_string(), Tone::Muted)
+                .with_action(SegmentAction::PickDialect),
+        );
+    }
+    if let (Some(document), Some(connection)) = (input.dialect, input.connection_dialect) {
+        // 文档写法与连接方言不一致：执行仍按连接方言（方言切换只改解析口径，不改执行），
+        // 所以这里只报事实、写成"连接 X"而不是"应为 X"——不提议、不自动改
+        if document != connection {
+            segments.push(Segment::new(
+                Slot::Left,
+                format!("连接 {connection}"),
+                Tone::Warning,
+            ));
+        }
+    }
+    if input.in_transaction {
+        // 事务未提交是执行事实里的风险态：紧跟连接段（旧栈 TX 段同位置），用警告色——
+        // 它不只是一条信息，还提醒"这些改动还没落盘"。提交后由宿主回写为 `false`，段自然消失。
+        segments.push(Segment::new(Slot::Left, "TX 已开启", Tone::Warning));
+    }
 
     // 中：执行器 + 语言服务
     match input.exec {
@@ -258,6 +289,14 @@ pub fn build(input: &Input) -> StatusBarModel {
     }
 
     StatusBarModel { segments }
+}
+
+/// 文档形状在状态栏的展示名
+pub fn shape_label(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Single => "单文档",
+        Shape::Cells => "单元格",
+    }
 }
 
 /// 执行器种类在状态栏的展示名（`None` 不在这里出现：未绑定由调用方走 "未绑定执行器" 文案）

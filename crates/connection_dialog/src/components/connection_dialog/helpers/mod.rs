@@ -615,6 +615,7 @@ pub(crate) fn enabled_drivers_of_type(drivers: &[Driver], type_id: &str) -> Vec<
 mod capability;
 mod fields;
 mod files;
+mod form;
 mod net_summary;
 mod password_strength;
 mod ref_picker;
@@ -633,4 +634,5 @@ mod tests;
 pub(crate) use capability::*;
 pub(crate) use fields::*;
 pub(crate) use files::*;
+pub(crate) use form::*;
 pub(crate) use summary::*;

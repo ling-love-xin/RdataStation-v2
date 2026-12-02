@@ -175,3 +175,123 @@ fn prefs_default_on_and_round_trip() {
     // 复位，避免污染同进程里的其它用例（语言服务读的是同一份偏好）
     set_prefs(AnalysisPrefs::default());
 }
+
+// ===========================================================================
+// 刀 5a：四项能力释放（类型串解析 / 目录按需 / 血缘图 / 优化管线）
+// ===========================================================================
+
+#[test]
+fn normalize_type_name_uses_upstream_parser() {
+    // 长度/精度不再被丢：旧手写实现会把 varchar(255) 变成 VARCHAR
+    assert_eq!(
+        normalize_type_name("varchar(255)", SqlDialect::Ansi),
+        "VARCHAR(255)"
+    );
+    assert_eq!(
+        normalize_type_name("decimal(12,2)", SqlDialect::Ansi),
+        "DECIMAL(12,2)"
+    );
+    // 自定义域类型不再被错标成 TEXT
+    let domain = normalize_type_name("my_domain", SqlDialect::Ansi);
+    assert_eq!(domain, "MY_DOMAIN", "未知类型应保留名字：{domain}");
+}
+
+/// 只问 SQL 里出现的表（目录按需拉取的判据）
+struct CountingCatalog {
+    rows: Vec<(String, Vec<(String, String)>)>,
+    asked: std::cell::Cell<usize>,
+}
+
+impl TableCatalog for CountingCatalog {
+    fn columns_of(&self, table: &str) -> Option<Vec<(String, String)>> {
+        self.asked.set(self.asked.get() + 1);
+        self.rows
+            .iter()
+            .find(|(name, _)| name == table || name.rsplit('.').next() == Some(table))
+            .map(|(_, columns)| columns.clone())
+    }
+}
+
+#[test]
+fn catalog_is_asked_only_for_tables_in_the_sql() {
+    let rows: Vec<(String, Vec<(String, String)>)> = ["orders", "customers", "products", "unused_a", "unused_b"]
+        .into_iter()
+        .map(|name| (name.to_string(), users()))
+        .collect();
+    let catalog = CountingCatalog {
+        rows,
+        asked: std::cell::Cell::new(0),
+    };
+
+    let typed = column_types_with(
+        "SELECT id, amount * 2 AS doubled FROM orders",
+        SqlDialect::Ansi,
+        &catalog,
+    )
+    .expect("标注应成功");
+    assert_eq!(typed.len(), 2, "两列都应有类型：{typed:?}");
+
+    // 一张表最多问两次（原文形状 + 末段），全量灌入才会问到 5 张
+    let asked = catalog.asked.get();
+    assert!(asked <= 2, "只应问 SQL 里出现的表，实际问了 {asked} 次");
+}
+
+#[test]
+fn lineage_diagram_exports_mermaid_and_sources() {
+    let tables = [TypedTable {
+        qualified_name: "orders".to_string(),
+        columns: users(),
+    }];
+    let diagram = lineage_diagram(
+        "SELECT SUM(amount) AS total FROM orders",
+        SqlDialect::Ansi,
+        "total",
+        &tables,
+    )
+    .expect("血缘图应可算");
+
+    assert!(
+        diagram.mermaid.contains("total"),
+        "mermaid 图里应有输出列：{}",
+        diagram.mermaid
+    );
+    assert!(!diagram.dot.is_empty(), "应有 dot 图");
+    assert!(
+        diagram.tables.iter().any(|t| t.contains("orders")),
+        "应追到源表：{:?}",
+        diagram.tables
+    );
+    assert!(
+        diagram.columns.iter().any(|c| c.contains("amount")),
+        "应追到源列：{:?}",
+        diagram.columns
+    );
+}
+
+#[test]
+fn lineage_works_without_catalog_for_expression_columns() {
+    // 纯表达式列（不穿透源表）不需要目录：旧口径"没目录就返回空"会把这类场景一并吞掉
+    let diagram = lineage_diagram(
+        "SELECT amount * 2 AS doubled FROM orders",
+        SqlDialect::Ansi,
+        "doubled",
+        &[],
+    )
+    .expect("纯表达式列不靠目录也应能出图");
+    assert!(!diagram.mermaid.is_empty(), "应有 mermaid 图");
+}
+
+#[test]
+fn optimize_runs_whole_pipeline() {
+    let sql = optimize_sql(
+        "SELECT 1 + 2 AS n, id FROM (SELECT id FROM orders WHERE 1 = 1) t",
+        SqlDialect::Ansi,
+    )
+    .expect("优化应成功");
+
+    // 改写结果必须仍可解析（不能产出坏 SQL）
+    parse(&sql, to_inner_dialect(SqlDialect::Ansi)).expect("优化结果应可再解析");
+    // 常量折叠是 optimize 的第一段：`1 + 2` 应被折成 `3`
+    assert!(sql.contains('3'), "常量折叠应生效：{sql}");
+}
+

@@ -1,0 +1,250 @@
+// 责任: 编辑面板工具栏整条装配——最左固定前置（模式下拉 / 书签 / 函数手册）、可横向滚动的段区
+// （溢出时两端浮出箭头）、右对齐簇与 `···` 定制入口，按 `ToolbarModel` 摆成一条工具栏。
+//
+// 边界: 只摆放，不决定内容——段 / 格 / 开关态来自 `chrome::toolbar::ToolbarModel`，右簇来自
+// `chrome::toolbar_right::RightCluster`；命令点击仍回 `EditorView::command_button` 的同一条
+// `handle`（工具栏与键位层不各走一条路径）。
+// 拆出本文件只为给 `panel::view` 的 `render()` 让出规模上限（门禁 ⑦：>1200 行硬拦），职责不变。
+
+use gpui_kit::base::Disableable as _;
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
+use gpui_kit::component::{Sizable as _, Theme};
+use gpui_kit::*;
+
+use super::EditorView;
+use crate::chrome::{mode_picker, template_picker, toolbar, toolbar_right};
+
+impl EditorView {
+    /// 一整条工具栏（不含状态栏）：前置固定区 + 可滚段区 + 右簇 + 定制入口
+    pub(crate) fn toolbar_frame(
+        &self,
+        model: &toolbar::ToolbarModel,
+        cluster: &toolbar_right::RightCluster,
+        customize: AnyElement,
+        theme: &Theme,
+        entity: Entity<Self>,
+        scroll_handle: ScrollHandle,
+    ) -> AnyElement {
+        let mut toolbar = Toolbar::new("editor-toolbar");
+        for (index, section) in model.sections().iter().enumerate() {
+            // 段边界就是视觉分隔（布局的分隔符与固定分组都已折算成段）
+            let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{index}"));
+            match &section.folded {
+                Some(members) => {
+                    // 折叠组 = 组首按钮 + ▾（旧库 `DropdownButton` 同形）：段只剩组首一件，
+                    // 其余执行族成员在 ▾ 菜单里，点击仍回到同一个 `handle`
+                    let head = Self::command_button(&section.entries[0], entity.clone());
+                    let members = members.clone();
+                    let menu_entity = entity.clone();
+                    row = row.child(
+                        DropdownButton::new(format!("editor-toolbar-folded-{index}"))
+                            .small()
+                            .button(head)
+                            .dropdown_menu(move |menu, _window, _cx| {
+                                let mut menu = menu;
+                                for entry in members.iter() {
+                                    let action = entry.action;
+                                    let entry_entity = menu_entity.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(entry.title)
+                                            .disabled(!entry.enabled)
+                                            .on_click(move |_, window, cx| {
+                                                entry_entity.update(cx, |this, this_cx| {
+                                                    this.handle(action, window, this_cx);
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
+                            }),
+                    );
+                }
+                None => {
+                    for entry in &section.entries {
+                        // 「插入模板」这一格是弹层入口：模板表会随宿主注入变化，按钮本身
+                        // 带不了下拉（`Entry` 是单命令格），所以这一格换成选择器
+                        if entry.id.as_str() == "editor.insert-template" {
+                            // `child` 要 `Sizable`（用来把尺寸传给控件），弹层入口不是控件，
+                            // 走 `content` 这条"非尺寸内容"通道摆同一格里
+                            row = row.content(template_picker::render(
+                                self,
+                                entity.clone(),
+                            ));
+                            continue;
+                        }
+                        row = row.child(Self::command_button(entry, entity.clone()));
+                    }
+                }
+            }
+            toolbar = toolbar.child(row);
+        }
+
+        // 最左固定前置（旧栈「三颗固定前置」同序）：模式下拉 → 书签 → 函数手册。
+        // 放在可滚区之外：窄窗口挤的是中间按钮区，这一簇不会被横滚推走（共识 §1.1）。
+        let mut prefix = div()
+            .id("editor-toolbar-prefix")
+            .test_support()
+            .debug_selector(|| "editor-toolbar-prefix".into())
+            .h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(mode_picker::render(self.mode(), entity.clone()));
+        for entry in model.prefix() {
+            prefix = prefix.child(Self::command_button(entry, entity.clone()));
+        }
+        prefix = prefix.child(
+            div()
+                .mx_1()
+                .h_full()
+                .w(px(1.))
+                .bg(theme.colors.border),
+        );
+
+        // 工具栏：左边是可横向滚动的按钮区（溢出时两端浮出箭头），右边是固定右对齐簇，
+        // 最右是 `···` 定制入口。滚区独占弹性宽度：窄窗口先挤按钮区，不动右簇。
+        let offset_x = scroll_handle.offset().x;
+        let max_off = scroll_handle.max_offset().x;
+        // 内容宽于视口时 `max_offset` 为负（与 offset 同向，与旧栈同一判据）
+        let has_overflow = max_off < Pixels::from(0.);
+        let show_left = has_overflow && offset_x < Pixels::from(0.);
+        let show_right = has_overflow && offset_x > max_off;
+        // 单步约五个小图标按钮宽（工具栏 small 档按钮 ≈32px）
+        let arrow_step = Pixels::from(160.);
+        let mut viewport_box = div()
+            .id("editor-toolbar-viewport-box")
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .id("editor-toolbar-viewport")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    // 原生横向滚动而不是 kit `Scrollable`：后者把内层元素 id 换成 `(id,"content")`，
+                    // `editor-toolbar-customize` 等会脱离测试观测（旧栈实测结论，行为与 TabBar 同构）
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll_handle)
+                    .child(toolbar),
+            );
+        if show_left {
+            let handle = scroll_handle.clone();
+            viewport_box = viewport_box.child(
+                div()
+                    .absolute()
+                    .left(Pixels::from(0.))
+                    .top(Pixels::from(2.))
+                    .bottom(Pixels::from(2.))
+                    .v_flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Button::new("editor-toolbar-scroll-left")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ChevronLeft)
+                            .tooltip("向左滚动工具栏")
+                            .bg(theme.colors.background.opacity(0.9))
+                            .on_click(move |_, _, _| {
+                                // 回看左侧：offset 趋近 0，最左即 0
+                                let cur = handle.offset().x;
+                                let next = (cur + arrow_step).min(Pixels::from(0.));
+                                handle.set_offset(point(next, Pixels::from(0.)));
+                            }),
+                    ),
+            );
+        }
+        if show_right {
+            let handle = scroll_handle.clone();
+            viewport_box = viewport_box.child(
+                div()
+                    .absolute()
+                    .right(Pixels::from(0.))
+                    .top(Pixels::from(2.))
+                    .bottom(Pixels::from(2.))
+                    .v_flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Button::new("editor-toolbar-scroll-right")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ChevronRight)
+                            .tooltip("向右滚动工具栏")
+                            .bg(theme.colors.background.opacity(0.9))
+                            .on_click(move |_, _, _| {
+                                // 看右侧：offset 减小（更负），最右 clamp 到 max_offset
+                                let cur = handle.offset().x;
+                                let next = (cur - arrow_step).max(max_off);
+                                handle.set_offset(point(next, Pixels::from(0.)));
+                            }),
+                    ),
+            );
+        }
+
+        // 右对齐簇：通道 / 连接 / 只读开关。前两格只显示（切换要重装配执行目标，属会话层），
+        // 置灰态配合 tooltip 说明"这是当前事实而不是可点入口"——不摆点了没反应的按钮。
+        let mut right = div()
+            .id("editor-toolbar-right")
+            .test_support()
+            .h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1();
+        if let Some(slot) = cluster.channel() {
+            right = right.child(
+                Button::new("editor-toolbar-channel")
+                    .ghost()
+                    .small()
+                    .label(slot.text().to_string())
+                    .tooltip(slot.tooltip().to_string())
+                    .debug_selector(|| "editor-toolbar-channel".to_string())
+                    .disabled(true),
+            );
+        }
+        if let Some(slot) = cluster.connection() {
+            right = right.child(
+                Button::new("editor-toolbar-connection")
+                    .ghost()
+                    .small()
+                    .label(slot.text().to_string())
+                    .tooltip(slot.tooltip().to_string())
+                    .debug_selector(|| "editor-toolbar-connection".to_string())
+                    .disabled(true),
+            );
+        }
+        let lock_entity = entity.clone();
+        let lock_tooltip = cluster.lock_tooltip();
+        right = right.child(
+            Button::new("editor-ro-lock")
+                .ghost()
+                .small()
+                .icon(IconName::Lock)
+                .toggled(cluster.user_lock())
+                .tooltip(lock_tooltip)
+                .debug_selector(|| "editor-ro-lock".to_string())
+                .on_click(move |_, _window, cx| {
+                    lock_entity.update(cx, |this, cx| this.toggle_user_lock(cx));
+                }),
+        );
+
+        div()
+            .id("editor-toolbar-frame")
+            .test_support()
+            .h_flex()
+            .px_2()
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .child(prefix)
+            .child(viewport_box)
+            .child(right)
+            .child(customize)
+            .into_any_element()
+    }
+}

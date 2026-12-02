@@ -201,34 +201,19 @@ fn navigate_history_to_stale_position_is_refused() {
 // ---------------- 分析 / 引用行 ----------------
 
 #[test]
-fn analysis_opens_a_new_result_set() {
+fn analysis_is_not_the_exec_channel_business() {
+    // 刀 10 起分析的归属是宿主 + 进程内 DuckDB 的桥接表（`editor_result_analysis`）。
+    // 有人绕开宿主直接把 `Analysis` 推到翻译层时，必须如实拒绝——不能拿源库连接去跑
+    // 一条引用 `tmp_q_` 的语句（源库上只会「表不存在」）。
     let item = entry("select 1", Some("c1"));
-    let (sql, placement, connection, _, show_sql) = run(plan(
+    let refused = plan(
         &ResultRequest::Analysis {
-            sql: "select count(*) from t".to_string(),
+            sql: "select count(*) as \"行数\" from {table}".to_string(),
         },
         Some(&item),
         &PanelFacts::default(),
-    ));
-    assert_eq!(sql, "select count(*) from t");
-    assert_eq!(placement, Placement::NewSet, "分析结果另起一份，原结果保留");
-    assert_eq!(connection.as_deref(), Some("c1"));
-    assert!(!show_sql);
-}
-
-#[test]
-fn analysis_with_empty_sql_is_refused() {
-    let item = entry("select 1", None);
-    assert!(matches!(
-        plan(
-            &ResultRequest::Analysis {
-                sql: "  ".to_string()
-            },
-            Some(&item),
-            &PanelFacts::default()
-        ),
-        Plan::Refused(_)
-    ));
+    );
+    assert!(matches!(refused, Plan::Refused(_)));
 }
 
 #[test]

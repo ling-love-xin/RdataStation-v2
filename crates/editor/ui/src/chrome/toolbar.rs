@@ -3,7 +3,7 @@
 //
 // 边界：顺序、可见性、分组**全部来自 `model::toolbar::ToolbarLayout`**（用户在自定义面板里排过的
 // 那一份，M7-F-4 主体）；命令的文案 / 谓词 / 标签来自 `model::command::COMMANDS`，本层只做三件事——
-//   1. 把布局的 12 项目录映射成命令（目录里有、能力还没接的 3 项不摆，见 backlog §4 缺口表）；
+//   1. 把布局的 12 项目录映射成命令（刀 9 已全部接上；目录项无命令时跳过，见 [`command_of`]）；
 //   2. 布局之外还留在 `Place::Toolbar` 上的命令（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
 //      收进**固定段**排在其后——它们不在自定义范围，与旧库「固定区」同口径；
 //   3. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`。
@@ -54,6 +54,12 @@ const ORDER: &[Group] = &[
     Group::Lsp,
 ];
 
+/// 最左固定前置的命令（旧栈「三颗固定前置」的后两颗；首位是模式下拉控件）
+///
+/// 它们不进布局段、不进固定段、不进自定义面板：位置固定在最左、不参与横向滚动，
+/// 与旧栈 `toolbar_render` 的固定前置同口径（共识 §1.1）。
+pub const PREFIX_COMMANDS: &[&str] = &["editor.toggle-bookmark", "editor.function-manual"];
+
 /// 工具栏里的一格
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -102,18 +108,27 @@ const FOLD_MENU_FAMILY: &[ToolbarItemId] = &[
 ];
 
 /// 一次渲染用的工具栏快照
+///
+/// `prefix` 是最左固定前置（模式下拉 / 书签 / 函数手册）：与旧栈「固定前置三颗」同口径，
+/// 不参与横向滚动、不进自定义面板；`sections` 才是可滚动的布局段与固定段。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolbarModel {
+    prefix: Vec<Entry>,
     sections: Vec<ToolbarSection>,
 }
 
 impl ToolbarModel {
+    /// 最左固定前置（按旧栈顺序：书签 → 函数手册；模式下拉是控件，由渲染层拼在首位）
+    pub fn prefix(&self) -> &[Entry] {
+        &self.prefix
+    }
+
     pub fn sections(&self) -> &[ToolbarSection] {
         &self.sections
     }
 
     pub fn is_empty(&self) -> bool {
-        self.sections.is_empty()
+        self.prefix.is_empty() && self.sections.is_empty()
     }
 
     /// 摆出来的按钮（顺序 = 段顺序 + 段内顺序；折叠段的 ▾ 成员不在里面，见 [`Self::all_entries`]）
@@ -157,15 +172,24 @@ pub fn build(
 ) -> ToolbarModel {
     let mut sections: Vec<ToolbarSection> = Vec::new();
 
+    // 0) 最左固定前置：书签 / 函数手册不跟布局走（旧栈同口径）
+    let prefix: Vec<Entry> = PREFIX_COMMANDS
+        .iter()
+        .map(|id| entry_of(CommandId::new(*id), spec, ui, bookmarked, lsp_on, template_count))
+        .collect();
+
     // 1) 布局段：目录 12 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）
     for group in layout.groups() {
         let visible = group.visible_items(layout);
         let mut entries = Vec::new();
         for item in &visible {
             let Some(id) = command_of(*item) else {
-                // 目录里有这一项，但命令/能力还没接（ExecBatch/Translate/TxAutoCommit）
+                // 目录项没有命令（当前 12 项全接上，这条分支留给将来新增目录项）
                 continue;
             };
+            if PREFIX_COMMANDS.contains(&id.as_str()) {
+                continue; // 已固定在最左，布局段不再摆第二份
+            }
             entries.push(entry_of(id, spec, ui, bookmarked, lsp_on, template_count));
         }
         if entries.is_empty() {
@@ -201,6 +225,9 @@ pub fn build(
             if item_of(command.id).is_some() {
                 continue; // 已在布局段里摆过
             }
+            if PREFIX_COMMANDS.contains(&command.id.as_str()) {
+                continue; // 已固定在最左
+            }
             let Some(entry_group) = group_of(command.id) else {
                 continue;
             };
@@ -220,13 +247,17 @@ pub fn build(
         });
     }
 
-    ToolbarModel { sections }
+    ToolbarModel { prefix, sections }
 }
 
-/// 目录项 → 命令（12 项里已有命令的 9 项；其余 3 项缺能力，见 backlog §4 缺口表）
+/// 目录项 → 命令（12 项**全部**接上）
 ///
 /// 改这里等于改「工具栏上这一格按下去发什么」：只在目录项真正有命令时才接，
 /// 宁可这一段少一格，也不摆一个点了没反应的按钮（`ui/commands.rs` 文件头禁止空壳）。
+/// `ExecBatch` 于 2026-12-02 接上（`editor.execute-batch`）：切分在
+/// `editor_services::sql::scope::statements`，逐条串行提交在 `app::editor_gateway::Entry`。
+/// `TxAutoCommit` 同日接上（`editor.tx-auto-commit`）：手动事务开关，事务端口见
+/// `editor_model::contract::svc::ConnectionPort`。
 pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
     let id = match item {
         ToolbarItemId::ExecRun => CommandId::new("editor.execute"),
@@ -234,13 +265,15 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::ExecCurrent => CommandId::new("editor.execute-current"),
         ToolbarItemId::ExecSelection => CommandId::new("editor.execute-selection"),
         ToolbarItemId::ExecNewSet => CommandId::new("editor.execute-new-set"),
+        ToolbarItemId::ExecBatch => CommandId::new("editor.execute-batch"),
         ToolbarItemId::Explain => CommandId::new("editor.explain"),
         ToolbarItemId::Format => CommandId::new("editor.format"),
         ToolbarItemId::History => CommandId::new("editor.history"),
         ToolbarItemId::Template => CommandId::new("editor.insert-template"),
-        ToolbarItemId::ExecBatch | ToolbarItemId::Translate | ToolbarItemId::TxAutoCommit => {
-            return None
-        }
+        ToolbarItemId::Lineage => CommandId::new("editor.lineage"),
+        ToolbarItemId::Resources => CommandId::new("editor.resources"),
+        ToolbarItemId::Translate => CommandId::new("editor.translate"),
+        ToolbarItemId::TxAutoCommit => CommandId::new("editor.tx-auto-commit"),
     };
     Some(id)
 }
@@ -276,6 +309,8 @@ fn entry_of(
     let toggled = match id.as_str() {
         "editor.toggle-bookmark" => bookmarked,
         "editor.toggle-lsp" => lsp_on,
+        // 事务开关：在事务里 = 亮（再点是 COMMIT）；状态来自会话快照，不由本格自存
+        "editor.tx-auto-commit" => ui.in_transaction,
         _ => false,
     };
     // 模板表是宿主注入的运行期数据，谓词看不见它：没有模板时这一格置灰（点了只会弹一个空面板）
@@ -303,9 +338,14 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.execute-current"
         | "editor.execute-selection"
         | "editor.execute-new-set"
+        | "editor.execute-batch"
         | "editor.execute-all"
         | "editor.explain"
-        | "editor.run-script" => Group::Run,
+        | "editor.run-script"
+        | "editor.lineage"
+        | "editor.resources"
+        | "editor.translate"
+        | "editor.tx-auto-commit" => Group::Run,
         "editor.toggle-bookmark"
         | "editor.next-bookmark"
         | "editor.prev-bookmark"

@@ -420,8 +420,8 @@ mod tests {
         let layout = ToolbarLayout::default_layout();
         let model = build(&layout);
         assert_eq!(model.group_count(), 3, "默认布局三段");
-        // 3 组头 + 12 成员（目录 12 项）+ 2 分隔符
-        assert_eq!(model.rows().len(), 17);
+        // 3 组头 + 14 成员（目录 14 项）+ 2 分隔符
+        assert_eq!(model.rows().len(), 19);
         let heads: Vec<ToolbarItemId> = model
             .rows()
             .iter()

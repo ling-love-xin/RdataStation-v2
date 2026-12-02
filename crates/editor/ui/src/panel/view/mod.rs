@@ -25,18 +25,16 @@ use editor_model::spec::mode::Mode;
 use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::input::EditorState;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
 use crate::chrome::{
-    template_picker, toolbar, toolbar_customize, toolbar_right, TemplateRow,
+    template_picker, toolbar, toolbar_customize, toolbar_right, DialectChoice, TemplateRow,
 };
 use crate::commands;
 use crate::panel::{dispatch, EditorPanel};
@@ -47,6 +45,27 @@ mod status;
 /// 书签说明与 gutter 投影——同理由拆出（刀 4 加模式外壳后主文件触到 1200 行硬拦）
 mod bookmarks;
 
+/// 工具栏整条装配（前置固定区 / 可滚段区 / 右簇 / 定制入口）——同理由拆出（刀 4 修正再加
+/// 三颗固定前置后主文件再次触到 1200 行硬拦）
+mod toolbar_chrome;
+
+/// 方言这一轴（注入表 / 换方言 / 请求预览 / 收起 / 转译确认）——刀 6/6b 长出五步后主文件到
+/// 1197 行，同理由拆出
+mod dialect;
+
+/// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
+///
+/// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
+/// 拼接动态值会让"哪些命令存在"变成运行期字符串，测试与谓词表都失去可枚举性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCommandArgs {
+    /// 状态栏点了另一个方言（刀 6b）：宿主据此开预览窗，确认后才换方言
+    ///
+    /// `from` 是点击前的方言（`None` = 尚未定过，由宿主按便携层 / 连接方言补）；
+    /// `to` 是用户点的那一项。两个值都带出来，宿主不必回读视图（那里正在可变借用）。
+    TranslateTo { from: Option<String>, to: String },
+}
+
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
 ///
 /// 为什么素材随命令一起递，而不是让出口自己回来取：`handle` 拿的是 `&mut self` +
@@ -55,6 +74,8 @@ mod bookmarks;
 #[derive(Debug, Clone)]
 pub struct HostCommand {
     pub tag: &'static str,
+    /// 少数命令需要的定向参数（目前只有 `sql.translate.to` 带方言）
+    pub args: Option<HostCommandArgs>,
     /// 面板当前文本
     pub text: String,
     /// 内核光标偏移表（**每个 selection 一个游标**，活动在前，至少一项）
@@ -138,6 +159,14 @@ pub enum EditorViewEvent {
         document: DocumentId,
         mode: Mode,
     },
+    /// 用户换了文档方言（A2：语言 `sql` 下的写法，如 `postgres` → `athena`）。
+    ///
+    /// 方言是宿主要落盘的事实（便携层 `DocMeta.dialect`）；本会话的解析口径与状态栏
+    /// 文案同步完成，落盘失败不回滚（只影响下次打开）。事件带 slug，宿主不必回来再问。
+    DialectChanged {
+        document: DocumentId,
+        dialect: String,
+    },
 }
 
 /// 文档面板的渲染态
@@ -154,6 +183,11 @@ pub struct EditorView {
     templates: Vec<TemplateRow>,
     /// 模板选择器是否展开（受控 `Popover`：菜单 / 键位那条路径也要能开它）
     template_picker_open: bool,
+    /// 文档方言（A2：宿主注入；`None` = 非 SQL 文档或尚未确定，此时状态栏不摆方言段）
+    dialect: Option<DialectChoice>,
+    /// 选择器可列的全部方言（宿主把 `SqlDialect::ALL` + `community()` 折好注入：
+    /// 前 18 项可点、后 12 项置灰；本层不生成、不排序）
+    dialects: Vec<DialectChoice>,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -197,6 +231,8 @@ impl EditorView {
             on_change: None,
             templates: Vec::new(),
             template_picker_open: false,
+            dialect: None,
+            dialects: Vec::new(),
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
@@ -266,6 +302,22 @@ impl EditorView {
             lang,
         });
         // 状态栏语言段 / 命令谓词都按新档案出文案：沿用"面板可观察状态变了"这条通道
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
+    /// 回写"绑定连接在不在事务里"（刀 9）：换会话快照里那一位，状态栏 TX 段与
+    /// 工具栏「事务」格开关态一起重算。
+    ///
+    /// 事务动作的**唯一落点**在宿主（`ConnectionPort::begin/commit_transaction` 成功后调本方法）：
+    /// ui 不自己推状态、也不在渲染路径连库。同值 → `false`（不重绘，避免无意义刷新）。
+    pub fn set_in_transaction(&mut self, in_transaction: bool, cx: &mut Context<Self>) -> bool {
+        if self.panel.session().in_transaction() == in_transaction {
+            return false;
+        }
+        let session = self.panel.session().clone().with_in_transaction(in_transaction);
+        self.panel.bind_session(session);
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
         true
@@ -425,6 +477,15 @@ impl EditorView {
         &self.body
     }
 
+    /// 内核编辑实体（宿主注册语言服务供给层时唯一需要的句柄）
+    ///
+    /// 本层自己不装 provider：返回类型与 provider trait 都是 `lsp_types` 口径，按门禁 ②
+    /// （ui 只依赖 `editor_model + gpui-kit`）不在这里引。宿主拿到实体后经
+    /// `EditorState::lsp_mut()` 装配，本层只负责把句柄交出去。
+    pub fn editor_state(&self, cx: &App) -> Entity<EditorState> {
+        self.body.read(cx).state().clone()
+    }
+
     /// 面板自己的焦点句柄（Dock 激活时先落到这里；正文内核另有句柄）
     pub fn focus(&self) -> FocusHandle {
         self.focus.clone()
@@ -440,9 +501,32 @@ impl EditorView {
     }
 
     /// 程序化写入（打开文件 / 追加 SQL 落地的入口）
+    ///
+    /// 清撤销栈（"装载一份新文本"）；用户动作（格式化 / 方言转译确认）走
+    /// [`Self::replace_text_keeping_undo`]。
     pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.body.update(cx, |body, cx| body.set_text(text, window, cx));
         cx.notify();
+    }
+
+    /// 整篇替换但保留撤销历史（转译确认这类"用户动作"要能一次 `Ctrl+Z` 退回）
+    ///
+    /// 只读拦截放在这一层（与 `insert_template` 同口径）：谓词置灰是第一道，按下那一刻的
+    /// 真值以这里为准——写不进就把 `false` 交回去，宿主据此报"只读"而不是静默丢弃。
+    pub fn replace_text_keeping_undo(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panel.read_only() {
+            return false;
+        }
+        self.body
+            .update(cx, |body, cx| body.replace_text(text, window, cx));
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
     }
 
     /// 换一批诊断（宿主泵算好之后**唯一**落地口：波浪线与状态栏摘要同时换）
@@ -720,6 +804,7 @@ impl EditorView {
                     }
                     let command = HostCommand {
                         tag,
+                        args: None,
                         text: self.text(cx),
                         offsets: self.body.read(cx).cursor_offsets(cx),
                         selection: self.body.read(cx).selection_offsets(cx),
@@ -770,6 +855,7 @@ impl EditorView {
         if let Some(sink) = &self.sink {
             let command = HostCommand {
                 tag,
+                args: None,
                 text: self.text(cx),
                 offsets: self.body.read(cx).cursor_offsets(cx),
                 selection: self.body.read(cx).selection_offsets(cx),
@@ -818,7 +904,7 @@ impl EditorView {
     /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）
     ///
     /// 展开段与折叠段的组首都用它：折叠只改变"摆在哪"，不另立一条点击路径。
-    fn command_button(entry: &toolbar::Entry, entity: Entity<Self>) -> Button {
+    pub(super) fn command_button(entry: &toolbar::Entry, entity: Entity<Self>) -> Button {
         let action = entry.action;
         Button::new(format!("editor-command-{}", entry.id.as_str()))
             .label(entry.title)
@@ -858,57 +944,6 @@ impl Render for EditorView {
             .clone();
         let theme = cx.theme();
         let entity = cx.entity();
-
-        let mut toolbar = Toolbar::new("editor-toolbar");
-        for (index, section) in model.sections().iter().enumerate() {
-            // 段边界就是视觉分隔（布局的分隔符与固定分组都已折算成段）
-            let mut row = ToolbarGroup::new(format!("editor-toolbar-section-{index}"));
-            match &section.folded {
-                Some(members) => {
-                    // 折叠组 = 组首按钮 + ▾（旧库 `DropdownButton` 同形）：段只剩组首一件，
-                    // 其余执行族成员在 ▾ 菜单里，点击仍回到同一个 `handle`
-                    let head = Self::command_button(&section.entries[0], entity.clone());
-                    let members = members.clone();
-                    let menu_entity = entity.clone();
-                    row = row.child(
-                        DropdownButton::new(format!("editor-toolbar-folded-{index}"))
-                            .small()
-                            .button(head)
-                            .dropdown_menu(move |menu, _window, _cx| {
-                                let mut menu = menu;
-                                for entry in members.iter() {
-                                    let action = entry.action;
-                                    let entry_entity = menu_entity.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(entry.title)
-                                            .disabled(!entry.enabled)
-                                            .on_click(move |_, window, cx| {
-                                                entry_entity.update(cx, |this, this_cx| {
-                                                    this.handle(action, window, this_cx);
-                                                });
-                                            }),
-                                    );
-                                }
-                                menu
-                            }),
-                    );
-                }
-                None => {
-                    for entry in &section.entries {
-                        // 「插入模板」这一格是弹层入口：模板表会随宿主注入变化，按钮本身
-                        // 带不了下拉（`Entry` 是单命令格），所以这一格换成选择器
-                        if entry.id.as_str() == "editor.insert-template" {
-                            // `child` 要 `Sizable`（用来把尺寸传给控件），弹层入口不是控件，
-                            // 走 `content` 这条"非尺寸内容"通道摆同一格里
-                            row = row.content(template_picker::render(self, entity.clone()));
-                            continue;
-                        }
-                        row = row.child(Self::command_button(entry, entity.clone()));
-                    }
-                }
-            }
-            toolbar = toolbar.child(row);
-        }
 
         let bar = self.status_bar(&status, theme, entity.clone());
 
@@ -1036,147 +1071,14 @@ impl Render for EditorView {
             this.handle(commands::ToggleLsp::TAG, window, cx);
         }));
 
-        // 工具栏：左边是可横向滚动的按钮区（溢出时两端浮出箭头），右边是固定右对齐簇，
-        // 最右是 `···` 定制入口。滚区独占弹性宽度：窄窗口先挤按钮区，不动右簇。
-        let offset_x = scroll_handle.offset().x;
-        let max_off = scroll_handle.max_offset().x;
-        // 内容宽于视口时 `max_offset` 为负（与 offset 同向，与旧栈同一判据）
-        let has_overflow = max_off < Pixels::from(0.);
-        let show_left = has_overflow && offset_x < Pixels::from(0.);
-        let show_right = has_overflow && offset_x > max_off;
-        // 单步约五个小图标按钮宽（工具栏 small 档按钮 ≈32px）
-        let arrow_step = Pixels::from(160.);
-        let mut viewport_box = div()
-            .id("editor-toolbar-viewport-box")
-            .relative()
-            .h_full()
-            .flex_1()
-            .min_w_0()
-            .child(
-                div()
-                    .id("editor-toolbar-viewport")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    // 原生横向滚动而不是 kit `Scrollable`：后者把内层元素 id 换成 `(id,"content")`，
-                    // `editor-toolbar-customize` 等会脱离测试观测（旧栈实测结论，行为与 TabBar 同构）
-                    .overflow_x_scroll()
-                    .track_scroll(&scroll_handle)
-                    .child(toolbar),
-            );
-        if show_left {
-            let handle = scroll_handle.clone();
-            viewport_box = viewport_box.child(
-                div()
-                    .absolute()
-                    .left(Pixels::from(0.))
-                    .top(Pixels::from(2.))
-                    .bottom(Pixels::from(2.))
-                    .v_flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Button::new("editor-toolbar-scroll-left")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ChevronLeft)
-                            .tooltip("向左滚动工具栏")
-                            .bg(theme.colors.background.opacity(0.9))
-                            .on_click(move |_, _, _| {
-                                // 回看左侧：offset 趋近 0，最左即 0
-                                let cur = handle.offset().x;
-                                let next = (cur + arrow_step).min(Pixels::from(0.));
-                                handle.set_offset(point(next, Pixels::from(0.)));
-                            }),
-                    ),
-            );
-        }
-        if show_right {
-            let handle = scroll_handle.clone();
-            viewport_box = viewport_box.child(
-                div()
-                    .absolute()
-                    .right(Pixels::from(0.))
-                    .top(Pixels::from(2.))
-                    .bottom(Pixels::from(2.))
-                    .v_flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Button::new("editor-toolbar-scroll-right")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ChevronRight)
-                            .tooltip("向右滚动工具栏")
-                            .bg(theme.colors.background.opacity(0.9))
-                            .on_click(move |_, _, _| {
-                                // 看右侧：offset 减小（更负），最右 clamp 到 max_offset
-                                let cur = handle.offset().x;
-                                let next = (cur - arrow_step).max(max_off);
-                                handle.set_offset(point(next, Pixels::from(0.)));
-                            }),
-                    ),
-            );
-        }
-
-        // 右对齐簇：通道 / 连接 / 只读开关。前两格只显示（切换要重装配执行目标，属会话层），
-        // 置灰态配合 tooltip 说明"这是当前事实而不是可点入口"——不摆点了没反应的按钮。
-        let mut right = div()
-            .id("editor-toolbar-right")
-            .test_support()
-            .h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1();
-        if let Some(slot) = cluster.channel() {
-            right = right.child(
-                Button::new("editor-toolbar-channel")
-                    .ghost()
-                    .small()
-                    .label(slot.text().to_string())
-                    .tooltip(slot.tooltip().to_string())
-                    .debug_selector(|| "editor-toolbar-channel".to_string())
-                    .disabled(true),
-            );
-        }
-        if let Some(slot) = cluster.connection() {
-            right = right.child(
-                Button::new("editor-toolbar-connection")
-                    .ghost()
-                    .small()
-                    .label(slot.text().to_string())
-                    .tooltip(slot.tooltip().to_string())
-                    .debug_selector(|| "editor-toolbar-connection".to_string())
-                    .disabled(true),
-            );
-        }
-        let lock_entity = entity.clone();
-        let lock_tooltip = cluster.lock_tooltip();
-        right = right.child(
-            Button::new("editor-ro-lock")
-                .ghost()
-                .small()
-                .icon(IconName::Lock)
-                .toggled(cluster.user_lock())
-                .tooltip(lock_tooltip)
-                .debug_selector(|| "editor-ro-lock".to_string())
-                .on_click(move |_, _window, cx| {
-                    lock_entity.update(cx, |this, cx| this.toggle_user_lock(cx));
-                }),
-        );
-
-        root.child(
-                div()
-                    .id("editor-toolbar-frame")
-                    .test_support()
-                    .h_flex()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme.colors.border)
-                    .child(viewport_box)
-                    .child(right)
-                    .child(customize),
-            )
+        root.child(self.toolbar_frame(
+                &model,
+                &cluster,
+                customize,
+                theme,
+                entity.clone(),
+                scroll_handle,
+            ))
             .children(tier_banner)
             .child(content)
             .child(
