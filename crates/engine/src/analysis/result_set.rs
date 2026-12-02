@@ -94,11 +94,165 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
+/// **结果集落表**（D 档原语）：一份结果写进 `tmp_q_` 临时表，之后按 `rowid` 窗口读。
+///
+/// 与 [`materialize_rows`] 的差别是**增量**：建表、逐批追加、按窗口取，不必先把
+/// 全量行攒在内存里交给引擎。Rust 侧因此可以只留可见窗口，而不是整份结果。
+///
+/// 为什么窗口读钉 `rowid` 而不是 `LIMIT/OFFSET`：`OFFSET` 在无 `ORDER BY` 时会从表头
+/// 扫到偏移处，50 万 × 20 的表尾部一页已到 13.9 ms（容量探针），贴死一帧预算；
+/// `rowid` 区间只取目标块（同探针 5–7 ms）。`rowid` 不保证业务行序，但结果集是
+/// **只追加、不删除**的，插入序就是 `rowid` 序。
+///
+/// 回收责任在建表方：结果集被替换 / 丢弃时 [`Self::drop_table`]，项目切换 / 关闭时
+/// 走管理器清场（前缀 `tmp_q_` 已登记，TTL / 上限照旧生效）。
+#[derive(Debug, Clone)]
+pub struct ResultSpill {
+    /// 裸表名（带 `tmp_q_` 前缀，面板展示 / 登记用）
+    table: String,
+    /// 限定名（`rds_tmp."…"`，插入 / 查询用）
+    target: String,
+    columns: usize,
+}
+
+impl ResultSpill {
+    /// 建一张空表；列类型由调用方给（空 / 缺省落 `VARCHAR`，不猜）。
+    pub fn create(
+        columns: &[String],
+        types: &[String],
+        description: &str,
+        owner: &str,
+    ) -> Result<Self, CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let table = DuckDbService::create_temp_table_shell(
+            &mut conn, columns, types, description, owner,
+        )?;
+        let target = crate::duckdb::temp_table::qualified(&table);
+        Ok(Self {
+            table,
+            target,
+            columns: columns.len(),
+        })
+    }
+
+    /// 裸表名（`tmp_q_…`）
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// 追加一批行（空批直接返回，不打断流）
+    pub fn append(&self, rows: &[Vec<serde_json::Value>]) -> Result<(), CoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        DuckDbService::insert_json_rows(&mut conn, &self.target, self.columns, rows)
+    }
+
+    /// 当前总行数（落表后是真值来源，调用方不必自己计数）
+    pub fn row_count(&self) -> Result<usize, CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!("SELECT count(*) FROM {}", self.target),
+        )?;
+        rows.first()
+            .and_then(|row| row.first())
+            .and_then(serde_json::Value::as_u64)
+            .map(|count| count as usize)
+            .ok_or_else(|| invalid(format!("count(*) 不是整数: {rows:?}")))
+    }
+
+    /// 按行号窗口取 `len` 行（`start` 越过末尾就返回空，不报错）
+    pub fn window(&self, start: usize, len: usize) -> Result<Vec<Vec<serde_json::Value>>, CoreError> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = start.saturating_add(len);
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!(
+                "SELECT * FROM {} WHERE rowid >= {start} AND rowid < {end} ORDER BY rowid",
+                self.target
+            ),
+        )?;
+        Ok(rows)
+    }
+
+    /// 定向回收（幂等；前缀守卫在 `drop_temp_table` 里）
+    pub fn drop_table(self) -> Result<(), CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        crate::duckdb::temp_table::drop_temp_table(&conn, TempTableSource::Query, &self.table)
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::{
-        list_insight_samples, list_result_sets, materialize_rows, open_for_result_set,
+        list_insight_samples, list_result_sets, materialize_rows, open_for_result_set, ResultSpill,
     };
+
+    /// 落表原语：增量追加、`rowid` 窗口读、NULL 保真、定向回收。
+    #[test]
+    fn spill_appends_incrementally_and_windows_by_rowid() {
+        let columns: Vec<String> = ["id", "name", "score", "active"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE", "BOOLEAN"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill", "test").expect("建落表");
+        assert!(spill.table().starts_with("tmp_q_"), "实际 {}", spill.table());
+        assert_eq!(spill.row_count().expect("空表计数"), 0);
+
+        spill
+            .append(&[
+                vec![json!(1), json!("a"), json!(1.5), json!(true)],
+                vec![json!(2), json!(null), json!(2.5), json!(false)],
+            ])
+            .expect("第一批");
+        spill
+            .append(&[vec![json!(3), json!("c"), json!(3.5), json!(true)]])
+            .expect("第二批");
+        assert_eq!(spill.row_count().expect("追加后计数"), 3);
+
+        // 窗口跨批边界：插入序 = rowid 序
+        let first = spill.window(0, 2).expect("首页");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[1][0], json!(2));
+        assert_eq!(first[1][1], json!(null), "NULL 落表后仍是 NULL");
+        let tail = spill.window(2, 2).expect("末页");
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0][0], json!(3));
+        assert!(spill.window(10, 5).expect("越界窗口").is_empty(), "越过末尾 = 空");
+
+        spill.drop_table().expect("回收");
+        assert!(
+            !list_result_sets().expect("列表").iter().any(|name| name.starts_with("tmp_q_spill")),
+            "回收后不该还在结果集列表里"
+        );
+    }
 
     #[test]
     fn materialized_result_set_is_a_registered_tmp_q_table() {
