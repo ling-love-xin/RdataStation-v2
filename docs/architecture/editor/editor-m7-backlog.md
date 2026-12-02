@@ -609,3 +609,39 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 验证（实测，`wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：`editor_result_analysis` **5 passed**（含真库 e2e：3 行 2 列 → `tmp_q_` → `count(*)` 得 3）；`editor_result_view` **28 目标 / 28 passed**（+2：`an_analysis_receipt_lands_a_new_set_badged_local`、`the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host`）；`editor_result_exec`（`analysis_opens_a_new_result_set` 换成 `analysis_is_not_the_exec_channel_business`）全绿；`rds-app` **21 目标 / 329 passed**；`rds-result-panel`、`rds-editor-model` 全量绿；`tools/editor-gates.ps1` 8/8 PASS（211 个 `.rs`）。合并 main（`ecc2ecb6`）后重跑同样全绿（门禁 exit 0 / ui 75 目标 775 passed / app 21 目标 329 passed）。
 
 边界 / 未做：① 桥接走**显示矩阵档**——值按网格展示文本进 DuckDB，类型由 JSON 值推断，数值列可能整列 `VARCHAR`（`count(*)` 不受影响，做数值比较的 SQL 要自己 `CAST`）；Arrow 事实档直灌缺原语（`create_analysis_temp_table_arrow` 只建洞察前缀 `tmp_i_`，查询前缀 `tmp_q_` 没有 Arrow 入口，混进洞察列表就是错口径，故不硬接）；② 分析 SQL 不做语法校验，DuckDB 报错原样回显；③ 空结果 / 失败回执不参与分析（宿主回「没有可分析的结果」），已在测试里钉住；④ 分析结果是否自动切为活动集依赖 `ResultStore::push(NewSet)` 的既有行为，本轮未单独断言；⑤ 未目视真窗口里「本地」徽标与确认对话框的观感；⑥ `LocateError` 仍未做（见 §2.4）。
+
+### 12.11 状态栏 / 模式入口对齐旧栈 + 三格免连接（2026-12-02，`a4d22e70` / `4bbca1c9`）
+
+**用户口径**：① 状态栏对齐旧编辑器状态栏的形态；② 「血缘 / 资源预览 / 转译」不涉及连接器，就该直接可用；③ 工具栏最左模式按钮回到旧栈风格。
+
+**① 状态栏（对齐 `9afa711a^:crates/editor/src/view/widgets/status_bar.rs`）**
+
+| 维度 | 旧栈 | 本轮落点 |
+|---|---|---|
+| 分区 | 左段身份 + 通道控件 + 文本单行，右段徽标条 | 模型仍按 `Left / Center / Right` 三槽产出；**渲染把 `Center` 并入左区**（通道控件不居中浮着），左区 `flex_1 min_w_0`、右区 `flex_none` |
+| 徽标 | 语义徽标 = `Icon::size_3()` + 文案；数据徽标纯文字；徽标间 1px 半高竖线 | `Segment.icon` / `Segment.chip` + `Badges` 入参；右区逐段出 `Icon::new(icon).size_3().text_color(muted)` + 文案，段间 1px `border` 竖线 |
+| 内容 | 只读（带原因）/ 连接只读 / `Ln N, Col N` / `Ch N` / 已选 / `Tab`·`Spaces: N` / `human_size` / `N 条语句` / 模式 / `脏` / `N 光标` | 已落：只读（含原因）/ 连接只读 / `Ln N, Col N` / `Tab`·`Spaces: N` / `human_size` / `N 光标` / 语言 / 诊断。**未落**：`Ch N`、已选行·字符、`N 条语句`、`脏`（与左段「未保存」重复，刻意省略）、模式徽标（用户裁决状态栏去模式段） |
+| 容器 | 侧栏底 + 顶部 1px + `EDITOR_STATUS_BAR_HEIGHT = 1.5`（24px） | `STATUS_BAR_HEIGHT` 1.625 → **1.5**；`py_0()` + `h(rems)` + `bg(sidebar)` + `border_color(border)` |
+| 颜色 | 整条 muted，只有危险 / 警告 / 成功上色 | `tone_color` 的 `Normal` 由 `foreground` 改为 `muted_foreground` |
+| 收缩 | 文本那一格单行省略 | 省略号给左区**第一个**纯文案段（文档身份），不是最后一个（旧栈的"文本格"就是身份格） |
+
+**未落的右段交互控件**（EOL / 编码 / 缩进菜单 / 编辑模式 / 不可见字符 / 空白开关 / 中断）依赖新栈内核尚无的写口（`SaveFormat` / 编码写回 / `TabSize` 写回 / 中断信号），`status_bar.rs` 与 `view/status.rs` 的文件头注释已写明缺口，不摆空壳入口。
+
+**② 「血缘 / 资源 / 转译」免连接（事实核查 + 回归钉住）**
+
+- 谓词：`model/src/command.rs` 的 `sql_doc`（只看 `lang == "sql"`）给 `editor.lineage` / `editor.resources`；`sql_doc_editable`（`+ !read_only`）给 `editor.translate`。三条都**不看 `exec`**，注释原文即「没有执行器也能用」。
+- 宿主：`app/src/editor_gateway.rs` 在 `RunCommand::parse` **之前**拦 `sql.resources | sql.lineage`（`dialect_of(id)` 可为 `None`）与 `sql.translate`（`open_dialect` 失败退 `Ansi`）；`app/src/sql_panel.rs::resolve_dialect` 与 `::show` 均不需要连接；`sql_translate` 同理。
+- 新增 `crates/app/tests/editor_gateway.rs::static_analysis_commands_need_no_connection`：文档以 `conn = None` 打开，三条仍各自开出 `sql-resources-body` / `sql-lineage-body` / `sql-translate-body`，且 `exec.submitted` 为空。
+- **预览窗的观感来源**：`examples/editor_preview.rs` 没有宿主，三条属 `Route::Host`，点了只弹「宿主命令：…」toast——不是门禁。真机由 app 宿主开对话框。`toolbar-dump.txt` 实测三条 `enabled = true`。
+
+**③ 模式入口回到旧栈范式**
+
+原 `Popover` + 手搓 `v_flex` 列表 → `Button::new("editor-mode-indicator").ghost().small().icon(mode_icon).label().dropdown_caret(true).dropdown_menu(...)`，菜单项 `PopupMenuItem::checked(is_current)`；`chrome/toolbar.rs` 新增 `pub fn mode_icon(Mode) -> IconName`（General→`FileCode` / Sql→`Database` / Analysis→`Notebook`，与旧栈同值；图标属工具栏概念，不进模型层）。模式仍在 `editor-toolbar-prefix` 最左（`toolbar_chrome.rs`）。`MODE_PICKER_MIN_WIDTH` 随之删除。
+
+**连带**：工具栏格子补 `Entry.icon`（`icon_of(CommandId)` / `icon_of_item(ToolbarItemId)`），按钮改 `.small().icon(...).tooltip(...)`（上一轮已改、本轮一并提交）。
+
+验证（实测，`wt-tb2`，共享 target，`-j 1`）：`cargo check -p rds-editor-ui --tests --example editor_preview` exit 0；`cargo test -p rds-editor-ui -j 1 --no-fail-fast` **27 目标 / 257 passed**（改断言：只读移右区、`Ln N, Col N`、`N 光标`、状态栏 24px / 20px 基准 30px、模式 selector `editor-mode-indicator`）；`cargo test -p rds-app --test editor_gateway -j 1` **74 passed**；`cargo check -p rds-app --tests -j 1` exit 0；门禁 8/8 PASS（211 个 `.rs`）。
+
+环境记录：`rds-app` 全量 21 目标在这台 16GB 机器上**未跑成**——并行链接阶段 `STATUS_STACK_BUFFER_OVERRUN (0xc0000409)` / `memory allocation … failed`，随后 `rds-workbench` rlib 被写坏（`E0786 … os error 1455 页面文件太小`）；`cargo build -p rds-workbench -j 1` 重编修复后再跑单目标 `editor_gateway` 通过。结论：**app 侧本轮只验证了 `editor_gateway` 一个目标**，其余 20 目标沿用刀 10 的 329 passed，未在本轮重跑。
+
+边界：状态栏右区的交互控件与 `Ch N` / 已选计数 / `N 条语句` 仍是缺口；`PROD` chip 有渲染分支但新栈还没有"生产环境"来源（`Badges.prod = None`），故预览窗里看不到；工具栏「转译」（`commit = None`）与状态栏方言切换（`commit = Some`）语义仍保持两种入口，未统一。
