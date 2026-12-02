@@ -50,10 +50,12 @@ mod array;
 mod entry;
 mod fact;
 mod rows;
+mod source;
 mod store;
 
 pub use array::{ArrayItem, format_array_items, parse_pg_array_literal};
 pub use entry::{ColumnKind, ColumnType, MAX_RESULT_SETS, Pushdown, ResultEntry, ResultPlacement};
 pub use fact::FactState;
 pub use rows::{PAGE_ROWS, Row, Rows};
+pub use source::{RowSource, WINDOW_ROWS, WindowCache};
 pub use store::{CountState, ResultStore};

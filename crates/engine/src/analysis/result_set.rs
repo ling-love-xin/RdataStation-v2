@@ -322,7 +322,7 @@ impl ResultSpill {
         let pattern = format!("%{}%", escape_like(&needle.to_lowercase()));
 
         let duckdb = DuckDbService::get_or_create_duckdb()?;
-        let mut conn = duckdb
+        let conn = duckdb
             .lock()
             .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
         let mut stmt = conn.prepare(&sql).map_err(|e| {
