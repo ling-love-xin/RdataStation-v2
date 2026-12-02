@@ -2,6 +2,8 @@
 //!
 //! 模块文档（结果集权威 / 每文档结果集列表 / 列类型口径）见父模块 `crate::store`。
 
+use std::sync::Arc;
+
 use crate::export::RowKey;
 use ::cell::CellValue;
 use ::exec_channel::FetchFacts;
@@ -654,9 +656,43 @@ impl ResultEntry {
     /// 追加**只推入新页**：已抓到的页一个字节不动（快照仍然看得见旧值），
     /// 外层指针表在最坏情况下复制一次（页数级，几 KB）。
     pub fn append_row_matrix(&mut self, rows: Rows, elapsed_ms: u64, has_more: bool) {
-        self.rows.push_matrix(rows.into());
+        // 先取新段的 NULL 真值，再整体搬页（`append_rows` 零复制，不物化回 Vec）
+        let added_nulls = rows.null_bits();
+        self.rows.append_rows(rows);
+        self.merge_nulls(added_nulls);
         self.elapsed_ms = self.elapsed_ms.saturating_add(elapsed_ms);
         self.has_more = has_more;
+    }
+
+    /// 追加后合并逐格 NULL 真值：两段都是同形状 `Exact` 才直接拼位；否则重扫整份。
+    ///
+    /// 为什么必须合并：typed 行里的 NULL 是 `CellValue::Null`，文本口径是空串；位图一旦
+    /// 只覆盖第一段，后段的 NULL 在导出 / 分析桥接（它们只拿文本 + 位图）就会被当成空串。
+    fn merge_nulls(&mut self, added: NullBits) {
+        if let (
+            NullBits::Exact {
+                cols: left_cols,
+                bits: left,
+            },
+            NullBits::Exact {
+                cols: added_cols,
+                bits: added,
+            },
+        ) = (&self.nulls, &added)
+        {
+            if left_cols == added_cols {
+                let mut bits = Vec::with_capacity(left.len() + added.len());
+                bits.extend_from_slice(left);
+                bits.extend_from_slice(added);
+                self.nulls = NullBits::Exact {
+                    cols: *left_cols,
+                    bits: Arc::from(bits),
+                };
+                return;
+            }
+        }
+        // 旧位图 Unknown（历史文本回执）或列形状对不上：以当前整份为准重扫一次
+        self.nulls = self.rows.null_bits();
     }
 
     /// 这一份原本没带类型、而新的一段带来了就补上（**只在真缺时补**，不覆盖已有的）
@@ -750,7 +786,8 @@ impl ResultEntry {
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::{ColumnKind, ResultEntry};
+    use super::{ColumnKind, ResultEntry, Rows};
+    use ::cell::CellValue;
     use workbench_shell::model::DocumentId;
 
     fn entry(document: &str, sql: &str, rows: usize) -> ResultEntry {        ResultEntry::success(
@@ -795,10 +832,28 @@ mod tests {
         assert!(!entry.is_null(9, 9), "越界格没有文本，也就不算 NULL");
     }
 
+    /// 追加一段后，NULL 位图必须覆盖**两段**：后段的真 NULL 不能被当成空串
+    #[test]
+    fn appending_rows_extends_null_bits_to_the_new_segment() {
+        let mut entry = entry("doc-1", "select id, note from t", 1);
+        entry.columns = vec!["id".to_string(), "note".to_string()];
+        entry.rows = Rows::from_matrix(vec![vec![CellValue::Int(1), CellValue::Null]]);
+        entry.nulls = entry.rows.null_bits();
+
+        let more = Rows::from_matrix(vec![
+            vec![CellValue::Int(2), CellValue::Text("x".to_string())],
+            vec![CellValue::Int(3), CellValue::Null],
+        ]);
+        entry.append_row_matrix(more, 5, false);
+
+        assert!(entry.is_null(0, 1), "首段的真 NULL 仍算 NULL");
+        assert!(!entry.is_null(1, 1), "文本 x 不是 NULL");
+        assert!(entry.is_null(2, 1), "追加段的真 NULL 必须被位图覆盖");
+    }
+
     /// 【T2a-2】`row_key`：主键列里只留**结果真选中的列**；没探测 / 键列不在结果里 = `None`
     #[test]
-    fn row_key_keeps_only_present_key_columns() {
-        let mut entry = entry("doc-1", "select id, name from orders", 1);
+    fn row_key_keeps_only_present_key_columns() {        let mut entry = entry("doc-1", "select id, name from orders", 1);
         entry.columns = vec!["id".to_string(), "name".to_string()];
 
         // 未探测（构造默认）：没有行定位依据 → None（判据 NoRowKey 置只读）

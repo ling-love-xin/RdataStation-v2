@@ -219,6 +219,24 @@ impl Rows {
         self.revision = next_revision();
     }
 
+    /// 接另一份 `Rows`（**零复制**：页指针直接搬过来，不逐行物化）
+    ///
+    /// 与 [`Self::push_matrix`] 的差别只在输入已经是分页容器：追加一段时不该先
+    /// `Vec<Row>::from`（那会逐行 clone 整段），页本身就可以直接共享。
+    pub fn append_rows(&mut self, other: Rows) {
+        if other.is_empty() {
+            return;
+        }
+        let pages = Arc::make_mut(&mut self.pages);
+        let starts = Arc::make_mut(&mut self.starts);
+        for index in 0..other.page_count() {
+            starts.push(self.len + other.starts[index]);
+            pages.push(other.pages[index].clone());
+        }
+        self.len += other.len;
+        self.revision = next_revision();
+    }
+
     /// 清空（换结果 / 失败结果）
     pub fn clear(&mut self) {
         self.pages = Arc::new(Vec::new());
@@ -361,6 +379,25 @@ mod tests {
             Some(PAGE_ROWS.to_string().as_str()),
             "快照看不到这次编辑"
         );
+    }
+
+    /// `append_rows` 零复制：页指针直接共享，不逐行物化
+    #[test]
+    fn append_rows_moves_pages_without_copying() {
+        let first = Rows::from_matrix(vec![vec![text("1")], vec![text("2")]]);
+        let second = Rows::from_matrix(vec![vec![text("3")], vec![text("4")]]);
+        let second_page = second.page_ptr(0);
+        let mut grown = first.clone();
+        grown.append_rows(second);
+
+        assert_eq!(grown.len(), 4);
+        assert_eq!(grown.page_count(), 2, "追加一段 = 新页");
+        assert_eq!(
+            grown.page_ptr(1),
+            second_page,
+            "新段的页指针原样搬入（没有物化重排）"
+        );
+        assert_eq!(grown.page_ptr(0), first.page_ptr(0), "旧页仍共享");
     }
 
     /// NULL / 数值 / 字面 `NULL` 在 typed 容器里分得开，两套文本口径各归各
