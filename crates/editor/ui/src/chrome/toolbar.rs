@@ -250,10 +250,13 @@ pub fn build(
     ToolbarModel { prefix, sections }
 }
 
-/// 目录项 → 命令（12 项里已有命令的 9 项；其余 3 项缺能力，见 backlog §4 缺口表）
+/// 目录项 → 命令（12 项里除 `TxAutoCommit` 外都有命令）
 ///
 /// 改这里等于改「工具栏上这一格按下去发什么」：只在目录项真正有命令时才接，
 /// 宁可这一段少一格，也不摆一个点了没反应的按钮（`ui/commands.rs` 文件头禁止空壳）。
+/// `ExecBatch` 于 2026-12-02 接上（`editor.execute-batch`）：切分在
+/// `editor_services::sql::scope::statements`，逐条串行提交在 `app::editor_batch`。
+/// `TxAutoCommit` 仍缺事务状态端口（见 backlog §4），继续返回 `None`。
 pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
     let id = match item {
         ToolbarItemId::ExecRun => CommandId::new("editor.execute"),
@@ -261,6 +264,7 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::ExecCurrent => CommandId::new("editor.execute-current"),
         ToolbarItemId::ExecSelection => CommandId::new("editor.execute-selection"),
         ToolbarItemId::ExecNewSet => CommandId::new("editor.execute-new-set"),
+        ToolbarItemId::ExecBatch => CommandId::new("editor.execute-batch"),
         ToolbarItemId::Explain => CommandId::new("editor.explain"),
         ToolbarItemId::Format => CommandId::new("editor.format"),
         ToolbarItemId::History => CommandId::new("editor.history"),
@@ -268,7 +272,7 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::Lineage => CommandId::new("editor.lineage"),
         ToolbarItemId::Resources => CommandId::new("editor.resources"),
         ToolbarItemId::Translate => CommandId::new("editor.translate"),
-        ToolbarItemId::ExecBatch | ToolbarItemId::TxAutoCommit => return None,
+        ToolbarItemId::TxAutoCommit => return None,
     };
     Some(id)
 }
@@ -331,6 +335,7 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.execute-current"
         | "editor.execute-selection"
         | "editor.execute-new-set"
+        | "editor.execute-batch"
         | "editor.execute-all"
         | "editor.explain"
         | "editor.run-script"

@@ -286,6 +286,19 @@ const RUN_SCRIPT: CommandSpec = CommandSpec {
     places: TOOLBAR_AND_MENU,
 };
 
+/// 批量执行（工具栏 `ExecBatch`）：整篇按语句切开、逐条提交，每条各占一个结果集
+///
+/// 与「执行全部」的差别是**提交粒度**：`ExecuteAll` 把整篇当一次执行（一份结果），
+/// 本命令逐条独立成败（P4 口径：逐条独立、失败不中断，与 DBeaver 的 Execute script 一致）。
+/// 切分在 `editor_services::sql::scope::statements`，串行提交在 `app::editor_batch`。
+const EXECUTE_BATCH: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.execute-batch"),
+    title: "分批执行",
+    when: runnable,
+    action: ActionRef::new("run.execute-batch"),
+    places: TOOLBAR_AND_MENU,
+};
+
 // ---------------------------------------------------------------- 工具栏目录项（M7-F-4a）
 //
 // 这四条补的是 `ToolbarItemId` 12 项目录里原本"没有命令"的那几项（`ExecCurrent` /
@@ -294,11 +307,12 @@ const RUN_SCRIPT: CommandSpec = CommandSpec {
 // 不会再把目录声明"默认隐藏"的两项（执行当前语句 / 执行选区）变成常驻按钮——默认布局里
 // 它们仍然是隐藏的，用户在自定义面板里打开才出现。
 //
-// 其余三项（`ExecBatch` / `Translate` / `TxAutoCommit`）**没有补**，
-// 因为它们缺的是能力而不是命令表条目：批量执行缺"多条语句分开提交"的通道、方言转换缺
-// SQL 层转换函数、自动提交缺事务状态端口。
-// 先声明命令再让人接不上，正是 `ui/commands.rs` 文件头禁止的空壳；工具栏那边
-// `chrome::toolbar::command_of` 对这三项返回 `None`，布局里的这几格暂时不渲染。
+// 目录里原本没有命令的三项（`ExecBatch` / `Translate` / `TxAutoCommit`）现只剩一项：
+// `Translate` 于 2026-12-02 补上（刀 6，`TRANSLATE`），`ExecBatch` 于同日补上（`EXECUTE_BATCH`，
+// 切分在 `services::sql::scope::statements`，串行提交在 `app::editor_batch`）。
+// `TxAutoCommit` 仍缺**事务状态端口**（状态栏 TX 段与按钮要读的"这条连接现在在不在事务里"
+// 没有出口），所以 `chrome::toolbar::command_of` 对它仍返回 `None`，布局里那一格不渲染。
+// 先声明命令再让人接不上，正是 `ui/commands.rs` 文件头禁止的空壳。
 //
 // `Explain` 已于 2026-12-01 补上（见下方 `EXPLAIN_PLAN`）：方言前缀规则落在
 // `crates/app/src/editor_run.rs::explain_prefix`，执行链在网关按绑定连接的方言拼前缀。
@@ -475,6 +489,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     EXECUTE_CURRENT,
     EXECUTE_SELECTION,
     EXECUTE_NEW_SET,
+    EXECUTE_BATCH,
     EXPLAIN_PLAN,
     SHOW_HISTORY,
     INSERT_TEMPLATE,

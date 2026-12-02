@@ -170,6 +170,7 @@ pub fn route(tag: &str) -> Option<Route> {
         // —— 宿主：文件 / 执行 / 服务 / 对话框
         "doc.save" | "doc.save-as" | "doc.open" | "panel.close" | "edit.format" | "run.execute"
         | "run.execute-current" | "run.execute-selection" | "run.execute-new-set"
+        | "run.execute-batch"
         | "run.explain" | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
         | "result.export" | "lsp.toggle" | "view.history" => Route::Host,
         // —— 宿主：静态分析对话框 / 转译预览窗（数据在 services 算，弹层由宿主开，UI 只提供渲染体）

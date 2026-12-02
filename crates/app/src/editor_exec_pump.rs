@@ -95,6 +95,8 @@ pub struct ExecPump {
     success_sink: Option<Rc<dyn Fn(&[DocumentId], &mut App)>>,
     /// 审计回流口（C6e；`None` = 徽标不出本泵，状态栏不摆审计段）
     audit_sink: Option<Rc<dyn Fn(&DocumentId, Option<&str>, &mut App)>>,
+    /// 批量执行续跑口（`None` = 没有批通道可推）：每条终态信封到账后问一次"这条文档还有下一条吗"
+    advance_sink: Option<Rc<dyn Fn(&DocumentId)>>,
 }
 
 impl ExecPump {
@@ -106,6 +108,7 @@ impl ExecPump {
             failure_sink: None,
             success_sink: None,
             audit_sink: None,
+            advance_sink: None,
         }
     }
 
@@ -128,6 +131,14 @@ impl ExecPump {
     /// 状态栏据此把上一条的「已记入审计」摘掉。
     pub fn set_audit_sink(&mut self, sink: Rc<dyn Fn(&DocumentId, Option<&str>, &mut App)>) {
         self.audit_sink = Some(sink);
+    }
+
+    /// 设批量执行续跑口（装配点调用；重复设置以后设的为准）
+    ///
+    /// 每条终态信封（成功或失败都算）到账后调一次：批执行的口径是"逐条独立、失败不中断"，
+    /// 所以**失败也要接着发下一条**——泵不在这里判成败，只负责把"该发下一条了"这件事交出去。
+    pub fn set_advance_sink(&mut self, sink: Rc<dyn Fn(&DocumentId)>) {
+        self.advance_sink = Some(sink);
     }
 
     /// 登记一份文档的 SQL 结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
@@ -237,6 +248,11 @@ impl ExecPump {
                     }
                     if succeeded && !pumped.succeeded.contains(&document) {
                         pumped.succeeded.push(document.clone());
+                    }
+                    // 批执行续跑（M7-F-4 `ExecBatch`）：这条终态到账了，把该文档队列里的
+                    // 下一条交出去。成功与失败都推进——批的口径是"逐条独立、失败不中断"。
+                    if let Some(sink) = &self.advance_sink {
+                        sink(&document);
                     }
                     if !touched_documents.contains(&document) {
                         touched_documents.push(document);

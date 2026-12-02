@@ -2009,6 +2009,83 @@ fn execute_all_takes_the_whole_document(cx: &mut TestAppContext) {
     assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
 }
 
+// ---------- M7-F-4 `ExecBatch`：整篇切语句、逐条提交 ----------
+// 批执行的路是"提交一条 → 回执到账 → 再提交下一条"：这里不用真通道（`FakeExec` 不产回执），
+// 直接调续跑口 `advance_batch_queue` 模拟"这条的终态信封到了"，钉住**不并发**与队列耗尽。
+
+/// 已提交请求的 SQL 原文（顺序 = 提交顺序）
+fn submitted_codes(exec: &Arc<FakeExec>) -> Vec<String> {
+    exec.submitted
+        .lock()
+        .expect("锁没坏")
+        .iter()
+        .map(|request| request.code().to_string())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn batch_execution_submits_every_statement_one_at_a_time(cx: &mut TestAppContext) {
+    use editor_model::ids::DocumentId;
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;\nselect 3;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute-batch", cx);
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["select 1"],
+        "先只发第一条：同一会话不能并发跑语句"
+    );
+    assert_eq!(
+        exec.submitted.lock().expect("锁没坏")[0].placement(),
+        editor_model::result::Placement::NewSet,
+        "每条各占一个结果集"
+    );
+
+    let document = DocumentId::new(key.as_str());
+    gateway.advance_batch_queue(&document);
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["select 1", "select 2"],
+        "上一条的终态到了才发下一条"
+    );
+
+    gateway.advance_batch_queue(&document);
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["select 1", "select 2", "select 3"]
+    );
+
+    // 队列空了：再推也不会凭空多提交
+    gateway.advance_batch_queue(&document);
+    assert_eq!(submitted_codes(&exec).len(), 3, "队列耗尽后不再提交");
+}
+
+#[gpui_kit::test]
+fn a_batch_without_runnable_statements_is_refused(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    for text in ["", "-- 只有注释\n/* 还是注释 */"] {
+        let key = cx.update(|window, cx| {
+            gateway
+                .open_query(text, false, Some("c1"), window, cx)
+                .expect("打开查询")
+        });
+        press(&gateway, &key, "run.execute-batch", cx);
+    }
+
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "没有可执行语句时不提交任何一条（不拿空串 / 注释去 prepare）"
+    );
+}
+
 // ---------- M7-F-4a：工具栏目录里补的四条命令 ----------
 // 四条都只是"命令 → 取哪一段"的差别：选区 / 光标语句的取舍在 `editor_run`，这里钉住
 // 命令标签确实接到了那条路上（标签拼错就会退回 `Ran::Unrouted`，一条都不会提交）。

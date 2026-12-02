@@ -51,6 +51,8 @@ doc_action!(ExecuteCurrent => "run.execute-current");
 doc_action!(ExecuteSelection => "run.execute-selection");
 // 在新结果标签中执行
 doc_action!(ExecuteNewSet => "run.execute-new-set");
+// 分批执行（整篇按语句切开、逐条提交，每条各占一个结果集）
+doc_action!(ExecuteBatch => "run.execute-batch");
 // 执行计划（EXPLAIN，前缀按连接方言在网关拼）
 doc_action!(ExplainPlan => "run.explain");
 // 插入模板（弹出模板选择器，选中后写进文档并把 `{table}` 选中）
@@ -98,6 +100,7 @@ pub const ALL: &[&str] = &[
     ExecuteCurrent::TAG,
     ExecuteSelection::TAG,
     ExecuteNewSet::TAG,
+    ExecuteBatch::TAG,
     ExplainPlan::TAG,
     InsertTemplate::TAG,
     ShowHistory::TAG,

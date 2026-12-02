@@ -1,5 +1,6 @@
 // 责任: 执行入口的「执行哪一段」定位（M6a-3-5-2）——主执行按「选区优先 → 光标所在语句」，
-//       执行全部 / 脚本取整篇；切分是词法级的（`rds_sql::split_statements`），不是按 `;` 硬切。
+//       执行全部 / 脚本取整篇，批量执行取「整篇逐条」（各条单独提交）；切分是词法级的
+//       （`rds_sql::split_statements`），不是按 `;` 硬切。
 //
 // 口径（照旧实现 `exec::target::resolve_target` / `all_target`，行为合同不另立）：
 //   - 选区非空（`trim` 后）就只跑选区，哪怕光标在别处——用户的明确动作优先；
@@ -12,7 +13,9 @@
 //   - 纯函数，不碰窗口、不碰执行通道：识别"哪一段"与"怎么跑"是两件事（后者在 app 适配器）；
 //   - 本层不决定落位（Replace / NewSet）——那是请求的属性，在 `ExecRequest::placement`；
 //   - 脚本通道（`run.script`）与"执行全部"共用整篇文本：两者差在执行器（外部解释器 vs 连接），
-//     不差在"取哪一段"。
+//     不差在"取哪一段"；
+//   - 批量执行（`statements`）只做"切成几条"，不决定怎么跑：逐条提交、失败不中断的语义
+//     在网关与回执泵（`app::editor_gateway::Entry` / `app::editor_exec_pump`），本层仍是纯函数。
 
 use std::ops::Range;
 
@@ -27,6 +30,8 @@ pub enum RunScope {
     Statement,
     /// 整篇
     All,
+    /// 整篇按语句逐条（批量执行：一条一个结果集）
+    Batch,
 }
 
 impl RunScope {
@@ -35,6 +40,7 @@ impl RunScope {
             Self::Selection => "选区",
             Self::Statement => "当前语句",
             Self::All => "全部",
+            Self::Batch => "批量",
         }
     }
 }
@@ -114,6 +120,30 @@ pub fn all(text: &str) -> Option<RunTarget> {
         scope: RunScope::All,
         code: code.to_string(),
     })
+}
+
+/// 批量执行：整篇按词法切分成**逐条语句**（一条一个结果集，各自提交）
+///
+/// 与 [`all`] 的差别只在"切不切"：`all` 把整篇原样交给引擎（一次执行一段文本），
+/// 批量执行要的正是"分开提交"——每条语句独立成败（P4 口径：逐条独立，失败不中断，
+/// 与 DBeaver 的 Execute script 一致）。
+///
+/// 切分仍走 [`split_statements`]（不做第二次按 `;` 的硬切）；纯注释 / 空白不单独成条，
+/// 但**前导注释会并进其后那条语句的 span**（切分器的既有行为）：注释是合法的 SQL 前缀，
+/// 提交出去不改语义，也不该被拆成"另一条空语句"。只有空文档 / 只有注释时返回空 vec
+/// （调用方据此拒绝并提示，而不是提交空串）。
+pub fn statements(text: &str) -> Vec<RunTarget> {
+    split_statements(text)
+        .into_iter()
+        .filter_map(|statement| {
+            let range = statement.start..statement.end;
+            trimmed(slice(text, &range)).map(str::to_string)
+        })
+        .map(|code| RunTarget {
+            scope: RunScope::Batch,
+            code,
+        })
+        .collect()
 }
 
 /// 按字节区间取原文（越界或落在多字节字符中间时向前收敛，不 panic）

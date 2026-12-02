@@ -14,7 +14,7 @@
 //     保存成功后翻回 false 要走 `mark_saved`，该路径（保存链）尚未接到新栈。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -26,6 +26,7 @@ use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::limits::FileTier;
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
+use editor_model::result::Placement;
 
 use crate::editor_ports::WorkbenchSessions;
 use crate::sql_supply::install_sql_supply;
@@ -37,6 +38,7 @@ use editor_model::spec::mode::Mode;
 use editor_services::sql::completion::{CatalogCache, Lookup};
 use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
 use editor_services::sql::metadata::{catalog_from_port, Catalog};
+use editor_services::sql::scope::{self, RunScope, RunTarget};
 use editor_ui::body::decorations::DiagnosticLevel;
 use editor_ui::chrome::DialectChoice;
 use editor_ui::body::diagnostics::Diag;
@@ -91,6 +93,11 @@ struct Entry {
     /// 便携层读口（与网关同一份）：方言初值要读 `DocMeta.dialect`，而语言切回 `sql` 的重算
     /// 发生在视图订阅的回调里（那里只拿得到 `Entry`，拿不到网关）
     meta: Option<Rc<dyn MetaPort>>,
+    /// 批量执行待发队列（每份文档一条 FIFO）：一条提交出去，回执泵收到终态后再发下一条。
+    ///
+    /// 为什么不一次并发提交：同一连接的会话内并发语句会串话（事务 / `SET` / 临时表这类
+    /// 会话级状态互相污染），批量执行的口径是**逐条独立、顺序提交、失败不中断**（P4）。
+    batch: RefCell<HashMap<DocumentId, VecDeque<RunTarget>>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -201,6 +208,7 @@ impl AppEditorGateway {
             doc_slot: RefCell::new(workbench::editor_seam::doc_slot()),
             diag_ports: Rc::clone(&diag_ports),
             meta: meta.clone(),
+            batch: RefCell::new(HashMap::new()),
         });
         Rc::new(Self {
             adapter,
@@ -239,6 +247,20 @@ impl AppEditorGateway {
     /// 接上执行回执泵（`editor_install` 在装配点调用一次；之后执行入口才知道往哪登记）
     pub fn attach_pump(&self, pump: Rc<RefCell<ExecPump>>) {
         self.entry.pump.borrow_mut().replace(pump);
+    }
+
+    /// 批量执行的续跑口（泵的 `advance_sink` 走这里）
+    ///
+    /// 一条终态信封到账后发下一条；失败只记日志、不抛给泵：泵的回流口不该因为
+    /// "下一条发不出去"而中断本帧的其余回执。
+    pub fn advance_batch_queue(&self, id: &DocumentId) {
+        if let Err(error) = self.entry.advance_batch(id) {
+            tracing::warn!(
+                document = id.as_str(),
+                error = %error,
+                "editor: 批量执行中止（下一条发不出去）"
+            );
+        }
     }
 
     /// 接上文档命令口（`editor_install` 装配时把 `Shared` 的那个插座递进来）。
@@ -1978,6 +2000,33 @@ impl Entry {
         if !self.views.borrow().contains_key(id) {
             return Ran::NoDocument;
         }
+        // 批量执行（M7-F-4 `ExecBatch`）：整篇按词法切语句，**逐条提交**（每条一个结果集），
+        // 失败不中断（P4 口径）。取段不是 `target_for` 的职责（它只回答"跑哪一段"），
+        // 所以在取段之前分叉。
+        if kind == RunCommand::ExecuteBatch {
+            let targets = scope::statements(&command.text);
+            if targets.is_empty() {
+                return Ran::Refused;
+            }
+            return match self.start_batch(id, targets) {
+                Ok(()) => {
+                    let notified = self.pump_after_submit(id, window);
+                    Ran::Submitted {
+                        scope: RunScope::Batch,
+                        notified,
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        tag = command.tag,
+                        document = id.as_str(),
+                        error = %error,
+                        "editor: 批量执行第一条被拒"
+                    );
+                    Ran::Failed(error)
+                }
+            };
+        }
         let Some(mut target) = target_for(kind, &command.text, &command.offsets, command.selection)
         else {
             return Ran::Refused;
@@ -2206,6 +2255,50 @@ impl Entry {
                         Reply::Failed(error.to_string())
                     }
                 }
+            }
+        }
+    }
+
+    /// 批量执行的第一条：切好的语句排队，提交第一条
+    ///
+    /// 提交失败（未连接 / 只读 / 单元文档 / 文档已关）时清空队列——后面的同样发不出去，
+    /// 留着只会让下一次点执行莫名接着跑旧队列。
+    fn start_batch(&self, id: &DocumentId, targets: Vec<RunTarget>) -> Result<(), RunError> {
+        self.batch
+            .borrow_mut()
+            .insert(id.clone(), targets.into_iter().collect());
+        self.advance_batch(id)
+    }
+
+    /// 发队列里的下一条（批执行的续跑口）
+    ///
+    /// 回执泵每收到一条终态信封就调一次（装配点接的 `advance_sink`）：一条跑完再发下一条，
+    /// 不并发提交同一会话（事务 / 会话级状态会串话）。队列空了就是这批做完了。
+    fn advance_batch(&self, id: &DocumentId) -> Result<(), RunError> {
+        let next = {
+            let mut queues = self.batch.borrow_mut();
+            let Some(queue) = queues.get_mut(id) else {
+                return Ok(());
+            };
+            let next = queue.pop_front();
+            if queue.is_empty() {
+                queues.remove(id);
+            }
+            next
+        };
+        let Some(target) = next else {
+            return Ok(());
+        };
+        match self
+            .adapter
+            .borrow_mut()
+            .run_with(id, &target.code, Placement::NewSet)
+        {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                // 一条发不出去就停下：剩下的同样发不出去（例如连接掉了 / 文档已关）
+                self.batch.borrow_mut().remove(id);
+                Err(error)
             }
         }
     }
