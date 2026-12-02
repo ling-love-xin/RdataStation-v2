@@ -1104,7 +1104,6 @@ impl ResultGridDelegate {
     }
 }
 /// 两个单元格比大小（本地排序用，2026-10-29 拆分时自 [crate::grid] 顶层迁入）
-/// 两个单元格比大小（本地排序用）
 ///
 /// 两边都像数字就按**数值**比（`1, 2, 10` 不该排成 `1, 10, 2`——展示文本是字符串，
 /// 但用户看的是数）；否则按字符串比。`None`（缺列）排在最后。
@@ -1125,15 +1124,105 @@ pub(crate) fn compare_cells(left: Option<&CellValue>, right: Option<&CellValue>)
         (CellValue::Null, _) => Ordering::Less,
         (_, CellValue::Null) => Ordering::Greater,
         (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),
-        (CellValue::Text(a), CellValue::Text(b)) => match (a.parse::<f64>(), b.parse::<f64>()) {
-            (Ok(a), Ok(b)) => a.total_cmp(&b),
-            _ => a.cmp(b),
-        },
+        (CellValue::Text(a), CellValue::Text(b)) => compare_numeric_text(a, b),
         _ => match (cell_number(left), cell_number(right)) {
             (Some(a), Some(b)) => a.total_cmp(&b),
             _ => left.as_text().cmp(&right.as_text()),
         },
     }
+}
+
+/// 文本格的数值比较：**纯十进制文本按十进制精确比**，其余仍走旧的 `parse::<f64>` 口径。
+///
+/// 为什么不能统一 `parse::<f64>`：DECIMAL 列在驱动侧是文本（`numeric(38,10)`），
+/// 超过 15 位有效数字后 f64 会把两个不同的数并成同一个，排序静默出错。
+/// 纯十进制（可带正负号、小数点，无指数 / 千分位）能无损归一成
+/// `符号 + 整数位 + 小数位` 三段，逐位比即可；`1.50` 与 `1.5`、`007` 与 `7` 视为相等。
+fn compare_numeric_text(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (decimal_view(left), decimal_view(right)) {
+        (Some(left), Some(right)) => compare_decimal(left, right),
+        _ => match (left.parse::<f64>(), right.parse::<f64>()) {
+            (Ok(left), Ok(right)) => left.total_cmp(&right),
+            _ => left.cmp(right),
+        },
+    }
+}
+
+/// 十进制文本的无损视图（切片借原串，不分配）：符号、去前导零的整数位、去尾随零的小数位。
+#[derive(Debug, Clone, Copy)]
+struct DecimalView<'a> {
+    negative: bool,
+    integer: &'a str,
+    fraction: &'a str,
+}
+
+fn decimal_view(text: &str) -> Option<DecimalView<'_>> {
+    let (negative, body) = match text.as_bytes().first() {
+        Some(b'+') => (false, &text[1..]),
+        Some(b'-') => (true, &text[1..]),
+        _ => (false, text),
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let (integer, fraction) = match body.split_once('.') {
+        Some((integer, fraction)) => (integer, fraction),
+        None => (body, ""),
+    };
+    // 至少要有一个数字段（`.` 单独一个不算数）；每段只允许 ASCII 数字
+    if integer.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    if !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let integer = integer.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    // `-0` / `-0.00` 不是负数（排序上与 0 同位置）
+    let negative = negative && !(integer.is_empty() && fraction.is_empty());
+    Some(DecimalView {
+        negative,
+        integer,
+        fraction,
+    })
+}
+
+fn compare_decimal(left: DecimalView<'_>, right: DecimalView<'_>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (left.negative, right.negative) {
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        _ => {}
+    }
+    let magnitude = left
+        .integer
+        .len()
+        .cmp(&right.integer.len())
+        .then_with(|| left.integer.cmp(right.integer))
+        .then_with(|| compare_fraction(left.fraction, right.fraction));
+    if left.negative {
+        magnitude.reverse()
+    } else {
+        magnitude
+    }
+}
+
+/// 小数位逐位比（右侧缺位按 `0` 补，所以 `1.5` 与 `1.50` 相等）
+fn compare_fraction(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let length = left.len().max(right.len());
+    for index in 0..length {
+        let left = left.as_bytes().get(index).copied().unwrap_or(b'0');
+        let right = right.as_bytes().get(index).copied().unwrap_or(b'0');
+        match left.cmp(&right) {
+            Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    Ordering::Equal
 }
 
 /// 格的数值视图（排序用）：`Int` / `Float` 原生，`Text` 按旧的 `parse::<f64>` 口径兜底

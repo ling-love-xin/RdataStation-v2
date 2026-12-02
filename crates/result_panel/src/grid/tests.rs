@@ -1295,6 +1295,70 @@ fn sorting_is_numeric_when_the_values_look_numeric() {
     );
 }
 
+/// DECIMAL 文本排序按十进制精确比：超过 f64 有效位的两个不同数不能判成相等，
+/// 负数方向、尾随零、前导零与前缀符号都要按数值语义归一。
+#[test]
+fn decimal_text_sorting_is_exact_beyond_f64_precision() {
+    use std::cmp::Ordering;
+    // 两个数 f64 会并成同一个值（精度只剩 15~17 位），十进制比较必须分出先后
+    assert_eq!(
+        compare_cells(
+            Some(&text_cell("12345678901234567890.1")),
+            Some(&text_cell("12345678901234567890.2")),
+        ),
+        Ordering::Less
+    );
+    assert_eq!(
+        compare_cells(
+            Some(&text_cell("99999999999999999999")),
+            Some(&text_cell("100000000000000000000")),
+        ),
+        Ordering::Less,
+        "整数位长度先比，不能靠 f64"
+    );
+    // 归一：1.50 == 1.5、007 == 7、.5 == 0.5、-0 == 0
+    assert_eq!(
+        compare_cells(Some(&text_cell("1.50")), Some(&text_cell("1.5"))),
+        Ordering::Equal
+    );
+    assert_eq!(
+        compare_cells(Some(&text_cell("007")), Some(&text_cell("7"))),
+        Ordering::Equal
+    );
+    assert_eq!(
+        compare_cells(Some(&text_cell(".5")), Some(&text_cell("0.5"))),
+        Ordering::Equal
+    );
+    assert_eq!(
+        compare_cells(Some(&text_cell("-0.00")), Some(&text_cell("0"))),
+        Ordering::Equal
+    );
+    // 负数：绝对值大的更小；-10 < -2
+    assert_eq!(
+        compare_cells(Some(&text_cell("-10")), Some(&text_cell("-2"))),
+        Ordering::Less
+    );
+    assert_eq!(
+        compare_cells(Some(&text_cell("-1.25")), Some(&text_cell("1.25"))),
+        Ordering::Less
+    );
+    // 小数位逐位、右侧补零
+    assert_eq!(
+        compare_cells(Some(&text_cell("0.123456789012345678901")), Some(&text_cell("0.123456789012345678902"))),
+        Ordering::Less
+    );
+    // 非纯十进制（指数 / 千分位）仍走旧的 f64 / 文本口径，不被误判
+    assert_eq!(
+        compare_cells(Some(&text_cell("1e3")), Some(&text_cell("999"))),
+        Ordering::Greater
+    );
+    assert_eq!(
+        compare_cells(Some(&text_cell("1,000")), Some(&text_cell("999"))),
+        Ordering::Less,
+        "千分位不是数值，按字符串比"
+    );
+}
+
 /// 【B15】筛选与排序叠在一起：先筛后排，两者都只动视图
 #[test]
 fn filter_and_sort_stack_on_the_same_view() {
