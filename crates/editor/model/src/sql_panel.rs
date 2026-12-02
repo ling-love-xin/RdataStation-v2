@@ -50,6 +50,45 @@ impl PanelRow {
     }
 }
 
+/// 血缘节点的语义类别（对应 `rds-sql` 的 `ColumnNodeKind`；模型层不依赖 sql crate）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineageKind {
+    /// 输出列（图的根）
+    Output,
+    /// 中间表达式 / 聚合
+    Expression,
+    /// 基表列（叶子）
+    Source,
+}
+
+/// 血缘图节点：名字 + 一句说明 + 类别。**不含坐标**，布局是渲染层的职责
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageNodeView {
+    pub label: String,
+    pub note: String,
+    pub kind: LineageKind,
+}
+
+/// 一条有向边，`from` / `to` 是 [`LineageGraphView::nodes`] 的下标
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineageEdgeView {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// 一张可画的血缘图（节点 + 边）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageGraphView {
+    pub nodes: Vec<LineageNodeView>,
+    pub edges: Vec<LineageEdgeView>,
+}
+
+impl LineageGraphView {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
 /// 一份面板快照
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlPanelState {
@@ -59,6 +98,8 @@ pub struct SqlPanelState {
     pub rows: Vec<PanelRow>,
     /// 追加的只读文本（血缘的 mermaid 源码；资源清单不用）
     pub detail: Option<String>,
+    /// 可选的图（血缘有结构时给；资源清单不给）
+    pub graph: Option<LineageGraphView>,
     /// 空清单的原因（解析失败 / 需要目录 / 光标不在列上）
     pub problem: Option<String>,
 }
@@ -70,6 +111,7 @@ impl SqlPanelState {
             summary: summary.into(),
             rows: Vec::new(),
             detail: None,
+            graph: None,
             problem: None,
         }
     }
@@ -84,6 +126,11 @@ impl SqlPanelState {
         self
     }
 
+    pub fn with_graph(mut self, graph: LineageGraphView) -> Self {
+        self.graph = Some(graph);
+        self
+    }
+
     pub fn with_problem(mut self, problem: impl Into<String>) -> Self {
         self.problem = Some(problem.into());
         self
@@ -91,7 +138,7 @@ impl SqlPanelState {
 
     /// 没有可摆的行（此时看 `problem` 说明原因）
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.rows.is_empty() && self.graph.is_none()
     }
 }
 
@@ -118,6 +165,30 @@ mod tests {
         assert!(state.is_empty(), "没有行时 is_empty 为真");
         assert!(state.problem.is_some(), "空态必须给原因");
         assert_eq!(state.detail, None);
+    }
+
+    #[test]
+    fn a_graph_makes_the_panel_non_empty_without_rows() {
+        let state = SqlPanelState::new(SqlPanelKind::Lineage, "amount ← SUM(amount)").with_graph(
+            super::LineageGraphView {
+                nodes: vec![
+                    super::LineageNodeView {
+                        label: "amount".into(),
+                        note: "输出列".into(),
+                        kind: super::LineageKind::Output,
+                    },
+                    super::LineageNodeView {
+                        label: "amount".into(),
+                        note: "基表 · orders".into(),
+                        kind: super::LineageKind::Source,
+                    },
+                ],
+                edges: vec![super::LineageEdgeView { from: 0, to: 1 }],
+            },
+        );
+        assert!(state.rows.is_empty());
+        assert!(!state.is_empty(), "有图就不算空");
+        assert_eq!(state.graph.as_ref().map(|g| g.edges.len()), Some(1));
     }
 
     #[test]

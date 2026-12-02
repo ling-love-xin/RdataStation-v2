@@ -516,6 +516,119 @@ fn lineage_graph_with(
 }
 
 // ===========================================================================
+// 3.6 结构化血缘图（给界面画图；只到"节点 + 边"，不含像素）
+// ===========================================================================
+
+/// 血缘节点的语义类别（界面按它分色；不含坐标）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnNodeKind {
+    /// 输出列（图的根）
+    Output,
+    /// 中间表达式 / 聚合 / 子查询列
+    Expression,
+    /// 基表列（叶子；`source` 是它所在的表 / CTE）
+    Source,
+}
+
+/// 血缘图的一个节点
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnNode {
+    /// 节点名（`total` / `SUM(amount)` / `amount`）
+    pub name: String,
+    /// 所属来源（表 / CTE 名；表达式节点为空）
+    pub source: Option<String>,
+    /// 距离输出列几跳（0 = 输出列本身）
+    pub depth: usize,
+    pub kind: ColumnNodeKind,
+}
+
+/// 一条有向边：`from` 依赖 `to`（`from` 更靠近输出列，`to` 更靠近源头）
+///
+/// 用下标而不是节点名：同名节点可能出现在不同表上（`a.id` / `b.id`），
+/// 按名字连边会把两条独立的链并成一条。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnEdge {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// 一条列血缘的**图**——保留上游的树形，不拍平
+///
+/// `lineage_of_column` 的扁平出口仍在（逐行列表要它），但画图必须用这份：
+/// `SUM(amount * qty)` 有两个上游，拍平后两个源头会变成顺序两行、汇合关系丢失。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnLineage {
+    /// 起点列名（点「血缘」时光标所在的那一列）
+    pub column: String,
+    pub nodes: Vec<ColumnNode>,
+    pub edges: Vec<ColumnEdge>,
+}
+
+impl ColumnLineage {
+    /// 源头所在的表 / CTE（去重，按出现顺序）
+    pub fn sources(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for node in &self.nodes {
+            if let Some(source) = &node.source {
+                if !out.contains(source) {
+                    out.push(source.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 列级血缘图（保留树形）
+pub fn column_lineage(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    tables: &[TypedTable],
+) -> Result<ColumnLineage, String> {
+    let graph = lineage_graph_with(sql, dialect, column, &SliceCatalog(tables))?;
+    Ok(structured_lineage(&graph.node, column))
+}
+
+fn structured_lineage(root: &LineageNode, column: &str) -> ColumnLineage {
+    let mut out = ColumnLineage {
+        column: column.to_string(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+    };
+    walk_lineage(root, None, &mut out);
+    out
+}
+
+fn walk_lineage(node: &LineageNode, parent: Option<usize>, out: &mut ColumnLineage) {
+    let index = out.nodes.len();
+    let kind = match parent {
+        // 根永远是输出列：它的 `source_name` 可能指向子查询，但语义仍是"被查的那一列"
+        None => ColumnNodeKind::Output,
+        // 叶子 + 有来源 = 真正落到表上的那一段；还有下游说明是 CTE / 子查询里的列
+        Some(_) if node.downstream.is_empty() && node.source_name.is_some() => {
+            ColumnNodeKind::Source
+        }
+        Some(_) => ColumnNodeKind::Expression,
+    };
+    out.nodes.push(ColumnNode {
+        name: node.name.clone(),
+        source: node.source_name.clone(),
+        depth: node.depth,
+        kind,
+    });
+    if let Some(parent) = parent {
+        out.edges.push(ColumnEdge {
+            from: parent,
+            to: index,
+        });
+    }
+    for child in &node.downstream {
+        walk_lineage(child, Some(index), out);
+    }
+}
+
+// ===========================================================================
 // 4. AST 差异
 // ===========================================================================
 

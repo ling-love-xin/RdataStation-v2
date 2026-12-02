@@ -282,6 +282,42 @@ fn lineage_works_without_catalog_for_expression_columns() {
 }
 
 #[test]
+fn column_lineage_keeps_the_merge_instead_of_flattening_it() {
+    let lineage = column_lineage(
+        "SELECT SUM(amount * qty) AS total FROM orders",
+        SqlDialect::Ansi,
+        "total",
+        &[],
+    )
+    .expect("SUM 有两个上游，结构应可算");
+
+    assert_eq!(lineage.column, "total");
+    assert_eq!(
+        lineage.nodes[0].kind,
+        ColumnNodeKind::Output,
+        "根永远是输出列：{:?}",
+        lineage.nodes
+    );
+    assert_eq!(
+        lineage.nodes.len(),
+        lineage.edges.len() + 1,
+        "树形：边 = 节点 - 1（有共享节点说明拍平了）"
+    );
+    // 汇合关系是扁平出口（`LineageStep` 逐行列表）一定会丢的那部分：
+    // `total` 同时吃 `amount` 与 `qty`，两条边都从根出发
+    let mut children = std::collections::BTreeMap::new();
+    for edge in &lineage.edges {
+        *children.entry(edge.from).or_insert(0) += 1;
+    }
+    assert_eq!(
+        children.get(&0),
+        Some(&2),
+        "SUM(amount * qty) 应分叉成两条边：{:?}",
+        lineage.edges
+    );
+}
+
+#[test]
 fn optimize_runs_whole_pipeline() {
     let sql = optimize_sql(
         "SELECT 1 + 2 AS n, id FROM (SELECT id FROM orders WHERE 1 = 1) t",

@@ -6,8 +6,16 @@
 //   - 光标定位按**字符偏移**（内核 `cursor_offsets` 的口径，与 `insert_template` 同一套）。
 //   - 只产出 `SqlPanelState`：渲染在 ui、对话框在 app。
 
-use editor_model::sql_panel::{PanelRow, SqlPanelKind, SqlPanelState};
-use rds_sql::{SqlDialect, lineage_diagram, lineage_of_column, scope_report};
+use editor_model::sql_panel::{
+    LineageEdgeView, LineageGraphView, LineageKind, LineageNodeView, PanelRow, SqlPanelKind,
+    SqlPanelState,
+};
+use rds_sql::{
+    ColumnNodeKind, SqlDialect, column_lineage, lineage_diagram, lineage_of_column, scope_report,
+};
+
+/// 超过这个规模就不画图：血缘弹窗是"看一眼就关"，几十个节点的图在对话框里读不动
+const MAX_GRAPH_NODES: usize = 24;
 
 /// 光标处标识符 → 血缘面板（`offset` 是字符偏移）
 pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelState {
@@ -43,6 +51,12 @@ pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelS
             if let Ok(diagram) = lineage_diagram(sql, dialect, &column, &[]) {
                 state.detail = Some(diagram.mermaid);
             }
+            // 结构化图：清单是扁平出口，画图要保留汇合（SUM(amount * qty) 有两个上游）
+            if let Ok(lineage) = column_lineage(sql, dialect, &column, &[]) {
+                if lineage.nodes.len() <= MAX_GRAPH_NODES {
+                    state.graph = Some(graph_view(&lineage));
+                }
+            }
             state
         }
         Err(error) => {
@@ -60,6 +74,40 @@ pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelS
                 format!("静态追不到「{column}」的来源（穿透基表列需要该连接的表目录）：{error}"),
             )
         }
+    }
+}
+
+/// 语义图 → 面板视图（类型转换在这一层：`editor-model` 不依赖 `rds-sql`）
+fn graph_view(lineage: &rds_sql::ColumnLineage) -> LineageGraphView {
+    LineageGraphView {
+        nodes: lineage
+            .nodes
+            .iter()
+            .map(|node| LineageNodeView {
+                label: node.name.clone(),
+                note: match node.kind {
+                    ColumnNodeKind::Output => "输出列".to_string(),
+                    ColumnNodeKind::Expression => "表达式".to_string(),
+                    ColumnNodeKind::Source => match &node.source {
+                        Some(source) => format!("基表 · {source}"),
+                        None => "基表列".to_string(),
+                    },
+                },
+                kind: match node.kind {
+                    ColumnNodeKind::Output => LineageKind::Output,
+                    ColumnNodeKind::Expression => LineageKind::Expression,
+                    ColumnNodeKind::Source => LineageKind::Source,
+                },
+            })
+            .collect(),
+        edges: lineage
+            .edges
+            .iter()
+            .map(|edge| LineageEdgeView {
+                from: edge.from,
+                to: edge.to,
+            })
+            .collect(),
     }
 }
 
@@ -118,7 +166,7 @@ fn last_segment(column: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{identifier_at, last_segment, lineage_panel};
-    use editor_model::sql_panel::SqlPanelKind;
+    use editor_model::sql_panel::{LineageKind, SqlPanelKind};
     use rds_sql::SqlDialect;
 
     #[test]
@@ -158,6 +206,46 @@ mod tests {
         } else {
             assert_eq!(state.rows[0].label, "输出列");
         }
+    }
+
+    #[test]
+    fn a_lineage_panel_carries_a_drawable_graph() {
+        let text = "SELECT SUM(o.amount * o.qty) AS total FROM orders o";
+        let Some(at) = text.find("total") else {
+            panic!("文本里有 total")
+        };
+        let state = lineage_panel(text, at + 2, SqlDialect::Duckdb);
+        let Some(graph) = state.graph else {
+            panic!(
+                "有上游就必须给图（现清单 {} 行，problem={:?}）",
+                state.rows.len(),
+                state.problem
+            )
+        };
+        assert_eq!(graph.nodes[0].kind, LineageKind::Output, "根是输出列");
+        assert!(
+            graph.nodes.len() >= 2,
+            "SUM(amount * qty) 至少两个上游，实际 {} 个节点",
+            graph.nodes.len()
+        );
+        assert_eq!(
+            graph.edges.len(),
+            graph.nodes.len() - 1,
+            "树形：边 = 节点 - 1"
+        );
+        // 汇合：两条边从同一个父节点出发（扁平清单里这两跳只是顺序两行）
+        let mut children = std::collections::BTreeMap::new();
+        for edge in &graph.edges {
+            *children.entry(edge.from).or_insert(0_usize) += 1;
+        }
+        assert_eq!(
+            children.get(&0),
+            Some(&2),
+            "根应有两个孩子：{:?}",
+            graph.edges
+        );
+        // 空目录（无表结构）也必须有图：否则弹窗只剩两列清单，用户看不到汇合
+        assert!(graph.nodes.iter().any(|node| node.kind != LineageKind::Output));
     }
 
     #[test]

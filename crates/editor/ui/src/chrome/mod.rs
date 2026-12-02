@@ -21,6 +21,7 @@ pub mod language_picker;
 pub mod lsp_indicator;
 pub mod menu;
 pub mod mode_picker;
+pub mod sql_lineage_graph;
 pub mod sql_panel;
 pub mod status_bar;
 pub mod template_picker;
@@ -59,6 +60,12 @@ pub const STATUS_BAR_HEIGHT: f32 = 1.625;
 
 /// 工具栏与正文之间的分隔线粗细（物理 1px，不随字号缩放；与 `workbench_shell::ui::HAIRLINE` 同值）
 pub const CHROME_BORDER: Pixels = px(1.);
+
+/// 工具栏外层左右内距（0.5rem = 8px @16px 基准；与 `workbench_shell::ui::PANEL_TOOLBAR_PADDING` 同值）
+///
+/// 文字左缘 = 本值 + `Toolbar` 自带 `p_1`(4px) = 12px，与面板列表行 / 状态栏同一条线
+/// （`workbench_shell::ui::PANEL_TOOLBAR_TEXT_INSET`）。
+pub const TOOLBAR_PADDING: f32 = 0.5;
 
 /// 自定义工具栏面板宽（20rem = 320px @16px 基准，与旧库 `editor::support::ui::TOOLBAR_CUSTOMIZE_WIDTH` 同值）
 ///
