@@ -268,7 +268,11 @@ impl ResultPanel {
         };
         let grid = self.grid.read(cx);
         let delegate = grid.delegate();
-        let value = delegate.cell_text(row, col, cx);
+        // BLOB 的显示文本只有「(N 字节)」；值查看器要的是真字节的 hex（分页转储）
+        let value = match delegate.cell_value(row, col) {
+            Some(cell::CellValue::Bytes(blob)) if blob.inline().is_some() => blob.to_hex(),
+            _ => delegate.cell_text(row, col, cx),
+        };
         // 列名 / 类型：普通视图 = columns[col - 1]（col 含行号槽）；行号槽 / 转置
         // 给不出语义列名，标题只用位置
         let (name, type_name) = if col == 0 || self.transposed {
@@ -405,10 +409,18 @@ impl ResultPanel {
     }
 
     /// 【R1】当前选中单元格的显示文本（值详情页「复制」用；事件路径调用，render 不读）
+    ///
+    /// BLOB 有内联字节时复制 hex（与值查看器同一口径）；超阈值只剩 `(N 字节)`。
     pub fn selected_value_text(&self, cx: &App) -> Option<String> {
         let (row, col) = self.selection_pos?;
         let grid = self.grid.read(cx);
-        Some(grid.delegate().cell_text(row, col, cx))
+        let delegate = grid.delegate();
+        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col) {
+            if blob.inline().is_some() {
+                return Some(blob.to_hex());
+            }
+        }
+        Some(delegate.cell_text(row, col, cx))
     }
 
     /// 【保存值】当前选中格的待落盘内容（对齐 DBeaver「保存至文件…」
