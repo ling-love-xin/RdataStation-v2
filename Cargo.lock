@@ -8443,6 +8443,7 @@ dependencies = [
  "percent-encoding",
  "postgres-native-tls",
  "rand 0.10.3",
+ "rds-cell",
  "rds-connection",
  "rds-driver",
  "rds-exec-channel",
