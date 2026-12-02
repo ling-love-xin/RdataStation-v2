@@ -70,18 +70,20 @@ pub struct SettingsHost {
     /// 与 `projects_panel` 分开放：两者数据来源不同（列表是名册，设置块是当前
     /// 项目快照），宿主也要各自决定高度 / 占位（无项目时只画列表）。
     pub project_settings_panel: Option<PanelRender>,
-    /// 资源域的三个面板（`auth` / `network` / `env` 三节）。
+    /// 资源域的四个面板（`auth` / `network` / `env` / `vault` 四节）。
     ///
-    /// 为什么不 import：这三块是 `global.db` 的 CRUD 界面（属 `rds-connection-dialog`），
+    /// 为什么不 import：这四块是 `global.db` 的 CRUD 界面（属 `rds-connection-dialog`），
     /// 本 crate「不得反向依赖特性 crate」，故与 `projects_panel` 同法由宿主注入。
     /// 用 `PanelRenderWithNotify` 而不是 `PanelRender`：域内写操作完成后要宿主重绘。
     /// `None` = 该节仍出现在侧栏（页恒在），组内给一句占位说明。
     ///
-    /// 没有第四个「密钥来源」面板：`scope-and-reuse-rules.md` §9 U2 定不做第四类资源
-    /// （凭据只经认证档案解析），配置中心整页上的第四格是加密档选择，不进设置侧栏。
+    /// 第四叶 `vault_panel` 与前三叶不同：它不绑 `ManagerKind`，宿主注入的是加密档正文
+    /// （`ConfigCenterPage::open_vault()` + `render_body`）。它**不是**第四类可复用资源，
+    /// 只是把全局的加密档设置摆进侧栏（见 `scope-and-reuse-rules.md` §9 U2 的 2026-12-03 备注）。
     pub auth_panel: Option<PanelRenderWithNotify>,
     pub network_panel: Option<PanelRenderWithNotify>,
     pub env_panel: Option<PanelRenderWithNotify>,
+    pub vault_panel: Option<PanelRenderWithNotify>,
 }
 
 /// 设置页实体（宿主把本实体放在 overlay 层渲染）。
@@ -278,6 +280,7 @@ mod tests {
             auth_panel: None,
             network_panel: None,
             env_panel: None,
+            vault_panel: None,
         }
     }
 
