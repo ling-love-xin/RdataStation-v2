@@ -42,8 +42,9 @@ pub struct AnalysisRequest {
     pub sql: String,
     /// 桥接的行集列名（降级档猜型建表用；事实档直灌以 schema 为准）
     pub columns: Vec<String>,
-    /// 桥接的行集（**已字符串化**，与网格一致；`NULL` 是字面量；仅降级档使用）
-    pub rows: Vec<Vec<String>>,
+    /// 桥接的行集（**typed `Rows`，与结果条目共享页**；执行器按需逐格取文本，
+    /// 降级档才字符串化。`CellValue::Null` 与字面 `"NULL"` 由 `nulls` / 类型分开）
+    pub rows: crate::store::Rows,
     /// 【C8e】与 `rows` 同形的 NULL 真值位图（降级档桥接判空唯一依据；`Unknown` = 回落文本）
     pub nulls: ::shared::NullBits,
     /// 因为太大被截掉了多少行（0 = 没截）
@@ -176,7 +177,7 @@ pub fn request_for(
     AnalysisRequest {
         sql,
         columns: entry.columns.clone(),
-        rows: entry.rows.matrix_text(),
+        rows: entry.rows.clone(),
         // 【C8e】降级档桥接也带真值：字符串 `'NULL'` 不是空值
         nulls: entry.nulls.clone(),
         dropped_rows: 0,
@@ -245,6 +246,12 @@ mod tests {
             3,
         );
         assert_eq!(request.nulls.shape(), Some((2, 1)), "位图随请求走");
+        assert_eq!(request.rows.len(), 2);
+        assert_eq!(
+            request.rows.revision(),
+            entry.rows.revision(),
+            "桥接行集与结果条目共享同一份页（clone = 引用计数，不物化矩阵）"
+        );
         assert!(
             !request.nulls.is_null(0, 0, "NULL"),
             "第 1 行是字符串 'NULL'（位图说不空）"
