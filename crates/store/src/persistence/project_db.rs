@@ -15,7 +15,7 @@ use rusqlite::Connection as SqliteConnection;
 use tokio::sync::Mutex;
 
 use crate::migration::{MigrationManager, MigrationType};
-use crate::persistence::{auth_store, env_store, network_store};
+use crate::persistence::{env_store, network_store};
 use shared::error::{CommonError, CoreError, DatabaseError, StorageError};
 
 /// 等池归还连接的预算：超过就自愈补一条（见 `ProjectSqlitePool::acquire`）。
@@ -768,79 +768,6 @@ impl ProjectDatabaseManager {
         let sqlite = self.sqlite_pool.acquire().await?;
         let conn = sqlite.inner()?;
         env_store::delete_policy(conn, id)
-    }
-
-    // ========== 项目级认证配置管理 ==========
-
-    /// 在项目数据库中创建认证配置
-    pub async fn create_project_auth_config(
-        &self,
-        name: Option<&str>,
-        auth_type: &str,
-        auth_data: &str,
-    ) -> Result<auth_store::AuthConfig, CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        let id = format!(
-            "P_auth_{}",
-            uuid::Uuid::new_v4().to_string().replace('-', "")
-        );
-        let now = chrono::Utc::now().to_rfc3339();
-        let ac = auth_store::AuthConfig {
-            id: id.clone(),
-            name: name.map(|s| s.to_string()),
-            auth_type: auth_type.to_string(),
-            auth_data: auth_data.to_string(),
-            origin: Some("project".to_string()),
-            source_id: None,
-            snapshot_at: None,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        auth_store::create_auth_config(conn, &ac)?;
-        Ok(ac)
-    }
-
-    /// 列出项目数据库中的所有认证配置
-    pub async fn list_project_auth_configs(
-        &self,
-    ) -> Result<Vec<auth_store::AuthConfig>, CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        auth_store::list_auth_configs(conn, None)
-    }
-
-    /// 从项目数据库中删除认证配置
-    pub async fn delete_project_auth_config(&self, id: &str) -> Result<(), CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        auth_store::delete_auth_config(conn, id)
-    }
-
-    /// 更新项目数据库中的认证配置
-    pub async fn update_project_auth_config(
-        &self,
-        id: &str,
-        name: Option<&str>,
-        auth_type: &str,
-        auth_data: &str,
-    ) -> Result<(), CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let ac = auth_store::AuthConfig {
-            id: id.to_string(),
-            name: name.map(|s| s.to_string()),
-            auth_type: auth_type.to_string(),
-            auth_data: auth_data.to_string(),
-            origin: Some("project".to_string()),
-            source_id: None,
-            snapshot_at: None,
-            created_at: now.clone(), // keep original created_at, but AuthConfig has no way to know original
-            updated_at: now,
-        };
-        auth_store::update_auth_config(conn, &ac)?;
-        Ok(())
     }
 
     // ========== 项目级网络配置管理 ==========
