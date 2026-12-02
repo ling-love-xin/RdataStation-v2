@@ -1330,12 +1330,13 @@ impl ResultPanel {
             return;
         }
         self.group_sort = sort;
-        if let Some(mut snapshot) = self.group_snapshot.clone() {
-            let order = super::tabs::arrange_group_rows(&mut snapshot.1, sort);
+        if let Some(snapshot) = self.group_snapshot.clone() {
+            // 原始投影保持不动：每次换排序都从原始行序重算，不叠加上一轮的重排
+            let order = super::tabs::arrange_group_order(&snapshot.1, sort);
+            let rows = snapshot.1.reorder(&order);
             // 【C8f】位图与行同一套置换（否则重排后 NULL 落到别的行）
-            snapshot.4 = snapshot.4.gather_rows(&order);
-            self.group_snapshot = Some(snapshot.clone());
-            let (columns, rows, types, annotations, nulls) = snapshot;
+            let nulls = snapshot.4.gather_rows(&order);
+            let (columns, _original, types, annotations, _original_nulls) = snapshot;
             self.write_group_grid(columns, rows, types, annotations, nulls, cx);
         }
         cx.notify();

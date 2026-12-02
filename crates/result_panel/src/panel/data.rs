@@ -442,7 +442,7 @@ pub struct ResultPanel {
     /// `rebuildGrouping:249-265` 的 viewer 侧排序）。
     pub(crate) group_snapshot: Option<(
         Vec<String>,
-        Vec<Vec<String>>,
+        crate::store::Rows,
         Vec<Option<crate::store::ColumnType>>,
         Vec<Option<workbench_shell::model::ColumnAnnotation>>,
         // 【C8f】原始投影的 NULL 真值位图（排序口径切换时与行一起重排）

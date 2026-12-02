@@ -1853,30 +1853,46 @@ pub(crate) fn value_can_save_to_file(col_ix: usize, is_null: bool) -> bool {
 /// 对齐 DBeaver `GroupingResultsContainer.rebuildGrouping:249-265`：那边取下
 /// `RS_GROUPING_DEFAULT_SORTING` 后对分组结果**在 viewer 里排序**（不动 SQL）；
 /// 本仓同一性质——行进网格前按末列（函数列 `count`）或键列排，SQL 里不写 ORDER BY。
-/// 行形状 = `<分组键…>, <函数列>`，所以末列是计数。
-pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) -> Vec<usize> {
-    let count_of = |row: &[String]| {
-        row.last()
-            .and_then(|cell| cell.parse::<i64>().ok())
+///
+/// 返回「新第 i 行 = 旧第几行」；调用方据此 [`Rows::reorder`](crate::store::Rows::reorder)
+/// 并同步搬 NULL 位图（同 C8f 口径）。
+///
+/// 行形状 = `<分组键…>, <函数列>`，所以末列是计数；键比较读显示文本（NULL → `NULL`
+/// 字面，与网格所见一致），与旧文本档的排序结果对齐。
+pub(crate) fn arrange_group_order(
+    rows: &crate::store::Rows,
+    sort: GroupSort,
+) -> Vec<usize> {
+    let count_of = |row: usize| {
+        rows.row(row)
+            .and_then(|cells| cells.last())
+            .map(|cell| cell.as_grid_text().parse::<i64>().unwrap_or(0))
             .unwrap_or(0)
     };
-    let keys_of = |row: &[String]| row[..row.len().saturating_sub(1)].to_vec();
+    let keys_of = |row: usize| -> Vec<String> {
+        rows.row(row)
+            .map(|cells| {
+                cells[..cells.len().saturating_sub(1)]
+                    .iter()
+                    .map(cell::CellValue::as_grid_text)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let mut order: Vec<usize> = (0..rows.len()).collect();
     match sort {
         // 不排序 = 数据源给的顺序（DBeaver `RS_GROUPING_DEFAULT_SORTING=""`：不设排序）
         GroupSort::None => {}
-        GroupSort::Value => order.sort_by(|a, b| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b]))),
-        GroupSort::CountDesc => order.sort_by(|a, b| {
-            count_of(&rows[*b])
-                .cmp(&count_of(&rows[*a]))
-                .then_with(|| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b])))
-        }),
+        GroupSort::Value => {
+            let keys: Vec<Vec<String>> = (0..rows.len()).map(keys_of).collect();
+            order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
+        }
+        GroupSort::CountDesc => {
+            let keys: Vec<Vec<String>> = (0..rows.len()).map(keys_of).collect();
+            let counts: Vec<i64> = (0..rows.len()).map(count_of).collect();
+            order.sort_by(|a, b| counts[*b].cmp(&counts[*a]).then_with(|| keys[*a].cmp(&keys[*b])));
+        }
     }
-    if order.iter().enumerate().any(|(at, ix)| at != *ix) {
-        let src = std::mem::take(rows);
-        *rows = order.iter().map(|ix| src[*ix].clone()).collect();
-    }
-    // 【C8f】返回「新第 i 行 = 旧第几行」：调用方据此把 NULL 位图一起搬（行序≠原序就错位）
     order
 }
 

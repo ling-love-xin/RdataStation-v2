@@ -815,7 +815,7 @@ impl ResultPanel {
     pub fn set_group_projection(
         &mut self,
         columns: Vec<String>,
-        mut rows: Vec<Vec<String>>,
+        rows: crate::store::Rows,
         types: Vec<Option<crate::store::ColumnType>>,
         annotations: Vec<Option<workbench_shell::model::ColumnAnnotation>>,
         // 【C8f】这份投影的 NULL 真值（宿主回执里 `entry.nulls` 带下来；`Unknown` 退文本判据）
@@ -825,18 +825,22 @@ impl ResultPanel {
     ) {
         self.group_query = Some(sql);
         // 排序口径在客户端生效（DBeaver `rebuildGrouping:249-265` 也是 viewer 侧排序）
-        let order = super::tabs::arrange_group_rows(&mut rows, self.group_sort);
+        let order = super::tabs::arrange_group_order(&rows, self.group_sort);
+        // 只算行序、不物化矩阵；真要换序才由 Rows 重建一份（顺序没变则共享同一份页）
+        let sorted = rows.reorder(&order);
         // 行被重排了：位图必须按同一套置换搬，否则第 2 行的 NULL 算到第 1 行头上
+        // （快照里存的必须是**未置换**的原始位图，与原始行同一口径；否则下次换排序会二次置换）
+        let original_nulls = nulls.clone();
         let nulls = nulls.gather_rows(&order);
-        // 留一份原始投影：排序口径切换时据此重排重灌，不必再发一次查询
+        // 留一份**原始**投影（共用页，不按行复制）：排序口径切换时据此重排重灌，不必再发一次查询
         self.group_snapshot = Some((
             columns.clone(),
-            rows.clone(),
+            rows,
             types.clone(),
             annotations.clone(),
-            nulls.clone(),
+            original_nulls,
         ));
-        self.write_group_grid(columns, rows, types, annotations, nulls, cx);
+        self.write_group_grid(columns, sorted, types, annotations, nulls, cx);
     }
 
     /// 【D14 分组页】把一份投影真正写进页内网格（[`Self::set_group_projection`] 与
@@ -844,7 +848,7 @@ impl ResultPanel {
     pub(crate) fn write_group_grid(
         &mut self,
         columns: Vec<String>,
-        rows: Vec<Vec<String>>,
+        rows: crate::store::Rows,
         types: Vec<Option<crate::store::ColumnType>>,
         annotations: Vec<Option<workbench_shell::model::ColumnAnnotation>>,
         nulls: ::shared::NullBits,
