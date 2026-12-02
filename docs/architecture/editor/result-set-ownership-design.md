@@ -336,6 +336,16 @@ D1a 分刀推进，先把"能落、能按窗口取、能 typed 回读"的引擎�
   - 「结果内查找」（正则 / 全词）**不下推**：`row_matches_find` 依赖逐格文本，只在 SQL 筛出的候选集上 `rows_at` 物化判定，属边界物化，不会为一次查找把整表搬回 Rust。
   - 语义差异（**用户已同意显式标注**）：排序走 DuckDB collation、`NULLS LAST`（内存比较器把 NULL 置前）；筛选是 `lower(...) LIKE`，与 `find_in_cell` 的非 ASCII `to_lowercase` 不完全等价，但通配符按字面一致。
   - 验证：`spilled_grid_sort_and_filter_are_pushed_down`（600 行 × 3 列：无筛选恒等 600；列筛 `row-12` → 11 行；叠加 id 降序首末 129 / 12；全局词 `row-1` → 111 行，首末 199 / 1）。panel 566 / engine 417 全绿。提交 `6e260ffa`，合 main `371f7fc7`。
+- **D1a-2b（已落，构造口）**：`RowSource::for_entry(rows, columns, types, owner)`——估算 `行数 × 列数 × 32 B`，超过 `SPILL_THRESHOLD_BYTES = 96 MiB` 才落表；`spill_rows` 每批 10000 行灌 `tmp_q_`，中途失败先 `drop_table` 再**回退内存**并回一条 `大结果未落盘：…` 的降级原因（状态栏直接用），不把结果集变成错误。引擎侧新增 `ResultSpill::append_row_cells`（typed 行灌表，内部 `cell_to_json`：`Int/Float/Bool/Text/Null` 原样，`NaN/±Inf` 与 `Bytes` 落文本）。**本刀只给构造口，尚未接生产调用点**：`ResultEntry` / `GridPayload` 仍持全量 `Rows`。验证：`for_entry_switches_to_spill_only_over_threshold`（阈值内内存 / 超阈值落表且窗口逐格与内存一致 / 空列不建表 / 失败文案），panel 567 passed。提交 `5d2e25f0`，合 main `4857801b`。
+- **D1a-2c（下一步，接线刀，消费者清单）**：
+  1. `ResultEntry.rows: Rows` → `source: RowSource`（落表时 `rows` 置空，不再留第二份）；`row_count()` 读 `source.len()`。
+  2. 显示路径：`editor_result_view.rs` 的 `GridPayload{rows: item.rows.clone()}`（约 148、570、663 三处，`clone` 是全量复制）→ 改传 `RowSource`，面板 `set_data` 换成 `set_source`；对比栏同步走同一读口。
+  3. 取段 / 追加（`store.rs:215 append_row_matrix`）：落表档 `append_row_cells` + `len += n`，内存档不变。
+  4. 导出（`editor_result_io.rs` 共 12 处 `entry.rows`）：`duckdb_export_plan` / `duckdb_rows_chunk` 改吃 `&RowSource`（按批取窗口，天然流式）；`refetch_full` 路径不变（它本就重执行 SQL，与载体无关）。
+  5. 洞察（`AnalysisRequest.rows`）：落表档直接把 `spill.table()` 交给引擎，不物化；当前无生产调用点，随 2 一起改。
+  6. 编辑 / 保存值 / 值查看器：已走 `data_*` 读口与 `cell_value`，只需确认落表后原值取的是 `source` 而非 `entry.rows`。
+  7. 失败回退的提示落点：`ResultEntry` 带 `spill_degraded: Option<String>`，面板状态栏显示一次（不重复弹）。
+  验收口径：600 行小结果仍走内存档（行为零变化）；超阈值数据在 `debug` 下断言 `entry.rows.is_empty()`；导出 / 排序 / 筛选 / 编辑与内存档结果一致。
 - **D1a-2a-2（未做）**：网格 delegate 改持"页缓存 + 可见窗口"，滚动时按 `Rows::window` 预取；渲染期 `&self` 借用驻留页，淘汰只在 `&mut self` 时发生（借用检查器天然挡住"边读边换页"）。
   - **口径修正（2026-12-03）**：窗口缓冲区**只存 `CellValue`**（`Vec<Row>`，一页 500 行），不另存 `String` / `grid_text` 副本。渲染文本一律从窗口里的 `CellValue` **借出**（`CellValue::grid_text_cow` / `row_cell_grid_text_cow`，`Text` 借用、NULL 借常量、其它族现格式化）——**预生成一页字符串表 = 把单份数据变成双份**，正是 E/V 刀清掉的旧账，不能以"缓存提性能"的名义请回来。窗口是"唯一的那一份 Rust 副本"，不是全量之外的增量。
 - **D1a-2（未做，真正省内存的那刀）**：面板侧把权威 `Rows` 从"全量分页"改成"可见窗口 + 落表"，网格按页缓存、滚动预取。阻塞点是 `Rows` 的读口全是借用语义（`row() -> &[CellValue]`），表后端只能给拥有值；需要把网格 / 值查看器改成按页拥有读取，排序 / 筛选 / 对比等全量消费者改为调用 `ResultSpill` 的表上计算或在操作期间临时物化。这一刀不改截断口径（仍是 100 万 ∧ 256 MiB）。
