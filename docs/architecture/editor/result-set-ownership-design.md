@@ -278,11 +278,14 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | L | `2cc8b53e`（merge `8af9cd85`） | **文本档导出不再先物化整份矩阵**：`encode.rs` 引入 `RowSet::{Text, Typed}` 读口——`Typed` 直接 `&Rows` 逐格 `text_cow`（文本格借用、数值格现格式化），删 `RowTruth`；新增 `encode_typed(entry, format, table, key)`，app 的 SQL Updates 改走它，不再 `matrix_text()`。NULL 判据：typed 先认 `CellValue::Null`，非 Null 格再问位图（`Exact` 读位、`Unknown` 退回文本判据）——否则文本矩阵建出来的 entry 会把真 NULL 写成字面 `"NULL"` | panel 555 passed；app lib 41；集成 26+6+7+14+9 |
 | M | `eb57598b`（merge `b4d872cb`） | **DuckDB 导出不再整份物化 JSON 行**：engine `create_temp_table_internal` 拆出 `create_temp_table_shell`（建空表 + 登记）与 `insert_json_rows`（灌一批），新增 `export_rows_via_duckdb_batched(columns, types, row_count, batch_rows, rows_at, path, format)`；app `duckdb_view_rows` 换成 `duckdb_export_plan`（列序 + 列类型 + 每列 JSON 形态，类型扫 typed 行一遍算出、不分配字符串）与 `duckdb_rows_chunk`（只物化一批），两个调用点按 10000 行一批。列类型收紧：数字列出现过 `Float` 就 `DOUBLE`（`Int` 升宽），混族一律 `VARCHAR` | engine export_tests 4 passed（新增加批 5 行切 2/2/1 + NULL + BIGINT 不退化）；app lib 41；集成 26+6+7+14+9 |
 | N | `4bcf6cb4`（merge `fc45cddf`） | **文本档导出流式写盘**：五个编码器（CSV / JSON / INSERT / SQL Updates / WHERE）改成向 `&mut dyn Write` 边读 `RowSet` 边写；`encode()` / `encode_typed()` 签名不变、内部写到 Vec<u8>（不再两套逻辑），新增 `encode_typed_to` / `encode_to`；app `write_text_export`（File → BufWriter → 编码 → flush）接两条导出路径，`export_body` 降级为 `cfg(test)`。SQL Updates 流式版先扫键值算跳过行数，前缀与旧版逐字节一致 | panel 555 passed；app lib 41 + 新增「流式与 encode 逐字节一致」1 passed；集成 26+6+7+14+9 |
+| O | `5a7891e7`（merge `a9540510`） | **写回不再物化整份矩阵**：新增 `commit_updates_cells` 直接读 `Rows`，按 `pending_by_row` 的行号取键值（`grid_text_cow` + `CellValue::Null` / 位图判空）；旧 `commit_updates_rows` 保留为测试/手工矩阵兼容入口（转 `Rows` 后走同一份逻辑）；app 写回改传 `&entry.rows`。原先只要改几十格，也要先 `matrix_text()` 整份（1M 行 × 20 列 ≈ 数百 MB） | result_panel changes 24 passed（新增 typed 键用例）；app lib 42 passed |
+| P | `7b2fc912`（merge `edb0a59d`） | **分组页投影改吃 typed `Rows`**：`set_group_projection` / `write_group_grid` 收 `Rows`（网格 `set_data` 直接接页指针），宿主不再 `matrix_text()`、面板不再 clone 文本给快照；新增 `Rows::reorder`（行序未变返回 clone 共享页，真变才重建一份）；`arrange_group_order` 取代 `arrange_group_rows`（只算行序、不改矩阵）；快照固定存**原始行 + 未置换位图**，每次换排序从原始口径重算。顺带修一个真 bug：旧实现快照里存的是「已置换位图 + 已排序行」，二次换序会把 NULL 算到隔壁分组 | result_panel 556 passed（分组位图对齐用例覆盖两次换序）；app lib 42 passed |
 
 **C4 之后的复制面**：
 
 - 主网格与 `ResultEntry` 共享同一 `Rows`（`clone` = 引用计数），层间**零整份复制**；单元格文本按格取（文本格借用），不再有"整集常驻第二份文本"；
-- 对比栏 / 分组页 / 输出视图各自仍会 `matrix_text()` 一份——它们是"另一份结果"或"排序后的投影"，与主网格不同源；真要收敛需先把分组投影改成 `Rows` 页重排（D 档）；
+- 分组页投影也已 typed（P 刀）：宿主 move `entry.rows` 进面板，快照与网格共享页；只有切换排序口径且行序真变时 `Rows::reorder` 重建一份；写回归属于主结果集，走 typed 键读取（O 刀）；对比栏 / 输出视图仍是"另一份结果"的边界投影，按需物化；
+- 分析桥接（`analysis::request_for`）目前**无生产调用点**（只有测试），其 `matrix_text()` 不在运行时热路径；等洞察端口真正接线时再按 typed 口径接；
 - 编辑 overlay 已与 typed 基座对齐：`edits` 是独立一层（`Option<CellValue>`），渲染 / 复制 overlay 优先，基座保持原快照——提交成功后仍显示改后值（库里已写、本地不重查），重查刷新才换成新快照；
 - 导出 / 写回尚未合并 overlay（导出走 typed 基座 `Rows`，不读 overlay；写回以 `ChangeSet` 原文为准，两条口径当前一致）；
 - 导出 / 剪贴板 / 洞察端口仍属**边界**：文本档已**流式写盘**（编码器直接写 `BufWriter`，正文不整份驻内存，N 刀）、编码器逐格读 typed 行（L 刀）；剪贴板 / 洞察仍按边界物化一份文本；导出**与渲染无关**——列序 = SQL 逻辑序，调序 / 隐藏 / 滚动 / 未提交编辑都不影响导出内容（H 刀）；导出**也不以已抓行为界**——只读 SQL 会重执行取全量（I 刀），写语句不重跑；
