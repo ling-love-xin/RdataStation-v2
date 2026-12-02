@@ -67,6 +67,19 @@ impl BlobRef {
     pub fn is_len_only(&self) -> bool {
         self.data.is_none()
     }
+
+    /// 内联字节的十六进制文本（值查看器 hex 转储用；超阈值没有内容，返回空串）
+    pub fn to_hex(&self) -> String {
+        let Some(bytes) = self.inline() else {
+            return String::new();
+        };
+        let mut text = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(text, "{byte:02x}");
+        }
+        text
+    }
 }
 
 impl Serialize for BlobRef {
@@ -220,12 +233,14 @@ mod tests {
         let small = BlobRef::new(vec![1, 2, 3]);
         assert_eq!(small.len(), 3);
         assert_eq!(small.inline(), Some([1u8, 2, 3].as_slice()));
+        assert_eq!(small.to_hex(), "010203");
         assert!(!small.is_len_only());
 
         let large = BlobRef::new(vec![7u8; BLOB_INLINE_LIMIT + 1]);
         assert_eq!(large.len(), BLOB_INLINE_LIMIT + 1);
         assert_eq!(large.inline(), None);
         assert!(large.is_len_only());
+        assert_eq!(large.to_hex(), "", "没有内容就没有 hex 可显示");
 
         // wire 形态仍是长度数字，读回来只有长度
         let wire = serde_json::to_string(&CellValue::Bytes(small)).expect("序列化");
