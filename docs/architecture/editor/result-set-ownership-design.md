@@ -282,6 +282,7 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | P | `7b2fc912`（merge `edb0a59d`） | **分组页投影改吃 typed `Rows`**：`set_group_projection` / `write_group_grid` 收 `Rows`（网格 `set_data` 直接接页指针），宿主不再 `matrix_text()`、面板不再 clone 文本给快照；新增 `Rows::reorder`（行序未变返回 clone 共享页，真变才重建一份）；`arrange_group_order` 取代 `arrange_group_rows`（只算行序、不改矩阵）；快照固定存**原始行 + 未置换位图**，每次换排序从原始口径重算。顺带修一个真 bug：旧实现快照里存的是「已置换位图 + 已排序行」，二次换序会把 NULL 算到隔壁分组 | result_panel 556 passed（分组位图对齐用例覆盖两次换序）；app lib 42 passed |
 | Q | `75d4d51d`（merge `d05eadc4`） | **删行写回也不再物化整份网格**：新增 `commit_deletes_cells`，按 `deleted` 行号现读 `Rows` 键值（`CellValue::Null` / 位图 / 文本判据三档）；旧 `commit_deletes_rows` 保留为测试/手工矩阵兼容入口；app 删行改传 `&entry.rows` + `Some(&entry.nulls)`。原先删几十行也要先 `matrix_grid_text()` 整份（O 刀同类的漏点） | result_panel 557 passed（新增 typed 删行用例：Int 键 / 真 NULL 跳过 / 字面 "NULL" 靠位图照常生成）；app lib 42；app 集成 20 个 test binary 全绿 |
 | R | `57c0a291`（merge `a16fac5f`） | **分析桥接改持 typed `Rows`**：`AnalysisRequest.rows` 由 `Vec<Vec<String>>` 改为 `Rows`，`request_for` 传 `entry.rows.clone()`（共享页，不物化矩阵）；执行侧按需逐格取文本，降级档才格式化。虽然当前仍无生产调用点，但先把接口钉成零复制口径，避免将来接线时再引入一份整集文本 | result_panel 557 passed（新增断言：桥接 `rows.revision()` 与 entry 相同，证明确实共享页） |
+| S | `45907715`（merge `6140317c`） | **DuckDB 导出保住声明类型（类型保真第一刀，不动载体）**：临时表仍按值的物理形态建（`VARCHAR` / `BIGINT` / `DOUBLE` / `BOOLEAN`），`COPY` 时按 `entry.column_types`（驱动原始类型名 + `ColumnKind`）生成投影 `CAST`——`DECIMAL` 按 `numeric(p,s)` 校验整数位/小数位、`DATE` / `TIME` / `TIMESTAMP` 按 chrono 校验（带时区落 `TIMETZ` / `TIMESTAMPTZ`）。值不规矩（千分位、超精度、MySQL 时长）→ 整列不 CAST、保留 `VARCHAR`，**不让 DuckDB 静默舍入、也不让一格脏文本整单失败**。`copy_table_to_file` 接受可选投影，`export_rows_via_duckdb_batched` 透传，app 两个 DuckDB 导出入口都从 `entry.column_types` 生成 | app lib 43 passed（新增 plan CAST：四类型 / 千分位回落 / 超精度回落）；engine export_tests 5 passed（真实 Parquet schema：`DECIMAL(10,2)` / `DATE`，值经 `CAST` 回 `VARCHAR` 仍在、NULL 仍 NULL） |
 
 **C4 之后的复制面**：
 
@@ -294,5 +295,15 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 - Parquet / XLSX 不再由编辑器自己拼文件，而是把行交 DuckDB `COPY`（引擎侧建空表 → 按批灌数 → 导出 → DROP）：列类型由 typed 行扫一遍算出、行按 10000 行一批现转现灌，峰值与结果集总量解耦（M 刀）；类型按来源 `CellValue` 族决定（历史文本回执的列只能落 `VARCHAR`，typed 结果的真数值列落 `BIGINT` / `DOUBLE`）。
 
 D 档原目标（packed 文本 64–128 MiB / 100 万行或 256 MiB 落盘 / 窗口读）**需重估**：packed 文本只保留列级类型，会丢掉逐格 `CellValue` 的数值 / NULL 语义，与"直接 `CellValue`"的已拍板口径冲突；而落盘闸门在引擎 `fetch_exec` 已有 100 万行 ∧ 256 MiB（超限截断）。因此 D 的优先项应是**结果集落 DuckDB + 按行号窗口读**（大结果不驻 Rust 堆），packed 文本档默认不做，除非实测证明内存收益值得牺牲类型保真。
+
+### 10.1 类型保真（S 刀口径，后续分刀）
+
+现状：**驱动把 DECIMAL / 日期时间都先转成文本**（PG `PgNumeric`、MySQL `Value::Date`、SQLite 动态类型皆如此），`CellValue` 只有 `Int / Float / Bool / Text / Null / Bytes` 六档。列**语义**类型已经在 `ColumnType { name, kind }` 里（`ColumnKind::parse`），所以保真不必先改载体：
+
+1. **导出侧先用列声明的类型**（S 刀已落）：按 `ColumnType` 给 `COPY` 加 `CAST`，Parquet / XLSX 的 schema 拿到真 `DECIMAL` / `DATE` / `TIMESTAMP`；校验不过就退回 `VARCHAR`，不猜、不静默舍入。
+2. **单元格侧暂不加 `Decimal(String)` 等变体**：加了也没有消费者（网格样式已按 `ColumnKind` 决定对齐、导出文本口径与 `Text` 相同），只会扩大 `CellValue` 的匹配面。等出现真消费者（如按 DECIMAL 精确排序、洞察按类型推断）再加，避免"先扩变体再补用途"。
+3. **A 到 D 的边界仍在**：`analyze` / 洞察如果直接从 `Rows` 建 DuckDB 临时表，同样按 `ColumnType` `CAST`（同一条规则），不另写一套推断。
+4. **已知未覆盖**：JSON 列仍是 `VARCHAR`（DuckDB 的 JSON 逻辑类型在 Parquet 里表达不稳定）；`Bytes` 仍只有长度（`BlobRef` 未落）；DECIMAL 列排序仍走 `parse::<f64>`（>15 位有效数字可能乱序）；MySQL `TIME` 的时长形态（`838:59:59`）不 CAST。
+
 
 
