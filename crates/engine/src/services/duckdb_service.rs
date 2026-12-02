@@ -367,6 +367,102 @@ impl DuckDbService {
 
         Ok((col_names, rows))
     }
+
+    /// 同 [`Self::query_duckdb`]，但每格产出 typed [`cell::CellValue`]。
+    ///
+    /// 结果集落表后的窗口回读必须走这条：JSON 那条线只能"内容不丢"——
+    /// BLOB 会变成 `0x…` 文本、`NaN` / `Infinity` 会落成 `NULL`。回填结果集要的是
+    /// 原类型语义，所以 BLOB 还原 `BlobRef`、非有限浮点保留 `Float`、DECIMAL / 日期时间
+    /// 仍是规范文本（与驱动给的口径一致）。
+    pub fn query_duckdb_typed(
+        conn: &mut duckdb::Connection,
+        sql: &str,
+    ) -> Result<(Vec<String>, Vec<Vec<cell::CellValue>>), CoreError> {
+        let mut stmt = conn.prepare(sql).map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "DuckDB prepare failed: {}",
+                e
+            )))
+        })?;
+        // 与 `query_duckdb` 同一时序约束：先执行，再读列名（详见那里的注释）
+        let mut query_rows = stmt.query([]).map_err(|e| {
+            CoreError::common(CommonError::General(format!("DuckDB query failed: {}", e)))
+        })?;
+        let col_names = query_rows
+            .as_ref()
+            .map(|statement| statement.column_names())
+            .unwrap_or_default();
+        let col_count = col_names.len();
+
+        let mut rows = Vec::new();
+        while let Some(row) = query_rows.next().map_err(|e| {
+            CoreError::common(CommonError::General(format!("DuckDB row error: {}", e)))
+        })? {
+            let mut values = Vec::with_capacity(col_count);
+            for i in 0..col_count {
+                let v: duckdb::types::Value = row.get(i).map_err(|e| {
+                    CoreError::common(CommonError::General(format!("DuckDB cell error: {}", e)))
+                })?;
+                values.push(duckdb_value_to_cell(&v));
+            }
+            rows.push(values);
+        }
+
+        Ok((col_names, rows))
+    }
+}
+
+/// `duckdb::Value` → [`cell::CellValue`]（结果集回读的 typed 口径）。
+///
+/// 与 [`duckdb_value_to_json`] 的分工：那个是给"人看的矩阵 / 导出"用的，允许把 BLOB
+/// 折成十六进制文本；这个是给**回填结果集**用的，必须保住可逆向的类型：
+/// - BLOB → `Bytes(BlobRef)`（≤1 MiB 内联，超出只记长度，与 V 刀同一口径）；
+/// - `NaN` / `Infinity` → `Float`（JSON 表示不了非有限浮点，落 JSON 会变 `NULL`）；
+/// - HUGEINT / 超 `i64` 的 UNSIGNED → `Text`（不静默截断）；
+/// - DECIMAL / DATE / TIME / TIMESTAMP → 规范文本（驱动原本也是文本，语义一致）。
+pub fn duckdb_value_to_cell(v: &duckdb::types::Value) -> cell::CellValue {
+    use cell::CellValue;
+    match v {
+        duckdb::types::Value::Null => CellValue::Null,
+        duckdb::types::Value::Boolean(b) => CellValue::Bool(*b),
+        duckdb::types::Value::TinyInt(n) => CellValue::Int(i64::from(*n)),
+        duckdb::types::Value::SmallInt(n) => CellValue::Int(i64::from(*n)),
+        duckdb::types::Value::Int(n) => CellValue::Int(i64::from(*n)),
+        duckdb::types::Value::BigInt(n) => CellValue::Int(*n),
+        duckdb::types::Value::HugeInt(n) => CellValue::Text(n.to_string()),
+        duckdb::types::Value::UTinyInt(n) => CellValue::Int(i64::from(*n)),
+        duckdb::types::Value::USmallInt(n) => CellValue::Int(i64::from(*n)),
+        duckdb::types::Value::UInt(n) => CellValue::Int(i64::from(*n)),
+        duckdb::types::Value::UBigInt(n) => match i64::try_from(*n) {
+            Ok(value) => CellValue::Int(value),
+            Err(_) => CellValue::Text(n.to_string()),
+        },
+        duckdb::types::Value::UHugeInt(n) => CellValue::Text(n.to_string()),
+        duckdb::types::Value::Float(f) => CellValue::Float(f64::from(*f)),
+        duckdb::types::Value::Double(f) => CellValue::Float(*f),
+        duckdb::types::Value::Decimal(decimal) => CellValue::Text(decimal.to_string()),
+        duckdb::types::Value::Date32(days) => CellValue::Text(date32_text(*days)),
+        duckdb::types::Value::Time64(unit, value) => {
+            CellValue::Text(time64_text(*unit, *value))
+        }
+        duckdb::types::Value::Timestamp(unit, value) => {
+            CellValue::Text(timestamp_text(*unit, *value))
+        }
+        duckdb::types::Value::Text(s) => CellValue::Text(s.clone()),
+        duckdb::types::Value::Blob(bytes) => {
+            CellValue::Bytes(cell::BlobRef::new(bytes.clone()))
+        }
+        duckdb::types::Value::Enum(s) => CellValue::Text(s.clone()),
+        // 列表 / 结构 / 区间等在上层没有对应变体：给可读文本，不静默变 NULL
+        duckdb::types::Value::List(_)
+        | duckdb::types::Value::Array(_)
+        | duckdb::types::Value::Struct(_)
+        | duckdb::types::Value::Map(_)
+        | duckdb::types::Value::Union(_)
+        | duckdb::types::Value::Interval { .. }
+        | duckdb::types::Value::Geometry(_) => CellValue::Text(format!("{:?}", v)),
+        _ => CellValue::Null,
+    }
 }
 
 /// `QueryResult` → 建 DuckDB 临时表用的行（**进程内直读 Arrow `batches`**）。

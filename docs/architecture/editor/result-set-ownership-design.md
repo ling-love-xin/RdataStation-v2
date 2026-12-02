@@ -313,10 +313,19 @@ D 档要解决的三件事（不是"更快"）：
 
 **容量探针（2026-12-03，`crates/engine/tests/duckdb_export_probe.rs::window_read_latency_on_half_million_rows`）**：50 万 × 20 的 DuckDB 临时表，建表 141 ms；取 500 行——`rowid` 区间 250k 处 6.7 ms、499k 处 5.2 ms；`LIMIT/OFFSET` 0 处 8.2 ms、250k 处 11.9 ms、499k 处 13.9 ms（含 `query_duckdb` 的 JSON 物化）。结论：窗口读可用，但尾部 `OFFSET` 已接近一帧预算（16 ms），**表后端必须走 `rowid` 区间 + 预取，不能直接 `OFFSET`**。
 
-D1a 分两刀，先把"能落、能按窗口取"的引擎原语做实：
+**竞品口径（2026-12-03 读源码核实，不是"都下发"）**：
 
-- **D1a-1（已落）**：`engine::analysis::result_set::ResultSpill` —— 建空表（列类型显式给，缺省 `VARCHAR`）→ 逐批追加 → `row_count` → `rowid` 窗口取 → 定向回收；表落 `tmp_q_`，TTL / 上限 / 按来源清理照旧。engine 422 passed。
+- **DBeaver**：`OrderingStrategy` 三档 `SMART / CLIENT_SIDE / SERVER_SIDE`，默认 `SMART`；`ResultSetViewer.toggleSortOrder` 里 `SMART` 的判据是 `isHasMoreData()`——**还有更多数据才走服务端**（`refreshData` 重新执行），全量已在手里就 `reorderLocally`。走服务端前若结果集原本没有 `ORDER BY`，会弹确认框。
+- **DBDelve**：`AGENTS.md` 写明同一分界——"A view sorted in memory reorders the rows it holds and writes nothing"，服务端排序则是把 `ORDER BY` **拼进用户可见的 SQL 缓冲**，且"switching it to the server is an ask"。
+- 共同点：**全量在内存 = 本地重排；还有更多数据 = 下发，且下发是显式/可见的**。没有一家在"全量已抓取"时默认改写源查询。
+
+对我们的启示：落表后"还有更多数据"这个条件成立，但下发的目标不应该是源库 SQL（会改用户语句、还要重跑），而应是**本地 DuckDB 的 spill 表**——`ORDER BY` / `WHERE` 只作用于过程产物，不碰源库。代价是排序语义切到 DuckDB 的 collation，与 T/U 刀的精确比较不同；这条必须作为"落表模式"的显式口径，而不是悄悄换掉。
+
+D1a 分刀推进，先把"能落、能按窗口取、能 typed 回读"的引擎原语做实：
+
+- **D1a-1（已落）**：`engine::analysis::result_set::ResultSpill` —— 建空表（列类型显式给，缺省 `VARCHAR`）→ 逐批追加 → `row_count` → `rowid` 窗口取 → 定向回收；表落 `tmp_q_`，TTL / 上限 / 按来源清理照旧。engine 落表用例 6 passed（当次全量 422）。
 - **D1a-2a-1（已落）**：`Rows::cell_value` / `Rows::window` 两条**拥有值**读口；delegate `cell_value` 与值查看器 / 复制 / 保存值改走它（`Option<CellValue>`，BLOB 的 `BlobRef` 仍是 `Arc`，克隆不搬字节）。渲染主路径仍走 `cell()` / `grid_text_cow()` 的借用口径，**不加每帧分配**。
+- **D1a-2b（已落）**：`DuckDbService::query_duckdb_typed` + `duckdb_value_to_cell` + `ResultSpill::window_typed`——落表回读走 typed 通道，不再走 JSON：BLOB 还原 `BlobRef`（≤1 MiB 内联）、`NaN` / `Infinity` 保留 `Float`（JSON 表示不了会落 `NULL`）、HUGEINT / 超 `i64` 无符号转文本不截断、DECIMAL / 日期时间仍是规范文本。这条是回填结果集的前置，不做就会在落表时把 V/X/Y 三刀的真字节链路退化成十六进制文本。验证：engine lib 415 passed（含 typed 回读用例：BLOB 真字节、NaN 保留、SQL NULL 仍 NULL）。
 - **D1a-2a-2（未做）**：网格 delegate 改持"页缓存 + 可见窗口"，滚动时按 `Rows::window` 预取；渲染期 `&self` 借用驻留页，淘汰只在 `&mut self` 时发生（借用检查器天然挡住"边读边换页"）。
 - **D1a-2（未做，真正省内存的那刀）**：面板侧把权威 `Rows` 从"全量分页"改成"可见窗口 + 落表"，网格按页缓存、滚动预取。阻塞点是 `Rows` 的读口全是借用语义（`row() -> &[CellValue]`），表后端只能给拥有值；需要把网格 / 值查看器改成按页拥有读取，排序 / 筛选 / 对比等全量消费者改为调用 `ResultSpill` 的表上计算或在操作期间临时物化。这一刀不改截断口径（仍是 100 万 ∧ 256 MiB）。
 
