@@ -327,8 +327,15 @@ D1a 分刀推进，先把"能落、能按窗口取、能 typed 回读"的引擎�
 - **D1a-2a-1（已落）**：`Rows::cell_value` / `Rows::window` 两条**拥有值**读口；delegate `cell_value` 与值查看器 / 复制 / 保存值改走它（`Option<CellValue>`，BLOB 的 `BlobRef` 仍是 `Arc`，克隆不搬字节）。渲染主路径仍走 `cell()` / `grid_text_cow()` 的借用口径，**不加每帧分配**。
 - **D1a-2b（已落）**：`DuckDbService::query_duckdb_typed` + `duckdb_value_to_cell` + `ResultSpill::window_typed`——落表回读走 typed 通道，不再走 JSON：BLOB 还原 `BlobRef`（≤1 MiB 内联）、`NaN` / `Infinity` 保留 `Float`（JSON 表示不了会落 `NULL`）、HUGEINT / 超 `i64` 无符号转文本不截断、DECIMAL / 日期时间仍是规范文本。这条是回填结果集的前置，不做就会在落表时把 V/X/Y 三刀的真字节链路退化成十六进制文本。验证：engine lib 415 passed（含 typed 回读用例：BLOB 真字节、NaN 保留、SQL NULL 仍 NULL）。
 - **D1a-3（已落）**：落表模式的三条 rowid 原语——`row_ids_ordered(column, descending)`（`ORDER BY <col> <dir> NULLS LAST, rowid ASC`）、`row_ids_matching(column, needle)`（`lower(CAST(col AS VARCHAR)) LIKE '%…%' ESCAPE '\'`，通配符按字面）、`distinct_values(column, limit)`（`GROUP BY value ORDER BY min(rowid)`，按首次出现顺序）。三者都只回 rowid / 值，不搬行；面板拿 rowid 列表建 `view_to_data` 即可。**语义显式差异**：排序走 DuckDB collation 与混合族比较、NULL 恒排最后，与内存模式的 T/U 精确比较器不同；筛选与内存 `find_in_cell` 同为"小写后子串包含"，非 ASCII 走 Unicode 小写。验证：engine lib 416 passed。
+- **D1a-3b（已落）**：`ResultSpill::rows_at_typed(ids)`——排序 / 筛选只回 rowid 后，可见窗口是**离散行号**，连续区间查询覆盖不了，补一条 `WHERE rowid IN (…)` 批量取（`ROWS_AT_BATCH=500`），按入参顺序回填、缺失位 `None`。验证：engine 落表用例 9 passed。
 - **D1a-2a-2（未做）**：网格 delegate 改持"页缓存 + 可见窗口"，滚动时按 `Rows::window` 预取；渲染期 `&self` 借用驻留页，淘汰只在 `&mut self` 时发生（借用检查器天然挡住"边读边换页"）。
 - **D1a-2（未做，真正省内存的那刀）**：面板侧把权威 `Rows` 从"全量分页"改成"可见窗口 + 落表"，网格按页缓存、滚动预取。阻塞点是 `Rows` 的读口全是借用语义（`row() -> &[CellValue]`），表后端只能给拥有值；需要把网格 / 值查看器改成按页拥有读取，排序 / 筛选 / 对比等全量消费者改为调用 `ResultSpill` 的表上计算或在操作期间临时物化。这一刀不改截断口径（仍是 100 万 ∧ 256 MiB）。
+
+**D1a-2 三条策略口径（推荐值，实施前确认）**：
+
+1. **切换阈值**：按**已抓行的 typed 估算字节**切，不按行数。`估算 = 行数 × 列数 × 32 B`（`CellValue` 实测 32 B），超过 **96 MiB** 即落表——对应 20 列 × 15 万行左右；阈值做成常量，便于按机器内存调。理由：行数阈值在宽表上会误判（20 万行 × 200 列已是 1.2 GB），字节阈值才是真正的内存约束。
+2. **落表失败回退**：**回退内存，标记 `spill_degraded`**，结果集仍然可用，只在状态栏提示"大结果未落盘"。理由：落表是优化手段，不是正确性前提；让一次 DuckDB 建表失败（磁盘满、扩展缺失）把结果集变成错误，用户体验比多占内存差得多。反过来"内存也不够"时才走截断口径。
+3. **TTL 与活跃快照冲突**：**活跃结果集持有 spill 表的 pin（引用计数），TTL 只清未被 pin 的表**。`ResultSpill` 克隆即 +1，最后一个持有者 `drop_table`；TTL 清场跳过 pinned 表，并在日志里留一条"跳过活跃表"。理由：用户正在看的表格被 TTL 抽掉会直接白屏，而 pin 是零成本的（结果槽生命周期本来就比 TTL 长）。
 
 
 ### 10.1 类型保真（S 刀口径，后续分刀）
