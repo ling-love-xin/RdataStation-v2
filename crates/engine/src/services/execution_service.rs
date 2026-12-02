@@ -692,6 +692,31 @@ mod export_tests {
         std::fs::remove_file(&path).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// 【类型保真】DuckDB 查询回执不再把 DECIMAL / 日期时间 / BLOB 落成 NULL：
+    /// 以前 `duckdb_value_to_json` 只认基础数值与文本，其余全走 `_ => Null`。
+    #[test]
+    fn query_results_keep_decimal_datetime_and_blob_values() {
+        let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+        let mut conn = duckdb.lock().expect("锁");
+        let (cols, got) = DuckDbService::query_duckdb(
+            &mut conn,
+            "SELECT \
+                1.23::DECIMAL(10,2) AS d, \
+                DATE '2024-01-02' AS day, \
+                TIME '12:34:56.789' AS t, \
+                TIMESTAMP '2024-01-02 03:04:05.678' AS ts, \
+                'abc'::BLOB AS b",
+        )
+        .expect("查询应当成功");
+        assert_eq!(cols.len(), 5);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0][0], json!("1.23"), "DECIMAL 走规范十进制文本");
+        assert_eq!(got[0][1], json!("2024-01-02"));
+        assert_eq!(got[0][2], json!("12:34:56.789"));
+        assert_eq!(got[0][3], json!("2024-01-02 03:04:05.678"));
+        assert_eq!(got[0][4], json!("0x616263"), "BLOB 字节不丢，按十六进制给");
+    }
 }
 
 #[cfg(test)]

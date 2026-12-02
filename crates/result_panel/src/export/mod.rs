@@ -52,7 +52,7 @@ pub(crate) use encode::{
 };
 pub use encode::{
     encode, encode_rows, encode_rows_at, encode_rows_with_key, encode_to, encode_typed,
-    encode_typed_to, encode_updates, encode_view, encode_where,
+    encode_typed_to, encode_updates, encode_where,
 };
 pub use formats::{
     ExportExtras, ExportFormat, ExportMenuItem, ExportScope, RowKey, TableKeysHandle,

@@ -433,11 +433,95 @@ pub fn duckdb_value_to_json(v: &duckdb::types::Value) -> serde_json::Value {
         duckdb::types::Value::SmallInt(n) => serde_json::json!(n),
         duckdb::types::Value::Int(n) => serde_json::json!(n),
         duckdb::types::Value::BigInt(n) => serde_json::json!(n),
+        duckdb::types::Value::HugeInt(n) => serde_json::Value::String(n.to_string()),
+        duckdb::types::Value::UTinyInt(n) => serde_json::json!(n),
+        duckdb::types::Value::USmallInt(n) => serde_json::json!(n),
+        duckdb::types::Value::UInt(n) => serde_json::json!(n),
+        duckdb::types::Value::UBigInt(n) => serde_json::json!(n),
+        duckdb::types::Value::UHugeInt(n) => serde_json::Value::String(n.to_string()),
         duckdb::types::Value::Float(f) => serde_json::json!(f),
         duckdb::types::Value::Double(f) => serde_json::json!(f),
+        // DECIMAL 不能用 f64 兜：38 位精度会静默改写。`Decimal` 的 Display 是规范十进制文本。
+        duckdb::types::Value::Decimal(decimal) => {
+            serde_json::Value::String(decimal.to_string())
+        }
+        duckdb::types::Value::Date32(days) => serde_json::Value::String(date32_text(*days)),
+        duckdb::types::Value::Time64(unit, value) => {
+            serde_json::Value::String(time64_text(*unit, *value))
+        }
+        duckdb::types::Value::Timestamp(unit, value) => {
+            serde_json::Value::String(timestamp_text(*unit, *value))
+        }
         duckdb::types::Value::Text(s) => serde_json::Value::String(s.clone()),
+        // BLOB 以前落到 `_ => Null`，等于把内容丢掉；这里按十六进制文本保住字节。
+        duckdb::types::Value::Blob(bytes) => serde_json::Value::String(blob_hex(bytes)),
+        duckdb::types::Value::Enum(s) => serde_json::Value::String(s.clone()),
+        // 列表 / 结构 / 映射 / 联合 / 区间暂不展开：它们在上层值模型里没有对应形态，
+        // 但也不能静默变 NULL——给可读文本，至少不丢「这里有个值」。
+        duckdb::types::Value::List(_)
+        | duckdb::types::Value::Array(_)
+        | duckdb::types::Value::Struct(_)
+        | duckdb::types::Value::Map(_)
+        | duckdb::types::Value::Union(_)
+        | duckdb::types::Value::Interval { .. }
+        | duckdb::types::Value::Geometry(_) => {
+            serde_json::Value::String(format!("{:?}", v))
+        }
         _ => serde_json::Value::Null,
     }
+}
+
+/// `Date32`（距 1970-01-01 的天数）→ `YYYY-MM-DD`
+fn date32_text(days: i32) -> String {
+    chrono::NaiveDate::from_ymd_opt(1970, 1, 1)
+        .and_then(|epoch| epoch.checked_add_signed(chrono::Duration::days(i64::from(days))))
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| format!("date32:{days}"))
+}
+
+/// `Time64`（自午夜起的时间）→ `HH:MM:SS[.fraction]`
+fn time64_text(unit: duckdb::types::TimeUnit, value: i64) -> String {
+    let nanos = value as i128 * unit_nanos(unit);
+    let seconds = nanos.div_euclid(1_000_000_000);
+    let subsec = nanos.rem_euclid(1_000_000_000);
+    u32::try_from(seconds)
+        .ok()
+        .and_then(|seconds| {
+            chrono::NaiveTime::from_num_seconds_from_midnight_opt(seconds, subsec as u32)
+        })
+        .map(|time| time.format("%H:%M:%S%.f").to_string())
+        .unwrap_or_else(|| format!("time64:{value}"))
+}
+
+/// `Timestamp`（自 epoch 起的单位数）→ `YYYY-MM-DD HH:MM:SS[.fraction]`（UTC 口径）
+fn timestamp_text(unit: duckdb::types::TimeUnit, value: i64) -> String {
+    let nanos = value as i128 * unit_nanos(unit);
+    let seconds = nanos.div_euclid(1_000_000_000);
+    let subsec = nanos.rem_euclid(1_000_000_000);
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, subsec as u32))
+        .map(|timestamp| timestamp.format("%Y-%m-%d %H:%M:%S%.f").to_string())
+        .unwrap_or_else(|| format!("timestamp:{value}"))
+}
+
+fn unit_nanos(unit: duckdb::types::TimeUnit) -> i128 {
+    match unit {
+        duckdb::types::TimeUnit::Second => 1_000_000_000,
+        duckdb::types::TimeUnit::Millisecond => 1_000_000,
+        duckdb::types::TimeUnit::Microsecond => 1_000,
+        duckdb::types::TimeUnit::Nanosecond => 1,
+    }
+}
+
+fn blob_hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(2 + bytes.len() * 2);
+    text.push_str("0x");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 // 列类型族判定（`is_numeric_type` / `is_datetime_type` / …）已移入 `crates/insight`：
