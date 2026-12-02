@@ -418,6 +418,42 @@ impl AnalyticsResourceStore {
             .map_err(|error| tav_err("select_snapshot", error))
     }
 
+    /// 写快照的存在性状态，并把 `verified_at` 记成这次核对的时刻。
+    ///
+    /// 设计口径（`table-asset-snapshot-design.md` §3.1-4 / §7.10）：物理表缺失时**先落
+    /// `missing`**，读取再明确报错；物理表回来（例如误删后从备份恢复）也要能回到 `live`。
+    /// 状态是唯一权威，调用方不要凭读到的旧行猜。
+    pub async fn set_snapshot_state(
+        &self,
+        snapshot_id: &str,
+        state: SnapshotState,
+    ) -> Result<(), CoreError> {
+        let conn = self.get_conn().await?;
+        Self::set_snapshot_state_on(conn.inner()?, snapshot_id, state)
+    }
+
+    /// 事务内版本：供需要原子改状态的调用方复用。
+    pub(crate) fn set_snapshot_state_on(
+        conn: &rusqlite::Connection,
+        snapshot_id: &str,
+        state: SnapshotState,
+    ) -> Result<(), CoreError> {
+        let now = Utc::now().to_rfc3339();
+        let affected = conn
+            .execute(
+                "UPDATE table_snapshots SET state = ?1, verified_at = ?2 WHERE snapshot_id = ?3",
+                rusqlite::params![state.as_str(), &now, snapshot_id],
+            )
+            .map_err(|error| tav_err("set_snapshot_state", error))?;
+        if affected == 0 {
+            return Err(tav_err(
+                "set_snapshot_state",
+                format!("快照 {snapshot_id} 不存在，无法记录状态"),
+            ));
+        }
+        Ok(())
+    }
+
     /// 某资产的版本链（升序）。
     pub async fn table_asset_versions(
         &self,
