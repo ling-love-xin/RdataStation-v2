@@ -8301,6 +8301,7 @@ dependencies = [
  "chrono",
  "gpui-kit",
  "percent-encoding",
+ "rand 0.10.3",
  "rds-connection",
  "rds-engine",
  "rds-paths",
