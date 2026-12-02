@@ -8,11 +8,12 @@ use super::stats::stats_lines;
 use super::text::{FindMatcher, cell_matches};
 use crate::ports::FindCriteria;
 use crate::rowset::{LocalRow, RowRef};
-use crate::store::{ColumnKind, ColumnType};
+use crate::store::{ColumnKind, ColumnType, RowSource};
 use cell::CellValue;
 use ::shared::string::tsv_cell;
 use gpui_kit::component::table::ColumnSort;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use workbench_shell::model::ColumnAnnotation;
 /// 【文本视图】TSV 文本指纹（缓存 key）：任何影响文本输出的状态变化都会改变指纹。
 /// 指纹不依赖逐个方法标脏——排序 / 筛选 / 隐藏 / 数据行数变化都直接反映在上面；
@@ -642,27 +643,34 @@ impl ResultGridDelegate {
             .find_filter
             .as_ref()
             .map(|find| FindMatcher::new(find.criteria, &find.needle));
-        let mut data: Vec<usize> = (0..self.data_len())
-            .filter(|ix| {
-                !self.local.as_ref().is_some_and(|set| set.is_deleted(*ix))
-                    && (filter.is_empty() || self.row_matches(*ix, &filter))
-                    && self.column_filter_matches(*ix)
-                    && find_matcher
-                        .as_ref()
-                        .is_none_or(|matcher| self.row_matches_find(*ix, matcher))
-            })
-            .collect();
-        if let Some((column, descending)) = self.sort {
-            // 稳定排序：同值时按原顺序（用数据行号做 tie-break，与快排的不稳定性无关）
-            data.sort_by(|left, right| {
-                let ordering = self.compare_rows(*left, *right, column);
-                let ordering = if descending {
-                    ordering.reverse()
-                } else {
-                    ordering
-                };
-                ordering.then(left.cmp(right))
-            });
+        let mut data: Vec<usize> = match &self.source {
+            // 【D1a-3d】落表档：筛选 / 排序下推到本地 spill 表，不把全量行搬回 Rust
+            Some(source) if source.is_spilled() => self.spill_view_data(&filter, find_matcher.as_ref()),
+            _ => (0..self.data_len())
+                .filter(|ix| {
+                    !self.local.as_ref().is_some_and(|set| set.is_deleted(*ix))
+                        && (filter.is_empty() || self.row_matches(*ix, &filter))
+                        && self.column_filter_matches(*ix)
+                        && find_matcher
+                            .as_ref()
+                            .is_none_or(|matcher| self.row_matches_find(*ix, matcher))
+                })
+                .collect(),
+        };
+        // 落表档的排序已在 SQL 侧完成（`row_ids_ordered`），这里不再比较
+        if !self.source.as_ref().is_some_and(RowSource::is_spilled) {
+            if let Some((column, descending)) = self.sort {
+                // 稳定排序：同值时按原顺序（用数据行号做 tie-break，与快排的不稳定性无关）
+                data.sort_by(|left, right| {
+                    let ordering = self.compare_rows(*left, *right, column);
+                    let ordering = if descending {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    };
+                    ordering.then(left.cmp(right))
+                });
+            }
         }
         let mut view: Vec<RowRef> = data.into_iter().map(RowRef::Data).collect();
         // 本地行：命中筛选才出现，不参与排序，按登记序追加在底层区段末尾
@@ -680,6 +688,64 @@ impl ResultGridDelegate {
         }
         let view = self.with_array_children(view);
         self.view_rows = Some(view);
+    }
+
+    /// 【D1a-3d】落表档的视图行序：筛选 / 排序全部下推到本地 spill 表，只回 rowid。
+    ///
+    /// - 列级筛选 → `row_ids_matching`（单列包含）；全局筛选词 → `row_ids_matching_any`
+    ///   （全列 OR 包含）；两者与内存档同口径（小写后子串、通配符按字面）。
+    /// - 排序 → `row_ids_ordered`（DuckDB collation、NULL 恒置底），再与筛选集合取交——
+    ///   顺序取自排序结果，成员资格取自筛选结果。
+    /// - 「结果内查找」（正则 / 全词）**不下推**：它只在 SQL 筛出来的候选集上物化判定，
+    ///   属于边界物化，不会为一次查找把整表搬回 Rust。
+    /// - 本地删除照样排除（删除是本地状态，SQL 看不到）。
+    fn spill_view_data(&self, filter: &str, find_matcher: Option<&FindMatcher>) -> Vec<usize> {
+        let Some(source) = &self.source else {
+            return Vec::new();
+        };
+        let Some(spill) = source.spill() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<usize> = if let Some((column, value)) = &self.column_filter {
+            spill.row_ids_matching(*column, value).unwrap_or_default()
+        } else if filter.is_empty() {
+            // 没有筛选词：先给全量号（8 B/行，仍是元数据，不是行数据）
+            (0..source.len()).collect()
+        } else {
+            spill.row_ids_matching_any(filter).unwrap_or_default()
+        };
+        if let Some(local) = &self.local {
+            ids.retain(|ix| !local.is_deleted(*ix));
+        }
+        if let Some(matcher) = find_matcher {
+            let rows = source.rows_at(&ids).unwrap_or_default();
+            ids = ids
+                .into_iter()
+                .zip(rows)
+                .filter(|(_, row)| {
+                    row.as_ref()
+                        .is_some_and(|cells| self.row_slice_matches_find(cells, matcher))
+                })
+                .map(|(ix, _)| ix)
+                .collect();
+        }
+        if let Some((column, descending)) = self.sort {
+            // 列号越界（如结果换了列）就放弃下推，至少不产出错序
+            if column < spill.column_count() {
+                let ordered = spill.row_ids_ordered(column, descending).unwrap_or_default();
+                let keep: HashSet<usize> = ids.into_iter().collect();
+                ids = ordered
+                    .into_iter()
+                    .filter(|ix| keep.contains(ix))
+                    .collect();
+            }
+        }
+        ids
+    }
+
+    /// 【结果内查找】按一行的切片判匹配器（落表档候选集物化后判定）
+    fn row_slice_matches_find(&self, cells: &[CellValue], matcher: &FindMatcher) -> bool {
+        cells.iter().any(|cell| matcher.matches(&cell_text(cell)))
     }
 
     /// 把展开的数组元素铺成子行插进视图序列（**支持逐级嵌套**）
@@ -877,8 +943,7 @@ impl ResultGridDelegate {
 
     /// 这一行有没有单元格命中筛选词（大小写不敏感的子串，与 DBeaver 的本地筛选同类）
     pub(crate) fn row_matches(&self, row_ix: usize, needle: &str) -> bool {
-        self.rows
-            .row(row_ix)
+        self.data_cells(row_ix)
             .is_some_and(|row| row.iter().any(|cell| cell_text_matches(cell, needle)))
     }
 
@@ -887,8 +952,7 @@ impl ResultGridDelegate {
         let Some((column, value)) = &self.column_filter else {
             return true;
         };
-        self.rows
-            .cell(row_ix, *column)
+        self.data_cell(row_ix, *column)
             .is_some_and(|cell| cell_text_matches(cell, value))
     }
 
@@ -897,8 +961,7 @@ impl ResultGridDelegate {
     /// 不跳过空格：DBeaver 的判据就是 `pattern.matcher(cell).find()`，
     /// 能匹配空串的正则（如 `a*`）在空格上也应算命中。
     pub(crate) fn row_matches_find(&self, row_ix: usize, matcher: &FindMatcher) -> bool {
-        self.rows
-            .row(row_ix)
+        self.data_cells(row_ix)
             .is_some_and(|row| row.iter().any(|cell| matcher.matches(&cell_text(cell))))
     }
 

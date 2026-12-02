@@ -304,6 +304,64 @@ impl ResultSpill {
         self.row_ids_of(&sql)
     }
 
+    /// **全列一起的"包含"匹配**（网格全局筛选词：一个词卡所有列）。
+    ///
+    /// `WHERE lower(c1) LIKE ? ESCAPE '\' OR lower(c2) …` —— 与内存 `row_matches`
+    /// 同口径（小写后子串、通配符按字面），返回 rowid 升序。
+    pub fn row_ids_matching_any(&self, needle: &str) -> Result<Vec<usize>, CoreError> {
+        if self.columns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", escape_like(&needle.to_lowercase()));
+        let conditions: Vec<String> = self
+            .columns
+            .iter()
+            .map(|name| {
+                format!(
+                    "lower(CAST({} AS VARCHAR)) LIKE ? ESCAPE '\\'",
+                    crate::duckdb::temp_table::quote_ident(name)
+                )
+            })
+            .collect();
+        let sql = format!(
+            "SELECT rowid FROM {} WHERE {} ORDER BY rowid",
+            self.target,
+            conditions.join(" OR ")
+        );
+
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| invalid(format!("筛选准备失败: {e}")))?;
+        let owned: Vec<String> = (0..self.columns.len()).map(|_| pattern.clone()).collect();
+        let params: Vec<&dyn duckdb::types::ToSql> = owned
+            .iter()
+            .map(|p| p as &dyn duckdb::types::ToSql)
+            .collect();
+        let mut rows = stmt
+            .query(&params[..])
+            .map_err(|e| invalid(format!("筛选执行失败: {e}")))?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| invalid(format!("筛选取行失败: {e}")))?
+        {
+            ids.push(
+                row.get::<_, i64>(0)
+                    .map_err(|e| invalid(format!("rowid 读取失败: {e}")))? as usize,
+            );
+        }
+        Ok(ids)
+    }
+
+    /// 列数（面板防线：排序 / 筛选列号越界时不下推）
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
     /// **落表模式的列筛选**：按"包含"匹配，只回 `rowid` 列表。
     ///
     /// 与内存筛选同口径：两边 `lower` 后做子串包含（非 ASCII 走 Unicode 小写），
