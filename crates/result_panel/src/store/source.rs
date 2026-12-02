@@ -1,0 +1,348 @@
+//! 结果集行数据的**来源抽象**（D1a-2 接线口）：内存分页档 / 落表窗口档。
+//!
+//! 为什么要有这一层：`Rows` 的读口是**借用**语义（`row() -> &[CellValue]`、`text_cow`），
+//! 落表档给不出借用——行在 DuckDB 里。所以两者必须共用一个"拥有值窗口"的形状，
+//! 由 [`WindowCache`] 在 `&mut` 上换页、在 `&self` 上借出。
+//!
+//! 三条不变式（与设计稿 §10 D1a-2a-2 口径一致）：
+//!
+//! 1. **同一时刻 Rust 只持有一份行数据**：内存档是全部 `Rows` 页；落表档只有窗口那 500 行。
+//!    窗口是"唯一的那一份副本"，不是全量之外的增量。
+//! 2. **窗口里只存 `CellValue`**，不另存 `String` / `grid_text` 副本；渲染一律借出
+//!    （`CellValue::grid_text_cow`）。
+//! 3. **换页只发生在 `&mut` 上**：`ensure` 要 `&mut self`，因此 `&self` 期间借出的
+//!    `&[CellValue]` 不会被换掉（借用检查器天然挡住"边读边换页"）。
+
+use cell::CellValue;
+use engine::analysis::result_set::ResultSpill;
+use shared::error::CoreError;
+
+use super::rows::{Row, Rows, PAGE_ROWS};
+
+/// 一个窗口持有多少行（与分页粒度同值：500 行 × 20 列 ≈ 0.3 MB）
+pub const WINDOW_ROWS: usize = PAGE_ROWS;
+
+/// 结果集行数据的来源（D1a-2）。
+#[derive(Debug, Clone)]
+pub enum RowSource {
+    /// 内存档：整份 `Rows`（`Arc` 页共享，克隆只加引用计数）
+    Memory(Rows),
+    /// 落表档：行在 `tmp_q_` 表里，Rust 侧不持有全量
+    Spill {
+        /// 结果表句柄（回收责任在最后持有者）
+        spill: ResultSpill,
+        /// 表里的总行数（建表后只增不减，缓存下来省一次 count 查询）
+        len: usize,
+        /// 内容修订号（与 `Rows::revision` 同口径，`set_data` 的门控用）
+        revision: u64,
+    },
+}
+
+impl RowSource {
+    pub fn memory(rows: Rows) -> Self {
+        Self::Memory(rows)
+    }
+
+    pub fn spilled(spill: ResultSpill, len: usize, revision: u64) -> Self {
+        Self::Spill {
+            spill,
+            len,
+            revision,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Memory(rows) => rows.len(),
+            Self::Spill { len, .. } => *len,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Memory(rows) => rows.revision(),
+            Self::Spill { revision, .. } => *revision,
+        }
+    }
+
+    /// 是否落表档（`true` = 渲染必须走窗口缓存，内存里没有全量行）
+    pub fn is_spilled(&self) -> bool {
+        matches!(self, Self::Spill { .. })
+    }
+
+    /// 内存档的整份行；落表档返回 `None`（调用方必须走 [`WindowCache`]）
+    pub fn memory_rows(&self) -> Option<&Rows> {
+        match self {
+            Self::Memory(rows) => Some(rows),
+            Self::Spill { .. } => None,
+        }
+    }
+
+    /// 取 `[start, start+len)` 的**拥有副本**（越界自动截断）
+    pub fn window(&self, start: usize, len: usize) -> Result<Vec<Row>, CoreError> {
+        if len == 0 || start >= self.len() {
+            return Ok(Vec::new());
+        }
+        let take = len.min(self.len() - start);
+        match self {
+            Self::Memory(rows) => Ok(rows.window(start, take)),
+            Self::Spill { spill, .. } => Ok(spill
+                .window_typed(start, take)?
+                .into_iter()
+                .map(Row::from)
+                .collect()),
+        }
+    }
+
+    /// 表句柄（落表档才有；TTL 清理 / 回收用）
+    pub fn spill(&self) -> Option<&ResultSpill> {
+        match self {
+            Self::Spill { spill, .. } => Some(spill),
+            Self::Memory(_) => None,
+        }
+    }
+
+    /// 按**任意数据行号列表**取行（sorted / filtered 视图的窗口）：按入参顺序回填，缺失位 `None`。
+    ///
+    /// 排序 / 筛选只回 rowid 后，可见窗口是离散行号，[`Self::window`] 的连续区间覆盖不了。
+    pub fn rows_at(&self, ids: &[usize]) -> Result<Vec<Option<Row>>, CoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self {
+            Self::Memory(rows) => Ok(ids
+                .iter()
+                .map(|id| rows.row(*id).map(<[CellValue]>::to_vec))
+                .collect()),
+            Self::Spill { spill, .. } => Ok(spill
+                .rows_at_typed(ids)?
+                .into_iter()
+                .map(|row| row.map(Row::from))
+                .collect()),
+        }
+    }
+}
+
+/// **可见窗口缓存**：落表档渲染的唯一数据源。
+///
+/// 只在落表档使用；内存档直接读 `Rows`（再缓存一份就是把单份数据变双份）。
+#[derive(Debug, Default)]
+pub struct WindowCache {
+    /// 当前窗口的首行（`row(0)` = `start`）
+    start: usize,
+    /// 窗口里的行（只存 `CellValue`，不存字符串表示）
+    rows: Vec<Row>,
+    /// 加载次数（测试断言"没跨边界就不重载"；也可作为性能指标）
+    loads: usize,
+}
+
+impl WindowCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 窗口首行（无内容时 `0`）
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn loads(&self) -> usize {
+        self.loads
+    }
+
+    /// 调试断言用：窗口末行（不含）
+    pub fn end(&self) -> usize {
+        self.start + self.rows.len()
+    }
+
+    /// 窗口里是否已覆盖 `[start, start+len)`（空窗口永远不算覆盖）
+    fn covers(&self, start: usize, len: usize) -> bool {
+        !self.rows.is_empty() && start >= self.start && start.saturating_add(len) <= self.end()
+    }
+
+    /// 保证 `[start, start+len)` 在窗口里；跨出当前窗口就**整窗重载**。
+    ///
+    /// 整窗重载而非拼接：滚动是顺序的，跨页时把新页对齐到 `WINDOW_ROWS` 边界取一次，
+    /// 后续若干页都在同一个窗口内，命中率远高于按需补一段。
+    ///
+    /// 内存档是空操作（`debug_assert` 兜住误用）：它没有"换页"这回事。
+    pub fn ensure(
+        &mut self,
+        source: &RowSource,
+        start: usize,
+        len: usize,
+    ) -> Result<(), CoreError> {
+        if !source.is_spilled() {
+            debug_assert!(
+                self.rows.is_empty(),
+                "内存档不该走窗口缓存：直接读 Rows，别再存第二份"
+            );
+            return Ok(());
+        }
+        if len == 0 || start >= source.len() {
+            return Ok(());
+        }
+        if self.covers(start, len) {
+            return Ok(());
+        }
+        let take = WINDOW_ROWS.min(source.len() - start);
+        self.rows = source.window(start, take)?;
+        self.start = start;
+        self.loads += 1;
+        Ok(())
+    }
+
+    /// 按**数据行号**取一格（`&self`，借出，不换页）
+    pub fn cell(&self, data_ix: usize, column: usize) -> Option<&CellValue> {
+        self.rows.get(data_ix.checked_sub(self.start)?)?.get(column)
+    }
+
+    /// 按数据行号取一行切片（`&self`）
+    pub fn row(&self, data_ix: usize) -> Option<&[CellValue]> {
+        self.rows.get(data_ix.checked_sub(self.start)?).map(Vec::as_slice)
+    }
+
+    /// 数据换代 / 结果集被替换时清空
+    pub fn invalidate(&mut self) {
+        self.rows.clear();
+        self.start = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rows_of(total: usize) -> Rows {
+        let matrix: Vec<Row> = (0..total)
+            .map(|ix| {
+                vec![
+                    CellValue::Int(ix as i64),
+                    CellValue::Text(format!("row-{ix}")),
+                    if ix % 7 == 0 {
+                        CellValue::Null
+                    } else {
+                        CellValue::Float((ix as f64) / 2.0)
+                    },
+                ]
+            })
+            .collect();
+        Rows::from_matrix(matrix)
+    }
+
+    fn spill_of(total: usize, revision: u64) -> RowSource {
+        let columns: Vec<String> = ["id", "name", "half"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "row-source-test", "test")
+            .expect("建落表");
+        let chunk: Vec<Vec<serde_json::Value>> = (0..total)
+            .map(|ix| {
+                vec![
+                    json!(ix as i64),
+                    json!(format!("row-{ix}")),
+                    if ix % 7 == 0 { serde_json::Value::Null } else { json!(ix as f64 / 2.0) },
+                ]
+            })
+            .collect();
+        spill.append(&chunk).expect("追加");
+        RowSource::spilled(spill, total, revision)
+    }
+
+    /// 落表档的窗口内容必须与内存档逐格一致（含 NULL 与浮点）
+    #[test]
+    fn spill_window_matches_memory_rows() {
+        let memory = RowSource::memory(rows_of(1200));
+        let source = spill_of(1200, 7);
+
+        for start in [0usize, 500, 700] {
+            let len = WINDOW_ROWS.min(1200 - start);
+            let rows = source.window(start, len).expect("窗口读");
+            let expected = memory.window(start, len).expect("内存窗口");
+            assert_eq!(rows.len(), expected.len(), "start={start} 行数不一致");
+            for (offset, (got, want)) in rows.iter().zip(expected.iter()).enumerate() {
+                assert_eq!(got, want, "start={start} 第 {offset} 行不一致");
+            }
+        }
+
+        // 越界窗口是空，不报错
+        assert!(source.window(1200, 500).expect("越界").is_empty());
+        assert_eq!(source.revision(), 7);
+        assert!(source.is_spilled());
+        assert!(source.memory_rows().is_none());
+    }
+
+    /// 窗口缓存：同一窗口内不重载，跨出才整窗重载；`&self` 读到的是同一份字节
+    #[test]
+    fn window_cache_reloads_only_across_boundaries() {
+        let source = spill_of(1200, 3);
+        let mut cache = WindowCache::new();
+
+        cache.ensure(&source, 0, 500).expect("首窗");
+        assert_eq!(cache.loads(), 1);
+        assert_eq!(cache.start(), 0);
+
+        // 完全落在窗口内：不重载
+        cache.ensure(&source, 100, 50).expect("窗口内");
+        assert_eq!(cache.loads(), 1);
+
+        // 跨出窗口尾：重载一次
+        cache.ensure(&source, 900, 200).expect("跨窗");
+        assert_eq!(cache.loads(), 2);
+        assert_eq!(cache.start(), 900);
+
+        // 取到的是对应数据行（不是窗口相对行号）
+        assert_eq!(cache.row(901).map(|r| &r[0]), Some(&CellValue::Int(901)));
+        assert!(cache.cell(900, 0).is_some());
+        assert!(cache.cell(899, 0).is_none(), "窗口外必须落在 None");
+        // NULL 保真
+        assert_eq!(cache.cell(903, 2), Some(&CellValue::Null));
+
+        cache.invalidate();
+        assert_eq!(cache.loads(), 2, "清空不重置统计");
+        assert!(cache.rows().is_empty());
+        assert!(cache.row(0).is_none());
+    }
+
+    /// 任意行号列表（sorted 视图）：两档逐格一致，越界位 `None`
+    #[test]
+    fn rows_at_matches_memory_for_arbitrary_order() {
+        let memory = RowSource::memory(rows_of(600));
+        let source = spill_of(600, 1);
+        let ids = [599usize, 0, 300, 601];
+
+        assert_eq!(
+            source.rows_at(&ids).expect("落表按 id 取"),
+            memory.rows_at(&ids).expect("内存按 id 取")
+        );
+        let spilled = source.rows_at(&ids).expect("落表按 id 取");
+        assert_eq!(spilled[0].as_ref().map(|r| &r[0]), Some(&CellValue::Int(599)));
+        assert!(spilled[3].is_none(), "越界 id 必须是 None");
+    }
+
+    /// 内存档不走窗口缓存（debug 断言兜误用，行为上保持空操作）
+    #[test]
+    fn memory_source_is_not_cached() {
+        let source = RowSource::memory(rows_of(10));
+        let mut cache = WindowCache::new();
+        cache.ensure(&source, 0, 5).expect("内存档空操作");
+        assert_eq!(cache.loads(), 0);
+        assert!(cache.rows().is_empty());
+        assert!(!source.is_spilled());
+        assert_eq!(source.memory_rows().map(Rows::len), Some(10));
+    }
+}
