@@ -46,6 +46,27 @@ pub trait ConnectionPort {
     fn identity(&self, _id: &str) -> Option<ConnIdentity> {
         None
     }
+
+    /// 这条连接**现在**在不在事务里（工具栏「事务」开关态与状态栏 TX 段的输入）。
+    ///
+    /// **渲染路径可读**：实现必须是内存快照（一次 `HashMap` 查询），不得 `block_on` /
+    /// 连库——状态栏每帧都可能问它（与 `is_connected` 同一条约束）。
+    /// 默认 `false`：端口没接事务时不假装有事务。
+    fn in_transaction(&self, _id: &str) -> bool {
+        false
+    }
+
+    /// 开事务（`BEGIN`）：**事件路径**，点击「事务」按钮时才调。
+    ///
+    /// 默认拒绝：端口实现没接事务时，按钮点了只会得到一条明确的失败，不静默留下假事务。
+    fn begin_transaction(&self, _id: &str) -> Result<(), ContractError> {
+        Err(ContractError::new("这个连接端口不支持事务"))
+    }
+
+    /// 提交事务（`COMMIT`）：与 [`Self::begin_transaction`] 同一条约束（事件路径）。
+    fn commit_transaction(&self, _id: &str) -> Result<(), ContractError> {
+        Err(ContractError::new("这个连接端口不支持事务"))
+    }
 }
 
 /// 一张表（`schema` 缺省表示"默认 schema 里的表"）

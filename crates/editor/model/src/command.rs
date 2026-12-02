@@ -90,6 +90,11 @@ pub struct UiState {
     pub exec: Option<BackendKind>,
     /// 语言服务当前是否可用（`Off` / 未就绪 / 降级都算不可用）
     pub lsp_ready: bool,
+    /// 绑定连接当前是否在事务里（工具栏「事务」格的开关态 + 状态栏 TX 段的唯一输入）
+    ///
+    /// 真相在宿主（`ConnectionPort::in_transaction`，刀 9 新开的事务端口）：本层只带这一位，
+    /// 不猜、不缓存——`None` 会话 / 只读会话恒 `false`。
+    pub in_transaction: bool,
 }
 
 /// 一条命令
@@ -290,7 +295,8 @@ const RUN_SCRIPT: CommandSpec = CommandSpec {
 ///
 /// 与「执行全部」的差别是**提交粒度**：`ExecuteAll` 把整篇当一次执行（一份结果），
 /// 本命令逐条独立成败（P4 口径：逐条独立、失败不中断，与 DBeaver 的 Execute script 一致）。
-/// 切分在 `editor_services::sql::scope::statements`，串行提交在 `app::editor_batch`。
+/// 切分在 `editor_services::sql::scope::statements`，串行提交在 `app::editor_gateway::Entry`
+/// （队列 + 回执泵推进，见 `Entry::start_batch` / `advance_batch`）。
 const EXECUTE_BATCH: CommandSpec = CommandSpec {
     id: CommandId::new("editor.execute-batch"),
     title: "分批执行",
@@ -307,12 +313,11 @@ const EXECUTE_BATCH: CommandSpec = CommandSpec {
 // 不会再把目录声明"默认隐藏"的两项（执行当前语句 / 执行选区）变成常驻按钮——默认布局里
 // 它们仍然是隐藏的，用户在自定义面板里打开才出现。
 //
-// 目录里原本没有命令的三项（`ExecBatch` / `Translate` / `TxAutoCommit`）现只剩一项：
-// `Translate` 于 2026-12-02 补上（刀 6，`TRANSLATE`），`ExecBatch` 于同日补上（`EXECUTE_BATCH`，
-// 切分在 `services::sql::scope::statements`，串行提交在 `app::editor_batch`）。
-// `TxAutoCommit` 仍缺**事务状态端口**（状态栏 TX 段与按钮要读的"这条连接现在在不在事务里"
-// 没有出口），所以 `chrome::toolbar::command_of` 对它仍返回 `None`，布局里那一格不渲染。
-// 先声明命令再让人接不上，正是 `ui/commands.rs` 文件头禁止的空壳。
+// 目录里原本没有命令的三项（`ExecBatch` / `Translate` / `TxAutoCommit`）已于 2026-12-02 全部接上：
+// `Translate`（刀 6，`TRANSLATE`）、`ExecBatch`（`EXECUTE_BATCH`，切分在
+// `services::sql::scope::statements`，串行提交在 `app::editor_gateway::Entry`）、
+// `TxAutoCommit`（刀 9，`TX_AUTO_COMMIT`：手动事务开关，事务端口见
+// `model::contract::svc::ConnectionPort::{in_transaction,begin_transaction,commit_transaction}`）。
 //
 // `Explain` 已于 2026-12-01 补上（见下方 `EXPLAIN_PLAN`）：方言前缀规则落在
 // `crates/app/src/editor_run.rs::explain_prefix`，执行链在网关按绑定连接的方言拼前缀。
@@ -476,6 +481,21 @@ const TRANSLATE: CommandSpec = CommandSpec {
     places: TOOLBAR_AND_MENU,
 };
 
+/// 事务开关（工具栏 `TxAutoCommit` 那一格）：**手动事务**——不在事务里就 `BEGIN`，
+/// 已经在事务里就 `COMMIT`（再点一次即提交，与旧栈同一颗按钮的两种态）。
+///
+/// 口径说明（刀 9，2026-12-02）：不叫"自动提交开关"、也不发 `SET autocommit`——
+/// 那种形态要给每条连接跟踪会话变量、还要一条新通道，成本最高且用户没拍板；
+/// 手动事务直接复用引擎已有 `begin/commit_transaction`，状态由宿主回读。
+/// 开关态（`toggled`）取 `UiState::in_transaction`，不是本命令自己存的状态。
+const TX_AUTO_COMMIT: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.tx-auto-commit"),
+    title: "事务",
+    when: runnable,
+    action: ActionRef::new("sql.tx"),
+    places: TOOLBAR_AND_MENU,
+};
+
 /// 全部命令（唯一清单；ui 只准从这里取，不得旁路新增）
 pub const COMMANDS: &[CommandSpec] = &[
     SAVE,
@@ -506,6 +526,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     SHOW_LINEAGE,
     SHOW_RESOURCES,
     TRANSLATE,
+    TX_AUTO_COMMIT,
 ];
 
 /// 按 id 查（键位注册与 dispatch 用；查不到 = 拼写错误，`None` 暴露它）

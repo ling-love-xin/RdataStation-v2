@@ -83,6 +83,8 @@ doc_action!(ShowLineage => "sql.lineage");
 doc_action!(ShowResources => "sql.resources");
 // 方言转译（预览窗由宿主开：选目标方言 → 只读预览 → 确认后整篇替换，一个 undo）
 doc_action!(TranslateSql => "sql.translate");
+// 事务开关（刀 9）：不在事务里就 BEGIN，在就 COMMIT；落点在 `app::editor_gateway::Entry`
+doc_action!(TxAutoCommit => "sql.tx");
 
 /// 本层声明的全部动作标签（顺序 = 声明顺序）
 ///
@@ -116,4 +118,5 @@ pub const ALL: &[&str] = &[
     ShowLineage::TAG,
     ShowResources::TAG,
     TranslateSql::TAG,
+    TxAutoCommit::TAG,
 ];

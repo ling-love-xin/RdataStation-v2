@@ -722,11 +722,16 @@ impl AppEditorGateway {
             let Some(view) = weak.upgrade() else {
                 return;
             };
-            let connection_dialect = {
+            let (connection_dialect, in_transaction) = {
                 let ports = diag_ports.borrow();
-                connection_dialect_label(ports.as_ref(), &bind)
+                let conn = bound_connection(&bind);
+                let in_tx = match (conn, ports.as_ref()) {
+                    (Some(conn), Some(ports)) => ports.connection.in_transaction(conn),
+                    _ => false,
+                };
+                (connection_dialect_label(ports.as_ref(), &bind), in_tx)
             };
-            let session = session_view(&bind, connection_dialect);
+            let session = session_view(&bind, connection_dialect, in_transaction);
             view.update(cx, |view, view_cx| {
                 view.bind_session(session, view_cx);
                 if let Some(label) = missing {
@@ -1096,12 +1101,18 @@ impl AppEditorGateway {
             None
         };
         // 连接方言（状态栏对照段）：只有 SQL 文档才摆——别的文档没有方言可比；
-        // 取的是绑定连接自己的方言，与便携层覆盖无关（覆盖只改文档方言那一面）
-        let connection_dialect = if is_sql {
+        // 取的是绑定连接自己的方言，与便携层覆盖无关（覆盖只改文档方言那一面）。
+        // 事务态同路一起取（刀 9）：两者都是"绑定连接此刻的事实"，渲染路径只读内存快照
+        let (connection_dialect, in_transaction) = if is_sql {
             let ports = self.diag_ports.borrow();
-            connection_dialect_label(ports.as_ref(), &bind)
+            let conn = bound_connection(&bind);
+            let in_tx = match (conn, ports.as_ref()) {
+                (Some(conn), Some(ports)) => ports.connection.in_transaction(conn),
+                _ => false,
+            };
+            (connection_dialect_label(ports.as_ref(), &bind), in_tx)
         } else {
-            None
+            (None, false)
         };
         // 语义供给层（A 组 P1）跟着语言走：只有 SQL 文档有方言，别的文档卸掉 provider。
         // `supply` 在闭包外算好，`provider` 建完再由 `install_sql_supply` 装机（幂等）
@@ -1127,7 +1138,8 @@ impl AppEditorGateway {
                 // 具体绑的是哪个连接只有 `ExecTarget` 自己知道（只传事实，不改行为）
                 .with_exec(bind.exec().cloned())
                 // 连接方言给状态栏做对照段（与文档方言不一致时才出现）
-                .with_connection_dialect(connection_dialect),
+                .with_connection_dialect(connection_dialect)
+                .with_in_transaction(in_transaction),
         )
         .with_mode(mode);
         let body = text.unwrap_or_default();
@@ -1261,10 +1273,16 @@ fn id_of(key: &DocKey) -> DocumentId {
 /// 绑定 → 视图会话快照（状态栏中段 / 右簇 / 执行按钮谓词同一份口径）
 ///
 /// `connection_dialect` 由宿主折成展示名再传：ui 不认方言枚举，只拿它跟文档方言比对。
-fn session_view(bind: &SessionBind, connection_dialect: Option<String>) -> SessionView {
+/// `in_transaction` 是绑定连接此刻的开关位（刀 9）：真相在 `ConnectionPort`，这里只是搬运。
+fn session_view(
+    bind: &SessionBind,
+    connection_dialect: Option<String>,
+    in_transaction: bool,
+) -> SessionView {
     SessionView::new(bind.backend(), backend_label(bind.backend()))
         .with_exec(bind.exec().cloned())
         .with_connection_dialect(connection_dialect)
+        .with_in_transaction(in_transaction)
 }
 
 /// 会话绑定的连接 id（只对 `ExecTarget::Connection` 有值；内核 / 进程没有"连接方言"）
@@ -1984,6 +2002,50 @@ impl Entry {
                 );
             }
             return Ran::Delegated;
+        }
+        // 事务开关（刀 9 `TxAutoCommit`）：不在事务里 → `BEGIN`，在事务里 → `COMMIT`——
+        // 同一颗按钮的两种态，不发 `SET autocommit`（口径见 `model::command::TX_AUTO_COMMIT`）。
+        // 事务挂在**连接**上：内核 / 进程文档没有事务概念，未绑连接直接拒绝。
+        // 端口回报成功才回写开关态：失败不留下"假事务"，状态栏也不会误报 TX 已开启。
+        //
+        // 连接 id 走绑定向导（`EditorAdapter::binding`），**不读视图实体**：这条命令由
+        // `EditorView::fire`（`&self` 借用期内）同步转进来，`view.read` / `view.update`
+        // 会撞 "cannot read … while it is already being updated"（刀 6 / 刀 7 同一个坑）；
+        // 回写也放进 `window.defer`，等这一拍的命令分发退栈后再改会话快照——下一帧状态栏
+        // TX 段与工具栏「事务」格开关态一起更新。
+        if command.tag == "sql.tx" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let conn = {
+                let adapter = self.adapter.borrow();
+                let Some(bind) = adapter.binding(id) else {
+                    return Ran::NoDocument;
+                };
+                match bound_connection(bind) {
+                    Some(conn) => conn.to_string(),
+                    None => return Ran::Refused,
+                }
+            };
+            let connection = self.adapter.borrow().ports().connection.clone();
+            let was_open = connection.in_transaction(&conn);
+            let outcome = if was_open {
+                connection.commit_transaction(&conn)
+            } else {
+                connection.begin_transaction(&conn)
+            };
+            return match outcome {
+                Ok(()) => {
+                    let now_open = !was_open;
+                    window.defer(cx, move |_window, cx| {
+                        view.update(cx, |view, view_cx| {
+                            view.set_in_transaction(now_open, view_cx);
+                        });
+                    });
+                    Ran::Delegated
+                }
+                Err(error) => Ran::Failed(RunError::Submit(error.message().to_string())),
+            };
         }
         let Some(kind) = RunCommand::parse(command.tag) else {
             // 非 `run.*`：宿主类文档命令（`doc.save` / `doc.save-as` / `doc.open` / `panel.close`）。

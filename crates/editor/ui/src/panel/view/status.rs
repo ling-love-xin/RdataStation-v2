@@ -51,6 +51,8 @@ impl EditorView {
             dialect: self.dialect.as_ref().map(|choice| choice.label.as_str()),
             // 连接方言同理由宿主注入；与文档方言不一致时 `build` 自己出对照段
             connection_dialect: self.panel.session().connection_dialect(),
+            // 事务态同理：宿主在事务动作成功后回写到会话快照
+            in_transaction: self.panel.session().in_transaction(),
             diagnostics: Some(&diagnostics),
         })
     }

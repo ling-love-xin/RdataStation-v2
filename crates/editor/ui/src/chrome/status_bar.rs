@@ -117,6 +117,11 @@ pub struct Input<'a> {
     /// 与 `dialect`（文档方言）比对用：两者都存在且不同才出一段 `连接 {…}`，
     /// 一致时不占位——一致是常态，常态不该在状态栏里抢位置（共识 §12.3 第 3 项）。
     pub connection_dialect: Option<&'a str>,
+    /// 绑定连接是否在事务里（`true` = 已 `BEGIN` 未 `COMMIT`；`false` 不占位）
+    ///
+    /// 真相在宿主（`ConnectionPort::in_transaction`）；本层只出文案，不判"该不该提"。
+    /// 旧栈此段带秒（`TX 已开启 3.4s`），本刀不带秒：秒级刷新要定时 repaint，未接。
+    pub in_transaction: bool,
     pub diagnostics: Option<&'a DiagSummary>,
 }
 
@@ -210,6 +215,11 @@ pub fn build(input: &Input) -> StatusBarModel {
                 Tone::Warning,
             ));
         }
+    }
+    if input.in_transaction {
+        // 事务未提交是执行事实里的风险态：紧跟连接段（旧栈 TX 段同位置），用警告色——
+        // 它不只是一条信息，还提醒"这些改动还没落盘"。提交后由宿主回写为 `false`，段自然消失。
+        segments.push(Segment::new(Slot::Left, "TX 已开启", Tone::Warning));
     }
 
     // 中：执行器 + 语言服务

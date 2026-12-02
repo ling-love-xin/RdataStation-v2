@@ -77,7 +77,7 @@ impl ToolbarItemId {
             Self::Template => "模板",
             Self::Lineage => "血缘",
             Self::Resources => "资源",
-            Self::TxAutoCommit => "自动提交",
+            Self::TxAutoCommit => "事务",
             Self::Format => "格式化",
             Self::History => "历史",
         }
@@ -85,6 +85,9 @@ impl ToolbarItemId {
 
     /// 默认可见性：执行簇默认只显示「执行 + 全部运行」；其余（新结果集、分析组、事务开关、
     /// 格式化、历史）常驻——密度靠自定义面板调节，不靠默认隐藏
+    ///
+    /// 事务开关（`TxAutoCommit`）显示名是「事务」而不是旧栈的「自动提交」：刀 9 落成的是
+    /// **手动事务**（点一下 BEGIN、再点 COMMIT），不是 `SET autocommit` 的开关，沿用旧名会误导。
     pub fn visible_by_default(self) -> bool {
         matches!(
             self,
@@ -186,7 +189,7 @@ impl Default for ToolbarLayout {
 
 impl ToolbarLayout {
     /// 默认布局：`[执行, 全部运行, 执行当前语句, 执行选区, 批量执行 | 新结果集] │
-    /// [执行计划, 方言转换, 模板] │ [自动提交, 格式化, 历史]`
+    /// [执行计划, 方言转换, 模板] │ [事务, 格式化, 历史]`
     ///
     /// 执行簇默认只显示前两个；其余三项隐藏。各组之间各有一条竖线分隔符。
     pub fn default_layout() -> Self {

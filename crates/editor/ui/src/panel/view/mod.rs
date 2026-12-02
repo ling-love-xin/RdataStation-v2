@@ -307,6 +307,22 @@ impl EditorView {
         true
     }
 
+    /// 回写"绑定连接在不在事务里"（刀 9）：换会话快照里那一位，状态栏 TX 段与
+    /// 工具栏「事务」格开关态一起重算。
+    ///
+    /// 事务动作的**唯一落点**在宿主（`ConnectionPort::begin/commit_transaction` 成功后调本方法）：
+    /// ui 不自己推状态、也不在渲染路径连库。同值 → `false`（不重绘，避免无意义刷新）。
+    pub fn set_in_transaction(&mut self, in_transaction: bool, cx: &mut Context<Self>) -> bool {
+        if self.panel.session().in_transaction() == in_transaction {
+            return false;
+        }
+        let session = self.panel.session().clone().with_in_transaction(in_transaction);
+        self.panel.bind_session(session);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
     /// 当前运行期模式（状态栏模式段 / 模式选择器读口）
     ///
     /// 与 [`Self::language`] 是两条独立的轴：模式决定外壳（工具栏槽 / 结果区 / 单元容器），

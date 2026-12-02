@@ -4,7 +4,7 @@
 // 范围说明：这里只断言"接缝方法给对了东西"，不做绘制断言（面板能不能画由 M5-3a 的
 // `panel_view.rs` 负责；真实 tab 挂到 dock 是 b3 的事）。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -72,7 +72,6 @@ impl ConnectionPort for Connected {
 
 /// 方言可配置的连接口：执行计划用例要证明「duckdb 加前缀、mssql 明确拒绝」两条都是真行为
 struct DialectPort(&'static str);
-
 impl ConnectionPort for DialectPort {
     fn list(&self) -> Vec<ConnectionInfo> {
         vec![ConnectionInfo {
@@ -94,6 +93,61 @@ impl ConnectionPort for DialectPort {
     }
     fn dialect(&self, _id: &str) -> Option<String> {
         Some(self.0.to_string())
+    }
+}
+
+/// 事务可观测的连接口（刀 9）：`begin/commit` 记调用、`in_transaction` 跟着翻。
+///
+/// 与 `Connected` 分开而不是改它：其余用例只关心"连接已通"，多一个可变状态会让
+/// 那些断言（尤其批量执行互相独立）多一层无关变量。
+struct TxnPort {
+    open: Cell<bool>,
+    calls: RefCell<Vec<&'static str>>,
+}
+
+impl TxnPort {
+    fn new() -> Self {
+        Self {
+            open: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl ConnectionPort for TxnPort {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![ConnectionInfo {
+            id: "c1".to_string(),
+            name: "本地".to_string(),
+            driver: "duckdb".to_string(),
+            connected: true,
+        }]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id == "c1"
+    }
+    fn ensure_connected(&self, id: &str) -> Result<(), ContractError> {
+        if id == "c1" {
+            Ok(())
+        } else {
+            Err(ContractError::new("没有这条连接"))
+        }
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        Some("duckdb".to_string())
+    }
+    fn in_transaction(&self, _id: &str) -> bool {
+        self.open.get()
+    }
+    fn begin_transaction(&self, _id: &str) -> Result<(), ContractError> {
+        self.open.set(true);
+        self.calls.borrow_mut().push("begin");
+        Ok(())
+    }
+    fn commit_transaction(&self, _id: &str) -> Result<(), ContractError> {
+        self.open.set(false);
+        self.calls.borrow_mut().push("commit");
+        Ok(())
     }
 }
 
@@ -353,6 +407,39 @@ fn boot_with_dialect<'a>(
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let connection: Arc<dyn ConnectionPort> = Arc::new(DialectPort(dialect));
+        let metadata: Arc<dyn MetadataPort> = Arc::new(EmptyMetadata);
+        let ports: Ports = Builder::new()
+            .connection(Arc::clone(&connection))
+            .metadata(Arc::clone(&metadata))
+            .file(Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")])))
+            .env(Arc::new(EmptyEnv))
+            .kernel(Arc::new(EmptyKernel))
+            .history(Arc::new(EmptyHistory))
+            .project(Arc::new(WritableProject))
+            .build()
+            .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+        let gateway =
+            AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), None);
+        gateway.attach_diagnostics(connection, metadata);
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
+}
+
+/// 事务用例专用：连接口由调用方持有（要断言 begin/commit 真的被调）
+///
+/// 与 `boot_with_dialect` 同形（连接口同一 `Arc` 同时喂适配器与诊断端口），
+/// 差别只在连接口不是固定方言的假货，而是记帐的 [`TxnPort`]。
+fn boot_with_connection(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+    connection: Arc<dyn ConnectionPort>,
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
         let metadata: Arc<dyn MetadataPort> = Arc::new(EmptyMetadata);
         let ports: Ports = Builder::new()
             .connection(Arc::clone(&connection))
@@ -3032,5 +3119,64 @@ fn the_second_tick_skips_an_unchanged_document(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn the_tx_switch_begins_then_commits_on_the_bound_connection(cx: &mut TestAppContext) {
+    // 刀 9：同一颗按钮两态——第一次点 = BEGIN，第二次点 = COMMIT；
+    // 开关态回写到会话快照（状态栏 TX 段 / 工具栏「事务」格都读它）。
+    let exec = Arc::new(FakeExec::default());
+    let txn = Arc::new(TxnPort::new());
+    let connection: Arc<dyn ConnectionPort> = txn.clone();
+    let (gateway, cx) = boot_with_connection(cx, exec.clone(), connection);
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
 
+    // 第一次：不在事务里 → BEGIN
+    press(&gateway, &key, "sql.tx", cx);
+    // 事务态回写放在 `window.defer`（命令分发退栈后才改会话快照，见 `run_command` 注释）
+    cx.run_until_parked();
+    assert_eq!(
+        *txn.calls.borrow(),
+        vec!["begin"],
+        "第一次点必须是 BEGIN（不是切 autocommit）"
+    );
+    assert!(
+        cx.update(|_, cx| {
+            gateway
+                .view_of(&key)
+                .expect("面板在")
+                .read(cx)
+                .panel()
+                .session()
+                .in_transaction()
+        }),
+        "BEGIN 成功后视图会话要亮起来（状态栏 TX 段 / 工具栏开关态读它）"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "事务开关不提交 SQL 执行"
+    );
 
+    // 第二次：已在事务里 → COMMIT
+    press(&gateway, &key, "sql.tx", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        *txn.calls.borrow(),
+        vec!["begin", "commit"],
+        "第二次点必须是 COMMIT"
+    );
+    assert!(
+        !cx.update(|_, cx| {
+            gateway
+                .view_of(&key)
+                .expect("面板在")
+                .read(cx)
+                .panel()
+                .session()
+                .in_transaction()
+        }),
+        "COMMIT 成功后开关态回落"
+    );
+}

@@ -3,7 +3,7 @@
 //
 // 边界：顺序、可见性、分组**全部来自 `model::toolbar::ToolbarLayout`**（用户在自定义面板里排过的
 // 那一份，M7-F-4 主体）；命令的文案 / 谓词 / 标签来自 `model::command::COMMANDS`，本层只做三件事——
-//   1. 把布局的 14 项目录映射成命令（目录里有、能力还没接的 2 项不摆，见 backlog §4 缺口表）；
+//   1. 把布局的 12 项目录映射成命令（刀 9 已全部接上；目录项无命令时跳过，见 [`command_of`]）；
 //   2. 布局之外还留在 `Place::Toolbar` 上的命令（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
 //      收进**固定段**排在其后——它们不在自定义范围，与旧库「固定区」同口径；
 //   3. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`。
@@ -184,7 +184,7 @@ pub fn build(
         let mut entries = Vec::new();
         for item in &visible {
             let Some(id) = command_of(*item) else {
-                // 目录里有这一项，但命令/能力还没接（ExecBatch/TxAutoCommit）
+                // 目录项没有命令（当前 12 项全接上，这条分支留给将来新增目录项）
                 continue;
             };
             if PREFIX_COMMANDS.contains(&id.as_str()) {
@@ -250,13 +250,14 @@ pub fn build(
     ToolbarModel { prefix, sections }
 }
 
-/// 目录项 → 命令（12 项里除 `TxAutoCommit` 外都有命令）
+/// 目录项 → 命令（12 项**全部**接上）
 ///
 /// 改这里等于改「工具栏上这一格按下去发什么」：只在目录项真正有命令时才接，
 /// 宁可这一段少一格，也不摆一个点了没反应的按钮（`ui/commands.rs` 文件头禁止空壳）。
 /// `ExecBatch` 于 2026-12-02 接上（`editor.execute-batch`）：切分在
-/// `editor_services::sql::scope::statements`，逐条串行提交在 `app::editor_batch`。
-/// `TxAutoCommit` 仍缺事务状态端口（见 backlog §4），继续返回 `None`。
+/// `editor_services::sql::scope::statements`，逐条串行提交在 `app::editor_gateway::Entry`。
+/// `TxAutoCommit` 同日接上（`editor.tx-auto-commit`）：手动事务开关，事务端口见
+/// `editor_model::contract::svc::ConnectionPort`。
 pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
     let id = match item {
         ToolbarItemId::ExecRun => CommandId::new("editor.execute"),
@@ -272,7 +273,7 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::Lineage => CommandId::new("editor.lineage"),
         ToolbarItemId::Resources => CommandId::new("editor.resources"),
         ToolbarItemId::Translate => CommandId::new("editor.translate"),
-        ToolbarItemId::TxAutoCommit => return None,
+        ToolbarItemId::TxAutoCommit => CommandId::new("editor.tx-auto-commit"),
     };
     Some(id)
 }
@@ -308,6 +309,8 @@ fn entry_of(
     let toggled = match id.as_str() {
         "editor.toggle-bookmark" => bookmarked,
         "editor.toggle-lsp" => lsp_on,
+        // 事务开关：在事务里 = 亮（再点是 COMMIT）；状态来自会话快照，不由本格自存
+        "editor.tx-auto-commit" => ui.in_transaction,
         _ => false,
     };
     // 模板表是宿主注入的运行期数据，谓词看不见它：没有模板时这一格置灰（点了只会弹一个空面板）
@@ -341,7 +344,8 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.run-script"
         | "editor.lineage"
         | "editor.resources"
-        | "editor.translate" => Group::Run,
+        | "editor.translate"
+        | "editor.tx-auto-commit" => Group::Run,
         "editor.toggle-bookmark"
         | "editor.next-bookmark"
         | "editor.prev-bookmark"

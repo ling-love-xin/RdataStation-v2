@@ -31,6 +31,7 @@ fn state() -> UiState {
         has_result: false,
         exec: None,
         lsp_ready: false,
+        in_transaction: false,
     }
 }
 
@@ -66,11 +67,11 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert!(model.sections()[1].tail_separator, "分析组后面同样跟着竖线分隔符");
 
-    assert_eq!(model.sections()[2].title, "自动提交", "第三段仍是自动提交组");
+    assert_eq!(model.sections()[2].title, "事务", "第三段的组首是事务开关（刀 9 接上命令）");
     assert_eq!(
         model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        ["editor.format", "editor.history"],
-        "自动提交那一项还没命令，摆出来的是格式化与历史"
+        ["editor.tx-auto-commit", "editor.format", "editor.history"],
+        "事务开关已接上命令，与格式化 / 历史同段"
     );
     assert!(!model.sections()[2].tail_separator, "默认布局最后一组不带尾分隔符");
 
@@ -106,8 +107,8 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert_eq!(
         model.entries().count(),
-        17,
-        "10 格布局段 + 7 格固定段；两颗固定前置不在段内"
+        18,
+        "11 格布局段 + 7 格固定段；两颗固定前置不在段内"
     );
 }
 
@@ -139,8 +140,8 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
     );
     assert!(first.tail_separator, "折叠不改段尾分隔符");
     // 折叠只是把两格收进菜单：段没少、固定段没动
-    assert_eq!(model.entries().count(), 15, "17 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 17, "在场项总数不变");
+    assert_eq!(model.entries().count(), 16, "18 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 18, "在场项总数不变");
     assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
 }
 
@@ -176,8 +177,8 @@ fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     // `move_item` 把历史挪到格式化前面：工具栏顺序跟着布局走，不是跟命令表走
     assert_eq!(
         model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        ["editor.history", "editor.format"],
-        "段内顺序 = 布局顺序"
+        ["editor.tx-auto-commit", "editor.history", "editor.format"],
+        "段内顺序 = 布局顺序（事务开关仍在本段组首）"
     );
 }
 
@@ -192,7 +193,7 @@ fn toolbar_covers_every_layout_command() {
         .chain(model.entries())
         .map(|entry| entry.id.as_str())
         .collect();
-    // 目录里凡有命令且默认可见的项都必须在场；没有命令的两项允许缺席（缺能力，不是漏按钮）
+    // 目录 12 项现在全部有命令（刀 9 收尾）：凡默认可见 / 固定的项都必须在场
     for item in ToolbarItemId::ALL.iter().copied() {
         match toolbar::command_of(item) {
             Some(id) if item.fixed_visible() || item.visible_by_default() => {
@@ -287,10 +288,10 @@ fn menu_covers_every_menu_command_exactly_once() {
     ui.dirty = true;
     let model = menu::build(&spec, &ui, false, false);
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
-    // 27 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    // 29 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
     //      + 执行计划（第九刀）+ 插入模板（第十一刀）+ 血缘 / 资源（刀 7）+ 方言转译（刀 6）
-    //      + 分批执行（刀 8 `ExecBatch`）
-    assert_eq!(ids.len(), 28, "菜单必须覆盖全部 28 条命令");
+    //      + 分批执行（刀 8 `ExecBatch`）+ 事务开关（刀 9 `TxAutoCommit`）
+    assert_eq!(ids.len(), 29, "菜单必须覆盖全部 29 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();
@@ -355,6 +356,7 @@ fn status_left_reports_document_identity() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -386,6 +388,7 @@ fn status_badge_names_a_project_lock() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -413,6 +416,7 @@ fn status_center_reports_executor_and_language_service() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: None,
     };
     let model = status_bar::build(&model_input);
@@ -468,6 +472,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -496,6 +501,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: Some(&Summary::default()),
     });
     assert_eq!(model.text_for(Slot::Right), None, "无光标无问题则不显示右段");
@@ -527,6 +533,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: Some(&summary),
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
@@ -551,6 +558,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: None,
     };
 
@@ -612,6 +620,7 @@ fn status_left_contrasts_the_connection_dialect_when_it_differs() {
         language: Some("SQL"),
         dialect: Some("MySQL"),
         connection_dialect: Some("PostgreSQL"),
+        in_transaction: false,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -652,6 +661,7 @@ fn status_left_omits_the_contrast_when_dialects_agree_or_one_side_is_absent() {
         language: Some("SQL"),
         dialect: document,
         connection_dialect: connection,
+        in_transaction: false,
         diagnostics: None,
     };
 
@@ -736,6 +746,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         language: None,
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: Some(&summary),
     };
     let without = status_bar::build(&base(None));
@@ -790,6 +801,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         language: Some("Python"),
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -816,6 +828,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         language: Some("Python"),
         dialect: None,
         connection_dialect: None,
+        in_transaction: false,
         diagnostics: None,
     });
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
@@ -841,4 +854,85 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
             .all(|segment| segment.action.is_none()),
         "右槽其它段不得被顺带标成可点"
     );
+}
+
+#[test]
+fn tx_switch_reflects_the_session_and_carries_its_tag() {
+    // 刀 9：「事务」格两态——不在事务里（未按下）/ 在事务里（按下，再点即 COMMIT）。
+    // 开关态只读会话快照（`UiState::in_transaction`），按钮不自存状态。
+    let spec = sql_spec(Shape::Single);
+    let layout = ToolbarLayout::default_layout();
+    let mut ui = state();
+    ui.exec = Some(BackendKind::Connection);
+
+    let closed = toolbar::build(&spec, &ui, false, false, &layout, 3);
+    let entry = closed
+        .all_entries()
+        .find(|entry| entry.id.as_str() == "editor.tx-auto-commit")
+        .expect("事务格默认可见，必须在布局里摆出来");
+    assert!(entry.enabled, "有执行器时可点");
+    assert!(!entry.toggled, "不在事务里 = 未按下");
+    assert_eq!(entry.action, "sql.tx", "点下去发事务标签");
+
+    ui.in_transaction = true;
+    let opened = toolbar::build(&spec, &ui, false, false, &layout, 3);
+    let entry = opened
+        .all_entries()
+        .find(|entry| entry.id.as_str() == "editor.tx-auto-commit")
+        .expect("事务格默认可见，必须在布局里摆出来");
+    assert!(entry.toggled, "在事务里 = 按下（再点即 COMMIT）");
+
+    // 事务挂在连接上：没有执行器就没有事务，这一格必须置灰
+    ui.exec = None;
+    ui.in_transaction = false;
+    let none = toolbar::build(&spec, &ui, false, false, &layout, 3);
+    if let Some(entry) = none
+        .all_entries()
+        .find(|entry| entry.id.as_str() == "editor.tx-auto-commit")
+    {
+        assert!(!entry.enabled, "无执行器时事务格不得可点");
+    }
+}
+
+#[test]
+fn status_bar_shows_the_tx_segment_only_inside_a_transaction() {
+    // 刀 9：TX 段只在事务里出现（旧栈「TX 未开启」不占位），紧跟左段的文档 / 连接事实，警告色。
+    let input = |in_transaction: bool| Input {
+        title: "query.sql",
+        dirty: false,
+        lock: ReadOnly::NONE,
+        tier: FileTier::Normal,
+        shape: Shape::Single,
+        exec: Some(BackendKind::Connection),
+        channel: None,
+        schema: None,
+        lsp: None,
+        lsp_ready: false,
+        audit: None,
+        cursor: None,
+        selections: 1,
+        language: Some("SQL"),
+        dialect: Some("PostgreSQL"),
+        connection_dialect: None,
+        in_transaction,
+        diagnostics: None,
+    };
+
+    let closed = status_bar::build(&input(false));
+    assert!(
+        closed
+            .segments()
+            .iter()
+            .all(|segment| segment.text != "TX 已开启"),
+        "不在事务里时 TX 段不占位"
+    );
+
+    let opened = status_bar::build(&input(true));
+    let segment = opened
+        .segments()
+        .iter()
+        .find(|segment| segment.text == "TX 已开启")
+        .expect("在事务里时必须出 TX 段");
+    assert_eq!(segment.slot, Slot::Left, "TX 段跟随连接 / 文档事实，放左段");
+    assert_eq!(segment.tone, Tone::Warning, "未提交是风险态，用警告色");
 }

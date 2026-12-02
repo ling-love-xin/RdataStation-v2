@@ -126,6 +126,11 @@ pub struct SessionView {
     /// 哪个库上不是一回事，两边不一致时状态栏要各说各的一份（共识 §12.3 第 3 项）。
     /// 只存展示名——ui 不认方言枚举，比对的是宿主折好的同一份 label。
     connection_dialect: Option<String>,
+    /// 绑定连接当前在不在事务里（刀 9：工具栏「事务」格开关态 + 状态栏 TX 段）
+    ///
+    /// 真相在宿主（`ConnectionPort::in_transaction`），本层只存最近一次回读的结果；
+    /// 事务开 / 提交由宿主在动作成功后回写（`EditorView::set_in_transaction`）。
+    in_transaction: bool,
 }
 
 impl SessionView {
@@ -137,6 +142,7 @@ impl SessionView {
             channel: ExecChannel::Source,
             schema: None,
             connection_dialect: None,
+            in_transaction: false,
         }
     }
 
@@ -149,6 +155,7 @@ impl SessionView {
             channel: ExecChannel::Source,
             schema: None,
             connection_dialect: None,
+            in_transaction: false,
         }
     }
 
@@ -210,6 +217,20 @@ impl SessionView {
     /// 连接方言的展示名（`None` = 没绑连接 / 端口没给 / slug 认不出）
     pub fn connection_dialect(&self) -> Option<&str> {
         self.connection_dialect.as_deref()
+    }
+
+    /// 带上"绑定连接现在在不在事务里"（`true` = 已 `BEGIN` 未 `COMMIT`）
+    ///
+    /// 由宿主在事务动作成功后回写，ui 不自己推导；与 `connection_dialect` 同一层
+    /// （都是宿主折好的会话事实）。
+    pub fn with_in_transaction(mut self, in_transaction: bool) -> Self {
+        self.in_transaction = in_transaction;
+        self
+    }
+
+    /// 当前会话是否在事务里（工具栏开关态 / 状态栏 TX 段的唯一读口）
+    pub fn in_transaction(&self) -> bool {
+        self.in_transaction
     }
 }
 

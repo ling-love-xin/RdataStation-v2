@@ -61,14 +61,14 @@
 - **F-1 结果集即时换样式**：**已落地**（`016c163c`，2026-12-01）。新增 `ResultStylePort` 接缝 + `EditorResultHost::reapply_result_style` + 工作台 `on_settings_changed` 调用，行为测试 `crates/app/tests/editor_result_style.rs`（改设置不重开文档，已上屏面板读到新值）。
   - 复核提醒：`git grep -E "apply_result_style|result_style" -- crates` 的 12 个命中是 `workbench_shell::result_style::*` **类型模块**（`ColumnHeaderExtra` / `TypeStylePrefs` / `NumberFormatPref` 等偏好枚举），不是入口函数；按命中数判断「是否落地」会误判，必须看有没有「重读并重绘已上屏面板」的调用点。
 
-## 4 工具栏 F-4：布局消费已落（主体），目录 12 项里 11 项有命令，剩 1 条缺能力
+## 4 工具栏 F-4：布局消费已落（主体），目录 12 项全部有命令（2026-12-02 刀 9 清零）
 
 - **渲染已按 `ToolbarLayout` 出按钮**（2026-12-01 第六刀，§4.2）：`crates/editor/ui/src/panel/view.rs` 的 `toolbar()` 把 `panel.toolbar_layout()` 传进 `chrome/toolbar.rs::build`；`build` 先按 `layout.groups()` 出**布局段**（段的标题、段内顺序、可见性全由布局决定），再把「命令表仍在 `Place::Toolbar`、但布局目录里没有对应项」的固定项按 `ORDER` 六组补在布局段之后——保存 / 另存为 / 打开 / 注释 / 脚本 / 书签上一处·下一处 / 导出结果 / 语言服务共 8 条，功能入口一个不丢。
-- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 11 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`ExecBatch`→`editor.execute-batch`（刀 8，§12.8）、`Explain`→`editor.explain`（第九刀，§4.5）、`Format`→`editor.format`、`History`→`editor.history`、`Template`→`editor.insert-template`（第十一刀，§4.7）、`Translate`→`editor.translate`（刀 6，§12.7）；仅 `TxAutoCommit` 仍返回 `None`，不渲染按钮。
+- `ToolbarLayout` 管的 `ToolbarItemId` **12 项是旧库 SQL 执行簇**（`crates/editor/model/src/toolbar.rs:16-41`），与命令 id 不同源；映射由 `crates/editor/ui/src/chrome/toolbar.rs::command_of` 显式声明，**12 项里 11 项有对应命令**：`ExecRun`→`editor.execute`、`ExecAll`→`editor.execute-all`、`ExecCurrent`→`editor.execute-current`、`ExecSelection`→`editor.execute-selection`、`ExecNewSet`→`editor.execute-new-set`、`ExecBatch`→`editor.execute-batch`（刀 8，§12.8）、`Explain`→`editor.explain`（第九刀，§4.5）、`Format`→`editor.format`、`History`→`editor.history`、`Template`→`editor.insert-template`（第十一刀，§4.7）、`Translate`→`editor.translate`（刀 6，§12.7）；`TxAutoCommit`→`editor.tx-auto-commit`（刀 9，§12.9）。**12 项全部接上，无 `None` 分支**。
 - **F-4a（2026-12-01 第五刀）已补 4 条命令**：`ExecCurrent` / `ExecSelection` / `ExecNewSet` / `History`，命令、动作、dispatch、执行入口与工作台口全部接通（细节见 §4.1）。
-- **剩 1 条没有补，因为它缺的是能力而不是命令表条目**（先声明命令再让人接不上，就是 `crates/editor/ui/src/commands.rs` 文件头禁止的空壳）：
+- **原来的「缺能力」项 `TxAutoCommit` 已于 2026-12-02 随刀 9 销号**（§12.9）：`ConnectionPort` 加 `in_transaction` / `begin_transaction` / `commit_transaction` 三个带默认实现的端口方法，`WorkbenchConnections` 落**手动事务**（点一次 `BEGIN`、再点 `COMMIT`），状态栏加 TX 段、工具栏「事务」格带 `toggled`。下表整行留档，**已不再是现状**：
 
-| 目录项 | 缺什么（实证位置） |
+| 目录项 | 缺什么（实证位置，已销号） |
 |---|---|
 | `TxAutoCommit` | 事务状态端口。`crates/result_panel/src/auto_refresh.rs:33` 注释写明「本仓没有事务状态端口可问，固定取 autocommit 口径」；`auto_commit` / `autocommit` 在运行期零命中。**但事务底座已在**：`crates/app/src/editor_ports/sql.rs` 的 `WorkbenchSqlGateway` 走 `SqlService::{begin,commit,rollback}_transaction`、引擎侧 `sql_service.rs` 有 `is_in_transaction`，缺的是「把这条连接在不在事务里」暴露给编辑器（`SqlGateway` 无状态方法、`ConnectionPort` 无事务方法、状态栏无 TX 段）；另按钮语义（只读徽标 / 手动事务开关 / 自动提交开关）用户未拍板，见 §12.3 结论 |
 
@@ -76,7 +76,7 @@
 
 - `Template` 一行已于第十一刀销号（§4.7）。**原表对它的判断是错的**：写「全仓模板命中都是连接模板与 `sql_gen.rs` 的 DML 模板」，而 `crates/store/src/persistence/sql_template_store.rs` 早就有 SQL 模板库（6 条内置、`get_all()` 出口）。教训：判「有没有能力」要按**能力对象名**（template store / snippet / library）在各 crate 的 `src` 里搜，不能只搜「模板」这一个词的中文实现。
 
-- 结论：F-4 剩余 = 上述 3 项各自的能力前置；**组折叠已落进渲染**（§4.3），**面板入口与折叠开关已随第十刀迁移**（§4.6：工具栏最右 `···` → 自定义面板，组头行自带折叠 `Switch`）；在此之前折叠态只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
+- 结论：F-4 目录 **12 项全部接通**，缺能力项清零（2026-12-02 刀 9 补上最后一项 `TxAutoCommit`）；**组折叠已落进渲染**（§4.3），**面板入口与折叠开关已随第十刀迁移**（§4.6：工具栏最右 `···` → 自定义面板，组头行自带折叠 `Switch`）；在此之前折叠态只能靠旧布局串（`encode` 的 `;` 段）经会话恢复带进来。
 
 ### 4.1 F-4a 已补的四条（2026-12-01 第五刀）
 
@@ -233,7 +233,7 @@
 | 待核项 | 复核方式 |
 |---|---|
 | 结果区其余 8 条是否已有人在别处接上 | `git grep -n "PushdownFilter\|RunGroupingQuery\|RequestInsightColumn\|LocateError\|CountRows" -- crates/result_panel crates/app crates/editor` |
-| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|run.explain\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；其余 3 项（`ExecBatch`/`Translate`/`TxAutoCommit`）按 §4 表的「缺什么」逐条回查 |
+| 工具栏 12 项是否已有命令 | `git grep -n "run.execute-current\|run.execute-selection\|run.execute-new-set\|run.explain\|view.history" -- crates/editor/model/src/command.rs crates/editor/ui/src crates/app/src/editor_run.rs`；另 3 项 `ExecBatch` / `Translate` / `TxAutoCommit` 已分别随刀 8 / 刀 6 / 刀 9 销号（§12.8 / §12.7 / §12.9） |
 | F-1 结果样式是否已落地 | `git grep -n -E "apply_result_style\|result_style" -- crates` |
 | 列类型化编辑器进度 | `git grep -n "editable" -- crates/result_panel/src` |
 | 分段取数载荷是否已进契约 | `git grep -n "segment\|offset\|limit" -- crates/editor/model/src/contract/exec.rs` |
@@ -358,7 +358,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 ### 12.3 结论
 
-工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 5 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛、方言转译 §12.7、分批执行 §12.8），剩 1 项：`TxAutoCommit`（缺事务状态端口）。`TxAutoCommit` 的事务底座其实已在（`WorkbenchSqlGateway` 的 `TxStep::{Begin,Commit,Rollback}` + 引擎 `is_in_transaction`），缺的是**状态外露**与**按钮语义裁决**——旧栈 `render_tx_auto_commit_button` 的真定义在本地源码不可查（`.rds/tmp/old-stack/toolbar_render.rs` 只有两处调用点，`grep "fn render_tx_auto_commit_button"` 全仓 0 命中），只有状态栏 TX 段的证据（`old-stack/status_bar.rs:833/855`：「TX 未开启 / TX 已开启 3.4s」，跟随连接段、无信息不占位）。三条候选（只读徽标 / 手动事务开关 / 自动提交开关，后者引擎无 `SET autocommit` 通道）成本与语义差别大，**待用户拍板后再落**。
+工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 6 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛、方言转译 §12.7、分批执行 §12.8、事务开关 §12.9），**§12.3 台账已清零（2026-12-02）**。`TxAutoCommit` 落成**手动事务开关**（点一次 `BEGIN`、再点 `COMMIT`；不做 `SET autocommit` 通道）：`ConnectionPort` 加 `in_transaction` / `begin_transaction` / `commit_transaction` 三个带默认实现的事务方法，`WorkbenchConnections` 走引擎 `SqlService::{begin,commit}_transaction` 并把开关位记在内存集合里，状态栏 TX 段与工具栏 `toggled` 都读 `SessionView::in_transaction`。旧栈 `render_tx_auto_commit_button` 的真定义在本地源码不可查（`.rds/tmp/old-stack/toolbar_render.rs` 只有两处调用点，`grep "fn render_tx_auto_commit_button"` 全仓 0 命中），只有状态栏 TX 段的证据（`old-stack/status_bar.rs:833/855`：「TX 未开启 / TX 已开启 3.4s」，跟随连接段、无信息不占位）——秒级计时本刀未接、段位「无信息不占位」（详见 §12.9 边界）。
 
 刀 2 另补回**工具栏右簇与溢出滚动**（通道格 / 连接槽 / roLock / 原生横滚 + 两端箭头，见 §12.2 四行）；其中通道下拉与连接显示名两处仍缺宿主事实（`editor_install` 尚未接通道切换、连接池未给显示名），当前形态是"只显示现状、不摆空壳入口"。逐条实测数字见 `editor-progress.md` 同日行。
 
@@ -520,3 +520,25 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 踩坑：① `split_statements` 返回 `SqlStatement`（带 `.start` / `.end` 字段），不能 `&text[span]`（E0277）→ `&text[span.start..span.end]`；② 首跑 `sql_scope` 一红——期望"注释与空白不进任何一条"与切分器实际（前导注释并进其后语句）冲突，改断言与文档注释接受该行为（与刀 6 `segments` 首跑同一个坑）；③ `TestAppContext::update` 在**未**经 `add_window_view` 重新绑定的测试里只收 1 参闭包（`|cx|`），照抄既有 `|_window, cx|` 是 E0593——`editor_exec_pump` 的新用例因此改了闭包形状。
 
 边界 / 未做：① 结果区会按语句条数堆 N 个结果标签（`Placement::NewSet` 的语义就是「新开一份并切到它」），没有「批完成 3/3」之类的汇总，是否需要状态栏汇总**未讨论**；② "失败不中断"的直接后果是连接已断时会连续产 N 条失败回执，未加"连续失败即停"的保护（P4 口径原样落地）；③ 未目视真窗口里逐条结果标签的切换观感。
+
+### 12.9 事务开关（刀 9：`TxAutoCommit`，2026-12-02）
+
+**缺口（原 §4 表最后一行）**：工具栏 12 项目录里只剩 `TxAutoCommit` 没有命令。编辑器侧拿不到「这条连接现在在不在事务里」——`SqlGateway` 全是无状态方法，`ConnectionPort` 只有连接清单 / 建连 / 方言 / 身份，状态栏也没有 TX 段。引擎侧底座其实齐全：`WorkbenchSqlGateway` 已有 `TxStep::{Begin,Commit,Rollback}`（落到 `SqlService::{begin,commit,rollback}_transaction`），`connection_manager` 有 `has_transaction`。
+
+**口径（对手动事务开关）**：同一颗按钮两态——不在事务里点 = `BEGIN`，已在事务里点 = `COMMIT`；**不做**「自动提交开关」形态（那要按连接跟踪 `SET autocommit` 会话变量，引擎没有这条通道，成本最高）。按钮不自存状态，两态都取宿主回读的事实；执行失败不留「假事务」。
+
+分层落点（每层只做一件事）：
+
+- `editor/model/src/contract/svc.rs`：`ConnectionPort` 加三个**带默认实现**的方法——`in_transaction(&self, id) -> bool`（默认 `false`；注释钉住「渲染路径可读、实现必须是内存快照、不得 `block_on`」）、`begin_transaction` / `commit_transaction`（默认 `Err("这个连接端口不支持事务")`，事件路径）。**不加第八个 `Ports` 槽**（`editor_wiring` 的 `TABLE: [Row; 7]` 被门禁 ① 钉死）。
+- `app/src/editor_ports/connections.rs`：`WorkbenchConnections` 加 `tx_rt: OnceLock<Runtime>`（惰性、单线程、线程名 `rds-editor-tx-rt`，与 `WorkbenchSqlGateway` 的 2 worker 执行 rt 分开）+ `tx_open: RefCell<HashSet<String>>`（内存快照）。`tx(id, begin)` 与网关同一手法：`spawn` + `std::mpsc::recv`，**不 `block_on`**；`begin` / `commit` **幂等**（已在事务里再点 `BEGIN`、不在事务里点 `COMMIT` 都直接成功）；只有引擎回报成功才写 / 删集合位。
+- `editor/model/src/command.rs`：新增 `TX_AUTO_COMMIT`（`editor.tx-auto-commit` /「事务」/ `sql.tx` / `TOOLBAR_AND_MENU` / `when: runnable`），`COMMANDS` 28 → **29**；`UiState` 加 `in_transaction: bool`（工具栏开关态与状态栏 TX 段的唯一输入）。
+- `editor/model/src/toolbar.rs`：`ToolbarItemId::TxAutoCommit` 显示名「自动提交」→**「事务」**（落的是手动事务，沿用旧名会误导）。
+- `editor/ui`：`commands::doc_action!(TxAutoCommit => "sql.tx")`（`ALL` 27 → **28**）、`panel::dispatch` 的 `HANDLED` 27 → **28**（`ui_state` 带 `in_transaction: panel.session().in_transaction()`）、`body::edit_commands::route` 的 Host 组、`chrome::toolbar` 的 `command_of`（`TxAutoCommit` → `editor.tx-auto-commit`，此前 `return None`）/ `toggled`（读 `ui.in_transaction`）/ `group_of`（归 `Group::Run`，文件头「14 项里 2 项不摆」改为「12 项目录全部接上」）；`panel/mod.rs` 的 `SessionView` 加 `in_transaction` + `with_in_transaction` / `in_transaction()`；`panel/view/mod.rs` 加 `EditorView::set_in_transaction`（同值返回 `false`，否则换会话快照 + `StatusChanged` + `notify`）；`chrome/status_bar.rs` 的 `Input` 加 `in_transaction`，`build` 在连接段之后**仅 `true` 时**产 `TX 已开启`（`Tone::Warning`）。
+- `app/src/editor_gateway.rs`：`run_command` 在 `sql.lineage` / `sql.resources` 之后、`RunCommand::parse` 之前拦 `sql.tx`——连接 id 走 `EditorAdapter::binding` + `bound_connection`（**不读视图实体**，见踩坑）；`in_transaction` 为真就 `commit`、否则 `begin`；成功才 `window.defer` 回写 `set_in_transaction`（命令分发退栈后再改会话快照）；未绑连接直接 `Ran::Refused`。`session_view(bind, connection_dialect, in_transaction)` 变三参，`bind_session` 弱句柄回调与 `materialize`（仅 `is_sql`）都在建视图时按绑定连接取一次开关位。
+- `crates/result_panel/src/auto_refresh.rs`：注释同步——事务状态端口已开出，但结果面板这条链没有「当前连接」入参（`ResultPanel` 不持 `ConnectionPort`），故仍固定取 autocommit 口径，登记为有意差异；接线要把绑定连接随会话快照传进结果面板，属独立一刀。
+
+验证（实测，`wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：`rds-editor-ui` **27 目标 / 257 passed**（`chrome` 23 → **25**：`tx_switch_reflects_the_session_and_carries_its_tag`（默认可见 + `!toggled` + `action == "sql.tx"` + 置真后 `toggled` + `exec = None` 置灰）、`status_bar_shows_the_tx_segment_only_inside_a_transaction`）；`rds-app` **21 目标 / 323 passed**（`editor_gateway` 72 → **73**：`the_tx_switch_begins_then_commits_on_the_bound_connection`——第一次点记 `begin`、会话开关位为真且 `exec.submitted` 为空，第二次点记 `begin,commit`、开关位回落）；`rds-editor-model` 全量绿、`rds-editor-services` **257 passed**；四 crate `cargo check --all-targets` exit 0、0 warning；门禁 8/8 PASS（**211** 个 `.rs`，与刀 8 同数——本刀只改既有文件、未新增）。
+
+踩坑：① 首跑 `editor_gateway` 一红——`sql.tx` 分支里 `view.read(cx)` 撞 `cannot read rds_editor_ui::panel::view::EditorView while it is already being updated`：这条命令由 `EditorView::fire`（`&self` 借用期内）同步转进网关，与刀 6 / 刀 7 同一个坑。改成连接 id 走 `EditorAdapter::binding`（不碰实体）、视图回写放 `window.defer`，测试两处 `press` 后补 `cx.run_until_parked()` 等退栈。② 这批改动里 `crates/app/tests/editor_gateway.rs` 被二次 CRLF 化成 `\r\r\n`（3120 处裸 CR = 6298 − 3178），rustc 报 `bare CR not allowed in doc-comment` 145 条；按字节循环归一 `\r\r\n → \r\n` 后 `CR == CRLF`、`git diff --numstat` 从 `3179/3036` 回到真实的 +145/−2。
+
+边界 / 未做：① 状态栏 TX 段**不带秒**（旧栈是「TX 已开启 3.4s」，秒级刷新要定时 repaint，未接），且**「TX 未开启」不占位**（与连接方言段同一纪律：无信息不抢位置，`Input::in_transaction == false` 时整段不产）；② 事务开关是**连接级**事实、不是文档级：同一连接上两个文档的「事务」格同亮；③ `tx_open` 是**进程内快照**——外部开的事务看不见、重启前开的看不见、连接断开后引擎已回收的事务不会自动清位（端口与实现注释已写明）；④ 未目视真窗口里「事务」格按下态与 TX 段 `Tone::Warning` 的观感；⑤ 结果面板按事务态切 refresh hint 未接（见上）。

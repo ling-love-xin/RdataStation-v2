@@ -31,6 +31,7 @@ pub fn ui_state(panel: &EditorPanel) -> UiState {
         has_result: panel.has_result(),
         exec: panel.session().backend(),
         lsp_ready: panel.lsp_active(),
+        in_transaction: panel.session().in_transaction(),
     }
 }
 
@@ -82,6 +83,7 @@ pub const HANDLED: &[&str] = &[
     "sql.lineage",
     "sql.resources",
     "sql.translate",
+    "sql.tx",
     "lsp.toggle",
 ];
 
