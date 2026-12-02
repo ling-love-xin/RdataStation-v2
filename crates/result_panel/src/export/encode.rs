@@ -4,6 +4,7 @@
 //! 启发式（[`quote_ident`] / [`cell_literal`] / [`is_null_cell`]）；DuckDB 两档本地不编码。
 
 use std::borrow::Cow;
+use std::io::{self, Write};
 
 use super::{ExportFormat, RowKey};
 use crate::store::{ResultEntry, Rows};
@@ -26,8 +27,36 @@ pub fn encode_typed(
     table: &str,
     key: Option<&RowKey>,
 ) -> String {
+    let mut buffer = Vec::new();
+    encode_typed_to(entry, format, table, key, &mut buffer)
+        .expect("写 Vec<u8> 不会失败");
+    String::from_utf8(buffer).expect("编码器只写 UTF-8")
+}
+
+/// **流式**编码：边读 typed 行边写 `out`，正文不在内存里整份拼出来。
+///
+/// 大结果集导出（1M 行 CSV 正文几百 MB）走这条：`out` 直接是文件 / `BufWriter`。
+/// 纯函数 [`encode`] / [`encode_typed`] 仍是“编码成 String”，内部也只是写到内存缓冲，
+/// 与这里同一份逻辑（不再有两套编码器）。
+pub fn encode_typed_to(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    table: &str,
+    key: Option<&RowKey>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
     let rows = RowSet::typed(&entry.rows, &entry.nulls, None);
-    encode_with(entry, format, table, key, &rows)
+    encode_with_to(entry, format, table, key, &rows, out)
+}
+
+/// [`encode_typed_to`] 的无键版本
+pub fn encode_to(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    table: &str,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    encode_typed_to(entry, format, table, None, out)
 }
 
 /// 编码指定的行集（**本地筛选后导出**走这里：原型 §5.5 的口径是“导出的是当前筛选后的行集”）
@@ -209,25 +238,42 @@ fn encode_with(
     key: Option<&RowKey>,
     rows: &RowSet<'_>,
 ) -> String {
+    let mut buffer = Vec::new();
+    encode_with_to(entry, format, table, key, rows, &mut buffer)
+        .expect("写 Vec<u8> 不会失败");
+    String::from_utf8(buffer).expect("编码器只写 UTF-8")
+}
+
+fn encode_with_to(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    table: &str,
+    key: Option<&RowKey>,
+    rows: &RowSet<'_>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
     if !entry.has_grid() {
-        return String::new();
+        return Ok(());
     }
     match format {
-        ExportFormat::Csv => encode_csv(&entry.columns, rows),
-        ExportFormat::Json => encode_json(&entry.columns, rows),
-        ExportFormat::Insert => encode_insert(entry, rows, table),
+        ExportFormat::Csv => encode_csv_to(&entry.columns, rows, out),
+        ExportFormat::Json => encode_json_to(&entry.columns, rows, out),
+        ExportFormat::Insert => encode_insert_to(entry, rows, table, out),
         ExportFormat::SqlUpdates => match key {
-            Some(key) => encode_updates_with(entry, table, key, rows),
-            None => refusal("UPDATE 需要键列（哪几列能唯一定位一行），这份导出没拿到键信息"),
+            Some(key) => encode_updates_to(entry, table, key, rows, out),
+            None => write_refusal(
+                out,
+                "UPDATE 需要键列（哪几列能唯一定位一行），这份导出没拿到键信息",
+            ),
         },
         // WHERE 档不需要键：没键就按**全部列**拼谓词（它只是“把这几行挑出来”，
         // 挑多了（全列相同的重复行）不会改错数据，只会多带几行）。
         // 注意这里**故意不传 key**：菜单给的是 UPDATE 用的键，导出时仍按全列拼
         // （与 `encode_rows` 旧口径一致，C8b 只动 NULL 判据，不动这一条）
-        ExportFormat::WhereClause => encode_where_with(entry, None, rows),
-        // 走 DuckDB 的两档不在这里编码（空串 = “本地没有可写的文本”，
-        // 调用方应当先看 `is_duckdb_backed`；给空串比给一份错的文本好）
-        ExportFormat::Parquet | ExportFormat::Xlsx => String::new(),
+        ExportFormat::WhereClause => encode_where_to(entry, None, rows, out),
+        // 走 DuckDB 的两档不在这里编码（空 = “本地没有可写的文本”，
+        // 调用方应当先看 `is_duckdb_backed`；给空内容比给一份错的文本好）
+        ExportFormat::Parquet | ExportFormat::Xlsx => Ok(()),
     }
 }
 
@@ -255,21 +301,21 @@ pub fn encode_rows_with_key(
 /// - 空字符串 → `""`（带引号的空字段，保住"这一格有值、值是空串"）；
 /// - 字面字符串 `NULL` → 原样 `NULL`（不再与 SQL NULL 混为一谈）。
 /// 表头没有真值概念，照旧走 [`csv_row`]。
-fn encode_csv(columns: &[String], rows: &RowSet<'_>) -> String {
-    let mut text = csv_row(columns);
+fn encode_csv_to(columns: &[String], rows: &RowSet<'_>, out: &mut dyn Write) -> io::Result<()> {
+    out.write_all(csv_row(columns).as_bytes())?;
     for index in 0..rows.len() {
-        text.push('\n');
-        let mut line = String::new();
+        out.write_all(b"\n")?;
         for column in 0..columns.len() {
             if column > 0 {
-                line.push(',');
+                out.write_all(b",")?;
             }
             let cell = rows.cell(index, column);
-            line.push_str(&csv_field_with_truth(rows, index, column, cell.as_deref()));
+            out.write_all(
+                csv_field_with_truth(rows, index, column, cell.as_deref()).as_bytes(),
+            )?;
         }
-        text.push_str(&line);
     }
-    text
+    Ok(())
 }
 
 /// 数据区的一格：真 NULL 写裸空，空串加引号（见 [`encode_csv`] 的三分清），其余照 RFC 4180
@@ -311,32 +357,33 @@ fn csv_field(text: &str) -> String {
 ///
 /// `NULL` 给 JSON 的 `null`（与网格把 `NULL` 画成斜体同一个判据）；其余值都是**字符串**
 /// ——展示文本是什么就写什么，`1` 不会变数字（要类型化得有列类型，见模块说明）。
-fn encode_json(columns: &[String], rows: &RowSet<'_>) -> String {
-    let mut text = String::from("[");
+fn encode_json_to(columns: &[String], rows: &RowSet<'_>, out: &mut dyn Write) -> io::Result<()> {
+    out.write_all(b"[")?;
     for index in 0..rows.len() {
         if index > 0 {
-            text.push(',');
+            out.write_all(b",")?;
         }
-        text.push_str("\n  {");
+        out.write_all(b"\n  {")?;
         for (col_ix, column) in columns.iter().enumerate() {
             if col_ix > 0 {
-                text.push(',');
+                out.write_all(b",")?;
             }
             let cell = rows.cell(index, col_ix);
-            text.push_str(&format!(
+            write!(
+                out,
                 "\n    {}: {}",
                 json_string(column),
                 json_value(cell.as_deref(), rows.is_null(index, col_ix, cell.as_deref()))
-            ));
+            )?;
         }
-        text.push_str("\n  }");
+        out.write_all(b"\n  }")?;
     }
     if rows.is_empty() {
-        text.push(']');
+        out.write_all(b"]")?;
     } else {
-        text.push_str("\n]");
+        out.write_all(b"\n]")?;
     }
-    text
+    Ok(())
 }
 
 /// JSON 里的一个值：真 NULL → `null`；**字符串 `"NULL"`** → `"NULL"`；缺失 → `null`
@@ -453,9 +500,14 @@ fn json_string(text: &str) -> String {
 /// （展示文本来自数字列时就是数字的样子）、其余一律单引号并双写内部单引号。
 /// 这条启发式与 DBeaver 的默认行为同类：**字符串列里存着 `123` 会被写成数字**——
 /// 按展示文本导出就必然有这个取舍。
-fn encode_insert(entry: &ResultEntry, rows: &RowSet<'_>, table: &str) -> String {
+fn encode_insert_to(
+    entry: &ResultEntry,
+    rows: &RowSet<'_>,
+    table: &str,
+    out: &mut dyn Write,
+) -> io::Result<()> {
     if rows.is_empty() {
-        return String::new();
+        return Ok(());
     }
     let columns = entry
         .columns
@@ -464,14 +516,13 @@ fn encode_insert(entry: &ResultEntry, rows: &RowSet<'_>, table: &str) -> String 
         .collect::<Vec<_>>()
         .join(", ");
     let target = quote_ident(table);
-    let mut text = String::new();
     let total = rows.len();
     for chunk_start in (0..total).step_by(INSERT_ROWS_PER_STATEMENT) {
         let chunk_end = (chunk_start + INSERT_ROWS_PER_STATEMENT).min(total);
-        if !text.is_empty() {
-            text.push('\n');
+        if chunk_start > 0 {
+            out.write_all(b"\n")?;
         }
-        text.push_str(&format!("INSERT INTO {target} ({columns}) VALUES\n"));
+        write!(out, "INSERT INTO {target} ({columns}) VALUES\n")?;
         for index in chunk_start..chunk_end {
             let values = (0..entry.columns.len())
                 .map(|col_ix| {
@@ -481,13 +532,13 @@ fn encode_insert(entry: &ResultEntry, rows: &RowSet<'_>, table: &str) -> String 
                 .collect::<Vec<_>>()
                 .join(", ");
             if index > chunk_start {
-                text.push_str(",\n");
+                out.write_all(b",\n")?;
             }
-            text.push_str(&format!("  ({values})"));
+            write!(out, "  ({values})")?;
         }
-        text.push_str(";\n");
+        out.write_all(b";\n")?;
     }
-    text
+    Ok(())
 }
 
 /// SQL 值字面量（INSERT / UPDATE / WHERE 三档**共用一套口径**，见 [`encode_insert`]）
@@ -550,43 +601,66 @@ pub fn encode_updates(
     row_ixs: Option<&[usize]>,
 ) -> String {
     let set = RowSet::text(rows, bits, row_ixs);
-    encode_updates_with(entry, table, key, &set)
+    let mut buffer = Vec::new();
+    encode_updates_to(entry, table, key, &set, &mut buffer).expect("写 Vec<u8> 不会失败");
+    String::from_utf8(buffer).expect("编码器只写 UTF-8")
 }
 
-fn encode_updates_with(
+fn encode_updates_to(
     entry: &ResultEntry,
     table: &str,
     key: &RowKey,
     rows: &RowSet<'_>,
-) -> String {
+    out: &mut dyn Write,
+) -> io::Result<()> {
     if !entry.has_grid() {
-        return String::new();
+        return Ok(());
     }
     let Some(key_ix) = key.indices(&entry.columns) else {
-        return refusal(&format!(
-            "键列 {} 不在结果列里（列名要按结果集里的原样给）",
-            key.columns().join(", ")
-        ));
+        return write_refusal(
+            out,
+            &format!(
+                "键列 {} 不在结果列里（列名要按结果集里的原样给）",
+                key.columns().join(", ")
+            ),
+        );
     };
     let value_ix: Vec<usize> = (0..entry.columns.len())
         .filter(|ix| !key_ix.contains(ix))
         .collect();
     if value_ix.is_empty() {
-        return refusal("结果里只有键列，没有可 SET 的列");
+        return write_refusal(out, "结果里只有键列，没有可 SET 的列");
     }
 
     let target = quote_ident(table);
-    let mut lines = Vec::with_capacity(rows.len());
-    let mut skipped = 0usize;
+    // 键值是 NULL 的行定位不到一行：先数一遍，好在正文开头写清“跳过了几行”
+    // （流式写盘时不能再把全部行攒起来最后拼前缀）
+    let skipped = (0..rows.len())
+        .filter(|&index| {
+            key_ix.iter().any(|ix| {
+                let cell = rows.cell(index, *ix);
+                rows.is_null(index, *ix, cell.as_deref())
+            })
+        })
+        .count();
+    if skipped > 0 {
+        write_refusal(
+            out,
+            &format!("{skipped} 行的键值是 NULL（定位不到一行），已跳过"),
+        )?;
+    }
+
+    let mut written = 0usize;
     for index in 0..rows.len() {
-        // 键值里有 NULL（或缺列）→ 这一行定位不到，跳过
         let key_is_null = key_ix.iter().any(|ix| {
             let cell = rows.cell(index, *ix);
             rows.is_null(index, *ix, cell.as_deref())
         });
         if key_is_null {
-            skipped += 1;
             continue;
+        }
+        if written > 0 {
+            out.write_all(b"\n")?;
         }
         let assignments = value_ix
             .iter()
@@ -612,27 +686,16 @@ fn encode_updates_with(
             })
             .collect::<Vec<_>>()
             .join(" AND ");
-        lines.push(format!(
-            "UPDATE {target} SET {assignments} WHERE {predicate};"
-        ));
+        write!(out, "UPDATE {target} SET {assignments} WHERE {predicate};")?;
+        written += 1;
     }
-
-    let mut text = String::new();
-    if skipped > 0 {
-        text.push_str(&refusal(&format!(
-            "{skipped} 行的键值是 NULL（定位不到一行），已跳过"
-        )));
+    if written == 0 && skipped == 0 {
+        return write_refusal(out, "没有行可生成 UPDATE");
     }
-    if lines.is_empty() {
-        return if text.is_empty() {
-            refusal("没有行可生成 UPDATE")
-        } else {
-            text
-        };
+    if written > 0 {
+        out.write_all(b"\n")?;
     }
-    text.push_str(&lines.join("\n"));
-    text.push('\n');
-    text
+    Ok(())
 }
 
 /// 【B7 切片三】只出谓词：`WHERE\n  (… AND …)\n  OR (…)`;
@@ -656,55 +719,67 @@ pub fn encode_where(
     row_ixs: Option<&[usize]>,
 ) -> String {
     let set = RowSet::text(rows, bits, row_ixs);
-    encode_where_with(entry, key, &set)
+    let mut buffer = Vec::new();
+    encode_where_to(entry, key, &set, &mut buffer).expect("写 Vec<u8> 不会失败");
+    String::from_utf8(buffer).expect("编码器只写 UTF-8")
 }
 
-fn encode_where_with(entry: &ResultEntry, key: Option<&RowKey>, rows: &RowSet<'_>) -> String {
+fn encode_where_to(
+    entry: &ResultEntry,
+    key: Option<&RowKey>,
+    rows: &RowSet<'_>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
     if !entry.has_grid() {
-        return String::new();
+        return Ok(());
     }
     let columns_ix: Vec<usize> = match key {
         Some(key) => match key.indices(&entry.columns) {
             Some(ix) => ix,
             None => {
-                return refusal(&format!(
-                    "键列 {} 不在结果列里（列名要按结果集里的原样给）",
-                    key.columns().join(", ")
-                ));
+                return write_refusal(
+                    out,
+                    &format!(
+                        "键列 {} 不在结果列里（列名要按结果集里的原样给）",
+                        key.columns().join(", ")
+                    ),
+                );
             }
         },
         None => (0..entry.columns.len()).collect(),
     };
     if rows.is_empty() {
-        return "WHERE FALSE;\n".to_string();
+        return out.write_all(b"WHERE FALSE;\n");
     }
 
-    let clauses = (0..rows.len())
-        .map(|index| {
-            let conditions = columns_ix
-                .iter()
-                .map(|ix| {
-                    let column = quote_ident(&entry.columns[*ix]);
-                    let cell = rows.cell(index, *ix);
-                    if rows.is_null(index, *ix, cell.as_deref()) {
-                        format!("{column} IS NULL")
-                    } else {
-                        format!("{column} = {}", cell_literal(cell.as_deref(), false))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            format!("({conditions})")
-        })
-        .collect::<Vec<_>>();
-    format!("WHERE\n  {};\n", clauses.join("\n  OR "))
+    out.write_all(b"WHERE\n  ")?;
+    for index in 0..rows.len() {
+        if index > 0 {
+            out.write_all(b"\n  OR ")?;
+        }
+        out.write_all(b"(")?;
+        for (position, ix) in columns_ix.iter().enumerate() {
+            if position > 0 {
+                out.write_all(b" AND ")?;
+            }
+            let column = quote_ident(&entry.columns[*ix]);
+            let cell = rows.cell(index, *ix);
+            if rows.is_null(index, *ix, cell.as_deref()) {
+                write!(out, "{column} IS NULL")?;
+            } else {
+                write!(out, "{column} = {}", cell_literal(cell.as_deref(), false))?;
+            }
+        }
+        out.write_all(b")")?;
+    }
+    out.write_all(b";\n")
 }
 
 /// 回绝：宁可给一段说清「为什么不给」的注释，也不给一份猜出来的 SQL
 ///
 /// `--` 前缀是形状的一部分：SQL 里它就是注释，用户把导出的文件当脚本跑也不会跑错东西。
-fn refusal(reason: &str) -> String {
-    format!("-- 无法生成：{reason}\n")
+fn write_refusal(out: &mut dyn Write, reason: &str) -> io::Result<()> {
+    write!(out, "-- 无法生成：{reason}\n")
 }
 
 /// 是不是一个能直接当数字字面量用的文本
