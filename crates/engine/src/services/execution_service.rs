@@ -240,6 +240,67 @@ pub fn export_rows_via_duckdb(
     })
 }
 
+/// 分批版 [`export_rows_via_duckdb`]：列类型由调用方给，行按批现转现灌。
+///
+/// 为什么：整份路径会先把全部行转成 `Vec<Vec<serde_json::Value>>`（1M 行 × 20 列就是几十万
+/// 个堆上的 `Value`），峰值只为给 DuckDB 看一遍。这里把「知道列类型」与「把值搬过去」拆开：
+/// 类型由调用方扫 typed 行一遍算出（不分配），行由 `rows_at(start, len)` 按批产出，
+/// 一批灌完即丢——峰值只与批大小有关，与结果集总量无关。
+///
+/// 语义与整份路径一致：临时表失败也收、`COPY` 同一套、行数如实回传。
+pub fn export_rows_via_duckdb_batched<F>(
+    columns: &[String],
+    column_types: &[String],
+    row_count: usize,
+    batch_rows: usize,
+    mut rows_at: F,
+    path: &std::path::Path,
+    format: DuckDbExportFormat,
+) -> Result<ExportStats, CoreError>
+where
+    F: FnMut(usize, usize) -> Vec<Vec<serde_json::Value>>,
+{
+    let start = std::time::Instant::now();
+    let duckdb = duckdb_service::DuckDbService::get_or_create_duckdb()?;
+    let mut conn = duckdb.lock().map_err(|e| {
+        CoreError::common(CommonError::General(format!("DuckDB lock error: {}", e)))
+    })?;
+
+    if format.needs_excel_extension() {
+        ensure_excel_extension(&conn)?;
+    }
+
+    let table = duckdb_service::DuckDbService::create_temp_table_shell(
+        &mut conn,
+        columns,
+        column_types,
+        "result",
+        "process",
+    )?;
+    let target = crate::duckdb::temp_table::qualified(&table);
+    let batch = batch_rows.max(1);
+    let mut start_row = 0usize;
+    while start_row < row_count {
+        let len = batch.min(row_count - start_row);
+        let rows = rows_at(start_row, len);
+        duckdb_service::DuckDbService::insert_json_rows(&mut conn, &target, columns.len(), &rows)?;
+        start_row += len;
+    }
+    let outcome = copy_table_to_file(&conn, &table, path, format);
+    // 表是纯中间产物：成败都要收（收不掉只记日志，不盖主流程的错）
+    if let Err(error) =
+        crate::duckdb::drop_temp_table(&conn, crate::duckdb::TempTableSource::Query, &table)
+    {
+        tracing::warn!("[export] 收掉临时表 {table} 失败: {error}");
+    }
+    outcome?;
+
+    Ok(ExportStats {
+        rows: row_count,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
 /// 【D1】事实档 batches 直灌建表后 `COPY` 落盘（保真档：列类型来自 Arrow schema，不猜型）。
 ///
 /// 与 [`export_rows_via_duckdb`] 的分工：本路径类型保真；临时表是导出专用中间产物，
@@ -363,7 +424,7 @@ mod export_tests {
     // 安全模式：**不通配导入**
     use super::{
         DuckDbExportFormat, export_batches_via_duckdb, export_existing_table_via_duckdb,
-        export_rows_via_duckdb,
+        export_rows_via_duckdb, export_rows_via_duckdb_batched,
     };
     use crate::duckdb::{TempTableSource, drop_temp_table};
     use crate::services::duckdb_service::DuckDbService;
@@ -410,6 +471,56 @@ mod export_tests {
         assert_eq!(got.len(), 3);
         assert_eq!(got[0], vec![json!(1), json!("alpha")]);
         assert_eq!(got[2], vec![json!(3), Value::Null], "NULL 要真是 NULL");
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 分批版与整份版同语义：批边界不该丢行、也不该把类型改成 VARCHAR。
+    #[test]
+    fn batched_parquet_export_keeps_rows_and_types() {
+        let dir = std::env::temp_dir().join(format!("rds_export_batched_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("batched.parquet");
+        std::fs::remove_file(&path).ok();
+
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let types = vec!["BIGINT".to_string(), "VARCHAR".to_string()];
+        let data = vec![
+            vec![json!(1), json!("alpha")],
+            vec![json!(2), Value::Null],
+            vec![json!(3), json!("gamma")],
+            vec![json!(4), json!("delta")],
+            vec![json!(5), json!("epsilon")],
+        ];
+        // 批 2 行：5 行切 2/2/1，最后一批不满也要灌进去
+        let stats = export_rows_via_duckdb_batched(
+            &columns,
+            &types,
+            data.len(),
+            2,
+            |start, len| data[start..start + len].to_vec(),
+            &path,
+            DuckDbExportFormat::Parquet,
+        )
+        .expect("分批 Parquet 导出应当成功");
+        assert_eq!(stats.rows, data.len());
+
+        let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+        let mut conn = duckdb.lock().expect("锁");
+        let file = path.to_string_lossy().replace('\\', "/");
+        let (_, got) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!("SELECT id, name FROM read_parquet('{file}') ORDER BY id"),
+        )
+        .expect("读回分批 Parquet 应当成功");
+        assert_eq!(got.len(), 5, "批边界不该丢行");
+        assert_eq!(got[4], vec![json!(5), json!("epsilon")]);
+        assert_eq!(
+            got[1],
+            vec![json!(2), Value::Null],
+            "NULL 要真是 NULL（不是字面 'NULL'）"
+        );
 
         std::fs::remove_file(&path).ok();
         std::fs::remove_dir_all(&dir).ok();
