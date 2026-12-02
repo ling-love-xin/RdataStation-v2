@@ -103,6 +103,34 @@ impl DuckDbService {
         description: &str,
         owner: &str,
     ) -> Result<String, CoreError> {
+        let types: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if rows.is_empty() {
+                    "VARCHAR".to_string()
+                } else {
+                    infer_type(rows, i).to_string()
+                }
+            })
+            .collect();
+        let table_name = Self::create_temp_table_shell(conn, columns, &types, description, owner)?;
+        Self::insert_json_rows(conn, &crate::duckdb::temp_table::qualified(&table_name), columns.len(), rows)?;
+        Ok(table_name)
+    }
+
+    /// 建一张**空**的查询结果临时表（`tmp_q_*` + 登记），列类型由调用方给。
+    ///
+    /// 为什么要把建表与灌数拆开：整份导出的第二条路（Parquet / XLSX）不该为了“知道列类型”
+    /// 先把全量行转成 JSON 值留在内存里。调用方扫一遍 typed 行算出类型（不分配），
+    /// 再按批调 [`Self::insert_json_rows`] 灌数，峰值就只有一批。
+    pub fn create_temp_table_shell(
+        conn: &mut duckdb::Connection,
+        columns: &[String],
+        types: &[String],
+        description: &str,
+        owner: &str,
+    ) -> Result<String, CoreError> {
         let table_name = crate::duckdb::generate_unique_name(
             crate::duckdb::TempTableSource::Query,
             description,
@@ -117,11 +145,7 @@ impl DuckDbService {
             .iter()
             .enumerate()
             .map(|(i, col)| {
-                let dtype = if rows.is_empty() {
-                    "VARCHAR"
-                } else {
-                    infer_type(rows, i)
-                };
+                let dtype = types.get(i).map(String::as_str).unwrap_or("VARCHAR");
                 format!("\"{}\" {}", col, dtype)
             })
             .collect();
@@ -138,35 +162,47 @@ impl DuckDbService {
             )))
         })?;
 
-        if !rows.is_empty() {
-            let placeholders: Vec<String> = (0..columns.len()).map(|_| "?".to_string()).collect();
-            let insert_sql = format!(
-                "INSERT INTO {} VALUES ({})",
-                target,
-                placeholders.join(", ")
-            );
-            let mut stmt = conn.prepare(&insert_sql).map_err(|e| {
-                CoreError::common(CommonError::General(format!(
-                    "Prepare insert failed: {}",
-                    e
-                )))
-            })?;
-
-            for row in rows {
-                let params: Vec<duckdb::types::Value> =
-                    row.iter().map(json_to_duckdb_value).collect();
-                let params_refs: Vec<&dyn duckdb::types::ToSql> = params
-                    .iter()
-                    .map(|p| p as &dyn duckdb::types::ToSql)
-                    .collect();
-                stmt.execute(&params_refs[..]).map_err(|e| {
-                    CoreError::common(CommonError::General(format!("Insert row failed: {}", e)))
-                })?;
-            }
-        }
-
         DuckDBManager::register_temp_table(&table_name, owner);
         Ok(table_name)
+    }
+
+    /// 往已建好的临时表灌一段 JSON 行（建表 / 回收由调用方负责）。
+    ///
+    /// 自 [`Self::create_temp_table_internal`] 拆出，供分批导出复用：`target` 是 qualified 名。
+    pub fn insert_json_rows(
+        conn: &mut duckdb::Connection,
+        target: &str,
+        column_count: usize,
+        rows: &[Vec<serde_json::Value>],
+    ) -> Result<(), CoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let placeholders: Vec<String> = (0..column_count).map(|_| "?".to_string()).collect();
+        let insert_sql = format!(
+            "INSERT INTO {} VALUES ({})",
+            target,
+            placeholders.join(", ")
+        );
+        let mut stmt = conn.prepare(&insert_sql).map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "Prepare insert failed: {}",
+                e
+            )))
+        })?;
+
+        for row in rows {
+            let params: Vec<duckdb::types::Value> =
+                row.iter().map(json_to_duckdb_value).collect();
+            let params_refs: Vec<&dyn duckdb::types::ToSql> = params
+                .iter()
+                .map(|p| p as &dyn duckdb::types::ToSql)
+                .collect();
+            stmt.execute(&params_refs[..]).map_err(|e| {
+                CoreError::common(CommonError::General(format!("Insert row failed: {}", e)))
+            })?;
+        }
+        Ok(())
     }
 
     /// 用一个 Arrow 批**直接**建一张查询结果临时表。

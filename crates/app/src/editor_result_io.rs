@@ -41,6 +41,9 @@ pub(crate) struct ExportBody {
     pub rows: usize,
 }
 
+/// DuckDB 导出每批转多少行（峰值 ≈ 这批的 JSON 值，约 10k × 列数 × 几十字节）
+const DUCK_EXPORT_BATCH: usize = 10_000;
+
 /// 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）后的 stem。
 pub(crate) fn export_stem(entry: &ResultEntry, index: usize, format: ExportFormat) -> String {
     let file_stem = export::default_file_name(Some(entry.sql.as_str()), index, format);
@@ -50,21 +53,32 @@ pub(crate) fn export_stem(entry: &ResultEntry, index: usize, format: ExportForma
         .unwrap_or(file_stem)
 }
 
-/// 【G】把结果行按**用户显示列序**转成 DuckDB 建表要的 `(列名, JSON 值行)`。
+/// 【G/M】DuckDB 导出计划：列名、列类型、列序、每列的 JSON 形态。
 ///
+/// 为什么拆成计划 + 分块：整份 `duckdb_view_rows` 会把全部行转成 `Vec<Vec<serde_json::Value>>`
+/// （1M 行 × 20 列全在堆上），而建造临时表只需要**列类型**、灌数只需要**一批行**。
+/// 计划扫 typed 行两遍（只看非 NULL，不分配字符串），之后每批现转现灌。
+pub(crate) struct DuckExportPlan {
+    /// 数据列序（DuckDB 建表用；导出与渲染解耦，这里是 SQL 逻辑序）
+    pub columns: Vec<String>,
+    /// 每列在 DuckDB 里的声明类型（`BIGINT` / `DOUBLE` / `BOOLEAN` / `VARCHAR`）
+    pub types: Vec<String>,
+    order: Vec<usize>,
+    shapes: Vec<DuckShape>,
+}
+
 /// 口径：
 /// - **NULL → JSON null**（`CellValue::Null` 或位图判空，两条来源都认）；
-/// - **整列同族才给真类型**：一列非 NULL 值全是 `Int` / `Float`（且浮点有限）→ JSON number，
-///   全是 `Bool` → JSON bool；其余（含 `Text` 混排 / `Bytes`）一律字符串 → `VARCHAR`。
-///   这样数字列在 Parquet / XLSX 里是真数值，混排列也不会因类型推断失败而导不出；
+/// - **整列同族才给真类型**：一列非 NULL 值全是 `Int` / 有限 `Float` → 数字，
+///   全是 `Bool` → 布尔；其余（含 `Text` 混排 / `Bytes` / 非有限浮点）一律字符串 → `VARCHAR`；
+/// - 数字列里出现过 `Float` 就声明 `DOUBLE`（`Int` 由 DuckDB 自动升宽，不丢值）；
 /// - `order[i]` = 视图第 `i` 列对应的数据列下标（隐藏列也在内，只调序不删列）；
 ///   越界项丢弃，全部越界时退回数据序。
-pub(crate) fn duckdb_view_rows(
+pub(crate) fn duckdb_export_plan(
     rows: &result_panel::store::Rows,
-    nulls: &shared::NullBits,
     names: &[String],
     order: &[usize],
-) -> (Vec<String>, Vec<Vec<serde_json::Value>>) {
+) -> DuckExportPlan {
     let order: Vec<usize> = order
         .iter()
         .copied()
@@ -80,16 +94,60 @@ pub(crate) fn duckdb_view_rows(
         .map(|&column| names[column].clone())
         .collect();
     let shapes = column_shapes(rows, &order);
-    let rows: Vec<Vec<serde_json::Value>> = (0..rows.len())
+    let types = order
+        .iter()
+        .zip(&shapes)
+        .map(|(&column, shape)| column_type(rows, column, *shape))
+        .collect();
+    DuckExportPlan {
+        columns,
+        types,
+        order,
+        shapes,
+    }
+}
+
+/// 一列的 DuckDB 声明类型（形态已定：混族一律 Text → VARCHAR）
+fn column_type(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    shape: DuckShape,
+) -> String {
+    use cell::CellValue;
+    match shape {
+        DuckShape::Bool => "BOOLEAN".to_string(),
+        DuckShape::Text => "VARCHAR".to_string(),
+        DuckShape::Number => {
+            for row in 0..rows.len() {
+                match rows.cell(row, column) {
+                    Some(CellValue::Int(_)) => return "BIGINT".to_string(),
+                    Some(CellValue::Float(_)) => return "DOUBLE".to_string(),
+                    _ => {}
+                }
+            }
+            "VARCHAR".to_string()
+        }
+    }
+}
+
+/// 计划里第 `start` 行起的 `len` 行转成 DuckDB 建表要的 JSON 行（**只物化这一批**）。
+pub(crate) fn duckdb_rows_chunk(
+    rows: &result_panel::store::Rows,
+    nulls: &shared::NullBits,
+    plan: &DuckExportPlan,
+    start: usize,
+    len: usize,
+) -> Vec<Vec<serde_json::Value>> {
+    let end = start.saturating_add(len).min(rows.len());
+    (start..end)
         .map(|row| {
-            order
+            plan.order
                 .iter()
-                .zip(&shapes)
+                .zip(&plan.shapes)
                 .map(|(&column, shape)| json_cell(rows, nulls, row, column, *shape))
                 .collect()
         })
-        .collect();
-    (columns, rows)
+        .collect()
 }
 
 /// 一列在 DuckDB 建表里的形态（**只看非 NULL 值**；混族一律退回文本）
@@ -369,10 +427,13 @@ fn write_full_export(
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
         };
-        let (columns, rows) = duckdb_view_rows(&entry.rows, &entry.nulls, &entry.columns, &[]);
-        let stats = engine::services::execution_service::export_rows_via_duckdb(
-            &columns,
-            &rows,
+        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[]);
+        let stats = engine::services::execution_service::export_rows_via_duckdb_batched(
+            &plan.columns,
+            &plan.types,
+            entry.rows.len(),
+            DUCK_EXPORT_BATCH,
+            |start, len| duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, start, len),
             path,
             duckdb_format,
         )
@@ -557,7 +618,7 @@ impl EditorResultHost {
     /// 与文本档的分工：文本档在 UI 线程纯编码 + 一次写；这两档要建表 + 扩展（XLSX），
     /// 走 `engine` 的 `export_rows_via_duckdb`（临时表成败都收、不静默联网装扩展）。
     /// **导出口径与渲染解耦**：列序取 SQL 结果逻辑序（不正序过滤），行值 NULL 走 JSON
-    /// `null`；整列同族才给真类型（见 [`duckdb_view_rows`]）。
+    /// `null`；整列同族才给真类型（见 [`duckdb_export_plan`]）；行按批现转现灌，不整份物化。
     fn export_via_duckdb(
         &mut self,
         document: editor_model::ids::DocumentId,
@@ -629,10 +690,14 @@ impl EditorResultHost {
         cx.spawn(async move |_this, cx| {
             // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
             let job = executor.spawn(async move {
-                let (columns, rows) = duckdb_view_rows(&rows, &nulls, &columns, &[]);
-                engine::services::execution_service::export_rows_via_duckdb(
-                    &columns,
-                    &rows,
+                let plan = duckdb_export_plan(&rows, &columns, &[]);
+                let row_count = rows.len();
+                engine::services::execution_service::export_rows_via_duckdb_batched(
+                    &plan.columns,
+                    &plan.types,
+                    row_count,
+                    DUCK_EXPORT_BATCH,
+                    |start, len| duckdb_rows_chunk(&rows, &nulls, &plan, start, len),
                     &path,
                     duckdb_format,
                 )
@@ -845,7 +910,10 @@ impl EditorResultHost {
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::{duckdb_view_rows, export_body, external_file_name, split_value_name, table_object};
+    use super::{
+        duckdb_export_plan, duckdb_rows_chunk, export_body, external_file_name, split_value_name,
+        table_object,
+    };
     use editor_model::ids::DocumentId;
     use result_panel::export::ExportFormat;
     use result_panel::store::ResultEntry;
@@ -903,8 +971,10 @@ mod tests {
                 Value::Text("note".to_string()),
             ],
         ]));
-        let (columns, rows) = duckdb_view_rows(&entry.rows, &entry.nulls, &entry.columns, &[2, 0, 1]);
-        assert_eq!(columns, vec!["note", "id", "name"], "列名按显示序");
+        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[2, 0, 1]);
+        let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, 0, entry.rows.len());
+        assert_eq!(plan.columns, vec!["note", "id", "name"], "列名按显示序");
+        assert_eq!(plan.types, vec!["VARCHAR", "VARCHAR", "VARCHAR"], "全文本列不给假类型");
         assert_eq!(rows[0][0], serde_json::Value::Null, "真 NULL → JSON null");
         assert_eq!(rows[0][1], serde_json::Value::String("1".to_string()));
         assert_eq!(rows[1][0], serde_json::Value::String("note".to_string()));
@@ -922,7 +992,9 @@ mod tests {
                 vec![CellValue::Int(9), CellValue::Null],
             ]),
         );
-        let (_, rows) = duckdb_view_rows(&typed.rows, &typed.nulls, &typed.columns, &[]);
+        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[]);
+        let rows = duckdb_rows_chunk(&typed.rows, &typed.nulls, &plan, 0, typed.rows.len());
+        assert_eq!(plan.types, vec!["BIGINT", "VARCHAR"], "Int 列真类型");
         assert_eq!(rows[0][0], serde_json::json!(10), "Int 落 JSON number");
         assert_eq!(rows[1][1], serde_json::Value::Null, "typed NULL 也是 null");
         assert_eq!(rows[0][1], serde_json::Value::String("x".to_string()));
