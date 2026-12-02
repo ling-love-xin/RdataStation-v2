@@ -159,6 +159,22 @@ impl ResultSpill {
         DuckDbService::insert_json_rows(&mut conn, &self.target, self.columns.len(), rows)
     }
 
+    /// 追加一批 **typed** 行（面板侧生产接线用：`Rows::window` 出来的 `CellValue` 直接灌表）
+    ///
+    /// 类型口径与 `duckdb_value_to_cell` 互为反方向：`Int/Float/Bool/Text/Null` 原样，
+    /// 非有限浮点与 `Bytes` 落成文本（JSON 载不了 `NaN` / 二进制），列声明类型仍按
+    /// `create` 时给的 `types`——需要真二进制的列请走导出侧的 Parquet 路径，不走这里。
+    pub fn append_row_cells(&self, rows: &[Vec<cell::CellValue>]) -> Result<(), CoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let json: Vec<Vec<serde_json::Value>> = rows
+            .iter()
+            .map(|row| row.iter().map(cell_to_json).collect())
+            .collect();
+        self.append(&json)
+    }
+
     /// 当前总行数（落表后是真值来源，调用方不必自己计数）
     pub fn row_count(&self) -> Result<usize, CoreError> {
         let duckdb = DuckDbService::get_or_create_duckdb()?;
@@ -448,6 +464,25 @@ impl ResultSpill {
                 _ => None,
             })
             .collect())
+    }
+}
+
+/// `CellValue` → JSON（落表灌数用）。
+///
+/// `Int / Float / Bool / Text / Null` 原样；`NaN / ±Inf` 与 `Bytes` 落文本——JSON 载不了
+/// 非有限浮点与二进制，列声明类型仍按建表时给的 `types`，读回时走
+/// [`duckdb_value_to_cell`](crate::services::duckdb_service::duckdb_value_to_cell) 的规范文本。
+pub fn cell_to_json(value: &cell::CellValue) -> serde_json::Value {
+    use cell::CellValue;
+    use serde_json::Value as Json;
+    match value {
+        CellValue::Null => Json::Null,
+        CellValue::Int(int) => Json::from(*int),
+        CellValue::Float(float) if float.is_finite() => Json::from(*float),
+        CellValue::Float(float) => Json::String(float.to_string()),
+        CellValue::Bool(flag) => Json::from(*flag),
+        CellValue::Text(text) => Json::String(text.clone()),
+        CellValue::Bytes(_) => Json::String(value.as_text()),
     }
 }
 

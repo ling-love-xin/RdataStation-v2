@@ -51,6 +51,79 @@ impl RowSource {
         }
     }
 
+    /// 单格 typed 估算字节（`CellValue` 实测 32 B，见设计稿 §10 D1a-2 策略 1）
+    pub const CELL_ESTIMATE_BYTES: usize = 32;
+
+    /// 落表切换阈值：**已抓行的 typed 估算字节** 96 MiB（按字节切，不按行数）
+    pub const SPILL_THRESHOLD_BYTES: usize = 96 * 1024 * 1024;
+
+    /// 灌表批大小（与导出侧 10000 同量级）
+    const SPILL_APPEND_BATCH: usize = 10_000;
+
+    /// **生产构造**：估算超过阈值就落表，失败回退内存并回一条降级原因。
+    ///
+    /// 返回 `(来源, 降级原因)`：`None` = 正常（要么没超阈值、要么落表成功）；
+    /// `Some(原因)` = 想落表但失败了——结果集仍然可用，调用方只需在状态栏提示。
+    ///
+    /// 口径（设计稿 §10 D1a-2 策略 1/2）：
+    /// - 估算 = `行数 × 列数 × 32 B`，不做逐格实测（那是 O(全量) 的额外遍历）；
+    /// - 落表是**优化手段**而不是正确性前提：磁盘满 / 扩展缺失都回退内存，不把结果集变成错误。
+    pub fn for_entry(
+        rows: Rows,
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+    ) -> (Self, Option<String>) {
+        Self::for_entry_with_limit(rows, columns, types, owner, Self::SPILL_THRESHOLD_BYTES)
+    }
+
+    /// 阈值可注入口（测试用：不真的造 96 MiB 数据）
+    fn for_entry_with_limit(
+        rows: Rows,
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+        limit: usize,
+    ) -> (Self, Option<String>) {
+        let estimate = rows
+            .len()
+            .saturating_mul(columns.len())
+            .saturating_mul(Self::CELL_ESTIMATE_BYTES);
+        if estimate <= limit {
+            return (Self::Memory(rows), None);
+        }
+        let revision = rows.revision();
+        match Self::spill_rows(&rows, columns, types, owner) {
+            Ok(spill) => (Self::spilled(spill, rows.len(), revision), None),
+            Err(reason) => (Self::Memory(rows), Some(reason)),
+        }
+    }
+
+    /// 把整份 `Rows` 分批灌进 `tmp_q_` 表；中途失败就把半成品表丢掉（不留脏表）
+    fn spill_rows(
+        rows: &Rows,
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+    ) -> Result<ResultSpill, String> {
+        if columns.is_empty() {
+            return Err("大结果未落盘：没有列可建表".to_string());
+        }
+        let spill = ResultSpill::create(columns, types, "大结果集", owner)
+            .map_err(|e| format!("大结果未落盘：建表失败（{e}）"))?;
+        let mut start = 0usize;
+        while start < rows.len() {
+            let take = Self::SPILL_APPEND_BATCH.min(rows.len() - start);
+            let window = rows.window(start, take);
+            if let Err(e) = spill.append_row_cells(&window) {
+                let _ = spill.drop_table();
+                return Err(format!("大结果未落盘：灌数失败（{e}）"));
+            }
+            start += take;
+        }
+        Ok(spill)
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Self::Memory(rows) => rows.len(),
@@ -344,5 +417,59 @@ mod tests {
         assert!(cache.rows().is_empty());
         assert!(!source.is_spilled());
         assert_eq!(source.memory_rows().map(Rows::len), Some(10));
+    }
+
+    /// 阈值以内不落表；超过就落表，Rust 侧不再持有全量，窗口内容与内存逐格一致
+    #[test]
+    fn for_entry_switches_to_spill_only_over_threshold() {
+        let columns: Vec<String> = ["id", "name", "half"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+
+        // 120 行 × 3 列 × 32 B = 11520 B；阈值给 1 MiB → 内存档
+        let (source, reason) = RowSource::for_entry_with_limit(
+            rows_of(120),
+            &columns,
+            &types,
+            "test",
+            1024 * 1024,
+        );
+        assert!(!source.is_spilled());
+        assert_eq!(reason, None);
+        assert_eq!(source.memory_rows().map(Rows::len), Some(120));
+
+        // 阈值给 100 B → 必须落表；内容仍与内存档一致（含 NULL / 浮点）
+        let memory = RowSource::memory(rows_of(120));
+        let (source, reason) =
+            RowSource::for_entry_with_limit(rows_of(120), &columns, &types, "test", 100);
+        assert!(source.is_spilled(), "超阈值必须落表");
+        assert_eq!(reason, None);
+        assert!(source.memory_rows().is_none(), "落表后 Rust 侧不留全量");
+        assert_eq!(source.len(), 120);
+        for start in [0usize, 50] {
+            let len = WINDOW_ROWS.min(120 - start);
+            assert_eq!(
+                source.window(start, len).expect("窗口读"),
+                memory.window(start, len).expect("内存窗口"),
+                "start={start} 逐格不一致"
+            );
+        }
+
+        // 估算为 0（没有列）时永远不落表：宁可内存，也不建一张无名表
+        let (source, reason) =
+            RowSource::for_entry_with_limit(rows_of(5), &[], &[], "test", 0);
+        assert_eq!(source.len(), 5);
+        assert_eq!(reason, None);
+        assert!(!source.is_spilled());
+
+        // 落表失败必须回退并带回降级原因（空列名建表本就会失败：没有列可建）
+        let error = RowSource::spill_rows(&rows_of(5), &[], &[], "test").expect_err("空列失败");
+        assert!(error.contains("未落盘"), "降级文案要能被状态栏直接用：{error}");
+        assert_eq!(error, "大结果未落盘：没有列可建表");
     }
 }
