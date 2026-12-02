@@ -212,6 +212,16 @@ pub(crate) fn value_payload(
     }
 }
 
+/// BLOB 格的落盘载荷：只有内联字节（≤1 MiB）才给，超出阈值仍走文本口径
+/// （主机端没有内容可写，不能凭空造文件）。
+pub(crate) fn blob_payload(blob: &cell::BlobRef, row: usize, col: usize) -> Option<ValuePayload> {
+    let bytes = blob.inline()?.to_vec();
+    Some(ValuePayload {
+        bytes,
+        default_name: format!("value_r{}_c{}.bin", row + 1, col),
+    })
+}
+
 /// 【P2-1】hex 页号与总页数：空值也算 1 页（好显示「第 1/1 页」），页号夹到合法范围
 pub(crate) fn hex_page_clamp(total_bytes: usize, page: usize) -> (usize, usize) {
     let page_bytes = HEX_LINES_PER_PAGE * HEX_DUMP_BYTES_PER_LINE;
@@ -421,6 +431,12 @@ impl ResultPanel {
         } else {
             delegate.column_kind(col)
         };
+        // BLOB 的文本口径只有「(N 字节)」；内联字节在 typed 值里，优先按真字节落盘
+        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col) {
+            if let Some(payload) = blob_payload(blob, row, col) {
+                return Some(payload);
+            }
+        }
         Some(value_payload(kind, &value, row, col))
     }
 

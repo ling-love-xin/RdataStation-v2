@@ -8261,6 +8261,7 @@ name = "rds-cell"
 version = "0.2.16"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

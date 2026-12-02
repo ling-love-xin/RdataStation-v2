@@ -184,16 +184,6 @@ impl Rows {
         self.iter().map(|row| row.iter().map(CellValue::as_text).collect()).collect()
     }
 
-    /// 整份矩阵按**网格显示**口径物化（NULL → 字面 `"NULL"`）。
-    ///
-    /// 只给那些还在吃"文本矩阵 + 文本里认 NULL"的旧消费方（如删行定位）用；
-    /// 新代码优先 `cell` / `grid_text_at` 逐格取，不要整份物化。
-    pub fn matrix_grid_text(&self) -> Vec<Vec<String>> {
-        self.iter()
-            .map(|row| row.iter().map(CellValue::as_grid_text).collect())
-            .collect()
-    }
-
     /// 逐格 NULL 真值（从 typed 载体读；**字面字符串 `"NULL"` 不算 NULL**）。
     ///
     /// `CellValue::Null` 本身就是真值来源，比"文本像不像 NULL"可靠；导出 / 分析桥接
