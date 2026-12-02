@@ -596,6 +596,23 @@ pub fn commit_deletes_rows(
     rows: &[Vec<String>],
     deleted: &BTreeSet<usize>,
 ) -> Result<CommitDeletes, String> {
+    // 兼容入口（测试 / 手工矩阵）：转 typed 后走同一份生成逻辑
+    let buffer = crate::store::Rows::from_text(rows.to_vec());
+    commit_deletes_cells(table, key, columns, &buffer, None, deleted)
+}
+
+/// 与 [`commit_deletes_rows`] 同一条，但直接读 typed `Rows`（**只取待删那几行的键值**）。
+///
+/// 写回的删除路径原先要求调用方先 `matrix_grid_text()` 整份网格——删几十行也要把
+/// 整份结果物化一遍；这里按行号现读现判，不再有那一份。
+pub fn commit_deletes_cells(
+    table: &str,
+    key: &RowKey,
+    columns: &[String],
+    rows: &crate::store::Rows,
+    nulls: Option<&::shared::NullBits>,
+    deleted: &BTreeSet<usize>,
+) -> Result<CommitDeletes, String> {
     if deleted.is_empty() {
         return Err("没有待删除的行".to_string());
     }
@@ -610,13 +627,26 @@ pub fn commit_deletes_rows(
     let mut per_line = Vec::with_capacity(deleted.len());
     let mut skipped = 0usize;
     for row in deleted {
-        let Some(cells) = rows.get(*row) else {
+        if rows.row(*row).is_none() {
             skipped += 1;
             continue;
+        }
+        // 这一格是不是 NULL：typed 先认 `CellValue::Null`，文本 / 位图档再按位图判
+        let is_null_at = |ix: usize| -> bool {
+            match rows.cell(*row, ix) {
+                None | Some(CellValue::Null) => true,
+                Some(_) => {
+                    let text = rows.grid_text_cow(*row, ix);
+                    match (nulls, text.as_deref()) {
+                        (None, Some(text)) => is_null_cell(Some(text)),
+                        (None, None) => true,
+                        (Some(bits), Some(text)) => bits.is_null(*row, ix, text),
+                        (Some(_), None) => true,
+                    }
+                }
+            }
         };
-        let key_missing = key_ix
-            .iter()
-            .any(|ix| is_null_cell(cells.get(*ix).map(String::as_str)));
+        let key_missing = key_ix.iter().any(|ix| is_null_at(*ix));
         if key_missing {
             skipped += 1;
             continue;
@@ -624,11 +654,12 @@ pub fn commit_deletes_rows(
         let predicate = key_ix
             .iter()
             .map(|ix| {
+                let text = rows.grid_text_cow(*row, *ix);
                 format!(
                     "{} = {}",
                     quote_ident(&columns[*ix]),
                     // 键值 NULL 上面已整行跳过，走到这里的都是字面值
-                    cell_literal(Some(cells[*ix].as_str()), false)
+                    cell_literal(text.as_deref(), false)
                 )
             })
             .collect::<Vec<_>>()
@@ -1097,6 +1128,41 @@ mod tests {
         assert_eq!(deletes.skipped, 1);
         assert!(!deletes.sql.contains("id = NULL"));
         assert_eq!(deletes.per_line, vec![1]);
+    }
+
+    /// typed 入口：删行只按行号现读键值，不再整份 `matrix_grid_text()`；
+    /// typed `CellValue::Null` 即使没有位图也跳过。
+    #[test]
+    fn commit_deletes_cells_reads_keys_from_typed_rows() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let rows = crate::store::Rows::from_matrix(vec![
+            vec![CellValue::Int(1), CellValue::Text("甲".to_string())],
+            vec![CellValue::Null, CellValue::Text("乙".to_string())],
+            vec![CellValue::Text("NULL".to_string()), CellValue::Text("丙".to_string())],
+        ]);
+        let deleted = BTreeSet::from([0usize, 1usize, 2usize]);
+        // 第 2 行键是真 NULL；第 3 行键是字面字符串 "NULL"（位图说不是 NULL）
+        let nulls = ::shared::NullBits::Exact {
+            cols: 2,
+            bits: std::sync::Arc::from(vec![
+                false, false, true, false, false, false,
+            ]),
+        };
+        let deletes =
+            commit_deletes_cells("t", &key, &columns, &rows, Some(&nulls), &deleted).unwrap();
+        assert!(
+            deletes.sql.contains("DELETE FROM t WHERE id = 1;"),
+            "typed Int 键无引号：{}",
+            deletes.sql
+        );
+        assert_eq!(deletes.skipped, 1, "只有真 NULL 行定位不到，整行跳过");
+        assert!(
+            deletes.sql.contains("DELETE FROM t WHERE id = 'NULL';"),
+            "字面字符串 NULL 要照常生成语句（位图优先于文本判据）：{}",
+            deletes.sql
+        );
+        assert_eq!(deletes.per_line, vec![0, 2]);
     }
 
     #[test]
