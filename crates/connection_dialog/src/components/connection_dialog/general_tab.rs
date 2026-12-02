@@ -175,45 +175,42 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
     let settings_body = if is_file_db {
         // 表单容器＝组件 `Form::horizontal`（单列网格）：标签列 / 行距由组件给，
         // 不再手拼 `form_row` + `hint_line`（见 `helpers/form.rs`）。
+        // 地址 + 两条动作合成一个输入组（`InputGroup`）：框体（边框 / 底色 / 焦点环）
+        // 由组统一画，动作按钮作为 InlineEnd 附加块贴在字段右内缘（决策 #135）。
         dialog_form(theme)
             .child(form_field(
                 theme,
                 addr_label,
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(rems(0.))
-                            .child(Input::new(url).disabled(form_disabled)),
-                    )
-                    .child(
-                        Button::new("pick-db-file")
-                            .secondary()
-                            .label(tr("打开文件…"))
-                            .disabled(form_disabled)
-                            .on_click({
-                                let state = state.clone();
-                                let entity = entity.clone();
-                                move |_, window, app| {
-                                    state.pick_db_file(false, entity.clone(), window, app);
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("new-db-file")
-                            .secondary()
-                            .label(tr("新建文件…"))
-                            .disabled(form_disabled)
-                            .on_click({
-                                let state = state.clone();
-                                let entity = entity.clone();
-                                move |_, window, app| {
-                                    state.pick_db_file(true, entity.clone(), window, app);
-                                }
-                            }),
+                InputGroup::new("db-path-group")
+                    // 组高度跟输入框同档（Medium = 2rem），与其余字段行等高。
+                    .with_size(Size::Medium)
+                    .disabled(form_disabled)
+                    .input(Input::new(url))
+                    .addon(
+                        InputGroupAddon::new("db-path-actions")
+                            .align(InputGroupAddonAlignment::InlineEnd)
+                            .child(
+                                InputGroupButton::new("pick-db-file")
+                                    .label(tr("打开文件…"))
+                                    .on_click({
+                                        let state = state.clone();
+                                        let entity = entity.clone();
+                                        move |_, window, app| {
+                                            state.pick_db_file(false, entity.clone(), window, app);
+                                        }
+                                    }),
+                            )
+                            .child(
+                                InputGroupButton::new("new-db-file")
+                                    .label(tr("新建文件…"))
+                                    .on_click({
+                                        let state = state.clone();
+                                        let entity = entity.clone();
+                                        move |_, window, app| {
+                                            state.pick_db_file(true, entity.clone(), window, app);
+                                        }
+                                    }),
+                            ),
                     ),
             ))
             .child(form_hint(

@@ -29,7 +29,10 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::collapsible::Collapsible;
 // 列表空态（媒体槽 + 标题 + 说明）走组件 `Empty`，替代手搓的灰字提示。
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
-use gpui_kit::component::input::{Input, InputState};
+// 输入组（地址 + 字段内动作按钮）：框体（边框 / 底色 / 焦点环）由组统一画（决策 #135）。
+use gpui_kit::component::input::{
+    Input, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, InputState,
+};
 // 字段标签走组件 `Label`（字号 / 行高 / 文本色 / 无障碍节点统一，替代手写 div 文本）。
 use gpui_kit::component::label::Label;
 // 侧栏列表（类型 = 小节 + 行；暂存草稿同款）：组件自带↑↓/Enter/Esc、悬停/选中态与虚拟滚动（决策 #107）。
