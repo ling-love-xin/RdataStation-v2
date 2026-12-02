@@ -293,8 +293,11 @@ impl ConfigCenterPage {
 
     /// 只出域正文（供设置页内嵌）。
     ///
-    /// 与 `render` 的差别：不画左域导航、面包屑与三格统计——那三样是「配置中心
-    /// 整页」的壳，嵌进设置页会与设置页自己的侧栏 / 页头叠成双重导航。
+    /// 与 `render` 的差别：不画左域导航与面包屑——那两样会与设置页自己的侧栏 / 页头
+    /// 叠成双重导航。**保留域级三格统计**：设置页每个资源叶就是一个域，条目 / 被引用 /
+    /// 未引用在这里是同一份口径，不给数字等于让用户看不到「有没有被引用」。
+    /// 「密钥来源」不经此出：设置侧栏没有第四项切换（`actions.rs` 的懒建槽只有三域），
+    /// 整页仍在配置中心面板里。
     /// `notify` 由调用方给（设置页传它自己的重绘回调，见 `PanelRenderWithNotify`）。
     pub fn render_body(
         self: &Rc<Self>,
@@ -308,8 +311,15 @@ impl ConfigCenterPage {
             let vault_ref = view.borrow();
             return vault_ref.render(notify, &view, &theme).into_any_element();
         }
-        let kind = self.kind();
-        manager_panel_ui(kind, &self.mgr, notify, window, cx)
+        let stats = self.stats(&theme);
+        let body = manager_panel_ui(self.kind(), &self.mgr, notify, window, cx);
+        div()
+            .v_flex()
+            .size_full()
+            .gap_3()
+            .child(stats)
+            .child(body)
+            .into_any_element()
     }
 
     /// 右栏（面包屑 + 域头 + 三域共用面板体；密钥域走独立正文）。
