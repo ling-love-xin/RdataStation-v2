@@ -9,8 +9,9 @@
 // 拆出本文件只为给 `panel::view` 的 `render()` 让出规模上限（门禁 ⑦：>1200 行硬拦），职责不变。
 
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{Icon, Theme};
+use gpui_kit::component::{Icon, Sizable as _, Theme};
 use gpui_kit::*;
 
 use super::EditorView;
@@ -202,8 +203,36 @@ impl EditorView {
                         entity.clone(),
                     ));
                 }
-                // 其余交互段（编码 / 文件信息 / 转到行列 / 选区统计 / 不可见字符）
-                // 先按纯文字摆：控件与弹窗随后一刀接上，避免"按钮点了没反应"
+                Some(status_bar::SegmentAction::FileInfo) => {
+                    // 外层只摆磁盘大小，点开才是三项事实（磁盘 / 内存字节数 / 总行数）
+                    row = row.child(segment_button(
+                        "editor-file-info",
+                        segment.text.clone(),
+                        "文件信息（磁盘大小 / 字节数 / 总行数）",
+                        entity.clone(),
+                        EditorView::open_file_info_dialog,
+                    ));
+                }
+                Some(status_bar::SegmentAction::GotoPosition) => {
+                    row = row.child(segment_button(
+                        "editor-goto",
+                        segment.text.clone(),
+                        "转到行列（输入行号或「行:列」）",
+                        entity.clone(),
+                        EditorView::open_goto_dialog,
+                    ));
+                }
+                Some(status_bar::SegmentAction::SelectionStat) => {
+                    row = row.child(segment_button(
+                        "editor-selection",
+                        segment.text.clone(),
+                        "选区详情（起止行列 / 行数 / 字符数）",
+                        entity.clone(),
+                        EditorView::open_selection_dialog,
+                    ));
+                }
+                // 编码 / 不可见字符两段的弹层随后一刀接上；在此之前按纯文字摆，
+                // 不做"点了没反应"的按钮（宁可先不可点）
                 Some(_) => {
                     row = row.child(
                         div()
@@ -250,6 +279,29 @@ impl EditorView {
         }
         Some(row.into_any_element())
     }
+}
+
+/// 状态栏数据段的点击入口：文案仍是模型给的那一格（不另拼动词），点击开详情弹层
+///
+/// 只用于"点开看详情"的三段（文件信息 / 转到行列 / 选区统计）：这三段的事实都已在模型里，
+/// 弹层只是把同一份事实铺开或接一个输入框，不改变状态栏文案本身。
+fn segment_button(
+    id: &'static str,
+    label: String,
+    tooltip: &'static str,
+    target: Entity<EditorView>,
+    open: fn(&EditorView, &mut Window, &mut Context<EditorView>),
+) -> AnyElement {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .label(label)
+        .tooltip(tooltip)
+        .debug_selector(move || id.to_string())
+        .on_click(move |_, window, cx| {
+            target.update(cx, |view, view_cx| open(view, window, view_cx));
+        })
+        .into_any_element()
 }
 
 /// 色调 → 主题色（不造色：`Tone` 五档一一对应主题字段）
