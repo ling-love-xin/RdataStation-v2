@@ -1857,40 +1857,51 @@ pub(crate) fn value_can_save_to_file(col_ix: usize, is_null: bool) -> bool {
 /// 返回「新第 i 行 = 旧第几行」；调用方据此 [`Rows::reorder`](crate::store::Rows::reorder)
 /// 并同步搬 NULL 位图（同 C8f 口径）。
 ///
-/// 行形状 = `<分组键…>, <函数列>`，所以末列是计数；键比较读显示文本（NULL → `NULL`
-/// 字面，与网格所见一致），与旧文本档的排序结果对齐。
+/// 行形状 = `<分组键…>, <函数列>`，所以末列是计数；键比较走网格同一套
+/// [`compare_cells`](crate::grid::view_rows::compare_cells)——数值按数值比（DECIMAL 文本
+/// 也精确比）、NULL 排最前，与用户在主网格看到的顺序一致；旧实现拼 `as_grid_text` 再
+/// 按字典序比，`10` / `2` 一类键会排错。
 pub(crate) fn arrange_group_order(
     rows: &crate::store::Rows,
     sort: GroupSort,
 ) -> Vec<usize> {
+    use crate::grid::view_rows::compare_cells;
+    use std::cmp::Ordering;
+
     let count_of = |row: usize| {
         rows.row(row)
             .and_then(|cells| cells.last())
             .map(|cell| cell.as_grid_text().parse::<i64>().unwrap_or(0))
             .unwrap_or(0)
     };
-    let keys_of = |row: usize| -> Vec<String> {
-        rows.row(row)
-            .map(|cells| {
-                cells[..cells.len().saturating_sub(1)]
-                    .iter()
-                    .map(cell::CellValue::as_grid_text)
-                    .collect()
-            })
-            .unwrap_or_default()
+    // 分组键列数 = 行宽 - 1（末列是 count）；空行 / 只有计数列时没有键可比
+    let key_columns = rows
+        .row(0)
+        .map(|cells| cells.len().saturating_sub(1))
+        .unwrap_or(0);
+    let compare_keys = |left: usize, right: usize| {
+        for column in 0..key_columns {
+            match compare_cells(rows.cell(left, column), rows.cell(right, column)) {
+                Ordering::Equal => continue,
+                other => return other,
+            }
+        }
+        Ordering::Equal
     };
     let mut order: Vec<usize> = (0..rows.len()).collect();
     match sort {
         // 不排序 = 数据源给的顺序（DBeaver `RS_GROUPING_DEFAULT_SORTING=""`：不设排序）
         GroupSort::None => {}
         GroupSort::Value => {
-            let keys: Vec<Vec<String>> = (0..rows.len()).map(keys_of).collect();
-            order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
+            order.sort_by(|&left, &right| compare_keys(left, right));
         }
         GroupSort::CountDesc => {
-            let keys: Vec<Vec<String>> = (0..rows.len()).map(keys_of).collect();
             let counts: Vec<i64> = (0..rows.len()).map(count_of).collect();
-            order.sort_by(|a, b| counts[*b].cmp(&counts[*a]).then_with(|| keys[*a].cmp(&keys[*b])));
+            order.sort_by(|&left, &right| {
+                counts[right]
+                    .cmp(&counts[left])
+                    .then_with(|| compare_keys(left, right))
+            });
         }
     }
     order

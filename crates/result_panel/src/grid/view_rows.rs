@@ -1139,7 +1139,6 @@ pub(crate) fn compare_cells(left: Option<&CellValue>, right: Option<&CellValue>)
 /// 纯十进制（可带正负号、小数点，无指数 / 千分位）能无损归一成
 /// `符号 + 整数位 + 小数位` 三段，逐位比即可；`1.50` 与 `1.5`、`007` 与 `7` 视为相等。
 fn compare_numeric_text(left: &str, right: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
     match (decimal_view(left), decimal_view(right)) {
         (Some(left), Some(right)) => compare_decimal(left, right),
         _ => match (left.parse::<f64>(), right.parse::<f64>()) {
