@@ -281,12 +281,13 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | O | `5a7891e7`（merge `a9540510`） | **写回不再物化整份矩阵**：新增 `commit_updates_cells` 直接读 `Rows`，按 `pending_by_row` 的行号取键值（`grid_text_cow` + `CellValue::Null` / 位图判空）；旧 `commit_updates_rows` 保留为测试/手工矩阵兼容入口（转 `Rows` 后走同一份逻辑）；app 写回改传 `&entry.rows`。原先只要改几十格，也要先 `matrix_text()` 整份（1M 行 × 20 列 ≈ 数百 MB） | result_panel changes 24 passed（新增 typed 键用例）；app lib 42 passed |
 | P | `7b2fc912`（merge `edb0a59d`） | **分组页投影改吃 typed `Rows`**：`set_group_projection` / `write_group_grid` 收 `Rows`（网格 `set_data` 直接接页指针），宿主不再 `matrix_text()`、面板不再 clone 文本给快照；新增 `Rows::reorder`（行序未变返回 clone 共享页，真变才重建一份）；`arrange_group_order` 取代 `arrange_group_rows`（只算行序、不改矩阵）；快照固定存**原始行 + 未置换位图**，每次换排序从原始口径重算。顺带修一个真 bug：旧实现快照里存的是「已置换位图 + 已排序行」，二次换序会把 NULL 算到隔壁分组 | result_panel 556 passed（分组位图对齐用例覆盖两次换序）；app lib 42 passed |
 | Q | `75d4d51d`（merge `d05eadc4`） | **删行写回也不再物化整份网格**：新增 `commit_deletes_cells`，按 `deleted` 行号现读 `Rows` 键值（`CellValue::Null` / 位图 / 文本判据三档）；旧 `commit_deletes_rows` 保留为测试/手工矩阵兼容入口；app 删行改传 `&entry.rows` + `Some(&entry.nulls)`。原先删几十行也要先 `matrix_grid_text()` 整份（O 刀同类的漏点） | result_panel 557 passed（新增 typed 删行用例：Int 键 / 真 NULL 跳过 / 字面 "NULL" 靠位图照常生成）；app lib 42；app 集成 20 个 test binary 全绿 |
+| R | `57c0a291`（merge `a16fac5f`） | **分析桥接改持 typed `Rows`**：`AnalysisRequest.rows` 由 `Vec<Vec<String>>` 改为 `Rows`，`request_for` 传 `entry.rows.clone()`（共享页，不物化矩阵）；执行侧按需逐格取文本，降级档才格式化。虽然当前仍无生产调用点，但先把接口钉成零复制口径，避免将来接线时再引入一份整集文本 | result_panel 557 passed（新增断言：桥接 `rows.revision()` 与 entry 相同，证明确实共享页） |
 
 **C4 之后的复制面**：
 
 - 主网格与 `ResultEntry` 共享同一 `Rows`（`clone` = 引用计数），层间**零整份复制**；单元格文本按格取（文本格借用），不再有"整集常驻第二份文本"；
 - 分组页投影也已 typed（P 刀）：宿主 move `entry.rows` 进面板，快照与网格共享页；只有切换排序口径且行序真变时 `Rows::reorder` 重建一份；写回归属于主结果集，改格 / 删行都按行号现读 typed 键值（O / Q 刀）；对比栏 / 输出视图仍是"另一份结果"的边界投影，按需物化；
-- 分析桥接（`analysis::request_for`）目前**无生产调用点**（只有测试），其 `matrix_text()` 不在运行时热路径；等洞察端口真正接线时再按 typed 口径接；
+- 分析桥接（`analysis::request_for`）目前**无生产调用点**（只有测试），但其 `AnalysisRequest.rows` 已改持 `Rows`（与结果条目共享页，R 刀）；将来洞察端口接线时直接按 typed 口径取数，不再先物化矩阵；
 - 编辑 overlay 已与 typed 基座对齐：`edits` 是独立一层（`Option<CellValue>`），渲染 / 复制 overlay 优先，基座保持原快照——提交成功后仍显示改后值（库里已写、本地不重查），重查刷新才换成新快照；
 - 导出 / 写回尚未合并 overlay（导出走 typed 基座 `Rows`，不读 overlay；写回以 `ChangeSet` 原文为准，两条口径当前一致）；
 - 导出 / 剪贴板 / 洞察端口仍属**边界**：文本档已**流式写盘**（编码器直接写 `BufWriter`，正文不整份驻内存，N 刀）、编码器逐格读 typed 行（L 刀）；剪贴板 / 洞察仍按边界物化一份文本；导出**与渲染无关**——列序 = SQL 逻辑序，调序 / 隐藏 / 滚动 / 未提交编辑都不影响导出内容（H 刀）；导出**也不以已抓行为界**——只读 SQL 会重执行取全量（I 刀），写语句不重跑；
