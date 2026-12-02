@@ -10,8 +10,8 @@
 //   `ExportPathPort`，后者本模块自己起进程。
 //
 // 三条口径写死在这里：
-// 1. **编码是纯函数、落盘只有一次写**：先算好整段正文再问路径，用户取消就什么都不写
-//    （不产出半截文件）；写失败只报一句人话，不留残片处理。
+// 1. **编码是纯函数、落盘走流式**：先给定路径，再边编码边写（正文不整份驻内存）；用户取消
+//    就什么都不写（不产出半截文件）；写失败只报一句人话，不留残片处理。
 // 2. **取数不在 UI 线程 await**：外键查询放 `background_executor`，回来经
 //    `ResultPanel::set_references` 回填（与导航 M4 同一纪律）。
 // 3. **驱动读不到外键时静默成「无引用」**（DBeaver `ReferencesResultsContainer.java:347-350`
@@ -20,6 +20,7 @@
 
 use editor_model::contract::exec::FetchDirective;
 use result_panel::export::{self, ExportFormat, RowKey};
+use std::io::Write;
 use result_panel::references::{keys_from_constraints, ReferencesState};
 use result_panel::store::{ResultEntry, Rows};
 
@@ -29,6 +30,10 @@ use crate::editor_result_view::EditorResultHost;
 ///
 /// 单独成纯函数是为了能逐条断言：格式支持面、缺键时的回绝、表名猜不出时的回退，
 /// 都在测试里钉死，不靠 UI 手点。
+///
+/// 生产路径已改成流式写盘（[`write_text_export`]，正文不整份驻内存）；这个“编成 String”
+/// 的形态只给测试逐字断言用（`cfg(test)`），别再接线到导出。
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct ExportBody {
     /// 要写进文件的全部文本
@@ -228,6 +233,7 @@ fn json_cell(
 ///
 /// **导出口径与渲染解耦**：列序取 SQL 结果的逻辑序（`entry.columns`），不看网格调序、
 /// 隐藏列、滚动位置，也不看未提交的编辑 overlay——导出的是这份结果集本身。
+#[cfg(test)]
 pub(crate) fn export_body(
     entry: &ResultEntry,
     format: ExportFormat,
@@ -412,7 +418,46 @@ fn refetch_full(fetch: FullFetch) -> Result<ResultEntry, String> {
     Ok(entry)
 }
 
-/// 把一份「无渲染关系」的条目写进目标格式：文本档纯编码 + 一次写，Parquet / XLSX 走 DuckDB `COPY`。
+/// 文本档的流式写盘：边编码边写 `BufWriter`，正文不整份驻内存。
+///
+/// 与 [`export_body`] 同一份编码逻辑（那边是“编成 String”，这里写到文件）：
+/// 表格名 / 键列口径一致，调用方只管给路径。
+fn write_text_export(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    index: usize,
+    path: &std::path::Path,
+) -> Result<usize, String> {
+    if !entry.has_grid() {
+        return Err("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string());
+    }
+    let table = export::default_table_name(Some(entry.sql.as_str()), index);
+    let key = match format {
+        ExportFormat::SqlUpdates => {
+            let Some(key) = entry
+                .key_columns
+                .as_ref()
+                .and_then(|columns| RowKey::new(columns.clone()))
+            else {
+                return Err(
+                    "这份结果没拿到键列（哪几列能唯一定位一行），UPDATE 语句不知道 WHERE 什么；\
+                     先刷新一次结果让行定位依据探测跑一遍"
+                        .to_string(),
+                );
+            };
+            Some(key)
+        }
+        _ => None,
+    };
+    let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
+    let mut out = std::io::BufWriter::new(file);
+    export::encode_typed_to(entry, format, &table, key.as_ref(), &mut out)
+        .map_err(|error| error.to_string())?;
+    out.flush().map_err(|error| error.to_string())?;
+    Ok(entry.rows.len())
+}
+
+/// 把一份「无渲染关系」的条目写进目标格式：文本档流式写盘，Parquet / XLSX 走 DuckDB `COPY`。
 fn write_full_export(
     entry: &ResultEntry,
     format: ExportFormat,
@@ -440,9 +485,7 @@ fn write_full_export(
         .map_err(|error| error.to_string())?;
         return Ok(stats.rows as usize);
     }
-    let body = export_body(entry, format, index)?;
-    std::fs::write(path, body.body.as_bytes()).map_err(|error| error.to_string())?;
-    Ok(body.rows)
+    write_text_export(entry, format, index, path)
 }
 
 impl EditorResultHost {
@@ -471,17 +514,35 @@ impl EditorResultHost {
             self.export_via_duckdb(document, format, all, window, cx);
             return;
         }
-        let prepared: Result<(ExportBody, bool), String> = {
+        let index = {
             let store = self.store.borrow();
-            let index = store.store().active_index(&document).unwrap_or(0);
+            store.store().active_index(&document).unwrap_or(0)
+        };
+        let prepared: Result<(String, &'static str, bool, ResultEntry), String> = {
+            let store = self.store.borrow();
             match crate::editor_result_exec::active_entry(&store, &document) {
+                Some(entry) if entry.has_grid() => Ok((
+                    export_stem(entry, index, format),
+                    format.extension(),
+                    entry.has_more,
+                    entry.clone(),
+                )),
                 Some(entry) => {
-                    export_body(entry, format, index).map(|body| (body, entry.has_more))
+                    // 与 `export_body` 的早期回绝同一套口径：没网格 / 没键列就别让用户选路径
+                    if format == ExportFormat::SqlUpdates && entry.key_columns.is_none() {
+                        Err(
+                            "这份结果没拿到键列（哪几列能唯一定位一行），UPDATE 语句不知道 WHERE 什么；\
+                             先刷新一次结果让行定位依据探测跑一遍"
+                                .to_string(),
+                        )
+                    } else {
+                        Err("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string())
+                    }
                 }
                 None => Err("这份文档还没有结果集".to_string()),
             }
         };
-        let (body, has_more) = match prepared {
+        let (stem, extension, has_more, entry) = match prepared {
             Ok(value) => value,
             Err(reason) => {
                 self.panel.update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
@@ -507,16 +568,16 @@ impl EditorResultHost {
             return;
         };
         // 用户在对话框里取消：`None` → 什么都不写，也不报错（取消不是失败）。
-        let Some(path) = picker(&body.stem, body.extension, window, cx) else {
+        let Some(path) = picker(&stem, extension, window, cx) else {
             return;
         };
-        match std::fs::write(&path, body.body.as_bytes()) {
-            Ok(()) => {
+        match write_text_export(&entry, format, index, &path) {
+            Ok(rows) => {
                 let shown = path.display().to_string();
-                tracing::debug!(path = %shown, rows = body.rows, format = format.label(), "editor: 结果集已导出");
+                tracing::debug!(path = %shown, rows = %rows, format = format.label(), "editor: 结果集已导出");
                 self.panel.update(cx, |panel, cx| {
                     panel.set_notice(
-                        Some(format!("已导出 {} 行 → {shown}", body.rows)),
+                        Some(format!("已导出 {} 行 → {shown}", rows)),
                         cx,
                     );
                 });
@@ -912,7 +973,7 @@ mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
     use super::{
         duckdb_export_plan, duckdb_rows_chunk, export_body, external_file_name, split_value_name,
-        table_object,
+        table_object, write_text_export,
     };
     use editor_model::ids::DocumentId;
     use result_panel::export::ExportFormat;
@@ -929,6 +990,32 @@ mod tests {
                 .map(|row| row.into_iter().map(str::to_string).collect())
                 .collect(),
         )
+    }
+
+    /// 【N】流式写盘与「编成 String」逐字节一致：导出正文不再整份驻内存，但内容不能变
+    #[test]
+    fn stream_export_writes_the_same_bytes_as_encode() {
+        let entry = entry(
+            "SELECT * FROM orders",
+            &["id", "name", "note"],
+            vec![
+                vec!["1", "a", ""],
+                vec!["2", "b", "x,y"],
+                vec!["3", "c", "NULL"],
+            ],
+        );
+        let body = export_body(&entry, ExportFormat::Csv, 1).expect("CSV 应当能导出");
+        let path = std::env::temp_dir().join(format!(
+            "rds_stream_export_{}_{}.csv",
+            std::process::id(),
+            std::line!()
+        ));
+        let rows = write_text_export(&entry, ExportFormat::Csv, 1, &path)
+            .expect("流式写盘应当成功");
+        let written = std::fs::read_to_string(&path).expect("读回刚写的文件");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(rows, body.rows, "行数口径一致");
+        assert_eq!(written, body.body, "流式写出的字节与编码器完全一致");
     }
 
     /// CSV 导出：表名从 SQL 里猜、扩展名按格式给、正文按展示文本逐行
