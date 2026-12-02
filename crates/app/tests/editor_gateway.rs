@@ -1933,6 +1933,49 @@ fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &
     );
 }
 
+/// 这三格都不依赖连接器：文档**没有绑定任何连接**（`conn = None`）时也要能点开。
+///
+/// 依据：两条静态清单由解析器算（方言认不出退 Ansi），转译只管正文写法；三者都不需要
+/// 执行器。钉这条是因为"没连库 → 按钮灰"是最容易凭直觉加上的门禁，而它会让用户以为
+/// 功能坏了（按钮看着在、点了没反应的那种更糟）。
+#[gpui_kit::test]
+fn static_analysis_commands_need_no_connection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query(
+                "select amount * 2 as doubled from orders o",
+                false,
+                None,
+                window,
+                cx,
+            )
+            .expect("无连接也要能打开查询")
+    });
+
+    press(&gateway, &key, "sql.resources", cx);
+    assert!(
+        cx.debug_bounds("sql-resources-body").is_some(),
+        "资源清单是静态解析，没有连接也能开"
+    );
+    press(&gateway, &key, "sql.lineage", cx);
+    assert!(
+        cx.debug_bounds("sql-lineage-body").is_some(),
+        "血缘是静态解析，没有连接也能开"
+    );
+    press(&gateway, &key, "sql.translate", cx);
+    assert!(
+        cx.debug_bounds("sql-translate-body").is_some(),
+        "转译的源方言退回 Ansi 即可，没有连接也能开"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "三条都不该提交 SQL 执行"
+    );
+}
+
 /// 方言转译：命令只开预览窗（换正文要用户点「替换正文」），执行通道一条都不收。
 ///
 /// 为什么钉这条：转译是"会改文档"的命令，最容易顺手接成"打开即替换"或"顺带执行"；
