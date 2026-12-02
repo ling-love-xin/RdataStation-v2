@@ -317,6 +317,11 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                             .text_xs()
                             .text_color(theme.colors.muted_foreground),
                     )
+                    .child(
+                        Label::new(tr("（后端未接）"))
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground),
+                    )
                     .into_any_element()
             }
             Some(DriverExtra::OracleNaming) => {
@@ -352,6 +357,11 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                                 });
                                 entity_opt.update(app, |_, cx| cx.notify());
                             }),
+                    )
+                    .child(
+                        Label::new(tr("（后端未接）"))
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground),
                     )
                     .into_any_element()
             }
