@@ -14,7 +14,7 @@ use editor_model::lang::registry::{SQL, SQL_PROFILE};
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
-use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot};
+use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot, Tone};
 use rds_editor_ui::chrome::DialectChoice;
 use rds_editor_ui::panel::{
     DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, SessionView,
@@ -42,6 +42,17 @@ fn read_only_panel() -> EditorPanel {
         SpecView::new(Shape::Single, SQL),
         DocView::new("query.sql", 1).with_read_only(true),
         SessionView::new(BackendKind::Process, "进程"),
+    )
+}
+
+/// 带连接方言的面板（宿主把连接方言折成展示名再注入）
+fn panel_with_connection_dialect(label: &str) -> EditorPanel {
+    EditorPanel::new(
+        DocumentId::new("doc-dialect"),
+        SpecView::new(Shape::Single, SQL),
+        DocView::new("query.sql", 1),
+        SessionView::new(BackendKind::Process, "进程")
+            .with_connection_dialect(Some(label.to_string())),
     )
 }
 
@@ -349,6 +360,41 @@ fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut T
             view.read(cx).dialect().map(|choice| choice.slug.as_str()),
             Some("postgres"),
             "拒绝之后方言也不得动"
+        );
+    });
+}
+
+/// 会话快照里的连接方言必须真的流到状态栏：不一致时左段出警告色的对照段
+#[gpui_kit::test]
+fn the_connection_dialect_reaches_the_status_bar_as_a_warning_contrast(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(
+            panel_with_connection_dialect("PostgreSQL"),
+            &SQL_PROFILE,
+            "select 1;",
+            window,
+            cx,
+        )
+        .with_dialects(choices())
+        .with_dialect(Some(dialect("mysql", "MySQL", true)))
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        let model = view.read(cx).status(cx);
+        let left = model.text_for(Slot::Left).unwrap_or_default();
+        assert!(left.contains("MySQL"), "文档方言仍要摆：{left}");
+        assert!(
+            left.contains("连接 PostgreSQL"),
+            "连接方言必须从会话快照流到左段：{left}"
+        );
+        assert_eq!(
+            model.tone_for(Slot::Left),
+            Tone::Warning,
+            "不一致时左段整体压到警告色"
         );
     });
 }

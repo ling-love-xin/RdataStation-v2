@@ -49,6 +49,8 @@ impl EditorView {
             language: Some(self.profile.label),
             // 方言只在 SQL 文档摆（宿主没注入就是 `None`，段落自然不出现）
             dialect: self.dialect.as_ref().map(|choice| choice.label.as_str()),
+            // 连接方言同理由宿主注入；与文档方言不一致时 `build` 自己出对照段
+            connection_dialect: self.panel.session().connection_dialect(),
             diagnostics: Some(&diagnostics),
         })
     }

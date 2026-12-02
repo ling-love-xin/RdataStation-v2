@@ -1908,6 +1908,59 @@ fn picking_a_dialect_in_the_status_bar_opens_the_translate_preview(cx: &mut Test
     );
 }
 
+/// 5b-3 第 3 项：连接方言要随会话快照进状态栏——文档方言改了、连接没变，左段必须对照
+#[gpui_kit::test]
+fn the_status_bar_contrasts_the_connection_dialect_after_the_document_dialect_changes(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    // 连接 c1 的方言是 mysql：打开时文档方言与它一致，左段不该出对照段
+    let (gateway, cx) = boot_with_dialect(cx, exec.clone(), "mysql");
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let view = gateway.view_of(&key).expect("面板已挂");
+
+    cx.update(|_window, cx| {
+        let model = view.read(cx).status(cx);
+        let left = model.text_for(editor_ui::chrome::status_bar::Slot::Left).unwrap_or_default();
+        assert!(
+            left.contains("MySQL") && !left.contains("连接"),
+            "一致时不该出对照段：{left}"
+        );
+    });
+
+    // 文档方言改到 PostgreSQL（连接仍是 mysql）：左段要各摆一份并给警告色
+    cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| {
+            let target = view
+                .dialects()
+                .iter()
+                .find(|choice| choice.slug == "postgres" && choice.selectable)
+                .cloned()
+                .expect("候选表里必须有 PostgreSQL");
+            view.set_dialect(target, view_cx);
+        });
+    });
+
+    cx.update(|_window, cx| {
+        let model = view.read(cx).status(cx);
+        let left = model.text_for(editor_ui::chrome::status_bar::Slot::Left).unwrap_or_default();
+        assert!(
+            left.contains("PostgreSQL") && left.contains("连接 MySQL"),
+            "不一致时文档方言与连接方言都要摆出来：{left}"
+        );
+        assert_eq!(
+            model.tone_for(editor_ui::chrome::status_bar::Slot::Left),
+            editor_ui::chrome::status_bar::Tone::Warning,
+            "对照段把左段压到警告色"
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());

@@ -411,11 +411,11 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | 共识 §7 | 同上 `:156` | `HighlightPlan::Sql{dialect}` 由语言级下放到文档级 + **状态栏标示**（现在写在 `SQL_PROFILE`，多文档共享会串） |
 | 共识 §7 | 同上 `:188` | 方言双轨：文档方言管高亮 / 转译源，连接方言管诊断，**不一致时状态栏给对照** |
 
-落点（刀 5b-3 已落 1 / 2 / 4；第 3 项待排期）：
+落点（刀 5b-3 已落 1 / 2 / 3 / 4）：
 
 1. ✅ **已落**：方言位进**左段**，紧接 `shape_label` 之后——`status_bar::Input.dialect` + `SegmentAction::PickDialect`，`panel/view/status.rs` 装配、`status_slot` 换 `dialect_picker::render`；
 2. ✅ **已落**：数据源是 `DocMeta.dialect`（便携层，值取 `SqlDialect::name()`）。打开时 `Entry::open_dialect` 按「便携层 → 绑定连接方言 → 标准 SQL」定初值（`with_dialect` 注入、不 emit 事件）；用户换方言走 `set_dialect` → `DialectChanged` → `subscribe_dialect` 写回原路径。语言切到非 `sql` 只 `clear_dialect`（收起显示，不删便携层）；
-3. ⏳ **未做**：文档方言与连接方言不一致时的对照段（`Tone::Warning`，对齐共识 `:188`）。前置是连接方言要进状态栏 `Input`——`EditorSession` / `SessionView` 现在都没有 dialect 字段，需要额外一刀把 `SessionBind::exec` 的方言带上；不在 5b-3 里顺手塞，避免把"会话快照"扩成第三个真相源；
+3. ✅ **已落**（2026-12-02）：文档方言与连接方言不一致时的对照段（`Tone::Warning`，对齐共识 `:188`）。连接方言这一面单独进会话快照——`SessionView` 加 `connection_dialect: Option<String>`（展示名；`with_connection_dialect` 空串按"没有"归一）+ 读口；app 侧 `session_view(bind, connection_dialect)` 由 `dialect_of` 的 slug 经 `SqlDialect::from_name(..).label()` 折成展示名，`materialize` 与 `subscribe_mode` 的重连回写两处都带上；`status_bar::Input.connection_dialect` 只在**文档方言与连接方言都存在且不同**时产一段 `连接 {…}`（`Tone::Warning`），一致 / 任一侧缺失都不占位（一致是常态，常态不抢位置）。本段只报事实、不提议改：执行仍按连接方言；
 4. ✅ **已落**：`chrome/dialect_picker.rs`（形态对齐 `language_picker.rs`）：18 官方可点 + 12 社区置灰（宿主把 `SqlDialect::ALL` / `community()` 折成 `DialectChoice{slug,label,selectable}` 注入，UI 侧因门禁 ② 不认识 `rds-sql`）。
 
 口径补充：方言**只改解析口径**（着色 / 诊断 / 转译源），不改执行——真正跑库仍按连接自己的方言（与 `run.explain` 取方言同一个 `dialect_of` 口）。

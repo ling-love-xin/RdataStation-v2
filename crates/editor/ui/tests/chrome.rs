@@ -353,6 +353,7 @@ fn status_left_reports_document_identity() {
         selections: 0,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -383,6 +384,7 @@ fn status_badge_names_a_project_lock() {
         selections: 0,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -409,6 +411,7 @@ fn status_center_reports_executor_and_language_service() {
         selections: 0,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: None,
     };
     let model = status_bar::build(&model_input);
@@ -463,6 +466,7 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         selections: 3,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -490,6 +494,7 @@ fn status_right_is_empty_when_no_diagnostics() {
         selections: 1,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: Some(&Summary::default()),
     });
     assert_eq!(model.text_for(Slot::Right), None, "无光标无问题则不显示右段");
@@ -520,6 +525,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         selections: 1,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
@@ -543,6 +549,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         selections: 0,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: None,
     };
 
@@ -581,6 +588,97 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         Some("big.sql · 只读 · 超大文件 · 单文档")
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning);
+}
+
+#[test]
+fn status_left_contrasts_the_connection_dialect_when_it_differs() {
+    // 文档写 MySQL、连接是 PostgreSQL：执行仍按连接方言，状态栏必须把这件事说出来
+    let summary = Summary::default();
+    let model = status_bar::build(&Input {
+        title: "query.sql",
+        dirty: false,
+        lock: ReadOnly::NONE,
+        tier: FileTier::Normal,
+        shape: Shape::Single,
+        exec: Some(BackendKind::Connection),
+        channel: Some(ExecChannel::Source),
+        schema: None,
+        lsp: None,
+        lsp_ready: false,
+        audit: None,
+        cursor: None,
+        selections: 0,
+        language: Some("SQL"),
+        dialect: Some("MySQL"),
+        connection_dialect: Some("PostgreSQL"),
+        diagnostics: Some(&summary),
+    });
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("query.sql · 单文档 · MySQL · 连接 PostgreSQL"),
+        "不一致时两份方言都要摆出来，且对照段带前缀"
+    );
+    assert!(
+        model.segments().iter().any(|segment| segment.text == "连接 PostgreSQL"
+            && segment.slot == Slot::Left
+            && segment.tone == Tone::Warning),
+        "对照段是警告色：{:?}",
+        model.segments()
+    );
+    assert_eq!(
+        model.tone_for(Slot::Left),
+        Tone::Warning,
+        "对照段把左段整体压到警告色"
+    );
+}
+
+#[test]
+fn status_left_omits_the_contrast_when_dialects_agree_or_one_side_is_absent() {
+    let base = |document: Option<&'static str>, connection: Option<&'static str>| Input {
+        title: "query.sql",
+        dirty: false,
+        lock: ReadOnly::NONE,
+        tier: FileTier::Normal,
+        shape: Shape::Single,
+        exec: Some(BackendKind::Connection),
+        channel: Some(ExecChannel::Source),
+        schema: None,
+        lsp: None,
+        lsp_ready: false,
+        audit: None,
+        cursor: None,
+        selections: 0,
+        language: Some("SQL"),
+        dialect: document,
+        connection_dialect: connection,
+        diagnostics: None,
+    };
+
+    // 两边一致：常态不占位（一致时再报一遍只是噪音）
+    let model = status_bar::build(&base(Some("MySQL"), Some("MySQL")));
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("query.sql · 单文档 · MySQL")
+    );
+    assert_eq!(
+        model.tone_for(Slot::Left),
+        Tone::Normal,
+        "没有对照段时左段保持常规色"
+    );
+
+    // 只读文档（没有连接方言）：没有可比的一份
+    let model = status_bar::build(&base(Some("MySQL"), None));
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("query.sql · 单文档 · MySQL")
+    );
+
+    // 非 SQL 文档（没有文档方言）：连接方言无处对照
+    let model = status_bar::build(&base(None, Some("MySQL")));
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("query.sql · 单文档")
+    );
 }
 
 #[test]
@@ -636,6 +734,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         selections: 0,
         language: None,
         dialect: None,
+        connection_dialect: None,
         diagnostics: Some(&summary),
     };
     let without = status_bar::build(&base(None));
@@ -689,6 +788,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         selections: 2,
         language: Some("Python"),
         dialect: None,
+        connection_dialect: None,
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -714,6 +814,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         selections: 1,
         language: Some("Python"),
         dialect: None,
+        connection_dialect: None,
         diagnostics: None,
     });
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));

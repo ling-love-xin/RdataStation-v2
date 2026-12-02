@@ -650,6 +650,7 @@ impl AppEditorGateway {
         let weak = view.downgrade();
         let adapter = Rc::clone(&self.adapter);
         let meta = self.meta.clone();
+        let diag_ports = Rc::clone(&self.diag_ports);
         let document = id.clone();
         let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
             let EditorViewEvent::ModeChanged {
@@ -699,7 +700,11 @@ impl AppEditorGateway {
             let Some(view) = weak.upgrade() else {
                 return;
             };
-            let session = session_view(&bind);
+            let connection_dialect = {
+                let ports = diag_ports.borrow();
+                connection_dialect_label(ports.as_ref(), &bind)
+            };
+            let session = session_view(&bind, connection_dialect);
             view.update(cx, |view, view_cx| {
                 view.bind_session(session, view_cx);
                 if let Some(label) = missing {
@@ -1068,6 +1073,14 @@ impl AppEditorGateway {
         } else {
             None
         };
+        // 连接方言（状态栏对照段）：只有 SQL 文档才摆——别的文档没有方言可比；
+        // 取的是绑定连接自己的方言，与便携层覆盖无关（覆盖只改文档方言那一面）
+        let connection_dialect = if is_sql {
+            let ports = self.diag_ports.borrow();
+            connection_dialect_label(ports.as_ref(), &bind)
+        } else {
+            None
+        };
         // 语义供给层（A 组 P1）跟着语言走：只有 SQL 文档有方言，别的文档卸掉 provider。
         // `supply` 在闭包外算好，`provider` 建完再由 `install_sql_supply` 装机（幂等）
         let supply = if profile.id == LangId::new("sql") {
@@ -1090,7 +1103,9 @@ impl AppEditorGateway {
             SessionView::new(bind.backend(), backend_label(bind.backend()))
                 // 工具栏连接槽要「连接 conn-1」这句原文：`backend` 只说哪一类后端，
                 // 具体绑的是哪个连接只有 `ExecTarget` 自己知道（只传事实，不改行为）
-                .with_exec(bind.exec().cloned()),
+                .with_exec(bind.exec().cloned())
+                // 连接方言给状态栏做对照段（与文档方言不一致时才出现）
+                .with_connection_dialect(connection_dialect),
         )
         .with_mode(mode);
         let body = text.unwrap_or_default();
@@ -1222,8 +1237,27 @@ fn id_of(key: &DocKey) -> DocumentId {
 }
 
 /// 绑定 → 视图会话快照（状态栏中段 / 右簇 / 执行按钮谓词同一份口径）
-fn session_view(bind: &SessionBind) -> SessionView {
-    SessionView::new(bind.backend(), backend_label(bind.backend())).with_exec(bind.exec().cloned())
+///
+/// `connection_dialect` 由宿主折成展示名再传：ui 不认方言枚举，只拿它跟文档方言比对。
+fn session_view(bind: &SessionBind, connection_dialect: Option<String>) -> SessionView {
+    SessionView::new(bind.backend(), backend_label(bind.backend()))
+        .with_exec(bind.exec().cloned())
+        .with_connection_dialect(connection_dialect)
+}
+
+/// 会话绑定的连接 id（只对 `ExecTarget::Connection` 有值；内核 / 进程没有"连接方言"）
+fn bound_connection(bind: &SessionBind) -> Option<&str> {
+    match bind.exec()? {
+        ExecTarget::Connection(conn) => Some(conn.as_str()),
+        _ => None,
+    }
+}
+
+/// 连接方言的展示名（状态栏对照段用；`None` = 没绑连接 / 端口没给 / slug 认不出）
+fn connection_dialect_label(ports: Option<&DiagPorts>, bind: &SessionBind) -> Option<String> {
+    let conn = bound_connection(bind)?;
+    let slug = ports?.connection.dialect(conn)?;
+    rds_sql::SqlDialect::from_name(&slug).map(|dialect| dialect.label().to_string())
 }
 
 /// 切回 SQL 的重连解析结果
@@ -1997,10 +2031,7 @@ impl Entry {
     fn dialect_of(&self, id: &DocumentId) -> Option<String> {
         let conn = {
             let adapter = self.adapter.borrow();
-            match adapter.binding(id).and_then(|bind| bind.exec()) {
-                Some(ExecTarget::Connection(conn)) => conn.as_str().to_string(),
-                _ => return None,
-            }
+            bound_connection(adapter.binding(id)?)?.to_string()
         };
         self.diag_ports
             .borrow()

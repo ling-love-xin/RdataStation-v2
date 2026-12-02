@@ -112,6 +112,11 @@ pub struct Input<'a> {
     /// 语言 `sql` 是集合，方言是这个集合下的写法（A2 裁决，共识 §2.3 / §12.6）。
     /// 只有一份可读文案，控件形态由视图层换（`SegmentAction::PickDialect`）。
     pub dialect: Option<&'a str>,
+    /// 连接自己的方言展示名（如 `MySQL`；`None` = 没绑连接 / 认不出）
+    ///
+    /// 与 `dialect`（文档方言）比对用：两者都存在且不同才出一段 `连接 {…}`，
+    /// 一致时不占位——一致是常态，常态不该在状态栏里抢位置（共识 §12.3 第 3 项）。
+    pub connection_dialect: Option<&'a str>,
     pub diagnostics: Option<&'a DiagSummary>,
 }
 
@@ -194,6 +199,17 @@ pub fn build(input: &Input) -> StatusBarModel {
             Segment::new(Slot::Left, dialect.to_string(), Tone::Muted)
                 .with_action(SegmentAction::PickDialect),
         );
+    }
+    if let (Some(document), Some(connection)) = (input.dialect, input.connection_dialect) {
+        // 文档写法与连接方言不一致：执行仍按连接方言（方言切换只改解析口径，不改执行），
+        // 所以这里只报事实、写成"连接 X"而不是"应为 X"——不提议、不自动改
+        if document != connection {
+            segments.push(Segment::new(
+                Slot::Left,
+                format!("连接 {connection}"),
+                Tone::Warning,
+            ));
+        }
     }
 
     // 中：执行器 + 语言服务

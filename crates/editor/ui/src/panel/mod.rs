@@ -120,6 +120,12 @@ pub struct SessionView {
     channel: ExecChannel,
     /// 文档绑定的 schema（`None` = 用连接默认；空串也按 `None` 归一）
     schema: Option<String>,
+    /// 连接自己的方言（展示名，如 `MySQL` / `PostgreSQL`；`None` = 没绑连接 / 认不出）
+    ///
+    /// 与文档方言（`EditorView::dialect`）分开存、由状态栏比对：文档写法与它实际跑在
+    /// 哪个库上不是一回事，两边不一致时状态栏要各说各的一份（共识 §12.3 第 3 项）。
+    /// 只存展示名——ui 不认方言枚举，比对的是宿主折好的同一份 label。
+    connection_dialect: Option<String>,
 }
 
 impl SessionView {
@@ -130,6 +136,7 @@ impl SessionView {
             exec: None,
             channel: ExecChannel::Source,
             schema: None,
+            connection_dialect: None,
         }
     }
 
@@ -141,6 +148,7 @@ impl SessionView {
             exec: None,
             channel: ExecChannel::Source,
             schema: None,
+            connection_dialect: None,
         }
     }
 
@@ -170,6 +178,14 @@ impl SessionView {
         self
     }
 
+    /// 带上连接方言的展示名（`None` / 空串 = 没有可比的一份，状态栏不出对照段）
+    ///
+    /// 与 schema 同口径：空串按"没有"归一，不把空白当成一个方言。
+    pub fn with_connection_dialect(mut self, dialect: Option<String>) -> Self {
+        self.connection_dialect = normalize_schema(dialect);
+        self
+    }
+
     pub fn backend(&self) -> Option<BackendKind> {
         self.backend
     }
@@ -189,6 +205,11 @@ impl SessionView {
 
     pub fn schema(&self) -> Option<&str> {
         self.schema.as_deref()
+    }
+
+    /// 连接方言的展示名（`None` = 没绑连接 / 端口没给 / slug 认不出）
+    pub fn connection_dialect(&self) -> Option<&str> {
+        self.connection_dialect.as_deref()
     }
 }
 
