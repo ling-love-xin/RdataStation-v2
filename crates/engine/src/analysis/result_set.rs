@@ -112,7 +112,8 @@ pub struct ResultSpill {
     table: String,
     /// 限定名（`rds_tmp."…"`，插入 / 查询用）
     target: String,
-    columns: usize,
+    /// 列名（排序 / 筛选 / 去重要按名引号引用，不靠下标猜）
+    columns: Vec<String>,
 }
 
 impl ResultSpill {
@@ -134,7 +135,7 @@ impl ResultSpill {
         Ok(Self {
             table,
             target,
-            columns: columns.len(),
+            columns: columns.to_vec(),
         })
     }
 
@@ -152,7 +153,7 @@ impl ResultSpill {
         let mut conn = duckdb
             .lock()
             .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
-        DuckDbService::insert_json_rows(&mut conn, &self.target, self.columns, rows)
+        DuckDbService::insert_json_rows(&mut conn, &self.target, self.columns.len(), rows)
     }
 
     /// 当前总行数（落表后是真值来源，调用方不必自己计数）
@@ -227,7 +228,135 @@ impl ResultSpill {
             .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
         crate::duckdb::temp_table::drop_temp_table(&conn, TempTableSource::Query, &self.table)
     }
+
+    /// **落表模式的排序**：只回 `rowid` 列表，不搬行。
+    ///
+    /// 面板拿它构造 `view_to_data` 映射即可，不必为排序把全量行读进内存。
+    /// NULL 统一排最后（ASC / DESC 都是），再以 `rowid` 升序做稳定兜底——
+    /// 同值行的相对次序与插入序一致，翻页不会跳。
+    ///
+    /// 注意口径：这是 **DuckDB 的排序语义**（文本 collation、混合族比较与内存模式的
+    /// T/U 刀比较器不同）。只在"结果已落表"这一档启用，内存模式仍走原比较器。
+    pub fn row_ids_ordered(
+        &self,
+        column: usize,
+        descending: bool,
+    ) -> Result<Vec<usize>, CoreError> {
+        let name = self.column_name(column)?;
+        let direction = if descending { "DESC" } else { "ASC" };
+        let sql = format!(
+            "SELECT rowid FROM {} ORDER BY {} {} NULLS LAST, rowid ASC",
+            self.target,
+            crate::duckdb::temp_table::quote_ident(name),
+            direction
+        );
+        self.row_ids_of(&sql)
+    }
+
+    /// **落表模式的列筛选**：按"包含"匹配，只回 `rowid` 列表。
+    ///
+    /// 与内存筛选同口径：两边 `lower` 后做子串包含（非 ASCII 走 Unicode 小写），
+    /// `%` / `_` / `\` 按字面匹配（不当通配符）。
+    pub fn row_ids_matching(
+        &self,
+        column: usize,
+        needle: &str,
+    ) -> Result<Vec<usize>, CoreError> {
+        let name = self.column_name(column)?;
+        let sql = format!(
+            "SELECT rowid FROM {} WHERE lower(CAST({} AS VARCHAR)) LIKE ? ESCAPE '\\' ORDER BY rowid",
+            self.target,
+            crate::duckdb::temp_table::quote_ident(name)
+        );
+        let pattern = format!("%{}%", escape_like(&needle.to_lowercase()));
+
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let mut stmt = conn.prepare(&sql).map_err(|e| {
+            invalid(format!("筛选准备失败: {e}"))
+        })?;
+        let params: [&dyn duckdb::types::ToSql; 1] = [&pattern];
+        let mut rows = stmt
+            .query(&params[..])
+            .map_err(|e| invalid(format!("筛选执行失败: {e}")))?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| invalid(format!("筛选取行失败: {e}")))? {
+            ids.push(row.get::<_, i64>(0).map_err(|e| invalid(format!("rowid 读取失败: {e}")))? as usize);
+        }
+        Ok(ids)
+    }
+
+    /// **落表模式的列去重取值**：按首次出现顺序（`min(rowid)`），最多 `limit` 个。
+    ///
+    /// 与内存口径一致：值按复制口径文本（`CellValue::as_text`，NULL 落空串）去重。
+    pub fn distinct_values(
+        &self,
+        column: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let name = self.column_name(column)?;
+        let sql = format!(
+            "SELECT min(rowid) AS first_rowid, CAST({} AS VARCHAR) AS value FROM {} \
+             GROUP BY value ORDER BY first_rowid ASC LIMIT {limit}",
+            crate::duckdb::temp_table::quote_ident(name),
+            self.target
+        );
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb_typed(&mut conn, &sql)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.into_iter().nth(1))
+            .map(|value| value.as_text())
+            .collect())
+    }
+
+    fn column_name(&self, column: usize) -> Result<&str, CoreError> {
+        self.columns
+            .get(column)
+            .map(String::as_str)
+            .ok_or_else(|| invalid(format!("列号 {column} 越界（共 {} 列）", self.columns.len())))
+    }
+
+    fn row_ids_of(&self, sql: &str) -> Result<Vec<usize>, CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb_typed(&mut conn, sql)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.into_iter().next())
+            .filter_map(|value| match value {
+                cell::CellValue::Int(id) if id >= 0 => Some(id as usize),
+                _ => None,
+            })
+            .collect())
+    }
 }
+
+/// LIKE 通配符转义：`\` / `%` / `_` 按字面匹配（配合 SQL 里的 `ESCAPE '\'`）
+fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 
 
 #[cfg(test)]
@@ -281,6 +410,53 @@ mod tests {
             !list_result_sets().expect("列表").iter().any(|name| name.starts_with("tmp_q_spill")),
             "回收后不该还在结果集列表里"
         );
+    }
+
+    /// 落表模式的排序 / 筛选 / 去重：只回 rowid，不搬行；NULL 固定排最后。
+    #[test]
+    fn spill_orders_filters_and_distincts_by_rowid() {
+        let columns: Vec<String> = ["id", "name", "score"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill-order", "test").expect("建落表");
+        spill
+            .append(&[
+                vec![json!(1), json!("Alpha"), json!(2.0)],
+                vec![json!(2), json!("beta"), json!(1.0)],
+                vec![json!(3), json!("50%"), json!(3.0)],
+                vec![json!(4), json!(null), json!(null)],
+                vec![json!(5), json!("alpha"), json!(2.0)],
+            ])
+            .expect("追加");
+
+        // 升序：1.0(2) → 2.0(1,5，同值按 rowid) → 3.0(3) → NULL(4)
+        assert_eq!(
+            spill.row_ids_ordered(2, false).expect("升序"),
+            vec![1, 0, 4, 2, 3]
+        );
+        // 降序：NULL 仍最后
+        assert_eq!(
+            spill.row_ids_ordered(2, true).expect("降序"),
+            vec![2, 0, 4, 1, 3]
+        );
+
+        // 筛选大小写不敏感；`%` 是字面，不当通配符
+        assert_eq!(spill.row_ids_matching(1, "alpha").expect("筛 alpha"), vec![0, 4]);
+        assert_eq!(spill.row_ids_matching(1, "50%").expect("筛 50%"), vec![2]);
+        assert!(spill.row_ids_matching(1, "zzz").expect("无命中").is_empty());
+
+        // 去重按首次出现顺序；NULL 落空串
+        assert_eq!(
+            spill.distinct_values(1, 3).expect("去重"),
+            vec!["Alpha".to_string(), "beta".to_string(), "50%".to_string()]
+        );
+
+        spill.drop_table().expect("回收");
     }
 
     /// typed 窗口：BLOB 回读必须还是真字节，`NaN` 不能落成 NULL。
