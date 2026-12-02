@@ -287,6 +287,7 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | U | `5341dfff`（merge `1650c679`） | **分组页按值排序与网格同口径**：`arrange_group_order` 不再把键列拼成 `String` 做字典序，改成逐单元格 `compare_cells`（数字按数值、DECIMAL 走 T 刀精确比、NULL 最前）；排序期不再为每行分配键字符串。`CountDesc` 的「同数按键值兜底」也走同一比较器 | panel 559 passed（新增 `10/2/1` 与超过 f64 精度的 DECIMAL 键用例） |
 | V | `ceecb57b`（merge `6d6394d9`） | **BLOB 边界不再只剩长度字符串**：`CellValue::Bytes(Vec<u8>)` 改 `CellValue::Bytes(BlobRef)`——`BlobRef` 保留 `len`，≤ [`BLOB_INLINE_LIMIT`]（1 MiB）的字节内联、超出只记长度（`inline()` 为 `None`）；自定义 `Serialize` / `Deserialize` 仍只走长度，**跨进程 wire 形态不变**（`{"type":"bytes","value":N}`），大 BLOB 不因改载体而被整份塞进 IPC。驱动桥接 `Value::Bytes` → `BlobRef::new`（保留字节）；网格新增 `cell_value(view_row, col)` typed 读口（overlay 优先、基座兜底），「保存值」对 BLOB 优先写内联真字节（`.bin`），超阈值仍回落文本口径（没有内容不能造文件）。顺带删掉已无调用方的 `Rows::matrix_grid_text` | cell 4 passed（≤1 MiB 保留 / 超阈值只长度 / wire 形态）；app `editor_ports` 25 passed；editor-model `result_envelope` 15 passed；panel 560 passed（新增内联字节落盘 / 超阈值不给载荷）；`cargo check -p rds-app` 通过 |
 | W | `235a82aa`（merge `a77df4ce`） | **DuckDB 查询回执不再把类型值落成 NULL**：`duckdb_value_to_json` 原先只认基础数值 / 文本，`DECIMAL` / `Date32` / `Time64` / `Timestamp` / `Blob` 全走 `_ => Null`（S 刀测试就被迫用 `CAST AS VARCHAR` 绕开）。现在 DECIMAL 走 `Decimal` 的规范十进制文本（不用 f64，38 位精度不改写）；日期时间按 UTC 格式化成 ISO 文本；BLOB 按 `0x…` 十六进制保住字节；`HugeInt` / `UHugeInt` 转字符串（JSON 数字放不下），列表 / 结构 / 映射给可读文本而不是 NULL。顺带删掉 E 刀遗留、已无调用方的 `encode_view` 与其测试 | engine export_tests 6 passed（新增真实 `DECIMAL` / `DATE` / `TIME` / `TIMESTAMP` / `BLOB` 查询回执断言）；panel 559 passed（`encode_view` 用例随函数删除） |
+| X | `d2e9ba65`（merge 待补） | **Parquet 导出 BLOB 走真二进制**：`DuckShape` 增加 `Binary`——整列非 NULL 值都是 ≤1 MiB 的内联字节时才声明 `BLOB`（混族 / 超阈值 / 非 Parquet 档一律退回 `VARCHAR`）；行值走 `{"$rds_blob_hex":"0x…"}` 哨兵，engine `json_to_duckdb_value` 识别并落 `Value::Blob`。含 BLOB 的计划批量从 10k 降到 64（1 MiB 内联 → 2 MiB 十六进制，64 行封顶约 128 MiB 临时 JSON）；XLSX 扩展不认 BLOB，仍按文本。`column_stats_with` 只剩测试在用，补 `cfg(test)` 消警告 | engine export_tests 7 passed（新增真实 Parquet BLOB 写出再读回：字节仍是 `0x010203`、NULL 仍 NULL）；app `cargo check --tests` 通过（链接测试二进制时本机 16 GB 内存触发 linker 栈溢出，未跑该 lib 用例） |
 
 **C4 之后的复制面**：
 
@@ -307,7 +308,7 @@ D 档原目标（packed 文本 64–128 MiB / 100 万行或 256 MiB 落盘 / 窗
 1. **导出侧先用列声明的类型**（S 刀已落）：按 `ColumnType` 给 `COPY` 加 `CAST`，Parquet / XLSX 的 schema 拿到真 `DECIMAL` / `DATE` / `TIMESTAMP`；校验不过就退回 `VARCHAR`，不猜、不静默舍入。
 2. **单元格侧暂不加 `Decimal(String)` 等变体**：加了也没有消费者（网格样式已按 `ColumnKind` 决定对齐、导出文本口径与 `Text` 相同），只会扩大 `CellValue` 的匹配面。等出现真消费者（如按 DECIMAL 精确排序、洞察按类型推断）再加，避免"先扩变体再补用途"。
 3. **A 到 D 的边界仍在**：`analyze` / 洞察如果直接从 `Rows` 建 DuckDB 临时表，同样按 `ColumnType` `CAST`（同一条规则），不另写一套推断。
-4. **已知未覆盖**：JSON 列仍是 `VARCHAR`（DuckDB 的 JSON 逻辑类型在 Parquet 里表达不稳定）；`Bytes` 已改 `BlobRef`（V 刀：≤1 MiB 内联、超出只长度，wire 仍只传长度），但值查看器 / 网格文本仍是 `(N 字节)` 口径，只有「保存值」走内联真字节；MySQL `TIME` 的时长形态（`838:59:59`）不 CAST；跨族比较（`Int` vs `Text` / `Float` vs `Text`）仍走 f64（同列 typed 时不会遇到）。
+4. **已知未覆盖**：JSON 列仍是 `VARCHAR`（DuckDB 的 JSON 逻辑类型在 Parquet 里表达不稳定）；`Bytes` 已改 `BlobRef`（V 刀：≤1 MiB 内联、超出只长度，wire 仍只传长度），Parquet 导出对纯内联 BLOB 列按真 `BLOB` 写（X 刀），但 XLSX 档仍文本、网格文本 / 值查看器仍是 `(N 字节)`、超 1 MiB 的 BLOB 在驱动边界没有内容；MySQL `TIME` 的时长形态（`838:59:59`）不 CAST；跨族比较（`Int` vs `Text` / `Float` vs `Text`）仍走 f64（同列 typed 时不会遇到）。
 
 
 
