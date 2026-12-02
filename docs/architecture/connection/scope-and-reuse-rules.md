@@ -126,3 +126,16 @@
 - 不在项目间同步标签与分组。
 - 不在加载期用版本号硬拦连接。
 - 不把“空列表”当作“不支持”的表达（一律给三态文案）。
+- 不在无真机靶机的情况下改动隧道开立路径（见 §11.5）。
+
+## 11. 明文边界：宿主自开隧道（2026-12-03 登记）
+
+「凭据只存全局库、连接只引用」解决的是**来源**问题，不解决「谁执行握手」。SSH / 代理隧道在宿主进程里执行，握手必须拿到明文口令：
+
+1. **解密点**：`crates/connection_dialog/src/services/connection_service/network.rs` 的 `load_auth_data` 先读全局库（找不到再读项目库遗留行）→ `decrypt_auth_data` → `inject_ssh_auth_from_auth_data` 把 `passphrase` / `password` 注入 `SshAuth::PrivateKey` / `SshAuth::Password`（`:278-326`）。
+2. **不再套一层引用**：宿主本身就是 vault 持有者，这个位置再做 `kss://` 引用只会多一跳、没有安全收益（§9 U2 的直接后果）。
+3. **插件侧另有路径**：清单声明 `credentials = "ref"` 时，`crates/plugin/src/sidecar/factory.rs:130-183` 把 `password` 与 `url_override` 里的 `user:pass` 从 `session.open` 参数剥离，只交 `auth_ref`，由插件自行 `host.secret.resolve`；拿不到合法 `auth_ref` 直接拒参。
+4. **仍未消除的现场**：插件“只要一个本地端口”的入口 `open_ssh_forward_for(&cfg, …)` 入参仍是完整 `ssh_config`，且与数据库连接共用同一 `TunnelPool`——`crates/connection/tests/ssh_tunnel_share.rs:429-472` 用 `is_same_tunnel` 钉住「同一跳板只握一次手」。也就是说，“插件要端口”这条路的握手仍发生在宿主内。
+5. **待决（需真机验证，未做）**：把 SSH 隧道统一下放到插件代开、宿主只拿本地端口 + `auth_ref`。本机暂无可用的 SSH 靶机，不做此改动，避免“静态改完就宣称可用”。
+6. **纪律**：明文只允许存在于宿主进程内存，不进日志、不进错误串；审计日志只记 `auth_ref`（`factory.rs:176-181`）。
+
