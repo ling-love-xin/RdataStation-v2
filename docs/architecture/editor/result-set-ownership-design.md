@@ -303,6 +303,17 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 
 D 档原目标（packed 文本 64–128 MiB / 100 万行或 256 MiB 落盘 / 窗口读）**需重估**：packed 文本只保留列级类型，会丢掉逐格 `CellValue` 的数值 / NULL 语义，与"直接 `CellValue`"的已拍板口径冲突；而落盘闸门在引擎 `fetch_exec` 已有 100 万行 ∧ 256 MiB（超限截断）。因此 D 的优先项应是**结果集落 DuckDB + 按行号窗口读**（大结果不驻 Rust 堆），packed 文本档默认不做，除非实测证明内存收益值得牺牲类型保真。
 
+D 档要解决的三件事（不是"更快"）：
+
+1. **Rust 堆不再随行数线性增长**：一份 typed 结果按 32 B/格估算，50 万 × 20 ≈ 335 MB、100 万 × 20 ≈ 670 MB，再叠加导出临时计划与分组快照，峰值可到 GB 级；落表后 Rust 侧只留可见窗口（500 行 ≈ 0.3 MB）与元数据。
+2. **把"内存闸门"换成"磁盘闸门"**：当前超过 100 万行 ∧ 256 MiB 只能截断并标 `truncated`；落表后才谈得上远超内存的结果集浏览（导出本就重跑 SQL、与渲染无关，已解耦）。
+3. **重计算下沉**：排序 / 筛选 / 分组 / 洞察可以直接在表上做 SQL，不必在 Rust 里对全量做置换（分组页 P 刀已是这条路的雏形）。
+
+代价：`Rows` 要变双态（内存页 / 表窗口），随机访问从 O(1) 变成可能 IO；编辑 overlay、排序后行序、隐藏列映射都要与表后端对齐；表与结果槽同生命周期、连接跨线程；滚动要预取，否则 UI 线程会被窗口读卡住。
+
+**容量探针（2026-12-03，`crates/engine/tests/duckdb_export_probe.rs::window_read_latency_on_half_million_rows`）**：50 万 × 20 的 DuckDB 临时表，建表 141 ms；取 500 行——`rowid` 区间 250k 处 6.7 ms、499k 处 5.2 ms；`LIMIT/OFFSET` 0 处 8.2 ms、250k 处 11.9 ms、499k 处 13.9 ms（含 `query_duckdb` 的 JSON 物化）。结论：窗口读可用，但尾部 `OFFSET` 已接近一帧预算（16 ms），**表后端必须走 `rowid` 区间 + 预取，不能直接 `OFFSET`**。
+
+
 ### 10.1 类型保真（S 刀口径，后续分刀）
 
 现状：**驱动把 DECIMAL / 日期时间都先转成文本**（PG `PgNumeric`、MySQL `Value::Date`、SQLite 动态类型皆如此），`CellValue` 只有 `Int / Float / Bool / Text / Null / Bytes` 六档。列**语义**类型已经在 `ColumnType { name, kind }` 里（`ColumnKind::parse`），所以保真不必先改载体：
