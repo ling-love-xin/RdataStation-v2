@@ -6984,3 +6984,70 @@ fn spilled_grid_reads_only_through_the_window() {
     assert_eq!(grid.data_cell_value(10, 0), Some(cell::CellValue::Int(10)));
 }
 
+/// 【D1a-3d】落表档的排序 / 筛选下推到 spill 表：视图行序正确、只回 rowid。
+#[test]
+fn spilled_grid_sort_and_filter_are_pushed_down() {
+    use crate::store::RowSource;
+    use engine::analysis::result_set::ResultSpill;
+
+    let columns = vec![
+        "id".to_string(),
+        "name".to_string(),
+        "score".to_string(),
+    ];
+    let types = vec![
+        "BIGINT".to_string(),
+        "VARCHAR".to_string(),
+        "DOUBLE".to_string(),
+    ];
+    let spill =
+        ResultSpill::create(&columns, &types, "spilled-grid-sort", "test").expect("建落表");
+    let batch: Vec<Vec<serde_json::Value>> = (0..600)
+        .map(|ix| {
+            vec![
+                serde_json::json!(ix as i64),
+                serde_json::json!(format!("row-{ix}")),
+                if ix % 7 == 0 {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!((600 - ix) as f64)
+                },
+            ]
+        })
+        .collect();
+    spill.append(&batch).expect("追加");
+
+    let mut grid = ResultGridDelegate::empty("尚未执行");
+    grid.set_data(columns.clone(), Vec::<Vec<String>>::new());
+    grid.set_spilled_source_for_test(RowSource::spilled(spill, 600, 11), columns);
+    grid.visible_top = 0;
+    grid.visible_len = 50;
+    grid.prefetch_window();
+
+    // 无筛选无排序：恒等映射，600 行
+    assert_eq!(grid.view_len(), 600);
+    assert_eq!(grid.data_row(0), Some(0));
+
+    // 列筛选（单列包含）：row-12 / row-120..129 共 11 行
+    grid.set_column_filter(Some((1, "row-12".to_string())));
+    assert_eq!(grid.view_len(), 11);
+    for view_ix in 0..11 {
+        let data_ix = grid.data_row(view_ix).expect("筛选后每一行都有数据行号");
+        let name = grid.data_text_at(data_ix, 1).expect("窗口内要有值");
+        assert!(name.contains("row-12"), "第 {view_ix} 行是 {name}");
+    }
+
+    // 排序（id 降序）+ 同一筛选：顺序取自 SQL，成员资格取自筛选
+    grid.apply_sort(Some((0, true)));
+    assert_eq!(grid.view_len(), 11);
+    assert_eq!(grid.data_row(0), Some(129), "降序首行应是 129");
+    assert_eq!(grid.data_row(10), Some(12), "降序末行应是 12");
+
+    // 全局筛选词（全列 OR 包含）叠加排序：row-1 → 1 + 10 + 100 = 111 行
+    grid.set_column_filter(None);
+    grid.set_filter("row-1");
+    assert_eq!(grid.view_len(), 111);
+    assert_eq!(grid.data_row(0), Some(199), "row-1 里最大 id 是 199");
+    assert_eq!(grid.data_row(110), Some(1));
+}
+
