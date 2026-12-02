@@ -272,18 +272,20 @@ else { 原子替换 delegate.snapshot = Some(snapshot.clone()); 重建 view_rows
 | E | `85516327`（merge `418da72d`）+ `762b32f8`；**已被 H 取代** | 导出按**用户显示列序**（`delegate.ordered_column_indices()` = 全部列按显示序，**隐藏列仍导出**）；`export::encode_view` 把列名 / 行文本 / `NullBits` 同一套置换后复用既有编码；app 导出时从主网格取当前序，拿不到就按数据序 | 552 passed（新增列序 + NULL 对齐用例）；app 26+6+7 |
 | G | `2e374f9d`（`ae414285` 补文案） | Parquet / XLSX 改走 **DuckDB COPY**：`export_result` 判 `format.is_duckdb_backed()` → `export_via_duckdb`（后台调 `engine::services::execution_service::export_rows_via_duckdb`，临时表必 DROP）；`duckdb_view_rows` 把 `Rows` 按给定列序转 `(列名, JSON 行)`——NULL 走 JSON null；**整列非 NULL 值同族才给真类型**（全 `Int`/有限 `Float` → number，全 `Bool` → bool，混族 → `VARCHAR` 展示文本），避免 JSON 推断失败；文本档仍走 `export_body`（纯编码层对这两档回绝，防误调） | engine `duckdb_export_probe` 3 passed；app lib 41 passed（新增「列序 + NULL + typed 数值」用例）；app 26+6+7 |
 | H | `8b43c101`（merge `f592ead7`） | **导出口径与渲染解耦**：`export_result` 不再读网格（不看调序 / 隐藏 / 滚动 / 未提交编辑），文本档改回 `export::encode`（列序 = `entry.columns` 逻辑序）；DuckDB 档 `duckdb_view_rows(..., &[])`（身份序）。依据：导出对象是 SQL 结果集本身，不是渲染投影 | app lib 41 passed；app 26+6+7 |
-| I | 本刀（`cut/i-export-full`） | **导出口径再收紧：导出 = SQL 的全部结果**。`has_more` 且只读查询时**重执行一次**取全量（`WorkbenchSqlGateway::query_directed(FetchDirective::everything())`，引擎 `FetchAllBudget` 100 万行 ∧ 256 MiB 仍生效），再编码 / `COPY` 落盘；写语句不重跑（避免二次写入），以已抓行为界并提示。`Rows::null_bits()` 从 typed 载体读逐格 NULL 真值（字面 `"NULL"` 不算 NULL），供全量条目保真导出 | panel 553 passed（新增 `null_bits` 用例）；app lib 41 |
+| I | `6e188fe2`（merge `9258efa6`） | **导出口径再收紧：导出 = SQL 的全部结果**。`has_more` 且只读查询时**重执行一次**取全量（`WorkbenchSqlGateway::query_directed(FetchDirective::everything())`，引擎 `FetchAllBudget` 100 万行 ∧ 256 MiB 仍生效），再编码 / `COPY` 落盘；写语句不重跑（避免二次写入），以已抓行为界并提示。`Rows::null_bits()` 从 typed 载体读逐格 NULL 真值（字面 `"NULL"` 不算 NULL），供全量条目保真导出 | panel 553 passed（新增 `null_bits` 用例）；app lib 41 |
 | J | `04a32a8d`（merge `5834e212`） | **回执入口不再文本化（最后一处类型丢失点）**：`entry_of` 改走 `ResultEntry::success_cells`——行值 move 进 `Rows`，NULL 保持 `CellValue::Null`，位图用 `Rows::null_bits()`，列类型沿用驱动 `type_name`；删 `cell_text`。显示口径不变（`grid_text` 把真 NULL 渲染成字面 `NULL`）；删行定位改用 `Rows::matrix_grid_text()`，避免 typed NULL 在文本矩阵里落空串后定位成 `WHERE k = ''` | panel 553 passed；app lib 41；集成 26+6+7+14+9 |
 | K | `0a53f549`（merge `fb41748c`） | **追加段零复制 + 位图合并**：`Rows::append_rows` 直接把新段页指针搬进容器（去掉 `Vec<Row>::from` 的逐行物化）；`ResultEntry::append_row_matrix` 追加后 `merge_nulls`——同形状 `Exact` 拼位，否则重扫。原因：typed NULL 的文本口径是空串，位图不覆盖后段时导出 / 分析桥接会把它当空串 | panel 555 passed（新增页指针共享 / 跨段 NULL 用例）；app lib 41；集成 26+6+7+14+9 |
+| L | `2cc8b53e`（merge `8af9cd85`） | **文本档导出不再先物化整份矩阵**：`encode.rs` 引入 `RowSet::{Text, Typed}` 读口——`Typed` 直接 `&Rows` 逐格 `text_cow`（文本格借用、数值格现格式化），删 `RowTruth`；新增 `encode_typed(entry, format, table, key)`，app 的 SQL Updates 改走它，不再 `matrix_text()`。NULL 判据：typed 先认 `CellValue::Null`，非 Null 格再问位图（`Exact` 读位、`Unknown` 退回文本判据）——否则文本矩阵建出来的 entry 会把真 NULL 写成字面 `"NULL"` | panel 555 passed；app lib 41；集成 26+6+7+14+9 |
+| M | `eb57598b`（merge `b4d872cb`） | **DuckDB 导出不再整份物化 JSON 行**：engine `create_temp_table_internal` 拆出 `create_temp_table_shell`（建空表 + 登记）与 `insert_json_rows`（灌一批），新增 `export_rows_via_duckdb_batched(columns, types, row_count, batch_rows, rows_at, path, format)`；app `duckdb_view_rows` 换成 `duckdb_export_plan`（列序 + 列类型 + 每列 JSON 形态，类型扫 typed 行一遍算出、不分配字符串）与 `duckdb_rows_chunk`（只物化一批），两个调用点按 10000 行一批。列类型收紧：数字列出现过 `Float` 就 `DOUBLE`（`Int` 升宽），混族一律 `VARCHAR` | engine export_tests 4 passed（新增加批 5 行切 2/2/1 + NULL + BIGINT 不退化）；app lib 41；集成 26+6+7+14+9 |
 
 **C4 之后的复制面**：
 
 - 主网格与 `ResultEntry` 共享同一 `Rows`（`clone` = 引用计数），层间**零整份复制**；单元格文本按格取（文本格借用），不再有"整集常驻第二份文本"；
 - 对比栏 / 分组页 / 输出视图各自仍会 `matrix_text()` 一份——它们是"另一份结果"或"排序后的投影"，与主网格不同源；真要收敛需先把分组投影改成 `Rows` 页重排（D 档）；
 - 编辑 overlay 已与 typed 基座对齐：`edits` 是独立一层（`Option<CellValue>`），渲染 / 复制 overlay 优先，基座保持原快照——提交成功后仍显示改后值（库里已写、本地不重查），重查刷新才换成新快照；
-- 导出 / 写回尚未合并 overlay（导出仍取基座 `matrix_text()`；写回以 `ChangeSet` 原文为准，两条口径当前一致）；
-- 导出 / 剪贴板 / 洞察端口是**边界物化**，按设计保留；导出**与渲染无关**——列序 = SQL 逻辑序，调序 / 隐藏 / 滚动 / 未提交编辑都不影响导出内容（H 刀）；导出**也不以已抓行为界**——只读 SQL 会重执行取全量（I 刀），写语句不重跑；
-- Parquet / XLSX 不再由编辑器自己拼文件，而是把行交 DuckDB `COPY`（引擎侧建临时表 → 导出 → DROP）：这是**一次性边界物化**，不进常驻链路；类型按来源 `CellValue` 族决定（历史文本回执的列只能落 `VARCHAR`，typed 结果的真数值列落 `BIGINT` / `DOUBLE`）。
+- 导出 / 写回尚未合并 overlay（导出走 typed 基座 `Rows`，不读 overlay；写回以 `ChangeSet` 原文为准，两条口径当前一致）；
+- 导出 / 剪贴板 / 洞察端口仍属**边界**：正文本身整份在内存（流式写盘未做），但编码器已逐格读 typed 行、不再先物化整份文本矩阵（L 刀）；导出**与渲染无关**——列序 = SQL 逻辑序，调序 / 隐藏 / 滚动 / 未提交编辑都不影响导出内容（H 刀）；导出**也不以已抓行为界**——只读 SQL 会重执行取全量（I 刀），写语句不重跑；
+- Parquet / XLSX 不再由编辑器自己拼文件，而是把行交 DuckDB `COPY`（引擎侧建空表 → 按批灌数 → 导出 → DROP）：列类型由 typed 行扫一遍算出、行按 10000 行一批现转现灌，峰值与结果集总量解耦（M 刀）；类型按来源 `CellValue` 族决定（历史文本回执的列只能落 `VARCHAR`，typed 结果的真数值列落 `BIGINT` / `DOUBLE`）。
 
 D 档原目标（packed 文本 64–128 MiB / 100 万行或 256 MiB 落盘 / 窗口读）**需重估**：packed 文本只保留列级类型，会丢掉逐格 `CellValue` 的数值 / NULL 语义，与"直接 `CellValue`"的已拍板口径冲突；而落盘闸门在引擎 `fetch_exec` 已有 100 万行 ∧ 256 MiB（超限截断）。因此 D 的优先项应是**结果集落 DuckDB + 按行号窗口读**（大结果不驻 Rust 堆），packed 文本档默认不做，除非实测证明内存收益值得牺牲类型保真。
 
