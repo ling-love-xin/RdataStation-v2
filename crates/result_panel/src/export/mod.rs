@@ -51,8 +51,8 @@ pub(crate) use encode::{
     cell_literal, is_null_cell, quote_ident, row_to_insert, row_to_json, value_to_json,
 };
 pub use encode::{
-    encode, encode_rows, encode_rows_at, encode_rows_with_key, encode_updates, encode_view,
-    encode_where, RowTruth,
+    encode, encode_rows, encode_rows_at, encode_rows_with_key, encode_typed, encode_updates,
+    encode_view, encode_where,
 };
 pub use formats::{
     ExportExtras, ExportFormat, ExportMenuItem, ExportScope, RowKey, TableKeysHandle,
