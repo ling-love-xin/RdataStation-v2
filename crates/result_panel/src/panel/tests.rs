@@ -1583,6 +1583,34 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
     assert_eq!(rows.reorder(&order).matrix_text(), rows.matrix_text());
 }
 
+/// 【D14 分组页】按值排序与网格同一套 `compare_cells`：数字键按数值比，
+/// DECIMAL 长文本也不能退化成字典序（`10` / `2` 与 `...890.1` / `...890.2`）。
+#[test]
+fn group_rows_sort_numeric_and_decimal_keys_by_value() {
+    use super::tabs::arrange_group_order;
+
+    let rows = crate::store::Rows::from_text(vec![
+        vec!["10".to_string(), "1".to_string()],
+        vec!["2".to_string(), "2".to_string()],
+        vec!["1".to_string(), "3".to_string()],
+    ]);
+    assert_eq!(
+        arrange_group_order(&rows, GroupSort::Value),
+        vec![2, 1, 0],
+        "1 < 2 < 10，不是字典序 1 < 10 < 2"
+    );
+
+    let decimals = crate::store::Rows::from_text(vec![
+        vec!["12345678901234567890.2".to_string(), "1".to_string()],
+        vec!["12345678901234567890.1".to_string(), "2".to_string()],
+    ]);
+    assert_eq!(
+        arrange_group_order(&decimals, GroupSort::Value),
+        vec![1, 0],
+        "超过 f64 精度的 DECIMAL 键仍能分出先后"
+    );
+}
+
 /// 【D14 分组页】分组页正文改成**页内嵌结果集**（列头由网格按查询列画）：
 /// 渲染断言是「工具条的重查按钮在」——那一页现在靠它触发 `GROUP BY` 重查。
 #[gpui_kit::test]
