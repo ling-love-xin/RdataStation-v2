@@ -101,6 +101,10 @@ fn a_table_envelope_becomes_a_result_entry_with_null_kept_apart_from_empty_text(
     assert_eq!(entry.rows.grid_text_at(0, 2).as_deref(), Some("NULL"));
     assert_eq!(entry.rows.grid_text_at(1, 2).as_deref(), Some(""));
     assert_eq!(entry.rows.grid_text_at(0, 1).as_deref(), Some("甲"));
+    // J 刀：行值不再在入口文本化——数值仍是 `Int`，NULL 是真 `CellValue::Null` + 位图
+    assert!(matches!(entry.rows.cell(0, 0), Some(CellValue::Int(1))));
+    assert!(entry.is_null(0, 2));
+    assert!(!entry.is_null(1, 2), "空串不是 NULL");
 }
 
 #[test]

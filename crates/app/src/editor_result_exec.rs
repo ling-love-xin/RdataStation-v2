@@ -587,7 +587,7 @@ pub fn build_commit(
         }
         // 键列已在列里，生成器此时只可能因为"键值全 NULL"报错——那些行一条也定位不到，
         // 如实计进跳过，其余类别照常提交
-        match commit_deletes_rows(&table, &key, &entry.columns, &entry.rows.matrix_text(), &deleted) {
+        match commit_deletes_rows(&table, &key, &entry.columns, &entry.rows.matrix_grid_text(), &deleted) {
             Ok(generated) => {
                 statements.push(generated.sql.trim_end().to_string());
                 skipped += generated.skipped;
