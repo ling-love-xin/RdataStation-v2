@@ -149,11 +149,12 @@ pub fn build(
         settings = settings.page(page);
     }
 
-    // 资源域三叶（原配置中心的认证 / 网络 / 环境）。三个页**恒在**：
+    // 资源域四叶（原配置中心的认证 / 网络 / 环境 + 密钥来源）。四个页**恒在**：
     // 宿主没注入面板时组内给一句占位，而不是让侧栏出现一个点开空白的页
     // （页号也因此稳定，`page_index_for` 不依赖宿主状态）。
     //
-    // 为什么不是四叶：`scope-and-reuse-rules.md` §9 U2 定不做「密钥来源」第四类资源。
+    // 第四叶是加密档入口，不是可复用资源（`scope-and-reuse-rules.md` §9 U2 的
+    // 2026-12-03 备注）；凭据本身仍只经认证档案解析。
     //
     // 顺序上排在最后——`ordered_sections()` 只有登记表的 14 节，这里追加的页
     // 天然落在「系统」组之后，形成第 6 个组「资源」。
@@ -162,6 +163,7 @@ pub fn build(
             "auth" => host.auth_panel.clone(),
             "network" => host.network_panel.clone(),
             "env" => host.env_panel.clone(),
+            "vault" => host.vault_panel.clone(),
             _ => None,
         };
         let item = match panel {
@@ -244,6 +246,7 @@ fn page_description(section: &str) -> Option<&'static str> {
         "env" => Some(
             "连接环境（dev / staging 等分组）与其安全策略：写操作确认、schema 白 / 黑名单",
         ),
+        "vault" => Some("加密档三档（机器绑定 / 系统凭据 / 主密码）与切档重加密"),
         _ => None,
     }
 }

@@ -46,16 +46,17 @@ pub const NAV_GROUPS: &[(&str, &[&str])] = &[
 /// 资源域的组名（侧栏上排在「系统」之后）。
 pub const RESOURCE_GROUP: &str = "资源";
 
-/// 资源域的三个叶（节 id, 显示名）。
+/// 资源域的四个叶（节 id, 显示名）。
 ///
-/// 这三叶**没有 `SettingSpec`**：它们不是 `settings.json` 里的标量偏好，而是
-/// `global.db` 里的表 CRUD（认证档案 / 网络链路 / 环境与策略），所以不进
-/// `sections()`（登记表管不了它们）；页内容由宿主注入面板，本表只提供侧栏位置与页号。
+/// 四叶**没有 `SettingSpec`**：它们不是 `settings.json` 里的标量偏好，而是
+/// `global.db` 里的表 CRUD（认证档案 / 网络链路 / 环境与策略）与加密档选择，
+/// 所以不进 `sections()`（登记表管不了它们）；页内容由宿主注入面板，本表只提供侧栏位置与页号。
 ///
-/// **为什么只有三个**（不是四个）：`docs/architecture/connection/scope-and-reuse-rules.md`
-/// §9 U2 明确「不做第四类『密钥来源』资源，不引入这一层，也不加第四格选择器」——
-/// 凭据只经认证档案解析（`kss://auth/<id>/<field>`）。配置中心整页上的第四格是
-/// 加密档选择，不是一把可复用的「密钥来源」资源，故不进本表。
+/// 第四叶「密钥来源」是**加密档入口**（机器绑定 / 系统凭据 / 主密码 + 切档重加密），
+/// 不是第四类可复用资源：`docs/architecture/connection/scope-and-reuse-rules.md`
+/// §9 U2 仍然成立——凭据只经认证档案解析（`kss://auth/<id>/<field>`），没有连接会
+/// 引用「密钥来源」。它进侧栏的理由是它属于**全局设置**而不是档案 CRUD：用户改加密档
+/// 时不该被要求跑去配置中心整页（2026-12-03 调整，原先「三叶」的口径作废）。
 ///
 /// 同一份铁律 §9 U3 另拒的是「运行环境」（编辑器 LSP 信息），那是
 /// `crates/editor/src/view/manage_env.rs` 的 `script_environments`，与本表这里的
@@ -68,6 +69,7 @@ pub const RESOURCE_SECTIONS: &[(&str, &str)] = &[
     ("auth", "认证档案"),
     ("network", "网络链路"),
     ("env", "连接环境"),
+    ("vault", "密钥来源"),
 ];
 
 /// 某一节归属的组显示名；`None` = 不归组，直接挂在侧栏顶层。

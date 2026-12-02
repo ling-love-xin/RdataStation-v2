@@ -113,7 +113,7 @@
 | 编号 | 原问题 | 结论 |
 |---|---|---|
 | U1 / U4 | 连接级覆盖（覆盖主机/端口等字段、不回写档案）是否保留、允许哪些字段 | **不适用**。连接行本来就各自存主机/端口/库名，引用只到「认证 / 网络链路」两层；不存在“覆盖档案字段”这回事，因此没有允许范围的问题 |
-| U2 | “密钥来源”是独立第四类资源，还是并入认证档案的字段 | **不做第四类资源**。凭据只经认证档案解析（`kss://auth/<id>/<field>`），不引入“密钥来源”这一层，也不加第四格选择器 |
+| U2 | “密钥来源”是独立第四类资源，还是并入认证档案的字段 | **不做第四类资源**。凭据只经认证档案解析（`kss://auth/<id>/<field>`），不引入“密钥来源”这一层，也不加第四格选择器。**2026-12-03 调整**：设置侧栏加了第四叶「密钥来源」（`nav_groups::RESOURCE_SECTIONS`），但那是**加密档设置入口**（机器绑定 / 系统凭据 / 主密码），不是可复用资源，本节结论不变 |
 | U3 | “运行环境”是否纳入可复用资源 | **不纳入**。用户口径：运行环境是编辑器的 LSP 信息，与本模块无关；连接侧只有认证档案 / 网络链路两类引用 |
 
 ## 10. 不做什么
@@ -150,6 +150,7 @@
 | 三档密钥来源与切档重加密 | 具备 | `crates/engine/src/services/vault_service.rs`、`connection_dialog/src/components/config_center_vault.rs` |
 | 认证域列表 / 表单 / 类型筛选 / 三格统计 | 具备 | `connection_dialog/src/components/config_center.rs` |
 | 设置页「认证」叶与配置中心同体 | 具备 | `crates/workbench/src/view/actions.rs`（`domain_panel` 槽化） |
+| 设置侧栏四叶（认证 / 网络 / 连接环境 / 密钥来源）与域级统计 | 具备 | `settings/src/registry/nav_groups.rs` 的 `RESOURCE_SECTIONS`、`actions.rs` 的 `vault_panel`、`config_center.rs` 的 `render_body` |
 | 引用器（条目 + 「不使用档案」哨兵 + 字段回写） | 具备 | `helpers/ref_picker.rs:71` 认证条目 / `:111` 网络条目 / `:232` 字段 / `:307` 弹窗 |
 | 连接表单认证字段接引用器 | 具备 | `connection_dialog/.../general_tab.rs:456` |
 | 网络档案字段接引用器 | 具备 | `connection_dialog/.../network_tab.rs:302` |
