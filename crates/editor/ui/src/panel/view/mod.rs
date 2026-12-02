@@ -49,6 +49,10 @@ mod bookmarks;
 /// 三颗固定前置后主文件再次触到 1200 行硬拦）
 mod toolbar_chrome;
 
+/// 方言这一轴（注入表 / 换方言 / 请求预览 / 收起 / 转译确认）——刀 6/6b 长出五步后主文件到
+/// 1197 行，同理由拆出
+mod dialect;
+
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
 /// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
@@ -332,109 +336,6 @@ impl EditorView {
         true
     }
 
-    /// 注入方言表（宿主把 18 可选 + 12 社区一次折成 `DialectChoice` 给全）
-    ///
-    /// 与 `set_templates` 同一条纪律：本层不查注册表、不生成列表，宿主给什么就摆什么；
-    /// 空表 = 选择器里只有当前项，没得挑（不编"自动"之类哨兵项）。
-    pub fn with_dialects(mut self, dialects: Vec<DialectChoice>) -> Self {
-        self.dialects = dialects;
-        self
-    }
-
-    /// 注入**初始**方言（打开时由宿主按便携层 / 连接方言定好）。
-    ///
-    /// 与 `set_dialect` 分开：初值不是用户选择，不发 `DialectChanged`——否则每次打开
-    /// 都会触发一次"落盘"，把连接方言当成用户的显式选择写进文件。
-    pub fn with_dialect(mut self, dialect: Option<DialectChoice>) -> Self {
-        self.dialect = dialect;
-        self
-    }
-
-    /// 当前文档方言（状态栏左段与测试读口；`None` = 非 SQL 文档，不摆方言段）
-    pub fn dialect(&self) -> Option<&DialectChoice> {
-        self.dialect.as_ref()
-    }
-
-    /// 选择器可列的方言（含置灰项；宿主与测试读口）
-    pub fn dialects(&self) -> &[DialectChoice] {
-        &self.dialects
-    }
-
-    /// 设文档方言：只改**解析口径**与状态栏文案，文本 / 版本 / 执行绑定一律不动。
-    ///
-    /// 这是视图层换方言的唯一落点（方言选择器 / 宿主回写都走它）：
-    /// - 同方言 → `false`（重复点当前项不该重绘）；
-    /// - 与 [`Self::clear_dialect`] 成对：切到非 SQL 语言时只收起显示、不抹记忆。
-    pub fn set_dialect(&mut self, dialect: DialectChoice, cx: &mut Context<Self>) -> bool {
-        if self.dialect.as_ref() == Some(&dialect) {
-            return false;
-        }
-        let slug = dialect.slug.clone();
-        self.dialect = Some(dialect);
-        cx.emit(EditorViewEvent::DialectChanged {
-            document: self.panel.document_id().clone(),
-            dialect: slug,
-        });
-        // 状态栏左段按新方言出文案：沿用"面板可观察状态变了"这条通道
-        cx.emit(EditorViewEvent::StatusChanged);
-        cx.notify();
-        true
-    }
-
-    /// 状态栏点了**另一个**方言：不直接换，交宿主开「转译预览」窗（刀 6b）
-    ///
-    /// 用户裁决「方言切换 = 方言转换（预览窗确认）」：先换方言会出现"状态栏已经写着 Athena、
-    /// 正文还是 MySQL 写法"的中间态，用户点取消或发现转不过去时还得再改回来。所以这一层只发
-    /// 请求，等宿主在预览窗里确认后**同一次**换正文 + 换方言（`set_dialect` 由宿主调）。
-    ///
-    /// 三种例外直接落方言、不弹窗（都没有"要转的内容"）：
-    /// - 重复点当前项：什么都不做；
-    /// - 空文档（只可能是空白字符）：没有可转的语句，换方言本身不产生任何差异；
-    /// - 尚未定过方言（`from == None`，非 SQL 文档不会有这一段）：同样无从谈起"转换"。
-    pub fn request_dialect(
-        &mut self,
-        dialect: DialectChoice,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.dialect.as_ref() == Some(&dialect) {
-            return false;
-        }
-        let text = self.text(cx);
-        let from = self.dialect.as_ref().map(|choice| choice.slug.clone());
-        if text.trim().is_empty() || from.is_none() {
-            return self.set_dialect(dialect, cx);
-        }
-        let Some(sink) = self.sink.clone() else {
-            // 没装出口（纯渲染测试 / 装配未走到宿主）：没有确认入口，就按"只换解析口径"落下去，
-            // 不能因为"弹不出窗"把点击吞掉
-            return self.set_dialect(dialect, cx);
-        };
-        let command = HostCommand {
-            tag: "sql.translate.to",
-            args: Some(HostCommandArgs::TranslateTo {
-                from,
-                to: dialect.slug,
-            }),
-            text,
-            offsets: self.body.read(cx).cursor_offsets(cx),
-            selection: self.body.read(cx).selection_offsets(cx),
-        };
-        sink(command, window, cx);
-        true
-    }
-
-    /// 收起方言段（语言切到非 SQL 时由宿主调用）：只动显示，不发 `DialectChanged`。
-    ///
-    /// 为什么不清便携层：方言说的是"这份文档的 sql 写法"，切到 Markdown 只是这一段不适用，
-    /// 切回来应当恢复；顺藤抹掉会让一次误点永久丢记忆。
-    pub fn clear_dialect(&mut self, cx: &mut Context<Self>) {
-        if self.dialect.take().is_some() {
-            cx.emit(EditorViewEvent::StatusChanged);
-            cx.notify();
-        }
-    }
-
     /// 宿主回写会话快照（模式切换后解绑 / 重连落到视图上：状态栏中段与右簇都要跟着变）
     ///
     /// 与 [`Self::set_lock`] 同一条纪律：事实由宿主给，本层只翻快照并重绘，不查连接池。
@@ -609,27 +510,6 @@ impl EditorView {
             .update(cx, |body, cx| body.replace_text(text, window, cx));
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
-        true
-    }
-
-    /// 确认一次转译：整篇替换 +（可选）换方言——**要么一起成，要么都不做**（刀 6b）
-    ///
-    /// 为什么合成一个落点：状态栏入口的语义是"把这份文档换成另一种方言的写法"，
-    /// 正文换成新写法而方言还留在旧值，等于把文件里记的"写法"写错。只读时
-    /// `replace_text_keeping_undo` 会拒，这里就不跟进换方言（不能出现"方言跳了、正文没换"）。
-    pub fn apply_translation(
-        &mut self,
-        text: impl Into<String>,
-        commit: Option<DialectChoice>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.replace_text_keeping_undo(text, window, cx) {
-            return false;
-        }
-        if let Some(choice) = commit {
-            self.set_dialect(choice, cx);
-        }
         true
     }
 

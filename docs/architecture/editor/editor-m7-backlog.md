@@ -494,4 +494,4 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 **两条入口有意不同**：工具栏「转译」= 换正文不换方言（`commit=None`，文档身份不动）；状态栏方言切换 = 正文与方言一起换（`commit=Some`，用户显式声明这篇按新方言解析）。是否统一未拍板。
 
-验证：`rds-editor-ui` **27 目标 / 252 passed**（`panel_dialect` 3 → **7**：请求转译不先换方言 / 空文档直接换 / `apply_translation` 文本与方言同换 / 只读拒绝且方言不动）、`rds-app` **21 目标 / 318 passed**（`editor_gateway` **69**，新增 `picking_a_dialect_in_the_status_bar_opens_the_translate_preview`）；门禁 8/8 PASS（210 个 `.rs`）。`app` 全量首跑 `rustc` OOM（`memory allocation of 2097152 bytes failed`，编译期内存不足、非代码问题，空闲 5.1G/16G），重试通过。`view/mod.rs` 已到 **1197** 行，下一刀前先拆。
+验证：`rds-editor-ui` **27 目标 / 252 passed**（`panel_dialect` 3 → **7**：请求转译不先换方言 / 空文档直接换 / `apply_translation` 文本与方言同换 / 只读拒绝且方言不动）、`rds-app` **21 目标 / 318 passed**（`editor_gateway` **69**，新增 `picking_a_dialect_in_the_status_bar_opens_the_translate_preview`）；门禁 8/8 PASS（210 个 `.rs`）。`app` 全量首跑 `rustc` OOM（`memory allocation of 2097152 bytes failed`，编译期内存不足、非代码问题，空闲 5.1G/16G），重试通过。`view/mod.rs` 已到 **1197** 行；随后已拆出 `panel/view/dialect.rs`（方言这一轴 8 个方法，纯移动），`view/mod.rs` 归 **1076** 行、门禁 8/8（**211** 个 `.rs`）。
