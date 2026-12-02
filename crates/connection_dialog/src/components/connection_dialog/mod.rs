@@ -35,6 +35,8 @@ use gpui_kit::component::label::Label;
 // 侧栏列表（类型 = 小节 + 行；暂存草稿同款）：组件自带↑↓/Enter/Esc、悬停/选中态与虚拟滚动（决策 #107）。
 use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+// 两列行的可拖动分栏：拖拽带 / 指针形状 / 握柄外观全部由组件给（决策 #134）。
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, ResizableState};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 // Tab 条 / 分段控件 / 开关：gpui-kit 0.7.1 组件（`Sizable` 提供 `.with_size(Size::…)`）。
 use gpui_kit::component::switch::Switch;

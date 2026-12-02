@@ -107,6 +107,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 | --- | --- | --- | --- |
 | `connection_dialog/side_panel.rs` 两块头 | 面板头命令按钮行 | ✅ 已迁 | `toolbar::Toolbar`（`51445438`） |
 | `connection_dialog/managers.rs` 列表空态 | 空态 | ✅ 已迁 | `empty::Empty`（`51445438`） |
+| `connection_dialog/render.rs` 两列行 | 左右分栏（可拖动） | ✅ 已迁 | `resizable::{h_resizable, resizable_panel}`：左列 `size_range(8rem .. 行宽 × 2/5)` + `fixed()`，宽度挂 `window.use_keyed_state`，拖拽手势与分隔条外观全由组件给（2026-12-03） |
+| `connection_dialog` 左栏本体 | 侧栏容器 | R3 | **不用 `sidebar::Sidebar`**：其子项必须是 `SidebarItem + Collapsible` 的导航组 / 菜单项（`SidebarMenuItem` 只有 `suffix` 一个槽），而左栏是搜索框 + 两段 `List`（自定义行、两块独立滚动、块内折叠）+ 块头 `Toolbar`，内容模型与导航栏不同；分栏交给 `resizable`，行交给 `List` |
 | `connection_dialog/draft_list.rs` `render_empty` | 列表内空行 | R3 | `ListDelegate` 的空行是「行」不是页面级空态；`Empty` 的居中大留白与 `flex_1` 会撑坏列表高度 |
 | `connection_dialog/managers.rs:1026`「该环境暂无策略」 | 行内提示 | R3 | 单句提示，走 `text_xs + muted_foreground`（见 rds-theme「内联提示条口径」） |
 | `connection_dialog/header.rs` 类型徽标 | 徽标 | R3 | 定宽槽（`BADGE_W`/`BADGE_H`）保证类型名长短不推移后续元素，组件 `Badge` 无定宽语义 |

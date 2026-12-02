@@ -734,6 +734,12 @@ impl<H: 'static> ConnectionDialogState<H> {
                 }
             }
 
+            // 两列行的分栏状态（可拖动侧栏；实体要在 `cx.theme()` 之前取——`theme` 借住 `cx`，
+            // 之后再 `&mut cx` 拿实体会撞借用检查）。
+            let split_state = window.use_keyed_state("conn-body-split", cx, |_, _| {
+                ResizableState::default()
+            });
+
             let theme = cx.theme();
 
             // ---- Tab 条（gpui-component `TabBar::underline`，决策 #84）----
@@ -1558,37 +1564,63 @@ impl<H: 'static> ConnectionDialogState<H> {
                 body.h(row_h).min_h(row_h).max_h(row_h)
             };
 
-            let body = body
-                        .child(side_panel)
-                        .child(
-                            div()
-                                // 右列：Header + Tab 条定高，Tab 内容区 `flex_1` 吃剩余高度
-                                // + 结果行固定行高——三者加起来恰好等于行高，底部不会被裁。
-                                //
-                                // `min_h_0` 是关键：flex 子项的 `min-height: auto` 默认是
-                                // **内容最小高**，不给 0 的话长内容（常规 Tab 约 800px）会把列
-                                // 撞得比行高还高，`flex_1` 也就压不住内容区（实测：Tab 0 = 801px）。
-                                .v_flex()
-                                .flex_1()
-                                .h_full()
-                                .min_h_0()
-                                .min_w(rems(0.))
-                                .gap_2()
-                                .child(header_ui)
-                                .child(tab_bar)
-                                .child(tab_body)
-                                .child(
-                                    div()
-                                        .id("conn-result-row")
-                                        // 测试快照：结果行是右列的**最后一个固定高度块**——
-                                        // 它的底边是否超出 `conn-body-row` 底边，就是“右列溢出 / 被裁”的
-                                        // 直接判据（旧实现这里超出 168px）。
-                                        .test_support()
-                                        .flex_shrink_0()
-                                        .px(rems(GAP_LG))
-                                        .child(result_ui),
-                                ),
-                        );
+            // 两列行里再分一刀：左列是**可拖动侧栏**（`ResizablePanel`），右列吃剩余宽度。
+            //
+            // 分隔条完全交给 `h_resizable`：拖拽带、指针形状（`cursor_col_resize`）、
+            // 静止时的 1px 线、悬停 / 拖动时那条伸缩的胶囊，都是组件画的
+            // （`component::resizable` 的 `resize_handle_appearance`），没有一处手写鼠标事件。
+            //
+            // 宽度状态挂在窗口的 keyed state 上：同一窗口里关掉再开对话框，仍记得用户拖到的宽度。
+            // 拖动范围见 `side_panel_width_range`（下限 8rem、上限 = 两列行宽的 2/5），
+            // 上限取**实测行宽**而不是写死像素，窄窗口下不会出现「侧栏吃掉一半」。
+            let side_range = side_panel_width_range(
+                theme.font_size,
+                split_state.read(cx).container_size(),
+            );
+            let side_width = theme.font_size * crate::ui::DIALOG_SIDEBAR_WIDTH;
+
+            let body = body.child(
+                h_resizable("conn-body-split")
+                    // 左列 `fixed()`：窗口 / 对话框变宽变窄时保持用户拖到的宽度，差值由右列吸收；
+                    // 不然拖宽之后一改窗口大小，比例会被重新摊回默认值。
+                    .with_state(&split_state)
+                    .child(
+                        resizable_panel()
+                            .size(side_width)
+                            .size_range(side_range)
+                            .fixed()
+                            .child(side_panel),
+                    )
+                    .child(resizable_panel().child(
+                        div()
+                            // 右列：Header + Tab 条定高，Tab 内容区 `flex_1` 吃剩余高度
+                            // + 结果行固定行高——三者加起来恰好等于行高，底部不会被裁。
+                            //
+                            // `min_h_0` 是关键：flex 子项的 `min-height: auto` 默认是
+                            // **内容最小高**，不给 0 的话长内容（常规 Tab 约 800px）会把列
+                            // 撞得比行高还高，`flex_1` 也就压不住内容区（实测：Tab 0 = 801px）。
+                            .v_flex()
+                            .flex_1()
+                            .h_full()
+                            .min_h_0()
+                            .min_w(rems(0.))
+                            .gap_2()
+                            .child(header_ui)
+                            .child(tab_bar)
+                            .child(tab_body)
+                            .child(
+                                div()
+                                    .id("conn-result-row")
+                                    // 测试快照：结果行是右列的**最后一个固定高度块**——
+                                    // 它的底边是否超出 `conn-body-row` 底边，就是“右列溢出 / 被裁”
+                                    // 的直接判据（旧实现这里超出 168px）。
+                                    .test_support()
+                                    .flex_shrink_0()
+                                    .px(rems(GAP_LG))
+                                    .child(result_ui),
+                            ),
+                    )),
+            );
 
             PanelView {
                 body: body.into_any_element(),
