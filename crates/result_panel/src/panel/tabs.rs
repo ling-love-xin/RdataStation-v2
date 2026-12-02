@@ -212,6 +212,16 @@ pub(crate) fn value_payload(
     }
 }
 
+/// BLOB 格的落盘载荷：只有内联字节（≤1 MiB）才给，超出阈值仍走文本口径
+/// （主机端没有内容可写，不能凭空造文件）。
+pub(crate) fn blob_payload(blob: &cell::BlobRef, row: usize, col: usize) -> Option<ValuePayload> {
+    let bytes = blob.inline()?.to_vec();
+    Some(ValuePayload {
+        bytes,
+        default_name: format!("value_r{}_c{}.bin", row + 1, col),
+    })
+}
+
 /// 【P2-1】hex 页号与总页数：空值也算 1 页（好显示「第 1/1 页」），页号夹到合法范围
 pub(crate) fn hex_page_clamp(total_bytes: usize, page: usize) -> (usize, usize) {
     let page_bytes = HEX_LINES_PER_PAGE * HEX_DUMP_BYTES_PER_LINE;
@@ -258,7 +268,11 @@ impl ResultPanel {
         };
         let grid = self.grid.read(cx);
         let delegate = grid.delegate();
-        let value = delegate.cell_text(row, col, cx);
+        // BLOB 的显示文本只有「(N 字节)」；值查看器要的是真字节的 hex（分页转储）
+        let value = match delegate.cell_value(row, col) {
+            Some(cell::CellValue::Bytes(blob)) if blob.inline().is_some() => blob.to_hex(),
+            _ => delegate.cell_text(row, col, cx),
+        };
         // 列名 / 类型：普通视图 = columns[col - 1]（col 含行号槽）；行号槽 / 转置
         // 给不出语义列名，标题只用位置
         let (name, type_name) = if col == 0 || self.transposed {
@@ -395,10 +409,18 @@ impl ResultPanel {
     }
 
     /// 【R1】当前选中单元格的显示文本（值详情页「复制」用；事件路径调用，render 不读）
+    ///
+    /// BLOB 有内联字节时复制 hex（与值查看器同一口径）；超阈值只剩 `(N 字节)`。
     pub fn selected_value_text(&self, cx: &App) -> Option<String> {
         let (row, col) = self.selection_pos?;
         let grid = self.grid.read(cx);
-        Some(grid.delegate().cell_text(row, col, cx))
+        let delegate = grid.delegate();
+        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col) {
+            if blob.inline().is_some() {
+                return Some(blob.to_hex());
+            }
+        }
+        Some(delegate.cell_text(row, col, cx))
     }
 
     /// 【保存值】当前选中格的待落盘内容（对齐 DBeaver「保存至文件…」
@@ -421,6 +443,12 @@ impl ResultPanel {
         } else {
             delegate.column_kind(col)
         };
+        // BLOB 的文本口径只有「(N 字节)」；内联字节在 typed 值里，优先按真字节落盘
+        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col) {
+            if let Some(payload) = blob_payload(&blob, row, col) {
+                return Some(payload);
+            }
+        }
         Some(value_payload(kind, &value, row, col))
     }
 
@@ -1853,30 +1881,57 @@ pub(crate) fn value_can_save_to_file(col_ix: usize, is_null: bool) -> bool {
 /// 对齐 DBeaver `GroupingResultsContainer.rebuildGrouping:249-265`：那边取下
 /// `RS_GROUPING_DEFAULT_SORTING` 后对分组结果**在 viewer 里排序**（不动 SQL）；
 /// 本仓同一性质——行进网格前按末列（函数列 `count`）或键列排，SQL 里不写 ORDER BY。
-/// 行形状 = `<分组键…>, <函数列>`，所以末列是计数。
-pub(crate) fn arrange_group_rows(rows: &mut Vec<Vec<String>>, sort: GroupSort) -> Vec<usize> {
-    let count_of = |row: &[String]| {
-        row.last()
-            .and_then(|cell| cell.parse::<i64>().ok())
+///
+/// 返回「新第 i 行 = 旧第几行」；调用方据此 [`Rows::reorder`](crate::store::Rows::reorder)
+/// 并同步搬 NULL 位图（同 C8f 口径）。
+///
+/// 行形状 = `<分组键…>, <函数列>`，所以末列是计数；键比较走网格同一套
+/// [`compare_cells`](crate::grid::view_rows::compare_cells)——数值按数值比（DECIMAL 文本
+/// 也精确比）、NULL 排最前，与用户在主网格看到的顺序一致；旧实现拼 `as_grid_text` 再
+/// 按字典序比，`10` / `2` 一类键会排错。
+pub(crate) fn arrange_group_order(
+    rows: &crate::store::Rows,
+    sort: GroupSort,
+) -> Vec<usize> {
+    use crate::grid::view_rows::compare_cells;
+    use std::cmp::Ordering;
+
+    let count_of = |row: usize| {
+        rows.row(row)
+            .and_then(|cells| cells.last())
+            .map(|cell| cell.as_grid_text().parse::<i64>().unwrap_or(0))
             .unwrap_or(0)
     };
-    let keys_of = |row: &[String]| row[..row.len().saturating_sub(1)].to_vec();
+    // 分组键列数 = 行宽 - 1（末列是 count）；空行 / 只有计数列时没有键可比
+    let key_columns = rows
+        .row(0)
+        .map(|cells| cells.len().saturating_sub(1))
+        .unwrap_or(0);
+    let compare_keys = |left: usize, right: usize| {
+        for column in 0..key_columns {
+            match compare_cells(rows.cell(left, column), rows.cell(right, column)) {
+                Ordering::Equal => continue,
+                other => return other,
+            }
+        }
+        Ordering::Equal
+    };
     let mut order: Vec<usize> = (0..rows.len()).collect();
     match sort {
         // 不排序 = 数据源给的顺序（DBeaver `RS_GROUPING_DEFAULT_SORTING=""`：不设排序）
         GroupSort::None => {}
-        GroupSort::Value => order.sort_by(|a, b| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b]))),
-        GroupSort::CountDesc => order.sort_by(|a, b| {
-            count_of(&rows[*b])
-                .cmp(&count_of(&rows[*a]))
-                .then_with(|| keys_of(&rows[*a]).cmp(&keys_of(&rows[*b])))
-        }),
+        GroupSort::Value => {
+            order.sort_by(|&left, &right| compare_keys(left, right));
+        }
+        GroupSort::CountDesc => {
+            let counts: Vec<i64> = (0..rows.len()).map(count_of).collect();
+            order.sort_by(|&left, &right| {
+                counts[right]
+                    .cmp(&counts[left])
+                    .then_with(|| compare_keys(left, right))
+            });
+        }
     }
-    if order.iter().enumerate().any(|(at, ix)| at != *ix) {
-        let src = std::mem::take(rows);
-        *rows = order.iter().map(|ix| src[*ix].clone()).collect();
-    }
-    // 【C8f】返回「新第 i 行 = 旧第几行」：调用方据此把 NULL 位图一起搬（行序≠原序就错位）
     order
 }
 

@@ -17,6 +17,7 @@ use shared::error::{CommonError, CoreError, StorageError};
 use crate::model::{ArchiveBinding, ArchiveKind, NewArchiveInput, PayloadMode, TimelineEventKind};
 use crate::store::table_asset::{
     NewTableSnapshot, NewTableVersion, SnapshotInstance, SnapshotState, TableCheckoutLease,
+    TableSnapshot,
 };
 use crate::store::AnalyticsResourceStore;
 use crate::table_asset::manifest::{
@@ -178,7 +179,16 @@ pub async fn archive_table(
                 if same_as_head
                     && current.analytics_table.as_deref() == Some(snapshot.physical_table.as_str())
                 {
-                    let consumed = consume_source_if_needed(duckdb, request.consume_source, &source_schema, &source_table, &snapshot.physical_table).await;
+                    // 这条路径提前返回，不会走到函数尾部的消费；源表的消费在这里就地做，
+                    // 守卫传**物理表名**（`arc_<snapshot>`），别把快照标识当成表名比。
+                    let consumed = consume_source_if_needed(
+                        duckdb,
+                        request.consume_source,
+                        &source_schema,
+                        &source_table,
+                        &snapshot.physical_table,
+                    )
+                    .await;
                     return Ok(ArchiveTableOutcome {
                         resource_id: current.id,
                         name: current.name,
@@ -276,12 +286,15 @@ pub async fn archive_table(
         }
     };
 
+    // 源表是否要消费，靠 `source_table == snapshot_table` 守卫判断“别删自己”。
+    // 这里必须传**物理表名**（`arc_<snapshot>`），不能传 `tsnap_<uuid>` 这个快照标识：
+    // 传错会让守卫永远成立，把同一张表 DROP 两次，也让 `source_consumed` 失真。
     let consumed = consume_source_if_needed(
         duckdb,
         request.consume_source,
         &source_schema,
         &source_table,
-        &outcome.snapshot_id,
+        &snapshot_table_name(&outcome.snapshot_id),
     )
     .await;
     Ok(ArchiveTableOutcome {
@@ -329,6 +342,64 @@ pub async fn archive_table_at(
     Err(user_err(&format!("{last}；请稍后重试")))
 }
 
+/// 统一快照可用性校验：物理表在 → `live`；不在 → 先落 `missing` 再明确报错。
+///
+/// 设计口径（`table-asset-snapshot-design.md` §3.1-4 / §7.6）：任何读取快照的入口都不能
+/// 静默回退。物理缺失有两种来历——被 GC 裁掉、被人为/崩溃删掉——无论哪种，只要版本行还
+/// 指着它，就必须把 `state` 落成 `missing`，下一次读才会明确拒绝而不是拿空表凑数。
+///
+/// 状态只在**发生变化**时写库：正常读取不产生额外写，`verified_at` 记录的是最后一次
+/// 状态翻转的核对时刻。
+pub async fn ensure_snapshot_usable(
+    store: &AnalyticsResourceStore,
+    duckdb: &Arc<ProjectDuckdbConnection>,
+    snapshot: &TableSnapshot,
+) -> Result<(), CoreError> {
+    let live = {
+        let handle = duckdb.acquire().await?;
+        let guard = handle.lock().await;
+        let conn = guard
+            .as_ref()
+            .ok_or_else(|| user_err("项目 DuckDB 写连接未就绪"))?;
+        table_exists(conn, &snapshot.physical_schema, &snapshot.physical_table)
+    };
+    if live {
+        if snapshot.state != SnapshotState::Live {
+            store
+                .set_snapshot_state(&snapshot.snapshot_id, SnapshotState::Live)
+                .await?;
+        }
+        return Ok(());
+    }
+    if snapshot.state != SnapshotState::Missing {
+        store
+            .set_snapshot_state(&snapshot.snapshot_id, SnapshotState::Missing)
+            .await?;
+    }
+    Err(user_err(&format!(
+        "该版本快照已缺失/被裁剪（{}.{}），无法读取",
+        snapshot.physical_schema, snapshot.physical_table
+    )))
+}
+
+/// 只有 `store` 的可用性校验（恢复路径用）：`state` 不是 `live` 就拒绝。
+///
+/// 为什么恢复不做物理核对：恢复不搬数据，只是把 head 指回旧快照，而这条件跑在
+/// 后台作业里（`jobs::version` 现开 service，手上没有项目 DuckDB 写连接），现开
+/// 第二个写连接会和主连接抢同一分析库的文件锁。代价是一个窄窗口：`state` 仍为
+/// `live` 但物理表已被删时，恢复会成功——**下一次真正读**（检出 / 分析 / 对比）
+/// 会走 `ensure_snapshot_usable`，那时落 `missing` 并明确拒绝。宁可恢复先成功、
+/// 读取时明确报缺，也不在这里凭状态猜。
+fn ensure_snapshot_not_missing(snapshot: &TableSnapshot) -> Result<(), CoreError> {
+    if snapshot.state == SnapshotState::Live {
+        return Ok(());
+    }
+    Err(user_err(&format!(
+        "该版本快照已缺失/被裁剪（{}.{}），无法恢复",
+        snapshot.physical_schema, snapshot.physical_table
+    )))
+}
+
 /// 恢复历史版本：**新生成一版指向旧快照**，零复制，不改写历史版本号。
 pub async fn restore_table_asset_version(
     store: &AnalyticsResourceStore,
@@ -367,6 +438,9 @@ pub async fn restore_table_asset_version(
         .table_snapshot(&target.snapshot_id)
         .await?
         .ok_or_else(|| user_err(&format!("v{version} 的快照不存在")))?;
+    // 校验必须在这里、提交之前：回退是"把 head 指回旧快照"，快照没了就没有可指的实体。
+    // 与检出 / 分析 / 对比同一口径：缺表时明确拒绝，不再拿空表凑数。
+    ensure_snapshot_not_missing(&snapshot)?;
     let new_version = current.version + 1;
     let detail = format!("恢复 v{version} 的冻结快照为 v{new_version}");
     let input = NewTableVersion {
@@ -424,9 +498,8 @@ pub async fn checkout_table_asset(
         .table_snapshot(&version.snapshot_id)
         .await?
         .ok_or_else(|| user_err("当前版本的快照不存在"))?;
-    if snapshot.state != SnapshotState::Live {
-        return Err(user_err("当前版本的快照已标记为丢失，不能检出"));
-    }
+    // 与回退同一口径：缺表先落 missing 再拒绝，不把"打不开"留到 CTAS 里变成模糊的 DuckDB 报错。
+    ensure_snapshot_usable(store, duckdb, &snapshot).await?;
 
     let token = uuid::Uuid::new_v4().simple().to_string();
     let work_schema = "rds_work".to_string();
@@ -486,7 +559,7 @@ pub async fn consume_table_checkout(
         )));
     }
 
-    let (manifest, snapshot, unchanged) = {
+    let (manifest, snapshot, unchanged, created_physical) = {
         let handle = duckdb.acquire().await?;
         let guard = handle.lock().await;
         let conn = guard
@@ -501,7 +574,7 @@ pub async fn consume_table_checkout(
             .await?
             .ok_or_else(|| user_err("工作表基准版本没有快照索引"))?;
         if base.manifest_id == manifest.manifest_id {
-            (manifest, None, true)
+            (manifest, None, true, None)
         } else {
             let reusable = store
                 .table_snapshot_for_manifest(&manifest.manifest_id, SnapshotInstance::Project)
@@ -511,6 +584,7 @@ pub async fn consume_table_checkout(
                 .filter(|snapshot| {
                     table_exists(conn, &snapshot.physical_schema, &snapshot.physical_table)
                 });
+            let created = reusable.is_none();
             let snapshot = match reusable {
                 Some(snapshot) => snapshot_draft(snapshot),
                 None => {
@@ -531,7 +605,10 @@ pub async fn consume_table_checkout(
                     }
                 }
             };
-            (manifest, Some(snapshot), false)
+            // 只清“本次新建”的那张物理表：复用已有快照时，这张表是别的版本/资产还在用的，
+            // 提交失败也不能删（archive_table 的同一口径）。
+            let created_physical = created.then(|| snapshot.physical_table.clone());
+            (manifest, Some(snapshot), false, created_physical)
         }
     };
 
@@ -574,8 +651,11 @@ pub async fn consume_table_checkout(
     {
         Ok(updated) => updated,
         Err(error) => {
-            drop_table_best_effort(duckdb, &snapshot.physical_schema, &snapshot.physical_table)
-                .await;
+            // 复用快照（`created_physical == None`）时的物理表不属于本次调用，
+            // 删掉会把其它版本一起打成“指向不存在的表”。只补偿本次新建的那张。
+            if let Some(table) = created_physical.as_deref() {
+                drop_table_best_effort(duckdb, "rds_archive", table).await;
+            }
             return Err(error);
         }
     };
@@ -966,6 +1046,213 @@ mod tests {
             before,
             "本次新建的物理快照必须被补偿删除"
         );
+        cleanup(env);
+    }
+
+    /// 内容与 head 完全相同时走 `same_as_head` 早退分支：源表**仍然**必须被消费，
+    /// 且 `source_consumed` 不能谎报 false（否则调用方会以为表还在，重复归档同一张表）。
+    #[tokio::test]
+    async fn rearchiving_identical_content_still_consumes_the_source() {
+        let env = env("ta_same_head_consume").await;
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
+        )
+        .await;
+        let v1 = archive_table(&env.store, &env.duckdb, &archive_request("同内容再归档", "orders"))
+            .await
+            .expect("archive v1");
+        assert!(v1.source_consumed, "首次归档必须消费源表");
+        assert!(
+            !exists(&env.duckdb, "main", "orders").await,
+            "首次归档后源表不应存在"
+        );
+
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
+        )
+        .await;
+        let again = archive_table(
+            &env.store,
+            &env.duckdb,
+            &ArchiveTableRequest {
+                name: String::new(),
+                source_schema: "main".to_string(),
+                source_table: "orders".to_string(),
+                asset_id: Some(v1.resource_id.clone()),
+                consume_source: true,
+            },
+        )
+        .await
+        .expect("同内容再归档");
+        assert!(!again.created_new_version, "同内容不应产生新版本");
+        assert_eq!(again.version, 1);
+        assert!(again.source_consumed, "同内容再归档也必须消费源表");
+        assert!(
+            !exists(&env.duckdb, "main", "orders").await,
+            "同内容再归档后源表同样不应存在"
+        );
+        cleanup(env);
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_when_the_snapshot_is_marked_missing() {
+        let env = env("ta_restore_missing").await;
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
+        )
+        .await;
+        let v1 = archive_table(&env.store, &env.duckdb, &archive_request("缺表回退", "orders"))
+            .await
+            .expect("archive v1");
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 2::BIGINT AS id;",
+        )
+        .await;
+        let v2 = archive_table(
+            &env.store,
+            &env.duckdb,
+            &ArchiveTableRequest {
+                name: String::new(),
+                source_schema: "main".to_string(),
+                source_table: "orders".to_string(),
+                asset_id: Some(v1.resource_id.clone()),
+                consume_source: true,
+            },
+        )
+        .await
+        .expect("archive v2");
+        assert_eq!(v2.version, 2);
+
+        // 快照被裁掉后由 GC / 读取路径落 missing（恢复本身不做物理核对，见
+        // `ensure_snapshot_not_missing` 的注释）。
+        env.store
+            .set_snapshot_state(&v1.snapshot_id, SnapshotState::Missing)
+            .await
+            .expect("mark missing");
+
+        let error = restore_table_asset_version(&env.store, &v1.resource_id, 1)
+            .await
+            .expect_err("快照落 missing 后回退必须明确拒绝");
+        assert!(
+            error.to_string().contains("缺失"),
+            "错误要说明快照缺失，实际：{error}"
+        );
+        assert_eq!(
+            env.store
+                .get_resource_by_id(&v1.resource_id)
+                .await
+                .expect("row")
+                .version,
+            2,
+            "回退失败不得改动 head"
+        );
+        cleanup(env);
+    }
+
+    /// 边界（诚实记录）：`state` 仍为 live 但物理表已被删时，恢复会成功——
+    /// 它不搬数据、后台作业也拿不到写连接。真正的兜底在**下一次读**：检出会落
+    /// missing 并拒绝，不会拿空表凑数。
+    #[tokio::test]
+    async fn restore_of_a_live_but_vanished_snapshot_fails_at_the_next_read() {
+        let env = env("ta_restore_vanished").await;
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
+        )
+        .await;
+        let v1 = archive_table(&env.store, &env.duckdb, &archive_request("缺表回退2", "orders"))
+            .await
+            .expect("archive v1");
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 2::BIGINT AS id;",
+        )
+        .await;
+        archive_table(
+            &env.store,
+            &env.duckdb,
+            &ArchiveTableRequest {
+                name: String::new(),
+                source_schema: "main".to_string(),
+                source_table: "orders".to_string(),
+                asset_id: Some(v1.resource_id.clone()),
+                consume_source: true,
+            },
+        )
+        .await
+        .expect("archive v2");
+        exec(
+            &env.duckdb,
+            &format!(
+                "DROP TABLE rds_archive.{};",
+                quote_ident(&snapshot_table_name(&v1.snapshot_id))
+            ),
+        )
+        .await;
+
+        let restored = restore_table_asset_version(&env.store, &v1.resource_id, 1)
+            .await
+            .expect("state 仍为 live 时恢复本身放行（只改指向，不搬数据）");
+        assert_eq!(restored.version, 3);
+
+        let error = checkout_table_asset(&env.store, &env.duckdb, &v1.resource_id)
+            .await
+            .expect_err("指向缺失快照的版本在读取时必须明确拒绝");
+        assert!(
+            error.to_string().contains("缺失"),
+            "错误要说明快照缺失，实际：{error}"
+        );
+        assert_eq!(
+            env.store
+                .table_snapshot(&v1.snapshot_id)
+                .await
+                .expect("read snapshot")
+                .expect("snapshot row")
+                .state,
+            SnapshotState::Missing,
+            "读取时发现物理缺失必须落 missing"
+        );
+        cleanup(env);
+    }
+
+    #[tokio::test]
+    async fn checkout_refuses_and_marks_missing_when_the_physical_snapshot_is_gone() {
+        let env = env("ta_checkout_missing").await;
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
+        )
+        .await;
+        let archived = archive_table(&env.store, &env.duckdb, &archive_request("缺表检出", "orders"))
+            .await
+            .expect("archive");
+        exec(
+            &env.duckdb,
+            &format!(
+                "DROP TABLE rds_archive.{};",
+                quote_ident(&snapshot_table_name(&archived.snapshot_id))
+            ),
+        )
+        .await;
+
+        let error = checkout_table_asset(&env.store, &env.duckdb, &archived.resource_id)
+            .await
+            .expect_err("物理快照被删后检出必须明确拒绝");
+        assert!(
+            error.to_string().contains("缺失"),
+            "错误要说明快照缺失，实际：{error}"
+        );
+        let snapshot = env
+            .store
+            .table_snapshot(&archived.snapshot_id)
+            .await
+            .expect("read snapshot")
+            .expect("snapshot row");
+        assert_eq!(snapshot.state, SnapshotState::Missing);
         cleanup(env);
     }
 

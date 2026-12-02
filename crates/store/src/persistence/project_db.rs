@@ -15,8 +15,11 @@ use rusqlite::Connection as SqliteConnection;
 use tokio::sync::Mutex;
 
 use crate::migration::{MigrationManager, MigrationType};
-use crate::persistence::{auth_store, env_store, network_store};
+use crate::persistence::{env_store, network_store};
 use shared::error::{CommonError, CoreError, DatabaseError, StorageError};
+
+/// 等池归还连接的预算：超过就自愈补一条（见 `ProjectSqlitePool::acquire`）。
+const POOL_WAIT_BUDGET: tokio::time::Duration = tokio::time::Duration::from_millis(300);
 
 /// 项目 SQLite 连接池
 ///
@@ -38,6 +41,8 @@ pub struct SqlitePoolConnection {
     conn: Option<SqliteConnection>,
     /// 连接池引用
     pool: Arc<Mutex<Vec<SqliteConnection>>>,
+    /// 池容量上限：归还时超过它就不再入池（自愈时可能短暂多开一条）
+    cap: usize,
 }
 
 impl SqlitePoolConnection {
@@ -64,18 +69,42 @@ impl SqlitePoolConnection {
 
 impl Drop for SqlitePoolConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take() {
-            let pool = Arc::clone(&self.pool);
-            // 尝试归还连接（如果失败，连接会丢失）
-            match pool.try_lock() {
-                Ok(mut pool_guard) => {
+        let Some(conn) = self.conn.take() else {
+            return;
+        };
+        let cap = self.cap;
+        let pool = Arc::clone(&self.pool);
+        // 另留一份句柄给 `spawn`：`match pool.try_lock()` 的临时借用要活到 match 结束，
+        // 不能在分支里把 `pool` move 进协程。
+        let pool_for_return = Arc::clone(&pool);
+        match pool.try_lock() {
+            Ok(mut pool_guard) => {
+                if pool_guard.len() < cap {
                     pool_guard.push(conn);
                 }
-                Err(_) => {
-                    tracing::warn!("Failed to return connection to pool (pool lock unavailable)");
+                // 池已满（自愈时多开的那条）：直接关闭，不入池。
+            }
+            Err(_) => {
+                // 旧实现走到这里就把连接扔了：丢一条连接等于让池永久少一格，
+                // 反复几次后 `acquire` 就打空池、无限自旋。Drop 不能阻塞等待锁，
+                // 所以交给运行时稍后归还；完全没有运行时（进程收尾）才放弃。
+                match tokio::runtime::Handle::try_current() {
+                    Ok(handle) => {
+                        handle.spawn(async move {
+                            let mut guard = pool_for_return.lock().await;
+                            if guard.len() < cap {
+                                guard.push(conn);
+                            }
+                        });
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "Failed to return connection to pool (no runtime, lock unavailable)"
+                        );
+                    }
                 }
-            };
-        }
+            }
+        };
     }
 }
 
@@ -136,6 +165,18 @@ impl ProjectSqlitePool {
                 })
             })?;
 
+        // 并发兜底：同一个 project.db 会被「池里的连接 + 其他进程（另一个实例 / 只读
+        // 工具）」同时写，WAL 下写锁竞争仍会拿 SQLITE_BUSY。busy_timeout 让竞争方等
+        // 5s 而不是立刻失败——与 `metadata_cache.rs` 同一口径（那里有单测锁定）。
+        conn.query_row("PRAGMA busy_timeout=5000", [], |_| Ok(()))
+            .map_err(|e| {
+                CoreError::storage(StorageError::Persistence {
+                    store: "sqlite".to_string(),
+                    operation: "set_busy_timeout".to_string(),
+                    reason: e.to_string(),
+                })
+            })?;
+
         // 设置缓存大小（-2000 表示 2000 页，约 8MB）
         conn.execute("PRAGMA cache_size=-2000", []).map_err(|e| {
             CoreError::storage(StorageError::Persistence {
@@ -168,24 +209,34 @@ impl ProjectSqlitePool {
 
     /// 获取连接（从连接池）
     ///
-    /// 返回 SqlitePoolConnection 包装器，在 drop 时自动归还连接
-    /// 如果连接池已满，将等待直到有连接可用
+    /// 返回 SqlitePoolConnection 包装器，在 drop 时自动归还连接。
+    /// 正常情况下等别人归还；**等超时**就自愈补一条，绝不无限自旋——池被泄漏打空时
+    /// 无限自旋会让调用方（以及整个后台作业）永久挂住，比多开一条连接糟糕得多。
     pub async fn acquire(&self) -> Result<SqlitePoolConnection, CoreError> {
-        // 等待直到有连接可用
-        let conn = loop {
-            let mut pool = self.pool.lock().await;
-            if let Some(conn) = pool.pop() {
-                break conn;
+        let started = tokio::time::Instant::now();
+        loop {
+            let conn = { self.pool.lock().await.pop() };
+            if let Some(conn) = conn {
+                return Ok(SqlitePoolConnection {
+                    conn: Some(conn),
+                    pool: Arc::clone(&self.pool),
+                    cap: self.pool_size,
+                });
             }
-            // 连接池为空，等待一小段时间后重试
-            drop(pool);
-            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
-        };
-
-        Ok(SqlitePoolConnection {
-            conn: Some(conn),
-            pool: Arc::clone(&self.pool),
-        })
+            if started.elapsed() >= POOL_WAIT_BUDGET {
+                tracing::warn!(
+                    db_path = %self.db_path.display(),
+                    "SQLite pool exhausted past wait budget; opening an extra connection"
+                );
+                let conn = Self::open_connection(&self.db_path)?;
+                return Ok(SqlitePoolConnection {
+                    conn: Some(conn),
+                    pool: Arc::clone(&self.pool),
+                    cap: self.pool_size,
+                });
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
+        }
     }
 
     /// 获取数据库路径
@@ -237,22 +288,25 @@ impl ProjectSqlitePool {
         // 步骤 5：等待操作系统释放文件句柄
         tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
 
-        // 步骤 6：删除 WAL 和 SHM 文件（如果存在）
+        // 步骤 6：**不删** WAL / SHM。
+        //
+        // 旧实现在这里 remove_file：`-wal` 里可能还有「已提交但还没来得及 checkpoint」
+        // 的记录，而文件可能正被另一个实例 / 只读工具打开——删掉等于把别人的已提交数据
+        // 连同恢复依据一起抹了。SQLite 本来就会在下次打开时重放 WAL、在最后一个连接
+        // 关闭时自动收掉这两个文件，删除没有任何收益。
+        // 这里只做诊断：TRUNCATE 之后 WAL 还有内容，说明仍有别的连接在写，值得记一笔。
         let wal_path = format!("{}-wal", self.db_path.display());
-        let shm_path = format!("{}-shm", self.db_path.display());
-
-        if std::path::Path::new(&wal_path).exists() {
-            if let Err(e) = std::fs::remove_file(&wal_path) {
-                tracing::warn!(path = %wal_path, error = %e, "Failed to remove WAL file");
-            }
-        }
-        if std::path::Path::new(&shm_path).exists() {
-            if let Err(e) = std::fs::remove_file(&shm_path) {
-                tracing::warn!(path = %shm_path, error = %e, "Failed to remove SHM file");
+        if let Ok(meta) = std::fs::metadata(&wal_path) {
+            if meta.len() > 0 {
+                tracing::warn!(
+                    path = %wal_path,
+                    bytes = meta.len(),
+                    "关闭后 WAL 仍有内容（可能被其它连接占用），保留文件交由 SQLite 下次恢复"
+                );
             }
         }
 
-        tracing::info!(db_path = %self.db_path.display(), "SQLite pool closed and files cleaned");
+        tracing::info!(db_path = %self.db_path.display(), "SQLite pool closed");
     }
 }
 
@@ -716,79 +770,6 @@ impl ProjectDatabaseManager {
         env_store::delete_policy(conn, id)
     }
 
-    // ========== 项目级认证配置管理 ==========
-
-    /// 在项目数据库中创建认证配置
-    pub async fn create_project_auth_config(
-        &self,
-        name: Option<&str>,
-        auth_type: &str,
-        auth_data: &str,
-    ) -> Result<auth_store::AuthConfig, CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        let id = format!(
-            "P_auth_{}",
-            uuid::Uuid::new_v4().to_string().replace('-', "")
-        );
-        let now = chrono::Utc::now().to_rfc3339();
-        let ac = auth_store::AuthConfig {
-            id: id.clone(),
-            name: name.map(|s| s.to_string()),
-            auth_type: auth_type.to_string(),
-            auth_data: auth_data.to_string(),
-            origin: Some("project".to_string()),
-            source_id: None,
-            snapshot_at: None,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        auth_store::create_auth_config(conn, &ac)?;
-        Ok(ac)
-    }
-
-    /// 列出项目数据库中的所有认证配置
-    pub async fn list_project_auth_configs(
-        &self,
-    ) -> Result<Vec<auth_store::AuthConfig>, CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        auth_store::list_auth_configs(conn, None)
-    }
-
-    /// 从项目数据库中删除认证配置
-    pub async fn delete_project_auth_config(&self, id: &str) -> Result<(), CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        auth_store::delete_auth_config(conn, id)
-    }
-
-    /// 更新项目数据库中的认证配置
-    pub async fn update_project_auth_config(
-        &self,
-        id: &str,
-        name: Option<&str>,
-        auth_type: &str,
-        auth_data: &str,
-    ) -> Result<(), CoreError> {
-        let sqlite = self.sqlite_pool.acquire().await?;
-        let conn = sqlite.inner()?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let ac = auth_store::AuthConfig {
-            id: id.to_string(),
-            name: name.map(|s| s.to_string()),
-            auth_type: auth_type.to_string(),
-            auth_data: auth_data.to_string(),
-            origin: Some("project".to_string()),
-            source_id: None,
-            snapshot_at: None,
-            created_at: now.clone(), // keep original created_at, but AuthConfig has no way to know original
-            updated_at: now,
-        };
-        auth_store::update_auth_config(conn, &ac)?;
-        Ok(())
-    }
-
     // ========== 项目级网络配置管理 ==========
 
     /// 在项目数据库中创建网络配置
@@ -890,6 +871,118 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rdata_test_project_db_{}", name));
         let _ = std::fs::create_dir_all(&dir);
         dir
+    }
+
+    /// 池里每条连接都必须带 `busy_timeout`：并发写撞上 SQLITE_BUSY 时应当等，
+    /// 而不是立刻失败——后者在界面上表现为「偶尔保存失败」，且不可复现。
+    #[tokio::test]
+    async fn pool_connections_wait_on_busy() {
+        let project_path = test_temp_dir("busy_timeout");
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path, 1).await.expect("建池");
+
+        let conn = pool.acquire().await.expect("取连接");
+        let timeout: i64 = conn
+            .inner()
+            .expect("连接可用")
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .expect("读 busy_timeout");
+        assert_eq!(timeout, 5000, "池连接必须带 5s 的 busy_timeout");
+    }
+
+    /// 池被打空（连接泄漏）时不能无限自旋：等满预算就自愈补一条，让调用方继续走。
+    /// 归还时用容量兜底，池不会被自愈撑大。
+    #[tokio::test]
+    async fn exhausted_pool_heals_instead_of_spinning() {
+        let project_path = test_temp_dir("pool_heal");
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path, 1).await.expect("建池");
+
+        let held = pool.acquire().await.expect("取唯一的连接");
+        let second = tokio::time::timeout(std::time::Duration::from_secs(3), pool.acquire())
+            .await
+            .expect("池打空后必须在预算内自愈，不能挂死")
+            .expect("自愈取连接");
+        drop(second);
+        drop(held);
+
+        // 自愈多开的那条在归还时因容量已满被丢弃，池不会被撑大。
+        assert!(
+            pool.pool.lock().await.len() <= 1,
+            "归还后池容量不得超过 pool_size"
+        );
+        let again = pool.acquire().await.expect("归还后仍能取到连接");
+        drop(again);
+    }
+
+    /// 归还时撞上「池锁正被占用」：旧实现 try_lock 失败就把连接扔了，池永久少一格。
+    /// 现在应交由运行时稍后归还，竞争结束后池里仍是满的。
+    #[tokio::test]
+    async fn connection_survives_a_contended_pool_lock() {
+        let project_path = test_temp_dir("pool_drop_contended");
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path, 1).await.expect("建池");
+
+        let held = pool.acquire().await.expect("取唯一连接");
+        let guard = pool.pool.lock().await; // 占住池锁，让 drop 的 try_lock 失败
+        drop(held);
+        tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
+        drop(guard); // 放锁后，spawn 出去的归还应完成
+        tokio::time::sleep(tokio::time::Duration::from_millis(60)).await;
+
+        assert_eq!(
+            pool.pool.lock().await.len(),
+            1,
+            "池锁竞争下也不能丢连接"
+        );
+    }
+
+    /// `close()` 过去会 remove_file 掉 `-wal` / `-shm`：WAL 里可能还有已提交但没 checkpoint
+    /// 的记录，文件也可能正被另一个实例按着——删掉就是抹别人的已提交数据。
+    /// 现在只 checkpoint + 放句柄，文件留给 SQLite 自己收。
+    #[tokio::test]
+    async fn close_leaves_the_wal_of_another_open_handle_intact() {
+        let project_path = test_temp_dir("close_wal");
+        let _ = std::fs::remove_dir_all(&project_path);
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path.clone(), 1).await.expect("建池");
+        {
+            let conn = pool.acquire().await.expect("取连接");
+            conn.inner()
+                .expect("连接可用")
+                .execute_batch("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1);")
+                .expect("写入");
+        }
+
+        // 另一个连接（第二个实例 / 只读工具）仍然开着，WAL 文件归它继续持有。
+        let other = rusqlite::Connection::open(&db_path).expect("第二个连接");
+        other
+            .execute_batch("PRAGMA journal_mode=WAL;")
+            .expect("对齐 WAL 模式");
+
+        let wal = PathBuf::from(format!("{}-wal", db_path.display()));
+        let wal_had_bytes = std::fs::metadata(&wal)
+            .map(|meta| meta.len() > 0)
+            .unwrap_or(false);
+        assert!(
+            wal_had_bytes,
+            "前置条件：另一个连接还开着时 WAL 应仍有内容"
+        );
+
+        pool.close().await;
+
+        assert!(
+            wal.exists(),
+            "close 不得删掉另一个连接还在用的 WAL（里面有它尚未 checkpoint 的提交）"
+        );
+
+        // 数据仍然完整：重新打开还能读到那一行。
+        let reopened = rusqlite::Connection::open(&db_path).expect("重开");
+        let rows: i64 = reopened
+            .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+            .expect("读回");
+        assert_eq!(rows, 1, "close 之后已提交数据不能丢");
+        drop(other);
     }
 
     #[tokio::test]

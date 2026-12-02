@@ -113,7 +113,7 @@
 | 编号 | 原问题 | 结论 |
 |---|---|---|
 | U1 / U4 | 连接级覆盖（覆盖主机/端口等字段、不回写档案）是否保留、允许哪些字段 | **不适用**。连接行本来就各自存主机/端口/库名，引用只到「认证 / 网络链路」两层；不存在“覆盖档案字段”这回事，因此没有允许范围的问题 |
-| U2 | “密钥来源”是独立第四类资源，还是并入认证档案的字段 | **不做第四类资源**。凭据只经认证档案解析（`kss://auth/<id>/<field>`），不引入“密钥来源”这一层，也不加第四格选择器 |
+| U2 | “密钥来源”是独立第四类资源，还是并入认证档案的字段 | **不做第四类资源**。凭据只经认证档案解析（`kss://auth/<id>/<field>`），不引入“密钥来源”这一层，也不加第四格选择器。**2026-12-03 调整**：设置侧栏加了第四叶「密钥来源」（`nav_groups::RESOURCE_SECTIONS`），但那是**加密档设置入口**（机器绑定 / 系统凭据 / 主密码），不是可复用资源，本节结论不变 |
 | U3 | “运行环境”是否纳入可复用资源 | **不纳入**。用户口径：运行环境是编辑器的 LSP 信息，与本模块无关；连接侧只有认证档案 / 网络链路两类引用 |
 
 ## 10. 不做什么
@@ -126,3 +126,43 @@
 - 不在项目间同步标签与分组。
 - 不在加载期用版本号硬拦连接。
 - 不把“空列表”当作“不支持”的表达（一律给三态文案）。
+- 不在无真机靶机的情况下改动隧道开立路径（见 §11.5）。
+
+## 11. 明文边界：宿主自开隧道（2026-12-03 登记）
+
+「凭据只存全局库、连接只引用」解决的是**来源**问题，不解决「谁执行握手」。SSH / 代理隧道在宿主进程里执行，握手必须拿到明文口令：
+
+1. **解密点**：`crates/connection_dialog/src/services/connection_service/network.rs` 的 `load_auth_data` 先读全局库（找不到再读项目库遗留行）→ `decrypt_auth_data` → `inject_ssh_auth_from_auth_data` 把 `passphrase` / `password` 注入 `SshAuth::PrivateKey` / `SshAuth::Password`（`:278-326`）。
+2. **不再套一层引用**：宿主本身就是 vault 持有者，这个位置再做 `kss://` 引用只会多一跳、没有安全收益（§9 U2 的直接后果）。
+3. **插件侧另有路径**：清单声明 `credentials = "ref"` 时，`crates/plugin/src/sidecar/factory.rs:130-183` 把 `password` 与 `url_override` 里的 `user:pass` 从 `session.open` 参数剥离，只交 `auth_ref`，由插件自行 `host.secret.resolve`；拿不到合法 `auth_ref` 直接拒参。
+4. **仍未消除的现场**：插件“只要一个本地端口”的入口 `open_ssh_forward_for(&cfg, …)` 入参仍是完整 `ssh_config`，且与数据库连接共用同一 `TunnelPool`——`crates/connection/tests/ssh_tunnel_share.rs:429-472` 用 `is_same_tunnel` 钉住「同一跳板只握一次手」。也就是说，“插件要端口”这条路的握手仍发生在宿主内。
+5. **待决（需真机验证，未做）**：把 SSH 隧道统一下放到插件代开、宿主只拿本地端口 + `auth_ref`。本机暂无可用的 SSH 靶机，不做此改动，避免“静态改完就宣称可用”。
+6. **纪律**：明文只允许存在于宿主进程内存，不进日志、不进错误串；审计日志只记 `auth_ref`（`factory.rs:176-181`）。
+
+## 12. 认证管理器能力盘点（2026-12-03）
+
+按「简易 KeePassXC + 引用」的口径逐项对账。行号以 `d76ea9f5` 为准；主线继续演进后可能漂移，以函数名为准。
+
+| 能力 | 状态 | 锚点 |
+|---|---|---|
+| 凭据加密落库（AES-256-GCM，`password` / `passphrase` / `clientSecret` 三字段加 `AES:` 前缀） | 具备 | `crates/store/src/persistence/auth_store.rs:60` 加密 / `:111` 解密 |
+| 全局库专用 CRUD | 具备 | `auth_store.rs:294` 新建 / `:314` 列表 |
+| 三档密钥来源与切档重加密 | 具备 | `crates/engine/src/services/vault_service.rs`、`connection_dialog/src/components/config_center_vault.rs` |
+| 认证域列表 / 表单 / 类型筛选 / 三格统计 | 具备 | `connection_dialog/src/components/config_center.rs` |
+| 设置页「认证」叶与配置中心同体 | 具备 | `crates/workbench/src/view/actions.rs`（`domain_panel` 槽化） |
+| 设置侧栏四叶（认证 / 网络 / 连接环境 / 密钥来源）与域级统计 | 具备 | `settings/src/registry/nav_groups.rs` 的 `RESOURCE_SECTIONS`、`actions.rs` 的 `vault_panel`、`config_center.rs` 的 `render_body` |
+| 引用器（条目 + 「不使用档案」哨兵 + 字段回写） | 具备 | `helpers/ref_picker.rs:71` 认证条目 / `:111` 网络条目 / `:232` 字段 / `:307` 弹窗 |
+| 连接表单认证字段接引用器 | 具备 | `connection_dialog/.../general_tab.rs:456` |
+| 网络档案字段接引用器 | 具备 | `connection_dialog/.../network_tab.rs:302` |
+| 插件侧换密（`host.secret.resolve`） | 具备 | `crates/plugin/src/sidecar/host_provider.rs`、`secret_store.rs` |
+| 引用制驱动剥离明文（`credentials = "ref"`） | 具备，待清单启用 | `crates/plugin/src/sidecar/factory.rs:130` |
+| 档案口令一键生成 | 已补 `77706853` | `connection_dialog/.../helpers/password_gen.rs` |
+| 项目库认证死表清理 | 已补 `d4335e42` | `crates/store/src/persistence/project_db.rs` |
+
+三处未闭环与明确不做：
+
+1. **驱动清单未声明 `ref`**（外部插件仓）：本仓 `Glob **/manifest*.toml` 零命中。缺这步，上表第 10 行的机制空转（见 §11.3）。
+2. **宿主自开隧道的明文**：见 §11；需真机靶机验证后才谈「下放插件」。
+3. **口令强度实时提示、列表「复制口令」：未做**。前者要给输入实体加 `InputEvent` 订阅，而 `manager_panel_ui` 的上下文是 `&mut App`（`managers.rs:547-553`），订阅只能落在对话框 / 配置中心页两个宿主各自实现；后者要剪贴板写入 + 定时恢复原内容，在无 GUI 自动验证的条件下不做「点了没反应」的按钮。
+
+

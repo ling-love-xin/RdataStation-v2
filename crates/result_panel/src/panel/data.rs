@@ -183,6 +183,11 @@ pub struct ResultSyncInput {
     pub editable: bool,
     /// 脏格（待提交变更的格子）
     pub dirty: Vec<(usize, usize)>,
+    /// 【所有权 C4】编辑 overlay（数据行 / 数据列 → 改后值；`None` = 置为真 NULL）
+    ///
+    /// 面板每次投影从权威变更集重建（含已提交 / 冲突格——提交成功后基座不刷新，
+    /// 靠 overlay 继续显示新值，不会「弹回旧值」）；基座 `ResultEntry.rows` 不动。
+    pub edits: Vec<(usize, usize, Option<cell::CellValue>)>,
     /// 冲突格（提交没写进去的格子）
     pub conflict: Vec<(usize, usize)>,
     /// 还能取下一段
@@ -437,7 +442,7 @@ pub struct ResultPanel {
     /// `rebuildGrouping:249-265` 的 viewer 侧排序）。
     pub(crate) group_snapshot: Option<(
         Vec<String>,
-        Vec<Vec<String>>,
+        crate::store::Rows,
         Vec<Option<crate::store::ColumnType>>,
         Vec<Option<workbench_shell::model::ColumnAnnotation>>,
         // 【C8f】原始投影的 NULL 真值位图（排序口径切换时与行一起重排）

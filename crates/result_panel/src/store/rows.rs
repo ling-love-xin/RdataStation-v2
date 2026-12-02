@@ -12,6 +12,7 @@
 //! （`as_grid_text` / `as_text`）。文本物化只发生在边界（导出、剪贴板、洞察端口），
 //! 用 [`Rows::matrix_text`] / [`Rows::row_text`] 显式取。
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -76,6 +77,25 @@ impl Rows {
         }
     }
 
+    /// 按给定行序重建一份（`order[i]` = 新第 i 行取旧第几行）。
+    ///
+    /// 只有真的需要重排（分组页切换排序口径）才走这条：逐行搬 `Row`（格值克隆一次），
+    /// 但**不**先把整份物化成字符串矩阵。顺序没变时返回 `self.clone()`（只加一次引用计数）。
+    pub fn reorder(&self, order: &[usize]) -> Self {
+        if order.len() != self.len {
+            // 行数对不上（调用方给的 order 不完整）：保守退回原序，不造半份数据
+            return self.clone();
+        }
+        if order.iter().enumerate().all(|(at, ix)| at == *ix) {
+            return self.clone();
+        }
+        let rows: Vec<Row> = order
+            .iter()
+            .filter_map(|&ix| self.row(ix).map(|row| row.to_vec()))
+            .collect();
+        Self::from_matrix(rows)
+    }
+
     /// 从文本矩阵建（测试夹具 / 插件旧口径的入口；每格按 [`CellValue::Text`] 收）
     ///
     /// 注意：文本 `"NULL"` 是**字面字符串**，不是 SQL NULL——真值只看结果条目的 `nulls` 位图，
@@ -125,6 +145,28 @@ impl Rows {
         self.row(row)?.get(column)
     }
 
+    /// 一格（**拥有值**）：值查看 / 保存值 / 复制这类"只取一格就走"的消费者用它。
+    ///
+    /// 与 [`Self::cell`] 的区别不是顺手克隆，而是**读口形态**：落表后端按窗口取数时
+    /// 只能给拥有值，借用引用没有安全落点。渲染主路径仍走借用（每帧逐格），不要换。
+    pub fn cell_value(&self, row: usize, column: usize) -> Option<CellValue> {
+        self.cell(row, column).cloned()
+    }
+
+    /// 一段连续行（**拥有值**，边界截断；越过末尾返回空）。
+    ///
+    /// 网格按页缓存 / 落表后端窗口读共用这条取数面：一次搬 `len` 行，调用方不再
+    /// 逐行借用整份容器。
+    pub fn window(&self, start: usize, len: usize) -> Vec<Row> {
+        if len == 0 || start >= self.len {
+            return Vec::new();
+        }
+        let end = start.saturating_add(len).min(self.len);
+        (start..end)
+            .filter_map(|index| self.row(index).map(<[CellValue]>::to_vec))
+            .collect()
+    }
+
     /// 一格的网格文本（NULL 落字面 `NULL`）
     pub fn grid_text_at(&self, row: usize, column: usize) -> Option<String> {
         self.cell(row, column).map(CellValue::as_grid_text)
@@ -133,6 +175,18 @@ impl Rows {
     /// 一格的复制 / 导出口径文本（NULL 是空串）
     pub fn text_at(&self, row: usize, column: usize) -> Option<String> {
         self.cell(row, column).map(CellValue::as_text)
+    }
+
+    /// 一格的网格文本（借用版）：`Text` 直接借出字符串，数值 / NULL / 二进制才现场格式化
+    ///
+    /// 渲染每帧逐格取文本，走的都是这条——文本格零分配，数值格只分配这一格的短串。
+    pub fn grid_text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
+        self.row(row).and_then(|cells| cell::row_cell_grid_text_cow(cells, column))
+    }
+
+    /// 一格的复制 / 导出口径文本（借用版）
+    pub fn text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
+        self.row(row).and_then(|cells| cell::row_cell_text_cow(cells, column))
     }
 
     /// 一行按复制 / 导出口径物化（**边界**：导出 / 剪贴板 / 洞察端口）
@@ -144,6 +198,28 @@ impl Rows {
     /// 整份矩阵按复制 / 导出口径物化（**边界**）
     pub fn matrix_text(&self) -> Vec<Vec<String>> {
         self.iter().map(|row| row.iter().map(CellValue::as_text).collect()).collect()
+    }
+
+    /// 逐格 NULL 真值（从 typed 载体读；**字面字符串 `"NULL"` 不算 NULL**）。
+    ///
+    /// `CellValue::Null` 本身就是真值来源，比"文本像不像 NULL"可靠；导出 / 分析桥接
+    /// 需要逐格真值时用它（空结果返回 [`NullBits::Unknown`]，不声称"全不是 NULL"）。
+    pub fn null_bits(&self) -> ::shared::NullBits {
+        use ::shared::NullBits;
+        if self.is_empty() {
+            return NullBits::Unknown;
+        }
+        let cols = self.row(0).map_or(0, <[CellValue]>::len);
+        let mut bits = Vec::with_capacity(self.len.saturating_mul(cols));
+        for row in self.iter() {
+            for column in 0..cols {
+                bits.push(matches!(row.get(column), Some(CellValue::Null)));
+            }
+        }
+        NullBits::Exact {
+            cols,
+            bits: Arc::from(bits),
+        }
     }
 
     /// 逐行遍历（借用）
@@ -165,6 +241,24 @@ impl Rows {
         starts.push(self.len);
         pages.push(Arc::from(rows.into_boxed_slice()));
         self.len += added;
+        self.revision = next_revision();
+    }
+
+    /// 接另一份 `Rows`（**零复制**：页指针直接搬过来，不逐行物化）
+    ///
+    /// 与 [`Self::push_matrix`] 的差别只在输入已经是分页容器：追加一段时不该先
+    /// `Vec<Row>::from`（那会逐行 clone 整段），页本身就可以直接共享。
+    pub fn append_rows(&mut self, other: Rows) {
+        if other.is_empty() {
+            return;
+        }
+        let pages = Arc::make_mut(&mut self.pages);
+        let starts = Arc::make_mut(&mut self.starts);
+        for index in 0..other.page_count() {
+            starts.push(self.len + other.starts[index]);
+            pages.push(other.pages[index].clone());
+        }
+        self.len += other.len;
         self.revision = next_revision();
     }
 
@@ -312,6 +406,25 @@ mod tests {
         );
     }
 
+    /// `append_rows` 零复制：页指针直接共享，不逐行物化
+    #[test]
+    fn append_rows_moves_pages_without_copying() {
+        let first = Rows::from_matrix(vec![vec![text("1")], vec![text("2")]]);
+        let second = Rows::from_matrix(vec![vec![text("3")], vec![text("4")]]);
+        let second_page = second.page_ptr(0);
+        let mut grown = first.clone();
+        grown.append_rows(second);
+
+        assert_eq!(grown.len(), 4);
+        assert_eq!(grown.page_count(), 2, "追加一段 = 新页");
+        assert_eq!(
+            grown.page_ptr(1),
+            second_page,
+            "新段的页指针原样搬入（没有物化重排）"
+        );
+        assert_eq!(grown.page_ptr(0), first.page_ptr(0), "旧页仍共享");
+    }
+
     /// NULL / 数值 / 字面 `NULL` 在 typed 容器里分得开，两套文本口径各归各
     #[test]
     fn typed_cells_keep_null_numbers_and_literal_null_apart() {
@@ -332,11 +445,50 @@ mod tests {
         assert_eq!(matrix, vec![vec!["".to_string(), "42".to_string(), "1.0".to_string(), "NULL".to_string()]]);
     }
 
+    /// 拥有值读口：只取一格、一段；边界截断，且不改动任何页
+    #[test]
+    fn owned_reads_clone_the_slice_and_clamp_to_the_end() {
+        let buffer = Rows::from_matrix(vec![
+            vec![CellValue::Int(1), text("a")],
+            vec![CellValue::Null, text("b")],
+            vec![CellValue::Int(3), text("c")],
+        ]);
+
+        let value = buffer.cell_value(1, 0).expect("第二行第一格");
+        assert!(matches!(value, CellValue::Null), "拥有值仍保留 typed NULL");
+        assert!(buffer.cell_value(9, 0).is_none(), "越界 = None");
+
+        let window = buffer.window(1, 5);
+        assert_eq!(window.len(), 2, "末尾截断");
+        assert!(matches!(window[0][0], CellValue::Null));
+        assert_eq!(window[1][0], CellValue::Int(3));
+        assert!(buffer.window(3, 2).is_empty(), "越过末尾 = 空");
+        assert!(buffer.window(0, 0).is_empty(), "len = 0");
+
+        // 拥有值读口是快照，不反向影响基座
+        assert_eq!(buffer.page_count(), 1);
+    }
+
     /// 文本矩阵入口（测试夹具用）不把 `NULL` 变成 SQL NULL
     #[test]
     fn text_matrix_keeps_the_literal_null_as_text() {
         let buffer = Rows::from_text(vec![vec!["NULL".to_string(), String::new()]]);
         assert!(matches!(buffer.cell(0, 0), Some(CellValue::Text(text)) if text == "NULL"));
         assert!(matches!(buffer.cell(0, 1), Some(CellValue::Text(text)) if text.is_empty()));
+    }
+
+    /// `null_bits` 只认 typed NULL：字面 `"NULL"` 与空串都不是 NULL
+    #[test]
+    fn null_bits_read_typed_null_only() {
+        let buffer = Rows::from_matrix(vec![
+            vec![CellValue::Null, text("NULL")],
+            vec![text(""), CellValue::Null],
+        ]);
+        let bits = buffer.null_bits();
+        assert!(bits.is_exact());
+        assert!(bits.is_null(0, 0, ""));
+        assert!(!bits.is_null(0, 1, "NULL"), "字面 NULL 不是 SQL NULL");
+        assert!(!bits.is_null(1, 0, ""), "空串不是 SQL NULL");
+        assert!(bits.is_null(1, 1, ""));
     }
 }

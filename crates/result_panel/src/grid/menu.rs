@@ -1032,6 +1032,28 @@ pub fn column_distinct_values(rows: &[Vec<String>], column: usize, limit: usize)
     }
     seen
 }
+
+/// 【所有权 C3】同 [`column_distinct_values`]，输入是 typed 行容器
+/// （不物化整份文本矩阵）——列头「按值筛选」的值列表走这条。
+pub fn column_distinct_values_of(
+    rows: &crate::store::Rows,
+    column: usize,
+    limit: usize,
+) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for row in rows.iter() {
+        if let Some(value) = row.get(column) {
+            let text = value.as_text();
+            if !seen.iter().any(|v| *v == text) {
+                seen.push(text);
+                if seen.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    seen
+}
 /// 【第 65 批】把 [`ContextMenuItem::disabled`] 落到 gpui 的菜单项上。
 ///
 /// 单独抽出来是因为 [`context_menu`] 里有三十多处 add 点（每个 [`ContextAction`] 分支各一），

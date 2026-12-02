@@ -863,11 +863,19 @@ fn display_order_is_a_view_mapping_not_a_row_move() {
     );
     assert_eq!(grid.data_column(0), 1);
     assert_eq!(grid.data_column(1), 0);
-    assert_eq!(grid.row_cell_text(0, 1), Some("2"), "席位 0 取到 b 的值");
-    assert_eq!(grid.row_cell_text(0, 2), Some("1"), "席位 1 取到 a 的值");
     assert_eq!(
-        grid.rows[0],
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
+        grid.row_cell_text(0, 1).as_deref(),
+        Some("2"),
+        "席位 0 取到 b 的值"
+    );
+    assert_eq!(
+        grid.row_cell_text(0, 2).as_deref(),
+        Some("1"),
+        "席位 1 取到 a 的值"
+    );
+    assert_eq!(
+        grid.rows.row_text(0),
+        Some(vec!["1".to_string(), "2".to_string(), "3".to_string()]),
         "数据矩阵一格都没搬"
     );
 }
@@ -890,7 +898,7 @@ fn display_order_skips_unknown_columns_and_falls_back() {
         vec![0, 1],
         "未知列名全跳过 → 不猜，回数据序"
     );
-    assert_eq!(grid.row_cell_text(0, 1), Some("1"));
+    assert_eq!(grid.row_cell_text(0, 1).as_deref(), Some("1"));
 }
 
 /// 【C8c / A 刀】隐藏列参与显示序但不进可见列序；NULL 真值按**数据列下标**读，
@@ -1538,19 +1546,19 @@ fn stats_group_by_splits_selected_columns_and_rows(cx: &mut gpui_kit::TestAppCon
 /// 取 `RS_GROUPING_DEFAULT_SORTING` 后对分组结果在 viewer 里排序。
 #[test]
 fn group_rows_arrange_by_value_or_count_on_the_client() {
-    use super::tabs::arrange_group_rows;
+    use super::tabs::arrange_group_order;
 
-    let mut rows = vec![
+    let rows = crate::store::Rows::from_text(vec![
         vec!["b".to_string(), "1".to_string()],
         vec!["a".to_string(), "3".to_string()],
         vec!["c".to_string(), "2".to_string()],
-    ];
+    ]);
 
     // 按值：键列字典序（末列计数不参与比较）
-    let order = arrange_group_rows(&mut rows, GroupSort::Value);
+    let order = arrange_group_order(&rows, GroupSort::Value);
     assert_eq!(order, vec![1, 0, 2], "返回值 = 新第 i 行取自旧第几行（位图按它搬）");
     assert_eq!(
-        rows,
+        rows.reorder(&order).matrix_text(),
         vec![
             vec!["a".to_string(), "3".to_string()],
             vec!["b".to_string(), "1".to_string()],
@@ -1559,9 +1567,9 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
     );
 
     // 按计数降序：同数按值兜底，保证同一份数据每次顺序一致
-    arrange_group_rows(&mut rows, GroupSort::CountDesc);
+    let order = arrange_group_order(&rows, GroupSort::CountDesc);
     assert_eq!(
-        rows,
+        rows.reorder(&order).matrix_text(),
         vec![
             vec!["a".to_string(), "3".to_string()],
             vec!["c".to_string(), "2".to_string()],
@@ -1569,10 +1577,38 @@ fn group_rows_arrange_by_value_or_count_on_the_client() {
         ]
     );
 
-    // 不排序：原样（数据源给的顺序）
-    let before = rows.clone();
-    arrange_group_rows(&mut rows, GroupSort::None);
-    assert_eq!(rows, before, "不排序就不该动顺序");
+    // 不排序：原样（数据源给的顺序），reorder 走共享页、不重建
+    let order = arrange_group_order(&rows, GroupSort::None);
+    assert_eq!(order, vec![0, 1, 2], "不排序就不该动顺序");
+    assert_eq!(rows.reorder(&order).matrix_text(), rows.matrix_text());
+}
+
+/// 【D14 分组页】按值排序与网格同一套 `compare_cells`：数字键按数值比，
+/// DECIMAL 长文本也不能退化成字典序（`10` / `2` 与 `...890.1` / `...890.2`）。
+#[test]
+fn group_rows_sort_numeric_and_decimal_keys_by_value() {
+    use super::tabs::arrange_group_order;
+
+    let rows = crate::store::Rows::from_text(vec![
+        vec!["10".to_string(), "1".to_string()],
+        vec!["2".to_string(), "2".to_string()],
+        vec!["1".to_string(), "3".to_string()],
+    ]);
+    assert_eq!(
+        arrange_group_order(&rows, GroupSort::Value),
+        vec![2, 1, 0],
+        "1 < 2 < 10，不是字典序 1 < 10 < 2"
+    );
+
+    let decimals = crate::store::Rows::from_text(vec![
+        vec!["12345678901234567890.2".to_string(), "1".to_string()],
+        vec!["12345678901234567890.1".to_string(), "2".to_string()],
+    ]);
+    assert_eq!(
+        arrange_group_order(&decimals, GroupSort::Value),
+        vec![1, 0],
+        "超过 f64 精度的 DECIMAL 键仍能分出先后"
+    );
 }
 
 /// 【D14 分组页】分组页正文改成**页内嵌结果集**（列头由网格按查询列画）：
@@ -1647,10 +1683,10 @@ fn the_group_tab_runs_and_shows_a_embedded_result_set(
         panel.update(app, |p, cx| {
             p.set_group_projection(
                 vec!["amount".to_string(), "count".to_string()],
-                vec![
+                crate::store::Rows::from_text(vec![
                     vec!["1".to_string(), "2".to_string()],
                     vec!["NULL".to_string(), "1".to_string()],
-                ],
+                ]),
                 vec![None, None],
                 vec![None, None],
                 // 【C8f】无真值来源：判空回落文本
@@ -1691,10 +1727,10 @@ fn the_group_grid_keeps_the_null_bitmap_aligned_across_resorts(
             // 第 1 组 = 文本 b（不空，计数 2）；第 2 组 = 真 NULL（计数 1）
             p.set_group_projection(
                 vec!["v".to_string(), "count".to_string()],
-                vec![
+                crate::store::Rows::from_text(vec![
                     vec!["b".to_string(), "2".to_string()],
                     vec!["NULL".to_string(), "1".to_string()],
-                ],
+                ]),
                 vec![None, None],
                 vec![None, None],
                 ::shared::NullBits::Exact {
@@ -4092,6 +4128,22 @@ fn null_cell_has_no_value_payload(cx: &mut gpui_kit::TestAppContext) {
     });
     let payload = panel.read_with(cx, |p, app| p.selected_value_payload(app));
     assert!(payload.is_some(), "有值的格应给出落盘载荷");
+}
+
+#[test]
+fn blob_value_payload_writes_inline_bytes_only() {
+    use super::tabs::blob_payload;
+
+    let small = cell::BlobRef::new(vec![1, 2, 3]);
+    let payload = blob_payload(&small, 0, 2).expect("≤1 MiB 应有落盘载荷");
+    assert_eq!(payload.bytes, vec![1, 2, 3], "写的是真字节，不是「(3 字节)」");
+    assert_eq!(payload.default_name, "value_r1_c2.bin");
+
+    let len_only = cell::BlobRef::from_len(cell::BLOB_INLINE_LIMIT + 1);
+    assert!(
+        blob_payload(&len_only, 0, 2).is_none(),
+        "超过阈值的 BLOB 没有内容可写，不能造空文件"
+    );
 }
 
 #[test]

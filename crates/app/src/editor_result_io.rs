@@ -10,17 +10,19 @@
 //   `ExportPathPort`，后者本模块自己起进程。
 //
 // 三条口径写死在这里：
-// 1. **编码是纯函数、落盘只有一次写**：先算好整段正文再问路径，用户取消就什么都不写
-//    （不产出半截文件）；写失败只报一句人话，不留残片处理。
+// 1. **编码是纯函数、落盘走流式**：先给定路径，再边编码边写（正文不整份驻内存）；用户取消
+//    就什么都不写（不产出半截文件）；写失败只报一句人话，不留残片处理。
 // 2. **取数不在 UI 线程 await**：外键查询放 `background_executor`，回来经
 //    `ResultPanel::set_references` 回填（与导航 M4 同一纪律）。
 // 3. **驱动读不到外键时静默成「无引用」**（DBeaver `ReferencesResultsContainer.java:347-350`
 //    原文即「References or FKs may be unsupported by current database」，那边只 `log.debug`）；
 //    只有本仓自身原因（未绑定连接）才落 `Failed` 给用户看。
 
+use editor_model::contract::exec::FetchDirective;
 use result_panel::export::{self, ExportFormat, RowKey};
+use std::io::Write;
 use result_panel::references::{keys_from_constraints, ReferencesState};
-use result_panel::store::ResultEntry;
+use result_panel::store::{ColumnKind, ColumnType, ResultEntry, Rows};
 
 use crate::editor_result_view::EditorResultHost;
 
@@ -28,6 +30,10 @@ use crate::editor_result_view::EditorResultHost;
 ///
 /// 单独成纯函数是为了能逐条断言：格式支持面、缺键时的回绝、表名猜不出时的回退，
 /// 都在测试里钉死，不靠 UI 手点。
+///
+/// 生产路径已改成流式写盘（[`write_text_export`]，正文不整份驻内存）；这个“编成 String”
+/// 的形态只给测试逐字断言用（`cfg(test)`），别再接线到导出。
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct ExportBody {
     /// 要写进文件的全部文本
@@ -40,14 +46,477 @@ pub(crate) struct ExportBody {
     pub rows: usize,
 }
 
-/// 把一份结果编码成导出文本；回绝时给一句能照着改原因的话。
+/// DuckDB 导出每批转多少行（峰值 ≈ 这批的 JSON 值，约 10k × 列数 × 几十字节）
+const DUCK_EXPORT_BATCH: usize = 10_000;
+/// 含 BLOB 列时的每批行数：一个 1 MiB 的内联字节转成十六进制就是 2 MiB，
+/// 64 行封顶约 128 MiB 的临时 JSON，不把 10k 行的二进制一次摊在堆上。
+const DUCK_EXPORT_BLOB_BATCH: usize = 64;
+
+/// 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）后的 stem。
+pub(crate) fn export_stem(entry: &ResultEntry, index: usize, format: ExportFormat) -> String {
+    let file_stem = export::default_file_name(Some(entry.sql.as_str()), index, format);
+    file_stem
+        .rsplit_once('.')
+        .map(|(head, _)| head.to_string())
+        .unwrap_or(file_stem)
+}
+
+/// 【G/M】DuckDB 导出计划：列名、列类型、列序、每列的 JSON 形态。
+///
+/// 为什么拆成计划 + 分块：整份 `duckdb_view_rows` 会把全部行转成 `Vec<Vec<serde_json::Value>>`
+/// （1M 行 × 20 列全在堆上），而建造临时表只需要**列类型**、灌数只需要**一批行**。
+/// 计划扫 typed 行两遍（只看非 NULL，不分配字符串），之后每批现转现灌。
+pub(crate) struct DuckExportPlan {
+    /// 数据列序（DuckDB 建表用；导出与渲染解耦，这里是 SQL 逻辑序）
+    pub columns: Vec<String>,
+    /// 每列在 DuckDB 里的声明类型（`BIGINT` / `DOUBLE` / `BOOLEAN` / `VARCHAR`）
+    pub types: Vec<String>,
+    /// `COPY` 前的投影：有类型保真目标时把 VARCHAR 列 `CAST` 成 DECIMAL / DATE / TIME / TIMESTAMP；
+    /// `None` = 直接 `SELECT *`。
+    pub select: Option<String>,
+    order: Vec<usize>,
+    shapes: Vec<DuckShape>,
+    /// 这批计划里是否有 BLOB 列（有则降低每批行数，二进制内联字节 × 批量不能失控）
+    binary: bool,
+}
+
+impl DuckExportPlan {
+    /// 按计划选批量：普通列 10k，含 BLOB 降到 64（见 `DUCK_EXPORT_BLOB_BATCH`）。
+    pub(crate) fn batch_rows(&self) -> usize {
+        if self.binary {
+            DUCK_EXPORT_BLOB_BATCH
+        } else {
+            DUCK_EXPORT_BATCH
+        }
+    }
+}
+
+/// 口径：
+/// - **NULL → JSON null**（`CellValue::Null` 或位图判空，两条来源都认）；
+/// - **整列同族才给真类型**：一列非 NULL 值全是 `Int` / 有限 `Float` → 数字，
+///   全是 `Bool` → 布尔；其余（含 `Text` 混排 / `Bytes` / 非有限浮点）一律字符串 → `VARCHAR`；
+/// - 数字列里出现过 `Float` 就声明 `DOUBLE`（`Int` 由 DuckDB 自动升宽，不丢值）；
+/// - `order[i]` = 视图第 `i` 列对应的数据列下标（隐藏列也在内，只调序不删列）；
+///   越界项丢弃，全部越界时退回数据序。
+pub(crate) fn duckdb_export_plan(
+    rows: &result_panel::store::Rows,
+    names: &[String],
+    order: &[usize],
+    column_types: &[Option<ColumnType>],
+    format: ExportFormat,
+) -> DuckExportPlan {
+    let allow_binary = matches!(format, ExportFormat::Parquet);
+    let allow_json = matches!(format, ExportFormat::Parquet);
+    let order: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|&column| column < names.len())
+        .collect();
+    let order = if order.is_empty() {
+        (0..names.len()).collect()
+    } else {
+        order
+    };
+    let columns: Vec<String> = order
+        .iter()
+        .map(|&column| names[column].clone())
+        .collect();
+    let shapes = column_shapes(rows, &order, allow_binary);
+    let types: Vec<String> = order
+        .iter()
+        .zip(&shapes)
+        .map(|(&column, shape)| column_type(rows, column, *shape))
+        .collect();
+    // 类型保真：驱动报的类型名（`numeric(38,10)` / `date` / `timestamptz`）已经在这里，
+    // 但值在临时表里是 VARCHAR。COPY 时按类型名 CAST 一次，让 Parquet / XLSX 的 schema
+    // 带上真实类型；值不是一个能无损落进该类型的规范文本时就不 CAST（宁可 VARCHAR，
+    // 也不能让导出因为一格脏文本整单失败）。
+    let targets: Vec<Option<String>> = order
+        .iter()
+        .map(|&column| {
+            column_types
+                .get(column)
+                .and_then(|kind| kind.as_ref())
+                .and_then(|kind| cast_target(rows, column, kind, allow_json))
+        })
+        .collect();
+    let select = targets.iter().any(Option::is_some).then(|| {
+        order
+            .iter()
+            .zip(columns.iter())
+            .zip(targets.iter())
+            .map(|((_column, name), target)| {
+                let quoted = quote_ident(name);
+                match target {
+                    Some(target) => format!(
+                        "CAST({quoted} AS {target}) AS {quoted}"
+                    ),
+                    None => quoted,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let shapes_has_binary = shapes
+        .iter()
+        .any(|shape| matches!(shape, DuckShape::Binary));
+    DuckExportPlan {
+        columns,
+        types,
+        select,
+        order,
+        shapes,
+        binary: shapes_has_binary,
+    }
+}
+
+/// 一列能不能在导出时 CAST 到驱动声明的类型，以及 CAST 的具体目标。
+///
+/// 只对**驱动已声明语义类型、且值全是规范文本**的列给目标：
+/// - `DECIMAL`：从类型名取精度/标度；每个值都必须是纯十进制文本，且整数位/小数位放得下
+///   （放不下就不 CAST——宁可保留原样，也不让 DuckDB 静默舍入）；
+/// - `DATE` / `TIME` / `TIMESTAMP`：每个值都要能被 chrono 解析（含时区的按 `TIMETZ` /
+///   `TIMESTAMPTZ`）；`TIME` 的 MySQL 时长（`838:59:59`）解析不了，自然回落 VARCHAR；
+/// - 其余类型（含 JSON / BINARY / 整数浮点）不在这里处理：整数浮点建表时已经是真类型。
+fn cast_target(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    ty: &ColumnType,
+    allow_json: bool,
+) -> Option<String> {
+    let name = ty.name.to_ascii_lowercase();
+    match ty.kind {
+        ColumnKind::Decimal => decimal_cast(rows, column, &name),
+        ColumnKind::Date => {
+            values_are_text(rows, column, is_iso_date).then(|| "DATE".to_string())
+        }
+        ColumnKind::Time => {
+            let target = if name.contains("timetz") || name.contains("with time zone") {
+                "TIMETZ"
+            } else {
+                "TIME"
+            };
+            values_are_text(rows, column, is_iso_time).then(|| target.to_string())
+        }
+        ColumnKind::Timestamp => {
+            let target = if name.contains("timestamptz") || name.contains("with time zone") {
+                "TIMESTAMPTZ"
+            } else {
+                "TIMESTAMP"
+            };
+            values_are_text(rows, column, is_iso_timestamp).then(|| target.to_string())
+        }
+        // JSON 只在 Parquet 档给逻辑类型：XLSX 没有 JSON 语义，仍是文本。
+        // 每个非 NULL 值都必须能被 serde_json 解析，否则整列不 CAST。
+        ColumnKind::Json => {
+            (allow_json && values_are_text(rows, column, is_json_text))
+                .then(|| "JSON".to_string())
+        }
+        _ => None,
+    }
+}
+
+fn is_json_text(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok()
+}
+
+/// 这一列的非 NULL 值是否**全是文本**且都满足 `pred`；全 NULL 的列返回 `false`
+/// （没有值要保真，别为一个空列改 schema）。
+fn values_are_text(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    pred: impl Fn(&str) -> bool,
+) -> bool {
+    use cell::CellValue;
+    let mut seen = false;
+    for row in 0..rows.len() {
+        match rows.cell(row, column) {
+            None | Some(CellValue::Null) => continue,
+            Some(CellValue::Text(text)) => {
+                if !pred(text) {
+                    return false;
+                }
+                seen = true;
+            }
+            Some(_) => return false,
+        }
+    }
+    seen
+}
+
+/// 定点小数列 → `DECIMAL(p,s)`；精度/标度优先用驱动给的，没给就按值的实际位数算。
+///
+/// 只在**所有值都能无损落进目标**时给 CAST：
+/// - 有声明精度时，整数位 ≤ `p - s`、小数位 ≤ `s`（多一位就可能在 CAST 时静默舍入）；
+/// - 没声明精度时，`整数位 + 小数位 ≤ 38`（DuckDB 上限），标度取实际最大小数位。
+fn decimal_cast(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    type_name: &str,
+) -> Option<String> {
+    use cell::CellValue;
+    let declared = precision_scale(type_name);
+    let mut max_integer = 0usize;
+    let mut max_fraction = 0usize;
+    let mut seen = false;
+    for row in 0..rows.len() {
+        let text = match rows.cell(row, column) {
+            None | Some(CellValue::Null) => continue,
+            Some(CellValue::Text(text)) => text.as_str(),
+            Some(_) => return None,
+        };
+        let (integer_digits, fraction_digits) = decimal_digits(text)?;
+        max_integer = max_integer.max(integer_digits);
+        max_fraction = max_fraction.max(fraction_digits);
+        seen = true;
+    }
+    if !seen {
+        return None;
+    }
+    let (precision, scale) = match declared {
+        Some((precision, scale)) => {
+            if max_integer > precision.saturating_sub(scale) || max_fraction > scale {
+                return None;
+            }
+            (precision, scale)
+        }
+        None => {
+            let precision = (max_integer + max_fraction).max(1);
+            if precision > 38 {
+                return None;
+            }
+            (precision, max_fraction.min(precision))
+        }
+    };
+    Some(format!("DECIMAL({},{})", precision, scale))
+}
+
+/// 类型名里的 `(precision, scale)`（`numeric(38,10)` / `NUMBER(38,0)` / `decimal(10)`）。
+/// 精度超过 DuckDB 上限 38 或标度大于精度时不返回，让调用方按实际位数另算。
+fn precision_scale(type_name: &str) -> Option<(usize, usize)> {
+    let open = type_name.find('(')?;
+    let close = type_name[open..].find(')')? + open;
+    let inner = &type_name[open + 1..close];
+    let mut parts = inner.split(',');
+    let precision: usize = parts.next()?.trim().parse().ok()?;
+    let scale: usize = parts
+        .next()
+        .map(|part| part.trim().parse().ok())
+        .unwrap_or(Some(0))?;
+    (precision <= 38 && scale <= precision).then_some((precision, scale))
+}
+
+/// 纯十进制文本的（整数位, 小数位）：可选正负号、数字、至多一个小数点；不接受指数/千分位。
+fn decimal_digits(text: &str) -> Option<(usize, usize)> {
+    let body = text
+        .strip_prefix('+')
+        .or_else(|| text.strip_prefix('-'))
+        .unwrap_or(text);
+    if body.is_empty() {
+        return None;
+    }
+    let (integer, fraction) = match body.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (body, None),
+    };
+    if !integer.chars().all(|ch| ch.is_ascii_digit())
+        || fraction.is_some_and(|part| !part.chars().all(|ch| ch.is_ascii_digit()))
+        || integer.is_empty() && fraction.is_none()
+        || fraction.is_some_and(|part| part.is_empty() && integer.is_empty())
+    {
+        return None;
+    }
+    if integer.is_empty() && fraction.is_none() {
+        return None;
+    }
+    let significant_integer = integer.trim_start_matches('0').len();
+    Some((significant_integer, fraction.map(str::len).unwrap_or(0)))
+}
+
+/// `YYYY-MM-DD`（严格 10 位 + chrono 真日期校验）
+fn is_iso_date(text: &str) -> bool {
+    text.len() == 10 && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+}
+
+/// `HH:MM:SS[.fraction][+HH[:MM]]`（时区后缀先剥掉再交给 chrono）
+fn is_iso_time(text: &str) -> bool {
+    let body = strip_timezone(text);
+    chrono::NaiveTime::parse_from_str(body, "%H:%M:%S%.f").is_ok()
+}
+
+/// `YYYY-MM-DD[ T]HH:MM:SS[.fraction][+HH[:MM]]`
+fn is_iso_timestamp(text: &str) -> bool {
+    let Some((date, time)) = text
+        .split_once(' ')
+        .or_else(|| text.split_once('T'))
+    else {
+        return false;
+    };
+    is_iso_date(date) && is_iso_time(time)
+}
+
+/// 时间文本里的时区后缀（`+00` / `+08:00` / `-05:30`）；时间本身不可能以 `-` 开头，
+/// 所以从后往前找符号是安全的。
+fn strip_timezone(text: &str) -> &str {
+    match text.rfind(['+', '-']) {
+        Some(position) if position > 0 => &text[..position],
+        _ => text,
+    }
+}
+
+/// DuckDB 标识符（列名可能带引号 / 空格 / 中文）
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// 一列的 DuckDB 声明类型（形态已定：混族一律 Text → VARCHAR）
+fn column_type(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    shape: DuckShape,
+) -> String {
+    use cell::CellValue;
+    match shape {
+        DuckShape::Bool => "BOOLEAN".to_string(),
+        DuckShape::Text => "VARCHAR".to_string(),
+        DuckShape::Binary => "BLOB".to_string(),
+        DuckShape::Number => {
+            for row in 0..rows.len() {
+                match rows.cell(row, column) {
+                    Some(CellValue::Int(_)) => return "BIGINT".to_string(),
+                    Some(CellValue::Float(_)) => return "DOUBLE".to_string(),
+                    _ => {}
+                }
+            }
+            "VARCHAR".to_string()
+        }
+    }
+}
+
+/// 计划里第 `start` 行起的 `len` 行转成 DuckDB 建表要的 JSON 行（**只物化这一批**）。
+pub(crate) fn duckdb_rows_chunk(
+    rows: &result_panel::store::Rows,
+    nulls: &shared::NullBits,
+    plan: &DuckExportPlan,
+    start: usize,
+    len: usize,
+) -> Vec<Vec<serde_json::Value>> {
+    let end = start.saturating_add(len).min(rows.len());
+    (start..end)
+        .map(|row| {
+            plan.order
+                .iter()
+                .zip(&plan.shapes)
+                .map(|(&column, shape)| json_cell(rows, nulls, row, column, *shape))
+                .collect()
+        })
+        .collect()
+}
+
+/// 一列在 DuckDB 建表里的形态（**只看非 NULL 值**；混族一律退回文本）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DuckShape {
+    Number,
+    Bool,
+    Text,
+    /// 整列都是带内联字节的 BLOB（只有 Parquet 导出允许：XLSX 扩展不认 BLOB）
+    Binary,
+}
+
+fn column_shapes(
+    rows: &result_panel::store::Rows,
+    order: &[usize],
+    allow_binary: bool,
+) -> Vec<DuckShape> {
+    use cell::CellValue;
+    order
+        .iter()
+        .map(|&column| {
+            let mut shape = None;
+            for row in 0..rows.len() {
+                match rows.cell(row, column) {
+                    None | Some(CellValue::Null) => continue,
+                    Some(value) => {
+                        let this = match value {
+                            CellValue::Int(_) => DuckShape::Number,
+                            CellValue::Float(float) if float.is_finite() => DuckShape::Number,
+                            CellValue::Bool(_) => DuckShape::Bool,
+                            CellValue::Bytes(blob)
+                                if allow_binary && blob.inline().is_some() =>
+                            {
+                                DuckShape::Binary
+                            }
+                            _ => DuckShape::Text,
+                        };
+                        shape = match shape {
+                            None => Some(this),
+                            Some(previous) if previous == this => Some(previous),
+                            // 混族（Text / 非有限浮点 / 超阈值 BLOB）→ 整列按文本，避免推断翻车
+                            Some(_) => return DuckShape::Text,
+                        };
+                    }
+                }
+            }
+            shape.unwrap_or(DuckShape::Text)
+        })
+        .collect()
+}
+
+fn json_cell(
+    rows: &result_panel::store::Rows,
+    nulls: &shared::NullBits,
+    row: usize,
+    column: usize,
+    shape: DuckShape,
+) -> serde_json::Value {
+    use cell::CellValue;
+    let text = rows.text_at(row, column).unwrap_or_default();
+    let cell = rows.cell(row, column);
+    let is_null = cell.map(|value| value.is_null()).unwrap_or(true)
+        || nulls.is_null(row, column, &text);
+    if is_null {
+        return serde_json::Value::Null;
+    }
+    match (shape, cell) {
+        (DuckShape::Number, Some(CellValue::Int(value))) => {
+            serde_json::Value::Number(serde_json::Number::from(*value))
+        }
+        (DuckShape::Number, Some(CellValue::Float(value))) => serde_json::Number::from_f64(*value)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(text)),
+        (DuckShape::Bool, Some(CellValue::Bool(value))) => serde_json::Value::Bool(*value),
+        (DuckShape::Binary, Some(CellValue::Bytes(blob))) => match blob.inline() {
+            Some(bytes) => serde_json::json!({ "$rds_blob_hex": hex_bytes(bytes) }),
+            // 形态已保证内联；这里只防两遍扫描之间被换掉（退回文本，不造空 BLOB）
+            None => serde_json::Value::String(text),
+        },
+        _ => serde_json::Value::String(text),
+    }
+}
+
+/// 字节 → `0x…` 十六进制（BLOB 导出哨兵；与 `BlobRef` 的 wire 只传长度不同，
+/// 这条路径本来就要把字节交给 DuckDB，绕不开一份十六进制文本）。
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(2 + bytes.len() * 2);
+    text.push_str("0x");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+/// 把一份结果编码成**文本**导出正文（CSV / JSON / INSERT / SQL Updates / WHERE）。
 ///
 /// 支持面（如实）：
 /// - CSV / JSON / INSERT / WHERE 子句：纯文本，**本版可导出**；
 /// - SQL Updates：要键列（`ResultEntry::key_columns`），没探测到就回绝——猜键列去 `UPDATE`
 ///   的代价是改错行，宁可不出文件；
-/// - Parquet / XLSX：要走 DuckDB 临时表 + `COPY`（列式 / OOXML 拼不出来），
-///   结果区尚未接这条通道 → 回绝并指出可用的几档。
+/// - Parquet / XLSX 不在本函数：它们走 DuckDB 临时表 + `COPY`（见 `export_result` 的
+///   DuckDB 分支），这里仍回绝，防止有人误调纯编码层拿到空正文。
+///
+/// **导出口径与渲染解耦**：列序取 SQL 结果的逻辑序（`entry.columns`），不看网格调序、
+/// 隐藏列、滚动位置，也不看未提交的编辑 overlay——导出的是这份结果集本身。
+#[cfg(test)]
 pub(crate) fn export_body(
     entry: &ResultEntry,
     format: ExportFormat,
@@ -57,12 +526,7 @@ pub(crate) fn export_body(
         return Err("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string());
     }
     let stem = export::default_table_name(Some(entry.sql.as_str()), index);
-    let file_stem = export::default_file_name(Some(entry.sql.as_str()), index, format);
-    // 默认文件名去掉扩展名（`default_file_name` 已带 `.csv` 之类）
-    let stem_only = file_stem
-        .rsplit_once('.')
-        .map(|(head, _)| head.to_string())
-        .unwrap_or(stem.clone());
+    let stem_only = export_stem(entry, index, format);
 
     let body = match format {
         ExportFormat::Csv | ExportFormat::Json | ExportFormat::WhereClause => {
@@ -81,7 +545,7 @@ pub(crate) fn export_body(
                         .to_string(),
                 );
             };
-            export::encode_rows_at(entry, format, &stem, Some(&key), &entry.rows.matrix_text(), None)
+            export::encode_typed(entry, ExportFormat::SqlUpdates, &stem, Some(&key))
         }
         ExportFormat::Parquet | ExportFormat::Xlsx => {
             return Err(format!(
@@ -190,13 +654,137 @@ fn open_with_default_app(path: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::other("当前平台不支持外部程序打开"))
 }
 
+/// 全量导出的取数事实：只读 SQL 重执行所需的最小一组。
+struct FullFetch {
+    document: editor_model::ids::DocumentId,
+    connection: String,
+    sql: String,
+    key_columns: Option<Vec<String>>,
+}
+
+/// 重执行只读 SQL，取回**全部**结果（引擎闸门 `FetchAllBudget` 仍生效）。
+///
+/// 导出与结果区的抓取是两条路：结果区那 500 行只是窗口；导出要的是 SQL 的完整结果。
+/// 写语句不允许重执行（会二次写入），这条只对只读查询开放（调用方先判 `is_read_only`）。
+fn refetch_full(fetch: FullFetch) -> Result<ResultEntry, String> {
+    use editor_services::sql::executor::SqlGateway;
+
+    let gateway = crate::editor_ports::WorkbenchSqlGateway::new()
+        .map_err(|error| error.message().to_string())?;
+    let outcome = gateway
+        .query_directed(
+            &fetch.connection,
+            &fetch.sql,
+            FetchDirective::everything(),
+        )
+        .map_err(|error| error.message().to_string())?;
+    let (columns, rows, truncated, _fetch) = outcome.table.into_parts();
+    let names: Vec<String> = columns.iter().map(|column| column.name().to_string()).collect();
+    let types: Vec<String> = columns
+        .iter()
+        .map(|column| column.type_name().to_string())
+        .collect();
+    let buffer = Rows::from_matrix(rows);
+    let nulls = buffer.null_bits();
+    let mut entry = ResultEntry::success_cells(
+        fetch.document,
+        fetch.sql,
+        0,
+        truncated,
+        names,
+        buffer,
+    )
+    .with_nulls(nulls)
+    .with_column_types(&types)
+    .with_connection(Some(fetch.connection));
+    entry.key_columns = fetch.key_columns;
+    Ok(entry)
+}
+
+/// 文本档的流式写盘：边编码边写 `BufWriter`，正文不整份驻内存。
+///
+/// 与 [`export_body`] 同一份编码逻辑（那边是“编成 String”，这里写到文件）：
+/// 表格名 / 键列口径一致，调用方只管给路径。
+fn write_text_export(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    index: usize,
+    path: &std::path::Path,
+) -> Result<usize, String> {
+    if !entry.has_grid() {
+        return Err("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string());
+    }
+    let table = export::default_table_name(Some(entry.sql.as_str()), index);
+    let key = match format {
+        ExportFormat::SqlUpdates => {
+            let Some(key) = entry
+                .key_columns
+                .as_ref()
+                .and_then(|columns| RowKey::new(columns.clone()))
+            else {
+                return Err(
+                    "这份结果没拿到键列（哪几列能唯一定位一行），UPDATE 语句不知道 WHERE 什么；\
+                     先刷新一次结果让行定位依据探测跑一遍"
+                        .to_string(),
+                );
+            };
+            Some(key)
+        }
+        _ => None,
+    };
+    let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
+    let mut out = std::io::BufWriter::new(file);
+    export::encode_typed_to(entry, format, &table, key.as_ref(), &mut out)
+        .map_err(|error| error.to_string())?;
+    out.flush().map_err(|error| error.to_string())?;
+    Ok(entry.rows.len())
+}
+
+/// 把一份「无渲染关系」的条目写进目标格式：文本档流式写盘，Parquet / XLSX 走 DuckDB `COPY`。
+fn write_full_export(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    index: usize,
+    path: &std::path::Path,
+) -> Result<usize, String> {
+    if format.is_duckdb_backed() {
+        let duckdb_format = match format {
+            ExportFormat::Parquet => {
+                engine::services::execution_service::DuckDbExportFormat::Parquet
+            }
+            ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
+            _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
+        };
+        let plan = duckdb_export_plan(
+            &entry.rows,
+            &entry.columns,
+            &[],
+            &entry.column_types,
+            format,
+        );
+        let stats = engine::services::execution_service::export_rows_via_duckdb_batched(
+            &plan.columns,
+            &plan.types,
+            entry.rows.len(),
+            plan.batch_rows(),
+            |start, len| duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, start, len),
+            path,
+            duckdb_format,
+            plan.select.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
+        return Ok(stats.rows as usize);
+    }
+    write_text_export(entry, format, index, path)
+}
+
 impl EditorResultHost {
-    /// 导出当前结果集（`Export{format, all}`）：编码 → 选路径 → 一次写盘。
+    /// 导出当前结果集（`Export{format, all}`）：取全量 → 编码 → 选路径 → 一次写盘。
     ///
-    /// `all` 是面板菜单里的「全部」档：那份结果还有未抓取的段时**回绝**——
-    /// 「取全部」按钮虽已接线（刀 1b，`FetchAll` 是独立一条），但导出与取数是两条路，
-    /// 本版导出仍以已抓行为界；先导出已抓到的行才是如实行为，
-    /// 不能把「导出全部」缩水成「导出已抓」还不说。
+    /// 口径（2026-12-02 定稿）：**导出的是 SQL 的结果集本身，与渲染无关**——列序取 SQL 逻辑序，
+    /// 隐藏列 / 列序调整 / 滚动 / 未提交编辑都不影响；结果区没抓到的行也要在文件里，
+    /// 因此只读 SQL 且 `has_more` 时先重执行取全量（[`Self::spawn_full_export`]）。
+    /// 写语句不能重跑（二次写入），那类结果只能以已抓行为界。
     pub(crate) fn export_result(
         &mut self,
         format: ExportFormat,
@@ -205,15 +793,46 @@ impl EditorResultHost {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         let document = self.document(cx);
-        let prepared: Result<(ExportBody, bool), String> = {
+        // 【I】导出口径再收紧：导出的是 **SQL 的结果集本身**，与结果区抓了多少行无关。
+        // 结果区那 500 行只是窗口；只读 SQL 在这里重执行一次取全量（写语句不重跑，见下）。
+        if self.spawn_full_export(document.clone(), format, window, cx) {
+            return;
+        }
+        // 【H】导出口径与渲染解耦：不看网格列序 / 隐藏 / 滚动，列序取 SQL 结果逻辑序
+        // 【G】Parquet / XLSX：结果行灌 DuckDB 临时表 → `COPY` 落盘（不在 UI 线程做）
+        if format.is_duckdb_backed() {
+            self.export_via_duckdb(document, format, all, window, cx);
+            return;
+        }
+        let index = {
             let store = self.store.borrow();
-            let index = store.store().active_index(&document).unwrap_or(0);
+            store.store().active_index(&document).unwrap_or(0)
+        };
+        let prepared: Result<(String, &'static str, bool, ResultEntry), String> = {
+            let store = self.store.borrow();
             match crate::editor_result_exec::active_entry(&store, &document) {
-                Some(entry) => export_body(entry, format, index).map(|body| (body, entry.has_more)),
+                Some(entry) if entry.has_grid() => Ok((
+                    export_stem(entry, index, format),
+                    format.extension(),
+                    entry.has_more,
+                    entry.clone(),
+                )),
+                Some(entry) => {
+                    // 与 `export_body` 的早期回绝同一套口径：没网格 / 没键列就别让用户选路径
+                    if format == ExportFormat::SqlUpdates && entry.key_columns.is_none() {
+                        Err(
+                            "这份结果没拿到键列（哪几列能唯一定位一行），UPDATE 语句不知道 WHERE 什么；\
+                             先刷新一次结果让行定位依据探测跑一遍"
+                                .to_string(),
+                        )
+                    } else {
+                        Err("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string())
+                    }
+                }
                 None => Err("这份文档还没有结果集".to_string()),
             }
         };
-        let (body, has_more) = match prepared {
+        let (stem, extension, has_more, entry) = match prepared {
             Ok(value) => value,
             Err(reason) => {
                 self.panel.update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
@@ -224,8 +843,7 @@ impl EditorResultHost {
             self.panel.update(cx, |panel, cx| {
                 panel.set_notice(
                     Some(
-                        "「导出全部」要先把结果抓全，而这份结果还有未抓取的段（分段取数尚未接入）；\
-                         先导出已抓取的行，或等分段取数接上再试"
+                        "这份结果来自写语句（或没记连接），不能重执行取全量；导出只能以已抓取的行为界"
                             .to_string(),
                     ),
                     cx,
@@ -240,16 +858,16 @@ impl EditorResultHost {
             return;
         };
         // 用户在对话框里取消：`None` → 什么都不写，也不报错（取消不是失败）。
-        let Some(path) = picker(&body.stem, body.extension, window, cx) else {
+        let Some(path) = picker(&stem, extension, window, cx) else {
             return;
         };
-        match std::fs::write(&path, body.body.as_bytes()) {
-            Ok(()) => {
+        match write_text_export(&entry, format, index, &path) {
+            Ok(rows) => {
                 let shown = path.display().to_string();
-                tracing::debug!(path = %shown, rows = body.rows, format = format.label(), "editor: 结果集已导出");
+                tracing::debug!(path = %shown, rows = %rows, format = format.label(), "editor: 结果集已导出");
                 self.panel.update(cx, |panel, cx| {
                     panel.set_notice(
-                        Some(format!("已导出 {} 行 → {shown}", body.rows)),
+                        Some(format!("已导出 {} 行 → {shown}", rows)),
                         cx,
                     );
                 });
@@ -262,6 +880,201 @@ impl EditorResultHost {
                 });
             }
         }
+    }
+
+    /// 【I】只读 SQL 且结果区还有未抓取的段：重执行一次取全量再导出。
+    ///
+    /// 返回 `true` = 这条导出已由这里接管（成功 / 失败都不再走「已抓行」路径）；
+    /// 返回 `false` = 不适用（已抓全 / 写语句 / 没连接），交给原路径。
+    ///
+    /// 为什么写语句不重跑：`INSERT ... RETURNING`、`UPDATE ... RETURNING` 再执行一次会二次写入，
+    /// 用户要的是「这份结果」，不是「再跑一遍」；那类结果只能以已抓行为界，并在提示里说清楚。
+    fn spawn_full_export(
+        &mut self,
+        document: editor_model::ids::DocumentId,
+        format: ExportFormat,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> bool {
+        let prepared = {
+            let store = self.store.borrow();
+            let index = store.store().active_index(&document).unwrap_or(0);
+            match crate::editor_result_exec::active_entry(&store, &document) {
+                Some(entry)
+                    if entry.has_more
+                        && entry.is_read_only()
+                        && entry.has_grid()
+                        && entry.connection.is_some() =>
+                {
+                    Some((
+                        FullFetch {
+                            document: document.clone(),
+                            connection: entry.connection.clone().unwrap_or_default(),
+                            sql: entry.sql.clone(),
+                            key_columns: entry.key_columns.clone(),
+                        },
+                        export_stem(entry, index, format),
+                        index,
+                    ))
+                }
+                _ => None,
+            }
+        };
+        let Some((fetch, stem, index)) = prepared else {
+            return false;
+        };
+        let Some(picker) = self.export_path.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
+            });
+            return true;
+        };
+        let Some(path) = picker(&stem, format.extension(), window, cx) else {
+            // 用户取消：不是错误，不弹提示
+            return true;
+        };
+        let shown = path.display().to_string();
+        tracing::debug!(path = %shown, sql = %fetch.sql, format = format.label(), "editor: 结果集导出改为重执行取全量");
+        let panel = self.panel.clone();
+        let executor = cx.background_executor().clone();
+        let format_for_log = format;
+        cx.spawn(async move |_this, cx| {
+            let job = executor.spawn(async move {
+                let entry = refetch_full(fetch)?;
+                let rows = write_full_export(&entry, format, index, &path)?;
+                Ok::<_, String>((rows, entry.truncated))
+            });
+            let message = match job.await {
+                Ok((rows, truncated)) => {
+                    let tail = if truncated {
+                        "（达到引擎取数上限，结果已截断）"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "已导出 {rows} 行（SQL 全量，{}） → {shown}{tail}",
+                        format_for_log.label()
+                    )
+                }
+                Err(error) => format!("导出失败（{shown}）：{error}"),
+            };
+            let _ = panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
+        })
+        .detach();
+        true
+    }
+
+    /// 【G】Parquet / XLSX：结果行 → DuckDB 临时表 → `COPY` 落盘（后台线程，不在 UI 线程）。
+    ///
+    /// 与文本档的分工：文本档在 UI 线程纯编码 + 一次写；这两档要建表 + 扩展（XLSX），
+    /// 走 `engine` 的 `export_rows_via_duckdb`（临时表成败都收、不静默联网装扩展）。
+    /// **导出口径与渲染解耦**：列序取 SQL 结果逻辑序（不正序过滤），行值 NULL 走 JSON
+    /// `null`；整列同族才给真类型（见 [`duckdb_export_plan`]）；行按批现转现灌，不整份物化。
+    fn export_via_duckdb(
+        &mut self,
+        document: editor_model::ids::DocumentId,
+        format: ExportFormat,
+        all: bool,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let prepared = {
+            let store = self.store.borrow();
+            let index = store.store().active_index(&document).unwrap_or(0);
+            match crate::editor_result_exec::active_entry(&store, &document) {
+                Some(entry) if entry.has_grid() => Some((
+                    entry.rows.clone(),
+                    entry.nulls.clone(),
+                    entry.columns.clone(),
+                    entry.column_types.clone(),
+                    entry.has_more,
+                    export_stem(entry, index, format),
+                    entry.rows.len(),
+                )),
+                _ => None,
+            }
+        };
+        let Some((rows, nulls, columns, column_types, has_more, stem, row_count)) = prepared else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string()),
+                    cx,
+                );
+            });
+            return;
+        };
+        if all && has_more {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(
+                    Some(
+                        "这份结果来自写语句（或没记连接），不能重执行取全量；导出只能以已抓取的行为界"
+                            .to_string(),
+                    ),
+                    cx,
+                );
+            });
+            return;
+        }
+        let Some(picker) = self.export_path.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
+            });
+            return;
+        };
+        let Some(path) = picker(&stem, format.extension(), window, cx) else {
+            return;
+        };
+        let duckdb_format = match format {
+            ExportFormat::Parquet => engine::services::execution_service::DuckDbExportFormat::Parquet,
+            ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
+            // 调用方只在 `is_duckdb_backed` 为真时进来；其余档是编码 bug，不是数据问题
+            _ => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("{} 不走 DuckDB 导出", format.label())), cx);
+                });
+                return;
+            }
+        };
+        let shown = path.display().to_string();
+        let shown_for_log = shown.clone();
+        let panel = self.panel.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_this, cx| {
+            // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
+            let job = executor.spawn(async move {
+                let plan = duckdb_export_plan(
+                    &rows,
+                    &columns,
+                    &[],
+                    &column_types,
+                    format,
+                );
+                let row_count = rows.len();
+                engine::services::execution_service::export_rows_via_duckdb_batched(
+                    &plan.columns,
+                    &plan.types,
+                    row_count,
+                    plan.batch_rows(),
+                    |start, len| duckdb_rows_chunk(&rows, &nulls, &plan, start, len),
+                    &path,
+                    duckdb_format,
+                    plan.select.as_deref(),
+                )
+            });
+            let outcome = job.await;
+            let message = match outcome {
+                Ok(stats) => format!(
+                    "已导出 {} 行 → {shown}（{}，{} ms）",
+                    stats.rows,
+                    format.label(),
+                    stats.elapsed_ms
+                ),
+                Err(error) => format!("导出失败（{shown}）：{error}"),
+            };
+            let _ = panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
+        })
+        .detach();
+        tracing::debug!(path = %shown_for_log, rows = row_count, format = format.label(), "editor: 结果集导出已交给 DuckDB");
     }
 
     /// 取当前结果来源表的外键清单（`LoadReferences`），后台跑、回来回填面板。
@@ -456,7 +1269,10 @@ impl EditorResultHost {
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::{export_body, external_file_name, split_value_name, table_object};
+    use super::{
+        duckdb_export_plan, duckdb_rows_chunk, export_body, external_file_name, split_value_name,
+        table_object, write_text_export,
+    };
     use editor_model::ids::DocumentId;
     use result_panel::export::ExportFormat;
     use result_panel::store::ResultEntry;
@@ -472,6 +1288,32 @@ mod tests {
                 .map(|row| row.into_iter().map(str::to_string).collect())
                 .collect(),
         )
+    }
+
+    /// 【N】流式写盘与「编成 String」逐字节一致：导出正文不再整份驻内存，但内容不能变
+    #[test]
+    fn stream_export_writes_the_same_bytes_as_encode() {
+        let entry = entry(
+            "SELECT * FROM orders",
+            &["id", "name", "note"],
+            vec![
+                vec!["1", "a", ""],
+                vec!["2", "b", "x,y"],
+                vec!["3", "c", "NULL"],
+            ],
+        );
+        let body = export_body(&entry, ExportFormat::Csv, 1).expect("CSV 应当能导出");
+        let path = std::env::temp_dir().join(format!(
+            "rds_stream_export_{}_{}.csv",
+            std::process::id(),
+            std::line!()
+        ));
+        let rows = write_text_export(&entry, ExportFormat::Csv, 1, &path)
+            .expect("流式写盘应当成功");
+        let written = std::fs::read_to_string(&path).expect("读回刚写的文件");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(rows, body.rows, "行数口径一致");
+        assert_eq!(written, body.body, "流式写出的字节与编码器完全一致");
     }
 
     /// CSV 导出：表名从 SQL 里猜、扩展名按格式给、正文按展示文本逐行
@@ -490,6 +1332,260 @@ mod tests {
         assert!(body.body.contains("1,a"));
     }
 
+    /// 【G】DuckDB 导出的行：按显示列序、NULL 走 JSON null、整列同族给真类型
+    #[test]
+    fn duckdb_rows_follow_view_order_and_keep_nulls() {
+        use cell::CellValue;
+        use result_panel::store::Rows;
+        use shared::Value;
+        // 文本入口（历史回执）：值全按 Text 收 → 数值列也是 VARCHAR
+        let entry = entry(
+            "SELECT * FROM orders",
+            &["id", "name", "note"],
+            vec![vec!["1", "a", "NULL"], vec!["2", "b", "note"]],
+        )
+        .with_nulls(shared::NullBits::from_values(&[
+            vec![
+                Value::Text("1".to_string()),
+                Value::Text("a".to_string()),
+                Value::Null,
+            ],
+            vec![
+                Value::Text("2".to_string()),
+                Value::Text("b".to_string()),
+                Value::Text("note".to_string()),
+            ],
+        ]));
+        let plan = duckdb_export_plan(
+            &entry.rows,
+            &entry.columns,
+            &[2, 0, 1],
+            &[],
+            ExportFormat::Csv,
+        );
+        let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, 0, entry.rows.len());
+        assert_eq!(plan.columns, vec!["note", "id", "name"], "列名按显示序");
+        assert_eq!(plan.types, vec!["VARCHAR", "VARCHAR", "VARCHAR"], "全文本列不给假类型");
+        assert_eq!(rows[0][0], serde_json::Value::Null, "真 NULL → JSON null");
+        assert_eq!(rows[0][1], serde_json::Value::String("1".to_string()));
+        assert_eq!(rows[1][0], serde_json::Value::String("note".to_string()));
+        assert_eq!(rows[1][2], serde_json::Value::String("b".to_string()));
+
+        // typed 入口：整列 Int → JSON number（Parquet / XLSX 里是真数值）
+        let typed = ResultEntry::success_cells(
+            DocumentId::new("d2"),
+            "SELECT * FROM t".to_string(),
+            3,
+            false,
+            vec!["n".to_string(), "s".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Int(10), CellValue::Text("x".to_string())],
+                vec![CellValue::Int(9), CellValue::Null],
+            ]),
+        );
+        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &[], ExportFormat::Csv);
+        let rows = duckdb_rows_chunk(&typed.rows, &typed.nulls, &plan, 0, typed.rows.len());
+        assert_eq!(plan.types, vec!["BIGINT", "VARCHAR"], "Int 列真类型");
+        assert_eq!(rows[0][0], serde_json::json!(10), "Int 落 JSON number");
+        assert_eq!(rows[1][1], serde_json::Value::Null, "typed NULL 也是 null");
+        assert_eq!(rows[0][1], serde_json::Value::String("x".to_string()));
+    }
+
+    /// 类型保真：驱动声明了 DECIMAL / 时间类型、值又是规范文本 → COPY 前按类型 CAST；
+    /// 值不规矩（千分位）就整列回落 VARCHAR，不让导出失败、也不让 DuckDB 静默舍入。
+    #[test]
+    fn duckdb_plan_casts_declared_types_only_when_values_fit() {
+        use cell::CellValue;
+        use result_panel::store::Rows;
+
+        let typed = ResultEntry::success_cells(
+            DocumentId::new("d3"),
+            "SELECT amount, d, t, ts FROM t".to_string(),
+            4,
+            false,
+            vec![
+                "amount".to_string(),
+                "d".to_string(),
+                "t".to_string(),
+                "ts".to_string(),
+            ],
+            Rows::from_matrix(vec![
+                vec![
+                    CellValue::Text("12.34".to_string()),
+                    CellValue::Text("2026-07-02".to_string()),
+                    CellValue::Text("10:00:00".to_string()),
+                    CellValue::Text("2026-07-02 10:00:00+00".to_string()),
+                ],
+                vec![
+                    CellValue::Text("0.50".to_string()),
+                    CellValue::Null,
+                    CellValue::Null,
+                    CellValue::Text("2026-07-02 11:30:00.123+00".to_string()),
+                ],
+            ]),
+        )
+        .with_column_types(&[
+            "numeric(10,2)".to_string(),
+            "date".to_string(),
+            "time".to_string(),
+            "timestamptz".to_string(),
+        ]);
+        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &typed.column_types, ExportFormat::Parquet);
+        let select = plan.select.as_deref().expect("四列都能无损 CAST");
+        assert!(select.contains("CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\""));
+        assert!(select.contains("CAST(\"d\" AS DATE) AS \"d\""));
+        assert!(select.contains("CAST(\"t\" AS TIME) AS \"t\""));
+        assert!(select.contains("CAST(\"ts\" AS TIMESTAMPTZ) AS \"ts\""));
+        assert_eq!(
+            plan.types,
+            vec!["VARCHAR", "VARCHAR", "VARCHAR", "VARCHAR"],
+            "临时表仍是文本，CAST 只发生在 COPY 的投影里"
+        );
+
+        // 千分位（PG money / 本地化文本）不是规范十进制 → 整列不 CAST
+        let dirty = ResultEntry::success_cells(
+            DocumentId::new("d4"),
+            "SELECT amount FROM t".to_string(),
+            1,
+            false,
+            vec!["amount".to_string()],
+            Rows::from_matrix(vec![vec![CellValue::Text("1,234.00".to_string())]]),
+        )
+        .with_column_types(&["numeric(10,2)".to_string()]);
+        let plan = duckdb_export_plan(&dirty.rows, &dirty.columns, &[], &dirty.column_types, ExportFormat::Parquet);
+        assert!(plan.select.is_none(), "值放不进 DECIMAL 就保留 VARCHAR");
+
+        // 整数位超过声明精度也不能 CAST（否则 123456789.00 会在 DECIMAL(10,2) 静默舍入）
+        let overflow = ResultEntry::success_cells(
+            DocumentId::new("d5"),
+            "SELECT amount FROM t".to_string(),
+            1,
+            false,
+            vec!["amount".to_string()],
+            Rows::from_matrix(vec![vec![CellValue::Text("123456789.00".to_string())]]),
+        )
+        .with_column_types(&["numeric(10,2)".to_string()]);
+        let plan = duckdb_export_plan(&overflow.rows, &overflow.columns, &[], &overflow.column_types, ExportFormat::Parquet);
+        assert!(plan.select.is_none(), "放不下就不 CAST");
+    }
+
+    /// 【Z】JSON 列只在 Parquet 档 CAST 成 JSON：值必须逐个能被 serde_json 解析；
+    /// XLSX 没有 JSON 语义，仍是文本；有一格脏文本就整列不 CAST。
+    #[test]
+    fn json_columns_cast_only_for_parquet_and_valid_values() {
+        use cell::CellValue;
+        use result_panel::store::Rows;
+
+        let entry = ResultEntry::success_cells(
+            DocumentId::new("d8"),
+            "SELECT doc FROM t".to_string(),
+            1,
+            false,
+            vec!["doc".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Text("{\"a\":1}".to_string())],
+                vec![CellValue::Text("[1,2]".to_string())],
+                vec![CellValue::Null],
+            ]),
+        )
+        .with_column_types(&["json".to_string()]);
+        let plan = duckdb_export_plan(
+            &entry.rows,
+            &entry.columns,
+            &[],
+            &entry.column_types,
+            ExportFormat::Parquet,
+        );
+        assert!(plan
+            .select
+            .as_deref()
+            .is_some_and(|select| select.contains("CAST(\"doc\" AS JSON) AS \"doc\"")));
+
+        let xlsx = duckdb_export_plan(
+            &entry.rows,
+            &entry.columns,
+            &[],
+            &entry.column_types,
+            ExportFormat::Xlsx,
+        );
+        assert!(xlsx.select.is_none(), "XLSX 不给 JSON 逻辑类型");
+
+        let dirty = ResultEntry::success_cells(
+            DocumentId::new("d9"),
+            "SELECT doc FROM t".to_string(),
+            1,
+            false,
+            vec!["doc".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Text("{\"a\":1}".to_string())],
+                vec![CellValue::Text("{bad".to_string())],
+            ]),
+        )
+        .with_column_types(&["json".to_string()]);
+        let plan = duckdb_export_plan(
+            &dirty.rows,
+            &dirty.columns,
+            &[],
+            &dirty.column_types,
+            ExportFormat::Parquet,
+        );
+        assert!(plan.select.is_none(), "一格脏 JSON 就让整列保留 VARCHAR");
+    }
+
+    /// 【W2】BLOB 只在 Parquet 档按真二进制导出：临时表声明 `BLOB`、行值走十六进制哨兵；
+    /// XLSX 档仍按文本（扩展不认 BLOB），混族列也退回文本。
+    #[test]
+    fn blob_columns_export_as_binary_only_for_parquet() {
+        use cell::{BlobRef, CellValue};
+        use result_panel::store::Rows;
+
+        let entry = ResultEntry::success_cells(
+            DocumentId::new("d6"),
+            "SELECT payload FROM t".to_string(),
+            1,
+            false,
+            vec!["payload".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Bytes(BlobRef::new(vec![1, 2, 3]))],
+                vec![CellValue::Null],
+            ]),
+        );
+        let binary = duckdb_export_plan(&entry.rows, &entry.columns, &[], &[], ExportFormat::Parquet);
+        assert_eq!(binary.types, vec!["BLOB"]);
+        assert!(binary.binary, "含 BLOB 的计划要降批量");
+        assert_eq!(binary.batch_rows(), 64);
+        let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &binary, 0, entry.rows.len());
+        assert_eq!(
+            rows[0][0],
+            serde_json::json!({ "$rds_blob_hex": "0x010203" }),
+            "字节按十六进制过桥，不落成「(3 字节)」"
+        );
+        assert_eq!(rows[1][0], serde_json::Value::Null);
+
+        // XLSX 档不允许 BLOB：同一份值声明 VARCHAR，走文本口径
+        let text = duckdb_export_plan(&entry.rows, &entry.columns, &[], &[], ExportFormat::Xlsx);
+        assert_eq!(text.types, vec!["VARCHAR"]);
+        assert!(!text.binary);
+        assert_eq!(text.batch_rows(), 10_000);
+
+        // BLOB 与文本混排 → 不是纯二进制列，整列退回文本
+        let mixed = ResultEntry::success_cells(
+            DocumentId::new("d7"),
+            "SELECT payload FROM t".to_string(),
+            1,
+            false,
+            vec!["payload".to_string()],
+            Rows::from_matrix(vec![
+                vec![CellValue::Bytes(BlobRef::new(vec![1]))],
+                vec![CellValue::Text("x".to_string())],
+            ]),
+        );
+        let plan = duckdb_export_plan(&mixed.rows, &mixed.columns, &[], &[], ExportFormat::Parquet);
+        assert_eq!(plan.types, vec!["VARCHAR"], "混族不硬塞 BLOB");
+        assert!(!plan.binary);
+    }
+
+
     /// INSERT 用源表名（猜不出时回退 `result_N`），不产出空文件
     #[test]
     fn insert_falls_back_to_result_index_name() {
@@ -507,7 +1603,8 @@ mod tests {
     #[test]
     fn sql_updates_requires_key_columns() {
         let mut entry = entry("SELECT * FROM orders", &["id", "name"], vec![vec!["1", "a"]]);
-        let refused = export_body(&entry, ExportFormat::SqlUpdates, 1).expect_err("缺键必须回绝");
+        let refused = export_body(&entry, ExportFormat::SqlUpdates, 1)
+            .expect_err("缺键必须回绝");
         assert!(refused.contains("键列"), "回绝理由要说清缺什么：{refused}");
         entry.key_columns = Some(vec!["id".to_string()]);
         let body = export_body(&entry, ExportFormat::SqlUpdates, 1).expect("有键就能出");

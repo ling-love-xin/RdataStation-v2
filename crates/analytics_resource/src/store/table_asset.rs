@@ -418,6 +418,42 @@ impl AnalyticsResourceStore {
             .map_err(|error| tav_err("select_snapshot", error))
     }
 
+    /// 写快照的存在性状态，并把 `verified_at` 记成这次核对的时刻。
+    ///
+    /// 设计口径（`table-asset-snapshot-design.md` §3.1-4 / §7.10）：物理表缺失时**先落
+    /// `missing`**，读取再明确报错；物理表回来（例如误删后从备份恢复）也要能回到 `live`。
+    /// 状态是唯一权威，调用方不要凭读到的旧行猜。
+    pub async fn set_snapshot_state(
+        &self,
+        snapshot_id: &str,
+        state: SnapshotState,
+    ) -> Result<(), CoreError> {
+        let conn = self.get_conn().await?;
+        Self::set_snapshot_state_on(conn.inner()?, snapshot_id, state)
+    }
+
+    /// 事务内版本：供需要原子改状态的调用方复用。
+    pub(crate) fn set_snapshot_state_on(
+        conn: &rusqlite::Connection,
+        snapshot_id: &str,
+        state: SnapshotState,
+    ) -> Result<(), CoreError> {
+        let now = Utc::now().to_rfc3339();
+        let affected = conn
+            .execute(
+                "UPDATE table_snapshots SET state = ?1, verified_at = ?2 WHERE snapshot_id = ?3",
+                rusqlite::params![state.as_str(), &now, snapshot_id],
+            )
+            .map_err(|error| tav_err("set_snapshot_state", error))?;
+        if affected == 0 {
+            return Err(tav_err(
+                "set_snapshot_state",
+                format!("快照 {snapshot_id} 不存在，无法记录状态"),
+            ));
+        }
+        Ok(())
+    }
+
     /// 某资产的版本链（升序）。
     pub async fn table_asset_versions(
         &self,
@@ -647,6 +683,10 @@ impl AnalyticsResourceStore {
     }
 
     /// 按 manifest 找一份项目可达快照（同内容复用，避免重复 CTAS）。
+    ///
+    /// 只交出「可用」的快照：`state = 'live'`（没有被标记/发现缺失）且
+    /// `gc_candidate_at IS NULL`（没进 GC 候选、随时会被 DROP）。缺后一条会把快照
+    /// 复用成一个刚提交就可能指向空表的版本。
     pub async fn table_snapshot_for_manifest(
         &self,
         manifest_id: &str,
@@ -660,6 +700,7 @@ impl AnalyticsResourceStore {
                        state, created_at, verified_at
                 FROM table_snapshots
                 WHERE manifest_id = ? AND instance = ? AND state = 'live'
+                  AND gc_candidate_at IS NULL
                 ORDER BY created_at ASC
                 LIMIT 1
                 "#,
@@ -1041,6 +1082,49 @@ mod tests {
         assert_eq!(
             store.snapshot_version_refs(&snapshot_id).await.expect("refs"),
             1
+        );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// 可复用快照的挑选判据：`live` 且**没进 GC 候选**。
+    ///
+    /// 漏掉 `gc_candidate_at IS NULL` 时，归档/再归档会把一张「已判定无引用、到期就要
+    /// 被 DROP」的快照当成复用目标，新版本刚提交就可能指向一张被 GC 清掉的表。
+    #[tokio::test]
+    async fn manifest_lookup_skips_gc_candidates() {
+        let (store, dir) = crate::tests::create_test_store().await;
+        let asset_id = seeded_asset(&store).await;
+        let v1 = bundle(&asset_id, 1, 10, "v1").await;
+        let manifest_id = v1.manifest.manifest_id.clone();
+        let snapshot_id = v1.snapshot.snapshot_id.clone();
+        store.commit_table_version(&v1).await.expect("v1");
+
+        let reusable = store
+            .table_snapshot_for_manifest(&manifest_id, SnapshotInstance::Project)
+            .await
+            .expect("lookup");
+        assert!(reusable.is_some(), "未进候选的快照应可复用");
+
+        // GC 已把它标成候选：到期就会 DROP 物理表。
+        {
+            let conn = store.get_conn().await.expect("conn");
+            conn.inner()
+                .expect("inner")
+                .execute(
+                    "UPDATE table_snapshots SET gc_candidate_at = ?1 WHERE snapshot_id = ?2",
+                    rusqlite::params!["2026-12-01T00:00:00+00:00", &snapshot_id],
+                )
+                .expect("mark candidate");
+        }
+
+        let reusable = store
+            .table_snapshot_for_manifest(&manifest_id, SnapshotInstance::Project)
+            .await
+            .expect("lookup");
+        assert!(
+            reusable.is_none(),
+            "已进 GC 候选的快照不能再被选来复用（它随时会被 DROP）"
         );
 
         std::fs::remove_dir_all(dir).ok();

@@ -615,7 +615,9 @@ pub(crate) fn enabled_drivers_of_type(drivers: &[Driver], type_id: &str) -> Vec<
 mod capability;
 mod fields;
 mod files;
+mod form;
 mod net_summary;
+mod password_gen;
 mod password_strength;
 mod ref_picker;
 mod summary;
@@ -623,6 +625,7 @@ mod summary;
 pub(crate) use net_summary::{network_route_view, NetHopView, NetRouteView};
 #[cfg(test)]
 pub(crate) use ref_picker::RefEntry;
+pub(crate) use password_gen::{generate_password, DEFAULT_LEN};
 pub(crate) use password_strength::password_strength_meter;
 pub(crate) use ref_picker::{
     auth_ref_entries, network_ref_entries, ref_field_ui, RefField, RefModalLabels,
@@ -633,4 +636,5 @@ mod tests;
 pub(crate) use capability::*;
 pub(crate) use fields::*;
 pub(crate) use files::*;
+pub(crate) use form::*;
 pub(crate) use summary::*;

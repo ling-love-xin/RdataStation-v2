@@ -354,13 +354,15 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
         .id("conn-side-panel")
         // 测试快照：矩阵测试断言侧栏与内容区「同底」（两列等高才谈得上“布局恒定”）。
         .test_support()
-        .w(rems(crate::ui::DIALOG_SIDEBAR_WIDTH))
+        // 宽度不在这里定：左列是可拖动的 `ResizablePanel`（宽由 `conn-body-split` 的
+        // `ResizableState` 持有，用户拖动 / 双击复位都改它）。这里只填满自己的面板槽，
+        // 拖宽时内部列表与搜索框跟着长——写死宽度会让面板槽与内容对不上。
+        .w_full()
         // 与右列同高：行高由外层两列行给定（`helpers::dialog_row_height`），两列各自填满。
         // 侧栏不自己定高——否则类型树条目数会反过来决定对话框高度；
         // `min_h_0` 让内容超出时走内部滚动，而不是把侧栏撞得比行高还高。
         .h_full()
         .min_h_0()
-        .flex_shrink_0()
         .v_flex()
         // 搜索框 → 暂存区 → 数据源类型 三段紧贴（0 间隔），只用底色区分层级。
         .gap_0()
@@ -399,3 +401,73 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
         ))
 }
 
+/// 左列可拖范围：下限 `DIALOG_SIDEBAR_MIN_WIDTH`，上限 = **两列行宽的 2/5**。
+///
+/// `container` 取自 `ResizablePanelGroup` 的实测宽（`ResizableState::container_size()`，
+/// 由组每帧 `on_prepaint` 写入）；首帧还没有测量值时按默认宽的 2 倍兜底——默认宽
+/// （12.5rem）恰好落在这个范围里，所以第一帧不会被夹变形。
+///
+/// 上限随行宽变化而不是写死像素：对话框窄到 700px 时 2/5 = 280px，宽到 980px 时 = 392px，
+/// 用户拖到的位置由 `ResizableState` 记住，窗口变化后仍受新上限夹住（`size_range` 会
+/// 在拖动与布局两侧同时生效）。
+pub(crate) fn side_panel_width_range(
+    font_size: gpui_kit::Pixels,
+    container: gpui_kit::Pixels,
+) -> std::ops::Range<gpui_kit::Pixels> {
+    let floor = font_size * crate::ui::DIALOG_SIDEBAR_MIN_WIDTH;
+    let nominal = font_size * crate::ui::DIALOG_SIDEBAR_WIDTH;
+    let measured = container > gpui_kit::Pixels::default();
+    let ceiling = if measured {
+        container * crate::ui::DIALOG_SIDEBAR_MAX_RATIO
+    } else {
+        nominal * 2.
+    };
+    // `Range` 反了会让整个拖动失效（`resize_panel_at_handle` 的 `clamp` 会 panic 在
+    // `assert!(start <= end)` 上），所以极窄行时把上限抬到下限。
+    // 不用 `.max()`：`Pixels` 是 f32 包装，拿不到 `Ord`。
+    let ceiling = if ceiling < floor { floor } else { ceiling };
+    floor..ceiling
+}
+
+#[cfg(test)]
+mod tests {
+    // 只引被测函数与常量：`use super::*` 会把整块对话框组件的 glob 展开进测试模块，
+    // 命中 rustc 的 `#[test]` 展开递归上限（error: recursion limit reached）。
+    use super::side_panel_width_range;
+    use crate::ui;
+    use gpui_kit::Pixels;
+
+    fn font() -> Pixels {
+        Pixels::from(16.)
+    }
+
+    /// 2/5 是**行宽的比例**，不是固定像素：行宽变化时上限跟着走。
+    #[test]
+    fn width_range_caps_at_two_fifths_of_the_row() {
+        let wide = side_panel_width_range(font(), Pixels::from(1000.));
+        assert_eq!(wide.start, Pixels::from(ui::DIALOG_SIDEBAR_MIN_WIDTH * 16.));
+        assert_eq!(wide.end, Pixels::from(400.));
+
+        let narrow = side_panel_width_range(font(), Pixels::from(700.));
+        assert_eq!(narrow.end, Pixels::from(280.));
+
+        // 默认宽（12.5rem = 200px）在两种行宽下都落在范围内。
+        let nominal = Pixels::from(ui::DIALOG_SIDEBAR_WIDTH * 16.);
+        for range in [wide, narrow] {
+            assert!(range.start <= nominal && nominal <= range.end, "{range:?}");
+        }
+    }
+
+    /// 首帧（尚未测量）与极窄行两种边界：范围必须非空，且容得下默认宽。
+    #[test]
+    fn width_range_survives_unmeasured_and_tiny_containers() {
+        let nominal = Pixels::from(ui::DIALOG_SIDEBAR_WIDTH * 16.);
+
+        let unmeasured = side_panel_width_range(font(), Pixels::default());
+        assert!(unmeasured.start <= nominal && nominal <= unmeasured.end);
+
+        let tiny = side_panel_width_range(font(), Pixels::from(100.));
+        assert_eq!(tiny.start, tiny.end, "上限不得低于下限：{tiny:?}");
+        assert_eq!(tiny.start, Pixels::from(ui::DIALOG_SIDEBAR_MIN_WIDTH * 16.));
+    }
+}

@@ -875,6 +875,28 @@ pub(crate) fn manager_panel_ui(
                 if spec.required {
                     row = row.child(div().text_xs().text_color(theme.colors.danger).child("*"));
                 }
+                // 认证档案的「密码」行：给一个生成器入口。只填输入框、不落库
+                // （保存仍由 `upsert_manager_item` 交给 `encrypt_auth_data` 加密）。
+                if kind == ManagerKind::Auth && spec.key == "password" {
+                    let input_entity = input.clone();
+                    let notify_gen = notify.clone();
+                    row = row.child(
+                        Button::new("mgr-gen-password")
+                            .secondary()
+                            .compact()
+                            .label(tr("生成"))
+                            .tooltip(tr(
+                                "生成 20 位随机口令：大小写字母、数字、符号各至少一位",
+                            ))
+                            .on_click(move |_, window, app| {
+                                let pwd = generate_password(DEFAULT_LEN);
+                                input_entity.update(app, |state, cx| {
+                                    state.set_value(pwd, window, cx)
+                                });
+                                notify_gen(app);
+                            }),
+                    );
+                }
                 fields_block = fields_block.child(row);
             }
             if !net_rows.is_empty() {

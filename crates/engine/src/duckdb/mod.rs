@@ -11,7 +11,6 @@
 //! - `transfer/` 数据导入导出（import_export）
 //! - `temp_table/` 临时表域（temp_table + analysis 分析用临时表生命周期）
 //! - `search/` 全文检索（fts）
-//! - `snapshot/` 快照与备份
 //! - `extension/` DuckDB 扩展插件接口（plugin，历史遗留：`PluginManager` 零生产调用，
 //!   只有自身测试在用——待下一刀清理）
 //! - `extensions/` DuckDB 扩展的**准入与登记**（2026-11-14 新增）。与 2026-09-19 删掉的
@@ -45,7 +44,6 @@ mod manager;
 mod metrics;
 mod probe;
 mod search;
-pub mod snapshot;
 pub mod temp_table;
 pub mod transfer;
 
@@ -73,7 +71,6 @@ pub use metrics::{DuckDBMetrics, MetricsSnapshot};
 // `temp_table::*` 带出 `temp_table` / `analysis` 模块（外部 `engine::duckdb::analysis::*` 路径）。
 pub use extension::*;
 pub use probe::*;
-pub use snapshot::*;
 pub use temp_table::*;
 pub use transfer::*;
 // 全文检索（fts）：原 `pub use fts::FTSManager` 导出到 duckdb 根，目录化后经 search 通配保真

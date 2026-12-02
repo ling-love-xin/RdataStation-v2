@@ -94,11 +94,598 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
+/// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短
+const ROWS_AT_BATCH: usize = 500;
+
+/// **结果集落表**（D 档原语）：一份结果写进 `tmp_q_` 临时表，之后按 `rowid` 窗口读。
+///
+/// 与 [`materialize_rows`] 的差别是**增量**：建表、逐批追加、按窗口取，不必先把
+/// 全量行攒在内存里交给引擎。Rust 侧因此可以只留可见窗口，而不是整份结果。
+///
+/// 为什么窗口读钉 `rowid` 而不是 `LIMIT/OFFSET`：`OFFSET` 在无 `ORDER BY` 时会从表头
+/// 扫到偏移处，50 万 × 20 的表尾部一页已到 13.9 ms（容量探针），贴死一帧预算；
+/// `rowid` 区间只取目标块（同探针 5–7 ms）。`rowid` 不保证业务行序，但结果集是
+/// **只追加、不删除**的，插入序就是 `rowid` 序。
+///
+/// 回收责任在建表方：结果集被替换 / 丢弃时 [`Self::drop_table`]，项目切换 / 关闭时
+/// 走管理器清场（前缀 `tmp_q_` 已登记，TTL / 上限照旧生效）。
+#[derive(Debug, Clone)]
+pub struct ResultSpill {
+    /// 裸表名（带 `tmp_q_` 前缀，面板展示 / 登记用）
+    table: String,
+    /// 限定名（`rds_tmp."…"`，插入 / 查询用）
+    target: String,
+    /// 列名（排序 / 筛选 / 去重要按名引号引用，不靠下标猜）
+    columns: Vec<String>,
+}
+
+impl ResultSpill {
+    /// 建一张空表；列类型由调用方给（空 / 缺省落 `VARCHAR`，不猜）。
+    pub fn create(
+        columns: &[String],
+        types: &[String],
+        description: &str,
+        owner: &str,
+    ) -> Result<Self, CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let table = DuckDbService::create_temp_table_shell(
+            &mut conn, columns, types, description, owner,
+        )?;
+        let target = crate::duckdb::temp_table::qualified(&table);
+        Ok(Self {
+            table,
+            target,
+            columns: columns.to_vec(),
+        })
+    }
+
+    /// 裸表名（`tmp_q_…`）
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// 追加一批行（空批直接返回，不打断流）
+    pub fn append(&self, rows: &[Vec<serde_json::Value>]) -> Result<(), CoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        DuckDbService::insert_json_rows(&mut conn, &self.target, self.columns.len(), rows)
+    }
+
+    /// 追加一批 **typed** 行（面板侧生产接线用：`Rows::window` 出来的 `CellValue` 直接灌表）
+    ///
+    /// 类型口径与 `duckdb_value_to_cell` 互为反方向：`Int/Float/Bool/Text/Null` 原样，
+    /// 非有限浮点与 `Bytes` 落成文本（JSON 载不了 `NaN` / 二进制），列声明类型仍按
+    /// `create` 时给的 `types`——需要真二进制的列请走导出侧的 Parquet 路径，不走这里。
+    pub fn append_row_cells(&self, rows: &[Vec<cell::CellValue>]) -> Result<(), CoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let json: Vec<Vec<serde_json::Value>> = rows
+            .iter()
+            .map(|row| row.iter().map(cell_to_json).collect())
+            .collect();
+        self.append(&json)
+    }
+
+    /// 当前总行数（落表后是真值来源，调用方不必自己计数）
+    pub fn row_count(&self) -> Result<usize, CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!("SELECT count(*) FROM {}", self.target),
+        )?;
+        rows.first()
+            .and_then(|row| row.first())
+            .and_then(serde_json::Value::as_u64)
+            .map(|count| count as usize)
+            .ok_or_else(|| invalid(format!("count(*) 不是整数: {rows:?}")))
+    }
+
+    /// 按行号窗口取 `len` 行（`start` 越过末尾就返回空，不报错）
+    pub fn window(&self, start: usize, len: usize) -> Result<Vec<Vec<serde_json::Value>>, CoreError> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = start.saturating_add(len);
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!(
+                "SELECT * FROM {} WHERE rowid >= {start} AND rowid < {end} ORDER BY rowid",
+                self.target
+            ),
+        )?;
+        Ok(rows)
+    }
+
+    /// 同 [`Self::window`]，但每格是 typed `CellValue`（回填结果集必须走这条）。
+    ///
+    /// JSON 窗口只能"内容不丢"：BLOB 会变 `0x…` 文本、`NaN` 会变 `NULL`。这条走
+    /// [`DuckDbService::query_duckdb_typed`]，保住类型语义，供面板的窗口读使用。
+    pub fn window_typed(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> Result<Vec<Vec<cell::CellValue>>, CoreError> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = start.saturating_add(len);
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb_typed(
+            &mut conn,
+            &format!(
+                "SELECT * FROM {} WHERE rowid >= {start} AND rowid < {end} ORDER BY rowid",
+                self.target
+            ),
+        )?;
+        Ok(rows)
+    }
+
+    /// **按任意 rowid 列表批量取行**（sorted / filtered 视图的渲染窗口走这条）。
+    ///
+    /// 排序 / 筛选只回 rowid 列表后，可见窗口是**离散行号**，连续区间查询覆盖不了：
+    /// 一条 `WHERE rowid IN (…)` 批量取，按入参顺序回填，缺失位给 `None`（不报错，
+    /// 让调用方自己决定是补空行还是收缩视图）。
+    ///
+    /// 分批上限 [`ROWS_AT_BATCH`]，避免 SQL 文本过长；`ids` 为空直接返回空。
+    pub fn rows_at_typed(
+        &self,
+        ids: &[usize],
+    ) -> Result<Vec<Option<Vec<cell::CellValue>>>, CoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<Option<Vec<cell::CellValue>>> = Vec::with_capacity(ids.len());
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+
+        for chunk in ids.chunks(ROWS_AT_BATCH) {
+            let list = chunk
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT rowid, * FROM {} WHERE rowid IN ({list})",
+                self.target
+            );
+            let (_, rows) = DuckDbService::query_duckdb_typed(&mut conn, &sql)?;
+            let mut by_id: std::collections::HashMap<usize, Vec<cell::CellValue>> =
+                std::collections::HashMap::with_capacity(rows.len());
+            for mut row in rows {
+                let id = match row.first() {
+                    Some(cell::CellValue::Int(id)) if *id >= 0 => *id as usize,
+                    _ => continue,
+                };
+                row.remove(0);
+                by_id.insert(id, row);
+            }
+            for id in chunk {
+                out.push(by_id.remove(id));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 定向回收（幂等；前缀守卫在 `drop_temp_table` 里）
+    pub fn drop_table(self) -> Result<(), CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        crate::duckdb::temp_table::drop_temp_table(&conn, TempTableSource::Query, &self.table)
+    }
+
+    /// **落表模式的排序**：只回 `rowid` 列表，不搬行。
+    ///
+    /// 面板拿它构造 `view_to_data` 映射即可，不必为排序把全量行读进内存。
+    /// NULL 统一排最后（ASC / DESC 都是），再以 `rowid` 升序做稳定兜底——
+    /// 同值行的相对次序与插入序一致，翻页不会跳。
+    ///
+    /// 注意口径：这是 **DuckDB 的排序语义**（文本 collation、混合族比较与内存模式的
+    /// T/U 刀比较器不同）。只在"结果已落表"这一档启用，内存模式仍走原比较器。
+    pub fn row_ids_ordered(
+        &self,
+        column: usize,
+        descending: bool,
+    ) -> Result<Vec<usize>, CoreError> {
+        let name = self.column_name(column)?;
+        let direction = if descending { "DESC" } else { "ASC" };
+        let sql = format!(
+            "SELECT rowid FROM {} ORDER BY {} {} NULLS LAST, rowid ASC",
+            self.target,
+            crate::duckdb::temp_table::quote_ident(name),
+            direction
+        );
+        self.row_ids_of(&sql)
+    }
+
+    /// **全列一起的"包含"匹配**（网格全局筛选词：一个词卡所有列）。
+    ///
+    /// `WHERE lower(c1) LIKE ? ESCAPE '\' OR lower(c2) …` —— 与内存 `row_matches`
+    /// 同口径（小写后子串、通配符按字面），返回 rowid 升序。
+    pub fn row_ids_matching_any(&self, needle: &str) -> Result<Vec<usize>, CoreError> {
+        if self.columns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", escape_like(&needle.to_lowercase()));
+        let conditions: Vec<String> = self
+            .columns
+            .iter()
+            .map(|name| {
+                format!(
+                    "lower(CAST({} AS VARCHAR)) LIKE ? ESCAPE '\\'",
+                    crate::duckdb::temp_table::quote_ident(name)
+                )
+            })
+            .collect();
+        let sql = format!(
+            "SELECT rowid FROM {} WHERE {} ORDER BY rowid",
+            self.target,
+            conditions.join(" OR ")
+        );
+
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| invalid(format!("筛选准备失败: {e}")))?;
+        let owned: Vec<String> = (0..self.columns.len()).map(|_| pattern.clone()).collect();
+        let params: Vec<&dyn duckdb::types::ToSql> = owned
+            .iter()
+            .map(|p| p as &dyn duckdb::types::ToSql)
+            .collect();
+        let mut rows = stmt
+            .query(&params[..])
+            .map_err(|e| invalid(format!("筛选执行失败: {e}")))?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| invalid(format!("筛选取行失败: {e}")))?
+        {
+            ids.push(
+                row.get::<_, i64>(0)
+                    .map_err(|e| invalid(format!("rowid 读取失败: {e}")))? as usize,
+            );
+        }
+        Ok(ids)
+    }
+
+    /// 列数（面板防线：排序 / 筛选列号越界时不下推）
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// **落表模式的列筛选**：按"包含"匹配，只回 `rowid` 列表。
+    ///
+    /// 与内存筛选同口径：两边 `lower` 后做子串包含（非 ASCII 走 Unicode 小写），
+    /// `%` / `_` / `\` 按字面匹配（不当通配符）。
+    pub fn row_ids_matching(
+        &self,
+        column: usize,
+        needle: &str,
+    ) -> Result<Vec<usize>, CoreError> {
+        let name = self.column_name(column)?;
+        let sql = format!(
+            "SELECT rowid FROM {} WHERE lower(CAST({} AS VARCHAR)) LIKE ? ESCAPE '\\' ORDER BY rowid",
+            self.target,
+            crate::duckdb::temp_table::quote_ident(name)
+        );
+        let pattern = format!("%{}%", escape_like(&needle.to_lowercase()));
+
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let mut stmt = conn.prepare(&sql).map_err(|e| {
+            invalid(format!("筛选准备失败: {e}"))
+        })?;
+        let params: [&dyn duckdb::types::ToSql; 1] = [&pattern];
+        let mut rows = stmt
+            .query(&params[..])
+            .map_err(|e| invalid(format!("筛选执行失败: {e}")))?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| invalid(format!("筛选取行失败: {e}")))? {
+            ids.push(row.get::<_, i64>(0).map_err(|e| invalid(format!("rowid 读取失败: {e}")))? as usize);
+        }
+        Ok(ids)
+    }
+
+    /// **落表模式的列去重取值**：按首次出现顺序（`min(rowid)`），最多 `limit` 个。
+    ///
+    /// 与内存口径一致：值按复制口径文本（`CellValue::as_text`，NULL 落空串）去重。
+    pub fn distinct_values(
+        &self,
+        column: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let name = self.column_name(column)?;
+        let sql = format!(
+            "SELECT min(rowid) AS first_rowid, CAST({} AS VARCHAR) AS value FROM {} \
+             GROUP BY value ORDER BY first_rowid ASC LIMIT {limit}",
+            crate::duckdb::temp_table::quote_ident(name),
+            self.target
+        );
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb_typed(&mut conn, &sql)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.into_iter().nth(1))
+            .map(|value| value.as_text())
+            .collect())
+    }
+
+    fn column_name(&self, column: usize) -> Result<&str, CoreError> {
+        self.columns
+            .get(column)
+            .map(String::as_str)
+            .ok_or_else(|| invalid(format!("列号 {column} 越界（共 {} 列）", self.columns.len())))
+    }
+
+    fn row_ids_of(&self, sql: &str) -> Result<Vec<usize>, CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb_typed(&mut conn, sql)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.into_iter().next())
+            .filter_map(|value| match value {
+                cell::CellValue::Int(id) if id >= 0 => Some(id as usize),
+                _ => None,
+            })
+            .collect())
+    }
+}
+
+/// `CellValue` → JSON（落表灌数用）。
+///
+/// `Int / Float / Bool / Text / Null` 原样；`NaN / ±Inf` 与 `Bytes` 落文本——JSON 载不了
+/// 非有限浮点与二进制，列声明类型仍按建表时给的 `types`，读回时走
+/// [`duckdb_value_to_cell`](crate::services::duckdb_service::duckdb_value_to_cell) 的规范文本。
+pub fn cell_to_json(value: &cell::CellValue) -> serde_json::Value {
+    use cell::CellValue;
+    use serde_json::Value as Json;
+    match value {
+        CellValue::Null => Json::Null,
+        CellValue::Int(int) => Json::from(*int),
+        CellValue::Float(float) if float.is_finite() => Json::from(*float),
+        CellValue::Float(float) => Json::String(float.to_string()),
+        CellValue::Bool(flag) => Json::from(*flag),
+        CellValue::Text(text) => Json::String(text.clone()),
+        CellValue::Bytes(_) => Json::String(value.as_text()),
+    }
+}
+
+/// LIKE 通配符转义：`\` / `%` / `_` 按字面匹配（配合 SQL 里的 `ESCAPE '\'`）
+fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use crate::services::duckdb_service::DuckDbService;
+
     use super::{
-        list_insight_samples, list_result_sets, materialize_rows, open_for_result_set,
+        list_insight_samples, list_result_sets, materialize_rows, open_for_result_set, ResultSpill,
     };
+
+    /// 落表原语：增量追加、`rowid` 窗口读、NULL 保真、定向回收。
+    #[test]
+    fn spill_appends_incrementally_and_windows_by_rowid() {
+        let columns: Vec<String> = ["id", "name", "score", "active"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE", "BOOLEAN"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill", "test").expect("建落表");
+        assert!(spill.table().starts_with("tmp_q_"), "实际 {}", spill.table());
+        assert_eq!(spill.row_count().expect("空表计数"), 0);
+
+        spill
+            .append(&[
+                vec![json!(1), json!("a"), json!(1.5), json!(true)],
+                vec![json!(2), json!(null), json!(2.5), json!(false)],
+            ])
+            .expect("第一批");
+        spill
+            .append(&[vec![json!(3), json!("c"), json!(3.5), json!(true)]])
+            .expect("第二批");
+        assert_eq!(spill.row_count().expect("追加后计数"), 3);
+
+        // 窗口跨批边界：插入序 = rowid 序
+        let first = spill.window(0, 2).expect("首页");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[1][0], json!(2));
+        assert_eq!(first[1][1], json!(null), "NULL 落表后仍是 NULL");
+        let tail = spill.window(2, 2).expect("末页");
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0][0], json!(3));
+        assert!(spill.window(10, 5).expect("越界窗口").is_empty(), "越过末尾 = 空");
+
+        spill.drop_table().expect("回收");
+        assert!(
+            !list_result_sets().expect("列表").iter().any(|name| name.starts_with("tmp_q_spill")),
+            "回收后不该还在结果集列表里"
+        );
+    }
+
+    /// 按任意 rowid 列表取行：按入参顺序回填，缺失位 `None`（sorted 视图的渲染窗口）
+    #[test]
+    fn spill_rows_at_keeps_requested_order() {
+        let columns: Vec<String> = ["id", "name"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill-rows-at", "test").expect("建落表");
+        spill
+            .append(&[
+                vec![json!(1), json!("Alpha")],
+                vec![json!(2), json!("beta")],
+                vec![json!(3), json!("50%")],
+            ])
+            .expect("追加");
+
+        let rows = spill.rows_at_typed(&[2, 0, 9]).expect("按 id 取行");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].as_ref().map(|r| r[1].as_text()), Some("50%".to_string()));
+        assert_eq!(rows[1].as_ref().map(|r| r[1].as_text()), Some("Alpha".to_string()));
+        assert!(rows[2].is_none(), "越界 id 必须是 None，不能补错行");
+
+        // 升序 rowid 列表原样访问：与 window_typed 的内容一致
+        let ids = spill.row_ids_ordered(1, false).expect("升序");
+        let rows = spill.rows_at_typed(&ids).expect("按排序 id 取行");
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(Option::is_some));
+
+        spill.drop_table().expect("回收");
+    }
+
+    /// 落表模式的排序 / 筛选 / 去重：只回 rowid，不搬行；NULL 固定排最后。
+    #[test]
+    fn spill_orders_filters_and_distincts_by_rowid() {
+        let columns: Vec<String> = ["id", "name", "score"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR", "DOUBLE"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill-order", "test").expect("建落表");
+        spill
+            .append(&[
+                vec![json!(1), json!("Alpha"), json!(2.0)],
+                vec![json!(2), json!("beta"), json!(1.0)],
+                vec![json!(3), json!("50%"), json!(3.0)],
+                vec![json!(4), json!(null), json!(null)],
+                vec![json!(5), json!("alpha"), json!(2.0)],
+            ])
+            .expect("追加");
+
+        // 升序：1.0(2) → 2.0(1,5，同值按 rowid) → 3.0(3) → NULL(4)
+        assert_eq!(
+            spill.row_ids_ordered(2, false).expect("升序"),
+            vec![1, 0, 4, 2, 3]
+        );
+        // 降序：NULL 仍最后
+        assert_eq!(
+            spill.row_ids_ordered(2, true).expect("降序"),
+            vec![2, 0, 4, 1, 3]
+        );
+
+        // 筛选大小写不敏感；`%` 是字面，不当通配符
+        assert_eq!(spill.row_ids_matching(1, "alpha").expect("筛 alpha"), vec![0, 4]);
+        assert_eq!(spill.row_ids_matching(1, "50%").expect("筛 50%"), vec![2]);
+        assert!(spill.row_ids_matching(1, "zzz").expect("无命中").is_empty());
+
+        // 去重按首次出现顺序；NULL 落空串
+        assert_eq!(
+            spill.distinct_values(1, 3).expect("去重"),
+            vec!["Alpha".to_string(), "beta".to_string(), "50%".to_string()]
+        );
+
+        spill.drop_table().expect("回收");
+    }
+
+    /// typed 窗口：BLOB 回读必须还是真字节，`NaN` 不能落成 NULL。
+    #[test]
+    fn typed_window_keeps_blob_bytes_and_non_finite_floats() {
+        let columns: Vec<String> = ["id", "score", "payload"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "DOUBLE", "BLOB"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill-typed", "test").expect("建落表");
+        spill
+            .append(&[vec![
+                json!(1),
+                json!(1.5),
+                json!({"$rds_blob_hex": "0x616263"}),
+            ]])
+            .expect("追加带 BLOB 的行");
+
+        let typed = spill.window_typed(0, 1).expect("typed 窗口");
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0][0], cell::CellValue::Int(1));
+        assert_eq!(typed[0][1], cell::CellValue::Float(1.5));
+        let cell::CellValue::Bytes(blob) = &typed[0][2] else {
+            panic!("BLOB 必须回读成 Bytes，实际 {:?}", typed[0][2]);
+        };
+        assert_eq!(blob.inline(), Some(&b"abc"[..]), "真字节要保住");
+        spill.drop_table().expect("回收");
+
+        // NaN 不能走 JSON 回读（会变 NULL），必须用 typed 通道
+        let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+        let mut conn = duckdb.lock().expect("锁");
+        let (_, rows) = DuckDbService::query_duckdb_typed(
+            &mut conn,
+            "SELECT 'NaN'::DOUBLE AS f, 'abc'::BLOB AS b, NULL::VARCHAR AS n",
+        )
+        .expect("typed 查询");
+        let cell::CellValue::Float(value) = rows[0][0] else {
+            panic!("NaN 必须是 Float，实际 {:?}", rows[0][0]);
+        };
+        assert!(value.is_nan(), "NaN 要保留，不能落 NULL");
+        assert_eq!(
+            rows[0][2],
+            cell::CellValue::Null,
+            "SQL NULL 才是 Null"
+        );
+    }
 
     #[test]
     fn materialized_result_set_is_a_registered_tmp_q_table() {

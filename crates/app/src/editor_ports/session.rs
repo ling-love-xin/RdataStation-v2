@@ -88,8 +88,10 @@ pub fn saved_from_row(row: EditorContext) -> SavedDoc {
 
 /// 新栈快照 → 库行
 ///
-/// 结果集六列（`result_*`）一律落"没存过"的形：空串 + 高度写语义默认 20.0。**不落旧值
+/// 结果集六列（`result_*`）填"没存过"的形：空串 + 高度写语义默认 20.0。**不落旧值
 /// 的拷贝**——快照里根本没有这些字段，这不是"丢了"，是本模块不参与结果集那一层。
+/// 落库侧（`WorkbenchContextStore::save_editor_context`）对这些列改走 upsert：
+/// 只在**新建行**时写这些默认值，更新既有行时原样保留，旧写者留下的布局不会被抹掉。
 pub fn row_from_saved(doc: &SavedDoc) -> EditorContext {
     EditorContext {
         id: doc.key.clone(),

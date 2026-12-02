@@ -87,6 +87,17 @@ impl ResultGridDelegate {
         self.conflict = conflict;
     }
 
+    /// 【所有权 C4】编辑 overlay（数据行 / 数据列 → 改后值；`None` = 置为真 NULL）
+    ///
+    /// 面板每次投影从权威变更集重建（[`crate::changes::ChangeSet::overlay`]）；
+    /// 基座 `rows` 不动——渲染 / 复制取 "overlay 优先，否则基座"。
+    pub fn set_edits(&mut self, edits: Vec<(usize, usize, Option<cell::CellValue>)>) {
+        self.edits = edits
+            .into_iter()
+            .map(|(row, column, value)| ((row, column), value))
+            .collect();
+    }
+
     /// 这一格是不是脏的（视图行序 + 组件列序 → 数据行 / 数据列比较）
     pub(crate) fn is_dirty(&self, row_ix: usize, col_ix: usize) -> bool {
         // 【P2-4】转置是只读视图，没有待提交的变更
@@ -165,8 +176,8 @@ impl ResultGridDelegate {
         let column = self.data_column(col_ix - 1);
         let original = self
             .row_cell_text(view_row, col_ix)
-            .unwrap_or_default()
-            .to_string();
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default();
         self.editing = Some(CellEdit {
             view_row,
             reference,

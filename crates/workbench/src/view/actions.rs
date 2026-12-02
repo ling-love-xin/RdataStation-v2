@@ -222,9 +222,34 @@ impl WorkbenchView {
         let auth_panel = domain_panel(ManagerKind::Auth);
         let network_panel = domain_panel(ManagerKind::Network);
         let env_panel = domain_panel(ManagerKind::Env);
-        // 没有第四个「密钥来源」面板：`scope-and-reuse-rules.md` §9 U2 定不做第四类资源
-        // （凭据只经认证档案解析 `kss://auth/<id>/<field>`），配置中心整页上的第四格
-        // 是加密档选择而非可复用资源，不进设置侧栏。
+        // 第四叶「密钥来源」：同一个 `ConfigCenterPage` 的加密档正文。建页后立刻
+        // `open_vault()`，`render_body` 随即走 vault 分支（档案域的三格统计只对档案有意义，
+        // 不进这一叶）。`kind` 只为构造页面，不影响这一叶的渲染。
+        // 它是**全局设置入口**，不是可复用资源（§9 U2 的 2026-12-03 备注）。
+        let vault_panel: settings::settings_page::PanelRenderWithNotify = {
+            let slot: Rc<RefCell<Option<Rc<ConfigCenterPage>>>> = Rc::new(RefCell::new(None));
+            let root = project_root.clone();
+            Rc::new(move |window, cx, notify| {
+                let page = {
+                    let mut guard = slot.borrow_mut();
+                    match guard.as_ref() {
+                        Some(page) => page.clone(),
+                        None => {
+                            let page = Rc::new(ConfigCenterPage::new(
+                                ManagerKind::Auth,
+                                root.clone(),
+                                &mut *window,
+                                &mut *cx,
+                            ));
+                            page.open_vault();
+                            *guard = Some(page.clone());
+                            page
+                        }
+                    }
+                };
+                page.render_body(notify, window, cx)
+            })
+        };
         let host = SettingsHost {
             on_open_cache,
             on_open_log_dir,
@@ -237,6 +262,7 @@ impl WorkbenchView {
             auth_panel: Some(auth_panel),
             network_panel: Some(network_panel),
             env_panel: Some(env_panel),
+            vault_panel: Some(vault_panel),
         };
         // 独立窗口：`TitleBar::window_options()` 提供原生标题栏（拖拽 + 系统窗口控制），
         // 经 `cx.open_window` 挂到新窗口；窗口根由 `base::Root` 包一层（对话框层宿主）。

@@ -2,8 +2,8 @@
 
 use rds_editor_model::channel::ExecChannel;
 use rds_editor_model::result::{
-    CellValue, Column, Envelope, ExecMeta, Outcome, Placement, ResultKind, RichData, RichOutput,
-    Stream, StreamChunk, TableData,
+    BlobRef, CellValue, Column, Envelope, ExecMeta, Outcome, Placement, ResultKind, RichData,
+    RichOutput, Stream, StreamChunk, TableData,
 };
 
 fn columns(names: &[(&str, &str)]) -> Vec<Column> {
@@ -43,7 +43,7 @@ fn cell_values_render_the_value_not_a_debug_dump() {
     assert_eq!(CellValue::Float(1.25).as_text(), "1.25");
     assert_eq!(CellValue::Bool(true).as_text(), "true");
     assert_eq!(CellValue::Text("a b".into()).as_text(), "a b");
-    assert_eq!(CellValue::Bytes(3).as_text(), "(3 字节)");
+    assert_eq!(CellValue::Bytes(BlobRef::from_len(3)).as_text(), "(3 字节)");
 }
 
 #[test]

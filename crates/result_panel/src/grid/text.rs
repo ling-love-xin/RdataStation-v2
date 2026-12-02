@@ -5,11 +5,12 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
 use super::delegate::ResultGridDelegate;
-use super::stats::{ColumnStats, column_stats_from_values_with, column_stats_with, stats_from_fact};
+use super::stats::{ColumnStats, column_stats_from_values_with, stats_from_fact};
 use crate::ports::FindCriteria;
 use crate::rowset::RowRef;
 use crate::ui;
 use ::shared::string::{tsv_cell, tsv_row};
+use std::borrow::Cow;
 use std::ops::Range;
 impl ResultGridDelegate {
     /// 单元格文案：首列是行号，其余按 `col_ix - 1` 取数据
@@ -21,32 +22,56 @@ impl ResultGridDelegate {
             return self.row_label(row_ix);
         }
         self.row_cell_text(row_ix, col_ix)
+            .map(Cow::into_owned)
             .unwrap_or_default()
-            .to_string()
     }
 
     /// 【C8c】这一格（视图行 / 视图列）是不是真 NULL —— 渲染 / 量宽共用这一条
     ///
     /// 真值档：底层行按 validity 位图（字符串 `"NULL"` 不是 NULL）；
-    /// 本地行 / 数组子行 / 转置视图 / 行号槽没有真值来源，退回文本判据（`NullBits::is_null`
+    /// 转置视图按锚定行该列的真值；编辑 overlay 置 NULL 以 overlay 为准；
+    /// 本地行 / 数组子行 / 行号槽没有真值来源，退回文本判据（`NullBits::is_null`
     /// 自带回落，越界也不 panic）。
     pub fn cell_is_null(&self, row_ix: usize, col_ix: usize, text: &str) -> bool {
-        if self.transposed || Self::is_row_number(col_ix) {
+        if Self::is_row_number(col_ix) {
             return text == ::shared::NULL_TEXT;
         }
+        // 【P2-4】转置视图：第 1 列是列名（没有真值），其余格取锚定行该列的真值；
+        // 编辑 overlay 优先（与正向视图同一口径）
+        if self.transposed {
+            let Some(data_col) = self.transpose_columns().get(row_ix).copied() else {
+                return text == ::shared::NULL_TEXT;
+            };
+            if col_ix == 1 {
+                return text == ::shared::NULL_TEXT;
+            }
+            return match self.transpose_row {
+                RowRef::Data(data_ix) => match self.edits.get(&(data_ix, data_col)) {
+                    Some(edit) => edit.is_none(),
+                    None => self.nulls.is_null(data_ix, data_col, text),
+                },
+                _ => text == ::shared::NULL_TEXT,
+            };
+        }
         let column = self.data_column(col_ix - 1);
+        // 【所有权 C4】编辑 overlay 里"置为 NULL"的格子：真值以 overlay 为准（基座不动）
+        if let Some(RowRef::Data(data_ix)) = self.row_ref(row_ix) {
+            if let Some(edit) = self.edits.get(&(data_ix, column)) {
+                return edit.is_none();
+            }
+        }
         match self.row_ref(row_ix) {
             Some(RowRef::Data(data_ix)) => self.nulls.is_null(data_ix, column, text),
             _ => text == ::shared::NULL_TEXT,
         }
     }
 
-    /// 这一格的文本（**只借不拷**；`#` 行号槽与不存在的格都是 `None`）
+    /// 这一格的文本（**文本格借出、数值格现格式化**；`#` 行号槽与不存在的格都是 `None`）
     ///
-    /// “这一格是什么”只此一份：`cell()` 画它、结果内查找搜它、将来类型化导出也读它。
+    /// “这一格是什么”只此一份：`cell()` 画它、结果内查找搜它、复制 / 导出读它。
     /// 行号槽不在这里（它不是一个数据格：显示的是视图行号，而视图行号由渲染现算）。
-    /// 底层行从 `rows` 取，本地行从本地快照取（同一列序，不含隐藏列换算在这里完成）。
-    pub(crate) fn row_cell_text(&self, row_ix: usize, col_ix: usize) -> Option<&str> {
+    /// 底层行从 `rows`（typed `Rows`）取，本地行从本地快照取（同一列序，不含隐藏列换算在这里完成）。
+    pub(crate) fn row_cell_text(&self, row_ix: usize, col_ix: usize) -> Option<Cow<'_, str>> {
         // 【P2-4】转置视图：单元格是「字段名 / 值」，走转置投影
         if self.transposed {
             return self.transpose_cell(row_ix, col_ix);
@@ -56,8 +81,18 @@ impl ResultGridDelegate {
         }
         let column = self.data_column(col_ix - 1);
         match self.row_ref(row_ix)? {
-            RowRef::Data(data_ix) => self.rows.get(data_ix)?.get(column).map(String::as_str),
-            RowRef::Local(id) => self.local_cell(id, column),
+            RowRef::Data(data_ix) => {
+                // 【所有权 C4】编辑 overlay 优先：基座不动，改后的值在这里盖一层
+                if let Some(value) = self.edits.get(&(data_ix, column)) {
+                    return Some(match value {
+                        // 置为真 NULL：文本口径是空串，显示由 null 占位（`cell_is_null` 认 overlay）
+                        None => Cow::Borrowed(""),
+                        Some(value) => Cow::Owned(value.as_text()),
+                    });
+                }
+                self.data_text_cow(data_ix, column)
+            }
+            RowRef::Local(id) => self.local_cell(id, column).map(Cow::Borrowed),
             // 【刀3 / 分层 2026-11-27】数组子行：只有被展开的那一列有值（其它列空白，
             // 对齐 `SpreadsheetPresentation.getCellValue:2571` 的 `DBDVoid.INSTANCE`）
             RowRef::ArrayChild { key, index, .. } => {
@@ -65,7 +100,10 @@ impl ResultGridDelegate {
                 if expansion.column != column {
                     return None;
                 }
-                expansion.values.get(index).map(String::as_str)
+                expansion
+                    .values
+                    .get(index)
+                    .map(|value| Cow::Borrowed(value.as_str()))
             }
         }
     }
@@ -124,7 +162,7 @@ impl ResultGridDelegate {
             let Some(text) = self.row_cell_text(row, col) else {
                 continue;
             };
-            if let Some(range) = matcher.find_in(text) {
+            if let Some(range) = matcher.find_in(text.as_ref()) {
                 return Some(ResultMatch { row, col, range });
             }
         }
@@ -151,7 +189,7 @@ impl ResultGridDelegate {
             for col in 1..=columns {
                 if self
                     .row_cell_text(row, col)
-                    .is_some_and(|text| matcher.matches(text))
+                    .is_some_and(|text| matcher.matches(text.as_ref()))
                 {
                     count += 1;
                 }
@@ -193,7 +231,7 @@ impl ResultGridDelegate {
             let Some(text) = self.row_cell_text(row, col) else {
                 continue;
             };
-            if let Some(range) = matcher.find_in(text) {
+            if let Some(range) = matcher.find_in(text.as_ref()) {
                 return Some(ResultMatch { row, col, range });
             }
         }
@@ -222,10 +260,8 @@ impl ResultGridDelegate {
                         continue;
                     }
                     self.rows
-                        .get(data_ix)
-                        .and_then(|row| row.get(column))
-                        .map(String::as_str)
-                        .map(tsv_cell)
+                        .text_cow(data_ix, column)
+                        .map(|text| tsv_cell(text.as_ref()))
                         .unwrap_or_default()
                 }
                 RowRef::Local(id) => self
@@ -266,9 +302,8 @@ impl ResultGridDelegate {
                 }
                 Some(
                     self.rows
-                        .get(data_ix)
-                        .and_then(|row| row.get(column))
-                        .cloned()
+                        .text_cow(data_ix, column)
+                        .map(Cow::into_owned)
                         .unwrap_or_default(),
                 )
             })
@@ -295,9 +330,8 @@ impl ResultGridDelegate {
                 }
                 Some(
                     self.rows
-                        .get(data_ix)
-                        .and_then(|row| row.get(column))
-                        .cloned()
+                        .text_cow(data_ix, column)
+                        .map(Cow::into_owned)
                         .unwrap_or_default(),
                 )
             })
@@ -326,12 +360,10 @@ impl ResultGridDelegate {
             }
             let text = self
                 .rows
-                .get(data_ix)
-                .and_then(|row| row.get(column))
-                .map(String::as_str)
-                .unwrap_or("");
-            flags.push(self.nulls.is_null(data_ix, column, text));
-            values.push(text.to_string());
+                .text_cow(data_ix, column)
+                .unwrap_or(Cow::Borrowed(""));
+            flags.push(self.nulls.is_null(data_ix, column, text.as_ref()));
+            values.push(text.into_owned());
         }
         (values, flags)
     }
@@ -363,22 +395,22 @@ impl ResultGridDelegate {
     /// 【C8d2】矩阵口径列统计（表头菜单 / 列统计弹窗用）：与 [`Self::column_stats`]
     /// 同一基（`rows` 全量数据行，含被删行），NULL 走 validity 位图。
     pub fn column_stats_matrix(&self, column: usize) -> ColumnStats {
-        column_stats_with(&self.rows, column, &self.column_null_flags(column))
+        let values: Vec<String> = (0..self.data_len())
+            .map(|data_ix| self.data_text_at(data_ix, column).unwrap_or_default())
+            .collect();
+        column_stats_from_values_with(&values, Some(&self.column_null_flags(column)))
     }
 
     /// 【C8d2】某数据列的 NULL 位图，按 `rows` 数据行（含被删行）对齐——
     /// 给只拿得到 `&delegate.rows` 的矩阵口径统计（表头 / 右键菜单 / 统计弹窗）用。
     /// 本地行 / 数组子行不在 `rows` 里，不占位。
     pub fn column_null_flags(&self, column: usize) -> Vec<bool> {
-        (0..self.rows.len())
+        (0..self.data_len())
             .map(|data_ix| {
                 let text = self
-                    .rows
-                    .get(data_ix)
-                    .and_then(|row| row.get(column))
-                    .map(String::as_str)
-                    .unwrap_or("");
-                self.nulls.is_null(data_ix, column, text)
+                    .data_text_cow(data_ix, column)
+                    .unwrap_or(Cow::Borrowed(""));
+                self.nulls.is_null(data_ix, column, text.as_ref())
             })
             .collect()
     }
@@ -403,12 +435,10 @@ impl ResultGridDelegate {
             }
             let text = self
                 .rows
-                .get(data_ix)
-                .and_then(|row| row.get(column))
-                .map(String::as_str)
-                .unwrap_or("");
-            flags.push(self.nulls.is_null(data_ix, column, text));
-            values.push(text.to_string());
+                .text_cow(data_ix, column)
+                .unwrap_or(Cow::Borrowed(""));
+            flags.push(self.nulls.is_null(data_ix, column, text.as_ref()));
+            values.push(text.into_owned());
         }
         (values, flags)
     }
@@ -446,7 +476,8 @@ impl ResultGridDelegate {
         match reference {
             RowRef::Data(data_ix) => visible
                 .into_iter()
-                .filter_map(|d| self.rows.get(data_ix)?.get(d).cloned())
+                .filter_map(|d| self.data_text_cow(data_ix, d))
+                .map(Cow::into_owned)
                 .collect(),
             RowRef::Local(id) => self
                 .local
@@ -479,15 +510,14 @@ impl ResultGridDelegate {
     /// 真值档读位图（字符串 `"NULL"` 不是 NULL）；退化档退回文本判据（`NullBits::is_null`
     /// 自带回落）。右击「复制整行为 JSON / INSERT」拿它与列名 / 值一并对齐。
     pub(crate) fn visible_null_flags(&self, data_ix: usize) -> Vec<bool> {
-        let row = self.rows.get(data_ix);
         self.view_column_indices()
             .into_iter()
             .map(|d| {
-                let text = row
-                    .and_then(|cells| cells.get(d))
-                    .map(String::as_str)
-                    .unwrap_or_default();
-                self.nulls.is_null(data_ix, d, text)
+                let text = self
+                    .rows
+                    .text_cow(data_ix, d)
+                    .unwrap_or(Cow::Borrowed(""));
+                self.nulls.is_null(data_ix, d, text.as_ref())
             })
             .collect()
     }

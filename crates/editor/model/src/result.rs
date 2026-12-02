@@ -62,7 +62,7 @@ impl ResultKind {
 /// **定义已搬到 `rds-cell`**（只依赖 serde 的小 crate）：结果面板不得反向依赖编辑器，
 /// 两边要共用同一套格式化规则就只能把类型放在更低处。这里 `pub use` 保持公开面不变
 /// （`editor_model::result::CellValue` 照旧可用），显示口径也仍然只有一份。
-pub use cell::CellValue;
+pub use cell::{BlobRef, CellValue, BLOB_INLINE_LIMIT};
 
 /// 列定义：只带显示所需的两项（类型名来自驱动，不做类型归一）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

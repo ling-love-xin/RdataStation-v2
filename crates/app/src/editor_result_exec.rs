@@ -27,7 +27,7 @@ use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
 use gpui_kit::{App, Window};
 use result_panel::changes::{
-    commit_deletes_rows, commit_inserts_rows, commit_updates_rows, ChangeSet,
+    commit_deletes_cells, commit_inserts_rows, commit_updates_cells, ChangeSet,
 };
 use result_panel::export::table_from_sql;
 use result_panel::ports::ResultRequest;
@@ -552,11 +552,11 @@ pub fn build_commit(
         let Some(key) = entry.row_key() else {
             return Err("这份结果没有主键/唯一键，无法定位要更新的行".to_string());
         };
-        let updates = commit_updates_rows(
+        let updates = commit_updates_cells(
             &table,
             &key,
             &entry.columns,
-            &entry.rows.matrix_text(),
+            &entry.rows,
             // 真 NULL 位图随条目给到生成器（main 侧 C8c）：键值与 SET 值判 NULL 都以它为准
             Some(&entry.nulls),
             &pending,
@@ -584,7 +584,14 @@ pub fn build_commit(
         }
         // 键列已在列里，生成器此时只可能因为"键值全 NULL"报错——那些行一条也定位不到，
         // 如实计进跳过，其余类别照常提交
-        match commit_deletes_rows(&table, &key, &entry.columns, &entry.rows.matrix_text(), &deleted) {
+        match commit_deletes_cells(
+            &table,
+            &key,
+            &entry.columns,
+            &entry.rows,
+            Some(&entry.nulls),
+            &deleted,
+        ) {
             Ok(generated) => {
                 statements.push(generated.sql.trim_end().to_string());
                 skipped += generated.skipped;

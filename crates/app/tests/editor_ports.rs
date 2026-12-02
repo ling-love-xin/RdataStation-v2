@@ -583,7 +583,7 @@ fn sql_bridge_maps_engine_values_to_cells_and_pads_missing_column_types() {
     // NULL 与空串必须分得开；二进制只留长度
     assert_eq!(cell(Value::Null), editor_model::result::CellValue::Null);
     assert_eq!(cell(Value::Text(String::new())), editor_model::result::CellValue::Text(String::new()));
-    assert_eq!(cell(Value::Bytes(vec![1, 2, 3])), editor_model::result::CellValue::Bytes(3));
+    assert_eq!(cell(Value::Bytes(vec![1, 2, 3])), editor_model::result::CellValue::Bytes(editor_model::result::BlobRef::new(vec![1, 2, 3])));
 }
 
 #[test]

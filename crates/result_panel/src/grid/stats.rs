@@ -34,6 +34,8 @@ pub fn column_stats(rows: &[Vec<String>], column: usize) -> ColumnStats {
 
 /// 【C8d2】整列统计（**真值档**）：`null_flags[index]` 给第 `index` 行该格是不是 NULL
 /// （validity 位图）。字符串 `"NULL"` 在真值档里是一个值，计进 `count`、参与数值 / 文本比较。
+/// 生产路径已走逐格 typed 访问器，这里只剩测试在用。
+#[cfg(test)]
 pub fn column_stats_with(rows: &[Vec<String>], column: usize, null_flags: &[bool]) -> ColumnStats {
     let values: Vec<String> = rows
         .iter()

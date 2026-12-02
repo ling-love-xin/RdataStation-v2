@@ -13,6 +13,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cell::CellValue;
+
 use crate::export::{RowKey, cell_literal, is_null_cell, quote_ident};
 use crate::rowset::LocalRow;
 
@@ -175,6 +177,26 @@ impl ChangeSet {
         self.cells
             .iter()
             .filter(|change| change.status == CellChangeStatus::Pending)
+            .collect()
+    }
+
+    /// 【所有权 C4】编辑 overlay 投影：**所有状态**的变更（Pending / Committed / Conflict）
+    /// 各自的「改后的值」，交给网格按"overlay 优先、否则基座"显示。
+    ///
+    /// 为什么包含 Committed：提交成功只代表库里写进去了，本仓的基座（`ResultEntry.rows`）
+    /// 不动、等重查刷新——不把已提交的值继续摆在 overlay 上，格子会在提交瞬间"弹回旧值"。
+    /// `None` = 这一格被置为真 NULL（`edited_null`），显示走 null 占位，不是字面 `NULL`。
+    pub fn overlay(&self) -> Vec<(usize, usize, Option<CellValue>)> {
+        self.cells
+            .iter()
+            .map(|change| {
+                let value = if change.edited_null {
+                    None
+                } else {
+                    Some(CellValue::Text(change.edited.clone()))
+                };
+                (change.row, change.column, value)
+            })
             .collect()
     }
 
@@ -363,6 +385,24 @@ pub fn commit_updates_rows(
     nulls: Option<&::shared::NullBits>,
     pending_by_row: &BTreeMap<usize, Vec<&CellChange>>,
 ) -> Result<CommitUpdates, String> {
+    // 兼容入口（测试 / 手工矩阵）：转成 typed 容器再走同一份生成逻辑。
+    // 生产侧请直接用 [`commit_updates_cells`]，别为了几条 UPDATE 先把整份行字符串化。
+    let buffer = crate::store::Rows::from_text(rows.to_vec());
+    commit_updates_cells(table, key, columns, &buffer, nulls, pending_by_row)
+}
+
+/// 与 [`commit_updates_rows`] 同一条，但直接读 typed `Rows`（**只取待改那几行的键值**）。
+///
+/// 为什么要有这一条：写回只需要 `pending_by_row` 里那几行，旧入口却要求调用方先把
+/// **整份结果** `matrix_text()` 一份——1M 行 × 20 列就是几百 MB，只为读几十个键值。
+pub fn commit_updates_cells(
+    table: &str,
+    key: &RowKey,
+    columns: &[String],
+    rows: &crate::store::Rows,
+    nulls: Option<&::shared::NullBits>,
+    pending_by_row: &BTreeMap<usize, Vec<&CellChange>>,
+) -> Result<CommitUpdates, String> {
     if pending_by_row.is_empty() {
         return Err("没有待提交的变更".to_string());
     }
@@ -374,22 +414,26 @@ pub fn commit_updates_rows(
     })?;
 
     let target = quote_ident(table);
-    // 【C8c】这一格是不是 NULL：有真值位图（`nulls` + 数据行号）就只读位图，
-    // 没有（`None`，如测试 / 手工组装）才退回文本判据。缺格（`None`）一律按 NULL：
-    // 那一格确实没有值可写。
-    let is_null_at = |row: usize, ix: usize, cell: Option<&str>| match (nulls, cell) {
-        (_, None) => true,
-        (None, Some(text)) => is_null_cell(Some(text)),
-        (Some(bits), Some(text)) => bits.is_null(row, ix, text),
+    // 【C8c】这一格是不是 NULL：typed 载体先认 `CellValue::Null`；文本 / 位图档再按位图判
+    // （`Unknown` 退回文本判据）。缺格（`None`）一律按 NULL：那一格确实没有值可写。
+    let is_null_at = |row: usize, ix: usize, cell: Option<&str>| -> bool {
+        if matches!(rows.cell(row, ix), Some(CellValue::Null)) {
+            return true;
+        }
+        match (nulls, cell) {
+            (_, None) => true,
+            (None, Some(text)) => is_null_cell(Some(text)),
+            (Some(bits), Some(text)) => bits.is_null(row, ix, text),
+        }
     };
     let mut lines = Vec::with_capacity(pending_by_row.len());
     let mut per_line = Vec::with_capacity(pending_by_row.len());
     let mut skipped = 0usize;
     for (row, changes) in pending_by_row {
         // 键列原值：从数据行取（键列下标在结果列里；行比列短 / 缺格按 NULL 处理）
-        let key_missing = key_ix.iter().any(|ix| {
-            is_null_at(*row, *ix, rows.get(*row).and_then(|r| r.get(*ix)).map(String::as_str))
-        });
+        let key_missing = key_ix
+            .iter()
+            .any(|ix| is_null_at(*row, *ix, rows.grid_text_cow(*row, *ix).as_deref()));
         if key_missing {
             skipped += 1;
             continue;
@@ -414,7 +458,8 @@ pub fn commit_updates_rows(
         let predicate = key_ix
             .iter()
             .map(|ix| {
-                let value = rows[*row].get(*ix).map(String::as_str);
+                let text = rows.grid_text_cow(*row, *ix);
+                let value = text.as_deref();
                 format!(
                     "{} = {}",
                     quote_ident(&columns[*ix]),
@@ -551,6 +596,23 @@ pub fn commit_deletes_rows(
     rows: &[Vec<String>],
     deleted: &BTreeSet<usize>,
 ) -> Result<CommitDeletes, String> {
+    // 兼容入口（测试 / 手工矩阵）：转 typed 后走同一份生成逻辑
+    let buffer = crate::store::Rows::from_text(rows.to_vec());
+    commit_deletes_cells(table, key, columns, &buffer, None, deleted)
+}
+
+/// 与 [`commit_deletes_rows`] 同一条，但直接读 typed `Rows`（**只取待删那几行的键值**）。
+///
+/// 写回的删除路径原先要求调用方先 `matrix_grid_text()` 整份网格——删几十行也要把
+/// 整份结果物化一遍；这里按行号现读现判，不再有那一份。
+pub fn commit_deletes_cells(
+    table: &str,
+    key: &RowKey,
+    columns: &[String],
+    rows: &crate::store::Rows,
+    nulls: Option<&::shared::NullBits>,
+    deleted: &BTreeSet<usize>,
+) -> Result<CommitDeletes, String> {
     if deleted.is_empty() {
         return Err("没有待删除的行".to_string());
     }
@@ -565,13 +627,26 @@ pub fn commit_deletes_rows(
     let mut per_line = Vec::with_capacity(deleted.len());
     let mut skipped = 0usize;
     for row in deleted {
-        let Some(cells) = rows.get(*row) else {
+        if rows.row(*row).is_none() {
             skipped += 1;
             continue;
+        }
+        // 这一格是不是 NULL：typed 先认 `CellValue::Null`，文本 / 位图档再按位图判
+        let is_null_at = |ix: usize| -> bool {
+            match rows.cell(*row, ix) {
+                None | Some(CellValue::Null) => true,
+                Some(_) => {
+                    let text = rows.grid_text_cow(*row, ix);
+                    match (nulls, text.as_deref()) {
+                        (None, Some(text)) => is_null_cell(Some(text)),
+                        (None, None) => true,
+                        (Some(bits), Some(text)) => bits.is_null(*row, ix, text),
+                        (Some(_), None) => true,
+                    }
+                }
+            }
         };
-        let key_missing = key_ix
-            .iter()
-            .any(|ix| is_null_cell(cells.get(*ix).map(String::as_str)));
+        let key_missing = key_ix.iter().any(|ix| is_null_at(*ix));
         if key_missing {
             skipped += 1;
             continue;
@@ -579,11 +654,12 @@ pub fn commit_deletes_rows(
         let predicate = key_ix
             .iter()
             .map(|ix| {
+                let text = rows.grid_text_cow(*row, *ix);
                 format!(
                     "{} = {}",
                     quote_ident(&columns[*ix]),
                     // 键值 NULL 上面已整行跳过，走到这里的都是字面值
-                    cell_literal(Some(cells[*ix].as_str()), false)
+                    cell_literal(text.as_deref(), false)
                 )
             })
             .collect::<Vec<_>>()
@@ -699,6 +775,42 @@ mod tests {
             vec![(0, vec![1, 2]), (1, vec![2])],
             "per_line 与 sql 语句顺序一一对应（面板组装冲突回执的原料）"
         );
+    }
+
+    /// typed 入口：键值直接从 `Rows` 取（不再整份 `matrix_text()`），
+    /// `CellValue::Null` 即使没有位图也按 NULL 跳过。
+    #[test]
+    fn commit_updates_cells_reads_keys_from_typed_rows() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string(), "price".to_string()];
+        let rows = crate::store::Rows::from_matrix(vec![
+            vec![
+                CellValue::Int(1),
+                CellValue::Text("苹果".to_string()),
+                CellValue::Float(3.5),
+            ],
+            vec![
+                CellValue::Null,
+                CellValue::Text("香蕉".to_string()),
+                CellValue::Float(2.0),
+            ],
+        ]);
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 2, "3.5", "3.0"));
+        set.upsert(change(1, 1, "香蕉", "香蕉(特价)"));
+        let by_row = set.pending_by_row();
+        let updates =
+            commit_updates_cells("fruit", &key, &columns, &rows, None, &by_row).unwrap();
+        assert!(
+            updates
+                .sql
+                .contains("UPDATE fruit SET price = 3.0 WHERE id = 1;"),
+            "typed Int 键要写成无引号字面量：{}",
+            updates.sql
+        );
+        // 第二行键是 CellValue::Null：没有位图也认 NULL，整行跳过
+        assert_eq!(updates.skipped, 1);
+        assert_eq!(updates.per_line, vec![(0, vec![2])]);
     }
 
     /// 【C8c】键值是**字符串** `'NULL'`（位图说不是 NULL）时：照常生成 UPDATE，
@@ -1016,6 +1128,41 @@ mod tests {
         assert_eq!(deletes.skipped, 1);
         assert!(!deletes.sql.contains("id = NULL"));
         assert_eq!(deletes.per_line, vec![1]);
+    }
+
+    /// typed 入口：删行只按行号现读键值，不再整份 `matrix_grid_text()`；
+    /// typed `CellValue::Null` 即使没有位图也跳过。
+    #[test]
+    fn commit_deletes_cells_reads_keys_from_typed_rows() {
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let rows = crate::store::Rows::from_matrix(vec![
+            vec![CellValue::Int(1), CellValue::Text("甲".to_string())],
+            vec![CellValue::Null, CellValue::Text("乙".to_string())],
+            vec![CellValue::Text("NULL".to_string()), CellValue::Text("丙".to_string())],
+        ]);
+        let deleted = BTreeSet::from([0usize, 1usize, 2usize]);
+        // 第 2 行键是真 NULL；第 3 行键是字面字符串 "NULL"（位图说不是 NULL）
+        let nulls = ::shared::NullBits::Exact {
+            cols: 2,
+            bits: std::sync::Arc::from(vec![
+                false, false, true, false, false, false,
+            ]),
+        };
+        let deletes =
+            commit_deletes_cells("t", &key, &columns, &rows, Some(&nulls), &deleted).unwrap();
+        assert!(
+            deletes.sql.contains("DELETE FROM t WHERE id = 1;"),
+            "typed Int 键无引号：{}",
+            deletes.sql
+        );
+        assert_eq!(deletes.skipped, 1, "只有真 NULL 行定位不到，整行跳过");
+        assert!(
+            deletes.sql.contains("DELETE FROM t WHERE id = 'NULL';"),
+            "字面字符串 NULL 要照常生成语句（位图优先于文本判据）：{}",
+            deletes.sql
+        );
+        assert_eq!(deletes.per_line, vec![0, 2]);
     }
 
     #[test]

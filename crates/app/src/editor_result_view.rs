@@ -111,6 +111,9 @@ pub fn sync_input(
                 .collect()
         })
         .unwrap_or_default();
+    // 【所有权 C4】编辑 overlay：所有状态（待提交 / 已提交 / 冲突）的「改后值」，
+    // 交给网格按 "overlay 优先、否则基座" 显示——基座不动，提交成功后也不会弹回旧值。
+    let edits = changes.map(|set| set.overlay()).unwrap_or_default();
     let conflict: Vec<(usize, usize)> = changes.map(|set| set.conflicts()).unwrap_or_default();
     let pending_changes = changes.map(|set| set.pending_count()).unwrap_or(0);
     // 【#28-B3】组合撤销 / 重做栈状态：格级 `EditHistory` 与行级 `RowHistory` 任一非空即
@@ -216,6 +219,7 @@ pub fn sync_input(
         // 结果格编辑（面板自带编辑域 + 本宿主给判据、记变更集；写库另算 M6a-3-6-4）。
         editable,
         dirty,
+        edits,
         conflict,
         has_more: entry.map(|item| item.has_more).unwrap_or(false),
         loading_more: false,
@@ -563,7 +567,7 @@ impl EditorResultHost {
                 self.panel.update(cx, |panel, cx| {
                     panel.set_group_projection(
                         entry.columns,
-                        entry.rows.matrix_text(),
+                        entry.rows,
                         entry.column_types,
                         entry.column_annotations,
                         entry.nulls,
@@ -657,6 +661,7 @@ impl EditorResultHost {
                     entry.has_grid(),
                     entry.columns.clone(),
                     entry.rows.clone(),
+                    entry.nulls.clone(),
                     entry.column_types.clone(),
                     entry.column_annotations.clone(),
                 )
@@ -664,8 +669,11 @@ impl EditorResultHost {
         };
         self.compare_grid.update(cx, |state, cx| {
             match payload {
-                Some((true, columns, rows, types, annotations)) => {
+                Some((true, columns, rows, nulls, types, annotations)) => {
                     state.delegate_mut().set_data(columns, rows);
+                    // 位图必须跟着数据走：typed 行里字面 "NULL" 是 `Text`，不给位图会被
+                    // 历史文本判据误当成 SQL NULL（对比栏是只读，只影响判空显示 / 详情）。
+                    state.delegate_mut().set_nulls(nulls);
                     state.delegate_mut().set_column_types(types);
                     state.delegate_mut().set_column_annotations(annotations);
                     // 对比栏只读：编辑 / 取段 / 洞察的语义都归主栏。
@@ -675,7 +683,7 @@ impl EditorResultHost {
                     state.delegate_mut().set_insight_available(false);
                 }
                 // 对比条目还没有网格数据（未执行 / 已失效）：空态提示，不假装有内容。
-                Some((false, _, _, _, _)) | None => {
+                Some((false, _, _, _, _, _)) | None => {
                     state.delegate_mut().clear("未选择对比结果")
                 }
             }

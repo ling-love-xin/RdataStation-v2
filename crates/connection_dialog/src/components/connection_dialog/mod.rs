@@ -1,18 +1,18 @@
 //! 数据源连接对话框（Phase B：完整 Tab + 管理引用覆盖层）。
 //!
-//! 基于 gpui-kit 0.7.1 组件（能力按 crates.io 0.7.1 源码核对，路径见
-//! `.agents/skills/gpui-kit-dev/SKILL.md`「查 API」；**不要**用本地 main 分支源码当签名参考）：
+//! 基于 gpui-kit 组件（当前 vendor **0.10.x**；API 一律以 `vendor/gpui-base`、
+//! `vendor/gpui-component` 本地源码为准，查证路径见 `.agents/skills/gpui-kit-dev/SKILL.md`）：
 //! - 模态层：`window.open_dialog`（WorkbenchView 挂载 `Root::render_dialog_layer`）；管理器用嵌套 Dialog；
 //! - 驱动/认证引用/网络引用/环境：`Select`（SearchableVec）；表单：`Form + Field + Input`；
 //! - Tab 条与开关：`component::tab::TabBar`（`underline()` / `segmented()`）与
 //!   `component::switch::Switch`（决策 #84 已完成自绘迁移，不再手写。）
 //!
-//! Phase B 范围（dev-plan B1-B6）：
-//! - 网络 Tab：SSH/Proxy 协议链（添加/启用/上移/下移/删除，≤4 跳校验）+ 拓扑预览（DB 带 TLS 徽标）；
-//! - 高级 Tab：环境选择 + 安全策略覆盖（"已覆盖"标记）+ DuckDB 本地加速卡片（仅网络型库）；
-//! - 能力 Tab：驱动 capabilities 只读矩阵；驱动属性 Tab：key-value 动态增删；
+//! 现状范围（Phase B 起，2026-12-03 校准）：
+//! - 网络 Tab：**只读**——展示当前连接路径（直连 / 引用「网络档案」）+ TLS 提示；协议链的添加 /
+//!   启用 / 排序 / 删除在配置中心「网络」域，Tab 内只给「编辑档案」入口（架构 §14 #25 / #42）；
+//! - 高级 Tab：驱动属性（key-value 动态增删，标注「后端未接」）+ 环境选择 + 安全策略覆盖
+//!   （"已覆盖"标记）+ 能力矩阵（只读，页尾）；能力矩阵与驱动属性已并入本页，不再有独立 Tab；
 //! - 三管理器覆盖层：认证/网络/环境 CRUD（AES 密文落库）+ 引用联动（选中引用→字段只读→落库引用 ID）。
-//! - 拖拽排序在 0.6 无开箱组件，协议链排序用上移/下移（交互等价的确定性实现）。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,6 +35,8 @@ use gpui_kit::component::label::Label;
 // 侧栏列表（类型 = 小节 + 行；暂存草稿同款）：组件自带↑↓/Enter/Esc、悬停/选中态与虚拟滚动（决策 #107）。
 use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+// 两列行的可拖动分栏：拖拽带 / 指针形状 / 握柄外观全部由组件给（决策 #134）。
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, ResizableState};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 // Tab 条 / 分段控件 / 开关：gpui-kit 0.7.1 组件（`Sizable` 提供 `.with_size(Size::…)`）。
 use gpui_kit::component::switch::Switch;

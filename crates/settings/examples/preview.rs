@@ -124,12 +124,13 @@ fn preview_host() -> SettingsHost {
         on_settings_changed: Rc::new(|_cx| {
             eprintln!("[preview] 设置已变更（预览未装配外部消费方）")
         }),
-        // 项目列表 / 当前项目设置块由 `rds-project` 注入；资源域三面板由
+        // 项目列表 / 当前项目设置块由 `rds-project` 注入；资源域四面板由
         // `rds-connection-dialog` 注入。预览都不接线 → 四页显示宿主占位说明。
         projects_panel: None,
         project_settings_panel: None,
         auth_panel: None,
         network_panel: None,
         env_panel: None,
+        vault_panel: None,
     }
 }

@@ -29,6 +29,8 @@ rusqlite.workspace = true
 
 # ===== 其他 =====
 percent-encoding.workspace = true
+# 认证档案「生成密码」的随机源（与 `store::id_prefix` 同一版本）
+rand.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
