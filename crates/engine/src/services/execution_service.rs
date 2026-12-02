@@ -693,6 +693,45 @@ mod export_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// 【Z】Parquet 导出 JSON 列：`COPY` 投影里 `CAST(... AS JSON)` 要真的能落盘、读回来还是 JSON 文本。
+    #[test]
+    fn parquet_export_accepts_json_projection() {
+        let dir = std::env::temp_dir().join(format!("rds_export_json_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("json.parquet");
+        std::fs::remove_file(&path).ok();
+
+        let columns = vec!["doc".to_string()];
+        let types = vec!["VARCHAR".to_string()];
+        let rows = vec![vec![json!("{\"a\":1}")], vec![Value::Null]];
+        let stats = export_rows_via_duckdb_batched(
+            &columns,
+            &types,
+            rows.len(),
+            2,
+            |start, len| rows[start..start + len].to_vec(),
+            &path,
+            DuckDbExportFormat::Parquet,
+            Some("CAST(\"doc\" AS JSON) AS \"doc\""),
+        )
+        .expect("JSON 投影导出应当成功");
+        assert_eq!(stats.rows, 2);
+
+        let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+        let mut conn = duckdb.lock().expect("锁");
+        let file = path.to_string_lossy().replace('\\', "/");
+        let (_, got) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!("SELECT doc FROM read_parquet('{file}')"),
+        )
+        .expect("读回 Parquet 应当成功");
+        assert_eq!(got[0][0], json!("{\"a\":1}"));
+        assert_eq!(got[1][0], Value::Null);
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// 【W2】Parquet 导出 BLOB 不再落成「(N 字节)」文本：临时表声明 BLOB，
     /// 行值走十六进制哨兵，写出去再读回来字节还在。
     #[test]
