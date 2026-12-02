@@ -288,22 +288,25 @@ impl ProjectSqlitePool {
         // 步骤 5：等待操作系统释放文件句柄
         tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
 
-        // 步骤 6：删除 WAL 和 SHM 文件（如果存在）
+        // 步骤 6：**不删** WAL / SHM。
+        //
+        // 旧实现在这里 remove_file：`-wal` 里可能还有「已提交但还没来得及 checkpoint」
+        // 的记录，而文件可能正被另一个实例 / 只读工具打开——删掉等于把别人的已提交数据
+        // 连同恢复依据一起抹了。SQLite 本来就会在下次打开时重放 WAL、在最后一个连接
+        // 关闭时自动收掉这两个文件，删除没有任何收益。
+        // 这里只做诊断：TRUNCATE 之后 WAL 还有内容，说明仍有别的连接在写，值得记一笔。
         let wal_path = format!("{}-wal", self.db_path.display());
-        let shm_path = format!("{}-shm", self.db_path.display());
-
-        if std::path::Path::new(&wal_path).exists() {
-            if let Err(e) = std::fs::remove_file(&wal_path) {
-                tracing::warn!(path = %wal_path, error = %e, "Failed to remove WAL file");
-            }
-        }
-        if std::path::Path::new(&shm_path).exists() {
-            if let Err(e) = std::fs::remove_file(&shm_path) {
-                tracing::warn!(path = %shm_path, error = %e, "Failed to remove SHM file");
+        if let Ok(meta) = std::fs::metadata(&wal_path) {
+            if meta.len() > 0 {
+                tracing::warn!(
+                    path = %wal_path,
+                    bytes = meta.len(),
+                    "关闭后 WAL 仍有内容（可能被其它连接占用），保留文件交由 SQLite 下次恢复"
+                );
             }
         }
 
-        tracing::info!(db_path = %self.db_path.display(), "SQLite pool closed and files cleaned");
+        tracing::info!(db_path = %self.db_path.display(), "SQLite pool closed");
     }
 }
 
@@ -1005,6 +1008,54 @@ mod tests {
             1,
             "池锁竞争下也不能丢连接"
         );
+    }
+
+    /// `close()` 过去会 remove_file 掉 `-wal` / `-shm`：WAL 里可能还有已提交但没 checkpoint
+    /// 的记录，文件也可能正被另一个实例按着——删掉就是抹别人的已提交数据。
+    /// 现在只 checkpoint + 放句柄，文件留给 SQLite 自己收。
+    #[tokio::test]
+    async fn close_leaves_the_wal_of_another_open_handle_intact() {
+        let project_path = test_temp_dir("close_wal");
+        let _ = std::fs::remove_dir_all(&project_path);
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path.clone(), 1).await.expect("建池");
+        {
+            let conn = pool.acquire().await.expect("取连接");
+            conn.inner()
+                .expect("连接可用")
+                .execute_batch("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1);")
+                .expect("写入");
+        }
+
+        // 另一个连接（第二个实例 / 只读工具）仍然开着，WAL 文件归它继续持有。
+        let other = rusqlite::Connection::open(&db_path).expect("第二个连接");
+        other
+            .execute_batch("PRAGMA journal_mode=WAL;")
+            .expect("对齐 WAL 模式");
+
+        let wal = PathBuf::from(format!("{}-wal", db_path.display()));
+        let wal_had_bytes = std::fs::metadata(&wal)
+            .map(|meta| meta.len() > 0)
+            .unwrap_or(false);
+        assert!(
+            wal_had_bytes,
+            "前置条件：另一个连接还开着时 WAL 应仍有内容"
+        );
+
+        pool.close().await;
+
+        assert!(
+            wal.exists(),
+            "close 不得删掉另一个连接还在用的 WAL（里面有它尚未 checkpoint 的提交）"
+        );
+
+        // 数据仍然完整：重新打开还能读到那一行。
+        let reopened = rusqlite::Connection::open(&db_path).expect("重开");
+        let rows: i64 = reopened
+            .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+            .expect("读回");
+        assert_eq!(rows, 1, "close 之后已提交数据不能丢");
+        drop(other);
     }
 
     #[tokio::test]
