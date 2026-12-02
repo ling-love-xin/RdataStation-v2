@@ -298,7 +298,7 @@ pub(crate) fn outline_section(
     title: &str,
     collapsed: bool,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
-    body: Div,
+    body: impl IntoElement,
 ) -> Div {
     outline_section_with_trailing(
         theme,
@@ -327,7 +327,7 @@ pub(crate) fn outline_section_with_trailing(
     collapsed: bool,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
     trailing: Option<AnyElement>,
-    body: Div,
+    body: impl IntoElement,
 ) -> Div {
     // 标题行：**语义 `Button`**（ghost）——悬停 / 焦点 / 键盘 Enter·Space / a11y 都由组件给，
     // 不再是 `cursor_pointer` + `on_click` 的 div（决策 #108；上一批 #107 是侧栏两处列表）。

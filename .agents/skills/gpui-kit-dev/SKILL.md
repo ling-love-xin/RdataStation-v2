@@ -112,6 +112,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 | `connection_dialog/header.rs` 类型徽标 | 徽标 | R3 | 定宽槽（`BADGE_W`/`BADGE_H`）保证类型名长短不推移后续元素，组件 `Badge` 无定宽语义 |
 | `connection_dialog/draft_list.rs` 类型图标块 / 状态点 | 徽标 / 状态点 | R3 | `Badge` 是角标覆盖层（见容器层表），不能当独立行内徽章 |
 | `connection_dialog/{network_tab,result_row}.rs` 断链卡 / 结果行 | 语义告警块 | R3 | `alert::Alert` 无子槽、强制 `w_full()` 与整块语义色文字（`core-packages-2026-12-01-upgrade-assessment.md` §5.9 已登记） |
+| `connection_dialog/general_tab.rs` 常规 Tab 字段行（原 `form_row` / `hint_line`） | 表单行（label + 控件 + 提示） | ✅ 已迁 | `Form::horizontal()` + `Field`（`helpers/form.rs`：`dialog_form` / `form_field` / `form_hint` / `form_note`；标签走 `label_fn` 保持 `text_xs`+muted，列宽走 `theme.font_size × DIALOG_LABEL_COLUMN_WIDTH`；2026-12-03）。网络 / 高级 Tab 仍用旧原语，下一刀跟进 |
 | `database/src/nav_view/chrome.rs` | 面板头命令按钮行 | 待做（M1） | 计划迁 `Toolbar`，属 nav_view 批次，非本模块 |
 | `database/src/nav_view` 空态 | 空态 | 待做（M2） | `render_nav_empty_state` → `Empty` |
 | `database/src/nav_view` 徽标 | 徽标 | 待做（M3） | 连接状态点 / 待删除计数 → `Badge`（首次引入，注意角标语义） |

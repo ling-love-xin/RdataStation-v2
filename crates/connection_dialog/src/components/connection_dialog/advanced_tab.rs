@@ -33,7 +33,7 @@ pub(crate) struct AdvancedTab<'a, H: 'static> {
     /// 取色。
     pub(crate) theme: &'a Theme,
     /// 共用的分组大纲构造器（折叠状态由它读写 `collapsed_sections`）。
-    pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, Div) -> Div,
+    pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
 }
 
 /// 高级页：驱动属性（页首）→ 环境 → 安全策略覆盖 → 元数据/缓存 → 导航 → 能力（页尾）。
@@ -168,7 +168,8 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
                 theme,
                 "驱动声明里的键会原样注入连接串 / 驱动配置，拼错的键可能直接连不上",
             ))
-            .child(driver_props_panel),
+            .child(driver_props_panel)
+            .into_any_element(),
     ));
 
     // 卡片② 环境与策略（合并旧「环境」「安全策略」两卡）。
@@ -213,7 +214,8 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
                     .text_color(theme.colors.muted_foreground)
                     .child(tr("本连接策略覆盖（只作用于这条连接，不写回环境）")),
             )
-            .child(sec_rows),
+            .child(sec_rows)
+            .into_any_element(),
     ));
 
     // 卡片③ 元数据与偏好（合并旧「元数据 / 缓存」「导航」两卡）：都是次要偏好，
@@ -273,7 +275,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
             lucide("icons/database.svg"),
             theme.colors.muted_foreground,
             tr("元数据与偏好"),
-            prefs_body,
+            prefs_body.into_any_element(),
         ));
     }
 
@@ -293,7 +295,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
         lucide("icons/info.svg"),
         theme.colors.muted_foreground,
         tr("能力（只读）"),
-        capability_body,
+        capability_body.into_any_element(),
     ));
     content
 }

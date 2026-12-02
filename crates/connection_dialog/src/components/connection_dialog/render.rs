@@ -776,7 +776,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             let make_section = {
                 let state = state.clone();
                 let entity = entity.clone();
-                move |id: &'static str, icon: Icon, color: Hsla, title: &str, body: Div| -> Div {
+                move |id: &'static str, icon: Icon, color: Hsla, title: &str, body: AnyElement| -> Div {
                     let collapsed = state.section_collapsed(id);
                     let state_click = state.clone();
                     let entity_click = entity.clone();

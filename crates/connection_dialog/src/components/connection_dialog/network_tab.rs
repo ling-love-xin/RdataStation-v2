@@ -10,7 +10,7 @@ pub(crate) fn network_tab_ui<H: 'static>(
     state: &Rc<ConnectionDialogState<H>>,
     shared: &Rc<dyn ConnectionDialogHost>,
     theme: &Theme,
-    make_section: &dyn Fn(&'static str, Icon, Hsla, &str, Div) -> Div,
+    make_section: &dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
     cx: &App,
 ) -> Div {
     let shared_click = Rc::clone(shared);
@@ -440,14 +440,14 @@ pub(crate) fn network_tab_ui<H: 'static>(
             lucide("icons/shield.svg"),
             theme.colors.primary,
             tr("出口路径"),
-            path_body,
+            path_body.into_any_element(),
         ))
         .child(make_section(
             "net-archive",
             lucide("icons/folders.svg"),
             theme.colors.muted_foreground,
             tr("网络档案"),
-            archive_body,
+            archive_body.into_any_element(),
         ))
         .child(
             div()
