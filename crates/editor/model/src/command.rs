@@ -1,6 +1,10 @@
 // 责任: 命令表——`CommandSpec{id,title,when,action,places}` 一张表，训练"哪些命令在当前状态可用"；
 // 工具栏、右键菜单、命令面板都由它**声明式**生成，UI 不得自己攒按钮、也不得自己判可见性。
 //
+// 不拆理由: 表必须**整体可枚举**——`COMMANDS` 的长度、id 唯一性、标签齐全性、谓词真值表
+// 都是对整表的断言；按领域拆成多个常量会让"全集"变成拼装结果，M4 的 dispatch 全覆盖断言
+// 与工具栏/菜单的可视项计数就会失去单一来源。
+
 // 边界（设计 §8）：
 //   - 谓词只读 [`SpecView`]（由 `DocSpec` 派生的可用字段）与 [`UiState`]（只读 / 脏 / 有选区 /
 //     有结果 / 执行器是否存在 / 语言服务是否可用），**不看模式标签**——模式是创建期的组合，
@@ -188,6 +192,14 @@ pub fn has_runnable(spec: &SpecView, ui: &UiState) -> bool {
 /// 表目录，那一层降级在服务侧给原因，不在谓词里提前置灰）。
 pub fn sql_doc(spec: &SpecView, _: &UiState) -> bool {
     spec.lang.as_str() == "sql"
+}
+
+/// SQL 且可编辑（方言转译这种"要改正文"的命令的硬前提）
+///
+/// 只读文档也能看两份静态清单（资源 / 血缘），但转译的产物是**替换正文**——只读时
+/// 按钮就该是灰的，别让人点开预览窗再吃一句拒绝。
+pub fn sql_doc_editable(spec: &SpecView, ui: &UiState) -> bool {
+    spec.lang.as_str() == "sql" && !ui.read_only
 }
 
 // ---------------------------------------------------------------- 命令表
@@ -442,6 +454,14 @@ const SHOW_RESOURCES: CommandSpec = CommandSpec {
     places: TOOLBAR_AND_MENU,
 };
 
+const TRANSLATE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.translate"),
+    title: "转译",
+    when: sql_doc_editable,
+    action: ActionRef::new("sql.translate"),
+    places: TOOLBAR_AND_MENU,
+};
+
 /// 全部命令（唯一清单；ui 只准从这里取，不得旁路新增）
 pub const COMMANDS: &[CommandSpec] = &[
     SAVE,
@@ -470,6 +490,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     TOGGLE_LSP,
     SHOW_LINEAGE,
     SHOW_RESOURCES,
+    TRANSLATE,
 ];
 
 /// 按 id 查（键位注册与 dispatch 用；查不到 = 拼写错误，`None` 暴露它）

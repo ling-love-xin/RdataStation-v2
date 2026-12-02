@@ -346,7 +346,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | `render_format_button` | 常驻按钮 → `format_document` | 有命令 + 渲染（§4.1） |
 | `render_history_button` | 常驻；未接 `open_history_port` 时置灰，点了给状态栏原因 | 有命令（`view.history`） |
 | `render_explain_button` | 常驻（2026-10-11 从"更多"提升）→ `explain_current` | 第九刀接线（§4.5）；**S1 收敛到 `rds_sql::explain_sql`** |
-| `render_translate_button` | `dropdown_menu` → 子菜单「转译为」→ `translate::targets_for(source)`（源方言已知则排除自身）→ `transpile_document(dialect)` | **缺**：无命令、无 UI。底层 `rds_sql::transpile_with_report` 齐备（切分 + 注释保留 + `kept_verbatim` 计数），另有 `SqlEngine::transpile_report` 薄封装 |
+| `render_translate_button` | `dropdown_menu` → 子菜单「转译为」→ `translate::targets_for(source)`（源方言已知则排除自身）→ `transpile_document(dialect)` | **刀 6 补回**（§12.7）：工具栏「转译」→ 预览对话框（目标方言单选 → 只读预览、未转译段标红 → 「替换正文」一次撤销）。形态改为**先预览再确认**（旧栈是点选即替换），按用户裁决「方言切换 = 方言转换（预览窗确认）」 |
 | `render_template_button` | 常驻；无模板时 `.disabled`；`dropdown_menu` 列模板名 → `insert_template(index)` | 第十一刀补回（§4.7，形态改为受控 `Popover` 选择器） |
 | `render_tx_auto_commit_button` | 常驻开关：`.toggled(self.autocommit)` + `toggle_autocommit`（从状态栏 TX 区移到工具栏，原型 §2.2「事务开关常显」） | **缺**：`crates/result_panel/src/auto_refresh.rs:33-34` 明确"本仓没有事务状态端口可问" |
 | `render_channel_control` | 通道 pill（DropdownButton：源库 / 本地加速 / 联邦），切换即 `set_channel` + 重装配执行目标 | **刀 2 补回只显示格**（`crates/editor/ui/src/chrome/toolbar_right.rs`）：`ExecChannel::label()` + tooltip「执行通道：…」。**下拉仍未接**——`crates/app/src/editor_install.rs:30-40` 注释原文「用户切通道是会话层的事，尚未接」，`assemble_exec(..., ExecChannel::Source, ...)` 写死 |
@@ -358,7 +358,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 ### 12.3 结论
 
-工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 3 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛），剩 3 项：`Translate`（底层齐备，只差命令 + UI）、`TxAutoCommit`（缺事务状态端口）、`ExecBatch`（缺多结果集容器）。
+工具栏在旧栈是**完整可用**的 12 项 + 自定义面板；新栈不是"重新设计"，而是**迁移未完成**。已补回 4 项（自定义面板 §4.6、模板 §4.7、执行计划接线 §4.5 + S1 收敛、方言转译 §12.7），剩 2 项：`TxAutoCommit`（缺事务状态端口）、`ExecBatch`（缺多结果集容器）。
 
 刀 2 另补回**工具栏右簇与溢出滚动**（通道格 / 连接槽 / roLock / 原生横滚 + 两端箭头，见 §12.2 四行）；其中通道下拉与连接显示名两处仍缺宿主事实（`editor_install` 尚未接通道切换、连接池未给显示名），当前形态是"只显示现状、不摆空壳入口"。逐条实测数字见 `editor-progress.md` 同日行。
 
@@ -420,7 +420,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 口径补充：方言**只改解析口径**（着色 / 诊断 / 转译源），不改执行——真正跑库仍按连接自己的方言（与 `run.explain` 取方言同一个 `dialect_of` 口）。
 
-**遗留（5b-2 真见了但有意未动）**：`crates/engine/src/services/sql_parser_service.rs` 有第二份 `SqlDialect`（10 项，`Generic` 代 `Ansi`，带 `specta::Type`）+ `to_engine_dialect`；其 `transpile_sql` 全仓零调用、该枚举无外部引用（`rg` 只命中定义本身）。判定为旧架构残留，未并入 `rds_sql::SqlDialect`——并入等于把"方言身份"变成两份都能被调用的公开面。刀 6（Translate 复原）时一并处理或删除。
+**遗留（5b-2 真见了但有意未动）**：`crates/engine/src/services/sql_parser_service.rs` 有第二份 `SqlDialect`（10 项，`Generic` 代 `Ansi`，带 `specta::Type`）+ `to_engine_dialect`；其 `transpile_sql` 全仓零调用、该枚举无外部引用（`rg` 只命中定义本身）。判定为旧架构残留，未并入 `rds_sql::SqlDialect`——并入等于把"方言身份"变成两份都能被调用的公开面。原计划刀 6（Translate 复原）时一并处理；**刀 6 实际未动**：删枚举会改 `engine` crate 的公开面（`specta::Type` 供导出），属独立清理项，需单独一刀并重跑 `engine` / `app` 全量，故顺延记在这里（`transpile_sql` 仍是零调用，不构成新隐患）。
 
 ### 12.7 sqlglot C 组四项已释放（刀 5a，2026-12-02）
 
@@ -463,4 +463,21 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 - **不走「回填 View」**：`Route::Host` 的 sink 在 `EditorView::handle` 的实体 `update` 内被调，回写会 `BorrowMutError`；`cx.defer_in` 首参仍是 `&mut T`（`vendor/gpui-component/src/select.rs:176` 实证）。故 dialog 在 sink 里直接开（不借实体；`bookmarks.rs` 同窗范式）。
 - 连带修：`ToolbarLayout::move_group` 在**两组项数不等**时按槽位逐格对调，短组会被邻居多出的项挤满（末组左移后中间组只剩 3 槽、另 2 项原地留下 → 组头变了但成员是拼盘）。改为「整段重填 + 分隔符按新前段长度落位」（向左 = 本组·分隔符·邻组）。
 - **未做**：真图渲染（gpui-kit 无 mermaid 渲染器，现给源码文本）；静态无法区分表与视图，行标签统一「表」、summary 写「表/视图」；无连接时只能追纯表达式列，穿透源表列给「需要该连接的表目录」降级文案；点选后自动收层同刀 2/3/4 遗留（需人工目视）。
+
+#### §12.7-3 刀 6 已落：Translate 复原（方言转译，2026-12-02）
+
+**形态按用户裁决改为「先预览再确认」**：旧栈 `render_translate_button` 是 `dropdown_menu` 点选方言即整篇替换（无预览、无撤销语义），新栈改为工具栏「转译」→ 对话框（目标方言单选 → 只读预览、未转译段标红 →「替换正文」一次撤销）。
+
+分层落点（每层只做一件事）：
+
+- `sql`：`rewrite::RewriteSegment{start,end,rewritten}` + `ScriptRewrite.segments`——`rewrite_statements_with_gap_nl` 逐条记输出文本的**字节区间**；`transpiler::TranspileReport.segments` 透传。`kept_verbatim` 只是计数，标红必须能定位到具体那一段，故必须带区间。`lib.rs` 补导出 `RewriteSegment` / `transpile_with_report`（后者原先未导出）。
+- `editor/model`：`translate_panel::TranslatePanelState{source,target,blocks,transpiled,kept_verbatim,problem}`；`TranslateBlock{text,converted}` 是渲染单元（`converted=false` 即未转译）。`command.rs` 新增谓词 `sql_doc_editable`（`lang=="sql" && !ui.read_only`）与命令 `TRANSLATE`（`editor.translate` /「转译」/ `sql.translate` / `TOOLBAR_AND_MENU`），`COMMANDS` 26 → 27（文件因此到 500 行，补 `// 不拆理由:`）。
+- `editor/services`：`sql::translate::{target_dialects, translate_panel}`。`target_dialects` = `SqlDialect::ALL` 去掉源方言（17 项）；`translate_panel` 只用 `TranspileReport.segments` 切块——被转译段 `converted=true`、语句间夹的注释/空行补成 `converted=true` 的普通段（**不是**标红，因为它们本来就无需翻译）。三种 `problem` 都**不给**「替换正文」：空文档、源=目标、一条都没翻成（`transpiled==0` 且 `kept_verbatim>0`）。
+- `editor/ui`：`chrome::translate_panel::preview` 纯渲染（统计行 `"{n} 条转译 · {m} 条保持原样"` + problem 用 `colors.danger` + 逐段等宽文本，未转译段 `danger`、其余 `muted_foreground`），零裸色；`commands::TranslateSql`（`ALL` 25 → 26）、`edit_commands::route` Host 组、`panel::dispatch::HANDLED`、`chrome::toolbar` 的 `command_of`（此前 `ToolbarItemId::Translate` 返回 `None` 被跳过）与 `group_of`（归 `Group::Run`）。`body::replace_text` + `panel/view::replace_text_keeping_undo`：走内核 `replace_all`（**保留撤销历史**，与 `set_value` 清栈相对），只读返回 `false`，成功 emit `StatusChanged`。
+- `app`：`sql_translate::{open_translate, TranslateDialog}`。目标方言缺省 `target_dialects(source).first()`；`RadioGroup::vertical` 列 17 项，`From<SharedString> for Radio` 让 id=label 天然唯一（避免 A11y 重复 id）；切换只重算预览不关窗；预览容器的 `debug_selector("sql-translate-body")` **挂在外层 div**（`overflow_y_scrollbar` 渲染时会把内层 id 改写成 `(caller,"content")`，挂内层测试取不到）。确认时先 `window.close_dialog` 再 `editor.update(|view,cx| view.replace_text_keeping_undo(text, window, cx))`——与刀 7 同理不在 `EditorView::handle` 内回写。`editor_gateway::run_command` 在 `sql.resources | sql.lineage` 块**之前**拦 `sql.translate`，源方言 = `open_dialect` 的 slug → `SqlDialect::from_name`，缺省 `Ansi`，返回 `Ran::Delegated`。
+
+**语义边界（有意不做）**：只替换正文，**不动 `DocMeta.dialect`**、**不改执行口径**——执行仍按连接方言；转译结果是用户手里的一份新文本，不替用户决定"这个文档现在算哪种方言"。「部分失败也能替换」是刻意的：`problem` 只拦"整篇没得换"的三种情形，逐段标红把取舍交给用户。状态栏方言切换**未**接到预览窗（`open_dialect` / `subscribe_dialect` 仍是直接 `set_dialect`），"方言切换 = 方言转换"目前只有工具栏一条入口，待单独一刀。
+
+验证（实测）：`cargo check --all-targets`（`rds-editor-ui` / `rds-app`）exit 0、0 warning；`cargo test -j 1`——`rds-sql` 270、`rds-editor-model` 37、`rds-editor-services` 26、`rds-editor-ui` 27 个 test result 全 ok（合计 248，含新增 `panel_view` 2 条整篇替换/只读拒绝）、`rds-app` 21 个 test result 全 ok（合计 317，含新增 `translate_opens_a_preview_and_never_reaches_the_exec_channel`）；门禁 8/8 PASS（210 个 `.rs`）。
+
 

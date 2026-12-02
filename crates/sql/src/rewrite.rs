@@ -20,6 +20,20 @@
 
 use super::split::split_statements;
 
+/// 一条语句在**输出文本**里的字节区间
+///
+/// `rewritten == false` 表示这一条被**逐字保留**（解析 / 改写失败）。界面要"把没翻的那条标出来"
+/// 只能靠这个区间——计数（`kept_verbatim`）只说得出"有几条"，说不出"哪几条"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RewriteSegment {
+    /// 区间起点（字节，含）
+    pub start: usize,
+    /// 区间终点（字节，不含；不含尾分号）
+    pub end: usize,
+    /// 这条是否被改写成功
+    pub rewritten: bool,
+}
+
 /// 一次脚本级改写的结果（[`super::formatter::FormatReport`] 与
 /// [`super::transpiler::TranspileReport`] 都是它的投影）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +44,8 @@ pub struct ScriptRewrite {
     pub rewritten: usize,
     /// 改写不了、逐字保留的语句数（要报给用户，别让人以为“按了没反应”）
     pub kept_verbatim: usize,
+    /// 逐条语句在 `text` 里的区间（按出现顺序；语句之间的注释 / 空行不在任何区间内）
+    pub segments: Vec<RewriteSegment>,
 }
 
 /// 逐条改写脚本（语句间空行数 = 1，即 `;\n\n`；方言转译等默认场景用这个）
@@ -66,6 +82,7 @@ pub fn rewrite_statements_with_gap_nl(
             text: sql.to_string(),
             rewritten: 0,
             kept_verbatim: 0,
+            segments: Vec::new(),
         };
     }
     let separator = format!(";{}", newline.repeat(blank_lines as usize + 1));
@@ -74,6 +91,7 @@ pub fn rewrite_statements_with_gap_nl(
     let mut cursor = 0usize;
     let mut rewritten = 0usize;
     let mut kept_verbatim = 0usize;
+    let mut segments: Vec<RewriteSegment> = Vec::with_capacity(spans.len());
 
     for (index, span) in spans.iter().enumerate() {
         if span.start < cursor || span.end > sql.len() {
@@ -84,16 +102,24 @@ pub fn rewrite_statements_with_gap_nl(
         out.push_str(&normalize_gap(gap, index == 0, &separator));
 
         let body = span.text(sql);
-        match rewrite(body) {
+        let start = out.len();
+        let ok = match rewrite(body) {
             Some(text) => {
                 out.push_str(&text);
                 rewritten += 1;
+                true
             }
             None => {
                 out.push_str(body);
                 kept_verbatim += 1;
+                false
             }
-        }
+        };
+        segments.push(RewriteSegment {
+            start,
+            end: out.len(),
+            rewritten: ok,
+        });
         cursor = span.end;
     }
     // 尾部（最后一句之后的分号 / 空白 / 注释）
@@ -103,6 +129,7 @@ pub fn rewrite_statements_with_gap_nl(
         text: out,
         rewritten,
         kept_verbatim,
+        segments,
     }
 }
 
@@ -177,6 +204,27 @@ mod tests {
         let out = rewrite_statements("   \n", |body| Some(body.to_uppercase()));
         assert_eq!(out.text, "   \n");
         assert_eq!(out.rewritten, 0);
+    }
+
+    #[test]
+    fn segments_locate_every_statement_in_the_output() {
+        let out = rewrite_statements("-- 头\nselect 1; select (", |body| {
+            if body.starts_with("select (") {
+                None
+            } else {
+                Some(body.to_uppercase())
+            }
+        });
+        assert_eq!(out.segments.len(), 2, "两条语句各一段：{:?}", out.segments);
+        let first = out.segments[0];
+        assert!(first.rewritten);
+        let first_text = &out.text[first.start..first.end];
+        // 前导注释跟着语句走（`transpile_with_comments` 的同一口径）：段里既有注释也有语句
+        assert!(first_text.contains("SELECT 1"), "第一段：{first_text:?}");
+        assert!(first_text.contains("-- 头"), "前导注释算在语句段内：{first_text:?}");
+        let second = out.segments[1];
+        assert!(!second.rewritten, "第二条要能被界面标出来");
+        assert_eq!(&out.text[second.start..second.end], "select (");
     }
 
     #[test]

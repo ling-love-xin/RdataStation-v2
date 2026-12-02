@@ -28,3 +28,4 @@ pub mod sql_panel;
 pub mod store;
 pub mod text;
 pub mod toolbar;
+pub mod translate_panel;

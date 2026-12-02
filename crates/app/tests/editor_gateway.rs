@@ -1846,6 +1846,32 @@ fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &
     );
 }
 
+/// 方言转译：命令只开预览窗（换正文要用户点「替换正文」），执行通道一条都不收。
+///
+/// 为什么钉这条：转译是"会改文档"的命令，最容易顺手接成"打开即替换"或"顺带执行"；
+/// 这里证明它停在预览层。
+#[gpui_kit::test]
+fn translate_opens_a_preview_and_never_reaches_the_exec_channel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select `a` from t", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    press(&gateway, &key, "sql.translate", cx);
+    assert!(
+        cx.debug_bounds("sql-translate-body").is_some(),
+        "转译预览窗应当已经开出来"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "转译只预览，不该提交 SQL 执行"
+    );
+}
+
 #[gpui_kit::test]
 fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());

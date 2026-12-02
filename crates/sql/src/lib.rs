@@ -71,8 +71,8 @@ pub use highlight::{ContextKind, HighlightSpan, TokenClass, context_kind_at, hig
 pub use hover::{HoverInfo, HoverKind, hover_at};
 pub use jump::{JumpKind, JumpTarget, jump_at};
 pub use parser::ProjectionSource;
-pub use rewrite::ScriptRewrite;
+pub use rewrite::{RewriteSegment, ScriptRewrite};
 pub use semantic::{CatalogTable, SemanticIssue, diagnose};
 pub use split::{SqlStatement, split_statements};
 pub use tables::{TablePath, cte_names, table_paths};
-pub use transpiler::TranspileReport;
+pub use transpiler::{TranspileReport, transpile_with_report};

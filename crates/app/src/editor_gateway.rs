@@ -1849,6 +1849,20 @@ impl Entry {
         window: &mut Window,
         cx: &mut App,
     ) -> Ran {
+        // 方言转译（刀 6）：源方言取**文档**的解析方言（`open_dialect`：便携层 → 连接 → Ansi），
+        // 不是连接方言——转译改的是正文的写法，执行仍按连接方言（用户裁决「方言只改解析口径」）。
+        // 预览窗由宿主直接开（不借实体），确认写回在窗内完成。
+        if command.tag == "sql.translate" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let source = self
+                .open_dialect(id)
+                .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
+                .unwrap_or(rds_sql::SqlDialect::Ansi);
+            crate::sql_translate::open_translate(window, cx, view, command.text.clone(), source, None);
+            return Ran::Delegated;
+        }
         // SQL 静态分析（刀 7）：不进 `run.*` / 文档命令链路——services 算完，宿主直接开只读对话框。
         // 必须在 `RunCommand::parse` 之前拦：这两条 tag 既不是 `run.*`，也不是宿主文档命令
         // （落到 `doc_commands` 端口只会得到"未接线"）。

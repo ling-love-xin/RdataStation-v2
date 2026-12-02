@@ -38,6 +38,8 @@ pub struct TranspileReport {
     pub transpiled: usize,
     /// 解析 / 转译失败、逐字保留的语句数（0 = 全篇都翻了）
     pub kept_verbatim: usize,
+    /// 逐条语句在 `text` 里的区间（`rewritten == false` 即"没翻、原样保留"那几条）
+    pub segments: Vec<super::rewrite::RewriteSegment>,
 }
 
 /// 脚本级方言转译（**先切分再逐条转译**，脚本一条都不丢）
@@ -49,6 +51,7 @@ pub fn transpile_with_report(sql: &str, source: SqlDialect, target: SqlDialect) 
         text: rewritten.text,
         transpiled: rewritten.rewritten,
         kept_verbatim: rewritten.kept_verbatim,
+        segments: rewritten.segments,
     }
 }
 

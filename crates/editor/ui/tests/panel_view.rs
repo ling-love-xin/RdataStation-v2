@@ -596,9 +596,68 @@ fn a_keystroke_reaches_the_new_stack_through_the_action_type(cx: &mut TestAppCon
     });
 }
 
+/// 整篇替换（方言转译确认）走内核 `replace_all`：用户一次 `Ctrl+Z` 就回原文。
+///
+/// 为什么钉这条：`set_text` 那条路清撤销栈（装载新文本的口径）；转译确认若误用 `set_text`，
+/// 用户改完就再也撤不回去——这正是本刀最容易写错的一处。
 #[gpui_kit::test]
-fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {
-    use gpui_kit::component::Root;
+fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.replace_text_keeping_undo("SELECT 2;\n", window, view_cx)
+        })
+    });
+    assert!(applied, "可写文档必须写进去");
+    draw(&mut cx);
+    assert_eq!(cx.update(|_window, cx| view.read(cx).text(cx)), "SELECT 2;\n");
+
+    // 焦点落进内核，`ctrl-z` 才走到 `InputState` 的撤销动作
+    cx.update(|window, cx| {
+        let state = view.read(cx).editor_state(cx);
+        let handle = state.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).text(cx)),
+        "SELECT 1;\n",
+        "一次撤销就该回原文（不是退到半截）"
+    );
+}
+
+/// 只读文档：替换入口自己再挡一次（谓词置灰是第一道，真值以这里为准）。
+#[gpui_kit::test]
+fn a_read_only_view_refuses_the_whole_text_replacement(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(true, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.replace_text_keeping_undo("SELECT 2;\n", window, view_cx)
+        })
+    });
+    assert!(!applied, "只读文档必须拒绝");
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).text(cx)),
+        "SELECT 1;\n",
+        "拒绝之后文本不得变"
+    );
+}
+
+#[gpui_kit::test]
+fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {    use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity};
 

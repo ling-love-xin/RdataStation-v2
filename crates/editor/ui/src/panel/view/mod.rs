@@ -526,9 +526,32 @@ impl EditorView {
     }
 
     /// 程序化写入（打开文件 / 追加 SQL 落地的入口）
+    ///
+    /// 清撤销栈（"装载一份新文本"）；用户动作（格式化 / 方言转译确认）走
+    /// [`Self::replace_text_keeping_undo`]。
     pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.body.update(cx, |body, cx| body.set_text(text, window, cx));
         cx.notify();
+    }
+
+    /// 整篇替换但保留撤销历史（转译确认这类"用户动作"要能一次 `Ctrl+Z` 退回）
+    ///
+    /// 只读拦截放在这一层（与 `insert_template` 同口径）：谓词置灰是第一道，按下那一刻的
+    /// 真值以这里为准——写不进就把 `false` 交回去，宿主据此报"只读"而不是静默丢弃。
+    pub fn replace_text_keeping_undo(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panel.read_only() {
+            return false;
+        }
+        self.body
+            .update(cx, |body, cx| body.replace_text(text, window, cx));
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
     }
 
     /// 换一批诊断（宿主泵算好之后**唯一**落地口：波浪线与状态栏摘要同时换）

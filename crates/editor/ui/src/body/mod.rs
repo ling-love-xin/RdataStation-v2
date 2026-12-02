@@ -273,9 +273,28 @@ impl EditorBody {
     ///
     /// 文本整篇换掉后旧诊断一律作废（它们按旧文本的行列算）：视图副本与内核集合同时清，
     /// 由宿主算好新的一批再走 `set_diagnostics`——不清就会拿旧区间去画新文本的波浪线。
+    ///
+    /// **会清撤销栈**：这是"装载一份新文本"的口径（打开文件 / 换语言重载）。用户动作要能
+    /// 一次撤销回来的整篇替换走 [`Self::replace_text`]。
     pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.into();
         self.state.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.reset_diagnostics(cx);
+    }
+
+    /// 整篇替换但**保留撤销历史**（转译确认 / 格式化这类用户动作：一次 `Ctrl+Z` 退回原状）
+    ///
+    /// 与 [`Self::set_text`] 的差别只有内核 API（`replace_all` 而不是 `set_value`）；诊断清理
+    /// 同一处，避免两条路径对"旧波浪线还画不画"给出两种答案。
+    pub fn replace_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.state
+            .update(cx, |state, cx| state.replace_all(text, window, cx));
+        self.reset_diagnostics(cx);
+    }
+
+    /// 文本换掉之后清掉两处诊断副本（视图 + 内核集合）
+    fn reset_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.diagnostics.clear();
         self.state.update(cx, |state, _inner| {
             let rope = state.text().clone();

@@ -3,7 +3,7 @@
 //
 // 边界：顺序、可见性、分组**全部来自 `model::toolbar::ToolbarLayout`**（用户在自定义面板里排过的
 // 那一份，M7-F-4 主体）；命令的文案 / 谓词 / 标签来自 `model::command::COMMANDS`，本层只做三件事——
-//   1. 把布局的 12 项目录映射成命令（目录里有、能力还没接的 3 项不摆，见 backlog §4 缺口表）；
+//   1. 把布局的 14 项目录映射成命令（目录里有、能力还没接的 2 项不摆，见 backlog §4 缺口表）；
 //   2. 布局之外还留在 `Place::Toolbar` 上的命令（保存 / 打开 / 注释 / 脚本 / 书签 / 导出 / 语言服务）
 //      收进**固定段**排在其后——它们不在自定义范围，与旧库「固定区」同口径；
 //   3. 把两个"开关型"命令（书签 / 语言服务）映射成 `toggled`。
@@ -184,7 +184,7 @@ pub fn build(
         let mut entries = Vec::new();
         for item in &visible {
             let Some(id) = command_of(*item) else {
-                // 目录里有这一项，但命令/能力还没接（ExecBatch/Translate/TxAutoCommit）
+                // 目录里有这一项，但命令/能力还没接（ExecBatch/TxAutoCommit）
                 continue;
             };
             if PREFIX_COMMANDS.contains(&id.as_str()) {
@@ -267,9 +267,8 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::Template => CommandId::new("editor.insert-template"),
         ToolbarItemId::Lineage => CommandId::new("editor.lineage"),
         ToolbarItemId::Resources => CommandId::new("editor.resources"),
-        ToolbarItemId::ExecBatch | ToolbarItemId::Translate | ToolbarItemId::TxAutoCommit => {
-            return None
-        }
+        ToolbarItemId::Translate => CommandId::new("editor.translate"),
+        ToolbarItemId::ExecBatch | ToolbarItemId::TxAutoCommit => return None,
     };
     Some(id)
 }
@@ -336,7 +335,8 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.explain"
         | "editor.run-script"
         | "editor.lineage"
-        | "editor.resources" => Group::Run,
+        | "editor.resources"
+        | "editor.translate" => Group::Run,
         "editor.toggle-bookmark"
         | "editor.next-bookmark"
         | "editor.prev-bookmark"

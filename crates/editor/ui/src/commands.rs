@@ -79,6 +79,8 @@ doc_action!(ToggleLsp => "lsp.toggle");
 doc_action!(ShowLineage => "sql.lineage");
 // SQL 资源预览（语句引用的表 / CTE / 列；静态分析，对话框由宿主开）
 doc_action!(ShowResources => "sql.resources");
+// 方言转译（预览窗由宿主开：选目标方言 → 只读预览 → 确认后整篇替换，一个 undo）
+doc_action!(TranslateSql => "sql.translate");
 
 /// 本层声明的全部动作标签（顺序 = 声明顺序）
 ///
@@ -110,4 +112,5 @@ pub const ALL: &[&str] = &[
     ToggleLsp::TAG,
     ShowLineage::TAG,
     ShowResources::TAG,
+    TranslateSql::TAG,
 ];

@@ -27,6 +27,7 @@ pub mod template_picker;
 pub mod toolbar;
 pub mod toolbar_customize;
 pub mod toolbar_right;
+pub mod translate_panel;
 
 pub use dialect_picker::DialectChoice;
 pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRow};
