@@ -179,7 +179,16 @@ pub async fn archive_table(
                 if same_as_head
                     && current.analytics_table.as_deref() == Some(snapshot.physical_table.as_str())
                 {
-                    let consumed = consume_source_if_needed(duckdb, request.consume_source, &source_schema, &source_table, &snapshot.physical_table).await;
+                    // 这条路径提前返回，不会走到函数尾部的消费；源表的消费在这里就地做，
+                    // 守卫传**物理表名**（`arc_<snapshot>`），别把快照标识当成表名比。
+                    let consumed = consume_source_if_needed(
+                        duckdb,
+                        request.consume_source,
+                        &source_schema,
+                        &source_table,
+                        &snapshot.physical_table,
+                    )
+                    .await;
                     return Ok(ArchiveTableOutcome {
                         resource_id: current.id,
                         name: current.name,
@@ -277,12 +286,15 @@ pub async fn archive_table(
         }
     };
 
+    // 源表是否要消费，靠 `source_table == snapshot_table` 守卫判断“别删自己”。
+    // 这里必须传**物理表名**（`arc_<snapshot>`），不能传 `tsnap_<uuid>` 这个快照标识：
+    // 传错会让守卫永远成立，把同一张表 DROP 两次，也让 `source_consumed` 失真。
     let consumed = consume_source_if_needed(
         duckdb,
         request.consume_source,
         &source_schema,
         &source_table,
-        &outcome.snapshot_id,
+        &snapshot_table_name(&outcome.snapshot_id),
     )
     .await;
     Ok(ArchiveTableOutcome {
@@ -547,7 +559,7 @@ pub async fn consume_table_checkout(
         )));
     }
 
-    let (manifest, snapshot, unchanged) = {
+    let (manifest, snapshot, unchanged, created_physical) = {
         let handle = duckdb.acquire().await?;
         let guard = handle.lock().await;
         let conn = guard
@@ -562,7 +574,7 @@ pub async fn consume_table_checkout(
             .await?
             .ok_or_else(|| user_err("工作表基准版本没有快照索引"))?;
         if base.manifest_id == manifest.manifest_id {
-            (manifest, None, true)
+            (manifest, None, true, None)
         } else {
             let reusable = store
                 .table_snapshot_for_manifest(&manifest.manifest_id, SnapshotInstance::Project)
@@ -572,6 +584,7 @@ pub async fn consume_table_checkout(
                 .filter(|snapshot| {
                     table_exists(conn, &snapshot.physical_schema, &snapshot.physical_table)
                 });
+            let created = reusable.is_none();
             let snapshot = match reusable {
                 Some(snapshot) => snapshot_draft(snapshot),
                 None => {
@@ -592,7 +605,10 @@ pub async fn consume_table_checkout(
                     }
                 }
             };
-            (manifest, Some(snapshot), false)
+            // 只清“本次新建”的那张物理表：复用已有快照时，这张表是别的版本/资产还在用的，
+            // 提交失败也不能删（archive_table 的同一口径）。
+            let created_physical = created.then(|| snapshot.physical_table.clone());
+            (manifest, Some(snapshot), false, created_physical)
         }
     };
 
@@ -635,8 +651,11 @@ pub async fn consume_table_checkout(
     {
         Ok(updated) => updated,
         Err(error) => {
-            drop_table_best_effort(duckdb, &snapshot.physical_schema, &snapshot.physical_table)
-                .await;
+            // 复用快照（`created_physical == None`）时的物理表不属于本次调用，
+            // 删掉会把其它版本一起打成“指向不存在的表”。只补偿本次新建的那张。
+            if let Some(table) = created_physical.as_deref() {
+                drop_table_best_effort(duckdb, "rds_archive", table).await;
+            }
             return Err(error);
         }
     };
@@ -1026,6 +1045,53 @@ mod tests {
             .await,
             before,
             "本次新建的物理快照必须被补偿删除"
+        );
+        cleanup(env);
+    }
+
+    /// 内容与 head 完全相同时走 `same_as_head` 早退分支：源表**仍然**必须被消费，
+    /// 且 `source_consumed` 不能谎报 false（否则调用方会以为表还在，重复归档同一张表）。
+    #[tokio::test]
+    async fn rearchiving_identical_content_still_consumes_the_source() {
+        let env = env("ta_same_head_consume").await;
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
+        )
+        .await;
+        let v1 = archive_table(&env.store, &env.duckdb, &archive_request("同内容再归档", "orders"))
+            .await
+            .expect("archive v1");
+        assert!(v1.source_consumed, "首次归档必须消费源表");
+        assert!(
+            !exists(&env.duckdb, "main", "orders").await,
+            "首次归档后源表不应存在"
+        );
+
+        exec(
+            &env.duckdb,
+            "CREATE TABLE main.orders AS SELECT 1::BIGINT AS id;",
+        )
+        .await;
+        let again = archive_table(
+            &env.store,
+            &env.duckdb,
+            &ArchiveTableRequest {
+                name: String::new(),
+                source_schema: "main".to_string(),
+                source_table: "orders".to_string(),
+                asset_id: Some(v1.resource_id.clone()),
+                consume_source: true,
+            },
+        )
+        .await
+        .expect("同内容再归档");
+        assert!(!again.created_new_version, "同内容不应产生新版本");
+        assert_eq!(again.version, 1);
+        assert!(again.source_consumed, "同内容再归档也必须消费源表");
+        assert!(
+            !exists(&env.duckdb, "main", "orders").await,
+            "同内容再归档后源表同样不应存在"
         );
         cleanup(env);
     }
