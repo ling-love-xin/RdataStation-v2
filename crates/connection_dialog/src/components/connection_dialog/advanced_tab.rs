@@ -2,8 +2,7 @@ use super::*;
 
 /// 高级页所需输入。
 ///
-/// 这页依赖最多：环境下拉与目录（算策略摘要）、策略清单与覆盖键、管理器、
-/// 「显示系统对象」开关、缓存路径输入、状态与实体、宿主，
+/// 这页依赖最多：环境下拉与目录（算策略摘要）、策略清单与覆盖键、管理器、状态与实体、宿主，
 /// 加上**两块预先建好的面板**与共用的分组构造器 `make_section`。
 pub(crate) struct AdvancedTab<'a, H: 'static> {
     /// 环境下拉。
@@ -14,10 +13,6 @@ pub(crate) struct AdvancedTab<'a, H: 'static> {
     pub(crate) env_policies: &'a Rc<RefCell<Vec<(String, String, String)>>>,
     /// 已勾选的覆盖键（存策略类型）。
     pub(crate) overrides: &'a Rc<RefCell<Vec<String>>>,
-    /// 导航「显示系统对象」开关。
-    pub(crate) show_system_objects: &'a Rc<Cell<bool>>,
-    /// 元数据/缓存路径覆盖（留空 = 走引擎默认）。
-    pub(crate) cache_path: &'a Entity<InputState>,
     /// 对话框状态（`set_policy_override`）。
     pub(crate) state: &'a Rc<ConnectionDialogState<H>>,
     /// 要 notify 的实体。
@@ -36,9 +31,9 @@ pub(crate) struct AdvancedTab<'a, H: 'static> {
     pub(crate) make_section: &'a dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
 }
 
-/// 高级页：驱动属性（页首）→ 环境 → 安全策略覆盖 → 元数据/缓存 → 导航 → 能力（页尾）。
+/// 高级页：驱动属性（页首）→ 环境与策略 → 能力（页尾）。
 ///
-/// 驱动属性刻意放页首：它直接决定连接能不能通，不该埋在页尾让人翻滚动条；
+/// 驱动属性刻意放页首（引擎尚未把键值注入连接串，界面已如实标注「后端未接」），
 /// 能力清单是只读展示，放页尾——普通用户不必先读懂能力矩阵才敢保存。
 ///
 /// `cx` 只用于读环境下拉的当前值，不做任何写回。
@@ -48,8 +43,6 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
         env_list,
         env_policies,
         overrides,
-        show_system_objects,
-        cache_path,
         state,
         entity,
         shared,
@@ -59,7 +52,6 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
         theme,
         make_section,
     } = p;
-    let show_system_objects = Rc::clone(show_system_objects);
     let overrides_click = Rc::clone(overrides);
     let state_click = Rc::clone(state);
     let shared_click = Rc::clone(shared);
@@ -153,7 +145,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
 
     let mut content = div().w_full().v_flex().gap(rems(GAP_MD));
 
-    // 卡片① 驱动属性（页首）：按驱动声明注入的参数**直接决定连接能不能通**，
+    // 卡片① 驱动属性（页首）：键值随连接保存，引擎尚未注入连接串（后端待接）——
     // 不该埋在页尾；标题与其它卡同一套卡片语言（不再裸加粗标题）。
     content = content.child(make_section(
         "driver-props",
@@ -166,7 +158,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
             .gap(rems(GAP_SM))
             .child(hint_line(
                 theme,
-                "驱动声明里的键会原样注入连接串 / 驱动配置，拼错的键可能直接连不上",
+                "键值随连接保存；引擎尚未把驱动属性注入连接串（后端未接），当前不改变连接行为",
             ))
             .child(driver_props_panel)
             .into_any_element(),
@@ -218,68 +210,7 @@ pub(crate) fn advanced_tab_ui<H: 'static>(p: AdvancedTab<'_, H>, cx: &App) -> Di
             .into_any_element(),
     ));
 
-    // 卡片③ 元数据与偏好（合并旧「元数据 / 缓存」「导航」两卡）：都是次要偏好，
-    // 一次给两条行，底部一条合并提示，不再每卡各顶一句长说明。
-    {
-        let nav_toggle = Switch::new("nav-show-system")
-            .checked(show_system_objects.get())
-            .disabled(form_disabled)
-            .on_click({
-                let show_system_objects = show_system_objects.clone();
-                let entity = entity.clone();
-                move |want, _window, app| {
-                    show_system_objects.set(*want);
-                    entity.update(app, |_, cx| cx.notify());
-                }
-            });
-        let cache_reset = {
-            let cache_path = cache_path.clone();
-            let entity = entity.clone();
-            Button::new("cache-reset")
-                .ghost()
-                .with_size(Size::XSmall)
-                .label(tr("恢复默认"))
-                .tooltip(tr("清空路径：交回分析引擎按默认策略分配"))
-                .on_click(move |_, window, app| {
-                    set_input_value(&cache_path, String::new(), window, app);
-                    entity.update(app, |_, cx| cx.notify());
-                })
-        };
-        let prefs_body = div()
-            .w_full()
-            .v_flex()
-            .gap(rems(GAP_SM))
-            .child(form_row(
-                theme,
-                tr("缓存路径"),
-                div()
-                    .w_full()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(rems(0.))
-                            .child(Input::new(cache_path)),
-                    )
-                    .child(cache_reset),
-            ))
-            .child(form_row(theme, tr("显示系统对象"), nav_toggle))
-            .child(hint_line(
-                theme,
-                "缓存留空 = 引擎默认目录；显示系统对象默认关（导航树隐藏 information_schema / pg_catalog）",
-            ));
-        content = content.child(make_section(
-            "prefs",
-            lucide("icons/database.svg"),
-            theme.colors.muted_foreground,
-            tr("元数据与偏好"),
-            prefs_body.into_any_element(),
-        ));
-    }
-
-    // 卡片④ 能力（只读，默认折叠）：驱动未声明能力时也给一句明确说明，
+    // 卡片③ 能力（只读，默认折叠）：驱动未声明能力时也给一句明确说明，
     // 不是让读者对着一张空矩阵猜「是没能力还是没加载」。
     let capability_body = div()
         .w_full()

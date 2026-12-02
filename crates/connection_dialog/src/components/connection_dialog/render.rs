@@ -829,8 +829,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                         env_list: &env_list,
                         env_policies: &env_policies,
                         overrides: &sec_overrides,
-                        show_system_objects: &show_system_objects,
-                        cache_path: &cache_path,
                         state: &state,
                         entity: &entity,
                         shared: &shared,
