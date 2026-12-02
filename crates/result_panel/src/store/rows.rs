@@ -145,6 +145,28 @@ impl Rows {
         self.row(row)?.get(column)
     }
 
+    /// 一格（**拥有值**）：值查看 / 保存值 / 复制这类"只取一格就走"的消费者用它。
+    ///
+    /// 与 [`Self::cell`] 的区别不是顺手克隆，而是**读口形态**：落表后端按窗口取数时
+    /// 只能给拥有值，借用引用没有安全落点。渲染主路径仍走借用（每帧逐格），不要换。
+    pub fn cell_value(&self, row: usize, column: usize) -> Option<CellValue> {
+        self.cell(row, column).cloned()
+    }
+
+    /// 一段连续行（**拥有值**，边界截断；越过末尾返回空）。
+    ///
+    /// 网格按页缓存 / 落表后端窗口读共用这条取数面：一次搬 `len` 行，调用方不再
+    /// 逐行借用整份容器。
+    pub fn window(&self, start: usize, len: usize) -> Vec<Row> {
+        if len == 0 || start >= self.len {
+            return Vec::new();
+        }
+        let end = start.saturating_add(len).min(self.len);
+        (start..end)
+            .filter_map(|index| self.row(index).map(<[CellValue]>::to_vec))
+            .collect()
+    }
+
     /// 一格的网格文本（NULL 落字面 `NULL`）
     pub fn grid_text_at(&self, row: usize, column: usize) -> Option<String> {
         self.cell(row, column).map(CellValue::as_grid_text)
@@ -427,6 +449,30 @@ mod tests {
 
         let matrix = buffer.matrix_text();
         assert_eq!(matrix, vec![vec!["".to_string(), "42".to_string(), "1.0".to_string(), "NULL".to_string()]]);
+    }
+
+    /// 拥有值读口：只取一格、一段；边界截断，且不改动任何页
+    #[test]
+    fn owned_reads_clone_the_slice_and_clamp_to_the_end() {
+        let buffer = Rows::from_matrix(vec![
+            vec![CellValue::Int(1), text("a")],
+            vec![CellValue::Null, text("b")],
+            vec![CellValue::Int(3), text("c")],
+        ]);
+
+        let value = buffer.cell_value(1, 0).expect("第二行第一格");
+        assert!(matches!(value, CellValue::Null), "拥有值仍保留 typed NULL");
+        assert!(buffer.cell_value(9, 0).is_none(), "越界 = None");
+
+        let window = buffer.window(1, 5);
+        assert_eq!(window.len(), 2, "末尾截断");
+        assert!(matches!(window[0][0], CellValue::Null));
+        assert_eq!(window[1][0], CellValue::Int(3));
+        assert!(buffer.window(3, 2).is_empty(), "越过末尾 = 空");
+        assert!(buffer.window(0, 0).is_empty(), "len = 0");
+
+        // 拥有值读口是快照，不反向影响基座
+        assert_eq!(buffer.page_count(), 1);
     }
 
     /// 文本矩阵入口（测试夹具用）不把 `NULL` 变成 SQL NULL

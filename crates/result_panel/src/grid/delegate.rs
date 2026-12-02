@@ -955,7 +955,7 @@ impl ResultGridDelegate {
     ///
     /// 与 [`Self::row_cell_text`] 同一套行 / 列换算；行号槽（`col == 0`）、本地行与数组子行
     /// 没有底层 typed 值，返回 `None`。BLOB 的内联字节只能从这里拿（文本口径只有长度）。
-    pub fn cell_value(&self, view_row: usize, col_ix: usize) -> Option<&cell::CellValue> {
+    pub fn cell_value(&self, view_row: usize, col_ix: usize) -> Option<cell::CellValue> {
         if col_ix == 0 {
             return None;
         }
@@ -965,8 +965,8 @@ impl ResultGridDelegate {
         let column = self.data_column(col_ix - 1);
         match self.edits.get(&(data_row, column)) {
             // overlay 的 `None` = 用户把它改成了 NULL：不再露出基座的旧值
-            Some(pending) => pending.as_ref(),
-            None => self.rows.cell(data_row, column),
+            Some(pending) => pending.clone(),
+            None => self.rows.cell_value(data_row, column),
         }
     }
 
