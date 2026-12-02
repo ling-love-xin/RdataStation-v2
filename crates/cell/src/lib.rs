@@ -12,6 +12,7 @@
 //! 口径（与 `shared::NULL_TEXT` 一致，但这里不引 `shared`）：NULL 的显示文本是字面 `NULL`，
 //! 与「内容就是 NULL 四个字母的字符串」在类型上是两个变体，永远分得开。
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -161,6 +162,26 @@ impl CellValue {
         }
     }
 
+    /// 复制 / 导出口径的**借用**文本：`Text` 直接借出，其它族现格式化。
+    ///
+    /// 渲染 / 筛选 / 查找都走这条，**不要另存一份字符串表示**：`Text` 的字节就在
+    /// `CellValue` 里，再物化一遍就是把单份数据变成双份（E/V 两刀刚清掉的东西）。
+    /// 借用生命周期跟着 `self`，所以窗口缓冲区只要不换页，就能一直借。
+    pub fn text_cow(&self) -> Cow<'_, str> {
+        match self {
+            Self::Text(text) => Cow::Borrowed(text.as_str()),
+            other => Cow::Owned(other.as_text()),
+        }
+    }
+
+    /// 网格口径的**借用**文本（NULL 借出常量 `NULL_TEXT`，`Text` 借出字节）
+    pub fn grid_text_cow(&self) -> Cow<'_, str> {
+        match self {
+            Self::Null => Cow::Borrowed(NULL_TEXT),
+            Self::Text(text) => Cow::Borrowed(text.as_str()),
+            other => Cow::Owned(other.as_text()),
+        }
+    }
     /// 数值（网格右对齐的依据）：NULL 与文本都返回 `None`
     pub fn is_numeric(&self) -> bool {
         matches!(self, Self::Int(_) | Self::Float(_))
@@ -188,9 +209,56 @@ fn format_float(value: f64) -> String {
     }
 }
 
+/// 一行里某格的网格文本（**借用**口径）。
+///
+/// 分页存储（`Rows` 的某页）与落表窗口缓冲区都是 `&[CellValue]`，共用这同一份实现：
+/// `Text` 借出、NULL 借常量、其它族现格式化。**不许**调用方再各存一份字符串。
+pub fn row_cell_grid_text_cow(row: &[CellValue], column: usize) -> Option<Cow<'_, str>> {
+    row.get(column).map(CellValue::grid_text_cow)
+}
+
+/// 同上，复制 / 导出口径（NULL 为空串）
+pub fn row_cell_text_cow(row: &[CellValue], column: usize) -> Option<Cow<'_, str>> {
+    row.get(column).map(CellValue::text_cow)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 借用口径必须真的借出：`Text` 的字节不能被复制成新字符串。
+    #[test]
+    fn text_cow_borrows_instead_of_copying() {
+        let cell = CellValue::Text(String::from("borrow-me"));
+        let Cow::Borrowed(borrowed) = cell.text_cow() else {
+            panic!("Text 格必须借用");
+        };
+        let CellValue::Text(inner) = &cell else {
+            unreachable!("刚构造的是 Text");
+        };
+        assert_eq!(borrowed.as_ptr(), inner.as_ptr(), "必须指向原字节，不是副本");
+        // 指针稳定：连续两次借用指向同一块字节
+        let Cow::Borrowed(again) = cell.text_cow() else {
+            panic!("Text 格必须借用");
+        };
+        assert_eq!(borrowed.as_ptr(), again.as_ptr());
+
+        // NULL 借常量，不分配
+        assert!(matches!(CellValue::Null.grid_text_cow(), Cow::Borrowed(s) if s == NULL_TEXT));
+        // 非文本族才现格式化
+        assert!(matches!(CellValue::Int(7).text_cow(), Cow::Owned(s) if s == "7"));
+    }
+
+    /// 行切片读口与单元格读口同源（窗口缓冲区与分页存储共用一份口径）
+    #[test]
+    fn row_slice_reads_follow_the_cell_rules() {
+        let row = vec![CellValue::Int(1), CellValue::Null, CellValue::Text("x".into())];
+        assert!(matches!(row_cell_grid_text_cow(&row, 0), Some(Cow::Owned(s)) if s == "1"));
+        assert!(matches!(row_cell_grid_text_cow(&row, 1), Some(Cow::Borrowed(s)) if s == NULL_TEXT));
+        assert!(matches!(row_cell_text_cow(&row, 1), Some(Cow::Owned(s)) if s.is_empty()));
+        assert!(row_cell_grid_text_cow(&row, 9).is_none());
+    }
+
 
     /// NULL 与「内容就是 NULL」的文本必须是两个变体、两个编辑初值，且两套文本口径各自正确。
     #[test]
