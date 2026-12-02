@@ -18,6 +18,9 @@ use crate::migration::{MigrationManager, MigrationType};
 use crate::persistence::{auth_store, env_store, network_store};
 use shared::error::{CommonError, CoreError, DatabaseError, StorageError};
 
+/// 等池归还连接的预算：超过就自愈补一条（见 `ProjectSqlitePool::acquire`）。
+const POOL_WAIT_BUDGET: tokio::time::Duration = tokio::time::Duration::from_millis(300);
+
 /// 项目 SQLite 连接池
 ///
 /// 使用 WAL 模式和共享缓存，支持并发读写
@@ -38,6 +41,8 @@ pub struct SqlitePoolConnection {
     conn: Option<SqliteConnection>,
     /// 连接池引用
     pool: Arc<Mutex<Vec<SqliteConnection>>>,
+    /// 池容量上限：归还时超过它就不再入池（自愈时可能短暂多开一条）
+    cap: usize,
 }
 
 impl SqlitePoolConnection {
@@ -64,18 +69,42 @@ impl SqlitePoolConnection {
 
 impl Drop for SqlitePoolConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take() {
-            let pool = Arc::clone(&self.pool);
-            // 尝试归还连接（如果失败，连接会丢失）
-            match pool.try_lock() {
-                Ok(mut pool_guard) => {
+        let Some(conn) = self.conn.take() else {
+            return;
+        };
+        let cap = self.cap;
+        let pool = Arc::clone(&self.pool);
+        // 另留一份句柄给 `spawn`：`match pool.try_lock()` 的临时借用要活到 match 结束，
+        // 不能在分支里把 `pool` move 进协程。
+        let pool_for_return = Arc::clone(&pool);
+        match pool.try_lock() {
+            Ok(mut pool_guard) => {
+                if pool_guard.len() < cap {
                     pool_guard.push(conn);
                 }
-                Err(_) => {
-                    tracing::warn!("Failed to return connection to pool (pool lock unavailable)");
+                // 池已满（自愈时多开的那条）：直接关闭，不入池。
+            }
+            Err(_) => {
+                // 旧实现走到这里就把连接扔了：丢一条连接等于让池永久少一格，
+                // 反复几次后 `acquire` 就打空池、无限自旋。Drop 不能阻塞等待锁，
+                // 所以交给运行时稍后归还；完全没有运行时（进程收尾）才放弃。
+                match tokio::runtime::Handle::try_current() {
+                    Ok(handle) => {
+                        handle.spawn(async move {
+                            let mut guard = pool_for_return.lock().await;
+                            if guard.len() < cap {
+                                guard.push(conn);
+                            }
+                        });
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "Failed to return connection to pool (no runtime, lock unavailable)"
+                        );
+                    }
                 }
-            };
-        }
+            }
+        };
     }
 }
 
@@ -180,24 +209,34 @@ impl ProjectSqlitePool {
 
     /// 获取连接（从连接池）
     ///
-    /// 返回 SqlitePoolConnection 包装器，在 drop 时自动归还连接
-    /// 如果连接池已满，将等待直到有连接可用
+    /// 返回 SqlitePoolConnection 包装器，在 drop 时自动归还连接。
+    /// 正常情况下等别人归还；**等超时**就自愈补一条，绝不无限自旋——池被泄漏打空时
+    /// 无限自旋会让调用方（以及整个后台作业）永久挂住，比多开一条连接糟糕得多。
     pub async fn acquire(&self) -> Result<SqlitePoolConnection, CoreError> {
-        // 等待直到有连接可用
-        let conn = loop {
-            let mut pool = self.pool.lock().await;
-            if let Some(conn) = pool.pop() {
-                break conn;
+        let started = tokio::time::Instant::now();
+        loop {
+            let conn = { self.pool.lock().await.pop() };
+            if let Some(conn) = conn {
+                return Ok(SqlitePoolConnection {
+                    conn: Some(conn),
+                    pool: Arc::clone(&self.pool),
+                    cap: self.pool_size,
+                });
             }
-            // 连接池为空，等待一小段时间后重试
-            drop(pool);
-            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
-        };
-
-        Ok(SqlitePoolConnection {
-            conn: Some(conn),
-            pool: Arc::clone(&self.pool),
-        })
+            if started.elapsed() >= POOL_WAIT_BUDGET {
+                tracing::warn!(
+                    db_path = %self.db_path.display(),
+                    "SQLite pool exhausted past wait budget; opening an extra connection"
+                );
+                let conn = Self::open_connection(&self.db_path)?;
+                return Ok(SqlitePoolConnection {
+                    conn: Some(conn),
+                    pool: Arc::clone(&self.pool),
+                    cap: self.pool_size,
+                });
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
+        }
     }
 
     /// 获取数据库路径
@@ -919,6 +958,53 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
             .expect("读 busy_timeout");
         assert_eq!(timeout, 5000, "池连接必须带 5s 的 busy_timeout");
+    }
+
+    /// 池被打空（连接泄漏）时不能无限自旋：等满预算就自愈补一条，让调用方继续走。
+    /// 归还时用容量兜底，池不会被自愈撑大。
+    #[tokio::test]
+    async fn exhausted_pool_heals_instead_of_spinning() {
+        let project_path = test_temp_dir("pool_heal");
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path, 1).await.expect("建池");
+
+        let held = pool.acquire().await.expect("取唯一的连接");
+        let second = tokio::time::timeout(std::time::Duration::from_secs(3), pool.acquire())
+            .await
+            .expect("池打空后必须在预算内自愈，不能挂死")
+            .expect("自愈取连接");
+        drop(second);
+        drop(held);
+
+        // 自愈多开的那条在归还时因容量已满被丢弃，池不会被撑大。
+        assert!(
+            pool.pool.lock().await.len() <= 1,
+            "归还后池容量不得超过 pool_size"
+        );
+        let again = pool.acquire().await.expect("归还后仍能取到连接");
+        drop(again);
+    }
+
+    /// 归还时撞上「池锁正被占用」：旧实现 try_lock 失败就把连接扔了，池永久少一格。
+    /// 现在应交由运行时稍后归还，竞争结束后池里仍是满的。
+    #[tokio::test]
+    async fn connection_survives_a_contended_pool_lock() {
+        let project_path = test_temp_dir("pool_drop_contended");
+        let db_path = project_path.join(".RSmeta").join("project.db");
+        let pool = ProjectSqlitePool::new(db_path, 1).await.expect("建池");
+
+        let held = pool.acquire().await.expect("取唯一连接");
+        let guard = pool.pool.lock().await; // 占住池锁，让 drop 的 try_lock 失败
+        drop(held);
+        tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
+        drop(guard); // 放锁后，spawn 出去的归还应完成
+        tokio::time::sleep(tokio::time::Duration::from_millis(60)).await;
+
+        assert_eq!(
+            pool.pool.lock().await.len(),
+            1,
+            "池锁竞争下也不能丢连接"
+        );
     }
 
     #[tokio::test]

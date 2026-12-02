@@ -27,6 +27,9 @@ use crate::persistence::workbench_context_store::WorkbenchContextStore;
 use shared::error::{CommonError, CoreError, StorageError};
 use shared::utils::sql::quote_identifier;
 
+/// 拿到许可后等池归还连接的预算：超过就自愈补一条（见 `GlobalSqlitePool::acquire`）。
+const GLOBAL_POOL_WAIT_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// 全局连接信息结构体
 #[derive(Debug, Clone)]
 pub struct GlobalConnectionInfo {
@@ -66,6 +69,8 @@ pub struct GlobalSqlitePool {
     semaphore: Arc<Semaphore>,
     /// 数据库路径
     db_path: PathBuf,
+    /// 池容量（归还时的入池上限，见 `GlobalPooledConnection::drop`）
+    pool_size: usize,
 }
 
 /// 全局 SQLite 连接池连接包装器（RAII 模式）
@@ -75,6 +80,7 @@ pub struct GlobalSqlitePool {
 pub struct GlobalPooledConnection {
     conn: Option<SqliteConnection>,
     pool: Arc<Mutex<Vec<SqliteConnection>>>,
+    cap: usize,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -98,19 +104,40 @@ impl GlobalPooledConnection {
 
 impl Drop for GlobalPooledConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take() {
-            let pool = Arc::clone(&self.pool);
-            match pool.try_lock() {
-                Ok(mut pool_guard) => {
+        let Some(conn) = self.conn.take() else {
+            return;
+        };
+        let cap = self.cap;
+        let pool = Arc::clone(&self.pool);
+        // 另留一份句柄给 `spawn`：`match` 的临时借用要活到结束，分支里不能 move `pool`。
+        let pool_for_return = Arc::clone(&pool);
+        match pool.try_lock() {
+            Ok(mut pool_guard) => {
+                if pool_guard.len() < cap {
                     pool_guard.push(conn);
                 }
-                Err(_) => {
-                    tracing::warn!(
-                        "Failed to return global SQLite connection to pool (lock unavailable)"
-                    );
+                // 池已满（自愈时多开的那条）：直接关闭。
+            }
+            Err(_) => {
+                // 旧实现走到这里就扔连接：池永久少一格，反复几次后 `acquire` 拿到许可
+                // 却无连接可拿。Drop 不能阻塞，交给运行时稍后归还。
+                match tokio::runtime::Handle::try_current() {
+                    Ok(handle) => {
+                        handle.spawn(async move {
+                            let mut guard = pool_for_return.lock().await;
+                            if guard.len() < cap {
+                                guard.push(conn);
+                            }
+                        });
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "Failed to return global SQLite connection to pool (no runtime)"
+                        );
+                    }
                 }
-            };
-        }
+            }
+        };
         // _permit drops automatically, releasing to semaphore
     }
 }
@@ -142,6 +169,7 @@ impl GlobalSqlitePool {
             pool: Arc::new(Mutex::new(pool)),
             semaphore: Arc::new(Semaphore::new(pool_size)),
             db_path,
+            pool_size,
         })
     }
 
@@ -211,25 +239,31 @@ impl GlobalSqlitePool {
     /// 获取连接（从连接池）
     ///
     /// 返回 `GlobalPooledConnection` 包装器，在 drop 时自动归还连接。
-    /// 如果连接池暂时为空，将等待直到有连接可用。
+    /// 拿到许可后若池里迟迟没有连接（历史泄漏），等满预算就自愈补一条，不无限自旋。
     pub async fn acquire(&self) -> Result<GlobalPooledConnection, CoreError> {
         let permit = Arc::clone(&self.semaphore)
             .acquire_owned()
             .await
             .map_err(|_| CoreError::common(CommonError::General("Semaphore closed".to_string())))?;
 
+        let started = tokio::time::Instant::now();
         let conn = loop {
-            let mut pool = self.pool.lock().await;
-            if let Some(conn) = pool.pop() {
+            if let Some(conn) = { self.pool.lock().await.pop() } {
                 break conn;
             }
-            drop(pool);
-            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+            if started.elapsed() >= GLOBAL_POOL_WAIT_BUDGET {
+                tracing::warn!(
+                    db_path = %self.db_path.display(),
+                    "global SQLite pool exhausted past wait budget; opening an extra connection"
+                );
+                break Self::open_connection(&self.db_path)?;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
         };
-
         Ok(GlobalPooledConnection {
             conn: Some(conn),
             pool: Arc::clone(&self.pool),
+            cap: self.pool_size,
             _permit: permit,
         })
     }
@@ -274,18 +308,25 @@ impl GlobalSqlitePool {
             .block_on(Arc::clone(&self.semaphore).acquire_owned())
             .map_err(|_| CoreError::common(CommonError::General("Semaphore closed".to_string())))?;
 
+        let started = std::time::Instant::now();
         let conn = loop {
-            let mut pool = rt.block_on(self.pool.lock());
-            if let Some(conn) = pool.pop() {
+            if let Some(conn) = rt.block_on(self.pool.lock()).pop() {
                 break conn;
             }
-            drop(pool);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            if started.elapsed() >= GLOBAL_POOL_WAIT_BUDGET {
+                tracing::warn!(
+                    db_path = %self.db_path.display(),
+                    "global SQLite pool exhausted (sync) past wait budget; opening an extra connection"
+                );
+                break Self::open_connection(&self.db_path)?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         };
 
         Ok(GlobalPooledConnection {
             conn: Some(conn),
             pool: Arc::clone(&self.pool),
+            cap: self.pool_size,
             _permit: permit,
         })
     }
@@ -2114,6 +2155,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rdata_test_global_db_{}", name));
         let _ = std::fs::create_dir_all(&dir);
         dir
+    }
+
+    /// 归还时撞上「池锁正被占用」：旧实现 try_lock 失败就把连接扔了，池永久少一格。
+    /// 现在应交由运行时稍后归还，竞争结束后池里仍是满的。
+    #[tokio::test]
+    async fn connection_survives_a_contended_pool_lock() {
+        let db_path = test_temp_dir("pool_drop_contended").join("test.db");
+        let pool = GlobalSqlitePool::new(db_path, 1).await.expect("建池");
+
+        let held = pool.acquire().await.expect("取唯一连接");
+        let guard = pool.pool.lock().await; // 占住池锁，让 drop 的 try_lock 失败
+        drop(held);
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        drop(guard); // 放锁后，spawn 出去的归还应完成
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+        assert_eq!(
+            pool.pool.lock().await.len(),
+            1,
+            "池锁竞争下也不能丢连接"
+        );
     }
 
     #[tokio::test]
