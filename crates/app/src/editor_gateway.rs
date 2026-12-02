@@ -41,7 +41,9 @@ use editor_ui::body::decorations::DiagnosticLevel;
 use editor_ui::chrome::DialectChoice;
 use editor_ui::body::diagnostics::Diag;
 use editor_ui::chrome::status_bar::backend_label;
-use editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, SessionView};
+use editor_ui::panel::{
+    DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, SessionView,
+};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
 use gpui_kit::{
     App, AppContext as _, Entity, IntoElement as _, Subscription, WeakEntity, Window,
@@ -1849,6 +1851,43 @@ impl Entry {
         window: &mut Window,
         cx: &mut App,
     ) -> Ran {
+        // 状态栏点方言（刀 6b）：与工具栏同一扇预览窗，但确认后**正文与方言一起换**
+        // （用户裁决「方言切换 = 方言转换（预览窗确认）」；取消则两样都不变）。
+        // 源方言优先用触发那一刻视图上的值（命令参数带出），缺失再按文档方言兜底。
+        if command.tag == "sql.translate.to" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let Some(HostCommandArgs::TranslateTo { from, to }) = command.args else {
+                return Ran::Refused;
+            };
+            let source = from
+                .as_deref()
+                .and_then(rds_sql::SqlDialect::from_name)
+                .or_else(|| {
+                    self.open_dialect(id)
+                        .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
+                })
+                .unwrap_or(rds_sql::SqlDialect::Ansi);
+            let Some(target) = rds_sql::SqlDialect::from_name(&to) else {
+                return Ran::Refused;
+            };
+            // 确认时要写进视图的方言项：从宿主那张表里取原样的 `DialectChoice`
+            // （label / selectable 与状态栏选择器同一份，避免自己拼一份不一致的）
+            let commit = dialect_choices()
+                .into_iter()
+                .find(|choice| choice.slug == to);
+            crate::sql_translate::open_translate(
+                window,
+                cx,
+                view,
+                command.text.clone(),
+                source,
+                Some(target),
+                commit,
+            );
+            return Ran::Delegated;
+        }
         // 方言转译（刀 6）：源方言取**文档**的解析方言（`open_dialect`：便携层 → 连接 → Ansi），
         // 不是连接方言——转译改的是正文的写法，执行仍按连接方言（用户裁决「方言只改解析口径」）。
         // 预览窗由宿主直接开（不借实体），确认写回在窗内完成。
@@ -1860,7 +1899,15 @@ impl Entry {
                 .open_dialect(id)
                 .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
                 .unwrap_or(rds_sql::SqlDialect::Ansi);
-            crate::sql_translate::open_translate(window, cx, view, command.text.clone(), source, None);
+            crate::sql_translate::open_translate(
+                window,
+                cx,
+                view,
+                command.text.clone(),
+                source,
+                None,
+                None,
+            );
             return Ran::Delegated;
         }
         // SQL 静态分析（刀 7）：不进 `run.*` / 文档命令链路——services 算完，宿主直接开只读对话框。

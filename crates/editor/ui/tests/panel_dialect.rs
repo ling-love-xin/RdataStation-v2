@@ -16,7 +16,9 @@ use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
 use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot};
 use rds_editor_ui::chrome::DialectChoice;
-use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, SessionView};
+use rds_editor_ui::panel::{
+    DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, SessionView,
+};
 
 fn draw(cx: &mut gpui_kit::VisualTestContext) {
     cx.update(|window, cx| {
@@ -29,6 +31,16 @@ fn panel() -> EditorPanel {
         DocumentId::new("doc-dialect"),
         SpecView::new(Shape::Single, SQL),
         DocView::new("query.sql", 1),
+        SessionView::new(BackendKind::Process, "进程"),
+    )
+}
+
+/// 只读文档（项目锁 / 连接策略把整份文档锁住的形态）
+fn read_only_panel() -> EditorPanel {
+    EditorPanel::new(
+        DocumentId::new("doc-dialect"),
+        SpecView::new(Shape::Single, SQL),
+        DocView::new("query.sql", 1).with_read_only(true),
         SessionView::new(BackendKind::Process, "进程"),
     )
 }
@@ -170,4 +182,173 @@ fn only_a_real_choice_announces_dialect_changed(cx: &mut TestAppContext) {
         ["athena"],
         "只有用户真选了方言才发事件；收起只是一次显示变化，不得冒充选择（否则宿主会把方言写成空的）"
     );
+}
+
+/// 刀 6b：非空文档点另一个方言 → 只发"请转译"的宿主请求，**不**先换方言
+///
+/// 为什么钉这条：用户裁决「方言切换 = 方言转换（预览窗确认）」。若 `request_dialect` 先
+/// `set_dialect` 再发命令，用户点取消就会留下"状态栏已写 Athena、正文还是 MySQL 写法"的
+/// 中间态——这条用例把两件事的顺序钉死。
+#[gpui_kit::test]
+fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let seen: Rc<RefCell<Vec<(String, Option<String>, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink_seen = Rc::clone(&seen);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
+            .with_dialects(choices())
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_command_sink(move |command: HostCommand, _window, _cx| {
+                let (from, to) = match command.args {
+                    Some(HostCommandArgs::TranslateTo { from, to }) => (from, to),
+                    None => (None, String::new()),
+                };
+                sink_seen
+                    .borrow_mut()
+                    .push((command.tag.to_string(), from, to));
+            })
+    });
+    draw(&mut cx);
+
+    let changed = Rc::new(RefCell::new(Vec::new()));
+    let sub_seen = Rc::clone(&changed);
+    let _sub = cx.update(|_window, cx| {
+        cx.subscribe(&view, move |_view, event: &EditorViewEvent, _cx| {
+            if let EditorViewEvent::DialectChanged { dialect, .. } = event {
+                sub_seen.borrow_mut().push(dialect.clone());
+            }
+        })
+    });
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.request_dialect(dialect("athena", "Athena", true), window, view_cx);
+        });
+    });
+
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).dialect().map(|choice| choice.slug.as_str()),
+            Some("postgres"),
+            "确认之前方言不得先跳过去"
+        );
+    });
+    assert!(
+        changed.borrow().is_empty(),
+        "确认之前不发 DialectChanged（宿主不会把没确认的方言写成文件里的值）"
+    );
+    let got = seen.borrow();
+    assert_eq!(
+        got.len(),
+        1,
+        "宿主必须收到且只收到一条「请转译」的请求，实际：{got:?}"
+    );
+    assert_eq!(got[0].0, "sql.translate.to", "标签就是状态栏换方言那一条");
+    assert_eq!(
+        got[0].1.as_deref(),
+        Some("postgres"),
+        "源方言要带出来（宿主不回读视图）"
+    );
+    assert_eq!(got[0].2, "athena", "目标方言就是用户点的那一项");
+}
+
+/// 空文档没有可转的内容：直接落方言，不必弹窗绕一圈
+#[gpui_kit::test]
+fn picking_a_dialect_on_an_empty_document_switches_directly(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let fired = Rc::new(RefCell::new(Vec::new()));
+    let sink_fired = Rc::clone(&fired);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(), &SQL_PROFILE, "  \n", window, cx)
+            .with_dialects(choices())
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_command_sink(move |command: HostCommand, _window, _cx| {
+                sink_fired.borrow_mut().push(command.tag.to_string());
+            })
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.request_dialect(dialect("athena", "Athena", true), window, view_cx);
+        });
+    });
+
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).dialect().map(|choice| choice.slug.as_str()),
+            Some("athena"),
+            "空文档直接换方言"
+        );
+    });
+    assert!(
+        fired.borrow().is_empty(),
+        "空文档不该开转译窗（没有语句可转）"
+    );
+}
+
+/// 确认一次转译：正文与方言**一起**换（状态栏入口「替换并切换方言」的落点）
+#[gpui_kit::test]
+fn confirming_a_translation_swaps_the_text_and_the_dialect_together(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
+            .with_dialects(choices())
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.apply_translation(
+                "select 2;\n",
+                Some(dialect("athena", "Athena", true)),
+                window,
+                view_cx,
+            )
+        })
+    });
+    assert!(applied, "可写文档应当落地");
+
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).text(cx), "select 2;\n", "正文换成转译结果");
+        assert_eq!(
+            view.read(cx).dialect().map(|choice| choice.slug.as_str()),
+            Some("athena"),
+            "方言必须跟着换成转译目标（否则文件里记的写法与正文不符）"
+        );
+    });
+}
+
+/// 只读文档：正文没换成时**也不换方言**（不能出现"方言跳了、正文没换"）
+#[gpui_kit::test]
+fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(read_only_panel(), &SQL_PROFILE, "select 1;", window, cx)
+            .with_dialects(choices())
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.apply_translation(
+                "select 2;\n",
+                Some(dialect("athena", "Athena", true)),
+                window,
+                view_cx,
+            )
+        })
+    });
+    assert!(!applied, "只读文档必须拒绝");
+
+    cx.update(|_window, cx| {
+        assert_eq!(view.read(cx).text(cx), "select 1;", "拒绝之后正文不得变");
+        assert_eq!(
+            view.read(cx).dialect().map(|choice| choice.slug.as_str()),
+            Some("postgres"),
+            "拒绝之后方言也不得动"
+        );
+    });
 }

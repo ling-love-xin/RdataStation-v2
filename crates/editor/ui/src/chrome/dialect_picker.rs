@@ -1,5 +1,5 @@
 // 责任: 状态栏方言段的交互入口——一个按钮 + 弹出列表（可选项可点，社区项列出来但置灰），
-// 点击回 `EditorView::set_dialect`（换解析口径与状态栏文案）。
+// 点击交 `EditorView::request_dialect`（刀 6b：非空文档走宿主预览窗确认后才换，空文档直接换）。
 //
 // 边界: 本层不认识 `SqlDialect`（门禁 ②：ui 只能依赖 model + gpui-kit），列表与当前值都是
 // 宿主折好的 `(slug, label, selectable)`；不持久化、不写 `DocMeta`、不碰 store——
@@ -88,9 +88,9 @@ pub fn render(
                         label: row_label.clone(),
                         selectable: true,
                     };
-                    item.on_click(move |_, _window, cx| {
+                    item.on_click(move |_, window, cx| {
                         target.update(cx, |view, view_cx| {
-                            view.set_dialect(picked.clone(), view_cx);
+                            view.request_dialect(picked.clone(), window, view_cx);
                         });
                     })
                 } else {

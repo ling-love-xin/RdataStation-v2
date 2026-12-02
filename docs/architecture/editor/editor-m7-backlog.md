@@ -480,4 +480,18 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 验证（实测）：`cargo check --all-targets`（`rds-editor-ui` / `rds-app`）exit 0、0 warning；`cargo test -j 1`——`rds-sql` 270、`rds-editor-model` 37、`rds-editor-services` 26、`rds-editor-ui` 27 个 test result 全 ok（合计 248，含新增 `panel_view` 2 条整篇替换/只读拒绝）、`rds-app` 21 个 test result 全 ok（合计 317，含新增 `translate_opens_a_preview_and_never_reaches_the_exec_channel`）；门禁 8/8 PASS（210 个 `.rs`）。
 
+#### §12.7-4 刀 6b 已落：状态栏方言切换接到预览窗（2026-12-02）
 
+§12.7-3 收尾写下的「状态栏方言切换未接到预览窗」即本节补的缺口。用户裁决是「方言切换 = 方言转换（预览窗确认）」，刀 6 只落了工具栏一条入口，`chrome/dialect_picker.rs` 点选仍直接 `set_dialect`——正文不变、方言直接换，预览窗被绕过。
+
+- **为什么不能在 ui 层直接开窗**：`vendor/gpui-base` 内无 `App::active_window` / `windows()`（grep 0 命中），`cx.subscribe` 回调拿不到 window → 只能走既有的 `HostCommand` sink 交到 app 层开窗。
+- `panel/view/mod.rs`：新增 `pub enum HostCommandArgs { TranslateTo { from: Option<String>, to: String } }`；`HostCommand` 加 `pub args: Option<HostCommandArgs>`（`handle` 的 `Route::Host`、`fire`、测试夹具三处构造点全部补 `args: None`）。新增 `pub fn request_dialect(&mut self, dialect, window, cx) -> bool`——非空文档时**只构造请求**（tag `sql.translate.to`，带 `from` / `to` / 正文 / offsets / selection）交 sink，**不先换方言**。新增 `pub fn apply_translation(&mut self, text, commit: Option<DialectChoice>, window, cx) -> bool`——先 `replace_text_keeping_undo`，**成功才** `set_dialect`，「要么一起成、要么都不做」。
+- `chrome/dialect_picker.rs`：`set_dialect` → `request_dialect`，注释同步。
+- `app/src/sql_translate.rs`：`open_translate(..., commit: Option<DialectChoice>)`，`TranslateDialog.commit` 字段；确认走 `view.apply_translation(text, commit, window, view_cx)`；按钮文案在 `commit.is_some()` 时为「替换并切换方言」，否则「替换正文」。
+- `app/src/editor_gateway.rs`：`run_command` 在 `sql.translate` 分支**之前**新增 `sql.translate.to`——`views.borrow().get(id).cloned()` 取视图否则 `Ran::NoDocument`；解 `HostCommandArgs::TranslateTo{from,to}` 否则 `Refused`；source = `from` → `open_dialect` 兜底 → `Ansi`；target = `SqlDialect::from_name(&to)` 否则 `Refused`；`commit` = `dialect_choices()` 里 `slug == to` 的项（社区 12 项不在 choices，不可能被提交）；开窗后 `Ran::Delegated`。
+
+**语义（保守）**：只对**非空文档**弹预览；空文档 / 重复点同一项 / 无 sink 时仍直接 `set_dialect`（没有正文可转，弹窗无意义）。取消 = 方言与正文都不变。
+
+**两条入口有意不同**：工具栏「转译」= 换正文不换方言（`commit=None`，文档身份不动）；状态栏方言切换 = 正文与方言一起换（`commit=Some`，用户显式声明这篇按新方言解析）。是否统一未拍板。
+
+验证：`rds-editor-ui` **27 目标 / 252 passed**（`panel_dialect` 3 → **7**：请求转译不先换方言 / 空文档直接换 / `apply_translation` 文本与方言同换 / 只读拒绝且方言不动）、`rds-app` **21 目标 / 318 passed**（`editor_gateway` **69**，新增 `picking_a_dialect_in_the_status_bar_opens_the_translate_preview`）；门禁 8/8 PASS（210 个 `.rs`）。`app` 全量首跑 `rustc` OOM（`memory allocation of 2097152 bytes failed`，编译期内存不足、非代码问题，空闲 5.1G/16G），重试通过。`view/mod.rs` 已到 **1197** 行，下一刀前先拆。

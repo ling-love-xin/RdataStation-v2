@@ -255,6 +255,7 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
     let sink = sink.expect("已注入的出口必须取得到");
     let command = |tag: &'static str| HostCommand {
         tag,
+        args: None,
         text: "SELECT 1;".to_string(),
         offsets: vec![0],
         selection: None,

@@ -49,6 +49,19 @@ mod bookmarks;
 /// 三颗固定前置后主文件再次触到 1200 行硬拦）
 mod toolbar_chrome;
 
+/// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
+///
+/// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
+/// 拼接动态值会让"哪些命令存在"变成运行期字符串，测试与谓词表都失去可枚举性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCommandArgs {
+    /// 状态栏点了另一个方言（刀 6b）：宿主据此开预览窗，确认后才换方言
+    ///
+    /// `from` 是点击前的方言（`None` = 尚未定过，由宿主按便携层 / 连接方言补）；
+    /// `to` 是用户点的那一项。两个值都带出来，宿主不必回读视图（那里正在可变借用）。
+    TranslateTo { from: Option<String>, to: String },
+}
+
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
 ///
 /// 为什么素材随命令一起递，而不是让出口自己回来取：`handle` 拿的是 `&mut self` +
@@ -57,6 +70,8 @@ mod toolbar_chrome;
 #[derive(Debug, Clone)]
 pub struct HostCommand {
     pub tag: &'static str,
+    /// 少数命令需要的定向参数（目前只有 `sql.translate.to` 带方言）
+    pub args: Option<HostCommandArgs>,
     /// 面板当前文本
     pub text: String,
     /// 内核光标偏移表（**每个 selection 一个游标**，活动在前，至少一项）
@@ -366,6 +381,49 @@ impl EditorView {
         true
     }
 
+    /// 状态栏点了**另一个**方言：不直接换，交宿主开「转译预览」窗（刀 6b）
+    ///
+    /// 用户裁决「方言切换 = 方言转换（预览窗确认）」：先换方言会出现"状态栏已经写着 Athena、
+    /// 正文还是 MySQL 写法"的中间态，用户点取消或发现转不过去时还得再改回来。所以这一层只发
+    /// 请求，等宿主在预览窗里确认后**同一次**换正文 + 换方言（`set_dialect` 由宿主调）。
+    ///
+    /// 三种例外直接落方言、不弹窗（都没有"要转的内容"）：
+    /// - 重复点当前项：什么都不做；
+    /// - 空文档（只可能是空白字符）：没有可转的语句，换方言本身不产生任何差异；
+    /// - 尚未定过方言（`from == None`，非 SQL 文档不会有这一段）：同样无从谈起"转换"。
+    pub fn request_dialect(
+        &mut self,
+        dialect: DialectChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.dialect.as_ref() == Some(&dialect) {
+            return false;
+        }
+        let text = self.text(cx);
+        let from = self.dialect.as_ref().map(|choice| choice.slug.clone());
+        if text.trim().is_empty() || from.is_none() {
+            return self.set_dialect(dialect, cx);
+        }
+        let Some(sink) = self.sink.clone() else {
+            // 没装出口（纯渲染测试 / 装配未走到宿主）：没有确认入口，就按"只换解析口径"落下去，
+            // 不能因为"弹不出窗"把点击吞掉
+            return self.set_dialect(dialect, cx);
+        };
+        let command = HostCommand {
+            tag: "sql.translate.to",
+            args: Some(HostCommandArgs::TranslateTo {
+                from,
+                to: dialect.slug,
+            }),
+            text,
+            offsets: self.body.read(cx).cursor_offsets(cx),
+            selection: self.body.read(cx).selection_offsets(cx),
+        };
+        sink(command, window, cx);
+        true
+    }
+
     /// 收起方言段（语言切到非 SQL 时由宿主调用）：只动显示，不发 `DialectChanged`。
     ///
     /// 为什么不清便携层：方言说的是"这份文档的 sql 写法"，切到 Markdown 只是这一段不适用，
@@ -551,6 +609,27 @@ impl EditorView {
             .update(cx, |body, cx| body.replace_text(text, window, cx));
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
+        true
+    }
+
+    /// 确认一次转译：整篇替换 +（可选）换方言——**要么一起成，要么都不做**（刀 6b）
+    ///
+    /// 为什么合成一个落点：状态栏入口的语义是"把这份文档换成另一种方言的写法"，
+    /// 正文换成新写法而方言还留在旧值，等于把文件里记的"写法"写错。只读时
+    /// `replace_text_keeping_undo` 会拒，这里就不跟进换方言（不能出现"方言跳了、正文没换"）。
+    pub fn apply_translation(
+        &mut self,
+        text: impl Into<String>,
+        commit: Option<DialectChoice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.replace_text_keeping_undo(text, window, cx) {
+            return false;
+        }
+        if let Some(choice) = commit {
+            self.set_dialect(choice, cx);
+        }
         true
     }
 
@@ -829,6 +908,7 @@ impl EditorView {
                     }
                     let command = HostCommand {
                         tag,
+                        args: None,
                         text: self.text(cx),
                         offsets: self.body.read(cx).cursor_offsets(cx),
                         selection: self.body.read(cx).selection_offsets(cx),
@@ -879,6 +959,7 @@ impl EditorView {
         if let Some(sink) = &self.sink {
             let command = HostCommand {
                 tag,
+                args: None,
                 text: self.text(cx),
                 offsets: self.body.read(cx).cursor_offsets(cx),
                 selection: self.body.read(cx).selection_offsets(cx),

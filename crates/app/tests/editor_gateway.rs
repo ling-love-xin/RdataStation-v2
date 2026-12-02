@@ -1873,6 +1873,42 @@ fn translate_opens_a_preview_and_never_reaches_the_exec_channel(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn picking_a_dialect_in_the_status_bar_opens_the_translate_preview(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select `a` from t", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    // 状态栏点的是「另一个方言」：走 `request_dialect`（picker 的回调就是这一条）
+    let view = gateway.view_of(&key).expect("面板已挂");
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            let current = view.dialect().map(|choice| choice.slug.clone());
+            let target = view
+                .dialects()
+                .iter()
+                .find(|choice| choice.selectable && Some(&choice.slug) != current.as_ref())
+                .cloned()
+                .expect("候选表里必须有别的可选方言");
+            view.request_dialect(target, window, view_cx);
+        });
+    });
+
+    assert!(
+        cx.debug_bounds("sql-translate-body").is_some(),
+        "换方言必须先开预览窗（确认前方言不换）"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "转译只预览，不该提交 SQL 执行"
+    );
+}
+
+#[gpui_kit::test]
 fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());
     let (gateway, cx) = boot(cx, exec.clone());
