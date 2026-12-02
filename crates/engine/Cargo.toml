@@ -20,6 +20,8 @@ rds-sql.workspace = true
 rds-store.workspace = true
 # 驱动层（driver 已迁出，本 crate 留命名空间薄壳）
 rds-driver.workspace = true
+# 单元格类型（结果集落表回读要产出 typed `CellValue`，不能把 BLOB / NaN 退化成文本 / NULL）
+cell.workspace = true
 
 # ===== 分析引擎 =====
 duckdb.workspace = true

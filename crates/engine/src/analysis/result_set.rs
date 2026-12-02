@@ -192,6 +192,33 @@ impl ResultSpill {
         Ok(rows)
     }
 
+    /// 同 [`Self::window`]，但每格是 typed `CellValue`（回填结果集必须走这条）。
+    ///
+    /// JSON 窗口只能"内容不丢"：BLOB 会变 `0x…` 文本、`NaN` 会变 `NULL`。这条走
+    /// [`DuckDbService::query_duckdb_typed`]，保住类型语义，供面板的窗口读使用。
+    pub fn window_typed(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> Result<Vec<Vec<cell::CellValue>>, CoreError> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = start.saturating_add(len);
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let (_, rows) = DuckDbService::query_duckdb_typed(
+            &mut conn,
+            &format!(
+                "SELECT * FROM {} WHERE rowid >= {start} AND rowid < {end} ORDER BY rowid",
+                self.target
+            ),
+        )?;
+        Ok(rows)
+    }
+
     /// 定向回收（幂等；前缀守卫在 `drop_temp_table` 里）
     pub fn drop_table(self) -> Result<(), CoreError> {
         let duckdb = DuckDbService::get_or_create_duckdb()?;
@@ -206,6 +233,8 @@ impl ResultSpill {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    use crate::services::duckdb_service::DuckDbService;
 
     use super::{
         list_insight_samples, list_result_sets, materialize_rows, open_for_result_set, ResultSpill,
@@ -251,6 +280,55 @@ mod tests {
         assert!(
             !list_result_sets().expect("列表").iter().any(|name| name.starts_with("tmp_q_spill")),
             "回收后不该还在结果集列表里"
+        );
+    }
+
+    /// typed 窗口：BLOB 回读必须还是真字节，`NaN` 不能落成 NULL。
+    #[test]
+    fn typed_window_keeps_blob_bytes_and_non_finite_floats() {
+        let columns: Vec<String> = ["id", "score", "payload"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "DOUBLE", "BLOB"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill-typed", "test").expect("建落表");
+        spill
+            .append(&[vec![
+                json!(1),
+                json!(1.5),
+                json!({"$rds_blob_hex": "0x616263"}),
+            ]])
+            .expect("追加带 BLOB 的行");
+
+        let typed = spill.window_typed(0, 1).expect("typed 窗口");
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0][0], cell::CellValue::Int(1));
+        assert_eq!(typed[0][1], cell::CellValue::Float(1.5));
+        let cell::CellValue::Bytes(blob) = &typed[0][2] else {
+            panic!("BLOB 必须回读成 Bytes，实际 {:?}", typed[0][2]);
+        };
+        assert_eq!(blob.inline(), Some(&b"abc"[..]), "真字节要保住");
+        spill.drop_table().expect("回收");
+
+        // NaN 不能走 JSON 回读（会变 NULL），必须用 typed 通道
+        let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+        let mut conn = duckdb.lock().expect("锁");
+        let (_, rows) = DuckDbService::query_duckdb_typed(
+            &mut conn,
+            "SELECT 'NaN'::DOUBLE AS f, 'abc'::BLOB AS b, NULL::VARCHAR AS n",
+        )
+        .expect("typed 查询");
+        let cell::CellValue::Float(value) = rows[0][0] else {
+            panic!("NaN 必须是 Float，实际 {:?}", rows[0][0]);
+        };
+        assert!(value.is_nan(), "NaN 要保留，不能落 NULL");
+        assert_eq!(
+            rows[0][2],
+            cell::CellValue::Null,
+            "SQL NULL 才是 Null"
         );
     }
 
