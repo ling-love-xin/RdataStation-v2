@@ -182,6 +182,14 @@ pub fn has_runnable(spec: &SpecView, ui: &UiState) -> bool {
     spec.has_runnable && !ui.read_only
 }
 
+/// 当前文档是 SQL（资源预览 / 列血缘这类**静态**分析命令的硬前提）
+///
+/// 只看语言、不看连接与方言：两份清单都由解析器算，没有执行器也能用（血缘穿透基表列才需要
+/// 表目录，那一层降级在服务侧给原因，不在谓词里提前置灰）。
+pub fn sql_doc(spec: &SpecView, _: &UiState) -> bool {
+    spec.lang.as_str() == "sql"
+}
+
 // ---------------------------------------------------------------- 命令表
 //
 // 顺序 = 同一位置内的展示顺序。清单来自现状 `support/commands.rs` 的 `actions!(editor, …)`，
@@ -418,6 +426,22 @@ const TOGGLE_LSP: CommandSpec = CommandSpec {
     places: ALL_PLACES,
 };
 
+const SHOW_LINEAGE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.lineage"),
+    title: "血缘",
+    when: sql_doc,
+    action: ActionRef::new("sql.lineage"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const SHOW_RESOURCES: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.resources"),
+    title: "资源预览",
+    when: sql_doc,
+    action: ActionRef::new("sql.resources"),
+    places: TOOLBAR_AND_MENU,
+};
+
 /// 全部命令（唯一清单；ui 只准从这里取，不得旁路新增）
 pub const COMMANDS: &[CommandSpec] = &[
     SAVE,
@@ -444,6 +468,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     BOOKMARK_NOTE,
     EXPORT_RESULT,
     TOGGLE_LSP,
+    SHOW_LINEAGE,
+    SHOW_RESOURCES,
 ];
 
 /// 按 id 查（键位注册与 dispatch 用；查不到 = 拼写错误，`None` 暴露它）

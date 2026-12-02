@@ -74,5 +74,5 @@ pub use parser::ProjectionSource;
 pub use rewrite::ScriptRewrite;
 pub use semantic::{CatalogTable, SemanticIssue, diagnose};
 pub use split::{SqlStatement, split_statements};
-pub use tables::{TablePath, table_paths};
+pub use tables::{TablePath, cte_names, table_paths};
 pub use transpiler::TranspileReport;

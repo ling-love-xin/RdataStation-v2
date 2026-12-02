@@ -431,7 +431,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | `scope_report` | 有：旧栈 `lsp/sql_hover.rs:74` 给 hover 补"来源：a、b"一行 | **已消费**（A 组 P1，2026-12-02） | ✅ 已补：`services/src/sql/hint.rs::hover_scope_markdown` → `app/src/sql_supply.rs` 的 `HoverProvider`，`materialize` 时装到内核 |
 | `pushdown_sql` | 有：旧栈 `language_service/face_actions.rs:58` 产「把 WHERE 下推进子查询」动作 | **已消费**（A 组 P1，2026-12-02） | ✅ 已补：`hint::pushdown_plan` → `SqlSupply` 的 `CodeActionProvider`，点选走 `EditorState::replace_all`（一次撤销回退整篇） |
 | `column_types` | 无（grep 命中的全是 driver / result 的**同名结构体字段**，不是本函数） | 0 | 等结果集列头类型化（M7-7-6） |
-| `lineage_of_column` | 无 | 0 | 等血缘面板（刀 7） |
+| `lineage_of_column` | 无 | **已消费**（刀 7，2026-12-02） | ✅ 已补：`services/src/sql/lineage.rs::lineage_panel` → 工具栏「血缘」→ `app/src/sql_panel.rs` 弹层，静态追到输出列/来源，mermaid 源码同层可选 |
 | `diff_summaries` | 无 | 0 | 等差异视图（未排期） |
 | `plan_summary` | 无 | 0 | 等执行计划面板（`Explain` 现只回文本） |
 
@@ -450,5 +450,17 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 **§12.7-1 A 组 P1 已落（2026-12-02，分支 `feat/m7-a-p1-sql-supply`）**：补齐上面两张断点表的**第一张**（hover 来源 + 谓词下推动作），只补供给层、不重算语义。落点：`crates/editor/services/src/sql/hint.rs`（`hover_scope_markdown` / `PushdownPlan` / `pushdown_plan`，纯数据，读 `AnalysisPrefs`）、`crates/app/src/sql_supply.rs`（`SqlSupply` 实现 `HoverProvider` + `CodeActionProvider`，`install_sql_supply` 幂等，悬停 `range: None` 交内核 `word_range`、动作点选走 `EditorState::replace_all` 保留一次撤销）；`crates/editor/ui` 只加 `EditorView::editor_state(cx)` 一句句柄转发（门禁 ② 不许 ui 引 `lsp_types`）。接线：`materialize` 装机、`subscribe_dialect` 换方言重建、`subscribe_language` 切走 `sql` 卸掉。验证：services 242 / ui 26 目标 244 / app 21 目标 315 全绿、三 crate check 0 warning、门禁 8/8（203 .rs）。**未做**：列级定位（只到「标识符 ← 来源表」一行，与旧栈同精度）、资源预览 A、血缘面板。
 
-**下一步（刀 7）**：血缘按钮与「SQL 资源预览」面板。资源预览选 A 口径——静态资源清单（表 / 视图 / CTE / 列），由 `table_paths` + `scope_report` 支撑，不需要连接；表数据行预览（点表名看前 N 行）走既有执行通道，与 sqlglot 无关。
+**§12.7-2 刀 7 已落（2026-12-02，「血缘 + SQL 资源预览」两个按钮全链路接线）**：口径按用户裁决的 A——**静态资源清单**（语句引用的表 / 视图 / CTE / 列），不碰表数据行、不需要连接；血缘同理（只按语句与可选目录追，静态）。
+
+- 分层落点（门禁 ② 逼出来的）：ui 只许 `editor_model + gpui-kit`，故 **DTO 在 `editor_model`、解析在 `editor_services`、渲染体在 `ui`、对话框在 `app`**。
+- `crates/sql/src/tables.rs` 新增 `cte_names(sql, dialect)`（与 `table_paths` 共用同一套扫树，不复制第二份）：给 CTE 加 `on_cte` 回调，`table_paths` 传空闭包。
+- `editor/model/src/sql_panel.rs`：`SqlPanelKind{Resources, Lineage}`（`title` / `id`）、`PanelRow{label,value}`、`SqlPanelState{kind,summary,rows,detail,problem}` + builder。
+- `editor/model/src/toolbar.rs` / `command.rs`：`ToolbarItemId` 加 `Lineage` / `Resources`（目录 12 → 14、默认布局第 2 组 3 → 5 项），两条 `CommandSpec`（`editor.lineage` / `editor.resources`，`ActionRef` 分别 `sql.lineage` / `sql.resources`，`when: sql_doc`），`COMMANDS` 24 → 26。
+- `editor/services/src/sql/resources.rs`：`resource_panel`（`table_paths` 保序去重 + `cte_names` + `scope_report` 列/派生，派生名已在 CTE 名单里则跳过，避免同一实体两行）；summary `"{表} 张表/视图 · {CTE} 个 CTE · {列} 个列引用"`；解析失败把解析器原话放进 `problem`，全空给「没有引用任何表 / CTE / 列」。
+- `editor/services/src/sql/lineage.rs`：`lineage_panel(sql, offset, dialect)` + `identifier_at`（**字符**偏移扫标识符，光标停词尾/空格取前词，`o.amount` 上停在 `o` 会跳过点号取后段）；先直接 `lineage_of_column(..., &[])`，成功则按 `LineageStep` 出行（`depth==0` → 「输出列」，否则「第 N 跳」，有 `source` 则 `name（source）`），并附 `lineage_diagram` 的 mermaid 源码；**仅在 Err 分支**才用 `scope_report` 区分「点错列」与「追不到来源（需目录）」。
+- `editor/ui`：`chrome/sql_panel.rs::body(state, cx)`（`DescriptionList` 逐行 + `Separator` + 等宽 `detail` 块，零裸色），`commands.rs` 两条 `doc_action!`（`ALL` 23 → 25），`body/edit_commands.rs::route` 两条 `Route::Host`，`panel/dispatch.rs::HANDLED` +2，`chrome/toolbar.rs` 的 `command_of` / `group_of` 各 +2（归 `Group::Run`）。
+- `app`：新增 `sql_panel.rs`（`open_resources` / `open_lineage` / `resolve_dialect` / `show`），`run_command` 在 `RunCommand::parse` **之前**拦 `sql.resources | sql.lineage` 并 `return Ran::Delegated`；`resolve_dialect` 与 `Entry::open_dialect` 同口径（slug → `SqlDialect::from_name` → 缺省 Ansi，方言缺失不拒绝打开）。
+- **不走「回填 View」**：`Route::Host` 的 sink 在 `EditorView::handle` 的实体 `update` 内被调，回写会 `BorrowMutError`；`cx.defer_in` 首参仍是 `&mut T`（`vendor/gpui-component/src/select.rs:176` 实证）。故 dialog 在 sink 里直接开（不借实体；`bookmarks.rs` 同窗范式）。
+- 连带修：`ToolbarLayout::move_group` 在**两组项数不等**时按槽位逐格对调，短组会被邻居多出的项挤满（末组左移后中间组只剩 3 槽、另 2 项原地留下 → 组头变了但成员是拼盘）。改为「整段重填 + 分隔符按新前段长度落位」（向左 = 本组·分隔符·邻组）。
+- **未做**：真图渲染（gpui-kit 无 mermaid 渲染器，现给源码文本）；静态无法区分表与视图，行标签统一「表」、summary 写「表/视图」；无连接时只能追纯表达式列，穿透源表列给「需要该连接的表目录」降级文案；点选后自动收层同刀 2/3/4 遗留（需人工目视）。
 

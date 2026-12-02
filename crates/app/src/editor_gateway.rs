@@ -1849,6 +1849,25 @@ impl Entry {
         window: &mut Window,
         cx: &mut App,
     ) -> Ran {
+        // SQL 静态分析（刀 7）：不进 `run.*` / 文档命令链路——services 算完，宿主直接开只读对话框。
+        // 必须在 `RunCommand::parse` 之前拦：这两条 tag 既不是 `run.*`，也不是宿主文档命令
+        // （落到 `doc_commands` 端口只会得到"未接线"）。
+        if matches!(command.tag, "sql.resources" | "sql.lineage") {
+            let dialect = self.dialect_of(id);
+            if command.tag == "sql.resources" {
+                crate::sql_panel::open_resources(window, cx, &command.text, dialect.as_deref());
+            } else {
+                let offset = command.offsets.first().copied().unwrap_or(0);
+                crate::sql_panel::open_lineage(
+                    window,
+                    cx,
+                    &command.text,
+                    offset,
+                    dialect.as_deref(),
+                );
+            }
+            return Ran::Delegated;
+        }
         let Some(kind) = RunCommand::parse(command.tag) else {
             // 非 `run.*`：宿主类文档命令（`doc.save` / `doc.save-as` / `doc.open` / `panel.close`）。
             // 它们的落点在工作台（文件对话框、活动文档指针、未保存三态确认），本网关只转交；

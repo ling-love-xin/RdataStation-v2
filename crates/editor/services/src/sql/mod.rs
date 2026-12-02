@@ -9,6 +9,8 @@
 // `rewrite` 回答"按条件重查该下发哪条语句"（原查询 + WHERE / ORDER BY 的改写与 LIMIT 摘除）；
 // `diagnostics` 回答"这份文本现在该报哪几条诊断"（词法三族 + 语义两族，只产出数据）；
 // `hint` 回答"悬停该补哪一行来源、光标这句能不能下推断言"（`scope_report` / `pushdown_sql` 的唯一消费点）。
+// `resources` / `lineage` 回答"这条语句用到哪些表与列、光标这列从哪来"（`table_paths` / `cte_names` /
+// `scope_report` / `lineage_of_column` 的静态消费点；不需要连接与目录）。
 // 依赖方向：本目录只依赖 `editor_model` 与引擎 / 外部能力 crate，不碰 GPUI、不碰 runtime。
 
 pub mod channel;
@@ -18,6 +20,8 @@ pub mod executor;
 pub mod federation;
 pub mod format;
 pub mod hint;
+pub mod lineage;
 pub mod metadata;
+pub mod resources;
 pub mod rewrite;
 pub mod scope;

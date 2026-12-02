@@ -32,6 +32,10 @@ pub enum ToolbarItemId {
     Translate,
     /// 模板 / 代码片段（无模板时置灰）
     Template,
+    /// 列血缘（光标所在列的来源链；静态分析）
+    Lineage,
+    /// SQL 资源预览（语句引用的表 / CTE / 列；静态分析）
+    Resources,
     /// 事务提交方式（自动 ⇄ 手动）
     TxAutoCommit,
     /// 格式化（文档级）
@@ -52,6 +56,8 @@ impl ToolbarItemId {
         Self::Explain,
         Self::Translate,
         Self::Template,
+        Self::Lineage,
+        Self::Resources,
         Self::TxAutoCommit,
         Self::Format,
         Self::History,
@@ -69,6 +75,8 @@ impl ToolbarItemId {
             Self::Explain => "执行计划",
             Self::Translate => "方言转换",
             Self::Template => "模板",
+            Self::Lineage => "血缘",
+            Self::Resources => "资源",
             Self::TxAutoCommit => "自动提交",
             Self::Format => "格式化",
             Self::History => "历史",
@@ -86,6 +94,8 @@ impl ToolbarItemId {
                 | Self::Explain
                 | Self::Translate
                 | Self::Template
+                | Self::Lineage
+                | Self::Resources
                 | Self::TxAutoCommit
                 | Self::Format
                 | Self::History
@@ -109,6 +119,8 @@ impl ToolbarItemId {
             Self::Explain => "Explain",
             Self::Translate => "Translate",
             Self::Template => "Template",
+            Self::Lineage => "Lineage",
+            Self::Resources => "Resources",
             Self::TxAutoCommit => "TxAutoCommit",
             Self::Format => "Format",
             Self::History => "History",
@@ -191,6 +203,8 @@ impl ToolbarLayout {
                 item(ToolbarItemId::Explain, true),
                 item(ToolbarItemId::Translate, true),
                 item(ToolbarItemId::Template, true),
+                item(ToolbarItemId::Lineage, true),
+                item(ToolbarItemId::Resources, true),
                 ToolbarSlot::Separator,
                 item(ToolbarItemId::TxAutoCommit, true),
                 item(ToolbarItemId::Format, true),
@@ -311,10 +325,11 @@ impl ToolbarLayout {
 
     /// 整体移动一个组（与相邻组整体交换）
     ///
-    /// 只交换两组的**成员槽位**（`Item` 连同各自的可见性一起搬），分隔符留在原处。
-    /// 组边界由分隔符界定、且分隔符归前一组尾：若把分隔符跟着组一起搬，两组之间会失去边界，
-    /// 直接并成一个组——面板上「组上移」就会变成「组消失」（默认布局把末组左移可复现：
-    /// 三个组并成两个）。所以换位只换项，不碰分隔符。
+    /// 两组的**内容整体换位**（`Item` 连同各自的可见性一起搬），组边界仍由一条分隔符界定。
+    /// 两组项数不等时不能按槽位逐格对调：短组会被多出的邻居项挤满（末组左移后 5 项的中间组
+    /// 只剩 3 项位，另 2 项原地留下 → 组头变了但成员是两组的拼盘）。故按「新顺序整段重填」：
+    /// 向左 = 本组、分隔符、邻组；向右 = 邻组、分隔符、本组。分隔符随新的前段长度落位，
+    /// 而不是跟着组一起搬——跟组搬会让两条分隔符相邻、两组并成一个（面板上表现为「组消失」）。
     pub fn move_group(&mut self, head: ToolbarItemId, dir: MoveDir) -> bool {
         let groups = self.groups();
         let Some(index) = groups.iter().position(|group| group.head == head) else {
@@ -340,14 +355,36 @@ impl ToolbarLayout {
         {
             return false;
         }
+        let mut lo = usize::MAX;
+        let mut hi = 0usize;
+        for pos in mine_pos.iter().chain(theirs_pos.iter()) {
+            lo = lo.min(*pos);
+            hi = hi.max(*pos);
+        }
+        if lo == usize::MAX {
+            return false;
+        }
+        // 两组区间里必须恰好一条分隔符（多了说明用户在别处加了线，逐段重填会错位）
+        let separators: Vec<usize> = (lo..=hi)
+            .filter(|pos| matches!(self.left[*pos], ToolbarSlot::Separator))
+            .collect();
+        let [sep_pos] = separators.as_slice() else {
+            return false;
+        };
+        let sep_pos = *sep_pos;
         let mine: Vec<ToolbarSlot> = mine_pos.iter().map(|pos| self.left[*pos].clone()).collect();
         let theirs: Vec<ToolbarSlot> =
             theirs_pos.iter().map(|pos| self.left[*pos].clone()).collect();
-        for (pos, slot) in theirs_pos.iter().zip(mine.iter()) {
-            self.left[*pos] = slot.clone();
-        }
-        for (pos, slot) in mine_pos.iter().zip(theirs.iter()) {
-            self.left[*pos] = slot.clone();
+        let (before, after) = match dir {
+            MoveDir::Left => (mine, theirs),
+            MoveDir::Right => (theirs, mine),
+        };
+        let mut slots: Vec<ToolbarSlot> = Vec::with_capacity(hi - lo + 1);
+        slots.extend(before);
+        slots.push(self.left[sep_pos].clone());
+        slots.extend(after);
+        for (offset, slot) in slots.into_iter().enumerate() {
+            self.left[lo + offset] = slot;
         }
         true
     }
@@ -524,7 +561,7 @@ mod tests {
             );
         }
         assert_eq!(layout.groups().len(), 3, "默认三个组");
-        assert_eq!(layout.separator_positions(), vec![6, 10], "两条分隔符切开三个组");
+        assert_eq!(layout.separator_positions(), vec![6, 12], "两条分隔符切开三个组");
         assert!(!layout.has_extra_separator(), "默认没有新增分隔符");
     }
 
@@ -607,7 +644,7 @@ mod tests {
         let groups = layout.groups();
         assert_eq!(groups.len(), 3, "分隔符数量没变，组数就不变");
         assert_eq!(groups[0].items.len(), 5, "第一组少一项（执行批量已跨过分隔符）");
-        assert_eq!(groups[1].items.len(), 4, "中间组多一项（接过执行批量）");
+        assert_eq!(groups[1].items.len(), 6, "中间组多一项（原五项，接过执行批量）");
         assert!(groups[1].items.contains(&ToolbarItemId::ExecBatch), "跨组后归属中间组");
     }
 
@@ -666,7 +703,9 @@ mod tests {
             vec![
                 ToolbarItemId::Explain,
                 ToolbarItemId::Translate,
-                ToolbarItemId::Template
+                ToolbarItemId::Template,
+                ToolbarItemId::Lineage,
+                ToolbarItemId::Resources
             ]
         );
         // 右移回来即回到默认序（换位可逆）
@@ -709,23 +748,28 @@ mod tests {
             panic!("至少一条")
         };
         assert!(layout.move_separator(index, MoveDir::Left), "分隔符可以左移");
-        // 分隔符跨过 Template 后，Template 从分析组落到下一组：组数不变（段数由分隔符数量决定）
+        // 分隔符跨过 Resources 后，Resources 从分析组落到下一组：组数不变（段数由分隔符数量决定）
         let Some(middle) = layout.group_of(ToolbarItemId::Explain) else {
             panic!("分析组仍以 Explain 开头")
         };
         assert_eq!(
             middle.items,
-            vec![ToolbarItemId::Explain, ToolbarItemId::Translate],
-            "Template 已被切到下一组"
+            vec![
+                ToolbarItemId::Explain,
+                ToolbarItemId::Translate,
+                ToolbarItemId::Template,
+                ToolbarItemId::Lineage
+            ],
+            "Resources 已被切到下一组"
         );
         assert_eq!(layout.groups().len(), 3, "只交换位置，不增加分隔符");
-        let Some(next_group) = layout.group_of(ToolbarItemId::Template) else {
-            panic!("Template 在新组")
+        let Some(next_group) = layout.group_of(ToolbarItemId::Resources) else {
+            panic!("Resources 在新组")
         };
         assert_eq!(
             next_group.items.len(),
             4,
-            "下一组接过 Template 后成为四项（Template + 事务/格式化/历史）"
+            "下一组接过 Resources 后成为四项（Resources + 事务/格式化/历史）"
         );
     }
 

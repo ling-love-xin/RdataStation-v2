@@ -75,6 +75,10 @@ doc_action!(PrevBookmark => "nav.prev-bookmark");
 doc_action!(BookmarkNote => "nav.bookmark-note");
 // LSP 开关
 doc_action!(ToggleLsp => "lsp.toggle");
+// 列血缘（光标所在列的来源链；静态分析，对话框由宿主开）
+doc_action!(ShowLineage => "sql.lineage");
+// SQL 资源预览（语句引用的表 / CTE / 列；静态分析，对话框由宿主开）
+doc_action!(ShowResources => "sql.resources");
 
 /// 本层声明的全部动作标签（顺序 = 声明顺序）
 ///
@@ -104,4 +108,6 @@ pub const ALL: &[&str] = &[
     PrevBookmark::TAG,
     BookmarkNote::TAG,
     ToggleLsp::TAG,
+    ShowLineage::TAG,
+    ShowResources::TAG,
 ];

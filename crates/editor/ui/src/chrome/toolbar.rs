@@ -265,6 +265,8 @@ pub fn command_of(item: ToolbarItemId) -> Option<CommandId> {
         ToolbarItemId::Format => CommandId::new("editor.format"),
         ToolbarItemId::History => CommandId::new("editor.history"),
         ToolbarItemId::Template => CommandId::new("editor.insert-template"),
+        ToolbarItemId::Lineage => CommandId::new("editor.lineage"),
+        ToolbarItemId::Resources => CommandId::new("editor.resources"),
         ToolbarItemId::ExecBatch | ToolbarItemId::Translate | ToolbarItemId::TxAutoCommit => {
             return None
         }
@@ -332,7 +334,9 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.execute-new-set"
         | "editor.execute-all"
         | "editor.explain"
-        | "editor.run-script" => Group::Run,
+        | "editor.run-script"
+        | "editor.lineage"
+        | "editor.resources" => Group::Run,
         "editor.toggle-bookmark"
         | "editor.next-bookmark"
         | "editor.prev-bookmark"

@@ -172,6 +172,8 @@ pub fn route(tag: &str) -> Option<Route> {
         | "run.execute-current" | "run.execute-selection" | "run.execute-new-set"
         | "run.explain" | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
         | "result.export" | "lsp.toggle" | "view.history" => Route::Host,
+        // —— 宿主：静态分析对话框（数据在 services 算，弹层由宿主开，UI 只提供渲染体）
+        "sql.lineage" | "sql.resources" => Route::Host,
         // —— 本地文本改写
         "edit.toggle-comment" => Route::Text(TextAction::ToggleComment),
         // —— 视图就地能力

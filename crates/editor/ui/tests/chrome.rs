@@ -50,13 +50,18 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert!(first.tail_separator, "默认布局的执行组后面跟着竖线分隔符");
 
-    // 第二段 = 布局的分析组：执行计划（第九刀）与模板（第十一刀）都已有命令，
-    // 方言转换还没有 → 两格
+    // 第二段 = 布局的分析组：执行计划（第九刀）、模板（第十一刀）、血缘与资源（刀 7）都已有命令，
+    // 方言转换还没有 → 四格
     assert_eq!(model.sections()[1].title, "执行计划");
     assert_eq!(
         model.sections()[1].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        ["editor.explain", "editor.insert-template"],
-        "分析组里执行计划与模板都接了命令；方言转换没有命令，不摆"
+        [
+            "editor.explain",
+            "editor.insert-template",
+            "editor.lineage",
+            "editor.resources"
+        ],
+        "分析组里执行计划 / 模板 / 血缘 / 资源都接了命令；方言转换没有命令，不摆"
     );
     assert!(model.sections()[1].tail_separator, "分析组后面同样跟着竖线分隔符");
 
@@ -100,8 +105,8 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert_eq!(
         model.entries().count(),
-        14,
-        "7 格布局段 + 7 格固定段；两颗固定前置不在段内"
+        16,
+        "9 格布局段 + 7 格固定段；两颗固定前置不在段内"
     );
 }
 
@@ -133,8 +138,8 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
     );
     assert!(first.tail_separator, "折叠不改段尾分隔符");
     // 折叠只是把两格收进菜单：段没少、固定段没动
-    assert_eq!(model.entries().count(), 12, "14 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 14, "在场项总数不变");
+    assert_eq!(model.entries().count(), 14, "16 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 16, "在场项总数不变");
     assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
 }
 
@@ -283,7 +288,7 @@ fn menu_covers_every_menu_command_exactly_once() {
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
     // 24 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
     //      + 执行计划（第九刀）+ 插入模板（第十一刀）
-    assert_eq!(ids.len(), 24, "菜单必须覆盖全部 24 条命令");
+    assert_eq!(ids.len(), 26, "菜单必须覆盖全部 26 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

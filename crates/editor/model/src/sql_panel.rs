@@ -1,0 +1,128 @@
+// 责任: SQL 分析面板的数据契约——「资源清单」与「列血缘」的纯读快照。
+//
+// 边界：
+//   - 只有形状（类别 / 摘要 / 两列行 / 附加文本 / 降级说明），没有解析、没有渲染、没有 I/O。
+//   - 解析在 `editor-services`（`sql/resources.rs` / `sql/lineage.rs`），渲染在 `editor-ui`
+//     （`chrome/sql_panel.rs`），装配与对话框由 `app` 完成——三方共用这一份类型，避免各抄一份。
+//   - `problem` 是**给用户看的成品句子**（"为什么这份清单是空的"），不是错误码：静态分析的
+//     降级（无连接目录、光标不在列上）都属于正常结果，不该当异常吞掉。
+
+/// 两个面板（各一颗工具栏按钮 / 一条命令）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SqlPanelKind {
+    /// 语句引用的表 / CTE / 列（静态，不需要连接）
+    Resources,
+    /// 光标所在列的来源链（静态，穿透基表需要目录）
+    Lineage,
+}
+
+impl SqlPanelKind {
+    /// 面板标题（对话框标题与测试断言共用）
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Resources => "SQL 资源",
+            Self::Lineage => "列血缘",
+        }
+    }
+
+    /// 稳定 id（ElementId / 调试选择器用；不用下标）
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Resources => "sql-resources",
+            Self::Lineage => "sql-lineage",
+        }
+    }
+}
+
+/// 面板里的一行（两列：标签 + 值）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelRow {
+    pub label: String,
+    pub value: String,
+}
+
+impl PanelRow {
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// 一份面板快照
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlPanelState {
+    pub kind: SqlPanelKind,
+    /// 一句话概览（"3 张表 · 1 个 CTE · 5 个列引用" / "amount ← SUM(...)"）
+    pub summary: String,
+    pub rows: Vec<PanelRow>,
+    /// 追加的只读文本（血缘的 mermaid 源码；资源清单不用）
+    pub detail: Option<String>,
+    /// 空清单的原因（解析失败 / 需要目录 / 光标不在列上）
+    pub problem: Option<String>,
+}
+
+impl SqlPanelState {
+    pub fn new(kind: SqlPanelKind, summary: impl Into<String>) -> Self {
+        Self {
+            kind,
+            summary: summary.into(),
+            rows: Vec::new(),
+            detail: None,
+            problem: None,
+        }
+    }
+
+    pub fn row(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
+        self.rows.push(PanelRow::new(label, value));
+        self
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn with_problem(mut self, problem: impl Into<String>) -> Self {
+        self.problem = Some(problem.into());
+        self
+    }
+
+    /// 没有可摆的行（此时看 `problem` 说明原因）
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SqlPanelKind, SqlPanelState};
+
+    #[test]
+    fn a_panel_carries_kind_summary_and_rows() {
+        let state = SqlPanelState::new(SqlPanelKind::Resources, "2 张表 · 0 个 CTE")
+            .row("表", "shop.orders")
+            .row("列", "o.amount");
+        assert_eq!(state.kind.title(), "SQL 资源");
+        assert_eq!(state.summary, "2 张表 · 0 个 CTE");
+        assert_eq!(state.rows.len(), 2);
+        assert_eq!(state.rows[1].label, "列");
+        assert!(!state.is_empty());
+    }
+
+    #[test]
+    fn an_empty_panel_explains_itself() {
+        let state =
+            SqlPanelState::new(SqlPanelKind::Lineage, "无法追源").with_problem("该列来自基表，需要连接的表目录");
+        assert!(state.is_empty(), "没有行时 is_empty 为真");
+        assert!(state.problem.is_some(), "空态必须给原因");
+        assert_eq!(state.detail, None);
+    }
+
+    #[test]
+    fn kind_ids_are_stable_business_keys() {
+        assert_eq!(SqlPanelKind::Resources.id(), "sql-resources");
+        assert_eq!(SqlPanelKind::Lineage.id(), "sql-lineage");
+    }
+}

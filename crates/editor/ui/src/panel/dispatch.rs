@@ -78,6 +78,8 @@ pub const HANDLED: &[&str] = &[
     "nav.prev-bookmark",
     "nav.bookmark-note",
     "result.export",
+    "sql.lineage",
+    "sql.resources",
     "lsp.toggle",
 ];
 

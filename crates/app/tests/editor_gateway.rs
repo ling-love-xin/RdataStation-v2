@@ -1805,6 +1805,47 @@ fn host_document_commands_are_handed_to_the_workbench_port(cx: &mut TestAppConte
     );
 }
 
+// ---------- 刀 7：血缘 / SQL 资源 = 宿主直开静态对话框，不走执行通道 ----------
+
+/// 两条 `sql.*` 命令在 `run_command` 里被**前置拦截**：services 算快照、宿主开对话框，
+/// 一次执行也不提交。钉这条是因为它们与 `run.*` 共用同一个 sink 出口——若拦截写在
+/// `RunCommand::parse` 之后，标签会先被当执行命令解析或落进"未认领"，按钮看着能点、
+/// 点了却什么也不发生。
+#[gpui_kit::test]
+fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &mut TestAppContext) {
+    // 对话框走 `WindowExt::open_dialog`，需要组件层先 init（否则 `Root` 报
+    // "component window state is missing"）；既有的窗口用例都没开过弹层，故这里自己装。
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query(
+                "select amount * 2 as doubled from orders o",
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
+            .expect("打开查询")
+    });
+
+    press(&gateway, &key, "sql.resources", cx);
+    assert!(
+        cx.debug_bounds("sql-resources-body").is_some(),
+        "资源清单对话框应当已经开出来"
+    );
+    press(&gateway, &key, "sql.lineage", cx);
+    assert!(
+        cx.debug_bounds("sql-lineage-body").is_some(),
+        "血缘对话框应当已经开出来"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "两个静态面板都不该提交 SQL 执行"
+    );
+}
+
 #[gpui_kit::test]
 fn executing_takes_the_statement_under_the_caret_not_the_whole_document(cx: &mut TestAppContext) {
     let exec = Arc::new(FakeExec::default());
