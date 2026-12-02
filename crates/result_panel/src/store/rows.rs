@@ -77,6 +77,25 @@ impl Rows {
         }
     }
 
+    /// 按给定行序重建一份（`order[i]` = 新第 i 行取旧第几行）。
+    ///
+    /// 只有真的需要重排（分组页切换排序口径）才走这条：逐行搬 `Row`（格值克隆一次），
+    /// 但**不**先把整份物化成字符串矩阵。顺序没变时返回 `self.clone()`（只加一次引用计数）。
+    pub fn reorder(&self, order: &[usize]) -> Self {
+        if order.len() != self.len {
+            // 行数对不上（调用方给的 order 不完整）：保守退回原序，不造半份数据
+            return self.clone();
+        }
+        if order.iter().enumerate().all(|(at, ix)| at == *ix) {
+            return self.clone();
+        }
+        let rows: Vec<Row> = order
+            .iter()
+            .filter_map(|&ix| self.row(ix).map(|row| row.to_vec()))
+            .collect();
+        Self::from_matrix(rows)
+    }
+
     /// 从文本矩阵建（测试夹具 / 插件旧口径的入口；每格按 [`CellValue::Text`] 收）
     ///
     /// 注意：文本 `"NULL"` 是**字面字符串**，不是 SQL NULL——真值只看结果条目的 `nulls` 位图，
