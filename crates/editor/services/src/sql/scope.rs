@@ -83,8 +83,12 @@ pub fn selection_only(text: &str, selection: Range<usize>) -> Option<RunTarget> 
     })
 }
 
-/// 光标所在语句的原文（不带来源标签；`None` = 切不出语句）
-pub fn statement_at(text: &str, cursor: usize) -> Option<String> {
+/// 光标所在语句的字节区间（`None` = 切不出语句）
+///
+/// 口径与 [`statement_at`] 完全一致：落在语句内就取它；落在语句之间的空白 / 注释里取
+/// **其后最近的一条**；其后没有才回退到之前最近的一条。执行段定位与语义提示共用这一份，
+/// 免得"执行跑了 A、悬停说的是 B"。
+pub fn statement_span(text: &str, cursor: usize) -> Option<Range<usize>> {
     let cursor = cursor.min(text.len());
     let spans = split_statements(text);
     let span = spans
@@ -92,7 +96,13 @@ pub fn statement_at(text: &str, cursor: usize) -> Option<String> {
         .find(|span| span.start <= cursor && cursor <= span.end)
         .or_else(|| spans.iter().find(|span| span.start >= cursor))
         .or_else(|| spans.last())?;
-    trimmed(&text[span.start..span.end]).map(str::to_string)
+    Some(span.start..span.end)
+}
+
+/// 光标所在语句的原文（不带来源标签；`None` = 切不出语句）
+pub fn statement_at(text: &str, cursor: usize) -> Option<String> {
+    let span = statement_span(text, cursor)?;
+    trimmed(&text[span]).map(str::to_string)
 }
 
 /// 执行全部 / 脚本：整篇（至少一条语句才算有内容）

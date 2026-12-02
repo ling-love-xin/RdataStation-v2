@@ -26,6 +26,7 @@ use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Theme};
@@ -499,6 +500,15 @@ impl EditorView {
 
     pub fn body(&self) -> &Entity<EditorBody> {
         &self.body
+    }
+
+    /// 内核编辑实体（宿主注册语言服务供给层时唯一需要的句柄）
+    ///
+    /// 本层自己不装 provider：返回类型与 provider trait 都是 `lsp_types` 口径，按门禁 ②
+    /// （ui 只依赖 `editor_model + gpui-kit`）不在这里引。宿主拿到实体后经
+    /// `EditorState::lsp_mut()` 装配，本层只负责把句柄交出去。
+    pub fn editor_state(&self, cx: &App) -> Entity<EditorState> {
+        self.body.read(cx).state().clone()
     }
 
     /// 面板自己的焦点句柄（Dock 激活时先落到这里；正文内核另有句柄）

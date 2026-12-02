@@ -28,6 +28,7 @@ use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
 
 use crate::editor_ports::WorkbenchSessions;
+use crate::sql_supply::install_sql_supply;
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
 use editor_model::session::{ExecTarget, Presentation, SessionBind};
@@ -526,12 +527,17 @@ impl AppEditorGateway {
             if *lang == LangId::new("sql") {
                 if let Some(entry) = weak_entry.upgrade() {
                     if let Some(choice) = entry.open_dialect(&document) {
+                        // 供给层跟语言一起换：切回 sql 要按新方言重建 provider
+                        let supply = rds_sql::SqlDialect::from_name(&choice.slug);
+                        install_sql_supply(&view, supply.as_ref(), cx);
                         view.update(cx, |view, view_cx| {
                             view.set_dialect(choice, view_cx);
                         });
                     }
                 }
             } else {
+                // 切走 sql：provider 卸掉，内核不再对任何标识符弹「来源」
+                install_sql_supply(&view, None, cx);
                 view.update(cx, |view, view_cx| view.clear_dialect(view_cx));
             }
             // 规格是同一份权威：视图已经切了渲染，适配器这边的规格必须同步，
@@ -581,7 +587,7 @@ impl AppEditorGateway {
         let adapter = Rc::clone(&self.adapter);
         let meta = self.meta.clone();
         let document = id.clone();
-        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, _cx| {
+        let sub = cx.subscribe(view, move |view, event: &EditorViewEvent, cx| {
             let EditorViewEvent::DialectChanged {
                 document: changed,
                 dialect,
@@ -592,6 +598,9 @@ impl AppEditorGateway {
             if changed != &document {
                 return;
             }
+            // 供给层随方言换一份（方言存在 provider 自己身上，正文变了不用重建）
+            let supply = rds_sql::SqlDialect::from_name(dialect);
+            install_sql_supply(&view, supply.as_ref(), cx);
             let Some(meta) = meta.clone() else {
                 return;
             };
@@ -1057,6 +1066,15 @@ impl AppEditorGateway {
         } else {
             None
         };
+        // 语义供给层（A 组 P1）跟着语言走：只有 SQL 文档有方言，别的文档卸掉 provider。
+        // `supply` 在闭包外算好，`provider` 建完再由 `install_sql_supply` 装机（幂等）
+        let supply = if profile.id == LangId::new("sql") {
+            dialect
+                .as_ref()
+                .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
+        } else {
+            None
+        };
         let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
         let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);
         let panel = EditorPanel::new(
@@ -1106,6 +1124,8 @@ impl AppEditorGateway {
             view
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
+        // 语义供给层装到内核上：悬停来源 / 谓词下推动作从此有真消费点（A 组 P1）
+        install_sql_supply(&entity, supply.as_ref(), cx);
         // 语言落盘订阅随面板一起建：视图换语言 → 适配器规格 + 便携层 `DocMeta.language`
         self.subscribe_language(id, &entity, cx);
         // 模式订阅同一时机：视图切模式 → 适配器规格 + 执行绑定（解绑 / 指纹重连）

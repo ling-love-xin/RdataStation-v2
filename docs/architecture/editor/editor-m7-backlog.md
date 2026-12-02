@@ -428,8 +428,8 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 | 项 | 出生时（2026-11-08） | 现在 | 断点 |
 |---|---|---|---|
-| `scope_report` | 有：旧栈 `lsp/sql_hover.rs:74` 给 hover 补"来源：a、b"一行 | 0 | 新栈没有 SQL hover **供给层**（只有 LSP 协议解析 `lsp/parse.rs::hover` 与 UI 渲染），产品面空缺 |
-| `pushdown_sql` | 有：旧栈 `language_service/face_actions.rs:58` 产「把 WHERE 下推进子查询」动作 | 0 | 新栈没有 SQL code action **供给层**（`ToggleCodeActions` 只是转发 gpui input 内置命令） |
+| `scope_report` | 有：旧栈 `lsp/sql_hover.rs:74` 给 hover 补"来源：a、b"一行 | **已消费**（A 组 P1，2026-12-02） | ✅ 已补：`services/src/sql/hint.rs::hover_scope_markdown` → `app/src/sql_supply.rs` 的 `HoverProvider`，`materialize` 时装到内核 |
+| `pushdown_sql` | 有：旧栈 `language_service/face_actions.rs:58` 产「把 WHERE 下推进子查询」动作 | **已消费**（A 组 P1，2026-12-02） | ✅ 已补：`hint::pushdown_plan` → `SqlSupply` 的 `CodeActionProvider`，点选走 `EditorState::replace_all`（一次撤销回退整篇） |
 | `column_types` | 无（grep 命中的全是 driver / result 的**同名结构体字段**，不是本函数） | 0 | 等结果集列头类型化（M7-7-6） |
 | `lineage_of_column` | 无 | 0 | 等血缘面板（刀 7） |
 | `diff_summaries` | 无 | 0 | 等差异视图（未排期） |
@@ -437,7 +437,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 机制上有三处要记住：① `99a5c4e4` 一次铺 8 项出口、message 只承诺"编辑器侧接线三处"（`semantic_diagnostics` / `predicate_pushdown` / `hover_scope`），另 4 项是**预备 API**，出生即无消费；② M6-3 判定"已无运行时消费者"指的是**旧链整体**（app / workbench 依赖已退），不等于这些功能已在新栈重建——两个消费点随 198 个文件一起消失，且没有交接清单；③ M6-3 把 `consumer:` 字符串登记为"已知残留（注释内历史路径……未改）"，把"丢失"记成了"来源说明"，审计时容易误读（本轮曾据它判断，方向对但漏了"曾经真接过"）。
 
-用户侧后果：3 个设置开关里 `semantic_diagnostics` 新栈接了（`editor_gateway.rs:725` 传 `diagnostics.rs`），`predicate_pushdown` / `hover_scope` 只有 `app/src/main.rs` 灌值、**没有读点**——开关可拨但无效果。
+用户侧后果：3 个设置开关里 `semantic_diagnostics` 新栈接了（`editor_gateway.rs:725` 传 `diagnostics.rs`），`predicate_pushdown` / `hover_scope` 只有 `app/src/main.rs` 灌值、**没有读点**——开关可拨但无效果。（**2026-12-02 起已有读点**：两个开关在 `services/src/sql/hint.rs` 的两个生产函数里读，经 `app/src/sql_supply.rs` 挂成内核 `HoverProvider` / `CodeActionProvider`；`main.rs` 那两处灌值不变。）
 
 `translate_time_format` / `unsupported_for_target` 仍真接线（`editor/services/src/sql/format.rs`）。本次补齐上游仍空着的四项：
 
@@ -447,6 +447,8 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | 目录按需查询 | `TableCatalog` + `column_types_with` / `lineage_diagram_with` | 只按 `table_paths` 抽出的实际表名要列；上游 `annotate_types` / `lineage` 只收 `&MappingSchema`，`Schema` trait 只做注册、做不到按需拉取，故回调放在本层 |
 | 血缘图输出 | `lineage_diagram` / `LineageDiagram` | mermaid + dot + 源表 + 源列；`lineage_of_column` 去掉空目录短路（纯表达式列不靠目录也能出结构） |
 | 整条优化管线 | `optimize_sql` | 常量折叠 + 布尔化简 + 子查询展开 + 谓词下推四段 |
+
+**§12.7-1 A 组 P1 已落（2026-12-02，分支 `feat/m7-a-p1-sql-supply`）**：补齐上面两张断点表的**第一张**（hover 来源 + 谓词下推动作），只补供给层、不重算语义。落点：`crates/editor/services/src/sql/hint.rs`（`hover_scope_markdown` / `PushdownPlan` / `pushdown_plan`，纯数据，读 `AnalysisPrefs`）、`crates/app/src/sql_supply.rs`（`SqlSupply` 实现 `HoverProvider` + `CodeActionProvider`，`install_sql_supply` 幂等，悬停 `range: None` 交内核 `word_range`、动作点选走 `EditorState::replace_all` 保留一次撤销）；`crates/editor/ui` 只加 `EditorView::editor_state(cx)` 一句句柄转发（门禁 ② 不许 ui 引 `lsp_types`）。接线：`materialize` 装机、`subscribe_dialect` 换方言重建、`subscribe_language` 切走 `sql` 卸掉。验证：services 242 / ui 26 目标 244 / app 21 目标 315 全绿、三 crate check 0 warning、门禁 8/8（203 .rs）。**未做**：列级定位（只到「标识符 ← 来源表」一行，与旧栈同精度）、资源预览 A、血缘面板。
 
 **下一步（刀 7）**：血缘按钮与「SQL 资源预览」面板。资源预览选 A 口径——静态资源清单（表 / 视图 / CTE / 列），由 `table_paths` + `scope_report` 支撑，不需要连接；表数据行预览（点表名看前 N 行）走既有执行通道，与 sqlglot 无关。
 

@@ -8225,9 +8225,11 @@ dependencies = [
 name = "rds-app"
 version = "0.2.16"
 dependencies = [
+ "anyhow",
  "chrono",
  "encoding_rs",
  "gpui-kit",
+ "lsp-types",
  "rds-analytics-resource",
  "rds-database",
  "rds-editor-model",
