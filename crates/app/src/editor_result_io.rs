@@ -22,7 +22,7 @@ use editor_model::contract::exec::FetchDirective;
 use result_panel::export::{self, ExportFormat, RowKey};
 use std::io::Write;
 use result_panel::references::{keys_from_constraints, ReferencesState};
-use result_panel::store::{ResultEntry, Rows};
+use result_panel::store::{ColumnKind, ColumnType, ResultEntry, Rows};
 
 use crate::editor_result_view::EditorResultHost;
 
@@ -68,6 +68,9 @@ pub(crate) struct DuckExportPlan {
     pub columns: Vec<String>,
     /// 每列在 DuckDB 里的声明类型（`BIGINT` / `DOUBLE` / `BOOLEAN` / `VARCHAR`）
     pub types: Vec<String>,
+    /// `COPY` 前的投影：有类型保真目标时把 VARCHAR 列 `CAST` 成 DECIMAL / DATE / TIME / TIMESTAMP；
+    /// `None` = 直接 `SELECT *`。
+    pub select: Option<String>,
     order: Vec<usize>,
     shapes: Vec<DuckShape>,
 }
@@ -83,6 +86,7 @@ pub(crate) fn duckdb_export_plan(
     rows: &result_panel::store::Rows,
     names: &[String],
     order: &[usize],
+    column_types: &[Option<ColumnType>],
 ) -> DuckExportPlan {
     let order: Vec<usize> = order
         .iter()
@@ -99,17 +103,236 @@ pub(crate) fn duckdb_export_plan(
         .map(|&column| names[column].clone())
         .collect();
     let shapes = column_shapes(rows, &order);
-    let types = order
+    let types: Vec<String> = order
         .iter()
         .zip(&shapes)
         .map(|(&column, shape)| column_type(rows, column, *shape))
         .collect();
+    // 类型保真：驱动报的类型名（`numeric(38,10)` / `date` / `timestamptz`）已经在这里，
+    // 但值在临时表里是 VARCHAR。COPY 时按类型名 CAST 一次，让 Parquet / XLSX 的 schema
+    // 带上真实类型；值不是一个能无损落进该类型的规范文本时就不 CAST（宁可 VARCHAR，
+    // 也不能让导出因为一格脏文本整单失败）。
+    let targets: Vec<Option<String>> = order
+        .iter()
+        .map(|&column| {
+            column_types
+                .get(column)
+                .and_then(|kind| kind.as_ref())
+                .and_then(|kind| cast_target(rows, column, kind))
+        })
+        .collect();
+    let select = targets.iter().any(Option::is_some).then(|| {
+        order
+            .iter()
+            .zip(columns.iter())
+            .zip(targets.iter())
+            .map(|((_column, name), target)| {
+                let quoted = quote_ident(name);
+                match target {
+                    Some(target) => format!(
+                        "CAST({quoted} AS {target}) AS {quoted}"
+                    ),
+                    None => quoted,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
     DuckExportPlan {
         columns,
         types,
+        select,
         order,
         shapes,
     }
+}
+
+/// 一列能不能在导出时 CAST 到驱动声明的类型，以及 CAST 的具体目标。
+///
+/// 只对**驱动已声明语义类型、且值全是规范文本**的列给目标：
+/// - `DECIMAL`：从类型名取精度/标度；每个值都必须是纯十进制文本，且整数位/小数位放得下
+///   （放不下就不 CAST——宁可保留原样，也不让 DuckDB 静默舍入）；
+/// - `DATE` / `TIME` / `TIMESTAMP`：每个值都要能被 chrono 解析（含时区的按 `TIMETZ` /
+///   `TIMESTAMPTZ`）；`TIME` 的 MySQL 时长（`838:59:59`）解析不了，自然回落 VARCHAR；
+/// - 其余类型（含 JSON / BINARY / 整数浮点）不在这里处理：整数浮点建表时已经是真类型。
+fn cast_target(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    ty: &ColumnType,
+) -> Option<String> {
+    let name = ty.name.to_ascii_lowercase();
+    match ty.kind {
+        ColumnKind::Decimal => decimal_cast(rows, column, &name),
+        ColumnKind::Date => {
+            values_are_text(rows, column, is_iso_date).then(|| "DATE".to_string())
+        }
+        ColumnKind::Time => {
+            let target = if name.contains("timetz") || name.contains("with time zone") {
+                "TIMETZ"
+            } else {
+                "TIME"
+            };
+            values_are_text(rows, column, is_iso_time).then(|| target.to_string())
+        }
+        ColumnKind::Timestamp => {
+            let target = if name.contains("timestamptz") || name.contains("with time zone") {
+                "TIMESTAMPTZ"
+            } else {
+                "TIMESTAMP"
+            };
+            values_are_text(rows, column, is_iso_timestamp).then(|| target.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// 这一列的非 NULL 值是否**全是文本**且都满足 `pred`；全 NULL 的列返回 `false`
+/// （没有值要保真，别为一个空列改 schema）。
+fn values_are_text(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    pred: impl Fn(&str) -> bool,
+) -> bool {
+    use cell::CellValue;
+    let mut seen = false;
+    for row in 0..rows.len() {
+        match rows.cell(row, column) {
+            None | Some(CellValue::Null) => continue,
+            Some(CellValue::Text(text)) => {
+                if !pred(text) {
+                    return false;
+                }
+                seen = true;
+            }
+            Some(_) => return false,
+        }
+    }
+    seen
+}
+
+/// 定点小数列 → `DECIMAL(p,s)`；精度/标度优先用驱动给的，没给就按值的实际位数算。
+///
+/// 只在**所有值都能无损落进目标**时给 CAST：
+/// - 有声明精度时，整数位 ≤ `p - s`、小数位 ≤ `s`（多一位就可能在 CAST 时静默舍入）；
+/// - 没声明精度时，`整数位 + 小数位 ≤ 38`（DuckDB 上限），标度取实际最大小数位。
+fn decimal_cast(
+    rows: &result_panel::store::Rows,
+    column: usize,
+    type_name: &str,
+) -> Option<String> {
+    use cell::CellValue;
+    let declared = precision_scale(type_name);
+    let mut max_integer = 0usize;
+    let mut max_fraction = 0usize;
+    let mut seen = false;
+    for row in 0..rows.len() {
+        let text = match rows.cell(row, column) {
+            None | Some(CellValue::Null) => continue,
+            Some(CellValue::Text(text)) => text.as_str(),
+            Some(_) => return None,
+        };
+        let (integer_digits, fraction_digits) = decimal_digits(text)?;
+        max_integer = max_integer.max(integer_digits);
+        max_fraction = max_fraction.max(fraction_digits);
+        seen = true;
+    }
+    if !seen {
+        return None;
+    }
+    let (precision, scale) = match declared {
+        Some((precision, scale)) => {
+            if max_integer > precision.saturating_sub(scale) || max_fraction > scale {
+                return None;
+            }
+            (precision, scale)
+        }
+        None => {
+            let precision = (max_integer + max_fraction).max(1);
+            if precision > 38 {
+                return None;
+            }
+            (precision, max_fraction.min(precision))
+        }
+    };
+    Some(format!("DECIMAL({},{})", precision, scale))
+}
+
+/// 类型名里的 `(precision, scale)`（`numeric(38,10)` / `NUMBER(38,0)` / `decimal(10)`）。
+/// 精度超过 DuckDB 上限 38 或标度大于精度时不返回，让调用方按实际位数另算。
+fn precision_scale(type_name: &str) -> Option<(usize, usize)> {
+    let open = type_name.find('(')?;
+    let close = type_name[open..].find(')')? + open;
+    let inner = &type_name[open + 1..close];
+    let mut parts = inner.split(',');
+    let precision: usize = parts.next()?.trim().parse().ok()?;
+    let scale: usize = parts
+        .next()
+        .map(|part| part.trim().parse().ok())
+        .unwrap_or(Some(0))?;
+    (precision <= 38 && scale <= precision).then_some((precision, scale))
+}
+
+/// 纯十进制文本的（整数位, 小数位）：可选正负号、数字、至多一个小数点；不接受指数/千分位。
+fn decimal_digits(text: &str) -> Option<(usize, usize)> {
+    let body = text
+        .strip_prefix('+')
+        .or_else(|| text.strip_prefix('-'))
+        .unwrap_or(text);
+    if body.is_empty() {
+        return None;
+    }
+    let (integer, fraction) = match body.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (body, None),
+    };
+    if !integer.chars().all(|ch| ch.is_ascii_digit())
+        || fraction.is_some_and(|part| !part.chars().all(|ch| ch.is_ascii_digit()))
+        || integer.is_empty() && fraction.is_none()
+        || fraction.is_some_and(|part| part.is_empty() && integer.is_empty())
+    {
+        return None;
+    }
+    if integer.is_empty() && fraction.is_none() {
+        return None;
+    }
+    let significant_integer = integer.trim_start_matches('0').len();
+    Some((significant_integer, fraction.map(str::len).unwrap_or(0)))
+}
+
+/// `YYYY-MM-DD`（严格 10 位 + chrono 真日期校验）
+fn is_iso_date(text: &str) -> bool {
+    text.len() == 10 && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+}
+
+/// `HH:MM:SS[.fraction][+HH[:MM]]`（时区后缀先剥掉再交给 chrono）
+fn is_iso_time(text: &str) -> bool {
+    let body = strip_timezone(text);
+    chrono::NaiveTime::parse_from_str(body, "%H:%M:%S%.f").is_ok()
+}
+
+/// `YYYY-MM-DD[ T]HH:MM:SS[.fraction][+HH[:MM]]`
+fn is_iso_timestamp(text: &str) -> bool {
+    let Some((date, time)) = text
+        .split_once(' ')
+        .or_else(|| text.split_once('T'))
+    else {
+        return false;
+    };
+    is_iso_date(date) && is_iso_time(time)
+}
+
+/// 时间文本里的时区后缀（`+00` / `+08:00` / `-05:30`）；时间本身不可能以 `-` 开头，
+/// 所以从后往前找符号是安全的。
+fn strip_timezone(text: &str) -> &str {
+    match text.rfind(['+', '-']) {
+        Some(position) if position > 0 => &text[..position],
+        _ => text,
+    }
+}
+
+/// DuckDB 标识符（列名可能带引号 / 空格 / 中文）
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// 一列的 DuckDB 声明类型（形态已定：混族一律 Text → VARCHAR）
@@ -472,7 +695,7 @@ fn write_full_export(
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
         };
-        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[]);
+        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[], &entry.column_types);
         let stats = engine::services::execution_service::export_rows_via_duckdb_batched(
             &plan.columns,
             &plan.types,
@@ -481,6 +704,7 @@ fn write_full_export(
             |start, len| duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, start, len),
             path,
             duckdb_format,
+            plan.select.as_deref(),
         )
         .map_err(|error| error.to_string())?;
         return Ok(stats.rows as usize);
@@ -696,6 +920,7 @@ impl EditorResultHost {
                     entry.rows.clone(),
                     entry.nulls.clone(),
                     entry.columns.clone(),
+                    entry.column_types.clone(),
                     entry.has_more,
                     export_stem(entry, index, format),
                     entry.rows.len(),
@@ -703,7 +928,7 @@ impl EditorResultHost {
                 _ => None,
             }
         };
-        let Some((rows, nulls, columns, has_more, stem, row_count)) = prepared else {
+        let Some((rows, nulls, columns, column_types, has_more, stem, row_count)) = prepared else {
             self.panel.update(cx, |panel, cx| {
                 panel.set_notice(
                     Some("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string()),
@@ -751,7 +976,7 @@ impl EditorResultHost {
         cx.spawn(async move |_this, cx| {
             // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
             let job = executor.spawn(async move {
-                let plan = duckdb_export_plan(&rows, &columns, &[]);
+                let plan = duckdb_export_plan(&rows, &columns, &[], &column_types);
                 let row_count = rows.len();
                 engine::services::execution_service::export_rows_via_duckdb_batched(
                     &plan.columns,
@@ -761,6 +986,7 @@ impl EditorResultHost {
                     |start, len| duckdb_rows_chunk(&rows, &nulls, &plan, start, len),
                     &path,
                     duckdb_format,
+                    plan.select.as_deref(),
                 )
             });
             let outcome = job.await;
@@ -1058,7 +1284,7 @@ mod tests {
                 Value::Text("note".to_string()),
             ],
         ]));
-        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[2, 0, 1]);
+        let plan = duckdb_export_plan(&entry.rows, &entry.columns, &[2, 0, 1], &[]);
         let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, 0, entry.rows.len());
         assert_eq!(plan.columns, vec!["note", "id", "name"], "列名按显示序");
         assert_eq!(plan.types, vec!["VARCHAR", "VARCHAR", "VARCHAR"], "全文本列不给假类型");
@@ -1079,13 +1305,92 @@ mod tests {
                 vec![CellValue::Int(9), CellValue::Null],
             ]),
         );
-        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[]);
+        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &[]);
         let rows = duckdb_rows_chunk(&typed.rows, &typed.nulls, &plan, 0, typed.rows.len());
         assert_eq!(plan.types, vec!["BIGINT", "VARCHAR"], "Int 列真类型");
         assert_eq!(rows[0][0], serde_json::json!(10), "Int 落 JSON number");
         assert_eq!(rows[1][1], serde_json::Value::Null, "typed NULL 也是 null");
         assert_eq!(rows[0][1], serde_json::Value::String("x".to_string()));
     }
+
+    /// 类型保真：驱动声明了 DECIMAL / 时间类型、值又是规范文本 → COPY 前按类型 CAST；
+    /// 值不规矩（千分位）就整列回落 VARCHAR，不让导出失败、也不让 DuckDB 静默舍入。
+    #[test]
+    fn duckdb_plan_casts_declared_types_only_when_values_fit() {
+        use cell::CellValue;
+        use result_panel::store::Rows;
+
+        let typed = ResultEntry::success_cells(
+            DocumentId::new("d3"),
+            "SELECT amount, d, t, ts FROM t".to_string(),
+            4,
+            false,
+            vec![
+                "amount".to_string(),
+                "d".to_string(),
+                "t".to_string(),
+                "ts".to_string(),
+            ],
+            Rows::from_matrix(vec![
+                vec![
+                    CellValue::Text("12.34".to_string()),
+                    CellValue::Text("2026-07-02".to_string()),
+                    CellValue::Text("10:00:00".to_string()),
+                    CellValue::Text("2026-07-02 10:00:00+00".to_string()),
+                ],
+                vec![
+                    CellValue::Text("0.50".to_string()),
+                    CellValue::Null,
+                    CellValue::Null,
+                    CellValue::Text("2026-07-02 11:30:00.123+00".to_string()),
+                ],
+            ]),
+        )
+        .with_column_types(&[
+            "numeric(10,2)".to_string(),
+            "date".to_string(),
+            "time".to_string(),
+            "timestamptz".to_string(),
+        ]);
+        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &typed.column_types);
+        let select = plan.select.as_deref().expect("四列都能无损 CAST");
+        assert!(select.contains("CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\""));
+        assert!(select.contains("CAST(\"d\" AS DATE) AS \"d\""));
+        assert!(select.contains("CAST(\"t\" AS TIME) AS \"t\""));
+        assert!(select.contains("CAST(\"ts\" AS TIMESTAMPTZ) AS \"ts\""));
+        assert_eq!(
+            plan.types,
+            vec!["VARCHAR", "VARCHAR", "VARCHAR", "VARCHAR"],
+            "临时表仍是文本，CAST 只发生在 COPY 的投影里"
+        );
+
+        // 千分位（PG money / 本地化文本）不是规范十进制 → 整列不 CAST
+        let dirty = ResultEntry::success_cells(
+            DocumentId::new("d4"),
+            "SELECT amount FROM t".to_string(),
+            1,
+            false,
+            vec!["amount".to_string()],
+            Rows::from_matrix(vec![vec![CellValue::Text("1,234.00".to_string())]]),
+        )
+        .with_column_types(&["numeric(10,2)".to_string()]);
+        let plan = duckdb_export_plan(&dirty.rows, &dirty.columns, &[], &dirty.column_types);
+        assert!(plan.select.is_none(), "值放不进 DECIMAL 就保留 VARCHAR");
+
+        // 整数位超过声明精度也不能 CAST（否则 123456789.00 会在 DECIMAL(10,2) 静默舍入）
+        let overflow = ResultEntry::success_cells(
+            DocumentId::new("d5"),
+            "SELECT amount FROM t".to_string(),
+            1,
+            false,
+            vec!["amount".to_string()],
+            Rows::from_matrix(vec![vec![CellValue::Text("123456789.00".to_string())]]),
+        )
+        .with_column_types(&["numeric(10,2)".to_string()]);
+        let plan = duckdb_export_plan(&overflow.rows, &overflow.columns, &[], &overflow.column_types);
+        assert!(plan.select.is_none(), "放不下就不 CAST");
+    }
+
 
     /// INSERT 用源表名（猜不出时回退 `result_N`），不产出空文件
     #[test]
