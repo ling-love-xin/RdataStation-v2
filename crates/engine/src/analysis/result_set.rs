@@ -94,6 +94,9 @@ fn invalid(message: String) -> CoreError {
     CoreError::common(CommonError::General(message))
 }
 
+/// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短
+const ROWS_AT_BATCH: usize = 500;
+
 /// **结果集落表**（D 档原语）：一份结果写进 `tmp_q_` 临时表，之后按 `rowid` 窗口读。
 ///
 /// 与 [`materialize_rows`] 的差别是**增量**：建表、逐批追加、按窗口取，不必先把
@@ -218,6 +221,54 @@ impl ResultSpill {
             ),
         )?;
         Ok(rows)
+    }
+
+    /// **按任意 rowid 列表批量取行**（sorted / filtered 视图的渲染窗口走这条）。
+    ///
+    /// 排序 / 筛选只回 rowid 列表后，可见窗口是**离散行号**，连续区间查询覆盖不了：
+    /// 一条 `WHERE rowid IN (…)` 批量取，按入参顺序回填，缺失位给 `None`（不报错，
+    /// 让调用方自己决定是补空行还是收缩视图）。
+    ///
+    /// 分批上限 [`ROWS_AT_BATCH`]，避免 SQL 文本过长；`ids` 为空直接返回空。
+    pub fn rows_at_typed(
+        &self,
+        ids: &[usize],
+    ) -> Result<Vec<Option<Vec<cell::CellValue>>>, CoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<Option<Vec<cell::CellValue>>> = Vec::with_capacity(ids.len());
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+
+        for chunk in ids.chunks(ROWS_AT_BATCH) {
+            let list = chunk
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT rowid, * FROM {} WHERE rowid IN ({list})",
+                self.target
+            );
+            let (_, rows) = DuckDbService::query_duckdb_typed(&mut conn, &sql)?;
+            let mut by_id: std::collections::HashMap<usize, Vec<cell::CellValue>> =
+                std::collections::HashMap::with_capacity(rows.len());
+            for mut row in rows {
+                let id = match row.first() {
+                    Some(cell::CellValue::Int(id)) if *id >= 0 => *id as usize,
+                    _ => continue,
+                };
+                row.remove(0);
+                by_id.insert(id, row);
+            }
+            for id in chunk {
+                out.push(by_id.remove(id));
+            }
+        }
+        Ok(out)
     }
 
     /// 定向回收（幂等；前缀守卫在 `drop_temp_table` 里）
@@ -410,6 +461,41 @@ mod tests {
             !list_result_sets().expect("列表").iter().any(|name| name.starts_with("tmp_q_spill")),
             "回收后不该还在结果集列表里"
         );
+    }
+
+    /// 按任意 rowid 列表取行：按入参顺序回填，缺失位 `None`（sorted 视图的渲染窗口）
+    #[test]
+    fn spill_rows_at_keeps_requested_order() {
+        let columns: Vec<String> = ["id", "name"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR"]
+            .iter()
+            .map(|ty| (*ty).to_string())
+            .collect();
+        let spill = ResultSpill::create(&columns, &types, "spill-rows-at", "test").expect("建落表");
+        spill
+            .append(&[
+                vec![json!(1), json!("Alpha")],
+                vec![json!(2), json!("beta")],
+                vec![json!(3), json!("50%")],
+            ])
+            .expect("追加");
+
+        let rows = spill.rows_at_typed(&[2, 0, 9]).expect("按 id 取行");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].as_ref().map(|r| r[1].as_text()), Some("50%".to_string()));
+        assert_eq!(rows[1].as_ref().map(|r| r[1].as_text()), Some("Alpha".to_string()));
+        assert!(rows[2].is_none(), "越界 id 必须是 None，不能补错行");
+
+        // 升序 rowid 列表原样访问：与 window_typed 的内容一致
+        let ids = spill.row_ids_ordered(1, false).expect("升序");
+        let rows = spill.rows_at_typed(&ids).expect("按排序 id 取行");
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(Option::is_some));
+
+        spill.drop_table().expect("回收");
     }
 
     /// 落表模式的排序 / 筛选 / 去重：只回 rowid，不搬行；NULL 固定排最后。
