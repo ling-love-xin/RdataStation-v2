@@ -329,6 +329,7 @@ D1a 分刀推进，先把"能落、能按窗口取、能 typed 回读"的引擎�
 - **D1a-3（已落）**：落表模式的三条 rowid 原语——`row_ids_ordered(column, descending)`（`ORDER BY <col> <dir> NULLS LAST, rowid ASC`）、`row_ids_matching(column, needle)`（`lower(CAST(col AS VARCHAR)) LIKE '%…%' ESCAPE '\'`，通配符按字面）、`distinct_values(column, limit)`（`GROUP BY value ORDER BY min(rowid)`，按首次出现顺序）。三者都只回 rowid / 值，不搬行；面板拿 rowid 列表建 `view_to_data` 即可。**语义显式差异**：排序走 DuckDB collation 与混合族比较、NULL 恒排最后，与内存模式的 T/U 精确比较器不同；筛选与内存 `find_in_cell` 同为"小写后子串包含"，非 ASCII 走 Unicode 小写。验证：engine lib 416 passed。
 - **D1a-3b（已落）**：`ResultSpill::rows_at_typed(ids)`——排序 / 筛选只回 rowid 后，可见窗口是**离散行号**，连续区间查询覆盖不了，补一条 `WHERE rowid IN (…)` 批量取（`ROWS_AT_BATCH=500`），按入参顺序回填、缺失位 `None`。验证：engine 落表用例 9 passed。
 - **D1a-2a-2（未做）**：网格 delegate 改持"页缓存 + 可见窗口"，滚动时按 `Rows::window` 预取；渲染期 `&self` 借用驻留页，淘汰只在 `&mut self` 时发生（借用检查器天然挡住"边读边换页"）。
+  - **口径修正（2026-12-03）**：窗口缓冲区**只存 `CellValue`**（`Vec<Row>`，一页 500 行），不另存 `String` / `grid_text` 副本。渲染文本一律从窗口里的 `CellValue` **借出**（`CellValue::grid_text_cow` / `row_cell_grid_text_cow`，`Text` 借用、NULL 借常量、其它族现格式化）——**预生成一页字符串表 = 把单份数据变成双份**，正是 E/V 刀清掉的旧账，不能以"缓存提性能"的名义请回来。窗口是"唯一的那一份 Rust 副本"，不是全量之外的增量。
 - **D1a-2（未做，真正省内存的那刀）**：面板侧把权威 `Rows` 从"全量分页"改成"可见窗口 + 落表"，网格按页缓存、滚动预取。阻塞点是 `Rows` 的读口全是借用语义（`row() -> &[CellValue]`），表后端只能给拥有值；需要把网格 / 值查看器改成按页拥有读取，排序 / 筛选 / 对比等全量消费者改为调用 `ResultSpill` 的表上计算或在操作期间临时物化。这一刀不改截断口径（仍是 100 万 ∧ 256 MiB）。
 
 **D1a-2 三条策略口径（推荐值，实施前确认）**：

@@ -181,18 +181,12 @@ impl Rows {
     ///
     /// 渲染每帧逐格取文本，走的都是这条——文本格零分配，数值格只分配这一格的短串。
     pub fn grid_text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
-        self.cell(row, column).map(|value| match value {
-            CellValue::Text(text) => Cow::Borrowed(text.as_str()),
-            other => Cow::Owned(other.as_grid_text()),
-        })
+        self.row(row).and_then(|cells| cell::row_cell_grid_text_cow(cells, column))
     }
 
     /// 一格的复制 / 导出口径文本（借用版）
     pub fn text_cow(&self, row: usize, column: usize) -> Option<Cow<'_, str>> {
-        self.cell(row, column).map(|value| match value {
-            CellValue::Text(text) => Cow::Borrowed(text.as_str()),
-            other => Cow::Owned(other.as_text()),
-        })
+        self.row(row).and_then(|cells| cell::row_cell_text_cow(cells, column))
     }
 
     /// 一行按复制 / 导出口径物化（**边界**：导出 / 剪贴板 / 洞察端口）
