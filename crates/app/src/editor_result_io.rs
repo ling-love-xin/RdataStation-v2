@@ -198,7 +198,7 @@ pub(crate) fn export_body(
                         .to_string(),
                 );
             };
-            export::encode_updates(entry, &stem, &key, &entry.rows.matrix_text(), &entry.nulls, None)
+            export::encode_typed(entry, ExportFormat::SqlUpdates, &stem, Some(&key))
         }
         ExportFormat::Parquet | ExportFormat::Xlsx => {
             return Err(format!(
