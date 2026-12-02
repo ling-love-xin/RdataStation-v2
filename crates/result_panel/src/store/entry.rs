@@ -396,6 +396,11 @@ impl ResultEntry {
     }
 
     /// SQL 是不是只读查询（走引擎的语句分类：口径只此一处）
+    /// 这条结果是不是只读查询（导出全量时可安全重执行；写语句不行）。
+    pub fn is_read_only(&self) -> bool {
+        Self::is_read_only_query(&self.sql)
+    }
+
     fn is_read_only_query(sql: &str) -> bool {
         let (statement_type, _normalized) =
             engine::SqlEngine::parse_and_route(sql, engine::SqlDialect::Ansi);

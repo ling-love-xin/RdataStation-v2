@@ -165,6 +165,28 @@ impl Rows {
         self.iter().map(|row| row.iter().map(CellValue::as_text).collect()).collect()
     }
 
+    /// 逐格 NULL 真值（从 typed 载体读；**字面字符串 `"NULL"` 不算 NULL**）。
+    ///
+    /// `CellValue::Null` 本身就是真值来源，比"文本像不像 NULL"可靠；导出 / 分析桥接
+    /// 需要逐格真值时用它（空结果返回 [`NullBits::Unknown`]，不声称"全不是 NULL"）。
+    pub fn null_bits(&self) -> ::shared::NullBits {
+        use ::shared::NullBits;
+        if self.is_empty() {
+            return NullBits::Unknown;
+        }
+        let cols = self.row(0).map_or(0, <[CellValue]>::len);
+        let mut bits = Vec::with_capacity(self.len.saturating_mul(cols));
+        for row in self.iter() {
+            for column in 0..cols {
+                bits.push(matches!(row.get(column), Some(CellValue::Null)));
+            }
+        }
+        NullBits::Exact {
+            cols,
+            bits: Arc::from(bits),
+        }
+    }
+
     /// 逐行遍历（借用）
     pub fn iter(&self) -> impl Iterator<Item = &[CellValue]> {
         (0..self.len).filter_map(|index| self.row(index))
@@ -357,5 +379,20 @@ mod tests {
         let buffer = Rows::from_text(vec![vec!["NULL".to_string(), String::new()]]);
         assert!(matches!(buffer.cell(0, 0), Some(CellValue::Text(text)) if text == "NULL"));
         assert!(matches!(buffer.cell(0, 1), Some(CellValue::Text(text)) if text.is_empty()));
+    }
+
+    /// `null_bits` 只认 typed NULL：字面 `"NULL"` 与空串都不是 NULL
+    #[test]
+    fn null_bits_read_typed_null_only() {
+        let buffer = Rows::from_matrix(vec![
+            vec![CellValue::Null, text("NULL")],
+            vec![text(""), CellValue::Null],
+        ]);
+        let bits = buffer.null_bits();
+        assert!(bits.is_exact());
+        assert!(bits.is_null(0, 0, ""));
+        assert!(!bits.is_null(0, 1, "NULL"), "字面 NULL 不是 SQL NULL");
+        assert!(!bits.is_null(1, 0, ""), "空串不是 SQL NULL");
+        assert!(bits.is_null(1, 1, ""));
     }
 }

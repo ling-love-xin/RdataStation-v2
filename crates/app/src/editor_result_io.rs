@@ -18,9 +18,10 @@
 //    原文即「References or FKs may be unsupported by current database」，那边只 `log.debug`）；
 //    只有本仓自身原因（未绑定连接）才落 `Failed` 给用户看。
 
+use editor_model::contract::exec::FetchDirective;
 use result_panel::export::{self, ExportFormat, RowKey};
 use result_panel::references::{keys_from_constraints, ReferencesState};
-use result_panel::store::ResultEntry;
+use result_panel::store::{ResultEntry, Rows};
 
 use crate::editor_result_view::EditorResultHost;
 
@@ -306,13 +307,90 @@ fn open_with_default_app(path: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::other("当前平台不支持外部程序打开"))
 }
 
+/// 全量导出的取数事实：只读 SQL 重执行所需的最小一组。
+struct FullFetch {
+    document: editor_model::ids::DocumentId,
+    connection: String,
+    sql: String,
+    key_columns: Option<Vec<String>>,
+}
+
+/// 重执行只读 SQL，取回**全部**结果（引擎闸门 `FetchAllBudget` 仍生效）。
+///
+/// 导出与结果区的抓取是两条路：结果区那 500 行只是窗口；导出要的是 SQL 的完整结果。
+/// 写语句不允许重执行（会二次写入），这条只对只读查询开放（调用方先判 `is_read_only`）。
+fn refetch_full(fetch: FullFetch) -> Result<ResultEntry, String> {
+    use editor_services::sql::executor::SqlGateway;
+
+    let gateway = crate::editor_ports::WorkbenchSqlGateway::new()
+        .map_err(|error| error.message().to_string())?;
+    let outcome = gateway
+        .query_directed(
+            &fetch.connection,
+            &fetch.sql,
+            FetchDirective::everything(),
+        )
+        .map_err(|error| error.message().to_string())?;
+    let (columns, rows, truncated, _fetch) = outcome.table.into_parts();
+    let names: Vec<String> = columns.iter().map(|column| column.name().to_string()).collect();
+    let types: Vec<String> = columns
+        .iter()
+        .map(|column| column.type_name().to_string())
+        .collect();
+    let buffer = Rows::from_matrix(rows);
+    let nulls = buffer.null_bits();
+    let mut entry = ResultEntry::success_cells(
+        fetch.document,
+        fetch.sql,
+        0,
+        truncated,
+        names,
+        buffer,
+    )
+    .with_nulls(nulls)
+    .with_column_types(&types)
+    .with_connection(Some(fetch.connection));
+    entry.key_columns = fetch.key_columns;
+    Ok(entry)
+}
+
+/// 把一份「无渲染关系」的条目写进目标格式：文本档纯编码 + 一次写，Parquet / XLSX 走 DuckDB `COPY`。
+fn write_full_export(
+    entry: &ResultEntry,
+    format: ExportFormat,
+    index: usize,
+    path: &std::path::Path,
+) -> Result<usize, String> {
+    if format.is_duckdb_backed() {
+        let duckdb_format = match format {
+            ExportFormat::Parquet => {
+                engine::services::execution_service::DuckDbExportFormat::Parquet
+            }
+            ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
+            _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
+        };
+        let (columns, rows) = duckdb_view_rows(&entry.rows, &entry.nulls, &entry.columns, &[]);
+        let stats = engine::services::execution_service::export_rows_via_duckdb(
+            &columns,
+            &rows,
+            path,
+            duckdb_format,
+        )
+        .map_err(|error| error.to_string())?;
+        return Ok(stats.rows as usize);
+    }
+    let body = export_body(entry, format, index)?;
+    std::fs::write(path, body.body.as_bytes()).map_err(|error| error.to_string())?;
+    Ok(body.rows)
+}
+
 impl EditorResultHost {
-    /// 导出当前结果集（`Export{format, all}`）：编码 → 选路径 → 一次写盘。
+    /// 导出当前结果集（`Export{format, all}`）：取全量 → 编码 → 选路径 → 一次写盘。
     ///
-    /// `all` 是面板菜单里的「全部」档：那份结果还有未抓取的段时**回绝**——
-    /// 「取全部」按钮虽已接线（刀 1b，`FetchAll` 是独立一条），但导出与取数是两条路，
-    /// 本版导出仍以已抓行为界；先导出已抓到的行才是如实行为，
-    /// 不能把「导出全部」缩水成「导出已抓」还不说。
+    /// 口径（2026-12-02 定稿）：**导出的是 SQL 的结果集本身，与渲染无关**——列序取 SQL 逻辑序，
+    /// 隐藏列 / 列序调整 / 滚动 / 未提交编辑都不影响；结果区没抓到的行也要在文件里，
+    /// 因此只读 SQL 且 `has_more` 时先重执行取全量（[`Self::spawn_full_export`]）。
+    /// 写语句不能重跑（二次写入），那类结果只能以已抓行为界。
     pub(crate) fn export_result(
         &mut self,
         format: ExportFormat,
@@ -321,6 +399,11 @@ impl EditorResultHost {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         let document = self.document(cx);
+        // 【I】导出口径再收紧：导出的是 **SQL 的结果集本身**，与结果区抓了多少行无关。
+        // 结果区那 500 行只是窗口；只读 SQL 在这里重执行一次取全量（写语句不重跑，见下）。
+        if self.spawn_full_export(document.clone(), format, window, cx) {
+            return;
+        }
         // 【H】导出口径与渲染解耦：不看网格列序 / 隐藏 / 滚动，列序取 SQL 结果逻辑序
         // 【G】Parquet / XLSX：结果行灌 DuckDB 临时表 → `COPY` 落盘（不在 UI 线程做）
         if format.is_duckdb_backed() {
@@ -348,8 +431,7 @@ impl EditorResultHost {
             self.panel.update(cx, |panel, cx| {
                 panel.set_notice(
                     Some(
-                        "「导出全部」要先把结果抓全，而这份结果还有未抓取的段（分段取数尚未接入）；\
-                         先导出已抓取的行，或等分段取数接上再试"
+                        "这份结果来自写语句（或没记连接），不能重执行取全量；导出只能以已抓取的行为界"
                             .to_string(),
                     ),
                     cx,
@@ -386,6 +468,88 @@ impl EditorResultHost {
                 });
             }
         }
+    }
+
+    /// 【I】只读 SQL 且结果区还有未抓取的段：重执行一次取全量再导出。
+    ///
+    /// 返回 `true` = 这条导出已由这里接管（成功 / 失败都不再走「已抓行」路径）；
+    /// 返回 `false` = 不适用（已抓全 / 写语句 / 没连接），交给原路径。
+    ///
+    /// 为什么写语句不重跑：`INSERT ... RETURNING`、`UPDATE ... RETURNING` 再执行一次会二次写入，
+    /// 用户要的是「这份结果」，不是「再跑一遍」；那类结果只能以已抓行为界，并在提示里说清楚。
+    fn spawn_full_export(
+        &mut self,
+        document: editor_model::ids::DocumentId,
+        format: ExportFormat,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> bool {
+        let prepared = {
+            let store = self.store.borrow();
+            let index = store.store().active_index(&document).unwrap_or(0);
+            match crate::editor_result_exec::active_entry(&store, &document) {
+                Some(entry)
+                    if entry.has_more
+                        && entry.is_read_only()
+                        && entry.has_grid()
+                        && entry.connection.is_some() =>
+                {
+                    Some((
+                        FullFetch {
+                            document: document.clone(),
+                            connection: entry.connection.clone().unwrap_or_default(),
+                            sql: entry.sql.clone(),
+                            key_columns: entry.key_columns.clone(),
+                        },
+                        export_stem(entry, index, format),
+                        index,
+                    ))
+                }
+                _ => None,
+            }
+        };
+        let Some((fetch, stem, index)) = prepared else {
+            return false;
+        };
+        let Some(picker) = self.export_path.clone() else {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
+            });
+            return true;
+        };
+        let Some(path) = picker(&stem, format.extension(), window, cx) else {
+            // 用户取消：不是错误，不弹提示
+            return true;
+        };
+        let shown = path.display().to_string();
+        tracing::debug!(path = %shown, sql = %fetch.sql, format = format.label(), "editor: 结果集导出改为重执行取全量");
+        let panel = self.panel.clone();
+        let executor = cx.background_executor().clone();
+        let format_for_log = format;
+        cx.spawn(async move |_this, cx| {
+            let job = executor.spawn(async move {
+                let entry = refetch_full(fetch)?;
+                let rows = write_full_export(&entry, format, index, &path)?;
+                Ok::<_, String>((rows, entry.truncated))
+            });
+            let message = match job.await {
+                Ok((rows, truncated)) => {
+                    let tail = if truncated {
+                        "（达到引擎取数上限，结果已截断）"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "已导出 {rows} 行（SQL 全量，{}） → {shown}{tail}",
+                        format_for_log.label()
+                    )
+                }
+                Err(error) => format!("导出失败（{shown}）：{error}"),
+            };
+            let _ = panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
+        })
+        .detach();
+        true
     }
 
     /// 【G】Parquet / XLSX：结果行 → DuckDB 临时表 → `COPY` 落盘（后台线程，不在 UI 线程）。
@@ -430,8 +594,7 @@ impl EditorResultHost {
             self.panel.update(cx, |panel, cx| {
                 panel.set_notice(
                     Some(
-                        "「导出全部」要先把结果抓全，而这份结果还有未抓取的段（分段取数尚未接入）；\
-                         先导出已抓取的行，或等分段取数接上再试"
+                        "这份结果来自写语句（或没记连接），不能重执行取全量；导出只能以已抓取的行为界"
                             .to_string(),
                     ),
                     cx,
