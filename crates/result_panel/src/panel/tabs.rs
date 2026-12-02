@@ -445,7 +445,7 @@ impl ResultPanel {
         };
         // BLOB 的文本口径只有「(N 字节)」；内联字节在 typed 值里，优先按真字节落盘
         if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col) {
-            if let Some(payload) = blob_payload(blob, row, col) {
+            if let Some(payload) = blob_payload(&blob, row, col) {
                 return Some(payload);
             }
         }

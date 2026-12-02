@@ -316,6 +316,8 @@ D 档要解决的三件事（不是"更快"）：
 D1a 分两刀，先把"能落、能按窗口取"的引擎原语做实：
 
 - **D1a-1（已落）**：`engine::analysis::result_set::ResultSpill` —— 建空表（列类型显式给，缺省 `VARCHAR`）→ 逐批追加 → `row_count` → `rowid` 窗口取 → 定向回收；表落 `tmp_q_`，TTL / 上限 / 按来源清理照旧。engine 422 passed。
+- **D1a-2a-1（已落）**：`Rows::cell_value` / `Rows::window` 两条**拥有值**读口；delegate `cell_value` 与值查看器 / 复制 / 保存值改走它（`Option<CellValue>`，BLOB 的 `BlobRef` 仍是 `Arc`，克隆不搬字节）。渲染主路径仍走 `cell()` / `grid_text_cow()` 的借用口径，**不加每帧分配**。
+- **D1a-2a-2（未做）**：网格 delegate 改持"页缓存 + 可见窗口"，滚动时按 `Rows::window` 预取；渲染期 `&self` 借用驻留页，淘汰只在 `&mut self` 时发生（借用检查器天然挡住"边读边换页"）。
 - **D1a-2（未做，真正省内存的那刀）**：面板侧把权威 `Rows` 从"全量分页"改成"可见窗口 + 落表"，网格按页缓存、滚动预取。阻塞点是 `Rows` 的读口全是借用语义（`row() -> &[CellValue]`），表后端只能给拥有值；需要把网格 / 值查看器改成按页拥有读取，排序 / 筛选 / 对比等全量消费者改为调用 `ResultSpill` 的表上计算或在操作期间临时物化。这一刀不改截断口径（仍是 100 万 ∧ 256 MiB）。
 
 
