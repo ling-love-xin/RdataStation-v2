@@ -109,6 +109,19 @@ pub fn still_unreferenced(conn: &Connection, snapshot_id: &str) -> rusqlite::Res
     .map(|count| count == 0)
 }
 
+/// DROP 之后结算失败（版本行又指回来）时，把快照落成 `missing`。
+///
+/// DROP 不可逆：此刻物理表已经没了，若仍留 `state='live'`，读侧会以为还能读，
+/// 只能在 CTAS / `SELECT` 处拿到一句模糊的 DuckDB 报错。落 `missing` 让下一次
+/// 读取按设计口径明确拒绝，并让 GC 下次只清元数据、不再重复 DROP。
+pub fn mark_snapshot_missing(conn: &Connection, snapshot_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE table_snapshots SET state = 'missing', verified_at = ?2 WHERE snapshot_id = ?1",
+        rusqlite::params![snapshot_id, Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
 /// DROP 成功后删 snapshot 行；再用 `manifest_id` 清掉无任何快照 / 版本引用的 manifest。
 ///
 /// 返回 `true` = snapshot 行已删除；`false` = 期间又有版本引用，保留。
@@ -128,4 +141,52 @@ pub fn finish_snapshot(conn: &Connection, candidate: &GcCandidate) -> rusqlite::
         rusqlite::params![&candidate.manifest_id],
     )?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 最小 `table_snapshots` + `table_asset_versions`：本模块只依赖这两张表的列名。
+    fn mem_with_one_live_snapshot() -> Connection {
+        let conn = Connection::open_in_memory().expect("内存库");
+        conn.execute_batch(
+            "CREATE TABLE table_snapshots (
+                snapshot_id      TEXT PRIMARY KEY,
+                instance         TEXT NOT NULL,
+                manifest_id      TEXT NOT NULL,
+                physical_schema  TEXT NOT NULL,
+                physical_table   TEXT NOT NULL,
+                state            TEXT NOT NULL,
+                verified_at      TEXT
+             );
+             CREATE TABLE table_asset_versions (snapshot_id TEXT NOT NULL);",
+        )
+        .expect("建表");
+        conn.execute(
+            "INSERT INTO table_snapshots VALUES \
+             ('tsnap_1','project','m1','rds_archive','arc_1','live',NULL)",
+            [],
+        )
+        .expect("插行");
+        conn
+    }
+
+    /// DROP 之后又冒出引用：状态必须翻成 missing 并记核对时刻，
+    /// 否则读侧会以为这张已经不存在的表还能读。
+    #[test]
+    fn mark_snapshot_missing_flips_state_and_stamps_verified_at() {
+        let conn = mem_with_one_live_snapshot();
+        mark_snapshot_missing(&conn, "tsnap_1").expect("落 missing");
+
+        let (state, verified): (String, Option<String>) = conn
+            .query_row(
+                "SELECT state, verified_at FROM table_snapshots WHERE snapshot_id = 'tsnap_1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("读回");
+        assert_eq!(state, "missing");
+        assert!(verified.is_some(), "落 missing 必须同时写 verified_at");
+    }
 }

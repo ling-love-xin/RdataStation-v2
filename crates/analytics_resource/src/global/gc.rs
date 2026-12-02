@@ -78,10 +78,15 @@ impl GlobalInstanceStore {
             if finished {
                 report.dropped += 1;
             } else {
+                // 同项目侧：物理表已 DROP，不能再留 live。落 missing 让读侧明确拒绝。
                 tracing::warn!(
                     snapshot = %candidate.snapshot_id,
-                    "全局快照 DROP 后重新出现版本引用，保留 snapshot 行"
+                    "全局快照 DROP 后重新出现版本引用：物理表已删，快照落 missing"
                 );
+                self.with_sqlite(|conn| {
+                    gc::mark_snapshot_missing(conn, &candidate.snapshot_id)
+                        .map_err(sqlite_err("mark_global_gc_missing"))
+                })?;
                 report.kept += 1;
             }
         }
