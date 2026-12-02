@@ -58,11 +58,29 @@ impl EditorView {
             // 事务态同理：宿主在事务动作成功后回写到会话快照
             in_transaction: self.panel.session().in_transaction(),
             diagnostics: Some(&diagnostics),
-            // 右段数据徽标：缩进取内核那份规则（与自动缩进同一个对象），大小走轻量读口；
-            // 生产环境标记新栈还没有来源，暂不摆（缺口记在 M7 backlog）
+            // 磁盘格式（编码 + 行尾）与磁盘大小都取面板的文档快照（权威在 DocumentStore）
+            format: self.panel.doc().format(),
+            // 选区统计：`None` = 无选区，整段不摆
+            selection: self.body.read(cx).selection_summary(cx).map(|summary| {
+                crate::chrome::status_bar::SelectionStat {
+                    start: CursorSpot {
+                        line: (summary.start_line as u32).saturating_add(1),
+                        column: (summary.start_col as u32).saturating_add(1),
+                    },
+                    end: CursorSpot {
+                        line: (summary.end_line as u32).saturating_add(1),
+                        column: (summary.end_col as u32).saturating_add(1),
+                    },
+                    lines: summary.lines,
+                    longest_line_chars: summary.longest_line_chars,
+                    chars: summary.chars,
+                }
+            }),
+            // 右段数据徽标：缩进取内核那份规则（与自动缩进同一个对象），
+            // 大小取磁盘字节数（不是内存文本长度）；生产环境标记新栈还没有来源，暂不摆
             badges: status_bar::Badges {
                 indent: Some(self.body.read(cx).indent()),
-                bytes: Some(self.body.read(cx).text_len(cx)),
+                disk_bytes: self.panel.doc().disk_bytes(),
                 prod: None,
             },
         })
@@ -77,12 +95,13 @@ impl EditorView {
         status: &status_bar::StatusBarModel,
         theme: &Theme,
         entity: Entity<Self>,
+        cx: &App,
     ) -> StatusBar {
         let mut bar = StatusBar::new();
-        if let Some(left) = self.status_slot(status, Slot::Left, theme, entity.clone()) {
+        if let Some(left) = self.status_slot(status, Slot::Left, theme, entity.clone(), cx) {
             bar = bar.left(left);
         }
-        if let Some(right) = self.status_slot(status, Slot::Right, theme, entity) {
+        if let Some(right) = self.status_slot(status, Slot::Right, theme, entity, cx) {
             bar = bar.right(right);
         }
         bar
@@ -105,6 +124,7 @@ impl EditorView {
         slot: Slot,
         theme: &Theme,
         entity: Entity<Self>,
+        cx: &App,
     ) -> Option<AnyElement> {
         // 左区 = 左段 + 中段（模型仍按三槽分开，只有渲染把它们接成一排）
         let slots: &[Slot] = match slot {
@@ -166,6 +186,31 @@ impl EditorView {
                         self.dialects.clone(),
                         entity.clone(),
                     ));
+                }
+                Some(status_bar::SegmentAction::PickIndent) => {
+                    // 候选与当前项都取内核那份规则（与自动缩进同一个对象）
+                    let indent = self.body.read(cx).indent();
+                    row = row.child(crate::chrome::status_pickers::render_indent(
+                        indent,
+                        entity.clone(),
+                    ));
+                }
+                Some(status_bar::SegmentAction::PickNewline) => {
+                    // 当前值取面板的磁盘格式快照（权威在宿主 store）
+                    row = row.child(crate::chrome::status_pickers::render_newline(
+                        self.format().map(|format| format.newline),
+                        entity.clone(),
+                    ));
+                }
+                // 其余交互段（编码 / 文件信息 / 转到行列 / 选区统计 / 不可见字符）
+                // 先按纯文字摆：控件与弹窗随后一刀接上，避免"按钮点了没反应"
+                Some(_) => {
+                    row = row.child(
+                        div()
+                            .flex_none()
+                            .text_color(tone_color(segment.tone, theme))
+                            .child(segment.text.clone()),
+                    );
                 }
                 None => {
                     if segment.chip {

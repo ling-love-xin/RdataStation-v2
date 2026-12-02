@@ -51,6 +51,21 @@ use gpui_kit::base::input::{
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
 
+/// 选区统计（0 基行列；状态栏与选区详情弹窗共用这一份，不各自再扫一遍）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionSummary {
+    pub start_line: usize,
+    pub start_col: usize,
+    pub end_line: usize,
+    pub end_col: usize,
+    /// 覆盖的行数
+    pub lines: u32,
+    /// 选区内最长一行与选区相交的字符数
+    pub longest_line_chars: u32,
+    /// 选区字符数（含区间内换行）
+    pub chars: u64,
+}
+
 /// 正文高亮器：词法着色 + 折叠候选，两个内核接缝合成一个（内核只认一个 `InputHighlighter`）
 struct BodyHighlighter {
     /// 着色方案（决定 `>1 MB` 的 SQL 是否要降级到 tree-sitter）
@@ -467,6 +482,64 @@ impl EditorBody {
     pub fn selection_offsets(&self, cx: &App) -> Option<(usize, usize)> {
         let range = self.state.read(cx).selected_range();
         (!range.is_empty()).then_some((range.start, range.end))
+    }
+
+    /// 选区统计（行列 + 行数 / 最长行字符数 / 字符数）；`None` = 无选区
+    ///
+    /// 口径（用户裁决）：列 = 选区内**最长一行**与选区相交的字符数（单行即选区字符数）；
+    /// 行列 0 基，换算用内核的 `position_for_offset`，状态栏再 +1。
+    pub fn selection_summary(&self, cx: &App) -> Option<SelectionSummary> {
+        let (start, end) = self.selection_offsets(cx)?;
+        let state = self.state.read(cx);
+        let rope = state.text();
+        let positions = (state.position_for_offset(start), state.position_for_offset(end));
+        let (start_pos, end_pos) = positions;
+        let start_line = start_pos.line as usize;
+        let end_line = end_pos.line as usize;
+        let start_col = start_pos.character as usize;
+        let end_col = end_pos.character as usize;
+        let lines = (end_line - start_line + 1) as u32;
+
+        let mut longest = 0usize;
+        for line in start_line..=end_line {
+            // `slice_line` 已剥掉行尾 `\n`；CRLF 文档还会留下 `\r`，按 VSCode 口径不计入字符数
+            let slice = rope.slice_line(line);
+            let mut chars = 0usize;
+            let mut last = '\0';
+            for ch in slice.chars() {
+                chars += 1;
+                last = ch;
+            }
+            if chars > 0 && last == '\r' {
+                chars -= 1;
+            }
+            let in_selection = if start_line == end_line {
+                end_col.saturating_sub(start_col)
+            } else if line == start_line {
+                chars.saturating_sub(start_col)
+            } else if line == end_line {
+                end_col.min(chars)
+            } else {
+                chars
+            };
+            longest = longest.max(in_selection);
+        }
+
+        Some(SelectionSummary {
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+            lines,
+            longest_line_chars: longest as u32,
+            // 字符数不是字节数：用内核同一份 rope 数，避免 UTF-8 多字节把统计放大
+            chars: rope.slice(start..end).len_chars() as u64,
+        })
+    }
+
+    /// 全文总行数（「文件信息」详情弹窗用；不克隆正文）
+    pub fn total_lines(&self, cx: &App) -> u64 {
+        self.state.read(cx).text().lines_len() as u64
     }
 
 

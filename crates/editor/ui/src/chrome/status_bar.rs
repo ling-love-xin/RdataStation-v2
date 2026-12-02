@@ -6,6 +6,7 @@
 // 逐条钉文案，且"同一状态只出一种文案"。
 
 use editor_model::channel::ExecChannel;
+use editor_model::doc::FileFormat;
 use editor_model::indent::IndentRules;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
@@ -61,6 +62,20 @@ pub enum SegmentAction {
     PickLanguage,
     /// 方言段：点开方言选择器（A2：切 `sql` 语言下的写法）
     PickDialect,
+    /// 缩进段：点开缩进选择器（空格宽度 / 制表符）
+    PickIndent,
+    /// 编码段：点开编码菜单（`Reopen with Encoding` / `Save with Encoding`）
+    PickEncoding,
+    /// 行尾段：点开行尾选择器（LF / CRLF）
+    PickNewline,
+    /// 文件大小段：点开「文件信息」详情（磁盘大小 / 字节数 / 总行数）
+    FileInfo,
+    /// 行列段：点开「转到行列」输入框（VSCode 同形态）
+    GotoPosition,
+    /// 选中统计段：点开选区详情（起止行列 + 行数 / 字符数）
+    SelectionStat,
+    /// 不可见字符段：点开显隐配置面板
+    PickWhitespace,
 }
 
 impl Segment {
@@ -94,19 +109,29 @@ pub struct CursorSpot {
     pub column: u32,
 }
 
-/// 右段"数据徽标"的入参（全 `Option`，缺项不摆）
+/// 选中区域的统计（状态栏一格 + 点击弹窗同一份数据）
 ///
-/// 对应旧栈 `right_badges` 里**不依赖新内核读口**的那几条：缩进（`Tab` / `Spaces: N`）
-/// 与文档大小（`human_size`）。仍缺的四条——`Ch N`（全文字符偏移）、`已选 N 行 · M 字符`、
-/// `N 条语句`、编码 / 换行 / 不可见字符控件——要么需要内核新读口（每帧 O(n) 扫全文不划算），
-/// 要么新栈还没有对应能力（`SaveFormat` / 编码选择），记在
-/// `docs/architecture/editor/editor-m7-backlog.md`，本轮不摆假数据。
+/// 口径（用户裁决）：无选区时整段不出现；`lines` 是覆盖的行数，
+/// `longest_line_chars` 是选区内**最长一行**的字符数（单行选区即选区字符数），
+/// `chars` 是选区字符数（含区间内换行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionStat {
+    /// 起点（1 基行列；编辑器方向的起点，不是文档方向）
+    pub start: CursorSpot,
+    /// 终点（1 基行列）
+    pub end: CursorSpot,
+    pub lines: u32,
+    pub longest_line_chars: u32,
+    pub chars: u64,
+}
+
+/// 右段"数据徽标"的入参（全 `Option`，缺项不摆）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Badges<'a> {
     /// 文档缩进规则（旧栈 `Tab` / `Spaces: N`；`None` = 内核还没给，不摆）
     pub indent: Option<IndentRules>,
-    /// 文档字节数（旧栈 `human_size`；`None` = 未取，不摆）
-    pub bytes: Option<usize>,
+    /// 磁盘字节数（外层只显示它；详情弹窗另算内存字节数与总行数）
+    pub disk_bytes: Option<u64>,
     /// 生产环境标记（旧栈左段的危险色 chip；新栈还没有连接环境概念，`None` 不摆）
     pub prod: Option<&'a str>,
 }
@@ -161,7 +186,11 @@ pub struct Input<'a> {
     /// 旧栈此段带秒（`TX 已开启 3.4s`），本刀不带秒：秒级刷新要定时 repaint，未接。
     pub in_transaction: bool,
     pub diagnostics: Option<&'a DiagSummary>,
-    /// 右段数据徽标（缩进 / 大小 / 生产标记；见 [`Badges`]）
+    /// 磁盘文本格式（编码 + 换行）；`None` = 未命名草稿（两格都不摆）
+    pub format: Option<FileFormat>,
+    /// 选中区域统计；`None` = 无选区（整段不摆，VSCode 同口径）
+    pub selection: Option<SelectionStat>,
+    /// 右段数据徽标（缩进 / 磁盘大小 / 生产标记；见 [`Badges`]）
     pub badges: Badges<'a>,
 }
 
@@ -293,41 +322,63 @@ pub fn build(input: &Input) -> StatusBarModel {
         segments.push(Segment::new(Slot::Center, badge.to_string(), Tone::Success));
     }
 
-    // 右：语义徽标（图标）+ 数据徽标（纯文字）——旧栈 `right_badges` 的顺序与口径
+    // 右：数据徽标（纯文字，VSCode 同序）——行列 → 选中 → 缩进 → 编码 → 行尾 → 大小 → 光标数 → 语言 → 诊断
     //
-    // 只读两维分开（编辑器只读 = 锁，连接只读 = 锁；`status_text()` 已含原因时不重复给）
-    if input.lock.project || input.lock.too_large || input.lock.view_only || input.lock.user {
-        if let Some(text) = input.lock.status_text() {
-            segments.push(
-                Segment::new(Slot::Right, text.to_string(), Tone::Muted).with_icon(IconName::Lock),
-            );
-        }
-    }
-    if input.lock.connection {
-        // 连接策略只读：与编辑器只读是两个维度，即便同时锁着也各说一条
+    // 只读不再在状态栏出徽标：用户裁决「锁放工具栏右侧，用锁的开关状态表达」，
+    // 状态栏不重复同一个事实（两处都写会让"到底谁说了算"变模糊）。
+    if let Some(spot) = input.cursor {
+        // VSCode 式 `Ln N, Col N`：可点，点开转到行列输入框
         segments.push(
-            Segment::new(Slot::Right, "连接只读", Tone::Muted).with_icon(IconName::Lock),
+            Segment::new(
+                Slot::Right,
+                format!("Ln {}, Col {}", spot.line, spot.column),
+                Tone::Muted,
+            )
+            .with_action(SegmentAction::GotoPosition),
         );
     }
-    if let Some(spot) = input.cursor {
-        // VSCode 式 `Ln N, Col N`：数据徽标纯文字，不摆图标
-        segments.push(Segment::new(
-            Slot::Right,
-            format!("Ln {}, Col {}", spot.line, spot.column),
-            Tone::Muted,
-        ));
+    if let Some(selection) = input.selection {
+        // 无选区不摆（`None`）；文案 = 行数 · 列数 · 字符数，点击弹起止行列
+        segments.push(
+            Segment::new(
+                Slot::Right,
+                format!(
+                    "{} 行 · {} 列 · {} 字符",
+                    selection.lines, selection.longest_line_chars, selection.chars
+                ),
+                Tone::Muted,
+            )
+            .with_action(SegmentAction::SelectionStat),
+        );
     }
     if let Some(indent) = input.badges.indent {
-        // 旧栈口径：硬制表符写 `Tab`，空格写 `Spaces: N`
+        // 旧栈口径：硬制表符写 `Tab`，空格写 `Spaces: N`；可点换缩进
         let text = if indent.hard_tabs() {
             "Tab".to_string()
         } else {
             format!("Spaces: {}", indent.tab_size())
         };
-        segments.push(Segment::new(Slot::Right, text, Tone::Muted));
+        segments.push(
+            Segment::new(Slot::Right, text, Tone::Muted).with_action(SegmentAction::PickIndent),
+        );
     }
-    if let Some(bytes) = input.badges.bytes {
-        segments.push(Segment::new(Slot::Right, human_size(bytes), Tone::Muted));
+    if let Some(format) = input.format {
+        // 编码与行尾各占一格、都可点（VSCode 同位置：缩进之后、语言之前）
+        segments.push(
+            Segment::new(Slot::Right, format.encoding.label(), Tone::Muted)
+                .with_action(SegmentAction::PickEncoding),
+        );
+        segments.push(
+            Segment::new(Slot::Right, format.newline.label(), Tone::Muted)
+                .with_action(SegmentAction::PickNewline),
+        );
+    }
+    if let Some(disk) = input.badges.disk_bytes {
+        // 外层只显示磁盘大小；点开详情（磁盘大小 / 内存字节数 / 总行数）
+        segments.push(
+            Segment::new(Slot::Right, human_size(disk), Tone::Muted)
+                .with_action(SegmentAction::FileInfo),
+        );
     }
     if input.selections > 1 {
         // 多光标徽标：真实光标数，单光标不占位
@@ -363,7 +414,7 @@ pub fn build(input: &Input) -> StatusBarModel {
 }
 
 /// 字节数的人读徽标（`512B` / `1.2K` / `3.4M` / `1.0G`；与旧栈 `human_size` 同口径）
-pub fn human_size(bytes: usize) -> String {
+pub fn human_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes}B")
     } else if bytes < 1024 * 1024 {

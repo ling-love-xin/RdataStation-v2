@@ -28,6 +28,7 @@ pub use view::{
 use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::{DocumentId, LangId};
 use editor_model::channel::ExecChannel;
+use editor_model::doc::FileFormat;
 use editor_model::lang::LangProfile;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
@@ -46,6 +47,10 @@ pub struct DocView {
     lock: ReadOnly,
     /// 文件档位（状态栏档位段与"未加载内容"横幅的判据；新建文档恒 `Normal`）
     tier: FileTier,
+    /// 磁盘格式（编码 + 换行）；`None` = 未命名草稿
+    format: Option<FileFormat>,
+    /// 磁盘字节数（外层状态栏只显示这个；详情弹窗另算行数）
+    disk_bytes: Option<u64>,
 }
 
 impl DocView {
@@ -56,6 +61,8 @@ impl DocView {
             dirty: false,
             lock: ReadOnly::NONE,
             tier: FileTier::Normal,
+            format: None,
+            disk_bytes: None,
         }
     }
 
@@ -78,6 +85,18 @@ impl DocView {
 
     pub fn with_tier(mut self, tier: FileTier) -> Self {
         self.tier = tier;
+        self
+    }
+
+    /// 磁盘格式（打开 / 重开 / Save with Encoding 之后由宿主回写）
+    pub fn with_format(mut self, format: FileFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+
+    /// 磁盘字节数（打开与存盘之后由宿主回写；`None` = 没取过，状态栏不摆大小）
+    pub fn with_disk_bytes(mut self, bytes: Option<u64>) -> Self {
+        self.disk_bytes = bytes;
         self
     }
 
@@ -105,6 +124,26 @@ impl DocView {
 
     pub fn tier(&self) -> FileTier {
         self.tier
+    }
+
+    /// 磁盘格式（编码 + 换行）；`None` = 未命名草稿（状态栏不摆编码/EOL 两格）
+    pub fn format(&self) -> Option<FileFormat> {
+        self.format
+    }
+
+    /// 磁盘字节数（详情弹窗与状态栏外层都用它；`None` = 没取过）
+    pub fn disk_bytes(&self) -> Option<u64> {
+        self.disk_bytes
+    }
+
+    /// 换磁盘格式（宿主在打开 / 重开 / 切行尾 / Save with Encoding 之后回写）
+    pub fn set_format(&mut self, format: FileFormat) {
+        self.format = Some(format);
+    }
+
+    /// 换磁盘字节数（打开 / 存盘 / 重载之后由宿主回写；`None` = 没取过）
+    pub fn set_disk_bytes(&mut self, bytes: Option<u64>) {
+        self.disk_bytes = bytes;
     }
 }
 
@@ -408,6 +447,15 @@ impl EditorPanel {
 
     pub fn doc(&self) -> &DocView {
         &self.doc
+    }
+
+    /// 宿主改完磁盘格式 / 字节数之后回写快照（状态栏编码 / 行尾 / 大小三格读这一份）
+    pub fn set_doc_format(&mut self, format: FileFormat) {
+        self.doc.set_format(format);
+    }
+
+    pub fn set_doc_disk_bytes(&mut self, bytes: Option<u64>) {
+        self.doc.set_disk_bytes(bytes);
     }
 
     pub fn session(&self) -> &SessionView {

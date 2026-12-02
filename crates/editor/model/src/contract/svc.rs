@@ -8,6 +8,7 @@
 // - 路径一律用 `String`：跨平台分隔符由实现方归一（model 不做路径解析，也不碰 `Path`）。
 
 use crate::contract::ContractError;
+use crate::doc::{Encoding, FileFormat};
 use crate::history::{HistoryItem, HistoryQuery};
 use crate::meta::types::{ConnIdentity, DocMeta, LocalDocState};
 
@@ -111,11 +112,35 @@ pub trait MetadataPort {
     fn columns(&self, conn_id: &str, table: &TableInfo) -> Vec<ColumnInfo>;
 }
 
-/// 文件端口（打开 / 保存 / 另存 / 只读判定）
-pub trait FilePort {
-    fn read(&self, path: &str) -> Result<String, ContractError>;
+/// 一次读盘的结果：解码后的正文，以及识别到的磁盘格式
+///
+/// 格式必须随正文一起回来 —— 编码与换行是"文件属性"，只在读盘这一刻能确定；
+/// 事后靠猜（比如看有没有 `\r\n`）会把 GBK 与 UTF-8 的差别抹掉。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedText {
+    pub text: String,
+    pub format: FileFormat,
+}
 
-    fn write(&self, path: &str, text: &str) -> Result<(), ContractError>;
+/// 文件端口（打开 / 保存 / 另存 / 只读判定）
+///
+/// 读写都带格式：`read` 返回识别到的编码与换行，`write` 按调用方给的格式落盘。
+/// 实现方负责两件事：`read` 的解码与格式识别、`write` 的转码与换行归一；
+/// 调用方（`app::editor_adapter`）只负责把 `Doc::format()` 传下来。
+pub trait FilePort {
+    /// 读文件：正文 + 识别到的格式（超大文件由调用方决定是否调用，本方法不设阈值）
+    fn read(&self, path: &str) -> Result<LoadedText, ContractError>;
+
+    /// 写文件：按 `format` 的换行与编码落盘
+    fn write(&self, path: &str, text: &str, format: FileFormat) -> Result<(), ContractError>;
+
+    /// 按指定编码重读（`Reopen with Encoding`）：默认实现忽略编码，只把格式标签换成传入值
+    /// （测试替身够用；真实实现必须覆盖成"强制按这个编码解码"）
+    fn read_with(&self, path: &str, encoding: Encoding) -> Result<LoadedText, ContractError> {
+        let mut loaded = self.read(path)?;
+        loaded.format.encoding = encoding;
+        Ok(loaded)
+    }
 
     /// 只读判定 + 档位（`limits::FileTier::for_size`）都吃这个
     fn size(&self, path: &str) -> Result<u64, ContractError>;

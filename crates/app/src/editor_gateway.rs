@@ -1132,7 +1132,10 @@ impl AppEditorGateway {
                 .with_dirty(dirty)
                 .with_lock(lock)
                 // 档位带给面板：状态栏的档位段与"未加载内容"横幅都读这一份
-                .with_tier(tier),
+                .with_tier(tier)
+                // 编码 / 换行 / 磁盘大小同属"这份文件在磁盘上的事实"（状态栏两格 + 大小格）
+                .with_format(doc.as_ref().map(|doc| doc.format()).unwrap_or_default())
+                .with_disk_bytes(doc.as_ref().and_then(|doc| doc.disk_bytes())),
             SessionView::new(bind.backend(), backend_label(bind.backend()))
                 // 工具栏连接槽要「连接 conn-1」这句原文：`backend` 只说哪一类后端，
                 // 具体绑的是哪个连接只有 `ExecTarget` 自己知道（只传事实，不改行为）
@@ -2000,6 +2003,33 @@ impl Entry {
                     offset,
                     dialect.as_deref(),
                 );
+            }
+            return Ran::Delegated;
+        }
+        // 状态栏行尾段（`doc.set-newline`）：只换"保存时怎么写"，不动内存正文。
+        // 元数据改在宿主 store；视图快照用 `window.defer` 回写——这条命令由
+        // `EditorView::fire_args`（`&self` 借用期内）同步转进来，同步 update 会撞
+        // "cannot update … while it is already being updated"（与 `sql.tx` 同一个坑）。
+        if command.tag == "doc.set-newline" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let Some(HostCommandArgs::Newline(newline)) = command.args else {
+                return Ran::Refused;
+            };
+            if !self.adapter.borrow_mut().set_newline(id, newline) {
+                return Ran::NoDocument;
+            }
+            let format = self
+                .adapter
+                .borrow()
+                .store()
+                .get(id)
+                .map(|doc| doc.format());
+            if let Some(format) = format {
+                window.defer(cx, move |_window, cx| {
+                    view.update(cx, |view, view_cx| view.set_doc_format(format, view_cx));
+                });
             }
             return Ran::Delegated;
         }

@@ -13,9 +13,10 @@ use editor_model::contract::exec::{
 };
 use editor_model::contract::svc::{
     ColumnInfo, ConnectionInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry,
-    HistoryPort, KernelInfo, KernelPort, MetadataPort, ProjectPort, TableInfo,
+    HistoryPort, KernelInfo, KernelPort, LoadedText, MetadataPort, ProjectPort, TableInfo,
 };
 use editor_model::contract::ContractError;
+use editor_model::doc::FileFormat;
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{MARKDOWN, SQL};
 use editor_model::readonly::LockCause;
@@ -110,17 +111,21 @@ impl FakeFile {
 }
 
 impl FilePort for FakeFile {
-    fn read(&self, path: &str) -> Result<String, ContractError> {
+    fn read(&self, path: &str) -> Result<LoadedText, ContractError> {
         if let Ok(mut reads) = self.reads.lock() {
             reads.push(path.to_string());
         }
         self.files
             .get(path)
             .cloned()
+            .map(|text| LoadedText {
+                text,
+                format: FileFormat::default(),
+            })
             .ok_or_else(|| ContractError::new(format!("文件不存在: {path}")))
     }
 
-    fn write(&self, path: &str, text: &str) -> Result<(), ContractError> {
+    fn write(&self, path: &str, text: &str, _format: FileFormat) -> Result<(), ContractError> {
         if let Ok(mut writes) = self.writes.lock() {
             writes.push((path.to_string(), text.to_string()));
         }

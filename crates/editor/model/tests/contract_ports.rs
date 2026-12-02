@@ -2,9 +2,10 @@
 
 use rds_editor_model::contract::svc::{
     ColumnInfo, ConnectionInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry,
-    HistoryPort, KernelInfo, KernelPort, MetadataPort, ProjectPort, TableInfo,
+    HistoryPort, KernelInfo, KernelPort, LoadedText, MetadataPort, ProjectPort, TableInfo,
 };
 use rds_editor_model::contract::ContractError;
+use rds_editor_model::doc::FileFormat;
 use rds_editor_model::history::{HistoryItem, HistoryQuery};
 
 #[test]
@@ -93,10 +94,13 @@ impl MetadataPort for Fake {
 }
 
 impl FilePort for Fake {
-    fn read(&self, _path: &str) -> Result<String, ContractError> {
-        Ok(String::new())
+    fn read(&self, _path: &str) -> Result<LoadedText, ContractError> {
+        Ok(LoadedText {
+            text: String::new(),
+            format: FileFormat::default(),
+        })
     }
-    fn write(&self, _path: &str, _text: &str) -> Result<(), ContractError> {
+    fn write(&self, _path: &str, _text: &str, _format: FileFormat) -> Result<(), ContractError> {
         Ok(())
     }
     fn size(&self, _path: &str) -> Result<u64, ContractError> {

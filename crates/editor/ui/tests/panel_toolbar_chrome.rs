@@ -90,7 +90,7 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
         assert!(!view.read(cx).body().read(cx).read_only(), "内核默认可写");
     });
 
-    // 点一下 → 内核只读、状态栏说原因
+    // 点一下 → 内核只读、工具栏锁按下（状态栏不再出只读徽标）
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.toggle_user_lock(cx));
     });
@@ -99,10 +99,15 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
         assert!(view.read(cx).user_locked());
         assert!(
             view.read(cx).body().read(cx).read_only(),
-            "手动只读必须落到内核，否则状态栏写着只读、正文照样能敲"
+            "手动只读必须落到内核，否则锁写着只读、正文照样能敲"
         );
-        let badge = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
-        assert!(badge.contains("只读 · 手动切换"), "徽标要说清是用户自己切的：{badge}");
+        // 锁的开关状态就是编辑状态：按下态由右簇模型给，状态栏一个字都不写
+        let cluster = view.read(cx).right_cluster();
+        assert!(cluster.locked(), "用户手动只读 → 锁按钮按下");
+        assert!(cluster.user_lock(), "按下原因是 user 这一维");
+        assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        assert!(!right.contains("只读"), "状态栏不得重复只读事实：{right}");
     });
 
     // 再点一下 → 回到可编辑
@@ -113,6 +118,7 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
     cx.update(|_window, cx| {
         assert!(!view.read(cx).user_locked());
         assert!(!view.read(cx).body().read(cx).read_only());
+        assert!(!view.read(cx).right_cluster().locked(), "解锁后锁按钮抬起");
         let left = view.read(cx).status(cx).text_for(Slot::Left).unwrap_or_default();
         assert!(!left.contains("只读"), "解锁后不得留残留：{left}");
     });
@@ -142,8 +148,15 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     draw(&mut cx);
     cx.update(|_window, cx| {
         assert!(view.read(cx).user_locked(), "宿主快照不得清掉用户自己的开关");
-        let badge = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
-        assert!(badge.contains("项目只读模式"), "更强的成因先说项目：{badge}");
+        let cluster = view.read(cx).right_cluster();
+        assert!(cluster.user_lock(), "用户那一维还在（按下态里带着它）");
+        assert!(cluster.locked(), "两维同时锁着 → 锁按钮仍然按下");
+        assert!(!cluster.lock_clickable(), "项目锁在，用户点它解不了锁，必须置灰");
+        assert!(
+            cluster.lock_tooltip().contains("项目只读模式"),
+            "更强的成因先说项目：{}",
+            cluster.lock_tooltip()
+        );
     });
 
     // 项目锁解除后，用户那一维必须还在（不是被一起放掉）
@@ -154,7 +167,11 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     cx.update(|_window, cx| {
         assert!(view.read(cx).user_locked());
         assert!(view.read(cx).body().read(cx).read_only(), "仍然只读");
-        let badge = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
-        assert!(badge.contains("只读 · 手动切换"), "回到了用户自己那一维：{badge}");
+        let cluster = view.read(cx).right_cluster();
+        assert!(cluster.user_lock(), "回到用户自己那一维");
+        assert!(cluster.lock_clickable(), "只剩 user 一维时用户可以解，按钮可点");
+        assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        assert!(!right.contains("只读"), "状态栏仍然不重复只读事实：{right}");
     });
 }

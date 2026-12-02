@@ -357,25 +357,27 @@ fn status_left_reports_document_identity() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
         Some("未命名 · 未保存 · 单文档"),
-        "左段只摆文档身份；只读改在右段徽标（旧栈口径）"
+        "左段只摆文档身份；只读不在状态栏出徽标（用户裁决：锁由工具栏开关表达）"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning, "脏点比只读更重");
     assert_eq!(
-        model.text_for(Slot::Right).as_deref(),
-        Some("只读 · 查看态文档"),
-        "只读徽标必须带原因：只给一个灰字，用户不知道为什么打不了字"
+        model.text_for(Slot::Right),
+        None,
+        "状态栏不重复只读事实：锁的开关状态在工具栏右侧"
     );
 }
 
 #[test]
-fn status_badge_names_a_project_lock() {
-    // 项目锁与查看态都成立时，说项目那条（用户能自己解开的就是它）
+fn status_bar_does_not_repeat_the_lock() {
+    // 项目锁与查看态都成立时：状态栏一个字都不说，锁的按下态由工具栏按钮表达
     let summary = Summary::default();
     let model = status_bar::build(&Input {
         title: "orders.sql",
@@ -395,6 +397,8 @@ fn status_badge_names_a_project_lock() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&summary),
     });
@@ -403,8 +407,9 @@ fn status_badge_names_a_project_lock() {
         Some("orders.sql · 单文档")
     );
     assert_eq!(
-        model.text_for(Slot::Right).as_deref(),
-        Some("只读 · 项目只读模式")
+        model.text_for(Slot::Right),
+        None,
+        "只读原因不在状态栏重复（原因放工具栏锁的 tooltip）"
     );
 }
 
@@ -428,6 +433,8 @@ fn status_center_reports_executor_and_language_service() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: None,
     };
@@ -485,6 +492,8 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&summary),
     });
@@ -515,6 +524,8 @@ fn status_right_is_empty_when_no_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&Summary::default()),
     });
@@ -548,6 +559,8 @@ fn status_tone_only_upgrades_to_heaviest() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&summary),
     });
@@ -574,6 +587,8 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: None,
     };
@@ -606,16 +621,16 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         model.segments()
     );
 
-    // 超大文件：只读（右段徽标）+ 档位（左段），且用 Warning（内容没加载比"只读"更值得看见）
+    // 超大文件：档位在左段（内容没加载），只读不再在右段重复（锁在工具栏）
     let model = status_bar::build(&base(FileTier::Huge));
     assert_eq!(
         model.text_for(Slot::Left).as_deref(),
         Some("big.sql · 超大文件 · 单文档")
     );
     assert_eq!(
-        model.text_for(Slot::Right).as_deref(),
-        Some("只读"),
-        "超大文件的理由交给左段档位段（同一件事不说两遍）"
+        model.text_for(Slot::Right),
+        None,
+        "只读事实由工具栏锁表达；状态栏只说档位（同一件事不说两遍）"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning);
 }
@@ -642,6 +657,8 @@ fn status_left_contrasts_the_connection_dialect_when_it_differs() {
         dialect: Some("MySQL"),
         connection_dialect: Some("PostgreSQL"),
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&summary),
     });
@@ -684,6 +701,8 @@ fn status_left_omits_the_contrast_when_dialects_agree_or_one_side_is_absent() {
         dialect: document,
         connection_dialect: connection,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: None,
     };
@@ -770,6 +789,8 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&summary),
     };
@@ -826,6 +847,8 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: Some(&summary),
     });
@@ -854,14 +877,17 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         dialect: None,
         connection_dialect: None,
         in_transaction: false,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: None,
     });
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
     assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
 
-    // 刀 3：只有语言段可作为入口点（光标 / 选区 / 诊断仍是纯文案）；
-    // 模式入口在工具栏最左固定前置，状态栏不承载任何模式段（刀 4 修正）
+    // 状态栏右段的入口点 = 用户裁决的八项：行列（转到行列）、选中（选区详情）、
+    // 缩进 / 编码 / 行尾 / 磁盘大小（各自弹层）、语言（换语言）；
+    // 「N 光标」「诊断」仍是纯文案。模式入口在工具栏最左固定前置，状态栏不承载任何模式段（刀 4 修正）
     let language = model
         .segments()
         .iter()
@@ -872,13 +898,24 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         Some(rds_editor_ui::chrome::status_bar::SegmentAction::PickLanguage),
         "语言段必须标成可点：点开 = 换语言"
     );
-    assert!(
-        model
-            .segments()
-            .iter()
-            .filter(|segment| segment.slot == Slot::Right && segment.text != "Python")
-            .all(|segment| segment.action.is_none()),
-        "右槽其它段不得被顺带标成可点"
+    // 本用例的输入只有光标 / 多光标 / 语言 / 诊断四项，其中可燃的只有光标一项
+    let actions: Vec<(String, Option<rds_editor_ui::chrome::status_bar::SegmentAction>)> = model
+        .segments()
+        .iter()
+        .filter(|segment| segment.slot == Slot::Right && segment.text != "Python")
+        .map(|segment| (segment.text.clone(), segment.action))
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            (
+                "Ln 2, Col 3".to_string(),
+                Some(rds_editor_ui::chrome::status_bar::SegmentAction::GotoPosition)
+            ),
+            ("2 光标".to_string(), None),
+            ("1 个错误".to_string(), None),
+        ],
+        "右槽里只有行列段可点，光标数与诊断不得被顺带标成可点"
     );
 }
 
@@ -941,6 +978,8 @@ fn status_bar_shows_the_tx_segment_only_inside_a_transaction() {
         dialect: Some("PostgreSQL"),
         connection_dialect: None,
         in_transaction,
+        format: None,
+        selection: None,
         badges: Default::default(),
         diagnostics: None,
     };

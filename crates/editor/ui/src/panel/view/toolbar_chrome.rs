@@ -221,14 +221,17 @@ impl EditorView {
         }
         let lock_entity = entity.clone();
         let lock_tooltip = cluster.lock_tooltip();
+        let lock_clickable = cluster.lock_clickable();
         right = right.child(
             Button::new("editor-ro-lock")
                 .ghost()
                 .small()
                 .icon(IconName::Lock)
-                .toggled(cluster.user_lock())
+                // 按下态 = 任一维锁着（不只是 user）：锁的开关状态就是"这份文件能不能编辑"
+                .toggled(cluster.locked())
                 .tooltip(lock_tooltip)
                 .debug_selector(|| "editor-ro-lock".to_string())
+                .disabled(!lock_clickable)
                 .on_click(move |_, _window, cx| {
                     lock_entity.update(cx, |this, cx| this.toggle_user_lock(cx));
                 }),

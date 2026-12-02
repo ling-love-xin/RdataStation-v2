@@ -5,16 +5,19 @@
 
 use editor_model::channel::ExecChannel;
 use editor_model::ids::{ConnRef, KernelRef};
+use editor_model::readonly::ReadOnly;
 use editor_model::session::{ExecTarget, RunSpec};
 use rds_editor_ui::chrome::toolbar_right;
 
 #[test]
 fn no_binding_means_no_channel_and_no_connection_slot() {
     // 只读会话：即使调用方硬塞一个通道，也不该摆出"在哪跑"和"连的谁"
-    let cluster = toolbar_right::build(None, Some(ExecChannel::Source), Some("sales"), false);
+    let cluster = toolbar_right::build(None, Some(ExecChannel::Source), Some("sales"), ReadOnly::NONE);
     assert!(cluster.channel().is_none(), "没有执行器就不谈在哪跑");
     assert!(cluster.connection().is_none(), "没有执行器就没有连接可摆");
     assert!(!cluster.user_lock());
+    assert!(!cluster.locked(), "全部放行时不按下");
+    assert!(cluster.lock_clickable());
     assert_eq!(cluster.lock_tooltip(), "编辑（点击切换为只读）");
 }
 
@@ -22,7 +25,7 @@ fn no_binding_means_no_channel_and_no_connection_slot() {
 fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
     let target = ExecTarget::Connection(ConnRef::new("conn-1"));
 
-    let bare = toolbar_right::build(Some(&target), Some(ExecChannel::Source), None, false);
+    let bare = toolbar_right::build(Some(&target), Some(ExecChannel::Source), None, ReadOnly::NONE);
     assert_eq!(bare.channel().expect("通道格").text(), "源库");
     assert_eq!(
         bare.channel().expect("通道格").tooltip(),
@@ -40,7 +43,7 @@ fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
         Some(&target),
         Some(ExecChannel::Federated),
         Some("sales"),
-        false,
+        ReadOnly::NONE,
     );
     assert_eq!(bound.channel().expect("通道格").text(), "联邦", "通道跟着事实走");
     assert_eq!(
@@ -53,15 +56,42 @@ fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
 #[test]
 fn a_process_or_kernel_target_uses_its_own_label() {
     let process = ExecTarget::Process(RunSpec::new("python"));
-    let cluster = toolbar_right::build(Some(&process), None, None, true);
+    let cluster = toolbar_right::build(
+        Some(&process),
+        None,
+        None,
+        ReadOnly::NONE.with_user(true),
+    );
     assert!(cluster.channel().is_none(), "没给通道就不摆通道格");
     assert_eq!(cluster.connection().expect("连接格").text(), "python");
     assert!(cluster.user_lock());
+    assert!(cluster.locked(), "用户手动只读也算锁着");
+    assert!(cluster.lock_clickable(), "只有 user 一维时可点（点它自己解开）");
     assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
 
     let kernel = ExecTarget::Kernel(KernelRef::new("k-7"));
-    let cluster = toolbar_right::build(Some(&kernel), Some(ExecChannel::Source), None, false);
+    let cluster = toolbar_right::build(Some(&kernel), Some(ExecChannel::Source), None, ReadOnly::NONE);
     assert_eq!(cluster.connection().expect("连接格").text(), "内核 k-7");
+}
+
+#[test]
+fn a_lock_owned_by_another_dimension_makes_the_toggle_unclickable() {
+    // 项目锁 / 过大 / 查看态 / 连接任一维锁着：点这个开关解不了锁，必须置灰并说明原因
+    for lock in [
+        ReadOnly::NONE.with_project(true),
+        ReadOnly::NONE.with_view_only(true),
+        ReadOnly::from_tier(editor_model::limits::FileTier::Huge),
+        ReadOnly::NONE.with_connection(true),
+    ] {
+        let cluster = toolbar_right::build(None, None, None, lock);
+        assert!(cluster.locked(), "任一维锁着 → 按下：{lock:?}");
+        assert!(!cluster.lock_clickable(), "用户维没锁时点它无效：{lock:?}");
+        assert!(
+            cluster.lock_tooltip().contains("无法切换"),
+            "tooltip 要说清是文档状态锁定：{}",
+            cluster.lock_tooltip()
+        );
+    }
 }
 
 #[test]
@@ -70,7 +100,7 @@ fn a_blank_schema_is_not_rendered_as_a_binding() {
     // 免得出现 `连接 conn-1 · ` 这种尾巴
     let target = ExecTarget::Connection(ConnRef::new("conn-1"));
     for blank in [Some(""), Some("   ")] {
-        let cluster = toolbar_right::build(Some(&target), Some(ExecChannel::Source), blank, false);
+        let cluster = toolbar_right::build(Some(&target), Some(ExecChannel::Source), blank, ReadOnly::NONE);
         assert_eq!(cluster.connection().expect("连接格").text(), "连接 conn-1");
     }
 }

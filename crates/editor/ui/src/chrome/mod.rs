@@ -23,6 +23,7 @@ pub mod menu;
 pub mod mode_picker;
 pub mod sql_panel;
 pub mod status_bar;
+pub mod status_pickers;
 pub mod template_picker;
 pub mod toolbar;
 pub mod toolbar_customize;
@@ -87,6 +88,16 @@ pub const TEMPLATE_PICKER_MAX_HEIGHT: f32 = 24.0;
 /// 只摆档案名一行一个（最长「纯文本」3 字），10rem 已经足够宽；定这个下限是为了让
 /// 弹层不比状态栏里那个触发器窄太多（弹出面板比按钮还窄会像"点错了"）。
 pub const LANGUAGE_PICKER_MIN_WIDTH: f32 = 10.0;
+
+/// 行尾选择弹层的最小宽（8rem = 128px @16px 基准）
+///
+/// 只有 `LF` / `CRLF` 两行，比语言选择器再窄一档；下限只是不让弹层窄于触发器。
+pub const NEWLINE_PICKER_MIN_WIDTH: f32 = 8.0;
+
+/// 缩进选择弹层的最小宽（10rem = 160px @16px 基准）
+///
+/// 四行（`Spaces: 2/4/8` + `Tab`），与语言选择器同宽。
+pub const INDENT_PICKER_MIN_WIDTH: f32 = 10.0;
 
 // 模式入口自刀 10-补 起改用组件库原生 `DropdownMenu`（旧栈同范式），菜单宽度由组件库
 // 按内容自适应，不再需要自定义下限——原先的 `MODE_PICKER_MIN_WIDTH` 已随之删除。

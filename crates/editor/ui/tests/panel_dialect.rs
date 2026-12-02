@@ -212,6 +212,7 @@ fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(cx: &
             .with_command_sink(move |command: HostCommand, _window, _cx| {
                 let (from, to) = match command.args {
                     Some(HostCommandArgs::TranslateTo { from, to }) => (from, to),
+                    Some(HostCommandArgs::Newline(_)) => (None, String::new()),
                     None => (None, String::new()),
                 };
                 sink_seen
