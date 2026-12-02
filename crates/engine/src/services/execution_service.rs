@@ -225,7 +225,7 @@ pub fn export_rows_via_duckdb(
 
     let table =
         duckdb_service::DuckDbService::create_temp_table_internal(&mut conn, columns, rows, "result", "process")?;
-    let outcome = copy_table_to_file(&conn, &table, path, format);
+    let outcome = copy_table_to_file(&conn, &table, path, format, None);
     // 表是纯中间产物：成败都要收（收不掉只记日志，不盖主流程的错）
     if let Err(error) =
         crate::duckdb::drop_temp_table(&conn, crate::duckdb::TempTableSource::Query, &table)
@@ -256,6 +256,7 @@ pub fn export_rows_via_duckdb_batched<F>(
     mut rows_at: F,
     path: &std::path::Path,
     format: DuckDbExportFormat,
+    select: Option<&str>,
 ) -> Result<ExportStats, CoreError>
 where
     F: FnMut(usize, usize) -> Vec<Vec<serde_json::Value>>,
@@ -286,7 +287,7 @@ where
         duckdb_service::DuckDbService::insert_json_rows(&mut conn, &target, columns.len(), &rows)?;
         start_row += len;
     }
-    let outcome = copy_table_to_file(&conn, &table, path, format);
+    let outcome = copy_table_to_file(&conn, &table, path, format, select);
     // 表是纯中间产物：成败都要收（收不掉只记日志，不盖主流程的错）
     if let Err(error) =
         crate::duckdb::drop_temp_table(&conn, crate::duckdb::TempTableSource::Query, &table)
@@ -323,7 +324,7 @@ pub fn export_batches_via_duckdb(
     let table =
         duckdb_service::DuckDbService::create_temp_table_from_batches(&mut conn, batches, "process")?;
     let row_count = batches.iter().map(|batch| batch.num_rows()).sum();
-    let outcome = copy_table_to_file(&conn, &table, path, format);
+    let outcome = copy_table_to_file(&conn, &table, path, format, None);
     // 临时表成败都收（与 internal 路径同一承诺）；收不掉只记日志，不盖主流程的错
     if let Err(error) =
         crate::duckdb::drop_temp_table(&conn, crate::duckdb::TempTableSource::Query, &table)
@@ -358,7 +359,7 @@ pub fn export_existing_table_via_duckdb(
         ensure_excel_extension(&conn)?;
     }
 
-    copy_table_to_file(&conn, table, path, format)?;
+    copy_table_to_file(&conn, table, path, format, None)?;
 
     Ok(ExportStats {
         rows: row_count,
@@ -376,6 +377,7 @@ fn copy_table_to_file(
     table: &str,
     path: &std::path::Path,
     format: DuckDbExportFormat,
+    select: Option<&str>,
 ) -> Result<(), CoreError> {
     // 路径按 SQL 字面量转义：单引号双写；反斜杠在 DuckDB 字面量里不是转义符，但统一给正斜杠
     // （Windows 上 DuckDB 两种都认，正斜杠少一层“这里到底要不要再转义”的怀疑）
@@ -387,9 +389,13 @@ fn copy_table_to_file(
         DuckDbExportFormat::Parquet => "FORMAT parquet".to_string(),
         DuckDbExportFormat::Xlsx => "FORMAT xlsx, HEADER true".to_string(),
     };
+    let projection = match select {
+        Some(select) => format!("SELECT {select} FROM {}", crate::duckdb::quote_ident(table)),
+        None => format!("SELECT * FROM {}", crate::duckdb::quote_ident(table)),
+    };
     let sql = format!(
-        "COPY (SELECT * FROM {}) TO '{}' ({})",
-        crate::duckdb::quote_ident(table),
+        "COPY ({}) TO '{}' ({})",
+        projection,
         file,
         options
     );
@@ -502,6 +508,7 @@ mod export_tests {
             |start, len| data[start..start + len].to_vec(),
             &path,
             DuckDbExportFormat::Parquet,
+            None,
         )
         .expect("分批 Parquet 导出应当成功");
         assert_eq!(stats.rows, data.len());
@@ -535,6 +542,77 @@ mod export_tests {
             Field::new("name", DataType::Utf8, true),
         ]));
         RecordBatch::try_new(schema, vec![id, name]).expect("批能建出来")
+    }
+
+    /// 分批导出 + 投影 CAST：临时表是 VARCHAR，`COPY` 时按驱动声明的类型落 Parquet，
+    /// DECIMAL / DATE 在文件 schema 里是真类型（不是被字符串化后的 VARCHAR）。
+    #[test]
+    fn batched_parquet_export_applies_declared_type_casts() {
+        let dir = std::env::temp_dir().join(format!("rds_export_cast_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("cast.parquet");
+        std::fs::remove_file(&path).ok();
+
+        let columns = vec!["amount".to_string(), "d".to_string()];
+        let types = vec!["VARCHAR".to_string(), "VARCHAR".to_string()];
+        let data = vec![
+            vec![json!("12.34"), json!("2026-07-02")],
+            vec![json!("0.50"), Value::Null],
+        ];
+        let select = "CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\", \
+                      CAST(\"d\" AS DATE) AS \"d\"";
+        export_rows_via_duckdb_batched(
+            &columns,
+            &types,
+            data.len(),
+            1,
+            |start, len| data[start..start + len].to_vec(),
+            &path,
+            DuckDbExportFormat::Parquet,
+            Some(select),
+        )
+        .expect("带 CAST 的分批导出应当成功");
+
+        let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");
+        let mut conn = duckdb.lock().expect("锁");
+        let file = path.to_string_lossy().replace('\\', "/");
+        let (_, got) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!(
+                "SELECT typeof(amount) AS amount_type, typeof(d) AS date_type \
+                 FROM read_parquet('{file}') LIMIT 1"
+            ),
+        )
+        .expect("读回类型应当成功");
+        assert_eq!(got[0][0].as_str(), Some("DECIMAL(10,2)"), "定点小数要真 DECIMAL");
+        assert_eq!(got[0][1].as_str(), Some("DATE"), "日期列要真 DATE");
+
+        // `query_duckdb` 的值转换只认 JSON 原生类型，DECIMAL / DATE 会落 Null；
+        // 这里显式 CAST 回 VARCHAR 读值，证明 CAST 没有把数据本身弄丢。
+        let (_, rows) = DuckDbService::query_duckdb(
+            &mut conn,
+            &format!(
+                "SELECT CAST(amount AS VARCHAR) AS amount, CAST(d AS VARCHAR) AS d \
+                 FROM read_parquet('{file}')"
+            ),
+        )
+        .expect("读回值应当成功");
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().any(|row| row[0] == json!("0.5") || row[0] == json!("0.50")),
+            "DECIMAL 值还在：{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row[1] == json!("2026-07-02")),
+            "DATE 值还在：{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row[1] == Value::Null),
+            "NULL 仍是 NULL：{rows:?}"
+        );
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 【D1】内存档 batches 直灌导出 Parquet：列类型来自 Arrow schema，数字列落 BIGINT，
