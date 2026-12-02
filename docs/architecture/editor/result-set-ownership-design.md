@@ -313,6 +313,11 @@ D 档要解决的三件事（不是"更快"）：
 
 **容量探针（2026-12-03，`crates/engine/tests/duckdb_export_probe.rs::window_read_latency_on_half_million_rows`）**：50 万 × 20 的 DuckDB 临时表，建表 141 ms；取 500 行——`rowid` 区间 250k 处 6.7 ms、499k 处 5.2 ms；`LIMIT/OFFSET` 0 处 8.2 ms、250k 处 11.9 ms、499k 处 13.9 ms（含 `query_duckdb` 的 JSON 物化）。结论：窗口读可用，但尾部 `OFFSET` 已接近一帧预算（16 ms），**表后端必须走 `rowid` 区间 + 预取，不能直接 `OFFSET`**。
 
+D1a 分两刀，先把"能落、能按窗口取"的引擎原语做实：
+
+- **D1a-1（已落）**：`engine::analysis::result_set::ResultSpill` —— 建空表（列类型显式给，缺省 `VARCHAR`）→ 逐批追加 → `row_count` → `rowid` 窗口取 → 定向回收；表落 `tmp_q_`，TTL / 上限 / 按来源清理照旧。engine 422 passed。
+- **D1a-2（未做，真正省内存的那刀）**：面板侧把权威 `Rows` 从"全量分页"改成"可见窗口 + 落表"，网格按页缓存、滚动预取。阻塞点是 `Rows` 的读口全是借用语义（`row() -> &[CellValue]`），表后端只能给拥有值；需要把网格 / 值查看器改成按页拥有读取，排序 / 筛选 / 对比等全量消费者改为调用 `ResultSpill` 的表上计算或在操作期间临时物化。这一刀不改截断口径（仍是 100 万 ∧ 256 MiB）。
+
 
 ### 10.1 类型保真（S 刀口径，后续分刀）
 
