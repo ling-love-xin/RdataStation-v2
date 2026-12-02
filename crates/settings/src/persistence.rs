@@ -179,13 +179,15 @@ pub fn save_settings_to(path: &std::path::Path, settings: &Settings) -> Result<(
     ));
 
     let write_tmp = std::fs::create_dir_all(dir)
-        .map_err(|e| format!("建配置目录失败：{e}"))
+        .map_err(|e| format!("未能写入：建配置目录失败：{e}"))
         .and_then(|()| {
-            let mut file = std::fs::File::create(&tmp).map_err(|e| format!("建临时文件失败：{e}"))?;
+            let mut file = std::fs::File::create(&tmp)
+                .map_err(|e| format!("未能写入：建临时文件失败：{e}"))?;
             file.write_all(text.as_bytes())
-                .map_err(|e| format!("写临时文件失败：{e}"))?;
+                .map_err(|e| format!("未能写入：写临时文件失败：{e}"))?;
             // 先把内容刷到磁盘，再让 rename 生效（否则掉电后可能拿到空/半截文件）。
-            file.sync_all().map_err(|e| format!("刷盘失败：{e}"))
+            file.sync_all()
+                .map_err(|e| format!("未能写入：刷盘失败：{e}"))
         })
         .and_then(|()| {
             // 备份上一次的好文件；备份失败不阻断保存（没有备份也比不保存强）。
@@ -197,7 +199,8 @@ pub fn save_settings_to(path: &std::path::Path, settings: &Settings) -> Result<(
             Ok(())
         })
         .and_then(|()| {
-            std::fs::rename(&tmp, path).map_err(|e| format!("写 {} 失败：{e}", path.display()))
+            std::fs::rename(&tmp, path)
+                .map_err(|e| format!("未能写入 {}：{e}", path.display()))
         });
 
     if let Err(error) = write_tmp {
