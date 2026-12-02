@@ -383,7 +383,8 @@ pub(crate) fn render_th(
             // 右边界线会落在列内侧；左边与列左边界重合（列级内距已置零，`table_impl::cell_paddings`）。
             // 首列（行号槽 / 转置首列）的左边界就是表格左边缘，不画（DBeaver 同口径，
             // `LightGrid.java:2426-2437` 跳过首个边界）。色与表头底边线同源（`theme.border`）。
-            .when(col_ix > 0, |this| {
+            // 竖线开关（`result_panel.grid_rules`，出厂开）一并管这里，和数据区同一条判定。
+            .when(col_ix > 0 && delegate.grid_rules(), |this| {
                 this.border_l(ui::HAIRLINE).border_color(header_sep)
             })
             .debug_selector(move || format!("editor-result-th-{col_ix}"))
@@ -505,8 +506,8 @@ pub(crate) fn render_th(
         // 单侧宽度取 `ui::RESULT_CELL_PADDING_X`（列宽自适应用的是同一个来源）
         .px(ui::RESULT_CELL_PADDING_X)
         // 列边界线：同 early-return 分支（画左边、跳过首列），数据区的竖分隔线
-        // 因此从表头一直贯到末行
-        .when(col_ix > 0, |this| {
+        // 因此从表头一直贯到末行；竖线开关关掉时两处一起消失
+        .when(col_ix > 0 && delegate.grid_rules(), |this| {
             this.border_l(ui::HAIRLINE).border_color(header_sep)
         })
         // 与early-return 分支同一个探针选择器：数据列（带列名 / 带列头菜单）也要能被用例

@@ -3,7 +3,9 @@ use std::sync::Arc;
 use shared::error::{CoreError, DatabaseError};
 use shared::models::{QueryResult, Value};
 
-use crate::fetch::{Applied, Exhausted, FetchPlan, LimitImpl, Page, PageRows, PageSink};
+use crate::fetch::{
+    Applied, Consistency, Exhausted, FetchPlan, LimitImpl, Page, PageRows, PageSink,
+};
 
 // 数据库对象元数据 DTO 已下沉 `shared::meta`（engine 瘦身第二刀前置小手术）：
 // persistence::metadata_cache 与 driver 两侧共用，此处重导出保持路径不变。
@@ -328,24 +330,30 @@ pub trait Database: Send + Sync {
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                // 未取数：后续若续取，仍是重跑语句，按可能漂移记。
+                consistency: Consistency::Moving,
+                // 一页都没取：没有「为什么停」这件事，如实留白。
+                stop: crate::fetch::StopReason::Unstated,
             });
         }
         let result = self.query(sql).await?;
-        let (rows, page_rows) = if result.batches.is_empty() {
-            let n = result.rows.len() as u64;
-            (n, PageRows::Values(result.rows))
-        } else {
-            let n = result
-                .batches
-                .iter()
-                .map(|b| b.num_rows() as u64)
-                .sum::<u64>();
-            (n, PageRows::Arrow(result.batches))
+        let shared::models::QueryResult {
+            columns,
+            payload,
+            ..
+        } = result;
+        let (rows, page_rows) = match payload {
+            shared::models::QueryPayload::Rows(rows) => (rows.len() as u64, PageRows::Values(rows)),
+            shared::models::QueryPayload::Batches(batches) => (
+                batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                PageRows::Arrow(batches),
+            ),
         };
         let applied = Applied::complete(rows);
         // `Flow::Stop` 在这里只是「消费方不要了」：数据已经取完，不是被上限截断，
         // 所以 applied 仍报 exhausted = Yes（事实如此），不伪装成 truncated。
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });
@@ -357,6 +365,24 @@ pub trait Database: Send + Sync {
 
     /// 获取数据源元数据
     fn meta(&self) -> DataSourceMeta;
+
+    /// 本驱动的方言是否原生支持引擎的**窗口包装**
+    /// （`SELECT * FROM (Q) rds_segment LIMIT n OFFSET m`，见 `engine::window_sql`）。
+    ///
+    /// 默认 `true`：四个内置驱动（PG / MySQL / SQLite / DuckDB）的方言都认
+    /// `LIMIT/OFFSET`，续取一页是服务端只算一页。
+    ///
+    /// 不认的驱动**必须覆盖为 `false`**——已知反例是 SQL Server（`LIMIT` 是语法错误，
+    /// 正解是 `OFFSET … FETCH NEXT` 或 `TOP`）。引擎见到 `false` 会退回
+    /// **客户端跳行**：取 `offset + page` 行，再由引擎切掉前 `offset` 行
+    /// （与 DBeaver 的 `setMaxRows(offset+limit)` + 跳行同一机制）。代价写明：
+    /// 跳过的行**客户端要收、服务端要算**，只是不会拼出语法错误，也不会把
+    /// 「语法错误」误报成「续取失败」。
+    ///
+    /// 为什么不按数据库族给：同 `DataSourceMeta` 的原则——按驱动实现给，不按族给。
+    fn supports_offset_fetch(&self) -> bool {
+        true
+    }
 
     /// 连接健康检查（ping）
     ///
@@ -371,6 +397,15 @@ pub trait Database: Send + Sync {
     /// 默认返回 None（不支持 MetadataBrowser 的驱动）。
     /// 实现了 MetadataBrowser 的驱动（MySQL/PostgreSQL/DuckDB/SQLite）应覆盖此方法返回 Some(self)。
     fn as_metadata_browser(&self) -> Option<&dyn MetadataBrowser> {
+        None
+    }
+
+    /// 服务端游标会话（只有 `Control::server_cursor = true` 的驱动返回 `Some`）。
+    ///
+    /// 为什么挂在 `Database` 上而不是让消费方自己 downcast：engine 拿到的是
+    /// `DynDatabase`（`Arc<dyn Database>`），trait 上不给入口就永远够不到会话。
+    /// 默认 `None` = 该驱动只能走无状态分页（`execute_paged`）。
+    fn cursor_session(&self) -> Option<&dyn crate::fetch::CursorSession> {
         None
     }
 
@@ -810,11 +845,13 @@ mod execute_paged_default_tests {
     /// 只有 `rows` 的降级源（无 Arrow batches）：行数要按 `rows.len()` 报，不能报 0。
     #[tokio::test]
     async fn values_only_result_keeps_its_row_count() {
-        let mut result = QueryResult::empty();
-        result.rows = vec![
-            vec![Value::Int(1)],
-            vec![Value::Int(2)],
-        ];
+        let result = QueryResult {
+            payload: shared::models::QueryPayload::Rows(vec![
+                vec![Value::Int(1)],
+                vec![Value::Int(2)],
+            ]),
+            ..Default::default()
+        };
         let db = StubDb { result };
         let mut sink = RecordingSink::continuing();
         let applied = db

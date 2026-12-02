@@ -128,6 +128,9 @@ pub fn value_item(
     if spec.hint_inline {
         item = item.description(tr(spec.hint));
     }
+    if is_vertical(&spec.kind) {
+        item = item.layout(Axis::Vertical);
+    }
     item
 }
 
@@ -688,6 +691,10 @@ fn render_control(
             let host_changed = host_changed.clone();
             Switch::new(spec.key)
                 .checked(on)
+                // 读屏名 = 设置名：与组件原生 `BoolField` 同口径
+                // （`vendor/gpui-component/src/setting/fields/bool.rs`），
+                // 自拼控件不补的话开关在无障碍树里是匿名的。
+                .accessibility_label(tr(spec.label))
                 // 置灰项（能力存在但暂不可用）：禁用开关，未来放开即用
                 .disabled(options.is_disabled())
                 .on_click(move |want: &bool, window, app| {
@@ -785,7 +792,7 @@ fn render_control(
             let host_changed = host_changed.clone();
             let key = spec.key;
             let state = window.use_keyed_state(key, cx, move |window, cx| {
-                let mut state = InputState::new(window, cx).placeholder(tr(spec.hint));
+                let mut state = InputState::new(window, cx).placeholder(text_placeholder(spec));
                 state.set_value(current.clone(), window, cx);
                 // init 的 `cx` 是输入框实体的 `Context`：订阅自身 `Change`，
                 // listener 的 `Context<T>` Deref 到 `App`，可直接写设置。
@@ -804,10 +811,20 @@ fn render_control(
                 });
                 state
             });
-            Input::new(&state)
-                .flex_shrink_0()
-                .disabled(options.is_disabled())
-                .into_any_element()
+            // 宽度按行布局分支：竖排时占满剩余行宽（同行右侧还有恢复默认按钮，
+            // 所以用 `flex_1` 而不是组件原生的 `w_full`——`w_full` 会把按钮挤出
+            // 行外）；横排保持收缩优先。
+            let input = Input::new(&state)
+                // 读屏名 = 设置名（组件原生 `StringField` 同口径，见
+                // `vendor/gpui-component/src/setting/fields/string.rs`）。
+                .aria_label(tr(spec.label))
+                .disabled(options.is_disabled());
+            let input = if matches!(options.layout(), Axis::Vertical) {
+                input.flex_1().min_w_0()
+            } else {
+                input.flex_shrink_0()
+            };
+            input.into_any_element()
         }
         // 复合值不上页（`page_rows` 保证）；真出现了就明说，不画假控件。
         SettingKind::Composite => unreachable!("page_rows 保证页面只渲染标量行"),
@@ -879,4 +896,91 @@ fn tab_bar_preview(cx: &App) -> Div {
                 .child(Tab::new().label(tr("查询2")))
                 .child(Tab::new().label(tr("长标签名示例"))),
         )
+}
+
+/// 文本项的输入框占位：只放**格式示例**，不放整段说明。
+///
+/// `hint` 是说明位（行内常驻或 HoverCard）的文案；直接当占位会被输入框宽度截成半句
+/// ——登记表里最长两例 `result_panel.hidden_status_commands`（362 字）与
+/// `result_panel.stats_items`（249 字），横排下只能看见一句话的开头几个字。
+///
+/// 三档口径（都不新增翻译：示例是 id 词表，`hint` 走已有原文）：
+/// - 有固定值域 / 固定 id 词表的项 → 给示例值；
+/// - `hint_inline` 的项 → 留空（行内已有同一句说明，输入框再写一遍是重复）；
+/// - 其余 → `hint` 本身够短（≤ 40 字）才拿来当占位，否则留空。
+/// 需要"明确留空"的项在表里填空串。
+fn text_placeholder(spec: &'static SettingSpec) -> SharedString {
+    const EXAMPLES: &[(&str, &str)] = &[
+        // 内部记忆项：页上不该出现任何引导语。
+        ("projects.last_create_location", ""),
+        ("result_panel.stats_items", "count,countdistinct"),
+        ("result_panel.group_sort", "none | value | countdesc"),
+        ("result_panel.open_tabs", "value"),
+        ("result_panel.hidden_status_commands", "undo,redo"),
+    ];
+    if let Some(&(_, example)) = EXAMPLES.iter().find(|(key, _)| *key == spec.key) {
+        return SharedString::from(tr(example));
+    }
+    if spec.hint_inline {
+        return SharedString::default();
+    }
+    if spec.hint.chars().count() <= 40 {
+        return SharedString::from(tr(spec.hint));
+    }
+    SharedString::default()
+}
+
+/// 该值行是否竖排（label / 说明在上，控件占满行宽）。
+///
+/// 只给自由文本（`SettingKind::Text`）—— 这九项内容普遍偏长（折叠关键字列表、
+/// 忽略标记、右栏页签 id 列表、上次新建路径），横排下输入框压到行尾拿不到整行
+/// 宽度（组件原生 `StringField` 横排也只有 `w_64`）。开关与分段控件的宽度
+/// 是固定的，横排更省纵向空间，保持原样。
+fn is_vertical(kind: &SettingKind) -> bool {
+    matches!(kind, SettingKind::Text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_vertical, text_placeholder};
+    use crate::registry::{self, SettingKind};
+
+    /// 占位是"格式示例"而不是"整段说明"：最长的几个文本项都不许把 hint 原文塞进输入框。
+    #[test]
+    fn text_placeholder_never_repeats_a_paragraph() {
+        for key in [
+            "result_panel.hidden_status_commands",
+            "result_panel.stats_items",
+            "result_panel.group_sort",
+            "result_panel.open_tabs",
+        ] {
+            let spec = registry::spec(key).expect("登记项存在");
+            let text = text_placeholder(spec);
+            let n = text.chars().count();
+            assert!(n <= 24, "{key} 的占位仍过长（{n} 字）：{text}");
+        }
+        // 固定 id 词表直接给示例。
+        assert_eq!(
+            text_placeholder(registry::spec("result_panel.stats_items").unwrap()),
+            "count,countdistinct"
+        );
+        // 行内已有说明的项：输入框留空，避免同一句出现两遍。
+        assert!(text_placeholder(registry::spec("editor.fold_open_keywords").unwrap()).is_empty());
+    }
+
+    #[test]
+    fn text_items_render_vertically() {
+        assert!(is_vertical(&SettingKind::Text));
+    }
+
+    #[test]
+    fn scalar_and_segmented_items_stay_horizontal() {
+        assert!(!is_vertical(&SettingKind::Bool));
+        assert!(!is_vertical(&SettingKind::BoolPair {
+            on: "开",
+            off: "关"
+        }));
+        assert!(!is_vertical(&SettingKind::Enum(&[])));
+        assert!(!is_vertical(&SettingKind::Number));
+    }
 }

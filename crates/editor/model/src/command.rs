@@ -1,6 +1,10 @@
 // 责任: 命令表——`CommandSpec{id,title,when,action,places}` 一张表，训练"哪些命令在当前状态可用"；
 // 工具栏、右键菜单、命令面板都由它**声明式**生成，UI 不得自己攒按钮、也不得自己判可见性。
 //
+// 不拆理由: 表必须**整体可枚举**——`COMMANDS` 的长度、id 唯一性、标签齐全性、谓词真值表
+// 都是对整表的断言；按领域拆成多个常量会让"全集"变成拼装结果，M4 的 dispatch 全覆盖断言
+// 与工具栏/菜单的可视项计数就会失去单一来源。
+
 // 边界（设计 §8）：
 //   - 谓词只读 [`SpecView`]（由 `DocSpec` 派生的可用字段）与 [`UiState`]（只读 / 脏 / 有选区 /
 //     有结果 / 执行器是否存在 / 语言服务是否可用），**不看模式标签**——模式是创建期的组合，
@@ -86,6 +90,11 @@ pub struct UiState {
     pub exec: Option<BackendKind>,
     /// 语言服务当前是否可用（`Off` / 未就绪 / 降级都算不可用）
     pub lsp_ready: bool,
+    /// 绑定连接当前是否在事务里（工具栏「事务」格的开关态 + 状态栏 TX 段的唯一输入）
+    ///
+    /// 真相在宿主（`ConnectionPort::in_transaction`，刀 9 新开的事务端口）：本层只带这一位，
+    /// 不猜、不缓存——`None` 会话 / 只读会话恒 `false`。
+    pub in_transaction: bool,
 }
 
 /// 一条命令
@@ -151,6 +160,14 @@ pub fn runnable(_: &SpecView, ui: &UiState) -> bool {
     ui.exec.is_some() && !ui.read_only
 }
 
+/// 有执行器、可编辑**且有选区**（显式「执行选区」的硬前提）
+///
+/// 与 [`runnable`] 的差别只在选区位：这条命令不回退到光标语句，没有选区时点它
+/// 只会得到"先选一段"的拒绝——按钮就该在那一刻是灰的。
+pub fn runnable_with_selection(_: &SpecView, ui: &UiState) -> bool {
+    ui.exec.is_some() && !ui.read_only && ui.has_selection
+}
+
 /// 有结果（导出 / 对比这类针对结果的命令）
 pub fn has_result(_: &SpecView, ui: &UiState) -> bool {
     ui.has_result
@@ -172,6 +189,22 @@ pub fn commentable(spec: &SpecView, ui: &UiState) -> bool {
 /// 该语言能按进程跑（"运行脚本"这类命令）
 pub fn has_runnable(spec: &SpecView, ui: &UiState) -> bool {
     spec.has_runnable && !ui.read_only
+}
+
+/// 当前文档是 SQL（资源预览 / 列血缘这类**静态**分析命令的硬前提）
+///
+/// 只看语言、不看连接与方言：两份清单都由解析器算，没有执行器也能用（血缘穿透基表列才需要
+/// 表目录，那一层降级在服务侧给原因，不在谓词里提前置灰）。
+pub fn sql_doc(spec: &SpecView, _: &UiState) -> bool {
+    spec.lang.as_str() == "sql"
+}
+
+/// SQL 且可编辑（方言转译这种"要改正文"的命令的硬前提）
+///
+/// 只读文档也能看两份静态清单（资源 / 血缘），但转译的产物是**替换正文**——只读时
+/// 按钮就该是灰的，别让人点开预览窗再吃一句拒绝。
+pub fn sql_doc_editable(spec: &SpecView, ui: &UiState) -> bool {
+    spec.lang.as_str() == "sql" && !ui.read_only
 }
 
 // ---------------------------------------------------------------- 命令表
@@ -245,7 +278,9 @@ const EXECUTE_ALL: CommandSpec = CommandSpec {
     title: "执行全部",
     when: runnable,
     action: ActionRef::new("run.execute-all"),
-    places: MENU_ONLY,
+    // 布局的 12 项目录里 `ExecAll` 默认可见（旧库工具栏也摆它），落位必须跟着说进工具栏：
+    // 原来的 `MENU_ONLY` 是"工具栏还没读布局"时的临时态
+    places: TOOLBAR_AND_MENU,
 };
 
 const RUN_SCRIPT: CommandSpec = CommandSpec {
@@ -253,6 +288,100 @@ const RUN_SCRIPT: CommandSpec = CommandSpec {
     title: "运行脚本",
     when: has_runnable,
     action: ActionRef::new("run.script"),
+    places: TOOLBAR_AND_MENU,
+};
+
+/// 批量执行（工具栏 `ExecBatch`）：整篇按语句切开、逐条提交，每条各占一个结果集
+///
+/// 与「执行全部」的差别是**提交粒度**：`ExecuteAll` 把整篇当一次执行（一份结果），
+/// 本命令逐条独立成败（P4 口径：逐条独立、失败不中断，与 DBeaver 的 Execute script 一致）。
+/// 切分在 `editor_services::sql::scope::statements`，串行提交在 `app::editor_gateway::Entry`
+/// （队列 + 回执泵推进，见 `Entry::start_batch` / `advance_batch`）。
+const EXECUTE_BATCH: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.execute-batch"),
+    title: "分批执行",
+    when: runnable,
+    action: ActionRef::new("run.execute-batch"),
+    places: TOOLBAR_AND_MENU,
+};
+
+// ---------------------------------------------------------------- 工具栏目录项（M7-F-4a）
+//
+// 这四条补的是 `ToolbarItemId` 12 项目录里原本"没有命令"的那几项（`ExecCurrent` /
+// `ExecSelection` / `ExecNewSet` / `History`）。落位是 `TOOLBAR_AND_MENU`：F-4 主体已把
+// 工具栏渲染接到 `ToolbarLayout`（顺序 / 可见性 / 分组都由布局决定），所以这四条进工具栏
+// 不会再把目录声明"默认隐藏"的两项（执行当前语句 / 执行选区）变成常驻按钮——默认布局里
+// 它们仍然是隐藏的，用户在自定义面板里打开才出现。
+//
+// 目录里原本没有命令的三项（`ExecBatch` / `Translate` / `TxAutoCommit`）已于 2026-12-02 全部接上：
+// `Translate`（刀 6，`TRANSLATE`）、`ExecBatch`（`EXECUTE_BATCH`，切分在
+// `services::sql::scope::statements`，串行提交在 `app::editor_gateway::Entry`）、
+// `TxAutoCommit`（刀 9，`TX_AUTO_COMMIT`：手动事务开关，事务端口见
+// `model::contract::svc::ConnectionPort::{in_transaction,begin_transaction,commit_transaction}`）。
+//
+// `Explain` 已于 2026-12-01 补上（见下方 `EXPLAIN_PLAN`）：方言前缀规则落在
+// `crates/app/src/editor_run.rs::explain_prefix`，执行链在网关按绑定连接的方言拼前缀。
+// `Template` 已于 2026-12-01 补上（见下方 `INSERT_TEMPLATE`）：模板表由宿主从
+// `store::persistence::sql_template_store` 读出、经 `EditorView::set_templates` 注入。
+
+const EXECUTE_CURRENT: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.execute-current"),
+    title: "执行当前语句",
+    when: runnable,
+    action: ActionRef::new("run.execute-current"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const EXECUTE_SELECTION: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.execute-selection"),
+    title: "执行选区",
+    when: runnable_with_selection,
+    action: ActionRef::new("run.execute-selection"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const EXECUTE_NEW_SET: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.execute-new-set"),
+    title: "在新结果标签中执行",
+    when: runnable,
+    action: ActionRef::new("run.execute-new-set"),
+    places: TOOLBAR_AND_MENU,
+};
+
+/// 执行计划（`EXPLAIN`）：取段同主执行，由网关按绑定连接的方言加前缀
+///
+/// `when` 用 `runnable`（有执行器且可编辑）：没有执行器就没有方言，拼不出前缀；
+/// 前缀表见 `crates/app/src/editor_run.rs::explain_prefix`（本刀只覆盖四家：
+/// postgres / mysql / duckdb 用 `EXPLAIN `，sqlite 用 `EXPLAIN QUERY PLAN `；
+/// mssql / oracle 的双语句下发与专用计划面板不在本刀范围，网关会明确拒绝而不是硬拼）
+const EXPLAIN_PLAN: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.explain"),
+    title: "执行计划",
+    when: runnable,
+    action: ActionRef::new("run.explain"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const SHOW_HISTORY: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.history"),
+    title: "历史",
+    when: always,
+    action: ActionRef::new("view.history"),
+    places: TOOLBAR_AND_MENU,
+};
+
+/// 插入模板：工具栏 12 项目录里的 `Template`
+///
+/// `when` 用 `editable`：插入模板就是改写文档，只读文档不接（视图层还会再拦一次，
+/// 因为"按下时文档已被切成只读"与"谓词装配时已只读"是两件事）。
+/// 总开关不在谓词里：模板表由宿主注入（`EditorView::set_templates`），谓词只看得见
+/// `SpecView` / `UiState`，所以"没有可用模板就置灰"这一层由 `chrome::toolbar::build`
+/// 按 `template_count` 决定。
+const INSERT_TEMPLATE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.insert-template"),
+    title: "插入模板",
+    when: editable,
+    action: ActionRef::new("edit.insert-template"),
     places: TOOLBAR_AND_MENU,
 };
 
@@ -328,6 +457,45 @@ const TOGGLE_LSP: CommandSpec = CommandSpec {
     places: ALL_PLACES,
 };
 
+const SHOW_LINEAGE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.lineage"),
+    title: "血缘",
+    when: sql_doc,
+    action: ActionRef::new("sql.lineage"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const SHOW_RESOURCES: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.resources"),
+    title: "资源预览",
+    when: sql_doc,
+    action: ActionRef::new("sql.resources"),
+    places: TOOLBAR_AND_MENU,
+};
+
+const TRANSLATE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.translate"),
+    title: "转译",
+    when: sql_doc_editable,
+    action: ActionRef::new("sql.translate"),
+    places: TOOLBAR_AND_MENU,
+};
+
+/// 事务开关（工具栏 `TxAutoCommit` 那一格）：**手动事务**——不在事务里就 `BEGIN`，
+/// 已经在事务里就 `COMMIT`（再点一次即提交，与旧栈同一颗按钮的两种态）。
+///
+/// 口径说明（刀 9，2026-12-02）：不叫"自动提交开关"、也不发 `SET autocommit`——
+/// 那种形态要给每条连接跟踪会话变量、还要一条新通道，成本最高且用户没拍板；
+/// 手动事务直接复用引擎已有 `begin/commit_transaction`，状态由宿主回读。
+/// 开关态（`toggled`）取 `UiState::in_transaction`，不是本命令自己存的状态。
+const TX_AUTO_COMMIT: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.tx-auto-commit"),
+    title: "事务",
+    when: runnable,
+    action: ActionRef::new("sql.tx"),
+    places: TOOLBAR_AND_MENU,
+};
+
 /// 全部命令（唯一清单；ui 只准从这里取，不得旁路新增）
 pub const COMMANDS: &[CommandSpec] = &[
     SAVE,
@@ -338,6 +506,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     FORMAT,
     EXECUTE,
     EXECUTE_ALL,
+    EXECUTE_CURRENT,
+    EXECUTE_SELECTION,
+    EXECUTE_NEW_SET,
+    EXECUTE_BATCH,
+    EXPLAIN_PLAN,
+    SHOW_HISTORY,
+    INSERT_TEMPLATE,
     RUN_SCRIPT,
     COMPLETE,
     SIGNATURE_HELP,
@@ -348,6 +523,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     BOOKMARK_NOTE,
     EXPORT_RESULT,
     TOGGLE_LSP,
+    SHOW_LINEAGE,
+    SHOW_RESOURCES,
+    TRANSLATE,
+    TX_AUTO_COMMIT,
 ];
 
 /// 按 id 查（键位注册与 dispatch 用；查不到 = 拼写错误，`None` 暴露它）

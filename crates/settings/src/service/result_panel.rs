@@ -83,6 +83,43 @@ pub(crate) fn apply_slot(
             }
             persist(&cx.global::<Settings>().clone());
         }
+        // 【视觉自研】斑马线 / 密度档：都只改渲染参数，Immediate——
+        // 宿主在偏好变更钩子里推 `set_grid_appearance`，面板重绘即生效
+        // （`DataTable` 每帧把 options 灌进 `TableState`，无需重建表格状态）。
+        Slot::ResultPanelGridZebra => {
+            let Some(on) = value.as_bool() else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.grid_zebra = on;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
+        Slot::ResultPanelGridRules => {
+            let Some(on) = value.as_bool() else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.grid_rules = on;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
+        Slot::ResultPanelGridDensity => {
+            let Some(text) = value.as_text() else {
+                return false;
+            };
+            // 只认登记表三档；未知值拒绝（设置文件被手改坏时不让写入）。
+            let Some(density) = workbench_shell::result_style::GridDensity::parse(text) else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.grid_density = density;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
         // 【选中统计】状态栏三项（DBeaver `resultset.show.selected.rows/columns/cells`）：
         // 三条独立偏好，Immediate——面板下次 sync / 设置页切换后立即重画状态行。
         Slot::ResultPanelSelectionStatRows => {
@@ -140,6 +177,17 @@ pub(crate) fn apply_slot(
             {
                 let settings = cx.global_mut::<Settings>();
                 settings.result_panel.segment_rows = n as i64;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
+        Slot::ResultPanelFetchAll => {
+            // 【取数口径】取全部开关：布尔项，下次执行生效（不改已加载结果）。
+            let Some(on) = value.as_bool() else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.fetch_all = on;
             }
             persist(&cx.global::<Settings>().clone());
         }

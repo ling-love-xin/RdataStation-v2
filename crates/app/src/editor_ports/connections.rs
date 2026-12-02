@@ -7,8 +7,16 @@
 //     （`nav_runtime::connect_entry`），**成功后回写快照**——否则状态栏刚绑上却显示空心点。
 //   - `dialect()` 只认驱动名前缀（与旧 `dialect_of_known` 同口径），认不出返回 `None`；
 //     不兜底成通用方言：方言猜错会让转译把语句改成别的意思。
+//   - 事务（刀 9）：`in_transaction()` **只读内存集合**（渲染路径每帧可能问），集合由
+//     `begin/commit_transaction` 成功后回写；`begin/commit` 是事件路径，走本端口自建的
+//     单线程 runtime（与 `WorkbenchSqlGateway` 的 2 线程 rt 分开：事务量小、不必抢执行通道）。
+//     已知缺口：集合是**进程内**快照——外部（别处 / 重启前）开的事务看不见，连接断开后
+//     引擎已回收的事务也不会自动清位；首次 BEGIN 仍以引擎回报为准（失败不记位）。
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::{mpsc, OnceLock};
 
 use editor_model::contract::svc::{ConnectionInfo, ConnectionPort};
 use editor_model::contract::ContractError;
@@ -18,10 +26,14 @@ use workbench::panels::Shared;
 /// 建连通道（可注入：真机走导航运行时，测试换成记账闭包）
 pub type ConnectFn = Rc<dyn Fn(&str, Option<&str>) -> Result<(), ContractError>>;
 
-/// 连接端口：快照读取 + 建连回写
+/// 连接端口：快照读取 + 建连回写 + 事务开关
 pub struct WorkbenchConnections {
     shared: Shared,
     connect: ConnectFn,
+    /// 事务专用 runtime（惰性建：点过「事务」按钮才起这一个线程）
+    tx_rt: OnceLock<tokio::runtime::Runtime>,
+    /// 已 `BEGIN` 未 `COMMIT` 的连接（渲染路径只读它，不碰引擎）
+    tx_open: RefCell<HashSet<String>>,
 }
 
 impl WorkbenchConnections {
@@ -34,12 +46,60 @@ impl WorkbenchConnections {
         Self {
             shared,
             connect,
+            tx_rt: OnceLock::new(),
+            tx_open: RefCell::new(HashSet::new()),
         }
     }
 
     /// 测试装配：建连换成给定闭包（不碰真连接管理器）
     pub fn with_connect(shared: Shared, connect: ConnectFn) -> Self {
-        Self { shared, connect }
+        Self {
+            shared,
+            connect,
+            tx_rt: OnceLock::new(),
+            tx_open: RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// 事务 runtime（惰性、单线程；建不起来 = 事务通道没有，调用方据此报错）
+    fn tx_runtime(&self) -> Result<&tokio::runtime::Runtime, ContractError> {
+        if let Some(runtime) = self.tx_rt.get() {
+            return Ok(runtime);
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name("rds-editor-tx-rt")
+            .build()
+            .map_err(|error| ContractError::new(format!("事务通道建不起来：{error}")))?;
+        let _ = self.tx_rt.set(runtime);
+        self.tx_rt
+            .get()
+            .ok_or_else(|| ContractError::new("事务通道初始化失败"))
+    }
+
+    /// `BEGIN` / `COMMIT` 的实际下发：与 `WorkbenchSqlGateway` 同一条 spawn + recv 手法
+    /// （不 `block_on`，调用线程可能已在别的 runtime 里）。
+    fn tx(&self, conn_id: &str, begin: bool) -> Result<(), ContractError> {
+        use engine::services::sql_service::SqlService;
+
+        let conn = conn_id.to_string();
+        let (sender, receiver) = mpsc::channel();
+        self.tx_runtime()?.spawn(async move {
+            let manager = engine::connection_manager::get_connection_manager().clone();
+            let service = SqlService::new(manager);
+            let outcome = if begin {
+                service.begin_transaction(Some(conn)).await
+            } else {
+                service.commit_transaction(Some(conn)).await
+            };
+            let _ = sender.send(outcome.map(|_| ()).map_err(|error| error.to_string()));
+        });
+        match receiver.recv() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) => Err(ContractError::new(reason)),
+            Err(_) => Err(ContractError::new("事务通道没有返回（后台任务被丢弃）")),
+        }
     }
 }
 
@@ -126,6 +186,32 @@ impl ConnectionPort for WorkbenchConnections {
             endpoint_digest: endpoint,
             database: entry.database,
         })
+    }
+
+    /// 渲染路径可读：只查内存集合（不碰引擎、不阻塞）
+    fn in_transaction(&self, id: &str) -> bool {
+        self.tx_open.borrow().contains(id)
+    }
+
+    /// 幂等：已经在事务里就直接成功（重复点不该再发一条 `BEGIN`）
+    fn begin_transaction(&self, id: &str) -> Result<(), ContractError> {
+        if self.in_transaction(id) {
+            return Ok(());
+        }
+        self.tx(id, true)?;
+        // 只有引擎回报成功才记位：失败不留下"假事务"
+        self.tx_open.borrow_mut().insert(id.to_string());
+        Ok(())
+    }
+
+    /// 幂等：不在事务里就直接成功（`COMMIT` 没有效果时不该报错打断用户）
+    fn commit_transaction(&self, id: &str) -> Result<(), ContractError> {
+        if !self.in_transaction(id) {
+            return Ok(());
+        }
+        self.tx(id, false)?;
+        self.tx_open.borrow_mut().remove(id);
+        Ok(())
     }
 }
 

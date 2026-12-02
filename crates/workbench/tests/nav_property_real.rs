@@ -168,7 +168,7 @@ async fn run_nav_property_chain(driver: &str) {
         .unwrap_or_else(|| panic!("{driver} catalogs 应含 Catalog 节点：{catalogs:?}"));
     println!("[{driver}] Catalog 层 OK：{}", catalog.name);
 
-    let folders = nav
+    let mut folders = nav
         .load_children(
             &cid,
             &NavPath::Catalog {
@@ -179,7 +179,32 @@ async fn run_nav_property_chain(driver: &str) {
         )
         .await
         .unwrap_or_else(|e| panic!("{driver} 加载文件夹失败：{e}"));
-    let folder_names: Vec<&str> = folders.iter().map(|n| n.name.as_str()).collect();
+    let mut folder_names: Vec<&str> = folders.iter().map(|n| n.name.as_str()).collect();
+    // DuckDB 自 2026-11-29「恢复真实 schema 层」后如实暴露 schema：catalog 下先挂 schema 节点，
+    // 类别文件夹在 schema 之下；SQLite 没有这一层（catalog 下直接就是类别文件夹）。
+    // 这里按实际树形往下走一层，别把「有没有 schema 层」写死进断言。
+    let mut schema_name = catalog.name.clone();
+    if !folder_names.iter().any(|n| n.starts_with("表"))
+        && let Some(schema) = folders
+            .iter()
+            .find(|n| n.kind == NavNodeKind::Schema)
+            .cloned()
+    {
+        schema_name = schema.name.clone();
+        folders = nav
+            .load_children(
+                &cid,
+                &NavPath::Schema {
+                    catalog: catalog.name.clone(),
+                    schema: schema_name.clone(),
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{driver} 加载 schema 文件夹失败：{e}"));
+        folder_names = folders.iter().map(|n| n.name.as_str()).collect();
+    }
     assert!(
         folder_names.iter().any(|n| n.starts_with("表")),
         "{driver} 应有「表」文件夹（可带计数）：{folder_names:?}"
@@ -192,7 +217,7 @@ async fn run_nav_property_chain(driver: &str) {
             &cid,
             &NavPath::Folder {
                 catalog: catalog.name.clone(),
-                schema: catalog.name.clone(),
+                schema: schema_name.clone(),
                 folder: NavFolder::Tables,
             },
             None,
@@ -217,7 +242,7 @@ async fn run_nav_property_chain(driver: &str) {
             &cid,
             &NavPath::Folder {
                 catalog: catalog.name.clone(),
-                schema: catalog.name.clone(),
+                schema: schema_name.clone(),
                 folder: NavFolder::Views,
             },
             None,
@@ -238,7 +263,7 @@ async fn run_nav_property_chain(driver: &str) {
             &cid,
             &NavPath::Table {
                 catalog: catalog.name.clone(),
-                schema: catalog.name.clone(),
+                schema: schema_name.clone(),
                 table: "orders".to_string(),
             },
             None,
@@ -260,7 +285,7 @@ async fn run_nav_property_chain(driver: &str) {
         conn_id: cid.clone(),
         source: database::model::NavSource::Global,
         catalog: Some(catalog.name.clone()),
-        schema: Some(catalog.name.clone()),
+        schema: Some(schema_name.clone()),
         parent: if kind == PropertyKind::Column {
             Some("orders".to_string())
         } else {
@@ -541,7 +566,7 @@ async fn run_nav_property_chain(driver: &str) {
             &cid,
             &NavPath::Folder {
                 catalog: catalog.name.clone(),
-                schema: catalog.name.clone(),
+                schema: schema_name.clone(),
                 folder: NavFolder::Tables,
             },
             None,

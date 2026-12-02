@@ -36,7 +36,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: None,
             label: "默认排序",
             hint: "资产的列表排序字段（在面板里点排序会记住上次的选择；方向按字段惯例：名称升序，时间 / 大小 / 版本降序）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Enum(&[
                 ("name", "名称"),
                 ("archived_at", "归档时间"),
@@ -78,7 +78,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group_label: None,
             label: "默认分组",
             hint: "归档时预选哪个分组（分组头右键里设；按项目分开存，未设 = 未分组）",
-            hint_inline: true,
+            hint_inline: false,
             kind: SettingKind::Composite,
             presets: &[],
             default_json: "{}",

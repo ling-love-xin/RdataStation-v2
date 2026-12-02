@@ -7,8 +7,8 @@
 //! 无需外部服务：in-memory DuckDB。
 
 use rds_driver::fetch::{
-    Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
-    PageSink, PageRows,
+    Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan,
+    FETCH_CAPABILITY_TABLE, Flow, LimitImpl, Page, PageSink, PageRows,
 };
 use rds_driver::native::duckdb::DuckDbDatabase;
 use rds_driver::traits::Database;
@@ -16,6 +16,7 @@ use rds_driver::traits::Database;
 struct RecordingSink {
     flow: Flow,
     rows: Vec<usize>,
+    columns: Vec<Vec<String>>,
     first_cells: Vec<Option<String>>,
 }
 
@@ -24,6 +25,7 @@ impl RecordingSink {
         Self {
             flow,
             rows: Vec::new(),
+            columns: Vec::new(),
             first_cells: Vec::new(),
         }
     }
@@ -31,6 +33,7 @@ impl RecordingSink {
 
 impl PageSink for RecordingSink {
     fn push(&mut self, page: Page) -> Flow {
+        self.columns.push(page.columns.clone());
         match &page.rows {
             PageRows::Arrow(batches) => {
                 self.rows.extend(batches.iter().map(|b| b.num_rows()));
@@ -94,11 +97,24 @@ async fn first_page_stops_at_n_plus_one() {
         .expect("分页取数");
 
     assert_eq!(sink.rows, vec![500], "首屏上限 500");
+    assert_eq!(sink.columns[0], vec!["n".to_string()], "列名随页给出");
     assert_eq!(sink.first_cells[0].as_deref(), Some("1"));
-    assert_eq!(applied.limit, LimitImpl::ClientSideStop);
+    // 独立证据：与能力表里的声明对账（驱动里写死字面量或表改了没跟上都会红）。
+    let declared = FETCH_CAPABILITY_TABLE
+        .iter()
+        .find(|e| e.driver_id == "duckdb")
+        .expect("duckdb 必须在取数能力表里")
+        .caps
+        .limit;
+    assert_eq!(applied.limit, declared, "Applied.limit 必须等于能力表的声明");
     assert!(applied.truncated);
     assert_eq!(applied.exhausted, Exhausted::No);
     assert_eq!(applied.scanned_hint, Some(501), "进程内引擎：实读行数");
+    assert_eq!(
+        applied.consistency,
+        Consistency::Moving,
+        "分页通道是无状态续取：必须如实报「跨页可能漂移」"
+    );
 }
 
 /// 小结果自然到底。
@@ -193,5 +209,5 @@ async fn non_read_only_falls_back() {
     assert_eq!(applied.exhausted, Exhausted::Yes);
     // 表真的建出来了。
     let r = db.query("SELECT n FROM w").await.expect("查新表");
-    assert!(r.batches.is_empty() || r.batches[0].num_rows() == 0);
+    assert!(r.total_rows() == 0);
 }

@@ -103,6 +103,17 @@ pub struct PostgresNativeDatabase {
     /// 所以 drop 只能留标记，下一次取连接时补一次 `ROLLBACK` 自愈（见
     /// [`heal_leaked_transaction`]）。
     tx_leaked: Arc<AtomicBool>,
+    /// 当前会话上的 `WITH HOLD` 游标（`None` = 没开）：`(游标名, 列名)`。
+    ///
+    /// 与 `execute_paged` 的 portal 不同：`WITH HOLD` 游标**活得比声明它的事务久**，
+    /// 所以只要还是这条连接（本结构就是单连接），续取就能看到同一快照。
+    cursor: Arc<Mutex<Option<(String, Vec<String>)>>>,
+    /// 游标比交付**多读出来的那一行**（判到底用）。
+    ///
+    /// 为什么必须有它：`FETCH` 只能前进、不能回退。若每次都多取一行来判「是否还有」
+    /// 而不缓存，那一行就被吃掉——第 2 页会从第 502 行开始（真机实测：`left: [Some(502)]`）。
+    /// 缓存最多 1 行，下一页先把它交出去再补取，位置与交付始终对齐。
+    cursor_pending: Arc<Mutex<Vec<tokio_postgres::Row>>>,
     /// 真取消句柄（A3）：`CancelToken` 走**独立短连接**向服务端发 CancelRequest，
     /// 服务端据此真正中断正在跑的语句。`from_client*` 构造没有建连过程，拿不到它。
     cancel_token: Option<tokio_postgres::CancelToken>,
@@ -178,6 +189,8 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
+            cursor: Arc::new(Mutex::new(None)),
+            cursor_pending: Arc::new(Mutex::new(Vec::new())),
             cancel_token: Some(cancel_token),
             tls_make: Some(tls_make),
         })
@@ -189,6 +202,8 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version: None,
             tx_leaked: Arc::new(AtomicBool::new(false)),
+            cursor: Arc::new(Mutex::new(None)),
+            cursor_pending: Arc::new(Mutex::new(Vec::new())),
             cancel_token: None,
             tls_make: None,
         }
@@ -203,6 +218,8 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
+            cursor: Arc::new(Mutex::new(None)),
+            cursor_pending: Arc::new(Mutex::new(Vec::new())),
             cancel_token: None,
             tls_make: None,
         }
@@ -639,12 +656,12 @@ fn build_query_result(
 }
 
 fn rows_to_node_info(result: &QueryResult, kind: SchemaObjectKind) -> Vec<NodeInfo> {
-    use arrow::array::StringArray;
+    use arrow::array::{Array, StringArray};
     let mut nodes: Vec<NodeInfo> = Vec::new();
-    for row_idx in 0..result.total_rows() {
-        if let Some(batch) = result.batches.first() {
-            if row_idx < batch.num_rows() {
-                if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+    if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+        for batch in batches {
+            if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+                for row_idx in 0..arr.len() {
                     let name = arr.value(row_idx);
                     if !name.is_empty() {
                         nodes.push(NodeInfo::new(name.to_string(), kind.clone()));
@@ -660,16 +677,15 @@ fn rows_to_node_info(result: &QueryResult, kind: SchemaObjectKind) -> Vec<NodeIn
 fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
     use arrow::array::{Array, StringArray};
     let mut nodes: Vec<NodeInfo> = Vec::new();
-    for row_idx in 0..result.total_rows() {
-        let Some(batch) = result.batches.first() else {
-            break;
-        };
-        if row_idx >= batch.num_rows() {
-            continue;
-        }
-        let Some(name_arr) = batch.column(0).as_any().downcast_ref::<StringArray>() else {
-            continue;
-        };
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(batches) if !batches.is_empty() => &batches[0],
+        // 行式载荷（或空批）没有可读批：没有触发器可解析
+        _ => return nodes,
+    };
+    let Some(name_arr) = batch.column(0).as_any().downcast_ref::<StringArray>() else {
+        return nodes;
+    };
+    for row_idx in 0..name_arr.len() {
         let name = name_arr.value(row_idx);
         if name.is_empty() {
             continue;
@@ -729,12 +745,7 @@ impl Database for PostgresNativeDatabase {
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
             let columns = describe_columns_pg_native(&client, sql).await?;
-            return Ok(QueryResult {
-                columns,
-                batches: vec![],
-                is_read_only: Some(is_read_only),
-                ..Default::default()
-            });
+            return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }
 
         let columns: Vec<String> = rows[0]
@@ -770,14 +781,20 @@ impl Database for PostgresNativeDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, StopReason,
+            declared_limit,
+        };
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ServerSide,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称服务端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -793,20 +810,23 @@ impl Database for PostgresNativeDatabase {
         // `query` 的 `execute` 分支；这里退回默认实现的形状（全取一页）。
         if !is_read_only_sql(sql) {
             let result = self.query(sql).await?;
-            let (n, page_rows) = if result.batches.is_empty() {
-                (result.rows.len() as u64, PageRows::Values(result.rows))
-            } else {
-                (
-                    result
-                        .batches
-                        .iter()
-                        .map(|b| b.num_rows() as u64)
-                        .sum::<u64>(),
-                    PageRows::Arrow(result.batches),
-                )
+            let QueryResult {
+                columns,
+                payload,
+                ..
+            } = result;
+            let (n, page_rows) = match payload {
+                shared::models::QueryPayload::Rows(rows) => {
+                    (rows.len() as u64, PageRows::Values(rows))
+                }
+                shared::models::QueryPayload::Batches(batches) => (
+                    batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                    PageRows::Arrow(batches),
+                ),
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns,
                 rows: page_rows,
                 applied,
             });
@@ -821,6 +841,12 @@ impl Database for PostgresNativeDatabase {
             .await
             .map_err(|e| query_error(sql, e))?;
         let stmt = tx.prepare(sql).await.map_err(|e| query_error(sql, e))?;
+        // 列名先捞出来：offset 耗尽那条路会推一个**空页**，此时也要有表头。
+        let columns: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
         let portal = tx
             .bind(&stmt, &[])
             .await
@@ -843,12 +869,18 @@ impl Database for PostgresNativeDatabase {
                 drop(portal);
                 let _ = tx.rollback().await;
                 let applied = Applied {
-                    limit: LimitImpl::ServerSide,
+                    // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+                    limit: declared_limit("postgres_native"),
                     truncated: false,
                     exhausted: Exhausted::Yes,
                     scanned_hint: Some(consumed),
+                    // 每次续取各开一个事务：portal 只活在一次调用内，跨页是新快照。
+                    consistency: Consistency::Moving,
+                    // 表比 offset 还短 = 自然到底，不是被谁拦住。
+                    stop: StopReason::Exhausted,
                 };
                 let _flow = sink.push(Page {
+                    columns,
                     rows: PageRows::Values(Vec::new()),
                     applied,
                 });
@@ -863,12 +895,6 @@ impl Database for PostgresNativeDatabase {
             .await
             .map_err(|e| query_error(sql, e))?;
 
-        let columns: Vec<String> = stmt
-            .columns()
-            .iter()
-            .map(|c| c.name().to_string())
-            .collect();
-
         drop(portal);
         // 只读查询：rollback 与 commit 等价，rollback 不写 WAL、不等提交确认。
         let _ = tx.rollback().await;
@@ -878,7 +904,8 @@ impl Database for PostgresNativeDatabase {
         let keep = if extra { want } else { total } as usize;
 
         let applied = Applied {
-            limit: LimitImpl::ServerSide,
+            // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+            limit: declared_limit("postgres_native"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No
@@ -886,6 +913,13 @@ impl Database for PostgresNativeDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(consumed + total),
+            consistency: Consistency::Moving,
+            // `extra` = 多要一行判到底：停下就是驱动/语句自己的上限。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
         };
 
         let page_rows = if keep == 0 {
@@ -897,6 +931,7 @@ impl Database for PostgresNativeDatabase {
             )?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });
@@ -950,12 +985,7 @@ impl Database for PostgresNativeDatabase {
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
             let columns = describe_columns_pg_native(&client, sql).await?;
-            return Ok(QueryResult {
-                columns,
-                batches: vec![],
-                is_read_only: Some(is_read_only),
-                ..Default::default()
-            });
+            return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }
 
         let columns: Vec<String> = rows[0]
@@ -999,12 +1029,7 @@ impl Database for PostgresNativeDatabase {
                 if rows.is_empty() {
                     // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
                     let columns = describe_columns_pg_native(&guard, &sql_owned).await?;
-                    return Ok(QueryResult {
-                        columns,
-                        batches: vec![],
-                        is_read_only: Some(is_read_only),
-                        ..Default::default()
-                    });
+                    return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
                 }
 
                 let columns: Vec<String> = rows[0]
@@ -1246,6 +1271,11 @@ impl Database for PostgresNativeDatabase {
         Some(self)
     }
 
+    fn cursor_session(&self) -> Option<&dyn crate::fetch::CursorSession> {
+        // `WITH HOLD` 游标 + 单连接：能力表里 `server_cursor = true` 的那一个。
+        Some(self)
+    }
+
     async fn list_catalogs(&self) -> Result<Vec<String>, CoreError> {
         self.get_catalogs()
             .await
@@ -1355,14 +1385,16 @@ impl Database for PostgresNativeDatabase {
                 ],
             )
             .await?;
-        if let Some(batch) = result.batches.first() {
-            if batch.num_rows() > 0 {
-                if let Some(col) = batch
-                    .column(0)
-                    .as_any()
-                    .downcast_ref::<arrow::array::StringArray>()
-                {
-                    return Ok(Some(col.value(0).to_string()));
+        if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+            if let Some(batch) = batches.first() {
+                if batch.num_rows() > 0 {
+                    if let Some(col) = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<arrow::array::StringArray>()
+                    {
+                        return Ok(Some(col.value(0).to_string()));
+                    }
                 }
             }
         }
@@ -1412,12 +1444,7 @@ impl Transaction for PostgresNativeTransaction {
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
             let columns = describe_columns_pg_native(&**client, sql).await?;
-            return Ok(QueryResult {
-                columns,
-                batches: vec![],
-                is_read_only: Some(is_read_only),
-                ..Default::default()
-            });
+            return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }
 
         let columns: Vec<String> = rows[0]
@@ -1531,13 +1558,13 @@ impl MetadataBrowser for PostgresNativeDatabase {
             .query_with_params(sql, vec![Value::Text(schema.to_string())])
             .await?;
         let mut nodes: Vec<NodeInfo> = Vec::new();
-        for row_idx in 0..result.total_rows() {
-            if let Some(batch) = result.batches.first() {
-                if row_idx < batch.num_rows() {
-                    if let (Some(name_arr), Some(type_arr)) = (
-                        batch.column(0).as_any().downcast_ref::<StringArray>(),
-                        batch.column(1).as_any().downcast_ref::<StringArray>(),
-                    ) {
+        if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+            for batch in batches {
+                if let (Some(name_arr), Some(type_arr)) = (
+                    batch.column(0).as_any().downcast_ref::<StringArray>(),
+                    batch.column(1).as_any().downcast_ref::<StringArray>(),
+                ) {
+                    for row_idx in 0..batch.num_rows() {
                         let table_type = type_arr.value(row_idx);
                         let kind = if table_type == "VIEW" {
                             SchemaObjectKind::View
@@ -1660,6 +1687,152 @@ fn pg_quote_ident(ident: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// 游标未打开时调 `fetch_cursor` 是**调用方**的错（先 `open_cursor`），不是库的错。
+fn cursor_not_open() -> CoreError {
+    CoreError::Database(Box::new(DatabaseError::Query {
+        sql: "FETCH".to_string(),
+        reason: "游标未打开：先 open_cursor".to_string(),
+        position: None,
+        location: None,
+    }))
+}
+
+/// `DECLARE … CURSOR WITH HOLD FOR` 的游标名（单游标，同名覆盖）。
+const PG_CURSOR_NAME: &str = "rds_fetch_cursor";
+
+#[async_trait::async_trait]
+impl crate::fetch::CursorSession for PostgresNativeDatabase {
+    /// 声明 `WITH HOLD` 游标。`prepare` 先跑一次是为了**不执行**就拿到列名——
+    /// 空页也要有表头。
+    async fn open_cursor(&self, sql: &str) -> Result<(), CoreError> {
+        self.close_cursor().await?;
+
+        let client = self.client.lock().await;
+        heal_leaked_transaction(&client, &self.tx_leaked).await;
+        let stmt = client.prepare(sql).await.map_err(|e| query_error(sql, e))?;
+        let columns: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
+        // 语法：`DECLARE name CURSOR [WITH HOLD] FOR <query>`。
+        // 写成 `DECLARE name WITH HOLD CURSOR FOR` 会被 PG 拒（§16 真机踩过）。
+        client
+            .execute(
+                &format!("DECLARE {PG_CURSOR_NAME} CURSOR WITH HOLD FOR {sql}"),
+                &[],
+            )
+            .await
+            .map_err(|e| query_error(sql, e))?;
+        *self.cursor.lock().await = Some((PG_CURSOR_NAME.to_string(), columns));
+        self.cursor_pending.lock().await.clear();
+        Ok(())
+    }
+
+    async fn fetch_cursor(
+        &self,
+        want: u32,
+        sink: &mut dyn crate::fetch::PageSink,
+    ) -> Result<crate::fetch::Applied, CoreError> {
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, LimitImpl, Page, PageRows, StopReason,
+        };
+
+        let (name, columns) = {
+            let guard = self.cursor.lock().await;
+            guard.clone().ok_or_else(cursor_not_open)?
+        };
+
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::None,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+                consistency: Consistency::Stable,
+                stop: StopReason::Unstated,
+            });
+        }
+
+        let client = self.client.lock().await;
+        // 交付 `want` 行 + 多读 1 行判到底。上一页多读的那一行先算进来（游标不能回退）。
+        let carry = {
+            let mut guard = self.cursor_pending.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        let want_usize = want as usize;
+        let need = (want_usize + 1).saturating_sub(carry.len());
+        let stmt = format!("FETCH FORWARD {need} FROM {name}");
+        let mut rows = carry;
+        if need > 0 {
+            let fetched = client
+                .query(&stmt, &[])
+                .await
+                .map_err(|e| query_error(&stmt, e))?;
+            rows.extend(fetched);
+        }
+
+        let total = rows.len();
+        let extra = total > want_usize;
+        let keep = if extra { want_usize } else { total };
+        // 多读出来的那 1 行留给下一页（最多 1 行，`keep..` 只可能是空或单行）。
+        if extra {
+            let rest: Vec<tokio_postgres::Row> = rows.drain(keep..).collect();
+            *self.cursor_pending.lock().await = rest;
+        }
+
+        let applied = Applied {
+            // 服务端游标：位置在服务端，停在这里就是服务端停。
+            limit: LimitImpl::ServerSide,
+            truncated: extra,
+            exhausted: if extra {
+                Exhausted::No
+            } else {
+                Exhausted::Yes
+            },
+            // 游标只往后走，扫描量 = 本次真正从服务端读到的行数（含 carry）。
+            scanned_hint: Some(total as u64),
+            // 同一快照：这是与 `execute_paged` 的本质差别。
+            consistency: Consistency::Stable,
+            // 游标一次 `FETCH` 不多读时就是自然到底；多读了 1 行 = 还有下一页。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
+        };
+
+        let page_rows = if keep == 0 {
+            PageRows::Values(Vec::new())
+        } else {
+            PageRows::Arrow(vec![postgres_native_rows_to_arrow(&columns, &rows[..keep])?])
+        };
+        let _flow = sink.push(Page {
+            columns,
+            rows: page_rows,
+            applied,
+        });
+        Ok(applied)
+    }
+
+    async fn close_cursor(&self) -> Result<(), CoreError> {
+        let taken = self.cursor.lock().await.take();
+        self.cursor_pending.lock().await.clear();
+        let Some((name, _)) = taken else {
+            return Ok(());
+        };
+        let client = self.client.lock().await;
+        // 关不掉不算致命：`WITH HOLD` 游标在会话结束时由服务端清掉。
+        let _ = client.execute(&format!("CLOSE {name}"), &[]).await;
+        Ok(())
+    }
+
+    fn has_cursor(&self) -> bool {
+        // 锁被占（正在 open/fetch/close）时保守报 true，不让界面误判成「能重新开」。
+        self.cursor.try_lock().map(|g| g.is_some()).unwrap_or(true)
+    }
 }
 
 #[cfg(test)]
@@ -1798,11 +1971,10 @@ mod tests {
             ],
         )
         .expect("构造批次");
-        let result = QueryResult {
-            columns: vec!["trigger_name".to_string(), "event_object_table".to_string()],
-            batches: vec![batch],
-            ..Default::default()
-        };
+        let result = QueryResult::from_batches(
+            vec!["trigger_name".to_string(), "event_object_table".to_string()],
+            vec![batch],
+        );
 
         let nodes = names_to_trigger_nodes(&result);
         assert_eq!(nodes.len(), 2);

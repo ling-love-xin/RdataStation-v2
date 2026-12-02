@@ -15,48 +15,53 @@ use editor_model::result::{CellValue, Envelope, Outcome, Placement};
 use result_panel::store::{ResultEntry, ResultPlacement};
 
 /// 回执 → 结果条目；非表格、非失败形态返回 `None`
-pub fn entry_of(envelope: &Envelope) -> Option<ResultEntry> {
-    let meta = envelope.meta();
-    let document = envelope.document().clone();
-    let elapsed_ms = envelope.elapsed_ms().unwrap_or(0);
-    match envelope.outcome() {
+///
+/// **消费式**：信封整体 move 进条目——列名 / 列类型 / `Text` 行值 / SQL / 连接全 move，
+/// 不再逐格 clone（这是「一份成本」的 S0a-2 刀，消除 `db-core-design.md` 台账 #2
+/// 所记的第二处 borrow + clone 峰值双份）。调用方要复用信封须自行 clone。
+pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
+    let (document, elapsed_ms, outcome, meta) = envelope.into_parts();
+    // 本地二次分析的回执：落位是「新开一份」，条目还要带 `analysis` 标记（刷新 / 取段要拒）
+    let analysis = meta.placement == Placement::Analysis;
+    match outcome {
         Outcome::Table(table) => {
-            let columns: Vec<String> = table
-                .columns()
-                .iter()
-                .map(|column| column.name().to_string())
-                .collect();
-            // 驱动没报类型 = 空串：`with_column_types` 会把空串过滤成 `None`（"没报"不是"空类型"）
-            let types: Vec<String> = table
-                .columns()
-                .iter()
-                .map(|column| column.type_name().to_string())
-                .collect();
-            let rows: Vec<Vec<String>> = table
-                .rows()
-                .iter()
-                .map(|row| row.iter().map(cell_text).collect())
+            let (owned_columns, rows, truncated, fetch) = table.into_parts();
+            // 列与类型成对拆走（消费式：名字与类型各 move 一串，不再逐列 clone）
+            let mut columns = Vec::with_capacity(owned_columns.len());
+            let mut types = Vec::with_capacity(owned_columns.len());
+            for column in owned_columns {
+                let (name, type_name) = column.into_name_type();
+                columns.push(name);
+                types.push(type_name);
+            }
+            // 行值消费式：`Text` 的堆缓冲直接 move，零 clone、零 memcpy
+            let rows: Vec<Vec<String>> = rows
+                .into_iter()
+                .map(|row| row.into_iter().map(cell_text).collect())
                 .collect();
             Some(
                 ResultEntry::success(
                     document,
-                    meta.sql.clone(),
-                    elapsed_ms,
-                    table.truncated(),
+                    meta.sql,
+                    elapsed_ms.unwrap_or(0),
+                    truncated,
                     columns,
                     rows,
                 )
                 .with_column_types(&types)
                 .with_affected_rows(meta.affected_rows)
                 .with_has_more(meta.has_more)
-                .with_connection(meta.connection.clone())
-                .with_channel(meta.channel),
+                .with_fetch(fetch)
+                .with_connection(meta.connection)
+                .with_channel(meta.channel)
+                .with_analysis(analysis),
             )
         }
         Outcome::Error(text) => Some(
-            ResultEntry::failure(document, meta.sql.clone(), text.clone(), elapsed_ms)
-                .with_connection(meta.connection.clone())
-                .with_channel(meta.channel),
+            ResultEntry::failure(document, meta.sql, text, elapsed_ms.unwrap_or(0))
+                .with_connection(meta.connection)
+                .with_channel(meta.channel)
+                .with_analysis(analysis),
         ),
         _ => None,
     }
@@ -72,6 +77,8 @@ pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
     Some(match placement {
         Placement::Replace => ResultPlacement::Replace,
         Placement::NewSet => ResultPlacement::NewSet,
+        // 本地二次分析：落位就是「新开一份」，分析属性由 `entry_of` 另外标（见该函数）
+        Placement::Analysis => ResultPlacement::NewSet,
         Placement::Append => ResultPlacement::Append,
         Placement::NoSet => return None,
         // 计数回执同样不进槽：`EditorResultStore::record` 在调本函数前就把它截走，
@@ -86,9 +93,10 @@ pub fn placement_of(placement: Placement) -> Option<ResultPlacement> {
     })
 }
 
-/// 单元格显示文本：NULL 走字面 `"NULL"`，其余按模型给的显示口径
-fn cell_text(value: &CellValue) -> String {
+/// 单元格显示文本（消费式）：NULL 走字面 `"NULL"`，`Text` 直接 move 堆缓冲，其余按显示口径格式化
+fn cell_text(value: CellValue) -> String {
     match value {
+        CellValue::Text(text) => text,
         CellValue::Null => "NULL".to_string(),
         other => other.as_text(),
     }

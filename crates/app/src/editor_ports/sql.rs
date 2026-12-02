@@ -23,6 +23,7 @@ use std::sync::mpsc;
 
 use editor_model::contract::ContractError;
 use editor_model::result::{CellValue, Column, TableData};
+use editor_model::contract::exec::FetchDirective;
 use editor_services::sql::executor::{QueryOutcome, SqlGateway};
 use engine::services::sql_service::{SqlExecuteOptions, SqlExecuteResult, SqlService};
 use shared::models::{QueryResult, Value};
@@ -82,6 +83,27 @@ impl SqlGateway for WorkbenchSqlGateway {
         self.query_with_meta(conn_id, sql).map(|executed| executed.table)
     }
 
+    /// 带**取数指令**的一次执行（刀 1b）：`after_row` / `all` 直通引擎
+    /// `SqlExecuteOptions`——跳行在引擎侧落成 `LIMIT/OFFSET` 窗口，取全部落成 `cap=None`。
+    /// 缺省指令与 [`Self::query_with_meta`] 完全同一条路（首屏一页 / 设置勾了「取全部」）。
+    fn query_directed(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        fetch: FetchDirective,
+    ) -> Result<QueryOutcome, ContractError> {
+        let (sender, receiver) = mpsc::channel();
+        let conn = conn_id.to_string();
+        let code = sql.to_string();
+        self.runtime.spawn(async move {
+            let outcome = run_engine(conn, code, fetch).await;
+            let _ = sender.send(outcome);
+        });
+        receiver
+            .recv()
+            .map_err(|_| ContractError::new("执行通道没有返回（后台任务被丢弃）"))?
+    }
+
     /// 一次执行把表与两项伴随事实一起带回（C6e）：影响行数取 `QueryResult::affected_rows`
     /// （驱动没报就是 `None`，界面不编 0），审计徽标取引擎 `AuditMark::badge()` 的成品文案。
     fn query_with_meta(&self, conn_id: &str, sql: &str) -> Result<QueryOutcome, ContractError> {
@@ -90,7 +112,7 @@ impl SqlGateway for WorkbenchSqlGateway {
         let code = sql.to_string();
         // `spawn` 而不是 `block_on`：调用线程可能已经在别的 runtime 里
         self.runtime.spawn(async move {
-            let outcome = run_engine(conn, code).await;
+            let outcome = run_engine(conn, code, FetchDirective::default()).await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -124,8 +146,12 @@ impl SqlGateway for WorkbenchSqlGateway {
     }
 }
 
-/// 真执行：引擎一侧的 async 入口
-async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractError> {
+/// 真执行：引擎一侧的 async 入口（刀 1b 起带取数指令）
+async fn run_engine(
+    conn: String,
+    sql: String,
+    fetch: FetchDirective,
+) -> Result<QueryOutcome, ContractError> {
     let manager = engine::connection_manager::get_connection_manager().clone();
     let service = SqlService::new(manager);
     let executed = service
@@ -135,54 +161,78 @@ async fn run_engine(conn: String, sql: String) -> Result<QueryOutcome, ContractE
             SqlExecuteOptions {
                 // 历史由执行路径记（这里不知道通道 / 血缘），本桥不重复写
                 record_history: false,
+                // 「直接获取所有结果集」（`result_panel.fetch_all`）：读设置镜像，
+                // 改成 true → 引擎侧 `cap = None`，一直取到结果集到底。
+                // 镜像由 `settings::persistence` 单点同步（这里在 tokio 线程，没有 `App`）。
+                // 「请求自己说要全部」（刀 1b 的取全部按钮）与它同效：两个来源取或。
+                fetch_all: fetch.all || settings::model::result_panel::fetch_all_now(),
+                // 【续取】从已加载行之后继续：跳行与截断都在引擎侧落
+                // （`window_sql` 的取舍见那边的注释），本桥只透传意图
+                after_row: fetch.after_row,
                 ..Default::default()
             },
         )
         .await
         .map_err(|error| ContractError::new(error.to_string()))?;
-    outcome(&executed)
+    outcome(executed)
 }
 
 /// 引擎执行产出 → 编辑器回执（纯函数，逐条可断言）
 ///
 /// 两项伴随事实只做搬运：审计徽标问引擎 `AuditMark::badge()`（写没写、绑定哪个环境的判据在引擎），
 /// 影响行数照抄驱动报的数——没报就 `None`，不编 0。
-pub fn outcome(executed: &SqlExecuteResult) -> Result<QueryOutcome, ContractError> {
+///
+/// **消费式**：`SqlExecuteResult` / `QueryResult` 的行值以所有权 move 进 `TableData`，
+/// 不再逐格 clone。这是「一份成本」的 S0a-1 刀，消除 `db-core-design.md` 台账 #2
+/// 所记的第一处 borrow + clone 峰值双份。调用方若要复用原结果，须自行 clone。
+pub fn outcome(executed: SqlExecuteResult) -> Result<QueryOutcome, ContractError> {
+    // `fetch_facts()` 借 `&self`，须在解构前取出；`applied` 的事实不随数据走
+    let fetch = executed.fetch_facts();
+    let SqlExecuteResult {
+        result,
+        truncated,
+        audit,
+        ..
+    } = executed;
+    let affected_rows = result.affected_rows;
     Ok(QueryOutcome {
-        table: table(&executed.result, executed.truncated)?,
-        affected_rows: executed.result.affected_rows,
-        audit: executed.audit.badge(),
+        // 取数事实挂在表上（表是"这份数据"的载体），随 `TableData` 一路到状态栏
+        table: table(result, truncated)?.with_fetch(fetch),
+        affected_rows,
+        audit: audit.badge(),
     })
 }
 
 /// 引擎结果 → 编辑器表（纯函数，逐条可断言）
-pub fn table(result: &QueryResult, truncated: bool) -> Result<TableData, ContractError> {
-    let columns: Vec<Column> = result
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            let type_name = result.column_types.get(index).cloned().unwrap_or_default();
-            Column::new(name.clone(), type_name)
-        })
+///
+/// 消费式：列名、列类型、行值全部 move，不产生第二份矩阵。
+/// 列式载荷（驱动 Arrow 交付）在 [`QueryResult::into_parts`] 内按需物化成行值——
+/// 全链路只此一次物化，行式载荷则零克隆直接移交（S0a-2：载荷唯一权威）。
+pub fn table(result: QueryResult, truncated: bool) -> Result<TableData, ContractError> {
+    let (columns, column_types, rows) = result.into_parts();
+    let mut types = column_types.into_iter();
+    let columns: Vec<Column> = columns
+        .into_iter()
+        .map(|name| Column::new(name, types.next().unwrap_or_default()))
         .collect();
-    let rows: Vec<Vec<CellValue>> = result
-        .rows
-        .iter()
-        .map(|row| row.iter().map(cell).collect())
+    let rows: Vec<Vec<CellValue>> = rows
+        .into_iter()
+        .map(|row| row.into_iter().map(cell).collect())
         .collect();
     TableData::new(columns, rows, truncated)
         .map_err(|shape| ContractError::new(shape.to_string()))
 }
 
 /// 一个引擎值 → 一个网格值（NULL 与空串必须分得开）
-pub fn cell(value: &Value) -> CellValue {
+///
+/// 消费式：`Text(String)` 的堆缓冲直接 move，零 clone、零 memcpy。
+pub fn cell(value: Value) -> CellValue {
     match value {
         Value::Null => CellValue::Null,
-        Value::Bool(inner) => CellValue::Bool(*inner),
-        Value::Int(inner) => CellValue::Int(*inner),
-        Value::Float(inner) => CellValue::Float(*inner),
-        Value::Text(inner) => CellValue::Text(inner.clone()),
+        Value::Bool(inner) => CellValue::Bool(inner),
+        Value::Int(inner) => CellValue::Int(inner),
+        Value::Float(inner) => CellValue::Float(inner),
+        Value::Text(inner) => CellValue::Text(inner),
         // 二进制只在网格里显示长度，内容留在驱动侧
         Value::Bytes(inner) => CellValue::Bytes(inner.len()),
     }

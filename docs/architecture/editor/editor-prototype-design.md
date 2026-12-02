@@ -200,8 +200,11 @@
 | 大小 | `1.2 KB` | 文档属性 |
 | 脏标记 | `脏 ●` | 内核 |
 | 编辑模式 | `行 ｜ 列` 分段切换（`TabBar::segmented`） | 列编辑 = Alt+拖拽块选择 / 多光标 |
+| 语言 | `SQL` / `Python` / `Markdown`（纯文本档为 `纯文本`），**可点**（刀 3：`Popover` 里按注册表顺序每个档案一行，当前档 `toggled`） | `editor_model::lang::registry` 的 `LangProfile::label`（注册表顺序即语言列表顺序）——刀 2 落地显示（2026-12-01），位置取「选区之后、诊断之前」（VSCode 同位）；刀 3 落地切换（2026-12-02）：选完换状态栏文案 + 正文着色 / 折叠 / 缩进（`EditorBody::set_profile` 重装 highlighter），并把覆盖写进便携层 `DocMeta.language`（下次打开优先于扩展名）。**只影响着色与折叠，不决定执行语义**（`SpecView.shape` 不动）；文档原表把语言信息记在左段「文件类型」，实作放在右段，左段的**环境名与文件类型徽标仍未实现** |
 
 **左侧（环境族，通用模式）**：环境（语言色圆点 + 环境名，缺失标红）、文件类型（`py` 徽标 + `Python`）、LSP 状态（就绪 / 关）。**SQL 模式（2026-10-11 修订）**：最左=通道信息面包屑 `pg 主库 ▸ orders ▸ public`（连接 ▸ 数据库 ▸ Schema，**可切换**，同 DBeaver）+ 方言（`PostgreSQL`）+ TX 状态（B4 已落地 `TX 未开启` + 自动提交开关；提交方式切换在工具栏 §2.2）；分析模式叠加会话 / 内核 / 变量数 / stale 计数（§4）。
+
+> 2026-12-02（刀 4，同日修正）：模式入口在**工具栏最左固定前置**（`editor-toolbar-prefix`），顺序同旧栈三颗固定前置——**模式下拉 → 书签 → 函数手册**，不参与横向滚动；状态栏**不承载模式段**，左段恢复刀 3 形态（标题 / 未保存 / 只读 / 档位 / `shape_label`「单文档 · 单元格」）。模式表达**运行期外壳**（不是文件类型）：分析模式把正文包成一个单元卡（全文一个单元，不另存为），切回 SQL / 通用即拆壳；执行绑定的解绑 / 按 `DocMeta.binding` 指纹重连由宿主收口，面板只换外壳。模式按 **B 口径落便携层 `DocMeta.mode`**（值 `text` / `sql` / `analysis`，合并写回不冲掉 `binding` / `bookmarks`）：重开按显式值恢复外壳与结果区档位，显式值优先于扩展名推断；`save_as` 换路径后按新扩展名重推（不继承旧路径）。
 
 **重设能力（VSCode 式点击状态项重设；2026-10-11 对 gpui-base 0.7.1 源码实测）**：
 
@@ -287,14 +290,14 @@
 
 | 扩展名 | 语言 | 高亮 | 执行 |
 | --- | --- | --- | --- |
-| `.py` | Python | 🟡（grammar，需开 `tree-sitter-python` feature） | ✅ 外部解释器（缺则入口不亮） |
+| `.py` | Python | ✅（`tree-sitter-python`，2026-12-01 刀 1 起已开） | ✅ 外部解释器（缺则入口不亮） |
 | `.r` | R | ❌（组件库 `Language` 枚举**无 R**） | ✅ 外部解释器（缺则入口不亮） |
 | `.rs` | Rust | 🟡（grammar，需开 `tree-sitter-rust` feature） | ✅ Extism/WASM（需工具链） |
 | `.md` | Markdown | 🟡（grammar，需开 `tree-sitter-markdown` feature） | ❌ |
 | `.json` | JSON | ✅（组件库无条件内置） | ❌ |
 | `.log` / `.txt` 等 | 纯文本 | ❌（无 grammar） | ❌ |
 
-> **高亮诚实档位（2026-10-11 核实）**：组件库 grammar 全靠 feature 开关（`gpui-kit` 的 `tree-sitter` 不在 default；本仓各 crate 只开 `test-support`）——**当前构建未启用任何 grammar**，通用模式打开 `.py` / `.md` / `.rs` 等实际是纯文本无色；`R` 连 grammar 都没有（`Language` 枚举无此变体）。通用模式高亮（含 feature 开启与语言注册）是**实现侧要补的**（与 SQL 语义高亮无关——SQL 走自研词法 provider，已接线）。
+> **高亮诚实档位（2026-12-01 更新）**：2026-10-11 核实时组件库 grammar 未开（`tree-sitter` 不在 default），`.py` / `.md` / `.rs` 全是纯文本无色。**刀 1（2026-12-01）已开 `tree-sitter-python` + `tree-sitter-sql`**——`.py` 现在真上色（`crates/editor/ui/tests/ts_highlight.rs::python_source_is_highlighted` 断言拿到 keyword/function 词汇名，不是 inert 空跑）。`.rs` / `.md` 仍未开：grammar 按语言单独开（不引 `tree-sitter-languages` 全家桶），需要时加一行 feature 即可。**SQL 不交给 tree-sitter**：主语种仍是自研词法器（写不完的 SQL 也能着色）；`tree-sitter-sql` 只作 >1 MB 文档的兜底（方案 A，`body/mod.rs` 的降级路由）。
 
 - 「只读 ⓘ」仅在文档只读时出现；只读时编辑区不可输入、无补全。
 - 用途：打开任意文本 / 日志 / 草稿箱的 `.md` `.txt`（`.csv` / `.xlsx` 走共用表格，§1.5 B）；也是"SQL → 通用"降级后的形态（结果保留但标灰，连接已断开）。

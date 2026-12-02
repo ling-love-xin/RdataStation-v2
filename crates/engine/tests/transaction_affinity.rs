@@ -48,6 +48,9 @@ fn options() -> SqlExecuteOptions {
         schema: None,
         lineage: None,
         dml_confirmed: false,
+        fetch_all: false,
+        // 探针一次取完，不分段续取
+        after_row: None,
     }
 }
 
@@ -120,7 +123,7 @@ async fn probe(driver: &str, url_override: Option<String>, file_path: Option<Str
                         ),
                         None => eprintln!(
                             "   ⚠️ 未取到计数行（batches = {} 个 / 行数 {}）→ 无法自动判定",
-                            result.result.batches.len(),
+                            result.result.total_rows(),
                             result.result.to_rows().len()
                         ),
                     }
@@ -218,7 +221,7 @@ async fn probe_driver_transaction(
                     if let Some(last) = results.last() {
                         eprintln!("      columns = {:?}", last.result.columns);
                         eprintln!("      column_types = {:?}", last.result.column_types);
-                        eprintln!("      batches = {}", last.result.batches.len());
+                        eprintln!("      行数 = {}", last.result.total_rows());
                         eprintln!("      to_rows() = {:?}", last.result.to_rows());
                     }
                 }

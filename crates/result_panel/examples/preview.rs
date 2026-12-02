@@ -7,9 +7,9 @@
 //! 装配路径与 `src/panel/tests.rs::panel_harness` 同源（生产入口，不是另造一套）：
 //! `ResultPanel::new` → `set_grids` → `sync`（宿主投影入口）→ `render`。
 //!
-//! 运行：
+//! 运行（target 名带 crate 前缀：三个 crate 的预览文件同名，cargo 只按 target 名出文件）：
 //! ```powershell
-//! cargo run -p rds-result-panel --example preview
+//! cargo run -p rds-result-panel --example result-panel-preview
 //! ```
 //!
 //! 宿主职责的占位：真实宿主会把 [`ResultActionQueue`] 里的动作分派给执行引擎（重查 /
@@ -87,11 +87,12 @@ impl Render for PreviewHost {
                         .update(cx, |p, cx| p.set_auto_refresh_stop_on_error(on, cx));
                 }
                 ResultRequest::ApplyAutoRefreshSettings => {
-                    self.panel.update(cx, |p, cx| p.apply_auto_refresh_settings(cx));
+                    self.panel
+                        .update(cx, |p, cx| p.apply_auto_refresh_settings(window, cx));
                 }
                 ResultRequest::CloseAutoRefreshConfig => {
                     self.panel
-                        .update(cx, |p, cx| p.close_auto_refresh_config(cx));
+                        .update(cx, |p, cx| p.close_auto_refresh_config(window, cx));
                 }
                 // 【复制列名】清单多选集合 + 「选项」浮层两出口（真值 `CopyConfigDialog`）
                 ResultRequest::CopyColumnNames { names } => {
@@ -102,11 +103,11 @@ impl Render for PreviewHost {
                 }
                 ResultRequest::ApplyCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.apply_copy_names_options(cx));
+                        .update(cx, |p, cx| p.apply_copy_names_options(window, cx));
                 }
                 ResultRequest::CloseCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.close_copy_names_options(cx));
+                        .update(cx, |p, cx| p.close_copy_names_options(window, cx));
                 }
                 _ => {}
             }
@@ -149,7 +150,7 @@ fn demo_payload() -> GridPayload {
     ];
     GridPayload {
         columns,
-        rows,
+        rows: rows.into(),
         // 演示数据里没有真值来源：网格按文本判据画 NULL
         nulls: ::shared::NullBits::Unknown,
         column_types: vec![
@@ -179,6 +180,7 @@ fn demo_input() -> ResultSyncInput {
                 label: "结果 1".to_string(),
                 failed: false,
                 channel: ExecChannel::Source,
+                analysis: false,
                 stale: false,
                 pinned: false,
                 sql: sql.clone(),
@@ -187,6 +189,7 @@ fn demo_input() -> ResultSyncInput {
                 label: "结果 2".to_string(),
                 failed: false,
                 channel: ExecChannel::Accelerated,
+                analysis: false,
                 stale: true,
                 pinned: true,
                 sql: "select count(*) from public.orders".to_string(),
@@ -196,6 +199,8 @@ fn demo_input() -> ResultSyncInput {
         notice: Some("预览窗口：数据是造的，动作用不到执行引擎（只打印到控制台）".to_string()),
         toolbar: Some(ResultToolbar {
             rows: Some(8),
+            // 演示「数过总行数」的截断态：状态栏会摆成 `行数 8 / 共 12,345`
+            actual_rows: Some(12345),
             affected_rows: None,
             failed: false,
             elapsed_ms: Some(1200),

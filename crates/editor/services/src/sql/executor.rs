@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use editor_model::channel::ExecChannel;
-use editor_model::contract::exec::{ChunkSink, ExecBackend, ExecHandle, ExecRequest};
+use editor_model::contract::exec::{
+    ChunkSink, ExecBackend, ExecHandle, ExecRequest, FetchDirective,
+};
 use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, ExecMeta, Outcome, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
@@ -63,6 +65,21 @@ pub trait SqlGateway: Send + Sync {
     /// 照旧能用，不强迫每个实现方都关心审计。有这两项事实的端口覆写它即可。
     fn query_with_meta(&self, conn_id: &str, sql: &str) -> Result<QueryOutcome, ContractError> {
         self.query(conn_id, sql).map(QueryOutcome::from)
+    }
+
+    /// 带**取数指令**的一次执行（刀 1b：取下一段 / 取全部随请求走到端口）。
+    ///
+    /// 默认退化为 [`Self::query_with_meta`]（指令被忽略）：不支持分段取数的端口
+    /// （测试替身 / 老实现）照旧能跑，但调用方要知道——退化端口不会真的跳行。
+    /// 真端口覆写它：指令直通引擎（`SqlExecuteOptions::after_row` / `fetch_all`）。
+    fn query_directed(
+        &self,
+        conn_id: &str,
+        sql: &str,
+        fetch: FetchDirective,
+    ) -> Result<QueryOutcome, ContractError> {
+        let _ = fetch;
+        self.query_with_meta(conn_id, sql)
     }
 
     /// 尽力中断该连接上正在跑的语句（不受理返回 false，调用方照实显示"无法中断"）
@@ -217,7 +234,9 @@ impl ExecBackend for ConnectionExecutor {
             let result = if request.atomic() {
                 self.run_atomic(&conn, request.code())
             } else {
-                self.gateway.query_with_meta(&conn, request.code())
+                // 取数指令随请求走（刀 1b）：普通一页的请求指令是缺省值，行为不变
+                self.gateway
+                    .query_directed(&conn, request.code(), request.fetch())
             };
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).ok();
             self.forget(&handle);

@@ -1,21 +1,7 @@
-use sqlglot_rust::{Dialect, parse};
+use sqlglot_rust::parse;
 
 use super::engine::{SqlDialect, SqlStatementType};
-
-fn to_inner_dialect(dialect: SqlDialect) -> Dialect {
-    match dialect {
-        SqlDialect::Ansi => Dialect::Ansi,
-        SqlDialect::Mysql => Dialect::Mysql,
-        SqlDialect::Postgres => Dialect::Postgres,
-        SqlDialect::Sqlite => Dialect::Sqlite,
-        SqlDialect::Duckdb => Dialect::DuckDb,
-        SqlDialect::MsSQL => Dialect::Tsql,
-        SqlDialect::Oracle => Dialect::Oracle,
-        SqlDialect::Snowflake => Dialect::Snowflake,
-        SqlDialect::BigQuery => Dialect::BigQuery,
-        SqlDialect::Redshift => Dialect::Redshift,
-    }
-}
+use super::refs::to_inner_dialect;
 
 pub fn parse_and_route(sql: &str, dialect: SqlDialect) -> (SqlStatementType, String) {
     let inner = to_inner_dialect(dialect);

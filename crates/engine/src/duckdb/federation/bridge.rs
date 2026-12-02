@@ -12,8 +12,10 @@
 //!    **下推不了要说清楚**（“这条筛选推不下去，将全表拉取”），不静默全表搬；
 //! 2. **行数上限**：默认给上限（可配）；到上限**如实标注**“已拉 N 行，结果可能不完整”，
 //!    与分段抓取的“已截断至 N 行”同一口径；
-//! 3. **分页与取消**：复用 `SqlService::execute_segment` 的分段抓取（可中断）；
-//! 4. **数据形状**：驱动已经给 Arrow `RecordBatch`（`QueryResult.batches`），
+//! 3. **分页与取消**：复用 [`crate::services::fetch_exec::fetch`] 的逐页 `execute_paged`
+//!    （可中断，且带「取全部」的行数/字节双闸门）；【#10 订正】原先指的是
+//!    `SqlService::execute_segment`，该 API 已在「续取走 `fetch_exec`」一刀中删除。
+//! 4. **数据形状**：驱动已经给 Arrow `RecordBatch`（`QueryResult` 的 `Batches` 载荷），
 //!    目标侧用 [`super::super::analysis`] 的临时表生命周期（建 / 登记 / 用完即删）；
 //! 5. **两种语义分开**：临时表（会话结束即消失，自动）vs 显式“导入到分析库 / 项目库”
 //!    （持久，走 `duckdb/import_export`）——别让一个动作有两种说不清的后果；

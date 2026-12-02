@@ -54,13 +54,17 @@ pub fn settings_path() -> PathBuf {
 
 /// 从指定路径加载设置；文件不存在或解析失败时回退默认值（**不覆盖**坏文件）。
 pub fn load_settings_from(path: &std::path::Path) -> Settings {
-    match std::fs::read_to_string(path) {
+    let settings = match std::fs::read_to_string(path) {
         Ok(text) => {
             let migrated = migrate_editor_format_keys(&text);
             serde_json::from_str(&migrated).unwrap_or_default()
         }
         Err(_) => Settings::default(),
-    }
+    };
+    // 取全部开关的进程内镜像随加载同步（执行网关在 tokio 线程里读它，见
+    // `model::result_panel::fetch_all_now` 的注释）。
+    crate::model::result_panel::publish_fetch_all(settings.result_panel.fetch_all);
+    settings
 }
 
 /// 【2026-11-19】旧 `editor.format_*` 三键 → `sql_format.*` 迁移（JSON 级预变换）。
@@ -161,6 +165,9 @@ pub fn save_settings(settings: &Settings) -> Result<(), String> {
 ///
 /// 各 `set_*` 走这里：它们不因落盘失败而回滚内存值，也不向调用方改签名。
 pub(crate) fn persist(settings: &Settings) {
+    // 每次落盘都把「取全部」开关同步进进程内镜像：设置页勾选后下一次执行即生效，
+    // 不依赖重启（执行侧没有 `App`，读不到 `Settings`，见 `model::result_panel`）。
+    crate::model::result_panel::publish_fetch_all(settings.result_panel.fetch_all);
     let _ = save_settings(settings);
 }
 

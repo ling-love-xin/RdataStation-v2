@@ -10,7 +10,7 @@
 //! 需要真机：`RDS_TEST_MYSQL_URL`（本机 33306）。未设置时整靶跳过。
 
 use rds_driver::fetch::{
-    Applied, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
+    Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
     PageSink, PageRows,
 };
 use rds_driver::native::mysql_native::MySqlNativeDatabase;

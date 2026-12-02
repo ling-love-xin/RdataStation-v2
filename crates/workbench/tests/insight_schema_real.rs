@@ -96,6 +96,9 @@ fn opts() -> SqlExecuteOptions {
         lineage: None,
         // 探针只跑 SELECT：不是「写确认」的对象（老调用方口径）
         dml_confirmed: false,
+        fetch_all: false,
+        // 探针一次取完，不分段续取
+        after_row: None,
     }
 }
 
@@ -161,7 +164,7 @@ async fn scalar(conn_id: &str, sql: &str) -> Option<String> {
     eprintln!(
         "🔎 `{sql}` → columns={:?} batches={} 行={}",
         result.result.columns,
-        result.result.batches.len(),
+        result.result.total_rows(),
         rows.len()
     );
     rows.first()

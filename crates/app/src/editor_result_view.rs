@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use editor_model::ids::DocumentId;
-use editor_model::result::{Envelope, Outcome};
+use editor_model::result::{Envelope, Outcome, ResultKind};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
@@ -131,6 +131,7 @@ pub fn sync_input(
             label: tab_label(item.title.as_deref(), index),
             failed: item.failed(),
             channel: item.channel,
+            analysis: item.analysis,
             stale: false,
             pinned: store.is_pinned(document, index),
             sql: item.sql.clone(),
@@ -176,7 +177,7 @@ pub fn sync_input(
         total_rows: row_count,
         selected_row: None,
         selected_cell: None,
-        truncated_hint: item.truncated.then(|| "结果已按上限截断".to_string()),
+        truncated_hint: fetch_note(item),
         has_more: item.has_more,
         selected_rows: 0,
         selected_columns: 0,
@@ -370,6 +371,21 @@ impl EditorResultHost {
             });
         }
 
+        // 【结果集二次分析】右键「分析这份结果集…」（M7 台账 §2 `AnalysisCustom` 刀）：
+        // 钩子只入队一条 `AnalysisCustom`，**不开对话框**——开的对话框要 `&mut Window`，
+        // 而钩子签名只有 `&mut App`。真正的确认框在宿主 `dispatch_requests` 里
+        // （那里有 window），确认后回队一条 `Analysis { sql }` 由同一条分派链执行。
+        {
+            let queue_for_analyze = queue.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_analyze_result_set_hook(Rc::new(move |app| {
+                        queue_for_analyze.request(ResultRequest::AnalysisCustom, app);
+                    }));
+            });
+        }
+
         // 订阅只请求重绘：回调里不碰面板（会重入正在渲染的实体）。
         let sub = cx.observe(&panel, |host, _panel, cx| {
             if !host.queue.is_empty() {
@@ -469,6 +485,10 @@ impl EditorResultHost {
             cells: settings.result_panel.selection_stat_cells,
         };
         let show_filter_panel = settings.result_panel.show_filter_panel;
+        // 【视觉自研】网格外观三项：斑马 / 竖线 / 密度（渲染处每帧读 delegate，改完重绘即生效）
+        let grid_zebra = settings.result_panel.grid_zebra;
+        let grid_rules = settings.result_panel.grid_rules;
+        let grid_density = settings.result_panel.grid_density;
 
         panel.set_column_header_extra(column_header_extra, cx);
         panel.set_type_style(type_style, cx);
@@ -476,6 +496,7 @@ impl EditorResultHost {
         panel.set_hidden_status_commands(hidden_commands, cx);
         panel.set_selection_stat_prefs(stat_prefs, cx);
         panel.set_show_filter_panel(show_filter_panel, cx);
+        panel.set_grid_appearance(grid_zebra, grid_rules, grid_density, cx);
     }
 
     /// 把 12 项面板偏好从全局设置灌进面板（构造时一次；等价旧宿主 `construct.rs:186-249`）。
@@ -523,10 +544,11 @@ impl EditorResultHost {
     /// 为什么**不**走 [`Self::refresh`]：`resync` 是「主结果集投影」，分组结果若走它
     /// 会被当成一次主网格替换——用户会看到正在看的结果被分组结果顶掉。这里只碰面板
     /// 分组页（`set_group_projection` / `clear_group_projection`），主网格与结果标签条不动。
-    pub fn apply_group_reply(&mut self, envelope: &Envelope, cx: &mut Context<Self>) {
+    pub fn apply_group_reply(&mut self, envelope: Envelope, cx: &mut Context<Self>) {
         let meta_sql = envelope.meta().sql.clone();
-        match envelope.outcome() {
-            Outcome::Table(_) => {
+        // 先按终态分流再消费信封：Table 走 entry_of 整体 move，Error 取原文，其余不动
+        match envelope.kind() {
+            ResultKind::Table => {
                 let Some(entry) = entry_of(envelope) else {
                     self.panel.update(cx, |panel, cx| {
                         panel.clear_group_projection(
@@ -541,7 +563,7 @@ impl EditorResultHost {
                 self.panel.update(cx, |panel, cx| {
                     panel.set_group_projection(
                         entry.columns,
-                        entry.rows,
+                        entry.rows.matrix_text(),
                         entry.column_types,
                         entry.column_annotations,
                         entry.nulls,
@@ -550,8 +572,12 @@ impl EditorResultHost {
                     );
                 });
             }
-            Outcome::Error(reason) => {
-                let reason = reason.clone();
+            ResultKind::Error => {
+                // 消费式：错误原文 move，不再 clone
+                let (_, _, outcome, _) = envelope.into_parts();
+                let Outcome::Error(reason) = outcome else {
+                    unreachable!("kind 已判 Error，outcome 必为 Error");
+                };
                 self.panel.update(cx, |panel, cx| {
                     panel.clear_group_projection(&reason, Some(meta_sql), cx);
                 });
@@ -736,7 +762,7 @@ impl EditorResultHost {
                         .update(cx, |p, cx| p.set_auto_refresh(enabled, interval_secs, cx));
                     handled += 1;
                 }
-                // 「自定义...」：面板内配置浮层（要 window 回填输入框 + 交焦点）。
+                // 「自定义...」：配置对话框（窗口级 `Dialog`，要 window 回填输入框 + 交焦点）。
                 ResultRequest::ConfigureAutoRefresh => {
                     self.panel
                         .update(cx, |p, cx| p.open_auto_refresh_config(window, cx));
@@ -749,12 +775,12 @@ impl EditorResultHost {
                 }
                 ResultRequest::ApplyAutoRefreshSettings => {
                     self.panel
-                        .update(cx, |p, cx| p.apply_auto_refresh_settings(cx));
+                        .update(cx, |p, cx| p.apply_auto_refresh_settings(window, cx));
                     handled += 1;
                 }
                 ResultRequest::CloseAutoRefreshConfig => {
                     self.panel
-                        .update(cx, |p, cx| p.close_auto_refresh_config(cx));
+                        .update(cx, |p, cx| p.close_auto_refresh_config(window, cx));
                     handled += 1;
                 }
                 // 【1】复制列名：清单多选集合 + 「选项」浮层两出口。
@@ -766,12 +792,12 @@ impl EditorResultHost {
                 }
                 ResultRequest::ApplyCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.apply_copy_names_options(cx));
+                        .update(cx, |p, cx| p.apply_copy_names_options(window, cx));
                     handled += 1;
                 }
                 ResultRequest::CloseCopyNamesOptions => {
                     self.panel
-                        .update(cx, |p, cx| p.close_copy_names_options(cx));
+                        .update(cx, |p, cx| p.close_copy_names_options(window, cx));
                     handled += 1;
                 }
                 // 【2】【3】留给后续切片，见上方注释。
@@ -1051,5 +1077,50 @@ impl Render for EditorResultHost {
             .size_full()
             .min_h_0()
             .child(div().flex_1().min_h_0().flex().flex_col().child(split))
+    }
+}
+
+/// 取数注意条：把 `FetchFacts` 翻成状态行说得出口的一句话（纯函数）
+///
+/// 为什么落在这个字段（`ResultStatus.truncated_hint`）：状态行中段只读位只认它，
+/// 而它此前**写进去没人渲染**（`truncation_notice` / `fetch_more_hint` 在 `grid/` 里无调用点）。
+/// 这里把两件事一起补齐：字段有值、状态行真显示。
+///
+/// 三种情形分开，不合并成"结果不完整"一句：
+/// - 截断：说清**在哪一层停的**（服务端真上限 vs 客户端读到就停，代价差一个数量级）；
+/// - 还有下一段：说清**跨页稳不稳**（`Moving` 可能重复或跳过，`Stable` 是服务端游标）；
+/// - 一次取完且没截断：没有注意条（不为"有提示"编一句）。
+pub fn fetch_note(item: &result_panel::store::ResultEntry) -> Option<String> {
+    use editor_model::result::{FetchConsistency, FetchLimit, FetchStop};
+
+    let facts = item.fetch;
+    if item.truncated {
+        // 先看**为什么停**（行数闸门 / 内存闸门 / 页上限各自该给不同的下一步），
+        // 看不出原因时才退回「停在哪一层」的说法。
+        let why = match facts.stop {
+            FetchStop::RowBudget => "取全部到行数上限（1,000,000 行）——加筛选条件或减少列".to_string(),
+            FetchStop::ByteBudget => {
+                "取全部到内存上限（约 256 MiB，估算）——该落盘或改用表档".to_string()
+            }
+            FetchStop::PageCap => "已取到本次页上限".to_string(),
+            FetchStop::ServerLimit => "已达到服务端上限".to_string(),
+            _ => match facts.limit {
+                FetchLimit::ServerSide => "已达到服务端上限".to_string(),
+                FetchLimit::ClientSideStop => {
+                    "客户端读到上限就停（服务端可能已扫全表）".to_string()
+                }
+                FetchLimit::None => "驱动没有上限参数，只能全取".to_string(),
+                FetchLimit::Unknown => "上限方式无法判定".to_string(),
+            },
+        };
+        return Some(format!("结果不完整：{why}"));
+    }
+    if !item.has_more {
+        return None;
+    }
+    match facts.consistency {
+        FetchConsistency::Moving => Some("跨页可能重复或跳过（续取是新语句）".to_string()),
+        FetchConsistency::Stable => Some("服务端游标 · 跨页稳定".to_string()),
+        FetchConsistency::Unknown => None,
     }
 }

@@ -52,6 +52,13 @@ pub const META_ROUTINE_SOURCE: &str = "meta.routine_source";
 pub const QUERY_EXECUTE: &str = "query.execute";
 pub const QUERY_FETCH: &str = "query.fetch";
 pub const QUERY_CANCEL: &str = "query.cancel";
+/// 释放对端持有的游标（`cursor_id`）。
+///
+/// 为什么必须有：宿主此刻**不用** `query.fetch` 续取（那套 `offset` 语义没写死，见
+/// `driver.rs::SidecarDatabase::execute_paged` 的说明），对端如果为了 `has_more`
+/// 在服务端挂了游标，没有这一条它只能活到会话收摊——长会话里就是**游标泄漏**。
+/// 对端不认这个方法时宿主只记 debug、不报错（协议是双向约定，老驱动不改也能跑）。
+pub const QUERY_CLOSE: &str = "query.close";
 
 // -- 事务（协议方法表 §4.2.2 已定义；驱动未声明事务能力时宿主明确报不支持） --
 pub const TX_BEGIN: &str = "tx.begin";
@@ -86,6 +93,7 @@ pub const ALL_METHODS: &[&str] = &[
     QUERY_EXECUTE,
     QUERY_FETCH,
     QUERY_CANCEL,
+    QUERY_CLOSE,
     TX_BEGIN,
     TX_COMMIT,
     TX_ROLLBACK,
@@ -142,6 +150,7 @@ mod tests {
     fn is_known_accepts_defined_methods_rejects_typos() {
         assert!(is_known(DRIVER_DESCRIBE));
         assert!(is_known(QUERY_EXECUTE));
+        assert!(is_known(QUERY_CLOSE));
         assert!(is_known(SESSION_PING));
         assert!(is_known(META_OBJECT_DETAIL));
         assert!(is_known(TX_BEGIN));

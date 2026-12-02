@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use crate::cache::get_query_cache;
 use crate::connection_manager::ConnectionManager;
+use crate::driver::fetch::Applied;
 use crate::driver::traits::DynDatabase;
 use crate::persistence::history_store::{self, SqlHistoryEntry};
 use crate::sql::SqlEngine;
 use crate::sql::{SqlDialect, SqlStatementType};
 use shared::error::{CoreError, DatabaseError};
 use shared::models::QueryResult;
-
 /// 事务状态结果
 #[derive(Debug)]
 pub struct TransactionStatusResult {
@@ -46,6 +46,50 @@ pub struct SqlExecuteResult {
     pub truncated: bool,
     /// 本次执行的审计留痕（C6d：结果面板徽标的数据源）
     pub audit: AuditMark,
+    /// 取数通道的**实际生效事实**（B3）：`Some` = 走了 `execute_paged`（逐页取、到上限停）；
+    /// `None` = 老路径（事务 / 写语句 / 命中缓存），此时 `truncated` 仍是事后截断的结论。
+    pub applied: Option<Applied>,
+}
+
+impl SqlExecuteResult {
+    /// 本次取数**实际**生效的事实 → 界面投影（`shared::fetch_facts`）
+    pub fn fetch_facts(&self) -> exec_channel::FetchFacts {
+        fetch_facts(self.applied)
+    }
+}
+
+/// 取数事实 → 界面投影（纯函数，`applied = None` 时两项都 `Unknown`）
+///
+/// "没走取数通道"（事务 / 写语句 / 命中缓存）不是 `ClientSideStop`，也不是 `None`：
+/// 那是"不知道"，界面必须显示"无法判定"。`scanned_hint` 不往外带（诊断数字留在引擎日志）。
+pub fn fetch_facts(applied: Option<Applied>) -> exec_channel::FetchFacts {
+    use crate::driver::fetch::{Consistency, LimitImpl, StopReason};
+    use exec_channel::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
+
+    let Some(applied) = applied else {
+        return FetchFacts::default();
+    };
+    FetchFacts {
+        limit: match applied.limit {
+            LimitImpl::ServerSide => FetchLimit::ServerSide,
+            LimitImpl::ClientSideStop => FetchLimit::ClientSideStop,
+            LimitImpl::None => FetchLimit::None,
+            LimitImpl::Unknown => FetchLimit::Unknown,
+        },
+        consistency: match applied.consistency {
+            Consistency::Moving => FetchConsistency::Moving,
+            Consistency::Stable => FetchConsistency::Stable,
+        },
+        stop: match applied.stop {
+            StopReason::Exhausted => FetchStop::Exhausted,
+            StopReason::ServerLimit => FetchStop::ServerLimit,
+            StopReason::Cap => FetchStop::PageCap,
+            StopReason::RowBudget => FetchStop::RowBudget,
+            StopReason::ByteBudget => FetchStop::ByteBudget,
+            // 驱动的「说不清」到界面同样是「说不清」：不把它抬成任何一个具体原因。
+            StopReason::Unstated => FetchStop::Unknown,
+        },
+    }
 }
 
 /// 本次执行是否进了审计、以及当时绑定的是哪个环境。
@@ -77,8 +121,11 @@ impl AuditMark {
     }
 }
 
-/// 单次查询最大返回行数
-pub const MAX_QUERY_ROWS: usize = 10_000;
+/// 单次查询默认返回行数（2026-12-01 口径：首屏 500，滚动一次也取 500）。
+///
+/// 「直接取全部」由 [`SqlExecuteOptions::fetch_all`] 表达（`cap = None`），
+/// **不是**把这个数调大——达到上限是「还有更多、要你决定」，取全部是「一直取到底」。
+pub const DEFAULT_FETCH_ROWS: usize = 500;
 
 /// 默认连接键名（无显式连接 ID 时的回退值）
 const DEFAULT_CONN_KEY: &str = "active";
@@ -114,6 +161,56 @@ pub struct SqlExecuteOptions {
     /// 由 UI 在确认弹窗点「执行」后置真；不置真时引擎只**兜底拒绝**（`ENV_POLICY_DML_CONFIRM`），
     /// 不让“绕过 UI 的调用方”静默写生产库。
     pub dml_confirmed: bool,
+    /// 【取数口径】直接取全部结果集（用户在设置里勾了「取全部」）
+    ///
+    /// `false`（默认）= 首屏 [`DEFAULT_FETCH_ROWS`] 行、环境策略还可再压低；
+    /// `true` = `cap = None`，一直翻页到驱动报到底，但受「取全部」双闸门约束
+    /// （`FetchAllBudget`：100 万行 ∧ 256 MiB 估算占用，任一触发即停并如实报
+    /// `ClientSideStop` + `truncated`）。且**不进查询缓存**——缓存里存的是某一档行数，
+    /// 拿它冒充「全部」就是失真。
+    pub fetch_all: bool,
+    /// 【续取】从已加载行之后继续：`None` = 首屏 / 整取；`Some(n)` = 跳过前 n 行再取一页
+    ///
+    /// 由结果区「取下一段」填（`n` = 当前已加载行数）。引擎把它落成窗口包装
+    /// （[`window_sql`]：先跳 `offset` 再 `LIMIT`），所以**续取是重跑**：`ORDER BY`
+    /// 不稳时两页之间可能重复 / 跳过行 —— 事实经 `Applied.consistency = Moving`
+    /// 如实上报，界面不许说成稳定游标。
+    ///
+    /// 边界两条：
+    /// - `Some(0)` 与 `None` 等价（首屏没有「跳过 0 行」这回事）；
+    /// - 与 `fetch_all` 同置时 `after_row` 被忽略：取全部是「从头一直到底」，
+    ///   续取一页是「从第 n 行再拿 500」，两者不是同一件事，引擎不替调用方猜。
+    pub after_row: Option<usize>,
+}
+
+/// 续取一页的落法（方言决定，不靠猜）
+///
+/// - [`Continuation::Windowed`]：方言认 `LIMIT/OFFSET`，套窗口，服务端只算一页；
+/// - [`Continuation::ClientSideSkip`]：方言不认（SQL Server / 插件未知方言），
+///   发**原句**并取 `offset + page` 行，再由引擎切掉前 `offset` 行；
+/// - [`Continuation::Whole`]：包不了（非查询 / 元信息语句），按原句整取。
+#[derive(Debug)]
+pub enum Continuation {
+    /// 窗口版：带着「原句落在哪、我们加了什么」的元信息，报错时才有得还原
+    /// （见 [`unwrap_segment_error`]）。只带字符串就还原不了位置。
+    Windowed(WindowedSegment),
+    ClientSideSkip,
+    Whole,
+}
+
+/// 续取的落法判定（纯函数：`supports_window` 来自驱动能力位，不读全局状态）
+fn continuation_plan(
+    supports_window: bool,
+    sql: &str,
+    offset: usize,
+    page: usize,
+) -> Continuation {
+    match window_segment(sql, page, offset) {
+        Some(window) if supports_window => Continuation::Windowed(window),
+        // 包得出来但方言不认：**不**发那条必然语法错误的 SQL，退回客户端跳行。
+        Some(_) => Continuation::ClientSideSkip,
+        None => Continuation::Whole,
+    }
 }
 
 /// 把一条查询套成**窗口**（`LIMIT n OFFSET m`）——分段抓取的取数方式
@@ -126,8 +223,12 @@ pub struct SqlExecuteOptions {
 ///
 /// 不返回行的语句（DML / DDL / 事务控制）没有“分段”可言 → `None`。
 ///
-/// 包装**不对外可见**：`execute_segment` / `execute_first_segment` 会把报错里的位置与回显的
-/// SQL 还原成用户的原句（见 [`unwrap_segment_error`]），界面上不会冒出 `rds_segment`。
+/// 包装**不对外可见**：续取路径与 [`unwrap_segment_error`] 配对使用，报错里的位置与回显的
+/// SQL 会还原成用户的原句，界面上不会冒出 `rds_segment`。
+///
+/// **方言前提**：本函数只负责拼，**不判断**对方认不认。认不认由驱动能力位
+/// `Database::supports_offset_fetch()` 回答，续取落法见 [`continuation_plan`]：
+/// 认 → 用本函数的窗口；不认（SQL Server / 插件未知方言）→ 客户端跳行。
 pub fn window_sql(sql: &str, limit: usize, offset: usize) -> Option<String> {
     window_segment(sql, limit, offset).map(|window| window.sql)
 }
@@ -143,7 +244,8 @@ const WRAP_ALIAS: &str = "rds_segment";
 /// 包装是内部实现（用户从没写过 `rds_segment`）：驱动报的位置、错误消息里回显的 SQL 都是
 /// 相对**发出去的这段文本**的，要还原回用户的原句就得知道原句落在哪、我们加了哪两段（见
 /// [`unwrap_segment_error`]）。
-struct WindowedSegment {
+#[derive(Debug)]
+pub struct WindowedSegment {
     /// 真正发给驱动的文本
     sql: String,
     /// 原句裁掉首尾空白与尾分号后，在 `sql` 里的字节区间
@@ -184,11 +286,14 @@ fn window_segment(sql: &str, limit: usize, offset: usize) -> Option<WindowedSegm
 /// 包装不该泄漏到界面上：错误消息里回显的 SQL 换成用户写的那句，位置平移到原句坐标。
 /// 位置落在包装部分（`SELECT * FROM (` 或 `) AS rds_segment LIMIT …`）上时**不给位置**——
 /// 给个错的位置比不给更糟（用户会照着找，还以为自己的 SQL 没问题）。
-fn unwrap_segment_error(
-    result: Result<SqlExecuteResult, CoreError>,
+///
+/// 泛型是刻意的：续取路径拿到的是 `(QueryResult, Applied)` 而不是 `SqlExecuteResult`，
+/// 错误还原只关心 `Err` 那一半，不该为它把成功值重新包一遍。
+fn unwrap_segment_error<T>(
+    result: Result<T, CoreError>,
     original: &str,
     window: &WindowedSegment,
-) -> Result<SqlExecuteResult, CoreError> {
+) -> Result<T, CoreError> {
     match result {
         Err(CoreError::Database(err)) => match *err {
             DatabaseError::Query {
@@ -352,83 +457,6 @@ impl SqlService {
         }
     }
 
-    /// 执行一句：**查询只取第一段**（`limit` 行），写语句走原来的路（B5b）
-    ///
-    /// 与 [`Self::execute`] 的区别只有一件事：查询会被套成窗口（见 [`window_sql`]）。
-    /// 历史记的是**用户执行的原 SQL**（不是套了 `LIMIT` 的变身）——历史面板上出现的
-    /// 应当是人写的那句，否则“重放”会变成重放一个带窗口的别名查询。
-    ///
-    /// 分段抓取的开头一句走这里；后续段走 [`Self::execute_segment`]。
-    pub async fn execute_first_segment(
-        &self,
-        conn_id: Option<String>,
-        sql: &str,
-        limit: usize,
-        options: SqlExecuteOptions,
-    ) -> Result<SqlExecuteResult, CoreError> {
-        let Some(window) = window_segment(sql, limit, 0) else {
-            // 写语句 / 无结果集：没有分段可言，原路执行（历史也由原路记）
-            return self.execute(conn_id, sql, options).await;
-        };
-
-        let started = std::time::Instant::now();
-        let record_history = options.record_history;
-        // 通道要先拷出来：下面 `SqlExecuteOptions { ..options }` 会把整个 options 移进内层执行
-        let channel = options.channel.clone();
-        // 【B5 余项】血缘同通道一起拷（同一条历史要用它）
-        let lineage = options.lineage.clone();
-        let result = self
-            .execute(
-                conn_id.clone(),
-                &window.sql,
-                SqlExecuteOptions {
-                    record_history: false,
-                    ..options
-                },
-            )
-            .await;
-        // 报错要按**用户写的那句**报（位置与回显的 SQL 都是）
-        let result = unwrap_segment_error(result, sql, &window);
-
-        if record_history {
-            let conn_key = self
-                .conn_key_for(&conn_id)
-                .await
-                .unwrap_or_else(|_| DEFAULT_CONN_KEY.to_string());
-            match &result {
-                Ok(outcome) => {
-                    self.record_history(
-                        conn_id.as_deref(),
-                        &conn_key,
-                        sql,
-                        outcome.elapsed_ms,
-                        None,
-                        Some(outcome.result.total_rows() as u64),
-                        None,
-                        channel.as_deref(),
-                        lineage.as_deref(),
-                    )
-                    .await;
-                }
-                Err(error) => {
-                    self.record_history(
-                        conn_id.as_deref(),
-                        &conn_key,
-                        sql,
-                        started.elapsed().as_millis() as u64,
-                        Some(error.to_string()),
-                        None,
-                        None,
-                        channel.as_deref(),
-                        lineage.as_deref(),
-                    )
-                    .await;
-                }
-            }
-        }
-        result
-    }
-
     /// 写一条执行历史（与 [`Self::execute`] 里那两处同一张表）
     #[allow(clippy::too_many_arguments)]
     async fn record_history(
@@ -467,52 +495,6 @@ impl SqlService {
         if let Err(e) = history_store::save_sql_history(sql, &entry) {
             tracing::error!(error = %e, "Failed to save SQL history");
         }
-    }
-
-    /// 分段抓取的**一段**：把原 SQL 套成窗口（[`window_sql`]）再跑一次
-    ///
-    /// 每段都走普通执行路径（超时 / 取消 / 事务都一样），只是**不记历史、不用缓存**——
-    /// 分段抓取不该把同一句的历史写十几遍，缓存也不该按“带 LIMIT 的变身”去命中。
-    ///
-    /// 判断“还有没有下一段”由调用方做：一段拿满 `limit` 行就**可能**还有（拿不满就是到底了），
-    /// 引擎不去问总数（`COUNT(*)` 对一条重查询是另一笔开销）。
-    pub async fn execute_segment(
-        &self,
-        conn_id: Option<String>,
-        sql: &str,
-        limit: usize,
-        offset: usize,
-        timeout_ms: Option<u64>,
-        schema: Option<String>,
-    ) -> Result<SqlExecuteResult, CoreError> {
-        let Some(window) = window_segment(sql, limit, offset) else {
-            return Err(CoreError::database(DatabaseError::Query {
-                sql: sql.to_string(),
-                reason: "这条语句没有结果集，不能分段抓取".to_string(),
-                position: None,
-                location: None,
-            }));
-        };
-        let result = self
-            .execute(
-                conn_id,
-                &window.sql,
-                SqlExecuteOptions {
-                    record_history: false,
-                    use_transaction: false,
-                    timeout_ms,
-                    use_cache: false,
-                    // 分段抓取本身不记历史（第一段那条已经记了），通道也无需带
-                    channel: None,
-                    // T2c-1：后续段必须落在**同一 schema**（首段是在这个 schema 上下文里取的）
-                    schema,
-                    lineage: None,
-                    dml_confirmed: false,
-                },
-            )
-            .await;
-        // 同上：分段执行也不能把包装掉包给用户看
-        unwrap_segment_error(result, sql, &window)
     }
 
     /// 这条语句在这条连接上是否需要「写确认」；`None` = 不需要。
@@ -751,7 +733,7 @@ impl SqlService {
             .map(str::to_string)
             .or_else(|| applied_schema.clone());
         let query_cache = get_query_cache();
-        if options.use_cache && !options.use_transaction && is_dql && !in_transaction {
+        if options.use_cache && !options.fetch_all && !options.use_transaction && is_dql && !in_transaction {
             let connection_id = conn_id.as_deref().unwrap_or(DEFAULT_CONN_KEY);
             if let Some(cached_result) = query_cache
                 .get_scoped(connection_id, cache_schema.as_deref(), sql)
@@ -764,6 +746,8 @@ impl SqlService {
                     truncated: false,
                     // 缓存命中不回源、也不写审计（否则同一条 SQL 会按命中次数刷审计）
                     audit: AuditMark::default(),
+                    // 命中缓存 = 没有走取数通道（快照是上一次执行留下的）
+                    applied: None,
                 });
             }
         }
@@ -784,7 +768,20 @@ impl SqlService {
         // 执行查询（支持取消和超时）
         //
         // 这里不用 `?` 提前返回：失败也要写历史（v1 只在成功时记，失败查询在历史里不可见）。
-        let query_result = if in_transaction || auto_begin {
+        // 【B3】取数通道：只读、非事务的语句走 `execute_paged`（逐页取、到上限就停）；
+        // 事务内与写语句保持原路径（事务对象没有分页通道，写的价值是影响行数）。
+        //
+        // 上限（2026-12-01 口径）：
+        // - 默认首屏 `DEFAULT_FETCH_ROWS = 500`，环境策略只能再压低（`row_cap` 取小）；
+        // - `fetch_all` → `cap = None`（一直取到底），此时只受环境策略约束
+        //   （环境设了行数上限就问它，没设就是真的不设上限）。
+        let fetch_all = options.fetch_all;
+        let cap: Option<u64> = if fetch_all {
+            policies.env_row_limit().map(|limit| limit as u64)
+        } else {
+            Some(policies.row_cap(DEFAULT_FETCH_ROWS) as u64)
+        };
+        let query_result: Result<(QueryResult, Option<Applied>), CoreError> = if in_transaction || auto_begin {
             // T2c-1：schema 上下文作为**事务内首条语句**（与用户语句同一事务连接）。
             // PG 的 `SET search_path` 走 prepared 正常；MySQL 的 `USE` 走 prepared 会被拒
             // （1295）——由 `MySqlTransaction::query` 的文本协议路由兜底。应用失败如实报错
@@ -804,10 +801,12 @@ impl SqlService {
             match query_in_transaction_bounded(&self.manager, &tx_key, sql, effective_timeout)
                 .await
             {
-                TransactionBounded::Done(result) => result,
+                TransactionBounded::Done(result) => result.map(|r| (r, None)),
                 // 竞态兜底：刚判过还有、这会儿被别处提交/回滚了 → 回落普通路径
                 TransactionBounded::NoTransaction => {
-                    run_plain(&self.manager, &db, sql, effective_timeout, &conn_key).await
+                    run_plain(&self.manager, &db, sql, effective_timeout, &conn_key)
+                        .await
+                        .map(|r| (r, None))
                 }
                 TransactionBounded::TimedOut(timeout_ms) => {
                     tracing::warn!(
@@ -846,12 +845,73 @@ impl SqlService {
                 // 上下文真落上了才记（解绑发的恢复语句同样记：记为「默认」）
                 self.remember_schema(&tx_key, desired_schema);
             }
-            run_plain(&self.manager, &db, sql, effective_timeout, &conn_key).await
+            if is_dql {
+                // 【续取】`after_row > 0` 且不是「取全部」：先跳行、再取一页。
+                //
+                // 跳行有两条落法（**按驱动方言选，不靠猜**）：
+                // ① 方言认 `LIMIT/OFFSET`（四个内置驱动）→ 套窗口，服务端只算一页；
+                // ② 不认（SQL Server 走 JDBC/ODBC、插件方言未知）→ **客户端跳行**：
+                //    取 `offset + page` 行，再由引擎切掉前 `offset` 行
+                //    （同 DBeaver 的 `setMaxRows(offset+limit)` + 跳行）。
+                //    代价如实说：跳过的行客户端要收、服务端要算，但不会拼出语法错误。
+                let after_row_page = options
+                    .after_row
+                    .filter(|offset| *offset > 0)
+                    .filter(|_| !fetch_all)
+                    .map(|_| cap.unwrap_or(DEFAULT_FETCH_ROWS as u64) as usize);
+                let mut windowed: Option<WindowedSegment> = None;
+                let (fetch_sql, fetch_cap, client_skip) = match options.after_row {
+                    Some(offset) if after_row_page.is_some() => {
+                        let page = after_row_page.expect("filter 已保证有值");
+                        match continuation_plan(db.supports_offset_fetch(), sql, offset, page) {
+                            Continuation::Windowed(window) => {
+                                let text = window.sql.clone();
+                                windowed = Some(window);
+                                (text, Some(page as u64), None)
+                            }
+                            Continuation::ClientSideSkip => (
+                                sql.to_string(),
+                                Some(offset.saturating_add(page) as u64),
+                                Some((offset, page)),
+                            ),
+                            Continuation::Whole => (sql.to_string(), cap, None),
+                        }
+                    }
+                    _ => (sql.to_string(), cap, None),
+                };
+                let plain = run_plain_paged(
+                    &self.manager,
+                    &db,
+                    &fetch_sql,
+                    effective_timeout,
+                    &conn_key,
+                    fetch_cap,
+                )
+                .await;
+                // 包装不该泄漏到界面：续取报错按**用户原句**还原（位置 / 回显 SQL / 原因文本）
+                let plain = match windowed.as_ref() {
+                    Some(window) => unwrap_segment_error(plain, sql, window),
+                    None => plain,
+                };
+                plain.map(|(mut r, a)| {
+                    // 客户端跳行：把已取到的 `offset + page` 行切出这一段。
+                    // `Applied` 原样保留——它报的是**这次取数**的事实（取了多少、被
+                    // cap 截断与否），切行不改这些事实。
+                    if let Some((offset, page)) = client_skip {
+                        r.slice(offset, page);
+                    }
+                    (r, Some(a))
+                })
+            } else {
+                run_plain(&self.manager, &db, sql, effective_timeout, &conn_key)
+                    .await
+                    .map(|r| (r, None))
+            }
         };
 
         // 失败留痕：v1 只在成功时写历史，失败查询在历史里不可见（排障时无法回溯）
-        let mut result = match query_result {
-            Ok(result) => result,
+        let (mut result, applied_fact) = match query_result {
+            Ok(pair) => pair,
             Err(err) => {
                 if options.record_history {
                     self.record_history(
@@ -880,11 +940,19 @@ impl SqlService {
             let _ = query_cache.clear_by_connection(&conn_key).await;
         }
 
-        // 应用行数限制，防止内存溢出：全局上限与**环境行数策略**取小（原型 Tab2 行数上限）
-        let truncated = result.truncate(policies.row_cap(MAX_QUERY_ROWS)) > 0;
+        // 应用行数限制：paged 通道内部已按 `cap` 停止，`Applied.truncated` 就是
+        // 「还有更多没取」；老路径（事务 / 写 / 命中缓存）仍是「全取完再截」，语义同旧。
+        // `cap = None`（取全部）在这条路径上不截——它要的就是全部。
+        let truncated = match applied_fact {
+            Some(fact) => fact.truncated,
+            None => match cap {
+                Some(limit) => result.truncate(limit as usize) > 0,
+                None => false,
+            },
+        };
 
         // 将结果存入缓存（仅当启用缓存、非事务操作、会话不在事务中、且为 SELECT 查询时）
-        if options.use_cache && !options.use_transaction && is_dql && !in_transaction {
+        if options.use_cache && !options.fetch_all && !options.use_transaction && is_dql && !in_transaction {
             let connection_id = match conn_id.as_deref() {
                 Some(id) => id,
                 None => DEFAULT_CONN_KEY,
@@ -912,8 +980,7 @@ impl SqlService {
                 elapsed_ms,
                 None,
                 if is_dql {
-                    // 用方法而**不是字段**：native 驱动只填 Arrow `batches`，
-                    // `QueryResult.total_rows` 字段恒为 0（见架构 §12 #21）
+                    // 行数从载荷现算（S0a-2 起载荷唯一权威：行式数长度 / 列式累加批行数）
                     Some(result.total_rows() as u64)
                 } else {
                     None
@@ -938,6 +1005,7 @@ impl SqlService {
                 written: audit.writes_allow(),
                 environment: policies.environment.clone(),
             },
+            applied: applied_fact,
         })
     }
 
@@ -982,6 +1050,8 @@ impl SqlService {
                         truncated: false,
                         // 批处理路径不过策略、不写审计：如实标 false，不伪装成"已审计"
                         audit: AuditMark::default(),
+                        // 事务对象只有 `query`，没有分页通道
+                        applied: None,
                     });
                 }
                 Err(e) => {
@@ -1345,6 +1415,41 @@ async fn run_plain(
     result
 }
 
+/// 取数通道的普通路径（**带取消令牌与超时**）：逐页取到 `cap`，不再全量物化。
+///
+/// 与 [`run_plain`] 的区别只有取数方式：取消 / 超时 / 令牌登记完全同形。
+/// 取消粒度是「一页」——在途的一页不可中断（四个客户端库都没有中途取消口），
+/// 页与页之间检查令牌（`fetch_exec::fetch` 内）。
+async fn run_plain_paged(
+    manager: &Arc<ConnectionManager>,
+    db: &DynDatabase,
+    sql: &str,
+    timeout_ms: Option<u64>,
+    conn_key: &String,
+    cap: Option<u64>,
+) -> Result<(QueryResult, Applied), CoreError> {
+    let request_id = manager.new_request_id(conn_key);
+    let cancel_token = manager.create_cancel_token(&request_id, conn_key).await;
+    let outcome = if let Some(timeout_ms) = timeout_ms {
+        match tokio::time::timeout(
+            tokio::time::Duration::from_millis(timeout_ms),
+            crate::services::fetch_exec::fetch(db, sql, cap, cancel_token.clone()),
+        )
+        .await
+        {
+            Ok(inner_result) => inner_result,
+            Err(_elapsed) => {
+                cancel_token.cancel();
+                Err(query_timeout_error(sql, timeout_ms))
+            }
+        }
+    } else {
+        crate::services::fetch_exec::fetch(db, sql, cap, cancel_token).await
+    };
+    manager.remove_cancel_token(&request_id).await;
+    outcome.map(|out| (out.result, out.applied))
+}
+
 /// 当前 unix 毫秒时间戳（失败时给 0：界面只拿它减一下算时长，不做绝对时间展示）
 fn unix_ms_now() -> u64 {
     std::time::SystemTime::now()
@@ -1451,6 +1556,267 @@ mod tests {
         let _ = std::fs::remove_file(paths::temp_dir().join("engine-tx-timeout-test.db"));
     }
 
+    /// 【B3】只读非事务语句必须走取数通道（`execute_paged`），并带回 `Applied`；
+    /// 默认档位是 **500**（首屏 500），600 行的表因此报「还有更多」，而不是全取 600。
+    #[tokio::test]
+    async fn select_goes_through_paged_channel() {
+        use crate::driver::fetch::{Exhausted, LimitImpl};
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-paged-channel-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("分页通道单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        db.query("CREATE TABLE t (n INTEGER)")
+            .await
+            .expect("建表");
+        db.query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await
+        .expect("灌数据");
+
+        let service = SqlService::new(manager.clone());
+        let out = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t",
+                SqlExecuteOptions {
+                    record_history: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("查询");
+
+        assert_eq!(out.result.total_rows(), 500, "默认首屏 500 行");
+        assert_eq!(out.result.columns, vec!["n".to_string()], "表头来自第一页");
+        let applied = out.applied.expect("只读非事务语句必须走取数通道");
+        assert_eq!(applied.exhausted, Exhausted::No, "600 行表没取完");
+        assert_eq!(
+            applied.limit,
+            LimitImpl::ClientSideStop,
+            "SQLite 是客户端读到 500 行就停，不是服务端上限"
+        );
+        assert!(out.truncated, "还有 100 行没取，必须如实说「还有更多」");
+        assert_eq!(
+            applied.consistency,
+            crate::driver::fetch::Consistency::Moving,
+            "续取是重新执行 + 跳行：跨页可能因并发写入漂移，必须如实报"
+        );
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 「直接取全部」：同一个 600 行表，开了 `fetch_all` 就要 600 行、报到底。
+    ///
+    /// 这一条同时钉住「取全部不进查询缓存」的必要性：缓存命中会拿到 500 行那档，
+    /// 若还读缓存，用户选了取全部却只得到 500 行 —— 这就是失真。
+    #[tokio::test]
+    async fn fetch_all_takes_whole_result() {
+        use crate::driver::fetch::Exhausted;
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-fetch-all-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("取全部单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        db.query("CREATE TABLE t (n INTEGER)")
+            .await
+            .expect("建表");
+        db.query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await
+        .expect("灌数据");
+
+        let service = SqlService::new(manager.clone());
+        let out = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t",
+                SqlExecuteOptions {
+                    record_history: false,
+                    fetch_all: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("查询");
+
+        assert_eq!(out.result.total_rows(), 600, "取全部必须一行不少");
+        let applied = out.applied.expect("取全部也走取数通道");
+        assert_eq!(applied.exhausted, Exhausted::Yes);
+        assert!(!out.truncated, "取到底不算截断");
+        assert_eq!(
+            applied.consistency,
+            crate::driver::fetch::Consistency::Moving,
+            "两页以上必是多次 execute_paged：不能标 Stable"
+        );
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 【#7】方言能力位决定续取落法：认 `LIMIT/OFFSET` → 套窗口；不认 → 客户端跳行。
+    ///
+    /// 这条钉的是「**不靠猜**」：SQL Server 走 JDBC/ODBC 时不认 `LIMIT`，
+    /// 引擎不能再把 `SELECT * FROM (Q) … LIMIT n OFFSET m` 发过去。
+    #[test]
+    fn continuation_plan_respects_dialect_capability() {
+        let sql = "SELECT n FROM t";
+        match continuation_plan(true, sql, 500, 100) {
+            Continuation::Windowed(window) => {
+                let wrapped = &window.sql;
+                assert!(wrapped.contains("LIMIT 100"), "窗口必须带 LIMIT 100：{wrapped}");
+                assert!(
+                    wrapped.contains("OFFSET 500"),
+                    "窗口必须带 OFFSET 500：{wrapped}"
+                );
+                assert!(
+                    !window.body.is_empty(),
+                    "窗口要带原句坐标，续取报错才能还原到用户那句"
+                );
+            }
+            other => panic!("认方言时必须套窗口，实际 {other:?}"),
+        }
+        assert!(
+            matches!(
+                continuation_plan(false, sql, 500, 100),
+                Continuation::ClientSideSkip
+            ),
+            "方言不认窗口：退回客户端跳行，不发必然语法错误的 SQL"
+        );
+    }
+
+    /// 【#7】包不了的语句（元信息 / 非查询）不套窗口，也不落成客户端跳行。
+    #[test]
+    fn continuation_plan_keeps_whole_for_unwrappable_sql() {
+        assert!(matches!(
+            continuation_plan(true, "EXPLAIN SELECT 1", 10, 5),
+            Continuation::Whole
+        ));
+        assert!(matches!(
+            continuation_plan(false, "EXPLAIN SELECT 1", 10, 5),
+            Continuation::Whole
+        ));
+    }
+
+    /// 【续取】`after_row` = 已加载行数：跳过前 n 行再拿一页，末尾如实报到底。
+    ///
+    /// 钉住三件事：① 真的跳行了（600 行表首屏 500，续取只剩 100，而不是又给 500）；
+    /// ② 续取是重跑（`Moving`），不许标 Stable；③ `Some(0)` 与 `None` 等价。
+    #[tokio::test]
+    async fn after_row_continues_from_the_next_page() {
+        use crate::driver::fetch::{Consistency, Exhausted};
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-after-row-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("续取单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        db.query("CREATE TABLE t (n INTEGER)")
+            .await
+            .expect("建表");
+        db.query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 600) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await
+        .expect("灌数据");
+
+        let service = SqlService::new(manager.clone());
+
+        // 首屏：500 行，还有 100 行没取
+        let first = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                SqlExecuteOptions {
+                    record_history: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("首屏");
+        let first_applied = first.applied.expect("走取数通道");
+        assert_eq!(first.result.total_rows(), 500, "首屏 500");
+        assert_ne!(
+            first_applied.exhausted,
+            Exhausted::Yes,
+            "600 行只拿了 500，不许报到底"
+        );
+
+        // 续取：跳过前 500 行再拿一页 → 只剩最后 100 行
+        let next = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                SqlExecuteOptions {
+                    record_history: false,
+                    after_row: Some(500),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("续取");
+        let next_applied = next.applied.expect("续取也走取数通道");
+        assert_eq!(
+            next.result.total_rows(),
+            100,
+            "跳行没生效就会又给 500 行——这一行就是证据"
+        );
+        assert_eq!(next_applied.exhausted, Exhausted::Yes, "这一页就是到底");
+        assert!(!next.truncated, "取到底不算截断");
+        assert_eq!(
+            next_applied.consistency,
+            Consistency::Moving,
+            "续取是重跑 + 跳行：跨页可能漂移，不许标 Stable"
+        );
+
+        // 边界：`Some(0)` 与 `None` 等价（首屏），不是「续取 0 行」
+        let zero = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                SqlExecuteOptions {
+                    record_history: false,
+                    after_row: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("after_row=0");
+        assert_eq!(zero.result.total_rows(), 500, "跳过 0 行 != 续取");
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// 窗口包装：查询套上 `LIMIT/OFFSET`，尾分号与空白先去掉
     #[test]
     fn window_sql_wraps_queries_with_limit_and_offset() {
@@ -1532,7 +1898,7 @@ mod tests {
         // 先确认场景成立：包装确实把原句推后了（不然这条测试什么都没盯住）
         assert!(typo_at > 0, "原句不在包装的开头");
 
-        let mapped =
+        let mapped: Result<(), CoreError> =
             unwrap_segment_error(Err(query_error_at(&window.sql, typo_at)), original, &window);
         let Err(CoreError::Database(err)) = mapped else {
             panic!("应当仍是查询错误");
@@ -1550,7 +1916,7 @@ mod tests {
 
         // 位置落在包装上（`AS rds_segment` 那一带）→ 不给位置（给错位置比不给更糟）
         let tail = window.sql.find("AS rds_segment").expect("有别名");
-        let tailed =
+        let tailed: Result<(), CoreError> =
             unwrap_segment_error(Err(query_error_at(&window.sql, tail)), original, &window);
         assert!(
             matches!(
@@ -1565,7 +1931,7 @@ mod tests {
         let indented = "   SELECT no_such_column_xyz FROM t";
         let window = window_segment(indented, 10, 0).expect("能分段");
         let typo_at = window.sql.find("no_such_column_xyz").expect("有");
-        let mapped =
+        let mapped: Result<(), CoreError> =
             unwrap_segment_error(Err(query_error_at(&window.sql, typo_at)), indented, &window);
         let Err(CoreError::Database(err)) = mapped else {
             panic!("应当仍是查询错误");
@@ -1581,7 +1947,7 @@ mod tests {
         );
 
         // 不是查询错误就原样放行（位置平移到别的错误域上就是胡乱改）
-        let untouched = unwrap_segment_error(
+        let untouched: Result<(), CoreError> = unwrap_segment_error(
             Err(CoreError::database(DatabaseError::TableNotFound {
                 table: "t".to_string(),
             })),
@@ -1830,6 +2196,7 @@ mod tests {
             elapsed_ms: 42,
             truncated: false,
             audit: AuditMark::default(),
+            applied: None,
         };
         assert_eq!(result.elapsed_ms, 42);
         assert!(!result.truncated);

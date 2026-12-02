@@ -15,25 +15,56 @@
 
 use std::rc::Rc;
 
-use editor_model::ids::DocumentId;
+use editor_model::command::SpecView;
+use editor_model::ids::{DocumentId, LangId};
+use editor_model::lang::registry::LangRegistry;
 use editor_model::lang::LangProfile;
 use editor_model::readonly::ReadOnly;
 use editor_model::recovery::SavedDoc;
+use editor_model::spec::mode::Mode;
+use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
-use super::{dispatch, EditorPanel};
-use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, BodyEvent};
-use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
-use crate::chrome::toolbar;
+use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
+use crate::chrome::{
+    template_picker, toolbar, toolbar_customize, toolbar_right, DialectChoice, TemplateRow,
+};
 use crate::commands;
-use crate::dialogs::bookmark_note;
+use crate::panel::{dispatch, EditorPanel};
+
+/// 状态栏这一屏的 View 侧装配（`status()` / 三段摆放）——拆出去只为过规模上限
+mod status;
+
+/// 书签说明与 gutter 投影——同理由拆出（刀 4 加模式外壳后主文件触到 1200 行硬拦）
+mod bookmarks;
+
+/// 工具栏整条装配（前置固定区 / 可滚段区 / 右簇 / 定制入口）——同理由拆出（刀 4 修正再加
+/// 三颗固定前置后主文件再次触到 1200 行硬拦）
+mod toolbar_chrome;
+
+/// 方言这一轴（注入表 / 换方言 / 请求预览 / 收起 / 转译确认）——刀 6/6b 长出五步后主文件到
+/// 1197 行，同理由拆出
+mod dialect;
+
+/// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
+///
+/// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
+/// 拼接动态值会让"哪些命令存在"变成运行期字符串，测试与谓词表都失去可枚举性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCommandArgs {
+    /// 状态栏点了另一个方言（刀 6b）：宿主据此开预览窗，确认后才换方言
+    ///
+    /// `from` 是点击前的方言（`None` = 尚未定过，由宿主按便携层 / 连接方言补）；
+    /// `to` 是用户点的那一项。两个值都带出来，宿主不必回读视图（那里正在可变借用）。
+    TranslateTo { from: Option<String>, to: String },
+}
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
 ///
@@ -43,10 +74,21 @@ use crate::dialogs::bookmark_note;
 #[derive(Debug, Clone)]
 pub struct HostCommand {
     pub tag: &'static str,
+    /// 少数命令需要的定向参数（目前只有 `sql.translate.to` 带方言）
+    pub args: Option<HostCommandArgs>,
     /// 面板当前文本
     pub text: String,
-    /// 内核光标偏移表（`[cursor, anchor, ..]`，至少一项；出口据此判选区与所在语句）
+    /// 内核光标偏移表（**每个 selection 一个游标**，活动在前，至少一项）
+    ///
+    /// 注意：这是游标位置，**不含锚点**——多光标时能区分出"几个游标"，但判不出
+    /// "选中了哪一段"。选区要看 [`HostCommand::selection`]。
     pub offsets: Vec<usize>,
+    /// 面板当前的选区（字节 `[start, end)`；`None` = 只有光标）
+    ///
+    /// 由 `EditorBody::selection_offsets` 直接取内核的 `selected_range`：`offsets` 那套
+    /// 只给游标，靠它拼不出选区（M7-F-4a 实测：单光标时偏移表只有一项，`[cursor, anchor]`
+    /// 的旧注释与实现不符）。执行入口的「选区优先」「执行选区」都读这一项。
+    pub selection: Option<(usize, usize)>,
 }
 
 /// 命令出口：工具栏每格按下后把动作交给宿主（M5-4 的键位层复用同一个出口）
@@ -74,7 +116,8 @@ pub enum Landing {
 /// 视图只翻自己的面板快照，不同步落盘、不进 I/O）
 pub type ChangeSink = Rc<dyn Fn(&DocumentId, &mut Window, &mut App)>;
 
-/// 面板对外事件：宿主**唯一**的订阅源，三个变体与旧宿主 `EditorHostEvent` 一一对应。
+/// 面板对外事件：宿主**唯一**的订阅源。前三者与旧宿主 `EditorHostEvent` 一一对应；
+/// `LanguageChanged` 是刀 3 新增的落盘信号（旧栈把语言当视图态，没有对应事件）。
 ///
 /// 为什么要事件而不是让宿主自己轮询：宿主（workbench）按门禁不许 import 编辑器 crate，
 /// 拿不到 `Entity<EditorView>` 的类型，只有 app 侧的 adapter 认识它。adapter 在这里订阅、
@@ -97,6 +140,33 @@ pub enum EditorViewEvent {
     /// 只在**进入联邦**那一下发；重复切换不重发（"用户关掉之后不再抢回来"由宿主判定，
     /// 面板只报告"这次切的是联邦"）。
     FederatedChannelActivated,
+    /// 用户换了文档的解读语言（刀 3）。
+    ///
+    /// 语言是宿主要落盘的事实（便携层 `DocMeta.language`）：事件把语言一并带出，
+    /// 宿主不必回来再问一次；落盘失败不影响本会话已经切好的渲染（语言只决定"怎么读"）。
+    LanguageChanged {
+        document: DocumentId,
+        lang: LangId,
+    },
+    /// 用户换了运行期模式（刀 4：通用 / SQL / 分析）。
+    ///
+    /// 模式只说明"外壳该长什么样"；**执行绑定怎么动**是宿主的事：切到 SQL 要按便携层
+    /// `DocMeta.binding` 指纹重连，切到通用 / 分析要解绑（共识 §5「模式 → 绑定」）。
+    /// 所以事件只带模式，不带连接 id——宿主自己去连接池匹配，面板不查池。
+    ///
+    /// 按 A 口径（共识 §7 待定项默认）模式**不落盘**：本会话切过的形态，重开按扩展名回原样。
+    ModeChanged {
+        document: DocumentId,
+        mode: Mode,
+    },
+    /// 用户换了文档方言（A2：语言 `sql` 下的写法，如 `postgres` → `athena`）。
+    ///
+    /// 方言是宿主要落盘的事实（便携层 `DocMeta.dialect`）；本会话的解析口径与状态栏
+    /// 文案同步完成，落盘失败不回滚（只影响下次打开）。事件带 slug，宿主不必回来再问。
+    DialectChanged {
+        document: DocumentId,
+        dialect: String,
+    },
 }
 
 /// 文档面板的渲染态
@@ -104,8 +174,20 @@ pub struct EditorView {
     panel: EditorPanel,
     body: Entity<EditorBody>,
     focus: FocusHandle,
+    /// 这份文档的语言档案（状态栏语言段直接读它的展示名，
+    /// 不再回注册表查一次：同一份档案在 `new` 时已经确定了）
+    profile: &'static LangProfile,
     sink: Option<CommandSink>,
     on_change: Option<ChangeSink>,
+    /// 宿主注入的模板表（空 = 工具栏「插入模板」置灰；本层不查存储）
+    templates: Vec<TemplateRow>,
+    /// 模板选择器是否展开（受控 `Popover`：菜单 / 键位那条路径也要能开它）
+    template_picker_open: bool,
+    /// 文档方言（A2：宿主注入；`None` = 非 SQL 文档或尚未确定，此时状态栏不摆方言段）
+    dialect: Option<DialectChoice>,
+    /// 选择器可列的全部方言（宿主把 `SqlDialect::ALL` + `community()` 折好注入：
+    /// 前 18 项可点、后 12 项置灰；本层不生成、不排序）
+    dialects: Vec<DialectChoice>,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -144,8 +226,13 @@ impl EditorView {
             panel,
             body,
             focus: cx.focus_handle(),
+            profile,
             sink: None,
             on_change: None,
+            templates: Vec::new(),
+            template_picker_open: false,
+            dialect: None,
+            dialects: Vec::new(),
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
@@ -170,11 +257,125 @@ impl EditorView {
         self.panel.set_dirty(dirty);
     }
 
+    /// 当前会话快照（执行目标 / 通道 / schema；宿主与测试读口——解绑后这里立刻变 `None`）
+    pub fn session(&self) -> &crate::panel::SessionView {
+        self.panel.session()
+    }
+
+    /// 当前面板快照（形状 / 语言 / 能力位；宿主断言外壳形态与测试读口用）
+    pub fn spec(&self) -> SpecView {
+        self.panel.spec()
+    }
+
+    /// 当前语言档案（状态栏语言段与测试读口；切语言后由本对象自己更新的那一份）
+    pub fn profile(&self) -> &'static LangProfile {
+        self.profile
+    }
+
+    /// 当前语言 id（宿主落盘 / 测试断言用；与 `profile().id` 同值）
+    pub fn language(&self) -> LangId {
+        self.panel.language()
+    }
+
+    /// 换语言：面板快照 + 正文档案一起换，然后发事件。
+    ///
+    /// 这是视图层换语言的**唯一落点**（语言选择器、键位、宿主回写都走它）：
+    /// - 档案查不到 → 不动（不兜底成纯文本，免得把"名字写错"悄悄变成"换成纯文本"）；
+    /// - 同档案 → 不动（重复点当前语言不该整篇重排、丢折叠状态）；
+    /// - 换档只碰渲染（着色 / 折叠 / 缩进 / 命令谓词），文本与撤销栈全在内核里，不重开文档。
+    ///
+    /// 事件里的语言是**宿主落盘要用的那一份**（`DocMeta.language`），不是让宿主回来再读视图。
+    pub fn set_language(&mut self, lang: LangId, cx: &mut Context<Self>) -> bool {
+        let Some(profile) = LangRegistry::new().get(lang) else {
+            return false;
+        };
+        if self.profile.id == profile.id {
+            return false;
+        }
+        self.panel.set_language(profile);
+        self.body.update(cx, |body, body_cx| {
+            body.set_profile(profile, body_cx);
+        });
+        self.profile = profile;
+        cx.emit(EditorViewEvent::LanguageChanged {
+            document: self.panel.document_id().clone(),
+            lang,
+        });
+        // 状态栏语言段 / 命令谓词都按新档案出文案：沿用"面板可观察状态变了"这条通道
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
+    /// 回写"绑定连接在不在事务里"（刀 9）：换会话快照里那一位，状态栏 TX 段与
+    /// 工具栏「事务」格开关态一起重算。
+    ///
+    /// 事务动作的**唯一落点**在宿主（`ConnectionPort::begin/commit_transaction` 成功后调本方法）：
+    /// ui 不自己推状态、也不在渲染路径连库。同值 → `false`（不重绘，避免无意义刷新）。
+    pub fn set_in_transaction(&mut self, in_transaction: bool, cx: &mut Context<Self>) -> bool {
+        if self.panel.session().in_transaction() == in_transaction {
+            return false;
+        }
+        let session = self.panel.session().clone().with_in_transaction(in_transaction);
+        self.panel.bind_session(session);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
+    /// 当前运行期模式（状态栏模式段 / 模式选择器读口）
+    ///
+    /// 与 [`Self::language`] 是两条独立的轴：模式决定外壳（工具栏槽 / 结果区 / 单元容器），
+    /// 语言决定怎么读（着色 / 折叠 / 注释 / 运行候选）。
+    pub fn mode(&self) -> Mode {
+        self.panel.mode()
+    }
+
+    /// 换运行期模式：只改**外壳**（形态位 + 渲染），语言、文本、撤销栈一律不动。
+    ///
+    /// 这是视图层切模式的唯一落点（模式指示器 / 键位 / 宿主回写都走它）：
+    /// - 同模式 → `false`（重复点当前模式不该整篇重排）；
+    /// - 切到分析 → 形态位变 `Cells`（全文就是**一个**单元，不另存为、不拆多单元，共识 §7.1）；
+    /// - 执行绑定**不在本层动**：宿主订阅 [`EditorViewEvent::ModeChanged`] 后解绑或按
+    ///   `DocMeta.binding` 指纹重连（面板不查连接池）。
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
+        if !self.panel.set_mode(mode) {
+            return false;
+        }
+        cx.emit(EditorViewEvent::ModeChanged {
+            document: self.panel.document_id().clone(),
+            mode,
+        });
+        // 状态栏模式段 / 工具栏槽显隐 / 命令谓词都按新形态出结果：走"面板可观察状态变了"通道
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
+    /// 宿主回写会话快照（模式切换后解绑 / 重连落到视图上：状态栏中段与右簇都要跟着变）
+    ///
+    /// 与 [`Self::set_lock`] 同一条纪律：事实由宿主给，本层只翻快照并重绘，不查连接池。
+    pub fn bind_session(&mut self, session: crate::panel::SessionView, cx: &mut Context<Self>) {
+        self.panel.bind_session(session);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+    }
+
     /// 宿主回写锁快照（项目开关 / 连接策略变化时推过来）
     ///
     /// 面板快照与**内核只读位**必须一起走：只翻快照不翻内核，正文照样能敲字，
     /// 状态栏又已经写着"只读"——那是最糟的一种不一致。变化才发事件与重绘（每帧调也不会抖动）。
+    ///
+    /// `user` 一维**按位合并**：它是用户自己在工具栏上切的那一下（[`Self::toggle_user_lock`]），
+    /// 宿主推快照时并不认识这一维，整份覆盖会把刚点下的 roLock 悄悄抹掉。
     pub fn set_lock(&mut self, lock: ReadOnly, cx: &mut Context<Self>) {
+        // 宿主快照不带 `user` 维（它不认识工具栏那个开关）：按位合并，保住用户自己的那一下
+        let merged = lock.with_user(self.panel.lock().user);
+        self.apply_lock(merged, cx);
+    }
+
+    /// 把一份**完整**锁快照落到面板与内核（内部唯一落点，不做 `user` 合并）
+    fn apply_lock(&mut self, lock: ReadOnly, cx: &mut Context<Self>) {
         if !self.panel.set_lock(lock) {
             return;
         }
@@ -185,6 +386,21 @@ impl EditorView {
         cx.notify();
     }
 
+    /// 用户只读开关（工具栏 roLock）：只翻 `user` 一维，其余锁原样保留
+    ///
+    /// 语义是"我现在只想看"：不改文档身份、不改项目锁；再点一下回到可编辑。
+    /// 走 `apply_lock` 而不是 `set_lock`——后者的合并会把这个刚翻的值当"宿主不认识的那一维"
+    /// 用旧值盖回去，点一下就成了空转。
+    pub fn toggle_user_lock(&mut self, cx: &mut Context<Self>) {
+        let lock = self.panel.lock();
+        self.apply_lock(lock.with_user(!lock.user), cx);
+    }
+
+    /// 用户是否手动切成了只读（工具栏 roLock 的按下态）
+    pub fn user_locked(&self) -> bool {
+        self.panel.lock().user
+    }
+
     /// 注入命令出口（重复注入以后一次为准）
     pub fn with_command_sink(
         mut self,
@@ -192,6 +408,60 @@ impl EditorView {
     ) -> Self {
         self.sink = Some(Rc::new(sink));
         self
+    }
+
+    /// 宿主注入模板表（`EditorPanel::new` 之后、首帧之前调一次；重复注入以后一次为准）
+    ///
+    /// 模板来自全局库（`store::persistence::sql_template_store`），由 app 侧宿主读出后交进来：
+    /// 编辑器 UI crate 不依赖 store（门禁 ②），也不该自己开库连接。
+    pub fn set_templates(&mut self, rows: Vec<TemplateRow>, cx: &mut Context<Self>) {
+        if self.templates == rows {
+            return;
+        }
+        self.templates = rows;
+        cx.notify();
+    }
+
+    /// 宿主注入的模板表（渲染侧只读）
+    pub fn templates(&self) -> &[TemplateRow] {
+        &self.templates
+    }
+
+    /// 模板选择器是否展开
+    pub fn template_picker_open(&self) -> bool {
+        self.template_picker_open
+    }
+
+    /// 记下选择器的开关态（受控 `Popover` 的 `on_open_change` 回写到这）
+    pub fn set_template_picker_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.template_picker_open == open {
+            return;
+        }
+        self.template_picker_open = open;
+        cx.notify();
+    }
+
+    /// 把一条模板正文插到光标处，并选中 `{table}` 占位符（旧库 `insert_template` 同语义）
+    ///
+    /// 只读拦截放在这一层：谓词置灰只是第一道（`editable` 是装配时算的），菜单 / 键位 /
+    /// 并发改锁都可能让"按下时"与"装配谓词时"不是同一个状态，最终写不写以这里为准。
+    pub fn insert_template(&mut self, content: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_template_picker_open(false, cx);
+        if self.panel.read_only() {
+            return;
+        }
+        let state = self.body.read(cx).state().clone();
+        let start = state.read(cx).cursor();
+        state.update(cx, |state, cx| {
+            state.insert(content.to_string(), window, cx);
+            // 内核 `insert` 把光标移到插入末尾；占位符按「插入起点 + 字符偏移」重算后选中，
+            // 用户接着打字就顶掉 `{table}`
+            if let Some((from, to)) = template_picker::placeholder_range(content) {
+                state.set_selected_range(start + from..start + to, cx);
+            }
+        });
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
     }
 
     pub fn panel(&self) -> &EditorPanel {
@@ -205,6 +475,15 @@ impl EditorView {
 
     pub fn body(&self) -> &Entity<EditorBody> {
         &self.body
+    }
+
+    /// 内核编辑实体（宿主注册语言服务供给层时唯一需要的句柄）
+    ///
+    /// 本层自己不装 provider：返回类型与 provider trait 都是 `lsp_types` 口径，按门禁 ②
+    /// （ui 只依赖 `editor_model + gpui-kit`）不在这里引。宿主拿到实体后经
+    /// `EditorState::lsp_mut()` 装配，本层只负责把句柄交出去。
+    pub fn editor_state(&self, cx: &App) -> Entity<EditorState> {
+        self.body.read(cx).state().clone()
     }
 
     /// 面板自己的焦点句柄（Dock 激活时先落到这里；正文内核另有句柄）
@@ -222,9 +501,32 @@ impl EditorView {
     }
 
     /// 程序化写入（打开文件 / 追加 SQL 落地的入口）
+    ///
+    /// 清撤销栈（"装载一份新文本"）；用户动作（格式化 / 方言转译确认）走
+    /// [`Self::replace_text_keeping_undo`]。
     pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.body.update(cx, |body, cx| body.set_text(text, window, cx));
         cx.notify();
+    }
+
+    /// 整篇替换但保留撤销历史（转译确认这类"用户动作"要能一次 `Ctrl+Z` 退回）
+    ///
+    /// 只读拦截放在这一层（与 `insert_template` 同口径）：谓词置灰是第一道，按下那一刻的
+    /// 真值以这里为准——写不进就把 `false` 交回去，宿主据此报"只读"而不是静默丢弃。
+    pub fn replace_text_keeping_undo(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panel.read_only() {
+            return false;
+        }
+        self.body
+            .update(cx, |body, cx| body.replace_text(text, window, cx));
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
     }
 
     /// 换一批诊断（宿主泵算好之后**唯一**落地口：波浪线与状态栏摘要同时换）
@@ -301,8 +603,7 @@ impl EditorView {
     /// [`Self::set_channel`] 回写。
     ///
     /// 工具栏布局落的是**视图偏好**（谁改都不影响语句在哪跑），因此可以按快照直接落；
-    /// 但它的渲染消费点还没接（`chrome/toolbar.rs` 出的是文档命令的默认序，与 `ToolbarLayout`
-    /// 的 12 项执行簇目录不同源），所以"恢复了却看不出变化"是当前已知的中间态。
+    /// 渲染消费点已接（`chrome/toolbar.rs::build` 读它出段），落下来画面就跟着变。
     ///
     /// 偏移一律经 [`SavedDoc::fitted`] 钩到**本次写入的文本**长度上：会话内容可能被外部改短，
     /// 不钳会让内核收到越界位置。
@@ -373,8 +674,45 @@ impl EditorView {
     }
 
     /// 当前工具栏布局（落盘与会话恢复读这一份）
-    pub fn toolbar_layout(&self) -> &editor_model::toolbar::ToolbarLayout {
+    pub fn toolbar_layout(&self) -> &ToolbarLayout {
         self.panel.toolbar_layout()
+    }
+
+    /// 自定义面板发出的一次布局改动：改面板状态 → 通知宿主 → 出帧
+    ///
+    /// 回调只经这一个入口（渲染侧按行挂 [`toolbar_customize::ToolbarOp`]）：布局是视图偏好，
+    /// 改完要落进 `SavedDoc.toolbar`（宿主在快照里 `toolbar_layout().encode()` 现取），所以
+    /// 真变了才发 `StatusChanged`；没变化（边缘移动 / 隐藏固定项）也 `notify`，让控件回弹到实际态。
+    pub fn apply_toolbar_op(
+        &mut self,
+        op: toolbar_customize::ToolbarOp,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use toolbar_customize::ToolbarOp;
+        let changed = match op {
+            ToolbarOp::SetVisible { id, on } => self.panel.set_toolbar_visible(id, on),
+            ToolbarOp::MoveItem { id, dir } => self.panel.move_toolbar_item(id, dir),
+            ToolbarOp::MoveGroup { head, dir } => self.panel.move_toolbar_group(head, dir),
+            ToolbarOp::ToggleCollapsed { head } => {
+                self.panel.toggle_toolbar_collapsed(head);
+                true
+            }
+            ToolbarOp::InsertSeparator => {
+                self.panel.insert_toolbar_separator();
+                true
+            }
+            ToolbarOp::MoveSeparator { slot, dir } => self.panel.move_toolbar_separator(slot, dir),
+            ToolbarOp::RemoveSeparator { slot } => self.panel.remove_toolbar_separator(slot),
+            ToolbarOp::Reset => {
+                self.panel.reset_toolbar();
+                true
+            }
+        };
+        if changed {
+            cx.emit(EditorViewEvent::StatusChanged);
+        }
+        cx.notify();
+        changed
     }
 
     /// 已注入的命令出口（宿主可取出复用；未注入为 `None`）
@@ -451,6 +789,12 @@ impl EditorView {
                 }
                 _ => Landing::Unwired,
             },
+            // 视图就地能力在**本层**落地：模板选择器要 `&mut Window` 与弹层，
+            // 宿主既拿不到锚点也不该管"哪一条模板插在哪"
+            Route::View(ViewAction::InsertTemplate) => {
+                self.set_template_picker_open(true, cx);
+                Landing::Done
+            }
             Route::Host => match self.sink.clone() {
                 Some(sink) => {
                     // 【C6e】发起执行先摘掉上一份审计徽标：上一条语句的「已记入审计」不能留在
@@ -460,8 +804,10 @@ impl EditorView {
                     }
                     let command = HostCommand {
                         tag,
+                        args: None,
                         text: self.text(cx),
                         offsets: self.body.read(cx).cursor_offsets(cx),
+                        selection: self.body.read(cx).selection_offsets(cx),
                     };
                     sink(command, window, cx);
                     Landing::Host
@@ -487,38 +833,6 @@ impl EditorView {
         self.panel.audit()
     }
 
-    /// 落一条书签说明：对话框「保存」与测试共用**同一个**入口（行号 **0 起**）。
-    ///
-    /// 返回是否真的写了。无改动 / 超长（`MAX_CHARS`）/ "本来就没有说明又清空一遍"，都算没写，
-    /// 面板状态一动不动——点保存不该凭空造出一个空说明。校验与定稿全在
-    /// [`bookmark_note::Note`]，本层不重复判长度、不自己截断。
-    ///
-    /// 落状态后自己同步 gutter（与 `nav.toggle-bookmark` 分支同一条纪律：状态是权威、
-    /// 记号是它的投影，投影只在落状态这一处更新，别让调用方记得再画一次）。
-    pub fn apply_bookmark_note(
-        &mut self,
-        line: usize,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let initial = self
-            .panel
-            .state()
-            .bookmark_note(line)
-            .unwrap_or_default()
-            .to_string();
-        // `Note` 的行号口径是「界面上看得见的行号」（1 起，`title()` 直接印出来），这里换算一次
-        let mut note = bookmark_note::Note::new(line.saturating_add(1), initial);
-        note.set_draft(text);
-        let Some(label) = note.apply() else {
-            return false;
-        };
-        self.panel.state_mut().set_bookmark_note(line, Some(label));
-        self.sync_bookmarks(cx);
-        cx.emit(EditorViewEvent::StatusChanged);
-        true
-    }
-
     /// 报告一次执行失败（宿主订阅后弹全局错误通知；本层不弹、不吞）。
     ///
     /// 调用方：app 侧的执行泵（`editor_exec_pump` 已把失败收进 `Pumped.failures`），
@@ -536,192 +850,152 @@ impl EditorView {
         cx.emit(EditorViewEvent::FederatedChannelActivated);
     }
 
-    /// 给某行（**0 起**）弹书签说明输入框。
-    ///
-    /// 输入实体必须在**开窗前**建好：`window.open_dialog` 的 builder 每次重绘都会重跑，
-    /// 在 builder 里 `cx.new` 会一帧造一个实体。预填 = 该行现有说明；没有说明就是空框
-    /// （旧实现填「行号文本」是为了 sidecar 的 label 字段非空，新栈用 `Option` 表达同一件事）。
-    fn open_bookmark_note_dialog(&self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::button::ButtonVariant;
-        use gpui_kit::component::dialog::DialogFooter;
-        use gpui_kit::component::input::{Input, InputState};
-        use gpui_kit::component::{Sizable as _, WindowExt as _};
-
-        let initial = self
-            .panel
-            .state()
-            .bookmark_note(line)
-            .unwrap_or_default()
-            .to_string();
-        let line_1 = line.saturating_add(1);
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
-            state.set_value(initial, window, cx);
-            state
-        });
-        let entity = cx.entity();
-
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let muted = cx.theme().colors.muted_foreground;
-            let body = div()
-                .v_flex()
-                .w_full()
-                .gap_2()
-                .child(div().text_xs().text_color(muted).child(format!(
-                    "第 {line_1} 行 · 写一句为什么记在这里（最多 {} 字）",
-                    bookmark_note::MAX_CHARS
-                )))
-                .child(Input::new(&input));
-
-            let cancel = Button::new("editor-bookmark-note-cancel")
-                .with_variant(ButtonVariant::Ghost)
-                .small()
-                .label("取消")
-                .on_click(|_, window, cx| window.close_dialog(cx));
-            let save = Button::new("editor-bookmark-note-save")
-                .with_variant(ButtonVariant::Primary)
-                .small()
-                .label("保存")
-                .on_click({
-                    let entity = entity.clone();
-                    let input = input.clone();
-                    move |_, window, cx| {
-                        // `read` 只要 `&App`：显式重借用，别让同一个 `cx` 被推断成不可变的
-                        let text = input.read(&*cx).value().to_string();
-                        window.close_dialog(cx);
-                        entity.update(cx, |this, this_cx| {
-                            // 无改动时 `apply` 只返回 false，不必刷新；有改动它会自己同步 gutter
-                            this.apply_bookmark_note(line, &text, this_cx);
-                            this_cx.notify();
-                        });
-                    }
-                });
-
-            dialog
-                .title(format!("书签说明 · 第 {line_1} 行"))
-                .child(body)
-                .footer(DialogFooter::new().child(cancel).child(save))
-        });
-    }
-
-    /// 把面板的书签集合画到 gutter（颜色取主题 accent Token，本层不造色）
-    fn sync_bookmarks(&mut self, cx: &mut Context<Self>) {
-        let lines: Vec<usize> = self.panel.state().bookmarks().iter().copied().collect();
-        // 没装主题全局（headless 测试）时取不到 Token：这一帧就不画，而不是崩——
-        // 书签本身在面板状态里，装到有主题的界面时下一次同步自然补上
-        let Some(color) = cx.try_global::<Theme>().map(|theme| theme.colors.accent) else {
-            return;
-        };
-        self.body
-            .update(cx, |body, body_cx| body.set_bookmarks(&lines, color, body_cx));
-    }
-
     /// 走一遍命令出口（与工具栏回调同一个函数：测试可断言"按下会发命令"）
     pub fn fire(&self, tag: &'static str, window: &mut Window, cx: &mut App) {
         if let Some(sink) = &self.sink {
             let command = HostCommand {
                 tag,
+                args: None,
                 text: self.text(cx),
                 offsets: self.body.read(cx).cursor_offsets(cx),
+                selection: self.body.read(cx).selection_offsets(cx),
             };
             sink(command, window, cx);
         }
     }
 
-    /// 本帧工具栏（判据与文案全来自 `chrome::toolbar`，本层只摆位）
-    pub fn toolbar(&self) -> toolbar::ToolbarModel {
+    /// 本帧工具栏（顺序 / 可见性 / 分组来自面板的布局，文案与判据来自命令表；本层只摆位）
+    ///
+    /// 书签态按**光标所在行**取（与 gutter 打点同一份 `PanelState::bookmarks`）：
+    /// 传死值会让「切换书签」永远是抬起态，按下与否跟光标脱钩。
+    pub fn toolbar(&self, cx: &App) -> toolbar::ToolbarModel {
         let ui = dispatch::ui_state(&self.panel);
-        toolbar::build(&self.panel.spec(), &ui, false, self.panel.lsp_enabled())
+        let bookmarked = self.panel.state().has_bookmark(self.cursor_position(cx).0);
+        toolbar::build(
+            &self.panel.spec(),
+            &ui,
+            bookmarked,
+            self.panel.lsp_enabled(),
+            self.panel.toolbar_layout(),
+            self.templates.len(),
+        )
     }
 
-    /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
-    pub fn status(&self, cx: &App) -> status_bar::StatusBarModel {
-        let spec = self.panel.spec();
-        let selections = self.body.read(cx).cursor_offsets(cx).len();
-        let (line, column) = self.cursor_position(cx);
-        // 诊断摘要与波浪线同一份数据（`EditorBody::set_diagnostics` 的视图副本），不另算
-        let diagnostics = self.body.read(cx).diagnostic_summary();
-        status_bar::build(&status_bar::Input {
-            title: self.panel.title(),
-            dirty: self.panel.dirty(),
-            lock: self.panel.lock(),
-            tier: self.panel.doc().tier(),
-            shape: spec.shape,
-            exec: self.panel.session().backend(),
-            channel: self
-                .panel
-                .session()
-                .backend()
-                .map(|_| self.panel.session().channel()),
-            // schema 是文档绑定的事实，与是否绑定执行器无关（只读文档也能显示它）
-            schema: self.panel.session().schema(),
-            lsp: self.panel.lsp_enabled().then_some("语言服务"),
-            lsp_ready: self.panel.lsp_active(),
-            audit: self.panel.audit(),
-            cursor: Some(CursorSpot {
-                line: (line as u32).saturating_add(1),
-                column: (column as u32).saturating_add(1),
-            }),
-            selections,
-            diagnostics: Some(&diagnostics),
-        })
+    /// 自定义工具栏：`···` 按钮 + 设置面板（行投影与挂事件见 `chrome::toolbar_customize`）
+    fn render_toolbar_customize(&self, cx: &mut Context<Self>) -> AnyElement {
+        toolbar_customize::render(cx.entity())
     }
-}
 
-/// 色调 → 主题色（不造色：`Tone` 五档一一对应主题字段）
-fn tone_color(tone: Tone, theme: &Theme) -> Hsla {    let colors = &theme.colors;
-    match tone {
-        Tone::Normal => colors.foreground,
-        Tone::Muted => colors.muted_foreground,
-        Tone::Success => colors.success,
-        Tone::Warning => colors.warning,
-        Tone::Danger => colors.danger,
+    /// 本帧右对齐簇（通道 / 连接 / 只读开关的文案与按下态）
+    ///
+    /// 三格的事实来源全是会话绑定与锁快照：本层不查连接池、不问存储。
+    /// `···` 不在这里——它是视图偏好入口，渲染上固定在最右、不随簇移动。
+    pub fn right_cluster(&self) -> toolbar_right::RightCluster {
+        let session = self.panel.session();
+        toolbar_right::build(
+            session.exec(),
+            // 没有执行器时不提通道（"在哪跑"要有执行器才有意义）
+            session.backend().map(|_| session.channel()),
+            session.schema(),
+            self.user_locked(),
+        )
+    }
+
+    /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）
+    ///
+    /// 展开段与折叠段的组首都用它：折叠只改变"摆在哪"，不另立一条点击路径。
+    pub(super) fn command_button(entry: &toolbar::Entry, entity: Entity<Self>) -> Button {
+        let action = entry.action;
+        Button::new(format!("editor-command-{}", entry.id.as_str()))
+            .label(entry.title)
+            .ghost()
+            .toggled(entry.toggled)
+            .disabled(!entry.enabled)
+            .on_click(move |_, window, cx| {
+                entity.update(cx, |this, this_cx| {
+                    this.handle(action, window, this_cx);
+                });
+            })
+    }
+
+    /// 状态栏三段（左 / 中 / 右）摆成 `StatusBar`；装配（`status()`）与逐段渲染都在 `status.rs`，
+    /// 本文件只负责把它挂进布局
+    fn status_bar(
+        &self,
+        status: &crate::chrome::status_bar::StatusBarModel,
+        theme: &Theme,
+        entity: Entity<Self>,
+    ) -> StatusBar {
+        self.status_bar_parts(status, theme, entity)
     }
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.toolbar();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.toolbar(cx);
+        let cluster = self.right_cluster();
         let status = self.status(cx);
+        // 自定义入口要 `&mut Context`（trigger 里挂实体），先于 `cx.theme()` 的不可变借用算好
+        let customize = self.render_toolbar_customize(cx);
+        // 工具栏横向滚动句柄：与旧栈同用窗口级 keyed state，重绘之间不重置偏移
+        let scroll_handle: ScrollHandle = window
+            .use_keyed_state("editor-toolbar-scroll", cx, |_, _| ScrollHandle::default())
+            .read(cx)
+            .clone();
         let theme = cx.theme();
         let entity = cx.entity();
 
-        let mut toolbar = Toolbar::new("editor-toolbar");
-        for group in model.groups() {
-            let mut row = ToolbarGroup::new(format!("editor-toolbar-{}", group.title()));
-            for entry in model.by_group(group) {
-                let action = entry.action;
-                let entity = entity.clone();
-                let button = Button::new(format!("editor-command-{}", entry.id.as_str()))
-                    .label(entry.title)
-                    .ghost()
-                    .toggled(entry.toggled)
-                    .disabled(!entry.enabled)
-                    .on_click(move |_, window, cx| {
-                        // 点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面
-                        entity.update(cx, |this, this_cx| {
-                            this.handle(action, window, this_cx);
-                        });
-                    });
-                row = row.child(button);
-            }
-            toolbar = toolbar.child(row);
-        }
+        let bar = self.status_bar(&status, theme, entity.clone());
 
-        let mut bar = StatusBar::new();
-        for slot in [Slot::Left, Slot::Center, Slot::Right] {
-            let Some(text) = status.text_for(slot) else {
-                continue;
-            };
-            let label = div()
-                .text_color(tone_color(status.tone_for(slot), &theme))
-                .child(text);
-            bar = match slot {
-                Slot::Left => bar.left(label),
-                Slot::Center => bar.child(label),
-                Slot::Right => bar.right(label),
-            };
-        }
+        // 正文外壳：分析模式下正文外面套一个单元卡（"单元 1" + 当前语言档名）。
+        //
+        // 形态切换只改外壳，不动文本：全文就是**一个**单元（共识 §7.1：不另存为、不拆多单元、
+        // 解析/序列化留给 #16，`.rdsnote` 此刻仍是文本）。通用 / SQL 仍是裸正文。
+        let content = if self.mode() == Mode::Analysis {
+            div()
+                .id("editor-cell-container")
+                .test_support()
+                .debug_selector(|| "editor-cell-container".into())
+                .v_flex()
+                .flex_1()
+                .min_h_0()
+                .p_2()
+                .child(
+                    div()
+                        .id("editor-cell-1")
+                        .test_support()
+                        .debug_selector(|| "editor-cell-1".into())
+                        .v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .border_1()
+                        .rounded_md()
+                        .border_color(theme.colors.border)
+                        .child(
+                            div()
+                                .id("editor-cell-1-header")
+                                .h_flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(theme.colors.border)
+                                .text_color(theme.colors.muted_foreground)
+                                .child("单元 1")
+                                // 语言档名与状态栏语言段同一个来源（`profile.label`），不另起别名
+                                .child(self.profile.label),
+                        )
+                        .child(div().flex_1().min_h_0().child(self.body.clone())),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.body.clone())
+                .into_any_element()
+        };
 
         // 档位提示：超大文件的内容根本没加载，空编辑器不说一句就成了"文件坏了"。
         // 用组件库的 `Alert` banner（描边 / 图标 / 配色都是它的现成能力），只在
@@ -797,18 +1071,16 @@ impl Render for EditorView {
             this.handle(commands::ToggleLsp::TAG, window, cx);
         }));
 
-        root.child(
-                div()
-                    .id("editor-toolbar-frame")
-                    .test_support()
-                    .h_flex()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme.colors.border)
-                    .child(toolbar),
-            )
+        root.child(self.toolbar_frame(
+                &model,
+                &cluster,
+                customize,
+                theme,
+                entity.clone(),
+                scroll_handle,
+            ))
             .children(tier_banner)
-            .child(div().flex_1().min_h_0().child(self.body.clone()))
+            .child(content)
             .child(
                 div()
                     .id("editor-status-frame")

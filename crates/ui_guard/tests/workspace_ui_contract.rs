@@ -103,7 +103,13 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // `Size::Size` 落 `table_cell_padding()` 的 Medium 分支，`offset_pr` 4 → 8）。
     // 2026-11-27 30 → 31：行号槽宽改「按行号文本实测宽只增不减」，
     // `RESULT_ROW_NUMBER_MAX_WIDTH = px(400.)`（真值 `LightGrid.java:74` 的 `MAX_ROW_HEADER_WIDTH`）。
-    ("crates/result_panel/src/ui.rs", 0, 31),
+    // 2026-11-30 31 → 32：数据列宽上限 `RESULT_COLUMN_MAX_WIDTH = px(600.)`（`4258d5ec`）——
+    // DBeaver 的 `lightgrid` 对数据列**没有**上限（只有行头 `MAX_ROW_HEADER_WIDTH = 400`），
+    // 600 是本仓自加闸（防止 JSON / 长文本列把整屏顶掉），理由见该常量注释。
+    // 2026-12-01：新增网格外观三项设置（斑马 / 竖线 / 密度）**不引入**新的裸 px——
+    // 密度档由 `workbench_shell::result_style::GridDensity::row_height()` 给值，
+    // 渲染处写 `px(grid_density.row_height())`（变量，不是字面量），不命中本守门。
+    ("crates/result_panel/src/ui.rs", 0, 32),
     ("crates/settings/src/skeleton.rs", 0, 1),
     ("crates/workbench/src/components/dialog_helpers.rs", 0, 1),
     (
@@ -121,6 +127,13 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 1 = 归档对话框宽度 `w(px(560.0))`：窗口尺寸是物理像素，内容是最长一行不折行的宽度；
     // 它不是视图内距 / 字号档位，提去 `ui.rs` 会把「窗口多大」与「控件留白」混成一张表。
     ("crates/workbench/src/components/archive_dialog.rs", 0, 1),
+    // 【补登记 2026-12-01】分析引擎健康度面板（既存已上屏模块，非本轮新增代码）。
+    // 9 = 行内几何：三档窄格 `.w(px(88./72./64.))`、一处 `.w(px(112.))`、一处 `.w(px(80.))`，
+    // 以及三处 `min_w(px(0.))`（弹性占位的零下限，不是尺寸档位）；1 = 浮层 `.size(px(460.))`
+    // 的固定宽度（按内容行宽定死的物理像素，与 `archive_dialog` 同档）。
+    // 这些是引擎健康度页自己的布局取值，不随主题字号缩放，就地登记现状。
+    ("crates/workbench/src/components/engine_health/sections.rs", 0, 9),
+    ("crates/workbench/src/components/engine_health/view.rs", 0, 1),
     // 1 = 导出对话框宽度 `w(px(520.0))`：同上（窗口尺寸按内容行宽定死，DBeaver 导出页同档）。
     ("crates/workbench/src/components/export_dialog.rs", 0, 1),
     // 3 = 对象属性弹窗的三处几何：`label_width(px(96.0))`（属性名列宽，按最长中文标签量出）、

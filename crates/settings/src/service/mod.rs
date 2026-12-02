@@ -218,6 +218,12 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::ResultPanelPersistColumnWidths => {
             SettingValue::Bool(settings.result_panel.persist_column_widths)
         }
+        // 【视觉自研】网格斑马线 / 密度档
+        Slot::ResultPanelGridZebra => SettingValue::Bool(settings.result_panel.grid_zebra),
+        Slot::ResultPanelGridRules => SettingValue::Bool(settings.result_panel.grid_rules),
+        Slot::ResultPanelGridDensity => {
+            SettingValue::Text(settings.result_panel.grid_density.as_str().to_string())
+        }
         // 【抽取统计】状态栏三项选中计数（DBeaver `resultset.show.selected.*`，出厂全关）
         Slot::ResultPanelSelectionStatRows => {
             SettingValue::Bool(settings.result_panel.selection_stat_rows)
@@ -240,6 +246,8 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::ResultPanelSegmentRows => {
             SettingValue::Number(settings.result_panel.segment_rows as f64)
         }
+        // 【取数口径】直接获取所有结果集（默认关）
+        Slot::ResultPanelFetchAll => SettingValue::Bool(settings.result_panel.fetch_all),
         // 【工具条配置】隐藏命令 id 列表（逗号分隔自由文本）
         Slot::ResultPanelHiddenStatusCommands => {
             SettingValue::Text(settings.result_panel.hidden_status_commands.clone())
@@ -490,12 +498,16 @@ impl SettingsService {
             | Slot::ResultPanelSelectOnModifierClick
             | Slot::ResultPanelSidebarWidth
             | Slot::ResultPanelSegmentRows
+            | Slot::ResultPanelFetchAll
             | Slot::ResultPanelHiddenStatusCommands
             | Slot::ResultPanelStatsItems
             | Slot::ResultPanelGroupSort
             | Slot::ResultPanelGroupDuplicatesOnly
             | Slot::ResultPanelOpenTabs
             | Slot::ResultPanelPersistColumnWidths
+            | Slot::ResultPanelGridZebra
+            | Slot::ResultPanelGridRules
+            | Slot::ResultPanelGridDensity
             | Slot::ResultPanelSelectionStatRows
             | Slot::ResultPanelSelectionStatColumns
             | Slot::ResultPanelSelectionStatCells

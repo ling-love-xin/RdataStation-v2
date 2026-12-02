@@ -7,8 +7,8 @@
 
 use std::ops::Range;
 
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::empty::Empty;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -311,11 +311,13 @@ impl TableDelegate for ResultGridDelegate {
                 1 => Column::new("transpose-field", "字段")
                     .width(ui::RESULT_COLUMN_WIDTH)
                     .min_width(ui::RESULT_COLUMN_MIN_WIDTH)
+                    .max_width(ui::RESULT_COLUMN_MAX_WIDTH)
                     .paddings(cell_paddings())
                     .resizable(true),
                 _ => Column::new("transpose-value", "值")
                     .width(ui::RESULT_COLUMN_WIDTH)
                     .min_width(ui::RESULT_COLUMN_MIN_WIDTH)
+                    .max_width(ui::RESULT_COLUMN_MAX_WIDTH)
                     .paddings(cell_paddings())
                     .resizable(true),
             };
@@ -352,6 +354,10 @@ impl TableDelegate for ResultGridDelegate {
         Column::new(format!("col-{index}"), name)
             .width(width)
             .min_width(ui::RESULT_COLUMN_MIN_WIDTH)
+            // 【能力台账 R】列宽上限：拖拽与双击自适应在组件内都过 `resize_cols` 的
+            // `.min(max_width)`（vendor `state.rs:1578`），不设就吃默认 1200——超长文本列
+            // 一次自适应就能吃掉半屏。上限档位与算术见 `ui::RESULT_COLUMN_MAX_WIDTH`。
+            .max_width(ui::RESULT_COLUMN_MAX_WIDTH)
             .paddings(cell_paddings())
             // 【排序图标 2026-11-27】**故意不设 `sort`**：组件 `render_sort_icon`
             // （`vendor/gpui-component/src/table/state.rs:2087-2131`）画的是 12px 的 Lucide
@@ -370,11 +376,16 @@ impl TableDelegate for ResultGridDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let muted = cx.theme().colors.muted_foreground;
-        div()
-            .v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
+        // 【空态 2026-12-01】改用组件 `empty::Empty`（第一铁律：空态有现成组件）。
+        // 组件默认是「虚线框 + 24px 内距 + 16px 行距 + foreground 前景」的页面级空态，
+        // 这里是在表格内容区里塞一句灰字，所以逐项归零回原像素：去虚框（`border_0`）、
+        // 去内距（`p_0`），字号与颜色仍取原值（`text_xs` + `muted_foreground`）。
+        // 圆角保持组件默认——没有边框与底色时它不上色，不影响观感。
+        // 高度口径不变：组件根是 `flex_1 + w_full`，宿主 `state.rs:3067` 给的是
+        // `div().size_full()`（flex 列），与原来的 `size_full` 等价。
+        Empty::new()
+            .p_0()
+            .border_0()
             .text_xs()
             .text_color(muted)
             .child(self.empty_text.clone())

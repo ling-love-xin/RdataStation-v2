@@ -20,24 +20,19 @@ use crate::grid::view_rows::compare_cells;
 use crate::ports::{FindCriteria, Presentation};
 use gpui_kit::ImageFormat;
 use crate::grid::{
-    CELL_DISPLAY_LIMIT, ContextAction, ContextTarget, GridSelection, MAX_SINGLE_SEGMENT_ROWS,
-    ResultGridDelegate, ResultMatch, ResultStatus, ResultToolbar, SelectionStatKind,
-    SelectionStatPrefs, WINDOW_FETCH_NOTICE, can_edit_cell, column_browser_menu_items,
-    column_distinct_values,
-    column_menu_items, column_stats, column_stats_from_values, context_menu_items, duration_text,
-    fetch_more_hint, filter_panel_menu_item, filter_settings_menu_items, filters_menu_items,
-    format_cell_text,
-    format_cell_text_with,
-    layout_presentation_menu_items, reset_cell_applicable, row_action_state,
-    row_number_menu_items, row_target_state,
-    selection_stat_menu_items, selection_statistics, stats_lines, status_action_placeholders,
-    status_segments, thousands, truncated_hint, truncation_notice, validate_edit_value,
-    window_fetch_active,
+    CELL_DISPLAY_LIMIT, ContextAction, ContextTarget, GridSelection, ResultGridDelegate,
+    ResultMatch, ResultStatus, ResultToolbar, SelectionStatKind, SelectionStatPrefs,
+    can_edit_cell, column_browser_menu_items, column_distinct_values, column_menu_items,
+    column_stats, column_stats_from_values, context_menu_items, duration_text,
+    filter_panel_menu_item, filter_settings_menu_items, filters_menu_items, format_cell_text,
+    format_cell_text_with, layout_presentation_menu_items, reset_cell_applicable, row_action_state,
+    row_number_menu_items, row_target_state, selection_stat_menu_items, selection_statistics,
+    stats_lines, status_action_placeholders, status_segments, thousands, validate_edit_value,
 };
 use crate::rowset::{LocalRow, LocalRowSet, RowRef};
 use crate::store::{ColumnKind, ColumnType};
 use ::shared::{CurrentTier, FactFrame};
-use arrow::array::{ArrayRef, Int64Array, StringArray};
+use arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 use gpui_kit::App;
@@ -84,8 +79,12 @@ fn grid_with(rows: &[&[&str]]) -> ResultGridDelegate {
     grid.set_data(
         vec!["id".to_string(), "name".to_string()],
         rows.iter()
-            .map(|row| row.iter().map(|cell| cell.to_string()).collect())
-            .collect(),
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.to_string())
+                    .collect::<Vec<String>>()
+            })
+            .collect::<Vec<Vec<String>>>(),
     );
     grid
 }
@@ -1784,6 +1783,63 @@ fn dragged_column_widths_are_remembered_by_column_name(cx: &mut gpui_kit::TestAp
     });
 }
 
+/// 【能力台账 R】列宽上限：每组列都带 `RESULT_COLUMN_MAX_WIDTH`，超宽的历史落盘值
+/// 在 builder 阶段被拉回（vendor `table/column.rs:239-243`）；拖拽与双击自适应另由
+/// 组件 `resize_cols` 的 `.min(max_width)` 兜（`table/state.rs:1578`）。
+#[gpui_kit::test]
+fn no_column_grows_past_the_max_width(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut grid = grid();
+    cx.update(|cx: &mut App| {
+        assert_eq!(
+            grid.column(1, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "数据列带上限"
+        );
+        assert_eq!(
+            grid.column(2, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "每一列都带，不只在首列"
+        );
+    });
+
+    // 历史落盘 / 会话恢复带来的超宽值：`.width(900)` 之后 `.max_width(600)` 把它拉回
+    grid.set_column_widths(&[crate::ui::RESULT_ROW_NUMBER_WIDTH, gpui_kit::px(900.)]);
+    cx.update(|cx: &mut App| {
+        assert_eq!(
+            grid.column(1, cx).width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "900px 的历史宽度被夹到上限"
+        );
+    });
+
+    // 上限之内的用户宽度原样保留：这道闸只拦超限
+    grid.set_column_widths(&[crate::ui::RESULT_ROW_NUMBER_WIDTH, gpui_kit::px(240.)]);
+    cx.update(|cx: &mut App| {
+        assert_eq!(
+            grid.column(1, cx).width,
+            gpui_kit::px(240.),
+            "240 在档内，不改动"
+        );
+    });
+
+    // 转置视图的「字段 / 值」两列走同一档上限（行号槽仍由自己的 400 + 不可拖兜住）
+    grid.set_transposed(true, 1);
+    cx.update(|cx: &mut App| {
+        assert_eq!(grid.columns_count(cx), 3);
+        assert_eq!(
+            grid.column(1, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "转置字段列同上限"
+        );
+        assert_eq!(
+            grid.column(2, cx).max_width,
+            crate::ui::RESULT_COLUMN_MAX_WIDTH,
+            "转置值列同上限"
+        );
+    });
+}
+
 /// 【P1-5】列宽事件下标是视图列序：隐藏列后要经 `data_column` 换算，
 /// 宽度才落到对得上名的数据列上（否则隐藏一列后续列宽度整体错位）。
 #[gpui_kit::test]
@@ -1861,12 +1917,6 @@ fn an_empty_grid_has_no_gutter(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let grid = ResultGridDelegate::empty("尚未执行");
     cx.update(|cx: &mut App| assert_eq!(grid.columns_count(cx), 0));
-}
-
-/// 截断提示按原型 §2.4 的口径（`已截断至 N 行`），数字带千分位
-#[test]
-fn truncation_hint_names_the_real_row_count() {
-    assert_eq!(truncated_hint(10_000), "已截断至 10,000 行");
 }
 
 /// 工具栏左段：`行数 N` │ `耗时 1.2s` │ `来源摘要` │ `连接名`，没有的东西不占位
@@ -1967,63 +2017,6 @@ fn a_partial_result_shows_a_plus_after_the_count() {
         selected_cells: 0,
     };
     assert_eq!(status_segments(&partial).0, "共 1,000+ 行");
-}
-
-/// 【P0-2a】状态行分段语义：分段中提示「还有更多」；撞单段上限且到底才出「不完整」警告；
-/// 正常取完两者都不提示；窗口代价 tooltip 只在分段中 / 截断时挂。
-#[test]
-fn status_fetch_and_truncation_hints_follow_state_combination() {
-    // 正常取完：无任何额外提示
-    let done = ResultStatus {
-        total_rows: 120,
-        selected_row: None,
-        selected_cell: None,
-        truncated_hint: None,
-        has_more: false,
-        selected_rows: 0,
-        selected_columns: 0,
-        selected_cells: 0,
-    };
-    assert_eq!(fetch_more_hint(&done), None);
-    assert_eq!(truncation_notice(&done), None);
-    assert!(!window_fetch_active(&done));
-
-    // 分段中：「还有更多」，不出截断警告
-    let partial = ResultStatus {
-        has_more: true,
-        ..done.clone()
-    };
-    assert_eq!(
-        fetch_more_hint(&partial),
-        Some("还有更多 · 滚动到底继续加载")
-    );
-    assert_eq!(truncation_notice(&partial), None);
-    assert!(window_fetch_active(&partial));
-
-    // 撞上限、已到底：出「不完整」警告，文案点明 10,000 上限口径
-    let capped = ResultStatus {
-        truncated_hint: Some("已截断至 10,000 行".to_string()),
-        has_more: false,
-        ..done.clone()
-    };
-    assert_eq!(fetch_more_hint(&capped), None);
-    let notice = truncation_notice(&capped).expect("到底且截断必出警告");
-    assert!(notice.contains("10,000"), "文案须点明单段上限口径");
-    assert!(notice.contains("不完整"));
-    assert!(window_fetch_active(&capped));
-
-    // 防御组合（分段中 + 截断信号）：截断警告让位给「还有更多」，不重复出警告
-    let mixed = ResultStatus {
-        truncated_hint: Some("已截断至 10,000 行".to_string()),
-        has_more: true,
-        ..done.clone()
-    };
-    assert!(truncation_notice(&mixed).is_none());
-    assert!(window_fetch_active(&mixed));
-
-    // 窗口代价文案与 engine 分段取舍一致；上限口径对齐 engine MAX_QUERY_ROWS
-    assert!(WINDOW_FETCH_NOTICE.contains("ORDER BY"));
-    assert_eq!(MAX_SINGLE_SEGMENT_ROWS, 10_000);
 }
 
 /// 【#26】底部动作状态行占位钮清单：顺序对齐 DBeaver 三段（写操作 ‖ 翻页 ‖ 系统），
@@ -3906,6 +3899,32 @@ fn sort_fact_orders_native_numeric() {
     assert_eq!(grid.visible_rows()[1][0], "10");
 }
 
+/// 【S1】Decimal 列排序走原始 i128：文本序里 `"9.50" < "10.50"`（首字符 `9` > `1`），
+/// 所以升序会把 10.50 排在前——精确键必须给出真实大小关系。
+#[test]
+fn sort_decimal_column_ignores_text_order() {
+    let fact = fact_frame(
+        &["amount"],
+        vec![Arc::new(
+            Decimal128Array::from(vec![Some(1050i128), Some(950i128)])
+                .with_precision_and_scale(10, 2)
+                .expect("decimal 列"),
+        )],
+    );
+    let mut grid = ResultGridDelegate::empty("尚未执行");
+    grid.set_data(
+        vec!["amount".to_string()],
+        vec![vec!["10.50".to_string()], vec!["9.50".to_string()]],
+    );
+    grid.set_fact(Some(fact));
+
+    grid.apply_sort(Some((0, false)));
+    assert_eq!(grid.column_text(0), "9.50\n10.50", "升序按数值，不按文本");
+
+    grid.apply_sort(Some((0, true)));
+    assert_eq!(grid.column_text(0), "10.50\n9.50");
+}
+
 /// 【基准】文本视图 TSV 拼接：首拼全量 50k 行 ~120ms，指纹缓存命中后应接近 0
 /// （hot 必须 < cold/10：缓存是文本视图切换流畅性的核心，防回归）。
 #[test]
@@ -3937,15 +3956,15 @@ fn bench_text_presentation_large_set() {
 
 /// 【P2 摸底】`sync()` 全量重投影的成本探针（50k × 8，与文本视图基准同规格）。
 ///
-/// `ResultPanel::sync()` 每次都把 `GridPayload.rows` 灌进 `set_data`（含视图行重建），
-/// 编辑提交回执 / 脏格更新这些轻量状态变化也走同一条路。本探针量出三段成本：
-/// 1. `reorder_by` **空序透传**（持久化列序为空 = 大多数会话；rows move 直通，应近零）；
-/// 2. `reorder_by` **带持久化列序重排**（#296 列序持久化生效后每次 sync 的新增成本）；
-/// 3. `set_data` **全量重灌**（sync 的主体成本；第二次灌入 = 编辑回执后的重投影）。
+/// 探索两段成本：
+/// 1. `set_display_order` **立映射**（A 刀之后列序只剩视图映射：50k 行一格都不搬，
+///    成本应与行数无关）；
+/// 2. `set_data` 的**门控短路**（C2 刀：同一份 `Rows` 修订号再同步 = 直接返回）；
+/// 3. `set_data` 的**全量重灌**（内容真变了才付：整集文本物化 + 视图行重建）。
 ///
 /// 观察口径：release 模式 `cargo test -p rds-result-panel --release bench_set_data -- --nocapture`；
 /// 分段抓取默认 200 行时这些成本无感，只有 FetchAll 到几万行后才可能成为「编辑卡一下」
-/// 的来源——数据超过百毫秒量级时再考虑投影代次短路（`GridPayload` 指纹跳过 `set_data`）。
+/// 的来源。
 #[test]
 fn bench_set_data_resync_large_set() {
     let cols: Vec<String> = (0..8).map(|i| format!("col{}", i)).collect();
@@ -3953,34 +3972,57 @@ fn bench_set_data_resync_large_set() {
         .map(|r| (0..8).map(|c| format!("v{}:{}", r, c)).collect())
         .collect();
 
-    // 1) 空序透传（clone 在计时窗口外：只量 move 直通）
-    let cols_a = cols.clone();
-    let rows_a = rows.clone();
-    let t0 = std::time::Instant::now();
-    let _ = crate::panel::events::reorder_by(&[], cols_a, rows_a);
-    let passthrough = t0.elapsed();
-
-    // 2) 带持久化列序：倒序重排（每次 sync 对全部行逐格重排）
-    let cols_b = cols.clone();
-    let rows_b = rows.clone();
-    let order: Vec<String> = cols.iter().rev().cloned().collect();
-    let t1 = std::time::Instant::now();
-    let _ = crate::panel::events::reorder_by(&order, cols_b, rows_b);
-    let reordered = t1.elapsed();
-
-    // 3) set_data 全量重灌：先灌一次（构造期），第二次计时（模拟编辑回执后的重投影）
+    // 1) 列序视图化：倒序列序立映射（不搬行）
     let mut grid = ResultGridDelegate::default();
-    grid.set_data(cols.clone(), rows.clone());
-    let cols_c = cols;
-    let rows_c = rows;
+    grid.set_data(cols.clone(), crate::store::Rows::from_text(rows.clone()));
+    let order: Vec<String> = cols.iter().rev().cloned().collect();
+    let t0 = std::time::Instant::now();
+    grid.set_display_order(order);
+    let order_mapping = t0.elapsed();
+
+    // 2) 内容没变的重复同步：同一份 Rows（同修订号）→ 门控直接返回
+    let buffer = crate::store::Rows::from_text(rows.clone());
+    grid.set_data(cols.clone(), buffer.clone());
     let t2 = std::time::Instant::now();
-    grid.set_data(cols_c, rows_c);
-    let resync = t2.elapsed();
+    grid.set_data(cols.clone(), buffer);
+    let gated = t2.elapsed();
+
+    // 3) 内容真变了：另一份 Rows（整集文本物化 + 视图行重建）
+    let cols_c = cols;
+    let t3 = std::time::Instant::now();
+    grid.set_data(cols_c, crate::store::Rows::from_text(rows));
+    let resync = t3.elapsed();
 
     eprintln!(
-        "BENCH sync projection 50k x 8: reorder passthrough={:?} reordered={:?} set_data resync={:?}",
-        passthrough, reordered, resync
+        "BENCH sync projection 50k x 8: order mapping={:?} gated={:?} set_data resync={:?}",
+        order_mapping, gated, resync
     );
+}
+
+/// 【C2 刀】同一份数据（同修订号 + 同列形状）再同步：行缓冲不重灌，视图状态不被拆掉；
+/// 内容真变了（新修订号）必须重灌。
+#[test]
+fn set_data_with_the_same_revision_keeps_buffer_and_view_state() {
+    use crate::store::Rows;
+    let cols = vec!["a".to_string(), "b".to_string()];
+    let buffer = Rows::from_text(vec![vec!["1".to_string(), "2".to_string()]]);
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(cols.clone(), buffer.clone());
+    let row_ptr = grid.rows[0].as_ptr();
+    let reversed = vec!["b".to_string(), "a".to_string()];
+    grid.set_display_order(reversed.clone());
+
+    grid.set_data(cols.clone(), buffer);
+
+    assert_eq!(grid.rows[0].as_ptr(), row_ptr, "同修订号 = 不重灌行缓冲");
+    assert_eq!(
+        grid.display_order, reversed,
+        "内容没变就不该把列序视图拆回逻辑序"
+    );
+
+    let newer = Rows::from_text(vec![vec!["9".to_string(), "8".to_string()]]);
+    grid.set_data(cols, newer);
+    assert_ne!(grid.rows[0].as_ptr(), row_ptr, "内容变了必须重灌");
 }
 
 /// 只为了拿到 `Window`（文本测量需要 `window.text_system()`）的空视图
@@ -5575,7 +5617,7 @@ fn presentation_cycles_between_grid_and_text_and_mirrors_into_delegate() {
     grid.set_presentation_view(Presentation::Text);
     assert_eq!(grid.presentation_view(), Presentation::Text);
     // 换一批结果：呈现方式是面板视图偏好，不随数据清掉
-    grid.set_data(vec!["id".into()], vec![vec!["2".into()]]);
+    grid.set_data(vec!["id".to_string()], vec![vec!["2".to_string()]]);
     assert_eq!(
         grid.presentation_view(),
         Presentation::Text,
@@ -5618,7 +5660,7 @@ fn delegate_mirrors_filter_panel_visibility_and_defaults_to_shown() {
     grid.set_show_filter_panel(false);
     assert!(!grid.show_filter_panel());
     // 换一批结果：显隐是面板视图偏好，不随数据清掉
-    grid.set_data(vec!["id".into()], vec![vec!["2".into()]]);
+    grid.set_data(vec!["id".to_string()], vec![vec!["2".to_string()]]);
     assert!(
         !grid.show_filter_panel(),
         "筛选条显隐镜像不该被 set_data 复位"
@@ -6713,4 +6755,37 @@ fn column_header_plan_excludes_cell_level_actions() {
             "列头计划不该带单元格级动作：{action:?}"
         );
     }
+}
+
+/// 【视觉自研】网格外观偏好（斑马 / 密度）：默认值与写入读写。
+///
+/// 这两项不进 `TableState::new`——渲染处每帧从 delegate 读（`grid/status.rs::render`），
+/// 组件侧 `DataTable` 每帧覆盖 `TableState.options`，所以写偏好不需要重建表格状态。
+/// 这里的重点是**默认值**：斑马出厂开、密度出厂标准档（20px = 引入档位前的现状）。
+#[test]
+fn grid_appearance_defaults_and_updates() {
+    use workbench_shell::result_style::GridDensity;
+
+    let mut grid = ResultGridDelegate::default();
+    assert!(grid.grid_zebra(), "斑马出厂开（去掉竖线后是唯一的行级线索）");
+    assert!(grid.grid_rules(), "竖线出厂开（= 引入开关前的现状）");
+    assert_eq!(grid.grid_density(), GridDensity::Normal, "密度出厂标准档");
+    assert_eq!(grid.grid_density().row_height(), 20., "标准档 = 引入前的行高");
+
+    grid.set_grid_appearance(false, false, GridDensity::Compact);
+    assert!(!grid.grid_zebra());
+    assert!(!grid.grid_rules());
+    assert_eq!(grid.grid_density(), GridDensity::Compact);
+
+    grid.set_grid_appearance(true, true, GridDensity::Roomy);
+    assert!(grid.grid_zebra());
+    assert!(grid.grid_rules());
+    assert_eq!(grid.grid_density(), GridDensity::Roomy);
+
+    // 外观偏好不碰数据：改了之后行列与内容都在
+    grid.set_data(vec!["a".to_string()], vec![vec!["1".to_string()]]);
+    grid.set_grid_appearance(false, false, GridDensity::Normal);
+    assert_eq!(grid.columns.len(), 1);
+    assert_eq!(grid.rows.len(), 1);
+    assert_eq!(grid.rows[0][0], "1");
 }

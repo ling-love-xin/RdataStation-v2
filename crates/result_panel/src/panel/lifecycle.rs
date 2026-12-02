@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 use gpui_kit::base::TreeState;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::list::ListState;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
@@ -308,6 +309,12 @@ impl ResultPanel {
             {
                 return;
             }
+            // 【弹层迁移第 1 刀】窗口级 `Dialog` 自己收 `ESC`（`keyboard(true)` → base 的
+            // `Cancel` action）。这里必须让路，否则一次 `ESC` 两处都动：dialog 在收，
+            // 面板这边又把标志收一遍（标志与窗口层各走一半，状态就分叉了）。
+            if window.has_active_dialog(cx) {
+                return;
+            }
             let handled = panel.update(cx, |this, cx| this.dismiss_overlay(window, cx));
             if handled {
                 cx.stop_propagation();
@@ -455,7 +462,7 @@ impl ResultPanel {
             panel_maximized: false,
             // 【计算行数】还没算过总行数（钮显示图标 + 「计算行数」）
             row_count_note: None,
-            // 【R6 段大小】默认一段 1000 行（与编辑器 `execution::SEGMENT_ROWS` 同值，
+            // 【R6 段大小】默认一段 500 行（与设置项 `result_panel.segment_rows` 的默认同值，
             // 面板接管后编辑器按本值下发 limit）
             segment_rows: crate::ui::RESULT_SEGMENT_ROWS_DEFAULT,
             right_sidebar_height: px(crate::ui::RESULT_SIDEBAR_RIGHT_HEIGHT * 16.0),
@@ -493,6 +500,11 @@ impl ResultPanel {
             renaming_input: None,
             // 列头附加内容出厂「无」（host 构造时按全局偏好覆盖）
             column_header_extra: workbench_shell::result_style::ColumnHeaderExtra::Nothing,
+            // 【视觉自研】网格外观出厂值：斑马开、密度标准档（= 引入前的 20px 行高）；
+            // host 构造时按全局偏好覆盖
+            grid_zebra: true,
+            grid_rules: true,
+            grid_density: workbench_shell::result_style::GridDensity::Normal,
             // 类型样式默认全继承 / 原始值（与渲染现状一致；host 构造时按全局偏好覆盖）
             type_style: TypeStylePrefs::default(),
         }
@@ -954,14 +966,14 @@ impl ResultPanel {
         self.grid.update(cx, |state, cx| {
             match input.grid {
                 Some(payload) => {
-                    // 【结果集 #296】先按持久化列名序重排（空 = 默认序，原样直通）
-                    // 【C8c】位图的列维要跟着同一套置换搬（先算置换，列 / 行随后被移走）
-                    let perm = super::order_perm(&self.column_order, &payload.columns);
-                    let nulls = payload.nulls.permute_columns(&perm);
-                    let (columns, rows) = self.apply_column_order(payload.columns, payload.rows);
-                    state.delegate_mut().set_data(columns, rows);
-                    // 【C8c】NULL 真值：与类型 / 注释同一时序（在 set_data 之后）
-                    state.delegate_mut().set_nulls(nulls);
+                    // 【结果集 #296 / 所有权 A 刀】列与行一律按**逻辑序**灌进网格；
+                    // 持久化列序只是视图映射，在 set_data 之后单独设置——
+                    // 不再把整份矩阵按列重排（那一刀是每次 sync 的逐格克隆）。
+                    state.delegate_mut().set_data(payload.columns, payload.rows);
+                    // 【C8c】NULL 真值：与数据同一列序（视图只是映射，位图不需要跟着搬）
+                    state.delegate_mut().set_nulls(payload.nulls);
+                    // 列序视图化：`display_order` 只改映射；未知列名跳过、未列出列按数据序补末尾
+                    state.delegate_mut().set_display_order(self.column_order.clone());
                     // 【P1-3】持久化列宽**在 set_data（清空列宽表）之后**回填：按列名对，
                     // 对不上的列跳过（结果换了表 / 列名变了就回默认档）
                     let widths = self.column_widths.clone();

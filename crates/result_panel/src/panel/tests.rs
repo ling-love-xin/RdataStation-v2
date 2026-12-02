@@ -3,7 +3,6 @@
 use super::clamp_right_sidebar_height;
 use super::clamp_right_sidebar_width;
 use super::next_right_edge_state;
-use super::reorder_by;
 use super::sidebar_width_anim;
 use super::tabs::stat_value;
 use super::tabs::StatExtras;
@@ -844,79 +843,107 @@ fn stats_defaults_are_the_dbeaver_default_set_in_display_order() {
     assert_eq!(StatsMode::Text.toggled(), StatsMode::Numeric);
 }
 
-/// 【结果集 #296】空列序 = 默认序原样直通（列 / 行一字不差）
+/// 【结果集 #296 / 所有权 A 刀】列序是**视图映射**：设置显示序不搬数据矩阵，
+/// 数据永远按逻辑序，`data_column` / `view_column_indices` 负责换算。
 #[test]
-fn empty_order_passes_columns_through_unchanged() {
-    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    let rows = vec![
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
-        vec!["4".to_string(), "5".to_string(), "6".to_string()],
-    ];
-    let (out_columns, out_rows) = reorder_by(&[], columns.clone(), rows.clone());
-    assert_eq!(out_columns, columns);
-    assert_eq!(out_rows, rows);
-}
+fn display_order_is_a_view_mapping_not_a_row_move() {
+    use crate::grid::ResultGridDelegate;
 
-/// 【结果集 #296】按持久化列名序重排：列序与行内容同步换位
-#[test]
-fn reorder_moves_columns_and_rows_together() {
-    let order = vec!["b".to_string(), "a".to_string()];
-    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    let rows = vec![
-        vec!["1".to_string(), "2".to_string(), "3".to_string()],
-        vec!["4".to_string(), "5".to_string(), "6".to_string()],
-    ];
-    let (out_columns, out_rows) = reorder_by(&order, columns, rows);
-    assert_eq!(
-        out_columns,
-        vec!["b".to_string(), "a".to_string(), "c".to_string()],
-        "持久化序在前，未匹配列（c）按数据序附加末尾"
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]],
     );
+    grid.set_display_order(vec!["b".to_string(), "a".to_string()]);
+
     assert_eq!(
-        out_rows,
-        vec![
-            vec!["2".to_string(), "1".to_string(), "3".to_string()],
-            vec!["5".to_string(), "4".to_string(), "6".to_string()],
-        ],
-        "行按列同序换位"
+        grid.view_column_indices(),
+        vec![1, 0, 2],
+        "显示席位 0 = 数据列 1（b）；未列出的 c 按数据序补末尾"
+    );
+    assert_eq!(grid.data_column(0), 1);
+    assert_eq!(grid.data_column(1), 0);
+    assert_eq!(grid.row_cell_text(0, 1), Some("2"), "席位 0 取到 b 的值");
+    assert_eq!(grid.row_cell_text(0, 2), Some("1"), "席位 1 取到 a 的值");
+    assert_eq!(
+        grid.rows[0],
+        vec!["1".to_string(), "2".to_string(), "3".to_string()],
+        "数据矩阵一格都没搬"
     );
 }
 
-/// 【结果集 #296】持久化序里的列已不在新结果里 → 只匹配存在的；全不匹配 = 数据序
+/// 【结果集 #296】空显示序 = 数据序；未知列名跳过；全不匹配也退回数据序。
 #[test]
-fn reorder_keeps_only_matching_columns() {
-    let order = vec!["gone".to_string(), "x".to_string()];
-    let columns = vec!["a".to_string(), "b".to_string()];
-    let rows = vec![vec!["1".to_string(), "2".to_string()]];
-    let (out_columns, out_rows) = reorder_by(&order, columns, rows);
-    assert_eq!(out_columns, vec!["a".to_string(), "b".to_string()]);
-    assert_eq!(out_rows, vec![vec!["1".to_string(), "2".to_string()]]);
+fn display_order_skips_unknown_columns_and_falls_back() {
+    use crate::grid::ResultGridDelegate;
+
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string()],
+        vec![vec!["1".to_string(), "2".to_string()]],
+    );
+    assert_eq!(grid.view_column_indices(), vec![0, 1], "空序 = 数据序");
+
+    grid.set_display_order(vec!["gone".to_string(), "x".to_string()]);
+    assert_eq!(
+        grid.view_column_indices(),
+        vec![0, 1],
+        "未知列名全跳过 → 不猜，回数据序"
+    );
+    assert_eq!(grid.row_cell_text(0, 1), Some("1"));
 }
 
-/// 【C8c】`order_perm` 与 [`reorder_by`] 必须是同一套置换：列 / 行搬到哪，位图的列维就搬到哪
+/// 【C8c / A 刀】隐藏列参与显示序但不进可见列序；NULL 真值按**数据列下标**读，
+/// 列序映射不搬位图（位图与数据同一逻辑序）。
 #[test]
-fn order_perm_lines_up_with_the_reordered_rows() {
-    let order = vec!["b".to_string(), "a".to_string()];
-    let columns = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    let rows = vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]];
+fn hidden_columns_are_skipped_without_moving_nulls() {
+    use crate::grid::ResultGridDelegate;
+    use ::shared::Value;
 
-    // `NULL` 真值只标在第 1 列（a）；重排成 [b, a, c] 后它必须落到第 2 列
-    let bits = ::shared::NullBits::from_values(&[vec![
-        ::shared::Value::Null,
-        ::shared::Value::Text("2".to_string()),
-        ::shared::Value::Text("3".to_string()),
-    ]]);
-    let perm = super::order_perm(&order, &columns);
-    let (out_columns, out_rows) = reorder_by(&order, columns.clone(), rows.clone());
-    let moved = bits.permute_columns(&perm);
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        vec![vec!["1".to_string(), "2".to_string(), "3".to_string()]],
+    );
+    grid.set_display_order(vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+    grid.hide_column(0); // 藏 a（数据列 0）
+    grid.set_nulls(::shared::NullBits::from_values(&[vec![
+        Value::Null,
+        Value::Text("2".to_string()),
+        Value::Text("3".to_string()),
+    ]]));
 
-    assert_eq!(perm, vec![1, 0, 2]);
-    // 置换后的位图逐列对得上重排后的列：列 b（文本 "2"）不 NULL，列 a（真 NULL）是 NULL
-    assert_eq!(out_columns, vec!["b".to_string(), "a".to_string(), "c".to_string()]);
-    assert!(!moved.is_null(0, 0, out_rows[0][0].as_str()));
-    assert!(moved.is_null(0, 1, out_rows[0][1].as_str()));
-    assert!(!moved.is_null(0, 2, out_rows[0][2].as_str()));
+    assert_eq!(
+        grid.view_column_indices(),
+        vec![1, 2],
+        "a 被隐藏后可见列序 = b, c（显示序 × 跳过隐藏）"
+    );
+    // 席位 0（b，数据列 1）不空；a 的真 NULL 不因为列序映射跑到 b 上
+    assert!(!grid.cell_is_null(0, 1, "2"));
 }
+
+/// 【文本视图 / 整份复制】与网格同一份显示序：表头与逐行投影都按 `view_column_indices`。
+#[test]
+fn text_paths_follow_the_display_order() {
+    use crate::grid::ResultGridDelegate;
+
+    let mut grid = ResultGridDelegate::default();
+    grid.set_data(
+        vec!["a".to_string(), "b".to_string()],
+        vec![vec!["1".to_string(), "2".to_string()]],
+    );
+    grid.set_display_order(vec!["b".to_string(), "a".to_string()]);
+
+    assert_eq!(
+        grid.compute_text_presentation(),
+        "b\ta\n2\t1",
+        "文本视图的列头与数据同按用户显示序"
+    );
+    let (tsv, rows) = grid.active_result_tsv();
+    assert_eq!(tsv, "b\ta\n2\t1", "整份复制跟随显示序");
+    assert_eq!(rows, 1);
+}
+
 
 /// 【2026-10-29】结果集 UI 渲染断言（gpui-kit 测试框架 `TestAppContext` /
 /// `TestWindowExt` / `VisualTestContext::debug_bounds`）：渲染**真实面板**（非纯函数），
@@ -924,8 +951,8 @@ fn order_perm_lines_up_with_the_reordered_rows() {
 /// - 空面板根 `editor-result-root` 恒渲染；
 /// - 展开筛选条后：`editor-result-filter-expand-bar` + **两内嵌按钮**
 ///   （左=展开 `-toggle` / 右=运行 `-run`，无边框输入框）；
-/// - SQL 预览弹窗：`open_sql_dialog` 后遮罩 `editor-result-sql-dialog` 出现、
-///   `close_sql_dialog` 后消失。
+/// - SQL 预览弹层：`open_sql_dialog` 后窗口级 dialog 挂上、正文卡片
+///   `editor-result-sql-dialog-card` 出现、`close_sql_dialog` 后层撤掉且卡片消失。
 ///
 /// 查询机制（gpui-kit 0.8.1 实测）：
 /// - `TestWindowExt.find/try_find` 只匹配**显式 ElementId** 元素
@@ -940,6 +967,7 @@ fn order_perm_lines_up_with_the_reordered_rows() {
 #[gpui_kit::test]
 fn rendered_ui_elements_survive(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::component::Root;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ElementId, Entity, IntoElement, Render, SharedString};
 
@@ -1117,25 +1145,39 @@ fn rendered_ui_elements_survive(cx: &mut gpui_kit::TestAppContext) {
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        visible("editor-result-sql-dialog", cx),
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "SQL 弹层应作为窗口级 dialog 挂上"
+    );
+    assert!(
+        visible("editor-result-sql-dialog-card", cx),
         "SQL 弹窗应渲染（回退检查）"
     );
-    cx.update(|_, app| panel.update(app, |p, cx| p.close_sql_dialog(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.close_sql_dialog(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        !visible("editor-result-sql-dialog", cx),
+        !cx.update(|window, cx| window.has_active_dialog(cx)),
+        "关闭后层应撤掉"
+    );
+    assert!(
+        !visible("editor-result-sql-dialog-card", cx),
         "关闭后 SQL 弹窗应消失"
     );
 }
 
 /// 【第 72 批】「获取全部数据」确认浮层（DBeaver `CONFIRM_RS_FETCH_ALL`）：
-/// 只有 `fetch_all_confirm_open` 为真时整段才挂——遮罩 / 卡片 / 正文 / 两颗按钮
+/// 只有 `fetch_all_confirm_open` 为真时整段才挂——卡片 / 正文 / 两颗按钮
 /// 一起出现、一起消失，不留半截。
 ///
-/// 断言走 `debug_bounds`（整段是 `then()` 条件渲染，没挂就等于取不到），
-/// 不点按钮（headless 下按钮点击走的是同一份队列，键位侧已有用例钉入口）。
+/// 【弹层迁移第 1 刀】落地面换成窗口级 `Dialog`：断言补一条
+/// `window.has_active_dialog`（层真的挂到了窗口，不只看正文在不在），
+/// 面板级遮罩选择器 `editor-result-fetch-all-confirm` 已随迁移删除。
+///
+/// 断言走 `debug_bounds`（对话框层是 deferred 子树，`debug_bounds` 仍能登记），
+/// 不点按钮（headless 下鼠标到不了对话框层，见 gpui-kit-dev「窗口测试」一节；
+/// 按钮走的是同一份队列，键位侧已有用例钉入口）。
 #[gpui_kit::test]
 fn fetch_all_confirm_renders_only_while_open(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1143,34 +1185,45 @@ fn fetch_all_confirm_renders_only_while_open(cx: &mut gpui_kit::TestAppContext) 
     let visible = |id: &'static str, cx: &mut gpui_kit::VisualTestContext| -> bool {
         cx.debug_bounds(id).is_some()
     };
-    assert!(!visible("editor-result-fetch-all-confirm", cx), "出厂不弹");
+    assert!(!visible("editor-result-fetch-all-confirm-card", cx), "出厂不弹");
     assert!(
         !cx.update(|_w, app| panel.read(app).fetch_all_confirm_state()),
         "状态行也不该是开着的"
     );
 
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.open_fetch_all_confirm(cx));
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.open_fetch_all_confirm(window, cx));
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "确认浮层应作为窗口级 dialog 挂上"
+    );
     for id in [
-        "editor-result-fetch-all-confirm",
         "editor-result-fetch-all-confirm-card",
         "editor-result-fetch-all-confirm-body",
         "editor-result-fetch-all-cancel",
         "editor-result-fetch-all-go",
     ] {
-        assert!(visible(id, cx), "浮层元素 {id} 应渲染（回退检查）");
+        assert!(visible(id, cx), "对话框元素 {id} 应渲染（回退检查）");
     }
 
     // 取消 / Esc / ✕ 三路都落到同一个方法
-    cx.update(|_, app| {
-        panel.update(app, |p, cx| p.close_fetch_all_confirm(cx));
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.close_fetch_all_confirm(window, cx));
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        !visible("editor-result-fetch-all-confirm", cx),
-        "关掉后遮罩要整段消失"
+        !cx.update(|window, cx| window.has_active_dialog(cx)),
+        "关掉后窗口层要一起收"
+    );
+    assert!(
+        !cx.update(|_w, app| panel.read(app).fetch_all_confirm_state()),
+        "标志也要一起收，否则再点一次会被早退挡住"
+    );
+    assert!(
+        !visible("editor-result-fetch-all-confirm-card", cx),
+        "关掉后正文要整段消失"
     );
 }
 
@@ -2743,7 +2796,7 @@ fn generate_ddl_dialog_shows_sql_or_an_explanation(cx: &mut gpui_kit::TestAppCon
         panel.update(app, |p, cx| p.open_ddl_dialog(window, cx));
     });
     // 关闭后标题复位（原始 SQL 预览不能顶着「生成 DDL」的标题）
-    vcx.update(|_window, app| panel.update(app, |p, cx| p.close_sql_dialog(cx)));
+    vcx.update(|window, app| panel.update(app, |p, cx| p.close_sql_dialog(window, cx)));
     let title = vcx.update(|_, app| panel.read(app).sql_dialog_title.clone());
     assert!(title.is_none(), "关掉浮层后标题要复位成「原始 SQL」档");
 }
@@ -3876,7 +3929,7 @@ fn set_segment_rows_clamps_to_the_minimum(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(
         cx.update(|_, app| panel.read(app).segment_rows()),
         crate::ui::RESULT_SEGMENT_ROWS_DEFAULT,
-        "默认一段 = 1000 行（与编辑器 SEGMENT_ROWS 同值）"
+        "默认一段 = 500 行（与设置项 `result_panel.segment_rows` 的默认同值）"
     );
 
     cx.update(|_, app| panel.update(app, |p, cx| p.set_segment_rows(500, cx)));
@@ -5849,7 +5902,7 @@ fn filter_settings_open_close_and_apply_carry_the_draft(cx: &mut gpui_kit::TestA
     );
 
     // 2) 关闭：标志位回落，浮层从元素树消失
-    cx.update(|_window, app| panel.update(app, |p, cx| p.close_filter_settings(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.close_filter_settings(window, cx)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         cx.debug_bounds("editor-result-filter-settings-card").is_none(),
@@ -5864,7 +5917,7 @@ fn filter_settings_open_close_and_apply_carry_the_draft(cx: &mut gpui_kit::TestA
         let input = panel.read(app).filter_order_input.clone();
         input.update(app, |state, cx| state.set_value("id DESC", window, cx));
     });
-    cx.update(|_window, app| panel.update(app, |p, cx| p.apply_filter_settings(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_filter_settings(window, cx)));
 
     let drained = cx.update(|_window, app| panel.read(app).queue.drain());
     assert_eq!(drained.len(), 1, "应用只该入队一条请求");
@@ -6417,7 +6470,8 @@ fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
         rows: vec![
             vec!["1".to_string(), "10".to_string()],
             vec!["2".to_string(), "20".to_string()],
-        ],
+        ]
+        .into(),
         column_types: vec![None, None],
         nulls: ::shared::NullBits::Unknown,
         table: None,
@@ -6597,10 +6651,14 @@ fn goto_column_target_matches_its_name_then_its_one_based_index(
     });
 }
 
-/// 【第 75 批】跳列浮层：开 → 遮罩挂上；提交后 → 选中该列（**组件列 = 显示列 + 1**）、
-/// 行保持不动、浮层收掉。
+/// 【第 75 批】跳列浮层：开 → 层挂上；提交后 → 选中该列（**组件列 = 显示列 + 1**）、
+/// 行保持不动、层收掉。
+///
+/// 【弹层迁移刀 4】落地面换成窗口级 `Dialog`：断言补 `has_active_dialog`（层真的挂到窗口），
+/// 面板级遮罩选择器 `editor-result-goto-column` 已随迁移删除，改断 `-card` / `-go`。
 #[gpui_kit::test]
 fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
     let grid = cx.update(|_w, app| panel.read(app).grid.clone());
@@ -6612,12 +6670,16 @@ fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::Te
     assert!(opened, "有列时可跳");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-goto-column").is_some(),
-        "打开后遮罩要挂上"
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "跳列应作为窗口级 dialog 挂上"
+    );
+    assert!(
+        cx.debug_bounds("editor-result-goto-column-card").is_some(),
+        "打开后对话框正文要挂上"
     );
     assert!(
         cx.debug_bounds("editor-result-goto-column-go").is_some(),
-        "浮层要有「跳转」钮"
+        "对话框要有「跳转」钮"
     );
 
     // 输列名「amount」（第 2 个数据列 → 组件列 2）并提交
@@ -6635,20 +6697,27 @@ fn the_goto_column_overlay_jumps_and_keeps_the_current_row(cx: &mut gpui_kit::Te
         Some((1, 2)),
         "选中 amount（组件列 2），且**行保持 1**（上游是 scrollToRow(CURRENT)，不是跳首行）"
     );
-    assert!(!open, "提交后浮层要收");
+    assert!(!open, "提交后层要收");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("editor-result-goto-column").is_none(),
-        "收掉后遮罩不应再渲染"
+        !cx.update(|window, cx| window.has_active_dialog(cx)),
+        "收掉后窗口层要一起收"
+    );
+    assert!(
+        cx.debug_bounds("editor-result-goto-column-card").is_none(),
+        "收掉后正文不应再渲染"
     );
 }
 
-/// 【第 75 批】跳列失败要**留在浮层里**说原因（DBeaver 弹错后不关对话框）：
-/// 未知列名、序号越界都不收浮层，错误行照常渲染出来。
+/// 【第 75 批】跳列失败要**留在对话框里**说原因（DBeaver 弹错后不关对话框）：
+/// 未知列名、序号越界都不收层，错误行照常渲染出来。
+///
+/// 【弹层迁移刀 4】层挪到窗口级 `Dialog`：断言补 `has_active_dialog`，遮罩选择器改断 `-card`。
 #[gpui_kit::test]
 fn an_unknown_column_keeps_the_overlay_open_with_the_reason(
     cx: &mut gpui_kit::TestAppContext,
 ) {
+    use gpui_kit::component::WindowExt as _;
     cx.update(gpui_kit::init);
     let (panel, cx) = panel_harness(cx);
 
@@ -6661,19 +6730,24 @@ fn an_unknown_column_keeps_the_overlay_open_with_the_reason(
 
     assert!(
         cx.update(|_w, app| panel.read(app).goto_column_for_test(app)),
-        "失败不能顺手关掉浮层"
+        "失败不能顺手关掉层"
+    );
+    assert!(
+        cx.update(|window, cx| window.has_active_dialog(cx)),
+        "失败时窗口层要留着"
     );
     assert!(
         cx.debug_bounds("editor-result-goto-column-error").is_some(),
         "错误行要渲染出来"
     );
 
-    // 改成合法序号再提交：这次成功并收浮层
+    // 改成合法序号再提交：这次成功并收层
     cx.update(|window, app| {
         panel.update(app, |p, cx| p.set_goto_column_text_for_test("2", window, cx));
     });
     cx.update(|window, app| panel.update(app, |p, cx| p.submit_goto_column(window, cx)));
     assert!(!cx.update(|_w, app| panel.read(app).goto_column_for_test(app)));
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "成功后层要收");
 }
 
 /// 【第 76 批】`CTRL+ALT+C` 选列（DBeaver `CMD_SELECT_COLUMNS`，
@@ -6980,7 +7054,7 @@ fn copying_column_names_uses_the_current_cell_then_every_visible_column(
                 .update(cx, |state, cx| state.set_value(",", window, cx))
         })
     });
-    cx.update(|_w, app| panel.update(app, |p, cx| p.apply_copy_names_options(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_copy_names_options(window, cx)));
     assert_eq!(
         clipboard(cx).as_deref(),
         Some("id,amount"),
@@ -7025,7 +7099,7 @@ fn copying_column_names_is_refused_without_columns(cx: &mut gpui_kit::TestAppCon
     cx.update(|_w, app| {
         let grid = panel.read(app).grid.clone();
         grid.update(app, |state, cx| {
-            state.delegate_mut().set_data(Vec::new(), Vec::new());
+            state.delegate_mut().set_data(Vec::new(), Vec::<Vec<String>>::new());
             state.refresh(cx);
         });
     });
@@ -7469,6 +7543,23 @@ fn auto_refresh_config_dialog_applies_interval_and_enables(cx: &mut gpui_kit::Te
         panel.read_with(cx, |p, _| p.queue.is_empty()),
         "打开浮层不该入任何请求"
     );
+    // 【弹层迁移刀 3】焦点落在间隔输入框（迁移前也是开框即聚焦，这里钉住不回退）
+    // `InputBaseState` 上没有零参 `focus_handle()`，取句柄要走 `Focusable` trait
+    //（`gpui-pre/src/window.rs:713`），故本用例内显式引入该 trait。
+    {
+        use gpui::Focusable as _;
+        assert!(
+            cx.update(|window, app| {
+                panel
+                    .read(app)
+                    .auto_refresh_interval_input
+                    .read(app)
+                    .focus_handle(app)
+                    .is_focused(window)
+            }),
+            "打开后焦点落在间隔输入框"
+        );
+    }
 
     // 2) 填间隔 7 + 取消勾选（勾选点即写，真值 `:75-76`）
     cx.update(|window, app| {
@@ -7484,8 +7575,8 @@ fn auto_refresh_config_dialog_applies_interval_and_enables(cx: &mut gpui_kit::Te
     );
 
     // 3) 确定：关闭浮层 + 按新间隔开启（真值 OK 分支 `:188-191`）
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.apply_auto_refresh_settings(cx))
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx))
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
@@ -7526,8 +7617,8 @@ fn auto_refresh_config_cancel_and_invalid_input_keep_interval(cx: &mut gpui_kit:
         let input = panel.read(app).auto_refresh_interval_input.clone();
         input.update(app, |state, cx| state.set_value("30", window, cx));
     });
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.close_auto_refresh_config(cx))
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.close_auto_refresh_config(window, cx))
     });
     assert_eq!(panel.read_with(cx, |p, _| p.auto_refresh_interval_secs), 0);
     assert!(!panel.read_with(cx, |p, _| p.auto_refresh_enabled));
@@ -7538,8 +7629,8 @@ fn auto_refresh_config_cancel_and_invalid_input_keep_interval(cx: &mut gpui_kit:
         let input = panel.read(app).auto_refresh_interval_input.clone();
         input.update(app, |state, cx| state.set_value("abc", window, cx));
     });
-    cx.update(|_window, app| {
-        panel.update(app, |p, cx| p.apply_auto_refresh_settings(cx))
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.apply_auto_refresh_settings(window, cx))
     });
     assert_eq!(
         panel.read_with(cx, |p, _| p.auto_refresh_interval_secs),
@@ -7581,7 +7672,7 @@ fn copy_names_options_cancel_leaves_clipboard_and_settings_untouched(
                 .update(cx, |state, cx| state.set_value(";", window, cx))
         })
     });
-    cx.update(|_w, app| panel.update(app, |p, cx| p.close_copy_names_options(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.close_copy_names_options(window, cx)));
     assert_eq!(
         cx.update(|_w, app| app.read_from_clipboard().and_then(|item| item.text())),
         None,
@@ -7626,7 +7717,7 @@ fn copy_names_options_field_values_arrive_as_display_literals(
         "输入框里是显示串 `\\t`（两个字面字符）"
     );
 
-    cx.update(|_w, app| panel.update(app, |p, cx| p.apply_copy_names_options(cx)));
+    cx.update(|window, app| panel.update(app, |p, cx| p.apply_copy_names_options(window, cx)));
     assert_eq!(
         cx.update(|_w, app| app.read_from_clipboard().and_then(|item| item.text())),
         Some("id\tamount".to_string()),

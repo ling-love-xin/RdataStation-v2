@@ -1,8 +1,12 @@
 // 责任: 语言服务池——"哪门语言起了服务、什么状态、事件归谁"的无 I/O 状态机。
 //
 // 本目录分工：`positions`（UTF-16 ↔ 字节唯一换算点）/ `framing`（Content-Length 帧）/
-// `caps`（initialize → 五个能力位）/ `client`（JSON-RPC 构造与识别）/ `launch`（策略 → 拉起计划、
-// PATH 探测、重启退避）；本文件只管**状态**。真正的 `spawn`、管道读写、等握手在 runtime（M3）。
+// `caps`（initialize → 五个能力位）/ `client`（JSON-RPC 构造与识别）/ `parse`（响应 JSON → 契约类型）/
+// `launch`（策略 → 拉起计划、PATH 探测、重启退避）；本文件只管**状态**。
+//
+// **未落地**：`spawn`、管道读写、等握手（LSP 运行时本身）。落点由门禁 ② 的依赖白名单决定——
+// runtime 只许 `editor_model + tokio`，用不了本目录的 `framing` / `client` / `caps`，所以运行时
+// 实现应落在**本 crate**，不是 runtime（旧注释写「在 runtime（M3）」与白名单不符，以白名单为准）。
 //
 // 口径：
 // - `Off` 是正常状态：策略关掉时不产生 `Degraded`，状态栏显示"未启用"而不是"失败"。
@@ -14,6 +18,7 @@ pub mod caps;
 pub mod client;
 pub mod framing;
 pub mod launch;
+pub mod parse;
 pub mod positions;
 
 use std::collections::{BTreeMap, BTreeSet};

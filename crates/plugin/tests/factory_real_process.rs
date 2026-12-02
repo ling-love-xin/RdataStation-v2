@@ -343,7 +343,10 @@ async fn ref_mode_keeps_the_plaintext_out_of_the_process_boundary() {
         .await
         .expect("查询应当成功");
     // 结果模型里 `rows` 是空壳（口径：驱动只填 `batches`），观测值在 Arrow 批里。
-    let batch = result.batches.first().expect("应当有一批数据");
+    let batch = match &result.payload {
+        shared::models::QueryPayload::Batches(b) => b.first().expect("应当有一批数据"),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
     let column = batch.column(1);
     let seen = arrow::array::Array::as_any(column.as_ref())
         .downcast_ref::<arrow::array::LargeStringArray>()

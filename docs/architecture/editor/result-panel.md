@@ -129,8 +129,13 @@
 所以结果集 UI 可以**单独开窗调**，不必起整台工作台（省掉解锁窗、设置装配、Dock 布局）。
 
 ```powershell
-cargo run -p rds-result-panel --example preview
+cargo run -p rds-result-panel --example result-panel-preview
 ```
+
+> target 名带 crate 前缀：`rds-settings` / `rds-result-panel` / `rds-connection-dialog` 三家的
+> 预览文件都叫 `examples/preview.rs`，而 cargo 按 **target 名**决定输出文件名，同名会在同一
+> target 目录里抢 `preview.exe` / `preview.pdb`（cargo 报 “output filename collision”）。
+> 文件名不变，只在各自 `Cargo.toml` 里用 `[[example]]` 给不同 target 名。
 
 | 项 | 事实 |
 | --- | --- |
@@ -145,7 +150,7 @@ cargo run -p rds-result-panel --example preview
 | 诊断 | `PREVIEW_STAGE=1` 只开空窗口、`=2` 只渲染面板（不订阅宿主）、不设 = 完整。一次编译三次运行即可判「框架层还是面板层」，也是当初定位上面那次爆栈的手段 |
 | 不覆盖 | 键盘快捷键（要 app 层 `bind_keys`）、主题明暗切换与持久化设置（要 settings 服务）、真实 SQL 执行 |
 
-改完 `preview.rs` 后直接重跑即可；调 lib 里的 UI 代码则 `cargo build -p rds-result-panel --example preview` 会连带重编。
+改完 `preview.rs` 后直接重跑即可；调 lib 里的 UI 代码则 `cargo build -p rds-result-panel --example result-panel-preview` 会连带重编。
 
 ## 1. 目标
 
@@ -435,8 +440,15 @@ IResultSetPresentation / LightGrid）。逐项对照结论：
 背景：用户提供竞品源码目录 `D:\RdataStation\RDS`（dbeaver-ref / rustgrid-ref / cellar-ref /
 blanco-ref / tusk-ref 等），拍板「可以并实现，要文档记录，补充原型」。源码级竞品探查结论
 见仓库根两份文档：`竞品分析-同架构竞品-编辑器与表格模块.md`（cellar/blanco/tusk/rustgrid 四家）
-与 `竞品分析-多面板并发执行阻塞.md`（DBeaver 执行架构）。合并路线 = **视觉层对齐 DBeaver +
-工程层移植四竞品可复用方案**，分三层：
+与 `竞品分析-多面板并发执行阻塞.md`（DBeaver 执行架构）。合并路线 = **功能与交互对齐 DBeaver +
+视觉形态走本项目自研 + 工程层移植四竞品可复用方案**。
+
+> **口径订正（2026-12-01）**：本节最初写的是「视觉层对齐 DBeaver」，该口径作废——对齐的是**行为**
+> （双击列边界自适应、右键菜单分段与顺序、行号槽选整行、列序/列宽/隐藏落盘、分页追加），
+> **皮肤不再要求形似**（配色、框线、滚动条、表头结构、密度档都按本项目自己的方案）。判定标准：
+> 换掉皮肤后行为一模一样、用户可照原习惯操作。视觉规格见
+> [`result-panel-visual-spec.md`](result-panel-visual-spec.md)。下面 ① 表的「DBeaver 行为」列仍然有效
+> （它记的是行为），「形态」一项不再作为验收依据。
 
 **① 视觉层（DBeaver 当前格 / 行号 / 状态行）——已交付核对**
 
@@ -5325,7 +5337,7 @@ DBeaver 自己靠 `DBDAttributeBinding` 从结果集元数据推断），属于*
 | 行数框 | **「计算行数」动作**（异步算总行数） | 行号跳转输入框 | **差异**：本仓提供跳转，不是算总行数 |
 | 选区统计 | `selectionStatLabel` | 无 | **有意不摆**（用户 2026-10-28 口径：右段只留内存 / 耗时 / 条数） |
 | 状态长文本 | `statusLabel`（50 字宽） | 无（notice 行在网格上方） | 差异，登记 |
-| 自动刷新 | `AutoRefreshControl`（刷新钮 + 下拉菜单 + 定时 job） | 刷新钮带下拉菜单 + 面板内定时任务 | 已对齐（2026-11-25，§9.68；配置对话框未做） |
+| 自动刷新 | `AutoRefreshControl`（刷新钮 + 下拉菜单 + 定时 job） | 刷新钮带下拉菜单 + 面板内定时任务 | 已对齐（2026-11-25，§9.68；配置对话框 2026-12-01 迁窗口级 `Dialog`，§9.68.4） |
 | 齿轮 / 配置菜单 | `ConfigAction` + 工具条配置 | 齿轮 + `▾` 显隐菜单 | 已对齐 |
 | 布局 | `RowLayout(wrap=true)` | `h_flex` + 右段 `ml_auto` + 逐项 truncate | 等价 |
 | 左竖条分组 | RADIO 展示组 → 弹簧 → CHECK 记录模式 | 同（`render_vertical_bar`） | 已对齐（2026-11-18） |
@@ -9285,8 +9297,8 @@ if changed { /* 已撤销 */ } else { /* 没有可撤销 */ }
 | 面板提交 | `ResultPanel::submit_goto_column`：解析 → 命中跳 + 收浮层 + 焦点回网格；未命中把原因留在浮层（**不关**） |
 | 面板关闭 | `ResultPanel::close_goto_column`：收开关 + 焦点回网格 |
 | 端口 | `ResultRequest::SubmitGotoColumn` / `CloseGotoColumn`（浮层钮与 Esc 只有 `&App`，拿不到 window） |
-| 渲染 | `panel/dialog.rs::render_goto_column` + `panel/render.rs` 第四层浮层；宽度 `ui::RESULT_GOTO_COLUMN_WIDTH = 24.0` |
-| 键位 | `ctrl-shift-g` → `RESULT_GRID_CONTEXT`（`app/main.rs` + 测试 `bind_editor_keys`） |
+| 渲染 | 【弹层迁移刀 4】`panel/dialog.rs::open_goto_column_dialog`（窗口级 `Dialog`，宽保原值 `ui::RESULT_GOTO_COLUMN_WIDTH = 24.0` → 384px）；`panel/render.rs` 不再有面板内挂载点 |
+| 键位 | `ctrl-shift-g` → `RESULT_GRID_CONTEXT`（`app/main.rs` + 测试 `bind_editor_keys`）；**注意入口断链**（见 §9.58.9） |
 
 解析是纯函数 `goto_column_target(&self, input, cx) -> Result<usize, String>`：先名字
 （`eq_ignore_ascii_case`）→ 再 1 基序号 `1..=列数` → 不然「未知列名：…」。
@@ -9312,7 +9324,8 @@ Enter 与浮层「跳转」钮同一终点：前者在面板订阅里有 window�
 
 #### 9.58.6 有意差异
 
-- 上游是 `InputDialog`（模态窗口），本仓是面板内遮罩卡片（与 SQL 预览 / 筛选设置 / 取全部确认同范式）。
+- 【刀 4 已改】上游是 `InputDialog`（模态窗口），本仓原先是面板内遮罩卡片，**现为窗口级 `Dialog`**
+  （`open_goto_column_dialog`；整窗覆盖、背板不可点关、`ESC` 归层、✕ 由组件自带）。
 - 上游预填当前属性名且默认全选；本仓放 placeholder（`InputState` 无 `select_all`，预填会拼串，与第 70 批行号框同一条理由）。
 - 上游带内容补全；本仓 `InputState` 无补全通道。
 - 重名：上游 `put` 后到覆盖，本仓取**第一个**（列序稳定，跳转结果可预期）。
@@ -9360,6 +9373,28 @@ editor（`view/tests/results_a.rs`）：
   （`column_browser_filter_clears_on_escape`），补测留待统一处理；
 - `SHIFT+ENTER`、`ESC`（`cell.reset`）、`CTRL+BACKSPACE`、`CTRL+ALT+C` / `CTRL+ALT+R`、
   `ALT+SHIFT+ARROW` 仍未接，见 §9.48.5。
+
+#### 9.58.9 弹层迁移刀 4（落地面换窗口级 `Dialog`）+ 入口断链
+
+- 落地面：`panel/dialog.rs::render_goto_column(&self, cx: &App)` → `open_goto_column_dialog(&self, window, cx)`。
+  组件 `Dialog` 自带标题区与 ✕（自绘 ✕ 与 `close_queue2` 删除；取消钮复用 `close_queue`）；
+  宽度保原值 `px(RESULT_GOTO_COLUMN_WIDTH * 16.0)` = 384px；`.overlay_closable(false)`；`ESC` 归层的 `keyboard`。
+  builder 每帧读实时 `goto_column_error` 与列数（`grid.read(cx).delegate().columns().len()`），
+  输入框实体仍是构造期建好的 `goto_column_input`（只 clone 句柄，不在 builder 里建）。
+- `panel/events.rs`：`open_goto_column` 在回填后开层、再交焦点；`close_goto_column` /
+  `submit_goto_column` 先收标志再 `close_dialog`（`has_active_dialog` 守卫），各自把焦点还回网格；
+  ✕ / `ESC` 走组件 `on_close`，那条路径也清标志 + 回焦点（否则 ✕ 后网格键位全失效）。
+- `panel/render.rs`：删面板内挂载点（原 `:1791-1795`）。
+- 测试：`the_goto_column_overlay_jumps_and_keeps_the_current_row` 与
+  `an_unknown_column_keeps_the_overlay_open_with_the_reason` 补 `has_active_dialog` 断言，
+  遮罩选择器 `editor-result-goto-column` 改断 `-card`；其余语义（列映射 / 行保持 / 失败不关层）不变。
+  验证：`cargo check -p rds-result-panel --lib` exit 0；单测 543 passed。
+- **入口断链（本刀发现的既有问题，未擅自修）**：§9.58.4 记的宿主处理器
+  `EditorHostPanel::on_goto_column`（`exec/edit_cmds.rs`）在仓库里**已不存在**
+  （`crates/app/src/exec/` 整个目录没有，`on_goto_column` 全仓 0 命中），`ResultRequest` 里也没有
+  文档提到的 `AskGotoColumn` 变体；`ctrl-shift-g` 的 action `GotoColumn` 仍有绑定（`editor_keys.rs:125`）
+  但无处理器消费。即：**当前唯一能打开「跳转到列」的是测试代码**。修法两种（接 action → `open_goto_column`，
+  或补 `ResultRequest::AskGotoColumn`），都属行为改动，等用户指方向。
 
 ### 9.59 第 76 批：`CTRL+ALT+C` / `CTRL+ALT+R` 选列 / 选行（`CMD_SELECT_COLUMNS` / `CMD_SELECT_ROWS`）
 
@@ -9817,8 +9852,9 @@ editor（`view/tests/results_a.rs`）：
 
 #### 9.63.4 有意差异（沿用既有口径）
 
-- **模态对话框 → 面板内浮层**：上游是 SWT `StatusDialog`；本仓是面板内 absolute 遮罩 + 卡片
-  （自 1.2 批起的既有落法，`dialog.rs::render_filter_settings` 注释里记过理由）。
+- **模态对话框 → 窗口级 `Dialog`**：上游是 SWT `StatusDialog`；本仓原先是面板内 absolute 遮罩 + 卡片
+  （自 1.2 批起的既有落法），**2026-12-01 弹层迁移刀 6 已换成窗口级 `Dialog`**
+  （`open_filter_settings_dialog`，容器管遮罩 / 焦点 / `ESC`，卡片视觉仍自研）。
 - **打开时把焦点交给排序输入框**：本仓浮层的 WHERE 一栏由筛选框本体承担，浮层里只有「自定义排序」
   一个输入，所以打开即聚焦它（上游对话框由 SWT 决定初始焦点）。
 
@@ -9873,6 +9909,52 @@ binding 命中了、`propagate` 只会往上找 binding」）**都不是实测�
 - 整包门禁复查：等并行线把未跟踪的 `crates/workbench/src/components/version_dialog.rs` 修好
   （§9.63.6 记的 3 处编译错），再跑一次 `cargo check --workspace --all-targets`；
 - 「复制配置」对话框（§9.62.5）。
+
+#### 9.63.9 弹层迁移（2026-12-01，任务书刀 6）
+
+- `panel/dialog.rs::render_filter_settings(&self, cx: &App)` → `open_filter_settings_dialog(&self, window, cx)`：
+  宽度保原值 560px（`RESULT_FILTER_SETTINGS_WIDTH × 16.0`）、`.overlay_closable(false)`。
+- 结构照搬：标题 + `TabBar::segmented` 两页签（列约束 / 自定义条件）+ 页内容 + 自排页脚
+  （左提示 + 取消 / 应用，没用 `DialogFooter`——纯右对齐放不下左侧提示）。
+  `render_filter_settings_columns` / `render_filter_settings_custom` 逻辑一字未动，只去掉 `px_3`：
+  组件内容区自带 16px 内距，原卡片边缘 12px，再叠 12px 会成 28px 双内距。
+- 自绘 ✕（`editor-result-filter-settings-close`）随迁移删除，关闭改走组件 ✕ / `ESC` / 取消按钮 / 应用；
+  组件路径的 `on_close` 回收 `filter_settings_open`；面板出口 `close_filter_settings` / `apply_filter_settings`
+  补 `window` 并在 `has_active_dialog` 守卫下 `close_dialog`。
+- `panel/render.rs` 删面板内挂载点；`filter_settings_open` 只做「层是否开」的投影。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs` 两处、`panel/tests.rs` 两处。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0、`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**（列序几何断言与开关 / 应用断言全部保留，`-card` 改由窗口层承载）。
+
+
+#### 9.63.10 弹层迁移（2026-12-01，任务书刀 7：SQL 全文本）
+
+- `panel/dialog.rs::render_sql_dialog(&self, cx: &App)` → `open_sql_preview_dialog(&self, window, cx)`：
+  宽度保原值 680px（提到 `ui::RESULT_SQL_DIALOG_WIDTH`，42.5rem）、`.overlay_closable(false)`。
+  这是六层里**最后一处 `.absolute()` 遮罩**：替换后 `panel/dialog.rs` 的 `.absolute()` 计数归零。
+- 正文仍是只读 `Textarea`，高 `px(360.)` 保原值；内容超长由层的正文区滚动接管（`overflow_y_scrollbar` 在层里）。
+  无 SQL 时仍显示「（无 SQL）」，`p_4` + 灰字，不上空 `Textarea`。
+- 标题两行改法：组件 `.title(elem)` 会被塞进 `DialogTitle::new()`（容器 `text_base().font_semibold()`），
+  所以传 `v_flex().gap_1()`：首行标题 `text_sm()`、次行来源（`来自血缘 · 连接`）`text_xs()` 灰字 + 省略。
+  来源行选择器仍是 `editor-result-sql-dialog-lineage`；没有来源（`toolbar.lineage` 空）时整行不出。
+- 选择器改名一处：原遮罩 `editor-result-sql-dialog` → 正文卡片 `editor-result-sql-dialog-card`，
+  用例从「断遮罩」改「断卡片 + `has_active_dialog`」（开 → 真、关 → 假），语义等价。
+- `panel/events.rs`：`open_sql_dialog` / `open_ddl_dialog`（生成 DDL 复用同一层，只换 `sql_dialog_title`）
+  在置标志之后调 `open_sql_preview_dialog`；`close_sql_dialog(window, cx)` 先收标志再
+  `has_active_dialog` 守卫下 `close_dialog`；`dismiss_overlay` 的 sql 分支补 `window`。
+  组件路径（✕ / `ESC`）走 `on_close`，里面清 `sql_dialog_open` + `sql_dialog_title`。
+- `panel/render.rs`：删掉最后一个面板内挂载点，六层已全部改挂窗口级 `Dialog`。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs` 的 `CloseSqlDialog` 一处、`panel/tests.rs` 两处。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0、`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**；`cargo test -p rds-ui-guard` **5 passed**（裸 px 计数未涨）。
+
+#### 9.63.11 弹层迁移（2026-12-01，任务书刀 8：收口）
+
+- 壳已随各刀逐个删净，收口只做核账与清账：`panel/dialog.rs` 的 `.absolute()` / `inset_0()` 均为 **0**；
+  全 crate 剩三处 `.absolute()` 都是正当用途（`cell.rs:563` 单元格编辑层、`header.rs:109` 焦点列框、`render.rs:1998` 列头查找条）。
+- `dialog.rs` 模块文档由「SQL 预览弹出层（等效浮层 + kit Textarea）」改为「结果集六个浮层全部走窗口级 `Dialog`」。
+- 删 `ui::RESULT_FETCH_ALL_CONFIRM_WIDTH`（刀 1 后无引用，该层直接用组件默认 448px）；其余四个宽度常量在用。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0、单测 **543 passed / 0 failed**、`rds-ui-guard` **5 passed**。
 
 ### 9.64 第 81 批：`ESC` 收起四个结果集浮层（app 级 keystroke interceptor）
 
@@ -10384,18 +10466,19 @@ panicked at gpui-fast-0.1.17/src/app.rs:2657: no state of type rds_settings::mod
 
 | 件 | 位置 |
 | --- | --- |
-| 浮层 | `panel/dialog.rs::render_auto_refresh_config`：遮罩 + 420px 卡片，debug `editor-result-auto-refresh-config` / `-card` / `-close` / `-settings` / `-interval` / `-stop-on-error` / `-cancel` / `-apply` |
-| 打开 | `panel/events.rs::open_auto_refresh_config`（按当时间隔回填输入、交焦点；间隔 0 → 留空） |
+| 层 | 【弹层迁移刀 3】窗口级 `Dialog`：`panel/dialog.rs::open_auto_refresh_config_dialog`（组件 `Dialog` + `window.open_dialog`，宽保原值 `w(px(420.))`；✕ 由组件自带）。debug `editor-result-auto-refresh-config-card` / `-interval` / `-stop-on-error` / `-stop-on-error-box` / `-cancel` / `-apply`（`-close` 随自绘 ✕ 删除） |
+| 打开 | `panel/events.rs::open_auto_refresh_config`（回填输入 → 置标志 → 开层 → 交焦点；间隔 0 → 留空） |
 | 勾选 | `panel/events.rs::set_auto_refresh_stop_on_error`（点即写） |
-| 确定 | `panel/events.rs::apply_auto_refresh_settings`（`auto_refresh::parse_interval_secs` 解析：空 / 0 / 非数字 / 溢出 → 保持原间隔；随后照真值**无条件** `set_auto_refresh(true, …)`） |
-| 取消 / Esc / ✕ | `panel/events.rs::close_auto_refresh_config`（已进 `dismiss_overlay` 链） |
+| 确定 | `panel/events.rs::apply_auto_refresh_settings`（先收标志 + `close_dialog`，再 `auto_refresh::parse_interval_secs` 解析：空 / 0 / 非数字 / 溢出 → 保持原间隔；随后照真值**无条件** `set_auto_refresh(true, …)`） |
+| 取消 / Esc / ✕ | `panel/events.rs::close_auto_refresh_config`（已进 `dismiss_overlay` 链；`ESC` 归 `Dialog` 的 `keyboard`，面板 interceptor 见 `has_active_dialog` 即让路） |
 | 队列 | `ResultRequest::{ConfigureAutoRefresh, SetAutoRefreshStopOnError, ApplyAutoRefreshSettings, CloseAutoRefreshConfig}`；`ConfigureAutoRefresh` 由宿主把 `&mut Window` 直传面板（同 `SubmitGotoColumn`） |
 | 文案 | `auto_refresh.rs` 六个常量（真值硬编码英文、未走 NLS，本仓直译） |
 
 **有意差异（四条）**：
 
-1. 面板内模态浮层，不是窗口级 `BaseDialog`（与 SQL 预览 / 筛选设置同一范式：面板 render
-   只有 `&App`，拿不到独立窗口）；
+1. 【刀 3 已改】原为「面板内模态浮层」，现为**窗口级 `Dialog`**（`open_dialog` 只能整窗）：
+   覆盖范围由「只遮结果集」变为整个窗口；背板不可点关（`.overlay_closable(false)`），只能取消 / `ESC` / ✕；
+   组件默认视觉（内距 16px、纵向偏上 10%、背板不压暗）见任务书 §3.1，未给 vendor 开口子（登记 R2）；
 2. 普通 `InputState` 不是只能输数字的 `Spinner` —— 非法输入不覆盖已生效间隔（兜底）；
 3. 标题不带图标（`IconName` 目录里没有 `UIIcon.CLOCK_START` 对应项，不拿别的图标顶替）；
 4. `stop_on_error` **只存态不生效**：刷新失败信号在宿主（执行是异步链），面板拿不到
@@ -10845,8 +10928,11 @@ element 是 `Collection` 就返回 `col.toArray()`）。
 
 #### 9.73.3 差异（登记，勿当 bug 修）
 
-1. **浮层形态**：本仓是面板内 `absolute` 遮罩卡片，不是窗口级 `BaseDialog`（面板 `render` 只有 `&App`），
-   因此没有真值标题栏的 −/□/× 三个按钮（本仓用卡片右上角的 ✕）。
+1. **浮层形态**：~~本仓是面板内 `absolute` 遮罩卡片，不是窗口级 `BaseDialog`（面板 `render` 只有 `&App`），
+   因此没有真值标题栏的 −/□/× 三个按钮（本仓用卡片右上角的 ✕）。~~
+   **【刀 5 已改】现为窗口级 `Dialog`（`open_copy_names_options_dialog`）**：容器（遮罩 / 焦点陷阱 / `ESC` /
+   关闭顺序）交 gpui-kit，卡片视觉仍自研。真值的 −/□/× 三钮仍没有（组件只给一颗 ✕，见 §9.73.5），
+   这一条其余半边继续有效。
 2. **三行控件的可编辑性已对齐**（2026-11-26 第二轮）：真值 `Combo` 无 `READ_ONLY` → 本仓 `Input` 可手输，
    候选只是右侧 caret 的快捷填入。仍存的形态差：真值是一个「输入框 + 内嵌下拉箭头」的 `Combo`，
    本仓是「`Input` + 右邻独立 caret 按钮」两个控件（gpui-kit 的 `Input` 无内嵌下拉后缀，不手搓）。
@@ -10869,6 +10955,25 @@ element 是 `Collection` 就返回 `col.toArray()`）。
 清单集合取法）。`copying_column_names_*` 用例按新语义断言（多列 → `Options(2)` + 确认前剪贴板为空 +
 把列分隔符改成 `,` 后确定得到 `id,amount`）。`cargo check -p rds-editor --lib` 通过（仅并行线 warning）。
 preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options(8))`，浮层随窗口起即出，无 stderr 异常。
+
+#### 9.73.5 弹层迁移（2026-12-01，任务书刀 5）
+
+- `panel/dialog.rs::render_copy_names_options(&self, cx: &App)` → `open_copy_names_options_dialog(&self, window, cx)`：
+  宽度**保原值 `w(px(420.))`**（组件默认 448px）、`.overlay_closable(false)`（口径同刀 1/3/4：三行输入框是未保存的编辑）。
+- 正文结构照搬，只换容器：标题取 `COPY_NAMES_OPTIONS_TITLE`；三行仍是 `render_copy_names_row`（`Input` + 候选 caret，
+  函数未动）；热键提示行 `COPY_NAMES_HOTKEY_HINT`。
+- **页脚不用 `DialogFooter`**：左侧要摆「将复制 N 个列名（分隔符 X）」预览串，而 `DialogFooter` 是
+  `h_flex().justify_flex_end()` 纯右对齐（`dialog/footer.rs`）；故页脚自排 `h_flex().justify_between()`
+  （左预览 / 右「取消 + 确定」）挂在正文末尾。预览串每帧按第一行输入框的**当前显示串**重算（builder 是 `Fn`），
+  改分隔符即跟着变，不另设事件与入队请求。
+- 缓存语义不变：`copy_names_dialog` 是唯一真值，只做「层是否开」的投影；✕ / `ESC` 走组件 `on_close` 时 `take()` 收缓存。
+- `panel/events.rs`：`copy_names_for` 开层；`apply_copy_names_options(window, cx)` / `close_copy_names_options(window, cx)`
+  先收缓存再 `has_active_dialog` 守卫下 `close_dialog`；`dismiss_overlay` 的 copy_names 分支补 `window`。
+- `panel/render.rs`：删面板内挂载点（原「浮层链最后」那段），注释改说明已迁窗口层。
+- 派发点补 `window`：`crates/app/src/editor_result_actions.rs`、`editor_result_view.rs`、`examples/preview.rs` 各 2 处。
+- 验证：`cargo check -p rds-result-panel --lib` exit 0（无新 warning）、`cargo check -p rds-app --lib` exit 0；
+  单测 **543 passed / 0 failed**（三条剪贴板语义断言一字未改，只改调用签名）。
+
 
 ## 20. 有意差异汇总
 
@@ -10947,7 +11052,7 @@ preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options
 
 | 差异 | 出处 |
 | --- | --- |
-| 模态对话框 → 面板内 absolute 遮罩 + 卡片（五个浮层同范式，含「复制列名选项」§9.73） | §9.58.6、§9.63.4、§9.73.3 |
+| 模态对话框 → 窗口级 `Dialog`（6/6 迁完并收口：取全部确认 §9.58、自动刷新 §9.68、跳转到列 §9.58.9、复制列名选项 §9.73.5、筛选设置 §9.63.9、SQL 全文本 §9.63.10、收口 §9.63.11）；面板内已无 absolute 遮罩与自绘壳 | §9.58.6、§9.63.4、§9.63.9、§9.63.10、§9.63.11、§9.73.3、§9.73.5 |
 | 筛选设置打开即把焦点交给「自定义排序」输入框 | §9.63.4 |
 | `ESC` 走 app 级 interceptor（不可重绑、设置页不列）；无浮层时零影响 | §9.64.5 |
 | 鼠标 ✕ 三条出口不交回焦点（只收 `cx`、没有 window） | §9.64.8 |
@@ -11289,10 +11394,24 @@ headless 无法断言；本条依据是源码（`window.rs:1154-1167` 的解析�
 **验证**：`cargo test -p rds-result-panel --lib` = **514 passed / 0 failed**；
 `cargo test -p rds-ui-guard` = **4 passed**。
 
+#### 20.8.10 已交付 · 网格滚动条常驻与关回弹（2026-12-01）
+
+- `grid/status.rs` 的 `DataTable` 组链上两处组件能力（`table/data_table.rs:137/185`）：
+  `.scrollbar_mode(ScrollbarMode::Always)`、`.scroll_bounce(false)`。
+- 口径不是对齐 DBeaver，而是**可发现性**：视窗外还有列 / 行时，滚动条常驻才看得出来
+  （组件对 data grid 的原话，`data_table.rs:180-186`）。平台在 Windows 上本就落到 `Always`
+  （`theme/mod.rs:387`），显式钉住是为了换平台 / 主题开自动隐藏后网格仍保持该语义。
+- 关回弹：桌面端末尾继续滚不做 overscroll 惯性，本仓网格行高 18–24px，回弹位移会造成「错行」错觉。
+- 未上链两项：`scrollbar_visible`（默认即全显示，上链等于复述默认）、`fixed_cols_border`
+  （只在冻结列渲染分支里被消费，`table/state.rs:2044`；本仓 `fixed_right` 未接，等冻结列落地一并接）。
+- 断言缺口：`TableOptions` 是 `pub(super)`（`data_table.rs:33-41`），下游读不到；滚动条是否常驻属渲染观感，
+  headless 量不到，故只按源码锚点登记，未伪造断言。单测 **543 passed / 0 failed**（几何断言未受影响的实测依据）。
+
 ## 21. 遗留汇总
 
 按「能不能做」分三档：① 等模型（结构性缺口，见 §0.4）；② 等外部条件（并行线 / 框架）；
 ③ 待用户拍板。每条回指原小节。**「本仓可做、尚未开工」的清单不在本表，见 §20.8.1。**
+
 
 ### 21.1 等模型
 

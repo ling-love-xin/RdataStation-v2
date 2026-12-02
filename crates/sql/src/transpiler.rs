@@ -9,7 +9,8 @@
 //!
 //! 所以脚本转译走 [`super::script::rewrite_statements`]：**先按词法切分，再逐条转译**，
 //! 回填原位。这同时解决了另外两件事：一条解析不了不影响其它条；语句外的注释与空行原样保留。
-//! 面向单条的旧接口 [`transpile`] 保留（`sql_parser_service::transpile_sql` 在用）。
+//! 面向单条的旧接口 [`transpile`] 保留（`SqlEngine::transpile` 的唯一落点，现仅测试消费；
+//! 编辑器侧走 [`transpile_with_report`]）。
 //!
 //! ## 判定“解析不了”的结果
 //!
@@ -26,6 +27,7 @@
 use sqlglot_rust::{Dialect, transpile as sqlglot_transpile, transpile_with_comments};
 
 use super::engine::SqlDialect;
+use super::refs::to_inner_dialect;
 use super::rewrite::rewrite_statements;
 
 /// 转译的结果（给界面用：**翻了几条 / 哪几条没动**都要说得清）
@@ -37,6 +39,8 @@ pub struct TranspileReport {
     pub transpiled: usize,
     /// 解析 / 转译失败、逐字保留的语句数（0 = 全篇都翻了）
     pub kept_verbatim: usize,
+    /// 逐条语句在 `text` 里的区间（`rewritten == false` 即"没翻、原样保留"那几条）
+    pub segments: Vec<super::rewrite::RewriteSegment>,
 }
 
 /// 脚本级方言转译（**先切分再逐条转译**，脚本一条都不丢）
@@ -48,6 +52,7 @@ pub fn transpile_with_report(sql: &str, source: SqlDialect, target: SqlDialect) 
         text: rewritten.text,
         transpiled: rewritten.rewritten,
         kept_verbatim: rewritten.kept_verbatim,
+        segments: rewritten.segments,
     }
 }
 
@@ -63,21 +68,6 @@ fn transpile_single(body: &str, source: Dialect, target: Dialect) -> Option<Stri
         return None;
     }
     Some(text)
-}
-
-fn to_inner_dialect(dialect: SqlDialect) -> Dialect {
-    match dialect {
-        SqlDialect::Ansi => Dialect::Ansi,
-        SqlDialect::Mysql => Dialect::Mysql,
-        SqlDialect::Postgres => Dialect::Postgres,
-        SqlDialect::Sqlite => Dialect::Sqlite,
-        SqlDialect::Duckdb => Dialect::DuckDb,
-        SqlDialect::MsSQL => Dialect::Tsql,
-        SqlDialect::Oracle => Dialect::Oracle,
-        SqlDialect::Snowflake => Dialect::Snowflake,
-        SqlDialect::BigQuery => Dialect::BigQuery,
-        SqlDialect::Redshift => Dialect::Redshift,
-    }
 }
 
 /// 转译单条 SQL（**旧接口，只吃单条**）

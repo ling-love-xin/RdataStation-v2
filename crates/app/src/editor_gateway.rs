@@ -14,7 +14,7 @@
 //     保存成功后翻回 false 要走 `mark_saved`，该路径（保存链）尚未接到新栈。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -22,23 +22,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_model::command::SpecView;
 use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
-use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::limits::FileTier;
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
+use editor_model::result::Placement;
 
 use crate::editor_ports::WorkbenchSessions;
+use crate::sql_supply::install_sql_supply;
 use editor_model::lang::registry::{LangRegistry, PLAIN_PROFILE};
 use editor_model::lang::LangProfile;
-use editor_model::session::{ExecTarget, SessionBind};
+use editor_model::session::{ExecTarget, Presentation, SessionBind};
 use editor_model::spec::DocSpec;
+use editor_model::spec::mode::Mode;
 use editor_services::sql::completion::{CatalogCache, Lookup};
 use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
 use editor_services::sql::metadata::{catalog_from_port, Catalog};
+use editor_services::sql::scope::{self, RunScope, RunTarget};
 use editor_ui::body::decorations::DiagnosticLevel;
+use editor_ui::chrome::DialectChoice;
 use editor_ui::body::diagnostics::Diag;
 use editor_ui::chrome::status_bar::backend_label;
-use editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, SessionView};
+use editor_ui::panel::{
+    DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, SessionView,
+};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockPlacement};
 use gpui_kit::{
     App, AppContext as _, Entity, IntoElement as _, Subscription, WeakEntity, Window,
@@ -48,14 +55,14 @@ use workbench::editor_seam::{
     EditorSignalSeat, ExportPathSlot, OpenedDoc, PanelFactory, RevealObjectSlot, SaveProblem,
 };
 
-use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, SaveError};
+use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, RunError, SaveError};
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_edit::EditInputs;
 use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
-use crate::editor_run::{target_for, Ran, RunCommand};
+use crate::editor_run::{explain_code, target_for, Ran, RunCommand};
 use editor_model::channel::ExecChannel;
 use result_panel::ports::ResultRequest;
 
@@ -80,6 +87,17 @@ struct Entry {
     store: Weak<RefCell<EditorResultStore>>,
     /// 文档命令口（宿主类命令 → 工作台）：装配点后到，未装 = `None`（按"未接线"丢弃）
     doc_slot: RefCell<DocCommandSlot>,
+    /// 诊断端口的同一份引用（`Rc` 共享而不是复制）：执行计划要按**绑定连接的方言**拼前缀，
+    /// 而命令出口是 `Entry`、端口装在网关上——两边必须看同一份，才不会被换成两套口径。
+    diag_ports: Rc<RefCell<Option<DiagPorts>>>,
+    /// 便携层读口（与网关同一份）：方言初值要读 `DocMeta.dialect`，而语言切回 `sql` 的重算
+    /// 发生在视图订阅的回调里（那里只拿得到 `Entry`，拿不到网关）
+    meta: Option<Rc<dyn MetaPort>>,
+    /// 批量执行待发队列（每份文档一条 FIFO）：一条提交出去，回执泵收到终态后再发下一条。
+    ///
+    /// 为什么不一次并发提交：同一连接的会话内并发语句会串话（事务 / `SET` / 临时表这类
+    /// 会话级状态互相污染），批量执行的口径是**逐条独立、顺序提交、失败不中断**（P4）。
+    batch: RefCell<HashMap<DocumentId, VecDeque<RunTarget>>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -102,6 +120,16 @@ pub struct AppEditorGateway {
     seats: Rc<RefCell<HashMap<DocumentId, Entity<EditorSignalSeat>>>>,
     /// 座背后的上游订阅（必须与座同生共死：订阅一被丢，工作台就再也收不到信号）
     seat_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 语言落盘订阅（每份挂过面板的文档一份：视图 `LanguageChanged` → 适配器规格 +
+    /// 便携层 `DocMeta.language`）。与 `seat_subs` 分开：座是惰性建立的工作台通道，
+    /// 语言落盘必须从面板建好那一刻就接上，不等有人来订阅状态。
+    lang_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 模式订阅（每份挂过面板的文档一份：视图 `ModeChanged` → 解绑 / 按便携层
+    /// `DocMeta.binding` 指纹重连）。与 `lang_subs` 分开的理由相同：从面板建好那刻就接上。
+    mode_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 方言落盘订阅（每份挂过面板的文档一份：视图 `DialectChanged` → 便携层
+    /// `DocMeta.dialect`）。与上面两份分开的同一理由：从面板建好那刻就接上。
+    dialect_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
     /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
     area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
     /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
@@ -109,7 +137,7 @@ pub struct AppEditorGateway {
     exec_receipts: Rc<RefCell<Vec<DocKey>>>,
     /// 诊断要的两个端口（元数据 + 连接方言）：装配点后到；未装 = 不算诊断（词法层也不做，
     /// 与旧实现"语言服务没起就不出波浪线"同一退化）
-    diag_ports: RefCell<Option<DiagPorts>>,
+    diag_ports: Rc<RefCell<Option<DiagPorts>>>,
     /// 目录缓存：诊断与补全共用一份口径（TTL / 代际 / 失效走 `CatalogCache`）
     catalogs: RefCell<CatalogCache>,
     /// 上一次诊断的指纹：文本与目录代际都没变就不重复解析（1s 一拍不能变成每秒全量解析）
@@ -169,6 +197,7 @@ impl AppEditorGateway {
         let panels = Rc::new(RefCell::new(HashMap::new()));
         let outputs = Rc::new(RefCell::new(HashMap::new()));
         let store = Rc::new(RefCell::new(EditorResultStore::new()));
+        let diag_ports: Rc<RefCell<Option<DiagPorts>>> = Rc::new(RefCell::new(None));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
             views: Rc::clone(&views),
@@ -177,6 +206,9 @@ impl AppEditorGateway {
             pump: RefCell::new(None),
             store: Rc::downgrade(&store),
             doc_slot: RefCell::new(workbench::editor_seam::doc_slot()),
+            diag_ports: Rc::clone(&diag_ports),
+            meta: meta.clone(),
+            batch: RefCell::new(HashMap::new()),
         });
         Rc::new(Self {
             adapter,
@@ -188,9 +220,12 @@ impl AppEditorGateway {
             meta,
             seats: Rc::new(RefCell::new(HashMap::new())),
             seat_subs: Rc::new(RefCell::new(HashMap::new())),
+            lang_subs: Rc::new(RefCell::new(HashMap::new())),
+            mode_subs: Rc::new(RefCell::new(HashMap::new())),
+            dialect_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
-            diag_ports: RefCell::new(None),
+            diag_ports,
             catalogs: RefCell::new(CatalogCache::new()),
             diag_fingerprint: RefCell::new(None),
             result_io: RefCell::new(None),
@@ -212,6 +247,20 @@ impl AppEditorGateway {
     /// 接上执行回执泵（`editor_install` 在装配点调用一次；之后执行入口才知道往哪登记）
     pub fn attach_pump(&self, pump: Rc<RefCell<ExecPump>>) {
         self.entry.pump.borrow_mut().replace(pump);
+    }
+
+    /// 批量执行的续跑口（泵的 `advance_sink` 走这里）
+    ///
+    /// 一条终态信封到账后发下一条；失败只记日志、不抛给泵：泵的回流口不该因为
+    /// "下一条发不出去"而中断本帧的其余回执。
+    pub fn advance_batch_queue(&self, id: &DocumentId) {
+        if let Err(error) = self.entry.advance_batch(id) {
+            tracing::warn!(
+                document = id.as_str(),
+                error = %error,
+                "editor: 批量执行中止（下一条发不出去）"
+            );
+        }
     }
 
     /// 接上文档命令口（`editor_install` 装配时把 `Shared` 的那个插座递进来）。
@@ -332,6 +381,10 @@ impl AppEditorGateway {
         // 座与订阅一起摘：留着一个指向已关文档的座，等于给死实体留信使
         self.seats.borrow_mut().remove(&id);
         self.seat_subs.borrow_mut().remove(&id);
+        // 语言落盘订阅同理：文档关了，视图事件源也没了，留着订阅只是白占
+        self.lang_subs.borrow_mut().remove(&id);
+        // 模式订阅同一条寿命线
+        self.mode_subs.borrow_mut().remove(&id);
         Ok(())
     }
 
@@ -359,6 +412,338 @@ impl AppEditorGateway {
     /// 这份文档的输出区宿主（非 SQL 可执行文档才有；测试与诊断读口）
     pub fn output_host_of(&self, key: &DocKey) -> Option<Entity<EditorOutputHost>> {
         self.outputs.borrow().get(&id_of(key)).cloned()
+    }
+
+    /// 便携层语言覆盖（打开路径的读侧）：`DocMeta.language` 在场时优先于扩展名判定。
+    ///
+    /// 语义以 `model::meta::DocMeta::language` 的注释为准：它是"认扩展名之外时用"的显式覆盖。
+    /// 读不到 / 没写 / 名字认不出三种情形都**保持**适配器按路径判出来的语言，不做任何兜底
+    /// （认不出就按路径，不悄悄换成纯文本——那会让"写错的名字"看起来像是生效了）。
+    fn apply_language_override(&self, id: &DocumentId, cx: &mut App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let path = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        let target = path.display().to_string();
+        let Ok(snapshot) = meta.snapshot(&target) else {
+            tracing::debug!(document = id.as_str(), "editor: 语言覆盖跳过（便携层读失败）");
+            return;
+        };
+        let Some(name) = snapshot.portable.language.as_deref() else {
+            return;
+        };
+        let Some(profile) = LangRegistry::new().resolve(name) else {
+            tracing::debug!(
+                document = id.as_str(),
+                language = name,
+                "editor: 便携层语言认不出，按扩展名判定"
+            );
+            return;
+        };
+        if !self.adapter.borrow_mut().set_language(id, profile.id) {
+            return;
+        }
+        // 视图已在（复用 / 仅激活）：规格换了还得让渲染跟上，否则状态栏与着色仍是旧语言
+        if let Some(entity) = self.views.borrow().get(id).cloned() {
+            entity.update(cx, |view, view_cx| {
+                view.set_language(profile.id, view_cx);
+            });
+        }
+    }
+
+    /// 便携层模式覆盖（打开路径的读侧，B 口径）：`DocMeta.mode` 在场时优先于扩展名推断的形态。
+    ///
+    /// 与语言覆盖同一时序（`materialize` 之前）：模式决定结果区档位与正文外壳，晚一步首帧就按
+    /// 错的分叉摆。`mode` 存的是 `Mode::key()`（`text` / `sql` / `analysis`）；认不出的值按扩展名，
+    /// 不悄悄换成通用（写坏的值应该看得见地失效，而不是看起来生效）。
+    fn apply_mode_override(&self, id: &DocumentId, cx: &mut App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let path = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        let target = path.display().to_string();
+        let Ok(snapshot) = meta.snapshot(&target) else {
+            tracing::debug!(document = id.as_str(), "editor: 模式覆盖跳过（便携层读失败）");
+            return;
+        };
+        let Some(key) = snapshot.portable.mode.as_deref() else {
+            return;
+        };
+        let Some(mode) = Mode::of_key(key) else {
+            tracing::debug!(
+                document = id.as_str(),
+                mode = key,
+                "editor: 便携层模式认不出，按扩展名推断"
+            );
+            return;
+        };
+        if !self.adapter.borrow_mut().set_mode(id, mode) {
+            return;
+        }
+        // 视图已在（复用 / 仅激活）：外壳也要跟上，否则状态栏写着分析而正文还是裸编辑器
+        if let Some(entity) = self.views.borrow().get(id).cloned() {
+            entity.update(cx, |view, view_cx| {
+                view.set_mode(mode, view_cx);
+            });
+        }
+    }
+
+    /// 适配器规格 → 视图档案（`save_as` 换扩展名后的对齐）。
+    ///
+    /// 只走公开入口 `EditorView::set_language`：它一次换掉面板快照、正文档案与状态栏文案，
+    /// 并发出 `LanguageChanged`（语言的订阅会顺带写一次便携层——写前比对已存值，等同就跳过）。
+    /// 规格里的语言与视图一致时 `set_language` 自己返回 false，这里不做二次判断。
+    fn sync_view_language(&self, id: &DocumentId, cx: &mut App) {
+        let lang = match self.adapter.borrow().spec(id).map(|spec| spec.lang()) {
+            Some(lang) => lang,
+            None => return,
+        };
+        let Some(entity) = self.views.borrow().get(id).cloned() else {
+            return;
+        };
+        entity.update(cx, |view, view_cx| {
+            view.set_language(lang, view_cx);
+        });
+    }
+
+    /// 语言落盘订阅（写侧）：视图 `LanguageChanged` → 适配器规格 + 便携层 `DocMeta.language`。
+    ///
+    /// 为什么在这里而不在 `signals()`：座是惰性建立的**工作台通道**，没被订阅就没有实体可转；
+    /// 语言落盘从面板建好那一刻就必须接上，与有没有人来读状态无关。
+    ///
+    /// 写盘失败只记日志、不回滚：本会话的渲染已经按新语言摆好（语言只决定"怎么读"），
+    /// 回滚会把"点了没反应"变成"点了又跳回去"。无路径文档（查询面板 / 未命名）不写——
+    /// 语言只在本会话有效，便携层只跟文件走。
+    fn subscribe_language(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let adapter = Rc::clone(&self.adapter);
+        let meta = self.meta.clone();
+        let document = id.clone();
+        let weak = view.downgrade();
+        let weak_entry = Rc::downgrade(&self.entry);
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
+            let EditorViewEvent::LanguageChanged { document: changed, lang } = event else {
+                return;
+            };
+            if changed != &document {
+                return;
+            }
+            // 方言段随语言切换：`sql` 才有方言；切走收起、切回按便携层 / 连接方言重算。
+            // 便携层里存的值不删——那是"这份文档的 sql 写法"，切回来要恢复
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            if *lang == LangId::new("sql") {
+                if let Some(entry) = weak_entry.upgrade() {
+                    if let Some(choice) = entry.open_dialect(&document) {
+                        // 供给层跟语言一起换：切回 sql 要按新方言重建 provider
+                        let supply = rds_sql::SqlDialect::from_name(&choice.slug);
+                        install_sql_supply(&view, supply.as_ref(), cx);
+                        view.update(cx, |view, view_cx| {
+                            view.set_dialect(choice, view_cx);
+                        });
+                    }
+                }
+            } else {
+                // 切走 sql：provider 卸掉，内核不再对任何标识符弹「来源」
+                install_sql_supply(&view, None, cx);
+                view.update(cx, |view, view_cx| view.clear_dialect(view_cx));
+            }
+            // 规格是同一份权威：视图已经切了渲染，适配器这边的规格必须同步，
+            // 否则下次 materialize / 执行取规格会退回旧语言
+            adapter.borrow_mut().set_language(&document, *lang);
+            let Some(meta) = meta.clone() else {
+                return;
+            };
+            let path = adapter
+                .borrow()
+                .store()
+                .get(&document)
+                .and_then(|doc| doc.path().cloned());
+            let Some(path) = path else {
+                return;
+            };
+            let target = path.display().to_string();
+            let Ok(snapshot) = meta.snapshot(&target) else {
+                tracing::debug!(document = document.as_str(), "editor: 语言落盘跳过（便携层读失败）");
+                return;
+            };
+            let mut portable = snapshot.portable;
+            // 与已存值相同就跳过（打开时的覆盖会触发一次 `LanguageChanged` 重入，写一遍没意义）
+            if portable.language.as_deref() == Some(lang.as_str()) {
+                return;
+            }
+            // 写档案 id（`python` / `sql` / `plain` / `markdown`）：打开侧用 `resolve` 认回来
+            portable.language = Some(lang.as_str().to_string());
+            if let Err(error) = meta.save_doc(&target, &portable) {
+                tracing::warn!(
+                    document = document.as_str(),
+                    language = lang.as_str(),
+                    %error,
+                    "editor: 语言落盘失败"
+                );
+            }
+        });
+        self.lang_subs.borrow_mut().insert(id.clone(), sub);
+    }
+
+    /// 方言落盘订阅（写侧）：视图 `DialectChanged` → 便携层 `DocMeta.dialect`。
+    ///
+    /// 只有用户**显式**换方言才走这里（打开时的默认值不 emit，见 `EditorView::with_dialect`）：
+    /// 便携层记的是"用户选的写法"，不是"当前连接碰巧是什么"。写盘失败只记日志、不回滚
+    /// （本会话的解析口径已经切好，回滚会把"点了没反应"变成"点了又跳回去"）。
+    fn subscribe_dialect(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let adapter = Rc::clone(&self.adapter);
+        let meta = self.meta.clone();
+        let document = id.clone();
+        let sub = cx.subscribe(view, move |view, event: &EditorViewEvent, cx| {
+            let EditorViewEvent::DialectChanged {
+                document: changed,
+                dialect,
+            } = event
+            else {
+                return;
+            };
+            if changed != &document {
+                return;
+            }
+            // 供给层随方言换一份（方言存在 provider 自己身上，正文变了不用重建）
+            let supply = rds_sql::SqlDialect::from_name(dialect);
+            install_sql_supply(&view, supply.as_ref(), cx);
+            let Some(meta) = meta.clone() else {
+                return;
+            };
+            let path = adapter
+                .borrow()
+                .store()
+                .get(&document)
+                .and_then(|doc| doc.path().cloned());
+            let Some(path) = path else {
+                return;
+            };
+            let target = path.display().to_string();
+            let Ok(snapshot) = meta.snapshot(&target) else {
+                tracing::debug!(document = document.as_str(), "editor: 方言落盘跳过（便携层读失败）");
+                return;
+            };
+            let mut portable = snapshot.portable;
+            // 与已存值相同就跳过（打开时的覆盖不 emit，但用户点回同一项仍可能到）
+            if portable.dialect.as_deref() == Some(dialect.as_str()) {
+                return;
+            }
+            portable.dialect = Some(dialect.clone());
+            if let Err(error) = meta.save_doc(&target, &portable) {
+                tracing::warn!(
+                    document = document.as_str(),
+                    dialect = dialect.as_str(),
+                    %error,
+                    "editor: 方言落盘失败"
+                );
+            }
+        });
+        self.dialect_subs.borrow_mut().insert(id.clone(), sub);
+    }
+
+    /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照 + 便携层落盘。
+    ///
+    /// 四条落点（共识 §5「模式 → 绑定」+ B 口径持久化）：
+    /// - 切到 SQL：按便携层 `DocMeta.binding` **先钉住后指纹**匹配连接池，匹配到就重连；
+    ///   匹配不到就保持只读，并在面板上说清"上次是哪条"（不静默绑到别的库）；
+    /// - 切到通用 / 分析：解绑（session 变只读，执行按钮随谓词自然熄灭）；
+    /// - 模式落 `DocMeta.mode`（`Mode::key()`）：切过的外壳跟着文件走，重开由
+    ///   `apply_mode_override` 在建面板前恢复（与语言覆盖同口径，显式值优先于扩展名）；
+    /// - 写盘失败只记日志、不回滚：本会话的外壳已经摆好，回滚会把"点了没反应"变成"点了又跳回去"。
+    fn subscribe_mode(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let weak = view.downgrade();
+        let adapter = Rc::clone(&self.adapter);
+        let meta = self.meta.clone();
+        let diag_ports = Rc::clone(&self.diag_ports);
+        let document = id.clone();
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
+            let EditorViewEvent::ModeChanged {
+                document: changed,
+                mode,
+            } = event
+            else {
+                return;
+            };
+            if changed != &document {
+                return;
+            }
+            adapter.borrow_mut().set_mode(&document, *mode);
+            // 便携层落盘（B 口径）：显式记下这一份文档的运行时外壳
+            let path = adapter
+                .borrow()
+                .store()
+                .get(&document)
+                .and_then(|doc| doc.path().cloned());
+            if let (Some(meta), Some(path)) = (meta.as_ref(), path) {
+                let target = path.display().to_string();
+                if let Ok(snapshot) = meta.snapshot(&target) {
+                    let mut portable = snapshot.portable;
+                    // 与已存值相同就跳过（打开时的覆盖会触发一次 `ModeChanged` 重入）
+                    if portable.mode.as_deref() != Some(mode.key()) {
+                        portable.mode = Some(mode.key().to_string());
+                        if let Err(error) = meta.save_doc(&target, &portable) {
+                            tracing::warn!(
+                                document = document.as_str(),
+                                mode = mode.key(),
+                                %error,
+                                "editor: 模式落盘失败"
+                            );
+                        }
+                    }
+                }
+            }
+            let (bind, missing) = match *mode {
+                Mode::Sql => match resolve_rebind(&adapter, &meta, &document) {
+                    Rebind::Bound(bind, _) => (bind, None),
+                    Rebind::Missing(label) => (SessionBind::readonly(), Some(label)),
+                    Rebind::Unknown => (SessionBind::readonly(), None),
+                },
+                Mode::General | Mode::Analysis => (SessionBind::readonly(), None),
+            };
+            adapter.borrow_mut().set_binding(&document, bind.clone());
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            let (connection_dialect, in_transaction) = {
+                let ports = diag_ports.borrow();
+                let conn = bound_connection(&bind);
+                let in_tx = match (conn, ports.as_ref()) {
+                    (Some(conn), Some(ports)) => ports.connection.in_transaction(conn),
+                    _ => false,
+                };
+                (connection_dialect_label(ports.as_ref(), &bind), in_tx)
+            };
+            let session = session_view(&bind, connection_dialect, in_transaction);
+            view.update(cx, |view, view_cx| {
+                view.bind_session(session, view_cx);
+                if let Some(label) = missing {
+                    // 文案按共识给的样例：说清"上次是哪条"，让人知道该重选而不是以为坏了
+                    view.report_failure(
+                        format!("上次是 {label}，当前不可用，请重选连接"),
+                        view_cx,
+                    );
+                }
+            });
+        });
+        self.mode_subs.borrow_mut().insert(id.clone(), sub);
     }
 
     /// 把当前视图的位置记进本机层（光标 + 选区）。
@@ -656,6 +1041,11 @@ impl AppEditorGateway {
                 .map_err(|error| error.to_string())?
         };
         let text = writes.remove(&opened.id);
+        // 便携层语言覆盖要在建面板之前生效：`materialize` 按适配器规格选档案，
+        // 先换规格，首帧才是用户上次选的那门语言（现按扩展名判出来的只是默认）
+        self.apply_language_override(&opened.id, cx);
+        // 模式同理（B 口径）：先换适配器模式，`materialize` 才知道结果区按哪一档分叉
+        self.apply_mode_override(&opened.id, cx);
         self.materialize(&opened.id, text, window, cx);
         Ok((DocKey::new(opened.id.as_str()), opened.how))
     }
@@ -676,7 +1066,7 @@ impl AppEditorGateway {
             return;
         }
 
-        let (spec, profile, doc, bind, lock, title, tier) = {
+        let (spec, profile, doc, bind, lock, title, tier, mode) = {
             let adapter = self.adapter.borrow();
             let spec = adapter.spec(id).unwrap_or(SQL_SPEC);
             let registry = LangRegistry::new();
@@ -691,14 +1081,48 @@ impl AppEditorGateway {
             let lock = adapter.lock(id);
             let title = adapter.title(id).unwrap_or_else(|| id.as_str().to_string());
             let tier = adapter.tier(id);
-            (spec, profile, doc, bind, lock, title, tier)
+            // 模式在适配器里随打开那一刻定型（按 `DocPreset` / 扩展名），这里只搬过来：
+            // 面板拿它决定外壳（分析 = 单元容器），不回头按 `spec.lang` 反推
+            let mode = adapter.mode(id).unwrap_or(Mode::General);
+            (spec, profile, doc, bind, lock, title, tier, mode)
         };
-        // 两档分叉（矩阵 §0）：SQL 单篇 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
-        // 其它可执行文档（.rdsnote 单元、有运行候选的语言）→ 输出区基础档；
-        // 剩下通用文本（Markdown / 日志）永远跑不出东西，不占分栏。
-        let is_sql = !spec.is_cells() && spec.lang() == editor_model::lang::registry::SQL;
-        let has_output = !is_sql && (spec.is_cells() || !profile.runnables.is_empty());
+        // 两档分叉（矩阵 §0）：SQL 模式 → 结果区完整档（标签条 / 重查 / 分析 / 导出）；
+        // 分析模式 / 有运行候选的非 SQL 文档 → 输出区基础档；其余通用文本永远跑不出东西、不占分栏。
+        // 判据取**模式**（已含便携层覆盖）而不是只看打开时的 spec：上次存成分析的 Markdown，
+        // 重开就应该带输出区，否则「外壳是分析、结果区按通用摆」两边各说一套。
+        let is_sql = mode == Mode::Sql;
+        let has_output = !is_sql && (mode == Mode::Analysis || !profile.runnables.is_empty());
 
+        // 方言（A2）只跟**语言**走，不跟模式走：通用模式下也能读 SQL 文本、也能选写法。
+        // 值序 = 便携层 `DocMeta.dialect` → 绑定连接方言 → 标准 SQL（`open_dialect` 里定）
+        let dialect = if profile.id == LangId::new("sql") {
+            self.entry.open_dialect(id)
+        } else {
+            None
+        };
+        // 连接方言（状态栏对照段）：只有 SQL 文档才摆——别的文档没有方言可比；
+        // 取的是绑定连接自己的方言，与便携层覆盖无关（覆盖只改文档方言那一面）。
+        // 事务态同路一起取（刀 9）：两者都是"绑定连接此刻的事实"，渲染路径只读内存快照
+        let (connection_dialect, in_transaction) = if is_sql {
+            let ports = self.diag_ports.borrow();
+            let conn = bound_connection(&bind);
+            let in_tx = match (conn, ports.as_ref()) {
+                (Some(conn), Some(ports)) => ports.connection.in_transaction(conn),
+                _ => false,
+            };
+            (connection_dialect_label(ports.as_ref(), &bind), in_tx)
+        } else {
+            (None, false)
+        };
+        // 语义供给层（A 组 P1）跟着语言走：只有 SQL 文档有方言，别的文档卸掉 provider。
+        // `supply` 在闭包外算好，`provider` 建完再由 `install_sql_supply` 装机（幂等）
+        let supply = if profile.id == LangId::new("sql") {
+            dialect
+                .as_ref()
+                .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
+        } else {
+            None
+        };
         let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
         let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);
         let panel = EditorPanel::new(
@@ -709,8 +1133,15 @@ impl AppEditorGateway {
                 .with_lock(lock)
                 // 档位带给面板：状态栏的档位段与"未加载内容"横幅都读这一份
                 .with_tier(tier),
-            SessionView::new(bind.backend(), backend_label(bind.backend())),
-        );
+            SessionView::new(bind.backend(), backend_label(bind.backend()))
+                // 工具栏连接槽要「连接 conn-1」这句原文：`backend` 只说哪一类后端，
+                // 具体绑的是哪个连接只有 `ExecTarget` 自己知道（只传事实，不改行为）
+                .with_exec(bind.exec().cloned())
+                // 连接方言给状态栏做对照段（与文档方言不一致时才出现）
+                .with_connection_dialect(connection_dialect)
+                .with_in_transaction(in_transaction),
+        )
+        .with_mode(mode);
         let body = text.unwrap_or_default();
         // 变更出口：视图只翻自己的面板快照；这里的 store 才是 `documents().dirty` 的读数源
         let adapter = Rc::clone(&self.adapter);
@@ -719,7 +1150,7 @@ impl AppEditorGateway {
         let entry = Rc::downgrade(&self.entry);
         let command_id = id.clone();
         let entity = cx.new(|view_cx| {
-            EditorView::new(panel, profile, body, window, view_cx)
+            let mut view = EditorView::new(panel, profile, body, window, view_cx)
                 .with_change_sink(move |id: &DocumentId, _window, _cx| {
                     if id != &sink_id {
                         return;
@@ -734,9 +1165,24 @@ impl AppEditorGateway {
                     let tag = command.tag;
                     let ran = entry.run_command(command, &command_id, window, cx);
                     tracing::debug!(tag, document = command_id.as_str(), ?ran, "editor: 命令出口落地");
-                })
+                });
+            // 模板表由宿主注入（编辑器 UI 不依赖 store）：读不到库就给空表，
+            // 工具栏那一格置灰，编辑本身不受影响
+            view.set_templates(template_rows(), view_cx);
+            view = view
+                .with_dialects(dialect_choices())
+                .with_dialect(dialect.clone());
+            view
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
+        // 语义供给层装到内核上：悬停来源 / 谓词下推动作从此有真消费点（A 组 P1）
+        install_sql_supply(&entity, supply.as_ref(), cx);
+        // 语言落盘订阅随面板一起建：视图换语言 → 适配器规格 + 便携层 `DocMeta.language`
+        self.subscribe_language(id, &entity, cx);
+        // 模式订阅同一时机：视图切模式 → 适配器规格 + 执行绑定（解绑 / 指纹重连）
+        self.subscribe_mode(id, &entity, cx);
+        // 方言落盘同一时机：视图换方言 → 便携层 `DocMeta.dialect`
+        self.subscribe_dialect(id, &entity, cx);
         if is_sql {
             let store = Rc::clone(&self.store);
             // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。
@@ -824,6 +1270,121 @@ fn id_of(key: &DocKey) -> DocumentId {
     DocumentId::new(key.as_str())
 }
 
+/// 绑定 → 视图会话快照（状态栏中段 / 右簇 / 执行按钮谓词同一份口径）
+///
+/// `connection_dialect` 由宿主折成展示名再传：ui 不认方言枚举，只拿它跟文档方言比对。
+/// `in_transaction` 是绑定连接此刻的开关位（刀 9）：真相在 `ConnectionPort`，这里只是搬运。
+fn session_view(
+    bind: &SessionBind,
+    connection_dialect: Option<String>,
+    in_transaction: bool,
+) -> SessionView {
+    SessionView::new(bind.backend(), backend_label(bind.backend()))
+        .with_exec(bind.exec().cloned())
+        .with_connection_dialect(connection_dialect)
+        .with_in_transaction(in_transaction)
+}
+
+/// 会话绑定的连接 id（只对 `ExecTarget::Connection` 有值；内核 / 进程没有"连接方言"）
+fn bound_connection(bind: &SessionBind) -> Option<&str> {
+    match bind.exec()? {
+        ExecTarget::Connection(conn) => Some(conn.as_str()),
+        _ => None,
+    }
+}
+
+/// 连接方言的展示名（状态栏对照段用；`None` = 没绑连接 / 端口没给 / slug 认不出）
+fn connection_dialect_label(ports: Option<&DiagPorts>, bind: &SessionBind) -> Option<String> {
+    let conn = bound_connection(bind)?;
+    let slug = ports?.connection.dialect(conn)?;
+    rds_sql::SqlDialect::from_name(&slug).map(|dialect| dialect.label().to_string())
+}
+
+/// 切回 SQL 的重连解析结果
+enum Rebind {
+    /// 匹配到：连接 id 与可直接挂上的绑定
+    Bound(SessionBind, String),
+    /// 上次有绑定、池里找不到 —— 带上的 label 是给人看的线索
+    Missing(String),
+    /// 没有可解析的绑定意图（未命名 / 从未用过连接）：留只读，不提示
+    Unknown,
+}
+
+/// 从便携层 `DocMeta.binding` 还原"该连哪条"：**钉住优先，其次指纹**。
+///
+/// 钉住（`pinned.id`）命中就直接用，不做指纹校验（用户明说过"就这条"）；
+/// 指纹只比方言 + 端点摘要 + 库名三项，**不比 label**——label 可改名，是线索不是身份。
+/// 读失败 / 无路径 / 无绑定意图一律 `Unknown`：不猜，宁可留在只读。
+fn resolve_rebind(
+    adapter: &Rc<RefCell<EditorAdapter>>,
+    meta: &Option<Rc<dyn MetaPort>>,
+    id: &DocumentId,
+) -> Rebind {
+    let Some(meta) = meta.clone() else {
+        return Rebind::Unknown;
+    };
+    let path = adapter
+        .borrow()
+        .store()
+        .get(id)
+        .and_then(|doc| doc.path().cloned());
+    let Some(path) = path else {
+        return Rebind::Unknown;
+    };
+    let target = path.display().to_string();
+    let Ok(snapshot) = meta.snapshot(&target) else {
+        return Rebind::Unknown;
+    };
+    let Some(binding) = snapshot.portable.binding.as_ref() else {
+        return Rebind::Unknown;
+    };
+    let connection = adapter.borrow().ports().connection.clone();
+    if let Some(conn) = match_connection(binding, &*connection) {
+        let bind = SessionBind::new(
+            Some(ExecTarget::Connection(ConnRef::new(conn.clone()))),
+            Presentation::Dock,
+        );
+        if let Ok(bind) = bind {
+            return Rebind::Bound(bind, conn);
+        }
+    }
+    let label = binding
+        .pinned
+        .as_ref()
+        .and_then(|pinned| pinned.fingerprint.as_ref())
+        .map(|fingerprint| fingerprint.label.clone())
+        .or_else(|| binding.declared.as_ref().map(|declared| declared.label.clone()));
+    match label {
+        Some(label) => Rebind::Missing(label),
+        None => Rebind::Unknown,
+    }
+}
+
+/// 绑定意图 → 连接池里的 id（钉住命中优先，其次按指纹找）
+fn match_connection(
+    binding: &editor_model::meta::types::BindingIntent,
+    connection: &dyn ConnectionPort,
+) -> Option<String> {
+    let pool = connection.list();
+    if let Some(pinned) = binding.pinned.as_ref() {
+        if pool.iter().any(|row| row.id == pinned.id) {
+            return Some(pinned.id.clone());
+        }
+    }
+    let wanted = binding
+        .pinned
+        .as_ref()
+        .and_then(|pinned| pinned.fingerprint.as_ref())
+        .or(binding.declared.as_ref())?;
+    pool.iter().find_map(|row| {
+        let identity = connection.identity(&row.id)?;
+        (identity.dialect == wanted.dialect
+            && identity.endpoint_digest == wanted.endpoint_digest
+            && identity.database == wanted.database)
+            .then(|| row.id.clone())
+    })
+}
+
 /// 工作台的形态 ← 编辑器规格（`Cells` = 分析笔记；SQL 语言 = SQL；其余算通用文本）
 fn face_preset(spec: Option<DocSpec>) -> DocPreset {
     let Some(spec) = spec else {
@@ -874,6 +1435,19 @@ fn save_problem(error: SaveError) -> SaveProblem {
         return SaveProblem::Write(text);
     }
     SaveProblem::Other(text)
+}
+
+/// 执行计划被拒的对外理由（`None` = 连方言都取不到）
+///
+/// 两句话分开说，是因为"没绑连接"和"绑了但不支持"对用户是两件事：前者去选执行器就解决，
+/// 后者这一版就是不行。文案同时点名本版覆盖哪几家，免得用户猜。
+fn explain_refusal(dialect: Option<&str>) -> String {
+    match dialect {
+        None => "执行计划：这份文档没有绑定可识别方言的 SQL 连接".to_string(),
+        Some(name) => format!(
+            "执行计划：方言 {name} 暂不支持（本版只覆盖 PostgreSQL / MySQL / SQLite / DuckDB）"
+        ),
+    }
 }
 
 /// 适配器执行期间的文本端口
@@ -1100,6 +1674,9 @@ impl EditorGateway for AppEditorGateway {
                 view_cx.notify();
             });
         }
+        // 换扩展名 = 换了"按什么语言读"：适配器规格已按新路径重判，视图档案必须跟着换，
+        // 否则状态栏与着色停在旧语言（`save_as` 历来只改规格、不通知视图一侧）
+        self.sync_view_language(&id_of(key), cx);
         // `documents()` 每帧现取，标题 / 规格下一帧自然就是新值，不需要额外通知
         Ok(())
     }
@@ -1200,6 +1777,14 @@ impl EditorGateway for AppEditorGateway {
                         document: doc_key.clone(),
                         reason: reason.clone(),
                     },
+                    // 语言落盘由面板建好时的 `subscribe_language` 直接接住（适配器 + 便携层），
+                    // 不走工作台通道：工作台不认识语言，也不该为了元数据再绕一圈
+                    EditorViewEvent::LanguageChanged { .. } => return,
+                    // 模式切换同理：绑定由 `subscribe_mode` 直接收口，工作台不认识模式
+                    // （它只在状态栏看到文案；外壳与执行谓词都在视图 / 适配器内部换）
+                    EditorViewEvent::ModeChanged { .. } => return,
+                    // 方言落盘同理：`subscribe_dialect` 直接写便携层，工作台不认识方言
+                    EditorViewEvent::DialectChanged { .. } => return,
                 };
                 seat_in_cb.update(cx, |seat, cx| seat.push(signal, cx));
             },
@@ -1340,6 +1925,128 @@ impl Entry {
         window: &mut Window,
         cx: &mut App,
     ) -> Ran {
+        // 状态栏点方言（刀 6b）：与工具栏同一扇预览窗，但确认后**正文与方言一起换**
+        // （用户裁决「方言切换 = 方言转换（预览窗确认）」；取消则两样都不变）。
+        // 源方言优先用触发那一刻视图上的值（命令参数带出），缺失再按文档方言兜底。
+        if command.tag == "sql.translate.to" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let Some(HostCommandArgs::TranslateTo { from, to }) = command.args else {
+                return Ran::Refused;
+            };
+            let source = from
+                .as_deref()
+                .and_then(rds_sql::SqlDialect::from_name)
+                .or_else(|| {
+                    self.open_dialect(id)
+                        .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
+                })
+                .unwrap_or(rds_sql::SqlDialect::Ansi);
+            let Some(target) = rds_sql::SqlDialect::from_name(&to) else {
+                return Ran::Refused;
+            };
+            // 确认时要写进视图的方言项：从宿主那张表里取原样的 `DialectChoice`
+            // （label / selectable 与状态栏选择器同一份，避免自己拼一份不一致的）
+            let commit = dialect_choices()
+                .into_iter()
+                .find(|choice| choice.slug == to);
+            crate::sql_translate::open_translate(
+                window,
+                cx,
+                view,
+                command.text.clone(),
+                source,
+                Some(target),
+                commit,
+            );
+            return Ran::Delegated;
+        }
+        // 方言转译（刀 6）：源方言取**文档**的解析方言（`open_dialect`：便携层 → 连接 → Ansi），
+        // 不是连接方言——转译改的是正文的写法，执行仍按连接方言（用户裁决「方言只改解析口径」）。
+        // 预览窗由宿主直接开（不借实体），确认写回在窗内完成。
+        if command.tag == "sql.translate" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let source = self
+                .open_dialect(id)
+                .and_then(|choice| rds_sql::SqlDialect::from_name(&choice.slug))
+                .unwrap_or(rds_sql::SqlDialect::Ansi);
+            crate::sql_translate::open_translate(
+                window,
+                cx,
+                view,
+                command.text.clone(),
+                source,
+                None,
+                None,
+            );
+            return Ran::Delegated;
+        }
+        // SQL 静态分析（刀 7）：不进 `run.*` / 文档命令链路——services 算完，宿主直接开只读对话框。
+        // 必须在 `RunCommand::parse` 之前拦：这两条 tag 既不是 `run.*`，也不是宿主文档命令
+        // （落到 `doc_commands` 端口只会得到"未接线"）。
+        if matches!(command.tag, "sql.resources" | "sql.lineage") {
+            let dialect = self.dialect_of(id);
+            if command.tag == "sql.resources" {
+                crate::sql_panel::open_resources(window, cx, &command.text, dialect.as_deref());
+            } else {
+                let offset = command.offsets.first().copied().unwrap_or(0);
+                crate::sql_panel::open_lineage(
+                    window,
+                    cx,
+                    &command.text,
+                    offset,
+                    dialect.as_deref(),
+                );
+            }
+            return Ran::Delegated;
+        }
+        // 事务开关（刀 9 `TxAutoCommit`）：不在事务里 → `BEGIN`，在事务里 → `COMMIT`——
+        // 同一颗按钮的两种态，不发 `SET autocommit`（口径见 `model::command::TX_AUTO_COMMIT`）。
+        // 事务挂在**连接**上：内核 / 进程文档没有事务概念，未绑连接直接拒绝。
+        // 端口回报成功才回写开关态：失败不留下"假事务"，状态栏也不会误报 TX 已开启。
+        //
+        // 连接 id 走绑定向导（`EditorAdapter::binding`），**不读视图实体**：这条命令由
+        // `EditorView::fire`（`&self` 借用期内）同步转进来，`view.read` / `view.update`
+        // 会撞 "cannot read … while it is already being updated"（刀 6 / 刀 7 同一个坑）；
+        // 回写也放进 `window.defer`，等这一拍的命令分发退栈后再改会话快照——下一帧状态栏
+        // TX 段与工具栏「事务」格开关态一起更新。
+        if command.tag == "sql.tx" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let conn = {
+                let adapter = self.adapter.borrow();
+                let Some(bind) = adapter.binding(id) else {
+                    return Ran::NoDocument;
+                };
+                match bound_connection(bind) {
+                    Some(conn) => conn.to_string(),
+                    None => return Ran::Refused,
+                }
+            };
+            let connection = self.adapter.borrow().ports().connection.clone();
+            let was_open = connection.in_transaction(&conn);
+            let outcome = if was_open {
+                connection.commit_transaction(&conn)
+            } else {
+                connection.begin_transaction(&conn)
+            };
+            return match outcome {
+                Ok(()) => {
+                    let now_open = !was_open;
+                    window.defer(cx, move |_window, cx| {
+                        view.update(cx, |view, view_cx| {
+                            view.set_in_transaction(now_open, view_cx);
+                        });
+                    });
+                    Ran::Delegated
+                }
+                Err(error) => Ran::Failed(RunError::Submit(error.message().to_string())),
+            };
+        }
         let Some(kind) = RunCommand::parse(command.tag) else {
             // 非 `run.*`：宿主类文档命令（`doc.save` / `doc.save-as` / `doc.open` / `panel.close`）。
             // 它们的落点在工作台（文件对话框、活动文档指针、未保存三态确认），本网关只转交；
@@ -1355,9 +2062,54 @@ impl Entry {
         if !self.views.borrow().contains_key(id) {
             return Ran::NoDocument;
         }
-        let Some(target) = target_for(kind, &command.text, &command.offsets) else {
+        // 批量执行（M7-F-4 `ExecBatch`）：整篇按词法切语句，**逐条提交**（每条一个结果集），
+        // 失败不中断（P4 口径）。取段不是 `target_for` 的职责（它只回答"跑哪一段"），
+        // 所以在取段之前分叉。
+        if kind == RunCommand::ExecuteBatch {
+            let targets = scope::statements(&command.text);
+            if targets.is_empty() {
+                return Ran::Refused;
+            }
+            return match self.start_batch(id, targets) {
+                Ok(()) => {
+                    let notified = self.pump_after_submit(id, window);
+                    Ran::Submitted {
+                        scope: RunScope::Batch,
+                        notified,
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        tag = command.tag,
+                        document = id.as_str(),
+                        error = %error,
+                        "editor: 批量执行第一条被拒"
+                    );
+                    Ran::Failed(error)
+                }
+            };
+        }
+        let Some(mut target) = target_for(kind, &command.text, &command.offsets, command.selection)
+        else {
             return Ran::Refused;
         };
+        // 执行计划不是"换一段文本再跑"：前缀是方言的函数（见 `editor_run::explain_prefix`）。
+        // 方言取不到（未绑连接 / 认不出）或不在本刀覆盖范围内时**明确拒绝**，
+        // 不硬拼一条必然报错的 SQL——用户看到原因，比看到一个语法错误更接近真相。
+        if kind == RunCommand::Explain {
+            let dialect = self.dialect_of(id);
+            let Some(planned) = explain_code(dialect.as_deref(), &target.code) else {
+                let reason = explain_refusal(dialect.as_deref());
+                tracing::info!(
+                    tag = command.tag,
+                    document = id.as_str(),
+                    dialect = dialect.as_deref().unwrap_or("-"),
+                    "editor: 执行计划被拒（方言不在覆盖范围）"
+                );
+                return Ran::Failed(RunError::Submit(reason));
+            };
+            target.code = planned;
+        }
         let outcome = self
             .adapter
             .borrow_mut()
@@ -1380,6 +2132,54 @@ impl Entry {
                 Ran::Failed(error)
             }
         }
+    }
+
+    /// 这份文档绑定的连接方言（未绑连接 / 非 SQL 通道 → `None`）
+    ///
+    /// 与 `catalog_snapshot` 里的 `driver` 取同一个口（`ConnectionPort::dialect`）：目录补全
+    /// 认的方言和这里拼 EXPLAIN 前缀用的必须是同一个，否则会出现"补全按 mysql 解析、
+    /// 执行计划按 postgres 拼前缀"这种自相矛盾。
+    fn dialect_of(&self, id: &DocumentId) -> Option<String> {
+        let conn = {
+            let adapter = self.adapter.borrow();
+            bound_connection(adapter.binding(id)?)?.to_string()
+        };
+        self.diag_ports
+            .borrow()
+            .as_ref()
+            .and_then(|ports| ports.connection.dialect(&conn))
+    }
+
+    /// 这份文档打开时的方言（A2）：便携层 `DocMeta.dialect` → 绑定连接方言 → 标准 SQL。
+    ///
+    /// 只由 `materialize`（判明语言是 `sql` 之后）与语言切回 `sql` 时调用。
+    /// 认不出的 slug（写坏 / 上游改名）直接退回连接方言，不显示"未知"——方言是解析口径，
+    /// 总得有一个；与语言覆盖"认不出就按路径"同一条纪律：坏值看得见地失效，而不是看起来生效。
+    fn open_dialect(&self, id: &DocumentId) -> Option<DialectChoice> {
+        let portable = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned())
+            .and_then(|path| self.portable_dialect(&path));
+        let slug = portable.or_else(|| self.dialect_of(id));
+        let dialect = slug
+            .as_deref()
+            .and_then(|name| rds_sql::SqlDialect::from_name(name))
+            .unwrap_or(rds_sql::SqlDialect::Ansi);
+        dialect_choices()
+            .into_iter()
+            .find(|choice| choice.slug == dialect.name())
+    }
+
+    /// 便携层里的方言 slug（读不到 / 未写 → `None`，由调用方退回连接方言）
+    fn portable_dialect(&self, path: &Path) -> Option<String> {
+        let meta = self.meta.clone()?;
+        let target = path.display().to_string();
+        meta.snapshot(&target)
+            .ok()
+            .and_then(|snapshot| snapshot.portable.dialect)
     }
 
     /// 结果区请求出口（3-4b-2b）：面板请求 → 重查参数 → 提交 → 登记 → 排泵。
@@ -1438,7 +2238,7 @@ impl Entry {
                 let outcome = self
                     .adapter
                     .borrow_mut()
-                    .run_on(id, target, &run.sql, run.placement);
+                    .run_on(id, target, &run.sql, run.placement, run.fetch);
                 match outcome {
                     Ok(_) => {
                         self.pump_after_submit(id, window);
@@ -1521,6 +2321,50 @@ impl Entry {
         }
     }
 
+    /// 批量执行的第一条：切好的语句排队，提交第一条
+    ///
+    /// 提交失败（未连接 / 只读 / 单元文档 / 文档已关）时清空队列——后面的同样发不出去，
+    /// 留着只会让下一次点执行莫名接着跑旧队列。
+    fn start_batch(&self, id: &DocumentId, targets: Vec<RunTarget>) -> Result<(), RunError> {
+        self.batch
+            .borrow_mut()
+            .insert(id.clone(), targets.into_iter().collect());
+        self.advance_batch(id)
+    }
+
+    /// 发队列里的下一条（批执行的续跑口）
+    ///
+    /// 回执泵每收到一条终态信封就调一次（装配点接的 `advance_sink`）：一条跑完再发下一条，
+    /// 不并发提交同一会话（事务 / 会话级状态会串话）。队列空了就是这批做完了。
+    fn advance_batch(&self, id: &DocumentId) -> Result<(), RunError> {
+        let next = {
+            let mut queues = self.batch.borrow_mut();
+            let Some(queue) = queues.get_mut(id) else {
+                return Ok(());
+            };
+            let next = queue.pop_front();
+            if queue.is_empty() {
+                queues.remove(id);
+            }
+            next
+        };
+        let Some(target) = next else {
+            return Ok(());
+        };
+        match self
+            .adapter
+            .borrow_mut()
+            .run_with(id, &target.code, Placement::NewSet)
+        {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                // 一条发不出去就停下：剩下的同样发不出去（例如连接掉了 / 文档已关）
+                self.batch.borrow_mut().remove(id);
+                Err(error)
+            }
+        }
+    }
+
     /// 提交成功后的收尾：宿主登记进泵 + 排下一帧。没面板 / 没泵时返回 `false`（结果照样会到，
     /// 只是这一帧没有泵去取——启动早期的正常形态）。
     ///
@@ -1597,4 +2441,53 @@ mod save_problem_tests {
             problem
         );
     }
+}
+
+/// 编辑器可用的模板（宿主是唯一读库的地方：模板存在全局库的 `sql_template_store`）
+///
+/// 读不到库（headless / 初始化失败）就给空表：工具栏那一格置灰，不拦任何编辑——
+/// 模板是附加工具，缺它不该让编辑器起不来。
+fn template_rows() -> Vec<editor_ui::chrome::TemplateRow> {
+    let Some(manager) = engine::migration::get_global_db_manager() else {
+        return Vec::new();
+    };
+    let Ok(store) = manager.get_sql_template_store() else {
+        tracing::debug!("editor: 模板库不可用，工具栏模板格置灰");
+        return Vec::new();
+    };
+    match store.get_all() {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|row| editor_ui::chrome::TemplateRow::new(row.name, row.content, row.category))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "editor: 模板列表读取失败");
+            Vec::new()
+        }
+    }
+}
+
+/// 方言表折成 UI 能收的形状：18 官方在前（可点）+ 12 社区在后（置灰）。
+///
+/// 顺序由 `SqlDialect::ALL` / `community()` 钉死，UI 不再分类也不再排序：
+/// 选择器只回答"点哪一项"，方言身份的权威只有 `rds_sql::SqlDialect` 一份。
+fn dialect_choices() -> Vec<DialectChoice> {
+    let mut choices: Vec<DialectChoice> = rds_sql::SqlDialect::all()
+        .iter()
+        .map(|dialect| DialectChoice {
+            slug: dialect.name().to_string(),
+            label: dialect.label().to_string(),
+            selectable: true,
+        })
+        .collect();
+    choices.extend(
+        rds_sql::SqlDialect::community()
+            .iter()
+            .map(|(slug, label)| DialectChoice {
+                slug: slug.to_string(),
+                label: label.to_string(),
+                selectable: false,
+            }),
+    );
+    choices
 }

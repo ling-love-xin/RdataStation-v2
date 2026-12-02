@@ -36,3 +36,9 @@ tracing.workspace = true
 paths = { workspace = true, features = ["test-support"] }
 # 窗口级测试：headless 窗口需要 gpui 的 test-support（仅在测试构建启用）
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+# 连接对话框独立预览窗口（文件仍叫 `examples/preview.rs`）。target 名带 crate 前缀，
+# 避开与 `rds-settings` / `rds-result-panel` 同名 example 的输出文件名冲突。
+[[example]]
+name = "connection-dialog-preview"
+path = "examples/preview.rs"

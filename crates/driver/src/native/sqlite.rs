@@ -652,14 +652,20 @@ impl Database for SqliteDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, StopReason,
+            declared_limit,
+        };
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ClientSideStop,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称客户端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -738,7 +744,9 @@ impl Database for SqliteDatabase {
 
         let n = data.len() as u64;
         let applied = Applied {
-            limit: LimitImpl::ClientSideStop,
+            // 声明值取能力表（`fetch::declared_limit`）：这里写死一个字面量，改表时就会
+            // 出现「界面说服务端停、实际客户端停」两张皮。
+            limit: declared_limit("sqlite"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No
@@ -746,6 +754,14 @@ impl Database for SqliteDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(scanned),
+            // 续取 = 重新 `prepare` + 从头 `step`：期间有写入就可能重复/漏行。
+            consistency: Consistency::Moving,
+            // `extra` = 多读一行判到底：停下就是驱动/语句自己的上限，不是预算闸门。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
         };
 
         // 0 行时与默认实现同形（`Values(空)`），不硬造一个 0 行的 `RecordBatch`
@@ -757,6 +773,7 @@ impl Database for SqliteDatabase {
         };
         // `Flow::Stop` 只表示「消费方不要下一页」：本页已经推出去，事实照报。
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });
@@ -2246,7 +2263,7 @@ mod tests {
         tx.commit().await?;
 
         let result = db.query("SELECT COUNT(*) AS cnt FROM t").await?;
-        assert!(!result.batches.is_empty());
+        assert!(!result.is_empty());
         Ok(())
     }
 
@@ -2264,9 +2281,7 @@ mod tests {
         let result = db
             .query("SELECT COUNT(*) AS cnt FROM t WHERE id = 999")
             .await?;
-        if let Some(batch) = result.batches.first() {
-            assert_eq!(batch.num_rows(), 1);
-        }
+        assert_eq!(result.total_rows(), 1);
         Ok(())
     }
 

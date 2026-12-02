@@ -8,6 +8,8 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollbarMode;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -165,39 +167,6 @@ pub fn status_segments(status: &ResultStatus) -> (String, String) {
         None => "未选中行".to_string(),
     };
     (left, right)
-}
-
-/// 单次查询的行数上限（对齐 engine `services/sql_service.rs` 的 `MAX_QUERY_ROWS = 10_000`；
-/// 本 crate 不跨模块搬 engine 常量，仅状态行文案引用同一口径）。
-pub const MAX_SINGLE_SEGMENT_ROWS: usize = 10_000;
-
-/// 窗口分段加载的代价说明（落实 engine `sql_service.rs:78-79`「这条取舍要写在界面上，
-/// 不能假装它和游标等价」）：每段重跑一次查询，`ORDER BY` 不稳时两段之间可能重复 /
-/// 跳过行。只挂在「还有更多」/「截断」提示的 tooltip 上，不常驻占状态行宽度。
-pub const WINDOW_FETCH_NOTICE: &str = "分段加载：每段重跑查询；无稳定 ORDER BY 时行可能重复或跳过";
-
-/// 状态行「还有更多」提示：这段拿满、可能还有下一段（`has_more`）。
-pub fn fetch_more_hint(status: &ResultStatus) -> Option<&'static str> {
-    status.has_more.then_some("还有更多 · 滚动到底继续加载")
-}
-
-/// 撞单段上限且已到底（`truncated_hint` 有值、`!has_more`）：文案明确是「被截断、结果
-/// 不完整」，区别于「正常取完」。分段中同时挂截断信号属防御组合，此处不重复出警告
-/// （旧 `truncated_hint` 由渲染层兜底显示）。
-pub fn truncation_notice(status: &ResultStatus) -> Option<String> {
-    if status.truncated_hint.is_some() && !status.has_more {
-        Some(format!(
-            "已达单段上限 {} 行 · 结果不完整",
-            thousands(MAX_SINGLE_SEGMENT_ROWS)
-        ))
-    } else {
-        None
-    }
-}
-
-/// 是否需要挂窗口代价 tooltip：分段中或被截断时给。
-pub fn window_fetch_active(status: &ResultStatus) -> bool {
-    status.has_more || status.truncated_hint.is_some()
 }
 
 /// 底部动作状态行的**占位动作钮**（写操作段仍未接线，翻页段已由面板注入真钮）。
@@ -432,13 +401,6 @@ pub fn status_config_items(
         .collect()
 }
 
-/// 截断提示文案（达到驱动行数上限时；原型 §2.4 的口径是 `已截断至 N 行`）
-///
-/// 只报**我们真拿到多少行**；上限是驱动侧的事（`engine` 侧 10000 行），编辑器不猜那个数。
-pub fn truncated_hint(rows: usize) -> String {
-    format!("已截断至 {} 行", thousands(rows))
-}
-
 /// 千分位（原型里的 `1,204`；用于行数 / 统计计数等非负整数）
 pub fn thousands(value: usize) -> String {
     group_digits(&value.to_string())
@@ -515,12 +477,19 @@ pub fn new_table_state(
             // 就是行把手，两条并列各能点一半是纯粹的干扰。关掉后仍能选整行——
             // **再点一下已选中的格子**升级为整行（组件自己的口径，`row_selectable` 已开）
             .row_header(false)
-            // 【DBeaver 对齐】释放 gpui-kit table 组件全部能力：
+            // 【交互对齐 DBeaver】释放 gpui-kit table 组件的交互能力（视觉形态另按
+            // `docs/architecture/editor/result-panel-visual-spec.md` 自研，不照皮）：
             .col_movable(true) // 列序拖拽（拖拽列头改变列顺序）
             .sortable(true) // 列头排序（点击列头排序）
             .col_selectable(true) // 选中整列
             .loop_selection(true) // 键盘导航循环选择
             .select_on_modifier_click(true) // Ctrl+点击多选
+            // 注：斑马线**不**在 `new_table_state` 里配。`DataTable` 每帧把自己那套
+            // options 灌进 `TableState`（`table/data_table.rs:224`），所以 `stripe` /
+            // 行高档的生效点在渲染处（本文件下面 `DataTable::new(state).stripe(true)`
+            // 与 `.with_size(...)`）；`TableState::new` 时给的 options 会被覆盖。
+            // 订正（2026-12-01）：先前把 stripe 记成「默认 false 尚未接」是错的，
+            // 本仓从渲染侧一直在开。
     })
 }
 
@@ -548,6 +517,13 @@ pub fn render(
     } = pane;
     // 有卡片就不画网格（网格里本来也没东西，画出来只是一块空白）
     let has_card = card.is_some();
+
+    // 【视觉自研】网格外观两项（斑马 / 密度）每次渲染从 delegate 读当前偏好。
+    // 组件的 `DataTable` 每帧把自己的 options 灌进 `TableState`
+    // （`vendor/gpui-component/src/table/data_table.rs:224`），所以设置变更后只需通知重绘，
+    // **不必重建表格状态**（选中 / 滚动位置 / 列宽都不丢）。
+    let grid_zebra = state.read(cx).delegate().grid_zebra();
+    let grid_density = state.read(cx).delegate().grid_density();
 
     div()
         .v_flex()
@@ -602,9 +578,21 @@ pub fn render(
                         // 表头带高由 delegate 恒给：单行 28 / 两行（注释或类型名小字）50，
                         // 真值 `GridColumn.getHeaderHeight:196-208`
                         DataTable::new(state)
-                            .stripe(true)
+                            // 【视觉自研】斑马 / 密度走设置项（`result_panel.grid_zebra` /
+                            // `result_panel.grid_density`），不再写死。密度三档
+                            // （紧凑 18 / 标准 20 / 宽松 24），不写 size 会落到组件默认 32。
+                            .stripe(grid_zebra)
                             .bordered(false)
-                            .with_size(ui::RESULT_TABLE_SIZE)
+                            // 【组件释放】数据网格把滚动条钉成常驻：视窗外还有列 / 行时，
+                            // 滚动条常驻才看得出来（组件对 data grid 的原话，`table/data_table.rs:180-186`）。
+                            // 平台在 Windows 上本来就落到 `Always`（`theme/mod.rs:387` 的
+                            // `system_scrollbar_mode`），这里显式钉住，换平台 / 主题开自动隐藏后
+                            // 结果集仍保持「有内容就有指示」。
+                            .scrollbar_mode(ScrollbarMode::Always)
+                            // 【组件释放】关掉弹性回弹：桌面端末尾继续滚不做 overscroll 惯性，
+                            // 行不会因回弹位移造成「错行」错觉（本仓网格是高密度行，位移很显眼）。
+                            .scroll_bounce(false)
+                            .with_size(gpui_kit::component::Size::Size(px(grid_density.row_height())))
                             .when_some(
                                 state.read(cx).delegate().header_row_height(),
                                 |table, header_height| table.header_row_height(header_height),
@@ -695,7 +683,23 @@ pub fn render_status_row(
     // 【工具栏配置】显隐过滤：对齐 DBeaver 的 `defaultVisibility`（`plugin.xml:1381-1397`），
     // 撤销 / 重做 / 取下一段默认不显示；用户可在状态行末端的配置菜单里勾回来。
     let shown = |command: StatusCommand| !hidden_commands.contains(&command);
-    let separator = || div().w_px().h_3().flex_none().bg(border).into_any_element();
+    // 【组间分隔线 2026-12-01】走组件 `Separator`，不再自画 `div`：
+    // `Separator` 内部那根线是 `absolute` 定位，壳负责给它尺寸（高 12px，
+    // 与状态行按钮同档；宽 `HAIRLINE`），与筛选栏同款写法见
+    // `panel/render.rs:792-801`。颜色由组件默认取 `theme.border`，与原先
+    // 直接用 `border` 同色。
+    let separator = || {
+        div()
+            .h_3()
+            .flex_none()
+            .child(
+                Separator::vertical()
+                    .w(ui::HAIRLINE)
+                    .h_full()
+                    .into_any_element(),
+            )
+            .into_any_element()
+    };
     // 写操作段（对齐 DBeaver `toolbar:…status.editCmds`，plugin.xml:1407-1466）：
     // 前半 = 变更集动作「提交 · 回滚 · 撤销 · 重做」，后半（越过 `rowCmds.separator`）
     // = 行级动作「修改 · 新增行 · 复制行 · 删除行」。保存 / 回滚复用工具栏的提交 / 回滚对
@@ -891,6 +895,21 @@ pub fn render_status_row(
                     d.child(SharedString::from(left))
                 }),
         )
+        // 【取数注意条】截断原因 / 跨页一致性（`ResultStatus.truncated_hint` 由回执路径按
+        // `FetchFacts` 生成）：摆在中段只读位之后，**不占**右段「内存 / 耗时 / 条数」三项。
+        // 此前这个字段写进去没人渲染（`truncation_notice` / `fetch_more_hint` 均无调用点），
+        // 于是「结果不完整」只在数据层成立、界面一声不响 —— 这里补上显示。
+        .when_some(status.and_then(|s| s.truncated_hint.clone()), |row, note| {
+            row.child(
+                div()
+                    .flex_none()
+                    .max_w(rems(12.0))
+                    .truncate()
+                    .text_color(muted)
+                    .debug_selector(|| "editor-result-fetch-note".to_string())
+                    .child(SharedString::from(note)),
+            )
+        })
         // 中段·「计算行数」（对齐 DBeaver `resultSetSize` 之后那颗 `rowCountLabel`：
         // 点一下对原 SQL 跑 `count(*)`，算完把总数就地显示在这颗钮上）
         .children(controls.count_rows)

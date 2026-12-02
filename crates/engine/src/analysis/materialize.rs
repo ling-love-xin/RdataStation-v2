@@ -439,7 +439,7 @@ mod tests {
         let table = materialize_sample(&handle, "source_sample", "select 1 as a").expect("物化");
         assert!(table.starts_with("tmp_i_"), "实际 {table}");
         let result = handle.run(&format!("select count(*) from {table}")).expect("查");
-        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.total_rows(), 1);
         // 删除要走登记版：删完再查应报「表不存在」
         drop_materialized(&handle, &table).expect("删除");
         assert!(handle.run(&format!("select count(*) from {table}")).is_err());

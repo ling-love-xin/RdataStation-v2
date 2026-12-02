@@ -86,3 +86,71 @@ impl ExecChannel {
         }
     }
 }
+
+// ============================================================================
+// 取数事实（B3 的界面投影）
+// ============================================================================
+
+/// 一次取数**实际**生效的事实
+///
+/// 为什么不直接搬驱动的 `Applied`：那份住驱动层、还带 `scanned_hint`（诊断数字不进状态栏）；
+/// 而这份要同时被 `editor-model`（`TableData`）与 `result_panel`（状态栏）读。
+/// 为什么放在本 crate：它是「执行通道语义」的一部分（一次取数停在哪层、跨页稳不稳），
+/// 且两侧都已在读本 crate 的零依赖词汇表，不必为此新增一条依赖边。
+///
+/// `Unknown` 是**如实**值：没走取数通道（事务 / 写语句 / 命中缓存）或驱动 / 插件没声明时用它，
+/// 不得拿能力表声明值冒充本次生效值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FetchFacts {
+    /// 上限在哪一层生效
+    pub limit: FetchLimit,
+    /// 跨页是否共享同一服务端快照
+    pub consistency: FetchConsistency,
+    /// 本次**为什么停**（`limit` 只说层次；同是 `ClientSideStop`，「到 100 万行」与
+    /// 「到 256 MiB」的处置建议完全不同）
+    pub stop: FetchStop,
+}
+
+/// 本次取数停下的原因（界面据此给可操作的建议，不给一句笼统的「已截断」）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FetchStop {
+    /// 没走取数通道 / 插件对端没报原因 / 一页都没取（界面只说「已截断」，不猜原因）
+    #[default]
+    Unknown,
+    /// 自然到底（本来就没有下一段）
+    Exhausted,
+    /// 驱动 / 服务端自己的上限
+    ServerLimit,
+    /// 本次调用的页上限（首屏 500 / 滚动续取 500）：还有下一段
+    PageCap,
+    /// 「取全部」的行数闸门（默认 1,000,000 行）：该加筛选条件 / 少选列
+    RowBudget,
+    /// 「取全部」的估算内存闸门（默认 256 MiB）：该落盘 / 用表档，而不是加行数
+    ByteBudget,
+}
+
+/// 上限在哪一层生效（不是 bool：两种实现的服务端代价差一个数量级）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FetchLimit {
+    /// 没走取数通道，或驱动 / 插件没声明（界面必须显示「无法判定」）
+    #[default]
+    Unknown,
+    /// 服务端真上限（只算 / 只扫这么多）
+    ServerSide,
+    /// 客户端读到上限就停（服务端可能已算完、已扫全表）
+    ClientSideStop,
+    /// 没有上限参数（只能全取，或由上层改写 SQL —— 改写不算驱动能力）
+    None,
+}
+
+/// 续取的一致性
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FetchConsistency {
+    /// 没走取数通道 / 本页一次取完，谈不上一致性
+    #[default]
+    Unknown,
+    /// 续取是新语句（跨页可能重复或跳过）
+    Moving,
+    /// 续取共享同一服务端持有点（服务端游标）
+    Stable,
+}

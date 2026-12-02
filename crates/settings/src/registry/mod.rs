@@ -237,6 +237,12 @@ pub enum Slot {
     ResultPanelSelectOnModifierClick,
     /// 列宽是否跨会话持久化（关闭则只在当前会话内记忆）。
     ResultPanelPersistColumnWidths,
+    /// 【视觉自研】网格斑马线（偶数行极轻底色，出厂开）。
+    ResultPanelGridZebra,
+    /// 【视觉自研】网格竖线（列边界 1px 淡线，出厂开 = 现状）。
+    ResultPanelGridRules,
+    /// 【视觉自研】网格密度档（`compact` / `normal` / `roomy`；出厂 `normal` = 20px 现状）。
+    ResultPanelGridDensity,
     /// 【DBeaver 对齐】状态栏显示「选定的行数」（`resultset.show.selected.rows`，出厂关）。
     ResultPanelSelectionStatRows,
     /// 【DBeaver 对齐】状态栏显示「选定的列数」（`resultset.show.selected.columns`，出厂关）。
@@ -249,6 +255,8 @@ pub enum Slot {
     ResultPanelSidebarWidth,
     /// 【R6 对齐 DBeaver `resultSetSize`】「取下一段」一次多少行（下限 1）。
     ResultPanelSegmentRows,
+    /// 【取数口径】直接获取所有结果集（不分段、一直取到底；引擎侧 `cap = None`）。
+    ResultPanelFetchAll,
     /// 【DBeaver 工具条配置】状态栏被隐藏的命令 id 列表（逗号分隔，自由文本）。
     ResultPanelHiddenStatusCommands,
     /// 【计算页持久化】启用的统计项 id 列表（逗号分隔，顺序即行序）。
@@ -391,12 +399,16 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "result_panel.loop_selection" => Slot::ResultPanelLoopSelection,
         "result_panel.select_on_modifier_click" => Slot::ResultPanelSelectOnModifierClick,
         "result_panel.persist_column_widths" => Slot::ResultPanelPersistColumnWidths,
+        "result_panel.grid_zebra" => Slot::ResultPanelGridZebra,
+        "result_panel.grid_rules" => Slot::ResultPanelGridRules,
+        "result_panel.grid_density" => Slot::ResultPanelGridDensity,
         "result_panel.selection_stat_rows" => Slot::ResultPanelSelectionStatRows,
         "result_panel.selection_stat_columns" => Slot::ResultPanelSelectionStatColumns,
         "result_panel.selection_stat_cells" => Slot::ResultPanelSelectionStatCells,
         "result_panel.show_filter_panel" => Slot::ResultPanelShowFilterPanel,
         "result_panel.sidebar_width" => Slot::ResultPanelSidebarWidth,
         "result_panel.segment_rows" => Slot::ResultPanelSegmentRows,
+        "result_panel.fetch_all" => Slot::ResultPanelFetchAll,
         "result_panel.hidden_status_commands" => Slot::ResultPanelHiddenStatusCommands,
         "result_panel.stats_items" => Slot::ResultPanelStatsItems,
         "result_panel.group_sort" => Slot::ResultPanelGroupSort,
@@ -508,16 +520,22 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         Slot::SqlAnalysisSemanticDiagnostics
         | Slot::SqlAnalysisPredicatePushdown
         | Slot::SqlAnalysisHoverScope => KindTag::Bool,
-        Slot::ResultPanelFactStorage | Slot::ResultPanelColumnHeaderExtra => KindTag::Enum,
+        Slot::ResultPanelFactStorage
+        | Slot::ResultPanelColumnHeaderExtra
+        | Slot::ResultPanelGridDensity => KindTag::Enum,
         Slot::ResultPanelShowTypeBadge
         | Slot::ResultPanelLoopSelection
         | Slot::ResultPanelSelectOnModifierClick
+        | Slot::ResultPanelGridZebra
+        | Slot::ResultPanelGridRules
         | Slot::ResultPanelPersistColumnWidths
         | Slot::ResultPanelSelectionStatRows
         | Slot::ResultPanelSelectionStatColumns
         | Slot::ResultPanelSelectionStatCells
         | Slot::ResultPanelShowFilterPanel => KindTag::Bool,
         Slot::ResultPanelSidebarWidth | Slot::ResultPanelSegmentRows => KindTag::Number,
+        // 【取数口径】取全部开关（设置页勾选；宿主网关每次执行读取）。
+        Slot::ResultPanelFetchAll => KindTag::Bool,
         // 自由文本（逗号分隔的命令 id）：面板末端 ▾ 菜单与设置页都可写。
         Slot::ResultPanelHiddenStatusCommands => KindTag::Text,
         // 自由文本（逗号分隔的统计项 id）：计算页工具条 ＋ / 行尾 × / Reset 与设置页都可写。

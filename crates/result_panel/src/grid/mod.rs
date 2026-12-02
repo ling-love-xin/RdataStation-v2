@@ -277,10 +277,9 @@ pub use menu::{
 };
 pub use stats::{ColumnStats, column_stats, column_stats_from_values, stats_from_fact, stats_lines};
 pub use status::{
-    MAX_SINGLE_SEGMENT_ROWS, ResultControls, ResultPane, ResultStatus, ResultToolbar,
-    SelectionStatPrefs, WINDOW_FETCH_NOTICE, bytes_text, duration_text, fetch_more_hint,
-    new_table_state, render, render_status_row, render_toolbar, selection_statistics,
-    status_action_placeholders, status_config_items, status_segments, thousands, truncated_hint,
-    truncation_notice, window_fetch_active,
+    ResultControls, ResultPane, ResultStatus, ResultToolbar, SelectionStatPrefs, bytes_text,
+    duration_text, new_table_state, render, render_status_row, render_toolbar,
+    selection_statistics, status_action_placeholders, status_config_items, status_segments,
+    thousands,
 };
 pub use text::{GridSelection, ResultMatch};

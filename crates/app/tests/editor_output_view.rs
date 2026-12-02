@@ -341,7 +341,7 @@ fn the_latest_receipt_decides_between_grid_and_card(cx: &mut TestAppContext) {
     // 1) 先一条表格
     cx.update(|cx| {
         store.borrow_mut().record(
-            &editor_model::result::Envelope::new(doc().as_str(), "run-7a", Some(12), Outcome::Table(table())),
+            editor_model::result::Envelope::new(doc().as_str(), "run-7a", Some(12), Outcome::Table(table())),
         );
         host.update(cx, |host, cx| host.resync(cx));
     });
@@ -350,7 +350,7 @@ fn the_latest_receipt_decides_between_grid_and_card(cx: &mut TestAppContext) {
 
     // 2) 再来一条提示：当前样子是卡片，但结果槽没被抹掉
     cx.update(|cx| {
-        store.borrow_mut().record(&editor_model::result::Envelope::new(
+        store.borrow_mut().record(editor_model::result::Envelope::new(
             doc().as_str(),
             "run-7b",
             None,
@@ -367,7 +367,7 @@ fn the_latest_receipt_decides_between_grid_and_card(cx: &mut TestAppContext) {
     // 3) 再跑一条表格：翻回网格
     cx.update(|cx| {
         store.borrow_mut().record(
-            &editor_model::result::Envelope::new(doc().as_str(), "run-7c", Some(7), Outcome::Table(table())),
+            editor_model::result::Envelope::new(doc().as_str(), "run-7c", Some(7), Outcome::Table(table())),
         );
         host.update(cx, |host, cx| host.resync(cx));
     });
@@ -426,7 +426,7 @@ fn sorting_by_a_column_reorders_the_read_only_grid_locally(cx: &mut TestAppConte
     let (host, cx) = boot(cx, Rc::clone(&store));
 
     cx.update(|cx| {
-        store.borrow_mut().record(&editor_model::result::Envelope::new(
+        store.borrow_mut().record(editor_model::result::Envelope::new(
             doc().as_str(),
             "run-9",
             None,
@@ -469,7 +469,7 @@ fn filtering_a_column_narrows_the_read_only_grid_locally(cx: &mut TestAppContext
     let (host, cx) = boot(cx, Rc::clone(&store));
 
     cx.update(|cx| {
-        store.borrow_mut().record(&editor_model::result::Envelope::new(
+        store.borrow_mut().record(editor_model::result::Envelope::new(
             doc().as_str(),
             "run-10",
             None,

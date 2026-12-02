@@ -1034,7 +1034,7 @@ mod tests {
         .expect("构造 RecordBatch");
         let mut result = QueryResult::empty();
         result.columns = vec!["id".to_string()];
-        result.batches = vec![batch];
+        result.payload = shared::models::QueryPayload::Batches(vec![batch]);
 
         let rows = super::rows_as_json(&result);
         assert_eq!(rows.len(), 3, "行在 batches 里，直读要拿得到");

@@ -212,7 +212,7 @@ impl ResultStore {
                     .is_some_and(|current| current.entry.accepts_columns(&entry.columns));
                 if appendable {
                     let current = slot.slots.get_mut(slot.active).expect("刚判过这一份在");
-                    current.entry.append_rows(entry.rows, entry.elapsed_ms, entry.has_more);
+                    current.entry.append_row_matrix(entry.rows, entry.elapsed_ms, entry.has_more);
                     current.entry.adopt_column_types(entry.column_types);
                     // 【A3】事实档同形状并入：旧段 + 新段 batches 合并重建；新段无 batches 回执保留旧档
                     merge_fact_state(&mut current.fact, fact);
@@ -965,7 +965,7 @@ mod tests {
 
         let mut first = entry("doc-1", "select n from t", 0);
         first.columns = vec!["n".to_string()];
-        first.rows = vec![vec!["1".to_string()], vec!["2".to_string()]];
+        first.rows = vec![vec!["1".to_string()], vec!["2".to_string()]].into();
         first.elapsed_ms = 5;
         first.has_more = true;
         store.push(first, ResultPlacement::Replace, None);
@@ -976,7 +976,7 @@ mod tests {
 
         let mut second = entry("doc-1", "select n from t", 0);
         second.columns = vec!["n".to_string()];
-        second.rows = vec![vec!["3".to_string()], vec!["4".to_string()]];
+        second.rows = vec![vec!["3".to_string()], vec!["4".to_string()]].into();
         second.elapsed_ms = 3;
         second.has_more = false;
         store.push(second, ResultPlacement::Append, None);
@@ -996,12 +996,12 @@ mod tests {
 
         let mut first = entry("doc-1", "select n from t", 0);
         first.columns = vec!["n".to_string()];
-        first.rows = vec![vec!["1".to_string()]];
+        first.rows = vec![vec!["1".to_string()]].into();
         store.push(first, ResultPlacement::Replace, None);
 
         let mut other = entry("doc-1", "select n from t", 0);
         other.columns = vec!["n".to_string(), "m".to_string()];
-        other.rows = vec![vec!["1".to_string(), "2".to_string()]];
+        other.rows = vec![vec!["1".to_string(), "2".to_string()]].into();
         store.push(other, ResultPlacement::Append, None);
 
         let active = store.active(&document).expect("有结果");

@@ -573,17 +573,33 @@ fn sql_bridge_maps_engine_values_to_cells_and_pads_missing_column_types() {
     result.columns = vec!["id".to_string(), "note".to_string()];
     // 只给一列类型：第二列按空串（不在翻译层编类型名）
     result.column_types = vec!["Int64".to_string()];
-    result.rows = vec![vec![Value::Int(7), Value::Null], vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])]];
+    result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(7), Value::Null], vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])]]);
 
-    let data = table(&result, true).expect("列宽一致");
+    let data = table(result, true).expect("列宽一致");
     assert_eq!(data.truncated(), true);
     let columns: Vec<_> = data.columns().iter().map(|c| (c.name().to_string(), c.type_name().to_string())).collect();
     assert_eq!(columns, vec![("id".to_string(), "Int64".to_string()), ("note".to_string(), String::new())]);
 
     // NULL 与空串必须分得开；二进制只留长度
-    assert_eq!(cell(&Value::Null), editor_model::result::CellValue::Null);
-    assert_eq!(cell(&Value::Text(String::new())), editor_model::result::CellValue::Text(String::new()));
-    assert_eq!(cell(&Value::Bytes(vec![1, 2, 3])), editor_model::result::CellValue::Bytes(3));
+    assert_eq!(cell(Value::Null), editor_model::result::CellValue::Null);
+    assert_eq!(cell(Value::Text(String::new())), editor_model::result::CellValue::Text(String::new()));
+    assert_eq!(cell(Value::Bytes(vec![1, 2, 3])), editor_model::result::CellValue::Bytes(3));
+}
+
+#[test]
+fn sql_bridge_moves_text_values_without_copying_the_string_buffer() {
+    use rds_app::editor_ports::sql::cell;
+    use shared::models::Value;
+
+    let text = "一段足够长、必然在堆上分配的文本".repeat(4);
+    let before = text.as_ptr();
+    match cell(Value::Text(text)) {
+        editor_model::result::CellValue::Text(after) => {
+            assert_eq!(after.as_ptr(), before, "文本值应 move，不得 clone 出第二份堆缓冲");
+            assert_eq!(after, "一段足够长、必然在堆上分配的文本".repeat(4));
+        }
+        other => panic!("文本值应保持 Text 变体，实际：{other:?}"),
+    }
 }
 
 #[test]
@@ -595,9 +611,9 @@ fn sql_bridge_refuses_a_row_whose_width_does_not_match_the_columns() {
     result.columns = vec!["a".to_string(), "b".to_string()];
     result.column_types = vec!["Int64".to_string(), "Utf8".to_string()];
     // 少一列：#翻译层 bug 不能被网格吞掉
-    result.rows = vec![vec![Value::Int(1)]];
+    result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(1)]]);
 
-    let error = table(&result, false).expect_err("行宽不符要报错");
+    let error = table(result, false).expect_err("行宽不符要报错");
     assert!(error.message().contains('列') || error.message().contains("column"), "{}", error.message());
 }
 // ---- 执行通道 ---------------------------------------------------------------------------------
@@ -649,14 +665,20 @@ fn exec_channel_registers_connection_and_process_and_runs_one_query_end_to_end()
     let plan = service.submit(request).expect("第一次提交不该被拒");
     assert!(plan.is_immediate(), "没有在跑的东西，应该是立即开跑");
 
-    // 真正的执行发生在另一条 runtime 的线程上：这里只能等事件
+    // 真正的执行发生在另一条 runtime 的线程上：这里只能等事件。
+    // 通道会先交 `Started`（排队结束，见 `ExecEvent` 文档）、完成时才交 `Finished`——
+    // 所以要找的是**终态**事件，不能「pop 一个就断言是 Finished」：那样只要 `Started`
+    // 先到就 panic（实测偶发：`期望 Finished，实际 Started { document: doc-exec … }`，
+    // 只是事件顺序，不是通道丢结果）。`envelope()` 只有终态才有。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let event = loop {
-        let mut events = service.drain();
-        if let Some(event) = events.pop() {
+        if let Some(event) = service.drain().into_iter().find(|e| e.envelope().is_some()) {
             break event;
         }
-        assert!(std::time::Instant::now() < deadline, "执行通道五秒内没有交回事件");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "执行通道五秒内没有交回终态事件"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let ExecEvent::Finished { envelope, .. } = &event else {
@@ -699,13 +721,16 @@ fn exec_channel_reports_the_write_refusal_when_the_channel_does_not_allow_source
     );
     service.submit(request).expect("通道闸是执行期的判断，不是提交期的");
 
+    // 同上：要的是**终态**事件（`Started` 可能先到，`envelope()` 只有终态才有）
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let event = loop {
-        let mut events = service.drain();
-        if let Some(event) = events.pop() {
+        if let Some(event) = service.drain().into_iter().find(|e| e.envelope().is_some()) {
             break event;
         }
-        assert!(std::time::Instant::now() < deadline, "执行通道五秒内没有交回事件");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "执行通道五秒内没有交回终态事件"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let editor_model::contract::exec::ExecEvent::Finished { envelope, .. } = &event else {
@@ -731,10 +756,10 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
     let mut result = QueryResult::empty();
     result.columns = vec!["a".to_string()];
     result.column_types = vec!["Int64".to_string()];
-    result.rows = vec![vec![Value::Int(7)]];
+    result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(7)]]);
     result.affected_rows = Some(3);
 
-    let audited = outcome(&SqlExecuteResult {
+    let audited = outcome(SqlExecuteResult {
         result: result.clone(),
         elapsed_ms: 12,
         truncated: false,
@@ -742,6 +767,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
             written: true,
             environment: Some("prod".to_string()),
         },
+        applied: None,
     })
     .expect("行宽一致");
     assert_eq!(audited.affected_rows, Some(3), "驱动报了就带回");
@@ -753,22 +779,24 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
     assert_eq!(audited.table.rows().len(), 1);
 
     // 没写审计（档位没开 / 缓存命中）：没有徽标，不凭空说「已记入审计」
-    let plain = outcome(&SqlExecuteResult {
+    let plain = outcome(SqlExecuteResult {
         result: result.clone(),
         elapsed_ms: 12,
         truncated: false,
         audit: AuditMark::default(),
+        applied: None,
     })
     .expect("行宽一致");
     assert_eq!(plain.audit, None);
 
     // 驱动没报影响行数：缺省，不编 0
     result.affected_rows = None;
-    let unreported = outcome(&SqlExecuteResult {
+    let unreported = outcome(SqlExecuteResult {
         result,
         elapsed_ms: 12,
         truncated: true,
         audit: AuditMark::default(),
+        applied: None,
     })
     .expect("行宽一致");
     assert_eq!(unreported.affected_rows, None);

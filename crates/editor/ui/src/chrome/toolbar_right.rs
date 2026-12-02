@@ -1,0 +1,103 @@
+// 责任: 工具栏右对齐簇的内容模型——把「执行通道 / 连接槽 / 只读开关」三格的文案与提示算出来，
+// 不持有视图状态、不碰 `Button`、不派发动作。
+//
+// 边界：通道与连接是 `SessionView` 的只读事实（`channel()` / `exec()` / `schema()`），本层只负责
+// 拼成一格文字加一句 tooltip；点击语义留给视图层（roLock 翻 `user` 一维，见 `EditorView::toggle_user_lock`）。
+//
+// 通道格**只显示、不做下拉**：切通道要重装配执行目标与连接，属会话层，`app::editor_install` 的注释
+// 写着「用户切通道是会话层的事，尚未接」。摆一个点了没反应的菜单比少一格更糟（`ui/commands.rs`
+// 文件头禁止空壳），所以本轮只把"现在在哪跑"说清楚，等会话层接好再把同一格升级成下拉。
+
+use editor_model::channel::ExecChannel;
+use editor_model::session::ExecTarget;
+
+/// 右对齐簇里的一格（文字 + 悬停提示）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    text: String,
+    tooltip: String,
+}
+
+impl Slot {
+    fn new(text: String, tooltip: String) -> Self {
+        Self { text, tooltip }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn tooltip(&self) -> &str {
+        &self.tooltip
+    }
+}
+
+/// 右对齐簇快照（三格都可缺：没有执行器时通道与连接不摆，留下只读开关）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightCluster {
+    channel: Option<Slot>,
+    connection: Option<Slot>,
+    /// roLock 是否按下（= 用户手动只读）
+    user_lock: bool,
+}
+
+impl RightCluster {
+    pub fn channel(&self) -> Option<&Slot> {
+        self.channel.as_ref()
+    }
+
+    pub fn connection(&self) -> Option<&Slot> {
+        self.connection.as_ref()
+    }
+
+    pub fn user_lock(&self) -> bool {
+        self.user_lock
+    }
+
+    /// 只读开关的悬停提示（按下态 / 可编辑态各一句）
+    pub fn lock_tooltip(&self) -> &'static str {
+        if self.user_lock {
+            "只读（点击切回编辑）"
+        } else {
+            "编辑（点击切换为只读）"
+        }
+    }
+}
+
+/// 从会话快照算右对齐簇
+///
+/// - `exec`：当前绑定的执行目标（`None` = 只读会话，通道与连接两格都不摆）；
+/// - `channel`：执行通道（与 `exec` 同时在场才显示——没有执行器时"在哪跑"无从谈起）；
+/// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时不拼进连接格）；
+/// - `user_lock`：用户是否手动只读。
+pub fn build(
+    exec: Option<&ExecTarget>,
+    channel: Option<ExecChannel>,
+    schema: Option<&str>,
+    user_lock: bool,
+) -> RightCluster {
+    // 空白串当没绑：免得拼出 `连接 conn-1 · ` 这种尾巴。上游 `SessionView::with_schema`
+    // 已做归一，这里是纯函数自护——模型层不该依赖调用方守规矩。
+    let schema = schema.map(str::trim).filter(|s| !s.is_empty());
+    let channel_slot = match (exec, channel) {
+        (Some(_), Some(channel)) => Some(Slot::new(
+            channel.label().to_string(),
+            format!("执行通道：{}", channel.label()),
+        )),
+        _ => None,
+    };
+    let connection_slot = exec.map(|target| {
+        let text = match schema {
+            // schema 决定未限定名解析到哪；没有绑定时不写"默认"——那会把"没有库"和"用默认库"
+            // 混成一件事（与状态栏同一口径）
+            Some(schema) => format!("{} · {schema}", target.label()),
+            None => target.label(),
+        };
+        Slot::new(text.clone(), format!("当前连接：{text}"))
+    });
+    RightCluster {
+        channel: channel_slot,
+        connection: connection_slot,
+        user_lock,
+    }
+}

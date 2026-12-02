@@ -7,6 +7,10 @@
 //     `SessionStore`、`result_panel`。面板拿 `DocumentId` 去取，不存副本。
 //   - 不依赖 runtime / services：本 crate 只有 `editor_model` + `gpui-kit`（门禁 ②）。
 //     本文件只落结构与判据（连 gpui 都不用）；渲染与组件拼装在 `view.rs`（M5-3a）。
+//
+// 不拆理由: 换语言（`set_language`）与换模式（`set_mode`）要同时改 `SpecView` 的语言位 / 形态位、
+// 保住彼此与能力位，而 shape / 绑定 / 只读位 / 工具栏快照都压在同一份 `PanelState` + `SpecView` 上——
+// 拆开就得让两半共享同一份"原始规格"，等于把不变量复制成两份判据。
 
 mod dispatch;
 mod dock;
@@ -17,15 +21,20 @@ mod view;
 pub use dispatch::{action_of, entries, handled_action, Entry, HANDLED};
 pub use lifecycle::{Lifecycle, Phase, RevTrace};
 pub use state::{PanelState, DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT};
-pub use view::{CommandSink, EditorView, EditorViewEvent, HostCommand, Landing};
+pub use view::{
+    CommandSink, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, Landing,
+};
 
 use editor_model::command::{self, Place, SpecView};
-use editor_model::ids::DocumentId;
+use editor_model::ids::{DocumentId, LangId};
 use editor_model::channel::ExecChannel;
+use editor_model::lang::LangProfile;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
-use editor_model::session::BackendKind;
-use editor_model::toolbar::ToolbarLayout;
+use editor_model::session::{BackendKind, ExecTarget};
+use editor_model::spec::mode::Mode;
+use editor_model::spec::Shape;
+use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,10 +113,24 @@ impl DocView {
 pub struct SessionView {
     backend: Option<BackendKind>,
     label: String,
+    /// 执行目标本体（`ExecTarget::label()` 是工具栏连接槽的原文：`连接 conn-1` / `内核 …` /
+    /// `python -u …`）；`None` = 只读会话，工具栏不摆连接格
+    exec: Option<ExecTarget>,
     /// 执行通道：决定语句在哪跑、能不能写源库（`Source` 以外只读）
     channel: ExecChannel,
     /// 文档绑定的 schema（`None` = 用连接默认；空串也按 `None` 归一）
     schema: Option<String>,
+    /// 连接自己的方言（展示名，如 `MySQL` / `PostgreSQL`；`None` = 没绑连接 / 认不出）
+    ///
+    /// 与文档方言（`EditorView::dialect`）分开存、由状态栏比对：文档写法与它实际跑在
+    /// 哪个库上不是一回事，两边不一致时状态栏要各说各的一份（共识 §12.3 第 3 项）。
+    /// 只存展示名——ui 不认方言枚举，比对的是宿主折好的同一份 label。
+    connection_dialect: Option<String>,
+    /// 绑定连接当前在不在事务里（刀 9：工具栏「事务」格开关态 + 状态栏 TX 段）
+    ///
+    /// 真相在宿主（`ConnectionPort::in_transaction`），本层只存最近一次回读的结果；
+    /// 事务开 / 提交由宿主在动作成功后回写（`EditorView::set_in_transaction`）。
+    in_transaction: bool,
 }
 
 impl SessionView {
@@ -115,8 +138,11 @@ impl SessionView {
         Self {
             backend: Some(backend),
             label: label.into(),
+            exec: None,
             channel: ExecChannel::Source,
             schema: None,
+            connection_dialect: None,
+            in_transaction: false,
         }
     }
 
@@ -125,9 +151,21 @@ impl SessionView {
         Self {
             backend: None,
             label: "只读".to_string(),
+            exec: None,
             channel: ExecChannel::Source,
             schema: None,
+            connection_dialect: None,
+            in_transaction: false,
         }
+    }
+
+    /// 带上执行目标本体（工具栏连接槽要它的原文标签，状态栏只读它不出文案）
+    ///
+    /// 与 `backend` 并列而不是从 `backend` 反推：`backend` 只说是哪一类后端，
+    /// 而"绑的是哪个连接 / 哪个内核 / 哪条命令"只有 `ExecTarget` 自己知道。
+    pub fn with_exec(mut self, exec: Option<ExecTarget>) -> Self {
+        self.exec = exec;
+        self
     }
 
     /// 换执行通道（源库 / 本地加速 / 联邦）
@@ -147,8 +185,21 @@ impl SessionView {
         self
     }
 
+    /// 带上连接方言的展示名（`None` / 空串 = 没有可比的一份，状态栏不出对照段）
+    ///
+    /// 与 schema 同口径：空串按"没有"归一，不把空白当成一个方言。
+    pub fn with_connection_dialect(mut self, dialect: Option<String>) -> Self {
+        self.connection_dialect = normalize_schema(dialect);
+        self
+    }
+
     pub fn backend(&self) -> Option<BackendKind> {
         self.backend
+    }
+
+    /// 执行目标本体（`None` = 只读会话；工具栏连接槽读它的 `label()`）
+    pub fn exec(&self) -> Option<&ExecTarget> {
+        self.exec.as_ref()
     }
 
     pub fn label(&self) -> &str {
@@ -162,6 +213,25 @@ impl SessionView {
     pub fn schema(&self) -> Option<&str> {
         self.schema.as_deref()
     }
+
+    /// 连接方言的展示名（`None` = 没绑连接 / 端口没给 / slug 认不出）
+    pub fn connection_dialect(&self) -> Option<&str> {
+        self.connection_dialect.as_deref()
+    }
+
+    /// 带上"绑定连接现在在不在事务里"（`true` = 已 `BEGIN` 未 `COMMIT`）
+    ///
+    /// 由宿主在事务动作成功后回写，ui 不自己推导；与 `connection_dialect` 同一层
+    /// （都是宿主折好的会话事实）。
+    pub fn with_in_transaction(mut self, in_transaction: bool) -> Self {
+        self.in_transaction = in_transaction;
+        self
+    }
+
+    /// 当前会话是否在事务里（工具栏开关态 / 状态栏 TX 段的唯一读口）
+    pub fn in_transaction(&self) -> bool {
+        self.in_transaction
+    }
 }
 
 /// schema 名归一：空串与纯空白都算「用连接默认」，不做大小写变换（名字是数据库给的）
@@ -172,10 +242,28 @@ fn normalize_schema(schema: Option<String>) -> Option<String> {
     })
 }
 
+/// 打开那一刻的默认模式（没有宿主给的 `Mode` 时的唯一推断）
+///
+/// 只按形态与语言判：单元序列 = 分析；单文档用 SQL 语言 = SQL；其余通用。
+/// 这条推断**有意**不覆盖"切过语言的 `.sql`"（那会读成通用）——所以宿主打开文件后
+/// 一律用 [`EditorPanel::with_mode`] 按 `DocPreset` 定型，推断只服务测试与直连构造。
+fn inferred_mode(spec: SpecView) -> Mode {
+    match spec.shape {
+        Shape::Cells => Mode::Analysis,
+        Shape::Single if spec.lang == editor_model::lang::registry::SQL => Mode::Sql,
+        Shape::Single => Mode::General,
+    }
+}
+
 /// 编辑器面板
 #[derive(Debug, Clone)]
 pub struct EditorPanel {
     id: DocumentId,
+    /// 运行期模式（决定外壳：工具栏槽 / 结果区 / 单元容器；不决定能力）
+    ///
+    /// 与 `spec.lang` 是**两轴**：切模式不动语言、切语言不动模式（用户已定 VSCode 式）。
+    /// `spec.shape` 由它派生（`Mode::shape`），改模式必须同时改形态位，见 [`Self::set_mode`]。
+    mode: Mode,
     spec: SpecView,
     doc: DocView,
     session: SessionView,
@@ -187,10 +275,8 @@ pub struct EditorPanel {
     lsp_ready: bool,
     /// 用户排过的工具栏布局（视图偏好，与会话执行语义无关）
     ///
-    /// 承载位先落、渲染消费点后接：`crates/editor/ui/src/chrome/toolbar.rs` 现在出的是
-    /// 10 条**文档命令**的默认序，而 `ToolbarLayout` 描述的是 12 项**旧执行簇**目录，
-    /// 两套目录交集只有 execute / format（台账 N5-4b-5 偏离条）。接进来之前先保证
-    /// 这份偏好**存得住、恢复得回、读得出**，渲染随执行簇那刀一起做。
+    /// 渲染消费点已接（M7-F-4 主体）：`chrome/toolbar.rs::build` 按它的顺序 / 可见性 / 分组出段，
+    /// 目录 12 项经 `command_of` 映射成命令，布局之外仍声明在 `Place::Toolbar` 的命令收进固定段。
     toolbar: ToolbarLayout,
 }
 
@@ -202,6 +288,7 @@ impl EditorPanel {
         life.activate();
         Self {
             id,
+            mode: inferred_mode(spec),
             spec,
             doc,
             session,
@@ -223,6 +310,56 @@ impl EditorPanel {
 
     pub fn spec(&self) -> SpecView {
         self.spec
+    }
+
+    /// 当前运行期模式（状态栏模式段与模式选择器读它）
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// 新建面板时按宿主给的模式定型（打开文件路径的权威在宿主：`DocPreset` 比"按 lang 反推"准）
+    ///
+    /// 只改形态位，不动语言与能力位：`SpecView::shape` 是 `Mode::shape` 的派生，而
+    /// `can_line_comment` / `has_runnable` 由语言档案决定，换形态不该把它们清零。
+    pub fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self.spec.shape = mode.shape();
+        self
+    }
+
+    /// 换运行期模式（**外壳**：形态位跟着变，语言与能力位不动）
+    ///
+    /// 与 [`Self::set_language`] 是两条独立的轴：切模式不换语言（`.py` 切到 SQL 模式仍按
+    /// python 着色），切语言不换模式（`.sql` 切成 python 仍是 SQL 模式）。
+    /// 执行绑定不在这里改：解绑 / 按元数据指纹重连是宿主的动作（模式只说明"外壳该长什么样"）。
+    /// 同一模式重复点返回 `false`，调用方据此不重排。
+    pub fn set_mode(&mut self, mode: Mode) -> bool {
+        if self.mode == mode {
+            return false;
+        }
+        self.mode = mode;
+        self.spec.shape = mode.shape();
+        true
+    }
+
+    /// 当前语言
+    pub fn language(&self) -> LangId {
+        self.spec.lang
+    }
+
+    /// 换语言档案（**渲染层**：形状不变，只换 `lang` 与两个谓词能力位）
+    ///
+    /// 形状（单文档 / 单元格）与语言互不决定：非 SQL 文件切到 SQL 仍是单文档，只是按 SQL 解读。
+    /// 变了才返回 `true`——同语言重复点不该重排（正文重排由视图层按同一个返回值决定）。
+    pub fn set_language(&mut self, profile: &LangProfile) -> bool {
+        if self.spec.lang == profile.id {
+            return false;
+        }
+        let shape = self.spec.shape;
+        // 能力位从档案重算（`can_line_comment` / `has_runnable`）：换语言后行注释与运行入口
+        // 跟着变，这是 `SpecView::with_profile` 唯一职责，不需要另存整份档案
+        self.spec = SpecView::new(shape, profile.id).with_profile(Some(profile));
+        true
     }
 
     pub fn title(&self) -> &str {
@@ -309,6 +446,48 @@ impl EditorPanel {
     /// 所以不要求宿主先"切换成功"，只要求改完调方自行 `notify`。
     pub fn set_toolbar_layout(&mut self, layout: ToolbarLayout) {
         self.toolbar = layout;
+    }
+
+    // ---------------------------------------------------------------- 工具栏自定义
+
+    /// 切换某一项的可见性；返回是否真的变了（`false` = 该项不可隐藏 / 本就不在该状态）
+    pub fn set_toolbar_visible(&mut self, id: ToolbarItemId, on: bool) -> bool {
+        self.toolbar.set_visible(id, on)
+    }
+
+    /// 单项移动（可跨组：跨过分隔符后自然形成新组）；返回是否真的移动了
+    pub fn move_toolbar_item(&mut self, id: ToolbarItemId, dir: MoveDir) -> bool {
+        self.toolbar.move_item(id, dir)
+    }
+
+    /// 整组移动（与相邻组整体换位）；返回是否真的移动了（边缘回 `false`）
+    pub fn move_toolbar_group(&mut self, head: ToolbarItemId, dir: MoveDir) -> bool {
+        self.toolbar.move_group(head, dir)
+    }
+
+    /// 切换某组折叠（只显示组首 + ▾）
+    pub fn toggle_toolbar_collapsed(&mut self, head: ToolbarItemId) {
+        self.toolbar.toggle_collapsed(head);
+    }
+
+    /// 在左区末尾补一条竖线分隔符（之后用 [`Self::move_toolbar_separator`] 移到想切的位置）
+    pub fn insert_toolbar_separator(&mut self) {
+        self.toolbar.insert_separator();
+    }
+
+    /// 移动某条竖线分隔符（`slot` 来自 `separator_positions`）
+    pub fn move_toolbar_separator(&mut self, slot: usize, dir: MoveDir) -> bool {
+        self.toolbar.move_separator(slot, dir)
+    }
+
+    /// 删除某条竖线分隔符
+    pub fn remove_toolbar_separator(&mut self, slot: usize) -> bool {
+        self.toolbar.remove_separator(slot)
+    }
+
+    /// 回到默认布局（清折叠 / 可见性回默认 / 删新增分隔符）
+    pub fn reset_toolbar(&mut self) {
+        self.toolbar.reset();
     }
 
     pub fn state(&self) -> &PanelState {

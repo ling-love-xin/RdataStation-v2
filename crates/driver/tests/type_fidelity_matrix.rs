@@ -187,8 +187,6 @@ async fn duckdb_matrix_json_uuid_and_list() {    let db = duckdb_db();
 async fn duckdb_matrix_column_types_do_not_degrade() {
     let db = duckdb_db();
 
-    let db = duckdb_db();
-
     let ts = db.query("SELECT TIMESTAMP '2024-01-01 12:34:56'").await.expect("ts");
     assert_eq!(ts.column_types, vec!["TIMESTAMP".to_string()], "TIMESTAMP 不许退 VARCHAR");
 

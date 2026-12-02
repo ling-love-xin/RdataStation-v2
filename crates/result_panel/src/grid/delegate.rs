@@ -17,7 +17,7 @@ use super::selection::{CellRange, GridKeyStep};
 use super::view_rows::TextFingerprint;
 use crate::ports::Presentation;
 use crate::rowset::{LocalRowSet, RowRef};
-use crate::store::ColumnType;
+use crate::store::{ColumnType, Rows};
 use ::shared::FactFrame;
 use workbench_shell::model::ColumnAnnotation;
 use workbench_shell::result_style::{ColumnHeaderExtra, TypeStylePrefs};
@@ -176,6 +176,11 @@ pub struct ResultGridDelegate {
     /// 的列名匹配会是 O(n²)）。
     pub(crate) order_cache: Vec<usize>,
     pub(crate) rows: Vec<Vec<String>>,
+    /// 【所有权 C2 刀】当前 `rows` 对应的内容修订号（`ResultEntry.rows.revision()`）。
+    ///
+    /// `set_data` 收到同一份数据（同修订号 + 同列形状）就直接返回：不重灌、不重置
+    /// 排序 / 筛选 / 列宽。`0` = 还没有数据。
+    pub(crate) data_revision: u64,
     /// 【C8c】每格 NULL 真值（与 `rows` 同一份形状；`Unknown` = 没有真值，按文本判据）
     ///
     /// `set_data` 会清成 `Unknown`（与类型 / 注释同一条时序）：面板在它之后紧跟
@@ -212,6 +217,16 @@ pub struct ResultGridDelegate {
     /// 【布局段】呈现方式镜像（面板态；右键菜单给「网格 / 文本」标勾选态用）。
     /// 与 `selection_stat_prefs` 同口径：视图偏好，不随 `set_data` 清。
     pub(crate) presentation_view: Presentation,
+    /// 【视觉自研】斑马线是否被**关闭**（面板态镜像；渲染处读）。
+    ///
+    /// 存反向布尔的理由与 [`Self::filter_panel_hidden`] 相同：本结构体 `derive(Default)`，
+    /// 出厂语义是「开」，而 `bool` 的 `Default` 只能给 `false`；存「关闭」正好让默认落在正确一侧。
+    pub(crate) grid_zebra_hidden: bool,
+    /// 【视觉自研】竖线是否被**关闭**（同上：`derive(Default)` 下反向存才能让出厂落「开」）。
+    pub(crate) grid_rules_hidden: bool,
+    /// 【视觉自研】密度档（决定表体行高 18 / 20 / 24）。
+    /// 与斑马同口径：视图偏好，渲染处读，不随 `set_data` 清；默认 `Normal` = 引入前的 20px。
+    pub(crate) grid_density: workbench_shell::result_style::GridDensity,
     /// 【布局段】筛选条是否被**隐藏**（面板态镜像；右键菜单的「✓ 显示过滤器面板」读它）。
     ///
     /// 存反向布尔是因为本结构体 `derive(Default)`：出厂语义是「显示」
@@ -821,8 +836,22 @@ impl ResultGridDelegate {
         }
     }
 
-    /// 换一批数据（结果集变化时从权威拷贝一次；网格不持有第二份真值）
-    pub fn set_data(&mut self, columns: Vec<String>, rows: Vec<Vec<String>>) {
+    /// 换一批数据（整批换行）：`columns` / `rows` 一律按**逻辑序**给——列序是视图映射，
+    /// 由 [`Self::set_display_order`] 在 `set_data` 之后单独设置。
+    ///
+    /// 这里确实持有一份行缓冲（渲染期工作副本），但**权威是 `ResultEntry`**：网格不拥有真值，
+    /// 也不负责持久化。（旧注释写"网格不持有第二份真值"与事实不符，已按实际改口。）
+    ///
+    /// 【所有权 C2 刀】同一份数据（修订号 + 列形状都没变）再进来时**直接返回**：切签、固定、
+    /// 切对比栏这类"内容没变的同步"不会重灌行、也不会把 sort / filter / 列宽 / 隐藏 / 冻结拆掉
+    /// 再回填。文本物化（`mut` 之后那一次 `matrix_text`）只在内容真变了时才发生。
+    pub fn set_data(&mut self, columns: Vec<String>, rows: impl Into<Rows>) {
+        let rows = rows.into();
+        if self.data_revision == rows.revision() && self.columns == columns {
+            return;
+        }
+        self.data_revision = rows.revision();
+        let rows = rows.matrix_text();
         // 【空态】0 行时塞一行全空数据：DataTable 组件在 rows=0 时切到 render_empty 不画表头，
         // 用户要求空结果集也要看到字段名（DBeaver 口径）。塞一行空行让组件画表头 + 空白数据区，
         // 空态文案在状态栏/工具栏显示，不在网格里画。
@@ -842,8 +871,8 @@ impl ResultGridDelegate {
         // 也会清 `selectedCells`），连同整行镜像一起复位
         self.cell_range = None;
         self.selected_row = None;
-        // 【结果集 #296】新结果 = 新一批列：显示序重置为数据序（恢复重排在面板层做——
-        // set_data 前按持久化列名序重排 columns，这里以重排后的为准）
+        // 【结果集 #296】新结果 = 新一批列：显示序先回到逻辑序；持久化列序由面板在
+        // `set_data` 之后紧跟 `set_display_order` 立映射（这里只负责"旧映射作废"）
         self.display_order = self.columns.clone();
         // 【列序】显示序换了名字集合 → 折算缓存必须重建（`data_column` 读它）
         self.rebuild_column_order();
@@ -889,8 +918,8 @@ impl ResultGridDelegate {
 
     /// 【C8c】同步每格 NULL 真值（与 `set_data` 同一次同步里、在它之后调）
     ///
-    /// 位图按 `rows` 的行 / 列序索引（数据行序 = 结果行序；列序若被持久化列序重排过，
-    /// 调用方必须先 `NullBits::permute_columns` 换成同一套列序再给）。
+    /// 位图按 `rows` 的行 / **逻辑列**序索引（数据行序 = 结果行序）。列序是视图映射，
+    /// 位图不需要跟着显示序搬——显示期由 `data_column` 把席位换算成数据列再查它。
     /// 与 [`Self::set_column_types`] 同款时序：`set_data` 清掉上一份，面板紧跟给新的一份。
     pub fn set_nulls(&mut self, nulls: shared::NullBits) {
         self.nulls = nulls;
@@ -964,6 +993,38 @@ impl ResultGridDelegate {
     /// 与 [`Self::set_column_header_extra`] 同口径：面板视图偏好，不随 `set_data` 清掉。
     pub fn set_selection_stat_prefs(&mut self, prefs: crate::grid::SelectionStatPrefs) {
         self.selection_stat_prefs = prefs;
+    }
+
+    /// 【视觉自研】同步网格外观两项（斑马 / 密度）：面板视图偏好，不随 `set_data` 清掉。
+    ///
+    /// 渲染处在每次组装 `DataTable` 时读（`grid/status.rs::render_grid`）：
+    /// 组件的 `DataTable` 每帧把自己的 options 灌进 `TableState`
+    /// （`vendor/gpui-component/src/table/data_table.rs:224`），所以**无需重建表格状态**
+    /// （选中 / 滚动位置 / 列宽都不丢），改完通知重绘即生效。
+    pub fn set_grid_appearance(
+        &mut self,
+        zebra: bool,
+        rules: bool,
+        density: workbench_shell::result_style::GridDensity,
+    ) {
+        self.grid_zebra_hidden = !zebra;
+        self.grid_rules_hidden = !rules;
+        self.grid_density = density;
+    }
+
+    /// 斑马线是否要开（渲染处读；出厂 `true`）。
+    pub fn grid_zebra(&self) -> bool {
+        !self.grid_zebra_hidden
+    }
+
+    /// 竖线是否要画（`render_td` / `render_th` 的左缘判定；出厂 `true`）。
+    pub fn grid_rules(&self) -> bool {
+        !self.grid_rules_hidden
+    }
+
+    /// 密度档（渲染处读；出厂 `GridDensity::Normal` = 20px）。
+    pub fn grid_density(&self) -> workbench_shell::result_style::GridDensity {
+        self.grid_density
     }
 
     /// 【布局段】面板同步呈现方式镜像（右键菜单给「网格 / 文本」标勾选态）。
@@ -1369,6 +1430,8 @@ impl ResultGridDelegate {
     pub fn clear(&mut self, text: impl Into<String>) {
         self.columns.clear();
         self.rows.clear();
+        // 【C2 刀】清空后没有任何内容可认：下一份 `set_data` 必须照常重灌
+        self.data_revision = 0;
         // 【D10-3】没行也没列时不存在「空态占位行」
         self.placeholder_row = false;
         self.column_types.clear();

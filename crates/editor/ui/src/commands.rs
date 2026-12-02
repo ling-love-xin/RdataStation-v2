@@ -3,9 +3,10 @@
 // 只声明类型与 `TAG` 常量，不含任何行为：动作按下后一律交给 `EditView::handle(tag)`，
 // 分派表仍然只有 `body::edit_commands::route` 一份（这里不复制路由，也不判可点性）。
 //
-// 边界：只收 `editor` 面板的文档命令（17 条，= `panel::dispatch::HANDLED` 去掉结果集专属的
-// `result.export`）。结果网格 / 结果面板的动作随结果集切片搬——这里提前声明就会出现
-// "动作在、没人接"的空壳。键位的实际注册仍在 `crates/app`（唯一注册点）。
+// 边界：只收 `editor` 面板的文档命令（= `panel::dispatch::HANDLED` 去掉结果集专属的
+// `result.export`，条数以 `ALL` 为准，不在此处写死数字）。结果网格 / 结果面板的动作随
+// 结果集切片搬——这里提前声明就会出现 "动作在、没人接" 的空壳。键位的实际注册仍在
+// `crates/app`（唯一注册点）。
 //
 // 命名空间是 `editor_ui`：动作名与旧 `editor::*` 不同，所以**同一份键位表不能同时绑两套**
 // （否则一个键触发两次）。键位表换到本命名空间的时机是"用户入口切到新栈"那一刀，
@@ -44,6 +45,20 @@ doc_action!(FormatDocument => "edit.format");
 doc_action!(ExecuteSql => "run.execute");
 // 执行全部
 doc_action!(ExecuteAll => "run.execute-all");
+// 执行当前语句（忽略选区）
+doc_action!(ExecuteCurrent => "run.execute-current");
+// 执行选区（空选区拒绝）
+doc_action!(ExecuteSelection => "run.execute-selection");
+// 在新结果标签中执行
+doc_action!(ExecuteNewSet => "run.execute-new-set");
+// 分批执行（整篇按语句切开、逐条提交，每条各占一个结果集）
+doc_action!(ExecuteBatch => "run.execute-batch");
+// 执行计划（EXPLAIN，前缀按连接方言在网关拼）
+doc_action!(ExplainPlan => "run.explain");
+// 插入模板（弹出模板选择器，选中后写进文档并把 `{table}` 选中）
+doc_action!(InsertTemplate => "edit.insert-template");
+// 打开历史面板
+doc_action!(ShowHistory => "view.history");
 // 执行脚本
 doc_action!(RunScript => "run.script");
 // 手动触发补全（内核动作）
@@ -62,6 +77,14 @@ doc_action!(PrevBookmark => "nav.prev-bookmark");
 doc_action!(BookmarkNote => "nav.bookmark-note");
 // LSP 开关
 doc_action!(ToggleLsp => "lsp.toggle");
+// 列血缘（光标所在列的来源链；静态分析，对话框由宿主开）
+doc_action!(ShowLineage => "sql.lineage");
+// SQL 资源预览（语句引用的表 / CTE / 列；静态分析，对话框由宿主开）
+doc_action!(ShowResources => "sql.resources");
+// 方言转译（预览窗由宿主开：选目标方言 → 只读预览 → 确认后整篇替换，一个 undo）
+doc_action!(TranslateSql => "sql.translate");
+// 事务开关（刀 9）：不在事务里就 BEGIN，在就 COMMIT；落点在 `app::editor_gateway::Entry`
+doc_action!(TxAutoCommit => "sql.tx");
 
 /// 本层声明的全部动作标签（顺序 = 声明顺序）
 ///
@@ -76,6 +99,13 @@ pub const ALL: &[&str] = &[
     FormatDocument::TAG,
     ExecuteSql::TAG,
     ExecuteAll::TAG,
+    ExecuteCurrent::TAG,
+    ExecuteSelection::TAG,
+    ExecuteNewSet::TAG,
+    ExecuteBatch::TAG,
+    ExplainPlan::TAG,
+    InsertTemplate::TAG,
+    ShowHistory::TAG,
     RunScript::TAG,
     TriggerCompletion::TAG,
     SignatureHelp::TAG,
@@ -85,4 +115,8 @@ pub const ALL: &[&str] = &[
     PrevBookmark::TAG,
     BookmarkNote::TAG,
     ToggleLsp::TAG,
+    ShowLineage::TAG,
+    ShowResources::TAG,
+    TranslateSql::TAG,
+    TxAutoCommit::TAG,
 ];

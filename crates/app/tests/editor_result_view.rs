@@ -19,7 +19,7 @@ use gpui_kit::TestAppContext;
 use gpui_kit::AppContext as _;
 use rds_app::editor_result_edit::EditInputs;
 use rds_app::editor_result_store::EditorResultStore;
-use rds_app::editor_result_view::{sync_input, EditorResultHost};
+use rds_app::editor_result_view::{fetch_note, sync_input, EditorResultHost};
 use result_panel::ports::{PageTarget, ResultRequest};
 use result_panel::store::ResultStore;
 
@@ -61,10 +61,17 @@ fn failed_envelope() -> Envelope {
         .with_meta(meta("select * from nope", Placement::Replace))
 }
 
+/// 报过「还有下一段」的表格条目（刀 1b 取数按钮的判据）
+fn more_envelope() -> Envelope {
+    let mut more = meta("select id, name from t", Placement::Replace);
+    more.has_more = true;
+    Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(table_row("甲"))).with_meta(more)
+}
+
 fn landed(envelopes: &[Envelope]) -> EditorResultStore {
     let mut store = EditorResultStore::new();
     for envelope in envelopes {
-        store.record(envelope);
+        store.record(envelope.clone());
     }
     store
 }
@@ -112,7 +119,11 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     let grid = input.grid.as_ref().expect("表格要有网格");
     assert_eq!(grid.columns, vec!["id", "name"]);
     assert_eq!(grid.rows.len(), 2);
-    assert_eq!(grid.rows[1][1], "NULL", "NULL 落字面，不被当成空串");
+    assert_eq!(
+        grid.rows.grid_text_at(1, 1).as_deref(),
+        Some("NULL"),
+        "NULL 落字面，不被当成空串"
+    );
     assert_eq!(grid.column_types.len(), 2);
     assert!(grid.fact.is_none(), "本切片无事实档，不许伪造空帧");
 
@@ -125,6 +136,28 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
         "条目没有 `key_columns`（主键探测未接）→ 判据给 NoRowKey，整表只读"
     );
     assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
+}
+
+/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记、标签徽标说「本地」。
+///
+/// 为什么徽标要单独钉：分析结果的 `channel` 是 `Source`（进程内 DuckDB 没有自己的通道档），
+/// 直接按通道画徽标会说「源库」——那是错的（数据根本没回源库跑），而且切通道后会被判「旧」。
+#[test]
+fn an_analysis_receipt_lands_a_new_set_badged_local() {
+    let store = landed(&[table_envelope(
+        "SELECT count(*) AS \"行数\" FROM tmp_q_demo",
+        Placement::Analysis,
+    )]);
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+
+    assert_eq!(input.tabs.len(), 1, "分析结果落成新的一份");
+    assert!(input.tabs[0].analysis, "标签要知道这是分析产物");
+    assert_eq!(input.tabs[0].badge(), "本地", "徽标不许说「源库」");
+    assert!(!input.tabs[0].stale, "分析对象是快照，不属于「切通道标旧」");
+
+    let entry = store.store().active(&doc()).expect("落了一份");
+    assert!(entry.analysis, "条目必须带标记：刷新 / 取段要拒");
+    assert_eq!(entry.channel, ExecChannel::Source, "落位不变，只是徽标口径另算");
 }
 
 /// 失败条目：标签标红、正文是错误卡、没有网格、不能复制。
@@ -150,7 +183,7 @@ fn a_failed_entry_projects_an_error_card_without_grid() {
 #[test]
 fn a_second_set_keeps_two_tabs_and_reports_the_active_one() {
     let mut store = landed(&[table_envelope("select 1", Placement::Replace)]);
-    store.record(&table_envelope("select 2", Placement::NewSet));
+    store.record(table_envelope("select 2", Placement::NewSet));
     store.store_mut().toggle_pin(&doc(), 0);
 
     let input = sync_input(&doc(), store.store(), &EditInputs::default());
@@ -206,7 +239,7 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
     // 回执先落到存储（真实路径里是执行通道写完再通知宿主）。
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
 
     cx.update(|window, cx| {
         host.update(cx, |host, cx| host.refresh(window, cx));
@@ -216,6 +249,139 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
     });
     cx.update(|_window, cx| {
         assert!(host.read(cx).has_content(cx), "有条目后结果区要出现");
+    });
+}
+
+/// 「取全部」第一跳（刀 1b）：宿主按 `can_fetch_more` 决定弹确认浮层还是回一句
+/// 「已经取完了」——两条都不进执行队列（真执行是浮层点「继续」后的 `FetchAll`）。
+///
+/// 窗口要包 `Root`：确认浮层是窗口级 `Dialog`，没有组件根挂不上
+/// （同 `result_panel` 侧 `panel_harness` 的包法）。
+#[gpui_kit::test]
+fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
+
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let host_slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
+        Rc::new(RefCell::new(None));
+    let slot_in = host_slot.clone();
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, store_in, window, cx));
+        *slot_in.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host = host_slot.borrow().clone().expect("宿主已创建");
+
+    // 这份结果报过「还有下一段」：按「取全部」要弹确认浮层，不直接开跑
+    store.borrow_mut().record(more_envelope());
+    cx.update(|window, cx| {
+        host.update(cx, |host, _| host.queue().push(ResultRequest::AskFetchAll));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "AskFetchAll 在宿主就地拦下，不交回执行层");
+        assert!(
+            host.read(cx).panel().read(cx).fetch_all_confirm_state(),
+            "还有下一段时要弹「获取全部数据」确认浮层"
+        );
+    });
+
+    // 没有下一段的（has_more=false）→ 不弹浮层，只回一句
+    let drained = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in2 = drained.clone();
+    let host_slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
+        Rc::new(RefCell::new(None));
+    let slot2 = host_slot2.clone();
+    let (_root2, cx2) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, store_in2, window, cx));
+        *slot2.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host2 = host_slot2.borrow().clone().expect("宿主已创建");
+    drained.borrow_mut().record(table_envelope("select 2", Placement::Replace));
+    cx2.update(|window, cx| {
+        host2.update(cx, |host, _| host.queue().push(ResultRequest::AskFetchAll));
+        let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "没有下一段时同样不交回执行层");
+        assert!(
+            !host2.read(cx).panel().read(cx).fetch_all_confirm_state(),
+            "没有下一段不弹浮层"
+        );
+        let notice = host2.read(cx).panel().read(cx).notice();
+        assert!(
+            notice.is_some_and(|text| text.contains("取完")),
+            "要在状态行回一句「已经取完了」，得到 {notice:?}"
+        );
+    });
+}
+
+/// 【刀 10】右键「分析这份结果集…」的出口确实在宿主里：网格钩子装上了，
+/// `AnalysisCustom` 进队列后被宿主就地开框（不交回执行层）；没有可分析的行时回一句提示。
+#[gpui_kit::test]
+fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::Root;
+
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, store_in, window, cx));
+        *slot_in.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host = slot.borrow().clone().expect("宿主已创建");
+    store
+        .borrow_mut()
+        .record(table_envelope("select id, name from t", Placement::Replace));
+
+    cx.update(|window, cx| {
+        let installed = host
+            .read(cx)
+            .grids()
+            .0
+            .read(cx)
+            .delegate()
+            .has_analyze_result_set_hook();
+        assert!(
+            installed,
+            "网格要装「分析此结果集」钩子——没装的话右键菜单项根本不出现"
+        );
+
+        host.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "AnalysisCustom 在宿主就地开框，不交回执行层");
+        let notice = host.read(cx).panel().read(cx).notice();
+        assert!(notice.is_none(), "有可分析的行时不回提示，得到 {notice:?}");
+    });
+
+    // 空结果（没有行）→ 不开框，回一句能解释原因的话
+    let empty = Rc::new(RefCell::new(EditorResultStore::new()));
+    let empty_in = empty.clone();
+    let slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
+    let slot2_in = slot2.clone();
+    let (_root2, cx2) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, empty_in, window, cx));
+        *slot2_in.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host2 = slot2.borrow().clone().expect("宿主已创建");
+    cx2.update(|window, cx| {
+        host2.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
+        let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "没有结果时同样不交回执行层");
+        let notice = host2.read(cx).panel().read(cx).notice();
+        assert!(
+            notice.is_some_and(|text| text.contains("没有可分析")),
+            "空态要给一句原因，得到 {notice:?}"
+        );
     });
 }
 
@@ -278,10 +444,10 @@ fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select 1", Placement::Replace));
+        .record(table_envelope("select 1", Placement::Replace));
     store
         .borrow_mut()
-        .record(&table_envelope("select 2", Placement::NewSet));
+        .record(table_envelope("select 2", Placement::NewSet));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -331,7 +497,7 @@ fn a_key_probe_backfills_the_row_key_and_unlocks_editing(cx: &mut TestAppContext
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -383,10 +549,10 @@ fn compare_mode_picks_a_default_set_and_clears_it_on_toggle_off(cx: &mut TestApp
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select 1", Placement::Replace));
+        .record(table_envelope("select 1", Placement::Replace));
     store
         .borrow_mut()
-        .record(&table_envelope("select 2", Placement::NewSet));
+        .record(table_envelope("select 2", Placement::NewSet));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -439,7 +605,7 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     // 目标文件放临时目录，用例自己清掉（不写用户目录）
     let target = std::env::temp_dir().join(format!(
@@ -491,7 +657,7 @@ fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -523,7 +689,7 @@ fn go_row_and_go_page_land_on_the_grid(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -569,7 +735,7 @@ fn save_value_writes_the_selected_cell_through_the_picker(cx: &mut TestAppContex
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let target = std::env::temp_dir().join(format!(
         "rds-value-picker-{}-{}.txt",
@@ -619,7 +785,7 @@ fn value_actions_report_missing_selection(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -656,7 +822,7 @@ fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -765,7 +931,7 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
     // 主结果先上屏（真实路径里是执行通道写完再通知宿主重投影）
     store
         .borrow_mut()
-        .record(&table_envelope("select id, name from t", Placement::Replace));
+        .record(table_envelope("select id, name from t", Placement::Replace));
     cx.update(|window, cx| {
         host.update(cx, |host, cx| host.refresh(window, cx));
     });
@@ -775,7 +941,7 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
         Placement::Grouping,
     );
     cx.update(|_window, cx| {
-        host.update(cx, |host, cx| host.apply_group_reply(&grouped, cx));
+        host.update(cx, |host, cx| host.apply_group_reply(grouped, cx));
     });
 
     cx.update(|_window, cx| {
@@ -798,4 +964,102 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
             "分组结果不建结果槽，主结果仍是唯一一份"
         );
     });
+}
+
+// ---------------------------------------------------------------------------
+// 取数注意条（刀 O3）：截断原因 / 跨页一致性必须说得出口
+// ---------------------------------------------------------------------------
+
+use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
+use result_panel::store::ResultEntry;
+
+fn note_entry(truncated: bool, has_more: bool, fetch: FetchFacts) -> ResultEntry {
+    ResultEntry::success(doc(), "select 1".into(), 12, truncated, vec!["id".into()], vec![])
+        .with_has_more(has_more)
+        .with_fetch(fetch)
+}
+
+/// 客户端停：必须明说"服务端可能已扫全表"，不能让用户以为省了钱。
+#[test]
+fn client_side_truncation_says_the_server_may_have_scanned_everything() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ClientSideStop,
+        consistency: FetchConsistency::Moving,
+        ..Default::default()
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, facts)).as_deref(),
+        Some("结果不完整：客户端读到上限就停（服务端可能已扫全表）")
+    );
+}
+
+/// 【#6】两道预算闸门必须分开说：行数到顶该改筛选条件，内存到顶该落盘 / 换表档。
+#[test]
+fn fetch_all_budget_reasons_are_told_apart() {
+    let rows = FetchFacts {
+        limit: FetchLimit::ClientSideStop,
+        consistency: FetchConsistency::Moving,
+        stop: FetchStop::RowBudget,
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, rows)).as_deref(),
+        Some("结果不完整：取全部到行数上限（1,000,000 行）——加筛选条件或减少列")
+    );
+
+    let bytes = FetchFacts {
+        stop: FetchStop::ByteBudget,
+        ..rows
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, bytes)).as_deref(),
+        Some("结果不完整：取全部到内存上限（约 256 MiB，估算）——该落盘或改用表档")
+    );
+}
+
+/// 服务端真上限：同一句"结果不完整"要换成"已达服务端上限"，两种代价不能混说。
+#[test]
+fn server_side_truncation_is_a_different_sentence() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ServerSide,
+        consistency: FetchConsistency::Stable,
+        ..Default::default()
+    };
+    assert_eq!(
+        fetch_note(&note_entry(true, false, facts)).as_deref(),
+        Some("结果不完整：已达到服务端上限")
+    );
+}
+
+/// 还有下一段 + 新语句续取：跨页可能重复或跳过，这是用户判断"要不要翻页"的依据。
+#[test]
+fn moving_pages_warn_about_duplicates_and_skips() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ServerSide,
+        consistency: FetchConsistency::Moving,
+        ..Default::default()
+    };
+    assert_eq!(
+        fetch_note(&note_entry(false, true, facts)).as_deref(),
+        Some("跨页可能重复或跳过（续取是新语句）")
+    );
+}
+
+/// 一次取完且没截断：**没有**注意条（不许为了"有提示"编一句）。
+#[test]
+fn a_clean_single_page_has_no_note() {
+    let facts = FetchFacts {
+        limit: FetchLimit::ServerSide,
+        consistency: FetchConsistency::Stable,
+        ..Default::default()
+    };
+    assert_eq!(fetch_note(&note_entry(false, false, facts)), None);
+}
+
+/// 没走取数通道（`Unknown`）：如实不说，不冒充任何一档。
+#[test]
+fn unknown_facts_stay_silent() {
+    assert_eq!(
+        fetch_note(&note_entry(false, true, FetchFacts::default())),
+        None
+    );
 }

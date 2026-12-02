@@ -71,6 +71,11 @@ pub struct ResultSetTab {
     pub failed: bool,
     /// 【B13】这份结果是在哪个通道上跑出来的（标签上的徽标）
     pub channel: ExecChannel,
+    /// 【M7 刀 10】这份结果是**本地二次分析**产出的（跑在进程内 DuckDB 的桥接表上）
+    ///
+    /// 它不属于三档执行通道：徽标说「本地」而不是「源库」，也不参与「切通道后标旧」
+    /// （分析结果的对象是当时那份快照，不是某个连接的现行数据）。
+    pub analysis: bool,
     /// 【B13】它是不是“旧结果”（来自当前通道**以外**的通道）
     ///
     /// 原型 §5.7 规则 2：切通道后旧结果**保留但标灰**——不删用户的东西，但也不能
@@ -85,11 +90,15 @@ pub struct ResultSetTab {
 }
 
 impl ResultSetTab {
-    /// 徽标文案：`源库` / `加速` / `联邦`；旧结果缀 `·旧`
+    /// 徽标文案：`本地`（二次分析）/ `源库` / `加速` / `联邦`；旧结果缀 `·旧`
     ///
     /// 不能只靠颜色表达“旧”：色差在浅色主题与低对比屏上不够看，而“这份数据不是
     /// 我这个通道跑出来的”是**能不能信它**的事（原型 §5.7 那张能力表）。
     pub fn badge(&self) -> String {
+        if self.analysis {
+            // 本地二次分析：不属于三档通道，也永远不是「旧」——说「源库」是错的
+            return "本地".to_string();
+        }
         if self.stale {
             format!("{}·旧", self.channel.badge())
         } else {
@@ -114,7 +123,9 @@ pub fn tabs(sets: &[&ResultEntry], current: ExecChannel, pinned: &[bool]) -> Vec
                 .unwrap_or_else(|| format!("结果 {}", index + 1)),
             failed: entry.failed(),
             channel: entry.channel,
-            stale: entry.channel != current,
+            analysis: entry.analysis,
+            // 分析结果的对象是当时那份快照，不属于「切通道」语义，永远不标旧
+            stale: !entry.analysis && entry.channel != current,
             // 【C1】钉住标记：pinned 切片越界按未钉住处理（防御投影错位）
             pinned: pinned.get(index).copied().unwrap_or(false),
             sql: entry.sql.clone(),

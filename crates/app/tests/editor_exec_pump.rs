@@ -362,7 +362,7 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
     {
         let mut landed = store.borrow_mut();
         landed.record(
-            &Envelope::new("doc-1", "run-1", Some(10), Outcome::Table(two_columns())).with_meta(
+            Envelope::new("doc-1", "run-1", Some(10), Outcome::Table(two_columns())).with_meta(
                 ExecMeta {
                     sql: "select id, name from t".to_string(),
                     connection: Some("本地 DuckDB".to_string()),
@@ -494,4 +494,42 @@ fn every_receipt_hands_its_audit_badge_to_the_sink_and_the_view_shows_it(cx: &mu
         });
         let _ = window;
     });
+}
+
+/// 批执行续跑（M7-F-4 `ExecBatch`）：每条终态信封到账都要问一次「这条文档还有下一条吗」——
+/// 成功与失败都推进（批的口径是逐条独立、失败不中断）；没设口则不交。
+#[gpui_kit::test]
+fn every_receipt_asks_the_advance_sink_whether_another_statement_is_queued(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let (runtime, spawner) = channel(FakeBackend::new(
+        BackendKind::Connection,
+        Outcome::Table(table()),
+    ));
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let seen: Rc<RefCell<Vec<DocumentId>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_in = Rc::clone(&seen);
+    let pump = Rc::new(RefCell::new({
+        let mut pump = ExecPump::new(
+            Arc::clone(&runtime) as Arc<dyn ExecService>,
+            Rc::clone(&store),
+        );
+        pump.set_advance_sink(Rc::new(move |document| {
+            seen_in.borrow_mut().push(document.clone());
+        }));
+        pump
+    }));
+
+    submit_and_run(&runtime, &spawner, "run-1", "select 1");
+    cx.update(|cx| pump.borrow_mut().pump(cx));
+    submit_and_run(&runtime, &spawner, "run-2", "select 2");
+    cx.update(|cx| pump.borrow_mut().pump(cx));
+
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 2, "两条终态各问一次：{seen:?}");
+    assert!(
+        seen.iter().all(|document| document == &doc()),
+        "问的是回执所属的那份文档：{seen:?}"
+    );
 }

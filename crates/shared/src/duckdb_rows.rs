@@ -383,7 +383,7 @@ mod tests {
         let batch = duckdb_rows_to_arrow(&columns, &rows).expect("转换");
         let materialized = crate::models::QueryResult::from_batches(columns, vec![batch]);
         materialized
-            .rows
+            .to_rows()
             .iter()
             .map(|row| {
                 row.iter()

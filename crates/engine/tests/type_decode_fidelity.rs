@@ -156,7 +156,10 @@ async fn official_postgres_decodes_temporal_json_and_uuid() {
         .await
         .expect("连上 PG(Official)");
     let r = db.query(PG_SQL).await.expect("查询成功");
-    let batch = r.batches.first().expect("应有 batches");
+    let batch = match &r.payload {
+        shared::models::QueryPayload::Batches(b) => b.first().expect("应有 batches"),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
     assert_not_null(batch, PG_COMMON);
     // Official 这条按 `dscale` 出（sqlx 那条出 `1234.5600`：BigDecimal 按 4 位组拼）
     assert_eq!(
@@ -184,8 +187,12 @@ async fn official_mysql_decodes_decimal_and_temporal() {
         .await
         .expect("连上 MySQL(Official)");
     let r = db.query(MYSQL_SQL).await.expect("查询成功");
+    let batch = match &r.payload {
+        shared::models::QueryPayload::Batches(b) => b.first().expect("应有 batches"),
+        shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
+    };
     assert_not_null(
-        r.batches.first().expect("应有 batches"),
+        batch,
         &["num", "ts_dt", "d", "j"],
     );
 }

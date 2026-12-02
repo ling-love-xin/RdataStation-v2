@@ -59,7 +59,7 @@ pub async fn test_connection(config: DriverConnectionConfig) -> Result<TestResul
         None => {
             if let Some(sql) = probe_sql(&config.driver) {
                 db.query(sql).await.ok().and_then(|r| {
-                    r.rows
+                    r.to_rows()
                         .first()
                         .and_then(|row| row.first())
                         .map(|v| v.to_string())

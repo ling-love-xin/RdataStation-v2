@@ -252,6 +252,31 @@ pub struct QueryPage {
     pub data: PageData,
     /// 对端顺带说的话（警告、`NOTICE` 之类）。
     pub notices: Vec<String>,
+    /// 对端自报的取数事实（协议 `applied`；H10）。`None` = 对端没给（老驱动）。
+    ///
+    /// 为什么需要它在线上：宿主看不见对端到底在**服务端挂起**（真上限）还是
+    /// **全取后按 `max_rows` 回传**（客户端停），也看不见它扫了多少行。宿主只能猜，
+    /// 而猜出来的 `Applied.limit` 会被界面当成事实展示（能力页/审计）。
+    pub applied: Option<WireApplied>,
+}
+
+/// 对端自报的取数事实（协议字段 `applied`）。
+///
+/// 三个字段都可缺：缺 = 对端没说，宿主按自己的观测推断（`has_more` / 回来行数），
+/// 并把「这是推断」写进注释——不把推断当对端的声明。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WireApplied {
+    /// 上限在哪一层生效（`"server_side"` / `"client_side_stop"` / `"none"` / `"unknown"`）。
+    pub limit: Option<LimitImpl>,
+    /// 对端实际扫了多少行（诊断用；拿不到就别填）。
+    pub scanned: Option<u64>,
+    /// 续取是否共享同一快照（`"moving"` / `"stable"`）。
+    pub consistency: Option<Consistency>,
+    /// 这一页**为什么停**（`"exhausted"` / `"server_limit"`）。
+    ///
+    /// 只收驱动自己知道的两种：`row_budget` / `byte_budget` / `page_cap` 是宿主的闸门，
+    /// 对端上报它们既不知情也没意义，一律当没给（宿主自己会报）。
+    pub stop: Option<StopReason>,
 }
 
 impl QueryPage {
@@ -504,6 +529,19 @@ impl<'a> SessionDriver<'a> {
             .map_err(|e| DriverError::from_call(method::QUERY_CANCEL, e))
     }
 
+    /// 释放对端持有的游标（§4.2.2 `query.close`）。
+    ///
+    /// **best-effort**：老驱动不认这个方法（回「method 不存在」）不算错误——宿主的目的
+    /// 是「别让游标活到会话结束」，做不到就留给会话收摊，不把取数路径搞挂。
+    pub async fn close_cursor(&self, cursor_id: &str) -> Result<(), DriverError> {
+        let params = json!({ "session_id": self.session_id, "cursor_id": cursor_id });
+        self.conn
+            .call(method::QUERY_CLOSE, params, CANCEL_RPC_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(|e| DriverError::from_call(method::QUERY_CLOSE, e))
+    }
+
     /// 这条会话还活着吗（§4.2.2 `session.ping`；进程级探活是 supervisor 的 `ping()`）。
     pub async fn session_ping(&self) -> Result<(), DriverError> {
         let params = json!({ "session_id": self.session_id });
@@ -512,6 +550,22 @@ impl<'a> SessionDriver<'a> {
             .await
             .map(|_| ())
             .map_err(|e| DriverError::from_call(method::SESSION_PING, e))
+    }
+}
+
+/// 释放对端游标（`query.close`）的**唯一**入口：整份交付的路径都要调它。
+///
+/// 为什么 best-effort 而不是 `?`：老驱动不认这个方法（回 `-32601 method not found`），
+/// 但「宿主把数据已经拿到了」这件事仍然成立 —— 把取数路径搞挂换取一次清理，是更坏的交易。
+async fn release_cursor(conn: &Arc<SidecarConn>, session_id: &str, cursor_id: Option<&str>) {
+    let Some(id) = cursor_id else { return };
+    if let Err(err) = SessionDriver::new(conn, session_id).close_cursor(id).await {
+        tracing::debug!(
+            session_id = %session_id,
+            cursor_id = id,
+            error = %err,
+            "对端未能释放游标（可能不支持 query.close），留给会话收摊"
+        );
     }
 }
 
@@ -550,6 +604,43 @@ fn parse_descriptor(driver_id: &str, result: &Value) -> Result<DriverDescriptor,
             .get("default_schema")
             .and_then(Value::as_str)
             .map(str::to_string),
+    })
+}
+
+/// 解协议里的 `applied`（H10）。字段不认识/类型不对 → 当作没给，不报错。
+fn parse_wire_applied(result: &Value) -> Option<WireApplied> {
+    let applied = result.get("applied")?.as_object()?;
+    let limit = applied
+        .get("limit")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "server_side" => Some(LimitImpl::ServerSide),
+            "client_side_stop" => Some(LimitImpl::ClientSideStop),
+            "none" => Some(LimitImpl::None),
+            "unknown" => Some(LimitImpl::Unknown),
+            _ => None,
+        });
+    let consistency = applied
+        .get("consistency")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "moving" => Some(Consistency::Moving),
+            "stable" => Some(Consistency::Stable),
+            _ => None,
+        });
+    let stop = applied
+        .get("stop")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "exhausted" => Some(StopReason::Exhausted),
+            "server_limit" => Some(StopReason::ServerLimit),
+            _ => None,
+        });
+    Some(WireApplied {
+        limit,
+        scanned: applied.get("scanned").and_then(Value::as_u64),
+        consistency,
+        stop,
     })
 }
 
@@ -630,6 +721,7 @@ fn parse_page(
                     .collect()
             })
             .unwrap_or_default(),
+        applied: parse_wire_applied(result),
     };
 
     // 对端声称的行数与实际载荷不一致：不阻断（上层照实际数据画），但要留痕 ——
@@ -789,9 +881,13 @@ use std::sync::{Arc, Weak};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use engine::driver::fetch::{
+    Applied, Consistency, Exhausted, FetchOp, FetchPlan, LimitImpl, Page, PageRows, PageSink,
+    StopReason, declared_limit,
+};
 use engine::driver::{
-    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail,
-    MetadataBrowser, NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
+    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail, MetadataBrowser,
+    NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
 };
 use shared::error::{CommonError, ConnectionError, CoreError, DatabaseError, PluginError};
 use shared::models::{QueryResult, Value as SharedValue};
@@ -810,14 +906,10 @@ impl QueryPage {
         let types: Vec<String> = columns.iter().map(|c| c.type_raw.clone()).collect();
         let batches = normalize_batches(&columns, data)?;
 
-        let total_rows = batches.iter().map(|b| b.num_rows() as u32).sum();
         Ok(QueryResult {
             columns: names,
             column_types: types,
-            // 前端 JSON 契约的那两个字段由上层按 `batches` 现算（架构 §12 #21），驱动不填
-            rows: Vec::new(),
-            total_rows,
-            batches,
+            payload: shared::models::QueryPayload::Batches(batches),
             affected_rows: affected_rows.map(|n| n as u32),
             // 影响行数只有写语句才会报：拿它当"是否只读"的提示（不复制第六份 SQL 首词启发式）
             is_read_only: Some(affected_rows.is_none()),
@@ -845,6 +937,32 @@ fn normalize_batches(
         PageData::Arrow(batches) => Ok(batches),
         PageData::Rows(rows) => Ok(vec![json_rows_to_batch(columns, &rows)?]),
     }
+}
+
+/// 丢掉前 `skip` 行、再取至多 `take` 行（跨批边界也能接上）。
+///
+/// 逐批 `slice`（零拷贝：只改 offset/length，不复制数组），所以「跳行」的代价是
+/// 对端多传了几行，不是这边多复制了几行。
+fn slice_batches(batches: Vec<ArrowBatch>, skip: usize, take: usize) -> Vec<ArrowBatch> {
+    let mut drop = skip;
+    let mut left = take;
+    let mut out = Vec::new();
+    for batch in batches {
+        if left == 0 {
+            break;
+        }
+        let n = batch.num_rows();
+        if drop >= n {
+            drop -= n;
+            continue;
+        }
+        let start = drop;
+        drop = 0;
+        let len = (n - start).min(left);
+        out.push(batch.slice(start, len));
+        left -= len;
+    }
+    out
 }
 
 /// 一条 sidecar 会话包成的引擎驱动。
@@ -929,6 +1047,9 @@ impl SidecarDatabase {
             .execute(&request)
             .await
             .map_err(|e| self.map_error(sql, e))?;
+        // 这条路径整份交付、不留游标：对端给了 `cursor_id` 就当场释放（否则它只能活到
+        // 会话收摊，长会话里就是泄漏）。best-effort，失败只记 debug。
+        release_cursor(&conn, &self.session_id, page.cursor_id.as_deref()).await;
 
         // 对端顺带说的话（警告 / NOTICE）：P1 只落日志 —— `QueryResult` 没有承载位，
         // 等 P2.5 的 `ResultSet` 补上（那时它才有一个像样的去处）。
@@ -1125,7 +1246,136 @@ impl Database for SidecarDatabase {
         };
 
         let page = page.map_err(|e| self.map_error(sql, e))?;
+        // 与 `run()` 同口径：这条路径也整份交付、不留游标，对端给了就当场释放。
+        release_cursor(&conn, &self.session_id, page.cursor_id.as_deref()).await;
         page.into_query_result().map_err(|e| self.map_error(sql, e))
+    }
+
+    /// 推送式取数（B3 契约的 sidecar 覆写）。
+    ///
+    /// **为什么要覆写**：默认实现（`Database::execute_paged`）走 `query()`，而 sidecar
+    /// 每页受 `QueryRequest.max_rows`（默认 1000）约束，`into_query_result()` 又把
+    /// `has_more` / `cursor_id` / `truncated` 三个字段丢掉。结果是「超过 1000 行」的插件
+    /// 结果被**静默截成 1000 行**、并报 `Applied::complete`（刀 G 之后即 `Stable`）——
+    /// 界面显示「1000 行，已取完」，用户无法知道后面还有多少。这是插件通道上最大的
+    /// 一处失真，也是 `plugin-dev-plan.md` §3 记的那条既有坑。
+    ///
+    /// 这里自己发请求：
+    /// - `max_rows = skip + want + 1`：多要一行是判定「是否自然到底」的**唯一**办法
+    ///   （`rows == limit` 分不清「正好这么多」与「被截断」，见 `fetch::Exhausted`）；
+    /// - 丢掉前 `skip` 行：`Next{offset}` 是无状态续取（对端从头重跑），与内核四驱同语义；
+    /// - `has_more` / `truncated` 原样翻进 `Applied`，不再丢。
+    ///
+    /// **没有走 `query.fetch(cursor_id, offset, limit)`**：那条路径的 `offset` 是「游标内
+    /// 相对偏移」还是「结果集绝对行号」，协议文档（`plugin-dev-plan.md` §4.2.2 只有参数名）
+    /// 与参考实现都没有写死，猜错会重复或漏行。这一版先「重跑 + 跳行」，
+    /// `consistency = Moving` 如实标注可能漂移；对端语义真机核验后再开游标
+    /// （路线见 `docs/architecture/editor/fetch-contract.md` §12）。
+    async fn execute_paged(
+        &self,
+        sql: &str,
+        plan: &FetchPlan,
+        sink: &mut dyn PageSink,
+    ) -> Result<Applied, CoreError> {
+        // 一页都还没取就被叫停：什么都不做，也不报「取到 0 行」（那是「查了但没结果」）。
+        if sink.should_stop() {
+            return Ok(Applied {
+                limit: LimitImpl::None,
+                truncated: false,
+                exhausted: Exhausted::Unknown,
+                scanned_hint: None,
+                consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
+            });
+        }
+
+        let want = match plan.op {
+            FetchOp::First => plan.limits.first_page.get() as u64,
+            FetchOp::Next { .. } | FetchOp::Range { .. } => plan.limits.page.get() as u64,
+        };
+        let skip = match plan.op {
+            FetchOp::First => 0,
+            FetchOp::Next { offset } => offset,
+            FetchOp::Range { lo, .. } => lo,
+        };
+        let request_rows = skip.saturating_add(want).saturating_add(1);
+
+        let request = QueryRequest::new(self.next_request_id(), sql).with_max_rows(request_rows);
+        let conn = self.connection()?;
+        let page = SessionDriver::new(&conn, &self.session_id)
+            .execute(&request)
+            .await
+            .map_err(|e| self.map_error(sql, e))?;
+
+        if !page.notices.is_empty() {
+            tracing::debug!(session_id = %self.session_id, notices = ?page.notices, "驱动侧提示");
+        }
+
+        let QueryPage {
+            columns,
+            has_more,
+            truncated: cut_by_peer,
+            applied: peer_claims,
+            data,
+            cursor_id,
+            ..
+        } = page;
+        // 宿主这一版不用 `query.fetch` 续取（见上方说明），对端若为 `has_more` 挂了游标，
+        // **当场释放**：不放就是「活到会话收摊」的游标泄漏（#9）。
+        release_cursor(&conn, &self.session_id, cursor_id.as_deref()).await;
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        let here = data.row_count() as u64;
+        let batches = normalize_batches(&columns, data).map_err(|e| self.map_error(sql, e))?;
+
+        // 对端每次重跑，行从 0 开始：先丢 `skip` 行，再取至多 `want` 行。
+        let rows = slice_batches(batches, skip as usize, want.min(here) as usize);
+
+        // 判定口径全部来自对端**明确说了什么**，不按「正好 equal」猜：
+        // - `has_more = true`：对端说还有（并给了 `cursor_id`）→ 没到底；
+        // - `truncated = true`：对端承认自己按 `max_rows` 截了 → 没到底；
+        // - 回来的行数 < 我们多要的那一行 → 对端把全部都给完了；
+        // - 否则（正好等于请求数）→ 分不清，记 `Unknown`，不谎报 `Yes`。
+        let exhausted = if has_more || cut_by_peer {
+            Exhausted::No
+        } else if here < request_rows {
+            Exhausted::Yes
+        } else {
+            Exhausted::Unknown
+        };
+        let truncated = has_more || cut_by_peer || here >= request_rows;
+
+        let applied = Applied {
+            // 对端自报了就以它的为准（H10）；它没说才落回能力表——插件不在表里
+            // → `Unknown`。不替对端宣称 `ClientSideStop` 或 `ServerSide`。
+            limit: peer_claims
+                .and_then(|w| w.limit)
+                .unwrap_or_else(|| declared_limit(self.db_type.as_str())),
+            truncated,
+            exhausted,
+            // 对端报了扫多少就用它的；没报才退到「这一页取回多少」（那是下界，不是扫描量）。
+            scanned_hint: peer_claims.and_then(|w| w.scanned).or(Some(here)),
+            // 对端知道自己有没有共享快照；它没说 → `Moving`（宁可保守，不谎报稳定）。
+            consistency: peer_claims
+                .and_then(|w| w.consistency)
+                .unwrap_or(Consistency::Moving),
+            // 对端自报了「为什么停」就照抄（它知道自己是到底还是撞了服务端上限）；
+            // 没说才退回旧口径：截断了也不知道原因 → `Unstated`，不替它猜。
+            stop: peer_claims.and_then(|w| w.stop).unwrap_or(if truncated {
+                StopReason::Unstated
+            } else {
+                StopReason::Exhausted
+            }),
+        };
+
+        // 只推一页：`Flow::Stop` 在这里等同于「这一页之外不要了」。
+        // 对端若给了 `cursor_id`，在上面已当场 `query.close`（宿主这一版不走
+        // `query.fetch` 续取），所以这里没有「持有中的游标」需要对账。
+        let _flow = sink.push(Page {
+            columns: names,
+            rows: PageRows::Arrow(rows),
+            applied,
+        });
+        Ok(applied)
     }
 
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction>, CoreError> {
@@ -1161,6 +1411,13 @@ impl Database for SidecarDatabase {
             supports_concurrent_write: self.descriptor.supports("concurrent_write"),
             is_in_memory: false,
         }
+    }
+
+    /// 插件驱动的方言**宿主不知道**（可能是 SQL Server / Oracle）：声明「不认窗口」，
+    /// 让引擎走客户端跳行而不是拼 `LIMIT/OFFSET` 赌博。等插件协议里有方言声明
+    /// （或「SQL 能力」位）再按声明放行——不靠猜。
+    fn supports_offset_fetch(&self) -> bool {
+        false
     }
 
     /* ===== 对象树能力（导航树 / 属性面板 / `#` 内容档）===== */
@@ -1744,6 +2001,22 @@ mod database_tests {
         ));
     }
 
+    /// 【#9】对端给了 `cursor_id` 时**必须留到最后**才丢：宿主整份交付后要拿它
+    /// 发 `query.close`，提前丢了就等于游标泄漏（这一层只验「解析没丢」）。
+    #[test]
+    fn a_page_that_hands_out_a_cursor_keeps_it_for_release() {
+        let payload = json!({
+            "columns": [{ "name": "id", "type_raw": "int8", "nullable": false }],
+            "row_count": 1,
+            "has_more": true,
+            "cursor_id": "cur-9",
+            "rows": [{ "id": 1 }],
+        });
+        let page = parse_page(&payload, &[]).expect("带游标的页");
+        assert_eq!(page.cursor_id.as_deref(), Some("cur-9"));
+        assert!(page.has_more);
+    }
+
     /// 两条承载方式在 `QueryResult` 这一层必须看不出区别（§4.2.1.2）。
     #[test]
     fn both_wire_forms_land_in_batches() {
@@ -1759,6 +2032,7 @@ mod database_tests {
             truncated: false,
             data: PageData::Rows(vec![json!({ "id": 7 })]),
             notices: Vec::new(),
+            applied: None,
         }
         .into_query_result()
         .unwrap();
@@ -1777,17 +2051,17 @@ mod database_tests {
             truncated: false,
             data: PageData::Arrow(vec![arrow_batch]),
             notices: Vec::new(),
+            applied: None,
         }
         .into_query_result()
         .unwrap();
 
         for result in [&inline, &arrow] {
-            assert_eq!(result.total_rows, 1);
-            assert_eq!(result.batches.len(), 1);
+            assert_eq!(result.total_rows(), 1);
+            assert!(matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1));
             assert_eq!(result.columns, vec!["id".to_string()]);
             assert_eq!(result.column_types, vec!["bigint".to_string()]);
-            // 驱动契约：只填 batches，`rows` 留空（架构 §12 #21）
-            assert!(result.rows.is_empty());
+            // 驱动契约：纯列式载荷（S0a-2：行式权威不存在，行数从载荷现算）
             assert_eq!(result.is_read_only, Some(true));
         }
         assert_eq!(inline.total_rows(), arrow.total_rows());

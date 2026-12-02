@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
-use rds_editor_services::sql::scope::{all, statement_at, target_at, RunScope};
+use rds_editor_services::sql::scope::{
+    all, selection_only, statement_at, statement_only, statements, target_at, RunScope,
+};
 use rds_sql::split_statements;
 
 const TWO: &str = "select 1;\nselect 2;\n";
@@ -58,6 +60,31 @@ fn statement_selection_ignores_the_selection_on_purpose() {
     let without = target_at(TWO, 0..0, 0).expect("有语句");
     assert_eq!(with_selection, without.code);
     assert_eq!(with_selection, "select 1");
+}
+
+#[test]
+fn statement_only_reports_statement_scope_and_ignores_a_selection() {
+    // 光标在第二句、选区在外面（覆盖第一句）：显式「执行当前语句」只跑光标那句
+    let target = statement_only(TWO, 10).expect("光标在第二条语句里");
+    assert_eq!(target.scope, RunScope::Statement, "来源标签是「当前语句」");
+    assert_eq!(target.code, "select 2", "选中的第一句不参与");
+
+    // 与 `target_at` 同一段文本、同一光标但**带选区**的结果对比：两者必须不同
+    let via_main = target_at(TWO, 0..8, 10).expect("选区优先");
+    assert_eq!(via_main.scope, RunScope::Selection);
+    assert_eq!(via_main.code, "select 1");
+}
+
+#[test]
+fn a_blank_selection_has_no_target_for_the_explicit_selection_command() {
+    // 空选区 / 只有空白：不回退到光标语句，直接 `None`（调用方提示"先选一段"）
+    assert!(selection_only(TWO, 0..0).is_none(), "空选区");
+    assert!(selection_only(TWO, 9..10).is_none(), "选中的是换行：trim 后为空");
+    assert!(selection_only("", 0..0).is_none(), "空文档");
+
+    let target = selection_only(TWO, 10..18).expect("选中第二句");
+    assert_eq!(target.scope, RunScope::Selection);
+    assert_eq!(target.code, "select 2");
 }
 
 #[test]
@@ -117,6 +144,38 @@ fn the_scope_label_is_the_one_the_ui_prints() {
     assert_eq!(RunScope::Selection.label(), "选区");
     assert_eq!(RunScope::Statement.label(), "当前语句");
     assert_eq!(RunScope::All.label(), "全部");
+    assert_eq!(RunScope::Batch.label(), "批量");
+}
+
+#[test]
+fn a_batch_is_every_statement_split_and_trimmed() {
+    // 批执行的口径：一条语句一个目标，不与"整篇"混（后者的 code 是整段原文）。
+    // 前导注释会并进**其后那条语句**的 span（`split_statements` 的既有行为，刀 6 亦已记录）：
+    // 注释是合法的 SQL 前缀，提交出去不改变语义，也不该被丢成"另一条空语句"。
+    let targets = statements("-- 备注\nselect 1;\n\nselect 2;  \nselect 3");
+    assert_eq!(targets.len(), 3, "三条语句各自一份：{targets:?}");
+    assert_eq!(
+        targets.iter().map(|t| t.code.as_str()).collect::<Vec<_>>(),
+        vec!["-- 备注\nselect 1", "select 2", "select 3"],
+        "首尾空白被削掉，注释跟着它后面的语句走"
+    );
+    assert!(
+        targets.iter().all(|t| t.scope == RunScope::Batch),
+        "来源标签必须是批量，不能借用「全部」"
+    );
+
+    // 与 `all` 对照：同一条文本，`all` 给整篇，`statements` 给逐条
+    assert_eq!(all("select 1;\nselect 2;").map(|t| t.code).as_deref(), Some("select 1;\nselect 2;"));
+}
+
+#[test]
+fn an_empty_batch_is_an_empty_vec_not_a_blank_statement() {
+    for text in ["", "   ", "\n\n", "-- 只有注释\n/* 还是注释 */"] {
+        assert!(
+            statements(text).is_empty(),
+            "没有可执行内容时不能凑出一条空语句：{text:?}"
+        );
+    }
 }
 
 #[test]

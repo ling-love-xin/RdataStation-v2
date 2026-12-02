@@ -24,6 +24,8 @@ pub mod recovery;
 pub mod result;
 pub mod session;
 pub mod spec;
+pub mod sql_panel;
 pub mod store;
 pub mod text;
 pub mod toolbar;
+pub mod translate_panel;

@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use editor_model::contract::exec::{ExecEvent, ExecService};
 use editor_model::ids::DocumentId;
-use editor_model::result::Outcome;
+use editor_model::result::{Outcome, ResultKind};
 use gpui_kit::{App, WeakEntity, Window};
 
 use crate::editor_output_view::EditorOutputHost;
@@ -95,6 +95,8 @@ pub struct ExecPump {
     success_sink: Option<Rc<dyn Fn(&[DocumentId], &mut App)>>,
     /// 审计回流口（C6e；`None` = 徽标不出本泵，状态栏不摆审计段）
     audit_sink: Option<Rc<dyn Fn(&DocumentId, Option<&str>, &mut App)>>,
+    /// 批量执行续跑口（`None` = 没有批通道可推）：每条终态信封到账后问一次"这条文档还有下一条吗"
+    advance_sink: Option<Rc<dyn Fn(&DocumentId)>>,
 }
 
 impl ExecPump {
@@ -106,6 +108,7 @@ impl ExecPump {
             failure_sink: None,
             success_sink: None,
             audit_sink: None,
+            advance_sink: None,
         }
     }
 
@@ -128,6 +131,14 @@ impl ExecPump {
     /// 状态栏据此把上一条的「已记入审计」摘掉。
     pub fn set_audit_sink(&mut self, sink: Rc<dyn Fn(&DocumentId, Option<&str>, &mut App)>) {
         self.audit_sink = Some(sink);
+    }
+
+    /// 设批量执行续跑口（装配点调用；重复设置以后设的为准）
+    ///
+    /// 每条终态信封（成功或失败都算）到账后调一次：批执行的口径是"逐条独立、失败不中断"，
+    /// 所以**失败也要接着发下一条**——泵不在这里判成败，只负责把"该发下一条了"这件事交出去。
+    pub fn set_advance_sink(&mut self, sink: Rc<dyn Fn(&DocumentId)>) {
+        self.advance_sink = Some(sink);
     }
 
     /// 登记一份文档的 SQL 结果区宿主；同一份文档重复登记只保留最后一个（同文档只有一个结果区）
@@ -174,23 +185,27 @@ impl ExecPump {
                     pumped.finished += 1;
                     // 审计徽标先于落库交出去：它说的是「这一次执行」的留痕，与结果落成什么形态无关
                     if let Some(sink) = &self.audit_sink {
-                        sink(
-                            envelope.document(),
-                            envelope.meta().audit.as_deref(),
-                            cx,
-                        );
+                        sink(envelope.document(), envelope.meta().audit.as_deref(), cx);
                     }
-                    let recorded = self.store.borrow_mut().record(&envelope);
-                    // 成功判据：落表 / 写回一定成功；输出类看终态是不是错误或取消；
-                    // 「取段失败保留分支」（`Skipped`）不是成功——旧 `ExecReceipt` 也不含它。
+                    let document = envelope.document().clone();
+                    // 失败原因先取：record 消费信封后不可再借（一条短文本，非全量复制）
+                    let failure_reason = match envelope.outcome() {
+                        Outcome::Error(reason) => Some(reason.clone()),
+                        _ => None,
+                    };
+                    // 消费式落库：信封 move 进存储；分组回执例外，由 record 原样退回
+                    let (recorded, grouped) = self.store.borrow_mut().record(envelope);
+                    // 成功判据：落表 / 写回一定成功；输出类看终态是不是错误或取消
+                    // （`kind` 是回执自带的，不再借信封）；「取段失败保留分支」（`Skipped`）
+                    // 不是成功——旧 `ExecReceipt` 也不含它。
                     let succeeded = match &recorded {
                         Recorded::Table { .. } | Recorded::Commit { .. } => true,
                         // 分组回执：查成功才算成功（失败已由面板在原处分摆原因）
                         Recorded::Grouped { ok } => *ok,
                         // 计数回执：数成功才算成功（失败原因已经记到那份结果上）
                         Recorded::Count { rows, .. } => rows.is_some(),
-                        Recorded::Output { .. } => {
-                            !matches!(envelope.outcome(), Outcome::Error(_) | Outcome::Cancelled)
+                        Recorded::Output { kind } => {
+                            !matches!(kind, ResultKind::Error | ResultKind::Cancelled)
                         }
                         Recorded::Failure { .. } | Recorded::Skipped => false,
                     };
@@ -202,10 +217,10 @@ impl ExecPump {
                             pumped.recorded += 1;
                             // 失败原因取自信封本体（结果区那张错误卡也用同一段原文）：
                             // 泵不重写文案，也不把"取段失败"之类的保留分支算进失败。
-                            if let Outcome::Error(reason) = envelope.outcome() {
+                            if let Some(reason) = failure_reason {
                                 pumped.failures.push(Failure {
-                                    document: envelope.document().clone(),
-                                    reason: reason.clone(),
+                                    document: document.clone(),
+                                    reason,
                                 });
                             }
                         }
@@ -213,23 +228,31 @@ impl ExecPump {
                         Recorded::Count { .. } => pumped.counted += 1,
                         Recorded::Grouped { .. } => pumped.grouped += 1,
                     }
-                    let document = envelope.document().clone();
                     // 分组回执不走「投影重算」：它的目标是面板分组页的内嵌网格，
                     // 主结果集与标签条都不该动（动了用户会以为又跑出一份结果）。
-                    if matches!(recorded, Recorded::Grouped { .. }) {
-                        for (known, host) in &self.hosts {
-                            if known != &document {
-                                continue;
-                            }
-                            if let HostRef::Sql(weak) = host {
-                                if let Some(host) = weak.upgrade() {
-                                    host.update(cx, |host, cx| host.apply_group_reply(&envelope, cx));
+                    // 信封由 record 原样退回，这里整体交给宿主（消费式）。
+                    let mut grouped = grouped;
+                    for (known, host) in &self.hosts {
+                        if known != &document {
+                            continue;
+                        }
+                        if let HostRef::Sql(weak) = host {
+                            if let Some(host) = weak.upgrade() {
+                                if let Some(envelope) = grouped.take() {
+                                    host.update(cx, |host, cx| {
+                                        host.apply_group_reply(envelope, cx)
+                                    });
                                 }
                             }
                         }
                     }
                     if succeeded && !pumped.succeeded.contains(&document) {
                         pumped.succeeded.push(document.clone());
+                    }
+                    // 批执行续跑（M7-F-4 `ExecBatch`）：这条终态到账了，把该文档队列里的
+                    // 下一条交出去。成功与失败都推进——批的口径是"逐条独立、失败不中断"。
+                    if let Some(sink) = &self.advance_sink {
+                        sink(&document);
                     }
                     if !touched_documents.contains(&document) {
                         touched_documents.push(document);

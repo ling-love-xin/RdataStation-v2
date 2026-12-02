@@ -81,7 +81,7 @@ pub(crate) fn export_body(
                         .to_string(),
                 );
             };
-            export::encode_rows_at(entry, format, &stem, Some(&key), &entry.rows, None)
+            export::encode_rows_at(entry, format, &stem, Some(&key), &entry.rows.matrix_text(), None)
         }
         ExportFormat::Parquet | ExportFormat::Xlsx => {
             return Err(format!(
@@ -193,8 +193,9 @@ fn open_with_default_app(path: &std::path::Path) -> std::io::Result<()> {
 impl EditorResultHost {
     /// 导出当前结果集（`Export{format, all}`）：编码 → 选路径 → 一次写盘。
     ///
-    /// `all` 是面板菜单里的「全部」档：那份结果还有未抓取的段时**回绝**——本版结果区
-    /// 尚未接分段取数（`FetchAll` 是另一条），先导出已抓到的行才是如实行为，
+    /// `all` 是面板菜单里的「全部」档：那份结果还有未抓取的段时**回绝**——
+    /// 「取全部」按钮虽已接线（刀 1b，`FetchAll` 是独立一条），但导出与取数是两条路，
+    /// 本版导出仍以已抓行为界；先导出已抓到的行才是如实行为，
     /// 不能把「导出全部」缩水成「导出已抓」还不说。
     pub(crate) fn export_result(
         &mut self,

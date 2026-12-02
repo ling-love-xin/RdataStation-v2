@@ -13,17 +13,18 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService};
+use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective};
 use editor_model::contract::ContractError;
 use editor_model::doc::Doc;
-use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::lang::registry::{LangRegistry, SQL};
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::result::Placement;
 use editor_model::session::{BindError, ExecTarget, Presentation, SessionBind};
+use editor_model::spec::mode::Mode;
 use editor_model::spec::preset::{Preset, SQL as SQL_PRESET};
-use editor_model::spec::DocSpec;
+use editor_model::spec::{DocSpec, Shape};
 use editor_model::store::{DocumentStore, StoreError};
 
 use crate::editor_wiring::Ports;
@@ -61,6 +62,18 @@ fn is_notebook(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rdsnote"))
+}
+
+/// 打开一份文件时的默认模式（**只按扩展名判出来的规格**推，不看语言覆盖）
+///
+/// 时序上必须先于便携层语言覆盖：`.sql` 即使上次被切成 python，模式仍是 SQL
+/// （模式与语言互不决定）；笔记一律分析；其余单文档按"是否 SQL 语言"分通用 / SQL。
+fn infer_mode(spec: DocSpec) -> Mode {
+    match spec.shape() {
+        Shape::Cells => Mode::Analysis,
+        Shape::Single if spec.lang() == editor_model::lang::registry::SQL => Mode::Sql,
+        Shape::Single => Mode::General,
+    }
 }
 
 /// 打开请求：三种来源（导航查询 / 文件 / 新建预设）
@@ -280,6 +293,12 @@ impl fmt::Display for RunError {
 #[derive(Debug, Clone)]
 struct DocView {
     spec: DocSpec,
+    /// 运行期模式（打开时按扩展名 / 预设定型；用户切模式只改它，不改标题与路径）
+    ///
+    /// 与 `spec` 的关系：模式派生形态（分析 = `Cells`），语言仍归 `spec.lang`。
+    /// 存两份而不是每次按 `spec` 反推，是为了让"切过语言的 `.sql`"仍算 SQL 模式
+    /// （按 `spec.lang` 反推会读成通用，与"模式与语言互不决定"冲突）。
+    mode: Mode,
     title: String,
     bind: SessionBind,
     read_only: bool,
@@ -335,9 +354,67 @@ impl EditorAdapter {
         self.views.get(id).map(|view| &view.bind)
     }
 
+    /// 换这份文档的执行绑定（模式切换的宿主动作：解绑 → `readonly()`，重连 → 指定连接）
+    ///
+    /// 绑定只决定"往哪跑"（后端 / 通道 / 是否可执行），不碰语言与形态：
+    /// 面板的 `SessionView` 快照由网关随后推进视图，本层只存事实。
+    pub fn set_binding(&mut self, id: &DocumentId, bind: SessionBind) -> bool {
+        let Some(view) = self.views.get_mut(id) else {
+            return false;
+        };
+        if view.bind == bind {
+            return false;
+        }
+        view.bind = bind;
+        true
+    }
+
     /// 文档规格（高亮 / 折叠 / 执行语言都从它派生）
     pub fn spec(&self, id: &DocumentId) -> Option<DocSpec> {
         self.views.get(id).map(|view| view.spec)
+    }
+
+    /// 换这份文档的解读语言（**只改规格里的语言**：形态 / 执行绑定 / 只读位 / 档位都不动）
+    ///
+    /// 语言只决定渲染（着色 / 折叠 / 缩进 / 能力位），不决定执行语义：绑的是哪个连接、
+    /// 走哪条通道与"按什么语言读"是两件事（用户已定：语言与模式互不决定）。
+    /// 落盘不在本层：宿主订阅视图的 `LanguageChanged` 后写便携层 `DocMeta.language`，
+    /// 本层只改内存规格，未打开的文档 / 同语言都返回 `false`。
+    pub fn set_language(&mut self, id: &DocumentId, lang: LangId) -> bool {
+        let Some(view) = self.views.get_mut(id) else {
+            return false;
+        };
+        if view.spec.lang() == lang {
+            return false;
+        }
+        view.spec = view.spec.with_lang(lang);
+        true
+    }
+
+    /// 运行期模式（未打开为 `None`；面板装配与状态栏徽标读它）
+    pub fn mode(&self, id: &DocumentId) -> Option<Mode> {
+        self.views.get(id).map(|view| view.mode)
+    }
+
+    /// 换运行期模式（**外壳**：形态位跟着模式走，语言 / 绑定 / 只读位 / 档位都不动）
+    ///
+    /// 执行绑定的解绑 / 重连不在这里做：那是网关按 `DocMeta.binding` 指纹匹配连接池的事
+    /// （本层不认识连接池，只认识规格）。未打开 / 同模式返回 `false`。
+    pub fn set_mode(&mut self, id: &DocumentId, mode: Mode) -> bool {
+        let Some(view) = self.views.get_mut(id) else {
+            return false;
+        };
+        if view.mode == mode {
+            return false;
+        }
+        view.mode = mode;
+        let lang = view.spec.lang();
+        // 形态由模式派生（共识 §5）：分析 = 单元序列，通用 / SQL = 单文档；语言原样保留
+        view.spec = match mode.shape() {
+            Shape::Cells => DocSpec::cells(lang),
+            Shape::Single => DocSpec::single(lang),
+        };
+        true
     }
 
     /// 展示标题（tab 条 / 状态栏左段用；未打开为 `None`）
@@ -401,6 +478,7 @@ impl EditorAdapter {
                     id.clone(),
                     DocView {
                         spec: preset.spec,
+                        mode: preset.mode(),
                         title: preset.default_file_name.to_string(),
                         bind,
                         read_only: false,
@@ -457,21 +535,25 @@ impl EditorAdapter {
         let Some(target) = target else {
             return Err(RunError::NotRunnable);
         };
-        self.run_on(id, target, code, placement)
+        self.run_on(id, target, code, placement, FetchDirective::default())
     }
 
     /// 跑**指定目标**的文本（结果区重查用：连接取条目里记的那条，不跟会话绑定走）。
     ///
     /// 与 [`Self::run_with`] 同一条闸序，差别只在"目标从哪来"：重跑一份结果时，
     /// 用户可能已经把编辑器切到别的连接，必须按结果当初的连接重查，否则会跑在错的库上。
+    ///
+    /// `fetch`（刀 1b）：取数指令随请求走——取下一段给 `after_row`、取全部给 `all`；
+    /// 普通重查给缺省值，行为与改动前一致。
     pub fn run_on(
         &mut self,
         id: &DocumentId,
         target: ExecTarget,
         code: &str,
         placement: Placement,
+        fetch: FetchDirective,
     ) -> Result<RunOutcome, RunError> {
-        self.run_on_flagged(id, target, code, placement, false)
+        self.run_on_flagged(id, target, code, placement, fetch, false)
     }
 
     /// 写回提交（M7-2）：与 [`Self::run_on`] 同一条闸序，差别只在这个请求**整段当一个事务跑**
@@ -483,7 +565,7 @@ impl EditorAdapter {
         code: &str,
         placement: Placement,
     ) -> Result<RunOutcome, RunError> {
-        self.run_on_flagged(id, target, code, placement, true)
+        self.run_on_flagged(id, target, code, placement, FetchDirective::default(), true)
     }
 
     /// [`Self::run_on`] / [`Self::run_commit`] 的共同实现（闸序只有一份）
@@ -493,6 +575,7 @@ impl EditorAdapter {
         target: ExecTarget,
         code: &str,
         placement: Placement,
+        fetch: FetchDirective,
         atomic: bool,
     ) -> Result<RunOutcome, RunError> {
         let lang = match self.views.get(id) {
@@ -522,6 +605,7 @@ impl EditorAdapter {
             code.to_string(),
         )
         .with_placement(placement)
+        .with_fetch(fetch)
         .with_atomic(atomic);
         let plan = self
             .exec
@@ -682,6 +766,7 @@ impl EditorAdapter {
             id.clone(),
             DocView {
                 spec: SQL_PRESET.spec,
+                mode: Mode::Sql,
                 title: "未命名查询".to_string(),
                 bind,
                 read_only: false,
@@ -769,6 +854,7 @@ impl EditorAdapter {
             id.clone(),
             DocView {
                 spec,
+                mode: infer_mode(spec),
                 title,
                 bind,
                 // 只存调用方的"只看不改"请求；超大档的只读由 `lock()` 从 `tier` 现算。

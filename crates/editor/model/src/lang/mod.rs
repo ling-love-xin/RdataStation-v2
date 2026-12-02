@@ -68,15 +68,31 @@ pub struct LspFallback {
     pub args: &'static [&'static str],
 }
 
+/// SQL 在 gpui-kit `LanguageRegistry` 的注册名。
+///
+/// 只在 SQL 文档超过 `HIGHLIGHT_MAX_BYTES`、词法放弃时给 tree-sitter-sql 兜底用；
+/// 主流法仍是自研（`editor-ui::body::highlight::sql_spans`）。
+pub const TREE_SITTER_SQL_LANG: &str = "sql";
+
 /// 着色方案
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HighlightPlan {
     /// 不上色（纯文本 / Markdown 正文）
     None,
-    /// 走 SQL 词法器（`engine::sql::highlight_spans`，sqlglot tokenizer）
+    /// 走自研 SQL 词法器（`editor-ui::body::highlight` 的 `sql_spans`）
+    ///
+    /// 这里只说"用 SQL 词法"，具体谁扫由 ui 决定（model 不认识编辑器实现）。
     Sql {
         /// 方言名（`generic` / `mysql` / `pgsql` …）；词法器按它开关方言语义
         dialect: &'static str,
+    },
+    /// 走 gpui-kit 的 tree-sitter 着色（非 SQL 语言）
+    ///
+    /// `lang` 是 `LanguageRegistry` 的注册名（`python` / `json` …），不是我们的 `LangId`；
+    /// 该语言没有 grammar 时上游退化成 inert（不解析、不出样式），不 panic。
+    TreeSitter {
+        /// tree-sitter 注册名
+        lang: &'static str,
     },
 }
 

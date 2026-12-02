@@ -7,6 +7,10 @@
 //! 不拆理由: 全套共用 `sql_panel` / `draw` 两个夹具与同一个"建窗口 → 出帧 → 断言"生命周期，
 //! 拆成多个文件就得把它们提升成公共测试模块（测试专用 crate 或 `#[path]` 模块），换来的只是
 //! 每套多一个 `mod` 声明；按命令族拆反而会切断"同一视图上先改后验"的连续性。
+//!
+//! 例外（刀 2）: 工具栏右簇与状态栏语言段那几条搬到了 `tests/panel_toolbar_chrome.rs`——
+//! 本文件已顶到门禁 ⑦ 的 1200 行硬拦，那是唯一一次"为了让文件留在规模线内"的拆分；
+//! 那边自带同样的小夹具，理由见该文件头。
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -184,7 +188,7 @@ fn panel_mounts_in_a_window_and_draws(cx: &mut TestAppContext) {
     cx.update(|_window, cx| {
         let view = view.read(cx);
         assert_eq!(view.document_id().as_str(), "doc-1");
-        assert!(!view.toolbar().is_empty(), "工具栏不得为空");
+        assert!(!view.toolbar(cx).is_empty(), "工具栏不得为空");
     });
 }
 
@@ -197,14 +201,23 @@ fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
     draw(&mut cx);
 
     cx.update(|_window, cx| {
-        let model = view.read(cx).toolbar();
-        let ids: Vec<&str> = model.entries().iter().map(|e| e.id.as_str()).collect();
-        let expected = editor_model::command::placed(Place::Toolbar).count();
-        assert_eq!(ids.len(), expected, "工具栏项数必须等于命令表里工具栏那几条");
+        let model = view.read(cx).toolbar(cx);
+        let ids: Vec<&str> = model.entries().map(|e| e.id.as_str()).collect();
+        // 工具栏 = 布局段（默认可见且有命令的目录项）+ 固定段（布局目录之外的工具栏命令）
+        let toolbar_commands: Vec<&str> = editor_model::command::placed(Place::Toolbar)
+            .map(|command| command.id.as_str())
+            .collect();
+        for id in &ids {
+            assert!(toolbar_commands.contains(id), "{id} 不在工具栏命令集合里");
+        }
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), ids.len(), "同一命令不得出现两次");
+        assert!(
+            !ids.contains(&"editor.execute-current"),
+            "默认布局里「执行当前语句」是隐藏项，不得摆出来"
+        );
         for entry in model.entries() {
             assert!(
                 handled_action(entry.action),
@@ -215,9 +228,8 @@ fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
         // 脏文档：保存命令必须可点；有连接：执行命令必须可点
         let save = model
             .entries()
-            .iter()
             .find(|e| e.id.as_str() == "editor.save")
-            .expect("保存命令在工具栏上");
+            .expect("保存命令在工具栏固定段");
         assert!(save.enabled, "脏文档的保存必须可点");
     });
 }
@@ -243,8 +255,10 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
     let sink = sink.expect("已注入的出口必须取得到");
     let command = |tag: &'static str| HostCommand {
         tag,
+        args: None,
         text: "SELECT 1;".to_string(),
         offsets: vec![0],
+        selection: None,
     };
     cx.update(|window, cx| sink(command("run.execute"), window, cx));
     cx.update(|window, cx| sink(command("doc.save"), window, cx));
@@ -404,7 +418,7 @@ fn status_bar_reports_executor_and_shape(cx: &mut TestAppContext) {
         let left = status.text_for(Slot::Left).unwrap_or_default();
         let center = status.text_for(Slot::Center).unwrap_or_default();
         assert!(left.contains("query.sql"), "左段必须是文档标题：{left}");
-        assert!(left.contains("单文档"), "左段要带形状：{left}");
+        assert!(left.contains("单文档"), "左段要带文档形态：{left}");
         assert!(center.contains("SQL 连接"), "中段必须是执行器：{center}");
     });
 }
@@ -583,9 +597,68 @@ fn a_keystroke_reaches_the_new_stack_through_the_action_type(cx: &mut TestAppCon
     });
 }
 
+/// 整篇替换（方言转译确认）走内核 `replace_all`：用户一次 `Ctrl+Z` 就回原文。
+///
+/// 为什么钉这条：`set_text` 那条路清撤销栈（装载新文本的口径）；转译确认若误用 `set_text`，
+/// 用户改完就再也撤不回去——这正是本刀最容易写错的一处。
 #[gpui_kit::test]
-fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {
-    use gpui_kit::component::Root;
+fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.replace_text_keeping_undo("SELECT 2;\n", window, view_cx)
+        })
+    });
+    assert!(applied, "可写文档必须写进去");
+    draw(&mut cx);
+    assert_eq!(cx.update(|_window, cx| view.read(cx).text(cx)), "SELECT 2;\n");
+
+    // 焦点落进内核，`ctrl-z` 才走到 `InputState` 的撤销动作
+    cx.update(|window, cx| {
+        let state = view.read(cx).editor_state(cx);
+        let handle = state.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).text(cx)),
+        "SELECT 1;\n",
+        "一次撤销就该回原文（不是退到半截）"
+    );
+}
+
+/// 只读文档：替换入口自己再挡一次（谓词置灰是第一道，真值以这里为准）。
+#[gpui_kit::test]
+fn a_read_only_view_refuses_the_whole_text_replacement(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(true, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.replace_text_keeping_undo("SELECT 2;\n", window, view_cx)
+        })
+    });
+    assert!(!applied, "只读文档必须拒绝");
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).text(cx)),
+        "SELECT 1;\n",
+        "拒绝之后文本不得变"
+    );
+}
+
+#[gpui_kit::test]
+fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {    use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity};
 
@@ -776,6 +849,63 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
     });
 }
 
+/// 工具栏「切换书签」的按下态跟光标走（本轮修的是 `build(.., bookmarked: false)` 的传死值）
+#[gpui_kit::test]
+fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT a;\nSELECT b;",
+            window,
+            cx,
+        )
+    });
+    draw(&mut cx);
+
+    let at = |cx: &mut gpui_kit::VisualTestContext, line: usize| {
+        cx.update(|window, cx| {
+            view.update(cx, |view, view_cx| view.reveal(line, 0, window, view_cx));
+        });
+        draw(cx); // 帧 1：出布局，帧末回调再定位
+        draw(cx); // 帧 2：应用滚动
+    };
+    let toggle_state = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_window, cx| {
+            let toolbar = view.read(cx).toolbar(cx);
+            toolbar
+                .prefix()
+                .iter()
+                .chain(toolbar.all_entries())
+                .find(|entry| entry.id.as_str() == "editor.toggle-bookmark")
+                .expect("工具栏最左固定前置必须有「切换书签」")
+                .toggled
+        })
+    };
+
+    // 1) 光标在第 0 行、该行没有书签 → 抬起
+    at(&mut cx, 0);
+    assert!(!toggle_state(&mut cx), "光标所在行没有书签时按钮应抬起");
+
+    // 2) 在同一行打出书签 → 按下
+    cx.update(|window, cx| {
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("nav.toggle-bookmark", window, view_cx)
+        });
+        assert_eq!(landing, Landing::Done, "书签切换就地完成");
+        assert!(
+            view.read(cx).panel().state().has_bookmark(0),
+            "书签先落在状态里，按钮态才有可读的事实"
+        );
+    });
+    assert!(toggle_state(&mut cx), "光标所在行已有书签时按钮必须按下");
+
+    // 3) 光标挪到没有书签的第 1 行 → 又抬起（不是一旦按下就钉住）
+    at(&mut cx, 1);
+    assert!(!toggle_state(&mut cx), "换到没有书签的行后按钮必须抬起");
+}
+
 /// 缩进承载（N5-4b-1）：新文档落在内核默认那档，显式改动要连 `hard_tabs` 一起到位。
 #[gpui_kit::test]
 fn indent_starts_at_two_spaces_and_follows_an_explicit_change(cx: &mut TestAppContext) {
@@ -956,8 +1086,8 @@ fn a_snapshot_restores_the_schema_but_a_missing_column_keeps_the_current_binding
 
 /// 会话恢复里的工具栏布局（N5-4b-6）：编码串能解就落回面板，`None` 或解不开都保留现状。
 ///
-/// 本用例只钉"存得住、恢复得回、读得出"——渲染消费点还没接（`chrome/toolbar.rs` 出的是
-/// 文档命令的默认序，与 `ToolbarLayout` 的 12 项执行簇目录不同源），所以这里不碰画面。
+/// 本用例只钉"存得住、恢复得回、读得出"——画面上怎么体现由 `chrome::toolbar::build` 的
+/// 布局口径用例负责（`tests/chrome.rs`），这里不重复断言渲染。
 #[gpui_kit::test]
 fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the_current_one(
     cx: &mut TestAppContext,

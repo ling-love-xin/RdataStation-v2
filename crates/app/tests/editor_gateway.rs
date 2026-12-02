@@ -4,7 +4,7 @@
 // 范围说明：这里只断言"接缝方法给对了东西"，不做绘制断言（面板能不能画由 M5-3a 的
 // `panel_view.rs` 负责；真实 tab 挂到 dock 是 b3 的事）。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,7 +20,10 @@ use editor_model::contract::svc::{
 use editor_model::contract::ContractError;
 use editor_model::ids::DocumentId;
 use editor_model::limits::{HUGE_FILE_BYTES, LARGE_FILE_BYTES};
-use editor_model::meta::types::{CursorSpot, DocMeta, LocalDocState};
+use editor_model::meta::types::{BindingIntent, ConnFingerprint, ConnIdentity, CursorSpot, DocMeta, LocalDocState};
+use editor_model::session::ExecTarget;
+use editor_model::spec::mode::Mode;
+use editor_model::spec::Shape;
 use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window};
 use workbench::editor_seam::{DocKey, DocPreset, DocTier, EditorGateway, EditorSignal};
@@ -54,6 +57,97 @@ impl ConnectionPort for Connected {
     }
     fn dialect(&self, _id: &str) -> Option<String> {
         Some("duckdb".to_string())
+    }
+    /// 刀 4 的指纹重连要读它：固定一份身份（端点摘要 / 库名），供便携层 `binding` 对上
+    fn identity(&self, id: &str) -> Option<ConnIdentity> {
+        (id == "c1").then(|| ConnIdentity {
+            id: "c1".to_string(),
+            label: "本地".to_string(),
+            dialect: "duckdb".to_string(),
+            endpoint_digest: "digest-c1".to_string(),
+            database: Some("sales".to_string()),
+        })
+    }
+}
+
+/// 方言可配置的连接口：执行计划用例要证明「duckdb 加前缀、mssql 明确拒绝」两条都是真行为
+struct DialectPort(&'static str);
+impl ConnectionPort for DialectPort {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![ConnectionInfo {
+            id: "c1".to_string(),
+            name: "本地".to_string(),
+            driver: self.0.to_string(),
+            connected: true,
+        }]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id == "c1"
+    }
+    fn ensure_connected(&self, id: &str) -> Result<(), ContractError> {
+        if id == "c1" {
+            Ok(())
+        } else {
+            Err(ContractError::new("没有这条连接"))
+        }
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        Some(self.0.to_string())
+    }
+}
+
+/// 事务可观测的连接口（刀 9）：`begin/commit` 记调用、`in_transaction` 跟着翻。
+///
+/// 与 `Connected` 分开而不是改它：其余用例只关心"连接已通"，多一个可变状态会让
+/// 那些断言（尤其批量执行互相独立）多一层无关变量。
+struct TxnPort {
+    open: Cell<bool>,
+    calls: RefCell<Vec<&'static str>>,
+}
+
+impl TxnPort {
+    fn new() -> Self {
+        Self {
+            open: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl ConnectionPort for TxnPort {
+    fn list(&self) -> Vec<ConnectionInfo> {
+        vec![ConnectionInfo {
+            id: "c1".to_string(),
+            name: "本地".to_string(),
+            driver: "duckdb".to_string(),
+            connected: true,
+        }]
+    }
+    fn is_connected(&self, id: &str) -> bool {
+        id == "c1"
+    }
+    fn ensure_connected(&self, id: &str) -> Result<(), ContractError> {
+        if id == "c1" {
+            Ok(())
+        } else {
+            Err(ContractError::new("没有这条连接"))
+        }
+    }
+    fn dialect(&self, _id: &str) -> Option<String> {
+        Some("duckdb".to_string())
+    }
+    fn in_transaction(&self, _id: &str) -> bool {
+        self.open.get()
+    }
+    fn begin_transaction(&self, _id: &str) -> Result<(), ContractError> {
+        self.open.set(true);
+        self.calls.borrow_mut().push("begin");
+        Ok(())
+    }
+    fn commit_transaction(&self, _id: &str) -> Result<(), ContractError> {
+        self.open.set(false);
+        self.calls.borrow_mut().push("commit");
+        Ok(())
     }
 }
 
@@ -230,20 +324,28 @@ impl ProjectPort for LockableProject {
     }
 }
 
-/// 文档元数据口：只记下"本机层被写了什么"，读永远给空快照
+/// 文档元数据口：只记下"本机层 / 便携层被写了什么"，读给的快照由夹具按需指定
 #[derive(Default)]
 struct FakeMeta {
     saved: Mutex<Vec<(String, LocalDocState)>>,
+    /// 便携层写的每一份（刀 3：语言落盘要断言）
+    docs: Mutex<Vec<(String, DocMeta)>>,
+    /// `snapshot` 返回的便携层（默认空；"按元数据覆盖语言"的用例往里塞 `language`）
+    portable: Mutex<DocMeta>,
 }
 
 impl MetaPort for FakeMeta {
     fn snapshot(&self, _path: &str) -> Result<DocSnapshot, ContractError> {
+        let portable = self.portable.lock().map(|meta| meta.clone()).unwrap_or_default();
         Ok(DocSnapshot {
-            portable: DocMeta::default(),
+            portable,
             local: LocalDocState::default(),
         })
     }
-    fn save_doc(&self, _path: &str, _meta: &DocMeta) -> Result<(), ContractError> {
+    fn save_doc(&self, path: &str, meta: &DocMeta) -> Result<(), ContractError> {
+        if let Ok(mut docs) = self.docs.lock() {
+            docs.push((path.to_string(), meta.clone()));
+        }
         Ok(())
     }
     fn save_local(&self, path: &str, state: &LocalDocState) -> Result<(), ContractError> {
@@ -290,6 +392,73 @@ fn adapter_with_file(exec: Arc<FakeExec>, file: Arc<FakeFile>) -> EditorAdapter 
         .build()
         .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
     EditorAdapter::new(ports, exec)
+}
+
+/// 方言由调用方指定的装配（执行计划用例专用）
+///
+/// 连接口同时喂给适配器与诊断端口（同一个 `Arc`）：执行计划读的就是诊断那个口，
+/// 装两份实例会让"目录认 duckdb、计划按 mssql 拒"这类分叉变得可能。
+fn boot_with_dialect<'a>(
+    cx: &'a mut TestAppContext,
+    exec: Arc<FakeExec>,
+    dialect: &'static str,
+) -> (Rc<AppEditorGateway>, &'a mut gpui_kit::VisualTestContext) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let connection: Arc<dyn ConnectionPort> = Arc::new(DialectPort(dialect));
+        let metadata: Arc<dyn MetadataPort> = Arc::new(EmptyMetadata);
+        let ports: Ports = Builder::new()
+            .connection(Arc::clone(&connection))
+            .metadata(Arc::clone(&metadata))
+            .file(Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")])))
+            .env(Arc::new(EmptyEnv))
+            .kernel(Arc::new(EmptyKernel))
+            .history(Arc::new(EmptyHistory))
+            .project(Arc::new(WritableProject))
+            .build()
+            .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+        let gateway =
+            AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), None);
+        gateway.attach_diagnostics(connection, metadata);
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
+}
+
+/// 事务用例专用：连接口由调用方持有（要断言 begin/commit 真的被调）
+///
+/// 与 `boot_with_dialect` 同形（连接口同一 `Arc` 同时喂适配器与诊断端口），
+/// 差别只在连接口不是固定方言的假货，而是记帐的 [`TxnPort`]。
+fn boot_with_connection(
+    cx: &mut TestAppContext,
+    exec: Arc<FakeExec>,
+    connection: Arc<dyn ConnectionPort>,
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let metadata: Arc<dyn MetadataPort> = Arc::new(EmptyMetadata);
+        let ports: Ports = Builder::new()
+            .connection(Arc::clone(&connection))
+            .metadata(Arc::clone(&metadata))
+            .file(Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")])))
+            .env(Arc::new(EmptyEnv))
+            .kernel(Arc::new(EmptyKernel))
+            .history(Arc::new(EmptyHistory))
+            .project(Arc::new(WritableProject))
+            .build()
+            .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+        let gateway =
+            AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), None);
+        gateway.attach_diagnostics(connection, metadata);
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
 }
 
 // ---------- 窗口夹具 ----------
@@ -1191,6 +1360,292 @@ fn closing_remembers_the_caret_before_letting_go(cx: &mut TestAppContext) {
     assert!(gateway.documents().is_empty(), "文档确实已关掉");
 }
 
+/// 打开路径的读侧（刀 3）：便携层 `DocMeta.language` 优先于扩展名判定。
+///
+/// 夹具故意让扩展名（`.sql`）与覆盖（`python`）不一致：只按路径判的实现会让这条红，
+/// 而"覆盖生效"不仅要求状态栏换字，还要求正文缩进跟着换（Python 4 空格）——
+/// 只改了规格没换正文档案的假切换同样会在这条上暴露。
+#[gpui_kit::test]
+fn opening_honours_the_language_override_in_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "print(1)")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.language = Some("python".to_string());
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert_eq!(
+            view.read(cx).language(),
+            editor_model::lang::registry::PYTHON,
+            "便携层语言覆盖必须压过 .sql 后缀"
+        );
+        assert_eq!(
+            view.read(cx).body().read(cx).indent().tab_size(),
+            4,
+            "覆盖生效后正文缩进也要按 Python（只换状态栏不算）"
+        );
+    });
+}
+
+/// 切换语言的写侧（刀 3）：视图事件 → 适配器规格 + 便携层 `DocMeta.language`。
+///
+/// 走真实入口 `EditorView::set_language`（语言选择器点下去的就是它），不直接调适配器——
+/// 要钉的是"点一下之后盘上真写了"，而不是"有个函数能写"。
+#[gpui_kit::test]
+fn switching_language_in_the_view_writes_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.update(cx, |view, cx| {
+                view.set_language(editor_model::lang::registry::PYTHON, cx)
+            }),
+            "换语言要报告已换"
+        );
+        assert_eq!(view.read(cx).language(), editor_model::lang::registry::PYTHON);
+    });
+
+    let docs = meta.docs.lock().map(|docs| docs.clone()).unwrap_or_default();
+    assert_eq!(docs.len(), 1, "切一次语言应写一次便携层");
+    assert_eq!(docs[0].0, "D:/proj/a.sql", "写回原路径（不是另存路径）");
+    assert_eq!(
+        docs[0].1.language.as_deref(),
+        Some("python"),
+        "语言覆盖写进便携层（打开侧按 `resolve` 认回来）"
+    );
+    assert_eq!(docs[0].1.tab_size, None, "只改语言，不顺手写别的字段");
+    assert!(docs[0].1.bookmarks.is_empty(), "书签不动");
+}
+
+/// 打开路径的读侧（B 口径）：便携层 `DocMeta.mode` 优先于扩展名推断的形态。
+///
+/// 夹具是 `.md`（按扩展名推通用）被上次切成分析：只按扩展名判的实现会让这条红；
+/// "覆盖生效"要求外壳也换（分析 = 全文一个单元卡），只看 `mode` 字段的假恢复会在这条上暴露。
+#[gpui_kit::test]
+fn opening_honours_the_mode_override_in_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/notes.md", "# hi")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.mode = Some("analysis".to_string());
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/notes.md"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert_eq!(
+            view.read(cx).mode(),
+            Mode::Analysis,
+            "便携层模式覆盖必须压过 .md 后缀"
+        );
+        assert_eq!(
+            view.read(cx).spec().shape,
+            Shape::Cells,
+            "覆盖生效后外壳也要换（分析不换单元卡不算）"
+        );
+    });
+}
+
+/// 切换模式的写侧（B 口径）：视图事件 → 便携层 `DocMeta.mode`，且按合并语义不冲掉别的字段。
+///
+/// 走真实入口 `EditorView::set_mode`（模式选择器点下去的就是它）；夹具的便携层预置了
+/// `binding`，断言它原样还在——整份重造的实现会在这条上把绑定冲掉。
+#[gpui_kit::test]
+fn switching_mode_in_the_view_writes_the_portable_layer(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.binding = Some(declared_binding("digest-c1"));
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)),
+            "换模式要报告已换"
+        );
+    });
+
+    let docs = meta.docs.lock().map(|docs| docs.clone()).unwrap_or_default();
+    assert_eq!(docs.len(), 1, "切一次模式写一次便携层");
+    assert_eq!(docs[0].0, "D:/proj/a.sql", "写回原路径");
+    assert_eq!(
+        docs[0].1.mode.as_deref(),
+        Some("analysis"),
+        "模式写进便携层（`Mode::key()`，打开侧按 `of_key` 认回来）"
+    );
+    assert!(
+        docs[0].1.binding.is_some(),
+        "合并写回：`binding` 不能被模式落盘冲掉"
+    );
+}
+
+/// 便携层绑定意图的夹具：只有 `declared` 指纹（无钉住），指纹对齐 `Connected::identity`
+fn declared_binding(digest: &str) -> BindingIntent {
+    BindingIntent {
+        declared: Some(ConnFingerprint {
+            dialect: "duckdb".to_string(),
+            endpoint_digest: digest.to_string(),
+            database: Some("sales".to_string()),
+            label: "销售库".to_string(),
+        }),
+        pinned: None,
+    }
+}
+
+/// 切模式的宿主动作（刀 4）：SQL → 分析解绑执行目标，切回 SQL 按便携层指纹重连。
+///
+/// 走真实入口 `EditorView::set_mode`（模式选择器点下去的就是它），不直接调适配器——
+/// 要钉的是"点一下之后绑定真的解了 / 真的接回去了"，以及 `subscribe_mode` 的接线在。
+#[gpui_kit::test]
+fn switching_to_analysis_unbinds_and_switching_back_reconnects_by_fingerprint(
+    cx: &mut TestAppContext,
+) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.binding = Some(declared_binding("digest-c1"));
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, Some("c1"), window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert_eq!(view.read(cx).mode(), Mode::Sql, ".sql 打开即 SQL 模式");
+        assert!(
+            view.read(cx).session().exec().is_some(),
+            "打开时绑着连接（前提：否则解绑断言没有对照）"
+        );
+        assert!(
+            view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)),
+            "切分析要报告已换"
+        );
+    });
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.read(cx).session().exec().is_none(),
+            "切到分析必须解绑执行目标（否则还能往源库跑）"
+        );
+        assert_eq!(view.read(cx).spec().shape, Shape::Cells);
+        assert!(view.update(cx, |view, cx| view.set_mode(Mode::Sql, cx)));
+    });
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        let target = view.read(cx).session().exec().cloned();
+        assert!(
+            matches!(target, Some(ExecTarget::Connection(ref conn)) if conn.as_str() == "c1"),
+            "切回 SQL 必须按端点指纹重连到 c1：{target:?}"
+        );
+    });
+}
+
+/// 切回 SQL 但连接池里没有那条：不解绑成"随便绑一条"，而是保持只读并说清上次是哪条。
+#[gpui_kit::test]
+fn switching_back_to_sql_says_which_connection_is_gone(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/a.sql", "select 1;")]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.binding = Some(declared_binding("digest-gone"));
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_meta(cx, exec, Arc::clone(&file), Some(meta_port));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/a.sql"), false, None, window, cx)
+        })
+        .expect("打开文件")
+        .key
+        .clone();
+    let seat = cx
+        .update(|_, cx| gateway.signals(&key, cx))
+        .expect("已开文档必须有座");
+
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)));
+    });
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(view.update(cx, |view, cx| view.set_mode(Mode::Sql, cx)));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let view = gateway.view_of(&key).expect("面板已挂");
+        assert!(
+            view.read(cx).session().exec().is_none(),
+            "指纹对不上不得乱绑（绑错库比不绑更糟）"
+        );
+        let pending = seat.read(cx).pending();
+        assert!(
+            pending.iter().any(|signal| matches!(
+                signal,
+                EditorSignal::ExecutionFailed { reason, .. } if reason.contains("上次是 销售库")
+            )),
+            "必须说清上次是哪条连接，而不是只说不可用：{pending:?}"
+        );
+    });
+}
+
 /// 保存后同一份文档回到洁净：store 与视图两侧都要翻回（视图不翻回就永远显示"未保存"）
 #[gpui_kit::test]
 fn save_as_cleans_both_the_store_and_the_view(cx: &mut TestAppContext) {
@@ -1377,7 +1832,7 @@ fn last_submitted(exec: &Arc<FakeExec>) -> ExecRequest {
 
 // ---------- 刀 B-1b：宿主类文档命令都交到工作台的文档命令口 ----------
 
-/// 四条文档命令（打开 / 保存 / 另存为 / 关闭）**都不在本网关落地**，只按标签转交工作台。
+/// 宿主类文档命令（打开 / 保存 / 另存为 / 关闭 / 历史）**都不在本网关落地**，只按标签转交工作台。
 ///
 /// 为什么钉这条：面板把 `doc.*` / `panel.close` 当宿主命令交出来，而落点（系统文件对话框、
 /// 「当前是哪份文档」、未保存三态确认）全在工作台。工作台不许 import 编辑器动作类型
@@ -1400,7 +1855,7 @@ fn host_document_commands_are_handed_to_the_workbench_port(cx: &mut TestAppConte
         "文档命令不该提交 SQL 执行"
     );
 
-    // ② 装口后：四条逐条按标签转交，且执行通道依旧干净
+    // ② 装口后：五条逐条按标签转交，且执行通道依旧干净
     let seen: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
     let seen_in = Rc::clone(&seen);
     let port: workbench::editor_seam::DocCommandPort = Rc::new(
@@ -1410,19 +1865,187 @@ fn host_document_commands_are_handed_to_the_workbench_port(cx: &mut TestAppConte
     );
     gateway.attach_doc_commands(Rc::new(RefCell::new(Some(port))));
 
-    for tag in ["doc.open", "doc.save", "doc.save-as", "panel.close"] {
+    for tag in [
+        "doc.open",
+        "doc.save",
+        "doc.save-as",
+        "panel.close",
+        "view.history",
+    ] {
         press(&gateway, &key, tag, cx);
     }
 
     assert_eq!(
         *seen.borrow(),
-        vec!["doc.open", "doc.save", "doc.save-as", "panel.close"],
-        "每条都要按原标签交到工作台"
+        vec![
+            "doc.open",
+            "doc.save",
+            "doc.save-as",
+            "panel.close",
+            "view.history"
+        ],
+        "每条都要按原标签交到工作台（历史面板的 tab 挂载只在那一边做得到）"
     );
     assert!(
         exec.submitted.lock().expect("锁没坏").is_empty(),
         "转交文档命令不得顺手提交执行"
     );
+}
+
+// ---------- 刀 7：血缘 / SQL 资源 = 宿主直开静态对话框，不走执行通道 ----------
+
+/// 两条 `sql.*` 命令在 `run_command` 里被**前置拦截**：services 算快照、宿主开对话框，
+/// 一次执行也不提交。钉这条是因为它们与 `run.*` 共用同一个 sink 出口——若拦截写在
+/// `RunCommand::parse` 之后，标签会先被当执行命令解析或落进"未认领"，按钮看着能点、
+/// 点了却什么也不发生。
+#[gpui_kit::test]
+fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &mut TestAppContext) {
+    // 对话框走 `WindowExt::open_dialog`，需要组件层先 init（否则 `Root` 报
+    // "component window state is missing"）；既有的窗口用例都没开过弹层，故这里自己装。
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query(
+                "select amount * 2 as doubled from orders o",
+                false,
+                Some("c1"),
+                window,
+                cx,
+            )
+            .expect("打开查询")
+    });
+
+    press(&gateway, &key, "sql.resources", cx);
+    assert!(
+        cx.debug_bounds("sql-resources-body").is_some(),
+        "资源清单对话框应当已经开出来"
+    );
+    press(&gateway, &key, "sql.lineage", cx);
+    assert!(
+        cx.debug_bounds("sql-lineage-body").is_some(),
+        "血缘对话框应当已经开出来"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "两个静态面板都不该提交 SQL 执行"
+    );
+}
+
+/// 方言转译：命令只开预览窗（换正文要用户点「替换正文」），执行通道一条都不收。
+///
+/// 为什么钉这条：转译是"会改文档"的命令，最容易顺手接成"打开即替换"或"顺带执行"；
+/// 这里证明它停在预览层。
+#[gpui_kit::test]
+fn translate_opens_a_preview_and_never_reaches_the_exec_channel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select `a` from t", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    press(&gateway, &key, "sql.translate", cx);
+    assert!(
+        cx.debug_bounds("sql-translate-body").is_some(),
+        "转译预览窗应当已经开出来"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "转译只预览，不该提交 SQL 执行"
+    );
+}
+
+#[gpui_kit::test]
+fn picking_a_dialect_in_the_status_bar_opens_the_translate_preview(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select `a` from t", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+
+    // 状态栏点的是「另一个方言」：走 `request_dialect`（picker 的回调就是这一条）
+    let view = gateway.view_of(&key).expect("面板已挂");
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            let current = view.dialect().map(|choice| choice.slug.clone());
+            let target = view
+                .dialects()
+                .iter()
+                .find(|choice| choice.selectable && Some(&choice.slug) != current.as_ref())
+                .cloned()
+                .expect("候选表里必须有别的可选方言");
+            view.request_dialect(target, window, view_cx);
+        });
+    });
+
+    assert!(
+        cx.debug_bounds("sql-translate-body").is_some(),
+        "换方言必须先开预览窗（确认前方言不换）"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "转译只预览，不该提交 SQL 执行"
+    );
+}
+
+/// 5b-3 第 3 项：连接方言要随会话快照进状态栏——文档方言改了、连接没变，左段必须对照
+#[gpui_kit::test]
+fn the_status_bar_contrasts_the_connection_dialect_after_the_document_dialect_changes(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::component::init);
+    let exec = Arc::new(FakeExec::default());
+    // 连接 c1 的方言是 mysql：打开时文档方言与它一致，左段不该出对照段
+    let (gateway, cx) = boot_with_dialect(cx, exec.clone(), "mysql");
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    let view = gateway.view_of(&key).expect("面板已挂");
+
+    cx.update(|_window, cx| {
+        let model = view.read(cx).status(cx);
+        let left = model.text_for(editor_ui::chrome::status_bar::Slot::Left).unwrap_or_default();
+        assert!(
+            left.contains("MySQL") && !left.contains("连接"),
+            "一致时不该出对照段：{left}"
+        );
+    });
+
+    // 文档方言改到 PostgreSQL（连接仍是 mysql）：左段要各摆一份并给警告色
+    cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| {
+            let target = view
+                .dialects()
+                .iter()
+                .find(|choice| choice.slug == "postgres" && choice.selectable)
+                .cloned()
+                .expect("候选表里必须有 PostgreSQL");
+            view.set_dialect(target, view_cx);
+        });
+    });
+
+    cx.update(|_window, cx| {
+        let model = view.read(cx).status(cx);
+        let left = model.text_for(editor_ui::chrome::status_bar::Slot::Left).unwrap_or_default();
+        assert!(
+            left.contains("PostgreSQL") && left.contains("连接 MySQL"),
+            "不一致时文档方言与连接方言都要摆出来：{left}"
+        );
+        assert_eq!(
+            model.tone_for(editor_ui::chrome::status_bar::Slot::Left),
+            editor_ui::chrome::status_bar::Tone::Warning,
+            "对照段把左段压到警告色"
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -1471,6 +2094,240 @@ fn execute_all_takes_the_whole_document(cx: &mut TestAppContext) {
     let request = last_submitted(&exec);
     assert_eq!(request.code(), "select 1;\nselect 2;", "整篇，不丢语句");
     assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
+}
+
+// ---------- M7-F-4 `ExecBatch`：整篇切语句、逐条提交 ----------
+// 批执行的路是"提交一条 → 回执到账 → 再提交下一条"：这里不用真通道（`FakeExec` 不产回执），
+// 直接调续跑口 `advance_batch_queue` 模拟"这条的终态信封到了"，钉住**不并发**与队列耗尽。
+
+/// 已提交请求的 SQL 原文（顺序 = 提交顺序）
+fn submitted_codes(exec: &Arc<FakeExec>) -> Vec<String> {
+    exec.submitted
+        .lock()
+        .expect("锁没坏")
+        .iter()
+        .map(|request| request.code().to_string())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn batch_execution_submits_every_statement_one_at_a_time(cx: &mut TestAppContext) {
+    use editor_model::ids::DocumentId;
+
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;\nselect 3;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute-batch", cx);
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["select 1"],
+        "先只发第一条：同一会话不能并发跑语句"
+    );
+    assert_eq!(
+        exec.submitted.lock().expect("锁没坏")[0].placement(),
+        editor_model::result::Placement::NewSet,
+        "每条各占一个结果集"
+    );
+
+    let document = DocumentId::new(key.as_str());
+    gateway.advance_batch_queue(&document);
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["select 1", "select 2"],
+        "上一条的终态到了才发下一条"
+    );
+
+    gateway.advance_batch_queue(&document);
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["select 1", "select 2", "select 3"]
+    );
+
+    // 队列空了：再推也不会凭空多提交
+    gateway.advance_batch_queue(&document);
+    assert_eq!(submitted_codes(&exec).len(), 3, "队列耗尽后不再提交");
+}
+
+#[gpui_kit::test]
+fn a_batch_without_runnable_statements_is_refused(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    for text in ["", "-- 只有注释\n/* 还是注释 */"] {
+        let key = cx.update(|window, cx| {
+            gateway
+                .open_query(text, false, Some("c1"), window, cx)
+                .expect("打开查询")
+        });
+        press(&gateway, &key, "run.execute-batch", cx);
+    }
+
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "没有可执行语句时不提交任何一条（不拿空串 / 注释去 prepare）"
+    );
+}
+
+// ---------- M7-F-4a：工具栏目录里补的四条命令 ----------
+// 四条都只是"命令 → 取哪一段"的差别：选区 / 光标语句的取舍在 `editor_run`，这里钉住
+// 命令标签确实接到了那条路上（标签拼错就会退回 `Ran::Unrouted`，一条都不会提交）。
+
+/// 选中整篇（光标被内核放到选区尾端），然后按「执行选区」
+fn select_everything(
+    gateway: &Rc<AppEditorGateway>,
+    key: &DocKey,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
+    // 顺序必须"先光标后选区"：内核的 `set_cursor_position` 会清掉选区，反过来选区就没了
+    cx.update(|window, cx| gateway.reveal(key, 1, 0, window, cx))
+        .expect("定位第二行");
+    let view = gateway.view_of(key).expect("面板已挂");
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.body()
+                .update(cx, |body, cx| body.select_range(0, 20, cx));
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_explicit_selection_command_takes_only_the_selection(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    select_everything(&gateway, &key, cx);
+    press(&gateway, &key, "run.execute-selection", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(request.code(), "select 1;\nselect 2;", "选区就是提交内容");
+    assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
+    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只提交一条");
+}
+
+#[gpui_kit::test]
+fn execute_current_ignores_the_selection_and_runs_the_caret_statement(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    // 同一份夹具里选区覆盖整篇：主执行会吃选区，显式「执行当前语句」必须不吃
+    select_everything(&gateway, &key, cx);
+    press(&gateway, &key, "run.execute", cx);
+    assert_eq!(
+        last_submitted(&exec).code(),
+        "select 1;\nselect 2;",
+        "夹具前提：主执行走选区"
+    );
+    press(&gateway, &key, "run.execute-current", cx);
+    assert_eq!(
+        last_submitted(&exec).code(),
+        "select 2",
+        "光标在文末（选区尾端）：只跑光标那条语句，选区不参与"
+    );
+}
+
+#[gpui_kit::test]
+fn the_selection_command_is_refused_when_nothing_is_selected(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute-selection", cx);
+
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "没有选区就不提交：显式命令不回退到光标语句"
+    );
+}
+
+#[gpui_kit::test]
+fn execute_new_set_uses_the_main_target_and_lands_in_a_new_set(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    // 光标在文首、无选区：取段口径与主执行一致（第一条语句）
+    press(&gateway, &key, "run.execute-new-set", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(request.code(), "select 1", "取段同主执行：光标所在语句");
+    assert_eq!(
+        request.placement(),
+        editor_model::result::Placement::NewSet,
+        "落新结果集"
+    );
+    assert_eq!(request.document().as_str(), key.as_str(), "归属不能错");
+}
+
+
+/// 执行计划：前缀是**方言的函数**，取段仍与主执行一致；结果落新结果集与原结果并排看
+#[gpui_kit::test]
+fn explain_wraps_the_statement_with_the_dialect_prefix(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot_with_dialect(cx, exec.clone(), "duckdb");
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.explain", cx);
+
+    let request = last_submitted(&exec);
+    assert_eq!(
+        request.code(),
+        "EXPLAIN select 1",
+        "光标在文首：取第一条语句，前面加方言前缀"
+    );
+    assert_eq!(
+        request.placement(),
+        editor_model::result::Placement::NewSet,
+        "计划落新结果集：与上一条普通结果并排比对才有用"
+    );
+    assert_eq!(exec.submitted.lock().expect("锁没坏").len(), 1, "只提交一条");
+}
+
+/// 本刀不覆盖的方言（MSSQL / Oracle 要多条下发，超出「前缀 + 语句」的形态）必须**明确拒绝**：
+/// 不拼一条必然报错的 SQL，也不假装成功
+#[gpui_kit::test]
+fn explain_is_refused_for_a_dialect_out_of_scope(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot_with_dialect(cx, exec.clone(), "mssql");
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.explain", cx);
+
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "方言不支持时不许下发任何东西"
+    );
 }
 
 #[gpui_kit::test]
@@ -2262,5 +3119,64 @@ fn the_second_tick_skips_an_unchanged_document(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn the_tx_switch_begins_then_commits_on_the_bound_connection(cx: &mut TestAppContext) {
+    // 刀 9：同一颗按钮两态——第一次点 = BEGIN，第二次点 = COMMIT；
+    // 开关态回写到会话快照（状态栏 TX 段 / 工具栏「事务」格都读它）。
+    let exec = Arc::new(FakeExec::default());
+    let txn = Arc::new(TxnPort::new());
+    let connection: Arc<dyn ConnectionPort> = txn.clone();
+    let (gateway, cx) = boot_with_connection(cx, exec.clone(), connection);
+    let key: DocKey = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
 
+    // 第一次：不在事务里 → BEGIN
+    press(&gateway, &key, "sql.tx", cx);
+    // 事务态回写放在 `window.defer`（命令分发退栈后才改会话快照，见 `run_command` 注释）
+    cx.run_until_parked();
+    assert_eq!(
+        *txn.calls.borrow(),
+        vec!["begin"],
+        "第一次点必须是 BEGIN（不是切 autocommit）"
+    );
+    assert!(
+        cx.update(|_, cx| {
+            gateway
+                .view_of(&key)
+                .expect("面板在")
+                .read(cx)
+                .panel()
+                .session()
+                .in_transaction()
+        }),
+        "BEGIN 成功后视图会话要亮起来（状态栏 TX 段 / 工具栏开关态读它）"
+    );
+    assert!(
+        exec.submitted.lock().expect("锁没坏").is_empty(),
+        "事务开关不提交 SQL 执行"
+    );
 
+    // 第二次：已在事务里 → COMMIT
+    press(&gateway, &key, "sql.tx", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        *txn.calls.borrow(),
+        vec!["begin", "commit"],
+        "第二次点必须是 COMMIT"
+    );
+    assert!(
+        !cx.update(|_, cx| {
+            gateway
+                .view_of(&key)
+                .expect("面板在")
+                .read(cx)
+                .panel()
+                .session()
+                .in_transaction()
+        }),
+        "COMMIT 成功后开关态回落"
+    );
+}

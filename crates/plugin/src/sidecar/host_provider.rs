@@ -283,7 +283,6 @@ impl HostApiProvider for DefaultHostProvider {
             remote = %format!("{}:{}", params.remote_host, params.remote_port),
             local_port = result.local_port,
             session_ref = %result.session_ref,
-            idle_secs = params.idle_secs,
             "插件通过 host.ssh.open_tunnel 申请隧道"
         );
         Ok(result)
@@ -1175,7 +1174,6 @@ mod tests {
             remote_host: "127.0.0.1".into(),
             remote_port: 5432,
             local_port: None,
-            idle_secs: 600,
         }
     }
 

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::table::{TableDelegate as _, TableEvent, TableState};
 use gpui_kit::Focusable as _;
@@ -720,33 +721,45 @@ impl ResultPanel {
             state.set_value("", window, inner);
             state.set_placeholder(hint, window, inner);
         });
+        // 【弹层迁移刀 4】挂窗口级 `Dialog`，再把焦点交给输入框（实体开窗前就存在）
+        self.open_goto_column_dialog(window, cx);
         let handle = self.goto_column_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
         true
     }
 
-    /// 关掉跳列浮层（取消 / Esc / ✕）：只收开关与错误，不动结果集，**焦点回网格**
+    /// 关掉跳列对话框（取消 / Esc / ✕）：只收开关与错误，不动结果集，**焦点回网格**
     /// （否则焦点留在已隐藏的输入框上，网格键位全部失效——与 `row_jump_focus` 同一条坑）。
+    ///
+    /// 【弹层迁移刀 4】标志先收，窗口层随后收（`close_dialog` 关最上层，叠放假设见任务书 §6）；
+    /// ✕ / `ESC` 走组件的 `on_close`，那条路径里也回焦点（见 `open_goto_column_dialog`）。
     pub fn close_goto_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.goto_column_open {
             return;
         }
         self.goto_column_open = false;
         self.goto_column_error = None;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         let handle = self.grid.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
     }
 
-    /// 提交跳列（输入框 `ENTER`）：解析 → 命中就跳并收浮层；没命中就把原因留在
-    /// 输入框下面，**浮层不关**（DBeaver 弹错后仍留在同一对话框，用户可以改了再试）。
+    /// 提交跳列（输入框 `ENTER`）：解析 → 命中就跳并收对话框；没命中就把原因留在
+    /// 输入框下面，**对话框不关**（DBeaver 弹错后仍留在同一对话框，用户可以改了再试）。
     pub fn submit_goto_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.goto_column_input.read(cx).value().to_string();
         match self.goto_column_target(&text, cx) {
             Ok(data_col) => {
                 self.goto_column_open = false;
                 self.goto_column_error = None;
+                // 【弹层迁移刀 4】命中即收层，再跳（关层后焦点回网格，跳转本身也要网格焦点）
+                if window.has_active_dialog(cx) {
+                    window.close_dialog(cx);
+                }
                 self.goto_column(data_col, cx);
                 let handle = self.grid.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
@@ -1404,14 +1417,24 @@ impl ResultPanel {
         self.sql_dialog_open = true;
         // 复用同一浮层的另一场景（生成 DDL）可能改过标题，这里恢复成「原始 SQL」
         self.sql_dialog_title = None;
+        // 【弹层迁移刀 7】挂窗口级 `Dialog`（只读 `Textarea` 实体已在上面就绪）
+        self.open_sql_preview_dialog(window, cx);
         cx.notify();
     }
 
-    /// 【2026-10-28 微调】关闭 SQL 预览弹窗（✕ 按钮 / Esc 触发）
-    pub fn close_sql_dialog(&mut self, cx: &mut Context<Self>) {
-        self.sql_dialog_open = false;
-        self.sql_dialog_title = None;
-        cx.notify();
+    /// 【2026-10-28 微调】关闭 SQL 预览对话框（✕ / `ESC` / 面板 `ESC` 三条路径共同的出口）
+    ///
+    /// 【弹层迁移刀 7】先收标志再 `close_dialog`（`has_active_dialog` 守卫）；
+    /// ✕ / `ESC` 走组件 `on_close`，那条路径也收标志（见 `open_sql_preview_dialog`）。
+    pub fn close_sql_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sql_dialog_open {
+            self.sql_dialog_open = false;
+            self.sql_dialog_title = None;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            cx.notify();
+        }
     }
 
     /// 【对象格浮层】开 / 关筛选框第 1 格点开的非模态浮层（目标态，不是翻转）
@@ -1493,6 +1516,9 @@ impl ResultPanel {
     ///
     /// 间隔为 0（从未配置，`RefreshSettings.java:26`）时输入框留空：比填 "0" 更贴近
     /// 「没有值」，确定时空/非法都保持原间隔（见 [`crate::auto_refresh::parse_interval_secs`]）。
+    ///
+    /// 【弹层迁移刀 3】落地面换成窗口级 `Dialog`：回填 → 开层 → 交焦点（层由组件自己
+    /// 持焦点陷阱，输入框是它的子元素，后交焦点不会被抢回）。
     pub fn open_auto_refresh_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = if self.auto_refresh_interval_secs > 0 {
             self.auto_refresh_interval_secs.to_string()
@@ -1501,18 +1527,24 @@ impl ResultPanel {
         };
         let input = self.auto_refresh_interval_input.clone();
         input.update(cx, |state, cx| state.set_value(text, window, cx));
-        input.update(cx, |state, cx| state.focus(window, cx));
         self.auto_refresh_dialog_open = true;
+        self.open_auto_refresh_config_dialog(window, cx);
+        input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
     /// 关掉对话框（取消 / Esc / ✕）：什么都不改（真值 `dialog.open() != OK` 时直接返回，
     /// `:188`）。
-    pub fn close_auto_refresh_config(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// 【弹层迁移刀 3】标志与窗口层一起收（`close_dialog` 关最上层，叠放假设见任务书 §6）。
+    pub fn close_auto_refresh_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.auto_refresh_dialog_open {
             return;
         }
         self.auto_refresh_dialog_open = false;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         cx.notify();
     }
 
@@ -1532,11 +1564,17 @@ impl ResultPanel {
     /// 解析失败（空 / 0 / 非数字）→ **保持当前间隔**：真值那个 `Spinner` 物理上输不进这些值，
     /// 本仓用普通输入框，按「非法输入不生效」兜底；但照真值**照样开启**
     /// （`enableAutoRefresh(true)` 是无条件动作）。
-    pub fn apply_auto_refresh_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn apply_auto_refresh_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.auto_refresh_interval_input.read(cx).value().to_string();
         let interval =
             crate::auto_refresh::parse_interval_secs(&text).unwrap_or(self.auto_refresh_interval_secs);
-        self.auto_refresh_dialog_open = false;
+        // 【弹层迁移刀 3】确定 = 关层 + 应用：先收标志再关窗（与 close_auto_refresh_config 同口径）
+        if self.auto_refresh_dialog_open {
+            self.auto_refresh_dialog_open = false;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+        }
         self.set_auto_refresh(true, interval, cx);
         cx.notify();
     }
@@ -1554,21 +1592,32 @@ impl ResultPanel {
     /// 问才调这里。所以本方法只置标志，不再做一遍判定——两处真值表迟早会分叉。
     ///
     /// 不开 `filter_settings_open` 那类「回填输入框 + 交焦点」的活：浮层只有两颗
-    /// 按钮，没有输入源，`&mut Window` 不是必需品（与 SQL 预览同一签名）。
-    pub fn open_fetch_all_confirm(&mut self, cx: &mut Context<Self>) {
+    /// 按钮，没有输入源。
+    ///
+    /// 【弹层迁移第 1 刀】落地面换成窗口级 `Dialog`（`open_fetch_all_confirm_dialog`），
+    /// 所以这里要 `&mut Window`：`open_dialog` 必须挂到窗口层才画得出来。
+    pub fn open_fetch_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.fetch_all_confirm_open {
             return;
         }
         self.fetch_all_confirm_open = true;
+        self.open_fetch_all_confirm_dialog(window, cx);
         cx.notify();
     }
 
-    /// 【第 72 批】关掉确认浮层（取消 / Esc / ✕）：只收标志，不动结果集
-    pub fn close_fetch_all_confirm(&mut self, cx: &mut Context<Self>) {
+    /// 【第 72 批】关掉确认浮层（取消 / Esc / ✕）：只收标志，不动结果集。
+    ///
+    /// 【弹层迁移第 1 刀】标志与窗口层要一起收：`Dialog` 不读标志，只认 `active_dialogs`。
+    /// `close_dialog` 关的是「最新一层未关闭的 dialog」——本模块弹层与其他 dialog 的
+    /// 叠放次序假设登记在任务书 §6（本模块六层彼此互斥，不会被别的弹层压在下面）。
+    pub fn close_fetch_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.fetch_all_confirm_open {
             return;
         }
         self.fetch_all_confirm_open = false;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         cx.notify();
     }
 
@@ -1661,6 +1710,8 @@ impl ResultPanel {
         }
         self.sql_dialog_title = Some(title);
         self.sql_dialog_open = true;
+        // 【弹层迁移刀 7】生成 DDL 与「原始 SQL」共用同一个窗口层
+        self.open_sql_preview_dialog(window, cx);
         cx.notify();
     }
 
@@ -1670,21 +1721,31 @@ impl ResultPanel {
     //   其中 Custom 页签是 `whereText` + `orderText` 两个自由文本框，应用时
     //   `setWhere` / `setOrder`（`FilterSettingsDialog.java:435/493-500`）。
 
-    /// 打开浮层：把**已生效**的自定义排序回填输入框（WHERE 一栏不在这里编辑——
-    /// 筛选框本体就是它的唯一输入源），并把焦点交给排序框。
+    /// 打开对话框：把**已生效**的自定义排序回填输入框（WHERE 一栏不在这里编辑——
+    /// 筛选框本体就是它的唯一输入源），并把焦点交给排序框，然后开窗口层。
     pub fn open_filter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.filter_order.clone();
         let input = self.filter_order_input.clone();
         input.update(cx, |state, cx| state.set_value(order, window, cx));
         input.update(cx, |state, cx| state.focus(window, cx));
         self.filter_settings_open = true;
+        // 【弹层迁移刀 6】挂窗口级 `Dialog`（排序输入框实体在构造期已就绪）
+        self.open_filter_settings_dialog(window, cx);
         cx.notify();
     }
 
-    /// 关闭浮层：丢弃草稿（不改任何已生效状态；重新打开会按已生效值回填）
-    pub fn close_filter_settings(&mut self, cx: &mut Context<Self>) {
-        self.filter_settings_open = false;
-        cx.notify();
+    /// 关闭对话框：丢弃草稿（不改任何已生效状态；重新打开会按已生效值回填）
+    ///
+    /// 【弹层迁移刀 6】先收标志再 `close_dialog`（`has_active_dialog` 守卫）；
+    /// `✕` / `ESC` 走组件 `on_close`，那条路径也收标志（见 `open_filter_settings_dialog`）。
+    pub fn close_filter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_settings_open {
+            self.filter_settings_open = false;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            cx.notify();
+        }
     }
 
     /// 【第 81 批】`ESC` 收起当前打开的浮层：一次只关**最上面**那个（`render` 的最后挂载
@@ -1704,16 +1765,16 @@ impl ResultPanel {
         if self.goto_column_open {
             self.close_goto_column(window, cx);
         } else if self.fetch_all_confirm_open {
-            self.close_fetch_all_confirm(cx);
+            self.close_fetch_all_confirm(window, cx);
         } else if self.filter_settings_open {
-            self.close_filter_settings(cx);
+            self.close_filter_settings(window, cx);
         } else if self.auto_refresh_dialog_open {
-            self.close_auto_refresh_config(cx);
+            self.close_auto_refresh_config(window, cx);
         } else if self.copy_names_dialog.is_some() {
-            // 【复制列名】「选项」浮层：`ESC` = 取消（不写剪贴板，真值 `!= OK_ID` 直接 return）
-            self.close_copy_names_options(cx);
+            // 【复制列名】「选项」对话框：`ESC` = 取消（不写剪贴板，真值 `!= OK_ID` 直接 return）
+            self.close_copy_names_options(window, cx);
         } else if self.sql_dialog_open {
-            self.close_sql_dialog(cx);
+            self.close_sql_dialog(window, cx);
         } else {
             return false;
         }
@@ -1762,7 +1823,7 @@ impl ResultPanel {
 
     /// 应用：读出排序草稿 → 入队 [`ResultRequest::ApplyFilterSettings`]
     /// （WHERE 取筛选框当前文本，重查由宿主完成——面板不持有执行能力）
-    pub fn apply_filter_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn apply_filter_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let order = self
             .filter_order_input
             .read(cx)
@@ -1771,6 +1832,10 @@ impl ResultPanel {
             .to_string();
         self.filter_order = order.clone();
         self.filter_settings_open = false;
+        // 【弹层迁移刀 6】应用即关层（标志已先收，`on_close` 不会重复处理）
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         self.queue.request(
             ResultRequest::ApplyFilterSettings {
                 where_text: self.filter_text.trim().to_string(),
@@ -2157,13 +2222,51 @@ impl ResultPanel {
         self.column_header_extra
     }
 
+    /// 【视觉自研】同步网格外观两项（斑马线 / 密度档）。
+    ///
+    /// 与 [`Self::set_column_header_extra`] 同一条分工：面板留一份权威值、同时写进网格
+    /// delegate，并让网格重绘。渲染处每帧从 delegate 读（`grid/status.rs::render`），
+    /// 组件侧重渲染不需要重建 `TableState`（`DataTable` 每帧覆盖 options）——
+    /// 所以选中 / 滚动 / 列宽都不受影响。
+    pub fn set_grid_appearance(
+        &mut self,
+        zebra: bool,
+        rules: bool,
+        density: workbench_shell::result_style::GridDensity,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid_zebra = zebra;
+        self.grid_rules = rules;
+        self.grid_density = density;
+        self.grid.update(cx, |state, cx| {
+            state
+                .delegate_mut()
+                .set_grid_appearance(zebra, rules, density);
+            state.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    /// 当前网格外观（宿主落盘 / 面板内读用；出厂三项 `true, true, Normal`）。
+    pub fn grid_appearance(
+        &self,
+    ) -> (
+        bool,
+        bool,
+        workbench_shell::result_style::GridDensity,
+    ) {
+        (self.grid_zebra, self.grid_rules, self.grid_density)
+    }
+
     /// 【类型样式】同步全局偏好（数字格式 / NULL 占位 / 布尔映射 / 按族对齐与前景色）。
     ///
     /// host 构造时（`settings.result_panel.type_style()`）与 workbench 设置变更钩子
     /// （设置页改动 → 遍历 editor_hosts → 本方法）都会调用；面板再把偏好推给 delegate，
     /// 由 delegate 的 `render_td` / `render_th` 消费——不经过 `set_data`，不会丢。
     /// 【结果集 #296】宿主注入持久化的列序（重启恢复；空 = 默认序）。
-    /// 只在文档重开时调用一次，换结果集不清空（列名匹配由 `apply_column_order` 做）。
+    /// 只在文档重开时调用一次，换结果集不清空（列名匹配由 delegate 的
+    /// [`crate::grid::ResultGridDelegate::set_display_order`] 在每次 sync 做——
+    /// 只立视图映射，不动数据）。
     pub fn set_column_order(&mut self, order: Vec<String>) {
         self.column_order = order;
     }
@@ -2203,16 +2306,6 @@ impl ResultPanel {
     /// 【列布局落盘】注入持久化冻结列（会话恢复时宿主调）
     pub fn set_column_frozen(&mut self, frozen: Vec<String>) {
         self.column_frozen = frozen;
-    }
-
-    /// 【结果集 #296】按持久化列名序重排一份新结果的列与行（列名匹配，未匹配列
-    /// 保持数据序附加在末尾——用户拖过的列还在就保持，新列不猜）。
-    pub(crate) fn apply_column_order(
-        &self,
-        columns: Vec<String>,
-        rows: Vec<Vec<String>>,
-    ) -> (Vec<String>, Vec<Vec<String>>) {
-        reorder_by(&self.column_order, columns, rows)
     }
 
     pub fn set_type_style(&mut self, prefs: TypeStylePrefs, cx: &mut Context<Self>) {
@@ -2765,6 +2858,8 @@ impl ResultPanel {
         if crate::copy_names::copy_names_needs_dialog(count) {
             self.fill_copy_names_inputs(window, cx);
             self.copy_names_dialog = Some(crate::panel::data::CopyNamesDialog { names: picked });
+            // 【弹层迁移刀 5】挂窗口级 `Dialog`（输入框实体已在构造期就绪）
+            self.open_copy_names_options_dialog(window, cx);
             cx.notify();
             return Ok(crate::copy_names::CopyColumnNamesOutcome::Options(count));
         }
@@ -2794,10 +2889,13 @@ impl ResultPanel {
         }
     }
 
-    /// 【复制列名】「选项」浮层「确定」：读三行输入框（显示串 → `unescape` 还原成真值）
-    /// → 用列分隔符拼文本 → 写剪贴板 → 记忆样式 → 关闭
+    /// 【复制列名】「选项」对话框「确定」：读三行输入框（显示串 → `unescape` 还原成真值）
+    /// → 用列分隔符拼文本 → 写剪贴板 → 记忆样式 → 关层
     /// （真值 `ResultSetHandlerCopySpecial.okPressed:177-186` + `ResultSetHandlerMain:359-374`）
-    pub fn apply_copy_names_options(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// 【弹层迁移刀 5】先 `take()` 收掉缓存（`on_close` 见缓存已空就不再重复收），再写剪贴板，
+    /// 最后关窗口层；写剪贴板与关层的次序不影响语义（两者互不依赖）。
+    pub fn apply_copy_names_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.copy_names_dialog.take() else {
             return;
         };
@@ -2816,13 +2914,22 @@ impl ResultPanel {
             crate::copy_names::join_column_names(&dialog.names, &settings.column_delimiter);
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         self.copy_names_settings = settings;
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
         cx.notify();
     }
 
-    /// 【复制列名】「选项」浮层「取消」/ `ESC`：不写剪贴板、不改记忆的样式
+    /// 【复制列名】「选项」对话框「取消」/ `ESC` / ✕：不写剪贴板、不改记忆的样式
     /// （真值 `open() != IDialogConstants.OK_ID` → 直接 return，`:353-355`）
-    pub fn close_copy_names_options(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// 【弹层迁移刀 5】标志（`copy_names_dialog`）与窗口层一起收；✕ / `ESC` 走组件 `on_close`，
+    /// 那条路径也 `take()` 缓存（见 `open_copy_names_options_dialog`）。
+    pub fn close_copy_names_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.copy_names_dialog.take().is_some() {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
             cx.notify();
         }
     }
@@ -3680,76 +3787,4 @@ pub(crate) fn state_label(sql: &str) -> String {
     let mut out: String = flat.chars().take(MAX).collect();
     out.push('…');
     out
-}
-
-/// 【结果集 #296】按持久化列名序重排一份新结果的列与行（纯函数，测试直接覆盖）：
-/// 列名匹配（保留持久化序），未匹配列按数据序附加末尾——用户拖过的列还在就保持，
-/// 新列不猜。空 `order` = 默认序，原样直通。
-/// 持久化列序折算成**置换**：`perm[i]` = 重排后第 `i` 列在原列里是第几列
-///
-/// 与 [`reorder_by`] 同一套匹配口径（列名匹配 / 重复名只认第一次出现 / 未匹配列按数据序
-/// 收到末尾）。`order` 为空 = 恒等。列序重排会同时搬 `rows` 的格子，**NULL 位图的列维
-/// 也必须跟着搬**（[`shared::NullBits::permute_columns`]），否则第 2 列的真值会算到第 1 列。
-pub(crate) fn order_perm(order: &[String], columns: &[String]) -> Vec<usize> {
-    if order.is_empty() {
-        return (0..columns.len()).collect();
-    }
-    let mut ordered: Vec<&String> = Vec::new();
-    for column in order {
-        if columns.contains(column) && !ordered.iter().any(|c| *c == column) {
-            ordered.push(column);
-        }
-    }
-    let mut perm: Vec<usize> = ordered
-        .iter()
-        .filter_map(|column| columns.iter().position(|c| c == *column))
-        .collect();
-    for (at, column) in columns.iter().enumerate() {
-        if !order.contains(column) {
-            perm.push(at);
-        }
-    }
-    perm
-}
-
-pub(crate) fn reorder_by(
-    order: &[String],
-    columns: Vec<String>,
-    rows: Vec<Vec<String>>,
-) -> (Vec<String>, Vec<Vec<String>>) {
-    if order.is_empty() {
-        return (columns, rows);
-    }
-    // 先按持久化序收集匹配列（重复列名只取第一个出现；去重防双写）
-    let mut ordered: Vec<String> = Vec::new();
-    for column in order {
-        if columns.contains(column) && !ordered.contains(column) {
-            ordered.push(column.clone());
-        }
-    }
-    // 未匹配列按数据序附加末尾（新列不猜位置）
-    let leftover: Vec<String> = columns
-        .iter()
-        .filter(|c| !order.contains(*c))
-        .cloned()
-        .collect();
-    ordered.extend(leftover);
-    // 行按同序重排（行宽与列数不符时原样保留——不猜形状）
-    let row_len = columns.len();
-    let mut perm: Vec<usize> = Vec::with_capacity(row_len);
-    for column in &ordered {
-        if let Some(at) = columns.iter().position(|c| c == column) {
-            perm.push(at);
-        }
-    }
-    let rows = rows
-        .into_iter()
-        .map(|row| {
-            if row.len() != row_len {
-                return row;
-            }
-            perm.iter().map(|at| row[*at].clone()).collect()
-        })
-        .collect();
-    (ordered, rows)
 }

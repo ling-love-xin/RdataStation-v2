@@ -1,23 +1,201 @@
+use sqlglot_rust::Dialect;
+
 use super::builder;
 use super::formatter;
 use super::parser;
 use super::split;
 use super::transpiler;
 
-/// SQL 方言枚举
+/// SQL 方言（A2：对外只暴露 18 项 —— `Ansi` + 上游官方 17）
+///
+/// 社区 12 项（Doris / Dremio / Drill / Druid / Exasol / Fabric / Materialize /
+/// Prql / RisingWave / SingleStore / Tableau / Teradata）**不在这个枚举里**：
+/// 选择器由 [`Self::community`] 拿到 `(slug, label)` 置灰展示。要真正启用某个社区
+/// 方言，前置是上游把它升到官方档（`Dialect::support_level`），本 crate 随之补
+/// [`Self::inner`] 的映射——不能只往枚举里加一个变体就算"支持了"。
+///
+/// **唯一真相源**：`from_name` / `name` / `label` / `all` / `community` / `inner`
+/// 都只在本文件写一份。历史上 4 个模块各自维护了一份同构 `match`，每加一个方言
+/// 就得记着改 4 处，漏一处就是"某个方言悄悄变成不支持"。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SqlDialect {
     Ansi,
-    Mysql,
-    Postgres,
-    Sqlite,
-    Duckdb,
-    MsSQL,
-    Oracle,
-    Snowflake,
+    Athena,
     BigQuery,
+    ClickHouse,
+    Databricks,
+    Duckdb,
+    Hive,
+    Mysql,
+    Oracle,
+    Postgres,
+    Presto,
     Redshift,
+    Snowflake,
+    Spark,
+    Sqlite,
+    StarRocks,
+    Trino,
+    MsSQL,
+}
+
+impl SqlDialect {
+    /// 连接端给的方言名（小写）→ 枚举；未知名回 `None`
+    ///
+    /// 命名口径与 `serde` 的 `rename_all = "lowercase"` 一致（`MsSQL` ↔ `mssql`），
+    /// 也是 `explain_sql` / `transpile_with_report` 等函数接受的那套名字。**调用方不得
+    /// 自己写一份 match**：方言名 ↔ 枚举的唯一真相源在这里，否则两边一旦不同步，
+    /// 表现就是"某个方言悄悄变成不支持"。
+    ///
+    /// 只认小写下划线 slug，不做大小写折叠与别名猜测：驱动端口给的就是这套小写名
+    /// （`postgres` / `mssql` …），放宽反而会把 `PostgreSQL` 这类展示名混进解析路径。
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ansi" => Some(Self::Ansi),
+            "athena" => Some(Self::Athena),
+            "bigquery" => Some(Self::BigQuery),
+            "clickhouse" => Some(Self::ClickHouse),
+            "databricks" => Some(Self::Databricks),
+            "duckdb" => Some(Self::Duckdb),
+            "hive" => Some(Self::Hive),
+            "mysql" => Some(Self::Mysql),
+            "oracle" => Some(Self::Oracle),
+            "postgres" => Some(Self::Postgres),
+            "presto" => Some(Self::Presto),
+            "redshift" => Some(Self::Redshift),
+            "snowflake" => Some(Self::Snowflake),
+            "spark" => Some(Self::Spark),
+            "sqlite" => Some(Self::Sqlite),
+            "starrocks" => Some(Self::StarRocks),
+            "trino" => Some(Self::Trino),
+            "mssql" => Some(Self::MsSQL),
+            _ => None,
+        }
+    }
+
+    /// 反向：[`Self::from_name`] 的同口径名字（serde / 便携层 / 日志用）
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ansi => "ansi",
+            Self::Athena => "athena",
+            Self::BigQuery => "bigquery",
+            Self::ClickHouse => "clickhouse",
+            Self::Databricks => "databricks",
+            Self::Duckdb => "duckdb",
+            Self::Hive => "hive",
+            Self::Mysql => "mysql",
+            Self::Oracle => "oracle",
+            Self::Postgres => "postgres",
+            Self::Presto => "presto",
+            Self::Redshift => "redshift",
+            Self::Snowflake => "snowflake",
+            Self::Spark => "spark",
+            Self::Sqlite => "sqlite",
+            Self::StarRocks => "starrocks",
+            Self::Trino => "trino",
+            Self::MsSQL => "mssql",
+        }
+    }
+
+    /// 展示名（状态栏 / 选择器 / 转译菜单共用一份）
+    ///
+    /// 与上游 `Dialect` 的 `Display` 只差两处，均为产品口径：`Ansi` 叫「标准 SQL」
+    /// （不是 `ANSI SQL`），`MsSQL` 叫「SQL Server」（不是 `T-SQL`）。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ansi => "标准 SQL",
+            Self::Athena => "Athena",
+            Self::BigQuery => "BigQuery",
+            Self::ClickHouse => "ClickHouse",
+            Self::Databricks => "Databricks",
+            Self::Duckdb => "DuckDB",
+            Self::Hive => "Hive",
+            Self::Mysql => "MySQL",
+            Self::Oracle => "Oracle",
+            Self::Postgres => "PostgreSQL",
+            Self::Presto => "Presto",
+            Self::Redshift => "Redshift",
+            Self::Snowflake => "Snowflake",
+            Self::Spark => "Spark",
+            Self::Sqlite => "SQLite",
+            Self::StarRocks => "StarRocks",
+            Self::Trino => "Trino",
+            Self::MsSQL => "SQL Server",
+        }
+    }
+
+    /// 全部**可选**方言（18）。顺序即菜单顺序：常用库在前，「标准 SQL」收尾
+    pub const ALL: &[SqlDialect] = &[
+        Self::Postgres,
+        Self::Mysql,
+        Self::Sqlite,
+        Self::Duckdb,
+        Self::MsSQL,
+        Self::Oracle,
+        Self::Snowflake,
+        Self::BigQuery,
+        Self::Redshift,
+        Self::ClickHouse,
+        Self::Hive,
+        Self::Presto,
+        Self::Trino,
+        Self::Spark,
+        Self::Databricks,
+        Self::Athena,
+        Self::StarRocks,
+        Self::Ansi,
+    ];
+
+    /// [`Self::ALL`] 的函数形式（常量位置用 `ALL`，遍历用这个）
+    pub fn all() -> &'static [SqlDialect] {
+        Self::ALL
+    }
+
+    /// 社区方言（12），只给选择器置灰展示：`(slug, label)`
+    ///
+    /// 不进 `SqlDialect` 的理由是「可选集合」与「上游支持集合」不是一回事：这 12 项
+    /// 上游能解析，但我们既没有对应驱动、转译目标也不承诺，摆成可选等于承诺。
+    pub fn community() -> &'static [(&'static str, &'static str)] {
+        &[
+            ("doris", "Doris"),
+            ("dremio", "Dremio"),
+            ("drill", "Drill"),
+            ("druid", "Druid"),
+            ("exasol", "Exasol"),
+            ("fabric", "Fabric"),
+            ("materialize", "Materialize"),
+            ("prql", "PRQL"),
+            ("risingwave", "RisingWave"),
+            ("singlestore", "SingleStore"),
+            ("tableau", "Tableau"),
+            ("teradata", "Teradata"),
+        ]
+    }
+
+    /// 到 sqlglot 方言 —— **全 crate 唯一映射**（`refs::to_inner_dialect` 是它的薄委托）
+    pub(crate) fn inner(self) -> Dialect {
+        match self {
+            Self::Ansi => Dialect::Ansi,
+            Self::Athena => Dialect::Athena,
+            Self::BigQuery => Dialect::BigQuery,
+            Self::ClickHouse => Dialect::ClickHouse,
+            Self::Databricks => Dialect::Databricks,
+            Self::Duckdb => Dialect::DuckDb,
+            Self::Hive => Dialect::Hive,
+            Self::Mysql => Dialect::Mysql,
+            Self::Oracle => Dialect::Oracle,
+            Self::Postgres => Dialect::Postgres,
+            Self::Presto => Dialect::Presto,
+            Self::Redshift => Dialect::Redshift,
+            Self::Snowflake => Dialect::Snowflake,
+            Self::Spark => Dialect::Spark,
+            Self::Sqlite => Dialect::Sqlite,
+            Self::StarRocks => Dialect::StarRocks,
+            Self::Trino => Dialect::Trino,
+            Self::MsSQL => Dialect::Tsql,
+        }
+    }
 }
 
 /// SQL 语句类型（智能路由用）
@@ -279,5 +457,73 @@ impl SqlEngine {
     pub fn parse_ddl(_sql: &str, _dialect: SqlDialect) -> DdlInfo {
         tracing::warn!("DDL parser not yet implemented, returning empty DdlInfo");
         DdlInfo::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 安全模式：**不通配导入**
+    use super::SqlDialect;
+
+    #[test]
+    fn every_variant_round_trips_through_its_name() {
+        for dialect in SqlDialect::all() {
+            assert_eq!(
+                SqlDialect::from_name(dialect.name()),
+                Some(*dialect),
+                "{dialect:?} 的名字与反解不同步"
+            );
+        }
+    }
+
+    #[test]
+    fn the_selectable_set_is_eighteen_and_unique() {
+        assert_eq!(SqlDialect::all().len(), 18);
+        for (index, dialect) in SqlDialect::all().iter().enumerate() {
+            for other in SqlDialect::all().iter().skip(index + 1) {
+                assert_ne!(dialect, other, "all() 里有重复项");
+                assert_ne!(dialect.label(), other.label(), "两个方言共用一个展示名");
+            }
+        }
+        // 「18 项」不是自称：每一项都得在上游官方档里
+        for dialect in SqlDialect::all() {
+            assert_eq!(
+                dialect.inner().support_level(),
+                "Official",
+                "{dialect:?} 不在上游官方档里"
+            );
+        }
+    }
+
+    #[test]
+    fn community_dialects_are_listed_but_not_selectable() {
+        let community = SqlDialect::community();
+        assert_eq!(community.len(), 12);
+        for (slug, label) in community {
+            assert!(!label.is_empty(), "{slug} 缺展示名");
+            assert_eq!(
+                SqlDialect::from_name(*slug),
+                None,
+                "{slug} 是社区方言，不该能被选中"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_or_differently_cased_names_are_refused() {
+        for name in [
+            "",
+            "PostgreSQL",
+            "Postgres",
+            "sql server",
+            "unknown",
+            "tsql",
+        ] {
+            assert_eq!(
+                SqlDialect::from_name(name),
+                None,
+                "{name:?} 不该被猜成某个方言"
+            );
+        }
     }
 }

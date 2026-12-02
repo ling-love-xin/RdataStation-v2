@@ -125,16 +125,12 @@ pub struct MockPreview {
 /// 转换，装配层（workbench 的 `services::mock_generator::flatten_preview`）曾各备一份私有副本。
 /// 视图层与工具层（预览工具）共用这一份，口径不会分叉。
 ///
-/// `read_preview` 只填 `batches`（`rows` 为空），取值必须经 `QueryResult::from_batches`。
+/// `read_preview` 只交付列式载荷，行值经 [`QueryResult::to_rows`] 统一取。
 ///
 /// 空值一律落成字符串 `"NULL"`（视图只显示它，不参与 SQL 构造——与 `build_insert` 的
 /// `Option` 值是两回事，不要串用）。
 pub fn flatten_preview(preview: &::shared::models::QueryResult) -> MockPreview {
-    let rows = ::shared::models::QueryResult::from_batches(
-        preview.columns.clone(),
-        preview.batches.clone(),
-    )
-    .rows;
+    let rows = preview.to_rows();
     MockPreview {
         columns: preview.columns.clone(),
         rows: rows

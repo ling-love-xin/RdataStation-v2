@@ -6,7 +6,9 @@
 // - 筛选设置应用 = WHERE + 自定义 ORDER BY 同一套；
 // - 历史导航 = 该状态的 SQL + 目标位置交回面板；
 // - 分析 / 引用行 = `NewSet`（原结果保留）；
-// - 分段取数 / 导出 / 行编辑 / 缺口项 = 原样交回（`Unrouted`），不在本层假装能翻。
+// - 取下一段 = 原查询 + `after_row` + `Append`；取全部 = 原查询 + `all` + `Replace`（刀 1b）；
+// - 取全部确认（AskFetchAll）/ 导出 / 行编辑 / 缺口项 = 原样交回（`Unrouted`），
+//   不在本层假装能翻（AskFetchAll 的弹层判定在宿主，见 `editor_result_actions`）。
 
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
@@ -199,34 +201,19 @@ fn navigate_history_to_stale_position_is_refused() {
 // ---------------- 分析 / 引用行 ----------------
 
 #[test]
-fn analysis_opens_a_new_result_set() {
+fn analysis_is_not_the_exec_channel_business() {
+    // 刀 10 起分析的归属是宿主 + 进程内 DuckDB 的桥接表（`editor_result_analysis`）。
+    // 有人绕开宿主直接把 `Analysis` 推到翻译层时，必须如实拒绝——不能拿源库连接去跑
+    // 一条引用 `tmp_q_` 的语句（源库上只会「表不存在」）。
     let item = entry("select 1", Some("c1"));
-    let (sql, placement, connection, _, show_sql) = run(plan(
+    let refused = plan(
         &ResultRequest::Analysis {
-            sql: "select count(*) from t".to_string(),
+            sql: "select count(*) as \"行数\" from {table}".to_string(),
         },
         Some(&item),
         &PanelFacts::default(),
-    ));
-    assert_eq!(sql, "select count(*) from t");
-    assert_eq!(placement, Placement::NewSet, "分析结果另起一份，原结果保留");
-    assert_eq!(connection.as_deref(), Some("c1"));
-    assert!(!show_sql);
-}
-
-#[test]
-fn analysis_with_empty_sql_is_refused() {
-    let item = entry("select 1", None);
-    assert!(matches!(
-        plan(
-            &ResultRequest::Analysis {
-                sql: "  ".to_string()
-            },
-            Some(&item),
-            &PanelFacts::default()
-        ),
-        Plan::Refused(_)
-    ));
+    );
+    assert!(matches!(refused, Plan::Refused(_)));
 }
 
 #[test]
@@ -338,19 +325,83 @@ fn pushdown_with_empty_needle_is_refused() {
     ));
 }
 
-// ---------------- 交回上层（不假装能翻） ----------------
+// ---------------- 取下一段 / 取全部（刀 1b） ----------------
 
 #[test]
-fn segmented_fetch_is_left_to_the_execution_layer() {
-    // 新执行契约没有「取下一段」形态（矩阵 §3-1）：这里的诚实结局是交回，而不是重跑整条 SQL
-    let item = entry("select 1", Some("c1"));
-    for request in [ResultRequest::FetchMore, ResultRequest::FetchAll, ResultRequest::AskFetchAll] {
-        assert_eq!(
-            plan(&request, Some(&item), &PanelFacts::default()),
-            Plan::Unrouted,
-            "{request:?} 属于执行通道扩展，不在翻译层"
-        );
+fn fetch_more_appends_the_next_page_from_loaded_rows() {
+    // 续取 = 原查询 + `after_row`(已加载行数) + `Append`（新段 move 并入当前那份）
+    let item = entry("select 1", Some("c1"))
+        .with_has_more(true); // 报过「还有一段」才许续取
+    match plan(&ResultRequest::FetchMore, Some(&item), &PanelFacts::default()) {
+        Plan::Run(run) => {
+            assert_eq!(run.sql, "select 1", "续取跑的就是原查询");
+            assert_eq!(run.placement, Placement::Append, "新段接在当前那份后面");
+            assert_eq!(
+                run.fetch.after_row, Some(1),
+                "after_row = 已加载行数（测试条目只有 1 行）"
+            );
+            assert!(!run.fetch.all, "取下一段不是取全部");
+            assert_eq!(run.connection.as_deref(), Some("c1"));
+            let notice = run.notice.expect("窗口重跑的取舍要如实说，不能装作游标稳定");
+            assert!(notice.contains("ORDER BY"), "{notice}");
+        }
+        other => panic!("期望可以提交，得到 {other:?}"),
     }
+}
+
+#[test]
+fn fetch_more_without_more_is_refused_not_rerun() {
+    // 没有下一段还按按钮：拒绝并说清，不白跑一遍窗口
+    let item = entry("select 1", Some("c1")); // has_more 缺省 false
+    let refusal = match plan(&ResultRequest::FetchMore, Some(&item), &PanelFacts::default()) {
+        Plan::Refused(text) => text,
+        other => panic!("期望拒绝，得到 {other:?}"),
+    };
+    assert!(refusal.contains("取完"), "{refusal}");
+}
+
+#[test]
+fn fetch_more_of_analysis_result_is_refused() {
+    // 分析结果是当时那份已抓行算出来的，续取拿不回它的源数据
+    let item = entry("select 1", Some("c1"))
+        .with_analysis(true)
+        .with_has_more(true);
+    assert!(matches!(
+        plan(&ResultRequest::FetchMore, Some(&item), &PanelFacts::default()),
+        Plan::Refused(_)
+    ));
+}
+
+#[test]
+fn fetch_all_reruns_everything_and_replaces_the_slot() {
+    // 取全部 = 从头取到底 + `Replace`：引擎口径是「取全部时 after_row 作废」，
+    // 接在已加载段后面（Append）会整段重行——落位必须是原位换掉
+    let item = entry("select 1", Some("c1")).with_has_more(true);
+    match plan(&ResultRequest::FetchAll, Some(&item), &PanelFacts::default()) {
+        Plan::Run(run) => {
+            assert_eq!(run.sql, "select 1");
+            assert_eq!(
+                run.placement, Placement::Replace,
+                "取全部从第 0 行取到底，Append 会整段重行"
+            );
+            assert!(run.fetch.all);
+            assert_eq!(run.fetch.after_row, None);
+            assert_eq!(run.connection.as_deref(), Some("c1"));
+        }
+        other => panic!("期望可以提交，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn ask_fetch_all_is_left_to_the_host_not_the_translator() {
+    // 「先问一声」是宿主的事（弹确认浮层读 `can_fetch_more`），不是一次执行：
+    // 就算漏到翻译层，诚实结局也是交回，而不是替用户决定取全部
+    let item = entry("select 1", Some("c1"));
+    assert_eq!(
+        plan(&ResultRequest::AskFetchAll, Some(&item), &PanelFacts::default()),
+        Plan::Unrouted,
+        "AskFetchAll 属宿主确认流程，不在翻译层"
+    );
 }
 
 // ---------------- 统计行数（CountRows） ----------------

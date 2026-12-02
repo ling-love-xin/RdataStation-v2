@@ -54,7 +54,7 @@ fn user_and_process_cannot_write_global_but_system_can() {
     let user = instance.ensure_session("doc:guard", "editor").unwrap();
     assert_eq!(user.role(), SessionRole::User);
     let read = user.run("SELECT * FROM rds_global.seed").unwrap();
-    assert_eq!(read.total_rows, 1);
+    assert_eq!(read.total_rows(), 1);
     let denied = user
         .run("INSERT INTO rds_global.seed VALUES (2)")
         .unwrap_err();

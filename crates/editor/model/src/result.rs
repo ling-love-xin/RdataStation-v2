@@ -1,5 +1,8 @@
 // 责任: 定义结果的三种形态（表格 / 流 / 富输出）与回执信封 Envelope；只描述"跑完得到了什么"，
 //       不含网格交互（复制、编辑、列宽归 result_panel）。
+// 不拆理由: 三种形态与 `Envelope` 是同一份 serde 契约（同一个 tag 家族），按形态拆文件会让"形态变体"
+//           与信封的标签对应关系跨文件维护；而 `CellValue` / `Column` / `ExecMeta` / `Placement` 又被
+//           三种形态共用，拆一次就要再切一份共享类型，多的只是跨文件往返。按契约边界留在一个文件里。
 //
 // 口径：
 // - 本层**不认识**任何引擎类型（`QueryData` / `FactFrame` / arrow 都不出现）：services 负责把驱动
@@ -56,62 +59,10 @@ impl ResultKind {
 
 /// 一个单元格的显示值
 ///
-/// 保留变体而不是统一成 `String`：网格靠变体决定对齐、NULL 的灰显与"这一列是不是数字"，
-/// 导出（CSV / 剪贴板）靠变体决定要不要加引号。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum CellValue {
-    /// 数据库 NULL（**与空串不同**：导出时是空字段，网格里是灰字）
-    Null,
-    /// 整数
-    Int(i64),
-    /// 浮点
-    Float(f64),
-    /// 布尔
-    Bool(bool),
-    /// 文本
-    Text(String),
-    /// 二进制（只记长度，内容留在驱动侧；网格显示 `(N 字节)`）
-    Bytes(usize),
-}
-
-impl CellValue {
-    /// 显示文本（导出与复制用同一份口径）
-    pub fn as_text(&self) -> String {
-        match self {
-            Self::Null => String::new(),
-            Self::Int(value) => value.to_string(),
-            Self::Float(value) => format_float(*value),
-            Self::Bool(value) => {
-                if *value {
-                    "true".to_string()
-                } else {
-                    "false".to_string()
-                }
-            }
-            Self::Text(text) => text.clone(),
-            Self::Bytes(len) => format!("({len} 字节)"),
-        }
-    }
-
-    /// 数值（网格右对齐的依据）：NULL 与文本都返回 `None`
-    pub fn is_numeric(&self) -> bool {
-        matches!(self, Self::Int(_) | Self::Float(_))
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-}
-
-/// 浮点显示：`1.0` 不该显示成 `1`（与数据库客户端一致），`NaN` / `inf` 原样
-fn format_float(value: f64) -> String {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e15 {
-        format!("{value:.1}")
-    } else {
-        value.to_string()
-    }
-}
+/// **定义已搬到 `rds-cell`**（只依赖 serde 的小 crate）：结果面板不得反向依赖编辑器，
+/// 两边要共用同一套格式化规则就只能把类型放在更低处。这里 `pub use` 保持公开面不变
+/// （`editor_model::result::CellValue` 照旧可用），显示口径也仍然只有一份。
+pub use cell::CellValue;
 
 /// 列定义：只带显示所需的两项（类型名来自驱动，不做类型归一）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +86,11 @@ impl Column {
     pub fn type_name(&self) -> &str {
         &self.type_name
     }
+
+    /// 拆出名字与类型（消费式）：两串都 move，调用方不再各 clone 一份
+    pub fn into_name_type(self) -> (String, String) {
+        (self.name, self.type_name)
+    }
 }
 
 /// 表格结果
@@ -144,6 +100,13 @@ pub struct TableData {
     rows: Vec<Vec<CellValue>>,
     /// 结果被截断（达到上限只取前 N 行）：状态栏必须说出来，不能假装这就是全部
     truncated: bool,
+    /// 本次取数**实际**生效的事实（`Default` = 没走取数通道 / 驱动没声明）
+    ///
+    /// 与 `truncated` 的分工：`truncated` 只说"结果不完整"，这里说"为什么、在哪一层停的"。
+    /// 由回执路径 `with_fetch` 补；`new` 恒为 `Unknown`，不得拿能力表声明值冒充。
+    /// 不参与序列化：它是**本次执行**的运行态事实，`TableData` 落盘/回放时不该带旧值。
+    #[serde(skip)]
+    fetch: FetchFacts,
 }
 
 impl TableData {
@@ -166,7 +129,27 @@ impl TableData {
             columns,
             rows,
             truncated,
+            fetch: FetchFacts::default(),
         })
+    }
+
+    /// 带上取数事实（回执路径在翻成表格后补；构造时恒为 `Unknown`）
+    pub fn with_fetch(mut self, fetch: FetchFacts) -> Self {
+        self.fetch = fetch;
+        self
+    }
+
+    /// 本次取数实际生效的事实（`Unknown` = 没走取数通道 / 驱动没声明）
+    pub fn fetch(&self) -> FetchFacts {
+        self.fetch
+    }
+
+    /// 拆解（消费式）：列 / 行 / 截断 / 取数事实全 move
+    ///
+    /// 行值里的 `Text` 堆缓冲随拆解转移到消费方，不再整集克隆；
+    /// 要留第二份时才用借用访问器（`columns` / `rows`）。
+    pub fn into_parts(self) -> (Vec<Column>, Vec<Vec<CellValue>>, bool, FetchFacts) {
+        (self.columns, self.rows, self.truncated, self.fetch)
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -365,6 +348,13 @@ pub enum Placement {
     Replace,
     /// 新开一份并切到它（「每次执行看新结果」）
     NewSet,
+    /// 新开一份并标记「本地二次分析」：跑在进程内 DuckDB 的桥接临时表上，不是源库重跑
+    ///
+    /// 与 [`Self::NewSet`] 的唯一差别是结果条目带 `analysis` 标记：这份结果的 SQL 里
+    /// `{table}` 指的是分析执行器当场建的那张 `tmp_q_` 表，刷新 / 取下一段 / 统计行数
+    /// 都跑不回来（`editor_result_exec::plan` 见到 `entry.analysis` 直接拒）。落位本身
+    /// 仍是「新开一份」——分析是从当前结果派生出来的第二份，不替换原结果。
+    Analysis,
     /// 接在选中那份后面（取下一段）
     Append,
     /// **不占结果槽**：只取回执里的一个数（`COUNT(*)` 的首格），登记为「这份结果实际多少行」
@@ -391,6 +381,9 @@ pub enum Placement {
     /// 也不改"最近一次回执是网格还是卡片"的判定。
     NoSet,
 }
+
+/// 本次取数实际生效的事实（定义在零依赖的 `exec-channel`，编辑器与结果集两侧共读）
+pub use exec_channel::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 
 /// 回执的伴随信息：结果本体之外，结果区 / 历史 / 状态栏要的那些
 ///
@@ -487,6 +480,14 @@ impl Envelope {
     /// 拆出结果本体（ui 要在 `match` 里拿 `&TableData` 时用；保留信封里的归属信息）
     pub fn into_outcome(self) -> Outcome {
         self.outcome
+    }
+
+    /// 拆解（消费式）：文档 / 耗时 / 结果本体 / 伴随信息，全 move 不 clone
+    ///
+    /// `handle` 是运行期路由凭据，落结果条目用不到，随拆解丢弃。
+    /// 调用方要拿走数据（不再需要信封）时用这个；只要归属信息时用借用访问器。
+    pub fn into_parts(self) -> (DocumentId, Option<u64>, Outcome, ExecMeta) {
+        (self.document, self.elapsed_ms, self.outcome, self.meta)
     }
 
     /// 状态栏一行：摘要 + 耗时（缺耗时就不写，不显示 "0 ms"）

@@ -83,7 +83,7 @@ pub const PYTHON_PROFILE: LangProfile = LangProfile {
     id: PYTHON,
     label: "Python",
     extensions: PYTHON_EXTENSIONS,
-    highlight: HighlightPlan::None,
+    highlight: HighlightPlan::TreeSitter { lang: "python" },
     // PEP 8：4 空格
     indent: IndentRules::new(4, false),
     completion: PYTHON_COMPLETION,

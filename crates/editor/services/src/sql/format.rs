@@ -22,7 +22,7 @@ use rds_sql::{
     SqlEngine,
 };
 
-use super::metadata::{dialect_for_driver, dialect_label};
+use super::metadata::dialect_for_driver;
 
 /// 设置页实时预览的固定示例（刻意覆盖全部旋钮的可见效果）
 pub const PREVIEW_SAMPLE_SQL: &str = "select u.id, u.name, o.total from users u join orders o on o.user_id = u.id where o.status = 'paid'; select count(*) from users";
@@ -201,18 +201,10 @@ pub fn map_offset(old: &str, new: &str, offset: usize) -> usize {
 }
 
 /// 可选的转译目标（顺序即菜单顺序：常用库在前，标准 SQL 收尾）
-pub const TARGETS: &[SqlDialect] = &[
-    SqlDialect::Postgres,
-    SqlDialect::Mysql,
-    SqlDialect::Sqlite,
-    SqlDialect::Duckdb,
-    SqlDialect::MsSQL,
-    SqlDialect::Oracle,
-    SqlDialect::Snowflake,
-    SqlDialect::BigQuery,
-    SqlDialect::Redshift,
-    SqlDialect::Ansi,
-];
+///
+/// 与方言选择器同一份：[`SqlDialect::ALL`]（18 项）。加方言只改那一处，
+/// 这里不再维护第二张表（历史上就是两张表各自落后过）。
+pub const TARGETS: &[SqlDialect] = SqlDialect::ALL;
 
 /// 菜单里该摆的目标：**排除源方言自己**（"MySQL 转 MySQL"没有意义，那是格式化的活）
 ///
@@ -225,9 +217,9 @@ pub fn targets_for(source: SqlDialect) -> Vec<SqlDialect> {
         .collect()
 }
 
-/// 目标方言的展示名（与状态栏同一份：`metadata::dialect_label`）
+/// 目标方言的展示名（与状态栏同一份：[`SqlDialect::label`]）
 pub fn label_of(dialect: SqlDialect) -> &'static str {
-    dialect_label(dialect)
+    dialect.label()
 }
 
 /// 一次方言转译要做的全部事情（纯计算，不碰窗口）

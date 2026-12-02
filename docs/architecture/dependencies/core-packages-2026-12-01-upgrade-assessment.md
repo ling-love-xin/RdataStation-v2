@@ -263,30 +263,31 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 分页加载 | delegate `has_more` / `load_more` + `visible_rows_changed` |
 | 空态 / 表头渲染 / 右键菜单 | delegate `render_empty`、`render_header`、`render_th`、`context_menu` |
 
-**组件给了、我们没接（真实缺口）**
+**组件给了、我们没接（含已核销项）**
 
 | 钩子 / API | 不接的后果 | 优先级 |
 |---|---|---|
-| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 |
-| `visible_columns_changed` | 横向滚动/列数变化时无回调，宽表无法按可见列做按需准备（我们 54 处 `visible_rows` 只覆盖了行方向） | **P0（宽表）** |
-| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 |
-| `loading` / `render_loading` | 表内无加载行，分页取数只能靠状态栏提示 | P1 |
+| `cell_label` / `row_label` | 两者默认 `None`，组件把 `cell_label` 拼成 `row_label` 也只得空串；`render_td` 里没有 aria/role（`table_impl.rs:145` 全区无 `aria`）→ 表格体对读屏近乎空白 | P1 ✅ 已接（`22f67e02`） |
+| `visible_columns_changed` | 经核销：**无消费场景**。一格的文本全部在内存（`grid/text.rs:49-71` 的 `row_cell_text` 只读 `rows` / `local` / 展开快照，形状见 `panel/data.rs:117-120` 的 `Vec<Vec<String>>`），事实帧只服务排序比较（`grid/view_rows.rs:756-769`）；横向虚拟化本就跳过不可见列（`table/state.rs:2410`）→ 回调到了也无事可做 | **P0 → 核销（不释放）** |
+| `Column::max_width` | 列宽无上限，双击自适应遇到超长文本列可能被撑到极宽（只有行号槽自己 clamp 到 400） | P1 ✅ 已接（`4258d5ec`，上限 600px） |
+| `loading` / `render_loading` | 经核销：`loading == true` 时组件**整表替换**（`table/state.rs:3185-3189` 只挂 `loading_view`，`!loading` 才挂 `inner_table`，列头一起消失），而本仓翻页是追加式（`load_more` 追加进 `rows`）、执行期保留上一份结果（同步只在结果到达时下发，`panel/lifecycle.rs:954-989`）——接上会在翻页瞬间抹掉已显示的行 | **P1 → 核销（不释放）** |
 | `Column::fixed_right` / `ColumnFixed::Right` | 只能左固定，不能右固定（DBeaver 场景弱需求） | P2 |
 | `scrollbar_mode` / `scrollbar_visible`（1 处）/ `scroll_bounce` / `fixed_cols_border` | 滚动条形态、回弹、固定列分隔线全部用默认，DBeaver 风格细常显滚动条无法对齐 | P2 |
 | `group_headers` / `render_group_th` | 无多级/分组表头（结果集无此场景，可明确划掉） | — |
 | `render_last_empty_col` / `clear_selection` / `refresh_header_layout` / `dump_range` / `headers` | 空白列填充、清空选择、表头布局显式刷新、区域导出都没走组件入口 | P3（见下） |
 
-**绕开组件自管（不是缺口，但有分叉风险）**
+**看起来绕开了组件、实际同源（三条已核，前两条是假风险）**
 
-| 项 | 现状 | 风险 |
+| 项 | 现状 | 核查结论 |
 |---|---|---|
-| 右键定位 | 不读 `right_clicked_row` / `right_clicked_cell`，用 `cell_at_point` 自算（`grid/menu.rs` 59 处） | 右键格与组件内部选中态可能不同源 |
-| 选择模式 | 读 `selected_cell`(9) / `selected_row`(6) / `selected_col`(3)，但从不读 `selection()` | 拖拽/键盘由组件驱动时，我们的 `selection.rs` 可能与 `TableState` 分叉 |
-| 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径与组件 `dump` 可能不同（行号列、固定列顺序） |
+| 右键定位 | 走的是组件钩子 `context_menu(row_ix, …)`（`grid/table_impl.rs:156-167`），目标格由本仓在 `render_td` 的右键 handler 里记一笔（`grid/cell.rs:370` 行号槽 / `:582` 数据格） | **同源，无分叉**：组件在 td 外层 wrap 挂右键（`table/state.rs:2892-2894`），本仓 `render_td` 是它的 inner child（`:2868`），事件从内层冒出时两边拿到同一个 `(row_ix, col_ix)` 字面值；组件的 `right_clicked_cell` 只用来画描边（`:2844`）。**`cell_at_point` 全仓只在测试出现，不存在坐标反推** |
+| 选择模式 | 读 `selected_cell` / `selected_row` / `selected_col`，不读 `selection()` | **同源，无分叉**：`selection()` 就是这三个 accessor 按 行→列→格 优先级合并（`table/state.rs:567-577`），不带来新信息 |
+| 复制导出 | 自实现 TSV（`grid/view_rows.rs:466`、`grid/menu.rs` 多处 `write_to_clipboard`），不用 `dump_range` | 口径差异是真的（行号列、固定列顺序），但 `dump_range` 属 P3 便捷项，不是缺口 |
 
 **结论**：能力释放度约是「行为主干全通、周边接口没接」。主干（选择/列宽/排序/固定/分页/空态/右键）都在用；
-真正值得补的是 **P0 的 `visible_columns_changed`（宽表列虚拟化回调）+ P1 的 `max_width`、`loading` 行、
-`cell_label`/`row_label` 读屏文本**——这四项都直接对应我们的既有痛点（宽表、10 亿级分页、a11y）。
+本轮四项候选全部有定论：`cell_label`/`row_label` 读屏文本（`22f67e02`）与 `Column::max_width`（`4258d5ec`，上限 600px）**已落地**；
+`visible_columns_changed`（P0）与 `loading`/`render_loading`（P1）**经核销为不释放**——不是遗留缺口，而是本仓数据模型与组件语义对不上
+（全量文本在内存、追加式分页、执行期保留旧结果）。剩下的是 P2 视觉项（滚动条形态 / 右固定）与 P3 便捷项。
 
 **能不能不升级就补齐？能。**
 
@@ -346,9 +347,9 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | `scroll` | 4 / 3 | `scroll_bounce` | 未接 |
 | `notification` | 32 / 28 | `NotificationSettings`（`includes_in_app`/`includes_system`）、`NotificationDelivery` | 系统通知通道未接 |
 | `resizable` | 39 / 25 | `ResizableState`、`ResizeHandle(Renderer/State)`、`reset_panel`、`insert_panel`、`with_appearance` | 只用 `h_resizable`/`v_resizable`/`resize_handle` 三件套 |
-| `setting` | 58 / 41 | `resettable`、`number_input`、`sidebar_size_range`、`with_disabled`、`group_variant` | 复位/数值输入未接 |
+| `setting` | 58 / 41 | 字段渲染器整体绕开（理由见 §5.9 的 `setting` 条）；`resettable`、`number_input`、`sidebar_size_range`、`with_disabled`、`group_variant` | 行框架全释放；控件层主动自建（分段档位对齐 DBeaver）；`layout` 与 a11y 已释放 |
 | `accordion` | 23 / 17 | `keep_mounted`、`AccordionItem`、`title_style` | 收起态卸载，长内容会重建 |
-| **已满** | — | `empty` 14/14、`tag` 15/15、`toolbar` 10/10、`description_list` 16/16、`badge` 7/7、`progress` 8/8、`status_bar` 4/4、`collapsible` 6/6（`switch`/`checkbox`/`radio` 只差 Styles 类型） | — |
+| **已满** | — | `empty` 14/14、`tag` 15/15、`toolbar` 10/10、`description_list` 16/16、`badge` 7/7、`progress` 8/8、`status_bar` 4/4、`collapsible` 6/6（`switch`/`checkbox`/`radio` 只差 Styles 类型） | 口径是**全仓**；其中 `empty` / `description_list` / `status_bar` / `badge` / `tag` / `progress` 在**结果集模块内仍是 0 引用**，模块内有同构自建，见 §5.10 表二 |
 
 一句话：**除表格外，释放度最低的三块是 `input`（37%，但属于主动自建）、`list`（关键选择语义没接）、
 `theme`（滚动条/动效）**；`dock` 差的是"布局锁定/快照"这类我们明确提过需求的能力。
@@ -369,7 +370,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 | 位置 | 为什么手搓 |
 |---|---|
-| `grid/header.rs:209-216` 排序图标 | 组件 `render_sort_icon` 是 12px 双 chevron；DBeaver 真值 16px 单支带杆三态（`GridColumnRenderer.java:43-50`） |
+| `grid/header.rs:209-216` 排序图标 | 组件 `render_sort_icon` 是 12px 双 chevron；DBeaver 真值 16px 单支带杆三态（`GridColumnRenderer.java:43-50`）——**2026-12-01 已翻转**：视觉口径改为自研后「DBeaver 真值」不再是硬理由，见 §5.9 首段与 `table` 表首行（R1） |
 | `grid/header.rs:232-233` 16px 图标槽 | `Button` 自带 padding/焦点线会把 16px 槽撑开 |
 | `grid/cell.rs:383/597/627` 单元格 | td 由 `render_td` 产出，命中与拖拽选格依赖补丁 `cell_at_point` |
 | `panel/tabs.rs` TabBar 宽度 | 组件 `max_width` 字段是 `pub(super)`（`tab/tab.rs:564`、`:765`），无公开 setter → patch `set_tab_bar_max_width` 是唯一路径 |
@@ -388,6 +389,18 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 > **决策变更（2026-12-01，用户明确）**：**不再以 DBeaver 像素级视觉为基准**。
 > §5.8 B 类里"真值 16px 单支带杆箭头"这条理由随之失效——表格排序图标从"不该换"翻转为"可直接释放"
 > （组件 0.10 本来就提供**可点击的三态排序**，见下）。
+> **同日补充（视觉复核）**：翻转的是"理由"，不等于"等值替换"——组件 `render_sort_icon`（`table/state.rs:2087`）
+> 给的是 12px 双 chevron 且无 `TableDelegate` 覆盖钩子，自绘是 16px 三态单支带杆（`grid/sort_icon.rs`）。
+> 换 = 排序图标**形态变更**（16px 三态单支带杆 → 12px 双 chevron，尺寸与笔画都变），因此该项不是无条件 R1。
+> **再一层证据（交互不同构）**：组件把排序态存在 `column.sort` 上并循环 `Default → Descending → Ascending`（`table/state.rs:1600-1620`，
+> 首次点击是**降序**、清空后回落 `Default` 仍画一枚淡化双箭头），本仓排序态存在 delegate（`apply_sort`）且清空态**不画图标**、
+> 循环是「未排 → 升 → 降 → 清空」。两套模型不同构：换组件槽 = 首次方向、清空语义、图标驻留行为同时变。
+> 另：组件图标 `on_click`（`state.rs:2122`）未 `stop_propagation`，而列头格 `on_click` 在其祖先层（`:2162`），
+> 点图标是否会连带触发「选中整列」**未实测**（自绘图标是显式 `stop_propagation` 的，`grid/header.rs:236-238`）。
+>
+> **结论（2026-12-01 判 R3，用户确认修订方向）**：排序图标**保留自绘**。理由不是"像 DBeaver"，而是
+> 组件槽与本仓排序模型不同构（排序态归属、循环次序、清空语义、图标驻留四处都要改），换组件等于改交互而不是换容器。
+> **复核触发条件**：组件把排序态交回 delegate 或暴露图标尺寸/形态定制；届时重评 R1。
 
 四档判据，每项能力必须落进一档，档位本身就是"已处理"的证明：
 
@@ -403,14 +416,35 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 能力 | 档 | 做法 |
 |---|---|---|
 | 排序图标与点击 | **R1（新增，翻转自 §5.8 B）** | 删 `grid/header.rs` 自绘 `sort_control`，`column()` 设 `sort(ColumnSort::Default)`；组件 `render_sort_icon` 自带 `perform_sort` listener（`state.rs:2087-2123`），循环 降→升→清（`:1606-1610`），点其他列自动复位（`:1612-1620`）；我们的 `perform_sort` 已实现（`grid/table_impl.rs`）。连带退役 `grid/sort_icon.rs` 与相关断言 |
-| `visible_columns_changed` | R1 | 实现 trait 方法，可见列 `Range` 变化时按列刷新（宽表） |
-| `Column::max_width` | R1 | `column()` 给文本列加 `max_width`（`state.rs:1580` 在 `fit_col` 里 clamp） |
-| `loading` / `render_loading` | R1 | `loading()` 返回分页取数中，行内骨架用默认实现 |
+| `visible_columns_changed` | **R3** | 核销：本仓没有「按可见列准备」的数据——`row_cell_text` 全读内存（`grid/text.rs:49-71`），横向虚拟化已由组件内建（`table/state.rs:2410` 跳过不可见列）；接线只是空转 |
+| `Column::max_width` | R1 | ✅ **已落地**（`4258d5ec`）：`ui::RESULT_COLUMN_MAX_WIDTH = px(600.)`，数据列与转置的字段/值两列都挂；超宽的历史落盘值在 builder 阶段被拉回（`column.rs:239-243`），拖拽与 `fit_col` 另由 `state.rs:1578` 的 `.min(max_width)` 兜住 |
+| `loading` / `render_loading` | **R3** | 核销：组件语义是整表替换（`table/state.rs:3185-3189`），与「追加式分页 + 执行期保留旧结果」冲突；要表尾加载行得等上游先有「追加行」能力 |
 | `cell_label` / `row_label` | R1 | ✅ **已在做**（`22f67e02` 接上无障碍的 cell_label/row_label） |
-| `scrollbar_mode` / `scroll_bounce` / `fixed_cols_border` | R1 | `DataTable::new(..)` 上链三处；理由与 DBeaver 无关 = 可发现性 |
+| `scrollbar_mode` / `scroll_bounce` | R1 ✅ `grid/status.rs:619` 已上链 | 口径变更为「可发现性」而非对齐 DBeaver：`.scrollbar_mode(ScrollbarMode::Always)`——组件对 data grid 的原话就是常驻滚动条让视窗外的列可见（`table/data_table.rs:180-186`），平台在 Windows 上本就落 `Always`（`theme/mod.rs:387` 的 `system_scrollbar_mode`，auto-hide=false → Always），此处显式钉住，换平台或主题开自动隐藏后仍保持；`.scroll_bounce(false)`——桌面端末尾不做 overscroll 惯性，高密度行不会因回弹位移显成「错行」。**断言缺口**：`TableOptions` 字段是 `pub(super)`（`data_table.rs:33-41`），下游读不到，headless 也无法量滚动条常驻（可视性属渲染观感），故只以源码锚点登记，未伪造断言 |
+| `scrollbar_visible` / `fixed_cols_border` | R3（原 R1，按载体重判） | `scrollbar_visible` 默认 `Edges::all(true)`（`data_table.rs:52`），上链等于复述默认，无释放价值；`fixed_cols_border` 只在**存在冻结列**时才被消费（`table/state.rs:2044` 的 `fixed_cols_border.then(..)` 在冻结列渲染分支里），本仓当前 `fixed_right` 未接（R2），上链是死调用——等冻结列落地时一并接 |
 | `fixed_right` | R2 | 有"操作列"再上 |
 | `group_headers` / `render_group_th` / `col_span` | R3 | 结果集无分组表头场景 |
 | `render_last_empty_col` / `dump_range` / `headers` | R3 | 默认实现够用；导出走自实现 TSV，口径已自有测试 |
+| 网格外观三点（斑马 / 竖线 / 密度） | **R1（新增，2026-12-01）** | 做成**设置项**由用户自选，不由产品定值：`result_panel.grid_zebra` / `grid_rules` / `grid_density`（「结果集面板 › 布局」组，全部 `Immediate`）。不留补丁、不重建表格状态：组件的 `DataTable` 每帧把 options 灌进 `TableState`（`table/data_table.rs:224`），渲染处读 delegate 即生效。**竖线是本仓自绘**（`grid/cell.rs:516` 与 `grid/header.rs:387/510` 的左缘 `border_l`，组件数据列间没有这个能力），本轮只加开关、不改既有形态；出厂三项都等于引入开关前的现状 |
+
+**结果集非表格区（弹层 / 右栏 / 状态行，2026-12-01 盘点新增）**
+
+> 反查口径与证据见 §5.10；本节只给档位与做法。
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| 六个弹层：`panel/dialog.rs` 的 SQL 预览(:25) / 跳转到列(:152) / 取全部确认(:286) / 自动刷新配置(:435) / 复制列名选项(:665) / 筛选设置(:877) | **R2** | 现状是自绘浮层（六处同款 `.absolute().inset_0()` 遮罩 + 手写卡片；已迁 5 层后剩 `:29` 一处 = SQL 预览）。容器语义（模态层级 / 焦点陷阱 / ESC / 背板关闭）应由 `WindowExt::open_dialog`（`window_ext.rs:75`，`impl WindowExt for Window :176`）与 `Dialog`（`dialog/dialog.rs:314`）管，视觉仍自研。工作量集中在焦点链与逐层退出顺序，需独立任务书；迁移时删掉 `dialog.rs:38` 已过期的「kit Div 无 on_click」注释。**任务书已出**：`docs/architecture/editor/result-panel-overlay-dialogs-taskbook.md`（含现状取证、5 条待拍板交互决策、8 刀迁移顺序）。**进度 6/6**：① 取全部确认已迁 `Dialog`（`open_fetch_all_confirm_dialog`），标志由 `on_close` 回收、`ESC` 让路给层（`has_active_dialog`），测试补 `has_active_dialog` 断言；② 自动刷新配置已迁 `Dialog`（`open_auto_refresh_config_dialog`，保原宽 420px、`overlay_closable(false)`），输入框实体在开层前建好、开层后交焦点（用例已钉 `Focusable::focus_handle().is_focused`），勾选「点即写」的口径不变；③ 跳转到列已迁 `Dialog`（`open_goto_column_dialog`，保原宽 384px），错误行随 builder 每帧读实时态，关闭路径统一把焦点还回网格（`✕` 走 `on_close` 也回）。三刀均 `cargo check` + 单测 543 全绿。④ 复制列名选项已迁 `Dialog`（`open_copy_names_options_dialog`，保原宽 420px、`overlay_closable(false)`）：`copy_names_dialog` 缓存仍是唯一真值，只做「层是否开」的投影；预览串「将复制 N 个列名（分隔符 X）」每帧读第一行输入框当前显示串重算（builder 是 `Fn`）；✕ / `ESC` 走组件 `on_close` 时 `take()` 收缓存。⑤ 筛选设置已迁 `Dialog`（`open_filter_settings_dialog`，保原宽 560px、`overlay_closable(false)`）：正文三块的 `px_3` 去掉，改吃组件 16px 内距（原 12px，避免 28px 双内距）；✕ / ESC 走组件 `on_close` 回收标志，关闭与应用两条面板出口也补了 `has_active_dialog` 守卫下的 `close_dialog`。⑥ SQL 全文本（原始 SQL / 生成 DDL 共用一层）已迁 `Dialog`（`open_sql_preview_dialog`，保原宽 680px → `ui::RESULT_SQL_DIALOG_WIDTH`、`overlay_closable(false)`）：这是六层里最后一处 `.absolute()` 遮罩，替换后 `panel/dialog.rs` 的 `.absolute()` 计数归零、`div()` 73 → 70；只读 `Textarea` 仍 `h(px(360.))`，超长由层的正文区滚动；来源行（血缘 · 连接）随标题下行排布，选择器仍叫 `editor-result-sql-dialog-lineage`，原遮罩选择器 `editor-result-sql-dialog` 由正文卡片 `-card` + `has_active_dialog` 承接。⑦ 收口（刀 8）：六层的自绘壳已随各刀逐个删净（收口实测 `panel/dialog.rs` 的 `.absolute()` 与 `inset_0()` 均为 0，全 crate 只剩三处正当用途：单元格编辑层 / 焦点列框 / 列头查找条），删掉只为卡片宽服务的 `ui::RESULT_FETCH_ALL_CONFIRM_WIDTH`（刀 1 后已无引用），模块文档改为「六层全部窗口级 `Dialog`」。**任务书 8 刀全部完成** |
+| 筛选历史浮层（`panel/render.rs:1837` `render_filter_history_table`） | **R3** | **2026-12-01 判 R3（用户确认修订方向）**：组件侧没有等值通道——`PopupMenu::new` 是 `pub(crate)`（`menu/popup_menu.rs:346`），外部只能 `PopupMenu::build(..)` 拿 `Entity`（`:372`）后自渲染；宿主现为 `Popover::new(..)`（`render.rs:542-559`，锚 `TopLeft` + `offset 2px` + `on_open_change`），把菜单塞进 popover 会出现「菜单壳（bg/border/阴影/内距）+ popover 壳」双层，且菜单行高 ≈28px（现 20px）、菜单项 label 是 `SharedString`（等宽字体与 `text_ellipsis` 都给不了）。该层是「多条历史口径的单行表格」（要等宽展示 SQL 片段 + 截断），与菜单项语义不同构。**复核触发条件**：组件提供可自定义字体/行高的列表型菜单项，或 `Popover` 内容可换 `list::List` 且行高可控——届时重评 |
+| 右栏键值行 `kv_row`（`panel/tabs.rs:1886`） | **R3** | **2026-12-01 判 R3（用户确认修订方向）**：`DescriptionList` 默认是表单式属性表——`bordered=true`（label 列 `border_e` + `bg(description_list_label)`、行间 `border_b_1`）、`label_width=120px`、label **硬编码 `text_sm`（14px）**、值 `flex_1 + overflow_hidden` 且**无 `text_ellipsis`**；`bordered(false)` 时 `padding=0`、行距 = `base_gap`（Small/XSmall **2px**）。现 `kv_row` 是 `h_flex` + `px_2` + `h_5(20px)` + `text_xs(12px)` + 值 `text_ellipsis`，右栏是长列表、靠 20px 定行高维持密度。换组件要改字号/定行高/行距/内距/label 取色/值省略号六项，等于换一种信息密度。**复核触发条件**：组件暴露 label 字号与行高，或右栏改为表单式呈现 |
+| 空态三处：`render_empty`（`grid/table_impl.rs:373-387`）、`sidebar_empty` / `sidebar_empty_lines`（`panel/tabs.rs:1762/1769`） | **R1 ✅ 已落地 `db285062`** | 居中灰字 → `Empty`（`empty.rs:14`，Header/Media/Title/Description/Content 五槽）。文案与居中语义保留，只换骨架。做法：`Empty::new().p_0().border_0().text_xs().text_color(muted)`（表格空表）、`.min_h_0().p_0().px_2().gap_1()`（右栏页内）——组件默认是「虚线框 + `p_6` + `gap_4` + foreground」的页面级空态，逐项归零回原像素；右栏补 `min_h_0`（组件根只有 `min_w_0`）。圆角保持默认：无边框无底色时不上色 |
+| 状态行分隔线（`grid/status.rs:715`） | **R1 ✅ 已落地 `e16fcfb3`** | `div().w_px().h_3().bg(border)` 自画 1px → `Separator`（本仓 `panel/dialog.rs:12` 已在别处 import）。做法：`div().h_3().flex_none().child(Separator::vertical().w(HAIRLINE).h_full())`——`Separator` 内部线是 `.absolute()`，必须由外层壳给尺寸，写法对齐 `panel/render.rs:792` 既有先例 |
+| 行号槽（`grid/cell.rs:291-412`） | **R3** | 自绘整块（底色 / 加粗 / 三角 / 缩进 / 右键记录 / 调试选择器）；组件的 `row_header(true)`（`state.rs:483`）给不了选中染色与展开三角，自研视觉下继续自绘 |
+| 状态行外壳（`grid/status.rs:643-917`） | **R3** | 组件 `StatusBar`（`status_bar.rs:33`）只是三段文本容器，换等于重写布局；段内控件（`Button` / `Input` / 选中统计）本仓已用成品 |
+| 翻页四钮 + 段大小框（`grid/status.rs:775-891`） | **R3** | 组件 `Pagination`（`pagination.rs:42`）是页码 + 每页条数形态，与「首页/上页/下页/末页 + 段大小」不同构 |
+| 列类型徽标（表头 `show_type_badge`） | **R3** | `Badge`（`badge.rs:32`）/`Tag`（`tag.rs:124`）是 pill 形态，塞不进 12px 表头槽；自研视觉下徽标走字号/字色表达 |
+| 统计页 / 分组页结果表（`panel/tabs.rs:785/1276`） | **R3** | 右栏小面板内嵌 `Table` 会引入第二套虚拟化与选择态，收益不抵成本 |
+| 执行中 / 导出进度（`Spinner` / `Skeleton` / `Shimmer` / `Progress`） | **R3** | 目前只有状态行文字与 `loading_more` / `committing` 字段；`loading` 已核销（`table` 表），接 spinner 无独立承载位，等右栏有长任务面板再评估 |
+| 即时反馈（`WindowExt::push_notification`，`window_ext.rs:118/218`） | **R2** | 导出完成 / 复制成功现在只在状态行改字；通知层属宿主级统一，等通知中心收口时一起接，不在本模块单独开 |
 
 **`list`（列表/树）**
 
@@ -433,7 +467,30 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **`select`**：`highlight_matches` / `accessibility_value` **R1**（搜索命中高亮 + 读屏值）。
 
-**`setting`**：`number_input` **R2（候选）**——自动刷新间隔现在用普通输入框 + 解析兜底（`result_panel/src/auto_refresh.rs:143` 注释），组件数值输入能从根上消掉那段兜底；`resettable` **R2**；`sidebar_*` **R3**。
+**`setting`**：**行框架全释放、控件层主动自建**（2026-12-01 对 `vendor/gpui-component/src/setting/` 实测）。126 个登记项（Bool 45 / Enum 41 / Number 22 / Text 9 / BoolPair 2 / Composite 7）里的 117 个标量行都走 `SettingItem::new(title, SettingField::<SharedString>::render(..))`——行框架、label、`description`、`keywords`、`disabled`、横向 `max_w_3_5` 与 dirty 判定全由组件给（`item.rs:253` 的 `Item` 分支），只有 `#field` 槽里的控件本体是自拼（`crates/settings/src/fields.rs::render_control`）。这是**主动不释放**而不是漏接：Enum/Number 走 `TabBar::segmented` 的预设档位，是对齐 DBeaver 交互的产品选择（`registry/mod.rs` 的 `SettingKind::Enum` 注释明确「当前页面一律用分段控件」）。
+- `number_input` **R2（候选）**——自动刷新间隔现在用普通输入框 + 解析兜底（`result_panel/src/auto_refresh.rs:143` 注释），组件数值输入能从根上消掉那段兜底；页面里的 Number 项保持预设档位，不换。
+- `SettingItem::layout` **R1 已释放**（`15e63b1f`）：9 个 `SettingKind::Text`（折叠关键字、忽略标记、页签 id 列表、上次新建路径）改竖排；竖排输入框用 `flex_1` 而非原生 `w_full`——同行右侧还有恢复默认按钮，`w_full` 会把按钮挤出。
+- a11y **R1 已释放**（`f587c26c`）：自拼控件此前漏了读屏名（原生 `BoolField` 用 `accessibility_label`、`StringField` 用 `aria_label`），45 个开关 + 9 个文本框已补；分段控件**不用补**——`Tab::aria_label` 缺省回落到 `label`（`tab/tab.rs:660`），段名即读屏名。
+- `resettable` **R2**（页级重置开关；17 页都有可重置项，暂无整页豁免需求）。
+- `SettingGroup::variant` **R3**：页面级已统一 `GroupBoxVariant::Outline`（`skeleton.rs:39`），组级差异没有产品需求（「操作」组靠自带按钮行区分）。
+- `SettingGroup::footer` **R3**：组尾统一说明现由每项 hint 的 `HoverCard` 承担，再加 footer 是同一信息两处。
+- `SettingPage::default_open` **R3**：侧栏页节点的展开由点击驱动（`settings.rs:178-179` 的 `click_to_open` / `click_to_toggle`），组节点恒展开，无默认折叠态需求。
+- `SettingPage::resettable(false)` **R3**：页头 reset 只在有 dirty 项时出现（`page.rs:282` 的 `is_resettable`），不会误伤动作行与预览卡。
+- `SettingPage::icon` **R2**：17 页只有 3 页有图标，一致性待补（纯视觉）。
+- `header_style` / `sidebar_style` / `sidebar_size_range` / `pages()` **R3**：侧栏固定 200px、页头留默认内距，无定制需求。
+
+**`highlighter`（编辑器着色，2026-12-01 刀 1 起）**
+
+> §5.12 回答"这 5051 行是什么、该释放哪一段"；这里落档位。
+
+| 能力 | 档 | 做法 |
+|---|---|---|
+| `tree-sitter` / `tree-sitter-python` / `tree-sitter-sql` feature | **R1 ✅ 已落地（刀 1）** | 根 `Cargo.toml` 的 `gpui-kit` features 加三项，**不碰** `tree-sitter-languages` 全家桶（30+ grammar 全编）。`wasm_stub` 不再编。断言：`crates/editor/ui/tests/ts_highlight.rs::python_source_is_highlighted`（真拿到 keyword/function 词汇名，不是 inert 空跑） |
+| 非 SQL 着色适配器（`crates/editor/ui/src/body/ts_highlight.rs`） | **R2 ✅ 已落地（刀 1）** | 上游 `TreeSitterInputHighlighter` 与 `input_highlighter_factory()` 均 `pub(crate)`（`highlighter/mod.rs:14`）；自建薄适配器只吃 `SyntaxHighlighter` 的 `new` / `update` / `styles` 三个公开口。**复核触发**：上游公开 factory 即改为直接用 |
+| 样式"完整覆盖"收口（`fill_runs`） | **R2 ✅ 已落地（刀 1）** | 上游 `unique_styles` 裁重叠但不保证两头贴边，内核契约要求完整覆盖；ui 侧统一补 `HighlightStyle::default()`。断言：`fill_runs_pads_gaps_and_keeps_styles` / `fill_runs_drops_overlap` |
+| 后台异步 parse（150 ms debounce） | **R2（未释放）** | 依赖 `parse_input_bytes` / `apply_background_tree` / `compute_injection_layers`（全 `pub(crate)`）；现状退成 2 ms 限时同步 parse，超时保留旧树（着色停在上次成功结果）。**复核触发**：上游公开增量 / 后台口 |
+| tree-sitter 折叠（`extract_fold_ranges`） | **R2（未释放）** | `extract_fold_ranges` / `_in_range` 是 `pub(crate)`；折叠仍走 model 层 `fold::ranges`（纯文本启发）。**复核触发**：上游公开即释放 |
+| SQL 交给 tree-sitter | **R3** | 用户拍板"SQL 是核心模块"：SQL 走自研词法器，`tree-sitter-sql` 只做 >1 MB 兜底（词法对超阈值文本返回空 = 整篇不上色）。**复核触发**：词法在方言书写差异上被 `tree-sitter-sequel` 反超 |
 
 **`resizable`**：`reset_panel` / `ResizableState` **R2**（布局重置）；`with_appearance` **R3**。
 
@@ -444,6 +501,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 - 网络页断链卡（`network_tab.rs`）是横向通路行内的紧凑节点（`text_xs` 两行、随链路排布），`w_full()` 与 12/8px 内距会把通路线撑开、破坏行高断言。
 **复核触发条件**：上游给 `Alert` 加子元素槽或可定制内距/宽度（0.11 / 0.12 公开面未见）。
 
+
 **`notification`**：`NotificationSettings`（系统/应用内开关）**R3/待产品**——系统通知是产品决策，不是能力缺口。
 
 **`button` / `menu`**：`ButtonGroup`/`ToggleGroup` **R3**（无分段控件场景）；`ContextMenuState`/`menu_element*` **R3**（`PopupMenuItem` 等价）。
@@ -453,8 +511,13 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 
 **`scroll`**：`scroll_bounce` **R1**（一行）。
 
-**汇总：R1 共 13 项，可一次性打包**（table 6 + theme 2 + dock 1 + tab 1 + dialog 2 + tooltip 1 + accordion 1 + scroll 1 − 已完成的 cell_label/row_label），
-全部是调用点级改动，无结构性风险；R2 三项（list 迁移 / popover 受控 / dock 快照）需要独立任务书；R3 已写明理由，不再讨论。
+**汇总：R1 是可一次性打包的调用点级改动**（table / theme / dock / tab / dialog / tooltip / accordion / scroll 各段之和，
+已完成 3 项：`cell_label`/`row_label`、`Column::max_width`；核销转 R3 2 项：`visible_columns_changed`、`loading`/`render_loading`），
+全部是调用点级改动，无结构性风险；R2 四项（list 迁移 / popover 受控 / dock 快照 / **结果集六个弹层迁 `open_dialog`**）需要独立任务书；R3 已写明理由，不再讨论。
+
+**2026-12-01 盘点新增**（§5.10，结果集模块）：R1 五项里**已落地 2 项**——三处空态（`db285062`，`Empty`）、状态行分隔线（`e16fcfb3`，`Separator`）；
+另 3 项（排序图标 / 筛选历史浮层 / `kv_row`）经复核判**R3 保留自绘**——组件形态与自研视觉不等值、且排序图标一项连交互模型都不同构（见各行理由与复核触发条件）。
+R2 两项（六个弹层迁 `open_dialog`——**已收口（6/6 迁完 + 收口刀）**、即时反馈接 `push_notification`）、R3 六项（行号槽 / 状态行外壳 / 翻页 / 表头徽标 / 统计与分组结果表 / 执行中进度）。
 
 **"完全释放"的定义（治理口径）**：不是"每项都用上"，而是**台账里每一项都有档位与书面理由**，且：
 1. 每次代际升级前重跑 `.rds/tmp/comp_audit.py`，与台账 diff，新增/消失的符号必须归入某一档；
@@ -462,7 +525,69 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 3. R1 每项验收 = 一条断言或快照；R2 验收 = 任务书里的验收条件；
 4. 本文档只在一处维护（当前多分支有副本，合并到 `main` 时以最新一份为准）。
 
-### 5.10 第一铁律落地：未触达组件全清单（防再造）
+### 5.10 结果集模块组件覆盖盘点（2026-12-01）
+
+> 口径：`crates/result_panel/src` 共 49 个 `.rs`（`panel/tests.rs` 与 `grid/tests.rs` 两个测试文件不计），逐文件核对
+> `gpui_kit::component::*` 实际引用（16 个模块：alert / button / checkbox / date_picker / input / list / menu /
+> popover / resizable / scroll / separator / tab / table / toolbar / tooltip / tree）、
+> `div()` 手搓密度、`table/delegate.rs` 的 25 个 trait 方法实现（18 个）、vendor 公开面零引用模块。
+> 反查得到的每一项都已落档位，见 §5.9「结果集非表格区」段与 `table` 段。
+
+**表一：模块内没用 gpui-kit、自建的（正查）**
+
+| 位置 | 现状 | `div()` 计数 | 档 |
+|---|---|---|---|
+| `panel/dialog.rs` 六个弹层 | 自绘遮罩 + 手写卡片（`.absolute()` **0 处**，`div()` 85 → 83 → 80 → 78 → 75 → 73 → **70**） | 70（刀 7 后实测） | R2，**6/6 已落地**：取全部确认（§4.1）、自动刷新配置（§4.2）、跳转到列（§4.3）、复制列名选项（§4.4）、筛选设置（§4.5）、SQL 全文本（§4.6）→ `Dialog` |
+| `panel/render.rs:1837` 筛选历史浮层 | 自绘列表 + 手写行 hover/选中 | 36（整文件） | R3（不等值，理由见 §5.9） |
+| `panel/tabs.rs:1886` `kv_row` | 手写两列键值行 | 50（整文件，含右栏各页） | R3（不等值，理由见 §5.9） |
+| `grid/table_impl.rs:373-387` `render_empty` + `panel/tabs.rs:1762/1769` 两处空态 | 居中灰字 | 3 / 50 | R1 ✅ `db285062` |
+| `grid/status.rs:715` 状态行分隔线 | `div().w_px().h_3()` 自画 1px | 17（整文件） | R1 ✅ `e16fcfb3` |
+| `grid/header.rs:217-248` 排序图标 | 自绘三态 16px SVG（`grid/sort_icon.rs`），`Column::sort` 传 `None` 关组件槽（`table_impl.rs:362-367`） | 14（整文件） | R3（交互不同构，理由见 §5.9 `table` 段首注） |
+| `grid/status.rs:643-917` 状态行外壳 / `:775-891` 翻页 / 表头徽标 / `panel/tabs.rs:785/1276` 统计与分组结果表 | 自绘布局与四钮翻页 | — | R3（理由见 §5.9） |
+
+> **落地节奏（2026-12-01）**：`table` 段的 builder 两条（`scrollbar_mode` + `scroll_bounce`）已上链 `grid/status.rs:619`（当轮最后一刀）。
+> 表一里三行已落地——状态行分隔线（`e16fcfb3`）、三处空态（`db285062`，用 `Empty` 后归零虚线框/内距，保留原字号与灰字）、六个弹层里的**前 4 层**（取全部确认、自动刷新配置、跳转到列、复制列名选项 → 窗口级 `Dialog`）。另三行（筛选历史浮层、`kv_row`、排序图标）动手前做了组件默认视觉复核，结论是**与自研视觉不等值**、排序图标连交互模型都不同构（证据见 §5.9 对应条目），已判 **R3 保留自绘**并写明复核触发条件：不做「换了再说」的折中。
+> 已迁五层的同类视觉缺口（遮罩不压暗 / 内距 16px / 纵向偏上 10% / 组件自带 ✕）不是漏做：`DialogProps::overlay_visible` 是 `pub(crate)` 且无公开 setter（`dialog/dialog.rs:749-751`），要压暗得给 vendor 开口子，已登记为 R2 待办，不擅自改 vendor；宽度一律保原值（448 / 420 / 384 / 420 / 560px），不吃组件默认。
+> 刀 4 另发现**跳转到列的键位入口断链**（`GotoColumn` action 有绑定无处理器，`open_goto_column` 除用例 0 调用点）：属行为缺口，已记入任务书 §4.3 尾注与 `result-panel.md` §9.58.9，未擅自接线。
+> 刀 5（复制列名选项）有一处与前几刀不同的口径：页脚**没有**用 `DialogFooter`——左侧要放「将复制 N 个列名（分隔符 X）」预览串，而 `DialogFooter` 是 `justify_flex_end()` 纯右对齐（`dialog/footer.rs`），故页脚自排 `h_flex().justify_between()` 挂在正文末尾；预览串每帧按第一行输入框当前显示串重算，不另设事件。详情见任务书 §4.4。
+> 刀 7（SQL 全文本）多处理了一处：原卡片是「标题 + 来源行」两行，而组件 `.title(elem)` 会被塞进 `DialogTitle::new()`
+> （容器 `text_base().font_semibold()`），故标题元素传 `v_flex()`：首行 `text_sm()`、次行来源 `text_xs()` 灰字省略。
+> 另有一处选择器改名（遮罩 `-sql-dialog` → 正文卡片 `-sql-dialog-card`，语义等价）。详情见 §4.6。
+>
+> 刀 6（筛选设置）多处理了一处：组件内容区自带 16px 内距，原卡片边缘 12px，正文若保留自己的 `px_3` 会叠成 28px，故去掉正文三块的横向内距（垂直保留），统一吃 16px——差 4px，记入任务书 §3.1 视觉缺口表。详情见 §4.5。
+
+**表二：组件有、模块内没接（反查）**
+
+| 组件 / 能力 | 公开面锚点 | 模块内引用 | 对应自建物或现状 | 档 |
+|---|---|---|---|---|
+| `Dialog` / `WindowExt::open_dialog` / `Root::open_sheet_at` | `dialog/dialog.rs:314`、`window_ext.rs:75`+`:176`、`root.rs:525` | 6（`panel/dialog.rs` 刀 1 / 3 / 4 / 5 / 6 / 7） | 六个自绘弹层（已全部迁完，面板内 0 挂载点） | R2，**6/6 已落地** |
+| `PopupMenu`（列表型菜单） | `menu/` | 已用（12 个文件） | 仅筛选历史浮层例外（`new` 为 `pub(crate)`，只能 `build` 出 `Entity`；菜单壳与 popover 壳叠加、行高/字体不可定制） | R3（不等值） |
+| `DescriptionList` | `description_list.rs:11` | 0 | `kv_row`（组件默认 14px label / 2px 行距 / 无 ellipsis，与现 12px 定行高不等值） | R3（不等值） |
+| `Empty` | `empty.rs:14` | 2 个调用点（`table_impl.rs` 空表 + `tabs.rs::sidebar_empty_lines`；`sidebar_empty` 单行版委托它） | 三处空态 | R1 ✅ `db285062` |
+| `Separator` | `separator.rs` | 4 个文件（含状态行） | 状态行分隔线 | R1 ✅ `e16fcfb3` |
+| `StatusBar` / `Pagination` / `Badge` / `Tag` | `status_bar.rs:33` / `pagination.rs:42` / `badge.rs:32` / `tag.rs:124` | 0 | 状态行外壳 / 翻页 / 表头徽标 | R3 |
+| `Spinner` / `Skeleton` / `Shimmer` / `Progress` | `spinner.rs` / `skeleton.rs` / `shimmer.rs` / `progress.rs` | 0 | 只有状态行文字 + `loading_more` / `committing` 字段 | R3 |
+| `Notification`（`push_notification`） | `window_ext.rs:118`+`:218` | 0 | 导出完成 / 复制成功只改状态行文字 | R2 |
+| `HoverCard` / `Kbd` / `Radio` / `Switch` / `Select` / `Combobox` / `ColorPicker` / `SearchableList` / `GroupBox` / `Accordion` / `Sidebar` / `Inspector` | 各模块根 | 0 | **无模块内场景**：自定义颜色入口在设置页、分组折叠不在结果集、无单选/开关需求 | 不出档 |
+| `table` 钩子 7 个：`group_headers` / `render_group_th` / `render_last_empty_col` / `load_more_threshold` / `loading` / `render_loading` / `visible_columns_changed` | `table/delegate.rs` | 18/25 实现 | 见 `table` 段 | R1/R3 |
+| `table` builder 4 个：`scrollbar_mode` / `scrollbar_visible` / `scroll_bounce` / `fixed_cols_border`；API 3 个：`clear_selection` / `headers` / `dump_range`；`Column::fixed_right` | `data_table.rs:185/171/137/165`、`state.rs:732/752/780`、`column.rs:179` | 2（`grid/status.rs:619` 的 `scrollbar_mode` + `scroll_bounce`） | 见 `table` 段 | `scrollbar_mode`/`scroll_bounce` **R1 ✅**；`scrollbar_visible`/`fixed_cols_border` R3（复述默认 / 无冻结列载体）；`clear_selection`/`headers`/`dump_range` R3；`fixed_right` R2 |
+
+**表三：已经是组件、别再当手搓（防误判）**
+
+| 位置 | 用的组件 |
+|---|---|
+| `sets.rs:302` 结果集标签条、`panel/sidebars.rs:578` 右栏页签、`panel/dialog.rs:945` 设置页签 | `TabBar` |
+| `panel/sidebars.rs:18/775` 右栏拖拽 | `resizable::resize_handle`（`HandleEdge::Leading`） |
+| `column_browser.rs:38` 列浏览器 | `List` / `ListState` / `ListDelegate` |
+| `panel/tabs.rs:494` JSON 树 | `component::tree::tree` |
+| `grid/status.rs:347` 上方工具栏 | `toolbar::Toolbar` |
+| 右键菜单、列头菜单、筛选设置菜单 | `PopupMenu` / `ContextMenuExt` |
+| 按钮 / 输入 / 多行文本 / 勾选 / 日期 / 提示卡 | `Button` / `Input` / `Textarea` / `Checkbox` / `DatePicker` / `Alert` |
+| `render_th` / `render_td` / `render_tr` / `render_header` / `render_empty` | 组件的 delegate 扩展点 —— 在这里自绘是**正常用法**，不是绕开 |
+
+一句话：模块内真正的「绕开」只有 6 项（六个弹层、筛选历史浮层、`kv_row`、三处空态、状态行分隔线、排序图标），其余自绘都发生在组件给的 hook 里。这 6 项里**三处空态与状态行分隔线已于 2026-12-01 收口**（`db285062` / `e16fcfb3`），**六个弹层已全部收口**（取全部确认 / 自动刷新配置 / 跳转到列 / 复制列名选项 / 筛选设置 / SQL 全文本），余下按 §5.9 各自档位推进（只剩收口刀）。
+
+### 5.11 第一铁律落地：未触达组件全清单（防再造）
 
 > **铁律（2026-12-01 定，已写入 `AGENTS.md`）**：能用原生能力就直接用原生能力。自建 UI 前必须查
 > `vendor/gpui-component` 公开面；确需自建要在 §5.9 台账登记档位与理由，未登记的"手搓"视为违规。
@@ -475,7 +600,7 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 | 组件 | 原生体量 | 我们的自建 | 判定 |
 |---|---|---|---|
 | `command`（命令面板） | 123 KB（`state.rs` 103 KB）；`Command`/`CommandState`/`CommandItem`/`CommandGroup`，自带 `filterable`、`highlight_matches`、`keywords`、`empty`、`footer`、`is_loading` | `crates/workbench/src/quick_open/` 22 个文件 **160 KB**（`palette.rs` 16 KB、`host.rs` 12 KB、`groups.rs` 13+9 KB、`scoring.rs`、`sources.rs`…） | **R3 暂不换**：自建带产品态（对象源 / SQL 源 / 文件 / goto / 自有评分），换壳要重接全部源。复核条件：新增第 3 个 palette 入口时先试组件壳 |
-| `highlighter`（tree-sitter 高亮） | 5051 行总账，但按 feature 三分，本仓实际只编译 501 行 stub（详见 §5.11） | `crates/editor/ui/src/body/highlight.rs` 的 `LexHighlighter` **545 行** | **判定已修正 → 见 §5.11**：这不是两套实现二选一，我们的 `LexHighlighter` 就是组件 `InputHighlighter` 接缝上的实现；剩余待释放的是「语法上下文 + SQL 编辑规则」两段 |
+| `highlighter`（tree-sitter 高亮） | 5051 行总账，但按 feature 三分，本仓实际只编译 501 行 stub（详见 §5.12） | `crates/editor/ui/src/body/highlight.rs` 的 `LexHighlighter` **545 行** | **判定已修正 → 见 §5.12**：这不是两套实现二选一，我们的 `LexHighlighter` 就是组件 `InputHighlighter` 接缝上的实现；剩余待释放的是「语法上下文 + SQL 编辑规则」两段 |
 
 **B. 真·从未触达、也没有自建（能力空档，不是再造）**
 
@@ -501,29 +626,29 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
 > （`WindowExt` / `Root`）和**重导出类型**——本次 43 个"未导入"里有 8 个属于此类。下次审计要加
 > `WindowExt::` / `Root::` 调用名匹配，否则会把"在用"误报成"未用"。
 
-**净结论**：仓库里真正的"再造"只有一处（命令面板 160 KB）；`LexHighlighter` 经 §5.11 复核属**组件接缝上的
+**净结论**：仓库里真正的"再造"只有一处（命令面板 160 KB）；`LexHighlighter` 经 §5.12 复核属**组件接缝上的
 合法实现**，不算再造。其余未触达模块中，值得接的只有 `kbd`/`breadcrumb`/`pagination` 三项空档。
 
-### 5.11 `highlighter` 深挖：5051 行是什么、我们该释放哪一段
+### 5.12 `highlighter` 深挖：5051 行是什么、我们该释放哪一段
 
 用户要求"释放 highlighter 组件、最好把自建补丁进去"。实测后**框架需要修正**：我们从未绕开组件，
 `LexHighlighter` 就是组件 `InputHighlighter` 接缝上的实现。证据链如下。
 
-**① 5051 行按 feature 三分，本仓只编译 501 行 stub**
+**① 5051 行按 feature 三分（刀 1 起树栈参与编译）**
 
 | 文件 | 行数 | 编译条件 | 本仓是否编译 |
 |---|---|---|---|
-| `highlighter.rs` | 1765 | `feature = "tree-sitter"` | ✗ |
-| `languages.rs` | 686 | 同上 | ✗ |
-| `registry.rs` | 753 | 同上 | ✗ |
-| `input_adapter.rs` | 241 | 同上 | ✗ |
+| `highlighter.rs` | 1765 | `feature = "tree-sitter"` | **✓（2026-12-01 刀 1 起）** |
+| `languages.rs` | 686 | 同上 | **✓（同上）** |
+| `registry.rs` | 753 | 同上 | **✓（同上）** |
+| `input_adapter.rs` | 241 | 同上 | **✓（同上；类型与 factory 均 `pub(crate)`，外部不可直接用）** |
 | `syntect_backend.rs` | 545 | `syntect` 且非 `tree-sitter` | ✗ |
-| `wasm_stub.rs` | 501 | 两者皆无 | **✓（唯一编译的）** |
+| `wasm_stub.rs` | 501 | 两者皆无 | ✗（刀 1 后不再编译） |
 | `mod.rs` / `language_name.rs` / `diagnostic_styles.rs` | 41 / 36 / 30 | 总是 | ✓ |
 
-依据：`Cargo.toml:130` 只开 `features = ["gpui-fast"]`；`Cargo.lock` 里 `tree-sitter*` 与 `syntect` **各 0 条**。
-所以那 3990 行解析器栈从不参与编译，`SyntaxHighlighter::new(lang).highlight(text)` 恒返回空
-（`wasm_stub.rs:20/26`）。
+> 以上是**刀 1 之前**的实测（`Cargo.toml:130` 只开 `features = ["gpui-fast"]`，`Cargo.lock` 里 `tree-sitter*` 与 `syntect` 各 0 条）。
+> **2026-12-01 刀 1 已改**：features 加 `tree-sitter-python` + `tree-sitter-sql`，树栈 4 个文件开始参与编译；
+> `wasm_stub.rs` 不再编。代价与断言见 §5.12 ⑤ 与 §5.9 的 `highlighter` 段。
 
 **② 我们用的是接缝，不是"组件外的替代品"**
 
@@ -531,8 +656,8 @@ drag_select_to · debug_hit_geometry · set_selected_cell_without_scroll
   `update_batch`（有默认体）/ `styles` / `fold_ranges` / `fold_ranges_for_edit`（有默认体）。
   文档原话："Parser-independent syntax highlighting seam… Implementations own parsing… Base only asks for
   styled ranges and fold candidates."
-- 装配点 `crates/editor/ui/src/body/mod.rs:129`：`state.set_highlighter_factory(Rc::new(|_lang| Box::new(BodyHighlighter{ lex, fold })))`；
-  `BodyHighlighter` = `LexHighlighter`（着色）+ `fold::ranges`（折叠），把两个接缝合成内核只认的那一个。
+- 装配点 `crates/editor/ui/src/body/mod.rs` 的 `set_highlighter_factory`：按 `HighlightPlan` 分派——`TreeSitter` 给 `TreeSitterHighlighter`（tree-sitter），其余给 `BodyHighlighter`（自研词法 + 折叠 + SQL >1 MB 降级）；
+  `BodyHighlighter` = `LexHighlighter`（着色）+ `fold::ranges`（折叠）+ `TreeSitterHighlighter`（仅 SQL 超阈值兜底），把接缝合成内核只认的那一个。
 - 组件自己的默认由 `ensure_highlighter_factory`（`state.rs:1239`，语义是"不覆盖宿主已装的"）在
   `input/input.rs:575` 装入 → 与我们的装配不冲突。
 
@@ -583,19 +708,25 @@ gpui_kit::component::input::set_language_config(
 offset 落在 `TokenClass::String` → `SyntaxContext::String`，`TokenClass::Comment` → `Comment`，其余 `Code`。
 provider 必须无状态（`syntax_context.rs:13` 注释：`context_at` 每次对全文判定，内核按语言缓存 provider）。
 
-**⑤ 为什么仍不开 `tree-sitter` feature**
+**⑤ feature 已开（2026-12-01，刀 1）——原"不开"的三条理由逐条重判**
 
-- 代价：新增 `tree-sitter`、`tree-sitter-json`、`tree-sitter-sequel` 三个依赖 + C 编译，三平台 release 的
-  构建时间与二进制同步上涨，`Cargo.lock` 变更牵动 §2 版本台账与 0.12 整代升的重打成本。
-- 收益被覆盖：开了之后组件默认 factory 仍会被我们的 `set_highlighter_factory` 盖住（`ensure` 语义），
-  **同时活着两套解析器**，只有 `SyntaxContext` 会走树——而这段用词法 40 行就能答，且 `tree-sitter-sequel`
-  不区分 PG/MySQL 方言书写差异（我们的词法区分 `#` 注释与反引号标识符）。
-- 唯一值得重新评估的场景：做"多语言只读预览"（`text::TextView` 代码块 / `diff::DiffState::with_syntax_highlighter`
-  这条独立注入口）。当前只有 SQL 一种语言，不值得为它整包开 feature。
+- 原理由 1（代价）：**接受**。只开 `tree-sitter-python` + `tree-sitter-sql`（各自带 `tree-sitter` 核心与
+  `tree-sitter-json`），**不碰** `tree-sitter-languages` 全家桶（那会把 30+ grammar 全编进来）。
+  实测 `Cargo.lock` 新增 5 个包：`tree-sitter` 0.26.13 / `tree-sitter-language` 0.1.9 /
+  `tree-sitter-python` 0.23.6 / `tree-sitter-json` 0.24.8 / `tree-sitter-sequel` 0.3.13。
+- 原理由 2（两套解析器并存）：**在 SQL 上成立、在非 SQL 上不成立**。SQL 仍走 `set_highlighter_factory`
+  （自研词法）；非 SQL（Python 等）走 `HighlightPlan::TreeSitter` → 新适配器。两者按 `LangProfile.highlight`
+  分派，**同一文档只跑一套**（`body/mod.rs` 的 factory `match`）。
+- 原理由 3（唯一值得的场景是"多语言预览"）：**场景已出现**——M7 刀 1 要求"释放非 SQL 语言的着色"，
+  打开 `.py` 就要上色，正是原来说的"多语言"。方言覆盖度问题仍成立（`tree-sitter-sequel` 不区分 PG/MySQL），
+  所以 SQL 主路径不换，只做 >1 MB 兜底（方案 A）。
 
-**台账更新**：R1 新增 3 项（`set_highlighter("sql")` 给语言名、`register_syntax_context_provider("sql")`、
-`set_language_config("sql")`），R2 新增 1 项（`fold_ranges_for_edit` 增量折叠）。四项都不需要改 vendor、
-不需要新依赖。
+④ 的接线三步（`set_highlighter("sql")` / `register_syntax_context_provider` / `set_language_config`）**仍待做**，
+与刀 1 不冲突：它们服务 SQL 的语法上下文与编辑规则，不在本次范围。
+
+**台账更新**：R1 新增 3 项（同上，仍待做）+ R1 已落地 1 项（feature 开启，刀 1）；R2 新增 1 项
+（`fold_ranges_for_edit` 增量折叠，仍待做）+ R2 已落地 1 项（非 SQL 薄适配器，刀 1）；
+R3 新增 1 项（SQL 不交给 tree-sitter）。
 
 ## 6. 我们实际建在哪一层（证据）
 

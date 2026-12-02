@@ -70,13 +70,9 @@ fn basic_config(table_name: &str) -> MockConfig {
     }
 }
 
-/// 把预览结果物化为行数据（`read_preview` 只填 Arrow `batches`，`rows` 为空）。
+/// 把预览结果物化为行数据（`read_preview` 只交付列式载荷）。
 fn rows_of(result: &rds_mock::MockGenerateResult) -> Vec<Vec<shared::models::Value>> {
-    QueryResult::from_batches(
-        result.preview.columns.clone(),
-        result.preview.batches.clone(),
-    )
-    .rows
+    result.preview.to_rows()
 }
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -349,9 +345,9 @@ async fn generate_preview_has_expected_shape() {
 
     let preview = &result.preview;
     assert_eq!(preview.columns.len(), 3, "预览列数应与定义一致");
-    assert_eq!(preview.batches.len(), 1, "预览应为单批次");
+    assert!(matches!(&preview.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1), "预览应为单批次");
     // 预览取前 10 行（PREVIEW_ROWS），不超过请求行数。
-    assert_eq!(preview.batches[0].num_rows(), 10);
+    assert_eq!(preview.total_rows(), 10);
 
     let rows = rows_of(&result);
     assert_eq!(rows.len(), 10);
@@ -468,7 +464,7 @@ async fn preview_after_generate_returns_rows() {
 
     let preview = MockEngine::preview(&result.temp_table_name, 20).expect("预览应当成功");
     assert_eq!(preview.columns.len(), 3);
-    assert_eq!(preview.batches[0].num_rows(), 20, "limit 20 应返回 20 行");
+    assert_eq!(preview.total_rows(), 20, "limit 20 应返回 20 行");
 }
 
 #[tokio::test]
@@ -490,11 +486,11 @@ async fn ordered_preview_returns_the_global_top_rows() {
         .expect("生成应当成功");
 
     let plain = MockEngine::preview(&result.temp_table_name, 10).expect("预览应当成功");
-    let plain_rows = QueryResult::from_batches(plain.columns.clone(), plain.batches.clone()).rows;
+    let plain_rows = plain.to_rows();
     assert_eq!(plain_rows[0][0].as_text().unwrap_or_default(), "1");
 
     let desc = sample_preview_when_idle(&result.temp_table_name, Some(("id", true)), 10);
-    let desc_rows = QueryResult::from_batches(desc.columns.clone(), desc.batches.clone()).rows;
+    let desc_rows = desc.to_rows();
     assert_eq!(desc_rows.len(), 10);
     assert_eq!(
         desc_rows[0][0].as_text().unwrap_or_default(),
@@ -504,7 +500,7 @@ async fn ordered_preview_returns_the_global_top_rows() {
     assert_eq!(desc_rows[9][0].as_text().unwrap_or_default(), "41");
 
     let asc = sample_preview_when_idle(&result.temp_table_name, Some(("id", false)), 10);
-    let asc_rows = QueryResult::from_batches(asc.columns.clone(), asc.batches.clone()).rows;
+    let asc_rows = asc.to_rows();
     assert_eq!(
         asc_rows[0][0].as_text().unwrap_or_default(),
         "1",
@@ -513,7 +509,7 @@ async fn ordered_preview_returns_the_global_top_rows() {
 
     // 不排序 = 「只想多要几行」：生成时只读了 10 行（`PREVIEW_ROWS`），重查给 25 行
     let more = sample_preview_when_idle(&result.temp_table_name, None, 25);
-    let more_rows = QueryResult::from_batches(more.columns.clone(), more.batches.clone()).rows;
+    let more_rows = more.to_rows();
     assert_eq!(more_rows.len(), 25, "重查要几行给几行");
     assert_eq!(more_rows[0][0].as_text().unwrap_or_default(), "1");
 
@@ -564,7 +560,7 @@ async fn ordered_preview_falls_back_when_the_engine_is_busy() {
 
     // 放锁后同一份请求就能查到（证明刚才是「忙」，不是别的问题）
     let after = sample_preview_when_idle(&result.temp_table_name, Some(("id", true)), 10);
-    assert_eq!(after.batches[0].num_rows(), 10);
+    assert_eq!(after.total_rows(), 10);
 }
 
 /// 重查到内存库空闲为止。
@@ -922,8 +918,8 @@ fn column_of(temp_table: &str, column: &str) -> Vec<String> {
         .iter()
         .position(|c| c == column)
         .unwrap_or_else(|| panic!("{temp_table} 里没有列 {column}：{:?}", preview.columns));
-    QueryResult::from_batches(preview.columns.clone(), preview.batches.clone())
-        .rows
+    preview
+        .to_rows()
         .iter()
         .map(|row| match &row[index] {
             shared::models::Value::Null => "NULL".to_string(),

@@ -307,6 +307,7 @@ fn run_commit_marks_the_request_atomic_and_run_on_does_not() {
             ExecTarget::Connection(conn("pg")),
             "SELECT 1",
             editor_model::result::Placement::Replace,
+            editor_model::contract::exec::FetchDirective::default(),
         )
         .expect("普通重查");
     adapter

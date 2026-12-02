@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/app",
+    "crates/cell",
     "crates/workbench",
     "crates/connection_dialog",
     "crates/project",
@@ -46,7 +47,7 @@ default-members = ["crates/app"]
 exclude = ["v1"]
 
 [workspace.package]
-version = "0.2.15"
+version = "0.2.16"
 edition = "2024"
 
 # ============================================================================
@@ -64,6 +65,9 @@ paths = { path = "crates/paths", package = "rds-paths" }
 ids = { path = "crates/ids", package = "rds-ids" }
 # 执行通道语义（源库 / 加速 / 联邦）：编辑器与工作台共读，零依赖（2026-11-28 自 editor_model 抽出）。
 exec-channel = { path = "crates/exec-channel", package = "rds-exec-channel" }
+# 单元格值的唯一类型（`CellValue`）：只依赖 serde，编辑器契约层与结果面板共用一份显示口径
+# （2026-12-02 自 editor_model 抽出；两侧依赖方向互斥，见 crate 头注释）。
+cell = { path = "crates/cell", package = "rds-cell" }
 shared = { path = "crates/shared", package = "rds-shared" }
 engine = { path = "crates/engine", package = "rds-engine" }
 connection = { path = "crates/connection", package = "rds-connection" }
@@ -127,7 +131,14 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # gpui-fast：换渲染内核（gpui-fast / gpui-fast-platform / gpui-fast-web 一并进图，
 # 与 gpui-pre 两套核心同编，二进制不双份）。开启后宿主 exe 必须自带 Windows
 # manifest（gpui-fast 的 windows-manifest-provided-by-host），见 crates/app/build.rs。
-gpui-kit = { version = "0.10.0", features = ["gpui-fast"] }
+# tree-sitter 只在**非 SQL 语言**上着色（SQL 仍是自研词法器，见
+# `crates/editor/ui/src/body/highlight.rs`）；`tree-sitter-sql` 只为 SQL 文档超过 1 MB 时兜底。
+# 语法包按语言单独开（`tree-sitter-languages` 是全家桶，会把 30+ grammar 全编进来）。
+gpui-kit = { version = "0.10.0", features = [
+    "gpui-fast",
+    "tree-sitter-python",
+    "tree-sitter-sql",
+] }
 
 # ===== 分析引擎与数据库驱动 =====
 # arrow 主版本由 duckdb 决定（两端之间传 RecordBatch，必须是同一 arrow），

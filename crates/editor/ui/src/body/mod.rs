@@ -3,6 +3,10 @@
 //
 // 本文件不做业务判断（脏点 / 执行 / 弹层都不在这里）：那是 `panel`（状态与判据）与 `chrome`
 // （命令入口）的事。`EditorBody` 只回答"正文怎么长出来"。
+//
+// 不拆理由: 着色器热换（`install_highlighter`）必须读同一份 `profile.highlight` / `profile.fold`
+// 并在 `new()` 的装配次序里装好，换语言时又要与 `set_indent` 同步落在同一个 `EditorState` 上；
+// 拆成子模块就得把 `&mut state` 在两处来回传，而装配次序的约束还是得写在一处。
 
 pub mod colsel;
 pub mod completion;
@@ -14,6 +18,7 @@ pub mod highlight;
 pub mod hover;
 pub mod inlay;
 pub mod signature;
+pub mod ts_highlight;
 
 pub use colsel::{is_multi_line, normalize_offsets, BlockSelect};
 pub use completion::{build as build_completion, CompletionView, Item as CompletionViewItem, Match};
@@ -21,13 +26,16 @@ pub use decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind as DecorationKind, Layer, OutOfOrder, ORDER,
 };
 pub use diagnostics::{at as diag_at, normalize as normalize_diags, Diag, Summary as DiagSummary};
-pub use edit_commands::{allowed, comment_plan, KernelAction, Refusal, Route, TextAction};
+pub use edit_commands::{
+    allowed, comment_plan, KernelAction, Refusal, Route, TextAction, ViewAction,
+};
 pub use hover::{from_markdown as hover_content, Block as HoverBlock, HoverContent};
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{
     plan_spans, sql_spans, Dialect, LexHighlighter, Span, TokenClass, HIGHLIGHT_MAX_BYTES,
 };
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
+pub use ts_highlight::{fill_runs, TreeSitterHighlighter, SYNC_PARSE_TIMEOUT};
 pub use signature::{from_help as signature_help, ParamSegment, SignatureHelpView, SignatureView};
 
 use std::ops::Range;
@@ -35,18 +43,30 @@ use std::rc::Rc;
 
 use editor_model::fold::FoldPlan;
 use editor_model::indent::IndentRules;
-use editor_model::lang::{HighlightPlan, LangProfile};
+use editor_model::lang::{HighlightPlan, LangProfile, TREE_SITTER_SQL_LANG};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration, GutterDecorationCollection,
-    InputEdit, InputHighlighter, RopeExt as _, TabSize,
+    InputEdit, InputHighlighter, InputHighlighterFactory, RopeExt as _, TabSize,
 };
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
 use gpui_kit::*;
 
 /// 正文高亮器：词法着色 + 折叠候选，两个内核接缝合成一个（内核只认一个 `InputHighlighter`）
 struct BodyHighlighter {
+    /// 着色方案（决定 `>1 MB` 的 SQL 是否要降级到 tree-sitter）
+    plan: HighlightPlan,
     lex: LexHighlighter,
+    /// SQL 文档超过 `HIGHLIGHT_MAX_BYTES` 时的兜底（方案 A：自研词法不扫大文本，交给 tree-sitter-sql）
+    ts: Option<TreeSitterHighlighter>,
+    /// 本次走的是 ts 还是词法（`styles` 是只读口，判据得由 `update` 记住）
+    ts_active: bool,
     fold: FoldPlan,
+}
+
+impl BodyHighlighter {
+    fn new(plan: HighlightPlan, fold: FoldPlan) -> Self {
+        Self { plan, lex: LexHighlighter::new(plan), ts: None, ts_active: false, fold }
+    }
 }
 
 impl InputHighlighter for BodyHighlighter {
@@ -62,6 +82,16 @@ impl InputHighlighter for BodyHighlighter {
         window: &mut Window,
         cx: &mut Context<EditorState>,
     ) {
+        // 方案 A：SQL 仍走自研词法器；只有超过阈值的 SQL 文档才把着色交给 tree-sitter-sql
+        // （词法器对 >1 MB 直接返回空，等于整篇不上色——这正是这里要补的洞）。
+        if text.len() > HIGHLIGHT_MAX_BYTES && matches!(self.plan, HighlightPlan::Sql { .. }) {
+            let fold = self.fold;
+            let ts = self.ts.get_or_insert_with(|| TreeSitterHighlighter::with_fold(TREE_SITTER_SQL_LANG, fold));
+            ts.update(edit, text, folding, window, cx);
+            self.ts_active = true;
+            return;
+        }
+        self.ts_active = false;
         self.lex.update(edit, text, folding, window, cx);
     }
 
@@ -70,6 +100,11 @@ impl InputHighlighter for BodyHighlighter {
         range: &std::ops::Range<usize>,
         resolver: &dyn gpui_kit::base::input::HighlightStyleResolver,
     ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+        if self.ts_active {
+            if let Some(ts) = self.ts.as_ref() {
+                return ts.styles(range, resolver);
+            }
+        }
         self.lex.styles(range, resolver)
     }
 
@@ -89,6 +124,42 @@ pub enum BodyEvent {
 }
 
 impl EventEmitter<BodyEvent> for EditorBody {}
+
+/// 按档案装着色工厂：非 SQL 语言交给 tree-sitter；SQL 走自研词法
+/// （>1 MB 时 `BodyHighlighter` 内部降级）。`new` 与 `set_profile` 共用这一份分派，
+/// 换语言时不会有第二条"怎么上色"的判据。
+fn highlighter_factory(plan: HighlightPlan, fold: FoldPlan) -> InputHighlighterFactory {
+    Rc::new(move |_language: &str| {
+        let highlighter: Box<dyn InputHighlighter> = match plan {
+            HighlightPlan::TreeSitter { lang } => {
+                Box::new(TreeSitterHighlighter::with_fold(lang, fold))
+            }
+            _ => Box::new(BodyHighlighter::new(plan, fold)),
+        };
+        Some(highlighter)
+    })
+}
+
+/// 装 / 换着色器并立刻重解析。
+///
+/// `plan` 与 `fold` 都空时也要装一个"返回 `None` 的工厂"：内核允许重复设工厂并会清掉旧实例
+/// （`vendor/gpui-base/src/input/base/mode.rs:359-369`），这是把上一档语言的着色**卸掉**的唯一路径
+/// —— 换到纯文本时若什么都不做，旧 SQL 的色块会留在屏上。
+fn install_highlighter(
+    state: &mut EditorState,
+    plan: HighlightPlan,
+    fold: FoldPlan,
+    cx: &mut Context<EditorState>,
+) {
+    let needs = !plan.is_none() || !fold.is_none();
+    let factory: InputHighlighterFactory = if needs {
+        highlighter_factory(plan, fold)
+    } else {
+        Rc::new(|_: &str| None)
+    };
+    state.set_highlighter_factory(factory, cx);
+    state.refresh(cx);
+}
 
 /// 正文：一个文档一个（与 `EditorPanel` 一一对应）
 pub struct EditorBody {
@@ -119,31 +190,21 @@ impl EditorBody {
         cx: &mut Context<Self>,
     ) -> Self {
         let text = text.into();
-        let needs_highlighter = !profile.highlight.is_none() || !profile.fold.is_none();
         let plan = profile.highlight;
         let fold = profile.fold;
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
             state.set_value(text, window, cx);
-            if needs_highlighter {
-                state.set_highlighter_factory(
-                    Rc::new(move |_language: &str| {
-                        Some(Box::new(BodyHighlighter {
-                            lex: LexHighlighter::new(plan),
-                            fold,
-                        }) as Box<dyn InputHighlighter>)
-                    }),
-                    cx,
-                );
-                state.refresh(cx);
-            }
+            install_highlighter(&mut state, plan, fold, cx);
             state
         });
         // 书签 gutter：条带宽度只能设在状态上（`Editor` 组件没有透传口），集合先建空的——
         // 条带在就预留，文字不会因为打/撤书签而横向跳动。
         // 缩进宽度同样只能设在状态上：内核 `input::Indent` 取的就是 `state.mode.tab_size()`，
-        // 这里显式设一遍，不依赖内核默认值（两处默认值分别写在 `element.rs` 与 `state.rs`）
-        let indent = IndentRules::spaces_2();
+        // 这里显式设一遍，不依赖内核默认值（两处默认值分别写在 `element.rs` 与 `state.rs`）。
+        // 取档案的缩进而不是写死 2 空格：Python 是 4 空格（`PYTHON_PROFILE.indent`），
+        // 写死会让"这份文档按什么语言解读"在缩进这一维上撒谎。
+        let indent = profile.indent;
         let gutter = state.update(cx, |state, cx| {
             state.set_gutter_decorations_width(px(3.), cx);
             state.set_tab_size(
@@ -174,6 +235,34 @@ impl EditorBody {
         self.profile.fold
     }
 
+    /// 当前语言档案（着色 / 折叠 / 缩进 / 行注释判据的唯一来源）
+    pub fn profile(&self) -> &'static LangProfile {
+        self.profile
+    }
+
+    /// 换语言档案：着色器重装 + 重解析，缩进跟随档案。
+    ///
+    /// 这是换语言的**唯一落点**（渲染层）：面板上的语言名、状态栏语言段、命令谓词
+    /// （可不可以行注释 / 有没有运行方式）都由调用方按同一份档案各取所需，本层不另存一份。
+    /// 同档案直接返回 `false`——重复点当前语言不该让整篇重排、丢失折叠状态。
+    ///
+    /// 文本、撤销栈、光标全在内核里，换档案不碰它们：语言只决定"怎么读"，不决定"读什么"。
+    pub fn set_profile(&mut self, profile: &'static LangProfile, cx: &mut Context<Self>) -> bool {
+        if self.profile.id == profile.id {
+            return false;
+        }
+        self.profile = profile;
+        let plan = profile.highlight;
+        let fold = profile.fold;
+        self.state.update(cx, |state, inner| {
+            install_highlighter(state, plan, fold, inner);
+        });
+        // 缩进随语言（Python 4 空格 / SQL·纯文本 2 空格）：与 `set_indent` 同一条落点，不另写一份
+        self.set_indent(profile.indent, cx);
+        cx.notify();
+        true
+    }
+
     /// 当前文本（权威读口，供 panel 的脏点比较与执行取代码）
     pub fn text(&self, cx: &App) -> String {
         self.state.read(cx).value().to_string()
@@ -184,9 +273,28 @@ impl EditorBody {
     ///
     /// 文本整篇换掉后旧诊断一律作废（它们按旧文本的行列算）：视图副本与内核集合同时清，
     /// 由宿主算好新的一批再走 `set_diagnostics`——不清就会拿旧区间去画新文本的波浪线。
+    ///
+    /// **会清撤销栈**：这是"装载一份新文本"的口径（打开文件 / 换语言重载）。用户动作要能
+    /// 一次撤销回来的整篇替换走 [`Self::replace_text`]。
     pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.into();
         self.state.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.reset_diagnostics(cx);
+    }
+
+    /// 整篇替换但**保留撤销历史**（转译确认 / 格式化这类用户动作：一次 `Ctrl+Z` 退回原状）
+    ///
+    /// 与 [`Self::set_text`] 的差别只有内核 API（`replace_all` 而不是 `set_value`）；诊断清理
+    /// 同一处，避免两条路径对"旧波浪线还画不画"给出两种答案。
+    pub fn replace_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.state
+            .update(cx, |state, cx| state.replace_all(text, window, cx));
+        self.reset_diagnostics(cx);
+    }
+
+    /// 文本换掉之后清掉两处诊断副本（视图 + 内核集合）
+    fn reset_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.diagnostics.clear();
         self.state.update(cx, |state, _inner| {
             let rope = state.text().clone();

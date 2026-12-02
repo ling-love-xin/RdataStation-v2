@@ -27,6 +27,22 @@ use rds_workbench::panels::{EditorPanel, Shared};
 /// 元素是否**真可见**（在 kit 观测里 + 没被裁掉 / 隐藏 / 透明）。
 ///
 /// 比 `debug_bounds(..).is_some()` 强：后者只回答“进了元素树”，隐藏元素也会被登记。
+/// 把分组「揭示」动效推进到稳定帧（首帧 ≠ 稳定帧）。
+///
+/// 大纲分组正文带组件内 spring 揭示（`outline_section`）：只 `draw` 一帧时正文高度仍被
+/// 夹在起始值，里面的行虽然挂载了却「不可见」，`visible()` 会全部判 false。
+/// 与 `connection_render_matrix.rs::settle_reveal` 同款：推时钟 + `refresh` + 出帧。
+fn settle_reveal(cx: &mut VisualTestContext) {
+    for _ in 0..60 {
+        cx.update(|window, cx| {
+            cx.background_executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+}
+
 fn visible(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.update(|window, _| {
         window
@@ -404,9 +420,10 @@ fn property_rows_show_whether_the_key_will_be_delivered(cx: &mut TestAppContext)
         ];
     });
     cx.update(|window, cx| dialog.select_type("mysql", window, cx));
-    // 切到「驱动属性」Tab（0 常规 / 1 网络 / 2 能力 / 3 属性 / 4 高级）
+    // 切到「驱动属性」所在页（0 常规 / 1 网络 / 2 能力 / 3 属性 / 4 高级；2、3 已并入 4）。
     dialog.active_tab.set(3);
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // 只出一帧会停在揭示动效的起始高度：属性行虽已挂载但被夹成不可见。
+    settle_reveal(cx);
 
     // 未知参数会报错的键：必须有可见提示（否则只能等连接失败）。
     // 快照按 `.id()` + `.test_support()` 取（kit 观测）；比 `debug_bounds` 多看一层“真可见”。

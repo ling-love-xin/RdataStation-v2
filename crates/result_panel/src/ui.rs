@@ -110,13 +110,13 @@ pub const RESULT_ROW_COUNT_BOX_WIDTH: f32 = 4.5;
 /// 够放 4~5 位数字，比行号框略窄）。
 pub const RESULT_SEGMENT_BOX_WIDTH: f32 = 4.0;
 
-/// 【段大小】取数「一段」的默认行数（= 1000，与编辑器 `execution::SEGMENT_ROWS` 同值）。
+/// 【段大小】取数「一段」的默认行数（= 500，与 engine 取数口径同档：默认 500、滚动一次 500）。
 ///
 /// 面板持有该值：`结果集「取下一段」`按它下发 `limit`（过去是编辑器侧的固定常量）。
 /// DBeaver 对应项是数据源偏好 `RESULT_SET_MAX_ROWS`（连接级、改完写偏好并落盘）；
 /// 本仓存全局偏好 `result_panel.segment_rows`（构造期注入 + 提交后写回，见
 /// `docs/architecture/editor/result-panel.md` §8.85 / §8.86）。
-pub const RESULT_SEGMENT_ROWS_DEFAULT: usize = 1000;
+pub const RESULT_SEGMENT_ROWS_DEFAULT: usize = 500;
 
 /// 【段大小】下限（DBeaver `ResultSetPreferences.MIN_SEGMENT_SIZE = 1`）：
 /// 输入 0 / 负数 / 非数字都不算有效值，保持原值（无失焦钩子，见 §8.85 缺口说明）。
@@ -227,6 +227,10 @@ pub const RESULT_ROW_EXPANDER_SPACING: Pixels = px(2.);
 /// 2. 走 `Size::Size` 的控件会按 `size * 0.875` 反推字号（`sizing.rs:245-252`）——编辑态的
 ///    日期选择器等控件**不能**跟着这个档走，改用 [`RESULT_TABLE_INPUT_SIZE`]。
 pub const RESULT_TABLE_SIZE: ComponentSize = ComponentSize::Size(px(20.));
+// 2026-12-01 订正：表体行高已改为**按用户设置**取（`result_panel.grid_density`，
+// 三档 18 / 20 / 24，见 `workbench_shell::result_style::GridDensity`），渲染处
+// `grid/status.rs` 不再固定用本常量。它保留作「标准档 = 20px」的等值基准与测试锚点
+// （`GridDensity::Normal.row_height()` 与它同值，`grid/tests.rs` 用它构造表格）。
 
 /// 表格里**内嵌控件**的密度档（编辑态日期选择器等，`grid/edit.rs`）
 ///
@@ -244,6 +248,24 @@ pub const RESULT_TABLE_INPUT_SIZE: ComponentSize = ComponentSize::XSmall;
 /// （2026-11-17 内距从「组件 8 + 自身 16」收紧成「自身 12、组件 0」，80px 的可用宽
 /// 由 56 变成 68；最小宽维持 80 不动——它是下限兜底，不因余量变宽就回头下调。）
 pub const RESULT_COLUMN_MIN_WIDTH: Pixels = px(80.);
+
+/// 结果网格列**最大宽**（600px）—— 本仓自加的闸，**不是 DBeaver 真值**
+///
+/// 真值侧只查得到行头槽上限（`LightGrid.java:74` `MAX_ROW_HEADER_WIDTH = 400`，本仓对应
+/// [`RESULT_ROW_NUMBER_MAX_WIDTH`]）；数据列宽在 DBeaver 里既没有常量也没有夹取
+/// （`lightgrid/` 全目录 grep `MAX_.*WIDTH` 只命中行头那一条），所以这一档是为
+/// 「超长文本列双击自适应把一列撑到半屏」补的保护值，不是复刻项。
+///
+/// 600 的算术：[`RESULT_COLUMN_WIDTH_UUID`]（300，36 字符 UUID 不截断能读全）的两倍；
+/// 12px 等宽下约 80 个字符；1440 宽屏扣掉左右边栏后一列约占表格可视区四成，
+/// 不至于把相邻列挤到看不见。组件默认 1200（`table/column.rs:84` 的 `Default` 给的
+/// `max_width`），那是通用表格档位；结果集列多，一列 1200 已经是半屏。
+///
+/// 生效面（0.10 实测路径）：拖拽（vendor `table/state.rs:1578-1580` `resize_cols`
+/// 里 `.min(max_width)`）、双击自适应（`fit_col:1529-1553` 同样走 `resize_cols`）、
+/// builder 阶段把超过它的 `.width()` 拉回来（`table/column.rs:239-243`）——历史落盘的
+/// 超宽值（`ResultGridDelegate::set_column_widths` 不夹）由此收敛。
+pub const RESULT_COLUMN_MAX_WIDTH: Pixels = px(600.);
 
 /// 单元格内容**单侧**左右内距（渲染侧唯一来源：`grid/cell.rs` 与 `grid/header.rs`
 /// 的 `render_td` / `render_th` 都读它）。
@@ -429,11 +451,16 @@ pub const RESULT_SIDEBAR_RIGHT_MAX_HEIGHT: f32 = 32.0;
 /// 又窄于 SQL 预览弹窗（42.5rem）——两个浮层不是同一档，避免看起来像同一个框。
 pub const RESULT_FILTER_SETTINGS_WIDTH: f32 = 35.0;
 
-/// 【第 72 批 · 取全部确认】浮层卡片宽度（28rem = 448px）：只有两段文案 + 两颗按钮，
-/// 比筛选设置还窄一档——DBeaver 那边是 `ConfirmationDialog` 系统确认框，本来就不宽。
-pub const RESULT_FETCH_ALL_CONFIRM_WIDTH: f32 = 28.0;
 /// 【第 75 批】跳列浮层卡片宽度（rem）：输入框 + 一行错误 / 口径提示够用即可
 pub const RESULT_GOTO_COLUMN_WIDTH: f32 = 24.0;
+
+/// 【SQL 全文本】对话框宽度（42.5rem = 680px）：只读长文要放得下长行，比筛选设置宽一档；
+/// 高度由内容（360px 文本区 + 内距）决定，超出由层的正文区滚动接管。
+pub const RESULT_SQL_DIALOG_WIDTH: f32 = 42.5;
+
+/// 【复制列名 · 选项】对话框宽度（26.25rem = 420px）：三行「label + 输入框 + 候选 caret」
+/// 加一行提示与页脚（预览串 + 取消 / 确定），比跳列宽、比筛选设置窄。
+pub const RESULT_COPY_NAMES_WIDTH: f32 = 26.25;
 
 /// 右栏「计算 / 列浏览器明细」键值行的**标签列宽**（4.5rem = 72px）：
 /// 「最小值 / 来源表 / 默认值」这类最长约四个字，72px 放下不挤值列

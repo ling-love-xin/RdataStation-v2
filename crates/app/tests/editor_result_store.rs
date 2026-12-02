@@ -58,7 +58,7 @@ fn a_table_receipt_lands_in_the_document_slot() {
     .with_meta(meta("select id, name, note from t", Placement::Replace));
 
     assert_eq!(
-        host.record(&envelope),
+        host.record(envelope).0,
         Recorded::Table { sets: 1, active: 0 },
         "第一份表格结果落在唯一槽位"
     );
@@ -68,12 +68,13 @@ fn a_table_receipt_lands_in_the_document_slot() {
     assert_eq!(entry.elapsed_ms, 45);
     assert_eq!(entry.columns, ["id", "name", "note"]);
     assert_eq!(entry.row_count(), 2);
-    assert_eq!(entry.rows[0][1], "a");
+    assert_eq!(entry.rows.grid_text_at(0, 1).as_deref(), Some("a"));
     assert_eq!(
-        entry.rows[0][2], "NULL",
+        entry.rows.grid_text_at(0, 2).as_deref(),
+        Some("NULL"),
         "NULL 落字面，与真空串区分"
     );
-    assert_eq!(entry.rows[1][2], "", "真空串保持空串");
+    assert_eq!(entry.rows.grid_text_at(1, 2).as_deref(), Some(""), "真空串保持空串");
     assert_eq!(entry.connection.as_deref(), Some("conn-a"));
     assert_eq!(entry.channel, ExecChannel::Accelerated);
     assert!(!entry.truncated);
@@ -93,7 +94,7 @@ fn a_failure_receipt_lands_as_a_flagged_slot() {
     .with_meta(meta("select boom", Placement::Replace));
 
     assert_eq!(
-        host.record(&envelope),
+        host.record(envelope).0,
         Recorded::Failure { sets: 1, active: 0 }
     );
     let entry = host.active(&document("doc-1")).expect("失败也有条目");
@@ -118,7 +119,7 @@ fn non_table_outcomes_become_cards_without_taking_a_slot() {
         let id = format!("doc-{index}");
         let envelope = Envelope::new(id.as_str(), "h", Some(1), outcome);
         assert_eq!(
-            host.record(&envelope),
+            host.record(envelope).0,
             Recorded::Output { kind },
             "第 {index} 种非表格形态要留卡片（不是悄悄跳过）"
         );
@@ -149,9 +150,9 @@ fn documents_are_isolated_and_close_only_drops_its_own_results() {
     let other = Envelope::new("doc-2", "h", Some(10), table(vec![row(9, "z", None)], false))
         .with_meta(meta("select 9", Placement::Replace));
 
-    host.record(&first);
-    host.record(&second);
-    host.record(&other);
+    host.record(first);
+    host.record(second);
+    host.record(other);
 
     assert_eq!(host.set_count(&document("doc-1")), 1, "同一次执行不叠加");
     assert_eq!(
@@ -172,7 +173,7 @@ fn a_failed_append_keeps_the_rows_already_captured() {
     let mut host = EditorResultStore::new();
     let first = Envelope::new("doc-1", "h", Some(12), table(vec![row(1, "a", None)], false))
         .with_meta(meta("select * from big", Placement::Replace));
-    host.record(&first);
+    host.record(first);
     assert_eq!(host.active(&document("doc-1")).expect("有结果").row_count(), 1);
 
     let failed_segment = Envelope::new(
@@ -186,7 +187,7 @@ fn a_failed_append_keeps_the_rows_already_captured() {
         ..meta("select * from big", Placement::Append)
     });
     assert_eq!(
-        host.record(&failed_segment),
+        host.record(failed_segment).0,
         Recorded::Skipped,
         "取段失败不占槽、不覆盖旧结果"
     );
@@ -202,12 +203,12 @@ fn a_grouping_receipt_never_touches_the_result_slots() {
     let mut host = EditorResultStore::new();
     let main = Envelope::new("doc-1", "h", Some(9), table(vec![row(1, "a", None)], false))
         .with_meta(meta("select id, name, note from t", Placement::Replace));
-    host.record(&main);
+    host.record(main);
 
     let grouped = Envelope::new("doc-1", "h", Some(21), table(vec![row(2, "a", None)], false))
         .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
     assert_eq!(
-        host.record(&grouped),
+        host.record(grouped).0,
         Recorded::Grouped { ok: true },
         "分组成功只报结局，不建槽"
     );
@@ -226,7 +227,7 @@ fn a_grouping_receipt_never_touches_the_result_slots() {
     )
     .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
     assert_eq!(
-        host.record(&failed),
+        host.record(failed).0,
         Recorded::Grouped { ok: false },
         "分组失败也只报结局（原因由面板原地摆）"
     );
@@ -242,8 +243,8 @@ fn a_new_set_lands_as_a_second_tab_and_gets_selected() {
     let second = Envelope::new("doc-1", "h", Some(6), table(vec![row(2, "b", None)], false))
         .with_meta(meta("select 2", Placement::NewSet));
 
-    host.record(&first);
-    assert_eq!(host.record(&second), Recorded::Table { sets: 2, active: 1 });
+    host.record(first);
+    assert_eq!(host.record(second).0, Recorded::Table { sets: 2, active: 1 });
     assert_eq!(host.set_count(&document("doc-1")), 2);
     assert_eq!(
         host.store().active_index(&document("doc-1")),

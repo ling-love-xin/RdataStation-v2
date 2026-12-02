@@ -423,6 +423,7 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 | D10 | 补全走 **`database::MetadataService` 实时内省 + 会话级缓存** | V2 已有实时内省（异步）；`minicatalogs` 是空占位，不能作为数据源 | 无连接时无 schema 补全（降级为关键字/函数） |
 | D11 | **不引入 LSP 作为内部协议** | 编辑器是单进程内 Rust，LSP 只会带来序列化与进程开销；LSP 只在将来接外部语言服务时当适配层 | 需自建补全/诊断数据结构（成本可控） |
 | D12 | SQL 高亮改用 **sqlglot tokenizer**（`engine::sql::highlight` 产出「字节区间 + 类别」），**不引入 tree-sitter** | sqlglot 已在依赖里且自带 `tokens`（含注释与行列位）；高亮只需词法层，不必新增 grammar 包/highlights 查询/构建产物；**写不完的 SQL 也能着色**（语法树会失败，词法不会） | 词法失败（未闭合字符串）→ 返回空、退化为无高亮；函数名靠“标识符后跟 `(`”启发式；类型名用常见表兜底 |
+| D12 补记（2026-12-01 刀 1） | **范围只限 SQL**：SQL 主语种仍走 sqlglot 词法，不交给 tree-sitter；**非 SQL 语言**（Python 等）改走组件 `SyntaxHighlighter`（`tree-sitter-python`），`tree-sitter-sql` 只作 SQL > 1 MB 的兜底 | 见 `dependencies/core-packages-2026-12-01-upgrade-assessment.md` §5.9 / §5.12，实现头注释 `crates/editor/ui/src/body/ts_highlight.rs` |
 | D13 | 多文档标签条**优先用 Dock 自带能力**（`Panel::{title, title_suffix, closable}`） | 避免重造标签条（V1 自绘 35px 标签条 + 溢出菜单 + 拖拽排序，约 300 行） | 关闭拦截钩子待查证（若不可行 → 退回自绘，见 §12 #1） |
 | D14 | Analysis 的 `Session` **预留内核类型维度**，第一期只实现 SQL | SQL 的"内核"已有 90%（连接 + DuckDB 会话 + 临时表 + 取消/超时/上限） | 抽象若做错会牵动单元执行接口（故先只做 SQL 实现 + 接口固化） |
 | D15 | 单元与输出**只存引用 + 预览**（DuckDB 临时表） | 与 M1「查询后分析」主线一致，避免内存与 `.rdsnote` 膨胀 | 需处理临时表生命周期与"输出已失效"的呈现 |
@@ -463,7 +464,7 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 
 | 能力 | 落点 | 现状 |
 | --- | --- | --- |
-| SQL 解析/验证/转译/DDL 构建 | `engine::sql::SqlEngine`（`parser/builder/transpiler/formatter` + `services/sql_parser_service.rs`） | 无 UI 消费 |
+| SQL 解析/验证/转译/DDL 构建 | `engine::sql::SqlEngine`（`parser/builder/transpiler/formatter`） | 无 UI 消费（旧 `services/sql_parser_service.rs` 已于 2026-12-02 删除） |
 | 查询执行（连接路由 / 取消 / 超时 / 事务 / 缓存 / 联邦） | `engine::services::sql_service.rs`（`MAX_QUERY_ROWS = 10000`，L44） | 仅 insight/persistence 内部用 |
 | SQL 历史存储（过滤 / 统计 / 500 条族） | `engine::persistence::history_store.rs` | 被 `SqlService` 用（字段失真，见下） |
 | SQL 模板库（6 条内置 + CRUD） | `engine::persistence::sql_template_store.rs` | 零调用 |
@@ -660,7 +661,7 @@ Ctrl+S   → 写盘（文件型）或写 .rdsnote（笔记型）→ baseline 更
 | --- | --- | --- |
 | D23（**2026-10-12 已修订**，见 §6） | ~~结果集只读~~ → **结果网格支持就地编辑 + 批量提交**（Phase 2a，T2a-1~7）：双击进编辑（`TableEvent::DoubleClickedCell`）、`ChangeSet` 暂存、单事务批量 `UPDATE`、冲突（0 行）逐行标记；六道防线（非源库通道 / 项目只读 / 文档只读 / 连接只读 / 无行标识 / 空变更）。**仍不做**：新增 / 删除行、列类型化编辑器；M4 独立表浏览面板（源表分页浏览）仍未做 | 本文件 §6 D23 · §3.6 · `editor-impl-taskbook.md` §1 · `editor-table-editing-plan.md`（原立项书，已加路线变更说明） |
 | D4 | **只读两维度分离**（编辑器只读 / 连接只读，互不蕴含） | §6 D4 · §8 |
-| D11 · D12 · D17 | 不引 LSP（单进程内 Rust 自建补全 / 诊断）· **不用 tree-sitter**（高亮只到词法层：写不完的 SQL 也能着色，语法树会失败而词法不会）· 不引入 Zed 编辑器代码（GPL-3.0-or-later） | §6 D11 / D12 / D17 |
+| D11 · D12 · D17 | 不引 LSP（单进程内 Rust 自建补全 / 诊断）· **SQL 不用 tree-sitter**（高亮只到词法层：写不完的 SQL 也能着色，语法树会失败而词法不会；非 SQL 语言走组件 grammar，见 D12 补记）· 不引入 Zed 编辑器代码（GPL-3.0-or-later） | §6 D11 / D12 / D17 |
 | D13 | 多文档标签**优先用 Dock 自带能力**（不自绘标签条）；未保存确认走「拦在动作层 + 状态栏说明」 | §6 D13 · §12 #1 / #18 · §13 #15 |
 | D18 · D14 | 分析模式首期只 **SQL + Markdown**（Python / Rust 需进程模型与运行时）· `Session` 预留内核类型维度、第一期只实现 SQL | §6 D18 / D14 · §12 #5 · §13 #5 |
 | D24 | **分段抓取**：已抓取窗口 + 取下一段，未知总数显示 `N+`；代价是**每段重跑一次查询**（`ORDER BY` 不稳的查询可能跨段重复 / 跳过行），导出区分「仅已抓取」与「抓全量」 | §6 D24 · `editor-dev-plan.md` §0 2026-09-17（B5b 引擎侧）① |

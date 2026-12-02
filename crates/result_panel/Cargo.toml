@@ -12,8 +12,12 @@ engine.workspace = true
 # 共享纯数据模型（DocumentId / ExecChannel / ColumnAnnotation）+ 尺寸常量（ui）：
 # 结果面板与编辑器两侧都从 shell 命名，依赖方向只向下
 workbench_shell.workspace = true
+# 取数事实（`FetchFacts`：哪一层停 / 跨页稳不稳）——零依赖语义 crate，编辑器侧读同一份
+exec-channel.workspace = true
 # TSV 转义 / 通用字符串原语（剪贴板与导出共用同一份实现）
 shared.workspace = true
+# 单元格值的唯一类型（`CellValue`）：编辑器契约层与结果域共用，两边不能再各抄一份文本口径
+cell.workspace = true
 
 # ===== 时间与标识 =====
 chrono.workspace = true
@@ -38,3 +42,10 @@ paths = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 # 仅测试 fixture：事实档入槽 / 分段合并用例需要直接构造 Arrow 批；生产依赖图不引 arrow
 arrow.workspace = true
+
+# 结果集独立预览窗口（文件仍叫 `examples/preview.rs`）。target 名带 crate 前缀，避开
+# 与 `rds-settings` / `rds-connection-dialog` 同名 example 的输出文件名冲突
+# （cargo: “output filename collision … preview.exe/.pdb”）。
+[[example]]
+name = "result-panel-preview"
+path = "examples/preview.rs"

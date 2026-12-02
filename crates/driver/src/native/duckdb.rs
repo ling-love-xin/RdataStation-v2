@@ -21,7 +21,7 @@ use crate::utils::{
 use crate::{ColumnDetail, ConstraintDetail, DataSourceMeta, Database, IndexDetail, Transaction};
 use shared::duckdb_rows::duckdb_rows_to_arrow;
 use shared::error::{CoreError, DatabaseError};
-use shared::models::{QueryResult, Value};
+use shared::models::{ArrowBatch, QueryPayload, QueryResult, Value};
 
 /// 连接属性 → 开库动作（纯函数产物，可测）。
 ///
@@ -524,32 +524,38 @@ impl Database for DuckDbDatabase {
         })?
     }
 
-    /// B5d：DuckDB 的真 push —— `Rows` 逐行迭代，读到 n+1 行就停。
+    /// B5d / S0c：DuckDB 的真 push —— 批级迭代，读到 want+1 行就停。
     ///
-    /// DuckDB 与 SQLite 同构：引擎在本进程内，`Rows` 一 drop 就不再执行剩余行，
-    /// 所以 `scanned_hint` 能报实读行数（这一条与 MySQL 不同 —— 那边
-    /// `QueryResult` 归还池时会把剩余结果 drain 掉，扫描量拿不到）。
+    /// DuckDB 引擎在本进程内，`ArrowStream` 一 drop 就不再执行剩余批，
+    /// 所以 `scanned_hint` 报的是**已交付给我们的行数**（下界，不是引擎内部扫描量；
+    /// 与 MySQL 不同 —— 那边 `QueryResult` 归还池时会把剩余结果 drain 掉，扫描量拿不到）。
     ///
-    /// 走 `duckdb_rows_to_arrow`（不是 `PageRows::Values`）：首屏与全量必须用
-    /// **同一套** B4d 的列形状判定（`ColumnFlags` 两遍转换），否则保真只在
-    /// 「取完」那条路上成立。代价：分页时列形状只按本页判（前 n 行全整数、
-    /// 后面才出现文本时两页类型不同），与 SQLite / DBeaver 同一类行为。
+    /// 走引擎原生 Arrow（S0c）：`stmt.stream_arrow` 直接交 `RecordBatch`，
+    /// 不再 `duckdb_rows_to_arrow` 逐格转置。分页靠批切片完成——跳过的整批直接丢，
+    /// 跨边界那批 `slice` 出窗口；多要一行照旧用来判 `extra`。
+    /// 代价：分页时列形状以批的 schema 为准（同 SQLite / DBeaver：本页没出现的类型不参与判定）。
     ///
-    /// `Next{offset}`：DuckDB 没有游标，跳过的行仍要 `next()`——省的是保留，不是读取。
+    /// `Next{offset}`：DuckDB 没有游标，跳过的批仍要取出来再丢——省的是保留，不是读取。
     async fn execute_paged(
         &self,
         sql: &str,
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, StopReason,
+            declared_limit,
+        };
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ClientSideStop,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称客户端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -563,20 +569,23 @@ impl Database for DuckDbDatabase {
         // `execute_writing` 才拿得到真实影响行数，不为它开销逐行通道。
         if !is_read_only_sql(sql) {
             let result = self.query(sql).await?;
-            let (n, page_rows) = if result.batches.is_empty() {
-                (result.rows.len() as u64, PageRows::Values(result.rows))
-            } else {
-                (
-                    result
-                        .batches
-                        .iter()
-                        .map(|b| b.num_rows() as u64)
-                        .sum::<u64>(),
-                    PageRows::Arrow(result.batches),
-                )
+            let QueryResult {
+                columns,
+                payload,
+                ..
+            } = result;
+            let (n, page_rows) = match payload {
+                QueryPayload::Rows(rows) => {
+                    (rows.len() as u64, PageRows::Values(rows))
+                }
+                QueryPayload::Batches(batches) => (
+                    batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                    PageRows::Arrow(batches),
+                ),
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns,
                 rows: page_rows,
                 applied,
             });
@@ -587,8 +596,8 @@ impl Database for DuckDbDatabase {
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
-        let (columns, data, extra, scanned) = tokio::task::spawn_blocking(
-            move || -> Result<(Vec<String>, Vec<Vec<duckdb::types::Value>>, bool, u64), CoreError> {
+        let (columns, batches, extra, scanned) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<String>, Vec<ArrowBatch>, bool, u64), CoreError> {
                 let conn = conn.lock().map_err(|e| {
                     CoreError::database(DatabaseError::Driver {
                         db_type: "duckdb".to_string(),
@@ -601,46 +610,49 @@ impl Database for DuckDbDatabase {
                     .prepare(&sql_owned)
                     .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
 
-                let mut data: Vec<Vec<duckdb::types::Value>> = Vec::new();
-                let mut extra = false;
-                let mut position = 0u64;
+                // 走引擎原生 Arrow（S0c）：`stream_arrow` 是批级惰性迭代，取批 / 转 Arrow
+                // 的失败以 `Err` 项返回；`query_arrow` 的迭代器在同条件下 panic，不能用。
+                //
+                // 多要一行仍是「是否到底」的唯一判据（与逐行通道同一口径）：第 want+1 行
+                // 只用来判 `extra`，出页前裁掉。`RecordBatch::slice` 是零拷贝引用，裁行不搬数据。
+                let need = want.saturating_add(1);
+                let mut kept: Vec<ArrowBatch> = Vec::new();
+                let mut kept_rows: u64 = 0;
+                let mut position: u64 = 0;
 
                 {
-                    let mut rows = stmt
-                        .query([])
+                    let stream = stmt
+                        .stream_arrow([])
                         .map_err(|e| duckdb_query_error(&sql_owned, &e))?;
-
-                    while let Some(row) = rows
-                        .next()
-                        .map_err(|e| duckdb_query_error(&sql_owned, &e))?
-                    {
-                        if position >= skip {
-                            if (data.len() as u64) < want {
-                                let mut values: Vec<duckdb::types::Value> = Vec::new();
-                                for i in 0.. {
-                                    match row.get::<usize, duckdb::types::Value>(i) {
-                                        Ok(v) => values.push(v),
-                                        Err(_) => break,
-                                    }
-                                }
-                                data.push(values);
-                            } else {
-                                // 第 want + 1 行：唯一可靠的「还有更多」判据。
-                                extra = true;
-                                position += 1;
-                                break;
-                            }
+                    for batch in stream {
+                        let batch = batch.map_err(|e| duckdb_query_error(&sql_owned, &e))?;
+                        let n = batch.num_rows() as u64;
+                        let batch_start = position;
+                        position += n;
+                        // 整批都在 skip 之前：这条批只推进位置，不保留。
+                        if position <= skip {
+                            continue;
                         }
-                        position += 1;
+                        let local_start = skip.saturating_sub(batch_start) as usize;
+                        let avail = n - local_start as u64;
+                        let take = (need - kept_rows).min(avail);
+                        if take == 0 {
+                            continue;
+                        }
+                        kept.push(if take == avail && local_start == 0 {
+                            batch
+                        } else {
+                            batch.slice(local_start, take as usize)
+                        });
+                        kept_rows += take;
+                        if kept_rows >= need {
+                            break;
+                        }
                     }
                 }
 
-                // 列名要在 `rows` drop 之后取（`rows` 借用了 `stmt`）。
-                let column_count: usize = if let Some(first) = data.first() {
-                    first.len()
-                } else {
-                    stmt.column_count()
-                };
+                // 列名要在 `stream` drop 之后取（Statement 执行完才认列）。
+                let column_count = stmt.column_count();
                 let columns: Vec<String> = (0..column_count)
                     .map(|i| {
                         stmt.column_name(i)
@@ -648,7 +660,30 @@ impl Database for DuckDbDatabase {
                     })
                     .collect();
 
-                Ok((columns, data, extra, position))
+                // 只保留前 `want` 行；`extra` 说明还有第 want+1 行。
+                let extra = kept_rows > want;
+                let mut out: Vec<ArrowBatch> = Vec::new();
+                let mut remaining = want;
+                for batch in kept {
+                    if remaining == 0 {
+                        break;
+                    }
+                    let n = batch.num_rows() as u64;
+                    let take = n.min(remaining);
+                    out.push(if take == n {
+                        batch
+                    } else {
+                        batch.slice(0, take as usize)
+                    });
+                    remaining -= take;
+                }
+
+                // 批级迭代一次交付整批（DuckDB 出批 2048 行），但「读了多少」要报**下界**：
+                // 停条件只要求 skip+want+1 行，多出来的批内行不是我们主动取的，
+                // 报上限会与逐行通道的口径（读到 n+1 就停）不一致。
+                let scanned = position.min(skip.saturating_add(need));
+
+                Ok((columns, out, extra, scanned))
             },
         )
         .await
@@ -661,7 +696,8 @@ impl Database for DuckDbDatabase {
         })??;
 
         let applied = Applied {
-            limit: LimitImpl::ClientSideStop,
+            // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+            limit: declared_limit("duckdb"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No
@@ -669,14 +705,23 @@ impl Database for DuckDbDatabase {
                 Exhausted::Yes
             },
             scanned_hint: Some(scanned),
+            // 续取 = 重新 `prepare` + 从头 drain：期间有写入就可能重复/漏行。
+            consistency: Consistency::Moving,
+            // `extra` = 多读一行判到底。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
         };
 
-        let page_rows = if data.is_empty() {
+        let page_rows = if batches.is_empty() {
             PageRows::Values(Vec::new())
         } else {
-            PageRows::Arrow(vec![duckdb_rows_to_arrow(&columns, &data)?])
+            PageRows::Arrow(batches)
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });
@@ -1554,33 +1599,32 @@ impl crate::MetadataBrowser for DuckDbDatabase {
                 vec![Value::Text(schema.to_string())],
             )
             .await?;
-        let nodes: Vec<crate::NodeInfo> = (0..result.total_rows())
-            .filter_map(|row_idx| {
-                result.batches.iter().find_map(|batch| {
-                    if row_idx < batch.num_rows() {
-                        if let (Some(name_arr), Some(type_arr)) = (
-                            batch.column(0).as_any().downcast_ref::<StringArray>(),
-                            batch.column(1).as_any().downcast_ref::<StringArray>(),
-                        ) {
-                            let table_type = type_arr.value(row_idx);
-                            let kind = if table_type == "VIEW" {
-                                crate::SchemaObjectKind::View
-                            } else {
-                                crate::SchemaObjectKind::Table
-                            };
-                            Some(crate::NodeInfo::new(
-                                name_arr.value(row_idx).to_string(),
-                                kind,
-                            ))
+        let nodes: Vec<crate::NodeInfo> = match &result.payload {
+            QueryPayload::Batches(batches) => batches
+                .iter()
+                .flat_map(|batch| (0..batch.num_rows()).map(move |row_idx| (batch, row_idx)))
+                .filter_map(|(batch, row_idx)| {
+                    if let (Some(name_arr), Some(type_arr)) = (
+                        batch.column(0).as_any().downcast_ref::<StringArray>(),
+                        batch.column(1).as_any().downcast_ref::<StringArray>(),
+                    ) {
+                        let table_type = type_arr.value(row_idx);
+                        let kind = if table_type == "VIEW" {
+                            crate::SchemaObjectKind::View
                         } else {
-                            None
-                        }
+                            crate::SchemaObjectKind::Table
+                        };
+                        Some(crate::NodeInfo::new(
+                            name_arr.value(row_idx).to_string(),
+                            kind,
+                        ))
                     } else {
                         None
                     }
                 })
-            })
-            .collect();
+                .collect(),
+            QueryPayload::Rows(_) => Vec::new(),
+        };
         Ok(nodes)
     }
 

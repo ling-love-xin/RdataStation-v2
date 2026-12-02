@@ -437,8 +437,12 @@ pub(crate) fn render_td(
     };
     // 【B14】右键菜单要用“哪个单元格”：本仓在单元格自己身上记一笔（事件从最内层派发，不会丢）。
     // 订正（2026-12-01）：原注释写「组件库只公开了 `right_clicked_row`，没有单元格访问器」已过时——
-    // vendor 0.10 的 `table/state.rs:613` 有 `right_clicked_row()`、`:618` 有 `right_clicked_cell()`，
-    // 将来改右键定位可直接读组件那一对，不必用 `cell_at_point` 反推。
+    // vendor 0.10 的 `table/state.rs:613` 有 `right_clicked_row()`、`:618` 有 `right_clicked_cell()`。
+    // 再订正（2026-12-01 二次核）：也不存在「用 `cell_at_point` 反推」——`cell_at_point` 只在测试
+    // 里出现。真实结构是组件在 td 外层 wrap 挂右键（`table/state.rs:2892-2894`），本仓
+    // `render_td` 是它的 inner child（`:2868`），事件从内层冒出时两边拿到的是同一个
+    // `(row_ix, col_ix)` 字面值，本仓这一笔先写、组件的 `right_clicked_cell` 只用于画描边
+    // （`:2844`）。两条记录必然同源，所以这里不需要改成读组件那一对。
     let table = cx.entity().clone();
     // 【刀2】数组列：`▶ 首值 [+N-1]`（三角在单元格内、文本前，间距 `INSIDE_MARGIN = 3`；
     // hint 在文本右侧，间距 `LEFT_MARGIN = 6` —— `GridCellRenderer.java:158-172` /
@@ -508,9 +512,12 @@ pub(crate) fn render_td(
         // 【网格线】列分隔：DBeaver `LightGrid` 的 `linesVisible` 默认开（`:295`），逐列在
         // 列边界画 1px 线（`:2425-2439`）。画在自己盒子的**左**边界上：本格撑满整列宽，
         // 所以这条线就落在列边界；表头用同一个基准（表头内容区右端被组件 `offset_pr`
-        // 占去 8px，右边界线会落在列内侧，见 `header.rs::render_th`）
-        .border_l(crate::ui::HAIRLINE)
-        .border_color(theme.table_row_border)
+        // 占去 8px，右边界线会落在列内侧，见 `header.rs::render_th`）。
+        // 竖线开关（`result_panel.grid_rules`，出厂开）：关掉后只剩组件画的行底线。
+        .when(delegate.grid_rules(), |cell| {
+            cell.border_l(crate::ui::HAIRLINE)
+                .border_color(theme.table_row_border)
+        })
         // 被删行灰字（与 NULL 同走 muted；NULL 斜体口径不变）；其余按类型样式角色染色
         .text_color(if is_null || is_deleted {
             muted

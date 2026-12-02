@@ -1,5 +1,5 @@
-// 责任: 编辑动作的翻译表——把 `command::ActionRef` 的稳定标签分成四类落点（内核动作 / 本地文本
-// 改写 / 面板状态 / 宿主），并给出"这动作在只读态还成不成立"的判据。
+// 责任: 编辑动作的翻译表——把 `command::ActionRef` 的稳定标签分成五类落点（内核动作 / 本地文本
+// 改写 / 面板状态 / 视图就地能力 / 宿主），并给出"这动作在只读态还成不成立"的判据。
 //
 // 边界：
 //   - 这里**不判可见性**：命令亮不亮由 `model::command` 的谓词决定（`enabled`），本表只回答
@@ -30,6 +30,8 @@ pub enum Route {
     Text(TextAction),
     /// 只动面板状态（书签这类，不碰文本）
     Panel,
+    /// 视图层就地能力：要窗口 / 实体 / 视图字段才能做，宿主也接不了（模板选择器）
+    View(ViewAction),
     /// 交给宿主（文件 / 连接 / 服务 / 对话框）
     Host,
 }
@@ -40,8 +42,25 @@ impl Route {
         match self {
             Self::Kernel(action) => action.mutates_text(),
             Self::Text(TextAction::ToggleComment) => true,
+            Self::View(action) => action.mutates_text(),
             Self::Panel => false,
             Self::Host => false,
+        }
+    }
+}
+
+/// 视图层自己完成的动作（要窗口 / 实体，且结果只落在本面板）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewAction {
+    /// 打开模板选择器（选中哪一条由面板弹层里的点击决定）
+    InsertTemplate,
+}
+
+impl ViewAction {
+    fn mutates_text(self) -> bool {
+        match self {
+            // 选中模板后确实写文档，所以只读态按"改文本"拦
+            Self::InsertTemplate => true,
         }
     }
 }
@@ -150,10 +169,17 @@ pub fn route(tag: &str) -> Option<Route> {
     let route = match tag {
         // —— 宿主：文件 / 执行 / 服务 / 对话框
         "doc.save" | "doc.save-as" | "doc.open" | "panel.close" | "edit.format" | "run.execute"
-        | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
-        | "result.export" | "lsp.toggle" => Route::Host,
+        | "run.execute-current" | "run.execute-selection" | "run.execute-new-set"
+        | "run.execute-batch"
+        | "run.explain" | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
+        | "result.export" | "lsp.toggle" | "view.history" => Route::Host,
+        // —— 宿主：静态分析对话框 / 转译预览窗（数据在 services 算，弹层由宿主开，UI 只提供渲染体）
+        // —— 宿主：事务开关（`BEGIN` / `COMMIT` 落在连接端口，UI 只发标签）
+        "sql.lineage" | "sql.resources" | "sql.translate" | "sql.tx" => Route::Host,
         // —— 本地文本改写
         "edit.toggle-comment" => Route::Text(TextAction::ToggleComment),
+        // —— 视图就地能力
+        "edit.insert-template" => Route::View(ViewAction::InsertTemplate),
         // —— 面板状态
         "nav.toggle-bookmark" | "nav.next-bookmark" | "nav.prev-bookmark" | "nav.bookmark-note" => {
             Route::Panel

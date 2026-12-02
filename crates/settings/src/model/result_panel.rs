@@ -1,6 +1,26 @@
 //! 结果集面板设置 model（struct + 默认值 + 默认函数）。
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::default_true;
 use serde::{Deserialize, Serialize};
+
+/// 「直接获取所有结果集」的**进程内镜像**（由 `persistence` 在加载与每次落盘时同步）。
+///
+/// 为什么需要它：执行网关（`app/editor_ports/sql.rs`）在 tokio 线程里读这条设置，
+/// 那里没有 `App`，拿不到 `cx.global::<Settings>()`。镜像只许 `persistence` 写
+/// （单写入点），UI 与执行侧都只读——不会出现"两处各存一份真值"。
+static FETCH_ALL: AtomicBool = AtomicBool::new(false);
+
+/// 当前生效值（执行网关每次执行读一次；改了设置下一次执行即生效）。
+pub fn fetch_all_now() -> bool {
+    FETCH_ALL.load(Ordering::Relaxed)
+}
+
+/// 把已加载 / 已落盘的设置同步进镜像（`persistence` 专用）。
+pub(crate) fn publish_fetch_all(value: bool) {
+    FETCH_ALL.store(value, Ordering::Relaxed);
+}
+
 
 /// 带类型导出 / IronCalc 快照）在 B 批接通消费，渲染与文本导出不读本偏好。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,9 +45,30 @@ pub struct ResultPanel {
     /// 【DBeaver 对齐】是否启用 Ctrl+点击多选（修饰键多选）。
     #[serde(default = "default_true")]
     pub select_on_modifier_click: bool,
+    /// 【视觉自研】网格竖线：列边界 1px 淡线（数据格左缘 + 表头左缘，色取
+    /// `table.row.border`）。
+    ///
+    /// 出厂开 = 现状。关掉后只留行底线（横线），靠斑马条 + 对齐定位列边界；
+    /// 与 [`Self::grid_zebra`] 的取舍见 `docs/architecture/editor/result-panel-visual-spec.md`。
+    #[serde(default = "default_true")]
+    pub grid_rules: bool,
     /// 【DBeaver 对齐】列宽是否跨会话持久化（关闭则只在当前会话内记忆）。
     #[serde(default = "default_true")]
     pub persist_column_widths: bool,
+    /// 【视觉自研】网格斑马线：偶数行极轻底色（`table.even.background`）。
+    ///
+    /// 出厂开。口径变更（2026-12-01）：视觉皮肤自研，不再逐像素对齐 DBeaver；
+    /// 去掉数据列之间的竖线后，斑马条是唯一的横向参照，关掉会让长行读串。
+    /// 生效点为渲染处 `DataTable::stripe`（`grid/status.rs`），改完需重绘。
+    #[serde(default = "default_true")]
+    pub grid_zebra: bool,
+    /// 【视觉自研】网格密度档：紧凑 18 / 标准 20 / 宽松 24 px（见
+    /// [`workbench_shell::result_style::GridDensity`]）。
+    ///
+    /// 出厂标准 = 20px，与引入档位之前的固定行高一致（默认观感不变）。
+    /// 生效点为渲染处 `DataTable::with_size`（`grid/status.rs`），改完需重绘。
+    #[serde(default)]
+    pub grid_density: workbench_shell::result_style::GridDensity,
     /// 【DBeaver 对齐】状态栏是否显示「选定的行数」（`resultset.show.selected.rows`，
     /// 出厂 `false`：DBeaver `DataEditorsPreferencesInitializer` 三颗全关）。
     #[serde(default)]
@@ -67,6 +108,14 @@ pub struct ResultPanel {
     /// （连接级），本仓存**全局一份**（与右栏宽度同一作用域口径）。
     #[serde(default = "default_result_segment_rows")]
     pub segment_rows: i64,
+    /// 【取数口径】「直接获取所有结果集」：开启后执行不分段，一直取到结果集到底
+    /// （宿主网关把它翻成 `SqlExecuteOptions::fetch_all = true`，引擎侧 `cap = None`）。
+    ///
+    /// 默认关：默认首屏 500 行、「取下一段」每次 500 行。开启的代价如实说——
+    /// **没有内存上界**，且这一档**不进查询缓存**（缓存只存某一档行数，
+    /// 拿它冒充「全部」就是失真）。作用域 = 全局一份（与 `segment_rows` 同口径）。
+    #[serde(default)]
+    pub fetch_all: bool,
     /// 【DBeaver 对齐】状态栏被隐藏的命令 id（逗号分隔，如 `undo,redo`）。
     ///
     /// 对应 DBeaver 的「工具条配置」：`plugin.xml` 里每条结果集底部命令都挂了
@@ -174,6 +223,11 @@ impl Default for ResultPanel {
             loop_selection: true,
             select_on_modifier_click: true,
             persist_column_widths: true,
+            // 【视觉自研】网格竖线出厂开（现状：数据格与表头都在左缘画 1px 淡线）
+            grid_rules: true,
+            // 【视觉自研】网格外观出厂值：斑马开、密度标准档（= 引入前的 20px 行高）
+            grid_zebra: true,
+            grid_density: workbench_shell::result_style::GridDensity::Normal,
             // 选中统计三项出厂全关（对齐 DBeaver `DataEditorsPreferencesInitializer:86-88`）
             selection_stat_rows: false,
             selection_stat_columns: false,
@@ -183,6 +237,8 @@ impl Default for ResultPanel {
             // 右栏宽度出厂值 = `result_panel::ui::RESULT_SIDEBAR_RIGHT_WIDTH`（20rem @16px）
             sidebar_width: default_result_sidebar_width(),
             segment_rows: default_result_segment_rows(),
+            // 取全部出厂关（默认首屏 500、滚动每次 500）
+            fetch_all: false,
             hidden_status_commands: default_hidden_status_commands(),
             stats_items: default_result_stats_items(),
             group_sort: default_result_group_sort(),
@@ -310,10 +366,10 @@ fn default_result_sidebar_width() -> i64 {
     320
 }
 
-/// 「一段」默认行数：1000（= `result_panel::ui::RESULT_SEGMENT_ROWS_DEFAULT` 与编辑器
-/// `execution::SEGMENT_ROWS` 同值；常量在那两处定义，此处只写数值并保持一致）。
+/// 「一段」默认行数：500（= `result_panel::ui::RESULT_SEGMENT_ROWS_DEFAULT`；
+/// 与 engine 取数口径同档——默认 500、滚动一次 500）。
 fn default_result_segment_rows() -> i64 {
-    1000
+    500
 }
 
 /// 状态栏隐藏命令的出厂值：撤销 / 重做（DBeaver `plugin.xml:1381-1397` 里仅这两项

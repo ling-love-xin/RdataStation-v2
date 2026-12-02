@@ -6,8 +6,10 @@
 //! - 事实档只在会话内存存活，不落盘、不进跨进程 JSON 契约（序列化契约不含 batches）。
 //!
 //! 起步档事实值复用 [`crate::models::Value`] 六变体（Null / Bool / Int / Float / Text / Bytes）；
-//! 日期 / Decimal / Timestamp 等类型族扩展属 E 阶段 engine 跨线 backlog，本模块不替它承诺保真。
+//! 【S1】类型族已含 Decimal / Date / Time / Timestamp：取值侧时间族与 Decimal 都渲染为
+//! 保精度文本（见 `models::arrow_value_at`），排序 / 统计侧 Decimal 走原始 i128 精确路径。
 
+use arrow::array::{Array, Decimal128Array};
 use arrow::datatypes::{DataType, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use thiserror::Error;
@@ -21,6 +23,13 @@ pub type FactValue = Value;
 ///
 /// 未覆盖的 Arrow 类型统一落 [`FactKind::Other`]，**不静默降级**成 Utf8；
 /// 下游遇到 `Other` 走文本兜底路径并在界面标注无类型档。
+///
+/// 【S1】Decimal / Date / Time / Timestamp 进族：DuckDB 原生 Arrow（S0c）会直接
+/// 给出这几类 schema，此前一律落 `Other`——
+/// - **Decimal 是真缺陷**：文本序 `9.5` > `10.5`，排序错、统计不出；
+/// - Date / Time / Timestamp 的 ISO 文本序与时间序一致，进族只为让**类型标注**
+///   与 `Decimal` 分支辨认准确，排序仍可走文本口径，统计按文本口径回退
+///   （`column_stats` 对三者返回 `None`，见该处注释）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FactKind {
     Int,
@@ -28,6 +37,13 @@ pub enum FactKind {
     Bool,
     Binary,
     Utf8,
+    /// 定点小数（`Decimal128` / `Decimal256`）。取值走 [`FactFrame::column_i128`]
+    /// 的精确路径（同列 scale 相同，原始 i128 直接可比）；`Decimal256` 暂未接
+    /// 精确路径，取值退文本、排序退文本序。
+    Decimal,
+    Date,
+    Time,
+    Timestamp,
     Other,
 }
 
@@ -47,6 +63,10 @@ impl FactKind {
             DataType::Boolean => Self::Bool,
             DataType::Utf8 | DataType::LargeUtf8 => Self::Utf8,
             DataType::Binary | DataType::LargeBinary | DataType::FixedSizeBinary(_) => Self::Binary,
+            DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => Self::Decimal,
+            DataType::Date32 | DataType::Date64 => Self::Date,
+            DataType::Time32(_) | DataType::Time64(_) => Self::Time,
+            DataType::Timestamp(_, _) => Self::Timestamp,
             _ => Self::Other,
         }
     }
@@ -89,12 +109,15 @@ pub struct FactFrame {
 }
 
 impl FactFrame {
-    /// 从 `QueryResult` 构造事实档；batches 为空（无类型化回执）返回 `None`，由调用方走降级档。
+    /// 从 `QueryResult` 构造事实档；载荷不是非空列式（无类型化回执）返回 `None`，
+    /// 由调用方走降级档。
     pub fn from_query_result(result: &QueryResult) -> Option<Self> {
-        if result.batches.is_empty() {
-            return None;
+        match &result.payload {
+            crate::models::QueryPayload::Batches(batches) if !batches.is_empty() => {
+                Self::new(result.columns.clone(), batches.clone()).ok()
+            }
+            _ => None,
         }
-        Self::new(result.columns.clone(), result.batches.clone()).ok()
     }
 
     /// 显式构造：空 batches 或批次间形状不一致返回 [`FactError`]。
@@ -205,6 +228,37 @@ impl FactFrame {
         })
     }
 
+    /// 全局行号定位到 (批内列数组, 批内行号)；表档 / 越界一律 `None`。
+    fn cell_array(&self, row: usize, col: usize) -> Option<(&dyn Array, usize)> {
+        self.check_col(col).ok()?;
+        let mut remaining = row;
+        for batch in &self.batches {
+            let batch_rows = batch.num_rows();
+            if remaining < batch_rows {
+                return Some((batch.column(col).as_ref(), remaining));
+            }
+            remaining -= batch_rows;
+        }
+        None
+    }
+
+    /// 【S1】Decimal128 原始 i128：同列 scale 相同，跨行直接可比（精确排序 / 分组用）。
+    ///
+    /// `Decimal256` 不在此列（i256 未接），调用方回退文本序。
+    fn decimal_raw(&self, row: usize, col: usize) -> Option<i128> {
+        let (array, index) = self.cell_array(row, col)?;
+        let arr = array.as_any().downcast_ref::<Decimal128Array>()?;
+        (!arr.is_null(index)).then(|| arr.value(index))
+    }
+
+    /// 列的 Decimal scale；非 `Decimal128` 返回 `None`。
+    fn decimal_scale(&self, col: usize) -> Option<i8> {
+        match self.schema.field(col).data_type() {
+            DataType::Decimal128(_, scale) => Some(*scale),
+            _ => None,
+        }
+    }
+
     /// 派生显示矩阵的唯一入口：值按 `Display` 渲染，`NULL` → `"NULL"`，
     /// 口径对齐现状 `editor_exec.rs` 的 `cell_text = Display`；渲染层不另写一套取值规则。
     ///
@@ -291,7 +345,19 @@ impl FactFrame {
             return None;
         }
         let kind = self.column_kind(col).ok()?;
-        if matches!(kind, FactKind::Utf8 | FactKind::Binary | FactKind::Other) {
+        // 【S1】日期 / 时间族不进数值聚合：它们的 ISO 文本序与时间序一致，
+        // 返回 `None` 让网格按文本口径算（有 count / nulls / min / max 的完整结果）；
+        // 若在这里返回只有 count 的半截统计，界面反而少东西。
+        // Decimal 走下面的精确 i128 路径，不在此列。
+        if matches!(
+            kind,
+            FactKind::Utf8
+                | FactKind::Binary
+                | FactKind::Other
+                | FactKind::Date
+                | FactKind::Time
+                | FactKind::Timestamp
+        ) {
             return None;
         }
         let mut stats = FactColumnStats::default();
@@ -302,6 +368,9 @@ impl FactFrame {
         let mut fmax = f64::NEG_INFINITY;
         let mut fsum = 0.0f64;
         let mut fnumeric = 0usize;
+        // 【S1】Decimal 用原始 i128 累计，出统计前按列 scale 还原一次，避免逐行浮点。
+        let (mut dmin, mut dmax, mut dsum) = (i128::MAX, i128::MIN, 0i128);
+        let mut dnumeric = 0usize;
         for row in 0..self.row_count {
             let Ok(value) = self.value_at(row, col) else {
                 continue;
@@ -328,6 +397,14 @@ impl FactFrame {
                         fnumeric += 1;
                     }
                 }
+                FactKind::Decimal => {
+                    if let Some(raw) = self.decimal_raw(row, col) {
+                        dmin = dmin.min(raw);
+                        dmax = dmax.max(raw);
+                        dsum += raw;
+                        dnumeric += 1;
+                    }
+                }
                 // Bool：只有计数，无聚合。
                 _ => {}
             }
@@ -337,6 +414,13 @@ impl FactFrame {
             stats.max = Some(imax as f64);
             stats.sum = Some(isum as f64);
             stats.avg = Some(isum as f64 / inumeric as f64);
+        } else if dnumeric > 0 {
+            let scale = self.decimal_scale(col).unwrap_or(0);
+            let denom = 10f64.powi(i32::from(scale));
+            stats.min = Some(dmin as f64 / denom);
+            stats.max = Some(dmax as f64 / denom);
+            stats.sum = Some(dsum as f64 / denom);
+            stats.avg = Some(dsum as f64 / denom / dnumeric as f64);
         } else if fnumeric > 0 {
             stats.min = Some(fmin);
             stats.max = Some(fmax);
@@ -353,7 +437,8 @@ impl FactFrame {
     /// UInt64 越过 i64 的行在上面是十进制文本，这里按 i128 解析回来。
     ///
     /// 非整数族（Float / Bool / 文本 / 二进制 / Other）、表档、越界一律 `None`，
-    /// 调用方回退 f64 / 文本口径。
+    /// 调用方回退 f64 / 文本口径。Decimal 也返回 `None`——它的 i128 带列级 scale，
+    /// 走 [`Self::column_decimal_i128`]（同名混用会把 `10.5` 与 `105` 判等）。
     pub fn column_i128(&self, row: usize, col: usize) -> Option<i128> {
         self.check_col(col).ok()?;
         if self.batches.is_empty() {
@@ -363,6 +448,21 @@ impl FactFrame {
             return None;
         }
         value_i128(&self.value_at(row, col).ok()?)
+    }
+
+    /// 【S1】Decimal 族的精确排序键：同列 scale 相同的原始 i128，跨行可直接比较。
+    ///
+    /// 与 [`Self::column_i128`] 分开是刻意的——两者**不能混用**：整数的 i128 是
+    /// 真实数量，Decimal 的 i128 带列级 scale，跨列比较会把 `10.5` 与 `105` 当同值。
+    pub fn column_decimal_i128(&self, row: usize, col: usize) -> Option<i128> {
+        self.check_col(col).ok()?;
+        if self.batches.is_empty() {
+            return None;
+        }
+        if self.column_kind(col).ok()? != FactKind::Decimal {
+            return None;
+        }
+        self.decimal_raw(row, col)
     }
 
     /// 【B5】内存档某格原生数值（排序用）：Int / Float 族返回 `f64`；Bool / 文本 /
@@ -378,10 +478,16 @@ impl FactFrame {
             return None;
         }
         let kind = self.column_kind(col).ok()?;
-        if !matches!(kind, FactKind::Int | FactKind::Float) {
-            return None;
+        match kind {
+            FactKind::Int | FactKind::Float => self.value_at(row, col).ok()?.as_float(),
+            // 【S1】Decimal 按列 scale 还原成 f64；精确比较请走 `column_decimal_i128`。
+            FactKind::Decimal => {
+                let raw = self.decimal_raw(row, col)?;
+                let scale = self.decimal_scale(col).unwrap_or(0);
+                Some(raw as f64 / 10f64.powi(i32::from(scale)))
+            }
+            _ => None,
         }
-        self.value_at(row, col).ok()?.as_float()
     }
 
     /// 【D1】带类型档导出（Parquet / XLSX）的事实档可用模式：host 回执标注与
@@ -614,7 +720,7 @@ mod fact_tests {
     #[test]
     fn column_kind_maps_type_families() {
         let fact = fact_from_arrays(
-            &["i", "f", "b", "t", "bin", "date"],
+            &["i", "f", "b", "t", "bin", "date", "ts", "dec"],
             vec![
                 Arc::new(Int64Array::from(vec![Some(1)])),
                 Arc::new(Float64Array::from(vec![Some(1.5)])),
@@ -622,6 +728,12 @@ mod fact_tests {
                 Arc::new(StringArray::from(vec![Some("x")])),
                 Arc::new(BinaryArray::from(vec![Some(&[1u8, 2u8][..])])),
                 Arc::new(arrow::array::Date32Array::from(vec![Some(0)])),
+                Arc::new(TimestampMillisecondArray::from(vec![Some(0)])),
+                Arc::new(
+                    Decimal128Array::from(vec![Some(1050i128)])
+                        .with_precision_and_scale(10, 2)
+                        .expect("decimal 列"),
+                ),
             ],
         );
         assert_eq!(fact.column_kind(0).unwrap(), FactKind::Int);
@@ -629,12 +741,58 @@ mod fact_tests {
         assert_eq!(fact.column_kind(2).unwrap(), FactKind::Bool);
         assert_eq!(fact.column_kind(3).unwrap(), FactKind::Utf8);
         assert_eq!(fact.column_kind(4).unwrap(), FactKind::Binary);
-        // Date32 起步档未纳入类型族，落 Other 而不是静默当 Utf8
-        assert_eq!(fact.column_kind(5).unwrap(), FactKind::Other);
+        // 【S1】日期 / 时间 / 定点小数进族，不再落 Other
+        assert_eq!(fact.column_kind(5).unwrap(), FactKind::Date);
+        assert_eq!(fact.column_kind(6).unwrap(), FactKind::Timestamp);
+        assert_eq!(fact.column_kind(7).unwrap(), FactKind::Decimal);
         assert!(matches!(
-            fact.column_kind(6),
+            fact.column_kind(8),
             Err(FactError::ColumnIndexOutOfRange { .. })
         ));
+    }
+
+    #[test]
+    fn decimal_column_orders_and_stats_exactly() {
+        let fact = fact_from_arrays(
+            &["amount"],
+            vec![Arc::new(
+                Decimal128Array::from(vec![Some(950i128), Some(1050i128), None])
+                    .with_precision_and_scale(10, 2)
+                    .expect("decimal 列"),
+            )],
+        );
+        assert_eq!(fact.column_kind(0).unwrap(), FactKind::Decimal);
+        // 精确键：9.50 < 10.50（文本序会把 9.50 判在 10.50 之后）
+        assert_eq!(fact.column_decimal_i128(0, 0), Some(950));
+        assert_eq!(fact.column_decimal_i128(1, 0), Some(1050));
+        // 数值口径按列 scale 还原
+        assert_eq!(fact.column_number(0, 0), Some(9.5));
+        assert_eq!(fact.column_number(1, 0), Some(10.5));
+        // 统计走精确累计，出值为十进制真值
+        let stats = fact.column_stats(0).expect("Decimal 列给列式统计");
+        assert_eq!(stats.count, 2);
+        assert_eq!(stats.nulls, 1);
+        assert_eq!(stats.min, Some(9.5));
+        assert_eq!(stats.max, Some(10.5));
+        assert_eq!(stats.sum, Some(20.0));
+        assert_eq!(stats.avg, Some(10.0));
+    }
+
+    #[test]
+    fn date_and_timestamp_columns_keep_text_stats_fallback() {
+        let fact = fact_from_arrays(
+            &["d", "ts"],
+            vec![
+                Arc::new(arrow::array::Date32Array::from(vec![Some(0), Some(1)])),
+                Arc::new(TimestampMillisecondArray::from(vec![Some(0), Some(1000)])),
+            ],
+        );
+        // 时间族不参与数值聚合：返回 None，由网格按文本口径算完整统计
+        assert!(fact.column_stats(0).is_none());
+        assert!(fact.column_stats(1).is_none());
+        // 也不提供数值排序键（ISO 文本序 == 时间序，文本兜底即正确）
+        assert!(fact.column_number(0, 0).is_none());
+        assert!(fact.column_decimal_i128(0, 1).is_none());
     }
 
     #[test]

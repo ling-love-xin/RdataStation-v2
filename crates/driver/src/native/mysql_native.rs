@@ -706,12 +706,12 @@ fn mysql_native_rows_to_arrow(
 
 /// 单列名字结果集 → 对象列表（catalog / schema / 例程等只在内省里露名字的类别）。
 fn rows_to_node_info(result: &QueryResult, kind: SchemaObjectKind) -> Vec<NodeInfo> {
-    use arrow::array::StringArray;
+    use arrow::array::{Array, StringArray};
     let mut nodes: Vec<NodeInfo> = Vec::new();
-    for row_idx in 0..result.total_rows() {
-        if let Some(batch) = result.batches.first() {
-            if row_idx < batch.num_rows() {
-                if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+    if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+        for batch in batches {
+            if let Some(arr) = batch.column(0).as_any().downcast_ref::<StringArray>() {
+                for row_idx in 0..arr.len() {
                     let name = arr.value(row_idx);
                     if !name.is_empty() {
                         nodes.push(NodeInfo::new(name.to_string(), kind.clone()));
@@ -831,15 +831,21 @@ impl Database for MySqlNativeDatabase {
         plan: &crate::fetch::FetchPlan,
         sink: &mut dyn crate::fetch::PageSink,
     ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{Applied, Exhausted, FetchOp, LimitImpl, Page, PageRows};
+        use crate::fetch::{
+            Applied, Consistency, Exhausted, FetchOp, LimitImpl, Page, PageRows, StopReason,
+            declared_limit,
+        };
         use mysql_async::prelude::Queryable;
 
         if sink.should_stop() {
             return Ok(Applied {
-                limit: LimitImpl::ClientSideStop,
+                // 一页都没取：没有「在哪一层停」这件事，报 `None` 而不是声称客户端停。
+                limit: LimitImpl::None,
                 truncated: false,
                 exhausted: Exhausted::Unknown,
                 scanned_hint: None,
+                consistency: Consistency::Moving,
+                stop: StopReason::Unstated,
             });
         }
 
@@ -854,20 +860,23 @@ impl Database for MySqlNativeDatabase {
         // `exec_drop` 分支）。退回默认实现的形状：全取一页。
         if !is_read_only_sql(sql) {
             let result = self.query(sql).await?;
-            let (n, page_rows) = if result.batches.is_empty() {
-                (result.rows.len() as u64, PageRows::Values(result.rows))
-            } else {
-                (
-                    result
-                        .batches
-                        .iter()
-                        .map(|b| b.num_rows() as u64)
-                        .sum::<u64>(),
-                    PageRows::Arrow(result.batches),
-                )
+            let QueryResult {
+                columns,
+                payload,
+                ..
+            } = result;
+            let (n, page_rows) = match payload {
+                shared::models::QueryPayload::Rows(rows) => {
+                    (rows.len() as u64, PageRows::Values(rows))
+                }
+                shared::models::QueryPayload::Batches(batches) => (
+                    batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
+                    PageRows::Arrow(batches),
+                ),
             };
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
+                columns,
                 rows: page_rows,
                 applied,
             });
@@ -921,7 +930,8 @@ impl Database for MySqlNativeDatabase {
             .map_err(|_| mysql_native_timeout_error(sql))??;
 
         let applied = Applied {
-            limit: LimitImpl::ClientSideStop,
+            // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
+            limit: declared_limit("mysql_native"),
             truncated: extra,
             exhausted: if extra {
                 Exhausted::No
@@ -929,6 +939,14 @@ impl Database for MySqlNativeDatabase {
                 Exhausted::Yes
             },
             scanned_hint: None,
+            // 续取 = 重新 `query_iter` + 逐行 drain：服务端全跑，快照逐语句变化。
+            consistency: Consistency::Moving,
+            // `extra` = 多读一行判到底。
+            stop: if extra {
+                StopReason::ServerLimit
+            } else {
+                StopReason::Exhausted
+            },
         };
 
         let page_rows = if collected.is_empty() {
@@ -941,6 +959,7 @@ impl Database for MySqlNativeDatabase {
             )?])
         };
         let _flow = sink.push(Page {
+            columns,
             rows: page_rows,
             applied,
         });
@@ -1217,8 +1236,10 @@ impl Database for MySqlNativeDatabase {
             .await?;
 
         let mut out: Vec<ConstraintDetail> = Vec::new();
-        let Some(batch) = result.batches.first() else {
-            return Ok(out);
+        let batch = match &result.payload {
+            shared::models::QueryPayload::Batches(batches) if !batches.is_empty() => &batches[0],
+            // 行式载荷（或空批）没有可读批：没有外键细节可解析
+            _ => return Ok(out),
         };
         let col = |name: &str| {
             batch
@@ -1608,13 +1629,13 @@ impl MetadataBrowser for MySqlNativeDatabase {
             .query_with_params(sql, vec![Value::Text(catalog.to_string())])
             .await?;
         let mut nodes: Vec<NodeInfo> = Vec::new();
-        for row_idx in 0..result.total_rows() {
-            if let Some(batch) = result.batches.first() {
-                if row_idx < batch.num_rows() {
-                    if let (Some(name_arr), Some(type_arr)) = (
-                        batch.column(0).as_any().downcast_ref::<StringArray>(),
-                        batch.column(1).as_any().downcast_ref::<StringArray>(),
-                    ) {
+        if let shared::models::QueryPayload::Batches(batches) = &result.payload {
+            for batch in batches {
+                if let (Some(name_arr), Some(type_arr)) = (
+                    batch.column(0).as_any().downcast_ref::<StringArray>(),
+                    batch.column(1).as_any().downcast_ref::<StringArray>(),
+                ) {
+                    for row_idx in 0..batch.num_rows() {
                         let table_type = type_arr.value(row_idx);
                         let kind = if table_type == "VIEW" {
                             SchemaObjectKind::View
@@ -1665,6 +1686,8 @@ impl MetadataBrowser for MySqlNativeDatabase {
         // 唯一真相是 `catalog`（database）。此前传 `Some(schema)`，属性面板给的
         // `schema=""` → `TABLE_SCHEMA=''` → 「索引 (0)」（真机已复现，见
         // `crates/database/tests/mysql_property_panel.rs`）。
+        // `schema` 同上：MySQL 只有 database 层，这里的 `schema` 参数不参与查询条件
+        let _ = schema;
         self.list_indexes(catalog, None, table).await
     }
 
