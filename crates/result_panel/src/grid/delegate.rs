@@ -3,6 +3,7 @@
 //! [`view_rows`] / [`edit`] / [`text`]——同一结构体的多个 impl 块（Rust 合法），
 //! 字段 `pub(crate)` 供同 crate 各 impl 共享（2026-10-29 拆分，零逻辑改动）。
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -16,7 +17,7 @@ use super::selection::{CellRange, GridKeyStep};
 use super::view_rows::TextFingerprint;
 use crate::ports::Presentation;
 use crate::rowset::{LocalRowSet, RowRef};
-use crate::store::{ColumnType, Rows};
+use crate::store::{ColumnType, RowSource, Rows, WindowCache};
 use ::shared::FactFrame;
 use workbench_shell::model::ColumnAnnotation;
 use workbench_shell::result_style::{ColumnHeaderExtra, TypeStylePrefs};
@@ -179,6 +180,14 @@ pub struct ResultGridDelegate {
     /// 渲染 / 取值走 `text_cow` / `grid_text_cow`（文本格借出、数值格现格式化成短串）；
     /// 整份文本只在导出 / 交给旧签名的边界处 [`Rows::matrix_text`] 显式物化。
     pub(crate) rows: Rows,
+    /// 【D1a-4】落表档的数据来源（`None` = 内存档，行就在上面的 `rows` 里）。
+    ///
+    /// 两档的读口统一走下面 `data_*` 系列：内存档读 `rows`（借用），落表档读
+    /// `window`（已预取的可见窗口，同样借出）。**同一时刻只有一份行数据**：
+    /// 落表时 `rows` 是空壳，窗口才是 Rust 侧唯一副本。
+    pub(crate) source: Option<RowSource>,
+    /// 【D1a-4】可见窗口缓存（仅落表档使用；内存档恒空，别往里塞第二份）
+    pub(crate) window: WindowCache,
     /// 【所有权 C2 刀】当前 `rows` 对应的内容修订号（`ResultEntry.rows.revision()`）。
     ///
     /// `set_data` 收到同一份数据（同修订号 + 同列形状）就直接返回：不重灌、不重置
@@ -877,6 +886,9 @@ impl ResultGridDelegate {
         }
         self.columns = columns;
         self.rows = rows;
+        // 【D1a-4】换了一批数据：落表来源与旧窗口全部作废（没换来源就还是内存档）
+        self.source = None;
+        self.window.invalidate();
         self.placeholder_row = placeholder_row;
         // 【D10】换了一批数据，矩形选区的旧坐标不再指向同一批格（DBeaver 重新取数
         // 也会清 `selectedCells`），连同整行镜像一起复位
@@ -951,6 +963,95 @@ impl ResultGridDelegate {
         &self.nulls
     }
 
+    /// 【D1a-4 · 仅测试】把网格切成落表档：`rows` 清空，数据只从 `source` 的窗口取。
+    ///
+    /// 生产接线（D1a-2）还没开闸（阈值 / 回退 / pin 三条策略要先落地），所以先用这条
+    /// 把"读口真的只依赖窗口"钉死，避免接线时才发现某处还在读全量 `rows`。
+    #[cfg(test)]
+    pub(crate) fn set_spilled_source_for_test(&mut self, source: RowSource, columns: Vec<String>) {
+        self.columns = columns;
+        self.display_order = self.columns.clone();
+        self.rebuild_column_order();
+        self.rows = Rows::empty();
+        self.window.invalidate();
+        self.placeholder_row = false;
+        self.data_revision = source.revision();
+        self.source = Some(source);
+        self.rebuild_view_rows();
+    }
+
+    /// 【D1a-4】落表档：按视口预取可见窗口（`&mut`；渲染期只借不改，换页不会撕掉引用）
+    ///
+    /// 内存档直接返回（行就在 `rows` 里，没有"换页"这回事）。
+    pub(crate) fn prefetch_window(&mut self) {
+        let Some(source) = &self.source else {
+            return;
+        };
+        let start = self.visible_top;
+        let len = self.visible_len.max(1);
+        if let Err(error) = self.window.ensure(source, start, len) {
+            // 读失败只影响这一屏（窗口保持旧内容），不把结果集直接判错：
+            // 下一帧视口再变时会重试，用户滚回上一屏仍能看到旧窗口。
+            tracing::warn!(?error, start, len, "落表窗口预取失败");
+        }
+    }
+
+    /// 【D1a-4】数据行总数（内存档 = `Rows::len`；落表档 = **表里的总行数**，不是窗口长度）
+    pub(crate) fn data_len(&self) -> usize {
+        match &self.source {
+            Some(source) => source.len(),
+            None => self.rows.len(),
+        }
+    }
+
+    /// 【D1a-4】按数据行号取整行（借用；落表档借自可见窗口）
+    pub(crate) fn data_cells(&self, data_row: usize) -> Option<&[cell::CellValue]> {
+        match &self.source {
+            Some(_) => self.window.row(data_row),
+            None => self.rows.row(data_row),
+        }
+    }
+
+    /// 【D1a-4】按数据行号取一格（借用）
+    pub(crate) fn data_cell(&self, data_row: usize, column: usize) -> Option<&cell::CellValue> {
+        match &self.source {
+            Some(_) => self.window.cell(data_row, column),
+            None => self.rows.cell(data_row, column),
+        }
+    }
+
+    /// 【D1a-4】按数据行号取一格（拥有）
+    pub(crate) fn data_cell_value(&self, data_row: usize, column: usize) -> Option<cell::CellValue> {
+        self.data_cell(data_row, column).cloned()
+    }
+
+    /// 【D1a-4】复制 / 导出口径文本（拥有；边界与快捷路径用）
+    pub(crate) fn data_text_at(&self, data_row: usize, column: usize) -> Option<String> {
+        match &self.source {
+            Some(_) => self.data_cell(data_row, column).map(cell::CellValue::as_text),
+            None => self.rows.text_at(data_row, column),
+        }
+    }
+
+    /// 【D1a-4】复制口径文本（借用；筛选 / 查找每格走这条）
+    pub(crate) fn data_text_cow(&self, data_row: usize, column: usize) -> Option<Cow<'_, str>> {
+        match &self.source {
+            Some(_) => cell::row_cell_text_cow(self.window.row(data_row)?, column),
+            None => self.rows.text_cow(data_row, column),
+        }
+    }
+
+    /// 【D1a-4】按复制口径物化整行（边界：导出 / 剪贴板 / 洞察端口）
+    pub(crate) fn data_row_text(&self, data_row: usize) -> Option<Vec<String>> {
+        match &self.source {
+            Some(_) => self
+                .window
+                .row(data_row)
+                .map(|row| row.iter().map(cell::CellValue::as_text).collect()),
+            None => self.rows.row_text(data_row),
+        }
+    }
+
     /// 【值页 / 保存值】按**视图行 + 网格列号**取 typed 值（overlay 优先、基座兜底）
     ///
     /// 与 [`Self::row_cell_text`] 同一套行 / 列换算；行号槽（`col == 0`）、本地行与数组子行
@@ -966,7 +1067,7 @@ impl ResultGridDelegate {
         match self.edits.get(&(data_row, column)) {
             // overlay 的 `None` = 用户把它改成了 NULL：不再露出基座的旧值
             Some(pending) => pending.clone(),
-            None => self.rows.cell_value(data_row, column),
+            None => self.data_cell_value(data_row, column),
         }
     }
 
@@ -1323,7 +1424,7 @@ impl ResultGridDelegate {
         }
         let text = if path.is_empty() {
             // 顶层：值来自结果那一格
-            let Some(text) = self.rows.text_at(data_row, column) else {
+            let Some(text) = self.data_text_at(data_row, column) else {
                 return false;
             };
             text
@@ -1380,7 +1481,7 @@ impl ResultGridDelegate {
         if self.transposed {
             return Vec::new();
         }
-        if data_row >= self.rows.len() {
+        if data_row >= self.data_len() {
             return Vec::new();
         }
         (0..self.visible_column_count())
@@ -1463,6 +1564,9 @@ impl ResultGridDelegate {
     pub fn clear(&mut self, text: impl Into<String>) {
         self.columns.clear();
         self.rows.clear();
+        // 【D1a-4】落表来源与窗口一起作废（表由结果槽回收，网格不再持句柄）
+        self.source = None;
+        self.window.invalidate();
         // 【C2 刀】清空后没有任何内容可认：下一份 `set_data` 必须照常重灌
         self.data_revision = 0;
         // 【D10-3】没行也没列时不存在「空态占位行」
@@ -1619,7 +1723,18 @@ impl ResultGridDelegate {
 
     /// 【筛选】这一列的去重取值（列头菜单值列表）：已抓行里按出现顺序去重，最多
     /// `COLUMN_FILTER_VALUE_LIMIT` 个；列越界 = 空切片。只读行数据，不碰网格状态。
+    ///
+    /// 【D1a-4】落表档直接下推到 spill 表（`GROUP BY … ORDER BY min(rowid)`），
+    /// 不必为开个菜单把全量行搬回 Rust 堆。
     pub fn column_distinct_values(&self, column: usize) -> Vec<String> {
+        if self.source.is_some() {
+            return self
+                .source
+                .as_ref()
+                .and_then(RowSource::spill)
+                .and_then(|spill| spill.distinct_values(column, COLUMN_FILTER_VALUE_LIMIT).ok())
+                .unwrap_or_default();
+        }
         super::menu::column_distinct_values_of(&self.rows, column, COLUMN_FILTER_VALUE_LIMIT)
     }
 }
