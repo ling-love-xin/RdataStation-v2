@@ -91,6 +91,7 @@ fn toolbar_follows_the_layout_order_and_visibility() {
             "editor.open",
             "editor.toggle-comment",
             "editor.run-script",
+            "editor.plan",
             "editor.export-result",
             "editor.toggle-lsp",
         ],
@@ -107,8 +108,8 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     );
     assert_eq!(
         model.entries().count(),
-        18,
-        "11 格布局段 + 7 格固定段；两颗固定前置不在段内"
+        19,
+        "11 格布局段 + 8 格固定段；两颗固定前置不在段内"
     );
 }
 
@@ -140,8 +141,8 @@ fn toolbar_folds_a_group_into_head_plus_menu() {
     );
     assert!(first.tail_separator, "折叠不改段尾分隔符");
     // 折叠只是把两格收进菜单：段没少、固定段没动
-    assert_eq!(model.entries().count(), 16, "18 格里少了进 ▾ 的两格");
-    assert_eq!(model.all_entries().count(), 18, "在场项总数不变");
+    assert_eq!(model.entries().count(), 17, "19 格里少了进 ▾ 的两格");
+    assert_eq!(model.all_entries().count(), 19, "在场项总数不变");
     assert!(model.section_of(CommandId::new("editor.execute-all")).is_some());
 }
 
@@ -288,10 +289,11 @@ fn menu_covers_every_menu_command_exactly_once() {
     ui.dirty = true;
     let model = menu::build(&spec, &ui, false, false);
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
-    // 29 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    // 30 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
     //      + 执行计划（第九刀）+ 插入模板（第十一刀）+ 血缘 / 资源（刀 7）+ 方言转译（刀 6）
     //      + 分批执行（刀 8 `ExecBatch`）+ 事务开关（刀 9 `TxAutoCommit`）
-    assert_eq!(ids.len(), 29, "菜单必须覆盖全部 29 条命令");
+    //      + 解释计划（本地逻辑算子图，与「执行计划」并存）
+    assert_eq!(ids.len(), 30, "菜单必须覆盖全部 30 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();
