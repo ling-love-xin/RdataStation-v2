@@ -77,6 +77,29 @@ impl ReferenceCount {
     }
 }
 
+/// `network_refs` JSON → 被引用的节点 id（保序；坏 JSON 视为无引用，不阻断删除守卫）。
+///
+/// **不过滤 `enabled=false`**：与执行侧 [`crate::services::connection_service::parse_network_refs`]
+/// 的口径不同——停用行不参与建链，但删除档案仍会改变该连接的行为（重新启用即失效），
+/// 所以删除守卫必须看见它们。
+fn network_nodes_of(refs_json: Option<&str>) -> Vec<String> {
+    use crate::services::connection_service::NetworkRef;
+    let Some(raw) = refs_json else {
+        return Vec::new();
+    };
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<NetworkRef>>(raw)
+        .map(|rows| {
+            rows.into_iter()
+                .filter(|r| !r.node_id.trim().is_empty())
+                .map(|r| r.node_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 两层资源的 `kind` → UI 展示用的网络类型键（管理器类型选项：ssh / proxy / ssl / chain）。
 ///
 /// `socks` 归到 `proxy`：表单里 socks 与 http 共用 `ProxyConfig` 字段组（见 `network_field_specs`）。
@@ -466,14 +489,28 @@ impl DataSourceService {
 
         if let Ok(list) = self.global_db.get_global_connections(None, None).await {
             for c in &list {
-                let id = match field {
-                    ReferenceField::AuthConfig => c.auth_config_id.as_deref(),
-                    ReferenceField::NetworkConfig => c.network_config_id.as_deref(),
-                    ReferenceField::Environment => c.environment_id.as_deref(),
-                };
-                if let Some(id) = id {
-                    if let Some(entry) = map.get_mut(id) {
-                        entry.global += 1;
+                match field {
+                    ReferenceField::AuthConfig => {
+                        if let Some(id) = c.auth_config_id.as_deref() {
+                            if let Some(entry) = map.get_mut(id) {
+                                entry.global += 1;
+                            }
+                        }
+                    }
+                    // 决策 #136：只认有序 `network_refs`（旧单值列不再参与建链，也不再计数）。
+                    ReferenceField::NetworkConfig => {
+                        for node in network_nodes_of(c.network_refs.as_deref()) {
+                            if let Some(entry) = map.get_mut(&node) {
+                                entry.global += 1;
+                            }
+                        }
+                    }
+                    ReferenceField::Environment => {
+                        if let Some(id) = c.environment_id.as_deref() {
+                            if let Some(entry) = map.get_mut(id) {
+                                entry.global += 1;
+                            }
+                        }
                     }
                 }
             }
@@ -531,14 +568,29 @@ impl DataSourceService {
             // 本库命中的元数据 id（先收集再改 map，避免借用冲突）
             let mut hit_ids: Vec<String> = Vec::new();
             for c in &rows {
-                let id = match field {
-                    ReferenceField::AuthConfig => c.auth_config_id.as_deref(),
-                    ReferenceField::NetworkConfig => c.network_config_id.as_deref(),
-                    ReferenceField::Environment => c.environment_id.as_deref(),
-                };
-                if let Some(id) = id {
-                    if map.contains_key(id) {
-                        hit_ids.push(id.to_string());
+                match field {
+                    ReferenceField::AuthConfig => {
+                        if let Some(id) = c.auth_config_id.as_deref() {
+                            if map.contains_key(id) {
+                                hit_ids.push(id.to_string());
+                            }
+                        }
+                    }
+                    // 决策 #136：一条连接可引用多个节点，逐行计数（停用行也计数——
+                    // 删除档案仍会改变该连接的行为）。
+                    ReferenceField::NetworkConfig => {
+                        for node in network_nodes_of(c.network_refs.as_deref()) {
+                            if map.contains_key(&node) {
+                                hit_ids.push(node);
+                            }
+                        }
+                    }
+                    ReferenceField::Environment => {
+                        if let Some(id) = c.environment_id.as_deref() {
+                            if map.contains_key(id) {
+                                hit_ids.push(id.to_string());
+                            }
+                        }
                     }
                 }
             }
@@ -1737,6 +1789,88 @@ fn map_project_connection_to_data_source(row: ProjectConnection) -> DataSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 刀 4（决策 #136）：删除守卫只认有序 `network_refs`——每行各计 1，
+    /// 停用行也计（删除档案仍会改变该连接的行为），旧单值列不参与。
+    #[tokio::test]
+    async fn count_references_counts_ordered_network_refs() {
+        use engine::persistence::global_db::{GlobalConnectionSaveInput, GlobalDatabaseManager};
+
+        let dir = std::env::temp_dir().join(format!(
+            "rds_refs_count_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir temp");
+        let manager: &'static GlobalDatabaseManager =
+            Box::leak(Box::new(
+                GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+                    .await
+                    .expect("init global db"),
+            ));
+        let service = DataSourceService::new(manager);
+
+        const NODE: &str = "C_refs_count_node";
+        const OTHER: &str = "NR_refs_count_other";
+        let refs_a = format!(r#"[{{"node_id":"{NODE}","enabled":true}}]"#);
+        let refs_b = format!(
+            r#"[{{"node_id":"{NODE}","enabled":false}},{{"node_id":"{OTHER}","enabled":true}}]"#
+        );
+        for (i, refs) in [refs_a.as_str(), refs_b.as_str()].iter().enumerate() {
+            let conn_id = format!("G_refs_count_{i}");
+            let name = format!("refs count test {i}");
+            manager
+                .save_global_connection(GlobalConnectionSaveInput {
+                    conn_id: &conn_id,
+                    name: &name,
+                    db_type: "postgres",
+                    url: "postgres://u:p@127.0.0.1:5432/db",
+                    username: None,
+                    password: None,
+                    tags: None,
+                    server_version: None,
+                    description: None,
+                    driver_id: None,
+                    environment_id: None,
+                    auth_config_id: None,
+                    auth_method: None,
+                    network_config_id: None,
+                    network_refs: Some(refs),
+                    options: None,
+                    driver_properties: None,
+                    advanced_options: None,
+                    metadata_path: None,
+                    schema_name: None,
+                    save_password: true,
+                })
+                .await
+                .expect("save global connection");
+        }
+
+        let counts = service
+            .count_references_batch(
+                ReferenceField::NetworkConfig,
+                &[NODE.to_string(), OTHER.to_string()],
+                None,
+            )
+            .await;
+        assert_eq!(
+            counts[NODE].global, 2,
+            "两处连接各引用一次（第二处为停用行）应计 2"
+        );
+        assert_eq!(counts[OTHER].global, 1, "只被一处引用");
+        // 删除守卫：非零即拒绝删除。
+        assert!(
+            service
+                .ensure_no_references(ReferenceField::NetworkConfig, NODE, "节点", None)
+                .await
+                .is_err(),
+            "被引用时必须拒绝删除"
+        );
+    }
 
     /// P1（2026-10-24）：测试连接失败按 `ConnectionError` 变体附「常见原因」。
     #[test]
