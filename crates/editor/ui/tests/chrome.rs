@@ -297,12 +297,13 @@ fn menu_covers_every_menu_command_exactly_once() {
     ui.dirty = true;
     let model = menu::build(&spec, &ui, false, false);
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
-    // 32 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    // 33 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
     //      + 执行计划（第九刀）+ 插入模板（第十一刀）+ 血缘 / 资源（刀 7）+ 方言转译（刀 6）
     //      + 分批执行（刀 8 `ExecBatch`）+ 事务开关（刀 9 `TxAutoCommit`）
     //      + 解释计划（本地逻辑算子图，与「执行计划」并存）
     //      + 跳格（C4：下一个 / 上一个单元，导航段）
-    assert_eq!(ids.len(), 32, "菜单必须覆盖全部 32 条命令");
+    //      + 书签管理器（书签回归刀 2，导航段）
+    assert_eq!(ids.len(), 33, "菜单必须覆盖全部 33 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

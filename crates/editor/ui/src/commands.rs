@@ -78,6 +78,8 @@ doc_action!(NextBookmark => "nav.next-bookmark");
 doc_action!(PrevBookmark => "nav.prev-bookmark");
 // 写 / 改书签说明
 doc_action!(BookmarkNote => "nav.bookmark-note");
+// 书签管理器（列表 + 搜索 + 双击跳转 / 改说明 / 删除）
+doc_action!(BookmarkManager => "nav.bookmark-manager");
 // 下一个单元格（分析模式：整篇按 `# %%` 切；其它形态是无声的空操作，见 `view::cells`）
 doc_action!(NextCell => "nav.next-cell");
 // 上一个单元格
@@ -145,6 +147,7 @@ pub const ALL: &[&str] = &[
     NextBookmark::TAG,
     PrevBookmark::TAG,
     BookmarkNote::TAG,
+    BookmarkManager::TAG,
     NextCell::TAG,
     PrevCell::TAG,
     ToggleLsp::TAG,

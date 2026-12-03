@@ -453,6 +453,18 @@ const BOOKMARK_NOTE: CommandSpec = CommandSpec {
     places: MENU_ONLY,
 };
 
+/// 书签管理器：列表 + 搜索 + 双击跳转 / 改说明 / 删除
+///
+/// 只要文档有路径就能用（只读文档也能整理书签），所以 `when` 与「切换书签」同档；
+/// 进命令面板与导航菜单，不占工具栏（工具栏前置是固定两项，塞第三个会挤掉执行簇）。
+const BOOKMARK_MANAGER: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.bookmark-manager"),
+    title: "书签管理器",
+    when: editable,
+    action: ActionRef::new("nav.bookmark-manager"),
+    places: PALETTE_AND_MENU,
+};
+
 const EXPORT_RESULT: CommandSpec = CommandSpec {
     id: CommandId::new("editor.export-result"),
     title: "导出结果",
@@ -571,6 +583,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     NEXT_BOOKMARK,
     PREV_BOOKMARK,
     BOOKMARK_NOTE,
+    BOOKMARK_MANAGER,
     NEXT_CELL,
     PREV_CELL,
     EXPORT_RESULT,

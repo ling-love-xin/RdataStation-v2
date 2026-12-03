@@ -1,7 +1,8 @@
-// 责任: 三类对话框内容模型的 L1 断言——函数手册过滤/排序/选中、书签说明校验与改动判定、
-// 导出格式与路径校验。对话框本体与保存框归 M5，本套不建窗口。
+// 责任: 四类对话框内容模型的 L1 断言——函数手册过滤/排序/选中、书签说明校验与改动判定、
+// 书签管理器列表筛选与说明截断、导出格式与路径校验。对话框本体与保存框归 M5，本套不建窗口。
 
 use rds_editor_ui::dialogs::{
+    bookmark_manager::{self, Row},
     bookmark_note::{self, Note, Problem, MAX_CHARS},
     export_result::{self, Export, Format, Invalid},
     function_manual::{self, Entry},
@@ -94,6 +95,49 @@ fn note_rejects_long_text_without_silent_truncation() {
     ok.set_draft("字".repeat(MAX_CHARS));
     assert!(ok.can_save());
     assert_eq!(bookmark_note::MAX_CHARS, 120);
+}
+
+#[test]
+fn manager_filters_by_line_and_label_without_case() {
+    let rows = vec![
+        Row { line: 3, label: Some("为什么收起 Subquery".into()) },
+        Row { line: 12, label: None },
+        Row { line: 130, label: Some("待确认".into()) },
+    ];
+    assert_eq!(bookmark_manager::filtered(&rows, ""), rows, "空查询原样返回");
+    assert_eq!(
+        bookmark_manager::filtered(&rows, "   "),
+        rows,
+        "全空白等同空查询"
+    );
+    // 行号包含：13 命中 130，不命中 3 / 12
+    assert_eq!(
+        bookmark_manager::filtered(&rows, "13")
+            .iter()
+            .map(|row| row.line)
+            .collect::<Vec<_>>(),
+        vec![130]
+    );
+    // 说明包含且不分大小写
+    assert_eq!(
+        bookmark_manager::filtered(&rows, "SUBQUERY")
+            .iter()
+            .map(|row| row.line)
+            .collect::<Vec<_>>(),
+        vec![3]
+    );
+    assert!(bookmark_manager::filtered(&rows, "zzz").is_empty());
+}
+
+#[test]
+fn manager_truncates_long_labels_by_chars() {
+    assert_eq!(bookmark_manager::truncate_label("短说明", 8), "短说明");
+    let long = "字".repeat(bookmark_manager::MAX_LABEL_CHARS + 4);
+    let shown = bookmark_manager::truncate_label(&long, bookmark_manager::MAX_LABEL_CHARS);
+    assert_eq!(shown.chars().count(), bookmark_manager::MAX_LABEL_CHARS + 1, "截断后补一个省略号");
+    assert!(shown.ends_with('…'));
+    // 按字符而非字节：中文 4 字上限截 4 字，不是截出 1 个多字节残片
+    assert_eq!(bookmark_manager::truncate_label("一二三四五", 4), "一二三四…");
 }
 
 #[test]

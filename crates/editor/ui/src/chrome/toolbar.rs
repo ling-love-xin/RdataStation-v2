@@ -421,7 +421,8 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.prev-bookmark"
         | "editor.next-cell"
         | "editor.prev-cell"
-        | "editor.bookmark-note" => Group::Navigate,
+        | "editor.bookmark-note"
+        | "editor.bookmark-manager" => Group::Navigate,
         "editor.export-result" => Group::Output,
         "editor.toggle-lsp" | "editor.signature-help" | "editor.function-manual" => Group::Lsp,
         _ => return None,

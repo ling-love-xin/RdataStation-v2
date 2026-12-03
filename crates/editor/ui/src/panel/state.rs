@@ -176,6 +176,16 @@ impl PanelState {
             .collect()
     }
 
+    /// 摘掉某行书签（连同说明）；返回是否真的摘掉了
+    ///
+    /// 与 [`Self::toggle_bookmark`] 的分工：那个是用户动作（翻转，没有就加），
+    /// 这个是管理器里的「删除」——那一行没有书签时**不许**顺手加一枚。
+    pub fn remove_bookmark(&mut self, line: usize) -> bool {
+        let removed = self.bookmarks.remove(&line);
+        self.notes.remove(&line);
+        removed
+    }
+
     // ---------------------------------------------------------------- 尺寸
 
     pub fn result_height(&self) -> f32 {

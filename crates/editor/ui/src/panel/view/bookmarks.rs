@@ -223,6 +223,63 @@ impl EditorView {
         });
     }
 
+    /// 打开书签管理器（列表 + 双击跳转 / 改说明 / 删除）
+    ///
+    /// 列表数据在**开窗前**拍快照：管理器是模态浮层，三个动作都先关窗再回写，
+    /// 与旧栈 v4 同一交互（改完 / 删完要看新列表就再开一次，不在浮层里做局部刷新）。
+    pub(crate) fn open_bookmark_manager(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::dialogs::bookmark_manager::{self, Row};
+        let rows: Vec<Row> = self
+            .panel()
+            .state()
+            .bookmark_entries()
+            .into_iter()
+            .map(|(line, label)| Row {
+                line: line.saturating_add(1),
+                label,
+            })
+            .collect();
+        let entity = cx.entity();
+        let jump = entity.clone();
+        let edit = entity.clone();
+        let delete = entity;
+        bookmark_manager::open(
+            window,
+            cx,
+            rows,
+            // 双击跳转：关窗后定位到那一行（首列）
+            move |line, window, cx| {
+                jump.update(cx, |this, this_cx| {
+                    this.reveal(line.saturating_sub(1), 0, window, this_cx);
+                });
+            },
+            // 编辑说明：复用单行说明输入框（预填现有说明由它自己读面板状态）
+            move |line, _current, window, cx| {
+                edit.update(cx, |this, this_cx| {
+                    this.open_bookmark_note_dialog(line.saturating_sub(1), window, this_cx);
+                });
+            },
+            // 删除：摘书签 + 重画 gutter + 通知宿主落盘
+            move |line, _window, cx| {
+                delete.update(cx, |this, this_cx| {
+                    this.remove_bookmark(line.saturating_sub(1), this_cx);
+                });
+            },
+        );
+    }
+
+    /// 摘掉某行（**0 起**）书签并同步 gutter + 落盘；那一行没有书签时不动
+    pub(crate) fn remove_bookmark(&mut self, line: usize, cx: &mut Context<Self>) -> bool {
+        if !self.panel_mut().state_mut().remove_bookmark(line) {
+            return false;
+        }
+        self.sync_bookmarks(cx);
+        self.emit_bookmarks_changed(cx);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
     /// 把面板的书签集合画到 gutter（颜色取主题 accent Token，本层不造色）
     pub(crate) fn sync_bookmarks(&mut self, cx: &mut Context<Self>) {
         let lines: Vec<usize> = self.panel().state().bookmarks().iter().copied().collect();

@@ -48,6 +48,7 @@ fn routes_land_where_they_should() {
         "nav.next-bookmark",
         "nav.prev-bookmark",
         "nav.bookmark-note",
+        "nav.bookmark-manager",
     ] {
         assert_eq!(route(tag), Some(Route::Panel), "书签只动面板状态: {tag}");
     }
@@ -179,12 +180,13 @@ fn doc_actions_close_over_the_handler_table_both_ways() {
         );
         assert!(route(tag).is_some(), "动作声明的标签没有落点: {tag}");
     }
-    // 31 = 原有 17 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    // 32 = 原有 17 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
     //      + 执行计划（第九刀）+ 插入模板（第十一刀）+ 血缘 / 资源（刀 7）+ 方言转译（刀 6）
     //      + 分批执行（刀 8 `ExecBatch`）+ 事务开关（刀 9 `TxAutoCommit`）
     //      + 解释计划（本地逻辑算子图）
     //      + 跳格（C4：下一个 / 上一个单元）
-    assert_eq!(commands::ALL.len(), 31, "编辑器面板文档命令是 31 条");
+    //      + 书签管理器（书签回归刀 2）
+    assert_eq!(commands::ALL.len(), 32, "编辑器面板文档命令是 32 条");
     let mut unique = commands::ALL.to_vec();
     unique.sort_unstable();
     unique.dedup();

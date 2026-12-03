@@ -1,8 +1,9 @@
-// 责任: 三类对话框（函数手册 / 书签说明 / 导出结果）的内容模型装配点——只声明模块与重导出。
+// 责任: 四类对话框（函数手册 / 书签说明 / 书签管理器 / 导出结果）的内容模型装配点——只声明模块与重导出。
 //
 // 边界：对话框本体（`window.open_dialog`、`Dialog` 组件、按钮禁用态、Esc/遮罩取消）归 M5
 // `app/editor_adapter`；本层只回答"列表/文案是什么、能不能保存、保存后交什么"。
 
+pub mod bookmark_manager;
 pub mod bookmark_note;
 pub mod export_result;
 pub mod file_info;

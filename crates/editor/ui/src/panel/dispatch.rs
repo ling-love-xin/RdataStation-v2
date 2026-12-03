@@ -81,6 +81,7 @@ pub const HANDLED: &[&str] = &[
     "nav.next-bookmark",
     "nav.prev-bookmark",
     "nav.bookmark-note",
+    "nav.bookmark-manager",
     "nav.next-cell",
     "nav.prev-cell",
     "result.export",

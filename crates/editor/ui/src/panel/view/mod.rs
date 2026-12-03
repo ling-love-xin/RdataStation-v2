@@ -850,6 +850,11 @@ impl EditorView {
                     self.open_bookmark_note_dialog(line, window, cx);
                     Landing::Done
                 }
+                // 书签管理器：列表 + 搜索 + 双击跳转 / 改说明 / 删除（三个动作都先关窗再回写）
+                "nav.bookmark-manager" => {
+                    self.open_bookmark_manager(window, cx);
+                    Landing::Done
+                }
                 // 单元格跳格：分格判据在 `cells`（与状态栏那格同一个缓存、同一份光标口径）。
                 // 单文档 / 分屏 / 只有一格时 `next_cell` 返回 `false` —— 不报错、也不假装跳了
                 // （命令谓词已按形态管可点性，键位落下来时只可能是"此刻无可跳目标"）。
