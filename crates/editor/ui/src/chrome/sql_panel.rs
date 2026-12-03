@@ -1,9 +1,10 @@
-// 责任: SQL 分析面板的**纯渲染**——把一份 `SqlPanelState` 快照摆成只读两列表 + 可选 mermaid 源码。
+// 责任: SQL 分析面板的**纯渲染**——把一份 `SqlPanelState` 快照摆成只读两列表 / 血缘图 + 可选 mermaid 源码。
 //
 // 边界：
 //   - 不算数据（`editor-services` 的 `sql::resources` / `sql::lineage` 算）；
 //   - 不开窗口/对话框（宿主 `app` 调 `window.open_dialog`，内容闭包里调本函数）；
 //   - 因此本函数只吃 `&SqlPanelState + &App`（主题取色），不需要实体、不碰窗口——可直接单测。
+//   - 有图（`state.graph`）时**图取代清单**：两种形态是同一份信息的详略两档，不给用户同时看两份。
 //
 // 用 `description_list::DescriptionList` 而不是手搓两列：只读键值列表在 gpui-kit 有原生件，
 // 手搓会分叉行高 / 边框 / 标签宽度三套口径（项目"能用原生就用原生"的第一铁律）。
@@ -14,6 +15,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::*;
+
+use super::sql_lineage_graph;
 
 /// 面板主体（对话框 `child(...)` 直接用）
 pub fn body(state: &SqlPanelState, cx: &App) -> AnyElement {
@@ -30,7 +33,12 @@ pub fn body(state: &SqlPanelState, cx: &App) -> AnyElement {
                 .child(SharedString::from(state.summary.clone())),
         );
 
-    if !state.rows.is_empty() {
+    if let Some(graph) = &state.graph {
+        // 坐标纯函数算、原生 GPUI 画（不引 webview / JS）
+        let metrics = sql_lineage_graph::Metrics::for_theme(cx);
+        let layout = sql_lineage_graph::layout(graph, &metrics);
+        content = content.child(sql_lineage_graph::render(graph, &layout, cx));
+    } else if !state.rows.is_empty() {
         // 一行一列：资源清单行数常到十几条，横排三列会把长表名截断
         let mut list = DescriptionList::new().columns(1).bordered(true);
         for row in &state.rows {

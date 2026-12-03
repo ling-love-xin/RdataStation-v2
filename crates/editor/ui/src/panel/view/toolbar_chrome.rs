@@ -237,13 +237,19 @@ impl EditorView {
                 }),
         );
 
+        // 容器口径与面板头一致（不手写常量）：高 36、左右内距 8、`toolbar.background` 底色、
+        // `border.variant` 弱分隔线。此前这里只有 `h_flex + px_2 + border_b_1`——高度随内容
+        // 漂移、底色继承正文，和左 dock / 结果面板的头行对不齐。
         div()
             .id("editor-toolbar-frame")
             .test_support()
             .h_flex()
-            .px_2()
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .items_center()
+            .h(rems(crate::chrome::TOOLBAR_HEIGHT))
+            .px(rems(crate::chrome::TOOLBAR_PADDING))
+            .bg(theme.colors.toolbar_background)
+            .border_b(crate::chrome::CHROME_BORDER)
+            .border_color(theme.colors.border_variant)
             .child(prefix)
             .child(viewport_box)
             .child(right)
