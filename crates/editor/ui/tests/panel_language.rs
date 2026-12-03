@@ -9,7 +9,9 @@
 
 use editor_model::command::SpecView;
 use editor_model::ids::DocumentId;
-use editor_model::lang::registry::{PLAIN, PLAIN_PROFILE, PYTHON, PYTHON_PROFILE, SQL, SQL_PROFILE};
+use editor_model::lang::registry::{
+    AUTO_PROFILE, PLAIN, PLAIN_PROFILE, PYTHON, PYTHON_PROFILE, SQL, SQL_PROFILE,
+};
 use editor_model::lang::HighlightPlan;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
@@ -140,5 +142,37 @@ fn switching_to_plain_text_uninstalls_the_highlighter(cx: &mut TestAppContext) {
         );
         let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
         assert!(right.contains("纯文本"), "状态栏说出纯文本：{right}");
+    });
+}
+
+/// 显式选一门 syntect 语言时，着色计划必须**带上档案里的语法名**，不能只剩"按文件名查"。
+///
+/// 反例（本轮修的那个洞）：档案写着 YAML、计划里却是 `Syntect { syntax: None }`，
+/// 于是 `notes.txt` 里选 YAML 仍然一片黑白——着色由文件名说了算，用户的选择等于没生效。
+#[gpui_kit::test]
+fn explicit_syntect_language_carries_its_syntax_name(cx: &mut TestAppContext) {
+    use editor_model::lang::registry::{AUTO, YAML};
+
+    cx.update(gpui_kit::init);
+    // 文件名 `notes.txt`：语法集里是 Plain Text（等于不上色），只有显式语言能救
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(AUTO, "notes.txt"), &AUTO_PROFILE, "name: demo\n", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).body().read(cx).plan(),
+            HighlightPlan::Syntect { syntax: None },
+            "自动档开局：按文件名查（`notes.txt` 查不到语法，但计划本身是合法的）"
+        );
+        assert!(view.update(cx, |view, cx| view.set_language(YAML, cx)));
+        assert_eq!(
+            view.read(cx).body().read(cx).plan(),
+            HighlightPlan::Syntect { syntax: Some("YAML") },
+            "选了 YAML，计划就必须写死 YAML，不能再靠文件名"
+        );
+        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        assert!(right.contains("YAML"), "状态栏说出 YAML：{right}");
     });
 }
