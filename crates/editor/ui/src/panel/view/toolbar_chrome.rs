@@ -16,7 +16,7 @@ use gpui_kit::component::{Sizable as _, Theme};
 use gpui_kit::*;
 
 use super::EditorView;
-use crate::chrome::{mode_picker, template_picker, toolbar, toolbar_right};
+use crate::chrome::{CHROME_BORDER, mode_picker, template_picker, toolbar, toolbar_right};
 
 impl EditorView {
     /// 一整条工具栏（不含状态栏）：前置固定区 + 可滚段区 + 右簇 + 定制入口
@@ -101,7 +101,8 @@ impl EditorView {
             div()
                 .mx_1()
                 .h_full()
-                .w(px(1.))
+                // 前置簇与段区之间的发丝分隔线：与工具栏下界同一条线的粗细（`chrome::CHROME_BORDER`）
+                .w(CHROME_BORDER)
                 .bg(theme.colors.border),
         );
 

@@ -18,9 +18,12 @@ use std::path::{Path, PathBuf};
 
 /// (相对仓库根的路径, 裸颜色构造命中数, 裸 `px(<数字>` 命中数)
 const BASELINE: &[(&str, usize, usize)] = &[
-    // 1 = `CHROME_BORDER = px(1.)`：工具栏与正文之间的分隔线粗细，物理 1px、按设计不缩放
-    // （文件头「尺寸约定」写明唯一例外；与 `workbench_shell::ui::HAIRLINE` 同值）。
-    ("crates/editor/ui/src/chrome/mod.rs", 0, 1),
+    // 2 = 本文件是 `editor-ui` 的尺寸常量单一来源，两处都是**物理像素**、按设计不随字号缩放：
+    // `CHROME_BORDER = px(1.)`（工具栏与正文之间的分隔线粗细，文件头「尺寸约定」写明唯一例外；
+    // 与 `workbench_shell::ui::HAIRLINE` 同值）· `LINEAGE_EDGE_WIDTH = px(1.5)`（列血缘图折线 /
+    // 箭头描边，1px 在高分屏随缩放抖动，与 ER 图那份同源写法一致）。
+    // `px(N.)` 写在常量单源处是**推荐写法**，图 / 视图里只引用常量、不再写字面量。
+    ("crates/editor/ui/src/chrome/mod.rs", 0, 2),
     // 1 = 书签 gutter 条带宽度 `set_gutter_decorations_width(px(3.))`（`body/mod.rs:148`）：
     // 内核 `Editor` 组件没有透传口，宽度只能设在 `EditorState` 上；条带是几何原语，
     // 跟着 rem 缩放会让标记列随字号变宽、挤占正文。旧栈同口径（书签标记列固定宽）。
@@ -53,7 +56,9 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 「窗口多大」与「控件留白」混成一张表）。
     // 2026-11-26 3 → 5：新增两个对话框（`editor-result-auto-refresh-config` 自动刷新配置、
     // `editor-result-copy-names` 复制列名选项）各一处 `.w(px(420.))`——同一档窗口宽度原值。
-    ("crates/result_panel/src/panel/dialog.rs", 0, 5),
+    // 2026-12-02 5 → 3：其中两处窗口宽度已提为 `ui.rs` 常量（`COLUMN_DIALOG_WIDTH` 一族），
+    // 只剩列宽对话框的三处几何，基线随实际命中数下调。
+    ("crates/result_panel/src/panel/dialog.rs", 0, 3),
     // 7 = 筛选条 / 对象格信息浮层的描边内距：`.offset(px(2.))` ×2 与 `.p/.py(px(2.))` ×5，
     // 都是 DBeaver 侧 `ResultSetFilterPanel` / 对象格浮层的原值（2px 边框内距），
     // 与 `RESULT_TOOLBAR_PADDING` 同属「跟 DBeaver 像素相等」的一类，不随字号缩放。
@@ -132,8 +137,10 @@ const BASELINE: &[(&str, usize, usize)] = &[
     // 以及三处 `min_w(px(0.))`（弹性占位的零下限，不是尺寸档位）；1 = 浮层 `.size(px(460.))`
     // 的固定宽度（按内容行宽定死的物理像素，与 `archive_dialog` 同档）。
     // 这些是引擎健康度页自己的布局取值，不随主题字号缩放，就地登记现状。
-    ("crates/workbench/src/components/engine_health/sections.rs", 0, 9),
-    ("crates/workbench/src/components/engine_health/view.rs", 0, 1),
+    // 2026-12-02 下调到 0：整页几何已提为 `engine_health` 自己的 `ui.rs` 常量（窄格档位 /
+    // 浮层宽度 / 弹性零下限），源码里不再有字面量，两条基线一并归零保留，防止回退。
+    ("crates/workbench/src/components/engine_health/sections.rs", 0, 0),
+    ("crates/workbench/src/components/engine_health/view.rs", 0, 0),
     // 1 = 导出对话框宽度 `w(px(520.0))`：同上（窗口尺寸按内容行宽定死，DBeaver 导出页同档）。
     ("crates/workbench/src/components/export_dialog.rs", 0, 1),
     // 3 = 对象属性弹窗的三处几何：`label_width(px(96.0))`（属性名列宽，按最长中文标签量出）、

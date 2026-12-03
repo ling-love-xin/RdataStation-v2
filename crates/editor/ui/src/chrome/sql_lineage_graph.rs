@@ -14,13 +14,14 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
+use super::LINEAGE_EDGE_WIDTH;
+
 // 度量：rem 倍率（× 主题字号）。字号 16px 时 → 卡片 184×52、层距 28、行距 32、边距 16
 const CARD_WIDTH: f32 = 11.5;
 const CARD_HEIGHT: f32 = 3.25;
 const H_GAP: f32 = 1.75;
 const V_GAP: f32 = 2.0;
 const PADDING: f32 = 1.0;
-const EDGE_WIDTH: Pixels = px(1.5);
 
 /// 一套像素度量（自主题字号派生，或单测用基线）
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -216,11 +217,11 @@ pub fn render(graph: &LineageGraphView, layout: &Layout, cx: &App) -> impl IntoE
             let dx = f32::from(bounds.origin.x);
             let dy = f32::from(bounds.origin.y);
             for points in &segments {
-                if let Some(path) = polyline(points, dx, dy, EDGE_WIDTH) {
+                if let Some(path) = polyline(points, dx, dy, LINEAGE_EDGE_WIDTH) {
                     window.paint_path(path, edge_color);
                 }
                 // 箭头方向 = 最后一跳的走向（父在右、子在左，所以箭头朝左指）
-                if let Some(head) = arrowhead(points, dx, dy, EDGE_WIDTH) {
+                if let Some(head) = arrowhead(points, dx, dy, LINEAGE_EDGE_WIDTH) {
                     window.paint_path(head, edge_color);
                 }
             }

@@ -61,6 +61,13 @@ pub const STATUS_BAR_HEIGHT: f32 = 1.625;
 /// 工具栏与正文之间的分隔线粗细（物理 1px，不随字号缩放；与 `workbench_shell::ui::HAIRLINE` 同值）
 pub const CHROME_BORDER: Pixels = px(1.);
 
+/// 列血缘图折线 / 箭头的描边粗细（物理 1.5px，不随字号缩放）
+///
+/// 与 `workbench_shell::ui::ER_EDGE_WIDTH`（ER 图描边，`crates/database/src/er/view.rs:61`
+/// 取用）同值同口径：1px 在高分屏随缩放抖动，发丝描边取 1.5px。`workbench_shell` 在依赖方向上
+/// 位于 `editor-ui` 之上，不能反向引用，故在此各留一份常量（两份取值写在同一处注释里，改时一起改）。
+pub const LINEAGE_EDGE_WIDTH: Pixels = px(1.5);
+
 /// 工具栏外层左右内距（0.5rem = 8px @16px 基准；与 `workbench_shell::ui::PANEL_TOOLBAR_PADDING` 同值）
 ///
 /// 文字左缘 = 本值 + `Toolbar` 自带 `p_1`(4px) = 12px，与面板列表行 / 状态栏同一条线
