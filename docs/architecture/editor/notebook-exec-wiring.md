@@ -1,0 +1,515 @@
+# 分析模式执行接线方案（内核后端 / 逐格提交 / 逐格输出）
+
+> 状态：**方案，未落地**。取证基线 `HEAD = 899b2f43`（刀 17 `# %%` 分格已推）。
+> 本文只描述"接哪根线、接在哪个函数、为什么这么接"，不含代码改动。
+> 与 [`analysis-cells.md`](./analysis-cells.md) 配套：那篇讲"格怎么切出来"，这篇讲"格怎么跑、输出怎么回来"。
+
+---
+
+## 0. 一句话结论
+
+**执行编排已经齐了，缺的是三处接线**：
+
+| 缺口 | 位置 | 性质 |
+|---|---|---|
+| ① 没有任何 `BackendKind::Kernel` 后端 | `app/src/editor_ports/exec.rs:69-72` 只注册了 Connection / Process | 新写一个后端（翻译层已存在，见 §1.5） |
+| ② 单元文档被硬拒，且没有"按格提交"的口 | `app/src/editor_adapter.rs:551-564`、`606-610` | 加一条提交路径，闸序复用 |
+| ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位 |
+
+顺带被这三处解锁、但不在本方案范围内的：`KernelPort::restart` 的"本版不提供重启"（`app/src/editor_ports/kernel.rs:74-78`）、`Presentation::Inline` 的首个消费点、`.rdsnote` 的可执行化。
+
+---
+
+## 1. 契约侧现状（逐条证据）
+
+### 1.1 执行目标三档已经存在
+
+`crates/editor/model/src/session.rs:88-124`
+
+```rust
+pub enum ExecTarget { Connection(ConnRef), Kernel(KernelRef), Process(RunSpec) }
+// backend() → BackendKind::{Connection, Kernel, Process}
+```
+
+`SessionBind::new()` 已经判过合法组合（`session.rs:199-220`）：**Kernel 只允许 `Dock | Inline`**；`with_exec()` 切到 Kernel 时呈现位自动选 `Inline`（`session.rs:258-265`）。也就是说"内核结果进单元内联"在模型层是既定口径，只是 app 侧没人消费 `Inline`。
+
+### 1.2 请求 / 事件 / 句柄：够了，不用改契约
+
+`crates/editor/model/src/contract/exec.rs`
+
+- `ExecHandle { document, key }`（189-209），`key` 是任意字符串 —— **格键可以直接当 key 用**，不需要新字段。
+- `ExecEvent::{Started, Chunk, Finished}`（219-233），`handle()` 能从三种事件里都取到 handle（243-248）—— 泵按格分流不需要再加字段。
+- `ChunkSink = Arc<dyn Fn(StreamChunk) + Send + Sync>`（264），注释已写明"后端可以边跑边交，也可以一次性交"。
+- `ExecBackend` trait：`kind / available / run(request, sink) -> BoxFuture<Result<Envelope, ContractError>> / cancel(&ExecHandle) -> bool`（`exec.rs:270+`）。
+
+### 1.3 运行时：队列、并行、超时、单飞、事件泵，一条不缺
+
+`crates/editor/runtime/src/exec/{dispatch,queue,cancel,event,policy}.rs`：按 `HashMap<BackendKind, Arc<dyn ExecBackend>>` 分派，`DEFAULT_MAX_PARALLEL = 4`，单条 `RunKey` 单飞，`Started → Chunk* → Finished` 保证顺序。
+
+**这意味着：只要写一个 Kernel 后端并注册，队列 / 并发 / 取消 / 超时 / 事件泵全部白拿，不需要动 runtime。**
+
+### 1.4 内核会话：真实协议能力已在 `rds_kernel`
+
+`crates/kernel/src/session.rs`
+
+- `KernelEvent`（69-93）：`Status / Stream{name,text} / Display(Media) / ExecuteReply{status,execution_count} / Error{ename,evalue,traceback} / Failed(String) / InputRequest{prompt,password}`。
+- `KernelEventEnvelope { msg_id: Option<String>, event }`（104-119）——**每个输出/回复都带它属于哪次 `execute_request`**，注释 95-102 明确写了"没有归属时上一单元迟到的事件会被算进本单元"。
+- `take_events()`（215-217）**把 receiver move 出来**（`std::mem::replace`）。这条决定了 §4.1 的核心约束：**一个内核只能有一个事件消费方**。
+- `execute()` 返回本次 `msg_id`（221-223）。
+
+### 1.5 报文翻译层：写好了，零调用
+
+`crates/editor/services/src/kernel/protocol.rs` 全文都在做"内核报文 → 模型类型"：
+
+| 函数 | 干什么 | 行 |
+|---|---|---|
+| `stream_chunk(name, text)` | stdout/stderr → `StreamChunk`，空串不产块 | 105-115 |
+| `rich_outputs(&Media)` | MIME bundle → `Vec<RichOutput>`，按 `MIME_RANK` 排序、图片解 base64 成 `Bytes`、坏图丢弃不整体失败 | 20-33 / 125-138 |
+| `error_text(ename, evalue, traceback)` | traceback 逐行保留，空则 `ename: evalue`，绝不返回空串 | 188-203 |
+| `TurnEnd::from_reply_status` | `ok/error/abort` → 收口态 | 36-61 |
+| `interrupt_plan` + `InterruptPlan::notice` | Windows 上 signal 内核 = `Restart`，并给出给人看的文案 | 64-99 |
+| `parse_message(value)` | `JupyterMessage::from_value`（不自己 match msg_type） | 206-209 |
+
+`crates/editor/services/src/kernel/mod.rs`：
+
+- `kernel_language_of(lang)` 只认 `python/r/julia`（26-33），SQL 明确返回 `None` 并给文案。
+- `resolve_kernel(specs, source, session_default, lang)`（51+）已实现"显式执行源 > 会话默认 > 该语言第一个 ready"的优先级。
+- `KernelClient`（`mod.rs:116`）**全仓只有定义与 impl 两处命中，没有任何实例化点**。
+
+### 1.6 分析模式的落位现状
+
+- `crates/editor/model/src/spec/mod.rs:69` `is_cells()`。
+- 刀 17 已把切分做出来：`crates/editor/model/src/cell_scan.rs`（`scan` / `index_at` / `CellSpan{marker, body, title, lang}`），视图侧缓存 `crates/editor/ui/src/panel/view/cells.rs`，状态栏 `i/total` 已上屏。
+- **正文仍是一个编辑器**：`crates/editor/ui/src/body/mod.rs:56` 用的是 `gpui_kit::component::input::{Editor, EditorState}`，一个 rope、一套 undo。`decorations.rs` / `inlay.rs` 只能做"行高内的装饰"，**没有块级插槽**。这一条决定了 §4.4 的取舍。
+
+### 1.7 输出侧：按文档一档
+
+- `crates/app/src/editor_result_store.rs:157-166`：非表格/非错误形态 → `self.outputs.insert(document, Captured{outcome, elapsed_ms})`，返回 `Recorded::Output{kind}`。**每文档只有一个槽，后跑的覆盖先跑的。**
+- `crates/app/src/editor_exec_pump.rs:99-158`：每文档只注册一个宿主（`HostRef::Sql` 或 `HostRef::Plain`）。
+- `editor_exec_pump.rs:183`：`ExecEvent::Chunk { .. } => pumped.chunks += 1` —— **流式输出今天只计数，不进 UI**（头注释 6 行同样写明）。
+- `crates/app/src/editor_output_view.rs`：`OutputSnapshot` + 一张卡 / 一个网格（45-137）。
+
+### 1.8 逐格排程器：写好了，没人调
+
+`crates/editor/runtime/src/notebook/runner.rs`（172 行）只回答排程判据：`in_flight`、`next()/finished(kind,reason)/cancel()/stop()/executed(cell)/remaining()`，**不提交、不取消、不碰执行器**。目前唯一调用方是它自己的测试。
+
+`crates/editor/runtime/src/exec/policy.rs:15-55`：`BatchPolicy::{ContinueOnError, StopOnError}`，`after(kind) -> RunNext|Stop`，`from_stop_on_failure(bool)` —— 与"遇错即停"开关同口径，逐格全跑应当复用它，不另立规则。
+
+### 1.9 执行入口：全是 SQL 取段口径
+
+`crates/app/src/editor_run.rs:40-47` 八条 `run.*`；`target_for`（113-135）除 `ExecuteBatch` 外全部走 `sql::scope::{target_at, statement_only, selection_only, all}`。**没有"按格取"的分支。**
+
+`crates/app/src/editor_adapter.rs:551-564`：
+
+```rust
+if is_cells { return Err(RunError::NotSingle); }   // 文案："单元文档请用「全部运行」的笔记本路径"
+```
+
+而 `RunCommand::ExecuteAll` 走的也是 `scope::all(text)`（`editor_run.rs:130`），所以那句文案指向的"笔记本路径"**并不存在**——这是当前唯一的循环引用式空缺。
+
+### 1.10 `.rdsnote` 现状
+
+`crates/app/src/editor_adapter.rs:941` 附近：`is_notebook(&path)` → `preset::ANALYSIS.spec`，**正文原样塞 JSON 文本**，未过 `cell::parse`。所以打开一份 `.rdsnote` 后按 `# %%` 切只有 1 格。
+
+格式（`crates/editor/model/src/cell.rs`，`NOTEBOOK_VERSION = 2`，兼容 v1）：
+`NotebookFile { version, session: { id, default_connection, env, default_kernel }, cells: [{ id, language, execution_source?, body }] }`。
+
+---
+
+## 2. 缺口清单
+
+| 编号 | 缺口 | 级别 | 证据 |
+|---|---|---|---|
+| P0-1 | 无 Kernel 后端、无注册 | 阻塞整条链 | `editor_ports/exec.rs:69-72` |
+| P0-2 | 逐格提交被拒，且无按格取段 | 阻塞 | `editor_adapter.rs:551-564,606-610`；`editor_run.rs:113-135` |
+| P0-3 | 输出按文档单槽，多格全跑只留最后一格 | 阻塞呈现 | `editor_result_store.rs:157-166` |
+| P0-4 | `Chunk` 丢弃，流式输出不可见 | 功能缺失 | `editor_exec_pump.rs:183` |
+| P0-5 | `KernelPort::restart` 明确拒绝 | 与 P0-1 同源 | `editor_ports/kernel.rs:74-78` |
+| P1-1 | `NotebookRunner` 无调用方，"全部运行"无排程 | 功能缺失 | `runtime/src/notebook/runner.rs` |
+| P1-2 | `.rdsnote` 打开是 JSON 原文 | 功能缺失 | `editor_adapter.rs:941` |
+| P1-3 | 无内联输出承载位 | 形态冲突（见 §4.4） | `body/mod.rs:56` + 原型 `.cell-out` |
+
+---
+
+## 3. 接线拓扑
+
+```
+                      ┌─────────────── UI 线程 ───────────────┐
+  ctrl-enter ────────►│ run.execute        (Cells 形态改路由)  │
+  ctrl-shift-enter ──►│ run.execute-all    (Cells 形态改路由)  │
+                      │        │                              │
+                      │   cell_scan::index_at(text, cursor)   │  ← 刀 17 已有
+                      │        ▼                              │
+                      │  EditorAdapter::run_cell(id, index)   │  ← 新增（§4.3）
+                      │    闸序：只读 / 空 / 连接就绪 / 语言   │
+                      │    target: sql→Connection, py→Kernel  │  ← resolve_kernel 已有
+                      │    handle = "cell-{index}-{seq}"      │
+                      └────────┬──────────────────────────────┘
+                               │ ExecRequest
+                      ┌────────▼──────────────────────────────┐
+                      │ ExecRuntime（已有，零改动）            │
+                      │  队列 / 单飞(RunKey) / 4 并行 / 超时   │
+                      │  HashMap<BackendKind, Arc<dyn Backend>>│
+                      └────────┬──────────────────────────────┘
+                               │ BackendKind::Kernel
+                      ┌────────▼──────────────────────────────┐
+                      │ KernelBackend（新增，§4.1）            │
+                      │  slot[KernelRef] = { client, router } │
+                      │  async mutex：同一内核同时只跑一格      │
+                      └────────┬──────────────────────────────┘
+                               │ execute() / take_events()（只取一次！）
+                      ┌────────▼──────────────────────────────┐
+                      │ rds_kernel::KernelSession（已有）      │
+                      │  ZMQ 四通道 / 单命令队列 / msg_id 归属 │
+                      └────────┬──────────────────────────────┘
+                               │ KernelEventEnvelope
+                      ┌────────▼──────────────────────────────┐
+                      │ protocol.rs（已有，零改动）            │
+                      │  Stream→StreamChunk  Display→RichOutput│
+                      │  Error→text  ExecuteReply→TurnEnd     │
+                      └────────┬──────────────────────────────┘
+                               │ ChunkSink + Envelope
+                      ┌────────▼──────────────────────────────┐
+                      │ ExecPump（改：Chunk 不再只计数，§4.4）  │
+                      │  按 handle 分流 → CellOutputs         │
+                      └────────┬──────────────────────────────┘
+                               ▼
+                     底部输出区：按格卡片栈（第一刀）
+```
+
+---
+
+## 4. 逐段设计
+
+### 4.1 `KernelBackend`：一个内核一个槽，一个内核一条事件泵
+
+新建 `crates/editor/services/src/kernel/backend.rs`（与 `protocol.rs` 同目录、同层，只做进程与报文编排，不碰 UI）。
+
+```rust
+pub struct KernelBackend {
+    specs: Arc<Mutex<Vec<KernelSpec>>>,          // 来自探测快照（§4.2）
+    slots: Mutex<HashMap<KernelRef, Arc<Slot>>>, // 标准锁，不跨 await
+    owner: Mutex<HashMap<String, KernelRef>>,    // handle.key → 内核（cancel 反查用）
+}
+
+struct Slot {
+    client: tokio::sync::Mutex<KernelClient>,    // 串行化 execute（内核本身就是单队列）
+    router: Arc<Router>,                         // 常驻 drain task
+    language: KernelLanguage,
+}
+```
+
+**核心约束（必须写进代码注释）**：`KernelSession::take_events()` 会把 receiver move 走（`kernel/src/session.rs:215-217`）。所以**每个内核只在 `start()` 时取一次 events**，起一条常驻任务把 `KernelEventEnvelope` 分发给当次执行；**绝不允许在 `run()` 里再 take**（第二次 take 拿到的是空 channel，第一次的消费方永远收不到东西）。
+
+**分发协议（解决 `msg_id` 生成晚于首事件的竞态）**
+
+内核的 `Stream` 事件有可能在 `execute()` 返回 `msg_id` 之前就到达路由。用"待认领 → 已认领"两态消除竞态：
+
+```
+router.begin() -> rx                      // 置 Pending；同一内核同时只允许一个 begin（async mutex 保证）
+client.execute(code) -> msg_id            // 此刻之前到达的事件全部压在 Pending 的缓冲里
+router.claim(msg_id)                      // Pending → Claimed{msg_id}，把缓冲里 msg_id 匹配的按到达序补发，
+                                          // 不匹配的丢弃（上一单元迟到的，正是 msg_id 归属要解决的事）
+```
+
+路由规则：
+
+| 事件 | 处理 |
+|---|---|
+| `msg_id == Some(m)` 且 `m == claimed` | 发给当次 `rx` |
+| `msg_id == Some(m)` 且不匹配 | 丢弃（迟到） |
+| `msg_id == None`（`Status` / `Failed`） | 无条件接受：`Status(Stopped)` / `Failed(text)` 置槽死并唤醒当次 `rx` 让 `run()` 收口为 `Err` |
+
+`run(request, sink)` 的步骤：
+
+1. `slot = self.slot_for(&kernel_ref)?` —— 未启动则用 `specs` 里那条 `KernelSpec` 走 `KernelClient::start(spec)`，成功才入 `slots`；启动失败按 `Err(ContractError)`（文案照 `KernelSpec.launch` 失败原因）。
+2. `self.owner.insert(handle.key(), kernel_ref)`。
+3. `let rx = slot.router.begin()`。
+4. 取 `slot.client.lock().await`（同一内核串行；`ExecRuntime` 的 4 并行会让不同文档的同一内核排队，这是内核语义正确的行为）。
+5. `let msg_id = client.execute(code)`；`router.claim(msg_id)`。
+6. 循环收 `rx`：
+   - `Stream{name,text}` → `protocol::stream_chunk` → 非 `None` 就 `sink(chunk.clone())` **并且**累积进 `Vec<StreamChunk>`（`Envelope` 仍要带全量，UI 折叠/复制都靠它）。
+   - `Display(media)` → `protocol::rich_outputs(&media)` 追加进 `Vec<RichOutput>`。
+   - `Error{..}` → `protocol::error_text(...)` 记下（traceback 全文）。
+   - `ExecuteReply{status,..}` → `TurnEnd::from_reply_status`；`Completed` 且有错误文本/错误计数 → 收口 `Outcome::Error`；`Aborted` → `Outcome::Cancelled`；其余按下一条规则出 `Outcome`。
+   - `Failed(text)` → `Err(ContractError)`（会话已死，从 `slots` 摘掉）。
+7. `Outcome` 选择（互斥，按优先级）：有 `Error` → `Outcome::Error`；有 `RichOutput` → `Outcome::Rich`；有流块 → `Outcome::Stream`；都没有 → `Outcome::Message("执行完成，没有输出")`。
+
+`Envelope` 用现有构造，`elapsed` 从 `Instant` 自算（与 Connection 后端同口径，不新造字段）。
+
+**取消**：`cancel(handle)` → `owner` 反查内核 → `protocol::plan_interrupt(&spec)`：
+
+| 计划 | 动作 | 返回 |
+|---|---|---|
+| `Request` | `client.interrupt()`，等下一次 `ExecuteReply{abort}` 收口 | `true` |
+| `Restart`（Windows + signal 内核） | **不发无效请求**；把 `notice()` 文案作为 `Outcome::Error` 提前收口，并可选出槽让下次自动重启 | `false` |
+
+`Restart` 的语义需要用户拍板（§7 D3）：本方案默认"如实报错 + 提示，不自动重启"，因为自动重启会静默丢掉用户的内核态（变量、导入）。
+
+**`available()`**：`specs` 里至少一条 `ready`。**`kind()`**：`BackendKind::Kernel`。
+
+**生命周期**：内核会话按 `KernelRef` 常驻，文档关闭**不**杀内核（内核是有状态的，跨文档共享变量是分析模式的正常预期）；应用退出时 `shutdown()`；后续 `KernelPort::restart` 直接落到 `Slot` 的 shutdown + start。
+
+**输入请求（`InputRequest`）**：第一刀**不弹输入框**，自动回送空串并在本次输出的第一行写一句"该单元要求输入（`input()`），本版自动回送空串"。理由：不回送会让内核永久阻塞，回送空串至少让后续格能跑。这条必须写进文档与文案，否则就是"点了没反应"。
+
+### 4.2 装配
+
+`crates/app/src/editor_ports/exec.rs:69-72`：
+
+```rust
+let exec = ExecRuntime::new(spawner)
+    .with_parallelism(DEFAULT_MAX_PARALLEL)
+    .with_backend(Arc::new(ConnectionExecutor::new(gateway, channel)))
+    .with_backend(Arc::new(ProcessBackend::new(process_timeout_ms)))
+    .with_backend(Arc::new(KernelBackend::new(specs)));   // 新增
+```
+
+`specs` 来源：`WorkbenchKernels` 的探测快照是 `Arc<Mutex<Vec<KernelSpec>>>`（`editor_ports/kernel.rs:26-27`），`assemble_exec` 目前拿不到它。两种落法：
+
+- **A（推荐）**：`assemble_exec` 多收一个 `Arc<Mutex<Vec<KernelSpec>>>`，由装配点把同一个 Arc 同时给 `WorkbenchKernels` 与 `KernelBackend`，探测一次两边共用。
+- B：`KernelBackend` 自己起一次 `detect_kernels()`（重复一次几百毫秒的子进程探测，且与菜单里的快照可能不一致）。
+
+`WorkbenchExec::registered()`（`exec.rs:44-46`）会把第三种后端带出来，启动自检自然显示 "Connection / Process / Kernel"，无需改。
+
+### 4.3 逐格提交
+
+**取格**：不新增取段逻辑。`editor_run.rs::target_for` 旁加一条并行函数：
+
+```rust
+pub fn cell_at(text: &str, cursor: usize) -> Option<(usize, CellSpan)>  // cell_scan::index_at + head
+```
+
+游标来自 `HostCommand` 已有的 `offsets`（`editor_run.rs:110-112` 注释说明它是游标偏移表），所以 UI 到 adapter 之间不需要新管道。
+
+**提交**：`EditorAdapter` 新增两条，闸序与 `run_on_flagged`（`editor_adapter.rs:597-639`）逐条对齐，一条不少：
+
+```rust
+pub fn run_cell(&mut self, id: &DocumentId, index: usize) -> Result<RunOutcome, RunError>
+pub fn run_cells_all(&mut self, id: &DocumentId) -> Result<Vec<RunOutcome>, RunError>
+```
+
+`run_cell` 的判定：
+
+| 判定 | 规则 | 失败文案 |
+|---|---|---|
+| 形态 | 必须 `is_cells()`；`Single` 文档照旧走 `run_with` | 现在的 `NotSingle` 反向使用 |
+| 格存在 | `cell_scan::scan(body)` 里 `index` 越界 → 拒 | "第 N 格不存在（文本已改动，请重扫）" |
+| 语言 → 目标 | 见下表 | 逐档写清 |
+| 只读 | `ports.project.read_only()` | 复用 `RunError::ReadOnly` |
+| 代码非空 | 格 `body.trim()` | 复用 `RunError::Empty`，文案带格号 |
+| 连接就绪 | `target == Connection` 时 `is_connected` | 复用 `RunError::NotConnected` |
+
+语言 → 目标（唯一翻译点，写在一处并单测）：
+
+| 格语言 | 目标 | 说明 |
+|---|---|---|
+| `sql` | `bind.exec()` 里的 `Connection` | 与单文档 SQL 同口径；没有连接 → `NotRunnable` + 文案"这一格是 SQL，但会话没绑连接" |
+| `python` / `r` / `julia` | `resolve_kernel(specs, bind.exec(), session.default_kernel, lang)` → `ExecTarget::Kernel` | 复用既有优先级；`ContractError` 原文上屏 |
+| 其它（`markdown` / 无 `[lang]` 且文档语言不是内核语言） | 拒 | "这一格不是可执行语言（markdown 说明格）" |
+
+`handle = format!("cell-{index}-{seq}")`（`seq` 沿用 `EditorAdapter.seq` 自增）。`Placement` 用 `NewSet`（与主执行口径一致，`editor_adapter.rs:538-541`）。
+
+**为什么格键要带 `seq`**：`index` 会随上方插入分隔行而移动，单靠 index 无法判"这张卡还是不是那一格"。`seq` 只用于取消反查与日志；卡片归属靠 §4.4 的指纹。
+
+**`run_cells_all`**：不自己循环，交给 `NotebookRunner`（§4.5），返回已提交的句柄列表（后续格在排程器里逐条交出去）。
+
+### 4.4 逐格输出：存储与呈现
+
+**决策 D1（需拍板，本方案推荐"先底部卡片栈"）**
+
+| 方案 | 做法 | 代价 | 与现有一致性 |
+|---|---|---|---|
+| **A 底部卡片栈（推荐）** | 底部输出区从"一张卡"改为"按格堆叠的多张卡"（每卡：格号 · In[n] · 耗时 · 折叠 · 点击跳格） | 需要按格键的存储 + 宿主改多卡 | 与 `# %%` 单编辑器口径、刀 17 的 `goto_cell` 完全相容 |
+| B 内联卡片（原型 `分析模式-笔记与内联输出原型.html` 的 `.cell-out`） | 每格源码下方插输出块 | **正文不是块级容器**：`body/mod.rs:56` 是单个 `gpui_kit Editor`，`decorations/inlay` 只能在行高内做文章，插块要换成"每格一个源码块"的单元格列表渲染器 —— 与用户 12-04 裁定的"整篇文本按 `# %%` 切分"是两套模型 | 需要先推翻刀 17 的单编辑器形态，属独立大改 |
+| C 沿用单槽 | 只显示最近一格 | 多格全跑只剩最后一格，跨格对照消失 | 零改动但等于没做 |
+
+推荐 A 的实质理由：**它是唯一不需要推翻 `# %%` 单编辑器口径、又能让多格输出同时可见的形态**；B 不是"多做一点"，而是"换渲染器"，应当单独立项（本方案 §8 列为不做）。
+
+**存储**：`crates/app/src/editor_cell_outputs.rs`（新建）
+
+```rust
+pub struct CellOutput {
+    pub cell: String,        // handle key
+    pub index: usize,
+    pub fingerprint: u64,    // 格的 marker + body 的 hash（判陈旧）
+    pub state: CellState,    // Idle / Running / Done{in_n, elapsed_ms} / Failed / Cancelled / Stale
+    pub outcome: Option<Outcome>,
+    pub stream: String,      // 流式累积（Chunk 边到边拼）
+}
+
+pub struct CellOutputs { map: HashMap<(DocumentId, String), CellOutput> }
+// 按 (document, cell) 键；clear_document / prune(document, 现存格集合)
+```
+
+写入点（都已在现有泵里）：
+
+| 事件 | 今天 | 改成 |
+|---|---|---|
+| `Started` | 只计数 | 置 `Running` |
+| `Chunk` | 只计数（`pump:183`） | 按 `handle` 追加 `stream` + 标脏，下一帧重绘该卡 |
+| `Finished` | `store.record(envelope)`（文档单槽） | **两条都走**：文档槽照旧（`Recorded::Output` 让"最近一次"语义不变）+ 按 `envelope.handle()` 写 `CellOutputs` |
+
+**陈旧判定**：文本重扫后（`cells.refresh` 返回变化）对每张卡比对 `fingerprint`；不一致 → `CellState::Stale`，卡上显示"格内容已变，输出为旧结果"（不隐藏 —— 隐藏会让用户以为输出丢了；原型里也已有 `stale` 徽标位）。
+
+**排序**：卡片按 `index` 排；`index` 因插入分隔行位移时，指纹仍能判出"这张卡属于哪段正文"，只是可能和邻居换序 —— 这是可接受的降级，且重跑即归位。
+
+**跳格**：卡片头点击 → `EditorView::goto_cell(index)`（刀 17 已有，`panel/view/cells.rs`）。
+
+**宿主改造**：`EditorOutputHost`（`editor_output_view.rs:71-137`）现在是"一张卡 or 一个网格"。落法二选一：
+
+- A1：`EditorOutputHost` 内部由 `OutputSnapshot` 换成 `Vec<CellCard>`，按 `store.latest()` 决定"表格单卡 / 多格卡片栈"。
+- A2：新建 `CellOutputHost`，`ExecPump` 增加 `HostRef::Cells`，Cells 形态文档注册它。
+   推荐 **A2**：`EditorOutputHost` 已经背着表格网格、排序、过滤（`sort_by_column` / `filter_column`），把多格栈塞进去会让它两个职责打架；而 `HostRef` 是三档枚举，加一档与 `register_plain` 同一形态。
+
+### 4.5 全部运行：把 `NotebookRunner` 接上电
+
+`run_cells_all` 的流程：
+
+1. `cells = cell_scan::scan(body)`，过滤掉不可执行格（markdown / 无语言）。
+2. `NotebookRunner::new(policy, cells)`（`runner.rs:81`，签名就是"策略 + 格列表"），`cells = RunCell::new(format!("cell-{i}"), lang)`（`RunCell::new(id, LangId)`，`runner.rs:24`），`policy = BatchPolicy::from_stop_on_failure(设置项)` —— 与 SQL 批执行同一个开关，不新造"分析模式遇错即停"。
+3. 提交第一格 → `run_cell`。
+4. 泵的 `advance_sink`（`editor_exec_pump.rs:254-256`）已经每有终态就回调一次文档 id。这里把它从"批执行续跑"扩成两用：文档在"逐格全跑中" → 取 `runner.finished(kind, reason)` → `RunNext` 就提交下一格，`Stop` 就收尾并给一行汇总（"已跑 5/7，第 6 格失败"）。
+5. 停止按钮 → `runner.cancel()` + `service.cancel(&当前 handle)`；`Stop::Cancelled` 的汇总文案"已在第 N 格停止"。
+
+`in_flight` 与 `ExecRuntime` 的队列是双保险：runner 保证"同一时刻只提交一格"，runtime 保证"内核侧串行"。
+
+### 4.6 命令与键位：**零新增**
+
+`crates/app/src/editor_keys.rs:79-80` 已经绑好：
+
+```
+ctrl-enter        ExecuteSql   → run.execute
+ctrl-shift-enter  ExecuteAll   → run.execute-all
+```
+
+做法：在 Cells 形态下把这两条的落地改成按格语义，键位表、命令表、谓词表都**不动**：
+
+| 命令 | Single 形态（现状） | Cells 形态（新） |
+|---|---|---|
+| `run.execute` | 选区优先 / 光标语句（`scope::target_at`） | 光标所在格整格 |
+| `run.execute-all` | 整篇（`scope::all`） | 全部可执行格，按序 |
+| `run.explain` / `run.script` / `run.execute-batch` | SQL 专用 | **在 Cells 形态下明确拒**："该命令只对 SQL 文档有效"（不静默改成别的意思） |
+
+分派点：`editor_run.rs::target_for` 旁边加形态判断。`RunTarget` 是 `{ scope: RunScope, code: String }`（`crates/editor/services/src/sql/scope.rs:50-54`），**不改成枚举、不塞格号**：给 `RunScope` 补 `Cell` / `Cells` 两档（`scope.rs:26-35`，`label()` 一并给中文名"当前格"/"全部格"），格号作为 `run_cell(id, index)` 的参数单独走 —— 这样 `RunTarget` 结构不变，SQL 侧的取段函数完全不受影响。
+
+### 4.7 状态栏
+
+`chrome/status_bar.rs` 的 `cells: Option<CellCount>`（刀 17）已有 `2/7`；本轮只加一处执行态：
+
+- 有格在跑：`2/7 · 执行中`（`Input.cells` 增加 `running: bool`，不新开段）。
+- 全跑结束带失败：`2/7 · 6/7 已跑`（失败格数在卡片上给，状态栏不堆细节）。
+
+`NextCell` 那颗 ghost 按钮（`editor-cell-next`）不动。
+
+---
+
+## 5. `.rdsnote` 编解码：三选一（需拍板 D2）
+
+`# %%` 文本形态能承载的：格序、`[lang]`、标题（`cell_scan` 已解析）。**载不了的两项**：`CellFile.id`、`CellFile.execution_source`（`cell.rs` 的 v2 字段）。不处理就是"打开→保存→再打开，执行源从 `Kernel(x)` 静默变回默认"。
+
+| 方案 | 做法 | 收益 | 代价 |
+|---|---|---|---|
+| **A 属性语法（推荐）** | 分隔行扩展：`# %% [sql] {id=a1b2 via=conn:prod} 取数` | 无损往返；文本形态是唯一真相；`.rdsnote` 保存为 v2 JSON 时 id/via 不丢 | 要改 `cell_scan` 的解析（现在遇 `{` 当标题的一部分）+ 双向 codec + 往返测试；对不认识 `{}` 的读者（纯 Python 脚本）是注释，无副作用 |
+| B 不转换 | `.rdsnote` 正文继续是 JSON，按 `# %%` 只有 1 格、不可分格执行 | 零改动 | 笔记格式与执行链彻底脱节，"分析模式能跑"对自家笔记格式不成立 |
+| C 打开即转文本、禁保存 | 只读渲染，另存为 `.py` 提示迁移 | 简单 | 丢掉编辑能力，等于废掉 `.rdsnote` |
+
+推荐 A。附带一条硬要求：**A 落地前，打开 `.rdsnote` 必须先 `cell::parse` 再渲染成 `# %%` 文本**（现在是 JSON 原文，`editor_adapter.rs:941`），否则"分格"对自家格式永远是 1/1。
+
+---
+
+## 6. 切片与验收
+
+### 刀 18：内核后端 + 单格跑通（不含逐格存储）
+
+**文件**
+
+| 文件 | 动作 |
+|---|---|
+| `crates/editor/services/src/kernel/backend.rs` | 新建：`KernelBackend` / `Slot` / `Router` + 内联单测（用假 `KernelSession` 替身，见下） |
+| `crates/editor/services/src/kernel/mod.rs` | `pub mod backend;` + re-export |
+| `crates/app/src/editor_ports/exec.rs` | 注册第三后端；`assemble_exec` 多收 `specs`（§4.2-A） |
+| `crates/app/src/editor_adapter.rs` | `run_cell` + 语言→目标翻译表 |
+| `crates/app/src/editor_run.rs` | `cell_at` + `RunScope::{Cell, Cells}` 两档 + `run.*` 在 Cells 形态的路由 |
+| `crates/app/src/editor_exec_pump.rs` | `Chunk` 按 handle 追加（先写进单槽 `Captured` 也行，存储留刀 19） |
+
+**`Router` 的可测性**：`KernelClient` 依赖真实进程，单测不启 Python。落法：把"事件源"抽象成 `mpsc::UnboundedReceiver<KernelEventEnvelope>` 的注入点（`Slot` 构造时可由测试直接塞一个 channel），路由与认领协议就能纯单测覆盖：
+
+1. 事件早于 `claim` 到达 → 认领后按序补发，不丢。
+2. `msg_id` 不匹配的事件被丢弃（上一单元迟到）。
+3. `Failed` → 当次 `run` 收 `Err`，槽被摘。
+4. `ExecuteReply{abort}` → `Outcome::Cancelled`。
+5. `Error` + 空 traceback → `error_text` 兜底非空。
+6. `Restart` 计划下 `cancel` 返回 `false` 且给 notice 文案。
+
+**验收**
+
+- `cargo test -p rds-editor-services -p rds-app -j 1` 全绿。
+- `tools/editor-gates.ps1` 8/8 PASS（新增文件计入 242+ 行数扫描；`backend.rs` 若 > 500 行必须写双头）。
+- `cargo check -p rds-app` exit 0。
+- 真机项（**按项目纪律不代做，列给用户**）：一份含 `# %% [python]` 的 Cells 文档，`ctrl-enter` 后底部出现输出；同一文档连跑两格看是否串味。
+
+### 刀 19：逐格输出 + 全部运行
+
+| 文件 | 动作 |
+|---|---|
+| `crates/app/src/editor_cell_outputs.rs` | 新建：`CellOutputs` / `CellOutput` / `CellState` / 指纹 |
+| `crates/app/src/editor_exec_pump.rs` | `Started`/`Chunk`/`Finished` 三路都按 handle 写格存储；`HostRef::Cells` 注册与新宿主 resync |
+| `crates/app/src/editor_cell_output_view.rs` | 新建：卡片栈（卡头：`第 N 格 · In[n] · 耗时 · 折叠 · 跳格`，正文走 `editor_ui::notebook::output::render`，陈旧徽标） |
+| `crates/app/src/editor_adapter.rs` / 网关 | `run_cells_all` + `NotebookRunner` 接线 + `advance_sink` 两用 |
+| `crates/editor/ui/src/chrome/status_bar.rs` | `Input.cells.running` |
+
+**验收**
+
+- 单测：指纹判陈旧（改第 1 格不影响第 2 格卡片归属）；`StopOnError` 在 `Error` 后 `Stop`、`ContinueOnError` 继续；取消后 `Stop::Cancelled` 汇总文案。
+- 门禁 8/8；`panel/view/mod.rs` 不得再涨（1173 → 本刀不该动它）。
+- 真机项：7 格文档全跑，看卡片顺序与状态栏 `n/7`；改一格再跑，看陈旧徽标。
+
+### 刀 20：`.rdsnote` 往返（依赖 D2 拍板）
+
+- `crates/editor/model/src/cell_scan.rs`：分隔行可选属性块 `{id=…, via=…}` 解析（未知键原样保留，不猜）。
+- `crates/editor/model/src/cell.rs`：`NotebookFile ↔ # %% 文本` 双向 codec（v1/v2 都要能进文本）。
+- `crates/app/src/editor_adapter.rs:941`：打开 `.rdsnote` 改为 parse → 文本；保存时反向序列化。
+- 验收：一份 v2 笔记（含 `via=conn:prod` 与指定 id）→ 打开 → 不动内容 → 保存 → 逐字段 diff 一致。
+
+---
+
+## 7. 需拍板的三件事
+
+| 编号 | 问题 | 方案建议 |
+|---|---|---|
+| **D1** | 逐格输出放哪 | 底部按格卡片栈（A）。内联卡片要换渲染器，另立项 |
+| **D2** | `.rdsnote` 与 `# %%` 共存 | 分隔行属性语法 A（无损往返） |
+| **D3** | Windows 上 signal 内核的"中断 = 重启" | 如实报错 + 提示，不自动重启（自动重启会静默丢内核态） |
+
+D3 若不接受，替代是"中断即重启 + 显式通知条 + 变量丢失警告"，但那需要内核态快照（`%who` 之类）才有意义，属更大一刀。
+
+---
+
+## 8. 本方案明确不做
+
+| 项 | 理由 |
+|---|---|
+| 格下内联输出块 | 要换"每格一个源码块"的单元格列表渲染器，与 `# %%` 单编辑器口径互斥，独立立项 |
+| 输出持久化进 `.rdsnote` / `.ipynb` | Jupyter 语义里输出是"执行痕迹"不是"源"，持久化要连 `execution_count` 一起设计 |
+| 变量浏览器 / 调试器 | 依赖内核 introspection 通道，与执行接线不是一条线 |
+| 多内核并行（同文档同时跑 Python + R） | 排程器现在是单飞；多内核并行要先解决"输出归属多个内核"的卡片编号问题 |
+| `input()` 交互输入框 | 刀 18 自动回送空串 + 提示，交互输入单独立项 |
+| 大输出截断策略 | `RichOutput::Bytes` 会整块进 `Envelope`；单格上限（建议图片 > 8 MB 只留 `text/plain` 兜底）留到有真实大图样本再定阈值 |
+
+---
+
+## 9. 一句话回顾每条线的"接在哪"
+
+| 线 | 接点 | 现有代码是否够用 |
+|---|---|---|
+| 命令/键位 | `run.execute` / `run.execute-all` 在 Cells 形态改路由 | 够（键位已绑） |
+| 取格 | `cell_scan::index_at` | 够（刀 17） |
+| 目标解析 | `resolve_kernel` / `bind.exec()` | 够 |
+| 提交 | `EditorAdapter::run_cell` | 新增，闸序复用 `run_on_flagged` |
+| 排程 | `ExecRuntime` + `NotebookRunner` | 够（后者第一次被调用） |
+| 内核 | `KernelClient` + `protocol.rs` | 够（第一次被实例化） |
+| 后端 | `KernelBackend` | 新增 |
+| 事件 | `ExecEvent::Chunk{handle}` | 够（`handle()` 已存在） |
+| 输出存储 | `CellOutputs` | 新增（现有 store 是文档单槽） |
+| 呈现 | `CellOutputHost` 卡片栈 | 新增（`notebook::output::render(&Outcome) -> Lines` 可复用，`output.rs:46`） |
+| 笔记格式 | `cell.rs` 双向 codec | 新增（D2 之后） |
