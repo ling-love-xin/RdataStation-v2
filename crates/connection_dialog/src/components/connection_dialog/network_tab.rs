@@ -540,48 +540,132 @@ pub(crate) fn network_tab_ui<H: 'static>(
             .child(head);
 
         if expanded {
+            // 只有「自建的多跳链」能就地增删跳；引用 / 快照档案与单节点档案都只读。
+            let editable = is_chain && !row.imported;
             if let Some(r) = row.route.as_ref().filter(|r| r.error.is_none()) {
                 let mut hops_ui = div().v_flex().gap_1().w_full().pl(rems(3.5));
                 for (hi, hop) in r.hops.iter().enumerate() {
-                    hops_ui = hops_ui.child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
+                    let mut hop_row = div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(rems(2.5))
+                                .text_xs()
+                                .text_color(theme.colors.muted_foreground)
+                                .child(format!("{}.{}", ix + 1, hi + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1()
+                                .rounded(theme.radius)
+                                .bg(theme.colors.muted)
+                                .text_xs()
+                                .child(hop.kind),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(rems(0.))
+                                .text_ellipsis()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_xs()
+                                .child(hop.target.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.colors.info)
+                                .child(hop.auth.clone()),
+                        );
+                    if editable {
+                        let hop_len = r.hops.len();
+                        let chain_id = id.clone();
+                        hop_row = hop_row
                             .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(rems(2.5))
-                                    .text_xs()
-                                    .text_color(theme.colors.muted_foreground)
-                                    .child(format!("{}.{}", ix + 1, hi + 1)),
+                                Button::new(format!("net-hop-up-{id}-{hi}"))
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("↑")
+                                    .tooltip(tr("这一跳上移"))
+                                    .disabled(hi == 0)
+                                    .on_click({
+                                        let state = Rc::clone(state);
+                                        let shared = Rc::clone(&shared_click);
+                                        let chain_id = chain_id.clone();
+                                        move |_, _, app| {
+                                            state.move_chain_hop(
+                                                &chain_id, hi, -1, &shared, app,
+                                            );
+                                        }
+                                    }),
                             )
                             .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_1()
-                                    .rounded(theme.radius)
-                                    .bg(theme.colors.muted)
-                                    .text_xs()
-                                    .child(hop.kind),
+                                Button::new(format!("net-hop-down-{id}-{hi}"))
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("↓")
+                                    .tooltip(tr("这一跳下移"))
+                                    .disabled(hi + 1 >= hop_len)
+                                    .on_click({
+                                        let state = Rc::clone(state);
+                                        let shared = Rc::clone(&shared_click);
+                                        let chain_id = chain_id.clone();
+                                        move |_, _, app| {
+                                            state.move_chain_hop(&chain_id, hi, 1, &shared, app);
+                                        }
+                                    }),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(rems(0.))
-                                    .text_ellipsis()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_xs()
-                                    .child(hop.target.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(theme.colors.info)
-                                    .child(hop.auth.clone()),
-                            ),
-                    );
+                                Button::new(format!("net-hop-del-{id}-{hi}"))
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("×")
+                                    .tooltip(tr("从链里删掉这一跳（不删资源本身）"))
+                                    .on_click({
+                                        let state = Rc::clone(state);
+                                        let shared = Rc::clone(&shared_click);
+                                        let chain_id = chain_id.clone();
+                                        move |_, _, app| {
+                                            state.remove_chain_hop(&chain_id, hi, &shared, app);
+                                        }
+                                    }),
+                            );
+                    }
+                    hops_ui = hops_ui.child(hop_row);
+                }
+                if editable {
+                    hops_ui = hops_ui.child(ref_field_ui(
+                        RefField {
+                            items: Rc::new(state.net_resources.borrow().clone()),
+                            filter: Rc::clone(&state.network_ref_kind),
+                            selected: None,
+                            selected_name: None,
+                            labels: RefModalLabels::network(),
+                            placeholder: "＋ 添加跳",
+                            disabled: false,
+                            on_pick: {
+                                let state = Rc::clone(state);
+                                let shared = Rc::clone(&shared_click);
+                                let chain_id = id.clone();
+                                Rc::new(move |picked: Option<String>, _window, cx| {
+                                    let Some(resource_id) = picked else { return };
+                                    state.add_chain_hop(&chain_id, &resource_id, &shared, cx);
+                                })
+                            },
+                            on_new: {
+                                let shared = Rc::clone(&shared_click);
+                                Rc::new(move |window, app| {
+                                    shared.show_config_center(ManagerKind::Network, window, app);
+                                })
+                            },
+                        },
+                        cx,
+                    ));
                 }
                 body = body.child(hops_ui);
             }
@@ -638,13 +722,40 @@ pub(crate) fn network_tab_ui<H: 'static>(
                         )
                         .child(div().text_xs().text_color(node_color).child(node_line)),
                 )
-                .child(
+                .child({
+                    let (tip, tip_color) = if editable {
+                        (
+                            tr("你建的链 · 可增删跳；改动直接写回全局档案（引用它的连接一起生效）"),
+                            theme.colors.info,
+                        )
+                    } else if is_chain {
+                        (
+                            tr("引用链 · 别人存的，只读；要改跳进配置中心编辑那条链"),
+                            theme.colors.muted_foreground,
+                        )
+                    } else {
+                        (
+                            tr("来自档案，只读；要改连接信息进配置中心编辑那条档案"),
+                            theme.colors.muted_foreground,
+                        )
+                    };
                     div()
                         .pl(rems(3.5))
                         .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("来自档案，只读；要改连接信息进配置中心编辑那条档案")),
-                );
+                        .text_color(tip_color)
+                        .child(tip)
+                });
+            if let Some((bad_chain, msg)) = state.net_chain_edit_error.borrow().as_ref() {
+                if bad_chain == &id {
+                    body = body.child(
+                        div()
+                            .pl(rems(3.5))
+                            .text_xs()
+                            .text_color(theme.colors.danger)
+                            .child(tr_dyn(&format!("改跳失败：{msg}")).to_string()),
+                    );
+                }
+            }
         }
 
         node_body = node_body.child(body);

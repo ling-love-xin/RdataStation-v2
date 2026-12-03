@@ -1,4 +1,4 @@
-// 注意：不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）。
+﻿// 注意：不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）。
 use super::{
     address_field, address_label, address_placeholder, app_level_capabilities, auth_config_values,
     auth_field_specs, build_auth_config_json, build_network_config_json, capability_rows,
@@ -14,7 +14,10 @@ use super::{
     visible_tab_index, DriverDerived, DriverSource,
 };
 use super::{driver_extra, driver_options_from_json, driver_options_json, ConnMode, DriverExtra, OracleNaming};
-use super::{auth_ref_entries, net_rows_chain, network_ref_entries, network_route_view, NetRowView, RefEntry};
+use super::{
+    auth_ref_entries, net_rows_chain, network_ref_entries, network_route_view, resource_kind_type,
+    NetRowView, RefEntry,
+};
 use engine::persistence::auth_store::AuthConfig;
 use engine::persistence::network_store::NetworkConfig;
 use connection::model::ConnectionScope;
@@ -1609,6 +1612,8 @@ fn net_rows_chain_concatenates_enabled_rows_in_order_and_marks_tls() {
         name: cfg.name.clone().unwrap_or_default(),
         enabled,
         route: Some(network_route_view(cfg, None)),
+        imported: false,
+        hop_ids: Vec::new(),
     };
     // 第二行停用：不参与链路；启用行按行序拼接。
     let rows = vec![row(&ssh, true), row(&chain, false)];
@@ -1633,6 +1638,8 @@ fn net_rows_chain_reports_missing_node_instead_of_direct_connection() {
         name: "已删除的节点".into(),
         enabled: true,
         route: None,
+        imported: false,
+        hop_ids: Vec::new(),
     }];
     let (hops, tls, err) = net_rows_chain(&rows);
     assert!(hops.is_empty());
@@ -1658,9 +1665,21 @@ fn net_row_is_chain_only_for_multi_hop() {
         name: String::new(),
         enabled: true,
         route: Some(network_route_view(cfg, None)),
+        imported: false,
+        hop_ids: Vec::new(),
     };
     assert!(!mk(&single).is_chain());
     assert!(mk(&multi).is_chain());
+}
+
+/// 刀 6c：资源表 `kind` 与旧 `network_type` 键的映射（引用器条目展示用）。
+#[test]
+fn resource_kind_type_maps_resource_kinds() {
+    assert_eq!(resource_kind_type("ssh"), "ssh");
+    assert_eq!(resource_kind_type(" HTTP "), "http_proxy");
+    assert_eq!(resource_kind_type("socks"), "socks_proxy");
+    assert_eq!(resource_kind_type("ssl"), "ssl");
+    assert_eq!(resource_kind_type("unknown"), "");
 }
 
 #[test]

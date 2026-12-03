@@ -1,4 +1,4 @@
-//! 数据源连接服务（Phase A：DataSourceService）
+﻿//! 数据源连接服务（Phase A：DataSourceService）
 //!
 //! 组合层服务：类型/驱动/认证/网络/环境元数据查询 + 测试连接 + 保存/更新/删除。
 //! 持久化走 `GlobalDatabaseManager`（engine persistence），测试走
@@ -284,6 +284,46 @@ impl DataSourceService {
             n.config.clear();
         }
         Ok(list)
+    }
+
+    /// 网络资源候选（UI 选跳用）：只带展示字段，**不带 `props`**（里面有凭据）。
+    ///
+    /// 返回 `(id, name, kind, host, port)`，按名称排序。
+    pub async fn list_net_resource_summaries(
+        &self,
+    ) -> Result<Vec<(String, String, String, String, i64)>, CoreError> {
+        let pool_conn = self.global_db.sqlite_pool().acquire().await?;
+        let conn = pool_conn.inner()?;
+        use engine::persistence::network_two_layer as tl;
+        let mut list: Vec<(String, String, String, String, i64)> = tl::list_resources(conn, None)?
+            .into_iter()
+            .map(|r| (r.id, r.name, r.kind, r.host, r.port))
+            .collect();
+        list.sort_by(|a, b| a.1.cmp(&b.1));
+        Ok(list)
+    }
+
+    /// 链的**有序跳 id**（设计上 `chains.hops` 就是有序 id 数组）。
+    pub async fn chain_hop_ids(&self, chain_id: &str) -> Result<Vec<String>, CoreError> {
+        let pool_conn = self.global_db.sqlite_pool().acquire().await?;
+        let conn = pool_conn.inner()?;
+        use engine::persistence::network_two_layer as tl;
+        Ok(tl::get_chain(conn, chain_id)?
+            .map(|c| tl::chain_hop_ids(&c))
+            .unwrap_or_default())
+    }
+
+    /// 改写链的跳（顺序 = 数组顺序）。只改 `hops`，名称 / 归属 / 超时原样保留。
+    pub async fn set_chain_hops(&self, chain_id: &str, hops: &[String]) -> Result<(), CoreError> {
+        let pool_conn = self.global_db.sqlite_pool().acquire().await?;
+        let conn = pool_conn.inner()?;
+        use engine::persistence::network_two_layer as tl;
+        let Some(mut chain) = tl::get_chain(conn, chain_id)? else {
+            return Err(CoreError::from(format!("链「{chain_id}」不存在")));
+        };
+        chain.hops = serde_json::to_string(hops)
+            .map_err(|e| CoreError::from(format!("序列化链跳失败: {e}")))?;
+        tl::update_chain(conn, &chain)
     }
 
     /// 按名称读取网络档案的**解密后** `config`（管理器编辑回填用）。
@@ -1789,6 +1829,92 @@ fn map_project_connection_to_data_source(row: ProjectConnection) -> DataSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 刀 6c（决策 #136）：自建链就地增删跳 = 改写 `chains.hops` 数组顺序；
+    /// 读回必须保序，且链不存在时报错（不许静默新建一条空链）。
+    #[tokio::test]
+    async fn set_chain_hops_rewrites_order_and_reads_back() {
+        use engine::persistence::global_db::GlobalDatabaseManager;
+        use engine::persistence::network_two_layer as tl;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rds_chain_hops_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir temp");
+        let manager: &'static GlobalDatabaseManager = Box::leak(Box::new(
+            GlobalDatabaseManager::new(dir.join("global.db"), dir.join("analytics.duckdb"), 2)
+                .await
+                .expect("init global db"),
+        ));
+        let service = DataSourceService::new(manager);
+
+        {
+            let pool = manager.sqlite_pool().acquire().await.expect("conn");
+            let conn = pool.inner().expect("inner");
+            for (id, name) in [("NR_hop_a", "跳 A"), ("NR_hop_b", "跳 B")] {
+                tl::create_resource(
+                    conn,
+                    &tl::NetResource {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        kind: "ssh".to_string(),
+                        host: "127.0.0.1".to_string(),
+                        port: 22,
+                        auth_config_id: None,
+                        props: "{}".to_string(),
+                        origin: None,
+                        source_id: None,
+                        snapshot_at: None,
+                        created_at: String::new(),
+                        updated_at: String::new(),
+                    },
+                )
+                .expect("create resource");
+            }
+            tl::create_chain(
+                conn,
+                &tl::NetChain {
+                    id: "C_hop_order".to_string(),
+                    name: "顺序测试链".to_string(),
+                    hops: r#"["NR_hop_a","NR_hop_b"]"#.to_string(),
+                    timeout_s: None,
+                    origin: None,
+                    source_id: None,
+                    snapshot_at: None,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                },
+            )
+            .expect("create chain");
+        }
+
+        let before = service.chain_hop_ids("C_hop_order").await.expect("read");
+        assert_eq!(
+            before,
+            vec!["NR_hop_a".to_string(), "NR_hop_b".to_string()]
+        );
+
+        service
+            .set_chain_hops(
+                "C_hop_order",
+                &["NR_hop_b".to_string(), "NR_hop_a".to_string()],
+            )
+            .await
+            .expect("set hops");
+        let after = service.chain_hop_ids("C_hop_order").await.expect("read");
+        assert_eq!(after, vec!["NR_hop_b".to_string(), "NR_hop_a".to_string()]);
+
+        // 链不存在 → Err，不新建。
+        assert!(service
+            .set_chain_hops("C_missing_hop", &["NR_hop_a".to_string()])
+            .await
+            .is_err());
+    }
 
     /// 刀 4（决策 #136）：删除守卫只认有序 `network_refs`——每行各计 1，
     /// 停用行也计（删除档案仍会改变该连接的行为），旧单值列不参与。

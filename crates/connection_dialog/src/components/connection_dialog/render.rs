@@ -229,6 +229,91 @@ impl<H: 'static> ConnectionDialogState<H> {
         shared.dialog_redraw(cx);
     }
 
+    /// 追加一跳（自建链）：`resource_id` 来自资源候选，追加到链尾。
+    pub fn add_chain_hop(
+        self: &Rc<Self>,
+        chain_id: &str,
+        resource_id: &str,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        if resource_id.trim().is_empty() {
+            return;
+        }
+        let mut next = self.chain_hop_ids_of(chain_id);
+        next.push(resource_id.to_string());
+        self.apply_chain_hops(chain_id, next, shared, cx);
+    }
+
+    /// 删除某一跳（自建链）。
+    pub fn remove_chain_hop(
+        self: &Rc<Self>,
+        chain_id: &str,
+        index: usize,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        let mut next = self.chain_hop_ids_of(chain_id);
+        if index < next.len() {
+            next.remove(index);
+            self.apply_chain_hops(chain_id, next, shared, cx);
+        }
+    }
+
+    /// 改一跳的位置（自建链；越界不动）。
+    pub fn move_chain_hop(
+        self: &Rc<Self>,
+        chain_id: &str,
+        index: usize,
+        delta: isize,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        let mut next = self.chain_hop_ids_of(chain_id);
+        let to = index as isize + delta;
+        if index < next.len() && to >= 0 && (to as usize) < next.len() {
+            next.swap(index, to as usize);
+            self.apply_chain_hops(chain_id, next, shared, cx);
+        }
+    }
+
+    /// 当前链的有序跳 id（读缓存；缓存缺该链 → 空）。
+    fn chain_hop_ids_of(self: &Rc<Self>, chain_id: &str) -> Vec<String> {
+        self.network_rows
+            .borrow()
+            .iter()
+            .find(|r| r.id == chain_id)
+            .map(|r| r.hop_ids.clone())
+            .unwrap_or_default()
+    }
+
+    /// 把链跳写回全局库（本地 SQLite，同步写；失败留错误给行内展示）。
+    fn apply_chain_hops(
+        self: &Rc<Self>,
+        chain_id: &str,
+        next: Vec<String>,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        let result = (|| -> Result<(), String> {
+            let rt = crate::services::rt::runtime().ok_or("后端运行时未就绪")?;
+            let service = DataSourceService::global().map_err(|e| e.to_string())?;
+            rt.block_on(service.set_chain_hops(chain_id, &next))
+                .map_err(|e| e.to_string())
+        })();
+        match result {
+            Ok(()) => {
+                *self.net_chain_edit_error.borrow_mut() = None;
+                self.invalidate_net_tests();
+                self.refresh_network_rows(cx);
+            }
+            Err(e) => {
+                *self.net_chain_edit_error.borrow_mut() = Some((chain_id.to_string(), e));
+            }
+        }
+        shared.dialog_redraw(cx);
+    }
+
     /// 环境下拉确认订阅（切环境 → 异步刷新启用策略；`EditorPanel` 持有句柄）。
     ///
     /// 订阅建立放在面板入口而非 `open`（`open` 在面板 `update` 上下文内被调用，再 `update`

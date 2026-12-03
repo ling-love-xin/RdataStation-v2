@@ -622,8 +622,10 @@ mod password_strength;
 mod ref_picker;
 mod summary;
 
-pub(crate) use net_summary::{net_rows_chain, network_route_view, NetHopView, NetRowView};
-#[cfg(test)]
+pub(crate) use net_summary::{
+    net_rows_chain, network_kind_text, network_route_view, resource_kind_type, NetHopView,
+    NetRowView,
+};
 pub(crate) use ref_picker::RefEntry;
 pub(crate) use password_gen::{generate_password, DEFAULT_LEN};
 pub(crate) use password_strength::password_strength_meter;

@@ -1,3 +1,4 @@
+use super::helpers::RefEntry;
 use super::*;
 use crate::services::connection_service::NetworkRef;
 use crate::services::data_source_service::ReferenceField;
@@ -88,6 +89,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             net_expanded: Rc::new(RefCell::new(Vec::new())),
             // 两级测试结果（key = node_id；空串 = 整链）。纯 UI 态，改连接即作废。
             net_tests: Rc::new(RefCell::new(Default::default())),
+            net_chain_edit_error: Rc::new(RefCell::new(None)),
+            net_resources: Rc::new(RefCell::new(Vec::new())),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
             auth_ref_counts: Rc::new(RefCell::new(Default::default())),
@@ -683,9 +686,15 @@ impl<H: 'static> ConnectionDialogState<H> {
             let mut out = Vec::with_capacity(refs.len());
             for r in &refs {
                 let cfg = list.iter().find(|c| c.id == r.id).cloned();
+                let mut imported = false;
+                let mut hop_ids: Vec<String> = Vec::new();
                 let route = match cfg {
                     None => None,
                     Some(c) => {
+                        imported = c.source_id.is_some() || c.snapshot_at.is_some();
+                        if c.network_type.eq_ignore_ascii_case("chain") {
+                            hop_ids = service.chain_hop_ids(&c.id).await.unwrap_or_default();
+                        }
                         let detail = match c.name.as_deref() {
                             Some(name) => {
                                 service.network_config_detail_by_name(name).await.ok().flatten()
@@ -718,11 +727,25 @@ impl<H: 'static> ConnectionDialogState<H> {
                     name: r.name.clone(),
                     enabled: r.enabled,
                     route,
+                    imported,
+                    hop_ids,
                 });
             }
             out
         });
         *self.network_rows.borrow_mut() = rows;
+        // 自建链「＋ 添加跳」的候选：只取展示字段（README：资源表里 props 带凭据，不能过 UI）。
+        if let Ok(res) = rt.block_on(service.list_net_resource_summaries()) {
+            *self.net_resources.borrow_mut() = res
+                .into_iter()
+                .map(|(id, name, kind, host, port)| RefEntry {
+                    id,
+                    name,
+                    kind: network_kind_text(resource_kind_type(&kind)).to_string(),
+                    note: format!("{host}:{port}"),
+                })
+                .collect();
+        }
     }
 
     /// 两级测试：`key = None` 整链，`Some(node_id)` 截断到该节点（含其前所有启用行）。

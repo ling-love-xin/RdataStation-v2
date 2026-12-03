@@ -165,6 +165,17 @@ pub(crate) fn network_route_view(cfg: &NetworkConfig, auth_name: Option<&str>) -
     }
 }
 
+/// 资源 `kind`（ssh / http / socks / ssl）→ 引用器条目用的旧 `network_type` 键。
+pub(crate) fn resource_kind_type(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "ssh" => "ssh",
+        "http" => "http_proxy",
+        "socks" => "socks_proxy",
+        "ssl" => "ssl",
+        _ => "",
+    }
+}
+
 /// 一条引用行的视图：`network_refs` 里一行 = 一个档案展开后的跳序列。
 ///
 /// `route = None` 表示目录里查不到这个 `node_id`（档案已删 / 尚未加载），
@@ -175,6 +186,10 @@ pub(crate) struct NetRowView {
     pub name: String,
     pub enabled: bool,
     pub route: Option<NetRouteView>,
+    /// 档案是「引用 / 快照」来的（有 `source_id` / `snapshot_at`）：只读，不许增删跳。
+    pub imported: bool,
+    /// 多跳链的**有序跳 id**（原地增删 / 改序写回用；非链为空）。
+    pub hop_ids: Vec<String>,
 }
 
 impl NetRowView {

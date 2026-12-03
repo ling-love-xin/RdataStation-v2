@@ -528,6 +528,10 @@ pub struct ConnectionDialogState<H: 'static> {
     pub(crate) net_expanded: Rc<RefCell<Vec<String>>>,
     /// 两级测试结果（key = node_id；空串 = 整链）。
     pub(crate) net_tests: Rc<RefCell<std::collections::HashMap<String, NetTestState>>>,
+    /// 自建链增删跳写库失败时的错误（chain_id + 文案；成功即清）。
+    pub(crate) net_chain_edit_error: Rc<RefCell<Option<(String, String)>>>,
+    /// 网络资源候选（自建链「＋ 添加跳」用）：只带展示字段，`config` 恒为空。
+    pub(crate) net_resources: Rc<RefCell<Vec<helpers::RefEntry>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,
     pub network_list: Rc<RefCell<Vec<NetworkConfig>>>,
     /// 「被引用 N 处」计数缓存（档案 id → 引用处数）：与目录同一批在 `refresh_meta` 里取齐，
