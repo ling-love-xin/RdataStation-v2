@@ -151,3 +151,87 @@ tooltip 撑不住多跳（CTE + 子查询 + 表达式）。右键列头弹 `Popo
 - `SELECT *` 不展开：列级 tab 里 `*` 不进列 chip，并给一句说明；表级不受影响。
 - 图规模上限：表级 12 个节点、列级 24 个节点，超限退回清单视图。
 - 节点卡片**没有虚线边框**（vendor 无 `border_dashed`），虚框只出现在边上。
+
+## 9. 树形重构方案（2026-12-04 讨论稿，**未实现**）
+
+### 9.1 结论先说
+
+几百字段的场景，问题不是「图的上限」，是**读法**：N 列 × M 跳画成一张图，必然要靠缩放才能看。
+树把「大图」拆成「一条链」，规模问题从「布局」变成「虚拟化」，因此**不需要上限**。
+
+### 9.2 形态：收起是表关系，展开是字段血缘
+
+```text
+▾ dw.daily               目标表 · INSERT
+    ▾ id                 输出列（点开才追链，≈5ms）
+        shop.orders.id   来源列
+    ▸ amount
+    ▸ …（几百个，虚拟化滚动）
+▾ shop.orders            来源表（收起态 = 表级血缘）
+```
+
+- 收起态每张表一行，层级就是「目标表 → 来源表」——与现有表级图同一副骨架（用户已确认方向对）。
+- 展开表 → 输出列行，来自 `output_columns`（**不需要目录**）；`SELECT *` 只给一行且不可展开。
+- 点列 → 该列链条插成子行；算过就缓存，来回点不重算。
+- 纯 `SELECT` 的根是「结果集」行，与表级图同一口径。
+
+### 9.3 组件：全部用现成件（先查过 vendor）
+
+| 需求 | 用哪个 | 依据 |
+| --- | --- | --- |
+| 虚拟化树（几百上千行） | `gpui_base::TreeState` + `gpui_component::tree::tree()` | `vendor/gpui-base/src/tree.rs:192`（内部就是 `uniform_list` + `UniformListScrollHandle`）；`vendor/gpui-component/src/tree.rs:18` 是它的薄包装 |
+| 缩进 / 展开槽 / 激活条 / 行高预算 | `workbench_shell::tree::{indent_rem, disclosure_slot, disclosure_icon, active_bar, RowHeight, row_sizes}` | `crates/workbench_shell/src/tree.rs`（导航 / 草稿箱 / 资产库 / Mock 四处共用） |
+| 大列表切虚拟视口的先例 | `source_picker::render::{VIRTUALIZE_AFTER, virtual_viewport_rem}` | 现成实现，阈值 60 行 |
+
+`TreeItem` 只带 `id / label / children / expanded`，**业务载荷按 id 反查**（对话框 state 里一张
+`HashMap<SharedString, RowPayload>`），不给 `TreeItem` 加字段。
+
+分工：行模型与拍平 → `editor/model`（纯数据、可单测）；列链计算 → `editor/services`（复用现有
+`lineage_column_panel`）；渲染 → `crates/app/src/sql_lineage_dialog.rs`（`app` 已依赖
+`workbench_shell`，`editor/ui` 不依赖它，所以树不放 `editor/ui`）。
+
+### 9.4 高亮：路径高亮，不重画线
+
+树里没有「边」，只有**缩进引导线**（`depth × TREE_INDENT` 的竖线 + 肘线，自绘 1px）。
+
+- 选中某列 → 该列到根的路径：引导线换 `colors.primary`、行底 `colors.list_active`、左缘 2px 激活条；
+  非路径行降到 `muted_foreground`。
+- 这是「点击字段，相关连线高亮」在树里的等价物：状态只有「当前路径的 id 集合」，不触发布局重算。
+- 想要**真线**时，右侧仍可挂现有 `sql_lineage_graph` 的小图（节点数 = 链长，≤5，天然不触上限）。
+
+### 9.5 规模核算（本机实测，探针已删）
+
+| 动作 | 实测 | 说明 |
+| --- | --- | --- |
+| 1 次解析（200 列 SELECT） | 1.4 ms | `table_lineage` 计时 |
+| 单列全链（解析 + schema + lineage） | 4.5 / 4.6 / 5.3 ms | 200 列语句上取 o0 / o99 / o199 |
+| 300 列全量预算 | ≈1.4 s | **不可**在打开弹窗时做 |
+| 300 行树 | ≈0 | `uniform_list` 只渲染可见行 |
+
+结论：**打开时只解析一次**（拿表 + 列名），列链按点击算；上限没有存在的理由，删掉。
+
+### 9.6 CTE：资源面板同样丢，但文本侧能还原（实测）
+
+用户设想「资源处应该不会丢，血缘就能连出来」——**不成立**，资源面板和血缘吃的是同一次解析：
+
+| 输入 `WITH c AS (SELECT id, amount FROM shop.orders) INSERT INTO dw.daily SELECT id, amount FROM c` | `table_paths` | `cte_names` |
+| --- | --- | --- |
+| 现状 | `["c"]` | `[]` |
+| 切出 WITH 前缀再拼 `SELECT 1` 解析 | `["shop.orders"]` | `["c"]` |
+
+根因（查过源码，不是猜）：`sqlglot-rust 0.11.2` 的 `InsertStatement` **没有 `ctes` 字段**
+（`ast/types.rs`），只有 `SelectStatement` 有；WITH 块在解析时被整段丢弃，既不报错也不留痕。
+
+可行做法：token 扫描括号深度，取 depth 0 的第一个主动词（`INSERT/UPDATE/DELETE/MERGE/SELECT`），
+切出 `WITH …` 前缀，拼 `SELECT 1` 再解析一次，读 `SelectStatement.ctes` 拿名字与 `cte.body`。
+落点 `crates/sql/src/tables.rs` 新增 `cte_defs()`，`table_paths` / `cte_names` 用它补全；
+`table_lineage` 把 CTE 加成中间节点：`shop.orders → c → dw.daily`。
+
+影响面要说清：`analysis.rs:265` 建 schema 也走 `table_paths`，所以改动后「CTE 名不再当真实表」
+（现在这是误报来源），CTE 体里的表进入执行前校验。属于修正，但要单独验证一次预检行为。
+
+### 9.7 待定（需拍板）
+
+1. **默认展开层级**：只展开「目标表 → 来源表」（列要手动点开），还是默认展开第一张表的列？
+2. **CTE 节点**：显示成中间节点（异色 + 「CTE」标签），还是折叠掉、只连真实表？
+3. **表级 tab**：保留现有图（骨架已确认对）还是也并进这棵树？

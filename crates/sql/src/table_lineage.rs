@@ -107,8 +107,10 @@ pub struct TableLineage {
     pub target: usize,
     /// 口径缺口（面板必须原样显示，不许静默补齐）
     ///
-    /// 目前只有一个来源：`WITH … INSERT/UPDATE/DELETE/MERGE`。上游解析器不保留这类语句的
-    /// CTE 定义（实测 `Insert{ctes: []}`），CTE 名会被当成真实表、CTE 体里的表收不到。
+    /// 目前只有一个来源：`WITH … INSERT/UPDATE/DELETE/MERGE`。上游 0.11.2 的
+    /// `InsertStatement` **没有 `ctes` 字段**，WITH 块在解析时整段丢弃
+    /// （实测：`table_paths` 只剩 CTE 名、`cte_names` 为空），于是 CTE 名被当成真实表、
+    /// CTE 体里的表收不到。
     pub note: Option<String>,
 }
 
@@ -436,7 +438,8 @@ mod tests {
 
     #[test]
     fn with_insert_loses_the_cte_bodies_and_says_so() {
-        // 上游实测：`WITH … INSERT` 解析成 `Insert{ctes: []}`，CTE 定义整段丢失
+        // 上游实测：`WITH … INSERT` 的 WITH 块在解析时被整段丢弃（`InsertStatement` 没有
+        // `ctes` 字段），所以 `c` 会被当成真实表、`shop.orders` 收不到
         let lineage = graph("WITH c AS (SELECT id FROM orders) INSERT INTO t SELECT * FROM c");
         assert_eq!(names(&lineage), vec!["c", "t"], "c 被当成真实表（不该假装追到了 orders）");
         assert!(
