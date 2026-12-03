@@ -1,4 +1,4 @@
-// 责任: 宿主侧的两个 SQL 静态分析对话框（资源清单 / 列血缘）——把 services 算出的快照摆成
+// 责任: 宿主侧的 SQL 静态分析对话框（资源清单 / 列血缘）——把 services 算出的快照摆成
 // 一个只读对话框，内容渲染复用 `editor_ui::chrome::sql_panel::body`。
 //
 // 边界：
@@ -41,9 +41,10 @@ fn resolve_dialect(slug: Option<&str>) -> SqlDialect {
     slug.and_then(SqlDialect::from_name).unwrap_or(SqlDialect::Ansi)
 }
 
-/// 快照 → 只读对话框（标题取 `kind`，内容取 ui 的纯渲染，页脚只有一个"关闭"）
+/// 快照 → 只读对话框（标题取 `kind`，内容取 ui 的纯渲染，页脚：复制源码 + 关闭）
 fn show(window: &mut Window, cx: &mut App, state: SqlPanelState) {
     let dialog_id = SharedString::from(format!("{}-close", state.kind.id()));
+    let copy_id = SharedString::from(format!("{}-copy", state.kind.id()));
     let body_id = SharedString::from(format!("{}-body", state.kind.id()));
     window.open_dialog(cx, move |dialog, _window, cx| {
         let close = Button::new(dialog_id.clone())
@@ -51,6 +52,27 @@ fn show(window: &mut Window, cx: &mut App, state: SqlPanelState) {
             .small()
             .label("关闭")
             .on_click(|_, window, cx| window.close_dialog(cx));
+        let mut footer = DialogFooter::new();
+        // 「复制」只在真有源码时出现：对账 / 写工单的人要的是能贴走的东西，不是一张图。
+        // 没源码却给按钮，点下去只会往剪贴板写空串。
+        if let Some(source) = state.detail.clone() {
+            footer = footer.child(
+                Button::new(copy_id.clone())
+                    .with_variant(ButtonVariant::Secondary)
+                    .small()
+                    .label("复制 Mermaid")
+                    .on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
+                        // 对话框不会自己关，复制的唯一反馈就是这声提示
+                        window.push_notification(
+                            gpui_kit::component::notification::Notification::success(
+                                "已复制 Mermaid 源码",
+                            ),
+                            cx,
+                        );
+                    }),
+            );
+        }
         dialog
             .title(state.kind.title())
             .child(
@@ -61,6 +83,6 @@ fn show(window: &mut Window, cx: &mut App, state: SqlPanelState) {
                     })
                     .child(editor_ui::chrome::sql_panel::body(&state, cx)),
             )
-            .footer(DialogFooter::new().child(close))
+            .footer(footer.child(close))
     });
 }

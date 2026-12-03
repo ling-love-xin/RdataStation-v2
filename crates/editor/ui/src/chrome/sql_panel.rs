@@ -9,7 +9,7 @@
 // 用 `description_list::DescriptionList` 而不是手搓两列：只读键值列表在 gpui-kit 有原生件，
 // 手搓会分叉行高 / 边框 / 标签宽度三套口径（项目"能用原生就用原生"的第一铁律）。
 
-use editor_model::sql_panel::SqlPanelState;
+use editor_model::sql_panel::{SqlPanelKind, SqlPanelState};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::description_list::DescriptionList;
@@ -77,7 +77,28 @@ pub fn body(state: &SqlPanelState, cx: &App) -> AnyElement {
             );
     }
 
+    if let Some(note) = footnote(state.kind) {
+        content = content.child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(SharedString::from(note)),
+        );
+    }
+
     content.into_any_element()
+}
+
+/// 口径提示：把「这份结果是怎么算出来的」写在界面上，而不是留给文档
+///
+/// 血缘最常被问的一句是「要不要先连库」——答案是纯表达式列不用，穿透到基表列才要
+/// 会话目录；界面上不写这句，用户只能靠猜。
+fn footnote(kind: SqlPanelKind) -> Option<&'static str> {
+    match kind {
+        SqlPanelKind::Lineage => Some("静态分析 · 纯表达式列无需目录；穿透基表列需要会话目录"),
+        // 资源清单就是语句里写到的那些名字，没有需要交代的前提
+        SqlPanelKind::Resources => None,
+    }
 }
 
 #[cfg(test)]
@@ -93,5 +114,12 @@ mod tests {
         assert_eq!(state.rows.len(), 1);
         assert!(state.detail.is_some());
         assert!(state.problem.is_none());
+    }
+
+    /// 血缘必须交代「要不要连库」，资源清单不该背这条口径
+    #[test]
+    fn only_the_lineage_panel_carries_the_static_analysis_footnote() {
+        assert!(super::footnote(SqlPanelKind::Lineage).is_some());
+        assert!(super::footnote(SqlPanelKind::Resources).is_none());
     }
 }
