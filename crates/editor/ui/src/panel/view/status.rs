@@ -287,7 +287,22 @@ impl EditorView {
                         entity.clone(),
                     ));
                 }
-                // 九个 `SegmentAction` 到此都有渲染分支（`PickWhitespace` 落位后兜底臂不再可
+                Some(status_bar::SegmentAction::CursorStat) => {
+                    // 多光标格：点开三条动作（向上 / 向下加光标、只留一个）。
+                    // 这一拍若已塌缩回单光标，模型那一段本该消失；真出现就退回纯文案，
+                    // 不摆一个点了没反应的按钮。
+                    let count = self.body.read(cx).cursor_count(cx);
+                    row = row.child(if count > 1 {
+                        crate::chrome::status_pickers::render_cursors(count, entity.clone())
+                    } else {
+                        div()
+                            .flex_none()
+                            .text_color(tone_color(segment.tone, theme))
+                            .child(segment.text.clone())
+                            .into_any_element()
+                    });
+                }
+                // 十个 `SegmentAction` 到此都有渲染分支（`PickWhitespace` 落位后兜底臂不再可
                 // 达，rustc 的 `unreachable_patterns` 会拦下新加的动作——这正是想要的：
                 // 新动作必须同时补渲染，否则编译期就红）
                 None => {
@@ -327,6 +342,40 @@ impl EditorView {
             }
         }
         Some(row.into_any_element())
+    }
+}
+
+/// 多光标三条动作的 View 侧入口（状态栏「N 光标」格用；键位 `Ctrl+Alt+↑/↓` 与 `Esc`
+/// 由内核的 `input::*` 绑定直接生效，这两条只是同一能力的可见入口）
+impl EditorView {
+    pub fn add_cursor_above(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.body.update(cx, |body, cx| body.add_cursor_above(window, cx));
+        cx.notify();
+    }
+
+    pub fn add_cursor_below(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.body.update(cx, |body, cx| body.add_cursor_below(window, cx));
+        cx.notify();
+    }
+
+    pub fn collapse_cursors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.body.update(cx, |body, cx| body.collapse_cursors(window, cx));
+        cx.notify();
+    }
+
+    /// 当前光标个数（状态栏那一格的判据，也是"框选真的落到内核"的读口）
+    pub fn cursor_count(&self, cx: &App) -> usize {
+        self.body.read(cx).cursor_count(cx)
+    }
+
+    /// 框选一块（`Alt+Shift` 拖拽在内核里的同一入口；单行 / 空文本会被判据拒收）
+    pub fn select_block(
+        &mut self,
+        start: usize,
+        end: usize,
+        cx: &mut Context<Self>,
+    ) -> crate::body::colsel::BlockSelect {
+        self.body.update(cx, |body, cx| body.select_block(start, end, cx))
     }
 }
 

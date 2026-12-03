@@ -901,9 +901,9 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
     assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python · 不可见"));
     assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
 
-    // 状态栏右段的入口点 = 用户裁决的八项：行列（转到行列）、选中（选区详情）、
-    // 缩进 / 编码 / 行尾 / 磁盘大小（各自弹层）、语言（换语言）；
-    // 「N 光标」「诊断」仍是纯文案。模式入口在工具栏最左固定前置，状态栏不承载任何模式段（刀 4 修正）
+    // 状态栏右段的入口点 = 行列（转到行列）、选中（选区详情）、缩进 / 编码 / 行尾 / 磁盘大小
+    // （各自弹层）、语言（换语言）、光标数（多光标三条动作）、不可见字符；「诊断」仍是纯文案。
+    // 模式入口在工具栏最左固定前置，状态栏不承载任何模式段（刀 4 修正）
     let language = model
         .segments()
         .iter()
@@ -914,7 +914,7 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         Some(rds_editor_ui::chrome::status_bar::SegmentAction::PickLanguage),
         "语言段必须标成可点：点开 = 换语言"
     );
-    // 本用例的输入只有光标 / 多光标 / 语言 / 诊断四项，其中可燃的只有光标一项
+    // 本用例的输入只有光标 / 多光标 / 语言 / 诊断四项
     let actions: Vec<(String, Option<rds_editor_ui::chrome::status_bar::SegmentAction>)> = model
         .segments()
         .iter()
@@ -928,14 +928,17 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
                 "Ln 2, Col 3".to_string(),
                 Some(rds_editor_ui::chrome::status_bar::SegmentAction::GotoPosition)
             ),
-            ("2 光标".to_string(), None),
+            (
+                "2 光标".to_string(),
+                Some(rds_editor_ui::chrome::status_bar::SegmentAction::CursorStat)
+            ),
             ("1 个错误".to_string(), None),
             (
                 "不可见".to_string(),
                 Some(rds_editor_ui::chrome::status_bar::SegmentAction::PickWhitespace)
             ),
         ],
-        "右槽里只有行列段与不可见格可点，光标数与诊断不得被顺带标成可点"
+        "右槽里行列 / 光标数 / 不可见格可点，诊断不得被顺带标成可点"
     );
 }
 

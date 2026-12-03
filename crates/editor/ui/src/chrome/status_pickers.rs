@@ -1,6 +1,6 @@
-// 责任: 状态栏四个"选项型"入口的菜单——行尾序列（LF / CRLF）、缩进（空格/制表符 + 宽度 +
+// 责任: 状态栏五个"选项型"入口的菜单——行尾序列（LF / CRLF）、缩进（空格/制表符 + 宽度 +
 //       检测/转换）、编码（用其他编码重开 / 以其他编码保存）、不可见字符（空白字符 / 隐藏字符
-//       各自显隐）。
+//       各自显隐）、光标数（向上 / 向下加光标、只留一个）。
 // 边界: 只摆候选与回跳，不写文档元数据：行尾走宿主命令（`doc.set-newline`，磁盘格式归宿主的 `Doc`），
 //       缩进落视图内核并触发宿主会话快照（与设置页 `set_indent` 同一条口），
 //       编码两条同样交宿主（`doc.reopen-encoding` / `doc.save-encoding`，读盘 / 写盘都在宿主）。
@@ -148,6 +148,43 @@ pub fn render_encoding(format: Option<FileFormat>, entity: Entity<EditorView>) -
                 }));
             }
             menu
+        },
+    )
+}
+
+/// 状态栏光标数格：`N 光标` → 多光标动作（向上 / 向下加光标、只留一个）
+///
+/// 三条都是内核现成能力（`input::AddCursorAbove` / `AddCursorBelow` / `Escape` 的塌缩），
+/// 这里只是把"有这回事"摆出来：VSCode 没有状态栏入口，键位是 `Ctrl+Alt+↑/↓` 与 `Esc`，
+/// 新用户不查键位表就发现不了。列选择本身不用开关：`Alt+Shift` 拖拽由内核原生框选
+/// （`build_columnar_selection`，每显示行一条选区），本层不介入鼠标。
+pub fn render_cursors(count: usize, entity: Entity<EditorView>) -> AnyElement {
+    let label = format!("{count} 光标");
+    status_popup::trigger(
+        "editor-cursors",
+        label,
+        "多光标：向上 / 向下加光标，或只留一个（Ctrl+Alt+↑/↓、Esc）",
+        move |menu, _window, _cx| {
+            let mut menu = menu.label("多光标");
+            let up = entity.clone();
+            menu = menu.item(status_popup::item("向上加光标", false, move |_, window, cx| {
+                up.update(cx, |view, view_cx| {
+                    view.add_cursor_above(window, view_cx);
+                });
+            }));
+            let down = entity.clone();
+            menu = menu.item(status_popup::item("向下加光标", false, move |_, window, cx| {
+                down.update(cx, |view, view_cx| {
+                    view.add_cursor_below(window, view_cx);
+                });
+            }));
+            menu = menu.separator().label("列选择：Alt+Shift 拖拽框一块");
+            let collapse = entity.clone();
+            menu.item(status_popup::item("只留一个光标", false, move |_, window, cx| {
+                collapse.update(cx, |view, view_cx| {
+                    view.collapse_cursors(window, view_cx);
+                });
+            }))
         },
     )
 }

@@ -605,6 +605,37 @@ impl EditorBody {
         self.state.read(cx).cursor_offsets()
     }
 
+    /// 当前光标个数（多光标 / 块选区 > 1；状态栏「N 光标」一格的判据）
+    pub fn cursor_count(&self, cx: &App) -> usize {
+        self.state.read(cx).cursor_count()
+    }
+
+    /// 向上加一个同列光标（`Ctrl+Alt+↑` 的内核动作；同列保持由内核的
+    /// `column_anchor` 负责，本层不算列宽）
+    pub fn add_cursor_above(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::base::input::AddCursorAbove;
+        self.state
+            .update(cx, |state, cx| state.add_cursor_above(&AddCursorAbove, window, cx));
+        cx.notify();
+    }
+
+    /// 向下加一个同列光标（`Ctrl+Alt+↓`）
+    pub fn add_cursor_below(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::base::input::AddCursorBelow;
+        self.state
+            .update(cx, |state, cx| state.add_cursor_below(&AddCursorBelow, window, cx));
+        cx.notify();
+    }
+
+    /// 只保留活动光标（`Esc` 的同一条内核路径：`selections.remove_all_but_active`）
+    ///
+    /// 与内核的差别只有一点：Esc 只在还有额外光标时才动手，这里无条件调用——
+    /// 单光标时调用是空操作，不需要调用方先判。
+    pub fn collapse_cursors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.collapse_cursors(window, cx));
+        cx.notify();
+    }
+
     /// 当前选区（**字节偏移** `[start, end)`；`None` = 只有光标、没有选区）
     ///
     /// 与 [`Self::select_range`] 成对：会话快照按这一对存/取选区。

@@ -74,6 +74,8 @@ pub enum SegmentAction {
     GotoPosition,
     /// 选中统计段：点开选区详情（起止行列 + 行数 / 字符数）
     SelectionStat,
+    /// 光标数段：点开多光标动作（上下加光标 / 只留一个）
+    CursorStat,
     /// 不可见字符段：点开显隐配置面板
     PickWhitespace,
 }
@@ -412,12 +414,12 @@ pub fn build(input: &Input) -> StatusBarModel {
         );
     }
     if input.selections > 1 {
-        // 多光标徽标：真实光标数，单光标不占位
-        segments.push(Segment::new(
-            Slot::Right,
-            format!("{} 光标", input.selections),
-            Tone::Muted,
-        ));
+        // 多光标徽标：真实光标数，单光标不占位。可点（VSCode 的列选择/多光标没有状态栏入口，
+        // 我们这一格是唯一能看见"现在有几个光标"的地方，所以让它顺带当入口）
+        segments.push(
+            Segment::new(Slot::Right, format!("{} 光标", input.selections), Tone::Muted)
+                .with_action(SegmentAction::CursorStat),
+        );
     }
     if let Some(language) = input.language {
         // 语言是"这份文档按什么规则上色 / 折叠 / 补全"，放最右与 VSCode 同位置；
