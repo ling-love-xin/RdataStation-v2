@@ -9,11 +9,12 @@ use rds_editor_model::lang::registry::LangRegistry;
 #[test]
 fn every_builtin_is_registered_with_a_distinct_id() {
     let all = LangRegistry::new().all();
-    assert_eq!(all.len(), 7, "plain / auto / sql / python / json / markdown / rust");
+    // 7 档核心 + 31 档长尾（`lang::catalog`）
+    assert_eq!(all.len(), 7 + 31, "核心七档 + 长尾三十一档");
     let mut ids: Vec<&str> = all.iter().map(|profile| profile.id.as_str()).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 7, "id 必须互不相同: {ids:?}");
+    assert_eq!(ids.len(), all.len(), "id 必须互不相同: {ids:?}");
     assert_eq!(LangRegistry::new().get(registry::PLAIN).map(|p| p.label), Some("纯文本"));
     assert_eq!(
         LangRegistry::new().get(registry::AUTO).map(|p| p.label),
@@ -83,7 +84,11 @@ fn resolve_is_case_insensitive_and_accepts_extension_style_names() {
     assert_eq!(registry.resolve("py").map(|p| p.id), Some(registry::PYTHON));
     assert_eq!(registry.resolve("").map(|p| p.id), None);
     assert_eq!(registry.resolve("rust").map(|p| p.id), Some(registry::RUST), "Rust 已建档");
-    assert_eq!(registry.resolve("go").map(|p| p.id), None, "未编 grammar 的语言不兜底");
+    // 2026-12-04 扩表后长尾语言也有档案：`go` 不再是"查不到"
+    assert_eq!(registry.resolve("go").map(|p| p.id), Some(registry::GO));
+    assert_eq!(registry.resolve("yaml").map(|p| p.id), Some(registry::YAML));
+    // 表里没有的名字仍然不兜底（不猜成别的语言）
+    assert_eq!(registry.resolve("cobol").map(|p| p.id), None, "表里没有就不兜底");
 }
 
 #[test]
@@ -184,7 +189,11 @@ fn rust_profile_is_grammar_backed_without_lsp_or_run() {
 fn auto_profile_is_the_syntect_fallback_for_unrecognized_extensions() {
     let registry = LangRegistry::new();
     let auto = registry.get(registry::AUTO).expect("auto 已注册");
-    assert_eq!(auto.highlight, HighlightPlan::Syntect, "自动档按文件名查 syntect 语法");
+    assert_eq!(
+        auto.highlight,
+        HighlightPlan::Syntect { syntax: None },
+        "自动档按文件名查 syntect 语法"
+    );
     assert_eq!(auto.fold, FoldPlan::INDENT, "长尾语言没有 grammar，只能按缩进折");
     assert_eq!(auto.comment, CommentSyntax::NONE, "语法集不告诉我们行注释前缀");
     assert!(!auto.runs_as_process(), "自动档不给运行候选");
@@ -195,12 +204,18 @@ fn auto_profile_is_the_syntect_fallback_for_unrecognized_extensions() {
     assert!(auto.extensions.is_empty(), "自动档不得认领扩展名");
     assert_eq!(registry.by_extension("auto").map(|p| p.id), None);
 
-    // syntect 认得的配置格式不再落进纯文本（纯文本 = 用户主动关色）
-    for extension in ["toml", "yaml", "yml", "ini"] {
+    // syntect 认得的配置格式各有一档（2026-12-04 扩表）：不再全靠自动档按文件名猜
+    for (extension, id) in [
+        ("toml", registry::TOML),
+        ("yaml", registry::YAML),
+        ("yml", registry::YAML),
+        ("ini", registry::INI),
+        ("cfg", registry::INI),
+    ] {
         assert_eq!(
             registry.by_extension(extension).map(|p| p.id),
-            None,
-            "{extension} 应由自动档按语法集上色，不该被纯文本认领"
+            Some(id),
+            "{extension} 有独立档案，应被它认领"
         );
     }
     // 真的没有语法的三类仍留在纯文本
@@ -213,6 +228,49 @@ fn auto_profile_is_the_syntect_fallback_for_unrecognized_extensions() {
     }
     // 认不出的扩展名在注册表层面仍然是 `None`：兜底成自动档是宿主的显式一步
     assert_eq!(registry.by_path("config.unknownext").map(|p| p.id), None);
+}
+
+#[test]
+fn tail_languages_claim_their_own_syntax_names() {
+    let registry = LangRegistry::new();
+    // 每一档长尾语言都必须是"指定语法名"的 syntect 档，且折叠按缩进、不接 LSP
+    for profile in registry.all() {
+        if let HighlightPlan::Syntect { syntax } = profile.highlight {
+            assert_eq!(
+                syntax.is_none(),
+                profile.id == registry::AUTO,
+                "{} 的 syntect 档必须带语法名（只有 auto 是 None）",
+                profile.id.as_str()
+            );
+            if syntax.is_some() {
+                assert_eq!(profile.fold, FoldPlan::INDENT, "{}", profile.label);
+                assert_eq!(profile.lsp, LspPolicy::Off, "{}", profile.label);
+                assert!(profile.runnables.is_empty(), "{}", profile.label);
+            }
+        }
+    }
+    // 同一后缀只能被一档认领这条不变式由 `no_extension_is_claimed_by_two_languages` 钉住，
+    // 这里只管"哪一档是 syntect 指定语法名"。
+}
+
+#[test]
+fn file_name_only_languages_are_recognized_by_full_name() {
+    let registry = LangRegistry::new();
+    assert_eq!(
+        registry.by_path("D:\\work\\Dockerfile").map(|p| p.id),
+        Some(registry::DOCKERFILE)
+    );
+    assert_eq!(
+        registry.by_path("Makefile").map(|p| p.id),
+        Some(registry::MAKEFILE)
+    );
+    // 扩展名口径不受影响：`x.yaml` 仍按扩展名命中 YAML
+    assert_eq!(registry.by_path("x.yaml").map(|p| p.id), Some(registry::YAML));
+    // `CMakeLists.txt` 这类"全名不是档案、扩展名是 txt"的仍落纯文本（不猜）
+    assert_eq!(
+        registry.by_path("CMakeLists.txt").map(|p| p.id),
+        Some(registry::PLAIN)
+    );
 }
 
 #[test]

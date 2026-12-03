@@ -1,5 +1,6 @@
-// 责任: 语言注册表——内建语言档案（plain / auto / sql / python / json / markdown / rust）+
-// 三种查表方式（按 id、按扩展名、按路径）；查不到就是 `None`，不静默兜底成别的语言。
+// 责任: 语言注册表——内建核心档案（plain / auto / sql / python / json / markdown / rust）+
+// 长尾档案（`catalog` 里那 31 门 syntect 语言）+ 三种查表方式（按 id、按扩展名、按路径）；
+// 查不到就是 `None`，不静默兜底成别的语言。
 //
 // 边界（设计 §7 / §10.2）：
 //   - 表是编译期常量，查表不分配；运行期不改表（要加语言是编译期动作，不是配置项）。
@@ -10,19 +11,25 @@
 //     `jedi-language-server`；`markdown` / `rust` 走 tree-sitter 着色（见各自档案）。
 //   - 2026-12-03 收口：本构建只编 `tree-sitter`（基础 + json）、`-sql` / `-python` /
 //     `-rust` / `-markdown` 五份 grammar，**不为了长尾语言把 30+ grammar 编进二进制**。
-//   - 2026-12-03 兜底：认不出的后缀落进 `auto`（`HighlightPlan::Syntect`），按文件名去
-//     `two-face` 的 `.sublime-syntax` 集里查语法——这就是"其余语言不做语法级着色"的兑现方式：
-//     不给它们编 grammar，但也不让它们变成一片黑白。查不到语法时只剩渲染 + 缩进折叠。
-//     本层**不**替调用方做这个兜底（`by_path` 仍返回 `None`），选 `auto` 是宿主显式的一步。
+//   - 2026-12-04 扩表：长尾语言不再"只能走 `auto`"，而是各有一档档案（`lang::catalog`）：
+//     着色仍走 syntect，但**语法名写在档案里**（`HighlightPlan::Syntect { syntax: Some(…) }`）——
+//     状态栏能显示"YAML"这样的真语言名，显式选它也真的按它上色，不必依赖文件名。
+//   - `auto` 仍是"认不出别的档时"的落点（`Syntect { syntax: None }`，按文件名查语法）。
 
 use crate::fold::FoldPlan;
 use crate::ids::LangId;
 use crate::indent::IndentRules;
+use crate::lang::catalog;
 use crate::lang::dialect::SqlDialect;
 use crate::lang::{
     CommentSyntax, CompletionSource, HighlightPlan, LangProfile, LspFallback, LspLaunch, LspPolicy,
     RunCandidate,
 };
+
+/// 长尾语言的 id 常量与档案由 `catalog` 定义，这里原样再导出：
+/// 调用方只认 `registry::` 一个入口（`registry::YAML` / `registry::YAML_PROFILE`），
+/// 不必知道"核心七档"与"长尾三十一档"分了两张表。
+pub use crate::lang::catalog::*;
 
 /// 语言 id 常量（唯一拼写点；`spec::preset` 与本表都从这里取）
 pub const PLAIN: LangId = LangId::new("plain");
@@ -41,10 +48,9 @@ const JSON_EXTENSIONS: &[&str] = &["json", "jsonc", "geojson"];
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown"];
 /// Rust 源码（插件是 Rust 写的，打开插件目录里的 `.rs` 要能看清语法）
 const RUST_EXTENSIONS: &[&str] = &["rs"];
-// `json` 已独立成档（本构建编进了 `tree-sitter-json`），纯文本不再认领它。
-// `yaml` / `yml` / `toml` / `ini` 2026-12-03 起也不再认领：它们的语法在 syntect 的
-// `.sublime-syntax` 集里（`自动（按扩展名）` 档），落进纯文本等于明明能上色却不上。
-// `txt` / `log` / `csv` 留在纯文本：这三类本来就没有语法（列分隔靠阅读，不靠着色）。
+/// 长尾语言（YAML / TOML / XML / JS / Go / Java …）在 `catalog` 里各自认领扩展名，
+/// 纯文本只留"真的没有语法"的三类：`txt` / `log` / `csv`（列分隔靠阅读，不靠着色）。
+/// `json` / `yaml` / `yml` / `toml` / `ini` 都不在这里——它们各有自己的档案。
 const PLAIN_EXTENSIONS: &[&str] = &["txt", "log", "csv"];
 /// 自动档**不认领任何扩展名**：它是"认不出别的档时"的落点，由宿主在按路径查表失败后显式选它。
 /// 一旦它认领扩展名，`by_extension` 就会把某个后缀从具体语言那里抢走。
@@ -96,7 +102,7 @@ pub const AUTO_PROFILE: LangProfile = LangProfile {
     id: AUTO,
     label: "自动（按扩展名）",
     extensions: AUTO_EXTENSIONS,
-    highlight: HighlightPlan::Syntect,
+    highlight: HighlightPlan::Syntect { syntax: None },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
@@ -193,7 +199,8 @@ pub const RUST_PROFILE: LangProfile = LangProfile {
 };
 
 /// 注册顺序（`plain` 固定第一）。状态栏语言列表另行按展示名排序，
-/// 本表顺序只保证"纯文本永远在最前"和"id 查表稳定"。
+/// 本表顺序只保证"纯文本永远在最前"、"`auto` 紧挨其后"和"id 查表稳定"；
+/// 同时它也是 `by_extension` 的命中顺序——同一后缀只允许出现在一档里（有测试钉住）。
 pub const BUILTINS: &[LangProfile] = &[
     PLAIN_PROFILE,
     AUTO_PROFILE,
@@ -202,6 +209,38 @@ pub const BUILTINS: &[LangProfile] = &[
     JSON_PROFILE,
     MARKDOWN_PROFILE,
     RUST_PROFILE,
+    // 长尾语言：着色走 syntect，语法名写在档案里（见 `catalog`）
+    catalog::YAML_PROFILE,
+    catalog::TOML_PROFILE,
+    catalog::INI_PROFILE,
+    catalog::PROPERTIES_PROFILE,
+    catalog::XML_PROFILE,
+    catalog::HTML_PROFILE,
+    catalog::CSS_PROFILE,
+    catalog::SCSS_PROFILE,
+    catalog::JAVASCRIPT_PROFILE,
+    catalog::TYPESCRIPT_PROFILE,
+    catalog::TSX_PROFILE,
+    catalog::SHELL_PROFILE,
+    catalog::BATCH_PROFILE,
+    catalog::DOCKERFILE_PROFILE,
+    catalog::MAKEFILE_PROFILE,
+    catalog::DIFF_PROFILE,
+    catalog::GO_PROFILE,
+    catalog::JAVA_PROFILE,
+    catalog::KOTLIN_PROFILE,
+    catalog::C_PROFILE,
+    catalog::CPP_PROFILE,
+    catalog::CSHARP_PROFILE,
+    catalog::PHP_PROFILE,
+    catalog::RUBY_PROFILE,
+    catalog::LUA_PROFILE,
+    catalog::SCALA_PROFILE,
+    catalog::SWIFT_PROFILE,
+    catalog::R_PROFILE,
+    catalog::GRAPHQL_PROFILE,
+    catalog::PROTOBUF_PROFILE,
+    catalog::TERRAFORM_PROFILE,
 ];
 
 /// 语言注册表（无状态：只有一张编译期常量表）
@@ -250,12 +289,19 @@ impl LangRegistry {
         })
     }
 
-    /// 按路径查（只看最后一个点之后的部分；没有点就是没有扩展名）
+    /// 按路径查：**先看整个文件名，再看最后一个点之后的扩展名**
+    ///
+    /// 两种口径各解决一类文件：
+    ///   - `Dockerfile` / `Makefile` 这类"文件名即语言"的没有扩展名，只能按全名命中
+    ///     （档案里把 `dockerfile` / `makefile` 写在 `extensions` 里，全名比对是同一个表）；
+    ///   - `a.sql` / `x.yaml` 走扩展名。
+    ///
+    /// 全名优先是刻意的：`CMakeLists.txt` 的扩展名是 `txt`，若先按扩展名查就会落进纯文本。
     pub fn by_path(&self, path: &str) -> Option<&'static LangProfile> {
         let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        match file_name.rsplit_once('.') {
+        self.by_extension(file_name).or_else(|| match file_name.rsplit_once('.') {
             Some((_, extension)) => self.by_extension(extension),
             None => None,
-        }
+        })
     }
 }

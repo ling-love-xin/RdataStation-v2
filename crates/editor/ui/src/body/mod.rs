@@ -163,11 +163,19 @@ fn highlighter_factory(
             HighlightPlan::TreeSitter { lang } => {
                 Box::new(TreeSitterHighlighter::with_fold(lang, fold))
             }
-            HighlightPlan::Syntect => match SyntectHighlighter::for_name(&document_name, fold) {
-                Some(highlighter) => Box::new(highlighter),
-                // 语法集里也没有这门：不假装上色，但仍要折叠（自动档的折叠是 INDENT）
-                None => Box::new(BodyHighlighter::new(HighlightPlan::None, fold)),
-            },
+            HighlightPlan::Syntect { syntax } => {
+                let built = match syntax {
+                    // 显式语言：按档案写死的语法名查，与文件名无关
+                    Some(syntax) => SyntectHighlighter::for_syntax(syntax, fold),
+                    // `auto` 档：让文件名说（`config.toml` → TOML）
+                    None => SyntectHighlighter::for_name(&document_name, fold),
+                };
+                match built {
+                    Some(highlighter) => Box::new(highlighter),
+                    // 语法集里也没有这门：不假装上色，但仍要折叠（自动档的折叠是 INDENT）
+                    None => Box::new(BodyHighlighter::new(HighlightPlan::None, fold)),
+                }
+            }
             _ => Box::new(BodyHighlighter::new(plan, fold)),
         };
         Some(highlighter)

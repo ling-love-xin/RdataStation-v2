@@ -111,3 +111,84 @@ fn yaml_and_ini_are_also_recognized() {
         );
     }
 }
+
+/// 语言档案里写的每个语法名都必须是语法集里**真实存在**的那一门。
+///
+/// 写错名字不会崩、不会报错，只会"选了这个语言却一片黑白"——所以钉一条逐个核对的测试：
+/// 加一档档案就得在这里被核到，凭记忆编一个名字会红。
+#[test]
+fn every_profile_syntax_name_exists_in_the_syntax_set() {
+    use editor_model::lang::registry::LangRegistry;
+    use editor_model::lang::HighlightPlan;
+
+    let registry = LangRegistry::new();
+    let mut checked = Vec::new();
+    for profile in registry.all() {
+        let HighlightPlan::Syntect { syntax } = profile.highlight else {
+            continue;
+        };
+        let Some(name) = syntax else {
+            // 只有 `auto` 档允许"按文件名查"
+            assert_eq!(
+                profile.id,
+                editor_model::lang::registry::AUTO,
+                "{}",
+                profile.label
+            );
+            continue;
+        };
+        let highlighter = SyntectHighlighter::for_syntax(name, FoldPlan::INDENT).unwrap_or_else(|| {
+            panic!(
+                "档案 {} 的语法名 `{name}` 在 two-face 语法集里查不到",
+                profile.label
+            )
+        });
+        assert_eq!(
+            highlighter.syntax_name(),
+            name,
+            "档案 {} 写的是 `{name}`，解析到的却是别的语法",
+            profile.label
+        );
+        checked.push(name);
+    }
+    assert!(checked.len() >= 30, "长尾档案至少 30 档，实际 {}", checked.len());
+}
+
+/// 显式选语言时**与文件名无关**：`notes.txt` 按名字查是 Plain Text（不建着色器），
+/// 但选成 YAML 之后必须按 YAML 上色——这是"文件语言 → 渲染器"那条链的兜底口径。
+#[test]
+fn explicit_language_beats_the_file_name() {
+    assert!(
+        SyntectHighlighter::for_name("notes.txt", FoldPlan::INDENT).is_none(),
+        "按文件名查：`.txt` 是 Plain Text，等于不上色"
+    );
+
+    let text = "name: demo\nport: 8080\n# c\n";
+    let rope: Rope = text.into();
+    let mut hl = SyntectHighlighter::for_syntax("YAML", FoldPlan::INDENT).expect("YAML 语法必须在语法集里");
+    assert_eq!(hl.syntax_name(), "YAML");
+    hl.sync_text(&rope);
+
+    let probe = Probe::default();
+    let runs = hl.styles(&(0..text.len()), &probe);
+    assert_covers(&runs, 0..text.len());
+    let names = probe.names.lock().unwrap();
+    assert!(
+        names.iter().any(|name| name == "comment"),
+        "选了 YAML 就该认出 `#` 注释，实际: {names:?}"
+    );
+    assert!(
+        runs.iter().any(|(_, style)| style.color.is_some()),
+        "至少一段要带颜色"
+    );
+
+    // token 形式也认（档案写显示名，调用方写小写 token 都能落到同一门）
+    assert_eq!(
+        SyntectHighlighter::for_syntax("yaml", FoldPlan::INDENT)
+            .expect("token 也认")
+            .syntax_name(),
+        "YAML"
+    );
+    // 写错名字 → 不建着色器（调用方退回只渲染），不 panic
+    assert!(SyntectHighlighter::for_syntax("YAMLX", FoldPlan::INDENT).is_none());
+}

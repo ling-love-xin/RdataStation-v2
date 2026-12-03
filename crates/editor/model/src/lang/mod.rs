@@ -12,6 +12,7 @@ use crate::ids::LangId;
 use crate::indent::IndentRules;
 use dialect::SqlDialect;
 
+pub mod catalog;
 pub mod dialect;
 pub mod quick_open;
 pub mod registry;
@@ -99,11 +100,21 @@ pub enum HighlightPlan {
     },
     /// 走 syntect（`two-face` 的 `.sublime-syntax` 集，Sublime / TextMate 血统）兜底着色
     ///
-    /// 不带语言名：用哪门语法由 ui 侧拿**文档文件名**去语法集里查
-    /// （`config.toml` → TOML、`Makefile` → Makefile），查不到就不上色、只留折叠。
-    /// 这是「未知扩展名也能看」的那一档（约 200 门配置 / 脚本语言），**不是**给已经编了
+    /// `syntax` 决定"哪门语法"，两种口径：
+    ///   - `None` = **按文档文件名**查（`config.toml` → TOML、`Makefile` → Makefile）；
+    ///     这是 `auto` 档的口径——"我不知道这是什么，让文件名说"。
+    ///   - `Some("YAML")` = **按档案写死的语法名**查；显式选了具体语言就用它上色，
+    ///     与文档叫什么名字无关（`notes.txt` 选成 YAML 也该按 YAML 上色）。
+    ///
+    /// 语法名必须是 `two-face::syntax::extra_newlines()` 里真实存在的名字/token
+    /// （`crates/editor/ui` 有一条测试逐个档案核对，写错名字会红）。
+    ///
+    /// 这是「不编 grammar 也要看得懂」的那一档（约 200 门配置 / 脚本语言），**不是**给已经编了
     /// grammar 的语言用的——SQL / Python / Rust / JSON / Markdown 各有自己的档。
-    Syntect,
+    Syntect {
+        /// 语法名（`None` = 按文档文件名查）
+        syntax: Option<&'static str>,
+    },
 }
 
 impl HighlightPlan {
@@ -113,7 +124,7 @@ impl HighlightPlan {
 
     /// 是否按文档文件名在运行期查语法（只有 syntect 这一档是）
     pub const fn is_syntect(&self) -> bool {
-        matches!(self, Self::Syntect)
+        matches!(self, Self::Syntect { .. })
     }
 
     /// 把 SQL 词法档换成文档当前的方言；非 SQL 档原样返回。
@@ -188,6 +199,16 @@ impl CommentSyntax {
     pub const SLASH: Self = Self {
         line: Some("//"),
         block: Some(("/*", "*/")),
+    };
+    /// 只有块注释 `/* … */`（CSS / SCSS 这类：写 `//` 会把样式表写坏）
+    pub const BLOCK_C: Self = Self {
+        line: None,
+        block: Some(("/*", "*/")),
+    };
+    /// `--` / `--[[ … ]]`（Lua）
+    pub const DASH_BLOCK: Self = Self {
+        line: Some("--"),
+        block: Some(("--[[", "]]")),
     };
 
     /// 能行注释吗（不能就没有 `Ctrl+/` 这条命令可用）

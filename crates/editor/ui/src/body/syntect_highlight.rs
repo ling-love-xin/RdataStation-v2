@@ -55,17 +55,32 @@ pub struct SyntectHighlighter {
 }
 
 impl SyntectHighlighter {
-    /// 按文档名建：认不出这门语法时返回 `None`（调用方退回"只渲染 + 缩进折叠"）
-    ///
-    /// `name` 可以是文件名（`config.toml`）、路径（`D:\work\a.yml`）或裸扩展名（`toml`）。
-    pub fn for_name(name: &str, fold: FoldPlan) -> Option<Self> {
-        let syntax = find_syntax(&SYNTAXES, name)?;
-        Some(Self {
+    fn with_syntax(syntax: &'static SyntaxReference, fold: FoldPlan) -> Self {
+        Self {
             syntax,
             lang: syntax.name.clone().into(),
             fold,
             runs: Vec::new(),
-        })
+        }
+    }
+
+    /// 按文档名建：认不出这门语法时返回 `None`（调用方退回"只渲染 + 缩进折叠"）
+    ///
+    /// `name` 可以是文件名（`config.toml`）、路径（`D:\work\a.yml`）或裸扩展名（`toml`）。
+    /// 这是 `auto` 档的口径——用哪门语法由文档名说。
+    pub fn for_name(name: &str, fold: FoldPlan) -> Option<Self> {
+        let syntax = find_syntax(&SYNTAXES, name)?;
+        Some(Self::with_syntax(syntax, fold))
+    }
+
+    /// 按**语法名**建：显式选了具体语言时与文件名无关
+    /// （`notes.txt` 选成 YAML 也该按 YAML 上色）。
+    ///
+    /// 认的写法：显示名精确（`YAML` / `C++` / `Protocol Buffer`）、或语法集里的 token
+    /// （`yaml` / `c++`）。名字写错 → `None`，调用方退回"只渲染 + 缩进折叠"。
+    pub fn for_syntax(syntax: &str, fold: FoldPlan) -> Option<Self> {
+        let found = find_syntax_by_name(&SYNTAXES, syntax)?;
+        Some(Self::with_syntax(found, fold))
     }
 
     /// 实际选中的语法名（测试与排障用：`TOML` / `YAML` / `Makefile` …）
@@ -139,6 +154,25 @@ fn find_syntax(syntaxes: &'static SyntaxSet, name: &str) -> Option<&'static Synt
         .into_iter()
         .flatten()
         .find(|syntax| syntax.name != PLAIN_TEXT_SYNTAX)
+}
+
+/// 语法名 → 语法：先按显示名精确（`YAML` / `C++`），再按 token 小写（`yaml` / `c++`）。
+///
+/// 只认这两层：档案里写的是**人可读的名字**，而语法集的 token 表是大小写不敏感的扩展名/名字，
+/// 两层都试就够覆盖 `two-face` 的写法；不猜同义词（`Shell` 不是语法名，档案写 `Bourne Again Shell (bash)`）。
+fn find_syntax_by_name(
+    syntaxes: &'static SyntaxSet,
+    name: &str,
+) -> Option<&'static SyntaxReference> {
+    let lowered = name.to_ascii_lowercase();
+    [
+        syntaxes.find_syntax_by_name(name),
+        syntaxes.find_syntax_by_token(&lowered),
+        syntaxes.find_syntax_by_token(name),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|syntax| syntax.name != PLAIN_TEXT_SYNTAX)
 }
 
 /// 整篇解析成 `(字节区间, 主题词汇名)`：相邻同名词并入一段，空洞不产生区间
