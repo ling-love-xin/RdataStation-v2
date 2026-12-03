@@ -6,14 +6,19 @@
 //   3. 与血缘窗口同口径（自渲染 `TitleBar` + `PanelToolbar` + `StatusBar`）。
 //
 // 版式（自上而下，用户 2026-12-04 定稿）：
-//   `TitleBar` → `PanelToolbar` →（多语句时）语句切换行 → **原文对比** → **管道回执**
+//   `TitleBar` → `PanelToolbar`（左：源方言 → 目标方言 + 作用域 + 摘要；右：美化 / 替换）
+//   →（多语句时）语句切换行 → **原文对比** → **管道回执**
 //   → `TabBar`（变体 B / 变更台账 / 变体 A）→ tab 内容 → `StatusBar`。
+//
+// 作用域（用户 2026-12-04 补）：触发时有选区就**只转这一段**——窗内看到的文本、回执、diff、
+// 写回区间都是选区；没有选区才是整篇。写回前比对当前正文，文档被改过就拒写并提示。
 //
 // 边界：
 //   - 引擎能力如实反映：回执的五步（parse / transform / validate / generate / diff）来自
 //     `rds_sql::translate_trace`，被拒绝 / 解析不了的语句**不假装跑过**；
-//   - 「替换正文」写回走 `translate_panel` 的整篇文本（注释与前导空行原样保留），
-//     不是把回执里的 `result` 拼起来——回执只服务阅读；
+//   - 写回走 `translate_panel` 的整篇文本（注释与前导空行原样保留）再按作用域落刀：
+//     整篇 → `apply_translation`，选区 → `apply_translation_in_range`（一次 undo，区间外不动）；
+//     回执里的 `result` 只服务阅读，不拿来拼正文；
 //   - 原文对比的 patch 在 `rds_sql::statement_patch` 生成（数据层），这里只做 `DiffFile::parse`
 //     + `DiffState`；`DiffState` 必须在 render 之外建（builder 是 `Fn`，每帧重建会漏实体）；
 //   - 一窗多语句：切语句只改 `active`，diff 状态预先为每条语句建好，切换不重建；
@@ -45,12 +50,15 @@ use workbench_shell::ui::TITLE_BAR_HEIGHT;
 /// 打开「方言转换」窗口
 ///
 /// `source` 是文档当前的解析方言；`target` 为空时默认取目录里第一个非源方言。
+/// `selection` 是触发那一刻的**字节**选区（`HostCommand::selection`）：有选区就只转这段
+/// （窗内看到的、确认后写回的，都是这一段），没有就是整篇。
 /// `commit` 是"确认时顺带换成的文档方言"（状态栏入口才给；工具栏入口传 `None`）。
 pub fn open_translate(
     window: &mut Window,
     cx: &mut App,
     editor: Entity<EditorView>,
     sql: String,
+    selection: Option<(usize, usize)>,
     source: SqlDialect,
     target: Option<SqlDialect>,
     commit: Option<DialectChoice>,
@@ -62,6 +70,7 @@ pub fn open_translate(
             None => return,
         },
     };
+    let (scoped_sql, scope) = scope_of(&sql, selection);
 
     // 原生标题栏：拖拽 / 最小化 / 最大化 / 关闭由系统接管（与主窗、血缘窗同一套）
     let mut options = TitleBar::window_options();
@@ -76,7 +85,8 @@ pub fn open_translate(
             .new(|cx| {
                 TranslateWindow::new(
                     editor.clone(),
-                    sql.clone(),
+                    scoped_sql.clone(),
+                    scope,
                     source,
                     target,
                     commit.clone(),
@@ -95,6 +105,37 @@ pub fn open_translate(
             cx,
         );
     }
+}
+
+/// 作用域：有选区就取这一段（字节区间夹进文本、两端退回字符边界），否则整篇
+///
+/// 返回（要转的文本，写回用的字节区间）。内核给的偏移可能越界或切在多字节中间——夹一次
+/// 比在写回时才发现「区间取不出原字符串」要早得多；取空了（选了个空区间）按整篇走。
+fn scope_of(text: &str, selection: Option<(usize, usize)>) -> (String, Option<(usize, usize)>) {
+    let Some((start, end)) = selection else {
+        return (text.to_string(), None);
+    };
+    let (start, end) = (start.min(text.len()), end.min(text.len()));
+    let (start, end) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    let start = floor_char_boundary(text, start);
+    let end = floor_char_boundary(text, end);
+    if end <= start {
+        return (text.to_string(), None);
+    }
+    (text[start..end].to_string(), Some((start, end)))
+}
+
+/// 往回找最近的字符边界（`str::floor_char_boundary` 还没稳定）
+fn floor_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
 }
 
 /// 底部三个 tab（用户口径：变体 B / 变更台账 / 变体 A）
@@ -149,7 +190,10 @@ fn trace_status_label(status: TraceStatus) -> &'static str {
 /// 转换窗口的状态：输入 + 回执 + 对比 + 视图位置
 struct TranslateWindow {
     editor: Entity<EditorView>,
+    /// 要转的文本：有选区就是选区那一段，否则整篇
     sql: String,
+    /// 写回用的字节区间（`None` = 整篇）；也是"这段文字在文档里的位置"
+    scope: Option<(usize, usize)>,
     source: SqlDialect,
     target: SqlDialect,
     /// 确认时顺带换成的文档方言（`None` = 只换正文）
@@ -172,6 +216,7 @@ impl TranslateWindow {
     fn new(
         editor: Entity<EditorView>,
         sql: String,
+        scope: Option<(usize, usize)>,
         source: SqlDialect,
         target: SqlDialect,
         commit: Option<DialectChoice>,
@@ -181,6 +226,7 @@ impl TranslateWindow {
         let mut view = Self {
             editor,
             sql,
+            scope,
             source,
             target,
             commit,
@@ -289,28 +335,50 @@ impl TranslateWindow {
             )
     }
 
-    /// 工具栏：摘要（左）+ 美化 / 目标方言 / 替换（右）
+    /// 作用域文案：`选区 N 行` / `整篇 N 行`（工具栏上的常驻说明，不可点）
+    fn scope_label(&self) -> String {
+        let lines = self.sql.lines().count().max(1);
+        match self.scope {
+            Some(_) => format!("选区 {lines} 行"),
+            None => format!("整篇 {lines} 行"),
+        }
+    }
+
+    /// 工具栏：左 = 源方言 → 目标方言 + 作用域 + 摘要，右 = 美化 / 替换（与原型同一顺序）
     fn render_toolbar(
         &self,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = theme.colors;
+        let muted = colors.muted_foreground;
         let (rewritten, unchanged, rejected, unparsed) = self.counts();
         let summary = format!(
-            "{} 条语句 · 改写 {rewritten} · 未变 {unchanged} · 拒绝 {rejected} · 未解析 {unparsed}",
+            "{} 条 · 改写 {rewritten} · 未变 {unchanged} · 拒绝 {rejected} · 未解析 {unparsed}",
             self.statements.len()
         );
 
-        let left = div()
-            .flex_1()
-            .min_w_0()
+        // 源方言：文档当前的解析口径，本窗口不改它（要换源就换文档方言）
+        let field_label = |text: &'static str| {
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(muted)
+                .child(SharedString::from(text))
+        };
+        let source_pill = div()
+            .flex_none()
+            .h(rems(1.5))
+            .h_flex()
+            .items_center()
+            .px_2()
+            .rounded_sm()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.background)
             .text_xs()
             .text_color(colors.foreground)
-            .text_ellipsis()
-            .child(SharedString::from(summary));
-
-        let mut bar = PanelToolbar::new("translate-toolbar").left(left);
+            .child(SharedString::from(self.source.label()));
 
         // 目标方言：只列有驱动的方言（社区方言点了也没有转译器）
         let targets = target_dialects(self.source);
@@ -340,8 +408,43 @@ impl TranslateWindow {
                 }
                 menu
             });
-        bar = bar.right(picker);
-        bar = bar.right(Separator::vertical());
+
+        let left = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .child(field_label("源"))
+            .child(source_pill)
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(SharedString::from("→")),
+            )
+            .child(field_label("目标"))
+            .child(picker)
+            .child(Separator::vertical())
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(colors.foreground)
+                    .child(SharedString::from(self.scope_label())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(muted)
+                    .text_ellipsis()
+                    .child(SharedString::from(summary)),
+            );
+
+        let mut bar = PanelToolbar::new("translate-toolbar").left(left);
 
         // 美化：引擎的 `generate_pretty`，只改空白（回执里 diff 步会证明改写内容不变）
         bar = bar.right(
@@ -358,9 +461,12 @@ impl TranslateWindow {
         );
         bar = bar.right(Separator::vertical());
 
-        // 替换：整篇写回；状态栏入口连方言一起换
+        // 替换：整篇写回；选区作用域只替换那一段（此时不换文档方言——方言是整篇的属性）；
+        // 状态栏入口的整篇转换连方言一起换
         let can_apply = self.whole.can_apply();
-        let label = if self.commit.is_some() {
+        let label = if self.scope.is_some() {
+            "替换选区"
+        } else if self.commit.is_some() {
             "替换并切换方言"
         } else {
             "替换正文"
@@ -369,6 +475,8 @@ impl TranslateWindow {
         let text = self.whole.text();
         let editor = self.editor.clone();
         let commit = self.commit.clone();
+        let scope = self.scope;
+        let expected = self.sql.clone();
         bar = bar.right(
             Button::new("translate-apply")
                 .with_variant(ButtonVariant::Primary)
@@ -378,10 +486,48 @@ impl TranslateWindow {
                 .on_click(move |_, window, cx| {
                     let text = text.clone();
                     let commit = commit.clone();
+                    let applied = match scope {
+                        Some((start, end)) => {
+                            // 文档在开窗后被改过：这一段已经不是当初那段，宁可不写
+                            let stale = editor
+                                .read(cx)
+                                .text(cx)
+                                .get(start..end)
+                                .map(|current| current != expected)
+                                .unwrap_or(true);
+                            if stale {
+                                window.push_notification(
+                                    gpui_kit::component::notification::Notification::error(
+                                        "文档已改动，选区内容不再匹配；未写入，请重新选中后再转换",
+                                    ),
+                                    cx,
+                                );
+                                return;
+                            }
+                            editor.update(cx, |view, view_cx| {
+                                view.apply_translation_in_range(
+                                    (start, end),
+                                    expected.as_str(),
+                                    text,
+                                    window,
+                                    view_cx,
+                                )
+                            })
+                        }
+                        None => editor.update(cx, |view, view_cx| {
+                            view.apply_translation(text, commit, window, view_cx)
+                        }),
+                    };
+                    if !applied {
+                        window.push_notification(
+                            gpui_kit::component::notification::Notification::error(
+                                "写入被拒：文档只读",
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
                     // 写回先于关窗：`apply_translation` 可能推进通知
-                    editor.update(cx, |view, view_cx| {
-                        view.apply_translation(text, commit, window, view_cx);
-                    });
                     window.remove_window();
                 }),
         );
@@ -1021,10 +1167,10 @@ impl TranslateWindow {
     fn render_status(&self, theme: &gpui_kit::component::Theme) -> impl IntoElement {
         let colors = theme.colors;
         let (rewritten, unchanged, rejected, unparsed) = self.counts();
-        let hint = if self.commit.is_some() {
-            "确认后整篇替换正文并切换文档方言"
-        } else {
-            "确认后整篇替换正文（文档方言不变）"
+        let hint = match (self.scope.is_some(), self.commit.is_some()) {
+            (true, _) => "确认后只替换选区内容（其余正文与文档方言都不动）",
+            (false, true) => "确认后整篇替换正文并切换文档方言",
+            (false, false) => "确认后整篇替换正文（文档方言不变）",
         };
         StatusBar::new()
             .left(
@@ -1084,7 +1230,7 @@ impl Render for TranslateWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{TranslateTab, phase_state_label, trace_status_label};
+    use super::{TranslateTab, phase_state_label, scope_of, trace_status_label};
     use rds_sql::{StepState, TraceStatus};
 
     /// tab 下标与枚举必须一一对应（`TabBar` 只回下标）
@@ -1127,5 +1273,46 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), labels.len(), "四种结果四种措辞：{labels:?}");
+    }
+
+    /// 选区就是转换范围：窗内看到的、写回的，必须是同一段字节
+    #[test]
+    fn a_selection_is_the_scope_and_keeps_its_byte_range() {
+        let text = "SELECT 1;\nSELECT 2;";
+        let start = text.find("SELECT 2").expect("第二条");
+        let end = text.len();
+        let (sql, scope) = scope_of(text, Some((start, end)));
+        assert_eq!(sql, "SELECT 2;");
+        assert_eq!(scope, Some((start, end)));
+        // 写回区间必须能在原文里取回同一段
+        assert_eq!(text.get(start..end), Some(sql.as_str()));
+    }
+
+    /// 没有选区 = 整篇，且不给写回区间（整篇替换走另一条落点）
+    #[test]
+    fn no_selection_means_the_whole_document() {
+        let text = "SELECT 1;";
+        assert_eq!(scope_of(text, None), (text.to_string(), None));
+    }
+
+    /// 空区间 / 越界 / 切在多字节中间都要夹回来，不能 panic，也不能吐出半截字符
+    #[test]
+    fn odd_selections_are_clamped_to_character_boundaries() {
+        let text = "SELECT '中文';";
+        // 空区间：退回整篇
+        assert_eq!(scope_of(text, Some((3, 3))), (text.to_string(), None));
+        // 起止颠倒：按小到大收（(16, 7) → 7..16，即引号之后那段）
+        let (sql, scope) = scope_of(text, Some((text.len(), 7)));
+        assert_eq!(sql, "'中文';");
+        assert_eq!(scope, Some((7, text.len())));
+        // 落在多字节字符中间：退回前一个字符边界，区间仍可取出
+        let inside = text.find('中').expect("中文列") + 1;
+        let (sql, scope) = scope_of(text, Some((0, inside)));
+        assert_eq!(sql, "SELECT '");
+        assert_eq!(scope, Some((0, text.find('中').expect("中文列"))));
+        // 越界：夹到文末
+        let (sql, scope) = scope_of(text, Some((7, 9999)));
+        assert_eq!(sql, "'中文';");
+        assert_eq!(scope, Some((7, text.len())));
     }
 }

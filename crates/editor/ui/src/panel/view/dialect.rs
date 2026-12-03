@@ -154,4 +154,35 @@ impl EditorView {
         }
         true
     }
+
+    /// 确认一次**选区**内的转译：只替换 `range`（字节），其余正文与文档方言都不动
+    ///
+    /// `expected` 是开窗那一刻选区里的文本。写回前拿当前正文比对一次：文档在这期间被改过
+    /// （同一视图另一处编辑、外部重载）时区间已经不可信，宁可拒写也不要把半截文本塞进别人
+    /// 刚改过的位置。只读文档同样拒。
+    pub fn apply_translation_in_range(
+        &mut self,
+        range: (usize, usize),
+        expected: &str,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panel.read_only() {
+            return false;
+        }
+        let current = self.text(cx);
+        if current.get(range.0..range.1) != Some(expected) {
+            return false;
+        }
+        let text = text.into();
+        self.body.update(cx, |body, cx| {
+            body.replace_range(range.0, range.1, text, window, cx);
+        });
+        // 与整篇替换同理：区间外的格边界被后面的位移带走了，单元格缓存要重算
+        self.refresh_cells(cx);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
 }
