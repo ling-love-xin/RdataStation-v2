@@ -20,6 +20,7 @@ use editor_ui::chrome::sql_lineage_cards;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -38,11 +39,41 @@ pub fn open_lineage(
     dialect: SqlDialect,
     catalog: Option<Catalog>,
 ) {
-    let dialog = LineageDialog::new(text, selection, dialect, catalog);
+    let viewport = window.viewport_size();
+    let dialog = LineageDialog::new(text, selection, dialect, catalog, viewport, cx);
     let entity = cx.new(|_cx| dialog);
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog.title("血缘").child(entity.clone())
     });
+}
+
+/// 画板视口的下限（px）：再小就什么都看不出来了
+const STAGE_MIN_WIDTH: f32 = 520.0;
+const STAGE_MIN_HEIGHT: f32 = 240.0;
+
+/// 拖拽中的起始状态（`on_drag` 的 payload 拿不到按下点的坐标，就记在实体上）
+#[derive(Clone, Copy)]
+struct DragFrom {
+    axis: Axis,
+    /// 按下时的指针位置
+    x: f32,
+    y: f32,
+    /// 按下时的画板宽高
+    width: f32,
+    height: f32,
+}
+
+/// 拖拽 payload：只用来区分「这是画板尺寸的拖拽」
+#[derive(Clone, Copy)]
+struct StageResize;
+
+/// 拖拽跟手用的空视图（GPUI 要求 `on_drag` 产出一个实体）
+struct DragGhost;
+
+impl Render for DragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 /// 弹窗状态：输入（作用域 / 语句 / 目录）+ 画板快照 + 选中与浮层
@@ -64,6 +95,11 @@ struct LineageDialog {
     chain_shown: bool,
     /// 链条树里被折起的节点（键 = 路径）
     folded: HashSet<String>,
+    /// 画板视口（px）：弹窗宽度跟着它走，右侧手柄改它
+    stage_width: f32,
+    stage_height: f32,
+    /// 正在拖边缘
+    drag: Option<DragFrom>,
     state: SqlPanelState,
     canvas: Option<Rc<LineageCanvasView>>,
 }
@@ -74,6 +110,8 @@ impl LineageDialog {
         selection: Option<Range<usize>>,
         dialect: SqlDialect,
         catalog: Option<Catalog>,
+        viewport: Size<Pixels>,
+        cx: &App,
     ) -> Self {
         let mut dialog = Self {
             text,
@@ -86,6 +124,9 @@ impl LineageDialog {
             chain: None,
             chain_shown: false,
             folded: HashSet::new(),
+            stage_width: STAGE_MIN_WIDTH,
+            stage_height: STAGE_MIN_HEIGHT,
+            drag: None,
             state: SqlPanelState::new(SqlPanelKind::Lineage, ""),
             canvas: None,
         };
@@ -94,6 +135,18 @@ impl LineageDialog {
         if let Some(canvas) = &dialog.canvas {
             dialog.open.insert(canvas.target);
         }
+        // 初始尺寸：够放整张画板（不再默认裁掉右边几列），但不超过窗口
+        let metrics = sql_lineage_cards::Metrics::for_theme(cx);
+        let layout = dialog
+            .canvas
+            .as_ref()
+            .map(|canvas| sql_lineage_cards::layout(canvas, &dialog.open, &metrics));
+        let (width, height) = layout.map_or((STAGE_MIN_WIDTH, STAGE_MIN_HEIGHT), |layout| {
+            (layout.width, layout.height)
+        });
+        let (max_width, max_height) = stage_limits(viewport);
+        dialog.stage_width = width.clamp(STAGE_MIN_WIDTH, max_width.max(STAGE_MIN_WIDTH));
+        dialog.stage_height = height.clamp(STAGE_MIN_HEIGHT, max_height.max(STAGE_MIN_HEIGHT));
         dialog
     }
 
@@ -191,6 +244,44 @@ impl LineageDialog {
             self.folded.insert(key);
         }
     }
+
+    /// 拖边缘：宽度是「居中弹窗」的两倍跟手（左右同时外扩），高度一比一
+    fn resize_stage(&mut self, from: DragFrom, position: Point<Pixels>, viewport: Size<Pixels>) {
+        let (max_width, max_height) = stage_limits(viewport);
+        match from.axis {
+            Axis::Horizontal => {
+                let delta = (f32::from(position.x) - from.x) * 2.0;
+                self.stage_width = (from.width + delta).clamp(STAGE_MIN_WIDTH, max_width);
+            }
+            Axis::Vertical => {
+                let delta = f32::from(position.y) - from.y;
+                self.stage_height = (from.height + delta).clamp(STAGE_MIN_HEIGHT, max_height);
+            }
+        }
+    }
+
+    /// 一键按内容收/放画板（展开状态变了以后不用再手拖）
+    fn fit_stage(&mut self, viewport: Size<Pixels>, cx: &App) {
+        let Some(canvas) = self.canvas.clone() else {
+            return;
+        };
+        let metrics = sql_lineage_cards::Metrics::for_theme(cx);
+        let layout = sql_lineage_cards::layout(&canvas, &self.open, &metrics);
+        let (max_width, max_height) = stage_limits(viewport);
+        self.stage_width = layout
+            .width
+            .clamp(STAGE_MIN_WIDTH, max_width.max(STAGE_MIN_WIDTH));
+        self.stage_height = layout
+            .height
+            .clamp(STAGE_MIN_HEIGHT, max_height.max(STAGE_MIN_HEIGHT));
+    }
+}
+
+/// 画板视口的上限：窗口再大也要给标题 / 摘要 / 工具条 / footer 留位
+fn stage_limits(viewport: Size<Pixels>) -> (f32, f32) {
+    let width = f32::from(viewport.width) - 160.0;
+    let height = f32::from(viewport.height) - 320.0;
+    (width, height)
 }
 
 impl Render for LineageDialog {
@@ -201,8 +292,9 @@ impl Render for LineageDialog {
 
         let mut content = div()
             .v_flex()
-            .w_full()
-            .min_w(rems(56.0))
+            // 宽度由画板视口决定：弹窗宽度跟着内容走（内含 min-content，能撑开 surface）
+            .w(px(self.stage_width))
+            .min_w(px(self.stage_width))
             .gap_2()
             .child(
                 div()
@@ -268,6 +360,17 @@ impl Render for LineageDialog {
                         cx.notify();
                     })),
             );
+            tools = tools.child(
+                Button::new("lineage-fit")
+                    .with_variant(ButtonVariant::Secondary)
+                    .small()
+                    .label("适应画板")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let viewport = window.viewport_size();
+                        this.fit_stage(viewport, cx);
+                        cx.notify();
+                    })),
+            );
             if self.picked.is_none() {
                 tools = tools.child(
                     div()
@@ -305,16 +408,66 @@ impl Render for LineageDialog {
                 on_pick,
             );
 
-            let mut stage = div().relative().w_full().child(
-                div()
-                    .max_h(rems(34.0))
-                    .overflow_scrollbar()
-                    .child(board),
+            // 画板视口：高度由拖拽决定，内容超出就双轴滚动（图不设上限，靠滚动看）
+            let right_handle = resize_handle::<StageResize, DragGhost>(
+                "lineage-stage-width",
+                Axis::Horizontal,
+            )
+            .inside(HandleEdge::Trailing)
+            .on_drag(StageResize, |_, _, _, cx| cx.new(|_| DragGhost))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, event: &MouseDownEvent, _window, _cx| {
+                    this.drag = Some(DragFrom {
+                        axis: Axis::Horizontal,
+                        x: f32::from(event.position.x),
+                        y: f32::from(event.position.y),
+                        width: this.stage_width,
+                        height: this.stage_height,
+                    });
+                }),
             );
+            let bottom_handle =
+                resize_handle::<StageResize, DragGhost>("lineage-stage-height", Axis::Vertical)
+                    .inside(HandleEdge::Trailing)
+                    .on_drag(StageResize, |_, _, _, cx| cx.new(|_| DragGhost))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this: &mut Self, event: &MouseDownEvent, _window, _cx| {
+                            this.drag = Some(DragFrom {
+                                axis: Axis::Vertical,
+                                x: f32::from(event.position.x),
+                                y: f32::from(event.position.y),
+                                width: this.stage_width,
+                                height: this.stage_height,
+                            });
+                        }),
+                    );
+
+            let mut stage = div()
+                .id("lineage-stage")
+                .relative()
+                .w_full()
+                .h(px(self.stage_height))
+                .on_drag_move(
+                    cx.listener(|this: &mut Self, event: &DragMoveEvent<StageResize>, window, cx| {
+                        let Some(from) = this.drag else {
+                            return;
+                        };
+                        let viewport = window.viewport_size();
+                        this.resize_stage(from, event.event.position, viewport);
+                        cx.notify();
+                    }),
+                )
+                .child(div().size_full().overflow_scrollbar().child(board))
+                .child(right_handle)
+                .child(bottom_handle);
 
             // 链条浮层：贴画板右上、可关；不参与画板布局，所以不会挪动卡片坐标
             if self.chain_shown {
                 if let Some(chain) = self.chain.clone() {
+                    let panel_width = (self.stage_width * 0.42).clamp(280.0, 460.0);
+                    let panel_height = (self.stage_height - 16.0).max(160.0);
                     stage = stage.child(chain_panel(
                         &chain,
                         &self.folded,
@@ -323,6 +476,8 @@ impl Render for LineageDialog {
                         colors.border,
                         muted,
                         colors.foreground,
+                        panel_width,
+                        panel_height,
                         cx,
                     ));
                 }
@@ -395,6 +550,8 @@ fn chain_panel(
     border: gpui_kit::Hsla,
     muted: gpui_kit::Hsla,
     foreground: gpui_kit::Hsla,
+    width: f32,
+    height: f32,
     cx: &mut Context<LineageDialog>,
 ) -> AnyElement {
     let on_fold = cx.listener(|this, key: &String, _window, cx| {
@@ -418,8 +575,8 @@ fn chain_panel(
         .absolute()
         .top_2()
         .right_2()
-        .w(rems(22.0))
-        .max_h(rems(30.0))
+        .w(px(width))
+        .max_h(px(height))
         .overflow_y_scrollbar()
         .v_flex()
         .gap_1()

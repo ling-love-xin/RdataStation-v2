@@ -80,6 +80,9 @@ pub struct FieldBox {
 }
 
 /// 一张卡片的矩形 + 头部高度 + 每个字段行的位置（收起时 `fields` 为空）
+///
+/// `note_row`：展开后**没有字段**时用一行小字说明原因（占位高度与字段行一致，
+/// 否则卡片会缩成只有头，用户看不到「为什么这里是空的」）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardBox {
     pub x: f32,
@@ -88,6 +91,7 @@ pub struct CardBox {
     pub height: f32,
     pub header: f32,
     pub fields: Vec<FieldBox>,
+    pub note_row: Option<FieldBox>,
 }
 
 /// 布局结果：内容尺寸 + 每张卡片 + 每条边的折线顶点
@@ -99,10 +103,13 @@ pub struct Layout {
     pub edges: Vec<Vec<(f32, f32)>>,
 }
 
-/// 卡片高度：头 + 展开出来的字段行
+/// 卡片高度：头 + 展开出来的字段行（没有字段时补一行说明）
 fn card_height(card: &LineageCardView, open: bool, metrics: &Metrics) -> f32 {
     if !open {
         return metrics.header;
+    }
+    if card.fields.is_empty() {
+        return metrics.header + metrics.row_tall;
     }
     let rows: f32 = card
         .fields
@@ -157,6 +164,7 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
             height: metrics.header,
             header: metrics.header,
             fields: Vec::new(),
+            note_row: None,
         };
         canvas.cards.len()
     ];
@@ -176,8 +184,16 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
             let card = &canvas.cards[index];
             let open = open.contains(&index);
             let mut fields = Vec::new();
+            let mut note_row = None;
             let mut offset = metrics.header;
             if open {
+                if card.fields.is_empty() {
+                    // 没有字段的展开卡：一行小字说明原因，高度与字段行一致
+                    note_row = Some(FieldBox {
+                        y: offset,
+                        height: metrics.row_tall,
+                    });
+                }
                 for field in &card.fields {
                     let row = if field.expression.is_empty() {
                         metrics.row
@@ -199,6 +215,7 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
                 height: heights[index],
                 header: metrics.header,
                 fields,
+                note_row,
             };
             y += heights[index] + metrics.v_gap;
         }
@@ -403,6 +420,8 @@ fn render_card(
         theme.colors.border
     };
 
+    // 没有字段的卡不谎报「0 字段 · 展开」：字段来源拿不到，就别给一个能点开的入口
+    let has_fields = !card.fields.is_empty();
     let head = div()
         .id(SharedString::from(format!("lineage-card-{index}")))
         .h(px(card_box.header))
@@ -418,10 +437,11 @@ fn render_card(
         })
         .border_b_1()
         .border_color(theme.colors.border)
-        .cursor_pointer()
-        .on_click({
-            let on_toggle = on_toggle.clone();
-            move |_, window, cx| on_toggle(index, window, cx)
+        .when(has_fields, |head| {
+            head.cursor_pointer().on_click({
+                let on_toggle = on_toggle.clone();
+                move |_, window, cx| on_toggle(index, window, cx)
+            })
         })
         .child(
             div()
@@ -442,7 +462,9 @@ fn render_card(
                 .flex_none()
                 .text_xs()
                 .text_color(accent)
-                .child(SharedString::from(if open {
+                .child(SharedString::from(if !has_fields {
+                    "字段未知".to_string()
+                } else if open {
                     format!("{} 字段", card.fields.len())
                 } else {
                     format!("{} 字段 · 展开", card.fields.len())
@@ -523,6 +545,24 @@ fn render_card(
             );
         }
         body = body.child(row);
+    }
+
+    // 展开却没有字段：一行小字说清为什么（卡片不再是一片空白）
+    if let Some(note_box) = &card_box.note_row {
+        body = body.child(
+            div()
+                .h(px(note_box.height))
+                .w_full()
+                .px_2()
+                .v_flex()
+                .justify_center()
+                .text_xs()
+                .text_color(muted)
+                .text_ellipsis()
+                .child(SharedString::from(
+                    card.note.clone().unwrap_or_else(|| "字段未知".to_string()),
+                )),
+        );
     }
 
     body.into_any_element()
@@ -609,6 +649,25 @@ mod tests {
             card_box.height,
             metrics.header + metrics.row + metrics.row_tall
         );
+    }
+
+    /// 没有字段的卡展开后补一行说明，高度不至于塌成只有头
+    #[test]
+    fn an_empty_card_expands_to_its_note_row() {
+        let mut blind = card("blind", 0);
+        blind.note = Some("会话目录里没有这张表".to_string());
+        let canvas = LineageCanvasView {
+            cards: vec![blind],
+            edges: Vec::new(),
+            target: 0,
+        };
+        let metrics = Metrics::base();
+        let open: HashSet<usize> = [0].into_iter().collect();
+        let Layout { cards, .. } = layout(&canvas, &open, &metrics);
+
+        let note_row = cards[0].note_row.expect("说明行");
+        assert_eq!(note_row.y, metrics.header);
+        assert_eq!(cards[0].height, metrics.header + metrics.row_tall);
     }
 
     /// 卡片不放上限：300 个字段也照排（高度 = 头 + 300 行）

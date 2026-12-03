@@ -290,7 +290,8 @@ fn table_state(
 /// 画板：表级骨架 → 卡片（每张带自己的字段清单）
 ///
 /// 三类卡片的字段来源不同，但都是「已有的事实」，不猜：
-///   - 真实表：会话目录里的列（`expression` 位放列类型）；目录里没有就留说明；
+///   - 真实表：会话目录里的列（`expression` 位放列类型）；目录里没有就退到
+///     **这条语句引用到的列**（同样出自 `sqlglot` 的 `Source` 节点，不是猜的）；
 ///   - CTE：把 body 重新生成再取输出列（`rds_sql::cte_columns`）；
 ///   - 结果集：这条语句自己的输出列，`expression` 位放 `sqlglot` 给的原文表达式。
 fn canvas_view(
@@ -306,7 +307,8 @@ fn canvas_view(
         .filter(|column| !column.contains('*'))
         .cloned()
         .collect();
-    let expressions = result_expressions(sql, dialect, catalog, &named, &projected);
+    let scan = result_expressions(sql, dialect, catalog, &named, &projected);
+    let expressions = &scan.expressions;
 
     let cards: Vec<LineageCardView> = table
         .nodes
@@ -373,10 +375,28 @@ fn canvas_view(
                             .collect();
                     }
                     _ => {
-                        card.note = Some(
-                            "会话目录里没有这张表的列（未连库 / 列还没加载）：点结果集字段仍可追到这里"
-                                .to_string(),
-                        );
+                        // 目录里没有这张表：退到「这条语句引用到的列」——同样是 sqlglot 给的
+                        // 事实，只是范围是这句话里用到的列，不是整张表的结构。
+                        let used = scan.referenced_columns(&node.name);
+                        if used.is_empty() {
+                            card.note = Some(
+                                "会话目录里没有这张表，语句里也没有落到它的列：点结果集字段仍可追到这里"
+                                    .to_string(),
+                            );
+                        } else {
+                            card.fields = used
+                                .into_iter()
+                                .map(|name| LineageFieldView {
+                                    name,
+                                    expression: String::new(),
+                                    stop: false,
+                                })
+                                .collect();
+                            card.note = Some(
+                                "会话目录里没有这张表：只列能追到的列（这条语句输出字段的上游）"
+                                    .to_string(),
+                            );
+                        }
                     }
                 }
             }
@@ -391,7 +411,30 @@ fn canvas_view(
     }
 }
 
-/// 结果集每个字段的第二行小字（表达式）+ 是否断在中途
+/// 逐列扫描的产物：结果集第二行小字 + 每张表被这条语句引用到的列
+///
+/// `tables` 是「目录缺席时的兜底」：`sqlglot` 的 `Source` 节点本来就写着这一列落在哪张表，
+/// 只是以前只拿去画链、没留给卡片。
+struct ColumnScan {
+    expressions: std::collections::HashMap<String, (String, bool)>,
+    /// (表名, 列名)，按首次出现顺序；表名已归一（有目录时是限定名）
+    sources: Vec<(String, String)>,
+}
+
+impl ColumnScan {
+    /// 这张表被语句引用到的列（去重、保持出现顺序）
+    fn referenced_columns(&self, table: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (source, column) in &self.sources {
+            if source.eq_ignore_ascii_case(table) && !out.contains(column) {
+                out.push(column.clone());
+            }
+        }
+        out
+    }
+}
+
+/// 结果集每个字段的第二行小字（表达式）+ 是否断在中途，顺带收集表 → 引用列
 ///
 /// 一列一次解析：超过 [`EXPRESSION_BUDGET`] 就不算（卡片只显示字段名），
 /// 免得打开弹窗变成几百次解析。
@@ -401,10 +444,13 @@ fn result_expressions(
     catalog: &dyn TableCatalog,
     named: &[String],
     projected: &[String],
-) -> std::collections::HashMap<String, (String, bool)> {
-    let mut out = std::collections::HashMap::new();
+) -> ColumnScan {
+    let mut scan = ColumnScan {
+        expressions: std::collections::HashMap::new(),
+        sources: Vec::new(),
+    };
     if named.len() > EXPRESSION_BUDGET || projected.iter().any(|column| column.contains('*')) {
-        return out;
+        return scan;
     }
     for column in named {
         if let Ok(lineage) = column_lineage_with(sql, dialect, column, catalog) {
@@ -413,10 +459,27 @@ fn result_expressions(
                 .first()
                 .and_then(|node| node.expression.clone())
                 .unwrap_or_default();
-            out.insert(column.clone(), (expression, stops_at_expression(&lineage)));
+            scan.expressions
+                .insert(column.clone(), (expression, stops_at_expression(&lineage)));
+            for node in &lineage.nodes {
+                // 只要真表列：`derived` 是 CTE / 子查询那一层，不能当基表
+                if node.kind != ColumnNodeKind::Source || node.derived {
+                    continue;
+                }
+                let Some(source) = node.source.clone() else {
+                    continue;
+                };
+                if !scan
+                    .sources
+                    .iter()
+                    .any(|(table, name)| table == &source && name == &node.name)
+                {
+                    scan.sources.push((source, node.name.clone()));
+                }
+            }
         }
     }
-    out
+    scan
 }
 
 /// 链是否断在「表达式」这一层（窗口套聚合、CTE 没投影该列）：卡片上用一个小标记提示
@@ -1104,6 +1167,86 @@ mod tests {
             "要说清是本来就没有上游：{:?}",
             chain.notes
         );
+    }
+
+    /// 双 CTE 的真实文档：两张基表 + 两个 CTE + 结果集都要在画板上，边是 6 条
+    ///
+    /// 用户实测过这条语句「CTE 的临时结果集没画出来」——先钉住数据层：
+    /// 卡片与边一个都不能少，缺的只可能是绘制/尺寸。
+    #[test]
+    fn the_two_cte_document_keeps_every_card_and_edge() {
+        let text = "WITH customer_sales AS (
+    SELECT
+        c.customer_id,
+        c.name AS customer_name,
+        c.region,
+        s.order_date,
+        s.amount,
+        s.tags,
+        SUM(s.amount) OVER (PARTITION BY c.customer_id) AS month_accum,
+        ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY s.order_date DESC) AS rn
+    FROM customers c
+    INNER JOIN sales s ON c.customer_id = s.customer_id
+    WHERE c.is_active = true AND s.amount > 0
+),
+region_rank AS (
+    SELECT region, SUM(amount) AS total_sales, RANK() OVER (ORDER BY SUM(amount) DESC) AS region_rank
+    FROM customer_sales GROUP BY region
+)
+SELECT
+    cs.customer_id,
+    cs.customer_name,
+    cs.region,
+    rr.region_rank,
+    cs.order_date AT TIME ZONE 'Asia/Shanghai' AS order_dt,
+    CASE WHEN cs.month_accum > 10000 THEN 'high' ELSE 'low' END AS sales_level,
+    UNNEST(cs.tags) AS tag_item,
+    (SELECT MAX(sub.amount) FROM sales sub WHERE sub.customer_id = cs.customer_id) AS max_single_order
+FROM customer_sales cs
+LEFT JOIN region_rank rr ON cs.region = rr.region
+WHERE cs.rn = 1";
+        let state = lineage_panel(text, None, None, SqlDialect::Duckdb);
+        assert_eq!(state.problem, None, "这条语句不该有问题句");
+        let canvas = state
+            .lineage
+            .as_ref()
+            .and_then(|lineage| lineage.canvas.clone())
+            .expect("画板");
+
+        let names: Vec<&str> = canvas.cards.iter().map(|card| card.name.as_str()).collect();
+        for expected in ["customers", "sales", "customer_sales", "region_rank", "结果集"] {
+            assert!(
+                names.iter().any(|name| *name == expected),
+                "卡片要在：{expected} / {names:?}"
+            );
+        }
+        assert_eq!(canvas.cards.len(), 5, "{names:?}");
+        assert_eq!(canvas.edges.len(), 6, "边：{:?}", canvas.edges);
+        assert!(canvas.cards[canvas.target].result_set);
+
+        let fields = |name: &str| -> Vec<String> {
+            canvas
+                .cards
+                .iter()
+                .find(|card| card.name == name)
+                .map(|card| card.fields.iter().map(|f| f.name.clone()).collect())
+                .unwrap_or_default()
+        };
+        // 两个 CTE 的字段来自各自的 body
+        assert_eq!(fields("region_rank"), vec!["region", "total_sales", "region_rank"]);
+        assert_eq!(fields("customer_sales").len(), 8, "{:?}", fields("customer_sales"));
+        // 没有目录的基表：退到「输出字段能追到的列」，不再是一片 0 字段
+        assert_eq!(fields("customers"), vec!["customer_id", "name", "region"]);
+        assert_eq!(fields("sales"), vec!["order_date", "amount", "tags"]);
+        for name in ["customers", "sales"] {
+            let note = canvas
+                .cards
+                .iter()
+                .find(|card| card.name == name)
+                .and_then(|card| card.note.clone())
+                .unwrap_or_default();
+            assert!(note.contains("会话目录里没有这张表"), "{name} 的说明：{note}");
+        }
     }
 
     /// 目录里有表但列还没加载完：当"缺目录"，不能当"这张表没有列"
