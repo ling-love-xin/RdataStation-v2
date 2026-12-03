@@ -31,7 +31,10 @@ $crates = [ordered]@{
 # 依赖白名单（键 = 各 crate 的 [package].name；值 = 允许出现在 [dependencies] 的依赖键）
 $allowedDeps = @{
     'rds-editor-model'    = @('ids','exec-channel','cell','serde','serde_json')
-    'rds-editor-ui'       = @('editor_model', 'gpui-kit')
+    # `syntect` / `two-face`：语法引擎（与 gpui-kit 的 tree-sitter 同层），只给长尾语言查语法，
+    # 不进业务判据；加它们的理由写在 crates/editor/ui/Cargo.toml 与
+    # docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md §5.12 ⑤。
+    'rds-editor-ui'       = @('editor_model', 'gpui-kit', 'syntect', 'two-face')
     'rds-editor-runtime'  = @('editor_model', 'tokio', 'tokio-util')
     'rds-editor-services' = @(
         'editor_model', 'engine', 'database', 'shared', 'rds-sql', 'rds-kernel',

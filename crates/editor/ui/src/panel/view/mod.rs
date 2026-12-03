@@ -227,7 +227,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Self {
         let read_only = panel.read_only();
-        let body = cx.new(|cx| EditorBody::new(text, profile, read_only, window, cx));
+        let body = cx.new(|cx| EditorBody::new(text, profile, panel.title(), read_only, window, cx));
         // 脏标回流：内核「用户改了」→ 面板快照翻脏 + 通知宿主（宿主写文档存储）
         let _body_sub = cx.subscribe_in(&body, window, |this, _body, event, window, cx| {
             if !matches!(event, BodyEvent::Changed) {

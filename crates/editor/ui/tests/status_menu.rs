@@ -40,8 +40,9 @@ fn language_menu_covers_every_tree_sitter_grammar_in_this_build() {
     let entries = language_entries();
     assert_eq!(entries.len(), registry::BUILTINS.len(), "列表必须覆盖全部档案");
     assert_eq!(entries[0].id, registry::PLAIN, "纯文本固定第一");
+    assert_eq!(entries[1].id, registry::AUTO, "自动固定第二（与纯文本这两档挨着）");
     // 后面的按展示名排序（`JSON` < `Markdown` < `Python` < `Rust` < `SQL` 不区分大小写）
-    let order: Vec<&str> = entries[1..].iter().map(|profile| profile.label).collect();
+    let order: Vec<&str> = entries[2..].iter().map(|profile| profile.label).collect();
     assert_eq!(order, vec!["JSON", "Markdown", "Python", "Rust", "SQL"]);
 
     // `.json` 不再落进纯文本：本构建编进了 `tree-sitter-json`，它有自己的档案
@@ -58,9 +59,14 @@ fn language_menu_covers_every_tree_sitter_grammar_in_this_build() {
         Some(registry::JSON),
         "打开 .json 走 JSON 档案，不再当纯文本"
     );
-    // 纯文本仍然兜住没有 grammar 的那批
+    // 纯文本只兜住**真没有语法**的那三类；有语法的配置格式交给自动档
     assert_eq!(
         registry::LangRegistry::new().by_extension("toml").map(|p| p.id),
+        None,
+        ".toml 由自动档按 syntect 语法集上色"
+    );
+    assert_eq!(
+        registry::LangRegistry::new().by_extension("txt").map(|p| p.id),
         Some(registry::PLAIN)
     );
 }

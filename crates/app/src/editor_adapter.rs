@@ -941,6 +941,9 @@ impl EditorAdapter {
         // 分析笔记（`.rdsnote`）正文是「会话 + 单元序列」的 JSON：必须按单元序列打开
         // （与 `Preset::ANALYSIS` 同口径，`DocSpec::cells`）。按扩展名高亮表打开会退化成
         // "一份文本"，笔记模式（单元列表 / 每单元执行）整个不生效。
+        // 认不出的扩展名 → `自动（按扩展名）`：正文层拿文档名去 syntect 的语法集里查，
+        // 查得到就上色、查不到只剩渲染 + 缩进折叠。**不是**落进纯文本：纯文本是"用户主动关色"，
+        // 自动是"我不知道这是什么，但语法集可能知道"（VSCode 的 auto-detect 同一模型）。
         let spec = if is_notebook(&path) {
             editor_model::spec::preset::ANALYSIS.spec
         } else {
@@ -948,7 +951,7 @@ impl EditorAdapter {
             registry
                 .by_path(&path)
                 .map(|profile| DocSpec::single(profile.id))
-                .unwrap_or_else(|| DocSpec::single(editor_model::lang::registry::PLAIN))
+                .unwrap_or_else(|| DocSpec::single(editor_model::lang::registry::AUTO))
         };
         // 打开时就带连接的文档（草稿带绑定 / 发起方判定）：绑成「连这条库 + 结果进底部 dock」。
         // 不带连接 = 只读 / 编辑，不出现执行控件（`SessionBind::readonly()` 的既定语义）。

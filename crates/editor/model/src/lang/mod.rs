@@ -94,11 +94,23 @@ pub enum HighlightPlan {
         /// tree-sitter 注册名
         lang: &'static str,
     },
+    /// 走 syntect（`two-face` 的 `.sublime-syntax` 集，Sublime / TextMate 血统）兜底着色
+    ///
+    /// 不带语言名：用哪门语法由 ui 侧拿**文档文件名**去语法集里查
+    /// （`config.toml` → TOML、`Makefile` → Makefile），查不到就不上色、只留折叠。
+    /// 这是「未知扩展名也能看」的那一档（约 200 门配置 / 脚本语言），**不是**给已经编了
+    /// grammar 的语言用的——SQL / Python / Rust / JSON / Markdown 各有自己的档。
+    Syntect,
 }
 
 impl HighlightPlan {
     pub const fn is_none(&self) -> bool {
         matches!(self, Self::None)
+    }
+
+    /// 是否按文档文件名在运行期查语法（只有 syntect 这一档是）
+    pub const fn is_syntect(&self) -> bool {
+        matches!(self, Self::Syntect)
     }
 }
 

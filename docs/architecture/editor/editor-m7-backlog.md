@@ -756,7 +756,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 | 项 | 现状 |
 |---|---|
 | 语言列表搜索 / 过滤框 | 未做，只按展示名排序（VSCode 有） |
-| grammar 全集 | 本构建仅 3 档（`Cargo.lock`：`tree-sitter-json` / `-python` / `-sequel`）；未开 `tree-sitter-languages` 全家桶（体积/编译代价未评估） |
+| grammar 全集 | 本构建 **5 门**（`tree-sitter` 基础 + json、`-sql` / `-python` / `-rust` / `-markdown`，见 §12.16 前的收口）；未开 `tree-sitter-languages` 全家桶（体积/编译代价已否）。长尾语言不编 grammar，改由 `自动（按扩展名）` 档走 syntect 兜底（§12.16） |
 | `detectIndentation` / `trimAutoWhitespace` | 未接。手动「检测缩进」只换规则、不改正文 |
 | `Reopen with Encoding` 遇脏文档 | 直接拒绝 + 提示，无"是否丢弃改动"二确认窗（用户未裁决要不要） |
 | ~~`DocMeta.encoding/newline` 未写入 sidecar~~ | **§12.12 边界⑥ 已过时**：`editor_adapter.rs` 保存（`set_format`）与 `reopen_with` 都写回，`crates/app/tests/editor_meta.rs` 断言 sidecar `encoding="utf-8"` / `newline="lf"`，`editor_meta_view.rs:71-72` 读它显示 → **已落地，不再是遗留** |
@@ -809,4 +809,59 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 - 真机点验（headless 点不开锚定层）：菜单是否真向上、两项打勾是否跟着翻、填充色在明暗两套主题下的观感，均未目视。
 - 空白字符只验证了"开关进了内核字段"，`•` / `→` 的实际字形未截图核对（内核能力，`element.rs` 已读源码）。
 - 两个开关**不随会话持久化**（沿用旧栈裁决）；要持久化需进 `DocMeta` 并改 sidecar 契约，本轮未做。
+
+### 12.16 长尾语言兜底：`自动（按扩展名）` + syntect 接缝（2026-12-03）
+
+**用户口径**（原话要点）：「为什么 vscode 对文件语言切换那么轻，我们是否可以参考……gpui-component 用的
+two-face 是 Sublime 的 `.sublime-syntax` 集合——和 TextMate 同一血统……通用模式 → syntect 兜底；
+SQL / 分析模式 → tree-sitter；任意文件都能看 → syntect 兜底，不要为了长尾语言让 34 个 C grammar 进二进制」，
+随后拍板「按照你的建议继续，做完之后合到主分支，验证」。
+
+**① 先纠正一个上游事实（决定实现方式）**：syntect 与 tree-sitter 在 `gpui-component` 是 **or，不是 and**
+（`highlighter/mod.rs:16-20` 的 `#[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]`）。
+我们必须开 `tree-sitter`（sql/python/rust/markdown 的 grammar），因此上游那 545 行 `syntect_backend.rs`
+**根本不参与编译**，"直接打开 syntect 特性"拿不到任何东西。取舍细节与依赖台账见
+`docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md` §5.12 ⑥。
+
+**② 方案（保留五门 grammar，只加兜底一档）**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 契约 | `model/src/lang/mod.rs` | `HighlightPlan::Syntect`（**不带语言名**：语法由文档名在运行期查）+ `is_syntect()` |
+| 档案 | `model/src/lang/registry.rs` | 新 `AUTO` / `AUTO_PROFILE`（label `自动（按扩展名）`、`FoldPlan::INDENT`、无 LSP / 无运行候选 / `CommentSyntax::NONE`）；`PLAIN_EXTENSIONS` 从 `txt/log/csv/yaml/yml/toml/ini` 收窄到 `txt/log/csv`（前三类本来就没语法，后三类交给语法集）；`BUILTINS` 6 → 7 |
+| 接缝 | `ui/src/body/syntect_highlight.rs`（**新** 313 行） | `SyntectHighlighter::for_name(name, fold)`：扩展名 → 整名 token → 语法名三层查，跳过 `Plain Text`；`SYNTAXES = LazyLock<two_face::syntax::extra_newlines>`；`SYNTECT_SYNC_MAX_BYTES = 64 KiB`（同上游 `SYNC_PARSE_MAX_BYTES`）；scope → **`TokenClass` 同一套词表**（`keyword`/`string`/`number`/…），不引第二套颜色词 |
+| 装配 | `ui/src/body/mod.rs` | `highlighter_factory(plan, fold, document_name)` 多一个文档名入参；`EditorBody` 新增 `document_name: String`（建正文时给一次，`set_profile` 沿用——文件没换，查语法的输入就没变）；`Syntect` 查不到语法时退回 `BodyHighlighter::None`（**只丢颜色，不丢缩进折叠**） |
+| 文档名来源 | `ui/src/panel/view/mod.rs` | `EditorBody::new(text, profile, panel.title(), …)`（`DocView.title` 就是 `config.toml` 这种文件名；本行改动**不增行**，`view/mod.rs` 仍是 1200 行的硬拦线） |
+| 宿主 | `app/src/editor_adapter.rs` | 打开文件时 `by_path` 查不到 → `DocSpec::single(AUTO)`（原来落 `PLAIN`）。注册表本身**仍然返回 `None`**：兜底成自动档是宿主的显式一步，不是 `by_path` 的隐式行为 |
+| 菜单 | `ui/src/chrome/language_picker.rs` | 排序档位 `纯文本 0 / 自动 1 / 其余 2`（两档"还没决定"挨着），并在文件头说明"自动不是内容嗅探" |
+| 门禁 | `tools/editor-gates.ps1` | ② 白名单 `rds-editor-ui` 增 `syntect` / `two-face`（语法引擎，与 tree-sitter 同层） |
+
+**③ 与"现在的方案"的差别（可复述的三条）**
+
+- **语言覆盖**：过去未知扩展名 = 一片黑白；现在 `.toml/.yaml/.yml/.ini` 与约 200 门长尾格式有语法级着色，
+  且**没有多编一份 C grammar**（`Cargo.lock` 只多 6 个纯 Rust 包，语法资产实测 ≈0.9 MB）。
+- **着色精度**：syntect 是行级正则 + 状态栈，**没有语法树**；SQL/Python/Rust/JSON/Markdown 仍走各自的
+  grammar（精度不降级），自动档只服务"本来没有任何着色"的那批文件。
+- **代价**：自动档每次编辑整篇重解析（syntect 无增量 API），因此 64 KiB 以上不上色；上游那条 150 ms
+  后台 debounce 依赖 `pub(crate)` 内部状态，本轮不接。
+
+**④ 验证**
+
+- `cargo check -p rds-editor-ui --tests -j 1` → `Finished`，0 error / 0 warning（首次含 syntect/two-face 编译）。
+- `cargo test -p rds-editor-model -j 1` → 全绿（`lang_registry` 13 条，含新增 `auto_profile_is_the_syntect_fallback_for_unrecognized_extensions`）。
+- `cargo test -p rds-editor-ui -j 1 --no-fail-fast` → **32 个目标全绿、0 失败**；新增 `tests/syntect_auto.rs` 4 条：
+  `config.toml` 真查出 `TOML` 语法并上色（问到 `comment` / `string`·`keyword`）；`blob.zzz9` 与 `notes.txt`
+  不建着色器；超过 64 KiB 整篇默认样式；`yaml/yml/ini` 三种都被认得且至少一段带样式。
+- `cargo check -p rds-app -j 1` → `Finished`，0 warning。
+- `tools/editor-gates.ps1` → **7/8**：⓪①②③④⑥⑦ 全 PASS；⑤ 剩 3 处全部在
+  `crates/editor/services/src/sql/lineage.rs`（`mod tests` 内 `expect`），**HEAD 里就有**（`git show HEAD:` 该文件
+  已有 3 处），归血缘那条线自行收口，本刀一个字符都没碰它。扫描 227 个 `.rs`。
+- 期间修掉的两处真问题：`plan_spans` 的 `match` 因新增枚举臂不穷尽（补 `Syntect` 臂）；
+  `find_syntax_by_token` 是**整串**匹配（不会把 `config.toml` 拆成扩展名），改为分层查找后才通。
+
+**⑤ 未做**
+
+- 真机目视：`.toml` 打开后的实际观感（自动档是默认兜底，最容易撞见）、状态栏语言段显示「自动（按扩展名）」的宽度是否合适。
+- 64 KiB 以上自动档不上色（要上色得接后台解析，另一个量级）；`auto` 档不持久化到 `DocMeta`（沿用"语言默认按扩展名"的口径）。
+- 用户自丢 `.sublime-syntax`（`SyntaxSetBuilder::add_from_folder`）：未做，属语法资产分发。
 

@@ -1,5 +1,5 @@
-// 责任: 语言注册表——内建语言档案（plain / sql / python / json / markdown / rust）+ 三种查表方式
-// （按 id、按扩展名、按路径）；查不到就是 `None`，不静默兜底成别的语言。
+// 责任: 语言注册表——内建语言档案（plain / auto / sql / python / json / markdown / rust）+
+// 三种查表方式（按 id、按扩展名、按路径）；查不到就是 `None`，不静默兜底成别的语言。
 //
 // 边界（设计 §7 / §10.2）：
 //   - 表是编译期常量，查表不分配；运行期不改表（要加语言是编译期动作，不是配置项）。
@@ -9,8 +9,11 @@
 //     走 SQL 词法器、不引 LSP（D11 拍板）；`python` 折括号 + 缩进、LSP 首选
 //     `jedi-language-server`；`markdown` / `rust` 走 tree-sitter 着色（见各自档案）。
 //   - 2026-12-03 收口：本构建只编 `tree-sitter`（基础 + json）、`-sql` / `-python` /
-//     `-rust` / `-markdown` 五份 grammar。**其余语言不建档**：它们的文件落进 `纯文本`，
-//     只保证渲染 + 缩进折叠，不做语法级着色 / 补全 / 折叠——"开全语言"是被明确否决的方向。
+//     `-rust` / `-markdown` 五份 grammar，**不为了长尾语言把 30+ grammar 编进二进制**。
+//   - 2026-12-03 兜底：认不出的后缀落进 `auto`（`HighlightPlan::Syntect`），按文件名去
+//     `two-face` 的 `.sublime-syntax` 集里查语法——这就是"其余语言不做语法级着色"的兑现方式：
+//     不给它们编 grammar，但也不让它们变成一片黑白。查不到语法时只剩渲染 + 缩进折叠。
+//     本层**不**替调用方做这个兜底（`by_path` 仍返回 `None`），选 `auto` 是宿主显式的一步。
 
 use crate::fold::FoldPlan;
 use crate::ids::LangId;
@@ -22,6 +25,7 @@ use crate::lang::{
 
 /// 语言 id 常量（唯一拼写点；`spec::preset` 与本表都从这里取）
 pub const PLAIN: LangId = LangId::new("plain");
+pub const AUTO: LangId = LangId::new("auto");
 pub const SQL: LangId = LangId::new("sql");
 pub const PYTHON: LangId = LangId::new("python");
 pub const JSON: LangId = LangId::new("json");
@@ -36,8 +40,14 @@ const JSON_EXTENSIONS: &[&str] = &["json", "jsonc", "geojson"];
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown"];
 /// Rust 源码（插件是 Rust 写的，打开插件目录里的 `.rs` 要能看清语法）
 const RUST_EXTENSIONS: &[&str] = &["rs"];
-// `json` 已独立成档（本构建编进了 `tree-sitter-json`），纯文本不再认领它
-const PLAIN_EXTENSIONS: &[&str] = &["txt", "log", "csv", "yaml", "yml", "toml", "ini"];
+// `json` 已独立成档（本构建编进了 `tree-sitter-json`），纯文本不再认领它。
+// `yaml` / `yml` / `toml` / `ini` 2026-12-03 起也不再认领：它们的语法在 syntect 的
+// `.sublime-syntax` 集里（`自动（按扩展名）` 档），落进纯文本等于明明能上色却不上。
+// `txt` / `log` / `csv` 留在纯文本：这三类本来就没有语法（列分隔靠阅读，不靠着色）。
+const PLAIN_EXTENSIONS: &[&str] = &["txt", "log", "csv"];
+/// 自动档**不认领任何扩展名**：它是"认不出别的档时"的落点，由宿主在按路径查表失败后显式选它。
+/// 一旦它认领扩展名，`by_extension` 就会把某个后缀从具体语言那里抢走。
+const AUTO_EXTENSIONS: &[&str] = &[];
 
 /// `jedi-language-server` 的首选与回退（现状 `ports/editor_lsp.rs` 实测口径：
 /// 0.4x 起包内没有 `__main__`，`python -m jedi_language_server` 会 "No module named ...__main__"）
@@ -72,6 +82,26 @@ pub const PLAIN_PROFILE: LangProfile = LangProfile {
     runnables: &[],
     comment: CommentSyntax::NONE,
     fold: FoldPlan::NONE,
+};
+
+/// 自动（按扩展名）：认不出的后缀落在这里，按**文件名**去 syntect 的语法集里查一门来着色。
+///
+/// 与 `纯文本` 的分工是显式的：纯文本是"用户主动关色"（`HighlightPlan::None`，查什么都不上），
+/// 自动是"我不知道这是什么，但语法集可能知道"（语法集也查不到时才什么都不上）。
+/// 这与 VSCode 的 `files.associations` + 显式 override 同一模型。
+///
+/// 折叠取 `INDENT`：长尾语言没有 grammar，只能按缩进折（与 VSCode 无 provider 时的兜底同口径）。
+pub const AUTO_PROFILE: LangProfile = LangProfile {
+    id: AUTO,
+    label: "自动（按扩展名）",
+    extensions: AUTO_EXTENSIONS,
+    highlight: HighlightPlan::Syntect,
+    indent: IndentRules::spaces_2(),
+    completion: &[],
+    lsp: LspPolicy::Off,
+    runnables: &[],
+    comment: CommentSyntax::NONE,
+    fold: FoldPlan::INDENT,
 };
 
 pub const SQL_PROFILE: LangProfile = LangProfile {
@@ -165,6 +195,7 @@ pub const RUST_PROFILE: LangProfile = LangProfile {
 /// 本表顺序只保证"纯文本永远在最前"和"id 查表稳定"。
 pub const BUILTINS: &[LangProfile] = &[
     PLAIN_PROFILE,
+    AUTO_PROFILE,
     SQL_PROFILE,
     PYTHON_PROFILE,
     JSON_PROFILE,

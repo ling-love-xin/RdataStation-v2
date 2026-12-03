@@ -18,6 +18,7 @@ pub mod highlight;
 pub mod hover;
 pub mod inlay;
 pub mod signature;
+pub mod syntect_highlight;
 pub mod ts_highlight;
 
 pub use colsel::{is_multi_line, normalize_offsets, BlockSelect};
@@ -35,6 +36,7 @@ pub use highlight::{
     plan_spans, sql_spans, Dialect, LexHighlighter, Span, TokenClass, HIGHLIGHT_MAX_BYTES,
 };
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
+pub use syntect_highlight::{SyntectHighlighter, SYNTECT_SYNC_MAX_BYTES};
 pub use ts_highlight::{fill_runs, TreeSitterHighlighter, SYNC_PARSE_TIMEOUT};
 pub use signature::{from_help as signature_help, ParamSegment, SignatureHelpView, SignatureView};
 
@@ -143,14 +145,27 @@ pub enum BodyEvent {
 impl EventEmitter<BodyEvent> for EditorBody {}
 
 /// 按档案装着色工厂：非 SQL 语言交给 tree-sitter；SQL 走自研词法
-/// （>1 MB 时 `BodyHighlighter` 内部降级）。`new` 与 `set_profile` 共用这一份分派，
-/// 换语言时不会有第二条"怎么上色"的判据。
-fn highlighter_factory(plan: HighlightPlan, fold: FoldPlan) -> InputHighlighterFactory {
+/// （>1 MB 时 `BodyHighlighter` 内部降级）；`Syntect` 按**文档名**查语法，查不到就只剩折叠。
+/// `new` 与 `set_profile` 共用这一份分派，换语言时不会有第二条"怎么上色"的判据。
+///
+/// `document_name` 只在 `Syntect` 这一档用得上（其余档的语言是编译期常量）：它让
+/// "同一份自动档、不同文件"各查各的语法，换文件不用改档案。
+fn highlighter_factory(
+    plan: HighlightPlan,
+    fold: FoldPlan,
+    document_name: &str,
+) -> InputHighlighterFactory {
+    let document_name = document_name.to_owned();
     Rc::new(move |_language: &str| {
         let highlighter: Box<dyn InputHighlighter> = match plan {
             HighlightPlan::TreeSitter { lang } => {
                 Box::new(TreeSitterHighlighter::with_fold(lang, fold))
             }
+            HighlightPlan::Syntect => match SyntectHighlighter::for_name(&document_name, fold) {
+                Some(highlighter) => Box::new(highlighter),
+                // 语法集里也没有这门：不假装上色，但仍要折叠（自动档的折叠是 INDENT）
+                None => Box::new(BodyHighlighter::new(HighlightPlan::None, fold)),
+            },
             _ => Box::new(BodyHighlighter::new(plan, fold)),
         };
         Some(highlighter)
@@ -166,11 +181,12 @@ fn install_highlighter(
     state: &mut EditorState,
     plan: HighlightPlan,
     fold: FoldPlan,
+    document_name: &str,
     cx: &mut Context<EditorState>,
 ) {
     let needs = !plan.is_none() || !fold.is_none();
     let factory: InputHighlighterFactory = if needs {
-        highlighter_factory(plan, fold)
+        highlighter_factory(plan, fold, document_name)
     } else {
         Rc::new(|_: &str| None)
     };
@@ -182,6 +198,9 @@ fn install_highlighter(
 pub struct EditorBody {
     state: Entity<EditorState>,
     profile: &'static LangProfile,
+    /// 文档名（`config.toml`）：只有 `Syntect` 档用它查语法，其余档次之不用。
+    /// 建正文时给一次，换档案（`set_profile`）时沿用它——文件没换，语法查找的输入就没变。
+    document_name: String,
     inlay: Vec<InlayHint>,
     /// 书签 gutter 集合（内核实体的句柄；`set_bookmarks` 往里写，条带宽度在建正文时定）
     gutter: GutterDecorationCollection,
@@ -208,9 +227,13 @@ pub struct EditorBody {
 impl EditorBody {
     /// 建正文：内核先到位（文本 + 只读位），再装着色/折叠，最后刷一次（内核只在文本变更时
     /// 拉高亮，新文档没有变更事件，不刷就会一直不上色）
+    ///
+    /// `document_name` 是**文档名**（`config.toml` / `查询 1`）：只有 `Syntect` 档读它
+    /// （按名字查语法），其余档读档案里的编译期语言名。档案换了但文件没换时沿用它。
     pub fn new(
         text: impl Into<String>,
         profile: &'static LangProfile,
+        document_name: &str,
         read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -221,7 +244,7 @@ impl EditorBody {
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
             state.set_value(text, window, cx);
-            install_highlighter(&mut state, plan, fold, cx);
+            install_highlighter(&mut state, plan, fold, document_name, cx);
             state
         });
         // 书签 gutter：条带宽度只能设在状态上（`Editor` 组件没有透传口），集合先建空的——
@@ -256,6 +279,7 @@ impl EditorBody {
         Self {
             state,
             profile,
+            document_name: document_name.to_owned(),
             inlay: Vec::new(),
             gutter,
             read_only,
@@ -298,8 +322,9 @@ impl EditorBody {
         self.profile = profile;
         let plan = profile.highlight;
         let fold = profile.fold;
+        let document_name = self.document_name.clone();
         self.state.update(cx, |state, inner| {
-            install_highlighter(state, plan, fold, inner);
+            install_highlighter(state, plan, fold, &document_name, inner);
         });
         // 缩进随语言（Python 4 空格 / SQL·纯文本 2 空格）：与 `set_indent` 同一条落点，不另写一份
         self.set_indent(profile.indent, cx);

@@ -728,6 +728,39 @@ provider 必须无状态（`syntax_context.rs:13` 注释：`context_at` 每次�
 （`fold_ranges_for_edit` 增量折叠，仍待做）+ R2 已落地 1 项（非 SQL 薄适配器，刀 1）；
 R3 新增 1 项（SQL 不交给 tree-sitter）。
 
+**⑥ syntect / two-face 直接依赖（2026-12-03，「自动（按扩展名）」档）**
+
+用户问"VSCode 为什么切语言那么轻、我们能不能参考"，拍板按"五门 grammar 保留 + syntect 只做兜底"
+实施。这里登记为什么是**直接依赖**而不是复用 vendor 的 syntect backend：
+
+| 事实 | 证据 |
+|---|---|
+| 上游两套是互斥的（or，不是 and） | `vendor/gpui-component/src/highlighter/mod.rs:16-20`：`#[cfg(all(feature = "syntect", not(feature = "tree-sitter")))] mod syntect_backend;` |
+| 我们必须开 `tree-sitter`（sql/python/rust/markdown 的 grammar），所以那 545 行**不参与编译** | 同上 + 根 `Cargo.toml` 的 `gpui-kit` features |
+| 上游自己写明了取舍 | `syntect_backend.rs:1-12`：syntect = "200 门语言换几 MB、没有语法树"，tree-sitter = "有结构、几十 MB" |
+| 上游的同步上限与 debounce | `SYNC_PARSE_MAX_BYTES = 64 * 1024`（`:35`）、`PARSE_DEBOUNCE = 150 ms`（`:36`） |
+
+落地口径：
+
+- 依赖直接声明 `syntect 5.3.0`（**不带** `default-syntaxes`，避免 syntect 自带集与 two-face 集双份进包）
+  + `two-face 0.4.5`（`syntect-fancy`，纯 Rust 正则后端，不引 oniguruma C 库）。
+  `Cargo.lock` 新增 6 个包：`syntect 5.3.0` / `two-face 0.4.5` / `fancy-regex 0.16.2` /
+  `bit-set 0.8.0` / `bit-vec 0.8.0` / `bincode 1.3.3`（后两个是 syntect 的 dump-load 链）。
+- 嵌入的语法资产实测：`two-face-0.4.5/generated/syntaxes-fancy-newlines.bin` = **921,717 B（≈0.9 MB）**。
+- 接缝自建 `crates/editor/ui/src/body/syntect_highlight.rs`（实现 `InputHighlighter`，与
+  `TreeSitterHighlighter` 同形）——先例即本节的 ② 判定：**用接缝不算"手搓"**，
+  `LexHighlighter` 同性质。
+- 门禁 ② 的依赖白名单因此扩到 `rds-editor-ui = [editor_model, gpui-kit, syntect, two-face]`，
+  判定理由与上表同：**语法引擎，与 tree-sitter 同层，不进业务判据**；台账档位按本节 ① 的口径记为
+  R1 已落地（一次接缝实现，非长期维护项）。
+- 不同意的做法（本轮没做）：改 vendor patch 放开 `#[cfg]` —— 那会把"上游明确否决的共存"
+  变成我们的长期 patch 面，且仍强绑双份语法集。
+
+未做（明确的边界）：syntect 路径**没有增量解析**（syntect 无增量 API），因此
+`SYNTECT_SYNC_MAX_BYTES = 64 KiB` 以上不上色；上游那条"150 ms 后台 debounce"要走 `pub(crate)`
+内部状态，外部不可达，本轮不做。真 VSCode 式"用户自丢一份 `.sublime-syntax`"需要
+`SyntaxSetBuilder::add_from_folder` + 语法资产分发，是另一个量级。
+
 ## 6. 我们实际建在哪一层（证据）
 
 `crates/editor/ui` 的依赖语句（逐条取自源码）：

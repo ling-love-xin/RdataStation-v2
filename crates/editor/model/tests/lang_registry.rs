@@ -9,12 +9,16 @@ use rds_editor_model::lang::registry::LangRegistry;
 #[test]
 fn every_builtin_is_registered_with_a_distinct_id() {
     let all = LangRegistry::new().all();
-    assert_eq!(all.len(), 6, "plain / sql / python / json / markdown / rust");
+    assert_eq!(all.len(), 7, "plain / auto / sql / python / json / markdown / rust");
     let mut ids: Vec<&str> = all.iter().map(|profile| profile.id.as_str()).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 6, "id 必须互不相同: {ids:?}");
+    assert_eq!(ids.len(), 7, "id 必须互不相同: {ids:?}");
     assert_eq!(LangRegistry::new().get(registry::PLAIN).map(|p| p.label), Some("纯文本"));
+    assert_eq!(
+        LangRegistry::new().get(registry::AUTO).map(|p| p.label),
+        Some("自动（按扩展名）")
+    );
     assert_eq!(LangRegistry::new().get(registry::SQL).map(|p| p.label), Some("SQL"));
     assert_eq!(
         LangRegistry::new().get(registry::PYTHON).map(|p| p.label),
@@ -174,6 +178,41 @@ fn rust_profile_is_grammar_backed_without_lsp_or_run() {
     assert_eq!(rust.lsp, LspPolicy::Off, "不接 rust-analyzer（v1 不引语言服务）");
     assert!(!rust.runs_as_process(), "插件构建归插件系统，不是编辑器运行候选");
     assert_eq!(LangRegistry::new().by_path("src/lib.rs").map(|p| p.id), Some(registry::RUST));
+}
+
+#[test]
+fn auto_profile_is_the_syntect_fallback_for_unrecognized_extensions() {
+    let registry = LangRegistry::new();
+    let auto = registry.get(registry::AUTO).expect("auto 已注册");
+    assert_eq!(auto.highlight, HighlightPlan::Syntect, "自动档按文件名查 syntect 语法");
+    assert_eq!(auto.fold, FoldPlan::INDENT, "长尾语言没有 grammar，只能按缩进折");
+    assert_eq!(auto.comment, CommentSyntax::NONE, "语法集不告诉我们行注释前缀");
+    assert!(!auto.runs_as_process(), "自动档不给运行候选");
+    assert!(auto.completion.is_empty(), "自动档不猜补全来源");
+
+    // 它**不认领任何扩展名**：认领了就会把某个后缀从具体语言那里抢走
+    // （它是宿主在 `by_path` 查表失败后的落点，不是查表结果）
+    assert!(auto.extensions.is_empty(), "自动档不得认领扩展名");
+    assert_eq!(registry.by_extension("auto").map(|p| p.id), None);
+
+    // syntect 认得的配置格式不再落进纯文本（纯文本 = 用户主动关色）
+    for extension in ["toml", "yaml", "yml", "ini"] {
+        assert_eq!(
+            registry.by_extension(extension).map(|p| p.id),
+            None,
+            "{extension} 应由自动档按语法集上色，不该被纯文本认领"
+        );
+    }
+    // 真的没有语法的三类仍留在纯文本
+    for extension in ["txt", "log", "csv"] {
+        assert_eq!(
+            registry.by_extension(extension).map(|p| p.id),
+            Some(registry::PLAIN),
+            "{extension} 没有语法，留在纯文本"
+        );
+    }
+    // 认不出的扩展名在注册表层面仍然是 `None`：兜底成自动档是宿主的显式一步
+    assert_eq!(registry.by_path("config.unknownext").map(|p| p.id), None);
 }
 
 #[test]

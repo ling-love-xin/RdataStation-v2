@@ -5,9 +5,13 @@ edition.workspace = true
 description = "编辑器唯一 UI crate：三预设共用一份视图，只依赖契约层与 gpui-kit"
 
 [dependencies]
-# 门禁 ② 只允许这两行（编辑器 UI 不得依赖 runtime / services / 数据库驱动）。
+# 门禁 ② 只允许这三组（编辑器 UI 不得依赖 runtime / services / 数据库驱动）。
+# `syntect` / `two-face` 是**语法引擎**，与 gpui-kit 的 tree-sitter 同层、不是业务层：
+# 它们只被 `body/syntect_highlight.rs` 用来给长尾语言查语法，不进任何业务判据。
 editor_model.workspace = true
 gpui-kit.workspace = true
+syntect.workspace = true
+two-face.workspace = true
 
 [dev-dependencies]
 # `#[gpui_kit::test]` 与 headless 测试窗口所需的支撑（不是生产依赖，门禁 ② 不读这一段）。

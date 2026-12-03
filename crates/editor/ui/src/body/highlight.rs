@@ -468,8 +468,9 @@ pub fn plan_spans(text: &str, plan: HighlightPlan) -> Vec<Span> {
     match plan {
         HighlightPlan::None => Vec::new(),
         HighlightPlan::Sql { dialect } => sql_spans(text, Dialect::from_name(dialect)),
-        // 树着色不归词法层：`TreeSitter` 由 `ts_highlight::TreeSitterHighlighter` 直接接内核
-        HighlightPlan::TreeSitter { .. } => Vec::new(),
+        // 树着色 / 语法集着色都不归词法层：`TreeSitter` 由 `ts_highlight::TreeSitterHighlighter`
+        // 接内核，`Syntect` 由 `syntect_highlight::SyntectHighlighter` 接内核
+        HighlightPlan::TreeSitter { .. } | HighlightPlan::Syntect => Vec::new(),
     }
 }
 

@@ -5,7 +5,9 @@
 // 后写便携层元数据）。这里只回答"点哪一项 = 切到哪个语言"。
 //
 // 口径（同 VSCode 的语言选择）：列表 = 注册表全部档案（注册表每加一档就自动出现在这里），
-// `纯文本` 固定第一，其余按展示名不区分大小写排序；不做"自动检测"哨兵项——语言是显式覆盖。
+// `纯文本` 固定第一、`自动（按扩展名）` 固定第二（"还没决定"的两档挨着），其余按展示名不区分
+// 大小写排序。`自动` 不是"内容嗅探"哨兵：它按**文件名/扩展名**去 syntect 的语法集里查
+// （见 `body/syntect_highlight.rs`），查不到就只剩渲染；显式选具体语言仍然是最高优先级。
 //
 // 与 tree-sitter 的关系: `gpui-kit` 的 `Language::all()` 是**编译期特性**决定的语法全集
 // （本构建 = text / json / sql / python / rust / markdown + markdown_inline，见 `Cargo.toml`
@@ -20,18 +22,28 @@ use gpui_kit::*;
 use crate::chrome::status_popup;
 use crate::panel::EditorView;
 
-/// 语言段的展示顺序：纯文本固定第一（VSCode 的 "Plain Text" 同样在首位），其余按展示名排序。
+/// 语言段的展示顺序：纯文本固定第一、自动固定第二（VSCode 的 "Plain Text" / "Auto Detect"
+/// 同样挨在最前），其余按展示名排序。
 pub fn language_entries() -> Vec<&'static editor_model::lang::LangProfile> {
     let mut entries: Vec<&'static editor_model::lang::LangProfile> =
         LangRegistry::new().all().iter().collect();
     entries.sort_by(|left, right| {
-        let left_rank = u8::from(left.id != registry::PLAIN);
-        let right_rank = u8::from(right.id != registry::PLAIN);
-        left_rank
-            .cmp(&right_rank)
+        rank(left.id)
+            .cmp(&rank(right.id))
             .then_with(|| left.label.to_lowercase().cmp(&right.label.to_lowercase()))
     });
     entries
+}
+
+/// 排序档位：纯文本 0、自动 1、其余 2（同一档内再按展示名排）
+fn rank(id: LangId) -> u8 {
+    if id == registry::PLAIN {
+        0
+    } else if id == registry::AUTO {
+        1
+    } else {
+        2
+    }
 }
 
 /// 本构建能解析、但注册表里还没有档案的 tree-sitter 语法名（空 = 语言列表已覆盖全部语法）。

@@ -279,6 +279,21 @@ dprint-core = "=0.67.4"
 # 系统文件对话框（打开 / 另存为）：编辑器与工作台共用，仅 workbench 直接依赖
 rfd = "0.17"
 
+# ===== 语法引擎（编辑器着色）=====
+# syntect：`.sublime-syntax`（TextMate 血统）的运行时语法引擎，给「自动（按扩展名）」档做
+# 200 门长尾语言的兜底着色（`crates/editor/ui/src/body/syntect_highlight.rs`）。
+# **不带 `default-syntaxes`**：那份是 syntect 自带的老语法集，而语法集统一由 two-face 提供，
+# 开两份等于把两套语法都塞进二进制。`regex-fancy` 是纯 Rust 正则后端（不引 oniguruma C 库）。
+syntect = { version = "5.3.0", default-features = false, features = [
+    "parsing",
+    "regex-fancy",
+] }
+# two-face：bat 维护的语法集（`default` + `extra`），语法资产与主题资产分开取。
+# `syntect-fancy` 只为与上面同一个正则后端对齐。
+two-face = { version = "0.4.5", default-features = false, features = [
+    "syntect-fancy",
+] }
+
 # ===== 单使用方依赖（同样集中声明，避免各模块自行挑版本）=====
 aes-gcm = "0.11.1"
 similar = "3.2.1"
