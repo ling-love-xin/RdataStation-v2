@@ -1132,7 +1132,10 @@ impl AppEditorGateway {
                 .with_dirty(dirty)
                 .with_lock(lock)
                 // 档位带给面板：状态栏的档位段与"未加载内容"横幅都读这一份
-                .with_tier(tier),
+                .with_tier(tier)
+                // 编码 / 换行 / 磁盘大小同属"这份文件在磁盘上的事实"（状态栏两格 + 大小格）
+                .with_format(doc.as_ref().map(|doc| doc.format()).unwrap_or_default())
+                .with_disk_bytes(doc.as_ref().and_then(|doc| doc.disk_bytes())),
             SessionView::new(bind.backend(), backend_label(bind.backend()))
                 // 工具栏连接槽要「连接 conn-1」这句原文：`backend` 只说哪一类后端，
                 // 具体绑的是哪个连接只有 `ExecTarget` 自己知道（只传事实，不改行为）
@@ -2042,6 +2045,162 @@ impl Entry {
                     dialect.as_deref(),
                 );
             }
+            return Ran::Delegated;
+        }
+        // 状态栏行尾段（`doc.set-newline`）：只换"保存时怎么写"，不动内存正文。
+        // 元数据改在宿主 store；视图快照用 `window.defer` 回写——这条命令由
+        // `EditorView::fire_args`（`&self` 借用期内）同步转进来，同步 update 会撞
+        // "cannot update … while it is already being updated"（与 `sql.tx` 同一个坑）。
+        if command.tag == "doc.set-newline" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let Some(HostCommandArgs::Newline(newline)) = command.args else {
+                return Ran::Refused;
+            };
+            if !self.adapter.borrow_mut().set_newline(id, newline) {
+                return Ran::NoDocument;
+            }
+            let format = self
+                .adapter
+                .borrow()
+                .store()
+                .get(id)
+                .map(|doc| doc.format());
+            if let Some(format) = format {
+                window.defer(cx, move |_window, cx| {
+                    view.update(cx, |view, view_cx| view.set_doc_format(format, view_cx));
+                });
+            }
+            return Ran::Delegated;
+        }
+        // 状态栏编码段（刀 12）：`Reopen with Encoding` —— 按指定编码重读磁盘、整篇换缓冲区。
+        //
+        // 脏文档先拒绝：重开等于丢弃未保存改动，宿主这一层不替用户做决定（是否先弹确认窗
+        // 待裁决，在此之前宁可明确说"先保存或撤销"）。拒绝原因走 `report_failure` 同一路径，
+        // 由工作台弹错误通知——`Ran::Failed` 本身只进 trace，用户看不见。
+        //
+        // 与 `doc.set-newline` 同款：这条命令由 `EditorView::fire_args`（`&self` 借用期内）
+        // 同步转进来，回写正文 / 格式必须进 `window.defer`，同步 `view.update` 会撞借用冲突。
+        if command.tag == "doc.reopen-encoding" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let Some(HostCommandArgs::Encoding(encoding)) = command.args else {
+                return Ran::Refused;
+            };
+            let dirty = self
+                .adapter
+                .borrow()
+                .store()
+                .get(id)
+                .map(|doc| doc.is_dirty())
+                .unwrap_or(true);
+            if dirty {
+                let reason = "有未保存改动，先保存或撤销后再按其他编码重新打开".to_string();
+                window.defer(cx, move |_window, cx| {
+                    view.update(cx, |view, view_cx| view.report_failure(reason, view_cx));
+                });
+                return Ran::Failed(RunError::Submit(
+                    "有未保存改动，未按其他编码重新打开".to_string(),
+                ));
+            }
+            // 读盘 + 改 store 里的格式：这两步不碰视图实体，可以同步做
+            let mut writes = HashMap::new();
+            let app: &App = cx;
+            let outcome = {
+                let mut port = TextPort {
+                    views: &self.views,
+                    cx: app,
+                    writes: &mut writes,
+                };
+                self.adapter
+                    .borrow_mut()
+                    .reopen_with(id, encoding, &mut port)
+            };
+            if let Err(error) = outcome {
+                let reason = error.to_string();
+                window.defer(cx, move |_window, cx| {
+                    view.update(cx, |view, view_cx| view.report_failure(reason, view_cx));
+                });
+                return Ran::Failed(RunError::Submit(error.to_string()));
+            }
+            let text = writes.remove(id);
+            let (format, disk_bytes) = self
+                .adapter
+                .borrow()
+                .store()
+                .get(id)
+                .map(|doc| (doc.format(), doc.disk_bytes()))
+                .unwrap_or((editor_model::doc::FileFormat::default(), None));
+            window.defer(cx, move |window, cx| {
+                view.update(cx, |view, view_cx| {
+                    if let Some(text) = text {
+                        view.set_text(text, window, view_cx);
+                    }
+                    view.set_doc_format(format, view_cx);
+                    view.set_doc_disk_bytes(disk_bytes, view_cx);
+                    view.set_dirty(false);
+                    view_cx.notify();
+                });
+            });
+            return Ran::Delegated;
+        }
+        // 状态栏编码段（刀 12）：`Save with Encoding` —— 按指定编码写回当前路径。
+        //
+        // 只动落盘编码与换行（换行沿用文档当前值，只有编码换一档）；正文取自视图此刻的文本
+        // （`HostCommand::text` 在按下那一刻取好）。无路径的草稿由适配器拒绝（`NoPath`），
+        // 由用户去「另存为」，这里不替它猜文件名。
+        if command.tag == "doc.save-encoding" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            let Some(HostCommandArgs::Encoding(encoding)) = command.args else {
+                return Ran::Refused;
+            };
+            let newline = self
+                .adapter
+                .borrow()
+                .store()
+                .get(id)
+                .map(|doc| doc.format().newline)
+                .unwrap_or_default();
+            let format = editor_model::doc::FileFormat::new(encoding, newline);
+            let outcome = self
+                .adapter
+                .borrow_mut()
+                .save_with(id, &command.text, format);
+            let path = match outcome {
+                Ok(path) => path,
+                Err(error) => {
+                    let reason = error.to_string();
+                    window.defer(cx, move |_window, cx| {
+                        view.update(cx, |view, view_cx| view.report_failure(reason, view_cx));
+                    });
+                    return Ran::Failed(RunError::Submit(error.to_string()));
+                }
+            };
+            let (format, disk_bytes) = self
+                .adapter
+                .borrow()
+                .store()
+                .get(id)
+                .map(|doc| (doc.format(), doc.disk_bytes()))
+                .unwrap_or((format, None));
+            tracing::debug!(
+                document = id.as_str(),
+                path = %path.display(),
+                encoding = format.encoding.label(),
+                "editor: 已按指定编码保存"
+            );
+            window.defer(cx, move |_window, cx| {
+                view.update(cx, |view, view_cx| {
+                    view.set_doc_format(format, view_cx);
+                    view.set_doc_disk_bytes(disk_bytes, view_cx);
+                    view.set_dirty(false);
+                    view_cx.notify();
+                });
+            });
             return Ran::Delegated;
         }
         // 事务开关（刀 9 `TxAutoCommit`）：不在事务里 → `BEGIN`，在事务里 → `COMMIT`——

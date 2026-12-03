@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective};
 use editor_model::contract::ContractError;
-use editor_model::doc::Doc;
+use editor_model::doc::{Doc, Encoding, FileFormat};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::lang::registry::{LangRegistry, SQL};
 use editor_model::limits::FileTier;
@@ -331,6 +331,37 @@ impl EditorAdapter {
 
     pub fn store(&self) -> &DocumentStore {
         &self.store
+    }
+
+    /// 换文档的行尾序列（状态栏行尾段唯一落点）
+    ///
+    /// 只改磁盘格式元数据，不改内存正文：保存时 `FilePort::write` 按 `FileFormat.newline`
+    /// 归一（VSCode 同口径：EOL 是写盘属性）。改了格式算一次元数据变更 → `touch` 标脏，
+    /// 否则"只切了 EOL"的文件关掉再开会被当成没改过、用户的选择丢失。
+    /// 返回 `false` = 文档不在 store（调用方按拒绝处理，不假装成功）。
+    pub fn set_newline(&mut self, id: &DocumentId, newline: editor_model::doc::Newline) -> bool {
+        let Some(doc) = self.store.get_mut(id) else {
+            return false;
+        };
+        if doc.newline() == newline {
+            return true;
+        }
+        doc.set_newline(newline);
+        doc.touch();
+        true
+    }
+
+    /// 换文档的磁盘编码（`Save with Encoding` 成功后回写；不重启、不重解码）
+    pub fn set_encoding(&mut self, id: &DocumentId, encoding: Encoding) -> bool {
+        let Some(doc) = self.store.get_mut(id) else {
+            return false;
+        };
+        if doc.encoding() == encoding {
+            return true;
+        }
+        doc.set_encoding(encoding);
+        doc.touch();
+        true
     }
 
     /// 端口集合的只读借用（宿主需要现成的元数据 / 项目端口时读它）。
@@ -661,10 +692,16 @@ impl EditorAdapter {
             return Err(SaveError::ReadOnly);
         }
         let target = path.display().to_string();
+        let format = self
+            .store
+            .get(id)
+            .map(|doc| doc.format())
+            .unwrap_or_default();
         self.ports
             .file
-            .write(&target, body)
+            .write(&target, body, format)
             .map_err(SaveError::Write)?;
+        self.refresh_disk_bytes(id, &target);
         self.store
             .save_as(id, path.clone())
             .map_err(SaveError::Store)?;
@@ -700,12 +737,82 @@ impl EditorAdapter {
             return Err(SaveError::NoPath);
         };
         let target = path.display().to_string();
+        let format = self
+            .store
+            .get(id)
+            .map(|doc| doc.format())
+            .unwrap_or_default();
         self.ports
             .file
-            .write(&target, body)
+            .write(&target, body, format)
             .map_err(SaveError::Write)?;
+        self.refresh_disk_bytes(id, &target);
         self.store.mark_saved(id).map_err(SaveError::Store)?;
         Ok(path)
+    }
+
+    /// `Save with Encoding`（VSCode 同名词）：按调用方指定的格式写回**当前路径**，
+    /// 成功后再把文档的磁盘格式改成它 —— 否则下次普通保存又回到旧编码。
+    pub fn save_with(
+        &mut self,
+        id: &DocumentId,
+        body: &str,
+        format: FileFormat,
+    ) -> Result<PathBuf, SaveError> {
+        if !self.views.contains_key(id) {
+            return Err(SaveError::Unknown(id.clone()));
+        }
+        if !self.lock(id).can_edit() {
+            return Err(SaveError::ReadOnly);
+        }
+        let Some(path) = self.store.get(id).and_then(|doc| doc.path().cloned()) else {
+            return Err(SaveError::NoPath);
+        };
+        let target = path.display().to_string();
+        self.ports
+            .file
+            .write(&target, body, format)
+            .map_err(SaveError::Write)?;
+        if let Some(doc) = self.store.get_mut(id) {
+            doc.set_format(format);
+        }
+        self.refresh_disk_bytes(id, &target);
+        self.store.mark_saved(id).map_err(SaveError::Store)?;
+        Ok(path)
+    }
+
+    /// `Reopen with Encoding`：按指定编码重新解码磁盘内容，替换缓冲区并把格式改成「实际识别到的」。
+    ///
+    /// 与 [`Self::reload`] 的唯一差别是解码口径（这里强制用 `encoding`，不重新嗅探）；
+    /// 调用方负责在脏文档上先确认（重开等于丢弃未保存改动）。
+    pub fn reopen_with(
+        &mut self,
+        id: &DocumentId,
+        encoding: Encoding,
+        text: &mut dyn DocumentText,
+    ) -> Result<(), ReloadError> {
+        if self.store.get(id).is_none() {
+            return Err(ReloadError::Unknown(id.clone()));
+        }
+        if self.tier(id).read_only() {
+            return Err(ReloadError::Unloaded);
+        }
+        let Some(path) = self.store.get(id).and_then(|doc| doc.path().cloned()) else {
+            return Err(ReloadError::NoPath);
+        };
+        let target = path.display().to_string();
+        let loaded = self
+            .ports
+            .file
+            .read_with(&target, encoding)
+            .map_err(ReloadError::Read)?;
+        text.set_text(id, &loaded.text);
+        if let Some(doc) = self.store.get_mut(id) {
+            doc.set_format(loaded.format);
+        }
+        self.refresh_disk_bytes(id, &target);
+        self.store.mark_saved(id).map_err(ReloadError::Store)?;
+        Ok(())
     }
 
     /// 用磁盘当前内容替换缓冲区并清脏（草稿箱「照磁盘重载」）。
@@ -725,8 +832,12 @@ impl EditorAdapter {
             return Err(ReloadError::NoPath);
         };
         let target = path.display().to_string();
-        let content = self.ports.file.read(&target).map_err(ReloadError::Read)?;
-        text.set_text(id, &content);
+        let loaded = self.ports.file.read(&target).map_err(ReloadError::Read)?;
+        text.set_text(id, &loaded.text);
+        if let Some(doc) = self.store.get_mut(id) {
+            doc.set_format(loaded.format);
+        }
+        self.refresh_disk_bytes(id, &target);
         self.store.mark_saved(id).map_err(ReloadError::Store)?;
         Ok(())
     }
@@ -814,17 +925,19 @@ impl EditorAdapter {
         // 档位判定在**读盘之前**：`Huge` 不读内容，是这一档唯一能兑现的承诺
         // （200 MiB 全文进内存 + 内核整篇扫描会把整个工作台拖死）。取不到大小
         // （文件不存在 / 无权限）按 `Normal` 走，让下面的 `read` 报真实错误。
-        let tier = self
-            .ports
-            .file
-            .size(&path)
-            .map(FileTier::for_size)
-            .unwrap_or(FileTier::Normal);
-        let content = if tier.read_only() {
-            String::new()
+        let size = self.ports.file.size(&path).ok();
+        let tier = size.map(FileTier::for_size).unwrap_or(FileTier::Normal);
+        let loaded = if tier.read_only() {
+            None
         } else {
-            self.ports.file.read(&path).map_err(OpenError::File)?
+            Some(self.ports.file.read(&path).map_err(OpenError::File)?)
         };
+        // 超大文件没读内容 → 格式未知，留默认（UTF-8 / LF）；不许拿它冒充「已识别」
+        let format = loaded
+            .as_ref()
+            .map(|loaded| loaded.format)
+            .unwrap_or_default();
+        let content = loaded.map(|loaded| loaded.text).unwrap_or_default();
         // 分析笔记（`.rdsnote`）正文是「会话 + 单元序列」的 JSON：必须按单元序列打开
         // （与 `Preset::ANALYSIS` 同口径，`DocSpec::cells`）。按扩展名高亮表打开会退化成
         // "一份文本"，笔记模式（单元列表 / 每单元执行）整个不生效。
@@ -848,8 +961,10 @@ impl EditorAdapter {
         };
         let id = DocumentId::new(format!("file:{path}"));
         let title = file_title(&path);
-        self.store
-            .open(Doc::new(id.clone(), Some(PathBuf::from(&path))));
+        let mut doc = Doc::new(id.clone(), Some(PathBuf::from(&path)));
+        doc.set_format(format);
+        doc.set_disk_bytes(size);
+        self.store.open(doc);
         self.views.insert(
             id.clone(),
             DocView {
@@ -873,6 +988,15 @@ impl EditorAdapter {
             how: How::New,
             run: None,
         })
+    }
+
+    /// 存盘 / 重载之后刷新文档的磁盘字节数（取不到就保留旧值，不清空）
+    fn refresh_disk_bytes(&mut self, id: &DocumentId, target: &str) {
+        if let Ok(bytes) = self.ports.file.size(target) {
+            if let Some(doc) = self.store.get_mut(id) {
+                doc.set_disk_bytes(Some(bytes));
+            }
+        }
     }
 
     /// 可复用的查询文档：未命名 + SQL + 内容空 + 同一绑定（多一条都不复用）

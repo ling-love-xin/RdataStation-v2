@@ -609,3 +609,93 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 验证（实测，`wt-tb2`，共享 `CARGO_TARGET_DIR`，`-j 1`）：`editor_result_analysis` **5 passed**（含真库 e2e：3 行 2 列 → `tmp_q_` → `count(*)` 得 3）；`editor_result_view` **28 目标 / 28 passed**（+2：`an_analysis_receipt_lands_a_new_set_badged_local`、`the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host`）；`editor_result_exec`（`analysis_opens_a_new_result_set` 换成 `analysis_is_not_the_exec_channel_business`）全绿；`rds-app` **21 目标 / 329 passed**；`rds-result-panel`、`rds-editor-model` 全量绿；`tools/editor-gates.ps1` 8/8 PASS（211 个 `.rs`）。合并 main（`ecc2ecb6`）后重跑同样全绿（门禁 exit 0 / ui 75 目标 775 passed / app 21 目标 329 passed）。
 
 边界 / 未做：① 桥接走**显示矩阵档**——值按网格展示文本进 DuckDB，类型由 JSON 值推断，数值列可能整列 `VARCHAR`（`count(*)` 不受影响，做数值比较的 SQL 要自己 `CAST`）；Arrow 事实档直灌缺原语（`create_analysis_temp_table_arrow` 只建洞察前缀 `tmp_i_`，查询前缀 `tmp_q_` 没有 Arrow 入口，混进洞察列表就是错口径，故不硬接）；② 分析 SQL 不做语法校验，DuckDB 报错原样回显；③ 空结果 / 失败回执不参与分析（宿主回「没有可分析的结果」），已在测试里钉住；④ 分析结果是否自动切为活动集依赖 `ResultStore::push(NewSet)` 的既有行为，本轮未单独断言；⑤ 未目视真窗口里「本地」徽标与确认对话框的观感；⑥ `LocateError` 仍未做（见 §2.4）。
+
+### 12.11 状态栏 / 模式入口对齐旧栈 + 三格免连接（2026-12-02，`a4d22e70` / `4bbca1c9`）
+
+**用户口径**：① 状态栏对齐旧编辑器状态栏的形态；② 「血缘 / 资源预览 / 转译」不涉及连接器，就该直接可用；③ 工具栏最左模式按钮回到旧栈风格。
+
+**① 状态栏（对齐 `9afa711a^:crates/editor/src/view/widgets/status_bar.rs`）**
+
+| 维度 | 旧栈 | 本轮落点 |
+|---|---|---|
+| 分区 | 左段身份 + 通道控件 + 文本单行，右段徽标条 | 模型仍按 `Left / Center / Right` 三槽产出；**渲染把 `Center` 并入左区**（通道控件不居中浮着），左区 `flex_1 min_w_0`、右区 `flex_none` |
+| 徽标 | 语义徽标 = `Icon::size_3()` + 文案；数据徽标纯文字；徽标间 1px 半高竖线 | `Segment.icon` / `Segment.chip` + `Badges` 入参；右区逐段出 `Icon::new(icon).size_3().text_color(muted)` + 文案，段间 1px `border` 竖线 |
+| 内容 | 只读（带原因）/ 连接只读 / `Ln N, Col N` / `Ch N` / 已选 / `Tab`·`Spaces: N` / `human_size` / `N 条语句` / 模式 / `脏` / `N 光标` | 已落：只读（含原因）/ 连接只读 / `Ln N, Col N` / `Tab`·`Spaces: N` / `human_size` / `N 光标` / 语言 / 诊断。**未落**：`Ch N`、已选行·字符、`N 条语句`、`脏`（与左段「未保存」重复，刻意省略）、模式徽标（用户裁决状态栏去模式段） |
+| 容器 | 侧栏底 + 顶部 1px + `EDITOR_STATUS_BAR_HEIGHT = 1.5`（24px） | `STATUS_BAR_HEIGHT` 1.625 → **1.5**；`py_0()` + `h(rems)` + `bg(sidebar)` + `border_color(border)` |
+| 颜色 | 整条 muted，只有危险 / 警告 / 成功上色 | `tone_color` 的 `Normal` 由 `foreground` 改为 `muted_foreground` |
+| 收缩 | 文本那一格单行省略 | 省略号给左区**第一个**纯文案段（文档身份），不是最后一个（旧栈的"文本格"就是身份格） |
+
+**未落的右段交互控件**（EOL / 编码 / 缩进菜单 / 编辑模式 / 不可见字符 / 空白开关 / 中断）依赖新栈内核尚无的写口（`SaveFormat` / 编码写回 / `TabSize` 写回 / 中断信号），`status_bar.rs` 与 `view/status.rs` 的文件头注释已写明缺口，不摆空壳入口。
+
+**② 「血缘 / 资源 / 转译」免连接（事实核查 + 回归钉住）**
+
+- 谓词：`model/src/command.rs` 的 `sql_doc`（只看 `lang == "sql"`）给 `editor.lineage` / `editor.resources`；`sql_doc_editable`（`+ !read_only`）给 `editor.translate`。三条都**不看 `exec`**，注释原文即「没有执行器也能用」。
+- 宿主：`app/src/editor_gateway.rs` 在 `RunCommand::parse` **之前**拦 `sql.resources | sql.lineage`（`dialect_of(id)` 可为 `None`）与 `sql.translate`（`open_dialect` 失败退 `Ansi`）；`app/src/sql_panel.rs::resolve_dialect` 与 `::show` 均不需要连接；`sql_translate` 同理。
+- 新增 `crates/app/tests/editor_gateway.rs::static_analysis_commands_need_no_connection`：文档以 `conn = None` 打开，三条仍各自开出 `sql-resources-body` / `sql-lineage-body` / `sql-translate-body`，且 `exec.submitted` 为空。
+- **预览窗的观感来源**：`examples/editor_preview.rs` 没有宿主，三条属 `Route::Host`，点了只弹「宿主命令：…」toast——不是门禁。真机由 app 宿主开对话框。`toolbar-dump.txt` 实测三条 `enabled = true`。
+
+**③ 模式入口回到旧栈范式**
+
+原 `Popover` + 手搓 `v_flex` 列表 → `Button::new("editor-mode-indicator").ghost().small().icon(mode_icon).label().dropdown_caret(true).dropdown_menu(...)`，菜单项 `PopupMenuItem::checked(is_current)`；`chrome/toolbar.rs` 新增 `pub fn mode_icon(Mode) -> IconName`（General→`FileCode` / Sql→`Database` / Analysis→`Notebook`，与旧栈同值；图标属工具栏概念，不进模型层）。模式仍在 `editor-toolbar-prefix` 最左（`toolbar_chrome.rs`）。`MODE_PICKER_MIN_WIDTH` 随之删除。
+
+**连带**：工具栏格子补 `Entry.icon`（`icon_of(CommandId)` / `icon_of_item(ToolbarItemId)`），按钮改 `.small().icon(...).tooltip(...)`（上一轮已改、本轮一并提交）。
+
+验证（实测，`wt-tb2`，共享 target，`-j 1`）：`cargo check -p rds-editor-ui --tests --example editor_preview` exit 0；`cargo test -p rds-editor-ui -j 1 --no-fail-fast` **27 目标 / 257 passed**（改断言：只读移右区、`Ln N, Col N`、`N 光标`、状态栏 24px / 20px 基准 30px、模式 selector `editor-mode-indicator`）；`cargo test -p rds-app --test editor_gateway -j 1` **74 passed**；`cargo check -p rds-app --tests -j 1` exit 0；门禁 8/8 PASS（211 个 `.rs`）。
+
+环境记录：`rds-app` 全量 21 目标在这台 16GB 机器上**未跑成**——并行链接阶段 `STATUS_STACK_BUFFER_OVERRUN (0xc0000409)` / `memory allocation … failed`，随后 `rds-workbench` rlib 被写坏（`E0786 … os error 1455 页面文件太小`）；`cargo build -p rds-workbench -j 1` 重编修复后再跑单目标 `editor_gateway` 通过。结论：**app 侧本轮只验证了 `editor_gateway` 一个目标**，其余 20 目标沿用刀 10 的 329 passed，未在本轮重跑。
+
+边界：状态栏右区的交互控件与 `Ch N` / 已选计数 / `N 条语句` 仍是缺口；`PROD` chip 有渲染分支但新栈还没有"生产环境"来源（`Badges.prod = None`），故预览窗里看不到；工具栏「转译」（`commit = None`）与状态栏方言切换（`commit = Some`）语义仍保持两种入口，未统一。
+
+### 12.12 状态栏编码段 + 四条口径（语言全集 / 缩进对齐 VSCode / 三段 sheet / 弹层锚定）（2026-12-03，`e396f728`）
+
+**用户口径**（本轮原话）：① 状态栏「文件语言」切换同 VSCode，把 TreeSitter 支持的都放进去；② 文件缩进对齐 VSCode，而不是简单地设几个选项；③ 三段详情「直接弹窗」好突兀，改用 sheet 组件；④ 弹层风格统一，都要在原按钮处弹出，不要现在这种随意位置。
+
+合并形态：**本此把刀 12（编码段）与刀 13（四条口径）合成一个提交**，偏离「一刀一 commit」。原因：两刀在同一批文件里交织（`chrome/status_pickers.rs` / `panel/view/status.rs` / `panel/view/mod.rs` / `panel/view/status_dialogs.rs` / `chrome/mod.rs` 及三个测试文件），且刀 12 的 `render_encoding` 菜单化依赖刀 13 新建的 `chrome/status_menu` 模块——任何"只含刀 12"的中间态都编不过；按 hunk 硬拆要另造一个带旧 `Popover` 的可编译中间态并重跑全量。已向用户征询该取舍、120s 无响应，按此提交并在提交消息里写明；如用户要求拆，可在此基础上返工。
+
+**① 编码段（刀 12）：两条 VSCode 动作，都在宿主做**
+
+- `panel/view/mod.rs`：`HostCommandArgs::Encoding(Encoding)`（与 `Newline` 并列，两个 tag 共用参数）；`request_reopen_encoding` 发 `doc.reopen-encoding`、`request_save_encoding` 发 `doc.save-encoding`；`set_doc_disk_bytes` 回写面板快照。
+- `chrome/status_pickers.rs::render_encoding`：两段候选——「用其他编码重新打开」5 档（当前项打勾）+「以其他编码保存」5 档；私有 `encoding_slug()`（`UTF-8 BOM` → `UTF-8-BOM`）。
+- `panel/view/status.rs`：`SegmentAction::PickEncoding` 只在 `self.format()` 有值时才挂编码入口；未命名草稿退回纯文字。
+- `app/src/editor_gateway.rs`：两个分支插在 `doc.set-newline` 之后、`sql.tx` 之前。
+  - `doc.reopen-encoding`：视图不在 → `Ran::NoDocument`；**store 脏则拒绝**（`window.defer` 里 `report_failure("有未保存改动，先保存或撤销后再按其他编码重新打开")`，回 `Ran::Failed`）；否则 `TextPort{views,cx,writes}` + `adapter.reopen_with(id, encoding, &mut port)`，成功后 defer 回写 `set_text` / `set_doc_format` / `set_doc_disk_bytes` / `set_dirty(false)`。
+  - `doc.save-encoding`：换行沿用 `store.get(id).format().newline`，`FileFormat::new(encoding, newline)` → `adapter.save_with(id, &command.text, format)`，成功后回写 `set_doc_format` / `set_doc_disk_bytes` / `set_dirty(false)`。
+  - 依据：`Ran::Failed` 只进 trace（用户看不见），失败必须走 `view.report_failure` → `EditorSignal::ExecutionFailed` → 工作台通知。
+
+**② 语言段 = tree-sitter 全集（注册表 + 菜单）**
+
+- `model/src/lang/registry.rs`：新增 `JSON` / `JSON_EXTENSIONS`（`json`/`jsonc`/`geojson`）/ `JSON_PROFILE`（`HighlightPlan::TreeSitter{lang:"json"}`、`CommentSyntax::NONE`——标准 JSON 无行注释，`Ctrl+/` 会写坏文件、`FoldPlan::CODE`、2 空格）；`json` 从 `PLAIN_EXTENSIONS` 摘除（现为 `txt/log/csv/yaml/yml/toml/ini`）；`BUILTINS` 4 → 5 项。
+- `chrome/language_picker.rs` 重写：`language_entries()`（纯文本固定第一，其余按 `label` 排序，实际顺序 `JSON / Markdown / Python / SQL`）+ `missing_tree_sitter_profiles()` 探针——遍历 `gpui_kit::component::highlighter::Language::all()` 的 `name()`，除 `"text"` 外凡 `LangRegistry::resolve` 查不到档案即返回，保证"新开 grammar 忘加档案"直接红。
+- **本构建实际编进的 grammar**（`Cargo.lock` 实测）：`tree-sitter` / `tree-sitter-json` / `tree-sitter-language` / `tree-sitter-python` / `tree-sitter-sequel`（= sql）。`Cargo.toml` 的 gpui-kit features 只开 `gpui-fast` + `tree-sitter-python` + `tree-sitter-sql`，**没有**开 `tree-sitter-languages` 全家桶；所以"VSCode 那样的长列表"取决于后续按需开 feature，探针会随 feature 变化自动扩表。
+
+**③ 缩进段对齐 VSCode（不是一个固定表）**
+
+- `chrome/status_pickers.rs`：`INDENT_SIZES: &[usize] = &[2,4,6,8]`；菜单四件事——节「缩进形式」（`空格缩进` / `制表符缩进`，只换形式、沿用当前宽度）→ 节「缩进宽度」（`2/4/6/8`，只换宽度、沿用当前形式）→ 节「转换」（`从内容检测缩进` / `将缩进转换为空格` / `将缩进转换为制表符`）。
+- 算法复用 model 现成的纯函数 `IndentRules::{detect,convert}`；`convert` 用 `split_inclusive('\n')` 保留 CRLF 与末尾换行。
+- 视图口拆出 `panel/view/indent.rs`（主文件触 1200 行硬拦才单拆，`mod indent;` 声明紧跟 `mod status_dialogs;`）：`detect_indent(&mut self, cx) -> IndentRules`（只改规则不动正文、不标脏）、`convert_indent(&mut self, hard_tabs, window, cx) -> bool`（正文真变才走 `replace_text_keeping_undo`；只读面板返回 `false`；末尾 `set_indent`）。
+- 删除 `indent_candidates()` 与四个 `*_PICKER_MIN_WIDTH` 常量（`chrome/mod.rs` 里只留 `TOOLBAR_HEIGHT` / `STATUS_BAR_HEIGHT` / `CHROME_BORDER` / `TOOLBAR_CUSTOMIZE_WIDTH` / `TOOLBAR_CUSTOMIZE_MAX_HEIGHT` / `TEMPLATE_PICKER_WIDTH` / `TEMPLATE_PICKER_MAX_HEIGHT`）。
+
+**④ 三段详情改 sheet**
+
+- `panel/view/status_dialogs.rs`：`open_file_info_dialog` / `open_selection_dialog` / `open_goto_dialog` → `open_file_info_sheet` / `open_selection_sheet` / `open_goto_sheet`，`window.open_dialog` → `window.open_sheet(cx, ...)`，形态为 `.title(...)` + `.child(fact_rows(...))` + `.footer(close)`；`GotoForm` 内两处 `window.close_dialog(cx)` → `close_sheet(cx)`（取消 / 成功）。`panel/view/status.rs` 三处 `segment_button(...)` 同步改指 `open_*_sheet`。
+- 依据：`vendor/gpui-component/src/sheet.rs`（`Sheet::new` / `title` / `footer`，自带关闭按钮发 `Cancel` → `close_sheet`；默认宽 `px(350.)`）；`vendor/gpui-component/src/window_ext.rs`（`open_sheet` / `has_active_sheet` / `close_sheet`）。
+- 文件头「形态」段补充：三段是"看一眼 / 改一下就走"的轻交互，走 sheet；选项型入口走锚定菜单，不用 sheet。
+
+**⑤ 五个选项入口统一锚定菜单**
+
+- 新增 `chrome/status_menu.rs`（`chrome/mod.rs` 加 `pub mod status_menu;`）：`pub const STATUS_MENU_ANCHOR: Anchor = Anchor::BottomLeft;`、`trigger(id, label, tooltip, build)`（`Button::new(id).ghost().xsmall().label().tooltip().debug_selector().dropdown_menu_with_anchor(STATUS_MENU_ANCHOR, build)`）、`item(label, checked, on_click) -> PopupMenuItem`。
+- 五个 picker 全改用它：语言 / 方言（社区项 `checked + disabled`，节标题 `menu.separator().label("社区方言（暂无驱动）")`）/ 缩进 / 行尾 / 编码（节标题用 `menu.label(...)`）。
+- **根因**（vendor 实测）：`Popover` 默认 `Anchor::TopLeft`（向下开，`popover.rs:158`），状态栏贴窗口底 → 弹层画到栏下被裁再被硬夹回，看起来"位置随意"；`Anchor::BottomLeft` 才是向上开（`gpui-base/src/popup.rs:125-128`：`trigger.origin - point(px(0.), offset)`）。
+- 取舍：`Button` 已 `impl DropdownMenu`（`menu/dropdown_menu.rs:33`），`DropdownButton` 是 split button 不适合单入口；`PopupMenu::min_w/max_h` 只吃 `Pixels`（`rems()` 传不进），故**放弃逐段宽度下限**、交给 `PopupMenu` 自适应；`PopupMenu` 默认 `check_side = Side::Left`。
+
+验证（实测，`wt-tb2`，**工作树自带 `target`**，`-j 1`）：
+
+- `cargo test -p rds-editor-ui -j 1 --no-fail-fast` → **29 目标 / 270 passed**。新增 `tests/status_menu.rs` 3 条：`language_menu_covers_every_tree_sitter_grammar_in_this_build`（探针为空、5 档案、顺序、`.json` 归 JSON、`.toml` 仍归 PLAIN）、`indent_detection_and_conversion_use_the_real_document`（`\t` 文本 → `detect_indent` 得 hard_tabs 且正文不变 → `convert_indent(false)` 得 `"fn a() {\n  return 1;\n}\n"` 且 `dirty()` 为 true）、`every_option_segment_renders_a_clickable_trigger`（五个 `debug_bounds` 都存在且宽 > 0；dialect 段需 `.with_dialect(Some(DialectChoice{slug:"generic",…selectable:true}))` 才出现）。
+- `tests/status_dialogs.rs`：`each_status_segment_opens_its_dialog` → `each_status_segment_opens_its_sheet`（`has_active_dialog` → `has_active_sheet`，`close_all_dialogs` → `close_sheet`×3），该目标 **9 passed**；`encoding_segment_renders_a_picker_trigger` 断言 `DropdownMenu` 触发存在，`debug_bounds("editor-save-GBK")` 仍为 `None`——无头环境点不开锚定层，候选可达性靠真机。
+- `cargo test -p rds-editor-model -j 1 --no-fail-fast` → **24 目标 / 262 passed**；`lang_registry` **11 passed**（`four_builtins_…` 改名 `every_builtin_is_registered_with_a_distinct_id`，4 → 5，新增 `json_owns_the_json_family_and_highlights_with_tree_sitter`）。
+- `cargo test -p rds-app --test editor_gateway -j 1` → **77 passed**（74 + 刀 12 三条：reopen 换正文 / 脏拒绝 / save-encoding 写盘格式；`FakeFile` 加 `write_formats` 记录）。
+- `tools/editor-gates.ps1` → **8/8 PASS，220 个 `.rs`**（中途因 `panel/view/mod.rs` 1232 行 > 1200 硬拦 FAIL，靠单拆 `indent.rs` 修好）。
+
+环境记录（**本轮把共享 target 的病根治了，但只在本机、未改仓库配置**）：共享 `CARGO_TARGET_DIR` 下有并行会话反复构建，症状固定为"源码明明有、编出来却没有"（本轮先后撞 `FileFormat` / `Newline::ALL` / `Encoding::ALL` / `InputBaseState::position_for_offset` 不存在）。查明 `Cargo.toml` 的 `[patch.crates-io]` 指向**各工作树各自的** `vendor/gpui-component` / `vendor/gpui-base`（`vendor/` 下是真实目录，非 junction），两棵工作树在同一 target 下对同名包交替重建才互相踩；`cargo clean -p` 按包名清、跨来源生效，是放大器。处置：本轮改为**不设 `CARGO_TARGET_DIR`**、用工作树自带 `wt-tb2\target` 从零重建（gpui 栈首编 7m08s，app gateway 6m30s），此后全部结果稳定复现。**仓库里 `[patch]` 与文档都不用改**；但任何共享 `CARGO_TARGET_DIR` 的会话仍会互相污染，建议多工作树并行时一律用各自 target（代价是磁盘与首编时间）。
+
+边界 / 未做：① 语言列表仍**无 VSCode 式搜索 / 过滤框**，只按展示名排序；② 语言全集受编译 feature 限制（本构建只有 json/python/sql 三档 grammar），未开 `tree-sitter-languages` 全家桶（体积与编译时间代价未评估）；③ 缩进只做了"形式 / 宽度 / 检测 / 转换"，VSCode 的 `detectIndentation`（打开文件时自动套用检测结果、以及 `trimAutoWhitespace`）没有接——检测是手动触发且不改写正文；④ `Reopen with Encoding` 遇脏文档是**直接拒绝 + 提示**，没有"是否丢弃改动"的二次确认窗（用户尚未裁决要不要）；⑤ 三张 sheet 与五个锚定菜单**未在真机点验**（headless 点不开锚定层），当前二进制 `target\debug\rds-app.exe` 只含刀 10/11；⑥ `DocMeta` 的 `encoding` / `newline` 仍未由打开 / 保存链路写入 sidecar（`editor_model::doc::Doc` 已定义、adapter 已写）。

@@ -6,10 +6,13 @@
 // 逐条钉文案，且"同一状态只出一种文案"。
 
 use editor_model::channel::ExecChannel;
+use editor_model::doc::FileFormat;
+use editor_model::indent::IndentRules;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
+use gpui_kit::assets::IconName;
 
 use crate::body::diagnostics::Summary as DiagSummary;
 
@@ -43,6 +46,13 @@ pub struct Segment {
     /// 模型只说"这里是哪种交互"，不持有实体也不画控件：点击落到哪里由视图层决定
     /// （语言段 → 语言选择器），文案层仍然可以逐条钉字符串单测。
     pub action: Option<SegmentAction>,
+    /// 徽标图标（`None` = 纯文字数据徽标）
+    ///
+    /// 旧栈 `right_badges` 的口径：语义徽标（只读 / 连接只读）带图标，数据徽标
+    /// （定位 / 缩进 / 大小）纯文字。模型只给图标名，不碰组件。
+    pub icon: Option<IconName>,
+    /// 要不要画成 chip（危险色底块；旧栈左段的 `PROD` 标记）
+    pub chip: bool,
 }
 
 /// 段上的交互种类（渲染侧按它换控件，模型层不关心控件长什么样）
@@ -52,16 +62,42 @@ pub enum SegmentAction {
     PickLanguage,
     /// 方言段：点开方言选择器（A2：切 `sql` 语言下的写法）
     PickDialect,
+    /// 缩进段：点开缩进选择器（空格宽度 / 制表符）
+    PickIndent,
+    /// 编码段：点开编码菜单（`Reopen with Encoding` / `Save with Encoding`）
+    PickEncoding,
+    /// 行尾段：点开行尾选择器（LF / CRLF）
+    PickNewline,
+    /// 文件大小段：点开「文件信息」详情（磁盘大小 / 字节数 / 总行数）
+    FileInfo,
+    /// 行列段：点开「转到行列」输入框（VSCode 同形态）
+    GotoPosition,
+    /// 选中统计段：点开选区详情（起止行列 + 行数 / 字符数）
+    SelectionStat,
+    /// 不可见字符段：点开显隐配置面板
+    PickWhitespace,
 }
 
 impl Segment {
     pub fn new(slot: Slot, text: impl Into<String>, tone: Tone) -> Self {
-        Self { slot, text: text.into(), tone, action: None }
+        Self { slot, text: text.into(), tone, action: None, icon: None, chip: false }
     }
 
     /// 标成可点段（与文案同格：文字仍是模型给的，控件只换承载方式）
     pub fn with_action(mut self, action: SegmentAction) -> Self {
         self.action = Some(action);
+        self
+    }
+
+    /// 带图标（语义徽标；数据徽标不调这个）
+    pub fn with_icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// 画成 chip（危险色底块）
+    pub fn with_chip(mut self) -> Self {
+        self.chip = true;
         self
     }
 }
@@ -71,6 +107,33 @@ impl Segment {
 pub struct CursorSpot {
     pub line: u32,
     pub column: u32,
+}
+
+/// 选中区域的统计（状态栏一格 + 点击弹窗同一份数据）
+///
+/// 口径（用户裁决）：无选区时整段不出现；`lines` 是覆盖的行数，
+/// `longest_line_chars` 是选区内**最长一行**的字符数（单行选区即选区字符数），
+/// `chars` 是选区字符数（含区间内换行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionStat {
+    /// 起点（1 基行列；编辑器方向的起点，不是文档方向）
+    pub start: CursorSpot,
+    /// 终点（1 基行列）
+    pub end: CursorSpot,
+    pub lines: u32,
+    pub longest_line_chars: u32,
+    pub chars: u64,
+}
+
+/// 右段"数据徽标"的入参（全 `Option`，缺项不摆）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Badges<'a> {
+    /// 文档缩进规则（旧栈 `Tab` / `Spaces: N`；`None` = 内核还没给，不摆）
+    pub indent: Option<IndentRules>,
+    /// 磁盘字节数（外层只显示它；详情弹窗另算内存字节数与总行数）
+    pub disk_bytes: Option<u64>,
+    /// 生产环境标记（旧栈左段的危险色 chip；新栈还没有连接环境概念，`None` 不摆）
+    pub prod: Option<&'a str>,
 }
 
 /// 一次渲染的入参（只读，全部由调用方从自家状态搬来）
@@ -123,6 +186,12 @@ pub struct Input<'a> {
     /// 旧栈此段带秒（`TX 已开启 3.4s`），本刀不带秒：秒级刷新要定时 repaint，未接。
     pub in_transaction: bool,
     pub diagnostics: Option<&'a DiagSummary>,
+    /// 磁盘文本格式（编码 + 换行）；`None` = 未命名草稿（两格都不摆）
+    pub format: Option<FileFormat>,
+    /// 选中区域统计；`None` = 无选区（整段不摆，VSCode 同口径）
+    pub selection: Option<SelectionStat>,
+    /// 右段数据徽标（缩进 / 磁盘大小 / 生产标记；见 [`Badges`]）
+    pub badges: Badges<'a>,
 }
 
 /// 状态栏快照
@@ -183,11 +252,7 @@ pub fn build(input: &Input) -> StatusBarModel {
         // 脏点是内容事实，不随权限变色（只读通常也脏不了，真脏了更要看见）
         segments.push(Segment::new(Slot::Left, "未保存", Tone::Warning));
     }
-    if let Some(text) = input.lock.status_text() {
-        // 文案含原因（"只读 · 项目只读模式"）：只给一个灰字等于不回答"为什么打不了字"。
-        // 超大文件例外——只说"只读"，理由交给下面那一段（同一件事不说两遍）
-        segments.push(Segment::new(Slot::Left, text.to_string(), Tone::Muted));
-    }
+    // 只读改在**右段**摆徽标（旧栈口径：锁是"此刻状态"，不是文档身份），见下方右段
     if input.tier != FileTier::Normal {
         // 档位是"为什么有些能力不在"的原因：超大文件连内容都没加载，比只读更重
         segments.push(Segment::new(
@@ -203,6 +268,12 @@ pub fn build(input: &Input) -> StatusBarModel {
         segments.push(
             Segment::new(Slot::Left, dialect.to_string(), Tone::Muted)
                 .with_action(SegmentAction::PickDialect),
+        );
+    }
+    if let Some(prod) = input.badges.prod {
+        // 生产环境标记：旧栈是紧跟方言的危险色 chip（「这个引擎 + 这是生产库」连起来读）
+        segments.push(
+            Segment::new(Slot::Left, prod.to_string(), Tone::Danger).with_chip(),
         );
     }
     if let (Some(document), Some(connection)) = (input.dialect, input.connection_dialect) {
@@ -251,18 +322,69 @@ pub fn build(input: &Input) -> StatusBarModel {
         segments.push(Segment::new(Slot::Center, badge.to_string(), Tone::Success));
     }
 
-    // 右：光标 / 选区 / 语言 / 诊断
+    // 右：数据徽标（纯文字，VSCode 同序）——行列 → 选中 → 缩进 → 编码 → 行尾 → 大小 → 光标数 → 语言 → 诊断
+    //
+    // 只读不再在状态栏出徽标：用户裁决「锁放工具栏右侧，用锁的开关状态表达」，
+    // 状态栏不重复同一个事实（两处都写会让"到底谁说了算"变模糊）。
     if let Some(spot) = input.cursor {
-        segments.push(Segment::new(
-            Slot::Right,
-            format!("行 {}, 列 {}", spot.line, spot.column),
-            Tone::Muted,
-        ));
+        // VSCode 式 `Ln N, Col N`：可点，点开转到行列输入框
+        segments.push(
+            Segment::new(
+                Slot::Right,
+                format!("Ln {}, Col {}", spot.line, spot.column),
+                Tone::Muted,
+            )
+            .with_action(SegmentAction::GotoPosition),
+        );
+    }
+    if let Some(selection) = input.selection {
+        // 无选区不摆（`None`）；文案 = 行数 · 列数 · 字符数，点击弹起止行列
+        segments.push(
+            Segment::new(
+                Slot::Right,
+                format!(
+                    "{} 行 · {} 列 · {} 字符",
+                    selection.lines, selection.longest_line_chars, selection.chars
+                ),
+                Tone::Muted,
+            )
+            .with_action(SegmentAction::SelectionStat),
+        );
+    }
+    if let Some(indent) = input.badges.indent {
+        // 旧栈口径：硬制表符写 `Tab`，空格写 `Spaces: N`；可点换缩进
+        let text = if indent.hard_tabs() {
+            "Tab".to_string()
+        } else {
+            format!("Spaces: {}", indent.tab_size())
+        };
+        segments.push(
+            Segment::new(Slot::Right, text, Tone::Muted).with_action(SegmentAction::PickIndent),
+        );
+    }
+    if let Some(format) = input.format {
+        // 编码与行尾各占一格、都可点（VSCode 同位置：缩进之后、语言之前）
+        segments.push(
+            Segment::new(Slot::Right, format.encoding.label(), Tone::Muted)
+                .with_action(SegmentAction::PickEncoding),
+        );
+        segments.push(
+            Segment::new(Slot::Right, format.newline.label(), Tone::Muted)
+                .with_action(SegmentAction::PickNewline),
+        );
+    }
+    if let Some(disk) = input.badges.disk_bytes {
+        // 外层只显示磁盘大小；点开详情（磁盘大小 / 内存字节数 / 总行数）
+        segments.push(
+            Segment::new(Slot::Right, human_size(disk), Tone::Muted)
+                .with_action(SegmentAction::FileInfo),
+        );
     }
     if input.selections > 1 {
+        // 多光标徽标：真实光标数，单光标不占位
         segments.push(Segment::new(
             Slot::Right,
-            format!("{} 处选区", input.selections),
+            format!("{} 光标", input.selections),
             Tone::Muted,
         ));
     }
@@ -291,9 +413,21 @@ pub fn build(input: &Input) -> StatusBarModel {
     StatusBarModel { segments }
 }
 
+/// 字节数的人读徽标（`512B` / `1.2K` / `3.4M` / `1.0G`；与旧栈 `human_size` 同口径）
+pub fn human_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes}B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1}K", bytes as f32 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1}M", bytes as f32 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1}G", bytes as f32 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
 /// 文档形状在状态栏的展示名
-pub fn shape_label(shape: Shape) -> &'static str {
-    match shape {
+pub fn shape_label(shape: Shape) -> &'static str {    match shape {
         Shape::Single => "单文档",
         Shape::Cells => "单元格",
     }

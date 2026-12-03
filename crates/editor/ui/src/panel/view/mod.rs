@@ -28,6 +28,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
@@ -53,6 +54,12 @@ mod toolbar_chrome;
 /// 1197 行，同理由拆出
 mod dialect;
 
+/// 状态栏三段详情弹层（文件信息 / 转到行列 / 选区详情）——刀 10 的数据面接上交互后拆出
+mod status_dialogs;
+
+/// 缩进的两条"转换"动作（从内容检测 / 换成空格 / 换成制表符）——刀 13 接 VSCode 口径后拆出
+mod indent;
+
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
 /// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
@@ -64,6 +71,12 @@ pub enum HostCommandArgs {
     /// `from` 是点击前的方言（`None` = 尚未定过，由宿主按便携层 / 连接方言补）；
     /// `to` 是用户点的那一项。两个值都带出来，宿主不必回读视图（那里正在可变借用）。
     TranslateTo { from: Option<String>, to: String },
+    /// 状态栏行尾段选了另一项：宿主据此改 `Doc.newline`（磁盘格式是宿主的存储）
+    Newline(editor_model::doc::Newline),
+    /// 状态栏编码段选了一项：`doc.reopen-encoding` 按它重读磁盘，`doc.save-encoding` 按它写盘
+    ///
+    /// 两个 tag 共用这一个参数：语义由 tag 决定，编码只是"这次用哪一档"（`Encoding::ALL` 唯一来源）。
+    Encoding(editor_model::doc::Encoding),
 }
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
@@ -852,16 +865,98 @@ impl EditorView {
 
     /// 走一遍命令出口（与工具栏回调同一个函数：测试可断言"按下会发命令"）
     pub fn fire(&self, tag: &'static str, window: &mut Window, cx: &mut App) {
+        self.fire_args(tag, None, window, cx);
+    }
+
+    /// 走一遍命令出口并带上定向参数（"点哪个候选"要随命令一起带出，不能塞进 tag）
+    fn fire_args(
+        &self,
+        tag: &'static str,
+        args: Option<HostCommandArgs>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if let Some(sink) = &self.sink {
             let command = HostCommand {
                 tag,
-                args: None,
+                args,
                 text: self.text(cx),
                 offsets: self.body.read(cx).cursor_offsets(cx),
                 selection: self.body.read(cx).selection_offsets(cx),
             };
             sink(command, window, cx);
         }
+    }
+
+    /// 状态栏行尾段选了另一项：交宿主改 `Doc.newline`（磁盘格式归宿主存储，UI 不写存储）
+    ///
+    /// 不改内存正文：换行是保存时按 `FileFormat` 归一写盘的属性（VSCode 同口径）。
+    pub fn request_newline(
+        &self,
+        newline: editor_model::doc::Newline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fire_args(
+            "doc.set-newline",
+            Some(HostCommandArgs::Newline(newline)),
+            window,
+            cx,
+        );
+    }
+
+    /// 状态栏编码段选了「用其他编码重新打开」：交宿主按该编码重读磁盘
+    ///
+    /// 重开等于丢弃未保存改动——是否提示由宿主判（脏文档宿主要拒绝或先确认，UI 不猜）。
+    pub fn request_reopen_encoding(
+        &self,
+        encoding: editor_model::doc::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fire_args(
+            "doc.reopen-encoding",
+            Some(HostCommandArgs::Encoding(encoding)),
+            window,
+            cx,
+        );
+    }
+
+    /// 状态栏编码段选了「以其他编码保存」：交宿主按该编码写给磁盘（正文不动）
+    pub fn request_save_encoding(
+        &self,
+        encoding: editor_model::doc::Encoding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.fire_args(
+            "doc.save-encoding",
+            Some(HostCommandArgs::Encoding(encoding)),
+            window,
+            cx,
+        );
+    }
+
+    /// 磁盘格式（编码 + 换行）；`None` = 未命名草稿（状态栏不摆两格）
+    pub fn format(&self) -> Option<editor_model::doc::FileFormat> {
+        self.panel.doc().format()
+    }
+
+    /// 宿主改完磁盘格式后回写面板快照（状态栏编码 / 行尾两格同帧跟着变）
+    pub fn set_doc_format(
+        &mut self,
+        format: editor_model::doc::FileFormat,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel.set_doc_format(format);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+    }
+
+    /// 宿主改写磁盘字节数后回写快照（重开 / 以指定编码保存后文件大小会变）
+    pub fn set_doc_disk_bytes(&mut self, bytes: Option<u64>, cx: &mut Context<Self>) {
+        self.panel.set_doc_disk_bytes(bytes);
+        cx.notify();
     }
 
     /// 本帧工具栏（顺序 / 可见性 / 分组来自面板的布局，文案与判据来自命令表；本层只摆位）
@@ -897,25 +992,36 @@ impl EditorView {
             // 没有执行器时不提通道（"在哪跑"要有执行器才有意义）
             session.backend().map(|_| session.channel()),
             session.schema(),
-            self.user_locked(),
+            // 整个锁快照：按下态 = 任一维锁着（用户裁决：锁的开关状态就是"能不能编辑"）
+            self.panel.lock(),
         )
     }
 
     /// 一格工具栏按钮（点击与键位层走同一条 `handle`：就地能力不被宿主挡在前面）
     ///
+    /// 形态对齐旧栈（删除前提交 `9afa711a^`）：**图标 + tooltip**，small 档；文字留 tooltip，
+    /// 不占横向空间。唯一的例外是「执行」——旧栈 `editor-exec-run` 是 `primary()` 主按钮，
+    /// 这里保持同形（工具栏上要有一眼可见的主操作）。
+    ///
     /// 展开段与折叠段的组首都用它：折叠只改变"摆在哪"，不另立一条点击路径。
     pub(super) fn command_button(entry: &toolbar::Entry, entity: Entity<Self>) -> Button {
         let action = entry.action;
-        Button::new(format!("editor-command-{}", entry.id.as_str()))
-            .label(entry.title)
-            .ghost()
+        let button = Button::new(format!("editor-command-{}", entry.id.as_str()))
+            .small()
+            .icon(entry.icon)
+            .tooltip(entry.title)
             .toggled(entry.toggled)
-            .disabled(!entry.enabled)
-            .on_click(move |_, window, cx| {
-                entity.update(cx, |this, this_cx| {
-                    this.handle(action, window, this_cx);
-                });
-            })
+            .disabled(!entry.enabled);
+        let button = if entry.id.as_str() == "editor.execute" {
+            button.primary()
+        } else {
+            button.ghost()
+        };
+        button.on_click(move |_, window, cx| {
+            entity.update(cx, |this, this_cx| {
+                this.handle(action, window, this_cx);
+            });
+        })
     }
 
     /// 状态栏三段（左 / 中 / 右）摆成 `StatusBar`；装配（`status()`）与逐段渲染都在 `status.rs`，
@@ -925,8 +1031,9 @@ impl EditorView {
         status: &crate::chrome::status_bar::StatusBarModel,
         theme: &Theme,
         entity: Entity<Self>,
+        cx: &App,
     ) -> StatusBar {
-        self.status_bar_parts(status, theme, entity)
+        self.status_bar_parts(status, theme, entity, cx)
     }
 }
 
@@ -945,7 +1052,7 @@ impl Render for EditorView {
         let theme = cx.theme();
         let entity = cx.entity();
 
-        let bar = self.status_bar(&status, theme, entity.clone());
+        let bar = self.status_bar(&status, theme, entity.clone(), cx);
 
         // 正文外壳：分析模式下正文外面套一个单元卡（"单元 1" + 当前语言档名）。
         //

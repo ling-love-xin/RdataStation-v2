@@ -1818,6 +1818,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.text.offset_to_position(offset)
     }
 
+    /// 字节偏移 → 行列（0 基；列按**字符**计，与 [`Self::cursor_position`] 同一口径）
+    ///
+    /// 状态栏的选区统计与「转到行列」要按任意偏移换算行列：
+    /// 内核原先只在光标位置暴露这一个换算，其余调用方只能自己扫行。
+    pub fn position_for_offset(&self, offset: usize) -> Position {
+        self.text.offset_to_position(offset)
+    }
+
     /// Set (0-based) [`Position`] of the cursor.
     ///
     /// This will move the cursor to the specified line and column, and update the selection range.

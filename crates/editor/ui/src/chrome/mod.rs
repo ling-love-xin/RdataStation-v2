@@ -24,6 +24,8 @@ pub mod mode_picker;
 pub mod sql_lineage_graph;
 pub mod sql_panel;
 pub mod status_bar;
+pub mod status_menu;
+pub mod status_pickers;
 pub mod template_picker;
 pub mod toolbar;
 pub mod toolbar_customize;
@@ -35,8 +37,8 @@ pub use executor_picker::{Candidate as ExecCandidate, PickerModel, Row as ExecRo
 pub use lsp_indicator::{CapsSummary, Indicator as LspIndicator};
 pub use menu::{MenuModel, Section};
 pub use status_bar::{
-    CursorSpot, Input as StatusInput, Segment as StatusSegment, SegmentAction, Slot,
-    StatusBarModel, Tone,
+    Badges as StatusBadges, CursorSpot, Input as StatusInput, Segment as StatusSegment,
+    SegmentAction, Slot, StatusBarModel, Tone,
 };
 pub use template_picker::TemplateRow;
 pub use toolbar::{Entry, Group, ToolbarModel};
@@ -51,12 +53,12 @@ pub use toolbar_right::{RightCluster, Slot as RightSlot};
 /// 口径、不是组件默认值；两者不冲突，容器给高不改变组件档位。
 pub const TOOLBAR_HEIGHT: f32 = 2.25;
 
-/// 状态栏容器高（1.625rem = 26px @16px 基准，与 `workbench_shell::ui::CONTROL_HEIGHT_SM` 同值）
+/// 状态栏容器高（1.5rem = 24px @16px 基准；与旧库 `editor::support::ui::EDITOR_STATUS_BAR_HEIGHT` 同值）
 ///
 /// `gpui-kit` 的 `StatusBar` 组件没有固定高度（`py_1` + `text_xs` + `border_t_1`，
-/// `vendor/gpui-component/src/status_bar.rs:94-105`），高由内容自然撑开；这里的 26px
+/// `vendor/gpui-component/src/status_bar.rs:94-113`），高由内容自然撑开；这里的 24px
 /// 是「小控件档」的容器口径，视图用 `rems(STATUS_BAR_HEIGHT)` 显式覆盖时才生效。
-pub const STATUS_BAR_HEIGHT: f32 = 1.625;
+pub const STATUS_BAR_HEIGHT: f32 = 1.5;
 
 /// 工具栏与正文之间的分隔线粗细（物理 1px，不随字号缩放；与 `workbench_shell::ui::HAIRLINE` 同值）
 pub const CHROME_BORDER: Pixels = px(1.);
@@ -96,14 +98,10 @@ pub const TEMPLATE_PICKER_WIDTH: f32 = 18.0;
 /// 内置 6 条 + 用户自建若干：超过就滚动，不让弹层顶到窗口底（与自定义面板同口径）。
 pub const TEMPLATE_PICKER_MAX_HEIGHT: f32 = 24.0;
 
-/// 语言选择面板的最小宽（10rem = 160px @16px 基准）
-///
-/// 只摆档案名一行一个（最长「纯文本」3 字），10rem 已经足够宽；定这个下限是为了让
-/// 弹层不比状态栏里那个触发器窄太多（弹出面板比按钮还窄会像"点错了"）。
-pub const LANGUAGE_PICKER_MIN_WIDTH: f32 = 10.0;
+// 状态栏"选项型"入口（语言 / 方言 / 行尾 / 缩进 / 编码）自刀 13 起统一改走组件库原生
+// `DropdownMenu`（`Button::dropdown_menu_with_anchor(Anchor::BottomLeft, …)`），菜单宽度由
+// `PopupMenu` 按内容自适应，不再逐段手写下限——原先的 `LANGUAGE_PICKER_MIN_WIDTH` /
+// `NEWLINE_PICKER_MIN_WIDTH` / `INDENT_PICKER_MIN_WIDTH` / `ENCODING_PICKER_MIN_WIDTH` 已随之删除。
 
-/// 模式选择面板的最小宽（10rem = 160px @16px 基准；与语言选择器同档）
-///
-/// 只摆三条模式名（最长「通用」2 字）+ 一行尾注，宽度与语言选择器保持一致，
-/// 两个弹层并排出现时不会一大一小。
-pub const MODE_PICKER_MIN_WIDTH: f32 = 10.0;
+// 模式入口自刀 10-补 起改用组件库原生 `DropdownMenu`（旧栈同范式），菜单宽度由组件库
+// 按内容自适应，不再需要自定义下限——原先的 `MODE_PICKER_MIN_WIDTH` 已随之删除。

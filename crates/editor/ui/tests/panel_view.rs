@@ -49,10 +49,11 @@ fn draw(cx: &mut gpui_kit::VisualTestContext) {
     });
 }
 
-/// 宿主推锁（项目锁 / 连接策略）：**面板快照与内核只读位一起翻**，徽标说出原因。
+/// 宿主推锁（项目锁 / 连接策略）：**面板快照与内核只读位一起翻**，原因落在工具栏锁的 tooltip。
 ///
 /// 这条要的是"不重开文档也能变"：只翻快照不翻内核，状态栏写着"只读"、正文照样能敲，
-/// 是最糟的一种不一致。
+/// 是最糟的一种不一致。用户裁决「锁只放工具栏右侧、状态栏不重复只读事实」，
+/// 所以原因的断言点在右簇（不可点时的 tooltip），不在状态栏文案。
 #[gpui_kit::test]
 fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -63,11 +64,11 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
 
     cx.update(|_window, cx| {
         assert!(!view.read(cx).body().read(cx).read_only(), "初始可编辑");
-        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
-        assert!(!left.contains("只读"), "可编辑时不摆只读徽标：{left}");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        assert!(!right.contains("只读"), "可编辑时不摆只读徽标：{right}");
     });
 
-    // 上锁（项目维度）→ 内核立刻不可编辑，徽标带原因
+    // 上锁（项目维度）→ 内核立刻不可编辑，工具栏锁按下且不可点（tooltip 给原因）
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE.with_project(true), cx));
     });
@@ -77,8 +78,16 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
             view.read(cx).body().read(cx).read_only(),
             "只读位必须落到内核，否则正文还能敲字"
         );
-        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
-        assert!(left.contains("只读 · 项目只读模式"), "徽标要说原因：{left}");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        assert!(!right.contains("只读"), "状态栏不重复只读事实：{right}");
+        let cluster = view.read(cx).right_cluster();
+        assert!(cluster.locked(), "项目锁 → 锁按钮按下");
+        assert!(!cluster.lock_clickable(), "项目锁不是用户能解的，按钮必须置灰");
+        assert!(
+            cluster.lock_tooltip().contains("项目只读模式"),
+            "tooltip 要说清是哪一维锁着：{}",
+            cluster.lock_tooltip()
+        );
     });
 
     // 解锁 → 同一份视图立刻恢复（"关了项目还打不了字"由这一条挡住）
@@ -88,8 +97,9 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     draw(&mut cx);
     cx.update(|_window, cx| {
         assert!(!view.read(cx).body().read(cx).read_only(), "解锁后正文恢复可编辑");
-        let left = view.read(cx).status(cx).text_for(Slot::Left).expect("左段");
-        assert!(!left.contains("只读"), "徽标随解锁撤掉：{left}");
+        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        assert!(!right.contains("只读"), "徽标随解锁撤掉：{right}");
+        assert!(!view.read(cx).right_cluster().locked(), "锁按钮随解锁抬起");
     });
 }
 
@@ -397,10 +407,15 @@ fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
         // 内核的值由 `Render` 每帧写入（0.10.0 的 `Input::render` 会覆盖内核只读位），
         // 所以断言点必须在出帧之后——正是本用例的价值：只在内核上设值是不够的。
         assert!(!body.state().read(cx).is_editable(), "只读位必须落到内核");
+        // 用户裁决：只读事实只在工具栏锁上表达，状态栏不重复（两处都写会模糊"谁说了算"）
         let status = v.status(cx);
         assert!(
-            status.text_for(Slot::Left).unwrap_or_default().contains("只读"),
-            "只读文档的状态栏必须明示"
+            !status.text_for(Slot::Right).unwrap_or_default().contains("只读"),
+            "只读文档的状态栏不得再摆只读徽标"
+        );
+        assert!(
+            v.right_cluster().locked(),
+            "只读文档的工具栏锁必须按下（唯一的只读事实来源）"
         );
     });
 }
@@ -457,7 +472,7 @@ fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppC
         );
         // 状态栏读的是内核同一份行列（界面按 1 基显示）
         let right = view.status(cx).text_for(Slot::Right).unwrap_or_default();
-        assert!(right.contains("行 201, 列 1"), "状态栏要显示内核行列：{right}");
+        assert!(right.contains("Ln 201, Col 1"), "状态栏要显示内核行列：{right}");
     });
 }
 

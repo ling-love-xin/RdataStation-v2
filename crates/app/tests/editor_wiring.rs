@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use rds_app::editor_wiring::{assert_table_consistent, describe, plan, Builder, Slot, TABLE};
 use editor_model::contract::svc::{
-    ColumnInfo, ConnectionInfo, EnvInfo, HistoryEntry, KernelInfo, TableInfo,
+    ColumnInfo, ConnectionInfo, EnvInfo, HistoryEntry, KernelInfo, LoadedText, TableInfo,
 };
 use editor_model::contract::ContractError;
+use editor_model::doc::FileFormat;
 
 use editor_model::contract::svc::{
     ConnectionPort, EnvPort, FilePort, HistoryPort, KernelPort, MetadataPort, ProjectPort,
@@ -41,10 +42,13 @@ impl MetadataPort for FakeMetadata {
 
 struct FakeFile;
 impl FilePort for FakeFile {
-    fn read(&self, _path: &str) -> Result<String, ContractError> {
-        Ok(String::new())
+    fn read(&self, _path: &str) -> Result<LoadedText, ContractError> {
+        Ok(LoadedText {
+            text: String::new(),
+            format: FileFormat::default(),
+        })
     }
-    fn write(&self, _path: &str, _text: &str) -> Result<(), ContractError> {
+    fn write(&self, _path: &str, _text: &str, _format: FileFormat) -> Result<(), ContractError> {
         Ok(())
     }
     fn size(&self, _path: &str) -> Result<u64, ContractError> {

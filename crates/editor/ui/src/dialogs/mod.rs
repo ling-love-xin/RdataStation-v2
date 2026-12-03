@@ -5,8 +5,14 @@
 
 pub mod bookmark_note;
 pub mod export_result;
+pub mod file_info;
 pub mod function_manual;
+pub mod position;
+pub mod selection;
 
 pub use bookmark_note::{Note as BookmarkNote, Problem as NoteProblem};
 pub use export_result::{default_file_name, Export, Format, Invalid as ExportInvalid};
+pub use file_info::Info as FileInfo;
 pub use function_manual::{build as build_manual, Entry as FunctionEntry, Manual};
+pub use position::{Goto, Problem as GotoProblem};
+pub use selection::rows as selection_rows;

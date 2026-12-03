@@ -7,26 +7,43 @@ use std::path::PathBuf;
 use crate::ids::DocumentId;
 
 /// 磁盘编码（只做标签；真正的字节 ↔ Unicode 转码在 `editor-services::fs::encoding`）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// 候选集对齐 VSCode 的常用档：UTF-8 / UTF-8 BOM / GBK / UTF-16 LE / UTF-16 BE。
+/// 这五个是状态栏编码选择器与 `Reopen with Encoding` / `Save with Encoding` 的全部候选
+/// （[`Encoding::ALL`] 是唯一顺序来源，界面不要另排一套）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Encoding {
     #[default]
     Utf8,
     Utf8Bom,
     Gbk,
+    Utf16Le,
+    Utf16Be,
 }
 
 impl Encoding {
+    /// 编码选择器的候选顺序（VSCode 常见集）
+    pub const ALL: [Encoding; 5] = [
+        Encoding::Utf8,
+        Encoding::Utf8Bom,
+        Encoding::Gbk,
+        Encoding::Utf16Le,
+        Encoding::Utf16Be,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Encoding::Utf8 => "UTF-8",
             Encoding::Utf8Bom => "UTF-8 BOM",
             Encoding::Gbk => "GBK",
+            Encoding::Utf16Le => "UTF-16 LE",
+            Encoding::Utf16Be => "UTF-16 BE",
         }
     }
 }
 
 /// 换行风格
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Newline {
     #[default]
     Lf,
@@ -34,11 +51,47 @@ pub enum Newline {
 }
 
 impl Newline {
+    /// 候选顺序（状态栏行尾选择器与 Reopen / Save 两组动作共用）
+    pub const ALL: [Newline; 2] = [Newline::Lf, Newline::Crlf];
+
     pub fn label(self) -> &'static str {
         match self {
             Newline::Lf => "LF",
             Newline::Crlf => "CRLF",
         }
+    }
+}
+
+/// 磁盘文本格式 = 编码 + 换行
+///
+/// 这是"这份文件在磁盘上长什么样"的唯一组合值：读盘时由 `FilePort` 识别、打开时写进
+/// [`Doc`]，保存时按它回写。`Default`（UTF-8 / LF）只用于**未知**场合（未命名草稿、
+/// 超大文件没读内容），不许拿它冒充"已识别的格式"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FileFormat {
+    pub encoding: Encoding,
+    pub newline: Newline,
+}
+
+impl FileFormat {
+    pub const fn new(encoding: Encoding, newline: Newline) -> Self {
+        Self { encoding, newline }
+    }
+
+    pub const fn with_encoding(self, encoding: Encoding) -> Self {
+        Self {
+            encoding,
+            ..self
+        }
+    }
+
+    pub const fn with_newline(self, newline: Newline) -> Self {
+        Self { newline, ..self }
+    }
+
+    /// 状态栏/提示里的人读文案（`UTF-8 · CRLF`）
+    pub fn label(self) -> String {
+        format!("{} · {}", self.encoding.label(), self.newline.label())
     }
 }
 
@@ -54,6 +107,9 @@ pub struct Doc {
     path: Option<PathBuf>,
     encoding: Encoding,
     newline: Newline,
+    /// 磁盘上的字节数（打开时 `FilePort::size` 的值；存盘后刷新）。
+    /// `None` = 还没有路径 / 没取过（未命名草稿），**不许**拿内存文本长度冒充。
+    disk_bytes: Option<u64>,
     rev: u64,
     saved_rev: u64,
 }
@@ -65,6 +121,7 @@ impl Doc {
             path,
             encoding: Encoding::default(),
             newline: Newline::default(),
+            disk_bytes: None,
             rev: 0,
             saved_rev: 0,
         }
@@ -84,6 +141,24 @@ impl Doc {
 
     pub fn newline(&self) -> Newline {
         self.newline
+    }
+
+    /// 磁盘格式（编码 + 换行）；读盘识别结果在打开时写进来
+    pub fn format(&self) -> FileFormat {
+        FileFormat {
+            encoding: self.encoding,
+            newline: self.newline,
+        }
+    }
+
+    /// 磁盘字节数（`None` = 未命名草稿或没取过）
+    pub fn disk_bytes(&self) -> Option<u64> {
+        self.disk_bytes
+    }
+
+    /// 刷新磁盘字节数（打开 / 存盘 / 重载之后由宿主回写）
+    pub fn set_disk_bytes(&mut self, bytes: Option<u64>) {
+        self.disk_bytes = bytes;
     }
 
     pub fn rev(&self) -> u64 {
@@ -122,5 +197,11 @@ impl Doc {
 
     pub fn set_newline(&mut self, newline: Newline) {
         self.newline = newline;
+    }
+
+    /// 整体替换磁盘格式（打开/重开/另存为时一次写全，避免 encoding 与 newline 半更新）
+    pub fn set_format(&mut self, format: FileFormat) {
+        self.encoding = format.encoding;
+        self.newline = format.newline;
     }
 }

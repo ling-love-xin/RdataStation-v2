@@ -104,7 +104,7 @@ fn the_mode_picker_is_drawn_in_the_toolbar_prefix_and_the_status_bar_stays_clean
         "工具栏最左固定前置区必须真画出来"
     );
     assert!(
-        cx.debug_bounds("editor-mode").is_some(),
+        cx.debug_bounds("editor-mode-indicator").is_some(),
         "模式下拉的触发器必须画在工具栏前置区（有按钮模型不等于有人画控件）"
     );
 }

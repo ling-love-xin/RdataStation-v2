@@ -9,6 +9,7 @@
 // 文件头禁止空壳），所以本轮只把"现在在哪跑"说清楚，等会话层接好再把同一格升级成下拉。
 
 use editor_model::channel::ExecChannel;
+use editor_model::readonly::ReadOnly;
 use editor_model::session::ExecTarget;
 
 /// 右对齐簇里的一格（文字 + 悬停提示）
@@ -37,8 +38,11 @@ impl Slot {
 pub struct RightCluster {
     channel: Option<Slot>,
     connection: Option<Slot>,
-    /// roLock 是否按下（= 用户手动只读）
-    user_lock: bool,
+    /// 只读锁四维快照（按下态 = 任一维锁着）
+    lock: ReadOnly,
+    /// 锁按钮能不能点：只有"全部放行"或"仅 user 一维"时可点；
+    /// 项目 / 过大 / 查看态 / 连接任一维锁着时点它不会解锁，按钮置灰
+    lock_clickable: bool,
 }
 
 impl RightCluster {
@@ -50,16 +54,33 @@ impl RightCluster {
         self.connection.as_ref()
     }
 
+    /// 锁的按下态（用户手动只读这一维）
     pub fn user_lock(&self) -> bool {
-        self.user_lock
+        self.lock.user
     }
 
-    /// 只读开关的悬停提示（按下态 / 可编辑态各一句）
-    pub fn lock_tooltip(&self) -> &'static str {
-        if self.user_lock {
-            "只读（点击切回编辑）"
+    /// 锁的按下态（任一维锁着 → 按下、图标闭合；全部放行才抬起）
+    pub fn locked(&self) -> bool {
+        !self.lock.can_edit()
+    }
+
+    pub fn lock_clickable(&self) -> bool {
+        self.lock_clickable
+    }
+
+    /// 只读开关的悬停提示：不可点时给原因（用户裁决不需要状态栏重复原因，原因放这里），
+    /// 可点时说明点击后果
+    pub fn lock_tooltip(&self) -> String {
+        if !self.lock_clickable {
+            return match self.lock.status_text() {
+                Some(reason) => format!("{reason}（由文档状态锁定，无法切换）"),
+                None => "只读（无法切换）".to_string(),
+            };
+        }
+        if self.locked() {
+            "只读（点击切回编辑）".to_string()
         } else {
-            "编辑（点击切换为只读）"
+            "编辑（点击切换为只读）".to_string()
         }
     }
 }
@@ -69,12 +90,12 @@ impl RightCluster {
 /// - `exec`：当前绑定的执行目标（`None` = 只读会话，通道与连接两格都不摆）；
 /// - `channel`：执行通道（与 `exec` 同时在场才显示——没有执行器时"在哪跑"无从谈起）；
 /// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时不拼进连接格）；
-/// - `user_lock`：用户是否手动只读。
+/// - `lock`：只读锁四维快照（按钮按下态与能否点都由它决定）。
 pub fn build(
     exec: Option<&ExecTarget>,
     channel: Option<ExecChannel>,
     schema: Option<&str>,
-    user_lock: bool,
+    lock: ReadOnly,
 ) -> RightCluster {
     // 空白串当没绑：免得拼出 `连接 conn-1 · ` 这种尾巴。上游 `SessionView::with_schema`
     // 已做归一，这里是纯函数自护——模型层不该依赖调用方守规矩。
@@ -95,9 +116,12 @@ pub fn build(
         };
         Slot::new(text.clone(), format!("当前连接：{text}"))
     });
+    // 可点条件：除 user 外四维全放行（否则点它解不了锁，只会误导）
+    let lock_clickable = !(lock.project || lock.too_large || lock.view_only || lock.connection);
     RightCluster {
         channel: channel_slot,
         connection: connection_slot,
-        user_lock,
+        lock,
+        lock_clickable,
     }
 }

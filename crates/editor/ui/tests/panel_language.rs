@@ -53,13 +53,17 @@ fn the_language_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppCon
             Some(SegmentAction::PickLanguage),
             "语言段必须标成可点（否则刀 3 的入口又退回成纯文字）"
         );
-        // 反证：同一槽里的光标段不该被顺手标成可点
+        // 反证：行列段只承载"转到行列"，不得被顺手说成换语言
         let cursor = model
             .segments()
             .iter()
-            .find(|segment| segment.slot == Slot::Right && segment.text.starts_with("行 "))
+            .find(|segment| segment.slot == Slot::Right && segment.text.starts_with("Ln "))
             .expect("光标段在右段第一位");
-        assert_eq!(cursor.action, None, "只有语言段可点");
+        assert_eq!(
+            cursor.action,
+            Some(SegmentAction::GotoPosition),
+            "行列段只可点开转到行列，不是语言入口"
+        );
     });
 
     assert!(
