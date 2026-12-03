@@ -901,7 +901,7 @@ SQL / 分析模式 → tree-sitter；任意文件都能看 → syntect 兜底，
 | 正文 | `ui/src/body/mod.rs` | `hidden_set: HiddenSet`（唯一权威）；`set_hidden_set(set, cx)`（集空 → `clear` 内核集合，非空 → 懒建 + 刷区间）；`hidden_counts` / `first_hidden(kind)`；`refresh_invisible` 走 `ranges_of(text, set)`；三处（`InputEvent::Change` / `set_text` / `replace_text`）仍重算 |
 | 视图 | `ui/src/panel/view/invisibles.rs` | `set_hidden_kind(kind,on)` / `set_all_hidden(on)`（只动八档，空白那行是另一个开关）/ `hidden_counts` / `locate_hidden(kind) -> bool`（选中第一处；**不做**下一处循环——那要再记游标，用户没提） |
 | 状态栏 | `ui/src/chrome/status_bar.rs` | `Invisibles { whitespace: bool, hidden: HiddenSet }`；`label()` 六态（`不可见` / `· 空白` / `· 隐藏` / `· 全部` / `· 隐藏 n/8` / `· 空白 + 隐藏 n/8`）。文案只给 a11y 与测试读，**表面是一枚图标**（`IconName::Eye` 有任一项开着 / `EyeOff` 全关） |
-| 弹层 | `ui/src/chrome/invisibles_panel.rs`（新） | 标题 + 一句说明 + 定位输入框 + 结果提示 + `Separator` + 九行（`Switch` 逐行）+ 底部「全部开启 / 全部关闭」。定位接受三种输入：单个不可见字符（`kind_of`）、类名、码位文本（`U+200B`） |
+| 弹层 | `ui/src/chrome/invisibles_panel.rs`（新） | 标题 + 一句说明 + 定位输入框 + 结果提示 + `Separator` + 九行（`Switch` 逐行）+ 底部「全部开启 / 全部关闭」（这两钮**连空白那行一起**开/关，语义是"全都标出来 / 全都别标"；逐行开关只影响自己那行） |。定位接受三种输入：单个不可见字符（`kind_of`）、类名、码位文本（`U+200B`） |
 | 触发器 | `ui/src/chrome/status_popup.rs` | 新增 `panel_trigger_button(id, trigger, open, on_open_change, content)`：与 `panel_trigger` 同锚同开合，只是按钮表面由调用方给（图标入口） |
 
 **③ 缩进宽度可自定义（同批需求，一并落）**
