@@ -578,6 +578,11 @@ pub struct ColumnNode {
     /// 距离输出列几跳（0 = 输出列本身）
     pub depth: usize,
     pub kind: ColumnNodeKind,
+    /// 该节点在 AST 里的原始表达式（生成 SQL 文本）。上游 `LineageNode::expression` 一直有，
+    /// 之前在这一层被丢掉；界面拿它显示「这个字段是怎么算出来的」
+    pub expression: Option<String>,
+    /// 投影别名（`SUM(x) AS total` 的 `total`）；根节点的 `name` 通常就是别名
+    pub alias: Option<String>,
 }
 
 /// 一条有向边：`from` 依赖 `to`（`from` 更靠近输出列，`to` 更靠近源头）
@@ -669,7 +674,7 @@ pub fn column_lineage_with(
     catalog: &dyn TableCatalog,
 ) -> Result<ColumnLineage, String> {
     let graph = lineage_graph_with(sql, dialect, column, catalog)?;
-    let mut lineage = structured_lineage(&graph.node, column);
+    let mut lineage = structured_lineage(&graph.node, column, to_inner_dialect(dialect));
     // 归一失败不影响图本身：作用域分析挂了（语法半截）就保留上游给的裸名
     if let Ok(scope) = scope_report(sql, dialect) {
         normalize_sources(&mut lineage, &scope, catalog);
@@ -677,17 +682,22 @@ pub fn column_lineage_with(
     Ok(lineage)
 }
 
-fn structured_lineage(root: &LineageNode, column: &str) -> ColumnLineage {
+fn structured_lineage(root: &LineageNode, column: &str, dialect: Dialect) -> ColumnLineage {
     let mut out = ColumnLineage {
         column: column.to_string(),
         nodes: Vec::new(),
         edges: Vec::new(),
     };
-    walk_lineage(root, None, &mut out);
+    walk_lineage(root, None, dialect, &mut out);
     out
 }
 
-fn walk_lineage(node: &LineageNode, parent: Option<usize>, out: &mut ColumnLineage) {
+fn walk_lineage(
+    node: &LineageNode,
+    parent: Option<usize>,
+    dialect: Dialect,
+    out: &mut ColumnLineage,
+) {
     let index = out.nodes.len();
     let kind = match parent {
         // 根永远是输出列：它的 `source_name` 可能指向子查询，但语义仍是"被查的那一列"
@@ -704,6 +714,11 @@ fn walk_lineage(node: &LineageNode, parent: Option<usize>, out: &mut ColumnLinea
         derived: false,
         depth: node.depth,
         kind,
+        expression: node
+            .expression
+            .as_ref()
+            .map(|expr| generate(&Statement::Expression(expr.clone()), dialect)),
+        alias: node.alias.clone(),
     });
     if let Some(parent) = parent {
         out.edges.push(ColumnEdge {
@@ -712,7 +727,7 @@ fn walk_lineage(node: &LineageNode, parent: Option<usize>, out: &mut ColumnLinea
         });
     }
     for child in &node.downstream {
-        walk_lineage(child, Some(index), out);
+        walk_lineage(child, Some(index), dialect, out);
     }
 }
 

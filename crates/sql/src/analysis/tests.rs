@@ -454,6 +454,41 @@ fn a_bare_table_name_stays_bare_without_a_catalog() {
     );
 }
 
+/// 投影表达式与别名：上游 `LineageNode::expression` 一直有，之前在这一层被丢掉
+///
+/// 界面靠它显示「这个字段是怎么算出来的」（原型里的字段行第二列）。
+#[test]
+fn the_output_node_keeps_its_projection_expression() {
+    let lineage = column_lineage(
+        "SELECT CASE WHEN a > 1 THEN 'hi' ELSE 'lo' END AS band FROM t",
+        SqlDialect::Duckdb,
+        "band",
+        &[],
+    )
+    .expect("应可解析");
+
+    let root = &lineage.nodes[0];
+    assert_eq!(root.kind, ColumnNodeKind::Output);
+    assert_eq!(root.alias.as_deref(), Some("band"), "别名要留下");
+    let expression = root
+        .expression
+        .as_deref()
+        .expect("输出列应带表达式文本");
+    assert!(expression.starts_with("CASE WHEN"), "实际: {expression}");
+    assert!(expression.ends_with("END"), "实际: {expression}");
+}
+
+/// 没有 `AS` 的投影不带别名，别把列名当别名复制一份
+#[test]
+fn a_plain_column_projection_has_no_alias() {
+    let lineage =
+        column_lineage("SELECT t.a FROM t", SqlDialect::Duckdb, "a", &[]).expect("应可解析");
+    let root = &lineage.nodes[0];
+    assert_eq!(root.name, "a");
+    assert!(root.alias.is_none(), "没有 AS 就没有别名");
+    assert_eq!(root.expression.as_deref(), Some("t.a"), "裸列也要留表达式文本");
+}
+
 /// CTE / 子查询来源只打 `derived` 标记，绝不冒充基表名
 #[test]
 fn a_derived_source_is_marked_instead_of_renamed() {
@@ -466,6 +501,8 @@ fn a_derived_source_is_marked_instead_of_renamed() {
                 derived: false,
                 depth: 0,
                 kind: ColumnNodeKind::Output,
+                expression: None,
+                alias: None,
             },
             ColumnNode {
                 name: "v".to_string(),
@@ -473,6 +510,8 @@ fn a_derived_source_is_marked_instead_of_renamed() {
                 derived: false,
                 depth: 1,
                 kind: ColumnNodeKind::Source,
+                expression: None,
+                alias: None,
             },
         ],
         edges: vec![ColumnEdge { from: 0, to: 1 }],

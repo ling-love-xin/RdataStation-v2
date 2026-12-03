@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>血缘 · 卡片视图原型</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23111317'/%3E%3Cpath d='M7 8h3v3H7zM14 8h3v3h-3zM10.5 12.5h3v3h-3z' fill='%237aa2f7'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0c0e11;
+  --stage:#0f1216;
+  --panel:#14171c;
+  --panel-2:#171b21;
+  --line:#242a33;
+  --line-strong:#313945;
+  --fg:#e7eaef;
+  --fg-2:#b6bec9;
+  --muted:#7f8894;
+  --muted-2:#5d6673;
+  --accent:#7aa2f7;
+  --accent-2:#5b86e0;
+  --ok:#7fd1a0;
+  --warn:#e0b062;
+  --danger:#e07a7a;
+  --mono:"Cascadia Mono","Consolas","JetBrains Mono",ui-monospace,monospace;
+  --ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  --r:6px;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--fg);font-family:var(--ui);
+  font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.app{height:100%;display:flex;flex-direction:column;min-width:0}
+
+/* ── 标题栏 ───────────────────────────────────────────── */
+.bar{
+  display:flex;align-items:center;gap:10px;padding:0 12px;height:40px;
+  background:var(--panel);border-bottom:1px solid var(--line);flex:none;
+}
+.bar .dot{width:8px;height:8px;border-radius:2px;background:var(--accent)}
+.bar h1{font-size:13px;font-weight:600;margin:0;letter-spacing:.2px}
+.bar .sep{width:1px;height:14px;background:var(--line-strong)}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:4px;
+  background:var(--panel-2);border:1px solid var(--line);color:var(--fg-2);font-size:12px;
+}
+.chip.cte{color:var(--accent);border-color:rgba(122,162,247,.35);background:rgba(122,162,247,.08)}
+.chip.warn{color:var(--warn);border-color:rgba(224,176,98,.35);background:rgba(224,176,98,.08)}
+.bar .grow{flex:1}
+.icon-btn{
+  width:26px;height:26px;border-radius:4px;display:grid;place-items:center;color:var(--muted);
+}
+.icon-btn:hover{background:var(--panel-2);color:var(--fg)}
+
+/* ── 工具行 ────────────────────────────────────────────── */
+.tools{
+  display:flex;align-items:center;gap:8px;padding:7px 12px;flex:none;
+  background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap;
+}
+.select{
+  display:inline-flex;align-items:center;gap:8px;height:26px;padding:0 8px;border-radius:4px;
+  background:var(--stage);border:1px solid var(--line-strong);color:var(--fg-2);font-size:12px;
+}
+.select b{font-weight:500;color:var(--fg)}
+.select .caret{color:var(--muted);font-size:10px}
+.hint{color:var(--muted);font-size:12px}
+.tools .grow{flex:1}
+.ghost{
+  height:26px;padding:0 10px;border-radius:4px;border:1px solid var(--line-strong);
+  color:var(--fg-2);font-size:12px;background:var(--stage);
+}
+.ghost:hover{background:var(--panel-2);color:var(--fg)}
+.ghost.on{background:rgba(122,162,247,.12);border-color:rgba(122,162,247,.4);color:var(--accent)}
+
+/* ── 画布 ─────────────────────────────────────────────── */
+.stage{flex:1;min-height:0;overflow:auto;background:
+  radial-gradient(circle at 1px 1px, rgba(255,255,255,.045) 1px, transparent 0) 0 0/22px 22px,
+  var(--stage);}
+.wrap{position:relative;display:inline-flex;gap:0;padding:28px 32px;min-width:100%;min-height:100%;align-items:center}
+#wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+.col{display:flex;flex-direction:column;gap:14px;justify-content:center;min-height:0}
+.col + .col{margin-left:104px}
+
+.card{
+  width:264px;border:1px solid var(--line-strong);border-radius:var(--r);background:var(--panel);
+  box-shadow:0 1px 0 rgba(255,255,255,.03) inset;
+}
+.card.cte{border-color:rgba(122,162,247,.45)}
+.card.virtual{border-style:dashed;border-color:var(--line-strong);background:rgba(20,23,28,.75)}
+.card-head{
+  display:flex;align-items:center;gap:8px;height:36px;padding:0 9px;width:100%;
+  border-bottom:1px solid transparent;text-align:left;
+}
+.card.open .card-head{border-bottom-color:var(--line)}
+.card-head:hover{background:rgba(255,255,255,.025);border-radius:var(--r) var(--r) 0 0}
+.card-head .caret{color:var(--muted-2);font-size:9px;width:9px;transition:transform .12s}
+.card.open .card-head .caret{transform:rotate(90deg)}
+.card-head .name{font-family:var(--mono);font-size:12.5px;color:var(--fg);flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card-head .tag{font-size:10.5px;padding:1px 5px;border-radius:3px;flex:none}
+.tag.table{color:var(--ok);background:rgba(127,209,160,.1)}
+.tag.cte{color:var(--accent);background:rgba(122,162,247,.12)}
+.tag.virtual{color:var(--muted);background:rgba(255,255,255,.05)}
+.count{color:var(--muted);font-size:11px;flex:none;font-variant-numeric:tabular-nums}
+
+.rows{display:none}
+.card.open .rows{display:block}
+.row{
+  display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:4px 9px 5px;
+  border-top:1px solid rgba(255,255,255,.035);cursor:pointer;position:relative;
+}
+.row:first-child{border-top:0}
+.row:hover{background:rgba(255,255,255,.03)}
+.row.dim{opacity:.34}
+.row .fname{font-family:var(--mono);font-size:12px;color:var(--fg);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.row .ftype{font-size:10.5px;color:var(--muted-2);font-family:var(--mono)}
+.row .fexpr{grid-column:1 / -1;font-family:var(--mono);font-size:10.5px;color:var(--muted);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .fexpr .kw{color:var(--accent-2)}
+.row .src{grid-column:1 / -1;display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted)}
+.row .src b{font-weight:400;font-family:var(--mono);color:var(--fg-2)}
+.row.sel{background:rgba(122,162,247,.1)}
+.row.sel::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--accent)}
+.edge-mark{color:var(--muted-2);font-size:10px;border:1px dashed var(--line-strong);
+  border-radius:3px;padding:0 4px;line-height:14px}
+.edge-mark.bad{color:var(--warn);border-color:rgba(224,176,98,.4)}
+.dup{color:var(--accent);font-size:10px}
+
+/* ── 状态栏 ───────────────────────────────────────────── */
+.status{
+  flex:none;display:flex;align-items:center;gap:10px;height:32px;padding:0 12px;
+  background:var(--panel);border-top:1px solid var(--line);color:var(--muted);font-size:11.5px;
+  overflow:hidden;white-space:nowrap;
+}
+.status .k{color:var(--fg-2)}
+.status .diag{display:inline-flex;align-items:center;gap:5px}
+.status .diag i{width:5px;height:5px;border-radius:50%;background:var(--warn);display:inline-block}
+.status .diag.mute i{background:var(--muted-2)}
+.status .grow{flex:1}
+
+/* ── 字段详情浮层 ─────────────────────────────────────── */
+.detail{
+  position:fixed;right:16px;bottom:44px;width:330px;background:var(--panel);
+  border:1px solid var(--line-strong);border-radius:var(--r);box-shadow:0 10px 30px rgba(0,0,0,.45);
+  display:none;z-index:5;
+}
+.detail.on{display:block}
+.detail header{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.detail header .t{font-family:var(--mono);font-size:12.5px;flex:1;overflow:hidden;text-overflow:ellipsis}
+.detail .body{padding:10px;display:grid;gap:8px}
+.kv{display:grid;grid-template-columns:60px 1fr;gap:8px;font-size:11.5px}
+.kv .k{color:var(--muted)}
+.kv .v{color:var(--fg-2);font-family:var(--mono);word-break:break-word;font-size:11px;line-height:1.5}
+.kv .v.plain{font-family:var(--ui);color:var(--muted)}
+
+@media (max-width:900px){
+  .col + .col{margin-left:56px}
+  .card{width:228px}
+  .detail{left:12px;right:12px;width:auto}
+  .status .hide-sm{display:none}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <span class="dot" aria-hidden="true"></span>
+    <h1>血缘</h1>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="chip">文档</span>
+    <span class="chip">2 个 CTE</span>
+    <span class="chip">3 张源表</span>
+    <span class="chip warn">1 处无上游</span>
+    <span class="grow"></span>
+    <button class="icon-btn" id="btn-open-all" title="全部展开">⌄</button>
+    <button class="icon-btn" id="btn-close-all" title="全部收起">⌃</button>
+    <button class="icon-btn" id="btn-close-dialog" title="关闭">✕</button>
+  </header>
+
+  <div class="tools">
+    <button class="select" id="stmt-picker">
+      <span>语句 <b>1 / 1</b></span>
+      <span class="caret">▾</span>
+    </button>
+    <span class="hint">点卡片头展开字段 · 点字段看它的链路</span>
+    <span class="grow"></span>
+    <button class="ghost" id="btn-pressure">压力视图：300 字段</button>
+    <button class="ghost" id="btn-sort">按来源排序</button>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="wrap" id="wrap">
+      <svg id="wires" aria-hidden="true"></svg>
+      <!-- 列与卡片由 JS 渲染 -->
+    </div>
+  </div>
+
+  <footer class="status">
+    <span class="diag"><i></i><span class="k">cs.meta</span> 不在 customer_sales 的投影里</span>
+    <span class="diag mute hide-sm"><i></i>标量子查询无上游节点</span>
+    <span class="diag mute hide-sm"><i></i>链在 CTE 边界止步（未穿透）</span>
+    <span class="diag mute hide-sm"><i></i>类型要连库才有，这里空着</span>
+    <span class="grow"></span>
+    <span class="hide-sm">5 张来源 · 6 条表级边 · 9 个输出字段</span>
+  </footer>
+</div>
+
+<div class="detail" id="detail">
+  <header>
+    <span class="t" id="d-name">—</span>
+    <span class="tag cte" id="d-tag">CTE</span>
+  </header>
+  <div class="body">
+    <div class="kv"><span class="k">表达式</span><span class="v" id="d-expr">—</span></div>
+    <div class="kv"><span class="k">来源</span><span class="v" id="d-src">—</span></div>
+    <div class="kv"><span class="k">上游</span><span class="v" id="d-up">—</span></div>
+    <div class="kv"><span class="k">口径</span><span class="v plain" id="d-note">—</span></div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   数据：全部取自 rds-sql 对用户那条 SQL 的实际输出
+   （crates/sql/examples/dump_lineage 跑出来的 expression / source）
+   ============================================================ */
+const CARDS = [
+  {
+    id:'customers', name:'customers', tag:'table', label:'基表', col:0, open:false,
+    fields:[
+      {n:'customer_id', t:'—', e:'', s:'customers'},
+      {n:'name', t:'—', e:'', s:'customers'},
+      {n:'region', t:'—', e:'', s:'customers'},
+      {n:'is_active', t:'—', e:'', s:'customers'},
+      {n:'meta', t:'—', e:'', s:'customers'}
+    ]
+  },
+  {
+    id:'sales', name:'sales', tag:'table', label:'基表', col:0, open:false,
+    fields:[
+      {n:'customer_id', t:'—', e:'', s:'sales'},
+      {n:'order_date', t:'—', e:'', s:'sales'},
+      {n:'amount', t:'—', e:'', s:'sales'},
+      {n:'tags', t:'—', e:'', s:'sales'}
+    ]
+  },
+  {
+    id:'customer_sales', name:'customer_sales', tag:'cte', label:'CTE', col:1, open:false,
+    fields:[
+      {n:'customer_id', t:'—', e:'c.customer_id', s:'customers.c'},
+      {n:'customer_name', t:'—', e:'c.name', s:'customers.c'},
+      {n:'region', t:'—', e:'c.region', s:'customers.c'},
+      {n:'order_date', t:'—', e:'s.order_date', s:'sales.s'},
+      {n:'amount', t:'—', e:'s.amount', s:'sales.s'},
+      {n:'tags', t:'—', e:'s.tags', s:'sales.s'},
+      {n:'month_accum', t:'—',
+        e:"SUM(s.amount) OVER (PARTITION BY c.customer_id, DATE_TRUNC('month', s.order_date) ORDER BY s.order_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+        s:'窗口 · 累计'},
+      {n:'rn', t:'—', e:'ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY s.order_date DESC)', s:'窗口 · 序号'}
+    ]
+  },
+  {
+    id:'region_rank', name:'region_rank', tag:'cte', label:'CTE', col:2, open:false,
+    fields:[
+      {n:'region', t:'—', e:'region', s:'customer_sales'},
+      {n:'total_sales', t:'—', e:'SUM(amount)', s:'customer_sales'},
+      {n:'region_rank', t:'—', e:'RANK() OVER (ORDER BY SUM(amount) DESC)', s:'customer_sales'}
+    ]
+  },
+  {
+    id:'result', name:'结果集', tag:'virtual', label:'不落库', col:3, open:true,
+    fields:[
+      {n:'customer_id', t:'—', e:'cs.customer_id', s:'customer_sales', up:'CTE 边界', via:'customer_sales.customer_id'},
+      {n:'customer_name', t:'—', e:'cs.customer_name', s:'customer_sales', up:'CTE 边界', via:'customer_sales.customer_name'},
+      {n:'region', t:'—', e:'cs.region', s:'customer_sales', up:'CTE 边界', via:'customer_sales.region'},
+      {n:'region_rank', t:'—', e:'rr.region_rank', s:'region_rank', up:'CTE 边界', via:'region_rank.region_rank'},
+      {n:'order_dt', t:'—', e:"cs.order_date AT TIME ZONE 'Asia/Shanghai'", s:'customer_sales', up:'CTE 边界', via:'customer_sales.order_date'},
+      {n:'sales_level', t:'—',
+        e:"CASE WHEN cs.month_accum > 10000 THEN 'high' WHEN cs.month_accum BETWEEN 1000 AND 10000 THEN 'medium' ELSE 'low' END",
+        s:'customer_sales', up:'CTE 边界', via:'customer_sales.month_accum', dup:2},
+      {n:'tag_item', t:'—', e:'UNNEST(cs.tags)', s:'customer_sales', up:'CTE 边界', via:'customer_sales.tags'},
+      {n:'channel', t:'—', e:"JSON_EXTRACT(cs.meta, '$.channel')", s:'—', up:'无上游', bad:true},
+      {n:'max_single_order', t:'—',
+        e:'(SELECT MAX(sub.amount) FROM sales AS sub WHERE sub.customer_id = cs.customer_id)',
+        s:'—', up:'子查询未展开', bad:true}
+    ]
+  }
+];
+
+/* 表级边：与 rds-sql 的 table_lineage 输出逐条一致 */
+const TABLE_EDGES = [
+  ['customers','customer_sales',false],
+  ['sales','customer_sales',false],
+  ['customer_sales','region_rank',false],
+  ['customer_sales','result',true],
+  ['region_rank','result',true],
+  ['sales','result',true]   // 标量子查询直读，用户列举时漏了这条
+];
+
+/* 字段级边：只画「选中字段」的一条链（不是全字段两两相连） */
+const FIELD_EDGES = [
+  ['result.customer_id','customer_sales.customer_id'],
+  ['result.customer_name','customer_sales.customer_name'],
+  ['result.region','customer_sales.region'],
+  ['result.region_rank','region_rank.region_rank'],
+  ['result.order_dt','customer_sales.order_date'],
+  ['result.sales_level','customer_sales.month_accum'],
+  ['result.tag_item','customer_sales.tags']
+];
+
+const PRESSURE_FIELDS = Array.from({length:300}, (_,i)=>({
+  n:'col_' + String(i+1).padStart(3,'0'),
+  t:'—',
+  e:'t.col_' + (i+1),
+  s:'fact_orders'
+}));
+
+const PRESSURE_CARD = {
+  id:'fact_orders', name:'fact_orders', tag:'table', label:'基表', col:0, open:true,
+  fields:PRESSURE_FIELDS
+};
+
+/* 结果集字段的原始顺序（排序开关要能回到原样，不能边排边取下标） */
+const RESULT_ORDER = CARDS.find(c=>c.id==='result').fields.map(f=>f.n);
+
+const state = { selected:null, pressure:false, sorted:false };
+
+/* ============================================================
+   渲染
+   ============================================================ */
+const wrap = document.getElementById('wrap');
+const svg = document.getElementById('wires');
+
+function cardById(id){ return CARDS.find(c=>c.id===id); }
+
+function renderCards(){
+  // 清掉旧卡片，保留 svg
+  [...wrap.querySelectorAll('.col')].forEach(el=>el.remove());
+
+  const cols = new Map();
+  const all = state.pressure ? CARDS.concat([PRESSURE_CARD]) : CARDS;
+
+  all.forEach(card=>{
+    if(!cols.has(card.col)) cols.set(card.col, []);
+    cols.get(card.col).push(card);
+  });
+
+  [...cols.keys()].sort((a,b)=>a-b).forEach(colIndex=>{
+    const colEl = document.createElement('div');
+    colEl.className = 'col';
+    cols.get(colIndex).forEach(card=>{
+      colEl.appendChild(cardEl(card));
+    });
+    wrap.appendChild(colEl);
+  });
+}
+
+function cardEl(card){
+  const box = document.createElement('div');
+  box.className = 'card ' + card.tag + (card.open ? ' open':'');
+  box.dataset.id = card.id;
+
+  const head = document.createElement('button');
+  head.className = 'card-head';
+  head.innerHTML =
+    '<span class="caret">▶</span>' +
+    '<span class="name">' + esc(card.name) + '</span>' +
+    '<span class="tag ' + card.tag + '">' + card.label + '</span>' +
+    '<span class="count">' + card.fields.length + '</span>';
+  head.addEventListener('click', ()=>{
+    card.open = !card.open;
+    box.classList.toggle('open', card.open);
+    requestAnimationFrame(drawWires);
+  });
+  box.appendChild(head);
+
+  const rows = document.createElement('div');
+  rows.className = 'rows';
+  card.fields.forEach(field=>{
+    rows.appendChild(rowEl(card, field));
+  });
+  box.appendChild(rows);
+  return box;
+}
+
+function rowEl(card, field){
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.dataset.key = card.id + '.' + field.n;
+
+  let srcBadge = '';
+  if(field.up === 'CTE 边界'){
+    srcBadge = '<span class="edge-mark">CTE 边界</span><b>' + esc(field.s) + '</b>';
+  } else if(field.bad){
+    srcBadge = '<span class="edge-mark bad">' + esc(field.up) + '</span>';
+  } else if(field.s){
+    srcBadge = '<b>' + esc(field.s) + '</b>';
+  }
+
+  row.innerHTML =
+    '<span class="fname">' + esc(field.n) + (field.dup ? ' <span class="dup">×' + field.dup + '</span>' : '') + '</span>' +
+    '<span class="ftype">' + esc(field.t || '') + '</span>' +
+    (field.e ? '<span class="fexpr">' + highlight(field.e) + '</span>' : '') +
+    (srcBadge ? '<span class="src">' + srcBadge + '</span>' : '');
+
+  row.addEventListener('click', ev=>{
+    ev.stopPropagation();
+    selectField(card, field);
+  });
+  return row;
+}
+
+function selectField(card, field){
+  const key = card.id + '.' + field.n;
+  state.selected = (state.selected === key) ? null : key;
+  applySelection();
+  showDetail(card, field);
+  drawWires();
+}
+
+function applySelection(){
+  const involved = new Set();
+  if(state.selected){
+    involved.add(state.selected);
+    FIELD_EDGES.forEach(([from,to])=>{
+      if(from === state.selected) involved.add(to);
+      if(to === state.selected) involved.add(from);
+    });
+  }
+  wrap.querySelectorAll('.row').forEach(row=>{
+    const on = !state.selected || involved.has(row.dataset.key);
+    row.classList.toggle('dim', !on);
+    row.classList.toggle('sel', row.dataset.key === state.selected);
+  });
+}
+
+function showDetail(card, field){
+  const d = document.getElementById('detail');
+  d.classList.add('on');
+  document.getElementById('d-name').textContent = card.name + '.' + field.n;
+  const tagEl = document.getElementById('d-tag');
+  tagEl.textContent = card.label;
+  tagEl.className = 'tag ' + card.tag;
+  document.getElementById('d-expr').textContent = field.e || '（投影里没有表达式：直接取列）';
+  document.getElementById('d-src').textContent = field.s || '—';
+  document.getElementById('d-up').textContent =
+    field.via ? field.via : (field.bad ? field.up : (field.s || '—'));
+  document.getElementById('d-note').textContent =
+    field.bad ? 'sqlglot 没给上游：投影里的标量子查询不展开；cs.meta 也不在 CTE 的投影里。'
+    : field.up === 'CTE 边界' ? '链在 CTE 边界止步。穿透 CTE 定义后应继续到 customers / sales 的真实列。'
+    : '链在本层结束（基表列）。';
+}
+
+/* ============================================================
+   连线：表级（卡片头）+ 字段级（行）
+   ============================================================ */
+function drawWires(){
+  const wrapRect = wrap.getBoundingClientRect();
+  svg.setAttribute('width', wrap.scrollWidth);
+  svg.setAttribute('height', wrap.scrollHeight);
+  svg.innerHTML = '';
+
+  // 表级：从左（源）到右（目标）的卡片头中线
+  TABLE_EDGES.forEach(([fromId,toId,virtual])=>{
+    const from = wrap.querySelector('.card[data-id="' + fromId + '"] .card-head');
+    const to = wrap.querySelector('.card[data-id="' + toId + '"] .card-head');
+    if(!from || !to) return;
+    const a = anchor(from, wrapRect, 'right');
+    const b = anchor(to, wrapRect, 'left');
+    svg.appendChild(wire(a, b, virtual, false));
+  });
+
+  // 字段级：只画选中字段的链（正向：它是下游；反向：它是上游）
+  if(state.selected){
+    FIELD_EDGES.forEach(([downKey, upKey])=>{
+      const down = wrap.querySelector('.row[data-key="' + downKey + '"]');
+      const up = wrap.querySelector('.row[data-key="' + upKey + '"]');
+      if(!down || !up) return;
+      if(downKey === state.selected){
+        svg.appendChild(wire(anchor(up, wrapRect, 'right'), anchor(down, wrapRect, 'left'), false, true));
+      } else if(upKey === state.selected){
+        svg.appendChild(wire(anchor(up, wrapRect, 'right'), anchor(down, wrapRect, 'left'), false, true));
+      }
+    });
+  }
+}
+
+function anchor(el, wrapRect, side){
+  const r = el.getBoundingClientRect();
+  return {
+    x: (side === 'left' ? r.left : r.right) - wrapRect.left,
+    y: r.top + r.height/2 - wrapRect.top
+  };
+}
+
+function wire(a, b, dashed, strong){
+  const g = document.createElementNS('http://www.w3.org/2000/svg','g');
+  const mid = (a.x + b.x) / 2;
+  const d = a.y === b.y
+    ? 'M' + a.x + ' ' + a.y + ' L' + b.x + ' ' + b.y
+    : 'M' + a.x + ' ' + a.y + ' L' + mid + ' ' + a.y + ' L' + mid + ' ' + b.y + ' L' + b.x + ' ' + b.y;
+
+  const path = document.createElementNS('http://www.w3.org/2000/svg','path');
+  path.setAttribute('d', d);
+  path.setAttribute('fill','none');
+  path.setAttribute('stroke', strong ? 'var(--accent)' : 'var(--line-strong)');
+  path.setAttribute('stroke-width', strong ? '1.6' : '1.2');
+  if(dashed) path.setAttribute('stroke-dasharray','5 4');
+  g.appendChild(path);
+
+  // 箭头（朝右：目标在右）
+  const head = document.createElementNS('http://www.w3.org/2000/svg','path');
+  const dir = b.x >= a.x ? 1 : -1;
+  head.setAttribute('d','M' + (b.x - 6*dir) + ' ' + (b.y - 3.2) + ' L' + b.x + ' ' + b.y +
+    ' L' + (b.x - 6*dir) + ' ' + (b.y + 3.2));
+  head.setAttribute('fill','none');
+  head.setAttribute('stroke', strong ? 'var(--accent)' : 'var(--line-strong)');
+  head.setAttribute('stroke-width','1.4');
+  g.appendChild(head);
+  return g;
+}
+
+/* ============================================================
+   工具
+   ============================================================ */
+function esc(s){
+  return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+function highlight(sql){
+  return esc(sql)
+    .replace(/\b(SELECT|FROM|WHERE|JOIN|LEFT|INNER|ON|GROUP BY|ORDER BY|PARTITION BY|OVER|ROWS BETWEEN|UNBOUNDED|PRECEDING|CURRENT ROW|CASE|WHEN|THEN|ELSE|END|AS|AND|OR|IN|BETWEEN|DESC|ASC|SUM|MAX|RANK|ROW_NUMBER|UNNEST|JSON_EXTRACT|AT TIME ZONE|DATE_TRUNC)\b/g,
+      '<span class="kw">$1</span>');
+}
+
+/* ============================================================
+   交互
+   ============================================================ */
+document.getElementById('btn-open-all').addEventListener('click', ()=>{
+  CARDS.forEach(c=>c.open = true);
+  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+});
+document.getElementById('btn-close-all').addEventListener('click', ()=>{
+  CARDS.forEach(c=>c.open = false);
+  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+});
+document.getElementById('btn-pressure').addEventListener('click', ev=>{
+  state.pressure = !state.pressure;
+  ev.currentTarget.classList.toggle('on', state.pressure);
+  ev.currentTarget.textContent = state.pressure ? '退出压力视图' : '压力视图：300 字段';
+  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+});
+document.getElementById('btn-sort').addEventListener('click', ev=>{
+  state.sorted = !state.sorted;
+  ev.currentTarget.classList.toggle('on', state.sorted);
+  // 演示：按来源给输出字段分组（默认按 SQL 里的投影顺序）
+  const result = cardById('result');
+  if(state.sorted){
+    result.fields.sort((a,b)=> String(a.s||'').localeCompare(String(b.s||'')) || a.n.localeCompare(b.n));
+  } else {
+    result.fields.sort((a,b)=> RESULT_ORDER.indexOf(a.n) - RESULT_ORDER.indexOf(b.n));
+  }
+  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+});
+document.getElementById('btn-close-dialog').addEventListener('click', ()=>{
+  document.getElementById('detail').classList.remove('on');
+});
+document.getElementById('stmt-picker').addEventListener('click', ()=>{
+  // 原型：只有一条语句，点开给反馈而不是假装有选择器
+  const el = document.getElementById('stmt-picker');
+  const old = el.innerHTML;
+  el.innerHTML = '<span>这条文档只有 <b>1</b> 条语句</span>';
+  setTimeout(()=>{ el.innerHTML = old; }, 1200);
+});
+
+window.addEventListener('resize', ()=>requestAnimationFrame(drawWires));
+document.getElementById('stage').addEventListener('scroll', ()=>requestAnimationFrame(drawWires));
+
+/* 首屏 */
+renderCards();
+requestAnimationFrame(drawWires);
+</script>
+</body>
+</html>
