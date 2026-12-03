@@ -40,9 +40,9 @@ fn language_menu_covers_every_tree_sitter_grammar_in_this_build() {
     let entries = language_entries();
     assert_eq!(entries.len(), registry::BUILTINS.len(), "列表必须覆盖全部档案");
     assert_eq!(entries[0].id, registry::PLAIN, "纯文本固定第一");
-    // 后面的按展示名排序（`JSON` < `Markdown` < `Python` < `SQL` 不区分大小写）
+    // 后面的按展示名排序（`JSON` < `Markdown` < `Python` < `Rust` < `SQL` 不区分大小写）
     let order: Vec<&str> = entries[1..].iter().map(|profile| profile.label).collect();
-    assert_eq!(order, vec!["JSON", "Markdown", "Python", "SQL"]);
+    assert_eq!(order, vec!["JSON", "Markdown", "Python", "Rust", "SQL"]);
 
     // `.json` 不再落进纯文本：本构建编进了 `tree-sitter-json`，它有自己的档案
     let json = registry::LangRegistry::new()

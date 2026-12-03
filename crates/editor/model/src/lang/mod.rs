@@ -158,6 +158,11 @@ impl CommentSyntax {
         line: None,
         block: Some(("<!--", "-->")),
     };
+    /// `//` / `/* … */`（Rust / C 家族这类双斜杠语言）
+    pub const SLASH: Self = Self {
+        line: Some("//"),
+        block: Some(("/*", "*/")),
+    };
 
     /// 能行注释吗（不能就没有 `Ctrl+/` 这条命令可用）
     pub const fn has_line(&self) -> bool {

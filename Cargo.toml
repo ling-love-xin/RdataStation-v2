@@ -134,10 +134,18 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # tree-sitter 只在**非 SQL 语言**上着色（SQL 仍是自研词法器，见
 # `crates/editor/ui/src/body/highlight.rs`）；`tree-sitter-sql` 只为 SQL 文档超过 1 MB 时兜底。
 # 语法包按语言单独开（`tree-sitter-languages` 是全家桶，会把 30+ grammar 全编进来）。
+# 2026-12-03 收口为五门：`tree-sitter` = 基础 + json（`dep:tree-sitter-json`），
+# `-sql` / `-python` / `-rust` / `-markdown` 各自带一个 grammar（markdown 那份同时含
+# `markdown_inline`，行内代码 / 强调才有语法树）。其余语言不编 grammar：
+# 它们落在 `纯文本` 档案里，只做渲染 + 缩进折叠，不做语法级着色。
 gpui-kit = { version = "0.10.0", features = [
     "gpui-fast",
-    "tree-sitter-python",
+    "component",
+    "tree-sitter",
     "tree-sitter-sql",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-markdown",
 ] }
 
 # ===== 分析引擎与数据库驱动 =====

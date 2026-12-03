@@ -78,6 +78,37 @@ fn python_source_is_highlighted() {
 }
 
 #[test]
+fn rust_and_markdown_sources_are_highlighted() {
+    // 本构建只编五份 grammar（基础 + json / sql / python / rust / markdown），
+    // 这两条钉的是"bundle 承诺的 grammar 真在二进制里、且真能被问到词汇名"——
+    // 少了 `tree-sitter-rust` / `tree-sitter-markdown` 特性时这里会退化成 inert 单段默认样式。
+    let rust_text = "fn main() {\n    let value = 1;\n}\n";
+    let rope: Rope = rust_text.into();
+    let mut rust = TreeSitterHighlighter::new("rust");
+    assert!(rust.sync_text(&rope), "小文本应在 2 ms 预算内解析完");
+    let probe = Probe::default();
+    let runs = rust.styles(&(0..rust_text.len()), &probe);
+    assert_covers(&runs, 0..rust_text.len());
+    let names = probe.names.lock().unwrap();
+    assert!(
+        names.iter().any(|name| name.contains("keyword") || name.contains("function")),
+        "Rust 关键字应被 tree-sitter 认出来，实际问到的词汇名: {names:?}"
+    );
+    drop(names);
+
+    let md_text = "# 标题\n\n正文 `code` 强调\n";
+    let rope: Rope = md_text.into();
+    let mut md = TreeSitterHighlighter::new("markdown");
+    assert!(md.sync_text(&rope), "markdown 也应在预算内解析完");
+    let runs = md.styles(&(0..md_text.len()), &Probe::default());
+    assert_covers(&runs, 0..md_text.len());
+    assert!(
+        runs.iter().any(|(_, style)| style.color.is_some()),
+        "markdown 标题 / 行内代码必须至少有一段带样式（不是 inert 空跑）"
+    );
+}
+
+#[test]
 fn unknown_language_degrades_to_plain() {
     let text = "whatever\n";
     let rope: Rope = text.into();

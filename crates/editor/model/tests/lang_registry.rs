@@ -9,11 +9,11 @@ use rds_editor_model::lang::registry::LangRegistry;
 #[test]
 fn every_builtin_is_registered_with_a_distinct_id() {
     let all = LangRegistry::new().all();
-    assert_eq!(all.len(), 5, "plain / sql / python / json / markdown");
+    assert_eq!(all.len(), 6, "plain / sql / python / json / markdown / rust");
     let mut ids: Vec<&str> = all.iter().map(|profile| profile.id.as_str()).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 5, "id 必须互不相同: {ids:?}");
+    assert_eq!(ids.len(), 6, "id 必须互不相同: {ids:?}");
     assert_eq!(LangRegistry::new().get(registry::PLAIN).map(|p| p.label), Some("纯文本"));
     assert_eq!(LangRegistry::new().get(registry::SQL).map(|p| p.label), Some("SQL"));
     assert_eq!(
@@ -27,6 +27,10 @@ fn every_builtin_is_registered_with_a_distinct_id() {
     assert_eq!(
         LangRegistry::new().get(registry::MARKDOWN).map(|p| p.label),
         Some("Markdown")
+    );
+    assert_eq!(
+        LangRegistry::new().get(registry::RUST).map(|p| p.label),
+        Some("Rust")
     );
 }
 
@@ -74,7 +78,8 @@ fn resolve_is_case_insensitive_and_accepts_extension_style_names() {
     // 扩展名风格的名字也认（`.rdsnote` 里可能存的是这种短名）
     assert_eq!(registry.resolve("py").map(|p| p.id), Some(registry::PYTHON));
     assert_eq!(registry.resolve("").map(|p| p.id), None);
-    assert_eq!(registry.resolve("rust").map(|p| p.id), None, "未注册的语言不兜底");
+    assert_eq!(registry.resolve("rust").map(|p| p.id), Some(registry::RUST), "Rust 已建档");
+    assert_eq!(registry.resolve("go").map(|p| p.id), None, "未编 grammar 的语言不兜底");
 }
 
 #[test]
@@ -141,23 +146,43 @@ fn turning_lsp_off_removes_it_from_the_completion_chain() {
 }
 
 #[test]
-fn plain_and_markdown_are_deliberately_light() {
+fn plain_is_deliberately_light_and_markdown_highlights_by_grammar() {
     let plain = LangRegistry::new().get(registry::PLAIN).expect("plain 已注册");
     assert!(plain.highlight.is_none());
     assert_eq!(plain.fold, FoldPlan::NONE);
     assert_eq!(plain.comment, CommentSyntax::NONE);
     assert!(plain.completion.is_empty());
 
+    // Markdown 不再是"只折不上色"：本构建编了 `tree-sitter-markdown`（含 inline 子语法）
     let markdown = LangRegistry::new().get(registry::MARKDOWN).expect("markdown 已注册");
-    assert!(markdown.highlight.is_none());
-    assert_eq!(markdown.fold, FoldPlan::INDENT, "Markdown 只按缩进折");
+    assert_eq!(markdown.highlight, HighlightPlan::TreeSitter { lang: "markdown" });
+    assert_eq!(markdown.fold, FoldPlan::INDENT, "折叠口径未变：仍按缩进折");
     assert_eq!(markdown.comment, CommentSyntax::HTML);
+}
+
+#[test]
+fn rust_profile_is_grammar_backed_without_lsp_or_run() {
+    let rust = LangRegistry::new().get(registry::RUST).expect("rust 已注册");
+    assert_eq!(
+        rust.highlight,
+        HighlightPlan::TreeSitter { lang: "rust" },
+        "插件是 Rust 写的，`.rs` 必须按 grammar 上色"
+    );
+    assert_eq!(rust.fold, FoldPlan::CODE, "括号 + 缩进，与 Rust 代码块同口径");
+    assert_eq!(rust.comment, CommentSyntax::SLASH);
+    assert_eq!(rust.indent.tab_size(), 4, "rustfmt 默认 4 空格");
+    assert_eq!(rust.lsp, LspPolicy::Off, "不接 rust-analyzer（v1 不引语言服务）");
+    assert!(!rust.runs_as_process(), "插件构建归插件系统，不是编辑器运行候选");
+    assert_eq!(LangRegistry::new().by_path("src/lib.rs").map(|p| p.id), Some(registry::RUST));
 }
 
 #[test]
 fn comment_syntax_reports_line_support() {
     assert!(CommentSyntax::SQL.has_line());
     assert!(CommentSyntax::HASH.has_line());
+    assert!(CommentSyntax::SLASH.has_line(), "Rust 的 `//` 行注释");
+    assert_eq!(CommentSyntax::SLASH.line, Some("//"));
+    assert_eq!(CommentSyntax::SLASH.block, Some(("/*", "*/")));
     assert!(!CommentSyntax::HTML.has_line(), "HTML 块注释没有行前缀");
     assert!(!CommentSyntax::NONE.has_line());
 }

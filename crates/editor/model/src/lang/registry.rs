@@ -1,13 +1,16 @@
-// 责任: 语言注册表——内建语言档案（plain / sql / python / json / markdown）+ 三种查表方式
+// 责任: 语言注册表——内建语言档案（plain / sql / python / json / markdown / rust）+ 三种查表方式
 // （按 id、按扩展名、按路径）；查不到就是 `None`，不静默兜底成别的语言。
 //
 // 边界（设计 §7 / §10.2）：
 //   - 表是编译期常量，查表不分配；运行期不改表（要加语言是编译期动作，不是配置项）。
 //   - `resolve` 给"从文件里读到任意语言名"的路径用（`.rdsnote` 的 `language` 字段、v1 迁移）：
 //     查不到返回 `None`，由调用方决定报错还是降级——本层不替它选默认值。
-//   - 默认值都是**现状可复述**的：`plain` 不折不上色；`sql` 折括号 + `CASE/BEGIN/END`、
+//   - 默认值都是**现状可复述**：`plain` 不折不上色；`sql` 折括号 + `CASE/BEGIN/END`、
 //     走 SQL 词法器、不引 LSP（D11 拍板）；`python` 折括号 + 缩进、LSP 首选
-//     `jedi-language-server`；`markdown` 只按缩进折。
+//     `jedi-language-server`；`markdown` / `rust` 走 tree-sitter 着色（见各自档案）。
+//   - 2026-12-03 收口：本构建只编 `tree-sitter`（基础 + json）、`-sql` / `-python` /
+//     `-rust` / `-markdown` 五份 grammar。**其余语言不建档**：它们的文件落进 `纯文本`，
+//     只保证渲染 + 缩进折叠，不做语法级着色 / 补全 / 折叠——"开全语言"是被明确否决的方向。
 
 use crate::fold::FoldPlan;
 use crate::ids::LangId;
@@ -23,6 +26,7 @@ pub const SQL: LangId = LangId::new("sql");
 pub const PYTHON: LangId = LangId::new("python");
 pub const JSON: LangId = LangId::new("json");
 pub const MARKDOWN: LangId = LangId::new("markdown");
+pub const RUST: LangId = LangId::new("rust");
 
 /// SQL 扩展名（沿用现状 `mode::SQL_EXTENSIONS` 的清单）
 const SQL_EXTENSIONS: &[&str] = &["sql", "mysql", "pgsql", "psql", "ddl", "tsql"];
@@ -30,6 +34,8 @@ const PYTHON_EXTENSIONS: &[&str] = &["py", "pyw"];
 /// JSON 家族（`jsonc` / `geojson` 共用同一份 grammar 与同一套折叠口径）
 const JSON_EXTENSIONS: &[&str] = &["json", "jsonc", "geojson"];
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown"];
+/// Rust 源码（插件是 Rust 写的，打开插件目录里的 `.rs` 要能看清语法）
+const RUST_EXTENSIONS: &[&str] = &["rs"];
 // `json` 已独立成档（本构建编进了 `tree-sitter-json`），纯文本不再认领它
 const PLAIN_EXTENSIONS: &[&str] = &["txt", "log", "csv", "yaml", "yml", "toml", "ini"];
 
@@ -124,13 +130,35 @@ pub const MARKDOWN_PROFILE: LangProfile = LangProfile {
     id: MARKDOWN,
     label: "Markdown",
     extensions: MARKDOWN_EXTENSIONS,
-    highlight: HighlightPlan::None,
+    // 本构建编进了 `tree-sitter-markdown`（markdown + markdown_inline 两份 grammar），
+    // 标题 / 强调 / 代码围栏由 grammar 自己给样式；行内元素靠 inline 那份，不需要另开特性。
+    highlight: HighlightPlan::TreeSitter { lang: "markdown" },
     indent: IndentRules::spaces_2(),
     completion: &[],
     lsp: LspPolicy::Off,
     runnables: &[],
     comment: CommentSyntax::HTML,
+    // 折叠仍按缩进：markdown 的块语义（标题层级）没有走 grammar，改成标题折叠是另一刀，
+    // 这里先保持"缩进折"这个可复述的现状。
     fold: FoldPlan::INDENT,
+};
+
+/// Rust：插件源码（`plugins/*/src/*.rs`）要用得上，所以本构建编了 `tree-sitter-rust`。
+///
+/// 只做"看得懂 + 折得动"：不接 rust-analyzer（`LspPolicy::Off`），也没有 `cargo run`
+/// 这类运行候选——插件构建走插件系统自己的流程，不是编辑器进程后端。
+pub const RUST_PROFILE: LangProfile = LangProfile {
+    id: RUST,
+    label: "Rust",
+    extensions: RUST_EXTENSIONS,
+    highlight: HighlightPlan::TreeSitter { lang: "rust" },
+    // rustfmt 默认 4 空格
+    indent: IndentRules::new(4, false),
+    completion: &[],
+    lsp: LspPolicy::Off,
+    runnables: &[],
+    comment: CommentSyntax::SLASH,
+    fold: FoldPlan::CODE,
 };
 
 /// 注册顺序（`plain` 固定第一）。状态栏语言列表另行按展示名排序，
@@ -141,6 +169,7 @@ pub const BUILTINS: &[LangProfile] = &[
     PYTHON_PROFILE,
     JSON_PROFILE,
     MARKDOWN_PROFILE,
+    RUST_PROFILE,
 ];
 
 /// 语言注册表（无状态：只有一张编译期常量表）

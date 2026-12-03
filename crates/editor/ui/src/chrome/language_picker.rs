@@ -8,9 +8,10 @@
 // `纯文本` 固定第一，其余按展示名不区分大小写排序；不做"自动检测"哨兵项——语言是显式覆盖。
 //
 // 与 tree-sitter 的关系: `gpui-kit` 的 `Language::all()` 是**编译期特性**决定的语法全集
-// （本构建 = text / json / python / sql，见 `Cargo.lock`），而注册表是产品侧的档案全集。
-// 两者必须同口径——`missing_tree_sitter_profiles()` 就是这条不变式的探针，
-// 谁打开一个新 grammar 而忘了加档案，`tests/status_popup.rs` 会红。
+// （本构建 = text / json / sql / python / rust / markdown + markdown_inline，见 `Cargo.toml`
+// 的 `gpui-kit` features），而注册表是产品侧的档案全集。两者必须同口径——
+// `missing_tree_sitter_profiles()` 就是这条不变式的探针，谁打开一个新 grammar 而忘了加档案，
+// `tests/status_menu.rs` 会红。
 
 use editor_model::ids::LangId;
 use editor_model::lang::registry::{self, LangRegistry};
@@ -35,14 +36,17 @@ pub fn language_entries() -> Vec<&'static editor_model::lang::LangProfile> {
 
 /// 本构建能解析、但注册表里还没有档案的 tree-sitter 语法名（空 = 语言列表已覆盖全部语法）。
 ///
-/// `text` 除外：它本来就是"不着色"的那一档，对应注册表里的 `纯文本`。
+/// 两处例外，都不是"漏了档案"，是语法本身不构成一门可选的文档语言：
+///   - `text`：它本来就是"不着色"的那一档，对应注册表里的 `纯文本`；
+///   - `markdown_inline`：`tree-sitter-markdown` 特性一并带进来的子语法（`markdown` 的行内
+///     元素：代码 / 强调 / 链接），由 markdown 档案内部消费，不能单独当语言选。
 pub fn missing_tree_sitter_profiles() -> Vec<&'static str> {
     use gpui_kit::component::highlighter::Language;
 
     let registry = LangRegistry::new();
     Language::all()
         .map(|language| language.name())
-        .filter(|name| *name != "text" && registry.resolve(name).is_none())
+        .filter(|name| *name != "text" && *name != "markdown_inline" && registry.resolve(name).is_none())
         .collect()
 }
 
