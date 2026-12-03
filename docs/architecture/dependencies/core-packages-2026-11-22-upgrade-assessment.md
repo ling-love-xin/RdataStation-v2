@@ -291,6 +291,15 @@ python -c "..."   # 对比两版 table/state.rs 的 set_selected_row 函数体
 
 `ThemeColor` 是 `#[derive(Default)] #[non_exhaustive]`、全仓无字面量构造，加字段零编译负担；`DEFAULT_THEME_COLORS` 由 `default-theme.json` + `apply_config` 生成，不需要改常量。语义对齐 Zed `crates/theme/src/styles/default_colors.rs`（`border_variant` = neutral step_5、`toolbar_background` = neutral step_1；fallback_themes 里 `toolbar_background = editor`），取值复用本仓现有色板：`border.variant` = `sidebar.border`（light `#E7E7E7` / dark `#2B2B2B`）、`toolbar.background` = `title_bar`/`tab_bar` 档（light `#F8F8F8` / dark `#181818`）。键数 141 → **143**，`theme-keys.json`、`rds-theme.json`、8 个出厂包、`ui_guard` 守卫与 `rds-app` 的 `theme_pack` 断言全部同步。
 
+**2026-12-04 新增私有 patch（纯钩子，无上游逻辑改写）**：为「文档级动作要有鼠标入口」加一个面板钩子，上游 0.10.0 的标签右键菜单只有容器动作（缩放/关闭/关闭其他/关闭全部）：
+
+| 文件 | 改动 |
+| --- | --- |
+| `vendor/gpui-component/src/dock/panel.rs` | `Panel` 加 `fn tab_context_menu(&mut self, menu: PopupMenu, window, cx) -> PopupMenu`（默认原样返回）；`PanelView` 加同名 `&self` 版本（`&self` 是为了能通过 `PanelHandle: Deref` 调用，内部 `Entity::update`）；`impl<T: Panel> PanelView for Entity<T>` 转发 |
+| `vendor/gpui-component/src/dock/tab_panel.rs` | 标签 `on_context_menu` 闭包开头调用 `handle.tab_context_menu(...)` 并补一条分隔线，把面板条目排在通用项之前；闭包形参 `_window/_cx` → `window/cx` |
+
+默认实现原样返回，因此**对未覆写的面板零行为变化**；`EditorView`（`crates/editor/ui/src/panel/dock.rs`）覆写后追加「打开文件… / 保存 / 另存为…」三条，点击走 `EditorView::handle("doc.open"|"doc.save"|"doc.save-as")` → `Route::Host` → 宿主 sink，与快捷键同一条链，不产生第二套保存实现。升级重打时：两处都是新增函数 + 一行调用，锚点法足够。
+
 ### 11.4 编译验证阶梯（含一次环境级阻塞的根因）
 
 1. 首次 `cargo check -p gpui-base` 报 `LNK1104 无法打开 ...\.rds\tmp\lnk{GUID}`。

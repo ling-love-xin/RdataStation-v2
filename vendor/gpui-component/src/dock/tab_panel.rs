@@ -701,8 +701,14 @@ impl TabGroupSkin {
                                 // **之前**克隆成自有值——`handle` 借的是 `group` 里的 `Arc`，
                                 // 直接进闭包会把引用带出去（E0521）。
                                 let menu_handle = leaf_handle.clone();
-                                this.on_context_menu(move |menu, _window, _cx| {
+                                this.on_context_menu(move |menu, window, cx| {
                                     let mut menu = menu;
+                                    // 【项目私有 patch：tab 右键菜单】面板的对象级动作（文件节）排在
+                                    // 容器动作之前：右键一份文档时先看到的是"这份文档能做什么"。
+                                    if let Some(handle) = menu_handle.as_ref() {
+                                        menu = handle.tab_context_menu(menu, window, cx);
+                                        menu = menu.item(PopupMenuItem::separator());
+                                    }
                                     menu = menu.item(PopupMenuItem::new(if is_zoomed { "还原" } else { "缩放" })
                                         .on_click({
                                             let group = group.clone();

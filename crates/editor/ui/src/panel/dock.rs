@@ -10,6 +10,7 @@
 
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
@@ -19,7 +20,6 @@ use super::view::EditorView;
 const TAB_STATUS_SLOT: f32 = 0.75;
 /// 脏点直径
 const STATUS_DOT_SIZE: f32 = 0.375;
-
 impl EventEmitter<BasePanelEvent> for EditorView {}
 
 impl Focusable for EditorView {
@@ -106,5 +106,37 @@ impl ComponentPanel for EditorView {
     /// 内容区顶部内距：不要（面板自己画了工具栏，再垫 8px 会露一条异色空带）
     fn inner_padding(&self, _cx: &App) -> bool {
         false
+    }
+
+    /// 【项目私有 patch：tab 右键菜单】文件节：打开 / 保存 / 另存为。
+    ///
+    /// 三条命令在 `editor/model/command.rs` 里声明为 `ALL_PLACES`（工具栏+菜单+命令面板），
+    /// 但此前**没有任何鼠标入口**：工具栏 14 个槽位全是执行/分析类，`chrome/menu.rs` 只有
+    /// 模型、`Place::Palette` 零消费，于是只剩 `Ctrl+S / Ctrl+O / Ctrl+Shift+S` 三条快捷键。
+    /// 文档级动作挂在文档标签自己的右键菜单上最直接：右键这一份就是"这份文档能做什么"。
+    ///
+    /// 走的是与快捷键同一条链（`handle` → `Route::Host` → 宿主 sink → `doc.*` 端口），
+    /// 因此不会出现第二套保存实现；没有宿主（测试/裸面板）时 `Landing::NoHost`，点了不动。
+    fn tab_context_menu(
+        &mut self,
+        menu: PopupMenu,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        let entity = cx.entity();
+        let dirty = self.panel().dirty();
+        let item = |tag: &'static str, label: &'static str, disabled: bool, entity: Entity<Self>| {
+            PopupMenuItem::new(label)
+                .disabled(disabled)
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |this, cx| {
+                        let _ = this.handle(tag, window, cx);
+                    });
+                })
+        };
+        menu.item(item("doc.open", "打开文件…", false, entity.clone()))
+            // 干净文档点「保存」没有语义（不脏 = 磁盘已是最新），置灰而不是隐藏：位置稳定
+            .item(item("doc.save", "保存", !dirty, entity.clone()))
+            .item(item("doc.save-as", "另存为…", false, entity))
     }
 }

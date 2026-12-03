@@ -176,6 +176,20 @@ pub trait Panel: gpui_base::dock::Panel {
     fn request_close(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> CloseRequest {
         CloseRequest::Proceed
     }
+
+    /// 【项目私有 patch：tab 右键菜单】标签右键菜单里，面板先追加自己的条目。
+    ///
+    /// 上游的标签右键菜单（`tab_panel.rs`）只有缩放/关闭这类**容器**动作，面板自己的
+    /// 对象级动作（文件：打开/保存/另存为）无处挂。这里给一个与 [`Self::dropdown_menu`]
+    /// 同形状的钩子，皮肤把它排在通用项之前；面板返回什么就画什么，默认原样返回。
+    fn tab_context_menu(
+        &mut self,
+        menu: PopupMenu,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        menu
+    }
 }
 
 /// Object-safe counterpart of [`Panel`], and the presentation half of the
@@ -194,6 +208,8 @@ pub trait PanelView: gpui_base::dock::PanelView {
     fn title_bar(&self, cx: &App) -> bool;
     /// 【项目私有 patch：关闭前询问】见 [`CloseRequest`]。
     fn request_close(&self, window: &mut Window, cx: &mut App) -> CloseRequest;
+    /// 【项目私有 patch：tab 右键菜单】见 [`Panel::tab_context_menu`]。
+    fn tab_context_menu(&self, menu: PopupMenu, window: &mut Window, cx: &mut App) -> PopupMenu;
 }
 
 impl<T: Panel> PanelView for Entity<T> {
@@ -243,6 +259,11 @@ impl<T: Panel> PanelView for Entity<T> {
 
     fn request_close(&self, window: &mut Window, cx: &mut App) -> CloseRequest {
         self.update(cx, |this, cx| this.request_close(window, cx))
+    }
+
+    /// 【项目私有 patch：tab 右键菜单】面板追加条目。
+    fn tab_context_menu(&self, menu: PopupMenu, window: &mut Window, cx: &mut App) -> PopupMenu {
+        self.update(cx, |this, cx| this.tab_context_menu(menu, window, cx))
     }
 }
 
