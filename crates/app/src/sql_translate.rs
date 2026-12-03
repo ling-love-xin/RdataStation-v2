@@ -965,9 +965,10 @@ impl TranslateWindow {
         };
 
         div()
-            .h(rems(11.0))
+            // 吃剩余高度而不是钉 11rem：窗口能拖到最小 760×560，定高会把下面的动作栏
+            // 挤出视口——那正是"看不到写入按钮"的另一种成因。
+            .flex_1()
             .w_full()
-            .flex_none()
             .min_h_0()
             .overflow_y_scrollbar()
             .bg(colors.background)
@@ -1390,6 +1391,24 @@ mod tests {
             slot.bounds().origin.x + slot.bounds().size.width <= viewport.width,
             "写入按钮被挤出右边界：{:?} vs {viewport:?}",
             slot.bounds()
+        );
+
+        // 缩到窗口允许的最小尺寸（760×560）：动作栏是最后一排，底边也不许掉出视口
+        cx.update(|window, cx| {
+            window.resize(gpui_kit::size(px(760.0), px(560.0)));
+            window.draw(cx).clear(cx);
+        });
+        let narrow = cx.update(|window, _| {
+            window
+                .try_find(ElementId::Name(SharedString::from("translate-apply-slot")))
+                .expect("最小窗口下动作栏也必须画出来")
+        });
+        let narrow_viewport = cx.update(|window, _| window.viewport_size());
+        assert!(narrow.visible(), "最小窗口下写入按钮仍要可见");
+        assert!(
+            narrow.bounds().origin.y + narrow.bounds().size.height <= narrow_viewport.height,
+            "最小窗口下写入按钮掉到视口下方：{:?} vs {narrow_viewport:?}",
+            narrow.bounds()
         );
 
         // 按下去：正文要真的换成 Postgres 写法（反引号 → 双引号）。
