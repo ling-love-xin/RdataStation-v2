@@ -8431,6 +8431,7 @@ dependencies = [
  "rds-ids",
  "serde",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

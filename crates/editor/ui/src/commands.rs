@@ -8,6 +8,9 @@
 // 结果集切片搬——这里提前声明就会出现 "动作在、没人接" 的空壳。键位的实际注册仍在
 // `crates/app`（唯一注册点）。
 //
+// 例外（文件末尾）：`AlignSelection` / `AlignCustom` 是**右键菜单的载荷动作**，不是文档命令
+// ——没有命令标签、没有键位、不进 `ALL`，理由写在那两条的注释里。
+//
 // 命名空间是 `editor_ui`：动作名与旧 `editor::*` 不同，所以**同一份键位表不能同时绑两套**
 // （否则一个键触发两次）。键位表换到本命名空间的时机是"用户入口切到新栈"那一刀，
 // 本层只保证"动作到了新栈有人接"。
@@ -87,6 +90,28 @@ doc_action!(ShowPlan => "sql.explain");
 doc_action!(TranslateSql => "sql.translate");
 // 事务开关（刀 9）：不在事务里就 BEGIN，在就 COMMIT；落点在 `app::editor_gateway::Entry`
 doc_action!(TxAutoCommit => "sql.tx");
+
+// ===== 右键菜单的载荷动作（**不是文档命令**，不进 `ALL`）=====
+//
+// `ALL` 是"文档命令清单"：每条都有命令标签、都进 `body::edit_commands::route` 的分派表，
+// 条数有断言（`tests/edit_commands.rs`）。下面两条只在编辑器右键菜单里出现一次：
+// 一条把用户选的分隔符带到面板（载荷是运行期输入，做成 `tag` 就得把"哪些命令存在"变成
+// 运行期字符串），一条只是打开状态栏那格浮层。所以它们**刻意**不进 `ALL`、也没有键位，
+// 落点直接在 `panel::view::EditorView::apply_align` / `set_status_popup`。
+
+/// 右键菜单选了一个分隔符：带着它对齐当前选区
+#[derive(Clone, Debug, PartialEq, Eq, gpui_kit::Action)]
+#[action(namespace = editor_ui, no_json)]
+pub struct AlignSelection {
+    /// 要对齐用的分隔符原文（`=` / `AS` / `,`；面板那条入口不经这个动作）
+    pub separator: String,
+}
+
+/// 右键菜单「自定义分隔符…」：打开状态栏那格「对齐」浮层（全仓只有这一种浮层形态）
+#[derive(Clone, Debug, PartialEq, Eq, gpui_kit::Action)]
+#[action(namespace = editor_ui, no_json)]
+pub struct AlignCustom;
+
 
 /// 本层声明的全部动作标签（顺序 = 声明顺序）
 ///

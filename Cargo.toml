@@ -225,6 +225,11 @@ specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json", "chrono
 chrono = { version = "0.4.45", features = ["serde"] }
 uuid = { version = "1.29.1", features = ["v4", "serde"] }
 
+# ===== 文本度量 =====
+# 显示宽度（CJK / 全角按 2 格算）：「按分隔符对齐」算目标列用。已在锁里（0.2.2，
+# 由 gpui-component 的 diff 传递带入），本仓显式声明只是为了 model 层能直接用。
+unicode-width = "0.2.2"
+
 # ===== 日志追踪 =====
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json", "time", "local-time"] }

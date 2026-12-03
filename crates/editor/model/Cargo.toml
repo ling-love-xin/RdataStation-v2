@@ -15,6 +15,10 @@ cell.workspace = true
 # "先看 version 再决定用哪个形状解析"的分派，两者都不碰 GPUI / tokio / 文件系统。
 serde.workspace = true
 serde_json.workspace = true
+# 显示宽度（「按分隔符对齐」算列宽用 `unicode_width::UnicodeWidthChar`）：纯查表、无 IO、
+# 无 UI，是契约层算"列"的最小工具。自己按 `chars().count()` 数会把 CJK 算成 1 格，
+# 中文注释与 ASCII 代码混排时列必然不齐（用户要的正是"推到同一列"）。
+unicode-width.workspace = true
 # 除此之外保持**零依赖**：本 crate 是契约层，不得引入 GPUI / tokio / 数据库驱动 / 文件系统。
 # 加依赖前先问：契约层真的需要它吗？只是"方便"就别加。
 

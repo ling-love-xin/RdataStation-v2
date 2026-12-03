@@ -50,6 +50,8 @@ pub enum StatusPopup {
     Invisibles,
     /// 缩进（形式 / 任意宽度 / 检测 / 转换）
     Indent,
+    /// 对齐（输入任意分隔符，把选中多行的值推到同一列）
+    Align,
 }
 
 /// 选项型入口的唯一装配口径：`Button::ghost().xsmall()` + 锚在该按钮上的菜单。

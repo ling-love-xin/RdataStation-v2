@@ -296,6 +296,22 @@ impl EditorView {
                         },
                     ));
                 }
+                Some(status_bar::SegmentAction::AlignSelection) => {
+                    // 对齐：与「缩进」同一个受控浮层（锚在按钮上、向上开），内容闭包只取
+                    // 开合回调里建好的表单（闭包每帧重跑，不许在这里 `cx.new`）
+                    let target = entity.clone();
+                    row = row.child(status_popup::panel_trigger(
+                        "editor-align",
+                        segment.text.clone(),
+                        "按分隔符对齐（选中多行，按 = / AS / , 或自定义字符把值推到同一列）",
+                        self.status_popup == Some(StatusPopup::Align),
+                        popup_toggle(entity.clone(), StatusPopup::Align),
+                        move |_window, cx| match target.read(&*cx).align_form() {
+                            Some(form) => form.into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                    ));
+                }
                 Some(status_bar::SegmentAction::PickWhitespace) => {
                     // 不可见字符：状态栏只摆**一个 ¶ 图标**（`Pilcrow`，Word / VSCode 里「显示编辑标记」
                     // 的同一个符号），点开是逐字符开关的面板；有任一项开着时按"选中"样式上底色，
@@ -337,7 +353,7 @@ impl EditorView {
                             .into_any_element()
                     });
                 }
-                // 十个 `SegmentAction` 到此都有渲染分支（`PickWhitespace` 落位后兜底臂不再可
+                // 十一个 `SegmentAction` 到此都有渲染分支（`PickWhitespace` 落位后兜底臂不再可
                 // 达，rustc 的 `unreachable_patterns` 会拦下新加的动作——这正是想要的：
                 // 新动作必须同时补渲染，否则编译期就红）
                 None => {

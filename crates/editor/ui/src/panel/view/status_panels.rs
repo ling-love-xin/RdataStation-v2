@@ -1,4 +1,5 @@
-// 责任: 状态栏三张「详情型」浮层的内容与开合状态——文件信息 / 转到行列 / 选区详情。
+// 责任: 状态栏浮层的内容与开合状态——三张「详情型」（文件信息 / 转到行列 / 选区详情）
+// 加两个输入型（缩进 / 对齐）的实体池与唯一开合入口 `set_status_popup`。
 //
 // 边界: 内容模型在 `crate::dialogs::{file_info, position, selection}`（纯函数、可单测），
 // 本文件只做「取当前事实 → 交面板」与「转到」的输入实体 / 校验 / 落点；不改文档元数据、不碰宿主通道。
@@ -44,6 +45,7 @@ pub(crate) struct PopupForms {
     pub(crate) goto: Option<Entity<GotoForm>>,
     pub(crate) invisibles: Option<Entity<crate::chrome::invisibles_panel::InvisiblesForm>>,
     pub(crate) indent: Option<Entity<crate::chrome::indent_panel::IndentForm>>,
+    pub(crate) align: Option<Entity<crate::chrome::align_panel::AlignForm>>,
 }
 
 impl EditorView {
@@ -106,6 +108,7 @@ impl EditorView {
                 StatusPopup::Goto => self.rebuild_goto_form(window, cx),
                 StatusPopup::Invisibles => self.rebuild_invisibles_form(window, cx),
                 StatusPopup::Indent => self.rebuild_indent_form(window, cx),
+                StatusPopup::Align => self.rebuild_align_form(window, cx),
                 StatusPopup::FileInfo | StatusPopup::Selection => {}
             }
         } else if self.status_popup == Some(kind) {
@@ -138,6 +141,18 @@ impl EditorView {
     fn rebuild_indent_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = cx.entity();
         self.forms.indent = Some(crate::chrome::indent_panel::IndentForm::build(
+            target, window, cx,
+        ));
+    }
+
+    /// 「对齐」浮层的内容实体（同上：每次打开重建，输入框预填 `=`）
+    pub(crate) fn align_form(&self) -> Option<Entity<crate::chrome::align_panel::AlignForm>> {
+        self.forms.align.clone()
+    }
+
+    fn rebuild_align_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = cx.entity();
+        self.forms.align = Some(crate::chrome::align_panel::AlignForm::build(
             target, window, cx,
         ));
     }

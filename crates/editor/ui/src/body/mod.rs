@@ -10,6 +10,7 @@
 
 pub mod colsel;
 pub mod completion;
+pub mod context_menu;
 pub mod decorations;
 pub mod diagnostics;
 pub mod edit_commands;
@@ -843,6 +844,52 @@ impl EditorBody {
         Ok(())
     }
 
+    /// 选中行按分隔符对齐（右键菜单的预设 / 自定义、状态栏「对齐」浮层共用这一条）
+    ///
+    /// 规则在 `editor_model::align`（纯计算），这里只做三件事：判只读、把规则算出的整块
+    /// 走内核 `replace`（保留撤销栈：一次 `Ctrl+Z` 退回原状）、把选区落回整块。
+    /// 顺序与 [`Self::toggle_comment`] 完全一致，两处不许各写一套。
+    ///
+    /// `Err` 是给用户看的一句话（只读 / 分隔符为空 / 选中的行不够两行）；成功返回参与对齐的行数。
+    pub fn align_selection(
+        &mut self,
+        separator: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        // 只读位以本对象的字段为准（内核那份每帧被 `Editor::render` 回写，见 render 的注释）
+        if self.read_only || !self.state.read(cx).is_editable() {
+            return Err("文档是只读的，不能对齐".to_string());
+        }
+        let selection = self.state.read(cx).selected_range();
+        let text = self.state.read(cx).text().to_string();
+        let tab_width = self.indent.tab_size();
+        let edit = editor_model::align::align_lines(&text, selection, separator, tab_width)
+            .map_err(|problem| problem.message().to_string())?;
+        let replaced = edit.replaced;
+        let block = edit.block;
+        let after = edit.selection;
+        self.state.update(cx, |state, inner| {
+            state.set_selected_range(replaced, inner);
+            state.replace(block, window, inner);
+            state.set_selected_range(after, inner);
+        });
+        cx.notify();
+        Ok(edit.aligned)
+    }
+
+    /// 右键菜单用：此刻能不能对齐（可编辑 + 选区覆盖 ≥ 2 行）
+    ///
+    /// 与 [`Self::align_selection`] 同一条判据的前半段（只读 + 行数），但**不预演**分隔符
+    /// ——菜单不知道用户会点哪一条，「选中的行里有没有这个分隔符」留给点下去那一刻报告。
+    pub fn align_readiness(&self, cx: &App) -> bool {
+        !self.read_only
+            && self.state.read(cx).is_editable()
+            && self
+                .selection_summary(cx)
+                .is_some_and(|summary| summary.lines >= 2)
+    }
+
     /// 把内核动作投给焦点节点（只读态下改文本的动作先拦）
     pub fn perform(
         &self,
@@ -858,10 +905,15 @@ impl EditorBody {
 }
 
 impl Render for EditorBody {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 0.10.0 的 `Input::render` 每帧都会把 `state.set_readonly(元素上的值)` 写回内核
         // （`gpui-component/src/input/input.rs:628`），所以只读位的唯一权威是本对象的字段，
         // 只在内核上调 `set_readonly` 会被下一帧抹掉（M5-3a 实测）。
+        //
+        // 右键菜单：内核的自定义 builder 会**整体替换**内置菜单，所以交的是"内置六项 + 对齐"
+        // 的完整清单（内容模型在 `body::context_menu`；这里只带当拍的判据进去）。
+        let state = self.state.clone();
+        let alignable = self.align_readiness(cx);
         div()
             .size_full()
             .min_h_0()
@@ -870,7 +922,12 @@ impl Render for EditorBody {
                     .appearance(false)
                     .bordered(false)
                     .readonly(self.read_only)
-                    .size_full(),
+                    .size_full()
+                    .context_menu(move |menu, _window, cx| {
+                        let capabilities = state.read(cx).context_menu_capabilities();
+                        let rows = context_menu::plan(&capabilities, alignable);
+                        context_menu::render(menu, rows)
+                    }),
             )
     }
 }

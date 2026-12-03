@@ -84,6 +84,8 @@ pub enum SegmentAction {
     CursorStat,
     /// 不可见字符段：点开显隐配置面板
     PickWhitespace,
+    /// 对齐段：点开「对齐」浮层（选中多行，按分隔符把值推到同一列）
+    AlignSelection,
 }
 
 impl Segment {
@@ -370,7 +372,7 @@ pub fn build(input: &Input) -> StatusBarModel {
         segments.push(Segment::new(Slot::Center, badge.to_string(), Tone::Success));
     }
 
-    // 右：数据徽标（纯文字，VSCode 同序）——行列 → 选中 → 缩进 → 编码 → 行尾 → 大小 → 光标数 → 语言 → 诊断
+    // 右：数据徽标（纯文字，VSCode 同序）——行列 → 选中 → 对齐 → 缩进 → 编码 → 行尾 → 大小 → 光标数 → 语言 → 诊断
     //
     // 只读不再在状态栏出徽标：用户裁决「锁放工具栏右侧，用锁的开关状态表达」，
     // 状态栏不重复同一个事实（两处都写会让"到底谁说了算"变模糊）。
@@ -397,6 +399,15 @@ pub fn build(input: &Input) -> StatusBarModel {
                 Tone::Muted,
             )
             .with_action(SegmentAction::SelectionStat),
+        );
+    }
+    if input.selection.is_some_and(|selection| selection.lines >= 2) && !locked {
+        // 选中 ≥2 行才摆：对齐的对象是"多行"，单行 / 无选区时没有可对齐的东西
+        // （与「N 光标」只在多光标时出现同口径）。锁住时不摆——点了也只会被拒，
+        // 摆一个永远灰的入口是把"能不能用"变成猜。
+        segments.push(
+            Segment::new(Slot::Right, "对齐", Tone::Muted)
+                .with_action(SegmentAction::AlignSelection),
         );
     }
     if let Some(indent) = input.badges.indent {

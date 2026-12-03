@@ -62,6 +62,9 @@ mod indent;
 /// 不可见字符的两个开关与读口（空白字符 → 内核原生渲染；隐藏字符 → 正文标注集合）
 mod invisibles;
 
+/// 按分隔符对齐（一条转发口 + 两条右键菜单动作的注册）——刀 16 加出来后拆出，主文件正在硬线上
+mod align;
+
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
 /// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
@@ -1121,10 +1124,8 @@ impl Render for EditorView {
             .track_focus(&self.focus)
             .key_context("editor");
 
-        // 键位层：动作类型（`crate::commands`）只把"按下"翻译成命令标签，行为仍只有
-        // `handle` 一条路（工具栏点击与键位共用同一个入口，不在此处复制任何分支）。
-        //
-        // 为什么逐条手写而不循环：`on_action` 要具体动作类型，清单循环做不到；
+        // 键位层：动作类型（`crate::commands`）只把"按下"翻译成命令标签，行为仍只有 `handle` 一条路
+        // （工具栏点击与键位共用同一个入口）。逐条手写而不循环是因为 `on_action` 要具体动作类型；
         // 与 `commands::ALL` 的闭合由 `tests/panel_view.rs` 断言管住。
         let root = root.on_action(cx.listener(|this, _: &commands::SaveDocument, window, cx| {
             this.handle(commands::SaveDocument::TAG, window, cx);
@@ -1178,14 +1179,10 @@ impl Render for EditorView {
             this.handle(commands::ToggleLsp::TAG, window, cx);
         }));
 
-        root.child(self.toolbar_frame(
-                &model,
-                &cluster,
-                customize,
-                theme,
-                entity.clone(),
-                scroll_handle,
-            ))
+        // 正文右键菜单的两条对齐动作（没有键位，只从菜单进来；见 `view::align`）
+        let root = align::with_align_actions(root, cx);
+
+        root.child(self.toolbar_frame(&model, &cluster, customize, theme, entity.clone(), scroll_handle))
             .children(tier_banner)
             .child(content)
             .child(

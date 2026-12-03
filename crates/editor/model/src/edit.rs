@@ -1,4 +1,5 @@
-// 责任: 文本改写类的纯计算——目前只有行注释开关（`Ctrl+/`），规则与 VSCode / DataGrip 对齐。
+// 责任: 文本改写类的纯计算与它共用的**行块几何**——行注释开关（`Ctrl+/`，规则与 VSCode /
+// DataGrip 对齐）与按分隔符对齐（`crate::align`）都从这里取「选区覆盖哪几行」。
 //
 // 边界（设计 §10.2 把 `support/edit.rs` 归到 `text.rs`；此处**拆开**）：
 //   - `text.rs` 的责任是**坐标几何**（偏移 / 行列 / 选区），这里改的是**文本内容**；
@@ -47,18 +48,9 @@ pub fn toggle_line_comment(
 ) -> Option<CommentEdit> {
     let prefix = syntax.line?;
 
-    let start = floor_char_boundary(text, selection.start);
-    let end = floor_char_boundary(text, selection.end).max(start);
-
-    // 结束位置：非空选区且结束落在行首 → 回退一格，避免把下一行算进块
-    let end_offset = if end > start && end == line_start(text, end) {
-        end - 1
-    } else {
-        end
-    };
-
-    let block_start = line_start(text, start);
-    let block_end = line_end(text, end_offset);
+    let blocked = block_range(text, selection);
+    let block_start = blocked.start;
+    let block_end = blocked.end;
     let block = &text[block_start..block_end];
 
     let lines: Vec<&str> = block.split('\n').collect();
@@ -123,6 +115,23 @@ fn write_line(out: &mut String, line: &str, prefix: &str, commented: bool) {
 /// 所在行的行首（`offset` 必须是字符边界）
 fn line_start(text: &str, offset: usize) -> usize {
     text[..offset].rfind('\n').map_or(0, |index| index + 1)
+}
+
+/// 选区覆盖的整行块（字节区间）——行注释开关与按分隔符对齐**共用这一份几何**
+///
+/// 口径（与注释开关的历史行为逐条一致，两处不许各写一份）：
+/// - 两端先落到字符边界；
+/// - **选区结束恰在行首时不吞下一行**（拖选到行尾的常见结果）；
+/// - 块从起始行行首到结束行行尾（不含换行符，CRLF 的 `\r` 留在块里由调用方处理）。
+pub(crate) fn block_range(text: &str, selection: Range<usize>) -> Range<usize> {
+    let start = floor_char_boundary(text, selection.start);
+    let end = floor_char_boundary(text, selection.end).max(start);
+    let end_offset = if end > start && end == line_start(text, end) {
+        end - 1
+    } else {
+        end
+    };
+    line_start(text, start)..line_end(text, end_offset)
 }
 
 /// 所在行的行尾（不含换行符）

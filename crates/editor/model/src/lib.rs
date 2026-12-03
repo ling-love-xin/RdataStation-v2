@@ -5,6 +5,7 @@
 // 本 crate 自己不得依赖任何 UI、运行时或外部能力 crate。
 // 文件结构见 docs/architecture/editor/editor-design-optimal-2026-11.md §10.2。
 
+pub mod align;
 pub mod cell;
 pub mod channel;
 pub mod command;
