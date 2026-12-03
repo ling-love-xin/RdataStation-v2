@@ -134,6 +134,18 @@ struct CardGrab {
     base: (f32, f32),
 }
 
+/// 字段选中的开关语义：点同一个字段 = 取消，点别的字段 = 换选中。
+///
+/// 单独抽出来是为了能脱离窗口上下文单测——GPUI 的点击链要真窗口，而这套
+/// 「再点一次取消」的判定是纯逻辑，没必要为了测它去起窗口。
+fn toggled_pick(current: Option<(usize, usize)>, next: (usize, usize)) -> Option<(usize, usize)> {
+    if current == Some(next) {
+        None
+    } else {
+        Some(next)
+    }
+}
+
 /// 血缘窗口的状态：输入（作用域 / 语句 / 目录）+ 画板快照 + 视野（缩放 / 偏移 / 链条栏）
 struct LineageWindow {
     text: String,
@@ -274,6 +286,9 @@ impl LineageWindow {
     }
 
     /// 点字段：选中 + 算这一列的链条（链条栏一定展开，没有链条也要说明为什么）
+    ///
+    /// 同一个字段再点一次 = **取消**：链条清空、字段行高亮撤掉，画板回到
+    /// 「只有表级实线」的状态（虚线本来就只在 `chain` 有值时才画）。
     fn pick_field(&mut self, card: usize, field: usize) {
         let Some(name) = self
             .canvas
@@ -284,10 +299,19 @@ impl LineageWindow {
         else {
             return;
         };
-        self.picked = Some((card, field));
-        self.folded.clear();
-        self.chain = self.compute_chain(&name);
-        self.sidebar = true;
+        match toggled_pick(self.picked, (card, field)) {
+            None => {
+                self.picked = None;
+                self.chain = None;
+                self.folded.clear();
+            }
+            Some(pick) => {
+                self.picked = Some(pick);
+                self.folded.clear();
+                self.chain = self.compute_chain(&name);
+                self.sidebar = true;
+            }
+        }
     }
 
     fn compute_chain(&self, column: &str) -> Option<Rc<ColumnChainView>> {
@@ -1112,4 +1136,20 @@ fn chain_node(
         }
     }
     node.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toggled_pick;
+
+    /// 验收口径：点一次选中、同一个字段再点一次取消、点别的字段换选中
+    #[test]
+    fn clicking_the_same_field_again_clears_the_pick() {
+        assert_eq!(toggled_pick(None, (2, 3)), Some((2, 3)));
+        assert_eq!(toggled_pick(Some((2, 3)), (2, 3)), None);
+        assert_eq!(toggled_pick(Some((2, 3)), (2, 4)), Some((2, 4)));
+        assert_eq!(toggled_pick(Some((2, 3)), (1, 3)), Some((1, 3)));
+        // 取消之后再点，仍然是「选中」，不是「又取消」
+        assert_eq!(toggled_pick(None, (2, 3)), Some((2, 3)));
+    }
 }
