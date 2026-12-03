@@ -31,3 +31,15 @@ pub mod sql_lineage_window;
 pub mod sql_panel;
 pub mod sql_supply;
 pub mod sql_translate;
+
+/// 新窗口的界面字号与材质：所有「独立窗口」共用这一处口径。
+///
+/// 设置服务还没装（headless 测试 / 极早期启动）时**不改 rem、不套材质**：
+/// 读全局会 panic，窗口不该因为设置尚未就绪就开不出来（集成测试正是这种时序）。
+pub(crate) fn apply_window_settings(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    if !cx.has_global::<settings::model::Settings>() {
+        return;
+    }
+    window.set_rem_size(gpui_kit::px(settings::SettingsService::font_size(cx)));
+    settings::SettingsService::apply_window_material(window, cx);
+}

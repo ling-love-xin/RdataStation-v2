@@ -53,7 +53,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rds_sql::SqlDialect;
-use settings::SettingsService;
 use workbench_shell::panel_toolbar::PanelToolbar;
 use workbench_shell::ui::TITLE_BAR_HEIGHT;
 
@@ -76,9 +75,8 @@ pub fn open_lineage(
     }
     options.window_min_size = Some(Size::new(px(720.0), px(480.0)));
     cx.open_window(options, move |window, cx| {
-        // 界面字号与窗口材质跟着应用设置走（与其他窗口一致，不单独开后门）
-        window.set_rem_size(px(SettingsService::font_size(cx)));
-        SettingsService::apply_window_material(window, cx);
+        // 界面字号与窗口材质跟着应用设置走（与其他窗口一致；设置没装时跳过，见该函数注释）
+        crate::apply_window_settings(window, cx);
         let view: AnyView = cx
             .new(|cx| {
                 LineageWindow::new(

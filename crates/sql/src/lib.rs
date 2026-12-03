@@ -82,6 +82,9 @@ pub use table_lineage::{
     statement_briefs, table_lineage,
 };
 pub use tables::{TablePath, cte_columns, cte_names, table_paths};
-pub use transpiler::{TranspileReport, transpile_with_report};
+pub use transpiler::{
+    StepState, TraceStatus, TranspileReport, TranslateStatement, TranslateStep, statement_patch,
+    translate_trace, transpile_with_report,
+};
 
 pub use parser::output_columns;

@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方言转换 · 窗口原型</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23161a1d'/%3E%3Cpath d='M9 11h9M9 16h6M9 21h9' stroke='%23c2a061' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0b0d0e; --panel:#14181b; --panel-hi:#181d21; --sunk:#101517;
+  --hair:#232a2d; --hair-hi:#2f383c;
+  --ink:#d6dbdf; --ink-2:#9aa3a8; --ink-3:#6c767b;
+  --brass:#c2a061; --moss:#7aa87f; --brick:#c4695a; --slate:#5c676c;
+  --del:#2b1715; --ins:#16241a; --del-tx:#e2a79c; --ins-tx:#a6cdb0;
+  --ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --mono:"Cascadia Code","Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+[hidden]{display:none !important}
+:focus-visible{outline:2px solid var(--brass);outline-offset:2px}
+
+/* ============ 背景应用 ============ */
+.app{position:absolute;inset:0;display:flex;flex-direction:column;background:
+  radial-gradient(circle at 1px 1px,#161c1f 1px,transparent 1px) 0 0/24px 24px, var(--bg)}
+.appbar{display:flex;align-items:center;gap:12px;height:42px;padding:0 14px;border-bottom:1px solid var(--hair);background:#111618}
+.appbar .fname{font-family:var(--mono);font-size:12.5px;color:var(--ink-2)}
+.appbar .sp{flex:1}
+.appbar .btn{height:28px;display:flex;align-items:center;gap:7px;padding:0 11px;border:1px solid var(--hair-hi);border-radius:3px;font-size:12.5px;color:var(--ink-2);background:#151b1e}
+.appbar .btn:hover{background:#1b2327;color:var(--ink)}
+.appbar .btn .k{font-family:var(--mono);font-size:10.5px;color:var(--brass)}
+.editor{flex:1;overflow:auto;padding:16px 0}
+.stmt{display:grid;grid-template-columns:52px 1fr;align-items:baseline;gap:0;cursor:pointer;padding:3px 0}
+.stmt:hover{background:#12181b}
+.stmt .n{font-family:var(--mono);font-size:11.5px;color:#3f484c;text-align:right;padding-right:14px;user-select:none}
+.stmt .t{font-family:var(--mono);font-size:12.5px;color:#a8b1b6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:24px}
+.stmt.on{background:#161d1f;box-shadow:inset 2px 0 0 var(--brass)}
+.stmt.on .n{color:var(--brass)}
+.statusbar{height:26px;display:flex;align-items:center;gap:14px;padding:0 14px;border-top:1px solid var(--hair);background:#0f1416;font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+
+/* ============ 窗口层 ============ */
+.desk{position:fixed;inset:0;pointer-events:none;z-index:40}
+.win{
+  pointer-events:auto;position:absolute;display:flex;flex-direction:column;
+  background:var(--panel);border:1px solid #313a3e;border-radius:6px;overflow:hidden;
+  box-shadow:0 26px 70px rgba(0,0,0,.62),0 2px 0 rgba(255,255,255,.03) inset;
+  min-width:760px;min-height:460px;
+}
+.win.act{border-color:#4a5559;box-shadow:0 30px 84px rgba(0,0,0,.7),0 0 0 1px rgba(194,160,97,.22)}
+.win-h{display:flex;align-items:center;gap:12px;height:38px;padding:0 8px 0 14px;background:linear-gradient(#1a2023,#151b1e);border-bottom:1px solid var(--hair);cursor:default;user-select:none;flex:none}
+.win-h .ttl{font-size:13px;font-weight:600;letter-spacing:.01em}
+.win-h .dir{font-family:var(--mono);font-size:11px;color:var(--ink-3);display:flex;align-items:center;gap:6px}
+.win-h .dir b{color:var(--ink-2);font-weight:500}
+.win-h .dir .ar{color:var(--brass)}
+.win-h .sp{flex:1}
+.win-h .meta{font-family:var(--mono);font-size:10.5px;color:var(--ink-3)}
+.iconbtn{width:26px;height:26px;display:grid;place-items:center;border-radius:3px;color:var(--ink-3)}
+.iconbtn:hover{background:#232c30;color:var(--ink)}
+
+/* 工具栏 */
+.win-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--hair);background:#131a1d;flex:none}
+.fld{display:flex;align-items:center;gap:7px}
+.fld .lab{font-family:var(--mono);font-size:10.5px;color:var(--ink-3)}
+.pill{font-family:var(--mono);font-size:12px;background:#1b2125;border:1px solid var(--hair-hi);border-radius:3px;padding:4px 9px}
+.arrow{color:var(--brass);font-family:var(--mono)}
+select.tgt{font-family:var(--mono);font-size:12px;background:#1b2125;border:1px solid #3a4448;border-radius:3px;padding:4px 7px;min-width:110px}
+.seg{display:flex;border:1px solid var(--hair-hi);border-radius:3px;overflow:hidden}
+.seg button{padding:4px 10px;font-size:12px;color:var(--ink-2);border-right:1px solid var(--hair-hi)}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:#232c30;color:var(--ink)}
+.vline{width:1px;height:18px;background:var(--hair)}
+.opts{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.opt{display:flex;align-items:center;gap:6px;border:1px solid var(--hair-hi);border-radius:3px;padding:4px 8px;font-size:12px;color:var(--ink-2)}
+.opt .box{width:10px;height:10px;border:1px solid #4a5559;border-radius:2px;display:block;flex:none}
+.opt[aria-pressed="true"]{color:var(--ink);border-color:#4c5b52;background:#1a2220}
+.opt[aria-pressed="true"] .box{background:var(--moss);border-color:var(--moss)}
+
+/* 窗口主体：单一滚动 */
+.win-b{flex:1;min-height:0;overflow:auto;padding:12px 14px 4px;display:flex;flex-direction:column;gap:14px}
+.win-f{display:flex;align-items:center;gap:10px;padding:9px 14px;border-top:1px solid var(--hair);background:#12171a;flex:none;flex-wrap:wrap}
+.sum{font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+.sum b{color:var(--ink);font-weight:500}
+.btns{margin-left:auto;display:flex;gap:7px}
+.btn{border:1px solid var(--hair-hi);border-radius:3px;padding:5px 11px;font-size:12px;color:var(--ink-2)}
+.btn:hover{background:#1d2529;color:var(--ink)}
+.btn.primary{background:#1f2a25;border-color:#3f5a49;color:#cfe0d3}
+.grip{position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 46%,#4a5559 48%,#4a5559 54%,transparent 56%,transparent 62%,#4a5559 64%,#4a5559 70%,transparent 72%)}
+
+/* 段落头 */
+.sec-h{display:flex;align-items:baseline;gap:9px;margin-bottom:8px}
+.sec-t{font-size:12.5px;color:var(--ink)}
+.sec-s{font-family:var(--mono);font-size:10.5px;color:var(--ink-3)}
+
+/* 回执 */
+.pipe{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.step{display:flex;align-items:center;gap:6px;border:1px solid var(--hair-hi);border-radius:3px;padding:4px 8px;font-family:var(--mono);font-size:11px;color:var(--ink-2);background:#151b1e}
+.step .st{font-size:10px;color:var(--ink-3)}
+.step.ok .st{color:var(--moss)} .step.chg .st{color:var(--brass)} .step.err .st{color:var(--brick)}
+.step.err{border-color:#4a2f2b}
+.step.skip{opacity:.5}
+.pipe .ar{color:#3b464a;font-family:var(--mono)}
+table.pt{width:100%;border-collapse:collapse;table-layout:fixed;border:1px solid var(--hair);background:var(--sunk)}
+table.pt th{font-family:var(--mono);font-weight:400;font-size:10.5px;color:var(--ink-3);text-align:left;padding:6px 9px;background:#121719;border-bottom:1px solid var(--hair)}
+table.pt td{padding:7px 9px;border-bottom:1px solid #1a2023;font-size:12.5px;color:var(--ink-2);vertical-align:top}
+table.pt tr:last-child td{border-bottom:0}
+table.pt td.stg{font-family:var(--mono);font-size:11.5px;color:var(--ink)}
+table.pt td.call{font-family:var(--mono);font-size:11px;color:#8d979c;word-break:break-word}
+table.pt td.out{font-family:var(--mono);font-size:11.5px;color:#a9b3b8;word-break:break-word}
+table.pt td.why{font-size:11.5px;color:var(--ink-3)}
+table.pt td.err{color:var(--brick)}
+
+/* diff */
+.diff{border:1px solid var(--hair);background:var(--sunk);overflow:hidden}
+.diff-h{display:flex;align-items:center;gap:10px;padding:6px 9px;border-bottom:1px solid var(--hair);font-size:11px;color:var(--ink-3);flex-wrap:wrap}
+.diff-h .tag{font-family:var(--mono);font-size:10.5px;color:var(--ink-2);border:1px solid var(--hair-hi);padding:1px 5px;border-radius:2px}
+.diff-h .sp{flex:1}
+.diff-h .stat{font-family:var(--mono);font-size:10.5px}
+.diff-h .stat .d{color:var(--brick)} .diff-h .stat .i{color:var(--moss)} .diff-h .stat .k{color:var(--ink-3)}
+.drow{display:grid;grid-template-columns:44px 1fr 44px 1fr;border-bottom:1px solid #171d20;font-family:var(--mono);font-size:11.5px;line-height:1.72}
+.drow:last-child{border-bottom:0}
+.dno{padding:0 8px;text-align:right;color:#454f54;background:#0d1214;user-select:none;position:relative}
+.dno.r{border-left:1px solid var(--hair)}
+.dno .mk{position:absolute;left:0;top:0;bottom:0;width:3px;display:block;background:transparent}
+.dno .mk.u{background:var(--brass)} .dno .mk.i{background:var(--moss)} .dno .mk.d{background:var(--brick)}
+.dcode{padding:0 10px;white-space:pre-wrap;word-break:break-word;color:#b6c0c4}
+.drow.del .dl{background:var(--del)}
+.drow.add .dr{background:var(--ins)}
+.drow.chg .dl{background:#241714}
+.drow.chg .dr{background:#16241a}
+.dcode ins{background:#243d2b;color:var(--ins-tx);text-decoration:none}
+.dcode del{background:#3d211d;color:var(--del-tx);text-decoration:none}
+.dann{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding:5px 10px 5px 52px;background:#141b1d;border-top:1px solid var(--hair);font-family:var(--ui);font-size:11.5px;color:var(--ink-3)}
+.dann .dot{width:6px;height:6px;background:var(--brass);display:block;flex:none}
+.dann b{color:var(--ink-2);font-weight:500}
+.dfoot{padding:6px 9px;border-top:1px solid var(--hair);font-size:11px;color:var(--ink-3);font-family:var(--ui)}
+.dfoot b{color:var(--ink-2);font-weight:500}
+
+/* 守卫条 */
+.guard{border:1px solid #4a2f2b;background:#17100f;padding:9px 11px}
+.guard-h{font-family:var(--mono);font-size:11.5px;color:var(--brick);margin-bottom:5px}
+.guard-m{margin:0 0 6px;font-family:var(--mono);font-size:11px;line-height:1.6;color:#c8b0a9;white-space:pre-wrap;word-break:break-word}
+.guard p{margin:0;font-size:11.5px;color:var(--ink-3)}
+.guard.warn{border-color:#4a4230;background:#161410}
+.guard.warn .guard-h{color:var(--brass)}
+.guard.warn .guard-m{color:#c3b697}
+
+/* tabs */
+.tabs{display:flex;border-bottom:1px solid var(--hair);gap:2px}
+.tabs button{padding:7px 13px;font-size:12.5px;color:var(--ink-3);border-bottom:2px solid transparent;display:flex;align-items:center;gap:7px}
+.tabs button:hover{color:var(--ink-2)}
+.tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--brass)}
+.tabs .cnt{font-family:var(--mono);font-size:10px;color:var(--ink-3);border:1px solid var(--hair-hi);padding:0 4px;border-radius:2px}
+.panel{padding:11px 0 4px}
+
+/* 矩阵 */
+table.mx{width:100%;border-collapse:collapse;table-layout:fixed}
+table.mx th{font-family:var(--mono);font-weight:400;font-size:10.5px;color:var(--ink-3);text-align:left;padding:0 8px 6px;border-bottom:1px solid var(--hair)}
+table.mx th:first-child{padding-left:2px}
+table.mx td{border-bottom:1px solid #1c2225;padding:7px 8px;font-size:12.5px;vertical-align:middle}
+table.mx tbody tr{cursor:pointer}
+table.mx tbody tr:hover td{background:#171d20}
+table.mx tbody tr[aria-selected="true"] td{background:#1b211c;box-shadow:inset 2px 0 0 var(--brass)}
+table.mx tbody tr.out td{opacity:.42}
+table.mx .nm{display:flex;align-items:center;gap:8px}
+table.mx .nm .i{font-family:var(--mono);font-size:10.5px;color:var(--ink-3)}
+.cell{font-family:var(--mono);font-size:11px;color:var(--ink-3);display:flex;align-items:center;gap:5px}
+.cell .mk2{width:6px;height:6px;border-radius:50%;background:var(--slate);flex:none;display:block}
+.cell .mk2.ok{background:var(--moss)} .cell .mk2.err{background:var(--brick)} .cell .mk2.chg{background:var(--brass)}
+.cell .mk2.skip{background:none;border:1px solid #455055;border-radius:1px;width:5px;height:5px}
+.cell .chg-n{color:var(--brass)}
+.verdict{font-size:11.5px;color:var(--ink-2)}
+.verdict.err{color:var(--brick)} .verdict.ok{color:var(--moss)} .verdict.chg{color:var(--brass)}
+
+/* 台账 */
+.lrow{display:grid;grid-template-columns:48px 80px 1fr;align-items:center;gap:9px;padding:4px 8px;border-bottom:1px solid #1a2023;font-size:12px}
+.lrow:last-child{border-bottom:0}
+.lrow .li{font-family:var(--mono);font-size:10.5px;color:#4e585d}
+.lact{font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;display:flex;align-items:center;gap:5px}
+.lact i{width:5px;height:5px;display:block;border-radius:1px;flex:none;background:var(--slate)}
+.lact.upd{color:var(--brass)} .lact.upd i{background:var(--brass)}
+.lact.ins{color:var(--moss)} .lact.ins i{background:var(--moss)}
+.lact.rem{color:var(--brick)} .lact.rem i{background:var(--brick)}
+.lact.keep{color:#4f595e} .lact.keep i{background:#394347}
+.lkind{font-family:var(--mono);font-size:11px;color:var(--ink-2)}
+.lrow.is-keep .lkind{color:#5e686d}
+.ledger-foot{padding:6px 8px;border-top:1px solid var(--hair);font-size:11px;color:var(--ink-3)}
+
+/* chip 行（变体A tab） */
+.chips{display:flex;gap:7px;flex-wrap:wrap}
+.chip{display:flex;align-items:center;gap:8px;padding:5px 10px;border:1px solid var(--hair-hi);border-radius:3px;background:#151b1e;font-size:12px;color:var(--ink-2)}
+.chip[aria-pressed="true"]{border-color:#6a5a35;background:#1d1f1a;color:var(--ink)}
+.chip .i{font-family:var(--mono);font-size:10.5px;color:var(--ink-3)}
+.chip .m{font-family:var(--mono);font-size:10.5px;color:var(--ink-3)}
+.chip.out{opacity:.42}
+.dot{width:6px;height:6px;border-radius:50%;display:block;flex:none;background:var(--slate)}
+.dot.ok{background:var(--moss)} .dot.chg{background:var(--brass)} .dot.err{background:var(--brick)}
+.note{font-size:11.5px;color:var(--ink-3);margin:8px 0 0}
+
+.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,8px);background:#1c2427;border:1px solid var(--hair-hi);color:var(--ink);font-size:12.5px;padding:7px 13px;border-radius:4px;opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:90}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*{transition:none !important}}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <div class="appbar">
+    <span class="fname">sales_by_region.sql</span>
+    <span class="sp"></span>
+    <button class="btn" id="openBtn"><span class="k">⌥T</span>方言转换</button>
+    <button class="btn" id="newBtn"><span class="k">+</span>新建转换窗口</button>
+  </div>
+  <div class="editor" id="editor"></div>
+  <div class="statusbar">
+    <span>PostgreSQL 16</span><span>·</span><span>UTF-8</span><span>·</span><span>3 条语句</span>
+    <span class="sp" style="margin-left:auto">点任一行可切换当前语句</span>
+  </div>
+</div>
+
+<div class="desk" id="desk"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- ============ 引擎实测回执（原文，勿改） ============ -->
+<script type="text/plain" id="sql-s1">SELECT c.customer_id, c."CustomerName" AS customer_name, SUM(oi.quantity * p.unit_price) AS total_revenue, COUNT(*) FILTER (WHERE o.status = 'paid') AS paid_orders FROM orders o JOIN order_items oi ON oi.order_id = o.order_id JOIN products p ON p.product_id = oi.product_id JOIN customers c ON c.customer_id = o.customer_id WHERE c.region ILIKE 'north%' AND o.created_at >= '2026-01-01'::timestamptz GROUP BY c.customer_id, c."CustomerName" ORDER BY total_revenue DESC NULLS LAST LIMIT 1000</script>
+
+<script type="text/plain" id="out-s1">SELECT c.customer_id, c.`CustomerName` AS customer_name, SUM(oi.quantity * p.unit_price) AS total_revenue, COUNT(*) FILTER (WHERE o.status = 'paid') AS paid_orders FROM orders AS o INNER JOIN order_items AS oi ON oi.order_id = o.order_id INNER JOIN products AS p ON p.product_id = oi.product_id INNER JOIN customers AS c ON c.customer_id = o.customer_id WHERE LOWER(c.region) LIKE LOWER('north%') AND o.created_at >= CAST('2026-01-01' AS TIMESTAMP WITH TIME ZONE) GROUP BY c.customer_id, c.`CustomerName` ORDER BY total_revenue DESC NULLS LAST LIMIT 1000</script>
+
+<script type="text/plain" id="pretty-s1">SELECT
+  c.customer_id,
+  c.`CustomerName` AS customer_name,
+  SUM(oi.quantity * p.unit_price) AS total_revenue,
+  COUNT(*) FILTER (WHERE o.status = 'paid') AS paid_orders
+FROM
+  orders AS o
+INNER JOIN
+  order_items AS oi
+  ON oi.order_id = o.order_id
+INNER JOIN
+  products AS p
+  ON p.product_id = oi.product_id
+INNER JOIN
+  customers AS c
+  ON c.customer_id = o.customer_id
+WHERE
+  LOWER(c.region) LIKE LOWER('north%') AND o.created_at >= CAST('2026-01-01' AS TIMESTAMP WITH TIME ZONE)
+GROUP BY
+  c.customer_id, c.`CustomerName`
+ORDER BY
+  total_revenue DESC NULLS LAST
+LIMIT 1000</script>
+
+<script type="text/plain" id="sql-s2">SELECT * FROM t ORDER BY a NULLS LAST</script>
+
+<script type="text/plain" id="pretty-s2">SELECT
+  *
+FROM
+  t
+ORDER BY
+  a NULLS LAST</script>
+
+<script type="text/plain" id="sql-s3">SELECT * FROM orders FOR SYSTEM_TIME AS OF '2025-01-01'</script>
+
+<script type="text/plain" id="pretty-s3">SELECT
+  *
+FROM
+  orders FOR SYSTEM_TIME AS OF '2025-01-01'</script>
+
+<script type="text/plain" id="err-s3">Unsupported feature for dialect: table temporal clause SystemTime(AsOf(StringLiteral("2025-01-01"))) has no proven equivalent in MySQL</script>
+
+<script>
+/* ==================== 数据 ==================== */
+const raw = id => document.getElementById(id).textContent.replace(/^\s+|\s+$/g,'');
+
+const S1 = {id:'01', name:'渠道汇总', line:2,
+  sql:raw('sql-s1'), compact:raw('out-s1'), pretty:raw('pretty-s1'), sameAsIn:false, err:null,
+  entries:[['KEEP','SelectItem'],['UPDATE','Expr'],['KEEP','SelectItem'],['KEEP','SelectItem'],
+           ['KEEP','JoinClause'],['KEEP','JoinClause'],['KEEP','JoinClause'],['UPDATE','Expr'],
+           ['KEEP','Expr'],['KEEP','Expr'],['REMOVE','Expr'],['INSERT','Expr'],
+           ['KEEP','OrderByItem'],['KEEP','Expr']]};
+const S2 = {id:'02', name:'排序取值', line:4,
+  sql:raw('sql-s2'), compact:raw('sql-s2'), pretty:raw('pretty-s2'), sameAsIn:true, err:null,
+  entries:[['KEEP','SelectItem'],['KEEP','OrderByItem']]};
+const S3 = {id:'03', name:'时间点快照', line:6,
+  sql:raw('sql-s3'), compact:raw('sql-s3'), pretty:raw('pretty-s3'), sameAsIn:true, err:raw('err-s3'),
+  entries:[['KEEP','SelectItem']]};
+const STMTS=[S1,S2,S3];
+
+const counts = s => { const c={KEEP:0,UPDATE:0,INSERT:0,REMOVE:0,MOVE:0}; s.entries.forEach(e=>c[e[0]]++); return c; };
+const changed = s => { const c=counts(s); return c.UPDATE+c.INSERT+c.REMOVE+c.MOVE; };
+const lineCount = t => t.split('\n').length;
+const bytes = t => new TextEncoder().encode(t).length;
+
+/* ==================== diff 计算 ==================== */
+function lcs(a,b){
+  const n=a.length,m=b.length,W=m+1;
+  const dp=new Int32Array((n+1)*W);
+  for(let i=n-1;i>=0;i--) for(let j=m-1;j>=0;j--)
+    dp[i*W+j] = a[i]===b[j] ? dp[(i+1)*W+j+1]+1 : Math.max(dp[(i+1)*W+j], dp[i*W+j+1]);
+  const pairs=[]; let i=0,j=0;
+  while(i<n && j<m){
+    if(a[i]===b[j]){ pairs.push([i,j]); i++; j++; }
+    else if(dp[(i+1)*W+j] >= dp[i*W+j+1]) i++;
+    else j++;
+  }
+  return pairs;
+}
+const tokens = s => s.match(/\s+|[^\s]+/g) || [];
+const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+/* 词级 diff：返回 {left, right, del, ins}，left/right 为已转义 HTML */
+function wordDiff(a,b){
+  const ta=tokens(a), tb=tokens(b);
+  const pairs=lcs(ta,tb);
+  const ml=new Array(ta.length).fill(false), mr=new Array(tb.length).fill(false);
+  pairs.forEach(([i,j])=>{ ml[i]=true; mr[j]=true; });
+  let del=0, ins=0;
+  const L=ta.map((t,i)=>{ if(ml[i]) return esc(t); del++; return '<del>'+esc(t)+'</del>'; }).join('');
+  const R=tb.map((t,i)=>{ if(mr[i]) return esc(t); ins++; return '<ins>'+esc(t)+'</ins>'; }).join('');
+  return {left:L, right:R, del, ins};
+}
+
+/* 行级 diff：返回 {rows, wDel, wIns}，行字段 {lt,rt,lno,rno,kind,lh,rh} */
+function lineDiff(a,b){
+  const la=a.split('\n'), lb=b.split('\n');
+  const pairs=lcs(la,lb);
+  const out=[]; const totals={wDel:0,wIns:0}; let i=0,j=0,ln=1,rn=1;
+  const push=(kind,ltxt,rtxt,lh,rh)=>{
+    out.push({kind, lno: ltxt==null?null:ln++, rno: rtxt==null?null:rn++, lh:lh||esc(ltxt||''), rh:rh||esc(rtxt||'')});
+  };
+  const flushBlock=(i0,i1,j0,j1)=>{
+    const nL=i1-i0, nR=j1-j0;
+    if(nL===1 && nR===1){
+      const w=wordDiff(la[i0], lb[j0]);
+      totals.wDel+=w.del; totals.wIns+=w.ins;
+      push('chg', la[i0], lb[j0], w.left, w.right);
+    } else if(nL===0 && nR>0){
+      for(let k=j0;k<j1;k++) push('add', null, lb[k]);
+    } else if(nR===0 && nL>0){
+      for(let k=i0;k<i1;k++) push('del', la[k], null);
+    } else {
+      const n=Math.max(nL,nR);
+      for(let k=0;k<n;k++){
+        const hasL=k<nL, hasR=k<nR;
+        push(hasL&&hasR?'chg':hasL?'del':'add', hasL?la[i0+k]:null, hasR?lb[j0+k]:null);
+      }
+    }
+  };
+  pairs.forEach(([pi,pj])=>{
+    if(pi>i || pj>j) flushBlock(i,pi,j,pj);
+    push('eq', la[pi], lb[pj]);
+    i=pi+1; j=pj+1;
+  });
+  if(i<la.length || j<lb.length) flushBlock(i,la.length,j,lb.length);
+  return {rows:out, wDel:totals.wDel, wIns:totals.wIns};
+}
+
+/* ==================== 窗口 ==================== */
+let nextId=1, zTop=50, activeWin=null;
+const wins=[];
+const desk=document.getElementById('desk');
+
+function makeWin(opts){
+  const o=opts||{};
+  const w=Object.assign({
+    id:nextId++, x:0, y:0, w:1140, h:Math.min(860, window.innerHeight-80),
+    stmt:0, scope:'all', pretty:false, perStmt:true, validate:true, tab:'B'
+  }, o);
+  if(!o.x){ w.x=Math.max(24, Math.round((window.innerWidth-w.w)/2)); w.y=Math.max(16, Math.round((window.innerHeight-w.h)/2)); }
+  w.el=document.createElement('div');
+  w.el.className='win'; w.el.dataset.id=w.id;
+  w.el.style.cssText=`left:${w.x}px;top:${w.y}px;width:${w.w}px;height:${w.h}px`;
+  desk.appendChild(w.el);
+  wins.push(w);
+  paint(w); focusWin(w);
+  return w;
+}
+
+function focusWin(w){
+  activeWin=w; w.el.style.zIndex=++zTop;
+  wins.forEach(x=>x.el.classList.toggle('act', x===w));
+  renderEditor();
+}
+
+const visibleList = w => w.scope==='sel' ? [S1] : (w.perStmt ? STMTS : [S1]);
+const curStmt = w => { const l=visibleList(w); return l[Math.min(w.stmt, l.length-1)]; };
+const rejected = (w,s) => !!s.err && w.validate;
+const inScope = (w,s) => w.scope!=='sel' || s===S1;
+
+/* ---------- 编辑器背景 ---------- */
+function renderEditor(){
+  const w=activeWin, cur=w?curStmt(w):null;
+  document.getElementById('editor').innerHTML = STMTS.map((s,i)=>`
+    <div class="stmt${s===cur?' on':''}" data-i="${i}">
+      <span class="n">${s.line}</span><span class="t">${esc(s.sql)}</span>
+    </div>`).join('');
+  document.querySelectorAll('.stmt').forEach(el=>el.addEventListener('click',()=>{
+    if(!activeWin) return;
+    const i=+el.dataset.i;
+    if(!inScope(activeWin, STMTS[i])){ toast('该窗口作用域是选区，只包含 L2'); return; }
+    activeWin.stmt=Math.max(0, visibleList(activeWin).indexOf(STMTS[i]));
+    paint(activeWin);
+  }));
+}
+
+/* ---------- 各个区块 ---------- */
+function receipt(w,s){
+  const c=counts(s), rej=rejected(w,s), out=outputOf(w,s);
+  const rows=[
+    {k:'parse', st:'ok', call:'parse(sql, Dialect::Postgres)', out:'1 条语句 · 解析成功',
+     why:'按源方言建 AST；失败返回 ParserError 或 TokenizerError(position)。'},
+    {k:'transform', st: changed(s)>0?'chg':'ok', call:'dialects::transform(&ast, Postgres, Mysql)',
+     out: changed(s)>0?`改写 ${changed(s)} 处 · 保持 ${c.KEEP}`:`无改写 · 保持 ${c.KEEP}`,
+     why:'一次 AST 遍历的硬编码改写：引号、JOIN 规范化、ILIKE 展开、::timestamptz 映射。没有规则清单可读。'},
+    {k:'validate', st: !w.validate?'skip':(s.err?'err':'ok'), call:'validate_dialect_support(&ast, Mysql)',
+     out: !w.validate?'已关闭':(s.err?'UnsupportedDialectFeature':'未命中 · 覆盖面 2 类'),
+     why: s.err? s.err : '只检查两类：表时间旅行子句、ARRAY→T-SQL。其余构造一律放行。'},
+    {k:'generate', st: rej?'skip':'ok', call: w.pretty?'generate_pretty(&ast, Mysql)':'generate(&ast, Mysql)',
+     out: rej?'未调用（前面已拒绝）':`${bytes(out.text)} B · ${lineCount(out.text)} 行`,
+     why:'把 AST 写回目标方言文本；generate_pretty 只重排空白。'},
+    {k:'diff', st:'ok', call:'diff_ast(&src_ast, &out_ast)',
+     out:`KEEP ${c.KEEP} · UPDATE ${c.UPDATE} · INSERT ${c.INSERT} · REMOVE ${c.REMOVE}`,
+     why:'直接比对两条 AST，不重新解析目标 SQL —— 跨方言重解析经常失败。'}
+  ];
+  const pipe=rows.map((r,i)=>`<span class="step ${r.st}">${r.k}<span class="st">${r.st==='chg'?'changed':r.st}</span></span>`+(i<rows.length-1?'<span class="ar">›</span>':'')).join('');
+  const tbody=rows.map(r=>`<tr><td class="stg">${r.k}</td><td class="call">${esc(r.call)}</td>
+      <td class="out${r.st==='err'?' err':''}">${esc(r.out)}</td><td class="why">${esc(r.why)}</td></tr>`).join('');
+  return `<section>
+    <div class="sec-h"><span class="sec-t">管道回执</span><span class="sec-s">语句 ${s.id} · ${s.name}${w.pretty?' · generate_pretty':''}</span></div>
+    <div class="pipe">${pipe}</div>
+    <table class="pt">
+      <colgroup><col style="width:11%"><col style="width:27%"><col style="width:23%"><col style="width:39%"></colgroup>
+      <thead><tr><th>阶段</th><th>调用</th><th>本句产物</th><th>说明</th></tr></thead>
+      <tbody>${tbody}</tbody>
+    </table>
+  </section>`;
+}
+
+function outputOf(w,s){
+  if(rejected(w,s)) return {text:s.sql, rejected:true, note:'引擎拒绝该语句，逐字保留，不生成。'};
+  const text = w.pretty ? s.pretty : s.compact;
+  let note = w.pretty ? '美化版：只改空白与换行，改写内容与紧凑版一致。' : '紧凑版：整条语句一行。';
+  if(s.err && !w.validate) note='校验已关闭：引擎照原样输出，MySQL 没有这个子句。';
+  else if(s.sameAsIn) note='输出与原文逐字一致 —— diff 全为 KEEP。';
+  return {text, rejected:false, note};
+}
+
+function astNote(s){
+  const c=counts(s);
+  const parts=[];
+  if(c.UPDATE) parts.push(`UPDATE Expr ×${c.UPDATE}`);
+  if(c.REMOVE) parts.push(`REMOVE Expr ×${c.REMOVE}`);
+  if(c.INSERT) parts.push(`INSERT Expr ×${c.INSERT}`);
+  return {count:parts.length? s.entries.length-c.KEEP : 0, text: parts.join(' · ')};
+}
+
+function diffBlock(w,s){
+  const out=outputOf(w,s);
+  const d=lineDiff(s.sql, out.text);
+  const nChg=d.rows.filter(r=>r.kind==='chg').length;
+  const nAdd=d.rows.filter(r=>r.kind==='add').length;
+  const nDel=d.rows.filter(r=>r.kind==='del').length;
+  const body=d.rows.map(r=>{
+    const kindCls = r.kind==='chg'?'drow chg':r.kind==='add'?'drow add':r.kind==='del'?'drow del':'drow';
+    const lmk = r.kind==='del'||r.kind==='chg' ? '<span class="mk d"></span>' : '';
+    const rmk = r.kind==='add'||r.kind==='chg' ? '<span class="mk i"></span>' : '';
+    return `<div class="${kindCls}">
+      <div class="dno">${lmk}${r.lno||''}</div>
+      <div class="dcode dl">${r.lh}</div>
+      <div class="dno r">${rmk}${r.rno||''}</div>
+      <div class="dcode dr">${r.rh}</div>
+    </div>`;
+  }).join('');
+  const a=astNote(s);
+  const ann = a.count>0
+    ? `<div class="dann"><span class="dot"></span>AST 变更 <b>${a.count}</b> 处 · ${a.text}；KEEP ${counts(s).KEEP}</div>`
+    : `<div class="dann"><span class="dot"></span>AST 层无变更 · diff 全为 KEEP。</div>`;
+  const parts=[];
+  if(nChg) parts.push(`${nChg} 行改写`);
+  if(nDel) parts.push(`<span class="d">−${nDel} 行</span>`);
+  if(nAdd) parts.push(`<span class="i">+${nAdd} 行</span>`);
+  if(d.wDel||d.wIns) parts.push(`<span class="k">词级</span> <span class="d">−${d.wDel}</span> <span class="i">+${d.wIns}</span>`);
+  const stat = parts.length ? `<span class="stat">${parts.join(' · ')}</span>` : `<span class="stat k">无差异</span>`;
+  return `<section>
+    <div class="sec-h"><span class="sec-t">原文对比</span><span class="sec-s">Diff · Split · 词级高亮 · AST 变更标在行上</span></div>
+    <div class="diff">
+      <div class="diff-h">
+        <span class="tag">PostgreSQL</span><span>原文</span>
+        <span style="color:#3a4448">|</span>
+        <span class="tag">MySQL</span><span>结果</span>
+        <span class="sp"></span>${stat}
+      </div>
+      ${body}
+      ${ann}
+      <div class="dfoot">${out.note} 行号取两侧各自的物理行；AST 节点无 SQL 片段，标注按节点所属行聚合。</div>
+    </div>
+  </section>`;
+}
+
+function guardBlock(w,s){
+  if(!s.err) return '';
+  if(w.validate) return `<div class="guard">
+      <div class="guard-h">validate_dialect_support 拒绝该语句</div>
+      <pre class="guard-m">${esc(s.err)}</pre>
+      <p>这一条不生成，原文逐字保留；台账仍是 KEEP —— AST 没被改，问题在目标方言没有等价物。</p>
+    </div>`;
+  return `<div class="guard warn">
+      <div class="guard-h">校验已关闭，引擎把它原样输出了</div>
+      <pre class="guard-m">${esc(w.pretty?s.pretty:s.compact)}</pre>
+      <p>MySQL 没有 FOR SYSTEM_TIME 子句，这条到客户端会直接语法错误 —— 守卫唯一的价值就在这里。</p>
+    </div>`;
+}
+
+function tabB(w,s){
+  const marks = st => {
+    const rej=rejected(w,S3)&&s===S3;
+    if(!w.validate && s.err) return ['chg','未校验'];
+    if(rej) return ['err','拒绝'];
+    if(changed(s)>0) return ['chg','有改写'];
+    return ['ok','原样'];
+  };
+  const rows=STMTS.map((x,i)=>{
+    const [st,label]=marks(x);
+    const rej=rejected(w,x);
+    const mk=k=>`<i class="mk2 ${k}"></i>`;
+    return `<tr data-i="${i}" aria-selected="${x===s}"${inScope(w,x)?'':' class="out"'}>
+      <td><span class="nm"><span class="i">${x.id}</span>${x.name}</span></td>
+      <td><span class="cell">${mk('ok')}ok</span></td>
+      <td><span class="cell">${changed(x)>0?mk('chg')+`<span class="chg-n">${changed(x)} 处</span>`:mk('')+'0'}</span></td>
+      <td><span class="cell">${!w.validate?mk('skip')+'跳过':(x.err?mk('err')+'err':mk('ok')+'ok')}</span></td>
+      <td><span class="cell">${rej?mk('skip')+'未调用':mk('ok')+'ok'}</span></td>
+      <td><span class="cell">${x.entries.length}</span></td>
+      <td><span class="verdict ${st}">${inScope(w,x)?label:'不在选区'}</span></td>
+    </tr>`;
+  }).join('');
+  return `<table class="mx">
+    <colgroup><col style="width:25%"><col style="width:11%"><col style="width:13%"><col style="width:12%"><col style="width:13%"><col style="width:9%"><col style="width:17%"></colgroup>
+    <thead><tr><th>语句</th><th>parse</th><th>transform</th><th>validate</th><th>generate</th><th>diff</th><th>结论</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <p class="note">点行切换当前语句，上方回执与 diff 跟随。</p>`;
+}
+
+function tabLedger(w,s){
+  const c=counts(s), cls={UPDATE:'upd',INSERT:'ins',REMOVE:'rem',MOVE:'upd',KEEP:'keep'};
+  const rows=s.entries.map((e,i)=>`<div class="lrow${e[0]==='KEEP'?' is-keep':''}">
+      <span class="li">#${String(i+1).padStart(2,'0')}</span>
+      <span class="lact ${cls[e[0]]}"><i></i>${e[0]}</span>
+      <span class="lkind">${e[1]}</span></div>`).join('');
+  return `<div>${rows}
+    <div class="ledger-foot">共 ${s.entries.length} 条 · KEEP ${c.KEEP} · 变更 ${s.entries.length-c.KEEP}。AstNode 只实现 Debug，没有节点级 SQL 片段，所以只有动作与类型。</div>
+  </div>`;
+}
+
+function tabA(w,s){
+  return `<div class="chips">${STMTS.map((x,i)=>{
+    const st=rejected(w,x)?'err':(!w.validate&&x.err?'chg':(changed(x)>0?'chg':'ok'));
+    return `<button class="chip${inScope(w,x)?'':' out'}" data-i="${i}" aria-pressed="${x===s}">
+      <span class="i">${x.id}</span><span>${x.name}</span>
+      <span class="dot ${st}"></span><span class="m">${x.entries.length} 节点</span></button>`;
+  }).join('')}</div>
+  <p class="note">状态点承担“哪条有问题”，要逐条点开；和 B 的差别只在选择器这一层。</p>`;
+}
+
+/* ---------- 整个窗口 ---------- */
+function paint(w){
+  const prevScroll = w.el.firstElementChild ? (w.el.querySelector('.win-b')||{scrollTop:0}).scrollTop : 0;
+  const s=curStmt(w);
+  const tabs=[['B','变体 B',STMTS.length+'×5'],['L','变更台账',String(s.entries.length)],['A','变体 A',String(STMTS.length)]];
+  const all=STMTS.map(x=>({rej:rejected(w,x), chg:changed(x), err:!!x.err}));
+  const okN=all.filter(x=>!x.rej&&x.chg===0).length;
+  const chgN=all.filter(x=>!x.rej&&x.chg>0).length;
+  const rejN=all.filter(x=>x.rej).length;
+
+  w.el.innerHTML=`
+    <div class="win-h">
+      <span class="ttl">方言转换</span>
+      <span class="dir"><b>PostgreSQL</b><span class="ar">→</span><b>MySQL</b></span>
+      <span class="sp"></span>
+      <span class="meta">语句 ${s.id}/03 · ${w.scope==='sel'?'选区 L2':(w.perStmt?'整篇·逐条':'整篇·一次')}</span>
+      <button class="iconbtn" data-act="close" aria-label="关闭">
+        <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div class="win-tools">
+      <div class="fld"><span class="lab">源</span><span class="pill">PostgreSQL</span></div>
+      <span class="arrow">→</span>
+      <div class="fld"><span class="lab">目标</span>
+        <select class="tgt" data-act="tgt" aria-label="目标方言">
+          <option>MySQL</option><option>DuckDB</option><option>Snowflake</option><option>Oracle</option><option>T-SQL</option>
+        </select>
+      </div>
+      <div class="vline"></div>
+      <div class="seg" role="group" aria-label="作用域">
+        <button data-act="scope" data-v="all" aria-pressed="${w.scope==='all'}">整篇</button>
+        <button data-act="scope" data-v="sel" aria-pressed="${w.scope==='sel'}">选区 L2</button>
+      </div>
+      <div class="opts">
+        <button class="opt" data-act="pretty" aria-pressed="${w.pretty}"><span class="box"></span>美化输出</button>
+        <button class="opt" data-act="per" aria-pressed="${w.perStmt}"><span class="box"></span>逐条切分</button>
+        <button class="opt" data-act="val" aria-pressed="${w.validate}"><span class="box"></span>方言校验</button>
+      </div>
+    </div>
+
+    <div class="win-b">
+      ${receipt(w,s)}
+      ${guardBlock(w,s)}
+      ${diffBlock(w,s)}
+      <section>
+        <div class="tabs" role="tablist">
+          ${tabs.map(([k,label,cnt])=>`<button role="tab" data-act="tab" data-t="${k}" aria-selected="${w.tab===k}">${label}<span class="cnt">${cnt}</span></button>`).join('')}
+        </div>
+        <div class="panel">${w.tab==='B'?tabB(w,s):w.tab==='L'?tabLedger(w,s):tabA(w,s)}</div>
+      </section>
+    </div>
+
+    <div class="win-f">
+      <span class="sum">${w.scope==='sel'?'选区 L2':(w.perStmt?'整篇 · 逐条':'整篇 · 一次')} · <b>${w.scope==='sel'?1:STMTS.length}</b> 条 · 改写 <b>${chgN}</b> · 原样 <b>${okN}</b> · 拒绝 <b>${rejN}</b></span>
+      <span class="btns">
+        <button class="btn" data-act="copy">复制当前结果</button>
+        <button class="btn primary" data-act="apply">应用到编辑器</button>
+      </span>
+    </div>
+    <div class="grip" data-act="grip" title="缩放窗口"></div>`;
+
+  bind(w);
+  const nb=w.el.querySelector('.win-b');
+  if(nb) nb.scrollTop=prevScroll;
+}
+
+function bind(w){
+  const el=w.el;
+  el.onpointerdown=()=>focusWin(w);
+
+  el.querySelectorAll('[data-act]').forEach(node=>{
+    const act=node.dataset.act;
+    if(act==='grip'||act==='close') return;
+    node.addEventListener('click',ev=>{
+      ev.stopPropagation();
+      if(act==='tab'){ w.tab=node.dataset.t; paint(w); return; }
+      if(act==='scope'){ w.scope=node.dataset.v; w.stmt=0; paint(w);
+        if(w.scope==='sel') toast('作用域＝选区：只转 L2'); return; }
+      if(act==='pretty'){ w.pretty=!w.pretty; paint(w); return; }
+      if(act==='per'){ w.perStmt=!w.perStmt; w.stmt=0; paint(w); toast(w.perStmt?'逐条：每条独立进引擎':'整篇一次：实测只生成第一条'); return; }
+      if(act==='val'){ w.validate=!w.validate; paint(w); toast(w.validate?'方言校验已开':'方言校验已关：不会再有拒绝'); return; }
+      if(act==='copy'){ navigator.clipboard.writeText(outputOf(w,curStmt(w)).text).then(()=>toast('已复制当前语句的结果'),()=>toast('浏览器拒绝了剪贴板权限')); return; }
+      if(act==='apply'){ toast('原型：未接线到编辑器'); return; }
+    });
+  });
+
+  const tgt=el.querySelector('[data-act="tgt"]');
+  if(tgt) tgt.addEventListener('change',()=>{ if(tgt.value!=='MySQL'){ toast('原型只采集了 PG → MySQL 的实测回执'); tgt.value='MySQL'; } });
+
+  el.querySelectorAll('table.mx tbody tr').forEach(tr=>tr.addEventListener('click',()=>{
+    const i=+tr.dataset.i;
+    if(!inScope(w,STMTS[i])){ toast('作用域是选区，只包含 L2'); return; }
+    const idx=visibleList(w).indexOf(STMTS[i]);
+    if(idx<0){ toast('逐条已关：只处理第一条'); return; }
+    w.stmt=idx; paint(w);
+  }));
+  el.querySelectorAll('.chip').forEach(c=>c.addEventListener('click',()=>{
+    const i=+c.dataset.i;
+    if(!inScope(w,STMTS[i])){ toast('作用域是选区，只包含 L2'); return; }
+    const idx=visibleList(w).indexOf(STMTS[i]);
+    if(idx<0){ toast('逐条已关：只处理第一条'); return; }
+    w.stmt=idx; paint(w);
+  }));
+  el.querySelector('.win-b').addEventListener('scroll',()=>{}, {passive:true});
+
+  const close=el.querySelector('[data-act="close"]');
+  if(close) close.addEventListener('click',ev=>{ ev.stopPropagation(); el.remove(); const i=wins.indexOf(w); if(i>=0) wins.splice(i,1); if(activeWin===w){activeWin=wins[wins.length-1]||null; if(activeWin) focusWin(activeWin); else renderEditor();} });
+
+  /* 拖动 */
+  const head=el.querySelector('.win-h');
+  head.addEventListener('pointerdown',ev=>{
+    if(ev.target.closest('button')) return;
+    const r=el.getBoundingClientRect();
+    const dx=ev.clientX-r.left, dy=ev.clientY-r.top;
+    head.setPointerCapture(ev.pointerId);
+    const move=e=>{
+      let x=e.clientX-dx, y=e.clientY-dy;
+      x=Math.min(Math.max(x, -r.width+140), window.innerWidth-140);
+      y=Math.min(Math.max(y, 0), window.innerHeight-44);
+      el.style.left=x+'px'; el.style.top=y+'px';
+    };
+    const up=e=>{ head.releasePointerCapture(ev.pointerId); head.removeEventListener('pointermove',move); head.removeEventListener('pointerup',up); };
+    head.addEventListener('pointermove',move); head.addEventListener('pointerup',up);
+  });
+
+  /* 缩放 */
+  const grip=el.querySelector('[data-act="grip"]');
+  grip.addEventListener('pointerdown',ev=>{
+    ev.stopPropagation();
+    const r=el.getBoundingClientRect(), sx=ev.clientX, sy=ev.clientY;
+    grip.setPointerCapture(ev.pointerId);
+    const move=e=>{
+      const nw=Math.max(760, Math.min(window.innerWidth-r.left-8, r.width+(e.clientX-sx)));
+      const nh=Math.max(460, Math.min(window.innerHeight-r.top-8, r.height+(e.clientY-sy)));
+      el.style.width=nw+'px'; el.style.height=nh+'px';
+    };
+    const up=()=>{ grip.releasePointerCapture(ev.pointerId); grip.removeEventListener('pointermove',move); grip.removeEventListener('pointerup',up); };
+    grip.addEventListener('pointermove',move); grip.addEventListener('pointerup',up);
+  });
+}
+
+/* ==================== 提示 ==================== */
+const toastEl=document.getElementById('toast'); let tt=null;
+function toast(m){ toastEl.textContent=m; toastEl.classList.add('on'); clearTimeout(tt); tt=setTimeout(()=>toastEl.classList.remove('on'),2000); }
+
+/* ==================== 启动 ==================== */
+document.getElementById('openBtn').addEventListener('click',()=>{ if(activeWin) focusWin(activeWin); else makeWin(); });
+document.getElementById('newBtn').addEventListener('click',()=>{
+  const n=wins.length;
+  makeWin({x: 40+n*26, y: 30+n*26, w: Math.min(1100, window.innerWidth-80), h: Math.min(820, window.innerHeight-80)});
+});
+makeWin();
+</script>
+</body>
+</html>

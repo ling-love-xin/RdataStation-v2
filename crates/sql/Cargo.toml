@@ -10,5 +10,7 @@ sqlglot-rust.workspace = true
 lax-sql.workspace = true
 # lax 的 `Configuration.new_line_kind` 是 dprint-core 的类型，构造时绕不开
 dprint-core.workspace = true
+# 转译回执的「原文对比」：unified patch 由数据层生成，UI 只负责 `DiffFile::parse`
+similar.workspace = true
 serde.workspace = true
 tracing.workspace = true
