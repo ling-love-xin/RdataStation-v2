@@ -146,6 +146,36 @@ impl PanelState {
             .or_else(|| self.bookmarks.iter().next_back().copied())
     }
 
+    /// 用一批「行号（0 起）+ 说明」整体替换书签集合（打开文档时灌入持久层的书签）
+    ///
+    /// 与 [`Self::toggle_bookmark`] 的分工：那个是用户动作（单行翻转，摘书签连带摘说明），
+    /// 这个是**加载**——进来的这批就是权威，先清空再落。说明只挂在确实成为书签的行上
+    /// （与 [`Self::set_bookmark_note`] 同一口径：说明不能挂在不存在的书签上）。
+    pub fn replace_bookmarks(
+        &mut self,
+        items: impl IntoIterator<Item = (usize, Option<String>)>,
+    ) {
+        self.bookmarks.clear();
+        self.notes.clear();
+        for (line, note) in items {
+            self.bookmarks.insert(line);
+            if let Some(note) = note
+                .map(|note| note.trim().to_string())
+                .filter(|note| !note.is_empty())
+            {
+                self.notes.insert(line, note);
+            }
+        }
+    }
+
+    /// 书签快照（行号 0 起升序 + 说明）：宿主落盘与测试读口
+    pub fn bookmark_entries(&self) -> Vec<(usize, Option<String>)> {
+        self.bookmarks
+            .iter()
+            .map(|line| (*line, self.notes.get(line).cloned()))
+            .collect()
+    }
+
     // ---------------------------------------------------------------- 尺寸
 
     pub fn result_height(&self) -> f32 {

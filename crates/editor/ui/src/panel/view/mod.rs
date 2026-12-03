@@ -204,6 +204,14 @@ pub enum EditorViewEvent {
         document: DocumentId,
         dialect: String,
     },
+    /// 书签集合变了（打 / 摘 / 写说明 / 编辑后行号漂移）：宿主据此写便携层 `DocMeta.bookmarks`。
+    ///
+    /// 事件带**整份快照**（1 基行号 + 说明 + 行锚）而不是增量：书签是个小集合，整份替换不需要
+    /// 宿主做合并；行锚由本层按当前文本现算，宿主不必懂"锚是什么"。
+    BookmarksChanged {
+        document: DocumentId,
+        bookmarks: Vec<editor_model::meta::types::Bookmark>,
+    },
 }
 
 /// 文档面板的渲染态
@@ -273,9 +281,21 @@ impl EditorView {
             }
             // 分析模式：格边界随 `# %%` 行移动，必须重扫。放到下一拍做——此刻正文正被
             // 编辑内核可变借用着，就地 `read` 同一实体会 panic
-            if this.panel.spec().shape == editor_model::spec::Shape::Cells {
+            // 书签同理（同一借用约束）：装饰已由内核随编辑调好，状态里的行号要按它回填
+            let rescan_cells = this.panel.spec().shape == editor_model::spec::Shape::Cells;
+            let reanchor = !this.panel.state().bookmarks().is_empty();
+            if rescan_cells || reanchor {
                 cx.defer_in(window, |this, window, cx| {
-                    if this.refresh_cells(cx) {
+                    let mut repaint = false;
+                    if this.panel.spec().shape == editor_model::spec::Shape::Cells {
+                        repaint |= this.refresh_cells(cx);
+                    }
+                    if this.reanchor_bookmarks(cx) {
+                        // 行号动了 = 书签的事实变了：先重绘，再让宿主把新行号落盘
+                        repaint = true;
+                        this.emit_bookmarks_changed(cx);
+                    }
+                    if repaint {
                         cx.emit(EditorViewEvent::StatusChanged);
                         cx.notify();
                     }
@@ -805,6 +825,8 @@ impl EditorView {
                     let (line, _) = self.cursor_position(cx);
                     self.panel.state_mut().toggle_bookmark(line);
                     self.sync_bookmarks(cx);
+                    // 书签是宿主要落盘的事实：整份快照一起带出（宿主只比对、不重建）
+                    self.emit_bookmarks_changed(cx);
                     cx.emit(EditorViewEvent::StatusChanged);
                     cx.notify();
                     Landing::Done

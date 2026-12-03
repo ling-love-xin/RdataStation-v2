@@ -138,6 +138,10 @@ pub struct AppEditorGateway {
     /// 方言落盘订阅（每份挂过面板的文档一份：视图 `DialectChanged` → 便携层
     /// `DocMeta.dialect`）。与上面两份分开的同一理由：从面板建好那刻就接上。
     dialect_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
+    /// 书签落盘订阅（每份挂过面板的文档一份：视图 `BookmarksChanged` → 便携层
+    /// `DocMeta.bookmarks`）。与上面三份分开的同一理由：从面板建好那刻就接上，
+    /// 否则关掉面板前打的最后一个书签不会落盘。
+    bookmark_subs: Rc<RefCell<HashMap<DocumentId, Subscription>>>,
     /// 中央 Dock 的弱句柄（`mount` 时记下；`close` / `discard` 要靠它摘面板）
     area: Rc<RefCell<Option<WeakEntity<DockArea>>>>,
     /// 执行成功回执（接缝 `take_exec_receipts` 的源）：回执泵每帧把"跑成功的文档"
@@ -240,6 +244,7 @@ impl AppEditorGateway {
             lang_subs: Rc::new(RefCell::new(HashMap::new())),
             mode_subs: Rc::new(RefCell::new(HashMap::new())),
             dialect_subs: Rc::new(RefCell::new(HashMap::new())),
+            bookmark_subs: Rc::new(RefCell::new(HashMap::new())),
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
             diag_ports,
@@ -683,6 +688,99 @@ impl AppEditorGateway {
             }
         });
         self.dialect_subs.borrow_mut().insert(id.clone(), sub);
+    }
+
+    /// 书签落盘订阅（写侧，刀 1）：视图 `BookmarksChanged` → 便携层 `DocMeta.bookmarks`。
+    ///
+    /// 写的是**整份快照**（1 基行号 + 说明 + 行锚）：书签是文档属性，跟文件走，与语言 / 方言
+    /// 同一层。快照由视图侧按当前文本现算，宿主不解释锚、只整份替换。与已存值相同就跳过
+    /// （打开时的灌入会触发一次同值重入）。写盘失败只记日志、不回滚：本会话书签已经摆好，
+    /// 回滚会把"点了没反应"变成"点了又跳回去"。
+    fn subscribe_bookmarks(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let adapter = Rc::clone(&self.adapter);
+        let meta = self.meta.clone();
+        let document = id.clone();
+        let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
+            let EditorViewEvent::BookmarksChanged {
+                document: changed,
+                bookmarks,
+            } = event
+            else {
+                return;
+            };
+            if changed != &document {
+                return;
+            }
+            let Some(meta) = meta.clone() else {
+                return;
+            };
+            let path = adapter
+                .borrow()
+                .store()
+                .get(&document)
+                .and_then(|doc| doc.path().cloned());
+            let Some(path) = path else {
+                return;
+            };
+            let target = path.display().to_string();
+            let Ok(snapshot) = meta.snapshot(&target) else {
+                tracing::debug!(document = document.as_str(), "editor: 书签落盘跳过（便携层读失败）");
+                return;
+            };
+            let mut portable = snapshot.portable;
+            if &portable.bookmarks == bookmarks {
+                return;
+            }
+            portable.bookmarks = bookmarks.clone();
+            if let Err(error) = meta.save_doc(&target, &portable) {
+                tracing::warn!(
+                    document = document.as_str(),
+                    count = bookmarks.len(),
+                    %error,
+                    "editor: 书签落盘失败"
+                );
+            }
+            let _ = cx;
+        });
+        self.bookmark_subs.borrow_mut().insert(id.clone(), sub);
+    }
+
+    /// 打开文档后把便携层书签灌回面板（按行锚找回，`Lost` 丢弃）
+    ///
+    /// 只在建面板这一条路上调用（`materialize`）：重开同一份文档走的是"视图还在"分支，
+    /// 内存里的书签本来就是最新的，不需要从磁盘再灌一次（那会把用户刚打的覆盖掉）。
+    fn restore_bookmarks(&self, id: &DocumentId, view: &Entity<EditorView>, cx: &mut App) {
+        let Some(meta) = self.meta.clone() else {
+            return;
+        };
+        let path = self
+            .adapter
+            .borrow()
+            .store()
+            .get(id)
+            .and_then(|doc| doc.path().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        let Ok(snapshot) = meta.snapshot(&path.display().to_string()) else {
+            tracing::debug!(document = id.as_str(), "editor: 书签恢复跳过（便携层读失败）");
+            return;
+        };
+        if snapshot.portable.bookmarks.is_empty() {
+            return;
+        }
+        let stored = snapshot.portable.bookmarks;
+        view.update(cx, |view, view_cx| {
+            let kept = view.adopt_bookmarks(&stored, view_cx);
+            if kept < stored.len() {
+                tracing::debug!(
+                    document = id.as_str(),
+                    stored = stored.len(),
+                    kept,
+                    "editor: 书签恢复有丢失（行锚找不到原文）"
+                );
+            }
+        });
     }
 
     /// 模式订阅（写侧）：视图 `ModeChanged` → 适配器规格 + 执行绑定 + 视图会话快照 + 便携层落盘。
@@ -1201,6 +1299,10 @@ impl AppEditorGateway {
         self.subscribe_mode(id, &entity, cx);
         // 方言落盘同一时机：视图换方言 → 便携层 `DocMeta.dialect`
         self.subscribe_dialect(id, &entity, cx);
+        // 书签（刀 1）：落盘订阅先接上，再把便携层里存的按行锚灌回面板——
+        // 顺序反了的话"灌入"这一步的 emit 会落在订阅之前，等于白写一次
+        self.subscribe_bookmarks(id, &entity, cx);
+        self.restore_bookmarks(id, &entity, cx);
         if is_sql {
             let store = Rc::clone(&self.store);
             // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。
@@ -1846,6 +1948,8 @@ impl EditorGateway for AppEditorGateway {
                     EditorViewEvent::ModeChanged { .. } => return,
                     // 方言落盘同理：`subscribe_dialect` 直接写便携层，工作台不认识方言
                     EditorViewEvent::DialectChanged { .. } => return,
+                    // 书签落盘同理：`subscribe_bookmarks` 直接写便携层
+                    EditorViewEvent::BookmarksChanged { .. } => return,
                 };
                 seat_in_cb.update(cx, |seat, cx| seat.push(signal, cx));
             },
@@ -2113,6 +2217,7 @@ impl Entry {
                 cx,
                 view,
                 command.text.clone(),
+                command.selection,
                 source,
                 Some(target),
                 commit,
@@ -2135,6 +2240,7 @@ impl Entry {
                 cx,
                 view,
                 command.text.clone(),
+                command.selection,
                 source,
                 None,
                 None,

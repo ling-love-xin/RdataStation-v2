@@ -8,11 +8,15 @@
 // 不拆理由：三个函数共用一份 `bookmark_note` 校验口径与「状态权威、记号投影」这条纪律，
 // 再拆两个文件只会把这条纪律复制两遍。
 
+use gpui_kit::base::input::RopeExt as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::Theme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
+
+use editor_model::meta::resolve::{self, BookmarkState};
+use editor_model::meta::types::Bookmark;
 
 use crate::dialogs::bookmark_note;
 
@@ -42,7 +46,107 @@ impl EditorView {
         };
         self.panel_mut().state_mut().set_bookmark_note(line, Some(label));
         self.sync_bookmarks(cx);
+        self.emit_bookmarks_changed(cx);
         cx.emit(EditorViewEvent::StatusChanged);
+        true
+    }
+
+    /// 持久层快照（**1 基**行号 + 说明 + 行锚）——宿主拿它写便携层 `DocMeta.bookmarks`
+    ///
+    /// 行锚 = 行文本归一后的指纹（`resolve::anchor_of`）：下次打开按锚找回，行号被加删行
+    /// 挤动也能落回原句，而不是"第 N 行"。空行锚为空串，退化为按行号直用。
+    pub fn bookmark_snapshot(&self, cx: &App) -> Vec<Bookmark> {
+        let entries = self.panel().state().bookmark_entries();
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let rope = self.body.read(cx).state().read(cx).text().clone();
+        entries
+            .into_iter()
+            .map(|(line, note)| Bookmark {
+                line: line.saturating_add(1),
+                label: note.unwrap_or_default(),
+                anchor: resolve::anchor_of(&rope.slice_line(line).to_string()),
+            })
+            .collect()
+    }
+
+    /// 打开文档时把持久层的书签按行锚落到当前文本上（入参 **1 基**）
+    ///
+    /// 三种结局：行号与锚都对上（`Kept`）、行号变了但锚找到（`Drifted`）、锚也找不到（`Lost`）。
+    /// Kept / Drifted 落进面板并**按新行号**重算锚（下次保存写回的是刷新过的锚）；
+    /// Lost 直接丢弃——留一条指向无关行的书签比没有更糟，下一次保存也就把它从便携层清掉了。
+    ///
+    /// 返回真正落进去的条数（宿主日志与测试用）。
+    pub fn adopt_bookmarks(&mut self, stored: &[Bookmark], cx: &mut Context<Self>) -> usize {
+        if stored.is_empty() {
+            return 0;
+        }
+        let rope = self.body.read(cx).state().read(cx).text().clone();
+        let lines: Vec<String> = (0..rope.lines_len())
+            .map(|row| rope.slice_line(row).to_string())
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let placed: Vec<(usize, Option<String>)> = resolve::place_bookmarks(stored, &refs)
+            .into_iter()
+            .filter(|item| item.state != BookmarkState::Lost)
+            .map(|item| {
+                let note = Some(item.label).filter(|label| !label.trim().is_empty());
+                (item.line.saturating_sub(1), note)
+            })
+            .collect();
+        let count = placed.len();
+        self.panel_mut().state_mut().replace_bookmarks(placed);
+        self.sync_bookmarks(cx);
+        if count > 0 {
+            cx.emit(EditorViewEvent::StatusChanged);
+        }
+        count
+    }
+
+    /// 把"书签变了"这件事交给宿主（事件只带快照，落不落盘由宿主定）
+    pub(crate) fn emit_bookmarks_changed(&mut self, cx: &mut Context<Self>) {
+        let document = self.panel().document_id().clone();
+        let bookmarks = self.bookmark_snapshot(&*cx);
+        cx.emit(EditorViewEvent::BookmarksChanged { document, bookmarks });
+    }
+
+    /// 编辑后把面板状态里的书签行号对齐到 gutter 装饰的**真实位置**
+    ///
+    /// 病根：装饰是内核的 tracked decoration，编辑事务里已被调整到位，**视觉上**跟着文本走；
+    /// 但 `PanelState` 里的行号不会自己动。不校正的话下一次 `sync_bookmarks`（再打一个书签 /
+    /// 写说明 / 重开面板）会拿旧行号整批重建，已经跟对的书签集体跳回原位。
+    ///
+    /// 为什么反读装饰而不是记 `LineDelta`：一次 `Changed` 里可能含多次编辑（自动缩进、多光标、
+    /// 粘贴），内核的 `take_last_edit_delta` 只保留最后一条，按它平移会逐帧累积误差；装饰则
+    /// 累积了全部编辑。顺序上两者都源自同一批**行号升序**的输入（`get_ranges` 明确按插入序返回），
+    /// 所以能与状态条目一一配对；只有两枚书签被并到同一行时数目会少一个，那属于"这几行已被
+    /// 同一处编辑吃掉"，此时交给下一次整批 sync 重建，不硬配。
+    ///
+    /// 返回行号是否变化（调用方据此决定重绘 + 通知宿主）。
+    pub(crate) fn reanchor_bookmarks(&mut self, cx: &mut Context<Self>) -> bool {
+        let entries = self.panel().state().bookmark_entries();
+        if entries.is_empty() {
+            return false;
+        }
+        let marks = self.body.read(cx).gutter_marks(&*cx);
+        if marks.len() != entries.len() {
+            return false;
+        }
+        let rope = self.body.read(cx).state().read(cx).text().clone();
+        let lines: Vec<usize> = marks
+            .iter()
+            .map(|mark| rope.offset_to_point(mark.start).row)
+            .collect();
+        if lines.iter().zip(&entries).all(|(line, (old, _))| line == old) {
+            return false;
+        }
+        let items: Vec<(usize, Option<String>)> = lines
+            .into_iter()
+            .zip(entries)
+            .map(|(line, (_, note))| (line, note))
+            .collect();
+        self.panel_mut().state_mut().replace_bookmarks(items);
         true
     }
 
