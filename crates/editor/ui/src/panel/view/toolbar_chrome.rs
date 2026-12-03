@@ -25,6 +25,7 @@ impl EditorView {
         model: &toolbar::ToolbarModel,
         cluster: &toolbar_right::RightCluster,
         customize: AnyElement,
+        cx: &App,
         theme: &Theme,
         entity: Entity<Self>,
         scroll_handle: ScrollHandle,
@@ -93,7 +94,7 @@ impl EditorView {
             .flex_shrink_0()
             .items_center()
             .gap_1()
-            .child(mode_picker::render(self.mode(), entity.clone()));
+            .child(mode_picker::render(self.mode(), entity.clone(), cx));
         for entry in model.prefix() {
             prefix = prefix.child(Self::command_button(entry, entity.clone()));
         }

@@ -1141,7 +1141,9 @@ impl Render for EditorView {
         // 正文右键菜单的两条对齐动作（没有键位，只从菜单进来；见 `view::align`）
         let root = align::with_align_actions(root, cx);
 
-        root.child(self.toolbar_frame(&model, &cluster, customize, theme, entity.clone(), scroll_handle))
+        root.child(
+            self.toolbar_frame(&model, &cluster, customize, cx, theme, entity.clone(), scroll_handle),
+        )
             .children(tier_banner)
             .child(content)
             .child(

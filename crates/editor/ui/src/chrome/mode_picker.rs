@@ -9,21 +9,42 @@
 // 用原生菜单而不再在 `Popover` 里手搓一组 `Button`，勾选态、键盘导航、点外关闭都归组件库。
 
 use editor_model::spec::mode::Mode;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 
 use crate::chrome::toolbar::mode_icon;
 use crate::panel::EditorView;
 
+/// 模式入口的底色：品牌主色（`colors.primary`）常驻淡底。
+///
+/// 工具栏其余格子都是 `ghost`（静止透明），模式这颗若也走 ghost，看上去就是"又一颗
+/// 普通图标按钮"，认不出它是"当前形态选择器"。自定义变体的静止态按 `color` 的 20%
+/// 不透明度铺底（vendor `button.rs`：`ButtonCustomVariant::color` 的文档口径），正好是
+/// 一层淡主题色；前景仍取正文色，只让"底"带色——明暗两套主题下文字对比度都不依赖
+/// 主色深浅。悬停 / 按下由组件按给定色直画，不再叠那 20%。
+fn tinted(cx: &App) -> ButtonVariant {
+    let theme = cx.theme();
+    let accent = theme.colors.primary;
+    ButtonVariant::Custom(
+        ButtonCustomVariant::new(cx)
+            .color(accent)
+            .foreground(theme.colors.foreground)
+            .hover(accent.opacity(0.28))
+            .active(accent.opacity(0.40)),
+    )
+}
+
 /// 模式段入口：`[图标] 当前模式名 ▾` → 三种模式（当前项打勾）
 ///
 /// 不列"自定义模式"之类占位项：模式是三条固定的外壳（通用 / SQL / 分析），能力差异
 /// 全部由规格派生，界面上多一条假选项只会让人以为还有第四种。
-pub fn render(current: Mode, entity: Entity<EditorView>) -> AnyElement {
+pub fn render(current: Mode, entity: Entity<EditorView>, cx: &App) -> AnyElement {
     Button::new("editor-mode-indicator")
-        .ghost()
+        .with_variant(tinted(cx))
         .small()
         .icon(mode_icon(current))
         .label(current.label())
