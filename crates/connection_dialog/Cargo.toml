@@ -44,3 +44,8 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 [[example]]
 name = "connection-dialog-preview"
 path = "examples/preview.rs"
+
+# 网络 Tab「节点编排」版式原型（一次性评审稿，评审完即删；不接产品数据）。
+[[example]]
+name = "net-nodes-preview"
+path = "examples/net_nodes_preview.rs"
