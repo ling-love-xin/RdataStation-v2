@@ -158,8 +158,14 @@ impl SettingsService {
         cx.refresh_windows();
     }
     /// 读取「书签悬停说明」开关（`EditorHostPanel::render` 渲染权威同步点读取）。
+    ///
+    /// 没有全局 `Settings` 时退到模型默认值：headless 用例（编辑器网关 / 面板）不装
+    /// 设置服务，而开文档路径会读这一项——读不到就 panic 会把整批用例带红。
     pub fn bookmark_hover_note(cx: &App) -> bool {
-        cx.global::<Settings>().editor.bookmark_hover_note
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.bookmark_hover_note,
+            None => crate::model::Editor::default().bookmark_hover_note,
+        }
     }
     /// 书签悬停说明开关：更新 global → 持久化 → 立即重绘所有窗口。
     ///
@@ -174,8 +180,13 @@ impl SettingsService {
         cx.refresh_windows();
     }
     /// 读取「常显书签列」开关（`EditorHostPanel::render` 渲染权威同步点读取）。
+    ///
+    /// 同 [`Self::bookmark_hover_note`]：无全局 `Settings` 时退到模型默认值。
     pub fn bookmark_column(cx: &App) -> bool {
-        cx.global::<Settings>().editor.bookmark_column
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.bookmark_column,
+            None => crate::model::Editor::default().bookmark_column,
+        }
     }
     /// 常显书签列开关：更新 global → 持久化 → 立即重绘所有窗口。
     ///
