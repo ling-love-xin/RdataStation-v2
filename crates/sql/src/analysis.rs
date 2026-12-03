@@ -208,6 +208,15 @@ fn table_path(table: &TableRef) -> String {
 pub trait TableCatalog {
     /// 一张表的列定义：`(列名, 驱动报的类型名)`；`None` = 目录里没有
     fn columns_of(&self, table: &str) -> Option<Vec<(String, String)>>;
+
+    /// 目录里的**限定名**（`schema.table` / `catalog.schema.table`）
+    ///
+    /// 血缘的 `source_name` 来自上游，只有表名不含 schema（裸名 `orders`、别名 `o` 都会被
+    /// 归一成它）；要给出"这一列到底来自哪张表"就得问目录要限定名。
+    /// 默认 `None`：实现方不提供限定名时，调用方保留原样，不编造。
+    fn qualified_name_of(&self, _table: &str) -> Option<String> {
+        None
+    }
 }
 
 /// `&[TypedTable]` 的目录适配（旧入口仍走它，调用方不用改）
@@ -226,6 +235,19 @@ impl TableCatalog for SliceCatalog<'_> {
                     .find(|typed| typed.qualified_name.rsplit('.').next() == Some(table))
             })?;
         Some(hit.columns.clone())
+    }
+
+    fn qualified_name_of(&self, table: &str) -> Option<String> {
+        let hit = self
+            .0
+            .iter()
+            .find(|typed| typed.qualified_name == table)
+            .or_else(|| {
+                self.0
+                    .iter()
+                    .find(|typed| typed.qualified_name.rsplit('.').next() == Some(table))
+            })?;
+        Some(hit.qualified_name.clone())
     }
 }
 
@@ -536,7 +558,12 @@ pub struct ColumnNode {
     /// 节点名（`total` / `SUM(amount)` / `amount`）
     pub name: String,
     /// 所属来源（表 / CTE 名；表达式节点为空）
+    ///
+    /// 有目录时**已归一成限定表名**（`shop.orders`）；`derived = true` 时这里是 CTE / 派生表名，
+    /// 不是真实表——界面不能把它标成「基表」。
     pub source: Option<String>,
+    /// `source` 是否来自 CTE / 子查询（派生来源）而不是真实表
+    pub derived: bool,
     /// 距离输出列几跳（0 = 输出列本身）
     pub depth: usize,
     pub kind: ColumnNodeKind,
@@ -577,17 +604,66 @@ impl ColumnLineage {
         }
         out
     }
+
+    /// Mermaid 流程图（导出 / 面板源码档用）
+    ///
+    /// 与图**同源**：标签取归一后的 `source`（`shop.orders.amount`），不像上游 `to_mermaid`
+    /// 那样只给 `o.amount`——面板里的图与贴出去的源码必须是同一份说法。
+    /// 方向沿用上游：`flowchart BT`，源在下、输出在上，边从源指向输出。
+    pub fn to_mermaid(&self) -> String {
+        let mut out = String::from("flowchart BT\n");
+        for (index, node) in self.nodes.iter().enumerate() {
+            out.push_str(&format!("  n{index}[\"{}\"]\n", mermaid_label(node)));
+        }
+        for edge in &self.edges {
+            // `from` 更靠近输出列：边写 `to --> from`
+            out.push_str(&format!("  n{} --> n{}\n", edge.to, edge.from));
+        }
+        out
+    }
 }
 
-/// 列级血缘图（保留树形）
+/// 图节点标签：有真实来源就带上限定前缀
+fn mermaid_label(node: &ColumnNode) -> String {
+    match (&node.source, node.derived) {
+        (Some(source), false) if node.kind == ColumnNodeKind::Source => {
+            format!("{source}.{}", node.name)
+        }
+        // 派生来源（CTE / 子查询）标清楚，不冒充表名
+        (Some(source), true) if node.kind == ColumnNodeKind::Source => {
+            format!("{source} · {}", node.name)
+        }
+        _ => node.name.clone(),
+    }
+}
+
+/// 列级血缘图（保留树形；目录来自 `&[TypedTable]`，旧调用不用改签名）
 pub fn column_lineage(
     sql: &str,
     dialect: SqlDialect,
     column: &str,
     tables: &[TypedTable],
 ) -> Result<ColumnLineage, String> {
-    let graph = lineage_graph_with(sql, dialect, column, &SliceCatalog(tables))?;
-    Ok(structured_lineage(&graph.node, column))
+    column_lineage_with(sql, dialect, column, &SliceCatalog(tables))
+}
+
+/// 列级血缘图（目录按需拉取：只问 SQL 里出现的表）
+///
+/// 结构化图与 [`lineage_diagram_with`] 的区别：这里的**返回值**归调用方，节点已经做过
+/// 来源归一（别名 `o` → `shop.orders`），界面照它画就行，不必再自己查作用域。
+pub fn column_lineage_with(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    catalog: &dyn TableCatalog,
+) -> Result<ColumnLineage, String> {
+    let graph = lineage_graph_with(sql, dialect, column, catalog)?;
+    let mut lineage = structured_lineage(&graph.node, column);
+    // 归一失败不影响图本身：作用域分析挂了（语法半截）就保留上游给的裸名
+    if let Ok(scope) = scope_report(sql, dialect) {
+        normalize_sources(&mut lineage, &scope, catalog);
+    }
+    Ok(lineage)
 }
 
 fn structured_lineage(root: &LineageNode, column: &str) -> ColumnLineage {
@@ -614,6 +690,7 @@ fn walk_lineage(node: &LineageNode, parent: Option<usize>, out: &mut ColumnLinea
     out.nodes.push(ColumnNode {
         name: node.name.clone(),
         source: node.source_name.clone(),
+        derived: false,
         depth: node.depth,
         kind,
     });
@@ -625,6 +702,35 @@ fn walk_lineage(node: &LineageNode, parent: Option<usize>, out: &mut ColumnLinea
     }
     for child in &node.downstream {
         walk_lineage(child, Some(index), out);
+    }
+}
+
+/// 把上游的 `source_name`（别名 / 裸表名）换成"用户认得出来"的名字
+///
+/// 两种修法：
+/// - 顶层来源命中作用域 → 别名换成限定表名；`derived` 的（CTE / 子查询）**只打标记不改名**，
+///   界面据 `derived` 标成「CTE · t」而不是「基表 · t」；
+/// - 没命中作用域（多半是 CTE 内层语句的裸表名）→ 问目录要限定名，问不到就保持原样。
+fn normalize_sources(lineage: &mut ColumnLineage, scope: &ScopeReport, catalog: &dyn TableCatalog) {
+    for node in &mut lineage.nodes {
+        let Some(source) = node.source.clone() else {
+            continue;
+        };
+        let scoped = scope.sources.iter().find(|known| known.alias == source);
+        match scoped {
+            Some(known) if known.derived => node.derived = true,
+            Some(known) if !known.table.is_empty() => {
+                let qualified = catalog
+                    .qualified_name_of(&known.table)
+                    .unwrap_or_else(|| known.table.clone());
+                node.source = Some(qualified);
+            }
+            _ => {
+                if let Some(qualified) = catalog.qualified_name_of(&source) {
+                    node.source = Some(qualified);
+                }
+            }
+        }
     }
 }
 

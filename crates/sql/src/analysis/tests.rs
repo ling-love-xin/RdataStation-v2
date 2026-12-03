@@ -331,3 +331,134 @@ fn optimize_runs_whole_pipeline() {
     assert!(sql.contains('3'), "常量折叠应生效：{sql}");
 }
 
+// ===========================================================================
+// 刀：来源归一（别名 → 限定表名 / 派生来源打标记）
+// ===========================================================================
+
+/// 上游 `source_name` 给的是别名 `o`：有目录时必须换成 `shop.orders`
+#[test]
+fn a_source_alias_is_normalized_to_the_qualified_table() {
+    let tables = [TypedTable {
+        qualified_name: "shop.orders".to_string(),
+        columns: vec![
+            ("id".to_string(), "int".to_string()),
+            ("amount".to_string(), "numeric".to_string()),
+        ],
+    }];
+    let lineage = column_lineage(
+        "SELECT o.amount * 2 AS doubled FROM shop.orders o",
+        SqlDialect::Ansi,
+        "doubled",
+        &tables,
+    )
+    .expect("表达式列应可算");
+
+    let leaf = lineage
+        .nodes
+        .iter()
+        .find(|node| node.kind == ColumnNodeKind::Source)
+        .expect("应有一个源列叶子");
+    assert_eq!(
+        leaf.source.as_deref(),
+        Some("shop.orders"),
+        "别名要归一成限定名，不能留 `o`：{:?}",
+        lineage.nodes
+    );
+    assert!(!leaf.derived, "真实表不是派生来源");
+
+    let mermaid = lineage.to_mermaid();
+    assert!(
+        mermaid.contains("shop.orders.amount"),
+        "mermaid 标签要与图同源（限定名）：{mermaid}"
+    );
+}
+
+/// 没有目录也能把别名换成**语句里写明的**限定名（`scope_report` 来自 AST，不查元数据）
+#[test]
+fn an_alias_is_normalized_from_the_statement_itself() {
+    let lineage = column_lineage(
+        "SELECT o.amount * 2 AS doubled FROM shop.orders o",
+        SqlDialect::Ansi,
+        "doubled",
+        &[],
+    )
+    .expect("表达式列应可算");
+    let leaf = lineage
+        .nodes
+        .iter()
+        .find(|node| node.kind == ColumnNodeKind::Source)
+        .expect("应有一个源列叶子");
+    assert_eq!(
+        leaf.source.as_deref(),
+        Some("shop.orders"),
+        "别名换成语句里写的表名，不需要目录：{:?}",
+        lineage.nodes
+    );
+}
+
+/// 语句只写裸表名、又没有目录：保持裸名，不编造 schema
+#[test]
+fn a_bare_table_name_stays_bare_without_a_catalog() {
+    let lineage = column_lineage(
+        "SELECT o.amount * 2 AS doubled FROM orders o",
+        SqlDialect::Ansi,
+        "doubled",
+        &[],
+    )
+    .expect("表达式列应可算");
+    let leaf = lineage
+        .nodes
+        .iter()
+        .find(|node| node.kind == ColumnNodeKind::Source)
+        .expect("应有一个源列叶子");
+    assert_eq!(
+        leaf.source.as_deref(),
+        Some("orders"),
+        "没有目录就不知道该在哪个 schema，不能编：{:?}",
+        lineage.nodes
+    );
+}
+
+/// CTE / 子查询来源只打 `derived` 标记，绝不冒充基表名
+#[test]
+fn a_derived_source_is_marked_instead_of_renamed() {
+    let mut lineage = ColumnLineage {
+        column: "x".to_string(),
+        nodes: vec![
+            ColumnNode {
+                name: "x".to_string(),
+                source: None,
+                derived: false,
+                depth: 0,
+                kind: ColumnNodeKind::Output,
+            },
+            ColumnNode {
+                name: "v".to_string(),
+                source: Some("t".to_string()),
+                derived: false,
+                depth: 1,
+                kind: ColumnNodeKind::Source,
+            },
+        ],
+        edges: vec![ColumnEdge { from: 0, to: 1 }],
+    };
+    let scope = ScopeReport {
+        sources: vec![ScopeSource {
+            alias: "t".to_string(),
+            table: String::new(),
+            derived: true,
+        }],
+        ..ScopeReport::default()
+    };
+
+    normalize_sources(&mut lineage, &scope, &SliceCatalog(&[]));
+
+    assert_eq!(lineage.nodes[1].source.as_deref(), Some("t"), "名字保持 CTE 名");
+    assert!(lineage.nodes[1].derived, "必须标成派生来源");
+    let mermaid = lineage.to_mermaid();
+    assert!(
+        mermaid.contains("t · v"),
+        "派生来源的标签要说明是 CTE 而不是表：{mermaid}"
+    );
+}
+

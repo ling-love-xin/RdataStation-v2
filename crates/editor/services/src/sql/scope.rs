@@ -111,6 +111,28 @@ pub fn statement_at(text: &str, cursor: usize) -> Option<String> {
     trimmed(&text[span]).map(str::to_string)
 }
 
+/// 光标所在语句的原文 + 光标在这段原文内的**字符**偏移（`cursor` 是整篇**字节**偏移）
+///
+/// 给"按光标分析当前语句"的静态分析用（血缘先吃这一口）：上游 `lineage_sql` 只吃单条语句，
+/// 把整篇正文塞进去，脚本里第二句的 `SELECT` 就是语法错。
+///
+/// 偏移换算必须在这里收口：`split_statements` 是**字节**口径，光标来自内核也是字节，
+/// 但 `identifier_at` 那类词法判断是**字符**口径——两边混用在中文 / emoji 注释上必错位。
+/// 返回值已 `trim`，偏移按 trim 后的文本重算（落在尾部空白里的光标收敛到句末）。
+pub fn statement_and_cursor(text: &str, cursor: usize) -> Option<(String, usize)> {
+    let span = statement_span(text, cursor)?;
+    let raw = slice(text, &span);
+    let code = trimmed(raw)?;
+    let lead = raw.len() - raw.trim_start().len();
+    // 光标 → code 内字节（落在前导空白里就在 0，落在尾部空白里收敛到句末）
+    let inside = cursor
+        .max(span.start)
+        .saturating_sub(span.start + lead)
+        .min(code.len());
+    let inside = floor_char_boundary(code, inside);
+    Some((code.to_string(), code[..inside].chars().count()))
+}
+
 /// 执行全部 / 脚本：整篇（至少一条语句才算有内容）
 pub fn all(text: &str) -> Option<RunTarget> {
     if split_statements(text).is_empty() {
