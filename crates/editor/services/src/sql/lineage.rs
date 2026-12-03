@@ -13,7 +13,8 @@ use editor_model::sql_panel::{
     SqlPanelState,
 };
 use rds_sql::{
-    ColumnNodeKind, SqlDialect, column_lineage, lineage_of_column, scope_report,
+    ColumnNodeKind, SqlDialect, TableCatalog, column_lineage_with, lineage_of_column_with,
+    scope_report,
 };
 
 use super::scope;
@@ -21,8 +22,29 @@ use super::scope;
 /// 超过这个规模就不画图：血缘弹窗是"看一眼就关"，几十个节点的图在对话框里读不动
 const MAX_GRAPH_NODES: usize = 24;
 
-/// 光标处标识符 → 血缘面板（`offset` 是**整篇**字符偏移）
+/// 没有会话目录时的空目录（未绑连接 / 目录还没载）
+///
+/// 空目录不是错误：纯表达式列（`amount * 2`）照样能追出结构，只有穿透基表列才需要它。
+struct NoCatalog;
+
+impl TableCatalog for NoCatalog {
+    fn columns_of(&self, _table: &str) -> Option<Vec<(String, String)>> {
+        None
+    }
+}
+
+/// 光标处标识符 → 血缘面板（无目录版；`offset` 是**整篇**字符偏移）
 pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelState {
+    lineage_panel_with(sql, offset, dialect, &NoCatalog)
+}
+
+/// 光标处标识符 → 血缘面板（带会话目录：能穿透基表列、给限定名、展开 `SELECT *`）
+pub fn lineage_panel_with(
+    sql: &str,
+    offset: usize,
+    dialect: SqlDialect,
+    catalog: &dyn TableCatalog,
+) -> SqlPanelState {
     let byte = byte_of_char(sql, offset);
     let Some((statement, cursor)) = scope::statement_and_cursor(sql, byte) else {
         return SqlPanelState::new(SqlPanelKind::Lineage, "光标不在语句内")
@@ -30,7 +52,7 @@ pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelS
     };
     if at_star(&statement, cursor) {
         return SqlPanelState::new(SqlPanelKind::Lineage, "光标在 * 上").with_problem(
-            "星号没有单列血缘：把光标放到某个输出列上。`SELECT *` 的列展开要接表目录，属于下一刀",
+            "星号没有单列血缘：把光标放到某个输出列上。`SELECT *` 本身不展开——要看成列，先写明列名",
         );
     }
     let Some(column) = identifier_at(&statement, cursor) else {
@@ -38,7 +60,7 @@ pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelS
             .with_problem("把光标放到一个列名或列别名上，再点「血缘」");
     };
 
-    match lineage_of_column(&statement, dialect, &column, &[]) {
+    match lineage_of_column_with(&statement, dialect, &column, catalog) {
         Ok(steps) => {
             let hops = steps.len().saturating_sub(1);
             let mut state =
@@ -58,7 +80,7 @@ pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelS
             }
             // 结构化图：清单是扁平出口，画图要保留汇合（SUM(amount * qty) 有两个上游）；
             // 源码档与图同源（标签都是归一后的名字），不从另一条链路另生成一份
-            let lineage = column_lineage(&statement, dialect, &column, &[]).ok();
+            let lineage = column_lineage_with(&statement, dialect, &column, catalog).ok();
             if let Some(lineage) = &lineage {
                 state.detail = Some(lineage.to_mermaid());
                 if lineage.nodes.len() <= MAX_GRAPH_NODES {
@@ -77,7 +99,7 @@ pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelS
             if single && state.problem.is_none() {
                 // 不再一律说"缺表目录"：常量列 / 窗口序号本来就无上游，那是另一种原因
                 state.problem = Some(
-                    "只追到输出列本身：这一列可能是常量或窗口序号（本来就没有上游列），也可能上游是基表列而当前没有该连接的表目录"
+                    "只追到输出列本身：这一列可能是常量或窗口序号（本来就没有上游列），也可能上游是基表列、而会话目录里没有这张表（未连库 / 列还没加载完）"
                         .to_string(),
                 );
             }
@@ -95,7 +117,7 @@ pub fn lineage_panel(sql: &str, offset: usize, dialect: SqlDialect) -> SqlPanelS
                 ));
             }
             SqlPanelState::new(SqlPanelKind::Lineage, format!("追不到「{column}」")).with_problem(
-                format!("静态追不到「{column}」的来源（穿透基表列需要该连接的表目录）：{error}"),
+                format!("静态追不到「{column}」的来源（穿透基表列需要会话目录里这张表的列）：{error}"),
             )
         }
     }
@@ -206,9 +228,20 @@ fn last_segment(column: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{identifier_at, last_segment, lineage_panel};
+    use super::{identifier_at, last_segment, lineage_panel, lineage_panel_with};
+    use crate::sql::metadata::{CatalogBuilder, ColumnMeta, TableMeta};
     use editor_model::sql_panel::{LineageKind, SqlPanelKind};
     use rds_sql::SqlDialect;
+
+    /// 一条带 `shop.orders(amount, qty)` 的会话目录
+    fn shop_catalog() -> crate::sql::metadata::Catalog {
+        let mut builder = CatalogBuilder::new();
+        let table = TableMeta::new(Some("shop"), "orders");
+        builder.push_column(&table, ColumnMeta::new("amount", "decimal(12,2)"));
+        builder.push_column(&table, ColumnMeta::new("qty", "int"));
+        builder.push_table(table);
+        builder.finish()
+    }
 
     #[test]
     fn identifier_at_reads_the_word_under_the_cursor() {
@@ -357,6 +390,52 @@ mod tests {
             "字符→字节换算错位会取到别的词：{} / {:?}",
             state.summary,
             state.problem
+        );
+    }
+
+    /// 接了会话目录：基表列显形，来源用限定名（不再是别名 `o`）
+    #[test]
+    fn a_session_catalog_turns_the_alias_into_a_qualified_table() {
+        let text = "SELECT SUM(o.amount) AS total FROM shop.orders o";
+        let at = text.find("total").expect("文本里有 total") + 2;
+        let catalog = shop_catalog();
+        let state = lineage_panel_with(text, at, SqlDialect::Duckdb, &catalog);
+
+        let graph = state.graph.expect("有目录就一定能画图");
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .any(|node| node.label == "amount" && node.note.contains("shop.orders")),
+            "基表列要标成 shop.orders：{:?}",
+            graph.nodes
+        );
+        assert!(
+            graph.nodes.iter().all(|node| !node.note.contains("· o")),
+            "别名不该漏到界面上：{:?}",
+            graph.nodes
+        );
+        assert!(
+            state.rows.iter().any(|row| row.value.contains("shop.orders")),
+            "逐跳清单与图同源：{:?}",
+            state.rows
+        );
+    }
+
+    /// 目录里有表但列还没加载完：当"缺目录"，不能当"这张表没有列"
+    #[test]
+    fn a_catalog_without_columns_is_treated_as_missing_not_empty() {
+        use rds_sql::TableCatalog;
+        let mut builder = CatalogBuilder::new();
+        builder.push_table(TableMeta::new(Some("shop"), "orders"));
+        let catalog = builder.finish();
+        let columns = |table: &str| TableCatalog::columns_of(&catalog, table);
+        assert!(columns("orders").is_none(), "空列清单 = 还没加载");
+        assert!(columns("shop.orders").is_none(), "限定名同一口径");
+        assert_eq!(
+            TableCatalog::qualified_name_of(&catalog, "orders").as_deref(),
+            Some("shop.orders"),
+            "裸名唯一匹配时给限定名"
         );
     }
 }

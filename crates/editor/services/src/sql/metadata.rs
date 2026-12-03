@@ -237,6 +237,43 @@ pub fn catalog_from_port(port: &dyn MetadataPort, conn_id: &str, schema: Option<
     builder.finish()
 }
 
+/// 会话目录即血缘目录：静态分析按需问列清单（`SELECT *` 展开也走这里）
+///
+/// 口径：
+/// - **空列清单当"没加载"**：`CatalogBuilder` 先登记表再填列，列还没拉到时 `columns_of`
+///   给空切片；这里返回 `None`，让血缘说"缺目录"而不是"这张表没有列"。
+/// - **裸名只认唯一匹配**：沿用 [`Catalog::columns_of`] 的不猜口径（同名跨 schema 不给）。
+/// - **限定名只要有 schema 的表**：裸名表给 `None`，调用方保留 SQL 里写的形式，不编 `default.`。
+impl rds_sql::TableCatalog for Catalog {
+    fn columns_of(&self, table: &str) -> Option<Vec<(String, String)>> {
+        let columns = Catalog::columns_of(self, table);
+        (!columns.is_empty()).then(|| {
+            columns
+                .iter()
+                .map(|column| (column.name.clone(), column.type_name.clone()))
+                .collect()
+        })
+    }
+
+    fn qualified_name_of(&self, table: &str) -> Option<String> {
+        if let Some(object) = self.objects.iter().find(|object| object.qualified() == table) {
+            return Some(object.qualified());
+        }
+        let mut hit: Option<&TableMeta> = None;
+        for object in &self.objects {
+            if object.name != table {
+                continue;
+            }
+            // 跨 schema 同名：不猜，交回调用方保留原样
+            if hit.is_some() {
+                return None;
+            }
+            hit = Some(object);
+        }
+        hit.and_then(|object| object.schema.as_ref().map(|_| object.qualified()))
+    }
+}
+
 /// 按 schema 过滤（文档选了 schema 时，候选不跨库漏；`None` 原样返回）
 ///
 /// `schema` 取限定名**倒数第二段**（`catalog.schema.table` 与 `schema.table` 同一口径）。

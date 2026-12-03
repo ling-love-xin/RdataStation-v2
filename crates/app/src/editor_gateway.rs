@@ -90,6 +90,9 @@ struct Entry {
     /// 诊断端口的同一份引用（`Rc` 共享而不是复制）：执行计划要按**绑定连接的方言**拼前缀，
     /// 而命令出口是 `Entry`、端口装在网关上——两边必须看同一份，才不会被换成两套口径。
     diag_ports: Rc<RefCell<Option<DiagPorts>>>,
+    /// 目录缓存（与网关同一份）：静态分析面板（列血缘）要穿透基表列，
+    /// 必须读**诊断 / 补全看的那一代目录**，不能另建一套 TTL 与代际。
+    catalogs: Rc<RefCell<CatalogCache>>,
     /// 便携层读口（与网关同一份）：方言初值要读 `DocMeta.dialect`，而语言切回 `sql` 的重算
     /// 发生在视图订阅的回调里（那里只拿得到 `Entry`，拿不到网关）
     meta: Option<Rc<dyn MetaPort>>,
@@ -139,7 +142,7 @@ pub struct AppEditorGateway {
     /// 与旧实现"语言服务没起就不出波浪线"同一退化）
     diag_ports: Rc<RefCell<Option<DiagPorts>>>,
     /// 目录缓存：诊断与补全共用一份口径（TTL / 代际 / 失效走 `CatalogCache`）
-    catalogs: RefCell<CatalogCache>,
+    catalogs: Rc<RefCell<CatalogCache>>,
     /// 上一次诊断的指纹：文本与目录代际都没变就不重复解析（1s 一拍不能变成每秒全量解析）
     diag_fingerprint: RefCell<Option<DiagFingerprint>>,
     /// 结果区两条 I/O 口（M7-3-4b-2b-2）：导出选路径 + 引用页导航定位。
@@ -198,6 +201,7 @@ impl AppEditorGateway {
         let outputs = Rc::new(RefCell::new(HashMap::new()));
         let store = Rc::new(RefCell::new(EditorResultStore::new()));
         let diag_ports: Rc<RefCell<Option<DiagPorts>>> = Rc::new(RefCell::new(None));
+        let catalogs: Rc<RefCell<CatalogCache>> = Rc::new(RefCell::new(CatalogCache::new()));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
             views: Rc::clone(&views),
@@ -207,6 +211,7 @@ impl AppEditorGateway {
             store: Rc::downgrade(&store),
             doc_slot: RefCell::new(workbench::editor_seam::doc_slot()),
             diag_ports: Rc::clone(&diag_ports),
+            catalogs: Rc::clone(&catalogs),
             meta: meta.clone(),
             batch: RefCell::new(HashMap::new()),
         });
@@ -226,7 +231,7 @@ impl AppEditorGateway {
             area: Rc::new(RefCell::new(None)),
             exec_receipts: Rc::new(RefCell::new(Vec::new())),
             diag_ports,
-            catalogs: RefCell::new(CatalogCache::new()),
+            catalogs,
             diag_fingerprint: RefCell::new(None),
             result_io: RefCell::new(None),
         })
@@ -890,39 +895,8 @@ impl AppEditorGateway {
         conn: Option<&str>,
         now_ms: i64,
     ) -> (Option<Catalog>, Option<u64>, Option<String>) {
-        let Some(conn) = conn else {
-            return (None, None, None);
-        };
-        let driver = self
-            .diag_ports
-            .borrow()
-            .as_ref()
-            .and_then(|ports| ports.connection.dialect(conn));
-        let mut cache = self.catalogs.borrow_mut();
-        let hit = match cache.lookup(conn, now_ms) {
-            Lookup::Fresh(catalog) => Some(catalog.clone()),
-            _ => None,
-        };
-        if let Some(catalog) = hit {
-            let generation = cache.generation_of(conn);
-            return (Some(catalog), generation, driver);
-        }
-        let Some(ports) = self.diag_ports.borrow().clone() else {
-            let generation = cache.generation_of(conn);
-            return (None, generation, driver);
-        };
-        match cache.begin_load(conn, now_ms) {
-            Some(generation) => {
-                let catalog = catalog_from_port(ports.metadata.as_ref(), conn, None);
-                cache.commit(conn, generation, catalog.clone(), now_ms);
-                (Some(catalog), Some(generation), driver)
-            }
-            // 过期但另一拍正在载：这一拍不报语义诊断（下一拍就有），不阻塞也不空转
-            None => {
-                let generation = cache.generation_of(conn);
-                (None, generation, driver)
-            }
-        }
+        // 目录与代际口径只有一份（在 `Entry` 上）：静态分析面板与诊断必须看同一代目录
+        self.entry.catalog_snapshot(conn, now_ms)
     }
 
     /// 这份文档的面板是否已挂上
@@ -1957,6 +1931,51 @@ fn text_hash(text: &str) -> u64 {
 }
 
 impl Entry {
+    /// 目录快照 + 代际 + 驱动名（未绑连接三样全 `None`）
+    ///
+    /// 目录走 `CatalogCache`：TTL / 代际 / "同一连接同时只载一次"都是 M2-4 定好的口径，
+    /// 诊断、补全与静态分析面板（列血缘）共用这一份——两套缓存就会出现
+    /// "补全能看到新表、血缘还按旧目录追"。
+    fn catalog_snapshot(
+        &self,
+        conn: Option<&str>,
+        now_ms: i64,
+    ) -> (Option<Catalog>, Option<u64>, Option<String>) {
+        let Some(conn) = conn else {
+            return (None, None, None);
+        };
+        let driver = self
+            .diag_ports
+            .borrow()
+            .as_ref()
+            .and_then(|ports| ports.connection.dialect(conn));
+        let mut cache = self.catalogs.borrow_mut();
+        let hit = match cache.lookup(conn, now_ms) {
+            Lookup::Fresh(catalog) => Some(catalog.clone()),
+            _ => None,
+        };
+        if let Some(catalog) = hit {
+            let generation = cache.generation_of(conn);
+            return (Some(catalog), generation, driver);
+        }
+        let Some(ports) = self.diag_ports.borrow().clone() else {
+            let generation = cache.generation_of(conn);
+            return (None, generation, driver);
+        };
+        match cache.begin_load(conn, now_ms) {
+            Some(generation) => {
+                let catalog = catalog_from_port(ports.metadata.as_ref(), conn, None);
+                cache.commit(conn, generation, catalog.clone(), now_ms);
+                (Some(catalog), Some(generation), driver)
+            }
+            // 过期但另一拍正在载：这一拍不报语义诊断（下一拍就有），不阻塞也不空转
+            None => {
+                let generation = cache.generation_of(conn);
+                (None, generation, driver)
+            }
+        }
+    }
+
     /// 命令出口：`run.*` 三条命令的唯一落点
     ///
     /// 顺序是有意的——**先提交、再登记**：提交失败（未绑定 / 只读 / 未连接）时不该把一个
@@ -2052,12 +2071,20 @@ impl Entry {
                 }
                 _ => {
                     let offset = command.offsets.first().copied().unwrap_or(0);
+                    // 目录：走与诊断 / 补全同一个 `CatalogCache`（同一代目录，不另立一套）。
+                    // 未绑连接 / 目录还没载 → `None`，血缘退回纯静态（常量与表达式列照样能追）。
+                    let catalog = self
+                        .connection_of(id)
+                        .and_then(|conn| self.catalog_snapshot(Some(&conn), now_ms()).0);
                     crate::sql_panel::open_lineage(
                         window,
                         cx,
                         &command.text,
                         offset,
                         dialect.as_deref(),
+                        catalog
+                            .as_ref()
+                            .map(|catalog| catalog as &dyn rds_sql::TableCatalog),
                     );
                 }
             }
@@ -2356,14 +2383,21 @@ impl Entry {
     /// 认的方言和这里拼 EXPLAIN 前缀用的必须是同一个，否则会出现"补全按 mysql 解析、
     /// 执行计划按 postgres 拼前缀"这种自相矛盾。
     fn dialect_of(&self, id: &DocumentId) -> Option<String> {
-        let conn = {
-            let adapter = self.adapter.borrow();
-            bound_connection(adapter.binding(id)?)?.to_string()
-        };
+        let conn = self.connection_of(id)?;
         self.diag_ports
             .borrow()
             .as_ref()
             .and_then(|ports| ports.connection.dialect(&conn))
+    }
+
+    /// 这份文档绑定的连接 id（未绑连接 / 非 SQL 通道 → `None`）
+    ///
+    /// 与 [`Self::dialect_of`] / [`Self::catalog_snapshot`] 同一个口：先问绑定拿连接，
+    /// 再问端口要方言或目录——静态分析面板与诊断认的必须是同一条连接。
+    fn connection_of(&self, id: &DocumentId) -> Option<String> {
+        let adapter = self.adapter.borrow();
+        let conn = bound_connection(adapter.binding(id)?)?;
+        Some(conn.to_string())
     }
 
     /// 这份文档打开时的方言（A2）：便携层 `DocMeta.dialect` → 绑定连接方言 → 标准 SQL。

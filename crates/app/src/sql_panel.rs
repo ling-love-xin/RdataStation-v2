@@ -13,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
-use rds_sql::SqlDialect;
+use rds_sql::{SqlDialect, TableCatalog};
 
 /// 打开「SQL 资源」对话框（语句引用的表 / CTE / 列；静态，不需要连接）
 pub fn open_resources(window: &mut Window, cx: &mut App, text: &str, dialect: Option<&str>) {
@@ -21,15 +21,21 @@ pub fn open_resources(window: &mut Window, cx: &mut App, text: &str, dialect: Op
     show(window, cx, state);
 }
 
-/// 打开「列血缘」对话框（`offset` 是光标字符偏移）
+/// 打开「列血缘」对话框（`offset` 是光标字符偏移；`catalog` 是会话目录快照，
+/// 没有就按纯静态跑——常量 / 表达式列照样能追）
 pub fn open_lineage(
     window: &mut Window,
     cx: &mut App,
     text: &str,
     offset: usize,
     dialect: Option<&str>,
+    catalog: Option<&dyn TableCatalog>,
 ) {
-    let state = lineage::lineage_panel(text, offset, resolve_dialect(dialect));
+    let dialect = resolve_dialect(dialect);
+    let state = match catalog {
+        Some(catalog) => lineage::lineage_panel_with(text, offset, dialect, catalog),
+        None => lineage::lineage_panel(text, offset, dialect),
+    };
     show(window, cx, state);
 }
 

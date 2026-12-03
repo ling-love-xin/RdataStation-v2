@@ -497,3 +497,39 @@ fn a_derived_source_is_marked_instead_of_renamed() {
     );
 }
 
+
+
+/// 会话目录（`TableCatalog`）能给出限定名，血缘就该按限定名标来源
+struct QualifiedCatalog;
+
+impl TableCatalog for QualifiedCatalog {
+    fn columns_of(&self, table: &str) -> Option<Vec<(String, String)>> {
+        (table == "orders").then(users)
+    }
+
+    fn qualified_name_of(&self, table: &str) -> Option<String> {
+        (table == "orders").then(|| "shop.orders".to_string())
+    }
+}
+
+#[test]
+fn lineage_with_catalog_penetrates_to_the_base_column() {
+    let steps = lineage_of_column_with(
+        "SELECT SUM(o.amount) AS total FROM orders o",
+        SqlDialect::Ansi,
+        "total",
+        &QualifiedCatalog,
+    )
+    .expect("有目录时应该能穿透到基表列");
+
+    assert_eq!(steps[0].depth, 0, "第一跳是输出列本身");
+    assert_eq!(steps[0].name, "total", "根节点是输出列：{steps:?}");
+    let base = steps
+        .iter()
+        .find(|step| step.name == "amount")
+        .unwrap_or_else(|| panic!("要追到基表列 amount：{steps:?}"));
+    assert_eq!(
+        base.source, "shop.orders",
+        "来源要用目录给的限定名，而不是 SQL 里写的裸名：{steps:?}"
+    );
+}

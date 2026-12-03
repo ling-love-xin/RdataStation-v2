@@ -453,21 +453,32 @@ pub fn lineage_of_column(
     column: &str,
     tables: &[TypedTable],
 ) -> Result<Vec<LineageStep>, String> {
-    let graph = lineage_graph_with(sql, dialect, column, &SliceCatalog(tables))?;
-    let mut steps = Vec::new();
-    collect_lineage(&graph.node, &mut steps);
-    Ok(steps)
+    lineage_of_column_with(sql, dialect, column, &SliceCatalog(tables))
 }
 
-fn collect_lineage(node: &LineageNode, out: &mut Vec<LineageStep>) {
-    out.push(LineageStep {
-        name: node.name.clone(),
-        source: node.source_name.clone().unwrap_or_default(),
-        depth: node.depth,
-    });
-    for child in &node.downstream {
-        collect_lineage(child, out);
-    }
+/// 追一条输出列的列级血缘（目录按需拉取：只问 SQL 里出现的表）
+///
+/// 与 [`lineage_of_column`] 的差别只在目录来源：那个吃一份 `&[TypedTable]` 快照，
+/// 这个吃 [`TableCatalog`]——会话目录（`Catalog`）直接实现它，能穿透到基表列、
+/// 给出 `schema.table` 限定名，也才能展开 `SELECT *`。
+pub fn lineage_of_column_with(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    catalog: &dyn TableCatalog,
+) -> Result<Vec<LineageStep>, String> {
+    // 扁平出口从**归一后的图**出：这里若直接走 `lineage_graph_with`，行里会残留别名
+    // （`amount（o）`），与同一面板里图的标签（`shop.orders.amount`）对不上。
+    let lineage = column_lineage_with(sql, dialect, column, catalog)?;
+    Ok(lineage
+        .nodes
+        .iter()
+        .map(|node| LineageStep {
+            name: node.name.clone(),
+            source: node.source.clone().unwrap_or_default(),
+            depth: node.depth,
+        })
+        .collect())
 }
 
 // ===========================================================================
