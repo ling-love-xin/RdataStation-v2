@@ -270,12 +270,13 @@ mock 落库 ──► mock_generator::persist_table_at ──► MockEngine::wri
   `duckdb / mysql_native / postgres_native / sqlite`），`oracle`/`mssql` 只出现在类型声明表；
   按用户决定（2026-11-27）等驱动到位再加，避免"看着有、点不开"。
 - 启动：`$env:RDS_HOME="$PWD\.rds\home"; .\target\debug\rds-app.exe`
-- **启动进欢迎页**（2026-11-27 刀19/刀20）：`startup.restore_last_workspace` 默认 `false`
-  ⇒ `project_session::resolve` 返回 `None`，中央 tab 停在欢迎页（新建连接 / 打开项目 /
-  最近使用 / **从示例项目开始**四个入口 + 完整项目选择器）。点「从示例项目开始」走
-  `project::ui::create_sample`（幂等：项目在就只补双数据源与两条连接）→ `request_switch`
-  切进示例项目。需要"打开即回到上次项目"的人在「设置 → 启动 → 启动时恢复上次项目」打开
-  开关即可；开关打开时只接管 `is_valid_project`（`.RSmeta`）成立的目录，半坏/已删项目跳过。
+- **启动接着上次项目**（2026-12-03 改回默认开）：`startup.restore_last_workspace` 默认 `true`
+  ⇒ `project_session::resolve` 取「最近打开」里第一个 `is_valid_project`（`.RSmeta`）成立的目录，
+  半坏/已删项目跳过；进项目后 `init_workspace` 的 `defer_in` 调 `restore_sessions` 把上次的
+  编辑器会话（正文 / 光标 / 选区 / 通道 / 连接绑定）逐份开回 tab。关掉该开关则回到 11-27 的
+  欢迎页口径（中央 tab 新建连接 / 打开项目 / 最近使用 / 从示例项目开始四个入口）。
+  说明：11-27 刀19 曾把旧 `general.restore_last_workspace`（历史默认 `true`）当死配置裁掉、
+  新开关默认改 `false`，等于把「打开即回到上次」变成回归；本次按用户要求恢复旧行为。
 
 运行：worktree 内 `cargo run -p rds-app`（先构建好，见构建产物
 `target\debug\rds-app.exe`）。
@@ -305,3 +306,4 @@ mock 落库 ──► mock_generator::persist_table_at ──► MockEngine::wri
 | 2026-11-27 | 刀21（`acefc312`）：示例草稿落进草稿箱——`CreateProjectInput::sample_drafts` 原先是死字段，`create_sample` 把示例 SQL 写到项目根（草稿箱扫的是 `scratchpad/`，扫不到）；改为 `ensure_sample_draft`（`scratchpad/welcome.sql`，幂等不覆盖）并接进 `prepare_sample_project` 与 `create()` |
 | 2026-11-27 | 刀22：联邦档能点——「哪些连接算联邦源」改为 `use_duckdb_fed` 有值即算（`Some(false)` 可直连未加速也算），门控 `federated_availability` / 记录组装 `records()` / 运行态补源三处对齐，与面板 `fed_enabled = is_some()` 一致；示例播种补项目源登记（`analysis_sources` 0 → 2 行，别名 `sqlite` / `duckdb`） |
 | 2026-11-27 | 刀23：联邦源判据收窄为「三源合一」（开加速 / 项目登记 / 本文档绑定），门控与执行同口径；新增 `analysis_sources::is_registered` 与「进项目即发布登记快照」；刀22 的「有值即算」会把全局池 6 条连接全挂进联邦，已收回 |
+| 2026-12-03 | 启动恢复默认改回开：`startup.restore_last_workspace` 默认 `false` → `true`（model + 登记项 + 预览数据同步）。刀19 把旧 `general.restore_last_workspace`（默认 `true`）裁掉后「打开即回到上次」变成回归，用户报「打开软件不回到关闭时的项目」；恢复后启动直接进最近项目并 `restore_sessions` 开回编辑器会话，关掉开关即回欢迎页 |

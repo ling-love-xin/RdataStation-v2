@@ -9,8 +9,9 @@ pub struct Startup {
     pub default_left_panel: String,
     /// 启动时自动恢复上次打开的项目（`workbench::services::project_session::resolve`）。
     ///
-    /// **默认关**：启动先进空态（欢迎页），由用户自己点项目进来；需要「打开即回到上次」
-    /// 的用户可以在设置页打开它。关掉不影响「最近项目」列表本身。
+    /// **默认开**（2026-12-03 改回）：旧 `general.restore_last_workspace` 的历史默认就是
+    /// 「接着上次」；11-27 把它裁成默认关后，打开软件只看到欢迎页，被当成丢配置的回归。
+    /// 现在默认开 = 回到旧行为；不要的人在「设置 → 启动」关掉即可。
     #[serde(default = "default_restore_last_workspace")]
     pub restore_last_workspace: bool,
 }
@@ -28,7 +29,7 @@ fn default_startup_left_panel() -> String {
     "database".to_string()
 }
 
-/// 启动恢复上次项目：默认关（2026-11-27 用户口径：先空态、再自己点项目）。
+/// 启动恢复上次项目：默认开（2026-12-03 回到旧 `general.restore_last_workspace` 的行为）。
 fn default_restore_last_workspace() -> bool {
-    false
+    true
 }
