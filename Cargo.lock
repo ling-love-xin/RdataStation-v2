@@ -8760,6 +8760,7 @@ dependencies = [
  "dprint-core",
  "lax-sql",
  "serde",
+ "similar 3.2.1",
  "sqlglot-rust",
  "tracing",
 ]

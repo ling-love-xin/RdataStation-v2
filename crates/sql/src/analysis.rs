@@ -1136,7 +1136,9 @@ pub fn diff_summaries(
 }
 
 /// `AstNode` → 一行文本（表达式/投影项直接生成 SQL，语句整体生成）
-fn node_text(node: &sqlglot_rust::AstNode) -> String {
+///
+/// 供转译回执复用：台账要显示“这一处到底改了什么”，只有 `AstNode` 的 `Debug` 不够。
+pub(crate) fn node_text(node: &sqlglot_rust::AstNode) -> String {
     use sqlglot_rust::AstNode;
     match node {
         AstNode::Statement(statement) => generate(statement, Dialect::Ansi),

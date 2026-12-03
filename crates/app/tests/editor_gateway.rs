@@ -1995,6 +1995,14 @@ fn press(gateway: &Rc<AppEditorGateway>, key: &DocKey, tag: &'static str, cx: &m
     });
 }
 
+/// 当前已有的窗口数
+///
+/// 独立窗口（血缘 / 方言转换）在 headless 下不会进入测试自己那扇窗的元素树，
+/// `debug_bounds` 查不到；「命令是否真的开了窗」用窗口数增长来钉。
+fn open_window_count(cx: &mut gpui_kit::VisualTestContext) -> usize {
+    cx.update(|_window, cx| cx.windows().len())
+}
+
 /// 已提交的请求（取最近一条；没有就 panic 指明"一条都没提交"）
 fn last_submitted(exec: &Arc<FakeExec>) -> ExecRequest {
     exec.submitted
@@ -2097,10 +2105,13 @@ fn static_analysis_commands_open_a_dialog_and_never_reach_the_exec_channel(cx: &
         cx.debug_bounds("sql-resources-body").is_some(),
         "资源清单对话框应当已经开出来"
     );
+    let before = open_window_count(cx);
     press(&gateway, &key, "sql.lineage", cx);
-    assert!(
-        cx.debug_bounds("sql-lineage-body").is_some(),
-        "血缘对话框应当已经开出来"
+    // 血缘是**独立窗口**（2026-12-04 起），headless 的 `debug_bounds` 只看测试自己那扇窗
+    assert_eq!(
+        open_window_count(cx),
+        before + 1,
+        "血缘窗口应当已经开出来"
     );
     assert!(
         exec.submitted.lock().expect("锁没坏").is_empty(),
@@ -2135,15 +2146,21 @@ fn static_analysis_commands_need_no_connection(cx: &mut TestAppContext) {
         cx.debug_bounds("sql-resources-body").is_some(),
         "资源清单是静态解析，没有连接也能开"
     );
+    // 血缘 / 方言转换是**独立窗口**（不是弹窗）：headless 的 `debug_bounds` 只看测试自己那扇窗，
+    // 所以这里钉「多了一扇窗」这个事实，而不是某个选择器。
+    let before = open_window_count(cx);
     press(&gateway, &key, "sql.lineage", cx);
-    assert!(
-        cx.debug_bounds("sql-lineage-body").is_some(),
-        "血缘是静态解析，没有连接也能开"
+    assert_eq!(
+        open_window_count(cx),
+        before + 1,
+        "血缘是静态解析，没有连接也能开出一扇窗"
     );
+    let before = open_window_count(cx);
     press(&gateway, &key, "sql.translate", cx);
-    assert!(
-        cx.debug_bounds("sql-translate-body").is_some(),
-        "转译的源方言退回 Ansi 即可，没有连接也能开"
+    assert_eq!(
+        open_window_count(cx),
+        before + 1,
+        "转译的源方言退回 Ansi 即可，没有连接也能开出一扇窗"
     );
     assert!(
         exec.submitted.lock().expect("锁没坏").is_empty(),
@@ -2166,10 +2183,12 @@ fn translate_opens_a_preview_and_never_reaches_the_exec_channel(cx: &mut TestApp
             .expect("打开查询")
     });
 
+    let before = open_window_count(cx);
     press(&gateway, &key, "sql.translate", cx);
-    assert!(
-        cx.debug_bounds("sql-translate-body").is_some(),
-        "转译预览窗应当已经开出来"
+    assert_eq!(
+        open_window_count(cx),
+        before + 1,
+        "转译预览窗应当已经开出来（独立窗口）"
     );
     assert!(
         exec.submitted.lock().expect("锁没坏").is_empty(),
@@ -2190,6 +2209,7 @@ fn picking_a_dialect_in_the_status_bar_opens_the_translate_preview(cx: &mut Test
 
     // 状态栏点的是「另一个方言」：走 `request_dialect`（picker 的回调就是这一条）
     let view = gateway.view_of(&key).expect("面板已挂");
+    let before = open_window_count(cx);
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
             let current = view.dialect().map(|choice| choice.slug.clone());
@@ -2203,9 +2223,10 @@ fn picking_a_dialect_in_the_status_bar_opens_the_translate_preview(cx: &mut Test
         });
     });
 
-    assert!(
-        cx.debug_bounds("sql-translate-body").is_some(),
-        "换方言必须先开预览窗（确认前方言不换）"
+    assert_eq!(
+        open_window_count(cx),
+        before + 1,
+        "换方言必须先开预览窗（确认前方言不换；预览是独立窗口）"
     );
     assert!(
         exec.submitted.lock().expect("锁没坏").is_empty(),
