@@ -26,7 +26,7 @@ pub struct ToolbarButtonCfg {
     #[serde(default = "default_toolbar_visible")]
     pub visible: bool,
     /// 所在侧（默认 `left`；`right` 显式写才用——面板按按钮默认侧兜底，
-    /// 因此空配置与「未写 side」都回到原型默认左 5 右 2）。
+    /// 因此空配置与「未写 side」都回到原型默认左 6 右 2）。
     #[serde(default = "default_toolbar_side")]
     pub side: String,
     /// 工具栏显示顺序（⋯ 菜单 ↑↓ 调整；未写/负值 = 原型默认顺序（ALL 枚举序））。

@@ -828,10 +828,10 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
         .width;
     assert!(
         default_w > Pixels::ZERO,
-        "默认左侧 5 个入口应全部渲染（宽 > 0），实测 {default_w:?}"
+        "默认左侧 6 个入口应全部渲染（宽 > 0），实测 {default_w:?}"
     );
 
-    // 模拟 ⋯ 菜单点击切换：逐个隐藏左侧 5 个入口（与菜单 on_click 同一逻辑：
+    // 模拟 ⋯ 菜单点击切换：逐个隐藏左侧 6 个入口（与菜单 on_click 同一逻辑：
     // `entry(key).or_insert(默认).visible = !visible`；点击切换本身由 PopupMenu on_click 派发）。
     cx.update(|_w, cx| {
         panel.update(cx, |view, cx| {
@@ -840,6 +840,7 @@ fn toolbar_more_toggles_visibility_and_reset(cx: &mut TestAppContext) {
                 ToolbarButtonKey::NewFile,
                 ToolbarButtonKey::NewFolder,
                 ToolbarButtonKey::Import,
+                ToolbarButtonKey::Open,
                 ToolbarButtonKey::Reference,
             ] {
                 let mut v = view.scratchpad.borrow_mut();
@@ -1028,6 +1029,21 @@ struct SizedDraftsHarness {
     panel: Entity<ScratchpadView>,
 }
 
+/// 可变宽 Harness：验证动作条在**指定面板宽**下不被裁切（宽度 = 侧栏拖拽的最窄档）。
+struct WidthHarness {
+    panel: Entity<ScratchpadView>,
+    width: f32,
+}
+
+impl Render for WidthHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(self.width))
+            .h(px(860.))
+            .child(self.panel.clone())
+    }
+}
+
 impl Render for SizedDraftsHarness {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().w(px(320.)).h(px(860.)).child(self.panel.clone())
@@ -1077,5 +1093,135 @@ fn drafts_tree_renders_in_real_panel_size(cx: &mut TestAppContext) {
         b.size.height > Pixels::ZERO,
         "文件行在真实面板尺寸下必须可见（Accordion 内容区高度链不得断裂），实测 {:#?}",
         b.size
+    );
+}
+
+/// 动作条在侧栏各档宽度下都必须按**自然宽**排开（不被压缩、不叠压、不出界）。
+///
+/// 为什么要这个测试：草稿箱动作条现在 6 左 + 2 右 + ⋯（9 枚）。布局**不压缩按钮**——
+/// 空间不够时左右两组直接叠在一起（按钮还在、bounds 还有值，只是互相压住），肉眼才发现。
+/// 实测边界：9 枚在 240px 会叠 4px（左组右缘 156 > 右组左缘 152），16rem = 256px 才有余量，
+/// 所以 `LEFT_DOCK_MIN` 定在 16rem；再加按钮必须先抬这个下限。
+#[gpui_kit::test]
+fn toolbar_action_row_keeps_natural_width(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // 256 = workbench_shell::ui::LEFT_DOCK_MIN（16rem）× 16px；320 = LEFT_DOCK_WIDTH（20rem）；
+    // 600 = 对照容器（远宽于自然内容）。
+    const NARROWEST: f32 = 256.0;
+    const DEFAULT: f32 = 320.0;
+    const WIDE: f32 = 600.0;
+
+    let measure = |cx: &mut TestAppContext, width: f32, tag: &str| {
+        let root = panel_root(tag);
+        let host = host_with(Some(root.clone()), false);
+        let (holder, cx2) = {
+            let host = host.clone();
+            cx.add_window_view(move |_window, cx| {
+                let panel = cx.new(|cx| ScratchpadView::new(host.clone(), cx));
+                WidthHarness { panel, width }
+            })
+        };
+        let seq = scratchpad_jobs::enqueue_root_load(&root, vec![]);
+        cx2.update(|_window, cx| {
+            holder.update(cx, |h, cx| {
+                h.panel.update(cx, |view, cx| {
+                    view.apply_scratchpad_loads(vec![panel_load(seq, vec![])], cx);
+                });
+            });
+        });
+        cx2.update(|window, cx| window.draw(cx).clear(cx));
+        let left = cx2.debug_bounds("sp-toolbar-left").expect("左分组必须渲染");
+        let right = cx2.debug_bounds("sp-toolbar-right").expect("右分组必须渲染");
+        (
+            left.size.width,
+            left.origin.x + left.size.width,
+            right.size.width,
+            right.origin.x,
+            right.origin.x + right.size.width,
+        )
+    };
+
+    let (w_wide, _, rw_wide, _, _) = measure(cx, WIDE, "k39_wide");
+    let (w_default, left_end_default, rw_default, right_start_default, right_end_default) =
+        measure(cx, DEFAULT, "k39_default");
+    let (w_narrow, left_end_narrow, rw_narrow, right_start_narrow, right_end_narrow) =
+        measure(cx, NARROWEST, "k39_narrow");
+
+    // ① 默认侧栏宽（320）下与"空间绝对充足"的 600 宽同宽 → 动作条没被压缩。
+    assert_eq!(
+        (w_default, rw_default),
+        (w_wide, rw_wide),
+        "默认宽下动作条不得被压缩（左 {w_default:?}/{w_wide:?}、右 {rw_default:?}/{rw_wide:?}）"
+    );
+    // ② 最窄档（240）下仍然同宽 → 9 枚按钮在最窄侧栏里仍按自然宽排开。
+    assert_eq!(
+        (w_narrow, rw_narrow),
+        (w_wide, rw_wide),
+        "最窄侧栏（{NARROWEST}px）下动作条不得被压缩（左 {w_narrow:?}/{w_wide:?}、\
+         右 {rw_narrow:?}/{rw_wide:?}）"
+    );
+    // ③ 左右两组不得相交：这是"再加一枚按钮就挤"的唯一可测信号——布局不会压缩按钮，
+    //    空间不够时两组直接叠在一起（按钮还在、bounds 还有值，只是互相压住）。
+    assert!(
+        left_end_default <= right_start_default,
+        "默认宽下左右两组叠压：左组右缘 {left_end_default:?} > 右组左缘 {right_start_default:?}"
+    );
+    assert!(
+        left_end_narrow <= right_start_narrow,
+        "最窄侧栏（{NARROWEST}px）下左右两组叠压：左组右缘 {left_end_narrow:?} > \
+         右组左缘 {right_start_narrow:?}（动作条已经没有余量，加按钮前先抬 LEFT_DOCK_MIN）"
+    );
+    // ④ 右组必须整块落在面板内（丢出可视区的按钮"还在"但点不到）。
+    assert!(
+        right_end_default <= px(DEFAULT) && right_end_narrow <= px(NARROWEST),
+        "右组越界：默认宽右缘 {right_end_default:?}（限 {DEFAULT}）、最窄右缘 \
+         {right_end_narrow:?}（限 {NARROWEST}）"
+    );
+}
+
+/// 工具栏按钮目录的契约（纯函数，无窗口）：新增的「打开文件」必须与「导入」共存且语义可分辨。
+///
+/// 背景：`doc.open` / `doc.save` / `doc.save-as` 此前只有快捷键入口；打开侧补的是
+/// **草稿箱容器入口**（原地打开，不复制），因此落盘键、默认侧、默认顺序都要稳：
+/// 落盘键改一次 = 用户已存的工具栏布局全部错位。
+#[test]
+fn toolbar_button_catalog_covers_open_file() {
+    use super::ToolbarButtonKey;
+
+    assert_eq!(ToolbarButtonKey::ALL.len(), 8, "目录必须含 8 个按钮");
+    assert_eq!(
+        ToolbarButtonKey::Open.as_str(),
+        "open",
+        "落盘键：改它等于让用户已存的工具栏配置错位"
+    );
+    assert_eq!(
+        ToolbarButtonKey::from_str("open"),
+        Some(ToolbarButtonKey::Open),
+        "落盘值必须能读回来（否则重启后按钮消失）"
+    );
+    for key in ToolbarButtonKey::ALL {
+        assert_eq!(
+            ToolbarButtonKey::from_str(key.as_str()),
+            Some(key),
+            "as_str / from_str 必须互逆：{key:?}"
+        );
+    }
+    assert_eq!(
+        ToolbarButtonKey::Open.side(),
+        "左",
+        "打开文件属容器入口，默认与「导入」同侧"
+    );
+    assert_eq!(
+        ToolbarButtonKey::Open.default_side_text(),
+        "left",
+        "默认侧落盘值必须与 side() 一致"
+    );
+    // 顺序：导入之后、排序之前（排序/刷新是右侧组，插在中间会打乱左右分组语义）。
+    let order: Vec<&str> = ToolbarButtonKey::ALL.iter().map(|k| k.as_str()).collect();
+    assert_eq!(
+        order,
+        vec![
+            "search", "new_file", "new_folder", "reference", "import", "open", "sort", "refresh"
+        ]
     );
 }

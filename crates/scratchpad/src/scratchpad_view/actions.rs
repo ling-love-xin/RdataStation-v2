@@ -2000,6 +2000,38 @@ impl ScratchpadView {
         cx.notify();
     }
 
+    /// 工具栏「打开文件」：选一个磁盘文件，**原地**交给编辑器打开（不复制进草稿箱）。
+    ///
+    /// 与 [`Self::pick_scratchpad_imports`] 的分工：导入 = 复制副本进草稿箱目录；
+    /// 打开 = 只把绝对路径交给宿主（`ScratchpadHost::open_in_editor`），草稿箱目录不变。
+    pub(super) fn pick_scratchpad_open_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择要在编辑器中打开的文件".into()),
+        });
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(paths))) = receiver.await {
+                    if let Some(path) = paths.into_iter().next() {
+                        let text = path.to_string_lossy().to_string();
+                        let _ = cx.update(|_window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.request_open_scratchpad_file(text, cx)
+                            });
+                        });
+                    }
+                }
+            })
+            .detach();
+    }
+
     /// 弹窗里的「浏览…」：开系统选择器，把选中的路径**回填**进待导入列表（不直接导入）。
     pub(super) fn browse_scratchpad_imports(
         &mut self,

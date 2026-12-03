@@ -76,7 +76,7 @@ fn ui_size_constants_match_design() {
         (ACTIVITY_ITEM_WIDTH, 44.0, "活动栏单项宽"),
         (ACTIVITY_ITEM_HEIGHT, 40.0, "活动栏单项高"),
         (LEFT_DOCK_WIDTH, 320.0, "左侧边栏起步宽"),
-        (LEFT_DOCK_MIN, 240.0, "左侧边栏最小宽"),
+        (LEFT_DOCK_MIN, 256.0, "左侧边栏最小宽"),
         (LEFT_DOCK_MAX, 512.0, "左侧边栏最大宽"),
         (RIGHT_DOCK_WIDTH, 352.0, "右侧边栏起步宽"),
         (RIGHT_DOCK_MIN, 256.0, "右侧边栏最小宽"),

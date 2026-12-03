@@ -1149,6 +1149,14 @@ impl ScratchpadView {
                 entity.update(app, |this, cx| this.pick_scratchpad_imports(window, cx));
             }
         };
+        // 打开文件（原地打开，不复制）：与「导入」并列但语义不同——这里选中的路径
+        // 直接交给宿主在编辑器里打开，草稿箱目录不新增副本。
+        let open_file = {
+            let entity = entity.clone();
+            move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, app: &mut App| {
+                entity.update(app, |this, cx| this.pick_scratchpad_open_file(window, cx));
+            }
+        };
         let add_reference = {
             let entity_template = entity.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, app: &mut App| {
@@ -1191,7 +1199,7 @@ impl ScratchpadView {
         let mut toolbar = div().v_flex().w_full();
         // ── 更多设置（2026-10-11 原型 644-658 对齐 + 持久化接线）：菜单勾选显示/隐藏
         // 各入口 + 左右位置调整 + 重置为默认布局；配置项 `settings.scratchpad.toolbar`
-        // （空表 = 全部显示 + 默认位置（5 左 2 右））。状态快照在渲染时捕获进菜单：菜单每次
+        // （空表 = 全部显示 + 默认位置（6 左 2 右））。状态快照在渲染时捕获进菜单：菜单每次
         // 打开重建菜单，点击后 notify 重渲染刷新快照，因此 checked/位置初始化始终与最近渲染一致。
         let (tb_cfg, more_entity) = {
             let view = self.scratchpad.borrow();
@@ -1234,6 +1242,9 @@ impl ScratchpadView {
                             ToolbarButtonKey::NewFolder => Icon::new(IconName::Folder),
                             ToolbarButtonKey::Reference => Icon::empty().path("icons/link.svg"),
                             ToolbarButtonKey::Import => Icon::new(IconName::Inbox),
+                            ToolbarButtonKey::Open => {
+                                Icon::empty().path("icons/folder-open.svg")
+                            }
                             ToolbarButtonKey::Sort => {
                                 Icon::empty().path("icons/sort-ascending.svg")
                             }
@@ -1452,6 +1463,15 @@ impl ScratchpadView {
                     "导入文件（复制到草稿箱）",
                     IconName::Inbox,
                     Box::new(import_files),
+                ),
+            ),
+            (
+                ToolbarButtonKey::Open,
+                tool_path_btn(
+                    "sp-open-file",
+                    "打开文件（在编辑器中打开原文件，不复制）",
+                    "icons/folder-open.svg",
+                    Box::new(open_file),
                 ),
             ),
             (

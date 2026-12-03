@@ -11,7 +11,7 @@ pub fn entries() -> Vec<SettingSpec> {
             group: "scratchpad",
             group_label: None,
             label: "工具栏按钮（显示/隐藏与位置）",
-            hint: "⋯ 更多设置：每个按钮可切换显示/隐藏与左/右位置；空配置 = 全部显示 + 默认位置（左 5 右 2）；改完立即生效并持久化",
+            hint: "⋯ 更多设置：每个按钮可切换显示/隐藏与左/右位置；空配置 = 全部显示 + 默认位置（左 6 右 2）；改完立即生效并持久化",
             hint_inline: true,
             kind: SettingKind::Composite,
             presets: &[],

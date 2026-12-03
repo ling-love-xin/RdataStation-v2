@@ -126,6 +126,8 @@ pub enum ToolbarButtonKey {
     NewFolder,
     Reference,
     Import,
+    /// 打开磁盘上的文件到编辑器（**原地打开**，不复制进草稿箱——复制是 [`Self::Import`]）
+    Open,
     Sort,
     Refresh,
 }
@@ -135,12 +137,13 @@ pub type ToolbarButtonCfg = settings::model::ToolbarButtonCfg;
 
 impl ToolbarButtonKey {
     /// 全部按钮（⋯ 菜单顺序 = 原型 647-653）。
-    pub const ALL: [ToolbarButtonKey; 7] = [
+    pub const ALL: [ToolbarButtonKey; 8] = [
         Self::Search,
         Self::NewFile,
         Self::NewFolder,
         Self::Reference,
         Self::Import,
+        Self::Open,
         Self::Sort,
         Self::Refresh,
     ];
@@ -153,6 +156,7 @@ impl ToolbarButtonKey {
             Self::NewFolder => "new_folder",
             Self::Reference => "reference",
             Self::Import => "import",
+            Self::Open => "open",
             Self::Sort => "sort",
             Self::Refresh => "refresh",
         }
@@ -166,6 +170,7 @@ impl ToolbarButtonKey {
             "new_folder" => Self::NewFolder,
             "reference" => Self::Reference,
             "import" => Self::Import,
+            "open" => Self::Open,
             "sort" => Self::Sort,
             "refresh" => Self::Refresh,
             _ => return None,
@@ -180,6 +185,7 @@ impl ToolbarButtonKey {
             Self::NewFolder => "新建目录",
             Self::Reference => "引用入口",
             Self::Import => "导入入口",
+            Self::Open => "打开文件",
             Self::Sort => "排序",
             Self::Refresh => "刷新",
         }
@@ -188,7 +194,12 @@ impl ToolbarButtonKey {
     /// 默认所在侧（原型 shortcut 文本：左 / 右）。
     pub fn side(self) -> &'static str {
         match self {
-            Self::Search | Self::NewFile | Self::NewFolder | Self::Reference | Self::Import => "左",
+            Self::Search
+            | Self::NewFile
+            | Self::NewFolder
+            | Self::Reference
+            | Self::Import
+            | Self::Open => "左",
             Self::Sort | Self::Refresh => "右",
         }
     }
@@ -332,7 +343,7 @@ pub struct ScratchpadViewState {
     /// Exited 不再送达，提示条会残留。此字段配合轮询兜底复位。
     external_drag_since: Option<std::time::Instant>,
     /// 工具栏按钮配置（⋯ 更多设置，2026-10-11 原型 644-658 对齐 + 持久化接线）：
-    /// `key → { visible, side }`；缺省 = 显示 + 默认位置（左 5 右 2），⋯ 恒显。
+    /// `key → { visible, side }`；缺省 = 显示 + 默认位置（左 6 右 2），⋯ 恒显。
     /// 空表 = 全默认（与 `settings.scratchpad.toolbar` 空表语义一致）。
     toolbar_cfg: BTreeMap<ToolbarButtonKey, ToolbarButtonCfg>,
     /// 标签筛选（统一规格 §7.3）：`Some(tag_id)` = 只显示打了该标签的草稿文件（平铺）；
