@@ -9,6 +9,9 @@
 #   ① ui 层模式字面串 0       ② 依赖方向            ③ block_on 0
 #   ④ 硬编码颜色 0            ⑤ unwrap/expect 白名单 ⑥ 兼容 re-export 层 0
 #   ⑦ 责任头注释 + 规模（>1200 拦、500–1200 需双注释）
+#
+# ⑤ 的判定范围是**生产代码**：跳过 `/tests/`、`*_tests.rs`，以及 src 内 `#[cfg(test)] mod …` 之后的内容
+# （测试里断言失败就该 panic，不在白名单语义内）。
 
 [CmdletBinding()]
 param(
@@ -33,7 +36,7 @@ $allowedDeps = @{
     'rds-editor-model'    = @('ids','exec-channel','cell','serde','serde_json')
     # `syntect` / `two-face`：语法引擎（与 gpui-kit 的 tree-sitter 同层），只给长尾语言查语法，
     # 不进业务判据；加它们的理由写在 crates/editor/ui/Cargo.toml 与
-    # docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md §5.12 ⑤。
+    # docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md §5.12 ⑥。
     'rds-editor-ui'       = @('editor_model', 'gpui-kit', 'syntect', 'two-face')
     'rds-editor-runtime'  = @('editor_model', 'tokio', 'tokio-util')
     'rds-editor-services' = @(
@@ -198,8 +201,18 @@ foreach ($k in $crates.Keys) {
         $rel = Get-RelPath $f.FullName
         if ($rel -match '/tests/|_tests\.rs$|/tests\.rs$') { continue }
         if ($allow -contains $rel) { continue }
-        foreach ($m in (Select-String -LiteralPath $f.FullName -Pattern '\.unwrap\(\)|\.expect\(' -AllMatches -Encoding utf8)) {
-            $hits5 += "${rel}:$($m.LineNumber)"
+        # 只判生产代码：`#[cfg(test)] mod …` 之后算测试模块（本仓一律放文件尾），不扫。
+        # 判据要"属性行 + 下一非空行以 mod 开头"，避免 `#[cfg(test)] use …` 把整文件后半段放过。
+        $lines = Read-Lines $f.FullName
+        $limit = $lines.Count
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i].Trim() -ne '#[cfg(test)]') { continue }
+            $j = $i + 1
+            while ($j -lt $lines.Count -and [string]::IsNullOrWhiteSpace($lines[$j])) { $j++ }
+            if ($j -lt $lines.Count -and $lines[$j].TrimStart().StartsWith('mod ')) { $limit = $i; break }
+        }
+        for ($i = 0; $i -lt $limit; $i++) {
+            if ($lines[$i] -match '\.unwrap\(\)|\.expect\(') { $hits5 += "${rel}:$($i + 1)" }
         }
     }
 }
