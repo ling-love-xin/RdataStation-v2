@@ -12,7 +12,9 @@
 //!   纯 `SELECT` / `UNION` 没有写入目标，固定挂一个虚拟节点 [`RESULT_SET`]（虚线）。
 //! - **`UPDATE` / `DELETE` / `MERGE` 的目标不算来源**：遍历会把它们当读表收进来
 //!   （它们确实被读），但表级血缘里「`t` 读自己再写自己」是噪音，所以按名字剔除。
-//! - **CTE 与派生表别名不是表**：沿用 [`crate::tables`] 的判定。
+//! - **CTE 是中间节点**：`WITH a AS (SELECT … FROM t) SELECT … FROM a` 画成
+//!   `t → a → 目标`，CTE 不当真实表、也不被折叠掉——它一旦聚合或改名，用户看到的列
+//!   与源表就对不上，这一层正是解释差异的地方。派生表别名仍然不是节点。
 //! - 表函数（`read_csv(…)`）不是表，不收集。
 //!
 //! # 与「SQL 资源」面板的分工
@@ -25,7 +27,7 @@ use sqlglot_rust::parse;
 use super::engine::SqlDialect;
 use super::refs::to_inner_dialect;
 use super::split::split_statements;
-use super::tables::tables_in;
+use super::tables::{cte_defs_in, main_reads_in};
 
 /// 纯查询的固定虚拟目标：不是库里的表，UI 用虚线 / 异色标明
 pub const RESULT_SET: &str = "结果集";
@@ -73,17 +75,19 @@ impl StatementKind {
     }
 }
 
-/// 节点种类：真实表 / 虚拟结果集
+/// 节点种类：真实表 / CTE（中间集合，不落库）/ 虚拟结果集
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableNodeKind {
     Table,
+    /// `WITH` 声明的中间集合：读它的表在左边，它再往右喂给下游
+    Cte,
     ResultSet,
 }
 
 /// 图里的一个表节点
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableNode {
-    /// 限定名（`schema.table` 已拼好）；虚拟结果集用 [`RESULT_SET`]
+    /// 限定名（`schema.table` 已拼好）；CTE 用声明的名字；虚拟结果集用 [`RESULT_SET`]
     pub name: String,
     pub kind: TableNodeKind,
 }
@@ -115,9 +119,21 @@ pub struct TableLineage {
 }
 
 impl TableLineage {
-    /// 来源表个数（不含目标）
+    /// 真实来源表个数（不含目标、不含 CTE）
     pub fn source_count(&self) -> usize {
-        self.nodes.len().saturating_sub(1)
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, node)| *index != self.target && node.kind == TableNodeKind::Table)
+            .count()
+    }
+
+    /// CTE 中间节点个数
+    pub fn cte_count(&self) -> usize {
+        self.nodes
+            .iter()
+            .filter(|node| node.kind == TableNodeKind::Cte)
+            .count()
     }
 
     /// 目标是虚拟结果集（纯查询）
@@ -130,13 +146,17 @@ impl TableLineage {
     /// Mermaid 流程图（导出 / 面板源码档用）
     ///
     /// 与列级血缘同方向（`flowchart BT`：目标在上、来源在下）。写入实线 `-->`，
-    /// 结果集虚线 `-.->`——虚线是"这不是一张表"的唯一硬标记，颜色是可选的第二层。
+    /// 进结果集虚线 `-.->`——虚线是"这不是一张表"的唯一硬标记，颜色是可选的第二层。
+    /// CTE 用六边形节点：形状本身就说明它是中间集合，不靠颜色。
     pub fn to_mermaid(&self) -> String {
         let mut out = String::from("flowchart BT\n");
         for (index, node) in self.nodes.iter().enumerate() {
             match node.kind {
                 TableNodeKind::Table => {
                     out.push_str(&format!("  n{index}[\"{}\"]\n", node.name));
+                }
+                TableNodeKind::Cte => {
+                    out.push_str(&format!("  n{index}{{{{\"{}\"}}}}\n", node.name));
                 }
                 // 圆角节点：一眼区分"虚拟结果集"与真实表
                 TableNodeKind::ResultSet => {
@@ -145,7 +165,11 @@ impl TableLineage {
             }
         }
         for edge in &self.edges {
-            let arrow = if edge.written { "-->" } else { "-.->" };
+            let dashed = self
+                .nodes
+                .get(edge.to)
+                .is_some_and(|node| node.kind == TableNodeKind::ResultSet);
+            let arrow = if dashed { "-.->" } else { "-->" };
             out.push_str(&format!("  n{} {arrow} n{}\n", edge.from, edge.to));
         }
         out
@@ -165,36 +189,64 @@ pub fn table_lineage(sql: &str, dialect: SqlDialect) -> Result<TableLineage, Str
 fn graph_of(statement: &Statement, text: Option<&str>) -> TableLineage {
     let kind = kind_of(statement);
     let target = target_of(statement);
+    let defs = cte_defs_in(statement);
+    let main = main_reads_in(statement);
 
-    // 来源：整棵树的表引用，去掉目标自身、按名字去重（大小写不敏感）
-    let mut sources: Vec<String> = Vec::new();
-    for path in tables_in(statement) {
-        let name = path.qualified();
+    let mut nodes: Vec<TableNode> = Vec::new();
+    let mut edges: Vec<TableEdge> = Vec::new();
+
+    // CTE 名：小写 → 声明时的写法（边指向 CTE 时取节点名用）
+    let declared: Vec<(String, String)> = defs
+        .iter()
+        .map(|def| (def.name.to_lowercase(), def.name.clone()))
+        .collect();
+
+    // 第一层：CTE 定义。上游表 → CTE，CTE → CTE（前向引用已声明的）
+    for def in &defs {
+        let to = node_index(&mut nodes, &def.name, TableNodeKind::Cte);
+        for table in &def.reads.tables {
+            let from = node_index(&mut nodes, &table.qualified(), TableNodeKind::Table);
+            push_edge(&mut edges, from, to, false);
+        }
+        for name in &def.reads.ctes {
+            let Some((_, written)) = declared.iter().find(|(lower, _)| lower == name) else {
+                continue;
+            };
+            let from = node_index(&mut nodes, written, TableNodeKind::Cte);
+            // 递归 CTE 读到自己是正常写法，不画自环
+            if from != to {
+                push_edge(&mut edges, from, to, false);
+            }
+        }
+    }
+
+    // 第二层：主体读的东西 → 目标
+    let mut sources: Vec<usize> = Vec::new();
+    for table in &main.tables {
+        let name = table.qualified();
         if target
             .as_deref()
             .is_some_and(|target| target.eq_ignore_ascii_case(&name))
         {
             continue;
         }
-        if !sources.iter().any(|seen| seen.eq_ignore_ascii_case(&name)) {
-            sources.push(name);
+        sources.push(node_index(&mut nodes, &name, TableNodeKind::Table));
+    }
+    for name in &main.ctes {
+        if let Some((_, written)) = declared.iter().find(|(lower, _)| lower == name) {
+            // 同一张表/同一个 CTE 被主体引用多次，只画一条边
+            let index = node_index(&mut nodes, written, TableNodeKind::Cte);
+            if !sources.contains(&index) {
+                sources.push(index);
+            }
         }
     }
 
-    let mut nodes: Vec<TableNode> = sources
-        .iter()
-        .map(|name| TableNode {
-            name: name.clone(),
-            kind: TableNodeKind::Table,
-        })
-        .collect();
     let (target_index, written) = match target {
         Some(name) => {
-            nodes.push(TableNode {
-                name,
-                kind: TableNodeKind::Table,
-            });
-            (nodes.len() - 1, true)
+            // 目标与某个来源同名时（少见）复用那张卡，不造一个同名节点
+            let index = node_index(&mut nodes, &name, TableNodeKind::Table);
+            (index, true)
         }
         None => {
             nodes.push(TableNode {
@@ -204,13 +256,10 @@ fn graph_of(statement: &Statement, text: Option<&str>) -> TableLineage {
             (nodes.len() - 1, false)
         }
     };
-    let edges = (0..sources.len())
-        .map(|from| TableEdge {
-            from,
-            to: target_index,
-            written,
-        })
-        .collect();
+    for from in sources {
+        push_edge(&mut edges, from, target_index, written);
+    }
+
     TableLineage {
         kind,
         nodes,
@@ -218,6 +267,29 @@ fn graph_of(statement: &Statement, text: Option<&str>) -> TableLineage {
         target: target_index,
         note: dropped_cte_note(statement, kind, text),
     }
+}
+
+/// 按名字取节点下标，没有就追加（同一种 kind 才算同一个节点）
+fn node_index(nodes: &mut Vec<TableNode>, name: &str, kind: TableNodeKind) -> usize {
+    if let Some(index) = nodes
+        .iter()
+        .position(|node| node.kind == kind && node.name.eq_ignore_ascii_case(name))
+    {
+        return index;
+    }
+    nodes.push(TableNode {
+        name: name.to_string(),
+        kind,
+    });
+    nodes.len() - 1
+}
+
+/// 加一条边；重复的（同 from / 同 to）只留一条
+fn push_edge(edges: &mut Vec<TableEdge>, from: usize, to: usize, written: bool) {
+    if edges.iter().any(|edge| edge.from == from && edge.to == to) {
+        return;
+    }
+    edges.push(TableEdge { from, to, written });
 }
 
 /// `WITH … INSERT/UPDATE/DELETE/MERGE`：上游把 CTE 定义丢了，图只是近似，必须说出来
@@ -396,6 +468,22 @@ mod tests {
         lineage.nodes.iter().map(|node| node.name.clone()).collect()
     }
 
+    /// 边按 `from -> to` 的名字列出（排序后比较，画法不依赖节点顺序）
+    fn edge_names(lineage: &TableLineage) -> Vec<String> {
+        let mut out: Vec<String> = lineage
+            .edges
+            .iter()
+            .map(|edge| {
+                format!(
+                    "{} -> {}",
+                    lineage.nodes[edge.from].name, lineage.nodes[edge.to].name
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     #[test]
     fn insert_select_has_a_solid_edge_to_the_target() {
         let lineage = graph("INSERT INTO dw.fact SELECT * FROM shop.orders");
@@ -431,9 +519,140 @@ mod tests {
     }
 
     #[test]
-    fn with_select_keeps_cte_names_out_of_the_graph() {
-        let lineage = graph("WITH c AS (SELECT id FROM orders) SELECT * FROM c");
-        assert_eq!(names(&lineage), vec!["orders", RESULT_SET]);
+    fn ctes_are_intermediate_nodes_not_sources() {
+        let lineage = graph(
+            "WITH c AS (SELECT id FROM orders) SELECT * FROM c",
+        );
+        assert_eq!(names(&lineage), vec!["c", "orders", RESULT_SET]);
+        assert_eq!(lineage.nodes[0].kind, TableNodeKind::Cte);
+        assert_eq!(lineage.cte_count(), 1);
+        assert_eq!(lineage.source_count(), 1, "只有 orders 是真实来源表");
+        assert_eq!(
+            edge_names(&lineage),
+            vec!["c -> 结果集", "orders -> c"],
+            "orders 先到 CTE，CTE 再到结果集：CTE 体里的表不是主体的直接来源"
+        );
+    }
+
+    /// 用户拿来验证的那条 SQL（窗口、CASE、UNNEST、JSON_EXTRACT、标量子查询都在）
+    #[test]
+    fn the_users_real_query_keeps_both_ctes() {
+        let sql = "WITH customer_sales AS (
+    SELECT
+        c.customer_id,
+        c.name AS customer_name,
+        c.region,
+        s.order_date,
+        s.amount,
+        s.tags,
+        SUM(s.amount) OVER (PARTITION BY c.customer_id, DATE_TRUNC('month', s.order_date) ORDER BY s.order_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS month_accum,
+        ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY s.order_date DESC) AS rn
+    FROM customers c
+    INNER JOIN sales s ON c.customer_id = s.customer_id
+    WHERE c.is_active = true AND s.amount > 0 AND s.order_date >= '2025-01-01'
+),
+region_rank AS (
+    SELECT
+        region,
+        SUM(amount) AS total_sales,
+        RANK() OVER (ORDER BY SUM(amount) DESC) AS region_rank
+    FROM customer_sales
+    GROUP BY region
+)
+SELECT
+    cs.customer_id,
+    cs.customer_name,
+    cs.region,
+    rr.region_rank,
+    cs.order_date AT TIME ZONE 'Asia/Shanghai' AS order_dt,
+    CASE
+        WHEN cs.month_accum > 10000 THEN 'high'
+        WHEN cs.month_accum BETWEEN 1000 AND 10000 THEN 'medium'
+        ELSE 'low'
+    END AS sales_level,
+    UNNEST(cs.tags) AS tag_item,
+    JSON_EXTRACT(cs.meta, '$.channel') AS channel,
+    (SELECT MAX(sub.amount) FROM sales sub WHERE sub.customer_id = cs.customer_id) AS max_single_order
+FROM customer_sales cs
+LEFT JOIN region_rank rr ON cs.region = rr.region
+WHERE cs.rn = 1";
+        let lineage = graph(sql);
+        assert_eq!(lineage.cte_count(), 2);
+        assert_eq!(lineage.source_count(), 2);
+        assert_eq!(
+            edge_names(&lineage),
+            vec![
+                "customer_sales -> region_rank",
+                "customer_sales -> 结果集",
+                "customers -> customer_sales",
+                "region_rank -> 结果集",
+                // 最后一条是 SELECT 清单里的标量子查询：它确实直接读了 sales
+                "sales -> customer_sales",
+                "sales -> 结果集",
+            ]
+        );
+    }
+
+    /// 用户实测的那条 SQL：`WITH … , … SELECT … LEFT JOIN …`
+    #[test]
+    fn a_two_cte_query_lays_out_source_to_cte_to_result_set() {
+        let lineage = graph(
+            "WITH customer_sales AS (\n\
+             SELECT c.customer_id, s.amount\n\
+             FROM customers c INNER JOIN sales s ON c.customer_id = s.customer_id\n\
+             ), region_rank AS (\n\
+             SELECT region, SUM(amount) AS total_sales FROM customer_sales GROUP BY region\n\
+             )\n\
+             SELECT cs.customer_id, rr.region_rank\n\
+             FROM customer_sales cs LEFT JOIN region_rank rr ON cs.region = rr.region",
+        );
+        assert_eq!(lineage.cte_count(), 2);
+        assert_eq!(lineage.source_count(), 2, "customers / sales 才是来源表");
+        assert_eq!(lineage.nodes[lineage.target].kind, TableNodeKind::ResultSet);
+        assert_eq!(
+            edge_names(&lineage),
+            vec![
+                "customer_sales -> region_rank",
+                "customer_sales -> 结果集",
+                "customers -> customer_sales",
+                "region_rank -> 结果集",
+                "sales -> customer_sales",
+            ]
+        );
+        let mermaid = lineage.to_mermaid();
+        assert!(mermaid.contains("{{\"customer_sales\"}}"), "CTE 用六边形：{mermaid}");
+        assert!(mermaid.contains("n1 --> n0"), "customers → CTE 实线：{mermaid}");
+        assert!(mermaid.contains("n0 --> n3"), "CTE 之间实线：{mermaid}");
+        assert_eq!(
+            mermaid.matches("-.->").count(),
+            2,
+            "只有进结果集的两条是虚线：{mermaid}"
+        );
+    }
+
+    /// 主体里的标量子查询照实画：它确实直接读了 sales
+    #[test]
+    fn a_scalar_subquery_in_the_body_is_a_direct_source() {
+        let lineage = graph(
+            "WITH c AS (SELECT id FROM orders) \
+             SELECT (SELECT MAX(x) FROM other) FROM c",
+        );
+        assert_eq!(
+            edge_names(&lineage),
+            vec!["c -> 结果集", "orders -> c", "other -> 结果集"]
+        );
+    }
+
+    #[test]
+    fn a_recursive_cte_does_not_draw_a_self_edge() {
+        let lineage = graph(
+            "WITH RECURSIVE t AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT * FROM t",
+        );
+        assert!(
+            lineage.edges.iter().all(|edge| edge.from != edge.to),
+            "自环不画：{:?}",
+            edge_names(&lineage)
+        );
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub enum LineageKind {
     Expression,
     /// 基表列（叶子）
     Source,
+    /// CTE 中间集合（表级图专用：`WITH` 声明的那一层，不落库）
+    Cte,
     /// 虚拟结果集（表级图专用：纯查询的落点，不是库里的表 → 渲染成虚线框）
     ResultSet,
 }
@@ -125,6 +127,8 @@ pub struct TableNodeView {
     pub name: String,
     /// 虚拟节点（不落库），渲染层用虚线框 / 异色区分
     pub result_set: bool,
+    /// `WITH` 声明的中间集合：既不是真实表，也不是落点
+    pub cte: bool,
 }
 
 /// 表级血缘的一条边

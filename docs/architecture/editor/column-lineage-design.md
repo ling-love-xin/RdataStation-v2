@@ -236,4 +236,36 @@ tooltip 撑不住多跳（CTE + 子查询 + 表达式）。右键列头弹 `Popo
 
 1. **默认展开层级**：只展开「目标表 → 来源表」（列要手动点开），还是默认展开第一张表的列？
 2. **CTE 节点**：显示成中间节点（异色 + 「CTE」标签），还是折叠掉、只连真实表？
+   —— 已按「中间节点」落地，见 §9.8。
 3. **表级 tab**：保留现有图（骨架已确认对）还是也并进这棵树？
+
+### 9.8 已实现：`SELECT` 上的 CTE 直接解析，无需文本侧还原（2026-12-04）
+
+用户拿 `WITH customer_sales AS (…), region_rank AS (…) SELECT … FROM customer_sales cs LEFT JOIN region_rank rr`
+验证时，图只剩「2 张源表 → 结果集」——原因是**当时 CTE 从来没有成为节点**，与解析器无关：
+`SelectStatement.ctes` 在 0.11.2 里是完整的，被丢的只有 `INSERT/UPDATE/DELETE/MERGE` 上的 WITH 块。
+所以 9.6 那条「切前缀再解析」对纯查询并不需要。
+
+落地口径（`crates/sql`）：
+
+| 位置 | 内容 |
+| --- | --- |
+| `tables.rs::cte_defs_in` | 每个 CTE 的**读取集合**：真实表 + 它引用的前序 CTE（递归 CTE 允许引用自身） |
+| `tables.rs::main_reads_in` | 主体（去掉 CTE 定义后的查询体）读的东西；CTE 体里的表**不算**主体直接来源 |
+| `table_lineage.rs::graph_of` | 上游表 → CTE → 下游 CTE/目标；边去重，自环（递归 CTE）不画 |
+
+画法：表与 CTE 之间、CTE 与 CTE 之间都是**实线**；只有进 `结果集` 才是虚线（「不落库」的唯一标记）。
+CTE 在 Mermaid 里是六边形 `{{"c"}}`，节点说明写「CTE · 中间集合」。
+
+同一句 SQL 的期望边（`sql` 侧测试 `the_users_real_query_keeps_both_ctes` 逐条钉住）：
+
+```
+customers -> customer_sales ;  sales -> customer_sales
+customer_sales -> region_rank ;  customer_sales -> 结果集 ;  region_rank -> 结果集
+sales -> 结果集      ← SELECT 清单里的标量子查询 (SELECT MAX(sub.amount) FROM sales sub …)
+```
+
+最后一条容易被当成多余：它确实直接读了 `sales`，删掉就是漏报。
+
+仍未做：`WITH … INSERT` 的 CTE 还原（`InsertStatement` 没有 `ctes` 字段，仍需 9.6 的文本侧切前缀），
+以及 `table_paths` 未改动——执行前预检语义保持原样，本次只新增了 `cte_defs_in` / `main_reads_in` 两个入口。

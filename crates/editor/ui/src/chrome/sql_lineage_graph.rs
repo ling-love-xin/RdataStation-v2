@@ -288,6 +288,8 @@ fn node_card(index: usize, node: &LineageNodeView, node_box: &NodeBox, cx: &App)
         LineageKind::Output => theme.colors.primary,
         LineageKind::Expression => theme.colors.warning,
         LineageKind::Source => theme.colors.info,
+        // CTE：中间集合，介于源表与目标之间——用 accent 与两侧都区分开
+        LineageKind::Cte => theme.colors.accent,
         // 虚拟结果集：不真实存在的东西用「次要」色，不抢真表的注意力
         LineageKind::ResultSet => theme.colors.muted_foreground,
     };

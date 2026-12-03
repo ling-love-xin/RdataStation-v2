@@ -246,12 +246,17 @@ fn table_state(
             state
         }
         None => {
+            let cte_count = lineage.cte_count();
+            let source_part = if cte_count > 0 {
+                format!("{} 张源表 + {cte_count} 个 CTE", lineage.source_count())
+            } else {
+                format!("{} 张源表", lineage.source_count())
+            };
             let summary = headline(
                 scope.label,
                 position,
                 &format!(
-                    "{} 张源表 → {}{}",
-                    lineage.source_count(),
+                    "{source_part} → {}{}",
                     target_name,
                     if lineage.into_result_set() {
                         "（不落库）"
@@ -381,6 +386,7 @@ fn table_graph_view(lineage: &rds_sql::TableLineage) -> TableGraphView {
             .map(|(index, node)| TableNodeView {
                 name: node.name.clone(),
                 result_set: index == lineage.target && lineage.into_result_set(),
+                cte: node.kind == rds_sql::TableNodeKind::Cte,
             })
             .collect(),
         edges: lineage
@@ -419,6 +425,8 @@ fn as_lineage_graph(table: &TableGraphView) -> LineageGraphView {
                     label: node.name.clone(),
                     note: if node.result_set {
                         "结果集（不落库）".to_string()
+                    } else if node.cte {
+                        "CTE · 中间集合".to_string()
                     } else if *index == table.target {
                         "写入目标".to_string()
                     } else {
@@ -426,6 +434,8 @@ fn as_lineage_graph(table: &TableGraphView) -> LineageGraphView {
                     },
                     kind: if node.result_set {
                         LineageKind::ResultSet
+                    } else if node.cte {
+                        LineageKind::Cte
                     } else if *index == table.target {
                         LineageKind::Output
                     } else {

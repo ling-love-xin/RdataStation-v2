@@ -14,7 +14,9 @@
 //! 只抽「引用了哪些名字」，判定（存在性 / 歧义 / 候选）归调用方：
 //! 语言层不该知道 catalog 的事。
 
-use sqlglot_rust::ast::{Expr, InsertSource, SelectItem, Statement, TableRef, TableSource};
+use sqlglot_rust::ast::{
+    Expr, InsertSource, SelectItem, SelectStatement, Statement, TableRef, TableSource,
+};
 use sqlglot_rust::parse;
 
 use super::engine::SqlDialect;
@@ -241,6 +243,149 @@ fn push_table(table: &TableRef, scope: &[String], out: &mut Vec<TablePath>) {
         return;
     }
     out.push(TablePath { parts });
+}
+
+/// 一段查询体读了什么：真实表 + 被引用的 CTE 名
+///
+/// CTE 名单独留在 `ctes` 里：它在血缘图上是「中间集合」节点，与真实表不是同一种东西。
+/// 合成进 `tables` 就再也分不出该画哪一层。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Reads {
+    pub tables: Vec<TablePath>,
+    /// 被引用的 CTE 名（小写、去重、出现顺序）
+    pub ctes: Vec<String>,
+}
+
+/// 一个 CTE 定义：名字 + 它读的东西
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CteDef {
+    pub name: String,
+    pub reads: Reads,
+}
+
+/// 顶层查询体上的 CTE 定义（声明顺序）
+///
+/// `WITH … INSERT` 这种写法上游会整段丢掉 WITH 块（`InsertStatement` 没有 `ctes` 字段），
+/// 这里自然返回空，由 [`crate::table_lineage`] 出提示——不假装追到了。
+pub(crate) fn cte_defs_in(statement: &Statement) -> Vec<CteDef> {
+    let Some(select) = select_of(statement) else {
+        return Vec::new();
+    };
+    let mut defs: Vec<CteDef> = Vec::new();
+    let mut declared: Vec<String> = Vec::new();
+    for cte in &select.ctes {
+        // 递归 CTE 会引用自己：把自身也算进可见名，才不会把它当成真实表
+        let mut visible = declared.clone();
+        visible.push(cte.name.to_lowercase());
+        defs.push(CteDef {
+            name: cte.name.clone(),
+            reads: reads_of(&cte.query, &visible),
+        });
+        declared.push(cte.name.to_lowercase());
+    }
+    defs
+}
+
+/// 语句「主体」读的东西——CTE 体不算（它们各自算在 [`CteDef`] 里）
+///
+/// 主体只读 CTE 名时，`tables` 为空、`ctes` 有值：这正是 `WITH c AS (…) SELECT … FROM c`
+/// 该有的形状，CTE 体里的表不能算成主体的直接来源。
+pub(crate) fn main_reads_in(statement: &Statement) -> Reads {
+    match statement {
+        Statement::Select(select) => reads_of_body(select),
+        Statement::SetOperation(set) => {
+            // UNION 两侧各是一段查询体，各自带自己的 CTE 定义
+            let mut reads = main_reads_in(&set.left);
+            merge_reads(&mut reads, main_reads_in(&set.right));
+            reads
+        }
+        Statement::Insert(_) | Statement::CreateTable(_) | Statement::CreateView(_) => select_of(statement)
+            .map(reads_of_body)
+            .unwrap_or_default(),
+        // UPDATE / DELETE / MERGE：没有可还原的 CTE，整棵树都是读（写入目标由调用方剔除）
+        _ => {
+            let mut reads = Reads::default();
+            for path in tables_in(statement) {
+                push_path(&mut reads.tables, path);
+            }
+            reads
+        }
+    }
+}
+
+/// 去掉 CTE 定义之后的查询体读了什么
+fn reads_of_body(select: &SelectStatement) -> Reads {
+    let declared: Vec<String> = select
+        .ctes
+        .iter()
+        .map(|cte| cte.name.to_lowercase())
+        .collect();
+    let mut body = select.clone();
+    body.ctes.clear();
+    reads_of(&Statement::Select(body), &declared)
+}
+
+/// 语句 → 查询体（写入语句往里剥一层；`VALUES` 没有查询体）
+fn select_of(statement: &Statement) -> Option<&SelectStatement> {
+    match statement {
+        Statement::Select(select) => Some(select),
+        Statement::Insert(insert) => match &insert.source {
+            InsertSource::Query(query) => match query.as_ref() {
+                Statement::Select(select) => Some(select),
+                _ => None,
+            },
+            InsertSource::Values(_) | InsertSource::Default => None,
+        },
+        Statement::CreateTable(create) => match create.as_select.as_deref() {
+            Some(Statement::Select(select)) => Some(select),
+            _ => None,
+        },
+        Statement::CreateView(view) => match view.query.as_ref() {
+            Statement::Select(select) => Some(select),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 遍历一段语句体：名字落在 `declared` 里的裸名是 CTE 引用，其余是真实表
+fn reads_of(query: &Statement, declared: &[String]) -> Reads {
+    let mut reads = Reads::default();
+    for path in tables_in(query) {
+        if path.depth() == 1 {
+            let lower = path.last().to_lowercase();
+            if declared.iter().any(|name| *name == lower) {
+                if !reads.ctes.contains(&lower) {
+                    reads.ctes.push(lower);
+                }
+                continue;
+            }
+        }
+        push_path(&mut reads.tables, path);
+    }
+    reads
+}
+
+/// 同名表只留一份（标识符大小写不敏感）
+fn push_path(out: &mut Vec<TablePath>, path: TablePath) {
+    let name = path.qualified();
+    if !out
+        .iter()
+        .any(|seen| seen.qualified().eq_ignore_ascii_case(&name))
+    {
+        out.push(path);
+    }
+}
+
+fn merge_reads(into: &mut Reads, other: Reads) {
+    for path in other.tables {
+        push_path(&mut into.tables, path);
+    }
+    for name in other.ctes {
+        if !into.ctes.contains(&name) {
+            into.ctes.push(name);
+        }
+    }
 }
 
 #[cfg(test)]
