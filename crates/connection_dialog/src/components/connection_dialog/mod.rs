@@ -468,6 +468,16 @@ pub enum BusyOp {
     Save,
 }
 
+/// 两级网络测试的状态（纯 UI，不落库）。
+///
+/// 节点测试与整链测试共用；key 为 `node_id`（整链为空串）。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NetTestState {
+    Running,
+    Ok(u64),
+    Err(String),
+}
+
 /// 对话框状态（EditorPanel 持有；open_dialog builder 每次渲染重建 UI，状态持久）。
 ///
 /// 泛型宿主 `H`：对话框不依赖具体面板类型，只要求宿主实现 [`ConnectionDialogHost`]
@@ -516,6 +526,8 @@ pub struct ConnectionDialogState<H: 'static> {
     pub(crate) network_rows: Rc<RefCell<Vec<NetRowView>>>,
     /// 多跳链行的展开态（纯 UI，不落库）。
     pub(crate) net_expanded: Rc<RefCell<Vec<String>>>,
+    /// 两级测试结果（key = node_id；空串 = 整链）。
+    pub(crate) net_tests: Rc<RefCell<std::collections::HashMap<String, NetTestState>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,
     pub network_list: Rc<RefCell<Vec<NetworkConfig>>>,
     /// 「被引用 N 处」计数缓存（档案 id → 引用处数）：与目录同一批在 `refresh_meta` 里取齐，

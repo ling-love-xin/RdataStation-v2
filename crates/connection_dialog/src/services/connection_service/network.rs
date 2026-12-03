@@ -7,6 +7,7 @@
 use connection::config::{ChainHop, ConnectionMethod};
 use serde::{Deserialize, Serialize};
 use shared::error::CoreError;
+use shared::i18n::{tr, tr_dyn};
 
 /// 一条网络节点引用（决策 #136）。
 ///
@@ -342,6 +343,97 @@ pub async fn parse_network_config_json(
     }
 }
 
+/// 网络链连通性测试的结果（两级测试共用；已分好类，可直接进 UI）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetworkTestOutcome {
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    /// 失败原因（空 = 通过）。
+    pub error: Option<String>,
+}
+
+/// 单次链路测试的总超时（从建隧道开始算到目标端口连上为止）。
+const NET_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// 真建隧道并探到目标端口（决策 #136 §4.2「测试的真实性」）。
+///
+/// - `refs_json`：整链 = 全部启用行；节点测试 = 调用方**截断到该行**（含其前所有启用行）；
+/// - `target_url`：连接表单里的库地址——隧道最终要把一条 TCP 连接送到它的 `host:port`；
+/// - `driver` / `conn_name`：只用于隧道共享键与审计事件；
+/// - 只验「链路能不能把 TCP 送到目标端口」，**不做数据库协议握手 / 认证**
+///   （没有凭据，也不该在测试里传密码）。
+///
+/// 返回前 `guards` 被 drop：测试建的隧道立刻关闭，不会留在共享池里。
+pub async fn test_network_refs(
+    refs_json: Option<&str>,
+    project_path: Option<&str>,
+    target_url: &str,
+    driver: &str,
+    conn_name: &str,
+) -> NetworkTestOutcome {
+    let started = std::time::Instant::now();
+    let fail = |msg: String| NetworkTestOutcome {
+        ok: false,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        error: Some(msg),
+    };
+
+    if target_url.trim().is_empty() {
+        return fail(tr("先填写连接地址：测试要用它的 host:port 作为目标端口").to_string());
+    }
+    let method = match resolve_network_method_from_refs(refs_json, project_path).await {
+        Ok(m) => m,
+        Err(e) => return fail(tr_dyn(&format!("链路不可用：{e}")).to_string()),
+    };
+    let Some(method) = method else {
+        return fail(tr("没有启用的节点：当前是直连，不需要测链路").to_string());
+    };
+    if let Err(e) = connection::url_params::parse_host_port_from_url(target_url) {
+        return fail(tr_dyn(&format!("连接地址无法解析出 host:port：{e}")).to_string());
+    }
+
+    let probe_id = format!("net-test-{conn_name}");
+    let (endpoint, guards) = match connection::chain::apply_network_method_endpoint_with_tls(
+        target_url,
+        &Some(method),
+        &probe_id,
+        driver,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return fail(tr_dyn(&format!("隧道建立失败：{e}")).to_string()),
+    };
+
+    let addr = match connection::url_params::parse_host_port_from_url(&endpoint.dial) {
+        Ok((host, port)) => format!("{host}:{port}"),
+        Err(e) => {
+            drop(guards);
+            return fail(tr_dyn(&format!("隧道端点无法解析：{e}")).to_string());
+        }
+    };
+    let result = tokio::time::timeout(NET_TEST_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await;
+    // 测试结束立刻关隧道（不留在池里）。
+    drop(guards);
+    match result {
+        Err(_) => fail(
+            tr_dyn(&format!(
+                "{}s 内目标端口未响应（目标不可达 / 防火墙拦截）",
+                NET_TEST_TIMEOUT.as_secs()
+            ))
+            .to_string(),
+        ),
+        Ok(Err(e)) => fail(tr_dyn(&format!("隧道端点连接失败：{e}")).to_string()),
+        Ok(Ok(_)) => NetworkTestOutcome {
+            ok: true,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            error: None,
+        },
+    }
+}
+
 /// 从 auth_configs 表加载网络认证配置（用于 SSH/Proxy 认证）
 ///
 /// 此函数与 `load_auth_data_from_db` 不同，它用于加载网络认证，
@@ -619,5 +711,33 @@ mod tests {
     #[test]
     fn hops_to_method_maps_one_hop_to_native_variant() {
         assert!(hops_to_method(Vec::new()).is_none(), "空链 → 无建连方式");
+    }
+
+    // ---- 决策 #136 §4.2：两级测试的入口守卫（不建隧道的那几条分支） ----
+
+    #[tokio::test]
+    async fn test_network_refs_requires_target_url() {
+        let out = test_network_refs(Some(r#"[{"node_id":"NR_x"}]"#), None, "", "postgres", "t")
+            .await;
+        assert!(!out.ok);
+        assert!(
+            out.error.as_deref().unwrap_or("").contains("连接地址"),
+            "{:?}",
+            out.error
+        );
+    }
+
+    #[tokio::test]
+    async fn test_network_refs_without_enabled_rows_reports_direct() {
+        // refs 为空 = 直连，没有链路可测：直接给结论，不去建隧道。
+        for raw in [None, Some("[]"), Some(r#"[{"node_id":"NR_x","enabled":false}]"#)] {
+            let out = test_network_refs(raw, None, "postgres://h:5432/db", "postgres", "t").await;
+            assert!(!out.ok, "{raw:?} 不该通过");
+            assert!(
+                out.error.as_deref().unwrap_or("").contains("没有启用的节点"),
+                "{raw:?} → {:?}",
+                out.error
+            );
+        }
     }
 }

@@ -12,6 +12,7 @@ use shared::i18n::tr_dyn;
 pub(crate) fn network_tab_ui<H: 'static>(
     state: &Rc<ConnectionDialogState<H>>,
     shared: &Rc<dyn ConnectionDialogHost>,
+    entity: &Entity<H>,
     theme: &Theme,
     make_section: &dyn Fn(&'static str, Icon, Hsla, &str, AnyElement) -> Div,
     cx: &App,
@@ -234,6 +235,60 @@ pub(crate) fn network_tab_ui<H: 'static>(
                 .to_string(),
             ),
     );
+
+    // 整链测试：把启用行按顺序串成一条隧道跑一遍 —— 验「这条连接最终能不能通」。
+    // 与行内「测试此节点」是两件事：单跳通 ≠ 整链通（中间那跳可能连不上上游）。
+    let chain_test = state.net_test_state("");
+    let (chain_line, chain_color) = match chain_test.as_ref() {
+        None => (tr("整链未测").to_string(), theme.colors.muted_foreground),
+        Some(NetTestState::Running) => (tr("整链测试中…").to_string(), theme.colors.muted_foreground),
+        Some(NetTestState::Ok(ms)) => (
+            tr_dyn(&format!("✔ 整链通：链路到目标端口 {} ms", ms)).to_string(),
+            theme.colors.success,
+        ),
+        Some(NetTestState::Err(e)) => (
+            tr_dyn(&format!("✘ 整链不通：{e}")).to_string(),
+            theme.colors.danger,
+        ),
+    };
+    let chain_running = matches!(chain_test, Some(NetTestState::Running));
+    path_body = path_body
+        .child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .mt_1()
+                .child(
+                    Button::new("net-chain-test")
+                        .secondary()
+                        .with_size(Size::XSmall)
+                        .label(if chain_running {
+                            tr("测试中…")
+                        } else {
+                            tr("整链测试")
+                        })
+                        .disabled(chain_running || enabled_count == 0)
+                        .tooltip(tr("按节点顺序把启用的行串成一条隧道，验到目标端口可连"))
+                        .on_click({
+                            let state = Rc::clone(state);
+                            let entity = entity.clone();
+                            move |_, window, app| {
+                                state.run_net_test_async(None, &entity, window, app);
+                            }
+                        }),
+                )
+                .child(div().text_xs().text_color(chain_color).child(chain_line)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(tr(
+                    "整链测试验「这条连接最终通不通」；行内测试只验到那一行为止，两者都保留。目标是连接地址的 host:port，不做数据库认证。",
+                )),
+        );
 
     // ---- ② 网络节点：有序引用行 + 工具入口 ----
     let tools = div()
@@ -530,13 +585,66 @@ pub(crate) fn network_tab_ui<H: 'static>(
                 }
                 body = body.child(hops_ui);
             }
-            body = body.child(
-                div()
-                    .pl(rems(3.5))
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("来自档案，只读；要改连接信息进配置中心编辑那条档案")),
-            );
+            // 节点级测试：只验到这一行为止（含其前所有启用行），不是整条链。
+            let node_test = state.net_test_state(&id);
+            let (node_line, node_color) = match node_test.as_ref() {
+                None => (tr("本节点未测").to_string(), theme.colors.muted_foreground),
+                Some(NetTestState::Running) => (
+                    tr("本节点测试中…").to_string(),
+                    theme.colors.muted_foreground,
+                ),
+                Some(NetTestState::Ok(ms)) => (
+                    tr_dyn(&format!("✔ 本节点通（含其前启用行）：{ms} ms")).to_string(),
+                    theme.colors.success,
+                ),
+                Some(NetTestState::Err(e)) => (
+                    tr_dyn(&format!("✘ 本节点不通：{e}")).to_string(),
+                    theme.colors.danger,
+                ),
+            };
+            let node_running = matches!(node_test, Some(NetTestState::Running));
+            body = body
+                .child(
+                    div()
+                        .pl(rems(3.5))
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            Button::new(format!("net-row-test-{id}"))
+                                .secondary()
+                                .with_size(Size::XSmall)
+                                .label(if node_running {
+                                    tr("测试中…")
+                                } else {
+                                    tr("测试此节点")
+                                })
+                                .disabled(node_running || !row.enabled)
+                                .tooltip(tr("只测到这一行为止的链路（含其前的启用行）"))
+                                .on_click({
+                                    let state = Rc::clone(state);
+                                    let entity = entity.clone();
+                                    let id = id.clone();
+                                    move |_, window, app| {
+                                        state.run_net_test_async(
+                                            Some(id.clone()),
+                                            &entity,
+                                            window,
+                                            app,
+                                        );
+                                    }
+                                }),
+                        )
+                        .child(div().text_xs().text_color(node_color).child(node_line)),
+                )
+                .child(
+                    div()
+                        .pl(rems(3.5))
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("来自档案，只读；要改连接信息进配置中心编辑那条档案")),
+                );
         }
 
         node_body = node_body.child(body);

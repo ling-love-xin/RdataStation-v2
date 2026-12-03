@@ -86,6 +86,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             network_rows: Rc::new(RefCell::new(Vec::new())),
             // 哪些多跳链行处于展开态（纯 UI 偏好，不落库、不进快照）。
             net_expanded: Rc::new(RefCell::new(Vec::new())),
+            // 两级测试结果（key = node_id；空串 = 整链）。纯 UI 态，改连接即作废。
+            net_tests: Rc::new(RefCell::new(Default::default())),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
             auth_ref_counts: Rc::new(RefCell::new(Default::default())),
@@ -721,6 +723,95 @@ impl<H: 'static> ConnectionDialogState<H> {
             out
         });
         *self.network_rows.borrow_mut() = rows;
+    }
+
+    /// 两级测试：`key = None` 整链，`Some(node_id)` 截断到该节点（含其前所有启用行）。
+    ///
+    /// 真建隧道 + 探目标端口，全程在后台线程；完成后回主线程写结果并按 key 存进
+    /// `net_tests`。引用一变就作废（见 `invalidate_net_tests`）。
+    pub(crate) fn run_net_test_async(
+        &self,
+        key: Option<String>,
+        entity: &Entity<H>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let map_key = key.clone().unwrap_or_default();
+        let refs_json = {
+            let refs = self.network_refs.borrow();
+            let upto = key
+                .as_ref()
+                .and_then(|k| refs.iter().position(|r| &r.id == k))
+                .map(|ix| &refs[..=ix])
+                .unwrap_or(&refs[..]);
+            network_refs_json(upto)
+        };
+        let target_url = self.url.read(cx).value().to_string();
+        let driver = self
+            .driver
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let project_path = {
+            let p = self.project_path.read(cx).value().to_string();
+            if p.trim().is_empty() { None } else { Some(p) }
+        };
+        let conn_name = self.name.read(cx).value().to_string();
+        let tests = Rc::clone(&self.net_tests);
+        self.net_tests
+            .borrow_mut()
+            .insert(map_key.clone(), NetTestState::Running);
+        entity.update(cx, |_, cx| {
+            cx.notify();
+            let work = cx.background_executor().spawn(async move {
+                let Some(rt) = crate::services::rt::runtime() else {
+                    return crate::services::connection_service::NetworkTestOutcome {
+                        ok: false,
+                        elapsed_ms: 0,
+                        error: Some(tr("后端运行时未就绪").to_string()),
+                    };
+                };
+                rt.block_on(crate::services::connection_service::test_network_refs(
+                    refs_json.as_deref(),
+                    project_path.as_deref(),
+                    &target_url,
+                    &driver,
+                    &conn_name,
+                ))
+            });
+            cx.spawn_in(window, async move |editor, cx| {
+                let outcome = work.await;
+                cx.update(|_window, app| {
+                    tests.borrow_mut().insert(
+                        map_key,
+                        if outcome.ok {
+                            NetTestState::Ok(outcome.elapsed_ms)
+                        } else {
+                            NetTestState::Err(
+                                outcome
+                                    .error
+                                    .unwrap_or_else(|| tr("未知错误").to_string()),
+                            )
+                        },
+                    );
+                    let _ = editor.update(app, |_, cx| cx.notify());
+                })
+                .ok();
+            })
+            .detach();
+        });
+    }
+
+    /// 读某个 key 的测试状态（无记录 = 未测）。
+    pub(crate) fn net_test_state(&self, key: &str) -> Option<NetTestState> {
+        self.net_tests.borrow().get(key).cloned()
+    }
+
+    /// 引用一变，全部测试结论作废（旧结论对应的不是现在这条链）。
+    pub(crate) fn invalidate_net_tests(&self) {
+        self.net_tests.borrow_mut().clear();
     }
 
     /// 单列大纲分组是否已折叠（缺省 = 展开；纯 UI 偏好，不落库）。

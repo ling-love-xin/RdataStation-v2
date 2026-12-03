@@ -8,7 +8,7 @@ mod network;
 mod runtime;
 
 pub use network::{
-    NetworkRef, parse_network_config_json, parse_network_refs, resolve_network_method_from_refs,
-    resolve_network_method_with_project,
+    NetworkRef, NetworkTestOutcome, parse_network_config_json, parse_network_refs,
+    resolve_network_method_from_refs, resolve_network_method_with_project, test_network_refs,
 };
 pub use runtime::{ConnectRequest, ConnectionService, ProbeConfigInput, SaveGlobalConnectionInput};

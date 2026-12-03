@@ -170,6 +170,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             }
         }
         self.refresh_ref_count(ReferenceField::NetworkConfig, id, cx);
+        self.invalidate_net_tests();
         self.refresh_network_rows(cx);
         shared.dialog_redraw(cx);
     }
@@ -192,6 +193,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             }
         }
         self.refresh_network_rows(cx);
+        self.invalidate_net_tests();
         shared.dialog_redraw(cx);
     }
 
@@ -210,6 +212,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             }
         }
         self.refresh_network_rows(cx);
+        self.invalidate_net_tests();
         shared.dialog_redraw(cx);
     }
 
@@ -221,6 +224,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         cx: &mut App,
     ) {
         self.network_refs.borrow_mut().retain(|r| r.id != id);
+        self.invalidate_net_tests();
         self.refresh_network_rows(cx);
         shared.dialog_redraw(cx);
     }
@@ -918,7 +922,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 theme,
             );
             let tab_content = match tab_ix_now {
-                1 => network_tab_ui(&state, &shared, theme, &make_section, cx),
+                1 => network_tab_ui(&state, &shared, &entity, theme, &make_section, cx),
                 4 => advanced_tab_ui(
                     AdvancedTab {
                         env: &env,
