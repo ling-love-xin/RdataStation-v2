@@ -305,3 +305,31 @@ sales -> 结果集      ← SELECT 清单里的标量子查询 (SELECT MAX(sub.a
 界面口径（对 §9.2 的补充）：CTE 节点标签走「`CTE 列`」+ 虚线边框即可，不需要新色；
 右侧链条面板对 3 跳与 4 跳一视同仁，只是叶子不同（叶子是 CTE 边界时，在面板底部写一行原因）。
 
+### 9.10 已实现：单画板 B 方案（2026-12-04，`feat/lineage-canvas`）
+
+§9 的树形方案**没有采用**：树能把「几百列」压成虚拟行，但把表关系与列关系拆成了两种读法。
+用户拍板改为**一张画板**：卡片收起 = 表级血缘，展开 = 字段；画板右侧再挂一棵悬浮的链条树。
+
+| 层 | 落点 | 内容 |
+| --- | --- | --- |
+| 数据 | `crates/sql/src/tables.rs::cte_columns` | CTE body 重新生成后取输出列（`SELECT *` 保留星号，不猜） |
+| 快照 | `editor/model/src/sql_panel.rs` | `LineageCanvasView{cards,edges,target}` / `LineageCardView{name,cte,result_set,fields,note}` / `LineageFieldView{name,expression,stop}`；`LineageView.canvas`；`ColumnChainView{column,root,hops,notes}` + `ChainStepView` |
+| 计算 | `editor/services/src/sql/lineage.rs` | `canvas_view`（三类卡片字段来源分明）、`result_expressions`（表达式预算 60 列）、`column_chain[_with]`、`chain_step` |
+| 绘制 | `editor/ui/src/chrome/sql_lineage_cards.rs` | `Metrics`（rem 派生）/ `layout`（来源在左、目标最右，卡片高度按展开行算）/ `render` |
+| 宿主 | `app/src/sql_lineage_dialog.rs` | 单画板 + 工具条（全部展开 / 链条面板）+ 悬浮链条树（默认关、点字段自动开） |
+
+定死的口径：
+
+1. **卡片字段第二行**：结果集 = sqlglot 原文表达式；真实表 = 会话目录里的列类型；
+   CTE = 空（body 只给列名，不编表达式）。超过 60 列不算表达式，只留字段名（点字段照算链条）。
+2. **高亮两态**：卡片展开 → 描字段行；卡片收起 → 高亮卡片头表名（用户裁决）。
+3. **链条树**：穿透 CTE 后 CTE 那一跳留在树上；断在表达式 / CTE 边界时，节点下方写原因；
+   浮层`absolute` 贴画板右上，**不参与画板布局**，所以显隐不会挪动卡片坐标。
+4. **规模**：表级 12 / 列级 24 的旧上限删除；几百字段照画，滚动交给外层。
+5. **去掉两个 tab**：`lineage_column_panel*` 与 `LineageView.columns` 保留（列 chip 与测试在用），
+   但弹窗不再用它们。
+
+已知未覆盖：`WITH … INSERT` 的 CTE 仍丢（`InsertStatement` 没有 `ctes`，见 §9.6）；
+`region_rank` 这类「窗口套聚合」的链停在表达式层，按 §9.9 如实标「断」。
+
+

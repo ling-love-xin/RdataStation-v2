@@ -78,6 +78,32 @@ pub fn cte_names(sql: &str, dialect: SqlDialect) -> Result<Vec<String>, String> 
     Ok(names)
 }
 
+/// 每个 CTE 声明的输出列（声明顺序；名字保留原文大小写）
+///
+/// 口径：把 body 重新生成成 SQL，再用 [`super::parser::output_columns`] 取列清单——
+/// 与「这条语句的输出列」同一个函数，不另立一套列解析。`SELECT *` 的 CTE 会带 `*`，
+/// 调用方自己决定要不要显示（这里不猜、不展开）。
+///
+/// 解析失败返回空：宁可卡片里没字段，也不编。
+pub fn cte_columns(sql: &str, dialect: SqlDialect) -> Vec<(String, Vec<String>)> {
+    let inner = to_inner_dialect(dialect);
+    let Ok(statement) = parse(sql, inner) else {
+        return Vec::new();
+    };
+    let Some(select) = select_of(&statement) else {
+        return Vec::new();
+    };
+    select
+        .ctes
+        .iter()
+        .map(|cte| {
+            let body = sqlglot_rust::generate(cte.query.as_ref(), inner);
+            let columns = super::parser::output_columns(&body, dialect).unwrap_or_default();
+            (cte.name.clone(), columns)
+        })
+        .collect()
+}
+
 /// CTE 名归一化：小写 + 去重（SQL 标识符大小写不敏感；同名重复声明是语法错，去重只为稳）
 fn push_cte(name: &str, out: &mut Vec<String>) {
     let lower = name.to_lowercase();

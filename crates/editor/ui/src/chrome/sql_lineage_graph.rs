@@ -330,7 +330,7 @@ fn node_card(index: usize, node: &LineageNodeView, node_box: &NodeBox, cx: &App)
 ///
 /// `PathBuilder` 在当前 vendor 里没有 `dash_array`，所以自己把折线切成小段直线再逐段描边：
 /// 段数只与边长成正比，血缘图的边都很短，成本可以忽略。
-fn dash_polyline(points: &[(f32, f32)], on: f32, off: f32) -> Vec<((f32, f32), (f32, f32))> {
+pub(crate) fn dash_polyline(points: &[(f32, f32)], on: f32, off: f32) -> Vec<((f32, f32), (f32, f32))> {
     let mut segments = Vec::new();
     if points.len() < 2 || on <= 0.0 {
         return segments;
@@ -367,7 +367,7 @@ fn dash_polyline(points: &[(f32, f32)], on: f32, off: f32) -> Vec<((f32, f32), (
 }
 
 /// 折线顶点 → 描边路径（顶点先平移到画布原点；少于两点或 tessellation 失败 → `None`）
-fn polyline(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path<Pixels>> {
+pub(crate) fn polyline(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path<Pixels>> {
     let first = points.first()?;
     let mut builder = PathBuilder::stroke(width);
     builder.move_to(point(px(first.0 + dx), px(first.1 + dy)));
@@ -381,7 +381,7 @@ fn polyline(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Pa
 ///
 /// 用描边而不是填充路径：`paint_path` 对描边路径已实测可用，填充面要多验一次 API，
 /// 而箭头只要读得出方向就够了。尺寸按 rem 口径折算（6px / 4px @ 16px 字号）。
-fn arrowhead(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path<Pixels>> {
+pub(crate) fn arrowhead(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path<Pixels>> {
     let [a, tip, b] = arrow_points(points)?;
     let mut builder = PathBuilder::stroke(width);
     builder.move_to(point(px(a.0 + dx), px(a.1 + dy)));

@@ -1,29 +1,34 @@
-// 责任: 宿主侧的血缘弹窗——一个**有状态**的对话框实体：顶部两个 tab（表级 / 列级）、
-// 多语句选择器、列 chip，切换后原地重算，不关窗、不重开。
+// 责任: 宿主侧的血缘弹窗——**一张画板**（卡片收起 = 表级、展开 = 字段）+ 右侧可显隐的**链条浮层**。
 //
 // 边界：
-//   - 分析在 `editor-services`（`sql::lineage`），渲染在 `editor-ui`（`sql_panel::body` 与
-//     `sql_lineage_graph`），本文件只做「状态 + 交互 + 装配」；
+//   - 分析在 `editor-services`（`sql::lineage`），绘制在 `editor-ui`（`sql_lineage_cards`），
+//     本文件只做「状态 + 交互 + 装配」；
 //   - 作用域只有**选区 / 文档**：没有选区 = 整篇文档；多语句先让用户选一条（不串联）；
-//   - 选区不是完整语句时面板会明确告知，不静默退回整句（services 的口径，这里不兜底）；
-//   - 不读连接、不执行 SQL：目录是打开那一刻的快照（`Catalog` 是只读的值），没有就纯静态跑。
+//   - 左边画板管「一条语句里谁流到谁」，右边浮层管「这一列怎么来的」——两件事不同粒度，
+//     浮层按用户裁决**不常住**：默认关，点字段才开，也可手动收起（不打乱画板坐标）；
+//   - 不读连接、不执行 SQL：目录是打开那一刻的快照，没有就纯静态跑。
 
+use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 
-use editor_model::sql_panel::{SqlPanelKind, SqlPanelState};
+use editor_model::sql_panel::{
+    ChainStepView, ColumnChainView, LineageCanvasView, SqlPanelKind, SqlPanelState,
+};
 use editor_services::sql::{lineage, metadata::Catalog};
+use editor_ui::chrome::sql_lineage_cards;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rds_sql::SqlDialect;
 
 /// 打开血缘弹窗
 ///
-/// `selection` 是**字符**区间（与 `linage` 服务口径一致；宿主负责从内核字节偏移换算）。
+/// `selection` 是**字符**区间（与服务口径一致；宿主负责从内核字节偏移换算）。
 /// `catalog` 是会话目录快照：`None` = 未连库 / 目录没载，照样能看结构与表达式列。
 pub fn open_lineage(
     window: &mut Window,
@@ -40,7 +45,7 @@ pub fn open_lineage(
     });
 }
 
-/// 弹窗状态：输入（作用域 / 语句 / 列 / 目录）+ 当前快照
+/// 弹窗状态：输入（作用域 / 语句 / 目录）+ 画板快照 + 选中与浮层
 struct LineageDialog {
     text: String,
     /// 字符区间；`None` = 整篇文档
@@ -49,9 +54,18 @@ struct LineageDialog {
     statement: Option<usize>,
     dialect: SqlDialect,
     catalog: Option<Catalog>,
-    /// 列级 tab 选中的列；`None` = 表级 tab
-    column: Option<String>,
+    /// 展开的卡片下标（收起 = 表级）
+    open: HashSet<usize>,
+    /// 当前选中的 (卡片, 字段)：画板据此高亮，浮层据此出链条
+    picked: Option<(usize, usize)>,
+    /// 右侧浮层的链条（点字段才算）
+    chain: Option<Rc<ColumnChainView>>,
+    /// 浮层是否显示（默认关：不打乱画板）
+    chain_shown: bool,
+    /// 链条树里被折起的节点（键 = 路径）
+    folded: HashSet<String>,
     state: SqlPanelState,
+    canvas: Option<Rc<LineageCanvasView>>,
 }
 
 impl LineageDialog {
@@ -67,106 +81,135 @@ impl LineageDialog {
             statement: None,
             dialect,
             catalog,
-            column: None,
+            open: HashSet::new(),
+            picked: None,
+            chain: None,
+            chain_shown: false,
+            folded: HashSet::new(),
             state: SqlPanelState::new(SqlPanelKind::Lineage, ""),
+            canvas: None,
         };
-        dialog.state = dialog.compute();
+        dialog.refresh();
+        // 首屏：只展开目标卡片（结果集 / 写入表），其余收起——先看骨架，再按需展开
+        if let Some(canvas) = &dialog.canvas {
+            dialog.open.insert(canvas.target);
+        }
         dialog
     }
 
-    /// 当前输入 → 快照（目录有无走两条入口，口径完全一致）
+    /// 当前输入 → 快照 + 画板
     fn compute(&self) -> SqlPanelState {
-        match (&self.column, &self.catalog) {
-            (Some(column), Some(catalog)) => lineage::lineage_column_panel_with(
-                &self.text,
-                self.selection.clone(),
-                self.statement,
-                self.dialect,
-                catalog,
-                column,
-            ),
-            (Some(column), None) => lineage::lineage_column_panel(
-                &self.text,
-                self.selection.clone(),
-                self.statement,
-                self.dialect,
-                column,
-            ),
-            (None, Some(catalog)) => lineage::lineage_panel_with(
+        match &self.catalog {
+            Some(catalog) => lineage::lineage_panel_with(
                 &self.text,
                 self.selection.clone(),
                 self.statement,
                 self.dialect,
                 catalog,
             ),
-            (None, None) => lineage::lineage_panel(
+            None => lineage::lineage_panel(
                 &self.text,
                 self.selection.clone(),
                 self.statement,
                 self.dialect,
-            ),        }
-    }
-
-    /// 可选列（表级 tab 的快照里也带着，切到列级时直接用）
-    fn columns(&self) -> Vec<String> {
-        self.state
-            .lineage
-            .as_ref()
-            .map(|lineage| lineage.columns.clone())
-            .unwrap_or_default()
-    }
-
-    fn switch_tab(&mut self, index: usize) {
-        match index {
-            0 => self.column = None,
-            _ => {
-                if self.column.is_none() {
-                    // 进列级 tab 默认追第一列：空着面板什么都没有，用户还得再点一次
-                    self.column = self.columns().first().cloned();
-                }
-            }
+            ),
         }
-        self.refresh();
-    }
-
-    fn pick_statement(&mut self, index: usize) {
-        self.statement = Some(index);
-        // 换语句后旧的列选择未必还在，回到表级 tab 从总览看起
-        self.column = None;
-        self.refresh();
-    }
-
-    fn pick_column(&mut self, column: String) {
-        self.column = Some(column);
-        self.refresh();
     }
 
     fn refresh(&mut self) {
         self.state = self.compute();
+        self.canvas = self
+            .state
+            .lineage
+            .as_ref()
+            .and_then(|lineage| lineage.canvas.clone())
+            .map(Rc::new);
+    }
+
+    fn pick_statement(&mut self, index: usize) {
+        self.statement = Some(index);
+        // 换语句后旧的展开 / 选中都在说另一条语句，全部作废
+        self.open.clear();
+        self.picked = None;
+        self.chain = None;
+        self.chain_shown = false;
+        self.folded.clear();
+        self.refresh();
+        if let Some(canvas) = &self.canvas {
+            self.open.insert(canvas.target);
+        }
+    }
+
+    fn toggle_card(&mut self, card: usize) {
+        if !self.open.remove(&card) {
+            self.open.insert(card);
+        }
+    }
+
+    /// 点字段：选中 + 算这一列的链条 + 打开浮层
+    fn pick_field(&mut self, card: usize, field: usize) {
+        let Some(name) = self
+            .canvas
+            .as_ref()
+            .and_then(|canvas| canvas.cards.get(card))
+            .and_then(|card| card.fields.get(field))
+            .map(|field| field.name.clone())
+        else {
+            return;
+        };
+        self.picked = Some((card, field));
+        self.folded.clear();
+        self.chain = self.compute_chain(&name);
+        if self.chain.is_some() {
+            self.chain_shown = true;
+        }
+    }
+
+    fn compute_chain(&self, column: &str) -> Option<Rc<ColumnChainView>> {
+        let chain = match &self.catalog {
+            Some(catalog) => lineage::column_chain_with(
+                &self.text,
+                self.selection.clone(),
+                self.statement,
+                self.dialect,
+                catalog,
+                column,
+            ),
+            None => lineage::column_chain(
+                &self.text,
+                self.selection.clone(),
+                self.statement,
+                self.dialect,
+                column,
+            ),
+        };
+        chain.map(Rc::new)
+    }
+
+    fn fold(&mut self, key: String) {
+        if !self.folded.remove(&key) {
+            self.folded.insert(key);
+        }
     }
 }
 
 impl Render for LineageDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().colors.muted_foreground;
-        let tab = usize::from(self.column.is_some());
-
-        let tabs = TabBar::new("sql-lineage-tabs")
-            .segmented()
-            .with_size(Size::Small)
-            .selected_index(tab)
-            .children([Tab::new().label("表级"), Tab::new().label("列级")])
-            .on_click(cx.listener(|this, index: &usize, _window, cx| {
-                this.switch_tab(*index);
-                cx.notify();
-            }));
+        let colors = cx.theme().colors;
+        let muted = colors.muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
 
         let mut content = div()
             .v_flex()
             .w_full()
-            .min_w(rems(40.0))
+            .min_w(rems(56.0))
             .gap_2()
-            .child(tabs);
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(SharedString::from(self.state.summary.clone())),
+            );
 
         // 多语句：先让用户选一条（不做跨语句串联）
         if !self.state.picker.is_empty() {
@@ -193,43 +236,124 @@ impl Render for LineageDialog {
                 );
             }
             content = content.child(rows);
-        } else {
-            // 列级 tab：列 chip（选一列追上游）；表级 tab 不显示
-            if tab == 1 {
-                let columns = self.columns();
-                if columns.is_empty() {
-                    content = content.child(
-                        div().text_xs().text_color(muted).child(SharedString::from(
-                            "这条语句没有可追的输出列（`SELECT *` 不展开：先写明列名）",
-                        )),
-                    );
-                } else {
-                    let mut chips = div().h_flex().w_full().flex_wrap().gap_1();
-                    for column in columns {
-                        let active = self.column.as_deref() == Some(column.as_str());
-                        let picked = column.clone();
-                        chips = chips.child(
-                            Button::new(SharedString::from(format!("lineage-col-{column}")))
-                                .with_variant(ButtonVariant::Secondary)
-                                .small()
-                                .toggled(active)
-                                .label(SharedString::from(column.clone()))
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.pick_column(picked.clone());
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    content = content.child(chips);
+        } else if let Some(canvas) = self.canvas.clone() {
+            // 工具条：展开 / 收起 / 链条浮层开关（不加东西到画板上，只是视野控制）
+            let all_open = self.open.len() == canvas.cards.len();
+            let mut tools = div().h_flex().w_full().gap_1();
+            tools = tools.child(
+                Button::new("lineage-expand-all")
+                    .with_variant(ButtonVariant::Secondary)
+                    .small()
+                    .toggled(all_open)
+                    .label("全部展开")
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        if let Some(canvas) = this.canvas.clone() {
+                            if this.open.len() == canvas.cards.len() {
+                                this.open.clear();
+                            } else {
+                                this.open = (0..canvas.cards.len()).collect();
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
+            tools = tools.child(
+                Button::new("lineage-chain-toggle")
+                    .with_variant(ButtonVariant::Secondary)
+                    .small()
+                    .toggled(self.chain_shown)
+                    .label("链条面板")
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.chain_shown = !this.chain_shown;
+                        cx.notify();
+                    })),
+            );
+            if self.picked.is_none() {
+                tools = tools.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(SharedString::from("点卡片展开字段；点字段看它怎么来的")),
+                );
+            }
+            content = content.child(tools);
+
+            let metrics = sql_lineage_cards::Metrics::for_theme(cx);
+            let layout = sql_lineage_cards::layout(&canvas, &self.open, &metrics);
+            // 绘制层要的是 `Fn(usize, &mut Window, &mut App)`；listener 收的是引用，这里适配一层
+            let toggle_listener = cx.listener(|this, card: &usize, _window, cx| {
+                this.toggle_card(*card);
+                cx.notify();
+            });
+            let on_toggle = move |card: usize, window: &mut Window, cx: &mut App| {
+                toggle_listener(&card, window, cx)
+            };
+            let pick_listener = cx.listener(|this, picked: &(usize, usize), _window, cx| {
+                this.pick_field(picked.0, picked.1);
+                cx.notify();
+            });
+            let on_pick = move |card: usize, field: usize, window: &mut Window, cx: &mut App| {
+                pick_listener(&(card, field), window, cx)
+            };
+            let board = sql_lineage_cards::render(
+                &canvas,
+                &layout,
+                &self.open,
+                self.picked,
+                cx,
+                on_toggle,
+                on_pick,
+            );
+
+            let mut stage = div().relative().w_full().child(
+                div()
+                    .max_h(rems(34.0))
+                    .overflow_scrollbar()
+                    .child(board),
+            );
+
+            // 链条浮层：贴画板右上、可关；不参与画板布局，所以不会挪动卡片坐标
+            if self.chain_shown {
+                if let Some(chain) = self.chain.clone() {
+                    stage = stage.child(chain_panel(
+                        &chain,
+                        &self.folded,
+                        &mono,
+                        colors.list,
+                        colors.border,
+                        muted,
+                        colors.foreground,
+                        cx,
+                    ));
                 }
             }
-
+            content = content.child(stage);
+        } else {
             content = content.child(
                 div()
-                    .max_h(rems(24.0))
-                    .overflow_y_scrollbar()
-                    .child(editor_ui::chrome::sql_panel::body(&self.state, cx)),
+                    .text_xs()
+                    .text_color(muted)
+                    .child(SharedString::from("这条语句没有可画的结构")),
             );
+        }
+
+        if let Some(problem) = self.state.problem.clone() {
+            content = content.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(SharedString::from(problem)),
+            );
+        }
+        if let Some(lineage_view) = self.state.lineage.as_ref() {
+            for note in &lineage_view.notes {
+                content = content.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(SharedString::from(note.clone())),
+                );
+            }
         }
 
         let close = Button::new("sql-lineage-close")
@@ -259,4 +383,176 @@ impl Render for LineageDialog {
 
         div().v_flex().w_full().gap_2().child(content).child(footer.child(close))
     }
+}
+
+/// 链条浮层：当前列 → 上游，树形（分支各占一行，不拍平）
+#[allow(clippy::too_many_arguments)]
+fn chain_panel(
+    chain: &ColumnChainView,
+    folded: &HashSet<String>,
+    mono: &SharedString,
+    bg: gpui_kit::Hsla,
+    border: gpui_kit::Hsla,
+    muted: gpui_kit::Hsla,
+    foreground: gpui_kit::Hsla,
+    cx: &mut Context<LineageDialog>,
+) -> AnyElement {
+    let on_fold = cx.listener(|this, key: &String, _window, cx| {
+        this.fold(key.clone());
+        cx.notify();
+    });
+    let on_fold: Rc<dyn Fn(String, &mut Window, &mut App)> =
+        Rc::new(move |key, window, cx| on_fold(&key, window, cx));
+    let theme = cx.theme().clone();
+    let mut tree = div().v_flex().w_full().gap_1();
+    tree = tree.child(chain_node(
+        &chain.root,
+        String::new(),
+        0,
+        folded,
+        &on_fold,
+        &theme,
+    ));
+
+    let mut panel = div()
+        .absolute()
+        .top_2()
+        .right_2()
+        .w(rems(22.0))
+        .max_h(rems(30.0))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_1()
+        .p_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .shadow_lg()
+        .child(
+            div()
+                .h_flex()
+                .w_full()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .text_color(foreground)
+                        .text_ellipsis()
+                        .child(SharedString::from(format!("当前列 · {}", chain.column))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(SharedString::from(format!("{} 跳", chain.hops))),
+                ),
+        )
+        .child(tree);
+    for note in &chain.notes {
+        panel = panel.child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(SharedString::from(note.clone())),
+        );
+    }
+    panel.into_any_element()
+}
+
+/// 链条树的一节：缩进 + 折起按钮 + 名字 + 类别；展开时补表达式与「为什么停在这」
+fn chain_node(
+    step: &ChainStepView,
+    parent: String,
+    depth: usize,
+    folded: &HashSet<String>,
+    on_fold: &Rc<dyn Fn(String, &mut Window, &mut App)>,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
+    let key = if parent.is_empty() {
+        step.label.clone()
+    } else {
+        format!("{parent}/{}", step.label)
+    };
+    let open = !folded.contains(&key);
+    let has_kids = !step.children.is_empty();
+    let mono = theme.mono_font_family.clone();
+
+    let mut head = div().h_flex().w_full().gap_1().pl(px(depth as f32 * 10.0));
+    if has_kids {
+        head = head.child(
+            Button::new(SharedString::from(format!("chain-fold-{key}")))
+                .with_variant(ButtonVariant::Ghost)
+                .small()
+                .icon(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .on_click({
+                    let on_fold = on_fold.clone();
+                    let key = key.clone();
+                    move |_, window, cx| on_fold(key.clone(), window, cx)
+                }),
+        );
+    } else {
+        // 叶子留一个与按钮等宽的占位，兄弟节点的名字才能对齐
+        head = head.child(div().w(rems(1.5)).flex_none());
+    }
+    head = head
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .font_family(mono)
+                .text_color(theme.colors.foreground)
+                .text_ellipsis()
+                .child(SharedString::from(step.label.clone())),
+        )
+        .when_some(step.note.clone(), |row, note| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(SharedString::from(note)),
+            )
+        });
+
+    let mut node = div()
+        .v_flex()
+        .w_full()
+        .gap_0p5()
+        .child(head);
+    if open {
+        if let Some(expression) = step.expression.clone() {
+            node = node.child(
+                div()
+                    .w_full()
+                    .pl(px(depth as f32 * 10.0 + 10.0))
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(SharedString::from(expression)),
+            );
+        }
+        if let Some(stop) = step.stop.clone() {
+            node = node.child(
+                div()
+                    .w_full()
+                    .pl(px(depth as f32 * 10.0 + 10.0))
+                    .text_xs()
+                    .text_color(theme.colors.warning)
+                    .child(SharedString::from(stop)),
+            );
+        }
+        for child in &step.children {
+            node = node.child(chain_node(child, key.clone(), depth + 1, folded, on_fold, theme));
+        }
+    }
+    node.into_any_element()
 }
