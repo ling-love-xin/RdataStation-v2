@@ -445,7 +445,9 @@ mod tests {
         use super::arrow_points;
 
         // 父在右、子在左：最后一跳是从 x=100 走到 x=60，箭头应朝左
-        let [left_wing, tip, right_wing] = arrow_points(&[(100.0, 50.0), (60.0, 50.0)]).unwrap();
+        let Some([left_wing, tip, right_wing]) = arrow_points(&[(100.0, 50.0), (60.0, 50.0)]) else {
+            panic!("非退化段必须产出箭头");
+        };
         assert_eq!(tip, (60.0, 50.0), "尖端就是连线终点");
         assert!((left_wing.0 - 66.0).abs() < 0.01, "两翼回退 6px：{}", left_wing.0);
         assert!((right_wing.0 - 66.0).abs() < 0.01);
