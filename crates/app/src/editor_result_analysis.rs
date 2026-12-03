@@ -79,11 +79,15 @@ fn json_rows(request: &AnalysisRequest) -> Vec<Vec<Value>> {
             values
                 .iter()
                 .enumerate()
-                .map(|(col, text)| {
-                    if request.nulls.is_null(row, col, text) {
+                .map(|(col, cell)| {
+                    // 桥接已改持 typed `Rows`（`CellValue`）：NULL 先看类型真值，
+                    // 再看 C8e 的位图（位图缺格时 `NullBits` 自己退回文本判据）。
+                    // 文本口径取网格口径（NULL 落字面 `NULL`），与旧字符串契约一致。
+                    let text = cell.grid_text_cow();
+                    if cell.is_null() || request.nulls.is_null(row, col, text.as_ref()) {
                         Value::Null
                     } else {
-                        Value::String(text.clone())
+                        Value::String(cell.as_text())
                     }
                 })
                 .collect()
