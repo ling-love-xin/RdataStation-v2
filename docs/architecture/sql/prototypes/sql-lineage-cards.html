@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>血缘 · 卡片视图原型</title>
+<title>血缘 · 卡片与链（B 方案 v2）</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23111317'/%3E%3Cpath d='M7 8h3v3H7zM14 8h3v3h-3zM10.5 12.5h3v3h-3z' fill='%237aa2f7'/%3E%3C/svg%3E">
 <style>
 :root{
@@ -37,8 +37,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 /* ── 标题栏 ───────────────────────────────────────────── */
 .bar{
-  display:flex;align-items:center;gap:10px;padding:0 12px;height:40px;
-  background:var(--panel);border-bottom:1px solid var(--line);flex:none;
+  display:flex;align-items:center;gap:10px;padding:0 12px;height:40px;flex:none;
+  background:var(--panel);border-bottom:1px solid var(--line);
 }
 .bar .dot{width:8px;height:8px;border-radius:2px;background:var(--accent)}
 .bar h1{font-size:13px;font-weight:600;margin:0;letter-spacing:.2px}
@@ -47,7 +47,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:4px;
   background:var(--panel-2);border:1px solid var(--line);color:var(--fg-2);font-size:12px;
 }
-.chip.cte{color:var(--accent);border-color:rgba(122,162,247,.35);background:rgba(122,162,247,.08)}
 .chip.warn{color:var(--warn);border-color:rgba(224,176,98,.35);background:rgba(224,176,98,.08)}
 .bar .grow{flex:1}
 .icon-btn{
@@ -57,8 +56,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 /* ── 工具行 ────────────────────────────────────────────── */
 .tools{
-  display:flex;align-items:center;gap:8px;padding:7px 12px;flex:none;
-  background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap;
+  display:flex;align-items:center;gap:8px;padding:7px 12px;flex:none;flex-wrap:wrap;
+  background:var(--panel);border-bottom:1px solid var(--line);
 }
 .select{
   display:inline-flex;align-items:center;gap:8px;height:26px;padding:0 8px;border-radius:4px;
@@ -75,10 +74,26 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .ghost:hover{background:var(--panel-2);color:var(--fg)}
 .ghost.on{background:rgba(122,162,247,.12);border-color:rgba(122,162,247,.4);color:var(--accent)}
 
+.menu-wrap{position:relative}
+.menu{
+  position:absolute;left:0;top:30px;min-width:232px;z-index:9;display:none;
+  background:var(--panel-2);border:1px solid var(--line-strong);border-radius:var(--r);
+  box-shadow:0 12px 28px rgba(0,0,0,.5);padding:4px;
+}
+.menu.on{display:block}
+.menu button{
+  display:block;width:100%;text-align:left;padding:6px 8px;border-radius:4px;font-size:12px;color:var(--fg-2);
+}
+.menu button:hover{background:rgba(255,255,255,.05);color:var(--fg)}
+.menu button.now{color:var(--accent);background:rgba(122,162,247,.1)}
+.menu small{display:block;color:var(--muted);font-size:11px}
+
 /* ── 画布 ─────────────────────────────────────────────── */
-.stage{flex:1;min-height:0;overflow:auto;background:
+.stage{
+  position:relative;flex:1;min-height:0;overflow:auto;background:
   radial-gradient(circle at 1px 1px, rgba(255,255,255,.045) 1px, transparent 0) 0 0/22px 22px,
-  var(--stage);}
+  var(--stage);
+}
 .wrap{position:relative;display:inline-flex;gap:0;padding:28px 32px;min-width:100%;min-height:100%;align-items:center}
 #wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 .col{display:flex;flex-direction:column;gap:14px;justify-content:center;min-height:0}
@@ -89,7 +104,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   box-shadow:0 1px 0 rgba(255,255,255,.03) inset;
 }
 .card.cte{border-color:rgba(122,162,247,.45)}
-.card.virtual{border-style:dashed;border-color:var(--line-strong);background:rgba(20,23,28,.75)}
+.card.result{border-style:dashed;border-color:var(--line-strong);background:rgba(20,23,28,.78)}
 .card-head{
   display:flex;align-items:center;gap:8px;height:36px;padding:0 9px;width:100%;
   border-bottom:1px solid transparent;text-align:left;
@@ -103,36 +118,79 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .card-head .tag{font-size:10.5px;padding:1px 5px;border-radius:3px;flex:none}
 .tag.table{color:var(--ok);background:rgba(127,209,160,.1)}
 .tag.cte{color:var(--accent);background:rgba(122,162,247,.12)}
-.tag.virtual{color:var(--muted);background:rgba(255,255,255,.05)}
+.tag.result{color:var(--muted);background:rgba(255,255,255,.05)}
 .count{color:var(--muted);font-size:11px;flex:none;font-variant-numeric:tabular-nums}
+
+/* 收起态命中：整条卡片头（表名）高亮 —— 规则 2 的第二态 */
+.card-head.hit{background:rgba(122,162,247,.09);box-shadow:inset 2px 0 0 var(--accent)}
+.card-head.hit .name{color:var(--accent);font-weight:600}
 
 .rows{display:none}
 .card.open .rows{display:block}
 .row{
-  display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:4px 9px 5px;
-  border-top:1px solid rgba(255,255,255,.035);cursor:pointer;position:relative;
+  display:block;padding:4px 9px 5px;border-top:1px solid rgba(255,255,255,.035);
+  cursor:pointer;position:relative;
 }
 .row:first-child{border-top:0}
 .row:hover{background:rgba(255,255,255,.03)}
-.row.dim{opacity:.34}
+.row.dim{opacity:.3}
+/* 展开态命中：字段行描边 —— 规则 2 的第一态 */
+.row.hit{background:rgba(122,162,247,.07);box-shadow:inset 0 0 0 1px rgba(122,162,247,.55)}
+.row.sel{background:rgba(122,162,247,.13);box-shadow:inset 0 0 0 1px rgba(122,162,247,.8)}
+.row .l1{display:flex;align-items:baseline;gap:6px;min-width:0}
 .row .fname{font-family:var(--mono);font-size:12px;color:var(--fg);overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
-.row .ftype{font-size:10.5px;color:var(--muted-2);font-family:var(--mono)}
-.row .fexpr{grid-column:1 / -1;font-family:var(--mono);font-size:10.5px;color:var(--muted);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .fkind{margin-left:auto;flex:none;font-size:10px;color:var(--muted-2)}
+.row .fkind.cte{color:var(--accent-2)}
+.row .fkind.bad{color:var(--warn)}
+/* 第二行：表达式，只一行小字，超出省略 */
+.row .fexpr{display:block;margin-top:1px;font-family:var(--mono);font-size:10.5px;
+  color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .fexpr .kw{color:var(--accent-2)}
-.row .src{grid-column:1 / -1;display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted)}
-.row .src b{font-weight:400;font-family:var(--mono);color:var(--fg-2)}
-.row.sel{background:rgba(122,162,247,.1)}
-.row.sel::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--accent)}
-.edge-mark{color:var(--muted-2);font-size:10px;border:1px dashed var(--line-strong);
-  border-radius:3px;padding:0 4px;line-height:14px}
-.edge-mark.bad{color:var(--warn);border-color:rgba(224,176,98,.4)}
-.dup{color:var(--accent);font-size:10px}
+
+/* ── 链条面板（悬浮在画板上，不占布局） ─────────────────── */
+.chain{
+  position:absolute;right:14px;top:12px;width:352px;z-index:6;display:none;
+  background:var(--panel);border:1px solid var(--line-strong);border-radius:var(--r);
+  box-shadow:0 14px 36px rgba(0,0,0,.55);max-height:calc(100% - 24px);overflow:auto;
+}
+.chain.on{display:block}
+.chain header{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);
+  position:sticky;top:0;background:var(--panel);z-index:2;
+}
+.chain header .t{font-family:var(--mono);font-size:12.5px;flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chain header .meta{font-size:11px;color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
+.chain .tree{padding:8px 8px 10px}
+.node{padding:2px 0}
+.node .line{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:4px;cursor:pointer}
+.node .line:hover{background:rgba(255,255,255,.04)}
+.node .caret{width:11px;flex:none;color:var(--muted-2);font-size:9px;text-align:center}
+.node .caret.hollow{color:transparent}
+.node .label{font-family:var(--mono);font-size:12px;color:var(--fg);min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node .label .tab{color:var(--muted)}
+.node .k{flex:none;font-size:10px;padding:0 5px;border-radius:3px;color:var(--muted);
+  background:rgba(255,255,255,.05);margin-left:auto}
+.node .k.cte{color:var(--accent);background:rgba(122,162,247,.12)}
+.node .k.src{color:var(--ok);background:rgba(127,209,160,.1)}
+.node .k.out{color:var(--fg-2);background:rgba(255,255,255,.07)}
+.node .k.warn{color:var(--warn);background:rgba(224,176,98,.1)}
+.node .info{display:none;margin:2px 6px 4px 23px;padding:6px 8px;border-radius:4px;
+  background:var(--panel-2);border:1px solid var(--line)}
+.node.open .info{display:grid;gap:5px}
+.node .info .kv{display:grid;grid-template-columns:52px 1fr;gap:6px;font-size:11px}
+.node .info .k2{color:var(--muted)}
+.node .info .v{font-family:var(--mono);color:var(--fg-2);word-break:break-word;line-height:1.5}
+.node .info .v.plain{font-family:var(--ui);color:var(--muted)}
+.kids{margin-left:11px;padding-left:9px;border-left:1px solid var(--line)}
+.chain footer{padding:7px 10px;border-top:1px solid var(--line);color:var(--muted);font-size:11px;
+  position:sticky;bottom:0;background:var(--panel)}
 
 /* ── 状态栏 ───────────────────────────────────────────── */
 .status{
-  flex:none;display:flex;align-items:center;gap:10px;height:32px;padding:0 12px;
+  flex:none;display:flex;align-items:center;gap:12px;height:32px;padding:0 12px;
   background:var(--panel);border-top:1px solid var(--line);color:var(--muted);font-size:11.5px;
   overflow:hidden;white-space:nowrap;
 }
@@ -142,25 +200,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .status .diag.mute i{background:var(--muted-2)}
 .status .grow{flex:1}
 
-/* ── 字段详情浮层 ─────────────────────────────────────── */
-.detail{
-  position:fixed;right:16px;bottom:44px;width:330px;background:var(--panel);
-  border:1px solid var(--line-strong);border-radius:var(--r);box-shadow:0 10px 30px rgba(0,0,0,.45);
-  display:none;z-index:5;
-}
-.detail.on{display:block}
-.detail header{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line)}
-.detail header .t{font-family:var(--mono);font-size:12.5px;flex:1;overflow:hidden;text-overflow:ellipsis}
-.detail .body{padding:10px;display:grid;gap:8px}
-.kv{display:grid;grid-template-columns:60px 1fr;gap:8px;font-size:11.5px}
-.kv .k{color:var(--muted)}
-.kv .v{color:var(--fg-2);font-family:var(--mono);word-break:break-word;font-size:11px;line-height:1.5}
-.kv .v.plain{font-family:var(--ui);color:var(--muted)}
-
 @media (max-width:900px){
   .col + .col{margin-left:56px}
   .card{width:228px}
-  .detail{left:12px;right:12px;width:auto}
+  .chain{left:10px;right:10px;width:auto}
   .status .hide-sm{display:none}
 }
 </style>
@@ -171,196 +214,249 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     <span class="dot" aria-hidden="true"></span>
     <h1>血缘</h1>
     <span class="sep" aria-hidden="true"></span>
-    <span class="chip">文档</span>
-    <span class="chip">2 个 CTE</span>
-    <span class="chip">3 张源表</span>
-    <span class="chip warn">1 处无上游</span>
+    <span class="chip" id="chip-stmt">语句 1 / 2</span>
+    <span class="chip" id="chip-cte">2 个 CTE</span>
+    <span class="chip warn">cs.meta 未投影</span>
     <span class="grow"></span>
     <button class="icon-btn" id="btn-open-all" title="全部展开">⌄</button>
     <button class="icon-btn" id="btn-close-all" title="全部收起">⌃</button>
-    <button class="icon-btn" id="btn-close-dialog" title="关闭">✕</button>
+    <button class="icon-btn" id="btn-close" title="关闭弹窗">×</button>
   </header>
 
   <div class="tools">
-    <button class="select" id="stmt-picker">
-      <span>语句 <b>1 / 1</b></span>
-      <span class="caret">▾</span>
-    </button>
-    <span class="hint">点卡片头展开字段 · 点字段看它的链路</span>
+    <div class="menu-wrap">
+      <button class="select" id="btn-stmt">
+        <span id="stmt-label">语句 <b>1 / 2</b> · 13 行</span>
+        <span class="caret">▾</span>
+      </button>
+      <div class="menu" id="stmt-menu">
+        <button data-stmt="doc" class="now">语句 1 / 2 · 13 行<small>文档里这条 SQL（实测数据）</small></button>
+        <button data-stmt="branch">语句 2 / 2 · 1 行<small>示例：演示 CASE 双分支的树</small></button>
+      </div>
+    </div>
+    <span class="hint">点卡片头展开字段 · 点字段看链条</span>
     <span class="grow"></span>
+    <button class="ghost on" id="btn-chain">链条面板</button>
     <button class="ghost" id="btn-pressure">压力视图：300 字段</button>
-    <button class="ghost" id="btn-sort">按来源排序</button>
   </div>
 
   <div class="stage" id="stage">
     <div class="wrap" id="wrap">
       <svg id="wires" aria-hidden="true"></svg>
-      <!-- 列与卡片由 JS 渲染 -->
     </div>
+    <aside class="chain on" id="chain"></aside>
   </div>
 
   <footer class="status">
-    <span class="diag"><i></i><span class="k">cs.meta</span> 不在 customer_sales 的投影里</span>
-    <span class="diag mute hide-sm"><i></i>标量子查询无上游节点</span>
-    <span class="diag mute hide-sm"><i></i>链在 CTE 边界止步（未穿透）</span>
-    <span class="diag mute hide-sm"><i></i>类型要连库才有，这里空着</span>
+    <span class="diag"><i></i><span class="k">cs.meta</span> 不在 customer_sales 投影里，真引擎会报错</span>
+    <span class="diag mute hide-sm"><i></i>RANK 里的 SUM 未展开（窗口套聚合）</span>
+    <span class="diag mute hide-sm"><i></i>标量子查询无上游</span>
+    <span class="diag mute hide-sm"><i></i>类型要连库</span>
     <span class="grow"></span>
-    <span class="hide-sm">5 张来源 · 6 条表级边 · 9 个输出字段</span>
+    <span class="hide-sm" id="status-right">5 来源 · 6 表级边 · 9 输出列</span>
   </footer>
-</div>
-
-<div class="detail" id="detail">
-  <header>
-    <span class="t" id="d-name">—</span>
-    <span class="tag cte" id="d-tag">CTE</span>
-  </header>
-  <div class="body">
-    <div class="kv"><span class="k">表达式</span><span class="v" id="d-expr">—</span></div>
-    <div class="kv"><span class="k">来源</span><span class="v" id="d-src">—</span></div>
-    <div class="kv"><span class="k">上游</span><span class="v" id="d-up">—</span></div>
-    <div class="kv"><span class="k">口径</span><span class="v plain" id="d-note">—</span></div>
-  </div>
 </div>
 
 <script>
 /* ============================================================
-   数据：全部取自 rds-sql 对用户那条 SQL 的实际输出
-   （crates/sql/examples/dump_lineage 跑出来的 expression / source）
+   数据
+   语句 1：用户那条 SQL，节点/表达式全部取自 rds-sql 的实际输出
+     （column_lineage 穿透 CTE 之后的链：4 跳 / 3 跳 / 2 跳都按实测写）
+   语句 2：示例语句，只为演示「分支」在树里怎么长
    ============================================================ */
-const CARDS = [
-  {
-    id:'customers', name:'customers', tag:'table', label:'基表', col:0, open:false,
-    fields:[
-      {n:'customer_id', t:'—', e:'', s:'customers'},
-      {n:'name', t:'—', e:'', s:'customers'},
-      {n:'region', t:'—', e:'', s:'customers'},
-      {n:'is_active', t:'—', e:'', s:'customers'},
-      {n:'meta', t:'—', e:'', s:'customers'}
-    ]
-  },
-  {
-    id:'sales', name:'sales', tag:'table', label:'基表', col:0, open:false,
-    fields:[
-      {n:'customer_id', t:'—', e:'', s:'sales'},
-      {n:'order_date', t:'—', e:'', s:'sales'},
-      {n:'amount', t:'—', e:'', s:'sales'},
-      {n:'tags', t:'—', e:'', s:'sales'}
-    ]
-  },
-  {
-    id:'customer_sales', name:'customer_sales', tag:'cte', label:'CTE', col:1, open:false,
-    fields:[
-      {n:'customer_id', t:'—', e:'c.customer_id', s:'customers.c'},
-      {n:'customer_name', t:'—', e:'c.name', s:'customers.c'},
-      {n:'region', t:'—', e:'c.region', s:'customers.c'},
-      {n:'order_date', t:'—', e:'s.order_date', s:'sales.s'},
-      {n:'amount', t:'—', e:'s.amount', s:'sales.s'},
-      {n:'tags', t:'—', e:'s.tags', s:'sales.s'},
-      {n:'month_accum', t:'—',
-        e:"SUM(s.amount) OVER (PARTITION BY c.customer_id, DATE_TRUNC('month', s.order_date) ORDER BY s.order_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
-        s:'窗口 · 累计'},
-      {n:'rn', t:'—', e:'ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY s.order_date DESC)', s:'窗口 · 序号'}
-    ]
-  },
-  {
-    id:'region_rank', name:'region_rank', tag:'cte', label:'CTE', col:2, open:false,
-    fields:[
-      {n:'region', t:'—', e:'region', s:'customer_sales'},
-      {n:'total_sales', t:'—', e:'SUM(amount)', s:'customer_sales'},
-      {n:'region_rank', t:'—', e:'RANK() OVER (ORDER BY SUM(amount) DESC)', s:'customer_sales'}
-    ]
-  },
-  {
-    id:'result', name:'结果集', tag:'virtual', label:'不落库', col:3, open:true,
-    fields:[
-      {n:'customer_id', t:'—', e:'cs.customer_id', s:'customer_sales', up:'CTE 边界', via:'customer_sales.customer_id'},
-      {n:'customer_name', t:'—', e:'cs.customer_name', s:'customer_sales', up:'CTE 边界', via:'customer_sales.customer_name'},
-      {n:'region', t:'—', e:'cs.region', s:'customer_sales', up:'CTE 边界', via:'customer_sales.region'},
-      {n:'region_rank', t:'—', e:'rr.region_rank', s:'region_rank', up:'CTE 边界', via:'region_rank.region_rank'},
-      {n:'order_dt', t:'—', e:"cs.order_date AT TIME ZONE 'Asia/Shanghai'", s:'customer_sales', up:'CTE 边界', via:'customer_sales.order_date'},
-      {n:'sales_level', t:'—',
+
+/* 链节点：{n 名, t 表（省略=表达式节点）, k 种类, e 表达式, note 口径, kids} */
+const STMTS = {
+  doc: {
+    label: '语句 <b>1 / 2</b> · 13 行',
+    cards: [
+      { id:'customers', name:'customers', tag:'table', tagLabel:'基表', col:0, open:false,
+        fields:[
+          {n:'customer_id', e:''}, {n:'name', e:''}, {n:'region', e:''},
+          {n:'is_active', e:''}, {n:'meta', e:''}
+        ]},
+      { id:'sales', name:'sales', tag:'table', tagLabel:'基表', col:0, open:false,
+        fields:[
+          {n:'customer_id', e:''}, {n:'order_date', e:''}, {n:'amount', e:''}, {n:'tags', e:''}
+        ]},
+      { id:'customer_sales', name:'customer_sales', tag:'cte', tagLabel:'CTE', col:1, open:true,
+        fields:[
+          {n:'customer_id', e:'c.customer_id'}, {n:'customer_name', e:'c.name'},
+          {n:'region', e:'c.region'}, {n:'order_date', e:'s.order_date'},
+          {n:'amount', e:'s.amount'}, {n:'tags', e:'s.tags'},
+          {n:'month_accum', k:'窗口',
+           e:"SUM(s.amount) OVER (PARTITION BY c.customer_id, DATE_TRUNC('MONTH', s.order_date) ORDER BY s.order_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"},
+          {n:'rn', k:'窗口', e:'ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY s.order_date DESC)'}
+        ]},
+      { id:'region_rank', name:'region_rank', tag:'cte', tagLabel:'CTE', col:2, open:false,
+        fields:[
+          {n:'region', e:'region'}, {n:'total_sales', e:'SUM(amount)'},
+          {n:'region_rank', k:'窗口', e:'RANK() OVER (ORDER BY SUM(amount) DESC)'}
+        ]},
+      { id:'result', name:'结果集', tag:'result', tagLabel:'不落库', col:3, open:true,
+        fields:[
+          {n:'customer_id', e:'cs.customer_id'},
+          {n:'customer_name', e:'cs.customer_name'},
+          {n:'region', e:'cs.region'},
+          {n:'region_rank', e:'rr.region_rank'},
+          {n:'order_dt', e:"cs.order_date AT TIME ZONE 'Asia/Shanghai'"},
+          {n:'sales_level',
+           e:"CASE WHEN cs.month_accum > 10000 THEN 'high' WHEN cs.month_accum BETWEEN 1000 AND 10000 THEN 'medium' ELSE 'low' END"},
+          {n:'tag_item', e:'UNNEST(cs.tags)'},
+          {n:'channel', e:"JSON_EXTRACT(cs.meta, '$.channel')", bad:true},
+          {n:'max_single_order',
+           e:'(SELECT MAX(sub.amount) FROM sales AS sub WHERE sub.customer_id = cs.customer_id)', bad:true}
+        ]}
+    ],
+    edges: [
+      ['customers','customer_sales',false],
+      ['sales','customer_sales',false],
+      ['customer_sales','region_rank',false],
+      ['customer_sales','result',true],
+      ['region_rank','result',true],
+      ['sales','result',true]
+    ],
+    chains: {
+      'result.sales_level': {
+        n:'sales_level', t:'result', k:'输出列', d:0,
         e:"CASE WHEN cs.month_accum > 10000 THEN 'high' WHEN cs.month_accum BETWEEN 1000 AND 10000 THEN 'medium' ELSE 'low' END",
-        s:'customer_sales', up:'CTE 边界', via:'customer_sales.month_accum', dup:2},
-      {n:'tag_item', t:'—', e:'UNNEST(cs.tags)', s:'customer_sales', up:'CTE 边界', via:'customer_sales.tags'},
-      {n:'channel', t:'—', e:"JSON_EXTRACT(cs.meta, '$.channel')", s:'—', up:'无上游', bad:true},
-      {n:'max_single_order', t:'—',
+        kids:[{
+          n:'month_accum', t:'customer_sales', k:'CTE 列', d:1, note:'链从别名 cs 换成 CTE 名，标成派生来源',
+          kids:[{
+            n:'SUM(s.amount) OVER (…)', k:'表达式', d:2,
+            e:"SUM(s.amount) OVER (PARTITION BY c.customer_id, DATE_TRUNC('MONTH', s.order_date) ORDER BY s.order_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+            note:'CTE 体里这一层：sqlglot 只给聚合参数，PARTITION BY 的列不追踪',
+            kids:[{ n:'amount', t:'sales', k:'源列', d:3 }]
+          }]
+        }]
+      },
+      'result.order_dt': {
+        n:'order_dt', t:'result', k:'输出列', d:0, e:"cs.order_date AT TIME ZONE 'Asia/Shanghai'",
+        kids:[{
+          n:'order_date', t:'customer_sales', k:'CTE 列', d:1,
+          kids:[{ n:'s.order_date', k:'表达式', d:2, e:'s.order_date',
+            kids:[{ n:'order_date', t:'sales', k:'源列', d:3 }] }]
+        }]
+      },
+      'result.tag_item': {
+        n:'tag_item', t:'result', k:'输出列', d:0, e:'UNNEST(cs.tags)',
+        kids:[{
+          n:'tags', t:'customer_sales', k:'CTE 列', d:1,
+          kids:[{ n:'s.tags', k:'表达式', d:2, e:'s.tags',
+            kids:[{ n:'tags', t:'sales', k:'源列', d:3 }] }]
+        }]
+      },
+      'result.region_rank': {
+        n:'region_rank', t:'result', k:'输出列', d:0, e:'rr.region_rank',
+        kids:[{
+          n:'region_rank', t:'region_rank', k:'CTE 列', d:1,
+          kids:[{
+            n:'RANK() OVER (ORDER BY SUM(amount) DESC)', k:'表达式', d:2, k2:'warn',
+            e:'RANK() OVER (ORDER BY SUM(amount) DESC)',
+            note:'窗口套聚合时 sqlglot 不给下游：SUM(amount) 单独查能到 customer_sales.amount，这里停住并说明'
+          }]
+        }]
+      },
+      'result.channel': {
+        n:'channel', t:'result', k:'输出列', d:0, e:"JSON_EXTRACT(cs.meta, '$.channel')",
+        kids:[{
+          n:'meta', t:'customer_sales', k:'CTE 列', d:1, k2:'warn',
+          note:'customer_sales 根本没投影 meta，这一列在真引擎上会报错，图里如实停住'
+        }]
+      },
+      'result.max_single_order': {
+        n:'max_single_order', t:'result', k:'输出列', d:0,
         e:'(SELECT MAX(sub.amount) FROM sales AS sub WHERE sub.customer_id = cs.customer_id)',
-        s:'—', up:'子查询未展开', bad:true}
-    ]
+        note:'标量子查询的投影在上游没有下游节点，只有自身表达式'
+      },
+      'customer_sales.month_accum': {
+        n:'month_accum', t:'customer_sales', k:'CTE 列', d:0,
+        e:"SUM(s.amount) OVER (PARTITION BY c.customer_id, DATE_TRUNC('MONTH', s.order_date) ORDER BY s.order_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+        kids:[{ n:'amount', t:'sales', k:'源列', d:1 }]
+      },
+      'customer_sales.rn': {
+        n:'rn', t:'customer_sales', k:'CTE 列', d:0,
+        e:'ROW_NUMBER() OVER (PARTITION BY c.customer_id ORDER BY s.order_date DESC)',
+        kids:[{ n:'order_date', t:'sales', k:'源列', d:1 }]
+      }
+    }
+  },
+
+  branch: {
+    label: '语句 <b>2 / 2</b> · 1 行',
+    cards: [
+      { id:'orders', name:'orders', tag:'table', tagLabel:'基表', col:0, open:true,
+        fields:[{n:'id', e:''}, {n:'status', e:''}, {n:'amount', e:''}]},
+      { id:'refunds', name:'refunds', tag:'table', tagLabel:'基表', col:0, open:true,
+        fields:[{n:'order_id', e:''}, {n:'refund_amount', e:''}]},
+      { id:'result', name:'结果集', tag:'result', tagLabel:'不落库', col:1, open:true,
+        fields:[{n:'net', e:"CASE WHEN o.status = 'paid' THEN o.amount ELSE r.refund_amount END"}]}
+    ],
+    edges: [
+      ['orders','result',true],
+      ['refunds','result',true]
+    ],
+    chains: {
+      'result.net': {
+        n:'net', t:'result', k:'输出列', d:0,
+        e:"CASE WHEN o.status = 'paid' THEN o.amount ELSE r.refund_amount END",
+        note:'CASE 两个分支各是一条链：树在这里分成两支，不拍平成单链',
+        kids:[
+          { n:'amount', t:'orders', k:'源列', d:1, e:'o.amount' },
+          { n:'refund_amount', t:'refunds', k:'源列', d:1, e:'r.refund_amount' }
+        ]
+      },
+      'orders.amount': {
+        n:'amount', t:'orders', k:'源列', d:0, note:'基表列，链在本层结束'
+      },
+      'refunds.refund_amount': {
+        n:'refund_amount', t:'refunds', k:'源列', d:0, note:'基表列，链在本层结束'
+      }
+    }
   }
-];
-
-/* 表级边：与 rds-sql 的 table_lineage 输出逐条一致 */
-const TABLE_EDGES = [
-  ['customers','customer_sales',false],
-  ['sales','customer_sales',false],
-  ['customer_sales','region_rank',false],
-  ['customer_sales','result',true],
-  ['region_rank','result',true],
-  ['sales','result',true]   // 标量子查询直读，用户列举时漏了这条
-];
-
-/* 字段级边：只画「选中字段」的一条链（不是全字段两两相连） */
-const FIELD_EDGES = [
-  ['result.customer_id','customer_sales.customer_id'],
-  ['result.customer_name','customer_sales.customer_name'],
-  ['result.region','customer_sales.region'],
-  ['result.region_rank','region_rank.region_rank'],
-  ['result.order_dt','customer_sales.order_date'],
-  ['result.sales_level','customer_sales.month_accum'],
-  ['result.tag_item','customer_sales.tags']
-];
+};
 
 const PRESSURE_FIELDS = Array.from({length:300}, (_,i)=>({
   n:'col_' + String(i+1).padStart(3,'0'),
-  t:'—',
-  e:'t.col_' + (i+1),
-  s:'fact_orders'
+  e:'fact_orders.col_' + (i+1)
 }));
-
 const PRESSURE_CARD = {
-  id:'fact_orders', name:'fact_orders', tag:'table', label:'基表', col:0, open:true,
+  id:'fact_orders', name:'fact_orders', tag:'table', tagLabel:'基表', col:0, open:true,
   fields:PRESSURE_FIELDS
 };
 
-/* 结果集字段的原始顺序（排序开关要能回到原样，不能边排边取下标） */
-const RESULT_ORDER = CARDS.find(c=>c.id==='result').fields.map(f=>f.n);
-
-const state = { selected:null, pressure:false, sorted:false };
+const state = { stmt:'doc', sel:null, pressure:false, chainShown:true, open:new Set(['0']) };
 
 /* ============================================================
    渲染
    ============================================================ */
 const wrap = document.getElementById('wrap');
 const svg = document.getElementById('wires');
+const chainEl = document.getElementById('chain');
 
-function cardById(id){ return CARDS.find(c=>c.id===id); }
+function stmt(){ return STMTS[state.stmt]; }
+function cards(){ return state.pressure ? stmt().cards.concat([PRESSURE_CARD]) : stmt().cards; }
+function cardById(id){ return cards().find(c=>c.id===id); }
 
 function renderCards(){
-  // 清掉旧卡片，保留 svg
   [...wrap.querySelectorAll('.col')].forEach(el=>el.remove());
-
   const cols = new Map();
-  const all = state.pressure ? CARDS.concat([PRESSURE_CARD]) : CARDS;
-
-  all.forEach(card=>{
+  cards().forEach(card=>{
     if(!cols.has(card.col)) cols.set(card.col, []);
     cols.get(card.col).push(card);
   });
-
-  [...cols.keys()].sort((a,b)=>a-b).forEach(colIndex=>{
+  [...cols.keys()].sort((a,b)=>a-b).forEach(index=>{
     const colEl = document.createElement('div');
     colEl.className = 'col';
-    cols.get(colIndex).forEach(card=>{
-      colEl.appendChild(cardEl(card));
-    });
+    cols.get(index).forEach(card=>colEl.appendChild(cardEl(card)));
     wrap.appendChild(colEl);
   });
+  applyHighlight();
 }
 
 function cardEl(card){
   const box = document.createElement('div');
-  box.className = 'card ' + card.tag + (card.open ? ' open':'');
+  box.className = 'card ' + card.tag + (card.open ? ' open' : '');
   box.dataset.id = card.id;
 
   const head = document.createElement('button');
@@ -368,43 +464,37 @@ function cardEl(card){
   head.innerHTML =
     '<span class="caret">▶</span>' +
     '<span class="name">' + esc(card.name) + '</span>' +
-    '<span class="tag ' + card.tag + '">' + card.label + '</span>' +
+    '<span class="tag ' + card.tag + '">' + card.tagLabel + '</span>' +
     '<span class="count">' + card.fields.length + '</span>';
   head.addEventListener('click', ()=>{
     card.open = !card.open;
     box.classList.toggle('open', card.open);
+    applyHighlight();
     requestAnimationFrame(drawWires);
   });
   box.appendChild(head);
 
   const rows = document.createElement('div');
   rows.className = 'rows';
-  card.fields.forEach(field=>{
-    rows.appendChild(rowEl(card, field));
-  });
+  card.fields.forEach(field=>rows.appendChild(rowEl(card, field)));
   box.appendChild(rows);
   return box;
 }
 
+/* 字段行：最多两行 —— 第一行名字（+ 右侧小标记），第二行表达式小字。
+   所属卡片名不再出现在行内（来源信息归右侧链条面板）。 */
 function rowEl(card, field){
   const row = document.createElement('div');
   row.className = 'row';
   row.dataset.key = card.id + '.' + field.n;
 
-  let srcBadge = '';
-  if(field.up === 'CTE 边界'){
-    srcBadge = '<span class="edge-mark">CTE 边界</span><b>' + esc(field.s) + '</b>';
-  } else if(field.bad){
-    srcBadge = '<span class="edge-mark bad">' + esc(field.up) + '</span>';
-  } else if(field.s){
-    srcBadge = '<b>' + esc(field.s) + '</b>';
-  }
+  const kind = field.bad
+    ? '<span class="fkind bad">未展开</span>'
+    : (field.k ? '<span class="fkind cte">' + esc(field.k) + '</span>' : '');
 
   row.innerHTML =
-    '<span class="fname">' + esc(field.n) + (field.dup ? ' <span class="dup">×' + field.dup + '</span>' : '') + '</span>' +
-    '<span class="ftype">' + esc(field.t || '') + '</span>' +
-    (field.e ? '<span class="fexpr">' + highlight(field.e) + '</span>' : '') +
-    (srcBadge ? '<span class="src">' + srcBadge + '</span>' : '');
+    '<span class="l1"><span class="fname">' + esc(field.n) + '</span>' + kind + '</span>' +
+    (field.e ? '<span class="fexpr">' + highlight(field.e) + '</span>' : '');
 
   row.addEventListener('click', ev=>{
     ev.stopPropagation();
@@ -415,47 +505,163 @@ function rowEl(card, field){
 
 function selectField(card, field){
   const key = card.id + '.' + field.n;
-  state.selected = (state.selected === key) ? null : key;
-  applySelection();
-  showDetail(card, field);
-  drawWires();
+  state.sel = (state.sel === key) ? null : key;
+  state.chainShown = !!state.sel;
+  document.getElementById('btn-chain').classList.toggle('on', state.chainShown);
+  applyHighlight();
+  renderChain();
+  requestAnimationFrame(drawWires);
 }
 
-function applySelection(){
-  const involved = new Set();
-  if(state.selected){
-    involved.add(state.selected);
-    FIELD_EDGES.forEach(([from,to])=>{
-      if(from === state.selected) involved.add(to);
-      if(to === state.selected) involved.add(from);
-    });
+/* ---------- 链条树 ---------- */
+function chainOf(key){
+  const own = stmt().chains[key];
+  if(own) return own;
+  const [cardId, name] = key.split('.');
+  const card = cardById(cardId);
+  const field = card && card.fields.find(f=>f.n===name);
+  if(!card) return null;
+  return {
+    n:name, t:cardId, k: card.tag === 'table' ? '源列' : (card.tag === 'cte' ? 'CTE 列' : '输出列'),
+    d:0, e: field ? field.e : '',
+    note: card.tag === 'table' ? '基表列，链在本层结束' : '没有可展示的上游'
+  };
+}
+
+function renderChain(){
+  if(!state.chainShown || !state.sel){
+    chainEl.classList.remove('on');
+    return;
   }
-  wrap.querySelectorAll('.row').forEach(row=>{
-    const on = !state.selected || involved.has(row.dataset.key);
-    row.classList.toggle('dim', !on);
-    row.classList.toggle('sel', row.dataset.key === state.selected);
+  const root = chainOf(state.sel);
+  if(!root){ chainEl.classList.remove('on'); return; }
+
+  let nodes = 0;
+  walk(root, ()=>nodes++);
+
+  chainEl.classList.add('on');
+  chainEl.innerHTML =
+    '<header>' +
+      '<span class="t">当前列 · ' + esc(label(root)) + '</span>' +
+      '<span class="meta">' + nodes + ' 节点</span>' +
+      '<button class="icon-btn" id="chain-close" title="收起面板">×</button>' +
+    '</header>' +
+    '<div class="tree" id="chain-tree"></div>' +
+    '<footer>' + esc(footerNote(root)) + '</footer>';
+
+  const tree = document.getElementById('chain-tree');
+  tree.appendChild(nodeEl(root, '0'));
+
+  document.getElementById('chain-close').addEventListener('click', ()=>{
+    state.chainShown = false;
+    document.getElementById('btn-chain').classList.remove('on');
+    chainEl.classList.remove('on');
   });
 }
 
-function showDetail(card, field){
-  const d = document.getElementById('detail');
-  d.classList.add('on');
-  document.getElementById('d-name').textContent = card.name + '.' + field.n;
-  const tagEl = document.getElementById('d-tag');
-  tagEl.textContent = card.label;
-  tagEl.className = 'tag ' + card.tag;
-  document.getElementById('d-expr').textContent = field.e || '（投影里没有表达式：直接取列）';
-  document.getElementById('d-src').textContent = field.s || '—';
-  document.getElementById('d-up').textContent =
-    field.via ? field.via : (field.bad ? field.up : (field.s || '—'));
-  document.getElementById('d-note').textContent =
-    field.bad ? 'sqlglot 没给上游：投影里的标量子查询不展开；cs.meta 也不在 CTE 的投影里。'
-    : field.up === 'CTE 边界' ? '链在 CTE 边界止步。穿透 CTE 定义后应继续到 customers / sales 的真实列。'
-    : '链在本层结束（基表列）。';
+function nodeEl(node, path){
+  const box = document.createElement('div');
+  box.className = 'node';
+  const hasKids = !!(node.kids && node.kids.length);
+  const open = state.open.has(path);
+
+  const line = document.createElement('div');
+  line.className = 'line';
+  line.innerHTML =
+    '<span class="caret' + (hasKids ? '' : ' hollow') + '">' + (hasKids ? (open ? '▾' : '▸') : '·') + '</span>' +
+    '<span class="label">' + labelHtml(node) + '</span>' +
+    '<span class="k ' + kindClass(node) + '">' + esc(node.k) + '</span>';
+  line.addEventListener('click', ()=>{
+    if(!hasKids) return;
+    if(open){ state.open.delete(path); } else { state.open.add(path); }
+    renderChain();
+  });
+  box.appendChild(line);
+
+  const info = document.createElement('div');
+  info.className = 'info';
+  info.innerHTML =
+    (node.e ? '<div class="kv"><span class="k2">表达式</span><span class="v">' + esc(node.e) + '</span></div>' : '') +
+    '<div class="kv"><span class="k2">来源</span><span class="v">' + esc(node.t ? node.t : '计算（无表）') + '</span></div>' +
+    '<div class="kv"><span class="k2">跳数</span><span class="v">' + (node.d == null ? '—' : node.d) + '</span></div>' +
+    (node.note ? '<div class="kv"><span class="k2">口径</span><span class="v plain">' + esc(node.note) + '</span></div>' : '');
+  box.appendChild(info);
+  if(open) box.classList.add('open');
+
+  if(hasKids){
+    const kids = document.createElement('div');
+    kids.className = 'kids';
+    node.kids.forEach((kid, index)=>kids.appendChild(nodeEl(kid, path + '.' + index)));
+    box.appendChild(kids);
+  }
+  return box;
+}
+
+function walk(node, fn){
+  fn(node);
+  (node.kids || []).forEach(kid=>walk(kid, fn));
+}
+
+function label(node){
+  return (node.t ? node.t + '.' : '') + node.n;
+}
+function labelHtml(node){
+  if(!node.t) return esc(node.n);
+  return '<span class="tab">' + esc(node.t) + '.</span>' + esc(node.n);
+}
+function kindClass(node){
+  if(node.k2 === 'warn') return 'warn';
+  if(node.k === '输出列') return 'out';
+  if(node.k === 'CTE 列') return 'cte';
+  if(node.k === '源列') return 'src';
+  return '';
+}
+function footerNote(root){
+  const notes = [];
+  walk(root, node=>{ if(node.note) notes.push(node.note); });
+  return notes.length ? notes[notes.length - 1] : '链在选中列的上游结束';
+}
+
+/* ---------- 高亮：两态 ---------- */
+function applyHighlight(){
+  const involved = new Map();  // cardId -> Set(fieldName)
+  if(state.sel){
+    const root = chainOf(state.sel);
+    if(root){
+      walk(root, node=>{
+        if(!node.t) return;
+        if(!involved.has(node.t)) involved.set(node.t, new Set());
+        involved.get(node.t).add(node.n);
+      });
+    }
+  }
+
+  wrap.querySelectorAll('.card').forEach(box=>{
+    const cardId = box.dataset.id;
+    const names = involved.get(cardId);
+    const head = box.querySelector('.card-head');
+
+    // 规则 2 第二态：卡片收起 → 高亮卡片头的表名
+    head.classList.toggle('hit', !!names && !cardOpedById(cardId));
+
+    box.querySelectorAll('.row').forEach(row=>{
+      const name = row.dataset.key.split('.').slice(1).join('.');
+      const hit = !!names && names.has(name);
+      row.classList.toggle('hit', hit);
+      row.classList.toggle('sel', row.dataset.key === state.sel);
+      // 展开态才谈"其它行变淡"；收起时整卡是表名高亮
+      row.classList.toggle('dim', !!state.sel && cardOpedById(cardId) && !hit);
+    });
+  });
+}
+
+function cardOpedById(id){
+  const card = cardById(id);
+  return !!(card && card.open);
 }
 
 /* ============================================================
-   连线：表级（卡片头）+ 字段级（行）
+   连线：表级（卡片头中心）
    ============================================================ */
 function drawWires(){
   const wrapRect = wrap.getBoundingClientRect();
@@ -463,36 +669,40 @@ function drawWires(){
   svg.setAttribute('height', wrap.scrollHeight);
   svg.innerHTML = '';
 
-  // 表级：从左（源）到右（目标）的卡片头中线
-  TABLE_EDGES.forEach(([fromId,toId,virtual])=>{
+  stmt().edges.forEach(([fromId,toId,dashed])=>{
     const from = wrap.querySelector('.card[data-id="' + fromId + '"] .card-head');
     const to = wrap.querySelector('.card[data-id="' + toId + '"] .card-head');
     if(!from || !to) return;
-    const a = anchor(from, wrapRect, 'right');
-    const b = anchor(to, wrapRect, 'left');
-    svg.appendChild(wire(a, b, virtual, false));
+    svg.appendChild(wire(anchor(from, wrapRect, 'right'), anchor(to, wrapRect, 'left'), dashed, false));
   });
 
-  // 字段级：只画选中字段的链（正向：它是下游；反向：它是上游）
-  if(state.selected){
-    FIELD_EDGES.forEach(([downKey, upKey])=>{
-      const down = wrap.querySelector('.row[data-key="' + downKey + '"]');
-      const up = wrap.querySelector('.row[data-key="' + upKey + '"]');
-      if(!down || !up) return;
-      if(downKey === state.selected){
-        svg.appendChild(wire(anchor(up, wrapRect, 'right'), anchor(down, wrapRect, 'left'), false, true));
-      } else if(upKey === state.selected){
-        svg.appendChild(wire(anchor(up, wrapRect, 'right'), anchor(down, wrapRect, 'left'), false, true));
-      }
+  // 选中字段时，用细线把链条上相邻的卡片头再描一遍（仍然只走卡片级，不改坐标）
+  if(state.sel){
+    const root = chainOf(state.sel);
+    const pairs = [];
+    if(root) walkEdges(root, pairs);
+    pairs.forEach(([up,down])=>{
+      const a = wrap.querySelector('.card[data-id="' + up.t + '"] .card-head');
+      const b = wrap.querySelector('.card[data-id="' + down.t + '"] .card-head');
+      if(!a || !b) return;
+      svg.appendChild(wire(anchor(a, wrapRect, 'right'), anchor(b, wrapRect, 'left'), false, true));
     });
   }
+}
+
+/* 树里的父子对（只取有表的节点，用于强调） */
+function walkEdges(node, out){
+  (node.kids || []).forEach(kid=>{
+    if(node.t && kid.t) out.push([node, kid]);
+    walkEdges(kid, out);
+  });
 }
 
 function anchor(el, wrapRect, side){
   const r = el.getBoundingClientRect();
   return {
     x: (side === 'left' ? r.left : r.right) - wrapRect.left,
-    y: r.top + r.height/2 - wrapRect.top
+    y: r.top + r.height / 2 - wrapRect.top
   };
 }
 
@@ -511,7 +721,6 @@ function wire(a, b, dashed, strong){
   if(dashed) path.setAttribute('stroke-dasharray','5 4');
   g.appendChild(path);
 
-  // 箭头（朝右：目标在右）
   const head = document.createElementNS('http://www.w3.org/2000/svg','path');
   const dir = b.x >= a.x ? 1 : -1;
   head.setAttribute('d','M' + (b.x - 6*dir) + ' ' + (b.y - 3.2) + ' L' + b.x + ' ' + b.y +
@@ -539,47 +748,72 @@ function highlight(sql){
    交互
    ============================================================ */
 document.getElementById('btn-open-all').addEventListener('click', ()=>{
-  CARDS.forEach(c=>c.open = true);
-  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+  cards().forEach(c=>c.open = true);
+  renderCards();
+  requestAnimationFrame(drawWires);
 });
 document.getElementById('btn-close-all').addEventListener('click', ()=>{
-  CARDS.forEach(c=>c.open = false);
-  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+  cards().forEach(c=>c.open = false);
+  renderCards();
+  requestAnimationFrame(drawWires);
+});
+document.getElementById('btn-chain').addEventListener('click', ev=>{
+  state.chainShown = !state.chainShown;
+  ev.currentTarget.classList.toggle('on', state.chainShown);
+  if(state.chainShown && !state.sel){
+    // 没有选中列时给第一列当默认，避免空白面板
+    const first = stmt().cards.find(c=>c.id === 'result');
+    if(first && first.fields.length){
+      state.sel = first.id + '.' + first.fields[0].n;
+      applyHighlight();
+    }
+  }
+  renderChain();
 });
 document.getElementById('btn-pressure').addEventListener('click', ev=>{
   state.pressure = !state.pressure;
   ev.currentTarget.classList.toggle('on', state.pressure);
   ev.currentTarget.textContent = state.pressure ? '退出压力视图' : '压力视图：300 字段';
-  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+  renderCards();
+  requestAnimationFrame(drawWires);
 });
-document.getElementById('btn-sort').addEventListener('click', ev=>{
-  state.sorted = !state.sorted;
-  ev.currentTarget.classList.toggle('on', state.sorted);
-  // 演示：按来源给输出字段分组（默认按 SQL 里的投影顺序）
-  const result = cardById('result');
-  if(state.sorted){
-    result.fields.sort((a,b)=> String(a.s||'').localeCompare(String(b.s||'')) || a.n.localeCompare(b.n));
-  } else {
-    result.fields.sort((a,b)=> RESULT_ORDER.indexOf(a.n) - RESULT_ORDER.indexOf(b.n));
-  }
-  renderCards(); applySelection(); requestAnimationFrame(drawWires);
+document.getElementById('btn-close').addEventListener('click', ()=>{
+  document.getElementById('chain').classList.remove('on');
+  document.getElementById('btn-close').textContent = '已关闭';
+  setTimeout(()=>{ document.getElementById('btn-close').textContent = '×'; }, 900);
 });
-document.getElementById('btn-close-dialog').addEventListener('click', ()=>{
-  document.getElementById('detail').classList.remove('on');
+
+const menu = document.getElementById('stmt-menu');
+document.getElementById('btn-stmt').addEventListener('click', ev=>{
+  ev.stopPropagation();
+  menu.classList.toggle('on');
 });
-document.getElementById('stmt-picker').addEventListener('click', ()=>{
-  // 原型：只有一条语句，点开给反馈而不是假装有选择器
-  const el = document.getElementById('stmt-picker');
-  const old = el.innerHTML;
-  el.innerHTML = '<span>这条文档只有 <b>1</b> 条语句</span>';
-  setTimeout(()=>{ el.innerHTML = old; }, 1200);
+menu.addEventListener('click', ev=>{
+  const btn = ev.target.closest('button[data-stmt]');
+  if(!btn) return;
+  state.stmt = btn.dataset.stmt;
+  state.sel = null;
+  state.pressure = false;
+  document.getElementById('btn-pressure').classList.remove('on');
+  document.getElementById('btn-pressure').textContent = '压力视图：300 字段';
+  document.querySelectorAll('#stmt-menu button').forEach(b=>b.classList.toggle('now', b === btn));
+  document.getElementById('stmt-label').innerHTML = stmt().label;
+  document.getElementById('chip-stmt').textContent = state.stmt === 'doc' ? '语句 1 / 2' : '语句 2 / 2';
+  document.getElementById('chip-cte').textContent = state.stmt === 'doc' ? '2 个 CTE' : '0 个 CTE';
+  menu.classList.remove('on');
+  renderCards();
+  renderChain();
+  requestAnimationFrame(drawWires);
 });
+document.addEventListener('click', ()=>menu.classList.remove('on'));
 
 window.addEventListener('resize', ()=>requestAnimationFrame(drawWires));
 document.getElementById('stage').addEventListener('scroll', ()=>requestAnimationFrame(drawWires));
 
-/* 首屏 */
+/* 首屏：默认选中 sales_level —— 它是门槛最高的那条（4 跳、穿透两层 CTE） */
+state.open = new Set(['0','0.0','0.0.0']);
 renderCards();
+selectField(cardById('result'), cardById('result').fields[5]);
 requestAnimationFrame(drawWires);
 </script>
 </body>
