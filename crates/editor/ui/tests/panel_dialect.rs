@@ -383,8 +383,7 @@ fn confirming_a_translation_swaps_the_text_and_the_dialect_together(cx: &mut Tes
 
 /// 只读文档：正文没换成时**也不换方言**（不能出现"方言跳了、正文没换"）
 #[gpui_kit::test]
-fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut TestAppContext) {    cx.update(gpui_kit::init);
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(read_only_panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
@@ -410,6 +409,72 @@ fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut T
             view.read(cx).dialect().map(|choice| choice.slug.as_str()),
             Some("postgres"),
             "拒绝之后方言也不得动"
+        );
+    });
+}
+
+/// 选区转译只动那一段：区间外的正文与文档方言都不变
+#[gpui_kit::test]
+fn a_range_translation_only_touches_the_selected_bytes(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let text = "select 1;\nselect 2;";
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(), &SQL_PROFILE, text, window, cx)
+            .with_dialects(choices())
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
+    });
+    draw(&mut cx);
+
+    let start = text.find("select 2").expect("第二条");
+    let end = text.len();
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.apply_translation_in_range(
+                (start, end),
+                "select 2;",
+                "select 3;",
+                window,
+                view_cx,
+            )
+        })
+    });
+    assert!(applied, "区间对得上就应当落地");
+
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).text(cx),
+            "select 1;\nselect 3;",
+            "只替换选区，前一行的正文不许动"
+        );
+        assert_eq!(
+            view.read(cx).dialect().map(|choice| choice.slug.as_str()),
+            Some("postgres"),
+            "选区转译不换文档方言（方言是整篇的属性）"
+        );
+    });
+}
+
+/// 文档在开窗后被改过：区间里的文本已经不是当初那段，必须拒写
+#[gpui_kit::test]
+fn a_range_translation_is_refused_once_the_range_moved(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(), &SQL_PROFILE, "select 1;\nselect 2;", window, cx)
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.apply_translation_in_range((0, 9), "select 9;", "select 3;", window, view_cx)
+        })
+    });
+    assert!(!applied, "区间内容对不上就拒写");
+
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).text(cx),
+            "select 1;\nselect 2;",
+            "拒写之后正文保持原样"
         );
     });
 }

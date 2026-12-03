@@ -413,6 +413,40 @@ impl EditorBody {
         }
     }
 
+    /// 替换一段**字节区间**但保留撤销历史（选区转译确认走这里）
+    ///
+    /// 走内核"先落选区、再按选区替换"那条路（`set_selected_range` + `replace`，与用户选中后
+    /// 直接打字同一口径）：一次 `Ctrl+Z` 退回原状，光标停在新文本末尾，区间外的正文不动。
+    /// 区间越界夹到文末、`end < start` 按交换处理——调用方不必先夹。
+    /// 诊断与不可见字符区间跟 [`Self::replace_text`] 一样必须重算（区间全变了）。
+    pub fn replace_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let len = self.state.read(cx).value().len();
+        let (start, end) = (start.min(len), end.min(len));
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let text = text.into();
+        self.state.update(cx, |state, cx| {
+            state.set_selected_range(start..end, cx);
+            state.replace(text, window, cx);
+        });
+        self.reset_diagnostics(cx);
+        if self.invisible.is_some() {
+            let text = self.state.read(cx).value().to_string();
+            self.refresh_invisible(&text, cx);
+        }
+        cx.notify();
+    }
+
     /// 文本换掉之后清掉两处诊断副本（视图 + 内核集合）
     fn reset_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.diagnostics.clear();
