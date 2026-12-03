@@ -12,10 +12,7 @@ use editor_model::sql_panel::{
     LineageEdgeView, LineageGraphView, LineageKind, LineageNodeView, PanelRow, SqlPanelKind,
     SqlPanelState,
 };
-use rds_sql::{
-    ColumnNodeKind, SqlDialect, TableCatalog, column_lineage_with, lineage_of_column_with,
-    scope_report,
-};
+use rds_sql::{ColumnNodeKind, SqlDialect, TableCatalog, column_lineage_with, scope_report};
 
 use super::scope;
 
@@ -60,43 +57,44 @@ pub fn lineage_panel_with(
             .with_problem("把光标放到一个列名或列别名上，再点「血缘」");
     };
 
-    match lineage_of_column_with(&statement, dialect, &column, catalog) {
-        Ok(steps) => {
-            let hops = steps.len().saturating_sub(1);
-            let mut state =
-                SqlPanelState::new(SqlPanelKind::Lineage, format!("{column} ← 共 {hops} 跳"));
-            for step in &steps {
-                let label = if step.depth == 0 {
+    // 只算一次：图就是唯一事实源（逐跳清单、节点数、源头数、mermaid 全从它出）。
+    // 早先这里各调一次 `lineage_of_column_with` 与 `column_lineage_with`，等于同一句解析两遍。
+    match column_lineage_with(&statement, dialect, &column, catalog) {
+        Ok(lineage) => {
+            let hops = lineage.nodes.len().saturating_sub(1);
+            let sources = lineage
+                .nodes
+                .iter()
+                .filter(|node| node.kind == ColumnNodeKind::Source)
+                .count();
+            // 摘要直接对上原型那行 meta：「N 跳 · M 个源头」，读的人一眼知道这条链多大
+            let mut state = SqlPanelState::new(
+                SqlPanelKind::Lineage,
+                format!("{column} ← {hops} 跳 · {sources} 个源头"),
+            );
+            for node in &lineage.nodes {
+                let label = if node.depth == 0 {
                     "输出列".to_string()
                 } else {
-                    format!("第 {} 跳", step.depth)
+                    format!("第 {} 跳", node.depth)
                 };
-                let value = if step.source.is_empty() {
-                    step.name.clone()
-                } else {
-                    format!("{}（{}）", step.name, step.source)
+                let value = match &node.source {
+                    Some(source) => format!("{}（{}）", node.name, source),
+                    None => node.name.clone(),
                 };
                 state.rows.push(PanelRow::new(label, value));
             }
-            // 结构化图：清单是扁平出口，画图要保留汇合（SUM(amount * qty) 有两个上游）；
             // 源码档与图同源（标签都是归一后的名字），不从另一条链路另生成一份
-            let lineage = column_lineage_with(&statement, dialect, &column, catalog).ok();
-            if let Some(lineage) = &lineage {
-                state.detail = Some(lineage.to_mermaid());
-                if lineage.nodes.len() <= MAX_GRAPH_NODES {
-                    state.graph = Some(graph_view(lineage));
-                } else {
-                    state.problem = Some(format!(
-                        "这条链有 {} 个节点，超过 {MAX_GRAPH_NODES} 个不画图；下面的源码档是完整链路",
-                        lineage.nodes.len()
-                    ));
-                }
+            state.detail = Some(lineage.to_mermaid());
+            if lineage.nodes.len() <= MAX_GRAPH_NODES {
+                state.graph = Some(graph_view(&lineage));
+            } else {
+                state.problem = Some(format!(
+                    "这条链有 {} 个节点，超过 {MAX_GRAPH_NODES} 个不画图；下面的源码档是完整链路",
+                    lineage.nodes.len()
+                ));
             }
-            let single = lineage
-                .as_ref()
-                .map(|lineage| lineage.nodes.len() <= 1)
-                .unwrap_or(steps.len() <= 1);
-            if single && state.problem.is_none() {
+            if lineage.nodes.len() <= 1 && state.problem.is_none() {
                 // 不再一律说"缺表目录"：常量列 / 窗口序号本来就无上游，那是另一种原因
                 state.problem = Some(
                     "只追到输出列本身：这一列可能是常量或窗口序号（本来就没有上游列），也可能上游是基表列、而会话目录里没有这张表（未连库 / 列还没加载完）"
@@ -419,6 +417,11 @@ mod tests {
             state.rows.iter().any(|row| row.value.contains("shop.orders")),
             "逐跳清单与图同源：{:?}",
             state.rows
+        );
+        assert!(
+            state.summary.contains("个源头"),
+            "摘要要给「N 跳 · M 个源头」：{}",
+            state.summary
         );
     }
 
