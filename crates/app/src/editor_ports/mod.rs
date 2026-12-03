@@ -17,6 +17,8 @@
 // 前七口走 `Builder` / `Ports`；`MetaPort` 不进那七个槽（槽数与门禁断言固定），
 // 由元数据接缝按需持有，装配在 D 类切换时一并接上。
 
+pub mod analysis;
+pub mod channels;
 pub mod connections;
 pub mod env;
 pub mod exec;
@@ -29,9 +31,11 @@ pub mod project;
 pub mod session;
 pub mod sql;
 
+pub use analysis::WorkbenchAnalysis;
+pub use channels::channel_availability;
 pub use connections::WorkbenchConnections;
 pub use env::WorkbenchEnv;
-pub use exec::{assemble_exec, WorkbenchExec, SCRIPT_TIMEOUT_MS};
+pub use exec::{assemble_exec, assemble_exec_with, WorkbenchExec, SCRIPT_TIMEOUT_MS};
 pub use files::DiskFiles;
 pub use history::WorkbenchHistory;
 pub use kernel::WorkbenchKernels;

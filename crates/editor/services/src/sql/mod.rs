@@ -17,6 +17,7 @@
 // 只产出预览态，替换正文与撤销由宿主落）。
 // 依赖方向：本目录只依赖 `editor_model` 与引擎 / 外部能力 crate，不碰 GPUI、不碰 runtime。
 
+pub mod analysis;
 pub mod channel;
 pub mod completion;
 pub mod diagnostics;

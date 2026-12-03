@@ -35,7 +35,7 @@ use editor_model::lang::LangProfile;
 use editor_model::session::{ExecTarget, Presentation, SessionBind};
 use editor_model::spec::DocSpec;
 use editor_model::spec::mode::Mode;
-use editor_services::sql::channel::{menu_items, ChannelAvailabilitySet};
+use editor_services::sql::channel::menu_items;
 use editor_services::sql::completion::{CatalogCache, Lookup};
 use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
 use editor_services::sql::executor::ChannelSwitch;
@@ -1310,9 +1310,10 @@ fn current_channel(switch: Option<&ChannelSwitch>) -> ExecChannel {
 
 /// 工具栏通道下拉的可选项（宿主判定，ui 只摆）
 ///
-/// 可用性只有一处口径：`editor_services::sql::channel::menu_items`。后端没注册的两档
-/// 在这里就是不可用（原因"尚未接入"缀在行尾），点了也不会发命令——比"点了假装切过去、
-/// 执行时才发现没实现"诚实。
+/// 可用性只有一处口径：`editor_services::sql::channel::menu_items`；**两档分析通道能不能选**
+/// 由 `editor_ports::channels::channel_availability` 从既有事实（登记档 / 驱动能力 / 本文档绑定）
+/// 现算——不再是 `ChannelAvailabilitySet::default()` 那个「尚未接入」占位。
+/// 判成不可用的项照旧置灰并缀原因：点了假装切过去、执行时才发现没实现，比置灰更糟。
 ///
 /// `connected` 只在"源库"这一项上有影响（写进括注提示），查的是绑定连接此刻是否已建立；
 /// 没有诊断端口（老装配）时不谎报"未连接"，按已连接算。
@@ -1324,22 +1325,25 @@ fn channel_options_for(
     if bind.exec().is_none() {
         return Vec::new();
     }
-    let connected = match (bound_connection(bind), diag) {
+    let bound = bound_connection(bind);
+    let connected = match (bound, diag) {
         (Some(conn), Some(ports)) => ports.connection.is_connected(conn),
         _ => true,
     };
-    menu_items(
-        current_channel(switch),
-        connected,
-        &ChannelAvailabilitySet::default(),
-    )
-    .into_iter()
-    .map(|item| ChannelOption {
-        label: item.label,
-        channel: item.channel,
-        available: item.available,
-    })
-    .collect()
+    // `dialect` 同步读快照（无 I/O），契约与 `connection_dialect_label` 同一条
+    let driver = match (bound, diag) {
+        (Some(conn), Some(ports)) => ports.connection.dialect(conn),
+        _ => None,
+    };
+    let availability = crate::editor_ports::channel_availability(bound, driver.as_deref());
+    menu_items(current_channel(switch), connected, &availability)
+        .into_iter()
+        .map(|item| ChannelOption {
+            label: item.label,
+            channel: item.channel,
+            available: item.available,
+        })
+        .collect()
 }
 
 /// 会话绑定的连接 id（只对 `ExecTarget::Connection` 有值；内核 / 进程没有"连接方言"）

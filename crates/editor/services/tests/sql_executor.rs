@@ -2,6 +2,11 @@
 //
 // 之所以用伪装而不是真库：这层要验的是"拦不拦、怎么装信封、错误落在哪一态"，
 // 与驱动无关；真库留给 M2-9 的一致性测试与 app 侧联调。
+//
+// 不拆理由: 门控 / 信封 / 取消 / 分析通道四组断言共用同一份伪装端口（`FakeGateway` /
+// `FakeAnalysis` / `BlockingAnalysis` 与 `block_on` 脚手架）。拆成四个文件，每份都要重抄一遍
+// 这套驱动代码，而"切了通道到底走谁"恰恰要两组后端（驱动 / 分析）同时在场才断言得了；
+// 按行为拆反而看不出同一条执行路径上的前后关系。等出现第三种后端（内核 / 进程）再按后端拆。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,7 +20,8 @@ use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::result::{CellValue, Column, Envelope, Outcome, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
-use rds_editor_services::sql::executor::{ConnectionExecutor, SqlGateway};
+use rds_editor_services::sql::analysis::{AnalysisGateway, AnalysisRequest};
+use rds_editor_services::sql::executor::{ConnectionExecutor, QueryOutcome, SqlGateway};
 
 // ---- 伪装端口 -------------------------------------------------------------------------------
 
@@ -124,6 +130,92 @@ impl SqlGateway for FakeGateway {
     }
 }
 
+// ---- 伪装分析通道端口 ------------------------------------------------------------------------
+
+/// 记录每一次被派发的请求（档 / 连接 / owner / SQL），并回一份最小表格
+struct FakeAnalysis {
+    calls: Mutex<Vec<(ExecChannel, String, String, String)>>,
+}
+
+impl FakeAnalysis {
+    fn new() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> Vec<(ExecChannel, String, String, String)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+fn one_cell_table() -> TableData {
+    TableData::new(
+        vec![Column::new("a", "INTEGER")],
+        vec![vec![CellValue::Int(7)]],
+        false,
+    )
+    .expect("一列一行")
+}
+
+impl AnalysisGateway for FakeAnalysis {
+    fn run(&self, request: AnalysisRequest<'_>) -> Result<QueryOutcome, ContractError> {
+        self.calls.lock().unwrap().push((
+            request.channel,
+            request.connection.to_string(),
+            request.owner.to_string(),
+            request.sql.to_string(),
+        ));
+        Ok(QueryOutcome::from(one_cell_table()))
+    }
+}
+
+/// 停住不放的端口：用来证明"在飞那次"的取消不会打到源库上
+struct BlockingAnalysis {
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    entered_rx: Mutex<std::sync::mpsc::Receiver<()>>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    release_tx: std::sync::mpsc::Sender<()>,
+}
+
+impl BlockingAnalysis {
+    fn new() -> Self {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        Self {
+            entered: Mutex::new(Some(entered_tx)),
+            entered_rx: Mutex::new(entered_rx),
+            release: Mutex::new(Some(release_rx)),
+            release_tx,
+        }
+    }
+
+    /// 等到执行器真的把请求派进端口（此后再调 `cancel` 才是在飞状态）
+    fn wait_until_entered(&self) {
+        self.entered_rx
+            .lock()
+            .unwrap()
+            .recv()
+            .expect("端口应已进入");
+    }
+
+    fn release(&self) {
+        let _ = self.release_tx.send(());
+    }
+}
+
+impl AnalysisGateway for BlockingAnalysis {
+    fn run(&self, _request: AnalysisRequest<'_>) -> Result<QueryOutcome, ContractError> {
+        if let Some(entered) = self.entered.lock().unwrap().take() {
+            let _ = entered.send(());
+        }
+        if let Some(release) = self.release.lock().unwrap().take() {
+            let _ = release.recv();
+        }
+        Ok(QueryOutcome::from(one_cell_table()))
+    }
+}
+
 // ---- 驱动辅助（std-only，不引 futures crate） ------------------------------------------------
 
 fn noop_waker() -> Waker {
@@ -217,12 +309,77 @@ fn local_channels_refuse_writes_before_touching_the_gateway() {
 }
 
 #[test]
-fn read_statements_pass_on_local_channels() {
+fn local_channel_routes_to_the_analysis_port_not_the_driver() {
+    // 刀 4：加速 / 联邦两档的执行面是分析会话端口，**不是**驱动端口。
+    // 这条断言防的就是"切了通道还在源库上跑"——两种后端各记各的调用，谁被调了一目了然。
+    let gateway = FakeGateway::ok();
+    let analysis = Arc::new(FakeAnalysis::new());
+    let executor = ConnectionExecutor::new(gateway.clone(), ExecChannel::Accelerated)
+        .with_analysis(analysis.clone());
+    assert!(executor.has_analysis());
+
+    let envelope = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "SELECT 1"),
+    ))
+    .expect("加速档读语句应放行");
+    assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
+
+    let calls = analysis.calls();
+    assert_eq!(calls.len(), 1);
+    let (channel, conn, owner, sql) = &calls[0];
+    assert_eq!(*channel, ExecChannel::Accelerated);
+    assert_eq!(conn, "c1");
+    // owner = 文档 id（D17：两条文档绑同一连接也不能共用临时表）
+    assert_eq!(owner, "doc-1");
+    assert_eq!(sql, "SELECT 1");
+    assert!(gateway.calls().is_empty(), "分析档不许再落到驱动端口");
+}
+
+#[test]
+fn local_channel_without_analysis_port_refuses_instead_of_falling_back() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway.clone(), ExecChannel::Accelerated);
 
-    let envelope = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT 1")))
-        .expect("加速档读语句应放行");
+    // 失败按既有口径装成 `Outcome::Error` 回执（与驱动报错同一条路），不是后端 Err
+    let envelope = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "SELECT 1"),
+    ))
+    .expect("后端本身没崩");
+    match envelope.outcome() {
+        Outcome::Error(message) => assert!(message.contains("还没接上"), "{message}"),
+        other => panic!("期望错误回执，得到 {other:?}"),
+    }
+    // 关键：没接上就**不许悄悄回落到源库档**
+    assert!(gateway.calls().is_empty(), "不许回落源库执行");
+}
+
+#[test]
+fn cancel_on_analysis_channel_does_not_hit_the_driver() {
+    // 分析档的语句不在源库连接上：拿 `gateway.cancel(conn)` 去打会误伤同一条连接上
+    // 别的窗口正在跑的查询。所以取消要按**派发那一刻的通道**判，判成分析档就如实返 false。
+    let gateway = FakeGateway::ok();
+    let analysis = Arc::new(BlockingAnalysis::new());
+    let executor = Arc::new(
+        ConnectionExecutor::new(gateway.clone(), ExecChannel::Accelerated)
+            .with_analysis(analysis.clone()),
+    );
+
+    let pending = request("doc-1", "h-1", connection("c1"), "SELECT 1");
+    let handle = ExecHandle::from(&pending);
+    let runner = Arc::clone(&executor);
+    let worker = std::thread::spawn(move || block_on(run(&runner, pending)));
+
+    analysis.wait_until_entered();
+    assert!(
+        !executor.cancel(&handle),
+        "分析档没有可打到源库的取消入口，必须如实返 false"
+    );
+    assert_eq!(gateway.cancels(), 0, "取消不许打到源库连接上");
+    analysis.release();
+
+    let envelope = worker.join().expect("线程不该 panic").expect("跑完");
     assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
 }
 

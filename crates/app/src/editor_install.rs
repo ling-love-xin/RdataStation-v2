@@ -13,11 +13,15 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use editor_model::channel::ExecChannel;
+use editor_services::sql::analysis::AnalysisGateway;
 use workbench::panels::Shared;
 
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_gateway::AppEditorGateway;
-use crate::editor_ports::{assemble, assemble_exec, WorkbenchMeta, WorkbenchSqlGateway, SCRIPT_TIMEOUT_MS};
+use crate::editor_ports::{
+    assemble, assemble_exec_with, WorkbenchAnalysis, WorkbenchMeta, WorkbenchSqlGateway,
+    SCRIPT_TIMEOUT_MS,
+};
 use crate::editor_adapter::EditorAdapter;
 
 /// 执行通道常驻句柄（进程内只允许一份：再装一份会让两套 runtime 各自持有半条链）
@@ -31,8 +35,18 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     })?;
 
     let gateway = WorkbenchSqlGateway::new().map_err(|error| error.message().to_string())?;
-    let exec = assemble_exec(
+    // 分析通道执行面（刀 4）：加速 / 联邦两档的会话出口。建不起来**不拖垮编辑器**——
+    // 那两档会如实报"还没接上"，源库档照常可用（比整块编辑器不可用轻得多）。
+    let analysis: Option<Arc<dyn AnalysisGateway>> = match WorkbenchAnalysis::new() {
+        Ok(analysis) => Some(Arc::new(analysis)),
+        Err(error) => {
+            tracing::error!(target: "app.editor", "分析通道执行面没起来：{}（加速 / 联邦两档将不可用）", error.message());
+            None
+        }
+    };
+    let exec = assemble_exec_with(
         Arc::new(gateway),
+        analysis,
         // 连接后端的写源库门控档：生产默认源库。**运行期可切**——工具栏通道下拉经
         // `sql.channel` → 网关 → `ChannelSwitch` 改它，不需要重建执行器（重建会丢在飞请求）
         ExecChannel::Source,

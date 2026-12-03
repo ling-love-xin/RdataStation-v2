@@ -22,6 +22,7 @@ use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, ExecMeta, Outcome, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
 
+use crate::sql::analysis::{AnalysisGateway, AnalysisRequest};
 use crate::sql::channel::statement_allowed;
 
 /// 一次查询的完整产出：表本体 + 表之外的两项伴随事实（C6e 审计徽标 / 写语句影响行数）
@@ -144,18 +145,40 @@ impl ChannelSwitch {
 /// 连接后端（`BackendKind::Connection`）
 pub struct ConnectionExecutor {
     gateway: Arc<dyn SqlGateway>,
+    /// 分析通道的执行面（加速 / 联邦）：**没接上就是 `None`**，此时选那两档直接报错，
+    /// 不回落源库档——回落会让"切了通道还在源库上跑"变成静默事实。
+    analysis: Option<Arc<dyn AnalysisGateway>>,
     channel: ChannelSwitch,
-    /// 在跑的请求：`handle` → `conn_id`（取消时要靠它找回到哪条连接上）
-    in_flight: Mutex<BTreeMap<String, String>>,
+    /// 在跑的请求：`handle` → 派发那一刻的连接与通道（取消时要靠它判"该不该打到源库"）
+    in_flight: Mutex<BTreeMap<String, Flight>>,
+}
+
+/// 一条在飞请求的派发事实（取消时只认这份快照，不看当前通道）
+#[derive(Debug, Clone)]
+struct Flight {
+    conn: String,
+    channel: ExecChannel,
 }
 
 impl ConnectionExecutor {
     pub fn new(gateway: Arc<dyn SqlGateway>, channel: ExecChannel) -> Self {
         Self {
             gateway,
+            analysis: None,
             channel: ChannelSwitch::new(channel),
             in_flight: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// 接上分析通道执行面（宿主装配期一次；运行期不换——换执行面会把在飞的请求丢掉）
+    pub fn with_analysis(mut self, analysis: Arc<dyn AnalysisGateway>) -> Self {
+        self.analysis = Some(analysis);
+        self
+    }
+
+    /// 分析通道是否接了（宿主自检 / 测试断言用）
+    pub fn has_analysis(&self) -> bool {
+        self.analysis.is_some()
     }
 
     /// 当前通道（切档由会话层决定，执行器只读）
@@ -192,7 +215,7 @@ impl ConnectionExecutor {
             .map_err(ContractError::new)
     }
 
-    fn conn_of(&self, handle: &ExecHandle) -> Option<String> {
+    fn flight_of(&self, handle: &ExecHandle) -> Option<Flight> {
         self.in_flight
             .lock()
             .ok()
@@ -260,12 +283,36 @@ impl ExecBackend for ConnectionExecutor {
             self.check(&request)?;
 
             let handle = ExecHandle::from(&request);
+            // 通道决定**执行面**（刀 4）：源库档走驱动端口；加速 / 联邦走分析会话端口。
+            // 两档不能混用——`atomic`（事务）只在源库档有意义，分析档的门控已在 `check` 里拒掉。
+            // 派发前取一次副本：登记与执行用同一个值，用户中途改下拉也不影响这一条。
+            let channel = self.channel();
             if let Ok(mut map) = self.in_flight.lock() {
-                map.insert(handle.key().to_string(), conn.clone());
+                map.insert(
+                    handle.key().to_string(),
+                    Flight {
+                        conn: conn.clone(),
+                        channel,
+                    },
+                );
             }
 
             let started = Instant::now();
-            let result = if request.atomic() {
+            let result = if channel != ExecChannel::Source {
+                match self.analysis.as_ref() {
+                    Some(analysis) => analysis.run(AnalysisRequest {
+                        channel,
+                        connection: &conn,
+                        owner: request.document().as_str(),
+                        sql: request.code(),
+                        fetch: request.fetch(),
+                    }),
+                    None => Err(ContractError::new(format!(
+                        "{}通道还没接上（宿主没有装配分析通道执行面）：请先回到源库档",
+                        channel.label()
+                    ))),
+                }
+            } else if request.atomic() {
                 self.run_atomic(&conn, request.code())
             } else {
                 // 取数指令随请求走（刀 1b）：普通一页的请求指令是缺省值，行为不变
@@ -289,7 +336,8 @@ impl ExecBackend for ConnectionExecutor {
             let meta = ExecMeta {
                 sql: request.code().to_string(),
                 connection: Some(conn.clone()),
-                channel: self.channel(),
+                // 用派发那一刻的通道副本：跑的中途用户改了下拉，信封也不该改口
+                channel,
                 placement: request.placement(),
                 affected_rows,
                 audit,
@@ -306,8 +354,14 @@ impl ExecBackend for ConnectionExecutor {
     }
 
     fn cancel(&self, handle: &ExecHandle) -> bool {
-        match self.conn_of(handle) {
-            Some(conn) => self.gateway.cancel(&conn),
+        // 分析档（加速 / 联邦）的语句跑在 DuckDB 的临时会话里，不在源库连接上：
+        // 拿 `gateway.cancel(conn)` 去打，会误伤同一条连接上别的窗口正在跑的查询。
+        // 引擎侧的 `SessionHandle` 没有取消入口（`interrupt` 在实例上，不在句柄上），
+        // 所以这里如实说"中断不受理"，由用户在 DuckDB 那边等它跑完或重启会话。
+        // 判的是**派发那一刻**的通道：跑的中途用户改了下拉，也不该把取消打到源库上。
+        match self.flight_of(handle) {
+            Some(flight) if flight.channel != ExecChannel::Source => false,
+            Some(flight) => self.gateway.cancel(&flight.conn),
             // 不在跑（已结束 / 还没派发）：没有可取消的东西
             None => false,
         }
