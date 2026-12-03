@@ -1148,7 +1148,7 @@ impl AppEditorGateway {
             view.set_templates(template_rows(), view_cx);
             view = view
                 .with_dialects(dialect_choices())
-                .with_dialect(dialect.clone());
+                .with_dialect(dialect.clone(), view_cx);
             view
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());

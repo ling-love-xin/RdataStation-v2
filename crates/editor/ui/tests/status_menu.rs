@@ -127,11 +127,14 @@ fn every_option_segment_renders_a_clickable_trigger(cx: &mut TestAppContext) {
             EditorView::new(panel, &SQL_PROFILE, "SELECT a;\n", window, cx)
                 // 方言段只在 `self.dialect` 有值时才摆（无值为 None = 不占位），
                 // 这里给一个"标准 SQL"让它真出现
-                .with_dialect(Some(rds_editor_ui::chrome::DialectChoice {
-                    slug: "generic".to_string(),
-                    label: "标准 SQL".to_string(),
-                    selectable: true,
-                }))
+                .with_dialect(
+                    Some(rds_editor_ui::chrome::DialectChoice {
+                        slug: "generic".to_string(),
+                        label: "标准 SQL".to_string(),
+                        selectable: true,
+                    }),
+                    cx,
+                )
         });
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)

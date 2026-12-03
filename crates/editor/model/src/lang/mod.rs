@@ -10,7 +10,9 @@
 use crate::fold::FoldPlan;
 use crate::ids::LangId;
 use crate::indent::IndentRules;
+use dialect::SqlDialect;
 
+pub mod dialect;
 pub mod quick_open;
 pub mod registry;
 
@@ -83,8 +85,9 @@ pub enum HighlightPlan {
     ///
     /// 这里只说"用 SQL 词法"，具体谁扫由 ui 决定（model 不认识编辑器实现）。
     Sql {
-        /// 方言名（`generic` / `mysql` / `pgsql` …）；词法器按它开关方言语义
-        dialect: &'static str,
+        /// 词法口径（`generic` / MySQL 系 / SQLite 系）；**不是** `rds-sql` 的 18 档解析方言。
+        /// 文档的方言 slug（`DocMeta.dialect`）经 [`SqlDialect::from_slug`] 落到这里。
+        dialect: SqlDialect,
     },
     /// 走 gpui-kit 的 tree-sitter 着色（非 SQL 语言）
     ///
@@ -111,6 +114,17 @@ impl HighlightPlan {
     /// 是否按文档文件名在运行期查语法（只有 syntect 这一档是）
     pub const fn is_syntect(&self) -> bool {
         matches!(self, Self::Syntect)
+    }
+
+    /// 把 SQL 词法档换成文档当前的方言；非 SQL 档原样返回。
+    ///
+    /// 这是"文档方言 → 着色"的唯一接缝：档案里的 `Sql{dialect}` 只是**默认值**（`generic`），
+    /// 真正的口径由文档说了算（宿主把 `DocMeta.dialect` 折成 `SqlDialect` 交给正文）。
+    pub const fn with_sql_dialect(self, dialect: SqlDialect) -> Self {
+        match self {
+            Self::Sql { .. } => Self::Sql { dialect },
+            other => other,
+        }
     }
 }
 

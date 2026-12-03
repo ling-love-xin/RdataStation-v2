@@ -33,7 +33,7 @@ pub use edit_commands::{
 pub use hover::{from_markdown as hover_content, Block as HoverBlock, HoverContent};
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{
-    plan_spans, sql_spans, Dialect, LexHighlighter, Span, TokenClass, HIGHLIGHT_MAX_BYTES,
+    plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass, HIGHLIGHT_MAX_BYTES,
 };
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
 pub use syntect_highlight::{SyntectHighlighter, SYNTECT_SYNC_MAX_BYTES};
@@ -199,6 +199,13 @@ fn install_highlighter(
 pub struct EditorBody {
     state: Entity<EditorState>,
     profile: &'static LangProfile,
+    /// 生效的着色方案（= `profile.highlight`，但对 SQL 会被文档方言改写）
+    ///
+    /// 必须是字段而不是每次读 `profile.highlight`：方言是**文档**的属性（`DocMeta.dialect`），
+    /// 档案只给默认值 `generic`；读档案就等于把"换方言"跌回 generic（本轮修的就是这个洞）。
+    plan: HighlightPlan,
+    /// 文档的 SQL 词法口径（默认 `Generic`；非 SQL 语言时只记着，不参与着色）
+    sql_dialect: SqlDialect,
     /// 文档名（`config.toml`）：只有 `Syntect` 档用它查语法，其余档次之不用。
     /// 建正文时给一次，换档案（`set_profile`）时沿用它——文件没换，语法查找的输入就没变。
     document_name: String,
@@ -282,6 +289,8 @@ impl EditorBody {
         Self {
             state,
             profile,
+            plan,
+            sql_dialect: SqlDialect::default(),
             document_name: document_name.to_owned(),
             inlay: Vec::new(),
             gutter,
@@ -300,7 +309,12 @@ impl EditorBody {
     }
 
     pub fn plan(&self) -> HighlightPlan {
-        self.profile.highlight
+        self.plan
+    }
+
+    /// 当前 SQL 词法口径（非 SQL 语言时是"记着待用"的那一档，不参与着色）
+    pub fn sql_dialect(&self) -> SqlDialect {
+        self.sql_dialect
     }
 
     pub fn fold_plan(&self) -> FoldPlan {
@@ -324,7 +338,9 @@ impl EditorBody {
             return false;
         }
         self.profile = profile;
-        let plan = profile.highlight;
+        // SQL 档要带上文档自己的词法方言：档案里的 `generic` 只是默认值，不是结论
+        let plan = profile.highlight.with_sql_dialect(self.sql_dialect);
+        self.plan = plan;
         let fold = profile.fold;
         let document_name = self.document_name.clone();
         self.state.update(cx, |state, inner| {
@@ -332,6 +348,30 @@ impl EditorBody {
         });
         // 缩进随语言（Python 4 空格 / SQL·纯文本 2 空格）：与 `set_indent` 同一条落点，不另写一份
         self.set_indent(profile.indent, cx);
+        cx.notify();
+        true
+    }
+
+    /// 换文档的 SQL 词法方言（**文档属性**驱动着色，不是语言档案）。
+    ///
+    /// 只在当前档案是 SQL 档时重装着色器：非 SQL 文档（Markdown 里贴的一段 SQL）不因状态栏
+    /// 换方言而整篇重解析——先把口径记下，等切回 SQL 档由 [`Self::set_profile`] 带上。
+    /// 同值 → `false`（重复点当前方言不该让整篇重排、丢折叠状态）。
+    pub fn set_sql_dialect(&mut self, dialect: SqlDialect, cx: &mut Context<Self>) -> bool {
+        if self.sql_dialect == dialect {
+            return false;
+        }
+        self.sql_dialect = dialect;
+        if !matches!(self.profile.highlight, HighlightPlan::Sql { .. }) {
+            return true;
+        }
+        let plan = HighlightPlan::Sql { dialect };
+        self.plan = plan;
+        let fold = self.profile.fold;
+        let document_name = self.document_name.clone();
+        self.state.update(cx, |state, inner| {
+            install_highlighter(state, plan, fold, &document_name, inner);
+        });
         cx.notify();
         true
     }

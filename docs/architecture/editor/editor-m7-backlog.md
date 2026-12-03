@@ -461,7 +461,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 落点（刀 5b-3 已落 1 / 2 / 3 / 4）：
 
 1. ✅ **已落**：方言位进**左段**，紧接 `shape_label` 之后——`status_bar::Input.dialect` + `SegmentAction::PickDialect`，`panel/view/status.rs` 装配、`status_slot` 换 `dialect_picker::render`；
-2. ✅ **已落**：数据源是 `DocMeta.dialect`（便携层，值取 `SqlDialect::name()`）。打开时 `Entry::open_dialect` 按「便携层 → 绑定连接方言 → 标准 SQL」定初值（`with_dialect` 注入、不 emit 事件）；用户换方言走 `set_dialect` → `DialectChanged` → `subscribe_dialect` 写回原路径。语言切到非 `sql` 只 `clear_dialect`（收起显示，不删便携层）；
+2. ✅ **已落**：数据源是 `DocMeta.dialect`（便携层，值取 `SqlDialect::name()`）。打开时 `Entry::open_dialect` 按「便携层 → 绑定连接方言 → 标准 SQL」定初值（`with_dialect` 注入、不 emit 事件）；用户换方言走 `set_dialect` → `DialectChanged` → `subscribe_dialect` 写回原路径。语言切到非 `sql` 只 `clear_dialect`（收起显示，不删便携层）；（2026-12-04 补：方言现在同时决定**词法档**，见 §12.19）
 3. ✅ **已落**（2026-12-02）：文档方言与连接方言不一致时的对照段（`Tone::Warning`，对齐共识 `:188`）。连接方言这一面单独进会话快照——`SessionView` 加 `connection_dialect: Option<String>`（展示名；`with_connection_dialect` 空串按"没有"归一）+ 读口；app 侧 `session_view(bind, connection_dialect)` 由 `dialect_of` 的 slug 经 `SqlDialect::from_name(..).label()` 折成展示名，`materialize` 与 `subscribe_mode` 的重连回写两处都带上；`status_bar::Input.connection_dialect` 只在**文档方言与连接方言都存在且不同**时产一段 `连接 {…}`（`Tone::Warning`），一致 / 任一侧缺失都不占位（一致是常态，常态不抢位置）。本段只报事实、不提议改：执行仍按连接方言；
 4. ✅ **已落**：`chrome/dialect_picker.rs`（形态对齐 `language_picker.rs`）：18 官方可点 + 12 社区置灰（宿主把 `SqlDialect::ALL` / `community()` 折成 `DialectChoice{slug,label,selectable}` 注入，UI 侧因门禁 ② 不认识 `rds-sql`）。
 
@@ -991,4 +991,60 @@ SQL / 分析模式 → tree-sitter；任意文件都能看 → syntect 兜底，
   外无错"；`tests/invisibles.rs` 的新断言（换行档进内核 `[1..2]`）尚未真正执行过。
 - 换行符的观感（行尾一格块的大小 / 颜色与诊断波浪线是否打架）未真机目视。
 - 十行仍不随会话持久化；筛选串不记忆（关掉面板即清空）。
+
+### 12.19 链路核查 + P0-a：文档方言进着色器（2026-12-04）
+
+用户提问：「文件语言，模式，渲染器等是否通畅了」。本轮先只读核查三轴（语言 / 模式 / 渲染），
+把结论落成下表，再修掉唯一"写进文档却一直没接"的那一段（P0-a）。
+
+**① 三轴现状（逐段实证，不含推测）**
+
+| 段 | 现状 | 证据 |
+|---|---|---|
+| 扩展名 / 便携层 → 语言档案 | 通 | `registry::by_path`（查不到返回 `None`）+ 宿主 `by_path_or_auto`（认不出落 `AUTO` → syntect）；`DocMeta.language` 优先于扩展名 |
+| 语言档案 → 外壳（`Mode`） | 双向独立，符合设计 | `Mode::shape()` 只派生 `Shape`（`Single`/`Split`/`Cells`），不改 `highlight`；`set_language` / `set_mode` 是两条轴（`panel/mod.rs:383`、`panel/view/mod.rs:312`） |
+| 语言档案 → 着色方案 | 通 | `highlighter_factory(plan, fold, name)`（`body/mod.rs`）：`Sql` 走自研词法、`TreeSitter` 走上游、`Syntect` 按文档名查语法、`None` 卸工厂 |
+| **文档方言 → 词法方言** | **本轮前不通，已修** | 见 ② |
+| SQL 的 LSP | 仍 `Off` | `SQL_PROFILE.lsp = LspPolicy::Off`（`registry.rs`，D11 口径"v1 不引 SQL 专用语言服务"），与用户口径「LSP = 内置引擎」不一致；要落得先加 `LspPolicy::Builtin` 档 |
+| 分析模式 = Jupyter | 只有外壳 | `Mode::Analysis → Shape::Cells`；无 kernel 协议、无逐格执行 / 输出流，`CellSpec.lang` 只进卡片文字 |
+
+**② P0-a 的成因与修法**
+
+成因：`SQL_PROFILE.highlight` 恒为 `Sql { dialect: "generic" }`，而 `EditorBody::plan()` 直接读
+`profile.highlight`；`set_dialect` 只改状态栏文案与解析口径（宿主侧），**没有任何一条路把文档方言送进着色器**。
+于是"选 MySQL / 打开一份 MySQL 连接的文档"时，`# 行注释`、反引号标识符都不按 MySQL 走。
+
+修法（三处，均为唯一落点）：
+
+1. **载荷从字符串变枚举**：新增 `model/src/lang/dialect.rs::SqlDialect{Generic, MySql, Sqlite}` +
+   `from_slug(&str)`（唯一映射表：`mysql|mariadb|tidb` → MySql，`sqlite|duckdb` → Sqlite，其余 Generic），
+   `HighlightPlan::Sql { dialect: SqlDialect }`；同时删掉 ui 侧同形的 `Dialect` + `from_name(&str)`
+   （那份等于把"slug 怎么落词法档"写了两遍）。`HighlightPlan::with_sql_dialect(d)` 让档案只当默认值。
+2. **正文存两份状态**：`EditorBody` 加 `plan: HighlightPlan`（生效方案）与 `sql_dialect: SqlDialect`
+   （文档口径）；`plan()` 改读字段；新增 `set_sql_dialect(d, cx)` —— 当前档案是 SQL 档时重装着色器
+   （`install_highlighter` 会清旧实例，词法缓存不残留），非 SQL 档只记下口径、等切回 SQL 时由
+   `set_profile` 经 `with_sql_dialect` 带上。
+3. **视图三处落点**：`with_dialect(dialect, cx)`（打开初值，**不** emit `DialectChanged`，仍不冒充用户选择）、
+   `set_dialect`（用户换方言 / 宿主导入）、`clear_dialect`（切走 SQL：显示收起，着色回 `Generic`）。
+   `editor_gateway` 的 `.with_dialect(dialect.clone(), view_cx)` 跟着改签名。
+
+**③ 验证**
+
+- `cargo check -p rds-editor-model -p rds-editor-ui --tests -j 1` → 0 error / 0 warning；
+  `cargo check -p rds-app -j 1` → 0 error / 0 warning。
+- `cargo test -p rds-editor-model -p rds-editor-ui -j 1 --no-fail-fast` → **56 个 test 目标全绿、0 failed**
+  （新增：模型 2 条 slug/flavor 断言；UI `the_document_dialect_reaches_the_highlighter`——Opening 即按文档
+  方言定档、换 MySQL 后 `body.plan() == Sql{MySql}`、`plan_spans` 里 `#` 是 `Comment`，且同一段文本在
+  `Generic` 下不是注释，作为反证）。
+- `tools/editor-gates.ps1` → **8/8 全 PASS**（扫描 232 个 `.rs`；⑦ 上一轮那两处 500+ 行缺双注释头已由
+  并行会话补齐）。
+
+**④ 未通 / 未做（不掩盖）**
+
+- SQL 的 `LspPolicy::Off` 仍是现状；`LspPolicy::Builtin` 档未建（诊断 / 函数手册走内置源，与 LSP 无关）。
+- 分析模式仍无 kernel 协议；逐格着色未做（`CellSpec.lang` 只进卡片）。
+- >1 MB 的 SQL 降级 `tree-sitter-sql`：那条路不吃 `SqlDialect`（grammar 只有一份），大文件 Multi-DB 写法
+  仍按 grammar 的通用规则上色——能力边界在 grammar，不在本层。
+- 真机目视未做（`#` 注释在 MySQL 档下的实际颜色与主题映射、反引号标识符的类名）。
+
 

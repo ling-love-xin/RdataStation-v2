@@ -7,6 +7,8 @@
 
 use gpui_kit::*;
 
+use crate::body::SqlDialect;
+
 use super::{DialectChoice, EditorView, EditorViewEvent, HostCommand, HostCommandArgs};
 
 impl EditorView {
@@ -23,7 +25,16 @@ impl EditorView {
     ///
     /// 与 `set_dialect` 分开：初值不是用户选择，不发 `DialectChanged`——否则每次打开
     /// 都会触发一次"落盘"，把连接方言当成用户的显式选择写进文件。
-    pub fn with_dialect(mut self, dialect: Option<DialectChoice>) -> Self {
+    ///
+    /// 但**着色要跟上**：方言是文档属性（`DocMeta.dialect`），档案里的 `generic` 只是默认值；
+    /// 这里把口径直接交给正文，否则打开一份 MySQL 文档时 `# 注释` 会从第一帧起就不上色。
+    pub fn with_dialect(mut self, dialect: Option<DialectChoice>, cx: &mut App) -> Self {
+        if let Some(choice) = dialect.as_ref() {
+            let token = SqlDialect::from_slug(&choice.slug);
+            self.body.update(cx, |body, body_cx| {
+                body.set_sql_dialect(token, body_cx);
+            });
+        }
         self.dialect = dialect;
         self
     }
@@ -38,7 +49,8 @@ impl EditorView {
         &self.dialects
     }
 
-    /// 设文档方言：只改**解析口径**与状态栏文案，文本 / 版本 / 执行绑定一律不动。
+    /// 设文档方言：改**解析口径**（宿主按 `DialectChanged` 落盘）、状态栏文案与**词法着色**，
+    /// 文本 / 版本 / 执行绑定一律不动。
     ///
     /// 这是视图层换方言的唯一落点（方言选择器 / 宿主回写都走它）：
     /// - 同方言 → `false`（重复点当前项不该重绘）；
@@ -49,6 +61,11 @@ impl EditorView {
         }
         let slug = dialect.slug.clone();
         self.dialect = Some(dialect);
+        // 着色跟着文档方言走：MySQL 的 `#` 注释 / SQLite 的反引号在这里才真正进词法
+        let token = SqlDialect::from_slug(&slug);
+        self.body.update(cx, |body, body_cx| {
+            body.set_sql_dialect(token, body_cx);
+        });
         cx.emit(EditorViewEvent::DialectChanged {
             document: self.panel.document_id().clone(),
             dialect: slug,
@@ -108,6 +125,10 @@ impl EditorView {
     /// 切回来应当恢复；顺藤抹掉会让一次误点永久丢记忆。
     pub fn clear_dialect(&mut self, cx: &mut Context<Self>) {
         if self.dialect.take().is_some() {
+            // 显示上已经没有方言了，着色不能还按上一档走：回到档案默认（标准 SQL）
+            self.body.update(cx, |body, body_cx| {
+                body.set_sql_dialect(SqlDialect::Generic, body_cx);
+            });
             cx.emit(EditorViewEvent::StatusChanged);
             cx.notify();
         }

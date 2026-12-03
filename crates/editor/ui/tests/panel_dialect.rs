@@ -11,9 +11,11 @@ use std::rc::Rc;
 use editor_model::command::SpecView;
 use editor_model::ids::DocumentId;
 use editor_model::lang::registry::{SQL, SQL_PROFILE};
+use editor_model::lang::HighlightPlan;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
+use rds_editor_ui::body::{plan_spans, SqlDialect, TokenClass};
 use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot, Tone};
 use rds_editor_ui::chrome::DialectChoice;
 use rds_editor_ui::panel::{
@@ -80,7 +82,7 @@ fn the_dialect_segment_sits_in_the_left_slot_and_is_clickable(cx: &mut TestAppCo
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
-            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
     draw(&mut cx);
 
@@ -120,7 +122,7 @@ fn set_dialect_switches_the_segment_and_repeating_it_is_a_noop(cx: &mut TestAppC
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
-            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
     draw(&mut cx);
 
@@ -156,12 +158,59 @@ fn set_dialect_switches_the_segment_and_repeating_it_is_a_noop(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn the_document_dialect_reaches_the_highlighter(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(), &SQL_PROFILE, "select 1; # note\n", window, cx)
+            .with_dialects(choices())
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|_window, cx| {
+        // 打开时按**文档**方言定档：PostgreSQL 不是"档案默认"，也要落成标准 SQL 而非 unset
+        assert_eq!(
+            view.read(cx).body().read(cx).sql_dialect(),
+            SqlDialect::Generic,
+            "打开时文档方言必须交给正文（档案里的 generic 只是默认值）"
+        );
+
+        assert!(
+            view.update(cx, |view, cx| {
+                view.set_dialect(dialect("mysql", "MySQL", true), cx)
+            }),
+            "换到 MySQL 必须报告已换"
+        );
+
+        let plan = view.read(cx).body().read(cx).plan();
+        assert_eq!(
+            plan,
+            HighlightPlan::Sql { dialect: SqlDialect::MySql },
+            "换方言必须换词法档，不能只改状态栏文案"
+        );
+
+        // 词法真按这一档走：`#` 在 MySQL 下是注释，在标准 SQL 下不是
+        let text = view.read(cx).body().read(cx).text(cx);
+        let hash_is_comment = |plan: HighlightPlan| {
+            plan_spans(&text, plan).into_iter().any(|span| {
+                span.class == TokenClass::Comment && text[span.start..span.end].starts_with('#')
+            })
+        };
+        assert!(hash_is_comment(plan), "MySQL 档必须把 # 着成注释");
+        assert!(
+            !hash_is_comment(HighlightPlan::Sql { dialect: SqlDialect::Generic }),
+            "标准 SQL 档不得把 # 当注释（否则这条断言证明不了方言生效）"
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn only_a_real_choice_announces_dialect_changed(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
-            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
     draw(&mut cx);
 
@@ -208,7 +257,7 @@ fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(cx: &
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
-            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
             .with_command_sink(move |command: HostCommand, _window, _cx| {
                 let (from, to) = match command.args {
                     Some(HostCommandArgs::TranslateTo { from, to }) => (from, to),
@@ -275,7 +324,7 @@ fn picking_a_dialect_on_an_empty_document_switches_directly(cx: &mut TestAppCont
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "  \n", window, cx)
             .with_dialects(choices())
-            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
             .with_command_sink(move |command: HostCommand, _window, _cx| {
                 sink_fired.borrow_mut().push(command.tag.to_string());
             })
@@ -308,7 +357,7 @@ fn confirming_a_translation_swaps_the_text_and_the_dialect_together(cx: &mut Tes
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
-            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
     draw(&mut cx);
 
@@ -341,7 +390,7 @@ fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut T
     let (view, mut cx) = cx.add_window_view(|window, cx| {
         EditorView::new(read_only_panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
-            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)))
+            .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
     draw(&mut cx);
 
@@ -382,7 +431,7 @@ fn the_connection_dialect_reaches_the_status_bar_as_a_warning_contrast(
             cx,
         )
         .with_dialects(choices())
-        .with_dialect(Some(dialect("mysql", "MySQL", true)))
+        .with_dialect(Some(dialect("mysql", "MySQL", true)), cx)
     });
     draw(&mut cx);
 

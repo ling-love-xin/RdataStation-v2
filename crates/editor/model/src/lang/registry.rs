@@ -18,6 +18,7 @@
 use crate::fold::FoldPlan;
 use crate::ids::LangId;
 use crate::indent::IndentRules;
+use crate::lang::dialect::SqlDialect;
 use crate::lang::{
     CommentSyntax, CompletionSource, HighlightPlan, LangProfile, LspFallback, LspLaunch, LspPolicy,
     RunCandidate,
@@ -108,7 +109,7 @@ pub const SQL_PROFILE: LangProfile = LangProfile {
     id: SQL,
     label: "SQL",
     extensions: SQL_EXTENSIONS,
-    highlight: HighlightPlan::Sql { dialect: "generic" },
+    highlight: HighlightPlan::Sql { dialect: SqlDialect::Generic },
     indent: IndentRules::spaces_2(),
     completion: SQL_COMPLETION,
     // v1 不引 SQL 专用语言服务（D11 拍板）：诊断与函数手册都走内置源

@@ -77,35 +77,11 @@ pub struct Span {
 }
 
 /// 方言口径（只影响 `#` 行注释与反引号标识符两类书写习惯）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dialect {
-    /// 不认 `#` / 反引号（标准 SQL、PG 系）
-    Standard,
-    /// `#` 行注释 + 反引号标识符
-    MySql,
-    /// 反引号标识符（SQLite / DuckDB）
-    Backtick,
-}
-
-impl Dialect {
-    /// 从 `HighlightPlan::Sql{dialect}` 的方言名映射；认不出按标准 SQL
-    pub fn from_name(name: &str) -> Self {
-        let lower = name.to_ascii_lowercase();
-        match lower.as_str() {
-            "mysql" | "mariadb" | "tidb" => Self::MySql,
-            "sqlite" | "duckdb" => Self::Backtick,
-            _ => Self::Standard,
-        }
-    }
-
-    pub fn hash_comment(self) -> bool {
-        matches!(self, Self::MySql)
-    }
-
-    pub fn backtick_ident(self) -> bool {
-        matches!(self, Self::MySql | Self::Backtick)
-    }
-}
+///
+/// 判据本身在 `editor_model::lang::dialect::SqlDialect`（模型层唯一一份）：这里曾经有一个同形的
+/// `Dialect` 枚举 + `from_name(&str)`，等于"slug 怎么落到词法档"在 ui 与 plan 载荷里各写一遍。
+/// 现在 plan 直接带 `SqlDialect`，本层只消费，不再解析名字。
+pub use editor_model::lang::dialect::SqlDialect;
 
 // ---------------------------------------------------------------- 关键字 / 类型表
 
@@ -174,7 +150,7 @@ fn is_ident_body(c: char) -> bool {
 }
 
 /// 扫描 SQL 词法区间（字节偏移，升序、互不重叠）
-pub fn sql_spans(text: &str, dialect: Dialect) -> Vec<Span> {
+pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
     let mut spans = Vec::new();
     if text.len() > HIGHLIGHT_MAX_BYTES {
         return spans;
@@ -467,7 +443,7 @@ fn is_punctuation(c: char) -> bool {
 pub fn plan_spans(text: &str, plan: HighlightPlan) -> Vec<Span> {
     match plan {
         HighlightPlan::None => Vec::new(),
-        HighlightPlan::Sql { dialect } => sql_spans(text, Dialect::from_name(dialect)),
+        HighlightPlan::Sql { dialect } => sql_spans(text, dialect),
         // 树着色 / 语法集着色都不归词法层：`TreeSitter` 由 `ts_highlight::TreeSitterHighlighter`
         // 接内核，`Syntect` 由 `syntect_highlight::SyntectHighlighter` 接内核
         HighlightPlan::TreeSitter { .. } | HighlightPlan::Syntect => Vec::new(),

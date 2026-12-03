@@ -20,7 +20,7 @@ use rds_editor_ui::body::decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind, Layer, ORDER,
 };
 use rds_editor_ui::body::highlight::{
-    plan_spans, sql_spans, Dialect, LexHighlighter, TokenClass, HIGHLIGHT_MAX_BYTES,
+    plan_spans, sql_spans, SqlDialect, LexHighlighter, TokenClass, HIGHLIGHT_MAX_BYTES,
 };
 
 // ---------------------------------------------------------------- 探针：记录词汇名
@@ -79,7 +79,7 @@ fn text_of<'a>(text: &'a str, span: &rds_editor_ui::body::highlight::Span) -> &'
 #[test]
 fn sql_lexer_classifies_keyword_type_string_number_comment() {
     let text = "SELECT id, name FROM t WHERE amount > 100; -- tail\n/* block */ CREATE TABLE (x INT, y VARCHAR(20));";
-    let spans = sql_spans(text, Dialect::Standard);
+    let spans = sql_spans(text, SqlDialect::Generic);
     assert_spans_well_formed(text, &spans);
 
     let words: Vec<&str> = spans.iter().map(|span| text_of(text, span)).collect();
@@ -105,7 +105,7 @@ fn sql_lexer_classifies_keyword_type_string_number_comment() {
 #[test]
 fn strings_and_escapes_do_not_leak_into_following_tokens() {
     let text = "SELECT 'it''s' , 'say \\'hi\\'' , 42";
-    let spans = sql_spans(text, Dialect::Standard);
+    let spans = sql_spans(text, SqlDialect::Generic);
     assert_spans_well_formed(text, &spans);
     let strings: Vec<&str> = spans
         .iter()
@@ -124,13 +124,13 @@ fn strings_and_escapes_do_not_leak_into_following_tokens() {
 #[test]
 fn hash_comment_and_backticks_are_dialect_gated() {
     let text = "SELECT `a` # note\nFROM t";
-    let standard = sql_spans(text, Dialect::Standard);
+    let standard = sql_spans(text, SqlDialect::Generic);
     assert!(
         !standard.iter().any(|span| span.class == TokenClass::Comment),
         "标准 SQL 不认 # 注释"
     );
 
-    let mysql = sql_spans(text, Dialect::MySql);
+    let mysql = sql_spans(text, SqlDialect::MySql);
     assert_spans_well_formed(text, &mysql);
     assert!(
         mysql
@@ -145,7 +145,7 @@ fn hash_comment_and_backticks_are_dialect_gated() {
         "MySQL 反引号标识符"
     );
 
-    let sqlite = sql_spans("SELECT `a` FROM t", Dialect::Backtick);
+    let sqlite = sql_spans("SELECT `a` FROM t", SqlDialect::Sqlite);
     assert!(
         sqlite
             .iter()
@@ -161,7 +161,7 @@ fn hash_comment_and_backticks_are_dialect_gated() {
 #[test]
 fn unterminated_string_stops_at_line_end_and_next_line_survives() {
     let text = "SELECT 'oops\nSELECT 1";
-    let spans = sql_spans(text, Dialect::Standard);
+    let spans = sql_spans(text, SqlDialect::Generic);
     assert_spans_well_formed(text, &spans);
     let unterminated = spans
         .iter()
@@ -179,7 +179,7 @@ fn unterminated_string_stops_at_line_end_and_next_line_survives() {
 #[test]
 fn identifier_before_paren_is_function_and_plain_identifier_is_uncolored() {
     let text = "SELECT count(*), name FROM t";
-    let spans = sql_spans(text, Dialect::Standard);
+    let spans = sql_spans(text, SqlDialect::Generic);
     assert_spans_well_formed(text, &spans);
     assert!(
         spans
@@ -198,7 +198,7 @@ fn identifier_before_paren_is_function_and_plain_identifier_is_uncolored() {
 #[test]
 fn non_ascii_identifiers_stay_on_char_boundaries() {
     let text = "SELECT 名称, 数量 FROM 订单表 WHERE 备注 = '中文'";
-    let spans = sql_spans(text, Dialect::Standard);
+    let spans = sql_spans(text, SqlDialect::Generic);
     assert_spans_well_formed(text, &spans);
     assert!(
         spans.iter().all(|span| text.is_char_boundary(span.start) && text.is_char_boundary(span.end)),
@@ -221,7 +221,7 @@ fn oversized_text_is_not_lexed() {
         text.push_str("SELECT 1;\n");
     }
     assert!(text.len() > HIGHLIGHT_MAX_BYTES);
-    assert!(sql_spans(&text, Dialect::Standard).is_empty(), "超过阈值不上色");
+    assert!(sql_spans(&text, SqlDialect::Generic).is_empty(), "超过阈值不上色");
 }
 
 #[test]
@@ -229,13 +229,13 @@ fn plan_none_colors_nothing_and_plan_sql_uses_its_dialect() {
     let text = "SELECT `a` # note";
     assert!(plan_spans(text, HighlightPlan::None).is_empty(), "HighlightPlan::None 不上色");
 
-    let mysql = plan_spans(text, HighlightPlan::Sql { dialect: "mysql" });
+    let mysql = plan_spans(text, HighlightPlan::Sql { dialect: SqlDialect::MySql });
     assert!(
         mysql.iter().any(|span| span.class == TokenClass::Comment),
         "方言名 mysql 打开 # 注释"
     );
 
-    let pg = plan_spans(text, HighlightPlan::Sql { dialect: "postgres" });
+    let pg = plan_spans(text, HighlightPlan::Sql { dialect: SqlDialect::Generic });
     assert!(
         !pg.iter().any(|span| span.class == TokenClass::Comment),
         "方言名 postgres 关掉 # 注释"
@@ -250,7 +250,7 @@ fn plan_none_colors_nothing_and_plan_sql_uses_its_dialect() {
 
 #[test]
 fn styles_cover_the_range_in_order_and_ask_theme_by_name() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: "postgres" });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
     let text = "SELECT name FROM t;";
     highlighter.sync_text(text);
 
@@ -283,7 +283,7 @@ fn styles_cover_the_range_in_order_and_ask_theme_by_name() {
 
 #[test]
 fn styles_clip_to_sub_range_and_fill_gaps() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: "postgres" });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
     let text = "SELECT 42";
     highlighter.sync_text(text);
 
@@ -309,7 +309,7 @@ fn styles_clip_to_sub_range_and_fill_gaps() {
 
 #[test]
 fn styles_on_empty_text_returns_no_runs() {
-    let highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: "postgres" });
+    let highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
     let resolver = ProbeResolver::new();
     assert!(highlighter.styles(&(0..0), &resolver).is_empty());
     assert!(resolver.names().is_empty());
@@ -330,7 +330,7 @@ fn plan_none_highlighter_returns_default_fill_only() {
 
 #[test]
 fn same_text_is_lexed_once_and_rescans_after_change() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: "postgres" });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
     highlighter.sync_text("SELECT a FROM t");
     assert_eq!(highlighter.scans(), 0, "未查询前不算扫过");
 
@@ -356,7 +356,7 @@ fn same_text_is_lexed_once_and_rescans_after_change() {
 
 #[test]
 fn empty_sync_then_lexing_is_not_a_stale_cache() {
-    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: "postgres" });
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::Generic });
     highlighter.sync_text("");
     let resolver = ProbeResolver::new();
     assert!(highlighter.styles(&(0..0), &resolver).is_empty());
@@ -555,7 +555,7 @@ fn every_token_class_maps_to_a_theme_vocabulary_name() {
 #[test]
 fn classes_are_stable_across_repeated_lexing() {
     let text = "SELECT count(*) FROM t WHERE x = 'a' -- c";
-    let first = classes(&sql_spans(text, Dialect::Standard));
-    let second = classes(&sql_spans(text, Dialect::Standard));
+    let first = classes(&sql_spans(text, SqlDialect::Generic));
+    let second = classes(&sql_spans(text, SqlDialect::Generic));
     assert_eq!(first, second, "同一文本两次词法的类别序列必须一致");
 }
