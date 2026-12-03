@@ -25,12 +25,31 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
+        self.apply_align_in(separator, None, window, cx)
+    }
+
+    /// 同上，但可以指定"要对齐哪一段"
+    ///
+    /// 状态栏浮层里点「对齐」时焦点在分隔符输入框上，内核选区已经收起，
+    /// 只能把打开那一刻的区间带进来（`Some`）；右键菜单 / 动作那条路焦点还在正文，传 `None`。
+    pub fn apply_align_in(
+        &mut self,
+        separator: &str,
+        selection: Option<(usize, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
         let separator = separator.trim().to_string();
         let body = self.body.clone();
         let result = {
             // 借用只在这一次 `update` 里活着：成功 / 失败之后还要用 `window` 开浮层
             let window = &mut *window;
-            body.update(cx, |body, cx| body.align_selection(&separator, window, cx))
+            body.update(cx, |body, cx| match selection {
+                // 浮层那条路：焦点在分隔符输入框上，内核选区已收起，用打开那一刻的区间
+                Some(range) => body.align_selection_range(range, &separator, window, cx),
+                // 右键菜单那条路：焦点还在正文，取内核当拍选区
+                None => body.align_selection(&separator, window, cx),
+            })
         };
         if result.is_ok() {
             cx.notify();

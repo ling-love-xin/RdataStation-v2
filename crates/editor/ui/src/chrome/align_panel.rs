@@ -31,14 +31,23 @@ pub(crate) struct AlignForm {
     separator: Entity<InputState>,
     error: Option<String>,
     target: Entity<EditorView>,
+    /// 打开浮层那一刻的选区（字节 `[start, end)`）
+    ///
+    /// 为什么必须记：浮层一开就把焦点交给输入框，内核的选区随之收起——再读"当前选区"
+    /// 只会拿到一个光标，对齐就永远做不成（用户实测：一点「对齐」选区就没了）。
+    selection: Option<(usize, usize)>,
     /// 回车提交的订阅（仅持有，随表单实体释放）
     _enter: Subscription,
 }
 
 impl AlignForm {
     /// 建表单：输入框预填 `=`，并把焦点交给它（打开就能直接回车对齐）
+    ///
+    /// `selection` 必须由调用方在**建表单之前**抓好：这里不读 `target`（浮层是在
+    /// `EditorView::update` 里重建的，再 `target.read(cx)` 会撞上"实体正在被更新"的 panic）。
     pub(crate) fn build(
         target: Entity<EditorView>,
+        selection: Option<(usize, usize)>,
         window: &mut Window,
         cx: &mut Context<EditorView>,
     ) -> Entity<Self> {
@@ -64,11 +73,17 @@ impl AlignForm {
                 separator: separator.clone(),
                 error: None,
                 target: target.clone(),
+                selection,
                 _enter: enter,
             }
         });
         window.focus(&focus, cx);
         form
+    }
+
+    /// 打开那一刻选中的区间（状态栏据此在失焦后仍然摆「N 行」与「对齐」入口）
+    pub(crate) fn selection(&self) -> Option<(usize, usize)> {
+        self.selection
     }
 
     /// 最近一次被拒的原因（右键菜单那条路失败时由 `EditorView::open_align_panel` 写进来）
@@ -81,7 +96,10 @@ impl AlignForm {
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let separator = self.separator.read(cx).value().to_string();
         let target = self.target.clone();
-        let result = target.update(cx, |view, view_cx| view.apply_align(&separator, window, view_cx));
+        let selection = self.selection;
+        let result = target.update(cx, |view, view_cx| {
+            view.apply_align_in(&separator, selection, window, view_cx)
+        });
         match result {
             Ok(_) => {
                 self.error = None;
@@ -112,13 +130,11 @@ impl Render for AlignForm {
         let muted = theme.colors.muted_foreground;
         let danger = theme.colors.danger;
 
-        // 事实：这一次要对齐几行（没有选区时是 0，提示用户先去选）
+        // 事实：这一次要对齐几行（用打开浮层那一刻的选区算——输入框已经抢走焦点，
+        // 内核的当前选区在打开时就收起了）
         let lines = self
-            .target
-            .read(cx)
-            .body()
-            .read(cx)
-            .selection_summary(cx)
+            .selection
+            .and_then(|range| self.target.read(cx).body().read(cx).summary_of(cx, range))
             .map_or(0, |summary| summary.lines);
         let hint = if lines >= 2 {
             format!("已选中 {lines} 行；按每行第一个分隔符把右侧推到同一列")
