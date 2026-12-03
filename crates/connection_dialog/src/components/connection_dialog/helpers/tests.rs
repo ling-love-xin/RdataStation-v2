@@ -14,7 +14,7 @@ use super::{
     visible_tab_index, DriverDerived, DriverSource,
 };
 use super::{driver_extra, driver_options_from_json, driver_options_json, ConnMode, DriverExtra, OracleNaming};
-use super::{auth_ref_entries, network_ref_entries, network_route_view, RefEntry};
+use super::{auth_ref_entries, net_rows_chain, network_ref_entries, network_route_view, NetRowView, RefEntry};
 use engine::persistence::auth_store::AuthConfig;
 use engine::persistence::network_store::NetworkConfig;
 use connection::model::ConnectionScope;
@@ -1590,6 +1590,77 @@ fn network_route_view_flattens_chain_and_marks_tls_hop() {
     // TLS 跳不改路由：出口仍是「3 跳」，且整条链被标记为带来 TLS。
     assert_eq!(r.exit_text, "3 跳");
     assert!(r.tls);
+}
+
+#[test]
+fn net_rows_chain_concatenates_enabled_rows_in_order_and_marks_tls() {
+    let ssh = net_cfg(
+        "n1",
+        "ssh",
+        r#"{"host":"jump","port":22,"username":"d","auth_type":"password","password":"x","remote_host":"db","remote_port":5432}"#,
+    );
+    let chain = net_cfg(
+        "n2",
+        "chain",
+        r#"[{"type":"socks_proxy","host":"p2","port":1080,"auth":null},{"type":"ssl","verify_server_cert":true}]"#,
+    );
+    let row = |cfg: &NetworkConfig, enabled: bool| NetRowView {
+        id: cfg.id.clone(),
+        name: cfg.name.clone().unwrap_or_default(),
+        enabled,
+        route: Some(network_route_view(cfg, None)),
+    };
+    // 第二行停用：不参与链路；启用行按行序拼接。
+    let rows = vec![row(&ssh, true), row(&chain, false)];
+    let (hops, tls, err) = net_rows_chain(&rows);
+    assert!(err.is_none());
+    assert!(!tls);
+    assert_eq!(hops.len(), 1);
+    assert_eq!(hops[0].kind, "SSH");
+    // 两行都启用：链顺序 = 行序，TLS 由链里的 ssl 跳带出来。
+    let rows = vec![row(&ssh, true), row(&chain, true)];
+    let (hops, tls, err) = net_rows_chain(&rows);
+    assert!(err.is_none());
+    let kinds: Vec<&str> = hops.iter().map(|h| h.kind).collect();
+    assert_eq!(kinds, vec!["SSH", "SOCKS", "TLS"]);
+    assert!(tls);
+}
+
+#[test]
+fn net_rows_chain_reports_missing_node_instead_of_direct_connection() {
+    let rows = vec![NetRowView {
+        id: "gone".into(),
+        name: "已删除的节点".into(),
+        enabled: true,
+        route: None,
+    }];
+    let (hops, tls, err) = net_rows_chain(&rows);
+    assert!(hops.is_empty());
+    assert!(!tls);
+    let err = err.expect("缺档案必须报断链，不能退化成直连");
+    assert!(err.contains("已不存在"), "{err}");
+}
+
+#[test]
+fn net_row_is_chain_only_for_multi_hop() {
+    let single = net_cfg(
+        "n1",
+        "ssh",
+        r#"{"host":"jump","port":22,"username":"d","auth_type":"password","password":"x","remote_host":"db","remote_port":5432}"#,
+    );
+    let multi = net_cfg(
+        "n2",
+        "chain",
+        r#"[{"type":"http_proxy","host":"p1","port":8080,"auth":null},{"type":"ssl","verify_server_cert":true}]"#,
+    );
+    let mk = |cfg: &NetworkConfig| NetRowView {
+        id: cfg.id.clone(),
+        name: String::new(),
+        enabled: true,
+        route: Some(network_route_view(cfg, None)),
+    };
+    assert!(!mk(&single).is_chain());
+    assert!(mk(&multi).is_chain());
 }
 
 #[test]

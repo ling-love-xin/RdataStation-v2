@@ -1,11 +1,14 @@
 use super::*;
 use shared::i18n::tr_dyn;
 
-/// 网络页：出口路径（只读）→ 网络档案（引用 + 摘要）→ TLS 归属（一行）。
+/// 网络页：出口路径（只读）→ 网络节点（有序引用行）→ TLS（一行）。
 ///
-/// 版式依据 2026-11-30 用户确认的文字稿：本页回答两件事，先「这条连接怎么走」，
-/// 再「能不能换个走法」。路径来自引用档案的真实配置——**解析在状态刷新时完成**
-/// （`state.network_route`），render 只读缓存，不读 JSON。
+/// 版式依据 2026-12-03 定稿原型（`examples/net_nodes_preview.rs`，提交 `a9a3b877`）：
+/// - 一行 = 一个对全局档案的引用；行序即执行顺序，停用行保留但不参与链路；
+/// - 「本机 → 每跳 → 目标」的路径由启用行按顺序派生，**只读**；
+/// - 增 / 删 / 改序 / 启停只改这一条连接，不碰档案本身（改档案去配置中心）。
+///
+/// 解析在状态刷新时完成（`state.network_rows`），render 只读缓存，不读 JSON。
 pub(crate) fn network_tab_ui<H: 'static>(
     state: &Rc<ConnectionDialogState<H>>,
     shared: &Rc<dyn ConnectionDialogHost>,
@@ -14,29 +17,10 @@ pub(crate) fn network_tab_ui<H: 'static>(
     cx: &App,
 ) -> Div {
     let shared_click = Rc::clone(shared);
-    let selected_name = state.network_ref.read(cx).selected_value().cloned();
-    let route = state.network_route.borrow().clone();
-    // 引用字段与「被引用 N 处」共用这条「名称 → id」反查（`network_ref` 存的是档案名）。
-    let selected_id = selected_name
-        .as_ref()
-        .map(|name| name.to_string())
-        .and_then(|name| {
-            state
-                .network_list
-                .borrow()
-                .iter()
-                .find(|n| n.name.as_deref() == Some(name.as_str()))
-                .map(|n| n.id.clone())
-        });
-    // 「被引用 N 处」：分数按 id 查表（表由 `refresh_meta` 批量填好）。
-    let net_ref_count = selected_id
-        .as_ref()
-        .and_then(|id| state.network_ref_counts.borrow().get(id).copied());
+    let rows = state.network_rows.borrow().clone();
+    let (chain_hops, chain_tls, chain_error) = net_rows_chain(&rows);
 
-    // ---- 路径节点（横向一排：本机 → 每跳 → 目标；宽度不够时横向滚动） ----
-    //
-    // 竖向堆叠虽然每跳都能占满宽度，但「一条链路」在视觉上会被拆成上下两截，
-    // 读起来像多个并列方案而不是一次经过。横向排列与拓扑本身同构，箭头也不再需要 ↓。
+    // ---- 路径节点（横向一排：本机 → 每跳 → 目标；宽度不够时换行） ----
     let endpoint = |title: &str, detail: Option<String>, accent: bool| -> Div {
         div()
             .flex_shrink_0()
@@ -90,19 +74,15 @@ pub(crate) fn network_tab_ui<H: 'static>(
             .border_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.popover)
-            .child(
+            .child(div().flex_shrink_0().child(
                 div()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .px_1()
-                            .rounded(theme.radius)
-                            .bg(theme.colors.muted)
-                            .text_xs()
-                            .text_color(theme.colors.foreground)
-                            .child(hop.kind),
-                    ),
-            )
+                    .px_1()
+                    .rounded(theme.radius)
+                    .bg(theme.colors.muted)
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .child(hop.kind),
+            ))
             .child(
                 div()
                     .min_w(rems(0.))
@@ -123,38 +103,37 @@ pub(crate) fn network_tab_ui<H: 'static>(
             })
     };
 
-    // 两种「有引用但走不通」：档案配置解析失败（error）、引用的档案已不存在（route 为空）。
-    // 这两种情况下把路径画成「本机 → 目标」是撒谎——那条线根本没接上。
-    let route_missing = selected_name.is_some() && route.is_none();
+    let enabled_count = rows.iter().filter(|r| r.enabled).count();
+    let disabled_count = rows.len().saturating_sub(enabled_count);
+    let route_broken = chain_error.is_some();
+    let tls_on = chain_tls || state.ssl_enabled.get();
 
     // 摘要句：一句话说清自己在什么拓扑里（失败态优先说为什么）。
-    let summary = match route.as_ref() {
-        None if route_missing => tr("引用的档案不存在：这条连接没有可用路径").to_string(),
-        None => tr("直连：本机 → 目标数据库").to_string(),
-        Some(r) => match r.error.as_ref() {
-            Some(e) => tr_dyn(&format!("档案无法生效：{}", e)).to_string(),
-            None => {
-                let kinds: Vec<&str> = r
-                    .hops
-                    .iter()
-                    .filter(|h| h.kind != "TLS")
-                    .map(|h| h.kind)
-                    .collect();
-                if kinds.is_empty() {
-                    tr("经 SSL 档案：仅加密端点，不改路由").to_string()
-                } else {
-                    tr_dyn(&format!("经 {} 跳：{}", kinds.len(), kinds.join(" → "))).to_string()
-                }
+    let summary = match chain_error.as_ref() {
+        Some(e) => tr_dyn(&format!("链路断点：{}", e)).to_string(),
+        None if chain_hops.is_empty() => tr("直连：本机 → 目标数据库").to_string(),
+        None => {
+            let kinds: Vec<&str> = chain_hops
+                .iter()
+                .filter(|h| h.kind != "TLS")
+                .map(|h| h.kind)
+                .collect();
+            if kinds.is_empty() {
+                tr("经 SSL 档案：仅加密端点，不改路由").to_string()
+            } else {
+                tr_dyn(&format!(
+                    "经 {} 个节点 {} 跳：{}",
+                    enabled_count,
+                    kinds.len(),
+                    kinds.join(" → ")
+                ))
+                .to_string()
             }
-        },
+        }
     };
-    let path_broken =
-        route.as_ref().is_some_and(|r| r.error.is_some()) || route_missing;
-    let tls_on = route.as_ref().is_some_and(|r| r.tls);
 
-    // 一排横向节点：本机 →（跳）… → 目标。节点不压缩（长主机名靠省略号），
-    // 实在放不下时换行继续横向阅读，不退回竖排。
-    let mut row = div()
+    // 一排横向节点：本机 →（跳）… → 目标。长链只画前 5 跳，超出部分如实计数。
+    let mut route = div()
         .h_flex()
         .items_center()
         .gap_1()
@@ -163,37 +142,29 @@ pub(crate) fn network_tab_ui<H: 'static>(
         .min_w(rems(0.))
         .py_1()
         .child(endpoint(tr("本机客户端"), None, false));
-    if let Some(r) = route.as_ref().filter(|r| r.error.is_none()) {
-        // 长链只画前 5 跳：对话框中横向一排已经很长，超出的部分交回档案。
-        // 不静默吞掉，落一个「还有 N 跳」的节点说明口径。
-        const MAX_HOPS_IN_PATH: usize = 5;
-        for hop in r.hops.iter().take(MAX_HOPS_IN_PATH) {
-            row = row.child(arrow()).child(hop_block(hop));
-        }
-        if r.hops.len() > MAX_HOPS_IN_PATH {
-            row = row.child(arrow()).child(
-                div()
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(
-                        tr_dyn(&format!(
-                            "还有 {} 跳",
-                            r.hops.len() - MAX_HOPS_IN_PATH
-                        ))
-                        .to_string(),
-                    ),
-            );
-        }
+    const MAX_HOPS_IN_PATH: usize = 5;
+    for hop in chain_hops.iter().take(MAX_HOPS_IN_PATH) {
+        route = route.child(arrow()).child(hop_block(hop));
     }
-    if path_broken {
+    if chain_hops.len() > MAX_HOPS_IN_PATH {
+        route = route.child(arrow()).child(
+            div()
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.colors.border)
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(
+                    tr_dyn(&format!("还有 {} 跳", chain_hops.len() - MAX_HOPS_IN_PATH)).to_string(),
+                ),
+        );
+    }
+    if route_broken {
         // 断点画成危险色节点：链路到此处为止，不是「直达目标」。
-        row = row.child(arrow()).child(
+        route = route.child(arrow()).child(
             div()
                 .flex_shrink_0()
                 .v_flex()
@@ -203,30 +174,18 @@ pub(crate) fn network_tab_ui<H: 'static>(
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.colors.danger)
-                // 自带底面：断链文案是 danger 色，压在本页 muted 底色上暗色只有 3.06:1；
-                // 放到 `background` 上 4.61:1 达标，也让断点卡从路径里“凸”出来。
                 .bg(theme.colors.background)
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.colors.danger)
-                        .child(if route_missing {
-                            tr("引用的档案不存在")
-                        } else {
-                            tr("档案无法生效")
-                        }),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
                         .child(tr("链路在此中断")),
                 ),
         );
     }
-    row = row.child(arrow()).child(endpoint(
+    route = route.child(arrow()).child(endpoint(
         tr("目标数据库"),
-        if tls_on || state.ssl_enabled.get() {
+        if tls_on {
             Some(tr("TLS 已启用").to_string())
         } else {
             None
@@ -241,196 +200,400 @@ pub(crate) fn network_tab_ui<H: 'static>(
         .child(
             div()
                 .text_xs()
-                .text_color(if path_broken {
+                .text_color(if route_broken {
                     theme.colors.warning
                 } else {
                     theme.colors.muted_foreground
                 })
                 .child(summary),
         )
-        .child(row);
-    if selected_name.is_some() {
+        .child(route);
+    if disabled_count > 0 {
         path_body = path_body.child(
             div()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("来自网络档案，此处只读；要改去编辑档案")),
+                .child(
+                    tr_dyn(&format!(
+                        "{disabled_count} 行已停用：档案不动，只是这条连接不走它"
+                    ))
+                    .to_string(),
+                ),
         );
     }
-
-    // ---- ② 网络档案：引用器 + 摘要 ----
-    let digest_row = |label: &'static str, value: String| -> Div {
+    path_body = path_body.child(
         div()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(
+                tr_dyn(&format!(
+                    "路线由 {} 条启用引用按顺序派生（共 {} 行），改引用即改路线；此处只读",
+                    enabled_count,
+                    rows.len()
+                ))
+                .to_string(),
+            ),
+    );
+
+    // ---- ② 网络节点：有序引用行 + 工具入口 ----
+    let tools = div()
+        .h_flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .child(
+            div()
+                .flex_1()
+                .min_w(rems(0.))
+                .child(ref_field_ui(
+                    RefField {
+                        items: Rc::new(network_ref_entries(&state.network_list.borrow())),
+                        filter: Rc::clone(&state.network_ref_kind),
+                        // 行模型是「追加」而不是「替换」：始终不高亮已有选中。
+                        selected: None,
+                        selected_name: None,
+                        labels: RefModalLabels::network(),
+                        placeholder: "＋ 引用已有节点",
+                        disabled: false,
+                        on_pick: {
+                            let state = Rc::clone(state);
+                            let shared = Rc::clone(&shared_click);
+                            Rc::new(move |id: Option<String>, window, cx| {
+                                state.apply_network_ref_pick(
+                                    id.as_deref().unwrap_or(""),
+                                    &shared,
+                                    window,
+                                    cx,
+                                );
+                            })
+                        },
+                        on_new: {
+                            let shared = Rc::clone(&shared_click);
+                            Rc::new(move |window, app| {
+                                shared.show_config_center(ManagerKind::Network, window, app);
+                            })
+                        },
+                    },
+                    cx,
+                )),
+        )
+        .child({
+            let shared = Rc::clone(&shared_click);
+            Button::new("net-manage-archives")
+                .secondary()
+                .with_size(Size::XSmall)
+                .label(tr("管理网络档案"))
+                .tooltip(tr("在配置中心新建 / 编辑全局网络档案"))
+                .on_click(move |_, window, app| {
+                    shared.show_config_center(ManagerKind::Network, window, app);
+                })
+        });
+
+    let mut node_body = div()
+        .v_flex()
+        .gap(rems(GAP_SM))
+        .w_full()
+        .child(tools);
+
+    if rows.is_empty() {
+        node_body = node_body.child(hint_line(
+            theme,
+            "未引用 = 直连；需要跳板 / 代理 / 多跳，先「管理网络档案」新建，再回来引用。",
+        ));
+    }
+
+    for (ix, row) in rows.iter().enumerate() {
+        let id = row.id.clone();
+        let is_chain = row.is_chain();
+        let expanded = state.net_row_expanded(&id);
+        let kind_chip = row
+            .route
+            .as_ref()
+            .map(|r| r.kind_label)
+            .unwrap_or("缺失");
+
+        let hop_summary = match (row.route.as_ref(), row.enabled) {
+            (None, _) => tr("档案已不存在").to_string(),
+            (Some(r), _) if r.error.is_some() => tr("配置无法解析").to_string(),
+            (Some(_), false) => tr("已停用").to_string(),
+            (Some(r), true) if r.hops.is_empty() => r.exit_text.clone(),
+            (Some(r), true) if r.hops.len() == 1 => format!("{} · {}", r.hops[0].kind, r.hops[0].target),
+            (Some(r), true) => {
+                let kinds: Vec<&str> = r.hops.iter().map(|h| h.kind).collect();
+                format!("{} 跳 · {}", r.hops.len(), kinds.join(" → "))
+            }
+        };
+
+        let mut actions = div()
             .h_flex()
-            .items_start()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new(format!("net-row-up-{id}"))
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .label("↑")
+                    .tooltip(tr("上移一位"))
+                    .disabled(ix == 0)
+                    .on_click({
+                        let state = Rc::clone(state);
+                        let shared = Rc::clone(&shared_click);
+                        let id = id.clone();
+                        move |_, _, app| {
+                            state.move_network_ref(&id, -1, &shared, app);
+                        }
+                    }),
+            )
+            .child(
+                Button::new(format!("net-row-down-{id}"))
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .label("↓")
+                    .tooltip(tr("下移一位"))
+                    .disabled(ix + 1 >= rows.len())
+                    .on_click({
+                        let state = Rc::clone(state);
+                        let shared = Rc::clone(&shared_click);
+                        let id = id.clone();
+                        move |_, _, app| {
+                            state.move_network_ref(&id, 1, &shared, app);
+                        }
+                    }),
+            )
+            .child(
+                Button::new(format!("net-row-del-{id}"))
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .label(tr("移除"))
+                    .tooltip(tr("从这条连接移除引用（不删档案）"))
+                    .on_click({
+                        let state = Rc::clone(state);
+                        let shared = Rc::clone(&shared_click);
+                        let id = id.clone();
+                        move |_, _, app| {
+                            state.remove_network_ref(&id, &shared, app);
+                        }
+                    }),
+            );
+        if is_chain {
+            actions = actions.child(
+                Button::new(format!("net-row-fold-{id}"))
+                    .ghost()
+                    .with_size(Size::XSmall)
+                    .label(if expanded { tr("收起") } else { tr("展开") })
+                    .on_click({
+                        let state = Rc::clone(state);
+                        let shared = Rc::clone(&shared_click);
+                        let id = id.clone();
+                        move |_, _, app| {
+                            state.toggle_net_row(&id, &shared, app);
+                        }
+                    }),
+            );
+        }
+
+        let mut head = div()
+            .h_flex()
+            .items_center()
             .gap_2()
+            .w_full()
             .child(
                 div()
-                    .w(rems(crate::ui::DIALOG_LABEL_COLUMN_WIDTH))
+                    .flex_shrink_0()
+                    .w(rems(1.5))
+                    .h(rems(1.5))
+                    .rounded(theme.radius)
+                    .bg(theme.colors.muted)
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .text_center()
+                    .child((ix + 1).to_string()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_1()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .text_xs()
+                    .text_color(theme.colors.foreground)
+                    .child(kind_chip),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(rems(9.))
+                    .text_ellipsis()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(row.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(rems(0.))
+                    .text_ellipsis()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(if row.route.as_ref().is_some_and(|r| r.error.is_some()) {
+                        theme.colors.danger
+                    } else {
+                        theme.colors.muted_foreground
+                    })
+                    .child(hop_summary),
+            )
+            .child(
+                div()
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
-                    .child(tr(label)),
+                    .child(tr("连接级")),
+            )
+            .child(
+                Switch::new(format!("net-row-on-{id}"))
+                    .checked(row.enabled)
+                    .with_size(Size::Small)
+                    .accessibility_label(if row.enabled {
+                        tr("停用这一行")
+                    } else {
+                        tr("启用这一行")
+                    })
+                    .on_change({
+                        let state = Rc::clone(state);
+                        let shared = Rc::clone(&shared_click);
+                        let id = id.clone();
+                        move |checked: &bool, _, app| {
+                            state.set_network_ref_enabled(&id, *checked, &shared, app);
+                        }
+                    }),
+            )
+            .child(actions);
+        if !row.enabled {
+            head = head.opacity(0.55);
+        }
+
+        let mut body = div()
+            .v_flex()
+            .gap_2()
+            .w_full()
+            .p_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.background)
+            .child(head);
+
+        if expanded {
+            if let Some(r) = row.route.as_ref().filter(|r| r.error.is_none()) {
+                let mut hops_ui = div().v_flex().gap_1().w_full().pl(rems(3.5));
+                for (hi, hop) in r.hops.iter().enumerate() {
+                    hops_ui = hops_ui.child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(rems(2.5))
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child(format!("{}.{}", ix + 1, hi + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1()
+                                    .rounded(theme.radius)
+                                    .bg(theme.colors.muted)
+                                    .text_xs()
+                                    .child(hop.kind),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(rems(0.))
+                                    .text_ellipsis()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_xs()
+                                    .child(hop.target.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(theme.colors.info)
+                                    .child(hop.auth.clone()),
+                            ),
+                    );
+                }
+                body = body.child(hops_ui);
+            }
+            body = body.child(
+                div()
+                    .pl(rems(3.5))
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(tr("来自档案，只读；要改连接信息进配置中心编辑那条档案")),
+            );
+        }
+
+        node_body = node_body.child(body);
+    }
+
+    // TLS 跳：不改路由，固定在末尾（连接级开关仍绑「常规 › 连接安全」）。
+    let tls_color = if tls_on {
+        theme.colors.info
+    } else {
+        theme.colors.muted_foreground
+    };
+    node_body = node_body.child(
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .p_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.background)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(rems(1.5))
+                    .h(rems(1.5))
+                    .rounded(theme.radius)
+                    .bg(theme.colors.muted)
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .text_center()
+                    .child("—"),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_1()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .text_xs()
+                    .child("TLS"),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w(rems(0.))
                     .text_xs()
-                    .child(value),
-            )
-    };
-    let mut archive_body = div()
-        .v_flex()
-        .gap(rems(GAP_SM))
-        .w_full()
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(tr("引用档案")),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(rems(0.))
-                        .child(ref_field_ui(
-                            RefField {
-                                items: Rc::new(network_ref_entries(&state.network_list.borrow())),
-                                filter: Rc::clone(&state.network_ref_kind),
-                                selected: selected_id.clone(),
-                                selected_name: selected_name
-                                    .as_ref()
-                                    .map(|n| n.to_string()),
-                                labels: RefModalLabels::network(),
-                                placeholder: "不引用（直连）",
-                                disabled: false,
-                                on_pick: {
-                                    let state = Rc::clone(state);
-                                    let shared = Rc::clone(&shared_click);
-                                    Rc::new(move |id: Option<String>, window, cx| {
-                                        state.apply_network_ref_pick(
-                                            id.as_deref().unwrap_or(""),
-                                            &shared,
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                },
-                                on_new: {
-                                    let shared = Rc::clone(&shared_click);
-                                    Rc::new(move |window, app| {
-                                        shared.show_config_center(
-                                            ManagerKind::Network,
-                                            window,
-                                            app,
-                                        );
-                                    })
-                                },
-                            },
-                            cx,
-                        )),
-                ),
-        );
-    // 档案存在（无论配置能否解析）都给「编辑此档案」：解析失败正是要去改的时候。
-    let edit_archive_btn = || -> Option<Div> {
-        if !matches!(
-            (selected_name.as_ref(), route.as_ref()),
-            (Some(_), Some(_))
-        ) {
-            return None;
-        }
-        let shared = shared_click.clone();
-        let archive = selected_name.clone().unwrap_or_default();
-        Some(
-            div().h_flex().items_center().gap_2().child(
-                Button::new("net-edit-archive")
-                    .secondary()
-                    .with_size(Size::XSmall)
-                    .label(tr("编辑此档案"))
-                    // 深链：打开配置中心并直接展开这条档案的编辑表单
-                    // （宿主没接深链时退化为只切域，见 host trait 默认实现）。
-                    .tooltip(tr("在配置中心打开这条档案"))
-                    .on_click(move |_, window, app| {
-                        shared.show_config_center_at(ManagerKind::Network, &archive, window, app);
+                    .text_color(tls_color)
+                    .child(if tls_on {
+                        tr("端点加密（不改路由）· 固定在末尾 · 由档案或「连接安全」启用").to_string()
+                    } else {
+                        tr("端点加密（不改路由）· 未启用（在 常规 › 连接安全 配置）").to_string()
                     }),
             ),
-        )
-    };
-    match (selected_name.as_ref(), route.as_ref()) {
-        (Some(_), Some(r)) => {
-            if let Some(e) = r.error.as_ref() {
-                archive_body = archive_body.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.danger)
-                        .child(
-                            tr_dyn(&format!(
-                                "档案配置无法解析，连接会失败：{}（请编辑档案修正）",
-                                e
-                            ))
-                            .to_string(),
-                        ),
-                );
-            } else {
-                let auth = r
-                    .hops
-                    .iter()
-                    .find(|h| !h.auth.is_empty())
-                    .map(|h| h.auth.clone())
-                    .unwrap_or_else(|| tr("—").to_string());
-                archive_body = archive_body
-                    .child(digest_row("类型", r.kind_label.to_string()))
-                    .child(digest_row("隧道出口", r.exit_text.clone()))
-                    .child(digest_row("认证来源", auth))
-                    .child(digest_row("更新时间", r.updated_at.clone()));
-                // 「被引用 N 处」（原型 #netCardRefs）：计数在 `refresh_meta` 按 id 批量取好。
-                if let Some(n) = net_ref_count.filter(|n| *n > 0) {
-                    archive_body = archive_body.child(digest_row("被引用", format!("{n} 处")));
-                }
-            }
-        }
-        (Some(_), None) => {
-            archive_body = archive_body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.danger)
-                    .child(tr("引用的档案已不存在（目录里查不到）；请重新选择，或改直连")),
-            );
-        }
-        (None, _) => {
-            archive_body = archive_body.child(hint_line(
-                theme,
-                "未引用 = 直连；需要跳板 / 代理 / 多跳，请在「管理网络档案」新建后再回来引用。",
-            ));
-        }
-    }
-    if let Some(btn) = edit_archive_btn() {
-        archive_body = archive_body.child(btn);
-    }
-
-    // ---- ③ TLS 归属（一行只读，不做第二个编辑入口） ----
-    let (tls_text, tls_color) = if tls_on {
-        (
-            tr("TLS：由引用的网络档案启用；常规 › 连接安全 的设置在此让位"),
-            theme.colors.info,
-        )
-    } else if state.ssl_enabled.get() {
-        (
-            tr("TLS：本连接内联配置（来自 常规 › 连接安全）"),
-            theme.colors.info,
-        )
-    } else {
-        (
-            tr("TLS：未启用（可在 常规 › 连接安全 里配置）"),
-            theme.colors.muted_foreground,
-        )
-    };
+    );
 
     div()
         .v_flex()
@@ -443,11 +606,11 @@ pub(crate) fn network_tab_ui<H: 'static>(
             path_body.into_any_element(),
         ))
         .child(make_section(
-            "net-archive",
+            "net-order",
             lucide("icons/folders.svg"),
             theme.colors.muted_foreground,
-            tr("网络档案"),
-            archive_body.into_any_element(),
+            tr("网络节点"),
+            node_body.into_any_element(),
         ))
         .child(
             div()
@@ -456,7 +619,11 @@ pub(crate) fn network_tab_ui<H: 'static>(
                 .gap_2()
                 .px_1()
                 .child(lucide("icons/lock.svg"))
-                .child(div().text_xs().text_color(tls_color).child(tls_text)),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(tr("行是「对已保存档案的引用」，增删改序只影响这条连接，不改档案本身")),
+                ),
         )
 }
-

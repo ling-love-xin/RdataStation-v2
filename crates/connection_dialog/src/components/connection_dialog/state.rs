@@ -81,7 +81,11 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 有序网络引用的权威副本（决策 #136）：回读整段 JSON 存这里，
             // 单值下拉只呈现首行；保存 / 快照以这里为准（见 `snapshot_form_from`）。
             network_refs: Rc::new(RefCell::new(Vec::new())),
-            network_route: Rc::new(RefCell::new(None)),
+            // 引用行的展开视图（每个 `node_id` 一份 `NetRouteView`）；render 只读缓存，
+            // 解析在 `refresh_network_rows` 里做一次。
+            network_rows: Rc::new(RefCell::new(Vec::new())),
+            // 哪些多跳链行处于展开态（纯 UI 偏好，不落库、不进快照）。
+            net_expanded: Rc::new(RefCell::new(Vec::new())),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
             auth_ref_counts: Rc::new(RefCell::new(Default::default())),
@@ -290,8 +294,8 @@ impl<H: 'static> ConnectionDialogState<H> {
                 self.network_ref.update(cx, |s, cx| {
                     s.set_items(SearchableVec::new(names), window, cx)
                 });
-                // 目录刷新后重算出口路径（引用可能指向新建 / 改过的档案）。
-                self.refresh_network_route(cx);
+                // 目录刷新后重算引用行视图（引用可能指向新建 / 改过的档案）。
+                self.refresh_network_rows(cx);
             }
             if let Ok(list) = envs {
                 let names: Vec<SharedString> = list
@@ -649,26 +653,74 @@ impl<H: 'static> ConnectionDialogState<H> {
         }
     }
 
-    /// 重新计算「网络档案」的出口路径视图（目录刷新 / 引用变化时调用）。
+    /// 某个引用行是否展开（多跳链才有意义；纯 UI 态）。
+    pub(crate) fn net_row_expanded(&self, id: &str) -> bool {
+        self.net_expanded.borrow().iter().any(|s| s == id)
+    }
+
+    /// 重新计算「每个引用行」的展开视图（目录刷新 / 引用增删改序时调用）。
     ///
     /// 解析在状态里做一次：《render 是纯读路径》，不能在 render 里读 JSON。
-    pub(crate) fn refresh_network_route(&self, cx: &App) {
-        let name = self.network_ref.read(cx).selected_value().cloned();
-        let route = name.as_ref().and_then(|n| {
-            let list = self.network_list.borrow();
-            let cfg = list
-                .iter()
-                .find(|c| c.name.as_deref() == Some(n.as_str()))?;
-            let auth_name = cfg.auth_config_id.as_deref().and_then(|id| {
-                self.auth_list
-                    .borrow()
-                    .iter()
-                    .find(|a| a.id == id)
-                    .and_then(|a| a.name.clone())
-            });
-            Some(network_route_view(cfg, auth_name.as_deref()))
+    /// 列表接口的 `config` 已脱敏（置空），所以按名称走 `network_config_detail_by_name`
+    /// 取**这一条**的明文——只对当前引用的几行查，不整目录解密。
+    pub(crate) fn refresh_network_rows(&self, _cx: &App) {
+        let refs = self.network_refs.borrow().clone();
+        if refs.is_empty() {
+            self.network_rows.borrow_mut().clear();
+            return;
+        }
+        let Some(rt) = crate::services::rt::runtime() else {
+            return;
+        };
+        let Ok(service) = DataSourceService::global() else {
+            return;
+        };
+        let list = self.network_list.borrow().clone();
+        let auth_list = self.auth_list.borrow().clone();
+        let rows = rt.block_on(async {
+            let mut out = Vec::with_capacity(refs.len());
+            for r in &refs {
+                let cfg = list.iter().find(|c| c.id == r.id).cloned();
+                let route = match cfg {
+                    None => None,
+                    Some(c) => {
+                        let detail = match c.name.as_deref() {
+                            Some(name) => {
+                                service.network_config_detail_by_name(name).await.ok().flatten()
+                            }
+                            None => None,
+                        };
+                        let full = match detail {
+                            Some((network_type, config)) => NetworkConfig {
+                                network_type,
+                                config,
+                                ..c
+                            },
+                            // 档案在目录里但读不到明文（旧表未迁移 / 读失败）：如实显示失败态。
+                            None => NetworkConfig {
+                                config: String::new(),
+                                ..c
+                            },
+                        };
+                        let auth_name = full.auth_config_id.as_deref().and_then(|id| {
+                            auth_list
+                                .iter()
+                                .find(|a| a.id == id)
+                                .and_then(|a| a.name.clone())
+                        });
+                        Some(network_route_view(&full, auth_name.as_deref()))
+                    }
+                };
+                out.push(NetRowView {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    enabled: r.enabled,
+                    route,
+                });
+            }
+            out
         });
-        *self.network_route.borrow_mut() = route;
+        *self.network_rows.borrow_mut() = rows;
     }
 
     /// 单列大纲分组是否已折叠（缺省 = 展开；纯 UI 偏好，不落库）。
@@ -1271,9 +1323,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                 self.network_ref.update(cx, |s, cx| {
                     s.set_selected_value(&SharedString::from(first), window, cx)
                 });
-                // 回读后重算出口路径（目录已在 refresh_meta 就绪）。
-                self.refresh_network_route(cx);
             }
+            // 回读后重算每个引用行的展开视图（目录已在 refresh_meta 就绪）。
+            self.refresh_network_rows(cx);
         }
         if let Some(eid) = &ds.environment_id {
             if let Some(e) = self.env_list.borrow().iter().find(|e| &e.id == eid) {

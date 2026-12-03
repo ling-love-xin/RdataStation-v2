@@ -192,7 +192,9 @@ impl<H: 'static> ConnectionDialogState<H> {
             .resolve_driver(&driver_value)
             .map(|d| d.id)
             .unwrap_or_default();
-        let network_refs = self.network_refs_authoritative(cx);
+        // 决策 #136：`network_refs` 是有序引用的唯一权威，快照直接取副本，
+        // 不再与单值下拉做「首行对齐」（版式已是行列表，下拉只当选择器用）。
+        let network_refs = self.network_refs.borrow().clone();
         ConnectionDraft {
             name: self.name.read(cx).value().to_string(),
             saved_id: None,
@@ -259,50 +261,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                 .cloned()
                 .map(|v| v.to_string()),
         }
-    }
-
-    /// 下拉（单值）与权威副本（[`ConnectionDialogState::network_refs`]）→ 保序引用行。
-    ///
-    /// `network_refs` 是保序多行结构，而本版 UI 只有单值下拉（版式迁移在后续刀）：
-    /// 下拉值与副本首行一致时原样返回整段（顺序 / 启用位不丢）；
-    /// 一旦用户在下拉里换了档案（或清空），副本整体替换为「该档案单行」/空。
-    ///
-    /// [`ConnectionDialogState::network_refs`]: crate::components::connection_dialog::ConnectionDialogState::network_refs
-    fn network_refs_authoritative(&self, cx: &App) -> Vec<DraftNetRef> {
-        let selected = self
-            .network_ref
-            .read(cx)
-            .selected_value()
-            .cloned()
-            .map(|v| v.to_string())
-            .filter(|n| !n.is_empty());
-        let mut current = self.network_refs.borrow_mut();
-        if !current.is_empty()
-            && selected.as_deref() == current.first().map(|r| r.name.as_str())
-        {
-            return current.clone();
-        }
-        let next = match selected {
-            Some(name) => {
-                // 目录里查不到（未加载 / 已被删）→ id 留空，保存时按空行剔除，
-                // 不把「名字」当 id 写进库。
-                let id = self
-                    .network_list
-                    .borrow()
-                    .iter()
-                    .find(|c| c.name.as_deref() == Some(name.as_str()))
-                    .map(|c| c.id.clone())
-                    .unwrap_or_default();
-                vec![DraftNetRef {
-                    id,
-                    name,
-                    enabled: true,
-                }]
-            }
-            None => Vec::new(),
-        };
-        *current = next.clone();
-        next
     }
 
     /// 暂存列表「光标位条目」的显示视图：显示名 / 类型徽标来源 / 脏标记。

@@ -510,10 +510,12 @@ pub struct ConnectionDialogState<H: 'static> {
     pub network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
     /// 网络引用模态的类型 chips 当前筛选（同 `auth_ref_kind`）。
     pub network_ref_kind: Rc<RefCell<Option<String>>>,
-    /// 有序网络引用的权威副本（决策 #136）：回读整段存这里，单值下拉只呈现首行。
+    /// 有序网络引用的权威副本（决策 #136）：回读整段存这里，UI 行列表按它排序 / 增删。
     pub(crate) network_refs: Rc<RefCell<Vec<DraftNetRef>>>,
-    /// 当前引用档案的「出口路径」视图（JSON 在状态里解析一次，render 只读）。
-    pub(crate) network_route: Rc<RefCell<Option<NetRouteView>>>,
+    /// 每个引用行的展开视图（JSON 在状态里解析一次，render 只读）。
+    pub(crate) network_rows: Rc<RefCell<Vec<NetRowView>>>,
+    /// 多跳链行的展开态（纯 UI，不落库）。
+    pub(crate) net_expanded: Rc<RefCell<Vec<String>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,
     pub network_list: Rc<RefCell<Vec<NetworkConfig>>>,
     /// 「被引用 N 处」计数缓存（档案 id → 引用处数）：与目录同一批在 `refresh_meta` 里取齐，

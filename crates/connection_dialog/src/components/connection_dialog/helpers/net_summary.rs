@@ -165,6 +165,54 @@ pub(crate) fn network_route_view(cfg: &NetworkConfig, auth_name: Option<&str>) -
     }
 }
 
+/// 一条引用行的视图：`network_refs` 里一行 = 一个档案展开后的跳序列。
+///
+/// `route = None` 表示目录里查不到这个 `node_id`（档案已删 / 尚未加载），
+/// 界面必须画成断链，不能当直连。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NetRowView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub route: Option<NetRouteView>,
+}
+
+impl NetRowView {
+    /// 本行是否为多跳链（决定能不能展开子行）。
+    pub(crate) fn is_chain(&self) -> bool {
+        self.route.as_ref().is_some_and(|r| r.hops.len() > 1)
+    }
+}
+
+/// 启用行按顺序拼出的整条链：`(hops, 是否带 TLS, 断链原因)`。
+///
+/// 断链（缺档案 / 配置解析失败）不吞掉：返回第一条原因，路径区画断点。
+pub(crate) fn net_rows_chain(rows: &[NetRowView]) -> (Vec<NetHopView>, bool, Option<String>) {
+    let mut hops = Vec::new();
+    let mut tls = false;
+    let mut error: Option<String> = None;
+    for row in rows.iter().filter(|r| r.enabled) {
+        match row.route.as_ref() {
+            None => {
+                error.get_or_insert_with(|| {
+                    tr_dyn(&format!("引用的节点「{}」已不存在", row.name)).to_string()
+                });
+            }
+            Some(r) => {
+                if let Some(e) = r.error.as_ref() {
+                    error.get_or_insert_with(|| {
+                        tr_dyn(&format!("节点「{}」无法解析：{}", row.name, e)).to_string()
+                    });
+                    continue;
+                }
+                tls |= r.tls;
+                hops.extend(r.hops.iter().cloned());
+            }
+        }
+    }
+    (hops, tls, error)
+}
+
 /// 档案的「隧道出口」摘要（长什么样由类型决定，不是档案名）。
 pub(crate) fn network_exit_text(cfg: &NetworkConfig) -> String {
     let lower = cfg.network_type.trim().to_ascii_lowercase();

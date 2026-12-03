@@ -101,10 +101,10 @@ impl<H: 'static> ConnectionDialogState<H> {
         shared.dialog_redraw(cx);
     }
 
-    /// 网络档案引用确认（与 `apply_auth_ref_pick` 同构）。
+    /// 网络档案引用确认：**追加一行**（有序 `network_refs` 是唯一权威）。
     ///
-    /// 数据载体仍是 `network_ref`（存档案**名**，保存 / 回读 / 路径预览都读它）；
-    /// 点「不引用（直连）」（值 = 空串）则清空引用。
+    /// 「+ 引用已有节点」与行内「更换」都走这里；已引用的节点不重复追加，只重新启用。
+    /// 空 id（弹窗里选了「不引用」）在行模型下没有意义——忽略，不清空已有行。
     pub fn apply_network_ref_pick(
         self: &Rc<Self>,
         id: &str,
@@ -112,20 +112,116 @@ impl<H: 'static> ConnectionDialogState<H> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let name = if id.is_empty() {
-            None
-        } else {
-            self.network_list
-                .borrow()
-                .iter()
-                .find(|n| n.id == id)
-                .and_then(|n| n.name.clone())
-        };
-        set_select_value(&self.network_ref, name.as_deref().unwrap_or(""), window, cx);
-        // 换引用 → 重算「被引用 N 处」（网络档案摘要行用）。
+        let _ = window;
+        self.add_network_ref(id, shared, cx);
+    }
+
+    /// 展开 / 收起一个多跳链行（纯 UI 态，不触发保存脏标记）。
+    pub fn toggle_net_row(
+        self: &Rc<Self>,
+        id: &str,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        {
+            let mut list = self.net_expanded.borrow_mut();
+            match list.iter().position(|s| s == id) {
+                Some(pos) => {
+                    list.remove(pos);
+                }
+                None => list.push(id.to_string()),
+            }
+        }
+        shared.dialog_redraw(cx);
+    }
+
+    /// 追加一条引用行（已在列表里 → 只置启用，不改变顺序）。
+    pub fn add_network_ref(
+        self: &Rc<Self>,
+        id: &str,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        if id.trim().is_empty() {
+            shared.dialog_redraw(cx);
+            return;
+        }
+        let name = self
+            .network_list
+            .borrow()
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.name.clone())
+            .unwrap_or_default();
+        {
+            let mut refs = self.network_refs.borrow_mut();
+            match refs.iter_mut().find(|r| r.id == id) {
+                Some(r) => {
+                    r.enabled = true;
+                    if !name.is_empty() {
+                        r.name = name;
+                    }
+                }
+                None => refs.push(DraftNetRef {
+                    id: id.to_string(),
+                    name,
+                    enabled: true,
+                }),
+            }
+        }
         self.refresh_ref_count(ReferenceField::NetworkConfig, id, cx);
-        // 引用变了 → 出口路径跟着重算（解析在状态里，render 只读缓存）。
-        self.refresh_network_route(cx);
+        self.refresh_network_rows(cx);
+        shared.dialog_redraw(cx);
+    }
+
+    /// 上移 / 下移一行（`delta = -1 / +1`，与相邻行交换；越界不动）。
+    pub fn move_network_ref(
+        self: &Rc<Self>,
+        id: &str,
+        delta: isize,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        {
+            let mut refs = self.network_refs.borrow_mut();
+            if let Some(ix) = refs.iter().position(|r| r.id == id) {
+                let to = ix as isize + delta;
+                if to >= 0 && (to as usize) < refs.len() {
+                    refs.swap(ix, to as usize);
+                }
+            }
+        }
+        self.refresh_network_rows(cx);
+        shared.dialog_redraw(cx);
+    }
+
+    /// 连接级启用开关（档案不动，只是这条连接不走它）。
+    pub fn set_network_ref_enabled(
+        self: &Rc<Self>,
+        id: &str,
+        enabled: bool,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        {
+            let mut refs = self.network_refs.borrow_mut();
+            if let Some(r) = refs.iter_mut().find(|r| r.id == id) {
+                r.enabled = enabled;
+            }
+        }
+        self.refresh_network_rows(cx);
+        shared.dialog_redraw(cx);
+    }
+
+    /// 移除引用（不删档案）。
+    pub fn remove_network_ref(
+        self: &Rc<Self>,
+        id: &str,
+        shared: &Rc<dyn ConnectionDialogHost>,
+        cx: &mut App,
+    ) {
+        self.network_refs.borrow_mut().retain(|r| r.id != id);
+        self.refresh_network_rows(cx);
         shared.dialog_redraw(cx);
     }
 
