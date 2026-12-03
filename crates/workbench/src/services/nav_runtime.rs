@@ -16,7 +16,7 @@ use connection::model::DataSource;
 use engine::connection_manager::ConnectionType;
 
 use crate::services::connection_service::{
-    ConnectRequest, ConnectionService, resolve_network_method_with_project,
+    ConnectRequest, ConnectionService, resolve_network_method_from_refs,
 };
 use crate::services::data_source_service::DataSourceService;
 
@@ -91,8 +91,8 @@ pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), St
     // 此前恒为 None：对话框里配好的跳板机 / 代理在连接时被静默忽略（审计 #20）。
     // 这里是纯本地 sqlite 解析（快），可留在主线程。
     let network_method = rt
-        .block_on(resolve_network_method_with_project(
-            ds.network_config_id.as_deref(),
+        .block_on(resolve_network_method_from_refs(
+            ds.network_refs.as_deref(),
             project_path,
         ))
         .map_err(|e| e.to_string())?;
@@ -178,7 +178,7 @@ pub fn build_connect_request(
         auth_config_id: ds.auth_config_id.clone(),
         auth_method: ds.auth_method.clone(),
         network_config_id: ds.network_config_id.clone(),
-        network_refs: None,
+        network_refs: ds.network_refs.clone(),
         driver_properties: ds.driver_properties.clone(),
         advanced_options: ds.advanced_options.clone(),
         options: ds.options.clone(),

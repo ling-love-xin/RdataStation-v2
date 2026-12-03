@@ -161,6 +161,9 @@ impl ProjectNetworkSshSource {
 
 impl SshConfigSource for ProjectNetworkSshSource {
     fn resolve(&self, ssh_connection_id: &str) -> Result<SshConfig, String> {
+        // 注意：这里的入参是**单个 SSH 档案 id**（插件侧 `HostSshTunnel` 契约按档案
+        // 要 SSH 配置），不是连接的 `network_refs` 有序串——所以有意继续走单值解析，
+        // 不接 `resolve_network_method_from_refs`（决策 #136 只改「连接 → 链」的入口）。
         // 调用发生在 `spawn_blocking` 线程（见 plugin `runtime.rs` 模块头），
         // 这里用构造时保存的 Handle 驱动 async 档案解析是合法姿势。
         let method = self

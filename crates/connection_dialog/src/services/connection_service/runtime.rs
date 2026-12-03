@@ -12,7 +12,7 @@ use engine::persistence::connection_store::{self, RecentConnectionInput};
 use engine::persistence::global_db::{GlobalConnectionSaveInput, GlobalDatabaseManager};
 use shared::error::{ConnectionError, CoreError};
 
-use super::network::resolve_network_method_with_project;
+use super::network::resolve_network_method_from_refs;
 
 /// 保存全局连接输入参数
 pub struct SaveGlobalConnectionInput<'a> {
@@ -364,14 +364,9 @@ impl ConnectionService {
             tracing::info!(conn_id = %conn_id, auth_id = ?auth_config_id, "认证档案凭据已注入 URL");
         }
 
-        // 引用了网络档案但入口没解析出连接方式（档案被删 / 类型未知 / 内容非法）：
-        // 拒绝静默直连（A2）——用户以为走隧道，实际会把数据库端暴露到公网链路上。
-        if network_config_id.is_some() && network_method.is_none() {
-            return Err(CoreError::from(format!(
-                "引用的网络配置无法解析（{}）：请在「网络」Tab 重新选择，或检查档案类型与内容",
-                network_config_id.as_deref().unwrap_or("")
-            )));
-        }
+        // 决策 #136：网络链路的可用性由解析入口保证——`resolve_network_method_from_refs`
+        // 对「节点缺失 / 类型未知 / 空链」返回 `Err`，调用方在建连前就失败；
+        // 这里 `network_method = None` 只表示「无启用行（直连）」，不再按旧单值列拦截。
 
         // 应用网络连接方式（SSH 隧道 / SSL / 代理；协议链执行在 connection::chain）
         //
@@ -897,8 +892,11 @@ impl ConnectionService {
         let mut network_method: Option<ConnectionMethod> = None;
         // 隧道改写后证书该认的名字（探测路径与真实连接同一口径）
         let mut server_name: Option<String> = None;
-        if let Some(net_id) = input.network_config_id {
-            match resolve_network_method_with_project(Some(net_id), input.project_path).await {
+        // 决策 #136：只认有序 `network_refs`；为空即直连（不回退旧单值列，不做兼容）。
+        // 全部行停用 → `Ok(None)` = 直连（用户明确关掉了每一跳）；节点不可用 → `Err`，
+        // 不拿直连结果冒充「档案已生效」（A2 严格模式）。
+        if let Some(refs) = input.network_refs.filter(|r| !r.trim().is_empty()) {
+            match resolve_network_method_from_refs(Some(refs), input.project_path).await {
                 Ok(Some(method)) => {
                     let probe_id = format!("probe-{}", input.name);
                     let ssl_driver = Self::ssl_vocabulary_driver(input.db_type);
@@ -937,13 +935,8 @@ impl ConnectionService {
                     }
                     network_method = Some(method);
                 }
-                // 引用了档案但解析不出连接方式（已删 / 类型未知 / 内容非法）：
-                // 直接失败，不拿直连结果冒充“档案已生效”（A2 严格模式）
-                Ok(None) => {
-                    return Err(CoreError::from(format!(
-                        "引用的网络配置无法解析（{net_id}）：请检查档案类型与内容"
-                    )));
-                }
+                // 所有行都停用 → 直连（不是错误）。
+                Ok(None) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -1462,18 +1455,21 @@ mod tests {
         assert!(unknown.is_none());
     }
 
-    /// A2：引用了网络档案但入口未解析出连接方式（档案被删 / 类型未知）→ 拒绝静默直连。
+    /// 决策 #136：旧单值 `network_config_id` 不再参与可用性校验（不做兼容）。
     ///
-    /// 不建隧道、不碰数据库：错误必须在进入 `apply_network_method` 之前就产生。
+    /// 只带旧单值列、`network_refs = None` 的连接按「无引用 = 直连」处理：
+    /// 它会走到真实连接阶段并因端口不可达失败，但**不会**再返回旧 A2 的
+    /// 「网络配置无法解析」——那条拦截已随单值链路一并移除。
     #[tokio::test]
-    async fn referenced_network_profile_without_method_is_rejected() {
+    async fn legacy_single_network_id_is_no_longer_hard_gated() {
         let manager = Arc::new(ConnectionManager::new());
         let service = ConnectionService::new(manager);
         let req = ConnectRequest {
             conn_id: None,
             db_type: "mysql".into(),
-            url: "mysql://h:3306/db".into(),
-            name: Some("a2_guard".into()),
+            // 端口 1：立即拒绝，不等 DNS / 超时
+            url: "mysql://127.0.0.1:1/db".into(),
+            name: Some("legacy_single_id".into()),
             connection_type: ConnectionType::Global,
             project_path: None,
             description: None,
@@ -1481,7 +1477,6 @@ mod tests {
             environment_id: None,
             auth_config_id: None,
             auth_method: None,
-            // 引用了档案，但 network_method 为 None（入口解析失败）
             network_config_id: Some("G_net_missing".into()),
             network_refs: None,
             driver_properties: None,
@@ -1498,8 +1493,11 @@ mod tests {
             .connect_with_type(req)
             .await
             .err()
-            .expect("引用了网络档案却没有连接方式时必须失败");
-        assert!(err.to_string().contains("网络配置无法解析"), "{err}");
+            .expect("端口 1 必然连不上");
+        assert!(
+            !err.to_string().contains("网络配置无法解析"),
+            "旧单值列不应再触发 A2 拦截：{err}"
+        );
     }
 
     #[test]
