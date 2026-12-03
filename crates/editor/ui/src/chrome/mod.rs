@@ -24,8 +24,8 @@ pub mod mode_picker;
 pub mod sql_lineage_graph;
 pub mod sql_panel;
 pub mod status_bar;
-pub mod status_menu;
 pub mod status_pickers;
+pub mod status_popup;
 pub mod template_picker;
 pub mod toolbar;
 pub mod toolbar_customize;
@@ -62,6 +62,17 @@ pub const STATUS_BAR_HEIGHT: f32 = 1.5;
 
 /// 工具栏与正文之间的分隔线粗细（物理 1px，不随字号缩放；与 `workbench_shell::ui::HAIRLINE` 同值）
 pub const CHROME_BORDER: Pixels = px(1.);
+
+/// 状态栏「详情型」浮层（锚在原按钮上向上开的面板）的统一宽度（22rem = 352px @16px 基准）
+///
+/// 状态栏的详情浮层只有一类（文件信息 / 转到行列 / 选区详情，见 `panel/view/status_panels.rs`），
+/// 宽度必须由同一常量给。走 `rems()` 与全仓尺寸口径一致（`Sheet` 组件默认是物理 `px(350.)`，
+/// 那是固定像素、不随界面字号缩放——本仓不用它，理由见 `chrome/status_popup.rs` 文件头）。
+/// 数值取 22rem：事实表最长的值（`尚未落盘（未命名草稿）` / `Ln 3, Col 8`）在 16px 基准下
+/// 一行放得下，再窄会把标签列（本仓取 6rem = 96px）挤成折行。
+///
+/// 口径文档：`docs/architecture/ui/status-bar-popups.md`（状态栏弹层的唯一形态与自检清单）。
+pub const STATUS_POPUP_WIDTH: f32 = 22.0;
 
 /// 列血缘图折线 / 箭头的描边粗细（物理 1.5px，不随字号缩放）
 ///

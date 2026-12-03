@@ -699,3 +699,41 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 环境记录（**本轮把共享 target 的病根治了，但只在本机、未改仓库配置**）：共享 `CARGO_TARGET_DIR` 下有并行会话反复构建，症状固定为"源码明明有、编出来却没有"（本轮先后撞 `FileFormat` / `Newline::ALL` / `Encoding::ALL` / `InputBaseState::position_for_offset` 不存在）。查明 `Cargo.toml` 的 `[patch.crates-io]` 指向**各工作树各自的** `vendor/gpui-component` / `vendor/gpui-base`（`vendor/` 下是真实目录，非 junction），两棵工作树在同一 target 下对同名包交替重建才互相踩；`cargo clean -p` 按包名清、跨来源生效，是放大器。处置：本轮改为**不设 `CARGO_TARGET_DIR`**、用工作树自带 `wt-tb2\target` 从零重建（gpui 栈首编 7m08s，app gateway 6m30s），此后全部结果稳定复现。**仓库里 `[patch]` 与文档都不用改**；但任何共享 `CARGO_TARGET_DIR` 的会话仍会互相污染，建议多工作树并行时一律用各自 target（代价是磁盘与首编时间）。
 
 边界 / 未做：① 语言列表仍**无 VSCode 式搜索 / 过滤框**，只按展示名排序；② 语言全集受编译 feature 限制（本构建只有 json/python/sql 三档 grammar），未开 `tree-sitter-languages` 全家桶（体积与编译时间代价未评估）；③ 缩进只做了"形式 / 宽度 / 检测 / 转换"，VSCode 的 `detectIndentation`（打开文件时自动套用检测结果、以及 `trimAutoWhitespace`）没有接——检测是手动触发且不改写正文；④ `Reopen with Encoding` 遇脏文档是**直接拒绝 + 提示**，没有"是否丢弃改动"的二次确认窗（用户尚未裁决要不要）；⑤ 三张 sheet 与五个锚定菜单**未在真机点验**（headless 点不开锚定层），当前二进制 `target\debug\rds-app.exe` 只含刀 10/11；⑥ `DocMeta` 的 `encoding` / `newline` 仍未由打开 / 保存链路写入 sidecar（`editor_model::doc::Doc` 已定义、adapter 已写）。
+
+### 12.13 状态栏弹层收成一种形态：锚在原按钮上向上弹（2026-12-03）
+
+**用户裁决**（原话）：「对第三条：你理解错了，我的意思 状态栏的按钮弹出统一使用sheet 在原按钮上向上弹出 不要做两种」。
+
+上一节按「详情走右侧 `Sheet` 抽屉 / 选项走锚定菜单」做成两套，被这句话否决：用户要的是**位置与形态唯一**——不管里面装的是"选一项"还是"看一组数"，都必须从被点的那个按钮向上展开。本节记的是纠正过程。
+
+**① 能力核查（`vendor/` 源码，非推测）：`Sheet` 做不到"锚按钮"**
+
+- `vendor/gpui-component/src/sheet.rs`：字段只有 `placement / size / resizable / overlay / overlay_closable / on_close / title / footer / style / children`，渲染时按 `Placement::{Top,Right,Bottom,Left}` 分别钉 `top_0()` / `right_0()` / `bottom_0()` / `left_0()`，默认尺寸 `DefiniteSize::Absolute(px(350.))`。**没有 anchor / offset**——只能贴窗口四边。
+- 能锚在控件上向上开的是 `Popover`：`Anchor::BottomLeft` → `trigger.origin - point(px(0.), offset)`（`vendor/gpui-base/src/popup.rs:128`）。菜单 `dropdown_menu_with_anchor` 内部也只是 `Popover::new(..).appearance(false).overlay_closable(false).anchor(..).content(PopupMenu)`（`vendor/gpui-component/src/menu/dropdown_menu.rs:86-135`）。
+- 表面样式同源：`PopupMenu` 容器取 `popover_style(cx)`（`vendor/gpui-component/src/menu/popup_menu.rs:1619`），与 `Popover::appearance(true)` 的内容层同一套底色 / 边框 / 圆角 / 阴影——所以"菜单"和"面板"在视觉上本来就是同一个壳。
+- 结论：**「统一用 Sheet」与「锚在原按钮向上弹」互斥**，取后者（位置），不取组件名。
+
+**② 代码落点（本仓 `crates/editor/ui`）**
+
+- `chrome/status_menu.rs` → **`chrome/status_popup.rs`**（`git mv` + 整文件重写）：`STATUS_MENU_ANCHOR` → **`STATUS_POPUP_ANCHOR = Anchor::BottomLeft`**；新增 `pub enum StatusPopup { FileInfo, Goto, Selection }`（三格互斥）；`trigger(...)` / `item(...)` 原样保留（选项型）；新增 **`panel_trigger(id, label, tooltip, open, on_open_change, content)`**（受控 `Popover`：`.anchor(STATUS_POPUP_ANCHOR).open(open).on_open_change(..).overlay_closable(true)`）与 **`facts_panel(title, subtitle, rows, cx)`**（标题 + 说明 + `DescriptionList::new().columns(1).bordered(true).label_width(rems(6.))`，宽 `STATUS_POPUP_WIDTH`）。
+- `panel/view/status_dialogs.rs` → **`panel/view/status_panels.rs`**（`git mv` + 整文件重写）：删掉全部 `open_*_sheet` / `window.open_sheet`；改为 `status_popup()`（测试读口）、`goto_form()`、`file_info_rows()`、`selection_rows()`、`set_status_popup(kind, open, ..)`（唯一开合入口；open 置 `Some(kind)`、Goto 时 `rebuild_goto_form`；close 只在"关的正是自己"时清空）、`rebuild_goto_form`（`InputState` 预填 `行:列` + `window.focus`）、`apply_goto`（逻辑不变）。`GotoForm` 的取消 / 转到都经 `set_status_popup(Goto, false, ..)` 收起；失败仍写 `form.error` 就地显示。
+- `panel/view/mod.rs`：`mod status_panels;`；新增 `status_popup: Option<StatusPopup>` 与 `goto_form: Option<Entity<GotoForm>>` 两字段（`new()` 里 `None`）。**同时删掉了一行转发的 `fn status_bar(..) -> StatusBar { self.status_bar_parts(..) }`**：加上这两处字段后本文件 1209 行撞上门禁 ⑦ 的 1200 硬拦，而该函数只是 `render` 里一次的纯转发（唯一调用点），直接调用 `self.status_bar_parts(..)` 更省一行且不丢信息（原注释移到调用点）。
+- `chrome/mod.rs`：`pub mod status_popup;`；`STATUS_SHEET_WIDTH` → **`STATUS_POPUP_WIDTH`**（仍 22.0）。
+- `panel/view/status.rs`：三支改 `status_popup::panel_trigger(id, text, tooltip, self.status_popup == Some(kind), popup_toggle(entity, kind), content)`；`segment_button` 整体换成 `popup_toggle(view, kind)`（`downgrade()` + `weak.update(.. set_status_popup(kind, open, ..))`）；删掉 `Button` / `ButtonVariants` 导入。
+- 三个 picker（`language_picker` / `dialect_picker` / `status_pickers`）模块名同步。
+- `tests/status_dialogs.rs` → **`tests/status_panels.rs`**：`each_status_segment_opens_its_sheet`（断言 `has_active_sheet`）→ **`each_status_segment_opens_its_popup`**；断言换成视图自己的状态位（点一次 `Some(kind)`、再点一次 `None`），选区段另测。理由：浮层内容挂在锚定层上，无头下拿不到内容元素的 `debug_bounds`（同 `tests/status_menu.rs`），能钉住的是"触发器真的画进状态栏 + 点击真的把状态翻过去"。
+- 口径文档 `docs/architecture/ui/status-bar-popups.md` 整体重写为"只有一种形态"，并写进 `Sheet` 无 anchor 的源码依据。
+
+**③ 验证**
+
+- `tools/editor-gates.ps1` → **8/8 PASS，221 个 `.rs`**（首次 6/8→7/8 的经过：⑦ 报 `panel/view/mod.rs` 1209 行 > 1200 硬拦，按上条删转发修好）。
+- `cargo check -p rds-editor-ui --lib -j 1` → **`Finished`，0 error / 0 warning**。过程记准确：前四次崩在 `Checking windows v0.62.2`（`memory allocation of 2359312 bytes failed` + `0xc0000409`；总内存 15.79 GB、提交上限 32.55 GB、编译期已提交 30.9 GB，余量 1.5–2.5 GB），**第五次越过 `windows` crate 并报了 1 个真错误**：`status_popup.rs:141` 的 `.v_flex()` → `E0599 no method named v_flex`（`StyledExt` 不在作用域）。按编译器提示补 `use gpui_kit::base::StyledExt as _;`（与 `panel/view/status_panels.rs` 同一写法），同时清掉两条 unused import 警告（`panel/view/mod.rs` 的 `Theme`——删掉 `fn status_bar` 转发后已无用户；`panel/view/status.rs` 的 `Sizable as _`）。第二次 check 干净通过（5.25 s）。日志：`.rds/tmp/check_popup_lib2.err.txt`（报错原文）、`check_popup_lib3.err.txt`（通过）。
+- `cargo test -p rds-editor-ui -j 1 --no-fail-fast` → **29 目标 / 274 passed / 0 failed**（与四刀合入时基线一致；`.rds/tmp/test_editor_ui_popup.txt`）。本次新增的接线断言 `each_status_segment_opens_its_popup` 通过：点 `editor-file-info` / `editor-goto` 各一次 → 视图 `status_popup()` 分别为 `Some(FileInfo)` / `Some(Goto)`，再点一次回落 `None`（同一时刻不留第二层）；造选区后点 `editor-selection` → `Some(Selection)`。
+- `cargo build -p rds-app -j 1` → 成功，`target\debug\rds-app.exe` 177,195,008 B（2026-12-03 19:22:39），即当前二进制已含本刀。
+
+**④ 未做 / 下一步**
+
+- 八处入口（三张详情浮层 + 五个锚定菜单）**未真机点验**：无头下锚定层内容拿不到 `debug_bounds`，能自动钉住的只有"点击把开合状态翻过去"这一层（已进测试）。浮层是否真贴按钮、是否真向上、22rem 是否合适，需手点 `rds-app.exe` 确认。
+- 三张详情互斥、点外部 / `Esc` 收起、`GotoForm` 的焦点三次点击链路（开 → 输入 → 转到后收起）只有源码推断，未实测。
+- `DescriptionList` 的行高与 22rem 宽度的实际观感未核（只读了 API，没看渲染）。
+

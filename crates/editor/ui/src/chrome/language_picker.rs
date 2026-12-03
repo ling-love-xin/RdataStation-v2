@@ -10,13 +10,13 @@
 // 与 tree-sitter 的关系: `gpui-kit` 的 `Language::all()` 是**编译期特性**决定的语法全集
 // （本构建 = text / json / python / sql，见 `Cargo.lock`），而注册表是产品侧的档案全集。
 // 两者必须同口径——`missing_tree_sitter_profiles()` 就是这条不变式的探针，
-// 谁打开一个新 grammar 而忘了加档案，`tests/status_menu.rs` 会红。
+// 谁打开一个新 grammar 而忘了加档案，`tests/status_popup.rs` 会红。
 
 use editor_model::ids::LangId;
 use editor_model::lang::registry::{self, LangRegistry};
 use gpui_kit::*;
 
-use crate::chrome::status_menu;
+use crate::chrome::status_popup;
 use crate::panel::EditorView;
 
 /// 语言段的展示顺序：纯文本固定第一（VSCode 的 "Plain Text" 同样在首位），其余按展示名排序。
@@ -54,12 +54,12 @@ pub fn render(current: LangId, entity: Entity<EditorView>) -> AnyElement {
         .get(current)
         .map(|profile| profile.label.to_string())
         .unwrap_or_else(|| current.as_str().to_string());
-    status_menu::trigger("editor-language", label, "切换语言", move |menu, _window, _cx| {
+    status_popup::trigger("editor-language", label, "切换语言", move |menu, _window, _cx| {
         let mut menu = menu.label("语言");
         for profile in language_entries() {
             let id = profile.id;
             let target = entity.clone();
-            menu = menu.item(status_menu::item(
+            menu = menu.item(status_popup::item(
                 profile.label,
                 id == current,
                 move |_, _window, cx| {

@@ -1,0 +1,212 @@
+// 责任: 状态栏三张「详情型」浮层的内容与开合状态——文件信息 / 转到行列 / 选区详情。
+//
+// 边界: 内容模型在 `crate::dialogs::{file_info, position, selection}`（纯函数、可单测），
+// 本文件只做「取当前事实 → 交面板」与「转到」的输入实体 / 校验 / 落点；不改文档元数据、不碰宿主通道。
+//
+// 形态（状态栏弹层只有一种；口径见 `docs/architecture/ui/status-bar-popups.md`）:
+//   三格都锚在原按钮上、向上开，外壳统一走 `crate::chrome::status_popup::panel_trigger`
+//   （`STATUS_POPUP_ANCHOR = Anchor::BottomLeft`），与五个选项菜单同一个锚、同一个开合语义。
+//   曾经走过右侧 `Sheet` 抽屉，已撤回：`Sheet` 只能贴窗口四边、没有 anchor，
+//   做不到「从原按钮向上弹」，用户明确要求不要两种形态（`chrome/status_popup.rs` 文件头有源码依据）。
+//
+// 为什么详情不做居中 `Dialog`: 状态栏那几格是「看一眼 / 改一下就走」的轻交互，
+// 居中弹窗会打断阅读、还把正文整个压暗。
+//
+// 为什么与 `status.rs` 分开放: 主装配文件受门禁 ⑦ 规模线约束，三张面板的内容与「转到」的表单
+// 又是三段互不相干的一次性逻辑，塞回去会把「逐段摆位」这条主线挤出视野。
+//
+// 纪律:
+//   - 浮层内容闭包每帧重跑，`InputState` 只能在开合回调（`set_status_popup`）里建；
+//   - 错误的落点在本层自己这一格（`GotoForm::error`），不弹全局通知（通知是宿主的全局设施，
+//     面板只转发事实，见 `panel/view/mod.rs` 的边界）；
+//   - 同一时刻只开一个浮层：`status_popup` 是唯一权威。
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::EditorView;
+use crate::chrome::status_bar::{CursorSpot, SelectionStat};
+use crate::chrome::status_popup::StatusPopup;
+use crate::chrome::STATUS_POPUP_WIDTH;
+use crate::dialogs::{file_info, position, selection};
+
+impl EditorView {
+    /// 当前打开的状态栏浮层（同一时刻只有一个；测试读口与互斥判定共用这一份事实）
+    pub fn status_popup(&self) -> Option<StatusPopup> {
+        self.status_popup
+    }
+
+    /// 「转到行列」浮层的内容实体（开合回调里建好，内容闭包每帧只取这份克隆）
+    pub(crate) fn goto_form(&self) -> Option<Entity<GotoForm>> {
+        self.goto_form.clone()
+    }
+
+    /// 文件信息三段事实：磁盘大小 / 内存字节数 / 总行数（三个数各自现取，开关不改事实）。
+    pub(crate) fn file_info_rows(&self, cx: &App) -> Vec<(&'static str, String)> {
+        file_info::Info {
+            disk_bytes: self.panel.doc().disk_bytes(),
+            memory_bytes: self.body.read(cx).text_len(cx),
+            total_lines: self.body.read(cx).total_lines(cx),
+        }
+        .rows()
+    }
+
+    /// 选区详情事实：起止行列 + 行数 / 字符数 / 最长一行（文案是 `SelectionStat` 的折行）。
+    ///
+    /// 没有选区时状态栏根本不摆这一段，所以这里拿不到就返回 `None`（不弹空面板）。
+    pub(crate) fn selection_rows(&self, cx: &App) -> Option<Vec<(&'static str, String)>> {
+        // 事实从正文现取（状态栏那一格的文案是给「一眼看」的摘要，详情要结构化数值）
+        let summary = self.body.read(cx).selection_summary(cx)?;
+        let stat = SelectionStat {
+            start: CursorSpot {
+                line: (summary.start_line as u32).saturating_add(1),
+                column: (summary.start_col as u32).saturating_add(1),
+            },
+            end: CursorSpot {
+                line: (summary.end_line as u32).saturating_add(1),
+                column: (summary.end_col as u32).saturating_add(1),
+            },
+            lines: summary.lines,
+            longest_line_chars: summary.longest_line_chars,
+            chars: summary.chars,
+        };
+        Some(selection::rows(&stat))
+    }
+
+    /// 开 / 关一格浮层——三张面板的**唯一**开合入口（组件侧 `open` 由本函数的字段驱动）。
+    ///
+    /// 打开某格会先关掉别格（`status_popup` 只留一个值）；打开「转到行列」时重建输入实体，
+    /// 这样每次点开都是当拍的光标位置（不是上次残留的半截输入）。
+    pub(crate) fn set_status_popup(
+        &mut self,
+        kind: StatusPopup,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if open {
+            self.status_popup = Some(kind);
+            if kind == StatusPopup::Goto {
+                self.rebuild_goto_form(window, cx);
+            }
+        } else if self.status_popup == Some(kind) {
+            self.status_popup = None;
+        }
+        cx.notify();
+    }
+
+    /// 建「转到行列」的输入实体：预填当前光标（`行:列`，1 起），并把焦点落到输入框。
+    ///
+    /// 焦点顺序：`Popover` 打开时先把焦点交给浮层自身（`vendor/gpui-base/src/popover.rs:119-127`，
+    /// 在 `on_open_change` 回调**之前**），所以回调里再 `window.focus(输入框)` 才抢得回来。
+    fn rebuild_goto_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let total_lines = self.body.read(&*cx).total_lines(&*cx);
+        let (line, column) = self.cursor_position(&*cx);
+        let initial = format!("{}:{}", line.saturating_add(1), column.saturating_add(1));
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(initial, window, cx);
+            state
+        });
+        let focus = input.read(&*cx).focus_handle(&*cx);
+        let target = cx.entity();
+        self.goto_form = Some(cx.new(|_| GotoForm {
+            input,
+            error: None,
+            total_lines,
+            target,
+        }));
+        window.focus(&focus, cx);
+    }
+
+    /// 「转到」的唯一入口：解析 → 落到光标；表单里的按钮与测试都走这一条（不写第二份换算）。
+    ///
+    /// 返回 `Ok` 时落点已交给内核；`Err` 是可以直接显示给用户的原因（不弹全局通知）。
+    pub fn apply_goto(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<position::Goto, String> {
+        let total = self.body.read(cx).total_lines(cx);
+        let goto = position::Goto::parse(text, total).map_err(|problem| problem.message())?;
+        self.reveal(
+            goto.line.saturating_sub(1),
+            goto.column.saturating_sub(1),
+            window,
+            cx,
+        );
+        Ok(goto)
+    }
+}
+
+/// 「转到行列」表单：输入框 + 校验失败原因 + 两个按钮（跨帧状态只有 `error` 一格）。
+///
+/// 尺寸与只读面板同宽（`STATUS_POPUP_WIDTH`），高度随内容；不摆标题——状态栏那格文案
+/// （`editor-goto`）点了还挂在触发按钮上，浮层里再写一遍「转到行列」是同一句话说两次。
+pub(crate) struct GotoForm {
+    input: Entity<InputState>,
+    error: Option<String>,
+    total_lines: u64,
+    /// 落点交回哪个面板（`reveal` 需要 `&mut Window`，只有点击回调里有）
+    target: Entity<EditorView>,
+}
+
+impl Render for GotoForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().colors.muted_foreground;
+        let danger = cx.theme().colors.danger;
+        let hint = if self.total_lines > 0 {
+            format!("输入行号或「行:列」，当前文档 {} 行", self.total_lines)
+        } else {
+            "输入行号或「行:列」".to_string()
+        };
+        let cancel = Button::new("editor-goto-cancel")
+            .with_variant(ButtonVariant::Ghost)
+            .small()
+            .label("取消")
+            .on_click(cx.listener(|form, _, window, cx| {
+                let target = form.target.clone();
+                target.update(cx, |view, view_cx| {
+                    view.set_status_popup(StatusPopup::Goto, false, window, view_cx);
+                });
+            }));
+        let go = Button::new("editor-goto-go")
+            .with_variant(ButtonVariant::Primary)
+            .small()
+            .label("转到")
+            .on_click(cx.listener(|form, _, window, cx| {
+                let text = form.input.read(&*cx).value().to_string();
+                let target = form.target.clone();
+                let result =
+                    target.update(cx, |view, view_cx| view.apply_goto(&text, window, view_cx));
+                match result {
+                    // 落点成功就收起来：这一格是「改一下就走」，留着挡住正文没有意义
+                    Ok(_) => {
+                        target.update(cx, |view, view_cx| {
+                            view.set_status_popup(StatusPopup::Goto, false, window, view_cx);
+                        });
+                    }
+                    Err(message) => {
+                        form.error = Some(message);
+                        cx.notify();
+                    }
+                }
+            }));
+        div()
+            .id("editor-goto-panel")
+            .v_flex()
+            .gap_2()
+            .w(rems(STATUS_POPUP_WIDTH))
+            .child(div().text_xs().text_color(muted).child(hint))
+            .child(Input::new(&self.input))
+            .when_some(self.error.clone(), |this, message| {
+                this.child(div().text_xs().text_color(danger).child(message))
+            })
+            .child(div().h_flex().justify_end().gap_2().child(cancel).child(go))
+    }
+}

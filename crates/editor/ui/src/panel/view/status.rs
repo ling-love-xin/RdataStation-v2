@@ -9,15 +9,15 @@
 // 拆出本文件只为给 `panel::view` 的 `render()` 让出规模上限（门禁 ⑦：>1200 行硬拦），职责不变。
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{Icon, Sizable as _, Theme};
+use gpui_kit::component::{Icon, Theme};
 use gpui_kit::*;
 
 use super::EditorView;
 use crate::chrome::dialect_picker;
 use crate::chrome::language_picker;
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
+use crate::chrome::status_popup::{self, StatusPopup};
 use crate::chrome::STATUS_BAR_HEIGHT;
 
 impl EditorView {
@@ -224,30 +224,58 @@ impl EditorView {
                 }
                 Some(status_bar::SegmentAction::FileInfo) => {
                     // 外层只摆磁盘大小，点开才是三项事实（磁盘 / 内存字节数 / 总行数）
-                    row = row.child(segment_button(
+                    let target = entity.clone();
+                    row = row.child(status_popup::panel_trigger(
                         "editor-file-info",
                         segment.text.clone(),
                         "文件信息（磁盘大小 / 字节数 / 总行数）",
-                        entity.clone(),
-                        EditorView::open_file_info_sheet,
+                        self.status_popup == Some(StatusPopup::FileInfo),
+                        popup_toggle(entity.clone(), StatusPopup::FileInfo),
+                        move |_window, cx| {
+                            let view = target.read(&*cx);
+                            status_popup::facts_panel(
+                                "文件信息",
+                                "磁盘 / 内存 / 行数，取当前文档与磁盘快照",
+                                &view.file_info_rows(&*cx),
+                                &*cx,
+                            )
+                        },
                     ));
                 }
                 Some(status_bar::SegmentAction::GotoPosition) => {
-                    row = row.child(segment_button(
+                    let target = entity.clone();
+                    row = row.child(status_popup::panel_trigger(
                         "editor-goto",
                         segment.text.clone(),
                         "转到行列（输入行号或「行:列」）",
-                        entity.clone(),
-                        EditorView::open_goto_sheet,
+                        self.status_popup == Some(StatusPopup::Goto),
+                        popup_toggle(entity.clone(), StatusPopup::Goto),
+                        move |_window, cx| match target.read(&*cx).goto_form() {
+                            Some(form) => form.into_any_element(),
+                            // 开合回调先建实体、内容闭包后跑；都拿不到说明这一帧还没建好，
+                            // 摆空壳而不是崩（下一帧就有内容）
+                            None => div().into_any_element(),
+                        },
                     ));
                 }
                 Some(status_bar::SegmentAction::SelectionStat) => {
-                    row = row.child(segment_button(
+                    let target = entity.clone();
+                    row = row.child(status_popup::panel_trigger(
                         "editor-selection",
                         segment.text.clone(),
                         "选区详情（起止行列 / 行数 / 字符数）",
-                        entity.clone(),
-                        EditorView::open_selection_sheet,
+                        self.status_popup == Some(StatusPopup::Selection),
+                        popup_toggle(entity.clone(), StatusPopup::Selection),
+                        move |_window, cx| match target.read(&*cx).selection_rows(&*cx) {
+                            Some(rows) => status_popup::facts_panel(
+                                "选区详情",
+                                "起止位置按 1 计，字符数不含行尾",
+                                &rows,
+                                &*cx,
+                            ),
+                            // 选区在这一拍被取消：摆空壳，状态栏下一次重绘就不摆这一段了
+                            None => div().into_any_element(),
+                        },
                     ));
                 }
                 // 编码 / 不可见字符两段的弹层随后一刀接上；在此之前按纯文字摆，
@@ -300,27 +328,22 @@ impl EditorView {
     }
 }
 
-/// 状态栏数据段的点击入口：文案仍是模型给的那一格（不另拼动词），点击开详情弹层
+/// 详情浮层的开合回写：把组件报的新状态落回视图那一份 `Option<StatusPopup>`。
 ///
-/// 只用于"点开看详情"的三段（文件信息 / 转到行列 / 选区统计）：这三段的事实都已在模型里，
-/// 弹层只是把同一份事实铺开或接一个输入框，不改变状态栏文案本身。
-fn segment_button(
-    id: &'static str,
-    label: String,
-    tooltip: &'static str,
-    target: Entity<EditorView>,
-    open: fn(&EditorView, &mut Window, &mut Context<EditorView>),
-) -> AnyElement {
-    Button::new(id)
-        .ghost()
-        .xsmall()
-        .label(label)
-        .tooltip(tooltip)
-        .debug_selector(move || id.to_string())
-        .on_click(move |_, window, cx| {
-            target.update(cx, |view, view_cx| open(view, window, view_cx));
+/// 三格共用这一条：`kind` 是这一格的身份，`open=false` 只在「关的正是自己」时才清空
+/// （否则打开 B 时的 `false` 回调会顺手把刚打开的 A 抹掉）。
+fn popup_toggle(
+    view: Entity<EditorView>,
+    kind: StatusPopup,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let weak = view.downgrade();
+    move |open, window, cx| {
+        let open = *open;
+        weak.update(cx, |view, cx| {
+            view.set_status_popup(kind, open, window, cx);
         })
-        .into_any_element()
+        .ok();
+    }
 }
 
 /// 色调 → 主题色（不造色：`Tone` 五档一一对应主题字段）

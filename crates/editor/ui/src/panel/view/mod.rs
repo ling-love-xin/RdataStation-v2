@@ -29,8 +29,7 @@ use gpui_kit::component::alert::Alert;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::body::{edit_commands, EditorBody, Refusal, Route, TextAction, ViewAction, BodyEvent};
@@ -54,8 +53,8 @@ mod toolbar_chrome;
 /// 1197 行，同理由拆出
 mod dialect;
 
-/// 状态栏三段详情弹层（文件信息 / 转到行列 / 选区详情）——刀 10 的数据面接上交互后拆出
-mod status_dialogs;
+/// 状态栏三张详情浮层（文件信息 / 转到行列 / 选区详情）的内容与开合——刀 10 的数据面接上交互后拆出
+mod status_panels;
 
 /// 缩进的两条"转换"动作（从内容检测 / 换成空格 / 换成制表符）——刀 13 接 VSCode 口径后拆出
 mod indent;
@@ -201,6 +200,13 @@ pub struct EditorView {
     /// 选择器可列的全部方言（宿主把 `SqlDialect::ALL` + `community()` 折好注入：
     /// 前 18 项可点、后 12 项置灰；本层不生成、不排序）
     dialects: Vec<DialectChoice>,
+    /// 状态栏当前打开的详情浮层（三格互斥；`None` = 都关）。
+    ///
+    /// 这是三张面板开合状态的**唯一权威**：组件侧的 `open` 由它算出来，
+    /// 回调只回写这一格（`panel/view/status_panels.rs::set_status_popup`）。
+    status_popup: Option<crate::chrome::status_popup::StatusPopup>,
+    /// 「转到行列」的输入实体（每次打开重建：预填当拍光标，不残留上次输入）
+    goto_form: Option<Entity<status_panels::GotoForm>>,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -246,6 +252,8 @@ impl EditorView {
             template_picker_open: false,
             dialect: None,
             dialects: Vec::new(),
+            status_popup: None,
+            goto_form: None,
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
@@ -1023,18 +1031,6 @@ impl EditorView {
             });
         })
     }
-
-    /// 状态栏三段（左 / 中 / 右）摆成 `StatusBar`；装配（`status()`）与逐段渲染都在 `status.rs`，
-    /// 本文件只负责把它挂进布局
-    fn status_bar(
-        &self,
-        status: &crate::chrome::status_bar::StatusBarModel,
-        theme: &Theme,
-        entity: Entity<Self>,
-        cx: &App,
-    ) -> StatusBar {
-        self.status_bar_parts(status, theme, entity, cx)
-    }
 }
 
 impl Render for EditorView {
@@ -1052,7 +1048,8 @@ impl Render for EditorView {
         let theme = cx.theme();
         let entity = cx.entity();
 
-        let bar = self.status_bar(&status, theme, entity.clone(), cx);
+        // 状态栏三段（左 / 中 / 右）由 `status.rs` 装配成 `StatusBar`，这里只把它挂进布局
+        let bar = self.status_bar_parts(&status, theme, entity.clone(), cx);
 
         // 正文外壳：分析模式下正文外面套一个单元卡（"单元 1" + 当前语言档名）。
         //

@@ -7,7 +7,7 @@
 
 use gpui_kit::*;
 
-use crate::chrome::status_menu;
+use crate::chrome::status_popup;
 use crate::panel::EditorView;
 
 /// 一个方言条目（宿主把 `SqlDialect::ALL` + `community()` 折成这份不带类型的形状）
@@ -36,7 +36,7 @@ pub fn render(
         .map(|choice| choice.label.clone())
         .unwrap_or_else(|| "标准 SQL".to_string());
     let current_slug = current.as_ref().map(|choice| choice.slug.clone());
-    status_menu::trigger("editor-dialect", label, "切换方言", move |menu, _window, _cx| {
+    status_popup::trigger("editor-dialect", label, "切换方言", move |menu, _window, _cx| {
         let mut menu = menu.label("方言");
         // 先可选、后置灰：宿主已经把两段按这个顺序拼好，这里在"第一项不可选"处插一条节标题
         let mut shown_unavailable = false;
@@ -50,7 +50,7 @@ pub fn render(
             if choice.selectable {
                 let target = entity.clone();
                 let picked = choice.clone();
-                menu = menu.item(status_menu::item(
+                menu = menu.item(status_popup::item(
                     choice.label.clone(),
                     is_current,
                     move |_, window, cx| {

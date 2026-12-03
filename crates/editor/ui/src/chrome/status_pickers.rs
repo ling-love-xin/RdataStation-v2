@@ -12,13 +12,13 @@
 //   - 编码段同 VSCode 的两条动作——重开 = 按该编码重新解码磁盘内容（脏文档由宿主拒绝），
 //     保存 = 按该编码写回当前路径；两条都改宿主 `Doc::format`，不改内存正文。
 //
-// 弹层的锚与骨架统一走 [`crate::chrome::status_menu`]（从按钮处向上开，不各写一套）。
+// 弹层的锚与骨架统一走 [`crate::chrome::status_popup`]（从按钮处向上开，不各写一套）。
 
 use editor_model::doc::{Encoding, FileFormat, Newline};
 use editor_model::indent::IndentRules;
 use gpui_kit::*;
 
-use crate::chrome::status_menu;
+use crate::chrome::status_popup;
 use crate::panel::EditorView;
 
 /// 缩进宽度候选（VSCode 同款四档；顺序即展示顺序）
@@ -27,11 +27,11 @@ pub const INDENT_SIZES: &[usize] = &[2, 4, 6, 8];
 /// 状态栏行尾段：`LF` / `CRLF` 按钮 → 候选菜单（当前项打勾）
 pub fn render_newline(current: Option<Newline>, entity: Entity<EditorView>) -> AnyElement {
     let label = current.unwrap_or_default().label();
-    status_menu::trigger("editor-newline", label, "选择行尾序列", move |menu, _window, _cx| {
+    status_popup::trigger("editor-newline", label, "选择行尾序列", move |menu, _window, _cx| {
         let mut menu = menu.label("行尾序列");
         for newline in Newline::ALL {
             let target = entity.clone();
-            menu = menu.item(status_menu::item(
+            menu = menu.item(status_popup::item(
                 newline.label(),
                 current == Some(newline),
                 move |_, window, cx| {
@@ -48,11 +48,11 @@ pub fn render_newline(current: Option<Newline>, entity: Entity<EditorView>) -> A
 /// 状态栏缩进段：`Spaces: N` / `Tab` 按钮 → VSCode 式四件事（形式 / 宽度 / 检测 / 转换）
 pub fn render_indent(current: IndentRules, entity: Entity<EditorView>) -> AnyElement {
     let label = indent_label(current);
-    status_menu::trigger("editor-indent", label, "选择缩进", move |menu, _window, _cx| {
+    status_popup::trigger("editor-indent", label, "选择缩进", move |menu, _window, _cx| {
         let mut menu = menu.label("缩进形式");
         for (text, hard_tabs) in [("空格缩进", false), ("制表符缩进", true)] {
             let target = entity.clone();
-            menu = menu.item(status_menu::item(
+            menu = menu.item(status_popup::item(
                 text,
                 current.hard_tabs() == hard_tabs,
                 move |_, _window, cx| {
@@ -69,7 +69,7 @@ pub fn render_indent(current: IndentRules, entity: Entity<EditorView>) -> AnyEle
         for size in INDENT_SIZES {
             let target = entity.clone();
             let size = *size;
-            menu = menu.item(status_menu::item(
+            menu = menu.item(status_popup::item(
                 size.to_string(),
                 current.tab_size() == size,
                 move |_, _window, cx| {
@@ -84,13 +84,13 @@ pub fn render_indent(current: IndentRules, entity: Entity<EditorView>) -> AnyEle
 
         menu = menu.separator().label("转换");
         let detect = entity.clone();
-        menu = menu.item(status_menu::item("从内容检测缩进", false, move |_, _window, cx| {
+        menu = menu.item(status_popup::item("从内容检测缩进", false, move |_, _window, cx| {
             detect.update(cx, |view, view_cx| {
                 view.detect_indent(view_cx);
             });
         }));
         let to_spaces = entity.clone();
-        menu = menu.item(status_menu::item(
+        menu = menu.item(status_popup::item(
             "将缩进转换为空格",
             !current.hard_tabs(),
             move |_, window, cx| {
@@ -100,7 +100,7 @@ pub fn render_indent(current: IndentRules, entity: Entity<EditorView>) -> AnyEle
             },
         ));
         let to_tabs = entity.clone();
-        menu.item(status_menu::item(
+        menu.item(status_popup::item(
             "将缩进转换为制表符",
             current.hard_tabs(),
             move |_, window, cx| {
@@ -119,7 +119,7 @@ pub fn render_indent(current: IndentRules, entity: Entity<EditorView>) -> AnyEle
 /// 打勾，只是"现在用的是哪档"的标记，不代表点了它就会重开（同编码重开等价于照磁盘重载，宿主自己判）。
 pub fn render_encoding(format: Option<FileFormat>, entity: Entity<EditorView>) -> AnyElement {
     let current = format.unwrap_or_default().encoding;
-    status_menu::trigger(
+    status_popup::trigger(
         "editor-encoding",
         current.label(),
         "编码：用其他编码重新打开 / 以其他编码保存",
@@ -127,7 +127,7 @@ pub fn render_encoding(format: Option<FileFormat>, entity: Entity<EditorView>) -
             let mut menu = menu.label("用其他编码重新打开");
             for encoding in Encoding::ALL {
                 let target = entity.clone();
-                menu = menu.item(status_menu::item(
+                menu = menu.item(status_popup::item(
                     encoding.label(),
                     current == encoding,
                     move |_, window, cx| {
@@ -140,7 +140,7 @@ pub fn render_encoding(format: Option<FileFormat>, entity: Entity<EditorView>) -
             menu = menu.separator().label("以其他编码保存");
             for encoding in Encoding::ALL {
                 let target = entity.clone();
-                menu = menu.item(status_menu::item(encoding.label(), false, move |_, window, cx| {
+                menu = menu.item(status_popup::item(encoding.label(), false, move |_, window, cx| {
                     target.update(cx, |view, view_cx| {
                         view.request_save_encoding(encoding, window, view_cx);
                     });

@@ -1,6 +1,6 @@
-// 责任: 状态栏三段详情（文件信息 / 转到行列 / 选区详情）的内容模型与窗口级接线断言。
+// 责任: 状态栏三张详情浮层（文件信息 / 转到行列 / 选区详情）的内容模型与窗口级接线断言。
 //!
-//! 内容模型三类各自可单测（解析 / 排版），窗口级只钉"点了真的开窗"与"转到真的落光标"——
+//! 内容模型三类各自可单测（解析 / 排版），窗口级只钉"点了真的开面板"与"转到真的落光标"——
 //! 前者挡住"按钮画出来但没接事件"，后者挡住"解析对、换算错"。
 //!
 //! 纪律同 `panel_view.rs`：`#[gpui_kit::test]` 下**不通配导入**，实体访问包在 `cx.update` 里。
@@ -15,15 +15,16 @@ use editor_model::lang::registry::{SQL, SQL_PROFILE};
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
+use rds_editor_ui::chrome::status_bar::{CursorSpot, SelectionStat};
+use rds_editor_ui::chrome::status_popup::StatusPopup;
 use rds_editor_ui::dialogs::file_info;
 use rds_editor_ui::dialogs::position::{Goto, Problem};
 use rds_editor_ui::dialogs::selection;
-use rds_editor_ui::chrome::status_bar::{CursorSpot, SelectionStat};
 use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 
 fn draw(cx: &mut gpui_kit::VisualTestContext) {
     cx.update(|window, cx| {
-        // 锚定层（菜单 / sheet）的定位在 `refresh` 那一拍才算出来；只 `draw` 会让内容层不挂
+        // 锚定层（菜单 / 浮层）的定位在 `refresh` 那一拍才算出来；只 `draw` 会让内容层不挂
         window.refresh();
         window.draw(cx).clear(cx);
     });
@@ -112,18 +113,21 @@ fn selection_rows_cover_start_end_lines_chars_and_longest() {
     assert_eq!(rows[4].1, "20 字符", "最长一行正是状态栏'列'那一格的来源");
 }
 
-/// 三段入口真接线：点状态栏那三格，窗口里必须真开一个 sheet（不是只画了个按钮）。
+/// 三段入口真接线：点状态栏那三格，视图必须真把对应浮层记为打开（不是只画了个按钮）。
 ///
-/// 口径变更（刀 13）：这三格从居中 `Dialog` 改成右侧 `Sheet`——状态栏详情是"看一眼就走"
-/// 的轻交互，不该压暗整个正文；断言也随之从 `has_active_dialog` 换成 `has_active_sheet`。
+/// 口径变更（刀 14，用户 2026-12-03 裁决「统一使用 sheet 在原按钮上向上弹出 不要做两种」）：
+/// 三格从右侧 `Sheet` 抽屉改成**锚在原按钮上、向上开**的受控浮层
+/// （`chrome::status_popup::panel_trigger`，与五个选项菜单同一个锚 `Anchor::BottomLeft`）——
+/// 状态栏详情是「一眼就走」的轻交互，从窗口右缘滑出、离触发器很远就是用户说的「两种」。
+/// 断言也随之从 `has_active_sheet` 换成视图自己的 `status_popup()`：浮层内容挂在锚定层上，
+/// 无头下拿不到内容元素的 `debug_bounds`（同 `status_menu.rs` 记录的限制），
+/// 而「点一下真的把开合状态翻过去」正是这一层能钉住的接线事实。
 #[gpui_kit::test]
-fn each_status_segment_opens_its_sheet(cx: &mut TestAppContext) {
+fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
     use gpui_kit::component::Root;
-    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity, Modifiers};
 
     cx.update(gpui_kit::init);
-    // 抽屉归窗口 Root 的插件层：不装这一层，`open_sheet` 会当场报 state 缺失
     cx.update(gpui_kit::component::init);
     let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
@@ -144,17 +148,30 @@ fn each_status_segment_opens_its_sheet(cx: &mut TestAppContext) {
     draw(&mut cx);
     draw(&mut cx);
 
-    for id in ["editor-file-info", "editor-goto"] {
+    for (id, kind) in [
+        ("editor-file-info", StatusPopup::FileInfo),
+        ("editor-goto", StatusPopup::Goto),
+    ] {
         let bounds = cx
             .debug_bounds(id)
             .unwrap_or_else(|| panic!("{id} 必须真画进状态栏"));
         cx.simulate_click(bounds.center(), Modifiers::default());
-        let opened = cx.update(|window, cx| window.has_active_sheet(cx));
-        assert!(opened, "点 {id} 必须开一个右侧抽屉，而不是只画个按钮");
-        cx.update(|window, cx| window.close_sheet(cx));
+        draw(&mut cx);
+        let opened = cx.update(|_window, cx| view.read(cx).status_popup());
+        assert_eq!(
+            opened,
+            Some(kind),
+            "点 {id} 必须从按钮处向上开一张面板，而不是只画个按钮"
+        );
+
+        // 再点同一格：自己收起，不叠第二层（同一时刻只允许一个浮层）
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        draw(&mut cx);
+        let closed = cx.update(|_window, cx| view.read(cx).status_popup());
+        assert_eq!(closed, None, "再点 {id} 必须收起，不留第二层");
     }
 
-    // 选区段：先造一段选区，它才出现在状态栏；点它开的是"选区详情"
+    // 选区段：先造一段选区，它才出现在状态栏；点它开的是「选区详情」
     let body = cx.update(|_window, cx| view.read(cx).body().clone());
     cx.update(|_window, cx| body.update(cx, |body, cx| body.select_range(0, 9, cx)));
     draw(&mut cx);
@@ -162,11 +179,13 @@ fn each_status_segment_opens_its_sheet(cx: &mut TestAppContext) {
         .debug_bounds("editor-selection")
         .expect("有选区时状态栏必须摆选区统计段");
     cx.simulate_click(bounds.center(), Modifiers::default());
-    assert!(
-        cx.update(|window, cx| window.has_active_sheet(cx)),
-        "点选区统计必须开详情抽屉"
+    draw(&mut cx);
+    let opened = cx.update(|_window, cx| view.read(cx).status_popup());
+    assert_eq!(
+        opened,
+        Some(StatusPopup::Selection),
+        "点选区统计必须开选区详情浮层"
     );
-    cx.update(|window, cx| window.close_sheet(cx));
 }
 
 /// 编码段落地：有磁盘格式时，这一段是**可点的选择器触发器**，不是一段死文字。
