@@ -1227,7 +1227,10 @@ impl GlobalDatabaseManager {
 
     const PROJECT_OPEN_QUERY: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE id = ?1";
 
-    const PROJECT_OPEN_BY_PATH_UPDATE: &'static str = "UPDATE project_info SET last_opened_at = ?1, updated_at = CURRENT_TIMESTAMP WHERE path = ?2";
+    /// 打开（按路径命中）不只是刷 `last_opened_at`：**同时清 `removed_at`** —— 打开这个动作
+    /// 本身就是「要它回到名册」。不清的话，软删过的项目再被打开也仍是「已移除」，
+    /// `PROJECT_GET_RECENT` 会跳过它，表现成「启动记不住上次项目」。
+    const PROJECT_OPEN_BY_PATH_UPDATE: &'static str = "UPDATE project_info SET last_opened_at = ?1, updated_at = CURRENT_TIMESTAMP, removed_at = NULL WHERE path = ?2";
 
     const PROJECT_OPEN_BY_PATH_QUERY: &'static str = "SELECT id, name, description, path, status, created_at, updated_at, last_opened_at, is_pinned, removed_at FROM project_info WHERE path = ?1";
 
@@ -1582,7 +1585,10 @@ impl GlobalDatabaseManager {
         Ok(project)
     }
 
-    /// 根据路径打开项目（更新最后打开时间并返回项目信息）
+    /// 根据路径打开项目（更新最后打开时间、把软删项放回名册，并返回项目信息）
+    ///
+    /// 「打开」即「要它回来」：`removed_at` 一并清空，否则软删过的项目被重新打开后仍在
+    /// `PROJECT_GET_RECENT` 之外，启动恢复就取不到它。
     ///
     /// # 参数
     /// * `path` - 项目路径
@@ -2291,6 +2297,15 @@ mod tests {
         let removed = manager.list_removed_projects().await.unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].id, "p1");
+
+        // 软删项被重新按路径打开 → 打开即回名册（`removed_at` 清空、进最近列表）。
+        // 不清的话启动恢复会跳过它，表现成「记不住上次项目」（2026-12-03 回归修复）。
+        let reopened = manager.open_project_by_path("D:/tmp/alpha").await.unwrap();
+        let reopened = reopened.expect("按路径打开应命中已有登记");
+        assert_eq!(reopened.id, "p1");
+        assert!(reopened.removed_at.is_none(), "打开后必须不再是已移除");
+        assert_eq!(manager.get_recent_projects(10).await.unwrap().len(), 2);
+        assert!(manager.list_removed_projects().await.unwrap().is_empty());
 
         // 恢复 → 回到名册。
         manager.restore_project("p1").await.unwrap();
