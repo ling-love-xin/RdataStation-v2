@@ -747,7 +747,7 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 |---|---|---|
 | 语言 / 方言 / 缩进 / 行尾 / 编码 | 五个选项入口全部接线：`SegmentAction::{PickLanguage, PickDialect, PickIndent, PickNewline, PickEncoding}` → `status.rs:179 / 183 / 191 / 199 / 206`，统一 `status_popup::trigger`（`Anchor::BottomLeft` 向上开） | ✅ 接线完成，⚠️ 未真机点验 |
 | 文件信息 / 转到行 / 选区统计 | 三张受控 `Popover` 详情（`status_popup::panel_trigger` + `facts_panel`），`status_panels.rs` 唯一开合口 `set_status_popup` | ✅ 接线完成，⚠️ 未真机点验 |
-| **不可见字符（隐藏字符）** | `SegmentAction::PickWhitespace` 定义在 `status_bar.rs:78`，**全仓只此一处命中**：`status_bar::build` 里没有任何 `with_action(PickWhitespace)`，所以这一段根本不出现；`status.rs` 落 `Some(_)` 纯文字兜底 | ❌ **未交付**，阻塞在内核：`RangeDecorationStyle` 只有 `Fill` / `Frame`，无 replacement 字形（§16.4）。要做须在元素 paint 阶段自绘 `·` / `→` / `¶`，是独立一刀，不是补一段 UI |
+| **不可见字符（空白字符 / 隐藏字符）** | `SegmentAction::PickWhitespace` 当时 `status_bar::build` 里没有任何 `with_action(PickWhitespace)`，这一段根本不出现；`status.rs` 落 `Some(_)` 纯文字兜底 | ✅ **已交付（§12.15，2026-12-03）**。原判"阻塞在内核、须自绘 `·`/`→`"只对了一半：**空白字符内核原生就支持**（`set_show_whitespaces` → `•`/`→`），**隐藏字符**才是标注路线（`RangeDecorationStyle` 只有 `Fill`/`Frame`，无 replacement 字形，所以是填充标注而非字形替换）。旧栈 `f0ace9b9` 早就是这么做的 |
 | 语言服务（LSP） | **不在编辑器状态栏**：`crates/workbench/src/view/status.rs:110 lsp_status_chip`，五档文案；`render_lsp_manager`（`:167`）与 `view/actions.rs:386` 都**硬编码** `LspBlock::NotAvailable` | ✅ 指示器在，❌ 无驱动（M7 F-5 口径①「本版如实不提供」）。属工作台 UI，门禁② 也不许编辑器 crate 进工作台 |
 | `Ch N` / 已选行·字符 / `N 条语句` / 模式徽标 | 旧栈有，新栈未落（§12.11 表） | ❌ 计数类，数据都在 `UiState` / 会话快照里，可一刀补齐，无内核依赖 |
 
@@ -770,5 +770,43 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 
 **C. 只差人工目视**：八处状态栏入口是否真贴按钮、真向上、22rem 是否合适；三张详情互斥 / 点外部 / `Esc` 收起；`GotoForm` 焦点链路；`DescriptionList` 行高观感。headless 拿不到锚定层内的 `debug_bounds`，只能手点。
 
-**建议顺序**（下一步只做一件）：① 状态栏计数段（`Ch N` / 已选 / `N 条语句`）——纯数据、零内核依赖、一次可完；② 不可见字符——先定实现路径（自绘 glyph vs 等内核），单独立项，不要在状态栏里空转；③ 真机点验清单并入 `ui-todo.md` 勾选。
+**建议顺序**（下一步只做一件）：① 状态栏计数段（`Ch N` / 已选 / `N 条语句`）——纯数据、零内核依赖、一次可完；② 不可见字符已交付（§12.15）；③ 真机点验清单并入 `ui-todo.md` 勾选。
+
+### 12.15 不可见字符落地：两条通道分开（2026-12-03）
+
+**用户口径**（原话）：「不可见字符：之前有过设计的，状态栏上有一个标识，点击展开页面，不可见字符可以单独设置显隐，我记得为了支持更多的字符还引入的其他包」。
+
+**① 旧栈实证（`f0ace9b9`，13 文件）**：`crates/editor/src/hidden.rs`（131 行）+ `view/host.rs` + `view/widgets/status_bar.rs`。要点三条，全部照搬：
+
+- **不是替换字形**：`RangeDecorationStyle` 只有 `Fill` / `Frame`，所以隐藏字符是 `RangeDecoration::new(range).with_style(Fill).with_color(warning.opacity(0.3))` 的**填充标注**；
+- **空白字符走内核**：`EditorState::set_show_whitespaces(show, window, cx)`，`•`（半字号）/ `→`（全字号）由 `input/base/element.rs layout_whitespace_indicators` 画，色取 `editor_style.editor_invisible` 回退 `muted_foreground`；
+- **两条通道互不重叠**：`\t \n \r` 归"空白字符"，零宽 / 特殊空格 / 双向控制 / C0·C1 归"隐藏字符"（`hidden::is_hidden` 显式排除 `\t\n\r`）。
+- **关于"引入的其他包"**：那一刀新增的依赖只有 `encoding_rs = "0.8.41"`（GBK / UTF-16 转码），**不可见字符本身没引任何包**——纯手写码点表。此记忆点按事实记在案，避免以后又去找一个不存在的 crate。
+
+**② 新栈落点（本仓 `crates/editor`）**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 纯判据 | `model/src/hidden.rs`（**新**） | `hidden_ranges(&str) -> Vec<Range<usize>>` + `is_hidden(char)`；6 条单测（零宽 / 特殊空格 / 控制字符排除 `\t\n\r` / 纯文本 / 区间不重叠 / 多字节绝对偏移） |
+| 正文装配 | `ui/src/body/mod.rs` | 字段 `show_whitespaces: bool` + `invisible: Option<RangeDecorationCollection>`；`set_show_whitespaces`（转发内核）/ `set_show_invisible`（懒建集合 → 刷区间 / `clear`）；`refresh_invisible`（`warning.opacity(0.3)` + `Fill`）；`invisible_ranges`（`get_ranges` 从内核读回，测试用它区分"本地算过"与"真交给内核了"）；**`InputEvent::Change` 与 `set_text` / `replace_text` 三处都重算**（区间是字节偏移，文本一动全失效） |
+| 视图 | `ui/src/panel/view/invisibles.rs`（**新**） | 两个开关 + `invisibles()` / `invisible_ranges()` 读口；**不发 `StatusChanged`**（显示偏好不落盘，旧栈同一裁决）。拆出本文件同时把 `panel/view/mod.rs` 从 1237 行拉回 1200 硬拦以内 |
+| 状态栏 | `ui/src/chrome/status_bar.rs` | `Input.invisibles: Invisibles{spaces,hidden}` + 右段常驻一格（`不可见` / `不可见 · 空白` / `不可见 · 隐藏` / `不可见 · 全部`，开着一个就翻 `Tone::Normal`），座位在诊断之后 |
+| 菜单 | `ui/src/chrome/status_pickers.rs` | `render_invisibles`：`显示` 组 + 两项打勾（显示空白字符 / 显示隐藏字符），锚点与其余四格同一个 `status_popup::trigger`（向上开） |
+| 状态栏装配 | `ui/src/panel/view/status.rs` | `PickWhitespace` 分支接 `render_invisibles`；**兜底 `Some(_)` 臂删除**——九个动作全有渲染分支后它不可达，留着就是 `unreachable_patterns` 噪声；今后新增动作必须同时补渲染，编译期即红 |
+
+**为什么这一格常驻而不是"开着才显示"**：旧栈把两个开关藏在「重置」下拉的「显示」组里（`status_bar.rs` 无任何 `不可见` / `whitespace` 字样，本节已 grep 实证）；新栈没有那个下拉，若这一格只在开启时出现，就**没有任何入口能打开它**。常驻 + 四态文案是唯一自洽解。
+
+**③ 验证**
+
+- `cargo check -p rds-editor-model -j 1` / `cargo check -p rds-editor-ui -j 1` → `Finished`，0 error / 0 warning（后者在并行会话改动落地**之前**跑过两轮）。
+- `cargo test -p rds-editor-model -j 1` → 全绿（含新增 `hidden` 6 条）。
+- `cargo test -p rds-editor-ui -j 1 --test invisibles` → **3 passed**：① 文案四态；② 开关落到内核 + `get_ranges` 读回 `[1..4, 4..6]`，`set_text("ab\u{3000}")` 后变 `[2..5]`，关掉清空且两个开关互不影响；③ `editor-invisibles` 触发器真画进状态栏、宽 > 0、段位是 `Slot::Right` 且动作是 `PickWhitespace`。
+- `cargo test -p rds-editor-ui -j 1 --no-fail-fast`：首轮 **6 failed**，全是"右段原本是 `None` / 精确串"的断言（那一格常驻必然多一段），逐条改成 `Some("不可见")` / 串尾补 ` · 不可见`，并给"右槽可点项"清单补上 `不可见 → PickWhitespace`；改后该套件 6 条全过、其余目标全 ok（`tests/chrome.rs` 与 `tests/invisibles.rs` 合计）。
+- `tools/editor-gates.ps1` → **7/8**：⑦ 修复（`panel/view/mod.rs` 1237 → **1200** 行——硬拦是 `> 1200`，等于压线过关，下一次往里加任何东西都必须先再拆一块）；⑤ 剩 1 处 **不是本刀**——并行会话未跟踪文件 `crates/editor/services/src/sql/plan.rs:78`（`state.plan.expect(..)`，Explain 计划树面板），归那一刀自行收口或登记白名单。
+
+**④ 未做**
+
+- 真机点验（headless 点不开锚定层）：菜单是否真向上、两项打勾是否跟着翻、填充色在明暗两套主题下的观感，均未目视。
+- 空白字符只验证了"开关进了内核字段"，`•` / `→` 的实际字形未截图核对（内核能力，`element.rs` 已读源码）。
+- 两个开关**不随会话持久化**（沿用旧栈裁决）；要持久化需进 `DocMeta` 并改 sidecar 契约，本轮未做。
 

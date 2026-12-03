@@ -84,6 +84,8 @@ impl EditorView {
                 disk_bytes: self.panel.doc().disk_bytes(),
                 prod: None,
             },
+            // 不可见字符两个开关（视图态，判据在正文：内核空白渲染 + 隐藏字符标注）
+            invisibles: self.invisibles(cx),
         })
     }
 
@@ -278,19 +280,16 @@ impl EditorView {
                         },
                     ));
                 }
-                // 兜底：不认识的段按纯文字摆，不做"点了没反应"的按钮（宁可先不可点）。
-                // 当前只剩 `PickWhitespace`（不可见字符）走这里——它连发射方都还没有：
-                // `status_bar.rs` 里没有任何 `with_action(PickWhitespace)`，全仓也只此一处引用；
-                // 真正的阻塞在内核（`RangeDecorationStyle` 只有 Fill/Frame，无 replacement 字形，
-                // 见 `docs/architecture/editor/editor-backlog.md` §16.4），不是缺这一段 UI。
-                Some(_) => {
-                    row = row.child(
-                        div()
-                            .flex_none()
-                            .text_color(tone_color(segment.tone, theme))
-                            .child(segment.text.clone()),
-                    );
+                Some(status_bar::SegmentAction::PickWhitespace) => {
+                    // 不可见字符：常驻一格，点开两项打勾（空白字符 / 隐藏字符各自独立）
+                    row = row.child(crate::chrome::status_pickers::render_invisibles(
+                        self.invisibles(cx),
+                        entity.clone(),
+                    ));
                 }
+                // 九个 `SegmentAction` 到此都有渲染分支（`PickWhitespace` 落位后兜底臂不再可
+                // 达，rustc 的 `unreachable_patterns` 会拦下新加的动作——这正是想要的：
+                // 新动作必须同时补渲染，否则编译期就红）
                 None => {
                     if segment.chip {
                         // 危险色 chip（旧栈 `PROD` 标记：`danger` 字 + 16% 底块）

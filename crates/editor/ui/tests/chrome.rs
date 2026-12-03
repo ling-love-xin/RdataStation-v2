@@ -360,6 +360,7 @@ fn status_left_reports_document_identity() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -369,9 +370,9 @@ fn status_left_reports_document_identity() {
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning, "脏点比只读更重");
     assert_eq!(
-        model.text_for(Slot::Right),
-        None,
-        "状态栏不重复只读事实：锁的开关状态在工具栏右侧"
+        model.text_for(Slot::Right).as_deref(),
+        Some("不可见"),
+        "状态栏不重复只读事实（锁由工具栏开关表达）；右段只剩常驻的不可见字符格"
     );
 }
 
@@ -400,6 +401,7 @@ fn status_bar_does_not_repeat_the_lock() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -407,9 +409,9 @@ fn status_bar_does_not_repeat_the_lock() {
         Some("orders.sql · 单文档")
     );
     assert_eq!(
-        model.text_for(Slot::Right),
-        None,
-        "只读原因不在状态栏重复（原因放工具栏锁的 tooltip）"
+        model.text_for(Slot::Right).as_deref(),
+        Some("不可见"),
+        "只读原因不在状态栏重复（原因放工具栏锁的 tooltip）；右段只剩不可见字符格"
     );
 }
 
@@ -436,6 +438,7 @@ fn status_center_reports_executor_and_language_service() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: None,
     };
     let model = status_bar::build(&model_input);
@@ -495,11 +498,12 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
         model.text_for(Slot::Right).as_deref(),
-        Some("Ln 12, Col 5 · 3 光标 · 1 个错误 · 1 个警告")
+        Some("Ln 12, Col 5 · 3 光标 · 1 个错误 · 1 个警告 · 不可见")
     );
     assert_eq!(model.tone_for(Slot::Right), Tone::Danger, "有错误取错误色");
 }
@@ -527,9 +531,14 @@ fn status_right_is_empty_when_no_diagnostics() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&Summary::default()),
     });
-    assert_eq!(model.text_for(Slot::Right), None, "无光标无问题则不显示右段");
+    assert_eq!(
+        model.text_for(Slot::Right).as_deref(),
+        Some("不可见"),
+        "无光标无问题时不显示光标 / 诊断段；只剩常驻的不可见字符格"
+    );
 }
 
 #[test]
@@ -562,6 +571,7 @@ fn status_tone_only_upgrades_to_heaviest() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(model.tone_for(Slot::Right), Tone::Muted, "只有提示仍算中性");
@@ -590,6 +600,7 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: None,
     };
 
@@ -628,9 +639,9 @@ fn status_left_reports_file_tier_only_when_not_normal() {
         Some("big.sql · 超大文件 · 单文档")
     );
     assert_eq!(
-        model.text_for(Slot::Right),
-        None,
-        "只读事实由工具栏锁表达；状态栏只说档位（同一件事不说两遍）"
+        model.text_for(Slot::Right).as_deref(),
+        Some("不可见"),
+        "只读事实由工具栏锁表达、状态栏只说档位；右段只剩不可见字符格"
     );
     assert_eq!(model.tone_for(Slot::Left), Tone::Warning);
 }
@@ -660,6 +671,7 @@ fn status_left_contrasts_the_connection_dialect_when_it_differs() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
@@ -704,6 +716,7 @@ fn status_left_omits_the_contrast_when_dialects_agree_or_one_side_is_absent() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: None,
     };
 
@@ -792,6 +805,7 @@ fn status_center_shows_the_audit_badge_only_when_given() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&summary),
     };
     let without = status_bar::build(&base(None));
@@ -850,12 +864,13 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: Some(&summary),
     });
     assert_eq!(
         model.text_for(Slot::Right).as_deref(),
-        Some("Ln 2, Col 3 · 2 光标 · Python · 1 个错误"),
-        "语言在选区之后、诊断之前"
+        Some("Ln 2, Col 3 · 2 光标 · Python · 1 个错误 · 不可见"),
+        "语言在选区之后、诊断之前；不可见字符那一格常驻最右（否则没有入口）"
     );
 
     // 没有光标也没有问题时，语言自己也要摆出来（否则"这是什么语言"只能靠猜后缀）
@@ -880,9 +895,10 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: None,
     });
-    assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python"));
+    assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python · 不可见"));
     assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
 
     // 状态栏右段的入口点 = 用户裁决的八项：行列（转到行列）、选中（选区详情）、
@@ -914,8 +930,12 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
             ),
             ("2 光标".to_string(), None),
             ("1 个错误".to_string(), None),
+            (
+                "不可见".to_string(),
+                Some(rds_editor_ui::chrome::status_bar::SegmentAction::PickWhitespace)
+            ),
         ],
-        "右槽里只有行列段可点，光标数与诊断不得被顺带标成可点"
+        "右槽里只有行列段与不可见格可点，光标数与诊断不得被顺带标成可点"
     );
 }
 
@@ -981,6 +1001,7 @@ fn status_bar_shows_the_tx_segment_only_inside_a_transaction() {
         format: None,
         selection: None,
         badges: Default::default(),
+        invisibles: Default::default(),
         diagnostics: None,
     };
 

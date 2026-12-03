@@ -46,9 +46,11 @@ use editor_model::indent::IndentRules;
 use editor_model::lang::{HighlightPlan, LangProfile, TREE_SITTER_SQL_LANG};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration, GutterDecorationCollection,
-    InputEdit, InputHighlighter, InputHighlighterFactory, RopeExt as _, TabSize,
+    InputEdit, InputHighlighter, InputHighlighterFactory, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle, RopeExt as _, TabSize,
 };
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Rope};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 /// 选区统计（0 基行列；状态栏与选区详情弹窗共用这一份，不各自再扫一遍）
@@ -190,6 +192,15 @@ pub struct EditorBody {
     read_only: bool,
     /// 缩进设置（视图态一份；内核 `state.mode.tab_size()` 才是生效的那份，`set_indent` 同步两者）
     indent: IndentRules,
+    /// 显示空白字符（空格 `•` / 制表符 `→`）：**内核原生渲染**（`set_show_whitespaces`），
+    /// 本层不另画字形；这里存一份是为了状态栏与开关回读（内核那个字段没有读口）
+    show_whitespaces: bool,
+    /// 隐藏字符标注集合（`show_invisible` 开启时懒创建；`None` = 未启用/未建）
+    ///
+    /// 句柄借的是内核实体：正文 drop 时随内核一起释放，无需手动清。
+    /// 内核 `RangeDecorationStyle` 只有 `Fill`/`Frame`（无 replacement 字形），所以这里是
+    /// **填充标注**而不是把字符替换成 `·`——那是内核能力边界，不是本层取舍。
+    invisible: Option<RangeDecorationCollection>,
     /// 内核 `InputEvent` 订阅（仅持有，随正文实体一起释放）
     _input_sub: Subscription,
 }
@@ -229,13 +240,31 @@ impl EditorBody {
             state.create_gutter_decorations_collection(Vec::new(), cx)
         });
         // 内核只有 `InputEvent` 这一个变更信号（没有 revision 读口，也没有 is_dirty）：
-        // 订阅它、只认 `Change`，其余（回车 / 焦点 / 行号栏点击）与脏标无关
-        let _input_sub = cx.subscribe(&state, |_, _state, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.emit(BodyEvent::Changed);
+        // 订阅它、只认 `Change`，其余（回车 / 焦点 / 行号栏点击）与脏标无关。
+        // 隐藏字符标注的区间是**字节偏移**，文字一动就全失效——开着显示时必须同拍重算，
+        // 否则标出来的还是上一版文本的位置（旧栈同一个坑，`f0ace9b9` host.rs）。
+        let _input_sub = cx.subscribe(&state, |this, state, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
             }
+            if this.invisible.is_some() {
+                let text = state.read(cx).value().to_string();
+                this.refresh_invisible(&text, cx);
+            }
+            cx.emit(BodyEvent::Changed);
         });
-        Self { state, profile, inlay: Vec::new(), gutter, read_only, indent, _input_sub, diagnostics: Vec::new() }
+        Self {
+            state,
+            profile,
+            inlay: Vec::new(),
+            gutter,
+            read_only,
+            indent,
+            show_whitespaces: false,
+            invisible: None,
+            _input_sub,
+            diagnostics: Vec::new(),
+        }
     }
 
     pub fn state(&self) -> &Entity<EditorState> {
@@ -303,6 +332,11 @@ impl EditorBody {
         let text = text.into();
         self.state.update(cx, |state, cx| state.set_value(text, window, cx));
         self.reset_diagnostics(cx);
+        // 整篇换文本不走 `InputEvent::Change`，隐藏字符区间（字节偏移）必须在这里重算
+        if self.invisible.is_some() {
+            let text = self.state.read(cx).value().to_string();
+            self.refresh_invisible(&text, cx);
+        }
     }
 
     /// 整篇替换但**保留撤销历史**（转译确认 / 格式化这类用户动作：一次 `Ctrl+Z` 退回原状）
@@ -314,6 +348,11 @@ impl EditorBody {
         self.state
             .update(cx, |state, cx| state.replace_all(text, window, cx));
         self.reset_diagnostics(cx);
+        // 同上：`replace_all` 也不发 `Change`，标注区间要跟着新文本走
+        if self.invisible.is_some() {
+            let text = self.state.read(cx).value().to_string();
+            self.refresh_invisible(&text, cx);
+        }
     }
 
     /// 文本换掉之后清掉两处诊断副本（视图 + 内核集合）
@@ -371,6 +410,98 @@ impl EditorBody {
         }
         self.read_only = read_only;
         cx.notify();
+    }
+
+    /// 显示空白字符（空格 `•` / 制表符 `→`）：**整体交给内核**，本层不画字形
+    ///
+    /// 内核 `InputBaseState::set_show_whitespaces` 在排版阶段自己插指示符
+    /// （`vendor/gpui-base/src/input/base/element.rs layout_whitespace_indicators`，
+    /// 色取 `editor_style.editor_invisible`，回退 `muted_foreground`），
+    /// 所以这里只做一件事：把开关交给内核（内核字段无读口，本地存一份给状态栏回读）。
+    pub fn set_show_whitespaces(
+        &mut self,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_whitespaces == show {
+            return;
+        }
+        self.show_whitespaces = show;
+        self.state.update(cx, |state, inner| {
+            state.set_show_whitespaces(show, window, inner);
+        });
+        cx.notify();
+    }
+
+    /// 当前是否显示空白字符（状态栏回读；内核那份没有 getter）
+    pub fn show_whitespaces(&self) -> bool {
+        self.show_whitespaces
+    }
+
+    /// 显示 / 关闭隐藏字符标注（零宽 / 特殊空格 / 控制字符）
+    ///
+    /// 开：懒建 `RangeDecorationCollection` 并按当前正文刷一遍区间；
+    /// 关：清空集合（句柄留着，再开时省一次创建）。区间判据在 `editor_model::hidden`。
+    pub fn set_show_invisible(&mut self, show: bool, cx: &mut Context<Self>) {
+        if show == self.invisible.is_some() {
+            return;
+        }
+        if show {
+            let collection = self.state.update(cx, |state, inner| {
+                state.create_range_decorations_collection(Vec::new(), inner)
+            });
+            self.invisible = Some(collection);
+            let text = self.state.read(cx).value().to_string();
+            self.refresh_invisible(&text, cx);
+        } else if let Some(collection) = &self.invisible {
+            collection.clear(cx);
+            self.invisible = None;
+        }
+        cx.notify();
+    }
+
+    /// 隐藏字符标注是否开启（`None` = 未建集合 = 关）
+    pub fn show_invisible(&self) -> bool {
+        self.invisible.is_some()
+    }
+
+    /// 当前隐藏字符命中数（状态栏与测试的读口；关着也照算，给"能标几处"看）
+    pub fn invisible_count(&self, cx: &Context<Self>) -> usize {
+        let text = self.state.read(cx).value().to_string();
+        editor_model::hidden::hidden_ranges(&text).len()
+    }
+
+    /// 当前**真落在内核集合里**的标注区间（按字节，升序；关着 = 空）
+    ///
+    /// 与 [`Self::invisible_count`] 的区别：那个是"正文里命中几处"（算出来的），这个是
+    /// "内核现在真的会画几处"（`RangeDecorationCollection::get_ranges` 读回来的）。
+    /// 测试用它钉住"区间不是只在本地算过、而是真交给了内核"。
+    pub fn invisible_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.invisible
+            .as_ref()
+            .map(|collection| collection.get_ranges(cx))
+            .unwrap_or_default()
+    }
+
+    /// 把整篇文本重新扫一遍，刷进标注集合（`None` = 没开显示，什么都不做）
+    ///
+    /// 填充色取 `warning` 30% 透明：与诊断波浪线区分，且明暗两套主题都够可见
+    /// （与旧栈 `f0ace9b9` 同一口径）。这里不做"每帧重扫"——只在开关翻转与文本变更时算。
+    fn refresh_invisible(&self, text: &str, cx: &mut Context<Self>) {
+        let Some(collection) = &self.invisible else {
+            return;
+        };
+        let color = cx.theme().colors.warning.opacity(0.3);
+        let decorations = editor_model::hidden::hidden_ranges(text)
+            .into_iter()
+            .map(|range| {
+                RangeDecoration::new(range)
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(color)
+            })
+            .collect::<Vec<_>>();
+        collection.set(decorations, cx);
     }
 
     /// 改缩进宽度 / 制表符（**唯一落点**：内核 `state.mode.tab_size()` 只有本层会写）

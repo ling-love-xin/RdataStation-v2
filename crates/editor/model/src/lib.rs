@@ -13,6 +13,7 @@ pub mod diff;
 pub mod doc;
 pub mod edit;
 pub mod fold;
+pub mod hidden;
 pub mod history;
 pub mod ids;
 pub mod indent;

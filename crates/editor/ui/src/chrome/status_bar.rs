@@ -192,6 +192,37 @@ pub struct Input<'a> {
     pub selection: Option<SelectionStat>,
     /// 右段数据徽标（缩进 / 磁盘大小 / 生产标记；见 [`Badges`]）
     pub badges: Badges<'a>,
+    /// 不可见字符显示状态（空白字符 / 隐藏字符两个开关）
+    ///
+    /// 两个开关都是**视图态**（旧栈裁决：不随会话持久化）——所以这里只报"现在开着什么"，
+    /// 入口是右段那一格 `不可见`（点开两项打勾），判据在 `body::EditorBody`。
+    pub invisibles: Invisibles,
+}
+
+/// 不可见字符的两个显示开关（空格 `•` / 制表符 `→` 与零宽·控制字符标注）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Invisibles {
+    /// 显示空白字符（内核 `set_show_whitespaces`）
+    pub spaces: bool,
+    /// 显示隐藏字符（零宽 / 特殊空格 / 控制字符的填充标注）
+    pub hidden: bool,
+}
+
+impl Invisibles {
+    /// 状态栏文案：关写 `不可见`（标识常驻，否则没有入口），开着把开了哪一半说出来
+    pub fn label(self) -> &'static str {
+        match (self.spaces, self.hidden) {
+            (false, false) => "不可见",
+            (true, false) => "不可见 · 空白",
+            (false, true) => "不可见 · 隐藏",
+            (true, true) => "不可见 · 全部",
+        }
+    }
+
+    /// 是否至少开了一个（决定色调：开着用正常色、关着用 muted）
+    pub fn any(self) -> bool {
+        self.spaces || self.hidden
+    }
 }
 
 /// 状态栏快照
@@ -409,6 +440,17 @@ pub fn build(input: &Input) -> StatusBarModel {
             segments.push(Segment::new(Slot::Right, label, tone));
         }
     }
+    // 不可见字符：常驻一格（没有它就没入口——旧栈把这个开关藏在「重置」下拉里，
+    // 新栈没有那个下拉）。文案只有「关 / 空白 / 隐藏 / 全部」四态，判据在 `Invisibles::label`。
+    // 放在诊断之后：诊断是"这份文档有没有错"，最右；不可见是显示偏好，先让位。
+    segments.push(
+        Segment::new(
+            Slot::Right,
+            input.invisibles.label(),
+            if input.invisibles.any() { Tone::Normal } else { Tone::Muted },
+        )
+        .with_action(SegmentAction::PickWhitespace),
+    );
 
     StatusBarModel { segments }
 }

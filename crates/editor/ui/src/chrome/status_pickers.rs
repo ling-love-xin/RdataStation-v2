@@ -1,5 +1,6 @@
-// 责任: 状态栏三个"选项型"入口的菜单——行尾序列（LF / CRLF）、缩进（空格/制表符 + 宽度 +
-//       检测/转换）、编码（用其他编码重开 / 以其他编码保存）。
+// 责任: 状态栏四个"选项型"入口的菜单——行尾序列（LF / CRLF）、缩进（空格/制表符 + 宽度 +
+//       检测/转换）、编码（用其他编码重开 / 以其他编码保存）、不可见字符（空白字符 / 隐藏字符
+//       各自显隐）。
 // 边界: 只摆候选与回跳，不写文档元数据：行尾走宿主命令（`doc.set-newline`，磁盘格式归宿主的 `Doc`），
 //       缩进落视图内核并触发宿主会话快照（与设置页 `set_indent` 同一条口），
 //       编码两条同样交宿主（`doc.reopen-encoding` / `doc.save-encoding`，读盘 / 写盘都在宿主）。
@@ -158,4 +159,37 @@ pub fn indent_label(rules: IndentRules) -> String {
     } else {
         format!("Spaces: {}", rules.tab_size())
     }
+}
+
+/// 状态栏不可见字符格：`不可见` / `不可见 · 空白` / `不可见 · 隐藏` / `不可见 · 全部`
+/// → 两项打勾（显示空白字符 / 显示隐藏字符）
+///
+/// 两条路分开是有语义的（旧栈 2c 同一裁决）：`\t` `空格` 有正常语义，交给内核原生渲染
+/// （`•` / `→`）；零宽 / 特殊空格 / 控制字符才是"看着像没有、实际有"的东西，走填充标注。
+/// 两项都只是显示偏好，不写文档、不进撤销栈、不随会话持久化。
+pub fn render_invisibles(state: crate::chrome::status_bar::Invisibles, entity: Entity<EditorView>) -> AnyElement {
+    let label = state.label();
+    status_popup::trigger(
+        "editor-invisibles",
+        label,
+        "不可见字符显示：空白字符 • → / 隐藏字符（零宽·控制字符）标注",
+        move |menu, _window, _cx| {
+        let spaces = state.spaces;
+        let target = entity.clone();
+        let hidden = state.hidden;
+        menu.label("显示")
+            .item(status_popup::item("显示空白字符", spaces, move |_, window, cx| {
+                target.update(cx, |view, view_cx| {
+                    view.set_show_whitespaces(!spaces, window, view_cx);
+                });
+            }))
+            .item({
+                let target = entity.clone();
+                status_popup::item("显示隐藏字符", hidden, move |_, _window, cx| {
+                    target.update(cx, |view, view_cx| {
+                        view.set_show_invisible(!hidden, view_cx);
+                    });
+                })
+            })
+    })
 }
