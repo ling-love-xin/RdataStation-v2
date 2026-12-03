@@ -14,14 +14,20 @@
 *取数立本，分析明道；数不虚取，析不妄断。*
 
 [![Rust](https://img.shields.io/badge/Rust-edition%202024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-0.8.0-4B8BBE)](https://gpui-kit.com)
+[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-0.10.0-4B8BBE)](https://gpui-kit.com)
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-FFF000)](https://duckdb.org)
 [![SQLite](https://img.shields.io/badge/SQLite-rusqlite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org)
-[![Crates](https://img.shields.io/badge/workspace-21%20crates-6E4AFF)](#architecture)
+[![Crates](https://img.shields.io/badge/workspace-27%20crates-6E4AFF)](#architecture)
 [![Status](https://img.shields.io/badge/status-beta-blue)](#release--verification-progress)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [简体中文](README.md) · **English**
+
+<br>
+
+<img alt="RdataStation v2 in action: insight · asset archive · SQL editor · scratchpad search · mock data · database navigator" src="assets/screenshots/RDS-beta-0.2.18/readme-scroll.gif" width="920">
+
+<sub>Six screens in rotation: insight · asset archive · SQL editor · scratchpad search · mock data · database navigator (Windows · dark theme) · <a href="#screenshots-actual-app">see all screenshots ↓</a></sub>
 
 </div>
 
@@ -36,6 +42,7 @@
 
 - [What this is](#what-this-is)
 - [Ten highlights](#ten-highlights)
+- [Screenshots (actual app)](#screenshots-actual-app)
 - [UI preview (design prototypes)](#ui-preview-design-prototypes)
 - [One main line: from connection to conclusion](#one-main-line-from-connection-to-conclusion)
 - [Architecture](#architecture)
@@ -142,6 +149,22 @@ A standalone `rds-tag` crate provides the shared model and definition store: glo
 - **Analytics resources**: fuller treatment — list filtering by tag · detail tagging · bulk tagging.
 - **Scratchpad**: project-scope tags + the `scratchpad_tags` relation table, list filtering by tag; tags travel across scopes on archive (same name reuses the global definition to avoid same-name different-color).
 - **Management overlay**: opened from the navigation panel header "More (⋯) → Manage tags…" — bulk rename (relations follow by `tag_id` naturally) · clean up empty tags (soft delete) · cross-database reference-count aggregation.
+
+## Screenshots (actual app)
+
+> Real screenshots of the **2026-12 development build of rds-app (0.2.18 screenshot set)** running on Windows with the dark theme. The UI keeps evolving — treat the Release package as authoritative.
+
+| Screenshot | What it shows |
+| --- | --- |
+| ![Insight](assets/screenshots/RDS-beta-0.2.18/洞察.png) | **Insight**: table profile · quality score 18/53 · column distribution (missing / unique / stats) · value distribution · 17 checks with their misses |
+| ![Asset archive](assets/screenshots/RDS-beta-0.2.18/资产库.png) | **Asset archive**: archived SQL assets · content preview · version history · properties and content fingerprint |
+| ![SQL editor](assets/screenshots/RDS-beta-0.2.18/编辑器-sql.png) | **SQL editor**: a long CTE query · dialect and execution channel · result dock · status bar layout |
+| ![Column lineage](assets/screenshots/RDS-beta-0.2.18/编辑器-sql血缘.png) | **Column lineage**: selection → 2 source tables + 2 CTEs → result set; nodes, links and field-level tracing |
+| ![Scratchpad search](assets/screenshots/RDS-beta-0.2.18/草稿箱-搜索.png) | **Scratchpad search**: cross-file content search · global replace · matching files with line context |
+| ![Mock data](assets/screenshots/RDS-beta-0.2.18/mock.png) | **Mock data**: per-column setup · 1,000-row preview · scenario templates and seeds · generation history |
+| ![Database navigator](assets/screenshots/RDS-beta-0.2.18/数据库导航栏.png) | **Database navigator**: data source tree (databases / tables / columns / views / routines / sequences / triggers) · properties panel |
+
+> Screenshots are archived per release under `assets/screenshots/<version>/`: this set lives in `RDS-beta-0.2.18`, earlier ones are kept in `RDS-beta-0.2.7` / `RDS-beta-0.2.4` / `RDS-beta-0.2.2`. The rotating GIF next to the project title (`readme-scroll.gif`) is composed from six of these originals.
 
 ## UI preview (design prototypes)
 

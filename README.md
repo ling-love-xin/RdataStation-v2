@@ -23,6 +23,12 @@
 
 **简体中文** · [English](README.en.md)
 
+<br>
+
+<img alt="RdataStation v2 界面轮播：洞察 · 资产库 · SQL 编辑器 · 草稿箱搜索 · Mock 造数 · 数据库导航" src="assets/screenshots/RDS-beta-0.2.18/readme-scroll.gif" width="920">
+
+<sub>界面轮播 6 屏：洞察 · 资产库 · SQL 编辑器 · 草稿箱搜索 · Mock 造数 · 数据库导航（Windows · 深色主题）· <a href="#界面预览">看全部截图 ↓</a></sub>
+
 </div>
 
 ---
@@ -234,22 +240,19 @@ SQLite 记事务元数据（连接、历史、草稿、资源目录、洞察缓�
 
 ### 实际运行截图
 
-> 以下为 **2026-11-05 真实运行中的 rds-app（0.2.7）**（Windows · 深色主题）截图。界面会随版本演进，以 Release 包为准。
+> 以下为 **2026-12 开发版 rds-app（0.2.18 截图集）** 在 Windows · 深色主题下的真实运行截图。界面会随版本演进，以 Release 包为准。
 
 | 截图 | 说明 |
 | --- | --- |
-| ![数据库导航](assets/screenshots/RDS-beta-0.2.7/导航栏.png) | **数据库导航**：数据源树 · 归属域徽标 · 连接状态 · 标签筛选 |
-| ![草稿栏](assets/screenshots/RDS-beta-0.2.7/草稿栏-基本.png) | **草稿栏**：文件树 · 文件大小 · 引用 / 回收站 |
-| ![草稿栏搜索](assets/screenshots/RDS-beta-0.2.7/草稿栏-搜索.png) | **草稿栏搜索**：内容搜索 · 全局替换 · 命中跳转 |
-| ![编辑器 · 通用模式](assets/screenshots/RDS-beta-0.2.7/编辑器-通用模式.png) | **编辑器 · 通用模式**（`.txt` 记事本，不连库） |
-| ![编辑器 · SQL 模式](assets/screenshots/RDS-beta-0.2.7/编辑器-sql.png) | **编辑器 · SQL 模式**：执行 · 格式化 · 结果停靠 · 书签 / 折叠 |
-| ![编辑器 · 分析模式](<assets/screenshots/RDS-beta-0.2.7/编辑器-分析模式(不完整).png>) | **编辑器 · 分析模式**（`.rdsnote` 单元序列；单元正文复用编辑内核属 Phase 1c 未收尾，标注「不完整」） |
-| ![结果集](assets/screenshots/RDS-beta-0.2.7/结果集.png) | **结果集**：多结果标签 · 网格 · 工具栏（血缘 / 耗时 / 影响行数） |
-| ![洞察过程](assets/screenshots/RDS-beta-0.2.7/洞察过程.gif) | **洞察**：六 Tab 画像 · 规则检查 · 质量评分 · 快照对比 |
-| ![Mock 造数](assets/screenshots/RDS-beta-0.2.7/mock截图.png) | **Mock 造数**：生成器库 · 字段预设 · 自定义生成器 · 预览 |
-| ![设置](assets/screenshots/RDS-beta-0.2.7/设置.png) | **设置**：独立 OS 窗口 · 类型样式矩阵 · 打开配置文件 |
+| ![洞察](assets/screenshots/RDS-beta-0.2.18/洞察.png) | **洞察**：表画像 · 质量评分 18/53 · 列分布（缺失 / 唯一 / 统计）· 值分布 · 17 项检查与未命中项 |
+| ![资产库](assets/screenshots/RDS-beta-0.2.18/资产库.png) | **资产库**：归档 SQL 资产 · 内容预览 · 版本历史 · 属性与内容指纹 |
+| ![编辑器 · SQL](assets/screenshots/RDS-beta-0.2.18/编辑器-sql.png) | **编辑器 · SQL**：CTE 长查询 · 方言与执行通道 · 结果停靠 · 状态栏布局 |
+| ![列血缘](assets/screenshots/RDS-beta-0.2.18/编辑器-sql血缘.png) | **列血缘**：选区 → 2 张源表 + 2 个 CTE → 结果集；节点、链路与字段级追踪 |
+| ![草稿箱搜索](assets/screenshots/RDS-beta-0.2.18/草稿箱-搜索.png) | **草稿箱搜索**：跨文件内容搜索 · 全局替换 · 命中文件与行上下文 |
+| ![Mock 造数](assets/screenshots/RDS-beta-0.2.18/mock.png) | **Mock 造数**：列级配置 · 1000 行预览 · 场景模板 / 场景种子 · 生成历史 |
+| ![数据库导航](assets/screenshots/RDS-beta-0.2.18/数据库导航栏.png) | **数据库导航**：数据源树（库 / 表 / 列 / 视图 / 存储过程 / 序列 / 触发器）· 右侧属性面板 |
 
-> 截图按版本归档在 `assets/screenshots/<版本>/`，后续版本会更新替换。**0.2.7 已补录 10 张**：数据库导航 · 草稿栏（基本 / 搜索）· 编辑器三模式（分析模式标注「不完整」）· 结果集 · 洞察过程 · Mock · 设置；历史版本截图保留在 `RDS-beta-0.2.4` / `RDS-beta-0.2.2` 目录。未接通模块（如 M9 plugin）暂无截图。
+> 截图按版本归档在 `assets/screenshots/<版本>/`：本组位于 `RDS-beta-0.2.18`，历史版本保留在 `RDS-beta-0.2.7` / `RDS-beta-0.2.4` / `RDS-beta-0.2.2`。标题下方的轮播 GIF（`readme-scroll.gif`）由同目录 6 张原图合成。
 
 ### 设计原型
 
