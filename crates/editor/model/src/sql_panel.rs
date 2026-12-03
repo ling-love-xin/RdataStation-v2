@@ -23,7 +23,7 @@ impl SqlPanelKind {
     pub fn title(self) -> &'static str {
         match self {
             Self::Resources => "SQL 资源",
-            Self::Lineage => "列血缘",
+            Self::Lineage => "血缘",
             Self::Explain => "解释计划",
         }
     }
@@ -63,6 +63,8 @@ pub enum LineageKind {
     Expression,
     /// 基表列（叶子）
     Source,
+    /// 虚拟结果集（表级图专用：纯查询的落点，不是库里的表 → 渲染成虚线框）
+    ResultSet,
 }
 
 /// 血缘图节点：名字 + 一句说明 + 类别。**不含坐标**，布局是渲染层的职责
@@ -116,6 +118,69 @@ impl PlanView {
     }
 }
 
+/// 表级血缘的节点：真实表，或纯查询时的虚拟「结果集」
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableNodeView {
+    /// 限定名；结果集节点用「结果集」
+    pub name: String,
+    /// 虚拟节点（不落库），渲染层用虚线框 / 异色区分
+    pub result_set: bool,
+}
+
+/// 表级血缘的一条边
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableEdgeView {
+    pub from: usize,
+    pub to: usize,
+    /// 真实写入（实线）；`false` 只进结果集（虚线）
+    pub written: bool,
+}
+
+/// 表级血缘图（节点顺序即来源在前、目标在末尾）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableGraphView {
+    pub nodes: Vec<TableNodeView>,
+    pub edges: Vec<TableEdgeView>,
+    /// 目标在下标里的位置（画布把它摆在顶层）
+    pub target: usize,
+}
+
+impl TableGraphView {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+/// 多语句文档的选择器一行（点一条再看它的血缘）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementChoiceView {
+    /// 0-based；显示时 +1
+    pub index: usize,
+    /// 起始行（1-based）
+    pub line: usize,
+    /// `SELECT` / `INSERT` / `CTAS` …
+    pub kind: String,
+    /// 首行预览
+    pub preview: String,
+    /// 写入目标；纯查询为 `None`（面板显示「→ 结果集」）
+    pub target: Option<String>,
+}
+
+/// 血缘面板的作用域与两个 tab 的内容
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageView {
+    /// 「选区」/「文档」——作用域永远写在面板上，不让用户猜
+    pub scope: String,
+    /// 表级 tab
+    pub table: Option<TableGraphView>,
+    /// 列级 tab 的可选列（输出列，来自 `rds-sql::output_columns`）
+    pub columns: Vec<String>,
+    /// 列级 tab 当前选中的列（`None` = 还没选）
+    pub active_column: Option<String>,
+    /// 口径说明（上游 CTE 丢失、`SELECT *` 不展开等）
+    pub notes: Vec<String>,
+}
+
 /// 一份面板快照
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlPanelState {
@@ -129,6 +194,10 @@ pub struct SqlPanelState {
     pub graph: Option<LineageGraphView>,
     /// 可选的计划树（解释计划给；其余不给）
     pub plan: Option<PlanView>,
+    /// 血缘的作用域 / tab 内容（只有血缘面板给）
+    pub lineage: Option<LineageView>,
+    /// 多语句文档的语句选择器（非空时面板先让用户挑一条）
+    pub picker: Vec<StatementChoiceView>,
     /// 空清单的原因（解析失败 / 需要目录 / 光标不在列上 / DDL 没有算子图）
     pub problem: Option<String>,
 }
@@ -142,6 +211,8 @@ impl SqlPanelState {
             detail: None,
             graph: None,
             plan: None,
+            lineage: None,
+            picker: Vec::new(),
             problem: None,
         }
     }
@@ -171,11 +242,26 @@ impl SqlPanelState {
         self
     }
 
+    pub fn with_lineage(mut self, lineage: LineageView) -> Self {
+        self.lineage = Some(lineage);
+        self
+    }
+
+    pub fn with_picker(mut self, picker: Vec<StatementChoiceView>) -> Self {
+        self.picker = picker;
+        self
+    }
+
     /// 没有可摆的东西（此时看 `problem` 说明原因）
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
             && self.graph.is_none()
             && self.plan.as_ref().is_none_or(PlanView::is_empty)
+            && self.picker.is_empty()
+            && self
+                .lineage
+                .as_ref()
+                .is_none_or(|lineage| lineage.table.is_none() && lineage.columns.is_empty())
     }
 }
 

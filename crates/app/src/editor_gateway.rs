@@ -2070,21 +2070,20 @@ impl Entry {
                     );
                 }
                 _ => {
-                    let offset = command.offsets.first().copied().unwrap_or(0);
                     // 目录：走与诊断 / 补全同一个 `CatalogCache`（同一代目录，不另立一套）。
                     // 未绑连接 / 目录还没载 → `None`，血缘退回纯静态（常量与表达式列照样能追）。
                     let catalog = self
                         .connection_of(id)
                         .and_then(|conn| self.catalog_snapshot(Some(&conn), now_ms()).0);
+                    // 作用域只有选区 / 文档：有选区就是选区（必须是完整语句，否则面板会告知），
+                    // 没有选区就是整篇文档——光标所在语句不参与血缘（那条口径归悬浮提示）。
                     crate::sql_panel::open_lineage(
                         window,
                         cx,
                         &command.text,
-                        offset,
+                        command.selection,
                         dialect.as_deref(),
-                        catalog
-                            .as_ref()
-                            .map(|catalog| catalog as &dyn rds_sql::TableCatalog),
+                        catalog,
                     );
                 }
             }

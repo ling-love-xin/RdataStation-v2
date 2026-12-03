@@ -26,6 +26,7 @@ pub mod editor_result_view;
 pub mod editor_run;
 pub mod editor_wiring;
 pub mod history_panel_install;
+pub mod sql_lineage_dialog;
 pub mod sql_panel;
 pub mod sql_supply;
 pub mod sql_translate;

@@ -63,6 +63,19 @@ pub fn body(state: &SqlPanelState, cx: &App) -> AnyElement {
         );
     }
 
+    // 口径说明（上游 CTE 丢失、`SELECT *` 不展开、节点太多不画图…）：必须原样显示，
+    // 不许静默补齐——用户看到的是"这份结果覆盖到哪"
+    if let Some(lineage) = &state.lineage {
+        for note in &lineage.notes {
+            content = content.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(SharedString::from(note.clone())),
+            );
+        }
+    }
+
     if let Some(detail) = &state.detail {
         content = content
             .child(Separator::horizontal())

@@ -84,3 +84,4 @@ pub use table_lineage::{
 pub use tables::{TablePath, cte_names, table_paths};
 pub use transpiler::{TranspileReport, transpile_with_report};
 
+pub use parser::output_columns;

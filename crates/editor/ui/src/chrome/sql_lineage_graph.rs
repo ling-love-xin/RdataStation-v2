@@ -1,5 +1,8 @@
 // 责任: 列血缘图的**原生绘制**——节点卡片（绝对定位）+ 正交折线（`canvas` 描边）。
 //
+// 不拆理由: 布局、折线/虚线切分、箭头与卡片是一套度量（`Metrics`）下的四件事，
+// 拆开就要把度量与坐标口径在文件之间来回传；这里的纯函数已经能单测，规模还没到非拆不可。
+//
 // 边界：
 //   - 语义图在 `editor-model`（`LineageGraphView`），**像素只在这里**：布局 [`layout`] 是纯函数，
 //     不碰窗口、不碰主题，坐标可单测；渲染只读，不解析、不 I/O、不改状态（对话框每帧重跑，成本必须恒定）。
@@ -22,6 +25,11 @@ const CARD_HEIGHT: f32 = 3.25;
 const H_GAP: f32 = 1.75;
 const V_GAP: f32 = 2.0;
 const PADDING: f32 = 1.0;
+
+/// 虚线节奏（px）：6 画 4 空。固定像素而不是 rem——虚线只是「不落库」的形状标记，
+/// 不承载阅读尺寸，随字号缩放反而在两种字号下节奏不一致
+const DASH_ON: f32 = 6.0;
+const DASH_OFF: f32 = 4.0;
 
 /// 一套像素度量（自主题字号派生，或单测用基线）
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,8 +214,24 @@ fn depths(graph: &LineageGraphView) -> Vec<usize> {
 pub fn render(graph: &LineageGraphView, layout: &Layout, cx: &App) -> impl IntoElement {
     // 连线取次级文字色：`border` 在浅色底上几乎看不见
     let edge_color = cx.theme().colors.muted_foreground;
-    // 顶点要进 `'static` 的 paint 闭包：闭包不能借用，交给它一份所有权
-    let segments = layout.edges.clone();
+    // 虚拟结果集（不落库）的边画虚线：形状差异是「这不是一张真实的表」的硬标记，
+    // 颜色只是第二层（色弱 / 单色截图里也读得出）
+    let virtual_nodes: Vec<usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.kind == LineageKind::ResultSet)
+        .map(|(index, _)| index)
+        .collect();
+    let segments: Vec<(Vec<(f32, f32)>, bool)> = graph
+        .edges
+        .iter()
+        .zip(layout.edges.iter())
+        .map(|(edge, points)| {
+            let dashed = virtual_nodes.contains(&edge.from) || virtual_nodes.contains(&edge.to);
+            (points.clone(), dashed)
+        })
+        .collect();
 
     let lines = canvas(
         move |_bounds, _window, _cx| {},
@@ -216,9 +240,19 @@ pub fn render(graph: &LineageGraphView, layout: &Layout, cx: &App) -> impl IntoE
             // 不补上 bounds 原点，线会整体漂到窗口左上角（实测过）。
             let dx = f32::from(bounds.origin.x);
             let dy = f32::from(bounds.origin.y);
-            for points in &segments {
-                if let Some(path) = polyline(points, dx, dy, LINEAGE_EDGE_WIDTH) {
-                    window.paint_path(path, edge_color);
+            for (points, dashed) in &segments {
+                let strokes: Vec<Vec<(f32, f32)>> = if *dashed {
+                    dash_polyline(points, DASH_ON, DASH_OFF)
+                        .into_iter()
+                        .map(|(start, end)| vec![start, end])
+                        .collect()
+                } else {
+                    vec![points.clone()]
+                };
+                for stroke in &strokes {
+                    if let Some(path) = polyline(stroke, dx, dy, LINEAGE_EDGE_WIDTH) {
+                        window.paint_path(path, edge_color);
+                    }
                 }
                 // 箭头方向 = 最后一跳的走向（父在右、子在左，所以箭头朝左指）
                 if let Some(head) = arrowhead(points, dx, dy, LINEAGE_EDGE_WIDTH) {
@@ -254,6 +288,8 @@ fn node_card(index: usize, node: &LineageNodeView, node_box: &NodeBox, cx: &App)
         LineageKind::Output => theme.colors.primary,
         LineageKind::Expression => theme.colors.warning,
         LineageKind::Source => theme.colors.info,
+        // 虚拟结果集：不真实存在的东西用「次要」色，不抢真表的注意力
+        LineageKind::ResultSet => theme.colors.muted_foreground,
     };
     div()
         .id(SharedString::from(format!("lineage-node-{index}")))
@@ -286,6 +322,46 @@ fn node_card(index: usize, node: &LineageNodeView, node_box: &NodeBox, cx: &App)
                 .text_ellipsis()
                 .child(SharedString::from(node.note.clone())),
         )
+}
+
+/// 折线 → 虚线短段（「画 `on` / 空 `off`」交替，跨顶点续走；纯函数可单测）
+///
+/// `PathBuilder` 在当前 vendor 里没有 `dash_array`，所以自己把折线切成小段直线再逐段描边：
+/// 段数只与边长成正比，血缘图的边都很短，成本可以忽略。
+fn dash_polyline(points: &[(f32, f32)], on: f32, off: f32) -> Vec<((f32, f32), (f32, f32))> {
+    let mut segments = Vec::new();
+    if points.len() < 2 || on <= 0.0 {
+        return segments;
+    }
+    let mut drawing = true;
+    let mut remaining = on;
+    for pair in points.windows(2) {
+        let (mut x, mut y) = pair[0];
+        let (end_x, end_y) = pair[1];
+        let (dx, dy) = (end_x - x, end_y - y);
+        let length = (dx * dx + dy * dy).sqrt();
+        if length <= f32::EPSILON {
+            continue;
+        }
+        let (ux, uy) = (dx / length, dy / length);
+        let mut walked = 0.0_f32;
+        while walked < length - 1e-3 {
+            let step = remaining.min(length - walked);
+            let next = (x + ux * step, y + uy * step);
+            if drawing {
+                segments.push(((x, y), next));
+            }
+            x = next.0;
+            y = next.1;
+            walked += step;
+            remaining -= step;
+            if remaining <= 1e-3 {
+                drawing = !drawing;
+                remaining = if drawing { on } else { off };
+            }
+        }
+    }
+    segments
 }
 
 /// 折线顶点 → 描边路径（顶点先平移到画布原点；少于两点或 tessellation 失败 → `None`）
@@ -335,7 +411,7 @@ fn arrow_points(points: &[(f32, f32)]) -> Option<[(f32, f32); 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, Metrics, NodeBox, layout};
+    use super::{Layout, Metrics, NodeBox, dash_polyline, layout};
     use editor_model::sql_panel::{LineageEdgeView, LineageGraphView, LineageKind, LineageNodeView};
 
     fn node(label: &str, kind: LineageKind) -> LineageNodeView {
@@ -457,5 +533,29 @@ mod tests {
         // 退化段（两点重合）不画箭头
         assert!(arrow_points(&[(60.0, 50.0), (60.0, 50.0)]).is_none());
         assert!(arrow_points(&[(60.0, 50.0)]).is_none());
+    }
+
+    /// 虚线：按「6 画 4 空」切开，跨顶点续走，总长与实线一致
+    #[test]
+    fn a_dashed_polyline_keeps_the_geometry_but_breaks_the_stroke() {
+        let segments = dash_polyline(&[(0.0, 0.0), (20.0, 0.0)], 6.0, 4.0);
+        let spans: Vec<(f32, f32)> = segments
+            .iter()
+            .map(|(start, end)| (start.0, end.0))
+            .collect();
+        assert_eq!(spans, vec![(0.0, 6.0), (10.0, 16.0)], "两段实线，中间等宽留空");
+
+        // 折线跨顶点（横 → 竖）：段数按总长算，不因转角而丢掉最后一段
+        let bent = dash_polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], 6.0, 4.0);
+        assert!(bent.len() >= 2, "转角后仍继续画：{bent:?}");
+        let total: f32 = bent
+            .iter()
+            .map(|(start, end)| ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt())
+            .sum();
+        assert!((total - 12.0).abs() < 1.5, "20 长的线按 6/10 节奏画约 12：{total}");
+
+        // 退化输入：不足两点 / 节距为零 → 不画
+        assert!(dash_polyline(&[(0.0, 0.0)], 6.0, 4.0).is_empty());
+        assert!(dash_polyline(&[(0.0, 0.0), (5.0, 0.0)], 0.0, 4.0).is_empty());
     }
 }

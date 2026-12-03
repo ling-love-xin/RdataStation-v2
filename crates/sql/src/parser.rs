@@ -35,6 +35,48 @@ pub enum ProjectionSource {
     Expression,
 }
 
+/// 一条查询的输出列名（列级血缘的目标列清单 / 面板上的列选择器）
+///
+/// 口径：`AS 别名` 优先，其次实体列名；`*` 原样给 `*`（面板说明它不展开）；
+/// 无法定名的表达式（`count(*)` 不带别名）**跳过**——编一个名字只会让用户点进去看空。
+pub fn output_columns(sql: &str, dialect: SqlDialect) -> Result<Vec<String>, String> {
+    let statement = parse(sql, to_inner_dialect(dialect)).map_err(|e| e.to_string())?;
+    let select = match &statement {
+        sqlglot_rust::ast::Statement::Select(select) => select,
+        // `INSERT … SELECT` / `CREATE TABLE … AS SELECT`：列清单取自那条 SELECT
+        sqlglot_rust::ast::Statement::Insert(insert) => match &insert.source {
+            sqlglot_rust::ast::InsertSource::Query(query) => match query.as_ref() {
+                sqlglot_rust::ast::Statement::Select(select) => select,
+                _ => return Err("这条语句的 SELECT 不是简单查询".to_string()),
+            },
+            _ => return Err("这条语句没有查询列（`VALUES` / `DEFAULT`）".to_string()),
+        },
+        sqlglot_rust::ast::Statement::CreateTable(create) => match &create.as_select {
+            Some(query) => match query.as_ref() {
+                sqlglot_rust::ast::Statement::Select(select) => select,
+                _ => return Err("这条语句的 SELECT 不是简单查询".to_string()),
+            },
+            None => return Err("这条语句没有查询列".to_string()),
+        },
+        _ => return Err("这条语句没有输出列".to_string()),
+    };
+    Ok(select
+        .columns
+        .iter()
+        .filter_map(|item| match item {
+            sqlglot_rust::ast::SelectItem::Wildcard => Some("*".to_string()),
+            sqlglot_rust::ast::SelectItem::QualifiedWildcard { table } => {
+                Some(format!("{table}.*"))
+            }
+            sqlglot_rust::ast::SelectItem::Expr { expr, alias, .. } => match (alias, expr) {
+                (Some(alias), _) => Some(alias.clone()),
+                (None, sqlglot_rust::ast::Expr::Column { name, .. }) => Some(name.clone()),
+                _ => None,
+            },
+        })
+        .collect())
+}
+
 /// 解析一条 SELECT 的投影列来源（P1 字段注释血缘；非 SELECT / 解析失败 = `Err`）
 ///
 /// 口径（与 DBeaver 的 JDBC 一致）：
@@ -261,5 +303,40 @@ mod tests {
     #[test]
     fn projection_sources_non_select_is_err() {
         assert!(projection_sources("INSERT INTO t VALUES (1)", SqlDialect::Ansi).is_err());
+    }
+
+    #[test]
+    fn output_columns_prefer_aliases_and_name_real_columns() {
+        assert_eq!(
+            output_columns(
+                "SELECT o.amount AS amt, o.qty, SUM(o.amount), * FROM orders o",
+                SqlDialect::Duckdb
+            )
+            .expect("应当能解析"),
+            vec!["amt", "qty", "*"],
+            "无别名的聚合列跳过，不编名字"
+        );
+    }
+
+    #[test]
+    fn output_columns_follow_the_inner_select() {
+        assert_eq!(
+            output_columns(
+                "INSERT INTO t (a) SELECT id AS a, name FROM src",
+                SqlDialect::Duckdb
+            )
+            .unwrap(),
+            vec!["a", "name"]
+        );
+        assert_eq!(
+            output_columns("CREATE TABLE t AS SELECT x, y FROM src", SqlDialect::Duckdb).unwrap(),
+            vec!["x", "y"]
+        );
+    }
+
+    #[test]
+    fn output_columns_reject_statements_without_a_query() {
+        assert!(output_columns("INSERT INTO t VALUES (1)", SqlDialect::Duckdb).is_err());
+        assert!(output_columns("CREATE TABLE t (id INT)", SqlDialect::Duckdb).is_err());
     }
 }
