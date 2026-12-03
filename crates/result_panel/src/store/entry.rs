@@ -12,6 +12,7 @@ use ::shared::string::tsv_row;
 use workbench_shell::model::{ColumnAnnotation, DocumentId, ExecChannel};
 
 use super::rows::Rows;
+use super::source::{RowSource, WINDOW_ROWS};
 
 /// 结果落到哪里（B2）：执行族里「批量执行」与「在新结果标签中执行」的差别只在这一维
 ///
@@ -358,7 +359,16 @@ pub struct ResultEntry {
     /// [`Rows`] 用不可变页 + `Arc` 快照，克隆是 O(1)，追加只推入新页。NULL 在类型上
     /// 就是 `CellValue::Null`（与字面 `"NULL"` 的文本不同形）；历史回执仍可能只给文本
     /// 矩阵，那种入口（[`ResultEntry::success`]）按 `CellValue::Text` 收，真值照旧读位图。
-    pub rows: Rows,
+    /// 行数据来源（D1a-2c：内存分页档 / 落表窗口档，二选一，不留第二份）
+    ///
+    /// 为什么不是 `Rows`：超过 96 MiB 的 typed 结果留在 Rust 堆里会到 GB 级；落表档把行
+    /// 放进本地 DuckDB 的 `tmp_q_` 表，Rust 侧只保留可见窗口（[`super::WindowCache`]）。
+    /// 两档共用 [`RowSource`] 的读口（`window` / `rows_at` / `cell_value`），调用方不必分支。
+    pub source: RowSource,
+    /// 落表失败 / 未落盘的降级原因（`None` = 正常；状态栏显示一次，不重复弹）
+    ///
+    /// 落表是优化手段而不是正确性前提：磁盘满 / 扩展缺失都回退内存，结果集仍然可用。
+    pub spill_degraded: Option<String>,
     /// 逐格 NULL 真值（来自驱动回执的 Arrow validity 位；`Unknown` = 没真值来源）
     ///
     /// `rows` 现在已是 typed（`CellValue::Null` 本身即 NULL），位图为**文本矩阵回执**保留：
@@ -452,7 +462,9 @@ impl ResultEntry {
             // 【T2a-2】主键探测在回执路径回填（`host` 的 `probe_primary_key`）：构造时如实未知
             key_columns: None,
             columns,
-            rows,
+            source: RowSource::memory(rows),
+            // 落表由收尾口替换（`try_spill`：要等列类型补齐后有真实类型才建表）
+            spill_degraded: None,
             // 真值由回执路径补（`with_nulls`）：构造时如实"不知道"，退回文本判据
             nulls: NullBits::Unknown,
             // 类型由上游补（`with_column_types`）：默认空 = “没报”，渲染与今天一致
@@ -536,12 +548,23 @@ impl ResultEntry {
     /// 的历史判据。渲染 / 导出 / 桥接三条路径都必须走这里，别再各写 `text == "NULL"`。
     pub fn is_null(&self, row: usize, col: usize) -> bool {
         // typed 载体：`CellValue::Null` 本身就是 NULL，不必再看位图或文本
-        if matches!(self.rows.cell(row, col), Some(CellValue::Null)) {
-            return true;
+        if let Some(rows) = self.source.memory_rows() {
+            if matches!(rows.cell(row, col), Some(CellValue::Null)) {
+                return true;
+            }
+            // 文本回执的旧路径：位图知道就只读位图，不知道才退回「文本像不像 NULL」
+            let text = rows.grid_text_at(row, col).unwrap_or_default();
+            return self.nulls.is_null(row, col, text.as_str());
         }
-        // 文本回执的旧路径：位图知道就只读位图，不知道才退回「文本像不像 NULL」
-        let text = self.rows.grid_text_at(row, col).unwrap_or_default();
-        self.nulls.is_null(row, col, text.as_str())
+        // 落表档：单行窗口取一格（不整表读回）；判据与内存档同一套
+        match self.cell_value(row, col) {
+            Some(CellValue::Null) => true,
+            Some(value) => {
+                self.nulls
+                    .is_null(row, col, value.as_grid_text().as_str())
+            }
+            None => false,
+        }
     }
 
     /// 带上写语句的影响行数（结果区显示「影响 N 行」；没有就不要填）
@@ -617,7 +640,9 @@ impl ResultEntry {
             lineage: None,
             key_columns: None,
             columns: Vec::new(),
-            rows: Rows::empty(),
+            source: RowSource::memory(Rows::empty()),
+            // 失败结果没有落表这回事
+            spill_degraded: None,
             // 失败结果没有格可判：如实"不知道"（也不会有人去读它）
             nulls: NullBits::Unknown,
             column_types: Vec::new(),
@@ -658,7 +683,12 @@ impl ResultEntry {
     pub fn append_row_matrix(&mut self, rows: Rows, elapsed_ms: u64, has_more: bool) {
         // 先取新段的 NULL 真值，再整体搬页（`append_rows` 零复制，不物化回 Vec）
         let added_nulls = rows.null_bits();
-        self.rows.append_rows(rows);
+        if let Err(error) = self.source.append(rows) {
+            // 落表档追加失败：已灌入的行已计入 `len`（见 `RowSource::append`），
+            // 这里只把原因记到状态栏可读的位置，`has_more` 不改——用户还能再点一次取段
+            self.spill_degraded = Some(format!("取下一段未落盘：{error}"));
+            return;
+        }
         self.merge_nulls(added_nulls);
         self.elapsed_ms = self.elapsed_ms.saturating_add(elapsed_ms);
         self.has_more = has_more;
@@ -692,7 +722,11 @@ impl ResultEntry {
             }
         }
         // 旧位图 Unknown（历史文本回执）或列形状对不上：以当前整份为准重扫一次
-        self.nulls = self.rows.null_bits();
+        // （落表档要整表读回，只在这次追加的形状对不上时发生——正常路径走上面的位拼接）
+        self.nulls = match self.source.materialize() {
+            Ok(rows) => rows.null_bits(),
+            Err(_) => NullBits::Unknown,
+        };
     }
 
     /// 这一份原本没带类型、而新的一段带来了就补上（**只在真缺时补**，不覆盖已有的）
@@ -705,9 +739,114 @@ impl ResultEntry {
         }
     }
 
+    /// 行数据来源（两档共用读口；调用方按 `is_spilled()` 决定要不要走窗口）
+    pub fn source(&self) -> &RowSource {
+        &self.source
+    }
+
+    /// 内存档的整份行；落表档返回 `None`。
+    ///
+    /// **只在"确定是内存档"的路径上用它**（网格整份灌数、测试夹具）。落表档要行数据，
+    /// 走 [`Self::window`] / [`Self::rows_at`] / [`Self::cell_value`]；整份要就用
+    /// [`Self::materialized_rows`] 并明确那是边界物化。
+    pub fn memory_rows(&self) -> Option<&Rows> {
+        self.source.memory_rows()
+    }
+
+    /// 测试夹具专用：整份行（内存档拿引用计数 clone；落表档整表读回，读不出来直接 panic）。
+    ///
+    /// 生产代码不要用它——落表档的整份读回是 O(n) IO，见 [`Self::materialized_rows`] 的说明。
+    #[cfg(test)]
+    pub fn rows_for_test(&self) -> Rows {
+        self.materialized_rows().expect("测试夹具读不出行")
+    }
+
+    /// 取 `[start, start+len)` 的拥有副本（两档一致；越界截断）
+    pub fn window(&self, start: usize, len: usize) -> Result<Vec<super::rows::Row>, ::shared::error::CoreError> {
+        self.source.window(start, len)
+    }
+
+    /// 按任意数据行号列表取行（sorted / filtered 视图）
+    pub fn rows_at(
+        &self,
+        ids: &[usize],
+    ) -> Result<Vec<Option<super::rows::Row>>, ::shared::error::CoreError> {
+        self.source.rows_at(ids)
+    }
+
+    /// 一格（**拥有值**）：内存档直接克隆，落表档取单行窗口。值查看 / 复制 / 写回读原值用它
+    pub fn cell_value(&self, row: usize, column: usize) -> Option<CellValue> {
+        match self.source.memory_rows() {
+            Some(rows) => rows.cell_value(row, column),
+            None => self
+                .source
+                .window(row, 1)
+                .ok()
+                .and_then(|mut window| window.pop())
+                .and_then(|cells| cells.get(column).cloned()),
+        }
+    }
+
+    /// 一格的**网格文本**（NULL 落字面 `NULL`）：两档一致
+    pub fn grid_text_at(&self, row: usize, column: usize) -> Option<String> {
+        match self.source.memory_rows() {
+            Some(rows) => rows.grid_text_at(row, column),
+            None => self.cell_value(row, column).map(|value| value.as_grid_text()),
+        }
+    }
+
+    /// 一行按**复制 / 导出口径**物化（NULL 是空串；边界动作）
+    pub fn row_text(&self, row: usize) -> Option<Vec<String>> {
+        match self.source.memory_rows() {
+            Some(rows) => rows.row_text(row),
+            None => self
+                .source
+                .window(row, 1)
+                .ok()
+                .and_then(|mut window| window.pop())
+                .map(|cells| cells.iter().map(CellValue::as_text).collect()),
+        }
+    }
+
+    /// 整份行按边界口径物化（导出 / 剪贴板 / 洞察这类一次性动作）
+    ///
+    /// 落表档会把整表读回 Rust——**这是一次边界物化**，不要在渲染 / 分页路径上调。
+    pub fn materialized_rows(&self) -> Result<Rows, ::shared::error::CoreError> {
+        self.source.materialize()
+    }
+
+    /// **落表收尾口**：估算超过阈值就把内存行搬进本地 DuckDB 表，Rust 侧只留窗口。
+    ///
+    /// 调用时机：列类型 / NULL 位图都补齐之后（建表要用真实类型；先建表会退化成全 VARCHAR，
+    /// 回读就把 DECIMAL / 时间 / BLOB 全丢了）。失败回退内存并把原因记进
+    /// [`Self::spill_degraded`]，结果集保持可用。
+    pub fn try_spill(&mut self, owner: &str) {
+        self.try_spill_with_limit(owner, RowSource::SPILL_THRESHOLD_BYTES);
+    }
+
+    /// 阈值可注入口（测试用：不真的造 96 MiB 数据）
+    fn try_spill_with_limit(&mut self, owner: &str, limit: usize) {
+        if self.source.is_spilled() || self.columns.is_empty() {
+            return;
+        }
+        let Some(rows) = self.source.memory_rows().cloned() else {
+            return;
+        };
+        let types: Vec<String> = (0..self.columns.len())
+            .map(|index| {
+                self.column_type(index)
+                    .map(|column| column.name.clone())
+                    .unwrap_or_else(|| "VARCHAR".to_string())
+            })
+            .collect();
+        let (source, reason) = RowSource::for_entry_with_limit(rows, &self.columns, &types, owner, limit);
+        self.source = source;
+        self.spill_degraded = reason;
+    }
+
     /// 结果行数（真实值：来自行数据，不读驱动的 `total_rows` 字段，见架构 §12 #21）
     pub fn row_count(&self) -> usize {
-        self.rows.len()
+        self.source.len()
     }
 
     /// 【T2a】提交成功后把这一格的新值写进行数据（**本地面应用**）
@@ -716,7 +855,12 @@ impl ResultEntry {
     /// 行 / 列越界返回 `false`（调用方应已校验过；宁可不改也不改错行）。
     /// 只复制**那一页**：同一份数据在其他视图里的旧快照不受影响。
     pub fn apply_cell(&mut self, row: usize, column: usize, value: impl Into<String>) -> bool {
-        self.rows.set_cell(row, column, CellValue::Text(value.into()))
+        match &mut self.source {
+            RowSource::Memory(rows) => rows.set_cell(row, column, CellValue::Text(value.into())),
+            // 落表档的本地写回走编辑 overlay（delegate.edits），不改安全基线；
+            // 这里如实回绝，免得"改了但显示没变"的假成功
+            RowSource::Spill { .. } => false,
+        }
     }
 
     /// 是否可渲染成网格（成功且有列）
@@ -747,12 +891,20 @@ impl ResultEntry {
             return String::new();
         }
         let mut text = tsv_row(&self.columns);
-        for index in 0..self.rows.len() {
-            let Some(row) = self.rows.row_text(index) else {
-                continue;
+        // 两档同一读口：内存档一次给整段（页共享），落表档按窗口顺序读回（边界物化）
+        let total = self.row_count();
+        let mut start = 0usize;
+        while start < total {
+            let take = WINDOW_ROWS.min(total - start);
+            let Ok(window) = self.window(start, take) else {
+                break;
             };
-            text.push('\n');
-            text.push_str(&tsv_row(&row));
+            for cells in &window {
+                let row: Vec<String> = cells.iter().map(CellValue::as_text).collect();
+                text.push('\n');
+                text.push_str(&tsv_row(&row));
+            }
+            start += take;
         }
         text
     }
@@ -786,10 +938,50 @@ impl ResultEntry {
 #[cfg(test)]
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
-    use super::{ColumnKind, ResultEntry, Rows};
+    use super::{ColumnKind, ResultEntry, RowSource, Rows};
     use ::cell::CellValue;
     use workbench_shell::model::DocumentId;
 
+    /// 【D1a-2c】落表档与内存档的读口必须一致：行数 / 网格文本 / TSV 导出
+    ///
+    /// 阈值压到 1 B 强制走落表（生产阈值 96 MiB，测试不真造那么大）；落表失败时
+    /// `spill_degraded` 会带原因、档位仍是内存——两种情况都从同一个读口读。
+    #[test]
+    fn spilled_entry_reads_the_same_values_as_memory() {
+        let mut entry = ResultEntry::success(
+            DocumentId::new("doc"),
+            "select a, b from t".to_string(),
+            1,
+            false,
+            vec!["a".to_string(), "b".to_string()],
+            vec![
+                vec!["1".to_string(), "甲".to_string()],
+                vec!["NULL".to_string(), "".to_string()],
+                vec!["3".to_string(), "丙".to_string()],
+            ],
+        );
+        let read = |entry: &ResultEntry| -> Vec<Option<String>> {
+            (0..entry.row_count())
+                .flat_map(|row| (0..2).map(move |col| (row, col)))
+                .map(|(row, col)| entry.grid_text_at(row, col))
+                .collect()
+        };
+        let before = read(&entry);
+        let tsv_before = entry.to_tsv();
+        assert!(!entry.source().is_spilled(), "阈值内不搬表（行为零变化）");
+
+        entry.try_spill_with_limit("doc", 1);
+        assert!(
+            entry.source().is_spilled() || entry.spill_degraded.is_some(),
+            "超过阈值必须落表，失败要留降级原因"
+        );
+        assert_eq!(entry.row_count(), 3);
+        if entry.source().is_spilled() {
+            assert_eq!(read(&entry), before, "两档读出来的网格文本必须一致");
+            assert_eq!(entry.to_tsv(), tsv_before, "文本档导出口径也要一致");
+            assert_eq!(entry.window(1, 1).expect("窗口读取").len(), 1);
+        }
+    }
     fn entry(document: &str, sql: &str, rows: usize) -> ResultEntry {        ResultEntry::success(
             DocumentId::new(document),
             sql.to_string(),
@@ -837,8 +1029,11 @@ mod tests {
     fn appending_rows_extends_null_bits_to_the_new_segment() {
         let mut entry = entry("doc-1", "select id, note from t", 1);
         entry.columns = vec!["id".to_string(), "note".to_string()];
-        entry.rows = Rows::from_matrix(vec![vec![CellValue::Int(1), CellValue::Null]]);
-        entry.nulls = entry.rows.null_bits();
+        entry.source = RowSource::memory(Rows::from_matrix(vec![vec![
+            CellValue::Int(1),
+            CellValue::Null,
+        ]]));
+        entry.nulls = entry.memory_rows().expect("内存档").null_bits();
 
         let more = Rows::from_matrix(vec![
             vec![CellValue::Int(2), CellValue::Text("x".to_string())],
@@ -972,13 +1167,15 @@ mod tests {
     fn tsv_quotes_cells_that_would_break_the_shape() {
         let mut entry = entry("doc-1", "select 1", 0);
         entry.columns = vec!["id".to_string(), "note".to_string()];
-        entry.rows = vec![
-            vec!["1".to_string(), "plain".to_string()],
-            vec!["2".to_string(), "two\tcells".to_string()],
-            vec!["3".to_string(), "line\nbreak".to_string()],
-            vec!["4".to_string(), "say \"hi\"".to_string()],
-        ]
-        .into();
+        entry.source = RowSource::memory(
+            vec![
+                vec!["1".to_string(), "plain".to_string()],
+                vec!["2".to_string(), "two\tcells".to_string()],
+                vec!["3".to_string(), "line\nbreak".to_string()],
+                vec!["4".to_string(), "say \"hi\"".to_string()],
+            ]
+            .into(),
+        );
         assert_eq!(
             entry.to_tsv(),
             "id\tnote\n1\tplain\n2\t\"two\tcells\"\n3\t\"line\nbreak\"\n4\t\"say \"\"hi\"\"\""
@@ -1187,7 +1384,7 @@ mod tests {
 
         let mut write = entry("doc-1", "insert into t values (1)", 0);
         write.columns.clear();
-        write.rows.clear();
+        write.source = RowSource::memory(Rows::empty());
         let write = write.with_column_types(&["bigint".to_string()]);
         assert!(write.column_types.is_empty(), "没有列就没有列类型");
     }

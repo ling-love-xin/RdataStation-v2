@@ -252,7 +252,7 @@ pub fn undo_edit(store: &mut ResultStore, document: &DocumentId) -> bool {
         };
         let Some(original_value) = store
             .active(document)
-            .and_then(|entry| entry.rows.grid_text_at(change.row, change.column))
+            .and_then(|entry| entry.grid_text_at(change.row, change.column))
         else {
             return false;
         };
@@ -312,7 +312,7 @@ pub fn redo_edit(store: &mut ResultStore, document: &DocumentId) -> bool {
         };
         let Some(original_value) = store
             .active(document)
-            .and_then(|entry| entry.rows.grid_text_at(change.row, change.column))
+            .and_then(|entry| entry.grid_text_at(change.row, change.column))
         else {
             return false;
         };
@@ -407,7 +407,7 @@ pub fn duplicate_row(store: &mut ResultStore, document: &DocumentId, reference: 
     let snapshot: Vec<String> = match reference {
         RowRef::Data(ix) => store
             .active(document)
-            .and_then(|entry| entry.rows.row_text(ix))
+            .and_then(|entry| entry.row_text(ix))
             .unwrap_or_default(),
         RowRef::Local(id) => store
             .local_rows(document, active)
@@ -506,7 +506,7 @@ pub fn copy_row_values(
     let source_cells: Vec<String> = match source {
         RowRef::Data(ix) => store
             .active(document)
-            .and_then(|entry| entry.rows.row_text(ix))
+            .and_then(|entry| entry.row_text(ix))
             .unwrap_or_default(),
         RowRef::Local(id) => store
             .local_rows(document, active)
@@ -529,7 +529,7 @@ pub fn copy_row_values(
             }
             let target_cells: Vec<String> = store
                 .active(document)
-                .and_then(|entry| entry.rows.row_text(ix))
+                .and_then(|entry| entry.row_text(ix))
                 .unwrap_or_default();
             // 写哪几格由纯函数算（`changes::row_copy_changes` 自带用例）：已改过的格展示值
             // 取集合里的 `edited`、原值仍取库里那份；值本来就一样的格不写。

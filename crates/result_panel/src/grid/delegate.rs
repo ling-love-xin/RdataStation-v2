@@ -963,12 +963,16 @@ impl ResultGridDelegate {
         &self.nulls
     }
 
-    /// 【D1a-4 · 仅测试】把网格切成落表档：`rows` 清空，数据只从 `source` 的窗口取。
+    /// 【D1a-2c】**生产接线**：把网格切成落表档——`rows` 清空，数据只从 `source` 的窗口取。
     ///
-    /// 生产接线（D1a-2）还没开闸（阈值 / 回退 / pin 三条策略要先落地），所以先用这条
-    /// 把"读口真的只依赖窗口"钉死，避免接线时才发现某处还在读全量 `rows`。
-    #[cfg(test)]
-    pub(crate) fn set_spilled_source_for_test(&mut self, source: RowSource, columns: Vec<String>) {
+    /// 与 [`Self::set_data`] 的分工：内存档仍走 `set_data`（整份 `Rows` 灌进来）；落表档走这条，
+    /// 网格只持有句柄 + 可见窗口，不存第二份。同一份来源（修订号 + 列形状都没变）重复同步直接返回。
+    pub fn set_source(&mut self, source: RowSource, columns: Vec<String>) {
+        if self.columns == columns
+            && self.source.as_ref().map(RowSource::revision) == Some(source.revision())
+        {
+            return;
+        }
         self.columns = columns;
         self.display_order = self.columns.clone();
         self.rebuild_column_order();
@@ -977,7 +981,31 @@ impl ResultGridDelegate {
         self.placeholder_row = false;
         self.data_revision = source.revision();
         self.source = Some(source);
+        // 与 `set_data` 同一套"换了一批数据"的复位：列序 / 排序 / 筛选 / 选中 / 类型全作废
+        self.sort = None;
+        self.frozen.clear();
+        self.hidden.clear();
+        self.column_widths.clear();
+        self.transposed = false;
+        self.transpose_row = RowRef::Data(0);
+        self.context_cell = None;
+        self.selected_row = None;
+        self.editing = None;
+        self.dirty.clear();
+        self.conflict.clear();
+        self.edits.clear();
+        self.column_types.clear();
+        self.nulls = shared::NullBits::Unknown;
+        self.column_annotations.clear();
         self.rebuild_view_rows();
+    }
+
+    /// 【D1a-4 · 仅测试】把网格切成落表档：`rows` 清空，数据只从 `source` 的窗口取。
+    ///
+    /// 历史入口（D1a-4 时生产未开闸）；D1a-2c 起生产走 [`Self::set_source`]，这里保留给既有用例。
+    #[cfg(test)]
+    pub(crate) fn set_spilled_source_for_test(&mut self, source: RowSource, columns: Vec<String>) {
+        self.set_source(source, columns);
     }
 
     /// 【D1a-4】落表档：按视口预取可见窗口（`&mut`；渲染期只借不改，换页不会撕掉引用）

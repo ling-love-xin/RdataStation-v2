@@ -145,7 +145,7 @@ impl EditorOutputHost {
                 Some(Latest::Table) => entry.filter(|entry| entry.has_grid()).map(|entry| {
                     (
                         entry.columns.clone(),
-                        entry.rows.clone(),
+                        entry.source().clone(),
                         entry.column_types.clone(),
                     )
                 }),
@@ -163,10 +163,15 @@ impl EditorOutputHost {
         };
 
         let snapshot = match (latest, grid_payload, error_text, captured) {
-            (Some(Latest::Table), Some((columns, rows, types)), _, _) => {
-                let note = format!("{} 行 × {} 列", rows.len(), columns.len());
+            (Some(Latest::Table), Some((columns, source, types)), _, _) => {
+                let note = format!("{} 行 × {} 列", source.len(), columns.len());
                 self.grid.update(cx, |state, cx| {
-                    state.delegate_mut().set_data(columns, rows);
+                    match source {
+                        result_panel::store::RowSource::Memory(rows) => {
+                            state.delegate_mut().set_data(columns, rows)
+                        }
+                        spill => state.delegate_mut().set_source(spill, columns),
+                    }
                     state.delegate_mut().set_column_types(types);
                     state.delegate_mut().set_editable(false);
                     state.refresh(cx);

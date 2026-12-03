@@ -6519,11 +6519,13 @@ fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
     input.sql = Some(sql.to_string());
     input.grid = Some(crate::panel::GridPayload {
         columns: vec!["id".to_string(), "amount".to_string()],
-        rows: vec![
-            vec!["1".to_string(), "10".to_string()],
-            vec!["2".to_string(), "20".to_string()],
-        ]
-        .into(),
+        source: crate::store::RowSource::memory(
+            vec![
+                vec!["1".to_string(), "10".to_string()],
+                vec!["2".to_string(), "20".to_string()],
+            ]
+            .into(),
+        ),
         column_types: vec![None, None],
         nulls: ::shared::NullBits::Unknown,
         table: None,

@@ -426,7 +426,8 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             if !entry.can_fetch_more() {
                 return Plan::Refused("已经取完了：这份结果没有更多行".to_string());
             }
-            let loaded = entry.rows.len();
+            // 续取窗口的起点 = 已加载行数（不是源库行数）：落表档 `row_count()` 就是 `len`
+            let loaded = entry.row_count();
             Plan::Run(SqlRun {
                 sql: entry.sql.clone(),
                 placement: Placement::Append,
@@ -534,6 +535,12 @@ pub fn build_commit(
         .filter(|row| row.cells.iter().any(|cell| !cell.trim().is_empty()))
         .collect();
 
+    // 【D1a-2c】改格 / 删行要按键值回读原行：提交是边界动作，落表档在这里整表读回一次
+    // （内存档只是一次引用计数 clone）。读不回来就整单回绝，不生成缺值的语句。
+    let rows = entry
+        .materialized_rows()
+        .map_err(|error| format!("读取结果集失败：{error}"))?;
+
     let mut statements: Vec<String> = Vec::new();
     let mut inserts: Vec<u64> = Vec::new();
     let mut per_line: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -556,7 +563,7 @@ pub fn build_commit(
             &table,
             &key,
             &entry.columns,
-            &entry.rows,
+            &rows,
             // 真 NULL 位图随条目给到生成器（main 侧 C8c）：键值与 SET 值判 NULL 都以它为准
             Some(&entry.nulls),
             &pending,
@@ -588,7 +595,7 @@ pub fn build_commit(
             &table,
             &key,
             &entry.columns,
-            &entry.rows,
+            &rows,
             Some(&entry.nulls),
             &deleted,
         ) {

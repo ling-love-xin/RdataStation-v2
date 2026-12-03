@@ -559,7 +559,7 @@ pub(crate) fn export_body(
         body,
         extension: format.extension(),
         stem: stem_only,
-        rows: entry.rows.len(),
+        rows: entry.row_count(),
     })
 }
 
@@ -737,7 +737,7 @@ fn write_text_export(
     export::encode_typed_to(entry, format, &table, key.as_ref(), &mut out)
         .map_err(|error| error.to_string())?;
     out.flush().map_err(|error| error.to_string())?;
-    Ok(entry.rows.len())
+    Ok(entry.row_count())
 }
 
 /// 把一份「无渲染关系」的条目写进目标格式：文本档流式写盘，Parquet / XLSX 走 DuckDB `COPY`。
@@ -755,8 +755,10 @@ fn write_full_export(
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
         };
+        // 【D1a-2c】边界物化：内存档页共享 clone，落表档整表读回一次（导出本就要扫全量）
+        let rows = entry.materialized_rows().map_err(|error| error.to_string())?;
         let plan = duckdb_export_plan(
-            &entry.rows,
+            &rows,
             &entry.columns,
             &[],
             &entry.column_types,
@@ -765,9 +767,9 @@ fn write_full_export(
         let stats = engine::services::execution_service::export_rows_via_duckdb_batched(
             &plan.columns,
             &plan.types,
-            entry.rows.len(),
+            rows.len(),
             plan.batch_rows(),
-            |start, len| duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, start, len),
+            |start, len| duckdb_rows_chunk(&rows, &entry.nulls, &plan, start, len),
             path,
             duckdb_format,
             plan.select.as_deref(),
@@ -983,18 +985,20 @@ impl EditorResultHost {
             let index = store.store().active_index(&document).unwrap_or(0);
             match crate::editor_result_exec::active_entry(&store, &document) {
                 Some(entry) if entry.has_grid() => Some((
-                    entry.rows.clone(),
+                    // 【D1a-2c】只搬来源句柄（内存档 O(1) 引用计数；落表档是表句柄）；
+                    // 整表读回放到后台任务里，不占 UI 线程
+                    entry.source().clone(),
                     entry.nulls.clone(),
                     entry.columns.clone(),
                     entry.column_types.clone(),
                     entry.has_more,
                     export_stem(entry, index, format),
-                    entry.rows.len(),
+                    entry.row_count(),
                 )),
                 _ => None,
             }
         };
-        let Some((rows, nulls, columns, column_types, has_more, stem, row_count)) = prepared else {
+        let Some((source, nulls, columns, column_types, has_more, stem, row_count)) = prepared else {
             self.panel.update(cx, |panel, cx| {
                 panel.set_notice(
                     Some("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string()),
@@ -1042,6 +1046,8 @@ impl EditorResultHost {
         cx.spawn(async move |_this, cx| {
             // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
             let job = executor.spawn(async move {
+                // 落表档在这里整表读回（后台线程）；内存档只是一次引用计数 clone
+                let rows = source.materialize()?;
                 let plan = duckdb_export_plan(
                     &rows,
                     &columns,
@@ -1357,13 +1363,13 @@ mod tests {
             ],
         ]));
         let plan = duckdb_export_plan(
-            &entry.rows,
+            &entry.memory_rows().cloned().expect("内存档"),
             &entry.columns,
             &[2, 0, 1],
             &[],
             ExportFormat::Csv,
         );
-        let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &plan, 0, entry.rows.len());
+        let rows = duckdb_rows_chunk(&entry.memory_rows().cloned().expect("内存档"), &entry.nulls, &plan, 0, entry.row_count());
         assert_eq!(plan.columns, vec!["note", "id", "name"], "列名按显示序");
         assert_eq!(plan.types, vec!["VARCHAR", "VARCHAR", "VARCHAR"], "全文本列不给假类型");
         assert_eq!(rows[0][0], serde_json::Value::Null, "真 NULL → JSON null");
@@ -1383,8 +1389,8 @@ mod tests {
                 vec![CellValue::Int(9), CellValue::Null],
             ]),
         );
-        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &[], ExportFormat::Csv);
-        let rows = duckdb_rows_chunk(&typed.rows, &typed.nulls, &plan, 0, typed.rows.len());
+        let plan = duckdb_export_plan(&typed.memory_rows().cloned().expect("内存档"), &typed.columns, &[], &[], ExportFormat::Csv);
+        let rows = duckdb_rows_chunk(&typed.memory_rows().cloned().expect("内存档"), &typed.nulls, &plan, 0, typed.row_count());
         assert_eq!(plan.types, vec!["BIGINT", "VARCHAR"], "Int 列真类型");
         assert_eq!(rows[0][0], serde_json::json!(10), "Int 落 JSON number");
         assert_eq!(rows[1][1], serde_json::Value::Null, "typed NULL 也是 null");
@@ -1430,7 +1436,7 @@ mod tests {
             "time".to_string(),
             "timestamptz".to_string(),
         ]);
-        let plan = duckdb_export_plan(&typed.rows, &typed.columns, &[], &typed.column_types, ExportFormat::Parquet);
+        let plan = duckdb_export_plan(&typed.memory_rows().cloned().expect("内存档"), &typed.columns, &[], &typed.column_types, ExportFormat::Parquet);
         let select = plan.select.as_deref().expect("四列都能无损 CAST");
         assert!(select.contains("CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\""));
         assert!(select.contains("CAST(\"d\" AS DATE) AS \"d\""));
@@ -1452,7 +1458,7 @@ mod tests {
             Rows::from_matrix(vec![vec![CellValue::Text("1,234.00".to_string())]]),
         )
         .with_column_types(&["numeric(10,2)".to_string()]);
-        let plan = duckdb_export_plan(&dirty.rows, &dirty.columns, &[], &dirty.column_types, ExportFormat::Parquet);
+        let plan = duckdb_export_plan(&dirty.memory_rows().cloned().expect("内存档"), &dirty.columns, &[], &dirty.column_types, ExportFormat::Parquet);
         assert!(plan.select.is_none(), "值放不进 DECIMAL 就保留 VARCHAR");
 
         // 整数位超过声明精度也不能 CAST（否则 123456789.00 会在 DECIMAL(10,2) 静默舍入）
@@ -1465,7 +1471,7 @@ mod tests {
             Rows::from_matrix(vec![vec![CellValue::Text("123456789.00".to_string())]]),
         )
         .with_column_types(&["numeric(10,2)".to_string()]);
-        let plan = duckdb_export_plan(&overflow.rows, &overflow.columns, &[], &overflow.column_types, ExportFormat::Parquet);
+        let plan = duckdb_export_plan(&overflow.memory_rows().cloned().expect("内存档"), &overflow.columns, &[], &overflow.column_types, ExportFormat::Parquet);
         assert!(plan.select.is_none(), "放不下就不 CAST");
     }
 
@@ -1490,7 +1496,7 @@ mod tests {
         )
         .with_column_types(&["json".to_string()]);
         let plan = duckdb_export_plan(
-            &entry.rows,
+            &entry.memory_rows().cloned().expect("内存档"),
             &entry.columns,
             &[],
             &entry.column_types,
@@ -1502,7 +1508,7 @@ mod tests {
             .is_some_and(|select| select.contains("CAST(\"doc\" AS JSON) AS \"doc\"")));
 
         let xlsx = duckdb_export_plan(
-            &entry.rows,
+            &entry.memory_rows().cloned().expect("内存档"),
             &entry.columns,
             &[],
             &entry.column_types,
@@ -1523,7 +1529,7 @@ mod tests {
         )
         .with_column_types(&["json".to_string()]);
         let plan = duckdb_export_plan(
-            &dirty.rows,
+            &dirty.memory_rows().cloned().expect("内存档"),
             &dirty.columns,
             &[],
             &dirty.column_types,
@@ -1550,11 +1556,11 @@ mod tests {
                 vec![CellValue::Null],
             ]),
         );
-        let binary = duckdb_export_plan(&entry.rows, &entry.columns, &[], &[], ExportFormat::Parquet);
+        let binary = duckdb_export_plan(&entry.memory_rows().cloned().expect("内存档"), &entry.columns, &[], &[], ExportFormat::Parquet);
         assert_eq!(binary.types, vec!["BLOB"]);
         assert!(binary.binary, "含 BLOB 的计划要降批量");
         assert_eq!(binary.batch_rows(), 64);
-        let rows = duckdb_rows_chunk(&entry.rows, &entry.nulls, &binary, 0, entry.rows.len());
+        let rows = duckdb_rows_chunk(&entry.memory_rows().cloned().expect("内存档"), &entry.nulls, &binary, 0, entry.row_count());
         assert_eq!(
             rows[0][0],
             serde_json::json!({ "$rds_blob_hex": "0x010203" }),
@@ -1563,7 +1569,7 @@ mod tests {
         assert_eq!(rows[1][0], serde_json::Value::Null);
 
         // XLSX 档不允许 BLOB：同一份值声明 VARCHAR，走文本口径
-        let text = duckdb_export_plan(&entry.rows, &entry.columns, &[], &[], ExportFormat::Xlsx);
+        let text = duckdb_export_plan(&entry.memory_rows().cloned().expect("内存档"), &entry.columns, &[], &[], ExportFormat::Xlsx);
         assert_eq!(text.types, vec!["VARCHAR"]);
         assert!(!text.binary);
         assert_eq!(text.batch_rows(), 10_000);
@@ -1580,7 +1586,7 @@ mod tests {
                 vec![CellValue::Text("x".to_string())],
             ]),
         );
-        let plan = duckdb_export_plan(&mixed.rows, &mixed.columns, &[], &[], ExportFormat::Parquet);
+        let plan = duckdb_export_plan(&mixed.memory_rows().cloned().expect("内存档"), &mixed.columns, &[], &[], ExportFormat::Parquet);
         assert_eq!(plan.types, vec!["VARCHAR"], "混族不硬塞 BLOB");
         assert!(!plan.binary);
     }

@@ -1093,7 +1093,7 @@ impl EditorResultHost {
     /// 刷新 / 取段在 `editor_result_exec::plan` 里被拒（分析对象的临时表早就不在了）。
     fn run_analysis(&mut self, sql: String, cx: &mut Context<Self>) {
         let document = self.document(cx);
-        let request = {
+        let prepared = {
             let store = self.store.borrow();
             store.active(&document).and_then(|entry| {
                 if !entry.has_grid() || entry.failed() {
@@ -1109,11 +1109,20 @@ impl EditorResultHost {
                 ))
             })
         };
-        let Some(request) = request else {
-            self.panel.update(cx, |panel, cx| {
-                panel.set_notice(Some("没有可分析的结果".to_string()), cx)
-            });
-            return;
+        let request = match prepared {
+            Some(Ok(request)) => request,
+            Some(Err(error)) => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(format!("读取结果集失败：{error}")), cx)
+                });
+                return;
+            }
+            None => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some("没有可分析的结果".to_string()), cx)
+                });
+                return;
+            }
         };
         self.panel
             .update(cx, |panel, cx| panel.set_notice(Some("分析中…".to_string()), cx));

@@ -39,24 +39,27 @@ pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
             let buffer = Rows::from_matrix(rows);
             // NULL 真值随之从 typed 载体读出（逐格 `CellValue`，不靠文本像不像 "NULL"）
             let nulls = buffer.null_bits();
-            Some(
-                ResultEntry::success_cells(
-                    document,
-                    meta.sql,
-                    elapsed_ms.unwrap_or(0),
-                    truncated,
-                    columns,
-                    buffer,
-                )
-                .with_nulls(nulls)
-                .with_column_types(&types)
-                .with_affected_rows(meta.affected_rows)
-                .with_has_more(meta.has_more)
-                .with_fetch(fetch)
-                .with_connection(meta.connection)
-                .with_channel(meta.channel)
-                .with_analysis(analysis),
+            let owner = document.as_str().to_string();
+            let mut entry = ResultEntry::success_cells(
+                document,
+                meta.sql,
+                elapsed_ms.unwrap_or(0),
+                truncated,
+                columns,
+                buffer,
             )
+            .with_nulls(nulls)
+            .with_column_types(&types)
+            .with_affected_rows(meta.affected_rows)
+            .with_has_more(meta.has_more)
+            .with_fetch(fetch)
+            .with_connection(meta.connection)
+            .with_channel(meta.channel)
+            .with_analysis(analysis);
+            // 【D1a-2c】落表收尾：列类型 / NULL 位图都补齐之后才判（建表要用真实类型）。
+            // 阈值内仍是内存档（行为零变化）；超阈值把行搬进本地 DuckDB，失败回退内存并记降级原因。
+            entry.try_spill(&owner);
+            Some(entry)
         }
         Outcome::Error(text) => Some(
             ResultEntry::failure(document, meta.sql, text, elapsed_ms.unwrap_or(0))

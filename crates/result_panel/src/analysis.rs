@@ -167,24 +167,27 @@ pub fn menu_items(entry: &ResultEntry) -> Vec<AnalysisItem> {
 /// 供物化回执回挂定位。
 ///
 /// 不截断：分析与联邦都不允许数据丢失（口径见文件头「采样只属于洞察」）。
+///
+/// 【D1a-2c】落表档要在这里整表读回（分析本就要把全量灌进本地 DuckDB），读不回来
+/// 返回错误给宿主提示，不能静默拿空集去分析。
 pub fn request_for(
     entry: &ResultEntry,
     sql: String,
     fact: Option<Arc<FactFrame>>,
     pref: StoragePref,
     source_set: usize,
-) -> AnalysisRequest {
-    AnalysisRequest {
+) -> Result<AnalysisRequest, shared::error::CoreError> {
+    Ok(AnalysisRequest {
         sql,
         columns: entry.columns.clone(),
-        rows: entry.rows.clone(),
+        rows: entry.materialized_rows()?,
         // 【C8e】降级档桥接也带真值：字符串 `'NULL'` 不是空值
         nulls: entry.nulls.clone(),
         dropped_rows: 0,
         fact,
         pref,
         source_set,
-    }
+    })
 }
 
 /// 结果集 → 分析请求（按菜单项；刻意不猜“分析哪份结果”——调用方给的就是选中那份）
@@ -194,7 +197,7 @@ pub fn request_for_item(
     fact: Option<Arc<FactFrame>>,
     pref: StoragePref,
     source_set: usize,
-) -> AnalysisRequest {
+) -> Result<AnalysisRequest, shared::error::CoreError> {
     request_for(entry, item.sql.clone(), fact, pref, source_set)
 }
 
@@ -244,12 +247,13 @@ mod tests {
             None,
             ::shared::StoragePref::Auto,
             3,
-        );
+        )
+        .expect("内存档读行不会失败");
         assert_eq!(request.nulls.shape(), Some((2, 1)), "位图随请求走");
         assert_eq!(request.rows.len(), 2);
         assert_eq!(
             request.rows.revision(),
-            entry.rows.revision(),
+            entry.source().revision(),
             "桥接行集与结果条目共享同一份页（clone = 引用计数，不物化矩阵）"
         );
         assert!(
@@ -322,7 +326,8 @@ mod tests {
             None,
             StoragePref::Auto,
             0,
-        );
+        )
+        .expect("内存档读行不会失败");
         assert_eq!(small.bridged_rows(), 2);
         assert_eq!(small.dropped_rows, 0);
         assert!(
@@ -348,7 +353,8 @@ mod tests {
             None,
             StoragePref::Auto,
             0,
-        );
+        )
+        .expect("内存档读行不会失败");
         assert_eq!(whole.bridged_rows(), total, "一行都不能少");
         assert_eq!(whole.dropped_rows, 0, "不截断就没有「未参与」的行");
         assert!(
@@ -379,7 +385,8 @@ mod tests {
             Some(fact.clone()),
             StoragePref::Table,
             0,
-        );
+        )
+        .expect("内存档读行不会失败");
         assert!(request.fact.is_some(), "事实档快照随请求带入");
         assert_eq!(request.pref, StoragePref::Table);
         assert_eq!(request.source_set, 0, "原槽位下标随请求带入");

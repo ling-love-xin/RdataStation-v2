@@ -973,7 +973,14 @@ impl ResultPanel {
                     // 【结果集 #296 / 所有权 A 刀】列与行一律按**逻辑序**灌进网格；
                     // 持久化列序只是视图映射，在 set_data 之后单独设置——
                     // 不再把整份矩阵按列重排（那一刀是每次 sync 的逐格克隆）。
-                    state.delegate_mut().set_data(payload.columns, payload.rows);
+                    // 【D1a-2c】两档分派：内存档整份灌（`set_data`）；落表档只交表句柄 +
+                    // 窗口（`set_source`），网格不再持有全量行。
+                    match payload.source {
+                        crate::store::RowSource::Memory(rows) => {
+                            state.delegate_mut().set_data(payload.columns, rows)
+                        }
+                        spill => state.delegate_mut().set_source(spill, payload.columns),
+                    }
                     // 【C8c】NULL 真值：与数据同一列序（视图只是映射，位图不需要跟着搬）
                     state.delegate_mut().set_nulls(payload.nulls);
                     // 列序视图化：`display_order` 只改映射；未知列名跳过、未列出列按数据序补末尾

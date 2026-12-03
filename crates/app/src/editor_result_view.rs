@@ -147,7 +147,7 @@ pub fn sync_input(
 
     let grid = entry.filter(|item| item.has_grid()).map(|item| GridPayload {
         columns: item.columns.clone(),
-        rows: item.rows.clone(),
+        source: item.source().clone(),
         // 单元格的「真 NULL」随网格走（main 侧 C8c 加的第 5 项）：网格画 NULL、导出/写回
         // 判 NULL 都读这一份位图，不再按文本猜
         nulls: item.nulls.clone(),
@@ -564,10 +564,12 @@ impl EditorResultHost {
                     return;
                 };
                 let sql = entry.sql.clone();
+                // 分组页嵌的是另一份结果集（小结果为主）；落表档按边界物化一次
+                let rows = entry.materialized_rows().unwrap_or_default();
                 self.panel.update(cx, |panel, cx| {
                     panel.set_group_projection(
                         entry.columns,
-                        entry.rows,
+                        rows,
                         entry.column_types,
                         entry.column_annotations,
                         entry.nulls,
@@ -660,7 +662,7 @@ impl EditorResultHost {
                 (
                     entry.has_grid(),
                     entry.columns.clone(),
-                    entry.rows.clone(),
+                    entry.source().clone(),
                     entry.nulls.clone(),
                     entry.column_types.clone(),
                     entry.column_annotations.clone(),
@@ -669,8 +671,14 @@ impl EditorResultHost {
         };
         self.compare_grid.update(cx, |state, cx| {
             match payload {
-                Some((true, columns, rows, nulls, types, annotations)) => {
-                    state.delegate_mut().set_data(columns, rows);
+                Some((true, columns, source, nulls, types, annotations)) => {
+                    // 【D1a-2c】对比栏与主网格同一读口：内存档整份灌，落表档只交表句柄 + 窗口
+                    match source {
+                        result_panel::store::RowSource::Memory(rows) => {
+                            state.delegate_mut().set_data(columns, rows)
+                        }
+                        spill => state.delegate_mut().set_source(spill, columns),
+                    }
                     // 位图必须跟着数据走：typed 行里字面 "NULL" 是 `Text`，不给位图会被
                     // 历史文本判据误当成 SQL NULL（对比栏是只读，只影响判空显示 / 详情）。
                     state.delegate_mut().set_nulls(nulls);

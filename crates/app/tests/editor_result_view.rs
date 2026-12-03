@@ -118,9 +118,13 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
 
     let grid = input.grid.as_ref().expect("表格要有网格");
     assert_eq!(grid.columns, vec!["id", "name"]);
-    assert_eq!(grid.rows.len(), 2);
+    assert_eq!(grid.source.len(), 2);
     assert_eq!(
-        grid.rows.grid_text_at(1, 1).as_deref(),
+        grid.source
+            .memory_rows()
+            .expect("夹具是内存档")
+            .grid_text_at(1, 1)
+            .as_deref(),
         Some("NULL"),
         "NULL 落字面，不被当成空串"
     );

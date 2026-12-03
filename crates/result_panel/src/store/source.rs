@@ -78,7 +78,7 @@ impl RowSource {
     }
 
     /// 阈值可注入口（测试用：不真的造 96 MiB 数据）
-    fn for_entry_with_limit(
+    pub(crate) fn for_entry_with_limit(
         rows: Rows,
         columns: &[String],
         types: &[String],
@@ -171,6 +171,62 @@ impl RowSource {
         }
     }
 
+    /// 把整份来源读成一个 [`Rows`]（**边界物化**：导出 / 剪贴板 / 洞察这类一次性动作）。
+    ///
+    /// 内存档是 `clone`（`Arc` 页共享，不搬字节）；落表档按窗口顺序读回、拼成一份新容器。
+    /// 这条口子只给边界用——渲染 / 分页读不要调它（那等于把落表的好处又还回去）。
+    pub fn materialize(&self) -> Result<Rows, CoreError> {
+        match self {
+            Self::Memory(rows) => Ok(rows.clone()),
+            Self::Spill { .. } => {
+                let total = self.len();
+                let mut pages: Vec<Row> = Vec::with_capacity(total);
+                let mut start = 0usize;
+                while start < total {
+                    let take = WINDOW_ROWS.min(total - start);
+                    pages.extend(self.window(start, take)?);
+                    start += take;
+                }
+                Ok(Rows::from_matrix(pages))
+            }
+        }
+    }
+
+    /// 追加一段（「取下一段」的落点）：内存档推新页，落表档灌表。
+    ///
+    /// 失败时**不接半段**：落表档中途失败会留下一部分已灌的行，这里先把 `len` 推进到
+    /// 已成功灌入的行数再返回错误，调用方据 `len` 与 `has_more` 决定是否重试。
+    pub fn append(&mut self, rows: Rows) -> Result<(), CoreError> {
+        match self {
+            Self::Memory(existing) => {
+                existing.append_rows(rows);
+                Ok(())
+            }
+            Self::Spill {
+                spill,
+                len,
+                revision,
+            } => {
+                let added = rows.len();
+                let mut start = 0usize;
+                while start < added {
+                    let take = Self::SPILL_APPEND_BATCH.min(added - start);
+                    let batch = rows.window(start, take);
+                    if let Err(error) = spill.append_row_cells(&batch) {
+                        // 已灌入的行计数对齐真实表内容，避免读到不存在的行
+                        *len += start;
+                        *revision = revision.wrapping_add(1);
+                        return Err(error);
+                    }
+                    start += take;
+                }
+                *len += added;
+                *revision = revision.wrapping_add(1);
+                Ok(())
+            }
+        }
+    }
+
     /// 表句柄（落表档才有；TTL 清理 / 回收用）
     pub fn spill(&self) -> Option<&ResultSpill> {
         match self {
@@ -196,6 +252,35 @@ impl RowSource {
                 .into_iter()
                 .map(|row| row.map(Row::from))
                 .collect()),
+        }
+    }
+}
+
+/// 相等性：`ResultEntry` 派生 `PartialEq`，来源必须能比。
+///
+/// 内存档按内容比（`Rows` 的页共享 + 逐页比较）；落表档按「同一张表 + 同长度 + 同修订号」比，
+/// 不去把两边的表都读回来——那是一次数十万行的 I/O，只为回答"两个条目是否相等"。
+impl PartialEq for RowSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Memory(left), Self::Memory(right)) => left == right,
+            (
+                Self::Spill {
+                    spill: left,
+                    len: left_len,
+                    revision: left_revision,
+                },
+                Self::Spill {
+                    spill: right,
+                    len: right_len,
+                    revision: right_revision,
+                },
+            ) => {
+                left.table() == right.table()
+                    && left_len == right_len
+                    && left_revision == right_revision
+            }
+            _ => false,
         }
     }
 }

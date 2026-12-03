@@ -98,11 +98,11 @@ fn a_table_envelope_becomes_a_result_entry_with_null_kept_apart_from_empty_text(
     assert_eq!(entry.column_type(2), None);
 
     // NULL 落字面，空串仍是空串：两者必须区分得开
-    assert_eq!(entry.rows.grid_text_at(0, 2).as_deref(), Some("NULL"));
-    assert_eq!(entry.rows.grid_text_at(1, 2).as_deref(), Some(""));
-    assert_eq!(entry.rows.grid_text_at(0, 1).as_deref(), Some("甲"));
+    assert_eq!(entry.grid_text_at(0, 2).as_deref(), Some("NULL"));
+    assert_eq!(entry.grid_text_at(1, 2).as_deref(), Some(""));
+    assert_eq!(entry.grid_text_at(0, 1).as_deref(), Some("甲"));
     // J 刀：行值不再在入口文本化——数值仍是 `Int`，NULL 是真 `CellValue::Null` + 位图
-    assert!(matches!(entry.rows.cell(0, 0), Some(CellValue::Int(1))));
+    assert!(matches!(entry.cell_value(0, 0), Some(CellValue::Int(1))));
     assert!(entry.is_null(0, 2));
     assert!(!entry.is_null(1, 2), "空串不是 NULL");
 }
@@ -121,7 +121,7 @@ fn an_error_envelope_becomes_a_failed_entry_that_keeps_where_it_ran() {
     assert_eq!(entry.connection.as_deref(), Some("prod-mysql"));
     assert_eq!(entry.channel, ExecChannel::Accelerated);
     assert!(entry.columns.is_empty(), "失败没有列");
-    assert!(entry.rows.is_empty());
+    assert!(entry.row_count() == 0);
 }
 
 #[test]

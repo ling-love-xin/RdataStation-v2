@@ -26,6 +26,7 @@ use rds_result_panel::grid::{
     ResultGridDelegate, ResultStatus, ResultToolbar, SelectionStatPrefs,
 };
 use rds_result_panel::panel::{ExportCtx, GridPayload, ResultPanel, ResultSyncInput};
+use rds_result_panel::store::RowSource;
 use rds_result_panel::ports::{ResultActionQueue, ResultRequest};
 use rds_result_panel::sets::ResultSetTab;
 use rds_result_panel::store::ColumnType;
@@ -150,7 +151,7 @@ fn demo_payload() -> GridPayload {
     ];
     GridPayload {
         columns,
-        rows: rows.into(),
+        source: RowSource::memory(rows.into()),
         // 演示数据里没有真值来源：网格按文本判据画 NULL
         nulls: ::shared::NullBits::Unknown,
         column_types: vec![
@@ -350,7 +351,7 @@ fn run_preview() {
                         eprintln!(
                             "[preview] demo columns={} rows={}",
                             grid.columns.len(),
-                            grid.rows.len()
+                            grid.source.len()
                         );
                     }
                     panel.update(cx, |p, cx| {
