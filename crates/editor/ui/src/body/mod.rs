@@ -33,9 +33,7 @@ pub use edit_commands::{
 };
 pub use hover::{from_markdown as hover_content, Block as HoverBlock, HoverContent};
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
-pub use highlight::{
-    plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass, HIGHLIGHT_MAX_BYTES,
-};
+pub use highlight::{plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass};
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
 pub use syntect_highlight::{SyntectHighlighter, SYNTECT_SYNC_MAX_BYTES};
 pub use ts_highlight::{fill_runs, TreeSitterHighlighter, SYNC_PARSE_TIMEOUT};
@@ -47,7 +45,7 @@ use std::rc::Rc;
 use editor_model::fold::FoldPlan;
 use editor_model::hidden::{HiddenKind, HiddenSet};
 use editor_model::indent::IndentRules;
-use editor_model::lang::{HighlightPlan, LangProfile, TREE_SITTER_SQL_LANG};
+use editor_model::lang::{HighlightPlan, LangProfile};
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, FoldRange, GutterDecoration, GutterDecorationCollection,
     InputEdit, InputHighlighter, InputHighlighterFactory, RangeDecoration, RangeDecorationCollection,
@@ -73,20 +71,17 @@ pub struct SelectionSummary {
 }
 
 /// 正文高亮器：词法着色 + 折叠候选，两个内核接缝合成一个（内核只认一个 `InputHighlighter`）
+///
+/// SQL 不再按字节数降级（C2，2026-12-04）：词法器改成按可见窗口扫（`highlight.rs` 文件头），
+/// 大文件与普通文件走同一条路——所以这里没有"第二档着色器"，方言也就不会被 tree-sitter-sql 顶掉。
 struct BodyHighlighter {
-    /// 着色方案（决定 `>1 MB` 的 SQL 是否要降级到 tree-sitter）
-    plan: HighlightPlan,
     lex: LexHighlighter,
-    /// SQL 文档超过 `HIGHLIGHT_MAX_BYTES` 时的兜底（方案 A：自研词法不扫大文本，交给 tree-sitter-sql）
-    ts: Option<TreeSitterHighlighter>,
-    /// 本次走的是 ts 还是词法（`styles` 是只读口，判据得由 `update` 记住）
-    ts_active: bool,
     fold: FoldPlan,
 }
 
 impl BodyHighlighter {
     fn new(plan: HighlightPlan, fold: FoldPlan) -> Self {
-        Self { plan, lex: LexHighlighter::new(plan), ts: None, ts_active: false, fold }
+        Self { lex: LexHighlighter::new(plan), fold }
     }
 }
 
@@ -103,16 +98,6 @@ impl InputHighlighter for BodyHighlighter {
         window: &mut Window,
         cx: &mut Context<EditorState>,
     ) {
-        // 方案 A：SQL 仍走自研词法器；只有超过阈值的 SQL 文档才把着色交给 tree-sitter-sql
-        // （词法器对 >1 MB 直接返回空，等于整篇不上色——这正是这里要补的洞）。
-        if text.len() > HIGHLIGHT_MAX_BYTES && matches!(self.plan, HighlightPlan::Sql { .. }) {
-            let fold = self.fold;
-            let ts = self.ts.get_or_insert_with(|| TreeSitterHighlighter::with_fold(TREE_SITTER_SQL_LANG, fold));
-            ts.update(edit, text, folding, window, cx);
-            self.ts_active = true;
-            return;
-        }
-        self.ts_active = false;
         self.lex.update(edit, text, folding, window, cx);
     }
 
@@ -121,11 +106,6 @@ impl InputHighlighter for BodyHighlighter {
         range: &std::ops::Range<usize>,
         resolver: &dyn gpui_kit::base::input::HighlightStyleResolver,
     ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
-        if self.ts_active {
-            if let Some(ts) = self.ts.as_ref() {
-                return ts.styles(range, resolver);
-            }
-        }
         self.lex.styles(range, resolver)
     }
 
@@ -146,8 +126,8 @@ pub enum BodyEvent {
 
 impl EventEmitter<BodyEvent> for EditorBody {}
 
-/// 按档案装着色工厂：非 SQL 语言交给 tree-sitter；SQL 走自研词法
-/// （>1 MB 时 `BodyHighlighter` 内部降级）；`Syntect` 按**文档名**查语法，查不到就只剩折叠。
+/// 按档案装着色工厂：非 SQL 语言交给 tree-sitter；SQL 走自研词法（按可见窗口扫，无字节上限）；
+/// `Syntect` 按**文档名**查语法，查不到就只剩折叠。
 /// `new` 与 `set_profile` 共用这一份分派，换语言时不会有第二条"怎么上色"的判据。
 ///
 /// `document_name` 只在 `Syntect` 这一档用得上（其余档的语言是编译期常量）：它让
@@ -743,9 +723,24 @@ impl EditorBody {
     /// 口径（用户裁决）：列 = 选区内**最长一行**与选区相交的字符数（单行即选区字符数）；
     /// 行列 0 基，换算用内核的 `position_for_offset`，状态栏再 +1。
     pub fn selection_summary(&self, cx: &App) -> Option<SelectionSummary> {
-        let (start, end) = self.selection_offsets(cx)?;
+        let range = self.selection_offsets(cx)?;
+        self.summary_of(cx, range)
+    }
+
+    /// 指定字节区间 `[start, end)` 的选区统计（`None` = 区间为空 / 越界）
+    ///
+    /// 为什么要有这一条：状态栏的「对齐」浮层一开就把焦点交给分隔符输入框，内核的选区
+    /// 随之收起——但"用户选的是哪几行"是打开那一刻的事实，浮层仍要照着它显示与执行。
+    pub fn summary_of(&self, cx: &App, range: (usize, usize)) -> Option<SelectionSummary> {
+        let (start, end) = range;
+        if end <= start {
+            return None;
+        }
         let state = self.state.read(cx);
         let rope = state.text();
+        if end > rope.len() {
+            return None;
+        }
         let positions = (state.position_for_offset(start), state.position_for_offset(end));
         let (start_pos, end_pos) = positions;
         let start_line = start_pos.line as usize;
@@ -865,15 +860,33 @@ impl EditorBody {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
+        let selection = self.state.read(cx).selected_range();
+        self.align_selection_range((selection.start, selection.end), separator, window, cx)
+    }
+
+    /// 按**指定**字节区间对齐（浮层用：焦点已经不在正文，内核选区不可靠）
+    ///
+    /// 口径与 [`Self::align_selection`] 完全一致，只是区间由调用方给；改写仍然先
+    /// `set_selected_range(replaced)` 再 `replace`，撤销栈照旧是一步。
+    pub fn align_selection_range(
+        &mut self,
+        selection: (usize, usize),
+        separator: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
         // 只读位以本对象的字段为准（内核那份每帧被 `Editor::render` 回写，见 render 的注释）
         if self.read_only || !self.state.read(cx).is_editable() {
             return Err("文档是只读的，不能对齐".to_string());
         }
-        let selection = self.state.read(cx).selected_range();
         let text = self.state.read(cx).text().to_string();
+        if selection.1 > text.len() {
+            return Err("选区已经失效，请重新选中要对齐的行".to_string());
+        }
         let tab_width = self.indent.tab_size();
-        let edit = editor_model::align::align_lines(&text, selection, separator, tab_width)
-            .map_err(|problem| problem.message().to_string())?;
+        let edit =
+            editor_model::align::align_lines(&text, selection.0..selection.1, separator, tab_width)
+                .map_err(|problem| problem.message().to_string())?;
         let replaced = edit.replaced;
         let block = edit.block;
         let after = edit.selection;

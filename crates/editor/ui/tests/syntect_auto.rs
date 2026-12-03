@@ -95,6 +95,25 @@ fn oversized_text_is_left_uncolored() {
 }
 
 #[test]
+fn sync_parse_cost_curve() {
+    // 【C2 证据】同步解析的成本曲线：上限该定在哪要用数说话，不靠猜。
+    // 三点都在上限之内（超限那条根本不解析，量不到），斜率即"每 KiB 多少钱"，
+    // 256 KiB / 1 MiB 的成本按斜率外推（syntect 按行线性推进，斜率稳定）。
+    // 只打数（`--nocapture`），不设阈值——真机与 CI 差异太大，阈值只会变成噪音。
+    let mut hl = SyntectHighlighter::for_name("config.toml", FoldPlan::INDENT).expect("TOML");
+    for kib in [16usize, 32, 64] {
+        let mut text = String::new();
+        while text.len() < kib * 1024 {
+            text.push_str("key = \"value\" # note\n");
+        }
+        let rope: Rope = text.clone().into();
+        let started = std::time::Instant::now();
+        hl.sync_text(&rope);
+        eprintln!("syntect 同步解析 {} KiB → {:?}", text.len() / 1024, started.elapsed());
+    }
+}
+
+#[test]
 fn yaml_and_ini_are_also_recognized() {
     // 这两类上一版被纯文本认领（等于明明能上色却不上），这一刀必须真的能着色
     for name in ["a.yaml", "a.yml", "a.ini"] {

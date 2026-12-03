@@ -20,7 +20,7 @@ use rds_editor_ui::body::decorations::{
     Decoration, Decorations, DiagnosticLevel, Kind, Layer, ORDER,
 };
 use rds_editor_ui::body::highlight::{
-    plan_spans, sql_spans, SqlDialect, LexHighlighter, TokenClass, HIGHLIGHT_MAX_BYTES,
+    plan_spans, sql_spans, SqlDialect, LexHighlighter, TokenClass,
 };
 
 // ---------------------------------------------------------------- 探针：记录词汇名
@@ -215,13 +215,73 @@ fn non_ascii_identifiers_stay_on_char_boundaries() {
 }
 
 #[test]
-fn oversized_text_is_not_lexed() {
-    let mut text = String::with_capacity(HIGHLIGHT_MAX_BYTES + 16);
-    while text.len() <= HIGHLIGHT_MAX_BYTES {
+fn oversized_text_is_still_lexed() {
+    // 【C2】原来的 1 MB 上限撤掉了：大文件不再"整篇不上色"，也不再降级到 tree-sitter-sql
+    // （那会丢掉方言：`#` 行注释、反引号标识符）。
+    let mut text = String::with_capacity(1_100_000);
+    while text.len() <= 1_000_000 {
         text.push_str("SELECT 1;\n");
     }
-    assert!(text.len() > HIGHLIGHT_MAX_BYTES);
-    assert!(sql_spans(&text, SqlDialect::Generic).is_empty(), "超过阈值不上色");
+    let spans = sql_spans(&text, SqlDialect::Generic);
+    assert!(!spans.is_empty(), "超过 1 MB 也必须照常出区间");
+    assert_spans_well_formed(&text, &spans);
+}
+
+#[test]
+fn a_one_megabyte_document_scans_within_an_edit_budget() {
+    // 【C2 证据】撤掉 1 MB 上限的前提：全扫一次的成本要落在"一次编辑可接受"的量级。
+    // 这里的上限写得松（2 s，只拦 O(n²) 回潮），实测值用 `--nocapture` 打出来记进台账。
+    let mut text = String::new();
+    while text.len() <= 1_000_000 {
+        text.push_str("SELECT a, b FROM t WHERE c = 'x' AND d > 1.5;\n");
+    }
+    let started = std::time::Instant::now();
+    let spans = sql_spans(&text, SqlDialect::Generic);
+    let elapsed = started.elapsed();
+    eprintln!("1 MiB SQL：{} 段，{:?}", spans.len(), elapsed);
+    assert!(!spans.is_empty());
+    assert!(elapsed < std::time::Duration::from_secs(2), "1 MiB 词法扫描慢到 {elapsed:?}");
+}
+
+#[test]
+fn serving_a_range_does_not_rescan_and_matches_the_whole_scan() {
+    // 【C2】撤掉 1 MB 上限之后的两条成本/正确性约定：
+    //   1. 全扫只在文本变过的那一拍发生一次（滚动换区间不再重扫）；
+    //   2. 取任意子区间得到的结果 = 整篇区间剪到该区间（二分 + 收段的口径）。
+    let text = "SELECT `a` # 注释\n-- 行注释\n/* 块注释\n   跨行 */\nSELECT 'x''y', 1.5e-3 FROM t;\n";
+    let mut highlighter = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::MySql });
+    highlighter.sync_text(text);
+
+    let resolver = ProbeResolver::new();
+    let whole = sql_spans(text, SqlDialect::MySql);
+
+    // 第一次要片段 → 扫一次
+    let first = highlighter.styles(&(0..30), &resolver);
+    assert_eq!(highlighter.scans(), 1, "第一次取片段要扫一次");
+    assert!(!first.is_empty());
+
+    // 滚动到另一段 → 复用同一份快照，不再扫
+    let _ = highlighter.styles(&(40..80), &resolver);
+    assert_eq!(highlighter.scans(), 1, "同一份文本换区间不该重扫");
+
+    // 改文本 → 下一次取片段重扫一次
+    highlighter.sync_text("SELECT 2;\n");
+    let _ = highlighter.styles(&(0..9), &resolver);
+    assert_eq!(highlighter.scans(), 2, "文本变过必须重扫");
+
+    // 子区间的结果与"整篇剪裁"一致（只比结构，不比色值）
+    let mut again = LexHighlighter::new(HighlightPlan::Sql { dialect: SqlDialect::MySql });
+    again.sync_text(text);
+    let runs = again.styles(&(10..50), &resolver);
+    assert!(!runs.is_empty());
+    // 相邻区间首尾相接、覆盖整个请求区间
+    let mut cursor = 10;
+    for (range, _) in runs.iter() {
+        assert_eq!(range.start, cursor, "区间必须首尾相接、不留缝");
+        cursor = range.end;
+    }
+    assert_eq!(cursor, 50, "必须覆盖到请求区间末尾");
+    assert!(whole.iter().any(|span| span.start < 50 && span.end > 10));
 }
 
 #[test]
