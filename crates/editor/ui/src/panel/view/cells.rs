@@ -1,0 +1,127 @@
+// 责任: 分析模式（`Shape::Cells`）的视图态——缓存 `# %%` 分格结果、回答"光标在第几格"、
+// 把光标送到某一格。切分判据在 `editor_model::cell_scan`，本层不重新实现、不改正文。
+//
+// 口径（用户 2026-12-04 裁决「整篇文本按 `# %%` 切分」）：正文始终是**一篇可编辑文本**，
+// 格只是这篇文本上的区间；本层不持有第二份内容、不做 per-cell 输入框、也不落盘。
+//
+// 刷新点固定四处（重扫是 O(n) 行扫描，除这四处外不重算）：
+//   1. 建视图（`EditorView::new`，打开文档那一刻）；
+//   2. 用户编辑（`BodyEvent::Changed` 订阅）；
+//   3. 程序化写入（`set_text` / `replace_text_keeping_undo`）；
+//   4. 换模式（`set_mode`，切进 / 切出 `Cells`）。
+// 非 `Cells` 形态一律清空：单文档面板不该在状态栏报"第几格"。
+
+use editor_model::cell_scan::{self, CellSpan};
+use gpui_kit::*;
+
+use super::EditorView;
+
+/// 分格缓存（与正文同一份文本，文本变即整篇重扫）
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Cells {
+    spans: Vec<CellSpan>,
+}
+
+impl Cells {
+    /// 整篇重扫；返回是否真的变了（没变就不必冒一次重绘）
+    pub fn refresh(&mut self, text: &str) -> bool {
+        let next = cell_scan::scan(text);
+        if next == self.spans {
+            return false;
+        }
+        self.spans = next;
+        true
+    }
+
+    /// 清空（切出 `Cells` 形态时）
+    pub fn clear(&mut self) {
+        self.spans.clear();
+    }
+
+    pub fn spans(&self) -> &[CellSpan] {
+        &self.spans
+    }
+
+    pub fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    /// 光标（字节偏移）落在第几格（0 基；空篇 `None`）
+    pub fn index_at(&self, offset: usize) -> Option<usize> {
+        cell_scan::index_at(&self.spans, offset)
+    }
+
+    /// 第 `index` 格的正文起点（送光标用；越界 `None`）
+    pub fn head(&self, index: usize) -> Option<usize> {
+        self.spans.get(index).map(|span| span.body.start)
+    }
+}
+
+impl EditorView {
+    /// 当前分格快照（状态栏与测试读口）
+    pub fn cells(&self) -> &Cells {
+        &self.cells
+    }
+
+    /// 状态栏那一格要的数字：(1 基当前格, 总数)
+    ///
+    /// 空篇 / 非 `Cells` 形态一律 `None`——状态栏不摆"0/0"（没有格就别报格数）。
+    pub fn cell_position(&self, cx: &App) -> Option<(usize, usize)> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        let offset = self.body.read(cx).cursor_offsets(cx).first().copied().unwrap_or(0);
+        let index = self.cells.index_at(offset).unwrap_or(0);
+        Some((index + 1, self.cells.len()))
+    }
+
+    /// 从正文重扫（编辑 / 程序化写入 / 换模式 / 打开文档的公共入口）
+    pub fn refresh_cells(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.panel.spec().shape != editor_model::spec::Shape::Cells {
+            let had = !self.cells.is_empty();
+            self.cells.clear();
+            return had;
+        }
+        let text = self.body.read(cx).text(cx);
+        self.cells.refresh(&text)
+    }
+
+    /// 把光标送到第 `index` 格的行首（0 基，越界不动）
+    ///
+    /// 只移动光标、不选中：跳格之后用户接下来敲的字就落在这一格里（VSCode 的
+    /// "Go to Next Cell" 同口径）。返回是否真的跳了。
+    pub fn goto_cell(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(head) = self.cells.head(index) else {
+            return false;
+        };
+        self.body.update(cx, |body, cx| body.select_range(head, head, cx));
+        cx.notify();
+        true
+    }
+
+    /// 下一格（末格绕回第一格；只有一格时不动作，避免"点了没反应"变成"位置在跳")
+    pub fn next_cell(&mut self, cx: &mut Context<Self>) -> bool {
+        let total = self.cells.len();
+        if total < 2 {
+            return false;
+        }
+        let offset = self.body.read(cx).cursor_offsets(cx).first().copied().unwrap_or(0);
+        let current = self.cells.index_at(offset).unwrap_or(0);
+        self.goto_cell((current + 1) % total, cx)
+    }
+
+    /// 上一格（首格绕回末格）
+    pub fn prev_cell(&mut self, cx: &mut Context<Self>) -> bool {
+        let total = self.cells.len();
+        if total < 2 {
+            return false;
+        }
+        let offset = self.body.read(cx).cursor_offsets(cx).first().copied().unwrap_or(0);
+        let current = self.cells.index_at(offset).unwrap_or(0);
+        self.goto_cell((current + total - 1) % total, cx)
+    }
+}

@@ -86,6 +86,8 @@ pub enum SegmentAction {
     PickWhitespace,
     /// 对齐段：点开「对齐」浮层（选中多行，按分隔符把值推到同一列）
     AlignSelection,
+    /// 分格段：跳到下一格（分析模式按 `# %%` 切出来的格，末格绕回首格）
+    NextCell,
 }
 
 impl Segment {
@@ -146,6 +148,16 @@ pub struct Badges<'a> {
     pub prod: Option<&'a str>,
 }
 
+/// 分格计数（分析模式 `Shape::Cells` 才有；1 基当前格 + 总数）
+///
+/// 文案只出 `当前/总数`：格是"这一篇文本按 `# %%` 切出来的第几段"，
+/// 不在这里拼"单元格 2/7"——形状段已经说了"单元格"，重复两遍是噪声。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellCount {
+    pub index: usize,
+    pub total: usize,
+}
+
 /// 一次渲染的入参（只读，全部由调用方从自家状态搬来）
 #[derive(Debug, Clone)]
 pub struct Input<'a> {
@@ -157,6 +169,8 @@ pub struct Input<'a> {
     /// 文件档位（`Normal` 不显示；大文件 / 超大文件要在状态栏说出来）
     pub tier: FileTier,
     pub shape: Shape,
+    /// 分析模式的分格计数（`None` = 非 `Cells` 形态 / 一篇里还没有格，整段不摆）
+    pub cells: Option<CellCount>,
     /// 会话绑定的执行器种类（`None` = 未绑定）
     pub exec: Option<BackendKind>,
     /// 执行通道（源库 / 本地加速 / 联邦；`None` = 未绑定执行器，不提通道）
@@ -312,6 +326,14 @@ pub fn build(input: &Input) -> StatusBarModel {
         ));
     }
     segments.push(Segment::new(Slot::Left, shape_label(input.shape).to_string(), Tone::Muted));
+    if let Some(cells) = input.cells {
+        // 形状之后的 `2/7`：点一下跳到下一格（末格绕回）。格数是一篇文本按 `# %%`
+        // 现切出来的，不是存储事实，所以只报数字、不加"共"字
+        segments.push(
+            Segment::new(Slot::Left, format!("{}/{}", cells.index, cells.total), Tone::Muted)
+                .with_action(SegmentAction::NextCell),
+        );
+    }
     if let Some(dialect) = input.dialect {
         // 方言紧跟文档形状：它也是"这份东西是什么"，不是"此刻怎么执行"。
         // 可点（切写法），但只改解析口径，不改中段的执行事实

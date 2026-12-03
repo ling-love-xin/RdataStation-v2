@@ -147,9 +147,11 @@ fn switching_to_analysis_wraps_the_whole_text_in_one_cell(cx: &mut TestAppContex
             .status(cx)
             .text_for(Slot::Left)
             .unwrap_or_default();
+        // `1/1`：这篇文本没有 `# %%` 分隔行，按用户 2026-12-04 裁决的"整篇文本按 `# %%` 切分"
+        // 就只切出一格——格数紧跟形状段，模式名仍不出现
         assert_eq!(
-            left, "query.sql · 单元格",
-            "状态栏只跟随形态（单文档 → 单元格），不出现模式名"
+            left, "query.sql · 单元格 · 1/1",
+            "状态栏只跟随形态（单文档 → 单元格）+ 分格计数，不出现模式名"
         );
         assert!(!left.contains("分析"), "状态栏不得出现模式文案：{left}");
     });

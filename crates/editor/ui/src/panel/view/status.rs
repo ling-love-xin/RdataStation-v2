@@ -34,6 +34,8 @@ impl EditorView {
             lock: self.panel.lock(),
             tier: self.panel.doc().tier(),
             shape: self.panel.spec().shape,
+            // 分格计数：只在分析模式、且这一篇真的切出了格时才摆（`cell_position` 自己判空篇）
+            cells: self.cell_position(cx).map(|(index, total)| status_bar::CellCount { index, total }),
             exec: self.panel.session().backend(),
             channel: self
                 .panel
@@ -312,6 +314,34 @@ impl EditorView {
                         },
                     ));
                 }
+                Some(status_bar::SegmentAction::NextCell) => {
+                    // 分格段：一颗 ghost 按钮，文案仍是模型给的 `2/7`（不在视图层拼字）。
+                    // 只有一格时不摆按钮——`next_cell` 会拒（绕回自己等于没动）
+                    let total = self.cells().len();
+                    if total < 2 {
+                        row = row.child(
+                            div()
+                                .flex_none()
+                                .text_color(tone_color(segment.tone, theme))
+                                .child(segment.text.clone()),
+                        );
+                    } else {
+                        let target = entity.clone();
+                        row = row.child(
+                            Button::new("editor-cell-next")
+                                .ghost()
+                                .xsmall()
+                                .label(segment.text.clone())
+                                .tooltip("跳到下一格（本篇按 `# %%` 分格，末格绕回第一格）")
+                                .debug_selector(|| "editor-cell-next".to_string())
+                                .on_click(move |_, _window, cx| {
+                                    target.update(cx, |view, view_cx| {
+                                        view.next_cell(view_cx);
+                                    });
+                                }),
+                        );
+                    }
+                }
                 Some(status_bar::SegmentAction::PickWhitespace) => {
                     // 不可见字符：状态栏只摆**一个 ¶ 图标**（`Pilcrow`，Word / VSCode 里「显示编辑标记」
                     // 的同一个符号），点开是逐字符开关的面板；有任一项开着时按"选中"样式上底色，
@@ -353,7 +383,7 @@ impl EditorView {
                             .into_any_element()
                     });
                 }
-                // 十一个 `SegmentAction` 到此都有渲染分支（`PickWhitespace` 落位后兜底臂不再可
+                // 十二个 `SegmentAction` 到此都有渲染分支（`PickWhitespace` 落位后兜底臂不再可
                 // 达，rustc 的 `unreachable_patterns` 会拦下新加的动作——这正是想要的：
                 // 新动作必须同时补渲染，否则编译期就红）
                 None => {

@@ -20,7 +20,6 @@ use editor_model::ids::{DocumentId, LangId};
 use editor_model::lang::registry::LangRegistry;
 use editor_model::lang::LangProfile;
 use editor_model::readonly::ReadOnly;
-use editor_model::recovery::SavedDoc;
 use editor_model::spec::mode::Mode;
 use editor_model::toolbar::ToolbarLayout;
 use gpui_kit::base::Disableable as _;
@@ -64,6 +63,14 @@ mod invisibles;
 
 /// 按分隔符对齐（一条转发口 + 两条右键菜单动作的注册）——刀 16 加出来后拆出，主文件正在硬线上
 mod align;
+
+/// 分析模式的分格（`# %%` 切分缓存 / 光标在第几格 / 跳格）——刀 17 加出来后拆出，
+/// 主文件正在 1200 行硬线上
+mod cells;
+
+/// 会话快照回填（文本 / 光标 / 选区 / 缩进 / schema / 工具栏布局六项）——刀 17 之后
+/// 主文件越过 1200 行硬拦，整块迁出；API 名字与参数一律不变
+mod restore;
 
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
@@ -213,6 +220,8 @@ pub struct EditorView {
     status_popup: Option<crate::chrome::status_popup::StatusPopup>,
     /// 三个输入型浮层的内容实体（转到行列 / 不可见字符 / 缩进；每次打开重建，不残留上次输入）
     forms: status_panels::PopupForms,
+    /// 分析模式的 `# %%` 分格缓存（非 `Cells` 形态时恒为空；判据与刷新点见 `view/cells.rs`）
+    cells: cells::Cells,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -230,6 +239,13 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Self {
         let read_only = panel.read_only();
+        let text: String = text.into();
+        // 分格只对 `Cells` 形态有意义：打开那一刻就用同一份文本扫一次
+        // （正文之后是用户编辑，走 `BodyEvent::Changed` 的延迟重扫）
+        let mut cells = cells::Cells::default();
+        if panel.spec().shape == editor_model::spec::Shape::Cells {
+            cells.refresh(&text);
+        }
         let body = cx.new(|cx| EditorBody::new(text, profile, panel.title(), read_only, window, cx));
         // 脏标回流：内核「用户改了」→ 面板快照翻脏 + 通知宿主（宿主写文档存储）
         let _body_sub = cx.subscribe_in(&body, window, |this, _body, event, window, cx| {
@@ -242,6 +258,17 @@ impl EditorView {
                 if let Some(sink) = this.on_change.clone() {
                     sink(&id, window, cx);
                 }
+            }
+            // 分析模式：格边界随 `# %%` 行移动，必须重扫。放到下一拍做——此刻正文正被
+            // 编辑内核可变借用着，就地 `read` 同一实体会 panic
+            if this.panel.spec().shape == editor_model::spec::Shape::Cells {
+                cx.defer_in(window, |this, window, cx| {
+                    if this.refresh_cells(cx) {
+                        cx.emit(EditorViewEvent::StatusChanged);
+                        cx.notify();
+                    }
+                    let _ = window;
+                });
             }
             // 脏标是状态栏看得见的事实：编辑内核说"用户改了"，就同时告诉宿主（宿主订阅）
             cx.emit(EditorViewEvent::StatusChanged);
@@ -260,6 +287,7 @@ impl EditorView {
             dialects: Vec::new(),
             status_popup: None,
             forms: status_panels::PopupForms::default(),
+            cells,
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
@@ -362,13 +390,16 @@ impl EditorView {
     ///
     /// 这是视图层切模式的唯一落点（模式指示器 / 键位 / 宿主回写都走它）：
     /// - 同模式 → `false`（重复点当前模式不该整篇重排）；
-    /// - 切到分析 → 形态位变 `Cells`（全文就是**一个**单元，不另存为、不拆多单元，共识 §7.1）；
+    /// - 切到分析 → 形态位变 `Cells`，正文按 `# %%` 分格（用户 2026-12-04 裁决；早前口径是
+    ///   "全文就是一个单元"，已被取代——见 `view/cells.rs`）；
     /// - 执行绑定**不在本层动**：宿主订阅 [`EditorViewEvent::ModeChanged`] 后解绑或按
     ///   `DocMeta.binding` 指纹重连（面板不查连接池）。
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
         if !self.panel.set_mode(mode) {
             return false;
         }
+        // 形态位变了就重扫：切进 `Cells` 要建格，切出要清空（状态栏不再报"第几格"）
+        self.refresh_cells(cx);
         cx.emit(EditorViewEvent::ModeChanged {
             document: self.panel.document_id().clone(),
             mode,
@@ -533,6 +564,8 @@ impl EditorView {
     /// [`Self::replace_text_keeping_undo`]。
     pub fn set_text(&mut self, text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.body.update(cx, |body, cx| body.set_text(text, window, cx));
+        // 程序化写入不发 `BodyEvent::Changed`（内核有意如此）：分格要在这里自己重扫
+        self.refresh_cells(cx);
         cx.notify();
     }
 
@@ -551,6 +584,8 @@ impl EditorView {
         }
         self.body
             .update(cx, |body, cx| body.replace_text(text, window, cx));
+        // 与 `set_text` 同理：整篇替换后格边界全变了
+        self.refresh_cells(cx);
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
         true
@@ -619,62 +654,6 @@ impl EditorView {
         (position.line as usize, position.character as usize)
     }
 
-    /// 把一份会话快照落回视图（"关掉进程再打开，这份文档该以什么样子回来"的落地口）
-    ///
-    /// 次序照旧 `restore_session`：**先文本、再光标、最后选区**——内核
-    /// `set_cursor_position` 会清掉选区，先设选区等于白设。
-    ///
-    /// 只应用视图**有承载位**的六项（文本 / 光标 / 选区 / 缩进 / schema / 工具栏布局）。快照里还剩
-    /// 一项**故意不落**：通道（源库 / 加速 / 联邦）——切换要重装配执行目标与连接，属宿主，
-    /// `restore` 静默改成 `Federated` 会让"能在源库写的语句"先被允许再被拒；宿主切换成功后由
-    /// [`Self::set_channel`] 回写。
-    ///
-    /// 工具栏布局落的是**视图偏好**（谁改都不影响语句在哪跑），因此可以按快照直接落；
-    /// 渲染消费点已接（`chrome/toolbar.rs::build` 读它出段），落下来画面就跟着变。
-    ///
-    /// 偏移一律经 [`SavedDoc::fitted`] 钩到**本次写入的文本**长度上：会话内容可能被外部改短，
-    /// 不钳会让内核收到越界位置。
-    pub fn restore(
-        &mut self,
-        snapshot: &SavedDoc,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_text(snapshot.content.clone(), window, cx);
-        // 缩进两项都是 `Option`：`None` = 旧会话没存过这一列，此时保留正文现状、不覆盖内核默认
-        // （"没存过"与"存的就是默认值"必须区分，否则默认值会被反复当成落库理由）
-        if snapshot.tab_size.is_some() || snapshot.hard_tabs.is_some() {
-            let current = self.body.read(cx).indent();
-            let indent = editor_model::indent::IndentRules::new(
-                snapshot.tab_size.unwrap_or_else(|| current.tab_size()),
-                snapshot.hard_tabs.unwrap_or_else(|| current.hard_tabs()),
-            );
-            self.body.update(cx, |body, body_cx| body.set_indent(indent, body_cx));
-        }
-        let text = snapshot.content.as_str();
-        let fitted = snapshot.fitted(text.len());
-
-        let caret = editor_model::text::LineIndex::new(text).offset_to_line_col(text, fitted.cursor);
-        self.reveal(caret.line as usize, caret.col as usize, window, cx);
-
-        if let Some((start, end)) = fitted.selection {
-            self.body
-                .update(cx, |body, body_cx| body.select_range(start, end, body_cx));
-        }
-        // schema 同样是 `Option`：`None` = 旧会话没存过（用连接默认），保留面板现状
-        if snapshot.schema.is_some() {
-            self.panel.set_schema(snapshot.schema.clone());
-        }
-        // 工具栏布局存的是编码串（与旧库同形）：解不出来就保留现状，不把"解不开"当成"用默认序"
-        if let Some(code) = snapshot.toolbar.as_deref() {
-            if let Some(layout) = editor_model::toolbar::ToolbarLayout::decode(code) {
-                self.panel.set_toolbar_layout(layout);
-            }
-        }
-        // 恢复是一串静默写入（`set_value` 不发事件），宿主看到的状态栏要在这里刷新一次
-        cx.emit(EditorViewEvent::StatusChanged);
-        cx.notify();
-    }
 
     /// 文档绑定 schema 回写（`None` = 用连接默认）——与通道同理，切换要重算补全目录与
     /// 未限定名解析，属宿主；面板只负责说清楚绑的是哪一个。

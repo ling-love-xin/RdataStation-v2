@@ -7,6 +7,7 @@
 
 pub mod align;
 pub mod cell;
+pub mod cell_scan;
 pub mod channel;
 pub mod command;
 pub mod contract;
