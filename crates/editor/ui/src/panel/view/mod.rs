@@ -242,6 +242,8 @@ pub struct EditorView {
     forms: status_panels::PopupForms,
     /// 分析模式的 `# %%` 分格缓存（非 `Cells` 形态时恒为空；判据与刷新点见 `view/cells.rs`）
     cells: cells::Cells,
+    /// 书签 gutter 的两档开关（宿主按设置注入；判据与默认值见 `view/bookmarks.rs`）
+    bookmark_options: bookmarks::BookmarkOptions,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -269,6 +271,16 @@ impl EditorView {
         let body = cx.new(|cx| EditorBody::new(text, profile, panel.title(), read_only, window, cx));
         // 脏标回流：内核「用户改了」→ 面板快照翻脏 + 通知宿主（宿主写文档存储）
         let _body_sub = cx.subscribe_in(&body, window, |this, _body, event, window, cx| {
+            // 书签列点击（glyph margin）：旧栈口径——单击翻转、Shift+单击写说明。
+            // 行号由内核给（0 基），本层直接用；这两个动作都不改文本，只读文档也放行。
+            if let BodyEvent::GutterMarkerClick { line, shift } = event {
+                if *shift {
+                    this.open_bookmark_note_dialog(*line, window, cx);
+                } else {
+                    this.toggle_bookmark_at(*line, cx);
+                }
+                return;
+            }
             if !matches!(event, BodyEvent::Changed) {
                 return;
             }
@@ -321,6 +333,7 @@ impl EditorView {
             status_popup: None,
             forms: status_panels::PopupForms::default(),
             cells,
+            bookmark_options: bookmarks::BookmarkOptions::default(),
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。
@@ -823,12 +836,7 @@ impl EditorView {
             Route::Panel => match tag {
                 "nav.toggle-bookmark" => {
                     let (line, _) = self.cursor_position(cx);
-                    self.panel.state_mut().toggle_bookmark(line);
-                    self.sync_bookmarks(cx);
-                    // 书签是宿主要落盘的事实：整份快照一起带出（宿主只比对、不重建）
-                    self.emit_bookmarks_changed(cx);
-                    cx.emit(EditorViewEvent::StatusChanged);
-                    cx.notify();
+                    self.toggle_bookmark_at(line, cx);
                     Landing::Done
                 }
                 "nav.next-bookmark" | "nav.prev-bookmark" => {

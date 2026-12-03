@@ -373,6 +373,10 @@ pub struct Shared {
     /// `on_settings_changed` 调它，让已上屏的结果面板立刻换样式。由 `rds-app`
     /// 装配期放入（只有它持有结果区宿主）；`None` = 未装配（改设置要重开文档才生效）。
     pub result_style_slot: crate::editor_seam::ResultStyleSlot,
+    /// 编辑器书签 gutter 两档（悬停说明 / 常显书签列）的重应用口：设置页改这两项后
+    /// 由 `on_settings_changed` 调它，让已打开的文档立刻换档；由 `rds-app` 装配期放入。
+    /// `None` = 未装配（改动照旧落盘，重开文档生效）。
+    pub bookmark_options_slot: crate::editor_seam::BookmarkOptionsSlot,
     /// 连接对话框的项目下拉选中「＋ 新增项目」→ 宿主打开项目新建入口（由 `WorkbenchView` 消费）。
     pub project_new_request: Rc<Cell<bool>>,
     /// 连接对话框的项目下拉选中「打开现有目录…」→ 宿主打开目录选择（由 `WorkbenchView` 消费）。
@@ -571,6 +575,7 @@ impl Shared {
             doc_meta: crate::editor_seam::meta_slot(),
             history_panel: crate::editor_seam::history_slot(),
             result_style_slot: crate::editor_seam::result_style_slot(),
+            bookmark_options_slot: crate::editor_seam::bookmark_options_slot(),
             mock_panel: Rc::new(RefCell::new(None)),
             pending_temp_cleanup: Rc::new(Cell::new(false)),
             insight_panel: Rc::new(RefCell::new(None)),
@@ -820,6 +825,16 @@ impl Shared {
     /// 取结果集样式重应用口（未装配时为 `None`：设置改动照旧落盘，重开文档才生效）。
     pub fn result_style(&self) -> Option<crate::editor_seam::ResultStylePort> {
         crate::editor_seam::result_style(&self.result_style_slot)
+    }
+
+    /// 装配期放入书签两档重应用口（`rds-app` 调用；重复安装 = 替换）。
+    pub fn install_bookmark_options(&self, port: crate::editor_seam::BookmarkOptionsPort) {
+        *self.bookmark_options_slot.borrow_mut() = Some(port);
+    }
+
+    /// 取书签两档重应用口（未装配时为 `None`：改动照旧落盘，重开文档才生效）。
+    pub fn bookmark_options(&self) -> Option<crate::editor_seam::BookmarkOptionsPort> {
+        crate::editor_seam::bookmark_options(&self.bookmark_options_slot)
     }
 
     /// 装配期放入文档元数据检查器（`rds-app` 调用；重复安装 = 替换）。

@@ -121,12 +121,18 @@ impl WorkbenchView {
         // `ResultStylePort` 插座：装配期由 `editor_install` 放进 `Shared`，这里只负责在设置
         // 变更时调它。未装配时这条链路按"如实缺席"处理——改动照旧落盘，重开文档才生效。
         let shared_for_result_style = self.shared.clone();
+        // 书签 gutter 两档（悬停说明 / 常显列）同理：编辑器视图实体在 `rds-app`，
+        // 这里只递一个"重推"口；未装配时改动落盘、重开文档生效。
+        let shared_for_bookmark_options = self.shared.clone();
         let on_settings_changed: Rc<dyn Fn(&mut App)> = Rc::new(move |app| {
             if let Some(skin) = &dock_skin {
                 Self::apply_tab_bar_settings(skin, app);
             }
             crate::components::insight_actions::apply_insight_prefs(&shared_for_insight, app);
             if let Some(port) = shared_for_result_style.result_style() {
+                port(app);
+            }
+            if let Some(port) = shared_for_bookmark_options.bookmark_options() {
                 port(app);
             }
         });

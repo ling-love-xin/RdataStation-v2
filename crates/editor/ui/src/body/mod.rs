@@ -122,6 +122,11 @@ pub enum BodyEvent {
     /// **只有真实编辑会发**：内核 `set_value`（打开文件、追加 SQL、另存回填）内部关掉了
     /// 事件发射，所以程序化写入不会冒充"用户改了"。
     Changed,
+    /// 行号栏（gutter）上的标记被单击（书签字形所在那一列）。
+    ///
+    /// 内核不解释语义（`InputEvent::GutterMarkerClick`），这里也只转手：切换书签还是开说明框，
+    /// 由视图按 `shift` 决定（旧栈口径：单击翻转、Shift+单击写说明）。
+    GutterMarkerClick { line: usize, shift: bool },
 }
 
 impl EventEmitter<BodyEvent> for EditorBody {}
@@ -266,8 +271,17 @@ impl EditorBody {
         // 隐藏字符标注的区间是**字节偏移**，文字一动就全失效——开着显示时必须同拍重算，
         // 否则标出来的还是上一版文本的位置（旧栈同一个坑，`f0ace9b9` host.rs）。
         let _input_sub = cx.subscribe(&state, |this, state, event: &InputEvent, cx| {
-            if !matches!(event, InputEvent::Change) {
-                return;
+            match event {
+                InputEvent::Change => {}
+                // 书签列（glyph margin）点击：内核只报到行，语义在视图（切换 / 写说明）
+                InputEvent::GutterMarkerClick { line, shift } => {
+                    cx.emit(BodyEvent::GutterMarkerClick {
+                        line: *line,
+                        shift: *shift,
+                    });
+                    return;
+                }
+                _ => return,
             }
             if this.invisible.is_some() {
                 let text = state.read(cx).value().to_string();
@@ -694,6 +708,49 @@ impl EditorBody {
     /// 当前 gutter 记号的字节区间（装配与测试的读口；空 = 没有书签）
     pub fn gutter_marks(&self, cx: &App) -> Vec<Range<usize>> {
         self.gutter.get_ranges(cx)
+    }
+
+    /// 把书签投影成内核 gutter 标记（**字形 + 悬停说明**；行号 **0 起**）
+    ///
+    /// 与 [`Self::set_bookmarks`] 分工：那个是行级因编辑而移动的 tracked 条带
+    /// （`reanchor_bookmarks` 反读的锚），这里给的是行号栏里的字形——无说明画书签字形，
+    /// 有说明画带横线的变体（形状区分，不靠颜色），指针停在该行时内核弹说明。
+    ///
+    /// `hover_note = false`（设置「悬停显示书签说明」关掉）时说明下发空串：内核照画字形、
+    /// 不弹提示；判据与旧栈 `push_gutter_markers` 同一条（关掉 ≠ 看不见书签）。
+    pub fn set_bookmark_markers(
+        &mut self,
+        entries: &[(usize, Option<String>)],
+        hover_note: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::base::input::{GutterMarker, GutterMarkerKind};
+        let markers: Vec<GutterMarker> = entries
+            .iter()
+            .map(|(line, note)| {
+                let label = note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty());
+                GutterMarker {
+                    line: *line,
+                    kind: if label.is_some() {
+                        GutterMarkerKind::BookmarkNote
+                    } else {
+                        GutterMarkerKind::Bookmark
+                    },
+                    note: if hover_note { label.unwrap_or_default() } else { "" }.into(),
+                }
+            })
+            .collect();
+        self.state
+            .update(cx, |state, cx| state.set_gutter_markers(markers, cx));
+    }
+
+    /// 是否常显书签列（设置「常显书签列」；关掉后零书签不留宽，已有书签照旧显示）
+    pub fn set_bookmark_column(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_gutter_marker_column(show, cx));
     }
 
     /// 当前装饰集合（按固定层序重算一遍；脏区层（`Layer::Dirty`）仍待接）

@@ -1,5 +1,6 @@
 // 责任: 编辑器正文右键菜单的内容模型——复刻内核内置的六项（跳转到定义 / 代码操作 / 剪切 /
-// 复制 / 粘贴 / 全选），再接一节「按分隔符对齐」；文案与置灰判据都在这里算定，渲染只按行装配。
+// 复制 / 粘贴 / 全选），补一节书签（切换 / 写说明 / 管理器），再接一节「按分隔符对齐」；
+// 文案与置灰判据都在这里算定，渲染只按行装配。
 //
 // 为什么必须复刻内置: 内核 `Editor::context_menu` 的自定义 builder 会**整体替换**内置菜单
 // （`vendor/gpui-component/src/input/input.rs:630-678`：有 builder 就只走 builder，组件不会把
@@ -19,7 +20,7 @@ use gpui_kit::base::input::{
 use gpui_kit::component::native_menu::NativeMenu;
 
 use crate::chrome::align_panel::PRESETS;
-use crate::commands::{AlignCustom, AlignSelection};
+use crate::commands::{AlignCustom, AlignSelection, BookmarkManager, BookmarkNote, ToggleBookmark};
 
 /// 内置项的文案（照 `vendor/gpui-component/locales/ui.yml` 的 `Input.*` 键取中 / 英两份）
 ///
@@ -67,6 +68,12 @@ pub enum Kind {
     Copy,
     Paste,
     SelectAll,
+    /// 切换光标行书签（`nav.toggle-bookmark` 同一条派发路径）
+    ToggleBookmark,
+    /// 给光标行写 / 改说明（`nav.bookmark-note`）
+    BookmarkNote,
+    /// 书签管理器（`nav.bookmark-manager`）
+    BookmarkManager,
     /// 直接用这个分隔符对齐（`editor_model::align::align_lines` 的入参）
     Align(&'static str),
     /// 打开「对齐」浮层自己填分隔符（全仓只有状态栏那一种浮层形态）
@@ -126,6 +133,13 @@ pub fn plan(capabilities: &InputContextMenuCapabilities, alignable: bool) -> Vec
     rows.push(item(labels.paste, Kind::Paste, editable));
     rows.push(Row::Separator);
     rows.push(item(labels.select_all, Kind::SelectAll, enabled));
+    // 书签一节：三项都只动面板状态（不碰文本），只读文档也放行——旧栈同样摆在正文右键里；
+    // 不可编辑时它们仍可用（记位置 / 写说明 / 整理书签不改内容），所以判据是 `enabled` 而非
+    // `editable`，与「对齐」那一节按选区置灰的方式不同。
+    rows.push(Row::Separator);
+    rows.push(item("切换书签", Kind::ToggleBookmark, enabled));
+    rows.push(item("书签说明…", Kind::BookmarkNote, enabled));
+    rows.push(item("书签管理器…", Kind::BookmarkManager, enabled));
     rows.push(Row::Separator);
     for preset in PRESETS {
         rows.push(item(
@@ -169,6 +183,15 @@ pub fn render(mut menu: NativeMenu, rows: Vec<Row>) -> NativeMenu {
                     Kind::Paste => menu.menu_with_disabled(entry.label, disabled, Box::new(Paste)),
                     Kind::SelectAll => {
                         menu.menu_with_disabled(entry.label, disabled, Box::new(SelectAll))
+                    }
+                    Kind::ToggleBookmark => {
+                        menu.menu_with_disabled(entry.label, disabled, Box::new(ToggleBookmark))
+                    }
+                    Kind::BookmarkNote => {
+                        menu.menu_with_disabled(entry.label, disabled, Box::new(BookmarkNote))
+                    }
+                    Kind::BookmarkManager => {
+                        menu.menu_with_disabled(entry.label, disabled, Box::new(BookmarkManager))
                     }
                     Kind::Align(separator) => menu.menu_with_disabled(
                         entry.label,
@@ -218,8 +241,8 @@ mod tests {
             .code_editor(true)
             .selection(true);
         let rows = plan(&caps, false);
-        // 内置六项一件不少（复刻的底线：替换菜单不等于删菜单），再加对齐四条
-        assert_eq!(labels_of(&rows).len(), 10);
+        // 内置六项一件不少（复刻的底线：替换菜单不等于删菜单），再加书签三项 + 对齐四条
+        assert_eq!(labels_of(&rows).len(), 13);
         for kind in [
             Kind::GoToDefinition,
             Kind::ToggleCodeActions,
@@ -227,12 +250,31 @@ mod tests {
             Kind::Copy,
             Kind::Paste,
             Kind::SelectAll,
+            Kind::ToggleBookmark,
+            Kind::BookmarkNote,
+            Kind::BookmarkManager,
         ] {
             assert!(has_kind(&rows, kind), "{kind:?} 不在菜单里");
         }
-        // 分组不变：定义 / 代码操作 | 剪切 / 复制 / 粘贴 | 全选 | 对齐
+        // 分组不变：定义 / 代码操作 | 剪切 / 复制 / 粘贴 | 全选 | 书签 | 对齐
         let separators = rows.iter().filter(|row| **row == Row::Separator).count();
-        assert_eq!(separators, 3);
+        assert_eq!(separators, 4);
+    }
+
+    #[test]
+    fn bookmark_rows_survive_read_only_documents() {
+        // 书签只动面板状态、不改文本：只读文档里三项也必须可点（与「剪切 / 粘贴」不同）
+        let caps = InputContextMenuCapabilities::new()
+            .code_editor(true)
+            .readonly(true);
+        let rows = plan(&caps, false);
+        for kind in [
+            Kind::ToggleBookmark,
+            Kind::BookmarkNote,
+            Kind::BookmarkManager,
+        ] {
+            assert_eq!(enabled_of(&rows, kind), Some(true), "{kind:?}");
+        }
     }
 
     #[test]
@@ -286,7 +328,7 @@ mod tests {
         let rows = plan(&caps, false);
         assert!(!has_kind(&rows, Kind::GoToDefinition));
         assert!(!has_kind(&rows, Kind::ToggleCodeActions));
-        assert_eq!(labels_of(&rows).len(), 8);
+        assert_eq!(labels_of(&rows).len(), 11, "非代码编辑器：六项里少两项 + 书签三项 + 对齐四项");
     }
 
     #[test]

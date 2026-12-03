@@ -331,6 +331,22 @@ impl AppEditorGateway {
         Rc::clone(&self.store)
     }
 
+    /// 把书签 gutter 两档（悬停说明 / 常显列）重灌到所有**已打开**的编辑视图（刀 3）。
+    ///
+    /// 由工作台经 `Shared::bookmark_options` 插座在设置变更时调入（`editor_install` 装配）。
+    /// 与 [`Self::reapply_result_style`] 同一条纪律：先克隆句柄再 `update`（视图回调可能
+    /// 反过来读 `views` 表）。两档都是投影参数，不碰书签集合，所以不需要回写便携层。
+    pub fn reapply_bookmark_options(&self, cx: &mut App) {
+        let hover_note = settings::SettingsService::bookmark_hover_note(cx);
+        let always_column = settings::SettingsService::bookmark_column(cx);
+        let views: Vec<Entity<EditorView>> = self.views.borrow().values().cloned().collect();
+        for view in views {
+            view.update(cx, |view, view_cx| {
+                view.set_bookmark_options(hover_note, always_column, view_cx);
+            });
+        }
+    }
+
     /// 把结果集样式偏好的改动重灌到所有**已打开**的结果区宿主（M7 F-1）。
     ///
     /// 由工作台经 `Shared::result_style` 插座在设置变更时调入（`editor_install` 装配）。
@@ -1303,6 +1319,16 @@ impl AppEditorGateway {
         // 顺序反了的话"灌入"这一步的 emit 会落在订阅之前，等于白写一次
         self.subscribe_bookmarks(id, &entity, cx);
         self.restore_bookmarks(id, &entity, cx);
+        // 书签 gutter 两档（刀 3）：悬停说明 / 常显书签列是**投影参数**，权威在设置层。
+        // 视图按设置默认（开/开）建，这里把用户改过的那份灌进去——否则关掉悬停说明
+        // 要等下一次开文档才生效（设置页改动的即时重推见 `reapply_bookmark_options`）。
+        {
+            let hover_note = settings::SettingsService::bookmark_hover_note(cx);
+            let always_column = settings::SettingsService::bookmark_column(cx);
+            entity.update(cx, |view, view_cx| {
+                view.set_bookmark_options(hover_note, always_column, view_cx);
+            });
+        }
         if is_sql {
             let store = Rc::clone(&self.store);
             // 结果区请求出口：宿主分派完面板态动作后，把执行类请求递到这里，由网关翻译成重查。

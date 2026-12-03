@@ -22,7 +22,67 @@ use crate::dialogs::bookmark_note;
 
 use super::{EditorView, EditorViewEvent};
 
+/// 书签 gutter 的两档开关（宿主按设置推；默认值与本项目设置项默认一致）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BookmarkOptions {
+    /// 指针停在书签行时弹说明（设置 `editor.bookmark_hover_note`）
+    pub hover_note: bool,
+    /// 零书签也留出书签列（设置 `editor.bookmark_column`）
+    pub always_column: bool,
+}
+
+impl Default for BookmarkOptions {
+    fn default() -> Self {
+        Self {
+            hover_note: true,
+            always_column: true,
+        }
+    }
+}
+
 impl EditorView {
+    /// 翻转某行（**0 起**）的书签，并把结果投影出去
+    ///
+    /// `nav.toggle-bookmark`（光标行）与 gutter 单击（点到哪行就是哪行）共用这一条：
+    /// 状态是权威、记号是投影——落状态后立刻重画 + 通知宿主落盘，调用方不必记得再画一次。
+    pub(crate) fn toggle_bookmark_at(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.panel_mut().state_mut().toggle_bookmark(line);
+        self.sync_bookmarks(cx);
+        // 书签是宿主要落盘的事实：整份快照一起带出（宿主只比对、不重建）
+        self.emit_bookmarks_changed(cx);
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+    }
+
+    /// 注入书签两档开关（宿主按设置推；变了才重画，没变不打扰）
+    ///
+    /// 两档都是**投影参数**而不是状态：悬停说明关掉只是不下发说明文本，常显书签列关掉只是
+    /// 零书签时不留宽——书签集合本身一动不动，所以这里不需要通知宿主落盘。
+    pub fn set_bookmark_options(
+        &mut self,
+        hover_note: bool,
+        always_column: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next = BookmarkOptions {
+            hover_note,
+            always_column,
+        };
+        if self.bookmark_options == next {
+            return;
+        }
+        self.bookmark_options = next;
+        if !self.panel().state().bookmarks().is_empty() {
+            self.sync_bookmarks(cx);
+        } else {
+            // 零书签：常显列这一档也要生效（空文档首次打开就按设置留宽 / 不留宽）
+            let show = self.bookmark_options.always_column;
+            self.body
+                .update(cx, |body, body_cx| body.set_bookmark_column(show, body_cx));
+        }
+        cx.notify();
+    }
+
     /// 落一条书签说明：对话框「保存」与测试共用**同一个**入口（行号 **0 起**）。
     ///
     /// 返回是否真的写了。无改动 / 超长（`MAX_CHARS`）/ "本来就没有说明又清空一遍"，都算没写，
@@ -280,15 +340,24 @@ impl EditorView {
         true
     }
 
-    /// 把面板的书签集合画到 gutter（颜色取主题 accent Token，本层不造色）
+    /// 把面板的书签集合投影到 gutter（三层：行级 tracked 条带 + 书签字形 + 常显列档位）
+    ///
+    /// 颜色取主题 accent Token（本层不造色）。条带是**锚**——它是 tracked decoration，
+    /// 编辑时由内核跟着文本移动，`reanchor_bookmarks` 反读它回填状态行号；字形与说明是
+    /// **壳**——内核 gutter marker 只按行号画，编辑后由下一次 `sync_bookmarks` 整批重放。
     pub(crate) fn sync_bookmarks(&mut self, cx: &mut Context<Self>) {
-        let lines: Vec<usize> = self.panel().state().bookmarks().iter().copied().collect();
-        // 没装主题全局（headless 测试）时取不到 Token：这一帧就不画，而不是崩——
-        // 书签本身在面板状态里，装到有主题的界面时下一次同步自然补上
-        let Some(color) = cx.try_global::<Theme>().map(|theme| theme.colors.accent) else {
-            return;
-        };
-        self.body()
-            .update(cx, |body, body_cx| body.set_bookmarks(&lines, color, body_cx));
+        let entries = self.panel().state().bookmark_entries();
+        let lines: Vec<usize> = entries.iter().map(|(line, _)| *line).collect();
+        let options = self.bookmark_options;
+        // 没装主题全局（headless 测试）时取不到 Token：这一帧不画条带（字形照旧下发——
+        // 那是行号不是颜色，测试与真实界面都该有）
+        let color = cx.try_global::<Theme>().map(|theme| theme.colors.accent);
+        self.body().update(cx, |body, body_cx| {
+            if let Some(color) = color {
+                body.set_bookmarks(&lines, color, body_cx);
+            }
+            body.set_bookmark_markers(&entries, options.hover_note, body_cx);
+            body.set_bookmark_column(options.always_column, body_cx);
+        });
     }
 }

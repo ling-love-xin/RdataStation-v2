@@ -104,6 +104,17 @@ pub fn install(shared: &Shared) -> Result<(), String> {
             }
         }));
     }
+    // 书签 gutter 两档重应用口（书签回归刀 3）：设置页改了「悬停显示书签说明」/
+    // 「常显书签列」→ 工作台 `on_settings_changed` 调这个口，由本网关重灌到所有已打开的
+    // 编辑视图。同样用弱引用（`Shared → 口 → 网关` 会成环）。
+    {
+        let weak_gateway = Rc::downgrade(&gateway);
+        shared.install_bookmark_options(Rc::new(move |app: &mut gpui_kit::App| {
+            if let Some(gateway) = weak_gateway.upgrade() {
+                gateway.reapply_bookmark_options(app);
+            }
+        }));
+    }
     // 失败回流（N5-3）：结果槽里的错误卡由结果区自己画。**全局红条只由工作台订阅弹**
     // （`EditorSignal::ExecutionFailed` → `notification::notify_error`）：刀 B-1b 之后
     // 工作台已接管编辑区，这里再弹一次就是同一次失败两条红条。sink 只留日志（诊断用）。

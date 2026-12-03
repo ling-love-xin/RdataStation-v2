@@ -136,7 +136,71 @@ fn adopt_follows_the_anchor_and_drops_the_lost(cx: &mut TestAppContext) {
     });
 }
 
-/// 编辑后行号校正：书签上方插入一行 → 状态行号与 gutter 装饰一起下移，说明不丢
+/// gutter 字形跟着"有没有说明"变（刀 3）：无说明 = 书签轮廓，有说明 = 带横线变体
+#[gpui_kit::test]
+fn marker_shape_follows_whether_a_note_exists(cx: &mut TestAppContext) {
+    use gpui_kit::base::input::GutterMarkerKind;
+
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(), &SQL_PROFILE, "aaa\nbbb\nccc\n", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.handle("nav.toggle-bookmark", window, view_cx);
+            // 先确认只有一枚、且是无说明那一档
+            let body = view.body().clone();
+            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            assert_eq!(markers.len(), 1);
+            assert_eq!(markers[0].line, 0, "光标在首行（0 基）");
+            assert_eq!(markers[0].kind, GutterMarkerKind::Bookmark);
+            assert!(markers[0].note.is_empty(), "没有说明就不下发说明文本");
+
+            view.apply_bookmark_note(0, "为什么看这一行", view_cx);
+            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            assert_eq!(markers.len(), 1, "写说明不额外多一条标记");
+            assert_eq!(
+                markers[0].kind,
+                GutterMarkerKind::BookmarkNote,
+                "有说明换带横线的字形（形状区分，不靠颜色）"
+            );
+            assert_eq!(markers[0].note.as_ref(), "为什么看这一行");
+        });
+    });
+}
+
+/// 悬停说明开关（刀 3）：关掉只是不下发说明文本，字形与标记本身照旧
+#[gpui_kit::test]
+fn hover_note_switch_empties_the_note_but_keeps_the_marker(cx: &mut TestAppContext) {
+    use gpui_kit::base::input::GutterMarkerKind;
+
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(), &SQL_PROFILE, "aaa\nbbb\n", window, cx)
+    });
+    draw(&mut cx);
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.handle("nav.toggle-bookmark", window, view_cx);
+            view.apply_bookmark_note(0, "说明", view_cx);
+            let body = view.body().clone();
+
+            view.set_bookmark_options(false, true, view_cx);
+            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            assert_eq!(markers.len(), 1, "关掉悬停 ≠ 看不见书签");
+            assert_eq!(markers[0].kind, GutterMarkerKind::BookmarkNote);
+            assert!(markers[0].note.is_empty(), "关掉后不下发说明文本");
+
+            view.set_bookmark_options(true, true, view_cx);
+            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            assert_eq!(markers[0].note.as_ref(), "说明", "再打开要能把说明还回来");
+        });
+    });
+}
+
 #[gpui_kit::test]
 fn editing_above_a_bookmark_moves_it_with_the_text(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

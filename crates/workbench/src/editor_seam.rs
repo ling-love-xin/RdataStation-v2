@@ -574,6 +574,26 @@ pub fn result_style(slot: &ResultStyleSlot) -> Option<ResultStylePort> {
     slot.borrow().clone()
 }
 
+/// 编辑器书签 gutter 两档（悬停说明 / 常显书签列）的重应用口。
+///
+/// 与 [`ResultStylePort`] 同形同因：改值的是设置窗口（只认 `on_settings_changed`），
+/// 持有编辑器视图实体的是 `rds-app`，工作台不依赖 editor crate——两边唯一都认的形状
+/// 就是 `Rc<dyn Fn(&mut App)>`。`None` = 未装配：改动照旧落盘，重开文档才看到新档位。
+pub type BookmarkOptionsPort = Rc<dyn Fn(&mut App)>;
+
+/// 书签两档重应用口的插座。
+pub type BookmarkOptionsSlot = Rc<RefCell<Option<BookmarkOptionsPort>>>;
+
+/// 空插座。
+pub fn bookmark_options_slot() -> BookmarkOptionsSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取重应用口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn bookmark_options(slot: &BookmarkOptionsSlot) -> Option<BookmarkOptionsPort> {
+    slot.borrow().clone()
+}
+
 /// 文档元数据检查器：绝对路径 + 当前项目根（`None` = 项目外）→ 属性面板要画的分组
 /// （空 vec = 这份文件没有文档级元数据）。
 ///
