@@ -1,18 +1,24 @@
-// 责任: 血缘**画板**的原生绘制——卡片（绝对定位）+ 字段行（可展开）+ 表级正交折线。
+// 责任: 血缘**画板**的原生绘制——表卡片（统一组件）+ 字段行（可展开）+ 表级折线（分通道走线）。
 //
 // 不拆理由: 布局、折线、卡片头与字段行是同一套度量（`Metrics`）下的四件事，
 // 拆开就要把度量与坐标口径在文件之间来回传；纯函数 [`layout`] 可单测，渲染只读。
 //
 // 边界：
+//   - **一个表组件**：源表 / CTE / 结果集同一套卡片（同一条头、同一套字段行、同一个圆角边框），
+//     差别只有两处数据：头左侧 2px 的类别色条、头右侧的类别小字（源表 / CTE / 不落库）。
 //   - 卡片收起 = 表级血缘，展开 = 看字段（单画布，没有「表级 / 列级」两个 tab）；
 //   - 高亮两态：卡片展开时描字段行，卡片收起时高亮卡片头的表名（用户裁决）；
 //   - 字段行最多两行：字段名 + 表达式小字；行内**不写**所属卡片名（卡片头已经写了）；
+//   - 坐标只由（层号 = 最长路径深度，同层序号）算出：同样的图每次排出来一模一样，
+//     没有力导向、不会被拖动打乱；
+//   - **缩放是重排式**：`Metrics` 整体乘 zoom，字号/卡宽/行高/间距一起变，滚动条量的是真实像素，
+//     不做 transform 放大（那样字会糊）；
 //   - 图的规模不设上限：几百个字段也照画，滚动交给外层；这里只负责把内容排开；
 //   - 颜色全取 `cx.theme().colors.*`，尺寸按主题字号派生（`rems` 口径），不硬编码。
 //
 // 折线/虚线/箭头复用 `sql_lineage_graph` 里的三个纯函数（同源画法，避免两套节奏）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use editor_model::sql_panel::{LineageCanvasView, LineageCardView};
 use gpui_kit::base::StyledExt as _;
@@ -23,21 +29,59 @@ use gpui_kit::*;
 use super::LINEAGE_EDGE_WIDTH;
 use super::sql_lineage_graph::{arrowhead, dash_polyline, polyline};
 
-/// 度量：rem 倍率（× 主题字号）。字号 16px 时 → 卡宽 192、头高 36、行高 24 / 36
-const CARD_WIDTH: f32 = 12.0;
+/// 度量：rem 倍率（× 主题字号）。字号 16px 时 → 卡宽 208、头高 36、行高 24 / 36
+const CARD_WIDTH: f32 = 13.0;
 const HEADER_HEIGHT: f32 = 2.25;
 const ROW_HEIGHT: f32 = 1.5;
 /// 带表达式小字的行（两行）
 const ROW_TALL: f32 = 2.25;
-const H_GAP: f32 = 2.5;
+const H_GAP: f32 = 3.5;
 const V_GAP: f32 = 1.5;
 const PADDING: f32 = 1.0;
+/// 同一列间空隙里并联几条走线时，相邻通道的间距（rem）
+const LANE_STEP: f32 = 0.375;
+
+/// 缩放范围（重排式：50% – 200%）
+pub const ZOOM_MIN: f32 = 0.5;
+pub const ZOOM_MAX: f32 = 2.0;
 
 /// 虚线节奏（px）：6 画 4 空，与列血缘图同口径
 const DASH_ON: f32 = 6.0;
 const DASH_OFF: f32 = 4.0;
 
-/// 一套像素度量（自主题字号派生，或单测用基线）
+/// 卡片的类别：同一个组件、三种数据
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardKind {
+    /// 会话目录里的真表 / 语句里读到的表
+    Source,
+    /// 语句内定义的 CTE（临时结果集）
+    Cte,
+    /// 最终结果集（不落库）
+    Result,
+}
+
+impl CardKind {
+    pub fn of(card: &LineageCardView) -> Self {
+        if card.result_set {
+            Self::Result
+        } else if card.cte {
+            Self::Cte
+        } else {
+            Self::Source
+        }
+    }
+
+    /// 头右侧的类别小字（一行，不抢名字的位置）
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Source => "源表",
+            Self::Cte => "CTE",
+            Self::Result => "不落库",
+        }
+    }
+}
+
+/// 一套像素度量（自主题字号 × 缩放派生，或单测用基线）
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics {
     pub card_width: f32,
@@ -47,27 +91,35 @@ pub struct Metrics {
     pub h_gap: f32,
     pub v_gap: f32,
     pub padding: f32,
+    pub lane_step: f32,
 }
 
 impl Metrics {
     pub fn for_theme(cx: &App) -> Self {
-        Self::scaled(f32::from(cx.theme().font_size))
+        Self::zoomed(cx, 1.0)
+    }
+
+    /// 主题字号 × 缩放（重排式：所有度量一起缩）
+    pub fn zoomed(cx: &App, zoom: f32) -> Self {
+        Self::at(f32::from(cx.theme().font_size), zoom)
     }
 
     /// 无主题环境（单测）的基线
     pub fn base() -> Self {
-        Self::scaled(16.0)
+        Self::at(16.0, 1.0)
     }
 
-    fn scaled(base: f32) -> Self {
+    fn at(base: f32, zoom: f32) -> Self {
+        let unit = base * zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         Self {
-            card_width: CARD_WIDTH * base,
-            header: HEADER_HEIGHT * base,
-            row: ROW_HEIGHT * base,
-            row_tall: ROW_TALL * base,
-            h_gap: H_GAP * base,
-            v_gap: V_GAP * base,
-            padding: PADDING * base,
+            card_width: CARD_WIDTH * unit,
+            header: HEADER_HEIGHT * unit,
+            row: ROW_HEIGHT * unit,
+            row_tall: ROW_TALL * unit,
+            h_gap: H_GAP * unit,
+            v_gap: V_GAP * unit,
+            padding: PADDING * unit,
+            lane_step: LANE_STEP * unit,
         }
     }
 }
@@ -92,6 +144,8 @@ pub struct CardBox {
     pub header: f32,
     pub fields: Vec<FieldBox>,
     pub note_row: Option<FieldBox>,
+    /// 层号（0 = 最左的来源列）；`layout` 之外也想知道"这张卡在第几列"
+    pub depth: usize,
 }
 
 /// 布局结果：内容尺寸 + 每张卡片 + 每条边的折线顶点
@@ -101,6 +155,8 @@ pub struct Layout {
     pub height: f32,
     pub cards: Vec<CardBox>,
     pub edges: Vec<Vec<(f32, f32)>>,
+    /// 列数（= 最大层深 + 1），滚动与"适应窗口"按它估宽
+    pub columns: usize,
 }
 
 /// 卡片高度：头 + 展开出来的字段行（没有字段时补一行说明）
@@ -126,6 +182,11 @@ fn card_height(card: &LineageCardView, open: bool, metrics: &Metrics) -> f32 {
 }
 
 /// 分层布局：来源在左、目标在右（表的流动方向；结果集永远在最右）
+///
+/// 列 = 最长路径深度（多级 CTE 依次往右），同层纵向按上游中心排序后居中摆放。
+///
+/// 跨列的边（`customer_sales → 结果集` 这种跳过中间一列的）走画板顶部的**走廊**：
+/// 走廊占的高度按这类边的条数预留，卡片整体下移——横段不压任何卡片。
 pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metrics) -> Layout {
     let depths = depths(canvas);
     let max_depth = depths.iter().copied().max().unwrap_or(0);
@@ -151,10 +212,18 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
         .collect();
     let tallest = column_heights.iter().copied().fold(0.0_f32, f32::max);
 
+    // 走廊：跨列边一条一条排开，全部落在卡片上方
+    let corridor_count = long_edges(canvas, &depths).len();
+    let corridor_room = if corridor_count == 0 {
+        0.0
+    } else {
+        (corridor_count as f32 + 1.0) * metrics.lane_step
+    };
+
     let width = metrics.padding * 2.0
         + (max_depth as f32 + 1.0) * metrics.card_width
         + max_depth as f32 * metrics.h_gap;
-    let height = metrics.padding * 2.0 + tallest;
+    let height = metrics.padding * 2.0 + corridor_room + tallest;
 
     let mut cards = vec![
         CardBox {
@@ -165,6 +234,7 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
             header: metrics.header,
             fields: Vec::new(),
             note_row: None,
+            depth: 0,
         };
         canvas.cards.len()
     ];
@@ -178,7 +248,7 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
                 ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
             });
         }
-        let top = metrics.padding + (tallest - column_heights[depth]) / 2.0;
+        let top = metrics.padding + corridor_room + (tallest - column_heights[depth]) / 2.0;
         let mut y = top;
         for index in ordered {
             let card = &canvas.cards[index];
@@ -208,51 +278,198 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
                 }
             }
             cards[index] = CardBox {
-                x: metrics.padding
-                    + depth as f32 * (metrics.card_width + metrics.h_gap),
+                x: metrics.padding + depth as f32 * (metrics.card_width + metrics.h_gap),
                 y,
                 width: metrics.card_width,
                 height: heights[index],
                 header: metrics.header,
                 fields,
                 note_row,
+                depth,
             };
             y += heights[index] + metrics.v_gap;
         }
     }
 
-    let mut edges = Vec::with_capacity(canvas.edges.len());
-    for edge in &canvas.edges {
-        let (Some(from), Some(to)) = (cards.get(edge.from), cards.get(edge.to)) else {
-            continue;
-        };
-        // 来源在左、目标在右：从来源右缘连到目标左缘
-        let (start_x, end_x) = if from.x <= to.x {
-            (from.x + from.width, to.x)
-        } else {
-            (from.x, to.x + to.width)
-        };
-        let from_y = from.y + from.header / 2.0;
-        let to_y = to.y + to.header / 2.0;
-        if (from_y - to_y).abs() < 0.5 {
-            edges.push(vec![(start_x, from_y), (end_x, to_y)]);
-        } else {
-            let mid = (start_x + end_x) / 2.0;
-            edges.push(vec![
-                (start_x, from_y),
-                (mid, from_y),
-                (mid, to_y),
-                (end_x, to_y),
-            ]);
-        }
-    }
+    let edges = route_edges(canvas, &cards, &depths, metrics);
 
     Layout {
         width,
         height,
         cards,
         edges,
+        columns: max_depth + 1,
     }
+}
+
+/// 把每条边折成"从来源右缘 → 列间通道 → 目标左缘"的正交折线
+///
+/// 三种走法：
+///   - 同一水平线：一根横线，不占通道；
+///   - **相邻列**：竖向段落在两列的空隙里，同一空隙多条边分通道（不重合）；
+///   - **跨列**（`customer_sales → 结果集` 跳过 `region_rank` 那种）：从来源出口空隙上行到
+///     卡片上方的**走廊**、横着跨过中间列、再从目标入口空隙下行——横段永远在卡片之外，
+///     不会出现上一版"虚线绕一大圈压住中间卡片"的样子。
+fn route_edges(
+    canvas: &LineageCanvasView,
+    cards: &[CardBox],
+    depths: &[usize],
+    metrics: &Metrics,
+) -> Vec<Vec<(f32, f32)>> {
+    // 先分组：同一空隙里的边按起点高低排通道
+    let mut short_gaps: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut long_out: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut long_in: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (index, edge) in canvas.edges.iter().enumerate() {
+        let (Some(from), Some(to)) = (cards.get(edge.from), cards.get(edge.to)) else {
+            continue;
+        };
+        let (depth_from, depth_to) = (depths[edge.from], depths[edge.to]);
+        // 跨列的边一律走走廊：哪怕两端卡片正好同高，直线也会从中间那列卡片身上穿过去
+        if depth_to > depth_from + 1 {
+            long_out.entry(depth_from).or_default().push(index);
+            long_in.entry(depth_to - 1).or_default().push(index);
+            continue;
+        }
+        if (from.y + from.header / 2.0 - (to.y + to.header / 2.0)).abs() < 0.5 {
+            continue; // 相邻列且同一水平线：一根横线，不占通道
+        }
+        short_gaps.entry(depth_from.min(depth_to)).or_default().push(index);
+    }
+
+    let mut lanes: HashMap<usize, f32> = HashMap::new();
+    for (gap, members) in &short_gaps {
+        lanes.extend(assign_lanes(members, canvas, cards, metrics, *gap, true));
+    }
+    let mut out_lanes: HashMap<usize, f32> = HashMap::new();
+    for (gap, members) in &long_out {
+        out_lanes.extend(assign_lanes(members, canvas, cards, metrics, *gap, true));
+    }
+    let mut in_lanes: HashMap<usize, f32> = HashMap::new();
+    for (gap, members) in &long_in {
+        in_lanes.extend(assign_lanes(members, canvas, cards, metrics, *gap, false));
+    }
+
+    // 走廊 y：一条边一条，全部在卡片上方（`layout` 已按条数预留高度）
+    let corridor_y: HashMap<usize, f32> = long_edges(canvas, depths)
+        .iter()
+        .enumerate()
+        .map(|(order, index)| (*index, metrics.padding + (order as f32 + 0.5) * metrics.lane_step))
+        .collect();
+
+    let mut edges = Vec::with_capacity(canvas.edges.len());
+    for (index, edge) in canvas.edges.iter().enumerate() {
+        let (Some(from), Some(to)) = (cards.get(edge.from), cards.get(edge.to)) else {
+            continue;
+        };
+        // 来源在左、目标在右：从来源右缘连到目标左缘（反向的图也照此对称处理）
+        let forward = from.x <= to.x;
+        let (start_x, end_x) = if forward {
+            (from.x + from.width, to.x)
+        } else {
+            (from.x, to.x + to.width)
+        };
+        let from_y = from.y + from.header / 2.0;
+        let to_y = to.y + to.header / 2.0;
+        // 跨列：出口空隙上行 → 走廊横穿 → 入口空隙下行
+        if let (Some(&out_x), Some(&in_x), Some(&mid_y)) = (
+            out_lanes.get(&index),
+            in_lanes.get(&index),
+            corridor_y.get(&index),
+        ) {
+            let (out_lo, out_hi) = if forward {
+                (start_x, start_x + metrics.h_gap)
+            } else {
+                (start_x - metrics.h_gap, start_x)
+            };
+            let (in_lo, in_hi) = if forward {
+                (end_x - metrics.h_gap, end_x)
+            } else {
+                (end_x, end_x + metrics.h_gap)
+            };
+            let out_x = out_x.clamp(out_lo.min(out_hi), out_lo.max(out_hi));
+            let in_x = in_x.clamp(in_lo.min(in_hi), in_lo.max(in_hi));
+            edges.push(vec![
+                (start_x, from_y),
+                (out_x, from_y),
+                (out_x, mid_y),
+                (in_x, mid_y),
+                (in_x, to_y),
+                (end_x, to_y),
+            ]);
+            continue;
+        }
+        if (from_y - to_y).abs() < 0.5 {
+            edges.push(vec![(start_x, from_y), (end_x, to_y)]);
+            continue;
+        }
+        let x = lanes.get(&index).copied().unwrap_or((start_x + end_x) / 2.0);
+        let x = if forward {
+            x.clamp(start_x, end_x.max(start_x))
+        } else {
+            x.clamp(end_x, start_x.max(end_x))
+        };
+        edges.push(vec![
+            (start_x, from_y),
+            (x, from_y),
+            (x, to_y),
+            (end_x, to_y),
+        ]);
+    }
+    edges
+}
+
+/// 一条空隙里的通道分配：按纵向顺序排开，通道总宽不超过空隙的 80%
+fn assign_lanes(
+    members: &[usize],
+    canvas: &LineageCanvasView,
+    cards: &[CardBox],
+    metrics: &Metrics,
+    gap: usize,
+    by_source: bool,
+) -> HashMap<usize, f32> {
+    let mut members: Vec<usize> = members.to_vec();
+    members.sort_by(|a, b| {
+        let (left, right) = (&canvas.edges[*a], &canvas.edges[*b]);
+        let (ya, yb) = if by_source {
+            (cards[left.from].y, cards[right.from].y)
+        } else {
+            (cards[left.to].y, cards[right.to].y)
+        };
+        ya.partial_cmp(&yb).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let center = metrics.padding
+        + gap as f32 * (metrics.card_width + metrics.h_gap)
+        + metrics.card_width
+        + metrics.h_gap / 2.0;
+    let count = members.len() as f32;
+    let step = metrics
+        .lane_step
+        .min(metrics.h_gap * 0.8 / count.max(1.0))
+        .max(1.0);
+    members
+        .iter()
+        .enumerate()
+        .map(|(order, index)| {
+            let offset = (order as f32 - (count - 1.0) / 2.0) * step;
+            (*index, center + offset)
+        })
+        .collect()
+}
+
+/// 跨列的边（层深差 > 1）：这类边的横段要走顶部走廊
+fn long_edges(canvas: &LineageCanvasView, depths: &[usize]) -> Vec<usize> {
+    canvas
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| {
+            edge.from < depths.len()
+                && edge.to < depths.len()
+                && depths[edge.to] > depths[edge.from] + 1
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// 上游（左邻列）卡片纵向中心均值；没有上游时退化为 0（排最前）
@@ -390,7 +607,9 @@ pub fn render(
     content.into_any_element()
 }
 
-/// 一张卡片：头（表名 + 字段数）+ 展开后的字段行
+/// 一张表卡片：头（类别色条 + 表名 + 类别小字 + 字段数）+ 展开后的字段行
+///
+/// 源表 / CTE / 结果集走**同一份**代码：类别只影响色条颜色与那三个字。
 fn render_card(
     index: usize,
     card: &LineageCardView,
@@ -403,18 +622,17 @@ fn render_card(
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.colors.muted_foreground;
-    let accent = if card.result_set {
-        theme.colors.muted_foreground
-    } else if card.cte {
-        theme.colors.accent
-    } else {
-        theme.colors.info
+    let kind = CardKind::of(card);
+    let accent = match kind {
+        CardKind::Source => theme.colors.info,
+        CardKind::Cte => theme.colors.accent,
+        CardKind::Result => theme.colors.primary,
     };
     // 收起 + 选中这张卡片上的字段：高亮表名（用户裁决的第二种高亮态）
     let head_hit = !open && picked.map(|(card_index, _)| card_index) == Some(index);
     let border = if head_hit {
         theme.colors.primary
-    } else if card.result_set {
+    } else if kind == CardKind::Result {
         muted
     } else {
         theme.colors.border
@@ -426,9 +644,8 @@ fn render_card(
         .id(SharedString::from(format!("lineage-card-{index}")))
         .h(px(card_box.header))
         .w_full()
-        .px_2()
         .h_flex()
-        .gap_2()
+        .gap_1p5()
         .rounded_t_sm()
         .bg(if head_hit {
             theme.colors.list_active
@@ -443,10 +660,13 @@ fn render_card(
                 move |_, window, cx| on_toggle(index, window, cx)
             })
         })
+        // 类别色条：三种卡片唯一的形状差别
+        .child(div().w(px(2.0)).h_full().flex_none().bg(accent))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .pl_1()
                 .text_xs()
                 .font_family(theme.mono_font_family.clone())
                 .text_color(if head_hit {
@@ -462,12 +682,18 @@ fn render_card(
                 .flex_none()
                 .text_xs()
                 .text_color(accent)
-                .child(SharedString::from(if !has_fields {
-                    "字段未知".to_string()
-                } else if open {
-                    format!("{} 字段", card.fields.len())
+                .child(SharedString::from(kind.label())),
+        )
+        .child(
+            div()
+                .flex_none()
+                .pr_2()
+                .text_xs()
+                .text_color(muted)
+                .child(SharedString::from(if has_fields {
+                    format!("{}", card.fields.len())
                 } else {
-                    format!("{} 字段 · 展开", card.fields.len())
+                    "字段未知".to_string()
                 })),
         );
 
@@ -504,6 +730,7 @@ fn render_card(
             } else {
                 theme.colors.popover
             })
+            .when(hit, |row| row.border_l_2().border_color(accent))
             .cursor_pointer()
             .on_click({
                 let on_pick = on_pick.clone();
@@ -570,7 +797,7 @@ fn render_card(
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, Metrics, layout};
+    use super::{CardKind, Layout, Metrics, layout};
     use editor_model::sql_panel::{
         LineageCanvasView, LineageCardView, LineageFieldView, TableEdgeView,
     };
@@ -623,6 +850,31 @@ mod tests {
             assert_eq!(card_box.height, metrics.header, "收起只有头高");
             assert!(card_box.fields.is_empty());
         }
+    }
+
+    /// 多级 CTE：c1 → c2 → c3 → 结果集，按最长路径一列一列往右
+    #[test]
+    fn a_cte_chain_gets_one_column_per_hop() {
+        let mut target = card("结果集", 1);
+        target.result_set = true;
+        let mut c2 = card("c2", 1);
+        c2.cte = true;
+        let mut c3 = card("c3", 1);
+        c3.cte = true;
+        let canvas = LineageCanvasView {
+            cards: vec![card("c1", 1), c2, c3, target],
+            edges: vec![
+                TableEdgeView { from: 0, to: 1, written: false },
+                TableEdgeView { from: 1, to: 2, written: false },
+                TableEdgeView { from: 2, to: 3, written: false },
+            ],
+            target: 3,
+        };
+        let metrics = Metrics::base();
+        let Layout { cards, columns, .. } = layout(&canvas, &HashSet::new(), &metrics);
+        assert_eq!(columns, 4);
+        let xs: Vec<f32> = cards.iter().map(|c| c.x).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "逐级往右：{xs:?}");
     }
 
     /// 展开后卡片按字段行数长高，行位置逐行下移；两行行（带表达式）比一行高
@@ -683,5 +935,124 @@ mod tests {
         let Layout { cards, height, .. } = layout(&canvas, &open, &metrics);
         assert_eq!(cards[0].fields.len(), 300);
         assert!(height > 300.0 * metrics.row);
+    }
+
+    /// 缩放是重排式：50% 的一切度量都是 100% 的一半
+    #[test]
+    fn zoom_scales_every_metric() {
+        let full = Metrics::at(16.0, 1.0);
+        let half = Metrics::at(16.0, 0.5);
+        assert!((half.card_width - full.card_width / 2.0).abs() < 0.01);
+        assert!((half.row - full.row / 2.0).abs() < 0.01);
+        assert!((half.h_gap - full.h_gap / 2.0).abs() < 0.01);
+    }
+
+    /// 两条同列空隙的边不能共用一根竖线（否则看起来像一根，箭头也叠在一起）
+    #[test]
+    fn parallel_edges_get_separate_lanes() {
+        let big = card("big", 6);
+        let mut target = card("结果集", 1);
+        target.result_set = true;
+        let canvas = LineageCanvasView {
+            cards: vec![card("a", 0), card("b", 0), target],
+            edges: vec![
+                TableEdgeView { from: 0, to: 2, written: false },
+                TableEdgeView { from: 1, to: 2, written: false },
+            ],
+            target: 2,
+        };
+        let _ = big;
+        let metrics = Metrics::base();
+        let Layout { edges, .. } = layout(&canvas, &HashSet::new(), &metrics);
+        // 折线 = [起点, (通道, from_y), (通道, to_y), 终点]；通道 x 是第二点的横坐标
+        let lanes: Vec<f32> = edges.iter().map(|points| points[1].0).collect();
+        assert_eq!(lanes.len(), 2);
+        assert!((lanes[0] - lanes[1]).abs() > 1.0, "通道要分开：{lanes:?}");
+    }
+
+    /// 跨列的边（跳一列）走卡片上方的走廊：横段在最高卡片之上，不压中间卡片
+    #[test]
+    fn a_skipping_edge_travels_above_every_card() {
+        let mut target = card("结果集", 1);
+        target.result_set = true;
+        let mut cte = card("customer_sales", 2);
+        cte.cte = true;
+        let mut region = card("region_rank", 1);
+        region.cte = true;
+        let canvas = LineageCanvasView {
+            cards: vec![
+                card("customers", 1),
+                card("sales", 1),
+                cte,
+                region,
+                target,
+            ],
+            edges: vec![
+                TableEdgeView {
+                    from: 0,
+                    to: 2,
+                    written: false,
+                },
+                TableEdgeView {
+                    from: 1,
+                    to: 2,
+                    written: false,
+                },
+                TableEdgeView {
+                    from: 2,
+                    to: 3,
+                    written: false,
+                },
+                // customer_sales → 结果集：跳过 region_rank 那一列
+                TableEdgeView {
+                    from: 2,
+                    to: 4,
+                    written: false,
+                },
+                TableEdgeView {
+                    from: 3,
+                    to: 4,
+                    written: false,
+                },
+            ],
+            target: 4,
+        };
+        let metrics = Metrics::base();
+        let Layout {
+            cards,
+            edges,
+            columns,
+            height,
+            ..
+        } = layout(&canvas, &HashSet::new(), &metrics);
+        assert_eq!(columns, 4);
+        let top = cards.iter().map(|c| c.y).fold(f32::MAX, f32::min);
+        let skipping = &edges[3];
+        assert_eq!(skipping.len(), 6, "跨列边是 6 个折点：{skipping:?}");
+        assert!(
+            skipping[2].1 < top,
+            "走廊在最高卡片之上：{} < {top}",
+            skipping[2].1
+        );
+        // 预留的走廊高度不浪费：卡片整体下移后仍完整落在画板内
+        let bottom = cards
+            .iter()
+            .map(|c| c.y + c.height)
+            .fold(0.0_f32, f32::max);
+        assert!((height - bottom - metrics.padding).abs() < 0.01);
+    }
+
+    /// 三种卡片走同一个组件：类别只由数据决定
+    #[test]
+    fn card_kind_comes_from_the_data() {
+        let source = card("t", 1);
+        let mut cte = card("c", 1);
+        cte.cte = true;
+        let mut result = card("结果集", 1);
+        result.result_set = true;
+        assert_eq!(CardKind::of(&source), CardKind::Source);
+        assert_eq!(CardKind::of(&cte), CardKind::Cte);
+        assert_eq!(CardKind::of(&result), CardKind::Result);
+        assert_eq!(CardKind::Result.label(), "不落库");
     }
 }
