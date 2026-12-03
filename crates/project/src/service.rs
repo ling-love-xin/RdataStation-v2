@@ -512,6 +512,7 @@ pub fn ensure_sample_connections(root: &Path) -> Result<(), String> {
             auth_config_id: None,
             auth_method: None,
             network_config_id: None,
+            network_refs: None,
             options: None,
             driver_properties: None,
             advanced_options: None,

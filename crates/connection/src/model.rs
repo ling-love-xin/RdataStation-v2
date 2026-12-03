@@ -70,7 +70,10 @@ pub struct DataSource {
     pub environment_id: Option<String>,
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
+    /// 旧单值引用（决策 #136 后不再写入，仅列保留）。
     pub network_config_id: Option<String>,
+    /// 有序网络节点引用：`[{"node_id":"…","enabled":true}]`（决策 #136）。
+    pub network_refs: Option<String>,
     /// 驱动属性 JSON（key-value）
     pub driver_properties: Option<String>,
     /// 高级选项 JSON
@@ -112,7 +115,10 @@ pub struct DataSourceSaveInput {
     pub environment_id: Option<String>,
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
+    /// 旧单值引用（决策 #136 后不再写入，仅列保留）。
     pub network_config_id: Option<String>,
+    /// 有序网络节点引用：`[{"node_id":"…","enabled":true}]`（决策 #136）。
+    pub network_refs: Option<String>,
     pub driver_properties: Option<String>,
     pub advanced_options: Option<String>,
     pub options: Option<String>,
@@ -153,6 +159,7 @@ impl DataSourceSaveInput {
             auth_config_id: None,
             auth_method: None,
             network_config_id: None,
+            network_refs: None,
             driver_properties: None,
             advanced_options: None,
             options: None,
@@ -331,6 +338,7 @@ mod tests {
             auth_config_id: None,
             auth_method: None,
             network_config_id: None,
+            network_refs: None,
             driver_properties: None,
             advanced_options: None,
             options: None,

@@ -1657,6 +1657,8 @@ impl ClonedDialogState {
                 }
             },
             network_config_id,
+            // 刀 1 只铺数据管道；行级引用在刀 3 从这里接（`network_refs` 取代单值）。
+            network_refs: None,
             driver_properties,
             advanced_options,
             // 第四行驱动附加项 → 连接 `options` JSON（用户 2026-11-30：只做 UI + 落 options，
@@ -1804,6 +1806,8 @@ impl ClonedDialogState {
                 Some(d.auth_method.clone())
             },
             network_config_id,
+            // 刀 1 只铺数据管道；行级引用在刀 3 从这里接（`network_refs` 取代单值）。
+            network_refs: None,
             driver_properties,
             advanced_options,
             // 第四行驱动附加项（与表单路径同一组装口径；类型取草稿里的库类型 id）。

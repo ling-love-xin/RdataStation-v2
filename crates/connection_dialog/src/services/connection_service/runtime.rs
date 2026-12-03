@@ -30,6 +30,8 @@ pub struct SaveGlobalConnectionInput<'a> {
     pub auth_config_id: Option<&'a str>,
     pub auth_method: Option<&'a str>,
     pub network_config_id: Option<&'a str>,
+    /// 有序网络节点引用（决策 #136，JSON 数组）。
+    pub network_refs: Option<&'a str>,
     pub options: Option<&'a str>,
     pub driver_properties: Option<&'a str>,
     pub advanced_options: Option<&'a str>,
@@ -54,6 +56,8 @@ pub struct ConnectRequest {
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
     pub network_config_id: Option<String>,
+    /// 有序网络节点引用（决策 #136，JSON 数组）。
+    pub network_refs: Option<String>,
     pub driver_properties: Option<String>,
     pub advanced_options: Option<String>,
     pub options: Option<String>,
@@ -79,6 +83,8 @@ pub struct ProbeConfigInput<'a> {
     pub auth_config_id: Option<&'a str>,
     pub auth_method: Option<&'a str>,
     pub network_config_id: Option<&'a str>,
+    /// 有序网络节点引用（决策 #136，JSON 数组）。
+    pub network_refs: Option<&'a str>,
     /// 项目根（含 `.RSmeta`）；用于解析 P_ 前缀的档案。
     pub project_path: Option<&'a str>,
     pub driver_properties: Option<&'a str>,
@@ -166,6 +172,7 @@ impl ConnectionService {
             auth_config_id,
             auth_method,
             network_config_id,
+            network_refs,
             driver_properties,
             advanced_options,
             options,
@@ -587,6 +594,7 @@ impl ConnectionService {
                     auth_config_id: auth_config_id.as_deref(),
                     auth_method: auth_method.as_deref(),
                     network_config_id: network_config_id.as_deref(),
+                    network_refs: network_refs.as_deref(),
                     options: options.as_deref(),
                     driver_properties: driver_properties.as_deref(),
                     advanced_options: advanced_options.as_deref(),
@@ -653,6 +661,7 @@ impl ConnectionService {
                 auth_config_id: input.auth_config_id,
                 auth_method: input.auth_method,
                 network_config_id: input.network_config_id,
+                network_refs: input.network_refs,
                 options: input.options,
                 driver_properties: input.driver_properties,
                 advanced_options: input.advanced_options,

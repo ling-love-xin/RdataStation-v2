@@ -29,6 +29,8 @@ pub struct ProjectConnection {
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
     pub network_config_id: Option<String>,
+    /// 有序网络节点引用（决策 #136，JSON 数组）。
+    pub network_refs: Option<String>,
     pub driver_properties: Option<String>,
     pub advanced_options: Option<String>,
     pub created_at: String,
@@ -69,6 +71,7 @@ impl ProjectConnectionStore {
                 auth_config_id     TEXT,
                 auth_method        TEXT,
                 network_config_id  TEXT,
+                network_refs       TEXT,
                 driver_properties  TEXT,
                 advanced_options   TEXT,
                 created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -93,6 +96,7 @@ impl ProjectConnectionStore {
             "auth_config_id TEXT",
             "auth_method TEXT",
             "network_config_id TEXT",
+            "network_refs TEXT",
             "driver_properties TEXT",
             "advanced_options TEXT",
         ];
@@ -188,8 +192,8 @@ impl ProjectConnectionStore {
                 id, name, driver, host, port, database, schema_name, username, password_encrypted,
                 options, tags, metadata_path, is_active,
                 server_version, description, driver_id, environment_id, auth_config_id,
-                auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, COALESCE(NULLIF(?23, ''), CURRENT_TIMESTAMP), COALESCE(NULLIF(?24, ''), CURRENT_TIMESTAMP))",
+                auth_method, network_config_id, network_refs, driver_properties, advanced_options, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, COALESCE(NULLIF(?24, ''), CURRENT_TIMESTAMP), COALESCE(NULLIF(?25, ''), CURRENT_TIMESTAMP))",
                 rusqlite::params![
                     conn.id,
                     conn.name,
@@ -211,6 +215,7 @@ impl ProjectConnectionStore {
                     conn.auth_config_id,
                     conn.auth_method,
                     conn.network_config_id,
+                    conn.network_refs,
                     conn.driver_properties,
                     conn.advanced_options,
                     conn.created_at,
@@ -240,15 +245,15 @@ impl ProjectConnectionStore {
                 schema_name = ?7, username = ?8, password_encrypted = COALESCE(?9, password_encrypted), options = ?10,
                 tags = ?11, metadata_path = ?12, is_active = ?13,
                 server_version = ?14, description = ?15, driver_id = ?16, environment_id = ?17,
-                auth_config_id = ?18, auth_method = ?19, network_config_id = ?20, driver_properties = ?21,
-                advanced_options = ?22, updated_at = COALESCE(NULLIF(?23, ''), CURRENT_TIMESTAMP)
+                auth_config_id = ?18, auth_method = ?19, network_config_id = ?20, network_refs = ?21, driver_properties = ?22,
+                advanced_options = ?23, updated_at = COALESCE(NULLIF(?24, ''), CURRENT_TIMESTAMP)
             WHERE id = ?1",
             rusqlite::params![
                 conn.id, conn.name, conn.driver, conn.host, conn.port, conn.database,
                 conn.schema_name, conn.username, conn.password_encrypted, conn.options, conn.tags,
                 conn.metadata_path, conn.is_active,
                 conn.server_version, conn.description, conn.driver_id, conn.environment_id,
-                conn.auth_config_id, conn.auth_method, conn.network_config_id, conn.driver_properties,
+                conn.auth_config_id, conn.auth_method, conn.network_config_id, conn.network_refs, conn.driver_properties,
                 conn.advanced_options, conn.updated_at
             ],
         ).map_err(|e| CoreError::Storage(StorageError::Persistence {
@@ -284,7 +289,7 @@ impl ProjectConnectionStore {
             "SELECT id, name, driver, host, port, database, schema_name, username, password_encrypted,
                     options, tags, metadata_path, is_active,
                     server_version, description, driver_id, environment_id, auth_config_id,
-                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at
+                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at, network_refs
              FROM connections WHERE id = ?1"
         ).map_err(|e| CoreError::Storage(StorageError::Persistence {
             store: "sqlite".to_string(),
@@ -314,6 +319,7 @@ impl ProjectConnectionStore {
                 auth_config_id: row.get(17)?,
                 auth_method: row.get(18).ok(),
                 network_config_id: row.get(19)?,
+                network_refs: row.get("network_refs").ok(),
                 driver_properties: row.get(20)?,
                 advanced_options: row.get(21)?,
                 created_at: row.get(22)?,
@@ -339,7 +345,7 @@ impl ProjectConnectionStore {
             "SELECT id, name, driver, host, port, database, schema_name, username, password_encrypted,
                     options, tags, metadata_path, is_active,
                     server_version, description, driver_id, environment_id, auth_config_id,
-                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at
+                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at, network_refs
              FROM connections ORDER BY updated_at DESC"
         ).map_err(|e| CoreError::Storage(StorageError::Persistence {
             store: "sqlite".to_string(),
@@ -370,6 +376,7 @@ impl ProjectConnectionStore {
                     auth_config_id: row.get(17)?,
                     auth_method: row.get(18).ok(),
                     network_config_id: row.get(19)?,
+                    network_refs: row.get("network_refs").ok(),
                     driver_properties: row.get(20)?,
                     advanced_options: row.get(21)?,
                     created_at: row.get(22)?,
@@ -403,7 +410,7 @@ impl ProjectConnectionStore {
             "SELECT id, name, driver, host, port, database, schema_name, username, password_encrypted,
                     options, tags, metadata_path, is_active,
                     server_version, description, driver_id, environment_id, auth_config_id,
-                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at
+                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at, network_refs
              FROM connections WHERE driver = ?1 ORDER BY updated_at DESC"
         ).map_err(|e| CoreError::Storage(StorageError::Persistence {
             store: "sqlite".to_string(),
@@ -434,6 +441,7 @@ impl ProjectConnectionStore {
                     auth_config_id: row.get(17)?,
                     auth_method: row.get(18).ok(),
                     network_config_id: row.get(19)?,
+                    network_refs: row.get("network_refs").ok(),
                     driver_properties: row.get(20)?,
                     advanced_options: row.get(21)?,
                     created_at: row.get(22)?,
@@ -488,7 +496,7 @@ impl ProjectConnectionStore {
             "SELECT id, name, driver, host, port, database, schema_name, username, password_encrypted,
                     options, tags, metadata_path, is_active,
                     server_version, description, driver_id, environment_id, auth_config_id,
-                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at
+                    auth_method, network_config_id, driver_properties, advanced_options, created_at, updated_at, network_refs
              FROM connections
              WHERE name LIKE ?1 OR host LIKE ?1 OR database LIKE ?1
              ORDER BY updated_at DESC"
@@ -521,6 +529,7 @@ impl ProjectConnectionStore {
                     auth_config_id: row.get(17)?,
                     auth_method: row.get(18).ok(),
                     network_config_id: row.get(19)?,
+                    network_refs: row.get("network_refs").ok(),
                     driver_properties: row.get(20)?,
                     advanced_options: row.get(21)?,
                     created_at: row.get(22)?,

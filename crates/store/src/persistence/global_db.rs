@@ -55,6 +55,8 @@ pub struct GlobalConnectionInfo {
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
     pub network_config_id: Option<String>,
+    /// 有序网络节点引用（决策 #136，JSON 数组）。
+    pub network_refs: Option<String>,
     pub driver_properties: Option<String>,
     pub advanced_options: Option<String>,
 }
@@ -425,6 +427,8 @@ pub struct GlobalConnectionUpdateInput {
     pub auth_config_id: Option<String>,
     pub auth_method: Option<String>,
     pub network_config_id: Option<String>,
+    /// 有序网络节点引用（决策 #136，JSON 数组）。
+    pub network_refs: Option<String>,
     pub options: Option<String>,
     pub driver_properties: Option<String>,
     pub advanced_options: Option<String>,
@@ -450,6 +454,7 @@ pub struct GlobalConnectionSaveInput<'a> {
     pub auth_config_id: Option<&'a str>,
     pub auth_method: Option<&'a str>,
     pub network_config_id: Option<&'a str>,
+    pub network_refs: Option<&'a str>,
     pub options: Option<&'a str>,
     pub driver_properties: Option<&'a str>,
     pub advanced_options: Option<&'a str>,
@@ -759,8 +764,8 @@ impl GlobalDatabaseManager {
 
         conn.inner()?.execute(
             "INSERT OR REPLACE INTO global_connections
-             (id, name, driver, host, port, database, schema_name, username, password_encrypted, options, tags, metadata_path, server_version, description, driver_id, environment_id, auth_config_id, auth_method, network_config_id, driver_properties, advanced_options, is_active, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 1, CURRENT_TIMESTAMP)",
+             (id, name, driver, host, port, database, schema_name, username, password_encrypted, options, tags, metadata_path, server_version, description, driver_id, environment_id, auth_config_id, auth_method, network_config_id, network_refs, driver_properties, advanced_options, is_active, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, 1, CURRENT_TIMESTAMP)",
             [
                 input.conn_id,
                 input.name,
@@ -781,6 +786,7 @@ impl GlobalDatabaseManager {
                 input.auth_config_id.unwrap_or(""),
                 input.auth_method.unwrap_or(""),
                 input.network_config_id.unwrap_or(""),
+                input.network_refs.unwrap_or(""),
                 input.driver_properties.unwrap_or(""),
                 input.advanced_options.unwrap_or(""),
             ],
@@ -866,8 +872,8 @@ impl GlobalDatabaseManager {
                 options = ?10, tags = ?11,
                 metadata_path = ?12, server_version = ?13, description = ?14,
                 driver_id = ?15, environment_id = ?16, auth_config_id = ?17,
-                auth_method = ?18, network_config_id = ?19,
-                driver_properties = ?20, advanced_options = ?21, updated_at = CURRENT_TIMESTAMP
+                auth_method = ?18, network_config_id = ?19, network_refs = ?20,
+                driver_properties = ?21, advanced_options = ?22, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?1 AND is_active = 1",
                 rusqlite::params![
                     input.conn_id,
@@ -889,6 +895,7 @@ impl GlobalDatabaseManager {
                     input.auth_config_id.as_deref().unwrap_or(""),
                     input.auth_method.as_deref().unwrap_or(""),
                     input.network_config_id.as_deref().unwrap_or(""),
+                    input.network_refs.as_deref().unwrap_or(""),
                     input.driver_properties.as_deref().unwrap_or(""),
                     input.advanced_options.as_deref().unwrap_or(""),
                 ],
@@ -918,7 +925,7 @@ impl GlobalDatabaseManager {
 
         let connections: Vec<GlobalConnectionInfo> = {
             let base_sql = format!(
-                "SELECT id, name, driver, host, port, database, schema_name, username, password_encrypted, options, tags, metadata_path, is_active, created_at, updated_at, server_version, description, driver_id, environment_id, auth_config_id, auth_method, network_config_id, driver_properties, advanced_options
+                "SELECT id, name, driver, host, port, database, schema_name, username, password_encrypted, options, tags, metadata_path, is_active, created_at, updated_at, server_version, description, driver_id, environment_id, auth_config_id, auth_method, network_config_id, driver_properties, advanced_options, network_refs
                  FROM global_connections
                  WHERE is_active = 1
                  ORDER BY updated_at DESC{}{}",
@@ -948,6 +955,7 @@ impl GlobalDatabaseManager {
                     let network_config_id: Option<String> = row.get(21).ok();
                     let driver_properties: Option<String> = row.get(22).ok();
                     let advanced_options: Option<String> = row.get(23).ok();
+                    let network_refs: Option<String> = row.get(24).ok();
 
                     Ok(GlobalConnectionInfo {
                         id: row.get(0)?,
@@ -972,6 +980,7 @@ impl GlobalDatabaseManager {
                         auth_config_id,
                         auth_method,
                         network_config_id,
+                        network_refs,
                         driver_properties,
                         advanced_options,
                     })
@@ -2347,6 +2356,7 @@ mod tests {
                 auth_config_id: None,
                 auth_method: None,
                 network_config_id: None,
+                network_refs: None,
                 options: None,
                 driver_properties: None,
                 advanced_options: None,
@@ -2373,6 +2383,7 @@ mod tests {
                 auth_config_id: None,
                 auth_method: None,
                 network_config_id: None,
+                network_refs: None,
                 options: None,
                 driver_properties: None,
                 advanced_options: None,
