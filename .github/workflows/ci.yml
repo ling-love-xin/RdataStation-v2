@@ -130,3 +130,20 @@ jobs:
       # 因此 gpui-kit 升级后键数变化、资产写错键名，这里都会红。
       - name: UI 契约守门
         run: cargo test -p rds-ui-guard
+
+      # 主题对比度 / 主题包：纯 Python 标准库脚本（不编 Rust、不装 DuckDB），秒级。
+      # 加这一层的原因：改主题资产只需动 JSON，`ui-guard` 只校验键名合法性，不看对比度；
+      # 没有这一步，把 `muted.foreground` 调浅这类回退只能靠人眼看出来。
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # `--strict`：任一配对不达标即退出码 1（默认模式只报告、不阻断）。
+      # 覆盖 143 键完整性 + 标准配对 + 产品角色 + 语法着色 + clamp_alpha 影响。
+      - name: 主题对比度审计（明暗两套）
+        run: python tools/theme_audit.py --strict
+
+      # 8 个主题包 × 明暗；含键覆盖、PAIRS、产品角色、语法，失败即非零退出。
+      - name: 主题包审计（8 包 × 明暗）
+        run: python tools/audit_theme_packs.py

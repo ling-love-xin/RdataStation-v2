@@ -278,8 +278,11 @@ impl EditorView {
                         },
                     ));
                 }
-                // 编码 / 不可见字符两段的弹层随后一刀接上；在此之前按纯文字摆，
-                // 不做"点了没反应"的按钮（宁可先不可点）
+                // 兜底：不认识的段按纯文字摆，不做"点了没反应"的按钮（宁可先不可点）。
+                // 当前只剩 `PickWhitespace`（不可见字符）走这里——它连发射方都还没有：
+                // `status_bar.rs` 里没有任何 `with_action(PickWhitespace)`，全仓也只此一处引用；
+                // 真正的阻塞在内核（`RangeDecorationStyle` 只有 Fill/Frame，无 replacement 字形，
+                // 见 `docs/architecture/editor/editor-backlog.md` §16.4），不是缺这一段 UI。
                 Some(_) => {
                     row = row.child(
                         div()

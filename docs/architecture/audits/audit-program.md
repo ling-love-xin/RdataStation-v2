@@ -88,3 +88,23 @@
 | 过时注释在 `Cargo.toml:294` | 在 **307 行**（另有 116/312/316） | 上次按"profile 段后第 13 行"推算，未回查行号 |
 | 怀疑 `.delta/worktrees` 副本污染 LOC 统计 | 未污染：统计只走 `crates/`，副本在 `.delta/` 下 | 先入为主，实际范围本就隔离 |
 | A1 探针把 panic 能力算成 208 / 138 处 | 真实 **3592**（unwrap 1236 + expect 2184 + panic! 150 + unreachable! 22） | 「`#[cfg(test)]` 标记行 → 下一个同缩进 `}`」在 `#[cfg(test)] use ...;`（无花括号）时一路扫到文件末尾，误删 3415 处 / 74736 行；换成「`#[test]`↔fn」配对又错配，最终放弃自动分类、改计数 + 人读样本（详见 `a1-panic-reachability.md` §0） |
+
+## 6. 2026-12-03：`stash@{0}` 打捞结论（13 文件 WIP 的处置依据）
+
+`stash@{0}`（`On feat/connection-dialog-polish: hold: connection-dialog/ui-audit WIP before persistence fixes`）是 2026-12-01 UI 审计那一批的暂存。逐文件把 stash 树与 `HEAD` 对差（`git diff stash@{0} HEAD -- <13 路径>`）后，只有四处仍在主分支缺失，其余全是"主分支已更新到更新版本"（`design-spec.md` / `ui-design-spec.md` / `layout-design.md` / `vscode-ui-design-system.md` 的 320/352、44px 口径已在 2026-12-01 校正，stash 里是更旧的 288/36）。
+
+| 缺失项 | 判定 | 处置 |
+|---|---|---|
+| `result_panel/grid/cell.rs` 行号槽文字色：铺表头底时取 `table.head.foreground`，不取 `muted` | **主分支仍有该缺陷**（`cell.rs:354` 恒 `muted`）。实测 `#8A8A8A` on `#394248` = **2.97**（<3.0，连非文本线都不到）；换 `#B0B0B0` = **4.73**（≥4.5）。亮色侧 `#6E6E6E` on `#F8F8F8` = 4.80 本就达标，改动对亮色无回退 | 已落地 |
+| `ci.yml` / `release.yml` 的主题审计步骤 | 脚本实体：`tools/theme_audit.py`（13,894 B）、`tools/audit_theme_packs.py`（12,494 B）**在库**且本地 `--strict` 均 exit 0；`tools/contrast_matrix.py` 与基线 JSON **全盘不存在**（`D:\RdataStation` 递归搜 0 命中，原在已删除的 `wt-tb2` 工作树里） | 只补**能跑**的两条（theme_audit / audit_theme_packs）；≤4 条里的 `contrast_matrix` 两条不补——补上即 CI 必红 |
+| `dock.rs` 注释 `18rem/288px` | 与常量不符：`workbench_shell/src/ui.rs:78` `LEFT_DOCK_WIDTH = 20.0`（2026-11-24 由 18 调大） | 已改 20rem/320px |
+| `.agents/skills/rds-layout/SKILL.md` 的 `288px/36px` | 同上不符（`TITLE_BAR_HEIGHT = 2.75` = 44px） | 已改 320/352 与 44px |
+
+**没打捞的**：`network_tab.rs` 的 `.bg(theme.colors.background)`（为把强调色标题从 `group_box` 明色 4.33 抬到 ≥4.5）。它依赖 `contrast_matrix.py` 的口径复核，而该工具已丢失；且 2026-11-17 的网络 Tab 已重画过版式，旧叠色前提未必成立——**先不搬**，等重新建矩阵工具时一并判。
+
+**结论**：stash 的实质内容只剩上述四项，已全部处置（两项落地、一项不搬并留证、一项判为不可补），可以 drop，不丢内容。
+
+## 7. 教训（同批沉淀）
+
+- 暂存里"依赖一个未入库脚本"的 CI 改动是**半个改动**：脚本不入库，restore 之后 CI 直接红。以后这类审计脚本必须与 workflow 改动同一个提交落地。
+- 文档里的像素数与 `ui.rs` 常量会分叉（本次 288/320、36/44 各错一处，且错误方向相反）。改常量时同批改注释与 SKILL，别留"以后再对"。

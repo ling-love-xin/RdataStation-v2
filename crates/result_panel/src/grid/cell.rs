@@ -351,7 +351,16 @@ pub(crate) fn render_td(
             .h_full()
             .truncate()
             .text_xs()
-            .text_color(muted)
+            // 【表头底上的文字必须取表头前景色】槽铺表头底色时（`paints_head`），文字若沿用
+            // muted，暗色下 `muted_foreground`(#8A8A8A) 压在 `table.head.background`(#394248)
+            // 只有 2.97，连非文本 3:1 都不到；`table.head.foreground`(#B0B0B0) 在同底面 4.73，
+            // 达标（`theme_audit.py --strict` 的同一配对口径）。
+            // 不铺底色的行（本地行、选中行）保留 muted —— 那里压的是行底色，muted 达标。
+            .text_color(if paints_head {
+                theme.colors.table_head_foreground
+            } else {
+                muted
+            })
             // 行号槽是最左一列，它的左边界就是网格左边缘：网格线不画在这里
             // （DBeaver 的竖线只画在列与列之间，`LightGrid.java:2426-2437` 跳过首个边界）。
             // 它与数据列之间的那条线由右侧数据格的 `border_l` 画。

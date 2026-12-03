@@ -50,6 +50,19 @@ jobs:
       - name: UI 契约守门
         run: cargo test -p rds-ui-guard
 
+      # 主题资产随安装包一起发布：对比度回退不该等用户装完才发现。
+      # 与 ci.yml 同一口径（纯 Python 标准库，秒级）。
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 主题对比度审计（明暗两套）
+        run: python tools/theme_audit.py --strict
+
+      - name: 主题包审计（8 包 × 明暗）
+        run: python tools/audit_theme_packs.py
+
       # 版本漂移在发布路径上是**硬错误**，不是警告：产物按标签命名，名字和内容对不上
       # 会一路带到下载页（旧口径只发 warning，见 docs/architecture/release/release-pipeline.md §7）
       - name: 标签与版本号对账

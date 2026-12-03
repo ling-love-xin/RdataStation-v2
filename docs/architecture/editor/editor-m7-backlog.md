@@ -737,3 +737,38 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 - 三张详情互斥、点外部 / `Esc` 收起、`GotoForm` 的焦点三次点击链路（开 → 输入 → 转到后收起）只有源码推断，未实测。
 - `DescriptionList` 的行高与 22rem 宽度的实际观感未核（只读了 API，没看渲染）。
 
+### 12.14 编辑器模块遗留复核（2026-12-03，口径：「能不能点、点了有没有东西」）
+
+用户问"状态栏是不是还差隐藏字符"。复核结论：**状态栏唯一真缺的是「不可见字符」这一段，而且缺的不是 UI 是内核**；「语言服务」确实不在编辑器状态栏，在工作台全局状态栏且恒为"未启用"。
+
+**A. 状态栏（`crates/editor/ui/src/chrome/status_bar.rs` + `panel/view/status.rs`）**
+
+| 段 | 现状（实证） | 判定 |
+|---|---|---|
+| 语言 / 方言 / 缩进 / 行尾 / 编码 | 五个选项入口全部接线：`SegmentAction::{PickLanguage, PickDialect, PickIndent, PickNewline, PickEncoding}` → `status.rs:179 / 183 / 191 / 199 / 206`，统一 `status_popup::trigger`（`Anchor::BottomLeft` 向上开） | ✅ 接线完成，⚠️ 未真机点验 |
+| 文件信息 / 转到行 / 选区统计 | 三张受控 `Popover` 详情（`status_popup::panel_trigger` + `facts_panel`），`status_panels.rs` 唯一开合口 `set_status_popup` | ✅ 接线完成，⚠️ 未真机点验 |
+| **不可见字符（隐藏字符）** | `SegmentAction::PickWhitespace` 定义在 `status_bar.rs:78`，**全仓只此一处命中**：`status_bar::build` 里没有任何 `with_action(PickWhitespace)`，所以这一段根本不出现；`status.rs` 落 `Some(_)` 纯文字兜底 | ❌ **未交付**，阻塞在内核：`RangeDecorationStyle` 只有 `Fill` / `Frame`，无 replacement 字形（§16.4）。要做须在元素 paint 阶段自绘 `·` / `→` / `¶`，是独立一刀，不是补一段 UI |
+| 语言服务（LSP） | **不在编辑器状态栏**：`crates/workbench/src/view/status.rs:110 lsp_status_chip`，五档文案；`render_lsp_manager`（`:167`）与 `view/actions.rs:386` 都**硬编码** `LspBlock::NotAvailable` | ✅ 指示器在，❌ 无驱动（M7 F-5 口径①「本版如实不提供」）。属工作台 UI，门禁② 也不许编辑器 crate 进工作台 |
+| `Ch N` / 已选行·字符 / `N 条语句` / 模式徽标 | 旧栈有，新栈未落（§12.11 表） | ❌ 计数类，数据都在 `UiState` / 会话快照里，可一刀补齐，无内核依赖 |
+
+**B. 编辑器其他遗留**
+
+| 项 | 现状 |
+|---|---|
+| 语言列表搜索 / 过滤框 | 未做，只按展示名排序（VSCode 有） |
+| grammar 全集 | 本构建仅 3 档（`Cargo.lock`：`tree-sitter-json` / `-python` / `-sequel`）；未开 `tree-sitter-languages` 全家桶（体积/编译代价未评估） |
+| `detectIndentation` / `trimAutoWhitespace` | 未接。手动「检测缩进」只换规则、不改正文 |
+| `Reopen with Encoding` 遇脏文档 | 直接拒绝 + 提示，无"是否丢弃改动"二确认窗（用户未裁决要不要） |
+| ~~`DocMeta.encoding/newline` 未写入 sidecar~~ | **§12.12 边界⑥ 已过时**：`editor_adapter.rs` 保存（`set_format`）与 `reopen_with` 都写回，`crates/app/tests/editor_meta.rs` 断言 sidecar `encoding="utf-8"` / `newline="lf"`，`editor_meta_view.rs:71-72` 读它显示 → **已落地，不再是遗留** |
+| 折叠候选双算（§16.1 A3） | 有意推迟，等折叠区人工验收 V-6/V-7 |
+| `inline_completion` | 置灰占位；放开时必须同批接 provider |
+| 修饰符高亮（readonly / deprecated） | 未做：缺内核 + 主题 token + 词法三处 |
+| 高亮 token 自定义 | 无入口 |
+| 分析笔记环境维度 | 不可改（§16.2 B6） |
+| 结果区 `LocateError` | 执行类唯一剩余（任务 #11） |
+| M7-7 系列 | 列类型化编辑器 / 结果会话恢复 / 独立表浏览（#14）、符号·重命名 / inlay（#15）、变量浏览器 / `.ipynb` 进出（#16）均未开 |
+
+**C. 只差人工目视**：八处状态栏入口是否真贴按钮、真向上、22rem 是否合适；三张详情互斥 / 点外部 / `Esc` 收起；`GotoForm` 焦点链路；`DescriptionList` 行高观感。headless 拿不到锚定层内的 `debug_bounds`，只能手点。
+
+**建议顺序**（下一步只做一件）：① 状态栏计数段（`Ch N` / 已选 / `N 条语句`）——纯数据、零内核依赖、一次可完；② 不可见字符——先定实现路径（自绘 glyph vs 等内核），单独立项，不要在状态栏里空转；③ 真机点验清单并入 `ui-todo.md` 勾选。
+

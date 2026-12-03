@@ -81,8 +81,9 @@ impl WorkbenchView {
             if mode == SidebarMode::Expanded {
                 if !area.has_dock(DockPlacement::Left) {
                     area.set_dock(DockPlacement::Left, layout, window, cx);
-                    // 起步宽度取 `ui::LEFT_DOCK_WIDTH`（18rem，基准字号下 288px，随界面缩放；
-                    // layout-design §2.3，用户拖拽可调）。数值以 ui.rs 常量为准，此处不再写死 px。
+                    // 起步宽度取 `ui::LEFT_DOCK_WIDTH`（20rem，基准字号下 320px，随界面缩放；
+                    // layout-design §2.3，用户拖拽可调，下限 `LEFT_DOCK_MIN` 15rem=240px）。
+                    // 数值以 ui.rs 常量为准，此处不再写死 px。
                     area.set_dock_size(
                         DockPlacement::Left,
                         cx.theme().font_size * ui::LEFT_DOCK_WIDTH,

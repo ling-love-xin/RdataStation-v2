@@ -11,13 +11,13 @@ description: RdataStation 工作台五段布局实现规格：标题栏/左右�
 
 ```
 标题栏
-[左活动栏 | 左 Dock(288px) | DockArea 中央编辑区 | 右 Dock(320px) | 右活动栏]
+[左活动栏 | 左 Dock(320px) | DockArea 中央编辑区 | 右 Dock(352px) | 右活动栏]
 状态栏
 ```
 
 ## 标题栏（差异点：无窗口标题文本）
 
-- 高度 36px，背景取 `theme.colors.title_bar`，底边框 `theme.colors.title_bar_border`
+- 高度 44px（`TITLE_BAR_HEIGHT` = 2.75rem；`design-spec` §4.1 与 `ui-design-spec` §2.1 同值），背景取 `theme.colors.title_bar`，底边框 `theme.colors.title_bar_border`
 - 左：`assets/icons/32x32.png` logo（20×20 圆角）+ 挖空槽（`项目` 标签 + 项目名），槽背景用语义 token `title_bar.slot.background`（比标题栏深一档）
 - 中：Quick Open 入口 320px 居中（点击或 Ctrl+P 唤起）
 - 右：窗口控制按钮 ─ □ ✕（gpui-kit TitleBar 自带机制或自绘 `window_control_area` hitbox）
