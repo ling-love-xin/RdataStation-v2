@@ -1818,8 +1818,13 @@ impl EditorGateway for AppEditorGateway {
     /// 单份失败只跳过：文件可能已被删（`open_file` 会读盘），不能让一份坏文件挡住其余会话。
     /// 通道用面板内部 setter 摆回去，**不发** `FederatedChannelActivated`——恢复不是用户手动切通道，
     /// 不该顺手把右栏展开（那是 `set_channel` 的副作用，见 N5-4b-5）。
+    ///
+    /// `project_root` 给了就只开落在该根下的文档：`editor_contexts` 是全局表（不分项目），
+    /// A 项目关掉时落下的行在 B 项目启动时会被读出来——不过滤就会把别的项目的标签开进来
+    /// （2026-12-03 实测：示例项目启动读到了 A1 的 9 份会话）。
     fn restore_sessions(
         &self,
+        project_root: Option<&std::path::Path>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Vec<DocKey>, String> {
@@ -1827,11 +1832,21 @@ impl EditorGateway for AppEditorGateway {
             return Err("会话库未就绪（全局库还没打开），本次不恢复".to_string());
         };
         let docs = sessions.load_all()?;
+        let root_prefix = project_root.map(comparable_path_prefix);
         let mut order: Vec<DocKey> = Vec::new();
         for doc in docs.into_iter().rev() {
             let Some(path) = doc.path.clone() else {
                 continue;
             };
+            if let Some(prefix) = root_prefix.as_deref()
+                && !comparable_path(&path).starts_with(prefix)
+            {
+                tracing::debug!(
+                    "会话恢复跳过（不属于当前项目）{}",
+                    path.display()
+                );
+                continue;
+            }
             let key = match self.open_file(&path, false, doc.connection.as_deref(), window, cx) {
                 Ok(opened) => opened.key,
                 Err(reason) => {
@@ -1902,6 +1917,32 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 会话归属比较用路径：统一 `/`、统一小写、去掉 Windows 扩展前缀。
+///
+/// 会话行里的 id 有 `d:/...` 也有 `//?/d:/...` 两种形态（同一文件），
+/// 直接 `Path::starts_with` 会因前缀与大小写判成不同项目。
+fn comparable_path(path: &std::path::Path) -> String {
+    comparable_path_str(&path.to_string_lossy())
+}
+
+fn comparable_path_str(raw: &str) -> String {
+    let lowered = raw.replace('\\', "/").to_lowercase();
+    let stripped = lowered
+        .strip_prefix("//?/")
+        .or_else(|| lowered.strip_prefix("//./"))
+        .unwrap_or(lowered.as_str());
+    stripped.to_string()
+}
+
+/// 项目根比较串：补尾 `/`，避免 `a1/a1` 误吞 `a1/a1x/...`。
+fn comparable_path_prefix(root: &std::path::Path) -> String {
+    let mut prefix = comparable_path(root);
+    if !prefix.ends_with('/') {
+        prefix.push('/');
+    }
+    prefix
 }
 
 /// 文本指纹（诊断去重用）：只回答"这份文本变没变"，不参与任何语义判断
@@ -2387,6 +2428,33 @@ impl Entry {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod session_scope_tests {
+    use super::{comparable_path, comparable_path_prefix};
+
+    /// 同一文件在库里可能出现 `d:/...` 与 `//?/d:/...` 两种写法，必须判成同一路径。
+    #[test]
+    fn extended_prefix_and_case_do_not_split_the_same_file() {
+        assert_eq!(
+            comparable_path(std::path::Path::new("//?/D:/data/A1/A1/scratchpad/1.sql")),
+            "d:/data/a1/a1/scratchpad/1.sql"
+        );
+        assert_eq!(
+            comparable_path(std::path::Path::new(r"D:\data\A1\A1\scratchpad\1.sql")),
+            "d:/data/a1/a1/scratchpad/1.sql"
+        );
+    }
+
+    /// 归属判定：别的项目不匹配，同项目前缀相近的兄弟目录（`A1x`）也不许被吞。
+    #[test]
+    fn project_prefix_matches_only_its_own_tree() {
+        let root = comparable_path_prefix(std::path::Path::new(r"D:\data\A1\A1"));
+        assert!(comparable_path(std::path::Path::new(r"D:\data\A1\A1\scratchpad\a.sql")).starts_with(&root));
+        assert!(!comparable_path(std::path::Path::new(r"D:\data\A2\A2\scratchpad\a.sql")).starts_with(&root));
+        assert!(!comparable_path(std::path::Path::new(r"D:\data\A1\A1x\a.sql")).starts_with(&root));
     }
 }
 

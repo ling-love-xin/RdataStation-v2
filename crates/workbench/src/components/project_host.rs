@@ -624,6 +624,7 @@ mod tests {
 
         fn restore_sessions(
             &self,
+            _project_root: Option<&std::path::Path>,
             _window: &mut Window,
             _cx: &mut App,
         ) -> Result<Vec<DocKey>, String> {

@@ -364,7 +364,15 @@ pub trait EditorGateway {
     /// 单份失败（文件已被删 / 写不进去）只跳过并记日志，不让整批失败；只有"库里什么都读不到"
     /// 才返回 `Err`。恢复期间**不许**触发侧栏副作用（联邦通道的首切展开是"用户手动切"才有的，
     /// 恢复只把状态摆回去）。
-    fn restore_sessions(&self, window: &mut Window, cx: &mut App) -> Result<Vec<DocKey>, String>;
+    ///
+    /// `project_root`：只恢复**属于当前项目**的会话。会话库是全局表（`editor_contexts`
+    /// 不分项目），不过滤会把别的项目上次留下的标签开进来；传 `None` 表示不做项目过滤。
+    fn restore_sessions(
+        &self,
+        project_root: Option<&Path>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Vec<DocKey>, String>;
 
     /// 取走「自上次以来执行成功」的文档（一次取清空；未装配 = 空）。
     ///
@@ -824,6 +832,7 @@ mod tests {
 
         fn restore_sessions(
             &self,
+            _project_root: Option<&Path>,
             _window: &mut Window,
             _cx: &mut App,
         ) -> Result<Vec<DocKey>, String> {

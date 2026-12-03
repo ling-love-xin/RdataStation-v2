@@ -122,10 +122,14 @@ mod tests {
         AnalysisRequest {
             sql: "SELECT count(*) FROM {table}".to_string(),
             columns: vec!["v".to_string()],
-            rows: rows
-                .into_iter()
-                .map(|row| row.into_iter().map(|v| v.to_string()).collect())
-                .collect(),
+            // `AnalysisRequest::rows` 是 typed 表（`store::Rows`），从 `Vec<Vec<String>>` 转入
+            rows: {
+                let cells: Vec<Vec<String>> = rows
+                    .into_iter()
+                    .map(|row| row.into_iter().map(|v| v.to_string()).collect())
+                    .collect();
+                cells.into()
+            },
             nulls,
             dropped_rows: 0,
             fact: None,

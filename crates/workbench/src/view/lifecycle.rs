@@ -503,7 +503,10 @@ impl WorkbenchView {
             .map(|face| face.key);
 
         // 顺序由实现方按库的倒序取反给出（最早编辑的先开），工作台只按序挂 tab
-        let keys = match gateway.restore_sessions(window, cx) {
+        // 传当前项目根：会话库是全局表，只恢复属于这个项目的文档（别的项目上次的
+        // 行留在库里，不该被开进来）。
+        let root = self.shared.project_root();
+        let keys = match gateway.restore_sessions(root.as_deref(), window, cx) {
             Ok(keys) => keys,
             Err(reason) => {
                 tracing::warn!("会话恢复未执行：{reason}");
