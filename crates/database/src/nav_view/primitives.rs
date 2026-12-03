@@ -79,52 +79,41 @@ pub(super) fn strip_nav_scope_prefix(name: &str) -> String {
     name.to_string()
 }
 
-/// hover 卡的触发槽口径：名称槽要按名称宽度口径夹取（省略号），行内小格只按内容取宽。
+/// 表 / 视图右键「查看数据」注入的 SQL（2026-12-04 用户口径）。
 ///
-/// 为什么需要区分：连接行的卡现在挂在**归属域那两个字符的格子**上（格宽 1rem），
-/// 若沿用名称槽的 `min_w(NAV_NAME_MIN_W)`，会把两字符格撑到 5rem、挤掉名称。
-#[derive(Clone, Copy)]
-pub(super) enum HoverTriggerStyle {
-    /// 名称槽：`min_w(NAV_NAME_MIN_W)` + `max_w(NAV_NAME_MAX_W)` + 溢出裁剪。
-    NameSlot,
-    /// 行内小元素：只 `flex_none`，宽度随内容。
-    Inline,
+/// **不带任何行数上限**：用户明确要「没有限制的 `select * from <表>`」，原
+/// `LIMIT 200` 口径连同独立菜单条目一起删了。非表 / 视图节点返回 `None`
+/// （调用方退回「在 SQL 编辑器中打开」的空查询壳）；表 / 视图但拿不到限定名
+/// 同样返回 `None`——宁可给空壳，也不注入一条指向不明对象的语句。
+pub(super) fn nav_view_data_sql(kind: &NavNodeKind, qualified: Option<&str>) -> Option<String> {
+    match kind {
+        NavNodeKind::Table { .. } | NavNodeKind::View => {
+            qualified.map(|q| format!("SELECT * FROM {q};"))
+        }
+        _ => None,
+    }
 }
 
-/// 行名「全名」hover 卡：名称被 `text_ellipsis()` 截断后唯一的看全通道。
-/// 连接行那张卡同时承载「归属域全称 + 类型 + 主机」（两个入口已合并到归属域格上）。
+/// 连接行「连接信息」hover 卡（**2026-12-04 起是导航树里唯一保留的悬浮提醒框**：
+/// 用户口径为「子节点不要悬浮提醒框」，目录 / Schema / 文件夹 / 表 / 视图 / 列的卡已删）。
 ///
-/// 名称槽的宽度口径（2026-11-08 横向画布落地后）：视口宽不再钉死行宽，行宽 = 画布宽
-/// （`ui::NAV_TREE_CANVAS_W` = 30rem），所以名称按内容取宽、上限 `ui::NAV_NAME_MAX_W`
-/// （24rem ≈ 30 汉字）、下限 `ui::NAV_NAME_MIN_W`，行内其余信息（注释 / 统计 / 归属域列）
-/// 紧跟名称左锚排列。超出 24rem 的部分仍被省略——此时靠本卡看全名，与 DBeaver 的
-/// JFace tooltip（`DatabaseNavigatorToolTipSupport.java:24-37`）同一角色；DBeaver 那侧
-/// 还有树自带 `SWT.H_SCROLL`（`DatabaseNavigatorTree.java:327`）兜长名，我们这边由
-/// 外层横向滚动承接（`chrome.rs` 树区装配）。
+/// 卡挂在**归属域那两个字符的格子**上（格宽 1rem），所以 trigger 只 `flex_none`
+/// 按内容取宽——**不要再写 `w_full()`**，那会在 auto 宽容器里成环；也不能加
+/// `min_w(NAV_NAME_MIN_W)`，否则两字符格会被撑到 5rem、挤掉名称。
 ///
-/// 延迟与徽标卡 / 归属域卡同为 300ms：鼠标扫过整棵树时不闪。
-/// `trigger_style` 由 `slot` 决定：`NameSlot` = `flex_none + min_w(NAV_NAME_MIN_W)
-/// + max_w(NAV_NAME_MAX_W) + overflow_hidden`（调用方的行内标题槽就是这个语义）；
-/// `Inline` = 只 `flex_none`（连接行的归属域格只有两字符宽）。被包进去的 trigger 自身
-/// 按内容取宽（**不要再写 `w_full()`**，那会在 auto 宽容器里成环）。
+/// 内容 = 归属域全称 + 类型 + 主机（名称卡与归属域卡原本分开两处，已合并到这一张，
+/// 与 DBeaver 的 JFace tooltip `DatabaseNavigatorToolTipSupport.java:24-37` 同一角色）。
+/// 延迟与徽标卡同为 300ms：鼠标扫过整棵树时不闪。
 pub(super) fn nav_name_hover_card(
     id: SharedString,
     trigger: impl IntoElement + 'static,
     title: String,
     detail: Vec<String>,
-    slot: HoverTriggerStyle,
 ) -> impl IntoElement {
     use gpui_kit::component::hover_card::HoverCard;
     HoverCard::new(id)
         .open_delay(std::time::Duration::from_millis(300))
-        .trigger_style(match slot {
-            HoverTriggerStyle::NameSlot => gpui_kit::StyleRefinement::default()
-                .flex_none()
-                .min_w(rems(ui::NAV_NAME_MIN_W))
-                .max_w(rems(ui::NAV_NAME_MAX_W))
-                .overflow_hidden(),
-            HoverTriggerStyle::Inline => gpui_kit::StyleRefinement::default().flex_none(),
-        })
+        .trigger_style(gpui_kit::StyleRefinement::default().flex_none())
         .trigger(trigger)
         .content(move |_, _window, cx| {
             let fg = cx.theme().colors.foreground;

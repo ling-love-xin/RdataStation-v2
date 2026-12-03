@@ -1790,7 +1790,6 @@ impl NavView {
                         column,
                         conn_base_name.clone(),
                         scope_card_detail,
-                        HoverTriggerStyle::Inline,
                     ))
                 })
                 // 拖拽（归组 + 组内排序）：拖起本行；落点 = 行（插到该行之前）/ 分组头（见 `render_group_header`）。
@@ -2431,110 +2430,10 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     title_fg,
                     staged_hit,
                 ));
-            // 目录行 / 列行的全名卡（方案③，2026-11-08）：这两类行被挤掉得最狠——
-            // 目录行吃满缩进（`TREE_BASE_PADDING + depth × TREE_INDENT`，深一层就多 14px），
-            // 列行右侧还常驻类型 / PK/FK 列。行内不显的细节（列的真实类型 + 约束）由卡补。
-            // 表 / 视图走下面的富卡（类型 + 约行数 + 注释 + 连接），其它种类不挂——
-            // 与表 / 视图同一 300ms 口径，鼠标扫过整棵树时不闪。
-            let detail_extra: Option<Vec<String>> = match &node.kind {
-                NavNodeKind::Catalog => {
-                    Some(vec!["目录".to_string(), format!("连接：{n_conn_label}")])
-                }
-                NavNodeKind::Schema => {
-                    Some(vec!["Schema".to_string(), format!("连接：{n_conn_label}")])
-                }
-                NavNodeKind::Folder(_) => {
-                    Some(vec!["文件夹".to_string(), format!("连接：{n_conn_label}")])
-                }
-                NavNodeKind::Column {
-                    data_type,
-                    nullable,
-                    primary,
-                    foreign,
-                } => {
-                    let mut lines = vec![format!("类型：{data_type}")];
-                    let mut traits: Vec<&str> = Vec::new();
-                    if *primary {
-                        traits.push("主键");
-                    }
-                    if *foreign {
-                        traits.push("外键");
-                    }
-                    traits.push(if *nullable { "可空" } else { "非空" });
-                    lines.push(format!("约束：{}", traits.join(" / ")));
-                    lines.push(format!("连接：{n_conn_label}"));
-                    Some(lines)
-                }
-                _ => None,
-            };
-            // 表 / 视图名 hover 卡（2026-10-28 实现）：类型 + 约行数 + 注释 + 归属连接。
-            // 待提交删除态不挂：行已是删除线弱色，弹卡没有增量信息。
-            if !staged_hit && matches!(&node.kind, NavNodeKind::Table { .. } | NavNodeKind::View) {
-                let hover_id = SharedString::from(format!("nav-node-hover::{}", node.key));
-                let n_name = node.name.clone();
-                let n_comment = node.comment.clone();
-                let n_conn_label2 = n_conn_label.clone();
-                let is_view = matches!(&node.kind, NavNodeKind::View);
-                let row_estimate = match &node.kind {
-                    NavNodeKind::Table { row_estimate } => *row_estimate,
-                    _ => None,
-                };
-                HoverCard::new(hover_id)
-                    .open_delay(std::time::Duration::from_millis(300))
-                    // trigger 占满行内标题槽（flex_1），卡片锚点跟随整块标题而非文字。
-                    .trigger_style(
-                        gpui_kit::StyleRefinement::default()
-                            .flex_1()
-                            // 与 `title_el` 同一口径：名称槽有下限，卡不把名称挤没。
-                            .min_w(rems(ui::NAV_NAME_MIN_W))
-                            .overflow_hidden(),
-                    )
-                    .trigger(title_el)
-                    .content(move |_, _window, cx| {
-                        let fg = cx.theme().colors.foreground;
-                        let muted = cx.theme().colors.muted_foreground;
-                        let mut body = div().v_flex().gap(gpui_kit::rems(0.125)).text_xs();
-                        body =
-                            body.child(div().font_weight(FontWeight::MEDIUM).text_color(fg).child(
-                                if is_view {
-                                    format!("视图：{n_name}")
-                                } else {
-                                    format!("表：{n_name}")
-                                },
-                            ));
-                        if let Some(est) = row_estimate {
-                            body =
-                                body.child(div().text_color(muted).child(format!("约 {est} 行")));
-                        }
-                        if let Some(c) = n_comment.as_deref() {
-                            if !c.is_empty() {
-                                body =
-                                    body.child(div().text_color(muted).child(format!("注释：{c}")));
-                            }
-                        }
-                        body.child(
-                            div()
-                                .text_color(muted)
-                                .child(format!("连接：{n_conn_label2}")),
-                        )
-                    })
-                    .into_any_element()
-            } else if !staged_hit {
-                if let Some(detail) = detail_extra {
-                    nav_name_hover_card(
-                        SharedString::from(format!("nav-node-name-hover::{}", node.key)),
-                        title_el.into_any_element(),
-                        node.name.clone(),
-                        detail,
-                        HoverTriggerStyle::NameSlot,
-                    )
-                    .into_any_element()
-                } else {
-                    title_el.into_any_element()
-                }
-            } else {
-                title_el.into_any_element()
-            }
+            // 2026-12-04 用户口径：子节点不挂悬浮提醒框——目录 / Schema / 文件夹 / 列 / 表 / 视图
+            // 全部只显行内事实（名称、徽标、注释副标、类型 / PK/FK 列）。唯一保留的 hover 卡
+            // 在连接行（「连接信息」：归属域格 + 类型 / 状态 / 驱动，见 `render_nav_connection`）。
+            title_el.into_any_element()
         };
         row = row.child(title);
         // 需求④ 右侧 meta（列类型 + PK/FK）随总开关显隐。
@@ -2680,7 +2579,7 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 }
             }
         });
-        // 右键菜单（对象节点）：查看数据 / 属性 / 复制 / 刷新。
+        // 右键菜单（对象节点）：查看属性 / 查看数据（表 / 视图）/ 复制 / 刷新。
         // S4-① 右键先选中（同连接行）：`context_menu` 会 stop 传播，须先注册右键按下。
         block = block.child(
             row.on_mouse_down(MouseButton::Right, {
@@ -2707,6 +2606,9 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     .property
                     .as_ref()
                     .map(|p| nav_qualified_name(p, &m_driver));
+                // 表 / 视图的「查看数据」SQL：挂在 OpenSql 条目上（原独立条目已删）。
+                // 用户口径（2026-12-04）：**不带 LIMIT**，就是 `select * from <表>`。
+                let view_data_sql = nav_view_data_sql(&node.kind, qualified.as_deref());
                 let conn_label = m_conn_label.clone();
                 let driver = m_driver.clone();
                 // S4-N4 连接态：闭包外算好供 'static 闭包捕获。
@@ -2783,38 +2685,29 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                                         });
                                     })
                             }),
-                            NavActionId::ViewData => qualified.clone().map(|q| {
-                                let sql = format!("SELECT * FROM {q} LIMIT 200;");
-                                let host_sql = host.clone();
-                                let cid_view = conn_id.clone();
-                                PopupMenuItem::new(tr(d.label))
-                                    .disabled(!entry.enabled)
-                                    .on_click(move |_, _, app| {
-                                        // B11：打开一份绑定该连接的查询并**自动执行**
-                                        // （M4 遗留的“查看数据不自动执行”在此关闭）
-                                        host_sql.open_query(
-                                            QueryRequest {
-                                                conn_id: Some(cid_view.clone()),
-                                                sql: sql.clone(),
-                                                run: true,
-                                            },
-                                            app,
-                                        );
-                                    })
-                            }),
                             NavActionId::OpenSql => {
                                 let host = host.clone();
                                 let cid = conn_id.clone();
+                                // 表 / 视图：本项即「查看数据」——`SELECT * FROM <限定名>;`
+                                // （2026-12-04 用户口径：**不带 LIMIT**）并立即执行；
+                                // 其余节点仍是空查询壳（只开文档 + 聚焦）。
+                                let sql = view_data_sql.clone();
+                                let label = if sql.is_some() {
+                                    tr("查看数据")
+                                } else {
+                                    tr(d.label)
+                                };
+                                let run = sql.is_some();
                                 Some(
-                                    PopupMenuItem::new(tr(d.label))
+                                    PopupMenuItem::new(label)
                                         .disabled(!entry.enabled)
                                         .on_click(move |_, _, app| {
-                                            // B11：只入队，宿主开文档并聚焦
+                                            // B11：宿主开文档并聚焦；表 / 视图带 `run` 立即执行
                                             host.open_query(
                                                 QueryRequest {
                                                     conn_id: Some(cid.clone()),
-                                                    sql: String::new(),
-                                                    run: false,
+                                                    sql: sql.clone().unwrap_or_default(),
+                                                    run,
                                                 },
                                                 app,
                                             );

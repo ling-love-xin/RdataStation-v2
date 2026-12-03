@@ -524,8 +524,8 @@ kbd{font-family:Consolas,monospace;font-size:11.3px;border:1px solid var(--borde
             <div class="how">双击任意对象或按 <kbd>Enter</kbd> / <kbd>F4</kbd>，右侧属性面板给出 DBeaver 式属性网格。</div>
             <div class="ui"><span>双击</span><span>Enter / F4</span></div></div>
           <div class="st"><div class="n">STEP 2</div><div class="act">看数据</div>
-            <div class="how">右键表 / 视图 → <b>查看数据</b>，注入 <span class="mono">SELECT * … LIMIT 200</span> 到 SQL 编辑器。</div>
-            <div class="ui"><span>查看数据</span><span>LIMIT 200</span></div></div>
+            <div class="how">右键表 / 视图 → <b>查看数据</b>（菜单里的「在 SQL 编辑器中打开」在表 / 视图上的形态），注入 <span class="mono">SELECT * FROM &lt;表&gt;;</span> 到 SQL 编辑器<b>并立即执行</b>，<b>不加任何行数限制</b>。</div>
+            <div class="ui"><span>查看数据</span><span>无 LIMIT</span></div></div>
           <div class="st"><div class="n">STEP 3</div><div class="act">要写就生成</div>
             <div class="how">右键 → <b>生成 SQL ▸</b>（INSERT / UPDATE / DELETE 模板）。列由后台任务取、命中 L2 不发查询，<b>只注入不执行</b>。</div>
             <div class="ui"><span>生成 SQL ▸</span><span>不自动执行</span></div></div>

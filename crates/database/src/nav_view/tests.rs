@@ -12,7 +12,8 @@ use super::{
     nav_load_is_retry, nav_merge_page, nav_object_type_label, nav_order_members, nav_relative_time,
     nav_reorder, nav_scope_tooltip, nav_search_hit_property, nav_search_hit_ref,
     nav_search_query_ready, nav_selection_is_persistable, nav_step, nav_type_label,
-    nav_type_short_label, parse_nav_search, search_hit_row_id, search_hit_row_key,
+    nav_type_short_label, nav_view_data_sql, parse_nav_search, search_hit_row_id,
+    search_hit_row_key,
 };
 use crate::commands::NavClearSearch;
 use crate::model::{NavFolder, NavNode, NavNodeKind, NavPath, NavSource, ObjectKind, ObjectRef};
@@ -3355,4 +3356,43 @@ fn fold_target_follows_the_claimed_group() {
         Some(super::GROUP_UNGROUPED),
         "未分组容器被认领后即为有效目标"
     );
+}
+
+/// 2026-12-04 用户口径：表 / 视图右键「查看数据」= `select * from <表>`，**不带 LIMIT**。
+/// 原 `LIMIT 200` 条目删除后，这条断言钉住"没有第二个入口、也没有行数上限"。
+#[test]
+fn view_data_sql_has_no_row_limit() {
+    for kind in [
+        NavNodeKind::Table { row_estimate: None },
+        NavNodeKind::Table {
+            row_estimate: Some(1_234_567),
+        },
+        NavNodeKind::View,
+    ] {
+        let sql = nav_view_data_sql(&kind, Some("public.orders")).expect("表 / 视图应给 SQL");
+        assert_eq!(sql, "SELECT * FROM public.orders;", "SQL 口径：{kind:?}");
+        assert!(
+            !sql.to_uppercase().contains("LIMIT"),
+            "不许带 LIMIT（用户要求无限制）：{sql}"
+        );
+    }
+    // 非表 / 视图：不给 SQL（调用方回退空查询壳）。
+    for kind in [
+        NavNodeKind::Catalog,
+        NavNodeKind::Schema,
+        NavNodeKind::Sequence,
+        NavNodeKind::Column {
+            data_type: "int4".into(),
+            nullable: true,
+            primary: false,
+            foreign: false,
+        },
+    ] {
+        assert!(
+            nav_view_data_sql(&kind, Some("public.orders")).is_none(),
+            "{kind:?} 不应有「查看数据」"
+        );
+    }
+    // 表 / 视图但拿不到限定名：宁可空壳，也不注入指向不明对象的语句。
+    assert!(nav_view_data_sql(&NavNodeKind::View, None).is_none());
 }

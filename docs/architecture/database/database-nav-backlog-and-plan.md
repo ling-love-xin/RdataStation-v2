@@ -108,13 +108,13 @@
 
 ## 3. 动作与能力覆盖矩阵
 
-### 3.1 L4 注册表 13 条动作（B6 收口口径）
+### 3.1 L4 注册表动作（B6 收口口径；2026-12-04 现存 **11 条**）
 
 | 分组 | 动作 id | 菜单标签 | 适用类型 | 操作位 | 靶类型 | 快捷键 | 破坏性 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Primary | ShowProperties | 查看属性 | 全部可寻址类型 | ShowProperties | PropertyRef | NavOpenProperties（F4 / Enter） | 否 |
-| Primary | ViewData | 查看数据（LIMIT 200） | Table / View | ViewData | TableOnly | — | 否 |
-| Primary | OpenSql | 在 SQL 编辑器中打开 | 全部可寻址类型 | OpenSql | None | — | 否 |
+| Primary | ~~ViewData~~ | ~~查看数据（LIMIT 200）~~ | ~~Table / View~~ | — | — | — | **2026-12-04 已删除**（看数据并入下一行的 OpenSql） |
+| Primary | OpenSql | 在 SQL 编辑器中打开（表 / 视图上显示「查看数据」，注入 `SELECT * FROM <表>;` 无 LIMIT 并执行） | 全部可寻址类型 | OpenSql | None | — | 否 |
 | Primary | InsightPanel | 查看洞察 | 全部可寻址类型 | InsightPanel | None | — | 否 |
 | Generate | GenDml | 生成 SQL | Table | GenDml | TableOnly | — | 否 |
 | Generate | MockData | 生成 Mock 数据 | Table / View | MockData | TableOnly | — | 否 |
@@ -149,7 +149,7 @@
 
 ### 3.3 staged 破坏性动作模型（B6 落地口径）
 
-- **入队范围**：仅 Drop（删除表 / 视图 / 序列）与 Truncate（清空表）；Mock / Stats / ViewData / GenDml / InsightSchema 等回源读操作与本地动作不进 staged 族（D5）。
+- **入队范围**：仅 Drop（删除表 / 视图 / 序列）与 Truncate（清空表）；Mock / Stats / GenDml / InsightSchema 等回源读操作与本地动作不进 staged 族（D5）。「查看数据」2026-12-04 起并入 OpenSql，同属回源读，不入 staged。
 - **状态机**（`nav_view.rs`）：`StagedOp`（`:277`，key / conn_id / driver / catalog / schema / parent / object_name / object_kind / op / `error: Option<String>`）；`EnqueueOutcome`（`:295`，Added / Replaced / Ignored）；`staged_ops: Vec<StagedOp>`（`:481`）。访问器：`staged_lookup`（`:486`）、`staged_count`（`:491`）、`enqueue_staged`（`:501`）、`dismiss_staged`（`:524`）、`clear_staged`（`:529`）、`commit_plan` 快照（`:534`）、`mark_staged_failed`（`:540`）、`group_by_conn`（`:548`）。
 - **去重归并**：去重判据 = 树节点稳定 key（`model.rs:264` `child_key` = `{conn_id}/{catalog}/{schema}/{parent}/{name}` 层级段转义拼接，`/` → `%2F`、`%` → `%25`；staged 构造直接复用 `item.key.clone()`，`actions.rs:2192`）；`op` **不进 key**——同节点只能有一条 staged 条目，key 命中后再按 `(existing_op, op.op)` 二元组归并：同操作重复入队 → Ignored 幂等；已入队 Drop 再入 Truncate → Ignored；已入队 Truncate 再入 Drop → 原位 Replaced 为 Drop（`nav_view.rs:502-519`）。
 - **双层确认**：右键菜单 / Delete 键 → 单项确认对话框（命令式标题 + 限定名 + 不可恢复警告一行，OK「确认加入待提交」Danger）→ 入队；Ctrl+S / 面板头「提交 N」→ 汇总确认对话框（标题「提交 N 项变更」+ 全量滚动清单：动作标签 + 限定名；OK「提交 N 项变更」Danger）。已入队对象的破坏性菜单切换为「从待提交移除」，单项撤销不弹确认。

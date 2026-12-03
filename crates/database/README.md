@@ -23,7 +23,7 @@
 
 **本 crate 不管（也不要管）：**
 - 不建连接——新建 / 编辑 / 测试 / 保存是 M3 职责；这里只消费 `ConnectionManager` 连接池
-- 不执行 SQL——编辑 / 执行 / 结果集是 `editor` 模块；导航只投递「打开查询」请求（双击表 = `SELECT * … LIMIT 200`）
+- 不执行 SQL——编辑 / 执行 / 结果集是 `editor` 模块；导航只投递「打开查询」请求（表 / 视图右键「查看数据」= `SELECT * FROM <限定名>;`，**不带上限**、打开即执行；双击对象只开属性面板）
 - 不装配宿主视图——Dock 面板实体 / 宿主编排在 `rds-workbench`（`view.rs` + `components/nav_host.rs`）；本 crate 的 `nav_view/` 提供导航面板渲染实体，属性面板渲染在 `rds-workbench` 的 `panels/property_panel.rs`
 - 不编辑元数据——改名 / 建索引 / 授权不在本模块
 - 不做权限 / 依赖内省——驱动能力未实现，属性面板对应页签灰置（`rds-property` 注册表 `Unsupported`）

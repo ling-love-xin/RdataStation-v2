@@ -13,9 +13,11 @@ use crate::nav::capability::{NavOp, OpSet};
 pub enum NavActionId {
     /// 查看属性（L2 缓存可渲染，断连可用）。
     ShowProperties,
-    /// 查看数据（LIMIT 200）——回源库执行查询。
-    ViewData,
     /// 在 SQL 编辑器中打开（空查询壳，断连可用）。
+    ///
+    /// 2026-12-04 用户口径：表 / 视图节点上本项即「查看数据」——视图层改为注入
+    /// `SELECT * FROM <限定名>;`（**不加 LIMIT**）并立即执行；其余节点仍是空壳。
+    /// 原独立的「查看数据（LIMIT 200）」条目已删除，不再有第二个入口。
     OpenSql,
     /// 查看洞察——**统一洞察入口**（2026-10-30 用户拍板去重）：
     /// 表 / 视图 → 取样画像；schema → 结构洞察；其余节点 → 纯面板导航。
@@ -195,18 +197,6 @@ static ENTRIES: &[NavActionDescriptor] = &[
         destructive: false,
     },
     NavActionDescriptor {
-        id: NavActionId::ViewData,
-        slug: "nav.view-data",
-        label: "查看数据（LIMIT 200）",
-        group: ActionGroup::Primary,
-        order: 2,
-        applies: &[ObjectKind::Table, ObjectKind::View],
-        op: Some(NavOp::ViewData),
-        target: TargetKind::TableOnly,
-        shortcut: None,
-        destructive: false,
-    },
-    NavActionDescriptor {
         id: NavActionId::InsightPanel,
         slug: "nav.insight-panel",
         label: "查看洞察",
@@ -347,10 +337,10 @@ mod tests {
     fn registry_covers_all_action_ids() {
         // 登记表覆盖 NavActionId 全部变体（新增变体漏登记会在编译期穷尽性之外被本测试钉住）。
         let all = registry().all();
-        assert_eq!(all.len(), 12);
+        // 11 条：2026-12-04 删除 ViewData（「查看数据（LIMIT 200）」）后由 12 降为 11。
+        assert_eq!(all.len(), 11);
         for id in [
             NavActionId::ShowProperties,
-            NavActionId::ViewData,
             NavActionId::OpenSql,
             NavActionId::InsightPanel,
             NavActionId::GenDml,
@@ -372,7 +362,6 @@ mod tests {
         let got = ids(&entries);
         for id in [
             NavActionId::ShowProperties,
-            NavActionId::ViewData,
             NavActionId::GenDml,
             NavActionId::OpenSql,
             NavActionId::InsightPanel,
@@ -383,6 +372,11 @@ mod tests {
         ] {
             assert!(got.contains(&id), "表应出现 {id:?}");
         }
+        // 表 / 视图不再有独立的「查看数据（LIMIT 200）」条目：看数据走 OpenSql。
+        assert!(
+            registry().all().iter().all(|d| d.slug != "nav.view-data"),
+            "「查看数据（LIMIT 200）」条目应已删除"
+        );
     }
 
     #[test]
@@ -390,7 +384,8 @@ mod tests {
         let entries = registry().entries_for(Some(ObjectKind::View), true, &OpSet::EMPTY);
         let got = ids(&entries);
         assert!(!got.contains(&NavActionId::GenDml), "视图不生成 DML 模板");
-        for id in [NavActionId::ViewData, NavActionId::MockData] {
+        // 视图的「看数据」与表同路：OpenSql 条目在场（视图层把它渲染成「查看数据」）。
+        for id in [NavActionId::OpenSql, NavActionId::MockData] {
             assert!(got.contains(&id), "视图应出现 {id:?}");
         }
     }
@@ -493,7 +488,6 @@ mod tests {
             assert!(got.contains(&id), "schema 应出现 {id:?}");
         }
         for id in [
-            NavActionId::ViewData,
             NavActionId::GenDml,
             NavActionId::MockData,
             NavActionId::CopyQualified,
@@ -516,11 +510,7 @@ mod tests {
                 "{kind:?} 可复制限定名"
             );
             assert!(got.contains(&NavActionId::CopyName));
-            for id in [
-                NavActionId::ViewData,
-                NavActionId::GenDml,
-                NavActionId::MockData,
-            ] {
+            for id in [NavActionId::GenDml, NavActionId::MockData] {
                 assert!(!got.contains(&id), "{kind:?} 不应出现 {id:?}");
             }
         }
@@ -540,7 +530,6 @@ mod tests {
             assert!(got.contains(&id), "非可寻址节点应保留通用动作 {id:?}");
         }
         for id in [
-            NavActionId::ViewData,
             NavActionId::GenDml,
             NavActionId::MockData,
             NavActionId::CopyQualified,
@@ -639,18 +628,15 @@ mod tests {
         ] {
             assert!(got.contains(&id), "列节点应保留通用动作 {id:?}");
         }
-        for id in [
-            NavActionId::CopyQualified,
-            NavActionId::RefreshProps,
-            NavActionId::ViewData,
-        ] {
+        for id in [NavActionId::CopyQualified, NavActionId::RefreshProps] {
             assert!(!got.contains(&id), "列节点不应出现 {id:?}");
         }
     }
 
     #[test]
     fn view_ops_without_dml_template_gates_gensql() {
-        // 表节点挂视图能力集：GenDml 位缺失 → 置灰；ViewData 位存在 → 可用。
+        // 表节点挂视图能力集：GenDml 位缺失 → 置灰；OpenSql 位在（各族恒声明）→ 可用。
+        // 2026-12-04 起表 / 视图的「看数据」就挂在 OpenSql 这一条上（ViewData 条目已删）。
         // （视图条目本身不含 GenDml，由 `view_does_not_apply_dml_template` 钉类型白名单。）
         let ops = family_ops("postgresql", Some(ObjectKind::View));
         let entries = registry().entries_for(Some(ObjectKind::Table), true, &ops);
@@ -658,7 +644,7 @@ mod tests {
             .iter()
             .map(|e| (e.descriptor.id, e.enabled))
             .collect();
-        assert!(by_id[&NavActionId::ViewData]);
+        assert!(by_id[&NavActionId::OpenSql]);
         assert!(!by_id[&NavActionId::GenDml]);
     }
 
