@@ -257,5 +257,5 @@ cargo run -p rds-app
 | M3 连接（`connection`） | 上游：连接的新建 / 编辑 / 测试 / 保存与作用域路由；M4 消费连接池 + 存储域 |
 | M7 Mock（`mock`） | 下游：导航表 / 视图右键「生成 Mock 数据」投递对象；M7 面板装配待接 |
 | M8 洞察（`insight`） | 下游：导航右键「查看洞察」；M8 面板装配待接 |
-| 编辑器（`editor`） | 下游：双击表 = 注入 `SELECT * … LIMIT 200`；拖拽投递限定名 |
+| 编辑器（`editor`） | 下游：右键表 / 视图「查看数据」（= 「在 SQL 编辑器中打开」在表 / 视图上的形态）注入 `SELECT * FROM <限定名>;` 并立即执行，**不带 LIMIT**（2026-12-04 起）；双击对象开属性面板；拖拽投递限定名 |
 | 属性面板（`property`） | 下游：`load_properties` 数据生产者 + `PropertyRegistryImpl` 注册表 |
