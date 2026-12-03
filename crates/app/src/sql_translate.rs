@@ -6,9 +6,10 @@
 //   3. 与血缘窗口同口径（自渲染 `TitleBar` + `PanelToolbar` + `StatusBar`）。
 //
 // 版式（自上而下，用户 2026-12-04 定稿）：
-//   `TitleBar` → `PanelToolbar`（左：源方言 → 目标方言 + 作用域 + 摘要；右：美化 / 替换）
+//   `TitleBar` → `PanelToolbar`（左：源方言 → 目标方言 + 作用域 + 摘要；右：美化）
 //   →（多语句时）语句切换行 → **原文对比** → **管道回执**
-//   → `TabBar`（变体 B / 变更台账 / 变体 A）→ tab 内容 → `StatusBar`。
+//   → `TabBar`（变体 B / 变更台账 / 变体 A）→ tab 内容 → **动作栏（取消 / 写入编辑器）**
+//   → `StatusBar`。
 //
 // 作用域（用户 2026-12-04 补）：触发时有选区就**只转这一段**——窗内看到的文本、回执、diff、
 // 写回区间都是选区；没有选区才是整篇。写回前比对当前正文，文档被改过就拒写并提示。
@@ -459,79 +460,146 @@ impl TranslateWindow {
                     cx.notify();
                 })),
         );
-        bar = bar.right(Separator::vertical());
-
-        // 替换：整篇写回；选区作用域只替换那一段（此时不换文档方言——方言是整篇的属性）；
-        // 状态栏入口的整篇转换连方言一起换
-        let can_apply = self.whole.can_apply();
-        let label = if self.scope.is_some() {
-            "替换选区"
-        } else if self.commit.is_some() {
-            "替换并切换方言"
-        } else {
-            "替换正文"
-        };
-        // 写回文本在这里就备好（`render` 里只读，事件路径只做写）
-        let text = self.whole.text();
-        let editor = self.editor.clone();
-        let commit = self.commit.clone();
-        let scope = self.scope;
-        let expected = self.sql.clone();
-        bar = bar.right(
-            Button::new("translate-apply")
-                .with_variant(ButtonVariant::Primary)
-                .small()
-                .label(label)
-                .disabled(!can_apply)
-                .on_click(move |_, window, cx| {
-                    let text = text.clone();
-                    let commit = commit.clone();
-                    let applied = match scope {
-                        Some((start, end)) => {
-                            // 文档在开窗后被改过：这一段已经不是当初那段，宁可不写
-                            let stale = editor
-                                .read(cx)
-                                .text(cx)
-                                .get(start..end)
-                                .map(|current| current != expected)
-                                .unwrap_or(true);
-                            if stale {
-                                window.push_notification(
-                                    gpui_kit::component::notification::Notification::error(
-                                        "文档已改动，选区内容不再匹配；未写入，请重新选中后再转换",
-                                    ),
-                                    cx,
-                                );
-                                return;
-                            }
-                            editor.update(cx, |view, view_cx| {
-                                view.apply_translation_in_range(
-                                    (start, end),
-                                    expected.as_str(),
-                                    text,
-                                    window,
-                                    view_cx,
-                                )
-                            })
-                        }
-                        None => editor.update(cx, |view, view_cx| {
-                            view.apply_translation(text, commit, window, view_cx)
-                        }),
-                    };
-                    if !applied {
-                        window.push_notification(
-                            gpui_kit::component::notification::Notification::error(
-                                "写入被拒：文档只读",
-                            ),
-                            cx,
-                        );
-                        return;
-                    }
-                    // 写回先于关窗：`apply_translation` 可能推进通知
-                    window.remove_window();
-                }),
-        );
         bar
+    }
+
+    /// 写入按钮的文案（按作用域走）：用户在底部动作栏上读到的就是它
+    fn apply_label(&self) -> &'static str {
+        if self.scope.is_some() {
+            "写入选区"
+        } else if self.commit.is_some() {
+            "写入并切换方言"
+        } else {
+            "写入编辑器"
+        }
+    }
+
+    /// 底部动作栏左侧那行说明：能写就是作用域提示，不能写就说清为什么（别只置灰）
+    fn action_note(&self) -> String {
+        if let Some(problem) = self.whole.problem.as_deref() {
+            return problem.to_string();
+        }
+        match (self.scope, self.commit.is_some()) {
+            (Some(_), _) => "只替换选区内容（其余正文与文档方言都不动）".to_string(),
+            (None, true) => "整篇替换正文，并把文档方言切到目标".to_string(),
+            (None, false) => "整篇替换正文（文档方言不变）".to_string(),
+        }
+    }
+
+    /// 把转译结果写回编辑器（一次 undo）
+    ///
+    /// 作用域决定落点：整篇 → `apply_translation`（可顺带换方言）；选区 →
+    /// `apply_translation_in_range`（区间外与方言都不动）。拒写返回原因，由调用方提示。
+    fn write_back(&mut self, window: &mut Window, cx: &mut App) -> Result<(), &'static str> {
+        if !self.whole.can_apply() {
+            return Err("没有可写入的内容");
+        }
+        let text = self.whole.text();
+        match self.scope {
+            Some((start, end)) => {
+                // 文档在开窗后被改过：这一段已经不是当初那段，宁可不写
+                let stale = self
+                    .editor
+                    .read(cx)
+                    .text(cx)
+                    .get(start..end)
+                    .map(|current| current != self.sql)
+                    .unwrap_or(true);
+                if stale {
+                    return Err("文档已改动，选区内容不再匹配；未写入，请重新选中后再转换");
+                }
+                let editor = self.editor.clone();
+                let expected = self.sql.clone();
+                let applied = editor.update(cx, |view, view_cx| {
+                    view.apply_translation_in_range((start, end), &expected, text, window, view_cx)
+                });
+                if applied { Ok(()) } else { Err("写入被拒：文档只读") }
+            }
+            None => {
+                let editor = self.editor.clone();
+                let commit = self.commit.clone();
+                let applied = editor.update(cx, |view, view_cx| {
+                    view.apply_translation(text, commit, window, view_cx)
+                });
+                if applied { Ok(()) } else { Err("写入被拒：文档只读") }
+            }
+        }
+    }
+
+    /// 底部动作栏：说明 + 取消 + 写入编辑器
+    ///
+    /// 为什么从工具栏搬到这儿（用户 2026-12-04 反馈"找不到写入按钮"）：工具栏左槽条目会随
+    /// 窗口宽度伸缩，主操作挤在最右端容易被压掉；动作栏独占一行、固定高度，任何宽度下都在。
+    fn render_actions(
+        &self,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = theme.colors;
+        let can_apply = self.whole.can_apply();
+        let note_color = if can_apply {
+            colors.muted_foreground
+        } else {
+            colors.warning
+        };
+        div()
+            .h_flex()
+            .w_full()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(rems(2.75))
+            .px_3()
+            .border_t_1()
+            .border_color(colors.border_variant)
+            .bg(colors.toolbar_background)
+            .id("translate-actions")
+            .test_support()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(note_color)
+                    .text_ellipsis()
+                    .child(SharedString::from(self.action_note())),
+            )
+            .child(
+                Button::new("translate-cancel")
+                    .with_variant(ButtonVariant::Ghost)
+                    .small()
+                    .label("取消")
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+            .child(
+                // 观测锚点挂在包一层的 div 上（`Button` 自己的 prepaint 不是 hitbox，
+                // 进不了 kit 的观测表）；点这个 id 的中心也照样命中里面的按钮
+                div()
+                    .id("translate-apply-slot")
+                    .test_support()
+                    .child(
+                        Button::new("translate-apply")
+                            .with_variant(ButtonVariant::Primary)
+                            .small()
+                            .label(self.apply_label())
+                            .disabled(!can_apply)
+                            .tooltip("把右边的转译结果写回编辑器（一次撤销即可回退）")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                match this.write_back(window, cx) {
+                                    // 写回先于关窗：`apply_translation` 可能推进通知
+                                    Ok(()) => window.remove_window(),
+                                    Err(reason) => {
+                                        window.push_notification(
+                                            gpui_kit::component::notification::Notification::error(
+                                                reason,
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                }
+                            })),
+                    ),
+            )
     }
 
     /// 多语句时的切换行：一条语句一个按钮，状态直接写在标签里
@@ -1167,11 +1235,8 @@ impl TranslateWindow {
     fn render_status(&self, theme: &gpui_kit::component::Theme) -> impl IntoElement {
         let colors = theme.colors;
         let (rewritten, unchanged, rejected, unparsed) = self.counts();
-        let hint = match (self.scope.is_some(), self.commit.is_some()) {
-            (true, _) => "确认后只替换选区内容（其余正文与文档方言都不动）",
-            (false, true) => "确认后整篇替换正文并切换文档方言",
-            (false, false) => "确认后整篇替换正文（文档方言不变）",
-        };
+        // 写入语义已经由底部动作栏左侧那句说明了，这里不重复，只留"能反悔"这一条
+        let hint = "写入保留撤销历史，可一次撤销回退";
         StatusBar::new()
             .left(
                 div()
@@ -1224,14 +1289,127 @@ impl Render for TranslateWindow {
                     .child(self.render_tabs(&theme, cx))
                     .child(self.render_tab_body(&mono, &theme, cx)),
             )
+            .child(self.render_actions(&theme, cx))
             .child(self.render_status(&theme))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TranslateTab, phase_state_label, scope_of, trace_status_label};
-    use rds_sql::{StepState, TraceStatus};
+    use super::{TranslateTab, TranslateWindow, phase_state_label, scope_of, trace_status_label};
+    use gpui_kit::{ElementId, SharedString, TestAppContext, px};
+    use rds_sql::{SqlDialect, StepState, TraceStatus};
+
+    /// 窗口级验收：底部动作栏的「写入编辑器」必须真画在视口里，且点一下把正文换掉
+    ///
+    /// 钉的是两件用户口径（2026-12-04）：
+    ///   1. 写入按钮**看得见**——它不再挤在工具栏右端随宽度被压掉，而是底部独占一行动作栏；
+    ///   2. 转译成功之后**点下去有反应**——写回走 `apply_translation`，正文换成目标方言写法。
+    /// 只做「按钮存在」的弱断言不够：那份实现曾经"有按钮点了没反应"。
+    #[gpui_kit::test]
+    fn the_write_button_sits_in_the_action_bar_and_lands_the_text(cx: &mut TestAppContext) {
+        use editor_model::command::SpecView;
+        use editor_model::ids::DocumentId;
+        use editor_model::lang::registry::{SQL, SQL_PROFILE};
+        use editor_model::session::BackendKind;
+        use editor_model::spec::Shape;
+        use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+
+        /// 把转换窗挂进测试窗（`Root` 是组件层的宿主，弹层 / 观测都靠它）
+        struct Harness {
+            translate: gpui_kit::Entity<TranslateWindow>,
+        }
+        impl gpui_kit::Render for Harness {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                self.translate.clone()
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        cx.update(gpui_kit::component::init);
+
+        let sql = "select `a` from t;";
+        let editor_slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<EditorView>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot_in = editor_slot.clone();
+        let window_slot: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<TranslateWindow>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window_in = window_slot.clone();
+        let (_harness, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| {
+                let panel = EditorPanel::new(
+                    DocumentId::new("doc-translate"),
+                    SpecView::new(Shape::Single, SQL),
+                    DocView::new("q.sql", 1),
+                    SessionView::new(BackendKind::Connection, "SQL 连接"),
+                );
+                EditorView::new(panel, &SQL_PROFILE, sql, window, cx)
+            });
+            *slot_in.borrow_mut() = Some(editor.clone());
+            let translate = cx.new(|cx| {
+                TranslateWindow::new(
+                    editor,
+                    sql.to_string(),
+                    None,
+                    SqlDialect::Mysql,
+                    SqlDialect::Postgres,
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            *window_in.borrow_mut() = Some(translate.clone());
+            Root::new(cx.new(|_| Harness { translate }), window, cx)
+        });
+        let editor = editor_slot.borrow().clone().expect("编辑器已建");
+        let translate = window_slot.borrow().clone().expect("转换窗已建");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        let slot = cx.update(|window, _| {
+            window
+                .try_find(ElementId::Name(SharedString::from("translate-apply-slot")))
+                .expect("动作栏里必须有写入按钮")
+        });
+        assert!(slot.visible(), "写入按钮必须在视口里看得到");
+        assert!(
+            slot.bounds().size.width > px(0.0) && slot.bounds().size.height > px(0.0),
+            "写入按钮不该是零尺寸"
+        );
+        // 按钮不许贴着视口右下角外侧：右缘得落在窗口宽度之内
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(
+            slot.bounds().origin.x + slot.bounds().size.width <= viewport.width,
+            "写入按钮被挤出右边界：{:?} vs {viewport:?}",
+            slot.bounds()
+        );
+
+        // 按下去：正文要真的换成 Postgres 写法（反引号 → 双引号）。
+        // 走按钮里同一个 `write_back`——点击本身会把窗口关掉，headless 下关窗后
+        // `VisualTestContext` 就取不到窗口，所以这里断言"落盘"这一步而不是"命中测试"。
+        cx.update(|window, cx| {
+            translate
+                .update(cx, |this, cx| this.write_back(window, cx))
+                .expect("写入应当成功");
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert_eq!(
+                editor.read(cx).text(cx),
+                "SELECT \"a\" FROM t;",
+                "写入后正文应当是目标方言的写法（反引号 → 双引号，关键字随引擎大写）"
+            );
+        });
+    }
 
     /// tab 下标与枚举必须一一对应（`TabBar` 只回下标）
     #[test]
