@@ -81,7 +81,7 @@ pub use table_lineage::{
     RESULT_SET, StatementBrief, StatementKind, TableEdge, TableLineage, TableNode, TableNodeKind,
     statement_briefs, table_lineage,
 };
-pub use tables::{TablePath, cte_names, table_paths};
+pub use tables::{TablePath, cte_columns, cte_names, table_paths};
 pub use transpiler::{TranspileReport, transpile_with_report};
 
 pub use parser::output_columns;

@@ -24,6 +24,7 @@ pub mod language_picker;
 pub mod lsp_indicator;
 pub mod menu;
 pub mod mode_picker;
+pub mod sql_lineage_cards;
 pub mod sql_lineage_graph;
 pub mod sql_panel;
 pub mod sql_plan_tree;

@@ -1,7 +1,7 @@
-// 责任: 血缘面板——两个粒度（表级 / 列级）在一份快照里给出图与清单。
+// 责任: 血缘面板——一份快照里给出**一张画板**（卡片收起 = 表级、展开 = 字段）与**单列链条**。
 //
-// 不拆理由: 表级与列级共用同一套作用域解析（选区 / 文档 + 语句选择）、同一份快照类型
-// 与同一条「谁算得快 / 谁画得对」的分工；拆成两个文件只是把这段共用逻辑复制两份，
+// 不拆理由: 画板与链条共用同一套作用域解析（选区 / 文档 + 语句选择）、同一份表级/列级快照与
+// 同一条「谁算得快 / 谁画得对」的分工；拆成两个文件只是把这段共用逻辑复制两份，
 // 改一处口径（如选区必须完整）就要同步两处，正是容易走偏的地方。
 //
 // 边界：
@@ -12,29 +12,32 @@
 //   - **选区必须是完整语句**：选区解析失败就明确告知，不静默退回整句（用户裁决）。
 //   - **静态分析**：不读连接、不执行 SQL。纯表达式列（`amount * 2`）不靠目录也能追结构；
 //     穿透到基表列才需要会话目录，缺目录时给成品句子（不是静默空面板）。
+//   - **图规模不设上限**：几百个字段是真实业务场景，绘制层自己负责滚动，不在这里截断。
 //   - 只产出 `SqlPanelState`：渲染在 ui、对话框在 app。
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use editor_model::sql_panel::{
-    LineageEdgeView, LineageGraphView, LineageKind, LineageNodeView, LineageView, PanelRow,
+    ChainStepView, ColumnChainView, LineageCanvasView, LineageCardView, LineageEdgeView,
+    LineageFieldView, LineageGraphView, LineageKind, LineageNodeView, LineageView, PanelRow,
     SqlPanelKind, SqlPanelState, StatementChoiceView, TableEdgeView, TableGraphView, TableNodeView,
 };
 use rds_sql::{
-    ColumnNodeKind, SqlDialect, TableCatalog, column_lineage_with, output_columns, scope_report,
-    split_statements, statement_briefs, table_lineage,
+    ColumnLineage, ColumnNodeKind, SqlDialect, TableCatalog, column_lineage_with, cte_columns,
+    output_columns, scope_report, split_statements, statement_briefs, table_lineage,
 };
 
-/// 超过这个规模就不画图：血缘弹窗是"看一眼就关"，几十个节点的图在对话框里读不动
-const MAX_GRAPH_NODES: usize = 24;
-
-/// 表级图节点上限（表级节点通常比列级少；超过就退回清单，不缩成一团）
-const MAX_TABLE_NODES: usize = 12;
+/// 结果集卡片里给每个字段算表达式（`sqlglot` 一列一次解析）的预算
+///
+/// 这不是图的规模上限（画板照画全部字段）：几百列时逐列解析会把打开弹窗拖到卡顿，
+/// 超预算时卡片只显示字段名，点某个字段仍然单独算那一列的链条。
+const EXPRESSION_BUDGET: usize = 60;
 
 /// 没有会话目录时的空目录（未绑连接 / 目录还没载）
 ///
 /// 空目录不是错误：纯表达式列（`amount * 2`）照样能追出结构，只有穿透基表列才需要它。
-struct NoCatalog;
+pub(crate) struct NoCatalog;
 
 impl TableCatalog for NoCatalog {
     fn columns_of(&self, _table: &str) -> Option<Vec<(String, String)>> {
@@ -214,6 +217,7 @@ fn table_state(
     };
 
     let table = table_graph_view(&lineage);
+    let canvas = canvas_view(sql, dialect, catalog, &table);
     let target_name = lineage
         .nodes
         .get(lineage.target)
@@ -239,6 +243,7 @@ fn table_state(
             state.lineage = Some(LineageView {
                 scope: scope.label.to_string(),
                 table: Some(table),
+                canvas: Some(canvas),
                 columns,
                 active_column: Some(column.to_string()),
                 notes,
@@ -266,23 +271,13 @@ fn table_state(
                 ),
             );
             let mut state = SqlPanelState::new(SqlPanelKind::Lineage, summary);
-            if lineage.nodes.len() <= MAX_TABLE_NODES {
-                state.graph = Some(as_lineage_graph(&table));
-            } else {
-                notes.push(format!(
-                    "{} 个节点，超过 {MAX_TABLE_NODES} 个不画图，下面按清单列出",
-                    lineage.nodes.len()
-                ));
-                for node in &table.nodes {
-                    state
-                        .rows
-                        .push(PanelRow::new("表", node.name.clone()));
-                }
-            }
+            // 图不设规模上限：几百个字段也照画，滚动交给绘制层
+            state.graph = Some(as_lineage_graph(&table));
             state.detail = Some(lineage.to_mermaid());
             state.lineage = Some(LineageView {
                 scope: scope.label.to_string(),
                 table: Some(table),
+                canvas: Some(canvas),
                 columns,
                 active_column: None,
                 notes,
@@ -290,6 +285,276 @@ fn table_state(
             state
         }
     }
+}
+
+/// 画板：表级骨架 → 卡片（每张带自己的字段清单）
+///
+/// 三类卡片的字段来源不同，但都是「已有的事实」，不猜：
+///   - 真实表：会话目录里的列（`expression` 位放列类型）；目录里没有就留说明；
+///   - CTE：把 body 重新生成再取输出列（`rds_sql::cte_columns`）；
+///   - 结果集：这条语句自己的输出列，`expression` 位放 `sqlglot` 给的原文表达式。
+fn canvas_view(
+    sql: &str,
+    dialect: SqlDialect,
+    catalog: &dyn TableCatalog,
+    table: &TableGraphView,
+) -> LineageCanvasView {
+    let ctes: Vec<(String, Vec<String>)> = cte_columns(sql, dialect);
+    let projected = output_columns(sql, dialect).unwrap_or_default();
+    let named: Vec<String> = projected
+        .iter()
+        .filter(|column| !column.contains('*'))
+        .cloned()
+        .collect();
+    let expressions = result_expressions(sql, dialect, catalog, &named, &projected);
+
+    let cards: Vec<LineageCardView> = table
+        .nodes
+        .iter()
+        .map(|node| {
+            let mut card = LineageCardView {
+                name: node.name.clone(),
+                cte: node.cte,
+                result_set: node.result_set,
+                fields: Vec::new(),
+                note: None,
+            };
+            if node.result_set {
+                let star = projected.iter().any(|column| column.contains('*'));
+                card.fields = named
+                    .iter()
+                    .map(|column| {
+                        let (expression, stop) = expressions
+                            .get(column)
+                            .cloned()
+                            .unwrap_or_default();
+                        LineageFieldView {
+                            name: column.clone(),
+                            expression,
+                            stop,
+                        }
+                    })
+                    .collect();
+                card.note = if star {
+                    Some("`SELECT *` 不展开：卡片里只列写明的列".to_string())
+                } else if named.len() > EXPRESSION_BUDGET {
+                    Some(format!(
+                        "{} 个字段，超过 {EXPRESSION_BUDGET} 个不算表达式（点字段照样看链条）",
+                        named.len()
+                    ))
+                } else {
+                    None
+                };
+            } else if node.cte {
+                let fields = ctes
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&node.name))
+                    .map(|(_, columns)| columns.clone())
+                    .unwrap_or_default();
+                card.fields = fields
+                    .into_iter()
+                    .map(|column| LineageFieldView {
+                        name: column,
+                        expression: String::new(),
+                        stop: false,
+                    })
+                    .collect();
+                card.note = Some("CTE · 中间集合（字段取自它的 body）".to_string());
+            } else {
+                match catalog.columns_of(&node.name) {
+                    Some(columns) if !columns.is_empty() => {
+                        card.fields = columns
+                            .into_iter()
+                            .map(|(name, kind)| LineageFieldView {
+                                name,
+                                expression: kind,
+                                stop: false,
+                            })
+                            .collect();
+                    }
+                    _ => {
+                        card.note = Some(
+                            "会话目录里没有这张表的列（未连库 / 列还没加载）：点结果集字段仍可追到这里"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            card
+        })
+        .collect();
+
+    LineageCanvasView {
+        cards,
+        edges: table.edges.clone(),
+        target: table.target,
+    }
+}
+
+/// 结果集每个字段的第二行小字（表达式）+ 是否断在中途
+///
+/// 一列一次解析：超过 [`EXPRESSION_BUDGET`] 就不算（卡片只显示字段名），
+/// 免得打开弹窗变成几百次解析。
+fn result_expressions(
+    sql: &str,
+    dialect: SqlDialect,
+    catalog: &dyn TableCatalog,
+    named: &[String],
+    projected: &[String],
+) -> std::collections::HashMap<String, (String, bool)> {
+    let mut out = std::collections::HashMap::new();
+    if named.len() > EXPRESSION_BUDGET || projected.iter().any(|column| column.contains('*')) {
+        return out;
+    }
+    for column in named {
+        if let Ok(lineage) = column_lineage_with(sql, dialect, column, catalog) {
+            let expression = lineage
+                .nodes
+                .first()
+                .and_then(|node| node.expression.clone())
+                .unwrap_or_default();
+            out.insert(column.clone(), (expression, stops_at_expression(&lineage)));
+        }
+    }
+    out
+}
+
+/// 链是否断在「表达式」这一层（窗口套聚合、CTE 没投影该列）：卡片上用一个小标记提示
+fn stops_at_expression(lineage: &ColumnLineage) -> bool {
+    lineage.nodes.iter().enumerate().any(|(index, node)| {
+        if index == 0 || lineage.edges.iter().any(|edge| edge.from == index) {
+            return false;
+        }
+        match node.kind {
+            ColumnNodeKind::Expression => node.expression.is_some(),
+            ColumnNodeKind::Source => node.derived,
+            ColumnNodeKind::Output => false,
+        }
+    })
+}
+
+/// 单列链条（无目录版）
+pub fn column_chain(
+    text: &str,
+    selection: Option<Range<usize>>,
+    statement: Option<usize>,
+    dialect: SqlDialect,
+    column: &str,
+) -> Option<ColumnChainView> {
+    column_chain_with(text, selection, statement, dialect, &NoCatalog, column)
+}
+
+/// 单列链条：点画板上的字段之后，右侧浮层显示的内容
+///
+/// `None` = 这次没算出链（语句要选 / 解析失败 / 这一列追不动）；原因在看板快照的
+/// `problem` 里，调用方不要把 `None` 当成「没有上游」。
+pub fn column_chain_with(
+    text: &str,
+    selection: Option<Range<usize>>,
+    statement: Option<usize>,
+    dialect: SqlDialect,
+    catalog: &dyn TableCatalog,
+    column: &str,
+) -> Option<ColumnChainView> {
+    let scope = scoped(text, selection);
+    let Picked::One { sql, .. } = pick(&scope, statement, dialect) else {
+        return None;
+    };
+    let lineage = column_lineage_with(sql, dialect, column, catalog).ok()?;
+    let mut path: Vec<usize> = Vec::new();
+    let root = chain_step(&lineage, 0, &mut path);
+    let hops = depth_of(&root).saturating_sub(1);
+    let mut notes = Vec::new();
+    let ctes = lineage
+        .nodes
+        .iter()
+        .filter(|node| node.derived)
+        .map(|node| node.source.clone().unwrap_or_default())
+        .filter(|name| !name.is_empty())
+        .collect::<HashSet<String>>();
+    if !ctes.is_empty() {
+        notes.push(format!(
+            "已穿透 {} 层 CTE：{}",
+            ctes.len(),
+            ctes.into_iter().collect::<Vec<_>>().join("、")
+        ));
+    }
+    if hops == 0 {
+        notes.push("这一列没有上游：常量 / 窗口序号，或目录里没有这张表".to_string());
+    }
+    Some(ColumnChainView {
+        column: column.to_string(),
+        root,
+        hops,
+        notes,
+    })
+}
+
+/// 链条树的一节（`path` 是当前路径上的节点下标：防环，只防同一条路径）
+fn chain_step(lineage: &ColumnLineage, index: usize, path: &mut Vec<usize>) -> ChainStepView {
+    let node = &lineage.nodes[index];
+    let note = match node.kind {
+        ColumnNodeKind::Output => "输出列",
+        ColumnNodeKind::Expression => "表达式",
+        ColumnNodeKind::Source => {
+            if node.derived {
+                "CTE 列"
+            } else {
+                "基表列"
+            }
+        }
+    };
+    let card = match node.kind {
+        ColumnNodeKind::Output => Some("结果集".to_string()),
+        _ => node.source.clone(),
+    };
+
+    if path.contains(&index) || path.len() > 64 {
+        return ChainStepView {
+            label: node.name.clone(),
+            card,
+            note: Some(note.to_string()),
+            expression: node.expression.clone(),
+            stop: Some("链条在这里成环，已停止（递归 CTE / 自引用）".to_string()),
+            children: Vec::new(),
+        };
+    }
+    path.push(index);
+    let children: Vec<ChainStepView> = lineage
+        .edges
+        .iter()
+        .filter(|edge| edge.from == index && edge.to < lineage.nodes.len())
+        .map(|edge| chain_step(lineage, edge.to, path))
+        .collect();
+    path.pop();
+
+    let stop = if children.is_empty() && index != 0 {
+        match node.kind {
+            ColumnNodeKind::Expression if node.expression.is_some() => {
+                Some("断在表达式：sqlglot 不再给更上游的列（窗口套聚合常见）".to_string())
+            }
+            ColumnNodeKind::Source if node.derived => Some(
+                "断在 CTE 边界：上游 CTE 没有投影这一列（真引擎执行到这里会报错）".to_string(),
+            ),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    ChainStepView {
+        label: node.name.clone(),
+        card,
+        note: Some(note.to_string()),
+        expression: node.expression.clone(),
+        stop,
+        children,
+    }
+}
+
+/// 树的层数（根算 1 层）
+fn depth_of(step: &ChainStepView) -> usize {
+    1 + step.children.iter().map(depth_of).max().unwrap_or(0)
 }
 
 /// 列级：某一列 → 上游链（`column` 来自列级 tab 的选择）
@@ -338,14 +603,8 @@ fn column_state(
                 state.rows.push(PanelRow::new(label, value));
             }
             state.detail = Some(lineage.to_mermaid());
-            if lineage.nodes.len() <= MAX_GRAPH_NODES {
-                state.graph = Some(graph_view(&lineage));
-            } else {
-                state.problem = Some(format!(
-                    "这条链有 {} 个节点，超过 {MAX_GRAPH_NODES} 个不画图；下面的源码档是完整链路",
-                    lineage.nodes.len()
-                ));
-            }
+            // 不设规模上限：这条链多长就画多长（卡片收起的表级画板同样不截断）
+            state.graph = Some(graph_view(&lineage));
             if lineage.nodes.len() <= 1 && state.problem.is_none() {
                 // 不一律说"缺表目录"：常量列 / 窗口序号本来就无上游，那是另一种原因
                 state.problem = Some(
@@ -518,7 +777,9 @@ fn last_segment(column: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{last_segment, lineage_column_panel_with, lineage_panel, lineage_panel_with};
+    use super::{
+        column_chain_with, last_segment, lineage_column_panel_with, lineage_panel, lineage_panel_with,
+    };
     use crate::sql::metadata::{CatalogBuilder, ColumnMeta, TableMeta};
     use editor_model::sql_panel::{LineageKind, SqlPanelKind};
     use rds_sql::SqlDialect;
@@ -739,6 +1000,110 @@ mod tests {
     fn last_segment_strips_the_qualifier() {
         assert_eq!(last_segment("o.amount"), "amount");
         assert_eq!(last_segment("amount"), "amount");
+    }
+
+    /// 画板：三类卡片都在，结果集与 CTE 的字段各自来自哪里要分开
+    #[test]
+    fn the_canvas_carries_each_card_fields() {
+        let text = "WITH c AS (SELECT o.amount FROM shop.orders o) SELECT c.amount AS amount FROM c";
+        let state =
+            lineage_panel_with(text, None, None, SqlDialect::Duckdb, &shop_catalog());
+        let canvas = state
+            .lineage
+            .as_ref()
+            .and_then(|lineage| lineage.canvas.as_ref())
+            .expect("画板要跟着快照一起出");
+
+        let names: Vec<&str> = canvas.cards.iter().map(|card| card.name.as_str()).collect();
+        assert!(names.iter().any(|name| *name == "shop.orders"), "基表在画板里：{names:?}");
+        assert!(names.iter().any(|name| name.eq_ignore_ascii_case("c")), "CTE 在画板里：{names:?}");
+        assert!(canvas.cards[canvas.target].result_set, "目标是虚拟结果集");
+
+        let result = &canvas.cards[canvas.target];
+        assert_eq!(result.fields.len(), 1);
+        assert_eq!(result.fields[0].name, "amount");
+        assert!(
+            !result.fields[0].expression.is_empty(),
+            "结果集字段要带表达式（卡片第二行）"
+        );
+
+        let cte = canvas
+            .cards
+            .iter()
+            .find(|card| card.cte)
+            .expect("CTE 卡片");
+        assert_eq!(cte.fields.len(), 1, "CTE 字段取自它的 body：{:?}", cte.fields);
+        assert!(canvas.edges.iter().any(|edge| !edge.written), "纯查询的边是虚线");
+    }
+
+    /// 目录里有表：字段行第二行放列类型（不猜、不空着）
+    #[test]
+    fn a_catalogued_table_shows_its_column_types() {
+        let text = "SELECT SUM(o.amount) AS total FROM shop.orders o";
+        let state =
+            lineage_panel_with(text, None, None, SqlDialect::Duckdb, &shop_catalog());
+        let canvas = state.lineage.and_then(|lineage| lineage.canvas).expect("画板");
+        let table = canvas
+            .cards
+            .iter()
+            .find(|card| card.name == "shop.orders")
+            .expect("基表卡片");
+        assert!(
+            table
+                .fields
+                .iter()
+                .any(|field| field.name == "amount" && field.expression.contains("decimal")),
+            "列类型当第二行：{:?}",
+            table.fields
+        );
+    }
+
+    /// 点字段拿到的链条要穿透 CTE，并且 CTE 那一跳留在树上
+    #[test]
+    fn a_field_chain_climbs_through_the_cte() {
+        let text = "WITH cs AS (SELECT o.amount FROM shop.orders o) \
+                    SELECT SUM(cs.amount) AS total FROM cs";
+        let chain = column_chain_with(
+            text,
+            None,
+            None,
+            SqlDialect::Duckdb,
+            &shop_catalog(),
+            "total",
+        )
+        .expect("这条列一定能追出链条");
+
+        assert_eq!(chain.column, "total");
+        assert_eq!(chain.root.label, "total");
+        // 结果列 → CTE 列（`o.amount`）→ 基表列：中间那一跳就是 CTE 这一层
+        assert_eq!(chain.hops, 2, "三节链：{:?}", chain.root);
+        let middle = &chain.root.children[0];
+        assert_eq!(middle.label, "amount", "CTE 列留在链上：{middle:?}");
+        assert_eq!(middle.expression.as_deref(), Some("o.amount"));
+        let deepest = middle.children.first().expect("基表列");
+        assert_eq!(deepest.card.as_deref(), Some("shop.orders"), "{deepest:?}");
+        assert_eq!(deepest.note.as_deref(), Some("基表列"));
+    }
+
+    /// 常量列没有上游：链条只有根，口径说明不冒充「缺目录」
+    #[test]
+    fn a_constant_column_chain_says_why_it_stops() {
+        let chain = column_chain_with(
+            "SELECT 1 AS one",
+            None,
+            None,
+            SqlDialect::Duckdb,
+            &shop_catalog(),
+            "one",
+        )
+        .expect("常量列也能拿到链条（只有根）");
+        assert_eq!(chain.hops, 0);
+        assert!(chain.root.children.is_empty());
+        assert!(
+            chain.notes.iter().any(|note| note.contains("没有上游")),
+            "要说清是本来就没有上游：{:?}",
+            chain.notes
+        );
     }
 
     /// 目录里有表但列还没加载完：当"缺目录"，不能当"这张表没有列"

@@ -170,18 +170,88 @@ pub struct StatementChoiceView {
     pub target: Option<String>,
 }
 
-/// 血缘面板的作用域与两个 tab 的内容
+/// 血缘面板的作用域与内容
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineageView {
     /// 「选区」/「文档」——作用域永远写在面板上，不让用户猜
     pub scope: String,
-    /// 表级 tab
+    /// 表级骨架（来源 → 目标；画布按它分列）
     pub table: Option<TableGraphView>,
-    /// 列级 tab 的可选列（输出列，来自 `rds-sql::output_columns`）
+    /// 画板：每张表 / CTE / 结果集是一张可展开的卡片
+    pub canvas: Option<LineageCanvasView>,
+    /// 可选的输出列（来自 `rds-sql::output_columns`；星号不在里面）
     pub columns: Vec<String>,
-    /// 列级 tab 当前选中的列（`None` = 还没选）
+    /// 当前选中的列（`None` = 还没选）
     pub active_column: Option<String>,
     /// 口径说明（上游 CTE 丢失、`SELECT *` 不展开等）
+    pub notes: Vec<String>,
+}
+
+/// 画板卡片里的一个字段行（最多两行：字段名 + 表达式）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageFieldView {
+    /// 字段名（行内不再写它属于哪张卡片——卡片头已经写了）
+    pub name: String,
+    /// 第二行小字：表达式 / 列类型；**空串 = 只有一行**
+    pub expression: String,
+    /// 这一跳停在中途（CTE 没投影这列、窗口套聚合上游给不出…）：行尾一个小标记
+    pub stop: bool,
+}
+
+/// 画板里的一张卡片：真实表 / CTE / 虚拟结果集
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageCardView {
+    /// 限定名；结果集卡片用「结果集」
+    pub name: String,
+    pub cte: bool,
+    pub result_set: bool,
+    /// 收起时完全不画；展开时按顺序排
+    pub fields: Vec<LineageFieldView>,
+    /// 字段清单之外的说明（`SELECT *` 不展开 / 目录里没有这张表的列）
+    pub note: Option<String>,
+}
+
+/// 画板：卡片 + 卡片之间的表级边（单画布，靠展开/收起切换粒度）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageCanvasView {
+    pub cards: Vec<LineageCardView>,
+    pub edges: Vec<TableEdgeView>,
+    /// 目标卡片下标（结果集 / 写入表）；画布把它摆在最右
+    pub target: usize,
+}
+
+/// 链条树上的一节（根 = 结果列；子节点 = 上游）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainStepView {
+    /// 节点名（列名 / 表达式 / 结果集列）
+    pub label: String,
+    /// 这一步落在哪张卡片上（表 / CTE / 结果集）；点它能回画板高亮
+    pub card: Option<String>,
+    /// 类别说明（输出列 / 表达式 / 基表列 / CTE 列）
+    pub note: Option<String>,
+    /// 这一步的表达式（sqlglot 给出的原文，按行折开太长的交给 UI）
+    pub expression: Option<String>,
+    /// 断在这里的原因（链到此为止时才有）
+    pub stop: Option<String>,
+    pub children: Vec<ChainStepView>,
+}
+
+impl ChainStepView {
+    /// 这一棵树有多少节（含根）
+    pub fn steps(&self) -> usize {
+        1 + self.children.iter().map(ChainStepView::steps).sum::<usize>()
+    }
+}
+
+/// 一列的完整上游链条（点某个字段之后右侧面板的内容）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnChainView {
+    /// 起点字段名
+    pub column: String,
+    pub root: ChainStepView,
+    /// 跳数（根到最远的叶子）
+    pub hops: usize,
+    /// 口径说明（穿透了几层 CTE、断在哪一类节点）
     pub notes: Vec<String>,
 }
 
