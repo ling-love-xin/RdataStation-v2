@@ -49,10 +49,27 @@ pub const ZOOM_MAX: f32 = 2.0;
 const DASH_ON: f32 = 6.0;
 const DASH_OFF: f32 = 4.0;
 
+/// 拖动一张卡片的 payload：窗口侧按它记这张卡的手工偏移
+///
+/// 为什么 payload 只带下标：偏移是**窗口级**的一次性状态（关窗即弃），
+/// 画板只负责画「按偏移排出来的位置」，不持有它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardDrag {
+    pub index: usize,
+}
+
+/// 拖动跟手用的空视图（GPUI 要求 `on_drag` 产出一个实体）
+pub struct CardDragGhost;
+
+impl Render for CardDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 /// 卡片的类别：同一个组件、三种数据
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardKind {
-    /// 会话目录里的真表 / 语句里读到的表
+pub enum CardKind {    /// 会话目录里的真表 / 语句里读到的表
     Source,
     /// 语句内定义的 CTE（临时结果集）
     Cte,
@@ -188,6 +205,19 @@ fn card_height(card: &LineageCardView, open: bool, metrics: &Metrics) -> f32 {
 /// 跨列的边（`customer_sales → 结果集` 这种跳过中间一列的）走画板顶部的**走廊**：
 /// 走廊占的高度按这类边的条数预留，卡片整体下移——横段不压任何卡片。
 pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metrics) -> Layout {
+    layout_with(canvas, open, metrics, &HashMap::new())
+}
+
+/// 带**手工偏移**的布局：拖动过的卡片按 `(dx, dy)` 挪开，边跟着卡片走
+///
+/// 偏移只叠在自动位置上（层号算出的基础坐标不动），所以「重置布局」= 清空偏移；
+/// 负向拖动被夹在 0 以上，避免卡片被拖进看不见的空白里。
+pub fn layout_with(
+    canvas: &LineageCanvasView,
+    open: &HashSet<usize>,
+    metrics: &Metrics,
+    offsets: &HashMap<usize, (f32, f32)>,
+) -> Layout {
     let depths = depths(canvas);
     let max_depth = depths.iter().copied().max().unwrap_or(0);
     let mut layers: Vec<Vec<usize>> = vec![Vec::new(); max_depth + 1];
@@ -277,9 +307,12 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
                     offset += row;
                 }
             }
+            // 自动位置 + 手工偏移（拖动过的卡片）；负向夹到 0，别把卡拖出可见区
+            let (dx, dy) = offsets.get(&index).copied().unwrap_or((0.0, 0.0));
             cards[index] = CardBox {
-                x: metrics.padding + depth as f32 * (metrics.card_width + metrics.h_gap),
-                y,
+                x: (metrics.padding + depth as f32 * (metrics.card_width + metrics.h_gap) + dx)
+                    .max(0.0),
+                y: (y + dy).max(0.0),
                 width: metrics.card_width,
                 height: heights[index],
                 header: metrics.header,
@@ -290,6 +323,14 @@ pub fn layout(canvas: &LineageCanvasView, open: &HashSet<usize>, metrics: &Metri
             y += heights[index] + metrics.v_gap;
         }
     }
+
+    // 拖开之后内容可能比自动布局更大：滚动区按实际占位给尺寸
+    let width = cards.iter().fold(width, |width, card| {
+        width.max(card.x + card.width + metrics.padding)
+    });
+    let height = cards.iter().fold(height, |height, card| {
+        height.max(card.y + card.height + metrics.padding)
+    });
 
     let edges = route_edges(canvas, &cards, &depths, metrics);
 
@@ -659,6 +700,10 @@ fn render_card(
                 let on_toggle = on_toggle.clone();
                 move |_, window, cx| on_toggle(index, window, cx)
             })
+        })
+        // 卡片可拖：拖动只改这一扇窗口里的偏移（表级 / 字段级都能拖，收起也拖得动）
+        .on_drag(CardDrag { index }, |_, _, _, cx| {
+            cx.new(|_| CardDragGhost)
         })
         // 类别色条：三种卡片唯一的形状差别
         .child(div().w(px(2.0)).h_full().flex_none().bg(accent))
