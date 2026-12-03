@@ -271,11 +271,24 @@ fn run_app() {
             // 3. 主题目录监听（热更新）：文件变更后重新接入并刷新窗口。
             //    注意：`set_theme_mode` 会从主题配置重载 `font_size`（资产声明 16px），
             //    因此这里必须**重应用设置里的字号**，否则热更新会把用户的字号档位打回默认。
-            let _ = ThemeRegistry::watch_dir(themes_dir, cx, move |cx| {
-                // 热更新与「设置页换主题方案」走同一条重装路径（避免两处口径漂移）。
-                apply_theme_pack_state(cx);
-                cx.refresh_windows();
-            });
+            //
+            //    守卫：`watch_dir` 在目录缺失时会 `create_dir_all`（vendor
+            //    `theme/registry.rs::_watch_themes_dir`）。若资源目录本身没找对，
+            //    这一步会就地建出一个**空 `themes/`**，此后「exe 同级 assets 存在」
+            //    就被永久认作随包资源，主题 / 图标静默消失（2026-12-04 实测踩过）。
+            //    所以只在目录里真有主题 json 时才挂监听，缺了就打一条明确提示。
+            if has_theme_json(&themes_dir) {
+                let _ = ThemeRegistry::watch_dir(themes_dir, cx, move |cx| {
+                    // 热更新与「设置页换主题方案」走同一条重装路径（避免两处口径漂移）。
+                    apply_theme_pack_state(cx);
+                    cx.refresh_windows();
+                });
+            } else {
+                eprintln!(
+                    "[startup] {} 里没有主题 json，跳过热更新监听（不建空目录）：界面会退回组件库默认配色",
+                    themes_dir.display()
+                );
+            }
 
             // 4. 应用已保存的主题模式（明 / 暗 / 跟随系统），与 settings 外观节一致。
             //    `system` 走 `Theme::sync_system_appearance`：首帧即按系统外观取主题。
@@ -590,6 +603,25 @@ fn init_global_system() {
             eprintln!("[startup] 插件管理器初始化失败: {e}");
         }
     }
+}
+
+/// 主题目录里是否有主题 json（判定口径与 `paths::looks_like_assets` 一致：不认空目录）。
+///
+/// `product-tokens.json` / `theme-keys.json` 结构不同，不算主题文件。
+fn has_theme_json(themes_dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(themes_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            return false;
+        }
+        !matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("product-tokens.json" | "theme-keys.json")
+        )
+    })
 }
 
 /// 同步读取主题目录内的 JSON 资产并注册到 `ThemeRegistry`。

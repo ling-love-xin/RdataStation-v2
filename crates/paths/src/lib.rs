@@ -180,7 +180,7 @@ pub fn extensions_dir() -> PathBuf {
 
 /// 随包只读资源目录（`assets/`：主题 / 应用图标）。
 ///
-/// 取值顺序（首个**存在**的目录胜出；进程内恒定）：
+/// 取值顺序（进程内恒定）：
 ///
 /// 1. `RDS_ASSETS_DIR`（显式覆盖，不要求存在）；
 /// 2. **可执行文件同级 `assets/`** —— 发布包布局（`rds-app.exe` + `duckdb.dll` + `assets/`），
@@ -189,6 +189,9 @@ pub fn extensions_dir() -> PathBuf {
 ///    旁边没有 `assets/`；
 /// 4. 都不存在：返回「可执行文件同级 `assets/`」并在 stderr 提示——路径可预测，
 ///    读不到就说明那份包少了文件，而不是去别处乱找。
+///
+/// 2 / 3 之间不是纯粹的「谁存在谁胜」：**「`themes/` 里有主题 json」优先**，
+/// 空目录只作兜底（理由见 [`pick_assets_dir`]，是一个会自我复现的静默降级坑）。
 ///
 /// 只读语义由调用方遵守：这里不建目录、不探测可写性（与 [`home`] 的差别所在）。
 pub fn assets_dir() -> PathBuf {
@@ -210,7 +213,8 @@ fn resolve_assets_dir() -> PathBuf {
         .clone()
         .or_else(|| dev_side.clone())
         .unwrap_or_else(|| PathBuf::from("assets"));
-    let dir = pick_existing_dir(&[exe_side.as_deref(), dev_side.as_deref()], fallback);
+    let candidates = [exe_side.as_deref(), dev_side.as_deref()];
+    let dir = pick_assets_dir(&candidates).unwrap_or(fallback);
     if !dir.is_dir() {
         eprintln!(
             "[paths] 未找到随包资源目录 {}：主题与标题栏图标会缺失\
@@ -221,13 +225,44 @@ fn resolve_assets_dir() -> PathBuf {
     dir
 }
 
-/// 按顺序取第一个存在的候选目录；都不存在时返回 `fallback`。
-fn pick_existing_dir(candidates: &[Option<&Path>], fallback: PathBuf) -> PathBuf {
-    candidates
+/// 取随包资源目录：**先挑「像随包资源」的候选，再退到「存在即用」**。
+///
+/// 两级判定是为了挡一个会自我复现的坑（2026-12-04 实测踩到）：
+/// `ThemeRegistry::watch_dir` 在目录不存在时会 `create_dir_all` 兜底，
+/// 而它拿到的正是 `assets_dir()/themes`。若 `assets_dir()` 因为两份候选都不存在
+/// 而回退到「exe 同级 `assets/`」，这一次运行就会在 `target/debug/assets/themes`
+/// 建出一个**空目录**；从下一次启动起 exe 同级那份「存在」了、按「存在即用」
+/// 永久压过仓库那份，于是主题 / 产品 token / 图标全部读不到——界面静默退回
+/// gpui-kit 默认配色，且没有任何报错。判据用「`themes/` 里有 json」，
+/// 空目录不算数，仓库那份因此仍能胜出。
+fn pick_assets_dir(candidates: &[Option<&Path>]) -> Option<PathBuf> {
+    let existing: Vec<&Path> = candidates
         .iter()
         .filter_map(|candidate| *candidate)
-        .find(|candidate| candidate.is_dir())
-        .map_or(fallback, Path::to_path_buf)
+        .filter(|candidate| candidate.is_dir())
+        .collect();
+    existing
+        .iter()
+        .find(|candidate| looks_like_assets(candidate))
+        .map(|candidate| candidate.to_path_buf())
+        .or_else(|| existing.first().map(|candidate| candidate.to_path_buf()))
+}
+
+/// 这份目录像不像随包资源：`themes/` 存在且至少有一个 `.json`。
+///
+/// 只认**主题 json**，不认目录存在：空的 `themes/` 恰好是上面那个坑留下的痕迹。
+fn looks_like_assets(dir: &Path) -> bool {
+    let themes = dir.join("themes");
+    if !themes.is_dir() {
+        return false;
+    }
+    std::fs::read_dir(&themes)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry.path().extension().and_then(|ext| ext.to_str()) == Some("json")
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// 开发期的仓库 `assets/`（编译期路径；发布版走 exe 同级那一份）。

@@ -195,29 +195,60 @@ fn assets_dir_prefers_the_one_next_to_the_executable() {
     let exe_side = root.join("install/assets");
     let dev_side = root.join("repo/assets");
     let missing = root.join("nowhere/assets");
-    std::fs::create_dir_all(&exe_side).unwrap();
-    std::fs::create_dir_all(&dev_side).unwrap();
+    write_theme_pack(&exe_side);
+    write_theme_pack(&dev_side);
 
     // 发布包：exe 旁边那份胜（哪怕仓库那份也存在）
     assert_eq!(
-        crate::pick_existing_dir(&[Some(&exe_side), Some(&dev_side)], missing.clone()),
-        exe_side
+        crate::pick_assets_dir(&[Some(&exe_side), Some(&dev_side)]),
+        Some(exe_side.clone())
     );
     // 开发期：exe 旁边（`target/debug/assets`）没有 → 用仓库那份
     assert_eq!(
-        crate::pick_existing_dir(&[Some(&missing), Some(&dev_side)], missing.clone()),
-        dev_side
+        crate::pick_assets_dir(&[Some(&missing), Some(&dev_side)]),
+        Some(dev_side.clone())
     );
-    // 两处都没有 → 回退值（不 panic，路径可预测，调用方会打一条 stderr 提示）
+    // 两处都没有 → 无候选（调用方回退到「可执行文件同级 assets/」并打一条 stderr 提示）
+    assert_eq!(crate::pick_assets_dir(&[Some(&missing), None]), None);
+    assert_eq!(crate::pick_assets_dir(&[]), None, "候选为空时不给猜测值");
+}
+
+/// 空 `themes/` 的同级 `assets/` 不许压过真正有主题的那份（2026-12-04 实测坑）。
+///
+/// 复现路径：`ThemeRegistry::watch_dir` 在目录缺失时 `create_dir_all`，
+/// 于是某次运行会在 `target/debug/assets/themes` 建出空目录；此后「存在即用」
+/// 会让它永久胜出，主题 / 产品 token / 图标全读不到且不报错。
+#[test]
+fn empty_themes_dir_does_not_shadow_real_assets() {
+    let root = temp_root("assets_shadow");
+    let poisoned = root.join("target/debug/assets");
+    let real = root.join("repo/assets");
+    std::fs::create_dir_all(poisoned.join("themes")).unwrap(); // 空 themes
+    write_theme_pack(&real);
+
+    assert!(!crate::looks_like_assets(&poisoned), "空 themes 不算随包资源");
+    assert!(crate::looks_like_assets(&real));
     assert_eq!(
-        crate::pick_existing_dir(&[Some(&missing), None], missing.clone()),
-        missing
+        crate::pick_assets_dir(&[Some(&poisoned), Some(&real)]),
+        Some(real.clone()),
+        "空 themes 的那份必须让位"
     );
+
+    // 两份都「不像」时仍按「存在即用」兜底（发布包缺主题也要能起图标）
+    let bare = root.join("bare/assets");
+    std::fs::create_dir_all(&bare).unwrap();
     assert_eq!(
-        crate::pick_existing_dir(&[], exe_side.clone()),
-        exe_side,
-        "候选为空时仍要给回退值"
+        crate::pick_assets_dir(&[Some(&bare), None]),
+        Some(bare),
+        "没有任何像样候选时回退首个存在的目录"
     );
+}
+
+/// 写一份最小「像随包资源」的目录：`themes/rds-theme.json`。
+fn write_theme_pack(assets: &std::path::Path) {
+    let themes = assets.join("themes");
+    std::fs::create_dir_all(&themes).unwrap();
+    std::fs::write(themes.join("rds-theme.json"), b"{}").unwrap();
 }
 
 /// 开发/CI 检出里必须真的解得开 `assets/`：主题与产品 token 就在里面，
