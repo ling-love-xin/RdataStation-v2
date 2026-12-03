@@ -43,6 +43,7 @@ fn save_input<'a>(
         auth_config_id: None,
         auth_method: None,
         network_config_id: None,
+        network_refs: None,
         options: None,
         driver_properties: None,
         advanced_options: None,

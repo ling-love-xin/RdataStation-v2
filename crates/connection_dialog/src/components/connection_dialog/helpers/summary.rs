@@ -116,6 +116,7 @@ pub(crate) fn strip_file_db_noise(input: &mut DataSourceSaveInput) {
     input.auth_config_id = None;
     input.auth_method = None;
     input.network_config_id = None;
+    input.network_refs = None;
     let Some(raw) = input.advanced_options.as_deref() else {
         return;
     };

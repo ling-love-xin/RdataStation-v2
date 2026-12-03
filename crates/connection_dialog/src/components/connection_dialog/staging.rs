@@ -64,6 +64,16 @@ pub struct LiveEntryView {
     pub dirty: bool,
 }
 
+/// 草稿里的一行网络引用（决策 #136：`node_id` + 启用位 + 保序）。
+///
+/// `name` 只用于显示（下拉 / 列表），不落库：落库以 `id` 为准，改名不漂移。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DraftNetRef {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
 /// 暂存列表条目（多连接连续编辑；见原型设计 §2.2）。
 ///
 /// 约束：仅存进程内存（关闭对话框不丢失、应用退出清除），不落盘、不写明文凭据；
@@ -104,7 +114,8 @@ pub struct ConnectionDraft {
     /// 认证方法（`drivers.supported_auth_types` 中的键；空 = 未选）。
     pub auth_method: String,
     pub auth_ref: Option<String>,
-    pub network_ref: Option<String>,
+    /// 有序网络节点引用（决策 #136）；空 = 直连。UI 版式迁移完成前由单值下拉维护首行。
+    pub network_refs: Vec<DraftNetRef>,
     pub env: Option<String>,
     /// 「保存凭据」开关（P0-4，2026-10-24）：`false` = 密码不落库。
     pub save_credentials: bool,
@@ -181,6 +192,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             .resolve_driver(&driver_value)
             .map(|d| d.id)
             .unwrap_or_default();
+        let network_refs = self.network_refs_authoritative(cx);
         ConnectionDraft {
             name: self.name.read(cx).value().to_string(),
             saved_id: None,
@@ -239,12 +251,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 .selected_value()
                 .cloned()
                 .map(|v| v.to_string()),
-            network_ref: self
-                .network_ref
-                .read(cx)
-                .selected_value()
-                .cloned()
-                .map(|v| v.to_string()),
+            network_refs,
             env: self
                 .env
                 .read(cx)
@@ -252,6 +259,50 @@ impl<H: 'static> ConnectionDialogState<H> {
                 .cloned()
                 .map(|v| v.to_string()),
         }
+    }
+
+    /// 下拉（单值）与权威副本（[`ConnectionDialogState::network_refs`]）→ 保序引用行。
+    ///
+    /// `network_refs` 是保序多行结构，而本版 UI 只有单值下拉（版式迁移在后续刀）：
+    /// 下拉值与副本首行一致时原样返回整段（顺序 / 启用位不丢）；
+    /// 一旦用户在下拉里换了档案（或清空），副本整体替换为「该档案单行」/空。
+    ///
+    /// [`ConnectionDialogState::network_refs`]: crate::components::connection_dialog::ConnectionDialogState::network_refs
+    fn network_refs_authoritative(&self, cx: &App) -> Vec<DraftNetRef> {
+        let selected = self
+            .network_ref
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .map(|v| v.to_string())
+            .filter(|n| !n.is_empty());
+        let mut current = self.network_refs.borrow_mut();
+        if !current.is_empty()
+            && selected.as_deref() == current.first().map(|r| r.name.as_str())
+        {
+            return current.clone();
+        }
+        let next = match selected {
+            Some(name) => {
+                // 目录里查不到（未加载 / 已被删）→ id 留空，保存时按空行剔除，
+                // 不把「名字」当 id 写进库。
+                let id = self
+                    .network_list
+                    .borrow()
+                    .iter()
+                    .find(|c| c.name.as_deref() == Some(name.as_str()))
+                    .map(|c| c.id.clone())
+                    .unwrap_or_default();
+                vec![DraftNetRef {
+                    id,
+                    name,
+                    enabled: true,
+                }]
+            }
+            None => Vec::new(),
+        };
+        *current = next.clone();
+        next
     }
 
     /// 暂存列表「光标位条目」的显示视图：显示名 / 类型徽标来源 / 脏标记。
@@ -332,7 +383,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             && d.sec_overrides.as_slice() == self.policy_override_keys.borrow().as_slice()
             && d.auth_method == select_text(&self.auth_method).unwrap_or_default()
             && d.auth_ref == select_text(&self.auth_ref)
-            && d.network_ref == select_text(&self.network_ref)
+            && d.network_refs.first().map(|r| r.name.as_str())
+                == select_text(&self.network_ref).as_deref()
             && d.env == select_text(&self.env)
     }
 
@@ -438,7 +490,10 @@ impl<H: 'static> ConnectionDialogState<H> {
         );
         set_select_value(
             &self.network_ref,
-            d.network_ref.as_deref().unwrap_or(""),
+            d.network_refs
+                .first()
+                .map(|r| r.name.as_str())
+                .unwrap_or(""),
             window,
             cx,
         );

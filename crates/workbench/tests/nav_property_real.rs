@@ -80,6 +80,7 @@ async fn connect_real(
         auth_config_id: None,
         auth_method: None,
         network_config_id: None,
+        network_refs: None,
         driver_properties: None,
         advanced_options: None,
         options: None,

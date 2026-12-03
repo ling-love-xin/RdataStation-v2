@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::connection_service::NetworkRef;
 use crate::services::data_source_service::ReferenceField;
 
 impl<H: 'static> ConnectionDialogState<H> {
@@ -77,6 +78,9 @@ impl<H: 'static> ConnectionDialogState<H> {
                 )
             }),
             network_ref_kind: Rc::new(RefCell::new(None)),
+            // 有序网络引用的权威副本（决策 #136）：回读整段 JSON 存这里，
+            // 单值下拉只呈现首行；保存 / 快照以这里为准（见 `snapshot_form_from`）。
+            network_refs: Rc::new(RefCell::new(Vec::new())),
             network_route: Rc::new(RefCell::new(None)),
             auth_list: Rc::new(RefCell::new(Vec::new())),
             network_list: Rc::new(RefCell::new(Vec::new())),
@@ -1237,16 +1241,38 @@ impl<H: 'static> ConnectionDialogState<H> {
                 }
             }
         }
-        if let Some(nid) = &ds.network_config_id {
-            if let Some(c) = self.network_list.borrow().iter().find(|c| &c.id == nid) {
-                if let Some(n) = &c.name {
-                    let n = n.clone();
-                    self.network_ref.update(cx, |s, cx| {
-                        s.set_selected_value(&SharedString::from(n), window, cx)
-                    });
-                    // 回读后重算出口路径（目录已在 refresh_meta 就绪）。
-                    self.refresh_network_route(cx);
-                }
+        // 决策 #136：只认 `network_refs`；为空即直连（不回退旧单值列，不做迁移）。
+        {
+            let rows = parse_saved_network_refs(ds.network_refs.as_deref());
+            let list = self.network_list.borrow();
+            *self.network_refs.borrow_mut() = rows
+                .iter()
+                .map(|r| DraftNetRef {
+                    // 档案已删 / 目录未加载 → 名称为空，UI 显示占位；id 仍保留，
+                    // 保存时原样写回（不因一次显示失败就静默丢引用）。
+                    name: list
+                        .iter()
+                        .find(|c| c.id == r.node_id)
+                        .and_then(|c| c.name.clone())
+                        .unwrap_or_default(),
+                    id: r.node_id.clone(),
+                    enabled: r.enabled,
+                })
+                .collect();
+            drop(list);
+            // 版式迁移完成前，单值下拉只呈现首行。
+            if let Some(first) = self
+                .network_refs
+                .borrow()
+                .first()
+                .map(|r| r.name.clone())
+                .filter(|n| !n.is_empty())
+            {
+                self.network_ref.update(cx, |s, cx| {
+                    s.set_selected_value(&SharedString::from(first), window, cx)
+                });
+                // 回读后重算出口路径（目录已在 refresh_meta 就绪）。
+                self.refresh_network_route(cx);
             }
         }
         if let Some(eid) = &ds.environment_id {
@@ -1340,6 +1366,8 @@ pub(crate) struct ClonedDialogState {
     auth_method: Entity<SelectState<SearchableVec<SharedString>>>,
     auth_ref: Entity<SelectState<SearchableVec<SharedString>>>,
     network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
+    /// 有序网络引用权威副本（与主状态共享同一 `Rc`）。
+    network_refs: Rc<RefCell<Vec<DraftNetRef>>>,
     env: Entity<SelectState<SearchableVec<SharedString>>>,
     auth_list: Rc<RefCell<Vec<AuthConfig>>>,
     network_list: Rc<RefCell<Vec<NetworkConfig>>>,
@@ -1380,6 +1408,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         auth_method: Entity<SelectState<SearchableVec<SharedString>>>,
         auth_ref: Entity<SelectState<SearchableVec<SharedString>>>,
         network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
+        network_refs: Rc<RefCell<Vec<DraftNetRef>>>,
         env: Entity<SelectState<SearchableVec<SharedString>>>,
         auth_list: Rc<RefCell<Vec<AuthConfig>>>,
         network_list: Rc<RefCell<Vec<NetworkConfig>>>,
@@ -1406,6 +1435,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             auth_method,
             auth_ref,
             network_ref,
+            network_refs,
             env,
             auth_list,
             network_list,
@@ -1517,18 +1547,40 @@ impl ClonedDialogState {
                     .find(|a| a.name.as_deref() == Some(n.as_str()))
                     .map(|a| a.id.clone())
             });
-        let network_config_id = self
-            .network_ref
-            .read(cx)
-            .selected_value()
-            .cloned()
-            .and_then(|n| {
-                self.network_list
-                    .borrow()
-                    .iter()
-                    .find(|c| c.name.as_deref() == Some(n.as_str()))
-                    .map(|c| c.id.clone())
-            });
+        // 决策 #136：只写有序 `network_refs`，不再写单值列（不双写）。
+        // 单值下拉是首行视图：值与权威副本首行一致则整段保留，否则整表替换为单行。
+        let network_refs = {
+            let selected = self
+                .network_ref
+                .read(cx)
+                .selected_value()
+                .cloned()
+                .map(|v| v.to_string())
+                .filter(|n| !n.is_empty());
+            let mut current = self.network_refs.borrow_mut();
+            if current.is_empty()
+                || selected.as_deref() != current.first().map(|r| r.name.as_str())
+            {
+                *current = match selected {
+                    Some(name) => {
+                        let id = self
+                            .network_list
+                            .borrow()
+                            .iter()
+                            .find(|c| c.name.as_deref() == Some(name.as_str()))
+                            .map(|c| c.id.clone())
+                            .unwrap_or_default();
+                        vec![DraftNetRef {
+                            id,
+                            name,
+                            enabled: true,
+                        }]
+                    }
+                    None => Vec::new(),
+                };
+            }
+            network_refs_json(&current)
+        };
         let environment_id = self.env.read(cx).selected_value().cloned().and_then(|n| {
             self.env_list
                 .borrow()
@@ -1656,9 +1708,9 @@ impl ClonedDialogState {
                     Some(v)
                 }
             },
-            network_config_id,
-            // 刀 1 只铺数据管道；行级引用在刀 3 从这里接（`network_refs` 取代单值）。
-            network_refs: None,
+            network_config_id: None,
+            // 刀 3：有序引用成为唯一落库形态（旧单值列不再写入）。
+            network_refs,
             driver_properties,
             advanced_options,
             // 第四行驱动附加项 → 连接 `options` JSON（用户 2026-11-30：只做 UI + 落 options，
@@ -1710,13 +1762,6 @@ impl ClonedDialogState {
                 .iter()
                 .find(|a| a.name.as_deref() == Some(n))
                 .map(|a| a.id.clone())
-        });
-        let network_config_id = d.network_ref.as_deref().and_then(|n| {
-            self.network_list
-                .borrow()
-                .iter()
-                .find(|c| c.name.as_deref() == Some(n))
-                .map(|c| c.id.clone())
         });
         let environment_id = d.env.as_deref().and_then(|n| {
             self.env_list
@@ -1805,9 +1850,9 @@ impl ClonedDialogState {
             } else {
                 Some(d.auth_method.clone())
             },
-            network_config_id,
-            // 刀 1 只铺数据管道；行级引用在刀 3 从这里接（`network_refs` 取代单值）。
-            network_refs: None,
+            network_config_id: None,
+            // 刀 3：草稿的有序行 → JSON（只留有效 id，保序）。
+            network_refs: network_refs_json(&d.network_refs),
             driver_properties,
             advanced_options,
             // 第四行驱动附加项（与表单路径同一组装口径；类型取草稿里的库类型 id）。
@@ -1828,6 +1873,32 @@ impl ClonedDialogState {
             strip_file_db_noise(&mut out);
         }
         Some(out)
+    }
+}
+
+/// 回读 `network_refs` JSON → 引用行（显示容错：坏 JSON 视为无引用）。
+///
+/// 与执行侧 [`crate::services::connection_service::resolve_network_method_from_refs`] 的严格
+/// 口径不同：**显示**不能让一条坏配置把整个对话框打不开；**执行**必须报错（那边不静默直连）。
+fn parse_saved_network_refs(raw: Option<&str>) -> Vec<NetworkRef> {
+    raw.and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default()
+}
+
+/// 草稿引用行 → 落库 JSON（只留有效 id，保序；空 → `None`）。
+pub(crate) fn network_refs_json(rows: &[DraftNetRef]) -> Option<String> {
+    let refs: Vec<NetworkRef> = rows
+        .iter()
+        .filter(|r| !r.id.trim().is_empty())
+        .map(|r| NetworkRef {
+            node_id: r.id.clone(),
+            enabled: r.enabled,
+        })
+        .collect();
+    if refs.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&refs).ok()
     }
 }
 
@@ -1862,8 +1933,9 @@ pub(crate) fn url_matches_driver_template(url: &str, template: Option<&str>) -> 
 mod tests {
     // 不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）；需用到的类型显式引入。
     use super::{
-        url_matches_driver_template, AuthConfig, ConnectionDialogState, ConnectionDraft,
-        ConnectionScope, Driver, Environment, NetworkConfig, ResultLevel,
+        network_refs_json, parse_saved_network_refs, url_matches_driver_template, AuthConfig,
+        ConnectionDialogState, ConnectionDraft, ConnectionScope, Driver, DraftNetRef, Environment,
+        NetworkConfig, ResultLevel,
     };
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -2009,6 +2081,7 @@ mod tests {
             dialog.auth_method.clone(),
             dialog.auth_ref.clone(),
             dialog.network_ref.clone(),
+            dialog.network_refs.clone(),
             dialog.env.clone(),
             dialog.auth_list.clone(),
             dialog.network_list.clone(),
@@ -2094,7 +2167,18 @@ mod tests {
             props: vec![("sslmode".into(), "require".into())],
             auth_method: "password".into(),
             auth_ref: Some("跳板机凭据".into()),
-            network_ref: Some("跳板".into()),
+            network_refs: vec![
+                DraftNetRef {
+                    id: "net-1".into(),
+                    name: "跳板".into(),
+                    enabled: true,
+                },
+                DraftNetRef {
+                    id: "net-2".into(),
+                    name: "审计代理".into(),
+                    enabled: false,
+                },
+            ],
             env: Some("prod".into()),
             groups: vec!["g1".into()],
             ..ConnectionDraft::empty()
@@ -2112,10 +2196,14 @@ mod tests {
             Some("auth-1"),
             "认证档案名→ID"
         );
+        assert!(
+            input.network_config_id.is_none(),
+            "旧单值列不再写入（不做兼容）"
+        );
         assert_eq!(
-            input.network_config_id.as_deref(),
-            Some("net-1"),
-            "网络档案名→ID"
+            input.network_refs.as_deref(),
+            Some(r#"[{"node_id":"net-1","enabled":true},{"node_id":"net-2","enabled":false}]"#),
+            "有序引用：保序 + 启用位原样落库"
         );
         assert_eq!(input.environment_id.as_deref(), Some("env-1"), "环境名→ID");
         assert_eq!(input.description.as_deref(), Some("主库"), "remark 应 trim");
@@ -2167,7 +2255,11 @@ mod tests {
             ssl_mode: "verify-full".into(),
             ssl_ca: "/ca.pem".into(),
             auth_ref: Some("跳板机凭据".into()),
-            network_ref: Some("跳板".into()),
+            network_refs: vec![DraftNetRef {
+                id: "net-1".into(),
+                name: "跳板".into(),
+                enabled: true,
+            }],
             auth_method: "password".into(),
             ..ConnectionDraft::empty()
         };
@@ -2178,6 +2270,7 @@ mod tests {
         assert!(input.password.is_none(), "文件型不应落密码");
         assert!(input.auth_config_id.is_none(), "文件型不应落认证引用");
         assert!(input.network_config_id.is_none(), "文件型不应落网络引用");
+        assert!(input.network_refs.is_none(), "文件型不应落有序网络引用");
         assert!(input.auth_method.is_none(), "文件型不应落认证方法");
         assert!(
             input
@@ -2227,6 +2320,40 @@ mod tests {
             })
             .is_none(),
             "缺地址应拒绝"
+        );
+    }
+
+    /// 刀 3 往返：草稿多行 → 落库 JSON → 回读行，顺序与启用位不漂移（决策 #136）。
+    #[test]
+    fn network_refs_roundtrip_keeps_order_and_enabled() {
+        let rows = vec![
+            DraftNetRef {
+                id: "C_a".into(),
+                name: "跳板链".into(),
+                enabled: true,
+            },
+            DraftNetRef {
+                id: "NR_b".into(),
+                name: "审计代理".into(),
+                enabled: false,
+            },
+            DraftNetRef {
+                id: String::new(),
+                name: "未解析的残留行".into(),
+                enabled: true,
+            },
+        ];
+        let json = network_refs_json(&rows).expect("有有效行时应产出 JSON");
+        let back = parse_saved_network_refs(Some(&json));
+        assert_eq!(back.len(), 2, "空 id 行不落库");
+        assert_eq!(back[0].node_id, "C_a", "首行顺序保持");
+        assert!(back[0].enabled);
+        assert_eq!(back[1].node_id, "NR_b");
+        assert!(!back[1].enabled, "停用位原样往返");
+        assert!(network_refs_json(&[]).is_none(), "无有效行 → 空（直连）");
+        assert!(
+            parse_saved_network_refs(Some("{坏 JSON")).is_empty(),
+            "显示侧对坏 JSON 容错为空，不阻塞对话框"
         );
     }
 

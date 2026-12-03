@@ -178,6 +178,7 @@ pub fn build_connect_request(
         auth_config_id: ds.auth_config_id.clone(),
         auth_method: ds.auth_method.clone(),
         network_config_id: ds.network_config_id.clone(),
+        network_refs: None,
         driver_properties: ds.driver_properties.clone(),
         advanced_options: ds.advanced_options.clone(),
         options: ds.options.clone(),

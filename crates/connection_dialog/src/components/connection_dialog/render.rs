@@ -1009,7 +1009,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 let result = result.clone();
                 let state = ConnectionDialogState::<H>::cloned_state(
                     name.clone(), url.clone(), user.clone(), pass.clone(), driver.clone(),
-                    remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), env.clone(),
+                    remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), state.network_refs.clone(), env.clone(),
                     auth_list.clone(), network_list.clone(), env_list.clone(),
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),
@@ -1190,7 +1190,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 let dialog = Rc::clone(&state);
                 let state = ConnectionDialogState::<H>::cloned_state(
                     name.clone(), url.clone(), user.clone(), pass.clone(), driver.clone(),
-                    remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), env.clone(),
+                    remark.clone(), auth_method.clone(), auth_ref.clone(), network_ref.clone(), dialog.network_refs.clone(), env.clone(),
                     auth_list.clone(), network_list.clone(), env_list.clone(),
                     save_credentials.clone(), show_system_objects.clone(),
                     show_all_databases.clone(), oracle_naming.clone(), ssl_enabled.clone(),

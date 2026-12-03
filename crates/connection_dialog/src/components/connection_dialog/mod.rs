@@ -157,7 +157,7 @@ pub(crate) use managers::*;
 pub use project_picker::{
     PROJECT_NEW_LABEL, PROJECT_NONE_LABEL, PROJECT_OPEN_LABEL, ProjectItem, ProjectItemKind,
 };
-pub use staging::ConnectionDraft;
+pub use staging::{ConnectionDraft, DraftNetRef};
 pub(crate) use staging::saved_scope_short;
 pub use type_tree::TypeTreeDelegate;
 pub(crate) use type_tree::{TYPE_CATEGORIES, category_section_key};
@@ -510,6 +510,8 @@ pub struct ConnectionDialogState<H: 'static> {
     pub network_ref: Entity<SelectState<SearchableVec<SharedString>>>,
     /// 网络引用模态的类型 chips 当前筛选（同 `auth_ref_kind`）。
     pub network_ref_kind: Rc<RefCell<Option<String>>>,
+    /// 有序网络引用的权威副本（决策 #136）：回读整段存这里，单值下拉只呈现首行。
+    pub(crate) network_refs: Rc<RefCell<Vec<DraftNetRef>>>,
     /// 当前引用档案的「出口路径」视图（JSON 在状态里解析一次，render 只读）。
     pub(crate) network_route: Rc<RefCell<Option<NetRouteView>>>,
     pub auth_list: Rc<RefCell<Vec<AuthConfig>>>,
