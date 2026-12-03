@@ -342,8 +342,12 @@ D1a 分刀推进，先把"能落、能按窗口取、能 typed 回读"的引擎�
   - **显示**：`GridPayload{rows: Rows}` → `source: RowSource`；面板 `set_data` 按档分派 `set_data`（内存整份灌）/ 新增的生产 `set_source`（落表只交表句柄 + 窗口，含 revision 与列形状门控、换数据复位）；宿主侧 `editor_result_view.rs`（主网格 / 对比栏 / 分组投影）与 `editor_output_view.rs` 同步走这条。对比栏、输出面板同口径。
   - **追加（取段）**：`RowSource::append(Rows)`——内存档推页，落表档按 `SPILL_APPEND_BATCH` 灌表并推进 `len` / `revision`；`ResultStore::push(Append)` 走 `entry.materialized_rows()`（下一段本身就是分页量级的抓取），读不出来只记 `spill_degraded`、`has_more` 不动。
   - **导出 / 分析 / 写回（边界物化，本轮口径）**：`encode_typed_to`、`duckdb_export_plan` + 逐批 `duckdb_rows_chunk`、`build_commit`、`AnalysisRequest` 都在入口把整表读回一次——导出本来就要扫全量做类型推断 / 逐格编码，写回要按键值回读原行，分析要把全量灌进本地 DuckDB；内存档这一步只是引用计数 clone，不搬字节。Parquet / XLSX 的路径把读回放到后台任务里，不占 UI 线程。`request_for` 因多了读表失败一档改为返回 `Result`，宿主把错误显示成提示。
-  - **降级**：`ResultEntry.spill_degraded: Option<String>` 记建表 / 追加失败原因；**状态栏一次性提示尚未接线**（下一刀）。
+  - **降级**：`ResultEntry.spill_degraded: Option<String>` 记建表 / 追加失败原因，D1a-2c2 接到状态行（见下）。
   - 验收：新增 `spilled_entry_reads_the_same_values_as_memory`（阈值压到 1 B 强制落表：行数 / 网格文本 / TSV 与内存档逐值一致，窗口可取），panel lib 568 passed；`cargo check --workspace` 全绿。**已知遗留**：文本档导出仍是"整表物化后流式编码"，真正按窗口流的 `RowSet` Source 后端留到后续刀；`crates/app/tests/editor_ports.rs` 的 7 处失败是 file-port 契约改动（`FilePort::write` 加 `format`）留下的旧测试，与本刀无关、main 上同样失败。
+- **D1a-2c2（已落，降级可见性）**：落表失败（磁盘满 / 扩展缺失 / 灌数中断）不再只留在日志里。
+  - 数据层已有 `ResultEntry.spill_degraded`；宿主投影时写进 `ResultStatus.spill_hint`（与 `truncated_hint` 并列但**语义分开**：数据是完整的，只是没能落盘、仍旧整份占内存），面板状态行在同一只读区渲染，选择器 `editor-result-spill-note`，前缀沿用 `大结果未落盘：…` / `取下一段未落盘：…`。
+  - 为什么不走 `set_notice`：那是会被下一条提示覆盖的一次性文本；降级是这份结果的**持续状态**，切标签回来也该看得见，摆状态行才不会重复弹、也不会丢。
+  - 验证：`spill_degradation_shows_up_in_the_status_row`（宿主投影：`spill_degraded` → `spill_hint`，且不混进 `truncated_hint`）1 passed；panel lib 568 passed。
 - **D1a-2a-2（未做）**：网格 delegate 改持"页缓存 + 可见窗口"，滚动时按 `Rows::window` 预取；渲染期 `&self` 借用驻留页，淘汰只在 `&mut self` 时发生（借用检查器天然挡住"边读边换页"）。
   - **口径修正（2026-12-03）**：窗口缓冲区**只存 `CellValue`**（`Vec<Row>`，一页 500 行），不另存 `String` / `grid_text` 副本。渲染文本一律从窗口里的 `CellValue` **借出**（`CellValue::grid_text_cow` / `row_cell_grid_text_cow`，`Text` 借用、NULL 借常量、其它族现格式化）——**预生成一页字符串表 = 把单份数据变成双份**，正是 E/V 刀清掉的旧账，不能以"缓存提性能"的名义请回来。窗口是"唯一的那一份 Rust 副本"，不是全量之外的增量。
 - **D1a-2（未做，真正省内存的那刀）**：面板侧把权威 `Rows` 从"全量分页"改成"可见窗口 + 落表"，网格按页缓存、滚动预取。阻塞点是 `Rows` 的读口全是借用语义（`row() -> &[CellValue]`），表后端只能给拥有值；需要把网格 / 值查看器改成按页拥有读取，排序 / 筛选 / 对比等全量消费者改为调用 `ResultSpill` 的表上计算或在操作期间临时物化。这一刀不改截断口径（仍是 100 万 ∧ 256 MiB）。

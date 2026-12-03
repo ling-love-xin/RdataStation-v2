@@ -6883,6 +6883,7 @@ fn select_row_marks_the_row_and_the_status_line(cx: &mut gpui_kit::TestAppContex
                 selected_row: None,
                 selected_cell: None,
                 truncated_hint: None,
+                spill_hint: None,
                 has_more: false,
                 selected_rows: 0,
                 selected_columns: 0,

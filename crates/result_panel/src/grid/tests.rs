@@ -2055,6 +2055,7 @@ fn status_segments_report_total_and_selection() {
         selected_row: None,
         selected_cell: None,
         truncated_hint: None,
+        spill_hint: None,
         has_more: false,
         // 【选中统计】没选中时三项计数为 0（`ResultSetStatListener.java:80-90` 同口径）
         selected_rows: 0,
@@ -2081,6 +2082,7 @@ fn a_partial_result_shows_a_plus_after_the_count() {
         selected_row: None,
         selected_cell: None,
         truncated_hint: None,
+        spill_hint: None,
         has_more: true,
         selected_rows: 0,
         selected_columns: 0,

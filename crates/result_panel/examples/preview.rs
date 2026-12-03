@@ -217,6 +217,7 @@ fn demo_input() -> ResultSyncInput {
             selected_row: Some(3),
             selected_cell: Some("李四".to_string()),
             truncated_hint: None,
+            spill_hint: None,
             // 「还有下一段」：状态栏摆「取下一段 / 取全部」，总数显示成 `8+`
             has_more: true,
             selected_rows: 1,

@@ -181,6 +181,9 @@ pub fn sync_input(
         selected_row: None,
         selected_cell: None,
         truncated_hint: fetch_note(item),
+        // 【D1a-2c2】落表失败（磁盘满 / 扩展缺失）时数据仍在内存，界面要说一声，
+        // 否则用户不知道"大结果没落盘"只在日志里
+        spill_hint: item.spill_degraded.clone(),
         has_more: item.has_more,
         selected_rows: 0,
         selected_columns: 0,

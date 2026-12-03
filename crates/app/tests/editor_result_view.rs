@@ -21,7 +21,7 @@ use rds_app::editor_result_edit::EditInputs;
 use rds_app::editor_result_store::EditorResultStore;
 use rds_app::editor_result_view::{fetch_note, sync_input, EditorResultHost};
 use result_panel::ports::{PageTarget, ResultRequest};
-use result_panel::store::ResultStore;
+use result_panel::store::{ResultEntry, ResultPlacement, ResultStore};
 
 fn doc() -> DocumentId {
     DocumentId::new("doc-1")
@@ -76,6 +76,42 @@ fn landed(envelopes: &[Envelope]) -> EditorResultStore {
     store
 }
 
+/// 【D1a-2c2】落表降级要出现在状态行：`ResultEntry.spill_degraded` 必须投影成
+/// `ResultStatus.spill_hint`（面板在状态行只读区单独渲染一条，不弹窗、不重复）。
+#[test]
+fn spill_degradation_shows_up_in_the_status_row() {
+    let mut store = EditorResultStore::new();
+    let mut entry = ResultEntry::success(
+        doc(),
+        "select a from t".to_string(),
+        3,
+        false,
+        vec!["a".to_string()],
+        vec![vec!["1".to_string()]],
+    );
+    entry.spill_degraded = Some("大结果未落盘：磁盘空间不足".to_string());
+    store
+        .store_mut()
+        .push(entry, ResultPlacement::Replace, None);
+
+    let input = sync_input(&doc(), store.store(), &EditInputs::default());
+    assert_eq!(
+        input
+            .status
+            .as_ref()
+            .and_then(|status| status.spill_hint.as_deref()),
+        Some("大结果未落盘：磁盘空间不足"),
+        "降级原因要随状态行投影出来"
+    );
+    assert!(
+        input
+            .status
+            .as_ref()
+            .and_then(|status| status.truncated_hint.as_deref())
+            .is_none(),
+        "落表降级不是截断：不要混进「数据不完整」那一栏"
+    );
+}
 /// 无结果时投影必须是"空壳"：不摆工具栏、不摆网格、不给复制，只留空态文案。
 #[test]
 fn an_empty_store_projects_an_empty_surface() {
@@ -975,7 +1011,6 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
 // ---------------------------------------------------------------------------
 
 use editor_model::result::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
-use result_panel::store::ResultEntry;
 
 fn note_entry(truncated: bool, has_more: bool, fetch: FetchFacts) -> ResultEntry {
     ResultEntry::success(doc(), "select 1".into(), 12, truncated, vec!["id".into()], vec![])

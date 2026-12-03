@@ -113,6 +113,11 @@ pub struct ResultStatus {
     pub selected_cell: Option<String>,
     /// 截断提示（`Some` = 数据不完整）
     pub truncated_hint: Option<String>,
+    /// 【D1a-2c2】大结果未落盘的降级原因（`ResultEntry.spill_degraded`）
+    ///
+    /// 与 `truncated_hint` **不是一回事**：这份数据是完整的，只是没能搬进本地 DuckDB、
+    /// 仍旧整份占内存。摆在同一处只读区，措辞上以「未落盘」区分，避免被读成"少行"。
+    pub spill_hint: Option<String>,
     /// 【B5b】还能取下一段吗（`true` 时总行数显示成 `1,000+`，并摆「取下一段」）
     pub has_more: bool,
     /// 【选中统计】选中的行数（DBeaver `IResultSetSelectionExt.getSelectedRowCount`；
@@ -907,6 +912,19 @@ pub fn render_status_row(
                     .truncate()
                     .text_color(muted)
                     .debug_selector(|| "editor-result-fetch-note".to_string())
+                    .child(SharedString::from(note)),
+            )
+        })
+        // 【D1a-2c2】落表降级（磁盘满 / 扩展缺失）也摆这一区：数据完整、只是一直占内存，
+        // 文案由宿主带「大结果未落盘」前缀，与截断提示分开挂选择器便于断言。
+        .when_some(status.and_then(|s| s.spill_hint.clone()), |row, note| {
+            row.child(
+                div()
+                    .flex_none()
+                    .max_w(rems(16.0))
+                    .truncate()
+                    .text_color(muted)
+                    .debug_selector(|| "editor-result-spill-note".to_string())
                     .child(SharedString::from(note)),
             )
         })
