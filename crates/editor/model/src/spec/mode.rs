@@ -9,6 +9,7 @@
 // 拿它当运行期模式会诱导大家去读 `preset.spec` 并据此改文档身份。两者只保持单向对应
 // （`Preset::mode`），文案一致性由 `tests/spec_mode.rs` 钉住。
 
+use crate::ids::LangId;
 use crate::spec::Shape;
 
 /// 运行期模式（顺序即模式选择器顺序）
@@ -57,5 +58,20 @@ impl Mode {
     /// 按稳定键反查；认不出来返回 `None`（不在这里兜底成 SQL）
     pub fn of_key(key: &str) -> Option<Mode> {
         Mode::ALL.iter().copied().find(|mode| mode.key() == key)
+    }
+
+    /// 打开那一刻的默认模式（**唯一实现**：宿主与 UI 都调这里，不许各写一份）
+    ///
+    /// 只按**形态 + 语言**判：单元序列 = 分析；单文档且语言是 `sql` = SQL；其余通用。
+    ///
+    /// 有意只吃"按扩展名 / 预设判出来的规格"，**不读**便携层覆盖：`.sql` 即使上次被切成
+    /// python，模式仍是 SQL——模式与语言是两条轴，互不决定（共识 §5）。这也是为什么
+    /// 宿主必须在应用语言覆盖**之前**算它（时序在 `open_and_report`）。
+    pub fn infer(shape: Shape, lang: LangId) -> Mode {
+        match shape {
+            Shape::Cells => Mode::Analysis,
+            Shape::Single if lang == crate::lang::registry::SQL => Mode::Sql,
+            Shape::Single => Mode::General,
+        }
     }
 }

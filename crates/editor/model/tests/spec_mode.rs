@@ -50,3 +50,25 @@ fn all_presets_cover_all_modes() {
     sorted.sort();
     assert_eq!(sorted, Mode::ALL.to_vec(), "三份预设必须恰好覆盖三种模式");
 }
+
+/// `Mode::infer` 是"打开那一刻默认模式"的**唯一实现**（宿主与 UI 都调它）。
+///
+/// 判据只有两个输入：形态与语言。单元序列一律分析；单文档且语言是 sql 才是 SQL；
+/// 其余（含 python / json / plain / auto）一律通用。
+#[test]
+fn infer_reads_only_shape_and_language() {
+    use rds_editor_model::ids::LangId;
+    use rds_editor_model::lang::registry::{AUTO, JSON, PLAIN, PYTHON, SQL};
+
+    assert_eq!(Mode::infer(Shape::Cells, SQL), Mode::Analysis, "单元序列就是分析");
+    assert_eq!(Mode::infer(Shape::Cells, PLAIN), Mode::Analysis, "形态压过语言");
+    assert_eq!(Mode::infer(Shape::Single, SQL), Mode::Sql, "单文档 + sql = SQL 外壳");
+    for lang in [PLAIN, AUTO, PYTHON, JSON, LangId::new("unknown")] {
+        assert_eq!(
+            Mode::infer(Shape::Single, lang),
+            Mode::General,
+            "{} 不是 SQL 语言，单文档只能落通用",
+            lang.as_str()
+        );
+    }
+}

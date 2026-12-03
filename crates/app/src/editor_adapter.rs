@@ -64,17 +64,11 @@ fn is_notebook(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rdsnote"))
 }
 
-/// 打开一份文件时的默认模式（**只按扩展名判出来的规格**推，不看语言覆盖）
-///
-/// 时序上必须先于便携层语言覆盖：`.sql` 即使上次被切成 python，模式仍是 SQL
-/// （模式与语言互不决定）；笔记一律分析；其余单文档按"是否 SQL 语言"分通用 / SQL。
-fn infer_mode(spec: DocSpec) -> Mode {
-    match spec.shape() {
-        Shape::Cells => Mode::Analysis,
-        Shape::Single if spec.lang() == editor_model::lang::registry::SQL => Mode::Sql,
-        Shape::Single => Mode::General,
-    }
-}
+// 打开一份文件时的默认模式 = `Mode::infer`（**唯一实现**，在 `editor/model/src/spec/mode.rs`）。
+//
+// 时序上它先于便携层语言覆盖：`.sql` 即使上次被切成 python，模式仍是 SQL（模式与语言互不决定）；
+// 笔记一律分析；其余单文档按"是否 SQL 语言"分通用 / SQL。别在宿主再写一份判据——两份一旦
+// 漂移，就会出现"状态栏说 SQL、正文按通用摆"这种自相矛盾。
 
 /// 打开请求：三种来源（导航查询 / 文件 / 新建预设）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -972,7 +966,7 @@ impl EditorAdapter {
             id.clone(),
             DocView {
                 spec,
-                mode: infer_mode(spec),
+                mode: Mode::infer(spec.shape(), spec.lang()),
                 title,
                 bind,
                 // 只存调用方的"只看不改"请求；超大档的只读由 `lock()` 从 `tier` 现算。

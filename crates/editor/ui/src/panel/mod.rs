@@ -34,7 +34,6 @@ use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::mode::Mode;
-use editor_model::spec::Shape;
 use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
@@ -281,19 +280,10 @@ fn normalize_schema(schema: Option<String>) -> Option<String> {
     })
 }
 
-/// 打开那一刻的默认模式（没有宿主给的 `Mode` 时的唯一推断）
+/// 打开那一刻的默认模式由 [`Mode::infer`] 一处决定（形态 + 语言，两个轴都在模型里）。
 ///
-/// 只按形态与语言判：单元序列 = 分析；单文档用 SQL 语言 = SQL；其余通用。
 /// 这条推断**有意**不覆盖"切过语言的 `.sql`"（那会读成通用）——所以宿主打开文件后
 /// 一律用 [`EditorPanel::with_mode`] 按 `DocPreset` 定型，推断只服务测试与直连构造。
-fn inferred_mode(spec: SpecView) -> Mode {
-    match spec.shape {
-        Shape::Cells => Mode::Analysis,
-        Shape::Single if spec.lang == editor_model::lang::registry::SQL => Mode::Sql,
-        Shape::Single => Mode::General,
-    }
-}
-
 /// 编辑器面板
 #[derive(Debug, Clone)]
 pub struct EditorPanel {
@@ -327,7 +317,7 @@ impl EditorPanel {
         life.activate();
         Self {
             id,
-            mode: inferred_mode(spec),
+            mode: Mode::infer(spec.shape, spec.lang),
             spec,
             doc,
             session,
