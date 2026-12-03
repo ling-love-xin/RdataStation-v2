@@ -329,6 +329,8 @@ pub fn icon_of(id: CommandId) -> IconName {
         "editor.toggle-lsp" => IconName::Zap,
         "editor.lineage" => IconName::GitBranch,
         "editor.resources" => IconName::Database,
+        // 本地逻辑计划（不是源库 EXPLAIN）：与「执行计划」的 Braces 图标区分开
+        "editor.plan" => IconName::ListTree,
         // 表外 id（拼错时）也给一个确定图标：与 entry_of 的"永远灰"同一防御
         _ => IconName::Square,
     }
@@ -411,6 +413,7 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.run-script"
         | "editor.lineage"
         | "editor.resources"
+        | "editor.plan"
         | "editor.translate"
         | "editor.tx-auto-commit" => Group::Run,
         "editor.toggle-bookmark"

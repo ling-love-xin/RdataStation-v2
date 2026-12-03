@@ -23,6 +23,7 @@ pub mod menu;
 pub mod mode_picker;
 pub mod sql_lineage_graph;
 pub mod sql_panel;
+pub mod sql_plan_tree;
 pub mod status_bar;
 pub mod status_pickers;
 pub mod status_popup;

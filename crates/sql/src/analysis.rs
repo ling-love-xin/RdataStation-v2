@@ -861,6 +861,98 @@ pub fn plan_summary(sql: &str, dialect: SqlDialect) -> Result<PlanSummary, Strin
     })
 }
 
+/// 本地计划的一步（结构来自上游 `Plan`，标签在这里拼——上游的 `step_label` 是私有的）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanStep {
+    /// 算子下标（= 上游拓扑序里的位置；依赖恒小于自己）
+    pub id: usize,
+    /// 算子类型原文（`Scan` / `Filter` / …，不翻译：它同时是筛选与断言的键）
+    pub kind: String,
+    /// 一行标签（表名 / 列数 / 连接类型，够画树用）
+    pub label: String,
+    /// 依赖的算子下标
+    pub dependencies: Vec<usize>,
+}
+
+/// 本地计划图
+///
+/// **不是源库 EXPLAIN**：这是 sqlglot 在内存里按 AST 自建的算子图，不执行 SQL、不连库。
+/// 想要数据库自己的计划，走执行通道的 `EXPLAIN`（结果集里的那份才是真的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanGraph {
+    pub steps: Vec<PlanStep>,
+    /// 产出最终结果的算子下标
+    pub root: usize,
+    /// 同一张图的 mermaid（导出 / 贴文档用，与界面画的树同源）
+    pub mermaid: String,
+}
+
+/// 本地计划图；与 [`plan_summary`] 同源，只是把结构也交出来（面板要画树，光有 mermaid 不够）
+pub fn plan_graph(sql: &str, dialect: SqlDialect) -> Result<PlanGraph, String> {
+    let statement = parse(sql, to_inner_dialect(dialect)).map_err(|e| e.to_string())?;
+    let plan = plan(&statement).map_err(|e| e.to_string())?;
+    let slice = plan.steps();
+    // `StepId` 的内层下标是私有的，只有 `Display` 露出来。这里按**指针身份**反查下标，
+    // 不去解析 `step_N` 这种展示串——改展示格式不该弄坏计划面板。
+    let index_of = |id: sqlglot_rust::StepId| -> Option<usize> {
+        let target = plan.get(id)?;
+        slice.iter().position(|step| std::ptr::eq(step, target))
+    };
+    let mut steps = Vec::with_capacity(slice.len());
+    for (index, step) in slice.iter().enumerate() {
+        steps.push(PlanStep {
+            id: index,
+            kind: step.kind().to_string(),
+            label: plan_step_label(step),
+            dependencies: step
+                .dependencies()
+                .iter()
+                .filter_map(|dep| index_of(*dep))
+                .collect(),
+        });
+    }
+    let root = index_of(plan.root()).ok_or_else(|| "计划里没有根算子".to_string())?;
+    Ok(PlanGraph {
+        steps,
+        root,
+        mermaid: plan.to_mermaid(),
+    })
+}
+
+/// 一步算子的标签（对齐上游 `step_label` 的口径：Scan 带表名与下推谓词，其余带规模）
+fn plan_step_label(step: &sqlglot_rust::Step) -> String {
+    use sqlglot_rust::Step;
+    match step {
+        Step::Scan {
+            table,
+            alias,
+            predicate,
+            ..
+        } => {
+            let name = alias.as_deref().unwrap_or(table.as_str());
+            if predicate.is_some() {
+                format!("Scan({name} + filter)")
+            } else {
+                format!("Scan({name})")
+            }
+        }
+        Step::Filter { .. } => "Filter".to_string(),
+        Step::Project { projections, .. } => format!("Project({} 列)", projections.len()),
+        Step::Aggregate {
+            group_by,
+            aggregations,
+            ..
+        } => format!("Aggregate({} 组 / {} 聚合)", group_by.len(), aggregations.len()),
+        Step::Sort { order_by, .. } => format!("Sort({} 键)", order_by.len()),
+        Step::Join { join_type, .. } => format!("Join({join_type:?})"),
+        Step::Limit { .. } => "Limit".to_string(),
+        Step::SetOperation { op, all, .. } => {
+            format!("SetOp({op:?}{})", if *all { " ALL" } else { "" })
+        }
+        Step::Distinct { .. } => "Distinct".to_string(),
+    }
+}
+
 // ===========================================================================
 // 7. 方言时间格式串转换 / 目标方言兼容性预检
 // ===========================================================================

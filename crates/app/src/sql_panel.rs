@@ -8,7 +8,7 @@
 //     `view.update` 会重入借用；`window.open_dialog` 不借实体，所以对话框由宿主直接开。
 
 use editor_model::sql_panel::SqlPanelState;
-use editor_services::sql::{lineage, resources};
+use editor_services::sql::{lineage, plan, resources};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -30,6 +30,21 @@ pub fn open_lineage(
     dialect: Option<&str>,
 ) {
     let state = lineage::lineage_panel(text, offset, resolve_dialect(dialect));
+    show(window, cx, state);
+}
+
+/// 打开「解释计划」对话框（`offset` 是光标字符偏移：只看光标所在那条语句）
+///
+/// 与「执行计划」分工：这里**不执行 SQL、不发 EXPLAIN**，展示的是本地逻辑算子图
+/// （sqlglot `planner::plan`），所以未连库的只读 SQL 也能看。
+pub fn open_explain(
+    window: &mut Window,
+    cx: &mut App,
+    text: &str,
+    offset: usize,
+    dialect: Option<&str>,
+) {
+    let state = plan::plan_panel(text, offset, resolve_dialect(dialect));
     show(window, cx, state);
 }
 

@@ -147,6 +147,41 @@ fn plan_rejects_ddl() {
     );
 }
 
+/// 面板要画树，光有 mermaid 不够：结构必须能被读出来，且依赖永远指向更早的算子
+#[test]
+fn a_plan_graph_exposes_steps_and_backward_dependencies() {
+    let graph = plan_graph("SELECT a, SUM(b) AS s FROM t WHERE a > 1 GROUP BY a ORDER BY s DESC", SqlDialect::Ansi)
+        .expect("计划应可算");
+    assert!(graph.steps.len() >= 3, "至少 Scan / Aggregate / Sort：{graph:?}");
+    assert_eq!(
+        graph.root,
+        graph.steps.len() - 1,
+        "根算子就是拓扑序最后一个"
+    );
+    for step in &graph.steps {
+        assert_eq!(step.id, graph.steps.iter().position(|s| s.id == step.id).unwrap());
+        assert!(!step.kind.is_empty(), "算子类型不能空");
+        for dep in &step.dependencies {
+            assert!(*dep < step.id, "依赖只能指向更早的算子：{step:?}");
+        }
+    }
+    // Scan 的标签带表名，且谓词下推后会标出来
+    let scan = graph
+        .steps
+        .iter()
+        .find(|step| step.kind == "Scan")
+        .expect("聚合查询里应有一个 Scan");
+    assert!(scan.label.contains('t'), "标签要带表名：{}", scan.label);
+    assert!(!graph.mermaid.is_empty(), "mermaid 与结构同源，不能空");
+}
+
+#[test]
+fn a_plan_graph_rejects_ddl_too() {
+    let error = plan_graph("CREATE TABLE t (id INT)", SqlDialect::Ansi)
+        .expect_err("DDL 没有算子图");
+    assert!(!error.is_empty(), "错误信息要能贴给用户看");
+}
+
 #[test]
 fn time_format_converts_between_dialects() {
     let converted = translate_time_format("%Y-%m-%d", SqlDialect::Mysql, SqlDialect::Postgres);

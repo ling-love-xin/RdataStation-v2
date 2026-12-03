@@ -473,6 +473,19 @@ const SHOW_RESOURCES: CommandSpec = CommandSpec {
     places: TOOLBAR_AND_MENU,
 };
 
+/// 解释计划：**本地**逻辑算子图（sqlglot `planner::plan`），不执行 SQL、不发 EXPLAIN
+///
+/// 与 [`EXPLAIN_PLAN`] 的分工：那个是「执行计划」——按绑定连接拼 `EXPLAIN` 前缀发到源库，
+/// 计划落在结果集里；这个是「解释计划」——纯解析，任何方言（含没连库的只读 SQL）都能看。
+/// 两条命令都留在工具栏，因为回答的是两个不同问题：「数据库打算怎么跑」与「这句被拆成哪些算子」。
+const SHOW_PLAN: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.plan"),
+    title: "解释计划",
+    when: sql_doc,
+    action: ActionRef::new("sql.explain"),
+    places: TOOLBAR_AND_MENU,
+};
+
 const TRANSLATE: CommandSpec = CommandSpec {
     id: CommandId::new("editor.translate"),
     title: "转译",
@@ -525,6 +538,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     TOGGLE_LSP,
     SHOW_LINEAGE,
     SHOW_RESOURCES,
+    SHOW_PLAN,
     TRANSLATE,
     TX_AUTO_COMMIT,
 ];

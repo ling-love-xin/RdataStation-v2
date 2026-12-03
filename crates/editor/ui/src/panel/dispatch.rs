@@ -82,6 +82,7 @@ pub const HANDLED: &[&str] = &[
     "result.export",
     "sql.lineage",
     "sql.resources",
+    "sql.explain",
     "sql.translate",
     "sql.tx",
     "lsp.toggle",

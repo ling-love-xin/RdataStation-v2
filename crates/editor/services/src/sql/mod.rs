@@ -11,6 +11,8 @@
 // `hint` 回答"悬停该补哪一行来源、光标这句能不能下推断言"（`scope_report` / `pushdown_sql` 的唯一消费点）。
 // `resources` / `lineage` 回答"这条语句用到哪些表与列、光标这列从哪来"（`table_paths` / `cte_names` /
 // `scope_report` / `lineage_of_column` 的静态消费点；不需要连接与目录）。
+// `plan` 回答"这句会被拆成哪些算子"（上游 `planner::plan` 的静态消费点；**不是**源库 EXPLAIN，
+// 想看数据库自己的计划走执行通道的「执行计划」）。
 // `translate` 回答"把这篇 SQL 换成目标方言后长什么样、哪几条翻不了"（`transpile_with_report` 的唯一消费点；
 // 只产出预览态，替换正文与撤销由宿主落）。
 // 依赖方向：本目录只依赖 `editor_model` 与引擎 / 外部能力 crate，不碰 GPUI、不碰 runtime。
@@ -24,6 +26,7 @@ pub mod format;
 pub mod hint;
 pub mod lineage;
 pub mod metadata;
+pub mod plan;
 pub mod resources;
 pub mod rewrite;
 pub mod scope;

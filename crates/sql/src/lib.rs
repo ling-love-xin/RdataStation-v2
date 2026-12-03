@@ -46,11 +46,11 @@ mod transpiler;
 
 pub use analysis::{
     AnalysisPrefs, ChangeSummary, ColumnEdge, ColumnLineage, ColumnNode, ColumnNodeKind,
-    LineageDiagram, LineageStep, PlanSummary, ScopeReport, ScopeSource, TableCatalog, TypedColumn,
-    TypedTable, column_lineage, column_lineage_with, column_types, column_types_with,
-    data_type_label, diff_summaries, lineage_diagram, lineage_diagram_with, lineage_of_column,
-    normalize_type_name, optimize_sql, plan_summary, prefs, pushdown_sql, scope_report, set_prefs,
-    translate_time_format, unsupported_for_target,
+    LineageDiagram, LineageStep, PlanGraph, PlanStep, PlanSummary, ScopeReport, ScopeSource,
+    TableCatalog, TypedColumn, TypedTable, column_lineage, column_lineage_with, column_types,
+    column_types_with, data_type_label, diff_summaries, lineage_diagram, lineage_diagram_with,
+    lineage_of_column, normalize_type_name, optimize_sql, plan_graph, plan_summary, prefs,
+    pushdown_sql, scope_report, set_prefs, translate_time_format, unsupported_for_target,
 };
 pub use bind::{param_names, substitute_params};
 pub use builder::QualifiedTable;

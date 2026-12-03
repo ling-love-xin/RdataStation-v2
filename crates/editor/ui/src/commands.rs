@@ -81,6 +81,8 @@ doc_action!(ToggleLsp => "lsp.toggle");
 doc_action!(ShowLineage => "sql.lineage");
 // SQL 资源预览（语句引用的表 / CTE / 列；静态分析，对话框由宿主开）
 doc_action!(ShowResources => "sql.resources");
+// 解释计划（本地逻辑算子图；静态分析，不是源库 EXPLAIN，对话框由宿主开）
+doc_action!(ShowPlan => "sql.explain");
 // 方言转译（预览窗由宿主开：选目标方言 → 只读预览 → 确认后整篇替换，一个 undo）
 doc_action!(TranslateSql => "sql.translate");
 // 事务开关（刀 9）：不在事务里就 BEGIN，在就 COMMIT；落点在 `app::editor_gateway::Entry`
@@ -117,6 +119,7 @@ pub const ALL: &[&str] = &[
     ToggleLsp::TAG,
     ShowLineage::TAG,
     ShowResources::TAG,
+    ShowPlan::TAG,
     TranslateSql::TAG,
     TxAutoCommit::TAG,
 ];

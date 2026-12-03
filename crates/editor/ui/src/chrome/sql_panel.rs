@@ -16,7 +16,7 @@ use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::*;
 
-use super::sql_lineage_graph;
+use super::{sql_lineage_graph, sql_plan_tree};
 
 /// 面板主体（对话框 `child(...)` 直接用）
 pub fn body(state: &SqlPanelState, cx: &App) -> AnyElement {
@@ -38,6 +38,9 @@ pub fn body(state: &SqlPanelState, cx: &App) -> AnyElement {
         let metrics = sql_lineage_graph::Metrics::for_theme(cx);
         let layout = sql_lineage_graph::layout(graph, &metrics);
         content = content.child(sql_lineage_graph::render(graph, &layout, cx));
+    } else if let Some(plan) = state.plan.as_ref().filter(|plan| !plan.is_empty()) {
+        // 计划是 DAG：对话框宽度里缩进比连线好读，要图就复制页脚那颗按钮给的 mermaid
+        content = content.child(sql_plan_tree::render(plan, cx));
     } else if !state.rows.is_empty() {
         // 一行一列：资源清单行数常到十几条，横排三列会把长表名截断
         let mut list = DescriptionList::new().columns(1).bordered(true);
@@ -98,6 +101,10 @@ fn footnote(kind: SqlPanelKind) -> Option<&'static str> {
         SqlPanelKind::Lineage => Some("静态分析 · 纯表达式列无需目录；穿透基表列需要会话目录"),
         // 资源清单就是语句里写到的那些名字，没有需要交代的前提
         SqlPanelKind::Resources => None,
+        // 最容易被当成"数据库的真实计划"的一档：必须当场说清它是什么
+        SqlPanelKind::Explain => {
+            Some("静态分析 · 这是本地逻辑算子图，不是源库 EXPLAIN；要数据库自己的计划请用「执行计划」")
+        }
     }
 }
 
@@ -121,5 +128,12 @@ mod tests {
     fn only_the_lineage_panel_carries_the_static_analysis_footnote() {
         assert!(super::footnote(SqlPanelKind::Lineage).is_some());
         assert!(super::footnote(SqlPanelKind::Resources).is_none());
+    }
+
+    /// 解释计划最容易被误读成源库计划，脚注必须点明
+    #[test]
+    fn the_plan_footnote_says_it_is_not_a_source_explain() {
+        let note = super::footnote(SqlPanelKind::Explain).expect("计划面板要有脚注");
+        assert!(note.contains("不是源库"), "口径要写在界面上：{note}");
     }
 }
