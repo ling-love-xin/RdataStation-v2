@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use editor_model::sql_panel::{LineageCanvasView, LineageCardView};
+use editor_model::sql_panel::{ChainStepView, ColumnChainView, LineageCanvasView, LineageCardView};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -48,6 +48,8 @@ pub const ZOOM_MAX: f32 = 2.0;
 /// 虚线节奏（px）：6 画 4 空，与列血缘图同口径
 const DASH_ON: f32 = 6.0;
 const DASH_OFF: f32 = 4.0;
+/// 字段级虚线比表级实线粗半档：同样的图里它要"跳出来"又不抢卡片的边框
+const FIELD_EDGE_WIDTH: Pixels = px(2.0);
 
 /// 拖动一张卡片的 payload：窗口侧按它记这张卡的手工偏移
 ///
@@ -557,40 +559,39 @@ fn depths(canvas: &LineageCanvasView) -> Vec<usize> {
 
 /// 画一张画板
 ///
+/// 两种线型（用户裁决，2026-12-04）：
+///   - **表级一律实线**：源表 / CTE / 虚拟「结果集」之间的边形状完全一致，"这不是一张真表"
+///     由卡片头的类别小字（不落库）+ 色条表达；早先用虚线区分结果集，整图看着像四处断链，已废。
+///   - **字段级一律虚线，且只在选中字段时才画**：选中某列后，把这一列上游的每一跳用虚线连起来
+///     （穿透 CTE），同时把表级实线降一档颜色（`muted_foreground` → `border`），主次分明；
+///     没选字段时一条虚线都不出现。
+///
 /// `picked` 是当前选中的 (卡片下标, 字段下标)：卡片展开时描那一行，卡片收起时高亮卡片头。
 pub fn render(
     board: &LineageCanvasView,
     layout: &Layout,
     open: &HashSet<usize>,
     picked: Option<(usize, usize)>,
+    chain: Option<&ColumnChainView>,
     cx: &App,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
     on_pick: impl Fn(usize, usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let edge_color = cx.theme().colors.muted_foreground;
-    // 虚拟结果集（不落库）的边画虚线，与「表级图」同一口径：形状先说明「这不是一张表」
-    let dashed: Vec<bool> = board
-        .edges
-        .iter()
-        .map(|edge| {
-            board
-                .cards
-                .get(edge.from)
-                .map(|card| card.result_set)
-                .unwrap_or(false)
-                || board
-                    .cards
-                    .get(edge.to)
-                    .map(|card| card.result_set)
-                    .unwrap_or(false)
-        })
-        .collect();
-    let segments: Vec<(Vec<(f32, f32)>, bool)> = layout
-        .edges
-        .iter()
-        .zip(dashed.iter())
-        .map(|(points, dashed)| (points.clone(), *dashed))
-        .collect();
+    let theme = cx.theme();
+    let picked_active = picked.is_some();
+    // 选中字段时表线退一档（`border` 比 `muted_foreground` 更弱），虚线才是主角
+    let table_color = if picked_active {
+        theme.colors.border
+    } else {
+        theme.colors.muted_foreground
+    };
+    let chain_color = theme.colors.primary;
+
+    let table_edges: Vec<Vec<(f32, f32)>> = layout.edges.clone();
+    let field_edges: Vec<Vec<(f32, f32)>> = match (chain, picked_active) {
+        (Some(chain), true) => field_chain_segments(chain, board, layout, open),
+        _ => Vec::new(),
+    };
 
     let lines = canvas(
         move |_bounds, _window, _cx| {},
@@ -598,22 +599,24 @@ pub fn render(
             // `paint_path` 吃窗口坐标；布局是画布局部坐标，必须补 bounds 原点
             let dx = f32::from(bounds.origin.x);
             let dy = f32::from(bounds.origin.y);
-            for (points, dashed) in &segments {
-                let strokes: Vec<Vec<(f32, f32)>> = if *dashed {
-                    dash_polyline(points, DASH_ON, DASH_OFF)
-                        .into_iter()
-                        .map(|(start, end)| vec![start, end])
-                        .collect()
-                } else {
-                    vec![points.clone()]
-                };
-                for stroke in &strokes {
-                    if let Some(path) = polyline(stroke, dx, dy, LINEAGE_EDGE_WIDTH) {
-                        window.paint_path(path, edge_color);
-                    }
+            // 表级实线在下
+            for points in &table_edges {
+                if let Some(path) = polyline(points, dx, dy, LINEAGE_EDGE_WIDTH) {
+                    window.paint_path(path, table_color);
                 }
                 if let Some(head) = arrowhead(points, dx, dy, LINEAGE_EDGE_WIDTH) {
-                    window.paint_path(head, edge_color);
+                    window.paint_path(head, table_color);
+                }
+            }
+            // 字段级虚线在上（只在选中列时才有）
+            for points in &field_edges {
+                for (start, end) in dash_polyline(points, DASH_ON, DASH_OFF) {
+                    if let Some(path) = polyline(&[start, end], dx, dy, FIELD_EDGE_WIDTH) {
+                        window.paint_path(path, chain_color);
+                    }
+                }
+                if let Some(head) = arrowhead(points, dx, dy, FIELD_EDGE_WIDTH) {
+                    window.paint_path(head, chain_color);
                 }
             }
         },
@@ -646,6 +649,155 @@ pub fn render(
     }
 
     content.into_any_element()
+}
+
+/// 字段级链条的折线：把「当前列」上下游的每一跳折成一条线（只在选中字段时才算）
+///
+/// 节点落到哪个锚点靠 `card` 名字 + 字段名解析：卡片展开且对得上字段行 → 行中心；
+/// 卡片收起 / 对不上（表达式节、`SELECT *` 没列）→ 卡片头中心（与"高亮表名"同一口径）。
+fn field_chain_segments(
+    chain: &ColumnChainView,
+    board: &LineageCanvasView,
+    layout: &Layout,
+    open: &HashSet<usize>,
+) -> Vec<Vec<(f32, f32)>> {
+    let gap = column_gap(layout);
+    let top = layout
+        .cards
+        .iter()
+        .map(|card| card.y)
+        .fold(f32::INFINITY, f32::min)
+        - gap / 2.0;
+    let mut out = Vec::new();
+    collect_links(&chain.root, board, layout, open, gap, top, &mut out);
+    out
+}
+
+fn collect_links(
+    step: &ChainStepView,
+    board: &LineageCanvasView,
+    layout: &Layout,
+    open: &HashSet<usize>,
+    gap: f32,
+    top: f32,
+    out: &mut Vec<Vec<(f32, f32)>>,
+) {
+    let parent = anchor_of(step, board, layout, open);
+    for child in &step.children {
+        if let (Some(parent), Some(child)) = (parent, anchor_of(child, board, layout, open)) {
+            // 同一张卡里的上下两跳不画：线会压在卡身上，反而看不清
+            if parent.card != child.card {
+                out.push(link(child, parent, gap, top));
+            }
+        }
+        collect_links(child, board, layout, open, gap, top, out);
+    }
+}
+
+/// 一跳的锚点：哪张卡、行中心 y、左右缘 x、层号
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Anchor {
+    card: usize,
+    y: f32,
+    left: f32,
+    right: f32,
+    depth: usize,
+}
+
+fn anchor_of(
+    step: &ChainStepView,
+    board: &LineageCanvasView,
+    layout: &Layout,
+    open: &HashSet<usize>,
+) -> Option<Anchor> {
+    let name = step.card.as_deref()?;
+    let card = board
+        .cards
+        .iter()
+        .position(|card| card.name == name)?;
+    let card_box = layout.cards.get(card)?;
+    let header_y = card_box.y + card_box.header / 2.0;
+    let y = if open.contains(&card) {
+        row_of(&board.cards[card], card_box, step)
+            .map(|row| card_box.y + row.y + row.height / 2.0)
+            .unwrap_or(header_y)
+    } else {
+        header_y
+    };
+    Some(Anchor {
+        card,
+        y,
+        left: card_box.x,
+        right: card_box.x + card_box.width,
+        depth: card_box.depth,
+    })
+}
+
+/// 这一跳对得上卡片里的哪一行：先按字段名，再按表达式原文（`CASE …` / `SUM(…) OVER …` 这类节）
+fn row_of(card: &LineageCardView, card_box: &CardBox, step: &ChainStepView) -> Option<FieldBox> {
+    // 展开的空卡只有一行说明，没有字段行可对
+    if card_box.fields.len() != card.fields.len() {
+        return None;
+    }
+    if let Some(index) = card.fields.iter().position(|field| field.name == step.label) {
+        return card_box.fields.get(index).copied();
+    }
+    let expression = step.expression.as_deref()?;
+    let index = card
+        .fields
+        .iter()
+        .position(|field| field.expression == expression)?;
+    card_box.fields.get(index).copied()
+}
+
+/// 两跳之间的折线：相邻列走列间空隙的 S 形；跨列走卡片上方走廊（不从卡身上穿过去）
+fn link(child: Anchor, parent: Anchor, gap: f32, top: f32) -> Vec<(f32, f32)> {
+    if parent.depth == child.depth + 1 {
+        if (child.y - parent.y).abs() < 0.25 {
+            return vec![(child.right, child.y), (parent.left, parent.y)];
+        }
+        let mid = (child.right + parent.left) / 2.0;
+        return vec![
+            (child.right, child.y),
+            (mid, child.y),
+            (mid, parent.y),
+            (parent.left, parent.y),
+        ];
+    }
+    // 跨列：出右缘进空隙 → 上行到走廊 → 横穿 → 目标列左侧空隙下行 → 进目标左缘
+    let out_x = child.right + gap / 2.0;
+    let in_x = parent.left - gap / 2.0;
+    vec![
+        (child.right, child.y),
+        (out_x, child.y),
+        (out_x, top),
+        (in_x, top),
+        (in_x, parent.y),
+        (parent.left, parent.y),
+    ]
+}
+
+/// 列间空隙宽度（相邻两层卡片的 x 差推出；只有一列时给个 rem 级兜底）
+fn column_gap(layout: &Layout) -> f32 {
+    let mut spans: HashMap<usize, (f32, f32)> = HashMap::new();
+    for card in &layout.cards {
+        let span = spans
+            .entry(card.depth)
+            .or_insert((f32::INFINITY, f32::NEG_INFINITY));
+        span.0 = span.0.min(card.x);
+        span.1 = span.1.max(card.x + card.width);
+    }
+    let mut depths: Vec<usize> = spans.keys().copied().collect();
+    depths.sort_unstable();
+    for pair in depths.windows(2) {
+        let (_, prev_right) = spans[&pair[0]];
+        let (next_left, _) = spans[&pair[1]];
+        let gap = next_left - prev_right;
+        if gap > 0.0 {
+            return gap;
+        }
+    }
+    14.0
 }
 
 /// 一张表卡片：头（类别色条 + 表名 + 类别小字 + 字段数）+ 展开后的字段行
@@ -842,9 +994,10 @@ fn render_card(
 
 #[cfg(test)]
 mod tests {
-    use super::{CardKind, Layout, Metrics, layout};
+    use super::{CardKind, Layout, Metrics, field_chain_segments, layout};
     use editor_model::sql_panel::{
-        LineageCanvasView, LineageCardView, LineageFieldView, TableEdgeView,
+        ChainStepView, ColumnChainView, LineageCanvasView, LineageCardView, LineageFieldView,
+        TableEdgeView,
     };
     use std::collections::HashSet;
 
@@ -1099,5 +1252,130 @@ mod tests {
         assert_eq!(CardKind::of(&cte), CardKind::Cte);
         assert_eq!(CardKind::of(&result), CardKind::Result);
         assert_eq!(CardKind::Result.label(), "不落库");
+    }
+
+    /// 链条树的一节（测试用最小构造）
+    fn step(label: &str, card: &str, children: Vec<ChainStepView>) -> ChainStepView {
+        ChainStepView {
+            label: label.to_string(),
+            card: Some(card.to_string()),
+            note: None,
+            expression: None,
+            stop: None,
+            children,
+        }
+    }
+
+    /// 表卡片 + 末端结果集卡片，一条边
+    fn two_card_board() -> LineageCanvasView {
+        let mut target = card("结果集", 1);
+        target.result_set = true;
+        LineageCanvasView {
+            cards: vec![card("sales", 2), target],
+            edges: vec![TableEdgeView {
+                from: 0,
+                to: 1,
+                written: false,
+            }],
+            target: 1,
+        }
+    }
+
+    /// 选中字段后：虚线从源卡片的**字段行中心**出发，落到结果集**字段行中心**
+    #[test]
+    fn a_field_chain_links_the_two_row_centers() {
+        let board = two_card_board();
+        let metrics = Metrics::base();
+        let open: HashSet<usize> = [0, 1].into_iter().collect();
+        let layout = layout(&board, &open, &metrics);
+        let chain = ColumnChainView {
+            column: "c0".to_string(),
+            root: step("c0", "结果集", vec![step("c0", "sales", Vec::new())]),
+            hops: 1,
+            notes: Vec::new(),
+        };
+
+        let segments = field_chain_segments(&chain, &board, &layout, &open);
+        assert_eq!(segments.len(), 1, "一跳一条线");
+        let line = &segments[0];
+        let source = &layout.cards[0];
+        let target = &layout.cards[1];
+        let source_y = source.y + source.header + source.fields[0].height / 2.0;
+        let target_y = target.y + target.header + target.fields[0].height / 2.0;
+        assert!((line[0].0 - (source.x + source.width)).abs() < 0.01);
+        assert!((line[0].1 - source_y).abs() < 0.01);
+        let last = line.last().unwrap();
+        assert!((last.0 - target.x).abs() < 0.01);
+        assert!((last.1 - target_y).abs() < 0.01);
+    }
+
+    /// 卡片收起时对不上字段行：虚线退回**卡片头中心**（与"高亮表名"同一口径）
+    #[test]
+    fn a_collapsed_card_anchors_the_field_line_at_its_header() {
+        let board = two_card_board();
+        let metrics = Metrics::base();
+        let closed: HashSet<usize> = HashSet::new();
+        let layout = layout(&board, &closed, &metrics);
+        let chain = ColumnChainView {
+            column: "c0".to_string(),
+            root: step("c0", "结果集", vec![step("c0", "sales", Vec::new())]),
+            hops: 1,
+            notes: Vec::new(),
+        };
+
+        let segments = field_chain_segments(&chain, &board, &layout, &closed);
+        assert_eq!(segments.len(), 1);
+        let line = &segments[0];
+        let source_y = layout.cards[0].y + layout.cards[0].header / 2.0;
+        let target_y = layout.cards[1].y + layout.cards[1].header / 2.0;
+        assert!((line[0].1 - source_y).abs() < 0.01);
+        assert!((line.last().unwrap().1 - target_y).abs() < 0.01);
+    }
+
+    /// 跨列的一跳（中间隔着别的卡片）走卡片上方走廊：横段在所有卡片之上
+    #[test]
+    fn a_skipping_field_hop_travels_above_every_card() {
+        let mut middle = card("c2", 1);
+        middle.cte = true;
+        let mut target = card("结果集", 1);
+        target.result_set = true;
+        let board = LineageCanvasView {
+            cards: vec![card("c1", 1), middle, target],
+            edges: vec![
+                TableEdgeView {
+                    from: 0,
+                    to: 1,
+                    written: false,
+                },
+                TableEdgeView {
+                    from: 1,
+                    to: 2,
+                    written: false,
+                },
+                // c1 的列直接进了结果集，中间跳过 c2 那一列
+                TableEdgeView {
+                    from: 0,
+                    to: 2,
+                    written: false,
+                },
+            ],
+            target: 2,
+        };
+        let metrics = Metrics::base();
+        let open: HashSet<usize> = [0, 1, 2].into_iter().collect();
+        let layout = layout(&board, &open, &metrics);
+        let chain = ColumnChainView {
+            column: "c0".to_string(),
+            root: step("c0", "结果集", vec![step("c0", "c1", Vec::new())]),
+            hops: 1,
+            notes: Vec::new(),
+        };
+
+        let segments = field_chain_segments(&chain, &board, &layout, &open);
+        assert_eq!(segments.len(), 1);
+        let line = &segments[0];
+        assert_eq!(line.len(), 6, "跨列是 6 个折点：{line:?}");
+        let top = layout.cards.iter().map(|c| c.y).fold(f32::MAX, f32::min);
+        assert!(line[2].1 < top, "走廊在最高卡片之上：{} < {top}", line[2].1);
     }
 }

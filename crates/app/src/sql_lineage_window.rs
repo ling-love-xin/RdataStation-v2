@@ -503,6 +503,8 @@ impl Render for LineageWindow {
                 &layout,
                 &self.open,
                 self.picked,
+                // 选中字段时才有虚线：这一列的上游每一跳（穿透 CTE）
+                self.chain.as_deref(),
                 cx,
                 on_toggle,
                 on_pick,
