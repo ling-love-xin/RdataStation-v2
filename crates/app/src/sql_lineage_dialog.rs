@@ -41,9 +41,13 @@ pub fn open_lineage(
 ) {
     let viewport = window.viewport_size();
     let dialog = LineageDialog::new(text, selection, dialect, catalog, viewport, cx);
+    // 宽度在**开窗时**定死：`Dialog` 的 surface 是 `props.width` 定的固定宽（默认 448），
+    // 子实体的 `cx.notify()` 不会重跑 builder（`root::dialog_layer` 只跟 WindowState 走），
+    // 所以只能在这里一次算够——算不够的结果就是画板右侧被裁。
+    let width = px(dialog.window_width);
     let entity = cx.new(|_cx| dialog);
     window.open_dialog(cx, move |dialog, _window, _cx| {
-        dialog.title("血缘").child(entity.clone())
+        dialog.title("血缘").w(width).child(entity.clone())
     });
 }
 
@@ -54,16 +58,13 @@ const STAGE_MIN_HEIGHT: f32 = 240.0;
 /// 拖拽中的起始状态（`on_drag` 的 payload 拿不到按下点的坐标，就记在实体上）
 #[derive(Clone, Copy)]
 struct DragFrom {
-    axis: Axis,
-    /// 按下时的指针位置
-    x: f32,
+    /// 按下时的指针纵坐标
     y: f32,
-    /// 按下时的画板宽高
-    width: f32,
+    /// 按下时的画板高度
     height: f32,
 }
 
-/// 拖拽 payload：只用来区分「这是画板尺寸的拖拽」
+/// 拖拽 payload：只用来区分「这是画板高度的拖拽」
 #[derive(Clone, Copy)]
 struct StageResize;
 
@@ -95,10 +96,11 @@ struct LineageDialog {
     chain_shown: bool,
     /// 链条树里被折起的节点（键 = 路径）
     folded: HashSet<String>,
-    /// 画板视口（px）：弹窗宽度跟着它走，右侧手柄改它
-    stage_width: f32,
+    /// 弹窗内容宽度（px）：开窗时按画板算一次，`Dialog` 的 surface 就按它定宽
+    window_width: f32,
+    /// 画板视口高度（px）：底部手柄 / 「适应高度」改它，宽度跟弹窗走
     stage_height: f32,
-    /// 正在拖边缘
+    /// 正在拖底边
     drag: Option<DragFrom>,
     state: SqlPanelState,
     canvas: Option<Rc<LineageCanvasView>>,
@@ -124,7 +126,7 @@ impl LineageDialog {
             chain: None,
             chain_shown: false,
             folded: HashSet::new(),
-            stage_width: STAGE_MIN_WIDTH,
+            window_width: STAGE_MIN_WIDTH,
             stage_height: STAGE_MIN_HEIGHT,
             drag: None,
             state: SqlPanelState::new(SqlPanelKind::Lineage, ""),
@@ -135,18 +137,20 @@ impl LineageDialog {
         if let Some(canvas) = &dialog.canvas {
             dialog.open.insert(canvas.target);
         }
-        // 初始尺寸：够放整张画板（不再默认裁掉右边几列），但不超过窗口
+        // 初始尺寸：够放整张画板（不再默认裁掉右边几列），窗口装不下就退到窗口宽 × 滚动
         let metrics = sql_lineage_cards::Metrics::for_theme(cx);
         let layout = dialog
             .canvas
             .as_ref()
             .map(|canvas| sql_lineage_cards::layout(canvas, &dialog.open, &metrics));
-        let (width, height) = layout.map_or((STAGE_MIN_WIDTH, STAGE_MIN_HEIGHT), |layout| {
-            (layout.width, layout.height)
-        });
+        let (board_width, board_height) =
+            layout.map_or((STAGE_MIN_WIDTH, STAGE_MIN_HEIGHT), |layout| {
+                (layout.width, layout.height)
+            });
         let (max_width, max_height) = stage_limits(viewport);
-        dialog.stage_width = width.clamp(STAGE_MIN_WIDTH, max_width.max(STAGE_MIN_WIDTH));
-        dialog.stage_height = height.clamp(STAGE_MIN_HEIGHT, max_height.max(STAGE_MIN_HEIGHT));
+        // 弹窗内容要装下画板 + 左右各 16px 的 dialog padding
+        dialog.window_width = (board_width + 48.0).clamp(STAGE_MIN_WIDTH, max_width);
+        dialog.stage_height = board_height.clamp(STAGE_MIN_HEIGHT, max_height);
         dialog
     }
 
@@ -213,9 +217,8 @@ impl LineageDialog {
         self.picked = Some((card, field));
         self.folded.clear();
         self.chain = self.compute_chain(&name);
-        if self.chain.is_some() {
-            self.chain_shown = true;
-        }
+        // 面板一律打开：没有链条也要说明「为什么没有」，静默不响应等于点了没用
+        self.chain_shown = true;
     }
 
     fn compute_chain(&self, column: &str) -> Option<Rc<ColumnChainView>> {
@@ -245,32 +248,21 @@ impl LineageDialog {
         }
     }
 
-    /// 拖边缘：宽度是「居中弹窗」的两倍跟手（左右同时外扩），高度一比一
+    /// 拖底边：只改画板高度（宽度由弹窗给定，画板更宽就出横向滚动条）
     fn resize_stage(&mut self, from: DragFrom, position: Point<Pixels>, viewport: Size<Pixels>) {
-        let (max_width, max_height) = stage_limits(viewport);
-        match from.axis {
-            Axis::Horizontal => {
-                let delta = (f32::from(position.x) - from.x) * 2.0;
-                self.stage_width = (from.width + delta).clamp(STAGE_MIN_WIDTH, max_width);
-            }
-            Axis::Vertical => {
-                let delta = f32::from(position.y) - from.y;
-                self.stage_height = (from.height + delta).clamp(STAGE_MIN_HEIGHT, max_height);
-            }
-        }
+        let (_, max_height) = stage_limits(viewport);
+        let delta = f32::from(position.y) - from.y;
+        self.stage_height = (from.height + delta).clamp(STAGE_MIN_HEIGHT, max_height);
     }
 
-    /// 一键按内容收/放画板（展开状态变了以后不用再手拖）
+    /// 一键按内容收/放画板高度（展开状态变了以后不用再手拖）
     fn fit_stage(&mut self, viewport: Size<Pixels>, cx: &App) {
         let Some(canvas) = self.canvas.clone() else {
             return;
         };
         let metrics = sql_lineage_cards::Metrics::for_theme(cx);
         let layout = sql_lineage_cards::layout(&canvas, &self.open, &metrics);
-        let (max_width, max_height) = stage_limits(viewport);
-        self.stage_width = layout
-            .width
-            .clamp(STAGE_MIN_WIDTH, max_width.max(STAGE_MIN_WIDTH));
+        let (_, max_height) = stage_limits(viewport);
         self.stage_height = layout
             .height
             .clamp(STAGE_MIN_HEIGHT, max_height.max(STAGE_MIN_HEIGHT));
@@ -279,7 +271,7 @@ impl LineageDialog {
 
 /// 画板视口的上限：窗口再大也要给标题 / 摘要 / 工具条 / footer 留位
 fn stage_limits(viewport: Size<Pixels>) -> (f32, f32) {
-    let width = f32::from(viewport.width) - 160.0;
+    let width = f32::from(viewport.width) - 96.0;
     let height = f32::from(viewport.height) - 320.0;
     (width, height)
 }
@@ -292,9 +284,8 @@ impl Render for LineageDialog {
 
         let mut content = div()
             .v_flex()
-            // 宽度由画板视口决定：弹窗宽度跟着内容走（内含 min-content，能撑开 surface）
-            .w(px(self.stage_width))
-            .min_w(px(self.stage_width))
+            // 宽度跟弹窗走（弹窗宽度开窗时已按画板算够）；画板比它宽就出横向滚动条
+            .w_full()
             .gap_2()
             .child(
                 div()
@@ -364,7 +355,7 @@ impl Render for LineageDialog {
                 Button::new("lineage-fit")
                     .with_variant(ButtonVariant::Secondary)
                     .small()
-                    .label("适应画板")
+                    .label("适应高度")
                     .on_click(cx.listener(|this, _, window, cx| {
                         let viewport = window.viewport_size();
                         this.fit_stage(viewport, cx);
@@ -408,25 +399,8 @@ impl Render for LineageDialog {
                 on_pick,
             );
 
-            // 画板视口：高度由拖拽决定，内容超出就双轴滚动（图不设上限，靠滚动看）
-            let right_handle = resize_handle::<StageResize, DragGhost>(
-                "lineage-stage-width",
-                Axis::Horizontal,
-            )
-            .inside(HandleEdge::Trailing)
-            .on_drag(StageResize, |_, _, _, cx| cx.new(|_| DragGhost))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this: &mut Self, event: &MouseDownEvent, _window, _cx| {
-                    this.drag = Some(DragFrom {
-                        axis: Axis::Horizontal,
-                        x: f32::from(event.position.x),
-                        y: f32::from(event.position.y),
-                        width: this.stage_width,
-                        height: this.stage_height,
-                    });
-                }),
-            );
+            // 画板视口：高度由底边拖拽 / 「适应高度」决定；宽高任一超出都出滚动条
+            // （图不设上限，几百个字段就靠双轴滚动看，不裁）
             let bottom_handle =
                 resize_handle::<StageResize, DragGhost>("lineage-stage-height", Axis::Vertical)
                     .inside(HandleEdge::Trailing)
@@ -435,10 +409,7 @@ impl Render for LineageDialog {
                         MouseButton::Left,
                         cx.listener(|this: &mut Self, event: &MouseDownEvent, _window, _cx| {
                             this.drag = Some(DragFrom {
-                                axis: Axis::Vertical,
-                                x: f32::from(event.position.x),
                                 y: f32::from(event.position.y),
-                                width: this.stage_width,
                                 height: this.stage_height,
                             });
                         }),
@@ -460,27 +431,24 @@ impl Render for LineageDialog {
                     }),
                 )
                 .child(div().size_full().overflow_scrollbar().child(board))
-                .child(right_handle)
                 .child(bottom_handle);
 
             // 链条浮层：贴画板右上、可关；不参与画板布局，所以不会挪动卡片坐标
+            // 没有链条（还没点字段）也要摆出来说明一句——否则「链条面板」点了像没反应
             if self.chain_shown {
-                if let Some(chain) = self.chain.clone() {
-                    let panel_width = (self.stage_width * 0.42).clamp(280.0, 460.0);
-                    let panel_height = (self.stage_height - 16.0).max(160.0);
-                    stage = stage.child(chain_panel(
-                        &chain,
-                        &self.folded,
-                        &mono,
-                        colors.list,
-                        colors.border,
-                        muted,
-                        colors.foreground,
-                        panel_width,
-                        panel_height,
-                        cx,
-                    ));
-                }
+                let panel_height = (self.stage_height - 16.0).max(160.0);
+                stage = stage.child(chain_panel(
+                    self.chain.clone(),
+                    &self.folded,
+                    &mono,
+                    colors.list,
+                    colors.border,
+                    muted,
+                    colors.foreground,
+                    self.picked.is_some(),
+                    panel_height,
+                    cx,
+                ));
             }
             content = content.child(stage);
         } else {
@@ -541,16 +509,19 @@ impl Render for LineageDialog {
 }
 
 /// 链条浮层：当前列 → 上游，树形（分支各占一行，不拍平）
+///
+/// `chain` 为 `None`（还没点字段）时也摆出壳子说明一句：面板按钮点了要有回应，
+/// 空着不出声等于「打不开」。
 #[allow(clippy::too_many_arguments)]
 fn chain_panel(
-    chain: &ColumnChainView,
+    chain: Option<Rc<ColumnChainView>>,
     folded: &HashSet<String>,
     mono: &SharedString,
     bg: gpui_kit::Hsla,
     border: gpui_kit::Hsla,
     muted: gpui_kit::Hsla,
     foreground: gpui_kit::Hsla,
-    width: f32,
+    picked: bool,
     height: f32,
     cx: &mut Context<LineageDialog>,
 ) -> AnyElement {
@@ -561,6 +532,45 @@ fn chain_panel(
     let on_fold: Rc<dyn Fn(String, &mut Window, &mut App)> =
         Rc::new(move |key, window, cx| on_fold(&key, window, cx));
     let theme = cx.theme().clone();
+
+    let mut panel = div()
+        .id("lineage-chain-panel")
+        .absolute()
+        .top_2()
+        .right_2()
+        .w(rems(20.0))
+        .max_h(px(height))
+        .overflow_y_scrollbar()
+        .v_flex()
+        .gap_1()
+        .p_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .shadow_lg();
+
+    let Some(chain) = chain else {
+        return panel
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(foreground)
+                    .child(SharedString::from("链条")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(SharedString::from(if picked {
+                        "这一列没有可追的上游（字面量 / 纯函数结果 / 目录里还缺这张表的列）"
+                    } else {
+                        "先点画板上的一个字段：这里显示它由哪些列算出来（穿透 CTE）"
+                    })),
+            )
+            .into_any_element();
+    };
+
     let mut tree = div().v_flex().w_full().gap_1();
     tree = tree.child(chain_node(
         &chain.root,
@@ -571,21 +581,7 @@ fn chain_panel(
         &theme,
     ));
 
-    let mut panel = div()
-        .absolute()
-        .top_2()
-        .right_2()
-        .w(px(width))
-        .max_h(px(height))
-        .overflow_y_scrollbar()
-        .v_flex()
-        .gap_1()
-        .p_2()
-        .rounded_sm()
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .shadow_lg()
+    panel = panel
         .child(
             div()
                 .h_flex()
