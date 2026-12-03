@@ -48,9 +48,18 @@ impl TablePath {
 /// 解析失败直接把解析器原话返回：预检的错误出口就在这里（执行期的错误留给执行）。
 pub fn table_paths(sql: &str, dialect: SqlDialect) -> Result<Vec<TablePath>, String> {
     let statement = parse(sql, to_inner_dialect(dialect)).map_err(|error| error.to_string())?;
+    Ok(tables_in(&statement))
+}
+
+/// 已解析语句 → 整棵树的表引用（`table_paths` 的解析后入口）
+///
+/// 表级血缘要同时拿到「读了哪些表」与「写到哪张表」，而目标在 `Statement` 的变体字段上、
+/// 不在遍历结果里（`INSERT` 的目标甚至被有意跳过）。所以把遍历本身交出去，让调用方
+/// 用同一份 AST 取两边，避免再解析一遍。
+pub(crate) fn tables_in(statement: &Statement) -> Vec<TablePath> {
     let mut out = Vec::new();
-    collect_statement(&statement, &[], &mut out, &mut |_| {});
-    Ok(out)
+    collect_statement(statement, &[], &mut out, &mut |_| {});
+    out
 }
 
 /// 抽出语句里声明的 CTE 名（小写、按出现顺序、去重）。
