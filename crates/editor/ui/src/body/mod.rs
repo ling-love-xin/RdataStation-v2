@@ -628,7 +628,11 @@ impl EditorBody {
 
     /// 换一批书签 gutter 记号（行号 **0 起**，与 `cursor_position` / `reveal` 同口径）
     ///
-    /// 每条是一段**空区间**——内核语义里的"行边界"标记，画在该行行首上方的 gutter 条带里。
+    /// 每条覆盖**整行**（行首到行尾），不是空区间：内核把空区间当"行边界"标记，只画一个
+    /// `条带宽 × 8px` 的圆点（`vendor/gpui-base` `element.rs::GUTTER_BOUNDARY_MARK_HEIGHT`），
+    /// 3px 宽的点落在行首几乎看不见 —— 打上书签像没打。整行区间走 `DecorationRows::Lines`
+    /// 分支，画成"整行高 × 条带宽"的竖条，与 DBeaver / VSCode 的书签槽同形。
+    /// 空行（含文末空行）也给一个非空区间，否则又退回边界点。
     /// 颜色由调用方给主题 Token（本层不造色）；行号越界时 `line_start_offset` 落到文末，
     /// 记号跟着停在那里，不 panic。
     pub fn set_bookmarks(&mut self, lines: &[usize], color: Hsla, cx: &mut Context<Self>) {
@@ -638,8 +642,11 @@ impl EditorBody {
             lines
                 .iter()
                 .map(|line| {
-                    let at = rope.line_start_offset(*line);
-                    at..at
+                    let start = rope.line_start_offset(*line);
+                    let end = rope.line_end_offset(*line);
+                    // 空行：撑到 1 字节；末行无内容时夹到文末（此时确实没有可画的行高）
+                    let end = if end > start { end } else { (start + 1).min(rope.len()) };
+                    start..end
                 })
                 .collect()
         };

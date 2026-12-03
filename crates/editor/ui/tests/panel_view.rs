@@ -731,8 +731,8 @@ fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut Te
     });
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).body().read(cx).gutter_marks(cx)),
-        vec![20..20],
-        "落说明后该行必须出现在 gutter"
+        vec![20..29],
+        "落说明后该行必须出现在 gutter（整行区间，画成竖条）"
     );
 
     // 清空说明 = 书签退化成纯行号标记（书签留着，说明没了）
@@ -830,7 +830,7 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
         cx.update(|_window, cx| view.read(cx).body().read(cx).gutter_marks(cx))
     };
 
-    // 1) 第 2 行打书签 → 记号落在该行行首的空区间
+    // 1) 第 2 行打书签 → 记号覆盖该行**整段**（行首到行尾），才会被内核画成竖条
     goto(&mut cx, 2);
     toggle(&mut cx);
     cx.update(|_window, cx| {
@@ -838,14 +838,14 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
     });
     assert_eq!(
         marks(&mut cx),
-        vec![20..20],
-        "第 2 行行首的边界记号（20 是 `SELECT b;` 的起点）"
+        vec![20..29],
+        "第 2 行整行区间（20..29 = `SELECT b;`，9 字节；空区间只会画成 3×8px 的点）"
     );
 
     // 2) 再加第 0 行 → 两条记号按行号升序（`BTreeSet` 的序）
     goto(&mut cx, 0);
     toggle(&mut cx);
-    assert_eq!(marks(&mut cx), vec![0..0, 20..20], "多书签必须都画上，且按行号升序");
+    assert_eq!(marks(&mut cx), vec![0..9, 20..29], "多书签必须都画上，且按行号升序");
 
     // 3) 摘掉第 2 行 → 只剩第 0 行（不是"只加不减"）
     goto(&mut cx, 2);
@@ -854,7 +854,7 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
         assert!(!view.read(cx).panel().state().has_bookmark(2), "第 2 行必须撤掉");
         assert!(view.read(cx).panel().state().has_bookmark(0), "第 0 行必须留着");
     });
-    assert_eq!(marks(&mut cx), vec![0..0], "撤掉的记号不得留残迹");
+    assert_eq!(marks(&mut cx), vec![0..9], "撤掉的记号不得留残迹");
 
     // 4) 记号只画不写：文档文本与脏标全程不动
     cx.update(|_window, cx| {
