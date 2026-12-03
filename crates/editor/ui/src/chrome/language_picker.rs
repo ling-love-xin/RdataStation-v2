@@ -62,29 +62,34 @@ pub fn missing_tree_sitter_profiles() -> Vec<&'static str> {
         .collect()
 }
 
-/// 语言段入口：`当前语言名` 按钮 → 档案菜单（当前项打勾），菜单锚在这个按钮上向上开。
-pub fn render(current: LangId, entity: Entity<EditorView>) -> AnyElement {
+/// 语言段入口：`当前语言名` 按钮 → 锚在它上面向上开的浮层（搜索框 + 过滤清单）。
+///
+/// 为什么不再是 `trigger`（纯菜单）：注册表现在 38 档，一屏平铺摆不下、也没法打字过滤。
+/// 外壳与「转到 / 对齐 / 缩进」同一条路（`status_popup::panel_trigger`：受控开合 +
+/// 跨帧输入框在开合回调里建），内容实体由 `EditorView::language_form()` 提供。
+pub fn render(
+    current: LangId,
+    entity: Entity<EditorView>,
+    open: bool,
+    on_open_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let registry = LangRegistry::new();
     // 标签取当前档案的展示名；查不到（档案被摘）退回 id 原文——不编别名
     let label = registry
         .get(current)
         .map(|profile| profile.label.to_string())
         .unwrap_or_else(|| current.as_str().to_string());
-    status_popup::trigger("editor-language", label, "切换语言", move |menu, _window, _cx| {
-        let mut menu = menu.label("语言");
-        for profile in language_entries() {
-            let id = profile.id;
-            let target = entity.clone();
-            menu = menu.item(status_popup::item(
-                profile.label,
-                id == current,
-                move |_, _window, cx| {
-                    target.update(cx, |view, view_cx| {
-                        view.set_language(id, view_cx);
-                    });
-                },
-            ));
-        }
-        menu
-    })
+    let target = entity.clone();
+    status_popup::panel_trigger(
+        "editor-language",
+        label,
+        "切换语言（可打字过滤）",
+        open,
+        on_open_change,
+        move |_window, cx| match target.read(&*cx).language_form() {
+            Some(form) => form.into_any_element(),
+            // 开合回调先建实体、内容闭包后跑；都拿不到说明这一帧还没建好
+            None => div().into_any_element(),
+        },
+    )
 }

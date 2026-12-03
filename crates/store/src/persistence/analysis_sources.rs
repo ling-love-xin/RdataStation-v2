@@ -86,6 +86,25 @@ pub fn is_registered(conn_id: &str) -> bool {
     alias_for_connection(conn_id).is_some()
 }
 
+/// 当前项目登记过的连接清单：`(连接 id, 别名, 挂载档)`，按连接 id 排序。
+///
+/// 用途：**执行侧**要回答"本项目有哪些源可以进联邦会话"（编辑器切联邦档时组装源清单），
+/// 而工作线程拿不到项目根。与 [`alias_for_connection`] 读同一份进程级快照——不另开第二个
+/// 来源，也不在这里查库（权威仍是项目库，发布点跟 [`publish_aliases`] 走）。
+///
+/// 排序固定：同一份登记每次组装出同样的挂载顺序，别名唯一化才有稳定结果。
+pub fn registered_connections() -> Vec<(String, String, AnalysisMountKind)> {
+    let map = ALIASES_BY_CONN
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut rows: Vec<(String, String, AnalysisMountKind)> = map
+        .iter()
+        .map(|(conn_id, (alias, kind))| (conn_id.clone(), alias.clone(), *kind))
+        .collect();
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    rows
+}
+
 /// 项目登记的主源别名（**进程级快照**，与 [`ALIASES_BY_CONN`] 同一套发布口径）。
 ///
 /// 为什么也要一份缓存：主源在**工作线程**上被读取（联邦计划组装要决定未限定名的解析者），

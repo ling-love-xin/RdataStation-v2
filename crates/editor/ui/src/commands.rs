@@ -78,6 +78,10 @@ doc_action!(NextBookmark => "nav.next-bookmark");
 doc_action!(PrevBookmark => "nav.prev-bookmark");
 // 写 / 改书签说明
 doc_action!(BookmarkNote => "nav.bookmark-note");
+// 下一个单元格（分析模式：整篇按 `# %%` 切；其它形态是无声的空操作，见 `view::cells`）
+doc_action!(NextCell => "nav.next-cell");
+// 上一个单元格
+doc_action!(PrevCell => "nav.prev-cell");
 // LSP 开关
 doc_action!(ToggleLsp => "lsp.toggle");
 // 列血缘（光标所在列的来源链；静态分析，对话框由宿主开）
@@ -141,6 +145,8 @@ pub const ALL: &[&str] = &[
     NextBookmark::TAG,
     PrevBookmark::TAG,
     BookmarkNote::TAG,
+    NextCell::TAG,
+    PrevCell::TAG,
     ToggleLsp::TAG,
     ShowLineage::TAG,
     ShowResources::TAG,

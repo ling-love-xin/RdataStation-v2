@@ -46,6 +46,7 @@ pub(crate) struct PopupForms {
     pub(crate) invisibles: Option<Entity<crate::chrome::invisibles_panel::InvisiblesForm>>,
     pub(crate) indent: Option<Entity<crate::chrome::indent_panel::IndentForm>>,
     pub(crate) align: Option<Entity<crate::chrome::align_panel::AlignForm>>,
+    pub(crate) language: Option<Entity<crate::chrome::language_panel::LanguageForm>>,
 }
 
 impl EditorView {
@@ -109,6 +110,7 @@ impl EditorView {
                 StatusPopup::Invisibles => self.rebuild_invisibles_form(window, cx),
                 StatusPopup::Indent => self.rebuild_indent_form(window, cx),
                 StatusPopup::Align => self.rebuild_align_form(window, cx),
+                StatusPopup::Language => self.rebuild_language_form(window, cx),
                 StatusPopup::FileInfo | StatusPopup::Selection => {}
             }
         } else if self.status_popup == Some(kind) {
@@ -152,12 +154,30 @@ impl EditorView {
 
     fn rebuild_align_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = cx.entity();
+        // 焦点一交给分隔符输入框，内核选区就收起；「用户选的是哪几行」是打开那一刻的事实，
+        // 所以在这里先抓成快照交给表单（表单自己不能读 target——它是本轮 update 里建的）
+        let selection = self.body.read(cx).selection_offsets(cx);
         self.forms.align = Some(crate::chrome::align_panel::AlignForm::build(
-            target, window, cx,
+            target, selection, window, cx,
         ));
     }
 
-    /// 建「转到行列」的输入实体：预填当前光标（`行:列`，1 起），并把焦点落到输入框。
+    /// 「语言」浮层的内容实体（C3：38 档改成可打字过滤的清单）
+    pub(crate) fn language_form(
+        &self,
+    ) -> Option<Entity<crate::chrome::language_panel::LanguageForm>> {
+        self.forms.language.clone()
+    }
+
+    fn rebuild_language_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.profile.id;
+        let target = cx.entity();
+        self.forms.language = Some(crate::chrome::language_panel::LanguageForm::build(
+            current, target, window, cx,
+        ));
+    }
+
+    /// 「转到行列」的输入实体：预填当前光标（`行:列`，1 起），并把焦点落到输入框。
     ///
     /// 焦点顺序：`Popover` 打开时先把焦点交给浮层自身（`vendor/gpui-base/src/popover.rs:119-127`，
     /// 在 `on_open_change` 回调**之前**），所以回调里再 `window.focus(输入框)` 才抢得回来。

@@ -15,6 +15,9 @@ winresource.workspace = true
 gpui-kit.workspace = true
 # Round 19：工作台视图（首个可交互骨架）
 workbench.workspace = true
+# 血缘窗口的工具条要跟其它面板**同一条** `PanelToolbar`（36 高 / toolbar 底色 / 弱分隔线），
+# 自画一条必然与主界面微差；原来只在 dev-dependencies 里（端口测试用），这里提为正式依赖。
+workbench_shell.workspace = true
 settings.workspace = true
 # 通知：启动期要设应用标识（Windows 系统通知的前提），退出前要把历史落盘
 notification.workspace = true
@@ -77,7 +80,7 @@ paths = { workspace = true, features = ["test-support"] }
 # 接缝实现要真建面板实体：窗口级测试需要 gpui 的 test-support（仅测试构建启用）
 gpui-kit = { workspace = true, features = ["test-support"] }
 # 端口测试要构造连接条目与打开项目（被替换段 C 类端口）
-workbench_shell.workspace = true
+# `workbench_shell` 已是正式依赖（血缘窗口复用 `PanelToolbar`），此处不再重复声明
 project.workspace = true
 # 元数据端口测试要用导航缓存与元数据 DTO
 # （`shared` 同时是正式依赖：执行桥要 `shared::models::QueryResult`）

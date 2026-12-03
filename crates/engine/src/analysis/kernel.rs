@@ -126,6 +126,23 @@ impl SessionHandle {
 
 /// 按计划拿会话（唯一收口点）。
 pub fn open(plan: &SessionPlan, prepared: &PreparedMounts) -> Result<SessionHandle, CoreError> {
+    open_with_owner(plan, prepared, None)
+}
+
+/// 同 [`open`]，额外指定**加速档的会话 owner**。
+///
+/// 为什么需要这一位：加速档的会话按 owner 缓存（同一条源在不同 owner 下各一条），而 owner
+/// 的取值由**调用方身份**决定（D17，2026-11-27）——编辑器按**文档**隔离（两条文档绑同一连接
+/// 不能共用临时表），洞察 / 引擎内部路径手里没有文档身份，沿用源级 `accel:{conn_id}`。
+/// 传 `None` 即后者（[`open`] 的行为一字不变）。
+///
+/// 只影响 `Accelerated` 一档：联邦的 owner 是计划的一部分（`Federated { owner }`），
+/// 不在这里覆盖。
+pub fn open_with_owner(
+    plan: &SessionPlan,
+    prepared: &PreparedMounts,
+    accel_owner: Option<&str>,
+) -> Result<SessionHandle, CoreError> {
     match &plan.channel {
         AnalysisChannel::Source => {
             if !prepared.is_empty() {
@@ -175,8 +192,11 @@ pub fn open(plan: &SessionPlan, prepared: &PreparedMounts) -> Result<SessionHand
             // 为什么不能用裸 `conn_id`：`AnalysisInstance::is_analysis_session` 只按 `accel:`
             // 前缀排除加速会话（`instance.rs:580`），裸 id 会被当成分析会话；它挂着 `rds_src`，
             // 面板源段就会多出一行「来源不明」的会话源。编辑器侧走
-            // `ensure_on_instance(source, document)`，owner 是文档，不受这条影响。
-            let owner = instance::AnalysisInstance::accel_owner(&prepared_accel.source.conn_id);
+            // `open_with_owner(..., Some(文档 id))`，owner 是文档，不受这条影响。
+            let owner = match accel_owner.map(str::trim).filter(|owner| !owner.is_empty()) {
+                Some(owner) => owner.to_string(),
+                None => instance::AnalysisInstance::accel_owner(&prepared_accel.source.conn_id),
+            };
             let (session, _alias) =
                 accel::ensure_on_instance(&prepared_accel.source, &owner)
                     .map_err(invalid)?;

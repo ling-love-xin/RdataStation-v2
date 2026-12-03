@@ -45,8 +45,8 @@ fn rows() -> Vec<Row> {
     // 动作类型必须与面板 `on_action` 的类型同源，否则键能绑上、事件落不下来）。
     use editor_ui::commands::{
         CloseDocument, ExecuteAll, ExecuteSql, FormatDocument, FunctionManual, NextBookmark,
-        OpenDocument, PrevBookmark, SaveDocument, SaveDocumentAs, SignatureHelp, ToggleBookmark,
-        ToggleComment, TriggerCompletion,
+        NextCell, OpenDocument, PrevBookmark, PrevCell, SaveDocument, SaveDocumentAs,
+        SignatureHelp, ToggleBookmark, ToggleComment, TriggerCompletion,
     };
     // 结果集：动作与 context 本来就定义在 `result_panel`（2026-10-23 随结果面板下移），
     // 旧 crate 只是重导出。M6-1b 起直接从 `result_panel` 引，不再经旧 `editor::commands`。
@@ -90,6 +90,13 @@ fn rows() -> Vec<Row> {
         row!("ctrl-shift-b", EDITOR, ToggleBookmark),
         row!("f8", EDITOR, NextBookmark),
         row!("shift-f8", EDITOR, PrevBookmark),
+        // 【C4】单元格跳格（只在分析模式有格；单文档 / 分屏时是无声空操作）。
+        // 键位取证：`ctrl-pageup/down` 与 `ctrl-alt-pageup/down` 在输入内核
+        // （`vendor/gpui-base/src/input/base/state.rs` 的键位表）、结果网格、本表里都无人占用；
+        // 不能用 `ctrl-alt-up/down`（内核 `AddCursorAbove/Below`）、`ctrl-alt-n`（网格取下一段）。
+        // "跳一格"是页级移动，用翻页键比用左右键更不容易和文本导航混淆。
+        row!("ctrl-alt-pagedown", EDITOR, NextCell),
+        row!("ctrl-alt-pageup", EDITOR, PrevCell),
 
         // ── 结果网格（context 更深，焦点在网格时先命中）────────────────────
         // 【B14】`Ctrl+C` = 复制选中的一格 / 一整行。编辑区里按 `Ctrl+C` 仍是内核的

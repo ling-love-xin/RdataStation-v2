@@ -154,6 +154,34 @@ fn execute_needs_an_executor_and_run_script_needs_a_process_capable_language() {
 }
 
 #[test]
+fn lsp_toggle_only_exists_for_an_external_language_server() {
+    let toggle = command("editor.toggle-lsp");
+
+    // 内置引擎（SQL）：语言服务恒在，没有"关掉"这回事 → 不摆开关
+    assert!(
+        !toggle.enabled(&sql_view(), &editable()),
+        "内置引擎不需要开关（用户口径 LSP = 内置引擎）"
+    );
+
+    // 外部服务（Python 那档）：可以开关
+    let with_external = UiState {
+        lsp_switchable: true,
+        ..editable()
+    };
+    assert!(toggle.enabled(
+        &view(Shape::Single, registry::PYTHON),
+        &with_external
+    ));
+
+    // 开关是视图态、不是编辑动作：只读文档照样能开关（悬停 / 定义对只读文档同样有意义）
+    let read_only = UiState {
+        read_only: true,
+        ..with_external
+    };
+    assert!(toggle.enabled(&view(Shape::Single, registry::PYTHON), &read_only));
+}
+
+#[test]
 fn signature_help_and_export_result_follow_their_state_bits() {
     let signature = command("editor.signature-help");
     assert!(!signature.enabled(&sql_view(), &editable()), "SQL 不拉 LSP");

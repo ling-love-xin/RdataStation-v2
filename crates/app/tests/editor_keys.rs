@@ -1,7 +1,7 @@
 //! 责任: `editor_keys` 表的自检——同一 context 下不得重复绑同一个键。
 //!
 //! 为什么值得有：gpui 同一 context 下重复绑同一个键是**静默覆盖**（后注册的赢），
-//! 不报错、不警告，只有按下去行为不对才发现。这张表 45 条里有两组"同键不同
+//! 不报错、不警告，只有按下去行为不对才发现。这张表里有两组"同键不同
 //! context"（`ctrl-s` / `ctrl-` 的父子层关系），正是最容易手滑写成同 context 的地方。
 
 use rds_app::editor_keys;
@@ -41,6 +41,19 @@ fn the_same_key_may_serve_different_contexts() {
         .collect();
     assert_eq!(ctrl_s.len(), 2, "`ctrl-s` 应同时服务编辑器（保存）与网格（提交）");
     assert_ne!(ctrl_s[0], ctrl_s[1], "两个 context 必须不同");
+}
+
+#[test]
+fn cell_jumps_are_bound_in_the_editor_context() {
+    // 【C4】分析模式的跳格键：绑在 `editor` context（面板根），不是结果网格。
+    // 这两条是"键盘也能跳格"的唯一入口，掉了就只剩状态栏那一颗 ghost 按钮够得着。
+    let pairs = editor_keys::pairs();
+    for keys in ["ctrl-alt-pagedown", "ctrl-alt-pageup"] {
+        assert!(
+            pairs.iter().any(|(k, c)| *k == keys && *c == "editor"),
+            "缺 `{keys}`（editor context）"
+        );
+    }
 }
 
 #[test]

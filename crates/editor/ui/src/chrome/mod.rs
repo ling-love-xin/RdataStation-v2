@@ -20,6 +20,7 @@ pub mod dialect_picker;
 pub mod executor_picker;
 pub mod indent_panel;
 pub mod invisibles_panel;
+pub mod language_panel;
 pub mod language_picker;
 pub mod lsp_indicator;
 pub mod menu;

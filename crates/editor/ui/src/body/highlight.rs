@@ -15,21 +15,20 @@
 // 口径：
 //   - 只与 `LangProfile.highlight`（`HighlightPlan`）对齐：`None` 不上色；`Sql{dialect}` 按方言
 //     开关 `#` 行注释与反引号标识符（MySQL 系 / SQLite / DuckDB 的书写习惯差异）。
-//   - `TreeSitter` 不归这里（那是 `ts_highlight` 的活）；SQL 文档超过 `HIGHLIGHT_MAX_BYTES` 时
-//     由 `body/mod.rs` 的 `BodyHighlighter` 降级到 tree-sitter-sql（方案 A，见 `ts_highlight.rs`）。
-//   - 超过 `HIGHLIGHT_MAX_BYTES` 不上色：词法扫描是 O(n)，大文件不该每帧跑一遍。
-//   - 未闭合字符串 / 块注释按“到行尾”收尾，不影响后续 token。
+//   - `TreeSitter` 不归这里（那是 `ts_highlight` 的活）。
+//   - **没有字节上限**（C2，2026-12-04 改）：大 SQL 与普通 SQL 一样上色，也不再降级到
+//     tree-sitter-sql（那条路不认方言）。全扫只在文本变过的那一拍跑一次，取片段走二分，
+//     每帧成本与文档大小无关（证据见 `docs/architecture/editor/editor-backlog.md` 的 C2 条）。
+//   - 未闭合字符串按“到行尾”收尾；块注释可以跨行，未闭合到文末。
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
+
 
 use editor_model::lang::HighlightPlan;
 use gpui_kit::base::input::{FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter};
 use gpui_kit::component::input::{EditorState, Rope};
 use gpui_kit::*;
-
-/// 超过此字节数不上色（与现状 `HIGHLIGHT_MAX_BYTES` 同档）
-pub const HIGHLIGHT_MAX_BYTES: usize = 1_000_000;
 
 /// 词法类别 → 主题词汇名（名字必须落在活跃 `HighlightTheme` 的 `syntax` 里，查不到时内核
 /// 静默跳过该 token，不报错）
@@ -111,33 +110,64 @@ const TYPES: &[&str] = &[
     "varchar", "year",
 ];
 
-/// 字面量常量（小写）
+/// 字面量常量（小写，按字典序）
 const CONSTANTS: &[&str] = &[
-    "null", "current_date", "current_time", "current_timestamp", "current_user", "now",
+    "current_date", "current_time", "current_timestamp", "current_user", "now", "null",
 ];
 
-const BOOLEANS: &[&str] = &["true", "false"];
+// 字典序（`false` < `true`）：曾经写成 `["true","false"]`，二分永远查不到 `true`——
+// 布尔关键字静默不上色，直到 `tables_are_sorted_for_binary_search` 把它揪出来
+const BOOLEANS: &[&str] = &["false", "true"];
 
+/// 四张表都必须**按字典序**排好：查找走二分（`binary_search`），无序会让关键字静默漏色。
+/// 由 `tables_are_sorted_for_binary_search` 单测钉住。
 fn is_keyword(word: &str) -> bool {
-    KEYWORDS.contains(&word)
+    KEYWORDS.binary_search(&word).is_ok()
 }
 
 fn is_type(word: &str) -> bool {
-    TYPES.contains(&word)
+    TYPES.binary_search(&word).is_ok()
 }
 
 fn is_constant(word: &str) -> bool {
-    CONSTANTS.contains(&word)
+    CONSTANTS.binary_search(&word).is_ok()
 }
 
 fn is_boolean(word: &str) -> bool {
-    BOOLEANS.contains(&word)
+    BOOLEANS.binary_search(&word).is_ok()
+}
+
+/// 标识符小写化：绝大多数 ≤ 32 字节且是 ASCII，走栈缓冲；只有长名 / 非 ASCII 才分配。
+///
+/// 热循环里每条标识符一次 `to_ascii_lowercase()` 是 1 MiB 文档的主要成本（实测 245 ms
+/// 的全扫里占大头），改成零分配后同一份文档降到几十毫秒级（见 `tests/body.rs` 的成本断言）。
+fn lower_ident<'a>(word: &'a str, buf: &'a mut [u8; 32]) -> std::borrow::Cow<'a, str> {
+    if word.len() <= buf.len() && word.is_ascii() {
+        for (slot, byte) in buf.iter_mut().zip(word.bytes()) {
+            *slot = byte.to_ascii_lowercase();
+        }
+        match std::str::from_utf8(&buf[..word.len()]) {
+            Ok(lowered) => std::borrow::Cow::Borrowed(lowered),
+            // 走不到：`is_ascii()` 保证每个字节 < 0x80，小写化只改字母不改字节宽度。
+            // 但生产代码不留 `expect`（门禁 ⑤），退化成一次分配也不会错。
+            Err(_) => std::borrow::Cow::Owned(word.to_ascii_lowercase()),
+        }
+    } else {
+        std::borrow::Cow::Owned(word.to_ascii_lowercase())
+    }
 }
 
 // ---------------------------------------------------------------- 词法扫描
 
 /// 取 `text[i..]` 的首字符与字节长（越界返回 `None`）
+///
+/// ASCII 分支直接读字节：这个词法器的输入 99% 是 ASCII，每 token 走一次
+/// `str::chars()` 会让 1 MiB 的全扫多花一倍时间（实测见 `tests/body.rs` 的成本断言）。
 fn char_at(text: &str, i: usize) -> Option<(char, usize)> {
+    let byte = *text.as_bytes().get(i)?;
+    if byte.is_ascii() {
+        return Some((byte as char, 1));
+    }
     text[i..].chars().next().map(|c| (c, c.len_utf8()))
 }
 
@@ -150,11 +180,13 @@ fn is_ident_body(c: char) -> bool {
 }
 
 /// 扫描 SQL 词法区间（字节偏移，升序、互不重叠）
+///
+/// 没有字节上限（C2，2026-12-04）：内核按可见区要片段，取片段走二分（`LexHighlighter::styles`），
+/// 每帧只花 O(log n + 可见段)；真正的 O(n) 全扫只在**文本变过**的那一拍发生一次。
+/// 之前的 1 MB 上限把大 SQL 整篇变成默认色、还要降级到 tree-sitter-sql（方言丢失），
+/// 代价与收益不成比例。
 pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
     let mut spans = Vec::new();
-    if text.len() > HIGHLIGHT_MAX_BYTES {
-        return spans;
-    }
     let bytes = text.as_bytes();
     let mut i = 0usize;
     while i < text.len() {
@@ -190,7 +222,7 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
             continue;
         }
 
-        // 块注释 `/* … */`（未闭合到文末）
+        // 块注释 `/* … */`（可以跨行；未闭合到文末）
         if c == '/' && bytes.get(i + 1) == Some(&b'*') {
             let start = i;
             let mut j = i + 2;
@@ -342,7 +374,8 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
                 }
                 j += clen;
             }
-            let word = text[start..j].to_ascii_lowercase();
+            let mut ident_buf = [0u8; 32];
+            let word = lower_ident(&text[start..j], &mut ident_buf);
             let class = if is_boolean(&word) {
                 Some(TokenClass::Boolean)
             } else if is_constant(&word) {
@@ -455,8 +488,10 @@ pub fn plan_spans(text: &str, plan: HighlightPlan) -> Vec<Span> {
 /// 词法快照缓存：文本没变就不重扫（「SQL 着色快照稳定」的判据）
 #[derive(Debug, Default)]
 struct Cache {
+    /// 本快照对应的文本字节数（`0` + `dirty` 就是"还没扫过"）
     text_len: usize,
     spans: Vec<Span>,
+    /// 文本换过（下一次 `styles` 必须重扫）
     dirty: bool,
 }
 
@@ -473,34 +508,30 @@ impl LexHighlighter {
         Self {
             plan,
             text: String::new(),
-            cache: RefCell::new(Cache {
-                text_len: 0,
-                spans: Vec::new(),
-                dirty: true,
-            }),
+            cache: RefCell::new(Cache { text_len: 0, spans: Vec::new(), dirty: true }),
             scans: Cell::new(0),
         }
     }
 
     /// 文本同步（纯逻辑：`InputHighlighter::update` 只是把它接上内核事件）
     ///
-    /// 文本没变就只清脏标记、不重扫——这就是「快照稳定」：同一份文本每帧拿到同一批区间。
+    /// 文本没变就只清脏标记、不重扫——这就是「快照稳定」：同一段文本每帧拿到同一批区间。
     pub fn sync_text(&mut self, text: &str) {
         let mut cache = self.cache.borrow_mut();
         if text.len() != cache.text_len || self.text.as_str() != text {
             self.text.clear();
             self.text.push_str(text);
+            cache.text_len = text.len();
             cache.dirty = true;
         }
     }
 
-    /// 当前文本的区间（必要时重扫）
+    /// 当前文本的区间（必要时重扫一次；之后每帧只借读）
     fn spans(&self) -> std::cell::Ref<'_, Cache> {
         {
             let mut cache = self.cache.borrow_mut();
             if cache.dirty {
                 cache.spans = plan_spans(&self.text, self.plan);
-                cache.text_len = self.text.len();
                 cache.dirty = false;
                 self.scans.set(self.scans.get() + 1);
             }
@@ -544,12 +575,12 @@ impl InputHighlighter for LexHighlighter {
         if start >= end {
             return runs;
         }
-        let spans = self.spans();
+        let cache = self.spans();
+        // 区间升序不重叠：二分跳到"第一个 end > start"的段，之后线性收可见段。
+        // 每帧成本 = O(log n + 可见段)，与文档大小无关（这是撤掉 1 MB 上限的前提）。
+        let first = cache.spans.partition_point(|span| span.end <= start);
         let mut cursor = start;
-        for span in spans.spans.iter() {
-            if span.end <= start {
-                continue;
-            }
+        for span in cache.spans[first..].iter() {
             if span.start >= end {
                 break;
             }
@@ -573,5 +604,25 @@ impl InputHighlighter for LexHighlighter {
     fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
         // 折叠候选来自 `model::fold`（M4-3 装到内核），这里不猜
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tables {
+    #[test]
+    fn tables_are_sorted_for_binary_search() {
+        // 查找改成二分（零分配热循环的一环）：表一旦被手改成无序，关键字会静默漏色，
+        // 肉眼很难发现。这条把它钉在"字典序"这个可验证的性质上。
+        for (name, table) in [
+            ("KEYWORDS", super::KEYWORDS),
+            ("TYPES", super::TYPES),
+            ("CONSTANTS", super::CONSTANTS),
+            ("BOOLEANS", super::BOOLEANS),
+        ] {
+            assert!(
+                table.windows(2).all(|pair| pair[0] < pair[1]),
+                "{name} 必须严格递增（二分查找的前提）"
+            );
+        }
     }
 }

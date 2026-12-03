@@ -130,6 +130,65 @@ fn next_cell_lands_on_the_head_of_each_cell_and_wraps(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn cell_jump_actions_move_the_cursor(cx: &mut TestAppContext) {
+    // 【C4】跳格不只有方法：动作类型 → `on_action` → `handle("nav.next-cell")` 这条链要真通，
+    // 否则键位（`crates/app/src/editor_keys.rs` 的 `ctrl-alt-pagedown/up`）按下去没人接。
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(Shape::Cells, "a.rdsnote"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+    });
+
+    // `on_action` 挂在面板根元素上，动作只沿焦点链冒泡——先把焦点落到根（真实路径：光标在正文里）
+    cx.update(|window, cx| {
+        let handle = view.read(cx).focus();
+        window.focus(&handle, cx);
+    });
+
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(rds_editor_ui::commands::NextCell), cx);
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).cell_position(cx),
+            Some((2, 3)),
+            "「下一格」动作必须把光标送到第 2 格"
+        );
+    });
+
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(rds_editor_ui::commands::PrevCell), cx);
+    });
+    cx.update(|_window, cx| {
+        assert_eq!(
+            view.read(cx).cell_position(cx),
+            Some((1, 3)),
+            "「上一格」动作必须把光标送回第 1 格"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn cell_jump_action_is_a_no_op_outside_analysis_mode(cx: &mut TestAppContext) {
+    // 单文档形态没有格：动作到了也只当没发生（不 panic、不改光标位置）
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(Shape::Single, "a.txt"), &AUTO_PROFILE, THREE_CELLS, window, cx)
+    });
+    cx.update(|window, cx| {
+        let handle = view.read(cx).focus();
+        window.focus(&handle, cx);
+    });
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(rds_editor_ui::commands::NextCell), cx);
+    });
+    cx.update(|_window, cx| {
+        assert!(view.read(cx).cells().is_empty());
+        assert_eq!(view.read(cx).cell_position(cx), None);
+        assert_eq!(view.read(cx).body().read(cx).cursor_offsets(cx)[0], 0);
+    });
+}
+
+#[gpui_kit::test]
 fn switching_into_analysis_mode_builds_the_cells(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {

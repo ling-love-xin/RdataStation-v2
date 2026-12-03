@@ -1,0 +1,233 @@
+// 责任: 分析通道执行面（本地加速 / 联邦）的宿主实现——取源记录、拼计划、开 DuckDB 会话、跑语句，
+//        把引擎结果翻成编辑器要的 `QueryOutcome`。
+//
+// 边界（与 `docs/architecture/federation/federation-kernel-design.md` §4.1/§4.6 同一口径）：
+//   - **凭据只在这里出现**：连接 id → 运行时连接串走 `ConnectionManager::get_connection_config`
+//     + `to_url()`；引擎不解密、不读连接库。拼好的源交给 `kernel::open`，本文件不 ATTACH。
+//   - **不开第二套规则**：联邦源清单与别名全部复用 `editor_services::sql::federation`
+//     （登记过的 ∪ 本文档绑定、别名唯一化、主源是请求不是结论），加速档复用
+//     `editor_services::sql::analysis::accel_plan`。
+//   - **失败就是失败**：任何一步（取连接串 / 拼计划 / 开会话 / 执行）都回明确原因，
+//     **不回落源库档**——回落会让"切了通道还在源库上跑"变成没人发现的事实。
+//   - 线程口径：`AnalysisGateway::run` 是同步契约，内部开专用 runtime 并阻塞等结果
+//     （与 `WorkbenchSqlGateway` 同一种范式）；这条 runtime 只服务分析通道，不与执行 runtime 抢 worker。
+
+use std::sync::mpsc;
+use std::sync::Arc;
+
+use editor_model::channel::ExecChannel;
+use editor_model::contract::ContractError;
+use editor_services::sql::analysis::{accel_plan, AnalysisGateway, AnalysisRequest};
+use editor_services::sql::executor::QueryOutcome;
+use editor_services::sql::federation::{
+    apply_registered_primary, plan_from_records, FedSourceRecord, FederatedPlan,
+};
+use engine::analysis::channel::AnalysisChannel;
+use engine::analysis::kernel::{
+    open_with_owner, PreparedMounts, SessionHandle,
+};
+use engine::analysis::mount::{plan_for, MountSpec};
+use engine::duckdb::federation::registry::FederatedSource;
+use engine::persistence::analysis_sources::{self, AnalysisSourceKind};
+
+/// 分析通道执行面（进程内一份；宿主装配期建一次）
+pub struct WorkbenchAnalysis {
+    /// 保活：`spawn` 拿的是这条 runtime 的 `Handle`，drop 之后任务会静默丢
+    _runtime: Arc<tokio::runtime::Runtime>,
+}
+
+impl WorkbenchAnalysis {
+    pub fn new() -> Result<Self, ContractError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            // 2 个 worker：一条在等引擎、另一条还能接下一格（`ExecRuntime` 的并行额是 4，
+            // 但分析会话本身在引擎侧串行排队，多开线程只是让等的人不互相堵）
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("rds-editor-analysis-rt")
+            .build()
+            .map_err(|error| {
+                ContractError::new(format!("分析通道 runtime 建不起来：{error}"))
+            })?;
+        Ok(Self {
+            _runtime: Arc::new(runtime),
+        })
+    }
+}
+
+impl AnalysisGateway for WorkbenchAnalysis {
+    fn run(&self, request: AnalysisRequest<'_>) -> Result<QueryOutcome, ContractError> {
+        // 分析会话一次给全部结果（`SessionHandle::run` 没有按行窗口）：
+        // 续取请求如实拒绝，不假装"翻了一页"（面板会以为还有下一页，一直点一直一样）
+        if let Some(loaded) = request.fetch.after_row {
+            if loaded > 0 && !request.fetch.all {
+                return Err(ContractError::new(
+                    "分析通道不支持续取：DuckDB 会话一次取回全部结果，请用「取全部」重跑",
+                ));
+            }
+        }
+        let channel = request.channel;
+        let conn = request.connection.to_string();
+        let owner = request.owner.to_string();
+        let sql = request.sql.to_string();
+
+        let (sender, receiver) = mpsc::channel();
+        self._runtime.spawn(async move {
+            // 接收端可能已经走了（窗口关了 / 请求被丢弃）：发不出去就算了，panic 没有意义
+            let _ = sender.send(execute(channel, &conn, &owner, &sql).await);
+        });
+        receiver
+            .recv()
+            .map_err(|_| ContractError::new("分析通道的执行线程没有回来（宿主已退出？）"))?
+    }
+}
+
+/// 一次分析通道执行：按档开会话 → 跑语句 → 翻结果
+async fn execute(
+    channel: ExecChannel,
+    conn: &str,
+    owner: &str,
+    sql: &str,
+) -> Result<QueryOutcome, ContractError> {
+    let handle = match channel {
+        ExecChannel::Accelerated => open_accelerated(conn, owner).await?,
+        ExecChannel::Federated => open_federated(conn, owner).await?,
+        ExecChannel::Source => {
+            // 不该到：源库档在执行器里已分流给驱动端口
+            return Err(ContractError::new(
+                "源库档不走分析通道（执行器分流失效了，请报缺陷）",
+            ));
+        }
+    };
+    let result = handle.run(sql).map_err(|error| {
+        ContractError::new(format!("{}通道执行失败：{error}", channel.label()))
+    })?;
+    // 分析档没有 `after_row`：结果一定是"全部"，`truncated` 恒 false
+    let table = super::sql::table(result, false)?;
+    Ok(QueryOutcome {
+        table,
+        // DuckDB 的 DDL/DML 在分析档已被门控拒掉（`statement_allowed`），
+        // 走不到这里；真到了也如实体检：不编影响行数与审计
+        affected_rows: None,
+        audit: None,
+    })
+}
+
+/// 本地加速档：一条连接 → 一个 `AccelSource` → 实例上按**文档**取会话（D17）
+async fn open_accelerated(conn: &str, owner: &str) -> Result<SessionHandle, ContractError> {
+    let (name, driver, url) = runtime_connection(conn).await?;
+    let built = accel_plan(conn, &name, &driver, &url).map_err(ContractError::new)?;
+    let prepared = PreparedMounts::accelerated(built.mount, built.source);
+    open_with_owner(&built.plan, &prepared, Some(owner)).map_err(|error| {
+        ContractError::new(format!("本地加速会话开不起来：{error}"))
+    })
+}
+
+/// 联邦档：登记过的连接 ∪ 本文档绑定 → 计划 → 实例上按**文档**取联邦会话
+async fn open_federated(conn: &str, owner: &str) -> Result<SessionHandle, ContractError> {
+    let (records, notes) = federated_records(conn).await;
+    let mut plan: FederatedPlan = plan_from_records(&records, &notes, conn, owner)
+        .map_err(ContractError::new)?;
+    // 项目登记的主源是**请求**：在清单里就用它，不在就保留原主源并留说明（不悄悄换）
+    apply_registered_primary(&mut plan, analysis_sources::primary_alias_cached().as_deref());
+
+    let mounts: Vec<MountSpec> = plan
+        .sources()
+        .iter()
+        .map(|source| MountSpec::sql_connection_as(source.conn_id.clone(), source.alias.clone()))
+        .collect();
+    let session_plan = plan_for(
+        &AnalysisChannel::Federated {
+            owner: owner.to_string(),
+        },
+        &mounts,
+        plan.primary(),
+        "编辑器联邦会话",
+    )
+    .map_err(|error| ContractError::new(format!("联邦计划拼不起来：{error}")))?
+    // 组装时的实话（哪条连接没参与 / 只有一条源）随计划进日志与结果区小字
+    .with_notes(plan.notes().to_vec());
+
+    let entries: Vec<(MountSpec, FederatedSource)> = mounts
+        .into_iter()
+        .zip(plan.sources().iter().cloned())
+        .collect();
+    let prepared = PreparedMounts::federated(entries);
+    open_with_owner(&session_plan, &prepared, None).map_err(|error| {
+        ContractError::new(format!("联邦会话开不起来：{error}"))
+    })
+}
+
+/// 取联邦源记录：项目登记过的连接 ∪ 本文档绑定的连接（去重、顺序稳定）
+///
+/// 取不到运行时连接串的连接**跳过并点名**（`notes`），不拖垮整份清单：
+/// 一条连接没连上，不该让其余源一起用不了。
+async fn federated_records(doc_conn: &str) -> (Vec<FedSourceRecord>, Vec<String>) {
+    let mut order: Vec<String> = analysis_sources::registered_connections()
+        .into_iter()
+        .map(|(conn_id, _, _)| conn_id)
+        .collect();
+    if !doc_conn.is_empty() {
+        order.push(doc_conn.to_string());
+    }
+
+    let mut records: Vec<FedSourceRecord> = Vec::with_capacity(order.len());
+    let mut notes: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for conn_id in order {
+        if seen.iter().any(|known| known == &conn_id) {
+            continue;
+        }
+        seen.push(conn_id.clone());
+        match runtime_connection(&conn_id).await {
+            Ok((name, driver, url)) => {
+                let record = FedSourceRecord::new(&conn_id, name, driver, url);
+                records.push(match analysis_sources::alias_for_connection(&conn_id) {
+                    Some(alias) => record.with_alias(alias),
+                    None => record,
+                });
+            }
+            Err(reason) => notes.push(format!("连接 {conn_id} 没参与：{reason}")),
+        }
+    }
+    // 文件型登记源（DuckDB 文件）首版不进编辑器联邦会话：它们不在「连接 id → 别名」快照里，
+    // 而把文件路径翻成源属于联邦入口那一刀（`MountSpec::duckdb_file` 引擎侧已有能力）。
+    // **说出来**而不是让用户自己发现"我登记的 DuckDB 文件没进查询"。
+    if let Some(count) = skipped_file_sources() {
+        notes.push(format!(
+            "项目里还有 {count} 个文件型分析源（DuckDB 文件）：编辑器联邦会话首版只挂连接源，本次没挂它们"
+        ));
+    }
+    (records, notes)
+}
+
+/// 项目里登记的**文件型**分析源条数（读项目库一次；没有项目 / 读不出来就是 `None`）
+///
+/// 之所以直接读项目库、不复用 `registered_connections`：那份快照只装「连接 id → 别名」，
+/// 文件行天生没有连接 id。这里只数条数（为了说清"为什么它没进会话"），不组装源。
+fn skipped_file_sources() -> Option<usize> {
+    let root = analysis_sources::current_project_root()?;
+    let rows = analysis_sources::list_in_project(&root).ok()?;
+    let count = rows
+        .iter()
+        .filter(|row| row.kind == AnalysisSourceKind::DbFile)
+        .count();
+    (count > 0).then_some(count)
+}
+
+/// 连接 id → （展示名, 驱动, 带凭据的运行时连接串）
+///
+/// 只对**已连上**的连接作答（`get_connection_config` 读的是连接管理器的运行期配置）；
+/// 没连上就没有可用的会话配置，也没法 ATTACH。
+async fn runtime_connection(conn_id: &str) -> Result<(String, String, String), String> {
+    let id = conn_id.to_string();
+    let config = engine::connection_manager::get_connection_manager()
+        .get_connection_config(&id)
+        .await
+        .ok_or_else(|| "不在当前连接表里（没连上 / 已删除）".to_string())?;
+    let url = config
+        .to_url()
+        .map_err(|error| format!("运行期连接串取不到：{error}"))?;
+    // 名字只用于联邦别名回退 / 提示（`Name` 缺失时退回连接 id，不编一个假名）
+    let name = config.name.clone().unwrap_or_else(|| id.clone());
+    Ok((name, config.driver.clone(), url))
+}

@@ -36,7 +36,7 @@ pub fn open_lineage(
     dialect: Option<&str>,
     catalog: Option<Catalog>,
 ) {
-    crate::sql_lineage_dialog::open_lineage(
+    crate::sql_lineage_window::open_lineage(
         window,
         cx,
         text.to_string(),

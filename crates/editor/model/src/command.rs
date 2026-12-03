@@ -90,6 +90,11 @@ pub struct UiState {
     pub exec: Option<BackendKind>,
     /// 语言服务当前是否可用（`Off` / 未就绪 / 降级都算不可用）
     pub lsp_ready: bool,
+    /// 当前语言的语言服务是否可由用户开关（只有外部服务 `LspPolicy::On` 为真）
+    ///
+    /// 内置引擎（SQL 的进程内引擎）恒在，不需要也不允许"关掉语言服务"；
+    /// 没有语言服务（纯文本）根本没有这一项——两种都不该摆一个按了没反应的开关。
+    pub lsp_switchable: bool,
     /// 绑定连接当前是否在事务里（工具栏「事务」格的开关态 + 状态栏 TX 段的唯一输入）
     ///
     /// 真相在宿主（`ConnectionPort::in_transaction`，刀 9 新开的事务端口）：本层只带这一位，
@@ -205,6 +210,13 @@ pub fn sql_doc(spec: &SpecView, _: &UiState) -> bool {
 /// 按钮就该是灰的，别让人点开预览窗再吃一句拒绝。
 pub fn sql_doc_editable(spec: &SpecView, ui: &UiState) -> bool {
     spec.lang.as_str() == "sql" && !ui.read_only
+}
+
+/// 单元外壳（分析模式 `# %%`）：跳格只在切出了格的外壳下有意义
+///
+/// 单文档 / 分屏里没有"格"这个概念，摆出「下一个单元」只会得到一个空跳转。
+pub fn cells(spec: &SpecView, _: &UiState) -> bool {
+    spec.shape == Shape::Cells
 }
 
 // ---------------------------------------------------------------- 命令表
@@ -449,10 +461,15 @@ const EXPORT_RESULT: CommandSpec = CommandSpec {
     places: TOOLBAR_AND_MENU,
 };
 
+/// 语言服务可开关（外部服务才有开关；内置引擎 / 无服务都不摆）
+pub fn lsp_switchable(_: &SpecView, ui: &UiState) -> bool {
+    ui.lsp_switchable
+}
+
 const TOGGLE_LSP: CommandSpec = CommandSpec {
     id: CommandId::new("editor.toggle-lsp"),
     title: "语言服务",
-    when: editable,
+    when: lsp_switchable,
     action: ActionRef::new("lsp.toggle"),
     places: ALL_PLACES,
 };
@@ -509,6 +526,26 @@ const TX_AUTO_COMMIT: CommandSpec = CommandSpec {
     places: TOOLBAR_AND_MENU,
 };
 
+/// 跳格（C4）：分析模式 `# %%` 切出的单元之间移动
+///
+/// 键位 `ctrl-alt-pageup/pagedown` 在 `crates/app/src/editor_keys.rs`；这里登记命令表，
+/// 是为了让「有动作 / 有键位 / 有落点」三者闭合（命令面板与菜单也能找到它）。
+const NEXT_CELL: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.next-cell"),
+    title: "下一个单元",
+    when: cells,
+    action: ActionRef::new("nav.next-cell"),
+    places: PALETTE_AND_MENU,
+};
+
+const PREV_CELL: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.prev-cell"),
+    title: "上一个单元",
+    when: cells,
+    action: ActionRef::new("nav.prev-cell"),
+    places: PALETTE_AND_MENU,
+};
+
 /// 全部命令（唯一清单；ui 只准从这里取，不得旁路新增）
 pub const COMMANDS: &[CommandSpec] = &[
     SAVE,
@@ -534,6 +571,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     NEXT_BOOKMARK,
     PREV_BOOKMARK,
     BOOKMARK_NOTE,
+    NEXT_CELL,
+    PREV_CELL,
     EXPORT_RESULT,
     TOGGLE_LSP,
     SHOW_LINEAGE,

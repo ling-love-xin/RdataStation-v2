@@ -18,10 +18,18 @@ pub mod quick_open;
 pub mod registry;
 
 /// 语言服务策略（四态：`Off` / `On` 未就绪 / `On` 就绪 / `On` 崩了→降级，见设计 §7.1）
+///
+/// 另有 `Builtin` 一档：语言服务由**进程内的内置引擎**提供（SQL 的目录缓存 / 补全 / 诊断
+/// 就在 `editor_services::sql` 里），不起外部进程、也没有握手与就绪态。
+/// 用户口径（2026-12-04）：「LSP = 内置引擎」——不是"没有语言服务"，而是"语言服务在本进程里"。
+/// 所以 `Off`（明确不提供）与 `Builtin`（内置引擎提供）必须分开表达，
+/// 状态栏也不能把 SQL 说成"语言服务未启用"。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LspPolicy {
-    /// 不启动进程：补全只剩内置源，hover / 定义 / code action / inlay 不出现在菜单
+    /// 不启动进程、也没有内置引擎：补全只剩 `completion` 表里列出的内置项
     Off,
+    /// 内置引擎（进程内）：不拉外部服务，语义能力表由引擎自己给（见 `LangProfile::completion`）
+    Builtin,
     /// 允许启动；`autostart` 决定"打开文档就拉起来"还是"用户点了才拉"
     On {
         launch: LspLaunch,
@@ -30,21 +38,32 @@ pub enum LspPolicy {
 }
 
 impl LspPolicy {
+    /// 是否要拉外部进程（只有 `On`）
     pub const fn is_on(&self) -> bool {
         matches!(self, Self::On { .. })
     }
 
-    /// 打开文档时是否自动启动（`Off` 恒为假）
+    /// 内置引擎提供语言服务（只有 `Builtin`）
+    pub const fn is_builtin(&self) -> bool {
+        matches!(self, Self::Builtin)
+    }
+
+    /// 这门语言有没有语言服务可用（内置引擎或外部服务；`Off` 才是"没有"）
+    pub const fn has_service(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// 打开文档时是否自动启动（`Off` / `Builtin` 恒为假：一个不启动、一个不需要启动）
     pub const fn autostarts(&self) -> bool {
         match self {
-            Self::Off => false,
+            Self::Off | Self::Builtin => false,
             Self::On { autostart, .. } => *autostart,
         }
     }
 
     pub const fn launch(&self) -> Option<LspLaunch> {
         match self {
-            Self::Off => None,
+            Self::Off | Self::Builtin => None,
             Self::On { launch, .. } => Some(*launch),
         }
     }

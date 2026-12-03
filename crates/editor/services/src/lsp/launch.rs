@@ -28,6 +28,8 @@ pub enum LaunchDecision {
 /// 判定策略
 pub fn decide(policy: LspPolicy) -> LaunchDecision {
     match policy {
+        // 内置源：语义功能由内置分析器承担，没有外部进程可拉（与 `Off` 同一个落点）
+        LspPolicy::Builtin => LaunchDecision::Disabled,
         LspPolicy::Off => LaunchDecision::Disabled,
         LspPolicy::On { launch, .. } => LaunchDecision::Allowed(launch),
     }

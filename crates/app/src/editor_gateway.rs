@@ -20,10 +20,10 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use editor_model::channel::ExecChannel;
 use editor_model::command::SpecView;
 use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
-use editor_model::ids::{ConnRef, DocumentId, LangId};
-use editor_model::limits::FileTier;
+use editor_model::ids::{ConnRef, DocumentId, LangId};use editor_model::limits::FileTier;
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
 use editor_model::result::Placement;
@@ -35,11 +35,14 @@ use editor_model::lang::LangProfile;
 use editor_model::session::{ExecTarget, Presentation, SessionBind};
 use editor_model::spec::DocSpec;
 use editor_model::spec::mode::Mode;
+use editor_services::sql::channel::menu_items;
 use editor_services::sql::completion::{CatalogCache, Lookup};
 use editor_services::sql::diagnostics::{diagnose_catalog, DiagLevel as SqlDiagLevel};
+use editor_services::sql::executor::ChannelSwitch;
 use editor_services::sql::metadata::{catalog_from_port, Catalog};
 use editor_services::sql::scope::{self, RunScope, RunTarget};
 use editor_ui::body::decorations::DiagnosticLevel;
+use editor_ui::chrome::toolbar_right::ChannelOption;
 use editor_ui::chrome::DialectChoice;
 use editor_ui::body::diagnostics::Diag;
 use editor_ui::chrome::status_bar::backend_label;
@@ -63,7 +66,6 @@ use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
 use crate::editor_run::{explain_code, target_for, Ran, RunCommand};
-use editor_model::channel::ExecChannel;
 use result_panel::ports::ResultRequest;
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
@@ -101,6 +103,9 @@ struct Entry {
     /// 为什么不一次并发提交：同一连接的会话内并发语句会串话（事务 / `SET` / 临时表这类
     /// 会话级状态互相污染），批量执行的口径是**逐条独立、顺序提交、失败不中断**（P4）。
     batch: RefCell<HashMap<DocumentId, VecDeque<RunTarget>>>,
+    /// 执行通道开关（与网关同一份 `Rc`）：`sql.channel` 的命令出口在 `Entry`，
+    /// 而开关是装配点注入到网关的——两边必须看同一个槽，否则切了通道命令侧仍是旧档。
+    channel_switch: Rc<RefCell<Option<ChannelSwitch>>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -151,6 +156,11 @@ pub struct AppEditorGateway {
     /// 而本口在 `editor_install` 之后就建好了——共用 `Rc<RefCell<Option<..>>>` 才能后装先见
     /// （与 `attach_doc_commands` 同一条理由）。
     result_io: RefCell<Option<ResultIoSlots>>,
+    /// 执行通道开关（宿主侧唯一可改通道的入口；`editor_install` 装配后注入）
+    ///
+    /// 为什么用插座：`assemble_exec` 在 `editor_install` 里跑，网关紧接着建，
+    /// 但 `EXEC` 是 `OnceLock`（只能 set 一次），句柄得先取出来再交出去。
+    channel_switch: Rc<RefCell<Option<ChannelSwitch>>>,
 }
 
 /// 结果区 I/O 的两支插座（由工作台经端口注入，能力本身只在工作台那层）
@@ -201,6 +211,7 @@ impl AppEditorGateway {
         let outputs = Rc::new(RefCell::new(HashMap::new()));
         let store = Rc::new(RefCell::new(EditorResultStore::new()));
         let diag_ports: Rc<RefCell<Option<DiagPorts>>> = Rc::new(RefCell::new(None));
+        let channel_switch: Rc<RefCell<Option<ChannelSwitch>>> = Rc::new(RefCell::new(None));
         let catalogs: Rc<RefCell<CatalogCache>> = Rc::new(RefCell::new(CatalogCache::new()));
         let entry = Rc::new(Entry {
             adapter: Rc::clone(&adapter),
@@ -214,6 +225,7 @@ impl AppEditorGateway {
             catalogs: Rc::clone(&catalogs),
             meta: meta.clone(),
             batch: RefCell::new(HashMap::new()),
+            channel_switch: Rc::clone(&channel_switch),
         });
         Rc::new(Self {
             adapter,
@@ -234,6 +246,7 @@ impl AppEditorGateway {
             catalogs,
             diag_fingerprint: RefCell::new(None),
             result_io: RefCell::new(None),
+            channel_switch,
         })
     }
 
@@ -247,6 +260,14 @@ impl AppEditorGateway {
         metadata: Arc<dyn MetadataPort>,
     ) {
         *self.diag_ports.borrow_mut() = Some(DiagPorts { connection, metadata });
+    }
+
+    /// 接上执行通道开关（`editor_install` 装配后调用一次）
+    ///
+    /// 有了它工具栏通道格才是真下拉：点一项 → `sql.channel` → 这里改执行器的档 →
+    /// 回写视图快照。没有它（老装配 / 测试）通道格退回"只显示"。
+    pub fn attach_channel(&self, switch: ChannelSwitch) {
+        *self.channel_switch.borrow_mut() = Some(switch);
     }
 
     /// 接上执行回执泵（`editor_install` 在装配点调用一次；之后执行入口才知道往哪登记）
@@ -678,6 +699,8 @@ impl AppEditorGateway {
         let adapter = Rc::clone(&self.adapter);
         let meta = self.meta.clone();
         let diag_ports = Rc::clone(&self.diag_ports);
+        // 通道开关也要跟着进闭包：切模式重建会话快照时下拉不能消失（否则切回来就只剩死文字）
+        let channels = Rc::clone(&self.channel_switch);
         let document = id.clone();
         let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
             let EditorViewEvent::ModeChanged {
@@ -736,7 +759,15 @@ impl AppEditorGateway {
                 };
                 (connection_dialect_label(ports.as_ref(), &bind), in_tx)
             };
-            let session = session_view(&bind, connection_dialect, in_transaction);
+            let session = session_view(&bind, connection_dialect, in_transaction)
+                // 通道：当前档取执行器的开关（不是视图快照，避免切过之后再切模式读到旧值），
+                // 可选项在这里现算一遍——下拉在切模式后必须还在，否则只剩一格死文字
+                .with_channel(current_channel(channels.borrow().as_ref()))
+                .with_channel_options(channel_options_for(
+                    &bind,
+                    diag_ports.borrow().as_ref(),
+                    channels.borrow().as_ref(),
+                ));
             view.update(cx, |view, view_cx| {
                 view.bind_session(session, view_cx);
                 if let Some(label) = missing {
@@ -1099,6 +1130,13 @@ impl AppEditorGateway {
         };
         let rev = doc.as_ref().map(|doc| doc.rev()).unwrap_or(0);
         let dirty = doc.as_ref().map(|doc| doc.is_dirty()).unwrap_or(false);
+        // 通道两件事：当前档从执行器开关取（真相在那里），可选项由宿主按后端可用性现算
+        let channel = current_channel(self.channel_switch.borrow().as_ref());
+        let channel_options = channel_options_for(
+            &bind,
+            self.diag_ports.borrow().as_ref(),
+            self.channel_switch.borrow().as_ref(),
+        );
         let panel = EditorPanel::new(
             id.clone(),
             SpecView::new(spec.shape(), spec.lang()).with_profile(Some(profile)),
@@ -1116,7 +1154,10 @@ impl AppEditorGateway {
                 .with_exec(bind.exec().cloned())
                 // 连接方言给状态栏做对照段（与文档方言不一致时才出现）
                 .with_connection_dialect(connection_dialect)
-                .with_in_transaction(in_transaction),
+                .with_in_transaction(in_transaction)
+                // 工具栏通道格的当前档 + 下拉可选项（宿主判定，ui 只摆）
+                .with_channel(channel)
+                .with_channel_options(channel_options),
         )
         .with_mode(mode);
         let body = text.unwrap_or_default();
@@ -1260,6 +1301,49 @@ fn session_view(
         .with_exec(bind.exec().cloned())
         .with_connection_dialect(connection_dialect)
         .with_in_transaction(in_transaction)
+}
+
+/// 执行器当前的档（没有开关 = 老装配，按源库报）
+fn current_channel(switch: Option<&ChannelSwitch>) -> ExecChannel {
+    switch.map(ChannelSwitch::get).unwrap_or(ExecChannel::Source)
+}
+
+/// 工具栏通道下拉的可选项（宿主判定，ui 只摆）
+///
+/// 可用性只有一处口径：`editor_services::sql::channel::menu_items`；**两档分析通道能不能选**
+/// 由 `editor_ports::channels::channel_availability` 从既有事实（登记档 / 驱动能力 / 本文档绑定）
+/// 现算——不再是 `ChannelAvailabilitySet::default()` 那个「尚未接入」占位。
+/// 判成不可用的项照旧置灰并缀原因：点了假装切过去、执行时才发现没实现，比置灰更糟。
+///
+/// `connected` 只在"源库"这一项上有影响（写进括注提示），查的是绑定连接此刻是否已建立；
+/// 没有诊断端口（老装配）时不谎报"未连接"，按已连接算。
+fn channel_options_for(
+    bind: &SessionBind,
+    diag: Option<&DiagPorts>,
+    switch: Option<&ChannelSwitch>,
+) -> Vec<ChannelOption> {
+    if bind.exec().is_none() {
+        return Vec::new();
+    }
+    let bound = bound_connection(bind);
+    let connected = match (bound, diag) {
+        (Some(conn), Some(ports)) => ports.connection.is_connected(conn),
+        _ => true,
+    };
+    // `dialect` 同步读快照（无 I/O），契约与 `connection_dialect_label` 同一条
+    let driver = match (bound, diag) {
+        (Some(conn), Some(ports)) => ports.connection.dialect(conn),
+        _ => None,
+    };
+    let availability = crate::editor_ports::channel_availability(bound, driver.as_deref());
+    menu_items(current_channel(switch), connected, &availability)
+        .into_iter()
+        .map(|item| ChannelOption {
+            label: item.label,
+            channel: item.channel,
+            available: item.available,
+        })
+        .collect()
 }
 
 /// 会话绑定的连接 id（只对 `ExecTarget::Connection` 有值；内核 / 进程没有"连接方言"）
@@ -2087,6 +2171,30 @@ impl Entry {
                     );
                 }
             }
+            return Ran::Delegated;
+        }
+        // 工具栏通道下拉（`sql.channel`）：改执行器的通道开关，再把快照回写视图。
+        //
+        // 只改开关不重建执行器：`ExecRuntime` 里有在飞的请求 / 队列 / 并行额，重建会连带丢掉。
+        // 回写走 `window.defer`——这条命令由工具栏点击（`&self` 借用期内）同步转进来，
+        // 同步 `view.update` 会撞"already being updated"（与 `sql.tx` 同一个坑）。
+        // 没有开关（老装配 / 测试）就明确拒绝，不假装切了。
+        if command.tag == "sql.channel" {
+            let Some(HostCommandArgs::Channel(channel)) = command.args else {
+                return Ran::Refused;
+            };
+            let Some(switch) = self.channel_switch.borrow().clone() else {
+                return Ran::Failed(RunError::Submit(
+                    "执行通道还没接上（宿主未装配通道开关）".to_string(),
+                ));
+            };
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            switch.set(channel);
+            window.defer(cx, move |_window, cx| {
+                view.update(cx, |view, view_cx| view.set_channel(channel, view_cx));
+            });
             return Ran::Delegated;
         }
         // 状态栏行尾段（`doc.set-newline`）：只换"保存时怎么写"，不动内存正文。

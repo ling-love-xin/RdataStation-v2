@@ -14,6 +14,10 @@
 //   - **不做增量**：syntect 没有增量 API（`ParseState` 只能从头喂行），每次 `update` 整篇重解析。
 //     因此设 `SYNTECT_SYNC_MAX_BYTES`（64 KiB，与上游 `SYNC_PARSE_MAX_BYTES` 同档）：
 //     超限不上色、只留折叠，绝不把长文本的解析摊到每一帧。
+//     **上限是量出来的，不是抄来的**（2026-12-04，debug 构建，`tests/syntect_auto.rs::sync_parse_cost_curve`）：
+//     16 KiB → 79 ms、32 KiB → 161 ms（≈5 ms/KiB，按行线性）⇒ 64 KiB 约 320 ms，
+//     256 KiB 更是 1.3 s 量级。抬上限之前必须先有"解析离开主线程"的通道（上游用 150 ms debounce），
+//     否则就是把 300 ms 的卡顿塞进每一次按键。
 //   - **不做后台 debounce**：上游那条链（150 ms 后重解析）要靠 `pub(crate)` 的内部状态，
 //     外部不可用；这里宁可"大文件不上色"，也不在主线程排一条看不见的重活。
 //   - **词表只有一套**：scope → 主题词汇名（`keyword` / `string` / …），与自研 SQL 词法器

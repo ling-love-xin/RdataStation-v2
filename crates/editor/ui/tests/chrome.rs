@@ -31,6 +31,8 @@ fn state() -> UiState {
         has_result: false,
         exec: None,
         lsp_ready: false,
+        // 语言服务可开关（外部服务那档）；内置引擎 / 无服务置 false
+        lsp_switchable: true,
         in_transaction: false,
     }
 }
@@ -235,10 +237,16 @@ fn toolbar_disables_what_predicates_forbid() {
         "editor.insert-template",
         "editor.toggle-comment",
         "editor.toggle-bookmark",
-        "editor.toggle-lsp",
     ] {
         assert_eq!(enabled(id), Some(false), "只读态 {id} 必须置灰");
     }
+    // 「语言服务」开关不跟只读走：它关的是悬停 / 签名这些**读**能力，
+    // 只读文档同样用得上（C5 把谓词从 `editable` 换成 `lsp_switchable`）
+    assert_eq!(
+        enabled("editor.toggle-lsp"),
+        Some(true),
+        "只读不挡语言服务开关"
+    );
 }
 
 #[test]
@@ -289,11 +297,12 @@ fn menu_covers_every_menu_command_exactly_once() {
     ui.dirty = true;
     let model = menu::build(&spec, &ui, false, false);
     let ids: Vec<&str> = model.items().map(|item| item.id.as_str()).collect();
-    // 30 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
+    // 32 = 原有 18 条 + F-4a 补的四条（执行当前语句 / 执行选区 / 新结果集 / 历史）
     //      + 执行计划（第九刀）+ 插入模板（第十一刀）+ 血缘 / 资源（刀 7）+ 方言转译（刀 6）
     //      + 分批执行（刀 8 `ExecBatch`）+ 事务开关（刀 9 `TxAutoCommit`）
     //      + 解释计划（本地逻辑算子图，与「执行计划」并存）
-    assert_eq!(ids.len(), 30, "菜单必须覆盖全部 30 条命令");
+    //      + 跳格（C4：下一个 / 上一个单元，导航段）
+    assert_eq!(ids.len(), 32, "菜单必须覆盖全部 32 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

@@ -21,7 +21,8 @@ use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::session::BackendKind;
 use editor_runtime::exec::{ExecRuntime, Spawner, DEFAULT_MAX_PARALLEL};
 use editor_services::backend::ProcessBackend;
-use editor_services::sql::executor::{ConnectionExecutor, SqlGateway};
+use editor_services::sql::analysis::AnalysisGateway;
+use editor_services::sql::executor::{ChannelSwitch, ConnectionExecutor, SqlGateway};
 
 /// 进程后端的单次硬超时（毫秒）——与旧 crate 脚本超时同值
 pub const SCRIPT_TIMEOUT_MS: u64 = 60_000;
@@ -32,12 +33,19 @@ pub struct WorkbenchExec {
     _runtime: Arc<tokio::runtime::Runtime>,
     exec: ExecRuntime,
     service: Arc<dyn ExecService>,
+    /// 连接后端的通道开关（宿主切通道的唯一入口；执行器本体不重建）
+    channel: ChannelSwitch,
 }
 
 impl WorkbenchExec {
     /// 交给 `EditorAdapter::new(ports, exec)` 的那一半
     pub fn service(&self) -> Arc<dyn ExecService> {
         Arc::clone(&self.service)
+    }
+
+    /// 通道开关（交给网关：工具栏下拉切换 → 宿主 → 这里 → 执行器的门控与信封）
+    pub fn channel_switch(&self) -> ChannelSwitch {
+        self.channel.clone()
     }
 
     /// 已注册的后端种类（启动自检：缺哪一种就在日志里说清楚）
@@ -49,8 +57,21 @@ impl WorkbenchExec {
 /// 装配一条执行通道
 ///
 /// `channel` 是连接后端的**写源库门控档**（会话层决定的执行位置）；生产默认 `Source`。
+///
+/// 只接源库档（测试替身 / 不支持分析通道的宿主都走这条）：加速与联邦两档会如实报
+/// 「还没接上」，不会回落源库执行。
 pub fn assemble_exec(
     gateway: Arc<dyn SqlGateway>,
+    channel: ExecChannel,
+    process_timeout_ms: u64,
+) -> Result<WorkbenchExec, ContractError> {
+    assemble_exec_with(gateway, None, channel, process_timeout_ms)
+}
+
+/// 同 [`assemble_exec`]，额外接上**分析通道执行面**（刀 4：加速 / 联邦两档的会话出口）
+pub fn assemble_exec_with(
+    gateway: Arc<dyn SqlGateway>,
+    analysis: Option<Arc<dyn AnalysisGateway>>,
     channel: ExecChannel,
     process_timeout_ms: u64,
 ) -> Result<WorkbenchExec, ContractError> {
@@ -66,9 +87,15 @@ pub fn assemble_exec(
         handle.spawn(future);
     });
 
+    let mut connection = ConnectionExecutor::new(gateway, channel);
+    if let Some(analysis) = analysis {
+        connection = connection.with_analysis(analysis);
+    }
+    // 先从句柄取一份再把它交出去：执行器进 `Arc` 之后宿主持有的就是这份开关
+    let switch = connection.switch_handle();
     let exec = ExecRuntime::new(spawner)
         .with_parallelism(DEFAULT_MAX_PARALLEL)
-        .with_backend(Arc::new(ConnectionExecutor::new(gateway, channel)))
+        .with_backend(Arc::new(connection))
         .with_backend(Arc::new(ProcessBackend::new(process_timeout_ms)));
 
     let service: Arc<dyn ExecService> = Arc::new(exec.clone());
@@ -76,5 +103,6 @@ pub fn assemble_exec(
         _runtime: Arc::new(runtime),
         exec,
         service,
+        channel: switch,
     })
 }

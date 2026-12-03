@@ -7,6 +7,10 @@
 //   左段 = 文本身份（`flex_1` + 单行省略号，超宽时收缩而不是把右段推出窗口）；
 //   右段 = 徽标条（语义徽标带图标、数据徽标纯文字，徽标之间 1px 竖线），`flex_none` 不被挤走。
 // 拆出本文件只为给 `panel::view` 的 `render()` 让出规模上限（门禁 ⑦：>1200 行硬拦），职责不变。
+//
+// 不拆理由: 三段摆放共读一份 `StatusBarModel`（左段身份 / 中段计数 / 右段徽标），
+// 拆开会把"哪一段拿到哪些事实"变成跨文件协议；浮层的开合状态也由同一处 `status_popup`
+// 决定，留在一个文件里才能一眼看出"点哪段开哪层"。
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,6 +32,11 @@ impl EditorView {
         let (line, column) = self.cursor_position(cx);
         // 诊断摘要与波浪线同一份数据（`EditorBody::set_diagnostics` 的视图副本），不另算
         let diagnostics = self.body.read(cx).diagnostic_summary();
+        // 「对齐」浮层开着 → 用浮层记下的选区（原因见下面 `selection` 那一段的注释）
+        let align_target = (self.status_popup == Some(StatusPopup::Align))
+            .then(|| self.align_form())
+            .flatten()
+            .and_then(|form| form.read(cx).selection());
         status_bar::build(&status_bar::Input {
             title: self.panel.title(),
             dirty: self.panel.dirty(),
@@ -44,8 +53,11 @@ impl EditorView {
                 .map(|_| self.panel.session().channel()),
             // schema 是文档绑定的事实，与是否绑定执行器无关（只读文档也能显示它）
             schema: self.panel.session().schema(),
-            lsp: self.panel.lsp_enabled().then_some("语言服务"),
-            lsp_ready: self.panel.lsp_active(),
+            // 语言服务那一格：文案与色调都由策略给（C5）
+            //   Off → 不摆（没有语言服务）；Builtin → 「内置引擎」且算可用（进程内恒在）；
+            //   On → 用户开着才摆「语言服务」，色调看运行期就绪
+            lsp: self.panel.lsp_label(),
+            lsp_ready: self.panel.lsp_active() || self.panel.lsp_policy().is_builtin(),
             audit: self.panel.audit(),
             cursor: Some(CursorSpot {
                 line: (line as u32).saturating_add(1),
@@ -65,21 +77,28 @@ impl EditorView {
             // 磁盘格式（编码 + 行尾）与磁盘大小都取面板的文档快照（权威在 DocumentStore）
             format: self.panel.doc().format(),
             // 选区统计：`None` = 无选区，整段不摆
-            selection: self.body.read(cx).selection_summary(cx).map(|summary| {
-                crate::chrome::status_bar::SelectionStat {
-                    start: CursorSpot {
-                        line: (summary.start_line as u32).saturating_add(1),
-                        column: (summary.start_col as u32).saturating_add(1),
-                    },
-                    end: CursorSpot {
-                        line: (summary.end_line as u32).saturating_add(1),
-                        column: (summary.end_col as u32).saturating_add(1),
-                    },
-                    lines: summary.lines,
-                    longest_line_chars: summary.longest_line_chars,
-                    chars: summary.chars,
-                }
-            }),
+            //
+            // 「对齐」浮层开着时用**打开那一刻**的选区：浮层的输入框抢走了焦点，内核的
+            // 选区随之收起，若仍读当前选区，「N 行」与「对齐」两个入口会一起消失——浮层
+            // 也就跟着卸载，用户点一次就再也点不回来（实测 bug）。
+            selection: align_target
+                .and_then(|range| self.body.read(cx).summary_of(cx, range))
+                .or_else(|| self.body.read(cx).selection_summary(cx))
+                .map(|summary| {
+                    crate::chrome::status_bar::SelectionStat {
+                        start: CursorSpot {
+                            line: (summary.start_line as u32).saturating_add(1),
+                            column: (summary.start_col as u32).saturating_add(1),
+                        },
+                        end: CursorSpot {
+                            line: (summary.end_line as u32).saturating_add(1),
+                            column: (summary.end_col as u32).saturating_add(1),
+                        },
+                        lines: summary.lines,
+                        longest_line_chars: summary.longest_line_chars,
+                        chars: summary.chars,
+                    }
+                }),
             // 右段数据徽标：缩进取内核那份规则（与自动缩进同一个对象），
             // 大小取磁盘字节数（不是内存文本长度）；生产环境标记新栈还没有来源，暂不摆
             badges: status_bar::Badges {
@@ -182,8 +201,14 @@ impl EditorView {
             }
             match segment.action {
                 Some(status_bar::SegmentAction::PickLanguage) => {
-                    // 控件自己出文案（读同一个档案 label）；模型层的 `text` 仍留给测试钉字符串
-                    row = row.child(language_picker::render(self.profile.id, entity.clone()));
+                    // 控件自己出文案（读同一个档案 label）；模型层的 `text` 仍留给测试钉字符串。
+                    // C3：从平铺菜单换成"搜索框 + 过滤清单"的浮层（38 档平铺没法用）
+                    row = row.child(language_picker::render(
+                        self.profile.id,
+                        entity.clone(),
+                        self.status_popup == Some(StatusPopup::Language),
+                        popup_toggle(entity.clone(), StatusPopup::Language),
+                    ));
                 }
                 Some(status_bar::SegmentAction::PickDialect) => {
                     // 候选表由宿主注入（18 可选 + 12 社区置灰）；本层只摆，不生成

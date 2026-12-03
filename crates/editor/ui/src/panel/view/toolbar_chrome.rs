@@ -189,8 +189,9 @@ impl EditorView {
             );
         }
 
-        // 右对齐簇：通道 / 连接 / 只读开关。前两格只显示（切换要重装配执行目标，属会话层），
-        // 置灰态配合 tooltip 说明"这是当前事实而不是可点入口"——不摆点了没反应的按钮。
+        // 右对齐簇：通道 / 连接 / 只读开关。通道格是真下拉（可选项由宿主推来：
+        // 只有后端注册过的那一档可点，其余置灰且原因在行尾）；连接格仍只显示——
+        // 换连接等于换整条会话，属工作台的活动文档绑定，不是工具栏能就地改的。
         let mut right = div()
             .id("editor-toolbar-right")
             .test_support()
@@ -199,15 +200,46 @@ impl EditorView {
             .items_center()
             .gap_1();
         if let Some(slot) = cluster.channel() {
-            right = right.child(
-                Button::new("editor-toolbar-channel")
-                    .ghost()
-                    .small()
-                    .label(slot.text().to_string())
-                    .tooltip(slot.tooltip().to_string())
-                    .debug_selector(|| "editor-toolbar-channel".to_string())
-                    .disabled(true),
-            );
+            let head = Button::new("editor-toolbar-channel-head")
+                .ghost()
+                .small()
+                .label(slot.text().to_string())
+                .tooltip(slot.tooltip().to_string())
+                .debug_selector(|| "editor-toolbar-channel".to_string());
+            // 全是置灰项时退回"纯显示"：点了弹一个只有灰条的菜单，比不弹更糟
+            if cluster.channel_switchable() {
+                let current = self.panel.session().channel();
+                let options = cluster.channel_menu().to_vec();
+                let menu_entity = entity.clone();
+                right = right.child(
+                    DropdownButton::new("editor-toolbar-channel")
+                        .small()
+                        .button(head)
+                        .dropdown_menu(move |menu, _window, _cx| {
+                            let mut menu = menu;
+                            for option in options.iter() {
+                                let channel = option.channel;
+                                let item = PopupMenuItem::new(option.label.clone())
+                                    .disabled(!option.available)
+                                    .checked(channel == current);
+                                // 不可用项不挂点击：置灰只是外观，真点了也不该发命令
+                                let item_entity = menu_entity.clone();
+                                menu = menu.item(if option.available {
+                                    item.on_click(move |_, window, cx| {
+                                        item_entity.update(cx, |this, this_cx| {
+                                            this.request_channel(channel, window, this_cx);
+                                        });
+                                    })
+                                } else {
+                                    item
+                                });
+                            }
+                            menu
+                        }),
+                );
+            } else {
+                right = right.child(head.disabled(true));
+            }
         }
         if let Some(slot) = cluster.connection() {
             right = right.child(

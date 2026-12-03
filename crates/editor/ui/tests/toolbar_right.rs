@@ -7,12 +7,12 @@ use editor_model::channel::ExecChannel;
 use editor_model::ids::{ConnRef, KernelRef};
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{ExecTarget, RunSpec};
-use rds_editor_ui::chrome::toolbar_right;
+use rds_editor_ui::chrome::toolbar_right::{self, ChannelOption};
 
 #[test]
 fn no_binding_means_no_channel_and_no_connection_slot() {
     // 只读会话：即使调用方硬塞一个通道，也不该摆出"在哪跑"和"连的谁"
-    let cluster = toolbar_right::build(None, Some(ExecChannel::Source), Some("sales"), ReadOnly::NONE);
+    let cluster = toolbar_right::build(None, Some(ExecChannel::Source), Some("sales"), ReadOnly::NONE, Vec::new());
     assert!(cluster.channel().is_none(), "没有执行器就不谈在哪跑");
     assert!(cluster.connection().is_none(), "没有执行器就没有连接可摆");
     assert!(!cluster.user_lock());
@@ -25,7 +25,7 @@ fn no_binding_means_no_channel_and_no_connection_slot() {
 fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
     let target = ExecTarget::Connection(ConnRef::new("conn-1"));
 
-    let bare = toolbar_right::build(Some(&target), Some(ExecChannel::Source), None, ReadOnly::NONE);
+    let bare = toolbar_right::build(Some(&target), Some(ExecChannel::Source), None, ReadOnly::NONE, Vec::new());
     assert_eq!(bare.channel().expect("通道格").text(), "源库");
     assert_eq!(
         bare.channel().expect("通道格").tooltip(),
@@ -44,6 +44,7 @@ fn a_bound_connection_names_itself_and_appends_the_schema_when_bound() {
         Some(ExecChannel::Federated),
         Some("sales"),
         ReadOnly::NONE,
+        Vec::new(),
     );
     assert_eq!(bound.channel().expect("通道格").text(), "联邦", "通道跟着事实走");
     assert_eq!(
@@ -61,6 +62,7 @@ fn a_process_or_kernel_target_uses_its_own_label() {
         None,
         None,
         ReadOnly::NONE.with_user(true),
+        Vec::new(),
     );
     assert!(cluster.channel().is_none(), "没给通道就不摆通道格");
     assert_eq!(cluster.connection().expect("连接格").text(), "python");
@@ -70,7 +72,7 @@ fn a_process_or_kernel_target_uses_its_own_label() {
     assert_eq!(cluster.lock_tooltip(), "只读（点击切回编辑）");
 
     let kernel = ExecTarget::Kernel(KernelRef::new("k-7"));
-    let cluster = toolbar_right::build(Some(&kernel), Some(ExecChannel::Source), None, ReadOnly::NONE);
+    let cluster = toolbar_right::build(Some(&kernel), Some(ExecChannel::Source), None, ReadOnly::NONE, Vec::new());
     assert_eq!(cluster.connection().expect("连接格").text(), "内核 k-7");
 }
 
@@ -83,7 +85,7 @@ fn a_lock_owned_by_another_dimension_makes_the_toggle_unclickable() {
         ReadOnly::from_tier(editor_model::limits::FileTier::Huge),
         ReadOnly::NONE.with_connection(true),
     ] {
-        let cluster = toolbar_right::build(None, None, None, lock);
+        let cluster = toolbar_right::build(None, None, None, lock, Vec::new());
         assert!(cluster.locked(), "任一维锁着 → 按下：{lock:?}");
         assert!(!cluster.lock_clickable(), "用户维没锁时点它无效：{lock:?}");
         assert!(
@@ -95,12 +97,87 @@ fn a_lock_owned_by_another_dimension_makes_the_toggle_unclickable() {
 }
 
 #[test]
-fn a_blank_schema_is_not_rendered_as_a_binding() {
-    // 上游 `with_schema` 已把空白串归一成 `None`；纯函数层也自护，
+fn a_blank_schema_is_not_rendered_as_a_binding() {    // 上游 `with_schema` 已把空白串归一成 `None`；纯函数层也自护，
     // 免得出现 `连接 conn-1 · ` 这种尾巴
     let target = ExecTarget::Connection(ConnRef::new("conn-1"));
     for blank in [Some(""), Some("   ")] {
-        let cluster = toolbar_right::build(Some(&target), Some(ExecChannel::Source), blank, ReadOnly::NONE);
+        let cluster = toolbar_right::build(
+            Some(&target),
+            Some(ExecChannel::Source),
+            blank,
+            ReadOnly::NONE,
+            Vec::new(),
+        );
         assert_eq!(cluster.connection().expect("连接格").text(), "连接 conn-1");
     }
+}
+/// C1：通道格从"只显示"升级成下拉——可选项由宿主推来，全灰时退回纯显示
+#[test]
+fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
+    let target = ExecTarget::Connection(ConnRef::new("conn-1"));
+    let options = vec![
+        ChannelOption {
+            label: "源库".to_string(),
+            channel: ExecChannel::Source,
+            available: true,
+        },
+        ChannelOption {
+            label: "本地加速（尚未接入）".to_string(),
+            channel: ExecChannel::Accelerated,
+            available: false,
+        },
+        ChannelOption {
+            label: "联邦（尚未接入）".to_string(),
+            channel: ExecChannel::Federated,
+            available: false,
+        },
+    ];
+    let live = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        ReadOnly::NONE,
+        options.clone(),
+    );
+    assert_eq!(live.channel_menu().len(), 3, "三项都摆出来（不可用的置灰，不是藏起来）");
+    assert!(live.channel_switchable(), "源库可切 → 这一格能点开");
+    assert!(!live.channel_menu()[1].available, "加速档没有后端，必须置灰");
+    assert!(
+        live.channel_menu()[1].label.contains("尚未接入"),
+        "置灰项要把原因写进行尾：{}",
+        live.channel_menu()[1].label
+    );
+
+    let dead_options: Vec<ChannelOption> = options
+        .into_iter()
+        .map(|option| ChannelOption {
+            available: false,
+            ..option
+        })
+        .collect();
+    let dead = toolbar_right::build(
+        Some(&target),
+        Some(ExecChannel::Source),
+        None,
+        ReadOnly::NONE,
+        dead_options,
+    );
+    assert!(
+        !dead.channel_switchable(),
+        "全是灰项时不当下拉（弹一个只有灰条的菜单比不弹更糟）"
+    );
+
+    let detached = toolbar_right::build(
+        None,
+        Some(ExecChannel::Source),
+        None,
+        ReadOnly::NONE,
+        vec![ChannelOption {
+            label: "源库".to_string(),
+            channel: ExecChannel::Source,
+            available: true,
+        }],
+    );
+    assert!(detached.channel().is_none(), "没有执行器就不摆通道格");
+    assert!(detached.channel_menu().is_empty(), "没有执行器时菜单也一并丢掉");
 }
