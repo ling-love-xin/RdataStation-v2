@@ -31,6 +31,8 @@ pub fn ui_state(panel: &EditorPanel) -> UiState {
         has_result: panel.has_result(),
         exec: panel.session().backend(),
         lsp_ready: panel.lsp_active(),
+        // 内置引擎 / 无服务都不摆「语言服务」开关（按了没反应比没有更糟）
+        lsp_switchable: panel.lsp_switchable(),
         in_transaction: panel.session().in_transaction(),
     }
 }
@@ -79,6 +81,8 @@ pub const HANDLED: &[&str] = &[
     "nav.next-bookmark",
     "nav.prev-bookmark",
     "nav.bookmark-note",
+    "nav.next-cell",
+    "nav.prev-cell",
     "result.export",
     "sql.lineage",
     "sql.resources",

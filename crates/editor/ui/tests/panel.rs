@@ -66,7 +66,10 @@ fn 新建面板即打开并激活() {
     assert_eq!(panel.rev(), 4);
     assert!(!panel.dirty());
     assert!(!panel.read_only());
-    assert!(panel.lsp_enabled());
+    // 语言服务策略默认 `Off`：面板本身不知道语言，策略由 `EditorView::new` 按档案装上（C5）
+    assert_eq!(panel.lsp_policy(), editor_model::lang::LspPolicy::Off);
+    assert!(!panel.lsp_enabled(), "没装策略前不能自称开着语言服务");
+    assert!(!panel.lsp_switchable(), "没有策略就没有开关");
     assert!(!panel.lsp_ready());
     assert!(!panel.lsp_active());
 }
@@ -295,7 +298,13 @@ fn 有执行器但只读仍不能执行() {
 
 #[test]
 fn 语言服务开关与就绪位共同决定签名帮助() {
+    use editor_model::lang::LspPolicy;
+    use editor_model::lang::registry::{PYTHON_PROFILE, SQL_PROFILE};
+
     let mut panel = editable_panel();
+    // 外部服务那一档才谈得上"开关"：先按 Python 装策略（`EditorView::new` 的同一入口）
+    panel.set_lsp_policy(PYTHON_PROFILE.lsp);
+    assert!(panel.lsp_switchable());
     assert!(!find_enabled(&panel, Place::Palette, "editor.signature-help"));
     panel.set_lsp_ready(true);
     assert!(panel.lsp_active());
@@ -305,6 +314,40 @@ fn 语言服务开关与就绪位共同决定签名帮助() {
     assert!(!panel.lsp_active());
     assert!(panel.lsp_ready());
     assert!(!find_enabled(&panel, Place::Palette, "editor.signature-help"));
+
+    // 内置引擎（SQL）：语言服务恒在、没有开关，签名帮助也不该出现（内置引擎不给签名）
+    let mut builtin = editable_panel();
+    builtin.set_lsp_policy(SQL_PROFILE.lsp);
+    assert_eq!(builtin.lsp_policy(), LspPolicy::Builtin);
+    assert!(builtin.lsp_enabled(), "内置引擎算开着");
+    assert!(!builtin.lsp_switchable(), "内置引擎没有开关");
+    assert!(builtin.toggle_lsp(), "切不动：仍是开着的");
+    assert!(!builtin.lsp_active(), "内置引擎没有外部服务的就绪态");
+    assert!(!find_enabled(&builtin, Place::Palette, "editor.signature-help"));
+    assert!(!find_enabled(&builtin, Place::Toolbar, "editor.toggle-lsp"));
+
+    // 没有语言服务（Off）：状态栏不摆那一格，也不摆开关
+    let mut none = editable_panel();
+    none.set_lsp_policy(LspPolicy::Off);
+    assert!(!none.lsp_enabled());
+    assert_eq!(none.lsp_label(), None);
+}
+
+#[test]
+fn 语言服务的状态栏文案按策略分三档() {
+    use editor_model::lang::LspPolicy;
+    use editor_model::lang::registry::{PYTHON_PROFILE, SQL_PROFILE};
+
+    let mut panel = editable_panel();
+    assert_eq!(panel.lsp_label(), None, "默认没装策略：不摆这一格");
+    panel.set_lsp_policy(SQL_PROFILE.lsp);
+    assert_eq!(panel.lsp_label(), Some("内置引擎"), "SQL 说内置引擎");
+    panel.set_lsp_policy(PYTHON_PROFILE.lsp);
+    assert_eq!(panel.lsp_label(), Some("语言服务"), "外部服务说语言服务");
+    panel.toggle_lsp();
+    assert_eq!(panel.lsp_label(), None, "用户关掉就不摆");
+    panel.set_lsp_policy(LspPolicy::Off);
+    assert_eq!(panel.lsp_label(), None, "Off 也不摆（不是「关着」）");
 }
 
 #[test]

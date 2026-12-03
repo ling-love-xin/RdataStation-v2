@@ -145,6 +145,111 @@ fn switching_to_plain_text_uninstalls_the_highlighter(cx: &mut TestAppContext) {
     });
 }
 
+/// C3：语言入口从「38 档平铺菜单」换成「搜索框 + 过滤清单」的受控浮层。
+///
+/// 这条只钉**接线**：点语言格 → 视图把 `StatusPopup::Language` 记为打开，再点 → 收起。
+/// 为什么不断言清单：浮层内容挂在锚定层上，headless 拿不到内容元素的 `debug_bounds`
+/// （同 `tests/status_panels.rs:116-124` 记录的限制）。
+/// 过滤与回车选谁由 `chrome::language_panel` 里的纯函数单测钉住
+/// （`filter_entries` / `first_hit`），那两条不依赖渲染。
+#[gpui_kit::test]
+fn the_language_segment_opens_and_closes_the_filterable_popup(cx: &mut TestAppContext) {
+    use rds_editor_ui::chrome::status_popup::StatusPopup;
+
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(panel(SQL, "query.sql"), &SQL_PROFILE, "select 1;", window, cx)
+    });
+    draw(&mut cx);
+
+    let bounds = cx
+        .debug_bounds("editor-language")
+        .expect("语言格必须真画进状态栏");
+    cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).status_popup()),
+        Some(StatusPopup::Language),
+        "点语言格必须开语言浮层（旧菜单形态删掉后不能什么都不开）"
+    );
+
+    // 再点同一格：自己收起，不叠第二层（同一时刻只允许一个浮层）
+    cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).status_popup()),
+        None,
+        "再点语言格必须收起"
+    );
+}
+
+///
+/// 过滤纯函数：空查询原样、命中大小写不敏感、id 命中兜底中文名、未命中为空
+///
+/// 这四类不依赖渲染，因此放在窗口级测试之外（浮层内容 headless 摸不到，见上一条注释）。
+mod language_filter {
+    use rds_editor_ui::chrome::language_panel::{filter_entries, first_hit};
+    use rds_editor_ui::chrome::language_picker::language_entries;
+
+    fn ids(query: &str) -> Vec<&'static str> {
+        filter_entries(language_entries(), query)
+            .iter()
+            .map(|profile| profile.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_query_keeps_every_entry_in_registry_order() {
+        use editor_model::lang::registry::PLAIN;
+
+        let all = language_entries();
+        assert!(all.len() > 1, "注册表至少两档，否则这条测不到东西");
+        let unfiltered = filter_entries(language_entries(), "");
+        assert_eq!(unfiltered.len(), all.len());
+        assert_eq!(
+            unfiltered.first().map(|p| p.id),
+            Some(PLAIN),
+            "空查询不得重排（PLAIN 排第 0 位由 language_entries 定）"
+        );
+        // 全空白等同空查询（用户手滑敲个空格不该把清单清空）
+        assert_eq!(filter_entries(language_entries(), "   ").len(), all.len());
+    }
+
+    #[test]
+    fn a_label_hit_is_case_insensitive() {
+        assert!(ids("yaml").contains(&"yaml"), "小写查询命中 YAML");
+        assert!(ids("YAML").contains(&"yaml"), "大写查询同样命中");
+    }
+
+    /// 中文展示名（`纯文本`）打不出拉丁字母时，按 id（`plain`）也得找得到
+    #[test]
+    fn an_id_hit_works_even_when_the_label_is_chinese() {
+        use editor_model::lang::registry::PLAIN;
+
+        let profile = language_entries()
+            .into_iter()
+            .find(|profile| profile.id == PLAIN)
+            .expect("注册表里有纯文本档");
+        assert!(
+            !profile.label.to_lowercase().contains("plain"),
+            "前提：这一档只能靠 id 命中"
+        );
+        assert_eq!(ids("plain"), vec![PLAIN.as_str()]);
+        assert_eq!(ids("纯文本"), vec![PLAIN.as_str()], "中文展示名照样打得出来");
+    }
+
+    /// 未命中 = 空清单（回车不选任何东西），不是"回退成全量"
+    #[test]
+    fn a_miss_returns_nothing_and_enter_picks_the_first_hit() {
+        use editor_model::lang::registry::{PLAIN, YAML};
+
+        assert!(filter_entries(language_entries(), "zzzz-no-such-language").is_empty());
+        assert_eq!(first_hit(""), Some(PLAIN), "空查询回车 = 选清单第一项");
+        assert_eq!(first_hit("yaml"), Some(YAML));
+        assert_eq!(first_hit("zzzz-no-such-language"), None, "未命中不许乱选");
+    }
+}
+
 /// 显式选一门 syntect 语言时，着色计划必须**带上档案里的语法名**，不能只剩"按文件名查"。
 ///
 /// 反例（本轮修的那个洞）：档案写着 YAML、计划里却是 `Syntect { syntax: None }`，

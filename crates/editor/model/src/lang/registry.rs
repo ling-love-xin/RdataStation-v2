@@ -118,8 +118,9 @@ pub const SQL_PROFILE: LangProfile = LangProfile {
     highlight: HighlightPlan::Sql { dialect: SqlDialect::Generic },
     indent: IndentRules::spaces_2(),
     completion: SQL_COMPLETION,
-    // v1 不引 SQL 专用语言服务（D11 拍板）：诊断与函数手册都走内置源
-    lsp: LspPolicy::Off,
+    // 语言服务 = 内置引擎（`editor_services::sql` 的目录缓存 / 补全 / 诊断，用户 2026-12-04 口径）：
+    // 不拉外部进程，但也不能说"没有语言服务"——`Off` 留给真正什么都不提供的那几档
+    lsp: LspPolicy::Builtin,
     // SQL 的执行目标是连接，不是进程：这里没有运行候选
     runnables: &[],
     comment: CommentSyntax::SQL,

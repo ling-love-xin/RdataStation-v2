@@ -4,13 +4,27 @@
 // 边界：通道与连接是 `SessionView` 的只读事实（`channel()` / `exec()` / `schema()`），本层只负责
 // 拼成一格文字加一句 tooltip；点击语义留给视图层（roLock 翻 `user` 一维，见 `EditorView::toggle_user_lock`）。
 //
-// 通道格**只显示、不做下拉**：切通道要重装配执行目标与连接，属会话层，`app::editor_install` 的注释
-// 写着「用户切通道是会话层的事，尚未接」。摆一个点了没反应的菜单比少一格更糟（`ui/commands.rs`
-// 文件头禁止空壳），所以本轮只把"现在在哪跑"说清楚，等会话层接好再把同一格升级成下拉。
+// 通道格现在是**真下拉**：可选项由宿主推进来（`ChannelOption`，来自
+// `editor_services::sql::channel::menu_items`——可用性判断只在 services 一处），本层只做展示：
+// 打勾 = 当前通道、不可用 = 置灰且原因在行尾。切通道的执行语义回写走 `sql.channel` 命令，
+// 由宿主改执行器的通道开关；ui 不自己改 `SessionView.channel`。
 
 use editor_model::channel::ExecChannel;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::ExecTarget;
+
+/// 通道下拉的一项（宿主推来的展示态）
+///
+/// 为什么带 `label` 而不是让 ui 自己 `channel.label()`：services 的 `menu_items` 会把
+/// 不可用原因缀在行尾（"本地加速（尚未接入）"），文案口径只在那一处，ui 不二次拼接。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelOption {
+    pub label: String,
+    pub channel: ExecChannel,
+    /// 这一档现在能不能切过去（后端没注册就是 `false`，点击被忽略而不是假装切了）
+    pub available: bool,
+}
+
 
 /// 右对齐簇里的一格（文字 + 悬停提示）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +51,8 @@ impl Slot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RightCluster {
     channel: Option<Slot>,
+    /// 通道下拉的可选项（空 = 宿主没推可用性，退回"只显示不可切"的老形态）
+    channel_menu: Vec<ChannelOption>,
     connection: Option<Slot>,
     /// 只读锁四维快照（按下态 = 任一维锁着）
     lock: ReadOnly,
@@ -48,6 +64,16 @@ pub struct RightCluster {
 impl RightCluster {
     pub fn channel(&self) -> Option<&Slot> {
         self.channel.as_ref()
+    }
+
+    /// 通道下拉的可选项（按 `ExecChannel::ALL` 顺序；空 = 只显示）
+    pub fn channel_menu(&self) -> &[ChannelOption] {
+        &self.channel_menu
+    }
+
+    /// 这一格现在能不能点开（有一项以上可切才算数：全是置灰项的菜单等于空壳）
+    pub fn channel_switchable(&self) -> bool {
+        self.channel_menu.iter().any(|option| option.available)
     }
 
     pub fn connection(&self) -> Option<&Slot> {
@@ -90,12 +116,14 @@ impl RightCluster {
 /// - `exec`：当前绑定的执行目标（`None` = 只读会话，通道与连接两格都不摆）；
 /// - `channel`：执行通道（与 `exec` 同时在场才显示——没有执行器时"在哪跑"无从谈起）；
 /// - `schema`：文档绑定的 schema（`None` = 用连接默认，此时不拼进连接格）；
-/// - `lock`：只读锁四维快照（按钮按下态与能否点都由它决定）。
+/// - `lock`：只读锁四维快照（按钮按下态与能否点都由它决定）；
+/// - `channel_menu`：通道下拉的可选项（宿主推来；空 = 只显示不可切）。
 pub fn build(
     exec: Option<&ExecTarget>,
     channel: Option<ExecChannel>,
     schema: Option<&str>,
     lock: ReadOnly,
+    channel_menu: Vec<ChannelOption>,
 ) -> RightCluster {
     // 空白串当没绑：免得拼出 `连接 conn-1 · ` 这种尾巴。上游 `SessionView::with_schema`
     // 已做归一，这里是纯函数自护——模型层不该依赖调用方守规矩。
@@ -106,6 +134,12 @@ pub fn build(
             format!("执行通道：{}", channel.label()),
         )),
         _ => None,
+    };
+    // 没有执行器就不摆通道格，菜单也一并丢掉（免得留一串点了没落点的项）
+    let channel_menu = if channel_slot.is_some() {
+        channel_menu
+    } else {
+        Vec::new()
     };
     let connection_slot = exec.map(|target| {
         let text = match schema {
@@ -120,6 +154,7 @@ pub fn build(
     let lock_clickable = !(lock.project || lock.too_large || lock.view_only || lock.connection);
     RightCluster {
         channel: channel_slot,
+        channel_menu,
         connection: connection_slot,
         lock,
         lock_clickable,

@@ -112,11 +112,18 @@ fn by_path_only_looks_at_the_last_segment() {
 }
 
 #[test]
-fn sql_profile_has_no_lsp_no_process_run_and_uses_its_own_lexer() {
+fn sql_profile_serves_from_the_builtin_engine_and_uses_its_own_lexer() {
     let sql = LangRegistry::new().get(registry::SQL).expect("sql 已注册");
-    assert_eq!(sql.lsp, LspPolicy::Off, "v1 不引 SQL 专用语言服务（D11）");
+    // 用户 2026-12-04 口径「LSP = 内置引擎」：SQL 不是"没有语言服务"，
+    // 而是语言服务在进程内（`editor_services::sql` 的目录缓存 / 补全 / 诊断）
+    assert_eq!(sql.lsp, LspPolicy::Builtin, "SQL 的语言服务 = 内置引擎");
+    assert!(sql.lsp.has_service(), "内置引擎也算有服务");
+    assert!(!sql.lsp.is_on(), "内置引擎不拉外部进程");
+    assert!(!sql.lsp.autostarts(), "内置引擎没有启动这一说");
+    assert!(sql.lsp.launch().is_none(), "内置引擎没有拉起命令");
     assert!(matches!(sql.highlight, HighlightPlan::Sql { .. }));
     assert!(!sql.runs_as_process(), "SQL 的执行目标是连接，不是进程");
+    // 补全链：内置源在，LSP 源不在（`Builtin` 不会凭空塞一个 LSP 源进去）
     assert_eq!(sql.completion_chain(), vec![CompletionSource::Builtin]);
     assert_eq!(sql.comment, CommentSyntax::SQL);
     assert_eq!(sql.fold, FoldPlan::SQL);
@@ -147,11 +154,39 @@ fn turning_lsp_off_removes_it_from_the_completion_chain() {
         ..registry::PYTHON_PROFILE
     };
     assert_eq!(without.completion_chain(), Vec::new(), "Off 时链里不再有 LSP 源");
+    // 内置引擎同理：不是"LSP 源换一种写法"，而是这条链里只有档案自己列的内置源
+    let builtin = LangProfile {
+        lsp: LspPolicy::Builtin,
+        ..registry::PYTHON_PROFILE
+    };
+    assert_eq!(
+        builtin.completion_chain(),
+        Vec::new(),
+        "Builtin 不等于 On：不会因为有了内置引擎就把 LSP 源算进来"
+    );
     // 反过来：On 时它就在链里
     assert_eq!(
         registry::PYTHON_PROFILE.completion_chain(),
         vec![CompletionSource::Lsp]
     );
+}
+
+/// 三档策略的判据必须互不重叠（否则状态栏与命令谓词会各说一套）
+#[test]
+fn lsp_policy_states_are_mutually_exclusive() {
+    let states = [
+        LspPolicy::Off,
+        LspPolicy::Builtin,
+        registry::PYTHON_PROFILE.lsp,
+    ];
+    for policy in states {
+        let flags = [policy.is_on(), policy.is_builtin(), policy.has_service()];
+        match policy {
+            LspPolicy::Off => assert_eq!(flags, [false, false, false]),
+            LspPolicy::Builtin => assert_eq!(flags, [false, true, true]),
+            LspPolicy::On { .. } => assert_eq!(flags, [true, false, true]),
+        }
+    }
 }
 
 #[test]

@@ -72,6 +72,10 @@ mod cells;
 /// 主文件越过 1200 行硬拦，整块迁出；API 名字与参数一律不变
 mod restore;
 
+/// 文件属性（换行 / 编码 / 磁盘格式 / 磁盘大小）的请求与回写——C 组补完状态栏数据面后
+/// 主文件再次触到 1200 行硬拦，同一条责任线整块迁出
+mod doc_format;
+
 /// 命令附带的参数：多数命令只靠 `tag` 就够，少数需要"这次针对谁"
 ///
 /// 为什么不塞进 `tag`：`tag` 是 `&'static str`（工具栏格与键位表共用同一份字面串），
@@ -89,6 +93,11 @@ pub enum HostCommandArgs {
     ///
     /// 两个 tag 共用这一个参数：语义由 tag 决定，编码只是"这次用哪一档"（`Encoding::ALL` 唯一来源）。
     Encoding(editor_model::doc::Encoding),
+    /// 工具栏通道下拉点了一项（`sql.channel`）：宿主据此改执行器的通道开关并回写会话快照
+    ///
+    /// 只带目标档，不带"从哪来"：执行器当前档在宿主手里（`ChannelSwitch`），ui 的
+    /// `SessionView.channel` 只是回写过的快照，拿它做前置条件会读到过期值。
+    Channel(editor_model::channel::ExecChannel),
 }
 
 /// 交给宿主的命令：标签 + 面板此刻的执行素材
@@ -275,7 +284,8 @@ impl EditorView {
             cx.notify();
         });
         let mut view = Self {
-            panel,
+            // 语言服务策略跟着语言档案走：面板自己不知道语言，必须在这里装上（C5）
+            panel: panel.with_lsp_policy(profile.lsp),
             body,
             focus: cx.focus_handle(),
             profile,
@@ -348,6 +358,8 @@ impl EditorView {
             return false;
         }
         self.panel.set_language(profile);
+        // 语言服务策略跟着档案换（SQL ↔ 纯文本 ↔ Python 三档策略各不相同）
+        self.panel.set_lsp_policy(profile.lsp);
         self.body.update(cx, |body, body_cx| {
             body.set_profile(profile, body_cx);
         });
@@ -630,6 +642,26 @@ impl EditorView {
         cx.notify();
     }
 
+    /// 工具栏通道下拉点了一项：把目标档交给宿主（执行器的通道开关在宿主手里）
+    ///
+    /// 为什么不在 ui 里直接 `set_channel`：通道是执行语义（写源库门控 / 结果信封 / 历史短码），
+    /// 真相在执行器；ui 自己改 `SessionView.channel` 只会让工具栏说"联邦"而执行器还在源库上跑。
+    /// 宿主改完执行器再用 `set_channel` 回写这份快照——与 `sql.tx` / `doc.set-newline` 同一条口径
+    /// （都是"ui 发命令、宿主落状态、宿主回写视图"）。
+    pub fn request_channel(
+        &mut self,
+        channel: editor_model::channel::ExecChannel,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.fire_args(
+            "sql.channel",
+            Some(HostCommandArgs::Channel(channel)),
+            window,
+            cx,
+        );
+    }
+
     /// 把活动文档跳到第 `line` 行第 `column` 列（**0 起**）——搜索命中 / 草稿书签 / 跳行命令共用。
     ///
     /// 定位与滚动全在内核（`EditorBody::reveal`）。首帧之前内核还没有布局，滚动会落空：
@@ -793,6 +825,17 @@ impl EditorView {
                     self.open_bookmark_note_dialog(line, window, cx);
                     Landing::Done
                 }
+                // 单元格跳格：分格判据在 `cells`（与状态栏那格同一个缓存、同一份光标口径）。
+                // 单文档 / 分屏 / 只有一格时 `next_cell` 返回 `false` —— 不报错、也不假装跳了
+                // （命令谓词已按形态管可点性，键位落下来时只可能是"此刻无可跳目标"）。
+                "nav.next-cell" => {
+                    self.next_cell(cx);
+                    Landing::Done
+                }
+                "nav.prev-cell" => {
+                    self.prev_cell(cx);
+                    Landing::Done
+                }
                 _ => Landing::Unwired,
             },
             // 视图就地能力在**本层**落地：模板选择器要 `&mut Window` 与弹层，
@@ -881,77 +924,6 @@ impl EditorView {
         }
     }
 
-    /// 状态栏行尾段选了另一项：交宿主改 `Doc.newline`（磁盘格式归宿主存储，UI 不写存储）
-    ///
-    /// 不改内存正文：换行是保存时按 `FileFormat` 归一写盘的属性（VSCode 同口径）。
-    pub fn request_newline(
-        &self,
-        newline: editor_model::doc::Newline,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.fire_args(
-            "doc.set-newline",
-            Some(HostCommandArgs::Newline(newline)),
-            window,
-            cx,
-        );
-    }
-
-    /// 状态栏编码段选了「用其他编码重新打开」：交宿主按该编码重读磁盘
-    ///
-    /// 重开等于丢弃未保存改动——是否提示由宿主判（脏文档宿主要拒绝或先确认，UI 不猜）。
-    pub fn request_reopen_encoding(
-        &self,
-        encoding: editor_model::doc::Encoding,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.fire_args(
-            "doc.reopen-encoding",
-            Some(HostCommandArgs::Encoding(encoding)),
-            window,
-            cx,
-        );
-    }
-
-    /// 状态栏编码段选了「以其他编码保存」：交宿主按该编码写给磁盘（正文不动）
-    pub fn request_save_encoding(
-        &self,
-        encoding: editor_model::doc::Encoding,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.fire_args(
-            "doc.save-encoding",
-            Some(HostCommandArgs::Encoding(encoding)),
-            window,
-            cx,
-        );
-    }
-
-    /// 磁盘格式（编码 + 换行）；`None` = 未命名草稿（状态栏不摆两格）
-    pub fn format(&self) -> Option<editor_model::doc::FileFormat> {
-        self.panel.doc().format()
-    }
-
-    /// 宿主改完磁盘格式后回写面板快照（状态栏编码 / 行尾两格同帧跟着变）
-    pub fn set_doc_format(
-        &mut self,
-        format: editor_model::doc::FileFormat,
-        cx: &mut Context<Self>,
-    ) {
-        self.panel.set_doc_format(format);
-        cx.emit(EditorViewEvent::StatusChanged);
-        cx.notify();
-    }
-
-    /// 宿主改写磁盘字节数后回写快照（重开 / 以指定编码保存后文件大小会变）
-    pub fn set_doc_disk_bytes(&mut self, bytes: Option<u64>, cx: &mut Context<Self>) {
-        self.panel.set_doc_disk_bytes(bytes);
-        cx.notify();
-    }
-
     /// 本帧工具栏（顺序 / 可见性 / 分组来自面板的布局，文案与判据来自命令表；本层只摆位）
     ///
     /// 书签态按**光标所在行**取（与 gutter 打点同一份 `PanelState::bookmarks`）：
@@ -987,6 +959,8 @@ impl EditorView {
             session.schema(),
             // 整个锁快照：按下态 = 任一维锁着（用户裁决：锁的开关状态就是"能不能编辑"）
             self.panel.lock(),
+            // 下拉可选项：可用性由宿主（services 的 `menu_items`）判定后推进来
+            session.channel_options().to_vec(),
         )
     }
 
@@ -1153,6 +1127,12 @@ impl Render for EditorView {
         }));
         let root = root.on_action(cx.listener(|this, _: &commands::BookmarkNote, window, cx| {
             this.handle(commands::BookmarkNote::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::NextCell, window, cx| {
+            this.handle(commands::NextCell::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::PrevCell, window, cx| {
+            this.handle(commands::PrevCell::TAG, window, cx);
         }));
         let root = root.on_action(cx.listener(|this, _: &commands::ToggleLsp, window, cx| {
             this.handle(commands::ToggleLsp::TAG, window, cx);

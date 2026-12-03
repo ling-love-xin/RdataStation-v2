@@ -112,10 +112,39 @@ pub trait SqlGateway: Send + Sync {
     }
 }
 
+/// 通道切换句柄（宿主侧唯一可改通道的入口）
+///
+/// 为什么是 `Arc<Mutex<_>>` 而不是让宿主重建执行器：`ExecRuntime` 已经在跑，
+/// 重建会把在飞的请求连同队列一起丢掉（`in_flight` / 队列 / 并行额都是 runtime 的状态）。
+/// 通道是**执行语义**（写源库门控 / 结果徽标 / 历史短码），换它不该打断执行器，
+/// 所以做成一个能被多处持有、运行期可写的开关；读取只取一次副本再判，锁窗口内不做 I/O。
+#[derive(Debug, Clone)]
+pub struct ChannelSwitch(Arc<Mutex<ExecChannel>>);
+
+impl ChannelSwitch {
+    pub fn new(channel: ExecChannel) -> Self {
+        Self(Arc::new(Mutex::new(channel)))
+    }
+
+    pub fn get(&self) -> ExecChannel {
+        // 中毒不致命：通道是个枚举副本，前一个持锁者 panic 也不该让执行器永久不可读
+        self.0
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(ExecChannel::Source)
+    }
+
+    pub fn set(&self, channel: ExecChannel) {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = channel;
+        }
+    }
+}
+
 /// 连接后端（`BackendKind::Connection`）
 pub struct ConnectionExecutor {
     gateway: Arc<dyn SqlGateway>,
-    channel: ExecChannel,
+    channel: ChannelSwitch,
     /// 在跑的请求：`handle` → `conn_id`（取消时要靠它找回到哪条连接上）
     in_flight: Mutex<BTreeMap<String, String>>,
 }
@@ -124,14 +153,19 @@ impl ConnectionExecutor {
     pub fn new(gateway: Arc<dyn SqlGateway>, channel: ExecChannel) -> Self {
         Self {
             gateway,
-            channel,
+            channel: ChannelSwitch::new(channel),
             in_flight: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// 当前通道（切档由会话层决定，执行器只读）
     pub fn channel(&self) -> ExecChannel {
-        self.channel
+        self.channel.get()
+    }
+
+    /// 通道切换句柄（交给宿主；执行器内部不自己改）
+    pub fn switch_handle(&self) -> ChannelSwitch {
+        self.channel.clone()
     }
 
     /// 请求里的连接引用（非连接后端返回 `None`）
@@ -154,7 +188,7 @@ impl ConnectionExecutor {
         if request.is_empty() {
             return Err(ContractError::new("没有可执行内容"));
         }
-        statement_allowed(self.channel, request.code())
+        statement_allowed(self.channel(), request.code())
             .map_err(ContractError::new)
     }
 
@@ -255,7 +289,7 @@ impl ExecBackend for ConnectionExecutor {
             let meta = ExecMeta {
                 sql: request.code().to_string(),
                 connection: Some(conn.clone()),
-                channel: self.channel,
+                channel: self.channel(),
                 placement: request.placement(),
                 affected_rows,
                 audit,

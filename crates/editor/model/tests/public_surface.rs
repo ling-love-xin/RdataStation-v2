@@ -215,6 +215,16 @@ fn lsp_off_is_a_real_policy_not_a_missing_value() {
     assert!(!LspPolicy::Off.is_on());
     assert!(!LspPolicy::Off.autostarts(), "关掉的策略不会自己拉进程");
     assert!(LspPolicy::Off.launch().is_none());
+    assert!(!LspPolicy::Off.has_service(), "Off 才是「没有语言服务」");
+}
+
+#[test]
+fn lsp_builtin_is_a_service_without_a_process() {
+    // 用户口径「LSP = 内置引擎」：有服务（不是 Off），但不拉进程（不是 On）
+    assert!(LspPolicy::Builtin.has_service() && LspPolicy::Builtin.is_builtin());
+    assert!(!LspPolicy::Builtin.is_on());
+    assert!(!LspPolicy::Builtin.autostarts());
+    assert!(LspPolicy::Builtin.launch().is_none());
 }
 
 #[test]

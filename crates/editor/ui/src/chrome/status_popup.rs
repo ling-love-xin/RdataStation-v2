@@ -52,6 +52,8 @@ pub enum StatusPopup {
     Indent,
     /// 对齐（输入任意分隔符，把选中多行的值推到同一列）
     Align,
+    /// 语言（搜索框 + 过滤后的语言清单；C3：38 档平铺改成可打字过滤）
+    Language,
 }
 
 /// 选项型入口的唯一装配口径：`Button::ghost().xsmall()` + 锚在该按钮上的菜单。

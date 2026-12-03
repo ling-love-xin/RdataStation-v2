@@ -29,12 +29,14 @@ use editor_model::command::{self, Place, SpecView};
 use editor_model::ids::{DocumentId, LangId};
 use editor_model::channel::ExecChannel;
 use editor_model::doc::FileFormat;
-use editor_model::lang::LangProfile;
+use editor_model::lang::{LangProfile, LspPolicy};
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::mode::Mode;
 use editor_model::toolbar::{MoveDir, ToolbarItemId, ToolbarLayout};
+
+use crate::chrome::toolbar_right::ChannelOption;
 
 /// 文档元数据的只读快照（权威在 `DocumentStore`，面板只用来显示标题与脏点）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +158,12 @@ pub struct SessionView {
     exec: Option<ExecTarget>,
     /// 执行通道：决定语句在哪跑、能不能写源库（`Source` 以外只读）
     channel: ExecChannel,
+    /// 通道下拉的可选项（宿主推来；空 = 工具栏那一格只显示、不可切）
+    ///
+    /// 与 `channel` 分两份而不是让 ui 自己拼：可用性是**执行后端的事实**（
+    /// `editor_services::sql::channel::menu_items` 判断，后端没注册就是不可用），
+    /// ui 无权也不知道"哪一档能跑"。
+    channel_options: Vec<ChannelOption>,
     /// 文档绑定的 schema（`None` = 用连接默认；空串也按 `None` 归一）
     schema: Option<String>,
     /// 连接自己的方言（展示名，如 `MySQL` / `PostgreSQL`；`None` = 没绑连接 / 认不出）
@@ -178,6 +186,7 @@ impl SessionView {
             label: label.into(),
             exec: None,
             channel: ExecChannel::Source,
+            channel_options: Vec::new(),
             schema: None,
             connection_dialect: None,
             in_transaction: false,
@@ -191,6 +200,7 @@ impl SessionView {
             label: "只读".to_string(),
             exec: None,
             channel: ExecChannel::Source,
+            channel_options: Vec::new(),
             schema: None,
             connection_dialect: None,
             in_transaction: false,
@@ -212,6 +222,12 @@ impl SessionView {
     /// 所以它跟着会话绑定走、由宿主在切换成功后回写，ui 不自己改。
     pub fn with_channel(mut self, channel: ExecChannel) -> Self {
         self.channel = channel;
+        self
+    }
+
+    /// 带上通道下拉的可选项（宿主推来；空 = 工具栏通道格只显示）
+    pub fn with_channel_options(mut self, options: Vec<ChannelOption>) -> Self {
+        self.channel_options = options;
         self
     }
 
@@ -246,6 +262,11 @@ impl SessionView {
 
     pub fn channel(&self) -> ExecChannel {
         self.channel
+    }
+
+    /// 通道下拉的可选项（宿主推来；空 = 只显示）
+    pub fn channel_options(&self) -> &[ChannelOption] {
+        &self.channel_options
     }
 
     pub fn schema(&self) -> Option<&str> {
@@ -300,6 +321,12 @@ pub struct EditorPanel {
     life: Lifecycle,
     has_selection: bool,
     has_result: bool,
+    /// 语言档案给的语言服务策略（`Off` / `Builtin` / `On`）：由 `EditorView::new` 按档案装进来。
+    ///
+    /// 只有它才能回答"这门语言有没有语言服务"——`lsp_enabled` 只是**用户开关**（且只对 `On` 有意义）。
+    /// 曾经这里只有一个恒真的 bool，于是 SQL（内置引擎）与纯文本（什么都没有）都被状态栏说成
+    /// "语言服务"、都摆着同一个开关（C5）。
+    lsp: LspPolicy,
     lsp_enabled: bool,
     lsp_ready: bool,
     /// 用户排过的工具栏布局（视图偏好，与会话执行语义无关）
@@ -325,6 +352,8 @@ impl EditorPanel {
             life,
             has_selection: false,
             has_result: false,
+            // 策略默认 `Off`：`EditorPanel::new` 不知道语言，`EditorView::new` 会按档案装上
+            lsp: LspPolicy::Off,
             lsp_enabled: true,
             lsp_ready: false,
             toolbar: ToolbarLayout::default_layout(),
@@ -581,28 +610,70 @@ impl EditorPanel {
         self.has_result = has_result;
     }
 
-    /// 用户是否开着语言服务（`lsp.toggle` 的产物；关掉时相关命令全部置灰）
-    pub fn lsp_enabled(&self) -> bool {
-        self.lsp_enabled
+    /// 装上语言档案给的语言服务策略（`EditorView::new` 唯一入口；换语言时跟着重装）
+    pub fn set_lsp_policy(&mut self, policy: LspPolicy) {
+        self.lsp = policy;
+        // 换到没有外部服务的语言时，把运行期就绪位复位——否则上一门语言的 Ready 会留在状态栏
+        if !policy.is_on() {
+            self.lsp_ready = false;
+        }
     }
 
-    /// 语言服务此刻是否可用（`Off` / 启动中 / 降级都算不可用）
+    pub fn with_lsp_policy(mut self, policy: LspPolicy) -> Self {
+        self.set_lsp_policy(policy);
+        self
+    }
+
+    /// 语言档案给的语言服务策略（`Off` / `Builtin` / `On`）
+    pub fn lsp_policy(&self) -> LspPolicy {
+        self.lsp
+    }
+
+    /// 用户是否开着语言服务（`lsp.toggle` 的产物；关掉时相关命令全部置灰）
+    ///
+    /// 只有存在语言服务时才谈得上"开着"：`Off` 恒为假（纯文本不会被说成开着语言服务）
+    pub fn lsp_enabled(&self) -> bool {
+        self.lsp_enabled && self.lsp.has_service()
+    }
+
+    /// 这一档能不能被用户开关（只有外部服务 `On` 可切；内置引擎恒在，关不掉也不用关）
+    pub fn lsp_switchable(&self) -> bool {
+        self.lsp.is_on()
+    }
+
+    /// 语言服务此刻是否可用（`Off` / 内置引擎 / 启动中 / 降级都算不可用——这些语义能力没有）
     pub fn lsp_ready(&self) -> bool {
         self.lsp_ready
     }
 
-    /// 谓词口径：开着且就绪才算可用
+    /// 谓词口径：开着且就绪才算可用（外部服务专有语义；内置引擎没有"就绪"这一说）
     pub fn lsp_active(&self) -> bool {
-        self.lsp_enabled && self.lsp_ready
+        self.lsp.is_on() && self.lsp_enabled() && self.lsp_ready
+    }
+
+    /// 状态栏那一格该说什么（`None` = 不摆这一格）
+    ///
+    /// - `Off`：什么都不说（没有语言服务，不是"关着"）
+    /// - `Builtin`：说"内置引擎"——用户口径「LSP = 内置引擎」，不能被读成缺失
+    /// - `On`：用户关掉时也不摆（关着就是关着）
+    pub fn lsp_label(&self) -> Option<&'static str> {
+        match self.lsp {
+            LspPolicy::Off => None,
+            LspPolicy::Builtin => Some("内置引擎"),
+            LspPolicy::On { .. } => self.lsp_enabled.then_some("语言服务"),
+        }
     }
 
     pub fn set_lsp_ready(&mut self, ready: bool) {
         self.lsp_ready = ready;
     }
 
+    /// 开关语言服务：只有外部服务可切；其余档原样返回（命令侧已按 `lsp_switchable` 置灰）
     pub fn toggle_lsp(&mut self) -> bool {
-        self.lsp_enabled = !self.lsp_enabled;
-        self.lsp_enabled
+        if self.lsp_switchable() {
+            self.lsp_enabled = !self.lsp_enabled;
+        }
+        self.lsp_enabled()
     }
 
     // ---------------------------------------------------------------- 生命周期

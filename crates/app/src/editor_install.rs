@@ -33,12 +33,15 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     let gateway = WorkbenchSqlGateway::new().map_err(|error| error.message().to_string())?;
     let exec = assemble_exec(
         Arc::new(gateway),
-        // 连接后端的写源库门控档：生产默认源库（用户切通道是会话层的事，尚未接）
+        // 连接后端的写源库门控档：生产默认源库。**运行期可切**——工具栏通道下拉经
+        // `sql.channel` → 网关 → `ChannelSwitch` 改它，不需要重建执行器（重建会丢在飞请求）
         ExecChannel::Source,
         SCRIPT_TIMEOUT_MS,
     )
     .map_err(|error| error.message().to_string())?;
     let service = exec.service();
+    // 通道开关先取出来再交出去：`EXEC` 是 `OnceLock`，set 之后就再也拿不到 `exec` 了
+    let channel_switch = exec.channel_switch();
     EXEC.set(exec)
         .map_err(|_| "执行通道已经装过一份，不能重复装配".to_string())?;
 
@@ -54,6 +57,8 @@ pub fn install(shared: &Shared) -> Result<(), String> {
         Arc::clone(&ports.connection),
         Arc::clone(&ports.metadata),
     );
+    // 通道开关（C1）：工具栏下拉 → `sql.channel` → 这里 → 执行器的门控与结果信封
+    gateway.attach_channel(channel_switch);
     // 回执泵与网关共用同一份结果存储：执行入口登记宿主、泵取回执、宿主投影，
     // 三处读的必须是同一个 `EditorResultStore`，否则结果会落到没人看的那一份。
     let pump = Rc::new(RefCell::new(ExecPump::new(

@@ -261,10 +261,8 @@ fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(cx: &
             .with_command_sink(move |command: HostCommand, _window, _cx| {
                 let (from, to) = match command.args {
                     Some(HostCommandArgs::TranslateTo { from, to }) => (from, to),
-                    Some(HostCommandArgs::Newline(_)) | Some(HostCommandArgs::Encoding(_)) => {
-                        (None, String::new())
-                    }
-                    None => (None, String::new()),
+                    // 其余宿主命令（换行 / 编码 / 执行通道）不是方言请求：这里只记 tag
+                    Some(_) | None => (None, String::new()),
                 };
                 sink_seen
                     .borrow_mut()
