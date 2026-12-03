@@ -25,6 +25,7 @@ pub mod editor_result_store;
 pub mod editor_result_view;
 pub mod editor_run;
 pub mod editor_wiring;
+pub mod function_manual;
 pub mod history_panel_install;
 pub mod sql_lineage_window;
 pub mod sql_panel;

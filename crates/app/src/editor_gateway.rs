@@ -2072,6 +2072,16 @@ impl Entry {
         window: &mut Window,
         cx: &mut App,
     ) -> Ran {
+        // 函数手册（`help.function-manual`）：目录在 `rds-sql`（editor/ui 不许依赖它），
+        // 所以这扇窗由宿主开——与 `sql.resources` 同一条"宿主开窗"纪律。视图只提供
+        // "插到光标处"的落点（`EditorView::insert_function_call`）。
+        if command.tag == "help.function-manual" {
+            let Some(view) = self.views.borrow().get(id).cloned() else {
+                return Ran::NoDocument;
+            };
+            crate::function_manual::open(window, cx, view);
+            return Ran::Delegated;
+        }
         // 状态栏点方言（刀 6b）：与工具栏同一扇预览窗，但确认后**正文与方言一起换**
         // （用户裁决「方言切换 = 方言转换（预览窗确认）」；取消则两样都不变）。
         // 源方言优先用触发那一刻视图上的值（命令参数带出），缺失再按文档方言兜底。
