@@ -773,6 +773,9 @@ M6 的动作是**删掉单体 `crates/editor`**，按 `model / runtime / service
 **建议顺序**（下一步只做一件）：① 状态栏计数段（`Ch N` / 已选 / `N 条语句`）——纯数据、零内核依赖、一次可完；② 不可见字符已交付（§12.15）；③ 真机点验清单并入 `ui-todo.md` 勾选。
 
 ### 12.15 不可见字符落地：两条通道分开（2026-12-03）
+> **已被 §12.17 取代的粒度**：本节落的两个布尔开关（空白字符 / 隐藏字符整体）只算第一版。
+> 用户当天复述口径「不可见字符可以单独设置显隐……这些设计之前已经说了好多次了」，要求**一行一个字符类、
+> 每行独立开关**；逐档重做见 §12.17，本节的"两条通道"（内核 `•`/`→` vs 我们的填充标注）与技术事实仍然成立。
 
 **用户口径**（原话）：「不可见字符：之前有过设计的，状态栏上有一个标识，点击展开页面，不可见字符可以单独设置显隐，我记得为了支持更多的字符还引入的其他包」。
 
@@ -864,4 +867,74 @@ SQL / 分析模式 → tree-sitter；任意文件都能看 → syntect 兜底，
 - 真机目视：`.toml` 打开后的实际观感（自动档是默认兜底，最容易撞见）、状态栏语言段显示「自动（按扩展名）」的宽度是否合适。
 - 64 KiB 以上自动档不上色（要上色得接后台解析，另一个量级）；`auto` 档不持久化到 `DocMeta`（沿用"语言默认按扩展名"的口径）。
 - 用户自丢 `.sublime-syntax`（`SyntaxSetBuilder::add_from_folder`）：未做，属语法资产分发。
+
+### 12.17 不可见字符逐档重做 + 缩进宽度可自定义（2026-12-03）
+
+**用户口径**（原话）：①「不可见面板的行粒度：按上面那张 10 行的"字符名"表，即可，常见的复制不可见字符
+因该都可以看到了，另外 最好有个定位搜索，和开启全部和隐藏全部的按钮」；②上一条同批需求的
+「状态栏『缩进』的缩进宽度要可自定义」；③过程反复强调「这些设计之前已经说了好多次了」——
+即"两个整体开关"被判不合格，粒度必须到**每个字符类一行**。
+
+**① 十行 = 一行空白 + 八档隐藏字符（不是九档）**
+
+内核 0.10.0 里空格与制表符**共用一个布尔**（`vendor/gpui-base/src/input/base/state.rs:587`
+`show_whitespaces: bool`；`element.rs:1998` 一处 `if !state.show_whitespaces { return None; }`，
+`:2040` 一次性建 `WhitespaceIndicators { space, tab }`）。不动 vendor 就拆不开，所以面板上它们是
+**一行「空格 / 制表符」**（用户 `interaction_ask` 明确选"合并为一行"），其余八档逐行独立。
+
+| 档 | 码位 | 面板文案 |
+|---|---|---|
+| `NoBreakSpace` | U+00A0 | 不换行空格 |
+| `IdeographicSpace` | U+3000 | 全角空格 |
+| `OtherSpace` | U+1680 / U+2000–200A / U+202F / U+205F | 其他 Unicode 空格 |
+| `ZeroWidthSpace` | U+200B | 零宽空格 |
+| `ZeroWidthJoiner` | U+200C / U+200D / U+2060 | 零宽连接符 |
+| `Bom` | U+FEFF | 字节序标记（BOM） |
+| `Bidi` | U+202A–202E / U+2066–2069 | 双向控制符 |
+| `Control` | C0（除 `\t\n\r`）/ DEL / C1 | 控制字符 |
+
+**② 落点**
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 纯判据 | `model/src/hidden.rs`（整篇重写） | `HiddenKind`（8 档：`COUNT` / `ALL` / `index` / `bit` / `name` / `code` / `id`）+ `HiddenSet` 位集（`EMPTY` / `ALL` / `from_bits` / `bits` / `is_all` / `count` / `set` / `toggle` / `set_all` / `clear` / `iter`）+ `kind_of` / `is_hidden` / `ranges_of(text,set)` / `hidden_ranges`（= ALL 兼容旧读口）/ `counts(text) -> [usize;8]`（一次扫描出八个数，不逐档扫八遍）。10 条单测（原 6 条 + 分档 / 按集过滤 / 计数合计 / 位集边界） |
+| 正文 | `ui/src/body/mod.rs` | `hidden_set: HiddenSet`（唯一权威）；`set_hidden_set(set, cx)`（集空 → `clear` 内核集合，非空 → 懒建 + 刷区间）；`hidden_counts` / `first_hidden(kind)`；`refresh_invisible` 走 `ranges_of(text, set)`；三处（`InputEvent::Change` / `set_text` / `replace_text`）仍重算 |
+| 视图 | `ui/src/panel/view/invisibles.rs` | `set_hidden_kind(kind,on)` / `set_all_hidden(on)`（只动八档，空白那行是另一个开关）/ `hidden_counts` / `locate_hidden(kind) -> bool`（选中第一处；**不做**下一处循环——那要再记游标，用户没提） |
+| 状态栏 | `ui/src/chrome/status_bar.rs` | `Invisibles { whitespace: bool, hidden: HiddenSet }`；`label()` 六态（`不可见` / `· 空白` / `· 隐藏` / `· 全部` / `· 隐藏 n/8` / `· 空白 + 隐藏 n/8`）。文案只给 a11y 与测试读，**表面是一枚图标**（`IconName::Eye` 有任一项开着 / `EyeOff` 全关） |
+| 弹层 | `ui/src/chrome/invisibles_panel.rs`（新） | 标题 + 一句说明 + 定位输入框 + 结果提示 + `Separator` + 九行（`Switch` 逐行）+ 底部「全部开启 / 全部关闭」。定位接受三种输入：单个不可见字符（`kind_of`）、类名、码位文本（`U+200B`） |
+| 触发器 | `ui/src/chrome/status_popup.rs` | 新增 `panel_trigger_button(id, trigger, open, on_open_change, content)`：与 `panel_trigger` 同锚同开合，只是按钮表面由调用方给（图标入口） |
+
+**③ 缩进宽度可自定义（同批需求，一并落）**
+
+`PopupMenu` 摆不下输入框，所以缩进从"菜单"改成同一锚的受控面板（`ui/src/chrome/indent_panel.rs`，
+新；`StatusPopup::Indent`）：
+
+- 形式：`空格` / `制表符` 两钮（当前项 `Primary`）；
+- 宽度：`Input`（预填当前值，回车或「应用」生效）+ 快捷 `2 / 4 / 6 / 8`；合法区间 **1–16**，
+  越界/非数字就地给一行原因（`parse_width` 是唯一判据，`EditorView::apply_indent_width` 是唯一落点）；
+- 「从内容检测缩进」/「转换为空格」/「转换为制表符」三条照旧走 `detect_indent` / `convert_indent`。
+- 旧 `INDENT_SIZES = [2,4,6,8]` 与 `render_indent` 删除；`status_pickers.rs` 只剩行尾 / 编码 / 光标数三段。
+
+**④ 一处结构让步（门禁 ⑦ 逼出来的）**：`panel/view/mod.rs` 在 HEAD 就正好 1200 行（硬拦是 `>1200`），
+三个输入型浮层的实体字段再加就把墙捅破，所以把 `goto_form` / `invisibles_form` / `indent_form`
+收成一个 `status_panels::PopupForms` 字段——净增 0 行，`mod.rs` 仍是 1200。
+下一次往这个文件加任何东西之前，必须先拆一块出去。
+
+**⑤ 验证**
+
+- `cargo check -p rds-editor-ui -j 1` → 0 error / 0 warning；`cargo test -p rds-editor-model -p rds-editor-ui -j 1 --no-fail-fast`
+  → **全绿**（`tests/invisibles.rs` 3 条重写：六态文案 / 逐档进内核（只开 ZWSP 时 `[1..4]`，再开 NBSP 变
+  `[1..4, 4..6]`）/ 定位命中与未命中 / 全部开启与关闭互不干扰（空白那行不跟着关）/ `set_text` 后区间重算；
+  `tests/status_panels.rs` 新增 `indent_width_takes_any_number_in_range`，并把 `editor-invisibles` 并入
+  "点开 → `status_popup == Some(..)` → 再点收起"的循环）。
+- `tools/editor-gates.ps1` → **8/8 PASS**（231 个 `.rs`）。为此给 `status_bar.rs` 补 `// 不拆理由:`
+  （它 500 行出头，属"500–1200 需双注释"那档）。
+
+**⑥ 未做 / 已知边界**
+
+- 面板里的「定位」只到"选中第一处"，没有"下一处 / 上一处"循环游标；
+- 九行开关**不随会话持久化**（沿用旧栈裁决：显示偏好不落盘、不进撤销栈）；
+- 真机目视未做（headless 点不开锚定层）：图标宽高、九行在 22rem 里的排布、明暗主题下的观感；
+- 内核没有 replacement 字形能力（`RangeDecorationStyle` 只有 `Fill` / `Frame`），所以隐藏字符是
+  **填充标注**而不是替换成 `·`——能力边界在内核。
 

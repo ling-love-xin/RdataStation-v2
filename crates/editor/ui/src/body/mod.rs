@@ -44,6 +44,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use editor_model::fold::FoldPlan;
+use editor_model::hidden::{HiddenKind, HiddenSet};
 use editor_model::indent::IndentRules;
 use editor_model::lang::{HighlightPlan, LangProfile, TREE_SITTER_SQL_LANG};
 use gpui_kit::base::input::{
@@ -214,12 +215,14 @@ pub struct EditorBody {
     /// 显示空白字符（空格 `•` / 制表符 `→`）：**内核原生渲染**（`set_show_whitespaces`），
     /// 本层不另画字形；这里存一份是为了状态栏与开关回读（内核那个字段没有读口）
     show_whitespaces: bool,
-    /// 隐藏字符标注集合（`show_invisible` 开启时懒创建；`None` = 未启用/未建）
+    /// 隐藏字符标注集合（`hidden_set` 非空时懒创建；`None` = 一档都没标/未建）
     ///
     /// 句柄借的是内核实体：正文 drop 时随内核一起释放，无需手动清。
     /// 内核 `RangeDecorationStyle` 只有 `Fill`/`Frame`（无 replacement 字形），所以这里是
     /// **填充标注**而不是把字符替换成 `·`——那是内核能力边界，不是本层取舍。
     invisible: Option<RangeDecorationCollection>,
+    /// 标哪几档隐藏字符（视图态一份；区间由它过滤，判据在 `editor_model::hidden`）
+    hidden_set: HiddenSet,
     /// 内核 `InputEvent` 订阅（仅持有，随正文实体一起释放）
     _input_sub: Subscription,
 }
@@ -286,6 +289,7 @@ impl EditorBody {
             indent,
             show_whitespaces: false,
             invisible: None,
+            hidden_set: HiddenSet::EMPTY,
             _input_sub,
             diagnostics: Vec::new(),
         }
@@ -464,37 +468,59 @@ impl EditorBody {
         self.show_whitespaces
     }
 
-    /// 显示 / 关闭隐藏字符标注（零宽 / 特殊空格 / 控制字符）
+    /// 改「标哪几档隐藏字符」（面板逐档开关的唯一落点）
     ///
-    /// 开：懒建 `RangeDecorationCollection` 并按当前正文刷一遍区间；
-    /// 关：清空集合（句柄留着，再开时省一次创建）。区间判据在 `editor_model::hidden`。
-    pub fn set_show_invisible(&mut self, show: bool, cx: &mut Context<Self>) {
-        if show == self.invisible.is_some() {
+    /// 档位集非空：懒建 `RangeDecorationCollection` 并按当前正文刷一遍区间；
+    /// 档位集清空：清掉集合并丢掉句柄（下次开再建，省一次无用的常驻集合）。
+    /// 区间判据在 `editor_model::hidden`，本层只按 `set` 过滤。
+    pub fn set_hidden_set(&mut self, set: HiddenSet, cx: &mut Context<Self>) {
+        if set == self.hidden_set {
             return;
         }
-        if show {
-            let collection = self.state.update(cx, |state, inner| {
-                state.create_range_decorations_collection(Vec::new(), inner)
-            });
-            self.invisible = Some(collection);
+        self.hidden_set = set;
+        if set.is_empty() {
+            if let Some(collection) = &self.invisible {
+                collection.clear(cx);
+            }
+            self.invisible = None;
+        } else {
+            if self.invisible.is_none() {
+                let collection = self.state.update(cx, |state, inner| {
+                    state.create_range_decorations_collection(Vec::new(), inner)
+                });
+                self.invisible = Some(collection);
+            }
             let text = self.state.read(cx).value().to_string();
             self.refresh_invisible(&text, cx);
-        } else if let Some(collection) = &self.invisible {
-            collection.clear(cx);
-            self.invisible = None;
         }
         cx.notify();
     }
 
-    /// 隐藏字符标注是否开启（`None` = 未建集合 = 关）
-    pub fn show_invisible(&self) -> bool {
-        self.invisible.is_some()
+    /// 当前标哪几档（状态栏与面板读这一份；空集 = 一个都没标）
+    pub fn hidden_set(&self) -> HiddenSet {
+        self.hidden_set
     }
 
-    /// 当前隐藏字符命中数（状态栏与测试的读口；关着也照算，给"能标几处"看）
+    /// 当前**已开启档位**在正文里的命中数（状态栏与测试的读口；关着也照算，给"能标几处"看）
     pub fn invisible_count(&self, cx: &Context<Self>) -> usize {
         let text = self.state.read(cx).value().to_string();
-        editor_model::hidden::hidden_ranges(&text).len()
+        editor_model::hidden::ranges_of(&text, self.hidden_set).len()
+    }
+
+    /// 各档命中数（下标 = `HiddenKind::index`；面板每行的「本文 N 处」）
+    ///
+    /// 一次扫描出八个数：面板每行都要数，逐档各扫一遍就是八遍全文。
+    pub fn hidden_counts(&self, cx: &App) -> [usize; HiddenKind::COUNT] {
+        let text = self.state.read(cx).value().to_string();
+        editor_model::hidden::counts(&text)
+    }
+
+    /// 某档在正文里的第一处区间（「定位」用；`None` = 这一档本文没有）
+    pub fn first_hidden(&self, kind: HiddenKind, cx: &App) -> Option<Range<usize>> {
+        let text = self.state.read(cx).value().to_string();
+        editor_model::hidden::ranges_of(&text, HiddenSet::from(kind))
+            .into_iter()
+            .next()
     }
 
     /// 当前**真落在内核集合里**的标注区间（按字节，升序；关着 = 空）
@@ -509,16 +535,16 @@ impl EditorBody {
             .unwrap_or_default()
     }
 
-    /// 把整篇文本重新扫一遍，刷进标注集合（`None` = 没开显示，什么都不做）
+    /// 把整篇文本重新扫一遍，刷进标注集合（`None` = 一档都没标，什么都不做）
     ///
     /// 填充色取 `warning` 30% 透明：与诊断波浪线区分，且明暗两套主题都够可见
-    /// （与旧栈 `f0ace9b9` 同一口径）。这里不做"每帧重扫"——只在开关翻转与文本变更时算。
+    /// （与旧栈 `f0ace9b9` 同一口径）。这里不做"每帧重扫"——只在档位翻转与文本变更时算。
     fn refresh_invisible(&self, text: &str, cx: &mut Context<Self>) {
         let Some(collection) = &self.invisible else {
             return;
         };
         let color = cx.theme().colors.warning.opacity(0.3);
-        let decorations = editor_model::hidden::hidden_ranges(text)
+        let decorations = editor_model::hidden::ranges_of(text, self.hidden_set)
             .into_iter()
             .map(|range| {
                 RangeDecoration::new(range)

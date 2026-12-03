@@ -3,9 +3,9 @@
 本文是编辑器状态栏弹层的**唯一形态口径**。做成两种（一份右侧抽屉、一份锚定菜单）已被用户否决：
 「状态栏的按钮弹出统一使用 sheet 在原按钮上向上弹出 不要做两种」。
 
-口径只有一条：**点状态栏任意一格，弹层都从这一格向上展开、左沿与该格对齐**。八处入口共用同一个锚常量
+口径只有一条：**点状态栏任意一格，弹层都从这一格向上展开、左沿与该格对齐**。十处入口共用同一个锚常量
 `chrome::status_popup::STATUS_POPUP_ANCHOR = Anchor::BottomLeft`，实现落点
-`chrome/status_popup.rs`（原语）与 `panel/view/status_panels.rs`（三张详情的内容与开合状态）。
+`chrome/status_popup.rs`（原语）与 `panel/view/status_panels.rs`（输入型浮层的内容与开合状态）。
 
 ## 1. 为什么不是 `Sheet`
 
@@ -32,21 +32,28 @@
 
 | 内容 | 用于 | 实现 |
 | --- | --- | --- |
-| **就地选一项** | 语言 / 方言 / 行尾 / 缩进 / 编码 —— 从一组固定候选里挑一个，选完立刻生效 | `chrome::status_popup::trigger(id, label, tooltip, build)`（内部 `dropdown_menu_with_anchor(STATUS_POPUP_ANCHOR, ..)`）+ `item(...)` 产出 `PopupMenuItem` |
-| **看一组事实 / 填一个值** | 文件信息 / 选区详情 / 转到行列 | `chrome::status_popup::panel_trigger(id, label, tooltip, open, on_open_change, content)`（受控 `Popover`，内容用 `facts_panel(...)` 或 `GotoForm`） |
+| **就地选一项** | 语言 / 方言 / 行尾 / 编码 / 光标数 —— 从一组固定候选里挑一个，选完立刻生效 | `chrome::status_popup::trigger(id, label, tooltip, build)`（内部 `dropdown_menu_with_anchor(STATUS_POPUP_ANCHOR, ..)`）+ `item(...)` 产出 `PopupMenuItem` |
+| **看一组事实 / 逐行开关 / 填一个值** | 文件信息 / 选区详情 / 转到行列 / 不可见字符 / 缩进 | `chrome::status_popup::panel_trigger(id, ..)` 或 `panel_trigger_button(id, trigger, ..)`（受控 `Popover`），内容为 `facts_panel(...)` / `GotoForm` / `InvisiblesForm` / `IndentForm` |
+
+「不可见字符」与「缩进」从菜单改成面板的原因只有一条：**菜单摆不下控件**。前者要九行
+「名字 + 码位 + 本文 N 处」各配一个开关，后者要一个数字输入框（宽度任意 1–16，不是 2/4/6/8 四档）。
+`PopupMenu` 的公开面只有条目 / 分隔 / 勾选，没有 `Input` 与 `Switch` 的落点，所以这两格走同一锚的
+受控 `Popover`（`chrome/invisibles_panel.rs` / `chrome/indent_panel.rs`）——形态没有新增第二种。
 
 **不是两种形态**：锚点、方向、宽度基准、关闭方式都对同一条口径。禁止再引入居中 `Dialog`、右侧 `Sheet`、
 或任何"不在原按钮上"的浮层来做状态栏交互。
 
-## 3. 唯一开合来源（详情型）
+## 3. 唯一开合来源（受控型）
 
-三张详情的开合由视图自己的一个状态位决定，不由 `Root` 的层栈决定：
+五张受控浮层的开合由视图自己的一个状态位决定，不由 `Root` 的层栈决定：
 
-- `panel::view::EditorView::status_popup: Option<StatusPopup>`，`StatusPopup = { FileInfo, Goto, Selection }`；
-- 唯一写入口 `set_status_popup(kind, open, window, cx)`：`open = true` → `Some(kind)`（Goto 额外重建
-  `GotoForm` 预填 `行:列`）；`open = false` → 仅当当前就是该 kind 才清空；
-- 三个 `panel_trigger` 的 `on_open_change` 只调这一个入口，`Popover` 端 `.open(open)` 受控，
-  所以"同一时刻只开一个""再点同一格自己收起""点外部 / Esc 收起"都由同一处兜住。
+- `panel::view::EditorView::status_popup: Option<StatusPopup>`，
+  `StatusPopup = { FileInfo, Goto, Selection, Invisibles, Indent }`；
+- 唯一写入口 `set_status_popup(kind, open, window, cx)`：`open = true` → `Some(kind)` 并按 kind 重建内容实体
+  （`GotoForm` 预填 `行:列`；`InvisiblesForm` 不预填；`IndentForm` 预填当前宽度）；
+  `open = false` → 仅当当前就是该 kind 才清空；
+- 三个 `panel_trigger` / 两个 `panel_trigger_button` 的 `on_open_change` 只调这一个入口，`Popover` 端
+  `.open(open)` 受控，所以"同一时刻只开一个""再点同一格自己收起""点外部 / Esc 收起"都由同一处兜住。
 
 ## 4. 统一口径（逐条都是硬约束）
 
@@ -68,9 +75,14 @@
 ## 5. 现役清单（改任一处先看这里）
 
 - 选项型 5 处：语言（`chrome/language_picker.rs`）、方言（`chrome/dialect_picker.rs`）、
-  缩进 / 行尾 / 编码（`chrome/status_pickers.rs`），统一走 `status_popup::trigger` + `status_popup::item`。
-- 详情型 3 处：文件信息、选区详情、转到行列，统一走 `status_popup::panel_trigger`，
-  内容由 `panel/view/status_panels.rs` 的 `file_info_rows` / `selection_rows` / `GotoForm` 提供。
+  行尾 / 编码 / 光标数（`chrome/status_pickers.rs`），统一走 `status_popup::trigger` + `status_popup::item`。
+- 受控型 5 处：文件信息、选区详情、转到行列（内容在 `panel/view/status_panels.rs`：
+  `file_info_rows` / `selection_rows` / `GotoForm`），以及
+  **不可见字符**（`chrome/invisibles_panel.rs`：一行「空格 / 制表符」+ 八档隐藏字符各一个开关，
+  顶部定位输入框，底部「全部开启 / 全部关闭」）与
+  **缩进**（`chrome/indent_panel.rs`：形式两钮 + 宽度输入 1–16 + 快捷 2/4/6/8 + 检测 / 转空格 / 转制表符）。
+  入口按钮：前三格是文字触发器（`panel_trigger`），后两格的状态栏表面分别是**一枚图标**
+  （`IconName::Eye` / `EyeOff`，有任一项开着就用 `Eye`）与 `Spaces: N` / `Tab` 文案（`panel_trigger_button`）。
 
 ## 6. 新增状态栏弹层的自检（五问）
 
@@ -87,15 +99,17 @@
   （`debug_bounds` 存在），以及点击后视图状态位真的翻过去（`status_popup()` 为 `Some(kind)` / `None`）。
   候选可达性与浮层几何靠真机点验。
 - 浮层宽度取 22rem 是沿用上一轮刻度，未按内容宽度自适应；行数多时的滚动依赖锚定层自身，未单独设 `max_h`。
-- 八处入口**尚未真机点验**（需重编 `target\debug\rds-app.exe` 后手点）。
+- 十处入口**尚未真机点验**（需重编 `target\debug\rds-app.exe` 后手点）。
 
 ## 8. 代码落点
 
 | 关注点 | 文件 |
 | --- | --- |
-| 状态栏分段与点击接线 | `crates/editor/ui/src/panel/view/status.rs`（`status_slot` / `popup_toggle` / 三支 `panel_trigger`） |
-| 弹层原语与唯一锚点 | `crates/editor/ui/src/chrome/status_popup.rs`（`STATUS_POPUP_ANCHOR` / `StatusPopup` / `trigger` / `panel_trigger` / `facts_panel`） |
+| 状态栏分段与点击接线 | `crates/editor/ui/src/panel/view/status.rs`（`status_slot` / `popup_toggle` / 各支触发器） |
+| 弹层原语与唯一锚点 | `crates/editor/ui/src/chrome/status_popup.rs`（`STATUS_POPUP_ANCHOR` / `StatusPopup` / `trigger` / `panel_trigger` / `panel_trigger_button` / `facts_panel`） |
 | 五个选项入口的候选表 | `chrome/status_pickers.rs`、`chrome/language_picker.rs`、`chrome/dialect_picker.rs` |
-| 三张详情的内容与开合状态 | `crates/editor/ui/src/panel/view/status_panels.rs`（`set_status_popup` / `file_info_rows` / `selection_rows` / `GotoForm`） |
+| 受控浮层的内容与开合状态 | `crates/editor/ui/src/panel/view/status_panels.rs`（`set_status_popup` / `PopupForms` / `file_info_rows` / `selection_rows` / `GotoForm`） |
+| 不可见字符面板与判据 | `chrome/invisibles_panel.rs`、`panel/view/invisibles.rs`、`editor-model/src/hidden.rs` |
+| 缩进面板 | `chrome/indent_panel.rs`（宽度解析 `parse_width`） |
 | 尺寸常量 | `crates/editor/ui/src/chrome/mod.rs`（`STATUS_BAR_HEIGHT` / `STATUS_POPUP_WIDTH`） |
 | 内容模型（纯函数） | `crates/editor/ui/src/dialogs/{file_info,position,selection}.rs` |

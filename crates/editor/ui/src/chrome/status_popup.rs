@@ -46,6 +46,10 @@ pub enum StatusPopup {
     Goto,
     /// 选区详情（起止行列 / 行数 / 字符数 / 最长一行）
     Selection,
+    /// 不可见字符（一行一个字符类 + 右侧独立开关 + 定位）
+    Invisibles,
+    /// 缩进（形式 / 任意宽度 / 检测 / 转换）
+    Indent,
 }
 
 /// 选项型入口的唯一装配口径：`Button::ghost().xsmall()` + 锚在该按钮上的菜单。
@@ -84,6 +88,31 @@ pub fn panel_trigger(
     on_open_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     content: impl Fn(&mut Window, &mut Context<PopoverState>) -> AnyElement + 'static,
 ) -> AnyElement {
+    panel_trigger_button(
+        id,
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .label(label)
+            .tooltip(tooltip)
+            .debug_selector(move || id.to_string()),
+        open,
+        on_open_change,
+        content,
+    )
+}
+
+/// 同上，但触发按钮由调用方给（图标入口用这个：状态栏那格只摆一个图标）
+///
+/// 内容闭包与开合语义完全同 [`panel_trigger`]——同一外壳、同一锚、同一互斥，
+/// 只有按钮表面不同（图标 vs 文字）。
+pub fn panel_trigger_button(
+    id: &'static str,
+    trigger: Button,
+    open: bool,
+    on_open_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    content: impl Fn(&mut Window, &mut Context<PopoverState>) -> AnyElement + 'static,
+) -> AnyElement {
     Popover::new(format!("status-popup:{id}"))
         .anchor(STATUS_POPUP_ANCHOR)
         .open(open)
@@ -91,14 +120,7 @@ pub fn panel_trigger(
         // 覆盖层默认就开着；这里显式写出来，是因为「点外部收起」要靠它，
         // 而状态位只在 `on_open_change(false)` 里回落——两者缺一，浮层会关了但视图还以为开着。
         .overlay_closable(true)
-        .trigger(
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .tooltip(tooltip)
-                .debug_selector(move || id.to_string()),
-        )
+        .trigger(trigger)
         .content(move |_state, window, cx| content(window, cx))
         .into_any_element()
 }

@@ -208,8 +208,8 @@ pub struct EditorView {
     /// 这是三张面板开合状态的**唯一权威**：组件侧的 `open` 由它算出来，
     /// 回调只回写这一格（`panel/view/status_panels.rs::set_status_popup`）。
     status_popup: Option<crate::chrome::status_popup::StatusPopup>,
-    /// 「转到行列」的输入实体（每次打开重建：预填当拍光标，不残留上次输入）
-    goto_form: Option<Entity<status_panels::GotoForm>>,
+    /// 三个输入型浮层的内容实体（转到行列 / 不可见字符 / 缩进；每次打开重建，不残留上次输入）
+    forms: status_panels::PopupForms,
     /// 正文事件订阅（仅持有）
     _body_sub: Subscription,
 }
@@ -256,7 +256,7 @@ impl EditorView {
             dialect: None,
             dialects: Vec::new(),
             status_popup: None,
-            goto_form: None,
+            forms: status_panels::PopupForms::default(),
             _body_sub,
         };
         // 面板可能带着既有书签进来（会话恢复 / 重新打开）：有才同步。

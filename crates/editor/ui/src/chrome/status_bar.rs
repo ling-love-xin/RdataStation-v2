@@ -4,9 +4,15 @@
 // 边界：文案全部由入参现算（标题、脏点、只读、文档形状、执行器种类、语言服务标签、审计徽标、光标、
 // 选区数、语言名、诊断摘要），本层不持有面板状态、不读 store、不查注册表——换来状态栏可在单测里
 // 逐条钉文案，且"同一状态只出一种文案"。
+//
+// 不拆理由: 三段（左 / 中 / 右）共享同一套 `Slot` / `Tone` / `Segment` 原语与同一份 `Input`；
+// 拆文件就要么把这三个原语提成第三处公共模块（多一层 import），要么让两半各自重导出类型，
+// 都是为行数而拆、不为责任而拆。真正"按屏"的切分已经在外面：摆位在 `panel/view/status.rs`，
+// 弹层在 `chrome/status_popup.rs`。
 
 use editor_model::channel::ExecChannel;
 use editor_model::doc::FileFormat;
+use editor_model::hidden::{HiddenKind, HiddenSet};
 use editor_model::indent::IndentRules;
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
@@ -201,29 +207,38 @@ pub struct Input<'a> {
     pub invisibles: Invisibles,
 }
 
-/// 不可见字符的两个显示开关（空格 `•` / 制表符 `→` 与零宽·控制字符标注）
+/// 不可见字符的显示开关：一行「空格 / 制表符」（内核）+ 八档隐藏字符（逐档）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Invisibles {
-    /// 显示空白字符（内核 `set_show_whitespaces`）
-    pub spaces: bool,
-    /// 显示隐藏字符（零宽 / 特殊空格 / 控制字符的填充标注）
-    pub hidden: bool,
+    /// 显示空白字符（空格 `•` / 制表符 `→`；内核一个布尔管两者）
+    pub whitespace: bool,
+    /// 标哪几档隐藏字符（零宽 / 特殊空格 / 双向控制 / 控制字符…）
+    pub hidden: HiddenSet,
 }
 
 impl Invisibles {
-    /// 状态栏文案：关写 `不可见`（标识常驻，否则没有入口），开着把开了哪一半说出来
-    pub fn label(self) -> &'static str {
-        match (self.spaces, self.hidden) {
-            (false, false) => "不可见",
-            (true, false) => "不可见 · 空白",
-            (false, true) => "不可见 · 隐藏",
-            (true, true) => "不可见 · 全部",
+    /// 状态栏文案（图标入口下只做 a11y / 测试读口）：关写 `不可见`，开着说出开到哪一步
+    pub fn label(self) -> String {
+        let hidden = self.hidden.count();
+        let all = HiddenKind::COUNT;
+        match (self.whitespace, hidden) {
+            (false, 0) => "不可见".to_string(),
+            (true, 0) => "不可见 · 空白".to_string(),
+            (false, n) if n == all => "不可见 · 隐藏".to_string(),
+            (true, n) if n == all => "不可见 · 全部".to_string(),
+            (false, n) => format!("不可见 · 隐藏 {n}/{all}"),
+            (true, n) => format!("不可见 · 空白 + 隐藏 {n}/{all}"),
         }
     }
 
-    /// 是否至少开了一个（决定色调：开着用正常色、关着用 muted）
+    /// 是否至少开了一项（决定图标与色调：开着用正常色、关着用 muted）
     pub fn any(self) -> bool {
-        self.spaces || self.hidden
+        self.whitespace || self.hidden.any()
+    }
+
+    /// 开了几档隐藏字符（图标 tooltip 与面板标题用）
+    pub fn hidden_count(self) -> usize {
+        self.hidden.count()
     }
 }
 

@@ -34,6 +34,18 @@ use crate::chrome::status_popup::StatusPopup;
 use crate::chrome::STATUS_POPUP_WIDTH;
 use crate::dialogs::{file_info, position, selection};
 
+/// 三个输入型浮层的内容实体（`goto_form` / `invisibles_form` / `indent_form`）。
+///
+/// 收成一个字段而不是三格：`panel/view/mod.rs` 正卡在门禁 ⑦ 的 1200 行硬拦上，
+/// 每加一个浮层就 +3 行会把那面墙捅破；三个实体同生同灭（都只在打开时重建、随视图释放），
+/// 合成一处的语义也成立。
+#[derive(Default)]
+pub(crate) struct PopupForms {
+    pub(crate) goto: Option<Entity<GotoForm>>,
+    pub(crate) invisibles: Option<Entity<crate::chrome::invisibles_panel::InvisiblesForm>>,
+    pub(crate) indent: Option<Entity<crate::chrome::indent_panel::IndentForm>>,
+}
+
 impl EditorView {
     /// 当前打开的状态栏浮层（同一时刻只有一个；测试读口与互斥判定共用这一份事实）
     pub fn status_popup(&self) -> Option<StatusPopup> {
@@ -42,7 +54,7 @@ impl EditorView {
 
     /// 「转到行列」浮层的内容实体（开合回调里建好，内容闭包每帧只取这份克隆）
     pub(crate) fn goto_form(&self) -> Option<Entity<GotoForm>> {
-        self.goto_form.clone()
+        self.forms.goto.clone()
     }
 
     /// 文件信息三段事实：磁盘大小 / 内存字节数 / 总行数（三个数各自现取，开关不改事实）。
@@ -90,13 +102,44 @@ impl EditorView {
     ) {
         if open {
             self.status_popup = Some(kind);
-            if kind == StatusPopup::Goto {
-                self.rebuild_goto_form(window, cx);
+            match kind {
+                StatusPopup::Goto => self.rebuild_goto_form(window, cx),
+                StatusPopup::Invisibles => self.rebuild_invisibles_form(window, cx),
+                StatusPopup::Indent => self.rebuild_indent_form(window, cx),
+                StatusPopup::FileInfo | StatusPopup::Selection => {}
             }
         } else if self.status_popup == Some(kind) {
             self.status_popup = None;
         }
         cx.notify();
+    }
+
+    /// 「不可见字符」浮层的内容实体（每次打开重建：不残留上次的定位提示与输入）
+    pub(crate) fn invisibles_form(
+        &self,
+    ) -> Option<Entity<crate::chrome::invisibles_panel::InvisiblesForm>> {
+        self.forms.invisibles.clone()
+    }
+
+    fn rebuild_invisibles_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = cx.entity();
+        self.forms.invisibles = Some(crate::chrome::invisibles_panel::InvisiblesForm::build(
+            target, window, cx,
+        ));
+    }
+
+    /// 「缩进」浮层的内容实体（同上：每次打开重建，输入框预填当前宽度）
+    pub(crate) fn indent_form(
+        &self,
+    ) -> Option<Entity<crate::chrome::indent_panel::IndentForm>> {
+        self.forms.indent.clone()
+    }
+
+    fn rebuild_indent_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = cx.entity();
+        self.forms.indent = Some(crate::chrome::indent_panel::IndentForm::build(
+            target, window, cx,
+        ));
     }
 
     /// 建「转到行列」的输入实体：预填当前光标（`行:列`，1 起），并把焦点落到输入框。
@@ -114,7 +157,7 @@ impl EditorView {
         });
         let focus = input.read(&*cx).focus_handle(&*cx);
         let target = cx.entity();
-        self.goto_form = Some(cx.new(|_| GotoForm {
+        self.forms.goto = Some(cx.new(|_| GotoForm {
             input,
             error: None,
             total_lines,

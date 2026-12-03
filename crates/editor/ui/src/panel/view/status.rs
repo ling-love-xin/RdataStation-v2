@@ -9,8 +9,9 @@
 // 拆出本文件只为给 `panel::view` 的 `render()` 让出规模上限（门禁 ⑦：>1200 行硬拦），职责不变。
 
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{Icon, Theme};
+use gpui_kit::component::{Icon, Sizable as _, Theme};
 use gpui_kit::*;
 
 use super::EditorView;
@@ -191,11 +192,26 @@ impl EditorView {
                     ));
                 }
                 Some(status_bar::SegmentAction::PickIndent) => {
-                    // 候选与当前项都取内核那份规则（与自动缩进同一个对象）
+                    // 缩进：宽度要能随便填，所以入口是面板而不是菜单（菜单摆不下输入框）；
+                    // 触发器文案照旧 `Spaces: N` / `Tab`，当前值取内核那份规则。
                     let indent = self.body.read(cx).indent();
-                    row = row.child(crate::chrome::status_pickers::render_indent(
-                        indent,
-                        entity.clone(),
+                    let target = entity.clone();
+                    let label = crate::chrome::status_pickers::indent_label(indent);
+                    let trigger = Button::new("editor-indent")
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .tooltip("缩进：形式 / 宽度 / 检测 / 转换")
+                        .debug_selector(|| "editor-indent".to_string());
+                    row = row.child(status_popup::panel_trigger_button(
+                        "editor-indent",
+                        trigger,
+                        self.status_popup == Some(StatusPopup::Indent),
+                        popup_toggle(entity.clone(), StatusPopup::Indent),
+                        move |_window, cx| match target.read(&*cx).indent_form() {
+                            Some(form) => form.into_any_element(),
+                            None => div().into_any_element(),
+                        },
                     ));
                 }
                 Some(status_bar::SegmentAction::PickNewline) => {
@@ -281,10 +297,31 @@ impl EditorView {
                     ));
                 }
                 Some(status_bar::SegmentAction::PickWhitespace) => {
-                    // 不可见字符：常驻一格，点开两项打勾（空白字符 / 隐藏字符各自独立）
-                    row = row.child(crate::chrome::status_pickers::render_invisibles(
-                        self.invisibles(cx),
-                        entity.clone(),
+                    // 不可见字符：状态栏只摆**一个图标**（开着 Eye / 全关 EyeOff），点开是
+                    // 逐字符开关的面板；文案仍留在模型里给 a11y 与测试读。
+                    let target = entity.clone();
+                    let state = self.invisibles(cx);
+                    let icon = if state.any() {
+                        gpui_kit::assets::IconName::Eye
+                    } else {
+                        gpui_kit::assets::IconName::EyeOff
+                    };
+                    let trigger = Button::new("editor-invisibles")
+                        .ghost()
+                        .xsmall()
+                        .icon(icon)
+                        .tooltip(format!("不可见字符：{}", state.label()))
+                        .debug_selector(|| "editor-invisibles".to_string());
+                    row = row.child(status_popup::panel_trigger_button(
+                        "editor-invisibles",
+                        trigger,
+                        self.status_popup == Some(StatusPopup::Invisibles),
+                        popup_toggle(entity.clone(), StatusPopup::Invisibles),
+                        move |_window, cx| match target.read(&*cx).invisibles_form() {
+                            Some(form) => form.into_any_element(),
+                            // 开合回调先建实体、内容闭包后跑；这一帧还没建好就摆空壳
+                            None => div().into_any_element(),
+                        },
                     ));
                 }
                 Some(status_bar::SegmentAction::CursorStat) => {

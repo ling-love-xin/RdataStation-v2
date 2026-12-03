@@ -1,5 +1,5 @@
-// 责任: 不可见字符这一刀的断言——① 状态栏那一格的文案四态（纯模型，无窗口）；
-// ② 两个开关真的落到内核（空白字符进内核字段、隐藏字符进 `RangeDecorationCollection`，
+// 责任: 不可见字符这一刀的断言——① 状态栏那一格的文案（纯模型，无窗口）；
+// ② 逐档开关真的落到内核（空白字符进内核布尔、隐藏字符进 `RangeDecorationCollection`，
 //    后者用 `get_ranges` 从内核读回来）；③ 文本换掉后区间跟着重算（字节偏移会全失效）；
 // ④ `editor-invisibles` 触发器真的画进状态栏（否则"有格子点不着"）。
 //
@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use editor_model::command::SpecView;
+use editor_model::hidden::{HiddenKind, HiddenSet};
 use editor_model::ids::DocumentId;
 use editor_model::lang::registry::{SQL, SQL_PROFILE};
 use editor_model::session::BackendKind;
@@ -38,15 +39,41 @@ fn draw(cx: &mut gpui_kit::VisualTestContext) {
 }
 
 #[test]
-fn status_label_has_four_states() {
-    assert_eq!(Invisibles::default().label(), "不可见", "两个都关：只出标识");
-    assert_eq!(Invisibles { spaces: true, hidden: false }.label(), "不可见 · 空白");
-    assert_eq!(Invisibles { spaces: false, hidden: true }.label(), "不可见 · 隐藏");
-    assert_eq!(Invisibles { spaces: true, hidden: true }.label(), "不可见 · 全部");
-    // 色调判据：开一个就翻正常色（关着是 muted 补充说明）
+fn status_label_reports_which_rows_are_on() {
+    // 全关：只出标识
+    assert_eq!(Invisibles::default().label(), "不可见");
     assert!(!Invisibles::default().any());
-    assert!(Invisibles { spaces: true, hidden: false }.any());
-    assert!(Invisibles { spaces: false, hidden: true }.any());
+    // 只有空白一行
+    assert_eq!(
+        Invisibles { whitespace: true, hidden: HiddenSet::EMPTY }.label(),
+        "不可见 · 空白"
+    );
+    // 单档：说出"几档/共几档"，用户不必点开才知道只开了一行
+    assert_eq!(
+        Invisibles { whitespace: false, hidden: HiddenSet::from(HiddenKind::ZeroWidthSpace) }
+            .label(),
+        "不可见 · 隐藏 1/8"
+    );
+    // 八档全开
+    assert_eq!(
+        Invisibles { whitespace: false, hidden: HiddenSet::ALL }.label(),
+        "不可见 · 隐藏"
+    );
+    assert_eq!(
+        Invisibles { whitespace: true, hidden: HiddenSet::ALL }.label(),
+        "不可见 · 全部"
+    );
+    assert_eq!(
+        Invisibles { whitespace: true, hidden: HiddenSet::from(HiddenKind::Bom) }.label(),
+        "不可见 · 空白 + 隐藏 1/8"
+    );
+    // 色调 / 图标判据：任一档开着就算"有"
+    assert!(Invisibles { whitespace: false, hidden: HiddenSet::ALL }.any());
+    assert!(Invisibles { whitespace: true, hidden: HiddenSet::EMPTY }.any());
+    assert_eq!(
+        Invisibles { whitespace: false, hidden: HiddenSet::ALL }.hidden_count(),
+        HiddenKind::COUNT
+    );
 }
 
 #[gpui_kit::test]
@@ -65,36 +92,70 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
     let view = slot.borrow().clone().expect("视图已建");
     draw(&mut cx);
 
-    // 起手：两个都关，内核集合空
+    // 起手：全关，内核集合空
     assert_eq!(cx.update(|_window, cx| view.read(cx).invisibles(cx)), Invisibles::default());
     assert!(
         cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)).is_empty(),
         "关着时不该有标注区间"
     );
 
-    // 空白字符：只翻视图态（渲染完全在内核，本层没有可断言的产物）
+    // 空白字符那行：只翻视图态（渲染完全在内核，本层没有可断言的产物）
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| view.set_show_whitespaces(true, window, view_cx));
     });
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).invisibles(cx)),
-        Invisibles { spaces: true, hidden: false }
+        Invisibles { whitespace: true, hidden: HiddenSet::EMPTY }
     );
     draw(&mut cx);
 
-    // 隐藏字符：区间必须真进内核（`get_ranges` 从内核集合读回，不是本地缓存）
+    // 单档：只开零宽空格 → 只有 ZWSP 那段进内核，NBSP 不标
     cx.update(|_window, cx| {
-        view.update(cx, |view, view_cx| view.set_show_invisible(true, view_cx));
+        view.update(cx, |view, view_cx| {
+            view.set_hidden_kind(HiddenKind::ZeroWidthSpace, true, view_cx);
+        });
     });
     assert_eq!(
-        cx.update(|_window, cx| view.read(cx).invisibles(cx)),
-        Invisibles { spaces: true, hidden: true }
+        cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)),
+        vec![1..4],
+        "只开零宽空格：ZWSP(3 字节) 一段，NBSP 不受影响"
     );
+
+    // 再加一档：两段都在，顺序按字节升序
+    cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.set_hidden_kind(HiddenKind::NoBreakSpace, true, view_cx);
+        });
+    });
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)),
         vec![1..4, 4..6],
-        "ZWSP(3 字节) 与 NBSP(2 字节) 各一段，按字节升序"
+        "ZWSP 与 NBSP 各一段"
     );
+    let counts = cx.update(|_window, cx| view.read(cx).hidden_counts(cx));
+    assert_eq!(counts[HiddenKind::ZeroWidthSpace.index()], 1);
+    assert_eq!(counts[HiddenKind::NoBreakSpace.index()], 1);
+    assert_eq!(counts[HiddenKind::Bidi.index()], 0, "本文没有双向控制符");
+
+    // 定位：能找到的落到选区，找不到的原地不动
+    let located = cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| view.locate_hidden(HiddenKind::NoBreakSpace, view_cx))
+    });
+    assert!(located, "NBSP 在文本里，定位应成功");
+    assert!(
+        !cx.update(|_window, cx| {
+            view.update(cx, |view, view_cx| view.locate_hidden(HiddenKind::Bidi, view_cx))
+        }),
+        "Bidi 不存在，定位返回 false 且不改选区"
+    );
+
+    // 「全部开启」：八档一次置位（文本只有两类，区间不变但开关全开）
+    cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| view.set_all_hidden(true, view_cx));
+    });
+    let state = cx.update(|_window, cx| view.read(cx).invisibles(cx));
+    assert!(state.hidden.is_all(), "全部开启后八档都置位");
+    assert!(state.whitespace, "空白那行不受『全部开启』影响之外的清空影响");
 
     // 文本换掉（`set_value` 不发 Change）：区间要跟着新文本重算，不能留旧偏移
     cx.update(|window, cx| {
@@ -106,15 +167,15 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
         "全角空格 U+3000 在 `ab` 之后，占 3 字节"
     );
 
-    // 关掉：集合清空（句柄留着，再开不重建）
+    // 「全部关闭」：只清八档，空白那行是另一个开关
     cx.update(|_window, cx| {
-        view.update(cx, |view, view_cx| view.set_show_invisible(false, view_cx));
+        view.update(cx, |view, view_cx| view.set_all_hidden(false, view_cx));
     });
     assert!(cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)).is_empty());
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).invisibles(cx)),
-        Invisibles { spaces: true, hidden: false },
-        "两个开关互不影响"
+        Invisibles { whitespace: true, hidden: HiddenSet::EMPTY },
+        "两处开关互不影响"
     );
 }
 
@@ -136,10 +197,10 @@ fn status_segment_is_drawn_and_clickable(cx: &mut TestAppContext) {
 
     let bounds = cx
         .debug_bounds("editor-invisibles")
-        .expect("不可见字符那一格必须真画进状态栏（否则没有入口）");
+        .expect("不可见字符入口必须真画进状态栏（否则没有入口）");
     assert!(bounds.size.width > gpui_kit::px(0.), "触发器要有宽，不能是零宽占位");
 
-    // 状态栏模型那一格：文案 + 可点（点开 = 两项显隐）
+    // 状态栏模型那一格：文案 + 可点（点开 = 逐字符开关的面板）
     let model = cx.update(|_window, cx| view_model(slot.clone(), cx));
     let segment = model
         .segments()

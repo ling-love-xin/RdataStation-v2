@@ -151,6 +151,7 @@ fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
     for (id, kind) in [
         ("editor-file-info", StatusPopup::FileInfo),
         ("editor-goto", StatusPopup::Goto),
+        ("editor-invisibles", StatusPopup::Invisibles),
     ] {
         let bounds = cx
             .debug_bounds(id)
@@ -293,6 +294,56 @@ fn encoding_requests_carry_the_chosen_encoding(cx: &mut TestAppContext) {
             ),
         ],
         "两个入口各发一条带编码参数的宿主命令"
+    );
+}
+
+/// 缩进宽度可自定义：输入 1–16 任意整数即生效，越界 / 非数字被拒且不动规则。
+///
+/// 这条挡的是"四档固定表（2/4/6/8）"那版：用户点 7 列也得能设成 7 列。
+#[gpui_kit::test]
+fn indent_width_takes_any_number_in_range(cx: &mut TestAppContext) {
+    use editor_model::lang::registry::PLAIN_PROFILE;
+    use rds_editor_ui::chrome::indent_panel::{parse_width, INDENT_MAX, INDENT_MIN};
+
+    // 纯解析：边界含两端、越界与非数字给原因
+    assert_eq!(parse_width("7"), Ok(7));
+    assert_eq!(parse_width(" 3 "), Ok(3), "两端空白不算错");
+    assert_eq!(parse_width(&INDENT_MIN.to_string()), Ok(INDENT_MIN));
+    assert_eq!(parse_width(&INDENT_MAX.to_string()), Ok(INDENT_MAX));
+    assert!(parse_width("0").is_err(), "0 列缩进不成立");
+    assert!(parse_width("17").is_err(), "超上限要拒");
+    assert!(parse_width("x").is_err(), "非数字要拒");
+
+    cx.update(gpui_kit::init);
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
+        let panel = EditorPanel::new(
+            DocumentId::new("doc-indent-width"),
+            SpecView::new(Shape::Single, editor_model::lang::registry::PLAIN),
+            DocView::new("notes.txt", 1),
+            SessionView::new(BackendKind::Connection, "本地 DuckDB"),
+        );
+        EditorView::new(panel, &PLAIN_PROFILE, "a\n", window, cx)
+    });
+    draw(&mut cx);
+
+    let applied = cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| view.apply_indent_width("7", view_cx))
+    });
+    assert_eq!(applied, Ok(7));
+    assert_eq!(cx.update(|_window, cx| view.read(cx).indent(cx).tab_size()), 7);
+    assert!(
+        !cx.update(|_window, cx| view.read(cx).indent(cx).hard_tabs()),
+        "改宽度不动形式"
+    );
+
+    let refused = cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| view.apply_indent_width("99", view_cx))
+    });
+    assert!(refused.is_err(), "超上限必须拒绝");
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).indent(cx).tab_size()),
+        7,
+        "被拒的输入不得改规则"
     );
 }
 
