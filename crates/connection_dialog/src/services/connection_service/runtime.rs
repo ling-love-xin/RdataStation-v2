@@ -1483,6 +1483,7 @@ mod tests {
             auth_method: None,
             // 引用了档案，但 network_method 为 None（入口解析失败）
             network_config_id: Some("G_net_missing".into()),
+            network_refs: None,
             driver_properties: None,
             advanced_options: None,
             options: None,

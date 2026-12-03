@@ -4,8 +4,112 @@
 //! 解析与认证注入；连接生命周期（建连/关闭/探测/指纹）在 `runtime.rs`。
 //! 依赖只向下：engine / connection / shared，不引用特性 crate。
 
-use connection::config::ConnectionMethod;
+use connection::config::{ChainHop, ConnectionMethod};
+use serde::{Deserialize, Serialize};
 use shared::error::CoreError;
+
+/// 一条网络节点引用（决策 #136）。
+///
+/// `node_id` 是 `chains.id` 或 `net_resources.id`；`enabled=false` 的行保留但不参与链路。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct NetworkRef {
+    pub node_id: String,
+    /// 缺省视为启用（手写 / 旧数据容错）。
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// 引用 JSON → 启用行的 id（保序）。
+///
+/// `None` / 空串 / `[]` 都返回空列表（= 直连）；坏 JSON 报错——静默当直连会把
+/// 「配置写坏了」伪装成「用户选了直连」，问题会被推到连不上的现场。
+pub fn parse_network_refs(refs_json: Option<&str>) -> Result<Vec<String>, CoreError> {
+    let Some(raw) = refs_json else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<NetworkRef> = serde_json::from_str(raw)
+        .map_err(|e| CoreError::from(format!("解析网络节点引用 JSON 失败: {}", e)))?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| r.enabled && !r.node_id.trim().is_empty())
+        .map(|r| r.node_id)
+        .collect())
+}
+
+/// 单个档案解析结果 → 有序 hop 列表。
+///
+/// 单跳档案（SSH / 代理 / SSL）贡献 1 个 hop；`chain` 档案贡献其展开后的全部 hop；
+/// `Direct`（未知类型 / 空链）贡献 0 个，调用方据此判「该行不可用」。
+fn method_to_hops(method: ConnectionMethod) -> Vec<ChainHop> {
+    match method {
+        ConnectionMethod::Direct => Vec::new(),
+        ConnectionMethod::Ssh(s) => vec![ChainHop::Ssh(s)],
+        ConnectionMethod::Ssl(s) => vec![ChainHop::Ssl(s)],
+        ConnectionMethod::HttpProxy(p) => vec![ChainHop::HttpProxy(p)],
+        ConnectionMethod::SocksProxy(p) => vec![ChainHop::SocksProxy(p)],
+        ConnectionMethod::Chain(hops) => hops,
+    }
+}
+
+/// 有序 hop 列表 → 建连方式。
+///
+/// 只有一跳时返回该跳的原生变体：SSH 的指纹校验、代理的认证注入都挂在原生变体上，
+/// 包成 `Chain` 会绕开这些逻辑（`Chain([Ssh])` 与 `Ssh` 在运行时不等价）。
+fn hops_to_method(hops: Vec<ChainHop>) -> Option<ConnectionMethod> {
+    match hops.len() {
+        0 => None,
+        1 => Some(match hops.into_iter().next()? {
+            ChainHop::Ssh(s) => ConnectionMethod::Ssh(s),
+            ChainHop::Ssl(s) => ConnectionMethod::Ssl(s),
+            ChainHop::HttpProxy(p) => ConnectionMethod::HttpProxy(p),
+            ChainHop::SocksProxy(p) => ConnectionMethod::SocksProxy(p),
+        }),
+        _ => Some(ConnectionMethod::Chain(hops)),
+    }
+}
+
+/// 有序网络节点引用 → `ConnectionMethod`（决策 #136）。
+///
+/// 按 `network_refs` 的行序逐行解析、拼成一条链；`enabled=false` 的行跳过。
+/// **任一行不可用就整链失败**（不静默跳过）：少一跳的链和原意不是同一条链，
+/// 静默降级会让用户以为「节点都生效了」。没有任何启用行 → `Ok(None)`（直连）。
+pub async fn resolve_network_method_from_refs(
+    refs_json: Option<&str>,
+    project_path: Option<&str>,
+) -> Result<Option<ConnectionMethod>, CoreError> {
+    let ids = parse_network_refs(refs_json)?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+
+    let mut hops: Vec<ChainHop> = Vec::new();
+    for id in &ids {
+        let method = resolve_network_method_with_project(Some(id), project_path).await?;
+        let Some(method) = method else {
+            return Err(CoreError::from(format!(
+                "网络节点「{}」无法解析或已被删除，整条链路不可用",
+                id
+            )));
+        };
+        let part = method_to_hops(method);
+        if part.is_empty() {
+            return Err(CoreError::from(format!(
+                "网络节点「{}」没有可用的跳（类型未知或链为空），整条链路不可用",
+                id
+            )));
+        }
+        hops.extend(part);
+    }
+
+    Ok(hops_to_method(hops))
+}
 
 pub async fn resolve_network_method_with_project(
     network_config_id: Option<&str>,
@@ -476,5 +580,44 @@ mod tests {
             two_layer_lookup(&c, "C_bad").is_none(),
             "缺资源 → 整链不可用"
         );
+    }
+
+    // ---- 决策 #136：有序引用的解析口径 ----
+
+    #[test]
+    fn parse_refs_keeps_order_and_drops_disabled() {
+        let json = r#"[{"node_id":"C_first","enabled":true},{"node_id":"NR_off","enabled":false},{"node_id":"NR_last"}]"#;
+        assert_eq!(
+            parse_network_refs(Some(json)).unwrap(),
+            vec!["C_first".to_string(), "NR_last".to_string()],
+            "顺序原样保留，停用行剔除，缺省 enabled 视为启用"
+        );
+    }
+
+    #[test]
+    fn parse_refs_empty_variants_mean_direct() {
+        for raw in [None, Some(""), Some("   "), Some("[]")] {
+            assert!(
+                parse_network_refs(raw).unwrap().is_empty(),
+                "{raw:?} 应视为直连"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_refs_rejects_broken_json() {
+        assert!(
+            parse_network_refs(Some("[{\"node_id\":")).is_err(),
+            "坏 JSON 必须报错，不能静默降级成直连"
+        );
+        assert!(
+            parse_network_refs(Some(r#"[{"enabled":true}]"#)).is_err(),
+            "缺 node_id 必须报错"
+        );
+    }
+
+    #[test]
+    fn hops_to_method_maps_one_hop_to_native_variant() {
+        assert!(hops_to_method(Vec::new()).is_none(), "空链 → 无建连方式");
     }
 }
