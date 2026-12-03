@@ -28,7 +28,7 @@ use engine::analysis::kernel::{
 };
 use engine::analysis::mount::{plan_for, MountSpec};
 use engine::duckdb::federation::registry::FederatedSource;
-use engine::persistence::analysis_sources;
+use engine::persistence::analysis_sources::{self, AnalysisSourceKind};
 
 /// 分析通道执行面（进程内一份；宿主装配期建一次）
 pub struct WorkbenchAnalysis {
@@ -189,7 +189,29 @@ async fn federated_records(doc_conn: &str) -> (Vec<FedSourceRecord>, Vec<String>
             Err(reason) => notes.push(format!("连接 {conn_id} 没参与：{reason}")),
         }
     }
+    // 文件型登记源（DuckDB 文件）首版不进编辑器联邦会话：它们不在「连接 id → 别名」快照里，
+    // 而把文件路径翻成源属于联邦入口那一刀（`MountSpec::duckdb_file` 引擎侧已有能力）。
+    // **说出来**而不是让用户自己发现"我登记的 DuckDB 文件没进查询"。
+    if let Some(count) = skipped_file_sources() {
+        notes.push(format!(
+            "项目里还有 {count} 个文件型分析源（DuckDB 文件）：编辑器联邦会话首版只挂连接源，本次没挂它们"
+        ));
+    }
     (records, notes)
+}
+
+/// 项目里登记的**文件型**分析源条数（读项目库一次；没有项目 / 读不出来就是 `None`）
+///
+/// 之所以直接读项目库、不复用 `registered_connections`：那份快照只装「连接 id → 别名」，
+/// 文件行天生没有连接 id。这里只数条数（为了说清"为什么它没进会话"），不组装源。
+fn skipped_file_sources() -> Option<usize> {
+    let root = analysis_sources::current_project_root()?;
+    let rows = analysis_sources::list_in_project(&root).ok()?;
+    let count = rows
+        .iter()
+        .filter(|row| row.kind == AnalysisSourceKind::DbFile)
+        .count();
+    (count > 0).then_some(count)
 }
 
 /// 连接 id → （展示名, 驱动, 带凭据的运行时连接串）
