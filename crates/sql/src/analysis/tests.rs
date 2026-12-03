@@ -454,6 +454,117 @@ fn a_bare_table_name_stays_bare_without_a_catalog() {
     );
 }
 
+/// CTE 穿透：链要接回 CTE 体那一层，不能停在「来自 cs」
+#[test]
+fn a_cte_chain_reaches_the_real_table() {
+    let sql = "WITH cs AS (SELECT c.id, s.amount FROM customers c JOIN sales s ON c.id = s.customer_id) \
+               SELECT amount FROM cs";
+    let lineage = column_lineage(sql, SqlDialect::Duckdb, "amount", &[]).expect("应可解析");
+
+    assert!(
+        lineage
+            .nodes
+            .iter()
+            .any(|node| node.source.as_deref() == Some("sales")),
+        "穿到真实表 sales 才算接上：{:?}",
+        lineage
+            .nodes
+            .iter()
+            .map(|node| (&node.name, &node.source, node.derived))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !lineage
+            .nodes
+            .iter()
+            .any(|node| node.source.as_deref() == Some("s")),
+        "别名 s 要归一成 sales，不能留裸别名"
+    );
+}
+
+/// 窗口表达式：CTE 体里那一步要留在链上（界面靠它说明「这个字段怎么算出来的」）
+#[test]
+fn a_window_expression_in_the_cte_body_stays_on_the_chain() {
+    let sql = "WITH customer_sales AS ( \
+                   SELECT c.customer_id, s.amount, \
+                          SUM(s.amount) OVER (PARTITION BY c.customer_id ORDER BY s.order_date) AS month_accum \
+                   FROM customers c JOIN sales s ON c.customer_id = s.customer_id) \
+               SELECT CASE WHEN cs.month_accum > 10000 THEN 'high' ELSE 'low' END AS sales_level \
+               FROM customer_sales cs";
+    let lineage = column_lineage(sql, SqlDialect::Duckdb, "sales_level", &[]).expect("应可解析");
+
+    assert!(
+        lineage.nodes.iter().any(|node| node
+            .expression
+            .as_deref()
+            .map(|expression| expression.contains("SUM(s.amount) OVER"))
+            .unwrap_or(false)),
+        "CTE 体里的窗口表达式要出现在链上：{:?}",
+        lineage
+            .nodes
+            .iter()
+            .map(|node| (&node.name, &node.expression))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        lineage
+            .nodes
+            .iter()
+            .any(|node| node.source.as_deref() == Some("sales")),
+        "最终要落到 sales.amount"
+    );
+}
+
+/// 两层 CTE：中间那层要作为「CTE 列」留在链上，别名要换成 CTE 名
+#[test]
+fn two_cte_chain_keeps_the_cte_column_and_renames_the_source() {
+    let sql = "WITH customer_sales AS ( \
+                   SELECT c.customer_id, c.region, s.amount, \
+                          SUM(s.amount) OVER (PARTITION BY c.customer_id) AS month_accum \
+                   FROM customers c JOIN sales s ON c.customer_id = s.customer_id), \
+               region_rank AS (SELECT region, SUM(amount) AS total_sales, \
+                                      RANK() OVER (ORDER BY SUM(amount) DESC) AS region_rank \
+                               FROM customer_sales GROUP BY region) \
+               SELECT rr.region_rank FROM customer_sales cs \
+               LEFT JOIN region_rank rr ON cs.region = rr.region";
+    let lineage = column_lineage(sql, SqlDialect::Duckdb, "region_rank", &[]).expect("应可解析");
+
+    assert!(
+        lineage
+            .nodes
+            .iter()
+            .any(|node| node.source.as_deref() == Some("region_rank") && node.derived),
+        "region_rank 这一跳要以 CTE 列的身份留着：{:?}",
+        lineage
+            .nodes
+            .iter()
+            .map(|node| (&node.name, &node.source, node.derived))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        lineage.nodes.iter().any(|node| node
+            .expression
+            .as_deref()
+            .map(|expression| expression.contains("RANK() OVER"))
+            .unwrap_or(false)),
+        "RANK() 那一步不能被吞掉"
+    );
+}
+
+/// 递归 CTE 引用自己：不能无限展开
+#[test]
+fn a_recursive_cte_does_not_expand_forever() {
+    let sql = "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5) \
+               SELECT n FROM t";
+    let lineage = column_lineage(sql, SqlDialect::Duckdb, "n", &[]).expect("应可解析");
+    assert!(
+        lineage.nodes.len() < 8,
+        "递归 CTE 要停住，实际 {} 个节点：{:?}",
+        lineage.nodes.len(),
+        lineage.nodes
+    );
+}
+
 /// 投影表达式与别名：上游 `LineageNode::expression` 一直有，之前在这一层被丢掉
 ///
 /// 界面靠它显示「这个字段是怎么算出来的」（原型里的字段行第二列）。

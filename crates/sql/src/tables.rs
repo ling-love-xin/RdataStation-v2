@@ -326,7 +326,7 @@ fn reads_of_body(select: &SelectStatement) -> Reads {
 }
 
 /// 语句 → 查询体（写入语句往里剥一层；`VALUES` 没有查询体）
-fn select_of(statement: &Statement) -> Option<&SelectStatement> {
+pub(crate) fn select_of(statement: &Statement) -> Option<&SelectStatement> {
     match statement {
         Statement::Select(select) => Some(select),
         Statement::Insert(insert) => match &insert.source {

@@ -269,3 +269,39 @@ sales -> 结果集      ← SELECT 清单里的标量子查询 (SELECT MAX(sub.a
 
 仍未做：`WITH … INSERT` 的 CTE 还原（`InsertStatement` 没有 `ctes` 字段，仍需 9.6 的文本侧切前缀），
 以及 `table_paths` 未改动——执行前预检语义保持原样，本次只新增了 `cte_defs_in` / `main_reads_in` 两个入口。
+
+### 9.9 列级 CTE 穿透（2026-12-04 已实现）
+
+表级能连 CTE 了，列级还停在 CTE 边界：`sales_level` 的链到 `cs.month_accum` 就断，看不到
+`SUM(s.amount) OVER (…)` 和 `sales.amount`。原因不是能力缺失，是 sqlglot 的 lineage 走到「引用 CTE」
+那一跳就收工（节点 `source = "cs"`、`derived = true`）。
+
+做法（`analysis.rs`，入口仍是 `column_lineage_with`，签名不变）：
+
+| 步骤 | 内容 |
+| --- | --- |
+| `base_column_lineage` | 一层语句的老三步：`lineage_graph_with` → `structured_lineage` → `normalize_sources` |
+| `own_cte_bodies` | 本条语句的 `CTE 名(小写) → body SQL`（`generate(cte.query)`，实测不丢窗口函数） |
+| `cte_aliases` | 主查询体 `FROM/JOIN` 里 `alias → CTE 名`（`ScopeReport` 对 CTE 引用的 `table` 为空，只能从 AST 的 `TableRef` 拿） |
+| 穿透循环 | 找 `derived` 且 `source` 命中别名的节点 → 递归该 CTE 体里的同名列 → `splice` 接回，别名换成 CTE 名 |
+| `splice` | CTE 体那一层带表达式时**留成一层**（界面上的 `SUM(s.amount) OVER (…)`），不带就直连；边的下标整体平移 |
+| `canonicalize` | 同名同源的节点合并、边去重去自环、深度从输出列重算（顺带解决 `CASE` 里同一列被引用两次的双份节点） |
+| `requalify` | 收尾再过一遍别名→表名（节点可能来自 CTE 体那一层，带的是 `s` 这种别名） |
+
+防环：`MAX_CTE_DEPTH = 8` + 递归栈 `seen[(cte 名, 列名)]`；递归 CTE 命中即停。
+接不上（CTE 体里没这一列、窗口套聚合 sqlglot 不往下走）就**只改源名不硬编**，界面上留成 CTE 边界。
+
+用户那条 SQL 的实测结果（ad-hoc 探针跑出，探针已删）：
+
+| 列 | 链（跳数） | 说明 |
+| --- | --- | --- |
+| `sales_level` | 4 | `结果集 → CASE … → customer_sales.month_accum → SUM(s.amount) OVER (…) → sales.amount` |
+| `order_dt` | 4 | `… → customer_sales.order_date → s.order_date → sales.order_date` |
+| `tag_item` | 4 | `UNNEST(cs.tags)` → `customer_sales.tags` → `s.tags` → `sales.tags` |
+| `region_rank` | 3 | 停在 `RANK() OVER (ORDER BY SUM(amount) DESC)`：**窗口套聚合时 sqlglot 不给下游**（`SUM(amount)` 单独查能到底） |
+| `channel` | 2 | 停在 `customer_sales.meta`——该 CTE 根本没投影 `meta`，这条 SQL 在真引擎上会报错，图里如实停住 |
+| `max_single_order` | 1 | 标量子查询的投影在上游没有下游节点，只有自身表达式 |
+
+界面口径（对 §9.2 的补充）：CTE 节点标签走「`CTE 列`」+ 虚线边框即可，不需要新色；
+右侧链条面板对 3 跳与 4 跳一视同仁，只是叶子不同（叶子是 CTE 边界时，在面板底部写一行原因）。
+

@@ -47,7 +47,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sqlglot_rust::ast::{DataType, SelectItem, Statement, TableRef};
+use sqlglot_rust::ast::{DataType, SelectItem, Statement, TableRef, TableSource};
 use sqlglot_rust::optimizer::scope_analysis::Source;
 use sqlglot_rust::schema::MappingSchema;
 use sqlglot_rust::{
@@ -667,7 +667,104 @@ pub fn column_lineage(
 ///
 /// 结构化图与 [`lineage_diagram_with`] 的区别：这里的**返回值**归调用方，节点已经做过
 /// 来源归一（别名 `o` → `shop.orders`），界面照它画就行，不必再自己查作用域。
+///
+/// 另外会**穿透 CTE**：sqlglot 的 lineage 在「引用 CTE」处止步（节点是 `cs.amount`），
+/// 这里拿 CTE 定义 SQL 再跑一次，把链接回 CTE 体里那一层（`sales.amount`）。
+/// 接不上（CTE 体里没这一列 / 解析失败）就保持原样，绝不假装追到了。
 pub fn column_lineage_with(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    catalog: &dyn TableCatalog,
+) -> Result<ColumnLineage, String> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut lineage = deep_column_lineage(
+        sql,
+        dialect,
+        column,
+        catalog,
+        &CteBodies::default(),
+        &mut seen,
+    )?;
+    // 一个节点可能来自 CTE 体、却带着那一层的别名（`s`）：穿透之后统一再归一一次，
+    // 否则界面上会同时出现 `sales` 和 `s` 两张"表"
+    requalify(&mut lineage, sql, dialect, catalog);
+    Ok(lineage)
+}
+
+/// CTE 体 SQL：名字（小写）→ body 文本
+type CteBodies = std::collections::HashMap<String, String>;
+
+/// 穿透层数上限：两层 CTE 到真实表，留余量给嵌套；同时兜住递归 CTE
+const MAX_CTE_DEPTH: usize = 8;
+
+/// 一层语句的列血缘，然后把其中所有「引用 CTE」的节点接回 CTE 体
+fn deep_column_lineage(
+    sql: &str,
+    dialect: SqlDialect,
+    column: &str,
+    catalog: &dyn TableCatalog,
+    inherited: &CteBodies,
+    seen: &mut Vec<(String, String)>,
+) -> Result<ColumnLineage, String> {
+    let mut lineage = base_column_lineage(sql, dialect, column, catalog)?;
+    if seen.len() >= MAX_CTE_DEPTH {
+        return Ok(lineage);
+    }
+
+    let inner = to_inner_dialect(dialect);
+    let mut bodies = inherited.clone();
+    for (name, body) in own_cte_bodies(sql, inner) {
+        bodies.insert(name, body);
+    }
+    if bodies.is_empty() {
+        return Ok(lineage);
+    }
+    let aliases = cte_aliases(sql, inner, &bodies);
+
+    // 一轮只接一个节点：接完可能露出更深一层的 CTE 引用，循环直到没有可接的
+    let mut done: Vec<usize> = Vec::new();
+    loop {
+        let next = lineage.nodes.iter().enumerate().position(|(index, node)| {
+            !done.contains(&index) && penetrable(node, &aliases)
+        });
+        let Some(index) = next else { break };
+        done.push(index);
+
+        let source = lineage.nodes[index].source.clone().unwrap_or_default();
+        let Some(cte_name) = aliases.get(&source.to_lowercase()).cloned() else {
+            continue;
+        };
+        let Some(body) = bodies.get(&cte_name).cloned() else {
+            continue;
+        };
+        let column_name = lineage.nodes[index].name.clone();
+        let key = (cte_name.clone(), column_name.to_lowercase());
+        if seen.contains(&key) {
+            // 递归 CTE：这一层的上游就是它自己，不再展开
+            continue;
+        }
+
+        seen.push(key);
+        let result = deep_column_lineage(&body, dialect, &column_name, catalog, &bodies, seen);
+        seen.pop();
+
+        // 不管能不能往下接，名字都从别名换成 CTE 名：`cs` → `customer_sales`。
+        // 接不上（CTE 体里没这一列 / 窗口套聚合解析不了）就留成 CTE 边界，界面照实说。
+        if let Some(node) = lineage.nodes.get_mut(index) {
+            node.source = Some(cte_name.clone());
+        }
+        if let Ok(upstream) = result {
+            splice(&mut lineage, index, upstream);
+        }
+    }
+
+    canonicalize(&mut lineage);
+    Ok(lineage)
+}
+
+/// 一层语句的原始血缘（不经穿透）：解析一次、归一来源
+fn base_column_lineage(
     sql: &str,
     dialect: SqlDialect,
     column: &str,
@@ -680,6 +777,229 @@ pub fn column_lineage_with(
         normalize_sources(&mut lineage, &scope, catalog);
     }
     Ok(lineage)
+}
+
+/// 这个节点是不是一个「引用 CTE」的叶子
+fn penetrable(node: &ColumnNode, aliases: &std::collections::HashMap<String, String>) -> bool {
+    node.derived
+        && node
+            .source
+            .as_deref()
+            .map(|source| aliases.contains_key(&source.to_lowercase()))
+            .unwrap_or(false)
+}
+
+/// 本条语句自己声明的 CTE：名字（小写）→ body SQL
+fn own_cte_bodies(sql: &str, inner: Dialect) -> Vec<(String, String)> {
+    let Ok(statement) = parse(sql, inner) else {
+        return Vec::new();
+    };
+    let Some(select) = super::tables::select_of(&statement) else {
+        return Vec::new();
+    };
+    select
+        .ctes
+        .iter()
+        .map(|cte| {
+            (
+                cte.name.to_lowercase(),
+                generate(cte.query.as_ref(), inner),
+            )
+        })
+        .collect()
+}
+
+/// 本条语句里「别名 → CTE 名」的映射（`FROM customer_sales cs` → `cs` → `customer_sales`）
+///
+/// 只看主查询体的 FROM / JOIN：血缘节点上的 `source` 就是这两处的别名。
+fn cte_aliases(
+    sql: &str,
+    inner: Dialect,
+    bodies: &CteBodies,
+) -> std::collections::HashMap<String, String> {
+    let mut aliases = std::collections::HashMap::new();
+    let Ok(statement) = parse(sql, inner) else {
+        return aliases;
+    };
+    let Some(select) = super::tables::select_of(&statement) else {
+        return aliases;
+    };
+    let mut refs: Vec<&TableRef> = Vec::new();
+    if let Some(from) = &select.from {
+        push_table_ref(&from.source, &mut refs);
+    }
+    for join in &select.joins {
+        push_table_ref(&join.table, &mut refs);
+    }
+    for table in refs {
+        let name = table.name.to_lowercase();
+        if !bodies.contains_key(&name) {
+            continue;
+        }
+        let alias = table.alias.as_deref().unwrap_or(&table.name).to_lowercase();
+        aliases.insert(alias, name);
+    }
+    aliases
+}
+
+fn push_table_ref<'a>(source: &'a TableSource, out: &mut Vec<&'a TableRef>) {
+    match source {
+        TableSource::Table(table) => out.push(table),
+        TableSource::Lateral { source }
+        | TableSource::Pivot { source, .. }
+        | TableSource::Unpivot { source, .. } => push_table_ref(source, out),
+        TableSource::Subquery { .. }
+        | TableSource::TableFunction { .. }
+        | TableSource::Unnest { .. } => {}
+    }
+}
+
+/// 把一段上游链接到 `at` 上
+///
+/// 上游的根就是「CTE 体里这一列」：它带表达式时留成一层（界面上就是
+/// `customer_sales.month_accum` 之后那一步 `SUM(s.amount) OVER (...)`），
+/// 没表达式就直接接上去，不添空壳节点。
+fn splice(lineage: &mut ColumnLineage, at: usize, upstream: ColumnLineage) {
+    if upstream.nodes.is_empty() {
+        return;
+    }
+    let start = lineage.nodes.len();
+    let keep_root = upstream.nodes[0].expression.is_some();
+    let mut anchor = at;
+    if keep_root {
+        let mut root = upstream.nodes[0].clone();
+        root.kind = ColumnNodeKind::Expression;
+        lineage.nodes.push(root);
+        lineage.edges.push(ColumnEdge { from: at, to: start });
+        anchor = start;
+    }
+    for node in upstream.nodes.iter().skip(1) {
+        lineage.nodes.push(node.clone());
+    }
+    // 上游 index 0 要么落在 start（留根），要么被丢掉；index i 落在 base + i - 1
+    let base = start + usize::from(keep_root);
+    for edge in &upstream.edges {
+        let to = base + edge.to.saturating_sub(1);
+        let from = if edge.from == 0 {
+            anchor
+        } else {
+            base + edge.from - 1
+        };
+        lineage.edges.push(ColumnEdge { from, to });
+    }
+}
+
+/// 别名 → 真实表名：主语句与每个 CTE 体各取一遍（递归 CTE 由层数上限兜住）
+fn alias_tables(
+    sql: &str,
+    dialect: SqlDialect,
+    out: &mut std::collections::HashMap<String, String>,
+    depth: usize,
+) {
+    if depth > MAX_CTE_DEPTH {
+        return;
+    }
+    if let Ok(scope) = scope_report(sql, dialect) {
+        for source in &scope.sources {
+            if source.derived || source.table.is_empty() {
+                continue;
+            }
+            let alias = source.alias.to_lowercase();
+            if alias != source.table.to_lowercase() {
+                out.insert(alias, source.table.clone());
+            }
+        }
+    }
+    for (_, body) in own_cte_bodies(sql, to_inner_dialect(dialect)) {
+        alias_tables(&body, dialect, out, depth + 1);
+    }
+}
+
+/// 穿透收尾：把还留着别名的节点换成真实表名
+fn requalify(
+    lineage: &mut ColumnLineage,
+    sql: &str,
+    dialect: SqlDialect,
+    catalog: &dyn TableCatalog,
+) {
+    let mut aliases = std::collections::HashMap::new();
+    alias_tables(sql, dialect, &mut aliases, 0);
+    if aliases.is_empty() {
+        return;
+    }
+    for node in &mut lineage.nodes {
+        let Some(source) = node.source.as_deref() else {
+            continue;
+        };
+        let Some(table) = aliases.get(&source.to_lowercase()).cloned() else {
+            continue;
+        };
+        let qualified = catalog.qualified_name_of(&table).unwrap_or(table);
+        node.source = Some(qualified);
+    }
+}
+
+/// 收口：同名同源的节点合并、重复边去掉、深度按「从输出列往下几跳」重算
+///
+/// 合并不是可选项：`CASE` 里同一个列被引用两次、两条分支各自展开 CTE，都会让同一张表的
+/// 同一列出现多份；不合并的话树面板会重复三遍同样的枝。
+fn canonicalize(lineage: &mut ColumnLineage) {
+    let mut merged: Vec<ColumnNode> = Vec::new();
+    let mut mapping: Vec<usize> = Vec::with_capacity(lineage.nodes.len());
+    for node in &lineage.nodes {
+        let existing = merged.iter().position(|seen| {
+            seen.kind == node.kind
+                && seen.name.eq_ignore_ascii_case(&node.name)
+                && seen.source == node.source
+        });
+        match existing {
+            Some(index) => mapping.push(index),
+            None => {
+                mapping.push(merged.len());
+                merged.push(node.clone());
+            }
+        }
+    }
+    lineage.nodes = merged;
+
+    let mut edges: Vec<ColumnEdge> = Vec::new();
+    for edge in &lineage.edges {
+        let from = mapping[edge.from];
+        let to = mapping[edge.to];
+        if from == to {
+            continue;
+        }
+        if !edges.iter().any(|seen| seen.from == from && seen.to == to) {
+            edges.push(ColumnEdge { from, to });
+        }
+    }
+    lineage.edges = edges;
+
+    // 深度：从 0 号节点（输出列）往下逐层取最小跳数，环由轮数上限兜住
+    let mut depths = vec![usize::MAX; lineage.nodes.len()];
+    if depths.is_empty() {
+        return;
+    }
+    depths[0] = 0;
+    for _ in 0..lineage.nodes.len() {
+        let mut changed = false;
+        for edge in &lineage.edges {
+            if depths[edge.from] == usize::MAX {
+                continue;
+            }
+            let candidate = depths[edge.from] + 1;
+            if candidate < depths[edge.to] {
+                depths[edge.to] = candidate;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (node, depth) in lineage.nodes.iter_mut().zip(depths) {
+        node.depth = if depth == usize::MAX { 0 } else { depth };
+    }
 }
 
 fn structured_lineage(root: &LineageNode, column: &str, dialect: Dialect) -> ColumnLineage {
