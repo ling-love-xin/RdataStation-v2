@@ -200,34 +200,34 @@ pub struct Input<'a> {
     pub selection: Option<SelectionStat>,
     /// 右段数据徽标（缩进 / 磁盘大小 / 生产标记；见 [`Badges`]）
     pub badges: Badges<'a>,
-    /// 不可见字符显示状态（空白字符 / 隐藏字符两个开关）
+    /// 不可见字符显示状态（空白字符 / 九档字符类两类开关）
     ///
-    /// 两个开关都是**视图态**（旧栈裁决：不随会话持久化）——所以这里只报"现在开着什么"，
-    /// 入口是右段那一格 `不可见`（点开两项打勾），判据在 `body::EditorBody`。
+    /// 这些开关都是**视图态**（旧栈裁决：不随会话持久化）——所以这里只报"现在开着什么"，
+    /// 入口是右段那枚 ¶ 图标（点开是逐行开关的面板），判据在 `body::EditorBody`。
     pub invisibles: Invisibles,
 }
 
-/// 不可见字符的显示开关：一行「空格 / 制表符」（内核）+ 八档隐藏字符（逐档）
+/// 不可见字符的显示开关：一行「空格 / 制表符」（内核）+ 九档字符类（换行符 + 八档隐藏字符）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Invisibles {
     /// 显示空白字符（空格 `•` / 制表符 `→`；内核一个布尔管两者）
     pub whitespace: bool,
-    /// 标哪几档隐藏字符（零宽 / 特殊空格 / 双向控制 / 控制字符…）
+    /// 标哪几档（换行符 / 零宽 / 特殊空格 / 双向控制 / 控制字符…）
     pub hidden: HiddenSet,
 }
 
 impl Invisibles {
-    /// 状态栏文案（图标入口下只做 a11y / 测试读口）：关写 `不可见`，开着说出开到哪一步
+    /// 状态栏文案（¶ 图标入口下只做 a11y / tooltip / 测试读口）：关写 `不可见`，开着说出开到哪一步
     pub fn label(self) -> String {
         let hidden = self.hidden.count();
         let all = HiddenKind::COUNT;
         match (self.whitespace, hidden) {
             (false, 0) => "不可见".to_string(),
             (true, 0) => "不可见 · 空白".to_string(),
-            (false, n) if n == all => "不可见 · 隐藏".to_string(),
-            (true, n) if n == all => "不可见 · 全部".to_string(),
-            (false, n) => format!("不可见 · 隐藏 {n}/{all}"),
-            (true, n) => format!("不可见 · 空白 + 隐藏 {n}/{all}"),
+            (false, n) if n == all => "不可见 · 全部".to_string(),
+            (true, n) if n == all => "不可见 · 空白 + 全部".to_string(),
+            (false, n) => format!("不可见 · 已标 {n}/{all}"),
+            (true, n) => format!("不可见 · 空白 + 已标 {n}/{all}"),
         }
     }
 
@@ -458,7 +458,8 @@ pub fn build(input: &Input) -> StatusBarModel {
         }
     }
     // 不可见字符：常驻一格（没有它就没入口——旧栈把这个开关藏在「重置」下拉里，
-    // 新栈没有那个下拉）。文案只有「关 / 空白 / 隐藏 / 全部」四态，判据在 `Invisibles::label`。
+    // 新栈没有那个下拉）。文案只有「关 / 空白 / 已标 n/9 / 全部」几种，判据在 `Invisibles::label`；
+    // 表面是一枚 ¶ 图标（`Pilcrow`），文案只给 a11y / tooltip / 测试。
     // 放在诊断之后：诊断是"这份文档有没有错"，最右；不可见是显示偏好，先让位。
     segments.push(
         Segment::new(

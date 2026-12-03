@@ -509,18 +509,10 @@ impl EditorBody {
 
     /// 各档命中数（下标 = `HiddenKind::index`；面板每行的「本文 N 处」）
     ///
-    /// 一次扫描出八个数：面板每行都要数，逐档各扫一遍就是八遍全文。
+    /// 一次扫描出九个数：面板每行都要数，逐档各扫一遍就是九遍全文。
     pub fn hidden_counts(&self, cx: &App) -> [usize; HiddenKind::COUNT] {
         let text = self.state.read(cx).value().to_string();
         editor_model::hidden::counts(&text)
-    }
-
-    /// 某档在正文里的第一处区间（「定位」用；`None` = 这一档本文没有）
-    pub fn first_hidden(&self, kind: HiddenKind, cx: &App) -> Option<Range<usize>> {
-        let text = self.state.read(cx).value().to_string();
-        editor_model::hidden::ranges_of(&text, HiddenSet::from(kind))
-            .into_iter()
-            .next()
     }
 
     /// 当前**真落在内核集合里**的标注区间（按字节，升序；关着 = 空）

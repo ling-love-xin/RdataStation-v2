@@ -52,20 +52,20 @@ fn status_label_reports_which_rows_are_on() {
     assert_eq!(
         Invisibles { whitespace: false, hidden: HiddenSet::from(HiddenKind::ZeroWidthSpace) }
             .label(),
-        "不可见 · 隐藏 1/8"
+        "不可见 · 已标 1/9"
     );
-    // 八档全开
+    // 九档全开
     assert_eq!(
         Invisibles { whitespace: false, hidden: HiddenSet::ALL }.label(),
-        "不可见 · 隐藏"
-    );
-    assert_eq!(
-        Invisibles { whitespace: true, hidden: HiddenSet::ALL }.label(),
         "不可见 · 全部"
     );
     assert_eq!(
+        Invisibles { whitespace: true, hidden: HiddenSet::ALL }.label(),
+        "不可见 · 空白 + 全部"
+    );
+    assert_eq!(
         Invisibles { whitespace: true, hidden: HiddenSet::from(HiddenKind::Bom) }.label(),
-        "不可见 · 空白 + 隐藏 1/8"
+        "不可见 · 空白 + 已标 1/9"
     );
     // 色调 / 图标判据：任一档开着就算"有"
     assert!(Invisibles { whitespace: false, hidden: HiddenSet::ALL }.any());
@@ -137,24 +137,35 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
     assert_eq!(counts[HiddenKind::NoBreakSpace.index()], 1);
     assert_eq!(counts[HiddenKind::Bidi.index()], 0, "本文没有双向控制符");
 
-    // 定位：能找到的落到选区，找不到的原地不动
-    let located = cx.update(|_window, cx| {
-        view.update(cx, |view, view_cx| view.locate_hidden(HiddenKind::NoBreakSpace, view_cx))
+    // 换行符自成一档：内核不画换行标记，这一档靠行尾一格宽的填充标注（`element.rs` 的
+    // `if newline` 分支），所以断言的就是「`\n` 那一个字节进了内核集合」
+    cx.update(|window, cx| {
+        view.update(cx, |view, view_cx| view.set_text("a\nb", window, view_cx));
     });
-    assert!(located, "NBSP 在文本里，定位应成功");
-    assert!(
-        !cx.update(|_window, cx| {
-            view.update(cx, |view, view_cx| view.locate_hidden(HiddenKind::Bidi, view_cx))
-        }),
-        "Bidi 不存在，定位返回 false 且不改选区"
+    cx.update(|_window, cx| {
+        view.update(cx, |view, view_cx| {
+            view.set_hidden_kind(HiddenKind::LineBreak, true, view_cx);
+        });
+    });
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)),
+        vec![1..2],
+        "换行符只有 `\\n` 那一个字节"
+    );
+    let counts = cx.update(|_window, cx| view.read(cx).hidden_counts(cx));
+    assert_eq!(counts[HiddenKind::LineBreak.index()], 1);
+    assert_eq!(
+        counts[HiddenKind::NoBreakSpace.index()],
+        0,
+        "文本换掉后旧档的计数归零"
     );
 
-    // 「全部开启」：八档一次置位（文本只有两类，区间不变但开关全开）
+    // 「全部开启」：九档一次置位（含换行符）
     cx.update(|_window, cx| {
         view.update(cx, |view, view_cx| view.set_all_hidden(true, view_cx));
     });
     let state = cx.update(|_window, cx| view.read(cx).invisibles(cx));
-    assert!(state.hidden.is_all(), "全部开启后八档都置位");
+    assert!(state.hidden.is_all(), "全部开启后九档都置位");
     assert!(state.whitespace, "空白那行不受『全部开启』影响之外的清空影响");
 
     // 文本换掉（`set_value` 不发 Change）：区间要跟着新文本重算，不能留旧偏移
@@ -167,7 +178,7 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
         "全角空格 U+3000 在 `ab` 之后，占 3 字节"
     );
 
-    // 「全部关闭」：只清八档，空白那行是另一个开关
+    // 「全部关闭」：只清九档，空白那行是另一个开关
     cx.update(|_window, cx| {
         view.update(cx, |view, view_cx| view.set_all_hidden(false, view_cx));
     });

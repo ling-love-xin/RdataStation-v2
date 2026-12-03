@@ -1,9 +1,10 @@
-// 责任: 不可见字符（空白字符 / 逐档隐藏字符）在**视图这一层**的开关、计数与定位——把面板上的
-// 九行开关落到正文（`EditorBody`），再把「现在开着什么」交给状态栏那一格。
+// 责任: 不可见字符（空白字符 / 逐档隐藏字符）在**视图这一层**的开关与计数——把面板上的
+// 十行开关落到正文（`EditorBody`），再把「现在开着什么」交给状态栏那一格。
 //
 // 边界: 不画字符、不扫文本、不判哪些码点算隐藏字符——三件事分别在
 // 内核（空格与制表符的 `•` / `→`，`vendor/gpui-base/src/input/base/element.rs`）、
 // 正文装配（`body::EditorBody` 的标注集合）、纯判据（`editor_model::hidden`）。
+// 面板里的筛选取的是**类名**，不碰文档、不动选区（用户 2026-12-04 口径），所以这里没有定位接口。
 //
 // 为什么拆出本文件：`panel/view/mod.rs` 已顶到门禁 ⑦ 的 1200 行硬拦；这一组方法
 // 自成一体（同一件事的开关 + 读口 + 定位），与 `status.rs`（状态栏摆放）、`status_panels.rs`
@@ -47,9 +48,9 @@ impl EditorView {
         cx.notify();
     }
 
-    /// 八档一次全开 / 全关（面板底部两枚按钮）
+    /// 九档一次全开 / 全关（面板底部两枚按钮）
     ///
-    /// 只作用于隐藏字符八档；「空格 / 制表符」那行是内核开关，由调用方一并处理
+    /// 只作用于隐藏字符九档（含换行符）；「空格 / 制表符」那行是内核开关，由调用方一并处理
     /// （面板的「全部开启」把两处都开，语义就是"全都标出来"）。
     pub fn set_all_hidden(&mut self, on: bool, cx: &mut Context<Self>) {
         let mut set = self.body.read(cx).hidden_set();
@@ -74,20 +75,6 @@ impl EditorView {
     /// 各档命中数（面板每行的「本文 N 处」）
     pub fn hidden_counts(&self, cx: &App) -> [usize; HiddenKind::COUNT] {
         self.body.read(cx).hidden_counts(cx)
-    }
-
-    /// 定位：把选区落到某档的第一处（返回是否找到）
-    ///
-    /// 只做「选中第一处」，不做"下一处循环"——那需要再记一个游标，属另一件事；
-    /// 找不到时不动选区，交由面板显示"本文没有"。
-    pub fn locate_hidden(&mut self, kind: HiddenKind, cx: &mut Context<Self>) -> bool {
-        let Some(range) = self.body.read(cx).first_hidden(kind, cx) else {
-            return false;
-        };
-        self.body
-            .update(cx, |body, body_cx| body.select_range(range.start, range.end, body_cx));
-        cx.notify();
-        true
     }
 
     /// 已落到内核的隐藏字符标注区间（字节，升序；一档都没标 = 空）

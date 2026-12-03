@@ -932,9 +932,63 @@ SQL / 分析模式 → tree-sitter；任意文件都能看 → syntect 兜底，
 
 **⑥ 未做 / 已知边界**
 
-- 面板里的「定位」只到"选中第一处"，没有"下一处 / 上一处"循环游标；
 - 九行开关**不随会话持久化**（沿用旧栈裁决：显示偏好不落盘、不进撤销栈）；
 - 真机目视未做（headless 点不开锚定层）：图标宽高、九行在 22rem 里的排布、明暗主题下的观感；
 - 内核没有 replacement 字形能力（`RangeDecorationStyle` 只有 `Fill` / `Frame`），所以隐藏字符是
   **填充标注**而不是替换成 `·`——能力边界在内核。
+
+### 12.18 不可见字符二修：换行符成行 / 筛类名 / ¶ 图标（2026-12-04）
+
+**用户口径**（原话）：「定位指的是 类名，不涉及到文档，现在也可以不用往下做了，另外怎么都是空格什么
+其他的符号不支持吗？如换行符，图标换一个合适的」。
+
+**① 「换行符」补成一档（[`HiddenKind::LineBreak`]，九档 → 十行）**
+
+内核只 shape 空格 `•` 与制表符 `→`（`layout_whitespace_indicators` 只建
+`WhitespaceIndicators { space, tab }`），换行**没有任何原生指示符**。但内核的区间装饰对行尾 `\n`
+会给一格宽（`layout_range_corners`：`if newline { shaped.width + space_width }`），所以这一档用我们
+自己的 `Fill` 标注就能看见——行尾一小块，等于"这里有换行"。
+
+- `model/src/hidden.rs`：`HiddenKind` 加 `LineBreak` 置首位（`COUNT` 8 → 9），`kind_of` 把
+  `\n` / `\r` 归它；`Control` 仍排除 `\t\n\r`，`\t` 仍归内核（一个 `show_whitespaces` 布尔管空格 + 制表符）。
+- 区间：`\n` 一个字节 → 行尾一格；CRLF 会出两段（`\r` 那段画不出宽度，无害）。
+- 面板行数 = **10**（1 行空白 + 9 档），与用户那张 10 行表对齐。
+
+**② 「定位」改成「按类名筛选」**
+
+用户明确「不涉及到文档」+「现在也可以不用往下做了」，所以删掉"选中第一处"的定位通道：
+
+- 删 `EditorView::locate_hidden` / `EditorBody::first_hidden`（它们只服务那一处，留着就是死码）。
+- 纯判据进模型：`HiddenKind::matches_query(query)`——类名 / 码位 / 稳定键三处做忽略大小写的子串匹配，
+  空串全中（`model/src/hidden.rs`，带单测）。筛的是**类**，不是文档，所以不进正文、不改选区。
+- 面板（`chrome/invisibles_panel.rs`）订阅 `InputEvent::Change` 后 `cx.notify()`，逐帧按输入过滤行；
+  空格那行不是 `HiddenKind`，用同一套 `hit(query, &[...])` 参与筛选；零命中时给一行危险色提示。
+  顶部提示语明写「按类名筛行」，避免再被读成"在文档里找"。
+
+**③ 图标换成 `¶`（`IconName::Pilcrow`）**
+
+`Eye` / `EyeOff` 表达的是"显示与否"，与"编辑标记"不是一件事；Word / VSCode 的同一功能都用 ¶。
+现在固定用 `Pilcrow`，开着时 `.selected(true)`（ghost 变体上底色）+ `.toggled(true)`（a11y），
+不再靠换字形表达状态。`Selectable` 需显式导入（`gpui_kit::component::Selectable as _`，
+`use gpui_kit::*` 里没有它）。
+
+**④ 状态栏文案跟着改词**：`隐藏 n/8` → `已标 n/9`，`空白 + 隐藏` → `空白 + 已标`，
+`空白 + 全部` 单独一态（十档量级下"全部"同时含空白与九档）。文案只做 tooltip / a11y / 测试读口。
+
+**⑤ 验证**
+
+- `cargo test -p rds-editor-model -j 1` → **24 个 test 目标全绿**（`hidden` 12 条，含新增
+  `line_breaks_are_their_own_row` / `query_matches_name_code_and_id_but_not_the_document`）。
+- `cargo check -p rds-editor-model -p rds-editor-ui --tests -j 1` → 修掉本轮唯一报错
+  （`Button::selected` 缺 `Selectable`）后，`rds-editor-ui` 只剩 **1 处**报错且不在本轮文件：
+  `chrome/sql_lineage_graph.rs:253` 的 `LineageKind::ResultSet` 未覆盖——并行会话把
+  `model/src/sql_panel.rs` 加了新变体（`feat(sql): 表级血缘与语句清单`，`93c1fb62` 之后的工作树改动），
+  UI 侧匹配还没跟上。按并行纪律**不碰他们的文件**，等其收口后复跑。
+
+**⑥ 未做 / 已知边界**
+
+- 上述 `rds-editor-ui` 全量 `check` / `test` 被并行会话的半成品挡住，本轮只验到"模型全绿 + UI 除那一处
+  外无错"；`tests/invisibles.rs` 的新断言（换行档进内核 `[1..2]`）尚未真正执行过。
+- 换行符的观感（行尾一格块的大小 / 颜色与诊断波浪线是否打架）未真机目视。
+- 十行仍不随会话持久化；筛选串不记忆（关掉面板即清空）。
 

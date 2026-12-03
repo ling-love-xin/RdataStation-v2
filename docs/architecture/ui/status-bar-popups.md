@@ -36,7 +36,8 @@
 | **看一组事实 / 逐行开关 / 填一个值** | 文件信息 / 选区详情 / 转到行列 / 不可见字符 / 缩进 | `chrome::status_popup::panel_trigger(id, ..)` 或 `panel_trigger_button(id, trigger, ..)`（受控 `Popover`），内容为 `facts_panel(...)` / `GotoForm` / `InvisiblesForm` / `IndentForm` |
 
 「不可见字符」与「缩进」从菜单改成面板的原因只有一条：**菜单摆不下控件**。前者要九行
-「名字 + 码位 + 本文 N 处」各配一个开关，后者要一个数字输入框（宽度任意 1–16，不是 2/4/6/8 四档）。
+「名字 + 码位 + 本文 N 处」各配一个开关，外加一个筛选输入框；后者要一个数字输入框
+（宽度任意 1–16，不是 2/4/6/8 四档）。
 `PopupMenu` 的公开面只有条目 / 分隔 / 勾选，没有 `Input` 与 `Switch` 的落点，所以这两格走同一锚的
 受控 `Popover`（`chrome/invisibles_panel.rs` / `chrome/indent_panel.rs`）——形态没有新增第二种。
 
@@ -78,11 +79,11 @@
   行尾 / 编码 / 光标数（`chrome/status_pickers.rs`），统一走 `status_popup::trigger` + `status_popup::item`。
 - 受控型 5 处：文件信息、选区详情、转到行列（内容在 `panel/view/status_panels.rs`：
   `file_info_rows` / `selection_rows` / `GotoForm`），以及
-  **不可见字符**（`chrome/invisibles_panel.rs`：一行「空格 / 制表符」+ 八档隐藏字符各一个开关，
-  顶部定位输入框，底部「全部开启 / 全部关闭」）与
+  **不可见字符**（`chrome/invisibles_panel.rs`：一行「空格 / 制表符」+ 九档字符类
+  （换行符 + 八档隐藏字符）各一个开关，顶部**按类名筛选**的输入框，底部「全部开启 / 全部关闭」）与
   **缩进**（`chrome/indent_panel.rs`：形式两钮 + 宽度输入 1–16 + 快捷 2/4/6/8 + 检测 / 转空格 / 转制表符）。
-  入口按钮：前三格是文字触发器（`panel_trigger`），后两格的状态栏表面分别是**一枚图标**
-  （`IconName::Eye` / `EyeOff`，有任一项开着就用 `Eye`）与 `Spaces: N` / `Tab` 文案（`panel_trigger_button`）。
+  入口按钮：前三格是文字触发器（`panel_trigger`），后两格的状态栏表面分别是**一枚 ¶ 图标**
+  （`IconName::Pilcrow`，有任一项开着按 `selected` 上底色）与 `Spaces: N` / `Tab` 文案（`panel_trigger_button`）。
 
 ## 6. 新增状态栏弹层的自检（五问）
 

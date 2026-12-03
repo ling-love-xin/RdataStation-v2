@@ -11,7 +11,7 @@
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{Icon, Sizable as _, Theme};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Theme};
 use gpui_kit::*;
 
 use super::EditorView;
@@ -297,19 +297,17 @@ impl EditorView {
                     ));
                 }
                 Some(status_bar::SegmentAction::PickWhitespace) => {
-                    // 不可见字符：状态栏只摆**一个图标**（开着 Eye / 全关 EyeOff），点开是
-                    // 逐字符开关的面板；文案仍留在模型里给 a11y 与测试读。
+                    // 不可见字符：状态栏只摆**一个 ¶ 图标**（`Pilcrow`，Word / VSCode 里「显示编辑标记」
+                    // 的同一个符号），点开是逐字符开关的面板；有任一项开着时按"选中"样式上底色，
+                    // 全关则是普通 ghost。文案仍留在模型里给 a11y 与测试读。
                     let target = entity.clone();
                     let state = self.invisibles(cx);
-                    let icon = if state.any() {
-                        gpui_kit::assets::IconName::Eye
-                    } else {
-                        gpui_kit::assets::IconName::EyeOff
-                    };
                     let trigger = Button::new("editor-invisibles")
                         .ghost()
                         .xsmall()
-                        .icon(icon)
+                        .icon(gpui_kit::assets::IconName::Pilcrow)
+                        .selected(state.any())
+                        .toggled(state.any())
                         .tooltip(format!("不可见字符：{}", state.label()))
                         .debug_selector(|| "editor-invisibles".to_string());
                     row = row.child(status_popup::panel_trigger_button(
