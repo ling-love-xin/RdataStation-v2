@@ -850,7 +850,9 @@ impl EditorResultHost {
             // 这几条要的东西只有宿主有（保存对话框、连接身份、导航定位队列、系统默认程序），见
             // `editor_result_io` 文件头；都不下发给网关，也不回队列。
             ResultRequest::Export { format, all } => {
-                self.export_result(format, all, window, cx);
+                // 参数窗还没接：先按该格式的默认参数（CSV 逗号 + 表头，JSON 对象数组…）导出
+                let options = result_panel::export::ExportOptions::for_format(format);
+                self.export_result(format, all, &options, window, cx);
                 None
             }
             ResultRequest::LoadReferences {

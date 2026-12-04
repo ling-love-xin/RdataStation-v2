@@ -748,17 +748,21 @@ fn write_text_export(
     Ok(entry.row_count())
 }
 
-/// 把一份「无渲染关系」的条目写进目标格式：文本档流式写盘，Parquet / XLSX 走 DuckDB `COPY`。
+/// 把一份「无渲染关系」的条目写进目标格式：文本档流式写盘，文件格式走 DuckDB `COPY`。
 fn write_full_export(
     entry: &ResultEntry,
     format: ExportFormat,
     index: usize,
     path: &std::path::Path,
+    options: &result_panel::export::ExportOptions,
 ) -> Result<usize, String> {
     if format.is_duckdb_backed() {
         let duckdb_format = match format {
             ExportFormat::Csv => {
                 engine::services::execution_service::DuckDbExportFormat::Csv
+            }
+            ExportFormat::Json => {
+                engine::services::execution_service::DuckDbExportFormat::Json
             }
             ExportFormat::Parquet => {
                 engine::services::execution_service::DuckDbExportFormat::Parquet
@@ -766,16 +770,20 @@ fn write_full_export(
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
         };
+        let extra = options.copy_fragment();
+        let extra = if extra.is_empty() { None } else { Some(extra.as_slice()) };
         // 【K5-②】结果已在本地表里（取数时超阈值落的）：直接 COPY 现成表，**零搬运**——
         // 不把表读回 Rust 堆再灌一遍临时表（那是同一份数据在大结果上搬两趟）
         if let Some(table) = entry.source().spill_table() {
-            let stats = engine::services::execution_service::export_existing_table_via_duckdb(
-                table,
-                entry.row_count(),
-                path,
-                duckdb_format,
-            )
-            .map_err(|error| error.to_string())?;
+            let stats =
+                engine::services::execution_service::export_existing_table_via_duckdb_with(
+                    table,
+                    entry.row_count(),
+                    path,
+                    duckdb_format,
+                    extra,
+                )
+                .map_err(|error| error.to_string())?;
             return Ok(stats.rows as usize);
         }
         // 【D1a-2c】边界物化：内存档页共享 clone（不搬字节）
@@ -787,7 +795,7 @@ fn write_full_export(
             &entry.column_types,
             format,
         );
-        let stats = engine::services::execution_service::export_rows_via_duckdb_batched(
+        let stats = engine::services::execution_service::export_rows_via_duckdb_batched_with(
             &plan.columns,
             &plan.types,
             rows.len(),
@@ -796,6 +804,7 @@ fn write_full_export(
             path,
             duckdb_format,
             plan.select.as_deref(),
+            extra,
         )
         .map_err(|error| error.to_string())?;
         return Ok(stats.rows as usize);
@@ -814,19 +823,20 @@ impl EditorResultHost {
         &mut self,
         format: ExportFormat,
         all: bool,
+        options: &result_panel::export::ExportOptions,
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
         let document = self.document(cx);
         // 【I】导出口径再收紧：导出的是 **SQL 的结果集本身**，与结果区抓了多少行无关。
         // 结果区那 500 行只是窗口；只读 SQL 在这里重执行一次取全量（写语句不重跑，见下）。
-        if self.spawn_full_export(document.clone(), format, window, cx) {
+        if self.spawn_full_export(document.clone(), format, options, window, cx) {
             return;
         }
         // 【H】导出口径与渲染解耦：不看网格列序 / 隐藏 / 滚动，列序取 SQL 结果逻辑序
-        // 【G】Parquet / XLSX：结果行灌 DuckDB 临时表 → `COPY` 落盘（不在 UI 线程做）
+        // 【G】CSV / JSON / Parquet / XLSX：结果行灌 DuckDB 临时表 → `COPY` 落盘（不在 UI 线程做）
         if format.is_duckdb_backed() {
-            self.export_via_duckdb(document, format, all, window, cx);
+            self.export_via_duckdb(document, format, all, options, window, cx);
             return;
         }
         let index = {
@@ -918,6 +928,7 @@ impl EditorResultHost {
         &mut self,
         document: editor_model::ids::DocumentId,
         format: ExportFormat,
+        options: &result_panel::export::ExportOptions,
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) -> bool {
@@ -963,10 +974,11 @@ impl EditorResultHost {
         let panel = self.panel.clone();
         let executor = cx.background_executor().clone();
         let format_for_log = format;
+        let options_for_job = options.clone();
         cx.spawn(async move |_this, cx| {
             let job = executor.spawn(async move {
                 let entry = refetch_full(fetch)?;
-                let rows = write_full_export(&entry, format, index, &path)?;
+                let rows = write_full_export(&entry, format, index, &path, &options_for_job)?;
                 Ok::<_, String>((rows, entry.truncated))
             });
             let message = match job.await {
@@ -989,17 +1001,20 @@ impl EditorResultHost {
         true
     }
 
-    /// 【G】Parquet / XLSX：结果行 → DuckDB 临时表 → `COPY` 落盘（后台线程，不在 UI 线程）。
+    /// 【G】文件格式（CSV / JSON / Parquet / XLSX）：结果行 → DuckDB 临时表 → `COPY` 落盘
+    /// （后台线程，不在 UI 线程）。
     ///
-    /// 与文本档的分工：文本档在 UI 线程纯编码 + 一次写；这两档要建表 + 扩展（XLSX），
+    /// 与文本档的分工：文本档在 UI 线程纯编码 + 一次写；这几档要建表 + 扩展（XLSX），
     /// 走 `engine` 的 `export_rows_via_duckdb`（临时表成败都收、不静默联网装扩展）。
     /// **导出口径与渲染解耦**：列序取 SQL 结果逻辑序（不正序过滤），行值 NULL 走 JSON
     /// `null`；整列同族才给真类型（见 [`duckdb_export_plan`]）；行按批现转现灌，不整份物化。
+    /// `options` 是用户在导出参数窗里改出来的 `COPY` 附加项。
     fn export_via_duckdb(
         &mut self,
         document: editor_model::ids::DocumentId,
         format: ExportFormat,
         all: bool,
+        options: &result_panel::export::ExportOptions,
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
@@ -1065,6 +1080,7 @@ impl EditorResultHost {
         };
         let duckdb_format = match format {
             ExportFormat::Csv => engine::services::execution_service::DuckDbExportFormat::Csv,
+            ExportFormat::Json => engine::services::execution_service::DuckDbExportFormat::Json,
             ExportFormat::Parquet => engine::services::execution_service::DuckDbExportFormat::Parquet,
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             // 调用方只在 `is_duckdb_backed` 为真时进来；其余档是编码 bug，不是数据问题
@@ -1079,17 +1095,20 @@ impl EditorResultHost {
         let shown_for_log = shown.clone();
         let panel = self.panel.clone();
         let executor = cx.background_executor().clone();
+        let extra = options.copy_fragment();
         cx.spawn(async move |_this, cx| {
             // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
             let job = executor.spawn(async move {
+                let extra = if extra.is_empty() { None } else { Some(extra.as_slice()) };
                 // 【K5-②】落表档：表本来就在本地 DuckDB 里，直接 `COPY` 走
                 // （边扫边写，不把百万行读回 Rust 堆）
                 if let Some(table) = spill_table {
-                    return engine::services::execution_service::export_existing_table_via_duckdb(
+                    return engine::services::execution_service::export_existing_table_via_duckdb_with(
                         &table,
                         row_count,
                         &path,
                         duckdb_format,
+                        extra,
                     );
                 }
                 // 内存档：整份行只是引用计数 clone，按批喂 DuckDB
@@ -1102,7 +1121,7 @@ impl EditorResultHost {
                     format,
                 );
                 let row_count = rows.len();
-                engine::services::execution_service::export_rows_via_duckdb_batched(
+                engine::services::execution_service::export_rows_via_duckdb_batched_with(
                     &plan.columns,
                     &plan.types,
                     row_count,
@@ -1111,6 +1130,7 @@ impl EditorResultHost {
                     &path,
                     duckdb_format,
                     plan.select.as_deref(),
+                    extra,
                 )
             });
             let outcome = job.await;

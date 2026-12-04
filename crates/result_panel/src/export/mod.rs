@@ -45,6 +45,7 @@
 
 mod encode;
 mod formats;
+mod options;
 mod table_name;
 
 pub(crate) use encode::{
@@ -57,5 +58,9 @@ pub use encode::{
 pub use formats::{
     ExportExtras, ExportFormat, ExportMenuItem, ExportScope, RowKey, TableKeysHandle,
     TableKeysPort, menu_items, menu_items_for,
+};
+pub use options::{
+    CsvOptions, ExportOptions, JsonOptions, ParquetCompression, ParquetOptions, ParquetVersion,
+    TextCompression, XlsxOptions,
 };
 pub use table_name::{default_file_name, default_table_name, table_from_sql};

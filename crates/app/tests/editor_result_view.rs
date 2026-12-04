@@ -650,7 +650,7 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
     let store_in = store.clone();
     // 目标文件放临时目录，用例自己清掉（不写用户目录）
     let target = std::env::temp_dir().join(format!(
-        "rds-export-picker-{}-{}.json",
+        "rds-export-picker-{}-{}.sql",
         std::process::id(),
         "editor_result_view"
     ));
@@ -672,10 +672,11 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
         host.update(cx, |host, cx| host.refresh(window, cx));
         host.update(cx, |host, _| {
             host.queue().push(ResultRequest::Export {
-                // 这里钉的是「picker 落地 + 队列不交回执行层」这条接线；用文本档（本地编码、
-                // 同步写盘）而不是 CSV——CSV 自 K5-② 起交给 DuckDB `COPY` 在后台写，
-                // 内容口径由 engine 的 `csv_export_keeps_null_blank_string_and_literal_null` 钉。
-                format: result_panel::export::ExportFormat::Json,
+                // 这里钉的是「picker 落地 + 队列不交回执行层」这条接线；用**本地编码**的档
+                // （INSERT：同步写盘）而不是文件格式——CSV / JSON / Parquet / XLSX 自 K5-②
+                // 起全交给 DuckDB `COPY` 在后台写，内容口径由 engine 的
+                // `csv_export_keeps_null_blank_string_and_literal_null` 等用例钉。
+                format: result_panel::export::ExportFormat::Insert,
                 all: false,
             })
         });
@@ -684,7 +685,10 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
     });
 
     let written = std::fs::read_to_string(&target).expect("导出的文件必须真的写出来");
-    assert!(written.contains("\"id\""), "JSON 列名要写进文件：{written}");
+    assert!(
+        written.contains("INSERT INTO"),
+        "SQL 档要写成 INSERT 语句：{written}"
+    );
     assert!(written.contains("甲"), "行值要写进文件：{written}");
     assert_eq!(
         picked_stem.borrow().as_deref(),

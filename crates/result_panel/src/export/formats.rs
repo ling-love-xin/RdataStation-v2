@@ -93,10 +93,10 @@ impl ExportFormat {
 
     /// 这一档是不是**走 DuckDB** 落盘（文本档不是）：面板据此选“同步写文件”还是“后台 COPY”
     ///
-    /// CSV 也算：DuckDB 的 `COPY` 是全流式的（边扫表边写），比自研逐格编码器省内存
-    /// 且不用维护第二套转义逻辑；SQL 语句类（INSERT / UPDATE / WHERE）与 JSON 仍是文本编码。
+    /// CSV / JSON 也算：DuckDB 的 `COPY` 是全流式的（边扫表边写），比自研逐格编码器省内存
+    /// 且不用维护第二套转义逻辑；SQL 语句类（INSERT / UPDATE / WHERE）仍走本地文本编码。
     pub fn is_duckdb_backed(self) -> bool {
-        matches!(self, Self::Csv | Self::Parquet | Self::Xlsx)
+        matches!(self, Self::Csv | Self::Json | Self::Parquet | Self::Xlsx)
     }
 
     /// 这一档要不要「行定位依据」（键列）
@@ -386,8 +386,10 @@ mod tests {
                 format.label()
             );
         }
+        // 【K5c】JSON 也归 DuckDB（`FORMAT json, ARRAY true` 与旧编码器同为对象数组），
+        // 但文本编码器留着（边界动作 / 剪贴板仍用），所以只查"走 DuckDB"
+        assert!(ExportFormat::Json.is_duckdb_backed(), "JSON 要走 DuckDB");
         for format in [
-            ExportFormat::Json,
             ExportFormat::Insert,
             ExportFormat::SqlUpdates,
             ExportFormat::WhereClause,

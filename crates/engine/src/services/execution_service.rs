@@ -167,6 +167,8 @@ pub enum DuckDbExportFormat {
     /// 逗号分隔文本（【K5-②】不再自研 CSV 编码器：DuckDB 的 `COPY` 是全流式的，
     /// 边扫表边写文件，正文不经过 Rust 堆——百万行导出的内存与结果集总量无关）
     Csv,
+    /// 对象数组（DuckDB `COPY … (FORMAT json, ARRAY true)`；默认口径与旧编码器同为 `[…]`）
+    Json,
 }
 
 impl DuckDbExportFormat {
@@ -176,6 +178,7 @@ impl DuckDbExportFormat {
             Self::Parquet => "parquet",
             Self::Xlsx => "xlsx",
             Self::Csv => "csv",
+            Self::Json => "json",
         }
     }
 
@@ -217,6 +220,21 @@ pub fn export_rows_via_duckdb(
     path: &std::path::Path,
     format: DuckDbExportFormat,
 ) -> Result<ExportStats, CoreError> {
+    export_rows_via_duckdb_with(columns, rows, path, format, None)
+}
+
+/// 带附加选项的 [`export_rows_via_duckdb`]：`extra` 是 `COPY` 的附加项
+/// （`HEADER` / `DELIMITER` / `COMPRESSION` …，由编辑器侧的 `ExportOptions` 生成）。
+///
+/// `None` 或空 = 用各格式的默认口径（与改造前逐字节一致）；给了就**替代**默认附加项，
+/// 不会叠出两个 `HEADER`。
+pub fn export_rows_via_duckdb_with(
+    columns: &[String],
+    rows: &[Vec<serde_json::Value>],
+    path: &std::path::Path,
+    format: DuckDbExportFormat,
+    extra: Option<&[String]>,
+) -> Result<ExportStats, CoreError> {
     let start = std::time::Instant::now();
     let duckdb = duckdb_service::DuckDbService::get_or_create_duckdb()?;
     let mut conn = duckdb.lock().map_err(|e| {
@@ -229,7 +247,7 @@ pub fn export_rows_via_duckdb(
 
     let table =
         duckdb_service::DuckDbService::create_temp_table_internal(&mut conn, columns, rows, "result", "process")?;
-    let outcome = copy_table_to_file(&conn, &table, path, format, None);
+    let outcome = copy_table_to_file(&conn, &table, path, format, None, extra);
     // 表是纯中间产物：成败都要收（收不掉只记日志，不盖主流程的错）
     if let Err(error) =
         crate::duckdb::drop_temp_table(&conn, crate::duckdb::TempTableSource::Query, &table)
@@ -257,10 +275,40 @@ pub fn export_rows_via_duckdb_batched<F>(
     column_types: &[String],
     row_count: usize,
     batch_rows: usize,
+    rows_at: F,
+    path: &std::path::Path,
+    format: DuckDbExportFormat,
+    select: Option<&str>,
+) -> Result<ExportStats, CoreError>
+where
+    F: FnMut(usize, usize) -> Vec<Vec<serde_json::Value>>,
+{
+    export_rows_via_duckdb_batched_with(
+        columns,
+        column_types,
+        row_count,
+        batch_rows,
+        rows_at,
+        path,
+        format,
+        select,
+        None,
+    )
+}
+
+/// 带附加选项的分批版 [`export_rows_via_duckdb_batched`]（`extra` 语义同
+/// [`export_rows_via_duckdb_with`]：给了就替代默认附加项）
+#[allow(clippy::too_many_arguments)]
+pub fn export_rows_via_duckdb_batched_with<F>(
+    columns: &[String],
+    column_types: &[String],
+    row_count: usize,
+    batch_rows: usize,
     mut rows_at: F,
     path: &std::path::Path,
     format: DuckDbExportFormat,
     select: Option<&str>,
+    extra: Option<&[String]>,
 ) -> Result<ExportStats, CoreError>
 where
     F: FnMut(usize, usize) -> Vec<Vec<serde_json::Value>>,
@@ -291,7 +339,7 @@ where
         duckdb_service::DuckDbService::insert_json_rows(&mut conn, &target, columns.len(), &rows)?;
         start_row += len;
     }
-    let outcome = copy_table_to_file(&conn, &table, path, format, select);
+    let outcome = copy_table_to_file(&conn, &table, path, format, select, extra);
     // 表是纯中间产物：成败都要收（收不掉只记日志，不盖主流程的错）
     if let Err(error) =
         crate::duckdb::drop_temp_table(&conn, crate::duckdb::TempTableSource::Query, &table)
@@ -315,6 +363,16 @@ pub fn export_batches_via_duckdb(
     path: &std::path::Path,
     format: DuckDbExportFormat,
 ) -> Result<ExportStats, CoreError> {
+    export_batches_via_duckdb_with(batches, path, format, None)
+}
+
+/// 带附加选项的 [`export_batches_via_duckdb`]（`extra` 语义同 [`export_rows_via_duckdb_with`]）
+pub fn export_batches_via_duckdb_with(
+    batches: &[shared::models::ArrowBatch],
+    path: &std::path::Path,
+    format: DuckDbExportFormat,
+    extra: Option<&[String]>,
+) -> Result<ExportStats, CoreError> {
     let start = std::time::Instant::now();
     let duckdb = duckdb_service::DuckDbService::get_or_create_duckdb()?;
     let mut conn = duckdb.lock().map_err(|e| {
@@ -328,7 +386,7 @@ pub fn export_batches_via_duckdb(
     let table =
         duckdb_service::DuckDbService::create_temp_table_from_batches(&mut conn, batches, "process")?;
     let row_count = batches.iter().map(|batch| batch.num_rows()).sum();
-    let outcome = copy_table_to_file(&conn, &table, path, format, None);
+    let outcome = copy_table_to_file(&conn, &table, path, format, None, extra);
     // 临时表成败都收（与 internal 路径同一承诺）；收不掉只记日志，不盖主流程的错
     if let Err(error) =
         crate::duckdb::drop_temp_table(&conn, crate::duckdb::TempTableSource::Query, &table)
@@ -353,6 +411,18 @@ pub fn export_existing_table_via_duckdb(
     path: &std::path::Path,
     format: DuckDbExportFormat,
 ) -> Result<ExportStats, CoreError> {
+    export_existing_table_via_duckdb_with(table, row_count, path, format, None)
+}
+
+/// 带附加选项的 [`export_existing_table_via_duckdb`]（`extra` 语义同
+/// [`export_rows_via_duckdb_with`]）
+pub fn export_existing_table_via_duckdb_with(
+    table: &str,
+    row_count: usize,
+    path: &std::path::Path,
+    format: DuckDbExportFormat,
+    extra: Option<&[String]>,
+) -> Result<ExportStats, CoreError> {
     let start = std::time::Instant::now();
     let duckdb = duckdb_service::DuckDbService::get_or_create_duckdb()?;
     let conn = duckdb.lock().map_err(|e| {
@@ -363,7 +433,7 @@ pub fn export_existing_table_via_duckdb(
         ensure_excel_extension(&conn)?;
     }
 
-    copy_table_to_file(&conn, table, path, format, None)?;
+    copy_table_to_file(&conn, table, path, format, None, extra)?;
 
     Ok(ExportStats {
         rows: row_count,
@@ -371,17 +441,21 @@ pub fn export_existing_table_via_duckdb(
     })
 }
 
-/// `COPY (SELECT * FROM <表>) TO '<文件>' (FORMAT <格式>)`
+/// `COPY (SELECT * FROM <表>) TO '<文件>' (FORMAT <格式> …)`
 ///
 /// **XLSX 要写表头**：探针实测（2026-09-18）不传 `HEADER` 时写出来的工作簿第一行就是数据，
 /// 用 `read_xlsx(…, header = true)` 读回来会把 `1` 当列名。表头是表格文件的基本预期，
 /// 所以显式传；Parquet 是列名自带在 schema 里的，不需要这个选项。
+///
+/// `extra` = 编辑器侧 `ExportOptions` 生成的附加项（`HEADER` / `DELIMITER` / `COMPRESSION` …）。
+/// **给了就替代默认附加项**，不会叠出两个 `HEADER`；没给 = 各格式的历史默认口径。
 fn copy_table_to_file(
     conn: &duckdb::Connection,
     table: &str,
     path: &std::path::Path,
     format: DuckDbExportFormat,
     select: Option<&str>,
+    extra: Option<&[String]>,
 ) -> Result<(), CoreError> {
     // 路径按 SQL 字面量转义：单引号双写；反斜杠在 DuckDB 字面量里不是转义符，但统一给正斜杠
     // （Windows 上 DuckDB 两种都认，正斜杠少一层“这里到底要不要再转义”的怀疑）
@@ -389,13 +463,20 @@ fn copy_table_to_file(
         .to_string_lossy()
         .replace('\\', "/")
         .replace('\'', "''");
-    let options = match format {
-        DuckDbExportFormat::Parquet => "FORMAT parquet".to_string(),
-        DuckDbExportFormat::Xlsx => "FORMAT xlsx, HEADER true".to_string(),
-        // CSV：`HEADER true` 写列名；NULL 口径交给 DuckDB（默认 `NULLSTR ''` = 真 NULL 写空字段，
-        // 空串由它自己加引号成 `""`，与旧的自研编码器「三分清」同形——见 export_tests 的
-        // `csv_export_keeps_null_blank_string_and_literal_null`）。
-        DuckDbExportFormat::Csv => "FORMAT csv, HEADER true".to_string(),
+    let options = match extra {
+        Some(parts) if !parts.is_empty() => {
+            format!("FORMAT {}, {}", format.name(), parts.join(", "))
+        }
+        _ => match format {
+            DuckDbExportFormat::Parquet => "FORMAT parquet".to_string(),
+            DuckDbExportFormat::Xlsx => "FORMAT xlsx, HEADER true".to_string(),
+            // CSV：`HEADER true` 写列名；NULL 口径交给 DuckDB（默认 `NULLSTR ''` = 真 NULL 写空字段，
+            // 空串由它自己加引号成 `""`，与旧的自研编码器「三分清」同形——见 export_tests 的
+            // `csv_export_keeps_null_blank_string_and_literal_null`）。
+            DuckDbExportFormat::Csv => "FORMAT csv, HEADER true".to_string(),
+            // JSON：DuckDB 默认是 JSON Lines；`ARRAY true` 才是旧编码器的「对象数组」形状
+            DuckDbExportFormat::Json => "FORMAT json, ARRAY true".to_string(),
+        },
     };
     let projection = match select {
         Some(select) => format!("SELECT {select} FROM {}", crate::duckdb::quote_ident(table)),
@@ -439,6 +520,7 @@ mod export_tests {
     use super::{
         DuckDbExportFormat, export_batches_via_duckdb, export_existing_table_via_duckdb,
         export_rows_via_duckdb, export_rows_via_duckdb_batched,
+        export_rows_via_duckdb_batched_with,
     };
     use crate::duckdb::{TempTableSource, drop_temp_table};
     use crate::services::duckdb_service::DuckDbService;
@@ -487,6 +569,53 @@ mod export_tests {
             text,
             "id,v\n1,\n2,NULL\n3,\"\"\n4,\"a,b\"\n5,\"say \"\"hi\"\"\"\n6,\"line\nbreak\"\n",
             "真 NULL 空字段 / 字面 NULL 原样 / 空串带引号；逗号引号换行按 RFC 4180"
+        );
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 【K5c】附加选项真的进了 `COPY`：分隔符 / 表头 / NULL 文本一起改，写出的文件照着变。
+    ///
+    /// 这条钉的是"弹窗里改的东西不是摆设"：`extra` 若被忽略，PHP 用户改完分隔符还是逗号。
+    #[test]
+    fn csv_export_honours_copy_options() {
+        let dir = std::env::temp_dir().join(format!("rds_export_csvopt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("out.csv");
+        std::fs::remove_file(&path).ok();
+
+        let columns = vec!["id".to_string(), "v".to_string()];
+        let types = vec!["VARCHAR".to_string(), "VARCHAR".to_string()];
+        let rows = vec![
+            vec![json!("1"), Value::Null],
+            vec![json!("2"), json!("x|y")],
+        ];
+        let extra = vec![
+            "HEADER false".to_string(),
+            "DELIMITER '|'".to_string(),
+            "NULLSTR 'NA'".to_string(),
+            "QUOTE '\"'".to_string(),
+            "ESCAPE '\"'".to_string(),
+        ];
+        let stats = export_rows_via_duckdb_batched_with(
+            &columns,
+            &types,
+            rows.len(),
+            rows.len(),
+            |start, len| rows[start..start + len].to_vec(),
+            &path,
+            DuckDbExportFormat::Csv,
+            None,
+            Some(&extra),
+        )
+        .expect("带选项的 CSV 导出应当成功");
+        assert_eq!(stats.rows, 2);
+
+        let text = std::fs::read_to_string(&path).expect("读回 CSV");
+        assert_eq!(
+            text, "1|NA\n2|\"x|y\"\n",
+            "无表头、管道分隔、NULL 写 NA；值里的分隔符要加引号"
         );
 
         std::fs::remove_file(&path).ok();
