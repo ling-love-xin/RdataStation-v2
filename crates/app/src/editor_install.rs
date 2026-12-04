@@ -19,8 +19,8 @@ use workbench::panels::Shared;
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_gateway::AppEditorGateway;
 use crate::editor_ports::{
-    assemble, assemble_exec_with, WorkbenchAnalysis, WorkbenchMeta, WorkbenchSqlGateway,
-    SCRIPT_TIMEOUT_MS,
+    assemble_exec_with_kernels, assemble_with_kernels, WorkbenchAnalysis, WorkbenchKernels,
+    WorkbenchMeta, WorkbenchSqlGateway, SCRIPT_TIMEOUT_MS,
 };
 use crate::editor_adapter::EditorAdapter;
 
@@ -29,7 +29,11 @@ static EXEC: OnceLock<crate::editor_ports::WorkbenchExec> = OnceLock::new();
 
 /// 装配并装上插座；`Err(原因)` 是给人看的一句话，调用方写日志即可
 pub fn install(shared: &Shared) -> Result<(), String> {
-    let ports = assemble(shared).map_err(|missing| {
+    // 内核探测快照只探一次：菜单（`KernelPort::list`）与执行侧（`KernelBackend`）读同一份；
+    // 装配时就起后台探测，别等用户先开内核菜单才填快照
+    let kernels = Arc::new(WorkbenchKernels::new());
+    kernels.start_detection();
+    let ports = assemble_with_kernels(shared, Arc::clone(&kernels)).map_err(|missing| {
         let names: Vec<&str> = missing.iter().map(|slot| slot.title()).collect();
         format!("编辑器端口缺 {} 个：{}", missing.len(), names.join("、"))
     })?;
@@ -44,13 +48,14 @@ pub fn install(shared: &Shared) -> Result<(), String> {
             None
         }
     };
-    let exec = assemble_exec_with(
+    let exec = assemble_exec_with_kernels(
         Arc::new(gateway),
         analysis,
         // 连接后端的写源库门控档：生产默认源库。**运行期可切**——工具栏通道下拉经
         // `sql.channel` → 网关 → `ChannelSwitch` 改它，不需要重建执行器（重建会丢在飞请求）
         ExecChannel::Source,
         SCRIPT_TIMEOUT_MS,
+        kernels.specs(),
     )
     .map_err(|error| error.message().to_string())?;
     let service = exec.service();

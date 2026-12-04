@@ -1,7 +1,9 @@
 # 分析模式执行接线方案（内核后端 / 逐格提交 / 逐格输出）
 
-> 状态：**方案，未落地**。取证基线 `HEAD = 899b2f43`（刀 17 `# %%` 分格已推）。
-> 本文只描述"接哪根线、接在哪个函数、为什么这么接"，不含代码改动。
+> 状态：**部分落地**。① 内核后端已落（刀 D-1，`crates/editor/services/src/kernel/backend.rs` +
+> `editor_ports/exec.rs` 注册 + 快照与内核菜单共用一份）；② 逐格提交、③ 逐格输出、④ Chunk 上屏
+> 仍未接。取证基线 `HEAD = 899b2f43`（刀 17 `# %%` 分格已推），刀 D-1 落地于其后。
+> 本文只描述"接哪根线、接在哪个函数、为什么这么接"，§4 是照此实现的唯一依据。
 > 与 [`analysis-cells.md`](./analysis-cells.md) 配套：那篇讲"格怎么切出来"，这篇讲"格怎么跑、输出怎么回来"。
 
 ---
@@ -12,7 +14,7 @@
 
 | 缺口 | 位置 | 性质 |
 |---|---|---|
-| ① 没有任何 `BackendKind::Kernel` 后端 | `app/src/editor_ports/exec.rs:69-72` 只注册了 Connection / Process | 新写一个后端（翻译层已存在，见 §1.5） |
+| ① 没有任何 `BackendKind::Kernel` 后端 | `app/src/editor_ports/exec.rs:69-72` 只注册了 Connection / Process | 新写一个后端（翻译层已存在，见 §1.5）**已落（刀 D-1）** |
 | ② 单元文档被硬拒，且没有"按格提交"的口 | `app/src/editor_adapter.rs:551-564`、`606-610` | 加一条提交路径，闸序复用 |
 | ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位 |
 

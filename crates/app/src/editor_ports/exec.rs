@@ -1,5 +1,6 @@
-// 责任: 执行通道的生产装配——一条专用 runtime 当 `Spawner`，把 `ConnectionExecutor`（接 `SqlGateway`）
-//       与 `ProcessBackend` 注册进 `ExecRuntime`；runtime 由本结构持有，保证 `Spawner` 的句柄不死。
+// 责任: 执行通道的生产装配——一条专用 runtime 当 `Spawner`，把 `ConnectionExecutor`（接 `SqlGateway`）、
+//       `ProcessBackend` 与 `KernelBackend`（刀 D-1，内核会话按内核常驻）注册进 `ExecRuntime`；
+//       runtime 由本结构持有，保证 `Spawner` 的句柄不死。
 //
 // 为什么单独一条 runtime（而不是复用 `WorkbenchSqlGateway` 里那条）：`ConnectionExecutor::run` 的 future
 // 里是**同步**调用 `gateway.query`（契约如此），`query` 又要等引擎的 async 执行返回，于是这条 future
@@ -13,7 +14,7 @@
 // 超时口径：Process 后端的单次硬超时沿用旧 crate 的脚本口径 `SCRIPT_TIMEOUT_MS = 60_000`
 //（`crates/editor/src/ports/editor_env.rs:73`），不在这里另编一个新数字。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use editor_model::channel::ExecChannel;
 use editor_model::contract::exec::ExecService;
@@ -21,8 +22,10 @@ use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::session::BackendKind;
 use editor_runtime::exec::{ExecRuntime, Spawner, DEFAULT_MAX_PARALLEL};
 use editor_services::backend::ProcessBackend;
+use editor_services::kernel::KernelBackend;
 use editor_services::sql::analysis::AnalysisGateway;
 use editor_services::sql::executor::{ChannelSwitch, ConnectionExecutor, SqlGateway};
+use rds_kernel::KernelSpec;
 
 /// 进程后端的单次硬超时（毫秒）——与旧 crate 脚本超时同值
 pub const SCRIPT_TIMEOUT_MS: u64 = 60_000;
@@ -75,6 +78,28 @@ pub fn assemble_exec_with(
     channel: ExecChannel,
     process_timeout_ms: u64,
 ) -> Result<WorkbenchExec, ContractError> {
+    assemble_exec_with_kernels(
+        gateway,
+        analysis,
+        channel,
+        process_timeout_ms,
+        Arc::new(Mutex::new(Vec::new())),
+    )
+}
+
+/// 全量装配：再加**内核后端**（刀 D-1）
+///
+/// `kernel_specs` 与 `WorkbenchKernels` 共用同一份探测快照（`WorkbenchKernels::specs()`）：
+/// 菜单里看到的 ready 内核就是后端能启动的那些，不另探一遍（重复探测既慢，又可能与菜单不一致）。
+/// 空表照常注册——`available()` 为 `false`，内核请求会被 `dispatch::validate` 如实拒绝，
+/// 连接 / 进程两条链不受影响。
+pub fn assemble_exec_with_kernels(
+    gateway: Arc<dyn SqlGateway>,
+    analysis: Option<Arc<dyn AnalysisGateway>>,
+    channel: ExecChannel,
+    process_timeout_ms: u64,
+    kernel_specs: Arc<Mutex<Vec<KernelSpec>>>,
+) -> Result<WorkbenchExec, ContractError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(DEFAULT_MAX_PARALLEL)
         .enable_all()
@@ -96,7 +121,8 @@ pub fn assemble_exec_with(
     let exec = ExecRuntime::new(spawner)
         .with_parallelism(DEFAULT_MAX_PARALLEL)
         .with_backend(Arc::new(connection))
-        .with_backend(Arc::new(ProcessBackend::new(process_timeout_ms)));
+        .with_backend(Arc::new(ProcessBackend::new(process_timeout_ms)))
+        .with_backend(Arc::new(KernelBackend::new(kernel_specs)));
 
     let service: Arc<dyn ExecService> = Arc::new(exec.clone());
     Ok(WorkbenchExec {

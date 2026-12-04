@@ -35,7 +35,7 @@ pub use analysis::WorkbenchAnalysis;
 pub use channels::channel_availability;
 pub use connections::WorkbenchConnections;
 pub use env::WorkbenchEnv;
-pub use exec::{assemble_exec, assemble_exec_with, WorkbenchExec, SCRIPT_TIMEOUT_MS};
+pub use exec::{assemble_exec, assemble_exec_with, assemble_exec_with_kernels, WorkbenchExec, SCRIPT_TIMEOUT_MS};
 pub use files::DiskFiles;
 pub use history::WorkbenchHistory;
 pub use kernel::WorkbenchKernels;
@@ -61,12 +61,21 @@ use crate::editor_wiring::{Builder, Ports, Slot};
 /// 两者装配完，`EditorAdapter::new(ports, exec)` 才成立；把 gateway 注入 `main.rs`
 /// 还差 `WorkbenchView::shared()` 读口。
 pub fn assemble(shared: &Shared) -> Result<Ports, Vec<Slot>> {
+    assemble_with_kernels(shared, Arc::new(WorkbenchKernels::new()))
+}
+
+/// 同 [`assemble`]，但内核端口由调用方给（生产启动用它把同一份探测快照也交给执行侧
+/// `KernelBackend`：探一次，菜单与执行读同一份，见 `editor_install`）
+pub fn assemble_with_kernels(
+    shared: &Shared,
+    kernels: Arc<WorkbenchKernels>,
+) -> Result<Ports, Vec<Slot>> {
     Builder::new()
         .connection(Arc::new(WorkbenchConnections::new(shared.clone())))
         .metadata(Arc::new(WorkbenchMetadata::new(shared.clone())))
         .file(Arc::new(DiskFiles))
         .env(Arc::new(WorkbenchEnv::new()))
-        .kernel(Arc::new(WorkbenchKernels::new()))
+        .kernel(kernels)
         .history(Arc::new(WorkbenchHistory::engine()))
         .project(Arc::new(WorkbenchProject::new(shared.clone())))
         .build()

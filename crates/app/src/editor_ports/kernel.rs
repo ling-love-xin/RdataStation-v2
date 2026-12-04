@@ -44,6 +44,20 @@ impl WorkbenchKernels {
         }
     }
 
+    /// 探测快照的共享句柄（同一个 Arc 同时给执行侧 `KernelBackend`：探一次、两边读同一份）
+    pub fn specs(&self) -> Arc<Mutex<Vec<KernelSpec>>> {
+        Arc::clone(&self.specs)
+    }
+
+    /// 立刻起后台探测（生产启动时调一次）
+    ///
+    /// 不调也能用——首次 `list()` 会自己起；但执行侧（`KernelBackend`）读的是同一份快照，
+    /// 若用户先按运行、后开内核菜单，那时快照还是空的，执行会报"不在注册表里"。
+    /// 启动即探一次，让两条路径看到的都是同一份已就绪的清单。
+    pub fn start_detection(&self) {
+        self.ensure_started();
+    }
+
     fn ensure_started(&self) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;

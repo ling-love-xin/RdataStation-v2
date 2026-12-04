@@ -666,7 +666,7 @@ impl editor_services::sql::executor::SqlGateway for EchoGateway {
 }
 
 #[test]
-fn exec_channel_registers_connection_and_process_and_runs_one_query_end_to_end() {
+fn exec_channel_registers_all_three_chains_and_runs_one_query_end_to_end() {
     use editor_model::channel::ExecChannel;
     use editor_model::contract::exec::{ExecEvent, ExecRequest};
     use editor_model::ids::{ConnRef, DocumentId};
@@ -678,7 +678,15 @@ fn exec_channel_registers_connection_and_process_and_runs_one_query_end_to_end()
     let exec = assemble_exec(std::sync::Arc::new(EchoGateway), ExecChannel::Source, SCRIPT_TIMEOUT_MS)
         .expect("执行通道要能装配");
     // 装配自检：两类后端都得在（缺一类就是启动日志里的错）
-    assert_eq!(exec.registered(), vec![BackendKind::Connection, BackendKind::Process]);
+    assert_eq!(
+        exec.registered(),
+        vec![
+            BackendKind::Connection,
+            BackendKind::Kernel,
+            BackendKind::Process
+        ],
+        "三条执行链都要装：连接 / 内核（空快照时 available=false，但后端在位）/ 进程"
+    );
 
     let service = exec.service();
     assert!(!service.is_busy(), "刚装配完不该有在跑的东西");

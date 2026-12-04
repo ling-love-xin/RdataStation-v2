@@ -7,6 +7,7 @@
 // 为什么客户端这么薄：ZMQ 四通道、消息签名、连接文件、进程生命周期都在 `rds_kernel`
 // （`crates/kernel`）。这里只负责把它的错误翻成 `ContractError`、把平台限制提前讲清楚。
 
+pub mod backend;
 pub mod protocol;
 
 use editor_model::contract::ContractError;
@@ -16,6 +17,7 @@ use rds_kernel::{
     KernelEventEnvelope, KernelInterruptMode, KernelLanguage, KernelSession, KernelSpec,
 };
 
+pub use backend::KernelBackend;
 pub use protocol::{InterruptPlan, MIME_RANK, TurnEnd, error_text, interrupt_plan, parse_message,
     message_value, on_windows, rich_outputs, stream_chunk};
 
