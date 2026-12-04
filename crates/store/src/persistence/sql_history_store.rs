@@ -9,11 +9,13 @@
 //! - `P_` 连接（项目连接）→ `{项目}/.RSmeta/project.db` 的 `sql_history`
 //! - `G_` / `conn-` 连接（全局连接）→ `{系统}/global.db` 的 `sql_history`，`project_id` 只记来源
 //!
-//! ## 与 `project_store::save_sql_history` 的关系
+//! ## 与 `project_store` 的关系
 //!
-//! 项目库里本来就有一张 `sql_history`（`project_store.rs` 建表，长期零调用）。本模块**沿用
-//! 同一张表**：老列（`sql_text` / `execution_time_ms` / `rows_affected` / `error_message` /
+//! 项目库里本来就有一张 `sql_history`（`project_store.rs` 建表）。本模块**沿用同一张表**：
+//! 老列（`sql_text` / `execution_time_ms` / `rows_affected` / `error_message` /
 //! `is_favorite` / `created_at`）保留，按需补新列；读取一律走新列，老列为空时按"不知道"处理。
+//! 项目库里那套 `save_sql_history` / `get_sql_history` 已删（零调用，且只认老列）——
+//! 项目库历史的**唯一**写入口就是本模块。
 //!
 //! ## 同步 API
 //!
@@ -38,8 +40,8 @@ pub const GLOBAL_HISTORY_LIMIT: usize = 20000;
 
 /// 一条历史行（落库形态）。
 ///
-/// 与 `history_store::HistoryRecord` 字段同义，但不复用：那个类型属于 JSON 载体
-/// （含解析/序列化逻辑），落库只关心列。
+/// 对外形状是 `history_store::SqlHistoryRecord`（服务层读的就是它），这里多两列落库才需要的信息
+/// （`project_id` 归属、`is_favorite` 收藏豁免裁剪），所以不复用同一个结构体。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
     pub id: String,

@@ -12,7 +12,6 @@ use specta::Type;
 
 use crate::persistence::project_db::ProjectDatabaseManager;
 use shared::error::{CoreError, StorageError};
-use shared::utils::sql::escape_sql_string;
 
 /// 连接信息
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -43,19 +42,6 @@ pub struct StoredConnection {
     pub advanced_options: Option<String>,
     pub created_at: String,
     pub updated_at: String,
-}
-
-/// SQL 历史记录
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct SqlHistoryRecord {
-    pub id: String,
-    pub connection_id: Option<String>,
-    pub sql_text: String,
-    pub execution_time_ms: Option<i32>,
-    pub rows_affected: Option<i32>,
-    pub error_message: Option<String>,
-    pub is_favorite: bool,
-    pub created_at: String,
 }
 
 /// 项目设置
@@ -290,100 +276,6 @@ impl ProjectStore {
         // sqlite 在 drop 时自动归还到连接池
 
         Ok(())
-    }
-
-    // ==================== SQL 历史 ====================
-
-    /// 保存 SQL 历史
-    pub async fn save_sql_history(&self, record: &SqlHistoryRecord) -> Result<(), CoreError> {
-        let sqlite = self.db_manager.sqlite_pool().acquire().await?;
-
-        sqlite.inner()?.execute(
-            "INSERT INTO sql_history
-             (id, connection_id, sql_text, execution_time_ms, rows_affected, error_message, is_favorite, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            [
-                &record.id,
-                &record.connection_id.clone().unwrap_or_default(),
-                &record.sql_text,
-                &record.execution_time_ms.map(|t| t.to_string()).unwrap_or_default(),
-                &record.rows_affected.map(|r| r.to_string()).unwrap_or_default(),
-                &record.error_message.clone().unwrap_or_default(),
-                &record.is_favorite.to_string(),
-                &record.created_at,
-            ],
-        ).map_err(|e| CoreError::Storage(StorageError::Persistence {
-            store: "sqlite".to_string(),
-            operation: "save_sql_history".to_string(),
-            reason: e.to_string()
-        }))?;
-
-        // sqlite 在 drop 时自动归还到连接池
-
-        Ok(())
-    }
-
-    /// 获取 SQL 历史
-    pub async fn get_sql_history(
-        &self,
-        connection_id: Option<&str>,
-        limit: Option<usize>,
-    ) -> Result<Vec<SqlHistoryRecord>, CoreError> {
-        let sqlite = self.db_manager.sqlite_pool().acquire().await?;
-
-        let query = if let Some(conn_id) = connection_id {
-            format!(
-                "SELECT id, connection_id, sql_text, execution_time_ms, rows_affected, error_message, is_favorite, created_at
-                 FROM sql_history WHERE connection_id = '{}' ORDER BY created_at DESC LIMIT {}",
-                escape_sql_string(conn_id),
-                limit.unwrap_or(100)
-            )
-        } else {
-            format!(
-                "SELECT id, connection_id, sql_text, execution_time_ms, rows_affected, error_message, is_favorite, created_at
-                 FROM sql_history ORDER BY created_at DESC LIMIT {}",
-                limit.unwrap_or(100)
-            )
-        };
-
-        let mut stmt = sqlite.inner()?.prepare(&query).map_err(|e| {
-            CoreError::Storage(StorageError::Persistence {
-                store: "sqlite".to_string(),
-                operation: "prepare_sql_history".to_string(),
-                reason: e.to_string(),
-            })
-        })?;
-
-        let records = stmt
-            .query_map([], |row| {
-                Ok(SqlHistoryRecord {
-                    id: row.get(0)?,
-                    connection_id: row.get(1).ok().filter(|s: &String| !s.is_empty()),
-                    sql_text: row.get(2)?,
-                    execution_time_ms: row.get::<_, i32>(3).ok(),
-                    rows_affected: row.get::<_, i32>(4).ok(),
-                    error_message: row.get(5).ok().filter(|s: &String| !s.is_empty()),
-                    is_favorite: row.get::<_, bool>(6)?,
-                    created_at: row.get(7)?,
-                })
-            })
-            .map_err(|e| {
-                CoreError::Storage(StorageError::Persistence {
-                    store: "sqlite".to_string(),
-                    operation: "query_sql_history".to_string(),
-                    reason: e.to_string(),
-                })
-            })?;
-
-        // sqlite 在 drop 时自动归还到连接池
-
-        records.collect::<Result<Vec<_>, _>>().map_err(|e| {
-            CoreError::Storage(StorageError::Persistence {
-                store: "sqlite".to_string(),
-                operation: "collect_sql_history".to_string(),
-                reason: e.to_string(),
-            })
-        })
     }
 
     // ==================== 设置管理 ====================
