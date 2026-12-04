@@ -42,7 +42,7 @@ pub use kernel::WorkbenchKernels;
 pub use meta::WorkbenchMeta;
 pub use metadata::WorkbenchMetadata;
 pub use project::WorkbenchProject;
-pub use session::WorkbenchSessions;
+pub use session::{project_id_of, WorkbenchSessions};
 pub use sql::WorkbenchSqlGateway;
 
 use std::sync::Arc;

@@ -135,14 +135,17 @@ impl WorkbenchSessions {
         Self { store }
     }
 
-    /// 读全部会话，按最近更新倒序（库的排序即恢复顺序）
+    /// 读某个作用域的全部会话，按最近更新倒序（库的排序即恢复顺序）
+    ///
+    /// `project_id` 是作用域（`""` = 未打开项目）：同一个外部文件在两个项目里各存一行，
+    /// 这里只取当前作用域，不会把别的项目的标签开进来。
     ///
     /// 只留值得恢复的行：`worth_saving` 为否的行（空文档、光标 0、无 schema、默认缩进）不该
     /// 变成一次多文档恢复。这只影响"恢复哪些"，不影响库里存了什么。
-    pub fn load_all(&self) -> Result<Vec<SavedDoc>, String> {
+    pub fn load_all(&self, project_id: &str) -> Result<Vec<SavedDoc>, String> {
         let rows = self
             .store
-            .load_all_editor_contexts()
+            .load_all_editor_contexts(project_id)
             .map_err(|error| error.to_string())?;
         Ok(rows
             .into_iter()
@@ -151,16 +154,32 @@ impl WorkbenchSessions {
             .collect())
     }
 
-    /// 落一条会话（同一 id 覆盖）
-    pub fn save(&self, doc: &SavedDoc) -> Result<(), String> {
+    /// 落一条会话（同一 `(作用域, id)` 覆盖）
+    pub fn save(&self, project_id: &str, doc: &SavedDoc) -> Result<(), String> {
         if !doc.worth_saving() {
             // 不值得恢复就不写：库里每多一行，下次启动就多一次读盘与一次无意义恢复
             return Ok(());
         }
         self.store
-            .save_editor_context(&row_from_saved(doc))
+            .save_editor_context(project_id, &row_from_saved(doc))
             .map_err(|error| error.to_string())
     }
+}
+
+/// 读项目的稳定身份（`.RSmeta/project.json` 的 `id`）。
+///
+/// 为什么不让调用方拿路径当身份：项目可搬可改名，路径会断；`ProjectInfo.id` 才是
+/// 跨移动不变的那一个。这里只读一个小 JSON，不碰项目库（启动期调用，不能等异步池）。
+pub fn project_id_of(root: &std::path::Path) -> Option<String> {
+    let path = root.join(".RSmeta").join("project.json");
+    let text = std::fs::read_to_string(&path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("id")
+        .and_then(|id| id.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 fn now_ms() -> u64 {

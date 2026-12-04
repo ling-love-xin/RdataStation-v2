@@ -64,6 +64,13 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     // 切项目由上层重装，与其它端口同一条口径。
     let meta = WorkbenchMeta::with_root(shared.project_root());
     let gateway = AppEditorGateway::new_with_meta(adapter, Some(Rc::new(meta)));
+    // 会话作用域：与元数据口同一口径，装配那一刻快照项目身份（切项目由上层重装）。
+    // 未打开项目 → 空串（无项目窗口的会话自成一份，不污染任何项目）。
+    let project_id = shared
+        .project_root()
+        .and_then(|root| crate::editor_ports::project_id_of(&root))
+        .unwrap_or_default();
+    gateway.set_project_id(project_id);
     // 诊断链路（M7 F-6c）：目录快照 + 连接方言由网关直接读两个端口——诊断不是
     // "打开 / 执行"的必需端口，所以不塞进 `Ports` 七槽（门禁钉的是七槽）；
     // `ports` 在适配器与网关之间共享同一份 `Arc`，两处读到的是同一套连接与元数据。

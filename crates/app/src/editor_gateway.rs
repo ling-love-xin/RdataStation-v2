@@ -166,6 +166,11 @@ pub struct AppEditorGateway {
     /// 为什么用插座：`assemble_exec` 在 `editor_install` 里跑，网关紧接着建，
     /// 但 `EXEC` 是 `OnceLock`（只能 set 一次），句柄得先取出来再交出去。
     channel_switch: Rc<RefCell<Option<ChannelSwitch>>>,
+    /// 会话作用域：装配那一刻的项目身份（`""` = 未打开项目）。
+    ///
+    /// 与 `WorkbenchMeta::with_root` 同一口径——快照而不是每次现读，切项目由上层重装
+    /// 网关。`RefCell` 是因为网关以 `Rc<Self>` 共享，装配点在构造之后才注入。
+    project_id: RefCell<String>,
 }
 
 /// 结果区 I/O 的两支插座（由工作台经端口注入，能力本身只在工作台那层）
@@ -253,7 +258,16 @@ impl AppEditorGateway {
             diag_fingerprint: RefCell::new(None),
             result_io: RefCell::new(None),
             channel_switch,
+            project_id: RefCell::new(String::new()),
         })
+    }
+
+    /// 注入会话作用域（装配点调一次；`""` = 未打开项目）。
+    ///
+    /// 为什么不从 `MetaPort` 反查：会话读写发生在 GPUI 主线程，不能在这里读
+    /// `project.json`；而 `meta` 测试假体没有项目根。
+    pub fn set_project_id(&self, project_id: impl Into<String>) {
+        *self.project_id.borrow_mut() = project_id.into();
     }
 
     /// 接上诊断要的两个端口（`editor_install` 装配点调用一次）
@@ -1996,12 +2010,13 @@ impl EditorGateway for AppEditorGateway {
         let Some(sessions) = WorkbenchSessions::open() else {
             return Err("会话库未就绪（全局库还没打开），本次不落会话".to_string());
         };
+        let project_id = self.project_id.borrow().clone();
         let mut saved = 0usize;
         for snap in self.snapshots(cx) {
             if !snap.worth_saving() {
                 continue;
             }
-            sessions.save(&snap)?;
+            sessions.save(&project_id, &snap)?;
             saved += 1;
         }
         Ok(saved)
@@ -2013,9 +2028,12 @@ impl EditorGateway for AppEditorGateway {
     /// 通道用面板内部 setter 摆回去，**不发** `FederatedChannelActivated`——恢复不是用户手动切通道，
     /// 不该顺手把右栏展开（那是 `set_channel` 的副作用，见 N5-4b-5）。
     ///
-    /// `project_root` 给了就只开落在该根下的文档：`editor_contexts` 是全局表（不分项目），
-    /// A 项目关掉时落下的行在 B 项目启动时会被读出来——不过滤就会把别的项目的标签开进来
-    /// （2026-12-03 实测：示例项目启动读到了 A1 的 9 份会话）。
+    /// 会话按**作用域**隔离：`editor_contexts` 的主键是 `(project_id, id)`，这里只读
+    /// 当前项目那一份。旧版的"按绝对路径前缀过滤"已删——它只能挡住路径前缀，挡不住
+    /// 同一外部文件在两个项目各开一份的覆盖问题（2026-12-03 实测泄漏）。
+    ///
+    /// `project_root` 只作兜底：装配点没注入作用域时（测试 / 早期调用）从 `.RSmeta/project.json`
+    /// 现读一次 `id`。
     fn restore_sessions(
         &self,
         project_root: Option<&std::path::Path>,
@@ -2025,22 +2043,22 @@ impl EditorGateway for AppEditorGateway {
         let Some(sessions) = WorkbenchSessions::open() else {
             return Err("会话库未就绪（全局库还没打开），本次不恢复".to_string());
         };
-        let docs = sessions.load_all()?;
-        let root_prefix = project_root.map(comparable_path_prefix);
+        let project_id = {
+            let injected = self.project_id.borrow().clone();
+            if injected.is_empty() {
+                project_root
+                    .and_then(crate::editor_ports::session::project_id_of)
+                    .unwrap_or_default()
+            } else {
+                injected
+            }
+        };
+        let docs = sessions.load_all(&project_id)?;
         let mut order: Vec<DocKey> = Vec::new();
         for doc in docs.into_iter().rev() {
             let Some(path) = doc.path.clone() else {
                 continue;
             };
-            if let Some(prefix) = root_prefix.as_deref()
-                && !comparable_path(&path).starts_with(prefix)
-            {
-                tracing::debug!(
-                    "会话恢复跳过（不属于当前项目）{}",
-                    path.display()
-                );
-                continue;
-            }
             let key = match self.open_file(&path, false, doc.connection.as_deref(), window, cx) {
                 Ok(opened) => opened.key,
                 Err(reason) => {
@@ -2117,10 +2135,15 @@ fn now_ms() -> i64 {
 ///
 /// 会话行里的 id 有 `d:/...` 也有 `//?/d:/...` 两种形态（同一文件），
 /// 直接 `Path::starts_with` 会因前缀与大小写判成不同项目。
+///
+/// 会话已改按 `(project_id, id)` 作用域隔离，前缀过滤退场；这两个函数只留作
+/// Windows 路径归一化的回归用例。
+#[cfg(test)]
 fn comparable_path(path: &std::path::Path) -> String {
     comparable_path_str(&path.to_string_lossy())
 }
 
+#[cfg(test)]
 fn comparable_path_str(raw: &str) -> String {
     let lowered = raw.replace('\\', "/").to_lowercase();
     let stripped = lowered
@@ -2131,6 +2154,7 @@ fn comparable_path_str(raw: &str) -> String {
 }
 
 /// 项目根比较串：补尾 `/`，避免 `a1/a1` 误吞 `a1/a1x/...`。
+#[cfg(test)]
 fn comparable_path_prefix(root: &std::path::Path) -> String {
     let mut prefix = comparable_path(root);
     if !prefix.ends_with('/') {

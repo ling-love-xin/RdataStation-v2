@@ -60,23 +60,16 @@ pub fn import_from_global(shared: &workbench::panels::Shared) -> ImportSummary {
 }
 
 /// 生产入口的显式参数版（测试/嵌入用：不读环境变量，上限可指定）。
+///
+/// 【2026-12-04 作用域收敛】旧会话行按决定丢弃：`editor_contexts` 已改成
+/// `(project_id, id)` 复合主键，没有作用域的老行整表让位，读不到了。旧行能补的
+/// 只有缩进 / 光标 / 上次连接，新栈本来就在直接写便携层与本机层——这条一次性导入
+/// 没有可搬的数据，直接退场（纯函数 `import_rows` / `project_row` 保留，测试仍用）。
 pub fn import_from_global_with(
-    shared: &workbench::panels::Shared,
-    limit: usize,
+    _shared: &workbench::panels::Shared,
+    _limit: usize,
 ) -> ImportSummary {
-    let Some(manager) = engine::migration::get_global_db_manager() else {
-        return ImportSummary::note("全局库未就绪，旧会话暂不导入");
-    };
-    let store = match manager.get_workbench_context_store() {
-        Ok(store) => store,
-        Err(error) => return ImportSummary::note(format!("拿不到会话表：{error}")),
-    };
-    let rows = match store.load_all_editor_contexts() {
-        Ok(rows) => rows,
-        Err(error) => return ImportSummary::note(format!("读旧会话失败：{error}")),
-    };
-    let meta = WorkbenchMeta::new(shared.clone());
-    import_rows(&meta, &rows, limit)
+    ImportSummary::note("旧会话行已按作用域收敛丢弃，一次性导入不再执行")
 }
 
 fn switch_on() -> bool {

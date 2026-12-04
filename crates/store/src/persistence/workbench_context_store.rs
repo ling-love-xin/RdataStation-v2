@@ -175,9 +175,16 @@ impl WorkbenchContextStore {
                 })
             })?;
 
+            // 【作用域收敛 2026-12-04】会话表带上 `project_id`，主键从 `id` 改为
+            // `(project_id, id)`：同一个外部文件在两个项目里打开，不再互相覆盖。
+            // SQLite 改不了主键，只能整表让位；旧行按用户决定丢弃（会话是便利数据，
+            // 按"猜一个项目"迁移比丢弃更糟），旧表改名保留一版便于回滚。
+            migrate_editor_contexts_scope(conn)?;
+
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS editor_contexts (
-                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL DEFAULT '',
+                    id TEXT NOT NULL,
                     connection_id TEXT NOT NULL,
                     mode TEXT NOT NULL DEFAULT 'sql',
                     channel TEXT NOT NULL DEFAULT 'source',
@@ -195,7 +202,8 @@ impl WorkbenchContextStore {
                     result_column_hidden TEXT NOT NULL DEFAULT '',
                     result_column_frozen TEXT NOT NULL DEFAULT '',
                     updated_at_ms INTEGER NOT NULL,
-                    result_saved_filter TEXT NOT NULL DEFAULT ''
+                    result_saved_filter TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (project_id, id)
                 )",
                 [],
             )
@@ -353,19 +361,26 @@ impl WorkbenchContextStore {
 
     /// 保存编辑器上下文
     ///
+    /// `project_id` 是**作用域**（`""` = 未打开项目）：主键 `(project_id, id)` 让同一个
+    /// 外部文件在两个项目里各存一行，互不覆盖。
+    ///
     /// 用 upsert 而不是 `INSERT OR REPLACE`：`OR REPLACE` 会先删整行再插，把
     /// **结果集六列（`result_*`）** 一起写成新栈默认值（`LEGACY_RESULT_PANE_HEIGHT` +
     /// 空串），等于旧写者存在那里的布局/列宽/筛选被一次保存抹掉。新栈本来就不参与
     /// 结果集那一层，这里只更新自己拥有的列，`result_*` 交给仍然是它们主人的代码路径。
-    pub fn save_editor_context(&self, context: &EditorContext) -> Result<(), CoreError> {
+    pub fn save_editor_context(
+        &self,
+        project_id: &str,
+        context: &EditorContext,
+    ) -> Result<(), CoreError> {
         self.with_connection(|conn| {
             conn.execute(
                 "INSERT INTO editor_contexts
-                 (id, connection_id, mode, channel, content, cursor_position, selection_start, selection_end,
+                 (project_id, id, connection_id, mode, channel, content, cursor_position, selection_start, selection_end,
                   toolbar, schema, tab_size, hard_tabs, result_height, result_column_order, result_column_widths,
                   result_column_hidden, result_column_frozen, updated_at_ms, result_saved_filter)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-                 ON CONFLICT(id) DO UPDATE SET
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+                 ON CONFLICT(project_id, id) DO UPDATE SET
                      connection_id   = excluded.connection_id,
                      mode            = excluded.mode,
                      channel         = excluded.channel,
@@ -379,6 +394,7 @@ impl WorkbenchContextStore {
                      hard_tabs       = excluded.hard_tabs,
                      updated_at_ms   = excluded.updated_at_ms",
                 params![
+                    project_id,
                     context.id,
                     context.connection_id,
                     context.mode,
@@ -409,21 +425,25 @@ impl WorkbenchContextStore {
         })
     }
 
-    /// 加载编辑器上下文
-    pub fn load_editor_context(&self, editor_id: &str) -> Result<Option<EditorContext>, CoreError> {
+    /// 加载编辑器上下文（按作用域）
+    pub fn load_editor_context(
+        &self,
+        project_id: &str,
+        editor_id: &str,
+    ) -> Result<Option<EditorContext>, CoreError> {
         self.with_connection(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, connection_id, mode, channel, content, cursor_position, selection_start, selection_end,
                         toolbar, schema, tab_size, hard_tabs, result_height, result_column_order, result_column_widths,
                         result_column_hidden, result_column_frozen, updated_at_ms, result_saved_filter
-                 FROM editor_contexts WHERE id = ?1"
+                 FROM editor_contexts WHERE project_id = ?1 AND id = ?2"
             ).map_err(|e| CoreError::storage(StorageError::Persistence {
                 store: "sqlite".to_string(),
                 operation: "prepare_load_editor_context".to_string(),
                 reason: e.to_string(),
             }))?;
 
-            let context = stmt.query_row(params![editor_id], |row| {
+            let context = stmt.query_row(params![project_id, editor_id], |row| {
                 Ok(EditorContext {
                     id: row.get(0)?,
                     connection_id: row.get(1)?,
@@ -455,18 +475,21 @@ impl WorkbenchContextStore {
         })
     }
 
-    /// 加载**最近更新**的一份编辑器上下文（启动恢复用）
+    /// 加载**最近更新**的一份编辑器上下文（启动恢复用，按作用域）
     ///
     /// 只取一条：1a 的恢复范围是“上次编辑的那份文档”（多文档恢复要等 layout 表配合）。
     /// 没有记录时返回 `None`。
-    pub fn load_latest_editor_context(&self) -> Result<Option<EditorContext>, CoreError> {
+    pub fn load_latest_editor_context(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<EditorContext>, CoreError> {
         self.with_connection(|conn| {
             let mut stmt = conn
                 .prepare(
                     "SELECT id, connection_id, mode, channel, content, cursor_position, selection_start, selection_end,
                             toolbar, schema, tab_size, hard_tabs, result_height, result_column_order, result_column_widths,
                             result_column_hidden, result_column_frozen, updated_at_ms, result_saved_filter
-                     FROM editor_contexts ORDER BY updated_at_ms DESC LIMIT 1",
+                     FROM editor_contexts WHERE project_id = ?1 ORDER BY updated_at_ms DESC LIMIT 1",
                 )
                 .map_err(|e| {
                     CoreError::storage(StorageError::Persistence {
@@ -477,7 +500,7 @@ impl WorkbenchContextStore {
                 })?;
 
             let context = stmt
-                .query_row([], |row| {
+                .query_row(params![project_id], |row| {
                     Ok(EditorContext {
                         id: row.get(0)?,
                         connection_id: row.get(1)?,
@@ -513,18 +536,21 @@ impl WorkbenchContextStore {
         })
     }
 
-    /// 加载**全部**编辑器上下文（启动多文档恢复用）
+    /// 加载**全部**编辑器上下文（启动多文档恢复用，按作用域）
     ///
     /// 按最近更新倒序返回，`LIMIT` 由调用方（workbench 恢复侧）决定是否需要上限；
     /// 未命名 / 空文档本就只存在内存、不落库，不会出现在这里。
-    pub fn load_all_editor_contexts(&self) -> Result<Vec<EditorContext>, CoreError> {
+    pub fn load_all_editor_contexts(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<EditorContext>, CoreError> {
         self.with_connection(|conn| {
             let mut stmt = conn
                 .prepare(
                     "SELECT id, connection_id, mode, channel, content, cursor_position, selection_start, selection_end,
                             toolbar, schema, tab_size, hard_tabs, result_height, result_column_order, result_column_widths,
                             result_column_hidden, result_column_frozen, updated_at_ms, result_saved_filter
-                     FROM editor_contexts ORDER BY updated_at_ms DESC",
+                     FROM editor_contexts WHERE project_id = ?1 ORDER BY updated_at_ms DESC",
                 )
                 .map_err(|e| {
                     CoreError::storage(StorageError::Persistence {
@@ -535,7 +561,7 @@ impl WorkbenchContextStore {
                 })?;
 
             let contexts = stmt
-                .query_map([], |row| {
+                .query_map(params![project_id], |row| {
                     Ok(EditorContext {
                         id: row.get(0)?,
                         connection_id: row.get(1)?,
@@ -612,6 +638,93 @@ impl WorkbenchContextStore {
     }
 }
 
+/// 会话表旧版（无 `project_id`）改名后的表名。
+///
+/// 保留一版而不是 DROP：迁移出问题时还能从这张表把用户开过的文档捞回来。
+/// 旧行不参与任何读取——按决定，旧会话等价丢弃。
+const LEGACY_EDITOR_CONTEXTS_TABLE: &str = "editor_contexts_legacy_v1";
+
+/// 把没有 `project_id` 的老 `editor_contexts` 整表让位（只做一次）。
+///
+/// SQLite 改不了主键，所以主键从 `id` 变成 `(project_id, id)` 只能新建表：
+/// 旧表改名保留，新表由后面的 `CREATE TABLE IF NOT EXISTS` 建出来。
+///
+/// 若上次迁移在“改名完成、建新表之前”中断，会留下一张同名遗留表——此时当前这张
+/// 旧表本就属于要丢弃的一批，直接删掉，避免 `RENAME` 撞名。
+fn migrate_editor_contexts_scope(conn: &Connection) -> Result<(), CoreError> {
+    if !table_present(conn, "editor_contexts")?
+        || column_present(conn, "editor_contexts", "project_id")?
+    {
+        return Ok(());
+    }
+
+    let operation = "migrate_editor_contexts_scope";
+    if table_present(conn, LEGACY_EDITOR_CONTEXTS_TABLE)? {
+        conn.execute("DROP TABLE editor_contexts", [])
+            .map_err(|e| {
+                CoreError::storage(StorageError::Persistence {
+                    store: "sqlite".to_string(),
+                    operation: operation.to_string(),
+                    reason: e.to_string(),
+                })
+            })?;
+    } else {
+        conn.execute(
+            &format!("ALTER TABLE editor_contexts RENAME TO {LEGACY_EDITOR_CONTEXTS_TABLE}"),
+            [],
+        )
+        .map_err(|e| {
+            CoreError::storage(StorageError::Persistence {
+                store: "sqlite".to_string(),
+                operation: operation.to_string(),
+                reason: e.to_string(),
+            })
+        })?;
+    }
+    Ok(())
+}
+
+/// 表是否存在（`sqlite_master` 精确匹配，不用 `LIKE`——表名里有下划线）。
+fn table_present(conn: &Connection, table: &str) -> Result<bool, CoreError> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(|e| {
+            CoreError::storage(StorageError::Persistence {
+                store: "sqlite".to_string(),
+                operation: format!("sqlite_master_{table}"),
+                reason: e.to_string(),
+            })
+        })?;
+    Ok(count > 0)
+}
+
+/// 某张表有没有这一列（`PRAGMA table_info`；表不存在时是空集 → `false`）。
+fn column_present(conn: &Connection, table: &str, column: &str) -> Result<bool, CoreError> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| {
+            CoreError::storage(StorageError::Persistence {
+                store: "sqlite".to_string(),
+                operation: format!("pragma_{table}"),
+                reason: e.to_string(),
+            })
+        })?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| {
+            CoreError::storage(StorageError::Persistence {
+                store: "sqlite".to_string(),
+                operation: format!("pragma_{table}_rows"),
+                reason: e.to_string(),
+            })
+        })?;
+    Ok(names.filter_map(Result::ok).any(|name| name == column))
+}
+
 /// 幂等补列：`CREATE TABLE IF NOT EXISTS` 不会给老表加字段，SQLite 也没有
 /// `ADD COLUMN IF NOT EXISTS`，所以先查 `PRAGMA table_info` 再决定。
 ///
@@ -622,27 +735,7 @@ fn ensure_column(
     column: &str,
     definition: &str,
 ) -> Result<(), CoreError> {
-    let present = {
-        let mut stmt = conn
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .map_err(|e| {
-                CoreError::storage(StorageError::Persistence {
-                    store: "sqlite".to_string(),
-                    operation: format!("pragma_{table}"),
-                    reason: e.to_string(),
-                })
-            })?;
-        let names = stmt
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(|e| {
-                CoreError::storage(StorageError::Persistence {
-                    store: "sqlite".to_string(),
-                    operation: format!("pragma_{table}_rows"),
-                    reason: e.to_string(),
-                })
-            })?;
-        names.filter_map(Result::ok).any(|name| name == column)
-    };
+    let present = column_present(conn, table, column)?;
 
     if !present {
         conn.execute(
@@ -727,17 +820,17 @@ mod tests {
 
         let mut accelerated = context("doc.sql", "sql");
         accelerated.channel = "accelerated".to_string();
-        store.save_editor_context(&accelerated).expect("save");
+        store.save_editor_context("p1", &accelerated).expect("save");
 
         let loaded = store
-            .load_editor_context("doc.sql")
+            .load_editor_context("p1", "doc.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(loaded.channel, "accelerated");
         assert_eq!(loaded.mode, "sql");
 
         let latest = store
-            .load_latest_editor_context()
+            .load_latest_editor_context("p1")
             .expect("load")
             .expect("有记录");
         assert_eq!(latest.channel, "accelerated", "最近一份走同一条列映射");
@@ -757,10 +850,10 @@ mod tests {
         saved.result_column_widths = "id=120".to_string();
         saved.result_column_hidden = "blob,name".to_string();
         saved.result_column_frozen = "id".to_string();
-        store.save_editor_context(&saved).expect("save");
+        store.save_editor_context("p1", &saved).expect("save");
 
         let loaded = store
-            .load_editor_context("doc.sql")
+            .load_editor_context("p1", "doc.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(loaded.result_column_hidden, "blob,name");
@@ -769,12 +862,12 @@ mod tests {
         assert_eq!(loaded.result_column_widths, "id=120");
 
         let latest = store
-            .load_latest_editor_context()
+            .load_latest_editor_context("p1")
             .expect("load")
             .expect("有记录");
         assert_eq!(latest.result_column_hidden, "blob,name");
 
-        let all = store.load_all_editor_contexts().expect("load all");
+        let all = store.load_all_editor_contexts("p1").expect("load all");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].result_column_frozen, "id");
 
@@ -792,10 +885,10 @@ mod tests {
         let mut saved = context("doc.sql", "sql");
         saved.result_column_hidden = "blob".to_string();
         saved.result_saved_filter = raw.to_string();
-        store.save_editor_context(&saved).expect("save");
+        store.save_editor_context("p1", &saved).expect("save");
 
         let loaded = store
-            .load_editor_context("doc.sql")
+            .load_editor_context("p1", "doc.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(loaded.result_saved_filter, raw, "JSON 串原样进原样出");
@@ -803,19 +896,19 @@ mod tests {
         assert_eq!(loaded.updated_at_ms, 1_700_000_000_000);
 
         let latest = store
-            .load_latest_editor_context()
+            .load_latest_editor_context("p1")
             .expect("load")
             .expect("有记录");
         assert_eq!(latest.result_saved_filter, raw);
-        let all = store.load_all_editor_contexts().expect("load all");
+        let all = store.load_all_editor_contexts("p1").expect("load all");
         assert_eq!(all[0].result_saved_filter, raw);
 
         // 没存过 → 空串（列 NOT NULL 的默认）
         store
-            .save_editor_context(&context("plain.sql", "sql"))
+            .save_editor_context("p1", &context("plain.sql", "sql"))
             .expect("save");
         let plain = store
-            .load_editor_context("plain.sql")
+            .load_editor_context("p1", "plain.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(plain.result_saved_filter, "");
@@ -829,10 +922,10 @@ mod tests {
         let store = open_store(&db);
 
         store
-            .save_editor_context(&context("doc.sql", "analysis"))
+            .save_editor_context("p1", &context("doc.sql", "analysis"))
             .expect("save");
         let loaded = store
-            .load_editor_context("doc.sql")
+            .load_editor_context("p1", "doc.sql")
             .expect("load")
             .expect("存在");
 
@@ -856,7 +949,7 @@ mod tests {
         let store = open_store(&db);
 
         store
-            .save_editor_context(&context("doc.sql", "sql"))
+            .save_editor_context("p1", &context("doc.sql", "sql"))
             .expect("seed");
         // 扮演旧写者：直接把结果集六列改成真实值（新栈不碰这些列）。
         {
@@ -877,11 +970,11 @@ mod tests {
 
         // 新栈保存：这六列在 `context()` 里全是默认形（18.0 / 空串）。
         store
-            .save_editor_context(&context("doc.sql", "analysis"))
+            .save_editor_context("p1", &context("doc.sql", "analysis"))
             .expect("save again");
 
         let loaded = store
-            .load_editor_context("doc.sql")
+            .load_editor_context("p1", "doc.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(loaded.mode, "analysis", "自己拥有的列照常更新");
@@ -901,19 +994,19 @@ mod tests {
         let store = open_store(&db);
 
         store
-            .save_editor_context(&context("doc.sql", "sql"))
+            .save_editor_context("p1", &context("doc.sql", "sql"))
             .expect("save");
         let mut updated = context("doc.sql", "text");
         updated.content = "select 2;".to_string();
-        store.save_editor_context(&updated).expect("save again");
+        store.save_editor_context("p1", &updated).expect("save again");
 
         let loaded = store
-            .load_editor_context("doc.sql")
+            .load_editor_context("p1", "doc.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(loaded.mode, "text");
         assert_eq!(loaded.content, "select 2;");
-        assert_eq!(store.load_editor_context("nope.sql").expect("load"), None);
+        assert_eq!(store.load_editor_context("p1", "nope.sql").expect("load"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -930,11 +1023,11 @@ mod tests {
         middle.updated_at_ms = 2_000;
         let mut oldest = context("c.sql", "analysis");
         oldest.updated_at_ms = 1_000;
-        store.save_editor_context(&oldest).expect("save old");
-        store.save_editor_context(&newest).expect("save new");
-        store.save_editor_context(&middle).expect("save mid");
+        store.save_editor_context("p1", &oldest).expect("save old");
+        store.save_editor_context("p1", &newest).expect("save new");
+        store.save_editor_context("p1", &middle).expect("save mid");
 
-        let all = store.load_all_editor_contexts().expect("load all");
+        let all = store.load_all_editor_contexts("p1").expect("load all");
         let ids: Vec<&str> = all.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -962,10 +1055,10 @@ mod tests {
         customized.schema = "analytics".to_string();
         customized.tab_size = 4;
         customized.hard_tabs = true;
-        store.save_editor_context(&customized).expect("save");
+        store.save_editor_context("p1", &customized).expect("save");
 
         let loaded = store
-            .load_editor_context("doc.sql")
+            .load_editor_context("p1", "doc.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(loaded.toolbar, customized.toolbar);
@@ -974,7 +1067,7 @@ mod tests {
         assert!(loaded.hard_tabs);
 
         let latest = store
-            .load_latest_editor_context()
+            .load_latest_editor_context("p1")
             .expect("load")
             .expect("有记录");
         assert_eq!(latest.toolbar, customized.toolbar, "最近一份走同一条列映射");
@@ -982,9 +1075,9 @@ mod tests {
 
         // 没设过的字段落库是默认值（空串 / 2 / false），不掺入旧值
         let plain = context("plain.sql", "text");
-        store.save_editor_context(&plain).expect("save");
+        store.save_editor_context("p1", &plain).expect("save");
         let loaded_plain = store
-            .load_editor_context("plain.sql")
+            .load_editor_context("p1", "plain.sql")
             .expect("load")
             .expect("存在");
         assert_eq!(loaded_plain.toolbar, "");
@@ -1000,7 +1093,7 @@ mod tests {
         let (dir, db) = temp_db("latest");
         let store = open_store(&db);
         assert!(
-            store.load_latest_editor_context().expect("load").is_none(),
+            store.load_latest_editor_context("p1").expect("load").is_none(),
             "空库没有可恢复的会话"
         );
 
@@ -1008,11 +1101,11 @@ mod tests {
         older.updated_at_ms = 1_000;
         let mut newer = context("newer.sql", "text");
         newer.updated_at_ms = 2_000;
-        store.save_editor_context(&older).expect("save older");
-        store.save_editor_context(&newer).expect("save newer");
+        store.save_editor_context("p1", &older).expect("save older");
+        store.save_editor_context("p1", &newer).expect("save newer");
 
         let latest = store
-            .load_latest_editor_context()
+            .load_latest_editor_context("p1")
             .expect("load")
             .expect("有记录");
         assert_eq!(latest.id, "newer.sql", "应当恢复最近更新的那份");
@@ -1020,10 +1113,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 【作用域收敛】没有 `project_id` 的老表整表让位：旧行不参与读取（等价丢弃），
+    /// 旧表改名保留一版；新表按 `(project_id, id)` 各记各的，重复打开幂等。
     #[test]
-    fn an_old_table_gets_the_mode_column_added() {
-        let (dir, db) = temp_db("upgrade");
-        // 先造一张“老库”的 editor_contexts（没有 mode 列）
+    fn an_old_scope_less_table_is_set_aside_and_its_rows_are_dropped() {
+        let (dir, db) = temp_db("scope_upgrade");
+        // 先造一张“老库”的 editor_contexts（没有 project_id，主键是 id）
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let pool = runtime.block_on(async {
             let pool = Arc::new(
@@ -1054,35 +1149,61 @@ mod tests {
         });
         drop(runtime);
 
-        // 打开 store 会补列（幂等）
         let store = WorkbenchContextStore::new(pool).expect("open store");
-        let loaded = store
-            .load_editor_context("legacy.sql")
-            .expect("load")
-            .expect("老行还在");
-        assert_eq!(loaded.mode, "sql", "补列后旧行取默认模式");
-        assert_eq!(
-            loaded.channel, "source",
-            "通道列同样补默认档：认不出就是源库"
-        );
-        assert_eq!(loaded.content, "select 9;");
-        // 【T2c-6】老库补列后默认值：空布局串 / 空 schema / 缩进 2 / 空格缩进
-        assert_eq!(
-            loaded.toolbar, "",
-            "旧行没有工具栏布局 → 空串（恢复用默认布局）"
-        );
-        assert_eq!(loaded.schema, "", "旧行没有 schema 绑定 → 空串（连接默认）");
-        assert_eq!(loaded.tab_size, 2, "旧行缩进宽度补默认 2");
-        assert!(!loaded.hard_tabs, "旧行缩进方式补默认空格");
 
-        // 再开一次也不该报错（幂等：列已存在）
-        let store_again = open_store(&db);
+        // 旧行读不到（按决定丢弃），但旧表还在，能回捞
         assert!(
-            store_again
-                .load_editor_context("legacy.sql")
+            store
+                .load_editor_context("p1", "legacy.sql")
                 .expect("load")
-                .is_some(),
-            "重复打开不会因补列冲突而失败"
+                .is_none(),
+            "旧行不带作用域，任何项目都读不到"
+        );
+        {
+            let raw = rusqlite::Connection::open(&db).expect("raw conn");
+            let kept: i64 = raw
+                .query_row(
+                    "SELECT COUNT(*) FROM editor_contexts_legacy_v1 WHERE id = 'legacy.sql'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("legacy 表还在");
+            assert_eq!(kept, 1, "旧表改名保留，不删用户数据");
+        }
+
+        // 新表按作用域各记各的：同一路径在两个项目各一行，互不覆盖
+        store
+            .save_editor_context("p1", &context("doc.sql", "sql"))
+            .expect("save p1");
+        store
+            .save_editor_context("p2", &context("doc.sql", "text"))
+            .expect("save p2");
+        assert_eq!(
+            store
+                .load_editor_context("p1", "doc.sql")
+                .expect("load")
+                .expect("p1 有")
+                .mode,
+            "sql"
+        );
+        assert_eq!(
+            store
+                .load_editor_context("p2", "doc.sql")
+                .expect("load")
+                .expect("p2 有")
+                .mode,
+            "text"
+        );
+
+        // 再开一次：不再改名、新数据还在（幂等）
+        let store_again = open_store(&db);
+        assert_eq!(
+            store_again
+                .load_all_editor_contexts("p2")
+                .expect("load all")
+                .len(),
+            1,
+            "重复打开不会把新表又让位一次"
         );
 
         let _ = std::fs::remove_dir_all(dir);
