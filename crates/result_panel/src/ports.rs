@@ -205,7 +205,7 @@ pub enum ResultRequest {
     /// 本仓委托有「至少留 1 列可见」底线，故会保留最后一列）
     ColumnsHideAll,
     /// 【筛选设置 · 列约束】工具条「重置」（`dialog_toolbar_reset`，`:318-325`）：
-    /// 本仓只重置列布局（显示全部 + 取消全部冻结）
+    /// 本仓重置列布局（显示全部 + 取消全部冻结 + 列序回数据序）
     ColumnsResetLayout,
     /// 【筛选设置 · 列约束】工具条移动四钮：作用在当前选中列
     /// （DBeaver `moveSelectedItems(false,false)` / `(false,true)` / `(true,true)` /

@@ -2473,9 +2473,10 @@ impl ResultPanel {
     /// 【筛选设置 · 列约束】工具条「重置」（DBeaver `dialog_toolbar_reset`，`:318-325`：
     /// `dataFilter.reset()` 后重置两页文本）。
     ///
-    /// 本仓只重置**列布局**这一支（显示全部 + 取消全部冻结），因为 where/order 的权威
-    /// 分别在筛选框与自定义排序输入里，且列序恢复默认序需要组件侧的列序接口（尚未接 UI，
-    /// 见 `result-panel.md §8.72`）。
+    /// 本仓只重置**列布局**（显示全部 + 取消全部冻结 + 列序回数据序），因为 where/order 的
+    /// 权威分别在筛选框与自定义排序输入里，由各自入口复位。列序复位走 delegate 的
+    /// `reset_column_layout → reset_display_order`（`grid/view_rows.rs:126/139`，单元测试
+    /// `grid/tests.rs::display_order_drives_the_view_column_mapping` 断言「重置后列序回数据序」）。
     pub fn reset_column_layout(&mut self, cx: &mut Context<Self>) {
         let grid = self.grid.clone();
         grid.update(cx, |state, cx| {
