@@ -67,11 +67,12 @@ const PROBE_FILE: &str = ".rds-write-probe";
 ///
 /// ⚠️ **新增顶层目录必须同步加到这里**：否则 `RDS_HOME` 恰好落在旧布局目录上时，
 /// 迁移会把新目录当旧数据搬走（历史坑：`data/` 被再搬一次成 `data/data/`）。
-pub(crate) const NEW_LAYOUT_DIRS: [&str; 8] = [
+pub(crate) const NEW_LAYOUT_DIRS: [&str; 9] = [
     "config",
     "data",
     "logs",
     "tmp",
+    "third_party",
     "extensions",
     "plugins",
     "plugin-data",
@@ -161,11 +162,18 @@ pub fn temp_dir() -> PathBuf {
     }
 }
 
-/// DuckDB 扩展目录：`<RDS_HOME>/extensions`。
+/// DuckDB 扩展目录：`<RDS_HOME>/third_party/duckdb`。
 ///
 /// ⚠️ 这是 **DuckDB 的 SQL 扩展**，与插件系统（M9）无关；插件用 [`plugins_dir`]。
+///
+/// 为什么不自己再按版本分一层：DuckDB 会在 `extension_directory` 之下**自动追加**
+/// `<版本>/<平台>/`（实测 v2.0.1 下落到 `v2.0.1/windows_amd64/`），我们再加一层就会变成
+/// `2.0.1/v2.0.1/windows_amd64/`。版本交给它管，我们只管"根在哪"。
+///
+/// 归到 `third_party/` 的理由：这些是**可下载重建的第三方二进制**，不是用户数据——
+/// 允许整目录删除/预置，也必须能一眼看出"这不是我们的东西"（`data/` 里的才是用户数据）。
 pub fn extensions_dir() -> PathBuf {
-    home().join("extensions")
+    home().join("third_party").join("duckdb")
 }
 
 // ==================== 随包只读资源（`assets/`）====================

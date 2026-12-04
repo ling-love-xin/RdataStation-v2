@@ -30,7 +30,11 @@ fn derived_dirs_share_one_root() {
     assert_eq!(config_dir(), root.join("config"));
     assert_eq!(data_dir(), root.join("data"));
     assert_eq!(log_dir(), root.join("logs"));
-    assert_eq!(extensions_dir(), root.join("extensions"));
+    assert_eq!(
+        extensions_dir(),
+        root.join("third_party").join("duckdb"),
+        "扩展是可重建的第三方产物，归在 third_party/duckdb（版本层由 DuckDB 自己追加）"
+    );
 }
 
 #[test]
@@ -112,7 +116,7 @@ fn validate_plugin_id_rejects_path_escapes() {
 /// 旧布局目录上时，迁移会把插件目录当旧数据搬走（历史坑：`data/` 被搬成 `data/data/`）。
 #[test]
 fn plugin_roots_are_registered_as_new_layout_dirs() {
-    for name in ["plugins", "plugin-data", "plugin-cache"] {
+    for name in ["plugins", "plugin-data", "plugin-cache", "third_party"] {
         assert!(
             crate::NEW_LAYOUT_DIRS.contains(&name),
             "{name} 未登记进 NEW_LAYOUT_DIRS：迁移会把它当旧数据"
