@@ -1,10 +1,14 @@
-// 责任: `HistoryPort` 的工作台实现——读写引擎的 SQL 历史（`engine::persistence::history_store`）。
+// 责任: `HistoryPort` 的工作台实现——读写 SQL 历史（`engine::persistence::sql_history_store`）。
 //
-// 口径（与旧 `editor::support::history` 同源）：
-//   - 数据只有一份：`sql_history.json`（`paths::data_dir()` 下，与连接/项目无关）；
-//   - `recent()` 把引擎记录**投影**成编辑器要的三件事（标题 / 原文 / 毫秒时间戳），
+// 口径（作用域收敛后）：
+//   - 历史按**执行器连接的归属**各记各的：`P_` 连接 → 项目库
+//     `{项目}/.RSmeta/project.db`；`G_` / `conn-` 连接 → 全局库 `global.db`（带 `project_id`
+//     记来源）。旧的 `sql_history.json` 单文件不再读写（旧数据按约定丢弃，不做迁移）；
+//   - 面板看到的是**当前项目视野**：项目库全部 + 全局库里本项目跑过的行，合并后按时间倒序
+//     统一分页（`ScopedHistory`），所以"我在这项目里跑过什么"不取决于当时挂的是哪条连接；
+//   - `recent()` 把记录**投影**成编辑器要的三件事（标题 / 原文 / 毫秒时间戳），
 //     标题用 `editor_runtime::history::title_of`——与"记一条"时的标题是同一份规则，不另写一套；
-//   - `page()` 服务于历史面板：条件 → `HistoryFilter` → `query_sql_history`，
+//   - `page()` 服务于历史面板：条件 → `HistoryFilter` → 合并视图查询，
 //     记录再经 `item_from` 投影成 `HistoryItem`（文案口径在 `editor_model::history`，这里不拼字符串）；
 //   - **时区相关的相对时间（"3 分钟前"）是本层算的**：model 层零依赖、拿不到本地时区，
 //     而这层已经有 `chrono`（属性面板也在用它）；
@@ -13,8 +17,8 @@
 // 已知缺口（写进模块头，不假装）：
 //   - `record()` 只带标题 / 原文 / 时间，**没有耗时与成败**；落库按 `0ms + 成功`，
 //     历史面板会显示"耗时 0 ms"。这是编辑器主动"记一条"的口径（旧实现同类调用也来自编辑动作）；
-//     执行路径要真实指标时必须由执行侧写 `save_sql_history`（那本来就是执行的写口），不走本方法；
-//   - 去重只在写入前按原文扫一遍最近的记录，**不删**旧记录（旧库没有按文本删除的公开接口）；
+//     执行路径要真实指标时由执行侧写（`SqlService::record_history`，那本来就是执行的写口）；
+//   - 去重只在写入前按原文扫一遍最近的记录，**不删**旧记录；
 //     同一段代码重复记录不会在列表里堆两条，但数据库里仍留着最早那条的统计。
 //
 // 测试：`with_hooks` 注入假读写；投影 `project()` / `item_from()` 是纯函数，单独断言。
@@ -29,6 +33,7 @@ use editor_model::history::{
     sources_text,
 };
 use engine::persistence::history_store::{self, SqlHistoryEntry, SqlHistoryRecord};
+use engine::persistence::sql_history_store::ScopedHistory;
 
 /// 读最近 N 条（返回空 = 读失败/没有历史，面板如实显示空）
 pub type RecentFn = Arc<dyn Fn(usize) -> Vec<HistoryEntry> + 'static>;
@@ -51,27 +56,30 @@ pub struct WorkbenchHistory {
 }
 
 impl WorkbenchHistory {
-    /// 生产装配：直接读写引擎历史
+    /// 生产装配：读写引擎历史（当前项目视野：项目库 + 全局库本项目行）
     ///
     /// 三个**写口**（记一条 / 删除 / 清空）成功后 `bump()` 版本号——历史面板靠它知道
     /// "别处写进来了新记录"；失败不 bump（没变化，重载只是白读盘）。
     pub fn engine() -> Self {
         Self {
             recent: Arc::new(|limit| {
-                history_store::get_sql_history(limit)
+                scope()
+                    .and_then(|history| history.recent(limit))
                     .map(|records| records.iter().map(project).collect())
                     .unwrap_or_default()
             }),
             record: Arc::new(|entry| {
-                let result = record_engine(entry);
+                let result = record_scoped(entry);
                 if result.is_ok() {
                     editor_model::history::bump();
                 }
                 result
             }),
-            page: Arc::new(page_engine),
+            page: Arc::new(page_scoped),
             remove: Arc::new(|id| {
-                let result = history_store::remove_sql_history(id)
+                let result = scope()
+                    .and_then(|history| history.remove(id))
+                    .map(|_| ())
                     .map_err(|error| ContractError::new(format!("删除失败：{error}")));
                 if result.is_ok() {
                     editor_model::history::bump();
@@ -79,7 +87,8 @@ impl WorkbenchHistory {
                 result
             }),
             clear: Arc::new(|| {
-                let result = history_store::clear_sql_history()
+                let result = scope()
+                    .and_then(|history| history.clear())
                     .map_err(|error| ContractError::new(format!("清空失败：{error}")));
                 if result.is_ok() {
                     editor_model::history::bump();
@@ -191,7 +200,7 @@ pub fn time_text(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
 }
 
 /// 真分页：条件原样交给存储（它已有 `with_db_type` / `with_driver_id` / 成败 / 关键词）
-fn page_engine(
+fn page_scoped(
     query: &HistoryQuery,
     limit: usize,
     offset: usize,
@@ -212,27 +221,39 @@ fn page_engine(
         Some(false) => filter = filter.failed_only(),
         None => {}
     }
-    history_store::query_sql_history(&filter, limit, offset)
+    scope()
+        .and_then(|history| history.query(&filter, limit, offset))
         .map(|records| records.iter().map(|record| item_from(record, now)).collect())
         .map_err(|error| ContractError::new(format!("读取历史失败：{error}")))
 }
 
-/// 真写入：同原文已存在就不重复记（扫最近的记录，不删旧条）
-fn record_engine(entry: &HistoryEntry) -> Result<(), ContractError> {
-    let existing = history_store::get_sql_history(200)
+/// 真写入：同原文已在视野里就不重复记（扫最近的记录，不删旧条）
+///
+/// 落点仍由连接归属决定（编辑器这条写口没有连接信息 → 记全局、来源是本项目）。
+fn record_scoped(entry: &HistoryEntry) -> Result<(), ContractError> {
+    let history =
+        scope().map_err(|error| ContractError::new(format!("打开历史库失败：{error}")))?;
+    let existing = history
+        .recent(200)
         .map_err(|error| ContractError::new(format!("读历史失败：{error}")))?;
     if existing.iter().any(|record| record.sql == entry.code) {
         return Ok(());
     }
-    history_store::save_sql_history(
-        &entry.code,
-        &SqlHistoryEntry {
-            success: true,
-            elapsed_ms: 0,
-            ..SqlHistoryEntry::default()
-        },
-    )
-    .map_err(|error| ContractError::new(format!("写历史失败：{error}")))
+    history
+        .record(
+            &entry.code,
+            &SqlHistoryEntry {
+                success: true,
+                elapsed_ms: 0,
+                ..SqlHistoryEntry::default()
+            },
+        )
+        .map_err(|error| ContractError::new(format!("写历史失败：{error}")))
+}
+
+/// 当前项目视野的历史视图（每次调用按进程级"当前项目"重新解析，切项目后自然换库）
+fn scope() -> Result<ScopedHistory, shared::error::CoreError> {
+    ScopedHistory::open_current()
 }
 
 #[cfg(test)]

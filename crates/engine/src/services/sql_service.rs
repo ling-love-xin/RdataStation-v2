@@ -527,8 +527,19 @@ impl SqlService {
             sources: None,
             driver_id,
         };
-        if let Err(e) = history_store::save_sql_history(sql, &entry) {
-            tracing::error!(error = %e, "Failed to save SQL history");
+        // 落库是同步 rusqlite（历史模块明确"不在 tokio 运行时上调用"），挪到阻塞线程池；
+        // 归属（项目库 / 全局库）由连接 ID 前缀决定，由 `ScopedHistory` 内部路由。
+        let sql = sql.to_string();
+        let entry = entry.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            crate::persistence::sql_history_store::ScopedHistory::open_current()
+                .and_then(|history| history.record(&sql, &entry))
+        })
+        .await;
+        match saved {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(error = %e, "Failed to save SQL history"),
+            Err(join) => tracing::error!(error = %join, "SQL history writer panicked"),
         }
     }
 
@@ -1273,51 +1284,36 @@ impl SqlService {
             .map(|info| info.db_type)
     }
 
-    /// 获取 SQL 执行历史
+    /// 获取 SQL 执行历史（当前项目视野：项目库 + 全局库里本项目跑过的行）
     pub fn get_sql_history(
         &self,
         limit: usize,
     ) -> Result<Vec<history_store::SqlHistoryRecord>, CoreError> {
-        history_store::get_sql_history(limit).map_err(|e| {
-            CoreError::storage(shared::error::StorageError::read(
-                "sql_history",
-                e.to_string(),
-            ))
-        })
+        crate::persistence::sql_history_store::ScopedHistory::open_current()
+            .and_then(|history| history.recent(limit))
     }
 
-    /// 搜索 SQL 历史
+    /// 搜索 SQL 历史（关键词口径见 `HistoryFilter::keyword`）
     pub fn search_sql_history(
         &self,
         keyword: &str,
         limit: usize,
     ) -> Result<Vec<history_store::SqlHistoryRecord>, CoreError> {
-        history_store::search_sql_history(keyword, limit).map_err(|e| {
-            CoreError::storage(shared::error::StorageError::read(
-                "sql_history",
-                e.to_string(),
-            ))
-        })
+        let filter = history_store::HistoryFilter::new().with_keyword(keyword.to_string());
+        crate::persistence::sql_history_store::ScopedHistory::open_current()
+            .and_then(|history| history.query(&filter, limit, 0))
     }
 
-    /// 清空 SQL 历史
+    /// 清空 SQL 历史（只清本项目视野，别的项目的历史不动）
     pub fn clear_sql_history(&self) -> Result<(), CoreError> {
-        history_store::clear_sql_history().map_err(|e| {
-            CoreError::storage(shared::error::StorageError::write(
-                "sql_history",
-                e.to_string(),
-            ))
-        })
+        crate::persistence::sql_history_store::ScopedHistory::open_current()
+            .and_then(|history| history.clear())
     }
 
     /// 删除单条 SQL 历史
     pub fn remove_sql_history(&self, id: &str) -> Result<(), CoreError> {
-        history_store::remove_sql_history(id).map_err(|e| {
-            CoreError::storage(shared::error::StorageError::write(
-                "sql_history",
-                e.to_string(),
-            ))
-        })
+        crate::persistence::sql_history_store::ScopedHistory::open_current()
+            .and_then(|history| history.remove(id).map(|_| ()))
     }
 
     /// 注册外部数据库连接
@@ -2471,33 +2467,9 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[tokio::test]
-    async fn test_get_sql_history() {
-        let service = new_service();
-        let result = service.get_sql_history(10);
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_search_sql_history() {
-        let service = new_service();
-        let result = service.search_sql_history("test", 10);
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_clear_sql_history() {
-        let service = new_service();
-        let result = service.clear_sql_history();
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_remove_sql_history_nonexistent() {
-        let service = new_service();
-        let result = service.remove_sql_history("nonexistent");
-        assert!(result.is_ok());
-    }
+    // SQL 历史的读写已下沉到 `rds-store::persistence::sql_history_store`
+    // （作用域/路由/合并视图都在那儿测）。这里原有一组"调用返回 Ok"的冒烟测试会读写
+    // 真实的 global.db，已随 JSON 载体一起删除。
 
     #[tokio::test]
     async fn test_begin_transaction_no_connection() {
