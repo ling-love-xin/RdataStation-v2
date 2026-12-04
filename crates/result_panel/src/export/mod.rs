@@ -43,11 +43,13 @@
 //! - [`encode`]：各档文本编码（CSV / JSON / INSERT / SQL Updates / WHERE）与值字面量启发式；
 //! - [`table_name`]：默认表名 / 默认文件名（词法级 `FROM` 解析）。
 
+mod dialog;
 mod encode;
 mod formats;
 mod options;
 mod table_name;
 
+pub use dialog::{DIALOG_FORMATS, ExportDialog, ExportDialogError, PathKind, format_keyword};
 pub(crate) use encode::{
     cell_literal, is_null_cell, quote_ident, row_to_insert, row_to_json, value_to_json,
 };
