@@ -147,6 +147,37 @@ impl ResultSpill {
         &self.table
     }
 
+    /// **从驱动交付的 Arrow 批直接建表灌数**（K5a：取数即落表，不经过 `Vec<Vec<CellValue>>`）。
+    ///
+    /// 与 [`Self::create`] + 逐批 `append_row_cells` 的差别是**中间态**：那条路要求调用方先把
+    /// 整份结果物化成行（`Vec<Vec<CellValue>>` → JSON → 表），峰值 = 批 + 行 + 表 三份；
+    /// 这条把 Arrow 批原样交给 DuckDB 的 Appender，峰值 = 批 + 表 两份，且类型由驱动直报
+    /// （`types` 走 [`create_temp_table_from_batches_typed`]，不照 Arrow 猜）。
+    ///
+    /// 回收责任同 [`Self::create`]：结果集被替换 / 丢弃时 [`Self::drop_table`]。
+    ///
+    /// [`create_temp_table_from_batches_typed`]: DuckDbService::create_temp_table_from_batches_typed
+    pub fn create_from_batches(
+        columns: &[String],
+        types: &[String],
+        batches: &[shared::models::ArrowBatch],
+        owner: &str,
+    ) -> Result<Self, CoreError> {
+        let duckdb = DuckDbService::get_or_create_duckdb()?;
+        let mut conn = duckdb
+            .lock()
+            .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+        let table = DuckDbService::create_temp_table_from_batches_typed(
+            &mut conn, batches, columns, types, owner,
+        )?;
+        let target = crate::duckdb::temp_table::qualified(&table);
+        Ok(Self {
+            table,
+            target,
+            columns: columns.to_vec(),
+        })
+    }
+
     /// 追加一批行（空批直接返回，不打断流）
     pub fn append(&self, rows: &[Vec<serde_json::Value>]) -> Result<(), CoreError> {
         if rows.is_empty() {

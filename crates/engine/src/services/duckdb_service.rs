@@ -231,6 +231,27 @@ impl DuckDbService {
         batches: &[ArrowBatch],
         owner: &str,
     ) -> Result<String, CoreError> {
+        Self::create_temp_table_from_batches_typed(conn, batches, &[], &[], owner)
+    }
+
+    /// 同 [`Self::create_temp_table_from_batches`]，但**列名与列类型以驱动直报的话为准**。
+    ///
+    /// 为什么要有这一条（K5a）：Arrow 是驱动自转的有损中间态——`VARBINARY` 与 `VARCHAR` 在
+    /// Arrow 侧都是 `Utf8`，`numeric(38,10)` 与 `text` 也都是 `Utf8`。建表若照 Arrow 的类型走，
+    /// 落表那一刻类型就丢了一遍（取数侧 K5b 刚纠正回来，落表侧不能又丢）。
+    ///
+    /// 三条口径：
+    /// - `columns` / `types` 空、或长度对不上批的列数 → **整份**退回 Arrow 推断（不逐列猜）；
+    /// - 类型名经 [`duckdb_decl`](crate::duckdb::temp_table::duckdb_decl) 翻译（只准变宽，不准变窄）；
+    /// - 声明类型与 Appender 写入的 Arrow 值之间由 DuckDB 做一次显式 cast：`VARCHAR` 值写进
+    ///   `DECIMAL(p,s)` 列会当场解析，解析不了整条失败，不静默落成文本。
+    pub fn create_temp_table_from_batches_typed(
+        conn: &mut duckdb::Connection,
+        batches: &[ArrowBatch],
+        columns: &[String],
+        types: &[String],
+        owner: &str,
+    ) -> Result<String, CoreError> {
         let raw_schema = batches
             .first()
             .map(|batch| batch.schema())
@@ -274,14 +295,30 @@ impl DuckDbService {
             }
         }
 
+        // 列名与列类型：驱动直报的优先（长度与批的列数对上才用），否则退 Arrow（K5a）
+        let declared = columns.len() == schema.fields().len() && types.len() == columns.len();
         let col_defs: Vec<String> = schema
             .fields()
             .iter()
-            .map(|field| {
-                let (ty, _) = map_arrow_type(field.data_type()).map_err(|reason| {
-                    general_error(format!("列 {} 的类型没法直灌：{reason}", field.name()))
-                })?;
-                Ok(format!("{} {}", quote_ident(field.name()), ty))
+            .enumerate()
+            .map(|(index, field)| {
+                let name = declared
+                    .then(|| columns[index].trim())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| field.name().as_str());
+                let declared_type = declared
+                    .then(|| types[index].trim())
+                    .filter(|ty| !ty.is_empty());
+                let ty = match declared_type {
+                    Some(ty) => crate::duckdb::temp_table::duckdb_decl(ty),
+                    None => {
+                        let (ty, _) = map_arrow_type(field.data_type()).map_err(|reason| {
+                            general_error(format!("列 {} 的类型没法直灌：{reason}", field.name()))
+                        })?;
+                        ty
+                    }
+                };
+                Ok(format!("{} {}", quote_ident(name), ty))
             })
             .collect::<Result<Vec<_>, CoreError>>()?;
         for (column, note) in &downgrades {

@@ -268,6 +268,16 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 
 **当前缺口（#10）**：`try_spill` 是在 `entry_of` 末尾调的（`entry.rs:821-843`）——**数据已经全部取进内存了才搬**。这意味着 96 MiB 阈值只在"峰值之后"生效，峰值仍然是全量。必须前移成"取数中累计字节超阈值就切档，后续页直接写表"。
 
+**K5a 已落地（2026-12-04）——先把"落表这一跳"修成不失真、不攒行**：
+
+| 层 | 落点 | 口径 |
+|---|---|---|
+| 建表 + 灌数 | `DuckDbService::create_temp_table_from_batches_typed(conn, batches, columns, types, owner)`（`duckdb_service.rs`） | 列名 / 列类型取驱动直报（`types` 走 `duckdb_decl` 翻译）；`types` 为空或长度对不上批的列数 → **整份**退回 Arrow 推断，不逐列猜；灌数走 `Appender::append_record_batch`，不经 JSON、不经 `Vec<Vec<CellValue>>` |
+| 结果集原语 | `ResultSpill::create_from_batches(columns, types, batches, owner)`（`analysis/result_set.rs`） | 建表即登记 `tmp_q_`，回收仍走 `drop_table` / TTL / 按来源清理 |
+| 验收 | `crates/engine/tests/spill_from_arrow_batches.rs`（3 项） | Arrow 侧 `Utf8` + 驱动说 `numeric(10,2)`/`bytea` → 表里就是 `DECIMAL(10,2)`/`BLOB`；列名换成驱动报的名字；类型清单长度不对 → 整份退 Arrow；落表登记进清理面 |
+
+**剩下的 K5 本体（未做）**：阈值判定前移（取数循环里累计字节超 96 MiB 即切档，后续页直接写表）+ 让回执能表达"数据在表里、行数照报"（`ExecMeta.spill` + `TableData.reported_rows`）。K5a 只把这一跳的原语备齐，**接线未做**，所以当前行为零变化。
+
 **与"解耦"的区别**：解耦说的是"结果集不持有连接和会话"；驻留形态说的是"数据放在哪儿"。两件事，都在 §3，但不要混。
 
 其它约束：
@@ -330,7 +340,8 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | **K2** ✅ | 拔游标：删 `cursor_session` 优先 + `fetch_via_cursor` + PG 实现；能力表 `server_cursor=false` | `fetch_exec.rs:383`、`postgres_native.rs`、`fetch.rs:162` | PG 首屏 `scanned≈500`，耗时与 200 行档同量级 |
 | **K3** ✅ | 窗口 SQL：顶层 ORDER BY 提到**外层**（与 LIMIT 同一句），不留在会被优化的内层；**原句自带顶层 LIMIT 时拒绝套窗口**（整取 + 客户端切行）；外提后列名不解析（`ORDER BY` 引用非输出列）→ 回落客户端跳行。拼装下沉到 `rds_sql::rewrite_as_window` | `sql_service.rs` `window_segment`、`rds-sql/src/filter.rs` | 单测：内层 `SELECT` 里没有 ORDER BY；用户 `LIMIT 10` 不被窗口放大 |
 | **K4** ✅ | 事务内取数走窗口 SQL：`tx.query(window_sql(...))`，`after_row` 作 OFFSET，自造 `Applied` 让界面知道还能不能翻；行锁语句不套窗口 | `sql_service.rs` 事务分支 | 事务内首屏 500 行、可续页、顺序正确 |
-| **K5** | 大结果通路：取数中按阈值切档，切档时边取边写表（不攒内存） | `entry.rs:821-843`、`fetch_exec.rs`、`duckdb_service.rs` | 取 1,000 万行，峰值内存 < 128 MiB |
+| **K5a** ✅ | Arrow 批直接落表（不攒行、不失真）：`create_temp_table_from_batches_typed` 按驱动直报建表 + `ResultSpill::create_from_batches` | `duckdb_service.rs`、`analysis/result_set.rs`、`engine/tests/spill_from_arrow_batches.rs` | `numeric(10,2)`/`bytea` 落成 `DECIMAL(10,2)`/`BLOB`；类型清单长度不符整份退 Arrow；落表登记进 `tmp_q_` 清理面 |
+| **K5** | 取数中按阈值切档：`try_spill` 前移到取数循环，后续页直接写表；回执增 `ExecMeta.spill` + `TableData.reported_rows` 表达"数据在表里、行数照报" | `entry.rs:821-843`、`fetch_exec.rs`、`editor_ports/sql.rs`、`editor/model/result.rs`、`editor_result.rs` | 取 1,000 万行，峰值内存 < 128 MiB |
 | **K5b** ✅ | 类型元数据改为驱动直报：`Page.column_types` → `QueryResult.column_types`，不再从 Arrow 反推；落表 DDL 加"驱动原话 → DuckDB"翻译层，裸十进制按值定标 | `driver/src/fetch.rs`、四库 `execute_paged`/`query`、`shared/models.rs`、`engine/duckdb/temp_table/types.rs`、`result_panel/store/source.rs` | 四库真机类型矩阵全绿；`SELECT SUM(金额)` 在落表后直接可算；50 位整数落文本不截断 |
 | **K6** | 下线本地重排：分组页/主网格排序筛选全部改下发 SQL + offset 归零 | `lifecycle.rs:808-842`、`events.rs:1322-1340`、`grid/*` | 分组页排序后行数与源库一致；无"本地排序"残留调用 |
 | **K7** ✅ | 深翻闸门（`after_row ≥ 10,000` 即停并指路）+ 状态栏口径改正（`Stable` 不再谎称跨页稳定） | `sql_service.rs`、`app/src/editor_result_view.rs` | 翻到第 21 页停并给提示；状态栏显示已取/是否还有更多 |
