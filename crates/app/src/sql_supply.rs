@@ -22,6 +22,8 @@ use gpui_kit::{App, Entity, SharedString, Task, Window};
 use lsp_types::{CodeAction, CodeActionKind, Hover, HoverContents, MarkupContent, MarkupKind};
 use rds_sql::SqlDialect;
 
+use crate::sql_completion::{CatalogSource, SqlCompletionProvider};
+
 /// 供给层在 code action 列表里的身份（换方言时按它替换，不重复登记）
 const PROVIDER_ID: &str = "rds-sql";
 
@@ -104,17 +106,27 @@ impl CodeActionProvider for SqlSupply {
 /// 把供给层装到文档内核上（`None` = 非 SQL 文档 → 只清不装）
 ///
 /// 重复调用是幂等的：先摘掉同名 provider 再装，方言切换与语言切换都走这一个入口，
-/// 不会在列表里叠出第二份。
-pub fn install_sql_supply(view: &Entity<EditorView>, dialect: Option<&SqlDialect>, cx: &mut App) {
+/// 不会在列表里叠出第二份。`catalogs` 是补全的候选目录来源——宿主没给（无绑定连接的
+/// 实现方）就只装悬停与动作、补全弹层不弹：**如实降级，不假装有元数据**。
+pub fn install_sql_supply(
+    view: &Entity<EditorView>,
+    dialect: Option<&SqlDialect>,
+    catalogs: Option<CatalogSource>,
+    cx: &mut App,
+) {
     let state = view.read(cx).editor_state(cx);
     state.update(cx, |state, _| {
         let lsp = state.lsp_mut();
+        lsp.completion_provider = None;
         lsp.hover_provider = None;
         lsp.code_action_providers
             .retain(|provider| provider.id().as_ref() != PROVIDER_ID);
         let Some(dialect) = dialect else {
             return;
         };
+        if let Some(catalogs) = catalogs {
+            lsp.completion_provider = Some(Rc::new(SqlCompletionProvider::new(catalogs)));
+        }
         lsp.hover_provider = Some(Rc::new(SqlSupply { dialect: *dialect }));
         lsp.code_action_providers
             .push(Rc::new(SqlSupply { dialect: *dialect }));

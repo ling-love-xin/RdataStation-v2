@@ -615,14 +615,19 @@ impl AppEditorGateway {
                     && let Some(choice) = entry.open_dialect(&document) {
                         // 供给层跟语言一起换：切回 sql 要按新方言重建 provider
                         let supply = rds_sql::SqlDialect::from_name(&choice.slug);
-                        install_sql_supply(&view, supply.as_ref(), cx);
+                        install_sql_supply(
+                            &view,
+                            supply.as_ref(),
+                            Some(completion_source(weak_entry.clone(), &document)),
+                            cx,
+                        );
                         view.update(cx, |view, view_cx| {
                             view.set_dialect(choice, view_cx);
                         });
                     }
             } else {
                 // 切走 sql：provider 卸掉，内核不再对任何标识符弹「来源」
-                install_sql_supply(&view, None, cx);
+                install_sql_supply(&view, None, None, cx);
                 view.update(cx, |view, view_cx| view.clear_dialect(view_cx));
             }
             // 规格是同一份权威：视图已经切了渲染，适配器这边的规格必须同步，
@@ -672,6 +677,8 @@ impl AppEditorGateway {
         let adapter = Rc::clone(&self.adapter);
         let meta = self.meta.clone();
         let document = id.clone();
+        // 补全目录来源要拿 `Entry`（绑定连接 + 目录缓存），弱引用避免与网关成环
+        let weak_entry = Rc::downgrade(&self.entry);
         let sub = cx.subscribe(view, move |view, event: &EditorViewEvent, cx| {
             let EditorViewEvent::DialectChanged {
                 document: changed,
@@ -685,7 +692,12 @@ impl AppEditorGateway {
             }
             // 供给层随方言换一份（方言存在 provider 自己身上，正文变了不用重建）
             let supply = rds_sql::SqlDialect::from_name(dialect);
-            install_sql_supply(&view, supply.as_ref(), cx);
+            install_sql_supply(
+                &view,
+                supply.as_ref(),
+                Some(completion_source(weak_entry.clone(), &document)),
+                cx,
+            );
             let Some(meta) = meta.clone() else {
                 return;
             };
@@ -1326,7 +1338,12 @@ impl AppEditorGateway {
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
         // 语义供给层装到内核上：悬停来源 / 谓词下推动作从此有真消费点（A 组 P1）
-        install_sql_supply(&entity, supply.as_ref(), cx);
+        install_sql_supply(
+            &entity,
+            supply.as_ref(),
+            Some(completion_source(Rc::downgrade(&self.entry), id)),
+            cx,
+        );
         // 语言落盘订阅随面板一起建：视图换语言 → 适配器规格 + 便携层 `DocMeta.language`
         self.subscribe_language(id, &entity, cx);
         // 模式订阅同一时机：视图切模式 → 适配器规格 + 执行绑定（解绑 / 指纹重连）
@@ -2131,6 +2148,15 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// 补全的候选目录来源（每次请求现取：绑定连接 → 目录快照）
+///
+/// 传弱引用而不是 `Rc<Entry>`：provider 挂在文档内核上，内核的寿命可以长过网关装配点，
+/// 强引用会把 `Entry ← 网关 ← store` 那条环补回来（`Entry::store` 已为此用弱引用）。
+fn completion_source(entry: Weak<Entry>, id: &DocumentId) -> crate::sql_completion::CatalogSource {
+    let document = id.clone();
+    Rc::new(move || entry.upgrade()?.completion_catalog(&document))
+}
+
 /// 会话归属比较用路径：统一 `/`、统一小写、去掉 Windows 扩展前缀。
 ///
 /// 会话行里的 id 有 `d:/...` 也有 `//?/d:/...` 两种形态（同一文件），
@@ -2215,6 +2241,19 @@ impl Entry {
                 (None, generation, driver)
             }
         }
+    }
+
+    /// 补全候选目录：绑定连接的目录快照（与诊断同一份 `CatalogCache`）
+    ///
+    /// 每次按键问一次，必须**同步 + 内存**：`catalog_snapshot` 只读缓存；缓存过期时它就
+    /// 地从元数据端口装一份（端口本身是内存快照，不连库）。未绑定连接 → `None`
+    /// （补全只给关键字与函数——如实，不假装有元数据）。
+    fn completion_catalog(&self, id: &DocumentId) -> Option<Catalog> {
+        let conn = {
+            let adapter = self.adapter.borrow();
+            bound_connection(adapter.binding(id)?)?.to_string()
+        };
+        self.catalog_snapshot(Some(&conn), now_ms()).0
     }
 
     /// 命令出口：`run.*` 三条命令的唯一落点
