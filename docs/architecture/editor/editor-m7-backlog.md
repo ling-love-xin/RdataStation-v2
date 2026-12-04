@@ -377,6 +377,13 @@
 2. **落点判据**：门禁 ② 的 `$allowedDeps` 里 `rds-editor-runtime` 只许 `editor_model + tokio`，用不了 `framing`/`client`/`caps`，因此运行时必须在 `rds-editor-services` 内新开模块（`lsp/mod.rs` 旧注释写「在 runtime（M3）」与白名单不符，已在头注释中更正）。
 3. **契约侧**：trait 缺 `rename`、缺 `didChange` 增量（现在是 `did_change_params` 整篇替换）、缺 `codeAction`；`ExecMeta` 类错误点位与本项无关。
 4. **7-4 inlay hint**：需先改 `vendor/gpui-base`（内核无此原语），再谈服务端下发。
+   - 2026-12-04 在 0.10.0 上复核（用户裁决：**挂起 inlay，先做分析模式执行**）：`vendor/gpui-base/src/input/editor` 下
+     `rg -e InlayHint -e inlay_hint` 仍 0 命中；内核唯一的虚文本通道是**光标处 ghost 文本**
+     （`lsp/completions.rs:177 CompletionProvider::inline_completion` → `base/element.rs:2048 layout_inline_completion`，
+     画在光标行、光标之后、`muted_foreground` 50% 透明），任意位置常驻提示没有现成通道；
+     自建 overlay 需在 `crates/editor/ui/src/body/mod.rs:1026` 的 `render`（只有 `Editor::new(&self.state)`）旁
+     自己做 offset→像素、滚动与折行同步，而内核不暴露 offset→bounds（`rope_ext.rs:194` 只有反向的 `position_to_offset`）。
+     要真 inlay 仍是「先 patch vendor 暴露 `display_map` 的 `InlineFragment` 插入点」这条路，单独立项。
 
 ## 12 旧栈 → 新栈能力迁移台账（工具栏）：差异从何而来
 
