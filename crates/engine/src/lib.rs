@@ -85,7 +85,7 @@ pub use services::connection_probe::{test_connection, test_connection_result};
 // 重新导出 DuckDB 分析引擎模块
 pub use duckdb::{
     DataFormat, DuckDBExecutor, DuckDBManager, DuckDBResult, ExplainAnalyzer, ExportConfig,
-    FTSManager, ImportConfig, ImportExportManager, PlanNode, PlanNodeType, PluginConnection,
+    FTSManager, ImportConfig, ImportExportManager, PlanNode, PluginConnection,
     PluginManager, PluginPermissionLevel, SourceScanFacts, TempTableConfig, TempTableManager,
     TempTableSource, file_reader_function, is_federated_operator,
 };

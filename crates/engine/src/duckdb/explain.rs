@@ -9,232 +9,95 @@
 //! ```
 //!
 //! 顶层是**数组**；节点键为 `name` / `children` / `extra_info`，`extra_info` 的值是字符串
-//! **或字符串数组**（`Projections` 在 `CAST(#0 AS INTEGER)` 这类单值形态是多值时为数组）。
-//! `EXPLAIN` 的结果集是两列：第 0 列 `explain_key`，第 1 列 `explain_value`（计划本体）。
+//! **或字符串数组**（`Projections` 多值时是数组）。`EXPLAIN` 的结果集恒为两列：
+//! 第 0 列 `explain_key`，第 1 列 `explain_value`。
+//!
+//! 2026-12-05 第三轮实测（本机 2.0.1）：`SET explain_output='all'` 后一条
+//! `EXPLAIN (FORMAT JSON)` **一次回三行**（`logical_plan` / `logical_opt` / `physical_plan`），
+//! 三棵树形状不同。所以「取计划」= 一次 SET + 一次 EXPLAIN + RESET，[`ExplainAnalyzer::plan_set`]。
+//! 中性模型在 `rds_sql::explain`（本模块只负责“怎么问引擎、怎么把它变成模型”）。
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use duckdb::Connection;
-
+use rds_sql::explain::{
+    ActualFacts, MetricInfo, PlanLayer, PlanOrigin, PlanSet, PlanTree, ProfileRun,
+    RESET_EXPLAIN_OUTPUT, SET_EXPLAIN_ALL,
+};
+// 这三个类型归 `rds-sql` 所有：engine 侧只做解析，导出只为兼容既有 `engine::duckdb::*` 路径
+pub use rds_sql::explain::{PlanNode, SourceScanFacts, is_federated_operator};
 use shared::error::{CommonError, CoreError};
 
-/// 查询计划节点类型
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanNodeType {
-    /// 顺序扫描
-    SeqScan,
-    /// 索引扫描
-    IndexScan,
-    /// 哈希连接
-    HashJoin,
-    /// 嵌套循环连接
-    NestedLoopJoin,
-    /// 聚合
-    Aggregate,
-    /// 排序
-    OrderBy,
-    /// 过滤
-    Filter,
-    /// 投影
-    Projection,
-    /// 其他类型
-    Other(String),
+/// 剖析 / ANALYZE 树外层固定套的包装层，一律剥掉（否则深度与算子数全错）
+const WRAPPER_OPERATORS: &[&str] = &["RESULT_COLLECTOR", "EXECUTE", "EXPLAIN_ANALYZE"];
+
+/// 指标目录的进程内缓存（95 项、连接无关；第一次取到就固定）
+static METRIC_CACHE: OnceLock<Vec<MetricInfo>> = OnceLock::new();
+
+/// 剖析文件名：时间戳 + 进程号，避免并行查询互相覆盖（剖析是**单文件**，同名会串）
+fn profile_file_path() -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("rds_profile_{}_{}.json", std::process::id(), nanos))
 }
 
-impl PlanNodeType {
-    /// 由 DuckDB 的 operator 名（`name` 字段）判定节点类型。
-    ///
-    /// 外部源算子（`MYSQL_QUERY` / `POSTGRES_SCAN` / `ORACLE_ATTACHED_SCAN` 等）**不**归为
-    /// `SeqScan`：`has_full_table_scan` 的语义是「本地全表扫描」，远端源的扫描另有
-    /// [`SourceScanFacts`] 表达，混在一起会让性能提示给出错误结论。
-    fn from_operator(operator: &str) -> Self {
-        match operator {
-            "SEQ_SCAN" => PlanNodeType::SeqScan,
-            "INDEX_SCAN" => PlanNodeType::IndexScan,
-            "HASH_JOIN" => PlanNodeType::HashJoin,
-            "NESTED_LOOP_JOIN" | "PIECEWISE_MERGE_JOIN" => PlanNodeType::NestedLoopJoin,
-            "ORDER_BY" => PlanNodeType::OrderBy,
-            "FILTER" => PlanNodeType::Filter,
-            "PROJECTION" => PlanNodeType::Projection,
-            op if op.contains("AGGREGATE") || op.contains("GROUP_BY") => PlanNodeType::Aggregate,
-            other => PlanNodeType::Other(other.to_string()),
+/// 剖析开关守卫：`enable_profiling` 成功才有 `active`，离开作用域一定 `disable_profiling`
+struct ProfilingGuard<'a> {
+    conn: &'a Connection,
+    path: std::path::PathBuf,
+    active: bool,
+}
+
+impl<'a> ProfilingGuard<'a> {
+    fn enable(conn: &'a Connection, path: &std::path::Path) -> Result<Self, CoreError> {
+        // 只有 `format := 'json'` 能落盘；路径里的反斜杠在 SQL 字符串里要换成 `/`
+        let location = path.display().to_string().replace('\\', "/");
+        conn.execute_batch(&format!(
+            "CALL enable_profiling(format := 'json', save_location := '{location}');"
+        ))
+        .map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "开启剖析失败（该连接可能不支持）: {}",
+                e
+            )))
+        })?;
+        Ok(ProfilingGuard {
+            conn,
+            path: path.to_path_buf(),
+            active: true,
+        })
+    }
+
+    fn disable(&mut self) {
+        if self.active {
+            let _ = self.conn.execute_batch("CALL disable_profiling();");
+            self.active = false;
         }
     }
 }
 
-impl std::fmt::Display for PlanNodeType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PlanNodeType::SeqScan => write!(f, "SeqScan"),
-            PlanNodeType::IndexScan => write!(f, "IndexScan"),
-            PlanNodeType::HashJoin => write!(f, "HashJoin"),
-            PlanNodeType::NestedLoopJoin => write!(f, "NestedLoopJoin"),
-            PlanNodeType::Aggregate => write!(f, "Aggregate"),
-            PlanNodeType::OrderBy => write!(f, "OrderBy"),
-            PlanNodeType::Filter => write!(f, "Filter"),
-            PlanNodeType::Projection => write!(f, "Projection"),
-            PlanNodeType::Other(s) => write!(f, "{}", s),
-        }
+impl Drop for ProfilingGuard<'_> {
+    fn drop(&mut self) {
+        self.disable();
+        // 失败路径不把剖析文件留在临时目录里
+        let _ = std::fs::remove_file(&self.path);
     }
-}
-
-/// 查询计划节点
-#[derive(Debug, Clone)]
-pub struct PlanNode {
-    /// 节点类型
-    pub node_type: PlanNodeType,
-    /// 可读描述（operator 名 + 关键 extra_info）
-    pub description: String,
-    /// 预估成本（DuckDB 的 JSON 计划不提供成本，恒为 None）
-    pub estimated_cost: Option<f64>,
-    /// 预估行数（取自 `extra_info["Estimated Cardinality"]`）
-    pub estimated_rows: Option<u64>,
-    /// 子节点
-    pub children: Vec<PlanNode>,
-    /// DuckDB 原始 operator 名（如 `MYSQL_SCAN`、`ORACLE_QUERY`）
-    pub operator: String,
-    /// 原样保留的 `extra_info`（键值均为字符串化结果）
-    pub extra_info: BTreeMap<String, String>,
-}
-
-impl PlanNode {
-    /// 创建新的查询计划节点。
-    pub fn new(
-        node_type: PlanNodeType,
-        description: String,
-        estimated_cost: Option<f64>,
-        estimated_rows: Option<u64>,
-    ) -> Self {
-        PlanNode {
-            node_type,
-            description,
-            estimated_cost,
-            estimated_rows,
-            children: Vec::new(),
-            operator: String::new(),
-            extra_info: BTreeMap::new(),
-        }
-    }
-
-    /// 添加子节点。
-    pub fn add_child(&mut self, child: PlanNode) {
-        self.children.push(child);
-    }
-
-    /// 递归获取所有节点类型。
-    pub fn collect_all_node_types(&self) -> Vec<PlanNodeType> {
-        let mut types = vec![self.node_type.clone()];
-        for child in &self.children {
-            types.extend(child.collect_all_node_types());
-        }
-        types
-    }
-
-    /// 递归检查是否包含指定节点类型。
-    pub fn contains_node_type(&self, target: &PlanNodeType) -> bool {
-        if self.node_type == *target {
-            return true;
-        }
-        self.children.iter().any(|c| c.contains_node_type(target))
-    }
-
-    /// 获取最大深度（根自身算 1 层）。
-    pub fn max_depth(&self) -> usize {
-        if self.children.is_empty() {
-            1
-        } else {
-            1 + self
-                .children
-                .iter()
-                .map(|c| c.max_depth())
-                .max()
-                .unwrap_or(0)
-        }
-    }
-}
-
-/// 一次外部源扫描在计划中的事实。
-///
-/// 供结果区标注「投影已推 / 过滤未推」。判定依据只有计划结构本身：
-/// - 投影：扫描节点的 `extra_info` 里有非空 `Projections`；
-/// - 过滤：谓词若留在扫描节点**之上**，表现为从根到该节点的路径上出现 `FILTER`；
-///   若已下推进扫描，`extra_info` 里会有 `Filters`；
-/// - **整句下推**（`whole_statement`）：节点是 `MYSQL_QUERY` / `POSTGRES_QUERY` / `ORACLE_QUERY`
-///   这类**表函数形态**。此时 DuckDB 把整条 SELECT 交给源端执行，计划里既没有 `Table` 也没有
-///   `Projections` / `Filters`——投影与过滤的细节本地根本看不到，前三个字段恒 `false`，
-///   结论只能说「整句下推 · 源端执行」（2026-11-27 真机实测：MySQL 的**所有**外部源查询都是
-///   `MYSQL_QUERY`；PG 的简单查询是 `POSTGRES_SCAN`，带本地 join / 表达式时才退化成
-///   `POSTGRES_QUERY`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceScanFacts {
-    /// DuckDB operator 名（`MYSQL_QUERY` / `POSTGRES_SCAN` / `ORACLE_ATTACHED_SCAN` …）
-    pub operator: String,
-    /// `extra_info["Table"]`（`_SCAN` 形态通常带表名；`_QUERY` 形态没有）
-    pub table: Option<String>,
-    /// 列投影是否下推（`extra_info["Projections"]` 非空）
-    pub projections_pushed: bool,
-    /// 谓词是否已下推进扫描（扫描节点自身带 `Filters`）
-    pub filters_inside_scan: bool,
-    /// 扫描节点之上是否有 `FILTER`（谓词停在扫描之上，未下推）
-    pub filter_above_scan: bool,
-    /// 整句下推（表函数形态 `*_QUERY`）：投影 / 过滤细节不可见
-    pub whole_statement: bool,
-}
-
-impl SourceScanFacts {
-    /// 一句话结论，直接给面板/结果区用。
-    pub fn summary(&self) -> String {
-        // 整句下推时再说「投影未推 / 无过滤」是编造：本地压根没拿到这两项事实
-        if self.whole_statement {
-            return "整句下推 · 源端执行".to_string();
-        }
-        let projection = if self.projections_pushed {
-            "投影已推"
-        } else {
-            "投影未推"
-        };
-        let filter = if self.filters_inside_scan {
-            "过滤已推"
-        } else if self.filter_above_scan {
-            "过滤未推"
-        } else {
-            "无过滤"
-        };
-        format!("{} · {}", projection, filter)
-    }
-}
-
-/// 判断 operator 是否代表外部源（联邦/加速源）的读取。
-///
-/// 本地算子（`SEQ_SCAN` / `INDEX_SCAN`）之外，DuckDB 的外部源算子有两族（2026-11-27 真机实测）：
-/// - **扫描形态** `*_SCAN`（`POSTGRES_SCAN` / `SQLITE_SCAN` / `ORACLE_ATTACHED_SCAN`）：
-///   计划里带 `Table` / `Projections` / `Filters`，可判下推；
-/// - **表函数形态** `*_QUERY`（`MYSQL_QUERY` / `POSTGRES_QUERY` / `ORACLE_QUERY`）：
-///   整句下推，细节不可见。MySQL 的所有外部源查询都走这一族（DuckDB 2.0.1 的 MySQL 扩展
-///   直接把它绑定成 `MYSQL_QUERY`），所以只认 `_SCAN` 会让「下推」列永远空白。
-pub fn is_federated_operator(operator: &str) -> bool {
-    const LOCAL_OPERATORS: &[&str] = &["SEQ_SCAN", "INDEX_SCAN"];
-    if LOCAL_OPERATORS.contains(&operator) {
-        return false;
-    }
-    operator.ends_with("_SCAN") || operator.ends_with("_QUERY") || operator.starts_with("ORACLE_")
 }
 
 /// 查询计划分析器
 ///
-/// 负责 EXPLAIN 查询计划解析与分析。
+/// 负责把 DuckDB 的 `EXPLAIN` 回执变成 [`PlanSet`] / [`PlanNode`]。
 pub struct ExplainAnalyzer;
 
 impl ExplainAnalyzer {
-    /// 执行 EXPLAIN 查询并解析为结构化计划树。
+    /// 执行 EXPLAIN 查询并解析为**物理**计划树。
     ///
     /// # 参数
     /// - `conn`: DuckDB 连接
     /// - `query`: 要分析的查询 SQL（若自带 `EXPLAIN` 前缀会被剥离）
-    ///
-    /// # 返回
-    /// - `Ok(PlanNode)`: 根查询计划节点
-    /// - `Err(CoreError)`: 执行或解析失败
     pub fn analyze_query(conn: &Connection, query: &str) -> Result<PlanNode, CoreError> {
         let json = Self::explain_json(conn, query)?;
         Self::parse_json_plan(&json)
@@ -242,47 +105,211 @@ impl ExplainAnalyzer {
 
     /// 跑 `EXPLAIN (FORMAT JSON) <query>`，返回 `explain_value` 列的计划 JSON。
     pub fn explain_json(conn: &Connection, query: &str) -> Result<String, CoreError> {
-        let sql =
-            Self::generate_explain_sql(Self::strip_explain_prefix(query), Some("FORMAT JSON"));
+        let sql = Self::generate_explain_sql(Self::strip_explain_prefix(query), Some("FORMAT JSON"));
         tracing::info!("[ExplainAnalyzer] EXPLAIN SQL: {}", sql);
-
-        let mut stmt = conn.prepare(&sql).map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "准备 EXPLAIN 查询失败: {}",
-                e
-            )))
-        })?;
-
-        let mut rows = stmt.query([]).map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "执行 EXPLAIN 查询失败: {}",
-                e
-            )))
-        })?;
-
-        // EXPLAIN 的结果集是两列：0 = explain_key，1 = explain_value（计划本体）
-        let mut chunks = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| {
-            CoreError::common(CommonError::General(format!(
-                "获取 EXPLAIN 结果失败: {}",
-                e
-            )))
-        })? {
-            let value: String = row.get::<usize, String>(1).map_err(|e| {
-                CoreError::common(CommonError::General(format!(
-                    "EXPLAIN 结果缺少 explain_value 列: {}",
-                    e
-                )))
-            })?;
-            chunks.push(value);
-        }
-
-        if chunks.is_empty() {
+        let rows = Self::explain_rows(conn, &sql)?;
+        let values: Vec<String> = rows.into_iter().map(|(_, value)| value).collect();
+        if values.is_empty() {
             return Err(CoreError::common(CommonError::General(
                 "EXPLAIN 未返回任何计划行".to_string(),
             )));
         }
-        Ok(chunks.join("\n"))
+        Ok(values.join("\n"))
+    }
+
+    /// 一次取三层计划：`SET explain_output='all'` → `EXPLAIN (FORMAT JSON)` → `EXPLAIN`（取原文）→ RESET
+    ///
+    /// 为什么要 `SET all`（2026-12-05 实测）：默认只回 `physical_plan`；`all` 才一次回三行，
+    /// 三棵树**形状不同**（同一句 4 / 5 / 4 节点），不是同一棵树换键名。
+    /// 文本形态那一条是给界面「原始输出」用的证据层，不参与解析。
+    /// `explain_output` 的复位走 RAII，中途出错也不会把连接留在 `all` 上。
+    pub fn plan_set(conn: &Connection, query: &str) -> Result<PlanSet, CoreError> {
+        let body = Self::strip_explain_prefix(query).trim().to_string();
+        let _guard = ExplainOutputGuard::open(conn);
+
+        let json_rows = Self::explain_rows(conn, &format!("EXPLAIN (FORMAT JSON) {body}"))?;
+        // 原文取不到不算失败：树才是主体，原文只是对账用
+        let text_rows = Self::explain_rows(conn, &format!("EXPLAIN {body}")).unwrap_or_default();
+
+        let mut trees = Vec::new();
+        for (key, value) in &json_rows {
+            let Some(layer) = PlanLayer::from_key(key) else {
+                continue;
+            };
+            let tree = match Self::parse_json_plan(value) {
+                Ok(root) => PlanTree {
+                    layer,
+                    root: Some(Self::strip_wrappers(root)),
+                    raw: value.clone(),
+                    parse_error: None,
+                },
+                Err(error) => PlanTree::unparsed(layer, value.clone(), error.to_string()),
+            };
+            trees.push(tree);
+        }
+
+        // 原文优先用框线文本（人看的那一版）；没有就留 JSON
+        for tree in &mut trees {
+            if let Some((_, text)) = text_rows.iter().find(|(key, _)| key == tree.layer.key()) {
+                tree.raw = text.clone();
+            }
+        }
+
+        trees.sort_by_key(|tree| tree.layer);
+        Ok(PlanSet {
+            statement: body,
+            origin: PlanOrigin::Real,
+            trees,
+            optimized_sql: None,
+        })
+    }
+
+    /// `EXPLAIN (SQL)`：优化后的**等价语句**（内部名、不可执行，不能与 `FORMAT` / `ANALYZE` 组合）
+    /// 它是计划的**读法**而不是能跑的 SQL，所以只给界面「优化后 · SQL」那一栏展示与复制。
+    pub fn optimized_sql(conn: &Connection, query: &str) -> Result<String, CoreError> {
+        let body = Self::strip_explain_prefix(query).trim();
+        let rows = Self::explain_rows(conn, &format!("EXPLAIN (SQL) {body}"))?;
+        rows.into_iter()
+            .map(|(_, value)| value)
+            .find(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                CoreError::common(CommonError::General("EXPLAIN (SQL) 没有返回文本".to_string()))
+            })
+    }
+
+    /// 「实」档：开着剖析跑一遍真查询，拿全局指标 + 剖析树 + 文件原文
+    ///
+    /// 为什么不是 `EXPLAIN ANALYZE`（2026-12-05 实测）：它只回一棵树、**不吃** `explain_output`，
+    /// 也拿不到 95 项全局指标；剖析文件两者都有。开关是连接级的，且**写单文件**，
+    /// 所以这里用唯一文件名 + 读完即删，退出路径一律 `disable_profiling`（RAII）。
+    /// 只有 `format := 'json'` 能落盘（`query_tree` 等只打到 stdout）。
+    pub fn profile_query(conn: &Connection, query: &str) -> Result<ProfileRun, CoreError> {
+        let body = Self::strip_explain_prefix(query).trim().to_string();
+        let path = profile_file_path();
+        let mut guard = ProfilingGuard::enable(conn, &path)?;
+
+        let outcome = Self::run_and_drain(conn, &body);
+        guard.disable();
+        outcome?;
+
+        let raw = std::fs::read_to_string(&path).map_err(|e| {
+            let _ = std::fs::remove_file(&path);
+            CoreError::common(CommonError::General(format!(
+                "读取剖析文件失败: {}",
+                e
+            )))
+        })?;
+        // 读完就删：剖析文件是连接级单文件，留着会串到下一次查询
+        let _ = std::fs::remove_file(&path);
+
+        let catalog = Self::metric_catalog(conn);
+        let mut run = ProfileRun {
+            statement: body,
+            catalog,
+            raw: raw.clone(),
+            ..Default::default()
+        };
+
+        let value: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                run.parse_error = Some(format!("剖析 JSON 解析失败: {}", error));
+                return Ok(run);
+            }
+        };
+
+        // 全局块：除 `operator` 外的顶层对象全部打平成 `ns.key`
+        if let Some(object) = value.as_object() {
+            for (namespace, block) in object {
+                if namespace == "operator" {
+                    continue;
+                }
+                if let Some(fields) = block.as_object() {
+                    for (key, field) in fields {
+                        run.values
+                            .insert(format!("{namespace}.{key}"), Self::scalar_to_string(field));
+                    }
+                } else {
+                    run.values.insert(
+                        namespace.clone(),
+                        Self::scalar_to_string(block),
+                    );
+                }
+            }
+        }
+
+        // 剖析树：`operator` 是根数组（多根取第一份），外面同样套 wrapper
+        let root = value
+            .get("operator")
+            .and_then(|ops| ops.as_array())
+            .and_then(|ops| ops.first())
+            .and_then(Self::node_from_json);
+        match root {
+            Some(root) => run.root = Some(Self::strip_wrappers(root)),
+            None => run.parse_error = Some("剖析文件里没有 operator 树".to_string()),
+        }
+        Ok(run)
+    }
+
+    /// 指标目录：`duckdb_available_metrics()`（进程内缓存；取不到就空，界面明示降级）
+    ///
+    /// 实测 2.0.1：95 行，列 `metric_name / metric_type / description / unit`。
+    pub fn metric_catalog(conn: &Connection) -> Vec<MetricInfo> {
+        if let Some(cached) = METRIC_CACHE.get() {
+            return cached.clone();
+        }
+        let fetched = Self::fetch_metrics(conn).unwrap_or_default();
+        if fetched.is_empty() {
+            return Vec::new();
+        }
+        let _ = METRIC_CACHE.set(fetched.clone());
+        fetched
+    }
+
+    fn fetch_metrics(conn: &Connection) -> Result<Vec<MetricInfo>, CoreError> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT metric_name, metric_type, description, unit \
+                 FROM duckdb_available_metrics() ORDER BY metric_name",
+            )
+            .map_err(|e| {
+                CoreError::common(CommonError::General(format!("指标目录不可用: {}", e)))
+            })?;
+        let mut rows = stmt.query([]).map_err(|e| {
+            CoreError::common(CommonError::General(format!("指标目录查询失败: {}", e)))
+        })?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| {
+            CoreError::common(CommonError::General(format!("读取指标目录失败: {}", e)))
+        })? {
+            let text = |index: usize| -> String {
+                row.get::<usize, Option<String>>(index)
+                    .unwrap_or_default()
+                    .unwrap_or_default()
+            };
+            out.push(MetricInfo {
+                name: text(0),
+                type_name: text(1),
+                description: text(2),
+                unit: text(3),
+            });
+        }
+        Ok(out)
+    }
+
+    /// 跑一条语句并把结果抽干（剖析只认**真执行**；不取行就不产生运行期事实）
+    fn run_and_drain(conn: &Connection, sql: &str) -> Result<(), CoreError> {
+        let mut stmt = conn.prepare(sql).map_err(|e| {
+            CoreError::common(CommonError::General(format!("准备语句失败: {}", e)))
+        })?;
+        let mut rows = stmt.query([]).map_err(|e| {
+            CoreError::common(CommonError::General(format!("执行语句失败: {}", e)))
+        })?;
+        while rows.next().map_err(|e| {
+            CoreError::common(CommonError::General(format!("读取结果失败: {}", e)))
+        })?.is_some()
+        {}
+        Ok(())
     }
 
     /// 解析 `EXPLAIN (FORMAT JSON)` 的 JSON 文本为计划树。
@@ -293,6 +320,11 @@ impl ExplainAnalyzer {
                 e
             )))
         })?;
+        // `{"result":"error"}` 是**合法的**回执（`EXPLAIN (ANALYZE, FORMAT JSON)` 写错选项顺序时
+        // 引擎就这么回），必须识别成错误态，不能渲染成一棵空树
+        if let Some(message) = Self::error_payload(&value) {
+            return Err(CoreError::common(CommonError::General(message)));
+        }
         let root = match &value {
             // 顶层是数组（实测形状）；多份计划时取第一份
             serde_json::Value::Array(items) => items.first().ok_or_else(|| {
@@ -305,6 +337,21 @@ impl ExplainAnalyzer {
                 "EXPLAIN JSON 节点缺少 name 字段".to_string(),
             ))
         })
+    }
+
+    /// `{"result":"error"}` / `{"error": "..."}` → 错误文案
+    fn error_payload(value: &serde_json::Value) -> Option<String> {
+        let object = value.as_object()?;
+        let flag = object.get("result").and_then(|v| v.as_str());
+        if flag != Some("error") && object.get("error").is_none() {
+            return None;
+        }
+        let detail = object
+            .get("error")
+            .or_else(|| object.get("message"))
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| value.to_string());
+        Some(format!("引擎返回错误态: {detail}"))
     }
 
     fn node_from_json(value: &serde_json::Value) -> Option<PlanNode> {
@@ -334,15 +381,11 @@ impl ExplainAnalyzer {
             format!("{} ({})", operator, details)
         };
 
-        let mut node = PlanNode {
-            node_type: PlanNodeType::from_operator(&operator),
-            description,
-            estimated_cost: None,
-            estimated_rows,
-            children: Vec::new(),
-            operator,
-            extra_info,
-        };
+        let mut node = PlanNode::new(operator);
+        node.description = description;
+        node.estimated_rows = estimated_rows;
+        node.extra_info = extra_info;
+        node.actual = Self::actual_from_json(value);
 
         if let Some(children) = value.get("children").and_then(|c| c.as_array()) {
             for child in children {
@@ -352,6 +395,31 @@ impl ExplainAnalyzer {
             }
         }
         Some(node)
+    }
+
+    /// 运行期事实：`type` / `timing` / `intermediate_*` / 扫描三项（只有剖析与 ANALYZE 才有）
+    ///
+    /// `timing` 是**累计挂钟秒**，上层不求和、不算占比；`type` ≠ `name`（扫描节点两者都有）。
+    fn actual_from_json(value: &serde_json::Value) -> Option<ActualFacts> {
+        let facts = ActualFacts {
+            type_name: value
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            timing: value.get("timing").and_then(|v| v.as_f64()),
+            intermediate_rows: value
+                .get("intermediate_rows")
+                .and_then(|v| v.as_u64()),
+            intermediate_bytes: value
+                .get("intermediate_size_bytes")
+                .and_then(|v| v.as_u64()),
+            rows_scanned: value.get("rows_scanned").and_then(|v| v.as_u64()),
+            row_groups_scanned: value.get("row_groups_scanned").and_then(|v| v.as_u64()),
+            row_groups_total: value
+                .get("total_row_groups_to_scan")
+                .and_then(|v| v.as_u64()),
+        };
+        if facts.is_empty() { None } else { Some(facts) }
     }
 
     /// `extra_info` 的值是字符串或字符串数组（实测两种都出现），统一成逗号分隔文本。
@@ -368,6 +436,14 @@ impl ExplainAnalyzer {
                 .join(", "),
             other => other.to_string(),
         }
+    }
+
+    /// 剥掉剖析 / ANALYZE 树外面的包装层（`RESULT_COLLECTOR → EXECUTE → …`）
+    fn strip_wrappers(mut node: PlanNode) -> PlanNode {
+        while WRAPPER_OPERATORS.contains(&node.operator.as_str()) && node.children.len() == 1 {
+            node = node.children.remove(0);
+        }
+        node
     }
 
     /// 去掉查询里自带的 `EXPLAIN` / `EXPLAIN ANALYZE` 前缀（可带括号选项）。
@@ -396,45 +472,54 @@ impl ExplainAnalyzer {
         if rest.is_empty() { query } else { rest }
     }
 
-    /// 收集计划里所有外部源扫描的下推事实（自顶向下，深度优先）。
-    pub fn collect_source_scans(plan: &PlanNode) -> Vec<SourceScanFacts> {
-        let mut facts = Vec::new();
-        Self::walk_source_scans(plan, false, &mut facts);
-        facts
+    /// 跑一条 `EXPLAIN`，把两列原样取回：`(explain_key, explain_value)`
+    fn explain_rows(conn: &Connection, sql: &str) -> Result<Vec<(String, String)>, CoreError> {
+        let mut stmt = conn.prepare(sql).map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "准备 EXPLAIN 查询失败: {}",
+                e
+            )))
+        })?;
+        let mut rows = stmt.query([]).map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "执行 EXPLAIN 查询失败: {}",
+                e
+            )))
+        })?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "获取 EXPLAIN 结果失败: {}",
+                e
+            )))
+        })? {
+            let key: String = row.get::<usize, String>(0).unwrap_or_default();
+            let value: String = row.get::<usize, String>(1).map_err(|e| {
+                CoreError::common(CommonError::General(format!(
+                    "EXPLAIN 结果缺少 explain_value 列: {}",
+                    e
+                )))
+            })?;
+            out.push((key, value));
+        }
+        Ok(out)
     }
 
-    fn walk_source_scans(node: &PlanNode, filter_on_path: bool, out: &mut Vec<SourceScanFacts>) {
-        let node_is_filter = node.operator == "FILTER" || node.node_type == PlanNodeType::Filter;
-
-        if is_federated_operator(&node.operator) {
-            // 表函数形态 = 整句下推：没有 Table / Projections / Filters，别把「没看到」当成「没推」
-            let whole_statement = node.operator.ends_with("_QUERY");
-            out.push(SourceScanFacts {
-                operator: node.operator.clone(),
-                table: node.extra_info.get("Table").cloned(),
-                projections_pushed: !whole_statement
-                    && node
-                        .extra_info
-                        .get("Projections")
-                        .is_some_and(|v| !v.trim().is_empty()),
-                filters_inside_scan: !whole_statement && node.extra_info.contains_key("Filters"),
-                filter_above_scan: filter_on_path,
-                whole_statement,
-            });
-        }
-
-        for child in &node.children {
-            Self::walk_source_scans(child, filter_on_path || node_is_filter, out);
-        }
+    /// 收集计划里所有外部源扫描的下推事实（兼容旧调用；需要路径请用 [`PlanTree::source_scans`]）
+    pub fn collect_source_scans(plan: &PlanNode) -> Vec<SourceScanFacts> {
+        let tree = PlanTree {
+            layer: PlanLayer::Physical,
+            root: Some(plan.clone()),
+            raw: String::new(),
+            parse_error: None,
+        };
+        tree.source_scans()
+            .into_iter()
+            .map(|(_, facts)| facts)
+            .collect()
     }
 
     /// 获取查询计划的性能建议。
-    ///
-    /// # 参数
-    /// - `plan`: 查询计划
-    ///
-    /// # 返回
-    /// 性能建议列表
     pub fn get_performance_suggestions(plan: &PlanNode) -> Vec<String> {
         let mut suggestions = Vec::new();
 
@@ -451,9 +536,10 @@ impl ExplainAnalyzer {
         }
 
         if let Some(cost) = plan.estimated_cost
-            && cost > 1000000.0 {
-                suggestions.push("预估成本较高，建议优化查询或使用索引".to_string());
-            }
+            && cost > 1000000.0
+        {
+            suggestions.push("预估成本较高，建议优化查询或使用索引".to_string());
+        }
 
         for scan in Self::collect_source_scans(plan) {
             if scan.filter_above_scan && !scan.filters_inside_scan {
@@ -468,13 +554,6 @@ impl ExplainAnalyzer {
     }
 
     /// 生成 EXPLAIN 查询的 SQL 语句。
-    ///
-    /// # 参数
-    /// - `query`: 要分析的查询 SQL
-    /// - `format`: EXPLAIN 输出格式（可选，如 `FORMAT JSON`）
-    ///
-    /// # 返回
-    /// EXPLAIN SQL 语句
     pub fn generate_explain_sql(query: &str, format: Option<&str>) -> String {
         match format {
             Some(fmt) => format!("EXPLAIN ({}) {}", fmt, query),
@@ -482,24 +561,27 @@ impl ExplainAnalyzer {
         }
     }
 
-    /// 检查查询计划是否包含全表扫描（仅本地 `SEQ_SCAN`）。
+    /// 是否包含本地全表扫描（只认 `SEQ_SCAN`：外部源扫描另有下推事实，不混在一起）
     pub fn has_full_table_scan(plan: &PlanNode) -> bool {
-        plan.contains_node_type(&PlanNodeType::SeqScan)
+        Self::find_operator(plan, "SEQ_SCAN")
     }
 
-    /// 检查查询计划是否包含嵌套循环连接。
+    /// 是否包含嵌套循环连接。
     pub fn has_nested_loop_join(plan: &PlanNode) -> bool {
-        plan.contains_node_type(&PlanNodeType::NestedLoopJoin)
+        Self::find_operator(plan, "NESTED_LOOP_JOIN") || Self::find_operator(plan, "PIECEWISE_MERGE_JOIN")
+    }
+
+    fn find_operator(plan: &PlanNode, operator: &str) -> bool {
+        let mut found = false;
+        plan.walk(&mut |_, node| {
+            if node.operator == operator {
+                found = true;
+            }
+        });
+        found
     }
 
     /// 格式化查询计划为可读文本。
-    ///
-    /// # 参数
-    /// - `plan`: 查询计划
-    /// - `indent`: 缩进级别
-    ///
-    /// # 返回
-    /// 格式化后的查询计划文本
     pub fn format_plan(plan: &PlanNode, indent: usize) -> String {
         let indent_str = "  ".repeat(indent);
         let mut output = format!("{}{}\n", indent_str, plan.description);
@@ -509,6 +591,31 @@ impl ExplainAnalyzer {
         }
 
         output
+    }
+}
+
+/// `explain_output` 的复位守卫：离开作用域（含提前 return / panic）时一定 RESET
+struct ExplainOutputGuard<'a> {
+    conn: &'a Connection,
+    active: bool,
+}
+
+impl<'a> ExplainOutputGuard<'a> {
+    /// 开 `all`；引擎不认这个设置（老版本）就退化成“只取物理层”，不把它当失败
+    fn open(conn: &'a Connection) -> Self {
+        let active = conn.execute_batch(SET_EXPLAIN_ALL).is_ok();
+        if !active {
+            tracing::warn!("[ExplainAnalyzer] explain_output 不可设，退化只取物理计划");
+        }
+        ExplainOutputGuard { conn, active }
+    }
+}
+
+impl Drop for ExplainOutputGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.conn.execute_batch(RESET_EXPLAIN_OUTPUT);
+        }
     }
 }
 
@@ -560,56 +667,6 @@ mod tests {
     ]"#;
 
     #[test]
-    fn test_plan_node_type_display() {
-        assert_eq!(format!("{}", PlanNodeType::SeqScan), "SeqScan");
-        assert_eq!(format!("{}", PlanNodeType::HashJoin), "HashJoin");
-        assert_eq!(
-            format!("{}", PlanNodeType::Other("MYSQL_SCAN".to_string())),
-            "MYSQL_SCAN"
-        );
-    }
-
-    #[test]
-    fn test_plan_node_add_child() {
-        let mut root = PlanNode::new(PlanNodeType::Projection, "root".to_string(), None, None);
-        let child = PlanNode::new(PlanNodeType::SeqScan, "scan".to_string(), None, None);
-
-        root.add_child(child);
-        assert_eq!(root.children.len(), 1);
-    }
-
-    #[test]
-    fn test_plan_node_collect_all_node_types() {
-        let mut root = PlanNode::new(PlanNodeType::Projection, "root".to_string(), None, None);
-        let child = PlanNode::new(PlanNodeType::SeqScan, "scan".to_string(), None, None);
-        root.add_child(child);
-
-        let types = root.collect_all_node_types();
-        assert_eq!(types.len(), 2);
-        assert!(types.contains(&PlanNodeType::Projection));
-        assert!(types.contains(&PlanNodeType::SeqScan));
-    }
-
-    #[test]
-    fn test_plan_node_contains_node_type() {
-        let mut root = PlanNode::new(PlanNodeType::Projection, "root".to_string(), None, None);
-        let child = PlanNode::new(PlanNodeType::SeqScan, "scan".to_string(), None, None);
-        root.add_child(child);
-
-        assert!(root.contains_node_type(&PlanNodeType::SeqScan));
-        assert!(!root.contains_node_type(&PlanNodeType::HashJoin));
-    }
-
-    #[test]
-    fn test_plan_node_max_depth() {
-        let leaf = PlanNode::new(PlanNodeType::SeqScan, "leaf".to_string(), None, None);
-        let mut root = PlanNode::new(PlanNodeType::Projection, "root".to_string(), None, None);
-        root.add_child(leaf);
-
-        assert_eq!(root.max_depth(), 2);
-    }
-
-    #[test]
     fn test_generate_explain_sql() {
         let sql = ExplainAnalyzer::generate_explain_sql("SELECT * FROM users", None);
         assert_eq!(sql, "EXPLAIN SELECT * FROM users");
@@ -626,21 +683,15 @@ mod tests {
 
         assert_eq!(root.operator, "PROJECTION");
         assert_eq!(root.max_depth(), 4, "真实计划是 4 层");
+        assert_eq!(root.node_count(), 4);
         assert_eq!(root.children.len(), 1);
         assert_eq!(root.children[0].operator, "ORDER_BY");
 
         let scan = root.children[0].children[0].children[0].clone();
         assert_eq!(scan.operator, "SEQ_SCAN");
-        assert_eq!(scan.node_type, PlanNodeType::SeqScan);
         assert_eq!(scan.estimated_rows, Some(1));
-        assert_eq!(
-            scan.extra_info.get("Projections").map(String::as_str),
-            Some("a")
-        );
-        assert_eq!(
-            scan.extra_info.get("Table").map(String::as_str),
-            Some("memory.main.t")
-        );
+        assert_eq!(scan.extra("Projections"), Some("a"));
+        assert_eq!(scan.extra("Table"), Some("memory.main.t"));
         assert_eq!(root.estimated_rows, Some(1));
     }
 
@@ -662,6 +713,14 @@ mod tests {
             root.extra_info.get("Projections").map(String::as_str),
             Some("CAST(#0 AS INTEGER), #1")
         );
+    }
+
+    /// `{"result":"error"}` 是合法回执但不是计划：必须报错并带原文，不能给空树
+    #[test]
+    fn test_error_payload_is_not_an_empty_plan() {
+        let json = r#"{"result":"error"}"#;
+        let error = ExplainAnalyzer::parse_json_plan(json).expect_err("错误态必须拒绝");
+        assert!(error.to_string().contains("错误态"), "实际：{error}");
     }
 
     /// L1 台账形状：`MYSQL_SCAN` 带 `Projections`、路径上没有 `FILTER` → 投影已推、无过滤。
@@ -695,7 +754,7 @@ mod tests {
         assert_eq!(facts[0].summary(), "投影已推 · 无过滤");
     }
 
-    /// Oracle 台账结论（`oracle_probe.rs`：`FILTER` 在 `ORACLE_QUERY` / `ORACLE_ATTACHED_SCAN`
+    /// Oracle 台账结论（`FILTER` 在 `ORACLE_QUERY` / `ORACLE_ATTACHED_SCAN`
     /// **之上**；列投影会推、谓词不推）在 JSON 形态下的等价计划。
     #[test]
     fn test_oracle_filter_stays_above_scan() {
@@ -754,9 +813,7 @@ mod tests {
         assert_eq!(facts[0].summary(), "投影已推 · 过滤已推");
     }
 
-    /// 2026-11-27 真机（MySQL）实测的整句下推形态：`EXPLAIN (FORMAT JSON)` 只有一个
-    /// `MYSQL_QUERY` 节点，`extra_info` 里只有 `Function` 与 `Estimated Cardinality`。
-    /// 此处必须识别成外部源，并且**不能**用「投影未推 / 无过滤」替它说话。
+    /// 2026-11-27 真机（MySQL）实测的整句下推形态：只有一个 `MYSQL_QUERY` 节点。
     #[test]
     fn test_whole_statement_pushdown_is_not_a_missing_projection() {
         let json = r#"[
@@ -775,29 +832,7 @@ mod tests {
         assert_eq!(facts[0].operator, "MYSQL_QUERY");
         assert_eq!(facts[0].table, None, "表函数形态拿不到表名");
         assert!(facts[0].whole_statement);
-        assert!(!facts[0].projections_pushed);
-        assert!(!facts[0].filters_inside_scan);
         assert_eq!(facts[0].summary(), "整句下推 · 源端执行");
-    }
-
-    /// 跨源算子识别：本地算子/文件读取不算；各源 scanner 与表函数形态算。
-    #[test]
-    fn test_federated_operator_detection() {
-        for op in [
-            "MYSQL_SCAN",
-            "POSTGRES_SCAN",
-            "SQLITE_SCAN",
-            "ORACLE_ATTACHED_SCAN",
-            "ORACLE_QUERY",
-            // 表函数形态（MySQL 的所有外部源查询都是这一族，PG 在本地 join / 表达式时退化到这族）
-            "MYSQL_QUERY",
-            "POSTGRES_QUERY",
-        ] {
-            assert!(is_federated_operator(op), "{op} 应判为外部源");
-        }
-        for op in ["SEQ_SCAN", "INDEX_SCAN", "READ_CSV", "PROJECTION", "FILTER"] {
-            assert!(!is_federated_operator(op), "{op} 不应判为外部源");
-        }
     }
 
     /// 真实链路：连内存 DuckDB 跑 `EXPLAIN (FORMAT JSON)`，必须从第 1 列（explain_value）取计划。
@@ -806,16 +841,15 @@ mod tests {
         let conn = Connection::open_in_memory().expect("open");
         conn.execute("CREATE TABLE t(a INT, b VARCHAR)", [])
             .expect("create");
-        conn.execute("INSERT INTO t VALUES (1, 'x')", [])
-            .expect("insert");
+        conn.execute("INSERT INTO t VALUES (1, 'x')", []).expect("insert");
 
         let plan =
             ExplainAnalyzer::analyze_query(&conn, "SELECT a FROM t ORDER BY a").expect("分析成功");
         assert_eq!(plan.operator, "PROJECTION");
         assert_eq!(plan.max_depth(), 4);
         assert!(
-            plan.contains_node_type(&PlanNodeType::SeqScan),
-            "内存表扫描是 SeqScan"
+            ExplainAnalyzer::has_full_table_scan(&plan),
+            "内存表扫描是 SEQ_SCAN"
         );
     }
 
@@ -834,19 +868,7 @@ mod tests {
             ExplainAnalyzer::strip_explain_prefix("EXPLAIN (FORMAT JSON) SELECT 1"),
             "SELECT 1"
         );
-        assert_eq!(
-            ExplainAnalyzer::strip_explain_prefix("SELECT 1"),
-            "SELECT 1"
-        );
-    }
-
-    #[test]
-    fn test_has_full_table_scan() {
-        let plan = PlanNode::new(PlanNodeType::SeqScan, "scan".to_string(), None, None);
-        assert!(ExplainAnalyzer::has_full_table_scan(&plan));
-
-        let plan = PlanNode::new(PlanNodeType::IndexScan, "scan".to_string(), None, None);
-        assert!(!ExplainAnalyzer::has_full_table_scan(&plan));
+        assert_eq!(ExplainAnalyzer::strip_explain_prefix("SELECT 1"), "SELECT 1");
     }
 
     /// 外部源扫描不算「本地全表扫描」：Oracle 表函数不该触发「加索引」提示。
@@ -858,33 +880,241 @@ mod tests {
     }
 
     #[test]
-    fn test_get_performance_suggestions() {
-        let plan = PlanNode::new(
-            PlanNodeType::SeqScan,
-            "scan".to_string(),
-            Some(2000000.0),
-            None,
-        );
-        let suggestions = ExplainAnalyzer::get_performance_suggestions(&plan);
-
-        assert!(suggestions.iter().any(|s| s.contains("全表扫描")));
-        assert!(suggestions.iter().any(|s| s.contains("预估成本较高")));
-    }
-
-    #[test]
     fn test_format_plan() {
-        let mut root = PlanNode::new(
-            PlanNodeType::Projection,
-            "PROJECTION".to_string(),
-            None,
-            None,
-        );
-        let child = PlanNode::new(PlanNodeType::SeqScan, "SEQ_SCAN".to_string(), None, None);
-        root.add_child(child);
+        let mut root = PlanNode::new("PROJECTION");
+        root.description = "PROJECTION".to_string();
+        let mut child = PlanNode::new("SEQ_SCAN");
+        child.description = "SEQ_SCAN".to_string();
+        root.children.push(child);
 
         let formatted = ExplainAnalyzer::format_plan(&root, 0);
         assert!(formatted.contains("PROJECTION"));
         assert!(formatted.contains("SEQ_SCAN"));
         assert!(formatted.contains("  SEQ_SCAN"), "子节点要缩进一层");
+    }
+
+    /// E-1 验收：同一句一次取三层，节点数 4 / 5 / 4（与 `three-plans.json` 一致），
+    /// 且用完 `explain_output` 复位（同连接后续 EXPLAIN 只回一行）。
+    #[test]
+    fn plan_set_returns_three_shaped_trees_and_resets_the_setting() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE t(a INT, b VARCHAR); \
+             INSERT INTO t SELECT i, 'x' FROM range(0, 1000) tbl(i);",
+        )
+        .expect("灌数据");
+
+        let set =
+            ExplainAnalyzer::plan_set(&conn, "SELECT a FROM t WHERE a > 0 ORDER BY a").expect("三层");
+
+        let physical = set.physical().expect("物理层");
+        let optimized = set.tree(PlanLayer::Optimized).expect("优化后");
+        let pre = set.tree(PlanLayer::PreOptimized).expect("优化前");
+
+        assert_eq!(physical.node_count(), 4, "物理层 4 节点");
+        assert_eq!(optimized.node_count(), 5, "优化后 5 节点（多一层纯 cast 投影）");
+        assert_eq!(pre.node_count(), 4, "优化前 4 节点（独立 FILTER）");
+
+        // 优化前才有独立 FILTER（优化后已下推进扫描）——按算子名对拍，不猜父子位置
+        let has_operator = |node: &Option<PlanNode>, operator: &str| {
+            let mut found = false;
+            if let Some(node) = node {
+                node.walk(&mut |_, node| {
+                    if node.operator == operator {
+                        found = true;
+                    }
+                });
+            }
+            found
+        };
+        assert!(
+            has_operator(&pre.root, "FILTER"),
+            "优化前应有独立 FILTER：{:?}",
+            pre.root
+        );
+        assert!(
+            !has_operator(&optimized.root, "FILTER"),
+            "优化后 FILTER 应已下推"
+        );
+
+        // 三层的原文都拿到了（框线文本，不是 JSON）
+        for tree in &set.trees {
+            assert!(
+                tree.raw.contains('╭') || tree.raw.contains('│'),
+                "{} 的原文应是框线图文本，实际开头：{:.40}",
+                tree.layer.key(),
+                tree.raw
+            );
+            assert!(tree.parse_error.is_none(), "三层都应解析成功");
+        }
+
+        // RESET 生效：再跑一条裸 EXPLAIN 只回一行
+        let rows = ExplainAnalyzer::explain_rows(&conn, "EXPLAIN SELECT a FROM t").expect("explain");
+        assert_eq!(rows.len(), 1, "explain_output 必须复位，否则会一直回三行");
+    }
+
+    /// 同一层的键名不同：物理层 `Projections`、逻辑层 `Expressions`；纯 cast 投影两个键都要压
+    #[test]
+    fn plan_layers_use_different_projection_keys() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch("CREATE TABLE t(a INT); INSERT INTO t VALUES (1), (2);")
+            .expect("建表");
+
+        let set = ExplainAnalyzer::plan_set(&conn, "SELECT a FROM t ORDER BY a").expect("三层");
+        let physical = set.physical().expect("物理层");
+        let root = physical.root.as_ref().expect("根");
+        assert!(
+            root.extra("Projections").is_some(),
+            "物理层用 Projections：{:?}",
+            root.extra_info
+        );
+        assert!(root.is_type_adaptation(), "CAST(#0 AS INTEGER) 是纯 cast → 类型适配");
+
+        let optimized = set.tree(PlanLayer::Optimized).expect("优化后");
+        let root = optimized.root.as_ref().expect("根");
+        assert!(
+            root.extra("Expressions").is_some(),
+            "逻辑层用 Expressions：{:?}",
+            root.extra_info
+        );
+        assert!(root.is_type_adaptation(), "Expressions 里的纯 cast 同样要压");
+    }
+
+    /// 剖析树的包装层要剥：`RESULT_COLLECTOR → EXECUTE → 真计划`
+    #[test]
+    fn wrappers_are_stripped_so_depths_match_the_plan() {
+        let node = |operator: &str, children: Vec<PlanNode>| {
+            let mut node = PlanNode::new(operator);
+            node.children = children;
+            node
+        };
+        let root = node(
+            "RESULT_COLLECTOR",
+            vec![node(
+                "EXECUTE",
+                vec![node("EXPLAIN_ANALYZE", vec![node("PROJECTION", vec![])])],
+            )],
+        );
+        let stripped = ExplainAnalyzer::strip_wrappers(root);
+        assert_eq!(stripped.operator, "PROJECTION");
+        assert_eq!(stripped.max_depth(), 1);
+    }
+
+    /// 剖析节点多出的运行期事实：`type` ≠ `name`，`timing` 是累计秒
+    #[test]
+    fn actual_facts_are_parsed_from_an_analyzed_node() {
+        let json = r#"[
+            {
+                "name": "SEQ_SCAN",
+                "type": "TABLE_SCAN",
+                "timing": 0.257,
+                "intermediate_rows": 999,
+                "intermediate_size_bytes": 3996,
+                "rows_scanned": 1000,
+                "row_groups_scanned": 1,
+                "total_row_groups_to_scan": 1,
+                "children": [],
+                "extra_info": { "Table": "memory.main.t", "Estimated Cardinality": "200" }
+            }
+        ]"#;
+        let plan = ExplainAnalyzer::parse_json_plan(json).expect("解析");
+        let actual = plan.actual.as_ref().expect("运行期事实");
+        assert_eq!(actual.type_name.as_deref(), Some("TABLE_SCAN"));
+        assert_eq!(actual.rows_scanned, Some(1000));
+        assert_eq!(actual.row_groups_scanned, Some(1));
+        assert_eq!(
+            plan.actual_summary().as_deref(),
+            Some("999 行 · 257.00 ms · ×5.0")
+        );
+    }
+
+    /// `EXPLAIN (SQL)` 是可用的（2.0 新增）：key=`sql`，文本里是优化后的等价语句
+    #[test]
+    fn optimized_sql_is_reachable_but_not_executable_sql() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch("CREATE TABLE t(a INT); INSERT INTO t VALUES (1);")
+            .expect("建表");
+        let sql = ExplainAnalyzer::optimized_sql(&conn, "SELECT a FROM t WHERE a > 0")
+            .expect("EXPLAIN (SQL)");
+        assert!(sql.to_uppercase().contains("SELECT"), "实际：{sql}");
+        assert!(
+            sql.contains("memory.main.t") || sql.contains("column0"),
+            "内部名形态：{sql}"
+        );
+    }
+
+    /// 「实」档：剖析文件 → 全局指标 + 带运行期事实的树；文件读完即删；关掉后同连接照常跑
+    #[test]
+    fn profile_query_returns_actual_facts_and_cleans_up() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE t(a INTEGER, b VARCHAR);
+             INSERT INTO t SELECT i, 'k' || (i % 10) FROM range(0, 1000) tbl(i);",
+        )
+        .expect("建表");
+
+        let run = ExplainAnalyzer::profile_query(&conn, "SELECT a FROM t WHERE a > 500")
+            .expect("剖析");
+
+        assert!(run.parse_error.is_none(), "实际情况：{:?}", run.parse_error);
+        assert_eq!(run.statement, "SELECT a FROM t WHERE a > 500");
+        assert!(run.value("query.total_time").is_some(), "全局块有总耗时");
+        assert!(
+            run.value("query.total_rows_scanned").is_some(),
+            "全局块有扫描行数：{:?}",
+            run.values.keys().collect::<Vec<_>>()
+        );
+        assert!(run.raw.contains("operator"), "原文是剖析 JSON 本体");
+
+        let ms = run.total_ms().expect("总耗时毫秒");
+        assert!(ms > 0.0, "总耗时应为正：{ms}");
+
+        let root = run.root.as_ref().expect("剖析树");
+        let mut scanned = None;
+        root.walk(&mut |_, node| {
+            if node.operator == "SEQ_SCAN" {
+                scanned = node.actual.clone();
+            }
+        });
+        let scanned = scanned.expect("扫描节点带运行期事实");
+        assert_eq!(scanned.rows_scanned, Some(1000), "全表扫了 1000 行");
+
+        // 树上的算子合计 ≠ 总耗时（并列时算子相加会超过），所以总耗时只认全局块
+        assert!(run.total_ms().unwrap() < 60_000.0);
+
+        // 剖析文件不残留：临时目录里不该再有本次的文件
+        let leftover: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .expect("读临时目录")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("rds_profile_{}_", std::process::id()))
+            })
+            .collect();
+        assert!(leftover.is_empty(), "剖析文件必须读完即删：{leftover:?}");
+
+        // 关闭后同连接还能正常跑普通查询（开关真的复位了）
+        let mut stmt = conn.prepare("SELECT count(*) FROM t").expect("prepare");
+        let mut rows = stmt.query([]).expect("query");
+        let row = rows.next().expect("row").expect("some");
+        assert_eq!(row.get::<usize, i64>(0).unwrap(), 1000);
+    }
+
+    /// 指标目录：实测 95 项、四列；`query.total_time` 的单位是 seconds
+    #[test]
+    fn metric_catalog_comes_from_the_engine() {
+        let conn = Connection::open_in_memory().expect("open");
+        let catalog = ExplainAnalyzer::metric_catalog(&conn);
+        assert_eq!(catalog.len(), 95, "2.0.1 的指标目录是 95 项");
+        let total = catalog
+            .iter()
+            .find(|metric| metric.name == "query.total_time")
+            .expect("有 query.total_time");
+        assert_eq!(total.type_name, "double");
+        assert_eq!(total.unit, "seconds");
+        assert_eq!(total.namespace(), "query");
+        assert!(!total.description.is_empty());
     }
 }

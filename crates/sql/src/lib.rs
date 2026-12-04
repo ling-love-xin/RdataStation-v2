@@ -27,7 +27,7 @@ mod bind;
 mod builder;
 mod engine;
 mod expand;
-mod explain;
+pub mod explain;
 mod filter;
 mod formatter;
 mod function_manual;
@@ -59,7 +59,10 @@ pub use bind::{param_names, substitute_params};
 pub use builder::QualifiedTable;
 pub use engine::{AlterOperation, ColumnDefInfo, DdlInfo, SqlDialect, SqlEngine, SqlStatementType};
 pub use expand::{expand_stars, expand_stars_with};
-pub use explain::explain_sql;
+pub use explain::{
+    ActualFacts, MetricInfo, PlanLayer, PlanNode, PlanOrigin, PlanSet, PlanTree, ProfileRun,
+    RESET_EXPLAIN_OUTPUT, SET_EXPLAIN_ALL, SourceScanFacts, explain_sql, is_federated_operator,
+};
 pub use filter::{
     PagedWindow, Rewrite, WINDOW_ALIAS, WINDOW_PREFIX, has_top_level_limit, rewrite_as_count,
     rewrite_as_window, rewrite_with_column_filter, rewrite_with_filter, rewrite_with_grouping,

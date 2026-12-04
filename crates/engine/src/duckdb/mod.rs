@@ -60,9 +60,7 @@ pub mod value_text {
 
 // 导出所有核心类型
 pub use executor::{DuckDBExecutor, DuckDBResult};
-pub use explain::{
-    ExplainAnalyzer, PlanNode, PlanNodeType, SourceScanFacts, is_federated_operator,
-};
+pub use explain::{ExplainAnalyzer, PlanNode, SourceScanFacts, is_federated_operator};
 pub use manager::{DuckDBManager, MemoryStats};
 pub use metrics::{DuckDBMetrics, MetricsSnapshot};
 
