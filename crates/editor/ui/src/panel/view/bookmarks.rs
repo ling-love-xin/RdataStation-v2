@@ -360,4 +360,47 @@ impl EditorView {
             body.set_bookmark_column(options.always_column, body_cx);
         });
     }
+
+    /// 书签命令的面板级落点（`Route::Panel` 的四条）
+    ///
+    /// 为什么搬出 `view/mod.rs`：那支已顶到门禁 ⑦ 的 1200 行硬拦；这四条只读写
+    /// `panel.state()` 与 `body`，与「工具栏 / 正文 / 状态栏」三条渲染主线无耦合，
+    /// 搬出来不产生第二份路由表（命令分派仍在 `view/mod.rs` 的 `handle`）。
+    ///
+    /// 返回是否认领了这条 tag：未认领交回调用方（`nav.next-cell` 等继续往下走）。
+    /// 行号口径与光标 / `reveal` 一致：**0 起**。
+    pub(crate) fn handle_bookmark_command(
+        &mut self,
+        tag: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match tag {
+            "nav.toggle-bookmark" => {
+                let (line, _) = self.cursor_position(cx);
+                self.toggle_bookmark_at(line, cx);
+            }
+            "nav.next-bookmark" | "nav.prev-bookmark" => {
+                let (line, _) = self.cursor_position(cx);
+                let target = if tag == "nav.next-bookmark" {
+                    self.panel.state().next_bookmark(line)
+                } else {
+                    self.panel.state().prev_bookmark(line)
+                };
+                // 无书签 = 本次无可跳目标：不报错（命令谓词已管可点性），如实报"做完"
+                if let Some(target) = target {
+                    self.reveal(target, 0, window, cx);
+                }
+            }
+            // 说明弹窗：模型（`dialogs::bookmark_note`）管校验与定稿，本层管挂窗与提交
+            "nav.bookmark-note" => {
+                let (line, _) = self.cursor_position(cx);
+                self.open_bookmark_note_dialog(line, window, cx);
+            }
+            // 管理器：列表 + 搜索 + 双击跳转 / 改说明 / 删除（三个动作都先关窗再回写）
+            "nav.bookmark-manager" => self.open_bookmark_manager(window, cx),
+            _ => return false,
+        }
+        true
+    }
 }

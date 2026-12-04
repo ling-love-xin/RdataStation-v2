@@ -325,6 +325,8 @@ pub fn icon_of(id: CommandId) -> IconName {
         "editor.next-bookmark" => IconName::ChevronDown,
         "editor.prev-bookmark" => IconName::ChevronUp,
         "editor.bookmark-note" => IconName::StickyNote,
+        // 管理器是「书签表」而不是「这一行有没有书签」：与 toggle 的 Bookmark 区分开
+        "editor.bookmark-manager" => IconName::BookmarkCheck,
         "editor.export-result" => IconName::Download,
         "editor.toggle-lsp" => IconName::Zap,
         "editor.lineage" => IconName::GitBranch,

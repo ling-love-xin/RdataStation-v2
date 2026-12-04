@@ -44,9 +44,9 @@ fn rows() -> Vec<Row> {
     // 文档级：绑新栈（`editor` context 由 `editor_ui` 的面板根元素声明，
     // 动作类型必须与面板 `on_action` 的类型同源，否则键能绑上、事件落不下来）。
     use editor_ui::commands::{
-        CloseDocument, ExecuteAll, ExecuteSql, FormatDocument, FunctionManual, NextBookmark,
-        NextCell, OpenDocument, PrevBookmark, PrevCell, SaveDocument, SaveDocumentAs,
-        SignatureHelp, ToggleBookmark, ToggleComment, TriggerCompletion,
+        BookmarkManager, CloseDocument, ExecuteAll, ExecuteSql, FormatDocument, FunctionManual,
+        NextBookmark, NextCell, OpenDocument, PrevBookmark, PrevCell, SaveDocument,
+        SaveDocumentAs, SignatureHelp, ToggleBookmark, ToggleComment, TriggerCompletion,
     };
     // 结果集：动作与 context 本来就定义在 `result_panel`（2026-10-23 随结果面板下移），
     // 旧 crate 只是重导出。M6-1b 起直接从 `result_panel` 引，不再经旧 `editor::commands`。
@@ -90,6 +90,10 @@ fn rows() -> Vec<Row> {
         row!("ctrl-shift-b", EDITOR, ToggleBookmark),
         row!("f8", EDITOR, NextBookmark),
         row!("shift-f8", EDITOR, PrevBookmark),
+        // 管理器：与 `ctrl-shift-b` 成对（B = Bookmark + Alt 弹出表）。
+        // 键位取证：`ctrl-alt-b` 在内核（`input/base/state.rs` 键位表）、结果网格、
+        // 本表里都无人占用；`ctrl-shift-m` 已是函数手册，不能复用。
+        row!("ctrl-alt-b", EDITOR, BookmarkManager),
         // 【C4】单元格跳格（只在分析模式有格；单文档 / 分屏时是无声空操作）。
         // 键位取证：`ctrl-pageup/down` 与 `ctrl-alt-pageup/down` 在输入内核
         // （`vendor/gpui-base/src/input/base/state.rs` 的键位表）、结果网格、本表里都无人占用；

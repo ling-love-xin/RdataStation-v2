@@ -832,50 +832,28 @@ impl EditorView {
                 }
             }
             // 面板状态类在**本层**落地：书签集合归 `PanelState`（视图态，不碰文本、不查存储），
-            // 所以切换与跳转都不该绕宿主。行号口径与光标 / `reveal` 一致：**0 起**。
-            Route::Panel => match tag {
-                "nav.toggle-bookmark" => {
-                    let (line, _) = self.cursor_position(cx);
-                    self.toggle_bookmark_at(line, cx);
+            // 所以切换与跳转都不该绕宿主。四条书签命令的实现在 `view/bookmarks.rs`
+            // （本文件受门禁 ⑦ 规模线约束）。
+            Route::Panel => {
+                if self.handle_bookmark_command(tag, window, cx) {
                     Landing::Done
-                }
-                "nav.next-bookmark" | "nav.prev-bookmark" => {
-                    let (line, _) = self.cursor_position(cx);
-                    let target = if tag == "nav.next-bookmark" {
-                        self.panel.state().next_bookmark(line)
-                    } else {
-                        self.panel.state().prev_bookmark(line)
-                    };
-                    // 无书签 = 本次无可跳目标：不报错（命令谓词已管可点性），如实报"做完"
-                    if let Some(target) = target {
-                        self.reveal(target, 0, window, cx);
+                } else {
+                    match tag {
+                        // 单元格跳格：分格判据在 `cells`（与状态栏那格同一个缓存、同一份光标口径）。
+                        // 单文档 / 分屏 / 只有一格时 `next_cell` 返回 `false` —— 不报错、也不假装跳了
+                        // （命令谓词已按形态管可点性，键位落下来时只可能是"此刻无可跳目标"）。
+                        "nav.next-cell" => {
+                            self.next_cell(cx);
+                            Landing::Done
+                        }
+                        "nav.prev-cell" => {
+                            self.prev_cell(cx);
+                            Landing::Done
+                        }
+                        _ => Landing::Unwired,
                     }
-                    Landing::Done
                 }
-                // 说明弹窗：模型（`dialogs::bookmark_note`）管校验与定稿，本层管挂窗与提交
-                "nav.bookmark-note" => {
-                    let (line, _) = self.cursor_position(cx);
-                    self.open_bookmark_note_dialog(line, window, cx);
-                    Landing::Done
-                }
-                // 书签管理器：列表 + 搜索 + 双击跳转 / 改说明 / 删除（三个动作都先关窗再回写）
-                "nav.bookmark-manager" => {
-                    self.open_bookmark_manager(window, cx);
-                    Landing::Done
-                }
-                // 单元格跳格：分格判据在 `cells`（与状态栏那格同一个缓存、同一份光标口径）。
-                // 单文档 / 分屏 / 只有一格时 `next_cell` 返回 `false` —— 不报错、也不假装跳了
-                // （命令谓词已按形态管可点性，键位落下来时只可能是"此刻无可跳目标"）。
-                "nav.next-cell" => {
-                    self.next_cell(cx);
-                    Landing::Done
-                }
-                "nav.prev-cell" => {
-                    self.prev_cell(cx);
-                    Landing::Done
-                }
-                _ => Landing::Unwired,
-            },
+            }
             // 视图就地能力在**本层**落地：模板选择器要 `&mut Window` 与弹层，
             // 宿主既拿不到锚点也不该管"哪一条模板插在哪"
             Route::View(ViewAction::InsertTemplate) => {
@@ -1166,6 +1144,10 @@ impl Render for EditorView {
         let root = root.on_action(cx.listener(|this, _: &commands::BookmarkNote, window, cx| {
             this.handle(commands::BookmarkNote::TAG, window, cx);
         }));
+        let root =
+            root.on_action(cx.listener(|this, _: &commands::BookmarkManager, window, cx| {
+                this.handle(commands::BookmarkManager::TAG, window, cx);
+            }));
         let root = root.on_action(cx.listener(|this, _: &commands::NextCell, window, cx| {
             this.handle(commands::NextCell::TAG, window, cx);
         }));
