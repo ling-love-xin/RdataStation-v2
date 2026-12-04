@@ -3093,7 +3093,10 @@ impl Entry {
             return Ran::Refused;
         };
         match self.adapter.borrow_mut().run_cell(id, &command.text, index) {
-            Ok(_) => {
+            Ok(outcome) => {
+                // 提交那一刻就把"跑的是哪段正文"记进格账：请求过通道要时间，这段时间的编辑
+                // 不该算进这一跑（详见 `editor_cell_outputs::CellOutputs::intend`）
+                self.intend_cell_fingerprint(id, index, &command.text, outcome.handle.key());
                 let notified = self.pump_after_submit(id, window);
                 Ran::Submitted {
                     scope: scope::RunScope::Cell,
@@ -3110,6 +3113,27 @@ impl Entry {
                 );
                 Ran::Failed(error)
             }
+        }
+    }
+
+    /// 把"这次跑的是哪段正文"记进格账（指纹在 `Started` 到账时挂到卡上）
+    ///
+    /// 取第 `index` 格的正文指纹：切格判据只有 `cell_scan` 一份，本层不重扫、不改文本。
+    /// 泵没装（老装配 / 测试里的无泵档）就什么也不做——没有账可记。
+    fn intend_cell_fingerprint(
+        &self,
+        id: &DocumentId,
+        index: usize,
+        text: &str,
+        handle: &str,
+    ) {
+        let Some(fingerprint) = crate::editor_cell_outputs::fingerprints(text).get(index).copied()
+        else {
+            return;
+        };
+        let pump = self.pump.borrow().clone();
+        if let Some(pump) = pump {
+            pump.borrow().cells().borrow_mut().intend(id, handle, fingerprint);
         }
     }
 

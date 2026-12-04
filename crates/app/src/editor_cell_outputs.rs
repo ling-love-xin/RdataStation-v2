@@ -16,11 +16,53 @@
 
 use std::collections::HashMap;
 
+use editor_model::cell_scan;
 use editor_model::ids::DocumentId;
 use editor_model::result::{Envelope, Outcome, StreamChunk};
 
 /// 句柄前缀（与 `editor_adapter::run_cell` 的 `cell-{index}-{seq}` 是同一个口径）
 const CELL_PREFIX: &str = "cell-";
+
+/// 格正文的指纹（FNV-1a 64）
+///
+/// 为什么不用 `std::hash::DefaultHasher`：它的算法与种子是**未承诺稳定**的实现细节，
+/// 换个 Rust 版本就可能算出别的数，而指纹要跨"跑的那一刻 / 重扫的那一刻"比对，
+/// 中间隔着任意长的编辑时间。FNV-1a 是两个常数 + 异或乘，行为写在纸面上，永不变。
+pub fn fingerprint(body: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in body.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 整篇文本按 `# %%` 切开后每一格正文的指纹（下标即格号）
+///
+/// 只取**正文**：标题 / 语言提示改了不改输出（输出是代码跑出来的），改了分隔行位置
+/// 会让指纹跟着换格号——那由 `rescan` 的 `prune` 兜。
+pub fn fingerprints(text: &str) -> Vec<u64> {
+    cell_scan::scan(text)
+        .iter()
+        .map(|span| fingerprint(&text[span.body.clone()]))
+        .collect()
+}
+
+/// 一次重扫的结果
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rescan {
+    /// 因正文变了被标成 `Stale` 的张数
+    pub marked: usize,
+    /// 因格已不存在被删掉的张数
+    pub pruned: usize,
+}
+
+impl Rescan {
+    /// 这一趟有没有改动（宿主据此决定要不要重绘）
+    pub fn touched(self) -> bool {
+        self.marked + self.pruned > 0
+    }
+}
 
 /// 一张格卡当前处在什么状态
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +120,11 @@ impl CellOutput {
 #[derive(Debug, Default)]
 pub struct CellOutputs {
     map: HashMap<(DocumentId, String), CellOutput>,
+    /// 已提交、卡片还没建起来时的正文指纹（键 = 文档 + 格号）
+    ///
+    /// 提交与 `Started` 之间有一段时间（请求要过执行通道），这段时间用户的编辑不该算进
+    /// "跑的是哪段正文"——所以指纹在**提交那一刻**就定下来，`started` 建卡时取走。
+    pending: HashMap<(DocumentId, usize), u64>,
 }
 
 impl CellOutputs {
@@ -107,6 +154,8 @@ impl CellOutputs {
             .retain(|(known_document, known_handle), _| {
                 known_document != document || Self::index_of(known_handle) != Some(index)
             });
+        // 提交时定下的指纹此刻才有着落（`intend` 在受理之前，见字段注释）
+        let fingerprint = self.pending.remove(&(document.clone(), index));
         self.map.insert(
             (document.clone(), handle.to_string()),
             CellOutput {
@@ -116,9 +165,20 @@ impl CellOutputs {
                 state: CellState::Running,
                 outcome: None,
                 stream: String::new(),
-                fingerprint: None,
+                fingerprint,
             },
         );
+        true
+    }
+
+    /// 提交一格前记下"跑的是哪段正文"的指纹（`Started` 到账时由 `started` 取走）
+    ///
+    /// 返回 `false` = 不是格句柄。同一格重复提交时后一次覆盖前一次：以最后一次受理的为准。
+    pub fn intend(&mut self, document: &DocumentId, handle: &str, fingerprint: u64) -> bool {
+        let Some(index) = Self::index_of(handle) else {
+            return false;
+        };
+        self.pending.insert((document.clone(), index), fingerprint);
         true
     }
 
@@ -130,6 +190,7 @@ impl CellOutputs {
             return false;
         };
         let key = (document.clone(), handle.to_string());
+        let fingerprint = self.pending.remove(&(document.clone(), index));
         let entry = self.map.entry(key).or_insert_with(|| CellOutput {
             document: document.clone(),
             cell: handle.to_string(),
@@ -137,7 +198,7 @@ impl CellOutputs {
             state: CellState::Running,
             outcome: None,
             stream: String::new(),
-            fingerprint: None,
+            fingerprint,
         });
         // stderr 与 stdout 拼进同一段文本：卡片正文是一段等宽文本，不在这里分色
         // （分色要有行级来源，`Stream` 位得跟着行存；等真需要再升成 Vec<(Stream, String)>）
@@ -155,6 +216,7 @@ impl CellOutputs {
         };
         let document = envelope.document();
         let key = (document.clone(), handle.to_string());
+        let fingerprint = self.pending.remove(&(document.clone(), index));
         let entry = self.map.entry(key).or_insert_with(|| CellOutput {
             document: document.clone(),
             cell: handle.to_string(),
@@ -162,7 +224,7 @@ impl CellOutputs {
             state: CellState::Running,
             outcome: None,
             stream: String::new(),
-            fingerprint: None,
+            fingerprint,
         });
         entry.state = match envelope.outcome() {
             Outcome::Error(reason) => CellState::Failed(reason.clone()),
@@ -215,6 +277,25 @@ impl CellOutputs {
         marked
     }
 
+    /// 重扫一次：正文变了的卡标陈旧、格没了的卡删掉
+    ///
+    /// 这是"编辑之后"的唯一入口（宿主在正文变更事件里调）：调用方给**当前整篇文本**，
+    /// 本模块自己切格、算指纹、对账——切分判据只有 `cell_scan` 一份，不在这里再写一遍。
+    ///
+    /// 没盖过指纹的卡不判陈旧（不知道它跑的是哪段正文，不能凭空说它旧）：那不是漏判，
+    /// 是"提交侧没经过 `intend`"的如实结果（例如卡片是从旧会话恢复的）。
+    pub fn rescan(&mut self, document: &DocumentId, text: &str) -> Rescan {
+        let current = fingerprints(text);
+        let mut outcome = Rescan::default();
+        // 先裁剪：格没了就不该再参与比对（否则删掉一格后，后面那些格的指纹会整体错位）
+        let live: Vec<usize> = (0..current.len()).collect();
+        outcome.pruned = self.prune(document, &live);
+        for (index, fingerprint) in current.iter().enumerate() {
+            outcome.marked += self.mark_stale(document, index, *fingerprint);
+        }
+        outcome
+    }
+
     /// 一份文档的卡，按格号升序（同格号不可能有多张，见 `started`）
     pub fn cells(&self, document: &DocumentId) -> Vec<&CellOutput> {
         let mut cells: Vec<&CellOutput> = self
@@ -244,6 +325,7 @@ impl CellOutputs {
     pub fn clear_document(&mut self, document: &DocumentId) -> usize {
         let before = self.map.len();
         self.map.retain(|(known, _), _| known != document);
+        self.pending.retain(|(known, _), _| known != document);
         before - self.map.len()
     }
 
@@ -256,6 +338,8 @@ impl CellOutputs {
         self.map.retain(|_, output| {
             &output.document != document || live.contains(&output.index)
         });
+        self.pending
+            .retain(|(known, index), _| known != document || live.contains(index));
         before - self.map.len()
     }
 }
@@ -372,4 +456,7 @@ mod tests {
         assert_eq!(cells.clear_document(&doc()), 2);
         assert!(cells.is_empty());
     }
+
+    // 指纹口径、提交-受理的指纹交接、重扫（标陈旧 / 裁格）三条在
+    // `tests/editor_cell_outputs.rs` 里跑——只用公开面，不必占 lib test 的编译通道。
 }

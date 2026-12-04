@@ -607,6 +607,59 @@ fn cells_mode_stacks_one_card_per_cell(cx: &mut TestAppContext) {
     );
 }
 
+/// 编辑一格之后，那张卡的输出要挂「内容已变」——不是静默显示旧结果
+#[gpui_kit::test]
+fn editing_a_cell_marks_its_output_stale(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let cells = Rc::new(RefCell::new(CellOutputs::new()));
+    let text = "# %%\na = 1\n";
+    {
+        // 提交那一刻的指纹（生产侧由网关在 `run_cell` 成功后写，这里直接按同一口径写）
+        let fingerprint = rds_app::editor_cell_outputs::fingerprints(text)[0];
+        let mut ledger = cells.borrow_mut();
+        ledger.intend(&doc(), "cell-0-1", fingerprint);
+        ledger.started(&doc(), "cell-0-1");
+        ledger.finish(&Envelope::new(
+            doc().as_str(),
+            "cell-0-1",
+            Some(4),
+            Outcome::Message("1".into()),
+        ));
+    }
+    let cells_in = Rc::clone(&cells);
+    let store_in = Rc::clone(&store);
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+            let editor =
+                cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, text, window, cx));
+            EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+        });
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    assert!(
+        cx.update(|_window, cx| !host.read(cx).cards()[0].stale),
+        "正文没动过：卡不该挂陈旧"
+    );
+
+    // 改正文（走生产入口 `set_text`：它会发 `StatusChanged`，宿主订阅后重扫格账）
+    cx.update(|window, cx| {
+        let editor = host.read(cx).editor().clone();
+        editor.update(cx, |view, cx| view.set_text("# %%\na = 2\n", window, cx));
+    });
+    // deferred 重扫在下一次出帧时落地（0.10.0 下只改状态不刷新会读到上一帧）
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let card = cx.update(|_window, cx| host.read(cx).cards()[0].clone());
+    assert!(card.stale, "正文改了：卡要标陈旧（{card:?}）");
+    assert!(
+        card.header.contains("内容已变"),
+        "卡头要如实说这条输出是旧的：{}",
+        card.header
+    );
+}
+
 /// 折叠态：新到的卡默认展开；`Accordion` 的回写只记「被折叠的句柄」
 #[gpui_kit::test]
 fn cells_cards_default_open_and_fold_writes_back(cx: &mut TestAppContext) {

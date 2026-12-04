@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 use editor_model::result::{Outcome, ResultKind, Stream, StreamChunk};
 use editor_ui::notebook::{render_output, OutputLines};
-use editor_ui::panel::EditorView;
+use editor_ui::panel::{EditorView, EditorViewEvent};
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::accordion::Accordion;
@@ -171,6 +171,8 @@ pub struct EditorOutputHost {
     ///
     /// 用句柄不用格号：上面插一行分隔行，格号整体位移，而用户折叠的是"这一格的输出"。
     pub(crate) collapsed: std::collections::HashSet<String>,
+    /// 编辑器事件订阅（仅持有；正文改了要重扫格账判陈旧，见 `rescan_cells`）
+    _editor_sub: Subscription,
 }
 
 impl EditorOutputHost {
@@ -211,6 +213,19 @@ impl EditorOutputHost {
                 }));
             state.refresh(cx);
         });
+        // 正文变更 → 重扫格账判陈旧（`StatusChanged` 是编辑器事件里唯一带"用户改了正文"
+        // 的那一条；游标移动不发它）。必须 defer：此刻编辑器正在派发自己的事件、被可变借用，
+        // 当场读它的正文会 panic
+        let _editor_sub = cx.subscribe_in(
+            &editor,
+            window,
+            |host, _editor, event: &EditorViewEvent, window, cx| {
+                if !matches!(event, EditorViewEvent::StatusChanged) || host.cells.is_none() {
+                    return;
+                }
+                cx.defer_in(window, |host, _window, cx| host.rescan_cells(cx));
+            },
+        );
         Self {
             editor,
             store,
@@ -220,6 +235,7 @@ impl EditorOutputHost {
             cells: None,
             cards: Vec::new(),
             collapsed: std::collections::HashSet::new(),
+            _editor_sub,
         }
     }
 
@@ -277,6 +293,25 @@ impl EditorOutputHost {
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resync(cx);
         window.refresh();
+    }
+
+    /// 重扫格账：正文变了的卡标陈旧、格没了的卡删掉（正文事件的后一拍）
+    ///
+    /// 切格与指纹都不在本视图算：整篇文本交给 `CellOutputs::rescan`，判据只有一份
+    /// （`cell_scan` + 指纹）。变了才重投影——没变时连 `cx.notify()` 都不发，避免每敲一个字
+    /// 就让下半栏重排一次。
+    pub fn rescan_cells(&mut self, cx: &mut Context<Self>) {
+        let Some(cells) = self.cells.clone() else {
+            return;
+        };
+        let (document, text) = {
+            let editor = self.editor.read(cx);
+            (editor.document_id().clone(), editor.text(cx))
+        };
+        if !cells.borrow_mut().rescan(&document, &text).touched() {
+            return;
+        }
+        self.resync(cx);
     }
 
     /// 无 `Window` 版同步（泵的通知路径 / 测试驱动用）。

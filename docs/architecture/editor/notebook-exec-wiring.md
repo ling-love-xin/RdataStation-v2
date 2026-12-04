@@ -19,7 +19,7 @@
 |---|---|---|
 | ① 没有任何 `BackendKind::Kernel` 后端 | `app/src/editor_ports/exec.rs:69-72` 只注册了 Connection / Process | 新写一个后端（翻译层已存在，见 §1.5）**已落（刀 D-1）** |
 | ② 单元文档被硬拒，且没有"按格提交"的口 | `app/src/editor_adapter.rs:551-564`、`606-610` | 加一条提交路径，闸序复用 **已落（刀 D-2）**；`run.execute-all` 仍拒（等刀 19 排程器） |
-| ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位：**存储已落（刀 D-3a）、卡片栈已落（刀 D-3b）、卡头折叠已落（刀 D-3c，原生 `Accordion`）**；`In[n]` / 点卡头跳格 / 陈旧徽标仍缺 |
+| ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位：**存储已落（刀 D-3a）、卡片栈已落（刀 D-3b）、卡头折叠已落（刀 D-3c，原生 `Accordion`）、陈旧徽标已落（刀 D-3d，提交记指纹 + 重扫比对）**；`In[n]` / 点卡头跳格仍缺 |
 
 顺带被这三处解锁、但不在本方案范围内的：`KernelPort::restart` 的"本版不提供重启"（`app/src/editor_ports/kernel.rs:74-78`）、`Presentation::Inline` 的首个消费点、`.rdsnote` 的可执行化。
 
@@ -380,6 +380,15 @@ pub struct CellOutputs { map: HashMap<(DocumentId, String), CellOutput> }
 - 卡头内容不动：仍是 `第 N 格 · 执行中/完成 · N ms/失败/已取消/内容已变（输出为旧结果）` + `· 旧结果` 徽标；组件给的 chevron 在右端，标题文本左对齐。
 - **点卡头跳格没做**：`Accordion` 把整条卡头当成折叠触发器，同一块区域再挂「跳格」会让一次点击同时做两件事；要么改成"卡头只跳格、chevron 才折叠"（要弃用 accordion 的自制卡头），要么换双击/右键。这属于交互口径决策，未擅自选一种硬塞。
 - 测试：`cells_cards_default_open_and_fold_writes_back`（两格两卡 → 默认全展开 → `set_open_cells(&[1])` 后第 1 格折叠、第 2 格仍开 → 重新 `resync` 投影后折叠态不丢）→ `editor_output_view` 14 passed。
+
+**实际落地（刀 D-3d，2026-12-05）：陈旧徽标接上宿主——"提交时记指纹，重扫后比对"**
+
+- 指纹口径：`editor_cell_outputs::fingerprint` = **FNV-1a 64**（常数写死在代码里）。不用 `DefaultHasher`：它的算法与种子是标准库未承诺稳定的实现细节，指纹要能跨版本比对。`fingerprints(text)` 逐格只取 **body**，标题 / 语言提示不参与——输出是代码跑出来的，改个标题不该让输出变旧。
+- "提交那一刻"的指纹：`intend(document, handle, fp)` 在请求过通道时记进 `pending`，`started()` / `chunk()` 补建 / `finish()` 补建三处建卡路径都把它取走挂到卡上。**不拿结果回来时的正文去算**：请求到回来之间可能又编辑过，那段时间的编辑不算进这一跑。
+- 重扫：`rescan(document, text) -> Rescan { marked, pruned }`，**先 `prune` 再逐格 `mark_stale`**（顺序反了会因格号位移把指纹配错格）。宿主只在 `touched()` 为真时 `resync`——一个光标移动不该重排整栏。
+- 触发：宿主订阅编辑器 `EditorViewEvent::StatusChanged`，命中后 **`cx.defer_in` 到下一拍**再读正文（编辑器正在派发事件、被可变借用，当场读会 panic）。为了让"打开文件 / SQL 落地"这类程序化整篇写入也被看见，`EditorView::set_text` 补发了同一个事件（原先只有 `replace_text_keeping_undo` 发）。
+- 口径：陈旧是**黏性**的——改回原样不自动摘徽标，重跑一次才归位（与 Jupyter outdated 同口径）；删格即删输出卡，撤销删格不把输出带回来。
+- 测试：`tests/editor_cell_outputs.rs` 4 条（指纹只认正文、两条建卡路径都取走指纹、重扫三种结局、流式卡补建仍带指纹）；`editing_a_cell_marks_its_output_stale` 走生产入口 `EditorView::set_text` 断言卡 `stale` 且卡头含「内容已变」——去掉 `set_text` 里那行 emit 它立刻红 → `editor_output_view` 15 passed。
 
 ### 4.5 全部运行：把 `NotebookRunner` 接上电
 

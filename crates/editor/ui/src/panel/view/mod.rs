@@ -614,6 +614,10 @@ impl EditorView {
         self.body.update(cx, |body, cx| body.set_text(text, window, cx));
         // 程序化写入不发 `BodyEvent::Changed`（内核有意如此）：分格要在这里自己重扫
         self.refresh_cells(cx);
+        // 正文确实换了，宿主也得知道：订阅方（如逐格输出宿主判"输出陈旧"）只认这条事件，
+        // 不补发的话"打开文件 / SQL 落地"这类整篇写入会被当成没改过
+        // （与 `replace_text_keeping_undo` 同口径）
+        cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();
     }
 
