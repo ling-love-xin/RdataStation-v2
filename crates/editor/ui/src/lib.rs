@@ -7,7 +7,7 @@
 //   panel（mod / state / lifecycle / dispatch）
 //   chrome（mod / toolbar / menu / status_bar / executor_picker / lsp_indicator）
 //   body（mod / decorations / highlight / fold / inlay / colsel / edit_commands
-//         / hover / signature / completion / diagnostics）
+//         / signature / completion / diagnostics；hover 由 vendor `TextView::markdown` 画，不建）
 //   dialogs、notebook（mod / cell_card / output）、results/adapter、diff、quick_open、widgets
 
 pub mod body;

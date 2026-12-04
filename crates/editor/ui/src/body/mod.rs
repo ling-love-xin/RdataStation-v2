@@ -16,7 +16,6 @@ pub mod diagnostics;
 pub mod edit_commands;
 pub mod fold;
 pub mod highlight;
-pub mod hover;
 pub mod inlay;
 pub mod signature;
 pub mod syntect_highlight;
@@ -31,7 +30,6 @@ pub use diagnostics::{at as diag_at, normalize as normalize_diags, Diag, Summary
 pub use edit_commands::{
     allowed, comment_plan, KernelAction, Refusal, Route, TextAction, ViewAction,
 };
-pub use hover::{from_markdown as hover_content, Block as HoverBlock, HoverContent};
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass};
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};

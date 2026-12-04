@@ -348,7 +348,7 @@ M6 删掉旧包后，`crates/editor/` 下只剩 `model / ui / runtime / services
 | `body/inlay.rs` | inlay 虚文本渲染（依赖 §7 inlay 载体决议） | 300 | 新增 |
 | `body/colsel.rs` | 列编辑语义 + 多光标 + 光标动画接线 | 380 | 新增（内核已提供 `build_columnar_selection`） |
 | `body/edit_commands.rs` | 注释开关 / 缩进 / 行操作（增删行、上下移动） | 420 | `support/edit.rs` + `host/exec{edit_cmds,row_ops}` |
-| `body/hover.rs` | hover 弹层（LSP 结果 → widget） | 300 | `lsp/sql_hover.rs` 的 UI 侧 |
+| ~~`body/hover.rs`~~ | **不建**：hover 弹层直接由 vendor 渲染——`gpui-component/src/input/popovers/hover_popover.rs:61` → `popovers/mod.rs:28` `TextView::markdown`；本地只保留供给方（`crates/app/src/sql_supply.rs` 的 `HoverProvider` 返回 `Markup(Markdown)`）。2026-12-05 删掉手搓的 `from_markdown` / `HoverContent` / `Block`（生产零调用） | 0 | `lsp/sql_hover.rs` 的 UI 侧（由 `TextView` 取代） |
 | `body/signature.rs` | 签名帮助（自动弹 + 手动） | 260 | `view/signature_help.rs` |
 | `body/completion.rs` | 补全弹层（provider 合并 / 替换语义 / 触发） | 380 | `language/completion.rs`(837) 的 UI 侧 |
 | `body/diagnostics.rs` | 诊断波浪线 + gutter 标记 | 220 | `support/diagnostics.rs` 的 UI 侧 |

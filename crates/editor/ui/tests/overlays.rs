@@ -1,5 +1,5 @@
-// 责任: 弹层内容模型的断言——补全的过滤/排序/去重/截断与选中，hover 的围栏解析与摘要，
-// 签名的参数区间与高亮，诊断的规范化/装配/摘要。
+// 责任: 弹层内容模型的断言——补全的过滤/排序/去重/截断与选中，签名的参数区间与高亮，
+// 诊断的规范化/装配/摘要。
 //
 // 断言口径: 只测纯数据。真正的浮层绘制（补全菜单 / hover 卡片 / 签名条）要等宿主把数据交给
 // 内核的 provider 接缝（M5 `app/editor_adapter`）与有窗口的 L3（M4-12），本文件不假装它们已通。
@@ -12,7 +12,6 @@ use rds_editor_ui::body::decorations::{
     Decorations, DiagnosticLevel, Kind, Layer, OutOfOrder, ORDER,
 };
 use rds_editor_ui::body::diagnostics::{at, normalize, offset_of, summary, to_decorations, Diag};
-use rds_editor_ui::body::hover::{from_markdown, Block, HOVER_MAX_BYTES};
 use rds_editor_ui::body::signature::{from_help, SignatureView};
 
 fn item(label: &str, insert: &str, kind: CompletionKind) -> ModelItem {
@@ -97,55 +96,6 @@ fn empty_completion_view_has_no_current_item() {
     assert!(view.is_empty());
     assert_eq!(view.current(), None);
     assert_eq!(view.insert_text(), None);
-}
-
-// ---------------------------------------------------------------- hover
-
-#[test]
-fn hover_splits_fenced_code_from_text() {
-    let markdown = "`concat` 拼接两个值。\n\n```sql\nSELECT concat(a, b);\n```\n";
-    let content = from_markdown(markdown);
-    assert_eq!(content.blocks().len(), 2);
-    assert!(matches!(content.blocks()[0], Block::Text(_)));
-    match &content.blocks()[1] {
-        Block::Code { lang, body } => {
-            assert_eq!(lang.as_deref(), Some("sql"));
-            assert!(body.contains("concat(a, b)"));
-        }
-        other => panic!("期望代码块，实际 {other:?}"),
-    }
-    assert_eq!(content.summary().as_deref(), Some("`concat` 拼接两个值。"));
-}
-
-#[test]
-fn hover_without_fence_is_one_text_block() {
-    let content = from_markdown("第一行\n第二行");
-    assert_eq!(content.blocks().len(), 1);
-    assert_eq!(content.summary().as_deref(), Some("第一行"));
-    assert!(!content.is_empty());
-}
-
-#[test]
-fn hover_caps_total_bytes_and_marks_truncation() {
-    let long = "x".repeat(HOVER_MAX_BYTES + 100);
-    let content = from_markdown(&long);
-    assert!(content.truncated(), "超上限必须标记截断");
-    assert!(content.summary().is_some());
-}
-
-#[test]
-fn hover_summary_clips_long_lines() {
-    let content = from_markdown(&"字".repeat(200));
-    let summary = content.summary().expect("有内容就有摘要");
-    assert_eq!(summary.chars().count(), 81, "80 个字符 + 省略号");
-    assert!(summary.ends_with('…'));
-}
-
-#[test]
-fn empty_hover_markdown_stays_empty() {
-    let content = from_markdown("   \n\n");
-    assert!(content.is_empty());
-    assert_eq!(content.summary(), None);
 }
 
 // ---------------------------------------------------------------- 签名
