@@ -1013,7 +1013,7 @@ impl LineageWindow {
                     })
                     .child(
                         div()
-                            .h(px(1.0))
+                            .h(editor_ui::chrome::CHROME_BORDER)
                             .w_full()
                             .flex_none()
                             .bg(colors.border_variant),

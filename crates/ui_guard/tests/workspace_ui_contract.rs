@@ -18,12 +18,24 @@ use std::path::{Path, PathBuf};
 
 /// (相对仓库根的路径, 裸颜色构造命中数, 裸 `px(<数字>` 命中数)
 const BASELINE: &[(&str, usize, usize)] = &[
+    // 1 = 血缘独立窗口的最小尺寸 `window_min_size = Size::new(px(720.), px(480.))`（`sql_lineage_window.rs:76`）：
+    // 窗口尺寸是**物理像素**、不随界面字号缩放（缩放会让画板一屏放不下，画板本身另有 zoom），
+    // 与 `archive_dialog` / `export_dialog` / `unlock` 那几档窗口宽度同口径；
+    // 它不是视图内距 / 字号档位，提去 `ui.rs` 会把「窗口多大」与「控件留白」混成一张表，故就地写并登记。
+    ("crates/app/src/sql_lineage_window.rs", 0, 1),
+    // 1 = 方言转译独立窗口的最小尺寸 `window_min_size = Size::new(px(760.), px(560.))`（`sql_translate.rs:82`）：
+    // 同上，窗口尺寸是物理像素，按内容上下两段（原文对比 / 管道回执）定死，不随字号缩放。
+    ("crates/app/src/sql_translate.rs", 0, 1),
     // 2 = 本文件是 `editor-ui` 的尺寸常量单一来源，两处都是**物理像素**、按设计不随字号缩放：
     // `CHROME_BORDER = px(1.)`（工具栏与正文之间的分隔线粗细，文件头「尺寸约定」写明唯一例外；
     // 与 `workbench_shell::ui::HAIRLINE` 同值）· `LINEAGE_EDGE_WIDTH = px(1.5)`（列血缘图折线 /
     // 箭头描边，1px 在高分屏随缩放抖动，与 ER 图那份同源写法一致）。
     // `px(N.)` 写在常量单源处是**推荐写法**，图 / 视图里只引用常量、不再写字面量。
     ("crates/editor/ui/src/chrome/mod.rs", 0, 2),
+    // 1 = 字段卡片左缘色条宽 `FIELD_EDGE_WIDTH = px(2.)`（`sql_lineage_cards.rs:52`，常量单源）：
+    // `px(N.)` 写在常量单源处是**推荐写法**（同 `chrome/mod.rs` / `mock/ui.rs` 那几条口径），
+    // 卡片几何只引用常量、不再写字面量（`:861` 原来硬编码 `px(2.)`，2026-12-04 已改回引用本常量）。
+    ("crates/editor/ui/src/chrome/sql_lineage_cards.rs", 0, 1),
     // 1 = 书签 gutter 条带宽度 `set_gutter_decorations_width(px(3.))`（`body/mod.rs:148`）：
     // 内核 `Editor` 组件没有透传口，宽度只能设在 `EditorState` 上；条带是几何原语，
     // 跟着 rem 缩放会让标记列随字号变宽、挤占正文。旧栈同口径（书签标记列固定宽）。
@@ -207,6 +219,13 @@ const CONST_DIVERGENCE_ALLOWED: &[(&str, &str)] = &[
         "导航树分页（`nav_jobs::PAGE_SIZE` = `NAV_FOLDER_PAGE_SIZE`）与审计页分页\
          （`audit_view::pure::PAGE_SIZE` = 50）是两个列表各自的页长；main 的 C6f 审计面板\
          （2026-11-30 合入）带入第二份，本分支合并 main 后随之上门禁，故在此登记",
+    ),
+    (
+        "HTML",
+        "`LangId::new(\"html\")`（`editor/model/src/lang/catalog.rs`）是语言 id，\
+         `lang::Preset::HTML`（`editor/model/src/lang/mod.rs`，`Self { line: None, block: Some((\"<!--\", \"-->\")), … }`）\
+         是 HTML 的注释包裹预设——同指 HTML 这门语言，但一个是 id、一个是注释语法结构，\
+         取值形态不同不是漂移；与上面 `SQL` 条目同构（2026-12-04 语言档案扩到 38 档时带入）",
     ),
 ];
 

@@ -858,7 +858,7 @@ fn render_card(
             cx.new(|_| CardDragGhost)
         })
         // 类别色条：三种卡片唯一的形状差别
-        .child(div().w(px(2.0)).h_full().flex_none().bg(accent))
+        .child(div().w(FIELD_EDGE_WIDTH).h_full().flex_none().bg(accent))
         .child(
             div()
                 .flex_1()

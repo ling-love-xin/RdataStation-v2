@@ -1120,6 +1120,11 @@ fn shared_fields_are_whitelisted() {
     let expected: Vec<&str> = vec![
         "active_left",
         "active_right",
+        // 编辑器书签 gutter 两档的重应用口（2026-12-04，与 `result_style_slot` 同构）：
+        // 设置页改「悬停说明 / 常显书签列」后由工作台的 `on_settings_changed` 调它，
+        // 让已打开的文档立刻换档；由 `rds-app` 装配期放入（只有它持有编辑器宿主），
+        // 工作台只转请求不持状态。
+        "bookmark_options_slot",
         "conflict_dialog",
         "connections",
         // 统计看板（2026-11-25）：中央 Dock 单例面板弱句柄。

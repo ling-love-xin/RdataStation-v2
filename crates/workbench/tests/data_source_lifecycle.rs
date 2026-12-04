@@ -1214,7 +1214,8 @@ fn manager_reference_count_and_delete_guard() {
     // 2) 全局连接引用二者 → 计数与拦截消息都要说清范围。
     let mut g = input("ref_global", "postgres", "postgres://u:p@h:5432/db");
     g.auth_config_id = Some(auth_id.into());
-    g.network_config_id = Some(net_id.into());
+    // 决策 #136：建链与计数只认有序 `network_refs`，旧单值 `network_config_id` 已不参与。
+    g.network_refs = Some(format!(r#"[{{"node_id":"{net_id}","enabled":true}}]"#));
     rt.block_on(service.save(&g, None)).expect("save global");
 
     let auth =
@@ -1494,6 +1495,8 @@ fn probe_config_applies_referenced_network_profile() {
         .id
     };
 
+    // 决策 #136：建链只认有序 `network_refs`（旧单值列不再参与，故这里走 JSON 引用）。
+    let net_refs = format!(r#"[{{"node_id":"{net_id}","enabled":true}}]"#);
     let outcome = rt.block_on(ConnectionService::build_probe_config(
         Some(global_db),
         ProbeConfigInput {
@@ -1504,8 +1507,8 @@ fn probe_config_applies_referenced_network_profile() {
             password: None,
             auth_config_id: None,
             auth_method: None,
-            network_config_id: Some(&net_id),
-            network_refs: None,
+            network_config_id: None,
+            network_refs: Some(net_refs.as_str()),
             project_path: Some(&root_str),
             driver_properties: None,
             advanced_options: None,
@@ -1532,6 +1535,7 @@ fn probe_config_applies_referenced_network_profile() {
             .expect("create network config")
             .id
     };
+    let unknown_refs = format!(r#"[{{"node_id":"{unknown_id}","enabled":true}}]"#);
     let outcome = rt.block_on(ConnectionService::build_probe_config(
         Some(global_db),
         ProbeConfigInput {
@@ -1542,8 +1546,8 @@ fn probe_config_applies_referenced_network_profile() {
             password: None,
             auth_config_id: None,
             auth_method: None,
-            network_config_id: Some(&unknown_id),
-            network_refs: None,
+            network_config_id: None,
+            network_refs: Some(unknown_refs.as_str()),
             project_path: Some(&root_str),
             driver_properties: None,
             advanced_options: None,
