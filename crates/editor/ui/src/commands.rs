@@ -96,6 +96,8 @@ doc_action!(ShowPlan => "sql.explain");
 doc_action!(TranslateSql => "sql.translate");
 // 事务开关（刀 9）：不在事务里就 BEGIN，在就 COMMIT；落点在 `app::editor_gateway::Entry`
 doc_action!(TxAutoCommit => "sql.tx");
+// 停止执行（刀 D-6）：请求中断在飞的那条 + 停掉「全部运行」的排程；落点同上
+doc_action!(StopExecution => "run.cancel");
 
 // ===== 右键菜单的载荷动作（**不是文档命令**，不进 `ALL`）=====
 //
@@ -156,4 +158,5 @@ pub const ALL: &[&str] = &[
     ShowPlan::TAG,
     TranslateSql::TAG,
     TxAutoCommit::TAG,
+    StopExecution::TAG,
 ];

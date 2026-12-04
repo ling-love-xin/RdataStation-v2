@@ -46,7 +46,8 @@ fn rows() -> Vec<Row> {
     use editor_ui::commands::{
         BookmarkManager, CloseDocument, ExecuteAll, ExecuteSql, FormatDocument, FunctionManual,
         NextBookmark, NextCell, OpenDocument, PrevBookmark, PrevCell, SaveDocument,
-        SaveDocumentAs, SignatureHelp, ToggleBookmark, ToggleComment, TriggerCompletion,
+        SaveDocumentAs, SignatureHelp, StopExecution, ToggleBookmark, ToggleComment,
+        TriggerCompletion,
     };
     // 结果集：动作与 context 本来就定义在 `result_panel`（2026-10-23 随结果面板下移），
     // 旧 crate 只是重导出。M6-1b 起直接从 `result_panel` 引，不再经旧 `editor::commands`。
@@ -78,6 +79,10 @@ fn rows() -> Vec<Row> {
         // A14 执行：`Ctrl+Enter` = 选区优先 / 否则当前语句；`Ctrl+Shift+Enter` = 全部。
         row!("ctrl-enter", EDITOR, ExecuteSql),
         row!("ctrl-shift-enter", EDITOR, ExecuteAll),
+        // 【刀 D-6】停止执行：与上面两条同一簇，"跑"的键换 Alt 就是"停"。
+        // 键位取证：输入内核只绑了 `enter` / `shift-enter` / `ctrl-enter` / `cmd-enter`
+        // （`vendor/gpui-base/src/input/base/state.rs:252-271`），`ctrl-alt-enter` 全仓无人占用。
+        row!("ctrl-alt-enter", EDITOR, StopExecution),
         // B10 格式化（A10 表里预留给它的键，已核对内核未占用）。
         row!("ctrl-shift-f", EDITOR, FormatDocument),
         // 【#54-C5】函数手册。

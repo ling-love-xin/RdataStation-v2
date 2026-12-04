@@ -461,6 +461,17 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 - **同刀修掉的一处回归**：刀 D-3d 曾在 `EditorView::set_text` 里补发 `EditorViewEvent::StatusChanged`，与 `tests/host_events.rs` 钉死的"程序化写入不上报状态变化""会话恢复只报一次"冲突（两条用例一直红着）。本刀撤回该 emit：程序化整篇写入不是"用户改了状态栏要重读的事"，恢复那条路由恢复层自己发一次。
 - **仍未接**：`BatchPolicy::StopOnError`（"遇错即停"开关）没接，所以生产路径上 `stopped = true` 目前只有"中途提交被拒"能触发；`runner.cancel()` 仍无出口，取消后的"已停止"等中断那刀再验。
 
+**实际落地（刀 D-6，2026-12-05）：中断 / 停止执行接上电**
+- **命令**：`editor.stop`（标题「停止执行」，动作 `run.cancel`，`MENU_ONLY`，分组 `Group::Run`）。谓词用 `has_exec` 而不是 `runnable`——取消不改文本，**只读文档里跑着的查询同样要能停**。
+  - 为什么不再细到"此刻真在跑"：`UiState` 没有在途位（`Phase` 只有开/关/后台），要做得先加一位状态；本刀不造那一位，按了没有在跑的，网关如实说"没有在跑的执行"，不假装停过。
+- **键位**：`ctrl-alt-enter`（与 `ctrl-enter` / `ctrl-shift-enter` 同簇，"跑"的键换 Alt 就是"停"）。取证：内核只绑 `enter` / `shift-enter` / `ctrl-enter` / `cmd-enter`（`vendor/gpui-base/src/input/base/state.rs:252-271`），全仓无人占用。
+- **落点**（`editor_gateway::Entry::cancel_run`）分两步、分别如实回报，因为可停性不同：
+  1. **停排程**（一定成功）：批量队列 `batch` 与逐格排程 `notebook` 两份都按文档摘掉——续跑口靠"表里没有这份文档"不再交下一条；逐格那条同时 `runner.cancel()` 并把进度账 `finish_run(id, true)` 留成"已跑 N/M · 已停止"。
+  2. **中断在飞的那条**：`Entry::inflight: RefCell<HashMap<DocumentId, String>>` 记最近一次提交的句柄（提交成功即记，终态信封到账时按句柄比对着摘）。请求走 `ExecPump::cancel(document, handle)` → `ExecService::cancel(&ExecHandle)`。
+- **"停不下来"照实说**（不收 `false` 当成功）：后端 `Kernel` → "Windows 内核只能重启，不能中断"；`Connection` → "数据库没有受理这次中断（可能已经跑完，或驱动不支持取消）"；`Process` → "进程没有受理"。真能否停取决于后端：源库 SQL / 进程可真中断，本地加速与联邦 DuckDB 的 `SessionHandle` 没有取消入口，内核在 Windows 上是 `Restart` 档。
+- **测试**：`editor_gateway.rs::stop_asks_the_channel_to_cancel_the_run_in_flight`（句柄对得上、终态后不再发第二条）、`stop_also_drops_the_rest_of_a_batch_queue`（中断后不再交下一条）、`command_table.rs::stop_needs_an_executor_but_not_a_writable_document`（只读也要能停）、`chrome.rs` 菜单 33→34、`edit_commands.rs` 动作表 32→33 与 `run.cancel` 落点。
+- **仍未接**：`run.execute-all` 遇错即停（`BatchPolicy::StopOnError`，「已停止」目前仍只有"中途提交被拒"与"用户按下停止"两条触发路径）。
+
 ---
 
 ## 5. `.rdsnote` 编解码：三选一（需拍板 D2）

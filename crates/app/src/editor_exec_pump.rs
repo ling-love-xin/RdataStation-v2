@@ -188,6 +188,17 @@ impl ExecPump {
         self.service.is_busy()
     }
 
+    /// 请求中断一条（刀 D-6）：返回"后端是否受理"
+    ///
+    /// 泵只转交，**不改口径**：排队中的直接撤出、在跑的交给后端，受理与否由
+    /// `ExecRuntime` 如实回答（见 `exec::dispatch::cancel`）。不受理就是真停不下来
+    /// （Windows 内核只能重启、本地加速 / 联邦 DuckDB 没有取消入口），由调用方照实说，
+    /// 这里不编一个 `true` 出来。
+    pub fn cancel(&self, document: &DocumentId, handle: &str) -> bool {
+        self.service
+            .cancel(&editor_model::contract::exec::ExecHandle::new(document.clone(), handle))
+    }
+
     /// 取一轮事件：终态落库，再通知对应宿主；返回本轮计数
     pub fn pump(&mut self, cx: &mut App) -> Pumped {
         let events = self.service.drain();

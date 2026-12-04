@@ -213,6 +213,29 @@ fn unconditional_commands_stay_enabled_in_a_read_only_empty_panel() {
 }
 
 #[test]
+fn stop_needs_an_executor_but_not_a_writable_document() {
+    // 刀 D-6：「停止执行」的前提是"有执行器"，不是"能改文档"——
+    // 只读文档里跑着的查询同样要能停，所以只读位不参与判据。
+    let stop = command("editor.stop");
+    assert!(!stop.enabled(&sql_view(), &UiState::default()), "没有执行器就没有可停的执行");
+
+    let with_exec = UiState {
+        exec: Some(BackendKind::Connection),
+        ..UiState::default()
+    };
+    assert!(stop.enabled(&sql_view(), &with_exec));
+
+    let read_only_with_exec = UiState {
+        read_only: true,
+        ..with_exec
+    };
+    assert!(
+        stop.enabled(&sql_view(), &read_only_with_exec),
+        "只读文档也要能停"
+    );
+}
+
+#[test]
 fn action_tags_are_stable_labels_not_gui_types() {
     // 标签是 ui dispatch 的键：只断言形状（不含空白、不含命名空间冒号）
     for spec in COMMANDS {

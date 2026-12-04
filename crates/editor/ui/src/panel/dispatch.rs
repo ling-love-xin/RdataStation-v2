@@ -73,6 +73,7 @@ pub const HANDLED: &[&str] = &[
     "edit.insert-template",
     "run.execute-all",
     "run.script",
+    "run.cancel",
     "view.history",
     "edit.complete",
     "lsp.signature-help",

@@ -393,6 +393,8 @@ struct FakeExec {
     submitted: Mutex<Vec<ExecRequest>>,
     /// 预排的回执（`drain` 一次取走）：逐格排程的用例要自己决定"这一格跑完了没有、成没成"
     events: Mutex<Vec<ExecEvent>>,
+    /// 收到的中断请求（刀 D-6）：`(文档, 句柄)`
+    cancelled: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeExec {
@@ -419,8 +421,16 @@ impl ExecService for FakeExec {
         }
         Ok(ExecPlan::new(backend, 0))
     }
-    fn cancel(&self, _handle: &ExecHandle) -> bool {
-        false
+    fn cancel(&self, handle: &ExecHandle) -> bool {
+        // 受理（真后端分三种：排队中撤出 / 在跑交后端 / 不受理）；本夹具一律受理，
+        // "不受理"那条路用"没有在飞的句柄"走（网关根本不发请求）
+        if let Ok(mut cancelled) = self.cancelled.lock() {
+            cancelled.push((
+                handle.document().as_str().to_string(),
+                handle.key().to_string(),
+            ));
+        }
+        true
     }
     fn drain(&self) -> Vec<ExecEvent> {
         self.events
@@ -2528,6 +2538,93 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
         ),
         "第二张卡是成功的：{:?}",
         cards[1].state
+    );
+}
+
+// ---------- 刀 D-6：停止执行 ----------
+//
+// 两件事分开验：① 中断请求真的发到了通道、句柄对得上；② 终态到账后句柄摘掉，
+// 下一拍再按停止不会再指向一条已经结束的执行。排程（批量 / 逐格）另有一条用例。
+
+/// 给网关接上真回执泵（与 `editor_install` 同一条接线：终态 → 泵 → `advance_batch_queue`）
+fn attach_test_pump(gateway: &Rc<AppEditorGateway>, exec: &Arc<FakeExec>) -> Rc<RefCell<rds_app::editor_exec_pump::ExecPump>> {
+    let store = Rc::new(RefCell::new(rds_app::editor_result_store::EditorResultStore::new()));
+    let pump = Rc::new(RefCell::new(rds_app::editor_exec_pump::ExecPump::new(
+        exec.clone(),
+        store,
+    )));
+    {
+        let weak = Rc::downgrade(gateway);
+        pump.borrow_mut()
+            .set_advance_sink(Rc::new(move |id, handle, kind, reason| {
+                if let Some(gateway) = weak.upgrade() {
+                    gateway.advance_batch_queue(id, handle, kind, reason);
+                }
+            }));
+    }
+    gateway.attach_pump(Rc::clone(&pump));
+    pump
+}
+
+#[gpui_kit::test]
+fn stop_asks_the_channel_to_cancel_the_run_in_flight(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let pump = attach_test_pump(&gateway, &exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute", cx);
+    let submitted = last_submitted(&exec);
+
+    press(&gateway, &key, "run.cancel", cx);
+    let cancelled = exec.cancelled.lock().expect("锁没坏").clone();
+    assert_eq!(cancelled.len(), 1, "按一次只发一条中断");
+    assert_eq!(cancelled[0].0, key.as_str(), "中断必须落在这份文档上");
+    assert_eq!(
+        cancelled[0].1,
+        submitted.handle(),
+        "中断的句柄必须是刚提交出去的那条"
+    );
+
+    // 终态到账 → 句柄摘掉：再按停止不指向一条已经结束的执行
+    exec.finish(&submitted, editor_model::result::Outcome::Cancelled);
+    cx.update(|_window, cx| pump.borrow_mut().pump(cx));
+    press(&gateway, &key, "run.cancel", cx);
+    assert_eq!(
+        exec.cancelled.lock().expect("锁没坏").len(),
+        1,
+        "已经结束的那条不该再收到第二条中断请求"
+    );
+}
+
+#[gpui_kit::test]
+fn stop_also_drops_the_rest_of_a_batch_queue(cx: &mut TestAppContext) {
+    let exec = Arc::new(FakeExec::default());
+    let (gateway, cx) = boot(cx, exec.clone());
+    let pump = attach_test_pump(&gateway, &exec);
+
+    let key = cx.update(|window, cx| {
+        gateway
+            .open_query("select 1;\nselect 2;\nselect 3;", false, Some("c1"), window, cx)
+            .expect("打开查询")
+    });
+    press(&gateway, &key, "run.execute-batch", cx);
+    assert_eq!(submitted_codes(&exec), vec!["select 1"], "先只交第一条");
+
+    press(&gateway, &key, "run.cancel", cx);
+    assert_eq!(exec.cancelled.lock().expect("锁没坏").len(), 1, "在飞那条要中断");
+
+    // 中断后的终态到账：队列已被摘掉，后面两条不该再发出去
+    exec.finish(&last_submitted(&exec), editor_model::result::Outcome::Cancelled);
+    cx.update(|_window, cx| pump.borrow_mut().pump(cx));
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["select 1"],
+        "停止之后不再交下一条"
     );
 }
 

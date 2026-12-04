@@ -1128,6 +1128,9 @@ impl Render for EditorView {
         let root = root.on_action(cx.listener(|this, _: &commands::RunScript, window, cx| {
             this.handle(commands::RunScript::TAG, window, cx);
         }));
+        let root = root.on_action(cx.listener(|this, _: &commands::StopExecution, window, cx| {
+            this.handle(commands::StopExecution::TAG, window, cx);
+        }));
         let root = root.on_action(cx.listener(|this, _: &commands::TriggerCompletion, window, cx| {
             this.handle(commands::TriggerCompletion::TAG, window, cx);
         }));

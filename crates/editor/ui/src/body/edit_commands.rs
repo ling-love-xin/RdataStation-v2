@@ -172,6 +172,7 @@ pub fn route(tag: &str) -> Option<Route> {
         | "run.execute-current" | "run.execute-selection" | "run.execute-new-set"
         | "run.execute-batch"
         | "run.explain" | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
+        | "run.cancel"
         | "result.export" | "lsp.toggle" | "view.history" => Route::Host,
         // —— 宿主：静态分析对话框 / 转译预览窗（数据在 services 算，弹层由宿主开，UI 只提供渲染体）
         // —— 宿主：事务开关（`BEGIN` / `COMMIT` 落在连接端口，UI 只发标签）

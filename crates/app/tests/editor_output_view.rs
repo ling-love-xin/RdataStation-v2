@@ -21,7 +21,7 @@ use editor_model::spec::Shape;
 use editor_runtime::exec::{ExecRuntime, Spawner};
 use editor_runtime::testing::FakeBackend;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
 use rds_app::editor_cell_outputs::CellOutputs;
 use rds_app::editor_exec_pump::ExecPump;
 use rds_app::editor_output_view::EditorOutputHost;
@@ -640,11 +640,26 @@ fn editing_a_cell_marks_its_output_stale(cx: &mut TestAppContext) {
         "正文没动过：卡不该挂陈旧"
     );
 
-    // 改正文（走生产入口 `set_text`：它会发 `StatusChanged`，宿主订阅后重扫格账）
+    // 改正文必须走**用户输入路径**：内核只在用户输入时发 `Change` → 面板发
+    // `StatusChanged` → 宿主 deferred 重扫格账判陈旧。`set_text` 是程序化写入，
+    // 按契约一个事件都不发（`editor_ui` 的 `tests/host_events.rs` 钉死：打开文件 /
+    // 会话恢复不能冒充用户改动），拿它当"编辑"这条用例的前提就不成立。
     cx.update(|window, cx| {
-        let editor = host.read(cx).editor().clone();
-        editor.update(cx, |view, cx| view.set_text("# %%\na = 2\n", window, cx));
+        let handle = host
+            .read(cx)
+            .editor()
+            .read(cx)
+            .body()
+            .read(cx)
+            .state()
+            .read(cx)
+            .focus_handle(cx);
+        window.focus(&handle, cx);
     });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.simulate_keystrokes("b");
     // deferred 重扫在下一次出帧时落地（0.10.0 下只改状态不刷新会读到上一帧）
     cx.update(|window, cx| {
         window.refresh();
@@ -712,7 +727,7 @@ fn a_batch_progress_is_reported_in_the_status_bar(cx: &mut TestAppContext) {
     let ledger = Rc::clone(&cells);
     let cells_in = Rc::clone(&cells);
     let store_in = Rc::clone(&store);
-    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+    let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| {
             EditorView::new(
                 cells_panel(),

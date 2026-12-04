@@ -538,6 +538,20 @@ const TX_AUTO_COMMIT: CommandSpec = CommandSpec {
     places: TOOLBAR_AND_MENU,
 };
 
+/// 停止执行（刀 D-6）：请求中断这一份文档正在跑的那条，并停掉「全部运行」的排程
+///
+/// 谓词用 [`has_exec`]（有执行器即可点），**不用** `runnable`：取消不是改文本，
+/// 只读文档里跑着的查询同样要能停。按钮不按"此刻真在跑"置灰——面板没有在途状态位
+/// （`Phase` 只有开/关/后台），要做得先给 `UiState` 加一位在途标志；那是一位新状态，
+/// 不是本刀的接线。按了没有在跑的，网关如实说"没有在跑的执行"，不假装停过。
+const STOP_EXECUTION: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.stop"),
+    title: "停止执行",
+    when: has_exec,
+    action: ActionRef::new("run.cancel"),
+    places: MENU_ONLY,
+};
+
 /// 跳格（C4）：分析模式 `# %%` 切出的单元之间移动
 ///
 /// 键位 `ctrl-alt-pageup/pagedown` 在 `crates/app/src/editor_keys.rs`；这里登记命令表，
@@ -593,6 +607,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     SHOW_PLAN,
     TRANSLATE,
     TX_AUTO_COMMIT,
+    STOP_EXECUTION,
 ];
 
 /// 按 id 查（键位注册与 dispatch 用；查不到 = 拼写错误，`None` 暴露它）
