@@ -91,6 +91,9 @@ impl FileBookmarkStore {
     }
 
     fn ensure_tables(&self) -> Result<(), CoreError> {
+        // 项目库的主力连接由 `ProjectDatabaseManager` 持池并发写；本条短命连接撞上
+        // 写锁时应当等（与 `project_db::open` 的 5s 口径一致），而不是立刻报 BUSY。
+        let _ = self.conn.busy_timeout(std::time::Duration::from_secs(5));
         self.conn
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS file_bookmarks (

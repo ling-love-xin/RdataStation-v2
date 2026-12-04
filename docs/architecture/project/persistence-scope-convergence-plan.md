@@ -152,9 +152,34 @@
 
 **风险**：一次执行可能同时写两个库（同一条 SQL 用两条连接跑）——这是"各记各的"的预期，不是重复记录。
 
-### 刀 4｜（关联）非草稿箱文件书签落点
+### 刀 4｜非草稿箱文件书签落点（已落码）
 
-不阻塞前三刀。会话已按 `(project_id, id)` 分作用域，非草稿箱书签可复用同一机制（`project_id` + 路径键）另立一张表，无需另造作用域方案；待前三刀落地后按需排。
+**病根**：书签只有两个落点——草稿箱文件的集中 sidecar（`.RSmeta/scratchpad/meta/**`）与会话内存。
+`WorkbenchMeta::save_doc` 对非草稿箱文件先 `meta.bookmarks.clear()` 再写便携层，`read_portable`
+读回也清空 → **项目普通文件（如 `queries/a.sql`）的书签一关就丢**。
+
+**实际落码**
+
+| 层 | 内容 |
+|---|---|
+| 存储 | 新增 `crates/store/src/persistence/file_bookmark_store.rs`：项目库 `file_bookmarks` 表，主键 = **项目内相对路径**（正斜杠归一），值 = `[{line,label,anchor}]` JSON + `updated_at_ms`；空集合删行、整份覆盖、读取按行号升序 |
+| 归属 | 每项目一库（`{项目}/.RSmeta/project.db`），随项目删除；**不进全局库**——书签描述"这份文件的这一行"，文件属项目，项目间同名路径不许串 |
+| app | `WorkbenchMeta::bookmark_scope()` 三个落点：草稿箱 → sidecar（不变）；项目内普通文件 → 项目库；项目外文件 → 会话内临时（不落盘，无归属库） |
+| 读 | 库里有记录 → 用之；库中无记录 → 用旧 sidecar 的 `bookmarks` 做**一次性迁移**（下次保存入库） |
+| 写 | 先写库，再清空便携层书签 → sidecar 不再存普通文件的书签，旧编辑器读到的 `bookmarks` 为空 |
+| 并发 | 短命 rusqlite 连接（与 `sql_history_store` 同口径）+ `busy_timeout=5s`（与项目库池一致） |
+
+**与计划的偏离**：计划原写"复用 `(project_id, id)` 复合主键"——实际项目库本身就是单项目，
+不需要 `project_id` 列，主键直接是相对路径（少一列、少一处可写错的作用域）。
+
+**验收（已跑）**：`cargo test -p rds-store --lib file_bookmark` → 4 passed；
+`cargo test -p rds-app --test editor_meta` → 10 passed（含"落项目库 + 跨实例复现 + 清空删行"
+"旧 sidecar 一次性迁移""项目外会话内临时"三例）；`cargo check -p rds-app` EXIT 0。
+
+**未做**
+- 草稿箱「书签」分组仍只扫草稿箱树，**不列项目普通文件的书签**（要列需要"从分组点开项目文件"的
+  跳转能力，属 UI 决策，待拍板）。
+- 手工验收（重开工作台后项目文件书签仍在）：待用户跑 `target\debug\rds-app.exe`。
 
 ## 4. 迁移与旧数据总表
 
@@ -186,5 +211,5 @@
 
 - `workbench_layouts` 死表（`workbench_context_store.rs:297`/`:323`，0 调用方）。
 - 历史面板的**收藏 UI**（收藏按钮 + 「只看收藏」过滤）：存储层 `set_favorite` 与裁剪豁免已就位，界面未做。
-- 刀 4：非草稿箱文件的书签持久化（待排）。
+- 草稿箱「书签」分组是否列出**项目普通文件**的书签（刀 4 已把这类书签落库，但分组仍只扫草稿箱树）。
 - `project-data-dictionary.md` 需在前三刀落地后同步更新三张表的归属说明。
