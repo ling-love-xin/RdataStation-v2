@@ -2049,6 +2049,34 @@ mod tests {
         Ok(())
     }
 
+    /// 解释查询要的不是「另开一条连接」，而是**文档这一条**：
+    /// 走 `Database::as_duckdb` → `connection()` 拿到的句柄，必须能看到 `db.query` 刚写进去的行。
+    ///
+    /// 这条同时钉住两件事：trait 上的默认实现（`None`）被 DuckDB 覆盖成 `Some(self)`；
+    /// `connection()` 交出去的是同一个 `Arc<Mutex<Connection>>`，不是新连接。
+    #[tokio::test]
+    async fn as_duckdb_hands_out_the_same_connection() -> Result<(), CoreError> {
+        let db = db()?;
+        db.query("CREATE TABLE _rd_explain_probe (id INTEGER)").await?;
+        db.query("INSERT INTO _rd_explain_probe VALUES (7)").await?;
+
+        let as_trait: &dyn Database = &db;
+        let handle = as_trait
+            .as_duckdb()
+            .map(|native| native.connection())
+            .expect("DuckDB 应当暴露原生连接");
+        {
+            let guard = handle.lock().expect("解释查询取连接锁");
+            let count: i64 = guard
+                .query_row("SELECT count(*) FROM _rd_explain_probe", [], |row| row.get(0))
+                .expect("原生连接应能读到刚写入的表");
+            assert_eq!(count, 1, "拿到的必须是同一条连接（能看到刚写入的行）");
+        }
+
+        db.query("DROP TABLE IF EXISTS _rd_explain_probe").await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_query_select_one() -> Result<(), CoreError> {
         let db = db()?;

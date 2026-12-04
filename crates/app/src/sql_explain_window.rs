@@ -501,6 +501,8 @@ impl ExplainWindow {
                             }
                             this.view = next;
                             this.selected = this.current_root().map(|_| Vec::new());
+                            // 三棵树的形状不同（4 / 5 / 4 节点），收起态跟着换树作废
+                            this.collapsed.clear();
                             cx.notify();
                             if next == ExplainView::Profile {
                                 this.load_profile(window, cx);
