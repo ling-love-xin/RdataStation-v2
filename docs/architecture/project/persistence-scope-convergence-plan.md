@@ -114,35 +114,41 @@
 **验收**：`cargo test -p rds-workbench --lib connecting_without_a_project` → 1 passed（不依赖全局单例即可断言）。
 **未覆盖**：连接对话框的「测试连接」（`test_entry`）不受此门限制——那是新建前的连通性探测，不产生会话归属。
 
-### 刀 3｜SQL 历史：按执行器连接归属"各记各的"（待开）
+### 刀 3｜SQL 历史：按执行器连接归属"各记各的"（已落码）
 
 **路由规则**（与 `nav_store` 旧前缀判定同源：连接 ID 前缀即归属）
 
 | 执行器连接 | 落点 | 读取 |
 |---|---|---|
-| `P_*`（项目库连接） | `{项目}/.RSmeta/project.db` 的 `sql_history`（现成死表，启用并补列） | 只读当前项目库 |
-| `G_*` / `conn-*`（全局连接） | `global.db` 新表 `sql_history` | 按 `project_id` 过滤（待拍板，见 §6） |
+| `P_*`（项目库连接） | `{项目}/.RSmeta/project.db` 的 `sql_history`（现成死表，启用并补列） | 当前项目库全部 |
+| `G_*` / `conn-*`（全局连接） | `global.db` 新表 `sql_history` | 按 `project_id` 过滤，只出本项目跑的行 |
 
-**范围**
+**实际落码**（与原计划的差异也写在这里，不装扮成同一套）
 
-- `crates/store/src/persistence/project_store.rs:298-390`：现成 `sql_history` 表启用；按新模型补列（`db_type` / `driver_id` / `channel` / `sources` / `lineage` / `success` / `rows_returned` / `duration_ms` / `created_at_ms`；现有 `execution_time_ms` / `rows_affected` / `error_message` / `is_favorite` 复用）。
-- `crates/store/src/persistence/`：`global.db` 新表 `sql_history`（`id, project_id, connection_id, sql_text, …` 同上），索引 `(project_id, created_at_ms DESC)`、`(connection_id, created_at_ms DESC)`。
-- `crates/app/src/editor_ports/sql.rs`：`WorkbenchSqlGateway` 增 `HistoryScope { project_id, project_root }` 快照；`WorkbenchSqlGateway::new(scope)`；`editor_install.rs:37` 与 `editor_result_io.rs:672` 两处构造点传入。
-- `crates/engine/src/services/sql_service.rs:462-498`：`record_history` 改为经注入的 sink 落库（engine 不感知路径/作用域，路由在 app 侧按 `connection_id` 前缀判定）。
-- `crates/app/src/editor_ports/history.rs:61`、`:222-232`、`crates/engine/src/services/sql_service.rs:1131`：读取按同一路由切到两张表。
-- 项目删除：`crates/project/src/service.rs` 的 `delete_disk`（`:770`）随项目目录一并删除，无需额外清行；`global.db` 的全局行保留（连接是全局资产），`project_id` 仅作来源标记。
+- 新增 `crates/store/src/persistence/sql_history_store.rs`：
+  - `HistoryScope::of_connection` 用 `id_prefix::uses_project_storage` 判归属；认不出的前缀落全局（历史不因脏 ID 丢）。
+  - `SqlHistoryStore` 同步 rusqlite：`open_global()` / `open_project(root)` / 表 `sql_history` 统一列集；项目库不写 `project_id`（整库即一个项目），全局库用它记来源。
+  - 老项目表（8 列：`id/connection_id/sql_text/execution_time_ms/rows_affected/error_message/is_favorite/created_at`）自动补列；**补列在建索引之前**（否则老表被索引引用会 `no such column`）；文本列按 NULL 容忍读取（老列没有 NOT NULL）。
+  - 读侧：`query`（`HistoryFilter` 全维度，关键词 `LIKE` 已转义）/ `query_of_project` / `recent_of_project` / `remove_of_project` / `clear_of_project`。
+  - `ScopedHistory`：项目库全部 + 全局库本项目行，合并排序后统一分页；`record` 按归属路由，`clear/remove` 只碰本项目视野。
+  - `project_id_of(root)` 读 `{项目}/.RSmeta/project.json` 的 `id`（与 app 侧 `editor_ports::session::project_id_of` 同口径）。
+- **偏离计划的一处**：没有给 `WorkbenchSqlGateway` 注入 `HistoryScope` 快照。实际复用了既有的进程级"当前项目"（`rds-store::analysis_sources::{publish_project, clear_project}`，项目开关时已发布/清空），engine 与 app 都按它解析，避免再引一条需要两处手工同步的作用域参数。
+- `crates/engine/src/services/sql_service.rs`：`record_history` 走 `ScopedHistory::open_current()` 并 `spawn_blocking`（落库模块明确"不在 tokio 运行时上调用"）；四个历史服务方法改读合并视图。
+- `crates/app/src/editor_ports/history.rs`：`WorkbenchHistory::engine()` 五个闭包全切到 `ScopedHistory`，模块头口径说明同步改写。
+- `sql_history.json` 停止读写（`history_store` 的 JSON 函数保留实现，暂无调用方）；引擎里 4 个只会读写真实 `global.db` 的旧冒烟测试删除。
 
-**容量**：项目库每项目 2000 条；全局库总量 20000 条（待拍板，见 §6）；按 `created_at_ms` 升序删，`is_favorite = 1` 不裁。
+**容量**（已按默认落地，可改）：项目库每项目 2000 条；全局库总量 20000 条；按 `created_at_ms` 倒序保留，`is_favorite = 1` 不裁。
 
-**旧数据**：`sql_history.json` 停止读写，文件留原地不删；`history_store` 的 JSON 写入函数标记弃用（保留实现一版，便于回滚）。
+**旧数据**：不迁移；`sql_history.json` 文件留原地不删（按"旧数据不要"的拍板）。
 
-**收藏**：历史面板加收藏开关 + 「只看收藏」过滤；收藏是记录级标记，跟随该记录所在库。
+**收藏**：存储层已有 `set_favorite` + 裁剪豁免 + 测试；**历史面板的收藏按钮 / 「只看收藏」过滤仍未做**（见 §7）。
 
-**验收**
+**验收（已跑）**
 
-- 新增测试：`P_` 连接执行 → 行落在项目库、全局库无行；`G_` 连接执行 → 行落在全局库；同 `connection_id` 不同项目读互不可见（全局侧按 `project_id` 过滤时）；收藏行不被容量裁剪；upsert 幂等。
-- `cargo check -p rds-app -p rds-engine -p rds-store -p rds-workbench -p rds-project -p rds-database -p rds-editor-ui -j 1`。
-- 手工：项目 A 用项目连接跑 SQL → 切 B → 历史为空 → 切回 A 可见；用全局连接跑 → 两项目都可见（或按拍板过滤）；收藏后重启仍在。
+- `cargo test -p rds-store --lib` → 224 passed（含 9 个历史用例：往返/补列/幂等/裁剪保收藏/前缀路由/合并视图/路由落库/清理不误伤）。
+- `cargo check -p rds-engine -p rds-app -j 1` → EXIT 0、无 warning。
+- `cargo test -p rds-engine --lib services::sql_service` → 36 passed。
+- **未做**：手工验收（项目 A/B 互不可见、重启后收藏仍在）——待用户跑 `target\debug\rds-app.exe`。
 
 **风险**：一次执行可能同时写两个库（同一条 SQL 用两条连接跑）——这是"各记各的"的预期，不是重复记录。
 
@@ -171,12 +177,14 @@
 
 1. ~~编辑器会话旧行~~ → 已拍板：丢弃。
 2. ~~标签旧关联~~ → 已拍板：丢弃。
-3. **历史容量**：每项目 2000 / 全局总量 20000（替代现有全局 500）——待确认。
-4. **全局连接历史行的可见性**：`global.db.sql_history` 行带 `project_id`，是按项目过滤（项目内只看自己跑的）还是全项目共享可见——待确认；前者更严、后者更"全局资产"。
+3. **历史容量**：已按"每项目 2000 / 全局总量 20000、收藏不裁"落码；要改数字只动 `PROJECT_HISTORY_LIMIT` / `GLOBAL_HISTORY_LIMIT` 两个常量。
+4. **全局连接历史行的可见性**：已按"按 `project_id` 过滤（项目内只看自己跑的）"落码；改成全项目共享可见 = 去掉 `ScopedHistory` 里的 `recent_of_project` / `query_of_project` 过滤。
 5. **`editor_meta_migrate` 旧会话导入**已退场——确认无需保留入口。
+6. **`sql_history.json` 文件是否删除**：目前留原地不删（代码已不读不写）；要彻底清掉需要你点头。
 
 ## 7. 范围外（登记，不在本计划）
 
 - `workbench_layouts` 死表（`workbench_context_store.rs:297`/`:323`，0 调用方）。
-- `project.db` 的 `sql_history` 死表（`project_store.rs:298-390`）：**改为刀 3 的落点**，不再是范围外。
+- 历史面板的**收藏 UI**（收藏按钮 + 「只看收藏」过滤）：存储层 `set_favorite` 与裁剪豁免已就位，界面未做。
+- 刀 4：非草稿箱文件的书签持久化（待排）。
 - `project-data-dictionary.md` 需在前三刀落地后同步更新三张表的归属说明。
