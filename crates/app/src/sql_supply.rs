@@ -1,5 +1,6 @@
 // 责任: SQL 语义供给在宿主侧的落地——把 `editor_services::sql::hint` 的两个纯函数包成内核认识的
-//       provider（`HoverProvider` / `CodeActionProvider`），并在文档方言变化时换一份。
+//       provider（`HoverProvider` / `CodeActionProvider`），加上补全与跳转定义（`SqlCompletionProvider` /
+//       `SqlJump`，见各自文件），并在文档方言变化时换一份。
 //
 // 为什么在 app 而不在 ui / services：
 //   - provider 的返回类型是 `lsp_types`（内核口径）；`editor_ui` 按门禁 ② 只依赖
@@ -10,6 +11,8 @@
 //   - 悬停：鼠标停一会儿（内核 150ms）→ 取光标所在标识符 → 补一行「来源」；
 //   - 动作：`ToggleCodeActions`（右键 / 快捷键）→ 光标所在语句能否把 WHERE 下推进子查询；
 //     选中后**整篇替换**一次，落在 `replace_all` 上——用户一次撤销就回退，不撕成多段；
+//   - 跳转定义：只给 `LocationLink`，落点由宿主经 `show_document` 钩子接（导航树定位）；
+//     没有落点（无绑定连接）就干脆不装——悬停出一条点了没反应的下划线是坏体验；
 //   - 两个设置开关在 `sql::hint` 里读，这里不重复判。
 
 use std::ops::Range;
@@ -23,6 +26,7 @@ use lsp_types::{CodeAction, CodeActionKind, Hover, HoverContents, MarkupContent,
 use rds_sql::SqlDialect;
 
 use crate::sql_completion::{CatalogSource, SqlCompletionProvider};
+use crate::sql_jump::{self, JumpSink, SqlJump};
 
 /// 供给层在 code action 列表里的身份（换方言时按它替换，不重复登记）
 const PROVIDER_ID: &str = "rds-sql";
@@ -108,10 +112,13 @@ impl CodeActionProvider for SqlSupply {
 /// 重复调用是幂等的：先摘掉同名 provider 再装，方言切换与语言切换都走这一个入口，
 /// 不会在列表里叠出第二份。`catalogs` 是补全的候选目录来源——宿主没给（无绑定连接的
 /// 实现方）就只装悬停与动作、补全弹层不弹：**如实降级，不假装有元数据**。
+/// `jump` 是跳转定义的落点（导航树定位）——`None` 时同样不装：一条点了没反应的下划线
+/// 比没有更糟。
 pub fn install_sql_supply(
     view: &Entity<EditorView>,
     dialect: Option<&SqlDialect>,
     catalogs: Option<CatalogSource>,
+    jump: Option<JumpSink>,
     cx: &mut App,
 ) {
     let state = view.read(cx).editor_state(cx);
@@ -119,13 +126,22 @@ pub fn install_sql_supply(
         let lsp = state.lsp_mut();
         lsp.completion_provider = None;
         lsp.hover_provider = None;
+        lsp.definition_provider = None;
+        lsp.show_document = None;
         lsp.code_action_providers
             .retain(|provider| provider.id().as_ref() != PROVIDER_ID);
         let Some(dialect) = dialect else {
             return;
         };
-        if let Some(catalogs) = catalogs {
+        if let Some(catalogs) = catalogs.clone() {
             lsp.completion_provider = Some(Rc::new(SqlCompletionProvider::new(catalogs)));
+        }
+        // 跳转要目录（目标取目录真实限定名）也要落点（导航树定位），缺一不装
+        if let (Some(catalogs), Some(sink)) = (catalogs, jump) {
+            lsp.definition_provider = Some(Rc::new(SqlJump::new(*dialect, catalogs)));
+            lsp.show_document = Some(Rc::new(move |params, _window, _cx| {
+                sql_jump::show_document(&sink, params)
+            }));
         }
         lsp.hover_provider = Some(Rc::new(SqlSupply { dialect: *dialect }));
         lsp.code_action_providers

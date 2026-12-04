@@ -102,7 +102,7 @@ fn a_catalog_source_opens_the_completion_menu_with_tables(cx: &mut TestAppContex
 
     let source: CatalogSource = Rc::new(|| Some(catalog()));
     cx.update(|_, cx| {
-        install_sql_supply(&view, Some(&SqlDialect::Postgres), Some(source), cx);
+        install_sql_supply(&view, Some(&SqlDialect::Postgres), Some(source), None, cx);
     });
     ask(&view, 14, cx);
 
@@ -137,7 +137,7 @@ fn a_qualified_dot_completes_that_tables_columns(cx: &mut TestAppContext) {
 
     let source: CatalogSource = Rc::new(|| Some(catalog()));
     cx.update(|_, cx| {
-        install_sql_supply(&view, Some(&SqlDialect::Postgres), Some(source), cx);
+        install_sql_supply(&view, Some(&SqlDialect::Postgres), Some(source), None, cx);
     });
     ask(&view, 28, cx);
 
@@ -162,7 +162,7 @@ fn without_a_catalog_source_the_menu_stays_closed(cx: &mut TestAppContext) {
 
     // 有方言、没目录源（无绑定连接）→ 只装悬停与动作，补全如实不装
     cx.update(|_, cx| {
-        install_sql_supply(&view, Some(&SqlDialect::Postgres), None, cx);
+        install_sql_supply(&view, Some(&SqlDialect::Postgres), None, None, cx);
     });
     ask(&view, 14, cx);
 
@@ -180,11 +180,11 @@ fn a_non_sql_document_gets_no_provider(cx: &mut TestAppContext) {
 
     let source: CatalogSource = Rc::new(|| Some(catalog()));
     cx.update(|_, cx| {
-        install_sql_supply(&view, Some(&SqlDialect::Postgres), Some(source), cx);
+        install_sql_supply(&view, Some(&SqlDialect::Postgres), Some(source), None, cx);
     });
     // 切走 SQL（方言缺席）= 摘掉供给层
     cx.update(|_, cx| {
-        install_sql_supply(&view, None, None, cx);
+        install_sql_supply(&view, None, None, None, cx);
     });
     ask(&view, 14, cx);
 

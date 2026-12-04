@@ -140,6 +140,30 @@ impl Catalog {
     }
 }
 
+/// 目录 → 跳转定义要的「表 + 列」形状（owned 中间态）
+///
+/// 为什么不直接给 `rds_sql::CatalogTable`：那个类型借走名字（`&'a str`），而限定名是
+/// [`TableMeta::qualified`] 现算出来的 `String` —— 要返回借用，就得有一个与调用方同寿命的
+/// owner，只能由调用方先持这一份中间态、再转成 `CatalogTable` 的借用视图。
+///
+/// 列取不到给空 vec（= 列还没载完）：跳转退化成"只认表名"，与"目录没载好"同一档，
+/// 不编造列。
+pub fn jump_rows(catalog: &Catalog) -> Vec<(String, Vec<String>)> {
+    catalog
+        .objects
+        .iter()
+        .map(|table| {
+            let key = table.qualified();
+            let columns = catalog
+                .columns
+                .get(&key)
+                .map(|columns| columns.iter().map(|column| column.name.clone()).collect())
+                .unwrap_or_default();
+            (key, columns)
+        })
+        .collect()
+}
+
 /// 目录装配器：管上限与 `truncated`，不让调用方各自数
 #[derive(Debug, Default)]
 pub struct CatalogBuilder {

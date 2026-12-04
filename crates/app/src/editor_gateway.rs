@@ -160,7 +160,10 @@ pub struct AppEditorGateway {
     /// 存的是**插座**而不是回调：工作台在首帧装配（`init_workspace`）里才注入，
     /// 而本口在 `editor_install` 之后就建好了——共用 `Rc<RefCell<Option<..>>>` 才能后装先见
     /// （与 `attach_doc_commands` 同一条理由）。
-    result_io: RefCell<Option<ResultIoSlots>>,
+    ///
+    /// 外面再包一层 `Rc`：编辑器的跳转定义（`sql_supply` 里的 `show_document` 钩子）要在
+    /// **订阅闭包里**读这份插座，闭包活得比装配点还久，`RefCell` 的借用出不去。
+    result_io: Rc<RefCell<Option<ResultIoSlots>>>,
     /// 执行通道开关（宿主侧唯一可改通道的入口；`editor_install` 装配后注入）
     ///
     /// 为什么用插座：`assemble_exec` 在 `editor_install` 里跑，网关紧接着建，
@@ -256,7 +259,7 @@ impl AppEditorGateway {
             diag_ports,
             catalogs,
             diag_fingerprint: RefCell::new(None),
-            result_io: RefCell::new(None),
+            result_io: Rc::new(RefCell::new(None)),
             channel_switch,
             project_id: RefCell::new(String::new()),
         })
@@ -598,6 +601,8 @@ impl AppEditorGateway {
         let document = id.clone();
         let weak = view.downgrade();
         let weak_entry = Rc::downgrade(&self.entry);
+        // 跳转定义要导航定位口：递插座句柄，跳的那一刻再读（工作台首帧才注入端口）
+        let jump_ports = Rc::clone(&self.result_io);
         let sub = cx.subscribe(view, move |_view, event: &EditorViewEvent, cx| {
             let EditorViewEvent::LanguageChanged { document: changed, lang } = event else {
                 return;
@@ -619,6 +624,11 @@ impl AppEditorGateway {
                             &view,
                             supply.as_ref(),
                             Some(completion_source(weak_entry.clone(), &document)),
+                            Some(jump_sink(
+                                weak_entry.clone(),
+                                &document,
+                                Rc::clone(&jump_ports),
+                            )),
                             cx,
                         );
                         view.update(cx, |view, view_cx| {
@@ -627,7 +637,7 @@ impl AppEditorGateway {
                     }
             } else {
                 // 切走 sql：provider 卸掉，内核不再对任何标识符弹「来源」
-                install_sql_supply(&view, None, None, cx);
+                install_sql_supply(&view, None, None, None, cx);
                 view.update(cx, |view, view_cx| view.clear_dialect(view_cx));
             }
             // 规格是同一份权威：视图已经切了渲染，适配器这边的规格必须同步，
@@ -679,6 +689,8 @@ impl AppEditorGateway {
         let document = id.clone();
         // 补全目录来源要拿 `Entry`（绑定连接 + 目录缓存），弱引用避免与网关成环
         let weak_entry = Rc::downgrade(&self.entry);
+        // 跳转定义的落点同样递插座句柄（理由见 `subscribe_language`）
+        let jump_ports = Rc::clone(&self.result_io);
         let sub = cx.subscribe(view, move |view, event: &EditorViewEvent, cx| {
             let EditorViewEvent::DialectChanged {
                 document: changed,
@@ -696,6 +708,11 @@ impl AppEditorGateway {
                 &view,
                 supply.as_ref(),
                 Some(completion_source(weak_entry.clone(), &document)),
+                Some(jump_sink(
+                    weak_entry.clone(),
+                    &document,
+                    Rc::clone(&jump_ports),
+                )),
                 cx,
             );
             let Some(meta) = meta.clone() else {
@@ -1337,11 +1354,17 @@ impl AppEditorGateway {
             view
         });
         self.views.borrow_mut().insert(id.clone(), entity.clone());
-        // 语义供给层装到内核上：悬停来源 / 谓词下推动作从此有真消费点（A 组 P1）
+        // 语义供给层装到内核上：悬停来源 / 谓词下推动作从此有真消费点（A 组 P1），
+        // 补全（刀 A）与跳转定义（刀 C）共用同一份目录快照
         install_sql_supply(
             &entity,
             supply.as_ref(),
             Some(completion_source(Rc::downgrade(&self.entry), id)),
+            Some(jump_sink(
+                Rc::downgrade(&self.entry),
+                id,
+                Rc::clone(&self.result_io),
+            )),
             cx,
         );
         // 语言落盘订阅随面板一起建：视图换语言 → 适配器规格 + 便携层 `DocMeta.language`
@@ -2157,6 +2180,60 @@ fn completion_source(entry: Weak<Entry>, id: &DocumentId) -> crate::sql_completi
     Rc::new(move || entry.upgrade()?.completion_catalog(&document))
 }
 
+/// 跳转定义的宿主动作：目标 → 导航树定位（`Shared::request_reveal` 那条口）
+///
+/// 为什么在这里翻 `ObjectRef`：右侧（导航树）只认 `engine::ObjectRef`，而"定义"在编辑器侧
+/// 是 `rds_sql::JumpTarget` —— 翻译只发生一次，落在装配层（ui 不许依赖 engine，services
+/// 不许依赖 GPUI）。
+///
+/// 口径：
+/// - 落点读**跳的那一刻**的插座（工作台首帧才注入端口，早读等于永远读不到）；
+/// - 列引用定位到**所属表**：导航树的列节点可能在分页目录里没展开，跳过去落空不如定位表；
+/// - 任一环缺（插座没注入 / 无绑定连接 / 目标不是本连接的）→ `false`，内核不接管，
+///   光标留在原处——如实，不假装跳到了。
+fn jump_sink(
+    entry: Weak<Entry>,
+    id: &DocumentId,
+    ports: Rc<RefCell<Option<ResultIoSlots>>>,
+) -> crate::sql_jump::JumpSink {
+    let document = id.clone();
+    Rc::new(move |object: crate::sql_jump::JumpObject| {
+        let reveal = ports
+            .borrow()
+            .as_ref()
+            .map(|slots| slots.reveal_object.clone());
+        let Some(reveal) = reveal else {
+            return false;
+        };
+        let Some(port) = workbench::editor_seam::reveal_object(&reveal) else {
+            return false;
+        };
+        let Some(entry) = entry.upgrade() else {
+            return false;
+        };
+        let Some(conn) = entry.bound_connection(&document) else {
+            return false;
+        };
+        let (schema, table) = split_qualified(&object.table);
+        // 目录层级（catalog）在导航树按空串处理：与结果区引用页「打开目标对象」同一口径
+        port(engine::ObjectRef::table(conn, "", schema, table));
+        true
+    })
+}
+
+/// `schema.table` / `catalog.schema.table` / `table` → (schema, table)
+///
+/// 三段以上只取末两段：导航树没有 catalog 层，多出来的前缀只会让定位落空。
+fn split_qualified(qualified: &str) -> (String, String) {
+    match qualified.rsplit_once('.') {
+        Some((prefix, table)) => {
+            let schema = prefix.rsplit_once('.').map(|(_, schema)| schema).unwrap_or(prefix);
+            (schema.to_string(), table.to_string())
+        }
+        None => (String::new(), qualified.to_string()),
+    }
+}
+
 /// 会话归属比较用路径：统一 `/`、统一小写、去掉 Windows 扩展前缀。
 ///
 /// 会话行里的 id 有 `d:/...` 也有 `//?/d:/...` 两种形态（同一文件），
@@ -2254,6 +2331,15 @@ impl Entry {
             bound_connection(adapter.binding(id)?)?.to_string()
         };
         self.catalog_snapshot(Some(&conn), now_ms()).0
+    }
+
+    /// 文档绑定的连接 id（跳转定义造 `ObjectRef` 要它；未绑定 → `None`）
+    ///
+    /// 与 `completion_catalog` 同一份来源（适配器的 `SessionBind`）：这里不读目录，
+    /// 因为落点只需要"哪条连接下的对象"，对象名由跳转目标自己带。
+    fn bound_connection(&self, id: &DocumentId) -> Option<String> {
+        let adapter = self.adapter.borrow();
+        bound_connection(adapter.binding(id)?).map(str::to_string)
     }
 
     /// 命令出口：`run.*` 三条命令的唯一落点
