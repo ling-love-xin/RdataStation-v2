@@ -67,6 +67,14 @@ pub struct CsvOptions {
     pub date_format: Option<String>,
     /// 时间戳格式（`TIMESTAMPFORMAT`；`None` = 交给 DuckDB 默认）
     pub timestamp_format: Option<String>,
+    /// 行分隔符（`NEW_LINE`，值按**转义串**给，如 `\x1e`；生成 `E'\x1e'`）。
+    /// `None` = 交给 DuckDB（`\n`）
+    pub new_line: Option<String>,
+    /// 文件首缀（`PREFIX`）：DuckDB 要求与 `SUFFIX` 同时给且 `HEADER false`，
+    /// 不满足时**不生成**（由弹窗侧把两项一起禁用，这里只做兜底）
+    pub prefix: Option<String>,
+    /// 文件尾缀（`SUFFIX`），约束同 `PREFIX`
+    pub suffix: Option<String>,
 }
 
 impl Default for CsvOptions {
@@ -81,6 +89,9 @@ impl Default for CsvOptions {
             compression: TextCompression::None,
             date_format: None,
             timestamp_format: None,
+            new_line: None,
+            prefix: None,
+            suffix: None,
         }
     }
 }
@@ -106,6 +117,18 @@ impl CsvOptions {
         if let Some(format) = &self.timestamp_format {
             parts.push(format!("TIMESTAMPFORMAT {}", sql_text(format)));
         }
+        // NEW_LINE 要写成 DuckDB 的转义字符串字面量（`E'\x1e'`），普通 `'...'` 里的 `\x1e`
+        // 会变成四个字符的字面文本
+        if let Some(new_line) = &self.new_line {
+            parts.push(format!("NEW_LINE E{}", sql_text(new_line)));
+        }
+        // PREFIX / SUFFIX：DuckDB 硬要求成对 + 无表头，缺一个就整对不写（写半个必报错）
+        if !self.header {
+            if let (Some(prefix), Some(suffix)) = (&self.prefix, &self.suffix) {
+                parts.push(format!("PREFIX {}", sql_text(prefix)));
+                parts.push(format!("SUFFIX {}", sql_text(suffix)));
+            }
+        }
         parts
     }
 
@@ -115,7 +138,7 @@ impl CsvOptions {
     }
 }
 
-/// Parquet 压缩算法（DuckDB 认这些名字）
+/// Parquet 压缩算法（DuckDB 认这些名字，`lz4_raw` 与 `lz4` 是两个不同编码）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ParquetCompression {
     Uncompressed,
@@ -125,6 +148,7 @@ pub enum ParquetCompression {
     Zstd,
     Brotli,
     Lz4,
+    Lz4Raw,
 }
 
 impl ParquetCompression {
@@ -136,6 +160,7 @@ impl ParquetCompression {
             Self::Zstd => "zstd",
             Self::Brotli => "brotli",
             Self::Lz4 => "lz4",
+            Self::Lz4Raw => "lz4_raw",
         }
     }
 
@@ -170,14 +195,60 @@ impl ParquetVersion {
     }
 }
 
+/// Parquet 时间戳的 `isAdjustedToUTC` 标志（`AUTO` = 带时区列 true、其余 false）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UtcAdjust {
+    Auto,
+    True,
+    False,
+}
+
+impl UtcAdjust {
+    pub fn as_sql(self) -> &'static str {
+        match self {
+            Self::Auto => "AUTO",
+            Self::True => "TRUE",
+            Self::False => "FALSE",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.as_sql()
+    }
+}
+
 /// Parquet 参数
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// 不用 `Eq`：误报率是 `f64`（`f64` 没有 `Eq`），「是否默认」按 `PartialEq` 判就够。
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParquetOptions {
     pub compression: ParquetCompression,
     /// zstd 压缩级别 1..=22（`COMPRESSION_LEVEL`）；别的算法不传
     pub compression_level: Option<u8>,
     /// 每行组目标行数（`ROW_GROUP_SIZE`）；`None` = DuckDB 默认（122880）
     pub row_group_size: Option<u64>,
+    /// 每行组目标字节数（`ROW_GROUP_SIZE_BYTES`，人可读串如 `2MB`）；
+    /// DuckDB 只在 `preserve_insertion_order=false` 时才采用
+    pub row_group_size_bytes: Option<String>,
+    /// 每个文件的行组数上限，到量换文件（`ROW_GROUPS_PER_FILE`）
+    pub row_groups_per_file: Option<u64>,
+    /// 数据页目标未压缩大小（`DATA_PAGE_SIZE_LIMIT`，字节）
+    pub data_page_size_limit: Option<u64>,
+    /// 字典编码的最大不同值数（`DICTIONARY_SIZE_LIMIT`；`0` = 关闭字典编码，是真选项）
+    pub dictionary_size_limit: Option<u64>,
+    /// 是否写布隆过滤器（`WRITE_BLOOM_FILTER`；`None` = 不传，DuckDB 默认 true）
+    pub write_bloom_filter: Option<bool>,
+    /// 布隆过滤器目标误报率（`BLOOM_FILTER_FALSE_POSITIVE_RATIO`，默认 0.01）
+    pub bloom_filter_false_positive_ratio: Option<f64>,
+    /// 每列 `field_id`（`FIELD_IDS`）：值可以是 `auto` 或 struct 字面量 `{i: 42}`，
+    /// 属**表达式**级参数，原样拼进选项表（用户自己写的导出语句，不做二次解析）
+    pub field_ids: Option<String>,
+    /// 文件脚注里的自定义键值（`KV_METADATA`）：struct 字面量 `{k: 'v'}`
+    pub kv_metadata: Option<String>,
+    /// 时间戳写成旧版 `INT96`（`WRITE_TIMESTAMP_AS_INT96`）
+    pub write_timestamp_as_int96: bool,
+    /// `isAdjustedToUTC` 标志（`TIMESTAMP_IS_ADJUSTED_TO_UTC`；`None` = 不传 = AUTO）
+    pub timestamp_is_adjusted_to_utc: Option<UtcAdjust>,
     pub version: ParquetVersion,
 }
 
@@ -187,6 +258,16 @@ impl Default for ParquetOptions {
             compression: ParquetCompression::Snappy,
             compression_level: None,
             row_group_size: None,
+            row_group_size_bytes: None,
+            row_groups_per_file: None,
+            data_page_size_limit: None,
+            dictionary_size_limit: None,
+            write_bloom_filter: None,
+            bloom_filter_false_positive_ratio: None,
+            field_ids: None,
+            kv_metadata: None,
+            write_timestamp_as_int96: false,
+            timestamp_is_adjusted_to_utc: None,
             version: ParquetVersion::V1,
         }
     }
@@ -208,6 +289,56 @@ impl ParquetOptions {
             if rows > 0 {
                 parts.push(format!("ROW_GROUP_SIZE {rows}"));
             }
+        }
+        if let Some(bytes) = &self.row_group_size_bytes {
+            let bytes = bytes.trim();
+            if !bytes.is_empty() {
+                // 人可读串（`2MB`）要带引号，纯数字带引号也能被 DuckDB 接受
+                parts.push(format!("ROW_GROUP_SIZE_BYTES {}", sql_text(bytes)));
+            }
+        }
+        if let Some(files) = self.row_groups_per_file {
+            if files > 0 {
+                parts.push(format!("ROW_GROUPS_PER_FILE {files}"));
+            }
+        }
+        if let Some(limit) = self.data_page_size_limit {
+            if limit > 0 {
+                parts.push(format!("DATA_PAGE_SIZE_LIMIT {limit}"));
+            }
+        }
+        // 0 有意义（关掉字典编码），不按「非零才写」处理
+        if let Some(limit) = self.dictionary_size_limit {
+            parts.push(format!("DICTIONARY_SIZE_LIMIT {limit}"));
+        }
+        if let Some(write) = self.write_bloom_filter {
+            parts.push(format!("WRITE_BLOOM_FILTER {write}"));
+        }
+        if let Some(ratio) = self.bloom_filter_false_positive_ratio {
+            // 0 / 1 之外的误报率没有意义，夹到 (0, 1)
+            let ratio = ratio.clamp(f64::MIN_POSITIVE, 1.0);
+            parts.push(format!("BLOOM_FILTER_FALSE_POSITIVE_RATIO {ratio}"));
+        }
+        if let Some(ids) = &self.field_ids {
+            let ids = ids.trim();
+            if !ids.is_empty() {
+                parts.push(format!("FIELD_IDS {ids}"));
+            }
+        }
+        if let Some(metadata) = &self.kv_metadata {
+            let metadata = metadata.trim();
+            if !metadata.is_empty() {
+                parts.push(format!("KV_METADATA {metadata}"));
+            }
+        }
+        if self.write_timestamp_as_int96 {
+            parts.push("WRITE_TIMESTAMP_AS_INT96 true".to_string());
+        }
+        if let Some(adjust) = self.timestamp_is_adjusted_to_utc {
+            parts.push(format!(
+                "TIMESTAMP_IS_ADJUSTED_TO_UTC {}",
+                sql_text(adjust.as_sql())
+            ));
         }
         parts
     }
@@ -288,7 +419,7 @@ impl XlsxOptions {
 ///
 /// `None` = 这一档没有文件参数（SQL 语句类），调用方不必分支判断"要不要弹窗"——
 /// 用 [`Self::accepts_options`] 问。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ExportOptions {
     Csv(CsvOptions),
     Parquet(ParquetOptions),
@@ -344,7 +475,7 @@ mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
     use super::{
         CsvOptions, ExportOptions, JsonOptions, ParquetCompression, ParquetOptions, ParquetVersion,
-        TextCompression,
+        TextCompression, UtcAdjust,
     };
     use crate::export::ExportFormat;
 
@@ -435,6 +566,100 @@ mod tests {
         assert!(fragment.contains(&"ARRAY false".to_string()));
         assert!(fragment.contains(&"COMPRESSION 'zstd'".to_string()));
         assert!(!lines.is_default());
+    }
+
+    /// CSV 的行分隔符要写成 `E'…'`；首尾缀必须成对且无表头才生成
+    #[test]
+    fn csv_new_line_and_prefix_need_their_partners() {
+        let base = CsvOptions {
+            new_line: Some("\\x1e".to_string()),
+            ..CsvOptions::default()
+        };
+        assert!(
+            base.copy_fragment().contains(&"NEW_LINE E'\\x1e'".to_string()),
+            "NEW_LINE 必须是转义串：{:?}",
+            base.copy_fragment()
+        );
+
+        // 只给 PREFIX 不给 SUFFIX：整对不写（写半个 DuckDB 直接报错）
+        let half = CsvOptions {
+            prefix: Some("[".to_string()),
+            ..CsvOptions::default()
+        };
+        assert!(
+            !half
+                .copy_fragment()
+                .iter()
+                .any(|part| part.starts_with("PREFIX")),
+            "缺 SUFFIX 时不能只写 PREFIX"
+        );
+
+        // 有表头时也不写（DuckDB 要求 HEADER false）
+        let with_header = CsvOptions {
+            prefix: Some("[".to_string()),
+            suffix: Some("]".to_string()),
+            ..CsvOptions::default()
+        };
+        assert!(
+            !with_header
+                .copy_fragment()
+                .iter()
+                .any(|part| part.starts_with("PREFIX")),
+            "HEADER true 时 PREFIX 无效，不该写"
+        );
+
+        let both = CsvOptions {
+            header: false,
+            prefix: Some("[".to_string()),
+            suffix: Some("]".to_string()),
+            ..CsvOptions::default()
+        };
+        let fragment = both.copy_fragment();
+        assert!(fragment.contains(&"PREFIX '['".to_string()));
+        assert!(fragment.contains(&"SUFFIX ']'".to_string()));
+    }
+
+    /// Parquet 长尾参数：0 值的字典上限是「关掉字典」要照写，其余 0 = 不写
+    #[test]
+    fn parquet_long_tail_options_are_all_wired() {
+        let options = ParquetOptions {
+            compression: ParquetCompression::Lz4Raw,
+            row_group_size_bytes: Some("2MB".to_string()),
+            row_groups_per_file: Some(8),
+            data_page_size_limit: Some(0),
+            dictionary_size_limit: Some(0),
+            write_bloom_filter: Some(false),
+            bloom_filter_false_positive_ratio: Some(0.0),
+            field_ids: Some("{i: 42}".to_string()),
+            kv_metadata: Some("{'k': 'v'}".to_string()),
+            write_timestamp_as_int96: true,
+            timestamp_is_adjusted_to_utc: Some(UtcAdjust::False),
+            ..ParquetOptions::default()
+        };
+        let fragment = options.copy_fragment();
+        assert!(fragment.contains(&"COMPRESSION 'lz4_raw'".to_string()));
+        assert!(fragment.contains(&"ROW_GROUP_SIZE_BYTES '2MB'".to_string()));
+        assert!(fragment.contains(&"ROW_GROUPS_PER_FILE 8".to_string()));
+        assert!(
+            !fragment.iter().any(|p| p.starts_with("DATA_PAGE_SIZE_LIMIT")),
+            "0 字节的数据页没有意义，不写"
+        );
+        assert!(
+            fragment.contains(&"DICTIONARY_SIZE_LIMIT 0".to_string()),
+            "字典上限 0 = 关闭字典编码，是有效取值"
+        );
+        assert!(fragment.contains(&"WRITE_BLOOM_FILTER false".to_string()));
+        assert!(
+            fragment
+                .iter()
+                .any(|p| p.starts_with("BLOOM_FILTER_FALSE_POSITIVE_RATIO")),
+            "0 要夹到正数再写：{fragment:?}"
+        );
+        assert!(fragment.contains(&"FIELD_IDS {i: 42}".to_string()));
+        assert!(fragment.contains(&"KV_METADATA {'k': 'v'}".to_string()));
+        assert!(fragment.contains(&"WRITE_TIMESTAMP_AS_INT96 true".to_string()));
+        assert!(fragment.contains(&"TIMESTAMP_IS_ADJUSTED_TO_UTC 'FALSE'".to_string()));
+        assert!(!options.is_default());
     }
 
     /// SQL 语句类没有文件参数：弹窗不该出现，选项串为空
