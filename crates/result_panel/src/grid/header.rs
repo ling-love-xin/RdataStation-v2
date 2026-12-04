@@ -242,7 +242,8 @@ pub(crate) fn render_th(
                         Some((sorted, true)) if sorted == column => None,
                         _ => Some((column, false)),
                     };
-                    table.delegate_mut().apply_sort(next);
+                    // 【K6】排序交给宿主下发源库（不在本地重排视图）
+                    table.delegate().request_sort(next, cx);
                     cx.notify();
                 }))
                 .child(super::sort_icon::sort_icon(sort)),

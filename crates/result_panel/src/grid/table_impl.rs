@@ -224,8 +224,9 @@ impl TableDelegate for ResultGridDelegate {
         self.rebuild_column_order();
     }
 
-    /// 【B15】列头点击排序：组件库已在它那边循环 `Default → Descending → Ascending`，
-    /// 交到这里的已经是**新值**；本 delegate 只负责记住它并重算视图行序（本地排序，不重查）。
+    /// 【B15/K6】列头点击排序：组件库已在它那边循环 `Default → Descending → Ascending`，
+    /// 交到这里的已经是**新值**。K6 起不再本地重排：意图交给宿主下发源库（排序作用于
+    /// 全量结果，数值列按数值排），`Default` = 取消排序（回原句重跑）。
     /// `col_ix` 是含行号槽的列下标，折算成数据列。
     fn perform_sort(
         &mut self,
@@ -242,12 +243,12 @@ impl TableDelegate for ResultGridDelegate {
             return;
         }
         let column = self.data_column(col_ix - 1);
-        self.apply_sort(match sort {
+        let next = match sort {
             ColumnSort::Default => None,
             ColumnSort::Ascending => Some((column, false)),
             ColumnSort::Descending => Some((column, true)),
-        });
-        // 视图行序变了，重画（表格自己也会 notify，但这里是真值变了）
+        };
+        self.request_sort(next, cx);
         cx.notify();
     }
 

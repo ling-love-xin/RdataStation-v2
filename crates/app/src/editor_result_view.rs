@@ -332,6 +332,18 @@ impl EditorResultHost {
             });
         }
 
+        // 【K6】列头菜单「取消排序」也下发：回用户原句重跑（本地回原序是假象）
+        {
+            let queue_for_reset = queue.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_sort_reset_hook(Rc::new(move |app| {
+                        queue_for_reset.request(ResultRequest::SortReset, app);
+                    }));
+            });
+        }
+
         // 编辑域（M6a-3-6-2）：编辑态与变更集本来就在面板里（`grid/edit.rs` / `changes.rs`），
         // 宿主只把「提交」接到存储槽。钩子体内**不碰任何实体**（只动 `Rc<RefCell<..>>`），
         // 所以不会和 delegate 内部的 `commit_edit` 形成重入。

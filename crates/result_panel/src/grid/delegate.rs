@@ -92,6 +92,9 @@ pub type ColumnFilterHook = Rc<dyn Fn(usize, &str, &mut App)>;
 /// 【B14】「排序下发」的钩子（面板注入：按列名重查源库；入参 = （列名，是否降序））
 pub type SortDownHook = Rc<dyn Fn(&str, bool, &mut App)>;
 
+/// 【K6】「取消排序」的钩子（面板注入：回到原句重跑；不放本地重排）
+pub type SortResetHook = Rc<dyn Fn(&mut App)>;
+
 /// 【M8】「洞察此列」的钩子（面板注入：把列名交给面板，面板再连同 SQL / 连接交给宿主）
 ///
 /// 网格不知道结果集的 SQL 与连接（那是面板/存储的事），所以这里只传列名——
@@ -301,6 +304,8 @@ pub struct ResultGridDelegate {
     pub(crate) on_column_filter: Option<ColumnFilterHook>,
     /// 【B14】排序下发的钩子（面板注入）
     pub(crate) on_sort_down: Option<SortDownHook>,
+    /// 【K6】取消排序的钩子（面板注入；列头第三下 / 菜单「取消排序」）
+    pub(crate) on_sort_reset: Option<SortResetHook>,
     /// 【M8】「洞察此列」的钩子（宿主接端口时面板才注入）
     pub(crate) on_insight_column: Option<InsightColumnHook>,
     /// 【结果集二次分析】「分析此结果集」的钩子（宿主接端口时面板才注入）
@@ -1720,6 +1725,34 @@ impl ResultGridDelegate {
     /// 【B14】注入「排序下发」钩子（面板构造时一次）
     pub fn set_sort_down_hook(&mut self, hook: SortDownHook) {
         self.on_sort_down = Some(hook);
+    }
+
+    /// 【K6】「取消排序」也要宿主去干（回到用户原句重跑）
+    pub fn set_sort_reset_hook(&mut self, hook: SortResetHook) {
+        self.on_sort_reset = Some(hook);
+    }
+
+    /// 【K6】列头点的排序意图交给宿主：`Some((数据列, 是否降序))` = 按该列排、
+    /// `None` = 取消排序。**不在本地重排**（本地只能排已抓的几百行，顺序与源库无关）。
+    ///
+    /// 没接钩子就什么都不做：宁可点了没反应，也不假装排过——本地顺序与源库不是一回事。
+    pub fn request_sort(&self, sort: Option<(usize, bool)>, app: &mut App) {
+        match sort {
+            Some((column, descending)) => {
+                let Some(hook) = self.on_sort_down.clone() else {
+                    return;
+                };
+                let Some(name) = self.columns.get(column).cloned() else {
+                    return;
+                };
+                hook(&name, descending, app);
+            }
+            None => {
+                if let Some(hook) = self.on_sort_reset.clone() {
+                    hook(app);
+                }
+            }
+        }
     }
 
     /// 【B15】这一数据列冻结了吗

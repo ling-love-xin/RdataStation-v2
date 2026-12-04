@@ -303,6 +303,12 @@ impl ColumnType {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultEntry {
     pub document: DocumentId,
+    /// 【K6】用户原来写的那一句（首次执行时的 SQL）
+    ///
+    /// `sql` 会被下发改写覆盖（排序 / 筛选 / 分组都是「包一层子查询再重跑」），但「取消
+    /// 排序 / 清空筛选」要能回到原句；`Replace` 换 entry 时由 `reset_with` 从旧条目继承，
+    /// 所以这份只在**这条结果链**第一次执行时写一次。
+    pub origin_sql: Option<String>,
     /// 实际执行的 SQL（结果区标题与历史用；结果集标签的悬停摘要也用它）
     pub sql: String,
     /// 执行耗时（毫秒，驱动给的真实值）
@@ -445,6 +451,9 @@ impl ResultEntry {
     ) -> Self {
         Self {
             document,
+            // 【K6】原句留底：下发排序/筛选会把 `sql` 改写成包了子查询的形态，取消时得回到
+            // 用户最初写的那一句（`Replace` 重跑会造新 entry，继承逻辑在 `reset_with`）
+            origin_sql: Some(sql.clone()),
             sql,
             elapsed_ms,
             truncated,
@@ -626,6 +635,8 @@ impl ResultEntry {
     pub fn failure(document: DocumentId, sql: String, error: String, elapsed_ms: u64) -> Self {
         Self {
             document,
+            // 失败也留原句：用户可能就着这条 SQL 改一改再跑
+            origin_sql: Some(sql.clone()),
             sql,
             elapsed_ms,
             truncated: false,

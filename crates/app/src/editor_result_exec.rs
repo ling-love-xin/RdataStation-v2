@@ -385,6 +385,31 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 Err(reason) => Plan::Refused(rewrite_refusal(&reason)),
             }
         }
+        // ---------- 【K6】取消排序：回原句重跑 ----------
+        //
+        // 用 `origin_sql`（这条结果链第一次执行时留下的一句），不是 `entry.sql`——
+        // 后者可能已经是「包了 rds_sorted 的排序句」，拿它重跑会越包越深。
+        ResultRequest::SortReset => {
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("没有可取消排序的结果集".to_string());
+            };
+            let Some(origin) = entry
+                .origin_sql
+                .clone()
+                .filter(|sql| !sql.trim().is_empty())
+            else {
+                return Plan::Refused("这份结果没留下原句，回不到未排序的状态".to_string());
+            };
+            Plan::Run(SqlRun {
+                sql: origin,
+                placement: Placement::Replace,
+                connection: entry.connection.clone(),
+                history_pos: None,
+                show_sql: true,
+                notice: None,
+                fetch: FetchDirective::default(),
+            })
+        }
         // ---------- 历史导航：按该状态的 SQL 原位重跑 ----------
         ResultRequest::NavigateHistory(_) => match facts.history.clone() {
             Some((position, sql)) => Plan::Run(SqlRun {

@@ -1332,13 +1332,13 @@ pub(crate) fn context_menu(
                 ));
             }
             ContextAction::ClearSort => {
-                // 取消排序 = 本地回原顺序（与列头菜单同一条路，不下发源库重查）
+                // 取消排序 = 回用户原句重跑（【K6】不在本地回原顺序：本地顺序本来就不是源库顺序）
                 let table = cx.entity().clone();
                 menu = shade(menu, item.disabled, PopupMenuItem::new(item.label).on_click(
                     move |_, _window, app| {
                         table.update(app, |state, cx| {
-                            state.delegate_mut().clear_sort();
-                            state.refresh(cx);
+                            state.delegate().request_sort(None, cx);
+                            cx.notify();
                         });
                     },
                 ));

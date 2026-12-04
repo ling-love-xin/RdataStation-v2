@@ -99,3 +99,41 @@ fn sort_column_with_blank_name_is_refused() {
     let refused = plan(&request, Some(&item), &PanelFacts::default());
     assert!(matches!(refused, Plan::Refused(_)), "空白列名不提交");
 }
+
+// ---------------- 取消排序：回原句 ----------------
+
+#[test]
+fn success_entry_keeps_the_original_sql() {
+    let item = entry("select a from t");
+    assert_eq!(
+        item.origin_sql.as_deref(),
+        Some("select a from t"),
+        "首次执行就把原句留底（排序改写只覆盖 sql）"
+    );
+}
+
+#[test]
+fn sort_reset_reruns_the_original_sql_not_the_rewritten_one() {
+    // 排序后 entry.sql 是包了子查询的改写句，origin_sql 仍是用户原句
+    let mut item = entry("SELECT * FROM (\nselect a from t\n) AS rds_sorted\nORDER BY a");
+    item.origin_sql = Some("select a from t".to_string());
+    let (sql, placement, _, show_sql) = run(plan(
+        &ResultRequest::SortReset,
+        Some(&item),
+        &PanelFacts::default(),
+    ));
+    assert_eq!(sql, "select a from t", "取消排序回到原句：{sql}");
+    assert_eq!(placement, Placement::Replace, "取消排序是原位换掉当前结果");
+    assert!(show_sql, "重跑的语句要摊到「执行SQL」页签");
+}
+
+#[test]
+fn sort_reset_without_origin_is_refused() {
+    let mut item = entry("select a from t");
+    item.origin_sql = None;
+    let refused = plan(&ResultRequest::SortReset, Some(&item), &PanelFacts::default());
+    assert!(
+        matches!(refused, Plan::Refused(_)),
+        "没留原句就回不到未排序状态，如实拒绝"
+    );
+}

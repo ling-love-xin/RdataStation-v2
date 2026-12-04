@@ -107,7 +107,13 @@ impl SetSlot {
     /// - 钉住态不继承（旧结果已被替换为新结果）；
     /// - 计数态作废（数的是旧结果的总行数，新结果的还没数过）；
     /// - `locals.clear()` 保留本地行 id 计数器（[`LocalRowSet::clear`] 原口径）。
-    fn reset_with(&mut self, entry: ResultEntry, fact: FactState) {
+    fn reset_with(&mut self, mut entry: ResultEntry, fact: FactState) {
+        // 【K6】原句沿这条结果链继承：`Replace` 是「同一条查询的又一次下发」（排序 / 筛选
+        // 改写），新 entry 自带的 `origin_sql` 是**改写后**的句子，链条原句要留住，
+        // 否则「取消排序」会拿改写句去重跑（包了两层子查询）
+        if let Some(prev) = self.entry.origin_sql.clone() {
+            entry.origin_sql = Some(prev);
+        }
         self.entry = entry;
         self.changes = ChangeSet::new();
         self.history.clear();

@@ -240,9 +240,10 @@ pub(crate) fn apply_item(
             let table = hooks.table.clone();
             menu = menu.item(PopupMenuItem::new(label).on_click(
                 move |_, _window, app| {
+                    // 【K6】取消排序 = 回原句重跑（本地回原顺序是假象：本地顺序不是源库顺序）
                     table.update(app, |state, cx| {
-                        state.delegate_mut().clear_sort();
-                        state.refresh(cx);
+                        state.delegate().request_sort(None, cx);
+                        cx.notify();
                     });
                 },
             ));
