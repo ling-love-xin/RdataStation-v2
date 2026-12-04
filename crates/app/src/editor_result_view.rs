@@ -473,6 +473,70 @@ impl EditorResultHost {
             });
         }
 
+        // ---------- 【P1 接线】右键菜单三个宿主钩子（此前全仓零注入 = 菜单项永不出现）----------
+        // ①「查看完整值」：钩子没有 window → 只入队 `InspectCell`，由分派层带窗口落地
+        //   （选中该格同步列浏览器高亮、重建值树都要 window）
+        {
+            let queue_for_preview = queue.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_preview_value_hook(Rc::new(move |_value, _name, col, row, app| {
+                        queue_for_preview.request(ResultRequest::InspectCell { row, col }, app);
+                    }));
+            });
+        }
+
+        // ②「按值筛选」：**列级**下发源库（对齐 DBeaver「Filter by value」→ 单列条件进
+        //   custom filter 后重查），不是在已抓行上本地滤一遍。钩子给数据列下标 + 值，
+        //   这里折成列名再发 `FilterColumn`
+        {
+            let grid_for_value_filter = main_grid.downgrade();
+            let queue_for_value_filter = queue.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_filter_value_hook(Rc::new(move |column, value, app| {
+                        let Some(grid) = grid_for_value_filter.upgrade() else {
+                            return;
+                        };
+                        let Some(name) = grid
+                            .read(app)
+                            .delegate()
+                            .column_name(column)
+                            .map(str::to_string)
+                        else {
+                            return;
+                        };
+                        queue_for_value_filter.request(
+                            ResultRequest::FilterColumn {
+                                column: name,
+                                value: value.to_string(),
+                            },
+                            app,
+                        );
+                    }));
+            });
+        }
+
+        // ③「列统计」：统计页就在本面板右栏（计算页），钩子的 `text` 是旧弹层口径、
+        //   页面自己会按列重算，所以这里只取列名切页并钉住作用列
+        {
+            let panel_for_stats = panel.downgrade();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_column_stats_hook(Rc::new(move |name, _text, app| {
+                        let Some(panel) = panel_for_stats.upgrade() else {
+                            return;
+                        };
+                        panel.update(app, |panel, cx| {
+                            panel.open_column_stats_by_name(&name, cx);
+                        });
+                    }));
+            });
+        }
+
         // 订阅只请求重绘：回调里不碰面板（会重入正在渲染的实体）。
         let sub = cx.observe(&panel, |host, _panel, cx| {
             if !host.queue.is_empty() {

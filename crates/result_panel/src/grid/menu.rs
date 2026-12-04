@@ -1172,11 +1172,13 @@ pub(crate) fn context_menu(
                 }
             }
             ContextAction::FilterByValue(needle) => {
-                // 没接钩子就不摆这一项（能力没有就不给入口）
+                // 没接钩子就不摆这一项（能力没有就不给入口）。
+                // 列下标一起交出去：宿主按「单列条件」拼 WHERE 下发源库
+                // （对齐 DBeaver「Filter by value」，见 `FilterValueHook` 类型注释）
                 if let Some(hook) = delegate.on_filter_value.clone() {
                     menu = shade(menu, item.disabled, 
                         PopupMenuItem::new(item.label)
-                            .on_click(move |_, _window, app| hook(&needle, app)),
+                            .on_click(move |_, _window, app| hook(column, &needle, app)),
                     );
                 }
             }

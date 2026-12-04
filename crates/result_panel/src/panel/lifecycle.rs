@@ -393,6 +393,8 @@ impl ResultPanel {
             column_hidden: Vec::new(),
             column_frozen: Vec::new(),
             selected_col: None,
+            // 【P1 接线】统计页显式作用列：出厂没有（跟随焦点格 / 清单选中）
+            stats_column_override: None,
             // 【P2-3】多选集合镜像（delegate 经 `ColumnSelectionChanged` 回传）
             multi_selected: Vec::new(),
             browser_list,

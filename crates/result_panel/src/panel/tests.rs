@@ -7862,3 +7862,69 @@ fn result_panel_actions_reach_the_panel_through_the_keymap_bridge(
         "`row_jump_focus` 这条要 window 的入口也应被桥接上"
     );
 }
+
+/// 【P1 接线】「查看完整值」：钩子只有 `&mut App`，宿主分派到 `inspect_cell` 后
+/// 值详情页的对象换成那一格并切到 Value 页（右键不改网格选中，这里只动面板态）。
+#[gpui_kit::test]
+fn inspecting_a_cell_points_the_value_page_at_that_cell(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (panel, cx) = panel_harness(cx);
+
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.inspect_cell(0, 1, window, cx));
+    });
+
+    cx.update(|_, app| {
+        let p = panel.read(app);
+        assert_eq!(p.selection_pos, Some((0, 1)), "值详情页的对象换成这一格");
+        assert_eq!(p.right_tab(), RightTab::Value, "右栏切到值详情页");
+        assert_eq!(
+            p.selected_value_text(app),
+            Some("1".to_string()),
+            "值页文本取的是该格"
+        );
+    });
+}
+
+/// 【P1 接线】「列统计」：按列名打开时把统计页作用列**钉住**在那一列，
+/// 而不是「当前焦点格的列」；用户下一次改选格后回到跟随语义。
+#[gpui_kit::test]
+fn column_stats_entry_pins_the_page_to_the_named_column(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (panel, cx) = panel_harness(cx);
+
+    // 焦点格先落在第 1 个数据列（id，组件列 1）
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.inspect_cell(0, 1, window, cx));
+    });
+    // 菜单入口指向另一个列（amount，数据列 1）：不能显示成焦点格所在的 id
+    cx.update(|_, app| {
+        panel.update(app, |p, cx| p.open_column_stats_by_name("amount", cx));
+    });
+
+    cx.update(|_, app| {
+        let p = panel.read(app);
+        assert_eq!(p.right_tab(), RightTab::Stats, "右栏切到计算页");
+        assert_eq!(p.stats_column_override, Some(1), "作用列钉在 amount");
+        let grid = p.grid.read(app);
+        assert_eq!(
+            p.inspect_column(grid.delegate()),
+            Some(1),
+            "统计页显示 amount 而不是当前焦点格所在的 id"
+        );
+    });
+
+    // 再选一格 → 显式钉住的列失效，回到跟随焦点格
+    cx.update(|window, app| {
+        panel.update(app, |p, cx| p.inspect_cell(0, 1, window, cx));
+    });
+    cx.update(|_, app| {
+        let p = panel.read(app);
+        assert!(
+            p.stats_column_override.is_none(),
+            "改选格后不再钉住显式列"
+        );
+        let grid = p.grid.read(app);
+        assert_eq!(p.inspect_column(grid.delegate()), Some(0));
+    });
+}

@@ -83,8 +83,12 @@ pub struct CellEdit {
     pub error: Option<String>,
 }
 
-/// 【B14】「按值筛选」的钩子（面板注入：把值写进筛选框并立刻生效）
-pub type FilterValueHook = Rc<dyn Fn(&str, &mut App)>;
+/// 【B14】「按值筛选」的钩子（面板注入：该值进 custom filter 下发源库重查）
+///
+/// 入参 =（数据列下标，值）。列下标必须带：右键菜单的口径是**列级**筛选
+/// （对齐 DBeaver「Filter by value」→ 单列条件进 custom filter），只有值的话
+/// 宿主不知道该把 WHERE 拼在哪一列上。
+pub type FilterValueHook = Rc<dyn Fn(usize, &str, &mut App)>;
 
 /// 【筛选】列级筛选钩子（列头菜单「按值筛选此列 / 清除」交回面板；参数 = 数据列、值）
 pub type ColumnFilterHook = Rc<dyn Fn(usize, &str, &mut App)>;
@@ -1671,9 +1675,19 @@ impl ResultGridDelegate {
         self.on_preview_value = Some(hook);
     }
 
+    /// 【遗留 #7】测试用：钩子装上了吗
+    pub fn has_preview_value_hook(&self) -> bool {
+        self.on_preview_value.is_some()
+    }
+
     /// 【P2-3】宿主注入列统计弹层的打开钩子（没接 = 菜单不摆这一项）
     pub fn set_column_stats_hook(&mut self, hook: ColumnStatsHook) {
         self.on_column_stats = Some(hook);
+    }
+
+    /// 【P2-3】测试用：钩子装上了吗
+    pub fn has_column_stats_hook(&self) -> bool {
+        self.on_column_stats.is_some()
     }
 
     /// 【M8】这份结果能不能洞察（面板每次同步结果时设；钩子没装也等于不能）

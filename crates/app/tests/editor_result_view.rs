@@ -1014,6 +1014,68 @@ fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
     });
 }
 
+/// 【P1 接线】右键菜单三个宿主钩子确实装上了（此前全仓零注入 → 菜单项永不出现），
+/// 并走 `InspectCell` 验证「钩子 → 队列 → 宿主带窗口落地」这条链把值详情页搬到那一格。
+#[gpui_kit::test]
+fn the_value_filter_and_stats_hooks_are_installed_and_landed(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
+    use result_panel::ports::RightTab;
+
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let store_in = store.clone();
+    let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
+        Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
+        let host = cx.new(|cx| EditorResultHost::new(editor, store_in, window, cx));
+        *slot_in.borrow_mut() = Some(host.clone());
+        Root::new(host, window, cx)
+    });
+    let host = slot.borrow().clone().expect("宿主已创建");
+    store
+        .borrow_mut()
+        .record(table_envelope("select id, name from t", Placement::Replace));
+
+    cx.update(|window, cx| {
+        host.update(cx, |host, cx| host.refresh(window, cx));
+        let grid = host.read(cx).grids().0.clone();
+        let delegate = grid.read(cx).delegate();
+        assert!(delegate.has_preview_value_hook(), "「查看完整值」钩子要装上");
+        assert!(delegate.has_filter_value_hook(), "「按值筛选」钩子要装上");
+        assert!(delegate.has_column_stats_hook(), "「列统计」钩子要装上");
+
+        // 钩子 → 队列 → 宿主带窗口落地：值详情页换到（视图行 0，组件列 1 = id）
+        host.update(cx, |host, _| {
+            host.queue().push(ResultRequest::InspectCell { row: 0, col: 1 })
+        });
+        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
+        assert!(rest.is_empty(), "InspectCell 在宿主就地落地，不交回执行层");
+        let panel = host.read(cx).panel().read(cx);
+        assert_eq!(panel.selection_pos(), Some((0, 1)));
+        assert_eq!(panel.right_tab(), RightTab::Value, "右栏切到值详情页");
+    });
+
+    // 列统计：列菜单载荷真能点（列名 → 面板切页并钉住作用列）
+    let payload = cx.update(|_, cx| {
+        let grid = host.read(cx).grids().0.clone();
+        let payload = grid.read(cx).delegate().column_stats_payload(1);
+        payload
+    });
+    let (hook, name, text) = payload.expect("列统计钩子装上后菜单载荷要给出");
+    cx.update(|_, cx| hook(name, text, cx));
+    cx.update(|_, cx| {
+        let panel = host.read(cx).panel().read(cx);
+        assert_eq!(panel.right_tab(), RightTab::Stats, "列统计入口切到计算页");
+        assert_eq!(
+            panel.stats_column_override(),
+            Some(1),
+            "作用列钉在点的那一列"
+        );
+    });
+}
+
 // ---------------------------------------------------------------------------
 // 取数注意条（刀 O3）：截断原因 / 跨页一致性必须说得出口
 // ---------------------------------------------------------------------------

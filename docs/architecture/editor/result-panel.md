@@ -11054,6 +11054,70 @@ crates/result_panel` 输出为空，说明不是迁移丢失、是从未接过�
 `CTRL+2`、`ALT+0/9`、`CTRL+SHIFT+F2..F6`、`CTRL+SHIFT+7`）是**本仓还没声明对应 action** 的
 上游键位，与「已声明、没人接」是两件事，仍留在 §21.4。
 
+### 9.75 右键菜单三个宿主钩子：从零注入到注入（2026-12-05）
+
+#### 9.75.1 缺口事实
+
+`ResultGridDelegate` 上有 5 个钩子**全仓只有定义、没有调用点**：
+`set_preview_value_hook`（查看完整值）、`set_filter_value_hook`（按值筛选）、
+`set_column_stats_hook`（列统计）、`set_insight_column_hook`（洞察此列）、
+`set_persist_result_set_hook`（持久化为项目表）。
+
+`grid/menu.rs` 的消费方式是 `if let Some(hook) = ... { 摆菜单项 }`，所以没注入的后果是
+**菜单项根本不出现**（不是置灰、不是点了报错）。对照已注入的六条：`set_sort_down_hook`、
+`set_sort_reset_hook`、`set_column_filter_hook`、`set_commit_edit_hook`、
+`set_commit_local_edit_hook`、`set_analyze_result_set_hook`（都在
+`crates/app/src/editor_result_view.rs` 的 `EditorResultHost::new` 里）——
+这 5 条是迁移时漏掉的那一批。
+
+#### 9.75.2 本轮接上的三条
+
+| 菜单项 | 钩子 | 落点 |
+| --- | --- | --- |
+| 查看完整值 | `set_preview_value_hook` | 入队 `ResultRequest::InspectCell { row, col }` → 宿主带窗口调 `ResultPanel::inspect_cell`（选中该格 + 重建值树 + 切右栏 Value 页） |
+| 按值筛选 | `set_filter_value_hook` | 入队 `ResultRequest::FilterColumn { column, value }` → 既有「单列条件 + 下发源库重查」链路（B 方案） |
+| 列统计 | `set_column_stats_hook` | 面板内 `ResultPanel::open_column_stats_by_name`（列名反查下标 → 钉住作用列 + 切右栏 Stats 页） |
+
+**为什么「查看完整值」要绕一道队列**：钩子签名只有 `&mut App`，而落地要 window
+（`set_selection_pos` 同步列浏览器高亮、`rebuild_value_tree` 建 JSON / 图片树），
+所以照 `AnalysisCustom` 的范式——钩子只入队，宿主在 `dispatch_one`（有 window）落地。
+
+**为什么「按值筛选」要改签名**：原来的 `FilterValueHook = Rc<dyn Fn(&str, &mut App)>`
+只给值，宿主不知道该把 `WHERE` 拼在哪一列。右键菜单的口径是**列级**筛选（对齐 DBeaver
+「Filter by value」→ 单列条件进 custom filter），所以签名改为
+`Fn(usize, &str, &mut App)`（数据列下标 + 值），`menu.rs` 把 `column` 一起交出去。
+
+**为什么「列统计」要先钉住作用列**：统计页取作用列的顺序是「焦点格 → 清单选中列」，
+两者都是「用户刚才点在哪」；右键菜单不改网格选中，所以只切页会显示成上一个焦点格的列。
+新增 `stats_column_override: Option<usize>`：显式入口写它，`inspect_column` 优先读它；
+用户下一次改选格（`set_selection_pos`）或点清单（`select_column`）即清空，回到跟随语义。
+
+**`column_stats` 的 `text` 参数被丢弃**：它是旧「统计弹层」口径（首行文本）；弹层那套已迁空，
+统计现在由右栏页按列自己重算（口径更全）。钩子签名保留不动，只是宿主不用这个字段。
+
+#### 9.75.3 本轮不接的两条（等内核）
+
+| 菜单项 | 为什么现在不能接 |
+| --- | --- |
+| 洞察此列 | `ResultRequest::RequestInsightColumn` 全仓只有定义、**没有构造点也没有消费点**；执行器的兜底是 `Plan::Unrouted`（静默）。接上钩子等于给一个「点了没反应」的假入口，等洞察线落地后再接 |
+| 持久化为项目表 | 只有钩子类型，**没有对应端口**；要宿主的项目 / 资产持久化通道 |
+
+#### 9.75.4 验证
+
+- `crates/app/tests/editor_result_view.rs::the_value_filter_and_stats_hooks_are_installed_and_landed`：
+  断言三个 `has_*_hook` 自检为真；push `InspectCell` 后 `drain_actions` 不交回执行层、
+  面板 `selection_pos == (0, 1)` 且 `right_tab == Value`；用 `column_stats_payload(1)` 拿到
+  菜单载荷并真调一次，断言切到 Stats 页且 `stats_column_override == Some(1)`。
+- `crates/result_panel/src/panel/tests.rs::inspecting_a_cell_points_the_value_page_at_that_cell`
+  与 `column_stats_entry_pins_the_page_to_the_named_column`：面板侧语义（切页、钉住、
+  改选格后回跟随）。
+- 新增只读访问器 `ResultPanel::selection_pos()` / `stats_column_override()`，给跨 crate 的装配
+  测试读（字段本身是 `pub(crate)`）。
+
+#### 9.75.5 不在本条范围
+
+`insight_column` 与 `persist_result_set` 的接线（见 9.75.3）；菜单项文案 / 顺序 / 图标不变。
+
 ## 20. 有意差异汇总
 
 全部「有意为之、勿当 bug 修」的偏离集中在这里，按功能域分组；每条回指原小节，细节看原文。

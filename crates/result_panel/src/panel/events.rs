@@ -918,6 +918,19 @@ impl ResultPanel {
         self.right_tab
     }
 
+    /// 【P1 接线】只读：值详情页当前对象（组件列 + 视图行）。
+    ///
+    /// 给 app 侧集成测试断言「查看完整值落地到这一格」用——字段是 `pub(crate)`，
+    /// 跨 crate 的装配测试读不到。
+    pub fn selection_pos(&self) -> Option<(usize, usize)> {
+        self.selection_pos
+    }
+
+    /// 【P1 接线】只读：统计页显式钉住的作用列（数据列序；`None` = 跟随焦点格 / 清单）。
+    pub fn stats_column_override(&self) -> Option<usize> {
+        self.stats_column_override
+    }
+
     /// 【右栏】注入已启用的页集合（宿主在创建后按偏好 `result_panel.open_tabs` 调用）。
     ///
     /// 入参按**规范序**归一：只收已知页、重复丢弃、顺序按 [`RightTab::ALL`]；
@@ -2327,6 +2340,8 @@ impl ResultPanel {
         cx: &mut Context<Self>,
     ) {
         self.selection_pos = pos;
+        // 【P1 接线】用户改选格 = 统计页回到「跟随焦点格」语义：右键钉住的显式列到此为止
+        self.stats_column_override = None;
         // 【P2-1】换了格（或清选）→ hex 转储回第 1 页，不把上一格翻到的页号带过去
         self.hex_page = 0;
         if let Some((_row, col)) = pos
@@ -2611,6 +2626,9 @@ impl ResultPanel {
     /// （避免清单选中把值详情也拽走；值详情仍只跟网格格焦点）。
     pub fn select_column(&mut self, data_col: usize, cx: &mut Context<Self>) {
         self.selected_col = Some(data_col);
+        // 【P1 接线】清单点选 = 跟随清单语义；显式钉住的列由 `inspect_column_stats` 在
+        // 本次调用之后重新写入（顺序见该方法）
+        self.stats_column_override = None;
         let grid = self.grid.clone();
         grid.update(cx, |state, cx| {
             if let Some(view_col) = state.delegate().view_column(data_col) {
@@ -2959,13 +2977,66 @@ impl ResultPanel {
         cx.notify();
     }
 
-    /// 计算 / 分组页当前作用列（**数据列序**）：网格选中格优先（`selection_pos`），
-    /// 列浏览器清单选中列（`selected_col`）兜底；转置视图 / 行号槽列不给语义列，
-    /// 兜底列被隐藏时不返回。
+    /// 【P1 接线】「查看完整值」：把某格交给值详情页（右键菜单钩子的落地实现）。
+    ///
+    /// 右键菜单的钩子没有 `&mut Window`，所以钩子只入队
+    /// [`crate::ports::ResultRequest::InspectCell`]，由宿主带窗口调到这里。只换值详情页
+    /// 的对象，不改网格选中（右键本来也不改选中，与 DBeaver 一致）；行号槽（`col == 0`）
+    /// 不是数据格，直接忽略。
+    pub fn inspect_cell(
+        &mut self,
+        row: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if col == 0 {
+            return;
+        }
+        self.set_selection_pos(Some((row, col)), window, cx);
+        self.rebuild_value_tree(window, cx);
+        self.open_right_tab(RightTab::Value, cx);
+    }
+
+    /// 【P1 接线】「列统计」：把右栏统计页的作用列钉到指定数据列并切过去。
+    ///
+    /// 先走 [`Self::select_column`]（网格列高亮 + 清单选中），再写
+    /// [`Self::stats_column_override`]——那个方法会按「跟随清单」语义清空 override，
+    /// 所以顺序不能反。
+    pub fn inspect_column_stats(&mut self, data_col: usize, cx: &mut Context<Self>) {
+        self.select_column(data_col, cx);
+        self.stats_column_override = Some(data_col);
+        self.open_right_tab(RightTab::Stats, cx);
+    }
+
+    /// 【P1 接线】按列名打开列统计（右键 / 列菜单的统计钩子只给列名）。
+    /// 列名不存在（例如对比页的列不在主结果里）→ 不动，保持原页。
+    pub fn open_column_stats_by_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        let data_col = self
+            .grid
+            .read(cx)
+            .delegate()
+            .columns()
+            .iter()
+            .position(|column| column.as_str() == name);
+        if let Some(data_col) = data_col {
+            self.inspect_column_stats(data_col, cx);
+        }
+    }
+
+    /// 计算 / 分组页当前作用列（**数据列序**）：显式钉住的列优先（右键「列统计」），
+    /// 其次网格选中格（`selection_pos`），最后列浏览器清单选中列（`selected_col`）；
+    /// 转置视图 / 行号槽列不给语义列，兜底列被隐藏时不返回。
     pub(crate) fn inspect_column(&self, delegate: &ResultGridDelegate) -> Option<usize> {
         if self.transposed {
             return None;
         }
+        // 【P1 接线】显式入口（右键「列统计」）钉住的列：右键不改网格选中，
+        // 只靠下面两个「最近点在哪」的来源会显示成上一个焦点格的列
+        if let Some(col) = self.stats_column_override
+            && col < delegate.columns().len() {
+                return Some(col);
+            }
         if let Some((_, col)) = self.selection_pos
             && col > 0 {
                 let view_col = col - 1;

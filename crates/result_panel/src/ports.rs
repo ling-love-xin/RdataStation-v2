@@ -351,6 +351,12 @@ pub enum ResultRequest {
     /// 【P2-1】值查看器 hex 转储翻页（目标页号，0 基；越界由面板夹到合法页）。
     /// 面板自持页号（纯视图态），所以这条同样走队列回到面板自己处理。
     HexPage(usize),
+    /// 【遗留 #7】「查看完整值」：把选中的格交给值详情页（组件列 + 视图行）。
+    ///
+    /// 右键单元格的钩子没有 `&mut Window`，而落地要 window（`set_selection_pos` 同步
+    /// 列浏览器高亮、`rebuild_value_tree` 建 JSON/图片树），所以钩子只入队这一条，
+    /// 由宿主在分派里带窗口调 `ResultPanel::inspect_cell`。
+    InspectCell { row: usize, col: usize },
     /// 导出（格式 × 范围）
     Export { format: ExportFormat, all: bool },
     /// 错误卡片「复制错误」
