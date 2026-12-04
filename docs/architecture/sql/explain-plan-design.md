@@ -1,9 +1,11 @@
 # 解释查询（EXPLAIN / 执行计划）设计
 
 > 状态：设计稿，未实现。
-> 口径来源：**本仓源码**（行号即证据）+ 两次真机探针（2026-11-27 与 2026-12-05，均在本机
+> 口径来源：**本仓源码**（行号即证据）+ 五轮真机探针（2026-11-27、2026-12-05，均在本机
 > `third_party/duckdb/2.0.1`，引擎 `version()` 自报 `v2.0.1`）。凡未实测的外部行为一律标「待探针」，不写成结论。
 > 本版范围见 §5：只有 DuckDB 做全量，其余方言静态计划。
+> 2026-12-05 第三版：按官方 `guides/meta/explain`、`guides/meta/explain_analyze`、`dev/profiling` 三页补差集，
+> 新增 §5.5（三层计划）、§5.6（剖析语义与选项矩阵），并据此改 §6 的视图结构与 §7 的刀口。
 
 ## 0 一句话
 
@@ -84,7 +86,7 @@ sqlglot 这份是按 AST 推的文本级算子图，不读统计信息、不做�
 
 | 方言 | 本版下发 | 返回形态 | 档位 |
 |---|---|---|---|
-| DuckDB（源库） | `EXPLAIN (FORMAT JSON)`；「实」档走 profiling 文件（§5.4） | 结构化 JSON 树 | **T1 真实计划（唯一全量实现）** |
+| DuckDB（源库） | `EXPLAIN (FORMAT JSON)`；`SET explain_output='all'` 一次取三层计划（§5.5）；「实」档走 profiling 文件（§5.4） | 结构化 JSON 树 | **T1 真实计划（唯一全量实现）** |
 | DuckDB（加速 / 联邦） | 同上 | 同上 + 外部源算子 | **T1 + 下推标注**（§5.2） |
 | PostgreSQL | 不发 | — | **静态计划（本地推导）** |
 | MySQL | 不发 | — | **静态计划（本地推导）** |
@@ -230,15 +232,101 @@ sqlglot 这份是按 AST 推的文本级算子图，不读统计信息、不做�
 8. **剖析里的 `optimizer` 只含本次真跑过的 pass**：同一查询目录里有 48 项，本次文件只有 43 项。
    所以详情面板必须按「文件里实际存在的键」渲染、用目录补名称与单位；
    不能拿目录去补零（补零等于声称那个 pass 跑了且耗时 0）。
-8. **`tracked_metrics` 可写**（2.0 取代旧的 `custom_profiling_settings`）：
+9. **`tracked_metrics` 可写**（2.0 取代旧的 `custom_profiling_settings`）：
    `SET tracked_metrics = [...]` 实测生效（`duckdb_settings()` 默认值 `[*]`，`profiling_coverage` 默认 `SELECT`）。
    实档只开我们真渲染的指标 —— 降开销也降文件体积。
-9. **join 两侧在 JSON 里没有标签**，只有 `children` 顺序：`children[0]` = 探针侧（left）、
+10. **join 两侧在 JSON 里没有标签**，只有 `children` 顺序：`children[0]` = 探针侧（left）、
    `children[1]` = 构建侧（right）。官方 profiling 页明确 hash join 左探针右构建，本次 `HASH_JOIN` 用例
    `t` 在 0、`u` 在 1，吻合。渲染时按**序号**加「探针 / 构建」小标 —— 这是文档约定，不是从数据里推出来的。
-10. **剖析是连接级开关 + 单文件**：`save_location` 固定时后一次查询覆盖前一次。多标签页并发下必须
+11. **剖析是连接级开关 + 单文件**：`save_location` 固定时后一次查询覆盖前一次。多标签页并发下必须
     **每次跑用唯一文件名**（uuid），读完即删；`finally` 里 `disable_profiling()`，否则同一连接上的普通查询
     一直被记账、一直写文件。
+
+### 5.5 计划有三层，不只一层：`explain_output`
+
+官方 `guides/meta/explain` 只写了 `SET explain_output` 三个取值，没说 JSON 长什么样。2026-12-05 第三轮探针
+（`.rds/tmp/dd-explainout.log`、`three-plans.json`）实测：**一条 `EXPLAIN (FORMAT JSON)` 能一次吐出三棵树，
+key 各不相同**。
+
+| `explain_output` | JSON 行数与 key | 是什么 | 对应视图 |
+|---|---|---|---|
+| `physical_only`（默认） | 1 行 · `physical_plan` | 物理计划（算子 + 估算基数） | **计划** |
+| `optimized_only` | 1 行 · `logical_opt` | 优化**后**的逻辑计划 | **优化后** |
+| `all` | **3 行** · `logical_plan` / `logical_opt` / `physical_plan` | 上面两棵 + 优化**前**的逻辑计划 | 计划 / 优化后 / 优化前 |
+
+实测细节（同一条 `SELECT a FROM t WHERE a > 0 ORDER BY a`）：
+
+1. **取值大小写都收**：`'ALL'` 与 `'all'` 等价；非法值报硬错，且错误里直接给候选
+   （`Enum value: unrecognized value "bogus" for enum "ExplainOutputType"`）。`current_setting('explain_output')`
+   回读是**大写**（`PHYSICAL_ONLY`）。`RESET explain_output` 回默认，实测有效。
+2. **三棵树形状真不一样**，不是同一棵树换个键名：
+   - 优化前 `logical_plan`：`ORDER_BY → PROJECTION → FILTER → SEQ_SCAN`，**有独立 `FILTER` 节点**，
+     扫描节点 `Filters` 是空串；
+   - 优化后 `logical_opt`：`PROJECTION → ORDER_BY → PROJECTION → PROJECTION → SEQ_SCAN`，
+     过滤已下推进扫描的 `Filters`，且**多出一层纯 cast 投影**（5 节点 / 最深 5 层）；
+   - 物理 `physical_plan`：`PROJECTION → ORDER_BY → PROJECTION → SEQ_SCAN`（4 节点 / 最深 4 层）。
+3. **同一语义的键名在三层里会变**：物理层是 `Projections`，两个逻辑层是 `Expressions`；
+   `Order By` 物理层写 `a ASC`、逻辑层写 `a`。所以「纯 cast 投影」判定必须**两个键都认**
+   （§5.3 第 9 条的规则按 `Expressions` 补一遍，否则优化后视图里一层都压不下去）。
+4. **`EXPLAIN ANALYZE` 不吃 `explain_output`**：`all` 模式下 `EXPLAIN ANALYZE (FORMAT JSON)` 仍只 1 行
+   `analyzed_plan`。剖析树是**物理层**的，与优化后/优化前无关。
+5. 取数策略：**一次 `SET explain_output='all'` + 一条 `EXPLAIN (FORMAT JSON)` = 三棵树**，
+   不额外执行、不额外往返；窗口关闭或切文档时 `RESET`。这比反复 `SET` 再各发一次干净。
+
+渲染口径：
+
+- 「计划」= 物理层，「优化后」= `logical_opt`。两棵树的**节点数不同、路径不同**，所以选中态与折叠态
+  **按层各存一份**（`layer` + 路径为键），不能跨层复用，否则选中项在另一层指到别的节点。
+- 优化前（`logical_plan`）不做独立分段，放在「优化后」里的二级开关 `优化后 ⇄ 优化前`：
+  它只在回答"优化器到底改了什么"时有价值，跟物理计划并列会让人误以为那是能跑的东西。
+- 三层都不渲染「CTE 节点」（§5.3 第 6 条），也不做跨层节点配对（形状不同，配出来的对应关系是编的）。
+
+### 5.6 剖析的语义与选项矩阵（补 §5.4）
+
+官方 `guides/meta/explain_analyze` 与 `dev/profiling` 里有几条会直接改 UI 的语义，前三轮没覆盖：
+
+1. **`timing` 是累计挂钟时间，不是本算子独占时间。** 官方原文：显示的是每个算子花费的**累计**挂钟时间；
+   多线程并行时，查询总耗时可能**小于**各算子耗时之和。
+   - **不求和**：把各节点相加当总耗时会得到比真实总耗时更大的数；总耗时只取 `query.total_time`。
+   - **不显示「耗时占比」**：并行下占比会 >100%，那是在展示一个不存在的分母。行尾只给该节点 `timing`
+     与总耗时两个绝对值。
+   - 「×5」是**估算行 vs 实际行**的基数比（§5.3 第 15 条），与时间无关，两者不要混进同一列。
+2. **扫描节点会带运行期 Dynamic Filters。** 实测 `EXPLAIN ANALYZE (FORMAT JSON)` 的扫描节点
+   `extra_info` 里有 `Dynamic Filters: "optional: a IN PRF(id)"`（由上层 hash join 在运行期下推）。
+   这与解析期就在计划里的 `Filters`（`(a < 50)`）是**两件事**：一个执行时按需收窄、一个计划里本来就有。
+   - 树第二行只放一条摘要，优先 `Filters`；`Dynamic Filters` 放详情，标「运行期下推」。
+   - `PRF` 是 perfect hash filter，我们**不翻译**引擎内部记号：原文照抄，不解释成"布隆过滤器"之类。
+3. **多文件扫描会把文件名带出来**（官方：读多个 Parquet 时输出含正在读的文件名）。扫描节点可能带一长串文件。
+   树里只写「N 个文件」，详情逐行列全；不截断成 `a.parquet…`（截断后无法对账）。
+4. **`format` 四个取值，只有 `json` 落盘。** 实测 `CALL enable_profiling(format := 'query_tree', save_location := '<abs>')`
+   与 `query_tree_optimizer` 都**没有生成文件**（`json` 才有），`no_output` 当然也没有。
+   - 所以实档固定 `format := 'json'`；`query_tree` / `query_tree_optimizer` 是控制台观感，不是取数通道。
+   - `no_output` 只用于"记账不落盘"，本产品没有消费者，不用。
+5. **两套写法都在，但别名不可靠。** `PRAGMA`/`SET` 与表函数（1.5.0 起）都能开；官方表里还列了
+   `enable_profile` / `disable_profile` 别名，**实测 2.0.1 上 `SET enable_profile='json'` 与
+   `PRAGMA enable_profile='json'` 都失败**（`PRAGMA disable_profile` 反而可用）。
+   → 只用 `CALL enable_profiling(...)` / `CALL disable_profiling()`，别名一律不用。
+6. **`metrics` 参数吃 LIST / STRUCT / JSON**，也可位置传参（`CALL enable_profiling(['query.total_time', …])`）。
+   我们按 LIST 传白名单，白名单由「本次要渲染的字段」反推，不手抄 95 项。
+7. **`profiling_mode` 在 2.0 已弃用且无效果**（`standard`/`detailed`/`all` 都白设），详细信息
+   （`planner`/`optimizer`）**总是**收集。这与第二轮实测 `duckdb_settings()` 里已无该项吻合 ——
+   设计里不出现这个开关，也就不给用户"性能剖析档位"这种假自由度。
+8. **`python -m duckdb.query_graph` 是官方可视化路径，我们不用**：它要外部 Python + 生成 HTML 在浏览器打开，
+   与本窗（原地渲染、节点↔详情联动、主题 token）是两条路，仅在文档备注，代码不引用。
+   `FORMAT web` 同理：**仅 CLI 可用，且安全模式下禁用**，嵌入场景不存在。
+
+### 5.7 `EXPLAIN (SQL)` 与「优化后计划」的关系
+
+两个都是"优化器改写后的样子"，但**形态不同、来源不同**：
+
+| | 来源语句 | 形态 | 用途 |
+|---|---|---|---|
+| 优化后计划 | `EXPLAIN (FORMAT JSON)` + `optimized_only`/`all` | 树（`logical_opt`，键是 `Expressions`） | 看**算子顺序**怎么变（FILTER 何时下推、投影怎么拆） |
+| 优化后 SQL | `EXPLAIN (SQL)` | 文本（内部名、不可执行） | 看**改写后的等价语句**长什么样 |
+
+二者同源（都来自优化后的逻辑计划），一个给结构、一个给文本。所以放进**同一个视图**：
+「优化后」视图右上角 `树 | SQL` 切换，而不是两个并列分段 —— 并列会让人以为是两份不同的优化结果。
+`EXPLAIN (SQL)` 仍需单独跑一次语句（不能与 `FORMAT` / `ANALYZE` 组合），按需触发。
 
 ## 6 窗口布局（沿用已定的真窗口骨架）
 
@@ -262,16 +350,19 @@ sqlglot 这份是按 AST 推的文本级算子图，不读统计信息、不做�
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-左栏顶部是一组分段，三个视图共用同一棵树的坐标与展开状态：
+左栏顶部是一组分段，视图共用同一套竖排树，但**按层各存选中/折叠状态**（§5.5）：
 
-| 视图 | 来源 | 内容 |
+| 分段 | 来源 | 内容 |
 |---|---|---|
-| 计划 | `EXPLAIN (FORMAT JSON)` | 树 + 估算；节点最多两行 |
-| 剖析 | profiling 文件（§5.4 第 5-7 条） | 同一棵树，行尾换成 `999 行 · 1.49 ms · ×5`；详情多「本算子」实测项 |
-| 优化后 SQL | `EXPLAIN (SQL)`（§5.4 第 2 条） | 只读文本，顶部一行说明「内部名，不可执行，仅解释优化器怎么改写」 |
+| 计划 | `physical_plan`（`explain_output='all'` 一次取回） | 物理树 + 估算；节点最多两行 |
+| 优化后 | `logical_opt` / `logical_plan` + `EXPLAIN (SQL)`（§5.7） | 二级开关 `树 优化后 ⇄ 树 优化前`，右上 `树 \\| SQL`；键是 `Expressions` |
+| 剖析 | profiling 文件（§5.4 第 5-7 条，固定 `format := 'json'`，§5.6 第 4 条） | 物理树 + 行尾 `999 行 · 1.49 ms · ×5`；详情多「本算子」实测项与运行期 Dynamic Filters |
 
-「剖析」与「优化后 SQL」各需单独跑一次语句（`EXPLAIN (SQL)` 不能与 `FORMAT` / `ANALYZE` 组合），
-所以它们是**按需触发**的视图，不是打开窗口就预取。没有真计划时（其余方言 / 未绑定连接）三个分段整体禁用。
+- 三分段共用同一批数据：`all` 一次拿三棵树（不额外执行）；只有「剖析」（真跑一遍）与「优化后 · SQL」
+  需要各自单独发一次语句，都是**按需触发**，不是打开窗口就预取。
+- 「剖析」只认物理层：用户停在「优化后」时开「实际执行」，视图**切回计划/剖析**并把层锁到物理，
+  不把实测数硬贴到逻辑树上（层不同，节点对不上）。
+- 没有真计划时（其余方言 / 未绑定连接）三个分段整体禁用。
 
 开关打开「实际执行」后，状态行换成剖析文件的全局数（总耗时、扫描行、中间行、峰值内存、spill、
 优化器 pass 数与总耗时、解析 / 规划三段耗时）—— 数字全部来自剖析文件，不补、不估。
@@ -291,11 +382,16 @@ sqlglot 这份是按 AST 推的文本级算子图，不读统计信息、不做�
 
 - 树节点**最多两行**：算子名 + `rows≈N`；第二行只在有摘要时出现（如 `SourceScanFacts::summary()` 的
   「整句下推 · 源端执行」）。遵循血缘画板「字段行最多两行」的同一条节制原则。
-  纯 cast 的投影按 §5.3 第 9 条压成**一行**且压暗（算子名显示「类型适配」），点开详情仍是全量。
-- 「实」档时行尾由 `≈200` 换成 `999 行 · 1.49 ms · ×5`（实际输出行、该算子耗时、与估算的比值，
+  纯 cast 的投影按 §5.3 第 9 条压成**一行**且压暗（算子名显示「类型适配」），物理层认 `Projections`、
+  逻辑层认 `Expressions`（§5.5 第 3 条），点开详情仍是全量。
+- 「实」档时行尾由 `≈200` 换成 `999 行 · 1.49 ms · ×5`（实际输出行、该算子累计耗时、与估算的基数比，
   来自 `intermediate_rows` / `timing` / 节点估算，§5.3 第 11、15 条）；右侧详情加「实际输出 / 算子耗时 /
-  扫描行 / 估算偏差」四项；状态行换成 `analyzed_plan` 的全局数（总耗时、扫描行、中间行、峰值内存、
-  spill、优化器规则数与耗时）。
+  扫描行 / 估算偏差 / 运行期 Dynamic Filters / 扫描文件数」；状态行换成剖析文件的全局数（总耗时、扫描行、
+  中间行、峰值内存、spill、优化器 pass 数与耗时）。
+  **时间不求和、不算占比**：`timing` 是累计挂钟时间，并行下各节点相加会大于总耗时（§5.6 第 1 条），
+  总耗时只认 `query.total_time`；「×5」是行数比，不与时间同列。
+- 扫描节点的 `Dynamic Filters`（如 `optional: a IN PRF(id)`）**不进第二行摘要**（那是运行期才有的东西），
+  只进详情并标「运行期下推」；多文件扫描的树里写「N 个文件」，详情逐行列全（§5.6 第 2、3 条）。
 - 拿到 `{"result":"error"}`（§5.3 第 14 条）时，画布只显示一行错误横幅 + 原文，**不渲染树**、不显示「0 个算子」。
 - 右侧详情是 `extra_info` 的**全量**键值表 —— 这是把解析器榨干后的落点，不做裁剪。
   多值字段（`Projections` 是数组）按 `k: v1, v2` 展开，不显示 `[object Object]`/`a,b` 的真相丢失。
@@ -306,12 +402,12 @@ sqlglot 这份是按 AST 推的文本级算子图，不读统计信息、不做�
 
 | 刀 | 内容 | 验收 |
 |---|---|---|
-| **E-1** | 中性模型搬进 `rds-sql::explain`；engine 的 DuckDB 解析改为产出它；窗口渲染树 + 详情 + 状态行（估档） | `REAL_IN_MEMORY_PLAN`（`duckdb/explain.rs` 已有真机样本）解析后节点数 / 深度 / `Projections` 与样本一致 |
-| **E-2** | 「实」档：`PlanNode` 补 `ActualFacts`（`type` / `timing` / `intermediate_*` / 扫描三项）；剖析文件通道（唯一文件名 → 读 → 删 → `finally` `disable_profiling`）；`tracked_metrics` 收窄；全局块 DTO（`query` / `system` / `optimizer` / `parser` / `planner` / `physical_planner` / `io` / `storage`） | 跑一条只读查询后行尾出实测数；关掉后同连接再跑普通 SQL 不受影响、无残留文件；写语句禁用实档 |
+| **E-1** | 中性模型搬进 `rds-sql::explain`；engine 的 DuckDB 解析改为产出它；`explain_output='all'` 一次取三层、按 `explain_key` 分派到 `layers`（§5.5）；窗口渲染物理树 + 详情 + 状态行（估档）；选中/折叠态按层各存一份 | `REAL_IN_MEMORY_PLAN`（`duckdb/explain.rs` 已有真机样本）解析后节点数 / 深度 / `Projections` 与样本一致；同一条查询三棵树节点数与 `three-plans.json` 对齐（4 / 5 / 4，§5.5 第 2 条）；`RESET explain_output` 无残留 |
+| **E-2** | 「实」档：`PlanNode` 补 `ActualFacts`（`type` / `timing` / `intermediate_*` / 扫描三项 / `Dynamic Filters` / 文件数）；剖析文件通道（固定 `format:='json'`、唯一文件名 → 读 → 删 → `finally` `disable_profiling`）；`tracked_metrics` 收窄；全局块 DTO（`query` / `system` / `optimizer` / `parser` / `planner` / `physical_planner` / `io` / `storage`） | 跑一条只读查询后行尾出实测数且**总耗时不等于各节点之和**（按 §5.6 第 1 条断言不求和）；关掉后同连接再跑普通 SQL 不受影响、无残留文件；写语句禁用实档 |
 | **E-3** | 指标目录：进程内缓存 `duckdb_available_metrics()`；详情「全局」组按命名空间渲染，名称 / 类型 / 单位取自目录 | 95 项全部可见；目录取不到时降级为「只显示有值的键」并明示，不静默 |
-| **E-4** | `EXPLAIN (SQL)` 视图（只读、可复制、不执行，带「内部名」说明） | 内容与 §5.4 第 2 条同形；点击不触发任何执行 |
+| **E-4** | 「优化后」视图：树（`logical_opt` ⇄ `logical_plan` 二级开关）+ `EXPLAIN (SQL)` 文本（`树 \| SQL` 切换，只读、可复制、不执行，带「内部名」说明） | 树与 `three-plans.json` 的 `logical_opt` / `logical_plan` 一致；SQL 文本触发才发语句；点击不触发任何执行 |
 
-依赖：E-1 是地基；E-2 依赖 E-1 的 DTO；E-3 只读目录，可与 E-2 并行；E-4 完全独立。
+依赖：E-1 是地基（含三层模型）；E-2 依赖 E-1 的 DTO；E-3 只读目录，可与 E-2 并行；E-4 只依赖 E-1 的层模型，独立可并行。
 
 **原 E-2 / E-3 / E-5 / E-6（PG `FORMAT JSON`、MySQL 表格语义化、MSSQL `SHOWPLAN_XML` 会话开关、
 Oracle 两步）本版不做**，通道设计留在 §5.1，接着做时不必重新设计。
@@ -327,12 +423,17 @@ Oracle 两步）本版不做**，通道设计留在 §5.1，接着做时不必�
 - **不做代价模型 / 索引建议**：DuckDB 的 JSON 计划里 `estimated_cost` 恒为 `None`（`duckdb/explain.rs:88`
   注释），拿不到成本就没有可比的数；索引建议需要统计信息 + 负载，是 advisor，不是 viewer。
 - **不用 sqlglot `planner` 补全源库计划**：两份来源不同的计划拼在一起，用户无法分辨哪一条是数据库说的。
+- **不接 `FORMAT web` / `query_graph`**：前者仅 CLI 且安全模式禁用，后者要外部 Python + 生成 HTML，
+  都是"离开本窗去别处看图"，与原地渲染 + 节点联动冲突（§5.6 第 8 条）。
+- **不做跨层节点配对 / 计划 diff 视图**：三棵树形状不同（4 / 5 / 4 节点），按算子名强行对齐会造出假的对应关系（§5.5）。
+- **不显示"耗时占比"**：`timing` 是累计挂钟时间，并行下占比可 >100%（§5.6 第 1 条）。
+- **不用 `profiling_mode` / `enable_profile` 别名**：前者 2.0 已弃用且无效果，后者实测不可用（§5.6 第 5、7 条）。
 
 ## 9 已定 / 待点头
 
 已定（用户 2026-12-05 口径，不再讨论）：
 
-- **DuckDB 全量**：计划树 + 剖析 + 优化后 SQL + 指标目录（§5.4）。
+- **DuckDB 全量**：三层计划（物理 / 优化后 / 优化前）+ 剖析 + 优化后 SQL + 指标目录（§5.4–§5.7）。
 - **其余方言静态计划**，横幅写「本版只接了 DuckDB 的取计划通道」，不写"该库不支持"。
 - **「实」档 = 剖析文件**，不是 `EXPLAIN ANALYZE`；一个 `PlanNode` + `Option<ActualFacts>`，不设两套 DTO。
 - 一扇窗，来源推导（真实 / 静态），**不提供档位切换**。
@@ -342,9 +443,10 @@ Oracle 两步）本版不做**，通道设计留在 §5.1，接着做时不必�
 待点头：
 
 1. 纯 cast 投影压成一行「类型适配」（§5.3 第 9 条）——接受吗？这条会改变用户看到的层数（4 层显示成 3 行）。
-2. `EXPLAIN (SQL)` 的位置：左栏第三个分段（本文采用），还是塞进详情折叠区？
+2. `EXPLAIN (SQL)` 的位置：**并进「优化后」当 `树 | SQL` 切换**（本版采用，§5.7），还是单独一段？
 3. 实档每次跑用唯一文件名、读完即删（§5.4 第 11 条）——会多一次临时文件 IO，接受吗？
 4. 详情「全局」组：95 项按命名空间全量展开，还是默认只显非零值、其余折叠？
+5. 「优化前」计划放二级开关（本版采用），还是干脆不暴露？它只对调优化器的人有用，多一层切换按钮。
 
 ## 10 与其它能力的关系
 

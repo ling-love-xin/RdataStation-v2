@@ -86,6 +86,13 @@ button{cursor:pointer}
 .viewbar button:disabled{color:#404a54;cursor:not-allowed}
 .viewbar button em{font-style:normal;font-size:10px;color:var(--dim);margin-left:5px}
 .sqlview{padding:10px 12px;overflow:auto}
+/* 「优化后」视图内的二级开关：树 优化后 ⇄ 树 优化前，右侧 树 | SQL */
+.subbar{display:flex;align-items:center;gap:6px;padding:4px 8px;border-bottom:1px solid var(--line-soft);background:var(--panel);flex:none}
+.subbar .grow{flex:1}
+.subbar .seg button{padding:2px 8px;font-size:10.5px}
+.subbar .hint{font-family:var(--mono);font-size:10px;color:var(--dim);white-space:nowrap}
+.layerline{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted);margin:0 0 9px;padding:3px 7px;border:1px solid var(--line-soft);border-radius:2px;background:var(--panel2)}
+.layerline code{font-size:10px;color:var(--teal)}
 .tier{font-family:var(--mono);font-size:10px;padding:1px 6px;border-radius:2px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
 .tier.t1{color:var(--teal);border-color:var(--teal-soft);background:var(--teal-soft)}
 .tier.t2{color:var(--accent);border-color:var(--accent-soft);background:var(--accent-soft)}
@@ -292,10 +299,11 @@ button{cursor:pointer}
 
   <div class="stage-note">
     <b>计划来源是推导出来的，窗口里没有「选档位」：</b>加速档 / 联邦档只有一个来源 —— <b>DuckDB 的 EXPLAIN</b>（源库只是被 ATTACH 成外部库，连 MSSQL / Oracle 在这一档也能看到真计划）；源库档则是能加前缀的四家取真计划，MSSQL（会话开关）与 Oracle（两步）这两条通道本版还没接，所以先兜底静态计划。<br>
+    <b>一层语句给三棵树：</b><code>SET explain_output='all'</code> + 一条 <code>EXPLAIN (FORMAT JSON)</code> 会返回 <code>logical_plan</code> / <code>logical_opt</code> / <code>physical_plan</code> 三行。所以「计划」「优化后」共用一次取数，「优化后」里的 <code>树|SQL</code> 与 <code>优化后⇄优化前</code> 都只是换读法；只有「剖析」（真跑一遍）要单独发语句。<br>
     <b>连接不可选：</b>计划窗属于文档，连接是文档的属性；编辑器上是什么连接，这扇窗就是什么连接。上面的按钮只在模拟"换一份文档"。<br>
     <b>原型边界：</b>不连库、不下发 EXPLAIN、不跑 ANALYZE；所有交互只切"该显示什么"。<br>
-    <b>数据来源：</b>DuckDB 树是 <code>crates/engine/src/duckdb/explain.rs</code> 里 2026-11-27 真机样本的原样值；加速档的
-    <code>MYSQL_QUERY</code> / <code>ORACLE_ATTACHED_SCAN</code> 取自同文件用例；其余（PG 原文、MySQL 表格、SQLite QUERY PLAN）是<b>示例</b>，形状真实、数值不是。设计见 <code>docs/architecture/sql/explain-plan-design.md</code>。
+    <b>数据来源：</b>DuckDB 的物理树取自 <code>crates/engine/src/duckdb/explain.rs</code> 的 2026-11-27 真机样本；三棵树的形状与键名取自 2026-12-05 本机 2.0.1 实测（<code>three-plans.json</code>）；剖析数字取自同次剖析文件；加速档的
+    <code>MYSQL_QUERY</code> / <code>ORACLE_ATTACHED_SCAN</code> 取自同文件用例；其余（PG 原文、MySQL 表格、SQLite QUERY PLAN）是<b>示例</b>，形状真实、数值不是。设计见 <code>docs/architecture/sql/explain-plan-design.md</code> §5.5–§5.7。
   </div>
 </div>
 
@@ -348,6 +356,45 @@ const SOURCE = {
     sqlView:{
       text:"SELECT r0.column0 AS a\nFROM memory.main.t AS r0(column0, column1, column2)\nWHERE (r0.column0 > CAST(0 AS INTEGER))\nORDER BY r0.column0 ASC NULLS LAST",
       note:"`EXPLAIN (SQL)` 是 2.0 新增：把**优化后**的逻辑计划还原成 SQL。表被写成 `memory.main.t AS r0(column0, column1, column2)`、列被改名成 `column0` —— 所以它是**计划的读法**，不是可执行 SQL，也不能当改写建议。它不能与 `FORMAT` / `ANALYZE` 组合，得单跑一次。"
+    },
+    /* 三层计划：`SET explain_output='all'` + 一条 EXPLAIN 一次拿回三棵树（设计稿 §5.5）。
+       下面是同一查询的另外两层，原样来自 three-plans.json —— 注意键名是 `Expressions` 而不是 `Projections` */
+    logical:{
+      opt:{
+        key:'logical_opt', label:'优化后',
+        nodes:[{
+          op:'PROJECTION', cls:'', desc:'CAST(#0 AS INTEGER)', sub:'输出投影', rows:'200',
+          extra:{Expressions:'CAST(#0 AS INTEGER)','Estimated Cardinality':'200'}, kids:[{
+            op:'ORDER_BY', cls:'agg', desc:'a', sub:'排序键 a', rows:'200',
+            extra:{'Order By':'a','Estimated Cardinality':'200'}, kids:[{
+              op:'PROJECTION', cls:'', desc:'CAST(#0 AS SMALLINT)', sub:'类型转换', rows:'200',
+              extra:{Expressions:'CAST(#0 AS SMALLINT)','Estimated Cardinality':'200'}, kids:[{
+                op:'PROJECTION', cls:'', desc:'a', sub:'列裁剪', rows:'200',
+                extra:{Expressions:'a','Estimated Cardinality':'200'}, kids:[{
+                  op:'SEQ_SCAN', cls:'scan', desc:'memory.main.t', sub:'[a] · Filters (a > 0)', rows:'200',
+                  extra:{Table:'memory.main.t',Type:'Sequential Scan',Filters:'(a > 0)','Estimated Cardinality':'200'}, kids:[]
+                }]
+              }]
+            }]
+          }]
+        }]
+      },
+      pre:{
+        key:'logical_plan', label:'优化前',
+        nodes:[{
+          op:'ORDER_BY', cls:'agg', desc:'a', sub:'排序键 a', rows:'—',
+          extra:{'Order By':'a'}, kids:[{
+            op:'PROJECTION', cls:'', desc:'a', sub:'输出列', rows:'—',
+            extra:{Expressions:'a'}, kids:[{
+              op:'FILTER', cls:'flt', desc:'(a > CAST(0 AS INTEGER))', sub:'谓词还停在扫描之上', rows:'—',
+              extra:{Expressions:'(a > CAST(0 AS INTEGER))'}, kids:[{
+                op:'SEQ_SCAN', cls:'scan', desc:'memory.main.t', sub:'Filters 是空串', rows:'—',
+                extra:{Table:'memory.main.t',Type:'Sequential Scan',Filters:''}, kids:[]
+              }]
+            }]
+          }]
+        }]
+      }
     },
     /* 「实」档：不是 EXPLAIN ANALYZE，而是开 profiling 把这条查询真跑一遍，
        再读回 profile.json —— 节点形状与计划完全相同，只多实测字段（2026-12-05 本机实测） */
@@ -402,6 +449,7 @@ const FED = {
     src:"同源库档：加速档本来就跑在 DuckDB 上",
     note:"加速档下计划由 DuckDB 给出，与源库档是同一份引擎的计划。",
     nodes:SOURCE.duckdb.nodes,
+    logical:SOURCE.duckdb.logical,
     sqlView:SOURCE.duckdb.sqlView,
     profile:SOURCE.duckdb.profile
   },
@@ -529,12 +577,31 @@ function connOf(id){ return CONNS.find(c => c.id === id) || CONNS[0]; }
 /** 本版只接了 DuckDB 一条取计划通道；其余方言一律静态计划（口径见设计稿 §5/§7） */
 const SUPPORTS_EXPLAIN = {duckdb:true, pg:false, mysql:false, sqlite:false, mssql:false, oracle:false, none:false};
 
-/* 左栏三个视图：计划 / 剖析 / 优化后 SQL —— 后两个要真跑过才可用 */
+/* 左栏三个分段：计划（物理）/ 优化后（树 或 SQL）/ 剖析 —— 后两个要真跑过才可用 */
 const VIEWS = [
   {id:'plan', label:'计划'},
-  {id:'profile', label:'剖析'},
-  {id:'sql', label:'优化后 SQL'}
+  {id:'opt', label:'优化后'},
+  {id:'profile', label:'剖析'}
 ];
+
+/* 三层计划：phys 是物理层；opt / pre 是逻辑层（键名是 Expressions 不是 Projections） */
+const LAYERS = {
+  phys:{label:'物理计划', key:'physical_plan'},
+  opt:{label:'优化后', key:'logical_opt'},
+  pre:{label:'优化前', key:'logical_plan'}
+};
+
+/** 当前视图在看哪一层：剖析只认物理层（实测 analyzed_plan 就是物理树，§5.5 第 4 条） */
+function layerOf(st){
+  return st.view === 'opt' ? (st.optLayer === 'pre' ? 'pre' : 'opt') : 'phys';
+}
+
+function nodesOf(plan, layer){
+  if (!plan) return [];
+  if (layer === 'phys') return plan.nodes || [];
+  const l = plan.logical && plan.logical[layer];
+  return (l && l.nodes) || [];
+}
 
 /** 计划来源：real | static —— **推导出来的**，窗口里没有"选档位"这回事 */
 function sourceOf(st){
@@ -574,11 +641,14 @@ function depthOf(nodes){
    渲染
    ══════════════════════════════════════════════════════════ */
 
-/* 只做类型适配的投影：Projections 全是 CAST(#n AS T) / #n —— 实测一个简单查询就有两层 */
+/* 只做类型适配的投影：全是 CAST(#n AS T) / #n —— 实测一个简单查询就有两层。
+   物理层键是 `Projections`，两个逻辑层键是 `Expressions`（§5.5 第 3 条）—— 两个都要认 */
 const PURE_CAST = /^(CAST\(#\d+ AS [A-Z0-9_()]+\)|#\d+)$/;
 function isPassThrough(n){
   if (n.op !== 'PROJECTION') return false;
-  const p = n.extra && n.extra.Projections;
+  const p = (n.extra && n.extra.Projections !== undefined)
+    ? n.extra.Projections
+    : (n.extra && n.extra.Expressions);
   if (p === undefined) return false;
   const list = Array.isArray(p) ? p : String(p).split(',').map(s => s.trim());
   return list.length > 0 && list.every(x => PURE_CAST.test(String(x).trim()));
@@ -684,26 +754,31 @@ function globalBlock(p){
       本次文件里只有真正跑过的 ${p.optimizer.count} 条优化器指标 —— 不按目录补零，补零等于声称它跑过、且耗时 0。</p>`;
 }
 
-function renderSide(plan, st){
+function renderSide(plan, st, vs){
   if (plan.kind === 'tree'){
-    const n = findNode(plan.nodes, st.sel) || plan.nodes[0];
+    const layer = vs.layer;
+    const nodes = nodesOf(plan, layer);
+    const n = findNode(nodes, vs.sel) || nodes[0];
     if (!n) return '';
     const extraKeys = Object.keys(n.extra || {});
     const pass = isPassThrough(n);
-    const prof = st.view === 'profile' && n.actual;
+    const prof = st.view === 'profile' && layer === 'phys' && n.actual;
     const act = prof
       ? `<dt>实际输出</dt><dd>${n.actual.rows} 行</dd>
-         <dt>算子耗时</dt><dd>${fmtMs(n.actual.ms)}</dd>
+         <dt>算子耗时</dt><dd>${fmtMs(n.actual.ms)} <span style="color:var(--dim)">累计挂钟</span></dd>
          <dt>中间数据</dt><dd>${n.actual.bytes} B</dd>
          <dt>算子类型</dt><dd>${esc(n.actual.type)} <span style="color:var(--dim)">（剖析里的 type ≠ name）</span></dd>
          ${n.actual.scanned ? `<dt>扫描行</dt><dd>${n.actual.scanned}</dd>` : ''}
          ${n.actual.rg ? `<dt>Row group</dt><dd>${n.actual.rg} / ${n.actual.rgTotal} 被扫</dd>` : ''}
+         ${n.actual.dyn ? `<dt>运行期下推</dt><dd>${esc(n.actual.dyn)} <span style="color:var(--dim)">（Dynamic Filters，执行时才出现）</span></dd>` : ''}
          <dt>估算偏差</dt><dd>${n.rows && n.rows !== '—' ? `估 ${esc(n.rows)} → 实 ${n.actual.rows}（×${(n.actual.rows / Number(n.rows)).toFixed(1)}）` : '无估算'}</dd>`
       : `<dt>预估行数</dt><dd>${
             n.rows && n.rows !== '—' ? esc(n.rows) : '<span style="color:var(--dim)">该节点没给（如 UNION / DUMMY_SCAN）</span>'
           }</dd>`;
     return `<div class="side-h"><h3>节点详情</h3><span class="op">${esc(n.op)}</span></div>
       <div class="side-b">
+        <div class="layerline">${LAYERS[layer].label}<span>·</span><code>${LAYERS[layer].key}</code>
+          ${layer !== 'phys' ? '<span>·</span><span>键名 <code>Expressions</code></span>' : ''}</div>
         ${pass ? `<div class="banner info" style="margin:0 0 10px"><span class="bi">${ICON.warn}</span>
           <span><b>类型适配层</b> —— DuckDB 在扫描后插了纯 <code>CAST</code> 投影，只改类型不改数据。画布里压成一行，不是省略信息。</span></div>` : ''}
         <dl class="kv">
@@ -734,21 +809,46 @@ function renderSide(plan, st){
   return `<div class="side-h"><h3>说明</h3></div><div class="side-b"><p class="hintline">这一档没有可解析的计划。</p></div>`;
 }
 
-/** 左栏三视图切换条：剖析要真跑过才亮，优化后 SQL 只有 DuckDB 给 */
-function viewBar(plan, st){
-  return `<div class="viewbar" role="tablist" aria-label="视图">
+/** 按层各存一份选中 / 折叠态：三棵树节点数与路径都不同，跨层复用会指到别的节点（§5.5） */
+function viewState(st, layer){
+  st.selMap = st.selMap || {phys:'0', opt:'0', pre:'0'};
+  st.colMap = st.colMap || {phys:new Set(), opt:new Set(), pre:new Set()};
+  if (!st.selMap[layer]) st.selMap[layer] = '0';
+  if (!st.colMap[layer]) st.colMap[layer] = new Set();
+  return {view: st.view, layer, sel: st.selMap[layer], collapsed: st.colMap[layer]};
+}
+
+/** 左栏分段：剖析要真跑过才亮；「优化后」只有 DuckDB 给得出逻辑层 */
+function viewBar(plan, st, vs){
+  const tabs = `<div class="viewbar" role="tablist" aria-label="视图">
     ${VIEWS.map(v => {
       const on = st.view === v.id;
-      const dis = (v.id === 'profile' && !plan.profile) || (v.id === 'sql' && !plan.sqlView);
+      const dis = (v.id === 'profile' && !plan.profile) ||
+                  (v.id === 'opt' && !(plan.logical && plan.logical.opt));
       return `<button type="button" role="tab" data-xview="${v.id}" aria-selected="${on}" ${dis ? 'disabled' : ''}>${v.label}${dis && v.id === 'profile' ? '<em>需先实际执行</em>' : ''}</button>`;
     }).join('')}
   </div>`;
+  if (st.view !== 'opt') return tabs;
+  /* 二级开关：树 优化后 ⇄ 树 优化前；右侧 树 | SQL —— 同源不同形态，不拆成两个分段（§5.7） */
+  const sub = `<div class="subbar">
+    <div class="seg" role="group" aria-label="逻辑层">
+      <button type="button" data-optlayer="opt" aria-pressed="${st.optLayer !== 'pre'}">树 · 优化后</button>
+      <button type="button" data-optlayer="pre" aria-pressed="${st.optLayer === 'pre'}">树 · 优化前</button>
+    </div>
+    <span class="hint">${st.optLayer === 'pre' ? 'logical_plan · 优化器还没动手' : 'logical_opt · 过滤已下推、投影已拆'}</span>
+    <span class="grow"></span>
+    <div class="seg" role="group" aria-label="形态">
+      <button type="button" data-optmode="tree" aria-pressed="${st.optMode !== 'sql'}">树</button>
+      <button type="button" data-optmode="sql" aria-pressed="${st.optMode === 'sql'}" ${plan.sqlView ? '' : 'disabled'}>SQL</button>
+    </div>
+  </div>`;
+  return tabs + sub;
 }
 
-function renderMain(plan, st){
+function renderMain(plan, st, vs){
   if (plan.kind === 'tree'){
-    const bar = viewBar(plan, st);
-    if (st.view === 'sql' && plan.sqlView){
+    const bar = viewBar(plan, st, vs);
+    if (st.view === 'opt' && st.optMode === 'sql' && plan.sqlView){
       return `<div class="pane tree-pane">${bar}
         <div class="sqlview">
           <div class="banner info" style="margin:0 0 10px"><span class="bi">${ICON.warn}</span>
@@ -758,8 +858,13 @@ function renderMain(plan, st){
         </div>
       </div>`;
     }
-    return `<div class="pane tree-pane">${bar}${renderTree(plan.nodes, st)}
-      ${plan.note ? `<div class="note">${marked(plan.note)}</div>` : ''}</div>`;
+    const layerNote = st.view === 'opt'
+      ? (st.optLayer === 'pre'
+          ? '优化**前**的逻辑计划：谓词还是独立 `FILTER` 节点，扫描节点的 `Filters` 是空串。它回答的是"优化器接手时查询长什么样"。'
+          : '优化**后**的逻辑计划：过滤下推进扫描、投影被拆成两层，比物理层还多一层纯投影。键名是 `Expressions`（不是物理层的 `Projections`）。')
+      : plan.note;
+    return `<div class="pane tree-pane">${bar}${renderTree(nodesOf(plan, layerOf(st)), vs)}
+      ${layerNote ? `<div class="note">${marked(layerNote)}</div>` : ''}</div>`;
   }
 
   if (plan.kind === 'steps'){
@@ -809,17 +914,21 @@ function marked(s){
     .replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
-function statusOf(plan, st){
+function statusOf(plan, st, vs){
   const src = sourceOf(st);
   const chan = src === 'static'
     ? (st.channel === 'fed' ? '加速档 · 但引擎没给计划' : '源库 · 但本版没接这家通道')
     : (st.channel === 'fed' ? '加速档 · 计划来自 DuckDB' : '源库');
   const mode = src === 'static' ? '静态计划' : '真实计划';
-  /* 只有真读过剖析文件才敢说「实」；视图本身也要标出来，否则三个视图长一样 */
-  const viewName = st.view === 'profile' ? '剖析' : st.view === 'sql' ? '优化后 SQL' : '计划';
+  /* 只有真读过剖析文件才敢说「实」；视图与层都要标出来，否则几个视图长一样 */
+  const layer = vs.layer;
+  const viewName = st.view === 'profile' ? '剖析'
+    : st.view === 'opt' ? (st.optMode === 'sql' ? '优化后 SQL' : `${LAYERS[layer].label}`)
+    : '计划';
   const est = (st.view === 'profile' && plan.profile) ? '实' : '估';
   if (plan.kind === 'tree'){
-    const n = countNodes(plan.nodes), d = depthOf(plan.nodes);
+    const nodes = nodesOf(plan, layer);
+    const n = countNodes(nodes), d = depthOf(nodes);
     const p = plan.profile;
     const tail = (st.view === 'profile' && p)
       ? `<span class="dot"></span><span>profile.json</span>
@@ -828,7 +937,8 @@ function statusOf(plan, st){
          <span class="dot"></span><span>峰值 ${(p.system.peak_buffer_memory / 1024).toFixed(0)} KB · spill ${p.system.total_bytes_spilled} B</span>
          <span class="dot"></span><span>优化器 ${p.optimizer.count} 项 ${p.optimizer.totalMs.toFixed(2)} ms</span>
          <span class="dot"></span><span>指标目录 ${p.catalog.total} 项</span>`
-      : `<span class="dot"></span><span>${chan}</span><span class="dot"></span><span>${mode} · ${est} · ${viewName}</span>`;
+      : `<span class="dot"></span><span>${chan}</span><span class="dot"></span><span>${mode} · ${est} · ${viewName}</span>
+         <span class="dot"></span><span>${LAYERS[layer].key}</span>`;
     return `<span class="k">${esc(plan.sent || '')}</span><span class="dot"></span><span>${n} 个算子</span><span class="dot"></span><span>最深 ${d} 层</span>${tail}`;
   }
   if (plan.kind === 'steps') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>${plan.steps.length} 步</span><span class="dot"></span><span>本地推导 · 不发 SQL</span><span class="dot"></span><span>${mode}</span>`;
@@ -846,7 +956,9 @@ let activeWin = null;
 function createWindow(init){
   const st = Object.assign({
     conn:'duckdb', channel:'source', actual:false, obj:'结果集 #3 · 执行计划',
-    sel:'0', collapsed:new Set(), row:0, step:0, view:'plan',
+    selMap:{phys:'0', opt:'0', pre:'0'}, colMap:{phys:new Set(), opt:new Set(), pre:new Set()},
+    view:'plan', optLayer:'opt', optMode:'tree',
+    row:0, step:0,
     x:36, y:36, w:1000, h:620
   }, init || {});
 
@@ -923,7 +1035,11 @@ function render(win){
 
   /* 视图不能停在没数据的那一页（切通道 / 关剖析之后） */
   if (st.view === 'profile' && !plan.profile) st.view = 'plan';
-  if (st.view === 'sql' && !plan.sqlView) st.view = 'plan';
+  if (st.view === 'opt' && !(plan.logical && plan.logical.opt)) st.view = 'plan';
+  if (st.view === 'opt' && st.optMode === 'sql' && !plan.sqlView) st.optMode = 'tree';
+
+  const layer = layerOf(st);
+  const vs = viewState(st, layer);
 
   /* 窗口标题上的对象：结果集 + 它属于哪个连接（连接不可改） */
   const obj = $('[data-obj]', el);
@@ -972,14 +1088,14 @@ function render(win){
   body.classList.toggle('solo', plan.kind === 'unknown' || plan.kind === 'none');
   const scrollMain = $('[data-main]', el).scrollTop;
   const scrollSide = $('[data-side]', el).scrollTop;
-  $('[data-main]', el).outerHTML = renderMain(plan, st).replace('class="pane tree-pane"', 'class="pane tree-pane" data-main');
+  $('[data-main]', el).outerHTML = renderMain(plan, st, vs).replace('class="pane tree-pane"', 'class="pane tree-pane" data-main');
   const side = $('[data-side]', el);
-  side.innerHTML = renderSide(plan, st);
+  side.innerHTML = renderSide(plan, st, vs);
   $('[data-main]', el).scrollTop = scrollMain;
   side.scrollTop = scrollSide;
 
   /* 状态栏 */
-  $('[data-sbar]', el).innerHTML = statusOf(plan, st);
+  $('[data-sbar]', el).innerHTML = statusOf(plan, st, vs);
   win.plan = plan;
 }
 
@@ -992,18 +1108,21 @@ function bind(win){
   el.addEventListener('pointerdown', () => { activeWin = win; syncDocBtns(); }, true);
 
   el.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-sel],[data-channel],[data-row],[data-step]');
+    const t = e.target.closest('[data-act],[data-sel],[data-channel],[data-row],[data-step],[data-xview],[data-optlayer],[data-optmode]');
     if (!t || !el.contains(t)) return;
 
-    /* 行选择 */
+    /* 行选择：写进「当前这一层」的选中 / 折叠表（三棵树路径不同，不能共用一份） */
     if (t.dataset.sel !== undefined){
+      const plan = win.plan || planOf(st);
+      const lay = layerOf(st);
+      const vs = viewState(st, lay);
       const path = t.dataset.sel;
       /* 点箭头区域是折叠，点其余是选中 */
       const onCar = e.target.closest('.car');
       if (onCar){
-        if (st.collapsed.has(path)) st.collapsed.delete(path); else st.collapsed.add(path);
+        if (vs.collapsed.has(path)) vs.collapsed.delete(path); else vs.collapsed.add(path);
       } else {
-        st.sel = path;
+        st.selMap[lay] = path;
       }
       render(win);
       return;
@@ -1011,10 +1130,25 @@ function bind(win){
     if (t.dataset.row !== undefined){ st.row = Number(t.dataset.row); render(win); return; }
     if (t.dataset.step !== undefined){ st.step = Number(t.dataset.step); render(win); return; }
 
+    /* 逻辑层切换 / 树⇄SQL：同一份数据的两种读法，不重新发语句 */
+    if (t.dataset.optlayer){
+      st.optLayer = t.dataset.optlayer;
+      render(win);
+      return;
+    }
+    if (t.dataset.optmode){
+      if (t.disabled) return;
+      st.optMode = t.dataset.optmode;
+      render(win);
+      return;
+    }
+
     if (t.dataset.channel){
       if (t.disabled) return;
       st.channel = t.dataset.channel;
-      st.sel = '0'; st.row = 0; st.step = 0;
+      st.selMap = {phys:'0', opt:'0', pre:'0'};
+      st.colMap = {phys:new Set(), opt:new Set(), pre:new Set()};
+      st.row = 0; st.step = 0;
       render(win);
       return;
     }
@@ -1022,12 +1156,13 @@ function bind(win){
     switch (t.dataset.act){
       case 'copy': {
         const plan = win.plan || planOf(st);
-        const text = st.view === 'sql' && plan.sqlView ? plan.sqlView.text
-          : plan.kind === 'tree' ? treeText(plan.nodes, 0)
+        const lay = layerOf(st);
+        const text = (st.view === 'opt' && st.optMode === 'sql' && plan.sqlView) ? plan.sqlView.text
+          : plan.kind === 'tree' ? treeText(nodesOf(plan, lay), 0)
           : plan.kind === 'steps' ? plan.steps.map((s, i) => `${i + 1}. ${s.op} ${s.tx}`).join('\n')
           : (plan.sent || '');
         copyText(text);
-        toast('已复制计划原文');
+        toast(`已复制${plan.kind === 'tree' ? LAYERS[lay].label : '计划'}原文`);
         break;
       }
       case 'result':
@@ -1060,8 +1195,8 @@ function bind(win){
       return;
     }
     st.actual = e.target.checked;
-    /* 开剖析就切到剖析视图；关掉回计划视图（视图不能停在没数据的那一页） */
-    st.view = st.actual ? 'profile' : 'plan';
+    /* 开剖析就切到剖析（剖析只认物理层）；关掉时若正停在剖析则回计划，停在别的分段就不动 */
+    st.view = st.actual ? 'profile' : (st.view === 'profile' ? 'plan' : st.view);
     render(win);
     toast(st.actual ? '剖析：这条查询被真跑了一遍，指标写进临时 json' : '回到「估」：只读计划，不执行');
   });
@@ -1173,7 +1308,9 @@ docBtns.addEventListener('click', e => {
   const st = activeWin.st;
   st.conn = b.dataset.doc;
   st.actual = false;
-  st.sel = '0'; st.row = 0; st.step = 0;
+  st.selMap = {phys:'0', opt:'0', pre:'0'};
+  st.colMap = {phys:new Set(), opt:new Set(), pre:new Set()};
+  st.row = 0; st.step = 0;
   render(activeWin);
   syncDocBtns();
   if (st.conn === 'none') toast('没绑连接：真计划拿不到，只剩静态计划');
