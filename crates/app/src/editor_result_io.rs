@@ -754,7 +754,7 @@ fn write_full_export(
     format: ExportFormat,
     index: usize,
     path: &std::path::Path,
-    options: &result_panel::export::ExportOptions,
+    options: &result_panel::export::ExportSettings,
 ) -> Result<usize, String> {
     if format.is_duckdb_backed() {
         let duckdb_format = match format {
@@ -823,7 +823,7 @@ impl EditorResultHost {
         &mut self,
         format: ExportFormat,
         all: bool,
-        options: &result_panel::export::ExportOptions,
+        options: &result_panel::export::ExportSettings,
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
@@ -928,7 +928,7 @@ impl EditorResultHost {
         &mut self,
         document: editor_model::ids::DocumentId,
         format: ExportFormat,
-        options: &result_panel::export::ExportOptions,
+        options: &result_panel::export::ExportSettings,
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) -> bool {
@@ -1014,7 +1014,7 @@ impl EditorResultHost {
         document: editor_model::ids::DocumentId,
         format: ExportFormat,
         all: bool,
-        options: &result_panel::export::ExportOptions,
+        options: &result_panel::export::ExportSettings,
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {

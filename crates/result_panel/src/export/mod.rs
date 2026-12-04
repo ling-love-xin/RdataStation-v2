@@ -60,7 +60,7 @@ pub use formats::{
     TableKeysPort, menu_items, menu_items_for,
 };
 pub use options::{
-    CsvOptions, ExportOptions, JsonOptions, ParquetCompression, ParquetOptions, ParquetVersion,
-    TextCompression, XlsxOptions,
+    CollisionPolicy, CommonOptions, CsvOptions, ExportOptions, ExportSettings, JsonOptions,
+    ParquetCompression, ParquetOptions, ParquetVersion, TextCompression, UtcAdjust, XlsxOptions,
 };
 pub use table_name::{default_file_name, default_table_name, table_from_sql};

@@ -851,7 +851,7 @@ impl EditorResultHost {
             // `editor_result_io` 文件头；都不下发给网关，也不回队列。
             ResultRequest::Export { format, all } => {
                 // 参数窗还没接：先按该格式的默认参数（CSV 逗号 + 表头，JSON 对象数组…）导出
-                let options = result_panel::export::ExportOptions::for_format(format);
+                let options = result_panel::export::ExportSettings::for_format(format);
                 self.export_result(format, all, &options, window, cx);
                 None
             }
@@ -895,6 +895,15 @@ impl EditorResultHost {
                     Box::new(settings::commands::OpenResultPanelSettings),
                     cx,
                 );
+                None
+            }
+
+            // ---------- 【P1 接线】查看完整值：右键钩子只入队，带窗口的落地在这里 ----------
+            // 钩子签名只有 `&mut App`；而选中格要同步到列浏览器高亮、值树（JSON / 图片）
+            // 要在窗口可用时重建，所以真正打开值详情页的动作落到宿主这一层
+            ResultRequest::InspectCell { row, col } => {
+                self.panel
+                    .update(cx, |panel, cx| panel.inspect_cell(row, col, window, cx));
                 None
             }
 

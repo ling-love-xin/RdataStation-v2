@@ -415,6 +415,199 @@ impl XlsxOptions {
     }
 }
 
+/// 目标已存在时的处理策略
+///
+/// `OVERWRITE_OR_IGNORE` / `OVERWRITE` / `APPEND` 三个开关语义重叠（同时开会写出
+/// 自相矛盾的语句），这里做成**互斥枚举**：一次只可能落一个参数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CollisionPolicy {
+    /// 不传参：DuckDB 默认行为（同名文件直接覆盖，写临时文件再替换）
+    #[default]
+    Default,
+    /// 写多文件时允许覆盖已存在的文件（`OVERWRITE_OR_IGNORE`）
+    OverwriteOrIgnore,
+    /// 清空目标目录内的所有现有文件（`OVERWRITE`，远程文件系统不支持）
+    OverwriteAll,
+    /// 文件名冲突时重新生成路径，绝不覆盖（`APPEND`）
+    Append,
+}
+
+impl CollisionPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "默认（覆盖同名文件）",
+            Self::OverwriteOrIgnore => "允许覆盖已有文件",
+            Self::OverwriteAll => "清空目标目录",
+            Self::Append => "追加（自动改名）",
+        }
+    }
+}
+
+/// 通用参数：`COPY … TO` 里与格式无关的那一组
+///
+/// 默认全部「不传」——交给 DuckDB 自己的默认值，保证用户不动弹窗时导出的东西与今天一致。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommonOptions {
+    /// 分区列（`PARTITION_BY`）：非空即**写目录**（Hive 布局 `col=value/`）
+    pub partition_by: Vec<String>,
+    /// 分区目录表达式（`PARTITION_PATH`）：替换默认 `col=value` 布局，需 `partition_by` 非空
+    pub partition_path: Option<String>,
+    /// 是否把分区列也写进文件（`WRITE_PARTITION_COLUMNS`）
+    pub write_partition_columns: bool,
+    /// 每个线程各写一个文件（`PER_THREAD_OUTPUT`），会**写目录**
+    pub per_thread_output: bool,
+    /// 单文件大小上限，超了就换新文件（`FILE_SIZE_BYTES`，如 `1GB`），会**写目录**
+    pub file_size_bytes: Option<String>,
+    /// 多文件命名模式（`FILENAME_PATTERN`，支持 `{i}` / `{uuid}`）
+    pub filename_pattern: Option<String>,
+    /// 已存在文件的处理策略（互斥）
+    pub collision: CollisionPolicy,
+    /// 写前排序（`ORDER_BY`，表达式列表原文，如 `id DESC, name ASC`）
+    pub order_by: Option<String>,
+    /// 是否保留输入顺序（`PRESERVE_ORDER`；`None` = 不传，跟随 DuckDB 配置项）
+    pub preserve_order: Option<bool>,
+    /// 先写临时文件再替换（`USE_TMP_FILE`；`None` = 不传，DuckDB 默认 auto）
+    pub use_tmp_file: Option<bool>,
+    /// 生成文件的扩展名（`FILE_EXTENSION`；`None` = 跟随目标路径）
+    pub file_extension: Option<String>,
+}
+
+/// 标识符加引号（分区列名可能带空格 / 保留字；内嵌双引号双写）
+fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+impl CommonOptions {
+    /// 这一组配置会不会写出「一个目录下的一批文件」而不是单个文件
+    ///
+    /// 路径选择器据此切「选文件 / 选目录」，两处口径必须同源，否则用户选了文件却被写成目录。
+    pub fn writes_multiple_files(&self) -> bool {
+        !self.partition_by.is_empty()
+            || self.per_thread_output
+            || self.file_size_bytes.is_some()
+            || self.filename_pattern.is_some()
+    }
+
+    pub fn copy_fragment(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        // 分区列 / 路径：只有给了列才有意义
+        if !self.partition_by.is_empty() {
+            let columns = self
+                .partition_by
+                .iter()
+                .map(|column| ident(column))
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("PARTITION_BY ({columns})"));
+            if let Some(path) = &self.partition_path {
+                let path = path.trim();
+                if !path.is_empty() {
+                    parts.push(format!("PARTITION_PATH {path}"));
+                }
+            }
+            if self.write_partition_columns {
+                parts.push("WRITE_PARTITION_COLUMNS true".to_string());
+            }
+        }
+        if self.per_thread_output {
+            parts.push("PER_THREAD_OUTPUT true".to_string());
+        }
+        if let Some(size) = &self.file_size_bytes {
+            let size = size.trim();
+            if !size.is_empty() {
+                parts.push(format!("FILE_SIZE_BYTES {}", sql_text(size)));
+            }
+        }
+        if let Some(pattern) = &self.filename_pattern {
+            let pattern = pattern.trim();
+            if !pattern.is_empty() {
+                parts.push(format!("FILENAME_PATTERN {}", sql_text(pattern)));
+            }
+        }
+        match self.collision {
+            CollisionPolicy::Default => {}
+            CollisionPolicy::OverwriteOrIgnore => {
+                parts.push("OVERWRITE_OR_IGNORE true".to_string())
+            }
+            CollisionPolicy::OverwriteAll => parts.push("OVERWRITE true".to_string()),
+            CollisionPolicy::Append => parts.push("APPEND true".to_string()),
+        }
+        if let Some(order_by) = &self.order_by {
+            let order_by = order_by.trim();
+            if !order_by.is_empty() {
+                parts.push(format!("ORDER_BY ({order_by})"));
+            }
+        }
+        if let Some(preserve) = self.preserve_order {
+            parts.push(format!("PRESERVE_ORDER {preserve}"));
+        }
+        if let Some(tmp) = self.use_tmp_file {
+            parts.push(format!("USE_TMP_FILE {tmp}"));
+        }
+        if let Some(extension) = &self.file_extension {
+            let extension = extension.trim().trim_start_matches('.');
+            if !extension.is_empty() {
+                parts.push(format!("FILE_EXTENSION {}", sql_text(extension)));
+            }
+        }
+        parts
+    }
+
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// 一次导出的完整参数：通用组 + 该格式专属组
+///
+/// 分两层是因为 `COPY` 的参数面本来就分两层：通用选项对所有格式都认，格式选项只有
+/// 对应格式认（把 CSV 的 `DELIMITER` 传给 Parquet 会被报未知参数）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportSettings {
+    pub format: ExportOptions,
+    pub common: CommonOptions,
+}
+
+impl ExportSettings {
+    /// 该格式的默认参数（弹窗初值）
+    pub fn for_format(format: ExportFormat) -> Self {
+        Self {
+            format: ExportOptions::for_format(format),
+            common: CommonOptions::default(),
+        }
+    }
+
+    /// 这一档有没有可调参数（SQL 语句类没有，弹窗不出现）
+    pub fn accepts_options(&self) -> bool {
+        self.format.accepts_options()
+    }
+
+    /// 合并后的附加选项串（不含 `FORMAT`）；顺序无关，通用在前
+    pub fn copy_fragment(&self) -> Vec<String> {
+        let mut parts = self.common.copy_fragment();
+        parts.extend(self.format.copy_fragment());
+        parts
+    }
+
+    /// 是否全是默认值（弹窗据此决定「恢复默认」要不要加重）
+    pub fn is_default(&self) -> bool {
+        self.common.is_default() && self.format.is_default()
+    }
+
+    /// 是否会产出目录（多文件）
+    ///
+    /// Parquet 的 `ROW_GROUPS_PER_FILE` 也会切文件，它住格式组里，这里一并看
+    pub fn writes_multiple_files(&self) -> bool {
+        if self.common.writes_multiple_files() {
+            return true;
+        }
+        matches!(
+            &self.format,
+            ExportOptions::Parquet(options) if options.row_groups_per_file.is_some()
+        )
+    }
+}
+
 /// 一次导出的参数集
 ///
 /// `None` = 这一档没有文件参数（SQL 语句类），调用方不必分支判断"要不要弹窗"——
@@ -474,8 +667,8 @@ impl ExportOptions {
 mod tests {
     // 安全模式：显式列举（避免与 gpui-kit 测试宏冲突）
     use super::{
-        CsvOptions, ExportOptions, JsonOptions, ParquetCompression, ParquetOptions, ParquetVersion,
-        TextCompression, UtcAdjust,
+        CollisionPolicy, CommonOptions, CsvOptions, ExportOptions, ExportSettings, JsonOptions,
+        ParquetCompression, ParquetOptions, ParquetVersion, TextCompression, UtcAdjust,
     };
     use crate::export::ExportFormat;
 
@@ -660,6 +853,72 @@ mod tests {
         assert!(fragment.contains(&"WRITE_TIMESTAMP_AS_INT96 true".to_string()));
         assert!(fragment.contains(&"TIMESTAMP_IS_ADJUSTED_TO_UTC 'FALSE'".to_string()));
         assert!(!options.is_default());
+    }
+
+    /// 通用组：默认一个参数都不传；开了多文件开关才算「写目录」
+    #[test]
+    fn common_options_split_files_only_when_asked() {
+        let mut common = CommonOptions::default();
+        assert!(!common.writes_multiple_files());
+        assert!(common.copy_fragment().is_empty(), "默认不该往语句里塞东西");
+
+        common.partition_by = vec!["year".to_string(), "month".to_string()];
+        common.partition_path = Some("'y=' || year".to_string());
+        common.write_partition_columns = true;
+        common.collision = CollisionPolicy::OverwriteOrIgnore;
+        let fragment = common.copy_fragment();
+        assert!(
+            fragment.contains(&"PARTITION_BY (\"year\", \"month\")".to_string()),
+            "分区列要加引号：{fragment:?}"
+        );
+        assert!(fragment.contains(&"PARTITION_PATH 'y=' || year".to_string()));
+        assert!(fragment.contains(&"WRITE_PARTITION_COLUMNS true".to_string()));
+        assert!(fragment.contains(&"OVERWRITE_OR_IGNORE true".to_string()));
+        assert!(common.writes_multiple_files());
+    }
+
+    /// 冲突策略互斥：一次只可能出现一个
+    #[test]
+    fn collision_policy_is_exclusive() {
+        for (policy, expected) in [
+            (CollisionPolicy::OverwriteOrIgnore, "OVERWRITE_OR_IGNORE true"),
+            (CollisionPolicy::OverwriteAll, "OVERWRITE true"),
+            (CollisionPolicy::Append, "APPEND true"),
+        ] {
+            let common = CommonOptions {
+                collision: policy,
+                ..CommonOptions::default()
+            };
+            let fragment = common.copy_fragment();
+            assert_eq!(fragment, vec![expected.to_string()], "{} 只能出一个开关", policy.label());
+        }
+        assert!(CommonOptions::default().copy_fragment().is_empty());
+    }
+
+    /// 设置 = 通用组 + 格式组；Parquet 的行组上限也算「多文件」
+    #[test]
+    fn settings_merge_common_and_format_fragments() {
+        let mut settings = ExportSettings::for_format(ExportFormat::Parquet);
+        assert!(settings.is_default());
+
+        settings.common.per_thread_output = true;
+        if let ExportOptions::Parquet(options) = &mut settings.format {
+            options.compression = ParquetCompression::Zstd;
+        }
+        let fragment = settings.copy_fragment();
+        assert!(fragment.contains(&"PER_THREAD_OUTPUT true".to_string()));
+        assert!(fragment.contains(&"COMPRESSION 'zstd'".to_string()));
+        assert!(settings.writes_multiple_files());
+        assert!(!settings.is_default());
+
+        let mut grouped = ExportSettings::for_format(ExportFormat::Parquet);
+        if let ExportOptions::Parquet(options) = &mut grouped.format {
+            options.row_groups_per_file = Some(4);
+        }
+        assert!(
+            grouped.writes_multiple_files(),
+            "ROW_GROUPS_PER_FILE 住格式组里，也要算作写目录"
+        );
     }
 
     /// SQL 语句类没有文件参数：弹窗不该出现，选项串为空
