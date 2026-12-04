@@ -1106,7 +1106,8 @@ impl Render for EditorResultHost {
 ///
 /// 三种情形分开，不合并成"结果不完整"一句：
 /// - 截断：说清**在哪一层停的**（服务端真上限 vs 客户端读到就停，代价差一个数量级）；
-/// - 还有下一段：说清**跨页稳不稳**（`Moving` 可能重复或跳过，`Stable` 是服务端游标）；
+/// - 还有下一段：说清**跨页稳不稳**（`Moving` = 续取是新语句、可能漂移；`Stable` = 这一份
+///   已经取完、根本没有下一页——K2 拔掉服务端游标后它不再表示"跨页有快照"）；
 /// - 一次取完且没截断：没有注意条（不为"有提示"编一句）。
 pub fn fetch_note(item: &result_panel::store::ResultEntry) -> Option<String> {
     use editor_model::result::{FetchConsistency, FetchLimit, FetchStop};
@@ -1137,8 +1138,10 @@ pub fn fetch_note(item: &result_panel::store::ResultEntry) -> Option<String> {
         return None;
     }
     match facts.consistency {
-        FetchConsistency::Moving => Some("跨页可能重复或跳过（续取是新语句）".to_string()),
-        FetchConsistency::Stable => Some("服务端游标 · 跨页稳定".to_string()),
+        FetchConsistency::Moving => Some("分页读取：跨页不是同一快照".to_string()),
+        // K2 之后没有服务端游标了：`Stable` 只剩一种真实含义——这一份已经取完，没有"下一页"。
+        // 原文案「服务端游标 · 跨页稳定」会让人以为跨页有快照保证，已不成立。
+        FetchConsistency::Stable => Some("单次取完 · 无跨页".to_string()),
         FetchConsistency::Unknown => None,
     }
 }

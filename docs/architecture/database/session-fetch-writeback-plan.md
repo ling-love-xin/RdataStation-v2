@@ -162,13 +162,17 @@ LIMIT 500 OFFSET 1000
 
 **外提 ORDER BY 的唯一风险与降级**：外层排序键必须是**输出列**，而用户可能按不在选择列表里的列排序（`SELECT a FROM t ORDER BY b`）——外层会报"列不存在"。这不是用户的错，续取路径检测到"窗口失败 + 外提过 ORDER BY"就回落客户端跳行（原句一字不动），与方言不认 `LIMIT/OFFSET` 时同一条路。
 
-### 3.4 深翻闸门
+### 3.4 深翻闸门（K7 已落地）
 
 SQL `OFFSET` 只把**传输**降到 O(N)，**服务端仍是 O(N²)**（每页重跑整条、再丢前 m 行；带 `ORDER BY` 时每页还要重排）。所以必须有闸门：
 
 - 已翻页数 ≥ 20（或已取行 ≥ 10,000）→ 停止自动续取，状态栏给一条可点提示；
 - 提示文案必须说清代价：「继续翻页会逐页变慢；要全量请转分析引擎」；
 - 转分析引擎 = 后台独立连接 + `fetch_all` + 灌 `tmp_q_*` 临时表（`duckdb_service.rs:225-327` 已有），之后排序/筛选/分组全在表上跑。
+
+**落地形态**（`sql_service.rs` 的 `DEEP_FETCH_GATE_ROWS = 10_000`）：判据取**已取行数**（`after_row >= 10_000`）而不是"页数"——首屏行数用户可调，页数会随首屏变化而漂。到闸门返回一条带指路的错误（「改用转分析引擎 或 把首屏设为全部获取」），不悄悄继续翻。**`fetch_all`（首屏 -1）不受约束**：那是一次取到底，不是分页。
+
+状态栏措辞同步改正（K2 之后 `Stable` 已不代表"跨页有快照"）：`Stable → "单次取完 · 无跨页"`，`Moving → "分页读取：跨页不是同一快照"`。
 
 **这不是截断**：分析引擎里是完整一份，不是前 N 行。
 
@@ -307,7 +311,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | **K5** | 大结果通路：取数中按阈值切档，切档时边取边写表（不攒内存） | `entry.rs:821-843`、`fetch_exec.rs`、`duckdb_service.rs` | 取 1,000 万行，峰值内存 < 128 MiB |
 | **K5b** | 类型元数据改为驱动直报：`ColumnMeta.db_type`（PG `pg_type.name()` 等），`column_types` 不再从 Arrow 反推；Arrow 降为可选加速 | `models.rs:44-54`、四库 `rows_to_arrow`、`source.rs:112` | 落表后 `SELECT SUM(金额)` 直接成功；`ORDER BY 日期` 与源库一致；网格显示不变 |
 | **K6** | 下线本地重排：分组页/主网格排序筛选全部改下发 SQL + offset 归零 | `lifecycle.rs:808-842`、`events.rs:1322-1340`、`grid/*` | 分组页排序后行数与源库一致；无"本地排序"残留调用 |
-| **K7** | 深翻闸门 + 状态栏口径（含"基于已取 N 行"） | `result_panel/src/grid/status.rs`、`editor_result_io.rs` | 翻到第 21 页停并给提示；状态栏显示已取/是否还有更多 |
+| **K7** ✅ | 深翻闸门（`after_row ≥ 10,000` 即停并指路）+ 状态栏口径改正（`Stable` 不再谎称跨页稳定） | `sql_service.rs`、`app/src/editor_result_view.rs` | 翻到第 21 页停并给提示；状态栏显示已取/是否还有更多 |
 | **K8** | 写回参数绑定 + 单行身份 + affected 校验 + 整批事务 | `changes.rs:343-670`、`editor_result_io.rs` | 键不唯一 → 拒绝；中途失败 → 全回滚；无键结果集无写入口 |
 | **K9** | 写回后回读刷新 | `editor_result_io.rs`、`entry.rs` | 成功写回后单元格显示库内真值；回读失败标"已过期" |
 

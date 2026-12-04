@@ -127,6 +127,15 @@ impl AuditMark {
 /// **不是**把这个数调大——达到上限是「还有更多、要你决定」，取全部是「一直取到底」。
 pub const DEFAULT_FETCH_ROWS: usize = 500;
 
+/// 深翻闸门：分页续取到这个行数就停（20 页 × 500 行）。
+///
+/// 依据是成本模型而不是感觉：窗口续取是 `SELECT … LIMIT n OFFSET <已取>`，服务端要先把
+/// 前 `<已取>` 行算出来再丢掉——第 20 页的代价是第 1 页的 20 倍，且随页数线性上涨。
+/// 超过一万行仍要看，用户真正要的是分析（排序/聚合/全量扫描），那就该走分析引擎。
+///
+/// `fetch_all`（首屏设「全部获取」/-1）不受此闸门约束：那是一次取到底，不是分页。
+pub const DEEP_FETCH_GATE_ROWS: usize = 10_000;
+
 /// 默认连接键名（无显式连接 ID 时的回退值）
 const DEFAULT_CONN_KEY: &str = "active";
 
@@ -776,6 +785,27 @@ impl SqlService {
                     applied: None,
                 });
             }
+        }
+
+        // ---- K7：深翻闸门 ----
+        // 分页续取到 10,000 行（20 页 × 500）就停：再往下每翻一页，服务端都要从头算一遍
+        // `OFFSET n`，耗时随页数线性上涨；而"要看一万行之后的明细"本质上已经是要**分析**
+        // 而不是**浏览**了。这里不替用户硬撑，如实告诉他能怎么继续。
+        // 例外：用户明说"取全部"（`fetch_all`，首屏 -1）时这不是分页，不拦。
+        if !options.fetch_all
+            && let Some(offset) = options
+                .after_row
+                .filter(|offset| *offset >= DEEP_FETCH_GATE_ROWS)
+        {
+            return Err(CoreError::database(DatabaseError::Query {
+                sql: sql.to_string(),
+                reason: format!(
+                    "已取满 {DEEP_FETCH_GATE_ROWS} 行，分页续取到此为止：\
+                     要看更后面的数据，请改用「转分析引擎」或把首屏设为「全部获取」"
+                ),
+                position: None,
+                location: None,
+            }));
         }
 
         // ---- B4：事务路由 ----
@@ -1827,6 +1857,81 @@ mod tests {
         let applied = last.applied.expect("事务内也带事实");
         assert!(!applied.truncated, "取到底了不能再报「还有更多」");
         assert_eq!(applied.exhausted, Exhausted::Yes);
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 【K7】深翻闸门：分页续取到 10,000 行就停，并告诉用户怎么继续；
+    /// 「取全部」不是分页，不受闸门约束。
+    ///
+    /// 闸门判据是**已取行数**（`after_row`），所以不用真造一万行数据。
+    #[tokio::test]
+    async fn deep_fetch_stops_at_gate_and_says_how_to_continue() {
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-deep-gate-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("深翻闸门单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, _db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        let service = SqlService::new(manager.clone());
+
+        let error = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT 1",
+                SqlExecuteOptions {
+                    record_history: false,
+                    after_row: Some(DEEP_FETCH_GATE_ROWS),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("到闸门必须停，而不是继续深翻");
+        let message = error.to_string();
+        assert!(message.contains("10000"), "文案要说清闸门行数：{message}");
+        assert!(
+            message.contains("分析引擎") || message.contains("全部获取"),
+            "只拦不教等于把用户堵死，必须给出继续的路：{message}"
+        );
+
+        // 差一行不拦：闸门是 >=，不是「差不多」
+        let just_before = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT 1",
+                SqlExecuteOptions {
+                    record_history: false,
+                    after_row: Some(DEEP_FETCH_GATE_ROWS - 1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("闸门前一页必须放行");
+        assert_eq!(just_before.result.total_rows(), 0, "`SELECT 1` 只有一行");
+
+        // 取全部走的是另一条路（`cap = None`），不该被分页闸门拦
+        let all = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT 1",
+                SqlExecuteOptions {
+                    record_history: false,
+                    fetch_all: true,
+                    after_row: Some(DEEP_FETCH_GATE_ROWS * 2),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("取全部不受深翻闸门约束");
+        assert_eq!(all.result.total_rows(), 1);
 
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(&path);

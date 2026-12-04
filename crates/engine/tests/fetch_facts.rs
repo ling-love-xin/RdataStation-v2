@@ -29,9 +29,12 @@ fn legacy_path_is_unknown_not_client_side() {
     assert_eq!(fetch_facts(None), FetchFacts::default());
 }
 
-/// 服务端游标 + 服务端上限：状态栏要能说"跨页稳定"。
+/// 服务端上限 + `Stable`：状态栏只能说「单次取完、无跨页」。
+///
+/// K2 拔掉服务端游标后 `Stable` 不再表示"跨页有快照保证"，只是"这一份取完了"；
+/// 这个映射本身（`Stable → FetchConsistency::Stable`）没变，改的只是界面措辞。
 #[test]
-fn server_cursor_maps_to_stable_and_server_side() {
+fn stable_and_server_side_maps_through() {
     let facts = fetch_facts(Some(applied(LimitImpl::ServerSide, Consistency::Stable)));
     assert_eq!(
         facts,
