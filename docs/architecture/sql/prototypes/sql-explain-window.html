@@ -86,6 +86,15 @@ button{cursor:pointer}
 .viewbar button:disabled{color:#404a54;cursor:not-allowed}
 .viewbar button em{font-style:normal;font-size:10px;color:var(--dim);margin-left:5px}
 .sqlview{padding:10px 12px;overflow:auto}
+/* 树下面：引擎原样的输出文本（不是我们画的东西） */
+.rawout{margin:10px 12px 12px;border:1px solid var(--line-soft);border-radius:2px;background:var(--panel2)}
+.rawbar{display:flex;align-items:center;gap:7px;width:100%;border:0;background:transparent;padding:5px 9px;font-size:10.5px;color:var(--muted);text-align:left;font-family:var(--sans)}
+.rawbar:hover{color:var(--fg)}
+.rawbar .k{font-family:var(--mono);color:var(--dim)}
+.rawbar .grow{flex:1}
+.rawbar .car{font-family:var(--mono);color:var(--dim);transition:transform .14s}
+.rawout.open .rawbar .car{transform:rotate(90deg)}
+.rawout pre{margin:0;padding:8px 10px 10px;border-top:1px solid var(--line-soft);font-family:var(--mono);font-size:10.5px;line-height:1.5;color:var(--fg);white-space:pre;overflow:auto;max-height:260px}
 /* 「优化后」视图内的二级开关：树 优化后 ⇄ 树 优化前，右侧 树 | SQL */
 .subbar{display:flex;align-items:center;gap:6px;padding:4px 8px;border-bottom:1px solid var(--line-soft);background:var(--panel);flex:none}
 .subbar .grow{flex:1}
@@ -396,6 +405,92 @@ const SOURCE = {
         }]
       }
     },
+    /* 引擎原样输出（不是我们画的）：2026-12-05 本机 2.0.1 实测，一条一条照抄（.rds/tmp/ddprobe2/raw-text.txt、raw-all.txt） */
+    raw:{
+      phys:`╭─ Projection ──────────────────────╮
+│ Projections: CAST(#0 AS INTEGER)  │
+│ ~200 rows                         │
+╰─────────────────┬─────────────────╯
+╭─ Order By ──────┴─────────────────╮
+│ Order By: a ASC                   │
+│ ~200 rows                         │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Projections: CAST(#0 AS SMALLINT) │
+│ ~200 rows                         │
+╰─────────────────┬─────────────────╯
+╭─ Seq Scan ──────┴─────────────────╮
+│ Table: memory.main.t              │
+│ Type: Sequential Scan             │
+│ Projections: a                    │
+│ Filters: a > 0                    │
+│ ~200 rows                         │
+╰───────────────────────────────────╯`,
+      opt:`╭─ Projection ──────────────────────╮
+│ Expressions: CAST(#0 AS INTEGER)  │
+│ ~200 rows                         │
+╰─────────────────┬─────────────────╯
+╭─ Order By ──────┴─────────────────╮
+│ Order By: a                       │
+│ ~200 rows                         │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Expressions: CAST(#0 AS SMALLINT) │
+│ ~200 rows                         │
+╰─────────────────┬─────────────────╯
+╭─ Projection ────┴─────────────────╮
+│ Expressions: a                    │
+│ ~200 rows                         │
+╰─────────────────┬─────────────────╯
+╭─ Seq Scan ──────┴─────────────────╮
+│ Filters: a > 0                    │
+│ Table: memory.main.t              │
+│ Type: Sequential Scan             │
+│ ~200 rows                         │
+╰───────────────────────────────────╯`,
+      pre:`╭─ Order By ──────────────────────────╮
+│ Order By: a                         │
+╰──────────────────┬──────────────────╯
+╭─ Projection ─────┴──────────────────╮
+│ Expressions: a                      │
+╰──────────────────┬──────────────────╯
+╭─ Filter ─────────┴──────────────────╮
+│ Expressions: a > CAST(0 AS INTEGER) │
+╰──────────────────┬──────────────────╯
+╭─ Seq Scan ───────┴──────────────────╮
+│ Table: memory.main.t                │
+│ Type: Sequential Scan               │
+╰─────────────────────────────────────╯`,
+      analyze:`╭─ Summary ───────────╮
+│ Total Time: 0.0051s │
+╰─────────────────────╯
+╭─ Execute ─────────────────────────╮
+│ 0 rows                        0µs │
+╰─────────────────┬─────────────────╯
+╭─ Explain Analyze ─────────────────╮
+│ 0 rows                        0µs │
+╰─────────────────┒┎────────────────╯
+╭─ Projection ────┚┖────────────────╮
+│ Projections: CAST(#0 AS INTEGER)  │
+│ 999 rows                      0µs │
+╰─────────────────┒┎────────────────╯
+╭─ Order By ──────┚┖────────────────╮
+│ Order By: a ASC                   │
+│ 999 rows                      0µs │
+╰─────────────────┒┎────────────────╯
+╭─ Projection ────┚┖────────────────╮
+│ Projections: CAST(#0 AS SMALLINT) │
+│ 999 rows                      0µs │
+╰─────────────────┒┎────────────────╯
+╭─ Table Scan ────┚┖────────────────╮
+│ Table: memory.main.t              │
+│ Type: Sequential Scan             │
+│ Projections: a                    │
+│ Filters: a > 0                    │
+│ Row Groups Scanned: 1 / 1         │
+│ 999 rows                      0µs │
+╰───────────────────────────────────╯`
+    },
     /* 「实」档：不是 EXPLAIN ANALYZE，而是开 profiling 把这条查询真跑一遍，
        再读回 profile.json —— 节点形状与计划完全相同，只多实测字段（2026-12-05 本机实测） */
     profile:{
@@ -450,6 +545,7 @@ const FED = {
     note:"加速档下计划由 DuckDB 给出，与源库档是同一份引擎的计划。",
     nodes:SOURCE.duckdb.nodes,
     logical:SOURCE.duckdb.logical,
+    raw:SOURCE.duckdb.raw,
     sqlView:SOURCE.duckdb.sqlView,
     profile:SOURCE.duckdb.profile
   },
@@ -845,6 +941,34 @@ function viewBar(plan, st, vs){
   return tabs + sub;
 }
 
+/** 树下面那份「原始输出」：引擎原样吐的文本，按当前视图选对应语句的输出 */
+function rawOf(plan, st, layer){
+  if (!plan.raw) return null;
+  if (st.view === 'profile')
+    return {key:'analyzed_plan', sent:'EXPLAIN ANALYZE ' + (plan.sql || ''), text: plan.raw.analyze};
+  if (st.view === 'opt')
+    return layer === 'pre'
+      ? {key:'logical_plan', sent:"SET explain_output='all'; EXPLAIN " + (plan.sql || ''), text: plan.raw.pre}
+      : {key:'logical_opt',  sent:"SET explain_output='all'; EXPLAIN " + (plan.sql || ''), text: plan.raw.opt};
+  return {key:'physical_plan', sent:'EXPLAIN ' + (plan.sql || ''), text: plan.raw.phys};
+}
+
+function rawBox(plan, st, vs){
+  const r = rawOf(plan, st, vs.layer);
+  if (!r || !r.text) return '';
+  const open = !!st.rawOpen;
+  return `<div class="rawout ${open ? 'open' : ''}">
+    <button type="button" class="rawbar" data-raw aria-expanded="${open}" title="${esc(r.sent)}">
+      <span class="car">▶</span>
+      <span>原始输出</span>
+      <span class="k">${esc(r.key)}</span>
+      <span class="grow"></span>
+      <span class="k">${open ? '收起' : '展开'} · ${r.text.split('\n').length} 行</span>
+    </button>
+    ${open ? `<pre>${esc(r.text)}</pre>` : ''}
+  </div>`;
+}
+
 function renderMain(plan, st, vs){
   if (plan.kind === 'tree'){
     const bar = viewBar(plan, st, vs);
@@ -864,7 +988,8 @@ function renderMain(plan, st, vs){
           : '优化**后**的逻辑计划：过滤下推进扫描、投影被拆成两层，比物理层还多一层纯投影。键名是 `Expressions`（不是物理层的 `Projections`）。')
       : plan.note;
     return `<div class="pane tree-pane">${bar}${renderTree(nodesOf(plan, layerOf(st)), vs)}
-      ${layerNote ? `<div class="note">${marked(layerNote)}</div>` : ''}</div>`;
+      ${layerNote ? `<div class="note">${marked(layerNote)}</div>` : ''}
+      ${rawBox(plan, st, vs)}</div>`;
   }
 
   if (plan.kind === 'steps'){
@@ -957,7 +1082,7 @@ function createWindow(init){
   const st = Object.assign({
     conn:'duckdb', channel:'source', actual:false, obj:'结果集 #3 · 执行计划',
     selMap:{phys:'0', opt:'0', pre:'0'}, colMap:{phys:new Set(), opt:new Set(), pre:new Set()},
-    view:'plan', optLayer:'opt', optMode:'tree',
+    view:'plan', optLayer:'opt', optMode:'tree', rawOpen:false,
     row:0, step:0,
     x:36, y:36, w:1000, h:620
   }, init || {});
@@ -1108,8 +1233,15 @@ function bind(win){
   el.addEventListener('pointerdown', () => { activeWin = win; syncDocBtns(); }, true);
 
   el.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-sel],[data-channel],[data-row],[data-step],[data-xview],[data-optlayer],[data-optmode]');
+    const t = e.target.closest('[data-act],[data-sel],[data-channel],[data-row],[data-step],[data-xview],[data-optlayer],[data-optmode],[data-raw]');
     if (!t || !el.contains(t)) return;
+
+    /* 底部「原始输出」展开 / 收起：看引擎原文，不参与任何计划解析 */
+    if (t.dataset.raw !== undefined){
+      st.rawOpen = !st.rawOpen;
+      render(win);
+      return;
+    }
 
     /* 行选择：写进「当前这一层」的选中 / 折叠表（三棵树路径不同，不能共用一份） */
     if (t.dataset.sel !== undefined){
