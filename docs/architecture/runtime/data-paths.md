@@ -32,8 +32,9 @@
 ├── data/                       # global.sqlite / shared.duckdb / 密钥库
 ├── logs/app.log                # 日志（保留期清理不变）
 ├── tmp/                        # DuckDB spill / 联邦临时库 / 进程 scratch
-└── extensions/                 # DuckDB 引擎扩展（内部再按内核版本分子目录，如 v2.0.1/；
-                              #   与应用插件的 plugins/ 不是一回事，见 §8.2 第 6 条）
+└── third_party/
+    └── duckdb/                 # DuckDB 引擎扩展（DuckDB 自己再按 内核版本/平台 分子目录，
+                                #   如 v2.0.1/windows_amd64/；与应用插件的 plugins/ 不是一回事，见 §8.2 第 6 条）
 ```
 
 派生规则（`crates/paths`，唯一解析点）：
@@ -44,7 +45,7 @@ paths::config_dir()      // home/config
 paths::data_dir()        // home/data
 paths::log_dir()         // home/logs
 paths::temp_dir()        // home/tmp
-paths::extensions_dir()  // home/extensions
+paths::extensions_dir()  // home/third_party/duckdb（版本层由 DuckDB 追加，我们不拼）
 paths::assets_dir()      // 随包只读资源（主题 / 图标）——**不**在 home 下，见 §3.1
 ```
 
@@ -253,11 +254,14 @@ manifest、permission 四个子系统；驱动侧还有 `engine/src/driver/wasm/
    子进程靠「宿主持有 stdin 管道、见 EOF 即退」自收场，无需杀进程组。
    已落地：`crates/plugin/src/sidecar/process.rs`。
 5. 卸载插件 = 删除 `plugins/<id>`；`plugin-data/<id>` 是否保留由 manifest 声明（默认保留）。
-6. **引擎扩展（DuckDB 扩展）与应用插件分开**：`extensions/` 是 **DuckDB 自己的**扩展目录
-   （`extension_directory`，内部再按内核版本分 `v<版本>/`，可离线预置），与应用插件的
+6. **引擎扩展（DuckDB 扩展）与应用插件分开**：`third_party/duckdb/` 是 **DuckDB 自己的**扩展目录
+   （`extension_directory`，DuckDB 自己在下面再分 `v<版本>/<平台>/`，可离线预置），与应用插件的
    `plugins/` 不同层；**心智统一（都是“全局装、项目引用”）、物理不混**，
    详见 `../plugin/plugin-architecture.md` §7 与 §7.1。已接线：所有长期存活的 DuckDB 连接
-   统一过 `duckdb/manager.rs::configure_connection`（扩展目录 + 内存闸 + 溢写口 + 关掉静默联网）。
+   统一过 `store/src/duckdb_config.rs::configure_connection`（`home_directory` 兜底 + 扩展目录 +
+   内存闸 + 溢写口 + 关掉静默联网）。
+   归在 `third_party/` 的理由：这些是**按内核版本可下载重建的第三方二进制**，不是用户数据，
+   允许整目录删除/预置；`data/` 里才放用户资产。
 
 ### 8.3 插件文档
 
