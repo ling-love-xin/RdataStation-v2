@@ -98,6 +98,31 @@ button{cursor:pointer}
 .btn.primary:hover{color:#f08a63}
 .tbar .grow{flex:1}
 
+/* 连接（只读，来自文档） */
+.connchip{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;color:var(--muted);
+  border:1px solid var(--line-soft);background:#0f1418;border-radius:2px;padding:1px 7px;max-width:230px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.connchip .led{width:6px;height:6px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 3px var(--teal-soft);flex:none}
+.connchip.none{color:var(--dim)}
+.connchip.none .led{background:#4a545e;box-shadow:none}
+
+/* 页面级：原型演示用的"换文档" */
+.docs{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 10px;margin:0 0 8px;border:1px dashed #2a333c;border-radius:2px;background:rgba(18,22,26,.6)}
+.docs-lbl{font-size:10.5px;color:var(--dim)}
+.docs-btns{display:flex;gap:4px;flex-wrap:wrap}
+.docs-btns button{border:1px solid var(--line);background:var(--panel2);color:var(--muted);border-radius:2px;padding:2px 8px;font-size:10.5px}
+.docs-btns button:hover{color:var(--fg);border-color:#2e3740}
+.docs-btns button[aria-pressed="true"]{color:var(--accent);border-color:var(--accent-soft);background:var(--accent-soft)}
+
+/* 静态档顶部的"为什么没有真计划" */
+.banner{display:flex;gap:9px;margin:2px 6px 10px;padding:8px 10px;border:1px solid var(--line);border-left:2px solid var(--amber);
+  background:rgba(207,162,75,.06);border-radius:2px;font-size:11px;color:var(--muted);line-height:1.75}
+.banner .bi{flex:none;width:13px;height:13px;color:var(--amber);margin-top:2px}
+.banner b{color:var(--fg);font-weight:600}
+.banner code{font-family:var(--mono);font-size:10.5px;color:var(--fg);background:#0f1418;padding:0 4px;border-radius:2px}
+.banner.info{border-left-color:var(--dim);background:rgba(120,130,140,.05)}
+.banner.info .bi{color:var(--muted)}
+
 /* 主体 */
 .body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 306px}
 .body.solo{grid-template-columns:minmax(0,1fr)}
@@ -239,13 +264,20 @@ button{cursor:pointer}
     <div class="ttl">SQL 执行计划 · 交互原型</div>
     <div class="tag">示例数据 · 未连真实库</div>
     <div class="grow"></div>
-    <div class="hint">拖动标题栏移动 · 右下角缩放 · 工具栏「再开一扇」验证多实例</div>
+    <div class="hint">拖动标题栏移动 · 右下角缩放 · 「再开一扇」验证多实例 · 上方按钮换文档</div>
     <button class="reopen" type="button" id="reopen" hidden>重新打开窗口</button>
   </header>
+
+  <div class="docs" id="docs">
+    <span class="docs-lbl">原型演示 · 给当前窗口换一份文档（连接是文档的属性，窗口里选不了）</span>
+    <div class="docs-btns" id="docBtns"></div>
+  </div>
 
   <div class="deck" id="deck"></div>
 
   <div class="stage-note">
+    <b>计划来源是推导出来的，窗口里没有「选档位」：</b>加速档 → 引擎给真计划；源库档 → 驱动能加前缀就取真计划（DuckDB / PG / MySQL / SQLite），加不了就只有<b>静态计划</b>（SQL Server 的会话开关、Oracle 的两步）。<br>
+    <b>连接不可选：</b>计划窗属于文档，连接是文档的属性；编辑器上是什么连接，这扇窗就是什么连接。上面的按钮只在模拟"换一份文档"。<br>
     <b>原型边界：</b>不连库、不下发 EXPLAIN、不跑 ANALYZE；所有交互只切"该显示什么"。<br>
     <b>数据来源：</b>DuckDB 树是 <code>crates/engine/src/duckdb/explain.rs</code> 里 2026-11-27 真机样本的原样值；加速档的
     <code>MYSQL_QUERY</code> / <code>ORACLE_ATTACHED_SCAN</code> 取自同文件用例；其余（PG 原文、MySQL 表格、SQLite QUERY PLAN）是<b>示例</b>，形状真实、数值不是。设计见 <code>docs/architecture/sql/explain-plan-design.md</code>。
@@ -326,33 +358,20 @@ const SOURCE = {
       {op:'SCAN', cls:'scan', desc:'t', sub:'SCAN t', rows:'—', extra:{id:'2', parent:'0', detail:'SCAN t'}, kids:[]},
       {op:'TEMP B-TREE', cls:'agg', desc:'FOR ORDER BY', sub:'USE TEMP B-TREE FOR ORDER BY', rows:'—', extra:{id:'8', parent:'0', detail:'USE TEMP B-TREE FOR ORDER BY'}, kids:[]}
     ]
-  },
-
-  mssql:{
-    kind:'refuse', tier:'不接', tierCls:'no',
-    sql:SQL_SMALL,
-    sent:"（不下发）",
-    title:"SQL Server 的计划不是加个前缀能取到的",
-    why:"`SET SHOWPLAN_ALL ON` / `SET SHOWPLAN_XML ON` 是**会话级开关**：打开之后每条语句返回的是计划而不是结果，必须再关掉。这不是一条 SQL 能表达的状态机。",
-    list:[
-      "本轮继续明确拒绝，不硬拼一条跑不通的语句。",
-      "要接的话得先定：开关归属是连接级（影响同一连接上的其它标签页）还是一次性会话（临开临关）。",
-      "XML 形态（`SHOWPLAN_XML`）是可解析的，但它和 SQL 执行结果抢同一个返回位，设计得单独做。"
-    ]
-  },
-
-  oracle:{
-    kind:'refuse', tier:'不接', tierCls:'no',
-    sql:SQL_SMALL,
-    sent:"（不下发）",
-    title:"Oracle 要两步，不是一条语句",
-    why:"`EXPLAIN PLAN FOR <stmt>` 把计划写进 `PLAN_TABLE`，再 `SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY)` 读出来。第二步的列形态随版本与 format 参数变化。",
-    list:[
-      "两步之间还要处理 `STATEMENT_ID`（同一会话里多份计划不能互相覆盖）。",
-      "本轮继续拒绝；加速档下可以从 DuckDB 侧看到 `ORACLE_ATTACHED_SCAN`（切到「加速」看）。",
-      "这不是缺陷，是把「做不到」说清楚——比给出一个假计划强。"
-    ]
   }
+};
+
+/* 驱动不解释查询：没有真计划，只有静态计划 —— 但"为什么没有"必须写在脸上 */
+const MISSING = {
+  none:{info:true,
+    text:"这份文档还没绑定连接",
+    detail:"真实计划只能由数据库给。下面这份是 sqlglot 按 AST 推的**静态计划**，不是数据库计划。绑定连接后重开这扇窗，就会落到真实计划。"},
+  mssql:{info:false,
+    text:"SQL Server 取计划不是加前缀",
+    detail:"`SET SHOWPLAN_ALL ON` / `SET SHOWPLAN_XML ON` 是**会话级开关**：打开后每条语句返回计划而不是结果，必须再关掉，属连接级状态机，一条 SQL 表达不了。所以源库档没有真计划。"},
+  oracle:{info:false,
+    text:"Oracle 要两步，不是一条语句",
+    detail:"`EXPLAIN PLAN FOR` 先写进 `PLAN_TABLE`，再 `DBMS_XPLAN.DISPLAY` 读出来，中间还要处理 `STATEMENT_ID`。所以源库档没有真计划。"}
 };
 
 /* 加速档：计划来自 DuckDB（不是你绑定的那个库说的） */
@@ -447,7 +466,7 @@ const STATIC = {
     {op:'FILTER', tx:'a > 0', em:'过滤'},
     {op:'SCAN', tx:'t', em:'表扫描'}
   ],
-  note:"**这不是数据库计划。** sqlglot 只按 AST 推运算符，不读统计信息、不选索引。它对文档里那条两 CTE 的大 SQL 只给 5 步（Scan, Scan, Join, Filter, Project）——粒度粗到不能当计划主视图，只在没连接链库时兜底。"
+  note:"**这不是数据库计划。** sqlglot 只按 AST 推运算符，不读统计信息、不选索引，也不做代价估算。它对本仓那条两 CTE 的大 SQL 只给 5 步（Scan, Scan, Join, Filter, Project）——粒度粗到不能当计划主视图，只在拿不到真计划时兜底。\n\n也**别叫它「逻辑计划」**：有的库自己就产出逻辑计划（那是它的真计划，带算子代价与转换规则）；这份是纯文本推导，两者混用会让人以为看到的是数据库内部的东西。"
 };
 
 /* ══════════════════════════════════════════════════════════
@@ -481,16 +500,29 @@ const ICON = {
 
 function connOf(id){ return CONNS.find(c => c.id === id) || CONNS[0]; }
 
-/** 当前状态该显示哪一份计划 */
+/** 这家的计划能不能靠"加前缀"取到（能力，不是用户选择） */
+const SUPPORTS_EXPLAIN = {duckdb:true, pg:true, mysql:true, sqlite:true, mssql:false, oracle:false, none:false};
+
+/** 计划来源：real | static —— **推导出来的**，窗口里没有"选档位"这回事 */
+function sourceOf(st){
+  if (st.conn === 'none') return 'static';
+  if (st.channel === 'fed') return 'real';   // 加速档一定由 DuckDB 给计划
+  return SUPPORTS_EXPLAIN[st.conn] ? 'real' : 'static';
+}
+
+/** 当前该显示哪一份计划 */
 function planOf(st){
-  if (st.tier === 'static' || st.conn === 'none') return STATIC;
+  if (sourceOf(st) === 'static'){
+    const miss = MISSING[st.conn] || MISSING.none;
+    return Object.assign({}, STATIC, {banner: miss});
+  }
   if (st.channel === 'fed') return FED[st.conn] || FED.duckdb;
   return SOURCE[st.conn];
 }
 
-/** 该方言能不能做「实际执行」：本轮只认 DuckDB 的 EXPLAIN ANALYZE */
+/** 能不能「实际执行」：只有 SQL 真在 DuckDB 上跑时才有 EXPLAIN ANALYZE */
 function canAnalyze(st){
-  return st.conn === 'duckdb' && st.tier === 'real';
+  return sourceOf(st) === 'real' && (st.channel === 'fed' || st.conn === 'duckdb');
 }
 
 /** 树 → 节点数（给状态栏用） */
@@ -645,11 +677,13 @@ function renderMain(plan, st){
 
   if (plan.kind === 'steps'){
     const sel = st.step ?? 0;
-    const noConn = st.conn === 'none'
-      ? `<div class="note" style="border-left-color:var(--amber);color:var(--amber)">这个文档还没绑定连接：真实计划必须由数据库自己给。下面这份是本地静态推导，<b>不是</b>数据库计划；绑定连接后重开这扇窗，默认落到「真实计划」。</div>`
+    const b = plan.banner;
+    const banner = b
+      ? `<div class="banner ${b.info ? 'info' : ''}"><span class="bi">${ICON.warn}</span>
+           <span><b>${esc(b.text)}</b> —— ${marked(b.detail)}</span></div>`
       : '';
     return `<div class="pane tree-pane">
-      ${noConn}
+      ${banner}
       <div class="steps">
         ${plan.steps.map((s, i) => `<button type="button" class="stp" data-step="${i}" style="border:0;background:${i === sel ? 'var(--accent-soft)' : 'transparent'};text-align:left;border-radius:2px">
           <span class="no">${String(i + 1).padStart(2, '0')}</span>
@@ -660,7 +694,7 @@ function renderMain(plan, st){
     </div>`;
   }
 
-  if (plan.kind === 'refuse' || plan.kind === 'unknown'){
+  if (plan.kind === 'unknown'){
     return `<div class="pane tree-pane" style="border-right:0">
       <div class="state">
         <div class="sico">${ICON.warn}</div>
@@ -675,12 +709,8 @@ function renderMain(plan, st){
   return `<div class="pane tree-pane" style="border-right:0">
     <div class="state">
       <div class="sico">${ICON.plan}</div>
-      <h3>这个文档还没绑定连接</h3>
-      <p class="why">真实计划必须由数据库自己给。没连接时只能看本地静态推导——下面这一份<b>不是</b>数据库计划。</p>
-      <ul>
-        <li>档位已自动切到「静态计划」，真实计划这一档不可选。</li>
-        <li>绑定连接后重开这扇窗，默认落到「真实计划」。</li>
-      </ul>
+      <h3>没有可显示的计划</h3>
+      <p class="why">这条语句既没有源库计划，也推不出静态计划。</p>
     </div>
   </div>`;
 }
@@ -694,8 +724,11 @@ function marked(s){
 
 function statusOf(plan, st){
   const c = connOf(st.conn);
-  const chan = st.channel === 'fed' ? '加速档 · 计划来自 DuckDB' : '源库';
-  const mode = st.tier === 'static' ? '静态计划' : '真实计划';
+  const src = sourceOf(st);
+  const chan = src === 'static'
+    ? (st.channel === 'fed' ? '加速档 · 但引擎没给计划' : '源库 · 但驱动没给计划')
+    : (st.channel === 'fed' ? '加速档 · 计划来自 DuckDB' : '源库');
+  const mode = src === 'static' ? '静态计划' : '真实计划';
   const est = st.actual ? '实' : '估';
   if (plan.kind === 'tree'){
     const n = countNodes(plan.nodes), d = depthOf(plan.nodes);
@@ -703,7 +736,7 @@ function statusOf(plan, st){
   }
   if (plan.kind === 'table') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>${plan.rows.length} 行 · 每表一行</span><span class="dot"></span><span>非树形计划</span><span class="dot"></span><span>${mode} · ${est}</span>`;
   if (plan.kind === 'raw') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>原文 ${plan.raw.split('\n').length} 行</span><span class="dot"></span><span>未解析</span><span class="dot"></span><span>${mode}</span>`;
-  if (plan.kind === 'steps') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>${plan.steps.length} 步</span><span class="dot"></span><span>本地推导 · 不连库</span>`;
+  if (plan.kind === 'steps') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>${plan.steps.length} 步</span><span class="dot"></span><span>本地推导 · 不发 SQL</span><span class="dot"></span><span>${mode}</span>`;
   if (plan.kind === 'none') return `<span class="k">未绑定连接</span><span class="dot"></span><span>只有静态计划可用</span>`;
   return `<span class="k">${esc(plan.sent || '—')}</span><span class="dot"></span><span>该方言不下发</span>`;
 }
@@ -713,10 +746,11 @@ function statusOf(plan, st){
    ══════════════════════════════════════════════════════════ */
 let seq = 0;
 const windows = [];
+let activeWin = null;
 
 function createWindow(init){
   const st = Object.assign({
-    conn:'duckdb', channel:'source', tier:'real', actual:false,
+    conn:'duckdb', channel:'source', actual:false, obj:'结果集 #3 · 执行计划',
     sel:'0', collapsed:new Set(), row:0, step:0,
     x:36, y:36, w:1000, h:620
   }, init || {});
@@ -744,27 +778,17 @@ function createWindow(init){
     <div class="tbar">
       <div class="grp">
         <span class="lbl">连接</span>
-        <span class="sel"><span class="led"></span>
-          <select data-conn aria-label="连接">
-            ${CONNS.map(c => `<option value="${c.id}">${c.name}${c.db ? ' · ' + c.db : ''}</option>`).join('')}
-          </select>
-        </span>
-        <span class="tier" data-tier>—</span>
+        <span class="connchip" data-connchip title="连接由这份文档决定，计划窗只显示、不能改"></span>
       </div>
+
+      <span class="tier" data-src title="计划从哪来：源库 / 加速引擎给的，还是本地推导的">—</span>
+      <span class="tier" data-parse title="解析档位：能不能把这家的计划读成树">—</span>
 
       <div class="grp">
         <span class="lbl">通道</span>
         <div class="seg" role="group" aria-label="通道">
           <button type="button" data-channel="source" aria-pressed="true">源库</button>
           <button type="button" data-channel="fed" aria-pressed="false">加速</button>
-        </div>
-      </div>
-
-      <div class="grp">
-        <span class="lbl">档位</span>
-        <div class="seg" role="group" aria-label="档位">
-          <button type="button" data-tier-btn="real" aria-pressed="true">真实计划</button>
-          <button type="button" data-tier-btn="static" aria-pressed="false">静态计划</button>
         </div>
       </div>
 
@@ -793,6 +817,7 @@ function createWindow(init){
   windows.push(win);
   bind(win);
   render(win);
+  activeWin = win;
   return win;
 }
 
@@ -801,32 +826,35 @@ function render(win){
   const plan = planOf(st);
   const conn = connOf(st.conn);
 
-  /* 窗口标题上的对象 */
+  /* 窗口标题上的对象：结果集 + 它属于哪个连接（连接不可改） */
   const obj = $('[data-obj]', el);
-  obj.textContent = `${conn.name}${conn.db ? ' · ' + conn.db : ''}`;
-  obj.title = st.tier === 'static' || st.conn === 'none'
-    ? '本地静态推导（sqlglot），不是数据库计划'
-    : (st.channel === 'fed' ? '加速档：计划来自 DuckDB' : '计划来自源库');
+  obj.textContent = `${st.obj} — ${conn.name}${conn.db ? ' · ' + conn.db : ''}`;
+  obj.title = '这份文档当前绑定的连接；计划窗不提供切换连接';
 
-  /* 连接下拉 */
-  const selEl = $('[data-conn]', el);
-  if (selEl.value !== st.conn) selEl.value = st.conn;
+  /* 连接：只读，来自这份文档 */
+  const chip = $('[data-connchip]', el);
+  chip.textContent = '';
+  chip.classList.toggle('none', st.conn === 'none');
+  chip.innerHTML = `<span class="led"></span>${esc(conn.name)}${conn.db ? ' · ' + esc(conn.db) : ''}`;
 
-  /* 档位徽标 */
-  const tier = $('[data-tier]', el);
-  tier.className = 'tier ' + (plan.tierCls || '');
-  tier.textContent = plan.tier || '—';
+  /* 两枚徽标：来源（真/静态）与解析档位 —— 都是推导出来的 */
+  const src = sourceOf(st);
+  const srcBadge = $('[data-src]', el);
+  srcBadge.textContent = src === 'real' ? '真实计划' : '静态计划';
+  srcBadge.className = 'tier ' + (src === 'real' ? 't1' : 't2');
+  srcBadge.title = src === 'real'
+    ? (st.channel === 'fed' ? '计划由加速引擎 DuckDB 给出' : '计划由源库自己给出')
+    : '源库给不出计划（驱动不支持 / 未连接），下面由 sqlglot 静态推导';
 
-  /* 通道 / 档位按钮态 */
+  const parseBadge = $('[data-parse]', el);
+  parseBadge.textContent = plan.tier || '—';
+  parseBadge.className = 'tier ' + (plan.tierCls || '');
+  parseBadge.title = '解析档位：T1 结构化树 / T2 解析成树 / T3 只给原文';
+
+  /* 通道按钮态 */
   el.querySelectorAll('[data-channel]').forEach(b => {
     b.setAttribute('aria-pressed', String(b.dataset.channel === st.channel));
     b.disabled = st.conn === 'none';
-  });
-  el.querySelectorAll('[data-tier-btn]').forEach(b => {
-    const isStatic = b.dataset.tierBtn === 'static';
-    b.setAttribute('aria-pressed', String(b.dataset.tierBtn === st.tier));
-    /* 没连接就只能看静态；加速档下"真实计划"的含义是 DuckDB 的真计划，仍然可选 */
-    b.disabled = !isStatic && st.conn === 'none';
   });
 
   /* 实际执行开关 */
@@ -837,12 +865,12 @@ function render(win){
   $('[data-sw]', el).classList.toggle('off', !can);
   $('[data-sw]', el).title = can
     ? 'EXPLAIN ANALYZE 会把 SQL 真跑一遍'
-    : (st.tier === 'static' ? '静态档不发 SQL，没有实际执行' : '本轮只有 DuckDB 做 ANALYZE');
+    : (src === 'static' ? '静态计划不发 SQL，没有实际执行' : '这个方言本轮不做 ANALYZE');
   $('[data-actualbar]', el).classList.toggle('on', actual.checked);
 
   /* 主体 + 详情 */
   const body = $('.body', el);
-  body.classList.toggle('solo', plan.kind === 'refuse' || plan.kind === 'unknown' || plan.kind === 'none');
+  body.classList.toggle('solo', plan.kind === 'unknown' || plan.kind === 'none');
   const scrollMain = $('[data-main]', el).scrollTop;
   const scrollSide = $('[data-side]', el).scrollTop;
   $('[data-main]', el).outerHTML = renderMain(plan, st).replace('class="pane tree-pane"', 'class="pane tree-pane" data-main');
@@ -862,8 +890,10 @@ function render(win){
 function bind(win){
   const {el, st} = win;
 
+  el.addEventListener('pointerdown', () => { activeWin = win; syncDocBtns(); }, true);
+
   el.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-sel],[data-channel],[data-tier-btn],[data-row],[data-step]');
+    const t = e.target.closest('[data-act],[data-sel],[data-channel],[data-row],[data-step]');
     if (!t || !el.contains(t)) return;
 
     /* 行选择 */
@@ -885,17 +915,7 @@ function bind(win){
     if (t.dataset.channel){
       if (t.disabled) return;
       st.channel = t.dataset.channel;
-      /* 加速档没有"源库自己说的计划"这回事，档位仍可为真实（DuckDB 的真计划） */
       st.sel = '0'; st.row = 0; st.step = 0;
-      render(win);
-      return;
-    }
-
-    if (t.dataset.tierBtn){
-      if (t.disabled){ toast('未绑定连接：真实计划需要数据库自己给'); return; }
-      st.tier = t.dataset.tierBtn;
-      st.sel = '0'; st.row = 0; st.step = 0;
-      if (st.tier === 'static') st.actual = false;
       render(win);
       return;
     }
@@ -916,13 +936,13 @@ function bind(win){
         toast('原型：会切到结果集标签「执行计划」（那张两列裸行表）');
         break;
       case 'spawn': {
-        /* 多实例：同一份文档可能有多个结果集，每扇窗只看一条 */
-        const other = st.conn === 'pg' ? 'mysql' : 'pg';
+        /* 多实例：同一份文档可能有多个结果集，每扇窗只看一条；连接仍是同一个 */
         createWindow({
-          conn: other, channel:'source', tier:'real',
+          conn: st.conn, channel: st.channel,
+          obj: `结果集 #${seq + 4} · 执行计划`,
           x: Math.min(win.st.x + 52, 220), y: win.st.y + 46
         });
-        toast('已再开一扇：同一份文档可以有多扇计划窗');
+        toast('已再开一扇：同一份文档、同一个连接，另一条结果集');
         break;
       }
       case 'close':
@@ -935,17 +955,10 @@ function bind(win){
     }
   });
 
-  $('[data-conn]', el).addEventListener('change', e => {
-    st.conn = e.target.value;
-    if (st.conn === 'none'){ st.tier = 'static'; st.actual = false; }
-    st.sel = '0'; st.row = 0; st.step = 0;
-    render(win);
-  });
-
   $('[data-actual]', el).addEventListener('change', e => {
     if (!canAnalyze(st)){
       e.target.checked = false;
-      toast(st.tier === 'static' ? '静态档不发 SQL，没有实际执行' : '本轮只有 DuckDB 做 ANALYZE');
+      toast(sourceOf(st) === 'static' ? '静态计划不发 SQL，没有实际执行' : '这个方言本轮不做 ANALYZE');
       return;
     }
     st.actual = e.target.checked;
@@ -1030,10 +1043,38 @@ function closeWindow(win){
 /* ══════════════════════════════════════════════════════════
    启动
    ══════════════════════════════════════════════════════════ */
-createWindow({conn:'duckdb', channel:'source', tier:'real', x:0, y:0});
+/* 启动：一扇窗 = 一份文档的一个结果集；连接由文档给，窗口里不改 */
+createWindow({conn:'duckdb', channel:'source', x:0, y:0});
+
+/* 页面级演示控件：模拟"这份文档绑了哪个连接"，不是产品控件 */
+const DOC_LABEL = {duckdb:'DuckDB 环回库', pg:'PostgreSQL', mysql:'MySQL', sqlite:'SQLite', mssql:'SQL Server', oracle:'Oracle', none:'未绑定'};
+const docBtns = document.getElementById('docBtns');
+docBtns.innerHTML = CONNS.map(c =>
+  `<button type="button" data-doc="${c.id}">${DOC_LABEL[c.id] || c.name}</button>`).join('');
+syncDocBtns();
+
+function syncDocBtns(){
+  if (!activeWin) return;
+  docBtns.querySelectorAll('[data-doc]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.doc === activeWin.st.conn)));
+}
+
+docBtns.addEventListener('click', e => {
+  const b = e.target.closest('[data-doc]');
+  if (!b || !activeWin) return;
+  const st = activeWin.st;
+  st.conn = b.dataset.doc;
+  st.actual = false;
+  st.sel = '0'; st.row = 0; st.step = 0;
+  render(activeWin);
+  syncDocBtns();
+  if (st.conn === 'none') toast('没绑连接：真计划拿不到，只剩静态计划');
+  else if (sourceOf(st) === 'static') toast('这个驱动不给计划：只剩静态计划（原因写在画布顶部）');
+  else toast('切到另一份文档：连接、通道都跟着文档走');
+});
 
 document.getElementById('reopen').addEventListener('click', () => {
-  createWindow({conn:'duckdb', channel:'source', tier:'real', x:0, y:0});
+  createWindow({conn:'duckdb', channel:'source', x:0, y:0});
   document.getElementById('reopen').hidden = true;
 });
 </script>
