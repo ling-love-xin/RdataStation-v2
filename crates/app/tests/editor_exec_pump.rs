@@ -516,7 +516,11 @@ fn every_receipt_asks_the_advance_sink_whether_another_statement_is_queued(
             Arc::clone(&runtime) as Arc<dyn ExecService>,
             Rc::clone(&store),
         );
-        pump.set_advance_sink(Rc::new(move |document| {
+        pump.set_advance_sink(Rc::new(move |document, handle, kind, reason| {
+            // 三样事实都要递到：句柄认格号、种类与原文认成败（逐格「全部运行」靠它们推进）
+            assert!(handle.starts_with("run-"), "句柄原样递出去（收到 {handle}）");
+            assert_ne!(kind, editor_model::result::ResultKind::Error, "这两条都是表格回执");
+            assert!(reason.is_empty(), "没有失败原文：{reason}");
             seen_in.borrow_mut().push(document.clone());
         }));
         pump

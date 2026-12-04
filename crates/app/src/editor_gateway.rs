@@ -27,7 +27,7 @@ use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::limits::FileTier;
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
-use editor_model::result::Placement;
+use editor_model::result::{Placement, ResultKind};
 
 use crate::editor_ports::WorkbenchSessions;
 use crate::sql_supply::install_sql_supply;
@@ -60,17 +60,36 @@ use workbench::editor_seam::{
 };
 
 use crate::editor_adapter::{append_sql, DocumentText, EditorAdapter, How, OpenRequest, RunError, SaveError};
+use crate::editor_cell_outputs::CellOutputs;
 use crate::editor_exec_pump::ExecPump;
 use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_edit::EditInputs;
 use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
-use crate::editor_run::{cell_at, explain_code, target_for, Ran, RunCommand};
+use crate::editor_run::{
+    cell_at, cell_run_id, cell_run_index, executable_cells, explain_code, target_for, Ran, RunCommand,
+};
+use editor_runtime::exec::policy::{BatchAction, BatchPolicy};
+use editor_runtime::notebook::{NotebookRunner, RunCell};
 use result_panel::ports::ResultRequest;
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
 const SQL_SPEC: DocSpec = DocSpec::single(editor_model::lang::registry::SQL);
+
+/// 一份文档「全部运行」的在途状态
+///
+/// 只有三样东西：判据（`runner`）、这一批跑的文本快照（`text`）、在等谁（`current`）。
+/// 代码不在这里另外存一份——提交时按格号从快照里切（`EditorAdapter::run_cell` 就是按格号切的），
+/// 排程器（`NotebookRunner`）只回答"下一格是谁 / 还要不要跑"。
+struct NotebookRun {
+    runner: NotebookRunner,
+    /// 按下「全部运行」那一刻的整篇文本：这一批跑的就是这份快照。运行中继续编辑不改这一批
+    /// （改正文只会让已出的卡标陈旧，见 `CellOutputs::rescan`），否则"第 3 格"会在跑到一半时变味
+    text: String,
+    /// 已提交、等终态的那一格（0 基；`None` = 此刻没在等）
+    current: Option<usize>,
+}
 
 /// 命令出口与执行入口共享的那一份状态
 ///
@@ -85,6 +104,13 @@ struct Entry {
     outputs: Rc<RefCell<HashMap<DocumentId, Entity<EditorOutputHost>>>>,
     /// 执行回执泵：装配点后到（`editor_install` 装完适配器才有通道），未装 = `None`
     pump: RefCell<Option<Rc<RefCell<ExecPump>>>>,
+    /// 格账（与泵**同一份** `Rc`，不是第二本账）
+    ///
+    /// 为什么要多存一个句柄：逐格「全部运行」的续跑是在 `ExecPump::pump` 的调用栈里发生的
+    /// （终态 → `advance_sink` → 本网关 → 提交下一格），那一刻泵自己正被 `borrow_mut` 持有，
+    /// 再去 `pump.borrow()` 就是 `RefCell already mutably borrowed`。格账是独立的一层
+    /// `RefCell`，直接拿这份 `Rc` 才不碰泵的借用。
+    cells: RefCell<Option<Rc<RefCell<CellOutputs>>>>,
     /// 结果存储（弱引用）：结果区重查要看「当前结果集的原 SQL 与连接」，而这份存储归网关持有；
     /// 弱引用避免 `Entry ← 网关 ← store` 成环。
     store: Weak<RefCell<EditorResultStore>>,
@@ -104,6 +130,11 @@ struct Entry {
     /// 为什么不一次并发提交：同一连接的会话内并发语句会串话（事务 / `SET` / 临时表这类
     /// 会话级状态互相污染），批量执行的口径是**逐条独立、顺序提交、失败不中断**（P4）。
     batch: RefCell<HashMap<DocumentId, VecDeque<RunTarget>>>,
+    /// 「全部运行」的逐格排程（每份文档一份；表里没有 = 这份文档没在跑"全部"）
+    ///
+    /// 与 `batch` 分开存：批量是"整篇按语句切"，逐格是"按 `# %%` 切"，两套切分不共用队列
+    /// ——共用的话一条通路的清队会把另一条的在途批次一起清掉。
+    notebook: RefCell<HashMap<DocumentId, NotebookRun>>,
     /// 执行通道开关（与网关同一份 `Rc`）：`sql.channel` 的命令出口在 `Entry`，
     /// 而开关是装配点注入到网关的——两边必须看同一个槽，否则切了通道命令侧仍是旧档。
     channel_switch: Rc<RefCell<Option<ChannelSwitch>>>,
@@ -232,12 +263,14 @@ impl AppEditorGateway {
             panels: Rc::clone(&panels),
             outputs: Rc::clone(&outputs),
             pump: RefCell::new(None),
+            cells: RefCell::new(None),
             store: Rc::downgrade(&store),
             doc_slot: RefCell::new(workbench::editor_seam::doc_slot()),
             diag_ports: Rc::clone(&diag_ports),
             catalogs: Rc::clone(&catalogs),
             meta: meta.clone(),
             batch: RefCell::new(HashMap::new()),
+            notebook: RefCell::new(HashMap::new()),
             channel_switch: Rc::clone(&channel_switch),
         });
         Rc::new(Self {
@@ -295,6 +328,9 @@ impl AppEditorGateway {
 
     /// 接上执行回执泵（`editor_install` 在装配点调用一次；之后执行入口才知道往哪登记）
     pub fn attach_pump(&self, pump: Rc<RefCell<ExecPump>>) {
+        // 格账顺手取一份句柄：续跑路径在泵的调用栈里跑，不能再借泵（见 `Entry::cells` 注释）
+        let cells = Rc::clone(pump.borrow().cells());
+        self.entry.cells.borrow_mut().replace(cells);
         self.entry.pump.borrow_mut().replace(pump);
     }
 
@@ -302,7 +338,20 @@ impl AppEditorGateway {
     ///
     /// 一条终态信封到账后发下一条；失败只记日志、不抛给泵：泵的回流口不该因为
     /// "下一条发不出去"而中断本帧的其余回执。
-    pub fn advance_batch_queue(&self, id: &DocumentId) {
+    ///
+    /// 两条排程共用这一个口，先问逐格（「全部运行」）：它要按句柄里的格号认领，认领到了
+    /// 就不再落到 SQL 批队列——同一份文档不可能同时是两种形态，但"谁消化这条终态"必须是
+    /// 一个确定的答案，不能两条都试。
+    pub fn advance_batch_queue(
+        &self,
+        id: &DocumentId,
+        handle: &str,
+        kind: ResultKind,
+        reason: &str,
+    ) {
+        if self.entry.resume_notebook(id, handle, kind, reason) {
+            return;
+        }
         if let Err(error) = self.entry.advance_batch(id) {
             tracing::warn!(
                 document = id.as_str(),
@@ -3049,10 +3098,10 @@ impl Entry {
     /// 两条宿主路径按文档唯一：SQL 文档登记结果区，非 SQL 可执行文档登记输出区。
     /// Cells 形态的命令出口（`notebook-exec-wiring.md` §4.6 的路由表）
     ///
-    /// 键位零新增：`run.execute*` 在分析模式里就是"跑光标所在那格"。`run.execute-all` 要
-    /// 排程器逐格交出去（刀 19 的 `NotebookRunner`），本刀不自己循环——自己循环等于把
-    /// "单飞"和"某格失败是否中断后面"两件事各造一套口径。SQL 专用命令（执行计划 / 脚本 /
-    /// 批量）明确拒绝：静默换成别的意思比报错更坏。
+    /// 键位零新增：`run.execute*` 在分析模式里就是"跑光标所在那格"；`run.execute-all` 交给
+    /// 排程器（`NotebookRunner`）逐格交出去，本函数**不自己循环**——自己循环等于把"单飞"和
+    /// "某格失败是否中断后面"两件事各造一套口径（刀 D-4 已接上）。SQL 专用命令（执行计划 /
+    /// 脚本 / 批量）明确拒绝：静默换成别的意思比报错更坏。
     fn run_cell_command(
         &self,
         kind: RunCommand,
@@ -3071,11 +3120,7 @@ impl Entry {
                     "该命令只对 SQL 文档有效（分析模式按格执行）".to_string(),
                 ));
             }
-            RunCommand::ExecuteAll => {
-                return Ran::Failed(RunError::Submit(
-                    "「全部运行」还没接到逐格排程器（刀 19）；先逐格运行".to_string(),
-                ));
-            }
+            RunCommand::ExecuteAll => return self.run_cells_all(command, id, window),
             RunCommand::Execute
             | RunCommand::ExecuteCurrent
             | RunCommand::ExecuteSelection
@@ -3116,6 +3161,168 @@ impl Entry {
         }
     }
 
+    /// 「全部运行」：按 `# %%` 切格 → 只留跑得了的 → 建排程器 → 提交第一格（刀 D-4）
+    ///
+    /// 后面每一格由回执泵的终态驱动（`advance_sink` → [`Self::advance_batch_queue`] →
+    /// [`Self::resume_notebook`]），本函数不在这里循环。整份没有可跑的格（说明格 / 空格 /
+    /// 语言认不出）算"没东西可跑"，不是失败：如实拒绝，不提交任何东西。
+    fn run_cells_all(&self, command: &HostCommand, id: &DocumentId, window: &mut Window) -> Ran {
+        let Some(spec) = self.adapter.borrow().spec(id) else {
+            return Ran::NoDocument;
+        };
+        // 快照：这一批跑的是按下那一刻的正文。运行中继续编辑只让已出的卡标陈旧，不改这一批
+        let text = command.text.clone();
+        let cells = executable_cells(&text, spec.lang());
+        if cells.is_empty() {
+            tracing::info!(
+                tag = command.tag,
+                document = id.as_str(),
+                lang = spec.lang().as_str(),
+                "editor: 全部运行没有可执行的格"
+            );
+            return Ran::Refused;
+        }
+        let runner = NotebookRunner::new(
+            // 「遇错即停」开关还没接到这道门（SQL 批执行同样按"不中断"跑），所以取默认档：
+            // 一格失败照跑下一格。接开关是另一刀（设置项 → `BatchPolicy` 的同一个布尔）。
+            BatchPolicy::default(),
+            cells
+                .iter()
+                .map(|(index, lang)| RunCell::new(cell_run_id(*index), *lang))
+                .collect(),
+        );
+        self.notebook.borrow_mut().insert(
+            id.clone(),
+            NotebookRun {
+                runner,
+                text: text.clone(),
+                current: None,
+            },
+        );
+        match self.advance_notebook(id) {
+            Ok(()) => {
+                let notified = self.pump_after_submit(id, window);
+                Ran::Submitted {
+                    scope: scope::RunScope::Cells,
+                    notified,
+                }
+            }
+            Err(error) => {
+                // 第一格就发不出去：清掉排程，别让下一次点执行莫名接着跑旧批次
+                self.notebook.borrow_mut().remove(id);
+                tracing::warn!(
+                    tag = command.tag,
+                    document = id.as_str(),
+                    error = %error,
+                    "editor: 全部运行的第一格被拒"
+                );
+                Ran::Failed(error)
+            }
+        }
+    }
+
+    /// 交下一格（逐格排程的唯一出口）
+    ///
+    /// "没有下一格"（没排程 / 已跑完 / 已停）不是错误，返回 `Ok(())`。提交被拒时清掉排程：
+    /// 后面的格同样发不出去（连接掉了 / 文档已关 / 内核没起来），留着只会让下一次执行接着跑。
+    fn advance_notebook(&self, id: &DocumentId) -> Result<(), RunError> {
+        // 取下一格并把"在等谁"记下（借用只在这个块里：下面要调适配器）
+        let next = {
+            let mut map = self.notebook.borrow_mut();
+            let Some(run) = map.get_mut(id) else {
+                return Ok(());
+            };
+            // `next()` 取到即登记"在跑"（runner 侧单飞），所以这里必须一次只取一格
+            let index = run.runner.next().and_then(|cell| cell_run_index(cell.id()));
+            match index {
+                Some(index) => {
+                    run.current = Some(index);
+                    Some((index, run.text.clone()))
+                }
+                None => None,
+            }
+        };
+        let Some((index, text)) = next else {
+            // 跑完或已停：排程到此为止（停的原因在 `runner.stop()`，本刀只记日志不出汇总条）
+            self.notebook.borrow_mut().remove(id);
+            return Ok(());
+        };
+        match self.adapter.borrow_mut().run_cell(id, &text, index) {
+            Ok(outcome) => {
+                // 与单格同一条纪律：提交那一刻就把"跑的是哪段正文"记进格账
+                self.intend_cell_fingerprint(id, index, &text, outcome.handle.key());
+                Ok(())
+            }
+            Err(error) => {
+                self.notebook.borrow_mut().remove(id);
+                Err(error)
+            }
+        }
+    }
+
+    /// 逐格排程的续跑口：这一格终态到了，问排程器还跑不跑
+    ///
+    /// 返回 `true` = 这条终态由逐格排程消费（不再落到 SQL 批队列）。
+    ///
+    /// 认领判据是**句柄里的格号**（`cell-3-17` → 3）与 `current` 相等：同一份文档里用户可能
+    /// 一边跑"全部"一边按单格执行，两条终态都会到，只有格号对上的那条才推进排程。
+    fn resume_notebook(
+        &self,
+        id: &DocumentId,
+        handle: &str,
+        kind: ResultKind,
+        reason: &str,
+    ) -> bool {
+        let current = {
+            let map = self.notebook.borrow();
+            match map.get(id).and_then(|run| run.current) {
+                Some(current) => current,
+                None => return false,
+            }
+        };
+        // 不是我等的那一格：这条终态不属于本排程，交回下面的批队列
+        if CellOutputs::index_of(handle) != Some(current) {
+            return false;
+        }
+        let action = {
+            let mut map = self.notebook.borrow_mut();
+            let Some(run) = map.get_mut(id) else {
+                return true;
+            };
+            run.current = None;
+            run.runner.finished(kind, reason)
+        };
+        match action {
+            BatchAction::RunNext => {
+                if let Err(error) = self.advance_notebook(id) {
+                    tracing::warn!(
+                        document = id.as_str(),
+                        error = %error,
+                        "editor: 全部运行中止（下一格发不出去）"
+                    );
+                }
+            }
+            BatchAction::Stop => {
+                // 说一句话给日志：本刀没有"6/7 已跑"的汇总条（那不是执行口径，是界面文案，
+                // 另起一刀）；失败那格自己的卡片带着原文，用户不至于看不见
+                let stop = {
+                    let mut map = self.notebook.borrow_mut();
+                    let stop = map
+                        .get(id)
+                        .and_then(|run| run.runner.stop().map(|stop| stop.label()));
+                    map.remove(id);
+                    stop
+                };
+                tracing::info!(
+                    document = id.as_str(),
+                    stop = stop.as_deref().unwrap_or("-"),
+                    "editor: 全部运行收尾"
+                );
+            }
+        }
+        true
+    }
+
     /// 把"这次跑的是哪段正文"记进格账（指纹在 `Started` 到账时挂到卡上）
     ///
     /// 取第 `index` 格的正文指纹：切格判据只有 `cell_scan` 一份，本层不重扫、不改文本。
@@ -3131,9 +3338,10 @@ impl Entry {
         else {
             return;
         };
-        let pump = self.pump.borrow().clone();
-        if let Some(pump) = pump {
-            pump.borrow().cells().borrow_mut().intend(id, handle, fingerprint);
+        // 直接拿格账的句柄：逐格续跑时本函数在 `ExecPump::pump` 的栈里被调，泵正被可变借用
+        let cells = self.cells.borrow().clone();
+        if let Some(cells) = cells {
+            cells.borrow_mut().intend(id, handle, fingerprint);
         }
     }
 

@@ -288,6 +288,28 @@ impl KernelPort for EmptyKernel {
     }
 }
 
+/// 能解析出内核的端口（逐格执行 / 「全部运行」的用例专用）
+///
+/// 真实实现在宿主侧按注册表挑（`resolve_kernel`）；这里只回答"这一格用 k-<lang>"——
+/// 要钉的是排程链，不是挑核策略（那条在 `editor_services::kernel` 自己的用例里）。
+struct ResolvingKernel;
+
+impl KernelPort for ResolvingKernel {
+    fn list(&self) -> Vec<KernelInfo> {
+        Vec::new()
+    }
+    fn restart(&self, _id: &str) -> Result<(), ContractError> {
+        Err(ContractError::new("没有在运行的内核"))
+    }
+    fn resolve(
+        &self,
+        _source: Option<&ExecTarget>,
+        lang: editor_model::ids::LangId,
+    ) -> Result<editor_model::ids::KernelRef, ContractError> {
+        Ok(editor_model::ids::KernelRef::new(format!("k-{}", lang.as_str())))
+    }
+}
+
 struct EmptyHistory;
 
 impl HistoryPort for EmptyHistory {
@@ -369,6 +391,24 @@ impl MetaPort for FakeMeta {
 #[derive(Default)]
 struct FakeExec {
     submitted: Mutex<Vec<ExecRequest>>,
+    /// 预排的回执（`drain` 一次取走）：逐格排程的用例要自己决定"这一格跑完了没有、成没成"
+    events: Mutex<Vec<ExecEvent>>,
+}
+
+impl FakeExec {
+    /// 给刚提交的那一条补一个终态信封（模拟"这一步跑完了"）
+    fn finish(&self, request: &ExecRequest, outcome: editor_model::result::Outcome) {
+        let envelope = editor_model::result::Envelope::new(
+            request.document().as_str(),
+            request.handle(),
+            Some(1),
+            outcome,
+        )
+        .with_meta(editor_model::result::ExecMeta::default());
+        if let Ok(mut events) = self.events.lock() {
+            events.push(ExecEvent::Finished { envelope });
+        }
+    }
 }
 
 impl ExecService for FakeExec {
@@ -383,7 +423,10 @@ impl ExecService for FakeExec {
         false
     }
     fn drain(&self) -> Vec<ExecEvent> {
-        Vec::new()
+        self.events
+            .lock()
+            .map(|mut events| std::mem::take(&mut *events))
+            .unwrap_or_default()
     }
     fn is_busy(&self) -> bool {
         false
@@ -552,6 +595,37 @@ fn boot_with_lockable(
             adapter_with_lockable(exec.clone(), Arc::clone(&file), Arc::clone(&lock)),
             None,
         );
+        *slot_in.borrow_mut() = Some(gateway);
+        Root::new(cx.new(|_| Blank), window, cx)
+    });
+    let gateway = slot.borrow().clone().expect("接缝实现已创建");
+    (gateway, cx)
+}
+
+/// 逐格执行专用装配：内核端口能解析出目标（`ResolvingKernel`），元数据口由调用方给
+///
+/// 与 `boot_with_meta` 只差一个端口：默认夹具的内核口如实拒绝解析（老装配的诚实形态），
+/// 而"跑一格 / 全部运行"必须真提交到通道上才看得见排程。
+fn boot_with_kernel<'a>(
+    cx: &'a mut TestAppContext,
+    exec: Arc<FakeExec>,
+    file: Arc<FakeFile>,
+    meta: Option<Rc<dyn MetaPort>>,
+) -> (Rc<AppEditorGateway>, &'a mut gpui_kit::VisualTestContext) {
+    let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let ports: Ports = Builder::new()
+            .connection(Arc::new(Connected))
+            .metadata(Arc::new(EmptyMetadata))
+            .file(Arc::clone(&file) as Arc<dyn FilePort>)
+            .env(Arc::new(EmptyEnv))
+            .kernel(Arc::new(ResolvingKernel))
+            .history(Arc::new(EmptyHistory))
+            .project(Arc::new(WritableProject))
+            .build()
+            .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"));
+        let gateway = AppEditorGateway::new_with_meta(EditorAdapter::new(ports, exec.clone()), meta);
         *slot_in.borrow_mut() = Some(gateway);
         Root::new(cx.new(|_| Blank), window, cx)
     });
@@ -2334,6 +2408,111 @@ fn execute_all_takes_the_whole_document(cx: &mut TestAppContext) {
     assert_eq!(request.placement(), editor_model::result::Placement::NewSet);
 }
 
+// ---------- 刀 D-4：分析模式的「全部运行」按 `# %%` 逐格排程 ----------
+//
+// 这条链有三段：命令 → 排程器（`NotebookRunner`）→ 终态续跑（泵的 `advance_sink`）。
+// 夹具因此要三样都在：能解析内核的端口（否则第一格就被拒）、真回执泵（`advance_sink` 的
+// 调用方）、以及能把终态塞进事件队列的 `FakeExec`。
+
+/// 一格交出去、终态到账再交下一格；说明格与空格不排；发完为止不多发一条
+#[gpui_kit::test]
+fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
+    let note = "# %% 第一格\nprint(1)\n# %% [markdown] 说明\n这不是代码\n# %% 第三格\nprint(2)\n";
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/notes.md", note)]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.language = Some("python".to_string());
+        portable.mode = Some("analysis".to_string());
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_kernel(cx, exec.clone(), Arc::clone(&file), Some(meta_port));
+
+    // 回执泵：与 `editor_install` 同一条接线（弱引用捕获网关，避免 Rc 环）
+    let store = Rc::new(RefCell::new(rds_app::editor_result_store::EditorResultStore::new()));
+    let pump = Rc::new(RefCell::new(rds_app::editor_exec_pump::ExecPump::new(
+        exec.clone(),
+        store,
+    )));
+    {
+        let weak = Rc::downgrade(&gateway);
+        pump.borrow_mut()
+            .set_advance_sink(Rc::new(move |id, handle, kind, reason| {
+                if let Some(gateway) = weak.upgrade() {
+                    gateway.advance_batch_queue(id, handle, kind, reason);
+                }
+            }));
+    }
+    gateway.attach_pump(Rc::clone(&pump));
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/notes.md"), false, None, window, cx)
+        })
+        .expect("打开笔记")
+        .key
+        .clone();
+    cx.update(|_window, cx| {
+        assert_eq!(
+            gateway.view_of(&key).expect("面板已挂").read(cx).spec().shape,
+            Shape::Cells,
+            "前提：这份文档是单元序列（便携层模式覆盖生效）"
+        );
+    });
+
+    press(&gateway, &key, "run.execute-all", cx);
+    assert_eq!(submitted_codes(&exec), vec!["print(1)\n"], "先只交第一格");
+    assert_eq!(last_submitted(&exec).handle(), "cell-0-1", "句柄带着格号");
+
+    // 第一格失败：默认策略是"不中断"，照样交下一格
+    exec.finish(
+        &last_submitted(&exec),
+        editor_model::result::Outcome::Error("boom".into()),
+    );
+    cx.update(|_window, cx| pump.borrow_mut().pump(cx));
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["print(1)\n", "print(2)\n"],
+        "说明格（第 2 格）不排，下一格是第 3 格"
+    );
+    assert_eq!(last_submitted(&exec).handle(), "cell-2-2", "跳过了说明格");
+
+    // 最后一格跑完：不再凭空提交
+    exec.finish(
+        &last_submitted(&exec),
+        editor_model::result::Outcome::Message("ok".into()),
+    );
+    cx.update(|_window, cx| pump.borrow_mut().pump(cx));
+    assert_eq!(submitted_codes(&exec).len(), 2, "排完就停，不多发一条");
+
+    // 格账里两张卡各就各位（失败原文原样留着，不加工）
+    let document = DocumentId::new(key.as_str());
+    let pump = pump.borrow();
+    let cells = pump.cells().borrow();
+    let cards = cells.cells(&document);
+    assert_eq!(
+        cards.iter().map(|card| card.index).collect::<Vec<_>>(),
+        vec![0, 2],
+        "跳过的说明格不该有卡"
+    );
+    assert!(
+        matches!(
+            cards[0].state,
+            rds_app::editor_cell_outputs::CellState::Failed(ref reason) if reason == "boom"
+        ),
+        "第一格的失败原文原样进账：{:?}",
+        cards[0].state
+    );
+    assert!(
+        matches!(
+            cards[1].state,
+            rds_app::editor_cell_outputs::CellState::Done { .. }
+        ),
+        "第二张卡是成功的：{:?}",
+        cards[1].state
+    );
+}
+
 // ---------- M7-F-4 `ExecBatch`：整篇切语句、逐条提交 ----------
 // 批执行的路是"提交一条 → 回执到账 → 再提交下一条"：这里不用真通道（`FakeExec` 不产回执），
 // 直接调续跑口 `advance_batch_queue` 模拟"这条的终态信封到了"，钉住**不并发**与队列耗尽。
@@ -2373,22 +2552,27 @@ fn batch_execution_submits_every_statement_one_at_a_time(cx: &mut TestAppContext
     );
 
     let document = DocumentId::new(key.as_str());
-    gateway.advance_batch_queue(&document);
+    terminal(&gateway, &document);
     assert_eq!(
         submitted_codes(&exec),
         vec!["select 1", "select 2"],
         "上一条的终态到了才发下一条"
     );
 
-    gateway.advance_batch_queue(&document);
+    terminal(&gateway, &document);
     assert_eq!(
         submitted_codes(&exec),
         vec!["select 1", "select 2", "select 3"]
     );
 
     // 队列空了：再推也不会凭空多提交
-    gateway.advance_batch_queue(&document);
+    terminal(&gateway, &document);
     assert_eq!(submitted_codes(&exec).len(), 3, "队列耗尽后不再提交");
+}
+
+/// 模拟"泵收到一条终态信封"（SQL 批执行只关心"这条到账了"：句柄与种类它都不看）
+fn terminal(gateway: &Rc<AppEditorGateway>, document: &DocumentId) {
+    gateway.advance_batch_queue(document, "run-1", editor_model::result::ResultKind::Message, "");
 }
 
 #[gpui_kit::test]

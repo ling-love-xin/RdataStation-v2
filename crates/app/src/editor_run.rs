@@ -175,6 +175,44 @@ pub fn cell_lang(hint: Option<&str>, doc_lang: LangId) -> Option<LangId> {
     }
 }
 
+/// 「全部运行」的格清单：按 `# %%` 切格，**只留跑得了的格**
+///
+/// 判据与提交侧同一套（[`cell_lang`] + 适配器 `cell_target`）：认不出的语言提示、说明格
+/// （`markdown`）、空格子都不进清单——排程器把这些交出去只会换回一串「被拒」，而"全部运行"
+/// 里有一格不可跑不代表后面的也不跑，正确做法是压根不排它（Jupyter 的 markdown 格就不是
+/// 执行单位）。
+///
+/// 返回 `(格号, 语言)`，格号是 `cell_scan` 的**原序**：提交时按格号回切同一份文本，不重新
+/// 编号（重编号会让卡片上的格号与正文里的第几格对不上）。
+pub fn executable_cells(text: &str, doc_lang: LangId) -> Vec<(usize, LangId)> {
+    cell_scan::scan(text)
+        .iter()
+        .enumerate()
+        // 空格子不排：适配器会以 `CellEmpty` 拒掉，排进去只是让"全部运行"在第 1 格就停
+        .filter(|(_, span)| !text[span.body.clone()].trim().is_empty())
+        .filter_map(|(index, span)| {
+            cell_lang(span.lang.as_deref(), doc_lang).map(|lang| (index, lang))
+        })
+        // 说明格与"不是执行语言的档"在这里统一滤掉（`sql` 走连接，其余要真内核）
+        .filter(|(_, lang)| {
+            *lang == registry::SQL || editor_services::kernel::kernel_language_of(*lang).is_some()
+        })
+        .collect()
+}
+
+/// 排程器里的格标识（`cell-3`）
+///
+/// 与执行句柄 `cell-3-17` 同一个前缀但不是同一样东西：句柄带提交序号（一次执行一个），
+/// 标识只说"第几格"（排程器问的是格，不是某一次提交）。
+pub fn cell_run_id(index: usize) -> String {
+    format!("cell-{index}")
+}
+
+/// 反解 [`cell_run_id`]（`None` = 不是本层造的标识）
+pub fn cell_run_index(id: &str) -> Option<usize> {
+    id.strip_prefix("cell-")?.parse().ok()
+}
+
 // ---------------------------------------------------------------- 执行计划（EXPLAIN）
 //
 // 口径来源：四家方言的 EXPLAIN 语法各自不同，**前缀是方言的函数**，别拿一条 SQL 通吃：
@@ -332,5 +370,50 @@ mod tests {
             "说明格归 MARKDOWN，由「不是可执行语言」那一步统一拒"
         );
         assert_eq!(cell_lang(Some("bash"), registry::PYTHON), None, "认不出的提示必须拒绝");
+    }
+
+    /// 「全部运行」的清单只留跑得了的格，且格号必须是**原序**（重编号会让卡片对错格）
+    #[test]
+    fn executable_cells_keep_the_original_indices_and_drop_the_unrunnable() {
+        let note = "\
+# %% 第一格
+print(1)
+# %% [markdown] 说明
+这里不是代码
+# %% 空格
+
+# %% [python]
+print(2)
+";
+        let cells = executable_cells(note, registry::PYTHON);
+        assert_eq!(
+            cells.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            vec![0, 3],
+            "说明格与空格不排；留下来的格号是原序（第 4 格仍是 3）"
+        );
+        assert_eq!(cells[0].1, registry::PYTHON);
+    }
+
+    /// SQL 格不算"内核语言"，但它可执行——判据是"有连接就交给连接"，不能把 SQL 一起滤掉
+    #[test]
+    fn executable_cells_keep_sql_cells() {
+        let note = "# %%\nselect 1;\n# %%\nselect 2;\n";
+        let cells = executable_cells(note, registry::SQL);
+        assert_eq!(cells.len(), 2);
+        assert!(cells.iter().all(|(_, lang)| *lang == registry::SQL));
+    }
+
+    /// 文档语言不是执行语言（例如纯文本笔记）：整份没有可执行的格
+    #[test]
+    fn executable_cells_is_empty_for_a_note_of_prose() {
+        assert!(executable_cells("# %%\n一句话\n", registry::MARKDOWN).is_empty());
+    }
+
+    #[test]
+    fn cell_run_ids_round_trip() {
+        assert_eq!(cell_run_id(12), "cell-12");
+        assert_eq!(cell_run_index("cell-12"), Some(12));
+        assert_eq!(cell_run_index("cell-12-3"), None, "带序号的是执行句柄，不是排程标识");
+        assert_eq!(cell_run_index("run-7"), None);
     }
 }

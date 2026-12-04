@@ -102,7 +102,11 @@ pub struct ExecPump {
     /// 审计回流口（C6e；`None` = 徽标不出本泵，状态栏不摆审计段）
     audit_sink: Option<Rc<dyn Fn(&DocumentId, Option<&str>, &mut App)>>,
     /// 批量执行续跑口（`None` = 没有批通道可推）：每条终态信封到账后问一次"这条文档还有下一条吗"
-    advance_sink: Option<Rc<dyn Fn(&DocumentId)>>,
+    ///
+    /// 交出去的是**这一条**的三样事实（句柄 / 种类 / 失败原文）：续跑口要靠它们分辨"是不是
+    /// 我正在等的那一格"（`cell-3-17` 的第二段是格号），以及"这一格算成功还是失败"。
+    /// 不交信封本体：信封随后被 `store.record` 消费，借不出去。
+    advance_sink: Option<Rc<dyn Fn(&DocumentId, &str, ResultKind, &str)>>,
 }
 
 impl ExecPump {
@@ -144,7 +148,8 @@ impl ExecPump {
     ///
     /// 每条终态信封（成功或失败都算）到账后调一次：批执行的口径是"逐条独立、失败不中断"，
     /// 所以**失败也要接着发下一条**——泵不在这里判成败，只负责把"该发下一条了"这件事交出去。
-    pub fn set_advance_sink(&mut self, sink: Rc<dyn Fn(&DocumentId)>) {
+    /// 逐格「全部运行」的续跑走同一个口：它靠句柄里的格号认领"这是我等的那一格"。
+    pub fn set_advance_sink(&mut self, sink: Rc<dyn Fn(&DocumentId, &str, ResultKind, &str)>) {
         self.advance_sink = Some(sink);
     }
 
@@ -232,6 +237,11 @@ impl ExecPump {
                         Outcome::Error(reason) => Some(reason.clone()),
                         _ => None,
                     };
+                    // 续跑口要的三样事实也在消费之前取好（句柄认"哪一格"、两类终态认"算不算失败"）
+                    let advance_handle = envelope.handle().to_string();
+                    let advance_kind = envelope.outcome().kind();
+                    // 失败原文另存一份：`failure_reason` 下面要 move 进失败回执
+                    let advance_reason = failure_reason.clone().unwrap_or_default();
                     // 消费式落库：信封 move 进存储；分组回执例外，由 record 原样退回
                     let (recorded, grouped) = self.store.borrow_mut().record(envelope);
                     // 成功判据：落表 / 写回一定成功；输出类看终态是不是错误或取消
@@ -288,8 +298,14 @@ impl ExecPump {
                     }
                     // 批执行续跑（M7-F-4 `ExecBatch`）：这条终态到账了，把该文档队列里的
                     // 下一条交出去。成功与失败都推进——批的口径是"逐条独立、失败不中断"。
+                    // 逐格「全部运行」共用这个口：它按句柄里的格号认领自己那一格。
                     if let Some(sink) = &self.advance_sink {
-                        sink(&document);
+                        sink(
+                            &document,
+                            &advance_handle,
+                            advance_kind,
+                            &advance_reason,
+                        );
                     }
                     if !touched_documents.contains(&document) {
                         touched_documents.push(document);

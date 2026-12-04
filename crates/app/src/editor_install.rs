@@ -160,16 +160,19 @@ pub fn install(shared: &Shared) -> Result<(), String> {
             gateway.push_audit(document, audit, cx);
         }));
     }
-    // 批量执行续跑（M7-F-4 `ExecBatch`）：每条终态信封到账后由泵问网关"这条文档还有下一条吗"。
+    // 批量执行续跑（M7-F-4 `ExecBatch`）+ 逐格「全部运行」（刀 D-4）：每条终态信封到账后由泵问
+    // 网关"这条文档还有下一条吗"。三样事实随问一起递（句柄认格号、种类与原文认成败）。
     // 同样用弱引用捕获网关（泵被网关持有，强持有就是 Rc 环）。
     {
         let weak_gateway = Rc::downgrade(&gateway);
-        pump.borrow_mut().set_advance_sink(Rc::new(move |document| {
-            let Some(gateway) = weak_gateway.upgrade() else {
-                return;
-            };
-            gateway.advance_batch_queue(document);
-        }));
+        pump.borrow_mut().set_advance_sink(Rc::new(
+            move |document, handle, kind, reason| {
+                let Some(gateway) = weak_gateway.upgrade() else {
+                    return;
+                };
+                gateway.advance_batch_queue(document, handle, kind, reason);
+            },
+        ));
     }
     let socket: Rc<dyn workbench::editor_seam::EditorGateway> = gateway;
     shared.install_editor_gateway(socket);

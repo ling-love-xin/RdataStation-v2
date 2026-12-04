@@ -18,7 +18,7 @@
 | 缺口 | 位置 | 性质 |
 |---|---|---|
 | ① 没有任何 `BackendKind::Kernel` 后端 | `app/src/editor_ports/exec.rs:69-72` 只注册了 Connection / Process | 新写一个后端（翻译层已存在，见 §1.5）**已落（刀 D-1）** |
-| ② 单元文档被硬拒，且没有"按格提交"的口 | `app/src/editor_adapter.rs:551-564`、`606-610` | 加一条提交路径，闸序复用 **已落（刀 D-2）**；`run.execute-all` 仍拒（等刀 19 排程器） |
+| ② 单元文档被硬拒，且没有"按格提交"的口 | `app/src/editor_adapter.rs:551-564`、`606-610` | 加一条提交路径，闸序复用 **已落（刀 D-2）**；`run.execute-all` 已接排程器 **（刀 D-4）** |
 | ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位：**存储已落（刀 D-3a）、卡片栈已落（刀 D-3b）、卡头折叠已落（刀 D-3c，原生 `Accordion`）、陈旧徽标已落（刀 D-3d，提交记指纹 + 重扫比对）**；`In[n]` / 点卡头跳格仍缺 |
 
 顺带被这三处解锁、但不在本方案范围内的：`KernelPort::restart` 的"本版不提供重启"（`app/src/editor_ports/kernel.rs:74-78`）、`Presentation::Inline` 的首个消费点、`.rdsnote` 的可执行化。
@@ -94,9 +94,9 @@ pub enum ExecTarget { Connection(ConnRef), Kernel(KernelRef), Process(RunSpec) }
 - `editor_exec_pump.rs:183`：`ExecEvent::Chunk { .. } => pumped.chunks += 1` —— **流式输出今天只计数，不进 UI**（头注释 6 行同样写明）。
 - `crates/app/src/editor_output_view.rs`：`OutputSnapshot` + 一张卡 / 一个网格（45-137）。
 
-### 1.8 逐格排程器：写好了，没人调
+### 1.8 逐格排程器：写好了，**已接上（刀 D-4）**
 
-`crates/editor/runtime/src/notebook/runner.rs`（172 行）只回答排程判据：`in_flight`、`next()/finished(kind,reason)/cancel()/stop()/executed(cell)/remaining()`，**不提交、不取消、不碰执行器**。目前唯一调用方是它自己的测试。
+`crates/editor/runtime/src/notebook/runner.rs`（172 行）只回答排程判据：`in_flight`、`next()/finished(kind,reason)/cancel()/stop()/executed(cell)/remaining()`，**不提交、不取消、不碰执行器**。刀 D-4 起生产调用方是 `Entry::run_cells_all` / `Entry::advance_notebook` / `Entry::resume_notebook`（见 §4.5 落地段）；`cancel()` 仍无调用方（没有"取消执行"的命令出口）。
 
 `crates/editor/runtime/src/exec/policy.rs:15-55`：`BatchPolicy::{ContinueOnError, StopOnError}`，`after(kind) -> RunNext|Stop`，`from_stop_on_failure(bool)` —— 与"遇错即停"开关同口径，逐格全跑应当复用它，不另立规则。
 
@@ -110,7 +110,7 @@ pub enum ExecTarget { Connection(ConnRef), Kernel(KernelRef), Process(RunSpec) }
 if is_cells { return Err(RunError::NotSingle); }   // 文案："单元文档请用「全部运行」的笔记本路径"
 ```
 
-而 `RunCommand::ExecuteAll` 走的也是 `scope::all(text)`（`editor_run.rs:130`），所以那句文案指向的"笔记本路径"**并不存在**——这是当前唯一的循环引用式空缺。
+而 `RunCommand::ExecuteAll` 走的也是 `scope::all(text)`（`editor_run.rs:130`），所以那句文案指向的"笔记本路径"**当时并不存在**——这是当时唯一的循环引用式空缺。刀 D-2 / D-4 已补上：Cells 形态的命令出口先于批量分叉（`run_cell_command`），`ExecuteAll` 落 `run_cells_all`。
 
 ### 1.10 `.rdsnote` 现状
 
@@ -402,6 +402,17 @@ pub struct CellOutputs { map: HashMap<(DocumentId, String), CellOutput> }
 
 `in_flight` 与 `ExecRuntime` 的队列是双保险：runner 保证"同一时刻只提交一格"，runtime 保证"内核侧串行"。
 
+**实际落地（刀 D-4，2026-12-05）**
+
+- **切格与过滤**：`editor_run::executable_cells(text, doc_lang) -> Vec<(usize, LangId)>`。判据与提交侧同一套：`cell_lang` 认语言提示，说明格（`markdown`）、空格子、认不出的提示一律**不排**；SQL 格保留（它走连接，不是"内核语言"，不能一起被 `kernel_language_of` 滤掉）。格号是 `cell_scan` **原序**，不重新编号（重编号会让卡上的格号与正文第几格对不上）。
+- **排程表**：`Entry::notebook: RefCell<HashMap<DocumentId, NotebookRun>>`，`NotebookRun { runner, text, current }`。与 `batch`（整篇按语句切）分开存：两套切分不共用队列，免得一条通路的清队把另一条的在途批次清掉。`text` 是按下那一刻的**快照**：运行中继续编辑只让已出的卡标陈旧（`rescan`），不改这一批的格号与正文。
+- **提交与续跑**：`run_cells_all` 建表 → `advance_notebook` 交第一格；之后每一格由泵的终态驱动（`advance_sink` → `advance_batch_queue` → `resume_notebook`）。**本段不自己循环**：排程只有一个出口。
+- **续跑口签名扩了一维**：`advance_sink: Fn(&DocumentId, &str /*handle*/, ResultKind, &str /*reason*/)`。泵在 `store.record` 消费信封**之前**把这三样取好（句柄认"哪一格"，种类与原文认"成没成"）；不交信封本体（随后被 move）。SQL 批执行不看这三样，行为不变。
+- **认领判据**是句柄里的格号（`CellOutputs::index_of("cell-3-17") == Some(3)`）：同一份文档里用户可能一边跑"全部"一边按单格执行，两条终态都会到，只有格号与 `current` 对上的那条推进排程；对不上的交回批队列。
+- **`Entry::cells` 另存一份格账句柄**：续跑发生在 `ExecPump::pump` 的调用栈里，那一刻泵自己被 `borrow_mut` 持有，续跑路径再 `pump.borrow()` 就是 `RefCell already mutably borrowed`（本刀实测踩到并修掉）。格账是独立一层 `RefCell`，装配点 `attach_pump` 顺手取同一份 `Rc`——同一本账，不是第二份真相。
+- **口径偏离（需知悉）**：`policy` 用 `BatchPolicy::default()`（`ContinueOnError`，"一格失败照跑下一格"），因为"遇错即停"这个设置项**在 SQL 批执行那边也没接**；`Stop` 分支的收尾只记日志（`第 N 格失败，已停止：<原文>`），**没有**状态栏"6/7 已跑"汇总条——那是界面文案，另起一刀。`runner.cancel()` 仍未接：全仓没有"取消执行"的命令出口（`run.*` 里没有 cancel 档），中断按钮那刀再说。
+- **测试**：`crates/app/tests/editor_gateway.rs::execute_all_hands_the_cells_out_one_at_a_time`（`# %%` 四格含一个 markdown 格 → 只交 0、2 两格；第一格失败仍交第二格；排完不多发；格账两张卡状态正确）；`editor_run.rs` 四条纯函数用例（原序保留 / SQL 不被滤 / 散文笔记无格 / 标识往返）。
+
 ### 4.6 命令与键位：**零新增**
 
 `crates/app/src/editor_keys.rs:79-80` 已经绑好：
@@ -437,7 +448,7 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 - 编辑会让格号位移：`running` 不随正文重算，靠回执路径每次 `resync` 重推纠正（流式每块都会 `resync`）。
 - 切出 `Cells` 形态时 `Cells::clear()` 一并清 `running`（单文档形态不报格数，也不报执行中）。
 - 测试：`tests/editor_cell_outputs.rs` 的 `running_names_the_cell_between_started_and_finished`（提交未受理 → 不算；受理 → `Some(1)`；终态 → `None`；别的文档不算）；`tests/editor_output_view.rs` 的 `a_running_cell_is_reported_in_the_status_bar`（左段出现「第 1 格执行中」，终态后撤掉且位置段仍在）。
-- **仍未接**：`run.execute-all` 的"6/7 已跑"汇总（要等排程器那刀）。
+- **仍未接**：`run.execute-all` 的"6/7 已跑"汇总 —— 排程器已上电（刀 D-4），汇总条只差一处界面文案与出条通道（泵的续跑口没有 `cx`）；失败那格自己的卡片带着原文，用户不至于看不见。
 
 ---
 
