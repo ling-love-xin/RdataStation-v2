@@ -146,6 +146,11 @@ pub struct ConnectionManager {
     ///
     /// [`MetadataBrowser::current_catalog`]: crate::driver::traits::MetadataBrowser::current_catalog
     current_catalog: tokio::sync::RwLock<HashMap<ConnId, String>>,
+    /// 会话注册表（K1）：连接按 id 唯一，这里记"谁在用它"。
+    ///
+    /// 与 `transactions` 分工：事务是连接上的活动句柄（驱动持有物理连接），会话是纯内存记账。
+    /// 关 tab 时先问这里"还有别人在用吗 / 还欠着事务吗"，再由调用方决定弹确认还是直接关。
+    sessions: crate::session::SessionRegistry,
 }
 
 /// 一个活动事务（事务对象 + 开始时刻）
@@ -188,6 +193,7 @@ impl ConnectionManager {
             transactions: tokio::sync::Mutex::new(HashMap::new()),
             scoped: tokio::sync::RwLock::new(HashMap::new()),
             current_catalog: tokio::sync::RwLock::new(HashMap::new()),
+            sessions: crate::session::SessionRegistry::new(),
         }
     }
 
@@ -841,6 +847,44 @@ impl ConnectionManager {
         self.transactions.lock().await.contains_key(conn_id)
     }
 
+    // ─── 会话（K1）─────────────────────────────────────────────────
+
+    /// 登记一个使用者（编辑器文档 / tab），返回该连接上当前的引用者数量。
+    ///
+    /// 同一连接多次登记的是**同一份会话**——两个 tab 连同一个库共享事务，这是刻意的
+    /// （DBeaver 同语义），不是漏了隔离。
+    pub fn acquire_session(&self, conn_id: &str, owner: &str) -> usize {
+        self.sessions.acquire(conn_id, owner)
+    }
+
+    /// 注销一个使用者。
+    ///
+    /// 返回 [`ReleaseOutcome::HasTransaction`] 时**什么都没动**（引用者还在）：调用方据此
+    /// 弹"该 tab 还有未提交事务"，用户确认后再调 [`Self::forget_session`]。
+    pub async fn release_session(
+        &self,
+        conn_id: &str,
+        owner: &str,
+    ) -> crate::session::ReleaseOutcome {
+        let has_tx = self.has_transaction(conn_id).await;
+        self.sessions.release(conn_id, owner, has_tx)
+    }
+
+    /// 这条连接上的会话快照（`None` = 没有登记过使用者）
+    pub fn session_of(&self, conn_id: &str) -> Option<crate::session::Session> {
+        self.sessions.get(conn_id)
+    }
+
+    /// 这条连接上的引用者（字典序）
+    pub fn session_owners(&self, conn_id: &str) -> Vec<String> {
+        self.sessions.owners(conn_id)
+    }
+
+    /// 无条件摘除会话（连接断开、或用户确认关闭带事务的 tab 之后）
+    pub fn forget_session(&self, conn_id: &str) -> bool {
+        self.sessions.forget(conn_id)
+    }
+
     /// **事务内**执行一条语句
     ///
     /// 返回 `None` = 这个连接上没有活动事务（调用方自己回退到普通执行路径）。
@@ -862,6 +906,8 @@ impl ConnectionManager {
     /// 连接断开时丢掉它的事务（重连后原来的事务已经不在了，留着只会骗界面）
     pub async fn drop_transaction(&self, conn_id: &str) {
         self.transactions.lock().await.remove(conn_id);
+        // 事务没了就不该再拦关 tab：会话一并摘掉（否则下次连上会继承一份幽灵引用）
+        self.sessions.forget(conn_id);
     }
 
     /// 获取连接配置（用于重连）"
