@@ -235,6 +235,6 @@ CREATE OR REPLACE PERSISTENT SECRET <name> (... PASSWORD '<明文>' ...)
 |---|---|
 | **D1** `SET home_directory = '<RDS_HOME>'` | ✅ 已实施（本分支，`crates/store/src/duckdb_config.rs`） |
 | **D2** 落点回归断言 | ✅ 已实施（`configure_pins_every_duckdb_path_under_the_data_root`，从连接回读三个目录）。CI 级"`~/.duckdb` 无新增"比对**未做**（现为手工快照法） |
-| **D3** 存量明文清理 | ⬜ 未做，**待授权**：`%APPDATA%\RdataStation\system\secrets\` 4 个明文 + `~/.duckdb\stored_secrets\rds_probe_m1.duckdb_secret`。前者是明文口令，建议优先 |
+| **D3** 存量明文清理 | ✅ 已执行（2026-12-05，永久删除不进回收站）：`%APPDATA%\RdataStation\system\secrets\` 的 `g_debug_pg`(783 B)、`gp_real_pg_20260912`(792 B)、`g_real_pg`(782 B)、`p_real_pg`(782 B)，以及 `~/.duckdb\stored_secrets\rds_probe_m1.duckdb_secret`(401 B)。删除前已核对：该 `%APPDATA%` 树是**旧布局**（缺 `data` 层，最新内容停在 2026-11-10），当前代码的 Secret 目录是 `<RDS_HOME>/data/system/secrets`，不会读它 |
 | **D4** 方案 B 落地（扩展目录 + `NEW_LAYOUT_DIRS`） | ✅ 已实施（`crates/paths/src/lib.rs`、`crates/engine/src/duckdb/manager.rs` 断言、三份文档口径） |
 | 旧 `<RDS_HOME>/extensions` 孤儿目录 | ⬜ 未搬迁（有意为之，见 §7.5 遗留） |
