@@ -25,6 +25,7 @@ pub mod driver_operation_store;
 pub mod driver_store;
 pub mod env_store;
 pub mod extension_store;
+pub mod file_bookmark_store;
 pub mod global_db;
 pub mod global_paths;
 pub mod global_registry;
@@ -61,6 +62,7 @@ pub use connection_draft_store::{ConnectionDraftRow, ConnectionDraftStore};
 pub use connection_org_store::{
     ConnectionGroup, ConnectionOrgStore, MEMBER_ORDER_UNSET, UNGROUPED_SCOPE,
 };
+pub use file_bookmark_store::{BookmarkRow, FileBookmarkStore, FileBookmarks};
 pub use global_db::{
     GlobalDatabaseManager, GlobalDuckdbConnection, GlobalPooledConnection, GlobalSqlitePool,
 };

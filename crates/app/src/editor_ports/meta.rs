@@ -9,6 +9,7 @@
 // 与 `file-meta` 的分工（不升级它的结构）：
 //   - `FileMeta` 的 `extra` 里放 `editor.doc`（`Editor` 命名空间，与草稿箱 `scratchpad.*` 并列）；
 //   - `FileMeta.bookmarks` 仍同步写一份 `line + label`，旧编辑器（M6 前）仍能读；
+//     只对草稿箱文件成立——普通文件的书签改走项目库（见下）；
 //   - 不碰 `FileMeta.schema_version`：`analytics_resource` 的归档用整份 `FileMeta` 的
 //     canonical bytes 算元数据 hash（`payload/manifest.rs:187-191`），改版本号会让旧资产全部失配。
 //
@@ -54,9 +55,9 @@ impl WorkbenchMeta {
     /// 便携层载体：草稿箱文件落**集中元数据目录**（与草稿箱自己的 sidecar 同源），
     /// 其他文件落 `file-meta` 的同目录 sidecar。
     ///
-    /// 为什么分流：书签按铁律只对草稿箱文件持久化，而草稿箱的连接/标签本就写在
-    /// `.RSmeta/scratchpad/meta/`；同一份 `DocMeta` 若还写文件旁 `.{name}.meta.json`，
-    /// 会出现两个 sidecar 各存一半（书签在这、标签在那），并且污染 `scratchpad/` 目录。
+    /// 为什么分流：草稿箱的书签 / 连接 / 标签本就写在 `.RSmeta/scratchpad/meta/`；
+    /// 同一份 `DocMeta` 若还写文件旁 `.{name}.meta.json`，会出现两个 sidecar 各存一半，
+    /// 并且污染 `scratchpad/` 目录。（普通文件的书签不进这里，走项目库 `file_bookmarks`。）
     ///
     /// `pub(crate)`：属性面板的「来源」组要显示同一条真实路径（不能再自己拼一份）。
     pub(crate) fn portable_path(&self, path: &str) -> PathBuf {
@@ -72,6 +73,29 @@ impl WorkbenchMeta {
         let dir = root.join(scratchpad::MODULE_DIR_NAME);
         let relative = Path::new(path).strip_prefix(&dir).ok()?;
         Some((root, relative.to_string_lossy().replace('\\', "/")))
+    }
+
+    /// 书签落库的作用域：**项目内、非草稿箱**文件 → `Some((项目根, 项目内相对路径))`。
+    ///
+    /// 为什么是这三条界：
+    /// - 草稿箱文件的书签走集中 sidecar（草稿箱「书签」分组扫的就是它），不进库；
+    /// - 项目外文件（不在任何项目根下）没有归属库，保持会话内临时，不落盘；
+    /// - 项目内普通文件（如 `queries/a.sql`）原先一关就丢，现在按"项目 + 相对路径"记住。
+    ///
+    /// 相对路径用正斜杠归一：Windows 反斜杠与 `/` 混用时同一个文件不能变成两条记录。
+    fn bookmark_scope(&self, path: &str) -> Option<(PathBuf, String)> {
+        if self.scratchpad_relative(path).is_some() {
+            return None;
+        }
+        let root = (self.project_root)()?;
+        let relative = Path::new(path).strip_prefix(&root).ok()?;
+        Some((root, relative.to_string_lossy().replace('\\', "/")))
+    }
+
+    /// 打开项目的书签表（短命连接，与方法同生命周期）
+    fn bookmark_store(&self, root: &Path) -> Result<engine::persistence::file_bookmark_store::FileBookmarkStore, ContractError> {
+        engine::persistence::file_bookmark_store::FileBookmarkStore::open_project(root)
+            .map_err(|error| ContractError::new(format!("书签库打开失败 {}: {error}", root.display())))
     }
 
     /// 本机层载体：项目内按相对路径分层，项目外按路径摘要扁平命名
@@ -93,9 +117,9 @@ impl WorkbenchMeta {
 
     /// 读便携层 + 旧字段兜底线索（`file-meta` 的 `last_connection` 是上一版写进去的记忆）
     ///
-    /// 书签只对草稿箱文件有效：外部文件即使旧 sidecar 里还留着书签也不加载
-    /// （否则「不支持书签的文件」会凭空长出书签，下次保存又得清掉）。
-    /// 草稿箱文件集中 sidecar 里没有书签时，回退读一次文件旁的旧位置（迁移期）。
+    /// 书签来源按归属分流：草稿箱文件读集中 sidecar（没有时回退一次文件旁旧位置），
+    /// 项目内普通文件读项目库 `file_bookmarks`（库里没有时用 sidecar 旧数据做一次性迁移），
+    /// 项目外文件不加载（会话内临时物）。
     fn read_portable(&self, path: &str) -> Result<(DocMeta, Option<String>), ContractError> {
         let target = self.portable_path(path);
         let shell = file_meta::read_meta_at(&target)
@@ -123,7 +147,38 @@ impl WorkbenchMeta {
                         .collect();
                 }
             }
-            None => meta.bookmarks.clear(),
+            None => {
+                meta.bookmarks.clear();
+                // 项目内普通文件：书签在项目库（`file_bookmarks` 表）
+                if let Some((root, key)) = self.bookmark_scope(path) {
+                    match self.bookmark_store(&root).and_then(|store| {
+                        store
+                            .load(&key)
+                            .map_err(|error| ContractError::new(format!("书签库读取失败: {error}")))
+                    }) {
+                        Ok(found) if !found.rows.is_empty() => {
+                            meta.bookmarks = found.rows.into_iter().map(bookmark_from_row).collect();
+                        }
+                        Ok(_) => {
+                            // 库里没有：旧版曾把非草稿箱书签写进文件旁 sidecar，
+                            // 读一次做一次性迁移（下次保存即写进库），不丢用户已有书签
+                            meta.bookmarks = shell
+                                .bookmarks
+                                .iter()
+                                .map(|bookmark| editor_model::meta::types::Bookmark {
+                                    line: bookmark.line,
+                                    label: bookmark.label.clone(),
+                                    anchor: String::new(),
+                                })
+                                .collect();
+                        }
+                        Err(error) => {
+                            // 库坏了不该挡住打开文件：降级为空书签，原因进日志
+                            tracing::warn!(path, %error, "editor: 书签库读取失败，按无书签处理");
+                        }
+                    }
+                }
+            }
         }
         Ok((meta, legacy))
     }
@@ -164,11 +219,19 @@ impl MetaPort for WorkbenchMeta {
 
     fn save_doc(&self, path: &str, meta: &DocMeta) -> Result<(), ContractError> {
         let target = self.portable_path(path);
-        // 铁律：书签只对草稿箱文件持久化（草稿箱书签分组扫的就是这份 sidecar）。
-        // 外部文件的书签是会话内临时物，不落盘；编码 / 缩进 / 绑定意图仍照旧写，
-        // 它们与草稿箱无关、换环境也有意义。
+        // 书签的三个落点（按归属分流，不再"一刀切不落盘"）：
+        //   - 草稿箱文件：留在便携层 sidecar（草稿箱「书签」分组扫的就是它）；
+        //   - 项目内普通文件：写项目库 `file_bookmarks` 表，sidecar 不留书签；
+        //   - 项目外文件：会话内临时物，不落盘。
+        // 编码 / 缩进 / 绑定意图仍照旧写便携层，它们与草稿箱无关、换环境也有意义。
         let mut meta = meta.clone();
         if self.scratchpad_relative(path).is_none() {
+            if let Some((root, key)) = self.bookmark_scope(path) {
+                let rows: Vec<_> = meta.bookmarks.iter().map(bookmark_row).collect();
+                self.bookmark_store(&root)?
+                    .save(&key, &rows, now_ms())
+                    .map_err(|error| ContractError::new(format!("书签落库失败: {error}")))?;
+            }
             meta.bookmarks.clear();
         }
         let meta = &meta;
@@ -228,6 +291,36 @@ impl MetaPort for WorkbenchMeta {
         }
         write_json_atomic(&target, state)
     }
+}
+
+/// 编辑器书签 → 落库形态
+fn bookmark_row(
+    bookmark: &editor_model::meta::types::Bookmark,
+) -> engine::persistence::file_bookmark_store::BookmarkRow {
+    engine::persistence::file_bookmark_store::BookmarkRow {
+        line: bookmark.line,
+        label: bookmark.label.clone(),
+        anchor: bookmark.anchor.clone(),
+    }
+}
+
+/// 落库形态 → 编辑器书签
+fn bookmark_from_row(
+    row: engine::persistence::file_bookmark_store::BookmarkRow,
+) -> editor_model::meta::types::Bookmark {
+    editor_model::meta::types::Bookmark {
+        line: row.line,
+        label: row.label,
+        anchor: row.anchor,
+    }
+}
+
+/// 当前毫秒时间戳（书签行的 `updated_at_ms`）
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
 }
 
 /// 原子写 JSON：同目录临时文件 + rename（失败时旧文件原样保留）

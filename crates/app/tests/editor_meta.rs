@@ -114,23 +114,80 @@ fn portable_round_trip_keeps_legacy_bookmarks_and_schema_version() {
 }
 
 #[test]
-fn bookmarks_of_files_outside_the_scratchpad_are_not_persisted() {
-    let project = temp_dir("outside-bookmarks");
+fn bookmarks_of_project_files_land_in_the_project_db() {
+    let project = temp_dir("db-bookmarks");
     let store = WorkbenchMeta::with_root(Some(project.clone()));
-    // 项目内、但不在 `scratchpad/` 下：不是草稿，书签不支持
+    // 项目内、但不在 `scratchpad/` 下：书签进项目库，不进 sidecar
     let path = seed_file(&project, "queries/orders.sql");
     let meta = rich_meta();
 
-    store.save_doc(&path, &meta).expect("其余字段照写");
+    store.save_doc(&path, &meta).expect("书签可落库");
 
     let sidecar = file_meta::meta_path(std::path::Path::new(&path));
     let shell: file_meta::FileMeta =
         serde_json::from_str(&fs::read_to_string(&sidecar).expect("sidecar 可读")).expect("合法 JSON");
-    assert!(shell.bookmarks.is_empty(), "外部文件的书签不落盘");
+    assert!(shell.bookmarks.is_empty(), "普通文件的书签不再写 sidecar 旧字段");
     assert!(shell.extra.contains_key(EXTRA_DOC), "编码 / 换行 / 绑定意图仍写");
 
+    assert!(
+        project.join(".RSmeta").join("project.db").exists(),
+        "书签落在项目库 .RSmeta/project.db"
+    );
+
+    // 换一个端口实例（模拟重开工作台）：书签从库里读回，其余便携字段照旧
+    let reopened = WorkbenchMeta::with_root(Some(project.clone()));
+    let snapshot = reopened.snapshot(&path).expect("快照可读");
+    assert_eq!(snapshot.portable.bookmarks, meta.bookmarks, "跨实例复现书签");
+    assert_eq!(snapshot.portable.encoding.as_deref(), Some("utf-8"));
+
+    // 清空书签 = 删行，不留空记录
+    let mut cleared = meta.clone();
+    cleared.bookmarks.clear();
+    reopened.save_doc(&path, &cleared).expect("清书签");
+    let after = reopened.snapshot(&path).expect("快照可读");
+    assert!(after.portable.bookmarks.is_empty(), "清空后读回为空");
+    assert_eq!(after.portable.encoding.as_deref(), Some("utf-8"), "其余字段不受影响");
+}
+
+#[test]
+fn bookmarks_left_in_a_legacy_sidecar_are_read_once_for_migration() {
+    let project = temp_dir("legacy-bookmarks");
+    let store = WorkbenchMeta::with_root(Some(project.clone()));
+    let path = seed_file(&project, "queries/legacy.sql");
+    let sidecar = file_meta::meta_path(std::path::Path::new(&path));
+
+    // 旧版把非草稿箱书签写进文件旁 sidecar
+    let shell = file_meta::FileMeta {
+        bookmarks: vec![file_meta::Bookmark {
+            line: 7,
+            label: "old".into(),
+        }],
+        ..Default::default()
+    };
+    fs::write(&sidecar, serde_json::to_string_pretty(&shell).expect("可编码")).expect("可写");
+
     let snapshot = store.snapshot(&path).expect("快照可读");
-    assert!(snapshot.portable.bookmarks.is_empty(), "读回也不带书签");
+    assert_eq!(snapshot.portable.bookmarks.len(), 1, "库里没有时用旧 sidecar 兜底");
+    assert_eq!(snapshot.portable.bookmarks[0].line, 7);
+    assert!(snapshot.portable.bookmarks[0].anchor.is_empty(), "旧记录没有行锚");
+
+    // 下次保存即入库，同时把 sidecar 的旧书签清掉
+    store.save_doc(&path, &snapshot.portable).expect("迁移写回");
+    let again = store.snapshot(&path).expect("快照可读");
+    assert_eq!(again.portable.bookmarks.len(), 1, "迁移后仍可读");
+}
+
+#[test]
+fn bookmarks_of_files_outside_any_project_are_session_only() {
+    let outside = temp_dir("outside-bookmarks");
+    let file = outside.join("one-off.sql");
+    fs::write(&file, "select 1;\n").expect("可写");
+    let path = file.to_string_lossy().to_string();
+    let store = WorkbenchMeta::with_root(None);
+
+    store.save_doc(&path, &rich_meta()).expect("其余字段照写");
+    let snapshot = store.snapshot(&path).expect("快照可读");
+    assert!(snapshot.portable.bookmarks.is_empty(), "项目外没有归属库，书签不落盘");
     assert_eq!(
         snapshot.portable.encoding.as_deref(),
         Some("utf-8"),
