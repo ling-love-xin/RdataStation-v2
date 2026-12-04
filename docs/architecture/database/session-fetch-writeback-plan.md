@@ -141,7 +141,15 @@ ORDER BY x
 LIMIT 500 OFFSET 1000
 ```
 
-`filter.rs:81-112` 的 `rewrite_with_where_order` 已经是这个形状，窗口这条对齐它即可。同时剥掉原句自带的 `LIMIT`——否则窗口套窗口，行数语义会错（用户写了 `LIMIT 10` 却看到 500 行）。
+`filter.rs:81-112` 的 `rewrite_with_where_order` 已经是这个形状，窗口这条对齐它即可（实现上共用同一套顶层子句解析 `top_level_clauses`：`rds_sql::rewrite_as_window`）。
+
+**原句自带顶层 `LIMIT` 时不要套窗口**（K3 定案，取代本节早前"剥掉原句 LIMIT"的写法）：
+
+- 剥掉用户的 `LIMIT` 等于把"最多 10 行"放大成 500 行——那是**改结果集**，越过"不失真"底线；
+- 带 `LIMIT` 的查询本来就**有界**，直接整取代价很小，且顺序天然是用户写的那句；
+- 所以 `rewrite_as_window` 见到顶层 `LIMIT` 就返回 `None`，续取落法退成"取 `offset+page` 再客户端切"（`Continuation::Whole` 分支已按此改）。
+
+**外提 ORDER BY 的唯一风险与降级**：外层排序键必须是**输出列**，而用户可能按不在选择列表里的列排序（`SELECT a FROM t ORDER BY b`）——外层会报"列不存在"。这不是用户的错，续取路径检测到"窗口失败 + 外提过 ORDER BY"就回落客户端跳行（原句一字不动），与方言不认 `LIMIT/OFFSET` 时同一条路。
 
 ### 3.4 深翻闸门
 

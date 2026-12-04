@@ -411,8 +411,9 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
         // ---------- 取下一段（刀 1b）：原 SQL 窗口续取一页，新段 move 并入当前那份 ----------
         //
         // `after_row` = 已加载行数（不是源库行数）：跳行与取页都由引擎落成
-        // `LIMIT/OFFSET` 窗口（`window_sql`），所以**续取是重跑**——原查询 `ORDER BY`
-        // 不稳时两段之间可能重复 / 跳行，这条取舍如实写进交付提示（引擎事实里也带 Moving）。
+        // `LIMIT/OFFSET` 窗口（`window_sql`），所以**续取是重跑**。顶层 `ORDER BY` 已由
+        // 引擎提到窗口**外层**（K3），有排序的查询跨页有序；只有**原本就没有排序**的查询
+        // 两段之间可能重复 / 跳行，这条取舍如实写进交付提示（引擎事实里也带 Moving）。
         // 判据用 `can_fetch_more`：这份结果报到底了就拒绝，不再白跑一遍窗口。
         ResultRequest::FetchMore => {
             let Some(entry) = entry.filter(|item| item.has_grid()) else {

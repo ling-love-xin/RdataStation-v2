@@ -111,6 +111,103 @@ pub fn rewrite_with_where_order(
     Ok(Rewrite { sql, dropped_limit })
 }
 
+/// 分页窗口：一条查询的第 `[offset, offset+limit)` 行
+///
+/// 与 [`Rewrite`] 分开，因为续取要的比"一条能发的 SQL"多两样：
+///
+/// - `body`：原句在 `sql` 里的字节区间——驱动报的错位是相对**发出去的文本**的，
+///   要还原成用户原句坐标就得知道原句落在哪（`engine::sql_service::unwrap_segment_error`）；
+/// - `prefix` / `tail`：我们加的前后缀原文——驱动把出错点附近的原文贴进消息时要能摘掉。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PagedWindow {
+    /// 真正发给驱动的文本
+    pub sql: String,
+    /// 原句（已裁首尾空白与尾分号）在 `sql` 里的字节区间
+    pub body: std::ops::Range<usize>,
+    /// 加在**前面**的原文
+    pub prefix: &'static str,
+    /// 加在**后面**的原文（单行：驱动回显被截断时也要能整段匹配）
+    pub tail: String,
+    /// 被提到外层的顶层 `ORDER BY` 原文（含 `ORDER BY`；`None` = 原句没有顶层排序）
+    pub order: Option<String>,
+}
+
+/// 窗口包装的前缀
+pub const WINDOW_PREFIX: &str = "SELECT * FROM (\n";
+/// 窗口包装的子查询别名（MySQL 这类要求子查询有名字的方言用得上）
+pub const WINDOW_ALIAS: &str = "rds_segment";
+
+/// 把一条查询套成**分页窗口**：`SELECT * FROM (原句) AS rds_segment [ORDER BY …] LIMIT n OFFSET m`
+///
+/// ## 为什么必须外提 `ORDER BY`
+///
+/// 内层子查询的 `ORDER BY` 在标准层面**不被外层保留**——"第 3 页是哪 500 行"因此不成立
+/// （同一句 SQL 两次执行可以给出不同的第 501 行）。所以这里把顶层 `ORDER BY` 从原句里
+/// **摘出来放到外层**，让"取哪一段"和"怎么排"落在同一层：
+///
+/// ```sql
+/// SELECT * FROM (
+///   SELECT … FROM … WHERE …          -- 原句，已摘掉顶层 ORDER BY
+/// ) AS rds_segment ORDER BY x LIMIT 500 OFFSET 1000
+/// ```
+///
+/// ## 原句自带顶层 `LIMIT` 时**不套窗口**（返回 `None`）
+///
+/// 套窗口就得把用户的 `LIMIT` 摘掉（否则窗口套窗口），摘掉等于把"最多 10 行"放大成
+/// "500 行"——这是**改结果集**，不是分页。正确做法是原句整取：它有界，代价本来就小，
+/// 且顺序天然是用户写的那句。上层据此走"整取"分支。
+///
+/// 同理，`LIMIT` 不是简单数字（`LIMIT ALL` / `LIMIT 10, 20` / `FETCH FIRST`）时也返回
+/// `None`——不猜语法，交给整取。
+///
+/// `limit == 0` 或空句返回 `None`（没有"第 0 行的窗口"这种取数）。
+pub fn rewrite_as_window(original: &str, limit: usize, offset: usize) -> Option<PagedWindow> {
+    if limit == 0 {
+        return None;
+    }
+    let trimmed = original.trim().trim_end_matches(';').trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let clauses = top_level_clauses(trimmed);
+    // 用户自己限了行数：整取更忠实，也不存在"跨页顺序"问题（一页就取完）。
+    if clauses.limit_at.is_some() {
+        return None;
+    }
+
+    let body = trimmed[..clauses.body_end(trimmed.len())].trim_end();
+    if body.is_empty() {
+        return None;
+    }
+
+    let mut tail = String::from("\n) AS ");
+    tail.push_str(WINDOW_ALIAS);
+    let order = clauses.order_text(trimmed);
+    if let Some(order) = &order {
+        tail.push(' ');
+        tail.push_str(order);
+    }
+    tail.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+
+    let prefix = WINDOW_PREFIX;
+    let start = prefix.len();
+    Some(PagedWindow {
+        sql: format!("{prefix}{body}{tail}"),
+        body: start..start + body.len(),
+        prefix,
+        tail,
+        order,
+    })
+}
+
+/// 顶层是否已有 `LIMIT`（续取据此判断"这条查询要不要套窗口"）
+pub fn has_top_level_limit(sql: &str) -> bool {
+    top_level_clauses(sql.trim().trim_end_matches(';').trim_end())
+        .limit_at
+        .is_some()
+}
+
 /// 把「结果集的列 + 筛选词」拼成一条重查语句（关键词口径：每列 `LIKE '%词%'`）
 ///
 /// `cast_type` 是 CAST 的目标类型（通常 `TEXT`；MySQL 用 `CHAR`）。
@@ -421,8 +518,9 @@ fn quote_ident(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        rewrite_as_count, rewrite_with_filter, rewrite_with_grouping, rewrite_with_order,
-        rewrite_with_where, rewrite_with_where_order, top_level_clauses,
+        has_top_level_limit, rewrite_as_count, rewrite_as_window, rewrite_with_filter,
+        rewrite_with_grouping, rewrite_with_order, rewrite_with_where, rewrite_with_where_order,
+        top_level_clauses,
     };
 
     fn columns() -> Vec<String> {
@@ -791,5 +889,34 @@ mod tests {
         );
         assert!(by_where.sql.contains("WHERE id = 1"), "{}", by_where.sql);
         assert!(!by_filter.sql.contains("WHERE id = 1"), "{}", by_filter.sql);
+    }
+
+    /// 【K3】分页窗口：顶层 `ORDER BY` 提到外层，原句自带 `LIMIT` 时不套窗口。
+    #[test]
+    fn window_hoists_order_and_refuses_a_user_limit() {
+        let window =
+            rewrite_as_window(" SELECT n FROM t ORDER BY n DESC ; ", 500, 1000).expect("能套窗口");
+        assert_eq!(
+            window.sql,
+            "SELECT * FROM (\nSELECT n FROM t\n) AS rds_segment \
+             ORDER BY n DESC LIMIT 500 OFFSET 1000",
+            "ORDER BY 必须在外层，与 LIMIT 同一行（驱动回显被截断时也要能整段匹配）"
+        );
+        assert_eq!(window.order.as_deref(), Some("ORDER BY n DESC"));
+        assert_eq!(
+            &window.sql[window.body.clone()],
+            "SELECT n FROM t",
+            "body 必须正好圈住原句，续取报错才能还原坐标"
+        );
+
+        // 原句自带顶层 LIMIT：不套窗口（削掉它等于放大结果集）
+        assert!(rewrite_as_window("SELECT n FROM t LIMIT 10", 500, 0).is_none());
+        assert!(has_top_level_limit("SELECT n FROM t LIMIT 10"));
+        // 括号内的 LIMIT 不是顶层
+        assert!(!has_top_level_limit("SELECT * FROM (SELECT n FROM t LIMIT 3) x"));
+        assert!(!has_top_level_limit("SELECT n FROM t ORDER BY n"));
+
+        // 没有"第 0 行起的 0 行"这种窗口
+        assert!(rewrite_as_window("SELECT 1", 0, 0).is_none());
     }
 }

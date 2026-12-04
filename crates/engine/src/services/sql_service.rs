@@ -233,11 +233,8 @@ pub fn window_sql(sql: &str, limit: usize, offset: usize) -> Option<String> {
     window_segment(sql, limit, offset).map(|window| window.sql)
 }
 
-/// 窗口包装的前缀（套子查询的开头）
-const WRAP_PREFIX: &str = "SELECT * FROM (\n";
-
 /// 窗口包装的子查询别名（MySQL 这类要求子查询必须有别名的方言用得上）
-const WRAP_ALIAS: &str = "rds_segment";
+const WRAP_ALIAS: &str = rds_sql::WINDOW_ALIAS;
 
 /// 窗口包装的产物：套好的 SQL + **原句在它里面占哪一段** + 我们加的前后缀原文
 ///
@@ -256,9 +253,18 @@ pub struct WindowedSegment {
     prefix: &'static str,
     /// 我们加在**后面**的那段（含前导换行；同上）
     tail: String,
+    /// 被**提到外层**的 `ORDER BY`（`None` = 原句没有顶层排序）
+    ///
+    /// 有值才需要一条降级路：外提后引用的是**输出列**，而用户可能按"不在选择列表里的列"
+    /// 排序（`SELECT a FROM t ORDER BY b`）——外层会报"列不存在"。那不是用户的错，
+    /// 见续取路径上的回落（改走客户端跳行，原句不动）。
+    hoisted_order: Option<String>,
 }
 
 /// 构造函数——[`window_sql`] 与错误还原共用同一套算法（前缀长度必须对上）
+///
+/// 拼装本身在 `rds_sql::filter::rewrite_as_window`（与筛选/排序下发共用同一套顶层子句解析），
+/// 这里只保留**驱动相关**的两道闸门：这条语句有没有结果集、能不能被包进子查询。
 fn window_segment(sql: &str, limit: usize, offset: usize) -> Option<WindowedSegment> {
     let trimmed = sql.trim().trim_end_matches(';').trim_end();
     if trimmed.is_empty()
@@ -270,14 +276,16 @@ fn window_segment(sql: &str, limit: usize, offset: usize) -> Option<WindowedSegm
     {
         return None;
     }
-    let start = WRAP_PREFIX.len();
-    let tail = format!("\n) AS {WRAP_ALIAS} LIMIT {limit} OFFSET {offset}");
+    // 原句自带顶层 `LIMIT` 时 `rewrite_as_window` 返回 `None`（整取更忠实，见那边的注释）：
+    // 这条语句不套窗口，续取落法是 `Whole`。
+    let window = rds_sql::rewrite_as_window(sql, limit, offset)?;
     Some(WindowedSegment {
-        sql: format!("{WRAP_PREFIX}{trimmed}{tail}"),
-        body: start..start + trimmed.len(),
+        sql: window.sql,
+        body: window.body,
         indent: sql.len() - sql.trim_start().len(),
-        prefix: WRAP_PREFIX,
-        tail,
+        prefix: window.prefix,
+        tail: window.tail,
+        hoisted_order: window.order,
     })
 }
 
@@ -859,7 +867,7 @@ impl SqlService {
                     .filter(|_| !fetch_all)
                     .map(|_| cap.unwrap_or(DEFAULT_FETCH_ROWS as u64) as usize);
                 let mut windowed: Option<WindowedSegment> = None;
-                let (fetch_sql, fetch_cap, client_skip) = match options.after_row {
+                let (fetch_sql, fetch_cap, mut client_skip) = match options.after_row {
                     Some(offset) if after_row_page.is_some() => {
                         let page = after_row_page.expect("filter 已保证有值");
                         match continuation_plan(db.supports_offset_fetch(), sql, offset, page) {
@@ -873,12 +881,20 @@ impl SqlService {
                                 Some(offset.saturating_add(page) as u64),
                                 Some((offset, page)),
                             ),
-                            Continuation::Whole => (sql.to_string(), cap, None),
+                            // 包不了窗口的两种情况都要**正确取到这一段**：
+                            // ① 元信息/非查询语句——它们没有"第几行"，`Whole` 只是兜底；
+                            // ② **原句自带顶层 LIMIT**（`rewrite_as_window` 拒绝套窗口）——
+                            //    这时按原句整取只会重复第 1 页，必须照样"取 offset+page 再切"。
+                            Continuation::Whole => (
+                                sql.to_string(),
+                                Some(offset.saturating_add(page) as u64),
+                                Some((offset, page)),
+                            ),
                         }
                     }
                     _ => (sql.to_string(), cap, None),
                 };
-                let plain = run_plain_paged(
+                let mut plain = run_plain_paged(
                     &self.manager,
                     &db,
                     &fetch_sql,
@@ -888,10 +904,39 @@ impl SqlService {
                 )
                 .await;
                 // 包装不该泄漏到界面：续取报错按**用户原句**还原（位置 / 回显 SQL / 原因文本）
-                let plain = match windowed.as_ref() {
+                plain = match windowed.as_ref() {
                     Some(window) => unwrap_segment_error(plain, sql, window),
                     None => plain,
                 };
+                // 【降级】只有"把 ORDER BY 提到外层"这一件事可能让本来能跑的语句跑不动：
+                // 外层的排序键必须是**输出列**，而用户可能按不在选择列表里的列排序
+                // （`SELECT a FROM t ORDER BY b` → 外层 `ORDER BY b` 报"列不存在"）。
+                // 这不是用户的错，回落到客户端跳行：原句一字不动（顺序天然是用户那句），
+                // 代价是跳过的行要收回来再切——与方言不认 `LIMIT/OFFSET` 时同一条路。
+                if let (Some(window), Err(_)) = (windowed.as_ref(), &plain)
+                    && let Some(page) = after_row_page
+                    && let Some(offset) = options.after_row
+                    && window.hoisted_order.is_some()
+                {
+                    tracing::debug!(
+                        sql = %sql,
+                        offset,
+                        page,
+                        order = ?window.hoisted_order,
+                        "窗口续取失败，回落客户端跳行"
+                    );
+                    plain = run_plain_paged(
+                        &self.manager,
+                        &db,
+                        sql,
+                        effective_timeout,
+                        &conn_key,
+                        Some(offset.saturating_add(page) as u64),
+                    )
+                    .await;
+                    // 回落之后必须真的切行：窗口路径原本不需要这步，现在需要。
+                    client_skip = Some((offset, page));
+                }
                 plain.map(|(mut r, a)| {
                     // 客户端跳行：把已取到的 `offset + page` 行切出这一段。
                     // `Applied` 原样保留——它报的是**这次取数**的事实（取了多少、被
@@ -1834,6 +1879,65 @@ mod tests {
         // `WITH …` 也是查询：照样能分段（`SELECT * FROM (WITH …)` 四个方言都认）
         let cte = window_sql("WITH x AS (SELECT 1 AS n) SELECT n FROM x", 10, 0);
         assert!(cte.is_some(), "CTE 应当能分段：{cte:?}");
+    }
+
+    /// 【K3】顶层 `ORDER BY` 必须被**提到外层**：内层子查询的顺序不被标准保证，
+    /// 留在里面等于"第 3 页是哪 500 行"不成立。
+    #[test]
+    fn window_sql_hoists_top_level_order_by() {
+        use super::window_sql;
+
+        let wrapped = window_sql("SELECT n FROM t ORDER BY n DESC", 500, 1000).expect("能分段");
+        assert!(
+            wrapped.contains(") AS rds_segment ORDER BY n DESC LIMIT 500 OFFSET 1000"),
+            "ORDER BY 必须落在**外层**、与 LIMIT 同一行：{wrapped}"
+        );
+        let inner = wrapped
+            .split(") AS rds_segment")
+            .next()
+            .expect("总有前半段");
+        assert!(
+            !inner.to_uppercase().contains("ORDER BY"),
+            "内层不该再留一份排序（白排一遍全表）：{inner}"
+        );
+
+        // 内层（括号里）的 ORDER BY 不是顶层子句，不该被搬出去
+        let nested = window_sql(
+            "SELECT * FROM (SELECT n FROM t ORDER BY n) x",
+            500,
+            0,
+        )
+        .expect("能分段");
+        assert!(
+            nested.contains("(SELECT n FROM t ORDER BY n) x\n) AS rds_segment LIMIT 500 OFFSET 0"),
+            "括号内的 ORDER BY 不属于顶层，必须原样留在里面：{nested}"
+        );
+
+        // 字符串字面量里的 `order by` 不是子句（词法层就该认出来）
+        let literal = window_sql("SELECT 'order by x' AS s FROM t", 500, 0).expect("能分段");
+        assert!(
+            literal.contains("'order by x' AS s FROM t\n) AS rds_segment LIMIT 500 OFFSET 0"),
+            "字面量里的 order by 不许当子句：{literal}"
+        );
+    }
+
+    /// 【K3】原句自带顶层 `LIMIT` 时**不套窗口**：套了就得削掉用户的上限，
+    /// 等于把"最多 10 行"放大成 500 行——那是改结果集，不是分页。
+    #[test]
+    fn window_sql_refuses_queries_with_their_own_limit() {
+        use super::window_sql;
+
+        for sql in [
+            "SELECT n FROM t LIMIT 10",
+            "SELECT n FROM t ORDER BY n LIMIT 10 OFFSET 20",
+        ] {
+            assert!(window_sql(sql, 500, 0).is_none(), "自带 LIMIT 不该套窗口：{sql}");
+        }
+        // 续取落法随之变成"整取 + 客户端切"（不是重复第 1 页）
+        assert!(matches!(
+            super::continuation_plan(true, "SELECT n FROM t LIMIT 10", 500, 100),
+            super::Continuation::Whole
+        ));
     }
 
     /// 没有结果集的语句不能分段（DML / DDL / 空 / limit 0）
