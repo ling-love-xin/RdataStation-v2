@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub mod editor_adapter;
+pub mod editor_cell_outputs;
 pub mod editor_gateway;
 pub mod editor_install;
 pub mod editor_keys;

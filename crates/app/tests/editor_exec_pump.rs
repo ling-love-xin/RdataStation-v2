@@ -534,3 +534,101 @@ fn every_receipt_asks_the_advance_sink_whether_another_statement_is_queued(
         "问的是回执所属的那份文档：{seen:?}"
     );
 }
+
+/// 逐格输出（刀 D-3）：`Started` / `Chunk` / `Finished` 三路都进格账，流式文本按句柄累积；
+/// 单文档执行的句柄（`run-N`）不进格账——那是 SQL 结果区的事。
+#[gpui_kit::test]
+fn cell_events_fill_the_cell_ledger_and_plain_handles_stay_out(cx: &mut TestAppContext) {
+    use editor_model::result::{Stream, StreamChunk};
+
+    cx.update(gpui_kit::init);
+    let service = Arc::new(ScriptedService::new(vec![
+        ExecEvent::Started {
+            document: doc(),
+            handle: "cell-1-1".into(),
+        },
+        ExecEvent::Chunk {
+            document: doc(),
+            handle: "cell-1-1".into(),
+            chunk: StreamChunk::new(Stream::Stdout, "hello "),
+        },
+        ExecEvent::Chunk {
+            document: doc(),
+            handle: "cell-1-1".into(),
+            chunk: StreamChunk::new(Stream::Stdout, "world\n"),
+        },
+        ExecEvent::Finished {
+            envelope: Envelope::new(doc().as_str(), "cell-1-1", Some(7), Outcome::Message("ok".into()))
+                .with_meta(ExecMeta::default()),
+        },
+        // 单文档执行：不该在格账里留痕
+        ExecEvent::Started {
+            document: doc(),
+            handle: "run-9".into(),
+        },
+    ]));
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let pump = Rc::new(RefCell::new(ExecPump::new(
+        Arc::clone(&service) as Arc<dyn ExecService>,
+        Rc::clone(&store),
+    )));
+
+    let pumped = cx.update(|cx| pump.borrow_mut().pump(cx));
+
+    assert_eq!(pumped.started, 2, "{pumped:?}");
+    assert_eq!(pumped.chunks, 2, "{pumped:?}");
+    assert_eq!(pumped.finished, 1, "{pumped:?}");
+    assert_eq!(pumped.cells, 4, "格账只记 cell- 句柄的三条路（1 受理 + 2 段 + 1 终态）：{pumped:?}");
+
+    let cells = pump.borrow().cells().clone();
+    let cards = cells.borrow();
+    let card = cards.get(&doc(), "cell-1-1").expect("这一格有卡");
+    assert_eq!(card.index, 1);
+    assert_eq!(card.stream, "hello world\n", "流式文本按到达顺序拼");
+    assert_eq!(
+        card.state,
+        rds_app::editor_cell_outputs::CellState::Done {
+            in_n: None,
+            elapsed_ms: Some(7)
+        }
+    );
+    assert!(cards.get(&doc(), "run-9").is_none(), "单文档句柄不进格账");
+}
+
+/// 一次 drain 就交完的桩：把预置事件原样吐出（不接提交）
+struct ScriptedService {
+    events: Mutex<Vec<ExecEvent>>,
+}
+
+impl ScriptedService {
+    fn new(events: Vec<ExecEvent>) -> Self {
+        Self {
+            events: Mutex::new(events),
+        }
+    }
+}
+
+impl ExecService for ScriptedService {
+    fn submit(&self, request: ExecRequest) -> Result<ExecPlan, ContractError> {
+        Err(ContractError::new(format!(
+            "测试桩不接受提交：{}",
+            request.handle()
+        )))
+    }
+
+    fn cancel(&self, _handle: &ExecHandle) -> bool {
+        false
+    }
+
+    fn drain(&self) -> Vec<ExecEvent> {
+        let mut guard = self
+            .events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    fn is_busy(&self) -> bool {
+        false
+    }
+}

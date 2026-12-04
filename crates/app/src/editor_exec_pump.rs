@@ -24,6 +24,7 @@ use editor_model::ids::DocumentId;
 use editor_model::result::{Outcome, ResultKind};
 use gpui_kit::{App, WeakEntity, Window};
 
+use crate::editor_cell_outputs::CellOutputs;
 use crate::editor_output_view::EditorOutputHost;
 use crate::editor_result_store::{EditorResultStore, Recorded};
 use crate::editor_result_view::EditorResultHost;
@@ -75,6 +76,8 @@ pub struct Pumped {
     pub failures: Vec<Failure>,
     /// 本轮**成功**执行过的文档（去重；草稿元数据回写用，与 `failures` 互斥）
     pub succeeded: Vec<DocumentId>,
+    /// 写进格账的次数（`Started` / `Chunk` / `Finished` 三路各计一次；只有 `cell-` 句柄算）
+    pub cells: usize,
 }
 
 impl Pumped {
@@ -88,6 +91,9 @@ impl Pumped {
 pub struct ExecPump {
     service: Arc<dyn ExecService>,
     store: Rc<RefCell<EditorResultStore>>,
+    /// 逐格输出账（刀 D-3）：按执行句柄记 Running / 流式文本 / 终态；与 `store` 并行不替代
+    /// （`store` 是"这份文档现在摆什么"，格账是"哪一格跑到哪了"，单文档执行不进格账）
+    cells: Rc<RefCell<CellOutputs>>,
     hosts: Vec<(DocumentId, HostRef)>,
     /// 失败回流口（装配点设一次；`None` = 只入槽、不弹全局通知）
     failure_sink: Option<Rc<dyn Fn(&[Failure], &mut App)>>,
@@ -104,6 +110,7 @@ impl ExecPump {
         Self {
             service,
             store,
+            cells: Rc::new(RefCell::new(CellOutputs::new())),
             hosts: Vec::new(),
             failure_sink: None,
             success_sink: None,
@@ -166,6 +173,11 @@ impl ExecPump {
         &self.store
     }
 
+    /// 逐格输出账（与卡片栈宿主共享的那一份；刀 D-3）
+    pub fn cells(&self) -> &Rc<RefCell<CellOutputs>> {
+        &self.cells
+    }
+
     /// 有活没干完（状态栏"执行中"的判据仍以通道为准，这里只转发）
     pub fn is_busy(&self) -> bool {
         self.service.is_busy()
@@ -179,10 +191,29 @@ impl ExecPump {
 
         for event in events {
             match event {
-                ExecEvent::Started { .. } => pumped.started += 1,
-                ExecEvent::Chunk { .. } => pumped.chunks += 1,
+                // 逐格输出（刀 D-3）：受理与流式文本进格账，不再只数个数
+                ExecEvent::Started { document, handle } => {
+                    pumped.started += 1;
+                    if self.cells.borrow_mut().started(&document, &handle) {
+                        pumped.cells += 1;
+                    }
+                }
+                ExecEvent::Chunk {
+                    document,
+                    handle,
+                    chunk,
+                } => {
+                    pumped.chunks += 1;
+                    if self.cells.borrow_mut().chunk(&document, &handle, &chunk) {
+                        pumped.cells += 1;
+                    }
+                }
                 ExecEvent::Finished { envelope } => {
                     pumped.finished += 1;
+                    // 格账先记（信封下面 move 进结果存储）：`cell-` 句柄才进账，单文档执行不进
+                    if self.cells.borrow_mut().finish(&envelope) {
+                        pumped.cells += 1;
+                    }
                     // 审计徽标先于落库交出去：它说的是「这一次执行」的留痕，与结果落成什么形态无关
                     if let Some(sink) = &self.audit_sink {
                         sink(envelope.document(), envelope.meta().audit.as_deref(), cx);

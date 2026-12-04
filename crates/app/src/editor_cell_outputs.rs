@@ -1,0 +1,375 @@
+// 责任: 分析模式的**逐格输出存储**（刀 D-3 第一段）——按执行句柄记住每一格的运行态
+//       （Running / Done / Failed / Cancelled / Stale）、流式累积文本与终态信封，供底部卡片栈按格读。
+//
+// 口径:
+//   - 键是**执行句柄** `cell-{index}-{seq}`（`editor_adapter::run_cell` 生成），不是格号：
+//     格号会随上方插入分隔行而移动，句柄不会；
+//   - 但"同一格重跑"要让位：`started` 到来时先摘掉同文档同 `index` 的旧卡——Jupyter 语义是
+//     一格一份输出，否则重跑十次会堆十张卡；
+//   - 只认 `cell-` 前缀的句柄：单文档执行（`run-N`）不该出现在这本账里，SQL 结果区管它；
+//   - **陈旧不在本模块算**：判陈旧要正文（`cell_scan` 的 marker + body 哈希），存储拿不到文本；
+//     宿主重扫后调 `stamp` 盖指纹、`is_stale` 比对。这里不读文档、不猜格号；
+//   - 不通知、不重绘：谁写谁标脏（泵把写入次数与受影响的文档交出去），下一帧重画由宿主决定。
+//
+// 不拆理由: 状态机、句柄解析、陈旧比对共用同一份「格卡」定义；拆开会让三处对同一张卡
+// 各写一套字段，迟早出现"泵认为 Done、卡片认为 Running"这类两套真相。
+
+use std::collections::HashMap;
+
+use editor_model::ids::DocumentId;
+use editor_model::result::{Envelope, Outcome, StreamChunk};
+
+/// 句柄前缀（与 `editor_adapter::run_cell` 的 `cell-{index}-{seq}` 是同一个口径）
+const CELL_PREFIX: &str = "cell-";
+
+/// 一张格卡当前处在什么状态
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CellState {
+    /// 已受理、还在跑（`Started` 到了、终态没到）
+    Running,
+    /// 跑完且成功
+    ///
+    /// `in_n` 现在恒为 `None`：执行契约（`ExecMeta`）还没有 `execution_count` 字段，
+    /// 卡头先不摆 `In[n]`。补字段是另一次契约变更，不在这里编一个数。
+    Done { in_n: Option<u64>, elapsed_ms: Option<u64> },
+    /// 失败（原文，不加工）
+    Failed(String),
+    /// 用户取消
+    Cancelled,
+    /// 格内容在跑完之后变过：输出是旧的（不隐藏，卡片上挂"内容已变"徽标）
+    Stale,
+}
+
+/// 一格的一次执行（重跑会换一张新卡，旧的按 `index` 摘掉）
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellOutput {
+    pub document: DocumentId,
+    /// 执行句柄（取消反查 / 日志用）
+    pub cell: String,
+    /// 格号（0 基；卡片排序与"跳格"读它）
+    pub index: usize,
+    pub state: CellState,
+    /// 终态信封（富输出渲染读 `Outcome`；运行中为 `None`）
+    pub outcome: Option<Outcome>,
+    /// 流式累积（`Chunk` 边到边拼；终态是 `Stream` 而在跑时没收到块时用终态拼一次）
+    pub stream: String,
+    /// 跑这一格时正文的指纹（宿主盖；`None` = 还没盖，判不了陈旧）
+    fingerprint: Option<u64>,
+}
+
+impl CellOutput {
+    /// 这张卡对应正文的指纹（宿主盖过才有）
+    pub fn fingerprint(&self) -> Option<u64> {
+        self.fingerprint
+    }
+
+    /// 正文指纹对不上 → 这张卡的输出是旧的
+    ///
+    /// 还在跑的卡不判陈旧：它跑的就是当前正文（用户中途改了正文，结果到账后下一次重扫再判）。
+    pub fn is_stale(&self, current: u64) -> bool {
+        if matches!(self.state, CellState::Running) {
+            return false;
+        }
+        self.fingerprint.is_some_and(|known| known != current)
+    }
+}
+
+/// 按 `(文档, 句柄)` 存的格卡表
+#[derive(Debug, Default)]
+pub struct CellOutputs {
+    map: HashMap<(DocumentId, String), CellOutput>,
+}
+
+impl CellOutputs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 句柄 → 格号（`cell-3-17` → 3）；不是格句柄返回 `None`
+    ///
+    /// 只认第一段是数字、第二段是序号的三段式；`cell-3` / `cell-x-1` 一律不认（宁可不认，
+    /// 也不把单文档的句柄混进来）。
+    pub fn index_of(handle: &str) -> Option<usize> {
+        let rest = handle.strip_prefix(CELL_PREFIX)?;
+        let (index, seq) = rest.split_once('-')?;
+        let index = index.parse::<usize>().ok()?;
+        (!seq.is_empty() && seq.chars().all(|c| c.is_ascii_digit())).then_some(index)
+    }
+
+    /// 受理一格：置 `Running`，并摘掉同文档同格号的旧卡（重跑让位）
+    ///
+    /// 返回 `false` = 不是格句柄（本账不管）。
+    pub fn started(&mut self, document: &DocumentId, handle: &str) -> bool {
+        let Some(index) = Self::index_of(handle) else {
+            return false;
+        };
+        self.map
+            .retain(|(known_document, known_handle), _| {
+                known_document != document || Self::index_of(known_handle) != Some(index)
+            });
+        self.map.insert(
+            (document.clone(), handle.to_string()),
+            CellOutput {
+                document: document.clone(),
+                cell: handle.to_string(),
+                index,
+                state: CellState::Running,
+                outcome: None,
+                stream: String::new(),
+                fingerprint: None,
+            },
+        );
+        true
+    }
+
+    /// 途中一段输出：追加到该格的流；卡还没建（后端没发 `Started`）就补建
+    ///
+    /// 返回 `false` = 不是格句柄或空块（空串不产文本，但空行照收——`print()` 的输出就是空行）。
+    pub fn chunk(&mut self, document: &DocumentId, handle: &str, chunk: &StreamChunk) -> bool {
+        let Some(index) = Self::index_of(handle) else {
+            return false;
+        };
+        let key = (document.clone(), handle.to_string());
+        let entry = self.map.entry(key).or_insert_with(|| CellOutput {
+            document: document.clone(),
+            cell: handle.to_string(),
+            index,
+            state: CellState::Running,
+            outcome: None,
+            stream: String::new(),
+            fingerprint: None,
+        });
+        // stderr 与 stdout 拼进同一段文本：卡片正文是一段等宽文本，不在这里分色
+        // （分色要有行级来源，`Stream` 位得跟着行存；等真需要再升成 Vec<(Stream, String)>）
+        entry.stream.push_str(chunk.text());
+        !chunk.text().is_empty()
+    }
+
+    /// 终态到账：写状态与信封；`Started` 没到过的句柄也会补建（进程后端可能从不发 `Started`）
+    ///
+    /// 返回 `false` = 不是格句柄。
+    pub fn finish(&mut self, envelope: &Envelope) -> bool {
+        let handle = envelope.handle();
+        let Some(index) = Self::index_of(handle) else {
+            return false;
+        };
+        let document = envelope.document();
+        let key = (document.clone(), handle.to_string());
+        let entry = self.map.entry(key).or_insert_with(|| CellOutput {
+            document: document.clone(),
+            cell: handle.to_string(),
+            index,
+            state: CellState::Running,
+            outcome: None,
+            stream: String::new(),
+            fingerprint: None,
+        });
+        entry.state = match envelope.outcome() {
+            Outcome::Error(reason) => CellState::Failed(reason.clone()),
+            Outcome::Cancelled => CellState::Cancelled,
+            _ => CellState::Done {
+                in_n: None,
+                elapsed_ms: envelope.elapsed_ms(),
+            },
+        };
+        entry.outcome = Some(envelope.outcome().clone());
+        // 跑时一个块都没收到、终态却是流：用终态的块拼一次（否则卡片正文是空的）
+        if entry.stream.is_empty() {
+            if let Some(Outcome::Stream(chunks)) = entry.outcome.as_ref() {
+                let text: String = chunks.iter().map(StreamChunk::text).collect();
+                entry.stream = text;
+            }
+        }
+        true
+    }
+
+    /// 给某格刚跑完的卡盖正文指纹（宿主重扫后调用）
+    ///
+    /// 只盖**最近一次**执行（同格号的卡只有一张，见 `started` 的让位口径）。
+    /// 返回盖了几张（0 = 这一格没有输出卡）。
+    pub fn stamp(&mut self, document: &DocumentId, index: usize, fingerprint: u64) -> usize {
+        let mut stamped = 0;
+        for output in self.map.values_mut() {
+            if &output.document == document && output.index == index {
+                output.fingerprint = Some(fingerprint);
+                stamped += 1;
+            }
+        }
+        stamped
+    }
+
+    /// 按现行指纹判陈旧并落成 `Stale`；返回标了几张
+    ///
+    /// 只在"确实变了"时改状态：没盖过指纹的卡不判（不知道跑的是哪段正文，不能凭空说它旧）。
+    pub fn mark_stale(&mut self, document: &DocumentId, index: usize, current: u64) -> usize {
+        let mut marked = 0;
+        for output in self.map.values_mut() {
+            if &output.document != document || output.index != index {
+                continue;
+            }
+            if output.is_stale(current) && output.state != CellState::Stale {
+                output.state = CellState::Stale;
+                marked += 1;
+            }
+        }
+        marked
+    }
+
+    /// 一份文档的卡，按格号升序（同格号不可能有多张，见 `started`）
+    pub fn cells(&self, document: &DocumentId) -> Vec<&CellOutput> {
+        let mut cells: Vec<&CellOutput> = self
+            .map
+            .values()
+            .filter(|output| &output.document == document)
+            .collect();
+        cells.sort_by_key(|output| (output.index, output.cell.clone()));
+        cells
+    }
+
+    /// 按句柄取一张卡
+    pub fn get(&self, document: &DocumentId, handle: &str) -> Option<&CellOutput> {
+        self.map.get(&(document.clone(), handle.to_string()))
+    }
+
+    /// 有没有任何格卡（宿主判"要不要画卡片栈"）
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// 关文档 / 重开时清空
+    pub fn clear_document(&mut self, document: &DocumentId) -> usize {
+        let before = self.map.len();
+        self.map.retain(|(known, _), _| known != document);
+        before - self.map.len()
+    }
+
+    /// 重扫后裁掉已经不存在的格（分隔行被删掉的那些）
+    ///
+    /// `live` 是当前文本里的格号集合。返回删掉的张数。不裁陈旧——内容变了但格还在的，
+    /// 走 `mark_stale`（卡片留着、挂徽标），那是另一件事。
+    pub fn prune(&mut self, document: &DocumentId, live: &[usize]) -> usize {
+        let before = self.map.len();
+        self.map.retain(|_, output| {
+            &output.document != document || live.contains(&output.index)
+        });
+        before - self.map.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor_model::result::{Outcome, Stream, StreamChunk};
+
+    fn doc() -> DocumentId {
+        DocumentId::new("note-1")
+    }
+
+    fn envelope(handle: &str, outcome: Outcome, elapsed: Option<u64>) -> Envelope {
+        Envelope::new(doc().as_str(), handle, elapsed, outcome)
+            .with_meta(editor_model::result::ExecMeta::default())
+    }
+
+    #[test]
+    fn only_cell_handles_enter_the_ledger() {
+        assert_eq!(CellOutputs::index_of("cell-0-1"), Some(0));
+        assert_eq!(CellOutputs::index_of("cell-12-340"), Some(12));
+        assert_eq!(CellOutputs::index_of("run-7"), None);
+        assert_eq!(CellOutputs::index_of("cell-3"), None);
+        assert_eq!(CellOutputs::index_of("cell-x-1"), None);
+        assert_eq!(CellOutputs::index_of("cell-1-x"), None);
+
+        let mut cells = CellOutputs::new();
+        assert!(!cells.started(&doc(), "run-7"), "单文档句柄不进格账");
+        assert!(cells.is_empty());
+    }
+
+    #[test]
+    fn a_rerun_takes_over_the_same_cell_instead_of_stacking_cards() {
+        let mut cells = CellOutputs::new();
+        cells.started(&doc(), "cell-1-1");
+        cells.chunk(&doc(), "cell-1-1", &StreamChunk::new(Stream::Stdout, "old\n"));
+        cells.started(&doc(), "cell-1-2");
+
+        let cards = cells.cells(&doc());
+        assert_eq!(cards.len(), 1, "重跑换新卡，旧卡让位");
+        assert_eq!(cards[0].cell, "cell-1-2");
+        assert_eq!(cards[0].state, CellState::Running);
+        assert!(cards[0].stream.is_empty(), "新卡不带上一轮的流");
+    }
+
+    #[test]
+    fn chunks_accumulate_and_a_finished_stream_backfills_an_empty_one() {
+        let mut cells = CellOutputs::new();
+        cells.started(&doc(), "cell-0-1");
+        cells.chunk(&doc(), "cell-0-1", &StreamChunk::new(Stream::Stdout, "a"));
+        cells.chunk(&doc(), "cell-0-1", &StreamChunk::new(Stream::Stderr, "b\n"));
+        assert_eq!(cells.get(&doc(), "cell-0-1").map(|c| c.stream.as_str()), Some("ab\n"));
+
+        // 另一格：跑时没收到块，终态是 Stream → 用终态拼
+        cells.finish(&envelope(
+            "cell-1-1",
+            Outcome::Stream(vec![StreamChunk::new(Stream::Stdout, "done\n")]),
+            Some(12),
+        ));
+        let card = cells.get(&doc(), "cell-1-1").expect("补建");
+        assert_eq!(card.stream, "done\n");
+        assert_eq!(card.state, CellState::Done { in_n: None, elapsed_ms: Some(12) });
+    }
+
+    #[test]
+    fn failure_and_cancel_are_told_apart() {
+        let mut cells = CellOutputs::new();
+        cells.finish(&envelope("cell-0-1", Outcome::Error("boom".into()), None));
+        cells.finish(&envelope("cell-1-1", Outcome::Cancelled, None));
+
+        assert_eq!(
+            cells.get(&doc(), "cell-0-1").map(|c| c.state.clone()),
+            Some(CellState::Failed("boom".into()))
+        );
+        assert_eq!(
+            cells.get(&doc(), "cell-1-1").map(|c| c.state.clone()),
+            Some(CellState::Cancelled)
+        );
+    }
+
+    #[test]
+    fn stale_needs_a_stamped_fingerprint_and_never_touches_a_running_card() {
+        let mut cells = CellOutputs::new();
+        cells.started(&doc(), "cell-0-1");
+        // 没盖指纹：说不清跑的是哪段正文，不判旧
+        assert_eq!(cells.mark_stale(&doc(), 0, 99), 0);
+
+        cells.finish(&envelope("cell-0-1", Outcome::Message("ok".into()), None));
+        assert_eq!(cells.stamp(&doc(), 0, 7), 1);
+        assert_eq!(cells.mark_stale(&doc(), 0, 7), 0, "指纹一致不算陈旧");
+        assert_eq!(cells.mark_stale(&doc(), 0, 8), 1);
+        assert_eq!(
+            cells.get(&doc(), "cell-0-1").map(|c| c.state.clone()),
+            Some(CellState::Stale)
+        );
+
+        // 还在跑的卡不判陈旧
+        cells.started(&doc(), "cell-2-5");
+        assert_eq!(cells.mark_stale(&doc(), 2, 999), 0);
+    }
+
+    #[test]
+    fn cards_sort_by_cell_index_and_prune_drops_the_gone_ones() {
+        let mut cells = CellOutputs::new();
+        for handle in ["cell-2-1", "cell-0-2", "cell-1-3"] {
+            cells.finish(&envelope(handle, Outcome::Message("ok".into()), None));
+        }
+        let order: Vec<usize> = cells.cells(&doc()).iter().map(|c| c.index).collect();
+        assert_eq!(order, vec![0, 1, 2], "卡片按格号排，不按到账顺序");
+
+        assert_eq!(cells.prune(&doc(), &[0, 2]), 1, "第 1 格没了（分隔行被删）");
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells.clear_document(&doc()), 2);
+        assert!(cells.is_empty());
+    }
+}
