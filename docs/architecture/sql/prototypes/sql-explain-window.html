@@ -157,6 +157,13 @@ button{cursor:pointer}
 .tsub{font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tright{display:flex;align-items:center;gap:6px;justify-self:end}
 .rows{font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap}
+.rows.act{display:inline-flex;align-items:baseline;gap:6px;color:var(--fg)}
+.rows.act em{font-style:normal;color:var(--dim);font-size:10px}
+.rows .ratio{font-size:9.5px;color:var(--amber);border:1px solid var(--amber-soft);border-radius:2px;padding:0 3px}
+/* 纯 CAST 投影：一行、压暗，不占两行 —— 实测一条普通查询就有两层 */
+.trow.pass{opacity:.62}
+.trow.pass .op-chip{color:var(--dim);border-style:dashed}
+.trow.pass:hover{opacity:1}
 .mini{font-size:10px;padding:0 5px;border-radius:2px;white-space:nowrap;border:1px solid}
 .mini.push{color:var(--teal);border-color:var(--teal-soft);background:var(--teal-soft)}
 .mini.warn{color:var(--amber);border-color:var(--amber-soft);background:var(--amber-soft)}
@@ -309,21 +316,36 @@ const SOURCE = {
     kind:'tree', tier:'T1 结构化', tierCls:'t1',
     sql:SQL_SMALL,
     sent:"EXPLAIN (FORMAT JSON) SELECT a FROM t WHERE a > 0 ORDER BY a",
-    src:"REAL_IN_MEMORY_PLAN（2026-11-27 真机，内存表）",
-    note:"样本原样：这条计划里没有 FILTER 节点，4 个算子、4 层。",
+    src:"2026-12-05 本机 DuckDB 2.0.1 实测（third_party/duckdb/2.0.1，1000 行内存表）",
+    note:"原样：`physical_plan` 是数组，节点只有 `name` / `children` / `extra_info`。四层里有**两层是纯 CAST 投影**（`CAST(#0 AS SMALLINT)` → `CAST(#0 AS INTEGER)`），这种层折叠成一行「类型适配」，否则一条普通查询就能把画布铺满。",
     nodes:[{
-      op:'PROJECTION', cls:'', desc:'CAST(#0 AS INTEGER)', sub:'输出投影', rows:'1',
-      extra:{Projections:'CAST(#0 AS INTEGER)','Estimated Cardinality':'1'}, kids:[{
-        op:'ORDER_BY', cls:'agg', desc:'a ASC', sub:'排序键 a', rows:'1',
-        extra:{'Order By':'a ASC','Estimated Cardinality':'1'}, kids:[{
-          op:'PROJECTION', cls:'', desc:'CAST(#0 AS TINYINT)', sub:'类型转换后上抛', rows:'1',
-          extra:{Projections:'CAST(#0 AS TINYINT)','Estimated Cardinality':'1'}, kids:[{
-            op:'SEQ_SCAN', cls:'scan', desc:'memory.main.t', sub:'[a]', rows:'1', badge:{t:'全表扫描',c:'push'},
-            extra:{Table:'memory.main.t',Type:'Sequential Scan',Projections:'a','Estimated Cardinality':'1'}, kids:[]
+      op:'PROJECTION', cls:'', desc:'CAST(#0 AS INTEGER)', sub:'输出投影', rows:'200',
+      actual:{rows:999, ms:0.15},
+      extra:{Projections:'CAST(#0 AS INTEGER)','Estimated Cardinality':'200'}, kids:[{
+        op:'ORDER_BY', cls:'agg', desc:'a ASC', sub:'排序键 a', rows:'200',
+        actual:{rows:999, ms:2.68},
+        extra:{'Order By':'a ASC','Estimated Cardinality':'200'}, kids:[{
+          op:'PROJECTION', cls:'', desc:'CAST(#0 AS SMALLINT)', sub:'类型转换后上抛', rows:'200',
+          actual:{rows:999, ms:0.12},
+          extra:{Projections:'CAST(#0 AS SMALLINT)','Estimated Cardinality':'200'}, kids:[{
+            op:'SEQ_SCAN', cls:'scan', desc:'memory.main.t', sub:'[a] · Filters (a > 0)', rows:'200',
+            actual:{rows:999, ms:0.90, scanned:1000},
+            badge:{t:'过滤已下推',c:'push'},
+            extra:{Table:'memory.main.t',Type:'Sequential Scan',Projections:'a',Filters:'(a > 0)','Estimated Cardinality':'200'}, kids:[]
           }]
         }]
       }]
-    }]
+    }],
+    /* 同一个查询的 EXPLAIN ANALYZE (FORMAT JSON)：key 变成 analyzed_plan，
+       值是对象而不是数组，且多出 io / optimizer / query / system 四块 */
+    analyze:{
+      key:'analyzed_plan',
+      sent:"EXPLAIN ANALYZE (FORMAT JSON) SELECT a FROM t WHERE a > 0 ORDER BY a",
+      wrappers:['RESULT_COLLECTOR','EXECUTE','EXPLAIN_ANALYZE'],
+      query:{total_time:10.469, cpu_time:3.85, total_rows_scanned:1000, total_intermediate_rows:3996,
+             peak_buffer_memory:552960, total_bytes_spilled:0},
+      optimizerTotal:0.3677, optimizerRules:45
+    }
   },
 
   pg:{
@@ -382,7 +404,8 @@ const FED = {
     sent:"EXPLAIN (FORMAT JSON) SELECT a FROM t WHERE a > 0 ORDER BY a",
     src:"同源库档：加速档本来就跑在 DuckDB 上",
     note:"加速档下计划由 DuckDB 给出，与源库档是同一份引擎的计划。",
-    nodes:SOURCE.duckdb.nodes
+    nodes:SOURCE.duckdb.nodes,
+    analyze:SOURCE.duckdb.analyze
   },
   mysql:{
     kind:'tree', tier:'T1 结构化', tierCls:'t1',
@@ -475,6 +498,8 @@ const STATIC = {
 const $ = (el, sel) => el.querySelector(sel);
 const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 const escAttr = s => esc(s).replace(/"/g,'&quot;');
+/* extra_info 的值可能是字符串，也可能是数组（实测 Projections 就是数组） */
+const arrayToText = v => Array.isArray(v) ? v.join(', ') : v;
 
 let toastTimer = 0;
 function toast(msg){
@@ -517,7 +542,10 @@ function planOf(st){
     return Object.assign({}, STATIC, {banner: miss});
   }
   if (st.channel === 'fed') return FED[st.conn] || FED.duckdb;
-  return SOURCE[st.conn];
+  const p = SOURCE[st.conn];
+  /* 实际执行档：同一个查询换成 EXPLAIN ANALYZE (FORMAT JSON)，语句与汇总都跟着换 */
+  if (st.actual && p && p.analyze) return Object.assign({}, p, {sent: p.analyze.sent, analyzed: p.analyze});
+  return p;
 }
 
 /** 能不能「实际执行」：只有 SQL 真在 DuckDB 上跑时才有 EXPLAIN ANALYZE */
@@ -538,21 +566,41 @@ function depthOf(nodes){
    渲染
    ══════════════════════════════════════════════════════════ */
 
+/* 只做类型适配的投影：Projections 全是 CAST(#n AS T) / #n —— 实测一个简单查询就有两层 */
+const PURE_CAST = /^(CAST\(#\d+ AS [A-Z0-9_()]+\)|#\d+)$/;
+function isPassThrough(n){
+  if (n.op !== 'PROJECTION') return false;
+  const p = n.extra && n.extra.Projections;
+  if (p === undefined) return false;
+  const list = Array.isArray(p) ? p : String(p).split(',').map(s => s.trim());
+  return list.length > 0 && list.every(x => PURE_CAST.test(String(x).trim()));
+}
+
 function renderTreeRow(entry, st){
   const n = entry.node;
   const hasKids = n.kids && n.kids.length;
   const open = !st.collapsed.has(entry.path);
   const sel = st.sel === entry.path;
   const badge = n.badge ? `<span class="mini ${n.badge.c}">${esc(n.badge.t)}</span>` : '';
-  const rows = st.actual
-    ? `<span class="rows" title="本样本没有实际行数">实 ?</span>`
-    : (n.rows && n.rows !== '—' ? `<span class="rows">≈${esc(n.rows)}</span>` : '');
-  return `<button type="button" class="trow" role="treeitem" data-sel="${entry.path}"
+  const pass = isPassThrough(n);
+  let rows;
+  if (st.actual && n.actual){
+    const est = Number(n.rows);
+    const ratio = est > 0 ? n.actual.rows / est : 0;
+    const ratioTxt = ratio >= 1.5 ? `×${Math.round(ratio)}` : (ratio > 0 && ratio < 0.5 ? `÷${Math.round(1 / ratio)}` : '≈估');
+    rows = `<span class="rows act" title="实际输出行 · 该算子耗时">${n.actual.rows} 行<em>${n.actual.ms.toFixed(2)} ms</em><span class="ratio">${ratioTxt}</span></span>`;
+  } else if (st.actual){
+    rows = `<span class="rows">—</span>`;
+  } else {
+    rows = (n.rows && n.rows !== '—') ? `<span class="rows">≈${esc(n.rows)}</span>` : '';
+  }
+  /* 两行封顶：类型适配行只留一行，避免"一条查询七层投影"把画布吃掉 */
+  return `<button type="button" class="trow ${pass ? 'pass' : ''}" role="treeitem" data-sel="${entry.path}"
       aria-selected="${sel}" aria-expanded="${hasKids ? open : 'false'}">
       <span class="car ${hasKids ? (open ? 'open' : '') : 'leaf'}">${hasKids ? ICON.chev : ICON.chev}</span>
       <span class="tmain">
-        <span class="line1"><span class="op-chip ${n.cls || ''}">${esc(n.op)}</span><span class="tdesc">${esc(n.desc)}</span>${badge}</span>
-        ${n.sub ? `<span class="tsub">${esc(n.sub)}</span>` : ''}
+        <span class="line1"><span class="op-chip ${n.cls || ''}">${esc(pass ? '类型适配' : n.op)}</span><span class="tdesc">${esc(n.desc)}</span>${badge}</span>
+        ${(!pass && n.sub) ? `<span class="tsub">${esc(n.sub)}</span>` : ''}
       </span>
       <span class="tright">${rows}</span>
     </button>`;
@@ -591,26 +639,33 @@ function renderSide(plan, st){
     const n = findNode(plan.nodes, st.sel) || plan.nodes[0];
     if (!n) return '';
     const extraKeys = Object.keys(n.extra || {});
+    const pass = isPassThrough(n);
+    const act = st.actual && n.actual
+      ? `<dt>实际输出</dt><dd>${n.actual.rows} 行</dd>
+         <dt>算子耗时</dt><dd>${n.actual.ms.toFixed(2)} ms</dd>
+         ${n.actual.scanned ? `<dt>扫描行</dt><dd>${n.actual.scanned}</dd>` : ''}
+         <dt>估算偏差</dt><dd>${n.rows && n.rows !== '—' ? `估 ${esc(n.rows)} → 实 ${n.actual.rows}（×${(n.actual.rows / Number(n.rows)).toFixed(1)}）` : '无估算'}</dd>`
+      : `<dt>预估行数</dt><dd>${
+            n.rows && n.rows !== '—' ? esc(n.rows) : '<span style="color:var(--dim)">该节点没给（如 UNION / DUMMY_SCAN）</span>'
+          }</dd>`;
     return `<div class="side-h"><h3>节点详情</h3><span class="op">${esc(n.op)}</span></div>
       <div class="side-b">
+        ${pass ? `<div class="banner info" style="margin:0 0 10px"><span class="bi">${ICON.warn}</span>
+          <span><b>类型适配层</b> —— DuckDB 在扫描后插了纯 <code>CAST</code> 投影，只改类型不改数据。画布里压成一行，不是省略信息。</span></div>` : ''}
         <dl class="kv">
           <dt>算子</dt><dd>${esc(n.op)}</dd>
           <dt>描述</dt><dd>${esc(n.desc)}</dd>
           ${n.sub ? `<dt>说明</dt><dd>${esc(n.sub)}</dd>` : ''}
-          <dt>${st.actual ? '实际行数' : '预估行数'}</dt><dd>${
-            st.actual
-              ? '<span style="color:var(--dim)">—（本样本没记实际值）</span>'
-              : (esc(n.rows || '—') + (n.rows && n.rows !== '—' ? '' : ' <span style="color:var(--dim)">（本样本未给）</span>'))
-          }</dd>
+          ${act}
           <dt>来源</dt><dd style="font-family:var(--sans);color:var(--muted);font-size:11px">${esc(plan.src || '')}</dd>
         </dl>
         <div class="sec"><h4>extra_info</h4><span class="n">${extraKeys.length} 项 · 全量</span></div>
         <table class="xkv"><colgroup><col class="k"><col class="v"></colgroup><tbody>
           ${extraKeys.length
-            ? extraKeys.map(k => `<tr><td>${esc(k)}</td><td>${esc(n.extra[k])}</td></tr>`).join('')
+            ? extraKeys.map(k => `<tr><td>${esc(k)}</td><td>${esc(arrayToText(n.extra[k]))}</td></tr>`).join('')
             : '<tr><td colspan="2" style="color:var(--dim)">这个节点没有 extra_info</td></tr>'}
         </tbody></table>
-        <p class="hintline">右侧不裁剪：解析器榨出来的键值全在这里。计划树负责"长什么样"，详情负责"凭什么这么判"。</p>
+        <p class="hintline">右侧不裁剪：解析器榨出来的键值全在这里（<code>Projections</code> 这类多值字段原样按数组展开）。</p>
       </div>`;
   }
   if (plan.kind === 'raw'){
@@ -729,10 +784,19 @@ function statusOf(plan, st){
     ? (st.channel === 'fed' ? '加速档 · 但引擎没给计划' : '源库 · 但驱动没给计划')
     : (st.channel === 'fed' ? '加速档 · 计划来自 DuckDB' : '源库');
   const mode = src === 'static' ? '静态计划' : '真实计划';
-  const est = st.actual ? '实' : '估';
+  /* 只有真拿到 analyzed_plan 才敢说「实」，否则开关打开也只是「估」 */
+  const est = (st.actual && plan.analyzed) ? '实' : '估';
   if (plan.kind === 'tree'){
     const n = countNodes(plan.nodes), d = depthOf(plan.nodes);
-    return `<span class="k">${esc(plan.sent || '')}</span><span class="dot"></span><span>${n} 个算子</span><span class="dot"></span><span>最深 ${d} 层</span><span class="dot"></span><span>${chan}</span><span class="dot"></span><span>${mode} · ${est}</span>`;
+    const a = plan.analyzed;
+    const tail = (st.actual && a)
+      ? `<span class="dot"></span><span>analyzed_plan</span>
+         <span class="dot"></span><span>总耗时 ${a.query.total_time.toFixed(2)} ms</span>
+         <span class="dot"></span><span>扫描 ${a.query.total_rows_scanned} 行 · 中间 ${a.query.total_intermediate_rows} 行</span>
+         <span class="dot"></span><span>峰值 ${(a.query.peak_buffer_memory / 1048576).toFixed(1)} MB · spill ${a.query.total_bytes_spilled} B</span>
+         <span class="dot"></span><span>优化器 ${a.optimizerRules} 规则 ${a.optimizerTotal.toFixed(2)} ms</span>`
+      : `<span class="dot"></span><span>${chan}</span><span class="dot"></span><span>${mode} · ${est}</span>`;
+    return `<span class="k">${esc(plan.sent || '')}</span><span class="dot"></span><span>${n} 个算子</span><span class="dot"></span><span>最深 ${d} 层</span>${tail}`;
   }
   if (plan.kind === 'table') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>${plan.rows.length} 行 · 每表一行</span><span class="dot"></span><span>非树形计划</span><span class="dot"></span><span>${mode} · ${est}</span>`;
   if (plan.kind === 'raw') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>原文 ${plan.raw.split('\n').length} 行</span><span class="dot"></span><span>未解析</span><span class="dot"></span><span>${mode}</span>`;
