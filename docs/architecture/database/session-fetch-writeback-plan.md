@@ -76,7 +76,7 @@ SessionState = Idle | Running | InTx | Broken
 
 **"会话死、数据活"是解耦的第一条。** 事务回滚不影响已取到的行——那些行是副本，不是游标位置的投影。
 
-### 2.3 事务内取数（当前缺口）
+### 2.3 事务内取数（K4 已落地）
 
 事务对象没有 `execute_paged`（#4）。所以事务内的首屏只能：
 
@@ -84,7 +84,18 @@ SessionState = Idle | Running | InTx | Broken
 tx.query( window_sql(sql, 500, 0) )   // 靠 SQL 改写限行，不靠 portal
 ```
 
-这要求 #9 的 ORDER BY 外提先修好，否则事务内分页顺序不成立。续取同理，事务内走 SQL 窗口。
+这要求 #9 的 ORDER BY 外提先修好（K3），否则事务内分页顺序不成立。续取同理，事务内走 SQL 窗口，`after_row` 就是窗口的 `OFFSET`。
+
+K4 的落地要点（`sql_service.rs` 事务分支）：
+
+| 事项 | 落法 | 为什么 |
+|---|---|---|
+| 首屏限行 | 与非事务路径**同一个** `window_segment` | 两条路径看到同一段行，语义不分裂 |
+| 续取 | `after_row` 当窗口 OFFSET | 事务里除了重跑没有别的路 |
+| 取数事实 | 自己构造 `Applied`：`limit = None`、`truncated = rows >= page`、`exhausted` 只敢报 Unknown/Yes | `None` 会被界面当成"已经取完"，事务结果就再也翻不动；`limit` 报 None 是承认"上限来自我们改写的 SQL"，不夸成驱动能力 |
+| 跨页一致性 | 报 `Moving` | read committed 下每次语句都是新快照；是否稳定取决于隔离级别，不能替用户假设 |
+| 行锁语句 | `FOR UPDATE / FOR SHARE / FOR NO KEY UPDATE / FOR KEY SHARE` 一律不套窗口 | 包进子查询后各库对"锁哪一层"处理不一（MySQL 5.7 直接报错），宁可原句执行 |
+| 错误还原 | 窗口 SQL 的报错按用户原句还原（`unwrap_segment_error`） | 界面不能把 `rds_segment` 这种壳泄漏给用户 |
 
 **事务内不做深翻**：事务里翻到第 10 万行，等于把事务持有的连接锁在一条长查询上。超过闸门只提示"请先在非事务模式取全量"。
 
@@ -290,9 +301,9 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | 刀 | 内容 | 主要文件 | 验收 |
 |---|---|---|---|
 | **K1** | 会话对象落地（无行为变化）：`transactions` → `sessions`，tab 引用会话；关 tab 时若有事务弹确认 | `connection_manager.rs`、`editor_ports/*` | 两 tab 同连接共享事务；关 tab 弹确认；现有 568 项面板测试不回归 |
-| **K2** | 拔游标：删 `cursor_session` 优先 + `fetch_via_cursor` + PG 实现；能力表 `server_cursor=false` | `fetch_exec.rs:383`、`postgres_native.rs`、`fetch.rs:162` | PG 首屏 `scanned≈500`，耗时与 200 行档同量级 |
-| **K3** | 窗口 SQL 外提 ORDER BY + 剥原句 LIMIT | `sql_service.rs:262-282`、`filter.rs` | 单测：内层 ORDER BY 一定出现在外层；用户 `LIMIT 10` 不被窗口放大 |
-| **K4** | 事务内取数走窗口 SQL（`tx.query(window_sql(...))`） | `sql_service.rs:784-830` | 事务内首屏 500 行、可续页、顺序正确 |
+| **K2** ✅ | 拔游标：删 `cursor_session` 优先 + `fetch_via_cursor` + PG 实现；能力表 `server_cursor=false` | `fetch_exec.rs:383`、`postgres_native.rs`、`fetch.rs:162` | PG 首屏 `scanned≈500`，耗时与 200 行档同量级 |
+| **K3** ✅ | 窗口 SQL：顶层 ORDER BY 提到**外层**（与 LIMIT 同一句），不留在会被优化的内层；**原句自带顶层 LIMIT 时拒绝套窗口**（整取 + 客户端切行）；外提后列名不解析（`ORDER BY` 引用非输出列）→ 回落客户端跳行。拼装下沉到 `rds_sql::rewrite_as_window` | `sql_service.rs` `window_segment`、`rds-sql/src/filter.rs` | 单测：内层 `SELECT` 里没有 ORDER BY；用户 `LIMIT 10` 不被窗口放大 |
+| **K4** ✅ | 事务内取数走窗口 SQL：`tx.query(window_sql(...))`，`after_row` 作 OFFSET，自造 `Applied` 让界面知道还能不能翻；行锁语句不套窗口 | `sql_service.rs` 事务分支 | 事务内首屏 500 行、可续页、顺序正确 |
 | **K5** | 大结果通路：取数中按阈值切档，切档时边取边写表（不攒内存） | `entry.rs:821-843`、`fetch_exec.rs`、`duckdb_service.rs` | 取 1,000 万行，峰值内存 < 128 MiB |
 | **K5b** | 类型元数据改为驱动直报：`ColumnMeta.db_type`（PG `pg_type.name()` 等），`column_types` 不再从 Arrow 反推；Arrow 降为可选加速 | `models.rs:44-54`、四库 `rows_to_arrow`、`source.rs:112` | 落表后 `SELECT SUM(金额)` 直接成功；`ORDER BY 日期` 与源库一致；网格显示不变 |
 | **K6** | 下线本地重排：分组页/主网格排序筛选全部改下发 SQL + offset 归零 | `lifecycle.rs:808-842`、`events.rs:1322-1340`、`grid/*` | 分组页排序后行数与源库一致；无"本地排序"残留调用 |

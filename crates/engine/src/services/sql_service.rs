@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::cache::get_query_cache;
 use crate::connection_manager::ConnectionManager;
-use crate::driver::fetch::Applied;
+use crate::driver::fetch::{Applied, Consistency, Exhausted, LimitImpl, StopReason};
 use crate::driver::traits::DynDatabase;
 use crate::persistence::history_store::{self, SqlHistoryEntry};
 use crate::sql::SqlEngine;
@@ -273,6 +273,9 @@ fn window_segment(sql: &str, limit: usize, offset: usize) -> Option<WindowedSegm
         // 元信息 / 会话控制语句**不能包**（`SELECT * FROM (EXPLAIN …)` 是语法错误，真机踩到）：
         // 它们在 `execute_first_segment` 里走“原路执行”分支，分段自然也就无从谈起
         || !crate::driver::utils::wrappable_in_subquery(trimmed)
+        // 行锁子句不能包：`SELECT … FOR UPDATE` 包进子查询后，各库对"锁的是哪层"处理不一
+        // （PG 允许但语义变了，MySQL 5.7 直接报错）。要锁行的查询原句执行，不套窗口。
+        || has_row_lock_clause(trimmed)
     {
         return None;
     }
@@ -287,6 +290,21 @@ fn window_segment(sql: &str, limit: usize, offset: usize) -> Option<WindowedSegm
         tail: window.tail,
         hoisted_order: window.order,
     })
+}
+
+/// 语句里是否有行锁子句（`FOR UPDATE` / `FOR SHARE` / `FOR NO KEY UPDATE` …）
+///
+/// 只看"归一化空白后的大写字面是否包含"：字符串字面量里的 `for update` 会误判，
+/// 但误判的方向是**不套窗口**（原句执行，结果正确、只是不省扫描），不会造成错误结果。
+fn has_row_lock_clause(sql: &str) -> bool {
+    let normalized = sql
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    ["FOR UPDATE", "FOR SHARE", "FOR NO KEY UPDATE", "FOR KEY SHARE"]
+        .iter()
+        .any(|clause| normalized.contains(clause))
 }
 
 /// 把「相对窗口 SQL」的错误结论还原成「相对用户原句」的
@@ -790,6 +808,25 @@ impl SqlService {
             Some(policies.row_cap(DEFAULT_FETCH_ROWS) as u64)
         };
         let query_result: Result<(QueryResult, Option<Applied>), CoreError> = if in_transaction || auto_begin {
+            // 【K4】事务内取数：事务对象只有 `query`，**没有** `execute_paged`（`Transaction`
+            // trait 上就没有这个方法），所以事务里无法按页取。若不处理，`SELECT * FROM 大表`
+            // 在事务里就是整体物化——首屏等全量。
+            //
+            // 落法：用与非事务路径**同一套**窗口 SQL（`window_segment`）把服务端卡在一页上。
+            // 首屏取 `[0, page)`，续取按 `after_row` 跳。包的语义与外面完全一致（ORDER BY 外提 /
+            // 自带 LIMIT 不套窗口 / 会锁行的语句不套窗口），所以事务内外看到的是同一段行。
+            let tx_page = cap.unwrap_or(DEFAULT_FETCH_ROWS as u64) as usize;
+            let tx_offset = options.after_row.filter(|offset| *offset > 0).unwrap_or(0);
+            let tx_window = if is_dql && !fetch_all {
+                window_segment(sql, tx_page, tx_offset)
+            } else {
+                None
+            };
+            let tx_sql = tx_window
+                .as_ref()
+                .map(|window| window.sql.as_str())
+                .unwrap_or(sql);
+
             // T2c-1：schema 上下文作为**事务内首条语句**（与用户语句同一事务连接）。
             // PG 的 `SET search_path` 走 prepared 正常；MySQL 的 `USE` 走 prepared 会被拒
             // （1295）——由 `MySqlTransaction::query` 的文本协议路由兜底。应用失败如实报错
@@ -805,13 +842,47 @@ impl SqlService {
             // `tokio::time::timeout` 兜——到点放弃等待并**断开重连**该物理连接（连接一断，
             // 服务端会中止还在跑的语句），事务随之整个回滚。半途的事务无法续用（丢了这条
             // 语句的上下文），如实报「事务已回滚」比假装能继续诚实。
-            match query_in_transaction_bounded(&self.manager, &tx_key, sql, effective_timeout)
-                .await
-            {
-                TransactionBounded::Done(result) => result.map(|r| (r, None)),
+            let tx_result =
+                query_in_transaction_bounded(&self.manager, &tx_key, tx_sql, effective_timeout)
+                    .await;
+            // 窗口包装不该泄漏到界面：报错位置 / 回显 SQL / 原因文本按**用户原句**还原。
+            let tx_result = match (&tx_window, tx_result) {
+                (Some(window), TransactionBounded::Done(result)) => {
+                    TransactionBounded::Done(unwrap_segment_error(result, sql, window))
+                }
+                (_, other) => other,
+            };
+            match tx_result {
+                TransactionBounded::Done(result) => result.map(|r| {
+                    // 事务里没有驱动级的取数事实，但"这一页之后还有没有"必须如实说——
+                    // 否则界面不知道还能不能往下翻（`applied = None` 会被当成已经取完）。
+                    let fact = tx_window.as_ref().map(|_| {
+                        let rows = r.total_rows() as u64;
+                        let more = rows >= tx_page as u64;
+                        Applied {
+                            // 上限不是驱动给的，是我们改写的 SQL —— 按 `None` 报，不夸成服务端能力
+                            limit: LimitImpl::None,
+                            truncated: more,
+                            exhausted: if more {
+                                Exhausted::Unknown
+                            } else {
+                                Exhausted::Yes
+                            },
+                            scanned_hint: None,
+                            // 事务内续取是重跑窗口：快照是否漂移取决于隔离级别，保守报可能漂移
+                            consistency: Consistency::Moving,
+                            stop: if more {
+                                StopReason::Cap
+                            } else {
+                                StopReason::Exhausted
+                            },
+                        }
+                    });
+                    (r, fact)
+                }),
                 // 竞态兜底：刚判过还有、这会儿被别处提交/回滚了 → 回落普通路径
                 TransactionBounded::NoTransaction => {
-                    run_plain(&self.manager, &db, sql, effective_timeout, &conn_key)
+                    run_plain(&self.manager, &db, tx_sql, effective_timeout, &conn_key)
                         .await
                         .map(|r| (r, None))
                 }
@@ -1656,6 +1727,106 @@ mod tests {
             crate::driver::fetch::Consistency::Moving,
             "续取是重新执行 + 跳行：跨页可能因并发写入漂移，必须如实报"
         );
+
+        manager.remove_connection(&conn_id).await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 【K4】事务内取数同样按页：事务对象只有 `query`、没有 `execute_paged`，
+    /// 不套窗口就等于把整个结果集在事务里物化——首屏要等全量。
+    ///
+    /// 钉四件事：首屏只取一页（1200 行的表不返回 1200 行）、`after_row` 能续到正确的行、
+    /// 到底那页如实报「取完了」、以及**不把 SQL 改写夸成驱动能力**（`LimitImpl::None`）。
+    #[tokio::test]
+    async fn transaction_select_is_windowed_to_one_page() {
+        use crate::driver::fetch::{Consistency, Exhausted, LimitImpl};
+        use crate::{AutoDriverRegistrar, DriverConnectionConfig};
+
+
+        AutoDriverRegistrar::register_builtin_drivers();
+        let manager = Arc::new(ConnectionManager::new());
+        let path = paths::temp_dir().join("engine-tx-window-test.db");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DriverConnectionConfig::new("sqlite");
+        config.name = Some("事务取数单测".to_string());
+        config.file_path = Some(path.to_string_lossy().into_owned());
+        let (conn_id, db) = manager
+            .create_connection_with_registry(config)
+            .await
+            .expect("sqlite 建连");
+        db.query("CREATE TABLE t (n INTEGER)").await.expect("建表");
+        db.query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1200) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await
+        .expect("灌数据");
+
+        let service = SqlService::new(manager.clone());
+        let options = |after_row: Option<usize>| SqlExecuteOptions {
+            record_history: false,
+            // 自动提交关 → 语句进事务分支（K4 之前这条分支整体物化）
+            use_transaction: true,
+            after_row,
+            ..Default::default()
+        };
+
+        let first = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                options(None),
+            )
+            .await
+            .expect("事务内首屏");
+        assert_eq!(
+            first.result.total_rows(),
+            500,
+            "事务内首屏也只取一页，不再把 1200 行整体物化"
+        );
+        let applied = first.applied.expect("事务内也要知道「还有没有下一页」");
+        assert!(applied.truncated, "1200 行的表首屏之后还有，必须如实说");
+        assert_eq!(applied.exhausted, Exhausted::Unknown, "没取到底，不能说取完了");
+        assert_eq!(
+            applied.limit,
+            LimitImpl::None,
+            "上限来自我们改写的 SQL，不是驱动有 LIMIT 参数——不能夸成驱动能力"
+        );
+        assert_eq!(
+            applied.consistency,
+            Consistency::Moving,
+            "事务内续取同样是重跑窗口，隔离级别不足以保证同一快照时必须如实报"
+        );
+
+        let second = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                options(Some(500)),
+            )
+            .await
+            .expect("事务内续第二页");
+        assert_eq!(second.result.total_rows(), 500, "第二页也是一页");
+        // 载荷可能是行式也可能是列式（驱动自己决定），`to_rows` 是统一出口
+        let rows = second.result.to_rows();
+        assert_eq!(
+            rows.first().map(|row| row[0].to_string()),
+            Some("501".to_string()),
+            "第二页首行必须是第 501 行：跨页顺序由外提的 ORDER BY 保证"
+        );
+
+        let last = service
+            .execute(
+                Some(conn_id.clone()),
+                "SELECT n FROM t ORDER BY n",
+                options(Some(1000)),
+            )
+            .await
+            .expect("事务内第三页");
+        assert_eq!(last.result.total_rows(), 200, "1200 - 1000 = 200 行");
+        let applied = last.applied.expect("事务内也带事实");
+        assert!(!applied.truncated, "取到底了不能再报「还有更多」");
+        assert_eq!(applied.exhausted, Exhausted::Yes);
 
         manager.remove_connection(&conn_id).await;
         let _ = std::fs::remove_file(&path);
