@@ -1,0 +1,128 @@
+# 解释查询（EXPLAIN / 执行计划）设计
+
+> 状态：设计稿，未实现。
+> 口径来源：全部为**本仓源码**（行号即证据）与 `crates/engine/src/duckdb/explain.rs` 里 2026-11-27 的
+> DuckDB / MySQL 真机实测样本。凡未在本仓实测的外部行为，本文一律标「待探针」，不写成结论。
+
+## 0 一句话
+
+真计划只有一个来源：**源库自己的 EXPLAIN**（加速/联邦档是 **DuckDB 的 EXPLAIN**）。
+本地 sqlglot 的算子图只配当「没连库时的降级」，两者从今天起不再共用「解释」这一个词。
+
+## 1 今天已有的四块（台账）
+
+| # | 能力 | 位置 | 状态 |
+|---|---|---|---|
+| 1 | 按方言生成 EXPLAIN 前缀 | `crates/sql/src/explain.rs:21` | MySQL / PG / DuckDB → `EXPLAIN`；SQLite → `EXPLAIN QUERY PLAN`；MSSQL / Oracle / Ansi → `None`（**明确拒绝**，多步动作不硬拼）。4 条单测 |
+| 2 | 执行入口 | `crates/app/src/editor_run.rs:35` `RunCommand::Explain` | 取段同主执行（选区优先，`:128`）；`explain_code` 加前缀下发；落**新结果集**，标题「执行计划」（`crates/result_panel/src/sets.rs:437` 用例），带通道徽标 |
+| 3 | DuckDB 计划解析 | `crates/engine/src/duckdb/explain.rs`（约 850 行） | `EXPLAIN (FORMAT JSON)` → `PlanNode` 树（`name` / `children` / `extra_info` / `Estimated Cardinality`）+ `SourceScanFacts`（联邦下推：投影已推/未推、过滤已推/未推、整句下推） |
+| 4 | 离线逻辑算子图 | `crates/sql/src/analysis.rs:1213` `plan_summary`、`:1247` `plan_graph`；UI 在 `crates/app/src/sql_panel.rs:73` `open_explain` | 渲染成 Mermaid + 「复制」的只读对话框。源码注释自述**不是**源库 EXPLAIN（`analysis.rs:37`） |
+
+## 2 缺口：为什么说「还没有设计」
+
+- **G1 真计划的树没有任何 UI 消费者。** 全仓 grep `PlanNode` / `SourceScanFacts`，除 `duckdb/explain.rs`
+  自身与 `crates/engine/tests/federation_explain_probe.rs` 外**零引用**。用户点「执行计划」，DuckDB 下看到的
+  是两列裸行（`explain_key` / `explain_value`，其中 value 是一坨 JSON），PG 下是一列长文本。解析器写好了，
+  没人用。
+- **G2 只有 DuckDB 的 JSON 形态被解析。** 其余方言返回的形态根本不同，而设计里从没写清各家的「计划长什么样」。
+- **G3 命名撞车。** 工具栏里「解释计划」（离线、sqlglot、不连库）与「执行计划」（真库、要连接）是两个词，
+  用户没有任何线索知道区别；前者还会在没连接时给人一种"我已经看到执行计划了"的错觉。
+
+## 3 三条必须钉住的口径（建议，待确认）
+
+**C1 一扇窗、两个档位。** 窗口只叫「执行计划」，顶部一个二选一：`源库真实计划` / `本地静态计划（未连库）`。
+连了库默认前者；没连接时后者自动选中并写明原因（"当前未绑定连接，下面是 sqlglot 按 AST 推的算子图，不是数据库计划"）。
+理由：现在这个"两个入口"的状态，用户已经在问"到底哪个是真的"。
+
+**C2 解析不出来就显示原文，绝不臆造树。** 认不出的形态给「未解析（原文）」徽标 + 原始行。
+理由：PG 的默认 EXPLAIN 是缩进文本树，按空格猜层级一旦猜错，给出的父子关系是**假的**，比不给更坏。
+
+**C3 不默认真跑。** `ANALYZE` / `EXPLAIN ANALYZE` 会真执行一遍 SQL，做成显式开关「估 / 实」，默认「估」；
+开了之后结果区必须标红一行「实际执行（真跑了一遍）」，且只对只读语句开放。
+
+## 4 数据模型：为什么放 `rds-sql`
+
+- **依赖方向决定位置**：`crates/engine/Cargo.toml` 依赖 `rds-sql`，反向不成立。中性模型只有放 `rds-sql`
+  才能同时被「生产者」（engine 里跑 EXPLAIN 并解析）和「消费者」（UI）引用。放 engine 则 UI 必须依赖 engine
+  才能拿到一个纯数据类型。
+- **沿用现有字段语义，不另造一套**：`PlanNode` 的
+  `node_type` / `description` / `estimated_cost` / `estimated_rows` / `children` / `operator` / `extra_info`
+  已经够表达四家；迁移时字段含义保持不变。
+- **`extra_info: BTreeMap<String, String>` 是承重墙**：各家计划里最有信息量的东西都在键值里
+  （DuckDB `Projections` / `Filters` / `Estimated Cardinality`；PG `Filter` / `Index Cond` / `Sort Key`）。
+  所以**不需要**为每家设计专有节点类型（那会变成 N 套 `match`），只需要「树 + 键值袋 + 一句摘要」。
+- **节点身份用路径 `Vec<u32>`**（如 `[0, 2, 1]`），不用指针也不建 ID 表：窗口是无状态渲染，选中态/折叠态
+  以路径为键，重新解析或换档位时不会失配。
+
+## 5 四方言的解析档位（诚实矩阵）
+
+| 方言 | 今天下发 | 返回形态 | 档位 | 依据 |
+|---|---|---|---|---|
+| DuckDB | `EXPLAIN` | 2 列，`explain_value` 是 JSON（源码头部注释实测） | **T1 结构化**（解析器已有） | `duckdb/explain.rs:3-13` |
+| DuckDB（加速/联邦） | 同上 | 同上，含 `MYSQL_QUERY` / `POSTGRES_SCAN` 等外部源算子 | **T1 + 下推标注** | `SourceScanFacts`（`:168`）+ 2026-11-27 真机样本 |
+| PostgreSQL | `EXPLAIN` | 一列缩进文本树 | **T2**：先试 `EXPLAIN (FORMAT JSON)`（PG 支持 JSON 形态，**本仓未实测 → 探针**），通了就能和 DuckDB 共用 JSON 解析器；探针不过则退 T3 | 待探针 |
+| MySQL | `EXPLAIN` | 表格：`id / select_type / table / type / key / rows / Extra`，**每表一行，本身不是树** | **T3 表格语义化**：按「访问路径 + 预估行数 + 用到的索引」排成列表，**禁止画成父子** | 形态来自 MySQL EXPLAIN 的既定列；本仓未实测 |
+| SQLite | `EXPLAIN QUERY PLAN` | `(id, parent, detail)` | **T2**：`parent` 列天然给树，解析成本最低 | 待探针 |
+| MSSQL / Oracle | `None`（已拒绝） | — | 保持拒绝，文案说清「需要会话开关 / 两步查询」 | `explain.rs:32-34` |
+
+档位定义：**T1** = 结构化树（节点类型已判定）；**T2** = 解析成树（结构可靠，节点类型只做关键字识别）；
+**T3** = 不画树，原文 + 语义化列。降级必须显式，不能悄悄按最优档渲染。
+
+## 6 窗口布局（沿用已定的真窗口骨架）
+
+与血缘 / 方言转换窗口同一套：自渲染 TitleBar + 工具栏，真窗口、多实例、可拖拽缩放。
+
+```
+┌ 执行计划 ─────────────────────────────────────────── [复制原文] [打开结果集] ✕ ┐
+│ 通道 [源库 ▾]  档位 [真实计划 | 静态计划]   [ ] 实际执行（ANALYZE）             │
+├──────────────────────────────┬───────────────────────────────────────────────┤
+│ 计划树（Tree）                │ 节点详情                                       │
+│  ⏷ PROJECTION   rows≈3        │  算子     PROJECTION                          │
+│    ⏷ FILTER     rows≈1        │  预估行数 3                                    │
+│      • SEQ_SCAN t  rows≈3     │  键值：Projections  CAST(#0 AS INTEGER), a     │
+│        「全表扫描」            │  来源 SQL  …                                   │
+├──────────────────────────────┴───────────────────────────────────────────────┤
+│ EXPLAIN (FORMAT JSON) · 源库 · 3 个算子 · 最深 3 层                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+- 树节点**最多两行**：算子名 + `rows≈N`；第二行只在有摘要时出现（如 `SourceScanFacts::summary()` 的
+  「整句下推 · 源端执行」）。遵循血缘画板「字段行最多两行」的同一条节制原则。
+- 右侧详情是 `extra_info` 的**全量**键值表 —— 这是把解析器榨干后的落点，不做裁剪。
+- 底部状态行里的数字**全部来自解析结果**（节点数、深度、档位、下发语句），不估算、不美化。
+- 树容器滚动归自己（`min_h_0` + `overflow_y_scrollbar`），左右分栏 `HSplit` 可拖。
+
+## 7 落地顺序（四刀）
+
+| 刀 | 内容 | 验收 |
+|---|---|---|
+| **E-1** | 中性模型搬进 `rds-sql::explain`；engine 的 DuckDB 解析改为产出它；窗口渲染树 + 详情 + 状态行 | `REAL_IN_MEMORY_PLAN`（`duckdb/explain.rs` 已有的真机样本）解析后，树节点数/深度/`Projections` 与样本一致；窗口在源库档显示它、无连接时静态档可用 |
+| **E-2** | SQLite `QUERY PLAN` 解析（`parent` 列）；PG `EXPLAIN (FORMAT JSON)` 探针（真连 PG，看是否与 DuckDB 同构） | 探针日志落 `.rds/tmp/`，结论写回本文 §5；探针通过则 PG 进 T1 档 |
+| **E-3** | MySQL T3 表格语义化；命名收敛（「解释计划」→ 档位里的「静态计划」） | MySQL 计划在窗口里是列表 + 「非树形计划」说明，不出现虚假父子 |
+| **E-4** | 估 / 实开关（`EXPLAIN ANALYZE`） | 默认关；开了必须标「实际执行」且只对只读语句开放 |
+
+依赖：E-1 是其余三刀的地基（没有中性模型，各家解析器无处落）。E-2/E-3 互不依赖，可并行。
+E-4 独立。
+
+## 8 非目标（明确不做）
+
+- **不做计划对比**（两次计划 diff）：需要"计划版本"概念，与文档/SQL 版本强耦合，另一份设计。
+- **不做代价模型 / 索引建议**：DuckDB 的 JSON 计划里 `estimated_cost` 恒为 `None`（`duckdb/explain.rs:88`
+  注释），拿不到成本就没有可比的数；索引建议需要统计信息 + 负载，是 advisor，不是 viewer。
+- **不用 sqlglot `planner` 补全源库计划**：两份来源不同的计划拼在一起，用户无法分辨哪一条是数据库说的。
+- **不做 MSSQL / Oracle**：`SET SHOWPLAN_ALL` 是会话开关、Oracle 是 `EXPLAIN PLAN FOR` + 查
+  `DBMS_XPLAN` 两步，今天已明确拒绝（`explain.rs:32-34`），本次不动。
+
+## 9 需要点头的三处
+
+1. **一扇窗两档位**（而不是保留两个工具栏入口）——接受吗？
+2. **MySQL 走 T3**：它的 EXPLAIN 本来就不是树，画成树是编造——接受吗？
+3. **估/实开关排最后一刀**，前三刀只做「估」——接受吗？
+
+## 10 与其它能力的关系
+
+- 与**血缘**共用"真窗口 + 自渲染 TitleBar + 单画板/单树"的骨架，但不共用画线逻辑（计划树是层级的，
+  不是 DAG）。
+- 与**结果集**不重复：`执行计划` 结果集（今天那张裸行表）保留 —— 它是"原始证据"，窗口是"读法"。
+  窗口工具栏的「打开结果集」就是跳到那张表，方便复制原文对账。
+- 与**方言转换**无关：转换只改文本，不产生计划。
