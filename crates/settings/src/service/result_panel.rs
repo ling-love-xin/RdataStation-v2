@@ -206,6 +206,23 @@ pub(crate) fn apply_slot(
             }
             persist(&cx.global::<Settings>().clone());
         }
+        Slot::ResultPanelHeight => {
+            // 【结果区高度持久化】唯一写入方是编辑页结果区分栏的拖拽收尾
+            // （`crates/app/src/editor_result_view.rs` 订阅 `ResizablePanelEvent::Resized`），
+            // 该项 `entry: Module`、不进设置页，所以不存在「手填越界」这种输入。
+            //
+            // 与上一臂的处理**有意不同**：那里越界直接拒绝，这里夹紧。原因是值来自
+            // `Pixels / font_size` 的除法，拖到顶 / 底时可能因浮点误差擦到 7.0 / 48.0 之外；
+            // 拒绝会让「拖到底」那一次静默不落盘，下次打开又弹回旧高度。
+            let Some(n) = value.as_number() else {
+                return false;
+            };
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.result_panel.height_rem = n.clamp(7.0, 48.0) as f32;
+            }
+            persist(&cx.global::<Settings>().clone());
+        }
         Slot::ResultPanelNumberFormat => {
             let Some(text) = value.as_text() else {
                 return false;
@@ -554,6 +571,35 @@ impl crate::service::SettingsService {
         }
         persist(&cx.global::<Settings>().clone());
         cx.refresh_windows();
+    }
+
+    /// 【结果区高度持久化】写结果区初始高度（rem）。
+    ///
+    /// 唯一调用方是编辑页结果区分栏的拖拽收尾（订阅 `ResizablePanelEvent::Resized`）。
+    /// 夹到 `7.0..=48.0`（= 组件 `RESULT_MIN_HEIGHT` / `RESULT_MAX_HEIGHT`），与现值相同
+    /// 不写盘 —— 每帧拖拽都会走到 `on_resize`，靠这条短路把写盘次数压到「松开鼠标一次」。
+    pub fn set_result_panel_height_rem(rem: f32, cx: &mut App) {
+        let rem = if rem.is_finite() { rem } else { 20.0 }.clamp(7.0, 48.0);
+        if (cx.global::<Settings>().result_panel.height_rem - rem).abs() < f32::EPSILON {
+            return;
+        }
+        {
+            let settings = cx.global_mut::<Settings>();
+            settings.result_panel.height_rem = rem;
+        }
+        persist(&cx.global::<Settings>().clone());
+    }
+
+    /// 【结果区高度持久化】读结果区初始高度（rem）；全局设置不存在时返回 `None`。
+    ///
+    /// 为什么是 `Option` 而不是给默认数：出厂值 = 组件常量 `RESULT_PANE_HEIGHT`，
+    /// 那个常量在面板侧、settings 不该去认识它；由调用方（宿主）拿自己的同源常量兜底。
+    ///
+    /// 读侧也夹一次：手改 JSON 写成 999 时，分栏自身的 `size_range` 虽然会夹显示，
+    /// 但 `Rc<Cell<f32>>` 里那个初值会带着荒唐数字一路传下去，没必要。
+    pub fn result_panel_height_rem(cx: &App) -> Option<f32> {
+        cx.try_global::<Settings>()
+            .map(|settings| settings.result_panel.height_rem.clamp(7.0, 48.0))
     }
 
     /// 【R6 段大小】写「取下一段」的行数（状态行段框提交后由宿主落盘）。

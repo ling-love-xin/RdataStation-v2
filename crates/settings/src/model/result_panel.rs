@@ -100,6 +100,20 @@ pub struct ResultPanel {
     /// - 作用域与 DBeaver 一致：**全局一份**（跨结果集 / 跨文档共用），不随会话快照落库。
     #[serde(default = "default_result_sidebar_width")]
     pub sidebar_width: i64,
+    /// 【结果区高度持久化】编辑页「SQL 区 / 结果区」分栏里结果区的初始高度，单位 rem。
+    ///
+    /// 口径与 `result_panel::ui::RESULT_PANE_HEIGHT`（20.0）同一档：同一个数的两处表述，
+    /// 常量在那侧单处定义，这里只写数值。范围同组件 `RESULT_MIN_HEIGHT`(7) ..
+    /// `RESULT_MAX_HEIGHT`(48)，越界在写侧夹紧（手改 JSON 越界时，分栏自身的 `size_range`
+    /// 仍会把显示夹回区间，不会画出超高结果区）。
+    ///
+    /// 语义边界：
+    /// - 只决定**下次打开结果区时的初始高度**；本次拖拽已经直接写回字段并落盘，
+    ///   不需要重开才生效；
+    /// - 作用域**全局一份**（跨文档 / 跨结果集共用），与右栏宽度同口径，不进会话快照
+    ///   （会话快照那条缺口另算，见 `editor_result_view.rs` 里 `DEFAULT_RESULT_HEIGHT_REM` 注释）。
+    #[serde(default = "default_result_height_rem")]
+    pub height_rem: f32,
     /// 【R6 对齐 DBeaver `resultSetSize` / `RESULT_SET_MAX_ROWS`】「取下一段」一次多少行。
     ///
     /// 语义边界（`docs/architecture/editor/result-panel.md` §8.85）：只影响**之后**的分段取数
@@ -236,6 +250,8 @@ impl Default for ResultPanel {
             show_filter_panel: true,
             // 右栏宽度出厂值 = `result_panel::ui::RESULT_SIDEBAR_RIGHT_WIDTH`（20rem @16px）
             sidebar_width: default_result_sidebar_width(),
+            // 结果区高度出厂值 = `result_panel::ui::RESULT_PANE_HEIGHT`（20rem @16px = 320px）
+            height_rem: default_result_height_rem(),
             segment_rows: default_result_segment_rows(),
             // 取全部出厂关（默认首屏 500、滚动每次 500）
             fetch_all: false,
@@ -364,6 +380,12 @@ fn default_result_fact_storage() -> FactStoragePref {
 /// 20rem 在基准字号 16px 下的像素值；常量在那一侧单处定义，此处只写数值并保持一致）。
 fn default_result_sidebar_width() -> i64 {
     320
+}
+
+/// 结果区高度出厂值：20rem（= `result_panel::ui::RESULT_PANE_HEIGHT`；基准字号 16px 下
+/// 320px，与右栏宽度出厂值同一档。常量定义在面板侧，此处只写数值并保持一致）。
+fn default_result_height_rem() -> f32 {
+    20.0
 }
 
 /// 「一段」默认行数：500（= `result_panel::ui::RESULT_SEGMENT_ROWS_DEFAULT`；

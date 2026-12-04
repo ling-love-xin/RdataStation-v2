@@ -11159,6 +11159,86 @@ tick 只判断「代际 + 是否开启」，不看上一轮成没成。结果是
   推进 3 秒不再入队；反例：`set_auto_refresh_stop_on_error(false)` 后同样失败仍按 1 秒入队。
 - `cargo test -p rds-result-panel --lib -j 1 auto_refresh`：10 项全通过。
 
+### 9.77 结果区高度落盘：从「只在内存」到全局设置（2026-12-05）
+
+#### 9.77.1 缺口事实
+
+编辑页 SQL 区 / 结果区的垂直分栏，高度只存在宿主字段 `EditorResultHost::height`
+（`Rc<Cell<f32>>`，`editor_result_view.rs:259`），构造时恒为 `DEFAULT_RESULT_HEIGHT_REM`
+（= 组件常量 `RESULT_PANE_HEIGHT`，20rem）。拖拽改的是这个 Cell，**关窗即丢**；
+那句「会话持久化是缺口 3」说的就是它。
+
+#### 9.77.2 落点：全局设置 `result_panel.height_rem`
+
+照右栏宽度（`result_panel.sidebar_width`）的成熟链路做，五段：
+
+```
+model/result_panel.rs        height_rem: f32 + serde default 20.0
+registry/mod.rs              Slot::ResultPanelHeight + "result_panel.height_rem" + KindTag::Number
+registry/entries/…           SettingSpec（entry: Module，default_json: "20.0"）
+service/result_panel.rs      set_result_panel_height_rem / result_panel_height_rem
+crates/app/…                 EditorResultHost：构造读、拖完写
+```
+
+`entry: SettingEntry::Module` 是有意选择：高度是**拖拽产物**，不是需要手填的偏好，
+列进设置页只会让用户面对一个「7~48 的 rem 数」。`Module` 的既有语义就是
+「只在操作现场、上页反而添乱」（该枚举的注释原文），这里正合用。副作用是键仍能被
+`value_by_key` 读到，只是设置页不渲染这一行。
+
+#### 9.77.3 写入时机：为什么不是 `on_resize`
+
+`ResizablePanelGroup::on_resize` 是**每帧**回调（拖拽 mousemove 一次一次来）。
+在它里面写设置 = 每帧一次 `persist()`，把配置文件打成高频写盘。
+
+真正的「拖完」信号是 `ResizablePanelEvent::Resized`：vendor 侧只在 `done_resizing`
+（mouse-up 分支，`vendor/gpui-base/src/resizable/panel.rs:509-519`）发一次。
+但这个事件挂在 `ResizableState` 上，而 group 默认用 `window.use_keyed_state` 自建状态、
+外部拿不到 handle。所以宿主改为**自持** `Entity<ResizableState>` 并 `.with_state(&…)`，
+再 `cx.subscribe` 收事件：
+
+```
+构造：split_state = cx.new(|_| ResizableState::default())
+      cx.subscribe(&split_state, |_, state, _, cx| {
+          rem = state.sizes().last() / font_size
+          height.set(rem)                                          // 内存仍写，本次立即生效
+          SettingsService::set_result_panel_height_rem(rem, cx)     // 落盘
+      })
+render：v_resizable("editor-result-split").with_state(&self.split_state)
+```
+
+`on_resize` 保留原样（只写内存 Cell）：它保证拖拽过程中每帧都跟着走，
+`Resized` 只负责最后那次落盘。两条路径写同一个 `Rc<Cell>`，不冲突。
+
+#### 9.77.4 两道夹紧，口径不同（有意）
+
+- **服务侧** `set_result_panel_height_rem` **夹紧**到 `7.0..=48.0`（= 组件
+  `RESULT_MIN_HEIGHT` / `RESULT_MAX_HEIGHT`），与相邻 `sidebar_width` 那臂
+  「越界直接拒绝」**不同**。原因：这里唯一写入方是拖拽，值来自 `Pixels / font_size`
+  的除法，拖到顶/底可能因浮点误差擦出边界；拒绝会让「拖到底」那一次静默不落盘，
+  下次打开又弹回旧高度。
+- **读侧** `result_panel_height_rem` 也夹一次：手改 JSON 写成 999 时，分栏自身的
+  `size_range` 虽然会夹显示，但 `Rc<Cell<f32>>` 里那个初值会带着荒唐数字一路传下去。
+
+#### 9.77.5 作用域差异（有意，未做）
+
+旧宿主把 `result_height` 存在 `EditorHostPanel` 字段并**随会话落盘**（每个文档各一份）。
+本条落的是**全局一份**（跨文档 / 跨结果集共用），与右栏宽度同口径。
+按文档分别记忆仍属「会话持久化缺口 3」（矩阵 §3-3），这一刀没有顺带做——
+要做得先有「文档 → 会话快照」的存储通道，那是另一条线。
+
+#### 9.77.6 验证
+
+- `cargo test -p rds-settings --lib -j 1`：**61 passed / 0 failed**，含四条登记表不变式
+  （叶子↔键一一对应 / 键在模型里存在 / 预设档含默认值 / 登记默认值 == 模型默认值）。
+  两个坑记在这里：键名必须是 `result_panel.height_rem`（= 模型字段路径），写成
+  `result_panel.height` 会被 `every_model_leaf_is_registered` 拦下；`default_json`
+  必须写 `"20.0"` 而不是 `"20"`（f32 序列化成 `20.0`，整数 JSON 对不上）。
+- `cargo check -p rds-app --lib -j 1`：Finished。
+- **实机拖拽未验证**（禁 GUI）：`Resized → 写设置 → 下次构造读回` 这条链路只有编译期
+  保证，没有 headless 用例 —— `VisualTestContext` 里能拿到 `Entity<ResizableState>`，
+  但没有「模拟按下手柄并 mouse-up」的现成入口，自己造一套拖拽模拟收益不抵。
+  记为**已知缺口**，需人工拖一次确认（拖动 → 关窗重开 → 高度是否沿用）。
+
 ## 20. 有意差异汇总
 
 全部「有意为之、勿当 bug 修」的偏离集中在这里，按功能域分组；每条回指原小节，细节看原文。

@@ -242,6 +242,10 @@ pub fn value_by_key(settings: &Settings, key: &str) -> Option<SettingValue> {
         Slot::ResultPanelSidebarWidth => {
             SettingValue::Number(settings.result_panel.sidebar_width as f64)
         }
+        // 【结果区高度持久化】rem 数值
+        Slot::ResultPanelHeight => {
+            SettingValue::Number(settings.result_panel.height_rem as f64)
+        }
         // 【R6】一段行数（对齐 DBeaver `resultSetSize` / `RESULT_SET_MAX_ROWS`）
         Slot::ResultPanelSegmentRows => {
             SettingValue::Number(settings.result_panel.segment_rows as f64)
@@ -497,6 +501,7 @@ impl SettingsService {
             | Slot::ResultPanelLoopSelection
             | Slot::ResultPanelSelectOnModifierClick
             | Slot::ResultPanelSidebarWidth
+            | Slot::ResultPanelHeight
             | Slot::ResultPanelSegmentRows
             | Slot::ResultPanelFetchAll
             | Slot::ResultPanelHiddenStatusCommands

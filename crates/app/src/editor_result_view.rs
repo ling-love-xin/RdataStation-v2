@@ -20,7 +20,9 @@ use editor_model::result::{Envelope, Outcome, ResultKind};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
-use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{
+    resizable_panel, v_resizable, ResizablePanelEvent, ResizableState,
+};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
@@ -42,10 +44,14 @@ use crate::editor_result_exec::{
 };
 use crate::editor_result_store::EditorResultStore;
 
-/// 结果区高度（单位 rem，沿用旧宿主 `result_height` 口径：整数 × `font_size`）。
+/// 结果区高度出厂值（单位 rem，沿用旧宿主 `result_height` 口径：rem × `font_size`）。
 ///
-/// 旧宿主把它存在 `EditorHostPanel` 字段并随会话落盘；本视图先只存在内存——
-/// 会话持久化是缺口 3（矩阵 §3-3），3-4b 不假装已经有。
+/// **已经不是唯一来源了**：构造时先用全局设置 `result_panel.height_rem`（`SettingsService::
+/// result_panel_height_rem`，缺失才用本常量），拖分栏松开时写回同一槽。
+///
+/// 与旧宿主仍有的差异：旧宿主把高度存在 `EditorHostPanel` 字段并**随会话落盘**
+/// （每个文档各一份）；本仓落的是**全局一份**（与右栏宽度同口径）。按文档分别记忆
+/// 仍属「会话持久化缺口 3」（矩阵 §3-3），这一刀没有顺带做。
 const DEFAULT_RESULT_HEIGHT_REM: f32 = RESULT_PANE_HEIGHT;
 
 /// 无结果时的空态文案（沿用旧宿主措辞）。
@@ -255,8 +261,15 @@ pub struct EditorResultHost {
     pub(crate) compare_grid: Entity<TableState<ResultGridDelegate>>,
     /// 分组网格（同上）。
     pub(crate) group_grid: Entity<TableState<ResultGridDelegate>>,
-    /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档）。
+    /// 结果区高度（rem）：拖到哪记到哪，重开沿用（内存档 + 全局设置回写）。
     pub(crate) height: Rc<Cell<f32>>,
+    /// 垂直分栏的状态实体（自行持有而非交给 `use_keyed_state`）：只有拿到 handle
+    /// 才能订阅 `ResizablePanelEvent::Resized`——那个事件只在**松开鼠标**时发一次，
+    /// 正是「拖完写回设置」需要的时机（`on_resize` 回调每帧都来，写盘太密）。
+    pub(crate) split_state: Entity<ResizableState>,
+    /// 分栏拖拽收尾订阅（`Resized` 事件）：`Subscription` 一 drop 订阅就没了，
+    /// 必须随实体一起持有。
+    pub(crate) _split_sub: Subscription,
     /// 面板变更订阅：面板 notify 之后本实体跟着重绘（不反向写面板）。
     pub(crate) _panel_sub: Subscription,
     /// 执行类请求的出口（3-4b-2b）：分派表原样交回的请求从这里出宿主，交给网关翻译 + 提交。
@@ -544,6 +557,36 @@ impl EditorResultHost {
             }
         });
 
+        // 【结果区高度持久化】高度初值从全局设置取（缺失回落出厂值），拖拽收尾写回。
+        //
+        // 为什么要自持 `Entity<ResizableState>` 而不让 group 用 `use_keyed_state`：
+        // `Resized` 只在 `done_resizing`（鼠标松开，`resizable/panel.rs:509-519` 的
+        // mouse-up 分支）发一次，拿不到 handle 就订不上；`on_resize` 是每帧回调，
+        // 在它里面直接写盘会把设置持久化打成高频写。
+        let split_state = cx.new(|_| ResizableState::default());
+        // 会话里已有值就用它，没有才回落到「与组件常量同源」的出厂值。
+        let height = Rc::new(Cell::new(
+            settings::SettingsService::result_panel_height_rem(cx)
+                .unwrap_or(DEFAULT_RESULT_HEIGHT_REM)
+                .clamp(RESULT_MIN_HEIGHT, RESULT_MAX_HEIGHT),
+        ));
+        let height_for_resize = height.clone();
+        let _split_sub = cx.subscribe(
+            &split_state,
+            move |_host, state, _event: &ResizablePanelEvent, cx| {
+                let font_size = cx.theme().font_size;
+                if font_size <= px(0.) {
+                    return;
+                }
+                let Some(size) = state.read(cx).sizes().last().copied() else {
+                    return;
+                };
+                let rem = size / font_size;
+                height_for_resize.set(rem);
+                settings::SettingsService::set_result_panel_height_rem(rem, cx);
+            },
+        );
+
         Self {
             editor,
             panel,
@@ -552,7 +595,9 @@ impl EditorResultHost {
             main_grid,
             compare_grid,
             group_grid,
-            height: Rc::new(Cell::new(DEFAULT_RESULT_HEIGHT_REM)),
+            height,
+            split_state,
+            _split_sub,
             _panel_sub: sub,
             exec_sink: None,
             edit_inputs: EditInputs::default(),
@@ -1212,8 +1257,12 @@ impl Render for EditorResultHost {
 
         let split = if self.panel.read(cx).has_content() {
             let height = self.height.clone();
+            // 自持状态必须显式交给 group：交给它自建 `use_keyed_state` 就订不到 `Resized`
+            //（见构造处注释）。clone 出来避免与后面的 `self` 借用相撞。
+            let split_state = self.split_state.clone();
             let panel_height = font_size * height.get();
             v_resizable("editor-result-split")
+                .with_state(&split_state)
                 .child(resizable_panel().child(edit_area))
                 .child(
                     resizable_panel()

@@ -253,6 +253,8 @@ pub enum Slot {
     ResultPanelShowFilterPanel,
     /// 【R5 对齐 DBeaver `setWeights`】结果集右栏（页签侧栏）宽度（px，192~640）。
     ResultPanelSidebarWidth,
+    /// 【结果区高度持久化】编辑页结果区初始高度（rem，7~48；拖拽分栏后自动写回）。
+    ResultPanelHeight,
     /// 【R6 对齐 DBeaver `resultSetSize`】「取下一段」一次多少行（下限 1）。
     ResultPanelSegmentRows,
     /// 【取数口径】直接获取所有结果集（不分段、一直取到底；引擎侧 `cap = None`）。
@@ -407,6 +409,7 @@ pub fn slot_for(key: &str) -> Option<Slot> {
         "result_panel.selection_stat_cells" => Slot::ResultPanelSelectionStatCells,
         "result_panel.show_filter_panel" => Slot::ResultPanelShowFilterPanel,
         "result_panel.sidebar_width" => Slot::ResultPanelSidebarWidth,
+        "result_panel.height_rem" => Slot::ResultPanelHeight,
         "result_panel.segment_rows" => Slot::ResultPanelSegmentRows,
         "result_panel.fetch_all" => Slot::ResultPanelFetchAll,
         "result_panel.hidden_status_commands" => Slot::ResultPanelHiddenStatusCommands,
@@ -534,6 +537,8 @@ pub fn slot_kind(slot: Slot) -> KindTag {
         | Slot::ResultPanelSelectionStatCells
         | Slot::ResultPanelShowFilterPanel => KindTag::Bool,
         Slot::ResultPanelSidebarWidth | Slot::ResultPanelSegmentRows => KindTag::Number,
+        // 【结果区高度持久化】rem 数值（拖拽分栏后写回；不进设置页，属操作现场那类）。
+        Slot::ResultPanelHeight => KindTag::Number,
         // 【取数口径】取全部开关（设置页勾选；宿主网关每次执行读取）。
         Slot::ResultPanelFetchAll => KindTag::Bool,
         // 自由文本（逗号分隔的命令 id）：面板末端 ▾ 菜单与设置页都可写。

@@ -538,6 +538,32 @@ pub fn entries() -> Vec<SettingSpec> {
             disabled: false,
         },
         SettingSpec {
+            // 【结果区高度持久化】拖拽产物，`entry: Module` —— 只在操作现场（拖分栏），
+            // 上设置页反而添乱（用户不会想手填一个 rem 数）。
+            key: "result_panel.height_rem",
+            section: "result_panel",
+            section_label: "结果集面板",
+            group: "layout",
+            group_label: Some("布局"),
+            label: "结果区高度",
+            hint: "SQL 区与结果区的分栏比例，拖分栏手柄调整；拖完自动记住，下次打开沿用（单位 rem，7~48）",
+            hint_inline: false,
+            kind: SettingKind::Number,
+            presets: &[
+                (7, "7rem（最矮）"),
+                (20, "20rem（默认）"),
+                (32, "32rem"),
+                (48, "48rem（最高）"),
+            ],
+            default_json: "20.0",
+            effect: SettingEffect::NextUse,
+            entry: SettingEntry::Module,
+            consumer: "crates/app/src/editor_result_view.rs::EditorResultHost::new（初值注入）\
+                      / 同文件 on_resize 收尾（ResizablePanelEvent::Resized → 写回）",
+            composite: false,
+            disabled: false,
+        },
+        SettingSpec {
             key: "result_panel.align_numeric",
             section: "result_panel",
             section_label: "结果集面板",
