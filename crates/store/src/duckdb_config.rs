@@ -36,8 +36,12 @@ const ENV_TEMP_SIZE_LIMIT: &str = "RDS_DUCKDB_MAX_TEMP_SIZE";
 /// （漏了内存闸与溢写口），duckdb 驱动干脆什么都不设（用户 SQL 里出现 `read_parquet`
 /// 这类函数时，扩展会被**静默下到 `~/.duckdb`**，写用户 C 盘）。
 ///
-/// 五件事：
-/// 1. **扩展目录**：一律 `<RDS_HOME>/extensions`（应用目录内，可离线预置）；
+/// 五件事（外加一条兜底）：
+/// 0. **数据根**：`home_directory` 钉到 `<RDS_HOME>`——DuckDB 的默认派生路径（默认扩展目录、
+///    默认密钥目录、文件缓存）都以 `~/.duckdb` 为根；钉住它之后，**即便某处漏设了下面两条
+///    显式目录**，产物也只会落在数据根内，不会写用户家目录；
+/// 1. **扩展目录**：一律 `<RDS_HOME>/third_party/duckdb`（可整体删除/预置，版本层由 DuckDB
+///    自己在下面追加 `<版本>/<平台>/`）；
 /// 2. **不静默联网**：`autoinstall_known_extensions = false`——SQL 里出现未安装的扩展
 ///    函数时**报错**而不是偷偷下载（企业内网里那是“莫名卡住”）；`INSTALL` 一律由我们
 ///    显式做（见 engine `duckdb/extensions.rs` 与联邦的扩展门控）；
@@ -75,6 +79,11 @@ pub fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
     // 而它的默认值就是 `true`（联邦要用的 `mssql` / `oracle_scanner` 都是社区扩展）——
     // 要改它必须在建库前用 `DBConfig`，我们没这个需求，就不把它写进这里。
     let mut settings = vec![
+        // 兜底：DuckDB 的默认派生路径全部以 home_directory 为根（未设时是 `~/.duckdb`）。
+        // 实测（2026-12-05）：`current_setting('home_directory')` 默认返回空串即未设，
+        // 而 `SET home_directory` 立即生效；钉住它之后，任何"漏设显式目录"的连接也不会
+        // 把扩展 / 密钥写到用户家目录里。
+        format!("SET home_directory = '{}'", paths::home().display()),
         format!("SET extension_directory = '{}'", extensions_dir.display()),
         // 不静默联网（未装的扩展直接报错；装上是我们的事）
         "SET autoinstall_known_extensions = false".to_string(),
@@ -244,6 +253,43 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         configure_connection(&conn).expect("首次配置");
         configure_connection(&conn).expect("第二次配置");
+    }
+
+    /// 三个落点必须都在数据根内：`home_directory`（兜底）、扩展目录、溢写目录。
+    ///
+    /// 回归的是"静默下到 `~/.duckdb`"那类事故：DuckDB 的默认派生路径以
+    /// `home_directory` 为根，未设时就是用户家目录。这里从连接**回读**设置值，
+    /// 而不是只断言我们拼进去的 SQL 字符串——拼对了但没生效同样算失败。
+    #[test]
+    fn configure_pins_every_duckdb_path_under_the_data_root() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure_connection(&conn).expect("配置连接");
+
+        let read = |key: &str| -> String {
+            conn.query_row(&format!("SELECT current_setting('{key}')"), [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap_or_else(|_| format!("<读不到 {key}>"))
+        };
+        // 分隔符按正斜杠比：DuckDB 原样回显我们写进去的形式，不做归一化
+        let expected = |path: std::path::PathBuf| path.display().to_string().replace('\\', "/");
+        let actual = |key: &str| read(key).replace('\\', "/");
+
+        assert_eq!(
+            actual("home_directory"),
+            expected(paths::home()),
+            "home_directory 必须钉在数据根（默认是 ~/.duckdb，不钉住就会写用户家目录）"
+        );
+        assert_eq!(
+            actual("extension_directory"),
+            expected(paths::extensions_dir()),
+            "扩展目录必须是 third_party/duckdb"
+        );
+        assert_eq!(
+            actual("temp_directory"),
+            expected(paths::temp_dir()),
+            "溢写目录必须钉在数据根的 tmp/"
+        );
     }
 
     /// secret manager 被用过之后，再配置不得失败（真机 `duckdb_accel_probe` 的
