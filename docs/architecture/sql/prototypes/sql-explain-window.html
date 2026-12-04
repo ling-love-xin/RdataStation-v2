@@ -276,7 +276,7 @@ button{cursor:pointer}
   <div class="deck" id="deck"></div>
 
   <div class="stage-note">
-    <b>计划来源是推导出来的，窗口里没有「选档位」：</b>加速档 → 引擎给真计划；源库档 → 驱动能加前缀就取真计划（DuckDB / PG / MySQL / SQLite），加不了就只有<b>静态计划</b>（SQL Server 的会话开关、Oracle 的两步）。<br>
+    <b>计划来源是推导出来的，窗口里没有「选档位」：</b>加速档 / 联邦档只有一个来源 —— <b>DuckDB 的 EXPLAIN</b>（源库只是被 ATTACH 成外部库，连 MSSQL / Oracle 在这一档也能看到真计划）；源库档则是能加前缀的四家取真计划，MSSQL（会话开关）与 Oracle（两步）这两条通道本版还没接，所以先兜底静态计划。<br>
     <b>连接不可选：</b>计划窗属于文档，连接是文档的属性；编辑器上是什么连接，这扇窗就是什么连接。上面的按钮只在模拟"换一份文档"。<br>
     <b>原型边界：</b>不连库、不下发 EXPLAIN、不跑 ANALYZE；所有交互只切"该显示什么"。<br>
     <b>数据来源：</b>DuckDB 树是 <code>crates/engine/src/duckdb/explain.rs</code> 里 2026-11-27 真机样本的原样值；加速档的
@@ -367,11 +367,11 @@ const MISSING = {
     text:"这份文档还没绑定连接",
     detail:"真实计划只能由数据库给。下面这份是 sqlglot 按 AST 推的**静态计划**，不是数据库计划。绑定连接后重开这扇窗，就会落到真实计划。"},
   mssql:{info:false,
-    text:"SQL Server 取计划不是加前缀",
-    detail:"`SET SHOWPLAN_ALL ON` / `SET SHOWPLAN_XML ON` 是**会话级开关**：打开后每条语句返回计划而不是结果，必须再关掉，属连接级状态机，一条 SQL 表达不了。所以源库档没有真计划。"},
+    text:"SQL Server 的取计划通道本版还没接",
+    detail:"**不是库给不出**：`SET SHOWPLAN_XML ON` 返回的就是可解析的计划 XML。难在这开关是**会话级**的——开着的时候同一连接上其它标签页拿不到数据，必须 `finally` 关掉，得单排一刀（E-5）。所以今天先兜底静态计划。"},
   oracle:{info:false,
-    text:"Oracle 要两步，不是一条语句",
-    detail:"`EXPLAIN PLAN FOR` 先写进 `PLAN_TABLE`，再 `DBMS_XPLAN.DISPLAY` 读出来，中间还要处理 `STATEMENT_ID`。所以源库档没有真计划。"}
+    text:"Oracle 的取计划通道本版还没接",
+    detail:"**不是库给不出**：`EXPLAIN PLAN FOR` 写进 `PLAN_TABLE`，`DBMS_XPLAN.DISPLAY` 读出来，`FORMAT` 参数能给结构化列。难在两步之间要保证 `STATEMENT_ID` 唯一、还要清残留，得单排一刀（E-6）。所以今天先兜底静态计划。"}
 };
 
 /* 加速档：计划来自 DuckDB（不是你绑定的那个库说的） */
@@ -445,12 +445,12 @@ const FED = {
   mssql:{
     kind:'unknown', tier:'未实测', tierCls:'no',
     sql:SQL_SMALL, sent:"（未下发）",
-    title:"加速档对 SQL Server 没有实测样本",
-    why:"DuckDB 侧读 MSSQL 会出什么算子名，本仓没有样本，也没有任何注释提到过。",
+    title:"这一格缺的是样本，不是能力",
+    why:"加速档的计划**一定**由 DuckDB 给（源库只是被 `ATTACH` 成外部库），所以这里本来该有真计划。问题是本仓没有任何 MSSQL 外部源的 `EXPLAIN` 样本，算子名与 `extra_info` 键名都无从得知。",
     list:[
-      "这里留空态，不编一个 `MSSQL_SCAN` 出来。",
-      "要补：用 MSSQL 扩展挂一个库，跑一次 `EXPLAIN (FORMAT JSON)`，把 operator 名与 extra_info 记进 `explain.rs` 的注释和用例。",
-      "在补上之前，这个组合的入口就该是这个样子——说清楚缺什么。"
+      "这里留空态：不编一个 `MSSQL_SCAN` 出来，也不拿 Postgres 的形态凑。",
+      "要补：用 MSSQL 扩展挂一个库，跑一次 `EXPLAIN (FORMAT JSON)`，把 operator 名与 `extra_info` 记进 `duckdb/explain.rs` 的注释和用例。",
+      "补上之前，这个组合就该这么显示——说清缺的是样本。"
     ]
   }
 };

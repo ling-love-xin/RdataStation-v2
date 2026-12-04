@@ -84,11 +84,45 @@ sqlglot 这份是按 AST 推的文本级算子图，不读统计信息、不做�
 | PostgreSQL | `EXPLAIN` | 一列缩进文本树 | **T2**：先试 `EXPLAIN (FORMAT JSON)`（PG 支持 JSON 形态，**本仓未实测 → 探针**），通了就能和 DuckDB 共用 JSON 解析器；探针不过则退 T3 | 待探针 |
 | MySQL | `EXPLAIN` | 表格：`id / select_type / table / type / key / rows / Extra`，**每表一行，本身不是树** | **T3 表格语义化**：按「访问路径 + 预估行数 + 用到的索引」排成列表，**禁止画成父子** | 形态来自 MySQL EXPLAIN 的既定列；本仓未实测 |
 | SQLite | `EXPLAIN QUERY PLAN` | `(id, parent, detail)` | **T2**：`parent` 列天然给树，解析成本最低 | 待探针 |
-| MSSQL / Oracle | `None`（不拼语句） | — | **无真计划 → 静态计划**：画布顶部横幅写明「需要会话开关 / 两步查询」，下面给 sqlglot 推导 | `explain.rs:32-34` |
+| MSSQL | 今天 `None` | 会话开关后才返回计划 | **本版无真计划 → 静态计划**（通道未接，非库给不出）：`SET SHOWPLAN_XML ON` 返回的是可解析 XML，接上即 T1 | `explain.rs:32-34` |
+| Oracle | 今天 `None` | `EXPLAIN PLAN FOR` + `DBMS_XPLAN` | **本版无真计划 → 静态计划**（同上）：`DBMS_XPLAN.DISPLAY` 的 `FORMAT` 能给结构化列 | 同上 |
 
 档位定义：**T1** = 结构化树（节点类型已判定）；**T2** = 解析成树（结构可靠，节点类型只做关键字识别）；
 **T3** = 不画树，原文 + 语义化列。降级必须显式，不能悄悄按最优档渲染。
 **来源（真实/静态）与档位（T1/T2/T3）是两根轴**：T3 仍然可以是真实计划（PG 原文未解析），静态计划的档位记作「本地推导」。
+
+### 5.1 「取计划」不是一个动作，是三种通道
+
+| 通道 | 方言 | 怎么做 | 约束（决定了它必须单独排一刀） |
+|---|---|---|---|
+| 前缀型 | DuckDB / PG / MySQL / SQLite | 一条 `EXPLAIN …`（SQLite 要 `EXPLAIN QUERY PLAN`，裸 `EXPLAIN` 给的是 VM 指令流） | 无副作用，可与普通查询共用连接 |
+| 会话开关型 | SQL Server | `SET SHOWPLAN_XML ON` → 执行语句（**返回计划而不是结果**）→ `SET SHOWPLAN_XML OFF` | 开关是**连接级**的：这段时间同一连接上的其它标签页拿不到数据；必须 `finally` 关掉，且不能被并发复用 |
+| 两步型 | Oracle | `EXPLAIN PLAN SET STATEMENT_ID='…' FOR <stmt>` → `SELECT … FROM TABLE(DBMS_XPLAN.DISPLAY(…))` | 要保证 `STATEMENT_ID` 唯一（否则同会话多份计划互相覆盖），`PLAN_TABLE` 有残留要清 |
+
+**结论：所谓「MSSQL / Oracle 只有静态计划」，是这三条通道里后两条还没接，不是数据库给不出计划。**
+用户口径（2026-11-27）：源库是什么库，就该看什么库的计划。所以静态计划对这两家只是**临时兜底**，
+横幅文案必须写「这条通道本版还没接」，而不是「该库不支持」。
+
+### 5.2 加速 / 联邦档：看的就是 DuckDB 的计划
+
+- 加速档不是「源库计划 + 本地计划」的混合，**只有一个来源：DuckDB 的 `EXPLAIN (FORMAT JSON)`**。
+  源库是 MySQL 还是 Oracle 不影响这一点——源只是被 `ATTACH` 成外部库
+  （`crates/driver/src/native/duckdb.rs:1191`：`ATTACH '<conn>' AS <name> (TYPE '<driver>')`）。
+- 因此联邦档下 MSSQL / Oracle **也能看到真计划**（今天唯一能看到的方式），因为说话的是 DuckDB，
+  一个请求都没发给 SQL Server / Oracle 的优化器。
+- 外部源在计划里只有两种形态（真机实测，`crates/engine/src/duckdb/explain.rs:207-221`）：
+  - **扫描形态** `*_SCAN`：`POSTGRES_SCAN` / `SQLITE_SCAN` / `ORACLE_ATTACHED_SCAN` / `MYSQL_SCAN`，
+    带 `Table` / `Projections` / `Filters`，能判下推；
+  - **表函数形态** `*_QUERY`：`MYSQL_QUERY` / `POSTGRES_QUERY` / `ORACLE_QUERY`，整句交给源端执行，
+    本地看不到投影与过滤（MySQL 的**所有**外部源查询都是这一族，DuckDB 2.0.1 实测）。
+- 渲染口径（四条，落进 E-1 的树）：
+  1. 外部源算子**一律当叶子**，不展开「远端内部计划」——拿不到，硬画就是编造；
+  2. 叶子第二行写 `SourceScanFacts::summary()`：`投影已推 · 过滤已推` / `投影已推 · 过滤未推` /
+     `整句下推 · 源端执行`（`explain.rs:184-205`）；
+  3. 整句下推时**不渲染**「投影 / 过滤」两枚小标——那两项事实本地根本不存在；
+  4. 跨源 join 时每源一个叶子、本地 join 在上层：哪个源被整句推了、哪个只推了投影，一眼可比。
+- 已知空白：`SQLITE_SCAN` 与 mssql 系外部源**本仓没有真机样本**，节点名与 `extra_info` 键名都无实测记录。
+  遇到就按「未解析（原文）」显示，不预设名字。
 
 ## 6 窗口布局（沿用已定的真窗口骨架）
 
@@ -133,9 +167,12 @@ sqlglot 这份是按 AST 推的文本级算子图，不读统计信息、不做�
 | **E-2** | SQLite `QUERY PLAN` 解析（`parent` 列）；PG `EXPLAIN (FORMAT JSON)` 探针（真连 PG，看是否与 DuckDB 同构） | 探针日志落 `.rds/tmp/`，结论写回本文 §5；探针通过则 PG 进 T1 档 |
 | **E-3** | MySQL T3 表格语义化；命名收敛（「解释计划」→ 档位里的「静态计划」） | MySQL 计划在窗口里是列表 + 「非树形计划」说明，不出现虚假父子 |
 | **E-4** | 估 / 实开关（`EXPLAIN ANALYZE`） | 默认关；开了必须标「实际执行」且只对只读语句开放 |
+| **E-5** | MSSQL 会话开关通道（`SHOWPLAN_XML`）：临时开 → 执行 → `finally` 关；开关期间**禁用共享连接** | XML 能解析成 T1；开关关闭后同连接恢复正常查询（用例要钉住"关掉之后还能跑普通 SQL"） |
+| **E-6** | Oracle 两步通道（`EXPLAIN PLAN FOR` + `DBMS_XPLAN.DISPLAY`）：`STATEMENT_ID` 唯一、`PLAN_TABLE` 清理 | 拿到的列能进 T2/T3；两步失败时不留残留计划行 |
 
-依赖：E-1 是其余三刀的地基（没有中性模型，各家解析器无处落）。E-2/E-3 互不依赖，可并行。
-E-4 独立。
+依赖：E-1 是其余各刀的地基（没有中性模型，各家解析器无处落）。E-2 / E-3 互不依赖，可并行；
+E-4 独立；E-5 / E-6 各自独立，都需要新的「非前缀」执行路径（今天的 `explain_sql` 只会拼前缀，
+`crates/sql/src/explain.rs:21`），所以不塞进 E-1。
 
 ## 8 非目标（明确不做）
 
@@ -143,8 +180,8 @@ E-4 独立。
 - **不做代价模型 / 索引建议**：DuckDB 的 JSON 计划里 `estimated_cost` 恒为 `None`（`duckdb/explain.rs:88`
   注释），拿不到成本就没有可比的数；索引建议需要统计信息 + 负载，是 advisor，不是 viewer。
 - **不用 sqlglot `planner` 补全源库计划**：两份来源不同的计划拼在一起，用户无法分辨哪一条是数据库说的。
-- **不做 MSSQL / Oracle**：`SET SHOWPLAN_ALL` 是会话开关、Oracle 是 `EXPLAIN PLAN FOR` + 查
-  `DBMS_XPLAN` 两步，今天已明确拒绝（`explain.rs:32-34`），本次不动。
+- **本轮不接 MSSQL / Oracle 取计划通道**：不是"永久不做"——它们能出真计划（§5.1），只是需要会话开关与
+  两步写入，各自排一刀（E-5 / E-6）。本轮先给静态计划 + 横幅写清"通道未接"。
 
 ## 9 已定 / 待点头
 
