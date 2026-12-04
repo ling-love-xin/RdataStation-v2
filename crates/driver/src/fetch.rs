@@ -22,15 +22,17 @@
 //! - 消费侧已接线：`engine/services/fetch_exec.rs` 逐页消费（首屏 500 / 页 500，
 //!   `cap = None` 表示「直接取全部」），`SqlExecuteResult.applied` 把事实带回产品路径；
 //!   `fetch` 能力键因此已是 `Ready`（见 `capability.rs`）。
-//! - `streaming` 四库全 `false`（实测）；`server_cursor` 只有 `postgres_native` 为
-//!   `true`（`WITH HOLD` 游标 + 单连接，见 [`CursorSession`]），另三个没有游标概念。
+//! - `streaming` 四库全 `false`（实测）；**四库都 `server_cursor = false`**：跨调用的
+//!   服务端游标（PG `DECLARE … WITH HOLD`）已否决——它把连接与快照一起钉在服务端，
+//!   断线/切库/关 tab 都会漏，而收益只省掉每页重跑的那一次排序。驱动一律无状态续取
+//!   （[`FetchOp::Next`] / [`FetchOp::Range`]），续取的快照漂移由 `Applied::consistency`
+//!   如实上报，不靠游标掩盖。
 //! - 值必须绑**驱动所用客户端库版本**：换库/升版会变行为（DBeaver 世界同样如此），
 //!   不绑版本的能力声明一年后就是谣言。
 
 use std::num::NonZeroU32;
 
 use arrow::record_batch::RecordBatch;
-use shared::error::CoreError;
 use shared::models::Value;
 
 use crate::capability::Acceptance;
@@ -86,8 +88,11 @@ impl Transport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Control {
     pub cancel: CancelMode,
-    /// 能否持服务端游标 / portal（续取与「offset 无状态续取」不是一回事：
-    /// 有游标才能保证续取看到同一快照）。
+    /// 能否持**跨调用**的服务端游标（`DECLARE … WITH HOLD` 一类）。
+    ///
+    /// 现役四库全为 `false`，这是**决定**不是遗漏（见模块文档）：游标把物理连接与快照
+    /// 一起钉在服务端，代价不可控。保留这个位是为了让"某驱动确实具备"仍可如实声明——
+    /// 但它不是续取的实现通道，`fetch()` 不会因它改道。
     pub server_cursor: bool,
 }
 
@@ -133,9 +138,10 @@ pub struct CapabilityEntry {
 /// - `cancel` —— A3 实测：PG `handle.cancel_query`（协议）；其余三个是连接级
 ///   （MySQL `KILL QUERY` 另开连接、SQLite `InterruptHandle::interrupt`、
 ///   DuckDB `InterruptHandle::interrupt`）。
-/// - `server_cursor: false` —— PG 的 `Portal` 只在创建它的事务内有效
-///   （`tokio-postgres` `portal.rs:29`），跨 `execute_paged` 调用无法复用；
-///   其余三个没有游标概念。
+/// - `server_cursor: false` —— **四库一律 false，是决定不是遗漏**：
+///   PG 的 `Portal` 活不过一次调用（`tokio-postgres` `portal.rs:29`），
+///   `DECLARE … WITH HOLD` 虽跨事务存活但把连接与快照钉在服务端（已否决，见模块文档）；
+///   其余三个没有跨调用游标概念。
 pub static FETCH_CAPABILITY_TABLE: [CapabilityEntry; 4] = [
     CapabilityEntry {
         driver_id: "mysql_native",
@@ -158,13 +164,10 @@ pub static FETCH_CAPABILITY_TABLE: [CapabilityEntry; 4] = [
             transport: Transport::buffered(),
             control: Control {
                 cancel: CancelMode::Protocol,
-                // `DECLARE … CURSOR WITH HOLD FOR` + 单连接：游标跨事务存活。
-                server_cursor: true,
+                server_cursor: false,
             },
         },
-        acceptance: Acceptance::verified(
-            "pg_paged_fetch 7 条（真机，scanned=501）+ pg_cursor_session 3 条（真机）",
-        ),
+        acceptance: Acceptance::verified("pg_paged_fetch 7 条（真机，scanned=501）"),
     },
     CapabilityEntry {
         driver_id: "sqlite",
@@ -271,7 +274,9 @@ pub enum FetchOp {
     First,
     /// 无游标通道的无状态续取（可能因上层写入而看到不同的行，需在 `Applied` 里如实记录）。
     Next { offset: u64 },
-    /// 已有游标时按窗口取（`server_cursor = true` 才可用）。
+    /// 无状态窗口续取（半开区间 `[lo, hi)`）：驱动自己跳掉前 `lo` 行、交付 `hi-lo` 行。
+    /// 与 [`FetchOp::Next`] 是同一件事的两种表达（`Next{offset}` ≡ `Range{lo: offset, hi: offset+page}`），
+    /// 都**不依赖**服务端游标；跳过行的扫描代价由驱动如实计进 `scanned_hint`。
     Range { lo: u64, hi: u64 },
 }
 
@@ -326,35 +331,6 @@ pub trait PageSink: Send {
     fn push(&mut self, page: Page) -> Flow;
     /// 每页前检查：取消 / 截止 / 关 tab。驱动在**开始下一页之前**调它。
     fn should_stop(&self) -> bool;
-}
-
-/// 服务端游标会话：**只**给声明了 `Control::server_cursor = true` 的驱动实现。
-///
-/// 与 [`execute_paged`](crate::traits::Database::execute_paged) 的差别是「位置的归属」：
-/// 后者每次调用都是全新一次取数（PG 里 = 新事务 + 新 portal），跨页是新快照
-/// （`consistency = Moving`）；游标会话把位置留在服务端，续取看同一快照
-/// （`consistency = Stable`）。
-///
-/// 代价必须一起看清：游标占住连接直到 `close_cursor`（或会话结束）。所以它是
-/// **可选执行会话**，不是「四驱统一能力位」——`execute_paged` 仍是默认路径。
-///
-/// PG 的实现用 `DECLARE … CURSOR WITH HOLD FOR`：声明它的事务提交后游标仍存在，
-/// 因此不需要把 `Transaction<'a>` 跨请求持有（那在 `tokio-postgres` 里做不到）。
-/// 前提是**同一条物理连接**——`PostgresNativeDatabase` 本身就是单连接，天然成立。
-#[async_trait::async_trait]
-pub trait CursorSession: Send + Sync {
-    /// 声明游标（实现方必须先关掉同名/旧的游标，保证只有一个）。
-    async fn open_cursor(&self, sql: &str) -> Result<(), CoreError>;
-
-    /// 从游标当前位置取至多 `want` 行，推一页给 `sink`。
-    async fn fetch_cursor(&self, want: u32, sink: &mut dyn PageSink)
-    -> Result<Applied, CoreError>;
-
-    /// 关游标。幂等：没开游标时也成功。
-    async fn close_cursor(&self) -> Result<(), CoreError>;
-
-    /// 是否已有打开的游标（界面/诊断用，避免在没开的时候调 `fetch_cursor`）。
-    fn has_cursor(&self) -> bool;
 }
 
 // ───────────────────────── 实际生效方式（契约 §3.4）─────────────────────────
@@ -619,17 +595,17 @@ mod tests {
         }
     }
 
-    /// 服务端游标：**实现了才许声明**。当前只有 `postgres_native` 有
-    /// [`CursorSession`]（`WITH HOLD` 游标 + 单连接，见 `postgres_native.rs`）。
-    /// 新增实现时必须同时把 id 加进这个白名单，否则这里红。
+    /// 服务端游标：**四库一律不许声明**。
+    ///
+    /// 跨调用游标是**决定不做**（见模块文档）：它把连接与快照钉在服务端，关 tab /
+    /// 断线 / 切库都会漏。哪天要重新引入，必须同时带回"游标一定被关"的整套验收，
+    /// 所以这里守死为 false——改它就得同时改这条测试和续取路径。
     #[test]
-    fn no_driver_claims_a_server_cursor_it_has_not_built() {
-        let built: [&str; 1] = ["postgres_native"];
+    fn no_driver_claims_a_cross_call_cursor() {
         for entry in FETCH_CAPABILITY_TABLE.iter() {
-            let expected = built.contains(&entry.driver_id);
-            assert_eq!(
-                entry.caps.control.server_cursor, expected,
-                "{} 的 server_cursor 与实现不符：实现了 `CursorSession` 才许声明",
+            assert!(
+                !entry.caps.control.server_cursor,
+                "{} 声称有跨调用游标，但续取通道只有无状态分页",
                 entry.driver_id
             );
         }

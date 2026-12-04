@@ -75,8 +75,9 @@
 - **通道分级**：原生（默认）→ 联邦 scanner（DuckDB 挂外部库）→ JDBC/ODBC 保底 → WASM（现状死代码，不排期）。
 - **取数能力**［验］：
   - `streaming` 四库全 `false`；
-  - `server_cursor` 只有 `postgres_native` 为 `true`（`WITH HOLD` 游标 + 单连接）；
-  - 其余三库无游标概念 → 走无状态分页（`FetchOp::First/Next{offset}`）。
+  - `server_cursor` **四库全 `false`**（2026-12-04 起是决定：跨调用游标已否决，见
+    `database/session-fetch-writeback-plan.md` §3.2）；续取一律无状态分页；
+  - 之后的页靠 SQL 窗口 / 客户端跳行，跨页漂移由 `Applied.consistency` 如实上报。
 
 ### 4.1 新增一个驱动要写什么（插件 / SDK 契约）
 
@@ -181,11 +182,11 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 一次执行内读 | `while (resultSet.nextRow())` 逐行，`setFetchSize` 控网络批量（`SQLQueryDataContainer.java:173-176`、`DBExecUtils.java:308-321`） | `fetch_exec::fetch` 逐页 + cap | 同构 |
 | 跨段续取 | **重新执行整条 SQL**（`ResultSetJobDataRead.java:129-137`） | 新 execute + `after_row` 窗口 | 同族 |
 | 跳 offset | `absolute()` 优先，不支持则 `next()` 循环丢弃（`JDBCUtils.java:513-533`） | `LIMIT n OFFSET m` 下推服务端 | 我们网络更省，但要求方言支持 |
-| 持久游标 | **没有**（`try (resultSet)` 内即关） | `CursorSession`（仅 PG） | 我们的增量能力，不是契约 |
+| 持久游标 | **没有**（`try (resultSet)` 内即关） | 也没有（`CursorSession` 已于 2026-12-04 删除） | 对齐；见下结论 |
 | 写 | `executeStatement()` 取 update count（`JDBCStatementImpl.java:278-281`） | `run_plain` | 同构 |
 | 能力差异 | `supportsResultSetScroll/Limit` 能力位 + 通用回落 | `FETCH_CAPABILITY_TABLE` + 白名单守护 | 同构 |
 
-**结论**：DBeaver 不需要「每个库都实现游标」，因为它的续取是「重跑 + 跳行」，JDBC 最低能力即可。我们的主路径与它同族；`CursorSession` 是可选加速档，不是「所有驱动都得有」的契约。
+**结论**：DBeaver 不需要「每个库都实现游标」，因为它的续取是「重跑 + 跳行」，JDBC 最低能力即可。我们的主路径与它同族。原先的 `CursorSession`（仅 PG）作为可选加速档**已于 2026-12-04 删除**——真机测量显示它确实更快（见 §13 表格），但代价是 `DECLARE … WITH HOLD` 在开放时就把整份结果物化，首屏被拖慢，且游标把连接与快照钉在服务端（关 tab / 断线 / 切库都漏）。现改为「首屏靠服务端限行、续取靠窗口 SQL + 深翻闸门」，见 `database/session-fetch-writeback-plan.md`。
 
 ---
 
@@ -226,7 +227,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 5 | ~~类型族窄（无 Decimal / Date / Time / Timestamp）~~ | ~~`shared/src/fact.rs:25-32`（`Date32 → Other` 断言）~~ | **已兑现**（`fa7b7cd2`，S1 首刀）：`FactKind` 增补 `Decimal / Date / Time / Timestamp`，Arrow 映射同步；**Decimal 是真缺陷**——文本序里 `"9.50" > "10.50"`，排序错、统计不出，现走原始 i128 精确键（`column_decimal_i128`，与整数 i128 分用）+ `column_stats` i128 累计。时间族 ISO 文本序 == 时间序，排序走文本兜底正确，统计按文本口径算完整结果（`column_stats` 返回 `None`，不出半截统计）。**剩余**：`CellValue` 仍五变体（十进制右对齐 / 日期类型标注属显示层重写，随 #4 走） |
 | 6 | ~~`fetch_all` 无内存上界~~ | ~~`fetch_exec.rs:123`（`cap.unwrap_or(u64::MAX)`）~~ | **已兑现**（`FetchAllBudget`）：`cap = None` 时双闸门 1,000,000 行 ∧ 256 MiB；行闸门精确、字节闸门按 Arrow 真实分配量 + 行值估算累计；触发即 `ClientSideStop` + `truncated` + `exhausted = No`；`fetch_with_budget` 可调阈值（测试用窄预算替代 100 万行）。**原因细分已补**（`Applied.stop: StopReason = Exhausted / ServerLimit / Cap / RowBudget / ByteBudget / Unstated`，界面投影 `FetchStop`）：状态行现在分别说「到行数上限（1,000,000 行）——加筛选条件或减少列」与「到内存上限（约 256 MiB，估算）——该落盘或改用表档」；插件对端不带原因时报 `Unknown`，不替它猜 |
 | 7 | ~~`window_sql` 假设方言支持 `LIMIT/OFFSET`~~ | ~~`sql_service.rs` 续取分支~~ | **已兑现**：能力位 `Database::supports_offset_fetch()`（默认 `true` = 四个内置驱动；JDBC 面与插件 sidecar 覆盖为 `false`）；`continuation_plan()` 纯函数决定落法——认 → 窗口；不认 → **客户端跳行**（发原句、取 `offset+page`、`QueryResult::slice` 切掉前 `offset` 行，等价 DBeaver `setMaxRows(offset+limit)` + 跳行）。附带修掉一个老坑：`window_sql` 返回 `None` 时原来回落成「重取首屏」，现在按客户端跳行正确续取 |
-| 8 | ~~`CursorSession` 定位未成文，易被误读为「所有驱动都要有」~~ | ~~`driver/src/fetch.rs:25-26`~~ | **已成文**：`driver-capability-matrix.md` §3.5 写死三条——① 契约是 `execute_paged`，`CursorSession` 是**可选加速档**；② 目前只有 `postgres_native` 实现（`WITH HOLD` + 单连接），其余 `server_cursor = false` 是如实；③ 代价是独占一条连接 + 事务开着，只适合「长查询 + 多次翻页」。量化（PG cursor vs OFFSET 的耗时/内存）**仍未测**——需要真机 PG 上跑同一句大结果集的两种续取，属待办 |
+| 8 | ~~`CursorSession` 定位未成文，易被误读为「所有驱动都要有」~~ | ~~`driver/src/fetch.rs:25-26`~~ | **已终结**（2026-12-04，K2）：`CursorSession` 连同 PG 实现与三套真机套件整体删除，`server_cursor` 四库全 `false` 由测试守死。原因不是"定位不清"，而是它**把首屏拖慢**（`DECLARE … WITH HOLD` 开放时整份物化）且把连接与快照钉在服务端。续取统一走无状态分页 + 窗口 SQL；深翻代价由闸门（20 页 / 10,000 行）兜住 |
 | 9 | ~~插件协议缺 `query.close`，`StreamData/StreamEof` 宿主无消费者~~ | ~~`plugin/src/sidecar/driver.rs:1315` 自认；`runtime.rs:39` 只打 debug~~ | **关闭语义已兑现**（`56de4169`）：协议新增 `query.close{session_id, cursor_id}`；两个「整份交付、不留游标」出口（`SidecarDatabase::run()` 与 `execute_paged()`）拿到 `cursor_id` 后都走同一个 `release_cursor` best-effort 释放（老驱动回 `-32601` 只记 debug，不许因清理失败丢数据）。`applied.stop` 已进线格式（`exhausted`/`server_limit`），插件驱动的截断原因不再恒 `Unknown`。**未接**：`StreamData/StreamEof` 宿主仍无消费者（终端/流式面板未立项，故不接） |
 | 10 | ~~文档失真：`duckdb/federation/bridge.rs:15` 仍称「复用 `execute_segment` 分页」~~ | ~~`window_sql`/`execute_segment` 生产调用点为 0~~ | **已订正（本刀）**：`bridge.rs` 改指 `fetch_exec::fetch` 逐页 `execute_paged`；`driver/src/utils.rs:587` 的「原路执行分支」同样改指 `Continuation::Whole`；两个死 API（`execute_first_segment` / `execute_segment`）**已删除**，`unwrap_segment_error<T>` 泛型化并接进**活路径**（续取报错位置/回显 SQL 才算真的还原——此前只挂在没人调用的死函数上，是 S7 留下的真缺陷） |
 | 11 | ~~DuckDB 结果走「行 → Arrow 转置」而非引擎原生 Arrow~~ | ~~`duckdb.rs:502/685`~~；`Cargo.toml:154` 已启 `appender-arrow` | **已兑现**（`60af5f64`，S0c）：`stmt.stream_arrow` 批级直读（可失败迭代，不用会 panic 的 `query_arrow`）；分页靠批切片；`scanned_hint` 取下界 `min(交付, skip+want+1)` |
@@ -246,7 +247,7 @@ ResultEntry { rows: Vec<Vec<String>>, nulls: NullBits, ... }        result_panel
 | 续取报错还原（活路径） | `engine/src/services/sql_service.rs` 的 `unwrap_segment_error` 一组 | 位置落在写错的词上、落在包装上给 `None`、回显 SQL 换原句；**必须挂在续取活路径**（本刀把死 API 删掉后才真的挂上） |
 | 截断原因分档 | `engine/src/services/fetch_exec.rs` 的 3 条预算用例 + `engine/tests/fetch_facts.rs::budget_reasons_reach_the_ui_distinctly` + `app/tests/editor_result_view.rs::fetch_all_budget_reasons_are_told_apart` | `RowBudget` / `ByteBudget` / `Cap` 三档必须映射成不同文案；把任一档并回另一档即红（同一句「已截断」给不出正确的下一步） |
 | 插件游标释放 | `plugin/src/sidecar/driver.rs::a_page_that_hands_out_a_cursor_keeps_it_for_release` + `plugin/tests/database_real_process.rs::paged_fetch_asks_for_a_page_and_reports_has_more` | 带 `cursor_id` 的页解析不许丢它（丢了就没人发 `query.close`）；对端自报 `applied.stop` 必须原样进 `Applied.stop` 并随 `Page` 推给上层 |
-| 游标 vs 窗口的代价（真机测量） | `driver/tests/pg_cursor_vs_offset_cost.rs`（`#[ignore]`，需 `RDS_TEST_PG_URL`） | 100 万行 / 每页 500 / 20 页：游标 279.8 ms vs 窗口 12,455.4 ms（约 44×）；深跳 `OFFSET 900,000` 一页 17,350.1 ms 且游标做不了 ⇒ 默认窗口，游标只作「长查询 + 连续下翻」加速档 |
+| 游标 vs 窗口的代价（真机测量，**2026-12-04 存档**） | ~~`driver/tests/pg_cursor_vs_offset_cost.rs`~~（随 `CursorSession` 一并删除，数据留档） | 100 万行 / 每页 500 / 20 页：游标 279.8 ms vs 窗口 12,455.4 ms（约 44×）；深跳 `OFFSET 900,000` 一页 17,350.1 ms。**结论改变了**：不再"默认窗口 + 游标加速"，而是"默认窗口 + 深翻闸门"——游标的首屏整份物化代价与连接钉死不可接受；窗口的深翻代价由 20 页 / 10,000 行闸门 + 转分析引擎兜住 |
 
 复跑命令（真机 PG 见 `crates/driver/tests/pg_*.rs`，env `RDS_TEST_PG_URL`）：
 

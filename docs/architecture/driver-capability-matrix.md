@@ -194,7 +194,14 @@ sqlx 静默忽略、mysql_async 报未知参数。接受键清单与测试见
 | --- | --- | --- |
 | 上限在哪层生效（`LimitImpl`） | `crates/driver/src/fetch.rs` 的 `FETCH_CAPABILITY_TABLE` | 四库各自一行，`ServerSide` / `ClientSideStop` 分开写——`ServerSide` 与「拉回来再丢」的服务端代价差一个数量级 |
 | 流式（`Transport::streaming`） | 同上 | **四库全 `false`**（`duckdb` 走 `stream_arrow` 是批级直读，不是逐行流式交付） |
-| 控制（`Control::{cancel, server_cursor}`） | 同上 | `server_cursor` **只有 `postgres_native` 为 `true`**，且由单测 `no_driver_claims_a_server_cursor_it_has_not_built` 盯住「实现了 `CursorSession` 才许声明」 |
+| 控制（`Control::{cancel, server_cursor}`） | 同上 | `server_cursor` **四库全 `false`**（2026-12-04 起是决定），由单测 `no_driver_claims_a_cross_call_cursor` 守死 |
+
+> **2026-12-04 变更（K2）**：`CursorSession` 连同 PG 实现、`cursor_session()` 入口、三套真机套件
+> （`pg_cursor_session` / `pg_cursor_end_to_end` / `pg_cursor_vs_offset_cost`）已整体删除。
+> 下面 §3.4 保留原文**只作决策档案与代价测量留档**，读到时请以本条为准：
+> 跨调用游标被否决的原因不是"不是契约"，而是**它把首屏拖慢**（`DECLARE … WITH HOLD` 开放时
+> 就要把整份结果物化）且把连接与快照钉在服务端。续取统一走窗口 SQL + 深翻闸门，
+> 决策全文见 `database/session-fetch-writeback-plan.md` §3.2 / §3.4。
 
 **`CursorSession`（`crates/driver/src/fetch.rs`）的定位——读这段前先记住三条**：
 

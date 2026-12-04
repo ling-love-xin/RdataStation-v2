@@ -103,17 +103,6 @@ pub struct PostgresNativeDatabase {
     /// 所以 drop 只能留标记，下一次取连接时补一次 `ROLLBACK` 自愈（见
     /// [`heal_leaked_transaction`]）。
     tx_leaked: Arc<AtomicBool>,
-    /// 当前会话上的 `WITH HOLD` 游标（`None` = 没开）：`(游标名, 列名)`。
-    ///
-    /// 与 `execute_paged` 的 portal 不同：`WITH HOLD` 游标**活得比声明它的事务久**，
-    /// 所以只要还是这条连接（本结构就是单连接），续取就能看到同一快照。
-    cursor: Arc<Mutex<Option<(String, Vec<String>)>>>,
-    /// 游标比交付**多读出来的那一行**（判到底用）。
-    ///
-    /// 为什么必须有它：`FETCH` 只能前进、不能回退。若每次都多取一行来判「是否还有」
-    /// 而不缓存，那一行就被吃掉——第 2 页会从第 502 行开始（真机实测：`left: [Some(502)]`）。
-    /// 缓存最多 1 行，下一页先把它交出去再补取，位置与交付始终对齐。
-    cursor_pending: Arc<Mutex<Vec<tokio_postgres::Row>>>,
     /// 真取消句柄（A3）：`CancelToken` 走**独立短连接**向服务端发 CancelRequest，
     /// 服务端据此真正中断正在跑的语句。`from_client*` 构造没有建连过程，拿不到它。
     cancel_token: Option<tokio_postgres::CancelToken>,
@@ -189,8 +178,6 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
-            cursor: Arc::new(Mutex::new(None)),
-            cursor_pending: Arc::new(Mutex::new(Vec::new())),
             cancel_token: Some(cancel_token),
             tls_make: Some(tls_make),
         })
@@ -202,8 +189,6 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version: None,
             tx_leaked: Arc::new(AtomicBool::new(false)),
-            cursor: Arc::new(Mutex::new(None)),
-            cursor_pending: Arc::new(Mutex::new(Vec::new())),
             cancel_token: None,
             tls_make: None,
         }
@@ -218,8 +203,6 @@ impl PostgresNativeDatabase {
             client: Arc::new(Mutex::new(client)),
             server_version,
             tx_leaked: Arc::new(AtomicBool::new(false)),
-            cursor: Arc::new(Mutex::new(None)),
-            cursor_pending: Arc::new(Mutex::new(Vec::new())),
             cancel_token: None,
             tls_make: None,
         }
@@ -1269,11 +1252,6 @@ impl Database for PostgresNativeDatabase {
         Some(self)
     }
 
-    fn cursor_session(&self) -> Option<&dyn crate::fetch::CursorSession> {
-        // `WITH HOLD` 游标 + 单连接：能力表里 `server_cursor = true` 的那一个。
-        Some(self)
-    }
-
     async fn list_catalogs(&self) -> Result<Vec<String>, CoreError> {
         self.get_catalogs()
             .await
@@ -1681,152 +1659,6 @@ fn pg_quote_ident(ident: &str) -> String {
     }
     out.push('"');
     out
-}
-
-/// 游标未打开时调 `fetch_cursor` 是**调用方**的错（先 `open_cursor`），不是库的错。
-fn cursor_not_open() -> CoreError {
-    CoreError::Database(Box::new(DatabaseError::Query {
-        sql: "FETCH".to_string(),
-        reason: "游标未打开：先 open_cursor".to_string(),
-        position: None,
-        location: None,
-    }))
-}
-
-/// `DECLARE … CURSOR WITH HOLD FOR` 的游标名（单游标，同名覆盖）。
-const PG_CURSOR_NAME: &str = "rds_fetch_cursor";
-
-#[async_trait::async_trait]
-impl crate::fetch::CursorSession for PostgresNativeDatabase {
-    /// 声明 `WITH HOLD` 游标。`prepare` 先跑一次是为了**不执行**就拿到列名——
-    /// 空页也要有表头。
-    async fn open_cursor(&self, sql: &str) -> Result<(), CoreError> {
-        self.close_cursor().await?;
-
-        let client = self.client.lock().await;
-        heal_leaked_transaction(&client, &self.tx_leaked).await;
-        let stmt = client.prepare(sql).await.map_err(|e| query_error(sql, e))?;
-        let columns: Vec<String> = stmt
-            .columns()
-            .iter()
-            .map(|c| c.name().to_string())
-            .collect();
-        // 语法：`DECLARE name CURSOR [WITH HOLD] FOR <query>`。
-        // 写成 `DECLARE name WITH HOLD CURSOR FOR` 会被 PG 拒（§16 真机踩过）。
-        client
-            .execute(
-                &format!("DECLARE {PG_CURSOR_NAME} CURSOR WITH HOLD FOR {sql}"),
-                &[],
-            )
-            .await
-            .map_err(|e| query_error(sql, e))?;
-        *self.cursor.lock().await = Some((PG_CURSOR_NAME.to_string(), columns));
-        self.cursor_pending.lock().await.clear();
-        Ok(())
-    }
-
-    async fn fetch_cursor(
-        &self,
-        want: u32,
-        sink: &mut dyn crate::fetch::PageSink,
-    ) -> Result<crate::fetch::Applied, CoreError> {
-        use crate::fetch::{
-            Applied, Consistency, Exhausted, LimitImpl, Page, PageRows, StopReason,
-        };
-
-        let (name, columns) = {
-            let guard = self.cursor.lock().await;
-            guard.clone().ok_or_else(cursor_not_open)?
-        };
-
-        if sink.should_stop() {
-            return Ok(Applied {
-                limit: LimitImpl::None,
-                truncated: false,
-                exhausted: Exhausted::Unknown,
-                scanned_hint: None,
-                consistency: Consistency::Stable,
-                stop: StopReason::Unstated,
-            });
-        }
-
-        let client = self.client.lock().await;
-        // 交付 `want` 行 + 多读 1 行判到底。上一页多读的那一行先算进来（游标不能回退）。
-        let carry = {
-            let mut guard = self.cursor_pending.lock().await;
-            std::mem::take(&mut *guard)
-        };
-        let want_usize = want as usize;
-        let need = (want_usize + 1).saturating_sub(carry.len());
-        let stmt = format!("FETCH FORWARD {need} FROM {name}");
-        let mut rows = carry;
-        if need > 0 {
-            let fetched = client
-                .query(&stmt, &[])
-                .await
-                .map_err(|e| query_error(&stmt, e))?;
-            rows.extend(fetched);
-        }
-
-        let total = rows.len();
-        let extra = total > want_usize;
-        let keep = if extra { want_usize } else { total };
-        // 多读出来的那 1 行留给下一页（最多 1 行，`keep..` 只可能是空或单行）。
-        if extra {
-            let rest: Vec<tokio_postgres::Row> = rows.drain(keep..).collect();
-            *self.cursor_pending.lock().await = rest;
-        }
-
-        let applied = Applied {
-            // 服务端游标：位置在服务端，停在这里就是服务端停。
-            limit: LimitImpl::ServerSide,
-            truncated: extra,
-            exhausted: if extra {
-                Exhausted::No
-            } else {
-                Exhausted::Yes
-            },
-            // 游标只往后走，扫描量 = 本次真正从服务端读到的行数（含 carry）。
-            scanned_hint: Some(total as u64),
-            // 同一快照：这是与 `execute_paged` 的本质差别。
-            consistency: Consistency::Stable,
-            // 游标一次 `FETCH` 不多读时就是自然到底；多读了 1 行 = 还有下一页。
-            stop: if extra {
-                StopReason::ServerLimit
-            } else {
-                StopReason::Exhausted
-            },
-        };
-
-        let page_rows = if keep == 0 {
-            PageRows::Values(Vec::new())
-        } else {
-            PageRows::Arrow(vec![postgres_native_rows_to_arrow(&columns, &rows[..keep])?])
-        };
-        let _flow = sink.push(Page {
-            columns,
-            rows: page_rows,
-            applied,
-        });
-        Ok(applied)
-    }
-
-    async fn close_cursor(&self) -> Result<(), CoreError> {
-        let taken = self.cursor.lock().await.take();
-        self.cursor_pending.lock().await.clear();
-        let Some((name, _)) = taken else {
-            return Ok(());
-        };
-        let client = self.client.lock().await;
-        // 关不掉不算致命：`WITH HOLD` 游标在会话结束时由服务端清掉。
-        let _ = client.execute(&format!("CLOSE {name}"), &[]).await;
-        Ok(())
-    }
-
-    fn has_cursor(&self) -> bool {
-        // 锁被占（正在 open/fetch/close）时保守报 true，不让界面误判成「能重新开」。
-        self.cursor.try_lock().map(|g| g.is_some()).unwrap_or(true)
-    }
 }
 
 #[cfg(test)]
