@@ -1746,7 +1746,7 @@ impl ResultPanel {
         // 当前宽度写进全局偏好项（拖拽过程中改的只是内存宽度，不写盘）。
         let end_resize_queue = self.queue.clone();
         let resizing_right_sidebar = self.right_sidebar_dragging;
-        div()
+        let root = div()
             .v_flex()
             .w_full()
             .h_full()
@@ -1754,7 +1754,11 @@ impl ResultPanel {
             .debug_selector(|| "editor-result-root".to_string())
             // 【第 60 批】面板级键位上下文 + 焦点落点（文本态下网格不渲染时仍能切表示）
             .key_context(super::RESULT_PANEL_CONTEXT)
-            .track_focus(&self.focus_handle)
+            .track_focus(&self.focus_handle);
+        // 【键位桥】29 条 `grid::*` action 的接收端（`panel/keymap.rs`）：此前只有声明
+        // 与绑定、全仓没有处理器（旧宿主的处理链随结果集切片删除），按下什么都不发生。
+        let root = super::keymap::wire(root, &self.weak_self);
+        root
             .when(resizing_right_sidebar, |el| {
                 // 手柄拖拽只由左键发起，所以松手也只听左键
                 el.on_mouse_up(MouseButton::Left, move |_, _window, app| {

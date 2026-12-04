@@ -7785,3 +7785,80 @@ fn copy_names_options_field_values_arrive_as_display_literals(
         "「确定」把还原后的值写进记忆"
     );
 }
+
+
+/// 【键位桥】`crates/app/src/editor_keys.rs` 给结果集绑的 29 条 `grid::*` action
+/// 此前**全仓没有 `.on_action`**（处理链随旧宿主 `EditorHostPanel` 删除，键位表按
+/// 「先不断链」保留）——按下去什么都不发生。本用例钉住 `panel/keymap.rs` 那座桥
+/// 真的挂在面板根上，且走的是与工具栏 / 右键菜单 / 状态栏同一条入口：
+///
+/// ① 纯入队（`CTRL+反引号`）→ 队列里出现 `CyclePresentation`；
+/// ② 门控 + 提示（没有结果时 `CTRL+ALT+N`）→ 不入队、只写一句 notice；
+/// ③ 直接改面板状态（`F7`）→ 右栏整组显隐真的翻转；
+/// ④ 需要 `&mut Window` 的入口（`CTRL+G` 行号跳转，无结果时）→ 同一座桥接上了
+///    （拿到 `None` 落提示，而不是「action 没人接」）。
+///
+/// 焦点先落到面板根（`track_focus` 的句柄）：action 从焦点节点沿祖先链冒泡，
+/// 网格 / 面板两层 context 上的绑定都由这一层收。
+#[gpui_kit::test]
+fn result_panel_actions_reach_the_panel_through_the_keymap_bridge(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::grid::{CycleResultPresentation, FetchNextSegment, FocusRowJump, TogglePanels};
+    use crate::ports::ResultRequest;
+
+    cx.update(gpui_kit::init);
+    let (panel, vcx) = panel_harness(cx);
+    vcx.update(|window, app| {
+        let handle = panel.read(app).focus_handle.clone();
+        window.focus(&handle, app);
+    });
+    vcx.run_until_parked();
+
+    // ① 纯入队：`CTRL+反引号`
+    vcx.update(|window, app| {
+        window.dispatch_action(Box::new(CycleResultPresentation), app);
+    });
+    assert_eq!(
+        vcx.update(|_, app| panel.read(app).queue.drain()),
+        vec![ResultRequest::CyclePresentation],
+        "`CycleResultPresentation` 应经桥入队同一条 `CyclePresentation`（与工具栏切表示同路）"
+    );
+
+    // ② 门控 + 提示：没有结果集时不入队，只留一句话（键位没有「置灰」这一态）
+    vcx.update(|window, app| {
+        window.dispatch_action(Box::new(FetchNextSegment), app);
+    });
+    assert!(
+        vcx.update(|_, app| panel.read(app).queue.is_empty()),
+        "没有可取的下一段时不应入队"
+    );
+    assert_eq!(
+        vcx.update(|_, app| panel.read(app).notice().map(|s| s.to_string()))
+            .as_deref(),
+        Some("没有更多数据了"),
+        "应落一句提示，而不是静默"
+    );
+
+    // ③ 直接改面板状态：`F7` 右栏整组开关
+    let before = vcx.update(|_, app| panel.read(app).panels_visible());
+    vcx.update(|window, app| {
+        window.dispatch_action(Box::new(TogglePanels), app);
+    });
+    let after = vcx.update(|_, app| panel.read(app).panels_visible());
+    assert_ne!(
+        before, after,
+        "`TogglePanels` 应翻转右栏整组显隐（与竖条顶部总开关同一份状态）"
+    );
+
+    // ④ 需要 `&mut Window` 的入口：无结果时行号跳转拿不到句柄 → 落提示
+    vcx.update(|window, app| {
+        window.dispatch_action(Box::new(FocusRowJump), app);
+    });
+    assert_eq!(
+        vcx.update(|_, app| panel.read(app).notice().map(|s| s.to_string()))
+            .as_deref(),
+        Some("还没有可跳转的行：先执行一条查询"),
+        "`row_jump_focus` 这条要 window 的入口也应被桥接上"
+    );
+}

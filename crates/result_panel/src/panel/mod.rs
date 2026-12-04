@@ -10,6 +10,7 @@
 //! - `lifecycle`：构造 / 网格注入 / `sync` 投影同步
 //! - `render`：主渲染组装
 //! - `events`：视图层动作 + 过滤器 API
+//! - `keymap`：键位桥（`crates/app` 绑的 `grid::*` action → 面板入口）
 //! - `sidebars`：文本视图 / 竖条 / 列浏览器 / 右栏 / 右缘 / 展开筛选条渲染
 //! - `dialog`：SQL 预览弹层渲染
 //! - `tabs`：右栏各页签渲染 + 顶层辅助（`kv_row` / `fmt_stat` / `right_tab_from_index`）
@@ -18,6 +19,7 @@
 pub(crate) mod data;
 pub(crate) mod dialog;
 pub(crate) mod events;
+pub(crate) mod keymap;
 pub(crate) mod lifecycle;
 pub(crate) mod render;
 pub(crate) mod sidebars;

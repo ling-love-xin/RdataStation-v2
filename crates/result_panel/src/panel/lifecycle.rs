@@ -320,8 +320,12 @@ impl ResultPanel {
             }
         });
 
+        // 【键位桥】自引用：`render` 是纯读路径，action 回调靠它升回实体（`panel/keymap.rs`）
+        let weak_self = cx.entity().downgrade();
+
         Self {
             focus_handle,
+            weak_self,
             grid,
             json_tree,
             compare_grid: None,

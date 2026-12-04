@@ -216,6 +216,10 @@ pub struct ResultPanel {
     /// 【第 60 批】面板根焦点句柄：挂在根元素的 `track_focus` 上，作为文本态（网格不渲染、
     /// 焦点元素消失）时的焦点落点，让面板级键位（`Ctrl+反引号`）仍有 dispatch path。
     pub(crate) focus_handle: FocusHandle,
+    /// 【键位桥】面板自引用（弱）。`render` 是纯读路径（`&self` + `&App`），拿不到
+    /// `cx.listener`；action 回调里靠它升回 `Entity<ResultPanel>` 再 `update`，
+    /// 见 [`super::keymap`]。构造期由 `cx.entity().downgrade()` 填入。
+    pub(crate) weak_self: WeakEntity<ResultPanel>,
     /// 主网格（编辑器构造期创建并注入钩子，面板只持有并渲染 / 投影）
     pub(crate) grid: Entity<TableState<ResultGridDelegate>>,
     /// 对比栏网格（对比模式才渲染；数据由编辑器 `sync_compare_grid` 拷入）

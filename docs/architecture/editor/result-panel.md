@@ -10975,6 +10975,85 @@ preview 重建后 `PREVIEW_STAGE=5`：`[preview] copy_column_names -> Ok(Options
   单测 **543 passed / 0 failed**（三条剪贴板语义断言一字未改，只改调用签名）。
 
 
+### 9.74 键位桥：29 条 `grid::*` action 的接收端（2026-12-05）
+
+#### 9.74.1 缺口事实
+
+`grid/mod.rs` 的 `actions!` 声明了 29 条结果集 action，`crates/app/src/editor_keys.rs:120-155`
+把它们绑到 `RESULT_GRID_CONTEXT` / `RESULT_PANEL_CONTEXT`，但**全仓没有任何 `.on_action`**
+（`crates/result_panel` 与 `crates/app` 各 0 命中；`git log --all -S ".on_action(" --
+crates/result_panel` 输出为空，说明不是迁移丢失、是从未接过）。`editor_keys.rs:53-55` 与
+`grid/mod.rs:231-240` 的自述是「旧 `EditorHostPanel` 的处理链随结果集切片接，键位表先不断链」
+——切片到了、处理链没到，于是这些键按下去什么都不发生。
+
+面板侧入口其实早就写好了（第 70–79 批那批方法，`row_jump_focus` / `open_goto_column` /
+`select_current_column` / `select_current_row` / `switch_filter_focus` / `hide_current_column` /
+`show_hidden_columns` / `copy_column_names`），但它们**只有单元测试在调**，没有生产调用点。
+
+#### 9.74.2 为什么不能用 `cx.listener`
+
+面板的 `render(&self, cx: &App)` 是纯读路径（无 `&mut Context`），拿不到 `cx.listener`。
+做法照抄本 crate 既有的 `cx.entity().downgrade()` + `WeakEntity::update` 套路：
+
+1. `ResultPanel` 加自引用字段 `weak_self: WeakEntity<ResultPanel>`，构造期填
+   （`panel/data.rs`、`panel/lifecycle.rs`）；
+2. `panel/keymap.rs::wire(el: Div, weak) -> Div` 用 `Fn(&A, &mut Window, &mut App)` 的回调，
+   在回调里 `weak.upgrade()` → `entity.update(app, |this, cx| …)`；
+3. 需要 `&mut Window` 的入口（跳转聚焦 / 开浮层 / 改隐藏列）把 `window` 当**闭包参数**
+   传进来——宏里用 metavariable 承接，`$body` 才引用得到（宏卫生性）。
+
+挂载点是 `render` 根 div（`.key_context(RESULT_PANEL_CONTEXT)` + `.track_focus`），网格
+（`RESULT_GRID_CONTEXT`）是它的后代，两条 context 上的绑定都由这一层收。
+
+#### 9.74.3 29 条 → 入口
+
+| # | action（键位） | 落点 |
+| --- | --- | --- |
+| 1 | `EnterCellEdit`（`ENTER`） | `ResultRequest::BeginEditCell`（与双击同一条） |
+| 2 | `CycleResultPresentation`（`CTRL+反引号`） | `ResultRequest::CyclePresentation` |
+| 3 | `CommitResultChanges`（`CTRL+S`） | `ResultRequest::CommitPending`；无待提交只留提示 |
+| 4 | `InsertResultRow`（`ALT+INSERT`） | `ResultRequest::InsertRowBelow(row_target_state().row)` |
+| 5 | `DuplicateResultRow`（`CTRL+ALT+INSERT`） | `ResultRequest::DuplicateRow(row)`；无选中行只提示 |
+| 6 | `DeleteResultRow`（`ALT+DELETE`） | `ResultRequest::DeleteRow(row)`；同上 |
+| 7 | `CopyRowValuesFromAbove`（`CTRL+D`） | `ResultRequest::CopyRowValuesFrom { above: true }` |
+| 8 | `CopyRowValuesFromBelow`（`CTRL+ALT+D`） | 同上，`above: false` |
+| 9 | `FetchNextSegment`（`CTRL+ALT+N`） | `ResultRequest::FetchMore`；`status.has_more` 为假只提示 |
+| 10 | `FocusRowJump`（`CTRL+G`） | `row_jump_focus(window, cx)` → `window.focus`；无结果只提示 |
+| 11 | `FetchAllData`（`CTRL+SHIFT+=`） | `ResultRequest::AskFetchAll`（先确认，判定在宿主） |
+| 12 | `RejectPendingChanges`（`CTRL+R`） | `ResultRequest::RollbackPending`；无待提交只提示 |
+| 13 | `GotoColumn`（`CTRL+SHIFT+G`） | `open_goto_column(window, cx)`；无列只提示 |
+| 14 | `SelectCurrentColumn`（`CTRL+ALT+C`） | `select_current_column(cx)`；停在行号槽只提示 |
+| 15 | `SelectCurrentRow`（`CTRL+ALT+R`） | `select_current_row(cx)`；同上 |
+| 16 | `SwitchFilterFocus`（`CTRL+ALT+SHIFT+T`） | `switch_filter_focus(window, cx)`；筛选条收起只提示 |
+| 17 | `HideCurrentColumn`（`ALT+SHIFT+H`） | `hide_current_column(window, cx)`，`Err` 文案进 notice |
+| 18 | `ShowHiddenColumns`（`ALT+SHIFT+T`） | `show_hidden_columns(window, cx)`；没有隐藏列只提示 |
+| 19 | `CopyColumnNames`（`ALT+SHIFT+C`） | `copy_column_names(window, cx)`（多列弹「选项」，单列直拷） |
+| 20 | `OpenFilterSettings`（`ALT+SHIFT+F`） | `open_filter_settings(window, cx)` |
+| 21 | `TogglePanels`（`F7` / `CTRL+7`） | `set_panels_visible(!panels_visible(), cx)`（与竖条顶部总开关同一份状态） |
+| 22–26 | `Toggle{Value,Reference,Browser,Group,Stats}Panel`（`CTRL+ALT+F2..F6`） | `toggle_right_tab(RightTab::{Value,Reference,Browser,Group,Stats}, cx)` |
+| 27 | `CopyGridSelection`（`CTRL+C`） | `ResultRequest::CopyTsv`（与工具栏「复制」同一条） |
+| 28 | `UndoResultEdit`（`CTRL+Z`） | `ResultRequest::UndoAction`；`can_undo` 为假只提示 |
+| 29 | `RedoResultEdit`（`CTRL+SHIFT+Z`） | `ResultRequest::RedoAction`；`can_redo` 为假只提示 |
+
+**口径**：键位没有「置灰」这一态（第 69 批），不可用时统一 `set_notice` 一句话，不静默
+（DBeaver 那边多数是静默 `return`，差异记在此）。
+
+#### 9.74.4 验证
+
+- `panel/tests.rs::result_panel_actions_reach_the_panel_through_the_keymap_bridge`：
+  焦点落到面板根后 `window.dispatch_action`，断言 ① 纯入队（`CyclePresentation` 进队列）、
+  ② 门控 + 提示（无结果时「取下一段」不入队、notice 落文案）、③ 直接改状态（`TogglePanels`
+  翻 `panels_visible()`）、④ 要 `&mut Window` 的入口（`FocusRowJump` 无结果落提示）。
+- `cargo check -p rds-result-panel --lib -j 1` 通过；`cargo test -p rds-result-panel --lib -j 1`
+  577 项中 576 通过、1 项既有失败（`export::formats::tests::duckdb_formats_are_marked_and_not_encoded_locally`，
+  属并行线「导出选项」WIP 把 JSON 加进 `is_duckdb_backed`，与本线无关）。
+
+#### 9.74.5 不在本条范围
+
+§21.4 那张表（`SHIFT+F11`、`F11`、`TAB`、`CTRL+BACKSPACE`、`ALT+SPACE`、`CTRL+SHIFT+1`、
+`CTRL+2`、`ALT+0/9`、`CTRL+SHIFT+F2..F6`、`CTRL+SHIFT+7`）是**本仓还没声明对应 action** 的
+上游键位，与「已声明、没人接」是两件事，仍留在 §21.4。
+
 ## 20. 有意差异汇总
 
 全部「有意为之、勿当 bug 修」的偏离集中在这里，按功能域分组；每条回指原小节，细节看原文。
@@ -11425,7 +11504,7 @@ headless 无法断言；本条依据是源码（`window.rs:1154-1167` 的解析�
 | 取全部的取消 / 超时兜底 | §9.56.5 |
 | 列级筛选约束（按操作符 / 按不同值 / 清除本列条件） | §9.35.3 |
 | `zoom`（`ALT+0` / `ALT+9`） | §9.33.3 |
-| 右栏六页的 `FocusHandle` 与交接规则（右栏焦点体系） | §9.65.5、§9.66.5 |
+| 右栏五页的 `FocusHandle` 与交接规则（右栏焦点体系；`RightTab` 为 `Value` / `Stats` / `Browser` / `Group` / `Reference`） | §9.65.5、§9.66.5 |
 
 ### 21.2 等外部条件
 
