@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>执行计划窗口 · 原型</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 6h16M4 12h10M4 18h13' stroke='%23e2683f' stroke-width='1.7' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='19' cy='12' r='2.2' fill='%236aa8ad'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0c0e11; --stage:#0a0c0f; --panel:#12161a; --panel2:#171c21; --panel3:#1b2127;
+  --line:#232a31; --line-soft:#1b2127;
+  --fg:#dfe5ec; --muted:#8a949f; --dim:#5d6773;
+  --accent:#e2683f; --accent-soft:rgba(226,104,63,.13);
+  --teal:#6aa8ad; --teal-soft:rgba(106,168,173,.13);
+  --amber:#cfa24b; --amber-soft:rgba(207,162,75,.13);
+  --red:#c9615a; --red-soft:rgba(201,97,90,.14);
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas","SF Mono",monospace;
+  --r:4px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:13px;line-height:1.5}
+body{-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#2a333c;border:2px solid transparent;background-clip:padding-box;border-radius:6px}
+::-webkit-scrollbar-thumb:hover{background:#39454f;background-clip:padding-box}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ───────── 舞台 ───────── */
+.stage{min-height:100vh;padding:18px 18px 28px;display:flex;flex-direction:column;gap:14px;
+  background:
+    radial-gradient(circle at 1px 1px,#171d24 1px,transparent 0) 0 0/22px 22px,
+    linear-gradient(180deg,#0d1013,#0a0c0f 60%);}
+.stage-top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:12.5px;letter-spacing:.01em}
+.brand svg{width:15px;height:15px}
+.stage-top .ttl{color:var(--muted);font-size:12px;padding-left:12px;border-left:1px solid var(--line)}
+.stage-top .tag{font-family:var(--mono);font-size:10.5px;color:var(--amber);border:1px solid var(--amber-soft);background:var(--amber-soft);padding:1px 7px;border-radius:2px}
+.stage-top .grow{flex:1}
+.stage-top .hint{font-size:11px;color:var(--dim)}
+.reopen{border:1px solid var(--line);background:var(--panel2);color:var(--muted);border-radius:2px;padding:4px 10px;font-size:11.5px}
+.reopen:hover{color:var(--fg);border-color:#2e3740}
+
+.deck{position:relative;flex:1;min-height:660px}
+.stage-note{font-size:11px;color:var(--dim);line-height:1.8;border-top:1px solid var(--line-soft);padding-top:10px;max-width:1100px}
+.stage-note b{color:var(--muted);font-weight:600}
+.stage-note code{font-family:var(--mono);color:var(--muted);font-size:10.5px}
+
+/* ───────── 窗口 ───────── */
+.win{position:absolute;display:flex;flex-direction:column;width:1000px;height:620px;min-width:560px;min-height:340px;
+  background:var(--panel);border:1px solid #2b343d;border-radius:var(--r);overflow:hidden;
+  box-shadow:0 26px 64px rgba(0,0,0,.62),0 2px 0 rgba(255,255,255,.02) inset;}
+.win.max{left:0!important;top:0!important;width:100%!important;height:100%!important}
+.win-bar{display:flex;align-items:center;gap:10px;height:34px;padding:0 6px 0 11px;background:var(--panel2);
+  border-bottom:1px solid var(--line);user-select:none;cursor:default;flex:none}
+.win-bar .ico{width:13px;height:13px;color:var(--accent);flex:none}
+.win-bar .name{font-size:12px;font-weight:600;white-space:nowrap}
+.win-bar .obj{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.win-bar .grow{flex:1}
+.wbtns{display:flex;flex:none}
+.wbtn{width:34px;height:34px;border:0;background:transparent;color:var(--muted);display:grid;place-items:center}
+.wbtn:hover{background:#20272e;color:var(--fg)}
+.wbtn.close:hover{background:#7a2f2c;color:#fff}
+.wbtn svg{width:11px;height:11px}
+
+/* 工具栏 */
+.tbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+.grp{display:flex;align-items:center;gap:6px}
+.grp .lbl{font-size:10.5px;color:var(--dim)}
+.sel{display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel2);border-radius:2px;padding:2px 4px 2px 7px}
+.sel .led{width:6px;height:6px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 3px var(--teal-soft);flex:none}
+.sel select{border:0;background:transparent;outline:0;font-size:11.5px;padding:2px 2px;max-width:190px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:2px;overflow:hidden;background:var(--panel2)}
+.seg button{border:0;background:transparent;padding:3px 9px;font-size:11px;color:var(--muted)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+.seg button:disabled{color:#404a54;cursor:not-allowed}
+.tier{font-family:var(--mono);font-size:10px;padding:1px 6px;border-radius:2px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.tier.t1{color:var(--teal);border-color:var(--teal-soft);background:var(--teal-soft)}
+.tier.t2{color:var(--accent);border-color:var(--accent-soft);background:var(--accent-soft)}
+.tier.t3{color:var(--amber);border-color:var(--amber-soft);background:var(--amber-soft)}
+.tier.no{color:var(--red);border-color:var(--red-soft);background:var(--red-soft)}
+.sw{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;user-select:none}
+.sw input{position:absolute;opacity:0;width:0;height:0}
+.sw .track{width:26px;height:14px;border-radius:7px;background:#242c34;border:1px solid var(--line);position:relative;transition:background .14s}
+.sw .track::after{content:"";position:absolute;left:2px;top:2px;width:8px;height:8px;border-radius:50%;background:#6d7883;transition:transform .14s,background .14s}
+.sw input:checked + .track{background:var(--red-soft);border-color:#5a3330}
+.sw input:checked + .track::after{transform:translateX(12px);background:var(--red)}
+.sw input:disabled + .track{opacity:.45}
+.sw.off{color:#4a545e;cursor:not-allowed}
+.btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--panel2);padding:3px 8px;border-radius:2px;font-size:11px;color:var(--muted)}
+.btn:hover{color:var(--fg);border-color:#2e3740}
+.btn svg{width:11px;height:11px}
+.btn.primary{border-color:#5a3a2c;background:var(--accent-soft);color:var(--accent)}
+.btn.primary:hover{color:#f08a63}
+.tbar .grow{flex:1}
+
+/* 主体 */
+.body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 306px}
+.body.solo{grid-template-columns:minmax(0,1fr)}
+.body.solo .side{display:none}
+.pane{min-width:0;min-height:0;overflow:auto;position:relative}
+.pane.tree-pane{padding:8px 6px 14px 8px;border-right:1px solid var(--line)}
+.side{border-left:0;background:#10151a;display:flex;flex-direction:column}
+.side-h{flex:none;display:flex;align-items:baseline;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line-soft)}
+.side-h h3{margin:0;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.02em}
+.side-h .op{font-family:var(--mono);font-size:11px;color:var(--accent)}
+.side-b{flex:1;min-height:0;overflow:auto;padding:10px 12px 16px}
+
+/* 树 */
+.tree{display:flex;flex-direction:column;gap:1px}
+.trow{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:6px;align-items:center;
+  width:100%;text-align:left;border:0;background:transparent;padding:5px 8px 5px 4px;border-radius:2px;position:relative}
+.trow:hover{background:#161c22}
+.trow[aria-selected="true"]{background:var(--accent-soft)}
+.trow[aria-selected="true"]::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:var(--accent);border-radius:1px}
+.car{width:14px;height:14px;display:grid;place-items:center;color:var(--dim)}
+.car svg{width:9px;height:9px;transition:transform .12s}
+.car.open svg{transform:rotate(90deg)}
+.car.leaf svg{opacity:0}
+.tmain{min-width:0;display:flex;flex-direction:column;gap:1px}
+.line1{display:flex;align-items:center;gap:7px;min-width:0}
+.op-chip{font-family:var(--mono);font-size:10.5px;letter-spacing:.02em;padding:0 5px;border:1px solid var(--line);border-radius:2px;color:var(--muted);white-space:nowrap;flex:none}
+.op-chip.scan{color:var(--teal);border-color:var(--teal-soft)}
+.op-chip.join{color:#8f9ec4;border-color:rgba(143,158,196,.16)}
+.op-chip.agg{color:var(--accent);border-color:var(--accent-soft)}
+.op-chip.flt{color:var(--amber);border-color:var(--amber-soft)}
+.tdesc{font-family:var(--mono);font-size:11.5px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tsub{font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tright{display:flex;align-items:center;gap:6px;justify-self:end}
+.rows{font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap}
+.mini{font-size:10px;padding:0 5px;border-radius:2px;white-space:nowrap;border:1px solid}
+.mini.push{color:var(--teal);border-color:var(--teal-soft);background:var(--teal-soft)}
+.mini.warn{color:var(--amber);border-color:var(--amber-soft);background:var(--amber-soft)}
+.mini.whole{color:#8f9ec4;border-color:rgba(143,158,196,.18);background:rgba(143,158,196,.1)}
+.kids{margin-left:13px;border-left:1px solid var(--line-soft);padding-left:4px;display:flex;flex-direction:column;gap:1px}
+.kids.hide{display:none}
+
+/* 详情 */
+.kv{display:grid;grid-template-columns:74px minmax(0,1fr);gap:6px 10px;margin:0 0 12px}
+.kv dt{font-size:11px;color:var(--dim)}
+.kv dd{margin:0;font-family:var(--mono);font-size:11.5px;color:var(--fg);overflow-wrap:anywhere}
+.sec{margin:14px 0 6px;display:flex;align-items:center;gap:8px}
+.sec h4{margin:0;font-size:10.5px;font-weight:600;color:var(--muted);letter-spacing:.04em}
+.sec .n{font-family:var(--mono);font-size:10px;color:var(--dim)}
+.xkv{width:100%;border-collapse:collapse;table-layout:fixed}
+.xkv col.k{width:44%}.xkv col.v{width:56%}
+.xkv td{padding:4px 0;border-bottom:1px solid var(--line-soft);font-family:var(--mono);font-size:11px;vertical-align:top;overflow-wrap:anywhere}
+.xkv td:first-child{color:var(--dim);padding-right:8px}
+.sqlnote{margin:0;padding:8px 9px;background:var(--stage);border:1px solid var(--line-soft);border-left:2px solid var(--dim);
+  font-family:var(--mono);font-size:10.5px;color:var(--muted);line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+.hintline{margin:10px 0 0;font-size:10.5px;color:var(--dim);line-height:1.7}
+
+/* 原文 / 拒绝 / 静态 / 空态 */
+.raw{margin:0;padding:12px 14px;font-family:var(--mono);font-size:11.5px;line-height:1.85;color:var(--fg);white-space:pre;overflow:auto}
+.badge-raw{display:inline-block;margin:10px 14px 0;font-size:10.5px;padding:1px 7px;border-radius:2px;color:var(--amber);border:1px solid var(--amber-soft);background:var(--amber-soft)}
+.note{margin:10px 14px 0;padding:8px 10px;border:1px solid var(--line-soft);border-left:2px solid var(--dim);font-size:11px;color:var(--muted);line-height:1.8}
+.note b{color:var(--fg);font-weight:600}
+.note code{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.state{max-width:640px;margin:34px auto;padding:0 18px}
+.state .sico{width:26px;height:26px;color:var(--amber);margin-bottom:10px}
+.state h3{margin:0 0 6px;font-size:13.5px;font-weight:600}
+.state .why{margin:0 0 12px;font-size:11.5px;color:var(--muted);line-height:1.8}
+.state ul{margin:0;padding-left:16px;font-size:11.5px;color:var(--muted);line-height:1.9}
+.state li{margin-bottom:6px}
+.state li code{font-family:var(--mono);font-size:10.5px;color:var(--fg);background:var(--panel2);padding:0 4px;border-radius:2px}
+.steps{display:flex;flex-direction:column;gap:0;padding:10px 14px 6px}
+.stp{display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;padding:7px 0;position:relative}
+.stp .no{font-family:var(--mono);font-size:11px;color:var(--dim);text-align:right;padding-top:1px}
+.stp .tx{font-family:var(--mono);font-size:11.5px}
+.stp .tx em{font-style:normal;color:var(--dim);font-family:var(--sans);font-size:10.5px;display:block;margin-top:1px}
+.stp:not(:last-child)::after{content:"";position:absolute;left:38px;top:24px;bottom:-2px;width:1px;background:var(--line-soft)}
+
+/* 表格档 */
+.tblwrap{padding:10px 12px;overflow:auto}
+.mtable{width:100%;border-collapse:collapse;table-layout:fixed}
+.mtable col.c1{width:5%}.mtable col.c2{width:11%}.mtable col.c3{width:12%}.mtable col.c4{width:9%}
+.mtable col.c5{width:11%}.mtable col.c6{width:8%}.mtable col.c7{width:10%}.mtable col.c8{width:34%}
+.mtable th{position:sticky;top:0;background:var(--panel);text-align:left;font-size:10.5px;font-weight:600;color:var(--muted);
+  padding:6px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+.mtable td{padding:6px;border-bottom:1px solid var(--line-soft);font-family:var(--mono);font-size:11px;vertical-align:top;overflow-wrap:anywhere}
+.mtable td.null{color:var(--dim)}
+.mtable tr.on{background:var(--accent-soft)}
+.mtable tbody tr{cursor:pointer}
+
+/* 告警条 */
+.actualbar{display:none;flex:none;align-items:center;gap:8px;padding:5px 12px;background:var(--red-soft);
+  border-bottom:1px solid #4a2a28;color:#e2a09b;font-size:11px}
+.actualbar.on{display:flex}
+.actualbar svg{width:11px;height:11px}
+
+/* 状态栏 */
+.sbar{flex:none;display:flex;align-items:center;gap:10px;height:26px;padding:0 10px;background:var(--panel2);
+  border-top:1px solid var(--line);font-family:var(--mono);font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden}
+.sbar .k{color:var(--muted)}
+.sbar .dot{width:3px;height:3px;border-radius:50%;background:#39434d;flex:none}
+.sbar .grow{flex:1}
+.sbar .mode{color:var(--accent)}
+.sbar .mode.q{color:var(--muted)}
+
+/* 缩放手柄 */
+.grip{position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;z-index:5}
+.grip::after{content:"";position:absolute;right:3px;bottom:3px;width:7px;height:7px;border-right:1px solid #3b4650;border-bottom:1px solid #3b4650}
+.win.max .grip{display:none}
+
+/* toast */
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(8px);background:#1d242b;border:1px solid #2f3944;
+  border-radius:2px;padding:7px 13px;font-size:11.5px;color:var(--fg);opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;max-width:86vw;z-index:99}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+@media(max-width:900px){
+  .stage{padding:12px}
+  .deck{min-height:0}
+  .win{position:static;width:100%!important;height:auto!important;min-width:0;min-height:0;margin-bottom:14px}
+  .win.max{position:static}
+  .body{grid-template-columns:minmax(0,1fr)}
+  .pane.tree-pane{border-right:0;border-bottom:1px solid var(--line);max-height:52vh}
+  .side{border-top:0;max-height:46vh}
+  .grip{display:none}
+  .win-bar .obj{max-width:120px}
+  .tbar{gap:8px}
+  .mtable col.c1{width:7%}.mtable col.c2{width:14%}.mtable col.c3{width:16%}.mtable col.c4{width:11%}
+  .mtable col.c5{width:14%}.mtable col.c6{width:9%}.mtable col.c7{width:11%}.mtable col.c8{width:18%}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <header class="stage-top">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 20 7v10L12 22 4 17V7z" fill="none" stroke="#e2683f" stroke-width="1.5"/><path d="M4 7 12 12l8-5M12 12v10" fill="none" stroke="#e2683f" stroke-width="1"/></svg>
+      RdataStation
+    </div>
+    <div class="ttl">SQL 执行计划 · 交互原型</div>
+    <div class="tag">示例数据 · 未连真实库</div>
+    <div class="grow"></div>
+    <div class="hint">拖动标题栏移动 · 右下角缩放 · 工具栏「再开一扇」验证多实例</div>
+    <button class="reopen" type="button" id="reopen" hidden>重新打开窗口</button>
+  </header>
+
+  <div class="deck" id="deck"></div>
+
+  <div class="stage-note">
+    <b>原型边界：</b>不连库、不下发 EXPLAIN、不跑 ANALYZE；所有交互只切"该显示什么"。<br>
+    <b>数据来源：</b>DuckDB 树是 <code>crates/engine/src/duckdb/explain.rs</code> 里 2026-11-27 真机样本的原样值；加速档的
+    <code>MYSQL_QUERY</code> / <code>ORACLE_ATTACHED_SCAN</code> 取自同文件用例；其余（PG 原文、MySQL 表格、SQLite QUERY PLAN）是<b>示例</b>，形状真实、数值不是。设计见 <code>docs/architecture/sql/explain-plan-design.md</code>。
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* ══════════════════════════════════════════════════════════
+   数据：连接 / 各档位的计划内容
+   ══════════════════════════════════════════════════════════ */
+
+const CONNS = [
+  {id:'duckdb', name:'conn-duckdb-01', db:'DuckDB 2.0.1', kind:'duckdb'},
+  {id:'pg',     name:'pg-analytics',   db:'PostgreSQL 16', kind:'pg'},
+  {id:'mysql',  name:'mysql-orders',   db:'MySQL 8.0',    kind:'mysql'},
+  {id:'sqlite', name:'sqlite-mart',    db:'SQLite 3.45',  kind:'sqlite'},
+  {id:'mssql',  name:'mssql-report',   db:'SQL Server 2022', kind:'mssql'},
+  {id:'oracle', name:'oracle-dw',      db:'Oracle 19c',   kind:'oracle'},
+  {id:'none',   name:'未绑定连接',     db:'',              kind:'none'}
+];
+
+const SQL_SMALL = "SELECT a FROM t WHERE a > 0 ORDER BY a";
+
+/* 源库真实计划（档位 = 真实） */
+const SOURCE = {
+  duckdb:{
+    kind:'tree', tier:'T1 结构化', tierCls:'t1',
+    sql:SQL_SMALL,
+    sent:"EXPLAIN (FORMAT JSON) SELECT a FROM t WHERE a > 0 ORDER BY a",
+    src:"REAL_IN_MEMORY_PLAN（2026-11-27 真机，内存表）",
+    note:"样本原样：这条计划里没有 FILTER 节点，4 个算子、4 层。",
+    nodes:[{
+      op:'PROJECTION', cls:'', desc:'CAST(#0 AS INTEGER)', sub:'输出投影', rows:'1',
+      extra:{Projections:'CAST(#0 AS INTEGER)','Estimated Cardinality':'1'}, kids:[{
+        op:'ORDER_BY', cls:'agg', desc:'a ASC', sub:'排序键 a', rows:'1',
+        extra:{'Order By':'a ASC','Estimated Cardinality':'1'}, kids:[{
+          op:'PROJECTION', cls:'', desc:'CAST(#0 AS TINYINT)', sub:'类型转换后上抛', rows:'1',
+          extra:{Projections:'CAST(#0 AS TINYINT)','Estimated Cardinality':'1'}, kids:[{
+            op:'SEQ_SCAN', cls:'scan', desc:'memory.main.t', sub:'[a]', rows:'1', badge:{t:'全表扫描',c:'push'},
+            extra:{Table:'memory.main.t',Type:'Sequential Scan',Projections:'a','Estimated Cardinality':'1'}, kids:[]
+          }]
+        }]
+      }]
+    }]
+  },
+
+  pg:{
+    kind:'raw', tier:'T3 原文', tierCls:'t3',
+    sql:SQL_SMALL,
+    sent:"EXPLAIN SELECT a FROM t WHERE a > 0 ORDER BY a",
+    src:"示例文本：形状取自 PG 默认 EXPLAIN 的缩进树，数值不是真机",
+    raw:"Sort  (cost=12.34..12.35 rows=1 width=8)\n  Sort Key: a\n  ->  Seq Scan on t  (cost=0.00..12.33 rows=1 width=8)\n        Filter: (a > 0)",
+    note:"**未解析（原文）**：PG 的默认 EXPLAIN 是缩进文本树，按空格猜层级一旦猜错，父子关系就是假的。先跑探针看 `EXPLAIN (FORMAT JSON)` 是否与 DuckDB 同构；通了再升 T1，不通就一直显示原文。"
+  },
+
+  mysql:{
+    kind:'table', tier:'T3 表格', tierCls:'t3',
+    sql:"SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid'",
+    sent:"EXPLAIN SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid'",
+    src:"示例数据：列与形态取自 MySQL EXPLAIN，数值不是真机",
+    cols:['id','select_type','table','type','key','rows','filtered','Extra'],
+    rows:[
+      ['1','SIMPLE','o','ALL','NULL','128400','10.00','Using where'],
+      ['1','SIMPLE','c','eq_ref','PRIMARY','1','100.00','Using index']
+    ],
+    note:"**MySQL 的 EXPLAIN 每表一行，本来就不是树**：这里按访问路径排成列表，不画父子。`type=ALL` 那一行是全表扫描，`rows` 是它的预估行数。"
+  },
+
+  sqlite:{
+    kind:'tree', tier:'T2 解析成树', tierCls:'t2',
+    sql:SQL_SMALL,
+    sent:"EXPLAIN QUERY PLAN SELECT a FROM t WHERE a > 0 ORDER BY a",
+    src:"示例：QUERY PLAN 的 (id, parent, detail) 形态，数值不是真机",
+    note:"`parent` 列天然给层级，所以 SQLite 进 T2。这两行 parent 都是 0 —— 渲染成两个并列顶层节点，不替它造一个虚拟根。",
+    nodes:[
+      {op:'SCAN', cls:'scan', desc:'t', sub:'SCAN t', rows:'—', extra:{id:'2', parent:'0', detail:'SCAN t'}, kids:[]},
+      {op:'TEMP B-TREE', cls:'agg', desc:'FOR ORDER BY', sub:'USE TEMP B-TREE FOR ORDER BY', rows:'—', extra:{id:'8', parent:'0', detail:'USE TEMP B-TREE FOR ORDER BY'}, kids:[]}
+    ]
+  },
+
+  mssql:{
+    kind:'refuse', tier:'不接', tierCls:'no',
+    sql:SQL_SMALL,
+    sent:"（不下发）",
+    title:"SQL Server 的计划不是加个前缀能取到的",
+    why:"`SET SHOWPLAN_ALL ON` / `SET SHOWPLAN_XML ON` 是**会话级开关**：打开之后每条语句返回的是计划而不是结果，必须再关掉。这不是一条 SQL 能表达的状态机。",
+    list:[
+      "本轮继续明确拒绝，不硬拼一条跑不通的语句。",
+      "要接的话得先定：开关归属是连接级（影响同一连接上的其它标签页）还是一次性会话（临开临关）。",
+      "XML 形态（`SHOWPLAN_XML`）是可解析的，但它和 SQL 执行结果抢同一个返回位，设计得单独做。"
+    ]
+  },
+
+  oracle:{
+    kind:'refuse', tier:'不接', tierCls:'no',
+    sql:SQL_SMALL,
+    sent:"（不下发）",
+    title:"Oracle 要两步，不是一条语句",
+    why:"`EXPLAIN PLAN FOR <stmt>` 把计划写进 `PLAN_TABLE`，再 `SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY)` 读出来。第二步的列形态随版本与 format 参数变化。",
+    list:[
+      "两步之间还要处理 `STATEMENT_ID`（同一会话里多份计划不能互相覆盖）。",
+      "本轮继续拒绝；加速档下可以从 DuckDB 侧看到 `ORACLE_ATTACHED_SCAN`（切到「加速」看）。",
+      "这不是缺陷，是把「做不到」说清楚——比给出一个假计划强。"
+    ]
+  }
+};
+
+/* 加速档：计划来自 DuckDB（不是你绑定的那个库说的） */
+const FED = {
+  duckdb:{
+    kind:'tree', tier:'T1 结构化', tierCls:'t1',
+    sql:SQL_SMALL,
+    sent:"EXPLAIN (FORMAT JSON) SELECT a FROM t WHERE a > 0 ORDER BY a",
+    src:"同源库档：加速档本来就跑在 DuckDB 上",
+    note:"加速档下计划由 DuckDB 给出，与源库档是同一份引擎的计划。",
+    nodes:SOURCE.duckdb.nodes
+  },
+  mysql:{
+    kind:'tree', tier:'T1 结构化', tierCls:'t1',
+    sql:"SELECT o.id, o.amount FROM orders o WHERE o.status = 'paid'",
+    sent:"EXPLAIN (FORMAT JSON) SELECT o.id, o.amount FROM orders o WHERE o.status = 'paid'",
+    src:"MYSQL_QUERY 整句下推形态：2026-11-27 真机实测（同文件用例）",
+    note:"MySQL 的所有外部源查询在 DuckDB 2.0.1 里都是 `MYSQL_QUERY`：**整句交给源端执行**，本地既没有 Table 也没有 Projections / Filters。所以不能替它说「投影未推」——那是编造。",
+    nodes:[{
+      op:'MYSQL_QUERY', cls:'scan', desc:'orders · 整句下推', sub:'源端执行，本地不可见投影/过滤', rows:'1',
+      badge:{t:'整句下推',c:'whole'},
+      extra:{Function:'MYSQL_QUERY','Estimated Cardinality':'1'}, kids:[]
+    }]
+  },
+  pg:{
+    kind:'tree', tier:'T1 结构化', tierCls:'t1',
+    sql:SQL_SMALL,
+    sent:"EXPLAIN (FORMAT JSON) SELECT a FROM t WHERE a > 0 ORDER BY a",
+    src:"POSTGRES_SCAN 形态（源码注释：PG 简单查询走 _SCAN 族），数值示例",
+    note:"`_SCAN` 族带 Table / Projections / Filters，能判下推：这里投影与过滤都推下去了。",
+    nodes:[{
+      op:'PROJECTION', cls:'', desc:'a', sub:'输出投影', rows:'1',
+      extra:{Projections:'a','Estimated Cardinality':'1'}, kids:[{
+        op:'POSTGRES_SCAN', cls:'scan', desc:'pg.public.t', sub:'[a]', rows:'1', badge:{t:'投影已推 · 过滤已推',c:'push'},
+        extra:{Table:'pg.public.t',Projections:'a',Filters:'(a > 0)','Estimated Cardinality':'1'}, kids:[]
+      }]
+    }]
+  },
+  oracle:{
+    kind:'tree', tier:'T1 结构化', tierCls:'t1',
+    sql:"SELECT id, amount FROM rds_probe_orders WHERE amount > 100",
+    sent:"EXPLAIN (FORMAT JSON) SELECT id, amount FROM rds_probe_orders WHERE amount > 100",
+    src:"ORACLE_ATTACHED_SCAN 用例（同文件 test_oracle_filter_stays_above_scan）",
+    note:"谓词停在扫描**之上**（`FILTER` 节点在扫描外面），所以是「投影已推 · 过滤未推」——这条结论完全由计划结构推出，不靠猜。",
+    nodes:[{
+      op:'PROJECTION', cls:'', desc:'ID, AMOUNT', sub:'输出投影', rows:'—',
+      extra:{Projections:'ID, AMOUNT'}, kids:[{
+        op:'FILTER', cls:'flt', desc:'(AMOUNT > 100)', sub:'谓词停在扫描之上', rows:'—',
+        extra:{Expressions:'(AMOUNT > 100)'}, kids:[{
+          op:'ORACLE_ATTACHED_SCAN', cls:'scan', desc:'ora.RDS_PROBE_ORDERS', sub:'[ID, AMOUNT]', rows:'—',
+          badge:{t:'投影已推 · 过滤未推',c:'warn'},
+          extra:{Table:'ora.RDS_PROBE_ORDERS',Projections:'ID, AMOUNT'}, kids:[]
+        }]
+      }]
+    }]
+  },
+  sqlite:{
+    kind:'tree', tier:'T1 结构化', tierCls:'t1',
+    sql:SQL_SMALL,
+    sent:"EXPLAIN (FORMAT JSON) SELECT a FROM t WHERE a > 0 ORDER BY a",
+    src:"SQLITE_SCAN 族（源码注释列出），未实测，数值示例",
+    note:"`SQLITE_SCAN` 属于 `_SCAN` 族，形状按同族处理；**未实测**，所以只敢说形状，不敢说它一定这么出数。",
+    nodes:[{
+      op:'PROJECTION', cls:'', desc:'a', sub:'输出投影', rows:'1',
+      extra:{Projections:'a','Estimated Cardinality':'1'}, kids:[{
+        op:'SQLITE_SCAN', cls:'scan', desc:'sqlite.main.t', sub:'[a]', rows:'1', badge:{t:'投影已推',c:'push'},
+        extra:{Table:'sqlite.main.t',Projections:'a','Estimated Cardinality':'1'}, kids:[]
+      }]
+    }]
+  },
+  mssql:{
+    kind:'unknown', tier:'未实测', tierCls:'no',
+    sql:SQL_SMALL, sent:"（未下发）",
+    title:"加速档对 SQL Server 没有实测样本",
+    why:"DuckDB 侧读 MSSQL 会出什么算子名，本仓没有样本，也没有任何注释提到过。",
+    list:[
+      "这里留空态，不编一个 `MSSQL_SCAN` 出来。",
+      "要补：用 MSSQL 扩展挂一个库，跑一次 `EXPLAIN (FORMAT JSON)`，把 operator 名与 extra_info 记进 `explain.rs` 的注释和用例。",
+      "在补上之前，这个组合的入口就该是这个样子——说清楚缺什么。"
+    ]
+  }
+};
+
+/* 静态档：sqlglot 的离线算子图（不连库） */
+const STATIC = {
+  kind:'steps', tier:'本地推导', tierCls:'t2',
+  sql:SQL_SMALL,
+  sent:"（不发 SQL，仅解析 AST）",
+  src:"sqlglot planner（plan_summary）",
+  steps:[
+    {op:'PROJECT', tx:'输出 a', em:'投影'},
+    {op:'FILTER', tx:'a > 0', em:'过滤'},
+    {op:'SCAN', tx:'t', em:'表扫描'}
+  ],
+  note:"**这不是数据库计划。** sqlglot 只按 AST 推运算符，不读统计信息、不选索引。它对文档里那条两 CTE 的大 SQL 只给 5 步（Scan, Scan, Join, Filter, Project）——粒度粗到不能当计划主视图，只在没连接链库时兜底。"
+};
+
+/* ══════════════════════════════════════════════════════════
+   小工具
+   ══════════════════════════════════════════════════════════ */
+const $ = (el, sel) => el.querySelector(sel);
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const escAttr = s => esc(s).replace(/"/g,'&quot;');
+
+let toastTimer = 0;
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), 1900);
+}
+
+const ICON = {
+  chev: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1.5 6.5 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15 6H5.5A1.5 1.5 0 0 0 4 7.5V17" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+  grid: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 9.5h17M9.5 9.5v10" stroke="currentColor" stroke-width="1.4"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6 21 19.4H3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 9.6v4.4M12 16.9v.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  plan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h7M4 12h11M4 18h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="17.5" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="18.5" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>'
+};
+
+/* ══════════════════════════════════════════════════════════
+   状态 → 视图
+   ══════════════════════════════════════════════════════════ */
+
+function connOf(id){ return CONNS.find(c => c.id === id) || CONNS[0]; }
+
+/** 当前状态该显示哪一份计划 */
+function planOf(st){
+  if (st.tier === 'static' || st.conn === 'none') return STATIC;
+  if (st.channel === 'fed') return FED[st.conn] || FED.duckdb;
+  return SOURCE[st.conn];
+}
+
+/** 该方言能不能做「实际执行」：本轮只认 DuckDB 的 EXPLAIN ANALYZE */
+function canAnalyze(st){
+  return st.conn === 'duckdb' && st.tier === 'real';
+}
+
+/** 树 → 节点数（给状态栏用） */
+function countNodes(nodes){
+  return nodes.reduce((sum, n) => sum + 1 + countNodes(n.kids || []), 0);
+}
+
+function depthOf(nodes){
+  return nodes.reduce((d, n) => Math.max(d, 1 + depthOf(n.kids || [])), 0);
+}
+
+/* ══════════════════════════════════════════════════════════
+   渲染
+   ══════════════════════════════════════════════════════════ */
+
+function renderTreeRow(entry, st){
+  const n = entry.node;
+  const hasKids = n.kids && n.kids.length;
+  const open = !st.collapsed.has(entry.path);
+  const sel = st.sel === entry.path;
+  const badge = n.badge ? `<span class="mini ${n.badge.c}">${esc(n.badge.t)}</span>` : '';
+  const rows = st.actual
+    ? `<span class="rows" title="本样本没有实际行数">实 ?</span>`
+    : (n.rows && n.rows !== '—' ? `<span class="rows">≈${esc(n.rows)}</span>` : '');
+  return `<button type="button" class="trow" role="treeitem" data-sel="${entry.path}"
+      aria-selected="${sel}" aria-expanded="${hasKids ? open : 'false'}">
+      <span class="car ${hasKids ? (open ? 'open' : '') : 'leaf'}">${hasKids ? ICON.chev : ICON.chev}</span>
+      <span class="tmain">
+        <span class="line1"><span class="op-chip ${n.cls || ''}">${esc(n.op)}</span><span class="tdesc">${esc(n.desc)}</span>${badge}</span>
+        ${n.sub ? `<span class="tsub">${esc(n.sub)}</span>` : ''}
+      </span>
+      <span class="tright">${rows}</span>
+    </button>`;
+}
+
+function renderTree(nodes, st){
+  /* 递归：返回「行 + 子容器」，用 data-path 的路径键控制折叠 */
+  function walk(list, depth, prefix){
+    return list.map((n, i) => {
+      const path = prefix ? `${prefix}.${i}` : String(i);
+      const hasKids = n.kids && n.kids.length;
+      const open = !st.collapsed.has(path);
+      const entry = {node:n, depth, path};
+      const kids = hasKids
+        ? `<div class="kids ${open ? '' : 'hide'}" role="group">${walk(n.kids, depth + 1, path)}</div>`
+        : '';
+      return renderTreeRow(entry, st) + kids;
+    }).join('');
+  }
+  return `<div class="tree" role="tree">${walk(nodes, 0, '')}</div>`;
+}
+
+function findNode(nodes, path){
+  const idx = path.split('.').map(Number);
+  let list = nodes, found = null;
+  for (const i of idx){
+    found = list[i];
+    if (!found) return null;
+    list = found.kids || [];
+  }
+  return found;
+}
+
+function renderSide(plan, st){
+  if (plan.kind === 'tree'){
+    const n = findNode(plan.nodes, st.sel) || plan.nodes[0];
+    if (!n) return '';
+    const extraKeys = Object.keys(n.extra || {});
+    return `<div class="side-h"><h3>节点详情</h3><span class="op">${esc(n.op)}</span></div>
+      <div class="side-b">
+        <dl class="kv">
+          <dt>算子</dt><dd>${esc(n.op)}</dd>
+          <dt>描述</dt><dd>${esc(n.desc)}</dd>
+          ${n.sub ? `<dt>说明</dt><dd>${esc(n.sub)}</dd>` : ''}
+          <dt>${st.actual ? '实际行数' : '预估行数'}</dt><dd>${
+            st.actual
+              ? '<span style="color:var(--dim)">—（本样本没记实际值）</span>'
+              : (esc(n.rows || '—') + (n.rows && n.rows !== '—' ? '' : ' <span style="color:var(--dim)">（本样本未给）</span>'))
+          }</dd>
+          <dt>来源</dt><dd style="font-family:var(--sans);color:var(--muted);font-size:11px">${esc(plan.src || '')}</dd>
+        </dl>
+        <div class="sec"><h4>extra_info</h4><span class="n">${extraKeys.length} 项 · 全量</span></div>
+        <table class="xkv"><colgroup><col class="k"><col class="v"></colgroup><tbody>
+          ${extraKeys.length
+            ? extraKeys.map(k => `<tr><td>${esc(k)}</td><td>${esc(n.extra[k])}</td></tr>`).join('')
+            : '<tr><td colspan="2" style="color:var(--dim)">这个节点没有 extra_info</td></tr>'}
+        </tbody></table>
+        <p class="hintline">右侧不裁剪：解析器榨出来的键值全在这里。计划树负责"长什么样"，详情负责"凭什么这么判"。</p>
+      </div>`;
+  }
+  if (plan.kind === 'raw'){
+    return `<div class="side-h"><h3>解析状态</h3><span class="op" style="color:var(--amber)">未解析</span></div>
+      <div class="side-b">
+        <dl class="kv">
+          <dt>档位</dt><dd>T3 · 原文</dd>
+          <dt>原因</dt><dd style="font-family:var(--sans);font-size:11px;color:var(--muted)">该方言的计划是缩进文本，没有可靠的结构可依</dd>
+          <dt>下一步</dt><dd style="font-family:var(--sans);font-size:11px;color:var(--muted)">探针：<code style="font-family:var(--mono)">EXPLAIN (FORMAT JSON)</code> 是否与 DuckDB 同构</dd>
+        </dl>
+        <p class="hintline">宁可给原文，也不给一棵猜出来的树。</p>
+      </div>`;
+  }
+  if (plan.kind === 'table'){
+    const row = plan.rows[st.row ?? 0] || [];
+    return `<div class="side-h"><h3>行详情</h3><span class="op" style="color:var(--amber)">非树形</span></div>
+      <div class="side-b">
+        <dl class="kv">
+          ${plan.cols.map((c, i) => `<dt>${esc(c)}</dt><dd>${row[i] === 'NULL' ? '<span style="color:var(--dim)">NULL</span>' : esc(row[i] ?? '—')}</dd>`).join('')}
+        </dl>
+        <p class="hintline">每张表一行，没有父子；所以这里给"行详情"而不是"节点详情"。</p>
+      </div>`;
+  }
+  if (plan.kind === 'steps'){
+    const step = plan.steps[st.step ?? 0] || plan.steps[0];
+    return `<div class="side-h"><h3>步骤</h3><span class="op">${esc(step.op)}</span></div>
+      <div class="side-b">
+        <dl class="kv"><dt>算子</dt><dd>${esc(step.op)}</dd><dt>内容</dt><dd>${esc(step.tx)}</dd></dl>
+        <p class="hintline">静态档只有算子与表达式，没有行数、没有代价、没有索引——sqlglot 不读那些。</p>
+      </div>`;
+  }
+  return `<div class="side-h"><h3>说明</h3></div><div class="side-b"><p class="hintline">这一档没有可解析的计划。</p></div>`;
+}
+
+function renderMain(plan, st){
+  if (plan.kind === 'tree') return `<div class="pane tree-pane">${renderTree(plan.nodes, st)}
+      ${plan.note ? `<div class="note">${marked(plan.note)}</div>` : ''}</div>`;
+
+  if (plan.kind === 'raw'){
+    return `<div class="pane tree-pane">
+      <span class="badge-raw">未解析（原文）</span>
+      <pre class="raw">${esc(plan.raw)}</pre>
+      <div class="note">${marked(plan.note)}</div>
+    </div>`;
+  }
+
+  if (plan.kind === 'table'){
+    const sel = st.row ?? 0;
+    return `<div class="pane tree-pane">
+      <div class="tblwrap">
+        <table class="mtable">
+          <colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"><col class="c5"><col class="c6"><col class="c7"><col class="c8"></colgroup>
+          <thead><tr>${plan.cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${plan.rows.map((r, i) => `<tr class="${i === sel ? 'on' : ''}" data-row="${i}">
+              ${r.map(v => `<td class="${v === 'NULL' ? 'null' : ''}">${esc(v)}</td>`).join('')}
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="note">${marked(plan.note)}</div>
+    </div>`;
+  }
+
+  if (plan.kind === 'steps'){
+    const sel = st.step ?? 0;
+    const noConn = st.conn === 'none'
+      ? `<div class="note" style="border-left-color:var(--amber);color:var(--amber)">这个文档还没绑定连接：真实计划必须由数据库自己给。下面这份是本地静态推导，<b>不是</b>数据库计划；绑定连接后重开这扇窗，默认落到「真实计划」。</div>`
+      : '';
+    return `<div class="pane tree-pane">
+      ${noConn}
+      <div class="steps">
+        ${plan.steps.map((s, i) => `<button type="button" class="stp" data-step="${i}" style="border:0;background:${i === sel ? 'var(--accent-soft)' : 'transparent'};text-align:left;border-radius:2px">
+          <span class="no">${String(i + 1).padStart(2, '0')}</span>
+          <span class="tx"><span class="op-chip ${s.op === 'SCAN' ? 'scan' : s.op === 'FILTER' ? 'flt' : 'agg'}">${esc(s.op)}</span> ${esc(s.tx)}<em>${esc(s.em || '')}</em></span>
+        </button>`).join('')}
+      </div>
+      <div class="note">${marked(plan.note)}</div>
+    </div>`;
+  }
+
+  if (plan.kind === 'refuse' || plan.kind === 'unknown'){
+    return `<div class="pane tree-pane" style="border-right:0">
+      <div class="state">
+        <div class="sico">${ICON.warn}</div>
+        <h3>${esc(plan.title)}</h3>
+        <p class="why">${marked(plan.why)}</p>
+        <ul>${plan.list.map(x => `<li>${marked(x)}</li>`).join('')}</ul>
+      </div>
+    </div>`;
+  }
+
+  /* none */
+  return `<div class="pane tree-pane" style="border-right:0">
+    <div class="state">
+      <div class="sico">${ICON.plan}</div>
+      <h3>这个文档还没绑定连接</h3>
+      <p class="why">真实计划必须由数据库自己给。没连接时只能看本地静态推导——下面这一份<b>不是</b>数据库计划。</p>
+      <ul>
+        <li>档位已自动切到「静态计划」，真实计划这一档不可选。</li>
+        <li>绑定连接后重开这扇窗，默认落到「真实计划」。</li>
+      </ul>
+    </div>
+  </div>`;
+}
+
+/** 极简 markdown：只有 **粗体** 与 `代码` */
+function marked(s){
+  return esc(s)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+function statusOf(plan, st){
+  const c = connOf(st.conn);
+  const chan = st.channel === 'fed' ? '加速档 · 计划来自 DuckDB' : '源库';
+  const mode = st.tier === 'static' ? '静态计划' : '真实计划';
+  const est = st.actual ? '实' : '估';
+  if (plan.kind === 'tree'){
+    const n = countNodes(plan.nodes), d = depthOf(plan.nodes);
+    return `<span class="k">${esc(plan.sent || '')}</span><span class="dot"></span><span>${n} 个算子</span><span class="dot"></span><span>最深 ${d} 层</span><span class="dot"></span><span>${chan}</span><span class="dot"></span><span>${mode} · ${est}</span>`;
+  }
+  if (plan.kind === 'table') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>${plan.rows.length} 行 · 每表一行</span><span class="dot"></span><span>非树形计划</span><span class="dot"></span><span>${mode} · ${est}</span>`;
+  if (plan.kind === 'raw') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>原文 ${plan.raw.split('\n').length} 行</span><span class="dot"></span><span>未解析</span><span class="dot"></span><span>${mode}</span>`;
+  if (plan.kind === 'steps') return `<span class="k">${esc(plan.sent)}</span><span class="dot"></span><span>${plan.steps.length} 步</span><span class="dot"></span><span>本地推导 · 不连库</span>`;
+  if (plan.kind === 'none') return `<span class="k">未绑定连接</span><span class="dot"></span><span>只有静态计划可用</span>`;
+  return `<span class="k">${esc(plan.sent || '—')}</span><span class="dot"></span><span>该方言不下发</span>`;
+}
+
+/* ══════════════════════════════════════════════════════════
+   窗口
+   ══════════════════════════════════════════════════════════ */
+let seq = 0;
+const windows = [];
+
+function createWindow(init){
+  const st = Object.assign({
+    conn:'duckdb', channel:'source', tier:'real', actual:false,
+    sel:'0', collapsed:new Set(), row:0, step:0,
+    x:36, y:36, w:1000, h:620
+  }, init || {});
+
+  const id = 'win' + (++seq);
+  const el = document.createElement('div');
+  el.className = 'win';
+  el.id = id;
+  el.style.left = st.x + 'px';
+  el.style.top = st.y + 'px';
+  el.style.width = st.w + 'px';
+  el.style.height = st.h + 'px';
+  el.innerHTML = `
+    <div class="win-bar">
+      <span class="ico">${ICON.plan}</span>
+      <span class="name">执行计划</span>
+      <span class="obj" data-obj></span>
+      <span class="grow"></span>
+      <div class="wbtns">
+        <button class="wbtn" type="button" data-act="max" title="最大化 / 还原"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
+        <button class="wbtn close" type="button" data-act="close" title="关闭"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>
+      </div>
+    </div>
+
+    <div class="tbar">
+      <div class="grp">
+        <span class="lbl">连接</span>
+        <span class="sel"><span class="led"></span>
+          <select data-conn aria-label="连接">
+            ${CONNS.map(c => `<option value="${c.id}">${c.name}${c.db ? ' · ' + c.db : ''}</option>`).join('')}
+          </select>
+        </span>
+        <span class="tier" data-tier>—</span>
+      </div>
+
+      <div class="grp">
+        <span class="lbl">通道</span>
+        <div class="seg" role="group" aria-label="通道">
+          <button type="button" data-channel="source" aria-pressed="true">源库</button>
+          <button type="button" data-channel="fed" aria-pressed="false">加速</button>
+        </div>
+      </div>
+
+      <div class="grp">
+        <span class="lbl">档位</span>
+        <div class="seg" role="group" aria-label="档位">
+          <button type="button" data-tier-btn="real" aria-pressed="true">真实计划</button>
+          <button type="button" data-tier-btn="static" aria-pressed="false">静态计划</button>
+        </div>
+      </div>
+
+      <label class="sw" data-sw title="EXPLAIN ANALYZE 会把 SQL 真跑一遍">
+        <input type="checkbox" data-actual>
+        <span class="track"></span>
+        <span>实际执行</span>
+      </label>
+
+      <span class="grow"></span>
+      <button class="btn" type="button" data-act="copy">${ICON.copy}复制原文</button>
+      <button class="btn" type="button" data-act="result">${ICON.grid}打开结果集</button>
+      <button class="btn primary" type="button" data-act="spawn">${ICON.plus}再开一扇</button>
+    </div>
+
+    <div class="actualbar" data-actualbar>${ICON.warn}<span>实际执行：这条 SQL 被真跑了一遍（<span style="font-family:var(--mono)">EXPLAIN ANALYZE</span>）。行数不是估算。</span></div>
+
+    <div class="body"><div class="pane tree-pane" data-main></div><aside class="side" data-side></aside></div>
+
+    <div class="sbar" data-sbar></div>
+    <div class="grip" data-grip></div>
+  `;
+  document.getElementById('deck').appendChild(el);
+
+  const win = {id, el, st, max:false};
+  windows.push(win);
+  bind(win);
+  render(win);
+  return win;
+}
+
+function render(win){
+  const {el, st} = win;
+  const plan = planOf(st);
+  const conn = connOf(st.conn);
+
+  /* 窗口标题上的对象 */
+  const obj = $('[data-obj]', el);
+  obj.textContent = `${conn.name}${conn.db ? ' · ' + conn.db : ''}`;
+  obj.title = st.tier === 'static' || st.conn === 'none'
+    ? '本地静态推导（sqlglot），不是数据库计划'
+    : (st.channel === 'fed' ? '加速档：计划来自 DuckDB' : '计划来自源库');
+
+  /* 连接下拉 */
+  const selEl = $('[data-conn]', el);
+  if (selEl.value !== st.conn) selEl.value = st.conn;
+
+  /* 档位徽标 */
+  const tier = $('[data-tier]', el);
+  tier.className = 'tier ' + (plan.tierCls || '');
+  tier.textContent = plan.tier || '—';
+
+  /* 通道 / 档位按钮态 */
+  el.querySelectorAll('[data-channel]').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.channel === st.channel));
+    b.disabled = st.conn === 'none';
+  });
+  el.querySelectorAll('[data-tier-btn]').forEach(b => {
+    const isStatic = b.dataset.tierBtn === 'static';
+    b.setAttribute('aria-pressed', String(b.dataset.tierBtn === st.tier));
+    /* 没连接就只能看静态；加速档下"真实计划"的含义是 DuckDB 的真计划，仍然可选 */
+    b.disabled = !isStatic && st.conn === 'none';
+  });
+
+  /* 实际执行开关 */
+  const actual = $('[data-actual]', el);
+  const can = canAnalyze(st);
+  actual.checked = st.actual && can;
+  actual.disabled = !can;
+  $('[data-sw]', el).classList.toggle('off', !can);
+  $('[data-sw]', el).title = can
+    ? 'EXPLAIN ANALYZE 会把 SQL 真跑一遍'
+    : (st.tier === 'static' ? '静态档不发 SQL，没有实际执行' : '本轮只有 DuckDB 做 ANALYZE');
+  $('[data-actualbar]', el).classList.toggle('on', actual.checked);
+
+  /* 主体 + 详情 */
+  const body = $('.body', el);
+  body.classList.toggle('solo', plan.kind === 'refuse' || plan.kind === 'unknown' || plan.kind === 'none');
+  const scrollMain = $('[data-main]', el).scrollTop;
+  const scrollSide = $('[data-side]', el).scrollTop;
+  $('[data-main]', el).outerHTML = renderMain(plan, st).replace('class="pane tree-pane"', 'class="pane tree-pane" data-main');
+  const side = $('[data-side]', el);
+  side.innerHTML = renderSide(plan, st);
+  $('[data-main]', el).scrollTop = scrollMain;
+  side.scrollTop = scrollSide;
+
+  /* 状态栏 */
+  $('[data-sbar]', el).innerHTML = statusOf(plan, st);
+  win.plan = plan;
+}
+
+/* ══════════════════════════════════════════════════════════
+   交互
+   ══════════════════════════════════════════════════════════ */
+function bind(win){
+  const {el, st} = win;
+
+  el.addEventListener('click', e => {
+    const t = e.target.closest('[data-act],[data-sel],[data-channel],[data-tier-btn],[data-row],[data-step]');
+    if (!t || !el.contains(t)) return;
+
+    /* 行选择 */
+    if (t.dataset.sel !== undefined){
+      const path = t.dataset.sel;
+      /* 点箭头区域是折叠，点其余是选中 */
+      const onCar = e.target.closest('.car');
+      if (onCar){
+        if (st.collapsed.has(path)) st.collapsed.delete(path); else st.collapsed.add(path);
+      } else {
+        st.sel = path;
+      }
+      render(win);
+      return;
+    }
+    if (t.dataset.row !== undefined){ st.row = Number(t.dataset.row); render(win); return; }
+    if (t.dataset.step !== undefined){ st.step = Number(t.dataset.step); render(win); return; }
+
+    if (t.dataset.channel){
+      if (t.disabled) return;
+      st.channel = t.dataset.channel;
+      /* 加速档没有"源库自己说的计划"这回事，档位仍可为真实（DuckDB 的真计划） */
+      st.sel = '0'; st.row = 0; st.step = 0;
+      render(win);
+      return;
+    }
+
+    if (t.dataset.tierBtn){
+      if (t.disabled){ toast('未绑定连接：真实计划需要数据库自己给'); return; }
+      st.tier = t.dataset.tierBtn;
+      st.sel = '0'; st.row = 0; st.step = 0;
+      if (st.tier === 'static') st.actual = false;
+      render(win);
+      return;
+    }
+
+    switch (t.dataset.act){
+      case 'copy': {
+        const plan = win.plan || planOf(st);
+        const text = plan.raw ? plan.raw
+          : plan.kind === 'tree' ? treeText(plan.nodes, 0)
+          : plan.kind === 'table' ? [plan.cols.join('\t')].concat(plan.rows.map(r => r.join('\t'))).join('\n')
+          : plan.kind === 'steps' ? plan.steps.map((s, i) => `${i + 1}. ${s.op} ${s.tx}`).join('\n')
+          : (plan.sent || '');
+        copyText(text);
+        toast('已复制计划原文');
+        break;
+      }
+      case 'result':
+        toast('原型：会切到结果集标签「执行计划」（那张两列裸行表）');
+        break;
+      case 'spawn': {
+        /* 多实例：同一份文档可能有多个结果集，每扇窗只看一条 */
+        const other = st.conn === 'pg' ? 'mysql' : 'pg';
+        createWindow({
+          conn: other, channel:'source', tier:'real',
+          x: Math.min(win.st.x + 52, 220), y: win.st.y + 46
+        });
+        toast('已再开一扇：同一份文档可以有多扇计划窗');
+        break;
+      }
+      case 'close':
+        closeWindow(win);
+        break;
+      case 'max':
+        win.max = !win.max;
+        el.classList.toggle('max', win.max);
+        break;
+    }
+  });
+
+  $('[data-conn]', el).addEventListener('change', e => {
+    st.conn = e.target.value;
+    if (st.conn === 'none'){ st.tier = 'static'; st.actual = false; }
+    st.sel = '0'; st.row = 0; st.step = 0;
+    render(win);
+  });
+
+  $('[data-actual]', el).addEventListener('change', e => {
+    if (!canAnalyze(st)){
+      e.target.checked = false;
+      toast(st.tier === 'static' ? '静态档不发 SQL，没有实际执行' : '本轮只有 DuckDB 做 ANALYZE');
+      return;
+    }
+    st.actual = e.target.checked;
+    render(win);
+    toast(st.actual ? '实际执行：会真跑一遍，注意副作用' : '回到「估」：只读计划，不执行');
+  });
+
+  /* 拖动标题栏 */
+  const bar = $('.win-bar', el);
+  bar.addEventListener('pointerdown', e => {
+    if (e.target.closest('button') || win.max) return;
+    const startX = e.clientX, startY = e.clientY;
+    const ox = parseFloat(el.style.left) || 0, oy = parseFloat(el.style.top) || 0;
+    bar.setPointerCapture(e.pointerId);
+    const move = ev => {
+      el.style.left = Math.max(0, ox + ev.clientX - startX) + 'px';
+      el.style.top = Math.max(0, oy + ev.clientY - startY) + 'px';
+      win.st.x = parseFloat(el.style.left);
+      win.st.y = parseFloat(el.style.top);
+    };
+    const up = () => {
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+  });
+
+  /* 右下角缩放 */
+  const grip = $('[data-grip]', el);
+  grip.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const startX = e.clientX, startY = e.clientY;
+    const ow = el.offsetWidth, oh = el.offsetHeight;
+    grip.setPointerCapture(e.pointerId);
+    const move = ev => {
+      el.style.width = Math.max(560, ow + ev.clientX - startX) + 'px';
+      el.style.height = Math.max(340, oh + ev.clientY - startY) + 'px';
+      win.st.w = el.offsetWidth; win.st.h = el.offsetHeight;
+    };
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+  });
+}
+
+function treeText(nodes, depth){
+  const pad = '  '.repeat(depth);
+  return nodes.map(n => `${pad}${n.op}${n.desc ? ' · ' + n.desc : ''}${n.rows && n.rows !== '—' ? '  rows≈' + n.rows : ''}\n` +
+    (n.kids && n.kids.length ? treeText(n.kids, depth + 1) : '')).join('');
+}
+
+function copyText(text){
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
+}
+function fallbackCopy(text){
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch (err) { toast('复制失败：浏览器拦了剪贴板'); }
+  document.body.removeChild(ta);
+}
+
+function closeWindow(win){
+  win.el.remove();
+  const i = windows.indexOf(win);
+  if (i >= 0) windows.splice(i, 1);
+  document.getElementById('reopen').hidden = windows.length > 0;
+  toast('窗口已关闭（多实例：另一扇不受影响）');
+}
+
+/* ══════════════════════════════════════════════════════════
+   启动
+   ══════════════════════════════════════════════════════════ */
+createWindow({conn:'duckdb', channel:'source', tier:'real', x:0, y:0});
+
+document.getElementById('reopen').addEventListener('click', () => {
+  createWindow({conn:'duckdb', channel:'source', tier:'real', x:0, y:0});
+  document.getElementById('reopen').hidden = true;
+});
+</script>
+</body>
+</html>
