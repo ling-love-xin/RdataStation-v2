@@ -495,7 +495,8 @@ const STATIC = {
 /* ══════════════════════════════════════════════════════════
    小工具
    ══════════════════════════════════════════════════════════ */
-const $ = (el, sel) => el.querySelector(sel);
+/* 注意参数顺序：全站调用都是 (选择器, 元素)，这里不能写反 —— 写反会让整页在 createWindow 阶段就抛错、画布全空 */
+const $ = (sel, el) => el.querySelector(sel);
 const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 const escAttr = s => esc(s).replace(/"/g,'&quot;');
 /* extra_info 的值可能是字符串，也可能是数组（实测 Projections 就是数组） */
@@ -541,7 +542,11 @@ function planOf(st){
     const miss = MISSING[st.conn] || MISSING.none;
     return Object.assign({}, STATIC, {banner: miss});
   }
-  if (st.channel === 'fed') return FED[st.conn] || FED.duckdb;
+  if (st.channel === 'fed'){
+    const f = FED[st.conn] || FED.duckdb;
+    if (st.actual && f && f.analyze) return Object.assign({}, f, {sent: f.analyze.sent, analyzed: f.analyze});
+    return f;
+  }
   const p = SOURCE[st.conn];
   /* 实际执行档：同一个查询换成 EXPLAIN ANALYZE (FORMAT JSON)，语句与汇总都跟着换 */
   if (st.actual && p && p.analyze) return Object.assign({}, p, {sent: p.analyze.sent, analyzed: p.analyze});
