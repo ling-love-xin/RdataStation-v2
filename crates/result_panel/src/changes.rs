@@ -439,23 +439,37 @@ pub fn commit_updates_cells(
             continue;
         }
         // 只 SET 变更列（键列即使出现在变更集里也忽略——键不可改，改了等于换行）
-        let assignments = changes
+        //
+        // 每一格同时产出一条**旧值守卫**（K8 乐观锁）：`WHERE` 既要定位到这一行，也要确认
+        // 这一格还是我看到的那个值。少了守卫，两个人同时改同一格就是后写静默覆盖先写；
+        // 有了守卫，影响行数 0 会被面板标成冲突（"该行已被他人修改"），谁都没被悄悄吃掉。
+        let mut assignments = Vec::new();
+        let mut guards = Vec::new();
+        for change in changes
             .iter()
             .filter(|change| !key_ix.contains(&change.column))
-            .map(|change| {
-                format!(
-                    "{} = {}",
-                    quote_ident(&columns[change.column]),
-                    cell_literal(Some(change.edited.as_str()), change.edited_null)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        {
+            let column = quote_ident(&columns[change.column]);
+            assignments.push(format!(
+                "{column} = {}",
+                cell_literal(Some(change.edited.as_str()), change.edited_null)
+            ));
+            // 旧值以**行数据 + NULL 位图**为准（`change.original` 只是编辑那一刻的展示文本）
+            let original = rows.grid_text_cow(*row, change.column);
+            let original = original.as_deref();
+            guards.push(if is_null_at(*row, change.column, original) {
+                // `NULL = NULL` 永远不成立，必须写成 IS NULL，否则这一格永远改不动
+                format!("{column} IS NULL")
+            } else {
+                format!("{column} = {}", cell_literal(original, false))
+            });
+        }
+        let assignments = assignments.join(", ");
         if assignments.is_empty() {
             skipped += 1;
             continue;
         }
-        let predicate = key_ix
+        let mut predicate = key_ix
             .iter()
             .map(|ix| {
                 let text = rows.grid_text_cow(*row, *ix);
@@ -468,6 +482,11 @@ pub fn commit_updates_cells(
             })
             .collect::<Vec<_>>()
             .join(" AND ");
+        // 守卫接在键条件后面：`WHERE id = 7 AND name = 'old' AND qty = 12`
+        if !guards.is_empty() {
+            predicate.push_str(" AND ");
+            predicate.push_str(&guards.join(" AND "));
+        }
         lines.push(format!(
             "UPDATE {target} SET {assignments} WHERE {predicate};"
         ));
@@ -760,12 +779,14 @@ mod tests {
         assert!(
             updates
                 .sql
-                .contains("UPDATE fruit SET name = '苹果(特价)', price = 3.0 WHERE id = 1;")
+                .contains("UPDATE fruit SET name = '苹果(特价)', price = 3.0 WHERE id = 1 AND name = '苹果' AND price = 3.5;"),
+            "键 + 每格旧值都要进 WHERE（乐观锁）：{}",
+            updates.sql
         );
         assert!(
             updates
                 .sql
-                .contains("UPDATE fruit SET price = 1.8 WHERE id = 2;")
+                .contains("UPDATE fruit SET price = 1.8 WHERE id = 2 AND price = 2.0;")
         );
         // 键列（id）不进 SET
         assert!(!updates.sql.contains("SET id"));
@@ -774,6 +795,45 @@ mod tests {
             updates.per_line,
             vec![(0, vec![1, 2]), (1, vec![2])],
             "per_line 与 sql 语句顺序一一对应（面板组装冲突回执的原料）"
+        );
+    }
+
+    /// K8 乐观锁：WHERE 除了键，还要带**每一格的旧值**；旧值为真 NULL 时必须写 IS NULL
+    ///
+    /// 这是"数据不失真"在写回上的落点：两个人同时改同一格时，后写的那条因为守卫不成立
+    /// 影响 0 行，面板据此标冲突，而不是静默覆盖别人刚写进去的值。
+    #[test]
+    fn commit_updates_guards_every_edited_cell_with_its_old_value() {
+        use ::shared::Value;
+        let key = RowKey::single("id");
+        let columns = vec!["id".to_string(), "name".to_string(), "note".to_string()];
+        // note 列的展示文本是 "NULL"，但位图说它是真 NULL
+        let rows = vec![vec!["1".to_string(), "苹果".to_string(), "NULL".to_string()]];
+        let nulls = ::shared::NullBits::from_values(&[vec![
+            Value::Int(1),
+            Value::Text("苹果".to_string()),
+            Value::Null,
+        ]]);
+        let mut set = ChangeSet::new();
+        set.upsert(change(0, 1, "苹果", "苹果(特价)"));
+        set.upsert(change(0, 2, "NULL", "备注"));
+        let by_row = set.pending_by_row();
+        let updates =
+            commit_updates_rows("fruit", &key, &columns, &rows, Some(&nulls), &by_row).unwrap();
+        assert!(
+            updates.sql.contains("AND name = '苹果'"),
+            "非 NULL 旧值用等值守卫：{}",
+            updates.sql
+        );
+        assert!(
+            updates.sql.contains("AND note IS NULL"),
+            "NULL 旧值必须写 IS NULL（`= NULL` 永远不成立，那一格就再也改不动）：{}",
+            updates.sql
+        );
+        assert!(
+            !updates.sql.contains("note = NULL"),
+            "不许把 NULL 写成裸等值：{}",
+            updates.sql
         );
     }
 
@@ -804,8 +864,8 @@ mod tests {
         assert!(
             updates
                 .sql
-                .contains("UPDATE fruit SET price = 3.0 WHERE id = 1;"),
-            "typed Int 键要写成无引号字面量：{}",
+                .contains("UPDATE fruit SET price = 3.0 WHERE id = 1 AND price = 3.5;"),
+            "typed Int 键要写成无引号字面量，守卫同样无引号：{}",
             updates.sql
         );
         // 第二行键是 CellValue::Null：没有位图也认 NULL，整行跳过
@@ -836,7 +896,7 @@ mod tests {
         let updates = commit_updates_rows("t", &key, &columns, &rows, Some(&nulls), &by_row).unwrap();
         assert_eq!(updates.skipped, 1, "只有真 NULL 的键被跳过");
         assert!(
-            updates.sql.contains("WHERE id = 'NULL';"),
+            updates.sql.contains("WHERE id = 'NULL' AND name = '乙';"),
             "字符串 'NULL' 作为键值要带引号：{}",
             updates.sql
         );
