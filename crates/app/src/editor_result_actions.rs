@@ -850,9 +850,25 @@ impl EditorResultHost {
             // 这几条要的东西只有宿主有（保存对话框、连接身份、导航定位队列、系统默认程序），见
             // `editor_result_io` 文件头；都不下发给网关，也不回队列。
             ResultRequest::Export { format, all } => {
-                // 参数窗还没接：先按该格式的默认参数（CSV 逗号 + 表头，JSON 对象数组…）导出
-                let options = result_panel::export::ExportSettings::for_format(format);
-                self.export_result(format, all, &options, window, cx);
+                // 【K5d-2】CSV 先接参数窗：改分隔符 / 表头 / NULL 文本 / 压缩等，
+                // 确认后仍走 `export_result`（保存对话框 + 写盘都在它里面）。
+                // 其余格式暂时按默认参数直接导，等同一框架铺开（K5d-2b）。
+                if format == result_panel::export::ExportFormat::Csv {
+                    let entity = cx.entity();
+                    crate::export_dialog_view::ExportDialogView::open_csv(
+                        Box::new(move |settings, window, cx| {
+                            entity.update(cx, |host, cx| {
+                                host.export_result(format, all, &settings, window, cx);
+                            });
+                        }),
+                        window,
+                        cx,
+                    );
+                } else {
+                    // 参数窗还没接：先按该格式的默认参数（CSV 逗号 + 表头，JSON 对象数组…）导出
+                    let options = result_panel::export::ExportSettings::for_format(format);
+                    self.export_result(format, all, &options, window, cx);
+                }
                 None
             }
             ResultRequest::LoadReferences {

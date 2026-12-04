@@ -26,6 +26,7 @@ pub mod editor_result_store;
 pub mod editor_result_view;
 pub mod editor_run;
 pub mod editor_wiring;
+pub mod export_dialog_view;
 pub mod function_manual;
 pub mod history_panel_install;
 pub mod sql_completion;
