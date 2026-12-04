@@ -786,9 +786,10 @@ mod tests {
     fn test_extensions_dir_path() {
         let ext_dir = DuckDBManager::extensions_dir();
 
-        // 扩展目录跟随数据根：<RDS_HOME>/extensions
+        // 扩展目录跟随数据根：<RDS_HOME>/third_party/duckdb
+        // （版本层 `<版本>/<平台>/` 由 DuckDB 自己在下面追加，不由我们拼）
         assert_eq!(ext_dir, paths::extensions_dir());
-        assert!(ext_dir.ends_with("extensions"));
+        assert!(ext_dir.ends_with(PathBuf::from("third_party").join("duckdb")));
     }
 
     #[test]
