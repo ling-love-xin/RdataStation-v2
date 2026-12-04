@@ -1,0 +1,340 @@
+# 会话 · 取数 · 写回 一体方案
+
+> 本文取代 `../editor/paging-and-fidelity-plan.md`（那份是"补游标 + keyset"的旧结论，游标已被否决）。
+> 范围：内置四库（PG / MySQL / SQLite / DuckDB）。插件后置，但契约按插件可进来设计。
+> 归属：**数据库核心**（`crates/engine` / `crates/driver` / `crates/result_panel` 的取数与存储层）。编辑器只提供 tab 生命周期挂点，不持有会话对象。
+
+## 0. 一句话
+
+**编辑器绑定会话（按连接唯一），会话持有事务与生命周期；取数分三档（服务端限行 / SQL 窗口 / 客户端兜底），首屏只取一页；结果集只持有数据、不持有连接；写回走参数绑定 + 单行身份 + 整批事务。**
+
+三条不可让的底线：
+
+1. **首屏不等全量**——服务端在 N 行处停，不许先物化。
+2. **不失真**——不截断、不改类型、不在本地重排；凡是有损，必须在界面上写明。
+3. **写回可验证**——每条语句必须能证明"只改了一行"，否则整批回滚。
+
+---
+
+## 1. 现状核对（证据表）
+
+| # | 项 | 现状 | 位置 | 结论 |
+|---|---|---|---|---|
+| 1 | 事务归属 | 按 `ConnId` 存 `ActiveTransaction`，事务对象**持有物理连接** | `connection_manager.rs:135`、`:130-134`、`:155-159` | 会话的雏形已有，但"按连接"不是"按 tab" |
+| 2 | 事务内执行 | `query_in_transaction` 返回 `None` 表示无事务，调用方回落普通路径 | `connection_manager.rs:852-860` | 通道已通 |
+| 3 | 自动开事务 | `use_transaction && !is_ddl && !in_transaction` | `sql_service.rs:763-766` | DDL 不进事务，需在生命周期里写明 |
+| 4 | 事务内取数 | 事务对象只有 `query`，**没有分页通道** | `sql_service.rs:771-772`（注释自认） | 事务内首屏只能靠 SQL 改写 |
+| 5 | 编辑器身份 | 文档只绑 `conn_id`，注释明写"**不是会话身份**" | `federation.rs:59` | 会话层缺位 |
+| 6 | 首屏路径 | `fetch()` 优先 `cursor_session()`，PG 走 `DECLARE … WITH HOLD` | `fetch_exec.rs:383`、`postgres_native.rs:1716-1722` | 首屏被整份物化拖住 |
+| 7 | 能力表 | PG = `LimitImpl::ServerSide`，且 `server_cursor: true` | `fetch.rs:157-167` | 声明是对的，被 #6 的分支盖住 |
+| 8 | 续取 | `supports_offset_fetch` 真 → 窗口 SQL；假 → 客户端跳行 | `traits.rs:369-385`、`sql_service.rs:202-232` | 三档已成型 |
+| 9 | 窗口 SQL | 只包一层 `SELECT * FROM (Q) AS rds_segment LIMIT n OFFSET m`，**未外提 ORDER BY** | `sql_service.rs:273-274` | 分页顺序在标准层面不成立 |
+| 10 | 结果集 | `RowSource::{Memory, Spill}`，96 MiB 阈值，`try_spill` 在**取完之后**才搬 | `source.rs:58`、`entry.rs:821-843` | 内存峰值 = 全量 |
+| 11 | 写回 | 生成**字面量 SQL 文本**，一行一条 | `changes.rs:472`、`:556`、`:667` | 无绑定、无单行保证、无原子性 |
+| 12 | 影响行数 | `QueryResult.affected_rows: Option<u32>` 已存在 | `models.rs:51` | 校验通道已有，但没人用 |
+| 13 | 行身份 | `ResultEntry.key_columns: Option<Vec<String>>` 已存在 | `entry.rs:353` | 键信息已有，写回未强制 |
+| 14 | 全量重查 | `refetch_full(fetch: FullFetch)` | `editor_result_io.rs:669` | 导出走独立通道，已正确 |
+
+---
+
+## 2. 会话模型
+
+### 2.1 会话身份 = 连接，不是 tab
+
+**一个连接 = 一个会话对象；tab 只是引用它。** 理由：
+
+- 事务对象持有物理连接（#1），同一连接上不可能有两个并发事务；
+- DBeaver 同构：同一 execution context = 同一物理连接，两个编辑器 tab 共享一个事务；
+- 若真要做"一 tab 一事务"，必须一 tab 一物理连接，池会被吃光。
+
+所以：
+
+```
+EditorSession {
+    conn_id: ConnId,                 // 会话身份
+    tx: Option<Box<dyn Transaction>>, // 有事务时独占物理连接
+    state: SessionState,
+    opened_at / last_used_at,
+    schema: Option<String>,          // 已落上的 search_path / USE
+}
+SessionState = Idle | Running | InTx | Broken
+```
+
+会话对象**落在 `ConnectionManager` 上**（把现有 `transactions: HashMap<ConnId, ActiveTransaction>` 升级成 `HashMap<ConnId, EditorSession>`），不放进 UI 层——否则断线重连、空闲回收、取消令牌都会各自造一套。
+
+### 2.2 生命周期
+
+| 事件 | 无事务 | 有事务 |
+|---|---|---|
+| 打开 tab | 惰性：首次执行才借连接 | — |
+| 执行 | 借 → 跑 → 还（现状） | 走 `query_in_transaction`，独占 |
+| 关闭 tab | 无动作（连接已还） | 弹确认：**提交 / 回滚 / 取消**；不允许静默回滚 |
+| 切连接 / 切库 | 会话失效，**结果集保留** | 先提交或回滚，再切 |
+| 断线 | 标 `Broken`，结果集保留 | `drop_transaction`（已有，`:863`）+ 结果集保留 |
+| 空闲 | 连接按池策略回收 | **不自动提交**；超过配置时长只提示 |
+| DDL | 不开事务（#3） | 在事务内则随事务 |
+
+**"会话死、数据活"是解耦的第一条。** 事务回滚不影响已取到的行——那些行是副本，不是游标位置的投影。
+
+### 2.3 事务内取数（当前缺口）
+
+事务对象没有 `execute_paged`（#4）。所以事务内的首屏只能：
+
+```
+tx.query( window_sql(sql, 500, 0) )   // 靠 SQL 改写限行，不靠 portal
+```
+
+这要求 #9 的 ORDER BY 外提先修好，否则事务内分页顺序不成立。续取同理，事务内走 SQL 窗口。
+
+**事务内不做深翻**：事务里翻到第 10 万行，等于把事务持有的连接锁在一条长查询上。超过闸门只提示"请先在非事务模式取全量"。
+
+### 2.4 会话是取消的边界
+
+取消令牌现在按请求登记（`connection_manager.rs:120-129` 的注释记录了旧实现按 `ConnId` 的两个缺陷）。会话层要补一条：**关 tab / 切连接时，取消该会话名下所有在跑请求**。这是"会话带着生命周期"的实际含义，不只是记账。
+
+---
+
+## 3. 取数
+
+### 3.1 三档与决策树
+
+```
+首屏（默认取 500，用户可调；-1 = 全部获取）:
+  有服务端限行 → execute_paged(First, page=N)            ← PG portal / 其余 LIMIT 改写
+  没有         → 全跑 + 读到 N 就 close，UI 标「客户端截停」
+
+续取（第 m 行起取 500）:
+  supports_offset_fetch = true  → window_sql(sql, 500, m)   ← 内置四库
+  false                         → 取 m+500 再客户端切前 m 行 ← 插件兜底（DBeaver 同构）
+
+超过深翻闸门（默认 20 页 / 10,000 行）:
+  停止翻页 → 提示「转分析引擎」（后台独立连接取全量 → 临时表）
+```
+
+三档对应 `LimitImpl`：`ServerSide` / `ClientSideStop` / `None`（上层改写）。**它们不是三选一，是同一流程的三个落点。**
+
+### 3.2 首屏：拔掉游标优先
+
+- 删除 `fetch_exec.rs:383-385` 的 `cursor_session` 优先分支；
+- 删除 `fetch_via_cursor` 与 PG 的 `CursorSession` 实现（`postgres_native.rs:1272`、`1697-1783`）；
+- PG 能力表 `server_cursor: true → false`（`fetch.rs:162`），`limit: ServerSide` **保留**。
+
+**区分**：`DECLARE … WITH HOLD` 是跨调用存活的会话游标（杀掉）；portal `max_rows` 是单次执行内挂起（保留，它是 PG 首屏唯一的服务端限行手段）。
+
+### 3.3 续取：窗口 SQL 必须外提 ORDER BY
+
+现在（#9）：
+
+```sql
+SELECT * FROM (
+  SELECT … ORDER BY x
+) AS rds_segment LIMIT 500 OFFSET 1000
+```
+
+子查询里的 `ORDER BY` 不保证被外层保留——"第 3 页是哪 500 行"在标准层面就是不成立的。改成：
+
+```sql
+SELECT * FROM (
+  SELECT … FROM … WHERE …            -- 原句剥掉顶层 ORDER BY / LIMIT / OFFSET
+) AS rds_segment
+ORDER BY x
+LIMIT 500 OFFSET 1000
+```
+
+`filter.rs:81-112` 的 `rewrite_with_where_order` 已经是这个形状，窗口这条对齐它即可。同时剥掉原句自带的 `LIMIT`——否则窗口套窗口，行数语义会错（用户写了 `LIMIT 10` 却看到 500 行）。
+
+### 3.4 深翻闸门
+
+SQL `OFFSET` 只把**传输**降到 O(N)，**服务端仍是 O(N²)**（每页重跑整条、再丢前 m 行；带 `ORDER BY` 时每页还要重排）。所以必须有闸门：
+
+- 已翻页数 ≥ 20（或已取行 ≥ 10,000）→ 停止自动续取，状态栏给一条可点提示；
+- 提示文案必须说清代价：「继续翻页会逐页变慢；要全量请转分析引擎」；
+- 转分析引擎 = 后台独立连接 + `fetch_all` + 灌 `tmp_q_*` 临时表（`duckdb_service.rs:225-327` 已有），之后排序/筛选/分组全在表上跑。
+
+**这不是截断**：分析引擎里是完整一份，不是前 N 行。
+
+### 3.5 不失真口径（含已知失真）
+
+| 维度 | 要求 | 现状 |
+|---|---|---|
+| 行数 | `Applied.truncated` + `StopReason` 必须露到状态栏 | 数据有，UI 只有 `spill_hint` |
+| 顺序 | 排序一律下发 SQL，offset 归零重跑首段 | 分组页仍有本地重排（`lifecycle.rs:808-842`、`events.rs:1322-1340`） |
+| 筛选 | 同上，禁止对已取行做本地过滤后假装是全集 | 主网格列级筛选待下线 |
+| 类型 | 值按驱动原类型呈现 | **Decimal / Date / Time 退化成 Text（已知失真）** |
+| 聚合 | 本地聚合必须标"基于已取 N 行"；全量聚合下发 SQL | 未实现 |
+| 跨页 | OFFSET 只取新页，状态栏标注"分页读取，非同一快照" | 已定（§7 #1） |
+
+#### 类型失真发生在哪一步（一处根因，不在分析引擎）
+
+**根因：类型的唯一来源是 Arrow schema，而 Arrow 映射太粗。**
+
+`QueryResult.column_types` 的注释就是答案——**"列类型名称（从 Arrow Schema 提取）"**（`models.rs:46-47`）。驱动只给列名（`columns: Vec<String>`），类型靠 Arrow 的 `DataType` 反推。而 `postgres_native_rows_to_arrow` 只认 7 种：
+
+```rust
+BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6, 其他 → 7(Utf8)
+                                          // postgres_native.rs:491-506
+```
+
+于是 `NUMERIC`、`DATE`、`TIMESTAMP`、`TIME`、`TIMESTAMPTZ`、`UUID`、`JSON`、数组、`inet`、`interval`、`money` 全落进 `Utf8`；`column_types` 拿到 `"Utf8"`，落表就建 `VARCHAR`，分析引擎再继承成文本。MySQL 同构（`DECIMAL / NEWDECIMAL → Utf8`，`mysql_native.rs:467-468`，注释自认"值保真、类型降级"）。
+
+**注意：落表不背这个锅。** `try_spill` 用的是 `Column` 里的类型名（`entry.rs:830-840`），那些名字本身就已经是 `"Utf8"` 了——它只是老实照做。
+
+后果沿整条链路扩散：
+
+1. **网格**：金额、日期当字符串显示（可接受）；
+2. **落表**：临时表列是 `VARCHAR`；
+3. **分析引擎**：`SUM`/`AVG` 报错或必须 `CAST`；
+4. **写回**：文本按字符串绑回 `numeric`/`timestamp`，依赖隐式转换。
+
+三个附带风险：
+
+- **`NUMERIC` 精度**：字符串本身精确（`PgNumeric` 交出原文），丢的是类型语义——但字典序下 `"9" > "10"`；
+- **`TIMESTAMPTZ` 时区**：被格式化成固定 `+00` 后缀（`:400`）。时间点没错，源库不在 UTC 时显示会误导；
+- **字符串 `"NULL"`**：`NULL_TEXT = "NULL"`，真实字符串 `"NULL"` 与 NULL 在显示层不可区分。
+
+**修法：让类型元数据不再依赖 Arrow。**
+
+| 改什么 | 怎么做 | 收益 |
+|---|---|---|
+| **驱动直报类型** | `ColumnMeta { name, db_type }`，`db_type` 取驱动原生名（PG `pg_type.name()` → `"numeric"`；MySQL 列类型名；SQLite 声明类型；DuckDB 逻辑类型） | 类型来源从"Arrow 反推"变成"驱动本来就懂"，比现在更准 |
+| **Arrow 降为可选** | `PageRows::Arrow` 保留为加速档（列式、批量、省内存）；没有 batches 的驱动推 `Values` | 删 Arrow 也不丢类型，只是慢一点 |
+| **值模型补类型** | `CellValue` 增加 `Decimal(String)` / `Date` / `Time` / `Timestamp` 变体（值仍用字符串存，以免精度丢失） | 类型标记留在值本身，不依赖任何传输格式 |
+
+**同类技术栈的先例**：dbflux 的 `Value` 有 13 个变体，`Decimal(String)` 注释写"stored as string to preserve exact precision"——**值和类型都保住**；而它的 PG 驱动里 `arrow` 一次都没出现（`dbflux_core/src/core/value.rs:13-48`）。它用 Arrow 只在 Parquet 读写（`dbflux_parquet/src/lib.rs:1-11`）和 DuckDB 绑定（`dbflux_driver_duckdb/src/connection.rs:17`）。这是"驱动输出自己的类型化值、Arrow 只出现在真正列式的地方"的现成样板。
+
+这样 Arrow 就从"必需"退成"可选加速"：**它影响效率，不影响可行性**。大结果集能不能处理，取决于「边取边落盘 + 落盘容器 + 类型元数据」，三样都不依赖 Arrow。
+
+（此前本文写过"删 Arrow 等于放弃大结果集""1000 万行存不下也传不回来"，这个说法不成立，已改：1000 万行的约束是**内存**和**取数时长**，解法是边取边落盘，与是否用 Arrow 无关。）
+
+### 3.6 结果集驻留形态（数据放在哪）
+
+**定义**：一条 SQL 的结果取回来以后，这些单元格在**本机**以什么形态存在。不是缓存、不是持久化，就是"这份数据现在住在哪儿"。
+
+只有两种合法形态，二选一：
+
+| 形态 | 实体 | 适用 | 读法 |
+|---|---|---|---|
+| **内存档** `RowSource::Memory` | 进程堆里的 `Vec<Vec<CellValue>>` | 小结果（≤ 96 MiB） | 直接索引 |
+| **表档** `RowSource::Spill` | 本地 DuckDB 临时表 `tmp_q_*` | 大结果 | SQL（`rows_at` 按区间读） |
+
+**单份权威**：同一份结果只存在一处。切档 = 把内存里那份**搬过去并释放**，不是内存一份、表里再一份。否则 100 万行会同时占两份内存，比不落表还糟。
+
+**为什么要分两档**：1,000,000 行 × 107 列 ≈ 3 GB，全放堆里会把进程拖死（对比 DBeaver 1 GB 堆在约 4.3 万行就 OOM）。落表之后，翻页、排序、聚合、导出都从表读，还能直接给分析引擎做后续计算。
+
+**当前缺口（#10）**：`try_spill` 是在 `entry_of` 末尾调的（`entry.rs:821-843`）——**数据已经全部取进内存了才搬**。这意味着 96 MiB 阈值只在"峰值之后"生效，峰值仍然是全量。必须前移成"取数中累计字节超阈值就切档，后续页直接写表"。
+
+**与"解耦"的区别**：解耦说的是"结果集不持有连接和会话"；驻留形态说的是"数据放在哪儿"。两件事，都在 §3，但不要混。
+
+其它约束：
+
+- 结果集只持有 `source` + 列 + 键 + 来源描述（conn_id / sql / 取数时刻），不持有 `EditorSession`；
+- 每文档最多 5 份结果集，超出按 LRU 释放最旧一份（释放 = 丢 `source`，Spill 档同时 drop 临时表）。
+
+---
+
+## 4. 写回
+
+### 4.1 现状问题（P0）
+
+`changes.rs` 生成的是**可直接执行的文本**：
+
+```sql
+UPDATE fruit SET price = 1.8 WHERE id = 2;
+```
+
+三个硬伤：字面量拼接（注入 / 编码 / `NULL` 丢失）、无单行保证（`id` 不唯一就改多行）、无原子性（第 3 条失败，前 2 条已生效）。
+
+### 4.2 契约
+
+| 项 | 规定 |
+|---|---|
+| 绑定 | 值走参数绑定（`$1`/`?`），**禁止字面量**；`bytes` 走二进制参数 |
+| 单行身份 | WHERE 必须来自 `key_columns`（#13）；**没有主键/唯一键 → 该结果集只读**，不给写入口 |
+| 影响行数 | 每条执行后校验 `affected_rows == 1`；`0` = 行已消失，`>1` = 键不唯一 → **整批回滚** |
+| 原子性 | 整批包一个事务（驱动 `begin_transaction`）；任一失败全部回滚，不做"部分成功" |
+| 冲突 | 默认乐观：`WHERE k = ? AND <旧值> IS NOT DISTINCT FROM ?`；`affected == 0` 报"该行已被他人修改" |
+| 归属 | 会话已开事务 → 写回并入该事务（随用户一起提交）；否则独立短事务，立即提交 |
+| 写后 | 受影响行**回读刷新**（不做全量重查）；刷新失败则把结果集标为"已过期" |
+
+### 4.3 流程
+
+```
+1. 收集脏单元格 → 按行分组
+2. 取该行 key_columns 的原值 → 组 WHERE
+3. 组参数化语句（UPDATE / INSERT / DELETE）
+4. begin / 复用会话事务
+5. 逐条执行 + 校验 affected
+6. 全成功 → commit；任一异常 → rollback + 报第几条、哪一行
+7. 回读受影响行 → 更新 ResultEntry
+```
+
+### 4.4 明确不做的形态
+
+- 无键结果集写回（只读）；
+- 多表 JOIN 结果集写回（除非明确能定位单表 + 单行）；
+- 聚合/分组结果集写回；
+- `affected_rows` 拿不到（`None`）时"假装成功"。
+
+---
+
+## 5. 分刀计划（一刀一 commit，可独立回滚）
+
+| 刀 | 内容 | 主要文件 | 验收 |
+|---|---|---|---|
+| **K1** | 会话对象落地（无行为变化）：`transactions` → `sessions`，tab 引用会话；关 tab 时若有事务弹确认 | `connection_manager.rs`、`editor_ports/*` | 两 tab 同连接共享事务；关 tab 弹确认；现有 568 项面板测试不回归 |
+| **K2** | 拔游标：删 `cursor_session` 优先 + `fetch_via_cursor` + PG 实现；能力表 `server_cursor=false` | `fetch_exec.rs:383`、`postgres_native.rs`、`fetch.rs:162` | PG 首屏 `scanned≈500`，耗时与 200 行档同量级 |
+| **K3** | 窗口 SQL 外提 ORDER BY + 剥原句 LIMIT | `sql_service.rs:262-282`、`filter.rs` | 单测：内层 ORDER BY 一定出现在外层；用户 `LIMIT 10` 不被窗口放大 |
+| **K4** | 事务内取数走窗口 SQL（`tx.query(window_sql(...))`） | `sql_service.rs:784-830` | 事务内首屏 500 行、可续页、顺序正确 |
+| **K5** | 大结果通路：取数中按阈值切档，切档时边取边写表（不攒内存） | `entry.rs:821-843`、`fetch_exec.rs`、`duckdb_service.rs` | 取 1,000 万行，峰值内存 < 128 MiB |
+| **K5b** | 类型元数据改为驱动直报：`ColumnMeta.db_type`（PG `pg_type.name()` 等），`column_types` 不再从 Arrow 反推；Arrow 降为可选加速 | `models.rs:44-54`、四库 `rows_to_arrow`、`source.rs:112` | 落表后 `SELECT SUM(金额)` 直接成功；`ORDER BY 日期` 与源库一致；网格显示不变 |
+| **K6** | 下线本地重排：分组页/主网格排序筛选全部改下发 SQL + offset 归零 | `lifecycle.rs:808-842`、`events.rs:1322-1340`、`grid/*` | 分组页排序后行数与源库一致；无"本地排序"残留调用 |
+| **K7** | 深翻闸门 + 状态栏口径（含"基于已取 N 行"） | `result_panel/src/grid/status.rs`、`editor_result_io.rs` | 翻到第 21 页停并给提示；状态栏显示已取/是否还有更多 |
+| **K8** | 写回参数绑定 + 单行身份 + affected 校验 + 整批事务 | `changes.rs:343-670`、`editor_result_io.rs` | 键不唯一 → 拒绝；中途失败 → 全回滚；无键结果集无写入口 |
+| **K9** | 写回后回读刷新 | `editor_result_io.rs`、`entry.rs` | 成功写回后单元格显示库内真值；回读失败标"已过期" |
+
+依赖：K3 → K4；K1 → K8（写回要挂会话事务）；K5 独立；K6 依赖 K3。
+
+**每刀的前置**：`cargo check -p <crate>` 通过 + 该 crate 测试通过 + 不碰工作区里他人未提交文件。
+
+---
+
+## 6. 全局验收
+
+1. PG 大表（100 万行）：首屏 ≤ 0.3s，服务端 `scanned` ≈ 500；
+2. 滚到第 10,000 行：不触发整体物化，内存增长与已取行数线性；
+3. 翻到第 21 页：停止并给"转分析引擎"提示；
+4. 排序后：行序与源库 `ORDER BY` 一致，offset 归零；
+5. 1,000 万行取全：进程峰值内存 < 128 MiB（必须落盘）；
+6. 写回：制造键不唯一 → 拒绝；制造第 3 条失败 → 前 2 条不存在；
+7. 关 tab 有未提交事务 → 必须弹确认，不静默回滚；
+8. 断线：结果集仍在，会话标 Broken，重连后新查询可用。
+
+---
+
+## 7. 已拍板（2026-12-04）
+
+| # | 决策 | 落点 |
+|---|---|---|
+| 1 | **跨页一致性**：OFFSET 只取新页，不做整体重取；状态栏标注"分页读取，非同一快照" | §3.3、§3.5 |
+| 2 | **首屏 500 行**，允许用户自行调整；**`-1` = 全部获取**（`cap = None`，走 `fetch_all`） | §3.1、`DEFAULT_FETCH_ROWS` |
+| 3 | **深翻闸门 = 20 页 / 10,000 行** | §3.4 |
+| 4 | **类型失真**：判定为"驱动转 Arrow 时压平成 Utf8"。修法按 §3.5：驱动直报 `db_type` + `CellValue` 补 `Decimal/Date/Time/Timestamp` 变体；Arrow 降为可选加速，不参与类型判定 | §3.5 类型一节、K5b |
+| 5 | **写回并发**：默认乐观锁（`WHERE 键 = ? AND 旧值 IS NOT DISTINCT FROM ?`），冲突报"该行已被他人修改" | §4.2 |
+
+`-1 = 全部获取` 的额外约束（必须在实现时守住）：
+
+- 仍受环境策略 `env_row_limit` 与 `FetchAllBudget`（100 万行 ∧ 256 MiB）约束；
+- 超过落表阈值必须切表档，**不允许**"全部获取"变成"全部进内存"；
+- 状态栏必须显示"已全量取回 N 行"，与"分页中，还有更多"两种态区分开。
+
+---
+
+## 8. 明确不做
+
+- 持久游标 / `DECLARE … WITH HOLD`；
+- DBeaver 式 `offset > 0 → 从 0 重读`；
+- 本地排序 / 本地筛选 / 本地分组；
+- 预分析（EXPLAIN 估算）作为路径判据——只能当提示；
+- 无键结果集写回；
+- 在事务里做深翻；
+- 为"一 tab 一事务"给每个 tab 开独立物理连接。
