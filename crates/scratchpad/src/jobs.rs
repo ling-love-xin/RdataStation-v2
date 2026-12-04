@@ -22,7 +22,7 @@
 //! 避免「连续两次重载，先发的后到」把旧数据盖回去。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
@@ -198,6 +198,12 @@ struct Shared {
     pending_flats: AtomicUsize,
     /// 未完成的写操作 / 搜索替换任务。
     pending_ops: AtomicUsize,
+    /// 书签 sidecar 被外部（编辑器）改写 → 作废书签分区的缓存。
+    ///
+    /// 为什么不复用 [`watch`](crate::watch)：监控只盯 `{项目}/scratchpad/`，而书签按铁律
+    /// 落在 `.RSmeta/scratchpad/meta/`（不监听，避免模块自身写配置时自激刷新）。
+    /// 于是编辑器保存书签后由宿主显式置位，面板轮询同一拍消费（标记法，与 watcher 同构）。
+    bookmarks_dirty: AtomicBool,
     load_results: Mutex<Vec<LoadResult>>,
     dir_results: Mutex<Vec<DirResult>>,
     flat_results: Mutex<Vec<FileListPayload>>,
@@ -230,6 +236,7 @@ fn shared() -> &'static Shared {
             pending_dirs: AtomicUsize::new(0),
             pending_flats: AtomicUsize::new(0),
             pending_ops: AtomicUsize::new(0),
+            bookmarks_dirty: AtomicBool::new(false),
             load_results: Mutex::new(Vec::new()),
             dir_results: Mutex::new(Vec::new()),
             flat_results: Mutex::new(Vec::new()),
@@ -933,6 +940,19 @@ pub fn enqueue_bookmarks(project_root: &Path) {
     });
 }
 
+/// 置位「书签 sidecar 已变」（写侧：编辑器把书签落进 `.RSmeta/scratchpad/meta/` 后调用）。
+///
+/// 只作废面板缓存，不直接入队扫描：面板可能没展开、也可能正被别的窗口共享，
+/// 由面板下一次轮询自己决定要不要重扫（与 `watch` 的标记法同一套节奏）。
+pub fn mark_bookmarks_dirty() {
+    shared().bookmarks_dirty.store(true, Ordering::SeqCst);
+}
+
+/// 读取并清零「书签 sidecar 已变」（读侧：面板轮询每拍调用一次）。
+pub fn take_bookmarks_dirty() -> bool {
+    shared().bookmarks_dirty.swap(false, Ordering::SeqCst)
+}
+
 /// 结果队列的**进程级测试锁**（跨 crate 测试用）
 ///
 /// 为什么要有它：结果队列是**进程级共享**的（[`JOBS`] 全局单例），本 crate 自己的测试
@@ -957,6 +977,20 @@ mod tests {
     /// 与跨 crate 的 [`super::test_lock`] 同一把锁（外部用例也持它，全量并行才不会互抢）。
     fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
         super::test_lock()
+    }
+
+    /// 书签脏标记：置位 → 取一次读到，再取归零（与 watcher 的 `ChangeFlag` 同一语义）。
+    ///
+    /// 持锁：标记是进程级单例，别的用例（尤其扫书签的 store 用例）不能同时消费它。
+    #[test]
+    fn bookmarks_dirty_marks_and_clears() {
+        let _guard = lock_tests();
+        // 清一个干净起点（前序用例可能留过位）
+        let _ = take_bookmarks_dirty();
+        assert!(!take_bookmarks_dirty(), "初始应为未变更");
+        mark_bookmarks_dirty();
+        assert!(take_bookmarks_dirty(), "置位后应读到变更");
+        assert!(!take_bookmarks_dirty(), "取走后应清零");
     }
 
     /// 临时项目目录（每个用例一个，避免互扰）。

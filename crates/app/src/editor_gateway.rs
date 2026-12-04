@@ -755,6 +755,10 @@ impl AppEditorGateway {
                     %error,
                     "editor: 书签落盘失败"
                 );
+            } else if meta.portable_is_shared(&target) {
+                // 草稿箱文件：sidecar 在 `.RSmeta/`（watcher 不监听），显式叫草稿箱的
+                // 「书签」分组作废缓存，下一拍轮询自行重扫。外部文件没有跨文件管理面，不通知。
+                scratchpad::jobs::mark_bookmarks_dirty();
             }
             let _ = cx;
         });

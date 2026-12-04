@@ -350,13 +350,23 @@ impl ScratchpadView {
                     }
                     // 脏点与目录监控同一拍：编辑器里存/改都会让这个集合变。
                     let dirty_changed = this.refresh_dirty_cache();
+                    // 书签 sidecar 落在 `.RSmeta/scratchpad/meta/`（watcher 不监听该目录），
+                    // 编辑器保存书签后由宿主置位。这里只作废书签分区缓存，不重拉文件列表
+                    // —— 文件本身没变，重拉一次列表是白扫盘。
+                    let bookmarks_dirty = scratchpad_jobs::take_bookmarks_dirty();
+                    if bookmarks_dirty {
+                        let mut v = this.scratchpad.borrow_mut();
+                        if v.bookmarks_expanded {
+                            v.bookmarks_loaded = false;
+                        }
+                    }
                     let changed = this
                         .scratchpad_watch
                         .as_ref()
                         .map(|w| w.take_changed())
                         .unwrap_or(false);
                     if !changed {
-                        return dirty_changed;
+                        return dirty_changed || bookmarks_dirty;
                     }
                     // 正在内联编辑（新建/重命名）或已有加载在途：本次不打断，留给下一拍。
                     {
