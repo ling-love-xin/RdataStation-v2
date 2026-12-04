@@ -84,23 +84,23 @@
 
 **风险**：`project.json` 读取失败（项目被手工改坏）→ 退化为 `project_id` 为空，会话不恢复，不报错阻塞启动。
 
-### 刀 2｜连接标签关联下沉到项目库
+### 刀 2｜连接标签关联下沉到项目库（已落码）
 
-**范围**
+**落地形态**
 
 - `crates/database/src/nav_store.rs`
-  - `list_tags` / `set_tags` 从 `open_org_store(conn_id, root)` 改为 `open_org_project(root)`；
-  - `list_all_tags` 只读项目库关联，定义仍合并全局 + 项目两域（`:133-158` 保持不变的部分不动）。
-- `crates/connection_dialog/src/services/data_source_service.rs`
-  - 标签编辑入口在无项目时给出与分组一致的提示（现成文案范式：`"未打开项目：…"`，见 `:887`、`:1000`、`:1089`）。
-- 全局库 `connection_tags`：停写、停读。
+  - `list_tags` / `set_tags` 改走 `open_org_project(root)`：不论 `G_` / `P_` 前缀，关联都落 `{项目}/.RSmeta/project.db`；
+  - `list_all_tags` 只读项目库关联（全局库那份不再参与渲染）；
+  - 删掉只为标签路由存在的 `open_org_store`；`open_org_project` 报错文案改为"未打开项目，无法读写分组与连接标签"。
+- 无项目：`set_tags` 返回错误（不静默吞编辑），`list_tags` / `list_all_tags` 为空。
+- 全局库 `connection_tags`：停写、停读、不删。
 
-**迁移**：不做迁移——用户决定旧关联直接丢弃；全局 `connection_tags` 停写、停读。
+**已知限制**：`tag_assign_dialog` 保存失败仍只记日志（既有行为，本轮未改 UI 反馈）；刀 4 的无项目硬门落地后此路径不可达。
 
-**验收**
+**验收（已过）**
 
-- 新增测试：全局连接在项目 A 打「销售」、项目 B 打「供应」，互不影响；同项目读回归正确。
-- `cargo test -p rds-database`、`cargo test -p rds-connection-dialog`（若有）。
+- `nav_store` 新增两例：`G_` 连接在项目 A 打「销售」、项目 B 打「供应」互不影响且落项目库；无项目写入报错 / 读取为空。
+- `cargo test -p rds-database --lib` → 331 passed；`cargo check -p rds-database -p rds-workbench` → EXIT 0 无 warning。
 
 **语义变更（需写进发布说明）**：升级后第一次打开项目，所有连接标签为空（旧关联不继承）。
 

@@ -36,22 +36,9 @@ fn open_state_store(
     }
 }
 
-/// 打开连接组织存储（标签 / 分组的权威源）。
-fn open_org_store(
-    conn_id: &str,
-    project_root: Option<&Path>,
-) -> Result<ConnectionOrgStore, String> {
-    if id_prefix::uses_project_storage(conn_id) {
-        let root = project_root.ok_or_else(|| "未打开项目，无法读写项目连接标签".to_string())?;
-        ConnectionOrgStore::open_project(root).map_err(|e| e.to_string())
-    } else {
-        ConnectionOrgStore::open_global().map_err(|e| e.to_string())
-    }
-}
-
-/// 打开**项目侧**组织存储（分组本身只存在于项目库）。
+/// 打开**项目侧**组织存储（分组、连接标签关联只存在于项目库）。
 fn open_org_project(project_root: Option<&Path>) -> Result<ConnectionOrgStore, String> {
-    let root = project_root.ok_or_else(|| "未打开项目，无法读写分组".to_string())?;
+    let root = project_root.ok_or_else(|| "未打开项目，无法读写分组与连接标签".to_string())?;
     ConnectionOrgStore::open_project(root).map_err(|e| e.to_string())
 }
 
@@ -112,48 +99,48 @@ pub fn save_panel_state(project_root: Option<&Path>, state: &NavState) -> Result
 }
 
 // ==================== 标签 ====================
+//
+// 标签**关联**是项目级：同一全局连接在项目 A 可以打「销售」、在项目 B 打「供应」。
+// 所以不论连接 ID 前缀（`G_` / `P_`），关联与同名定义的落点都是 `{项目}/.RSmeta/project.db`
+// ——与分组同库、同生命周期。全局库的 `connection_tags` 停写停读（旧关联按决定丢弃）。
 
-/// 读取连接标签（多值）。权威源为连接组织存储（连接域数据），非导航视图状态。
+/// 读取连接标签（多值）。无项目 → 空（标签没有无项目的落点）。
 pub fn list_tags(conn_id: &str, project_root: Option<&Path>) -> Vec<String> {
-    open_org_store(conn_id, project_root)
+    open_org_project(project_root)
         .map(|s| s.list_tags(conn_id))
         .unwrap_or_default()
 }
 
-/// 覆盖式设置连接标签。
+/// 覆盖式设置连接标签（无项目 → 报错，不静默丢弃用户的编辑）。
 pub fn set_tags(conn_id: &str, project_root: Option<&Path>, tags: &[String]) -> Result<(), String> {
-    let store = open_org_store(conn_id, project_root)?;
+    let store = open_org_project(project_root)?;
     store.set_tags(conn_id, tags).map_err(|e| e.to_string())
 }
 
-/// 读取当前项目可见连接的全部标签映射（全局库 + 项目库合并），值为实体标签。
+/// 读取当前项目全部连接 → 标签的映射。
 ///
+/// 只读项目库的关联：全局库那份是旧口径（跨项目共享），按决定不再参与渲染。
 /// 定义来自同库 `tags` 表（scope 由存储域派生，D4）；导航标签实体化后上层渲染
 /// （chip 颜色 / facet 筛选）直接用 `tag::Tag`，不再拿裸字符串。
 pub fn list_all_tags(project_root: Option<&Path>) -> HashMap<String, Vec<tag::Tag>> {
-    use engine::persistence::connection_org_store::NavTagRow;
     let mut map: HashMap<String, Vec<tag::Tag>> = HashMap::new();
-    // scope 由存储域派生（D4）：全局库 = global、项目库 = project。
-    let mut merge = |pairs: Vec<(String, NavTagRow)>, scope: &str| {
-        for (conn_id, row) in pairs {
-            map.entry(conn_id).or_default().push(tag::Tag {
-                id: row.id,
-                name: row.name,
-                color: row.color,
-                icon: row.icon,
-                scope: scope.to_string(),
-                created_at: String::new(),
-                deleted_at: None,
-            });
-        }
+    let Some(root) = project_root else {
+        return map;
     };
-    if let Ok(store) = ConnectionOrgStore::open_global() {
-        merge(store.list_tag_rows(), tag::SCOPE_GLOBAL);
+    let Ok(store) = ConnectionOrgStore::open_project(root) else {
+        return map;
+    };
+    for (conn_id, row) in store.list_tag_rows() {
+        map.entry(conn_id).or_default().push(tag::Tag {
+            id: row.id,
+            name: row.name,
+            color: row.color,
+            icon: row.icon,
+            scope: tag::SCOPE_PROJECT.to_string(),
+            created_at: String::new(),
+            deleted_at: None,
+        });
     }
-    if let Some(root) = project_root
-        && let Ok(store) = ConnectionOrgStore::open_project(root) {
-            merge(store.list_tag_rows(), tag::SCOPE_PROJECT);
-        }
     map
 }
 
@@ -373,5 +360,59 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 标签关联是**项目级**：同一个全局连接（`G_` 前缀）在两个项目可以打不同标签。
+    ///
+    /// 为什么单独钉：旧口径按连接 ID 前缀路由，`G_` 连接的关联写 `global.db` → 全项目
+    /// 共享一份，改不动也没法在 A/B 各打各的。这条用例把"前缀不再决定标签落点"固定下来。
+    #[test]
+    fn a_global_connection_keeps_different_tags_per_project() {
+        let nonce = std::process::id();
+        let a = std::env::temp_dir().join(format!("rds_navstore_tags_a_{nonce}"));
+        let b = std::env::temp_dir().join(format!("rds_navstore_tags_b_{nonce}"));
+        for root in [&a, &b] {
+            let _ = std::fs::remove_dir_all(root);
+            std::fs::create_dir_all(root).expect("mkdir");
+        }
+
+        set_tags("G_shared", Some(&a), &["销售".to_string()]).expect("项目 A 贴标签");
+        set_tags("G_shared", Some(&b), &["供应".to_string()]).expect("项目 B 贴标签");
+
+        assert_eq!(list_tags("G_shared", Some(&a)), vec!["销售".to_string()]);
+        assert_eq!(list_tags("G_shared", Some(&b)), vec!["供应".to_string()]);
+        assert!(
+            a.join(".RSmeta").join("project.db").is_file(),
+            "全局连接的标签关联也要落在项目库"
+        );
+
+        let map = list_all_tags(Some(&a));
+        let names: Vec<&str> = map
+            .get("G_shared")
+            .expect("项目 A 有标签")
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["销售"]);
+        assert_eq!(
+            map["G_shared"][0].scope,
+            tag::SCOPE_PROJECT,
+            "定义随关联同库，作用域是项目"
+        );
+
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// 没有项目就没有标签落点：写入报错（不静默吞掉用户编辑），读取为空。
+    #[test]
+    fn tags_need_an_open_project() {
+        let error = set_tags("G_x", None, &["销售".to_string()]).expect_err("无项目必须报错");
+        assert!(
+            error.contains("未打开项目"),
+            "报错要说清原因，实际：{error}"
+        );
+        assert!(list_tags("G_x", None).is_empty());
+        assert!(list_all_tags(None).is_empty());
     }
 }
