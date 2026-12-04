@@ -313,6 +313,25 @@ impl EditorResultHost {
         });
         queue.set_panel(panel.downgrade());
 
+        // 【K6】列头菜单「按「X」升 / 降序」**下发源库**：拼 ORDER BY 重跑并替换当前结果
+        // （offset 归零、作用于全量结果，不是已抓的这 500 行本地重排）
+        {
+            let queue_for_sort = queue.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_sort_down_hook(Rc::new(move |column, descending, app| {
+                        queue_for_sort.request(
+                            ResultRequest::SortColumn {
+                                column: column.to_string(),
+                                descending,
+                            },
+                            app,
+                        );
+                    }));
+            });
+        }
+
         // 编辑域（M6a-3-6-2）：编辑态与变更集本来就在面板里（`grid/edit.rs` / `changes.rs`），
         // 宿主只把「提交」接到存储槽。钩子体内**不碰任何实体**（只动 `Rc<RefCell<..>>`），
         // 所以不会和 delegate 内部的 `commit_edit` 形成重入。

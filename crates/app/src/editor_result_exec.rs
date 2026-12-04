@@ -38,8 +38,8 @@ use std::rc::Rc;
 use crate::editor_result_store::{CommitInFlight, EditorResultStore};
 
 use editor_services::sql::rewrite::{
-    rewrite_as_count, rewrite_with_filter, rewrite_with_grouping, rewrite_with_where,
-    rewrite_with_where_order,
+    rewrite_as_count, rewrite_with_filter, rewrite_with_grouping, rewrite_with_order,
+    rewrite_with_where, rewrite_with_where_order,
 };
 
 /// 面板侧的事实（翻译要用、但不在结果条目里的那几项）。
@@ -350,6 +350,32 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 Ok(rewritten) => Plan::Run(SqlRun {
                     sql: rewritten.sql,
                     placement: Placement::NewSet,
+                    connection: entry.connection.clone(),
+                    history_pos: None,
+                    show_sql: true,
+                    notice: rewritten.dropped_limit.map(dropped_notice),
+                    fetch: FetchDirective::default(),
+                }),
+                Err(reason) => Plan::Refused(rewrite_refusal(&reason)),
+            }
+        }
+        // ---------- 【K6】按列排序下发：select * from (原句去掉 LIMIT/ORDER BY) rds_sorted order by 列 ----------
+        //
+        // 为什么不本地重排：本地只能对"已抓到的这几百行"排，排序结果与源库的真顺序无关；
+        // 下发之后顺序由源库给（数字列按数值、NULL 位置按方言），且作用在**全量**结果上。
+        // `FetchDirective::default()` = 首屏一页：offset 归零，排序后从头看。
+        ResultRequest::SortColumn { column, descending } => {
+            let name = column.trim();
+            if name.is_empty() {
+                return Plan::Refused("这一列没有名字，排不了序".to_string());
+            }
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("没有可排序的结果集".to_string());
+            };
+            match rewrite_with_order(&entry.sql, name, *descending) {
+                Ok(rewritten) => Plan::Run(SqlRun {
+                    sql: rewritten.sql,
+                    placement: Placement::Replace,
                     connection: entry.connection.clone(),
                     history_pos: None,
                     show_sql: true,

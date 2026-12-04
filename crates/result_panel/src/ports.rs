@@ -138,6 +138,12 @@ pub enum ResultRequest {
     /// 对齐 DBeaver 箭头菜单（`ResultSetViewer.java:1456-1481`）：菜单里是该方向
     /// **全部可达状态**，点哪条就 `navigateHistory(那条)`，不是只走一格。
     NavigateHistoryTo(usize),
+    /// 【K6】按列排序**下发源库**：拼一条 `SELECT * FROM (<原句去掉 LIMIT/ORDER BY>) rds_sorted
+    /// ORDER BY 列 [DESC]` 重跑，**替换**当前结果集（offset 归零，不本地重排）。
+    ///
+    /// 与列头点击的本地排序是**两条路**：这条把顺序交给源库（数字列按数值排、排序作用在
+    /// 全量结果而不是已抓的 500 行上），代价是重跑一次查询并新开一份结果。
+    SortColumn { column: String, descending: bool },
     /// 下发源库开关翻转后的重查（开着时应用筛选会重查数据库）
     PushdownFilter { value: String },
     /// 【1.2】筛选框运行按钮：用 `select * from (原SQL) where 词` **替换**当前结果集
