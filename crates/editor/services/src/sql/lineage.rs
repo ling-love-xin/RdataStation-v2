@@ -25,7 +25,8 @@ use editor_model::sql_panel::{
 };
 use rds_sql::{
     ColumnLineage, ColumnNodeKind, SqlDialect, TableCatalog, column_lineage_with, cte_columns,
-    output_columns, scope_report, split_statements, statement_briefs, table_lineage,
+    expand_stars_with, output_columns, scope_report, split_statements, statement_briefs,
+    table_lineage,
 };
 
 /// 结果集卡片里给每个字段算表达式（`sqlglot` 一列一次解析）的预算
@@ -300,14 +301,21 @@ fn canvas_view(
     catalog: &dyn TableCatalog,
     table: &TableGraphView,
 ) -> LineageCanvasView {
-    let ctes: Vec<(String, Vec<String>)> = cte_columns(sql, dialect);
-    let projected = output_columns(sql, dialect).unwrap_or_default();
+    // 星号先按会话目录展开（`qualify_columns`）：展开失败/无目录就按原文走，行为与今天一致
+    let expanded = expand_stars_with(sql, dialect, catalog);
+    let columns_sql = expanded.as_deref().unwrap_or(sql);
+    let ctes: Vec<(String, Vec<String>)> = cte_columns(columns_sql, dialect);
+    let projected = output_columns(columns_sql, dialect).unwrap_or_default();
+    let original_had_star = output_columns(sql, dialect)
+        .unwrap_or_default()
+        .iter()
+        .any(|column| column.contains('*'));
     let named: Vec<String> = projected
         .iter()
         .filter(|column| !column.contains('*'))
         .cloned()
         .collect();
-    let scan = result_expressions(sql, dialect, catalog, &named, &projected);
+    let scan = result_expressions(columns_sql, dialect, catalog, &named, &projected);
     let expressions = &scan.expressions;
 
     let cards: Vec<LineageCardView> = table
@@ -339,6 +347,8 @@ fn canvas_view(
                     .collect();
                 card.note = if star {
                     Some("`SELECT *` 不展开：卡片里只列写明的列".to_string())
+                } else if expanded.is_some() && original_had_star {
+                    Some("`SELECT *` 已按会话目录展开成真实列".to_string())
                 } else if named.len() > EXPRESSION_BUDGET {
                     Some(format!(
                         "{} 个字段，超过 {EXPRESSION_BUDGET} 个不算表达式（点字段照样看链条）",
@@ -361,7 +371,11 @@ fn canvas_view(
                         stop: false,
                     })
                     .collect();
-                card.note = Some("CTE · 中间集合（字段取自它的 body）".to_string());
+                card.note = Some(if expanded.is_some() && original_had_star {
+                    "CTE · 中间集合（`*` 已按会话目录展开）".to_string()
+                } else {
+                    "CTE · 中间集合（字段取自它的 body）".to_string()
+                });
             } else {
                 match catalog.columns_of(&node.name) {
                     Some(columns) if !columns.is_empty() => {
@@ -1118,6 +1132,45 @@ mod tests {
                 .any(|field| field.name == "amount" && field.expression.contains("decimal")),
             "列类型当第二行：{:?}",
             table.fields
+        );
+    }
+
+    /// 星号按会话目录展开：卡片里必须是真实列名，且口径说明要说清是"展开"来的
+    ///
+    /// 展开是 `qualify_columns` 的活（`rds_sql::expand_stars_with`）；这里钉的是
+    /// **画板看到的字段清单**，不是 SQL 文本——展开结果绝不回写编辑器。
+    #[test]
+    fn a_star_cte_lists_real_columns_from_the_catalog() {
+        let text = "WITH picked AS (SELECT * FROM shop.orders) SELECT * FROM picked";
+        let state = lineage_panel_with(text, None, None, SqlDialect::Duckdb, &shop_catalog());
+        assert_eq!(state.problem, None, "这条语句不该有问题句");
+        let canvas = state
+            .lineage
+            .and_then(|lineage| lineage.canvas)
+            .expect("画板");
+
+        let cte = canvas.cards.iter().find(|card| card.cte).expect("CTE 卡片");
+        let names: Vec<&str> = cte.fields.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, vec!["amount", "qty"], "CTE 字段应是目录里的列");
+        assert!(
+            cte.note.as_deref().unwrap_or("").contains("展开"),
+            "要说明字段是展开来的：{:?}",
+            cte.note
+        );
+
+        let result = canvas
+            .cards
+            .iter()
+            .find(|card| card.result_set)
+            .expect("结果集卡片");
+        assert_eq!(
+            result
+                .fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["amount", "qty"],
+            "结果集也不该再有星号"
         );
     }
 

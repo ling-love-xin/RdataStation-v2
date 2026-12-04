@@ -220,7 +220,12 @@ pub trait TableCatalog {
 }
 
 /// `&[TypedTable]` 的目录适配（旧入口仍走它，调用方不用改）
-struct SliceCatalog<'a>(&'a [TypedTable]);
+pub(crate) struct SliceCatalog<'a>(pub(crate) &'a [TypedTable]);
+
+/// 快照式目录 → [`TableCatalog`]（新入口按老口径收 `&[TypedTable]` 时用它）
+pub(crate) fn catalog_of(tables: &[TypedTable]) -> SliceCatalog<'_> {
+    SliceCatalog(tables)
+}
 
 impl TableCatalog for SliceCatalog<'_> {
     fn columns_of(&self, table: &str) -> Option<Vec<(String, String)>> {
@@ -259,9 +264,23 @@ fn schema_from_catalog(
     sql: &str,
     catalog: &dyn TableCatalog,
 ) -> Result<MappingSchema, String> {
+    schema_from_catalog_counted(dialect, sql, catalog).map(|(schema, _)| schema)
+}
+
+/// 同上，但顺带返回**真正注册进 schema 的表数**
+///
+/// 星号展开要判「目录一张表都没命中」：那种情况下上游会把 `*` 展成空投影
+/// （实测 `SELECT * FROM unknown_table` → `SELECT  FROM unknown_table`），
+/// 展开方必须先知道"有没有进过目录"，不能靠 `MappingSchema` 自己数。
+pub(crate) fn schema_from_catalog_counted(
+    dialect: SqlDialect,
+    sql: &str,
+    catalog: &dyn TableCatalog,
+) -> Result<(MappingSchema, usize), String> {
     let inner = to_inner_dialect(dialect);
     let mut schema = MappingSchema::new(inner);
     let mut seen = std::collections::HashSet::new();
+    let mut registered = 0_usize;
     for path in super::tables::table_paths(sql, dialect)? {
         let qualified = path.qualified();
         if !seen.insert(qualified.clone()) {
@@ -281,8 +300,9 @@ fn schema_from_catalog(
         schema
             .replace_table(&parts, columns)
             .map_err(|e| format!("表目录组装失败（{qualified}）：{e}"))?;
+        registered += 1;
     }
-    Ok(schema)
+    Ok((schema, registered))
 }
 
 // ===========================================================================

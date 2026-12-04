@@ -26,6 +26,7 @@ mod analysis;
 mod bind;
 mod builder;
 mod engine;
+mod expand;
 mod explain;
 mod filter;
 mod formatter;
@@ -57,6 +58,7 @@ pub use analysis::{
 pub use bind::{param_names, substitute_params};
 pub use builder::QualifiedTable;
 pub use engine::{AlterOperation, ColumnDefInfo, DdlInfo, SqlDialect, SqlEngine, SqlStatementType};
+pub use expand::{expand_stars, expand_stars_with};
 pub use explain::explain_sql;
 pub use filter::{
     PagedWindow, Rewrite, WINDOW_ALIAS, WINDOW_PREFIX, has_top_level_limit, rewrite_as_count,
