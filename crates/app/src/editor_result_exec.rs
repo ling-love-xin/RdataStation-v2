@@ -67,6 +67,11 @@ pub struct PanelFacts {
     /// Oracle `VARCHAR2`、SQL Server `NVARCHAR(MAX)`、其余 `TEXT`）。方言在宿主侧从
     /// 连接记录同步读（`nav_runtime::load_entry`），翻译层只拿结果、不碰 I/O。
     pub dialect: Option<String>,
+    /// 【K6b-3】分组页当前那条分组语句（`panel.group_query()`）
+    ///
+    /// 分组结果不进槽位（`Placement::Grouping` 被面板截走），所以「分组页列头排序」不能
+    /// 用槽位条目的 `sql`——要用这条自己那一句去拼 ORDER BY 重跑。
+    pub group_sql: Option<String>,
 }
 
 /// 方言 → `CAST` 的目标类型（`None` = 这个方言拼不出来，如实回绝而不是猜一个）。
@@ -433,6 +438,35 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                     connection: entry.connection.clone(),
                     history_pos: None,
                     show_sql: true,
+                    notice: rewritten.dropped_limit.map(dropped_notice),
+                    fetch: FetchDirective::default(),
+                }),
+                Err(reason) => Plan::Refused(rewrite_refusal(&reason)),
+            }
+        }
+        // ---------- 【K6b-3】分组页排序下发：对分组语句拼 ORDER BY ----------
+        //
+        // 分组结果不进槽位，只能拿 `panel.group_query()` 那一句改；`show_sql` 与分组本身同口径
+        // （分组语句是替用户拼的，不摊进「执行SQL」）。
+        ResultRequest::SortGrouping { column, descending } => {
+            let name = column.trim();
+            if name.is_empty() {
+                return Plan::Refused("这一列没有名字，排不了序".to_string());
+            }
+            let Some(group_sql) = facts
+                .group_sql
+                .clone()
+                .filter(|sql| !sql.trim().is_empty())
+            else {
+                return Plan::Refused("分组页没有可重跑的分组语句".to_string());
+            };
+            match rewrite_with_order(&group_sql, name, *descending) {
+                Ok(rewritten) => Plan::Run(SqlRun {
+                    sql: rewritten.sql,
+                    placement: Placement::Grouping,
+                    connection: entry.and_then(|item| item.connection.clone()),
+                    history_pos: None,
+                    show_sql: false,
                     notice: rewritten.dropped_limit.map(dropped_notice),
                     fetch: FetchDirective::default(),
                 }),

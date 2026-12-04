@@ -137,3 +137,50 @@ fn sort_reset_without_origin_is_refused() {
         "没留原句就回不到未排序状态，如实拒绝"
     );
 }
+
+// ---------------- 分组页排序下发（K6b-3） ----------------
+
+fn grouping(sql: &str) -> PanelFacts {
+    PanelFacts {
+        group_sql: Some(sql.to_string()),
+        ..PanelFacts::default()
+    }
+}
+
+#[test]
+fn grouping_sort_reruns_the_grouping_sql_with_order_by() {
+    let item = entry("select a from t");
+    let request = ResultRequest::SortGrouping {
+        column: "count".to_string(),
+        descending: true,
+    };
+    match plan(
+        &request,
+        Some(&item),
+        &grouping("SELECT a, COUNT(*) AS count FROM t GROUP BY a"),
+    ) {
+        Plan::Run(run) => {
+            assert!(run.sql.contains("GROUP BY a"), "分组语义要留着：{}", run.sql);
+            assert!(run.sql.contains("ORDER BY"), "排序交给源库：{}", run.sql);
+            assert!(run.sql.contains("DESC"), "降序带方向：{}", run.sql);
+            assert_eq!(run.placement, Placement::Grouping, "分组页重跑落回分组档");
+            assert!(!run.show_sql, "分组语句是替用户拼的，不摊进「执行SQL」");
+            assert_eq!(run.fetch, FetchDirective::default(), "offset 归零");
+        }
+        other => panic!("期望可以提交，得到 {other:?}"),
+    }
+}
+
+#[test]
+fn grouping_sort_without_grouping_sql_is_refused() {
+    let item = entry("select a from t");
+    let request = ResultRequest::SortGrouping {
+        column: "count".to_string(),
+        descending: false,
+    };
+    let refused = plan(&request, Some(&item), &PanelFacts::default());
+    assert!(
+        matches!(refused, Plan::Refused(_)),
+        "没有当前分组语句就排不了分组页"
+    );
+}

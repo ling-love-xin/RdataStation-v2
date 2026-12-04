@@ -154,6 +154,11 @@ pub enum ResultRequest {
     /// `SELECT * FROM (<原句>) AS rds_filtered WHERE CAST(列 AS 文本) LIKE '%值%' ESCAPE '!'`，
     /// **替换**当前结果集（offset 归零）。`value` 为空 = 清掉这条筛选（回原句重跑）。
     FilterColumn { column: String, value: String },
+    /// 【K6b-3】分组页列头排序：对**分组语句**拼 ORDER BY 重跑（`Placement::Grouping`）。
+    ///
+    /// 与主网格的 `SortColumn` 分开：分组结果不进槽位，`entry.sql` 是上一份主结果，
+    /// 拿它排会排错对象。
+    SortGrouping { column: String, descending: bool },
     /// 下发源库开关翻转后的重查（开着时应用筛选会重查数据库）
     PushdownFilter { value: String },
     /// 【1.2】筛选框运行按钮：用 `select * from (原SQL) where 词` **替换**当前结果集

@@ -344,6 +344,25 @@ impl EditorResultHost {
             });
         }
 
+        // 【K6b-3】分组页列头排序也下发：对**分组语句**拼 ORDER BY 重跑
+        // （分组结果不进槽位，`entry.sql` 是上一份主结果，不能拿来排）
+        {
+            let queue_for_group_sort = queue.clone();
+            group_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_sort_down_hook(Rc::new(move |column, descending, app| {
+                        queue_for_group_sort.request(
+                            ResultRequest::SortGrouping {
+                                column: column.to_string(),
+                                descending,
+                            },
+                            app,
+                        );
+                    }));
+            });
+        }
+
         // 【K6b-2】列头菜单「按值筛选此列 / 清除」**下发源库**（对齐 DBeaver「Filter by value」：
         // 把单列条件加进 custom filter 再应用）。钩子只给下标，这里折成列名再发请求。
         {
@@ -965,6 +984,11 @@ impl EditorResultHost {
             // 别为一条不相关的请求去读连接记录（`load_entry` 是同步磁盘读）
             dialect: match request {
                 ResultRequest::PushdownFilter { .. } => self.active_connection_dialect(cx),
+                _ => None,
+            },
+            // 【K6b-3】分组页排序要知道"当前分组语句是哪一句"（分组结果不进槽位）
+            group_sql: match request {
+                ResultRequest::SortGrouping { .. } => panel.group_query().map(str::to_string),
                 _ => None,
             },
         }
