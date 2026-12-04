@@ -607,6 +607,66 @@ fn cells_mode_stacks_one_card_per_cell(cx: &mut TestAppContext) {
     );
 }
 
+/// 折叠态：新到的卡默认展开；`Accordion` 的回写只记「被折叠的句柄」
+#[gpui_kit::test]
+fn cells_cards_default_open_and_fold_writes_back(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let cells = Rc::new(RefCell::new(CellOutputs::new()));
+    {
+        let mut ledger = cells.borrow_mut();
+        for (index, ms) in [(0usize, 5u64), (1, 6)] {
+            let handle = format!("cell-{index}-1");
+            ledger.finish(&Envelope::new(
+                doc().as_str(),
+                handle.as_str(),
+                Some(ms),
+                Outcome::Stream(vec![StreamChunk::new(Stream::Stdout, "x\n")]),
+            ));
+        }
+    }
+    let cells_in = Rc::clone(&cells);
+    let store_in = Rc::clone(&store);
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+            let editor =
+                cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, "", window, cx));
+            EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+        });
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+
+    let handles = cx.update(|_window, cx| {
+        host.read(cx)
+            .cards()
+            .iter()
+            .map(|card| card.cell.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(handles.len(), 2, "两格两卡：{handles:?}");
+    assert!(
+        cx.update(|_window, cx| host.read(cx).is_open(&handles[0])
+            && host.read(cx).is_open(&handles[1])),
+        "新到的卡默认展开（折叠动作不该埋掉刚跑完的输出）"
+    );
+
+    // 组件回写的是「展开的下标」（第 2 台开着，第 1 台被折叠）
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.set_open_cells(&[1], cx)));
+    assert!(
+        cx.update(|_window, cx| !host.read(cx).is_open(&handles[0])),
+        "第 1 格被折叠"
+    );
+    assert!(
+        cx.update(|_window, cx| host.read(cx).is_open(&handles[1])),
+        "第 2 格仍展开"
+    );
+
+    // 折叠态跟着句柄走：重排投影后仍是同一格的折叠，而不是同一格号
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    assert!(
+        cx.update(|_window, cx| !host.read(cx).is_open(&handles[0])),
+        "重投影后折叠态不丢"
+    );
+}
+
 /// 分析模式面板（`Shape::Cells`）
 fn cells_panel() -> EditorPanel {
     EditorPanel::new(

@@ -32,6 +32,7 @@ use editor_ui::notebook::{render_output, OutputLines};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -84,6 +85,8 @@ impl OutputSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellCard {
     pub index: usize,
+    /// 执行句柄（折叠态的键：格号会随上方插入分隔行位移，句柄不会）
+    pub cell: String,
     /// 标题行（`第 3 格 · 完成 · 120 ms`）
     pub header: String,
     /// 正文（跑着的格 = 已到的流；跑完 = `render_output(Outcome)`）
@@ -137,6 +140,7 @@ impl CellCard {
         };
         Self {
             index: cell.index,
+            cell: cell.cell.clone(),
             header,
             lines,
             failed,
@@ -163,6 +167,10 @@ pub struct EditorOutputHost {
     pub(crate) cells: Option<Rc<RefCell<CellOutputs>>>,
     /// 逐格档的投影（`resync` 拍一次；`render` 只摆）
     pub(crate) cards: Vec<CellCard>,
+    /// 逐格档的折叠态（键 = 执行句柄；空 = 全展开，新到的卡默认展开）
+    ///
+    /// 用句柄不用格号：上面插一行分隔行，格号整体位移，而用户折叠的是"这一格的输出"。
+    pub(crate) collapsed: std::collections::HashSet<String>,
 }
 
 impl EditorOutputHost {
@@ -211,6 +219,7 @@ impl EditorOutputHost {
             snapshot: OutputSnapshot::default(),
             cells: None,
             cards: Vec::new(),
+            collapsed: std::collections::HashSet::new(),
         }
     }
 
@@ -226,6 +235,29 @@ impl EditorOutputHost {
     /// 逐格档的当前投影（测试读口）
     pub fn cards(&self) -> &[CellCard] {
         &self.cards
+    }
+
+    /// 折叠态回写口（`Accordion::on_toggle_click` 把**展开的**下标送进来）
+    ///
+    /// 反过来记"折叠了谁"：新到一张卡时它不在 `open` 里也不进 `collapsed`，默认展开——
+    /// 刚跑完的输出不该被上一次的折叠动作埋掉。下标按当前位置对句柄，位置变了（插分隔行）
+    /// 也只错一帧，下一帧用户再点就对齐。
+    pub fn set_open_cells(&mut self, open: &[usize], cx: &mut Context<Self>) {
+        let mut next = std::collections::HashSet::new();
+        for (ix, card) in self.cards.iter().enumerate() {
+            if !open.contains(&ix) {
+                next.insert(card.cell.clone());
+            }
+        }
+        if self.collapsed != next {
+            self.collapsed = next;
+            cx.notify();
+        }
+    }
+
+    /// 某张卡是否展开（测试读口）
+    pub fn is_open(&self, cell: &str) -> bool {
+        !self.collapsed.contains(cell)
     }
 
     /// 是不是逐格档
@@ -397,79 +429,88 @@ impl EditorOutputHost {
         });
     }
 
-    /// 逐格卡片栈：一格一张卡（标题行 + 正文），整栈可滚
+    /// 逐格卡片栈：一格一张卡（卡头可折叠 + 正文），整栈可滚
     ///
-    /// 卡头只摆事实（格号 / 状态 / 耗时 / 陈旧），不做折叠与跳格按钮——那是下一刀
-    /// （点卡片头跳格要 `EditorView::goto_cell`，折叠要记每卡的展开位，两者都不该混进本视图的投影）。
-    fn card_stack(&self, cx: &App) -> impl IntoElement {
+    /// 折叠走原生 `Accordion`（`multiple(true)`：多格可同时摊开）：卡头 = item 标题、
+    /// 正文 = item 内容，chevron / 展开动画 / `accordion` 底色都是组件的，不手搓。
+    /// 折叠态由 `Accordion` 的 `on_toggle_click` 回写到 `collapsed`（键 = 执行句柄），
+    /// 重绘后再按 `collapsed` 反向喂 `.open(..)`——状态只有一个真相。
+    ///
+    /// 点卡头跳格（文档 §4.4）不在本刀：`Accordion` 的整条卡头就是折叠开关，同一块区域
+    /// 再挂"跳格"会让一次点击同时做两件事（或要另起一个不经过 accordion 的自制卡头），
+    /// 那属于交互口径决策，留给用户拍板。
+    fn card_stack(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
-        let border = colors.border;
         let muted = colors.muted_foreground;
         let danger = colors.danger;
         let mono = cx.theme().mono_font_family.clone();
         let mono_size = cx.theme().mono_font_size;
+        let entity = cx.entity().downgrade();
 
-        let cards: Vec<AnyElement> = self
-            .cards
-            .iter()
-            .map(|card| {
-                let tone = if card.failed { danger } else { colors.foreground };
-                let header_tone = if card.failed {
-                    danger
-                } else if card.running {
-                    colors.foreground
-                } else {
-                    muted
-                };
-                let body = match &card.lines {
-                    Some(lines) if !lines.is_empty() => div()
-                        .v_flex()
-                        .children(lines.lines().iter().map(|line| div().child(line.clone())))
-                        .into_any_element(),
-                    Some(_) => div().child("（无输出）").into_any_element(),
-                    None => div().child("（等待输出…）").into_any_element(),
-                };
-                div()
+        let mut accordion = Accordion::new("editor-cell-cards")
+            .multiple(true)
+            .bordered(true)
+            .on_toggle_click(move |open, _window, app| {
+                if let Some(host) = entity.upgrade() {
+                    host.update(app, |host, cx| host.set_open_cells(open, cx));
+                }
+            });
+
+        for card in &self.cards {
+            let open = !self.collapsed.contains(&card.cell);
+            let tone = if card.failed {
+                danger
+            } else {
+                colors.foreground
+            };
+            let header_tone = if card.failed {
+                danger
+            } else if card.running {
+                colors.foreground
+            } else {
+                muted
+            };
+            let header = div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .text_color(header_tone)
+                .child(card.header.clone())
+                .children(card.stale.then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("· 旧结果")
+                }));
+            let body = match &card.lines {
+                Some(lines) if !lines.is_empty() => div()
                     .v_flex()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border)
-                    .debug_selector(|| format!("cell-card-{}", card.index))
+                    .children(lines.lines().iter().map(|line| div().child(line.clone())))
+                    .into_any_element(),
+                Some(_) => div().child("（无输出）").into_any_element(),
+                None => div().child("（等待输出…）").into_any_element(),
+            };
+            let mono = mono.clone();
+            accordion = accordion.item(move |item| {
+                item.title(header)
+                    .open(open)
                     .child(
                         div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(header_tone)
-                            .child(card.header.clone())
-                            .children(card.stale.then(|| {
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child("· 旧结果")
-                            })),
-                    )
-                    .child(
-                        div()
-                            .font_family(mono.clone())
+                            .font_family(mono)
                             .text_size(mono_size)
                             .text_color(tone)
                             .child(body),
                     )
-                    .into_any_element()
-            })
-            .collect();
+            });
+        }
 
         div()
             .size_full()
             .min_h_0()
             .debug_selector(|| "editor-cell-cards".to_string())
             .overflow_y_scrollbar()
-            .child(div().v_flex().gap_2().p_2().children(cards))
+            .child(div().v_flex().gap_2().p_2().child(accordion))
     }
 
     /// 卡片正文：状态行 + 等宽文本（逐行一棵 div，避开换行语义的差异）

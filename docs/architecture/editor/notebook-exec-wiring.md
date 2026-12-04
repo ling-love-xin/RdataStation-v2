@@ -19,7 +19,7 @@
 |---|---|---|
 | ① 没有任何 `BackendKind::Kernel` 后端 | `app/src/editor_ports/exec.rs:69-72` 只注册了 Connection / Process | 新写一个后端（翻译层已存在，见 §1.5）**已落（刀 D-1）** |
 | ② 单元文档被硬拒，且没有"按格提交"的口 | `app/src/editor_adapter.rs:551-564`、`606-610` | 加一条提交路径，闸序复用 **已落（刀 D-2）**；`run.execute-all` 仍拒（等刀 19 排程器） |
-| ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位：**存储已落（刀 D-3a）、卡片栈已落（刀 D-3b）**；`In[n]` / 折叠 / 跳格 / 陈旧徽标仍缺 |
+| ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位：**存储已落（刀 D-3a）、卡片栈已落（刀 D-3b）、卡头折叠已落（刀 D-3c，原生 `Accordion`）**；`In[n]` / 点卡头跳格 / 陈旧徽标仍缺 |
 
 顺带被这三处解锁、但不在本方案范围内的：`KernelPort::restart` 的"本版不提供重启"（`app/src/editor_ports/kernel.rs:74-78`）、`Presentation::Inline` 的首个消费点、`.rdsnote` 的可执行化。
 
@@ -372,6 +372,14 @@ pub struct CellOutputs { map: HashMap<(DocumentId, String), CellOutput> }
 - 否决 A2 的理由（第一铁律「不许开第二条实现」）：新宿主要把 `EditorOutputHost` 那一整套 Dock 两层 trait（标签名 / 焦点 / 内距 / 缩放 / 关闭 / `panel_name`）再抄一遍，还要给网关加第三张宿主登记表（`panels` / `outputs` / 新表），而"一份文档只挂一个宿主"这条不变式要靠三张表互相摘干净才维持得住。A1′ 只多一条分支，不变式原样成立。
 - 流式重绘：`ExecPump::pump` 收 `Started` / `Chunk` 时把文档记进 `streamed_documents`，与终态文档合并后一起 `resync` 宿主——卡片正文边跑边长，不必等终态。
 - 本刀**没做**（留给后续）：卡头折叠、点卡头跳格（`EditorView::goto_cell`）、`In[n]`（`ExecMeta` 无 `execution_count`）、指纹盖戳与陈旧徽标（`stamp` / `mark_stale` 已有存储侧能力，宿主侧尚未接"重扫后比对"）。
+
+**实际落地（刀 D-3c，2026-12-05）：卡头折叠走原生 `Accordion`；跳格未落（交互口径待定）**
+
+- 折叠不再手搓：`card_stack` 改成 `gpui_kit::component::accordion::Accordion::new("editor-cell-cards").multiple(true).bordered(true)`，一格一 `item`，卡头 = `.title(..)`、正文 = `.child(..)`；chevron、弹簧展开动画（`MotionReveal` + `spring`）、`accordion` 底色、item 间分隔线全由组件给，视图里既没有自造箭头也没有自造展开位。
+- 折叠态的唯一真相在宿主：`collapsed: HashSet<String>`，键是**执行句柄**而不是格号（上方插一行分隔行，格号整体位移，用户折叠的是"这一格的输出"）。`Accordion::on_toggle_click` 回填的是「展开的下标」，`set_open_cells(&[usize])` 反算出哪些句柄被折叠；`render` 再用 `.open(!collapsed.contains(&cell))` 喂回去。空集合 = 全展开，所以**新到一张卡默认是摊开的**（刚跑完的输出不该被上一次的折叠动作埋掉）。
+- 卡头内容不动：仍是 `第 N 格 · 执行中/完成 · N ms/失败/已取消/内容已变（输出为旧结果）` + `· 旧结果` 徽标；组件给的 chevron 在右端，标题文本左对齐。
+- **点卡头跳格没做**：`Accordion` 把整条卡头当成折叠触发器，同一块区域再挂「跳格」会让一次点击同时做两件事；要么改成"卡头只跳格、chevron 才折叠"（要弃用 accordion 的自制卡头），要么换双击/右键。这属于交互口径决策，未擅自选一种硬塞。
+- 测试：`cells_cards_default_open_and_fold_writes_back`（两格两卡 → 默认全展开 → `set_open_cells(&[1])` 后第 1 格折叠、第 2 格仍开 → 重新 `resync` 投影后折叠态不丢）→ `editor_output_view` 14 passed。
 
 ### 4.5 全部运行：把 `NotebookRunner` 接上电
 
