@@ -555,6 +555,7 @@ impl Database for SqliteDatabase {
                 .iter()
                 .map(|name| name.to_string())
                 .collect();
+            let column_types = sqlite_column_decl_types(&stmt);
 
             let mut rows = match params_slice.len() {
                 0 => stmt.query([]),
@@ -605,15 +606,17 @@ impl Database for SqliteDatabase {
             let batch = if row_count > 0 {
                 sqlite_rows_to_arrow(&columns, &row_data)?
             } else {
-                return Ok(QueryResult::with_batches(
+                return Ok(QueryResult::with_batches_and_types(
                     columns,
+                    column_types,
                     vec![],
                     Some(is_read_only),
                 ));
             };
 
-            Ok(QueryResult::with_batches(
+            Ok(QueryResult::with_batches_and_types(
                 columns,
+                column_types,
                 vec![batch],
                 Some(is_read_only),
             ))
@@ -677,8 +680,8 @@ impl Database for SqliteDatabase {
         let conn = Arc::clone(&self.conn);
         let sql_owned = sql.to_string();
 
-        let (columns, data, extra, scanned) = tokio::task::spawn_blocking(
-            move || -> Result<(Vec<String>, Vec<Vec<rusqlite::types::Value>>, bool, u64), CoreError> {
+        let (columns, column_types, data, extra, scanned) = tokio::task::spawn_blocking(
+            move || -> Result<(Vec<String>, Vec<String>, Vec<Vec<rusqlite::types::Value>>, bool, u64), CoreError> {
                 let conn = conn.lock().map_err(|e| {
                     CoreError::database(DatabaseError::Driver {
                         db_type: "sqlite".to_string(),
@@ -695,6 +698,11 @@ impl Database for SqliteDatabase {
                     .iter()
                     .map(|name| name.to_string())
                     .collect();
+                // SQLite 的**声明类型**（`Column::decl_type`）：表达式列 / 无类型列给空，
+                // 那些位置如实留空（下游才知道"这一列没有类型可说"，而不是编一个）。
+                // 注意它是"声明"不是"实际存储类"：`CREATE TABLE t(x DATE)` 存文本也报 `DATE`，
+                // 这正是驱动该报的口径——类型是 schema 的事实，不是这一行碰巧存了什么。
+                let column_types = sqlite_column_decl_types(&stmt);
 
                 let mut rows = stmt.query([]).map_err(|e| sqlite_error(&sql_owned, e))?;
                 let mut data: Vec<Vec<rusqlite::types::Value>> = Vec::new();
@@ -726,7 +734,7 @@ impl Database for SqliteDatabase {
                     position += 1;
                 }
 
-                Ok((columns, data, extra, position))
+                Ok((columns, column_types, data, extra, position))
             },
         )
         .await
@@ -770,6 +778,7 @@ impl Database for SqliteDatabase {
         // `Flow::Stop` 只表示「消费方不要下一页」：本页已经推出去，事实照报。
         let _flow = sink.push(Page {
             columns,
+            column_types,
             rows: page_rows,
             applied,
         });
@@ -1645,6 +1654,7 @@ impl Transaction for SqliteTransaction {
                 .iter()
                 .map(|name| name.to_string())
                 .collect();
+            let column_types = sqlite_column_decl_types(&stmt);
 
             let mut rows = stmt.query([]).map_err(|e| sqlite_error(&sql_owned, e))?;
 
@@ -1671,10 +1681,20 @@ impl Transaction for SqliteTransaction {
             let batch = if row_count > 0 {
                 sqlite_rows_to_arrow(&columns, &row_data)?
             } else {
-                return Ok(QueryResult::with_batches(columns, vec![], None));
+                return Ok(QueryResult::with_batches_and_types(
+                    columns,
+                    column_types,
+                    vec![],
+                    None,
+                ));
             };
 
-            Ok(QueryResult::with_batches(columns, vec![batch], None))
+            Ok(QueryResult::with_batches_and_types(
+                columns,
+                column_types,
+                vec![batch],
+                None,
+            ))
         })
         .await
         .map_err(|e| {
@@ -1781,6 +1801,27 @@ impl Drop for SqliteTransaction {
 /// 混合列落 Utf8 是**有意的降级**：SQLite 官方 CLI 也按值自身类型显示。比丢值好，
 /// 但分析侧会把它当文本——这类列的 `Degradation` 记录留给 B4b 的类型保真矩阵
 /// （`QueryResult` 目前没有承载 `degraded` 的字段，硬塞一个字符串进去等于又编了一份事实）。
+/// SQLite 的**声明类型**（`Column::decl_type`），用于“驱动直报类型”。
+///
+/// 为什么要它：`sqlite_rows_to_arrow` 按运行时值猜列类型（混合列尤其明显），
+/// 那是**值的样子**不是**schema 的事实**。`CREATE TABLE t(d DATE)` 里存的是文本，
+/// Arrow 侧看就是 `Utf8`——下游据此建表会把日期列建成 `VARCHAR`，`ORDER BY d` 就按字典序了。
+///
+/// 表达式列 / 无类型列拿不到声明类型，这里如实给空串（下游据此退回 Arrow 反推），
+/// 不编一个 `TEXT` 出来。
+fn sqlite_column_decl_types(stmt: &rusqlite::Statement<'_>) -> Vec<String> {
+    stmt.columns()
+        .iter()
+        .map(|column| {
+            column
+                .decl_type()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
 fn sqlite_rows_to_arrow(
     columns: &[String],
     rows: &[Vec<rusqlite::types::Value>],
@@ -2208,7 +2249,10 @@ mod tests {
 
     /// P0：驱动直连结果必须带列类型（此前直接 `QueryResult { .. }` 构造把
     /// `column_types` 落在空档，界面表头一直按「无类型」渲染）。
-    /// 类型名 = arrow 映射名（shared `arrow_type_to_column_type`：INT64/VARCHAR…）。
+    ///
+    /// K5b 起类型名 = **建表时的声明原话**（`INTEGER` / `TEXT` / `REAL` / `BLOB`），
+    /// 不是 arrow 映射名（`INT64` / `VARCHAR` …）：后者是有损中间态的档名，
+    /// `DATE` / `DECIMAL(10,2)` 这类声明在 arrow 侧根本认不出来。
     #[tokio::test]
     async fn query_reports_column_types() -> Result<(), CoreError> {
         let path = temp_db_path("coltypes")?;
@@ -2221,27 +2265,31 @@ mod tests {
         assert_eq!(
             result.column_types,
             vec![
-                "INT64".to_string(),
-                "VARCHAR".to_string(),
-                "FLOAT64".to_string(),
-                "BINARY".to_string()
+                "INTEGER".to_string(),
+                "TEXT".to_string(),
+                "REAL".to_string(),
+                "BLOB".to_string()
             ],
-            "列类型要从 arrow schema 提取（INTEGER→INT64、TEXT→VARCHAR、REAL→FLOAT64、BLOB→BINARY）"
+            "列类型要报声明原话（SQLite 的 `decl_type`）"
         );
         assert_eq!(result.columns.len(), result.column_types.len());
         Ok(())
     }
 
-    /// P0 边界：0 行结果（空表 SELECT）没有 arrow batch → 列类型留空（界面按
-    /// 无类型档渲染），但列名仍要如实给（洞察空表取样靠列名）。
+    /// P0 边界：0 行结果（空表 SELECT）没有 arrow batch 也能给列类型——
+    /// 声明类型来自语句的列描述，与行无关（空表取样建临时表靠的就是这个）。
     #[tokio::test]
-    async fn query_zero_rows_keeps_columns_drops_types() -> Result<(), CoreError> {
+    async fn query_zero_rows_keeps_columns_and_types() -> Result<(), CoreError> {
         let path = temp_db_path("coltypes_empty")?;
         let db = SqliteDatabase::new(&path)?;
         db.query("CREATE TABLE t(id INTEGER, name TEXT)").await?;
         let result = db.query("SELECT * FROM t").await?;
         assert_eq!(result.columns, vec!["id".to_string(), "name".to_string()]);
-        assert!(result.column_types.is_empty(), "空结果无 schema → 无类型档");
+        assert_eq!(
+            result.column_types,
+            vec!["INTEGER".to_string(), "TEXT".to_string()],
+            "0 行也要给列类型（列描述不依赖行）"
+        );
         assert!(result.is_empty());
         Ok(())
     }

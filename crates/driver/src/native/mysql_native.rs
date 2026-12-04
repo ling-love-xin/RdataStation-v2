@@ -574,6 +574,106 @@ fn column_overflows_i64(rows: &[mysql_async::Row], col_idx: usize) -> bool {
     })
 }
 
+/// MySQL 列元数据 → 类型名（**驱动原话**，不经过 Arrow）
+///
+/// 为什么不能靠 Arrow：`mysql_native_rows_to_arrow` 里 `DECIMAL|NEWDECIMAL → Utf8`、
+/// 时间族同样落 `Utf8`。一旦下游只能看 Arrow，金额与日期就永远只是"文本"。
+///
+/// 名字用 MySQL 用户熟悉的写法（`decimal` / `datetime` / `varchar`），不是
+/// `MYSQL_TYPE_NEWDECIMAL` 这种协议常量——它会原样出现在结果集的类型提示与建表 DDL 里。
+///
+/// 两处必须看元数据而不能只看类型常量：
+/// - **二进制 vs 文本**：`VAR_STRING` / `STRING` / `BLOB` 族被 `VARCHAR` / `CHAR` / `TEXT`
+///   共用（见 `declared_arrow_type` 同一处注释），唯一区分是字符集（binary collation = 63）。
+///   不判字符集，`VARBINARY` 会报成 `varchar`——下游把字节当文本，渲染就是乱码。
+/// - **无符号**：`LONGLONG + UNSIGNED_FLAG` 的上限 `18446744073709551615` 装不进 `i64`，
+///   报 `bigint unsigned` 让下游知道"这列不是可 i64 的整数"，而不是假装 `bigint`。
+fn mysql_native_column_type_name(column: &mysql_async::Column) -> String {
+    let raw = format!("{:?}", column.column_type());
+    let bare = raw.strip_prefix("MYSQL_TYPE_").unwrap_or(&raw);
+    let binary = column.character_set() == BINARY_CHARSET_ID;
+    let unsigned = column
+        .flags()
+        .contains(mysql_async::consts::ColumnFlags::UNSIGNED_FLAG);
+    let name = match bare {
+        "NEWDECIMAL" | "DECIMAL" => "decimal",
+        "VAR_STRING" => {
+            if binary {
+                "varbinary"
+            } else {
+                "varchar"
+            }
+        }
+        "VARCHAR" => {
+            if binary {
+                "varbinary"
+            } else {
+                "varchar"
+            }
+        }
+        "STRING" => {
+            if binary {
+                "binary"
+            } else {
+                "char"
+            }
+        }
+        "TINY_BLOB" => {
+            if binary {
+                "tinyblob"
+            } else {
+                "tinytext"
+            }
+        }
+        "BLOB" => {
+            if binary {
+                "blob"
+            } else {
+                "text"
+            }
+        }
+        "MEDIUM_BLOB" => {
+            if binary {
+                "mediumblob"
+            } else {
+                "mediumtext"
+            }
+        }
+        "LONG_BLOB" => {
+            if binary {
+                "longblob"
+            } else {
+                "longtext"
+            }
+        }
+        "GEOMETRY" => "geometry",
+        "TINY" => "tinyint",
+        "SHORT" => "smallint",
+        "INT24" => "mediumint",
+        "LONG" => "int",
+        "LONGLONG" => "bigint",
+        "DATETIME" | "DATETIME2" | "TIMESTAMP" | "TIMESTAMP2" => "datetime",
+        "TIME" | "TIME2" => "time",
+        "DATE" | "NEWDATE" => "date",
+        "DOUBLE" => "double",
+        "FLOAT" => "float",
+        "BIT" => "bit",
+        "JSON" => "json",
+        "ENUM" => "enum",
+        "SET" => "set",
+        "YEAR" => "year",
+        "NULL" => "null",
+        _ => return bare.to_ascii_lowercase(),
+    }
+    .to_string();
+    // 只有整数族带 `unsigned`：`decimal unsigned` 是 MySQL 不允许的写法，别造出来。
+    if unsigned && matches!(name.as_str(), "tinyint" | "smallint" | "mediumint" | "int" | "bigint")
+    {
+        return format!("{name} unsigned");
+    }
+    name
+}
+
 /// 将 mysql_async Row 转换为 Arrow 批处理
 fn mysql_native_rows_to_arrow(
     columns: &[String],
@@ -742,8 +842,14 @@ fn build_query_result(
     }
     let meta = rows.first().map(|row| row.columns_ref());
     let batch = mysql_native_rows_to_arrow(columns, rows, meta)?;
-    Ok(QueryResult::with_batches(
+    // 类型取列元数据原话（`decimal` / `datetime` / `varchar`），不从 Arrow 反推：
+    // Arrow 侧 `NEWDECIMAL` 与时间族都塌成 `Utf8`，那是**有损中间态**，当不了类型事实。
+    let driver_types: Vec<String> = meta
+        .map(|columns| columns.iter().map(mysql_native_column_type_name).collect())
+        .unwrap_or_default();
+    Ok(QueryResult::with_batches_and_types(
         columns.to_vec(),
+        driver_types,
         vec![batch],
         Some(is_read_only),
     ))
@@ -862,6 +968,7 @@ impl Database for MySqlNativeDatabase {
             let result = self.query(sql).await?;
             let QueryResult {
                 columns,
+                column_types,
                 payload,
                 ..
             } = result;
@@ -877,6 +984,7 @@ impl Database for MySqlNativeDatabase {
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
                 columns,
+                column_types,
                 rows: page_rows,
                 applied,
             });
@@ -958,8 +1066,15 @@ impl Database for MySqlNativeDatabase {
                 Some(&meta),
             )?])
         };
+        // 类型取列元数据（`Column::column_type`），**不是**从 Arrow 反推：
+        // `NEWDECIMAL` 在 Arrow 那边塌成 `Utf8`，下游就再也认不出这是金额了。
+        let column_types: Vec<String> = meta
+            .iter()
+            .map(mysql_native_column_type_name)
+            .collect();
         let _flow = sink.push(Page {
             columns,
+            column_types,
             rows: page_rows,
             applied,
         });

@@ -631,8 +631,22 @@ fn build_query_result(
     is_read_only: bool,
 ) -> Result<QueryResult, CoreError> {
     let batch = postgres_native_rows_to_arrow(columns, rows)?;
-    Ok(QueryResult::with_batches(
+    // 类型取**语句列描述的原话**（`int8` / `numeric` / `timestamptz`），不从 Arrow 反推：
+    // `postgres_native_rows_to_arrow` 只认 7 种 Arrow 类型，其余整列塌成 `Utf8`，
+    // 下游就只能把金额、日期当文本（落表 `VARCHAR`、分析引擎 `SUM` 报错）。
+    // 0 行时 `rows` 里没有列描述，留空让 `with_batches_and_types` 退回 Arrow（与旧行为一致）。
+    let driver_types: Vec<String> = rows
+        .first()
+        .map(|row| {
+            row.columns()
+                .iter()
+                .map(|c| c.type_().name().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(QueryResult::with_batches_and_types(
         columns.to_vec(),
+        driver_types,
         vec![batch],
         Some(is_read_only),
     ))
@@ -793,6 +807,7 @@ impl Database for PostgresNativeDatabase {
             let result = self.query(sql).await?;
             let QueryResult {
                 columns,
+                column_types,
                 payload,
                 ..
             } = result;
@@ -808,6 +823,7 @@ impl Database for PostgresNativeDatabase {
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
                 columns,
+                column_types,
                 rows: page_rows,
                 applied,
             });
@@ -827,6 +843,13 @@ impl Database for PostgresNativeDatabase {
             .columns()
             .iter()
             .map(|c| c.name().to_string())
+            .collect();
+        // 类型也在这里捞：**空页同样要能给出类型**（0 行结果的分析 / 建表都靠它），
+        // 而 `rows[i].columns()` 在 0 行时根本不存在。
+        let column_types: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.type_().name().to_string())
             .collect();
         let portal = tx
             .bind(&stmt, &[])
@@ -862,6 +885,8 @@ impl Database for PostgresNativeDatabase {
                 };
                 let _flow = sink.push(Page {
                     columns,
+                    // 空页：类型仍来自语句元数据，照样报（否则下游会把整列建成 VARCHAR）
+                    column_types,
                     rows: PageRows::Values(Vec::new()),
                     applied,
                 });
@@ -913,6 +938,7 @@ impl Database for PostgresNativeDatabase {
         };
         let _flow = sink.push(Page {
             columns,
+            column_types,
             rows: page_rows,
             applied,
         });

@@ -567,6 +567,7 @@ impl Database for DuckDbDatabase {
             let result = self.query(sql).await?;
             let QueryResult {
                 columns,
+                column_types,
                 payload,
                 ..
             } = result;
@@ -582,6 +583,7 @@ impl Database for DuckDbDatabase {
             let applied = Applied::complete(n);
             let _flow = sink.push(Page {
                 columns,
+                column_types,
                 rows: page_rows,
                 applied,
             });
@@ -718,6 +720,9 @@ impl Database for DuckDbDatabase {
         };
         let _flow = sink.push(Page {
             columns,
+            // DuckDB 的类型就是 Arrow schema 本身（同一套类型系统），这里没东西可"直报"——
+            // 留空让下游按 Arrow schema 取，与本次改动前完全一致。
+            column_types: Vec::new(),
             rows: page_rows,
             applied,
         });

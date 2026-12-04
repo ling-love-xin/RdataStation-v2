@@ -99,7 +99,27 @@ impl QueryResult {
         batches: Vec<ArrowBatch>,
         is_read_only: Option<bool>,
     ) -> Self {
-        let column_types = if let Some(batch) = batches.first() {
+        Self::with_batches_and_types(columns, Vec::new(), batches, is_read_only)
+    }
+
+    /// 同 [`Self::with_batches`]，但**优先用驱动直报的类型名**（`driver_types`）。
+    ///
+    /// 为什么要这条：`with_batches` 只能从 Arrow schema 反推类型，而 Arrow 是驱动自己
+    /// 转出来的**有损中间态**——PG 侧只认 7 种 Arrow 类型，`numeric` / `date` /
+    /// `timestamptz` / `jsonb` 全塌成 `Utf8`，下游就永远只能把它们当文本。
+    /// 驱动在 `Page.column_types` 里报的原话（`numeric` / `timestamptz` …）才是事实。
+    ///
+    /// `driver_types` 为空（插件文本协议 / 拿不到元数据的通道）时**退回** Arrow 反推，
+    /// 与旧行为一致；给了但与列数不齐（防御）时也退回，不做半信半疑的拼接。
+    pub fn with_batches_and_types(
+        columns: Vec<String>,
+        driver_types: Vec<String>,
+        batches: Vec<ArrowBatch>,
+        is_read_only: Option<bool>,
+    ) -> Self {
+        let column_types = if driver_types.len() == columns.len() && !driver_types.is_empty() {
+            driver_types
+        } else if let Some(batch) = batches.first() {
             batch
                 .schema()
                 .fields()
@@ -937,6 +957,72 @@ mod value_mapping_tests {
         assert!(
             empty.is_empty()
                 && matches!(empty.payload, QueryPayload::Batches(batches) if batches.is_empty())
+        );
+    }
+
+    /// K5b：驱动直报的类型名**优先于** Arrow 反推，且长度不合法的 `driver_types` 一律退回。
+    ///
+    /// 这是"不失真"的唯一开关：`driver_types` 能说 `numeric` / `timestamptz` / `decimal(10,2)`，
+    /// Arrow 只能说 `INT64` / `VARCHAR` ——后者落到建表就是精度丢失与字典序排序。
+    #[test]
+    fn driver_types_win_over_arrow_guesses() {
+        let batch = |arrays: Vec<ArrayRef>| {
+            let fields: Vec<Field> = ["amount", "d"]
+                .iter()
+                .zip(arrays.iter())
+                .map(|(name, array)| Field::new(*name, array.data_type().clone(), true))
+                .collect();
+            RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).expect("批")
+        };
+        let batches = vec![batch(vec![
+            Arc::new(StringArray::from(vec![Some("12.34")])),
+            Arc::new(StringArray::from(vec![Some("2026-12-04")])),
+        ])];
+
+        // 1. 驱动给了原话 → 用原话，不看 Arrow（Arrow 这边两列都是 Utf8）。
+        let reported = QueryResult::with_batches_and_types(
+            vec!["amount".to_string(), "d".to_string()],
+            vec!["numeric".to_string(), "date".to_string()],
+            batches.clone(),
+            Some(true),
+        );
+        assert_eq!(
+            reported.column_types,
+            vec!["numeric".to_string(), "date".to_string()]
+        );
+
+        // 2. 驱动没说话（空 vec）→ 退回 Arrow 反推，保持旧行为。
+        let silent = QueryResult::with_batches_and_types(
+            vec!["amount".to_string(), "d".to_string()],
+            vec![],
+            batches.clone(),
+            Some(true),
+        );
+        assert_eq!(
+            silent.column_types,
+            vec!["VARCHAR".to_string(), "VARCHAR".to_string()]
+        );
+
+        // 3. 长度对不上（比列少 / 比列多）→ 视为不可信，同样退回。
+        //    宁可退回已知的粗糙，也不要错位的类型贴到别的列上。
+        let short = QueryResult::with_batches_and_types(
+            vec!["amount".to_string(), "d".to_string()],
+            vec!["numeric".to_string()],
+            batches.clone(),
+            Some(true),
+        );
+        assert_eq!(short.column_types.len(), 2, "错位的类型宁可不要");
+
+        let long = QueryResult::with_batches_and_types(
+            vec!["amount".to_string()],
+            vec!["numeric".to_string(), "date".to_string()],
+            batches,
+            Some(true),
+        );
+        assert_eq!(
+            long.column_types,
+            vec!["VARCHAR".to_string(), "VARCHAR".to_string()],
+            "多出来的类型不许贴到列上：退回 Arrow 反推（这里的 Arrow 口径就是 VARCHAR）"
         );
     }
 }

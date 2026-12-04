@@ -145,7 +145,11 @@ impl DuckDbService {
             .iter()
             .enumerate()
             .map(|(i, col)| {
-                let dtype = types.get(i).map(String::as_str).unwrap_or("VARCHAR");
+                let driver_type = types.get(i).map(String::as_str).unwrap_or("");
+                // 驱动原话 → DuckDB 认的声明：这一层只管"名字翻译"，见 `temp_table::types`。
+                // 不翻的直接后果是 `bigint unsigned` / `jsonb` / `money` 这类名字让 DDL 报错，
+                // 整份结果集被迫退回内存（结果集没错，但永远进不了分析引擎）。
+                let dtype = crate::duckdb::temp_table::types::duckdb_decl(driver_type);
                 format!("\"{}\" {}", col, dtype)
             })
             .collect();

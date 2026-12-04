@@ -101,6 +101,8 @@ pub struct FetchOutcome {
 struct PageBuffer {
     cancel: CancellationToken,
     columns: Vec<String>,
+    /// 驱动直报的列类型（`Page.column_types` 原样带上；空 = 这通道没有类型可说）
+    column_types: Vec<String>,
     batches: Vec<ArrowBatch>,
     rows: Vec<Vec<Value>>,
     n: u64,
@@ -113,6 +115,7 @@ impl PageBuffer {
         Self {
             cancel,
             columns: Vec::new(),
+            column_types: Vec::new(),
             batches: Vec::new(),
             rows: Vec::new(),
             n: 0,
@@ -122,9 +125,10 @@ impl PageBuffer {
 }
 
 impl PageSink for PageBuffer {
-    fn push(&mut self, page: Page) -> Flow {
+    fn push(&mut self, mut page: Page) -> Flow {
         if self.columns.is_empty() {
-            self.columns = page.columns;
+            self.column_types = std::mem::take(&mut page.column_types);
+            self.columns = std::mem::take(&mut page.columns);
         }
         match page.rows {
             PageRows::Arrow(batches) => {
@@ -234,6 +238,8 @@ pub async fn fetch_with_budget(
     // 跨调用的服务端游标（`DECLARE … WITH HOLD`）已否决——它把连接与快照钉在服务端，
     // 关 tab / 断线 / 切库都会漏。跨页漂移由 `Applied.consistency` 如实上报。
     let mut columns: Vec<String> = Vec::new();
+    // 首页带来的驱动直报类型；整份结果集共用一份（同一语句的列类型不会逐页变）
+    let mut column_types: Vec<String> = Vec::new();
     let mut batches: Vec<ArrowBatch> = Vec::new();
     let mut rows: Vec<Vec<Value>> = Vec::new();
     let mut fetched = 0u64;
@@ -270,6 +276,9 @@ pub async fn fetch_with_budget(
         // 首页的列名最可靠（后续页可能因页内无行而不带列，理论上不会）
         if columns.is_empty() && !buffer.columns.is_empty() {
             columns = std::mem::take(&mut buffer.columns);
+        }
+        if column_types.is_empty() && !buffer.column_types.is_empty() {
+            column_types = std::mem::take(&mut buffer.column_types);
         }
         batches.extend(buffer.batches);
         rows.extend(buffer.rows);
@@ -342,10 +351,12 @@ pub async fn fetch_with_budget(
 
     // 装配：批优先（列式单一权威），批全空才说明驱动走的是降级行值通道
     let mut result = if !batches.is_empty() {
-        QueryResult::with_batches(columns, batches, Some(true))
+        // 类型用驱动直报的原话；驱动没报（空）时才退回 Arrow schema 反推
+        QueryResult::with_batches_and_types(columns, column_types, batches, Some(true))
     } else {
         QueryResult {
             columns,
+            column_types,
             payload: QueryPayload::Rows(rows),
             ..Default::default()
         }

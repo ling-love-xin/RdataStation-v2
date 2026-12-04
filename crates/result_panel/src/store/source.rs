@@ -109,7 +109,11 @@ impl RowSource {
         if columns.is_empty() {
             return Err("大结果未落盘：没有列可建表".to_string());
         }
-        let spill = ResultSpill::create(columns, types, "大结果集", owner)
+        // 裸 `numeric` / `decimal` 没有精度声明（PG 的 `numeric` 连 typmod 都不报），
+        // 建表时不带 `(p,s)` 就等于让 DuckDB 自己挑精度——那是静默舍入。这里按**实际取值**
+        // 探出 `(p,s)`（行本来就在内存里，顺带一遍），探不出来才退文本。
+        let refined = refine_decimal_types(types, rows);
+        let spill = ResultSpill::create(columns, &refined, "大结果集", owner)
             .map_err(|e| format!("大结果未落盘：建表失败（{e}）"))?;
         let mut start = 0usize;
         while start < rows.len() {
@@ -123,7 +127,52 @@ impl RowSource {
         }
         Ok(spill)
     }
+}
 
+/// 落表前的类型收尾：**裸十进制按实际取值定标**，其余原样交给 `create_temp_table_shell` 翻译。
+///
+/// 为什么不能只靠元数据：PG 的 `numeric` 连 typmod 都不报、MySQL 的 `decimal` 也只有名字，
+/// `DECIMAL` 没有 `(p,s)` 就等于让 DuckDB 自己挑（默认 `DECIMAL(18,3)`）——`12.3456` 会被
+/// 静默舍成 `12.346`。行本来就在内存里，顺带量一遍"整数位最多几位 / 小数位最多几位"是
+/// 唯一不撒谎的办法；量不出来（`1e5` 这种科学计数法、非数字）就退 `VARCHAR`，
+/// 宁可少一个 `SUM`，不许算错。
+fn refine_decimal_types(types: &[String], rows: &Rows) -> Vec<String> {
+    use engine::duckdb::temp_table::types::{
+        decimal_decl_from_values, measure_decimal_text, needs_decimal_probe,
+    };
+
+    let mut refined: Vec<String> = types.to_vec();
+    let probed: Vec<usize> = types
+        .iter()
+        .enumerate()
+        .filter(|(_, driver_type)| needs_decimal_probe(driver_type))
+        .map(|(index, _)| index)
+        .collect();
+    if probed.is_empty() {
+        return refined;
+    }
+
+    let mut stats: Vec<(u32, u32)> = vec![(0, 0); probed.len()];
+    for row in rows.iter() {
+        for (slot, column) in probed.iter().enumerate() {
+            let Some(cell) = row.get(*column) else {
+                continue;
+            };
+            if let Some((integer_digits, scale)) = measure_decimal_text(&cell.as_text()) {
+                stats[slot].0 = stats[slot].0.max(integer_digits);
+                stats[slot].1 = stats[slot].1.max(scale);
+            }
+        }
+    }
+
+    for (slot, column) in probed.iter().enumerate() {
+        refined[*column] = decimal_decl_from_values(stats[slot].0, stats[slot].1)
+            .unwrap_or_else(|| "VARCHAR".to_string());
+    }
+    refined
+}
+
+impl RowSource {
     pub fn len(&self) -> usize {
         match self {
             Self::Memory(rows) => rows.len(),
@@ -553,5 +602,89 @@ mod tests {
         let error = RowSource::spill_rows(&rows_of(5), &[], &[], "test").expect_err("空列失败");
         assert!(error.contains("未落盘"), "降级文案要能被状态栏直接用：{error}");
         assert_eq!(error, "大结果未落盘：没有列可建表");
+    }
+
+    /// K5b：**裸 `numeric` 的精度由实际取值定**，落表后是 `DECIMAL(p,s)` 而不是 `VARCHAR`。
+    ///
+    /// 这条钉的是"数据不失真"：`DECIMAL` 没带 `(p,s)` 时 DuckDB 默认 `DECIMAL(18,3)`，
+    /// `12.3456789` 会被静默舍成 `12.346`——正是本轮要消灭的那类失真。
+    #[test]
+    fn bare_numeric_spills_as_decimal_sized_from_values() {
+        let columns = vec!["amount".to_string()];
+        let types = vec!["numeric".to_string()];
+        let matrix: Vec<Row> = ["12.3456789", "0.0000001", "100"]
+            .iter()
+            .map(|text| vec![CellValue::Text((*text).to_string())])
+            .collect();
+
+        let spill = RowSource::spill_rows(&Rows::from_matrix(matrix), &columns, &types, "test")
+            .expect("落表");
+
+        let conn = engine::services::duckdb_service::DuckDbService::get_or_create_duckdb()
+            .expect("内存 DuckDB");
+        let guard = conn.lock().expect("锁 DuckDB");
+
+        // 列类型：整数位 3（`100`）+ 小数位 7 → `DECIMAL(10,7)`；不是默认的 (18,3)
+        let data_type: String = guard
+            .query_row(
+                "SELECT data_type FROM duckdb_columns() WHERE table_name = ?",
+                [spill.table()],
+                |row| row.get(0),
+            )
+            .expect("读列类型");
+        assert_eq!(data_type, "DECIMAL(10,7)", "精度必须由值定，不许用默认 (18,3)");
+
+        // 值：七位小数一位不丢（默认 (18,3) 时这里会变成 12.346）
+        let total: String = guard
+            .query_row(
+                &format!(
+                    "SELECT CAST(sum(\"amount\") AS VARCHAR) FROM \"{}\"",
+                    spill.table()
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .expect("求和");
+        assert_eq!(total, "112.3456790", "小数位被舍入就是失真");
+
+        drop(guard);
+        spill.drop_table().ok();
+    }
+
+    /// 反例：总宽超过 DuckDB 的 38 位（`1e40` 级的整数）→ 退 `VARCHAR` 存原文，
+    /// **不许**截断成 38 位（截断就是改值）。
+    #[test]
+    fn decimal_wider_than_38_digits_falls_back_to_text_not_truncation() {
+        let columns = vec!["huge".to_string()];
+        let types = vec!["numeric".to_string()];
+        let wide = "12345678901234567890123456789012345678901234567890";
+        let matrix: Vec<Row> = vec![vec![CellValue::Text(wide.to_string())]];
+
+        let spill = RowSource::spill_rows(&Rows::from_matrix(matrix), &columns, &types, "test")
+            .expect("落表");
+
+        let conn = engine::services::duckdb_service::DuckDbService::get_or_create_duckdb()
+            .expect("内存 DuckDB");
+        let guard = conn.lock().expect("锁 DuckDB");
+        let data_type: String = guard
+            .query_row(
+                "SELECT data_type FROM duckdb_columns() WHERE table_name = ?",
+                [spill.table()],
+                |row| row.get(0),
+            )
+            .expect("读列类型");
+        assert_eq!(data_type, "VARCHAR", "装不下就存文本，值一个字都不能少");
+
+        let back: String = guard
+            .query_row(
+                &format!("SELECT \"huge\" FROM \"{}\"", spill.table()),
+                [],
+                |row| row.get(0),
+            )
+            .expect("读回");
+        assert_eq!(back, wide, "50 位整数必须原样回来");
+
+        drop(guard);
+        spill.drop_table().ok();
     }
 }

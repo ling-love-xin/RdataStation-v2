@@ -315,6 +315,16 @@ pub struct Page {
     /// 0 行时连 schema 都没有（`Values(空)`），此时列名是唯一能画出表头的东西。
     /// 空 vec 的语义只有一种：本页真的没有列（写语句 / 无 schema 通道），不是「没填」。
     pub columns: Vec<String>,
+    /// **驱动原话**的列类型名（`int8` / `numeric` / `timestamptz` / `decimal(18,4)` …）。
+    ///
+    /// 为什么必须由驱动直报：`PageRows::Arrow` 的 schema 是**驱动自己转出来**的中间态，
+    /// 转不了的类型会塌成 `Utf8`（PG 侧只认 7 种 Arrow 类型，`numeric` / `date` /
+    /// `timestamptz` / `jsonb` 全塌），下游再想还原就晚了——落表按 `VARCHAR` 建，
+    /// 分析引擎里 `SUM(金额)` 直接失败、`ORDER BY 日期` 按文本比。
+    ///
+    /// 语义与 `columns` 平行且**同长**：空 vec = 这个通道没有类型可说（插件文本协议、
+    /// 写语句、或驱动确实拿不到），此时才允许下游从 Arrow schema 反推（降级档）。
+    pub column_types: Vec<String>,
     pub rows: PageRows,
     pub applied: Applied,
 }

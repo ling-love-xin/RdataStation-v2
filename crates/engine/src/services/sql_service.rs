@@ -793,7 +793,7 @@ impl SqlService {
         // 而不是**浏览**了。这里不替用户硬撑，如实告诉他能怎么继续。
         // 例外：用户明说"取全部"（`fetch_all`，首屏 -1）时这不是分页，不拦。
         if !options.fetch_all
-            && let Some(offset) = options
+            && let Some(_offset) = options
                 .after_row
                 .filter(|offset| *offset >= DEEP_FETCH_GATE_ROWS)
         {

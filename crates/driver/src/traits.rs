@@ -339,6 +339,7 @@ pub trait Database: Send + Sync {
         let result = self.query(sql).await?;
         let shared::models::QueryResult {
             columns,
+            column_types,
             payload,
             ..
         } = result;
@@ -354,6 +355,8 @@ pub trait Database: Send + Sync {
         // 所以 applied 仍报 exhausted = Yes（事实如此），不伪装成 truncated。
         let _flow = sink.push(Page {
             columns,
+            // 默认实现没有方言级的类型知识，把 `query()` 已有的类型原样带过去（没有再反推）
+            column_types,
             rows: page_rows,
             applied,
         });

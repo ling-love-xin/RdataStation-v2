@@ -14,6 +14,17 @@
 //! 3. `BLOB`/`VARBINARY`/`BIT` 落 `Utf8` → 二进制被洗成 `"\0\ufffd"`（不可逆）。
 //!
 //! PG 侧仍有三格丢值（`timetz` / `money` / `bit`）—— 见文件末 `#[ignore]` 清单。
+//!
+//! ## 2026-12-04（K5b）：`column_types` 的口径变了
+//!
+//! 改前 `column_types` 只能从 Arrow schema 反推，所以这里断言的"类型"其实是
+//! **Arrow 档名**（`INT64` / `VARCHAR` / `BINARY` / `BOOLEAN`）。K5b 起驱动在
+//! `Page.column_types` 直报原话、`QueryResult.column_types` 优先用它，故本文断言
+//! 全部改成驱动原话（`int8` / `numeric` / `decimal` / `bigint unsigned` / `bytea` …）。
+//!
+//! 这不是"改断言迁就实现"：`VARCHAR` 那种档名是**有损中间态**的产物——`numeric(38,10)`
+//! 与 `text` 在 Arrow 侧都叫 `Utf8`，下游拿不到"这是金额"这个事实，落表就成 `VARCHAR`。
+//! **值的断言一格没动。**
 
 use rds_driver::native::mysql_native::MySqlNativeDatabase;
 use rds_driver::native::postgres_native::PostgresNativeDatabase;
@@ -60,18 +71,21 @@ async fn mysql_matrix_integers_keep_full_range() {
 
     // BIGINT UNSIGNED 上限：装不进 i64，落文本保精度（改前：Null / -1）
     let (ty, v) = probe(&db, "SELECT CAST(18446744073709551615 AS UNSIGNED) AS v").await;
-    assert_eq!(ty, "VARCHAR", "UNSIGNED BIGINT 必须落文本，不许 Int64");
+    assert_eq!(
+        ty, "bigint unsigned",
+        "K5b 后类型报驱动原话：无符号要带出来（`bigint` 会诱使下游按 i64 装）"
+    );
     assert_eq!(v, text("18446744073709551615"), "u64 上限一位不能丢");
 
     // SIGNED 下限：仍在 i64 内，保持整数档
     let (ty, v) = probe(&db, "SELECT CAST(-9223372036854775808 AS SIGNED) AS v").await;
-    assert_eq!(ty, "INT64");
+    assert_eq!(ty, "bigint");
     assert_eq!(v, Value::Int(i64::MIN));
 
     // 普通无符号整数（不越界）仍是整数档
     let (ty, v) = probe(&db, "SELECT CAST(42 AS UNSIGNED) AS v").await;
-    assert_eq!(ty, "INT64", "未越界的无符号整数不该被降级成文本");
-    assert_eq!(v, Value::Int(42));
+    assert_eq!(ty, "bigint unsigned", "元数据层面它确实是无符号 `LONGLONG`");
+    assert_eq!(v, Value::Int(42), "值不该被降级成文本");
 }
 
 #[tokio::test]
@@ -88,7 +102,7 @@ async fn mysql_matrix_decimal_keeps_exact_digits() {
         "SELECT CAST('1234567890123456789012345678.0123456789' AS DECIMAL(38,10)) AS v",
     )
     .await;
-    assert_eq!(ty, "VARCHAR", "DECIMAL 落文本（值保真、类型降级）");
+    assert_eq!(ty, "decimal", "K5b 后类型报驱动原话，值仍是精确十进制文本");
     assert_eq!(
         v,
         text("1234567890123456789012345678.0123456789"),
@@ -108,15 +122,23 @@ async fn mysql_matrix_binary_stays_binary() {
     let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
 
     let (ty, v) = probe(&db, "SELECT UNHEX('00FF') AS v").await;
-    assert_eq!(ty, "BINARY", "VARBINARY 必须落 Binary");
+    assert_eq!(
+        ty, "varbinary",
+        "K5b：二进制族靠字符集（63）判，不许报成 varchar"
+    );
     assert_eq!(v, Value::Bytes(vec![0x00, 0xff]), "改前被洗成 \"\\0\\ufffd\"");
 
+    // `CAST(… AS BINARY(4))` 在协议里报的仍是 `VAR_STRING` + 二进制字符集（定长信息在
+    // `column_length`，类型常量里没有），所以这里如实报 `varbinary`——**真假**不由我们编造。
+    // 真表里 `BINARY(4)` 列是 `MYSQL_TYPE_STRING`，那时才报 `binary`。
     let (ty, v) = probe(&db, "SELECT CAST(UNHEX('00FF') AS BINARY(4)) AS v").await;
-    assert_eq!(ty, "BINARY");
+    assert_eq!(ty, "varbinary", "二进制身份不能丢（`varbinary` 与 `binary` 都算二进制）");
     assert_eq!(v, Value::Bytes(vec![0x00, 0xff, 0x00, 0x00]), "定长 BINARY 的补零要留");
 
+    // `b'1010'` 字面量在协议里也是 `VAR_STRING` + 二进制字符集（真 `BIT(n)` 列才是 `bit`）。
+    // 断言点仍是"位串不许被当文本"：只要落进二进制族就对了。
     let (ty, v) = probe(&db, "SELECT b'1010' AS v").await;
-    assert_eq!(ty, "BINARY", "BIT 是位串，不是文本");
+    assert_eq!(ty, "varbinary", "位串身份不能丢成 `varchar`");
     assert_eq!(v, Value::Bytes(vec![0x0a]));
 }
 
@@ -138,19 +160,21 @@ async fn mysql_matrix_time_and_text() {
     assert_eq!(v, text("2024-01-01"));
 
     // VARCHAR / CHAR / JSON 仍是文本（BLOB 判定的 charset 分支不许误伤文本列）
+    // 注：`CAST(… AS CHAR(10))` 协议里报 `VAR_STRING`（同 `BINARY(4)` 那格的对称情形），
+    // 所以这里得到 `varchar`；真表里的 `CHAR(10)` 列是 `MYSQL_TYPE_STRING` → `char`。
     let (ty, v) = probe(&db, "SELECT CAST('abc' AS CHAR(10)) AS v").await;
-    assert_eq!(ty, "VARCHAR", "文本列不许被当成二进制列");
+    assert_eq!(ty, "varchar", "文本列不许被当成二进制列");
     assert_eq!(v, text("abc"));
 
     let (_, v) = probe(&db, "SELECT CAST('[1,2]' AS JSON) AS v").await;
     assert_eq!(v, text("[1, 2]"));
 
     let (ty, v) = probe(&db, "SELECT CAST(1.5 AS FLOAT) AS v").await;
-    assert_eq!(ty, "FLOAT64");
+    assert_eq!(ty, "float");
     assert_eq!(v, Value::Float(1.5));
 
     let (ty, v) = probe(&db, "SELECT CAST(2024 AS YEAR) AS v").await;
-    assert_eq!(ty, "INT64");
+    assert_eq!(ty, "year");
     assert_eq!(v, Value::Int(2024));
 }
 
@@ -165,7 +189,7 @@ async fn pg_matrix_numbers_keep_precision() {
     let db = PostgresNativeDatabase::new(&url).await.expect("连接 PG");
 
     let (ty, v) = probe(&db, "SELECT 9223372036854775807::bigint AS v").await;
-    assert_eq!(ty, "INT64");
+    assert_eq!(ty, "int8", "K5b 后报 PG 原话（`pg_type.typname`），不是 Arrow 的 INT64");
     assert_eq!(v, Value::Int(i64::MAX));
 
     // 60 位 NUMERIC：远超 i64 / f64，只有文本能保
@@ -174,7 +198,7 @@ async fn pg_matrix_numbers_keep_precision() {
         "SELECT 123456789012345678901234567890123456789012345678901234567890::numeric AS v",
     )
     .await;
-    assert_eq!(ty, "VARCHAR");
+    assert_eq!(ty, "numeric", "60 位 `numeric` 报原话：下游才知道这是精确小数不是文本");
     assert_eq!(
         v,
         text("123456789012345678901234567890123456789012345678901234567890")
@@ -189,11 +213,11 @@ async fn pg_matrix_numbers_keep_precision() {
     assert_eq!(v, text("1234567890123456789012345678.0123456789"), "scale 与 38 位整数全保");
 
     let (ty, v) = probe(&db, "SELECT 1.5::float4 AS v").await;
-    assert_eq!(ty, "FLOAT32");
+    assert_eq!(ty, "float4", "PG 原话：单精度是 `float4`");
     assert_eq!(v, Value::Float(1.5));
 
     let (ty, v) = probe(&db, "SELECT 0.1::float8 AS v").await;
-    assert_eq!(ty, "FLOAT64");
+    assert_eq!(ty, "float8", "PG 原话：双精度是 `float8`");
     assert_eq!(v, Value::Float(0.1));
 }
 
@@ -218,7 +242,7 @@ async fn pg_matrix_time_family_and_binary() {
     assert_eq!(v, text("12:34:56.123456"));
 
     let (ty, v) = probe(&db, "SELECT '\\x00ff'::bytea AS v").await;
-    assert_eq!(ty, "BINARY");
+    assert_eq!(ty, "bytea", "PG 原话：二进制列是 `bytea`");
     assert_eq!(v, Value::Bytes(vec![0x00, 0xff]));
 }
 
@@ -246,7 +270,7 @@ async fn pg_matrix_text_family_values() {
     assert_eq!(v, text("192.168.1.1"));
 
     let (ty, v) = probe(&db, "SELECT true AS v").await;
-    assert_eq!(ty, "BOOLEAN");
+    assert_eq!(ty, "bool", "PG 原话：布尔是 `bool`");
     assert_eq!(v, Value::Bool(true));
 }
 

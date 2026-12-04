@@ -229,6 +229,28 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 
 （此前本文写过"删 Arrow 等于放弃大结果集""1000 万行存不下也传不回来"，这个说法不成立，已改：1000 万行的约束是**内存**和**取数时长**，解法是边取边落盘，与是否用 Arrow 无关。）
 
+#### K5b 已落地（2026-12-04）
+
+| 层 | 落点 | 形态 |
+|---|---|---|
+| 驱动 | `Page.column_types`（`driver/src/fetch.rs`） | 与 `columns` 平行同长；空 vec = 这条通道没有类型可说（下游才允许退 Arrow 反推） |
+| PG | `execute_paged` + `build_query_result` | `c.type_().name()` → `int8` / `numeric` / `timestamptz` / `bytea`；0 行也能从 `stmt.columns()` 给 |
+| MySQL | 同上 | `mysql_native_column_type_name`：去掉 `MYSQL_TYPE_` 前缀 + **字符集 63 判二进制**（`varbinary` / `blob`，不再把 `VARBINARY` 报成 `varchar`）+ 无符号带 `unsigned` |
+| SQLite | 同上 | `Column::decl_type()` 声明原话（`DECIMAL(10,2)` / `DATE`）；表达式列如实留空，不编 `TEXT` |
+| DuckDB | 主路径仍留空 | 其类型系统就是 Arrow，schema 无损；由下游按 schema 取（与改前一致） |
+| 汇总 | `QueryResult::with_batches_and_types`（`shared/models.rs`） | 驱动直报优先；长度不匹配 / 空 → 退回 Arrow 反推（旧行为） |
+| 取数 | `fetch_exec.rs::PageBuffer` | 提出首页的 `column_types` 带到整份结果 |
+
+**落表这一侧同步加了翻译层**（`engine/duckdb/temp_table/types.rs`）：驱动原话不能直接拼进 DuckDB 的 `CREATE TABLE`，2026-12-04 真机取证 17 个名字会报错——`money` / `name` / `year` / `set`（`Type … does not exist`）、`jsonb`、`inet`（触发扩展装载）、`mediumint` / `tinytext` / `longtext` / `mediumblob` 等 MySQL 独有宽度名、`bigint unsigned` / `int unsigned`（`syntax error at or near "unsigned"`）、`enum`（缺参数）、`null` 与空串。
+
+翻译口径**只准变宽、不准变窄**：整数族 → `BIGINT`（无符号 → `HUGEINT`，容下 `u64` 上限）、浮点 → `DOUBLE`、文本 → `VARCHAR`、二进制 → `BLOB`、`jsonb` → `JSON`、`year` → `SMALLINT`、认不出的统一 `VARCHAR`（能装下一切、不会建表失败）。
+
+**裸十进制按值定标**：PG 的 `numeric` 连 typmod 都不报、MySQL 的 `decimal` 也只有名字，直接建成不带参数的 `DECIMAL` 就等于让 DuckDB 用默认 `DECIMAL(18,3)`——`12.3456789` 被静默舍成 `12.346`。`spill_rows` 在落表前扫一遍该列文本（行本来就在内存里），按「整数位最多几位 + 小数位最多几位」定 `DECIMAL(p,s)`；总宽超 38 位退 `VARCHAR` 存原文，**绝不截断**。
+
+**验证证据**：四库类型保真矩阵 `type_fidelity_matrix`（本地 SQLite/DuckDB）+ `type_fidelity_remote`（真机 PG 192.168.3.138:5432 / MySQL :3306）共 13 格全绿；`sqlite_column_types` 钉「分页通道 / `query()` 两条路同一口径」；`spill_ddl_accepts_driver_type_names` 钉四库 60 余个名字都能建表；`store::source` 两条钉「`numeric` 落 `DECIMAL(10,7)` 且七位小数不丢」与「50 位整数落文本原样回」。
+
+**还没做的**：`CellValue` 的 `Decimal` / `Date` / `Time` / `Timestamp` 变体（值仍是文本，显示与排序走 `ColumnKind` 词级解析）；DuckDB 侧直报原话类型。两者都不影响"落表类型正确、`SUM` 能算"这条验收。
+
 ### 3.6 结果集驻留形态（数据放在哪）
 
 **定义**：一条 SQL 的结果取回来以后，这些单元格在**本机**以什么形态存在。不是缓存、不是持久化，就是"这份数据现在住在哪儿"。
@@ -309,7 +331,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 | **K3** ✅ | 窗口 SQL：顶层 ORDER BY 提到**外层**（与 LIMIT 同一句），不留在会被优化的内层；**原句自带顶层 LIMIT 时拒绝套窗口**（整取 + 客户端切行）；外提后列名不解析（`ORDER BY` 引用非输出列）→ 回落客户端跳行。拼装下沉到 `rds_sql::rewrite_as_window` | `sql_service.rs` `window_segment`、`rds-sql/src/filter.rs` | 单测：内层 `SELECT` 里没有 ORDER BY；用户 `LIMIT 10` 不被窗口放大 |
 | **K4** ✅ | 事务内取数走窗口 SQL：`tx.query(window_sql(...))`，`after_row` 作 OFFSET，自造 `Applied` 让界面知道还能不能翻；行锁语句不套窗口 | `sql_service.rs` 事务分支 | 事务内首屏 500 行、可续页、顺序正确 |
 | **K5** | 大结果通路：取数中按阈值切档，切档时边取边写表（不攒内存） | `entry.rs:821-843`、`fetch_exec.rs`、`duckdb_service.rs` | 取 1,000 万行，峰值内存 < 128 MiB |
-| **K5b** | 类型元数据改为驱动直报：`ColumnMeta.db_type`（PG `pg_type.name()` 等），`column_types` 不再从 Arrow 反推；Arrow 降为可选加速 | `models.rs:44-54`、四库 `rows_to_arrow`、`source.rs:112` | 落表后 `SELECT SUM(金额)` 直接成功；`ORDER BY 日期` 与源库一致；网格显示不变 |
+| **K5b** ✅ | 类型元数据改为驱动直报：`Page.column_types` → `QueryResult.column_types`，不再从 Arrow 反推；落表 DDL 加"驱动原话 → DuckDB"翻译层，裸十进制按值定标 | `driver/src/fetch.rs`、四库 `execute_paged`/`query`、`shared/models.rs`、`engine/duckdb/temp_table/types.rs`、`result_panel/store/source.rs` | 四库真机类型矩阵全绿；`SELECT SUM(金额)` 在落表后直接可算；50 位整数落文本不截断 |
 | **K6** | 下线本地重排：分组页/主网格排序筛选全部改下发 SQL + offset 归零 | `lifecycle.rs:808-842`、`events.rs:1322-1340`、`grid/*` | 分组页排序后行数与源库一致；无"本地排序"残留调用 |
 | **K7** ✅ | 深翻闸门（`after_row ≥ 10,000` 即停并指路）+ 状态栏口径改正（`Stable` 不再谎称跨页稳定） | `sql_service.rs`、`app/src/editor_result_view.rs` | 翻到第 21 页停并给提示；状态栏显示已取/是否还有更多 |
 | **K8** | 写回参数绑定 + 单行身份 + affected 校验 + 整批事务 | `changes.rs:343-670`、`editor_result_io.rs` | 键不唯一 → 拒绝；中途失败 → 全回滚；无键结果集无写入口 |

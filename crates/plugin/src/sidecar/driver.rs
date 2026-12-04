@@ -1372,6 +1372,10 @@ impl Database for SidecarDatabase {
         // `query.fetch` 续取），所以这里没有「持有中的游标」需要对账。
         let _flow = sink.push(Page {
             columns: names,
+            // 插件文本协议没有"驱动原话类型名"这一路：对端只回 Arrow/文本值，
+            // 按 `Page::column_types` 契约「空 vec = 这个通道没有类型可说」留空，
+            // 下游走 Arrow schema 降级反推。
+            column_types: Vec::new(),
             rows: PageRows::Arrow(rows),
             applied,
         });
