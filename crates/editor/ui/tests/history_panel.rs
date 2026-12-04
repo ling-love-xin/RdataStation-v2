@@ -23,6 +23,7 @@ struct FakeHistory {
     pages: Rc<RefCell<Vec<HistoryQuery>>>,
     removed: Rc<RefCell<Vec<String>>>,
     cleared: Rc<RefCell<usize>>,
+    favorites: Rc<RefCell<Vec<(String, bool)>>>,
 }
 
 impl FakeHistory {
@@ -32,6 +33,7 @@ impl FakeHistory {
             pages: Rc::new(RefCell::new(Vec::new())),
             removed: Rc::new(RefCell::new(Vec::new())),
             cleared: Rc::new(RefCell::new(0)),
+            favorites: Rc::new(RefCell::new(Vec::new())),
         }
     }
 }
@@ -53,6 +55,7 @@ impl HistoryPort for FakeHistory {
         let keyword = query.keyword.as_deref().map(str::to_lowercase);
         let db_type = query.db_type.clone();
         let success = query.success;
+        let favorites_only = query.favorites_only;
         let mut rows: Vec<HistoryItem> = self
             .items
             .borrow()
@@ -70,6 +73,7 @@ impl HistoryPort for FakeHistory {
                     .unwrap_or(true)
             })
             .filter(|item| success.map(|want| item.failed() != want).unwrap_or(true))
+            .filter(|item| !favorites_only || item.is_favorite)
             .cloned()
             .collect();
         Ok(rows.drain(..).skip(offset).take(limit).collect())
@@ -86,6 +90,15 @@ impl HistoryPort for FakeHistory {
         self.items.borrow_mut().clear();
         Ok(())
     }
+
+    fn set_favorite(&self, id: &str, on: bool) -> Result<(), ContractError> {
+        self.favorites.borrow_mut().push((id.to_string(), on));
+        if let Some(item) = self.items.borrow_mut().iter_mut().find(|item| item.id == id) {
+            item.is_favorite = on;
+            return Ok(());
+        }
+        Err(ContractError::new("没有这条记录"))
+    }
 }
 
 struct Fixture {
@@ -95,6 +108,7 @@ struct Fixture {
     pages: Rc<RefCell<Vec<HistoryQuery>>>,
     removed: Rc<RefCell<Vec<String>>>,
     cleared: Rc<RefCell<usize>>,
+    favorites: Rc<RefCell<Vec<(String, bool)>>>,
 }
 
 fn fixture(items: Vec<HistoryItem>) -> Fixture {
@@ -103,12 +117,14 @@ fn fixture(items: Vec<HistoryItem>) -> Fixture {
     let pages = fake.pages.clone();
     let removed = fake.removed.clone();
     let cleared = fake.cleared.clone();
+    let favorites = fake.favorites.clone();
     Fixture {
         port: Arc::new(fake),
         items: rows,
         pages,
         removed,
         cleared,
+        favorites,
     }
 }
 
@@ -128,6 +144,7 @@ fn item(id: &str, sql: &str, db_type: Option<&str>, error: Option<&str>) -> Hist
         driver_id: None,
         error: error.map(str::to_string),
         conn_id: Some("conn-1".to_string()),
+        is_favorite: false,
     }
 }
 
@@ -351,4 +368,100 @@ fn the_panel_renders_a_frame(cx: &mut TestAppContext) {
     panel.update(cx, |panel, cx| panel.clear_all(cx));
     draw(cx);
     assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 0);
+}
+
+/// 星标：走端口写；成功后**就地**改这一行（不重载，翻页与勾选不丢）；「只看收藏」交给端口筛
+#[gpui_kit::test]
+fn starring_a_row_goes_through_the_port_without_reloading(cx: &mut TestAppContext) {
+    let fake = fixture(vec![
+        item("rec-1", "SELECT 1", None, None),
+        item("rec-2", "SELECT 2", None, None),
+    ]);
+    let (panel, cx) = open(cx, Arc::clone(&fake.port), None);
+    draw(cx);
+    let loaded = fake.pages.borrow().len();
+
+    panel.update(cx, |panel, cx| panel.toggle_favorite(0, cx));
+    assert_eq!(
+        fake.favorites.borrow().as_slice(),
+        &[("rec-1".to_string(), true)],
+        "星标状态交给端口写，不在面板里自存"
+    );
+    assert!(
+        panel.read_with(cx, |panel, _| panel.items_for_test()[0].is_favorite),
+        "成功后这一行就地翻转"
+    );
+    assert_eq!(
+        fake.pages.borrow().len(),
+        loaded,
+        "收藏不改排序与成员，不重载（翻页进度与勾选不能丢）"
+    );
+
+    // 再点一次 = 取消收藏
+    panel.update(cx, |panel, cx| panel.toggle_favorite(0, cx));
+    assert_eq!(
+        fake.favorites.borrow().as_slice(),
+        &[("rec-1".to_string(), true), ("rec-1".to_string(), false)]
+    );
+    assert!(!panel.read_with(cx, |panel, _| panel.items_for_test()[0].is_favorite));
+
+    // 「只看收藏」是端口条件：收藏行可能不在已载页里，面板端过滤会漏
+    panel.update(cx, |panel, cx| panel.set_favorites_only(true, cx));
+    let last = fake.pages.borrow().last().cloned().unwrap();
+    assert!(last.favorites_only, "筛选原样交给端口");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        0,
+        "此时一行收藏都没有"
+    );
+}
+
+/// 端口不支持收藏：点了要留一句可读原因，星标不能自己亮起来
+#[gpui_kit::test]
+fn a_port_without_favorites_reports_the_refusal(cx: &mut TestAppContext) {
+    struct NoFavoriteHistory {
+        items: Vec<HistoryItem>,
+    }
+
+    impl HistoryPort for NoFavoriteHistory {
+        fn recent(&self, _limit: usize) -> Vec<HistoryEntry> {
+            Vec::new()
+        }
+
+        fn record(&self, _entry: HistoryEntry) {}
+
+        fn page(
+            &self,
+            _query: &HistoryQuery,
+            limit: usize,
+            _offset: usize,
+        ) -> Result<Vec<HistoryItem>, ContractError> {
+            Ok(self.items.iter().take(limit).cloned().collect())
+        }
+
+        fn remove(&self, _id: &str) -> Result<(), ContractError> {
+            Ok(())
+        }
+
+        fn clear(&self) -> Result<(), ContractError> {
+            Ok(())
+        }
+        // `set_favorite` 走 trait 默认实现：如实拒绝
+    }
+
+    let port: Arc<dyn HistoryPort> = Arc::new(NoFavoriteHistory {
+        items: vec![item("rec-1", "SELECT 1", None, None)],
+    });
+    let (panel, cx) = open(cx, port, None);
+
+    panel.update(cx, |panel, cx| panel.toggle_favorite(0, cx));
+    let error = panel.read_with(cx, |panel, _| panel.error_for_test());
+    assert!(
+        error.as_deref().is_some_and(|text| text.contains("不支持收藏")),
+        "要说明端口不支持，而不是点一下没反应：{error:?}"
+    );
+    assert!(
+        !panel.read_with(cx, |panel, _| panel.items_for_test()[0].is_favorite),
+        "端口拒绝时星标不能自己亮"
+    );
 }

@@ -121,6 +121,7 @@ impl HistoryRow {
             error_message: some(self.error_message),
             rows_affected: self.rows_affected,
             rows_returned: self.rows_returned,
+            is_favorite: self.is_favorite,
         }
     }
 
@@ -547,6 +548,9 @@ impl SqlHistoryStore {
         if filter.failed_only {
             sql.push_str(" AND IFNULL(success, 0) = 0");
         }
+        if filter.favorites_only {
+            sql.push_str(" AND IFNULL(is_favorite, 0) != 0");
+        }
         if let Some(start) = filter.start_time {
             sql.push_str(" AND IFNULL(created_at_ms, 0) >= ?");
             args.push(Box::new(start as i64));
@@ -607,6 +611,27 @@ impl SqlHistoryStore {
         offset: usize,
     ) -> Result<Vec<HistoryRow>, CoreError> {
         self.query_inner(Some(project_id), filter, limit, offset)
+    }
+
+    /// 改一条的收藏态，且**只改本项目的行**（全局库里别改到别的项目的记录）。
+    ///
+    /// 返回"有没有一行被改到"：id 不在本项目视野里时返回 `false`，调用方据此报"记录不在"，
+    /// 而不是假装设置成功。
+    pub fn set_favorite_of_project(
+        &self,
+        project_id: &str,
+        id: &str,
+        on: bool,
+    ) -> Result<bool, CoreError> {
+        let affected = self
+            .conn
+            .execute(
+                "UPDATE sql_history SET is_favorite = ?1
+                  WHERE id = ?2 AND IFNULL(project_id, '') = ?3",
+                params![on as i64, id, project_id],
+            )
+            .map_err(|e| storage_err("favorite_project_history", e))?;
+        Ok(affected > 0)
     }
 
     /// 删一条，且**只删本项目的行**（全局库里别把别的项目的记录删掉）。
@@ -831,6 +856,19 @@ impl ScopedHistory {
             return Ok(true);
         }
         self.global.remove_of_project(&self.project_id, id)
+    }
+
+    /// 改一条的收藏态（项目库先改；全局库只改本项目的行）。
+    ///
+    /// 收藏是**元数据**：不改排序、不改列表成员（除非面板正开着「只看收藏」），
+    /// 所以这是与 `remove` / `clear` 同级的写口，但调用方不必为它重排列表。
+    pub fn set_favorite(&self, id: &str, on: bool) -> Result<bool, CoreError> {
+        if let Some(project) = &self.project
+            && project.set_favorite(id, on)?
+        {
+            return Ok(true);
+        }
+        self.global.set_favorite_of_project(&self.project_id, id, on)
     }
 
     /// 清空本项目视野（项目库全表 + 全局库本项目行；不动别的项目）。
@@ -1092,6 +1130,53 @@ mod tests {
         );
         scoped.clear().expect("clear");
         assert!(scoped.recent(10).expect("recent").is_empty());
+        let _ = std::fs::remove_dir_all(dir_p);
+        let _ = std::fs::remove_dir_all(dir_g);
+    }
+
+    #[test]
+    fn favorites_stay_inside_the_current_project_view() {
+        let (dir_p, project) = store("fav_p", HistoryScope::Project);
+        let (dir_g, global) = store("fav_g", HistoryScope::Global);
+        project.record(&row("proj_row", "P_a", 1000)).expect("p");
+        let mut mine = row("global_mine", "G_a", 2000);
+        mine.project_id = "p1".into();
+        global.record(&mine).expect("g1");
+        let mut other = row("global_other", "G_b", 3000);
+        other.project_id = "p2".into();
+        global.record(&other).expect("g2");
+
+        let scoped = ScopedHistory::open_with("p1", Some(project), global);
+        // 两个库都要能写：项目库行、全局库里本项目的行
+        assert!(scoped.set_favorite("proj_row", true).expect("fav project"));
+        assert!(scoped.set_favorite("global_mine", true).expect("fav global"));
+        // 别的项目的行 / 不存在的 id：不假装成功
+        assert!(!scoped.set_favorite("global_other", true).expect("fav other"));
+        assert!(!scoped.set_favorite("ghost", true).expect("fav ghost"));
+
+        let only = scoped
+            .query(&HistoryFilter::new().favorites_only(), 10, 0)
+            .expect("query favorites");
+        let ids: Vec<&str> = only.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["global_mine", "proj_row"],
+            "只看收藏：本项目视野内的两条，别的项目那条没被改亮"
+        );
+        assert!(
+            only.iter().all(|row| row.is_favorite),
+            "记录要带出收藏态（面板据此画星标）"
+        );
+
+        // 取消收藏后集合变空（收藏态可双向改）
+        assert!(scoped.set_favorite("proj_row", false).expect("unfav project"));
+        assert!(scoped.set_favorite("global_mine", false).expect("unfav global"));
+        assert!(
+            scoped
+                .query(&HistoryFilter::new().favorites_only(), 10, 0)
+                .expect("query again")
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(dir_p);
         let _ = std::fs::remove_dir_all(dir_g);
     }

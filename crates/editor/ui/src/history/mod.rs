@@ -1,4 +1,4 @@
-// 责任: 右 Dock 历史面板的**状态与行为**——筛选条件、分页、勾选、删除、清空、重放、版本轮询。
+// 责任: 右 Dock 历史面板的**状态与行为**——筛选条件、分页、勾选、收藏、删除、清空、重放、版本轮询。
 //
 // 边界（M7 F-8）：
 //   - 数据只经 `editor_model::contract::svc::HistoryPort`（页面形状与文案口径在
@@ -49,6 +49,8 @@ pub struct HistoryPanel {
     filter_db_type: Option<String>,
     /// 驱动实现筛选（`None` = 全部）
     filter_driver_id: Option<String>,
+    /// 只看收藏（服务端口径：收藏行可能不在已载页里，不能在面板端过滤）
+    filter_favorite: bool,
     /// 已加载到第几条（「加载更多」从此处继续）
     offset: usize,
     /// 上一页是否满页（满页 = 还有更多可加载）
@@ -87,6 +89,7 @@ impl HistoryPanel {
             filter_success: None,
             filter_db_type: None,
             filter_driver_id: None,
+            filter_favorite: false,
             offset: 0,
             has_more: false,
             selected: HashSet::new(),
@@ -149,6 +152,15 @@ impl HistoryPanel {
             return;
         }
         self.filter_driver_id = driver_id;
+        self.reset_paging(cx);
+    }
+
+    /// 「只看收藏」开关（变化即回到第一页）
+    pub fn set_favorites_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.filter_favorite == on {
+            return;
+        }
+        self.filter_favorite = on;
         self.reset_paging(cx);
     }
 
@@ -245,6 +257,37 @@ impl HistoryPanel {
         }
     }
 
+    /// 收藏 / 取消收藏一条（事件路径：走端口写；成功后**就地**改这一行）
+    ///
+    /// 就地改而不是 `reload`：收藏不改排序、不改列表成员（除非正开着「只看收藏」），
+    /// 重载会把「加载更多」的翻页进度和勾选集一起清掉。开着「只看收藏」时收藏态变化
+    /// 会改变成员集合，那种情况才回到第一页重读。
+    pub fn toggle_favorite(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((id, on)) = self
+            .items
+            .get(index)
+            .map(|item| (item.id.clone(), !item.is_favorite))
+        else {
+            return;
+        };
+        match self.port.set_favorite(&id, on) {
+            Ok(()) => {
+                self.error = None;
+                if self.filter_favorite {
+                    // 成员集合变了（收藏态就是筛选条件），只能回第一页重读
+                    self.reset_paging(cx);
+                } else if let Some(item) = self.items.get_mut(index) {
+                    item.is_favorite = on;
+                    cx.notify();
+                }
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
     // ===== 分页 =====
 
     /// 「加载更多」：从当前 offset 继续取下一页，满页则还有更多
@@ -285,13 +328,14 @@ impl HistoryPanel {
         cx.notify();
     }
 
-    /// 当前筛选条件（关键词 + 库类型 + 驱动实现 + 成败 → 面板端查询条件）
+    /// 当前筛选条件（关键词 + 库类型 + 驱动实现 + 成败 + 收藏 → 面板端查询条件）
     fn query(&self) -> HistoryQuery {
         HistoryQuery {
             keyword: (!self.keyword.trim().is_empty()).then(|| self.keyword.trim().to_string()),
             db_type: self.filter_db_type.clone(),
             driver_id: self.filter_driver_id.clone(),
             success: self.filter_success,
+            favorites_only: self.filter_favorite,
         }
     }
 
@@ -361,6 +405,11 @@ impl HistoryPanel {
 
     pub(crate) fn driver_filter(&self) -> Option<&str> {
         self.filter_driver_id.as_deref()
+    }
+
+    /// 「只看收藏」开关态（渲染侧据此画 toggled）
+    pub(crate) fn favorites_only(&self) -> bool {
+        self.filter_favorite
     }
 
     pub(crate) fn has_more(&self) -> bool {

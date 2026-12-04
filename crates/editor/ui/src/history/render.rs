@@ -1,4 +1,4 @@
-// 责任: 历史面板的**渲染**——搜索行、筛选行、列表、加载更多、空态。
+// 责任: 历史面板的**渲染**——搜索行、筛选行（含「只看收藏」）、列表（星标 / 删除）、加载更多、空态。
 //
 // 边界：只读 `HistoryPanel` 的访问器，所有点击回跳到 `HistoryPanel` 的方法
 // （副作用全在 mod.rs 的事件路径里，这里不读盘、不改状态）。
@@ -7,6 +7,7 @@
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -20,6 +21,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{HistoryPanel, PANEL_PADDING};
+
+/// 收藏星标（全量图标集在 `gpui_kit::assets`，组件兼容子集里没有 `Star`）
+fn star_icon() -> Icon {
+    Icon::new(gpui_kit::assets::IconName::Star)
+}
 
 /// 历史面板整块：顶栏（搜索 + 筛选）固定，下面是列表或空态
 pub(super) fn panel(
@@ -48,10 +54,11 @@ pub(super) fn panel(
         // 单击/双击闭包独占一份（`on_mouse_down` 是 move 捕获，用了原 entity
         // 会让后面的 `context_menu` 拿不到它——两个闭包各 clone 一份）
         let mouse_entity = entity.clone();
-        let remove_entity = cx.entity();
+        let suffix_entity = cx.entity();
         let item_id = item.id.clone();
         let sql = item.sql.clone();
         let is_selected = this.is_selected(&item.id);
+        let is_favorite = item.is_favorite;
         let meta = item.meta();
         let preview_color = if item.failed() { danger } else { foreground };
         list = list.child(
@@ -59,15 +66,36 @@ pub(super) fn panel(
                 .selected(is_selected)
                 .suffix(move |_window, _cx| {
                     // `suffix` 是 `Fn`（会被反复调用）：每次 clone 一份实体再拿下一次点击
-                    let entity = remove_entity.clone();
-                    let index = index;
-                    Button::new(SharedString::from(format!("history-remove-{index}")))
-                        .ghost()
-                        .small()
-                        .label("删除")
-                        .on_click(move |_, _window, app| {
-                            entity.update(app, |view, cx| view.remove_at(index, cx));
-                        })
+                    let star_entity = suffix_entity.clone();
+                    let remove_entity = suffix_entity.clone();
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(
+                            Button::new(SharedString::from(format!("history-favorite-{index}")))
+                                .ghost()
+                                .small()
+                                .icon(star_icon())
+                                .toggled(is_favorite)
+                                .tooltip(if is_favorite { "取消收藏" } else { "收藏" })
+                                .on_click(move |_, _window, app| {
+                                    star_entity.update(app, |view, cx| {
+                                        view.toggle_favorite(index, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("history-remove-{index}")))
+                                .ghost()
+                                .small()
+                                .label("删除")
+                                .on_click(move |_, _window, app| {
+                                    remove_entity.update(app, |view, cx| {
+                                        view.remove_at(index, cx);
+                                    });
+                                }),
+                        )
                         .into_any_element()
                 })
                 // 单击勾选 / 双击重放：gpui 的 `MouseDownEvent.click_count` 区分两次
@@ -92,6 +120,17 @@ pub(super) fn panel(
                         let entity = entity.clone();
                         move |_, _window, app| {
                             entity.update(app, |view, cx| view.remove_at(index, cx));
+                        }
+                    }))
+                    .item(PopupMenuItem::new(if is_favorite {
+                        "取消收藏"
+                    } else {
+                        "收藏"
+                    })
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_, _window, app| {
+                            entity.update(app, |view, cx| view.toggle_favorite(index, cx));
                         }
                     }))
                 })
@@ -283,6 +322,21 @@ fn filter_row(this: &HistoryPanel, cx: &mut Context<HistoryPanel>) -> Div {
             })
     };
 
+    // 「只看收藏」：收藏行可能不在已载页里，筛选必须交给端口（不是面板端 filter）
+    let favorite_only = {
+        let entity = cx.entity();
+        let on = this.favorites_only();
+        Button::new("history-favorite-filter")
+            .ghost()
+            .small()
+            .icon(star_icon())
+            .toggled(on)
+            .tooltip(if on { "显示全部" } else { "只看收藏" })
+            .on_click(move |_, _window, app| {
+                entity.update(app, |view, cx| view.set_favorites_only(!on, cx));
+            })
+    };
+
     div()
         .h_flex()
         .items_center()
@@ -290,6 +344,7 @@ fn filter_row(this: &HistoryPanel, cx: &mut Context<HistoryPanel>) -> Div {
         .px(rems(PANEL_PADDING))
         .py_0p5()
         .child(success_bar)
+        .child(favorite_only)
         .child(db_button)
         .child(driver_button)
         .when(this.selected_count() > 0, |row| {

@@ -22,6 +22,7 @@ fn item() -> HistoryItem {
         driver_id: None,
         error: None,
         conn_id: Some("conn-1".to_string()),
+        is_favorite: false,
     }
 }
 
@@ -174,5 +175,13 @@ fn query_treats_blank_keywords_as_absent() {
         }
         .is_empty(),
         "只看失败也是有效条件"
+    );
+    assert!(
+        !HistoryQuery {
+            favorites_only: true,
+            ..HistoryQuery::default()
+        }
+        .is_empty(),
+        "只看收藏也是有效条件"
     );
 }

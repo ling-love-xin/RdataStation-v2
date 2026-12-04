@@ -33,6 +33,8 @@ pub struct HistoryFilter {
     pub end_time: Option<u64>,
     /// 搜索关键词（匹配 SQL 内容）
     pub keyword: Option<String>,
+    /// 只看收藏（收藏的记录同时豁免容量裁剪，见 `sql_history_store::trim_to`）
+    pub favorites_only: bool,
 }
 
 impl HistoryFilter {
@@ -85,6 +87,12 @@ impl HistoryFilter {
         self.keyword = Some(keyword);
         self
     }
+
+    /// 只看收藏
+    pub fn favorites_only(mut self) -> Self {
+        self.favorites_only = true;
+        self
+    }
 }
 
 /// SQL 历史记录（用于服务层）
@@ -108,6 +116,8 @@ pub struct SqlHistoryRecord {
     pub error_message: Option<String>,
     pub rows_affected: Option<u64>,
     pub rows_returned: Option<u64>,
+    /// 收藏（`is_favorite` 列；收藏的行不参与容量裁剪，面板据此画星标）
+    pub is_favorite: bool,
 }
 
 /// SQL 历史写入参数

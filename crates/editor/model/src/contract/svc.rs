@@ -223,6 +223,13 @@ pub trait HistoryPort {
 
     /// 清空全部（事件路径）
     fn clear(&self) -> Result<(), ContractError>;
+
+    /// 改一条的收藏态（事件路径）。
+    ///
+    /// 默认拒绝：端口实现没接收藏时，星标点了会得到一条明确失败，不静默留下假星标。
+    fn set_favorite(&self, _id: &str, _on: bool) -> Result<(), ContractError> {
+        Err(ContractError::new("这个历史端口不支持收藏"))
+    }
 }
 
 /// 项目端口（项目根与只读锁）

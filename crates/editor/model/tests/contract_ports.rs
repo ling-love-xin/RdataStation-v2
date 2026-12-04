@@ -165,6 +165,7 @@ impl HistoryPort for Fake {
             driver_id: None,
             error: None,
             conn_id: None,
+            is_favorite: false,
         }])
     }
     fn remove(&self, id: &str) -> Result<(), ContractError> {

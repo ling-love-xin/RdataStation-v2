@@ -258,6 +258,7 @@ fn history_surface_is_frozen() {
         driver_id: None,
         error: None,
         conn_id: None,
+        is_favorite: false,
     };
     assert_eq!(item.meta(), "刚刚 · 12 ms · 返回 1 行 · SQLITE");
     assert!(!item.failed());

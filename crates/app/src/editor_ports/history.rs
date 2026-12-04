@@ -46,6 +46,8 @@ pub type PageFn =
 pub type RemoveFn = Arc<dyn Fn(&str) -> Result<(), ContractError> + 'static>;
 /// 清空全部
 pub type ClearFn = Arc<dyn Fn() -> Result<(), ContractError> + 'static>;
+/// 改收藏态
+pub type FavoriteFn = Arc<dyn Fn(&str, bool) -> Result<(), ContractError> + 'static>;
 
 pub struct WorkbenchHistory {
     recent: RecentFn,
@@ -53,6 +55,7 @@ pub struct WorkbenchHistory {
     page: PageFn,
     remove: RemoveFn,
     clear: ClearFn,
+    favorite: FavoriteFn,
 }
 
 impl WorkbenchHistory {
@@ -95,6 +98,18 @@ impl WorkbenchHistory {
                 }
                 result
             }),
+            favorite: Arc::new(|id, on| {
+                scope()
+                    .and_then(|history| history.set_favorite(id, on))
+                    .map_err(|error| ContractError::new(format!("改收藏失败：{error}")))
+                    .and_then(|updated| {
+                        if updated {
+                            Ok(())
+                        } else {
+                            Err(ContractError::new("这条记录不在当前项目视野里"))
+                        }
+                    })
+            }),
         }
     }
 
@@ -108,6 +123,8 @@ impl WorkbenchHistory {
             page: Arc::new(|_, _, _| Ok(Vec::new())),
             remove: Arc::new(|_| Ok(())),
             clear: Arc::new(|| Ok(())),
+            // 测试替身不假装支持收藏：真调到这条口才失败（面板会显示原因）
+            favorite: Arc::new(|_, _| Err(ContractError::new("测试替身未接收藏"))),
         }
     }
 
@@ -116,6 +133,12 @@ impl WorkbenchHistory {
         self.page = page;
         self.remove = remove;
         self.clear = clear;
+        self
+    }
+
+    /// 再换掉收藏写口（只给需要断言收藏的用例用）
+    pub fn with_favorite_hook(mut self, favorite: FavoriteFn) -> Self {
+        self.favorite = favorite;
         self
     }
 }
@@ -145,6 +168,10 @@ impl HistoryPort for WorkbenchHistory {
     fn clear(&self) -> Result<(), ContractError> {
         (self.clear)()
     }
+
+    fn set_favorite(&self, id: &str, on: bool) -> Result<(), ContractError> {
+        (self.favorite)(id, on)
+    }
 }
 
 /// 一条引擎记录 → 编辑器历史项（纯函数；`now` 从外面给，便于断言相对时间）
@@ -173,6 +200,7 @@ pub fn item_from(record: &SqlHistoryRecord, now: DateTime<Utc>) -> HistoryItem {
         driver_id: record.driver_id.clone(),
         error: record.error_message.clone(),
         conn_id: record.conn_id.clone(),
+        is_favorite: record.is_favorite,
     }
 }
 
@@ -220,6 +248,9 @@ fn page_scoped(
         Some(true) => filter = filter.success_only(),
         Some(false) => filter = filter.failed_only(),
         None => {}
+    }
+    if query.favorites_only {
+        filter = filter.favorites_only();
     }
     scope()
         .and_then(|history| history.query(&filter, limit, offset))
@@ -278,6 +309,7 @@ mod tests {
             error_message: None,
             rows_affected: None,
             rows_returned: Some(1204),
+            is_favorite: false,
         }
     }
 

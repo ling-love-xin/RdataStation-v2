@@ -412,6 +412,7 @@ fn history_record(sql: &str) -> engine::persistence::history_store::SqlHistoryRe
         error_message: None,
         rows_affected: None,
         rows_returned: Some(1),
+        is_favorite: false,
     }
 }
 
@@ -456,6 +457,8 @@ fn history_port_delegates_reads_and_writes_to_the_hooks() {
 fn history_port_hands_the_panel_query_straight_to_the_storage() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let seen_page = Rc::clone(&seen);
+    let favorites = Rc::new(RefCell::new(Vec::new()));
+    let favorites_hook = Rc::clone(&favorites);
     let port = WorkbenchHistory::with_hooks(
         Arc::new(|_| Vec::new()),
         Arc::new(|_| Ok(())),
@@ -475,7 +478,15 @@ fn history_port_hands_the_panel_query_straight_to_the_storage() {
             }
         }),
         Arc::new(|| Err(editor_model::contract::ContractError::new("历史文件不可写"))),
-    );
+    )
+    .with_favorite_hook(Arc::new(move |id, on| {
+        favorites_hook.borrow_mut().push((id.to_string(), on));
+        if id == "rec-1" {
+            Ok(())
+        } else {
+            Err(editor_model::contract::ContractError::new("没有这条记录"))
+        }
+    }));
 
     // 条件原样透传：面板只翻页 / 换筛选，不做二次加工
     let query = editor_model::history::HistoryQuery {
@@ -494,6 +505,14 @@ fn history_port_hands_the_panel_query_straight_to_the_storage() {
     let refused = port.remove("rec-2").expect_err("没有的记录要报错");
     assert!(refused.to_string().contains("没有这条记录"), "{refused}");
     assert!(port.clear().is_err());
+
+    // 收藏写口同样只做转交；失败也必须是 `ContractError`
+    assert!(port.set_favorite("rec-1", true).is_ok());
+    assert!(port.set_favorite("rec-9", false).is_err());
+    assert_eq!(
+        favorites.borrow().as_slice(),
+        &[("rec-1".to_string(), true), ("rec-9".to_string(), false)]
+    );
 }
 // ---- 环境端口 ---------------------------------------------------------------------------------
 

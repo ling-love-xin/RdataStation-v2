@@ -50,6 +50,8 @@ pub struct HistoryQuery {
     pub driver_id: Option<String>,
     /// 成败（`None` = 全部；`Some(true)` = 只看成功；`Some(false)` = 只看失败）
     pub success: Option<bool>,
+    /// 只看收藏（服务端筛选，不是面板端过滤：收藏行可能不在已载页里）
+    pub favorites_only: bool,
 }
 
 impl HistoryQuery {
@@ -59,6 +61,7 @@ impl HistoryQuery {
             && self.db_type.is_none()
             && self.driver_id.is_none()
             && self.success.is_none()
+            && !self.favorites_only
     }
 
     /// 关键词两侧空白去掉；全空白按"没填"处理（不是"搜空白串"）
@@ -103,6 +106,8 @@ pub struct HistoryItem {
     pub error: Option<String>,
     /// 当时绑定的连接（重放时带过去；`None` = 跟随当前连接）
     pub conn_id: Option<String>,
+    /// 收藏（星标态；收藏的行不参与容量裁剪，见存储层 `trim_to`）
+    pub is_favorite: bool,
 }
 
 impl HistoryItem {
