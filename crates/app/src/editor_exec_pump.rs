@@ -188,6 +188,8 @@ impl ExecPump {
         let events = self.service.drain();
         let mut pumped = Pumped::default();
         let mut touched_documents: Vec<DocumentId> = Vec::new();
+        // 有流式进展的文档（`Started` / `Chunk`）：跑着也要重绘——否则卡片正文要等终态才露面
+        let mut streamed_documents: Vec<DocumentId> = Vec::new();
 
         for event in events {
             match event {
@@ -196,6 +198,9 @@ impl ExecPump {
                     pumped.started += 1;
                     if self.cells.borrow_mut().started(&document, &handle) {
                         pumped.cells += 1;
+                        if !streamed_documents.contains(&document) {
+                            streamed_documents.push(document);
+                        }
                     }
                 }
                 ExecEvent::Chunk {
@@ -206,6 +211,9 @@ impl ExecPump {
                     pumped.chunks += 1;
                     if self.cells.borrow_mut().chunk(&document, &handle, &chunk) {
                         pumped.cells += 1;
+                        if !streamed_documents.contains(&document) {
+                            streamed_documents.push(document);
+                        }
                     }
                 }
                 ExecEvent::Finished { envelope } => {
@@ -287,6 +295,13 @@ impl ExecPump {
                         touched_documents.push(document);
                     }
                 }
+            }
+        }
+
+        // 流式进展也要通知：卡片正文边跑边长，不能只在终态刷新一次
+        for document in streamed_documents {
+            if !touched_documents.contains(&document) {
+                touched_documents.push(document);
             }
         }
 

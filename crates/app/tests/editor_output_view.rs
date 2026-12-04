@@ -13,7 +13,8 @@ use editor_model::contract::BoxFuture;
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry::{PYTHON, PYTHON_PROFILE};
 use editor_model::result::{
-    CellValue, Column, Outcome, ResultKind, RichData, RichOutput, Stream, StreamChunk, TableData,
+    CellValue, Column, Envelope, ExecMeta, Outcome, ResultKind, RichData, RichOutput, Stream,
+    StreamChunk, TableData,
 };
 use editor_model::session::{BackendKind, ExecTarget};
 use editor_model::spec::Shape;
@@ -21,6 +22,7 @@ use editor_runtime::exec::{ExecRuntime, Spawner};
 use editor_runtime::testing::FakeBackend;
 use editor_ui::panel::{DocView, EditorPanel, EditorView, SessionView};
 use gpui_kit::{AppContext as _, TestAppContext};
+use rds_app::editor_cell_outputs::CellOutputs;
 use rds_app::editor_exec_pump::ExecPump;
 use rds_app::editor_output_view::EditorOutputHost;
 use rds_app::editor_result_store::EditorResultStore;
@@ -515,4 +517,102 @@ fn filtering_a_column_narrows_the_read_only_grid_locally(cx: &mut TestAppContext
             .is_some()
     });
     assert!(!filter, "清除后不该留着筛选态");
+}
+
+/// 分析模式（`Shape::Cells`）：下半栏换档成**逐格卡片栈**——一格一张卡、按格号排，
+/// 正文走 `render_output` 的同一份口径，失败格单独标色。
+#[gpui_kit::test]
+fn cells_mode_stacks_one_card_per_cell(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let cells = Rc::new(RefCell::new(CellOutputs::new()));
+    {
+        let mut ledger = cells.borrow_mut();
+        // 先跑完第 2 格、再跑第 1 格：卡片顺序必须按格号，不按到账顺序
+        ledger.started(&doc(), "cell-1-1");
+        ledger.chunk(
+            &doc(),
+            "cell-1-1",
+            &StreamChunk::new(Stream::Stdout, "loading\n"),
+        );
+        ledger.finish(
+            &Envelope::new(
+                doc().as_str(),
+                "cell-1-1",
+                Some(9),
+                Outcome::Stream(vec![StreamChunk::new(Stream::Stdout, "loading\ndone\n")]),
+            )
+            .with_meta(ExecMeta::default()),
+        );
+        ledger.finish(
+            &Envelope::new(
+                doc().as_str(),
+                "cell-0-1",
+                Some(3),
+                Outcome::Error("boom".into()),
+            )
+            .with_meta(ExecMeta::default()),
+        );
+    }
+    let cells_in = Rc::clone(&cells);
+    let store_in = Rc::clone(&store);
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| {
+                EditorView::new(
+                    cells_panel(),
+                    &PYTHON_PROFILE,
+                    "# %% [python]\nprint(1)",
+                    window,
+                    cx,
+                )
+            });
+            EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+        });
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+
+    let cards = cx.update(|_window, cx| host.read(cx).cards().to_vec());
+    assert_eq!(cards.len(), 2, "一格一张卡");
+    assert_eq!(cards[0].index, 0, "第 1 格排在前（按格号，不按到账顺序）");
+    assert_eq!(cards[1].index, 1);
+    assert!(cards[0].failed, "错误格要单独标失败：{cards:?}");
+    assert!(
+        cards[0].header.contains("第 1 格") && cards[0].header.contains("失败"),
+        "{}",
+        cards[0].header
+    );
+    assert!(
+        cards[1].header.contains("第 2 格") && cards[1].header.contains("9 ms"),
+        "耗时进卡头：{}",
+        cards[1].header
+    );
+    assert_eq!(
+        cards[1].lines.as_ref().map(|lines| lines.join()),
+        Some("loading\ndone".to_string()),
+        "正文取该格终态（跑时收到的块拼成的流）"
+    );
+    assert!(!cards[0].running && !cards[1].running, "两个格都已收尾");
+
+    // 没跑过任何格：下半栏不挂（与单卡档同一条口径）
+    let fresh = Rc::new(RefCell::new(CellOutputs::new()));
+    let store_two = Rc::new(RefCell::new(EditorResultStore::new()));
+    let (empty_host, cx) = cx.add_window_view(move |window, cx| {
+            let editor =
+                cx.new(|cx| EditorView::new(cells_panel(), &PYTHON_PROFILE, "", window, cx));
+            EditorOutputHost::new(editor, store_two, window, cx).with_cells(fresh)
+        });
+    cx.update(|_window, cx| empty_host.update(cx, |host, cx| host.resync(cx)));
+    assert!(
+        cx.update(|_window, cx| empty_host.read(cx).cards().is_empty()),
+        "没有格卡就不摆卡片栈"
+    );
+}
+
+/// 分析模式面板（`Shape::Cells`）
+fn cells_panel() -> EditorPanel {
+    EditorPanel::new(
+        doc(),
+        SpecView::new(Shape::Cells, PYTHON),
+        DocView::new("分析.py", 1),
+        SessionView::new(BackendKind::Connection, "本地 Python"),
+    )
 }

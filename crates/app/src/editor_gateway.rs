@@ -1459,8 +1459,24 @@ impl AppEditorGateway {
             self.panels.borrow_mut().remove(id);
             if has_output {
                 let store = Rc::clone(&self.store);
-                let host =
-                    cx.new(|host_cx| EditorOutputHost::new(entity, store, window, host_cx));
+                // 分析模式（`Shape::Cells`）：输出宿主切到逐格卡片栈档，格账与回执泵共用一份。
+                // 泵还没装（老装配 / 测试）时如实退回单卡档——不在这里新建一份会与泵脱钩的账。
+                let cells = if spec.is_cells() {
+                    self.entry
+                        .pump
+                        .borrow()
+                        .as_ref()
+                        .map(|pump| pump.borrow().cells().clone())
+                } else {
+                    None
+                };
+                let host = cx.new(|host_cx| {
+                    let host = EditorOutputHost::new(entity, store, window, host_cx);
+                    match cells {
+                        Some(cells) => host.with_cells(cells),
+                        None => host,
+                    }
+                });
                 self.outputs.borrow_mut().insert(id.clone(), host);
             } else {
                 self.outputs.borrow_mut().remove(id);

@@ -19,7 +19,7 @@
 |---|---|---|
 | ① 没有任何 `BackendKind::Kernel` 后端 | `app/src/editor_ports/exec.rs:69-72` 只注册了 Connection / Process | 新写一个后端（翻译层已存在，见 §1.5）**已落（刀 D-1）** |
 | ② 单元文档被硬拒，且没有"按格提交"的口 | `app/src/editor_adapter.rs:551-564`、`606-610` | 加一条提交路径，闸序复用 **已落（刀 D-2）**；`run.execute-all` 仍拒（等刀 19 排程器） |
-| ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位 |
+| ③ 输出按文档一档，不按格 | `app/src/editor_result_store.rs:157-166`（`outputs[document]` 单槽） | 加一个按格键的存储 + 呈现位：**存储已落（刀 D-3a）、卡片栈已落（刀 D-3b）**；`In[n]` / 折叠 / 跳格 / 陈旧徽标仍缺 |
 
 顺带被这三处解锁、但不在本方案范围内的：`KernelPort::restart` 的"本版不提供重启"（`app/src/editor_ports/kernel.rs:74-78`）、`Presentation::Inline` 的首个消费点、`.rdsnote` 的可执行化。
 
@@ -365,6 +365,13 @@ pub struct CellOutputs { map: HashMap<(DocumentId, String), CellOutput> }
 - A1：`EditorOutputHost` 内部由 `OutputSnapshot` 换成 `Vec<CellCard>`，按 `store.latest()` 决定"表格单卡 / 多格卡片栈"。
 - A2：新建 `CellOutputHost`，`ExecPump` 增加 `HostRef::Cells`，Cells 形态文档注册它。
    推荐 **A2**：`EditorOutputHost` 已经背着表格网格、排序、过滤（`sort_by_column` / `filter_column`），把多格栈塞进去会让它两个职责打架；而 `HostRef` 是三档枚举，加一档与 `register_plain` 同一形态。
+
+**实际落地（刀 D-3b，2026-12-05）：A1′——同一宿主加「逐格档」，A2 未采用**
+
+- 新增 `EditorOutputHost::with_cells(Rc<RefCell<CellOutputs>>)`：装配期由网关按 `spec.is_cells()` 决定是否带账；带账时 `resync` 只投影 `Vec<CellCard>`（不读文档单槽），`render` 的下半栏画卡片栈，不带账时原单卡 / 网格行为一字不变。
+- 否决 A2 的理由（第一铁律「不许开第二条实现」）：新宿主要把 `EditorOutputHost` 那一整套 Dock 两层 trait（标签名 / 焦点 / 内距 / 缩放 / 关闭 / `panel_name`）再抄一遍，还要给网关加第三张宿主登记表（`panels` / `outputs` / 新表），而"一份文档只挂一个宿主"这条不变式要靠三张表互相摘干净才维持得住。A1′ 只多一条分支，不变式原样成立。
+- 流式重绘：`ExecPump::pump` 收 `Started` / `Chunk` 时把文档记进 `streamed_documents`，与终态文档合并后一起 `resync` 宿主——卡片正文边跑边长，不必等终态。
+- 本刀**没做**（留给后续）：卡头折叠、点卡头跳格（`EditorView::goto_cell`）、`In[n]`（`ExecMeta` 无 `execution_count`）、指纹盖戳与陈旧徽标（`stamp` / `mark_stale` 已有存储侧能力，宿主侧尚未接"重扫后比对"）。
 
 ### 4.5 全部运行：把 `NotebookRunner` 接上电
 

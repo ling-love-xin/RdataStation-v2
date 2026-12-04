@@ -1,5 +1,6 @@
 // 责任: 非 SQL 文档的执行输出宿主（M6a-3-4a 基础档）——把编辑器与「这次跑出了什么」上下分栏挂在一起：
 //       表格 / 失败（已进结果槽）走只读网格或错误卡；流 / 富输出 / 提示 / 取消走一张文本卡。
+//       分析模式（`Shape::Cells`）同一宿主走「逐格卡片栈」档（刀 D-3b）：一格一张卡，按格号排。
 //
 // 边界（矩阵 §0 三档口径 + 用户 2026-11-29 指令）：
 //   - **只有 SQL 单篇走完整档**（`EditorResultHost`：标签条 / 工具栏 / 重查 / 分析 / 导出）；
@@ -12,13 +13,21 @@
 //   - 输出**不常驻占位**：没跑过 / 没内容时下半栏不挂，编辑器独占整块（与 SQL 结果区同口径）；
 //   - 卡片正文的展示口径统一取 `editor_ui::notebook::render_output`（流保留最后 N 行、
 //     富输出只给 MIME + 占位、错误带 `[错误]` 前缀）——展示模型只有一份，不在这里重写；
+//     **逐格卡片栈也用同一份**（每格正文 = `render_output(该格 Outcome)`，跑着的格用已到的流）；
+//   - 逐格档的真相在 `CellOutputs`（泵写），本视图只做投影：`resync` 读一次拍成 `CellCard` 列表，
+//     `render` 只摆快照——与单卡档同一条纪律；
 //   - Dock 的两层 trait 全部委托给上半的 `EditorView`（标签名 / 脏点 / 焦点 / 内距只有一个真相），
 //     与 `EditorResultHost` 同构。
+//
+// 为什么做成"同一宿主的第二档"而不是新宿主（文档 §4.4 的 A1 vs A2）：
+//   第一铁律「不许开第二条实现」——新宿主要把下面这一整套 Dock 两层 trait（标签名 / 焦点 /
+//   内距 / 缩放 / 关闭）再抄一遍，还要给网关加第三张宿主登记表（`panels` / `outputs` / 新表），
+//   而"一份文档只挂一个宿主"这条不变式要靠三张表互相摘干净才能维持。第二档只多一条分支。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use editor_model::result::{Outcome, ResultKind};
+use editor_model::result::{Outcome, ResultKind, Stream, StreamChunk};
 use editor_ui::notebook::{render_output, OutputLines};
 use editor_ui::panel::EditorView;
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
@@ -32,6 +41,7 @@ use gpui_kit::*;
 use result_panel::grid::{new_table_state, ResultGridDelegate};
 use result_panel::ui::{RESULT_MAX_HEIGHT, RESULT_MIN_HEIGHT, RESULT_PANE_HEIGHT};
 
+use crate::editor_cell_outputs::{CellOutput, CellOutputs, CellState};
 use crate::editor_result_store::{EditorResultStore, Latest};
 
 /// 默认输出区高度（rem，沿用结果区口径：整数 × `font_size`）
@@ -67,6 +77,75 @@ impl OutputSnapshot {
     }
 }
 
+/// 逐格卡片栈里的一张卡（`render` 只摆这份投影）
+///
+/// 与 `CellOutput` 的分工：`CellOutput` 是存储（含信封 / 指纹，给重扫与陈旧判定用），
+/// `CellCard` 是**这一帧要画的字**（标题行 + 正文行 + 三个徽标位）。渲染期不读存储。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellCard {
+    pub index: usize,
+    /// 标题行（`第 3 格 · 完成 · 120 ms`）
+    pub header: String,
+    /// 正文（跑着的格 = 已到的流；跑完 = `render_output(Outcome)`）
+    pub lines: Option<OutputLines>,
+    pub failed: bool,
+    pub running: bool,
+    /// 格内容在跑完之后变过
+    pub stale: bool,
+}
+
+impl CellCard {
+    /// 由一条格存储投影出一张卡
+    fn of(cell: &CellOutput) -> Self {
+        let mut header = format!("第 {} 格", cell.index + 1);
+        let (failed, running, stale) = match &cell.state {
+            CellState::Running => {
+                header.push_str(" · 执行中");
+                (false, true, false)
+            }
+            CellState::Done { elapsed_ms, .. } => {
+                header.push_str(" · 完成");
+                if let Some(ms) = elapsed_ms {
+                    header.push_str(&format!(" · {ms} ms"));
+                }
+                (false, false, false)
+            }
+            CellState::Failed(_) => {
+                header.push_str(" · 失败");
+                (true, false, false)
+            }
+            CellState::Cancelled => {
+                header.push_str(" · 已取消");
+                (false, false, false)
+            }
+            CellState::Stale => {
+                header.push_str(" · 内容已变（输出为旧结果）");
+                (false, false, true)
+            }
+        };
+        // 跑着：正文是已到的流（stderr 与 stdout 在账里已拼成一段，按普通文本摆）
+        // 跑完：正文取终态信封的展示口径（表格截前 N 行 / 富输出只给 MIME + 占位）
+        let lines = if running {
+            (!cell.stream.is_empty()).then(|| {
+                render_output(&Outcome::Stream(vec![StreamChunk::new(
+                    Stream::Stdout,
+                    cell.stream.clone(),
+                )]))
+            })
+        } else {
+            cell.outcome.as_ref().map(render_output)
+        };
+        Self {
+            index: cell.index,
+            header,
+            lines,
+            failed,
+            running,
+            stale,
+        }
+    }
+}
+
 /// 非 SQL 文档的上下组合（编辑器 + 输出区）
 pub struct EditorOutputHost {
     pub(crate) editor: Entity<EditorView>,
@@ -78,6 +157,12 @@ pub struct EditorOutputHost {
     pub(crate) height: Rc<Cell<f32>>,
     /// 事件路径算好的展示快照
     pub(crate) snapshot: OutputSnapshot,
+    /// 逐格档：`Some` = 这份文档是分析模式（`Shape::Cells`），下半栏画卡片栈而不是单卡
+    ///
+    /// 真相在 `CellOutputs`（泵写）；本宿主只读投影。`None` = 单卡 / 网格档（原行为不变）。
+    pub(crate) cells: Option<Rc<RefCell<CellOutputs>>>,
+    /// 逐格档的投影（`resync` 拍一次；`render` 只摆）
+    pub(crate) cards: Vec<CellCard>,
 }
 
 impl EditorOutputHost {
@@ -124,7 +209,36 @@ impl EditorOutputHost {
             grid,
             height: Rc::new(Cell::new(DEFAULT_OUTPUT_HEIGHT_REM)),
             snapshot: OutputSnapshot::default(),
+            cells: None,
+            cards: Vec::new(),
         }
+    }
+
+    /// 切到**逐格卡片栈**档（分析模式文档；`CellOutputs` 与回执泵共用一份）
+    ///
+    /// 为什么是装配期一次定档而不是每次渲染问形态：形态是文档属性（`Shape::Cells`），
+    /// 换形态等于换文档规格（重开），宿主不必在渲染期再判一次。
+    pub fn with_cells(mut self, cells: Rc<RefCell<CellOutputs>>) -> Self {
+        self.cells = Some(cells);
+        self
+    }
+
+    /// 逐格档的当前投影（测试读口）
+    pub fn cards(&self) -> &[CellCard] {
+        &self.cards
+    }
+
+    /// 是不是逐格档
+    pub fn is_cells(&self) -> bool {
+        self.cells.is_some()
+    }
+
+    /// 有没有东西可显示（决定下半栏挂不挂；逐格档看卡片栈空不空）
+    fn has_content(&self) -> bool {
+        if self.cells.is_some() {
+            return !self.cards.is_empty();
+        }
+        self.snapshot.has_content()
     }
 
     /// 事件路径的同步入口：重算快照（回执落进存储之后由泵调）。
@@ -136,6 +250,18 @@ impl EditorOutputHost {
     /// 无 `Window` 版同步（泵的通知路径 / 测试驱动用）。
     pub fn resync(&mut self, cx: &mut Context<Self>) {
         let document = self.editor.read(cx).document_id().clone();
+        // 逐格档：真相在格账里，投影成卡片就收工（不看文档单槽——那里只留"最近一条"，多格会被压成一张）
+        if let Some(cells) = self.cells.as_ref() {
+            let cards: Vec<CellCard> = cells
+                .borrow()
+                .cells(&document)
+                .into_iter()
+                .map(CellCard::of)
+                .collect();
+            self.cards = cards;
+            cx.notify();
+            return;
+        }
         let (latest, grid_payload, error_text, captured) = {
             let guard = self.store.borrow();
             let latest = guard.latest(&document);
@@ -269,6 +395,81 @@ impl EditorOutputHost {
             state.delegate_mut().clear(hint);
             state.refresh(cx);
         });
+    }
+
+    /// 逐格卡片栈：一格一张卡（标题行 + 正文），整栈可滚
+    ///
+    /// 卡头只摆事实（格号 / 状态 / 耗时 / 陈旧），不做折叠与跳格按钮——那是下一刀
+    /// （点卡片头跳格要 `EditorView::goto_cell`，折叠要记每卡的展开位，两者都不该混进本视图的投影）。
+    fn card_stack(&self, cx: &App) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let border = colors.border;
+        let muted = colors.muted_foreground;
+        let danger = colors.danger;
+        let mono = cx.theme().mono_font_family.clone();
+        let mono_size = cx.theme().mono_font_size;
+
+        let cards: Vec<AnyElement> = self
+            .cards
+            .iter()
+            .map(|card| {
+                let tone = if card.failed { danger } else { colors.foreground };
+                let header_tone = if card.failed {
+                    danger
+                } else if card.running {
+                    colors.foreground
+                } else {
+                    muted
+                };
+                let body = match &card.lines {
+                    Some(lines) if !lines.is_empty() => div()
+                        .v_flex()
+                        .children(lines.lines().iter().map(|line| div().child(line.clone())))
+                        .into_any_element(),
+                    Some(_) => div().child("（无输出）").into_any_element(),
+                    None => div().child("（等待输出…）").into_any_element(),
+                };
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .debug_selector(|| format!("cell-card-{}", card.index))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(header_tone)
+                            .child(card.header.clone())
+                            .children(card.stale.then(|| {
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child("· 旧结果")
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_size(mono_size)
+                            .text_color(tone)
+                            .child(body),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .size_full()
+            .min_h_0()
+            .debug_selector(|| "editor-cell-cards".to_string())
+            .overflow_y_scrollbar()
+            .child(div().v_flex().gap_2().p_2().children(cards))
     }
 
     /// 卡片正文：状态行 + 等宽文本（逐行一棵 div，避开换行语义的差异）
@@ -407,10 +608,16 @@ impl Render for EditorOutputHost {
             .debug_selector(|| "editor-output-code-area".to_string())
             .child(editor);
 
-        let split = if self.snapshot.has_content() {
+        let split = if self.has_content() {
             let height = Rc::clone(&self.height);
             let output_height = font_size * height.get();
-            let lower = if self.snapshot.has_table {
+            let lower = if self.is_cells() {
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .child(self.card_stack(cx))
+                    .into_any_element()
+            } else if self.snapshot.has_table {
                 div()
                     .size_full()
                     .min_h_0()
