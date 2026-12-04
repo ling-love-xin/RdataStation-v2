@@ -347,7 +347,7 @@ UPDATE fruit SET price = 1.8 WHERE id = 2;
 
 | 刀 | 内容 | 主要文件 | 验收 |
 |---|---|---|---|
-| **K1** | 会话对象落地（无行为变化）：`transactions` → `sessions`，tab 引用会话；关 tab 时若有事务弹确认 | `connection_manager.rs`、`editor_ports/*` | 两 tab 同连接共享事务；关 tab 弹确认；现有 568 项面板测试不回归 |
+| **K1** ✅ | 会话对象落地：`engine/session.rs` 注册表（连接按 id 唯一、记引用者），`ConnectionManager` 持有并提供 `acquire_session` / `release_session` / `session_owners` / `forget_session`；tab 打开即 `acquire`、关闭即 `release`；关 tab 前若"是最后一个使用者 + 连接上欠着未提交事务"弹三态（提交 / 回滚 / 取消）。`engine::session::blocking` 是 GPUI 主线程到 tokio 的同步桥（不改别人的 `EditorGateway`）。**验证**：engine lib 427、workbench 38 套件（主套件 317）全绿 | `engine/src/session.rs`、`connection_manager.rs`、`workbench/src/view/lifecycle.rs` | 事务语义不由会话承担（两 tab 同连接共享事务）；弹确认判据只看"最后使用者 + 有事务" |
 | **K2** ✅ | 拔游标：删 `cursor_session` 优先 + `fetch_via_cursor` + PG 实现；能力表 `server_cursor=false` | `fetch_exec.rs:383`、`postgres_native.rs`、`fetch.rs:162` | PG 首屏 `scanned≈500`，耗时与 200 行档同量级 |
 | **K3** ✅ | 窗口 SQL：顶层 ORDER BY 提到**外层**（与 LIMIT 同一句），不留在会被优化的内层；**原句自带顶层 LIMIT 时拒绝套窗口**（整取 + 客户端切行）；外提后列名不解析（`ORDER BY` 引用非输出列）→ 回落客户端跳行。拼装下沉到 `rds_sql::rewrite_as_window` | `sql_service.rs` `window_segment`、`rds-sql/src/filter.rs` | 单测：内层 `SELECT` 里没有 ORDER BY；用户 `LIMIT 10` 不被窗口放大 |
 | **K4** ✅ | 事务内取数走窗口 SQL：`tx.query(window_sql(...))`，`after_row` 作 OFFSET，自造 `Applied` 让界面知道还能不能翻；行锁语句不套窗口 | `sql_service.rs` 事务分支 | 事务内首屏 500 行、可续页、顺序正确 |

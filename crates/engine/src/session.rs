@@ -15,7 +15,44 @@
 // 测试：本文件的单测全是同步纯逻辑，不碰驱动、不建 runtime。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::time::Instant;
+
+/// 同步桥：给**非 tokio 上下文**（GPUI 主线程）调用引擎 async 口用。
+///
+/// 为什么需要它：`release_session` / `has_transaction` 要读 `transactions` 的异步锁，
+/// 而"关 tab 前有没有欠事务"的判定发生在 GPUI 主线程（同步），那里借不到 tokio。
+///
+/// 为什么不在调用方各自建 runtime、也不往接缝加方法：`EditorGateway` 此刻正被别人改
+/// （同工作树常驻修改），改接缝会撞车；而会话与事务本来就是引擎事实，由引擎给一个窄口更稳。
+///
+/// **不能在 tokio 上下文里直接 block_on**（会 panic：cannot start a runtime from within
+/// a runtime）。检测到已在 runtime 内时，把 future 挪到独立线程上跑。
+pub fn blocking<F, T>(future: F) -> Result<T, String>
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    fn run<F: Future>(future: F) -> Result<F::Output, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("同步桥建不起 runtime：{error}"))?;
+        Ok(runtime.block_on(future))
+    }
+
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let handle = std::thread::Builder::new()
+            .name("rds-engine-bridge".to_string())
+            .spawn(move || run(future))
+            .map_err(|error| format!("同步桥起不了线程：{error}"))?;
+        handle
+            .join()
+            .map_err(|_| "同步桥线程 panic".to_string())?
+    } else {
+        run(future)
+    }
+}
 
 /// 一条连接上的会话（谁在用 + 从什么时候开始）
 #[derive(Debug, Clone)]

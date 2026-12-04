@@ -443,6 +443,14 @@ impl WorkbenchView {
         if self.editor_hosts.iter().any(|mounted| mounted == &document) {
             return; // 已在册：订阅早已建好，`mount` 也已经把它切到前台
         }
+        // 会话登记（K1c）：文档挂上即"这条连接多了一个使用者"。
+        // 幂等——同一份文档重复打开不会把引用数虚增。
+        if let Some(face) = gateway.documents().into_iter().find(|face| face.key == document)
+            && let Some(conn) = face.connection.as_deref()
+        {
+            engine::connection_manager::get_connection_manager()
+                .acquire_session(conn, document.as_str());
+        }
         self.editor_hosts.push(document.clone());
 
         // 状态变化 → 宿主重绘 → 全局状态栏活动文档上下文段刷新
@@ -592,6 +600,16 @@ impl WorkbenchView {
         let Some(face) = gateway.documents().into_iter().find(|face| face.key == key) else {
             return;
         };
+        // 事务闸门（K1c）：这是该连接最后一个使用者、且连接上还欠着未提交事务时，
+        // 先让用户裁决（提交 / 回滚 / 取消）。不留这一步的话，tab 关了事务还在引擎里挂着，
+        // 新开的 tab 连同一个库会一头扎进那个未提交事务——看到的是别人没提交的数据。
+        if let Some(conn) = face.connection.clone()
+            && self.is_last_owner_with_transaction(&conn, &key)
+        {
+            let weak = cx.entity().downgrade();
+            open_tx_confirm(face.title.clone(), key, conn, weak, window, cx);
+            return;
+        }
         // 干净：直接摘；脏：三态确认（取消什么都不做——小改动常来自误触关闭）
         if !face.dirty {
             self.discard_document(&key, window, cx);
@@ -613,11 +631,93 @@ impl WorkbenchView {
         let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
+        // 关掉前把会话引用放掉（K1c）：事务闸门已经在 `close_editor_document` 过了，
+        // 走到这里的都是"事务已了结或本来就没有"的文档。查不到连接就跳过（无连接的文档不占会话）。
+        if let Some(conn) = gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.key == *key)
+            .and_then(|face| face.connection)
+        {
+            let doc = key.as_str().to_string();
+            let doc_for_task = doc.clone();
+            if let Err(reason) = engine::session::blocking({
+                let manager = engine::connection_manager::get_connection_manager().clone();
+                async move { manager.release_session(&conn, &doc_for_task).await }
+            }) {
+                tracing::warn!("释放会话失败（文档 {doc}）：{reason}");
+            }
+        }
         if let Err(reason) = gateway.discard(key, window, cx) {
             self.shared
                 .say_error(format!("关闭文档失败：{reason}"), cx);
         }
         self.editor_hosts.retain(|mounted| mounted != key);
+    }
+
+    /// 关这份文档会不会把一条还开着事务的连接孤零零留下（K1c）。
+    ///
+    /// 判定要看两件事：① 我是这条连接**最后一个**使用者（还有别的 tab 在用就轮不到我问）；
+    /// ② 连接上确实有活动事务。会话与事务都在引擎里，这里只做一次同步桥查询。
+    ///
+    /// 查询失败一律当"没有事务"：锁不准可以接受，把人卡在关不掉的窗口里不可接受。
+    fn is_last_owner_with_transaction(
+        &self,
+        conn: &str,
+        key: &crate::editor_seam::DocKey,
+    ) -> bool {
+        let manager = engine::connection_manager::get_connection_manager().clone();
+        let owners = manager.session_owners(conn);
+        let last = owners.len() == 1 && owners[0] == key.as_str();
+        if !last {
+            return false;
+        }
+        engine::session::blocking({
+            let manager = manager.clone();
+            let conn = conn.to_string();
+            async move { manager.has_transaction(&conn).await }
+        })
+        .unwrap_or(false)
+    }
+
+    /// 用户在事务闸门里选了「提交」或「回滚」：了结事务、放掉会话引用，再继续关闭。
+    ///
+    /// 事务了结后仍回到 [`Self::close_editor_document`]——脏文档还要走保存三态，
+    /// 这里不替用户决定"内容要不要保存"。
+    fn settle_close_transaction(
+        &mut self,
+        key: &crate::editor_seam::DocKey,
+        conn: &str,
+        commit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let conn_id = conn.to_string();
+        let settled = engine::session::blocking({
+            let manager = engine::connection_manager::get_connection_manager().clone();
+            let conn = conn_id.clone();
+            async move {
+                let outcome = if commit {
+                    manager.commit_transaction(&conn).await.map(|_| ())
+                } else {
+                    manager.rollback_transaction(&conn).await.map(|_| ())
+                };
+                // 用户已经裁决过这条连接的事务归属：引用一并放掉，
+                // 否则会留一条"没人用却欠着会话"的记录，下次关 tab 又要多问一次。
+                manager.forget_session(&conn);
+                outcome
+            }
+        });
+        match settled {
+            Ok(Ok(())) => self.close_editor_document(key.clone(), window, cx),
+            Ok(Err(error)) => self.shared.say_error(
+                format!("{}失败：{error}", if commit { "提交" } else { "回滚" }),
+                cx,
+            ),
+            Err(bridge) => self
+                .shared
+                .say_error(format!("事务处理通道不可用：{bridge}"), cx),
+        }
     }
 
     /// 「保存」分支：先写盘（未命名先另存为），成功才关。
@@ -1070,6 +1170,75 @@ fn open_close_confirm(
                     .child(summary.clone()),
             ))
             .footer(DialogFooter::new().child(cancel).child(discard).child(save))
+    });
+}
+
+/// 关前事务裁决（提交 / 回滚 / 取消）——宿主级对话框（K1c）。
+///
+/// 只在"该文档是连接最后一个使用者 + 连接上有未提交事务"时出现。三种选择的落点：
+/// 提交 / 回滚 → [`WorkbenchView::settle_close_transaction`] 了结事务后继续关闭；
+/// 取消 → 什么都不做（用户可能只是关错了一个 tab）。
+fn open_tx_confirm(
+    title: String,
+    key: crate::editor_seam::DocKey,
+    conn: String,
+    weak: gpui_kit::WeakEntity<WorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+    use gpui_kit::component::dialog::DialogFooter;
+    use gpui_kit::component::WindowExt as _;
+
+    let summary = format!("「{title}」所在的连接上还有未提交的事务，关闭后它会被留给下一个使用这条连接的编辑器。");
+
+    window.open_dialog(cx, move |dialog, _window, _cx| {
+        let cancel = Button::new("close-tx-cancel")
+            .label("取消")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+
+        let rollback = Button::new("close-tx-rollback")
+            .label("回滚")
+            .on_click({
+                let key = key.clone();
+                let conn = conn.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let (key, conn) = (key.clone(), conn.clone());
+                        view.update(cx, |this, cx| {
+                            this.settle_close_transaction(&key, &conn, false, window, cx)
+                        });
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        let commit = Button::new("close-tx-commit")
+            .label("提交")
+            .with_variant(ButtonVariant::Primary)
+            .on_click({
+                let key = key.clone();
+                let conn = conn.clone();
+                let weak = weak.clone();
+                move |_, window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let (key, conn) = (key.clone(), conn.clone());
+                        view.update(cx, |this, cx| {
+                            this.settle_close_transaction(&key, &conn, true, window, cx)
+                        });
+                    }
+                    window.close_dialog(cx);
+                }
+            });
+
+        dialog
+            .title("未提交的事务")
+            .w(px(ui::DIALOG_CLOSE_DOC_WIDTH * ui::BASE_FONT_SIZE))
+            .child(crate::components::dialog_helpers::standard_dialog_body(
+                div().v_flex().w_full().gap_2().child(summary.clone()),
+            ))
+            .footer(DialogFooter::new().child(cancel).child(rollback).child(commit))
     });
 }
 
