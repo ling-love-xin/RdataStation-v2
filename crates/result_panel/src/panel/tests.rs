@@ -7928,3 +7928,62 @@ fn column_stats_entry_pins_the_page_to_the_named_column(cx: &mut gpui_kit::TestA
         assert_eq!(p.inspect_column(grid.delegate()), Some(0));
     });
 }
+
+/// 【P2 错误时停止】自动刷新开着 + 「错误时停止」勾着时，一次失败投影（带错误卡片）
+/// 就把表停掉：勾选态清零、代际推进（旧任务下一轮即退）、并留一句提示。
+/// 反例：勾选关掉时表照跑——不能只要错误就停，否则勾选项形同虚设。
+#[gpui_kit::test]
+fn auto_refresh_stops_after_a_failed_projection(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (panel, cx) = panel_harness(cx);
+    let queue = panel.read_with(cx, |p, _| p.queue.clone());
+
+    // 失败投影：只有错误卡片，没有网格（与宿主失败回执同形）
+    let failed = || {
+        let mut input = super::ResultSyncInput::default();
+        input.empty = "查询失败".to_string();
+        input.error_card = Some(crate::error_card::ErrorCard {
+            message: "连接被拒绝".to_string(),
+            location: None,
+        });
+        input
+    };
+
+    // 出厂「错误时停止」是勾着的（`RefreshSettings.java:27`），这里只开表
+    cx.update(|_, app| {
+        panel.update(app, |p, cx| {
+            p.set_auto_refresh(true, 1, cx);
+            p.sync(cx, failed());
+        })
+    });
+    assert!(
+        !panel.read_with(cx, |p, _| p.auto_refresh_enabled),
+        "失败一次就停表，菜单勾选态跟着消失"
+    );
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.notice.clone()),
+        Some("自动刷新已停止：上一次刷新失败（刷新钮菜单里可重新开启）".to_string()),
+        "停表要留一句可行动的话，不能静默关掉"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(queue.drain().is_empty(), "停表后不再按周期入队");
+
+    // 反例：不勾「错误时停止」→ 失败也照跑
+    cx.update(|_, app| {
+        panel.update(app, |p, cx| {
+            p.set_auto_refresh_stop_on_error(false, cx);
+            p.set_auto_refresh(true, 1, cx);
+            p.sync(cx, failed());
+        })
+    });
+    assert!(
+        panel.read_with(cx, |p, _| p.auto_refresh_enabled),
+        "没勾「错误时停止」就继续按周期刷新"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(queue.drain().len(), 1, "仍按 1 秒间隔入队");
+}

@@ -951,6 +951,9 @@ impl ResultPanel {
         self.notice = input.notice;
         self.toolbar = input.toolbar;
         self.status = input.status;
+        // 【自动刷新 · 错误时停止】这次投影是不是失败回执（错误卡片只有失败时才有；
+        // 判定要赶在 `input.error_card` 被移进 `self` 之前取）
+        let refresh_failed = input.error_card.is_some();
         self.error_card = input.error_card;
         self.script_card = input.script_card;
         self.result_sql = input.sql;
@@ -1086,6 +1089,22 @@ impl ResultPanel {
                 list.delegate_mut()
                     .set_selected_columns(mirrored_selection);
             });
+        }
+
+        // 【自动刷新 · 错误时停止】结果是失败回执、表在跑、勾选也开着 → 停表。
+        //
+        // 口径说明：面板拿不到「这次同步是自动刷新触发还是用户手动跑的」，所以只要**投影带
+        // 错误**就停。这比「已经错了还按周期空转」更贴近勾选项的字面语义，也让用户立刻看到
+        // 菜单里的勾选消失；手动跑错一条 SQL 顺带停表是可接受的代价（再点一下即可重开）。
+        // 停表要把代际推一下（与 `reschedule_auto_refresh` 同口径），否则旧任务下一次醒来
+        // 虽因 `auto_refresh_enabled == false` 退出，但当前这一轮已经在跑。
+        if refresh_failed && self.auto_refresh_enabled && self.auto_refresh_stop_on_error {
+            self.auto_refresh_enabled = false;
+            self.auto_refresh_epoch = self.auto_refresh_epoch.wrapping_add(1);
+            self.set_notice(
+                Some("自动刷新已停止：上一次刷新失败（刷新钮菜单里可重新开启）".to_string()),
+                cx,
+            );
         }
     }
 }

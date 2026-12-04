@@ -11118,6 +11118,47 @@ crates/result_panel` 输出为空，说明不是迁移丢失、是从未接过�
 
 `insight_column` 与 `persist_result_set` 的接线（见 9.75.3）；菜单项文案 / 顺序 / 图标不变。
 
+### 9.76 自动刷新「错误时停止」：勾选项到停表动作（2026-12-05）
+
+#### 9.76.1 缺口事实
+
+勾选项、`SetAutoRefreshStopOnError` 端口、`set_auto_refresh_stop_on_error` 写态、对话框回填
+全都在，**唯一缺的是读它的人**：`reschedule_auto_refresh` 的定时循环（`events.rs:1503`）每次
+tick 只判断「代际 + 是否开启」，不看上一轮成没成。结果是勾了「错误时停止」也照跑——
+盘点里的「自述未实现」指的就是这一处。
+
+#### 9.76.2 落点
+
+`ResultPanel::sync`（`lifecycle.rs:940`）是结果投影的唯一入口，失败回执的唯一可见标志是
+`ResultSyncInput::error_card`（只有失败时才有）。在 `sync` 末尾加一段：
+
+```
+若 本次投影带错误 && 表在跑 && 勾选开着：
+    置 auto_refresh_enabled = false
+    auto_refresh_epoch += 1        // 与 reschedule 同口径，旧任务下一轮即退
+    set_notice("自动刷新已停止：上一次刷新失败（刷新钮菜单里可重新开启）")
+```
+
+代际必须推：只把 `enabled` 置 false 也能让旧任务下一轮退出，但当前这一轮已经在跑
+（tick 在 `queue.request` 之前没有二次检查），推代际是唯一能让它立刻停的手段。
+
+#### 9.76.3 口径差异（有意）
+
+面板拿不到「这次同步是自动刷新触发还是用户手动跑错的 SQL」——`Refresh` 请求不带来源标记，
+回执也不回传。所以只要**投影带错误**就停表：手动跑错一条 SQL 也会顺带停表。取这个口径的
+理由：勾选项的字面语义是「发生错误时停止自动刷新」，用户看到错误卡片时表还在空转更糟；
+代价是重新点一下菜单，比「已经错了还每 N 秒刷一次库」小。
+
+要精确到「只有自动刷新的失败才停」，得在 `ResultRequest::Refresh` 上加来源位、并让宿主在
+回执里带回来——那是执行链的接口改动，不在本条范围。
+
+#### 9.76.4 验证
+
+- `panel/tests.rs::auto_refresh_stops_after_a_failed_projection`：开表 → 投影一份带
+  `error_card` 的 `ResultSyncInput` → 断言 `auto_refresh_enabled == false`、notice 落文案、
+  推进 3 秒不再入队；反例：`set_auto_refresh_stop_on_error(false)` 后同样失败仍按 1 秒入队。
+- `cargo test -p rds-result-panel --lib -j 1 auto_refresh`：10 项全通过。
+
 ## 20. 有意差异汇总
 
 全部「有意为之、勿当 bug 修」的偏离集中在这里，按功能域分组；每条回指原小节，细节看原文。
