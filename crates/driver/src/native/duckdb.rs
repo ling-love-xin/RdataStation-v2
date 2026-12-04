@@ -313,6 +313,14 @@ impl DuckDbDatabase {
         }
     }
 
+    /// 交出原生连接句柄（`EXPLAIN (FORMAT JSON)` / 剖析开关这类引擎私有语法用）
+    ///
+    /// 只给计划解析用：`rds-engine` 拿它锁住跑一条 `EXPLAIN`，不经过取数通道。
+    /// 事务门闩不在这里抢——`EXPLAIN` 是只读规划，不落数据。
+    pub fn connection(&self) -> Arc<Mutex<Connection>> {
+        Arc::clone(&self.conn)
+    }
+
     /// 进入连接：先拿事务门闩（事务期会被一直挡住），再补掉上一次遗留的未提交事务。
     ///
     /// 返回的 guard 必须在整次取数期间持有——drop 即代表"本次没用连接"。
@@ -1317,6 +1325,11 @@ impl Database for DuckDbDatabase {
     }
 
     fn as_metadata_browser(&self) -> Option<&dyn crate::MetadataBrowser> {
+        Some(self)
+    }
+
+    /// 结构化执行计划只在本驱动上实现（其余方言走 sqlglot 静态计划）
+    fn as_duckdb(&self) -> Option<&crate::native::duckdb::DuckDbDatabase> {
         Some(self)
     }
 

@@ -138,6 +138,12 @@ struct Entry {
     /// 执行通道开关（与网关同一份 `Rc`）：`sql.channel` 的命令出口在 `Entry`，
     /// 而开关是装配点注入到网关的——两边必须看同一个槽，否则切了通道命令侧仍是旧档。
     channel_switch: Rc<RefCell<Option<ChannelSwitch>>>,
+    /// 在飞句柄（每份文档最近一次提交的那条）：`editor.stop` 要拿到它才能请求中断。
+    ///
+    /// 为什么不在提交点就地取消、非要记下来：中断是**另一拍**的用户动作（用户看着
+    /// "执行中"再按停止），提交点早已退栈。终态信封到达时按句柄清掉（见
+    /// `advance_batch_queue`），所以表里留着的就是"还在跑"的那条。
+    inflight: RefCell<HashMap<DocumentId, String>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -272,6 +278,7 @@ impl AppEditorGateway {
             batch: RefCell::new(HashMap::new()),
             notebook: RefCell::new(HashMap::new()),
             channel_switch: Rc::clone(&channel_switch),
+            inflight: RefCell::new(HashMap::new()),
         });
         Rc::new(Self {
             adapter,
@@ -349,6 +356,8 @@ impl AppEditorGateway {
         kind: ResultKind,
         reason: &str,
     ) {
+        // 终态到了就摘掉在飞句柄：下一拍按「停止执行」不该再指向一条已经结束的执行
+        self.entry.clear_inflight(id, handle);
         if self.entry.resume_notebook(id, handle, kind, reason) {
             return;
         }
@@ -2407,6 +2416,99 @@ impl Entry {
         bound_connection(adapter.binding(id)?).map(str::to_string)
     }
 
+    /// 记下这份文档刚提交出去的句柄（终态到达时由 `clear_inflight` 摘掉）
+    fn track_inflight(&self, id: &DocumentId, handle: &str) {
+        self.inflight
+            .borrow_mut()
+            .insert(id.clone(), handle.to_string());
+    }
+
+    /// 摘掉在飞句柄（**只在句柄对得上时摘**）
+    ///
+    /// 为什么要比对：批量 / 逐格是"一条跑完再交下一条"，上一条的终态信封与下一条的提交
+    /// 可能在同一拍里先后发生；若不看句柄就删，会把刚记下的新句柄一起抹掉。
+    fn clear_inflight(&self, id: &DocumentId, handle: &str) {
+        let mut table = self.inflight.borrow_mut();
+        if table.get(id).map(String::as_str) == Some(handle) {
+            table.remove(id);
+        }
+    }
+
+    /// 停止执行（刀 D-6）：先停排程，再请求中断在飞的那条
+    ///
+    /// 两件事**分开做、分别如实回报**，因为它们的可停性不同：
+    /// ① 「全部运行」的排程器是本进程里的队列，停它一定成功（不交下一格）；
+    /// ② 真正在跑的那条能不能中断取决于后端（源库 SQL / 进程可中断；内核在 Windows 上只能
+    ///    重启、本地加速与联邦 DuckDB 没有取消入口），后端说 `false` 就照实说"停不下来"，
+    ///    不假称已停——否则用户会盯着一个还在跑的结果当成卡死。
+    ///
+    /// 返回 `Ran::Delegated`=已请求（或排程已停）、`Ran::Refused`=这份文档没有在跑的执行。
+    fn cancel_run(&self, tag: &str, id: &DocumentId, cx: &mut App) -> Ran {
+        // ① 停排程：两个队列都摘掉就是停——续跑口靠"表里没有这份文档"不再交下一条
+        //    （`advance_batch` 的批量队列 / `resume_notebook` 的逐格排程）
+        let stopped_batch = self.batch.borrow_mut().remove(id).is_some();
+        let stopped_schedule = {
+            let mut runs = self.notebook.borrow_mut();
+            runs.remove(id)
+                .map(|mut run| run.runner.cancel())
+                .is_some()
+        };
+        if stopped_schedule {
+            if let Some(ledger) = self.ledger() {
+                ledger.borrow_mut().finish_run(id, true);
+            }
+        }
+        // ② 在飞的那条：句柄表里没有 = 没有提交出去（或刚结束）
+        let Some(handle) = self.inflight.borrow().get(id).cloned() else {
+            if stopped_schedule || stopped_batch {
+                tracing::info!(tag, document = id.as_str(), "editor: 已停排程（当前那条已结束）");
+                return Ran::Delegated;
+            }
+            tracing::info!(tag, document = id.as_str(), "editor: 停止执行被拒（没有在跑的执行）");
+            return Ran::Refused;
+        };
+        let accepted = self
+            .pump
+            .borrow()
+            .as_ref()
+            .map(|pump| pump.borrow().cancel(id, &handle))
+            .unwrap_or(false);
+        if accepted {
+            tracing::info!(
+                tag,
+                document = id.as_str(),
+                handle = handle.as_str(),
+                stopped_schedule = stopped_schedule || stopped_batch,
+                "editor: 中断已受理"
+            );
+            return Ran::Delegated;
+        }
+        // 不受理：按后端说清是哪种"停不下来"，不要一句笼统的"失败"
+        let backend = self
+            .adapter
+            .borrow()
+            .binding(id)
+            .map(|bind| bind.backend());
+        let reason = match backend {
+            Some(editor_model::session::BackendKind::Kernel) => {
+                "内核上的执行停不下来（Windows 内核只能重启，不能中断）；它会跑完这一格"
+            }
+            Some(editor_model::session::BackendKind::Connection) => {
+                "数据库没有受理这次中断（可能已经跑完，或驱动不支持取消）"
+            }
+            Some(editor_model::session::BackendKind::Process) => "进程没有受理这次中断",
+            Some(editor_model::session::BackendKind::None) | None => "这份文档没有在跑的执行",
+        };
+        tracing::warn!(
+            tag,
+            document = id.as_str(),
+            handle = handle.as_str(),
+            "editor: 中断未受理"
+        );
+        notification::notify_warning("停止执行", Some(reason), cx);
+        Ran::Refused
+    }
+
     /// 命令出口：`run.*` 三条命令的唯一落点
     ///
     /// 顺序是有意的——**先提交、再登记**：提交失败（未绑定 / 只读 / 未连接）时不该把一个
@@ -2503,13 +2605,19 @@ impl Entry {
                     crate::sql_panel::open_resources(window, cx, &command.text, dialect.as_deref())
                 }
                 "sql.explain" => {
-                    let offset = command.offsets.first().copied().unwrap_or(0);
-                    crate::sql_panel::open_explain(
+                    // 计划窗口（用户裁决 2026-12-05）：DuckDB 给引擎真实三层计划，其余方言由
+                    // services 给「静态计划（本地推导）」——来源不可选，窗口里写明是哪一侧。
+                    let conn = self.connection_of(id);
+                    let dialect = self
+                        .dialect_of(id)
+                        .and_then(|slug| rds_sql::SqlDialect::from_name(&slug))
+                        .unwrap_or(rds_sql::SqlDialect::Ansi);
+                    crate::sql_explain_window::open_explain_window(
                         window,
                         cx,
-                        &command.text,
-                        offset,
-                        dialect.as_deref(),
+                        command.text.clone(),
+                        dialect,
+                        conn,
                     );
                 }
                 _ => {
@@ -2756,6 +2864,10 @@ impl Entry {
                 Err(error) => Ran::Failed(RunError::Submit(error.message().to_string())),
             };
         }
+        // 停止执行（刀 D-6）：不取段、不提交，先于 `run.*` 的分叉拦下
+        if command.tag == "run.cancel" {
+            return self.cancel_run(command.tag, id, cx);
+        }
         let Some(kind) = RunCommand::parse(command.tag) else {
             // 非 `run.*`：宿主类文档命令（`doc.save` / `doc.save-as` / `doc.open` / `panel.close`）。
             // 它们的落点在工作台（文件对话框、活动文档指针、未保存三态确认），本网关只转交；
@@ -2835,7 +2947,8 @@ impl Entry {
             .borrow_mut()
             .run_with(id, &target.code, kind.placement());
         match outcome {
-            Ok(_) => {
+            Ok(outcome) => {
+                self.track_inflight(id, outcome.handle.key());
                 let notified = self.pump_after_submit(id, window);
                 Ran::Submitted {
                     scope: target.scope,
@@ -3083,7 +3196,10 @@ impl Entry {
             .borrow_mut()
             .run_with(id, &target.code, Placement::NewSet)
         {
-            Ok(_) => Ok(()),
+            Ok(outcome) => {
+                self.track_inflight(id, outcome.handle.key());
+                Ok(())
+            }
             Err(error) => {
                 // 一条发不出去就停下：剩下的同样发不出去（例如连接掉了 / 文档已关）
                 self.batch.borrow_mut().remove(id);
@@ -3141,6 +3257,7 @@ impl Entry {
             Ok(outcome) => {
                 // 提交那一刻就把"跑的是哪段正文"记进格账：请求过通道要时间，这段时间的编辑
                 // 不该算进这一跑（详见 `editor_cell_outputs::CellOutputs::intend`）
+                self.track_inflight(id, outcome.handle.key());
                 self.intend_cell_fingerprint(id, index, &command.text, outcome.handle.key());
                 let notified = self.pump_after_submit(id, window);
                 Ran::Submitted {
@@ -3261,6 +3378,7 @@ impl Entry {
         match self.adapter.borrow_mut().run_cell(id, &text, index) {
             Ok(outcome) => {
                 // 与单格同一条纪律：提交那一刻就把"跑的是哪段正文"记进格账
+                self.track_inflight(id, outcome.handle.key());
                 self.intend_cell_fingerprint(id, index, &text, outcome.handle.key());
                 Ok(())
             }

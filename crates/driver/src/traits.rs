@@ -403,6 +403,16 @@ pub trait Database: Send + Sync {
         None
     }
 
+    /// 试图取 DuckDB 原生连接（只有支持「结构化执行计划」的驱动才实现）
+    ///
+    /// 为什么需要它：`EXPLAIN (FORMAT JSON)` / `SET explain_output` / 剖析开关都是引擎私有语法，
+    /// 必须落在那条**真实连接**上，走 `query()` 会被取数通道（限流、落表、分页）包一层，
+    /// 拿不到 `explain_key / explain_value` 两列原文。计划解析在 `rds-engine`（本 crate 之上），
+    /// 所以这里只交出连接句柄，不把计划模型引进驱动层。默认 `None` = 该方言只能给静态计划。
+    fn as_duckdb(&self) -> Option<&crate::native::duckdb::DuckDbDatabase> {
+        None
+    }
+
     /// 获取连接池状态（仅池化数据库支持）
     ///
     /// 返回连接池的运行时指标。非池化数据库（如 SQLite/DuckDB 单连接）返回 None。
