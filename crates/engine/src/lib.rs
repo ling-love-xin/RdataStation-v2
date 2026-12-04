@@ -27,6 +27,7 @@ pub mod persistence;
 pub mod refs;
 pub mod script;
 pub mod services;
+pub mod session;
 pub mod sql;
 
 // 重新导出常用错误类型（与 v1 core/mod.rs 一致）
