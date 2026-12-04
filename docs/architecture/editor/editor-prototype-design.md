@@ -486,7 +486,7 @@
 | 通道 | 数据来源 | 可用条件（门控） | 不可用时的表现 |
 | --- | --- | --- | --- |
 | **源库直连** | 目标库实时 | 连接已建立 | — |
-| **DuckDB 本地加速** | DuckDB `ATTACH` 的源库（**只读挂载**） | `use_duckdb_fed = true` **且**驱动类型可加速（mysql / postgres / sqlite / duckdb）**且扩展可用**：网络型走带凭据的 `ATTACH … (TYPE mysql/postgres, READ_ONLY)`，文件型直接 `ATTACH … (READ_ONLY)`；扩展首次会 `INSTALL` 到 `<RDS_HOME>/extensions`（需联网一次，装过就离线可用） | 下拉项**保留形态但置灰**，行尾小字给原因（“该连接未开启本地加速” / “这个驱动暂时不能本地加速” / 扩展安装失败的原话）——遵守 `ui-constraints` 的“禁用占位 + 不可用原因”规则 |
+| **DuckDB 本地加速** | DuckDB `ATTACH` 的源库（**只读挂载**） | `use_duckdb_fed = true` **且**驱动类型可加速（mysql / postgres / sqlite / duckdb）**且扩展可用**：网络型走带凭据的 `ATTACH … (TYPE mysql/postgres, READ_ONLY)`，文件型直接 `ATTACH … (READ_ONLY)`；扩展首次会 `INSTALL` 到 `<RDS_HOME>/third_party/duckdb`（需联网一次，装过就离线可用；DuckDB 自己在下面分 `<版本>/<平台>/`） | 下拉项**保留形态但置灰**，行尾小字给原因（“该连接未开启本地加速” / “这个驱动暂时不能本地加速” / 扩展安装失败的原话）——遵守 `ui-constraints` 的“禁用占位 + 不可用原因”规则 |
 | **联邦查询** | DuckDB + 多个外部源 | DuckDB 引擎就绪 + 已注册外部源（`register_external_database`）；无源时提供“注册新源…”入口 | 同上（并给出当前已注册源列表） |
 
 **表名怎么解析**（切片二实测）：会话建立后 `USE rds_src` 把默认 catalog 指到附加源，所以

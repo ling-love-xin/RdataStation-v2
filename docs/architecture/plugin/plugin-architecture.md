@@ -112,7 +112,7 @@ install（installer / PluginService + global.sqlite 注册）
 3. **引擎扩展也走同一模型**：DuckDB 扩展（`mysql` / `mssql` / `oracle_scanner` / `httpfs`…）
    是**引擎扩展**而不是应用插件，但同样“全局装、项目引用”：项目 A 声明要 `mssql`，
    项目 B 什么都不用；首次用到时**显式安装**（不静默联网，见 `duckdb/manager.rs` 的
-   `autoinstall_known_extensions = false`），离线环境把 `<RDS_HOME>/extensions/` 预置好即可。
+   `autoinstall_known_extensions = false`），离线环境把 `<RDS_HOME>/third_party/duckdb/` 预置好即可。
 
 ### 7.1 目录分工（应用插件 vs 引擎扩展）
 
@@ -122,7 +122,11 @@ install（installer / PluginService + global.sqlite 注册）
 | `<RDS_HOME>/plugin-data/<id>/` | 插件私有数据（沙箱内唯一可写区） | 我们 | §6 |
 | `<RDS_HOME>/plugin-cache/<id>/` | wasmtime 编译缓存 / sidecar 日志与临时文件 | 我们 | §6 |
 | `<RDS_HOME>/tmp/sidecar/<id>/` | sidecar 工作目录（`current_dir`） | 我们 | §6 |
-| `<RDS_HOME>/extensions/` | **DuckDB 引擎扩展**（`*.duckdb_extension`） | **DuckDB 自己**（落 `<内核版本>/`，如 `v2.0.1/`） | 已接线：所有长期存活的 DuckDB 连接统一设 `extension_directory`（`duckdb/manager.rs::configure_connection`） |
+| `<RDS_HOME>/third_party/duckdb/` | **DuckDB 引擎扩展**（`*.duckdb_extension`） | **DuckDB 自己**（落 `<内核版本>/<平台>/`，如 `v2.0.1/windows_amd64/`） | 已接线：所有长期存活的 DuckDB 连接统一设 `extension_directory`（`store/duckdb_config.rs::configure_connection`），并同时钉 `home_directory = <RDS_HOME>` 兜底 |
+
+**为什么引擎扩展归在 `third_party/`**：这些是按内核版本下载/可重建的第三方二进制，不是用户数据
+（`data/` 里才是）。单独一棵树意味着可以整目录删除、预置、随版本替换，也不会被误当成用户资产备份。
+版本层不再由我们拼——DuckDB 会在 `extension_directory` 下自己追加 `<版本>/<平台>/`。
 
 **为什么两者不混一个目录**：DuckDB 要求 `extension_directory` 指向**它自己的**扩展目录
 （内部按内核版本分子目录），而应用插件是另一个生命周期（manifest / 权限 / 沙箱）。
