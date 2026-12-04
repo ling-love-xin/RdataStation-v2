@@ -27,6 +27,7 @@ use rds_sql::SqlDialect;
 
 use crate::sql_completion::{CatalogSource, SqlCompletionProvider};
 use crate::sql_jump::{self, JumpSink, SqlJump};
+use crate::sql_semantic::SqlSemantic;
 
 /// 供给层在 code action 列表里的身份（换方言时按它替换，不重复登记）
 const PROVIDER_ID: &str = "rds-sql";
@@ -122,19 +123,25 @@ pub fn install_sql_supply(
     cx: &mut App,
 ) {
     let state = view.read(cx).editor_state(cx);
-    state.update(cx, |state, _| {
+    state.update(cx, |state, cx| {
         let lsp = state.lsp_mut();
         lsp.completion_provider = None;
         lsp.hover_provider = None;
         lsp.definition_provider = None;
+        lsp.semantic_tokens_provider = None;
         lsp.show_document = None;
         lsp.code_action_providers
             .retain(|provider| provider.id().as_ref() != PROVIDER_ID);
         let Some(dialect) = dialect else {
+            // 摘供给层之后必须刷一次：内核的语义 token 与文档色是**缓存**，不刷会留着旧色块
+            // （`InputBaseState::refresh` 的文档就是这么写的：运行时改 provider 要显式刷）
+            state.refresh(cx);
             return;
         };
         if let Some(catalogs) = catalogs.clone() {
-            lsp.completion_provider = Some(Rc::new(SqlCompletionProvider::new(catalogs)));
+            lsp.completion_provider = Some(Rc::new(SqlCompletionProvider::new(catalogs.clone())));
+            // 语义高亮与跳转同一份目录快照：目录变了就整篇重算（内核 100ms debounce + 全文档拉取）
+            lsp.semantic_tokens_provider = Some(Rc::new(SqlSemantic::new(catalogs.clone())));
         }
         // 跳转要目录（目标取目录真实限定名）也要落点（导航树定位），缺一不装
         if let (Some(catalogs), Some(sink)) = (catalogs, jump) {
@@ -146,5 +153,7 @@ pub fn install_sql_supply(
         lsp.hover_provider = Some(Rc::new(SqlSupply { dialect: *dialect }));
         lsp.code_action_providers
             .push(Rc::new(SqlSupply { dialect: *dialect }));
+        // 装 / 摘之后刷一次：provider 是渲染期才被读的，不刷要等下一次敲键才生效
+        state.refresh(cx);
     });
 }

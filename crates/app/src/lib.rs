@@ -31,6 +31,7 @@ pub mod sql_completion;
 pub mod sql_jump;
 pub mod sql_lineage_window;
 pub mod sql_panel;
+pub mod sql_semantic;
 pub mod sql_supply;
 pub mod sql_translate;
 

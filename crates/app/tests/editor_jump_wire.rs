@@ -46,8 +46,8 @@ fn sink() -> JumpSink {
     Rc::new(|_object| true)
 }
 
-/// 读内核两槽是否在位：`(definition_provider, show_document)`
-fn wiring(view: &Entity<EditorView>, cx: &mut gpui_kit::VisualTestContext) -> (bool, bool) {
+/// 读内核三槽是否在位：`(definition_provider, show_document, semantic_tokens_provider)`
+fn wiring(view: &Entity<EditorView>, cx: &mut gpui_kit::VisualTestContext) -> (bool, bool, bool) {
     cx.update(|_, cx| {
         let state: Entity<EditorState> = view.read(cx).editor_state(cx);
         state.update(cx, |state, _| {
@@ -55,6 +55,7 @@ fn wiring(view: &Entity<EditorView>, cx: &mut gpui_kit::VisualTestContext) -> (b
             (
                 lsp.definition_provider.is_some(),
                 lsp.show_document.is_some(),
+                lsp.semantic_tokens_provider.is_some(),
             )
         })
     })
@@ -79,8 +80,8 @@ fn a_dialect_with_catalog_and_sink_installs_both_slots(cx: &mut TestAppContext) 
 
     assert_eq!(
         wiring(&view, cx),
-        (true, true),
-        "有方言 + 目录 + 落点：provider 与 show_document 要一起在位"
+        (true, true, true),
+        "有方言 + 目录 + 落点：跳转 / show_document / 语义高亮要一起在位"
     );
 }
 
@@ -91,11 +92,12 @@ fn without_a_sink_neither_slot_is_installed(cx: &mut TestAppContext) {
         EditorView::new(panel(), &registry::SQL_PROFILE, "select * from orders", window, cx)
     });
 
-    // 目录有、落点没有（宿主没接导航定位口）→ 不许装：点了没反应的下划线比没有更糟
+    // 目录有、落点没有（宿主没接导航定位口）→ 跳转两槽不许装：点了没反应的下划线比没有更糟。
+    // 语义高亮不依赖落点（只上色、不跳），照装。
     cx.update(|_, cx| {
         install_sql_supply(&view, Some(&SqlDialect::Postgres), Some(source()), None, cx);
     });
-    assert_eq!(wiring(&view, cx), (false, false));
+    assert_eq!(wiring(&view, cx), (false, false, true));
 }
 
 #[gpui_kit::test]
@@ -114,7 +116,7 @@ fn switching_the_dialect_away_clears_both_slots(cx: &mut TestAppContext) {
             cx,
         );
     });
-    assert_eq!(wiring(&view, cx), (true, true), "先装上");
+    assert_eq!(wiring(&view, cx), (true, true, true), "先装上");
 
     // 切走 SQL（切语言 / 卸方言都走同一入口）
     cx.update(|_, cx| {
@@ -122,7 +124,7 @@ fn switching_the_dialect_away_clears_both_slots(cx: &mut TestAppContext) {
     });
     assert_eq!(
         wiring(&view, cx),
-        (false, false),
-        "摘供给层必须连 show_document 一起摘：留一条钩子会接走别处的 URI"
+        (false, false, false),
+        "摘供给层必须连 show_document 与语义高亮一起摘：留一条钩子会接走别处的 URI"
     );
 }
