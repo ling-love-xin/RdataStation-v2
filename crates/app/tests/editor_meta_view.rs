@@ -116,7 +116,8 @@ fn a_file_without_editor_metadata_only_reports_where_metadata_would_live() {
 fn portable_metadata_becomes_document_and_binding_groups() {
     let project = temp_dir("portable");
     let meta = WorkbenchMeta::with_root(Some(project.clone()));
-    let file = seed_file(&project, "queries/orders.sql", "select 1;\n");
+    // 书签只对草稿箱文件持久化（铁律），这条测试看的就是含书签的文档组
+    let file = seed_file(&project, "scratchpad/queries/orders.sql", "select 1;\n");
     let key = file.to_string_lossy().to_string();
     meta.save_doc(&key, &rich_meta()).expect("便携层可写");
 

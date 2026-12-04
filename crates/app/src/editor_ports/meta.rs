@@ -51,9 +51,27 @@ impl WorkbenchMeta {
         }
     }
 
-    /// 便携层载体：`file-meta` 的同目录 sidecar
-    fn portable_path(path: &str) -> PathBuf {
-        file_meta::meta_path(Path::new(path))
+    /// 便携层载体：草稿箱文件落**集中元数据目录**（与草稿箱自己的 sidecar 同源），
+    /// 其他文件落 `file-meta` 的同目录 sidecar。
+    ///
+    /// 为什么分流：书签按铁律只对草稿箱文件持久化，而草稿箱的连接/标签本就写在
+    /// `.RSmeta/scratchpad/meta/`；同一份 `DocMeta` 若还写文件旁 `.{name}.meta.json`，
+    /// 会出现两个 sidecar 各存一半（书签在这、标签在那），并且污染 `scratchpad/` 目录。
+    ///
+    /// `pub(crate)`：属性面板的「来源」组要显示同一条真实路径（不能再自己拼一份）。
+    pub(crate) fn portable_path(&self, path: &str) -> PathBuf {
+        match self.scratchpad_relative(path) {
+            Some((root, relative)) => scratchpad::sidecar_path_for(&root, &relative),
+            None => file_meta::meta_path(Path::new(path)),
+        }
+    }
+
+    /// 文件是否在草稿箱：`Some((项目根, 相对路径))`；`None` = 外部文件（书签不持久化）
+    fn scratchpad_relative(&self, path: &str) -> Option<(PathBuf, String)> {
+        let root = (self.project_root)()?;
+        let dir = root.join(scratchpad::MODULE_DIR_NAME);
+        let relative = Path::new(path).strip_prefix(&dir).ok()?;
+        Some((root, relative.to_string_lossy().replace('\\', "/")))
     }
 
     /// 本机层载体：项目内按相对路径分层，项目外按路径摘要扁平命名
@@ -74,16 +92,39 @@ impl WorkbenchMeta {
     }
 
     /// 读便携层 + 旧字段兜底线索（`file-meta` 的 `last_connection` 是上一版写进去的记忆）
-    fn read_portable(path: &str) -> Result<(DocMeta, Option<String>), ContractError> {
-        let target = Self::portable_path(path);
+    ///
+    /// 书签只对草稿箱文件有效：外部文件即使旧 sidecar 里还留着书签也不加载
+    /// （否则「不支持书签的文件」会凭空长出书签，下次保存又得清掉）。
+    /// 草稿箱文件集中 sidecar 里没有书签时，回退读一次文件旁的旧位置（迁移期）。
+    fn read_portable(&self, path: &str) -> Result<(DocMeta, Option<String>), ContractError> {
+        let target = self.portable_path(path);
         let shell = file_meta::read_meta_at(&target)
             .map_err(|error| ContractError::new(format!("元数据读取失败 {}: {error}", target.display())))?;
         let legacy = shell.last_connection.clone();
-        let Some(value) = shell.extra.get(EXTRA_DOC) else {
-            return Ok((DocMeta::default(), legacy));
+        let mut meta = match shell.extra.get(EXTRA_DOC) {
+            Some(value) => codec::doc_meta_from_value(value).map_err(|error| {
+                ContractError::new(format!("元数据解析失败 {}: {error}", target.display()))
+            })?,
+            None => DocMeta::default(),
         };
-        let meta = codec::doc_meta_from_value(value)
-            .map_err(|error| ContractError::new(format!("元数据解析失败 {}: {error}", target.display())))?;
+        match self.scratchpad_relative(path) {
+            Some(_) => {
+                if meta.bookmarks.is_empty()
+                    && let Ok(legacy_meta) = file_meta::read_meta(Path::new(path))
+                {
+                    meta.bookmarks = legacy_meta
+                        .bookmarks
+                        .into_iter()
+                        .map(|bookmark| editor_model::meta::types::Bookmark {
+                            line: bookmark.line,
+                            label: bookmark.label,
+                            anchor: String::new(),
+                        })
+                        .collect();
+                }
+            }
+            None => meta.bookmarks.clear(),
+        }
         Ok((meta, legacy))
     }
 
@@ -104,7 +145,7 @@ impl WorkbenchMeta {
 
 impl MetaPort for WorkbenchMeta {
     fn snapshot(&self, path: &str) -> Result<DocSnapshot, ContractError> {
-        let (portable, legacy) = Self::read_portable(path)?;
+        let (portable, legacy) = self.read_portable(path)?;
         let mut local = self.read_local(path)?;
         // 旧 sidecar 的 `last_connection` 是"上次实际用的连接"：只读兜底当本机记忆，
         // 不升级成意图（无法判断它当初是声明还是顺手选的），也不回写
@@ -122,7 +163,15 @@ impl MetaPort for WorkbenchMeta {
     }
 
     fn save_doc(&self, path: &str, meta: &DocMeta) -> Result<(), ContractError> {
-        let target = Self::portable_path(path);
+        let target = self.portable_path(path);
+        // 铁律：书签只对草稿箱文件持久化（草稿箱书签分组扫的就是这份 sidecar）。
+        // 外部文件的书签是会话内临时物，不落盘；编码 / 缩进 / 绑定意图仍照旧写，
+        // 它们与草稿箱无关、换环境也有意义。
+        let mut meta = meta.clone();
+        if self.scratchpad_relative(path).is_none() {
+            meta.bookmarks.clear();
+        }
+        let meta = &meta;
         let mut shell = if target.exists() {
             file_meta::read_meta_at(&target).map_err(|error| {
                 ContractError::new(format!("元数据读取失败 {}: {error}", target.display()))
@@ -159,6 +208,12 @@ impl MetaPort for WorkbenchMeta {
             return Ok(());
         }
         write_json_atomic(&target, &shell)
+    }
+
+    /// 草稿箱文件的便携层落在集中目录（`.RSmeta/scratchpad/meta/`），
+    /// 正是草稿箱「书签」分组扫的那一份 → 写完要通知它作废缓存。
+    fn portable_is_shared(&self, path: &str) -> bool {
+        self.scratchpad_relative(path).is_some()
     }
 
     fn save_local(&self, path: &str, state: &LocalDocState) -> Result<(), ContractError> {

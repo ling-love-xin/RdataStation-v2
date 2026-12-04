@@ -83,13 +83,19 @@ fn rich_meta() -> DocMeta {
 fn portable_round_trip_keeps_legacy_bookmarks_and_schema_version() {
     let project = temp_dir("portable");
     let store = WorkbenchMeta::with_root(Some(project.clone()));
-    let path = seed_file(&project, "queries/orders.sql");
+    // 书签只对草稿箱文件持久化（铁律），往返测试必须走草稿箱路径。
+    let path = seed_file(&project, "scratchpad/queries/orders.sql");
     let meta = rich_meta();
 
     store.save_doc(&path, &meta).expect("便携层可写");
 
-    let sidecar = file_meta::meta_path(std::path::Path::new(&path));
-    assert!(sidecar.exists(), "sidecar 应落在同目录");
+    // 与草稿箱自身元数据同源：集中目录，不是文件旁
+    let sidecar = scratchpad::sidecar_path_for(&project, "queries/orders.sql");
+    assert!(sidecar.exists(), "草稿箱文件的 sidecar 落在集中元数据目录");
+    assert!(
+        !file_meta::meta_path(std::path::Path::new(&path)).exists(),
+        "不再往草稿目录写 .{{name}}.meta.json"
+    );
     let shell: file_meta::FileMeta =
         serde_json::from_str(&fs::read_to_string(&sidecar).expect("sidecar 可读")).expect("合法 JSON");
     assert_eq!(
@@ -105,6 +111,31 @@ fn portable_round_trip_keeps_legacy_bookmarks_and_schema_version() {
     let snapshot = store.snapshot(&path).expect("快照可读");
     assert_eq!(snapshot.portable, meta, "往返一致（含书签锚点与绑定意图）");
     assert!(snapshot.local.is_empty());
+}
+
+#[test]
+fn bookmarks_of_files_outside_the_scratchpad_are_not_persisted() {
+    let project = temp_dir("outside-bookmarks");
+    let store = WorkbenchMeta::with_root(Some(project.clone()));
+    // 项目内、但不在 `scratchpad/` 下：不是草稿，书签不支持
+    let path = seed_file(&project, "queries/orders.sql");
+    let meta = rich_meta();
+
+    store.save_doc(&path, &meta).expect("其余字段照写");
+
+    let sidecar = file_meta::meta_path(std::path::Path::new(&path));
+    let shell: file_meta::FileMeta =
+        serde_json::from_str(&fs::read_to_string(&sidecar).expect("sidecar 可读")).expect("合法 JSON");
+    assert!(shell.bookmarks.is_empty(), "外部文件的书签不落盘");
+    assert!(shell.extra.contains_key(EXTRA_DOC), "编码 / 换行 / 绑定意图仍写");
+
+    let snapshot = store.snapshot(&path).expect("快照可读");
+    assert!(snapshot.portable.bookmarks.is_empty(), "读回也不带书签");
+    assert_eq!(
+        snapshot.portable.encoding.as_deref(),
+        Some("utf-8"),
+        "其余便携字段不受影响"
+    );
 }
 
 #[test]

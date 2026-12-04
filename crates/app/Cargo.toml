@@ -19,6 +19,9 @@ workbench.workspace = true
 # 自画一条必然与主界面微差；原来只在 dev-dependencies 里（端口测试用），这里提为正式依赖。
 workbench_shell.workspace = true
 settings.workspace = true
+# 书签落点：草稿箱文件的 sidecar 路径规则（`.RSmeta/scratchpad/meta/`）只推导一次，
+# 编辑器便携层（`editor_ports/meta.rs`）与草稿箱自身共用 `scratchpad::sidecar_path_for`。
+scratchpad.workspace = true
 # 通知：启动期要设应用标识（Windows 系统通知的前提），退出前要把历史落盘
 notification.workspace = true
 # 编辑器重构四 crate：app 是唯一装配点（端口注入 + 事件接线）。

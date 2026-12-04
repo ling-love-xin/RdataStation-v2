@@ -200,7 +200,9 @@ fn memory_group(snapshot: &DocSnapshot) -> Option<MetaGroup> {
 
 fn origin_group(key: &str, snapshot: &DocSnapshot, meta: &WorkbenchMeta) -> Option<MetaGroup> {
     let mut group = MetaGroup::new("来源（现算）");
-    let portable = file_meta::meta_path(Path::new(key));
+    // 与端口同一条路径规则（草稿箱文件在集中元数据目录）：不再自己拼 `file-meta` 的
+    // 同目录路径，否则面板会说「尚未生成」而书签其实在另一份 sidecar 里。
+    let portable = meta.portable_path(key);
     let local = meta.local_path(key);
     group.push(
         "便携 sidecar",

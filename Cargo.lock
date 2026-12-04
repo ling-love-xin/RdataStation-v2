@@ -8283,6 +8283,7 @@ dependencies = [
  "rds-plugin",
  "rds-project",
  "rds-result-panel",
+ "rds-scratchpad",
  "rds-settings",
  "rds-shared",
  "rds-sql",

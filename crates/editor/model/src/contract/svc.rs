@@ -270,4 +270,15 @@ pub trait MetaPort {
 
     /// 写本机层（`state.is_empty()` 时删除本机缓存文件）
     fn save_local(&self, path: &str, state: &LocalDocState) -> Result<(), ContractError>;
+
+    /// 便携层是否写在**集中元数据目录**（会被跨文件管理面扫到的那一份）
+    ///
+    /// 宿主用它决定"书签落盘后要不要通知管理面刷新"：草稿箱文件的 sidecar 在
+    /// `.RSmeta/scratchpad/meta/`，草稿箱的「书签」分组扫的就是它；文件旁 sidecar
+    /// 没有跨文件管理面，改了也无人需要知道。
+    ///
+    /// 默认 `false`：未知载体（含测试假体）一律当"无管理面"，不产生通知。
+    fn portable_is_shared(&self, _path: &str) -> bool {
+        false
+    }
 }

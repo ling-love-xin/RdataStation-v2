@@ -27,6 +27,29 @@ const META_SUBDIR: &str = "scratchpad";
 const META_SUBDIR_FILES: &str = "meta";
 /// 草稿箱内容目录名（模块根，位于项目根下、可见）。
 pub const MODULE_DIR_NAME: &str = "scratchpad";
+
+/// 草稿文件 sidecar 的**唯一**路径规则：
+/// `{project}/.RSmeta/scratchpad/meta/{相对目录}/{文件名}.meta.json`
+///
+/// 编辑器写书签（`WorkbenchMeta`）与草稿箱自身写连接/标签（[`ScratchpadStore::sidecar_path`]）
+/// 必须落到同一个文件：书签是 `FileMeta.bookmarks`，两边各写一处会变成
+/// 「书签在这份、标签在那份」，而且文件旁的 `.{name}.meta.json` 会污染草稿目录。
+///
+/// 公开成自由函数是为了让 app 侧不复制这条规则（铁律：同类路径只推导一次）。
+pub fn sidecar_path_for(project_root: &Path, relative_path: &str) -> PathBuf {
+    let p = Path::new(relative_path);
+    let mut out = project_root
+        .join(META_DIR_NAME)
+        .join(META_SUBDIR)
+        .join(META_SUBDIR_FILES);
+    if let Some(dir) = p.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        out = out.join(dir);
+    }
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    out.join(format!("{name}.meta.json"))
+}
 /// 回收站条目来源：草稿箱。
 pub const ORIGIN_SCRATCHPAD: &str = "scratchpad";
 /// v1 旧布局：隐藏草稿目录与其中的配置文件名。
@@ -1120,14 +1143,7 @@ impl ScratchpadStore {
     /// 集中放隐藏元数据目录（不污染草稿箱目录；`.RSmeta/` 已被 watch 排除 → 无自激刷新）；
     /// 按源文件相对路径组织，rename/remove 时同步迁移/清理。
     fn sidecar_path(&self, relative_path: &str) -> PathBuf {
-        let p = Path::new(relative_path);
-        let mut out = self.meta_dir.join(META_SUBDIR_FILES);
-        if let Some(dir) = p.parent()
-            && !dir.as_os_str().is_empty() {
-                out = out.join(dir);
-            }
-        let name = p.file_name().unwrap_or_default().to_string_lossy();
-        out.join(format!("{name}.meta.json"))
+        sidecar_path_for(&self.project_root, relative_path)
     }
 
     /// 读单个草稿的 sidecar（无记录返回 `None`）。同步 IO 走 `spawn_blocking`，不阻塞事件线程。
@@ -1345,10 +1361,17 @@ impl ScratchpadStore {
             let Ok(relative) = entry.path.strip_prefix(&self.scratchpad_dir) else {
                 continue;
             };
-            let Ok(meta) = file_meta::read_meta(&entry.path) else {
-                continue;
-            };
             let relative_path = relative.to_string_lossy().replace('\\', "/");
+            // 书签与草稿箱其他元数据同源：读 `.RSmeta/scratchpad/meta/` 的集中 sidecar。
+            // 迁移期回退：旧实现把书签写在文件旁 `.{name}.meta.json`（外部文件也会写），
+            // 集中 sidecar 里还没有书签时读一次旧位置；编辑器下次保存即搬到新位置。
+            let mut meta = file_meta::read_meta_at(&self.sidecar_path(&relative_path))
+                .unwrap_or_default();
+            if meta.bookmarks.is_empty()
+                && let Ok(legacy) = file_meta::read_meta(&entry.path)
+            {
+                meta.bookmarks = legacy.bookmarks;
+            }
             for bookmark in &meta.bookmarks {
                 rows.push(ScratchpadBookmarkRow {
                     relative_path: relative_path.clone(),
@@ -2704,34 +2727,51 @@ mod tests {
             .expect("create scratchpad_tags");
     }
 
-    /// 书签管理面扫描（2026-11-25）：读**文件旁 sidecar**（file-meta 约定，与编辑器
-    /// 同一数据源）；按（路径, 行号）升序，含便签 label；无书签的文件不产生行。
+    /// 书签管理面扫描（2026-11-25）：读**集中 sidecar**（`.RSmeta/scratchpad/meta/`，
+    /// 与编辑器书签、草稿箱自己的连接/标签同一份文件）；按（路径, 行号）升序，含便签
+    /// label；无书签的文件不产生行。
+    ///
+    /// 兼容旧位置：以前编辑器把书签写进文件旁 `.{name}.meta.json`，集中 sidecar 为空时
+    /// 回退读一次（下次保存即搬到新位置）。
     #[tokio::test]
-    async fn scan_bookmarks_reads_file_sidecars() {
+    async fn scan_bookmarks_reads_central_sidecars_with_legacy_fallback() {
         let project = temp_project("bookmarks");
         let store = ScratchpadStore::new(project.clone());
         store.ensure_dir().await.unwrap();
 
-        // a.sql 打两个书签（含便签）；sub/b.md 无书签；同名 sidecar 文件（点前缀）
-        // 不进树、也不该出现在扫描里。
+        // a.sql：新落点（集中 sidecar）两个书签；c.sql：旧落点（文件旁）一个书签。
+        // sub/b.md 无书签；点前缀 sidecar 不进树、也不该出现在扫描里。
         let a = store.scratchpad_dir.join("a.sql");
-        std::fs::write(&a, "select 1
-select 2
-").unwrap();
-        file_meta::add_bookmark(&a, 1, "开头").unwrap();
-        file_meta::add_bookmark(&a, 2, "第二段").unwrap();
+        std::fs::write(&a, "select 1\nselect 2\n").unwrap();
+        let central = sidecar_path_for(&project, "a.sql");
+        std::fs::create_dir_all(central.parent().unwrap()).unwrap();
+        let fm = file_meta::FileMeta {
+            bookmarks: vec![
+                file_meta::Bookmark { line: 1, label: "开头".into() },
+                file_meta::Bookmark { line: 2, label: "第二段".into() },
+            ],
+            ..Default::default()
+        };
+        file_meta::write_meta_at(&central, &fm).unwrap();
+
+        let c = store.scratchpad_dir.join("c.sql");
+        std::fs::write(&c, "select 3\n").unwrap();
+        file_meta::add_bookmark(&c, 1, "旧位置").unwrap();
+
         let sub = store.scratchpad_dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join("b.md"), "note").unwrap();
 
         let rows = store.scan_bookmarks().await.unwrap();
-        assert_eq!(rows.len(), 2, "只有 a.sql 的两个书签");
+        assert_eq!(rows.len(), 3, "a.sql 两条 + c.sql 一条（旧位置回退）");
         assert_eq!(rows[0].relative_path, "a.sql");
         assert_eq!(rows[0].name, "a.sql");
         assert_eq!(rows[0].line, 1, "按行号升序");
         assert_eq!(rows[0].label, "开头");
         assert_eq!(rows[1].line, 2);
         assert_eq!(rows[1].label, "第二段");
+        assert_eq!(rows[2].relative_path, "c.sql");
+        assert_eq!(rows[2].label, "旧位置");
     }
 
     #[tokio::test]
