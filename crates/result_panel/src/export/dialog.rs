@@ -281,6 +281,22 @@ impl ExportDialog {
         own && self.common.is_default()
     }
 
+    /// 只校验参数本身（弹窗确认时用：那一刻还没选保存位置）
+    pub fn validate_options(&self) -> Result<(), ExportDialogError> {
+        if matches!(self.format, ExportFormat::Csv) && self.csv.delimiter.is_empty() {
+            return Err(ExportDialogError::EmptyDelimiter);
+        }
+        if self
+            .common
+            .partition_by
+            .iter()
+            .any(|column| column.trim().is_empty())
+        {
+            return Err(ExportDialogError::EmptyPartitionColumn);
+        }
+        Ok(())
+    }
+
     /// 确认前校验（路径、扩展名、分隔符、分区列）
     pub fn validate(&self) -> Result<(), ExportDialogError> {
         let Some(path) = self.path.as_deref() else {
@@ -298,18 +314,7 @@ impl ExportDialog {
                 }
             }
         }
-        if matches!(self.format, ExportFormat::Csv) && self.csv.delimiter.is_empty() {
-            return Err(ExportDialogError::EmptyDelimiter);
-        }
-        if self
-            .common
-            .partition_by
-            .iter()
-            .any(|column| column.trim().is_empty())
-        {
-            return Err(ExportDialogError::EmptyPartitionColumn);
-        }
-        Ok(())
+        self.validate_options()
     }
 
     /// 将执行的语句（弹窗底部预览）
