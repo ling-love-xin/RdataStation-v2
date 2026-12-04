@@ -164,6 +164,9 @@ pub enum DuckDbExportFormat {
     Parquet,
     /// Excel 工作簿（要 `excel` 扩展）
     Xlsx,
+    /// 逗号分隔文本（【K5-②】不再自研 CSV 编码器：DuckDB 的 `COPY` 是全流式的，
+    /// 边扫表边写文件，正文不经过 Rust 堆——百万行导出的内存与结果集总量无关）
+    Csv,
 }
 
 impl DuckDbExportFormat {
@@ -172,6 +175,7 @@ impl DuckDbExportFormat {
         match self {
             Self::Parquet => "parquet",
             Self::Xlsx => "xlsx",
+            Self::Csv => "csv",
         }
     }
 
@@ -388,6 +392,10 @@ fn copy_table_to_file(
     let options = match format {
         DuckDbExportFormat::Parquet => "FORMAT parquet".to_string(),
         DuckDbExportFormat::Xlsx => "FORMAT xlsx, HEADER true".to_string(),
+        // CSV：`HEADER true` 写列名；NULL 口径交给 DuckDB（默认 `NULLSTR ''` = 真 NULL 写空字段，
+        // 空串由它自己加引号成 `""`，与旧的自研编码器「三分清」同形——见 export_tests 的
+        // `csv_export_keeps_null_blank_string_and_literal_null`）。
+        DuckDbExportFormat::Csv => "FORMAT csv, HEADER true".to_string(),
     };
     let projection = match select {
         Some(select) => format!("SELECT {select} FROM {}", crate::duckdb::quote_ident(table)),
@@ -439,6 +447,51 @@ mod export_tests {
     use serde_json::{Value, json};
     use shared::models::ArrowBatch;
     use std::sync::Arc;
+
+    /// 【K5-②】CSV 交给 DuckDB `COPY`：三种"看着像空"的值不能混
+    /// （真 NULL → 空字段；空串 → `""`；字面 `NULL` → 原样），逗号 / 引号 / 换行按 RFC 4180 转义。
+    ///
+    /// 这条钉的是**导出口径没因为换实现而变**：换的只是写文件的执行者，文件内容照旧。
+    #[test]
+    fn csv_export_keeps_null_blank_string_and_literal_null() {
+        let dir = std::env::temp_dir().join(format!("rds_export_csv_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("out.csv");
+        std::fs::remove_file(&path).ok();
+
+        let columns = vec!["id".to_string(), "v".to_string()];
+        let types = vec!["VARCHAR".to_string(), "VARCHAR".to_string()];
+        let rows = vec![
+            vec![json!("1"), Value::Null],
+            vec![json!("2"), json!("NULL")],
+            vec![json!("3"), json!("")],
+            vec![json!("4"), json!("a,b")],
+            vec![json!("5"), json!("say \"hi\"")],
+            vec![json!("6"), json!("line\nbreak")],
+        ];
+        let stats = export_rows_via_duckdb_batched(
+            &columns,
+            &types,
+            rows.len(),
+            2,
+            |start, len| rows[start..start + len].to_vec(),
+            &path,
+            DuckDbExportFormat::Csv,
+            None,
+        )
+        .expect("CSV 导出应当成功");
+        assert_eq!(stats.rows, 6);
+
+        let text = std::fs::read_to_string(&path).expect("读回 CSV");
+        assert_eq!(
+            text,
+            "id,v\n1,\n2,NULL\n3,\"\"\n4,\"a,b\"\n5,\"say \"\"hi\"\"\"\n6,\"line\nbreak\"\n",
+            "真 NULL 空字段 / 字面 NULL 原样 / 空串带引号；逗号引号换行按 RFC 4180"
+        );
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// Parquet 导出**不需要任何服务器也不需要扩展**（内核自带）：写出去再读回来，
     /// 值的类型与 NULL 都要对上——这是本地分析那条桥接口径在导出侧的回归。

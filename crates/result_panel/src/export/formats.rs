@@ -92,8 +92,11 @@ impl ExportFormat {
     }
 
     /// 这一档是不是**走 DuckDB** 落盘（文本档不是）：面板据此选“同步写文件”还是“后台 COPY”
+    ///
+    /// CSV 也算：DuckDB 的 `COPY` 是全流式的（边扫表边写），比自研逐格编码器省内存
+    /// 且不用维护第二套转义逻辑；SQL 语句类（INSERT / UPDATE / WHERE）与 JSON 仍是文本编码。
     pub fn is_duckdb_backed(self) -> bool {
-        matches!(self, Self::Parquet | Self::Xlsx)
+        matches!(self, Self::Csv | Self::Parquet | Self::Xlsx)
     }
 
     /// 这一档要不要「行定位依据」（键列）
@@ -354,17 +357,20 @@ mod tests {
         assert_eq!(ExportScope::All.label(), "抓全量后导出");
     }
 
-    /// 【B7 切片二】走 DuckDB 的两档：本地不编码（空串），并在菜单里**与文本三档并列**
+    /// 【B7 切片二】走 DuckDB 的档：本地不编码（空串），并在菜单里**与文本档并列**
+    ///
+    /// 【K5-②】CSV 也归到这一组：导出改由 DuckDB `COPY` 全流式写盘（百万行不经过 Rust 堆），
+    /// 但它的**文本编码器仍在**（剪贴板 / 边界动作仍可本地编码），所以只断言"走 DuckDB"，
+    /// 不断言"本地编码为空"。
     #[test]
     fn duckdb_formats_are_marked_and_not_encoded_locally() {
         let entry = entry(&["id"], &[&["1"]]);
-        for format in [ExportFormat::Parquet, ExportFormat::Xlsx] {
+        for format in [
+            ExportFormat::Csv,
+            ExportFormat::Parquet,
+            ExportFormat::Xlsx,
+        ] {
             assert!(format.is_duckdb_backed(), "{} 要走 DuckDB", format.label());
-            assert!(
-                encode(&entry, format, "orders").is_empty(),
-                "{} 不该在本地编码（空串 = 没东西可写）",
-                format.label()
-            );
             assert_eq!(
                 default_file_name(Some("SELECT * FROM orders"), 1, format),
                 format!("orders.{}", format.extension()),
@@ -372,8 +378,15 @@ mod tests {
             );
             assert!(!format.detail().is_empty(), "文件对话框说明不能空着");
         }
+        // 二进制两档在本地没有编码器：空串 = 没东西可写（写这两个格式必须过 DuckDB）
+        for format in [ExportFormat::Parquet, ExportFormat::Xlsx] {
+            assert!(
+                encode(&entry, format, "orders").is_empty(),
+                "{} 不该在本地编码（空串 = 没东西可写）",
+                format.label()
+            );
+        }
         for format in [
-            ExportFormat::Csv,
             ExportFormat::Json,
             ExportFormat::Insert,
             ExportFormat::SqlUpdates,

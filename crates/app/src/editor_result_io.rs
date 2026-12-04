@@ -676,9 +676,10 @@ fn refetch_full(fetch: FullFetch) -> Result<ResultEntry, String> {
             &fetch.connection,
             &fetch.sql,
             FetchDirective::everything(),
-            // 主人留空 = **不落表**：导出这条要的是"把行拿在手里写文件"，落表反而多一跳
-            // （落表 + 再从表里读回来）。等导出改成流式写文件时再给它主人。
-            "",
+            // 【K5-②】主人给文档：超阈值的结果**取数时就直接落本地表**，导出走
+            // `COPY (SELECT * FROM <表>)`——百万行不经过 Rust 堆，内存与结果集总量无关。
+            // 小结果照旧留在内存档（落表有固定开销，不值得为几百行建表）。
+            fetch.document.as_str(),
         )
         .map_err(|error| error.message().to_string())?;
     let (columns, rows, truncated, _fetch) = outcome.table.into_parts();
@@ -700,6 +701,10 @@ fn refetch_full(fetch: FullFetch) -> Result<ResultEntry, String> {
     .with_nulls(nulls)
     .with_column_types(&types)
     .with_connection(Some(fetch.connection));
+    // 取数时已落表：载荷是空的，结果集直接指向那张表（列序一致，见 `adopt_spill` 契约）
+    if let Some(spill) = outcome.spill {
+        entry.adopt_spill(spill.table, spill.rows);
+    }
     entry.key_columns = fetch.key_columns;
     Ok(entry)
 }
@@ -752,13 +757,28 @@ fn write_full_export(
 ) -> Result<usize, String> {
     if format.is_duckdb_backed() {
         let duckdb_format = match format {
+            ExportFormat::Csv => {
+                engine::services::execution_service::DuckDbExportFormat::Csv
+            }
             ExportFormat::Parquet => {
                 engine::services::execution_service::DuckDbExportFormat::Parquet
             }
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
         };
-        // 【D1a-2c】边界物化：内存档页共享 clone，落表档整表读回一次（导出本就要扫全量）
+        // 【K5-②】结果已在本地表里（取数时超阈值落的）：直接 COPY 现成表，**零搬运**——
+        // 不把表读回 Rust 堆再灌一遍临时表（那是同一份数据在大结果上搬两趟）
+        if let Some(table) = entry.source().spill_table() {
+            let stats = engine::services::execution_service::export_existing_table_via_duckdb(
+                table,
+                entry.row_count(),
+                path,
+                duckdb_format,
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok(stats.rows as usize);
+        }
+        // 【D1a-2c】边界物化：内存档页共享 clone（不搬字节）
         let rows = entry.materialized_rows().map_err(|error| error.to_string())?;
         let plan = duckdb_export_plan(
             &rows,
@@ -997,11 +1017,23 @@ impl EditorResultHost {
                     entry.has_more,
                     export_stem(entry, index, format),
                     entry.row_count(),
+                    // 【K5-②】落表档的现成表名：有它就直接 `COPY`，不把表读回 Rust 堆
+                    entry.source().spill_table().map(|table| table.to_string()),
                 )),
                 _ => None,
             }
         };
-        let Some((source, nulls, columns, column_types, has_more, stem, row_count)) = prepared else {
+        let Some((
+            source,
+            nulls,
+            columns,
+            column_types,
+            has_more,
+            stem,
+            row_count,
+            spill_table,
+        )) = prepared
+        else {
             self.panel.update(cx, |panel, cx| {
                 panel.set_notice(
                     Some("这份结果没有可导出的网格（失败 / 写语句结果没有行）".to_string()),
@@ -1032,6 +1064,7 @@ impl EditorResultHost {
             return;
         };
         let duckdb_format = match format {
+            ExportFormat::Csv => engine::services::execution_service::DuckDbExportFormat::Csv,
             ExportFormat::Parquet => engine::services::execution_service::DuckDbExportFormat::Parquet,
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             // 调用方只在 `is_duckdb_backed` 为真时进来；其余档是编码 bug，不是数据问题
@@ -1049,7 +1082,17 @@ impl EditorResultHost {
         cx.spawn(async move |_this, cx| {
             // 建 JSON 行 + 建表 + COPY 全在后台线程：大结果集不该卡 UI
             let job = executor.spawn(async move {
-                // 落表档在这里整表读回（后台线程）；内存档只是一次引用计数 clone
+                // 【K5-②】落表档：表本来就在本地 DuckDB 里，直接 `COPY` 走
+                // （边扫边写，不把百万行读回 Rust 堆）
+                if let Some(table) = spill_table {
+                    return engine::services::execution_service::export_existing_table_via_duckdb(
+                        &table,
+                        row_count,
+                        &path,
+                        duckdb_format,
+                    );
+                }
+                // 内存档：整份行只是引用计数 clone，按批喂 DuckDB
                 let rows = source.materialize()?;
                 let plan = duckdb_export_plan(
                     &rows,

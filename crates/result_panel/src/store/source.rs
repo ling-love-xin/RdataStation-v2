@@ -196,6 +196,17 @@ impl RowSource {
         matches!(self, Self::Spill { .. })
     }
 
+    /// 落表档的**现成表名**（导出直接 `COPY` 这张表，零搬运）；内存档返回 `None`。
+    ///
+    /// 导出不该把表再读回 Rust 堆：`COPY (SELECT * FROM <表>) TO …` 由 DuckDB 边扫边写，
+    /// 内存与结果集总量无关。表归结果集生命周期管，这里只借名，不 `DROP`。
+    pub fn spill_table(&self) -> Option<&str> {
+        match self {
+            Self::Spill { spill, .. } => Some(spill.table()),
+            Self::Memory(_) => None,
+        }
+    }
+
     /// 内存档的整份行；落表档返回 `None`（调用方必须走 [`WindowCache`]）
     pub fn memory_rows(&self) -> Option<&Rows> {
         match self {

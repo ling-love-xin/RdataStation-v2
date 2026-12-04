@@ -287,7 +287,18 @@ BOOL → 1, INT2/INT4 → 2, INT8 → 3, FLOAT4 → 4, FLOAT8 → 5, BYTEA → 6
 | 边界 | `owner` 为空（导出重查、退化端口）**不落表** | 没有主人就没有人清场，宁可不落 |
 | 验收 | `crates/app/tests/k5_large_result_spill.rs`（4 项） | 过阈值 → 载荷清空且行数照报；无主人不落；阈值内零变化；`entry_of` 认领成 Spill 源 |
 
-**还没做的两项**：① 边取边写（今天仍是"取完这一页之后落表"，不是"取第二页时直接写表"——首屏 500 行本身不会触发阈值，触发的是"取全部"；要再省，需要把落表挪进取数循环，属 K5 后续）；② 导出重查（`refetch_full`）仍是全量进内存，改成流式写文件后再给它主人。
+**还没做的两项**：① 边取边写（今天仍是"取完这一页之后落表"，不是"取第二页时直接写表"——首屏 500 行本身不会触发阈值，触发的是"取全部"；要再省，需要把落表挪进取数循环，属 K5 后续）；② 导出重查（`refetch_full`）的**文本三档**（JSON / INSERT / SQL Updates / WHERE）仍是整份读回内存再编码——CSV 与 Parquet / XLSX 已改由 DuckDB `COPY` 写盘（见下）。
+
+**② 的进展（K5-②，2026-12-05）**：导出不再自研编码器，**复用 DuckDB `COPY`**。
+
+| 档 | 写法 | 内存 |
+|---|---|---|
+| CSV | `COPY (SELECT * FROM <表>) TO '…' (FORMAT csv, HEADER true)` | 边扫边写，与行数无关 |
+| Parquet / XLSX | 同上（原路径不变） | 同上 |
+| 落表档（spill） | `export_existing_table_via_duckdb` 直接 COPY 现成表 | **零搬运**（不再读回 Rust 堆） |
+| 内存档（小结果） | `export_rows_via_duckdb_batched` 按批喂临时表再 COPY | 只与批大小有关 |
+
+配套：`refetch_full` 的取数主人由空串改为文档 id——**超阈值的结果在取数时就落本地表**，导出直接 COPY，百万行不经过 Rust 堆；口径不变由 `csv_export_keeps_null_blank_string_and_literal_null` 钉住（真 NULL 空字段 / 空串 `""` / 字面 `NULL` 原样 / RFC 4180 转义，与旧编码器逐字节一致）。
 
 **与"解耦"的区别**：解耦说的是"结果集不持有连接和会话"；驻留形态说的是"数据放在哪儿"。两件事，都在 §3，但不要混。
 
