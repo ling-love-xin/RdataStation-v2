@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>导出参数弹窗 · 原型</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3v11m0 0l4-4m-4 4l-4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2' stroke='%23e2683f' stroke-width='1.7' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0c0e11; --stage:#0a0c0f; --panel:#12161a; --panel2:#171c21; --panel3:#1b2127;
+  --line:#232a31; --line-soft:#1b2127;
+  --fg:#dfe5ec; --muted:#8a949f; --dim:#5d6773;
+  --accent:#e2683f; --accent-soft:rgba(226,104,63,.13);
+  --teal:#6aa8ad; --teal-soft:rgba(106,168,173,.13);
+  --amber:#cfa24b; --amber-soft:rgba(207,162,75,.13);
+  --red:#c9615a; --red-soft:rgba(201,97,90,.14);
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas","SF Mono",monospace;
+  --r:4px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:13px;line-height:1.5}
+body{-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#2a333c;border:2px solid transparent;background-clip:padding-box;border-radius:6px}
+::-webkit-scrollbar-thumb:hover{background:#39454f;background-clip:padding-box}
+::-webkit-scrollbar-track{background:transparent}
+
+.stage{min-height:100vh;padding:18px 18px 26px;display:flex;flex-direction:column;gap:14px;
+  background:
+    radial-gradient(circle at 1px 1px,#171d24 1px,transparent 0) 0 0/22px 22px,
+    linear-gradient(180deg,#0d1013,#0a0c0f 60%);}
+.stage-top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:12.5px}
+.brand svg{width:15px;height:15px}
+.stage-top .ttl{color:var(--muted);font-size:12px;padding-left:12px;border-left:1px solid var(--line)}
+.stage-top .tag{font-family:var(--mono);font-size:10.5px;color:var(--amber);border:1px solid var(--amber-soft);background:var(--amber-soft);padding:1px 7px;border-radius:2px}
+.stage-top .grow{flex:1}
+.stage-top .hint{font-size:11px;color:var(--dim)}
+
+.deck{flex:1;display:flex;justify-content:center;align-items:flex-start;padding:10px 0 4px}
+
+/* ───────── 弹窗 ───────── */
+.dlg{display:flex;flex-direction:column;width:792px;max-width:100%;height:668px;background:var(--panel);
+  border:1px solid #2b343d;border-radius:var(--r);overflow:hidden;
+  box-shadow:0 26px 64px rgba(0,0,0,.62),0 2px 0 rgba(255,255,255,.02) inset;}
+.dlg-head{display:flex;align-items:center;gap:10px;height:36px;padding:0 6px 0 12px;background:var(--panel2);
+  border-bottom:1px solid var(--line);flex:none}
+.dlg-head .ico{width:13px;height:13px;color:var(--accent);flex:none}
+.dlg-head .name{font-size:12.5px;font-weight:600;white-space:nowrap}
+.dlg-head .fmt{font-family:var(--mono);font-size:10.5px;color:var(--teal);border:1px solid var(--teal-soft);
+  background:var(--teal-soft);padding:1px 7px;border-radius:2px}
+.dlg-head .grow{flex:1}
+.xbtn{width:34px;height:35px;border:0;background:transparent;color:var(--muted);display:grid;place-items:center}
+.xbtn:hover{background:#7a2f2c;color:#fff}
+.xbtn svg{width:11px;height:11px}
+
+.dlg-sub{display:flex;align-items:center;gap:10px;padding:7px 12px;background:var(--panel);
+  border-bottom:1px solid var(--line-soft);flex:none;font-size:11px;color:var(--dim);min-width:0}
+.dlg-sub code{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;min-width:0;max-width:420px}
+.dlg-sub .dot{width:3px;height:3px;border-radius:50%;background:var(--dim);flex:none}
+.dlg-sub .grow{flex:1}
+.dlg-sub b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+
+.dlg-body{flex:1;min-height:0;overflow-y:auto;padding:12px 12px 4px}
+.tabs{display:inline-flex;border:1px solid var(--line);border-radius:2px;overflow:hidden;background:var(--panel2);margin-bottom:12px}
+.tabs button{border:0;background:transparent;padding:4px 14px;font-size:11.5px;color:var(--muted)}
+.tabs button+button{border-left:1px solid var(--line)}
+.tabs button[aria-selected="true"]{background:var(--accent-soft);color:var(--accent)}
+.tabs button:hover:not([aria-selected="true"]){background:var(--panel3);color:var(--fg)}
+
+.sect{margin-bottom:14px}
+.sect-h{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.sect-h .t{font-size:11px;color:var(--muted);font-weight:600}
+.sect-h .rule{flex:1;height:1px;background:var(--line-soft)}
+.sect-h .n{font-family:var(--mono);font-size:10px;color:var(--dim)}
+
+.row{display:grid;grid-template-columns:126px 1fr;gap:10px;align-items:start;padding:3px 0;min-height:26px}
+.row>label{font-size:11.5px;color:var(--muted);padding-top:4px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.row .opt{font-family:var(--mono);font-size:9.5px;color:var(--dim);white-space:nowrap}
+.row.dis .ctl{opacity:.42;pointer-events:none}
+.row .why{font-size:10.5px;color:var(--dim);flex-basis:100%}
+
+input[type=text],input[type=number]{border:1px solid var(--line);background:var(--panel2);border-radius:2px;
+  padding:3px 7px;font-size:11.5px;min-width:0;width:180px;font-family:var(--mono)}
+input[type=text]:hover,input[type=number]:hover{border-color:#2e3740}
+input[type=text]:focus,input[type=number]:focus{border-color:#4a5a66;outline:0;background:#141a1f}
+input:disabled{opacity:.45;cursor:not-allowed}
+input.num{width:96px}
+.sel{border:1px solid var(--line);background:var(--panel2);border-radius:2px;padding:2px 4px 2px 7px;display:inline-flex;align-items:center;gap:6px}
+.sel select{border:0;background:transparent;outline:0;font-size:11.5px;padding:2px 0;max-width:220px}
+.sel:focus-within{border-color:#4a5a66}
+
+.sw{display:inline-flex;align-items:center;gap:7px;font-size:11px;color:var(--muted);cursor:pointer;user-select:none}
+.sw input{position:absolute;opacity:0;width:0;height:0}
+.sw .track{width:26px;height:14px;border-radius:7px;background:#242c34;border:1px solid var(--line);position:relative;transition:background .14s}
+.sw .track::after{content:"";position:absolute;left:2px;top:2px;width:8px;height:8px;border-radius:50%;background:#6d7883;transition:transform .14s,background .14s}
+.sw input:checked+.track{background:var(--teal-soft);border-color:#2f4a4c}
+.sw input:checked+.track::after{transform:translateX(12px);background:var(--teal)}
+.sw input:disabled+.track{opacity:.45}
+.sw:has(input:disabled){color:#4a545e;cursor:not-allowed}
+
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--panel2);border-radius:2px;padding:2px 8px;font-size:10.5px;
+  font-family:var(--mono);color:var(--muted)}
+.chip:hover{border-color:#2e3740;color:var(--fg)}
+.chip[aria-pressed="true"]{border-color:#5a3a2c;background:var(--accent-soft);color:var(--accent)}
+.chip[aria-disabled="true"]{opacity:.4;pointer-events:none}
+
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:2px;overflow:hidden;background:var(--panel2)}
+.seg button{border:0;background:transparent;padding:3px 11px;font-size:11px;color:var(--muted)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+.seg button:hover:not([aria-pressed="true"]){background:var(--panel3);color:var(--fg)}
+
+.morebar{display:flex;align-items:center;gap:8px;width:100%;border:1px solid var(--line-soft);
+  background:var(--panel2);border-radius:2px;padding:5px 10px;margin:2px 0 12px;color:var(--muted);font-size:11px}
+.morebar:hover{background:var(--panel3);color:var(--fg)}
+.morebar svg{width:10px;height:10px;transition:transform .14s}
+.morebar[aria-expanded="true"] svg{transform:rotate(90deg)}
+.morebar .n{font-family:var(--mono);font-size:9.5px;color:var(--dim);margin-left:auto}
+
+.sqlbox{border-top:1px solid var(--line);background:#0e1216;flex:none}
+.sqlhead{display:flex;align-items:center;gap:8px;padding:5px 12px;color:var(--dim);font-size:10.5px}
+.sqlhead .grow{flex:1}
+.sqlhead .ok{color:var(--teal);font-family:var(--mono);font-size:9.5px}
+.sqlhead button{border:0;background:transparent;color:var(--dim);font-size:10.5px;padding:0 4px}
+.sqlhead button:hover{color:var(--fg)}
+pre.sql{margin:0;padding:0 12px 10px;font-family:var(--mono);font-size:10.5px;line-height:1.75;
+  color:#9fb0bf;white-space:pre-wrap;word-break:break-all;max-height:118px;overflow:auto}
+pre.sql .k{color:var(--accent)}
+pre.sql .s{color:var(--teal)}
+pre.sql .n{color:var(--amber)}
+pre.sql .c{color:#5d6773}
+.sqlbox.collapsed pre.sql{display:none}
+
+.dlg-foot{flex:none;border-top:1px solid var(--line);background:var(--panel2);padding:9px 12px 10px}
+.pathline{display:flex;align-items:center;gap:8px}
+.pathline .lbl{font-size:11px;color:var(--muted);white-space:nowrap}
+.pathline input{flex:1;width:auto}
+.btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--panel2);
+  padding:3px 10px;border-radius:2px;font-size:11.5px;color:var(--muted);white-space:nowrap}
+.btn:hover{color:var(--fg);border-color:#2e3740}
+.btn.primary{border-color:#5a3a2c;background:var(--accent-soft);color:var(--accent)}
+.btn.primary:hover{color:#f08a63}
+.btn.ghost{border-color:transparent;background:transparent}
+.footline{display:flex;align-items:center;gap:8px;margin-top:8px}
+.footline .note{font-size:10.5px;color:var(--dim);min-width:0}
+.footline .note b{color:var(--muted);font-weight:600}
+.footline .note .warn{color:var(--amber)}
+.footline .grow{flex:1}
+.acts{display:flex;align-items:center;gap:7px}
+
+.toast{position:fixed;right:18px;bottom:18px;background:var(--panel3);border:1px solid #2e3740;
+  border-left:2px solid var(--teal);border-radius:2px;padding:8px 12px;font-size:11.5px;color:var(--fg);
+  box-shadow:0 12px 28px rgba(0,0,0,.5);opacity:0;transform:translateY(6px);transition:opacity .16s,transform .16s;pointer-events:none}
+.toast.on{opacity:1;transform:none}
+
+.stage-note{font-size:11px;color:var(--dim);line-height:1.85;border-top:1px solid var(--line-soft);
+  padding-top:10px;max-width:1100px}
+.stage-note b{color:var(--muted);font-weight:600}
+.stage-note code{font-family:var(--mono);color:var(--muted);font-size:10.5px}
+.stage-note .g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 18px;margin-top:6px}
+
+@media (max-width:860px){
+  .stage{padding:10px 10px 18px}
+  .dlg{width:100%;height:auto;max-height:calc(100vh - 40px)}
+  .dlg-body{max-height:56vh}
+  .row{grid-template-columns:1fr;gap:2px}
+  .row>label{text-align:left;padding-top:0}
+  .stage-note .g{grid-template-columns:1fr}
+  .dlg-sub code{max-width:180px}
+}
+@media (prefers-reduced-motion:reduce){
+  *{transition:none!important}
+}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-top">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M12 3v11m0 0l4-4m-4 4l-4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke="#e2683f" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      RdataStation
+    </div>
+    <span class="ttl">结果集导出 · 参数弹窗</span>
+    <span class="tag">prototype</span>
+    <span class="grow"></span>
+    <span class="hint">切换格式 / 输出形态 / 更多参数，下方语句实时变化</span>
+  </div>
+
+  <div class="deck">
+    <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+      <div class="dlg-head">
+        <svg class="ico" viewBox="0 0 24 24" fill="none"><path d="M12 3v11m0 0l4-4m-4 4l-4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="name" id="dlgTitle">导出结果</span>
+        <span class="fmt" id="fmtChip">CSV</span>
+        <span class="grow"></span>
+        <button class="xbtn" title="关闭" aria-label="关闭" onclick="closeDlg()">
+          <svg viewBox="0 0 12 12" fill="none"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="dlg-sub">
+        <code id="srcSql">SELECT id, name, amount, created_at FROM orders WHERE created_at &gt;= '2026-01-01'</code>
+        <span class="dot"></span>
+        <span>已抓 <b id="fetched">500</b> / 共 <b id="total">1,284,502</b> 行</span>
+        <span class="grow"></span>
+        <span id="shapeNote">单文件</span>
+      </div>
+
+      <div class="dlg-body" id="body">
+        <div class="tabs" role="tablist" id="tabs"></div>
+        <div id="fields"></div>
+        <button class="morebar" id="morebar" aria-expanded="false" onclick="toggleMore()">
+          <svg viewBox="0 0 12 12" fill="none"><path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          更多参数
+          <span class="n" id="moreCount"></span>
+        </button>
+        <div id="moreFields"></div>
+      </div>
+
+      <div class="sqlbox" id="sqlbox">
+        <div class="sqlhead">
+          <span>将执行的语句</span>
+          <span class="ok" id="sqlState">与默认值一致</span>
+          <span class="grow"></span>
+          <button onclick="toggleSql()" id="sqlToggle">收起</button>
+        </div>
+        <pre class="sql" id="sqlPreview"></pre>
+      </div>
+
+      <div class="dlg-foot">
+        <div class="pathline">
+          <span class="lbl" id="pathLabel">保存到</span>
+          <input type="text" id="path" value="D:\export\orders.csv">
+          <button class="btn" id="browseBtn" onclick="browse()">浏览…</button>
+        </div>
+        <div class="footline">
+          <span class="note" id="targetNote"></span>
+          <span class="grow"></span>
+          <div class="acts">
+            <button class="btn ghost" onclick="resetAll()">恢复默认</button>
+            <button class="btn" onclick="closeDlg()">取消</button>
+            <button class="btn primary" onclick="doExport()">导出</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage-note">
+    <b>这张原型要定的三件事</b>
+    <div class="g">
+      <span>① 参数<b>全开放</b>：常规区放高频项，长尾全部收进“更多”，一个参数都不删。</span>
+      <span>② 输出形态<b>单文件 / 目录</b>：选目录即启用分区与多文件组，路径按钮同步变“选择目录”。</span>
+      <span>③ 语句<b>实时预览</b>：控件改动直接反映成 <code>COPY … TO</code>，参数与实现同源，不靠文档猜。</span>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ===== 数据模型：与 Rust 侧 ExportSettings 一一对应 ===== */
+const FORMATS = {
+  csv:     {label:'CSV',     ext:'csv',     note:'文本 · 逗号分隔'},
+  parquet: {label:'Parquet', ext:'parquet', note:'列式二进制'},
+  json:    {label:'JSON',    ext:'json',    note:'对象数组 / 行'},
+  xlsx:    {label:'XLSX',    ext:'xlsx',    note:'需 excel 扩展'}
+};
+
+const DEFAULTS = {
+  csv:{ delimiter:',', header:true, quote:'"', escape:'"', nullstr:'', compression:'none',
+        newline:'', dateformat:'', timestampformat:'', prefix:'', suffix:'' },
+  parquet:{ compression:'snappy', level:'', rowgroup:'', version:'V1',
+        rgbytes:'', rgperfile:'', pagesize:'', dictsize:'', bloom:true, bloomratio:'0.01',
+        fieldids:'', kv:'', int96:false, utc:'AUTO' },
+  json:{ array:true, compression:'none', dateformat:'', timestampformat:'' },
+  xlsx:{ header:true },
+  common:{ mode:'file', partition:[], partitionpath:'', writepartition:false,
+        perthread:false, filesize:'', filename:'', collision:'default',
+        orderby:'', preserveorder:'default', usetmp:'default', extension:'' }
+};
+
+const state = { format:'csv', more:false, sqlOpen:true, values:JSON.parse(JSON.stringify(DEFAULTS)) };
+
+/* ===== 字段定义：t = 控件类型 ===== */
+const F = {
+  csv:{
+    normal:[
+      {k:'delimiter', t:'text', label:'分隔符', opt:'DELIMITER', chips:[',','\\t',';','|'], width:'96px'},
+      {k:'header', t:'switch', label:'写表头', opt:'HEADER'},
+      {k:'nullstr', t:'text', label:'NULL 文本', opt:'NULLSTR', hint:'留空 = NULL 写成空字段，和空串区分得开', width:'120px'},
+      {k:'compression', t:'select', label:'压缩', opt:'COMPRESSION', options:[['none','不压缩'],['gzip','gzip'],['zstd','zstd']]},
+      {k:'quote', t:'text', label:'引号符', opt:'QUOTE', width:'72px'},
+      {k:'escape', t:'text', label:'转义符', opt:'ESCAPE', width:'72px'}
+    ],
+    more:[
+      {k:'dateformat', t:'text', label:'日期格式', opt:'DATEFORMAT', hint:'如 %Y-%m-%d，留空用默认', width:'150px'},
+      {k:'timestampformat', t:'text', label:'时间戳格式', opt:'TIMESTAMPFORMAT', hint:'如 %Y-%m-%d %H:%M:%S', width:'190px'},
+      {k:'newline', t:'text', label:'行分隔符', opt:'NEW_LINE', hint:'按转义串写，如 \\x1e → E\'\\x1e\'', width:'110px'},
+      {k:'prefix', t:'text', label:'文件首缀', opt:'PREFIX', need:'csvNoHeader', width:'110px'},
+      {k:'suffix', t:'text', label:'文件尾缀', opt:'SUFFIX', need:'csvNoHeader', width:'110px'}
+    ]
+  },
+  parquet:{
+    normal:[
+      {k:'compression', t:'select', label:'压缩', opt:'COMPRESSION',
+       options:[['uncompressed','uncompressed'],['snappy','snappy'],['gzip','gzip'],['zstd','zstd'],['brotli','brotli'],['lz4','lz4'],['lz4_raw','lz4_raw']]},
+      {k:'level', t:'number', label:'压缩级别', opt:'COMPRESSION_LEVEL', need:'zstd', hint:'仅 zstd 生效，1–22', width:'86px'},
+      {k:'rowgroup', t:'number', label:'行组行数', opt:'ROW_GROUP_SIZE', hint:'默认 122880', width:'110px'},
+      {k:'version', t:'select', label:'版本', opt:'PARQUET_VERSION', options:[['V1','V1'],['V2','V2']]}
+    ],
+    more:[
+      {k:'rgbytes', t:'text', label:'行组字节数', opt:'ROW_GROUP_SIZE_BYTES', hint:'如 2MB；需 preserve_insertion_order=false 才生效', width:'96px'},
+      {k:'rgperfile', t:'number', label:'每文件行组', opt:'ROW_GROUPS_PER_FILE', hint:'到量换文件 → 输出目录', width:'96px'},
+      {k:'pagesize', t:'number', label:'数据页上限', opt:'DATA_PAGE_SIZE_LIMIT', hint:'字节，默认 100 MiB', width:'120px'},
+      {k:'dictsize', t:'number', label:'字典上限', opt:'DICTIONARY_SIZE_LIMIT', hint:'0 = 关闭字典编码', width:'110px'},
+      {k:'bloom', t:'switch', label:'布隆过滤器', opt:'WRITE_BLOOM_FILTER'},
+      {k:'bloomratio', t:'text', label:'误报率', opt:'BLOOM_FILTER_FALSE_POSITIVE_RATIO', need:'bloom', width:'86px'},
+      {k:'fieldids', t:'text', label:'FIELD_IDS', opt:'FIELD_IDS', hint:'auto 或 {i: 42}', width:'170px'},
+      {k:'kv', t:'text', label:'KV_METADATA', opt:'KV_METADATA', hint:"{k: 'v'}", width:'190px'},
+      {k:'int96', t:'switch', label:'INT96 时间戳', opt:'WRITE_TIMESTAMP_AS_INT96'},
+      {k:'utc', t:'select', label:'UTC 标志', opt:'TIMESTAMP_IS_ADJUSTED_TO_UTC',
+       options:[['AUTO','AUTO'],['TRUE','TRUE'],['FALSE','FALSE']]}
+    ]
+  },
+  json:{
+    normal:[
+      {k:'array', t:'switch', label:'对象数组', opt:'ARRAY', hint:'关 = 每行一条（JSON Lines）'},
+      {k:'compression', t:'select', label:'压缩', opt:'COMPRESSION', options:[['none','不压缩'],['gzip','gzip'],['zstd','zstd']]}
+    ],
+    more:[
+      {k:'dateformat', t:'text', label:'日期格式', opt:'DATEFORMAT', width:'150px'},
+      {k:'timestampformat', t:'text', label:'时间戳格式', opt:'TIMESTAMPFORMAT', width:'190px'}
+    ]
+  },
+  xlsx:{
+    normal:[{k:'header', t:'switch', label:'写表头', opt:'HEADER'}],
+    more:[]
+  }
+};
+
+const COMMON_NORMAL = [
+  {k:'mode', t:'seg', label:'输出形态', opt:'', hint:'目录形态会写出多个文件'},
+  {k:'collision', t:'select', label:'已存在时', opt:'', options:[
+    ['default','默认（覆盖同名文件）'],['overwrite_or_ignore','允许覆盖已有文件'],
+    ['overwrite','清空目标目录'],['append','追加（自动改名）']]}
+];
+const COMMON_MORE = [
+  {k:'partition', t:'chips', label:'分区列', opt:'PARTITION_BY', need:'dir', hint:'即 Hive 布局 col=value/，非空即写目录'},
+  {k:'partitionpath', t:'text', label:'分区路径', opt:'PARTITION_PATH', need:'dir', hint:"表达式，如 'y=' || year", width:'190px'},
+  {k:'writepartition', t:'switch', label:'写入分区列', opt:'WRITE_PARTITION_COLUMNS', need:'dir'},
+  {k:'perthread', t:'switch', label:'每线程一文件', opt:'PER_THREAD_OUTPUT'},
+  {k:'filesize', t:'text', label:'单文件上限', opt:'FILE_SIZE_BYTES', hint:'如 1GB → 超限换文件', width:'96px'},
+  {k:'filename', t:'text', label:'文件名模式', opt:'FILENAME_PATTERN', hint:'支持 {i} / {uuid}', width:'190px'},
+  {k:'orderby', t:'text', label:'写前排序', opt:'ORDER_BY', hint:'如 id DESC, name ASC（不改结果集，只影响写出顺序）', width:'200px'},
+  {k:'preserveorder', t:'tri', label:'保留顺序', opt:'PRESERVE_ORDER'},
+  {k:'usetmp', t:'tri', label:'临时文件', opt:'USE_TMP_FILE', hint:'先写 .tmp 再替换，防中断损坏'},
+  {k:'extension', t:'text', label:'扩展名', opt:'FILE_EXTENSION', width:'86px'}
+];
+const PARTITION_CANDIDATES = ['year','month','region','status','channel'];
+
+/* ===== 小工具 ===== */
+const $ = id => document.getElementById(id);
+const val = (g,k) => state.values[g][k];
+const setVal = (g,k,v) => { state.values[g][k] = v; };
+
+function segHtml(k, opts, cur){
+  return `<div class="seg" role="group">${opts.map(([v,l]) =>
+    `<button type="button" data-seg="${k}" data-v="${v}" aria-pressed="${cur===v}">${l}</button>`).join('')}</div>`;
+}
+function selectHtml(k, opts, cur, disabled){
+  return `<span class="sel"><select data-sel="${k}" ${disabled?'disabled':''}>${opts.map(([v,l]) =>
+    `<option value="${v}" ${cur===v?'selected':''}>${l}</option>`).join('')}</select></span>`;
+}
+function switchHtml(k, cur, disabled){
+  return `<label class="sw"><input type="checkbox" data-sw="${k}" ${cur?'checked':''} ${disabled?'disabled':''}><span class="track"></span></label>`;
+}
+function rowHtml(f, group, disabled, why){
+  const cur = val(group, f.k);
+  let ctl = '';
+  if (f.t==='text')   ctl = `<input type="text" data-in="${f.k}" value="${esc(cur)}" style="width:${f.width||'180px'}">`
+      + (f.chips?`<span class="chips">${f.chips.map(c=>`<button type="button" class="chip" data-chip="${f.k}" data-v="${esc(c)}">${c==='\\t'?'\\t (Tab)':c}</button>`).join('')}</span>`:'');
+  if (f.t==='number') ctl = `<input type="number" class="num" data-in="${f.k}" value="${esc(cur)}" style="width:${f.width||'96px'}">`;
+  if (f.t==='select') ctl = selectHtml(f.k, f.options, cur, disabled);
+  if (f.t==='switch') ctl = switchHtml(f.k, cur, disabled);
+  if (f.t==='seg')    ctl = segHtml(f.k, [['file','单文件'],['dir','目录（分区）']], cur);
+  if (f.t==='tri')    ctl = selectHtml(f.k, [['default','默认'],['true','开'],['false','关']], cur);
+  if (f.t==='chips'){
+    ctl = `<span class="chips">${PARTITION_CANDIDATES.map(c => {
+      const on = (cur||[]).includes(c);
+      return `<button type="button" class="chip" data-part="${c}" aria-pressed="${on}" ${disabled?'aria-disabled="true"':''}>${c}</button>`;
+    }).join('')}</span>`;
+  }
+  const tag = disabled ? ' dis' : '';
+  return `<div class="row${tag}">
+    <label for="f_${group}_${f.k}">${f.label}${f.opt?`<span class="opt"> ${f.opt}</span>`:''}</label>
+    <div class="ctl">${ctl}${disabled&&why?`<span class="why">${why}</span>`:''}${f.hint&&!disabled?`<span class="why">${f.hint}</span>`:''}</div>
+  </div>`;
+}
+
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+/* 依赖判定：返回 [disabled, why] */
+function need(f, group){
+  const c = state.values.common;
+  if (f.need==='csvNoHeader') return [state.values.csv.header, '需关闭“写表头”'];
+  if (f.need==='zstd')        return [state.values.parquet.compression!=='zstd', '仅 zstd 可调'];
+  if (f.need==='bloom')       return [!state.values.parquet.bloom, '需开启布隆过滤器'];
+  if (f.need==='dir')         return [c.mode!=='dir', '需切到“目录（分区）”'];
+  return [false,''];
+}
+
+/* ===== 渲染 ===== */
+function render(){
+  const fmt = state.format;
+  $('fmtChip').textContent = FORMATS[fmt].label;
+
+  $('tabs').innerHTML = Object.entries(FORMATS).map(([k,v]) =>
+    `<button role="tab" aria-selected="${k===fmt}" data-tab="${k}">${v.label}</button>`).join('');
+
+  const normal = F[fmt].normal;
+  let html = `<div class="sect">
+      <div class="sect-h"><span class="t">输出</span><span class="rule"></span><span class="n">${FORMATS[fmt].note}</span></div>
+      ${COMMON_NORMAL.map(f=>rowHtml(f,'common',false)).join('')}
+    </div>
+    <div class="sect">
+      <div class="sect-h"><span class="t">${FORMATS[fmt].label} 参数</span><span class="rule"></span><span class="n">${normal.length} 项</span></div>
+      ${normal.map(f=>{const [d,w]=need(f,fmt);return rowHtml(f,fmt,d,w);}).join('')}
+    </div>`;
+  $('fields').innerHTML = html;
+
+  const more = [...F[fmt].more, ...COMMON_MORE].filter(f=>f.t!=='chips' || state.values.common.mode==='dir');
+  $('moreCount').textContent = `${F[fmt].more.length + COMMON_MORE.length} 项`;
+  $('moreFields').innerHTML = state.more
+    ? `<div class="sect"><div class="sect-h"><span class="t">长尾参数</span><span class="rule"></span></div>
+       ${F[fmt].more.map(f=>{const [d,w]=need(f,fmt);return rowHtml(f,fmt,d,w);}).join('')}
+       ${COMMON_MORE.map(f=>{const [d,w]=need(f,'common');return rowHtml(f,'common',d,w);}).join('')}</div>`
+    : '';
+  $('morebar').setAttribute('aria-expanded', String(state.more));
+
+  const dir = state.values.common.mode==='dir';
+  $('shapeNote').textContent = dir ? '目录 · 多文件' : '单文件';
+  $('pathLabel').textContent = dir ? '输出目录' : '保存到';
+  $('browseBtn').textContent = dir ? '选择目录…' : '浏览…';
+  $('path').value = suggestPath(dir);
+
+  const parts = partitionParts();
+  $('targetNote').innerHTML = dir
+    ? `将写入<b>目录</b>${parts.length?`，按 ${parts.join(' / ')} 分区`:''}<span class="warn"></span>`
+    : `将写入<b>1 个文件</b>，${FORMATS[fmt].label} 格式`;
+
+  renderSql();
+}
+
+function suggestPath(dir){
+  const ext = FORMATS[state.format].ext;
+  return dir ? `D:\\export\\orders` : `D:\\export\\orders.${ext}`;
+}
+function partitionParts(){ return state.values.common.partition || []; }
+
+/* ===== 语句生成：与 Rust options.copy_fragment() 同序 ===== */
+function pick(v){ return v!=='' && v!=null; }
+function q(s){ return `'${String(s).replace(/'/g,"''")}'`; }
+
+function fragments(){
+  const f = state.format, v = state.values[f], c = state.values.common;
+  const out = [];
+  const push = (k, val, quote) => out.push([k, quote?q(val):val]);
+
+  if (f==='csv'){
+    push('HEADER', String(v.header), false);
+    push('DELIMITER', v.delimiter, true);
+    push('QUOTE', v.quote, true);
+    push('ESCAPE', v.escape, true);
+    push('NULLSTR', v.nullstr, true);
+    if (v.compression!=='none') push('COMPRESSION', v.compression, true);
+    if (pick(v.dateformat)) push('DATEFORMAT', v.dateformat, true);
+    if (pick(v.timestampformat)) push('TIMESTAMPFORMAT', v.timestampformat, true);
+    if (pick(v.newline)) out.push(['NEW_LINE', `E${q(v.newline)}`]);
+    if (!v.header && pick(v.prefix) && pick(v.suffix)){
+      push('PREFIX', v.prefix, true); push('SUFFIX', v.suffix, true);
+    }
+  }
+  if (f==='parquet'){
+    push('COMPRESSION', v.compression, true);
+    push('PARQUET_VERSION', v.version, true);
+    if (v.compression==='zstd' && pick(v.level)){
+      const n = Math.min(22, Math.max(1, parseInt(v.level,10)||3));
+      out.push(['COMPRESSION_LEVEL', String(n)]);
+    }
+    if (pick(v.rowgroup) && +v.rowgroup>0) out.push(['ROW_GROUP_SIZE', String(+v.rowgroup)]);
+    if (pick(v.rgbytes)) push('ROW_GROUP_SIZE_BYTES', v.rgbytes, true);
+    if (pick(v.rgperfile) && +v.rgperfile>0) out.push(['ROW_GROUPS_PER_FILE', String(+v.rgperfile)]);
+    if (pick(v.pagesize) && +v.pagesize>0) out.push(['DATA_PAGE_SIZE_LIMIT', String(+v.pagesize)]);
+    if (pick(v.dictsize)) out.push(['DICTIONARY_SIZE_LIMIT', String(+v.dictsize)]);
+    if (!v.bloom) out.push(['WRITE_BLOOM_FILTER', 'false']);
+    if (v.bloom && pick(v.bloomratio)) out.push(['BLOOM_FILTER_FALSE_POSITIVE_RATIO', String(parseFloat(v.bloomratio)||0.01)]);
+    if (pick(v.fieldids)) out.push(['FIELD_IDS', v.fieldids.trim()]);
+    if (pick(v.kv)) out.push(['KV_METADATA', v.kv.trim()]);
+    if (v.int96) out.push(['WRITE_TIMESTAMP_AS_INT96','true']);
+    if (v.utc!=='AUTO') push('TIMESTAMP_IS_ADJUSTED_TO_UTC', v.utc, true);
+  }
+  if (f==='json'){
+    out.push(['ARRAY', String(v.array)]);
+    if (v.compression!=='none') push('COMPRESSION', v.compression, true);
+    if (pick(v.dateformat)) push('DATEFORMAT', v.dateformat, true);
+    if (pick(v.timestampformat)) push('TIMESTAMPFORMAT', v.timestampformat, true);
+  }
+  if (f==='xlsx'){
+    out.push(['HEADER', String(v.header)]);
+  }
+
+  // 通用组
+  if (c.partition.length){
+    out.push(['PARTITION_BY', `(${c.partition.map(p=>`"${p}"`).join(', ')})`]);
+    if (pick(c.partitionpath)) out.push(['PARTITION_PATH', c.partitionpath.trim()]);
+    if (c.writepartition) out.push(['WRITE_PARTITION_COLUMNS','true']);
+  }
+  if (c.perthread) out.push(['PER_THREAD_OUTPUT','true']);
+  if (pick(c.filesize)) push('FILE_SIZE_BYTES', c.filesize, true);
+  if (pick(c.filename)) push('FILENAME_PATTERN', c.filename, true);
+  if (c.collision==='overwrite_or_ignore') out.push(['OVERWRITE_OR_IGNORE','true']);
+  if (c.collision==='overwrite') out.push(['OVERWRITE','true']);
+  if (c.collision==='append') out.push(['APPEND','true']);
+  if (pick(c.orderby)) out.push(['ORDER_BY', `(${c.orderby.trim()})`]);
+  if (c.preserveorder!=='default') out.push(['PRESERVE_ORDER', c.preserveorder]);
+  if (c.usetmp!=='default') out.push(['USE_TMP_FILE', c.usetmp]);
+  if (pick(c.extension)) push('FILE_EXTENSION', c.extension.replace(/^\./,''), true);
+  return out;
+}
+
+function sqlText(){
+  const parts = fragments();
+  const fmtUpper = state.format.toUpperCase();
+  const target = state.values.common.mode==='dir' ? suggestPath(true) : suggestPath(false);
+  const opts = [`FORMAT ${fmtUpper}`, ...parts.map(([k,v])=>`${k} ${v}`)];
+  return `COPY (\n  SELECT id, name, amount, created_at\n  FROM orders\n  WHERE created_at >= '2026-01-01'\n)\nTO '${target}'\n  (${opts.join(',\n   ')});`;
+}
+
+function renderSql(){
+  const txt = sqlText();
+  const kw = /\b(COPY|TO|SELECT|FROM|WHERE|AS|true|false|FORMAT)\b/g;
+  let html = esc(txt);
+  html = html.replace(/('[^']*')/g, '<span class="s">$1</span>');
+  html = html.replace(/(^|\n)(\s*)([A-Z_]{2,})(?= )/g, (m,a,b,c)=>`${a}${b}<span class="k">${c}</span>`);
+  html = html.replace(/\b(FORMAT)\b/g, '<span class="k">FORMAT</span>');
+  html = html.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="n">$1</span>');
+  $('sqlPreview').innerHTML = html;
+  const parts = fragments();
+  const changed = JSON.stringify(state.values) !== JSON.stringify(DEFAULTS);
+  $('sqlState').textContent = changed ? `${parts.length} 项参数（已改动）` : '与默认值一致';
+  $('sqlState').style.color = changed ? 'var(--amber)' : 'var(--teal)';
+}
+
+/* ===== 交互 ===== */
+document.addEventListener('click', e => {
+  const tab = e.target.closest('[data-tab]');
+  if (tab){ state.format = tab.dataset.tab; render(); return; }
+
+  const seg = e.target.closest('[data-seg]');
+  if (seg){ setVal('common', seg.dataset.seg, seg.dataset.v); render(); return; }
+
+  const chip = e.target.closest('[data-chip]');
+  if (chip){ setVal(state.format, chip.dataset.chip, chip.dataset.v); render(); return; }
+
+  const part = e.target.closest('[data-part]');
+  if (part){
+    const c = state.values.common;
+    const k = part.dataset.part;
+    c.partition = c.partition.includes(k) ? c.partition.filter(x=>x!==k) : [...c.partition, k];
+    render(); return;
+  }
+});
+
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset.in){
+    setVal(state.format, t.dataset.in, t.value);
+    renderSql();
+  }
+});
+
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.sel){
+    setVal('common', t.dataset.sel, t.value);
+    // 格式组的 select 与通用组同名键不会冲突：先看是否在通用键里
+    if (!(t.dataset.sel in DEFAULTS.common)) setVal(state.format, t.dataset.sel, t.value);
+    render(); return;
+  }
+  if (t.dataset.sw){
+    const k = t.dataset.sw;
+    const target = (k in DEFAULTS.common) ? 'common' : state.format;
+    setVal(target, k, t.checked);
+    render(); return;
+  }
+});
+
+function toggleMore(){ state.more = !state.more; render(); }
+function toggleSql(){
+  state.sqlOpen = !state.sqlOpen;
+  $('sqlbox').classList.toggle('collapsed', !state.sqlOpen);
+  $('sqlToggle').textContent = state.sqlOpen ? '收起' : '展开';
+}
+function resetAll(){
+  state.values = JSON.parse(JSON.stringify(DEFAULTS));
+  render(); toast('已恢复默认参数');
+}
+function browse(){ toast(state.values.common.mode==='dir' ? '原型：这里会弹系统目录选择框' : '原型：这里会弹系统保存框'); }
+function doExport(){
+  toast(`已提交导出：${FORMATS[state.format].label} · ${state.values.common.mode==='dir'?'目录':'单文件'}（原型不写盘）`);
+}
+function closeDlg(){ toast('原型：关闭需要宿主重绘对话框层'); }
+
+let toastTimer;
+function toast(msg){
+  const el = $('toast');
+  el.textContent = msg; el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>el.classList.remove('on'), 2200);
+}
+
+render();
+</script>
+</body>
+</html>
