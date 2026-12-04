@@ -20,6 +20,11 @@ use super::EditorView;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Cells {
     spans: Vec<CellSpan>,
+    /// 正在跑的那一格（0 基；`None` = 没有格在跑）
+    ///
+    /// 真相在宿主那份格账（只有它知道"已受理、终态没到"），本层只存宿主推过来的数。
+    /// 编辑会让格号位移：这个值不随正文变，靠回执路径上每次 `resync` 重新推一遍纠正。
+    running: Option<usize>,
 }
 
 impl Cells {
@@ -36,6 +41,13 @@ impl Cells {
     /// 清空（切出 `Cells` 形态时）
     pub fn clear(&mut self) {
         self.spans.clear();
+        // 切出去就没有"格在跑"这回事了（单文档形态不报格数，也不报执行中）
+        self.running = None;
+    }
+
+    /// 正在跑的那一格（0 基）
+    pub fn running(&self) -> Option<usize> {
+        self.running
     }
 
     pub fn spans(&self) -> &[CellSpan] {
@@ -65,6 +77,22 @@ impl EditorView {
     /// 当前分格快照（状态栏与测试读口）
     pub fn cells(&self) -> &Cells {
         &self.cells
+    }
+
+    /// 宿主推过来的"正在跑哪一格"（0 基；`None` = 没有格在跑）
+    ///
+    /// 只在真的变了才 `notify`：回执会连续来（流式每块一次），不变还重绘等于每块刷一次状态栏。
+    pub fn set_cells_running(&mut self, running: Option<usize>, cx: &mut Context<Self>) {
+        if self.cells.running == running {
+            return;
+        }
+        self.cells.running = running;
+        cx.notify();
+    }
+
+    /// 状态栏"执行中"那一段的判据（0 基格号）
+    pub fn cells_running(&self) -> Option<usize> {
+        self.cells.running()
     }
 
     /// 状态栏那一格要的数字：(1 基当前格, 总数)

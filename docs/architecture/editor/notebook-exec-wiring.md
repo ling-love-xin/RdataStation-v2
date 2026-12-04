@@ -425,10 +425,19 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 
 `chrome/status_bar.rs` 的 `cells: Option<CellCount>`（刀 17）已有 `2/7`；本轮只加一处执行态：
 
-- 有格在跑：`2/7 · 执行中`（`Input.cells` 增加 `running: bool`，不新开段）。
+- 有格在跑：`2/7 · 第 3 格执行中`（`CellCount` 增 `running: Option<usize>`，紧跟在位置段后新开一段，不并进 `2/7`）。
+  **为什么点名格号而不写"执行中"**：光标可以一边等结果一边挪到别处，`2/7` 说的是光标所在格，两者不是一件事；把"执行中"挂在 `2/7` 上会让人读成"这一格在跑"。
 - 全跑结束带失败：`2/7 · 6/7 已跑`（失败格数在卡片上给，状态栏不堆细节）。
 
 `NextCell` 那颗 ghost 按钮（`editor-cell-next`）不动。
+
+**实际落地（刀 D-3e，2026-12-05）：执行态已接**
+- 判据在格账：`CellOutputs::running(document) -> Option<usize>`（0 基，取 `CellState::Running` 的最小格号）。只认"已受理、终态没到"的卡，不是宿主记的"我刚提交过"——提交被通道拒掉、进程崩掉时卡会以失败 / 取消收尾，这里自然回到 `None`。
+- 通路：`EditorOutputHost::resync` 每拍把 `running` 推进 `EditorView::set_cells_running`（内部比对，不变不重绘）→ `status()` 折进 `CellCount.running`（1 基）→ `build` 出新段，色调 `Tone::Info`（新增档，取 `colors.info`）。
+- 编辑会让格号位移：`running` 不随正文重算，靠回执路径每次 `resync` 重推纠正（流式每块都会 `resync`）。
+- 切出 `Cells` 形态时 `Cells::clear()` 一并清 `running`（单文档形态不报格数，也不报执行中）。
+- 测试：`tests/editor_cell_outputs.rs` 的 `running_names_the_cell_between_started_and_finished`（提交未受理 → 不算；受理 → `Some(1)`；终态 → `None`；别的文档不算）；`tests/editor_output_view.rs` 的 `a_running_cell_is_reported_in_the_status_bar`（左段出现「第 1 格执行中」，终态后撤掉且位置段仍在）。
+- **仍未接**：`run.execute-all` 的"6/7 已跑"汇总（要等排程器那刀）。
 
 ---
 
@@ -485,7 +494,7 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 | `crates/app/src/editor_exec_pump.rs` | `Started`/`Chunk`/`Finished` 三路都按 handle 写格存储；`HostRef::Cells` 注册与新宿主 resync |
 | `crates/app/src/editor_cell_output_view.rs` | 新建：卡片栈（卡头：`第 N 格 · In[n] · 耗时 · 折叠 · 跳格`，正文走 `editor_ui::notebook::output::render`，陈旧徽标） |
 | `crates/app/src/editor_adapter.rs` / 网关 | `run_cells_all` + `NotebookRunner` 接线 + `advance_sink` 两用 |
-| `crates/editor/ui/src/chrome/status_bar.rs` | `Input.cells.running` |
+| `crates/editor/ui/src/chrome/status_bar.rs` | `CellCount.running`（刀 D-3e；`Tone::Info` 取 `colors.info`） |
 
 **验收**
 

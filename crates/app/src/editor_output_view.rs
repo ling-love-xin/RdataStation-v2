@@ -319,13 +319,20 @@ impl EditorOutputHost {
         let document = self.editor.read(cx).document_id().clone();
         // 逐格档：真相在格账里，投影成卡片就收工（不看文档单槽——那里只留"最近一条"，多格会被压成一张）
         if let Some(cells) = self.cells.as_ref() {
-            let cards: Vec<CellCard> = cells
-                .borrow()
-                .cells(&document)
-                .into_iter()
-                .map(CellCard::of)
-                .collect();
+            let (cards, running) = {
+                let ledger = cells.borrow();
+                let cards: Vec<CellCard> = ledger
+                    .cells(&document)
+                    .into_iter()
+                    .map(CellCard::of)
+                    .collect();
+                (cards, ledger.running(&document))
+            };
             self.cards = cards;
+            // 状态栏「第 N 格执行中」：判据在格账，编辑器只负责显示——所以每拍都推一次
+            // （推过去内部会比对，没变不重绘）
+            self.editor
+                .update(cx, |view, cx| view.set_cells_running(running, cx));
             cx.notify();
             return;
         }

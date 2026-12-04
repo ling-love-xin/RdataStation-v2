@@ -39,6 +39,8 @@ pub enum Tone {
     Success,
     Warning,
     Danger,
+    /// 进行中的事实（"第 N 格执行中"）：不是结果、不是错误，也不该淡成 mute
+    Info,
 }
 
 /// 一段文案
@@ -156,6 +158,11 @@ pub struct Badges<'a> {
 pub struct CellCount {
     pub index: usize,
     pub total: usize,
+    /// 正在跑的那一格（1 基；`None` = 本文件此刻没有格在跑）
+    ///
+    /// 与 `index` 是两件事：用户可以一边等结果一边把光标挪走，所以"执行中"必须
+    /// 按**格号**如实报，不能挂在 `2/7` 上冒充光标所在格。
+    pub running: Option<usize>,
 }
 
 /// 一次渲染的入参（只读，全部由调用方从自家状态搬来）
@@ -333,6 +340,14 @@ pub fn build(input: &Input) -> StatusBarModel {
             Segment::new(Slot::Left, format!("{}/{}", cells.index, cells.total), Tone::Muted)
                 .with_action(SegmentAction::NextCell),
         );
+        if let Some(running) = cells.running {
+            // 进行中如实点名是哪一格（光标可能在别处）：不写"执行中…"糊过去
+            segments.push(Segment::new(
+                Slot::Left,
+                format!("第 {running} 格执行中"),
+                Tone::Info,
+            ));
+        }
     }
     if let Some(dialect) = input.dialect {
         // 方言紧跟文档形状：它也是"这份东西是什么"，不是"此刻怎么执行"。
@@ -540,7 +555,8 @@ fn weight(tone: Tone) -> u8 {
     match tone {
         Tone::Muted => 0,
         Tone::Normal | Tone::Success => 1,
-        Tone::Warning => 2,
-        Tone::Danger => 3,
+        Tone::Info => 2,
+        Tone::Warning => 3,
+        Tone::Danger => 4,
     }
 }

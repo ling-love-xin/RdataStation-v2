@@ -660,6 +660,49 @@ fn editing_a_cell_marks_its_output_stale(cx: &mut TestAppContext) {
     );
 }
 
+/// 有格在跑时，状态栏要如实点名是哪一格；终态到了就撤掉
+#[gpui_kit::test]
+fn a_running_cell_is_reported_in_the_status_bar(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let cells = Rc::new(RefCell::new(CellOutputs::new()));
+    let ledger = Rc::clone(&cells);
+    let cells_in = Rc::clone(&cells);
+    let store_in = Rc::clone(&store);
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| {
+            EditorView::new(cells_panel(), &PYTHON_PROFILE, "# %%\na = 1\n", window, cx)
+        });
+        EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+    });
+
+    // 受理一格：卡进 `Running`，状态栏左段应出现「第 1 格执行中」
+    ledger.borrow_mut().started(&doc(), "cell-0-1");
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    let left = cx
+        .update(|_window, cx| {
+            host.read(cx).editor().read(cx).status(cx).text_for(editor_ui::chrome::status_bar::Slot::Left)
+        })
+        .expect("左段总有文档身份");
+    assert!(left.contains("第 1 格执行中"), "左段 = {left}");
+
+    // 终态到了：执行中撤掉，位置仍报（`1/1`）
+    ledger.borrow_mut().finish(&Envelope::new(
+        doc().as_str(),
+        "cell-0-1",
+        Some(5),
+        Outcome::Message("1".into()),
+    ));
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    let left = cx
+        .update(|_window, cx| {
+            host.read(cx).editor().read(cx).status(cx).text_for(editor_ui::chrome::status_bar::Slot::Left)
+        })
+        .expect("左段总有文档身份");
+    assert!(!left.contains("执行中"), "左段 = {left}");
+    assert!(left.contains("1/1"), "位置段仍在：左段 = {left}");
+}
+
 /// 折叠态：新到的卡默认展开；`Accordion` 的回写只记「被折叠的句柄」
 #[gpui_kit::test]
 fn cells_cards_default_open_and_fold_writes_back(cx: &mut TestAppContext) {

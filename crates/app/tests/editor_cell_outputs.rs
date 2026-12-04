@@ -121,6 +121,26 @@ fn rescan_marks_the_edited_cell_stale_and_prunes_the_gone_one() {
     );
 }
 
+/// 正在跑哪一格：只认"已受理、终态没到"的卡
+#[test]
+fn running_names_the_cell_between_started_and_finished() {
+    let mut cells = CellOutputs::new();
+    assert_eq!(cells.running(&doc()), None, "没有卡就没有格在跑");
+
+    cells.intend(&doc(), "cell-1-1", 7);
+    assert_eq!(cells.running(&doc()), None, "只是提交了、卡还没建：不算在跑");
+
+    cells.started(&doc(), "cell-1-1");
+    assert_eq!(cells.running(&doc()), Some(1));
+
+    cells.finish(&envelope("cell-1-1", message("ok")));
+    assert_eq!(cells.running(&doc()), None, "终态到了就不在跑");
+
+    // 别的文档的卡不算数
+    cells.started(&DocumentId::new("note-2"), "cell-0-1");
+    assert_eq!(cells.running(&doc()), None);
+}
+
 /// 只认流：`stream` 累积口径没被这次改动碰坏（`Stream` 位仍在终态里）
 #[test]
 fn a_finished_stream_still_backfills_an_empty_one() {

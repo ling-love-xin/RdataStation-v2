@@ -43,8 +43,15 @@ impl EditorView {
             lock: self.panel.lock(),
             tier: self.panel.doc().tier(),
             shape: self.panel.spec().shape,
-            // 分格计数：只在分析模式、且这一篇真的切出了格时才摆（`cell_position` 自己判空篇）
-            cells: self.cell_position(cx).map(|(index, total)| status_bar::CellCount { index, total }),
+            // 分格计数：只在分析模式、且这一篇真的切出了格时才摆（`cell_position` 自己判空篇）；
+            // "第 N 格执行中"同源——运行态由宿主在回执路径推入，本层不猜
+            cells: self
+                .cell_position(cx)
+                .map(|(index, total)| status_bar::CellCount {
+                    index,
+                    total,
+                    running: self.cells_running().map(|zero_based| zero_based + 1),
+                }),
             exec: self.panel.session().backend(),
             channel: self
                 .panel
@@ -513,5 +520,6 @@ fn tone_color(tone: Tone, theme: &Theme) -> Hsla {
         Tone::Success => colors.success,
         Tone::Warning => colors.warning,
         Tone::Danger => colors.danger,
+        Tone::Info => colors.info,
     }
 }

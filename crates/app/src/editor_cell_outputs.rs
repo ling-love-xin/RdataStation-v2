@@ -296,6 +296,20 @@ impl CellOutputs {
         outcome
     }
 
+    /// 正在跑的那一格（0 基；`None` = 这份文档此刻没有格在跑）
+    ///
+    /// 判据是卡自己的状态（`Started` 到了、终态没到），不是宿主记的"我刚提交过"：
+    /// 提交被通道拒掉、进程崩掉之后，卡会以失败 / 取消收尾，这里自然回到 `None`。
+    /// 同一时刻只可能有一格在跑（内核侧串行），真有并列就报格号最小的那张。
+    pub fn running(&self, document: &DocumentId) -> Option<usize> {
+        self.map
+            .values()
+            .filter(|output| &output.document == document)
+            .filter(|output| matches!(output.state, CellState::Running))
+            .map(|output| output.index)
+            .min()
+    }
+
     /// 一份文档的卡，按格号升序（同格号不可能有多张，见 `started`）
     pub fn cells(&self, document: &DocumentId) -> Vec<&CellOutput> {
         let mut cells: Vec<&CellOutput> = self
