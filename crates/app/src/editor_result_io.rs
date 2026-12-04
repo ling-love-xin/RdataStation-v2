@@ -676,6 +676,9 @@ fn refetch_full(fetch: FullFetch) -> Result<ResultEntry, String> {
             &fetch.connection,
             &fetch.sql,
             FetchDirective::everything(),
+            // 主人留空 = **不落表**：导出这条要的是"把行拿在手里写文件"，落表反而多一跳
+            // （落表 + 再从表里读回来）。等导出改成流式写文件时再给它主人。
+            "",
         )
         .map_err(|error| error.message().to_string())?;
     let (columns, rows, truncated, _fetch) = outcome.table.into_parts();

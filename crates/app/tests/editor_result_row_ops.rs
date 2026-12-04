@@ -59,6 +59,7 @@ fn envelope() -> Envelope {
         affected_rows: None,
         has_more: false,
         audit: None,
+        spill: None,
     })
 }
 

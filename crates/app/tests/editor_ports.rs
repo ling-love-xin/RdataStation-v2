@@ -777,7 +777,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
             environment: Some("prod".to_string()),
         },
         applied: None,
-    })
+    }, None)
     .expect("行宽一致");
     assert_eq!(audited.affected_rows, Some(3), "驱动报了就带回");
     assert_eq!(
@@ -794,7 +794,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
         truncated: false,
         audit: AuditMark::default(),
         applied: None,
-    })
+    }, None)
     .expect("行宽一致");
     assert_eq!(plain.audit, None);
 
@@ -806,7 +806,7 @@ fn the_engine_outcome_carries_affected_rows_and_the_audit_badge_as_is() {
         truncated: true,
         audit: AuditMark::default(),
         applied: None,
-    })
+    }, None)
     .expect("行宽一致");
     assert_eq!(unreported.affected_rows, None);
     assert!(unreported.table.truncated(), "截断标记照搬引擎");

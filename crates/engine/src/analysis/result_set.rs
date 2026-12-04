@@ -97,6 +97,13 @@ fn invalid(message: String) -> CoreError {
 /// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短
 const ROWS_AT_BATCH: usize = 500;
 
+/// 结果集落表阈值（96 MiB）：取数收尾时按 **Arrow 载荷** 估算字节，超过就落本地表（K5）
+///
+/// 与面板侧 `RowSource::SPILL_THRESHOLD_BYTES` 是**同一个数**（那边按 typed 行估算，
+/// 这边按 Arrow 载荷估算；两处都只判定"要不要落表"，落表本身收敛到一条原语）。
+/// 定义在引擎是为了让执行端口（app）不必依赖面板 crate。
+pub const RESULT_SPILL_THRESHOLD_BYTES: usize = 96 * 1024 * 1024;
+
 /// **结果集落表**（D 档原语）：一份结果写进 `tmp_q_` 临时表，之后按 `rowid` 窗口读。
 ///
 /// 与 [`materialize_rows`] 的差别是**增量**：建表、逐批追加、按窗口取，不必先把
@@ -140,6 +147,20 @@ impl ResultSpill {
             target,
             columns: columns.to_vec(),
         })
+    }
+
+    /// **认领一张已经存在的落表**（宿主拿到回执里的表名后用它接上，K5）
+    ///
+    /// 与 [`Self::create`] 的差别是"不建表、不灌数"：表是执行端口在取数收尾时建的，
+    /// 结果面板只负责按 `rowid` 窗口读它、并在丢弃时 `drop_table`。回收责任仍在最后持有者。
+    pub fn adopt(table: impl Into<String>, columns: Vec<String>) -> Self {
+        let table = table.into();
+        let target = crate::duckdb::temp_table::qualified(&table);
+        Self {
+            table,
+            target,
+            columns,
+        }
     }
 
     /// 裸表名（`tmp_q_…`）

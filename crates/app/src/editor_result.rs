@@ -24,6 +24,8 @@ pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
     let (document, elapsed_ms, outcome, meta) = envelope.into_parts();
     // 本地二次分析的回执：落位是「新开一份」，条目还要带 `analysis` 标记（刷新 / 取段要拒）
     let analysis = meta.placement == Placement::Analysis;
+    // 【K5】端口已落表的回执：表名与行数先取出来（`meta` 其余字段逐个 move 进条目）
+    let spill = meta.spill.clone();
     match outcome {
         Outcome::Table(table) => {
             let (owned_columns, rows, truncated, fetch) = table.into_parts();
@@ -58,7 +60,13 @@ pub fn entry_of(envelope: Envelope) -> Option<ResultEntry> {
             .with_analysis(analysis);
             // 【D1a-2c】落表收尾：列类型 / NULL 位图都补齐之后才判（建表要用真实类型）。
             // 阈值内仍是内存档（行为零变化）；超阈值把行搬进本地 DuckDB，失败回退内存并记降级原因。
-            entry.try_spill(&owner);
+            //
+            // 【K5】执行端口已经落过表（`meta.spill`）：直接用它的表，别在面板里再搬一遍——
+            // 那条路的数据从来没进过内存，`try_spill` 也无事可做（`rows` 是空的）。
+            match spill {
+                Some(spill) => entry.adopt_spill(spill.table, spill.rows),
+                None => entry.try_spill(&owner),
+            }
             Some(entry)
         }
         Outcome::Error(text) => Some(

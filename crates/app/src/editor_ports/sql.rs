@@ -22,11 +22,11 @@
 use std::sync::mpsc;
 
 use editor_model::contract::ContractError;
-use editor_model::result::{CellValue, Column, TableData};
+use editor_model::result::{CellValue, Column, SpillRef, TableData};
 use editor_model::contract::exec::FetchDirective;
 use editor_services::sql::executor::{QueryOutcome, SqlGateway};
 use engine::services::sql_service::{SqlExecuteOptions, SqlExecuteResult, SqlService};
-use shared::models::{QueryResult, Value};
+use shared::models::{QueryPayload, QueryResult, Value};
 
 pub struct WorkbenchSqlGateway {
     runtime: tokio::runtime::Runtime,
@@ -91,12 +91,14 @@ impl SqlGateway for WorkbenchSqlGateway {
         conn_id: &str,
         sql: &str,
         fetch: FetchDirective,
+        owner: &str,
     ) -> Result<QueryOutcome, ContractError> {
         let (sender, receiver) = mpsc::channel();
         let conn = conn_id.to_string();
         let code = sql.to_string();
+        let owner = owner.to_string();
         self.runtime.spawn(async move {
-            let outcome = run_engine(conn, code, fetch).await;
+            let outcome = run_engine(conn, code, fetch, owner).await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -112,7 +114,7 @@ impl SqlGateway for WorkbenchSqlGateway {
         let code = sql.to_string();
         // `spawn` 而不是 `block_on`：调用线程可能已经在别的 runtime 里
         self.runtime.spawn(async move {
-            let outcome = run_engine(conn, code, FetchDirective::default()).await;
+            let outcome = run_engine(conn, code, FetchDirective::default(), String::new()).await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -146,15 +148,16 @@ impl SqlGateway for WorkbenchSqlGateway {
     }
 }
 
-/// 真执行：引擎一侧的 async 入口（刀 1b 起带取数指令）
+/// 真执行：引擎一侧的 async 入口（刀 1b 起带取数指令；K5 起带结果主人）
 async fn run_engine(
     conn: String,
     sql: String,
     fetch: FetchDirective,
+    owner: String,
 ) -> Result<QueryOutcome, ContractError> {
     let manager = engine::connection_manager::get_connection_manager().clone();
     let service = SqlService::new(manager);
-    let executed = service
+    let mut executed = service
         .execute(
             Some(conn),
             &sql,
@@ -174,7 +177,58 @@ async fn run_engine(
         )
         .await
         .map_err(|error| ContractError::new(error.to_string()))?;
-    outcome(executed)
+    // 【K5】大结果落表：按 Arrow 载荷估算字节，过阈值就原地落本地表，
+    // 回执只带"表在哪、多少行"——行不再进内存矩阵（这是"取数百万行"能给出结果的唯一走法）
+    let spill = spill_if_large(
+        &mut executed,
+        &owner,
+        engine::analysis::result_set::RESULT_SPILL_THRESHOLD_BYTES,
+    )?;
+    outcome(executed, spill)
+}
+
+/// 大结果落表判定 + 执行（K5）
+///
+/// 口径：
+/// - **没有主人不落表**（`owner` 为空 = 调用方没给归属）：落表要登记临时表，登记了没人清
+///   就是泄漏，宁可不落；
+/// - 只对**列式载荷**（`QueryPayload::Batches`）判：那是驱动交付的原样，字节可以按 Arrow
+///   内存实测算；行式载荷本来就已经在内存里了，再落一遍是白搬；
+/// - 落表成功就把载荷清空并带上真实行数（`TableData::reported_rows`），**不 materialize**。
+pub fn spill_if_large(
+    executed: &mut SqlExecuteResult,
+    owner: &str,
+    limit: usize,
+) -> Result<Option<SpillRef>, ContractError> {
+    if owner.is_empty() {
+        return Ok(None);
+    }
+    let result = &mut executed.result;
+    let QueryPayload::Batches(batches) = &result.payload else {
+        return Ok(None);
+    };
+    if batches.is_empty() {
+        return Ok(None);
+    }
+    let bytes: usize = batches
+        .iter()
+        .map(|batch| batch.get_array_memory_size())
+        .sum();
+    if bytes <= limit {
+        return Ok(None);
+    }
+    let rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
+    let spill = engine::analysis::result_set::ResultSpill::create_from_batches(
+        &result.columns,
+        &result.column_types,
+        batches,
+        owner,
+    )
+    .map_err(|error| ContractError::new(format!("大结果落表失败：{error}")))?;
+    let table = spill.table().to_string();
+    // 行已经在表里了：清空载荷，别让同一份数据在内存里再活一遍
+    result.payload = QueryPayload::Batches(Vec::new());
+    Ok(Some(SpillRef { table, rows }))
 }
 
 /// 引擎执行产出 → 编辑器回执（纯函数，逐条可断言）
@@ -185,7 +239,10 @@ async fn run_engine(
 /// **消费式**：`SqlExecuteResult` / `QueryResult` 的行值以所有权 move 进 `TableData`，
 /// 不再逐格 clone。这是「一份成本」的 S0a-1 刀，消除 `db-core-design.md` 台账 #2
 /// 所记的第一处 borrow + clone 峰值双份。调用方若要复用原结果，须自行 clone。
-pub fn outcome(executed: SqlExecuteResult) -> Result<QueryOutcome, ContractError> {
+pub fn outcome(
+    executed: SqlExecuteResult,
+    spill: Option<SpillRef>,
+) -> Result<QueryOutcome, ContractError> {
     // `fetch_facts()` 借 `&self`，须在解构前取出；`applied` 的事实不随数据走
     let fetch = executed.fetch_facts();
     let SqlExecuteResult {
@@ -197,9 +254,17 @@ pub fn outcome(executed: SqlExecuteResult) -> Result<QueryOutcome, ContractError
     let affected_rows = result.affected_rows;
     Ok(QueryOutcome {
         // 取数事实挂在表上（表是"这份数据"的载体），随 `TableData` 一路到状态栏
-        table: table(result, truncated)?.with_fetch(fetch),
+        // 落表档的行数由 `reported_rows` 说（载荷已清空，`rows` 是空的）
+        table: {
+            let table = table(result, truncated)?.with_fetch(fetch);
+            match &spill {
+                Some(spill) => table.with_reported_rows(spill.rows),
+                None => table,
+            }
+        },
         affected_rows,
         audit: audit.badge(),
+        spill,
     })
 }
 

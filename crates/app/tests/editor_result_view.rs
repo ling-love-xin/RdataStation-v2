@@ -48,6 +48,7 @@ fn meta(sql: &str, placement: Placement) -> ExecMeta {
         affected_rows: None,
         has_more: false,
         audit: None,
+        spill: None,
     }
 }
 
@@ -1069,7 +1070,10 @@ fn server_side_truncation_is_a_different_sentence() {
     );
 }
 
-/// 还有下一段 + 新语句续取：跨页可能重复或跳过，这是用户判断"要不要翻页"的依据。
+/// 还有下一段 + 新语句续取：跨页不是同一快照，这是用户判断"要不要翻页"的依据。
+///
+/// 文案口径在 K7 改过一次（旧句"跨页可能重复或跳过（续取是新语句）"）：用户要的是
+/// **"这两页不是同一时刻看到的"**这件事本身，而不是实现细节。断言跟着口径走。
 #[test]
 fn moving_pages_warn_about_duplicates_and_skips() {
     let facts = FetchFacts {
@@ -1079,7 +1083,7 @@ fn moving_pages_warn_about_duplicates_and_skips() {
     };
     assert_eq!(
         fetch_note(&note_entry(false, true, facts)).as_deref(),
-        Some("跨页可能重复或跳过（续取是新语句）")
+        Some("分页读取：跨页不是同一快照")
     );
 }
 

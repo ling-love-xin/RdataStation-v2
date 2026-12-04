@@ -8263,6 +8263,7 @@ name = "rds-app"
 version = "0.2.18"
 dependencies = [
  "anyhow",
+ "arrow",
  "chrono",
  "encoding_rs",
  "gpui-kit",

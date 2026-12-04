@@ -19,7 +19,7 @@ use editor_model::contract::exec::{
     ChunkSink, ExecBackend, ExecHandle, ExecRequest, FetchDirective,
 };
 use editor_model::contract::{BoxFuture, ContractError};
-use editor_model::result::{Envelope, ExecMeta, Outcome, TableData};
+use editor_model::result::{Envelope, ExecMeta, Outcome, SpillRef, TableData};
 use editor_model::session::{BackendKind, ExecTarget};
 
 use crate::sql::analysis::{AnalysisGateway, AnalysisRequest};
@@ -37,6 +37,11 @@ pub struct QueryOutcome {
     pub affected_rows: Option<u32>,
     /// 审计徽标成品文案（引擎 `AuditMark::badge()`；`None` = 这次没写审计）
     pub audit: Option<String>,
+    /// 这份结果**已经在本地表里**（`Some` = 端口按阈值落表了，`table.rows` 是空的）
+    ///
+    /// 由端口决定（它拿得到 Arrow 载荷、也算得出字节），编辑器只负责认领成
+    /// `RowSource::Spill`；`None` = 老形态。
+    pub spill: Option<SpillRef>,
 }
 
 impl From<TableData> for QueryOutcome {
@@ -45,6 +50,7 @@ impl From<TableData> for QueryOutcome {
             table,
             affected_rows: None,
             audit: None,
+            spill: None,
         }
     }
 }
@@ -73,13 +79,17 @@ pub trait SqlGateway: Send + Sync {
     /// 默认退化为 [`Self::query_with_meta`]（指令被忽略）：不支持分段取数的端口
     /// （测试替身 / 老实现）照旧能跑，但调用方要知道——退化端口不会真的跳行。
     /// 真端口覆写它：指令直通引擎（`SqlExecuteOptions::after_row` / `fetch_all`）。
+    ///
+    /// `owner` 是**这份结果的主人**（文档 id）：端口按字节阈值落表时要用它登记临时表，
+    /// 关 tab / 换结果时按它清场。退化端口用不到（`let _ = owner`）。
     fn query_directed(
         &self,
         conn_id: &str,
         sql: &str,
         fetch: FetchDirective,
+        owner: &str,
     ) -> Result<QueryOutcome, ContractError> {
-        let _ = fetch;
+        let _ = (fetch, owner);
         self.query_with_meta(conn_id, sql)
     }
 
@@ -315,19 +325,34 @@ impl ExecBackend for ConnectionExecutor {
             } else if request.atomic() {
                 self.run_atomic(&conn, request.code())
             } else {
-                // 取数指令随请求走（刀 1b）：普通一页的请求指令是缺省值，行为不变
-                self.gateway
-                    .query_directed(&conn, request.code(), request.fetch())
+                // 取数指令随请求走（刀 1b）：普通一页的请求指令是缺省值，行为不变。
+                // `owner` 也随请求走：端口要按结果主人登记落表（K5），关 tab 才能按它清场
+                self.gateway.query_directed(
+                    &conn,
+                    request.code(),
+                    request.fetch(),
+                    request.document().as_str(),
+                )
             };
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).ok();
             self.forget(&handle);
 
-            let (outcome, affected_rows, audit) = match result {
+            let (outcome, affected_rows, audit, spill) = match result {
                 Ok(executed) => {
-                    let QueryOutcome { table, affected_rows, audit } = executed;
-                    (Outcome::Table(table), affected_rows, audit)
+                    let QueryOutcome {
+                        table,
+                        affected_rows,
+                        audit,
+                        spill,
+                    } = executed;
+                    (Outcome::Table(table), affected_rows, audit, spill)
                 }
-                Err(error) => (Outcome::Error(error.message().to_string()), None, None),
+                Err(error) => (
+                    Outcome::Error(error.message().to_string()),
+                    None,
+                    None,
+                    None,
+                ),
             };
             // 伴随信息随信封一起回去：结果区标签的 SQL / 连接 / 通道 / 落位都从这里读；
             // 影响行数与审计徽标由端口随表带回（C6e），失败回执两项都是 `None`——
@@ -342,6 +367,7 @@ impl ExecBackend for ConnectionExecutor {
                 affected_rows,
                 audit,
                 has_more,
+                spill,
             };
             Ok(Envelope::new(
                 request.document().as_str(),

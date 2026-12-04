@@ -1162,6 +1162,8 @@ impl EditorResultHost {
                     affected_rows: None,
                     has_more: false,
                     audit: None,
+                    // 本地二次分析的结果在 DuckDB 里，不走"落本地表"这一跳
+                    spill: None,
                 });
                 self.store_mut().record(envelope);
                 // 切到新落的那份：分析是用户主动要的第二份结果，不切过去等于白跑

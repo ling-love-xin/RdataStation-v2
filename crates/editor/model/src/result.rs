@@ -107,6 +107,13 @@ pub struct TableData {
     /// 不参与序列化：它是**本次执行**的运行态事实，`TableData` 落盘/回放时不该带旧值。
     #[serde(skip)]
     fetch: FetchFacts,
+    /// 这份结果**实际有多少行**（行数据不在回执里时用它照报，K5 落表档）
+    ///
+    /// 只有"数据已经在本地 `tmp_q_` 表里、`rows` 是空向量"这一档才填：此时
+    /// `row_count()` 必须报真值（142 万行不能显示成 0 行）。`None` = 行数由 `rows`
+    /// 自己说——今天所有非落表结果都是这一档。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reported_rows: Option<usize>,
 }
 
 impl TableData {
@@ -130,7 +137,22 @@ impl TableData {
             rows,
             truncated,
             fetch: FetchFacts::default(),
+            reported_rows: None,
         })
+    }
+
+    /// 行数据不在回执里（已落本地表）时，把**真实行数**交给它照报
+    ///
+    /// 与 [`Self::with_fetch`] 同性质：构造只给"能看见的东西"，运行期事实由回执路径补。
+    /// 调用方只在该结果确实躺在表里时填（否则状态栏会报一个没有数据支撑的行数）。
+    pub fn with_reported_rows(mut self, rows: usize) -> Self {
+        self.reported_rows = Some(rows);
+        self
+    }
+
+    /// 回执里明说的行数（`None` = 由 `rows` 自己说）
+    pub fn reported_rows(&self) -> Option<usize> {
+        self.reported_rows
     }
 
     /// 带上取数事实（回执路径在翻成表格后补；构造时恒为 `Unknown`）
@@ -160,8 +182,9 @@ impl TableData {
         &self.rows
     }
 
+    /// 结果行数：行数据不在回执里时取 `reported_rows`（K5 落表档），否则数行
     pub fn row_count(&self) -> usize {
-        self.rows.len()
+        self.reported_rows.unwrap_or(self.rows.len())
     }
 
     pub fn column_count(&self) -> usize {
@@ -174,7 +197,7 @@ impl TableData {
 
     /// 空结果（零列零行）：`SELECT` 没命中任何行、或 DDL 无输出
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.row_count() == 0
     }
 
     /// 取一个单元格（越界返回 `None`，不 panic：网格滚动会先问再画）
@@ -385,6 +408,19 @@ pub enum Placement {
 /// 本次取数实际生效的事实（定义在零依赖的 `exec-channel`，编辑器与结果集两侧共读）
 pub use exec_channel::{FetchConsistency, FetchFacts, FetchLimit, FetchStop};
 
+/// 这份结果已经落进本地表（K5 落表档）：回执只带"表在哪、有多少行"，行数据在表里
+///
+/// 为什么不像 `RowSource` 那样直接挂引擎句柄：回执是模型层产物，模型层不依赖引擎。
+/// 这里只带落表所需的最小事实（表名 + 行数），宿主拿到后用
+/// `engine::analysis::result_set::ResultSpill::adopt` 认领那张表。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpillRef {
+    /// 裸表名（`tmp_q_…`，带 `rds_tmp` schema 的限定名由宿主自己拼）
+    pub table: String,
+    /// 表里的真实行数（回执的 `rows` 此时是空的，行数只能由它说）
+    pub rows: usize,
+}
+
 /// 回执的伴随信息：结果本体之外，结果区 / 历史 / 状态栏要的那些
 ///
 /// 为什么与 `Outcome` 并列而不是塞进 `Outcome`：同一次执行可能产出表格、也可能失败或取消，
@@ -410,6 +446,11 @@ pub struct ExecMeta {
     /// 为什么是成品文案而不是结构化标记：判据（`written` + 环境名）在引擎侧，编辑器不另写一套
     /// 「算不算记入审计」的规则；ui 只负责把它摆进状态栏（C6e 口径，旧宿主 `last_audit` 同形）。
     pub audit: Option<String>,
+    /// 这份结果**已经落进本地表**（`Some` = 行在 `tmp_q_` 里，回执内存里没有行）
+    ///
+    /// `None` = 老形态（行随回执一起回来）。谁来落表由执行端口决定（按字节阈值），
+    /// 编辑器只负责认领：拿到就建 `RowSource::Spill`，不再自己搬一遍数据。
+    pub spill: Option<SpillRef>,
 }
 
 /// 回执信封：runtime 交给 ui 的最小单元

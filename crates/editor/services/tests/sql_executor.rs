@@ -511,6 +511,7 @@ impl SqlGateway for MetaGateway {
                 table,
                 affected_rows: Some(3),
                 audit: Some("已记入审计 · prod".to_string()),
+                spill: None,
             }
         })
     }

@@ -78,6 +78,8 @@ chrono.workspace = true
 windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
+# K5 落表测试要就地造 Arrow 批（驱动交付的列式载荷就是它）
+arrow.workspace = true
 # 测试构建的数据根自动隔离（不写产品目录；见 data-paths.md §5）
 paths = { workspace = true, features = ["test-support"] }
 # 接缝实现要真建面板实体：窗口级测试需要 gpui 的 test-support（仅测试构建启用）

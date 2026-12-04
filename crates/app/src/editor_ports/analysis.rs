@@ -108,6 +108,8 @@ async fn execute(
         // 走不到这里；真到了也如实体检：不编影响行数与审计
         affected_rows: None,
         audit: None,
+        // 分析档不走"落本地表"这一跳：DuckDB 结果本来就在引擎里，再落一张等于多搬一份
+        spill: None,
     })
 }
 

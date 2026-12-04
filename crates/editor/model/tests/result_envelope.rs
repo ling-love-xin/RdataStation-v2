@@ -176,6 +176,7 @@ fn envelope_meta_defaults_are_the_safe_side_and_survive_the_trip() {
         affected_rows: Some(3),
         has_more: true,
         audit: None,
+        spill: None,
     };
     let with = Envelope::new("doc-1", "h-2", Some(35), Outcome::Message("ok".into()))
         .with_meta(meta.clone());

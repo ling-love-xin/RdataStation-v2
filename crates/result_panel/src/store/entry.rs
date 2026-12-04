@@ -822,6 +822,17 @@ impl ResultEntry {
         self.try_spill_with_limit(owner, RowSource::SPILL_THRESHOLD_BYTES);
     }
 
+    /// **认领一份已经落好的表**（K5：执行端口取数收尾时按阈值落的，不在面板里搬）
+    ///
+    /// 与 [`Self::try_spill`] 的分工：那条是"内存里已经有了，超阈值才搬"；这条是"数据
+    /// 从来没进过内存"，面板只把 `RowSource` 指过去。调用方须保证表真的存在且列序一致。
+    pub fn adopt_spill(&mut self, table: impl Into<String>, rows: usize) {
+        let spill = engine::analysis::result_set::ResultSpill::adopt(table, self.columns.clone());
+        self.source = RowSource::spilled(spill, rows, 0);
+        // 认领成功没有降级原因：`spill_degraded` 只在"想落表但失败"时才有话说
+        self.spill_degraded = None;
+    }
+
     /// 阈值可注入口（测试用：不真的造 96 MiB 数据）
     fn try_spill_with_limit(&mut self, owner: &str, limit: usize) {
         if self.source.is_spilled() || self.columns.is_empty() {

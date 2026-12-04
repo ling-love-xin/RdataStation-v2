@@ -371,6 +371,7 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
                     affected_rows: None,
                     has_more: false,
                     audit: None,
+                    spill: None,
                 },
             ),
         );
