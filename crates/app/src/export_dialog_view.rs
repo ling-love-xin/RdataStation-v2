@@ -1,12 +1,12 @@
-// 责任: 导出参数弹窗（K5d-2：先只对 CSV 开放）。
+// 责任: 导出参数弹窗（K5d-2b：CSV / Parquet / JSON / XLSX 四档页签）。
 //
 // 边界：
 //   - 参数规则（依赖禁用 / 校验 / 预览 / 四档草稿）在 `result_panel::export::ExportDialog`，
 //     这里只把草稿接到控件上，不重复判断；
 //   - 路径不在这里选：确认后交回宿主，由 `EditorResultHost::export_result` 走既有的
 //     保存对话框（`ExportPathPort`）。目录形态（分区 / 多文件）要另一个端口，登记在 K5d-3；
-//   - 只对 CSV 弹窗：CSV 是默认档、参数最全；Parquet / JSON / XLSX 仍按默认参数直接导出，
-//     等同一框架铺开（K5d-2b），半成品页签不摆出来。
+//   - 四档的输入框在开窗时一次建好（切页签只换「渲染哪一组」），草稿各存一份，
+//     用户在 JSON 页改的值切到 CSV 再回来仍在。
 //
 // 为什么输入框实时回写：底部要显示「将执行的语句」，逐字跟着改才有用；回写走
 // `InputEvent::Change`（用户敲键才发，程序化 `set_value` 不发，正好不自我循环）。
@@ -19,7 +19,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _};
 use gpui_kit::*;
 
-use result_panel::export::{ExportDialog, ExportFormat, ExportSettings, TextCompression};
+use result_panel::export::{
+    DIALOG_FORMATS, ExportDialog, ExportFormat, ExportSettings, ParquetCompression, ParquetVersion,
+    TextCompression, format_keyword,
+};
 
 /// 确认后交回宿主的动作（取走即执行一次）
 pub type ConfirmHandler = Box<dyn FnOnce(ExportSettings, &mut Window, &mut App)>;
@@ -27,21 +30,46 @@ pub type ConfirmHandler = Box<dyn FnOnce(ExportSettings, &mut Window, &mut App)>
 /// 文本类参数的标识（布尔 / 枚举控件直接改草稿，不走这张表）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldId {
-    Delimiter,
-    Quote,
-    Escape,
-    NullString,
-    DateFormat,
-    TimestampFormat,
-    NewLine,
-    Prefix,
-    Suffix,
+    // CSV
+    CsvDelimiter,
+    CsvQuote,
+    CsvEscape,
+    CsvNullString,
+    CsvDateFormat,
+    CsvTimestampFormat,
+    CsvNewLine,
+    CsvPrefix,
+    CsvSuffix,
+    // JSON
+    JsonDateFormat,
+    JsonTimestampFormat,
+    // Parquet
+    ParquetLevel,
+    ParquetRowGroupBytes,
+    ParquetBloomRatio,
+}
+
+/// 文本压缩按钮往哪一档草稿写
+#[derive(Debug, Clone, Copy)]
+enum CompressionTarget {
+    Csv,
+    Json,
+}
+
+impl CompressionTarget {
+    /// 按钮 id 前缀（同屏两份分段按钮不能撞 id）
+    fn key(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Json => "json",
+        }
+    }
 }
 
 /// 导出参数弹窗的视图
 pub struct ExportDialogView {
     dialog: ExportDialog,
-    /// 文本参数的输入状态（顺序即渲染顺序，与 `FieldId` 一一对应）
+    /// 文本参数的输入状态（四档全建，渲染只用当前格式那一组）
     inputs: Vec<(FieldId, Entity<InputState>)>,
     /// 确认动作：`take` 之后为空，避免同一份草稿被执行两次
     on_confirm: Option<ConfirmHandler>,
@@ -52,13 +80,14 @@ pub struct ExportDialogView {
 }
 
 impl ExportDialogView {
-    /// 打开 CSV 参数弹窗
-    pub fn open_csv(
+    /// 打开参数弹窗（`format` 不在 [`DIALOG_FORMATS`] 时由规则层退回 CSV）
+    pub fn open(
+        format: ExportFormat,
         on_confirm: ConfirmHandler,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let dialog = ExportDialog::new(ExportFormat::Csv);
+        let dialog = ExportDialog::new(format);
         let inputs = build_inputs(&dialog, window, cx);
         let view = cx.new(|_cx| Self {
             dialog,
@@ -68,7 +97,8 @@ impl ExportDialogView {
             _subs: Vec::new(),
         });
         view.update(cx, |view, cx| view.wire(window, cx));
-        window.open_dialog(cx, move |dialog, _window, _cx| {
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let title = format!("导出 {} 参数", view.read(cx).dialog.format().label());
             let body = view.clone();
             let reset = view.clone();
             let confirm = view.clone();
@@ -104,7 +134,7 @@ impl ExportDialogView {
                             on_confirm(settings, window, cx);
                         }),
                 );
-            dialog.title("导出 CSV 参数").child(body).footer(footer)
+            dialog.title(title).child(body).footer(footer)
         });
     }
 
@@ -130,33 +160,77 @@ impl ExportDialogView {
 
     /// 单个字段写回草稿（`Option` 字段空串 = 不传该参数）
     fn write_field(&mut self, id: FieldId, text: String) {
-        let csv = self.dialog.csv_mut();
         match id {
-            FieldId::Delimiter => csv.delimiter = text,
-            FieldId::Quote => csv.quote = text,
-            FieldId::Escape => csv.escape = text,
-            FieldId::NullString => csv.null_string = text,
-            FieldId::DateFormat => csv.date_format = some_if_present(text),
-            FieldId::TimestampFormat => csv.timestamp_format = some_if_present(text),
-            FieldId::NewLine => csv.new_line = some_if_present(text),
-            FieldId::Prefix => csv.prefix = some_if_present(text),
-            FieldId::Suffix => csv.suffix = some_if_present(text),
+            FieldId::CsvDelimiter => self.dialog.csv_mut().delimiter = text,
+            FieldId::CsvQuote => self.dialog.csv_mut().quote = text,
+            FieldId::CsvEscape => self.dialog.csv_mut().escape = text,
+            FieldId::CsvNullString => self.dialog.csv_mut().null_string = text,
+            FieldId::CsvDateFormat => self.dialog.csv_mut().date_format = some_if_present(text),
+            FieldId::CsvTimestampFormat => {
+                self.dialog.csv_mut().timestamp_format = some_if_present(text)
+            }
+            FieldId::CsvNewLine => self.dialog.csv_mut().new_line = some_if_present(text),
+            FieldId::CsvPrefix => self.dialog.csv_mut().prefix = some_if_present(text),
+            FieldId::CsvSuffix => self.dialog.csv_mut().suffix = some_if_present(text),
+            FieldId::JsonDateFormat => self.dialog.json_mut().date_format = some_if_present(text),
+            FieldId::JsonTimestampFormat => {
+                self.dialog.json_mut().timestamp_format = some_if_present(text)
+            }
+            FieldId::ParquetLevel => {
+                self.dialog.parquet_mut().compression_level = text.trim().parse::<u8>().ok()
+            }
+            FieldId::ParquetRowGroupBytes => {
+                self.dialog.parquet_mut().row_group_size_bytes = some_if_present(text)
+            }
+            FieldId::ParquetBloomRatio => {
+                self.dialog.parquet_mut().bloom_filter_false_positive_ratio =
+                    text.trim().parse::<f64>().ok()
+            }
         }
     }
 
     /// 字段的当前值（回填输入框用）
     fn field_value(&self, id: FieldId) -> String {
-        let csv = self.dialog.csv();
         match id {
-            FieldId::Delimiter => csv.delimiter.clone(),
-            FieldId::Quote => csv.quote.clone(),
-            FieldId::Escape => csv.escape.clone(),
-            FieldId::NullString => csv.null_string.clone(),
-            FieldId::DateFormat => csv.date_format.clone().unwrap_or_default(),
-            FieldId::TimestampFormat => csv.timestamp_format.clone().unwrap_or_default(),
-            FieldId::NewLine => csv.new_line.clone().unwrap_or_default(),
-            FieldId::Prefix => csv.prefix.clone().unwrap_or_default(),
-            FieldId::Suffix => csv.suffix.clone().unwrap_or_default(),
+            FieldId::CsvDelimiter => self.dialog.csv().delimiter.clone(),
+            FieldId::CsvQuote => self.dialog.csv().quote.clone(),
+            FieldId::CsvEscape => self.dialog.csv().escape.clone(),
+            FieldId::CsvNullString => self.dialog.csv().null_string.clone(),
+            FieldId::CsvDateFormat => self.dialog.csv().date_format.clone().unwrap_or_default(),
+            FieldId::CsvTimestampFormat => self
+                .dialog
+                .csv()
+                .timestamp_format
+                .clone()
+                .unwrap_or_default(),
+            FieldId::CsvNewLine => self.dialog.csv().new_line.clone().unwrap_or_default(),
+            FieldId::CsvPrefix => self.dialog.csv().prefix.clone().unwrap_or_default(),
+            FieldId::CsvSuffix => self.dialog.csv().suffix.clone().unwrap_or_default(),
+            FieldId::JsonDateFormat => self.dialog.json().date_format.clone().unwrap_or_default(),
+            FieldId::JsonTimestampFormat => self
+                .dialog
+                .json()
+                .timestamp_format
+                .clone()
+                .unwrap_or_default(),
+            FieldId::ParquetLevel => self
+                .dialog
+                .parquet()
+                .compression_level
+                .map(|level| level.to_string())
+                .unwrap_or_default(),
+            FieldId::ParquetRowGroupBytes => self
+                .dialog
+                .parquet()
+                .row_group_size_bytes
+                .clone()
+                .unwrap_or_default(),
+            FieldId::ParquetBloomRatio => self
+                .dialog
+                .parquet()
+                .bloom_filter_false_positive_ratio
+                .map(|ratio| ratio.to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -194,7 +268,7 @@ impl ExportDialogView {
         Some((settings, on_confirm))
     }
 
-    /// 恢复默认：草稿回默认值，输入框同步回填（程序化写不发 `Change`，所以手动同步）
+    /// 恢复默认：当前档草稿回默认值，对应输入框同步回填（程序化写不发 `Change`）
     fn reset_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog.reset_current();
         for (id, input) in &self.inputs {
@@ -205,12 +279,16 @@ impl ExportDialogView {
         cx.notify();
     }
 
+    /// 切页签：只换「渲染哪一组」，四档草稿与输入框都留着
+    fn switch_format(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        if self.dialog.set_format(format) {
+            self.error = None;
+            cx.notify();
+        }
+    }
+
     /// 一行「标签 + 控件」
-    fn row(
-        label: &'static str,
-        control: impl IntoElement,
-        theme: &Theme,
-    ) -> impl IntoElement {
+    fn row(label: &'static str, control: impl IntoElement, theme: &Theme) -> impl IntoElement {
         div()
             .h_flex()
             .gap_2()
@@ -234,68 +312,101 @@ impl ExportDialogView {
             .map(|(_, input)| input)
             .expect("每个文本字段都有输入框")
     }
-}
 
-/// 空串 → `None`（这些参数「不写」与「写空串」是两件事）
-fn some_if_present(text: String) -> Option<String> {
-    (!text.is_empty()).then_some(text)
-}
+    /// 格式页签
+    fn tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.dialog.format();
+        div()
+            .h_flex()
+            .gap_1()
+            .children(DIALOG_FORMATS.into_iter().map(|format| {
+                Button::new(SharedString::from(format!(
+                    "export-tab-{}",
+                    format_keyword(format)
+                )))
+                .with_variant(if format == current {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .small()
+                .label(format.label())
+                .on_click({
+                    let view = cx.entity();
+                    move |_, _window, cx| {
+                        view.update(cx, |view, cx| view.switch_format(format, cx));
+                    }
+                })
+            }))
+            .into_any_element()
+    }
 
-/// 建好全部文本输入框（初值就是草稿里的当前值）
-fn build_inputs(
-    dialog: &ExportDialog,
-    window: &mut Window,
-    cx: &mut App,
-) -> Vec<(FieldId, Entity<InputState>)> {
-    let csv = dialog.csv();
-    let specs: [(FieldId, String, &'static str); 9] = [
-        (FieldId::Delimiter, csv.delimiter.clone(), "如 , 或 ;"),
-        (FieldId::Quote, csv.quote.clone(), "如 \""),
-        (FieldId::Escape, csv.escape.clone(), "如 \""),
-        (FieldId::NullString, csv.null_string.clone(), "空 = NULL 写裸空字段"),
-        (FieldId::DateFormat, csv.date_format.clone().unwrap_or_default(), "%Y-%m-%d"),
-        (
-            FieldId::TimestampFormat,
-            csv.timestamp_format.clone().unwrap_or_default(),
-            "%Y-%m-%d %H:%M:%S",
-        ),
-        (
-            FieldId::NewLine,
-            csv.new_line.clone().unwrap_or_default(),
-            "如 \\x1e（默认 \\n）",
-        ),
-        (
-            FieldId::Prefix,
-            csv.prefix.clone().unwrap_or_default(),
-            "需与尾缀成对、且无表头",
-        ),
-        (
-            FieldId::Suffix,
-            csv.suffix.clone().unwrap_or_default(),
-            "需与首缀成对、且无表头",
-        ),
-    ];
-    specs
-        .into_iter()
-        .map(|(id, value, placeholder)| {
-            let input = cx.new(|cx| {
-                let mut state = InputState::new(window, cx).placeholder(placeholder);
-                state.set_value(value.clone(), window, cx);
-                state
-            });
-            (id, input)
-        })
-        .collect()
-}
+    /// 「更多参数」开关（四档共用，展开状态存在规则层，切页签不丢）
+    fn more_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.dialog.show_more();
+        Button::new("export-more")
+            .with_variant(ButtonVariant::Ghost)
+            .small()
+            .label(if open { "收起更多参数" } else { "更多参数" })
+            .on_click({
+                let view = cx.entity();
+                move |_, _window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.dialog.set_show_more(!open);
+                        cx.notify();
+                    });
+                }
+            })
+            .into_any_element()
+    }
 
-impl Render for ExportDialogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    /// 文本压缩三档：值少，用分段按钮比下拉省一次点开
+    fn text_compression(
+        target: CompressionTarget,
+        current: TextCompression,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div().h_flex().gap_1().children(
+            [TextCompression::None, TextCompression::Gzip, TextCompression::Zstd]
+                .into_iter()
+                .map(|value| {
+                    let view = cx.entity();
+                    Button::new(SharedString::from(format!(
+                        "export-compression-{}-{}",
+                        target.key(),
+                        value.as_sql()
+                    )))
+                    .with_variant(if current == value {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .small()
+                    .label(value.label())
+                    .on_click(move |_, _window, cx| {
+                        view.update(cx, |view, cx| {
+                            match target {
+                                CompressionTarget::Csv => {
+                                    view.dialog.csv_mut().compression = value
+                                }
+                                CompressionTarget::Json => {
+                                    view.dialog.json_mut().compression = value
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })
+                }),
+        )
+        .into_any_element()
+    }
+
+    /// CSV：分隔符 / 表头 / 引号 / NULL 文本 / 压缩 + 更多（转义、日期、行分隔符、首尾缀）
+    fn csv_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let csv = self.dialog.csv().clone();
-        let preview = self.dialog.preview("结果集");
         let prefix_enabled = self.dialog.csv_prefix_enabled();
 
-        // —— 常规：最常改的五项 ——
         let header_toggle = Checkbox::new("export-header")
             .label("写表头行")
             .checked(csv.header)
@@ -310,58 +421,28 @@ impl Render for ExportDialogView {
                 }
             });
 
-        // 压缩三档：值少，用分段按钮比下拉省一次点开
-        let compression = div().h_flex().gap_1().children(
-            [
-                (TextCompression::None, "不压缩"),
-                (TextCompression::Gzip, "gzip"),
-                (TextCompression::Zstd, "zstd"),
-            ]
-            .into_iter()
-            .map(|(value, label)| {
-                Button::new(SharedString::from(format!(
-                    "export-compression-{}",
-                    value.as_sql()
-                )))
-                .with_variant(if csv.compression == value {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .small()
-                .label(label)
-                .on_click({
-                    let view = cx.entity();
-                    move |_, _window, cx| {
-                        view.update(cx, |view, cx| {
-                            view.dialog.csv_mut().compression = value;
-                            cx.notify();
-                        });
-                    }
-                })
-            }),
-        );
+        let compression = Self::text_compression(CompressionTarget::Csv, csv.compression, cx);
 
         let normal = div()
             .v_flex()
             .gap_2()
             .child(Self::row(
                 "分隔符",
-                Input::new(self.input_of(FieldId::Delimiter)),
-                theme,
+                Input::new(self.input_of(FieldId::CsvDelimiter)),
+                &theme,
             ))
-            .child(Self::row("表头", header_toggle, theme))
+            .child(Self::row("表头", header_toggle, &theme))
             .child(Self::row(
                 "引号",
-                Input::new(self.input_of(FieldId::Quote)),
-                theme,
+                Input::new(self.input_of(FieldId::CsvQuote)),
+                &theme,
             ))
             .child(Self::row(
                 "NULL 文本",
-                Input::new(self.input_of(FieldId::NullString)),
-                theme,
+                Input::new(self.input_of(FieldId::CsvNullString)),
+                &theme,
             ))
-            .child(Self::row("压缩", compression, theme));
+            .child(Self::row("压缩", compression, &theme));
 
         // —— 更多：长尾，但一个都不删 ——
         let more = div()
@@ -369,60 +450,34 @@ impl Render for ExportDialogView {
             .gap_2()
             .child(Self::row(
                 "转义符",
-                Input::new(self.input_of(FieldId::Escape)),
-                theme,
+                Input::new(self.input_of(FieldId::CsvEscape)),
+                &theme,
             ))
             .child(Self::row(
                 "日期格式",
-                Input::new(self.input_of(FieldId::DateFormat)),
-                theme,
+                Input::new(self.input_of(FieldId::CsvDateFormat)),
+                &theme,
             ))
             .child(Self::row(
                 "时间戳格式",
-                Input::new(self.input_of(FieldId::TimestampFormat)),
-                theme,
+                Input::new(self.input_of(FieldId::CsvTimestampFormat)),
+                &theme,
             ))
             .child(Self::row(
                 "行分隔符",
-                Input::new(self.input_of(FieldId::NewLine)),
-                theme,
+                Input::new(self.input_of(FieldId::CsvNewLine)),
+                &theme,
             ))
             .child(Self::row(
                 "首缀",
-                Input::new(self.input_of(FieldId::Prefix)).disabled(!prefix_enabled),
-                theme,
+                Input::new(self.input_of(FieldId::CsvPrefix)).disabled(!prefix_enabled),
+                &theme,
             ))
             .child(Self::row(
                 "尾缀",
-                Input::new(self.input_of(FieldId::Suffix)).disabled(!prefix_enabled),
-                theme,
+                Input::new(self.input_of(FieldId::CsvSuffix)).disabled(!prefix_enabled),
+                &theme,
             ));
-
-        let more_section = div().v_flex().gap_2().child(
-            Button::new("export-more")
-                .with_variant(ButtonVariant::Ghost)
-                .small()
-                .label(if self.dialog.show_more() {
-                    "收起更多参数"
-                } else {
-                    "更多参数"
-                })
-                .on_click({
-                    let view = cx.entity();
-                    move |_, _window, cx| {
-                        view.update(cx, |view, cx| {
-                            let open = !view.dialog.show_more();
-                            view.dialog.set_show_more(open);
-                            cx.notify();
-                        });
-                    }
-                }),
-        );
-        let more_section = if self.dialog.show_more() {
-            more_section.child(more)
-        } else {
-            more_section
-        };
 
         let hint = if prefix_enabled {
             "首缀 / 尾缀只在无表头时生效（DuckDB 要求）"
@@ -430,16 +485,255 @@ impl Render for ExportDialogView {
             "关掉表头后可给首缀 / 尾缀"
         };
 
-        let preview_block = div().v_flex().gap_1().child(
-            div()
-                .p_2()
-                .rounded_md()
-                .bg(theme.colors.list)
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.colors.muted_foreground)
-                .child(SharedString::from(preview)),
+        div()
+            .v_flex()
+            .gap_2()
+            .child(normal)
+            .child(self.more_button(cx))
+            .children(self.dialog.show_more().then_some(more))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(hint),
+            )
+            .into_any_element()
+    }
+
+    /// JSON：数组形态 / 压缩 + 更多（日期、时间戳格式）
+    fn json_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let json = self.dialog.json().clone();
+
+        let array_toggle = Checkbox::new("export-json-array")
+            .label("输出为 JSON 数组（关闭则每行一条）")
+            .checked(json.array)
+            .on_click({
+                let view = cx.entity();
+                move |checked: &bool, _window, cx| {
+                    let checked = *checked;
+                    view.update(cx, |view, cx| {
+                        view.dialog.json_mut().array = checked;
+                        cx.notify();
+                    });
+                }
+            });
+
+        let compression = Self::text_compression(CompressionTarget::Json, json.compression, cx);
+
+        let normal = div()
+            .v_flex()
+            .gap_2()
+            .child(Self::row("形态", array_toggle, &theme))
+            .child(Self::row("压缩", compression, &theme));
+
+        let more = div()
+            .v_flex()
+            .gap_2()
+            .child(Self::row(
+                "日期格式",
+                Input::new(self.input_of(FieldId::JsonDateFormat)),
+                &theme,
+            ))
+            .child(Self::row(
+                "时间戳格式",
+                Input::new(self.input_of(FieldId::JsonTimestampFormat)),
+                &theme,
+            ));
+
+        div()
+            .v_flex()
+            .gap_2()
+            .child(normal)
+            .child(self.more_button(cx))
+            .children(self.dialog.show_more().then_some(more))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child("关闭数组 = 每行一条 JSON（NDJSON）"),
+            )
+            .into_any_element()
+    }
+
+    /// Parquet：压缩 / 行组字节 / 版本 / 布隆过滤器 + 更多（级别、误判率）
+    fn parquet_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let pq = self.dialog.parquet().clone();
+        let level_enabled = self.dialog.compression_level_enabled();
+        let bloom_enabled = self.dialog.bloom_ratio_enabled();
+
+        let compression = div().h_flex().gap_1().children(
+            [
+                ParquetCompression::Uncompressed,
+                ParquetCompression::Snappy,
+                ParquetCompression::Gzip,
+                ParquetCompression::Zstd,
+                ParquetCompression::Brotli,
+                ParquetCompression::Lz4,
+                ParquetCompression::Lz4Raw,
+            ]
+            .into_iter()
+            .map(|value| {
+                let view = cx.entity();
+                Button::new(SharedString::from(format!(
+                    "export-pq-compression-{}",
+                    value.as_sql()
+                )))
+                .with_variant(if pq.compression == value {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .small()
+                .label(value.as_sql())
+                .on_click(move |_, _window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.dialog.parquet_mut().compression = value;
+                        cx.notify();
+                    });
+                })
+            }),
         );
+
+        let version = div().h_flex().gap_1().children(
+            [ParquetVersion::V1, ParquetVersion::V2]
+                .into_iter()
+                .map(|value| {
+                    let view = cx.entity();
+                    Button::new(SharedString::from(format!(
+                        "export-pq-version-{}",
+                        value.as_sql()
+                    )))
+                    .with_variant(if pq.version == value {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .small()
+                    .label(value.label())
+                    .on_click(move |_, _window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.dialog.parquet_mut().version = value;
+                            cx.notify();
+                        });
+                    })
+                }),
+        );
+
+        let bloom_toggle = Checkbox::new("export-pq-bloom")
+            .label("写布隆过滤器")
+            .checked(pq.write_bloom_filter.unwrap_or(false))
+            .on_click({
+                let view = cx.entity();
+                move |checked: &bool, _window, cx| {
+                    let checked = *checked;
+                    view.update(cx, |view, cx| {
+                        view.dialog.parquet_mut().write_bloom_filter = Some(checked);
+                        cx.notify();
+                    });
+                }
+            });
+
+        let normal = div()
+            .v_flex()
+            .gap_2()
+            .child(Self::row("压缩", compression, &theme))
+            .child(Self::row(
+                "行组大小",
+                Input::new(self.input_of(FieldId::ParquetRowGroupBytes)),
+                &theme,
+            ))
+            .child(Self::row("版本", version, &theme))
+            .child(Self::row("布隆过滤器", bloom_toggle, &theme));
+
+        let more = div()
+            .v_flex()
+            .gap_2()
+            .child(Self::row(
+                "压缩级别",
+                Input::new(self.input_of(FieldId::ParquetLevel)).disabled(!level_enabled),
+                &theme,
+            ))
+            .child(Self::row(
+                "布隆误判率",
+                Input::new(self.input_of(FieldId::ParquetBloomRatio)).disabled(!bloom_enabled),
+                &theme,
+            ));
+
+        div()
+            .v_flex()
+            .gap_2()
+            .child(normal)
+            .child(self.more_button(cx))
+            .children(self.dialog.show_more().then_some(more))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child("压缩级别只对 zstd 生效；行组大小留空 = DuckDB 默认"),
+            )
+            .into_any_element()
+    }
+
+    /// XLSX：只有表头（版式细化按用户决定暂缓）
+    fn xlsx_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let header = self.dialog.xlsx().header;
+        let header_toggle = Checkbox::new("export-xlsx-header")
+            .label("写表头行")
+            .checked(header)
+            .on_click({
+                let view = cx.entity();
+                move |checked: &bool, _window, cx| {
+                    let checked = *checked;
+                    view.update(cx, |view, cx| {
+                        view.dialog.xlsx_mut().header = checked;
+                        cx.notify();
+                    });
+                }
+            });
+
+        div()
+            .v_flex()
+            .gap_2()
+            .child(Self::row("表头", header_toggle, &theme))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child("Excel 版式（列宽 / 样式 / 多 sheet）暂未开放"),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for ExportDialogView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.tabs(cx);
+        let panel: AnyElement = match self.dialog.format() {
+            ExportFormat::Json => self.json_panel(cx),
+            ExportFormat::Parquet => self.parquet_panel(cx),
+            ExportFormat::Xlsx => self.xlsx_panel(cx),
+            // CSV 与所有非文件档（规则层已把它们挡在弹窗之外）
+            _ => self.csv_panel(cx),
+        };
+        let preview = self.dialog.preview("结果集");
+        let theme = cx.theme();
+
+        let preview_block = div()
+            .v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme.colors.list)
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.colors.muted_foreground)
+                    .child(SharedString::from(preview)),
+            );
 
         let error_block = self.error.as_ref().map(|error| {
             div()
@@ -452,15 +746,102 @@ impl Render for ExportDialogView {
             .v_flex()
             .gap_3()
             .p_4()
-            .child(normal)
-            .child(more_section)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(hint),
-            )
+            .child(tabs)
+            .child(panel)
             .children(error_block)
             .child(preview_block)
     }
+}
+
+/// 空串 → `None`（这些参数「不写」与「写空串」是两件事）
+fn some_if_present(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// 建好四档的文本输入框（初值就是各档草稿里的当前值）
+fn build_inputs(
+    dialog: &ExportDialog,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<(FieldId, Entity<InputState>)> {
+    let csv = dialog.csv();
+    let json = dialog.json();
+    let parquet = dialog.parquet();
+    let specs: Vec<(FieldId, String, &'static str)> = vec![
+        (FieldId::CsvDelimiter, csv.delimiter.clone(), "如 , 或 ;"),
+        (FieldId::CsvQuote, csv.quote.clone(), "如 \""),
+        (FieldId::CsvEscape, csv.escape.clone(), "如 \""),
+        (
+            FieldId::CsvNullString,
+            csv.null_string.clone(),
+            "空 = NULL 写裸空字段",
+        ),
+        (
+            FieldId::CsvDateFormat,
+            csv.date_format.clone().unwrap_or_default(),
+            "%Y-%m-%d",
+        ),
+        (
+            FieldId::CsvTimestampFormat,
+            csv.timestamp_format.clone().unwrap_or_default(),
+            "%Y-%m-%d %H:%M:%S",
+        ),
+        (
+            FieldId::CsvNewLine,
+            csv.new_line.clone().unwrap_or_default(),
+            "如 \\x1e（默认 \\n）",
+        ),
+        (
+            FieldId::CsvPrefix,
+            csv.prefix.clone().unwrap_or_default(),
+            "需与尾缀成对、且无表头",
+        ),
+        (
+            FieldId::CsvSuffix,
+            csv.suffix.clone().unwrap_or_default(),
+            "需与首缀成对、且无表头",
+        ),
+        (
+            FieldId::JsonDateFormat,
+            json.date_format.clone().unwrap_or_default(),
+            "%Y-%m-%d",
+        ),
+        (
+            FieldId::JsonTimestampFormat,
+            json.timestamp_format.clone().unwrap_or_default(),
+            "%Y-%m-%d %H:%M:%S",
+        ),
+        (
+            FieldId::ParquetLevel,
+            parquet
+                .compression_level
+                .map(|level| level.to_string())
+                .unwrap_or_default(),
+            "1–22（仅 zstd）",
+        ),
+        (
+            FieldId::ParquetRowGroupBytes,
+            parquet.row_group_size_bytes.clone().unwrap_or_default(),
+            "如 128MB（留空 = 默认）",
+        ),
+        (
+            FieldId::ParquetBloomRatio,
+            parquet
+                .bloom_filter_false_positive_ratio
+                .map(|ratio| ratio.to_string())
+                .unwrap_or_default(),
+            "如 0.01",
+        ),
+    ];
+    specs
+        .into_iter()
+        .map(|(id, value, placeholder)| {
+            let input = cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder(placeholder);
+                state.set_value(value.clone(), window, cx);
+                state
+            });
+            (id, input)
+        })
+        .collect()
 }
