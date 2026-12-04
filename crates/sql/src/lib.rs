@@ -60,8 +60,8 @@ pub use engine::{AlterOperation, ColumnDefInfo, DdlInfo, SqlDialect, SqlEngine, 
 pub use explain::explain_sql;
 pub use filter::{
     PagedWindow, Rewrite, WINDOW_ALIAS, WINDOW_PREFIX, has_top_level_limit, rewrite_as_count,
-    rewrite_as_window, rewrite_with_filter, rewrite_with_grouping, rewrite_with_order,
-    rewrite_with_where, rewrite_with_where_order,
+    rewrite_as_window, rewrite_with_column_filter, rewrite_with_filter, rewrite_with_grouping,
+    rewrite_with_order, rewrite_with_where, rewrite_with_where_order,
 };
 pub use formatter::{
     ClauseStyle, CommaStyle, FormatOptions, FormatReport, IndentChar, KeywordCase, NewLineKind,

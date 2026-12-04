@@ -1648,6 +1648,11 @@ impl ResultGridDelegate {
         self.on_column_filter = Some(hook);
     }
 
+    /// 【K6b-2】数据列名：列头钩子只给下标，下发 SQL 要列名
+    pub fn column_name(&self, column: usize) -> Option<&str> {
+        self.columns.get(column).map(String::as_str)
+    }
+
     /// 【筛选】测试用：列级筛选钩子装上了吗（没装 = 列头菜单不摆「按值筛选此列 / 清除」）
     ///
     /// 与 [`Self::has_sort_down_hook`] 同一口径：作为依赖编译时 `cfg(test)` 不生成，

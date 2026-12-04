@@ -208,6 +208,23 @@ pub fn has_top_level_limit(sql: &str) -> bool {
         .is_some()
 }
 
+/// 列级「按值筛选」下发：只对**一列**拼 `CAST(列 AS cast) LIKE '%值%' ESCAPE '!'`
+///
+/// 与 [`rewrite_with_filter`] 是同一套形状（包 `rds_filtered`、去顶层 LIMIT、ORDER BY 外提），
+/// 差别只在条件收敛到一列——DBeaver 的「Filter by value」也是往 custom filter 里加一条
+/// 单列条件再应用（`ResultSetFilter`），不是把整份结果在客户端滤一遍。
+pub fn rewrite_with_column_filter(
+    original: &str,
+    column: &str,
+    value: &str,
+    cast_type: &str,
+) -> Result<Rewrite, String> {
+    if column.trim().is_empty() {
+        return Err("没有可筛选的列".to_string());
+    }
+    rewrite_with_filter(original, &[column.trim().to_string()], value, cast_type)
+}
+
 /// 把「结果集的列 + 筛选词」拼成一条重查语句（关键词口径：每列 `LIKE '%词%'`）
 ///
 /// `cast_type` 是 CAST 的目标类型（通常 `TEXT`；MySQL 用 `CHAR`）。

@@ -38,8 +38,8 @@ use std::rc::Rc;
 use crate::editor_result_store::{CommitInFlight, EditorResultStore};
 
 use editor_services::sql::rewrite::{
-    rewrite_as_count, rewrite_with_filter, rewrite_with_grouping, rewrite_with_order,
-    rewrite_with_where, rewrite_with_where_order,
+    rewrite_as_count, rewrite_with_column_filter, rewrite_with_filter, rewrite_with_grouping,
+    rewrite_with_order, rewrite_with_where, rewrite_with_where_order,
 };
 
 /// 面板侧的事实（翻译要用、但不在结果条目里的那几项）。
@@ -350,6 +350,60 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 Ok(rewritten) => Plan::Run(SqlRun {
                     sql: rewritten.sql,
                     placement: Placement::NewSet,
+                    connection: entry.connection.clone(),
+                    history_pos: None,
+                    show_sql: true,
+                    notice: rewritten.dropped_limit.map(dropped_notice),
+                    fetch: FetchDirective::default(),
+                }),
+                Err(reason) => Plan::Refused(rewrite_refusal(&reason)),
+            }
+        }
+        // ---------- 【K6b-2】列级按值筛选下发（对齐 DBeaver「Filter by value」） ----------
+        //
+        // 条件收敛到一列（不是关键词那套"每列 LIKE"），`value` 空 = 清掉这条筛选、回原句。
+        ResultRequest::FilterColumn { column, value } => {
+            let name = column.trim();
+            if name.is_empty() {
+                return Plan::Refused("这一列没有名字，筛不了".to_string());
+            }
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("没有可筛选的结果集".to_string());
+            };
+            // 清除这条列筛选：回原句重跑（与「取消排序」同一落点）
+            if value.trim().is_empty() {
+                let Some(origin) = entry
+                    .origin_sql
+                    .clone()
+                    .filter(|sql| !sql.trim().is_empty())
+                else {
+                    return Plan::Refused("这份结果没留下原句，清不掉这条筛选".to_string());
+                };
+                return Plan::Run(SqlRun {
+                    sql: origin,
+                    placement: Placement::Replace,
+                    connection: entry.connection.clone(),
+                    history_pos: None,
+                    show_sql: true,
+                    notice: None,
+                    fetch: FetchDirective::default(),
+                });
+            }
+            let Some(dialect) = facts.dialect.as_deref() else {
+                return Plan::Refused(
+                    "读不到这份结果所在连接的方言，拼不出发下条件（连接记录缺失 / 未注册）"
+                        .to_string(),
+                );
+            };
+            let Some(cast) = filter_cast_type(dialect) else {
+                return Plan::Refused(format!(
+                    "这个方言（{dialect}）的文本类型本仓还没接，拼不出下发条件；改用筛选条「运行」"
+                ));
+            };
+            match rewrite_with_column_filter(&entry.sql, name, value, cast) {
+                Ok(rewritten) => Plan::Run(SqlRun {
+                    sql: rewritten.sql,
+                    placement: Placement::Replace,
                     connection: entry.connection.clone(),
                     history_pos: None,
                     show_sql: true,

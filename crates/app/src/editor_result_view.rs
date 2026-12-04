@@ -344,6 +344,37 @@ impl EditorResultHost {
             });
         }
 
+        // 【K6b-2】列头菜单「按值筛选此列 / 清除」**下发源库**（对齐 DBeaver「Filter by value」：
+        // 把单列条件加进 custom filter 再应用）。钩子只给下标，这里折成列名再发请求。
+        {
+            let grid_for_colfilter = main_grid.downgrade();
+            let queue_for_colfilter = queue.clone();
+            main_grid.update(cx, |state, _cx| {
+                state
+                    .delegate_mut()
+                    .set_column_filter_hook(Rc::new(move |column, value, app| {
+                        let Some(grid) = grid_for_colfilter.upgrade() else {
+                            return;
+                        };
+                        let Some(name) = grid
+                            .read(app)
+                            .delegate()
+                            .column_name(column)
+                            .map(str::to_string)
+                        else {
+                            return;
+                        };
+                        queue_for_colfilter.request(
+                            ResultRequest::FilterColumn {
+                                column: name,
+                                value: value.to_string(),
+                            },
+                            app,
+                        );
+                    }));
+            });
+        }
+
         // 编辑域（M6a-3-6-2）：编辑态与变更集本来就在面板里（`grid/edit.rs` / `changes.rs`），
         // 宿主只把「提交」接到存储槽。钩子体内**不碰任何实体**（只动 `Rc<RefCell<..>>`），
         // 所以不会和 delegate 内部的 `commit_edit` 形成重入。

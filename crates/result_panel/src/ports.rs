@@ -149,6 +149,11 @@ pub enum ResultRequest {
     /// 为什么不是"本地回原顺序"：本地那几百行的原顺序本来就不是源库顺序（首页是源库给的、
     /// 翻页是窗口 SQL 给的），回它等于给用户一个假的原序。
     SortReset,
+    /// 【K6b-2】列级「按值筛选」**下发源库**（对齐 DBeaver 的「Filter by value」：把单列
+    /// 条件加进 custom filter 再应用，不是在客户端滤一遍）：
+    /// `SELECT * FROM (<原句>) AS rds_filtered WHERE CAST(列 AS 文本) LIKE '%值%' ESCAPE '!'`，
+    /// **替换**当前结果集（offset 归零）。`value` 为空 = 清掉这条筛选（回原句重跑）。
+    FilterColumn { column: String, value: String },
     /// 下发源库开关翻转后的重查（开着时应用筛选会重查数据库）
     PushdownFilter { value: String },
     /// 【1.2】筛选框运行按钮：用 `select * from (原SQL) where 词` **替换**当前结果集
