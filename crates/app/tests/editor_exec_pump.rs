@@ -592,7 +592,6 @@ fn cell_events_fill_the_cell_ledger_and_plain_handles_stay_out(cx: &mut TestAppC
     assert_eq!(
         card.state,
         rds_app::editor_cell_outputs::CellState::Done {
-            in_n: None,
             elapsed_ms: Some(7)
         }
     );

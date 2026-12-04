@@ -585,6 +585,12 @@ fn cells_mode_stacks_one_card_per_cell(cx: &mut TestAppContext) {
         "耗时进卡头：{}",
         cards[1].header
     );
+    assert!(
+        cards[0].header.starts_with("In [2]") && cards[1].header.starts_with("In [1]"),
+        "卡头摆执行序号（按执行先后发号，不按格号）：{} / {}",
+        cards[0].header,
+        cards[1].header
+    );
     assert_eq!(
         cards[1].lines.as_ref().map(|lines| lines.join()),
         Some("loading\ndone".to_string()),

@@ -472,6 +472,14 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 - **测试**：`editor_gateway.rs::stop_asks_the_channel_to_cancel_the_run_in_flight`（句柄对得上、终态后不再发第二条）、`stop_also_drops_the_rest_of_a_batch_queue`（中断后不再交下一条）、`command_table.rs::stop_needs_an_executor_but_not_a_writable_document`（只读也要能停）、`chrome.rs` 菜单 33→34、`edit_commands.rs` 动作表 32→33 与 `run.cancel` 落点。
 - **仍未接**：`run.execute-all` 遇错即停（`BatchPolicy::StopOnError`，「已停止」目前仍只有"中途提交被拒"与"用户按下停止"两条触发路径）。
 
+**实际落地（刀 D-7，2026-12-05）：卡头摆 `In[n]` 执行序号**
+- **序号归谁记**：不塞进执行契约（`ExecMeta` 没有 `execution_count`，为它加字段要动所有构造点；而序号不是"这次执行的事实"，是"这份文档的第几次执行"）。唯一发号口是格账 `CellOutputs::take_in_n(document)`：`counters: HashMap<DocumentId, u64>` 按文档各数各的，`In[1]` 起。
+- **发号点**：卡被建起来那一刻——`started()`（`Started` 到账，正常路径），或后端从不发 `Started` 时的第一段 `chunk()` / 终态 `finish()`。对齐 Jupyter：`In[n]` 在执行开跑时就定下来，不是跑完才补。
+- **占号规则**：失败 / 取消都占号（下一格是 `In[n+1]`）；同一格重跑换新卡也就换新号；`clear_document` **不回零**——那是会话计数，不是"当前有几张卡"。
+- **摆在哪**：`CellOutput.in_n: Option<u64>`（不放进 `CellState::Done`——`In[n]` 是执行身份，失败卡也占号，塞进 `Done` 会让失败卡永远没有号）；`CellCard.header` 前置成 `In [3] · 第 1 格 · 完成 · 120 ms`。
+- **测试**：`editor_cell_outputs::tests::in_n_is_a_per_document_counter_that_survives_reruns_and_failures`（受理即占号、失败占号、重跑换号、跨文档各记、清输出不回零）；`editor_output_view.rs::cells_mode_stacks_one_card_per_cell` 断言卡头按执行先后（不是格号）带 `In [1]` / `In [2]`。
+- **仍未接**：跑着的格子只写「执行中」不写 `In [*]`（号码已发但卡头没摆）；`NotebookRunner` 自己那份 `executed` 记账仍留着（只有它自己的测试读，序号真相在格账这一份）。
+
 ---
 
 ## 5. `.rdsnote` 编解码：三选一（需拍板 D2）

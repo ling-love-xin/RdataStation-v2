@@ -91,7 +91,6 @@ fn rescan_marks_the_edited_cell_stale_and_prunes_the_gone_one() {
     assert_eq!(
         cells.get(&doc(), "cell-0-1").map(|c| c.state.clone()),
         Some(CellState::Done {
-            in_n: None,
             elapsed_ms: None
         }),
         "没改的格保持原状态"

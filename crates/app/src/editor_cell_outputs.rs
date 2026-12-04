@@ -71,9 +71,10 @@ pub enum CellState {
     Running,
     /// 跑完且成功
     ///
-    /// `in_n` 现在恒为 `None`：执行契约（`ExecMeta`）还没有 `execution_count` 字段，
-    /// 卡头先不摆 `In[n]`。补字段是另一次契约变更，不在这里编一个数。
-    Done { in_n: Option<u64>, elapsed_ms: Option<u64> },
+    /// 执行序号 `In[n]` **不在这里**：它是"这次执行是这份文档的第几次"，属于执行身份，
+    /// 失败 / 取消的卡同样占号（Jupyter 的 `In[n]` 就是这么排的）。序号挂在
+    /// [`CellOutput::in_n`] 上，卡头照着摆。
+    Done { elapsed_ms: Option<u64> },
     /// 失败（原文，不加工）
     Failed(String),
     /// 用户取消
@@ -97,12 +98,23 @@ pub struct CellOutput {
     pub stream: String,
     /// 跑这一格时正文的指纹（宿主盖；`None` = 还没盖，判不了陈旧）
     fingerprint: Option<u64>,
+    /// 执行序号（`In[n]`，1 基；`None` = 这条还不是格句柄 / 账里没给过号）
+    ///
+    /// 由本账按**文档**发号（`counters`），发号点在"卡被建起来"那一刻（`Started` 到账，
+    /// 或后端从不发 `Started` 时的第一段块 / 终态）——对齐 Jupyter：`In[n]` 在执行开跑
+    /// 时就定下来，不是跑完才补。同一格重跑换新卡，也就换新号。
+    in_n: Option<u64>,
 }
 
 impl CellOutput {
     /// 这张卡对应正文的指纹（宿主盖过才有）
     pub fn fingerprint(&self) -> Option<u64> {
         self.fingerprint
+    }
+
+    /// 这张卡是这份文档的第几次执行（`In[n]`；`None` = 没发过号）
+    pub fn in_n(&self) -> Option<u64> {
+        self.in_n
     }
 
     /// 正文指纹对不上 → 这张卡的输出是旧的
@@ -145,6 +157,8 @@ pub struct CellOutputs {
     pending: HashMap<(DocumentId, usize), u64>,
     /// 「全部运行」的进度（每份文档一条；跑完 / 清文档时摘掉）
     runs: HashMap<DocumentId, RunProgress>,
+    /// 每份文档已发到第几个执行序号（`In[n]`；清输出**不**回零——那是会话计数）
+    counters: HashMap<DocumentId, u64>,
 }
 
 impl CellOutputs {
@@ -163,6 +177,15 @@ impl CellOutputs {
         (!seq.is_empty() && seq.chars().all(|c| c.is_ascii_digit())).then_some(index)
     }
 
+    /// 给这份文档的下一次执行发号（`In[1]` / `In[2]` …）
+    ///
+    /// 唯一发号口：所有建卡路径都从这里取号，序号才不会一处跳号一处重号。
+    fn take_in_n(&mut self, document: &DocumentId) -> u64 {
+        let next = self.counters.entry(document.clone()).or_insert(0);
+        *next += 1;
+        *next
+    }
+
     /// 受理一格：置 `Running`，并摘掉同文档同格号的旧卡（重跑让位）
     ///
     /// 返回 `false` = 不是格句柄（本账不管）。
@@ -176,6 +199,7 @@ impl CellOutputs {
             });
         // 提交时定下的指纹此刻才有着落（`intend` 在受理之前，见字段注释）
         let fingerprint = self.pending.remove(&(document.clone(), index));
+        let in_n = Some(self.take_in_n(document));
         self.map.insert(
             (document.clone(), handle.to_string()),
             CellOutput {
@@ -186,6 +210,7 @@ impl CellOutputs {
                 outcome: None,
                 stream: String::new(),
                 fingerprint,
+                in_n,
             },
         );
         true
@@ -210,16 +235,26 @@ impl CellOutputs {
             return false;
         };
         let key = (document.clone(), handle.to_string());
-        let fingerprint = self.pending.remove(&(document.clone(), index));
-        let entry = self.map.entry(key).or_insert_with(|| CellOutput {
-            document: document.clone(),
-            cell: handle.to_string(),
-            index,
-            state: CellState::Running,
-            outcome: None,
-            stream: String::new(),
-            fingerprint,
-        });
+        if !self.map.contains_key(&key) {
+            let fingerprint = self.pending.remove(&(document.clone(), index));
+            let in_n = Some(self.take_in_n(document));
+            self.map.insert(
+                key.clone(),
+                CellOutput {
+                    document: document.clone(),
+                    cell: handle.to_string(),
+                    index,
+                    state: CellState::Running,
+                    outcome: None,
+                    stream: String::new(),
+                    fingerprint,
+                    in_n,
+                },
+            );
+        }
+        let Some(entry) = self.map.get_mut(&key) else {
+            return false;
+        };
         // stderr 与 stdout 拼进同一段文本：卡片正文是一段等宽文本，不在这里分色
         // （分色要有行级来源，`Stream` 位得跟着行存；等真需要再升成 Vec<(Stream, String)>）
         entry.stream.push_str(chunk.text());
@@ -236,21 +271,30 @@ impl CellOutputs {
         };
         let document = envelope.document();
         let key = (document.clone(), handle.to_string());
-        let fingerprint = self.pending.remove(&(document.clone(), index));
-        let entry = self.map.entry(key).or_insert_with(|| CellOutput {
-            document: document.clone(),
-            cell: handle.to_string(),
-            index,
-            state: CellState::Running,
-            outcome: None,
-            stream: String::new(),
-            fingerprint,
-        });
+        if !self.map.contains_key(&key) {
+            let fingerprint = self.pending.remove(&(document.clone(), index));
+            let in_n = Some(self.take_in_n(document));
+            self.map.insert(
+                key.clone(),
+                CellOutput {
+                    document: document.clone(),
+                    cell: handle.to_string(),
+                    index,
+                    state: CellState::Running,
+                    outcome: None,
+                    stream: String::new(),
+                    fingerprint,
+                    in_n,
+                },
+            );
+        }
+        let Some(entry) = self.map.get_mut(&key) else {
+            return false;
+        };
         entry.state = match envelope.outcome() {
             Outcome::Error(reason) => CellState::Failed(reason.clone()),
             Outcome::Cancelled => CellState::Cancelled,
             _ => CellState::Done {
-                in_n: None,
                 elapsed_ms: envelope.elapsed_ms(),
             },
         };
@@ -478,7 +522,52 @@ mod tests {
         ));
         let card = cells.get(&doc(), "cell-1-1").expect("补建");
         assert_eq!(card.stream, "done\n");
-        assert_eq!(card.state, CellState::Done { in_n: None, elapsed_ms: Some(12) });
+        assert_eq!(card.state, CellState::Done { elapsed_ms: Some(12) });
+        assert_eq!(card.in_n(), Some(2), "第一格占 In[1]，这一格是 In[2]");
+    }
+
+    #[test]
+    fn in_n_is_a_per_document_counter_that_survives_reruns_and_failures() {
+        let mut cells = CellOutputs::new();
+        let other = DocumentId::new("note-2");
+
+        cells.started(&doc(), "cell-0-1");
+        assert_eq!(
+            cells.get(&doc(), "cell-0-1").and_then(CellOutput::in_n),
+            Some(1),
+            "受理即占号（不等跑完）"
+        );
+        // 失败也占号：下一格是 In[3]，不跳回 In[1]
+        cells.finish(&envelope("cell-1-1", Outcome::Error("boom".into()), None));
+        assert_eq!(
+            cells.get(&doc(), "cell-1-1").and_then(CellOutput::in_n),
+            Some(2)
+        );
+        // 同一格重跑换新卡，也就换新号
+        cells.started(&doc(), "cell-0-2");
+        assert_eq!(
+            cells.get(&doc(), "cell-0-2").and_then(CellOutput::in_n),
+            Some(3),
+            "重跑换新号，不沿用上一张卡"
+        );
+        // 另一份文档自己从 1 数
+        cells.finish(
+            &Envelope::new(other.as_str(), "cell-0-1", None, Outcome::Message("ok".into()))
+                .with_meta(editor_model::result::ExecMeta::default()),
+        );
+        assert_eq!(
+            cells.get(&other, "cell-0-1").and_then(CellOutput::in_n),
+            Some(1),
+            "序号按文档各记各的"
+        );
+        // 清输出不回零：这是会话计数，不是"当前有几张卡"
+        cells.clear_document(&doc());
+        cells.started(&doc(), "cell-0-3");
+        assert_eq!(
+            cells.get(&doc(), "cell-0-3").and_then(CellOutput::in_n),
+            Some(4),
+            "清掉输出后序号继续往下走"
+        );
     }
 
     #[test]

@@ -100,7 +100,12 @@ pub struct CellCard {
 impl CellCard {
     /// 由一条格存储投影出一张卡
     fn of(cell: &CellOutput) -> Self {
-        let mut header = format!("第 {} 格", cell.index + 1);
+        // `In [n]` 摆在最前：这是这一格"第几次执行"的身份，比格号更能对上脑里的印象
+        // （插一行 `# %%` 格号就整体位移，序号不会）。
+        let mut header = match cell.in_n() {
+            Some(n) => format!("In [{n}] · 第 {} 格", cell.index + 1),
+            None => format!("第 {} 格", cell.index + 1),
+        };
         let (failed, running, stale) = match &cell.state {
             CellState::Running => {
                 header.push_str(" · 执行中");
