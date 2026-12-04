@@ -460,3 +460,29 @@ Oracle 两步）本版不做**，通道设计留在 §5.1，接着做时不必�
 - 与**结果集**不重复：`执行计划` 结果集（今天那张裸行表）保留 —— 它是"原始证据"，窗口是"读法"。
   窗口工具栏的「打开结果集」就是跳到那张表，方便复制原文对账。
 - 与**方言转换**无关：转换只改文本，不产生计划。
+
+## 11 实现状态（2026-12-05，E-1…E-4 首版落地）
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 数据 | `crates/sql/src/explain.rs` | 中性模型（`PlanSet` / `PlanTree` / `PlanNode` / `ActualFacts` / `ProfileRun` / `MetricInfo`）+ 17 条单测 |
+| 引擎 | `crates/engine/src/duckdb/explain.rs` | 三层解析（`explain_output='all'`）、剖析文件通道、95 项指标目录 + 19 条单测 |
+| 引擎 | `crates/engine/src/services/explain_service.rs` | `plan` / `profile` / `optimized_sql` / `supports_real_plan`，非 DuckDB 明确拒绝 |
+| 驱动 | `Database::as_duckdb` + `DuckDbDatabase::connection()` | 能力钩子（默认 `None`），不按方言猜 |
+| 宿主 | `crates/app/src/explain_ports.rs` | 专用 runtime + mpsc，把 async 服务桥成同步调用 |
+| 宿主 | `crates/app/src/sql_explain_window.rs` | 真窗口：TitleBar + PanelToolbar + 左右分栏（`h_resizable`，详情 22rem 可拖）+ 原始输出折叠条 + StatusBar |
+
+入口：`sql.explain`（编辑器 `ShowPlan`）改开这扇窗；旧的 `sql_panel::open_explain`
+（sqlglot Mermaid 对话框）不再被调用，代码暂留。
+
+落地时定下的三条细节（本版行为，可再改）：
+
+1. **剖析按需**：点「剖析」段才跑，且只对首关键字为只读的语句开放入口——剖析会**真执行**
+   这条语句，写语句会改数据。这个闸门是展示层的，真正的写保护仍在引擎。
+2. **详情「全局」默认只显非零值**（待点头第 4 条的落地选择），末尾标注「另有 N 项为 0」，
+   完整 95 项看「原始输出」。
+3. **纯 cast 投影只压暗不压行**（待点头第 1 条未采用）：节点仍占一行，避免层数与引擎原文对不上。
+
+尚未做（明确记录，不是遗漏）：工具栏「复制原文」按钮、「打开结果集」跳转、
+`EXPLAIN (SQL)` 文本的选中复制（当前是只读展示）、计划树虚拟滚动（大计划仍是整树渲染）。
+
