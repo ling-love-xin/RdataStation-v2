@@ -164,15 +164,14 @@ impl ResultGridDelegate {
             return false;
         }
         // 【#28-B4】被标记删除的底层行不再进编辑（撤销删除后才恢复可编辑）
-        if let RowRef::Data(data_ix) = reference {
-            if self
+        if let RowRef::Data(data_ix) = reference
+            && self
                 .local
                 .as_ref()
                 .is_some_and(|set| set.is_deleted(data_ix))
             {
                 return false;
             }
-        }
         let column = self.data_column(col_ix - 1);
         let original = self
             .row_cell_text(view_row, col_ix)
@@ -213,12 +212,11 @@ impl ResultGridDelegate {
             .get(edit.column)
             .and_then(|t| t.as_ref())
             .map(|t| t.kind);
-        if let Some(kind) = kind {
-            if let Some(message) = validate_edit_value(kind, &edit.value) {
+        if let Some(kind) = kind
+            && let Some(message) = validate_edit_value(kind, &edit.value) {
                 self.editing.as_mut().unwrap().error = Some(message);
                 return false;
             }
-        }
         let Some(edit) = self.editing.take() else {
             return false;
         };
@@ -232,11 +230,10 @@ impl ResultGridDelegate {
             // 【#28-B4】本地行：走本地快照钩子；值没变就不落（避免无谓重投影），
             // 不进 ChangeSet、不进格级 / 行级撤销栈（#28-B4 拍板口径）
             RowRef::Local(local_id) => {
-                if edit.original != edit.value {
-                    if let Some(hook) = &self.on_commit_local_edit {
+                if edit.original != edit.value
+                    && let Some(hook) = &self.on_commit_local_edit {
                         hook(local_id, edit.column, edit.value);
                     }
-                }
             }
             // 【刀3】数组子行不可编辑（`begin_edit` 已拦；这里兜底丢弃，不写任何地方）
             RowRef::ArrayChild { .. } => {}
@@ -364,8 +361,8 @@ impl ResultGridDelegate {
         // 【类型感知】日期列：换成日历选择器（`DatePicker` 自带日历弹层 + 也可手敲）。
         // 值仍是 `YYYY-MM-DD` 字符串（宿主订阅 `DatePickerEvent::Change` → `commit_edit_as`），
         // 不引入新的值类型，变更集 / 校验 / 脏格通道原样。宿主没注入日历实体就退回 `Input`。
-        if self.column_kind(col_ix) == ColumnKind::Date {
-            if let Some(calendar) = self.edit_calendar.clone() {
+        if self.column_kind(col_ix) == ColumnKind::Date
+            && let Some(calendar) = self.edit_calendar.clone() {
                 let theme = cx.theme();
                 let edit_bg = if self.row_is_local(row_ix) {
                     product_tokens::get(cx).result_local_row_background(theme)
@@ -389,7 +386,6 @@ impl ResultGridDelegate {
                     )
                     .into_any_element();
             }
-        }
         let state = self.edit_input.clone().expect("宿主必注入编辑框实体");
         // 幂等一次性：首次渲染时同步初值（`set_value` **不发** `InputEvent::Change`，
         // 不会把“用户改了才做”的副作用重跑一遍）。

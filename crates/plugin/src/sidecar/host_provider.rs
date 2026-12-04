@@ -377,8 +377,7 @@ impl std::fmt::Display for CappedText {
 /// 按**字符**预算截断（不按字节：CJK 一个字符 3 字节，按字节切会把"中文日志"切得比英文短一半）。
 fn cap_chars(input: &str, max_chars: usize) -> CappedText {
     // 先按字符数快速判，绝大多数日志不进 `char_indices` 遍历
-    let mut count = 0usize;
-    for (idx, _) in input.char_indices() {
+    for (count, (idx, _)) in input.char_indices().enumerate() {
         if count == max_chars {
             let mut text = String::with_capacity(idx + TRUNCATION_MARK.len());
             text.push_str(&input[..idx]);
@@ -388,7 +387,6 @@ fn cap_chars(input: &str, max_chars: usize) -> CappedText {
                 truncated: true,
             };
         }
-        count += 1;
     }
     CappedText {
         text: input.to_string(),
@@ -493,12 +491,11 @@ impl PluginKvStore {
             detail: format!("storage 记录损坏（{}）：{e}", path.display()),
         })?;
         // 过期：删掉再当不存在（懒清理，不留死数据）
-        if let Some(at) = entry.expires_at {
-            if now >= at {
+        if let Some(at) = entry.expires_at
+            && now >= at {
                 let _ = std::fs::remove_file(&path);
                 return Ok(StorageGetResult::default());
             }
-        }
         Ok(StorageGetResult {
             value: Some(entry.value),
         })

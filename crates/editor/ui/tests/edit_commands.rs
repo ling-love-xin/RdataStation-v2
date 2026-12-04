@@ -135,11 +135,10 @@ fn toggle_comment_rules_are_borrowed_from_the_model() {
     let text = "SELECT 1;\nSELECT 2;\n";
     let plan = comment_plan(&SQL_PROFILE, text, 0..text.len()).expect("SQL 有行注释语法");
     assert!(plan.commented, "整块未注释 → 加注释");
-    assert_eq!(
-        comment_plan(&SQL_PROFILE, &plan.text, plan.selection.clone())
+    assert!(
+        !comment_plan(&SQL_PROFILE, &plan.text, plan.selection.clone())
             .expect("回推可再算")
             .commented,
-        false,
         "再按一次回到未注释"
     );
     assert!(

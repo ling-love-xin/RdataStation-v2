@@ -144,7 +144,7 @@ impl<H: 'static> ListDelegate for DraftListDelegate<H> {
                 .on_click(move |_, window, app| {
                     dialog.staging_remove(del_row, window, app);
                     shared.dialog_redraw(app);
-                    let _ = entity.update(app, |_, cx| cx.notify());
+                    entity.update(app, |_, cx| cx.notify());
                     app.stop_propagation();
                 })
                 .into_any_element()
@@ -254,13 +254,12 @@ impl<H: 'static> ListDelegate for DraftListDelegate<H> {
         self.active_index = ix;
         // ↑↓ 即**切换条目**（与容器级 `DraftPrev` / `DraftNext` 同一语义：原型 §2.2 规则 6）。
         // 渲染期同步来的同一行不重复动作（否则会写回表单 → 触发下一轮同步）。
-        if let Some(ix) = ix {
-            if ix.row != self.dialog.draft_cursor.get() && ix.row < self.len {
+        if let Some(ix) = ix
+            && ix.row != self.dialog.draft_cursor.get() && ix.row < self.len {
                 self.dialog.staging_select(ix.row, window, cx);
                 self.shared.dialog_redraw(cx);
-                let _ = self.entity.update(cx, |_, cx| cx.notify());
+                self.entity.update(cx, |_, cx| cx.notify());
             }
-        }
     }
 
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
@@ -273,6 +272,6 @@ impl<H: 'static> ListDelegate for DraftListDelegate<H> {
         // 与点击路径同一个入口：先把当前表单写回草稿，再载入目标草稿（原型 §2.2 规则 1）。
         self.dialog.staging_select(ix.row, window, cx);
         self.shared.dialog_redraw(cx);
-        let _ = self.entity.update(cx, |_, cx| cx.notify());
+        self.entity.update(cx, |_, cx| cx.notify());
     }
 }

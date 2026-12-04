@@ -807,11 +807,10 @@ impl PluginManager {
 
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                if let Ok(plugin) = self.load_plugin_from_dir(&path).await {
+            if path.is_dir()
+                && let Ok(plugin) = self.load_plugin_from_dir(&path).await {
                     loaded.push(plugin);
                 }
-            }
         }
 
         Ok(loaded)
@@ -923,9 +922,8 @@ impl PluginManager {
         // 目录名必须等于清单 id（见 `layout` 模块文档）：热插拔 diff 按目录名索引、
         // 卸载按 id 删 `install_dir/<id>`，不一致会出现「加载成功但 diff 认不出、
         // 卸载删不到目录」。
-        crate::layout::validate_dir_name(plugin_dir, &manifest.plugin.id).map_err(|e| {
-            self.record_failed_load(plugin_dir, &e);
-            e
+        crate::layout::validate_dir_name(plugin_dir, &manifest.plugin.id).inspect_err(|e| {
+            self.record_failed_load(plugin_dir, e);
         })?;
 
         // 运行期完整性：带 `checksums.json` 的包在加载时再校验一遍。安装期校验的是
@@ -1056,8 +1054,8 @@ impl PluginManager {
             .map_err(|_| lock_err("loaded_plugins"))?
             .get(id)
             .map(|p| p.manifest.clone());
-        if let Some(manifest) = manifest {
-            if let Err(e) = self.ensure_dependencies_ready(&manifest).await {
+        if let Some(manifest) = manifest
+            && let Err(e) = self.ensure_dependencies_ready(&manifest).await {
                 let mut map = self
                     .loaded_plugins
                     .write()
@@ -1067,7 +1065,6 @@ impl PluginManager {
                 }
                 return Err(e);
             }
-        }
 
         // 状态机：先置 Activating，结果回填 Active / ActivationFailed
         {
@@ -1818,23 +1815,19 @@ impl PluginManager {
                     }
                 }
                 // 刚登记的行保持停用，不能留下「已启用但从未激活」的假状态。
-                if newly_registered {
-                    if let Some(db) = engine::migration::get_global_db_manager() {
-                        if let Err(db_err) = db.update_plugin_enabled_by_code(&id, false).await {
+                if newly_registered
+                    && let Some(db) = engine::migration::get_global_db_manager()
+                        && let Err(db_err) = db.update_plugin_enabled_by_code(&id, false).await {
                             tracing::warn!(plugin_id = %id, error = %db_err, "撤回热插拔启用失败");
                         }
-                    }
-                }
                 tracing::warn!(plugin_id = %id, error = %e, "热插拔激活失败");
                 continue;
             }
-            if newly_registered {
-                if let Some(db) = engine::migration::get_global_db_manager() {
-                    if let Err(e) = db.update_plugin_enabled_by_code(&id, true).await {
+            if newly_registered
+                && let Some(db) = engine::migration::get_global_db_manager()
+                    && let Err(e) = db.update_plugin_enabled_by_code(&id, true).await {
                         tracing::warn!(plugin_id = %id, error = %e, "补登记转启用失败");
                     }
-                }
-            }
             if let Err(e) = self.activate_plugin(&id).await {
                 tracing::warn!(plugin_id = %id, error = %e, "热插拔激活失败");
             }
@@ -1850,11 +1843,9 @@ impl PluginManager {
                 .read()
                 .map_err(|_| lock_err("plugin_index"))?
                 .contains_key(id)
-            {
-                if let Err(e) = self.unload_plugin(id).await {
+                && let Err(e) = self.unload_plugin(id).await {
                     tracing::warn!(plugin_id = %id, error = %e, "热插拔卸载失败");
                 }
-            }
             self.needs_reload
                 .write()
                 .map_err(|_| lock_err("needs_reload"))?

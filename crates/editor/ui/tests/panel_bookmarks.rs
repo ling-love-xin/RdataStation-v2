@@ -58,10 +58,10 @@ fn replace_bookmarks_takes_the_batch_verbatim() {
 fn snapshot_carries_line_label_and_anchor(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let text = "SELECT a;\nSELECT b;\nSELECT c;\n";
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(), &SQL_PROFILE, text, window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let goto = |cx: &mut gpui_kit::VisualTestContext, line: usize| {
         cx.update(|window, cx| {
@@ -79,8 +79,8 @@ fn snapshot_carries_line_label_and_anchor(cx: &mut TestAppContext) {
         });
     };
 
-    goto(&mut cx, 1);
-    toggle(&mut cx);
+    goto(cx, 1);
+    toggle(cx);
     cx.update(|_window, cx| {
         let snapshot = view.read(cx).bookmark_snapshot(cx);
         assert_eq!(snapshot.len(), 1);
@@ -94,7 +94,7 @@ fn snapshot_carries_line_label_and_anchor(cx: &mut TestAppContext) {
         assert!(!snapshot[0].anchor.is_empty(), "非空行的锚不许为空");
     });
 
-    toggle(&mut cx);
+    toggle(cx);
     cx.update(|_window, cx| {
         assert!(
             view.read(cx).bookmark_snapshot(cx).is_empty(),
@@ -142,10 +142,10 @@ fn marker_shape_follows_whether_a_note_exists(cx: &mut TestAppContext) {
     use gpui_kit::base::input::GutterMarkerKind;
 
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(), &SQL_PROFILE, "aaa\nbbb\nccc\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -177,10 +177,10 @@ fn hover_note_switch_empties_the_note_but_keeps_the_marker(cx: &mut TestAppConte
     use gpui_kit::base::input::GutterMarkerKind;
 
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(), &SQL_PROFILE, "aaa\nbbb\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -204,17 +204,17 @@ fn hover_note_switch_empties_the_note_but_keeps_the_marker(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn editing_above_a_bookmark_moves_it_with_the_text(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(), &SQL_PROFILE, "aaa\nbbb\nccc\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 第 1 行（0 基）打书签
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| view.reveal(1, 0, window, view_cx));
     });
-    draw(&mut cx);
-    draw(&mut cx);
+    draw(cx);
+    draw(cx);
     cx.update(|window, cx| {
         let landing = view.update(cx, |view, view_cx| {
             view.handle("nav.toggle-bookmark", window, view_cx)
@@ -231,8 +231,8 @@ fn editing_above_a_bookmark_moves_it_with_the_text(cx: &mut TestAppContext) {
         });
     });
     // 一帧跑 `defer_in`（校正就在那一拍里做）
-    draw(&mut cx);
-    draw(&mut cx);
+    draw(cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let state = view.read(cx).panel().state();

@@ -1229,10 +1229,10 @@ fn shared_fields_are_whitelisted() {
     );
 }
 
-/// 契约 5（编辑器高亮图例 ↔ 主题资产）已迁至 `crates/ui_guard/tests/workspace_ui_contract.rs`
-/// 的 `editor_highlight_vocabulary_names_exist_in_the_theme_asset`（2026-11-30，随旧 `rds-editor`
-/// crate 退役：新栈图例是 `editor_ui::body::highlight::TokenClass::theme_name()`，门禁 ② 不许
-/// workbench 依赖 `editor_ui`，所以在 `ui_guard` 用源码扫描核）。
+// 契约 5（编辑器高亮图例 ↔ 主题资产）已迁至 `crates/ui_guard/tests/workspace_ui_contract.rs`
+// 的 `editor_highlight_vocabulary_names_exist_in_the_theme_asset`（2026-11-30，随旧 `rds-editor`
+// crate 退役：新栈图例是 `editor_ui::body::highlight::TokenClass::theme_name()`，门禁 ② 不许
+// workbench 依赖 `editor_ui`，所以在 `ui_guard` 用源码扫描核）。
 
 /// Quick Open 结构预算门禁（重构 S5，见 quick-open-structure-redesign.md §8）：
 /// 生产文件 ≤ 300 行、测试文件 ≤ 400 行。

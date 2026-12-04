@@ -1297,9 +1297,9 @@ impl DataObjectsTab {
             }
             // 源段内两段的子标题（K2 后半）：行序已由 `Object::rank` 按可用性排好，
             // 这里只管在段切换处插一条标签；段切成 0 次 = 只有一段，就只画一条。
-            if object.group == Group::Source {
-                if let Some(section) = object.source_section() {
-                    if last_section != Some(section) {
+            if object.group == Group::Source
+                && let Some(section) = object.source_section()
+                    && last_section != Some(section) {
                         let count = match section {
                             data_objects::SourceSection::Ready => ready_count,
                             data_objects::SourceSection::Pending => pending_count,
@@ -1307,8 +1307,6 @@ impl DataObjectsTab {
                         list = list.child(section_head(section, count));
                         last_section = Some(section);
                     }
-                }
-            }
             // 不能分析的行还是得被看见（常常只是缺扩展），给个 warn 标而不是直接藏起来
             let pill = if object.can_analyze() {
                 Tag::secondary().rounded_full().flex_none()
@@ -3045,11 +3043,10 @@ impl NameWidths {
 
     /// 只在与上次不同（>0.5px）时才写：prepaint 每帧都跑，写回不判等会成帧抖。
     fn remember(&mut self, key: String, width: f32) {
-        if let Some(&old) = self.0.get(&key) {
-            if (old - width).abs() <= 0.5 {
+        if let Some(&old) = self.0.get(&key)
+            && (old - width).abs() <= 0.5 {
                 return;
             }
-        }
         self.0.insert(key, width);
     }
 }

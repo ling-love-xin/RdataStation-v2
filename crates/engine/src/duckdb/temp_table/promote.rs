@@ -57,12 +57,11 @@ pub fn write_temp_table_to_file_db(
     if source_table.trim().is_empty() || target_table.trim().is_empty() {
         return Err(invalid("源临时表与目标表名都不能为空".to_string()));
     }
-    if let Some(parent) = db_path.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| invalid(format!("建目标库目录失败（{}）: {e}", parent.display())))?;
         }
-    }
 
     let singleton = DuckDbService::get_or_create_duckdb()?;
     let conn = singleton

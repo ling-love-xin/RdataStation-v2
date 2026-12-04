@@ -62,7 +62,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| this.install_file(cx));
+                            manager.update(app, |this, cx| this.install_file(cx));
                         }
                     }),
             )
@@ -74,7 +74,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| this.install_dir(cx));
+                            manager.update(app, |this, cx| this.install_dir(cx));
                         }
                     }),
             )
@@ -88,7 +88,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| this.refresh(cx));
+                            manager.update(app, |this, cx| this.refresh(cx));
                         }
                     }),
             );
@@ -136,7 +136,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| {
+                            manager.update(app, |this, cx| {
                                 this.set_all_plugins_enabled(true, cx)
                             });
                         }
@@ -157,7 +157,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| {
+                            manager.update(app, |this, cx| {
                                 this.retry_all_failed_plugins(cx)
                             });
                         }
@@ -192,7 +192,7 @@ impl PluginManagerPanel {
                                     .ok_text("停用全部")
                                     .cancel_text(tr("取消"))
                                     .on_ok(move |_window, _cx, cx| {
-                                        let _ = manager.update(cx, |this, cx| {
+                                        manager.update(cx, |this, cx| {
                                             this.set_all_plugins_enabled(false, cx)
                                         });
                                         true
@@ -264,7 +264,7 @@ impl PluginManagerPanel {
                         .label(SharedString::from(format!("停用 {plugin_id}")))
                         .with_size(Size::Small)
                         .on_click(move |_, _, app| {
-                            let _ = manager
+                            manager
                                 .update(app, |this, cx| this.disable_plugin(id.clone(), cx));
                         }),
                 );
@@ -285,7 +285,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| this.toggle_driver_registry(cx));
+                            manager.update(app, |this, cx| this.toggle_driver_registry(cx));
                         }
                     }),
             );
@@ -372,7 +372,7 @@ impl PluginManagerPanel {
                                     .on_click(
                                         move |_, _, app| {
                                             let id = plugin_id.clone();
-                                            let _ = manager.update(app, |this, cx| {
+                                            manager.update(app, |this, cx| {
                                                 this.select(id, cx);
                                             });
                                         },
@@ -442,7 +442,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| this.toggle_operations(cx));
+                            manager.update(app, |this, cx| this.toggle_operations(cx));
                         }
                     }),
             )
@@ -474,7 +474,7 @@ impl PluginManagerPanel {
                             if let Some(filter) =
                                 widgets::OperationResultFilter::ALL.get(*ix)
                             {
-                                let _ = manager.update(app, |this, cx| {
+                                manager.update(app, |this, cx| {
                                     this.set_ops_filter(*filter, cx)
                                 });
                             }
@@ -490,7 +490,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| this.load_operations(cx));
+                            manager.update(app, |this, cx| this.load_operations(cx));
                         }
                     }),
             )
@@ -509,7 +509,7 @@ impl PluginManagerPanel {
                     .on_click({
                         let manager = cx.entity();
                         move |_, _, app| {
-                            let _ = manager.update(app, |this, cx| this.export_operations(cx));
+                            manager.update(app, |this, cx| this.export_operations(cx));
                         }
                     }),
             )
@@ -695,7 +695,7 @@ impl PluginManagerPanel {
                         .on_click({
                             let manager = cx.entity();
                             move |_, _, app| {
-                                let _ = manager.update(app, |this, cx| this.reload(cx));
+                                manager.update(app, |this, cx| this.reload(cx));
                             }
                         }),
                 )
@@ -733,8 +733,7 @@ impl PluginManagerPanel {
                         let manager = cx.entity();
                         move |ix, _window, app| {
                             if let Some(filter) = PluginFilter::ALL.get(*ix) {
-                                let _ =
-                                    manager.update(app, |this, cx| this.set_filter(*filter, cx));
+                                manager.update(app, |this, cx| this.set_filter(*filter, cx));
                             }
                         }
                     }),

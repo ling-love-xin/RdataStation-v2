@@ -260,18 +260,18 @@ pub fn render(
             // 不需要 `&mut Context<PopupMenu>`（子菜单那条路跨 crate 不可达，见 §21）。
             // 用这条路的另一个好处：`Tab` 仍是 `Tab`，能直接进 `TabBar::children`
             // （`children` 只吃 `Into<Tab>`，`.context_menu()` 会把它变成别的元素类型）。
-            let tab_el = tab_el.on_context_menu(move |mut menu, _window, _cx| {
-                if is_active {
-                    if let Some(on_analyze) = menu_actions.on_analyze.clone() {
+            
+            tab_el.on_context_menu(move |mut menu, _window, _cx| {
+                if is_active
+                    && let Some(on_analyze) = menu_actions.on_analyze.clone() {
                         menu = menu.item(
                             PopupMenuItem::new("分析这份结果集…").on_click(move |_, w, a| {
                                 on_analyze(index, w, a);
                             }),
                         );
                     }
-                }
-                if let Some(on_compare) = menu_actions.on_compare.clone() {
-                    if !others.is_empty() {
+                if let Some(on_compare) = menu_actions.on_compare.clone()
+                    && !others.is_empty() {
                         menu = menu.separator();
                         for (other_index, label) in others.iter().cloned() {
                             let on_compare = on_compare.clone();
@@ -284,7 +284,6 @@ pub fn render(
                             );
                         }
                     }
-                }
                 menu = menu.separator();
                 if let Some(on_rename) = menu_actions.on_rename.clone() {
                     menu = menu.item(PopupMenuItem::new("重命名…").on_click(move |_, w, a| {
@@ -305,8 +304,7 @@ pub fn render(
                     );
                 }
                 menu
-            });
-            tab_el
+            })
         })
         .collect();
 

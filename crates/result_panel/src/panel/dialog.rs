@@ -1208,7 +1208,6 @@ impl ResultPanel {
                     .py_1()
                     .rounded_sm()
                     .debug_selector({
-                        let index = index;
                         move || format!("editor-result-filter-settings-row-{index}")
                     })
                     .child(
@@ -1228,7 +1227,6 @@ impl ResultPanel {
                             .text_xs()
                             .text_color(theme.colors.muted_foreground)
                             .debug_selector({
-                                let index = index;
                                 move || format!("editor-result-filter-settings-pos-{index}")
                             })
                             .child(format!("{}", index + 1)),
@@ -1238,7 +1236,6 @@ impl ResultPanel {
                     .child(
                         div()
                             .debug_selector({
-                                let index = index;
                                 move || format!("editor-result-filter-settings-vis-cell-{index}")
                             })
                             .child(vis_box),
@@ -1246,7 +1243,6 @@ impl ResultPanel {
                     .child(
                         div()
                             .debug_selector({
-                                let index = index;
                                 move || format!("editor-result-filter-settings-pin-cell-{index}")
                             })
                             .child(pin_box),
@@ -1265,7 +1261,6 @@ impl ResultPanel {
                                 theme.colors.muted_foreground
                             })
                             .debug_selector({
-                                let index = index;
                                 move || format!("editor-result-filter-settings-criteria-{index}")
                             })
                             .child(criteria),
@@ -1278,7 +1273,6 @@ impl ResultPanel {
                             .text_center()
                             .text_color(theme.colors.muted_foreground)
                             .debug_selector({
-                                let index = index;
                                 move || format!("editor-result-filter-settings-sort-{index}")
                             })
                             .child(sort_mark),

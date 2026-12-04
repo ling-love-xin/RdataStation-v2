@@ -117,16 +117,14 @@ impl HistoryItem {
     /// 不该再摆第二处正文，所以"为什么失败"只有这一段承载。
     pub fn meta(&self) -> String {
         let mut parts = vec![self.time_text.clone(), self.duration_text.clone()];
-        for part in [
+        for text in [
             &self.rows_text,
             &self.source_text,
             &self.driver_text,
             &self.sources_text,
             &self.lineage_text,
-        ] {
-            if let Some(text) = part {
-                parts.push(text.clone());
-            }
+        ].into_iter().flatten() {
+            parts.push(text.clone());
         }
         if let Some(error) = &self.error {
             parts.push(error.clone());
@@ -236,7 +234,7 @@ pub fn thousands(value: usize) -> String {
     let digits = value.to_string();
     let mut text = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, ch) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(',');
         }
         text.push(ch);

@@ -57,10 +57,10 @@ fn draw(cx: &mut gpui_kit::VisualTestContext) {
 #[gpui_kit::test]
 fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         assert!(!view.read(cx).body().read(cx).read_only(), "初始可编辑");
@@ -72,7 +72,7 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE.with_project(true), cx));
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert!(
             view.read(cx).body().read(cx).read_only(),
@@ -94,7 +94,7 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE, cx));
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert!(!view.read(cx).body().read(cx).read_only(), "解锁后正文恢复可编辑");
         let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
@@ -107,7 +107,7 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_snapshot_restores_text_caret_and_selection(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
     });
 
@@ -129,7 +129,7 @@ fn a_snapshot_restores_text_caret_and_selection(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let view = view.read(cx);
@@ -150,7 +150,7 @@ fn a_snapshot_restores_text_caret_and_selection(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_snapshot_without_a_selection_puts_the_caret_where_it_was(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
     });
 
@@ -171,9 +171,9 @@ fn a_snapshot_without_a_selection_puts_the_caret_where_it_was(cx: &mut TestAppCo
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
     });
-    draw(&mut cx);
+    draw(cx);
     // 首帧前没有布局，`reveal` 把落点排到下一帧；再出一帧才算落定
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         assert_eq!(
@@ -189,10 +189,10 @@ fn a_snapshot_without_a_selection_puts_the_caret_where_it_was(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn panel_mounts_in_a_window_and_draws(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 挂进窗口后真出帧、且状态栏/工具栏都有内容（空工具栏说明命令表没接上）
     cx.update(|_window, cx| {
@@ -205,10 +205,10 @@ fn panel_mounts_in_a_window_and_draws(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn toolbar_offers_every_toolbar_command_exactly_once(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, true), &SQL_PROFILE, "", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let model = view.read(cx).toolbar(cx);
@@ -254,11 +254,11 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
             fired.borrow_mut().push(command.tag)
         }
     };
-    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+    let (view, cx) = cx.add_window_view(move |window, cx| {
         EditorView::new(sql_panel(false, true), &SQL_PROFILE, "SELECT 1;", window, cx)
             .with_command_sink(sink)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 宿主取出的出口就是工具栏那一枚（同一 `Rc`），按下与 `fire` 走同一个函数
     let sink = cx.update(|_window, cx| view.read(cx).command_sink());
@@ -285,11 +285,11 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
             fired.borrow_mut().push(command.tag)
         }
     };
-    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+    let (view, cx) = cx.add_window_view(move |window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;\n", window, cx)
             .with_command_sink(sink)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 行注释是面板内能力：就地改内核文本，不绕道宿主
     cx.update(|window, cx| {
@@ -343,10 +343,10 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn read_only_refuses_comment_edits_and_leaves_text_untouched(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(true, false), &SQL_PROFILE, "select 1;\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         let landing = view.update(cx, |view, view_cx| {
@@ -366,10 +366,10 @@ fn read_only_refuses_comment_edits_and_leaves_text_untouched(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn host_action_without_sink_reports_no_host_instead_of_silence(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         let landing = view.update(cx, |view, view_cx| view.handle("doc.save", window, view_cx));
@@ -380,25 +380,25 @@ fn host_action_without_sink_reports_no_host_instead_of_silence(cx: &mut TestAppC
 #[gpui_kit::test]
 fn edits_land_in_the_kernel_and_read_back(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) =
+    let (view, cx) =
         cx.add_window_view(|window, cx| EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx));
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| assert_eq!(view.read(cx).text(cx), ""));
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.set_text("SELECT 42;", window, cx));
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| assert_eq!(view.read(cx).text(cx), "SELECT 42;"));
 }
 
 #[gpui_kit::test]
 fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(true, false), &SQL_PROFILE, "SELECT 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let v = view.read(cx);
@@ -423,10 +423,10 @@ fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn status_bar_reports_executor_and_shape(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let status = view.read(cx).status(cx);
@@ -443,14 +443,14 @@ fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppC
     cx.update(gpui_kit::init);
     // 300 行、窗口放不下：能看见第 200 行只能是内核滚过去的，不是"恰好都在视口里"
     let text: String = (0..300).map(|i| format!("select {i};\n")).collect();
-    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+    let (view, cx) = cx.add_window_view(move |window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
     });
 
     // 首帧**之前**定位：内核还没有布局，滚动会落空——面板层负责排到本帧之后再跑一次
     cx.update(|window, cx| view.update(cx, |view, cx| view.reveal(200, 0, window, cx)));
-    draw(&mut cx); // 帧 1：出布局，帧末回调再定位一次
-    draw(&mut cx); // 帧 2：应用滚动
+    draw(cx); // 帧 1：出布局，帧末回调再定位一次
+    draw(cx); // 帧 2：应用滚动
 
     cx.update(|_window, cx| {
         let view = view.read(cx);
@@ -479,10 +479,10 @@ fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppC
 #[gpui_kit::test]
 fn bookmark_toggle_writes_panel_state_and_leaves_the_document_alone(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         let first = view.update(cx, |view, view_cx| {
@@ -518,10 +518,10 @@ fn bookmark_toggle_writes_panel_state_and_leaves_the_document_alone(cx: &mut Tes
 fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let text = "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;\nSELECT 5;\nSELECT 6;\n";
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 无书签：不报错、光标不动（命令谓词管可点性，落点如实说"做完"）
     cx.update(|window, cx| {
@@ -568,11 +568,11 @@ fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContex
         cx.update(|_window, cx| view.read(cx).cursor_position(cx).0)
     };
 
-    assert_eq!(next(&mut cx), 2, "第一个严格大于光标行的书签");
-    assert_eq!(next(&mut cx), 4, "继续向后");
-    assert_eq!(next(&mut cx), 2, "到末尾回绕到第一个");
-    assert_eq!(hop(&mut cx), 4, "上一个：从 2 回绕到最后一个 4");
-    assert_eq!(hop(&mut cx), 2, "继续向前");
+    assert_eq!(next(cx), 2, "第一个严格大于光标行的书签");
+    assert_eq!(next(cx), 4, "继续向后");
+    assert_eq!(next(cx), 2, "到末尾回绕到第一个");
+    assert_eq!(hop(cx), 4, "上一个：从 2 回绕到最后一个 4");
+    assert_eq!(hop(cx), 2, "继续向前");
 }
 
 #[gpui_kit::test]
@@ -589,10 +589,10 @@ fn a_keystroke_reaches_the_new_stack_through_the_action_type(cx: &mut TestAppCon
             Some("editor"),
         )]);
     });
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 焦点落在面板根：`key_context("editor")` 挂在它上面，动作才沿焦点路径命中
     cx.update(|window, cx| {
@@ -600,7 +600,7 @@ fn a_keystroke_reaches_the_new_stack_through_the_action_type(cx: &mut TestAppCon
         window.focus(&handle, cx);
     });
     cx.simulate_keystrokes("ctrl-shift-b");
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let view = view.read(cx);
@@ -621,10 +621,10 @@ fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
     use gpui_kit::Focusable as _;
 
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let applied = cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -632,7 +632,7 @@ fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
         })
     });
     assert!(applied, "可写文档必须写进去");
-    draw(&mut cx);
+    draw(cx);
     assert_eq!(cx.update(|_window, cx| view.read(cx).text(cx)), "SELECT 2;\n");
 
     // 焦点落进内核，`ctrl-z` 才走到 `InputState` 的撤销动作
@@ -642,7 +642,7 @@ fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
         window.focus(&handle, cx);
     });
     cx.simulate_keystrokes("ctrl-z");
-    draw(&mut cx);
+    draw(cx);
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).text(cx)),
         "SELECT 1;\n",
@@ -654,10 +654,10 @@ fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_read_only_view_refuses_the_whole_text_replacement(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(true, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let applied = cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -687,7 +687,7 @@ fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut Te
     // 返回的是包装后的实体）
     let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
-    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|cx| {
             EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
         });
@@ -695,14 +695,14 @@ fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut Te
         Root::new(view, window, cx)
     });
     let view = slot.borrow().clone().expect("视图已建");
-    draw(&mut cx);
+    draw(cx);
 
     // 光标落到第 2 行，再开说明框：命令必须在窗口对话框栈里真开一个窗
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| view.reveal(2, 0, window, view_cx));
     });
-    draw(&mut cx);
-    draw(&mut cx);
+    draw(cx);
+    draw(cx);
     cx.update(|window, cx| {
         let landing = view.update(cx, |view, view_cx| {
             view.handle("nav.bookmark-note", window, view_cx)
@@ -760,10 +760,10 @@ fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut Te
 #[gpui_kit::test]
 fn bookmark_note_rejects_overlong_text_and_ignores_noops(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 超长（上限 120 字）：不写、不截断、不落书签
     let overlong = "字".repeat(rds_editor_ui::dialogs::bookmark_note::MAX_CHARS + 1);
@@ -796,10 +796,10 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // 每行 10 字节（`SELECT a;` 9 字节 + 换行）：第 2 行行首 = 20，记号位置算得出来
     let text = "SELECT a;\nSELECT b;\nSELECT c;\n";
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 0) 初建只有条带、没有记号（空集合 ≠ 没建集合）
     cx.update(|_window, cx| {
@@ -831,30 +831,30 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
     };
 
     // 1) 第 2 行打书签 → 记号覆盖该行**整段**（行首到行尾），才会被内核画成竖条
-    goto(&mut cx, 2);
-    toggle(&mut cx);
+    goto(cx, 2);
+    toggle(cx);
     cx.update(|_window, cx| {
         assert!(view.read(cx).panel().state().has_bookmark(2), "状态里必须有第 2 行");
     });
     assert_eq!(
-        marks(&mut cx),
+        marks(cx),
         vec![20..29],
         "第 2 行整行区间（20..29 = `SELECT b;`，9 字节；空区间只会画成 3×8px 的点）"
     );
 
     // 2) 再加第 0 行 → 两条记号按行号升序（`BTreeSet` 的序）
-    goto(&mut cx, 0);
-    toggle(&mut cx);
-    assert_eq!(marks(&mut cx), vec![0..9, 20..29], "多书签必须都画上，且按行号升序");
+    goto(cx, 0);
+    toggle(cx);
+    assert_eq!(marks(cx), vec![0..9, 20..29], "多书签必须都画上，且按行号升序");
 
     // 3) 摘掉第 2 行 → 只剩第 0 行（不是"只加不减"）
-    goto(&mut cx, 2);
-    toggle(&mut cx);
+    goto(cx, 2);
+    toggle(cx);
     cx.update(|_window, cx| {
         assert!(!view.read(cx).panel().state().has_bookmark(2), "第 2 行必须撤掉");
         assert!(view.read(cx).panel().state().has_bookmark(0), "第 0 行必须留着");
     });
-    assert_eq!(marks(&mut cx), vec![0..9], "撤掉的记号不得留残迹");
+    assert_eq!(marks(cx), vec![0..9], "撤掉的记号不得留残迹");
 
     // 4) 记号只画不写：文档文本与脏标全程不动
     cx.update(|_window, cx| {
@@ -868,7 +868,7 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(
             sql_panel(false, false),
             &SQL_PROFILE,
@@ -877,7 +877,7 @@ fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
             cx,
         )
     });
-    draw(&mut cx);
+    draw(cx);
 
     let at = |cx: &mut gpui_kit::VisualTestContext, line: usize| {
         cx.update(|window, cx| {
@@ -900,8 +900,8 @@ fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
     };
 
     // 1) 光标在第 0 行、该行没有书签 → 抬起
-    at(&mut cx, 0);
-    assert!(!toggle_state(&mut cx), "光标所在行没有书签时按钮应抬起");
+    at(cx, 0);
+    assert!(!toggle_state(cx), "光标所在行没有书签时按钮应抬起");
 
     // 2) 在同一行打出书签 → 按下
     cx.update(|window, cx| {
@@ -914,11 +914,11 @@ fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
             "书签先落在状态里，按钮态才有可读的事实"
         );
     });
-    assert!(toggle_state(&mut cx), "光标所在行已有书签时按钮必须按下");
+    assert!(toggle_state(cx), "光标所在行已有书签时按钮必须按下");
 
     // 3) 光标挪到没有书签的第 1 行 → 又抬起（不是一旦按下就钉住）
-    at(&mut cx, 1);
-    assert!(!toggle_state(&mut cx), "换到没有书签的行后按钮必须抬起");
+    at(cx, 1);
+    assert!(!toggle_state(cx), "换到没有书签的行后按钮必须抬起");
 }
 
 /// 缩进承载（N5-4b-1）：新文档落在内核默认那档，显式改动要连 `hard_tabs` 一起到位。
@@ -995,7 +995,7 @@ fn a_snapshot_restores_indent_but_a_missing_column_keeps_the_current_one(cx: &mu
 #[gpui_kit::test]
 fn status_bar_names_the_execution_channel_and_follows_a_switch(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
     });
 
@@ -1005,14 +1005,14 @@ fn status_bar_names_the_execution_channel_and_follows_a_switch(cx: &mut TestAppC
         })
     };
 
-    let text = center(&mut cx);
+    let text = center(cx);
     assert!(text.contains("源库"), "状态栏必须点名当前通道：{text}");
     assert!(!text.contains("联邦"), "没切之前不得显示联邦：{text}");
 
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.set_channel(ExecChannel::Federated, cx));
     });
-    let text = center(&mut cx);
+    let text = center(cx);
     assert!(text.contains("联邦"), "切换后必须立刻显示联邦：{text}");
     assert!(!text.contains("源库"), "旧通道不得留在状态栏：{text}");
 }

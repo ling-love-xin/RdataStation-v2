@@ -122,6 +122,7 @@ pub struct ConnectionManager {
     /// 旧实现是 `HashMap<ConnId, Token>`，有两个真实缺陷：
     /// 1. 同一连接上后发起的请求会**覆盖**前一个请求的令牌，前一个从此停不下来；
     /// 2. 取消只能按 `conn_id` 定位，无法只停一个请求。
+    ///
     /// 现在键是请求标识（`{conn_id}#{seq}`），值是 `(所属连接, 令牌)`。
     cancel_tokens: tokio::sync::RwLock<HashMap<String, (ConnId, tokio_util::sync::CancellationToken)>>,
     /// 请求序号：请求标识的后半段，只用于区分同一连接上的多次执行。
@@ -432,7 +433,7 @@ impl ConnectionManager {
     /// # Arguments
     ///
     /// * `conn_id` - 要移除的连接 ID
-    /// 取（或按需建）一条**连到指定库**的连接。
+    ///   取（或按需建）一条**连到指定库**的连接。
     ///
     /// ## 谁需要它
     ///
@@ -730,7 +731,7 @@ impl ConnectionManager {
     pub async fn cancel_query(&self, conn_id: &ConnId) -> usize {
         let tokens = self.cancel_tokens.read().await;
         let mut cancelled = 0;
-        for (_, (owner, token)) in tokens.iter() {
+        for (owner, token) in tokens.values() {
             if owner == conn_id {
                 token.cancel();
                 cancelled += 1;

@@ -38,8 +38,8 @@ fn base_dir() -> PathBuf {
 }
 
 fn sqlite_input(name: &str, path: &str) -> DataSourceSaveInput {
-    let input = DataSourceSaveInput::new(name, "sqlite", &format!("sqlite://{path}"));
-    input
+    
+    DataSourceSaveInput::new(name, "sqlite", format!("sqlite://{path}"))
 }
 
 #[test]

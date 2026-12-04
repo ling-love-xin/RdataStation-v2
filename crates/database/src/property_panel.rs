@@ -7,7 +7,7 @@
 //! - 属性源分派：`property_providers::global_registry().provider(driver, kind)`；
 //!   驱动特异部分（属性行 / 洞察 / 类别 / 编辑 SQL）在 provider，**新增驱动不改本文件**；
 //! - 未注册 provider 的对象类型回退通用展示（fallback）。
-//! 视图形态为编辑区右侧停靠面板（`workbench/panels/editor.rs`）。
+//!   视图形态为编辑区右侧停靠面板（`workbench/panels/editor.rs`）。
 
 use shared::i18n::{tr, tr_dyn};
 use crate::metadata_service::MetadataService;
@@ -296,8 +296,8 @@ pub async fn load_properties(
         }
         _ => {}
     }
-    if let Some(req) = data_req {
-        if matches!(ref_.kind, PropertyKind::Table | PropertyKind::View) {
+    if let Some(req) = data_req
+        && matches!(ref_.kind, PropertyKind::Table | PropertyKind::View) {
             data = Some(
                 table_data::load_table_data(
                     metadata,
@@ -311,7 +311,6 @@ pub async fn load_properties(
                 .await?,
             );
         }
-    }
 
     // ── ② 属性源分派（新增数据库 = 注册 provider，本文件不改） ──────────────
     // 分派键 = **数据库类型 id**（`drivers.type_id`，如 `postgresql`）；`driver`
@@ -346,36 +345,31 @@ pub async fn load_properties(
             counts.push(("version", v));
         }
         counts.push(("url", info.url));
-        if let Some(v) = info.description {
-            if !v.is_empty() {
+        if let Some(v) = info.description
+            && !v.is_empty() {
                 counts.push(("description", v));
             }
-        }
-        if let Some(v) = info.auth_method.as_deref() {
-            if !v.is_empty() {
+        if let Some(v) = info.auth_method.as_deref()
+            && !v.is_empty() {
                 counts.push(("auth_method", v.to_string()));
             }
-        }
-        if let Some(v) = info.auth_config_id.as_deref() {
-            if !v.is_empty() {
+        if let Some(v) = info.auth_config_id.as_deref()
+            && !v.is_empty() {
                 counts.push(("auth_ref", v.to_string()));
             }
-        }
-        if let Some(v) = info.environment_id.as_deref() {
-            if !v.is_empty() {
+        if let Some(v) = info.environment_id.as_deref()
+            && !v.is_empty() {
                 counts.push(("env_ref", v.to_string()));
             }
-        }
-        if let Some(v) = info.network_config_id.as_deref() {
-            if !v.is_empty() {
+        if let Some(v) = info.network_config_id.as_deref()
+            && !v.is_empty() {
                 counts.push(("network_ref", v.to_string()));
             }
-        }
         // P0-3 深化（2026-10-25）：分节显示名称 / 类型 / 策略覆盖，而非裸引用 ID——
         // 经全局管理器单例解析（未初始化 / 查无档案时降级为 ID 行，不失败）。
         if let Some(global) = engine::migration::global_init::get_global_db_manager() {
-            if let Some(id) = info.auth_config_id.as_deref() {
-                if let Ok(Some(a)) = global.get_auth_config(id).await {
+            if let Some(id) = info.auth_config_id.as_deref()
+                && let Ok(Some(a)) = global.get_auth_config(id).await {
                     counts.push((
                         "auth_name",
                         a.name.clone().unwrap_or_else(|| id.to_string()),
@@ -384,9 +378,8 @@ pub async fn load_properties(
                         counts.push(("auth_type", a.auth_type.clone()));
                     }
                 }
-            }
-            if let Some(id) = info.network_config_id.as_deref() {
-                if let Ok(Some(n)) = global.get_network_config(id).await {
+            if let Some(id) = info.network_config_id.as_deref()
+                && let Ok(Some(n)) = global.get_network_config(id).await {
                     counts.push((
                         "network_name",
                         n.name.clone().unwrap_or_else(|| id.to_string()),
@@ -395,15 +388,13 @@ pub async fn load_properties(
                         counts.push(("network_type", n.network_type.clone()));
                     }
                 }
-            }
             if let Some(id) = info.environment_id.as_deref() {
                 if let Ok(Some(e)) = global.get_environment(id).await {
                     counts.push(("env_name", e.name.clone()));
-                    if let Some(c) = e.color.as_deref() {
-                        if !c.is_empty() {
+                    if let Some(c) = e.color.as_deref()
+                        && !c.is_empty() {
                             counts.push(("env_color", c.to_string()));
                         }
-                    }
                 }
                 if let Ok(policies) = global.list_environment_policies(id).await {
                     let enabled: Vec<String> = policies
@@ -726,11 +717,10 @@ fn fallback_properties(
     match ref_.kind {
         PropertyKind::Connection => {
             properties.push(row("名称", conn_label));
-            if let Some(t) = db_type {
-                if !t.is_empty() {
+            if let Some(t) = db_type
+                && !t.is_empty() {
                     properties.push(row("数据库类型", t));
                 }
-            }
             properties.push(row("归属域", source));
             properties.push(row("驱动", driver));
         }
@@ -1278,7 +1268,7 @@ mod tests {
             extra: Default::default(),
         };
         let pg = super::columns_table(
-            &[col.clone()],
+            std::slice::from_ref(&col),
             &crate::property_providers::DriverCapabilities::pg(),
         );
         assert_eq!(

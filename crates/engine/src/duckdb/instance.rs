@@ -133,7 +133,7 @@ impl MountRegistry {
         if base.is_empty() {
             return Err("源别名不能为空".to_string());
         }
-        if RESERVED_ALIASES.iter().any(|reserved| *reserved == base) {
+        if RESERVED_ALIASES.contains(&base) {
             return Err(format!(
                 "别名 {base} 是底座 / 系统 catalog 的名字，换一个（建议用连接名）"
             ));
@@ -388,11 +388,11 @@ pub fn current() -> Option<Arc<AnalysisInstance>> {
 
 /// 放掉全局实例（测试 / 切项目重建时用：会话全关、连接释放）。
 pub fn drop_instance() -> bool {
-    let dropped = instance_slot()
+    
+    instance_slot()
         .lock()
         .map(|mut slot| slot.take().is_some())
-        .unwrap_or(false);
-    dropped
+        .unwrap_or(false)
 }
 
 impl AnalysisInstance {
@@ -454,7 +454,7 @@ impl AnalysisInstance {
                 hidden_bases: Vec::new(),
                 next_session: 0,
             }),
-            timeout_ms: AtomicU64::new(timeout.as_millis().max(0) as u64),
+            timeout_ms: AtomicU64::new(timeout.as_millis() as u64),
             tag: tag.to_string(),
         }))
     }
@@ -728,13 +728,11 @@ impl AnalysisInstance {
                 .state
                 .lock()
                 .map_err(|_| "实例状态锁被污染".to_string())?;
-            if let Some(id) = state.owners.get(owner) {
-                if let Some(session) = state.sessions.get(id) {
-                    if session.is_open() {
+            if let Some(id) = state.owners.get(owner)
+                && let Some(session) = state.sessions.get(id)
+                    && session.is_open() {
                         return Ok(session.clone());
                     }
-                }
-            }
         }
         let session = self.open_session_with_role(owner, label, role)?;
         if let Ok(mut state) = self.state.lock() {
@@ -937,7 +935,7 @@ impl AnalysisInstance {
         state
             .conn_alias
             .iter()
-            .map(|(conn_id, (alias, kind))| (conn_id.clone(), alias.clone(), kind.clone()))
+            .map(|(conn_id, (alias, kind))| (conn_id.clone(), alias.clone(), *kind))
             .collect()
     }
 
@@ -1008,8 +1006,8 @@ impl AnalysisInstance {
                 continue;
             }
             session.forget_mounted(&alias);
-            if session.primary_alias().as_deref() == Some(alias.as_str()) {
-                if let Err(reason) = session.reset_search_path() {
+            if session.primary_alias().as_deref() == Some(alias.as_str())
+                && let Err(reason) = session.reset_search_path() {
                     tracing::warn!(
                         alias = %alias,
                         session = %session.id(),
@@ -1017,7 +1015,6 @@ impl AnalysisInstance {
                         "卸载后会话默认路径没能重建（该会话后续查询可能落到 memory）"
                     );
                 }
-            }
         }
         Ok(true)
     }
@@ -1162,7 +1159,7 @@ impl AnalysisInstance {
             return Vec::new();
         };
         let mut temps = state.temps.clone();
-        temps.sort_by(|left, right| right.created_at_ms.cmp(&left.created_at_ms));
+        temps.sort_by_key(|t| std::cmp::Reverse(t.created_at_ms));
         temps
     }
 
@@ -1189,7 +1186,7 @@ impl AnalysisInstance {
         ))?;
         // 旧口径（`memory.main`）的同一张表：不在就静默跳过，删成功与否都继续走销登记
         let _ = self.run_control(&format!("DROP TABLE IF EXISTS \"{quoted}\""));
-        let _ = super::DuckDBManager::temp_table_manager().unregister(bare);
+        super::DuckDBManager::temp_table_manager().unregister(bare);
         let removed = self
             .state
             .lock()

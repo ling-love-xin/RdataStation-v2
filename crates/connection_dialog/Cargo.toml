@@ -49,3 +49,6 @@ path = "examples/preview.rs"
 [[example]]
 name = "net-nodes-preview"
 path = "examples/net_nodes_preview.rs"
+
+[lints]
+workspace = true

@@ -245,7 +245,7 @@ pub(super) fn render_extensions(
                 .on_click({
                     let manager = manager.clone();
                     move |_, _, app| {
-                        let _ = manager.update(app, |this, cx| this.toggle_extensions(cx));
+                        manager.update(app, |this, cx| this.toggle_extensions(cx));
                     }
                 }),
         )
@@ -264,7 +264,7 @@ pub(super) fn render_extensions(
                 .on_click({
                     let manager = manager.clone();
                     move |_, _, app| {
-                        let _ = manager.update(app, |this, cx| this.load_extensions(cx));
+                        manager.update(app, |this, cx| this.load_extensions(cx));
                     }
                 }),
         );
@@ -441,7 +441,7 @@ fn render_extension_row(
                     .tooltip(tr("承认这个文件就是我要的：登记进表并记下指纹"))
                     .on_click(move |_, _, app| {
                         let name = adopt_name.clone();
-                        let _ = adopt_manager.update(app, |this, cx| {
+                        adopt_manager.update(app, |this, cx| {
                             this.adopt_extension(name.clone(), cx)
                         });
                     }),
@@ -461,7 +461,7 @@ fn render_extension_row(
                     })
                     .on_click(move |_, _, app| {
                         let name = discard_name.clone();
-                        let _ = discard_manager.update(app, |this, cx| {
+                        discard_manager.update(app, |this, cx| {
                             // 两次点击分两个方法：第一次只置标记，第二次才删文件
                             let already_armed =
                                 this.extensions.borrow().pending_discard.as_deref()

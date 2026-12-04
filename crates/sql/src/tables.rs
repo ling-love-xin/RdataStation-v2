@@ -380,7 +380,7 @@ fn reads_of(query: &Statement, declared: &[String]) -> Reads {
     for path in tables_in(query) {
         if path.depth() == 1 {
             let lower = path.last().to_lowercase();
-            if declared.iter().any(|name| *name == lower) {
+            if declared.contains(&lower) {
                 if !reads.ctes.contains(&lower) {
                     reads.ctes.push(lower);
                 }

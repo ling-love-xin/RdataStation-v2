@@ -418,11 +418,10 @@ pub fn builtin_rule_ids() -> std::collections::HashSet<String> {
 pub fn registry_for(project_root: Option<&Path>) -> Arc<RwLock<RuleRegistry>> {
     let key = cache_key(project_root);
 
-    if let Ok(cache) = registry_cache().read() {
-        if let Some(existing) = cache.get(&key) {
+    if let Ok(cache) = registry_cache().read()
+        && let Some(existing) = cache.get(&key) {
             return existing.clone();
         }
-    }
 
     let registry = Arc::new(RwLock::new(build_registry(project_root)));
     match registry_cache().write() {

@@ -284,12 +284,10 @@ impl ToolbarLayout {
                 id: slot_id,
                 visible,
             } = slot
-            {
-                if *slot_id == id && *visible != on {
+                && *slot_id == id && *visible != on {
                     *visible = on;
                     changed = true;
                 }
-            }
         }
         changed
     }

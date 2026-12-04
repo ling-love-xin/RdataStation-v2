@@ -13,11 +13,9 @@ fn temp_table_column_types(
     conn: &duckdb::Connection,
     table: &str,
 ) -> Result<HashMap<String, String>, CoreError> {
-    let sql = format!(
-        "SELECT column_name, data_type FROM information_schema.columns \
+    let sql = "SELECT column_name, data_type FROM information_schema.columns \
          WHERE table_catalog IN ('memory', 'temp') AND table_schema = 'main' AND table_name = ? \
-         ORDER BY ordinal_position"
-    );
+         ORDER BY ordinal_position".to_string();
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| CoreError::common(CommonError::General(format!("DuckDB error: {e}"))))?;
@@ -117,6 +115,6 @@ pub fn compute_column_overlap(
         });
     }
 
-    rows.sort_by(|x, y| y.overlap.cmp(&x.overlap));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.overlap));
     Ok(rows)
 }

@@ -292,7 +292,7 @@ mod tests {
     fn settings_page_renders_with_skeleton(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         // 字段渲染经 `SettingsService::get` 读全局；先注册默认 Settings。
-        cx.update(|cx| crate::SettingsService::init(cx));
+        cx.update(crate::SettingsService::init);
         let (_, cx) = cx.add_window_view(|window, cx| SettingsPage::new(window, dummy_host(), cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));

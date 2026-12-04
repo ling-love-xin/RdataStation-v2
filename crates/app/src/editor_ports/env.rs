@@ -91,8 +91,8 @@ fn probe_all() -> Vec<EnvInfo> {
             installed: resolved.is_some(),
         });
     }
-    if let Some(store) = global_store() {
-        if let Ok(rows) = store.list() {
+    if let Some(store) = global_store()
+        && let Ok(rows) = store.list() {
             for row in rows {
                 let installed = probe_version(&row.command);
                 envs.push(EnvInfo {
@@ -104,7 +104,6 @@ fn probe_all() -> Vec<EnvInfo> {
                 });
             }
         }
-    }
     envs
 }
 

@@ -1078,7 +1078,7 @@ mod tests {
             .expect("画板要跟着快照一起出");
 
         let names: Vec<&str> = canvas.cards.iter().map(|card| card.name.as_str()).collect();
-        assert!(names.iter().any(|name| *name == "shop.orders"), "基表在画板里：{names:?}");
+        assert!(names.contains(&"shop.orders"), "基表在画板里：{names:?}");
         assert!(names.iter().any(|name| name.eq_ignore_ascii_case("c")), "CTE 在画板里：{names:?}");
         assert!(canvas.cards[canvas.target].result_set, "目标是虚拟结果集");
 
@@ -1216,7 +1216,7 @@ WHERE cs.rn = 1";
         let names: Vec<&str> = canvas.cards.iter().map(|card| card.name.as_str()).collect();
         for expected in ["customers", "sales", "customer_sales", "region_rank", "结果集"] {
             assert!(
-                names.iter().any(|name| *name == expected),
+                names.contains(&expected),
                 "卡片要在：{expected} / {names:?}"
             );
         }

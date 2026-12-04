@@ -228,7 +228,6 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
         // 行 1：连接方式（主机 / URI）。分段控件 =「主机 / URI」两个互斥编辑位；
         // 切到 URI 时把当前派生串记为「已解析」，不编辑就不会被反解析覆盖字段。
         let mode_row = {
-            let mode_now = mode_now;
             let state_mode = Rc::clone(&state);
             let entity_mode = entity.clone();
             let url_mode = url.clone();
@@ -237,7 +236,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                 .with_size(Size::Small)
                 .flex_shrink_0()
                 .selected_index(mode_now.index())
-                .children(ConnMode::LABELS.iter().map(|l| Tab::new().label(tr(*l))))
+                .children(ConnMode::LABELS.iter().map(|l| Tab::new().label(tr(l))))
                 .on_click(move |ix, _window, app| {
                     let mode = ConnMode::from_index(*ix);
                     *state_mode.uri_parsed_for.borrow_mut() = if mode == ConnMode::Uri {
@@ -273,7 +272,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     div()
                         .flex_1()
                         .min_w(rems(0.))
-                        .child(Input::new(&host_input).disabled(form_disabled || uri_editable)),
+                        .child(Input::new(host_input).disabled(form_disabled || uri_editable)),
                 )
                 .child(
                     div()
@@ -286,7 +285,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     div()
                         .w(rems(6.))
                         .flex_shrink_0()
-                        .child(Input::new(&port_input).disabled(form_disabled || uri_editable)),
+                        .child(Input::new(port_input).disabled(form_disabled || uri_editable)),
                 ),
         );
         // 行 4：数据库 + 驱动附加项（PG「显示所有数据库」/ Oracle「服务名·SID」）。
@@ -347,7 +346,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                             .with_size(Size::Small)
                             .selected_index(selected)
                             .children(
-                                OracleNaming::LABELS.iter().map(|l| Tab::new().label(tr(*l))),
+                                OracleNaming::LABELS.iter().map(|l| Tab::new().label(tr(l))),
                             )
                             .on_click(move |ix, _window, app| {
                                 cell.set(if *ix == 1 {
@@ -378,7 +377,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     div()
                         .flex_1()
                         .min_w(rems(0.))
-                        .child(Input::new(&db_input).disabled(form_disabled || uri_editable)),
+                        .child(Input::new(db_input).disabled(form_disabled || uri_editable)),
                 )
                 .child(extras),
         );
@@ -536,7 +535,7 @@ pub(crate) fn general_tab_ui<H: 'static>(p: GeneralTab<'_, H>, cx: &App) -> Div 
                     )
                     .children(password_strength_meter(
                         theme,
-                        &pass.read(cx).value().to_string(),
+                        pass.read(cx).value().as_ref(),
                     )),
             ));
     } else {

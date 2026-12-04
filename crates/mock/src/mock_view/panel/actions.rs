@@ -74,18 +74,16 @@ impl MockPanel {
             .results
             .iter()
             .position(|info| info.table_name == table)
-        {
-            if index != self.current {
+            && index != self.current {
                 self.current = index;
                 cx.notify();
             }
-        }
     }
 
     // ==================== 生成历史（后台读写；渲染只读状态） ====================
 
-    /// 重读生成历史（打开面板 / 切换项目时调用）。
-    ///
+    // 重读生成历史（打开面板 / 切换项目时调用）。
+    // 
 
     /// 导航右键「生成 Mock 数据」：按**源库表**预填目标表名并导入其结构。
     ///
@@ -150,9 +148,9 @@ impl MockPanel {
         self.start_job(MockJobKind::Generate, cx);
     }
 
-    /// 场景模板：把模板**载入为可编辑的工作副本**（不立即生成）。
-    ///
-    /// 为何不选即生成：用户要能先看到「本次要生成哪几张表」、并把表间关系调好，
+    // 场景模板：把模板**载入为可编辑的工作副本**（不立即生成）。
+    // 
+    // 为何不选即生成：用户要能先看到「本次要生成哪几张表」、并把表间关系调好，
 
     /// 切换当前选中的结果表（场景生成后不止一张）。
     pub fn select_result(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -252,7 +250,7 @@ impl MockPanel {
                         .child(
                             button("mock-append-cancel", "取消", ActionKind::Soft).on_click(
                                 move |_, window, app| {
-                                    let _ = cancel_panel.update(app, |panel, _cx| {
+                                    cancel_panel.update(app, |panel, _cx| {
                                         *panel.append_pick.borrow_mut() = None;
                                     });
                                     window.close_dialog(app);
@@ -262,7 +260,7 @@ impl MockPanel {
                         .child(
                             button("mock-append-ok", "确认追加", ActionKind::Main).on_click(
                                 move |_, window, app| {
-                                    let _ = ok_panel.update(app, |panel, cx| {
+                                    ok_panel.update(app, |panel, cx| {
                                         panel.append_table(table_for_ok.clone(), cx);
                                     });
                                     window.close_dialog(app);

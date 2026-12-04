@@ -14,6 +14,7 @@ use editor_model::contract::svc::{
     ColumnInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry, HistoryPort, KernelInfo,
     KernelPort, MetadataPort, ProjectPort, TableInfo,
 };
+use editor_model::doc::{Encoding, FileFormat};
 use rds_app::editor_ports::connections::WorkbenchConnections;
 use rds_app::editor_ports::env::WorkbenchEnv;
 use rds_app::editor_ports::files::DiskFiles;
@@ -192,9 +193,16 @@ fn write_replaces_an_existing_target_without_leaving_temp_files() {
     let path = dir.join("查询.sql");
     let path_text = path.to_string_lossy().to_string();
 
-    DiskFiles.write(&path_text, "SELECT 1").expect("首次写入");
-    DiskFiles.write(&path_text, "SELECT 2").expect("覆盖写入");
-    assert_eq!(DiskFiles.read(&path_text).expect("读回"), "SELECT 2");
+    DiskFiles
+        .write(&path_text, "SELECT 1", FileFormat::default())
+        .expect("首次写入");
+    DiskFiles
+        .write(&path_text, "SELECT 2", FileFormat::default())
+        .expect("覆盖写入");
+    assert_eq!(
+        DiskFiles.read(&path_text).expect("读回").text,
+        "SELECT 2"
+    );
 
     let leftovers: Vec<_> = fs::read_dir(&dir)
         .expect("列目录")
@@ -211,10 +219,9 @@ fn read_handles_bom_and_falls_back_to_gbk() {
 
     let utf8_bom = dir.join("bom.sql");
     fs::write(&utf8_bom, b"\xEF\xBB\xBFSELECT 1").expect("写 BOM");
-    assert_eq!(
-        DiskFiles.read(&utf8_bom.to_string_lossy()).expect("读 BOM"),
-        "SELECT 1"
-    );
+    let loaded = DiskFiles.read(&utf8_bom.to_string_lossy()).expect("读 BOM");
+    assert_eq!(loaded.text, "SELECT 1");
+    assert_eq!(loaded.format.encoding, Encoding::Utf8Bom, "BOM 要识别成 UTF-8 BOM");
 
     let utf16 = dir.join("utf16.sql");
     let mut bytes = vec![0xFFu8, 0xFE];
@@ -222,19 +229,19 @@ fn read_handles_bom_and_falls_back_to_gbk() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     fs::write(&utf16, &bytes).expect("写 UTF-16LE");
-    assert_eq!(
-        DiskFiles.read(&utf16.to_string_lossy()).expect("读 UTF-16LE"),
-        "中文"
-    );
+    let loaded = DiskFiles
+        .read(&utf16.to_string_lossy())
+        .expect("读 UTF-16LE");
+    assert_eq!(loaded.text, "中文");
+    assert_eq!(loaded.format.encoding, Encoding::Utf16Le, "FF FE 要识别成 UTF-16 LE");
 
     let gbk = dir.join("gbk.sql");
     let source = "-- 注释\nSELECT '中文'";
     let (encoded, _, _) = encoding_rs::GBK.encode(source);
     fs::write(&gbk, encoded.as_ref()).expect("写 GBK");
-    assert_eq!(
-        DiskFiles.read(&gbk.to_string_lossy()).expect("读 GBK"),
-        source
-    );
+    let loaded = DiskFiles.read(&gbk.to_string_lossy()).expect("读 GBK");
+    assert_eq!(loaded.text, source);
+    assert_eq!(loaded.format.encoding, Encoding::Gbk, "非法 UTF-8 要回落到 GBK");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -249,7 +256,9 @@ fn size_exists_and_missing_path_report_the_truth() {
     let error = DiskFiles.size(&path_text).unwrap_err();
     assert!(error.message().contains(&path_text), "错误里要带路径");
 
-    DiskFiles.write(&path_text, "abc").expect("写入");
+    DiskFiles
+        .write(&path_text, "abc", FileFormat::default())
+        .expect("写入");
     assert!(DiskFiles.exists(&path_text));
     assert_eq!(DiskFiles.size(&path_text).expect("大小"), 3);
     let _ = fs::remove_dir_all(&dir);
@@ -347,7 +356,7 @@ fn metadata_tables_and_columns_come_from_the_nav_cache() {
     let first = port.tables("c1", None);
     assert!(first.is_empty(), "未加载不该阻塞等待");
     let mut tables = wait_until(|| port.tables("c1", None));
-    tables.sort_by(|a, b| (a.schema.clone(), a.name.clone()).cmp(&(b.schema.clone(), b.name.clone())));
+    tables.sort_by_key(|a| (a.schema.clone(), a.name.clone()));
     assert_eq!(
         tables,
         vec![
@@ -576,7 +585,7 @@ fn sql_bridge_maps_engine_values_to_cells_and_pads_missing_column_types() {
     result.payload = shared::models::QueryPayload::Rows(vec![vec![Value::Int(7), Value::Null], vec![Value::Int(8), Value::Bytes(vec![1, 2, 3])]]);
 
     let data = table(result, true).expect("列宽一致");
-    assert_eq!(data.truncated(), true);
+    assert!(data.truncated());
     let columns: Vec<_> = data.columns().iter().map(|c| (c.name().to_string(), c.type_name().to_string())).collect();
     assert_eq!(columns, vec![("id".to_string(), "Int64".to_string()), ("note".to_string(), String::new())]);
 

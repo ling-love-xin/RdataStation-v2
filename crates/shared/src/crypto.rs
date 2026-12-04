@@ -29,11 +29,10 @@ fn get_or_create_salt() -> Vec<u8> {
     SALT_CACHE
         .get_or_init(|| {
             let sp = salt_path();
-            if let Ok(data) = fs::read(&sp) {
-                if data.len() >= 32 {
+            if let Ok(data) = fs::read(&sp)
+                && data.len() >= 32 {
                     return data;
                 }
-            }
 
             // 生成 32 字节随机盐值
             // rand 0.10：OsRng 已移除，SysRng 直连 getrandom；失败处理与原实现一致（终止）

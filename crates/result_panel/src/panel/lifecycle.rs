@@ -223,12 +223,11 @@ impl ResultPanel {
             window,
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit_goto_column(window, cx),
-                InputEvent::Change => {
-                    if this.goto_column_error.is_some() {
+                InputEvent::Change
+                    if this.goto_column_error.is_some() => {
                         this.goto_column_error = None;
                         cx.notify();
                     }
-                }
                 _ => {}
             },
         );
@@ -1034,13 +1033,12 @@ impl ResultPanel {
         //   重查」，否则每开一次结果就多跑一次数据库；
         // 只恢复**筛选词**；存档里的自定义排序不自动套用——排序必须重查数据库才有意义，
         // 那是用户的显式动作（打开筛选设置 → 应用），自动套用等于替用户下发查询。
-        if let Some(saved) = self.saved_filter.clone() {
-            if saved_filter_applies(&saved, self.result_sql.as_deref(), &self.filter_text) {
+        if let Some(saved) = self.saved_filter.clone()
+            && saved_filter_applies(&saved, self.result_sql.as_deref(), &self.filter_text) {
                 self.filter_text = saved.filter.clone();
                 self.apply_filter_inner(cx, false);
                 self.filter_backfill = Some(saved.filter);
             }
-        }
 
         // 【列浏览器】清单数据跟随网格投影重灌（换结果集 / 刷新 / 取段都走到这里；
         // 搜索词**跨结果保留**的既有口径不变——`set_data` 只换投影，不清搜索框）。

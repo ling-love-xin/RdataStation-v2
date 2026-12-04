@@ -418,7 +418,7 @@ impl CasStore {
     /// - 没被引用但未超过 grace 的 manifest 也保留（可能还有并发读 / 崩溃恢复要用），
     ///   其 blob 一并与保留集合并；
     /// - 超过 grace 的孤儿 manifest 先删，之后不在保留集的 blob 才删。
-    /// 解析失败的 manifest 一律保留（不把不确定的引用当成孤儿）。
+    ///   解析失败的 manifest 一律保留（不把不确定的引用当成孤儿）。
     pub fn gc(&self, keep_manifests: &HashSet<String>, grace: Duration) -> CasGcReport {
         let mut report = CasGcReport::default();
         let mut keep_blobs: HashSet<String> = HashSet::new();
@@ -677,8 +677,10 @@ mod tests {
         std_fs::write(&source, b"a,b\n1,2\n").unwrap();
         let cas = CasStore::new(dir.path());
         let content = cas.put_file(&source).await.unwrap();
-        let mut meta = file_meta::FileMeta::default();
-        meta.last_connection = Some("conn_9".into());
+        let meta = file_meta::FileMeta {
+            last_connection: Some("conn_9".into()),
+            ..Default::default()
+        };
         let meta_obj = cas.put_file_meta(&meta).await.unwrap();
         let mut manifest =
             FileManifest::single_file("a.csv", content.hash.clone(), content.size, None);

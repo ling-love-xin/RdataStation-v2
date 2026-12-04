@@ -324,11 +324,10 @@ async fn cursor_loop(
         }
     };
 
-    if let Some(limit) = cap {
-        if result.total_rows() as u64 > limit {
+    if let Some(limit) = cap
+        && result.total_rows() as u64 > limit {
             result.truncate(limit as usize);
         }
-    }
 
     Ok(FetchOutcome {
         result,
@@ -504,11 +503,10 @@ pub async fn fetch_with_budget(
 
     // 保险：页档与 cap 不整除时（环境策略给的任意值）多取的行在这里切掉。
     // 「取全部」（cap=None）不做这一步——那正是它要的东西。
-    if let Some(limit) = cap {
-        if result.total_rows() as u64 > limit {
+    if let Some(limit) = cap
+        && result.total_rows() as u64 > limit {
             result.truncate(limit as usize);
         }
-    }
 
     Ok(FetchOutcome {
         result,

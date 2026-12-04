@@ -613,7 +613,7 @@ fn search_pane_builds_with_hit_target(cx: &mut TestAppContext) {
         // 替换栏已随 VSCode 对齐迁到侧栏搜索面板（2026-10-10），渲染函数不再接收替换参数。
         let div = render_scratchpad_search_pane(
             &view,
-            &theme,
+            theme,
             theme.colors.warning,
             |name| scratchpad_type_icon(name).to_string(),
             on_open_hit.clone(),
@@ -762,7 +762,7 @@ fn search_rows_share_one_gutter_and_spacing(cx: &mut TestAppContext) {
         .iter()
         .map(|id| {
             let b = cx
-                .debug_bounds(*id)
+                .debug_bounds(id)
                 .unwrap_or_else(|| panic!("{id} 必须渲染（搜索态四行）"));
             (*id, b)
         })

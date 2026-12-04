@@ -459,10 +459,10 @@ fn resolve_home() -> (PathBuf, HomeOrigin) {
     }
 
     #[cfg(debug_assertions)]
-    if let Some(candidate) = dev_repo_home() {
-        if probe_writable(&candidate) {
-            return (candidate, HomeOrigin::DevRepo);
-        }
+    if let Some(candidate) = dev_repo_home()
+        && probe_writable(&candidate)
+    {
+        return (candidate, HomeOrigin::DevRepo);
     }
 
     if let Some(dir) = executable_dir() {

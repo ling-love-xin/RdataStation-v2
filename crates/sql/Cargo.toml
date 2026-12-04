@@ -14,3 +14,6 @@ dprint-core.workspace = true
 similar.workspace = true
 serde.workspace = true
 tracing.workspace = true
+
+[lints]
+workspace = true

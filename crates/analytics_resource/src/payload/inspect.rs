@@ -28,7 +28,7 @@ impl PayloadStore {
         let meta = fs::metadata(path)
             .await
             .map_err(|e| io_err(path, "file_size", e))?;
-        Ok(meta.is_file().then(|| meta.len() as i64))
+        Ok(meta.is_file().then_some(meta.len() as i64))
     }
     /// 读本体**开头**（内容预览用，原型 §3.1）。
     ///
@@ -61,11 +61,10 @@ impl PayloadStore {
         let complete = buf.len() <= max_bytes;
         buf.truncate(max_bytes);
         // 截断时切到最后一个换行（含换行本身）；一行都没换（超长单行）时只能原样给。
-        if !complete {
-            if let Some(cut) = buf.iter().rposition(|byte| *byte == b'\n') {
+        if !complete
+            && let Some(cut) = buf.iter().rposition(|byte| *byte == b'\n') {
                 buf.truncate(cut + 1);
             }
-        }
         Ok(Some((String::from_utf8_lossy(&buf).into_owned(), complete)))
     }
     /// 内容指纹（sha256，小写十六进制）：版本是否递增、是否"内容已变"的唯一依据（架构 §5.1）。

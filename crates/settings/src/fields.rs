@@ -908,7 +908,7 @@ fn tab_bar_preview(cx: &App) -> Div {
 /// - 有固定值域 / 固定 id 词表的项 → 给示例值；
 /// - `hint_inline` 的项 → 留空（行内已有同一句说明，输入框再写一遍是重复）；
 /// - 其余 → `hint` 本身够短（≤ 40 字）才拿来当占位，否则留空。
-/// 需要"明确留空"的项在表里填空串。
+///   需要"明确留空"的项在表里填空串。
 fn text_placeholder(spec: &'static SettingSpec) -> SharedString {
     const EXAMPLES: &[(&str, &str)] = &[
         // 内部记忆项：页上不该出现任何引导语。

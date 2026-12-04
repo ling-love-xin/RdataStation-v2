@@ -2183,11 +2183,11 @@ fn group_prefs_initial_round_trip_and_unknown_sort_falls_back(
 /// 【R1/R2 测试壳】空面板 + 两列网格（`id` / `amount`，含一个 NULL 值）。
 /// `ResultPanel` 没有标准 `Render`（自定义 `render(&self, cx)`，宿主手动调），
 /// 所以包一层 `PanelHost` 实体转发；`selected_col` 预置第 2 列，计算 / 分组页才有作用列。
-fn panel_harness<'a>(
-    cx: &'a mut gpui_kit::TestAppContext,
+fn panel_harness(
+    cx: &mut gpui_kit::TestAppContext,
 ) -> (
     gpui_kit::Entity<super::ResultPanel>,
-    &'a mut gpui_kit::VisualTestContext,
+    &mut gpui_kit::VisualTestContext,
 ) {
     use gpui_kit::component::table::TableState;
     use gpui_kit::component::Root;
@@ -6515,25 +6515,26 @@ fn restoring_the_saved_filter_injects_it_without_applying(
 
 /// 投影输入的最小骨架（`sql` + 两列两行），只给存档套用那几条用例用。
 fn sync_input_with_sql(sql: &str) -> crate::panel::ResultSyncInput {
-    let mut input = crate::panel::ResultSyncInput::default();
-    input.sql = Some(sql.to_string());
-    input.grid = Some(crate::panel::GridPayload {
-        columns: vec!["id".to_string(), "amount".to_string()],
-        source: crate::store::RowSource::memory(
-            vec![
-                vec!["1".to_string(), "10".to_string()],
-                vec!["2".to_string(), "20".to_string()],
-            ]
-            .into(),
-        ),
-        column_types: vec![None, None],
-        nulls: ::shared::NullBits::Unknown,
-        table: None,
-        annotations: vec![None, None],
-        fact: None,
-        local: None,
-    });
-    input
+    crate::panel::ResultSyncInput {
+        sql: Some(sql.to_string()),
+        grid: Some(crate::panel::GridPayload {
+            columns: vec!["id".to_string(), "amount".to_string()],
+            source: crate::store::RowSource::memory(
+                vec![
+                    vec!["1".to_string(), "10".to_string()],
+                    vec!["2".to_string(), "20".to_string()],
+                ]
+                .into(),
+            ),
+            column_types: vec![None, None],
+            nulls: ::shared::NullBits::Unknown,
+            table: None,
+            annotations: vec![None, None],
+            fact: None,
+            local: None,
+        }),
+        ..Default::default()
+    }
 }
 
 /// 【筛选条 ✕】「删除所有过滤 / 排序」：清筛选词 + 自定义排序 + 列级筛选 + 本地排序，

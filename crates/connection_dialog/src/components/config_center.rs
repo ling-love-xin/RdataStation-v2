@@ -309,9 +309,9 @@ impl ConfigCenterPage {
         if self.vault.borrow().open {
             let view = self.vault.clone();
             let vault_ref = view.borrow();
-            return vault_ref.render(notify, &view, &theme).into_any_element();
+            return vault_ref.render(notify, &view, theme).into_any_element();
         }
-        let stats = self.stats(&theme);
+        let stats = self.stats(theme);
         let body = manager_panel_ui(self.kind(), &self.mgr, notify, window, cx);
         div()
             .v_flex()
@@ -343,9 +343,9 @@ impl ConfigCenterPage {
             let view = self.vault.clone();
             let body = {
                 let vault_ref = view.borrow();
-                vault_ref.render(notify, &view, &theme)
+                vault_ref.render(notify, &view, theme)
             };
-            let nav = self.nav(notify, &theme, cx);
+            let nav = self.nav(notify, theme, cx);
             return div()
                 .h_flex()
                 .size_full()
@@ -364,7 +364,7 @@ impl ConfigCenterPage {
         }
         let kind = self.kind();
         let (label, table) = domain_meta(kind);
-        let nav = self.nav(notify, &theme, cx);
+        let nav = self.nav(notify, theme, cx);
         let crumb = div()
             .h_flex()
             .items_center()
@@ -383,7 +383,7 @@ impl ConfigCenterPage {
                     .border_color(theme.colors.border)
                     .child(table),
             );
-        let stats = self.stats(&theme);
+        let stats = self.stats(theme);
         let body = manager_panel_ui(kind, &self.mgr, notify, window, cx);
 
         div()

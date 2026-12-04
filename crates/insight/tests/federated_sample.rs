@@ -119,8 +119,7 @@ async fn duplicate_aliases_are_rejected_before_opening_a_session() {
         &config(),
     )
     .await
-    .err()
-    .expect("别名撞名必须拒");
+    .expect_err("别名撞名必须拒");
     assert!(err.to_string().contains("撞名"), "{err}");
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -863,8 +863,8 @@ pub async fn apply_network_method(
             let share = pool
                 .and_then(|pool| TunnelShareKey::for_ssh(ssh_config, None).map(|key| (pool, key)));
 
-            if let Some((pool, key)) = &share {
-                if let Some(existing) = pool.acquire(key) {
+            if let Some((pool, key)) = &share
+                && let Some(existing) = pool.acquire(key) {
                     let local_port = existing.port();
                     let rewritten =
                         url_params::rewrite_url_host_port(url, "127.0.0.1", local_port)?;
@@ -878,7 +878,6 @@ pub async fn apply_network_method(
                     .emit();
                     return Ok((rewritten, vec![existing]));
                 }
-            }
 
             let (guard, shared_session) = create_ssh_tunnel_port(ssh_config, None, pool).await?;
             let local_port = guard.port();
@@ -891,7 +890,7 @@ pub async fn apply_network_method(
                         port: local_port,
                     }
                     .emit();
-                    TunnelLease::new_shared_ssh(guard, &pool, key, session)
+                    TunnelLease::new_shared_ssh(guard, pool, key, session)
                 }
                 (Some((pool, key)), None) => {
                     TunnelAuditEvent::ForwardCreated {
@@ -901,7 +900,7 @@ pub async fn apply_network_method(
                         port: local_port,
                     }
                     .emit();
-                    TunnelLease::new_shared(guard, &pool, key)
+                    TunnelLease::new_shared(guard, pool, key)
                 }
                 (None, _) => {
                     TunnelAuditEvent::ForwardCreated {
@@ -1043,8 +1042,8 @@ pub async fn open_ssh_forward_for(
     let share =
         pool.and_then(|pool| TunnelShareKey::for_ssh(&effective, None).map(|key| (pool, key)));
 
-    if let Some((pool, key)) = &share {
-        if let Some(existing) = pool.acquire(key) {
+    if let Some((pool, key)) = &share
+        && let Some(existing) = pool.acquire(key) {
             TunnelAuditEvent::ForwardReused {
                 conn_id: conn_id.to_string(),
                 session: key.session().to_string(),
@@ -1055,7 +1054,6 @@ pub async fn open_ssh_forward_for(
             .emit();
             return Ok(existing);
         }
-    }
 
     let (guard, shared_session) = create_ssh_tunnel_port(&effective, None, pool).await?;
     let local_port = guard.port();
@@ -1068,7 +1066,7 @@ pub async fn open_ssh_forward_for(
                 port: local_port,
             }
             .emit();
-            TunnelLease::new_shared_ssh(guard, &pool, key, session)
+            TunnelLease::new_shared_ssh(guard, pool, key, session)
         }
         (Some((pool, key)), None) => {
             TunnelAuditEvent::ForwardCreated {
@@ -1078,7 +1076,7 @@ pub async fn open_ssh_forward_for(
                 port: local_port,
             }
             .emit();
-            TunnelLease::new_shared(guard, &pool, key)
+            TunnelLease::new_shared(guard, pool, key)
         }
         (None, _) => {
             TunnelAuditEvent::ForwardCreated {

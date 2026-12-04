@@ -127,7 +127,7 @@ impl Rows {
 
     /// 第 `index` 页的指针（测试用：断言"追加不动旧页、快照与权威同页"）
     pub fn page_ptr(&self, index: usize) -> Option<*const [Row]> {
-        self.pages.get(index).map(|page| Arc::as_ptr(page) as *const [Row])
+        self.pages.get(index).map(Arc::as_ptr)
     }
 
     /// 一行（借用）

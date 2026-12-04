@@ -137,11 +137,11 @@ fn draw(cx: &mut gpui_kit::VisualTestContext) {
     });
 }
 
-fn open<'a>(
-    cx: &'a mut TestAppContext,
+fn open(
+    cx: &mut TestAppContext,
     port: Arc<dyn HistoryPort>,
     replay: Option<HistoryReplay>,
-) -> (gpui_kit::Entity<HistoryPanel>, &'a mut gpui_kit::VisualTestContext) {
+) -> (gpui_kit::Entity<HistoryPanel>, &mut gpui_kit::VisualTestContext) {
     cx.update(gpui_kit::init);
     cx.add_window_view(move |window, cx| {
         let panel = HistoryPanel::new(port, window, cx);

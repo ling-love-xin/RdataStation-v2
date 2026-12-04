@@ -26,6 +26,7 @@ use result_panel::store::ResultStore;
 
 /// 判据输入（宿主每次投影前重算；都是渲染路径上现成的快照，不做 I/O）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub struct EditInputs {
     /// 这份结果是在哪一档通道上跑出来的
     pub channel: ExecChannel,
@@ -41,16 +42,6 @@ pub struct EditInputs {
     pub connection_read_only: bool,
 }
 
-impl Default for EditInputs {
-    fn default() -> Self {
-        Self {
-            channel: ExecChannel::default(),
-            project_read_only: false,
-            editor_read_only: false,
-            connection_read_only: false,
-        }
-    }
-}
 
 impl EditInputs {
     pub fn new(channel: ExecChannel) -> Self {
@@ -563,11 +554,11 @@ pub fn copy_row_values(
                 let Some(row) = set.local_row_mut(id) else {
                     return;
                 };
-                for column in 0..columns.min(source_cells.len()) {
+                for (column, source) in source_cells.iter().take(columns).enumerate() {
                     let Some(cell) = row.cells.get_mut(column) else {
                         continue;
                     };
-                    let edited = source_cells[column].clone();
+                    let edited = source.clone();
                     if *cell != edited {
                         *cell = edited;
                         count += 1;
@@ -635,7 +626,7 @@ mod tests {
             cell_editable(&inputs, Some(&key()), 3, 3),
             Err(EditGate::ColumnMissing)
         );
-        assert_eq!(result_editable(&inputs, Some(&key()), 0), false);
+        assert!(!result_editable(&inputs, Some(&key()), 0));
     }
 
     #[test]

@@ -335,7 +335,7 @@ impl PluginManagerPanel {
                                     })
                                     .on_click(move |_, _, app| {
                                         let id = id.clone();
-                                        let _ = manager.update(app, |this, cx| {
+                                        manager.update(app, |this, cx| {
                                             this.select(id.clone(), cx);
                                         });
                                     })
@@ -389,7 +389,7 @@ impl PluginManagerPanel {
                                     })
                                     .on_click(move |_, _, app| {
                                         let id = id.clone();
-                                        let _ = manager.update(app, |this, cx| {
+                                        manager.update(app, |this, cx| {
                                             this.select(id.clone(), cx);
                                         });
                                     })

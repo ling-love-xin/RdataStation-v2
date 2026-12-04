@@ -521,8 +521,8 @@ impl ArchiveService {
         }
         if let Err(error) = self.store.hard_delete_row(&undo.resource_id).await {
             // 回滚本体（copy 模式）：删行失败 → 把副本放回去（与 archive_new 的回滚同纪律）。
-            if mode == PayloadMode::Copy {
-                if let Err(rollback) = self
+            if mode == PayloadMode::Copy
+                && let Err(rollback) = self
                     .payload
                     .copy_in(undo.source_path.as_path(), &rel_path)
                     .await
@@ -533,7 +533,6 @@ impl ArchiveService {
                         "撤销回滚失败：副本未恢复，需经索引修复处理"
                     );
                 }
-            }
             return Err(error);
         }
 

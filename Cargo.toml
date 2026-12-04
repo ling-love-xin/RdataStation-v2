@@ -46,8 +46,36 @@ default-members = ["crates/app"]
 # 显式排除以免 cargo 在 v1/backend 下报 “believes it's in a workspace when it's not”。
 exclude = ["v1"]
 
+# ============================================================================
+# 全仓 lint 口径（各 member crate 用 `[lints] workspace = true` 继承）
+#
+# 原则：**能改的改掉，改不动的显式记下来**。下列 8 条都是「设计权衡」而不是缺陷，
+# 逐点 `#[allow]` 会散在几百处、理由也丢了，所以在这里集中登记：
+#   - too_many_arguments / type_complexity：GPUI 视图与引擎入口天然带一堆上下文，
+#     为过 lint 去拆结构体 / 抽 alias，只会让调用侧更难读（本仓刻意不拆）。
+#   - large_enum_variant / result_large_err：枚举与错误体大是刻意的 —— 避免 Box 带来
+#     的额外分配与一层间接跳转，这些值在生产路径上并不常驻。
+#   - arc_with_non_send_sync：GPUI 视图树全在单线程上下文（Rc/RefCell 语义），
+#     不是跨线程场景，Arc 只是为了让「同一份数据多处持有」的意图明确。
+#   - module_inception：`x/mod.rs` + `x/x.rs` 是本仓既有布局（按功能再分一层），
+#     改目录名要动几十处 use，得不偿失。
+#   - should_implement_trait：`add` / `next` / `from_str` 在领域内语义比 trait 实现更准
+#     （例如 view 的 `add` 不是算术加法），硬实现 trait 反而误导读代码的人。
+#   - await_holding_lock：引擎/内核持锁跨 await 是既定设计（单线程 executor，
+#     锁不是为了跨线程互斥，而是为了表达「这一段不许重入」）。
+# ============================================================================
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"
+result_large_err = "allow"
+arc_with_non_send_sync = "allow"
+module_inception = "allow"
+should_implement_trait = "allow"
+await_holding_lock = "allow"
+
 [workspace.package]
-version = "0.2.17"
+version = "0.2.18"
 edition = "2024"
 
 # ============================================================================

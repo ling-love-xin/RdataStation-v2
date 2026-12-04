@@ -119,11 +119,10 @@ pub fn mysql(message: &str) -> Option<ErrorLocation> {
         "Data too long for column '",
         "Out of range value for column '",
     ] {
-        if let Some(name) = between(message, 0, marker, "'") {
-            if let Some(column) = non_empty(unquote(name)) {
+        if let Some(name) = between(message, 0, marker, "'")
+            && let Some(column) = non_empty(unquote(name)) {
                 return Some(ErrorLocation::new().with_column(column));
             }
-        }
     }
 
     // 表：`Table 'db.tbl' doesn't exist` / `Unknown table 'tbl' in …`
@@ -142,11 +141,10 @@ pub fn mysql(message: &str) -> Option<ErrorLocation> {
     }
 
     // `Check constraint 'name' is violated.`
-    if let Some(name) = between(message, 0, "Check constraint '", "'") {
-        if let Some(constraint) = non_empty(unquote(name)) {
+    if let Some(name) = between(message, 0, "Check constraint '", "'")
+        && let Some(constraint) = non_empty(unquote(name)) {
             return Some(ErrorLocation::new().with_constraint(constraint));
         }
-    }
 
     None
 }
@@ -174,11 +172,10 @@ pub fn sqlite(message: &str) -> Option<ErrorLocation> {
                 let (table, _) = first.split_once('.').unwrap_or((first.as_str(), ""));
                 loc.table = non_empty(table.to_string());
             }
-            if cols.len() == 1 {
-                if let Some((_, column)) = cols[0].split_once('.') {
+            if cols.len() == 1
+                && let Some((_, column)) = cols[0].split_once('.') {
                     loc.column = non_empty(column.to_string());
                 }
-            }
             if !loc.is_empty() {
                 return Some(loc);
             }
@@ -186,15 +183,14 @@ pub fn sqlite(message: &str) -> Option<ErrorLocation> {
     }
 
     // `table t has no column named c`
-    if let Some(body) = tail_after(message, "table ") {
-        if let Some((table, column)) = body.split_once(" has no column named ") {
+    if let Some(body) = tail_after(message, "table ")
+        && let Some((table, column)) = body.split_once(" has no column named ") {
             return Some(
                 ErrorLocation::new()
                     .with_table(table.trim().to_string())
                     .with_column(column.trim().to_string()),
             );
         }
-    }
 
     // `CHECK constraint failed: X` —— 有名字时是裸标识符，没名字时 SQLite 打的是**表达式**，
     // 表达式当约束名写出去是错的（`code IS NULL OR …`），所以只认裸标识符。
@@ -219,17 +215,15 @@ pub fn sqlite(message: &str) -> Option<ErrorLocation> {
             return Some(loc);
         }
     }
-    if let Some(body) = tail_after(message, "no such table: ") {
-        if let Some(table) = non_empty(body.trim().to_string()) {
+    if let Some(body) = tail_after(message, "no such table: ")
+        && let Some(table) = non_empty(body.trim().to_string()) {
             return Some(ErrorLocation::new().with_table(table));
         }
-    }
     for marker in ["duplicate column name: ", "ambiguous column name: "] {
-        if let Some(body) = tail_after(message, marker) {
-            if let Some(column) = non_empty(body.trim().to_string()) {
+        if let Some(body) = tail_after(message, marker)
+            && let Some(column) = non_empty(body.trim().to_string()) {
                 return Some(ErrorLocation::new().with_column(column));
             }
-        }
     }
 
     None
@@ -253,17 +247,15 @@ pub fn sqlite(message: &str) -> Option<ErrorLocation> {
 /// 而这里连表名都没有，所以复合键时什么都不填）。外键冲突**不点名**（既没表也没列）。
 pub fn duckdb(message: &str) -> Option<ErrorLocation> {
     // `NOT NULL constraint failed: t.c`（与 SQLite 同形状）
-    if let Some(body) = tail_after(message, "NOT NULL constraint failed: ") {
-        if let Some((table, column)) = body.trim().split_once('.') {
-            if !table.is_empty() && !column.is_empty() {
+    if let Some(body) = tail_after(message, "NOT NULL constraint failed: ")
+        && let Some((table, column)) = body.trim().split_once('.')
+            && !table.is_empty() && !column.is_empty() {
                 return Some(ErrorLocation::new().with_table(table).with_column(column));
             }
-        }
-    }
 
     // `Duplicate key "col: value" violates …`
-    if let Some(body) = tail_after(message, "Duplicate key \"") {
-        if let Some(keys) = body.split('"').next() {
+    if let Some(body) = tail_after(message, "Duplicate key \"")
+        && let Some(keys) = body.split('"').next() {
             let cols: Vec<String> = keys
                 .split(',')
                 .filter_map(|pair| pair.split(':').next())
@@ -274,7 +266,6 @@ pub fn duckdb(message: &str) -> Option<ErrorLocation> {
                 return Some(ErrorLocation::new().with_column(cols[0].clone()));
             }
         }
-    }
 
     // `CHECK constraint failed on table t with expression …`（名字不给，只给表）
     if let Some(table) = between(
@@ -282,11 +273,10 @@ pub fn duckdb(message: &str) -> Option<ErrorLocation> {
         0,
         "CHECK constraint failed on table ",
         " with expression",
-    ) {
-        if let Some(table) = non_empty(table.trim().to_string()) {
+    )
+        && let Some(table) = non_empty(table.trim().to_string()) {
             return Some(ErrorLocation::new().with_table(table));
         }
-    }
 
     // `Table "t" does not have a column with name "c"` / `… named "c"`
     if message.contains("does not have a column") {
@@ -303,23 +293,20 @@ pub fn duckdb(message: &str) -> Option<ErrorLocation> {
     }
 
     // `Referenced column "c" not found in FROM clause!`
-    if let Some(column) = between(message, 0, "Referenced column \"", "\"") {
-        if let Some(column) = non_empty(column.to_string()) {
+    if let Some(column) = between(message, 0, "Referenced column \"", "\"")
+        && let Some(column) = non_empty(column.to_string()) {
             return Some(ErrorLocation::new().with_column(column));
         }
-    }
 
     // `Table with name t does not exist!` / `Table "t" does not exist`
-    if let Some(table) = between(message, 0, "Table with name ", " does not exist") {
-        if let Some(table) = non_empty(table.trim().to_string()) {
+    if let Some(table) = between(message, 0, "Table with name ", " does not exist")
+        && let Some(table) = non_empty(table.trim().to_string()) {
             return Some(ErrorLocation::new().with_table(table));
         }
-    }
-    if let Some(table) = between(message, 0, "Table \"", "\" does not exist") {
-        if let Some(table) = non_empty(table.to_string()) {
+    if let Some(table) = between(message, 0, "Table \"", "\" does not exist")
+        && let Some(table) = non_empty(table.to_string()) {
             return Some(ErrorLocation::new().with_table(table));
         }
-    }
 
     None
 }

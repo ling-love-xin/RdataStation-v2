@@ -192,11 +192,11 @@ mod tests {
 
     /// 建池 + 开店（建池在自建 runtime 里，开店在离开 async 上下文之后——与
     /// `WorkbenchContextStore` 测试同一套纪律：存储层 API 是同步的，不能在 runtime 驱动线程上调）
-    fn open_store(db: &PathBuf) -> super::ScriptEnvStore {
+    fn open_store(db: &std::path::Path) -> super::ScriptEnvStore {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let pool = runtime.block_on(async {
             Arc::new(
-                GlobalSqlitePool::new(db.clone(), 1)
+                GlobalSqlitePool::new(db.to_path_buf(), 1)
                     .await
                     .expect("create pool"),
             )

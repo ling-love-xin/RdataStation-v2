@@ -96,7 +96,7 @@ impl MockDetailView {
     /// 口径：列名 / 产出类型 / 生成器配置 / 空值率 / 唯一 / 任一参数输入框的值，
     /// 任一项与打开时快照（`original*`）不同即 dirty。
     pub(crate) fn draft_is_dirty(draft: &ColumnDraft, cx: &App) -> bool {
-        if draft.name_input.read(cx).value().to_string() != draft.original.name {
+        if draft.name_input.read(cx).value() != draft.original.name {
             return true;
         }
         if draft.def.data_type != draft.original.data_type {
@@ -105,7 +105,7 @@ impl MockDetailView {
         if draft.def.generator != draft.original.generator {
             return true;
         }
-        if draft.null_input.read(cx).value().to_string() != draft.original_null {
+        if draft.null_input.read(cx).value() != draft.original_null {
             return true;
         }
         if draft.def.unique != draft.original.unique {

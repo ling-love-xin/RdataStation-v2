@@ -63,7 +63,7 @@ async fn t198_restore_refuses_a_name_taken_after_trash() {
     req.name = "共同报表".to_string();
     let old = service.archive(req).await.expect("archive old");
     let trashed = service
-        .move_to_trash(&[old.resource_id.clone()])
+        .move_to_trash(std::slice::from_ref(&old.resource_id))
         .await
         .expect("trash old");
 
@@ -174,7 +174,7 @@ async fn t129_file_asset_trashes_and_restores_without_auto_unlock() {
     );
 
     let trashed = service
-        .move_to_trash(&[archived.resource_id.clone()])
+        .move_to_trash(std::slice::from_ref(&archived.resource_id))
         .await
         .expect("文件资产直接进回收站");
     assert!(
@@ -348,7 +348,7 @@ async fn table_asset_trash_cycles_the_registry_only() {
     }
 
     let entry = service
-        .move_to_trash(&[registered.id.clone()])
+        .move_to_trash(std::slice::from_ref(&registered.id))
         .await
         .expect("表型应能移入回收站（只软删登记）")
         .remove(0);
@@ -390,7 +390,7 @@ async fn table_asset_trash_cycles_the_registry_only() {
     );
 
     let again = service
-        .move_to_trash(&[registered.id.clone()])
+        .move_to_trash(std::slice::from_ref(&registered.id))
         .await
         .expect("再次移入回收站")
         .remove(0);
@@ -430,7 +430,7 @@ async fn table_restore_refuses_when_analytics_table_is_gone() {
     }
 
     let entry = service
-        .move_to_trash(&[registered.id.clone()])
+        .move_to_trash(std::slice::from_ref(&registered.id))
         .await
         .expect("表型移入回收站")
         .remove(0);

@@ -143,8 +143,8 @@ fn apply_one(
 /// （编号分叉即静默跳过）、且标准 DuckDB 构建与第三方工具打开该文件会报
 /// "not a valid DuckDB database file"。
 pub fn migrate_at_path(db_path: &Path, migration_type: MigrationType) -> Result<usize, CoreError> {
-    if let Some(parent) = db_path.parent() {
-        if parent.as_os_str() != "" {
+    if let Some(parent) = db_path.parent()
+        && parent.as_os_str() != "" {
             std::fs::create_dir_all(parent).map_err(|e| {
                 CoreError::Storage(StorageError::Persistence {
                     store: "duckdb".to_string(),
@@ -153,7 +153,6 @@ pub fn migrate_at_path(db_path: &Path, migration_type: MigrationType) -> Result<
                 })
             })?;
         }
-    }
 
     let conn = Connection::open(db_path).map_err(|e| persistence_error("open", e))?;
     apply_migrations(&conn, migration_type)
@@ -175,14 +174,13 @@ pub(crate) fn storage_backend(conn: &Connection) -> Option<String> {
 /// SQLite 格式的 `.duckdb` 文件 DuckDB 能正常读写，所以问题既不报错也不易察觉，
 /// 只会在迁移账本上悄悄串台；这里把它显式暴露到日志，重建与否交给上层决定。
 fn warn_if_not_native_backend(conn: &Connection) {
-    if let Some(backend) = storage_backend(conn) {
-        if backend != "duckdb" {
+    if let Some(backend) = storage_backend(conn)
+        && backend != "duckdb" {
             tracing::warn!(
                 backend = %backend,
                 "分析库不是 DuckDB 原生存储后端（疑似 SQLite 格式）：DuckDB 虽能读写，但迁移账本会与 SQLite 侧共用、且第三方 DuckDB 工具打不开 —— 建议重建该文件"
             );
         }
-    }
 }
 
 /// 统一的持久化错误包装（store = duckdb）。

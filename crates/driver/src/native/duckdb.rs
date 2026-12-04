@@ -240,8 +240,8 @@ impl DuckDbDatabase {
         let path = path.split('?').next().unwrap_or(path);
 
         // 确保父目录存在
-        if let Some(parent) = std::path::Path::new(path).parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = std::path::Path::new(path).parent()
+            && !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     CoreError::database(DatabaseError::Driver {
                         db_type: "duckdb".to_string(),
@@ -250,7 +250,6 @@ impl DuckDbDatabase {
                     })
                 })?;
             }
-        }
 
         let plan = plan_connection(props)?;
         // `AccessMode` 不是 Copy：先取一份给开库配置，`plan` 后续还要用（applied 日志 / 未知键）
@@ -322,13 +321,10 @@ impl DuckDbDatabase {
         if self
             .tx_leaked
             .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
-            if let Ok(conn) = self.conn.lock() {
-                if let Err(e) = conn.execute("ROLLBACK", []) {
+            && let Ok(conn) = self.conn.lock()
+                && let Err(e) = conn.execute("ROLLBACK", []) {
                     tracing::warn!(target: "duckdb", "回滚遗留事务失败: {}", e);
                 }
-            }
-        }
         gate
     }
 }

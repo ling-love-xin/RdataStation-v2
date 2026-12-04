@@ -45,3 +45,6 @@ paths = { workspace = true, features = ["test-support"] }
 # 窗口级测试（`#[gpui_kit::test]` / `TestAppContext`）：与 workbench / editor 同一写法。
 # 定位的窗口级验收需要它（`nav_view` 内 `mod tests`）。
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -139,8 +139,8 @@ pub(crate) fn render_overview_cards(
     let mut root = div().v_flex().gap_2().w_full().child(header).child(cards);
 
     // 取数失败提示：只展示前两条，原因写在 `services/overview.rs` 里（不打断渲染）。
-    if let Some(c) = counts {
-        if !c.problems.is_empty() {
+    if let Some(c) = counts
+        && !c.problems.is_empty() {
             let text = c
                 .problems
                 .iter()
@@ -150,7 +150,6 @@ pub(crate) fn render_overview_cards(
                 .join(" · ");
             root = root.child(div().text_xs().text_color(theme.colors.warning).child(text));
         }
-    }
 
     root
 }

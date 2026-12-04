@@ -59,11 +59,10 @@ fn expired_time_window(window: &str, now_year: i32) -> bool {
         let Ok(text) = std::str::from_utf8(slice) else {
             continue;
         };
-        if let Ok(year) = text.parse::<i32>() {
-            if (1900..=2100).contains(&year) {
+        if let Ok(year) = text.parse::<i32>()
+            && (1900..=2100).contains(&year) {
                 return year < now_year;
             }
-        }
     }
     false
 }

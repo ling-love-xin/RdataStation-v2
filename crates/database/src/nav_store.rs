@@ -150,11 +150,10 @@ pub fn list_all_tags(project_root: Option<&Path>) -> HashMap<String, Vec<tag::Ta
     if let Ok(store) = ConnectionOrgStore::open_global() {
         merge(store.list_tag_rows(), tag::SCOPE_GLOBAL);
     }
-    if let Some(root) = project_root {
-        if let Ok(store) = ConnectionOrgStore::open_project(root) {
+    if let Some(root) = project_root
+        && let Ok(store) = ConnectionOrgStore::open_project(root) {
             merge(store.list_tag_rows(), tag::SCOPE_PROJECT);
         }
-    }
     map
 }
 

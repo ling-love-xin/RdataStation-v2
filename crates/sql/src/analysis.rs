@@ -612,10 +612,10 @@ impl ColumnLineage {
     pub fn sources(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for node in &self.nodes {
-            if let Some(source) = &node.source {
-                if !out.contains(source) {
-                    out.push(source.clone());
-                }
+            if let Some(source) = &node.source
+                && !out.contains(source)
+            {
+                out.push(source.clone());
             }
         }
         out

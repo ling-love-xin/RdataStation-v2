@@ -355,7 +355,7 @@ fn memory_tags_block(theme: &Theme, snapshot: &EngineSnapshot) -> Div {
         rows = rows.child(tag_row(
             theme,
             index,
-            &format::tag_label(&tag.tag),
+            format::tag_label(&tag.tag),
             tag.bytes,
             used,
         ));

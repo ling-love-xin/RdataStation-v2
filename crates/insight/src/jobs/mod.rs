@@ -656,7 +656,7 @@ mod tests {
             assert!(table.progress.is_none(), "跑完进度行必须消失");
             let quality = table.quality.expect("应有表级事实摘要位");
             assert!(
-                quality.checker.len() > 0,
+                !quality.checker.is_empty(),
                 "评估后检查器事实应已聚合：{:?}",
                 quality.checker
             );

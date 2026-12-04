@@ -321,7 +321,7 @@ mod tests {
     async fn test_open_creates_missing_project_layout() -> Result<(), CoreError> {
         let root = temp_project_dir("fresh");
         // 只给一个空目录，项目库结构应由迁移建立
-        assert!(root.join(".RSmeta").exists() == false);
+        assert!(!root.join(".RSmeta").exists());
 
         let stores = ProjectInsightStores::open(&root).await?;
         assert!(

@@ -470,15 +470,14 @@ impl NavCache {
             };
             match write {
                 Ok(table_id) => {
-                    if is_view {
-                        if let Err(e) = self.ops.save_view(table_id, "", None, None) {
+                    if is_view
+                        && let Err(e) = self.ops.save_view(table_id, "", None, None) {
                             tracing::warn!(
                                 object = %obj.name,
                                 error = %e,
                                 "视图定义写入缓存失败（下次展开会回源库）"
                             );
                         }
-                    }
                 }
                 Err(e) => tracing::warn!(
                     object = %obj.name,

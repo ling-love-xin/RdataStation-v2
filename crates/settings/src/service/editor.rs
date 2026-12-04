@@ -103,7 +103,7 @@ pub(crate) fn apply_slot(
             if !(v == "LF" || v == "CRLF") {
                 return false;
             }
-            SettingsService::set_default_line_ending(&v, cx);
+            SettingsService::set_default_line_ending(v, cx);
         }
         Slot::EditorDefaultEncoding => {
             let Some(v) = value.as_text() else {
@@ -118,7 +118,7 @@ pub(crate) fn apply_slot(
             {
                 return false;
             }
-            SettingsService::set_default_encoding(&v, cx);
+            SettingsService::set_default_encoding(v, cx);
         }
         Slot::EditorEnvTimeoutMs => {
             let Some(n) = value.as_number() else {

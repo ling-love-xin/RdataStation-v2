@@ -39,7 +39,7 @@ impl super::InsightWorkspacePanel {
                 cx,
                 &profile,
                 entity,
-                &theme,
+                theme,
                 inline_icon,
                 ring_px,
             );
@@ -99,9 +99,9 @@ impl super::InsightWorkspacePanel {
             .child(self.render_overview_cards(cx, profile, theme))
             .child(self.render_card_jump(entity, theme))
             .child(self.render_type_bar(profile, theme))
-            .child(self.render_worth_section(profile, &entity, theme))
+            .child(self.render_worth_section(profile, entity, theme))
             .child(self.render_eda_tabs(cx, entity, theme))
-            .child(self.render_eda_body(window, cx, profile, entity, &theme, inline_icon, ring_px))
+            .child(self.render_eda_body(window, cx, profile, entity, theme, inline_icon, ring_px))
     }
 
     /// 五卡 → 报告 Tab 的快捷跳转：五卡正下方给「缺失矩阵 / 列分布」直达入口。
@@ -231,7 +231,7 @@ impl super::InsightWorkspacePanel {
         // 不是分析引擎总占用（那是工具栏「内存占用」读数的语义，同 `memory` 字段已不再用）。
         let mem_bytes: u64 = columns
             .iter()
-            .map(|c| profile.row_count as u64 * Self::col_est_bytes(c.kind))
+            .map(|c| profile.row_count * Self::col_est_bytes(c.kind))
             .sum();
         let memory_text = fmt_bytes(mem_bytes);
         // 五卡恒一行五份（原型 `.overview-grid{repeat(5,1fr)}`）：不换行、不设最小
@@ -243,7 +243,7 @@ impl super::InsightWorkspacePanel {
             .items_stretch()
             .gap_2()
             .child(summary_card(
-                &theme,
+                theme,
                 "总行数",
                 fmt_rows(profile.row_count),
                 "当前口径行数",
@@ -255,7 +255,7 @@ impl super::InsightWorkspacePanel {
                 "含主键 / 索引",
             ))
             .child(summary_card(
-                &theme,
+                theme,
                 "缺失单元格",
                 fmt_rows(missing_cells),
                 if with_stats > 0 {
@@ -265,13 +265,13 @@ impl super::InsightWorkspacePanel {
                 },
             ))
             .child(summary_card(
-                &theme,
+                theme,
                 "重复行",
                 dup_text,
                 "整行去重可删的冗余行",
             ))
             .child(summary_card(
-                &theme,
+                theme,
                 "内存估算",
                 memory_text,
                 format!("{} 行 × 列类型近似", fmt_rows(profile.row_count)),
@@ -382,7 +382,7 @@ impl super::InsightWorkspacePanel {
                     }
                 }
             }
-            by_col.sort_by(|a, b| b.1.cmp(&a.1));
+            by_col.sort_by_key(|c| std::cmp::Reverse(c.1));
             for (column, n) in by_col.iter().take(3) {
                 lines = lines.child(self.render_worth_row(
                     entity,

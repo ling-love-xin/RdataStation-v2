@@ -52,8 +52,8 @@ impl BasePanel for EditorView {
         window.focus(&handle, cx);
     }
 
-    /// 组句柄本层不留：拖拽 / 关闭请求都不由面板发起（旧实现要它做 `Ctrl+W` 与关闭确认），
-    /// 所以 `on_added_to` 用默认空实现，不覆写。
+    // 组句柄本层不留：拖拽 / 关闭请求都不由面板发起（旧实现要它做 `Ctrl+W` 与关闭确认），
+    // 所以 `on_added_to` 用默认空实现，不覆写。
 
     fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();

@@ -292,8 +292,8 @@ impl SqliteDatabase {
         };
         let path = path.split('?').next().unwrap_or(path);
 
-        if let Some(parent) = std::path::Path::new(path).parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = std::path::Path::new(path).parent()
+            && !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     CoreError::database(DatabaseError::Driver {
                         db_type: "sqlite".to_string(),
@@ -302,7 +302,6 @@ impl SqliteDatabase {
                     })
                 })?;
             }
-        }
 
         let plan = plan_connection(props)?;
         let conn = match plan.flags {
@@ -359,13 +358,10 @@ impl SqliteDatabase {
         if self
             .tx_leaked
             .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
-            if let Ok(conn) = self.conn.lock() {
-                if let Err(e) = conn.execute("ROLLBACK", []) {
+            && let Ok(conn) = self.conn.lock()
+                && let Err(e) = conn.execute("ROLLBACK", []) {
                     tracing::warn!(target: "sqlite", "回滚遗留事务失败: {}", e);
                 }
-            }
-        }
         gate
     }
 }
@@ -383,7 +379,7 @@ fn primary_key_column(conn: &Connection, table: &str) -> Option<String> {
     while let Ok(Some(row)) = rows.next() {
         let name = row.get::<_, String>(1).ok()?;
         let pk = row.get::<_, i32>(5).ok()?;
-        if pk > 0 && best.as_ref().map_or(true, |(rank, _)| pk < *rank) {
+        if pk > 0 && best.as_ref().is_none_or(|(rank, _)| pk < *rank) {
             best = Some((pk, name));
         }
     }
@@ -1000,8 +996,8 @@ impl Database for SqliteDatabase {
         // 同一个 id 的多行 = 复合外键 —— 那种**只标记、不给目标**：目标要按列序配对，
         // 与四个网络驱动同口径（见 `utils::PG_TABLE_DETAIL_SQL` 的说明）。
         let mut fk_rows: Vec<(i64, String, String, Option<String>)> = Vec::new();
-        if let Ok(mut fk_stmt) = conn.prepare(&format!("PRAGMA foreign_key_list({})", quoted)) {
-            if let Ok(fk_mapped) = fk_stmt.query_map([], |row| {
+        if let Ok(mut fk_stmt) = conn.prepare(&format!("PRAGMA foreign_key_list({})", quoted))
+            && let Ok(fk_mapped) = fk_stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,            // id
                     row.get::<_, String>(2)?,         // 被引用表
@@ -1011,7 +1007,6 @@ impl Database for SqliteDatabase {
             }) {
                 fk_rows.extend(fk_mapped.flatten());
             }
-        }
         let mut fk_count: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
         for (id, _, _, _) in &fk_rows {
             *fk_count.entry(*id).or_default() += 1;
@@ -1943,8 +1938,8 @@ fn format_real(f: f64) -> String {
     }
 }
 
-/// BLOB → `0x<hex>`：统一走 `shared::models::format_bytes_hex`，与 `Value::Display`
-/// / `to_json` / 洞察文本化同一套口径（B4b 之前这里有四套写法）。
+// BLOB → `0x<hex>`：统一走 `shared::models::format_bytes_hex`，与 `Value::Display`
+// / `to_json` / 洞察文本化同一套口径（B4b 之前这里有四套写法）。
 
 #[cfg(test)]
 mod tests {

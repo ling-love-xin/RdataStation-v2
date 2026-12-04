@@ -302,8 +302,8 @@ impl MetadataCacheManager {
 /// 单独暴露的原因：连接池创建时调一次，此后池化连接的取用都不必再校验表结构
 /// —— `MetadataCacheManager::open()` 里那次校验正是缓存热路径上的固定开销来源。
 pub fn ensure_schema_at(db_path: &Path) -> Result<(), CoreError> {
-    if let Some(parent) = db_path.parent() {
-        if parent.as_os_str() != "" {
+    if let Some(parent) = db_path.parent()
+        && parent.as_os_str() != "" {
             std::fs::create_dir_all(parent).map_err(|e| {
                 CoreError::common(CommonError::General(format!(
                     "Failed to create metadata cache dir {:?}: {}",
@@ -311,7 +311,6 @@ pub fn ensure_schema_at(db_path: &Path) -> Result<(), CoreError> {
                 )))
             })?;
         }
-    }
 
     MigrationManager::new().migrate(db_path, MigrationType::ConnectionMetadata)?;
     Ok(())
@@ -5449,7 +5448,7 @@ mod tests {
         let target = "gamma";
         let position = ops
             .get_object_position(conn_id, Some(schema_id), "table", target)?
-            .expect("gamma 应在索引里") as i64;
+            .expect("gamma 应在索引里");
         let page = ops.get_objects_chunk(conn_id, Some(schema_id), "table", position, 1)?;
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].object_name, target, "按位次取样必须正好是它");

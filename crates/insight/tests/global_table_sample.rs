@@ -84,8 +84,7 @@ async fn the_metadata_db_is_not_mistaken_for_the_analysis_db() {
     drop(sqlite);
 
     let err = engine::analysis::global::open_mounted("C_meta_probe", &path, "rds_meta", "duckdb")
-        .err()
-        .expect("SQLite 文件不能用 duckdb 驱动挂上");
+        .expect_err("SQLite 文件不能用 duckdb 驱动挂上");
     let text = err.to_string();
     assert!(
         text.contains("rds_meta") || text.contains("占用") || text.contains("不是有效"),

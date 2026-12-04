@@ -209,11 +209,10 @@ impl AnalyticsResourceStore {
             let previous = Self::current_lifecycle_on(inner, resource_id)?;
             Self::set_lifecycle_on(inner, resource_id, state, superseded_by)?;
             // 「被取代」同时落一条谱系：影响面分析（谁引用了旧结论）靠它。
-            if state == Lifecycle::Superseded {
-                if let Some(target) = superseded_by {
+            if state == Lifecycle::Superseded
+                && let Some(target) = superseded_by {
                     Self::record_ref_on(inner, resource_id, target, "supersedes")?;
                 }
-            }
             if let Some(kind) = state.event_kind() {
                 Self::record_event_on(inner, resource_id, Some(version), kind, detail, None)?;
             }

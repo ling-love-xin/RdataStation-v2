@@ -67,11 +67,10 @@ pub fn parse(text: &str) -> Declarations {
                     declarations.connection = Some(value.to_string());
                 }
             }
-            "env" => {
-                if declarations.env.is_none() {
+            "env"
+                if declarations.env.is_none() => {
                     declarations.env = Some(value.to_string());
                 }
-            }
             // 未知键忽略（从严：拼错不该悄悄生效）
             _ => {}
         }

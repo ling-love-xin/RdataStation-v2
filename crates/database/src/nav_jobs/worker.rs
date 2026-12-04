@@ -352,7 +352,8 @@ pub fn picker_catalog_schemas(
         Ok(rt) => rt,
         Err(_) => return Vec::new(),
     };
-    let outcome = rt.block_on(async {
+    
+    rt.block_on(async {
         let catalogs = tokio::time::timeout(JOB_TIMEOUT, svc.list_all_catalogs(conn_id)).await;
         let catalogs = match catalogs {
             Ok(Ok(names)) => names,
@@ -369,8 +370,7 @@ pub fn picker_catalog_schemas(
             out.push((catalog, schemas));
         }
         out
-    });
-    outcome
+    })
 }
 
 /// 起一个 worker 线程（`Shared` 初始化与「重启」共用）。
@@ -1026,20 +1026,18 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
             };
             // S3-④-C（拍板回写 L2）：估计值 / 大小落缓存表，重开连接复用；刷新元数据时
             // 由新批次覆盖。失败静默（尽力而为——内存回填已成功，L2 只是跨会话复用通道）。
-            if !estimates.is_empty() {
-                if let Some(mut cache) =
+            if !estimates.is_empty()
+                && let Some(mut cache) =
                     crate::cache::NavCache::open_direct(&conn_id, project_root.as_deref())
                 {
                     cache.update_row_estimates(&catalog, &schema, &estimates);
                 }
-            }
-            if !sizes.is_empty() {
-                if let Some(mut cache) =
+            if !sizes.is_empty()
+                && let Some(mut cache) =
                     crate::cache::NavCache::open_direct(&conn_id, project_root.as_deref())
                 {
                     cache.update_table_sizes(&catalog, &schema, &sizes);
                 }
-            }
             lock(&shared().row_estimates).push(RowEstimateResult {
                 conn_id,
                 catalog,

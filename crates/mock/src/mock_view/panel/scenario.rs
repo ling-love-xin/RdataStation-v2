@@ -171,12 +171,11 @@ impl MockPanel {
     pub fn refresh_tables(&mut self, cx: &mut Context<Self>) {
         let mut changed = 0usize;
         for info in self.results.iter_mut() {
-            if let Ok(Some(rows)) = self.host.temp_table_row_count(&info.temp_table_name) {
-                if info.row_count != rows as u32 {
+            if let Ok(Some(rows)) = self.host.temp_table_row_count(&info.temp_table_name)
+                && info.row_count != rows as u32 {
                     info.row_count = rows as u32;
                     changed += 1;
                 }
-            }
         }
         self.outcome = Some(if changed == 0 {
             "已刷新：临时表行数与清单一致".to_string()
@@ -477,7 +476,7 @@ impl MockPanel {
                     .child(
                         button("mock-table-cancel", "取消", ActionKind::Soft).on_click(
                             move |_, window, app| {
-                                let _ = cancel_panel
+                                cancel_panel
                                     .update(app, |panel, _cx| panel.table_editing = None);
                                 window.close_dialog(app);
                             },
@@ -752,7 +751,7 @@ impl MockPanel {
                     .child(
                         button("mock-relation-cancel", "取消", ActionKind::Soft).on_click(
                             move |_, window, app| {
-                                let _ = cancel_panel.update(app, |panel, cx| {
+                                cancel_panel.update(app, |panel, cx| {
                                     *panel.relation_pick.borrow_mut() = RelationPick::default();
                                     cx.notify();
                                 });
@@ -765,7 +764,7 @@ impl MockPanel {
                             button("mock-relation-ok", "添加", ActionKind::Main).disabled(!ready);
                         if ready {
                             ok = ok.on_click(move |_, window, app| {
-                                let _ = ok_panel.update(app, |panel, cx| panel.add_relation(cx));
+                                ok_panel.update(app, |panel, cx| panel.add_relation(cx));
                                 window.close_dialog(app);
                             });
                         }
@@ -869,8 +868,8 @@ impl MockPanel {
         cx: &mut Context<Self>,
     ) {
         let mut removed = false;
-        if let Some(template) = self.scenario.as_mut() {
-            if let Some(column) = template
+        if let Some(template) = self.scenario.as_mut()
+            && let Some(column) = template
                 .tables
                 .iter_mut()
                 .find(|t| t.name == child_table)
@@ -878,7 +877,6 @@ impl MockPanel {
             {
                 removed = column.dependency.take().is_some();
             }
-        }
         if removed {
             self.outcome = Some(format!("已删除关系 {child_table}.{child_column}"));
             self.error = None;

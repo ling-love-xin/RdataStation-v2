@@ -269,7 +269,7 @@ impl TableProfileView {
     /// - `progress` / `quality`：**评估流为准**（它掌握评估生命周期）；
     /// - 每列：评估流给了明细 / 中断 → 用评估流；否则保留现值列；
     /// - `dup_rows` / `sample` / 列清单：面板现值为准（评估流不拥有它们）。
-    /// 两侧列清单对不上（表被重建）返回 `None`，调用方退回整体覆盖（旧语义）。
+    ///   两侧列清单对不上（表被重建）返回 `None`，调用方退回整体覆盖（旧语义）。
     pub fn merge_onto(&self, base: &Self) -> Option<Self> {
         if base.columns.len() != self.columns.len()
             || base

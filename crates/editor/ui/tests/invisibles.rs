@@ -82,7 +82,7 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
     cx.update(gpui_kit::component::init);
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
-    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
         use gpui_kit::component::Root;
         use gpui_kit::AppContext as _;
         let view = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, TEXT, window, cx));
@@ -90,7 +90,7 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
         Root::new(view, window, cx)
     });
     let view = slot.borrow().clone().expect("视图已建");
-    draw(&mut cx);
+    draw(cx);
 
     // 起手：全关，内核集合空
     assert_eq!(cx.update(|_window, cx| view.read(cx).invisibles(cx)), Invisibles::default());
@@ -107,7 +107,7 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
         cx.update(|_window, cx| view.read(cx).invisibles(cx)),
         Invisibles { whitespace: true, hidden: HiddenSet::EMPTY }
     );
-    draw(&mut cx);
+    draw(cx);
 
     // 单档：只开零宽空格 → 只有 ZWSP 那段进内核，NBSP 不标
     cx.update(|_window, cx| {
@@ -196,15 +196,15 @@ fn status_segment_is_drawn_and_clickable(cx: &mut TestAppContext) {
     cx.update(gpui_kit::component::init);
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
-    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
         use gpui_kit::component::Root;
         use gpui_kit::AppContext as _;
         let view = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, TEXT, window, cx));
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
     });
-    draw(&mut cx);
-    draw(&mut cx);
+    draw(cx);
+    draw(cx);
 
     let bounds = cx
         .debug_bounds("editor-invisibles")

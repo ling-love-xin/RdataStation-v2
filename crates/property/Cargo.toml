@@ -11,3 +11,6 @@ serde.workspace = true
 [dev-dependencies]
 # kind 序列化往返测试
 serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -114,11 +114,10 @@ pub fn resolve_binding(
         }
     }
 
-    if let Some(id) = memory {
-        if candidates.iter().any(|item| item.id == id) {
+    if let Some(id) = memory
+        && candidates.iter().any(|item| item.id == id) {
             return Resolution::Memory { id: id.to_string() };
         }
-    }
     Resolution::Unbound
 }
 
@@ -173,8 +172,8 @@ pub fn place_bookmarks(bookmarks: &[Bookmark], lines: &[&str]) -> Vec<PlacedBook
             bookmark.anchor.is_empty() || anchor_of(lines[index]) == bookmark.anchor
         };
 
-        if let Some(index) = wanted {
-            if index < lines.len() && !used[index] && anchored(index) {
+        if let Some(index) = wanted
+            && index < lines.len() && !used[index] && anchored(index) {
                 used[index] = true;
                 placed.push(PlacedBookmark {
                     line: index + 1,
@@ -184,7 +183,6 @@ pub fn place_bookmarks(bookmarks: &[Bookmark], lines: &[&str]) -> Vec<PlacedBook
                 });
                 continue;
             }
-        }
 
         if !bookmark.anchor.is_empty() {
             let origin = wanted.unwrap_or(0);

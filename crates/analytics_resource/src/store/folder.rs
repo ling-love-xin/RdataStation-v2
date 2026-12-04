@@ -50,7 +50,7 @@ impl AnalyticsResourceStore {
             ));
         }
         if self.folder_name_taken(name, &req.scope).await? {
-            return Err(folder_err("insert", &format!("已经有同名分组「{name}」")));
+            return Err(folder_err("insert", format!("已经有同名分组「{name}」")));
         }
 
         let conn = self.get_conn().await?;
@@ -108,7 +108,7 @@ impl AnalyticsResourceStore {
             return Ok(current);
         }
         if self.folder_name_taken(name, &current.scope).await? {
-            return Err(folder_err("rename", &format!("已经有同名分组「{name}」")));
+            return Err(folder_err("rename", format!("已经有同名分组「{name}」")));
         }
 
         let conn = self.get_conn().await?;

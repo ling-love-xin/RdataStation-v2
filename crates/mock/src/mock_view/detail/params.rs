@@ -9,7 +9,7 @@ impl MockDetailView {
         };
         let generator = draft.def.generator.clone();
         let spec = generator_catalog::spec_of(&generator);
-        let fields: Vec<ParamField> = spec.params.iter().copied().collect();
+        let fields: Vec<ParamField> = spec.params.to_vec();
         // 换生成器时旧参数**一律不沿用**：`length` / `min` 这类同名字段在新生成器下含义
         // 可能完全不同（甚至越界），沿用会让人误以为「参数没切换成功」。
         // 只有同一生成器重建（改列名重推 / 参数校验失败重画）才复用输入框。
@@ -64,8 +64,8 @@ impl MockDetailView {
                             }
                             let text = emitter.read(cx).value().to_string();
                             let mut changed = false;
-                            if let Some(draft) = view.draft.as_mut() {
-                                if let Some(patched) =
+                            if let Some(draft) = view.draft.as_mut()
+                                && let Some(patched) =
                                     patch_param(&draft.def.generator, &key_for_closure, &text, kind)
                                 {
                                     draft.def.generator = patched;
@@ -73,7 +73,6 @@ impl MockDetailView {
                                     draft.sample_value.clear();
                                     changed = true;
                                 }
-                            }
                             if changed {
                                 // 参数变化 → 样例预览同步刷新（事件路径，不在 render 做）
                                 view.refresh_sample_preview(cx);

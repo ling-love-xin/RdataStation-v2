@@ -267,10 +267,7 @@ impl ResourcesFilter {
                 return false;
             }
         }
-        if self.only_issues && row.status == ArchiveStatus::Normal {
-            return false;
-        }
-        true
+        !(self.only_issues && row.status == ArchiveStatus::Normal)
     }
 }
 

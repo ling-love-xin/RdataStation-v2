@@ -9,7 +9,7 @@ use crate::global::GlobalInstanceStore;
 /// 两个来源（§12.1.1 ③）：
 /// - **实体条目**：`ProjectTrash` 目录里的 copy 型本体（回收站是文件系统目录，不碰项目库）；
 /// - **软删登记行**：reference 型没有本体可搬，回收站清单要把软删登记行一并列出。
-/// 两路都按删除时间倒序返回，这里双指针归并成一份统一倒序清单。
+///   两路都按删除时间倒序返回，这里双指针归并成一份统一倒序清单。
 pub(crate) async fn load_trash(job: &TrashListJob) -> Result<TrashDialogSeed, String> {
     let entries = PayloadStore::new(job.project_root.clone())
         .trash()
@@ -55,7 +55,7 @@ pub(crate) async fn load_trash(job: &TrashListJob) -> Result<TrashDialogSeed, St
     rows.extend(reference);
     rows.extend(global);
     // 三路来源统一按删除时间倒序（同一时刻的先后不重要）。
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.0));
     let rows: Vec<TrashRow> = rows.into_iter().map(|(_, row)| row).collect();
 
     Ok(TrashDialogSeed {
@@ -183,7 +183,7 @@ pub(crate) async fn run_trash_action(job: &TrashActionJob) -> OpOutcome {
                 },
                 (_, Err(error)) => OpOutcome::Failed {
                     action: "清空全局回收站",
-                    reason: format!("{error}"),
+                    reason: error.to_string(),
                 },
             }
         }

@@ -49,7 +49,7 @@ async fn a_second_connection_reads_the_project_analytics_db() {
                 [],
                 |row| row.get::<_, i64>(0),
             );
-            println!("读表清单：{:?}", read.map(|c| c));
+            println!("读表清单：{:?}", read);
         }
         Err(error) => {
             println!("第二连接打开分析库：失败 → {error}");

@@ -41,10 +41,10 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
     use rds_editor_ui::chrome::toolbar_customize::ToolbarOp;
 
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false), &SQL_PROFILE, "SELECT 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     assert!(
         cx.debug_bounds("editor-toolbar-customize").is_some(),
@@ -64,7 +64,7 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
         })
     });
     assert!(changed, "打开一项必须报变化");
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         let ids: Vec<&str> = view
             .read(cx)
@@ -90,7 +90,7 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
         });
         assert!(changed, "切换折叠必须报变化");
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         let model = view.read(cx).toolbar(cx);
         let section = model
@@ -106,7 +106,7 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
             view.apply_toolbar_op(ToolbarOp::Reset, cx);
         });
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         let model = view.read(cx).toolbar(cx);
         assert!(
@@ -127,10 +127,10 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(false), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 没有模板 → 这一格置灰（谓词看不见宿主数据，置灰由工具栏模型判）
     cx.update(|_window, cx| {
@@ -151,7 +151,7 @@ fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppCo
             );
         });
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         let model = view.read(cx).toolbar(cx);
         let entry = model
@@ -168,7 +168,7 @@ fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppCo
             assert_eq!(view.handle("edit.insert-template", window, cx), Landing::Done);
         });
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert!(view.read(cx).template_picker_open(), "命令要能打开选择器")
     });
@@ -179,7 +179,7 @@ fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppCo
             view.insert_template("SELECT * FROM {table};", window, cx);
         });
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         let view = view.read(cx);
         assert!(!view.template_picker_open(), "插入后收起");
@@ -198,10 +198,10 @@ fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn inserting_a_template_into_a_readonly_document_is_refused(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(true), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| {
             view.set_templates(
@@ -210,13 +210,13 @@ fn inserting_a_template_into_a_readonly_document_is_refused(cx: &mut TestAppCont
             );
         });
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.insert_template("SELECT * FROM {table};", window, cx);
         });
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert_eq!(view.read(cx).text(cx), "select 1;", "只读文档一个字都不能变")
     });

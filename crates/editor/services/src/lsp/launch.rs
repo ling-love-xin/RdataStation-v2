@@ -130,11 +130,10 @@ pub fn find_program(program: &str, path_var: &str, path_ext: &str) -> Result<Pat
     }
     // 先试原样（unix 无 PATHEXT，或程序名本身已带扩展名）
     extensions.insert(0, String::new());
-    if let Some(extension) = program.rsplit_once('.').map(|(_, ext)| format!(".{ext}")) {
-        if !extensions.iter().any(|known| known.eq_ignore_ascii_case(&extension)) {
+    if let Some(extension) = program.rsplit_once('.').map(|(_, ext)| format!(".{ext}"))
+        && !extensions.iter().any(|known| known.eq_ignore_ascii_case(&extension)) {
             extensions.push(extension.to_ascii_lowercase());
         }
-    }
 
     for dir in path_var.split(path_separator()).filter(|dir| !dir.trim().is_empty()) {
         for extension in &extensions {

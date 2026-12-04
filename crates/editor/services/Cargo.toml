@@ -38,3 +38,6 @@ encoding_rs.workspace = true
 
 [dev-dependencies]
 # 无：JSON 断言复用上面的 serde_json
+
+[lints]
+workspace = true

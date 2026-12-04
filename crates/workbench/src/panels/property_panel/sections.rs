@@ -304,7 +304,8 @@ impl PropertyHostPanel {
             .flex_1()
             .min_w_0()
             .label(s.label.clone());
-        let tab = div()
+        
+        div()
             .relative()
             .h_flex()
             .items_center()
@@ -334,8 +335,7 @@ impl PropertyHostPanel {
                     .text_xs()
                     .text_color(muted)
                     .child(badge),
-            );
-        tab
+            )
     }
 
     /// 单个子项类别：标题 + 表头 + 行（sections 只含可用类别，未实现类别隐藏式

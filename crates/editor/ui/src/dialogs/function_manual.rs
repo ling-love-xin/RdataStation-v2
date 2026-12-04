@@ -96,9 +96,7 @@ pub fn build(entries: &[Entry], query: &str) -> Manual {
     let mut matched: Vec<(u8, usize, &Entry)> = Vec::new();
     for (order, entry) in entries.iter().enumerate() {
         let name = entry.name.to_ascii_lowercase();
-        let rank = if query.is_empty() {
-            0
-        } else if name.starts_with(&query) {
+        let rank = if query.is_empty() || name.starts_with(&query) {
             0
         } else if name.contains(&query) {
             1

@@ -164,13 +164,12 @@ fn connection_kids(
     mounted_file: Option<&str>,
     display: &str,
 ) -> Result<Kids, String> {
-    if let Some(instance) = engine::duckdb::instance::current() {
-        if instance.alias_for_conn(conn_id).is_some() {
+    if let Some(instance) = engine::duckdb::instance::current()
+        && instance.alias_for_conn(conn_id).is_some() {
             return instance
                 .list_mounted_tables_for_conn(conn_id)
                 .map(|tables| Kids::Connection(connection_leaves(conn_id, &tables)));
         }
-    }
     if let Some(path) = mounted_file.filter(|path| engine::duckdb::file_view::is_database_file(path))
     {
         let alias = engine::duckdb::file_view::alias_for(path);

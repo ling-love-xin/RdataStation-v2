@@ -786,13 +786,12 @@ impl SqlService {
             // PG 的 `SET search_path` 走 prepared 正常；MySQL 的 `USE` 走 prepared 会被拒
             // （1295）——由 `MySqlTransaction::query` 的文本协议路由兜底。应用失败如实报错
             // （不假装 schema 已生效）。
-            if let Some(context) = schema_context.as_deref() {
-                if let Some(result) = self.manager.query_in_transaction(&tx_key, context).await {
+            if let Some(context) = schema_context.as_deref()
+                && let Some(result) = self.manager.query_in_transaction(&tx_key, context).await {
                     result?;
                     // 上下文真落上了才记：失败时不记，下次还会再发
                     self.remember_schema(&tx_key, desired_schema);
                 }
-            }
             // 【B4 余项】事务内语句的超时：驱动 `Transaction` trait 只有 query/commit/rollback
             // 没有取消口（run_plain 的 CancellationToken 进不了事务对象），所以超时用
             // `tokio::time::timeout` 兜——到点放弃等待并**断开重连**该物理连接（连接一断，

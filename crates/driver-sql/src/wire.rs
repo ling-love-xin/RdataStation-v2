@@ -329,7 +329,7 @@ pub fn bit_to_text(bytes: &[u8]) -> Result<String, String> {
     }
     let bits = bits as usize;
     let body = &bytes[4..];
-    let need = (bits + 7) / 8;
+    let need = bits.div_ceil(8);
     if body.len() < need {
         return Err(format!(
             "BIT 的位数据不足：{bits} 位需要 {need} 字节，实际 {}",
@@ -553,7 +553,7 @@ mod tests {
 
         let mut odd = Vec::new();
         odd.extend_from_slice(&0i64.to_be_bytes());
-        odd.extend_from_slice(&(-(3600 + 5 * 60 + 30) as i32).to_be_bytes());
+        odd.extend_from_slice(&(-(3600_i32 + 5 * 60 + 30)).to_be_bytes());
         assert_eq!(timetz_to_text(&odd).unwrap(), "00:00:00+01:05:30");
 
         assert!(timetz_to_text(&[0; 8]).is_err());

@@ -199,12 +199,14 @@ fn labels_come_from_one_mapping() {
 
 #[test]
 fn settings_values_are_clamped_and_broken_ones_fall_back() {
-    let mut prefs = SqlFormat::default();
-    prefs.indent_width = 1;
-    prefs.line_width = 500;
-    prefs.keyword_case = "随便写的".to_string();
-    prefs.ignore_node_comment_text = "   ".to_string();
-    prefs.blank_lines_between = 9;
+    let prefs = SqlFormat {
+        indent_width: 1,
+        line_width: 500,
+        keyword_case: "随便写的".to_string(),
+        ignore_node_comment_text: "   ".to_string(),
+        blank_lines_between: 9,
+        ..Default::default()
+    };
 
     let options = options_from_settings(&prefs);
 
@@ -223,13 +225,15 @@ fn settings_values_are_clamped_and_broken_ones_fall_back() {
 
 #[test]
 fn settings_values_map_to_the_right_engine_knobs() {
-    let mut prefs = SqlFormat::default();
-    prefs.keyword_case = "upper".to_string();
-    prefs.indent_char = "tab".to_string();
-    prefs.clause_style = "fill".to_string();
-    prefs.comma_style = "leading".to_string();
-    prefs.new_line_kind = "crlf".to_string();
-    prefs.normalize_operators = true;
+    let prefs = SqlFormat {
+        keyword_case: "upper".to_string(),
+        indent_char: "tab".to_string(),
+        clause_style: "fill".to_string(),
+        comma_style: "leading".to_string(),
+        new_line_kind: "crlf".to_string(),
+        normalize_operators: true,
+        ..Default::default()
+    };
 
     let options = options_from_settings(&prefs);
 

@@ -124,18 +124,16 @@ impl VersionDialogState {
         // 先把选中值取出来（`Copy`）：`if let Some(..) = *self.selected.borrow()` 会把借用
         // 延续到整个块，块内再 `borrow_mut` 就是“RefCell already borrowed”（已踩）。
         let selected = *self.selected.borrow();
-        if let Some(selected) = selected {
-            if !rows.iter().any(|row| row.version == selected) {
+        if let Some(selected) = selected
+            && !rows.iter().any(|row| row.version == selected) {
                 *self.selected.borrow_mut() = None;
             }
-        }
         // 基准行不在新列表里就清掉：否则动作栏会拿一个不存在的版本去对比。
         let diff_base = *self.diff_base.borrow();
-        if let Some(base) = diff_base {
-            if !rows.iter().any(|row| row.version == base) {
+        if let Some(base) = diff_base
+            && !rows.iter().any(|row| row.version == base) {
                 *self.diff_base.borrow_mut() = None;
             }
-        }
         *self.rows.borrow_mut() = rows;
     }
 

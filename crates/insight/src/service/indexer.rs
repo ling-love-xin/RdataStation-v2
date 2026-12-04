@@ -227,11 +227,10 @@ fn collect_dir(root: &Path, dir: &Path, scope: RuleScope, out: &mut Vec<RuleInde
         let path = entry.path();
         if path.is_dir() {
             collect_dir(root, &path, scope, out);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("toml") {
-            if let Some(row) = scan_one_file(root, &path, scope) {
+        } else if path.extension().and_then(|s| s.to_str()) == Some("toml")
+            && let Some(row) = scan_one_file(root, &path, scope) {
                 out.push(row);
             }
-        }
     }
 }
 

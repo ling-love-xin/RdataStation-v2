@@ -156,9 +156,9 @@ fn parse_quoted(cursor: &mut Cursor) -> Option<ArrayItem> {
                     break;
                 }
             }
-            b'\\' => match cursor.bump() {
-                Some(escaped) => buffer.push(escaped),
-                None => return None,
+            b'\\' => {
+                let escaped = cursor.bump()?;
+                buffer.push(escaped)
             },
             byte => buffer.push(byte),
         }

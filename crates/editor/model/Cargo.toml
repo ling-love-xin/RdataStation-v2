@@ -24,3 +24,6 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 # 目前无需额外依赖：JSON 往返测试用上面同一份 serde_json
+
+[lints]
+workspace = true

@@ -136,9 +136,9 @@ impl DependencyManager {
 
                 // 递归解析该依赖的依赖：从已安装插件的 manifest_json 读取（2026-10-15 补全，
                 // 此前只处理一层、不递归子依赖）
-                if let Some(plugin) = existing.last() {
-                    if let Some(mj) = &plugin.manifest_json {
-                        if let Ok(sub_manifest) = serde_json::from_str::<PluginManifest>(mj) {
+                if let Some(plugin) = existing.last()
+                    && let Some(mj) = &plugin.manifest_json
+                        && let Ok(sub_manifest) = serde_json::from_str::<PluginManifest>(mj) {
                             self.resolve_deps_inner(
                                 &sub_manifest.dependencies,
                                 to_install,
@@ -149,8 +149,6 @@ impl DependencyManager {
                             )
                             .await?;
                         }
-                    }
-                }
 
                 recursion_stack.remove(&dep.id);
             }
@@ -228,11 +226,11 @@ impl DependencyManager {
 
         let mut queue = vec![plugin];
         while let Some(current) = queue.pop() {
-            if let Some(mj) = &current.manifest_json {
-                if let Ok(manifest) = serde_json::from_str::<PluginManifest>(mj) {
+            if let Some(mj) = &current.manifest_json
+                && let Ok(manifest) = serde_json::from_str::<PluginManifest>(mj) {
                     for dep in &manifest.dependencies {
-                        if visited.insert(dep.id.clone()) {
-                            if let Some(dep_plugin) = self
+                        if visited.insert(dep.id.clone())
+                            && let Some(dep_plugin) = self
                                 .db_manager
                                 .get_plugin_by_code_version(&dep.id, &dep.version)
                                 .await?
@@ -240,10 +238,8 @@ impl DependencyManager {
                                 chain.push(dep.id.clone());
                                 queue.push(dep_plugin);
                             }
-                        }
                     }
                 }
-            }
         }
 
         Ok(chain)

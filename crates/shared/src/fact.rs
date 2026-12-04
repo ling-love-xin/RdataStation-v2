@@ -990,7 +990,7 @@ mod fact_tests {
                 }
             }
             let string_meta = cells * std::mem::size_of::<String>();
-            let row_meta = rows.len() * std::mem::size_of::<Vec<String>>();
+            let row_meta = std::mem::size_of_val(rows);
             let outer_meta = std::mem::size_of::<Vec<Vec<String>>>();
             content + string_meta + row_meta + outer_meta
         }

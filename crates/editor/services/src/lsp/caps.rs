@@ -27,11 +27,10 @@ pub fn caps_from_initialize(result: &Value) -> ServerCaps {
 
 /// 某个 provider 字段是否表示"支持"
 pub fn provider(capabilities: Option<&Value>, key: &str) -> bool {
-    match capabilities.and_then(|caps| caps.get(key)) {
-        Some(Value::Bool(true)) => true,
-        Some(Value::Object(_)) => true,
-        _ => false,
-    }
+    matches!(
+        capabilities.and_then(|caps| caps.get(key)),
+        Some(Value::Bool(true)) | Some(Value::Object(_))
+    )
 }
 
 /// 缺失能力的人话清单（用于 `LspStatus::Degraded` 的原因与"为什么这个菜单是灰的"）

@@ -260,7 +260,7 @@ pub(crate) fn create_library_state(
                     }
                     let panel = s.panel.clone();
                     let writeback = s.writeback.clone();
-                    let first = first_match_for(&s.view, &s.query, &panel.read(cx));
+                    let first = first_match_for(&s.view, &s.query, panel.read(cx));
                     if let Some((picked, is_user)) = first {
                         apply_picked_generator(cx, window, &panel, &writeback, &picked, is_user);
                     }
@@ -464,7 +464,7 @@ fn apply_picked_generator(
     // 解析放在独立作用域里，避免 `panel.read` 的借用活到 `update` 那一步
     let entry = {
         let panel_ref = panel.read(app);
-        picked_entry(&panel_ref, picked, is_user)
+        picked_entry(panel_ref, picked, is_user)
     };
     let Some((config, picked_user)) = entry else {
         return;
@@ -528,7 +528,7 @@ pub(crate) fn render_smart_button(
                 .tooltip(tr("按列名与类型重推：回到推荐的生成器、参数与空值率"))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .on_click(move |_event, window, app| {
-                    let _ = detail.update(app, |view, cx| {
+                    detail.update(app, |view, cx| {
                         view.smart_reset(column_id, window, cx);
                     });
                 }),
@@ -685,11 +685,10 @@ impl CreateDraft {
                 }
                 DraftParam::Complex { key, state } => {
                     let text = state.read(cx).value().to_string();
-                    if let Ok(value) = parse_complex_param(key, &text) {
-                        if let Some(patched) = patch_param_value(&config, key, value) {
+                    if let Ok(value) = parse_complex_param(key, &text)
+                        && let Some(patched) = patch_param_value(&config, key, value) {
                             config = patched;
                         }
-                    }
                 }
             }
         }

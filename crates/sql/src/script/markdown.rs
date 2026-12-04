@@ -26,13 +26,14 @@ pub fn markdown_spans(text: &str) -> Vec<HighlightSpan> {
         if i == line_start {
             if let Some((_, fc, len)) = fence {
                 // 块内：检查是否围栏闭合行
-                if let Some((start, fchar, flen)) = fence_line(text, i) {
-                    if fchar == fc && flen >= len {
-                        spans.push(span(start, start + flen, TokenClass::Tag));
-                        i = start + flen;
-                        fence = None;
-                        continue;
-                    }
+                if let Some((start, fchar, flen)) = fence_line(text, i)
+                    && fchar == fc
+                    && flen >= len
+                {
+                    spans.push(span(start, start + flen, TokenClass::Tag));
+                    i = start + flen;
+                    fence = None;
+                    continue;
                 }
                 // 块内行不上色：跳到行尾
                 while i < bytes.len() && bytes[i] != b'\n' {

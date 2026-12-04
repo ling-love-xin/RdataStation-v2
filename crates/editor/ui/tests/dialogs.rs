@@ -176,7 +176,7 @@ fn export_confirm_returns_path_and_format() {
     export.set_format(Format::Xlsx);
     export.set_path(" 结果.xlsx ");
     assert_eq!(
-        export.confirm().map(|(path, format)| (path, format)),
+        export.confirm(),
         Ok(("结果.xlsx".to_string(), Format::Xlsx))
     );
     assert!(export_result::Format::ALL.contains(&Format::Xlsx));

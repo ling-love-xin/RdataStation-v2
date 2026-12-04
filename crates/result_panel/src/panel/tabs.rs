@@ -415,11 +415,10 @@ impl ResultPanel {
         let (row, col) = self.selection_pos?;
         let grid = self.grid.read(cx);
         let delegate = grid.delegate();
-        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col) {
-            if blob.inline().is_some() {
+        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col)
+            && blob.inline().is_some() {
                 return Some(blob.to_hex());
             }
-        }
         Some(delegate.cell_text(row, col, cx))
     }
 
@@ -444,11 +443,10 @@ impl ResultPanel {
             delegate.column_kind(col)
         };
         // BLOB 的文本口径只有「(N 字节)」；内联字节在 typed 值里，优先按真字节落盘
-        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col) {
-            if let Some(payload) = blob_payload(&blob, row, col) {
+        if let Some(cell::CellValue::Bytes(blob)) = delegate.cell_value(row, col)
+            && let Some(payload) = blob_payload(&blob, row, col) {
                 return Some(payload);
             }
-        }
         Some(value_payload(kind, &value, row, col))
     }
 
@@ -552,7 +550,7 @@ impl ResultPanel {
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .child(SharedString::from(item.label.clone())),
+                                .child(item.label.clone()),
                         ),
                 )
         })
@@ -671,14 +669,13 @@ impl ResultPanel {
             );
         };
         // 【D11】分组开关 + 选区覆盖列 → 按列分组（单列也走该渲染，列标题行语义一致）
-        if self.stats_group_by {
-            if let Some(range) = delegate.cell_range() {
+        if self.stats_group_by
+            && let Some(range) = delegate.cell_range() {
                 let cols = range.data_columns();
                 if !cols.is_empty() {
                     return self.render_stats_grouped(delegate, &cols, range.rows(), cx);
                 }
             }
-        }
         let name = delegate
             .columns()
             .get(data_col)
@@ -1935,12 +1932,12 @@ pub(crate) fn arrange_group_order(
     order
 }
 
-/// 【右栏】页签下标 → 枚举（TabBar 回调用；与 `RightTab` 定义顺序一致——
-/// Browser=0 / Value=1 / Stats=2 / Group=3 / Reference=4，
-/// 对齐 DBeaver 右侧页签顺序）
-///
-/// 【2026-11-18】顺序与映射已收成单一来源 `events::right_tabs`（页签条 / 视图菜单 /
-/// 竖条共用），本文件不再各写一份 match。
+// 【右栏】页签下标 → 枚举（TabBar 回调用；与 `RightTab` 定义顺序一致——
+// Browser=0 / Value=1 / Stats=2 / Group=3 / Reference=4，
+// 对齐 DBeaver 右侧页签顺序）
+// 
+// 【2026-11-18】顺序与映射已收成单一来源 `events::right_tabs`（页签条 / 视图菜单 /
+// 竖条共用），本文件不再各写一份 match。
 
 /// 【右栏】键值行（计算页 / 列浏览器明细共用）：左标签右值，值超长截断防挤
 pub(crate) fn kv_row(label: &str, value: &str, cx: &App) -> AnyElement {

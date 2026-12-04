@@ -55,7 +55,7 @@ pub fn open_object_props(shared: Shared, object: Object, window: &mut Window, cx
     if let Some(alias) = data_objects::fileview_alias(&object.key) {
         let path = engine::duckdb::file_view::file_entries()
             .into_iter()
-            .find(|(seen, _)| seen == &alias)
+            .find(|(seen, _)| seen == alias)
             .map(|(_, path)| path);
         rows.push((
             "本体文件".to_string(),

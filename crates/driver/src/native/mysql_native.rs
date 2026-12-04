@@ -1585,11 +1585,10 @@ impl Transaction for MySqlNativeTransaction {
     async fn rollback(&mut self) -> Result<(), CoreError> {
         use mysql_async::prelude::Queryable;
         let mut guard = self.conn.lock().await;
-        if let Some(ref mut conn) = *guard {
-            if let Err(e) = conn.query_drop("ROLLBACK").await {
+        if let Some(ref mut conn) = *guard
+            && let Err(e) = conn.query_drop("ROLLBACK").await {
                 tracing::warn!("MySQL native transaction rollback error: {}", e);
             }
-        }
         *guard = None;
         Ok(())
     }

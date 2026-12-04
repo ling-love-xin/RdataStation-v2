@@ -163,8 +163,8 @@ impl MemoryGuard {
 
     /// 获取当前内存统计
     pub async fn get_stats(&self) -> MemoryStats {
-        let stats = self.stats.read().await.clone();
-        stats
+        
+        self.stats.read().await.clone()
     }
 
     /// 更新配置

@@ -26,8 +26,8 @@ pub(crate) fn render_tag_section(detail: &ArchiveDetail, actions: Option<&Detail
             .with_size(Size::Medium)
             .gap_1()
             .child(chip.name.clone());
-        if let Some(actions) = actions {
-            if can_edit {
+        if let Some(actions) = actions
+            && can_edit {
                 // × = 去掉这个标签（不再要一次确认：重新打上只需两步）。
                 // 语义按钮（不是自绘 div）：自带 hover / 焦点 / 键盘，且命中区有 20px 下限。
                 let host = actions.host.clone();
@@ -51,7 +51,6 @@ pub(crate) fn render_tag_section(detail: &ArchiveDetail, actions: Option<&Detail
                         }),
                 );
             }
-        }
         chips = chips.child(line);
     }
 

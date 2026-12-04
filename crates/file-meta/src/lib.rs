@@ -171,11 +171,10 @@ pub fn write_meta(file_path: &Path, meta: &FileMeta) -> Result<(), MetaError> {
 ///
 /// 父目录不存在时自动创建（自定义目录首次写入必需）。
 pub fn write_meta_at(meta_path: &Path, meta: &FileMeta) -> Result<(), MetaError> {
-    if let Some(parent) = meta_path.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = meta_path.parent()
+        && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
-    }
     let content = serde_json::to_string_pretty(meta)?;
     std::fs::write(meta_path, content)?;
     Ok(())
@@ -402,8 +401,10 @@ mod tests {
 
         let meta_dir = dir.path().join(".meta");
         let sidecar = meta_dir.join("notes.sql.meta.json");
-        let mut meta = FileMeta::default();
-        meta.last_connection = Some("conn_1".to_string());
+        let meta = FileMeta {
+            last_connection: Some("conn_1".to_string()),
+            ..Default::default()
+        };
         write_meta_at(&sidecar, &meta).unwrap();
 
         let reloaded = read_meta_at(&sidecar).unwrap();

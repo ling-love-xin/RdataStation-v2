@@ -226,8 +226,8 @@ impl PayloadStore {
                     .map_err(|e| io_err(&path, "list_files_type", e))?;
                 if file_type.is_dir() {
                     stack.push(path);
-                } else if file_type.is_file() {
-                    if let Ok(rel) = path.strip_prefix(&root) {
+                } else if file_type.is_file()
+                    && let Ok(rel) = path.strip_prefix(&root) {
                         let normalized = rel
                             .components()
                             .map(|c| c.as_os_str().to_string_lossy().to_string())
@@ -235,7 +235,6 @@ impl PayloadStore {
                             .join("/");
                         files.push(normalized);
                     }
-                }
             }
         }
 
@@ -363,11 +362,10 @@ impl PayloadStore {
     /// 跨卷 / 占用导致 rename 失败时退回复制——窗口比原来小得多，且暂存文件仍在，可重试。
     pub async fn commit_staged(&self, staged: &Path, rel: &str) -> Result<PathBuf, CoreError> {
         let dest = self.resolve(rel)?;
-        if dest.exists() {
-            if let Err(e) = self.set_readonly(&dest, false).await {
+        if dest.exists()
+            && let Err(e) = self.set_readonly(&dest, false).await {
                 tracing::warn!(error = %e, path = %dest.display(), "替换前清除本体只读属性失败");
             }
-        }
         if let Err(rename_error) = fs::rename(staged, &dest).await {
             fs::copy(staged, &dest)
                 .await
@@ -378,11 +376,10 @@ impl PayloadStore {
                 tracing::warn!(error = %error, path = %staged.display(), "copy 兜底后清理暂存文件失败");
             }
         }
-        if let Err(error) = fs::remove_file(sidecar(staged)).await {
-            if error.kind() != std::io::ErrorKind::NotFound {
+        if let Err(error) = fs::remove_file(sidecar(staged)).await
+            && error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(error = %error, path = %staged.display(), "清理暂存元数据失败");
             }
-        }
         if let Err(e) = self.set_readonly(&dest, true).await {
             tracing::warn!(error = %e, path = %dest.display(), "替换后设置只读属性失败（应用层守卫仍生效）");
         }
@@ -391,15 +388,13 @@ impl PayloadStore {
 
     /// 丢弃暂存文件（含 sidecar）。`rename` 成功后它已经不在了，不存在不算错；其它失败只记日志。
     pub async fn discard_staged(&self, staged: &Path) {
-        if let Err(error) = fs::remove_file(staged).await {
-            if error.kind() != std::io::ErrorKind::NotFound {
+        if let Err(error) = fs::remove_file(staged).await
+            && error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(error = %error, path = %staged.display(), "清理暂存文件失败");
             }
-        }
-        if let Err(error) = fs::remove_file(sidecar(staged)).await {
-            if error.kind() != std::io::ErrorKind::NotFound {
+        if let Err(error) = fs::remove_file(sidecar(staged)).await
+            && error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(error = %error, path = %staged.display(), "清理暂存元数据失败");
             }
-        }
     }
 }

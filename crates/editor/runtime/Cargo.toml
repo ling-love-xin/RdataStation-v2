@@ -12,3 +12,6 @@ editor_model.workspace = true
 # （`memory allocation of 1867792 bytes failed`，实测）。app 侧仍用 workspace 的 full，
 # cargo 在整图构建时对 feature 取并集，不削减宿主能力。
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync", "time"] }
+
+[lints]
+workspace = true

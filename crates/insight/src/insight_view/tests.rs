@@ -1665,8 +1665,8 @@ fn cleanup_asks_first_and_reports_in_payload(cx: &mut TestAppContext) {
             _window: &mut Window,
             _cx: &mut gpui_kit::Context<Self>,
         ) -> impl IntoElement {
-            let root = div().size_full().child(self.panel.clone());
-            root
+            
+            div().size_full().child(self.panel.clone())
         }
     }
 

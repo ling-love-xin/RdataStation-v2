@@ -524,12 +524,12 @@ impl Render for EditorPanel {
                 }),
         );
 
-        if notice.is_some() {
+        if let Some(notice) = notice {
             content = content.child(
                 div()
                     .text_xs()
                     .text_color(theme.colors.info)
-                    .child(notice.unwrap()),
+                    .child(notice),
             );
         }
 

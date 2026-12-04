@@ -141,7 +141,7 @@ impl PropertyProvider for MysqlViewProvider {
             row("类型", "视图"),
             row("限定名", super::qualified_name(input.target)),
             row("归属域", &input.target.source),
-            row("列数", &input.stats.column_count.to_string()),
+            row("列数", input.stats.column_count.to_string()),
         ]
     }
 

@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn duckdb_file_owner_name_is_file_stem() {
         // primary 用文件主干名比较（ATTACH 后 catalog 默认取 stem）
-        let mounts = vec![MountSpec::duckdb_file(r"D:\data\an.duckdb")];
+        let mounts = [MountSpec::duckdb_file(r"D:\data\an.duckdb")];
         assert_eq!(mounts[0].owner_name_for_test(), "an");
     }
 

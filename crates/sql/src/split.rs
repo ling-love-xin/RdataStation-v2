@@ -217,10 +217,10 @@ pub fn split_statements(sql: &str) -> Vec<SqlStatement> {
 
         // 语句分隔
         if b == b';' {
-            if has_code {
-                if let Some(start) = seg_start {
-                    statements.push(finish(sql, start, i, seg_line));
-                }
+            if has_code
+                && let Some(start) = seg_start
+            {
+                statements.push(finish(sql, start, i, seg_line));
             }
             seg_start = None;
             has_code = false;
@@ -233,10 +233,10 @@ pub fn split_statements(sql: &str) -> Vec<SqlStatement> {
     }
 
     // 文末未以分号结束的语句
-    if has_code {
-        if let Some(start) = seg_start {
-            statements.push(finish(sql, start, bytes.len(), seg_line));
-        }
+    if has_code
+        && let Some(start) = seg_start
+    {
+        statements.push(finish(sql, start, bytes.len(), seg_line));
     }
 
     statements

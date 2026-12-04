@@ -180,12 +180,11 @@ fn merge(
 ) {
     match map.get_mut(&alias) {
         Some(existing) => {
-            if let Some(holder) = holder {
-                if !existing.holders.contains(&holder) {
+            if let Some(holder) = holder
+                && !existing.holders.contains(&holder) {
                     existing.holders.push(holder);
                     existing.holders.sort();
                 }
-            }
         }
         None => {
             map.insert(

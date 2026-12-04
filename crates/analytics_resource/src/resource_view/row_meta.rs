@@ -130,9 +130,9 @@ pub fn default_group_entry_label(is_default: bool) -> &'static str {
     }
 }
 
-/// 行是否可重命名：判据统一在 [`crate::model::can_rename`]（四个入口共用——
-/// 多选 / 只读项目 / 全局行都挡）。这里不再自写一份：`F2` 与右键菜单曾各写一套，
-/// 结果全局行按 `F2` 会开窗，随后报「还没有打开项目」。
+// 行是否可重命名：判据统一在 [`crate::model::can_rename`]（四个入口共用——
+// 多选 / 只读项目 / 全局行都挡）。这里不再自写一份：`F2` 与右键菜单曾各写一套，
+// 结果全局行按 `F2` 会开窗，随后报「还没有打开项目」。
 
 /// 这条存档能否「查看统计」（M8 洞察）：判定按种类分，三类的可分析性来源不同。
 ///
@@ -257,7 +257,7 @@ pub(crate) fn apply_row_click(
 }
 
 /// 按可见行顺序排序（不在列表里的排最后：集合语义，但顺序影响批量回执与测试）。
-fn sort_multi_by_order(multi: &mut Vec<String>, order: &[String]) {
+fn sort_multi_by_order(multi: &mut [String], order: &[String]) {
     multi.sort_by_key(|id| {
         order
             .iter()

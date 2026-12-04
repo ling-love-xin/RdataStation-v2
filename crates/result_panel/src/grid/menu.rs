@@ -1021,14 +1021,13 @@ pub fn column_browser_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem>
 pub fn column_distinct_values(rows: &[Vec<String>], column: usize, limit: usize) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     for row in rows {
-        if let Some(value) = row.get(column) {
-            if !seen.iter().any(|v| v == value) {
+        if let Some(value) = row.get(column)
+            && !seen.iter().any(|v| v == value) {
                 seen.push(value.clone());
                 if seen.len() >= limit {
                     break;
                 }
             }
-        }
     }
     seen
 }
@@ -1044,7 +1043,7 @@ pub fn column_distinct_values_of(
     for row in rows.iter() {
         if let Some(value) = row.get(column) {
             let text = value.as_text();
-            if !seen.iter().any(|v| *v == text) {
+            if !seen.contains(&text) {
                 seen.push(text);
                 if seen.len() >= limit {
                     break;
@@ -1139,7 +1138,7 @@ pub(crate) fn context_menu(
             .sort_state()
             .is_some_and(|(sort_col, _)| sort_col == column),
         // 【#28-B3】行身份 + 编辑闸口 + 删除标记：行级三项菜单按这三个字段判定
-        row_ref: delegate.row_ref(row).unwrap_or(RowRef::default()),
+        row_ref: delegate.row_ref(row).unwrap_or_default(),
         editable: delegate.editable,
         is_deleted: delegate.is_deleted_row(row),
         // 【第 67 批】这一格改过没有：网格镜像的脏格集合（视图行 + 组件列 → 数据行列）

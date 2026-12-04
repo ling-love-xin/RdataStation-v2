@@ -190,10 +190,10 @@ pub fn text_minmax_with(
         if is_null_at(null_flags, index, cell) {
             continue;
         }
-        if min.map_or(true, |current| cell < current) {
+        if min.is_none_or(|current| cell < current) {
             min = Some(cell);
         }
-        if max.map_or(true, |current| cell > current) {
+        if max.is_none_or(|current| cell > current) {
             max = Some(cell);
         }
     }
@@ -219,7 +219,7 @@ pub fn distinct_count_with(values: &[String], null_flags: Option<&[bool]>) -> us
         if is_null_at(null_flags, index, cell) {
             continue;
         }
-        if !seen.iter().any(|existing| *existing == cell) {
+        if !seen.contains(&cell) {
             seen.push(cell);
         }
     }
@@ -292,7 +292,7 @@ pub fn mode_of_with(values: &[String], null_flags: Option<&[bool]>) -> Option<St
     // 严格大于才替换：并列时保留首现更早的那个（确定性口径）
     let mut best: Option<(String, usize)> = None;
     for (value, count) in counts {
-        if best.as_ref().map_or(true, |(_, best_count)| count > *best_count) {
+        if best.as_ref().is_none_or(|(_, best_count)| count > *best_count) {
             best = Some((value, count));
         }
     }

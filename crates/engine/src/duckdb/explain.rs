@@ -450,11 +450,10 @@ impl ExplainAnalyzer {
             suggestions.push("查询计划较深，建议优化查询结构".to_string());
         }
 
-        if let Some(cost) = plan.estimated_cost {
-            if cost > 1000000.0 {
+        if let Some(cost) = plan.estimated_cost
+            && cost > 1000000.0 {
                 suggestions.push("预估成本较高，建议优化查询或使用索引".to_string());
             }
-        }
 
         for scan in Self::collect_source_scans(plan) {
             if scan.filter_above_scan && !scan.filters_inside_scan {

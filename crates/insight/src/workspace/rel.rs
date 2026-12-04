@@ -40,7 +40,7 @@ impl super::InsightWorkspacePanel {
             RelTab::Overlap => {
                 // 值重叠：右栏集合卡「关系」按钮 = 与当前目标做同名列值重叠排查
                 panel_box(
-                    &theme,
+                    theme,
                     "值重叠",
                     "跨表排查".into(),
                     div()
@@ -50,7 +50,7 @@ impl super::InsightWorkspacePanel {
                         .child(note_line(
                             IconName::Info,
                             "与另一张已洞察表的同名列做值重叠排查：在右侧「已洞察表」集合卡点「关系」".into(),
-                            &theme,
+                            theme,
                         ))
                         .child(
                             div()

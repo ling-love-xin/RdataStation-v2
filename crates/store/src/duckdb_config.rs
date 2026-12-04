@@ -148,8 +148,8 @@ pub fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
     //
     // 所以这里只吞这一句话对应的错误（留 warn），其余错误照旧致命：
     // 目录真的写错 / 权限不对时，仍会在挂源认证阶段以「找不到凭据」暴露出来。
-    if let Some(setting) = &secret_setting {
-        if let Err(error) = conn.execute_batch(&format!("{setting};")) {
+    if let Some(setting) = &secret_setting
+        && let Err(error) = conn.execute_batch(&format!("{setting};")) {
             let text = error.to_string();
             if text.contains("secret manager is used") {
                 tracing::warn!(
@@ -162,7 +162,6 @@ pub fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
                 ))));
             }
         }
-    }
 
     // 只在 debug 级：本函数对每个连接都会跑（非 Windows 还有读取连接池）
     tracing::debug!("[duckdb] 连接配置已应用：{}", settings.join("; "));

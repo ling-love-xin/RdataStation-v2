@@ -40,7 +40,7 @@ pub fn list_global_resources(
             ))
             .map_err(sqlite_err("list_global"))?;
         let rows = stmt
-            .query_map([], |row| map_resource_row(row))
+            .query_map([], map_resource_row)
             .map_err(sqlite_err("list_global_rows"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(sqlite_err("list_global_collect"))

@@ -11,3 +11,6 @@ serde.workspace = true
 [dev-dependencies]
 # wire 形态回归（长度序列化）只在测试里用
 serde_json.workspace = true
+
+[lints]
+workspace = true

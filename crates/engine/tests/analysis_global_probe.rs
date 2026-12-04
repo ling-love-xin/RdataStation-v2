@@ -84,9 +84,7 @@ fn the_real_global_analysis_db_opens_read_only_when_idle() {
             // 注意挂载库里的 `information_schema` 不一定被暴露（实测报 schema 不存在），
             // 所以这里用系统函数而不是信息模式。
             let result = session
-                .run(&format!(
-                    "select count(*) as n from duckdb_tables() where database_name = 'global_probe_real'"
-                ))
+                .run("select count(*) as n from duckdb_tables() where database_name = 'global_probe_real'")
                 .expect("查真全局分析库的表清单");
             assert!(!result.columns.is_empty());
             eprintln!("真全局分析库只读挂载成功：{}", path.display());

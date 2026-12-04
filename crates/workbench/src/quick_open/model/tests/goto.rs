@@ -88,8 +88,7 @@ fn goto_sort_ignorecase_dictionary_with_category_tiebreak() {
 #[test]
 fn goto_caps_at_one_thousand_and_reports_hidden() {
     let objects: Vec<MetaObject> = (0..1001)
-        .map(|i| meta_object(&hit("table", &format!("t_{i:04}"), None)))
-        .flatten()
+        .filter_map(|i| meta_object(&hit("table", &format!("t_{i:04}"), None)))
         .collect();
     let groups = build_groups(
         &Query {

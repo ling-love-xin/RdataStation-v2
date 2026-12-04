@@ -745,8 +745,8 @@ pub(crate) fn network_tab_ui<H: 'static>(
                         .text_color(tip_color)
                         .child(tip)
                 });
-            if let Some((bad_chain, msg)) = state.net_chain_edit_error.borrow().as_ref() {
-                if bad_chain == &id {
+            if let Some((bad_chain, msg)) = state.net_chain_edit_error.borrow().as_ref()
+                && bad_chain == &id {
                     body = body.child(
                         div()
                             .pl(rems(3.5))
@@ -755,7 +755,6 @@ pub(crate) fn network_tab_ui<H: 'static>(
                             .child(tr_dyn(&format!("改跳失败：{msg}")).to_string()),
                     );
                 }
-            }
         }
 
         node_body = node_body.child(body);

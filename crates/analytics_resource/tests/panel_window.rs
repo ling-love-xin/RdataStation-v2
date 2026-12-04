@@ -2045,6 +2045,6 @@ fn detail_tag_chips_render_with_actions_only_when_writable(cx: &mut TestAppConte
         "只读项目下不能去标签"
     );
     assert!(cx.debug_bounds("archive-detail-add-tag").is_some());
-    let _ = writable.read_with(cx, |_harness, _cx| ());
-    let _ = read_only.read_with(cx, |_harness, _cx| ());
+    writable.read_with(cx, |_harness, _cx| ());
+    read_only.read_with(cx, |_harness, _cx| ());
 }

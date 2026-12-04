@@ -58,13 +58,12 @@ impl AnalysisGateway for WorkbenchAnalysis {
     fn run(&self, request: AnalysisRequest<'_>) -> Result<QueryOutcome, ContractError> {
         // 分析会话一次给全部结果（`SessionHandle::run` 没有按行窗口）：
         // 续取请求如实拒绝，不假装"翻了一页"（面板会以为还有下一页，一直点一直一样）
-        if let Some(loaded) = request.fetch.after_row {
-            if loaded > 0 && !request.fetch.all {
+        if let Some(loaded) = request.fetch.after_row
+            && loaded > 0 && !request.fetch.all {
                 return Err(ContractError::new(
                     "分析通道不支持续取：DuckDB 会话一次取回全部结果，请用「取全部」重跑",
                 ));
             }
-        }
         let channel = request.channel;
         let conn = request.connection.to_string();
         let owner = request.owner.to_string();

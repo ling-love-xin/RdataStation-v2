@@ -209,9 +209,7 @@ pub(crate) fn parse_complex_param(key: &str, text: &str) -> Result<serde_json::V
 /// 加权选项的一行：`值, 权重`（分隔符取**最后一个**，值里可以带逗号 / 全角逗号 / 制表符）。
 fn split_choice(line: &str) -> Option<(&str, &str)> {
     let (index, separator) = line
-        .char_indices()
-        .filter(|(_, c)| matches!(c, ',' | '，' | '\t'))
-        .last()?;
+        .char_indices().rfind(|(_, c)| matches!(c, ',' | '，' | '\t'))?;
     let name = line[..index].trim();
     let weight = line[index + separator.len_utf8()..].trim();
     (!name.is_empty() && !weight.is_empty()).then_some((name, weight))
@@ -479,7 +477,7 @@ pub(crate) fn with_thousands(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, ch) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

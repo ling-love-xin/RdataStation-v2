@@ -149,8 +149,8 @@ fn probe_network_source_credentials() {
 
     let masked = connection::url::mask_password_in_url(&source_url);
     eprintln!(
-        "· 运行时串（含凭据）：mysql://{}:{}@{}:{}/{}",
-        parts.user, "***", parts.host, parts.port, parts.database
+        "· 运行时串（含凭据）：mysql://{}:***@{}:{}/{}",
+        parts.user, parts.host, parts.port, parts.database
     );
     eprintln!("· 脱敏串            ：{masked}");
 

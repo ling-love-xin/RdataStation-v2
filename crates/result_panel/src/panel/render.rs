@@ -176,7 +176,7 @@ impl ResultPanel {
                                 .child(
                                     div()
                                         .w(rems(ui::RESULT_FILTER_WIDTH))
-                                        .children(input.as_ref().map(|i| Input::new(i))),
+                                        .children(input.as_ref().map(Input::new)),
                                 )
                                 .child(
                                     Button::new("editor-result-rename-confirm")

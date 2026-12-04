@@ -133,11 +133,10 @@ pub fn from_markdown(markdown: &str) -> HoverContent {
             break;
         }
     }
-    if let Some((lang, body)) = code {
-        if !body.trim().is_empty() {
+    if let Some((lang, body)) = code
+        && !body.trim().is_empty() {
             blocks.push(Block::Code { lang, body: body.trim_end().to_string() });
         }
-    }
     flush_text(&mut blocks, &mut text);
 
     HoverContent {

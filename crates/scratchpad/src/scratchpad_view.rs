@@ -501,11 +501,10 @@ impl ScratchpadViewState {
                 if e.path.to_string_lossy() == key {
                     return Some(e.kind.clone());
                 }
-                if let Some(kids) = &e.children {
-                    if let Some(k) = walk(kids, key) {
+                if let Some(kids) = &e.children
+                    && let Some(k) = walk(kids, key) {
                         return Some(k);
                     }
-                }
             }
             None
         }
@@ -566,8 +565,10 @@ impl ScratchpadView {
                     .collect::<BTreeMap<_, _>>()
             })
             .unwrap_or_default();
-        let mut state = ScratchpadViewState::default();
-        state.toolbar_cfg = toolbar_cfg;
+        let state = ScratchpadViewState {
+            toolbar_cfg,
+            ..Default::default()
+        };
         Self {
             host,
             focus_handle: cx.focus_handle(),

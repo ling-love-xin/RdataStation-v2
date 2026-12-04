@@ -164,12 +164,11 @@ fn main() {
     loop {
         match read_frame(&mut input) {
             Ok(Some((KIND_JSON, payload))) => {
-                if let Some(frames) = handle(&fixture, &payload) {
-                    if let Err(e) = fixture.send(&frames) {
+                if let Some(frames) = handle(&fixture, &payload)
+                    && let Err(e) = fixture.send(&frames) {
                         eprintln!("fixture: 写帧失败 {e}");
                         return;
                     }
-                }
             }
             Ok(Some((kind, _))) => {
                 eprintln!("fixture: 只认 JSON 帧，收到 kind=0x{kind:02x}");

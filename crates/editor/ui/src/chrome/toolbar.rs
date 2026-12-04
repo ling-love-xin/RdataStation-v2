@@ -180,7 +180,7 @@ pub fn build(
     // 0) 最左固定前置：书签 / 函数手册不跟布局走（旧栈同口径）
     let prefix: Vec<Entry> = PREFIX_COMMANDS
         .iter()
-        .map(|id| entry_of(CommandId::new(*id), spec, ui, bookmarked, lsp_on, template_count))
+        .map(|id| entry_of(CommandId::new(id), spec, ui, bookmarked, lsp_on, template_count))
         .collect();
 
     // 1) 布局段：目录 12 项按用户排过的顺序与可见性摆；整段没按钮就不生成（否则多一条空分隔）

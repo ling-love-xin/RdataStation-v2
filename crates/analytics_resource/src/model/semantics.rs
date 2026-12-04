@@ -182,12 +182,16 @@ mod tests {
 
     #[test]
     fn concatenation_is_unambiguous() {
-        let mut a = ArchiveAssertion::default();
-        a.metric_key = Some("ab".to_string());
-        a.definition = Some("c".to_string());
-        let mut b = ArchiveAssertion::default();
-        b.metric_key = Some("a".to_string());
-        b.definition = Some("bc".to_string());
+        let a = ArchiveAssertion {
+            metric_key: Some("ab".to_string()),
+            definition: Some("c".to_string()),
+            ..Default::default()
+        };
+        let b = ArchiveAssertion {
+            metric_key: Some("a".to_string()),
+            definition: Some("bc".to_string()),
+            ..Default::default()
+        };
         assert_ne!(a.semantic_hash(), b.semantic_hash());
     }
 

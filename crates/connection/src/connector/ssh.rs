@@ -140,6 +140,7 @@ impl russh::client::Handler for SshClientHandler {
 /// 3. 用户认证（密码/私钥/Agent）
 /// 4. 绑定本地端口，后台任务接受本地连接并通过 SSH Channel 转发到目标
 /// 5. 返回连接到本地隧道端口的 TcpStream
+///
 /// 已认证的 SSH 会话句柄。
 ///
 /// 可 `Clone`（内部 `Arc`）；多个本地转发（forward）共享同一条 SSH 连接，

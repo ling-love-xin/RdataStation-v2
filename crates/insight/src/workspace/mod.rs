@@ -257,8 +257,7 @@ impl InsightWorkspacePanel {
         let current_key = self.view.read(cx).target().map(target_key);
         self.opened
             .iter()
-            .map(|o| o.to_set_entry(o.key == current_key.as_deref().unwrap_or("")))
-            .flatten()
+            .filter_map(|o| o.to_set_entry(o.key == current_key.as_deref().unwrap_or("")))
             .collect()
     }
 
@@ -555,7 +554,7 @@ mod tests {
         // 勾选 → 选中集变化；再点一次 → 取消
         panel.update(cx, |p, cx| p.toggle_candidate(&orders_key, cx));
         panel.update(cx, |p, _| {
-            assert_eq!(p.compare_selected(), &[orders_key.clone()])
+            assert_eq!(p.compare_selected(), std::slice::from_ref(&orders_key))
         });
         panel.update(cx, |p, cx| p.toggle_candidate(&orders_key, cx));
         panel.update(cx, |p, _| assert!(p.compare_selected().is_empty()));

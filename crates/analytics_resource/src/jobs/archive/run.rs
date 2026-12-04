@@ -131,8 +131,8 @@ async fn run_archive_with_service(job: &ArchiveJob, service: &ArchiveService) ->
             // 但必须**同时**打日志与写进回执——只打日志等于用户以为口径存上了，
             // 而本模块对「附属项失败」的既定口径就是「失败不回滚、但要说清」。
             let mut notes = outcome.notes;
-            if let Some(assertion) = &job.assertion {
-                if let Err(error) = service
+            if let Some(assertion) = &job.assertion
+                && let Err(error) = service
                     .set_assertion(&outcome.resource_id, assertion.clone())
                     .await
                 {
@@ -143,11 +143,10 @@ async fn run_archive_with_service(job: &ArchiveJob, service: &ArchiveService) ->
                     );
                     notes.push(format!("业务断言未保存：{error}（可在归档后补填）"));
                 }
-            }
             // 结案取回凭据：只有真的生成了新版本才记「取回 → 升版」，幂等返回不算。
             // 写失败不撤销已成功的归档，但打日志——否则时间线会缺一条回溯链。
-            if outcome.created_new_version {
-                if let Some(dest) = receipt_dest.as_deref() {
+            if outcome.created_new_version
+                && let Some(dest) = receipt_dest.as_deref() {
                     match service.store().consume_checkout(dest, outcome.version).await {
                         Ok(()) => notes.push("已按取回凭据回到原存档升版，资产履历可回溯".to_string()),
                         Err(error) => {
@@ -155,7 +154,6 @@ async fn run_archive_with_service(job: &ArchiveJob, service: &ArchiveService) ->
                         }
                     }
                 }
-            }
             // 全局文件取回后归档：草稿已经变成项目资产，按 dest 反查 `base_scope=global`
             // 的项目租约，把项目侧与全局侧一起结清；否则这笔取回会永久占住 active。
             if let Some(dest_rel) = checkout_dest_rel.as_deref() {
@@ -261,8 +259,8 @@ async fn run_checkout_with_service(job: &CheckoutJob, service: &ArchiveService) 
                 tracing::error!(error = %error, "取回凭据写入失败：改完再归档将无法升版");
             }
             // 文件元数据随 manifest 取回：落到草稿箱的集中 sidecar，供编辑器恢复书签/连接/视图。
-            if let Some(meta) = &outcome.file_meta {
-                if let Some(sidecar) =
+            if let Some(meta) = &outcome.file_meta
+                && let Some(sidecar) =
                     scratchpad_sidecar_path(&job.project_root, &outcome.dest_path)
                 {
                     let meta = meta.clone();
@@ -276,7 +274,6 @@ async fn run_checkout_with_service(job: &CheckoutJob, service: &ArchiveService) 
                         tracing::warn!(error = %error, "取回后写草稿元数据失败（文件本体已取回）");
                     }
                 }
-            }
             OpOutcome::CheckedOut {
                 dest: outcome.dest_path,
                 version: outcome.version,
@@ -349,11 +346,10 @@ fn scratchpad_sidecar_path(
         .join(".RSmeta")
         .join("scratchpad")
         .join("meta");
-    if let Some(parent) = relative.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = relative.parent()
+        && !parent.as_os_str().is_empty() {
             out = out.join(parent);
         }
-    }
     let name = relative.file_name()?.to_string_lossy();
     Some(out.join(format!("{name}.meta.json")))
 }

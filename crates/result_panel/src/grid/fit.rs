@@ -199,7 +199,7 @@ pub(crate) fn measure(
     }
     let flattened;
     let text = if text.bytes().any(|b| b == b'\n' || b == b'\r' || b == b'\t') {
-        flattened = text.replace('\n', " ").replace('\r', " ").replace('\t', " ");
+        flattened = text.replace(['\n', '\r', '\t'], " ");
         flattened.as_str()
     } else {
         text

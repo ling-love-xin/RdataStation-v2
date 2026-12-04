@@ -338,7 +338,7 @@ impl<H: 'static> ConnectionDialogState<H> {
                 let env_name = value.to_string();
                 // 切环境 → 异步刷新策略覆盖（`env_policies_loaded_for` 先置位，渲染期不再重复触发）。
                 state.refresh_env_policies_async(&env_name, &entity, window, cx);
-                let _ = entity.update(cx, |_, cx| cx.notify());
+                entity.update(cx, |_, cx| cx.notify());
             },
         )
     }
@@ -372,12 +372,11 @@ impl<H: 'static> ConnectionDialogState<H> {
             self.load_for_edit(id, session_root.as_deref(), window, cx);
         }
         // 项目根自动预填，项目作用域无需手输；已填值（如编辑回读）不覆盖。
-        if let Some(root) = session_root {
-            if self.project_path.read(cx).value().trim().is_empty() {
+        if let Some(root) = session_root
+            && self.project_path.read(cx).value().trim().is_empty() {
                 self.project_path
                     .update(cx, |s, cx| s.set_value(root, window, cx));
             }
-        }
         let state = Rc::clone(self);
         let shared_for_build = shared.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -577,13 +576,12 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 项目栏默认值 = 当前会话项目（用户 2026-11-30 口径）：新增连接只可能从已打开的
             // 项目里发起，所以项目下拉默认就有值、显示当前项目名，点开仍是下拉可改选；
             // 不再出现「选择项目…」空占位。编辑回读已预填的路径优先，不被覆盖。
-            if self.project_path.read(cx).value().trim().is_empty() {
-                if let Some(p) = shared.current_project() {
+            if self.project_path.read(cx).value().trim().is_empty()
+                && let Some(p) = shared.current_project() {
                     let root = p.root.to_string_lossy().to_string();
                     self.project_path
                         .update(cx, |s, cx| s.set_value(root, window, cx));
                 }
-            }
             // 项目根已预填时同步项目栏显示（编辑回读路径优先于会话默认值）。
             let prefilled = self.project_path.read(cx).value().to_string();
             self.sync_project_selection(&prefilled, window, cx);
@@ -675,8 +673,8 @@ impl<H: 'static> ConnectionDialogState<H> {
             let includes_project = scope_from_label(&scope_sel).includes_project();
             // 项目下拉 → 路径输入同步（render 为权威同步点，兜底）：选中普通项目时写回路径，
             // 保存与作用域预检统一读路径输入（单一数据源）；「＋ 新增项目」由确认订阅处理。
-            if includes_project {
-                if let Some(label) = project_sel.read(cx).selected_value().cloned() {
+            if includes_project
+                && let Some(label) = project_sel.read(cx).selected_value().cloned() {
                     let path = project_options
                         .borrow()
                         .iter()
@@ -687,7 +685,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                         project_path.update(cx, |s, cx| s.set_value(path.clone(), window, cx));
                     }
                 }
-            }
             // ---- 当前驱动 / 类型同步（render 为权威同步点）----
             // 放在 `cx.theme()` 之前：地址占位需要 `url.update(cx, …)`（可变借用），
             // 而 `theme` 持有 `cx` 的不可变借用（两者不能并存）。
@@ -1203,7 +1200,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                     ssl_cert.clone(), ssl_key.clone(), sec_overrides.clone(),
                     drivers_list.clone(), selected_type.clone(), tags_input.clone(),
                 );
-                let run_test = run_test.clone();
                 let entity = entity.clone();
                 let project_path = project_path.clone();
                 let busy = busy.clone();

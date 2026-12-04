@@ -1009,7 +1009,7 @@ fn clip_bytes_never_splits_a_multibyte_character() {
     let clipped = clip_bytes(&cjk, 80);
     assert!(clipped.ends_with('…'), "{clipped}");
     assert_eq!(clipped.chars().count(), 27, "26 个汉字 + 省略号");
-    assert_eq!(clipped.as_bytes().len(), 81, "78 字节正文 + 3 字节省略号");
+    assert_eq!(clipped.len(), 81, "78 字节正文 + 3 字节省略号");
     // 上限小于首字符宽度：正文退到空，只剩省略号
     assert_eq!(clip_bytes("中", 1), "…");
     // 空串
@@ -1023,8 +1023,8 @@ fn clip_bytes_never_splits_a_multibyte_character() {
 /// - `--.+` 的 `.` 不匹配换行 ⇒ 行注释逐行生效；`--` 后直接是行尾时 `+` 匹配不到 ⇒ 整行不动；
 /// - `/*.*.*/`(DOTALL) 跨行匹配 ⇒ 块注释可跨行删；`replaceAll` 不补空格 ⇒ `a/*x*/b` → `ab`；
 /// - 未闭合的 `/*` 匹配不上 ⇒ 原样保留（后续仍折叠空白）。
-/// 200 与 `char` 计数取自 `:497` 的 `truncateString(displayName, 200)` + 本仓「按字符不按字节」
-/// 的既有约定（按字节切会 panic，见 `clip_bytes` 那条）。
+///   200 与 `char` 计数取自 `:497` 的 `truncateString(displayName, 200)` + 本仓「按字符不按字节」
+///   的既有约定（按字节切会 panic，见 `clip_bytes` 那条）。
 #[test]
 fn query_preview_strips_comments_and_folds_whitespace() {
     // 行注释删到行尾
@@ -4192,14 +4192,14 @@ fn fit_column_follows_content_and_caps_the_sample(cx: &mut gpui_kit::TestAppCont
     use gpui_kit::px;
 
     cx.update(gpui_kit::init);
-    let (_, mut vcx) = cx.add_window_view(|_window, _cx| BlankView);
+    let (_, vcx) = cx.add_window_view(|_window, _cx| BlankView);
     let fit = |grid: &ResultGridDelegate, col_ix: usize, vcx: &mut gpui_kit::VisualTestContext| {
         vcx.update(move |window, cx| crate::grid::fit::fit_column(grid, col_ix, window, cx))
     };
 
     // 1) 行号槽：不可自适应（双击它不该发生任何事）
     let plain = grid();
-    assert_eq!(fit(&plain, 0, &mut vcx), None, "行号槽不该自适应");
+    assert_eq!(fit(&plain, 0, vcx), None, "行号槽不该自适应");
 
     // 2) 内容越宽，量出来的列越宽（窄列 a / 宽列中文）
     let mut wide = ResultGridDelegate::empty("尚未执行");
@@ -4210,8 +4210,8 @@ fn fit_column_follows_content_and_caps_the_sample(cx: &mut gpui_kit::TestAppCont
             vec!["b".to_string(), "这是另一段明显更长的内容".to_string()],
         ],
     );
-    let narrow_w = fit(&wide, 1, &mut vcx).expect("数据列应自适应");
-    let wide_w = fit(&wide, 2, &mut vcx).expect("数据列应自适应");
+    let narrow_w = fit(&wide, 1, vcx).expect("数据列应自适应");
+    let wide_w = fit(&wide, 2, vcx).expect("数据列应自适应");
     assert!(
         wide_w > narrow_w,
         "长内容列应更宽：narrow={narrow_w:?} wide={wide_w:?}"
@@ -4229,7 +4229,7 @@ fn fit_column_follows_content_and_caps_the_sample(cx: &mut gpui_kit::TestAppCont
         .collect();
     rows.push(vec!["y".to_string(), "W".repeat(400)]);
     many.set_data(vec!["a".to_string(), "b".to_string()], rows);
-    let capped = fit(&many, 2, &mut vcx).expect("数据列应自适应");
+    let capped = fit(&many, 2, vcx).expect("数据列应自适应");
     assert!(
         capped < px(100.),
         "第 {FIT_SAMPLE_ROWS} 行之后的超长值不该进采样：{capped:?}"

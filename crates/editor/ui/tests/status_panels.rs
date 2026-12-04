@@ -131,7 +131,7 @@ fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
     cx.update(gpui_kit::component::init);
     let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
-    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|cx| {
             EditorView::new(
                 panel_with_file_facts(),
@@ -145,8 +145,8 @@ fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
         Root::new(view, window, cx)
     });
     let view = slot.borrow().clone().expect("视图已建");
-    draw(&mut cx);
-    draw(&mut cx);
+    draw(cx);
+    draw(cx);
 
     for (id, kind) in [
         ("editor-file-info", StatusPopup::FileInfo),
@@ -157,7 +157,7 @@ fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
             .debug_bounds(id)
             .unwrap_or_else(|| panic!("{id} 必须真画进状态栏"));
         cx.simulate_click(bounds.center(), Modifiers::default());
-        draw(&mut cx);
+        draw(cx);
         let opened = cx.update(|_window, cx| view.read(cx).status_popup());
         assert_eq!(
             opened,
@@ -167,7 +167,7 @@ fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
 
         // 再点同一格：自己收起，不叠第二层（同一时刻只允许一个浮层）
         cx.simulate_click(bounds.center(), Modifiers::default());
-        draw(&mut cx);
+        draw(cx);
         let closed = cx.update(|_window, cx| view.read(cx).status_popup());
         assert_eq!(closed, None, "再点 {id} 必须收起，不留第二层");
     }
@@ -175,12 +175,12 @@ fn each_status_segment_opens_its_popup(cx: &mut TestAppContext) {
     // 选区段：先造一段选区，它才出现在状态栏；点它开的是「选区详情」
     let body = cx.update(|_window, cx| view.read(cx).body().clone());
     cx.update(|_window, cx| body.update(cx, |body, cx| body.select_range(0, 9, cx)));
-    draw(&mut cx);
+    draw(cx);
     let bounds = cx
         .debug_bounds("editor-selection")
         .expect("有选区时状态栏必须摆选区统计段");
     cx.simulate_click(bounds.center(), Modifiers::default());
-    draw(&mut cx);
+    draw(cx);
     let opened = cx.update(|_window, cx| view.read(cx).status_popup());
     assert_eq!(
         opened,
@@ -205,7 +205,7 @@ fn encoding_segment_renders_a_picker_trigger(cx: &mut TestAppContext) {
     cx.update(gpui_kit::component::init);
     let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
-    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|cx| {
             EditorView::new(
                 panel_with_file_facts(),
@@ -218,8 +218,8 @@ fn encoding_segment_renders_a_picker_trigger(cx: &mut TestAppContext) {
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
     });
-    draw(&mut cx);
-    draw(&mut cx);
+    draw(cx);
+    draw(cx);
 
     let trigger = cx
         .debug_bounds("editor-encoding")
@@ -230,7 +230,7 @@ fn encoding_segment_renders_a_picker_trigger(cx: &mut TestAppContext) {
     );
 
     // 草稿（无磁盘格式）时这一段退回纯文字：没有触发器就不该有可点区域
-    let (_draft_root, mut draft_cx) = cx.add_window_view(move |window, cx| {
+    let (_draft_root, draft_cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|cx| {
             let panel = EditorPanel::new(
                 DocumentId::new("doc-draft"),
@@ -242,7 +242,7 @@ fn encoding_segment_renders_a_picker_trigger(cx: &mut TestAppContext) {
         });
         Root::new(view, window, cx)
     });
-    draw(&mut draft_cx);
+    draw(draft_cx);
     assert!(
         draft_cx.debug_bounds("editor-encoding").is_none(),
         "没落过盘的草稿不该出现编码选择器"
@@ -263,7 +263,7 @@ fn encoding_requests_carry_the_chosen_encoding(cx: &mut TestAppContext) {
             fired.borrow_mut().push((command.tag, command.args.clone()));
         }
     };
-    let (view, mut cx) = cx.add_window_view(move |window, cx| {
+    let (view, cx) = cx.add_window_view(move |window, cx| {
         EditorView::new(
             panel_with_file_facts(),
             &SQL_PROFILE,
@@ -273,7 +273,7 @@ fn encoding_requests_carry_the_chosen_encoding(cx: &mut TestAppContext) {
         )
         .with_command_sink(sink)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -315,7 +315,7 @@ fn indent_width_takes_any_number_in_range(cx: &mut TestAppContext) {
     assert!(parse_width("x").is_err(), "非数字要拒");
 
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         let panel = EditorPanel::new(
             DocumentId::new("doc-indent-width"),
             SpecView::new(Shape::Single, editor_model::lang::registry::PLAIN),
@@ -324,7 +324,7 @@ fn indent_width_takes_any_number_in_range(cx: &mut TestAppContext) {
         );
         EditorView::new(panel, &PLAIN_PROFILE, "a\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let applied = cx.update(|_window, cx| {
         view.update(cx, |view, view_cx| view.apply_indent_width("7", view_cx))
@@ -351,7 +351,7 @@ fn indent_width_takes_any_number_in_range(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn goto_moves_the_caret_and_refuses_off_document_lines(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(
             panel_with_file_facts(),
             &SQL_PROFILE,
@@ -360,13 +360,13 @@ fn goto_moves_the_caret_and_refuses_off_document_lines(cx: &mut TestAppContext) 
             cx,
         )
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         let goto = view.update(cx, |view, view_cx| view.apply_goto("3:2", window, view_cx));
         assert_eq!(goto, Ok(Goto { line: 3, column: 2 }));
     });
-    draw(&mut cx);
+    draw(cx);
     let (line, column) = cx.update(|_window, cx| view.read(cx).cursor_position(cx));
     assert_eq!((line, column), (2, 1), "界面 3:2 → 内核 0 起 (2,1)");
 

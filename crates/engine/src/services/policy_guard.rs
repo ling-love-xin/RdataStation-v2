@@ -345,13 +345,11 @@ pub async fn resolve_for_environment(
         return ResolvedPolicies::default();
     };
     const TTL: std::time::Duration = std::time::Duration::from_secs(5);
-    if let Ok(cache) = policy_cache().lock() {
-        if let Some((at, p)) = cache.get(env_id) {
-            if at.elapsed() < TTL {
+    if let Ok(cache) = policy_cache().lock()
+        && let Some((at, p)) = cache.get(env_id)
+            && at.elapsed() < TTL {
                 return p.clone();
             }
-        }
-    }
     let Some(gdb) = crate::migration::get_global_db_manager() else {
         return ResolvedPolicies::default();
     };
@@ -927,7 +925,7 @@ mod tests {
         ];
         let p = resolve_from_rows(Some("prod".into()), &rows);
         assert!(!p.read_only, "未启用 / 空配置 / 坏 JSON 都不得生效");
-        assert!(p.is_empty() == false);
+        assert!(!p.is_empty());
     }
 
     #[test]

@@ -585,8 +585,10 @@ fn run_all_refuses_cells_documents() {
 #[test]
 fn submit_failure_is_reported_with_the_orchestrator_reason() {
     let file = Arc::new(FakeFile::new(&[]));
-    let mut exec = FakeExec::default();
-    exec.fail = Some("同一条 run-1 已经在执行或排队".to_string());
+    let exec = FakeExec {
+        fail: Some("同一条 run-1 已经在执行或排队".to_string()),
+        ..Default::default()
+    };
     let mut adapter = EditorAdapter::new(ports(false, file), Arc::new(exec));
     let mut text = MemText::default();
     let opened = adapter

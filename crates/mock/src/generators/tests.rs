@@ -25,7 +25,7 @@ use fake::rand::rngs::StdRng;
         for _ in 0..50 {
             let val = generate_cell(&generator, &mut rng(), 0, &Locale::ZhCn);
             let n: i64 = val.parse().unwrap();
-            assert!(n >= 1 && n <= 10, "value {} out of range", n);
+            assert!((1..=10).contains(&n), "value {} out of range", n);
         }
     }
 
@@ -82,7 +82,7 @@ use fake::rand::rngs::StdRng;
             let val = generate_cell(&generator, &mut rng(), 0, &Locale::ZhCn);
             let word_count = val.split_whitespace().count();
             assert!(
-                word_count >= 2 && word_count <= 5,
+                (2..=5).contains(&word_count),
                 "expected 2-5 words, got {}: '{}'",
                 word_count,
                 val

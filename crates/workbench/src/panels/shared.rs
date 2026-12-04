@@ -1377,6 +1377,12 @@ impl Shared {
     }
 }
 
+impl Default for Shared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 连接对话框宿主能力实现（`rds-connection-dialog` 的 `ConnectionDialogHost`）。
 /// 下沉后对话框不依赖 `Shared` 的具体类型，只依赖该 trait 的最小能力面。
 impl ConnectionDialogHost for Shared {

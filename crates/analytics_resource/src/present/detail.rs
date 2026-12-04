@@ -198,7 +198,7 @@ fn detail_version_timeline(
                 // 详情时间线目前只拿到资源版本行，表型统一按“可还原”呈现。
                 true
             } else {
-                copies.map_or(true, |copies| copies.contains(&version.version))
+                copies.is_none_or(|copies| copies.contains(&version.version))
             },
         });
     }
@@ -242,7 +242,7 @@ fn detail_version_timeline(
         }
     }
     // 版本表按新在前给，但别依赖它：时间线必须严格降序（差异文案是“较 vN-1”）。
-    nodes.sort_unstable_by(|a, b| b.version.cmp(&a.version));
+    nodes.sort_unstable_by_key(|n| std::cmp::Reverse(n.version));
 
     nodes
         .iter()

@@ -266,10 +266,11 @@ mod tests {
 
     #[test]
     fn file_meta_roundtrip_via_sidecar() {
-        let mut meta = FileMeta::default();
-        meta.last_connection_id = Some("G_9".to_string());
-        meta.bound_connections = vec!["P_1".to_string(), "P_2".to_string()];
-        meta.last_executed_at = Some(Utc::now());
+        let meta = FileMeta {
+            last_connection_id: Some("G_9".to_string()),
+            bound_connections: vec!["P_1".to_string(), "P_2".to_string()],
+            last_executed_at: Some(Utc::now()),
+        };
 
         let mut fm = file_meta::FileMeta::default();
         // 预置一个与 scratchpad 无关的书签，验证 apply_to 保留它

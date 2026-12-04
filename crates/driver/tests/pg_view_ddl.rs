@@ -66,7 +66,7 @@ async fn pg_view_ddl_is_the_real_definition() {
     // ① 普通视图：`CREATE VIEW "<schema>"."<name>" AS` + 原文 SELECT
     let view = <PostgresNativeDatabase as Database>::get_table_ddl(
         &db,
-        &SCHEMA,
+        SCHEMA,
         Some(SCHEMA),
         "v",
     )
@@ -85,7 +85,7 @@ async fn pg_view_ddl_is_the_real_definition() {
     // ② 引号：名字原样出现（空格 / 大小写不丢）
     let quoted = <PostgresNativeDatabase as Database>::get_table_ddl(
         &db,
-        &SCHEMA,
+        SCHEMA,
         Some(SCHEMA),
         "My View",
     )
@@ -100,7 +100,7 @@ async fn pg_view_ddl_is_the_real_definition() {
     // ③ 物化视图：拼 `CREATE MATERIALIZED VIEW`
     let mv = <PostgresNativeDatabase as Database>::get_table_ddl(
         &db,
-        &SCHEMA,
+        SCHEMA,
         Some(SCHEMA),
         "mv",
     )
@@ -114,7 +114,7 @@ async fn pg_view_ddl_is_the_real_definition() {
 
     // ④ 普通表 → None（表走上层的「合成」，这里不能冒充源版）
     assert!(
-        <PostgresNativeDatabase as Database>::get_table_ddl(&db, &SCHEMA, Some(SCHEMA), "t")
+        <PostgresNativeDatabase as Database>::get_table_ddl(&db, SCHEMA, Some(SCHEMA), "t")
             .await
             .expect("内省成功")
             .is_none(),

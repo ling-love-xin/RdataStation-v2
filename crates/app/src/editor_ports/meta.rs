@@ -61,13 +61,12 @@ impl WorkbenchMeta {
     /// `pub(crate)`：属性面板要显示"这条记忆存在哪"（`editor_meta_view` 的"来源"组）。
     pub(crate) fn local_path(&self, path: &str) -> PathBuf {
         let file = Path::new(path);
-        if let Some(root) = (self.project_root)() {
-            if let Ok(relative) = file.strip_prefix(&root) {
+        if let Some(root) = (self.project_root)()
+            && let Ok(relative) = file.strip_prefix(&root) {
                 let mut name = relative.to_string_lossy().replace('\\', "/");
                 name.push_str(".json");
                 return root.join(MODULE_DIR).join(LOCAL_DIR).join(name);
             }
-        }
         paths::data_dir()
             .join(MODULE_DIR)
             .join(LOCAL_DIR)
@@ -109,9 +108,9 @@ impl MetaPort for WorkbenchMeta {
         let mut local = self.read_local(path)?;
         // 旧 sidecar 的 `last_connection` 是"上次实际用的连接"：只读兜底当本机记忆，
         // 不升级成意图（无法判断它当初是声明还是顺手选的），也不回写
-        if local.last_used.is_none() {
-            if let Some(id) = legacy {
-                if !id.is_empty() {
+        if local.last_used.is_none()
+            && let Some(id) = legacy
+                && !id.is_empty() {
                     local.last_used = Some(LastUsed {
                         id,
                         label: String::new(),
@@ -119,8 +118,6 @@ impl MetaPort for WorkbenchMeta {
                         at_ms: 0,
                     });
                 }
-            }
-        }
         Ok(DocSnapshot { portable, local })
     }
 
@@ -180,13 +177,12 @@ impl MetaPort for WorkbenchMeta {
 
 /// 原子写 JSON：同目录临时文件 + rename（失败时旧文件原样保留）
 fn write_json_atomic(target: &Path, value: &impl serde::Serialize) -> Result<(), ContractError> {
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 ContractError::new(format!("元数据目录创建失败 {}: {error}", parent.display()))
             })?;
         }
-    }
     let text = serde_json::to_string_pretty(value)
         .map_err(|error| ContractError::new(format!("元数据编码失败: {error}")))?;
     let staging = target.with_extension("json.tmp");

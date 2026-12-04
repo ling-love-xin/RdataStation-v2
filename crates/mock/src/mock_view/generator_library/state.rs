@@ -18,7 +18,7 @@ impl GeneratorLibraryState {
             return;
         };
         let spec = generator_catalog::spec_of(&config);
-        let fields: Vec<ParamField> = spec.params.iter().copied().collect();
+        let fields: Vec<ParamField> = spec.params.to_vec();
         // 每个参数一个订阅：Change → 写回表配置值 + 刷样例。Bool 用 Switch（不再退化成文本框）。
         for field in fields {
             let key = field.key.to_string();
@@ -94,10 +94,7 @@ impl GeneratorLibraryState {
     /// 复杂参数 Change：解析成功清错、失败记错（值存在 Textarea 里，保存时现读）。
     pub(crate) fn commit_complex(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
         if let Some(draft) = self.create.as_mut() {
-            draft.error = match parse_complex_param(key, text) {
-                Ok(_) => None,
-                Err(reason) => Some(reason),
-            };
+            draft.error = parse_complex_param(key, text).err();
         }
         cx.notify();
     }

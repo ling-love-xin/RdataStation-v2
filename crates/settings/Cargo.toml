@@ -31,3 +31,6 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 [[example]]
 name = "settings-preview"
 path = "examples/preview.rs"
+
+[lints]
+workspace = true

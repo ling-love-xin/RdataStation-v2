@@ -9,7 +9,7 @@ use rds_editor_model::store::{DocumentStore, OpenOutcome, StoreError};
 fn doc(id: &str, path: Option<&str>) -> Doc {
     Doc::new(
         DocumentId::new(id),
-        path.map(|p| PathBuf::from(p)),
+        path.map(PathBuf::from),
     )
 }
 

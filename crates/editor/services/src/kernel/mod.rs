@@ -81,13 +81,11 @@ pub fn resolve_kernel(
         }
     }
 
-    if let Some(default_id) = session_default {
-        if let Some(spec) = specs.iter().find(|spec| spec.id == default_id) {
-            if ready(spec) {
+    if let Some(default_id) = session_default
+        && let Some(spec) = specs.iter().find(|spec| spec.id == default_id)
+            && ready(spec) {
                 return Ok(spec.clone());
             }
-        }
-    }
 
     specs.iter().find(|spec| ready(spec)).cloned().ok_or_else(|| {
         let notes: Vec<String> = specs

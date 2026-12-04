@@ -18,7 +18,6 @@
 use shared::i18n::tr;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::base::{Disableable as _, StyledExt};
@@ -87,7 +86,7 @@ fn collect_rows(project_root: Option<&std::path::Path>) -> (Vec<TagRow>, usize, 
                             }
                         })
                         .collect();
-                    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                    list.sort_by_key(|a| a.name.to_lowercase());
                     rows.extend(list);
                 }
                 Err(e) => err = Some(format!("读取全局标签失败：{e}")),
@@ -97,31 +96,27 @@ fn collect_rows(project_root: Option<&std::path::Path>) -> (Vec<TagRow>, usize, 
     }
 
     // project 域定义（未打开项目时无）
-    if let Some(root) = project_root {
-        match tag::TagTable::open_project(root) {
-            Ok(store) => match store.list_tags() {
-                Ok(tags) => {
-                    let mut list: Vec<TagRow> = tags
-                        .into_iter()
-                        .map(|t| {
-                            let count = project_counts.get(&t.id).copied().unwrap_or(0);
-                            TagRow {
-                                id: t.id,
-                                name: t.name,
-                                scope: "项目",
-                                project: true,
-                                count,
-                            }
-                        })
-                        .collect();
-                    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-                    rows.extend(list);
-                }
-                Err(e) => err = Some(format!("读取项目标签失败：{e}")),
-            },
-            Err(_) => {}
-        }
-    }
+    if let Some(root) = project_root
+        && let Ok(store) = tag::TagTable::open_project(root) { match store.list_tags() {
+            Ok(tags) => {
+                let mut list: Vec<TagRow> = tags
+                    .into_iter()
+                    .map(|t| {
+                        let count = project_counts.get(&t.id).copied().unwrap_or(0);
+                        TagRow {
+                            id: t.id,
+                            name: t.name,
+                            scope: "项目",
+                            project: true,
+                            count,
+                        }
+                    })
+                    .collect();
+                list.sort_by_key(|a| a.name.to_lowercase());
+                rows.extend(list);
+            }
+            Err(e) => err = Some(format!("读取项目标签失败：{e}")),
+        } }
 
     let empty = rows.iter().filter(|r| r.count == 0).count();
     (rows, empty, err)
@@ -164,7 +159,6 @@ fn open_tag_rename_dialog(
     }
     let target = row.id.clone();
     let project = row.project;
-    let root = root.map(PathBuf::from);
 
     let submit = {
         let name_input = name_input.clone();
@@ -370,8 +364,8 @@ fn confirm_delete_tag(
     });
 }
 
-/// 合并标签弹窗：选目标标签 → 把源标签所有引用转到目标 → 软删源标签。
-/// TODO: 跨模块关联表 UPDATE，需协调导航/资源/草稿箱三域，暂不实现。
+// 合并标签弹窗：选目标标签 → 把源标签所有引用转到目标 → 软删源标签。
+// TODO: 跨模块关联表 UPDATE，需协调导航/资源/草稿箱三域，暂不实现。
 
 /// 打开「管理标签」覆盖层对话框（Sheet 侧边抽屉，2026-10-28 从 Dialog 迁移）。
 pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Shared) {
@@ -538,7 +532,6 @@ pub fn open_tag_manager_dialog(window: &mut Window, cx: &mut App, shared: &Share
                                 let shared = shared_build.clone();
                                 let rid = rid_del.clone();
                                 let rname = rname_del.clone();
-                                let rproject = rproject;
                                 move |_, window, app| {
                                     confirm_delete_tag(
                                         window,

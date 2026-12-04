@@ -34,11 +34,10 @@ impl Facts {
             .filter(|conn| !conn.is_empty())
             .map(str::to_string);
         let mut federated_sources = registered.len();
-        if let Some(conn) = binding.as_deref() {
-            if !registered.iter().any(|(id, _, _)| id == conn) {
+        if let Some(conn) = binding.as_deref()
+            && !registered.iter().any(|(id, _, _)| id == conn) {
                 federated_sources += 1;
             }
-        }
         Self {
             bound_kind: binding
                 .as_deref()

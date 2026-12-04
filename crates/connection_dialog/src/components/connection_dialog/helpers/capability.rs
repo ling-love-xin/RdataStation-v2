@@ -6,9 +6,9 @@ use super::*;
 // 能力清单取 `drivers.capabilities`、环境策略取 `environment_policies`；
 // 本段只负责「键/类型 → 中文标签」的展示映射（字典），以及 JSON 解析工具。
 
-/// 驱动能力键 → 中文标签的字典**已上收到引擎**（`engine::driver::CAPABILITY_DICTIONARY`）：
-/// 那里同时定义「键 → 运行时能力位」与「真机验收状态」，避免界面另存一份键表
-/// （本段只留 JSON 解析与行组装）。
+// 驱动能力键 → 中文标签的字典**已上收到引擎**（`engine::driver::CAPABILITY_DICTIONARY`）：
+// 那里同时定义「键 → 运行时能力位」与「真机验收状态」，避免界面另存一份键表
+// （本段只留 JSON 解析与行组装）。
 
 /// 能力矩阵行（**字典唯一来源**：`engine::driver::CAPABILITY_DICTIONARY`）：
 /// 标签 + 是否由该驱动声明 + 运行时位 + 真机验收状态 + 功能是否存在。

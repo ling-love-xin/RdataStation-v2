@@ -151,9 +151,7 @@ pub fn build_snapshot(inputs: SnapshotInputs<'_>) -> ResourcesSnapshot {
                 .filter(|version| version.version < resource.version)
                 .count() as i64
         };
-        let restorable_versions = if is_table {
-            None
-        } else if file_versions.is_empty() {
+        let restorable_versions = if is_table || file_versions.is_empty() {
             None
         } else {
             Some(

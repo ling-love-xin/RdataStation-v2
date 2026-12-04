@@ -467,7 +467,7 @@ fn open_main_window(cx: &mut App) {
                 SettingsService::apply_window_material_alpha(cx);
             }
         });
-        let workspace = cx.new(|cx| WorkbenchView::new(cx));
+        let workspace = cx.new(WorkbenchView::new);
         // 编辑器接线（M5）：七端口 + 执行通道一次装满，装进工作台插座。
         // 失败只写日志、工作台以空态继续——编辑器起不来不该拖垮整个应用。
         if let Err(reason) = rds_app::editor_install::install(workspace.read(cx).shared()) {

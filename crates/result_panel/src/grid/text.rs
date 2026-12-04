@@ -55,11 +55,10 @@ impl ResultGridDelegate {
         }
         let column = self.data_column(col_ix - 1);
         // 【所有权 C4】编辑 overlay 里"置为 NULL"的格子：真值以 overlay 为准（基座不动）
-        if let Some(RowRef::Data(data_ix)) = self.row_ref(row_ix) {
-            if let Some(edit) = self.edits.get(&(data_ix, column)) {
+        if let Some(RowRef::Data(data_ix)) = self.row_ref(row_ix)
+            && let Some(edit) = self.edits.get(&(data_ix, column)) {
                 return edit.is_none();
             }
-        }
         match self.row_ref(row_ix) {
             Some(RowRef::Data(data_ix)) => self.nulls.is_null(data_ix, column, text),
             _ => text == ::shared::NULL_TEXT,
@@ -380,13 +379,11 @@ impl ResultGridDelegate {
             .local
             .as_ref()
             .is_some_and(|set| set.deleted_count() > 0);
-        if !has_deleted {
-            if let Some(frame) = self.fact.as_ref() {
-                if let Some(fact_stats) = frame.column_stats(column) {
+        if !has_deleted
+            && let Some(frame) = self.fact.as_ref()
+                && let Some(fact_stats) = frame.column_stats(column) {
                     return stats_from_fact(fact_stats);
                 }
-            }
-        }
         // 【C8d2】回退档也要真值：字符串 `"NULL"` 不是空值（值与位图同一趟取，锁住行对齐）
         let (values, flags) = self.column_values_with_null(column);
         column_stats_from_values_with(&values, Some(&flags))
@@ -456,15 +453,14 @@ impl ResultGridDelegate {
             return String::new();
         };
         // 被删底层行不参与整行复制（#28-B1 排除矩阵）
-        if let RowRef::Data(data_ix) = reference {
-            if self
+        if let RowRef::Data(data_ix) = reference
+            && self
                 .local
                 .as_ref()
                 .is_some_and(|set| set.is_deleted(data_ix))
             {
                 return String::new();
             }
-        }
         tsv_row(&self.visible_row_values(reference))
     }
 
@@ -493,13 +489,11 @@ impl ResultGridDelegate {
             // 【刀3】数组子行：只填被展开那一列的元素值，其它列空串
             RowRef::ArrayChild { key, index, .. } => {
                 let mut cells: Vec<String> = vec![String::new(); visible.len()];
-                if let Some(expansion) = self.expanded_arrays.get(key) {
-                    if let Some(position) = visible.iter().position(|d| *d == expansion.column) {
-                        if let Some(value) = expansion.values.get(index) {
+                if let Some(expansion) = self.expanded_arrays.get(key)
+                    && let Some(position) = visible.iter().position(|d| *d == expansion.column)
+                        && let Some(value) = expansion.values.get(index) {
                             cells[position] = value.clone();
                         }
-                    }
-                }
                 cells
             }
         }
@@ -536,15 +530,14 @@ impl ResultGridDelegate {
             return String::new();
         };
         // 被删底层行不参与行 JSON 复制（#28-B1 排除矩阵）
-        if let RowRef::Data(data_ix) = reference {
-            if self
+        if let RowRef::Data(data_ix) = reference
+            && self
                 .local
                 .as_ref()
                 .is_some_and(|set| set.is_deleted(data_ix))
             {
                 return String::new();
             }
-        }
         // 【C8c】真值随 delegate 走：底层行有真值位图就逐列算（隐藏列不参与，与列序同源）；
         // 本地行没有真值来源，退回文本判据（`None`）
         let flags = match reference {
@@ -734,13 +727,12 @@ pub(crate) fn normalize_query_preview(sql: &str) -> String {
             break;
         }
         // ① 块注释：只删配对的。未配对时走普通字符路径（Java 那段正则同样匹配不上、原文保留）
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            if let Some(rel) = sql[i + 2..].find("*/") {
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*'
+            && let Some(rel) = sql[i + 2..].find("*/") {
                 // `replaceAll` 不补空格：`a/*x*/b` → `ab`
                 i = i + 2 + rel + 2;
                 continue;
             }
-        }
         // ② 行注释：`--` 后至少一个字符才删到行尾（行尾直接是 `--` 时整行不动）
         if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
             let line_end = sql[i..].find('\n').map_or(bytes.len(), |rel| i + rel);

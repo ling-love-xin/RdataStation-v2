@@ -149,7 +149,7 @@ struct FoundSpec {
 ///
 /// R / Julia 只探测解释器存在（内核包 IRkernel / IJulia 不代装）：`ready = false`
 /// 并给原因，菜单里置灰——用户装了内核包，kernelspec 那一路就会把它点亮。
-const KERNEL_CANDIDATES: &[(&str, &str, KernelLanguage, &[&str], &'static str)] = &[
+const KERNEL_CANDIDATES: &[(&str, &str, KernelLanguage, &[&str], &str)] = &[
     (
         "python-venv",
         "Python (venv)",
@@ -392,13 +392,11 @@ fn spec_from_kernelspec(found: &FoundSpec) -> Option<KernelSpec> {
     // 裸名（venv 生成的 kernel.json 常见写法，如 `"python"`）：用该 kernelspec 所属
     // 环境的解释器绝对化。否则会解析到 PATH 上另一个解释器——实测这条会把内核跑到
     // 系统 3.14 桩上，venv 里的 ipykernel 根本用不上。
-    if !has_path_separator(&argv[0]) {
-        if let Some(prefix) = prefix_of_data_dir(&found.data_dir) {
-            if let Some(exe) = find_env_executable(&prefix, &argv[0]) {
+    if !has_path_separator(&argv[0])
+        && let Some(prefix) = prefix_of_data_dir(&found.data_dir)
+            && let Some(exe) = find_env_executable(&prefix, &argv[0]) {
                 argv[0] = exe.display().to_string();
             }
-        }
-    }
 
     // 绝对路径不存在 = 这个内核实际装不上（环境被删 / 挪走），如实置灰
     let ready = has_path_separator(&argv[0]) && Path::new(&argv[0]).is_file();
@@ -639,7 +637,7 @@ mod tests {
         std::fs::create_dir_all(&scripts).unwrap();
         std::fs::write(scripts.join("python.exe"), b"").unwrap();
 
-        let found = scan_kernelspecs(&[data_dir.clone()]);
+        let found = scan_kernelspecs(std::slice::from_ref(&data_dir));
         assert_eq!(found.len(), 2, "两个 spec 都应被扫到（rust 在转换阶段才丢）");
         let specs: Vec<KernelSpec> = found.iter().filter_map(spec_from_kernelspec).collect();
         assert_eq!(specs.len(), 1, "rust 没有对应单元语言，不该进注册表");
@@ -710,7 +708,7 @@ mod tests {
         let from_jupyter = PathBuf::from("C:/from-jupyter");
         let from_upstream = PathBuf::from("C:/from-upstream");
         let dirs = merge_kernelspec_dirs(
-            &[env_prefix.clone()],
+            std::slice::from_ref(&env_prefix),
             vec![from_jupyter.clone()],
             vec![from_upstream.clone()],
         );

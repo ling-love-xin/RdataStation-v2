@@ -183,7 +183,7 @@ impl QuickOpenPalette {
 
     fn selected_action(&self, cx: &App) -> Option<Action> {
         let key = self.selected_key.as_deref()?;
-        Some(self.list.as_ref()?.read(cx).delegate().action_of(key)?)
+        self.list.as_ref()?.read(cx).delegate().action_of(key)
     }
 
     /// `⌥↵`：默认档 = 在导航树中定位选中行（只有元数据命中行可定位）；

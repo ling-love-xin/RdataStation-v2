@@ -177,12 +177,12 @@ impl PostgresNativeDatabase {
 
         // 获取服务器版本
         let server_version = {
-            let rows = client
+            
+            client
                 .query("SELECT version()", &[])
                 .await
                 .ok()
-                .and_then(|rows| rows.first().map(|r| r.get::<_, String>(0)));
-            rows
+                .and_then(|rows| rows.first().map(|r| r.get::<_, String>(0)))
         };
 
         Ok(Self {
@@ -473,7 +473,7 @@ fn postgres_native_rows_to_arrow(
     let num_cols = columns.len();
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(num_cols);
 
-    for col_idx in 0..num_cols {
+    for (col_idx, column) in columns.iter().enumerate() {
         let mut string_values: Vec<Option<String>> = Vec::with_capacity(num_rows);
         let mut int32_values: Vec<Option<i32>> = Vec::with_capacity(num_rows);
         let mut int64_values: Vec<Option<i64>> = Vec::with_capacity(num_rows);
@@ -574,7 +574,7 @@ fn postgres_native_rows_to_arrow(
         {
             tracing::warn!(
                 driver = "postgres_native",
-                column = %columns[col_idx],
+                column = %column,
                 declared_type = %rows[0].columns()[col_idx].type_().name(),
                 total_rows = num_rows,
                 "整列没能取出任何值（该类型当前没有解码器，或整列都是 SQL NULL）——\
@@ -691,11 +691,10 @@ fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
             continue;
         }
         let mut node = NodeInfo::new(name.to_string(), SchemaObjectKind::Trigger);
-        if let Some(table_arr) = batch.column(1).as_any().downcast_ref::<StringArray>() {
-            if !table_arr.is_null(row_idx) {
+        if let Some(table_arr) = batch.column(1).as_any().downcast_ref::<StringArray>()
+            && !table_arr.is_null(row_idx) {
                 node = node.with_parent(table_arr.value(row_idx));
             }
-        }
         nodes.push(node);
     }
     nodes
@@ -706,11 +705,10 @@ fn names_to_trigger_nodes(result: &QueryResult) -> Vec<NodeInfo> {
 /// 取到连接的第一件事就是补一次 `ROLLBACK`。PG 在"本来就不在事务中"时收到
 /// `ROLLBACK` 只发 Notice（warning）而不是 Error，所以无条件可调。
 async fn heal_leaked_transaction(client: &tokio_postgres::Client, leaked: &AtomicBool) {
-    if leaked.swap(false, Ordering::SeqCst) {
-        if let Err(e) = client.batch_execute("ROLLBACK").await {
+    if leaked.swap(false, Ordering::SeqCst)
+        && let Err(e) = client.batch_execute("ROLLBACK").await {
             tracing::warn!(target: "postgres_native", "回滚遗留事务失败: {}", e);
         }
-    }
 }
 
 // ============================================================================
@@ -1385,19 +1383,16 @@ impl Database for PostgresNativeDatabase {
                 ],
             )
             .await?;
-        if let shared::models::QueryPayload::Batches(batches) = &result.payload {
-            if let Some(batch) = batches.first() {
-                if batch.num_rows() > 0 {
-                    if let Some(col) = batch
+        if let shared::models::QueryPayload::Batches(batches) = &result.payload
+            && let Some(batch) = batches.first()
+                && batch.num_rows() > 0
+                    && let Some(col) = batch
                         .column(0)
                         .as_any()
                         .downcast_ref::<arrow::array::StringArray>()
                     {
                         return Ok(Some(col.value(0).to_string()));
                     }
-                }
-            }
-        }
         Ok(None)
     }
 }
@@ -1433,7 +1428,7 @@ impl Transaction for PostgresNativeTransaction {
 
         // B5 / P0.6：事务内的写语句同样要真实影响行数
         if !is_read_only && !returns_rows(sql) {
-            return execute_writing(&**client, sql).await;
+            return execute_writing(client, sql).await;
         }
 
         let rows = client
@@ -1443,7 +1438,7 @@ impl Transaction for PostgresNativeTransaction {
 
         if rows.is_empty() {
             // 0 行也要给列名（空表/无匹配行的 SELECT 仍有结果集结构，洞察空表取样靠它）
-            let columns = describe_columns_pg_native(&**client, sql).await?;
+            let columns = describe_columns_pg_native(client, sql).await?;
             return Ok(QueryResult::simple(columns, None, Some(is_read_only)));
         }
 
@@ -1584,11 +1579,10 @@ impl MetadataBrowser for PostgresNativeDatabase {
                                     .column(3)
                                     .as_any()
                                     .downcast_ref::<arrow::array::BooleanArray>(
-                                ) {
-                                    if part_arr.value(row_idx) {
+                                )
+                                    && part_arr.value(row_idx) {
                                         node = node.with_partition();
                                     }
-                                }
                             }
                         }
                         nodes.push(node);

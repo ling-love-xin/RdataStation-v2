@@ -286,11 +286,10 @@ pub fn create(input: CreateProjectInput) -> Result<ProjectSummary, String> {
         ProjectStore::create(&name, &input.path).map_err(|e| format!("创建项目失败: {e}"))?;
     // `sample_drafts` 以前是死字段（只存不用）：现在真正落地成草稿箱里的一份草稿。
     // 失败不阻断创建（示例草稿只是开箱体验，缺了也能用）。
-    if input.sample_drafts {
-        if let Err(e) = ensure_sample_draft(&input.path) {
+    if input.sample_drafts
+        && let Err(e) = ensure_sample_draft(&input.path) {
             tracing::warn!("写入示例草稿失败：{e}");
         }
-    }
     if input.description.is_some() {
         // ProjectStore::create 后补写描述（保持单一写入入口）。
         // 失败不阻断创建，仅记录。
@@ -541,11 +540,10 @@ pub fn ensure_sample_draft(root: &Path) -> Result<(), String> {
     if draft.is_file() {
         return Ok(());
     }
-    if let Some(parent) = draft.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
+    if let Some(parent) = draft.parent()
+        && let Err(e) = std::fs::create_dir_all(parent) {
             return Err(format!("创建草稿箱目录失败: {e}"));
         }
-    }
     std::fs::write(&draft, SAMPLE_DRAFT_SQL).map_err(|e| format!("写入示例草稿失败: {e}"))
 }
 

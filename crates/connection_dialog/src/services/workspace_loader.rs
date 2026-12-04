@@ -225,38 +225,6 @@ pub fn map_infos_with_env(
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    // 注意：不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）。
-    use super::is_project_root;
-
-    #[test]
-    fn project_root_detection_is_case_insensitive_and_strict() {
-        let base = std::env::temp_dir().join(format!("rds_proj_root_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let root = base.join("proj");
-        std::fs::create_dir_all(root.join(".RSmeta")).expect("mkdir .RSmeta");
-        assert!(is_project_root(&root), "含 .RSmeta 应为项目根");
-
-        // 大小写变体（历史写法）同样识别。
-        let upper = base.join("proj-upper");
-        std::fs::create_dir_all(upper.join(".rsmeta")).expect("mkdir .rsmeta");
-        assert!(is_project_root(&upper), "大小写变体应识别");
-
-        // 普通目录 / 不存在 / 同名文件（非目录）都不算项目根。
-        let plain = base.join("plain");
-        std::fs::create_dir_all(&plain).expect("mkdir plain");
-        assert!(!is_project_root(&plain), "普通目录不是项目根");
-        assert!(!is_project_root(&base.join("missing")), "不存在不是项目根");
-        let file_like = base.join("file-like");
-        std::fs::create_dir_all(&file_like).expect("mkdir file-like");
-        std::fs::write(file_like.join(".RSmeta"), b"not a dir").expect("write file");
-        assert!(!is_project_root(&file_like), ".RSmeta 为文件不算项目根");
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}
-
 /// 单条映射：`connected` 初始为 false，由 `fill_connected` 填充运行时状态；
 /// `is_active` 语义见 `connection_item_from_info`。
 pub fn connection_item_from_info(c: GlobalConnectionInfo, environment: Option<String>) -> ConnectionItem {
@@ -314,5 +282,37 @@ fn fill_connected(items: &mut [ConnectionItem]) {
     }
     for item in items.iter_mut() {
         item.connected = connected.contains(&item.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 注意：不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）。
+    use super::is_project_root;
+
+    #[test]
+    fn project_root_detection_is_case_insensitive_and_strict() {
+        let base = std::env::temp_dir().join(format!("rds_proj_root_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("proj");
+        std::fs::create_dir_all(root.join(".RSmeta")).expect("mkdir .RSmeta");
+        assert!(is_project_root(&root), "含 .RSmeta 应为项目根");
+
+        // 大小写变体（历史写法）同样识别。
+        let upper = base.join("proj-upper");
+        std::fs::create_dir_all(upper.join(".rsmeta")).expect("mkdir .rsmeta");
+        assert!(is_project_root(&upper), "大小写变体应识别");
+
+        // 普通目录 / 不存在 / 同名文件（非目录）都不算项目根。
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).expect("mkdir plain");
+        assert!(!is_project_root(&plain), "普通目录不是项目根");
+        assert!(!is_project_root(&base.join("missing")), "不存在不是项目根");
+        let file_like = base.join("file-like");
+        std::fs::create_dir_all(&file_like).expect("mkdir file-like");
+        std::fs::write(file_like.join(".RSmeta"), b"not a dir").expect("write file");
+        assert!(!is_project_root(&file_like), ".RSmeta 为文件不算项目根");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

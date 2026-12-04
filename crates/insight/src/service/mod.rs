@@ -530,11 +530,10 @@ pub fn rule_params(
 /// 去掉 `Display` 的 `[code] ` 前缀（`CoreError` 的 Display 形如 `[C001] 文案`）。
 /// 面板展示的是给人的文案，不展示内部错误码。
 fn strip_error_code(text: &str) -> String {
-    if let (Some(0), Some(end)) = (text.find('['), text.find(']')) {
-        if end + 1 < text.len() {
+    if let (Some(0), Some(end)) = (text.find('['), text.find(']'))
+        && end + 1 < text.len() {
             return text[end + 1..].trim_start().to_string();
         }
-    }
     text.to_string()
 }
 

@@ -228,7 +228,7 @@ mod dpapi {
 
     pub fn protect(plain: &[u8]) -> Option<Vec<u8>> {
         unsafe {
-            let mut input = CRYPT_INTEGER_BLOB {
+            let input = CRYPT_INTEGER_BLOB {
                 cbData: plain.len() as u32,
                 pbData: plain.as_ptr() as *mut u8,
             };
@@ -237,7 +237,7 @@ mod dpapi {
                 pbData: std::ptr::null_mut(),
             };
             let ok = CryptProtectData(
-                &mut input,
+                &input,
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -257,7 +257,7 @@ mod dpapi {
 
     pub fn unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
         unsafe {
-            let mut input = CRYPT_INTEGER_BLOB {
+            let input = CRYPT_INTEGER_BLOB {
                 cbData: cipher.len() as u32,
                 pbData: cipher.as_ptr() as *mut u8,
             };
@@ -266,7 +266,7 @@ mod dpapi {
                 pbData: std::ptr::null_mut(),
             };
             let ok = CryptUnprotectData(
-                &mut input,
+                &input,
                 std::ptr::null_mut(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -417,11 +417,10 @@ pub fn lock_master() {
 }
 
 fn master_key() -> Result<[u8; 32], CoreError> {
-    if let Ok(guard) = master_cache().lock() {
-        if let Some(key) = *guard {
+    if let Ok(guard) = master_cache().lock()
+        && let Some(key) = *guard {
             return Ok(key);
         }
-    }
     Err(CoreError::common(CommonError::Internal(
         "主密码库尚未解锁：请先输入主密码".to_string(),
     )))

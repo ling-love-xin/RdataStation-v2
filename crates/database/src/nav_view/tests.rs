@@ -377,24 +377,24 @@ fn open_nav_view<'a>(
 }
 
 /// 同 [`open_nav_view`]，但宿主由调用方给（恢复类用例要带项目根）。
-fn open_nav_view_with<'a>(
-    cx: &'a mut gpui_kit::TestAppContext,
+fn open_nav_view_with(
+    cx: &mut gpui_kit::TestAppContext,
     host: stub_host::StubNavHost,
 ) -> (
     gpui_kit::Entity<super::NavView>,
-    &'a mut gpui_kit::VisualTestContext,
+    &mut gpui_kit::VisualTestContext,
 ) {
     open_nav_view_sized(cx, host, None)
 }
 
 /// 同 [`open_nav_view_with`]，但可把面板宽度夹窄（制造横向溢出的用例用）。
-fn open_nav_view_sized<'a>(
-    cx: &'a mut gpui_kit::TestAppContext,
+fn open_nav_view_sized(
+    cx: &mut gpui_kit::TestAppContext,
     host: stub_host::StubNavHost,
     width: Option<gpui_kit::Pixels>,
 ) -> (
     gpui_kit::Entity<super::NavView>,
-    &'a mut gpui_kit::VisualTestContext,
+    &mut gpui_kit::VisualTestContext,
 ) {
     cx.update(gpui_kit::init);
     let host: std::rc::Rc<dyn crate::nav_host::NavHost> = std::rc::Rc::new(host);
@@ -636,7 +636,7 @@ fn first_page_replace_prunes_orphan_expanded_keys(cx: &mut gpui_kit::TestAppCont
     let old_tab = NavNode::child_key(conn, &["shop", "public", "deleted"]);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -704,7 +704,7 @@ fn visible_rows_follow_expansion_parent_before_child(cx: &mut gpui_kit::TestAppC
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -719,7 +719,7 @@ fn visible_rows_follow_expansion_parent_before_child(cx: &mut gpui_kit::TestAppC
     });
     redraw(cx);
     assert_eq!(
-        cx.update(|_window, cx| visible_keys(&view.read(cx))),
+        cx.update(|_window, cx| visible_keys(view.read(cx))),
         vec![conn.to_string()],
         "未展开时只有连接行"
     );
@@ -740,7 +740,7 @@ fn visible_rows_follow_expansion_parent_before_child(cx: &mut gpui_kit::TestAppC
     });
     redraw(cx);
     assert_eq!(
-        cx.update(|_window, cx| visible_keys(&view.read(cx))),
+        cx.update(|_window, cx| visible_keys(view.read(cx))),
         ids(&[
             "G_1",
             "G_1/shop",
@@ -799,7 +799,7 @@ fn assert_collect_matches_render(
     phase: &str,
 ) -> Vec<NavRow> {
     redraw(cx);
-    let projected = cx.update(|_window, cx| visible_keys(&view.read(cx)));
+    let projected = cx.update(|_window, cx| visible_keys(view.read(cx)));
     let rows = cx.update(|_window, cx| collected_rows(view, cx));
     assert_eq!(
         roam_keys(&rows),
@@ -819,7 +819,7 @@ fn nav_tree_rows_are_laid_out_by_the_virtual_list(cx: &mut gpui_kit::TestAppCont
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -887,7 +887,7 @@ fn nav_group_rename_edits_in_place(cx: &mut gpui_kit::TestAppContext) {
     let gid = "g1";
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -1011,7 +1011,7 @@ fn tree_vertical_wheel_does_not_drift_the_horizontal_shell(cx: &mut gpui_kit::Te
     let (view, cx) = open_nav_view_sized(cx, stub_host::StubNavHost::new(conn), Some(px(320.)));
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -1111,7 +1111,7 @@ fn reveal_scrolls_a_row_that_is_out_of_view(cx: &mut gpui_kit::TestAppContext) {
         let tables: Vec<NavNode> = (0..60)
             .map(|i| table_node(conn, "shop", "public", &format!("t{i}")))
             .collect();
-        seed_reveal_state(&view.read(cx), conn, "shop", "public", tables, None);
+        seed_reveal_state(view.read(cx), conn, "shop", "public", tables, None);
     });
     redraw(cx);
     let before = cx.update(|_window, cx| view.read(cx).list_scroll.base_handle().offset().y);
@@ -1155,7 +1155,7 @@ fn collected_rows_match_render_order(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -1362,7 +1362,7 @@ fn reveal_ref_expands_the_chain_and_selects_the_target(cx: &mut gpui_kit::TestAp
     let target = NavNode::child_key(conn, &["shop", "public", "orders"]);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -1416,7 +1416,7 @@ fn reveal_ref_reports_when_the_object_is_missing(cx: &mut gpui_kit::TestAppConte
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -1446,7 +1446,7 @@ fn reveal_ref_asks_for_the_target_page_in_a_paged_folder(cx: &mut gpui_kit::Test
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -1991,7 +1991,7 @@ fn clear_search_action_clears_only_the_search_box(cx: &mut gpui_kit::TestAppCont
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -2067,7 +2067,7 @@ fn panel_state_is_restored_on_the_next_open(cx: &mut gpui_kit::TestAppContext) {
         );
         cx.update(|_window, cx| {
             seed_reveal_state(
-                &view.read(cx),
+                view.read(cx),
                 conn,
                 "shop",
                 "public",
@@ -2183,7 +2183,7 @@ fn search_hit_rows_join_the_list_and_the_roaming_order(cx: &mut gpui_kit::TestAp
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",
@@ -3015,7 +3015,7 @@ fn placeholder_filter_empty_lands_inside_the_matching_container(cx: &mut gpui_ki
     let (view, cx) = open_nav_view(cx, conn);
     cx.update(|_window, cx| {
         seed_reveal_state(
-            &view.read(cx),
+            view.read(cx),
             conn,
             "shop",
             "public",

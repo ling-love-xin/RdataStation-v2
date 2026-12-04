@@ -434,7 +434,6 @@ impl EditorView {
                     let mut badge = div()
                         .flex_none()
                         .debug_selector({
-                            let index = index;
                             move || format!("status-badge-{index}")
                         })
                         .child(content)

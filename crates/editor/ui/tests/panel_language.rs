@@ -38,10 +38,10 @@ fn panel(lang: editor_model::ids::LangId, title: &str) -> EditorPanel {
 #[gpui_kit::test]
 fn the_language_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(PYTHON, "main.py"), &PYTHON_PROFILE, "print(1)", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let model = view.read(cx).status(cx);
@@ -77,10 +77,10 @@ fn the_language_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn switching_language_re_installs_the_body_profile_and_indent(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(SQL, "query.sql"), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         assert_eq!(view.read(cx).body().read(cx).indent().tab_size(), 2, "SQL 默认 2 空格");
@@ -124,10 +124,10 @@ fn switching_language_re_installs_the_body_profile_and_indent(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn switching_to_plain_text_uninstalls_the_highlighter(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(SQL, "query.sql"), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         assert!(view.update(cx, |view, cx| view.set_language(PLAIN, cx)));
@@ -157,16 +157,16 @@ fn the_language_segment_opens_and_closes_the_filterable_popup(cx: &mut TestAppCo
     use rds_editor_ui::chrome::status_popup::StatusPopup;
 
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(SQL, "query.sql"), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let bounds = cx
         .debug_bounds("editor-language")
         .expect("语言格必须真画进状态栏");
     cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
-    draw(&mut cx);
+    draw(cx);
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).status_popup()),
         Some(StatusPopup::Language),
@@ -175,7 +175,7 @@ fn the_language_segment_opens_and_closes_the_filterable_popup(cx: &mut TestAppCo
 
     // 再点同一格：自己收起，不叠第二层（同一时刻只允许一个浮层）
     cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
-    draw(&mut cx);
+    draw(cx);
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).status_popup()),
         None,
@@ -260,10 +260,10 @@ fn explicit_syntect_language_carries_its_syntax_name(cx: &mut TestAppContext) {
 
     cx.update(gpui_kit::init);
     // 文件名 `notes.txt`：语法集里是 Plain Text（等于不上色），只有显式语言能救
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(AUTO, "notes.txt"), &AUTO_PROFILE, "name: demo\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         assert_eq!(

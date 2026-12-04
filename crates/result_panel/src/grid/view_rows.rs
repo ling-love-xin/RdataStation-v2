@@ -274,12 +274,11 @@ impl ResultGridDelegate {
         let mut cache: Vec<usize> = Vec::with_capacity(self.columns.len());
         let mut used = vec![false; self.columns.len()];
         for name in &self.display_order {
-            if let Some(index) = self.columns.iter().position(|c| c == name) {
-                if !used[index] {
+            if let Some(index) = self.columns.iter().position(|c| c == name)
+                && !used[index] {
                     used[index] = true;
                     cache.push(index);
                 }
-            }
         }
         for (index, taken) in used.iter().enumerate() {
             if !taken {
@@ -489,11 +488,10 @@ impl ResultGridDelegate {
             column_filter: self.column_filter.clone(),
             sort: self.sort,
         };
-        if let Some((cached_fp, text)) = &*self.text_cache.borrow() {
-            if cached_fp == &fp {
+        if let Some((cached_fp, text)) = &*self.text_cache.borrow()
+            && cached_fp == &fp {
                 return text.clone();
             }
-        }
         let text = self.compute_text_presentation();
         *self.text_cache.borrow_mut() = Some((fp, text.clone()));
         text
@@ -658,8 +656,8 @@ impl ResultGridDelegate {
                 .collect(),
         };
         // 落表档的排序已在 SQL 侧完成（`row_ids_ordered`），这里不再比较
-        if !self.source.as_ref().is_some_and(RowSource::is_spilled) {
-            if let Some((column, descending)) = self.sort {
+        if !self.source.as_ref().is_some_and(RowSource::is_spilled)
+            && let Some((column, descending)) = self.sort {
                 // 稳定排序：同值时按原顺序（用数据行号做 tie-break，与快排的不稳定性无关）
                 data.sort_by(|left, right| {
                     let ordering = self.compare_rows(*left, *right, column);
@@ -671,7 +669,6 @@ impl ResultGridDelegate {
                     ordering.then(left.cmp(right))
                 });
             }
-        }
         let mut view: Vec<RowRef> = data.into_iter().map(RowRef::Data).collect();
         // 本地行：命中筛选才出现，不参与排序，按登记序追加在底层区段末尾
         if let Some(local) = &self.local {

@@ -179,7 +179,7 @@ async fn t138_reference_trash_cycles_without_touching_source() {
 
     // 1) 移入回收站：成功，本体不动，登记行进入软删态；条目带 ref: 前缀。
     let trashed = service
-        .move_to_trash(&[id.clone()])
+        .move_to_trash(std::slice::from_ref(&id))
         .await
         .expect("reference 可进回收站（与 copy 同一判据）");
     let trash_id = trashed[0].trash_id.clone();
@@ -219,7 +219,7 @@ async fn t138_reference_trash_cycles_without_touching_source() {
 
     // 3) 再次移入 → 永久删除：只清登记行与版本元数据，本体不动、登记行不再可查。
     let trashed_again = service
-        .move_to_trash(&[id.clone()])
+        .move_to_trash(std::slice::from_ref(&id))
         .await
         .expect("reference 再次移入回收站");
     service

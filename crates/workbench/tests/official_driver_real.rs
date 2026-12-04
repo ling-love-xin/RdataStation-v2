@@ -388,18 +388,18 @@ fn secret_family_resolves_against_the_real_catalog() {
 
     // 驱动 id → 族 id → Secret 类型：修复前 `mysql_native` 直接返回 None（静默不注册）
     assert_eq!(
-        secret_integration::secret_type_of("mysql_native").as_deref(),
+        secret_integration::secret_type_of("mysql_native"),
         Some("MYSQL"),
         "真实驱动目录应把 mysql_native 归到 mysql"
     );
     assert_eq!(
-        secret_integration::secret_type_of("postgres_native").as_deref(),
+        secret_integration::secret_type_of("postgres_native"),
         Some("POSTGRES"),
         "真实驱动目录应把 postgres_native 归到 postgresql"
     );
     // 族 id 与未知值：前者照旧，后者仍为 None（不编造）
     assert_eq!(
-        secret_integration::secret_type_of("postgresql").as_deref(),
+        secret_integration::secret_type_of("postgresql"),
         Some("POSTGRES")
     );
     assert_eq!(secret_integration::secret_type_of("oracle"), None);

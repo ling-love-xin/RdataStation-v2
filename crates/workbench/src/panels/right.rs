@@ -72,7 +72,7 @@ impl RightSidebarPanel {
 
         // 洞察面板：同样构造期创建 + 登记句柄（右键入口要在事件路径拿到它，
         // 懒创建会让「先右键、后面板尚未渲染」的路径丢目标）。
-        let insight_panel = cx.new(|cx| InsightView::new(cx));
+        let insight_panel = cx.new(InsightView::new);
         *shared.insight_panel.borrow_mut() = Some(insight_panel.downgrade());
         // 事件接缝与取数都在 insight crate（`insight::jobs`）：面板发「请加载这个目标」，
         // 后台跑完回填。宿主只提供「项目根在哪」——`Shared` 不可跨线程，

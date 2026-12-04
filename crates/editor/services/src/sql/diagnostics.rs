@@ -98,11 +98,10 @@ pub fn diagnose_text(
     let mut found = dollar_quote_diagnostics(text);
     found.extend(paren_diagnostics(text));
     // 整篇扫不动：词法层只说「扫不动」，说不出是哪儿——那正是下面这条要补的那点信息
-    if highlight_spans(text).is_empty() {
-        if let Some(one) = unterminated_diagnostic(text) {
+    if highlight_spans(text).is_empty()
+        && let Some(one) = unterminated_diagnostic(text) {
             found.push(one);
         }
-    }
 
     // 语义层：有目录才做（未知表 / 未知列）。空目录的退化在 `rds_sql::diagnose` 内部同口径。
     if semantic && !tables.is_empty() {
@@ -198,8 +197,8 @@ fn paren_diagnostic(sql: &str, spans: &[HighlightSpan], base: usize) -> Option<S
         }
         match span.text(sql) {
             "(" => open.push((span.start, span.end)),
-            ")" => {
-                if open.pop().is_none() {
+            ")"
+                if open.pop().is_none() => {
                     return Some(SqlDiag::new(
                         "stray-close-paren",
                         "这个「)」没有配对的「(」",
@@ -207,7 +206,6 @@ fn paren_diagnostic(sql: &str, spans: &[HighlightSpan], base: usize) -> Option<S
                         base + span.end,
                     ));
                 }
-            }
             _ => {}
         }
     }

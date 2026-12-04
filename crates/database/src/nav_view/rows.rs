@@ -1669,7 +1669,6 @@ impl NavView {
                         // 文字 + 同色淡底（与徽标同一 `badge_status` 取色，连接/未连/失败/连接中
                         // 各有语义色）；开关关闭无胶囊。比归属域胶囊更贴「连接状态」表达。
                         .when_some(type_short_opt, {
-                            let badge_color = badge_color;
                             move |name, short| {
                                 let col = badge_color;
                                 let bg = if connected {
@@ -2326,7 +2325,7 @@ this.host.open_right_panel(RightPanel::Insight, cx);
         // D12 对象注释副标：档案 `show_description` 开启 + 描述类对象（表 / 视图 / 例程 /
         // 序列 / 触发器；列不显）才挂；斜体弱色同行截断，属性面板看全量；门控判定走纯函数。
         let comment_subline: Option<Div> =
-            comment_subline_text(&inline, &node.kind, node.comment.as_deref()).map(|comment| {
+            comment_subline_text(inline, &node.kind, node.comment.as_deref()).map(|comment| {
                 div()
                     // 注释是附加信息，名称才是主语：允许收缩（`flex_shrink(1)`），
                     // 空间紧时先截注释、把宽度让给名称；面板宽时照常完整显示。
@@ -2449,11 +2448,10 @@ this.host.open_right_panel(RightPanel::Insight, cx);
             });
         }
         // 需求④ 注释副标随总开关显隐；需求② 再受「注释副标」子开关单独门控。
-        if show_inline_comment {
-            if let Some(comment) = comment_subline {
+        if show_inline_comment
+            && let Some(comment) = comment_subline {
                 row = row.when(show_stats, |row| row.child(comment));
             }
-        }
         // B6 通用待提交徽标：命中 staged 清单的对象（表 / 视图 / 序列统一走此段，不并入
         // Table 专用 badges 向量——后者只承担分区 / 继承 / ≈N / 大小统计，职责分离；§4.9）。
         if staged_hit {
@@ -2507,11 +2505,10 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                 }
             }
             // 需求② 大小徽标子开关：关时不显大小徽标。
-            if show_inline_size {
-                if let Some(text) = size_badge_text(&inline, node.data_length) {
+            if show_inline_size
+                && let Some(text) = size_badge_text(inline, node.data_length) {
                     badges.push(text);
                 }
-            }
             if !badges.is_empty() {
                 row = row.child(
                     div()
@@ -2525,7 +2522,7 @@ this.host.open_right_panel(RightPanel::Insight, cx);
         // D12 文件夹子计数徽标：档案开启才显；候选总数优先（`child_total`，分页前由
         // 数据侧告知），缺省回退已加载子节点长度；零个不显；门控判定走纯函数。
         if let Some(label) = folder_count_label(
-            &inline,
+            inline,
             &node.kind,
             self.nav.borrow().child_total.get(&node.key).copied(),
             node.children.len(),
@@ -2553,8 +2550,8 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                     this.set_nav_selected(Some(sel_key.clone()), cx);
                     cx.notify();
                 });
-                if ev.click_count() >= 2 {
-                    if let Some(p) = n_property.clone() {
+                if ev.click_count() >= 2
+                    && let Some(p) = n_property.clone() {
                         let req = PropertyRequest {
                             property: p,
                             conn_label: n_conn_label.clone(),
@@ -2568,7 +2565,6 @@ this.host.open_right_panel(RightPanel::Insight, cx);
                         });
                         return;
                     }
-                }
                 if let Some(p) = n_path.clone() {
                     let conn_id = n_conn_id.clone();
                     let key = n_key.clone();

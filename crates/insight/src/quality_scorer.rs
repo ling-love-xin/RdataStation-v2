@@ -224,7 +224,7 @@ pub fn compute_column_quality(stats: &ColumnInsightFull) -> QualityScore {
 /// - 唯一率：未知类型列不适用（无类型推断），阈值 [`CHECKER_UNIQUE_MAX`]；
 /// - 近似正态：仅数值列适用（DuckDB `SKEWNESS` / `KURTOSIS`），阈值复用
 ///   [`SKEW_NOTABLE`] / [`KURT_NOTABLE`]（与探索价值区同源，不另立阈值）。
-/// 「列排除」态由「规则按列指定执行」驱动，接入前不产生（不编造）。
+///   「列排除」态由「规则按列指定执行」驱动，接入前不产生（不编造）。
 pub fn compute_column_checks(stats: &ColumnInsightFull) -> Vec<ColumnChecker> {
     let column = stats.stats.column_name.clone();
     let null_rate = stats.stats.null_rate;

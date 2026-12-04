@@ -31,6 +31,8 @@ use crate::model::NavNode;
 /// 本批不设独立 Loading 占位行——加载中状态由节点行内 subline 紧凑承载（定高行体系约束，
 /// 见 `.rds/tmp/b5-design.md` §4.5）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// 三态命名与 DBeaver 的 `*Empty` 一一对应，改后缀会让口径失真。
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum PlaceholderKind {
     /// 本地筛选词非空，已加载对象无一匹配。
     FilterEmpty,

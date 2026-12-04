@@ -218,7 +218,7 @@ fn archive_from_insight(shared: &Shared, panel: &Entity<InsightView>, key: &str,
             Ok(export) => export,
             Err(error) => {
                 let message = InsightService::describe_error(&error).message;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     shared2.say_error(format!("洞察：归档失败（{message}）"), cx);
                 });
                 return;
@@ -254,7 +254,7 @@ fn archive_from_insight(shared: &Shared, panel: &Entity<InsightView>, key: &str,
                 ..Default::default()
             }),
         );
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             shared2.refresh_resources(cx);
             shared2.say(format!("洞察：已归档「{name}」到资产库"), cx);
         });

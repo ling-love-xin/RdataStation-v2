@@ -6,3 +6,6 @@ description = "执行通道（源库直连 / 本地加速 / 联邦）的语义�
 
 [dependencies]
 # 无依赖：本 crate 只承载语义（能力边界 / 文案 / 持久化短码），任何一侧都可安全依赖。
+
+[lints]
+workspace = true

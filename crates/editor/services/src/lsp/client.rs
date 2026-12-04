@@ -187,15 +187,11 @@ pub fn parse_incoming(body: &[u8]) -> Result<Incoming, ProtocolError> {
 
 /// 请求 id 生成器（单调递增；`shutdown` 之后不再发放）
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub struct IdGen {
     next: i64,
 }
 
-impl Default for IdGen {
-    fn default() -> Self {
-        Self { next: 0 }
-    }
-}
 
 impl IdGen {
     pub fn next_id(&mut self) -> i64 {

@@ -156,8 +156,7 @@ pub fn request_profile(
             table_name,
             config,
         } = &request
-        {
-            if sources.len() > 1 {
+            && sources.len() > 1 {
                 let sources = sources.clone();
                 let active = *active;
                 let table_name = table_name.clone();
@@ -265,7 +264,6 @@ pub fn request_profile(
                 .detach();
                 return;
             }
-        }
 
         let source = source.clone();
         // 多源：样本表要落到「按来源下标对齐」的槽位（切标签页不串表）

@@ -4,7 +4,7 @@
 // 只用系统临时目录；全局库一律不碰（行对象手工构造）。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use editor_model::contract::svc::MetaPort;
@@ -26,7 +26,7 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn seed_file(root: &PathBuf, relative: &str, content: &str) -> String {
+fn seed_file(root: &Path, relative: &str, content: &str) -> String {
     let file = root.join(relative);
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent).expect("文件目录可建");
@@ -190,8 +190,10 @@ fn the_sidecar_legacy_last_connection_lands_in_local_while_the_file_stays_untouc
 
     // 模拟 v1 sidecar：只有 file-meta 的 last_connection（没有 editor.doc 段）
     let sidecar = file_meta::meta_path(std::path::Path::new(&path));
-    let mut shell = file_meta::FileMeta::default();
-    shell.last_connection = Some("legacy-conn".into());
+    let shell = file_meta::FileMeta {
+        last_connection: Some("legacy-conn".into()),
+        ..Default::default()
+    };
     fs::write(&sidecar, serde_json::to_string_pretty(&shell).unwrap()).expect("sidecar 可写");
     let before = fs::read(&sidecar).expect("可读");
 

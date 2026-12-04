@@ -301,30 +301,30 @@ template = "SELECT 2"
         let file = dir.join("a.rule.toml");
         std::fs::write(&file, RULE_A).expect("write");
 
-        let fp1 = rules_fingerprint(&[dir.clone()]);
+        let fp1 = rules_fingerprint(std::slice::from_ref(&dir));
         assert_eq!(
-            rules_fingerprint(&[dir.clone()]),
+            rules_fingerprint(std::slice::from_ref(&dir)),
             fp1,
             "内容未变，指纹必须稳定"
         );
 
         // 重写同样内容（模拟编辑器保存）不应改变指纹
         std::fs::write(&file, RULE_A).expect("rewrite same");
-        assert_eq!(rules_fingerprint(&[dir.clone()]), fp1, "同样内容不算变化");
+        assert_eq!(rules_fingerprint(std::slice::from_ref(&dir)), fp1, "同样内容不算变化");
 
         // 改内容 → 变
         std::fs::write(&file, RULE_B).expect("modify");
-        let fp2 = rules_fingerprint(&[dir.clone()]);
+        let fp2 = rules_fingerprint(std::slice::from_ref(&dir));
         assert_ne!(fp2, fp1, "内容变化必须体现在指纹上");
 
         // 文件改名（内容同）→ 变（路径参与指纹）
         std::fs::rename(&file, dir.join("b.rule.toml")).expect("rename");
-        assert_ne!(rules_fingerprint(&[dir.clone()]), fp2, "路径参与指纹");
+        assert_ne!(rules_fingerprint(std::slice::from_ref(&dir)), fp2, "路径参与指纹");
 
         // 删除 → 变
-        let before_delete = rules_fingerprint(&[dir.clone()]);
+        let before_delete = rules_fingerprint(std::slice::from_ref(&dir));
         std::fs::remove_file(dir.join("b.rule.toml")).expect("remove");
-        assert_ne!(rules_fingerprint(&[dir.clone()]), before_delete);
+        assert_ne!(rules_fingerprint(std::slice::from_ref(&dir)), before_delete);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -337,18 +337,18 @@ template = "SELECT 2"
 
         std::fs::create_dir_all(dir.join("column")).expect("mkdir");
         std::fs::write(dir.join("column").join("c.rule.toml"), RULE_A).expect("write nested");
-        let with_nested = rules_fingerprint(&[dir.clone()]);
+        let with_nested = rules_fingerprint(std::slice::from_ref(&dir));
 
         // 同样的内容放在根目录 → 路径不同 → 指纹不同
         std::fs::write(dir.join("c.rule.toml"), RULE_A).expect("write flat");
-        assert_ne!(rules_fingerprint(&[dir.clone()]), with_nested);
+        assert_ne!(rules_fingerprint(std::slice::from_ref(&dir)), with_nested);
 
         // 非 .toml 文件不参与
         std::fs::write(dir.join("README.md"), "not a rule").expect("write md");
-        let before = rules_fingerprint(&[dir.clone()]);
+        let before = rules_fingerprint(std::slice::from_ref(&dir));
         std::fs::write(dir.join("README.md"), "changed").expect("rewrite md");
         assert_eq!(
-            rules_fingerprint(&[dir.clone()]),
+            rules_fingerprint(std::slice::from_ref(&dir)),
             before,
             "非 toml 不参与指纹"
         );

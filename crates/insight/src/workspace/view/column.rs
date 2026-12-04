@@ -93,7 +93,7 @@ fn stat_row(row: &StatRow, theme: &Theme) -> Div {
                 .w(rems(4.5))
                 .text_xs()
                 .text_color(colors.muted_foreground)
-                .child(tr_dyn(&row.label).to_string()),
+                .child(tr_dyn(row.label).to_string()),
         )
         .child(
             div()

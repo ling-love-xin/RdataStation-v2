@@ -88,3 +88,6 @@ paths = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 # 【B4】analysis_tests 手搓事实档批（Int64Array / RecordBatch）；仅测试构建，不进产品二进制
 arrow = { workspace = true }
+
+[lints]
+workspace = true

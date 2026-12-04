@@ -101,7 +101,7 @@ pub struct ProbeConfigInput<'a> {
 /// - 最近连接记录
 /// - 连接类型转换（全局↔项目）
 #[derive(Clone)]
-/// 连接服务：**运行期**建连 / 探针 / 断开 / 隧道释放。
+///   连接服务：**运行期**建连 / 探针 / 断开 / 隧道释放。
 ///
 /// 与 [`crate::services::data_source_service::DataSourceService`]（**数据期**：数据源
 /// 元数据 CRUD / 显式保存 / 分组）职责分离：
@@ -605,8 +605,8 @@ impl ConnectionService {
         }
 
         // 保存到最近连接记录（skip_persistence 时跳过）
-        if !skip_persistence.unwrap_or(false) {
-            if let Err(e) = connection_store::save_recent_connection(RecentConnectionInput {
+        if !skip_persistence.unwrap_or(false)
+            && let Err(e) = connection_store::save_recent_connection(RecentConnectionInput {
                 name: &connection_name,
                 db_type: &db_type,
                 url: &safe_url,
@@ -622,7 +622,6 @@ impl ConnectionService {
             }) {
                 tracing::warn!("Failed to save connection history: {}", e);
             }
-        }
 
         Ok((conn_id, db))
     }
@@ -692,19 +691,18 @@ impl ConnectionService {
             Some(g) => Some(g),
             None => engine::migration::get_global_db_manager(),
         };
-        if let Some(gdb) = global {
-            if let Ok(Some(auth_config)) = gdb.get_auth_config(auth_id).await {
+        if let Some(gdb) = global
+            && let Ok(Some(auth_config)) = gdb.get_auth_config(auth_id).await {
                 let auth_data = auth_store::decrypt_auth_data(&auth_config.auth_data)?;
                 return Ok(Some((auth_config.auth_type, auth_data)));
             }
-        }
 
         // 全局未找到，尝试从项目数据库读取（不依赖 connection_type，
         // 确保 test_connection 等非 Project 类型也能查询到项目级认证配置）
         let should_check_project =
             connection_type == ConnectionType::Project || project_path.is_some();
-        if should_check_project {
-            if let Some(pp) = project_path {
+        if should_check_project
+            && let Some(pp) = project_path {
                 let db_path = std::path::Path::new(pp).join(".RSmeta").join("project.db");
                 if db_path.exists() {
                     let conn = rusqlite::Connection::open(&db_path)
@@ -715,7 +713,6 @@ impl ConnectionService {
                     }
                 }
             }
-        }
 
         Ok(None)
     }
@@ -779,11 +776,10 @@ impl ConnectionService {
         if let Some(perf) = obj.get("performance").and_then(|v| v.as_object()) {
             // 不从 `performance` 里读 `poolSize`：池大小由驱动自管，内核没有消费点。
             // 历史上这里读进 `config.pool_size` 后就再没人用过——「配了无效」的典型。
-            if let Some(v) = perf.get("queryTimeout").and_then(|v| v.as_u64()) {
-                if v > 0 {
+            if let Some(v) = perf.get("queryTimeout").and_then(|v| v.as_u64())
+                && v > 0 {
                     config.query_timeout = Some(v as u32);
                 }
-            }
             if let Some(v) = perf.get("heartbeat").and_then(|v| v.as_u64()) {
                 config.heartbeat_interval = Some(v as u32);
             }
@@ -793,28 +789,23 @@ impl ConnectionService {
         }
 
         if let Some(conn) = obj.get("connection").and_then(|v| v.as_object()) {
-            if config.connect_timeout.is_none() {
-                if let Some(v) = conn.get("connectTimeout").and_then(|v| v.as_u64()) {
+            if config.connect_timeout.is_none()
+                && let Some(v) = conn.get("connectTimeout").and_then(|v| v.as_u64()) {
                     config.connect_timeout = Some(v as u32);
                 }
-            }
-            if config.query_timeout.is_none() {
-                if let Some(v) = conn.get("queryTimeout").and_then(|v| v.as_u64()) {
-                    if v > 0 {
+            if config.query_timeout.is_none()
+                && let Some(v) = conn.get("queryTimeout").and_then(|v| v.as_u64())
+                    && v > 0 {
                         config.query_timeout = Some(v as u32);
                     }
-                }
-            }
-            if config.heartbeat_interval.is_none() {
-                if let Some(v) = conn.get("keepAlive").and_then(|v| v.as_u64()) {
+            if config.heartbeat_interval.is_none()
+                && let Some(v) = conn.get("keepAlive").and_then(|v| v.as_u64()) {
                     config.heartbeat_interval = Some(v as u32);
                 }
-            }
-            if config.max_reconnect.is_none() {
-                if let Some(v) = conn.get("maxReconnect").and_then(|v| v.as_u64()) {
+            if config.max_reconnect.is_none()
+                && let Some(v) = conn.get("maxReconnect").and_then(|v| v.as_u64()) {
                     config.max_reconnect = Some(v as u32);
                 }
-            }
         }
 
         if let Some(enc) = obj.get("encoding").and_then(|v| v.as_str()) {
@@ -1052,10 +1043,7 @@ impl ConnectionService {
         if !prefers_tls || !settings::connection_defaults().lan_disable_tls {
             return url;
         }
-        let direct = match network_method {
-            None | Some(ConnectionMethod::Direct) => true,
-            _ => false,
-        };
+        let direct = matches!(network_method, None | Some(ConnectionMethod::Direct));
         if !direct || !is_lan_url(&url) {
             return url;
         }

@@ -41,16 +41,14 @@ impl DmlKind {
 /// 去重后避免出现 `db.db.name`。
 pub fn qualified_name(catalog: Option<&str>, schema: Option<&str>, name: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
-    if let Some(c) = catalog {
-        if !c.is_empty() {
+    if let Some(c) = catalog
+        && !c.is_empty() {
             parts.push(c);
         }
-    }
-    if let Some(s) = schema {
-        if !s.is_empty() && Some(s) != catalog {
+    if let Some(s) = schema
+        && !s.is_empty() && Some(s) != catalog {
             parts.push(s);
         }
-    }
     parts.push(name);
     parts.join(".")
 }
@@ -329,11 +327,10 @@ pub fn alter_column_sql(
         }));
     }
     let mut parts: Vec<&str> = Vec::new();
-    if let Some(s) = schema {
-        if !s.is_empty() {
+    if let Some(s) = schema
+        && !s.is_empty() {
             parts.push(s);
         }
-    }
     parts.push(table);
     let qual = parts.join(".");
     // 引号策略复用 L3 方言 SPI（本函数本体仍属属性面板通道，Q4-A 不迁）；

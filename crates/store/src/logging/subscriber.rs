@@ -415,15 +415,14 @@ pub fn cleanup_log_files(log_dir: &Path, retention_days: u32, max_dir_bytes: u64
         let date_str = &file_name[4..14]; // "app.2026-05-10" → "2026-05-10"
         if let Ok(file_date) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
             let file_datetime = file_date.and_hms_opt(0, 0, 0).map(|d| d.and_utc());
-            if let Some(file_dt) = file_datetime {
-                if file_dt < cutoff {
+            if let Some(file_dt) = file_datetime
+                && file_dt < cutoff {
                     if let Err(e) = std::fs::remove_file(&path) {
                         tracing::warn!("Failed to remove old log file {}: {}", path.display(), e);
                     } else {
                         tracing::info!("Removed old log file: {}", path.display());
                     }
                 }
-            }
         }
     }
 
@@ -556,12 +555,11 @@ pub fn spawn_log_consumer(
                                     break;
                                 }
                             }
-                            if !batch.is_empty() {
-                                if let Err(e) = write_batch_to_store(&log_store, batch).await {
+                            if !batch.is_empty()
+                                && let Err(e) = write_batch_to_store(&log_store, batch).await {
                                     fail_count += 1;
                                     eprintln!("Final log batch write failed (#{}): {}", fail_count, e);
                                 }
-                            }
                             if fail_count > 0 {
                                 eprintln!("Log consumer exiting with {} total write failures", fail_count);
                             }

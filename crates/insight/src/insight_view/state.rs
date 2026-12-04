@@ -61,11 +61,10 @@ impl InsightView {
             .filter_map(|entry| entry.temp_table.as_deref())
             .collect();
         for entry in &self.insight_set {
-            if let Some(name) = entry.temp_table.as_deref() {
-                if !incoming.contains(name) {
+            if let Some(name) = entry.temp_table.as_deref()
+                && !incoming.contains(name) {
                     manager.unprotect(name);
                 }
-            }
         }
         for name in incoming {
             manager.protect(name);
@@ -319,7 +318,7 @@ impl InsightView {
                         cx.notify();
                         return false;
                     }
-                    view.memory = stats.clone();
+                    view.memory = stats;
                     cx.notify();
                     true
                 });
@@ -1108,14 +1107,10 @@ impl InsightView {
                     config: None,
                 }),
             },
-            PanelTab::MultiColumn => match self.data.sample_table(&target) {
-                Some(temp_table) => Some(InsightEvent::MultiColumnRequested {
+            PanelTab::MultiColumn => self.data.sample_table(&target).map(|temp_table| InsightEvent::MultiColumnRequested {
                     temp_table: temp_table.to_string(),
                     table_name: target.table_name(),
                 }),
-                // 源目标还没解析出样本表（还没看过列 / 表）→ 没有可分析的临时表
-                None => None,
-            },
             PanelTab::Schema => match &target {
                 InsightTarget::Schema {
                     conn_id,

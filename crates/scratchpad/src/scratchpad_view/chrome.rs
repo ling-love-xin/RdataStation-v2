@@ -129,7 +129,7 @@ impl ScratchpadView {
                 move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, app: &mut App| {
                     // 点击 ⌕：聚焦输入框（实时过滤已生效；与 Enter 同语义）。
                     if let Some(input) = &filter_input_for_btn {
-                        let _ = input
+                        input
                             .read(app)
                             .presentation()
                             .focus_handle()
@@ -761,12 +761,11 @@ impl ScratchpadView {
         let mut ref_rows = div().v_flex().w_full().gap_1();
         for r in &external_refs {
             // 本引用正在改名 → 行内输入（插在该引用行自己的位置，随 `ref_rows` 进分区）。
-            if let Some(ScratchpadEdit::RenameReference { alias }) = &edit {
-                if alias == &r.alias {
+            if let Some(ScratchpadEdit::RenameReference { alias }) = &edit
+                && alias == &r.alias {
                     ref_rows = ref_rows.child(self.render_scratchpad_edit_row(0, cx));
                     continue;
                 }
-            }
 
             let rename_ref = {
                 let entity = entity.clone();
@@ -1254,7 +1253,6 @@ impl ScratchpadView {
                         // 可见：眼睛图标（eye=显示 / eye-off=隐藏），点击切换。
                         let eye_btn = {
                             let entity = entity.clone();
-                            let key = key;
                             Button::new(format!("sp-eye-{}", key.as_str()))
                                 .ghost()
                                 .small()
@@ -1277,7 +1275,6 @@ impl ScratchpadView {
                                                 visible: true,
                                                 side: key.default_side_text().to_string(),
                                                 order: -1,
-                                                ..Default::default()
                                             }
                                         });
                                         cfg.visible = !cfg.visible;
@@ -1290,8 +1287,6 @@ impl ScratchpadView {
                         // 左右：Toggle 滑动开关（panel-left / panel-right），当前侧 checked。
                         let side_toggle = |target: &'static str, active: bool| {
                             let entity = entity.clone();
-                            let key = key;
-                            let target = target;
                             Toggle::new(format!("sp-st-{target}-{}", key.as_str()))
                                 .icon(
                                     Icon::empty()
@@ -1317,7 +1312,6 @@ impl ScratchpadView {
                                                 visible: true,
                                                 side: key.default_side_text().to_string(),
                                                 order: -1,
-                                                ..Default::default()
                                             }
                                         });
                                         cfg.side = target.to_string();
@@ -1331,7 +1325,6 @@ impl ScratchpadView {
                         // 拖拽把手：on_drag 开始（携带 ToolbarButtonKey），on_drag_move 按位移重排。
                         let grip = {
                             let entity = entity.clone();
-                            let key = key;
                             div()
                                 .id(format!("sp-grip-{}", key.as_str()))
                                 .h_flex()
@@ -1386,7 +1379,6 @@ impl ScratchpadView {
                                         visible: true,
                                         side: key.default_side_text().to_string(),
                                         order: -1,
-                                        ..Default::default()
                                     });
                             cfg.visible = !cfg.visible;
                             drop(v);
@@ -2174,11 +2166,10 @@ impl ScratchpadView {
 
         // 侧栏搜索结果树（2026-10-11 用户点名：结构与草稿箱树一致，目录用 folder 图标、
         // 文件类型图标、层级缩进，命中明细缩进对齐文件节点名）。
-        if let Some(search) = self.scratchpad.borrow().search_view.clone() {
-            if !search.hits.is_empty() {
+        if let Some(search) = self.scratchpad.borrow().search_view.clone()
+            && !search.hits.is_empty() {
                 search_block = search_block.child(self.render_search_results_tree(&search, cx));
             }
-        }
 
         search_block
     }
@@ -2287,7 +2278,7 @@ impl ScratchpadView {
                         .child(tr("加载中…")),
                 );
             } else {
-                drafts = drafts.child(self.render_scratchpad_empty_state(&entity, &filter, cx));
+                drafts = drafts.child(self.render_scratchpad_empty_state(&entity, filter, cx));
             }
         } else {
             let sizes: Rc<Vec<Size<Pixels>>> =

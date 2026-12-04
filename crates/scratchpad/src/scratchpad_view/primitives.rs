@@ -198,7 +198,7 @@ fn scratchpad_text_matches(hay: &str, needle: &str, regex: bool, case_sensitive:
         } else {
             format!("(?i){}", needle)
         };
-        regex::Regex::new(&pattern).map_or(false, |re| re.is_match(hay))
+        regex::Regex::new(&pattern).is_ok_and(|re| re.is_match(hay))
     } else if case_sensitive {
         hay.contains(needle)
     } else {
@@ -321,22 +321,20 @@ pub(super) fn scratchpad_content_hit_count_cached(
         fingerprinted = true;
     }
 
-    if let Ok(map) = cache.try_borrow() {
-        if let Some(hit) = map.get(&key) {
+    if let Ok(map) = cache.try_borrow()
+        && let Some(hit) = map.get(&key) {
             return *hit;
         }
-    }
     // 拿不到借用（理论上不该发生：render 不禁嵌套借用）或缓存未命中 → 老实算一次。
     let count = scratchpad_content_hit_count(path, needle, regex, case_sensitive);
     // 未取到文件元信息时指纹恒为初值，这种键不可靠，不进缓存。
-    if fingerprinted {
-        if let Ok(mut map) = cache.try_borrow_mut() {
+    if fingerprinted
+        && let Ok(mut map) = cache.try_borrow_mut() {
             if map.len() >= CONTENT_HIT_CACHE_MAX {
                 map.clear();
             }
             map.insert(key, count);
         }
-    }
     count
 }
 

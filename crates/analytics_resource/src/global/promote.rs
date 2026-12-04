@@ -291,8 +291,8 @@ impl GlobalInstanceStore {
             quote_ident(&snapshot.physical_table),
         ));
 
-        if let (Some(head), Some(previous)) = (head.as_ref(), previous.as_ref()) {
-            if previous.manifest_id == manifest.manifest_id {
+        if let (Some(head), Some(previous)) = (head.as_ref(), previous.as_ref())
+            && previous.manifest_id == manifest.manifest_id {
                 return Ok(PromoteOutcome {
                     resource_id: head.asset_id.clone(),
                     name: req.name.clone(),
@@ -302,7 +302,6 @@ impl GlobalInstanceStore {
                     overwritten: overwrite,
                 });
             }
-        }
 
         let outcome = match match head {
             Some(head) => self.append_global_table_version(
@@ -327,8 +326,8 @@ impl GlobalInstanceStore {
         } {
             Ok(outcome) => outcome,
             Err(error) => {
-                if snapshot_created {
-                    if let Err(cleanup) = self
+                if snapshot_created
+                    && let Err(cleanup) = self
                         .with_duckdb(|conn| {
                             conn.execute_batch(&format!(
                                 "DROP TABLE IF EXISTS {}.{}.{};",
@@ -347,15 +346,13 @@ impl GlobalInstanceStore {
                             "全局文件表登记失败后回滚新建快照失败（GC 会按无引用回收）"
                         );
                     }
-                }
                 return Err(error);
             }
         };
-        if let Some(keep) = req.keep_versions {
-            if let Err(error) = self.prune_version_tables(&req.name, keep).await {
+        if let Some(keep) = req.keep_versions
+            && let Err(error) = self.prune_version_tables(&req.name, keep).await {
                 tracing::warn!(error = %error, name = %req.name, "全局文件快照裁剪失败");
             }
-        }
         Ok(outcome)
     }
 
@@ -494,8 +491,8 @@ impl GlobalInstanceStore {
         ));
 
         // 内容与 head 相同：复用现有版本，不再追加空版本。
-        if let (Some(head), Some(previous)) = (head.as_ref(), previous.as_ref()) {
-            if previous.manifest_id == manifest.manifest_id {
+        if let (Some(head), Some(previous)) = (head.as_ref(), previous.as_ref())
+            && previous.manifest_id == manifest.manifest_id {
                 return Ok(PromoteOutcome {
                     resource_id: head.asset_id.clone(),
                     name: req.name.clone(),
@@ -505,7 +502,6 @@ impl GlobalInstanceStore {
                     overwritten: overwrite,
                 });
             }
-        }
 
         let outcome = match match head {
             Some(head) => self.append_global_table_version(
@@ -531,8 +527,8 @@ impl GlobalInstanceStore {
             Ok(outcome) => outcome,
             Err(error) => {
                 // 登记失败但物理快照是本次新建的：不留“表在、资产不在”的半成品。
-                if snapshot_created {
-                    if let Err(cleanup) = self
+                if snapshot_created
+                    && let Err(cleanup) = self
                         .with_duckdb(|conn| {
                             conn.execute_batch(&format!(
                                 "DROP TABLE IF EXISTS {}.{}.{};",
@@ -551,16 +547,14 @@ impl GlobalInstanceStore {
                             "全局表登记失败后回滚新建快照失败（GC 会按无引用回收）"
                         );
                     }
-                }
                 return Err(error);
             }
         };
 
-        if let Some(keep) = req.keep_versions {
-            if let Err(error) = self.prune_version_tables(&req.name, keep).await {
+        if let Some(keep) = req.keep_versions
+            && let Err(error) = self.prune_version_tables(&req.name, keep).await {
                 tracing::warn!(error = %error, name = %req.name, "全局快照裁剪失败");
             }
-        }
         Ok(outcome)
     }
 }

@@ -66,8 +66,8 @@ use crate::model::{ColumnKind, PanelTab};
 use crate::quality_scorer::Grade;
 
 impl InsightView {
-    /// 内容主体相关渲染已由下钻区（`drill.rs`）承担；旧 Tab 视角渲染保留在
-    /// 各自文件（入口函数标 `#[allow(dead_code)]`，能力保留待中间页复用）。
+    // 内容主体相关渲染已由下钻区（`drill.rs`）承担；旧 Tab 视角渲染保留在
+    // 各自文件（入口函数标 `#[allow(dead_code)]`，能力保留待中间页复用）。
 
     /// 空态引导文案（按 Tab 给）。右栏不再按 Tab 渲染空态（下钻区统一引导），
     /// 方法保留供 `tests.rs` 断言使用。

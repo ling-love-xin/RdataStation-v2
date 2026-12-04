@@ -268,11 +268,10 @@ impl ListDelegate for ArchiveListDelegate {
                 let click = classify_row_click(event);
                 let id = click_id.clone();
                 let _ = panel.update(cx, |panel, cx| panel.handle_row_click(&id, click, cx));
-                if click == RowClick::Open {
-                    if let Some(detail) = click_detail.as_ref() {
+                if click == RowClick::Open
+                    && let Some(detail) = click_detail.as_ref() {
                         host.request_open(detail, window, cx);
                     }
-                }
             }
         };
 

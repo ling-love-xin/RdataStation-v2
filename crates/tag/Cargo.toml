@@ -9,3 +9,6 @@ engine = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+
+[lints]
+workspace = true

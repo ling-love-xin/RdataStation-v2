@@ -87,13 +87,12 @@ impl ScratchpadView {
         };
 
         // 本行正在重命名 → 渲染内联输入。
-        if let Some(ScratchpadEdit::Rename { path }) = &ctx.edit {
-            if path == &key {
+        if let Some(ScratchpadEdit::Rename { path }) = &ctx.edit
+            && path == &key {
                 return self
                     .render_scratchpad_edit_row(*depth, cx)
                     .into_any_element();
             }
-        }
 
         let entity = cx.entity();
         let view_handle = self.scratchpad.clone();
@@ -551,14 +550,14 @@ impl ScratchpadView {
         let controls_high = if ctx.is_edit_row(display) {
             true
         } else {
-            let renaming = match (
+            
+            match (
                 ctx.real_index(display).and_then(|i| ctx.keys.get(i)),
                 &ctx.edit,
             ) {
                 (Some(key), Some(ScratchpadEdit::Rename { path })) => path == key,
                 _ => false,
-            };
-            renaming
+            }
         };
         let base = if controls_high {
             ui::CONTROL_HEIGHT_SM
@@ -774,7 +773,7 @@ impl ScratchpadView {
         let primary = theme.colors.primary;
         let info = theme.colors.info;
         let success = theme.colors.success;
-        let match_bg = workbench_shell::product_tokens::get(cx).search_match_background(&theme);
+        let match_bg = workbench_shell::product_tokens::get(cx).search_match_background(theme);
 
         let collapsed = self.scratchpad.borrow().search_expanded.clone();
         let entity = cx.entity();

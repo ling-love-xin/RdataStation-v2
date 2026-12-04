@@ -43,7 +43,7 @@ impl InsightView {
                 .target
                 .as_ref()
                 .and_then(|t| t.detail())
-                .unwrap_or_else(|| tr_dyn(&profile.source_label).to_string().into());
+                .unwrap_or_else(|| tr_dyn(profile.source_label).to_string());
             return Some(
                 overview_table(profile, source, theme, inline_icon, ring_px).into_any_element(),
             );

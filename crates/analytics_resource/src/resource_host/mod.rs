@@ -298,7 +298,7 @@ impl ResourcesHost for ResourceHost {
         detail_actions::request_show_origin_chain(self, detail, window, cx);
     }
     fn is_reference_stale(&self, resource_id: &str) -> bool {
-        return detail_actions::is_reference_stale(self, resource_id);
+        detail_actions::is_reference_stale(self, resource_id)
     }
     fn accept_reference_current(&self, detail: &ArchiveDetail, _window: &mut Window, cx: &mut App) {
         detail_actions::accept_reference_current(self, detail, _window, cx);

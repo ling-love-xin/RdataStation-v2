@@ -176,11 +176,10 @@ impl ConnectionStore {
     /// 如果保存成功返回 Ok(())，否则返回 IO 错误
     pub fn save(&self) -> std::io::Result<()> {
         // 确保父目录存在
-        if let Some(parent) = self.path.parent() {
-            if !parent.exists() {
+        if let Some(parent) = self.path.parent()
+            && !parent.exists() {
                 std::fs::create_dir_all(parent)?;
             }
-        }
 
         let json = Self::serialize_connections(&self.connections);
         let mut file = File::create(&self.path)?;

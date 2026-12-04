@@ -61,11 +61,10 @@ impl EditorView {
             self.panel_mut().set_schema(snapshot.schema.clone());
         }
         // 工具栏布局存的是编码串（与旧库同形）：解不出来就保留现状，不把"解不开"当成"用默认序"
-        if let Some(code) = snapshot.toolbar.as_deref() {
-            if let Some(layout) = editor_model::toolbar::ToolbarLayout::decode(code) {
+        if let Some(code) = snapshot.toolbar.as_deref()
+            && let Some(layout) = editor_model::toolbar::ToolbarLayout::decode(code) {
                 self.panel_mut().set_toolbar_layout(layout);
             }
-        }
         // 恢复是一串静默写入（`set_value` 不发事件），宿主看到的状态栏要在这里刷新一次
         cx.emit(EditorViewEvent::StatusChanged);
         cx.notify();

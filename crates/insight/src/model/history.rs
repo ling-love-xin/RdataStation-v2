@@ -174,13 +174,11 @@ impl VersionDiffView {
         let s = &baseline.stats;
         let n = &latest.stats;
 
-        let mut rows = Vec::new();
-
-        rows.push(DiffRowView::count(
+        let mut rows = vec![DiffRowView::count(
             "总行数",
             s.total_count as f64,
             n.total_count as f64,
-        ));
+        )];
         rows.push(DiffRowView::count(
             "非空值",
             s.total_count.saturating_sub(s.null_count) as f64,

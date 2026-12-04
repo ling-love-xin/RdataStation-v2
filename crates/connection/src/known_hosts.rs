@@ -349,18 +349,15 @@ fn key_openssh_with_type(key: &str) -> String {
     }
     let b64 = key.split_whitespace().next().unwrap_or(key);
     use base64::Engine;
-    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-        if bytes.len() >= 4 {
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+        && bytes.len() >= 4 {
             let len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-            if len > 0 && 4 + len <= bytes.len() {
-                if let Ok(ty) = std::str::from_utf8(&bytes[4..4 + len]) {
-                    if ty.starts_with("ssh-") || ty.starts_with("ecdsa-") || ty.starts_with("sk-") {
+            if len > 0 && 4 + len <= bytes.len()
+                && let Ok(ty) = std::str::from_utf8(&bytes[4..4 + len])
+                    && (ty.starts_with("ssh-") || ty.starts_with("ecdsa-") || ty.starts_with("sk-")) {
                         return format!("{} {}", ty, b64);
                     }
-                }
-            }
         }
-    }
     key.to_string()
 }
 

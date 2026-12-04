@@ -172,7 +172,7 @@ pub fn verify_package(manifest: &PluginManifest, plugin_dir: &Path) -> Result<()
     let listed_externals: Vec<PathBuf> = raw
         .external_files
         .keys()
-        .map(|key| PathBuf::from(key))
+        .map(PathBuf::from)
         .collect();
     for (declared, expected) in &raw.external_files {
         let path = PathBuf::from(declared);
@@ -206,8 +206,8 @@ pub fn verify_package(manifest: &PluginManifest, plugin_dir: &Path) -> Result<()
 
     // 声明了 `external_files` 就必须覆盖完整：少列一个，那句"完整性"就是假的。
     // 没声明（旧包 / 开发目录）不做这个要求——只有清单声明了外部依赖的老包不该因此装不上。
-    if !raw.external_files.is_empty() {
-        if let Some(backend) = &manifest.backend {
+    if !raw.external_files.is_empty()
+        && let Some(backend) = &manifest.backend {
             for declared in &backend.driver_jars {
                 let path = PathBuf::from(declared);
                 if path.is_file() {
@@ -228,7 +228,6 @@ pub fn verify_package(manifest: &PluginManifest, plugin_dir: &Path) -> Result<()
                 }
             }
         }
-    }
 
     if problems.is_empty() {
         return Ok(());
@@ -249,13 +248,12 @@ pub(crate) fn required_entries(
 ) -> Result<Vec<String>, CoreError> {
     let mut required = vec!["plugin.toml".to_string()];
 
-    if let Some(backend) = &manifest.backend {
-        if matches!(backend.kind, BackendKind::Sidecar | BackendKind::Script) {
+    if let Some(backend) = &manifest.backend
+        && matches!(backend.kind, BackendKind::Sidecar | BackendKind::Script) {
             let declared = backend.executable.as_deref().unwrap_or_default();
             let resolved = layout::resolve_executable(plugin_dir, "backend.executable", declared)?;
             required.push(relative_key(plugin_dir, &resolved)?);
         }
-    }
 
     if let Some(wasm) = &manifest.capabilities.wasm {
         let resolved = layout::resolve_asset(plugin_dir, "capabilities.wasm.entry", &wasm.entry)?;

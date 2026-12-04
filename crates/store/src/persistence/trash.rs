@@ -183,7 +183,7 @@ impl ProjectTrash {
                 out.push(TrashEntry { manifest });
             }
         }
-        out.sort_by(|a, b| b.manifest.deleted_at.cmp(&a.manifest.deleted_at));
+        out.sort_by_key(|a| std::cmp::Reverse(a.manifest.deleted_at));
         Ok(out)
     }
 

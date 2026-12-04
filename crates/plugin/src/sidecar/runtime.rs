@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(code, -32001);
 
         // 模拟 dispatch 的回帧动作（与 dispatch_event 同一条代码路径）
-        let _ = conn.reply_error(7, code, message).await.unwrap();
+        conn.reply_error(7, code, message).await.unwrap();
 
         // 对端读回响应帧
         let frame = read_frame(&mut pr).await.expect("应有响应帧");

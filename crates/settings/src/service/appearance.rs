@@ -65,7 +65,7 @@ pub(crate) fn apply_slot(
             if !(code == "zh" || code == "en") {
                 return false;
             }
-            SettingsService::set_locale(&code, window, cx);
+            SettingsService::set_locale(code, window, cx);
         }
         Slot::AppearanceTabBarMaxWidth => {
             let Some(w) = value.as_number() else {

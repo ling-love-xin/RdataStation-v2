@@ -46,7 +46,7 @@ mod tests {
         assert!(set.insert(DocumentId::new("b")));
         assert!(!set.insert(DocumentId::new("b")));
         assert!(set.insert(DocumentId::new("a")));
-        let mut v = vec![DocumentId::new("b"), DocumentId::new("a")];
+        let mut v = [DocumentId::new("b"), DocumentId::new("a")];
         v.sort();
         assert_eq!(v[0].as_str(), "a");
     }

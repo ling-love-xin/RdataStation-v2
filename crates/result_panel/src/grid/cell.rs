@@ -193,7 +193,7 @@ pub(crate) fn cell_display_text<'a>(
 /// 非 hex 字符的串（驱动 / 上游异常）退回 `None`，按原文本显示，不猜。
 pub(crate) fn blob_summary(text: &str) -> Option<String> {
     let hex = text.strip_prefix("0x").unwrap_or(text);
-    if hex.len() >= 2 && hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex.len() >= 2 && hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         Some(format!("BLOB · {} B", hex.len() / 2))
     } else {
         None
@@ -754,9 +754,7 @@ pub(crate) fn image_format_of(name: &str) -> Option<ImageFormat> {
 pub(crate) fn hex_to_bytes(hex: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(hex.len() / 2);
     let mut iter = hex.bytes();
-    loop {
-        let Some(hi) = iter.next() else { break };
-        let Some(lo) = iter.next() else { break };
+    while let (Some(hi), Some(lo)) = (iter.next(), iter.next()) {
         if let (Some(hi), Some(lo)) = ((hi as char).to_digit(16), (lo as char).to_digit(16)) {
             bytes.push((hi * 16 + lo) as u8);
         }

@@ -69,10 +69,10 @@ fn the_mode_picker_is_drawn_in_the_toolbar_prefix_and_the_status_bar_stays_clean
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel("query.sql"), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let model = view.read(cx).status(cx);
@@ -112,7 +112,7 @@ fn the_mode_picker_is_drawn_in_the_toolbar_prefix_and_the_status_bar_stays_clean
 #[gpui_kit::test]
 fn switching_to_analysis_wraps_the_whole_text_in_one_cell(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(
             panel("query.sql"),
             &SQL_PROFILE,
@@ -121,7 +121,7 @@ fn switching_to_analysis_wraps_the_whole_text_in_one_cell(cx: &mut TestAppContex
             cx,
         )
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert_eq!(view.read(cx).mode(), Mode::Sql, "SQL 文档开局是 SQL 模式");
         assert_eq!(view.read(cx).spec().shape, Shape::Single);
@@ -155,7 +155,7 @@ fn switching_to_analysis_wraps_the_whole_text_in_one_cell(cx: &mut TestAppContex
         );
         assert!(!left.contains("分析"), "状态栏不得出现模式文案：{left}");
     });
-    draw(&mut cx);
+    draw(cx);
     assert!(
         cx.debug_bounds("editor-cell-1").is_some(),
         "分析模式必须把全文包成一个单元（外壳没画 = 只换了文案的假切换）"
@@ -167,7 +167,7 @@ fn switching_to_analysis_wraps_the_whole_text_in_one_cell(cx: &mut TestAppContex
         assert_eq!(view.read(cx).spec().shape, Shape::Single);
         assert_eq!(view.read(cx).language(), SQL, "换模式不得顺手换语言");
     });
-    draw(&mut cx);
+    draw(cx);
     assert!(
         cx.debug_bounds("editor-cell-1").is_none(),
         "切回 SQL 必须拆掉单元外壳"
@@ -185,10 +185,10 @@ fn switching_to_analysis_wraps_the_whole_text_in_one_cell(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn mode_and_language_move_independently(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel("query.sql"), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // `.sql` 切成 python 语言：模式仍是 SQL（模式不由语言反推，共识 §5）
     cx.update(|_window, cx| {
@@ -209,16 +209,16 @@ fn mode_and_language_move_independently(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn switching_mode_emits_mode_changed_once(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel("query.sql"), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
     let (events, _recorder, _sub) = cx.update(|window, cx| collect(&view, window, cx));
 
     cx.update(|_window, cx| {
         assert!(view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)));
     });
-    draw(&mut cx);
+    draw(cx);
     let changed = events
         .borrow()
         .iter()
@@ -238,6 +238,6 @@ fn switching_mode_emits_mode_changed_once(cx: &mut TestAppContext) {
     cx.update(|_window, cx| {
         assert!(!view.update(cx, |view, cx| view.set_mode(Mode::Analysis, cx)));
     });
-    draw(&mut cx);
+    draw(cx);
     assert_eq!(events.borrow().len(), before, "同模式不得再发任何事件");
 }

@@ -366,11 +366,10 @@ impl DatabaseError {
     ///
     /// 传 `None` 或**四个字段全空**的位置都不写进去：空位置只会让界面多出一句废话。
     pub fn with_location(mut self, location: Option<ErrorLocation>) -> Self {
-        if let DatabaseError::Query { location: slot, .. } = &mut self {
-            if let Some(loc) = location.filter(|l| !l.is_empty()) {
+        if let DatabaseError::Query { location: slot, .. } = &mut self
+            && let Some(loc) = location.filter(|l| !l.is_empty()) {
                 *slot = Some(loc);
             }
-        }
         self
     }
 }

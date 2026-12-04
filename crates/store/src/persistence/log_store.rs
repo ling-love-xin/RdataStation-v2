@@ -288,7 +288,9 @@ impl LogStore {
     pub async fn get_stats(&self) -> Result<LogStats, CoreError> {
         let conn = self.pool.acquire().await?;
 
-        let result = (|| -> Result<LogStats, CoreError> {
+        
+
+        (|| -> Result<LogStats, CoreError> {
             let total: i64 = conn
                 .inner()?
                 .query_row("SELECT COUNT(*) FROM app_logs", [], |row| row.get(0))
@@ -376,9 +378,7 @@ impl LogStore {
                 first_timestamp,
                 last_timestamp,
             })
-        })();
-
-        result
+        })()
     }
 
     /// 清理旧日志记录
@@ -411,7 +411,9 @@ impl LogStore {
     async fn cleanup_old_records(&self) -> Result<(), CoreError> {
         let conn = self.pool.acquire().await?;
 
-        let result = (|| -> Result<(), CoreError> {
+        
+
+        (|| -> Result<(), CoreError> {
             // 策略1: 时间维度 —— 删除过期日志
             let cutoff = (chrono::Utc::now() - chrono::Duration::days(self.retention_days as i64))
                 .format(TIMESTAMP_FMT)
@@ -456,9 +458,7 @@ impl LogStore {
             }
 
             Ok(())
-        })();
-
-        result
+        })()
     }
 }
 

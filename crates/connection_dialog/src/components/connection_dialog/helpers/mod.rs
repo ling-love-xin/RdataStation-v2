@@ -454,15 +454,14 @@ pub(crate) fn normalize_tab_index(active: usize, is_file_db: bool) -> usize {
 pub(crate) fn driver_short_name(name: &str) -> String {
     let trimmed = name.trim();
     for (open, close) in [('(', ')'), ('（', '）')] {
-        if let Some(start) = trimmed.find(open) {
-            if let Some(rel_end) = trimmed[start + open.len_utf8()..].find(close) {
+        if let Some(start) = trimmed.find(open)
+            && let Some(rel_end) = trimmed[start + open.len_utf8()..].find(close) {
                 let inner =
                     trimmed[start + open.len_utf8()..start + open.len_utf8() + rel_end].trim();
                 if !inner.is_empty() {
                     return inner.to_string();
                 }
             }
-        }
     }
     trimmed.to_string()
 }

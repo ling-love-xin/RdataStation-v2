@@ -49,3 +49,6 @@ arrow.workspace = true
 [[example]]
 name = "result-panel-preview"
 path = "examples/preview.rs"
+
+[lints]
+workspace = true

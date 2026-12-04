@@ -205,10 +205,12 @@ fn doc_meta_round_trips_and_empty_stays_minimal() {
     let value = codec::doc_meta_to_value(&empty).expect("serialize");
     assert_eq!(value, serde_json::json!({ "schema_version": 2 }));
 
-    let mut meta = DocMeta::default();
-    meta.language = Some("sql".to_string());
-    meta.mode = Some("analysis".to_string());
-    meta.tab_size = Some(4);
+    let mut meta = DocMeta {
+        language: Some("sql".to_string()),
+        mode: Some("analysis".to_string()),
+        tab_size: Some(4),
+        ..Default::default()
+    };
     meta.bookmarks.push(Bookmark {
         line: 3,
         label: "here".to_string(),
@@ -227,8 +229,10 @@ fn doc_meta_round_trips_and_empty_stays_minimal() {
 
 #[test]
 fn mode_alone_makes_meta_worth_saving() {
-    let mut meta = DocMeta::default();
-    meta.mode = Some("sql".to_string());
+    let meta = DocMeta {
+        mode: Some("sql".to_string()),
+        ..Default::default()
+    };
     assert!(!meta.is_empty(), "只切模式也必须建 sidecar，否则重开记不住");
 
     let value = codec::doc_meta_to_value(&meta).expect("serialize");
@@ -262,8 +266,10 @@ fn local_state_round_trips_and_empty_stays_minimal() {
     let value = codec::local_state_to_value(&empty).expect("serialize");
     assert_eq!(value, serde_json::json!({}));
 
-    let mut state = LocalDocState::default();
-    state.execution_mode = Some("all".to_string());
+    let mut state = LocalDocState {
+        execution_mode: Some("all".to_string()),
+        ..Default::default()
+    };
     state.view.folds.push(crate::meta::types::FoldSpan {
         start_line: 0,
         end_line: 3,

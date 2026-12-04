@@ -341,7 +341,7 @@ pub(crate) fn work_calendar_problem(
             "的「工作周（周一~周日，1 上班）」需是 7 位 0/1（当前「{work_week}」）：如 1111100 = 周一~周五上班"
         ));
     }
-    if !bytes.iter().any(|b| *b == b'1') {
+    if !bytes.contains(&b'1') {
         return Some(
             "的「工作周（周一~周日，1 上班）」全为 0：至少要让一天上班，否则整列无值可放"
                 .to_string(),

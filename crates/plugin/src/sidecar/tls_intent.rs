@@ -118,9 +118,11 @@ mod tests {
     use connection::config::SslConfig;
 
     fn req(mode: SslMode, ca: Option<&str>) -> TlsRequest {
-        let mut ssl = SslConfig::default();
-        ssl.verify_server_cert = mode.requires_verification();
-        ssl.ca_cert_path = ca.map(str::to_string);
+        let ssl = SslConfig {
+            verify_server_cert: mode.requires_verification(),
+            ca_cert_path: ca.map(str::to_string),
+            ..Default::default()
+        };
         TlsRequest::new(mode, ssl)
     }
 

@@ -709,8 +709,7 @@ impl ResultEntry {
                 bits: added,
             },
         ) = (&self.nulls, &added)
-        {
-            if left_cols == added_cols {
+            && left_cols == added_cols {
                 let mut bits = Vec::with_capacity(left.len() + added.len());
                 bits.extend_from_slice(left);
                 bits.extend_from_slice(added);
@@ -720,7 +719,6 @@ impl ResultEntry {
                 };
                 return;
             }
-        }
         // 旧位图 Unknown（历史文本回执）或列形状对不上：以当前整份为准重扫一次
         // （落表档要整表读回，只在这次追加的形状对不上时发生——正常路径走上面的位拼接）
         self.nulls = match self.source.materialize() {

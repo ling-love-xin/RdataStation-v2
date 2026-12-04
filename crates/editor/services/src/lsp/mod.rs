@@ -137,11 +137,10 @@ impl LspHub {
     pub fn doc_opened(&mut self, lang: LangId, uri: &str, policy: LspPolicy, trigger: Trigger) -> StartDecision {
         if let Some(previous) = self.uris.insert(uri.to_string(), lang) {
             // 同一 uri 换了语言：旧服务不再认领它（不重复记文档）
-            if previous != lang {
-                if let Some(server) = self.servers.get_mut(&previous) {
+            if previous != lang
+                && let Some(server) = self.servers.get_mut(&previous) {
                     server.docs.remove(uri);
                 }
-            }
         }
         self.servers
             .entry(lang)

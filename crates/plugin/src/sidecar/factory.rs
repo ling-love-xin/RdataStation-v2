@@ -716,9 +716,11 @@ display_name = "Min Driver"
         let mut config = DriverConnectionConfig::new("mssql");
         config.host = Some("db.example.com".into());
         config.password = Some("p@ss".into());
-        let mut ssl = connection::config::SslConfig::default();
-        ssl.verify_server_cert = true;
-        ssl.ca_cert_path = Some("D:/ca.pem".into());
+        let ssl = connection::config::SslConfig {
+            verify_server_cert: true,
+            ca_cert_path: Some("D:/ca.pem".into()),
+            ..Default::default()
+        };
         config.tls = Some(connection::config::TlsRequest::new(
             connection::url_params::SslMode::VerifyCa,
             ssl,

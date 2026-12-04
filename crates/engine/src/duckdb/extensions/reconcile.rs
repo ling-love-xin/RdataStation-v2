@@ -176,7 +176,7 @@ fn discard(entry: &ExtensionEntry, path: &str) -> Result<ReconcileOutcome, Strin
 
     // 留痕失败不该把「文件已经删了」说成没删——先删文件、再记，记不上就报出来
     with_global_conn!(|conn| record_operation(conn, &op).map(|_| ()))
-        .map_err(|error| format!("文件已删除，但留痕写入失败：{}", error.to_string()))?;
+        .map_err(|error| format!("文件已删除，但留痕写入失败：{}", error))?;
 
     Ok(ReconcileOutcome {
         name: entry.name.clone(),

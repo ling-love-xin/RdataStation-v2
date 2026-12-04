@@ -149,7 +149,7 @@ fn hash_comment_and_backticks_are_dialect_gated() {
     assert!(
         sqlite
             .iter()
-            .any(|span| span.class == TokenClass::Variable && text_of(&"SELECT `a` FROM t", span) == "`a`"),
+            .any(|span| span.class == TokenClass::Variable && text_of("SELECT `a` FROM t", span) == "`a`"),
         "SQLite/DuckDB 认反引号标识符"
     );
     assert!(

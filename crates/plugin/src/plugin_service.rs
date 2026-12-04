@@ -261,11 +261,10 @@ impl PluginService {
 
         // 先停用插件，再写库：停不下来时不要把 is_enabled 改成 0。
         // 只有登记行、没有运行实例时 deactivate 会返回 not_found，故先问 is_loaded。
-        if let Some(manager) = get_plugin_manager() {
-            if manager.is_loaded(plugin_code) {
+        if let Some(manager) = get_plugin_manager()
+            && manager.is_loaded(plugin_code) {
                 manager.deactivate_plugin(plugin_code).await?;
             }
-        }
 
         self.global_db
             .update_plugin_enabled_by_code(plugin_code, false)
@@ -303,11 +302,10 @@ impl PluginService {
 
         // 先卸运行时，再删登记：卸载失败时不要把登记行删掉，留下“进程还在、
         // 管理页却看不见”的孤儿插件。unload 内部已经会 deactivate。
-        if let Some(manager) = get_plugin_manager() {
-            if manager.is_loaded(plugin_code) {
+        if let Some(manager) = get_plugin_manager()
+            && manager.is_loaded(plugin_code) {
                 manager.unload_plugin(plugin_code).await?;
             }
-        }
 
         self.global_db.delete_plugin_by_code(plugin_code).await?;
         emit_plugin_uninstalled(plugin_code);
@@ -495,8 +493,8 @@ impl PluginService {
         };
 
         for used_plugin in project_plugins {
-            if used_plugin.enabled {
-                if let Some(plugin) = self
+            if used_plugin.enabled
+                && let Some(plugin) = self
                     .get_plugin_by_code_version(
                         &used_plugin.plugin_code,
                         &used_plugin.plugin_version,
@@ -508,13 +506,11 @@ impl PluginService {
                     // 尝试加载并激活插件（install_path 来自 DB；load_plugin_from_dir
                     // 内部会过 validate_plugin_id）
                     let install_path = std::path::PathBuf::from(&plugin.install_path);
-                    if install_path.exists() {
-                        if let Ok(loaded) = manager.load_plugin_from_dir(&install_path).await {
+                    if install_path.exists()
+                        && let Ok(loaded) = manager.load_plugin_from_dir(&install_path).await {
                             let _ = manager.activate_plugin(&loaded.id).await;
                         }
-                    }
                 }
-            }
         }
 
         tracing::info!("Loaded {} project plugins on open", result.len());

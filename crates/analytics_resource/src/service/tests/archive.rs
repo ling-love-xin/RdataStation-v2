@@ -456,8 +456,10 @@ async fn t132_file_meta_roundtrip_and_single_active_lease() {
         .join("scratchpad")
         .join("meta")
         .join("meta.sql.meta.json");
-    let mut meta = file_meta::FileMeta::default();
-    meta.last_connection = Some("conn_meta".to_string());
+    let mut meta = file_meta::FileMeta {
+        last_connection: Some("conn_meta".to_string()),
+        ..Default::default()
+    };
     meta.bookmarks.push(file_meta::Bookmark {
         line: 1,
         label: "起点".to_string(),

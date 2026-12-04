@@ -42,7 +42,7 @@ impl PluginManagerPanel {
                 let select_id = plugin.id.clone();
                 let select = select_button("card", &plugin.id, move |_, app| {
                     let id = select_id.clone();
-                    let _ = select_manager.update(app, |this, cx| this.select(id, cx));
+                    select_manager.update(app, |this, cx| this.select(id, cx));
                 });
 
                 let mut card = div()

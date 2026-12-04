@@ -113,7 +113,7 @@ fn run_preview() {
 
             let _ = cx.open_window(WindowOptions::default(), |window, cx| {
                 window.set_rem_size(px(16.));
-                let panel = cx.new(|cx| InsightWorkspacePanel::new(cx));
+                let panel = cx.new(InsightWorkspacePanel::new);
                 // 首帧就落在最有代表性的形态上：表画像（右栏五卡 + 中央 EDA 都在）
                 Scenario::TableProfile.apply(&panel, cx);
                 let harness = cx.new(|_cx| PreviewHarness {
@@ -178,7 +178,7 @@ impl Render for PreviewHarness {
                         let panel = entity.read(app).panel.clone();
                         Scenario::reset(&panel, app);
                         item.apply(&panel, app);
-                        let _ = entity.update(app, |harness, cx| {
+                        entity.update(app, |harness, cx| {
                             harness.scenario = item;
                             cx.notify();
                         });
@@ -206,7 +206,7 @@ impl Render for PreviewHarness {
                     .on_click({
                         let entity = entity.clone();
                         move |_, _, app| {
-                            let _ = entity.update(app, |harness, cx| {
+                            entity.update(app, |harness, cx| {
                                 let ix = harness.clamped_width_ix() as i32 - 1;
                                 harness.width_ix = ix.max(0) as usize;
                                 harness.width_ix = harness.clamped_width_ix();
@@ -232,7 +232,7 @@ impl Render for PreviewHarness {
                     .on_click({
                         let entity = entity.clone();
                         move |_, _, app| {
-                            let _ = entity.update(app, |harness, cx| {
+                            entity.update(app, |harness, cx| {
                                 let ix = harness.clamped_width_ix() + 1;
                                 harness.width_ix = ix.min(WIDTH_PRESETS.len() - 1);
                                 cx.notify();

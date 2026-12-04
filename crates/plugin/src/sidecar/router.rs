@@ -465,15 +465,15 @@ pub fn encode_response_with_arrow(
     arrow_stream: &[u8],
     chunk: usize,
 ) -> Result<Vec<Frame>, ProtocolError> {
-    let chunk = chunk.max(1).min(MAX_FRAME_LEN - FRAME_HEADER_LEN);
+    let chunk = chunk.clamp(1, MAX_FRAME_LEN - FRAME_HEADER_LEN);
 
-    let mut resp: Map<String, Value> = response.as_object().cloned().unwrap_or_else(|| Map::new());
+    let mut resp: Map<String, Value> = response.as_object().cloned().unwrap_or_else(Map::new);
 
     let mut result: Map<String, Value> = resp
         .get("result")
         .and_then(Value::as_object)
         .cloned()
-        .unwrap_or_else(|| Map::new());
+        .unwrap_or_else(Map::new);
 
     let pieces: Vec<&[u8]> = arrow_stream.chunks(chunk).collect();
     result.insert(

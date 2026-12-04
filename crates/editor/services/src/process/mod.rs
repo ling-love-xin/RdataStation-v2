@@ -96,14 +96,13 @@ pub async fn run(
     let started = Instant::now();
 
     // 写完就 drop（关管道）：不关的话子进程永远等不到 EOF，表现为"假死到超时"
-    if let Some(mut stdin) = child.stdin.take() {
-        if !code.is_empty() {
+    if let Some(mut stdin) = child.stdin.take()
+        && !code.is_empty() {
             stdin
                 .write_all(code.as_bytes())
                 .await
                 .map_err(|error| ContractError::new(format!("写入代码失败：{error}")))?;
         }
-    }
 
     let mut stdout = child
         .stdout
@@ -296,14 +295,13 @@ pub async fn run_streaming(
         .map_err(|error| ContractError::new(format!("启动失败：{} —— {error}", spec.label())))?;
     let started = Instant::now();
 
-    if let Some(mut stdin) = child.stdin.take() {
-        if !code.is_empty() {
+    if let Some(mut stdin) = child.stdin.take()
+        && !code.is_empty() {
             stdin
                 .write_all(code.as_bytes())
                 .await
                 .map_err(|error| ContractError::new(format!("写入代码失败：{error}")))?;
         }
-    }
 
     let mut stdout = child
         .stdout
@@ -422,14 +420,13 @@ impl Pump {
             let (part, bad) = decode(&self.pending[..cut]);
             self.text.push_str(&part);
             self.non_utf8 |= bad;
-            if let Some(sink) = &self.sink {
-                if !part.is_empty() {
+            if let Some(sink) = &self.sink
+                && !part.is_empty() {
                     sink(editor_model::result::StreamChunk::new(
                         self.stream,
                         part.clone(),
                     ));
                 }
-            }
             self.pending.drain(..cut);
         }
     }
@@ -441,14 +438,13 @@ impl Pump {
         let (part, bad) = decode(&self.pending);
         self.text.push_str(&part);
         self.non_utf8 |= bad;
-        if let Some(sink) = &self.sink {
-            if !part.is_empty() {
+        if let Some(sink) = &self.sink
+            && !part.is_empty() {
                 sink(editor_model::result::StreamChunk::new(
                     self.stream,
                     part.clone(),
                 ));
             }
-        }
         self.pending.clear();
     }
 }

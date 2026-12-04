@@ -347,13 +347,13 @@ fn handle_job(rt: &tokio::runtime::Runtime, job: Job) {
             } else {
                 Some(job.project_root.clone())
             };
-            maybe_run_table_gc(&rt, root);
+            maybe_run_table_gc(rt, root);
             }
             Job::Archive(job) => {
                 let outcome = rt.block_on(run_archive(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 动作之后立刻补一次取数（见模块头注释）。
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::GlobalCheckout(job) => {
                 let outcome = rt.block_on(global::run_global_checkout(&job));
@@ -362,18 +362,18 @@ fn handle_job(rt: &tokio::runtime::Runtime, job: Job) {
             Job::Checkout(job) => {
                 let outcome = rt.block_on(run_checkout(&job));
                 *lock(&jobs().op_result) = Some(outcome);
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::Undo(job) => {
                 let outcome = rt.block_on(run_undo(&job));
                 *lock(&jobs().op_result) = Some(outcome);
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::Trash(job) => {
                 let outcome = rt.block_on(run_trash(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 本体走了、登记行软删了：列表与计数都要重取（回收站对话框是下一批）。
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::Versions(job) => {
                 let result = rt.block_on(load_versions(&job));
@@ -388,7 +388,7 @@ fn handle_job(rt: &tokio::runtime::Runtime, job: Job) {
                     job.resource_id.clone(),
                 ));
                 *lock(&jobs().versions) = Some(result);
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::VersionDiff(job) => {
                 // 只读查看：不改任何数据，只回填 diff 对话框。
@@ -405,7 +405,7 @@ fn handle_job(rt: &tokio::runtime::Runtime, job: Job) {
                 // 修完立刻重扫：对话框的行集合自己就更新了（可能变空）。
                 let result = rt.block_on(reload_index_scan_after(job.project_root.clone()));
                 *lock(&jobs().index_scan) = Some(result);
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::TrashList(job) => {
                 let result = rt.block_on(load_trash(&job));
@@ -418,7 +418,7 @@ fn handle_job(rt: &tokio::runtime::Runtime, job: Job) {
                 // 既重取列表，也重取主列表（还原会把行带回列表）。
                 let result = rt.block_on(reload_trash_after(job.project_root.clone()));
                 *lock(&jobs().trash_rows) = Some(result);
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::TagList(job) => {
                 let result = rt.block_on(load_tag_rows(&job));
@@ -434,67 +434,67 @@ fn handle_job(rt: &tokio::runtime::Runtime, job: Job) {
                     job.targets.clone(),
                 ));
                 *lock(&jobs().tag_rows) = Some(result);
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::GroupAction(job) => {
                 let outcome = rt.block_on(run_group_action(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 分组改的是分区与行的归属：重取主列表就够了（字典也在快照里）。
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::Rename(job) => {
                 let outcome = rt.block_on(run_rename(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 改的是行上的显示名（排序也看它）：重取主列表。
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::SetAlias(job) => {
                 let outcome = rt.block_on(run_set_alias(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 别名进详情头部：重取主列表（详情就在快照里）。
-                refresh_after_op(&rt, job.project_root, job.read_only);
+                refresh_after_op(rt, job.project_root, job.read_only);
             }
             Job::Promote(job) => {
                 let outcome = rt.block_on(run_promote(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 升级只动全局库，项目列表不变，但重取无妨（同一 worker，成本可控）。
-                refresh_after_op(&rt, job.project_root, false);
+                refresh_after_op(rt, job.project_root, false);
             }
         Job::ForkGlobalTableAsset(job) => {
             let outcome = rt.block_on(run_fork_global_table_asset(&job));
             *lock(&jobs().op_result) = Some(outcome);
             // 新资产进全局分区：重取一次快照。
-            refresh_after_op(&rt, job.project_root, false);
+            refresh_after_op(rt, job.project_root, false);
         }
             Job::Distribute(job) => {
                 let outcome = rt.block_on(run_distribute(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 分发把全局表落进项目库：项目列表会出现新行，必须重取。
-                refresh_after_op(&rt, job.project_root, false);
+                refresh_after_op(rt, job.project_root, false);
             }
             Job::Reference(job) => {
                 let outcome = rt.block_on(run_reference(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 引用只写项目登记与全局 pin：项目列表要多一条引用行。
-                refresh_after_op(&rt, job.project_root, false);
+                refresh_after_op(rt, job.project_root, false);
             }
             Job::Solidify(job) => {
                 let outcome = rt.block_on(run_solidify(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 固化会在项目里新建一条本地资产。
-                refresh_after_op(&rt, job.project_root, false);
+                refresh_after_op(rt, job.project_root, false);
             }
             Job::DeleteGlobal(job) => {
                 let outcome = rt.block_on(run_delete_global(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 全局行从项目面板的「全局」分区消失：重取一次快照。
-                refresh_after_op(&rt, job.project_root, false);
+                refresh_after_op(rt, job.project_root, false);
             }
             Job::RestoreGlobalVersion(job) => {
                 let outcome = rt.block_on(run_restore_global_version(&job));
                 *lock(&jobs().op_result) = Some(outcome);
                 // 恢复生成新的全局版本：全局分区要重取一次。
-                refresh_after_op(&rt, job.project_root, false);
+                refresh_after_op(rt, job.project_root, false);
             }
     }
 }
@@ -534,20 +534,6 @@ fn maybe_run_table_gc(rt: &tokio::runtime::Runtime, project_root: Option<PathBuf
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::collision_name;
-
-    #[test]
-    fn collision_name_keeps_extension_at_the_end() {
-        assert_eq!(
-            collision_name("月报（工作副本）", Some("sql"), 2),
-            "月报（工作副本）-2.sql"
-        );
-        assert_eq!(collision_name("无扩展名", None, 3), "无扩展名-3");
-    }
-}
-
 pub use archive::{
     enqueue_archive, enqueue_checkout, enqueue_trash, enqueue_trash_action, enqueue_trash_list,
     enqueue_undo,
@@ -573,3 +559,17 @@ pub use self::refresh::{
     drain_index_scan, drain_op, drain_snapshot, drain_tag_rows, drain_trash_rows,
     drain_version_diff, drain_versions, enqueue_refresh, has_pending,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::collision_name;
+
+    #[test]
+    fn collision_name_keeps_extension_at_the_end() {
+        assert_eq!(
+            collision_name("月报（工作副本）", Some("sql"), 2),
+            "月报（工作副本）-2.sql"
+        );
+        assert_eq!(collision_name("无扩展名", None, 3), "无扩展名-3");
+    }
+}

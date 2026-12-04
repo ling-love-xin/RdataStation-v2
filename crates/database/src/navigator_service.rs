@@ -559,16 +559,14 @@ impl NavigatorService {
         }
 
         let cache = self.cache(conn_id);
-        if !self.fresh {
-            if let Some(c) = &cache {
-                if let Some(names) = c.schemas(catalog) {
+        if !self.fresh
+            && let Some(c) = &cache
+                && let Some(names) = c.schemas(catalog) {
                     // 命中 L2 → 回填 L1（这是「L1 命中 <0.1ms」的来源）
                     let backfill = names.clone();
                     self.l1_write(move |l1| l1.set_schemas(conn_id, catalog, backfill));
                     return Ok(names);
                 }
-            }
-        }
         let live = self.metadata.list_schemas(conn_id, catalog).await?;
         let names = if live.is_empty() {
             vec![FALLBACK_CONTAINER.to_string()]
@@ -805,9 +803,9 @@ impl NavigatorService {
 
         let cache = self.cache(conn_id);
         let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
-        if !self.fresh {
-            if let (Some(c), Some(sid)) = (&cache, schema_id) {
-                if let Some(cols) = c.columns(sid, table) {
+        if !self.fresh
+            && let (Some(c), Some(sid)) = (&cache, schema_id)
+                && let Some(cols) = c.columns(sid, table) {
                     // 命中 L2 → 回填 L1
                     let backfill = cols.clone();
                     self.l1_write(move |l1| {
@@ -815,8 +813,6 @@ impl NavigatorService {
                     });
                     return Ok(Self::column_nodes(conn_id, catalog, schema, table, cols));
                 }
-            }
-        }
         let columns = self
             .metadata
             .list_columns(conn_id, catalog, schema, table)
@@ -976,8 +972,8 @@ impl NavigatorService {
                 let mut cache = self.cache(conn_id);
                 tracing::info!(conn_id = %conn_id, folder = folder.key(), elapsed_ms = tc.elapsed().as_millis(), "collect_objects 缓存句柄就绪");
                 let mut schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
-                if !self.fresh {
-                    if let (Some(c), Some(sid)) = (&cache, schema_id) {
+                if !self.fresh
+                    && let (Some(c), Some(sid)) = (&cache, schema_id) {
                         if let Some(rows) = c.objects(sid, want_view) {
                             let objs: Vec<NodeInfo> = rows
                                 .into_iter()
@@ -1026,7 +1022,6 @@ impl NavigatorService {
                             return Ok(Vec::new());
                         }
                     }
-                }
                 let objects = {
                     // 批量内省：一次展开至多一次建连（DBeaver 会话语义）；之后各类别共享。
                     if batch.is_none() {
@@ -1100,14 +1095,12 @@ impl NavigatorService {
                 }
                 let cache = self.cache(conn_id);
                 let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
-                if !self.fresh {
-                    if let (Some(c), Some(sid)) = (&cache, schema_id) {
-                        if let Some(objs) = c.routines(sid) {
+                if !self.fresh
+                    && let (Some(c), Some(sid)) = (&cache, schema_id)
+                        && let Some(objs) = c.routines(sid) {
                             self.l1_write_routines(conn_id, catalog, schema, objs.clone());
                             return Ok(objs);
                         }
-                    }
-                }
                 let mut procedures = {
                     if batch.is_none() {
                         *batch = Some(
@@ -1135,17 +1128,15 @@ impl NavigatorService {
                 }
                 let cache = self.cache(conn_id);
                 let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
-                if !self.fresh {
-                    if let (Some(c), Some(sid)) = (&cache, schema_id) {
-                        if let Some(objs) = c.sequences(sid) {
+                if !self.fresh
+                    && let (Some(c), Some(sid)) = (&cache, schema_id)
+                        && let Some(objs) = c.sequences(sid) {
                             let backfill = objs.clone();
                             self.l1_write(move |l1| {
                                 l1.set_sequences(conn_id, catalog, Some(schema), backfill)
                             });
                             return Ok(objs);
                         }
-                    }
-                }
                 let objs = {
                     if batch.is_none() {
                         *batch = Some(
@@ -1171,17 +1162,15 @@ impl NavigatorService {
                 }
                 let cache = self.cache(conn_id);
                 let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
-                if !self.fresh {
-                    if let (Some(c), Some(sid)) = (&cache, schema_id) {
-                        if let Some(objs) = c.triggers(sid) {
+                if !self.fresh
+                    && let (Some(c), Some(sid)) = (&cache, schema_id)
+                        && let Some(objs) = c.triggers(sid) {
                             let backfill = objs.clone();
                             self.l1_write(move |l1| {
                                 l1.set_triggers(conn_id, catalog, Some(schema), backfill)
                             });
                             return Ok(objs);
                         }
-                    }
-                }
                 let objs = {
                     if batch.is_none() {
                         *batch = Some(

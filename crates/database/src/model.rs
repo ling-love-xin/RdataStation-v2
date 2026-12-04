@@ -16,18 +16,15 @@ use serde::{Deserialize, Serialize};
 ///
 /// 与 engine `id_prefix` 一一对应：`P_` / `G_`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum NavSource {
     /// 项目连接（`P_`，仅当前项目可见）
+    #[default]
     Project,
     /// 全局连接（`G_`，所有项目可见）
     Global,
 }
 
-impl Default for NavSource {
-    fn default() -> Self {
-        Self::Project
-    }
-}
 
 impl NavSource {
     /// 来源短码（UI 默认展示，§2.3）
@@ -296,10 +293,10 @@ pub enum NavPath {
     },
 }
 
-/// 属性面板可展示的对象类型（自 `property` crate 引用，定义见 `crates/property/src/model.rs`）。
-///
-/// 抽取（2026-10-03）：原定义在本文件，随属性面板独立为 `rds-property` 迁出；
-/// `PropertyRef` / `PropertyRequest` 仍留本 crate（导航域输入契约）。
+// 属性面板可展示的对象类型（自 `property` crate 引用，定义见 `crates/property/src/model.rs`）。
+//
+// 抽取（2026-10-03）：原定义在本文件，随属性面板独立为 `rds-property` 迁出；
+// `PropertyRef` / `PropertyRequest` 仍留本 crate（导航域输入契约）。
 
 /// 属性面板定位信息（由导航服务在构建节点时填充）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

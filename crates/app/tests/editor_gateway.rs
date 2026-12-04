@@ -251,11 +251,10 @@ impl FilePort for FakeFile {
         Ok(())
     }
     fn size(&self, path: &str) -> Result<u64, ContractError> {
-        if let Ok(sizes) = self.sizes.lock() {
-            if let Some(bytes) = sizes.get(path) {
+        if let Ok(sizes) = self.sizes.lock()
+            && let Some(bytes) = sizes.get(path) {
                 return Ok(*bytes);
             }
-        }
         self.files
             .lock()
             .ok()

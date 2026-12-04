@@ -769,11 +769,10 @@ mod tests {
     impl HostApiProvider for MockProvider {
         fn notify(&mut self, params: &NotifyParams) -> Result<NotifyResult, HostApiError> {
             self.calls.push(format!("notify:{}", params.title));
-            if let Some((m, e)) = &self.fail {
-                if *m == HOST_NOTIFY {
+            if let Some((m, e)) = &self.fail
+                && *m == HOST_NOTIFY {
                     return Err(e.clone());
                 }
-            }
             Ok(NotifyResult {
                 clicked: Some("open_folder".into()),
             })

@@ -149,8 +149,8 @@ impl RuleRegistry {
                     count += self.load_embedded_dir(subdir, scope)?;
                 }
                 include_dir::DirEntry::File(file) => {
-                    if file.path().extension().and_then(|s| s.to_str()) == Some("toml") {
-                        if let Some(content) = file.contents_utf8() {
+                    if file.path().extension().and_then(|s| s.to_str()) == Some("toml")
+                        && let Some(content) = file.contents_utf8() {
                             let display_path = format!("<builtin>/{}", file.path().display());
                             match parse_rule_toml(content) {
                                 Ok(rule) => {
@@ -170,7 +170,6 @@ impl RuleRegistry {
                                 Err(e) => self.record_failure(scope, display_path, e),
                             }
                         }
-                    }
                 }
             }
         }

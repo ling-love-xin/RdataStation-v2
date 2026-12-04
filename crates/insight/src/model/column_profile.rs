@@ -156,8 +156,8 @@ fn fill_numeric(
             emphasis: Emphasis::Normal,
         });
     }
-    if let (Some(skew), Some(kurt)) = (n.skewness, n.kurtosis) {
-        if let Some(judge) = normality_judge(skew, kurt) {
+    if let (Some(skew), Some(kurt)) = (n.skewness, n.kurtosis)
+        && let Some(judge) = normality_judge(skew, kurt) {
             view.notes.push(QualityNote {
                 level: NoteLevel::Info,
                 text: format!(
@@ -168,7 +168,6 @@ fn fill_numeric(
                 ),
             });
         }
-    }
     if !n.is_extreme.is_empty() {
         let listed: Vec<String> = n
             .is_extreme
@@ -287,7 +286,7 @@ pub fn fmt_int(n: u32) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

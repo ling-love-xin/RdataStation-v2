@@ -30,7 +30,7 @@ struct SharedState {
 impl ConnectionDialogHost for SharedState {
     fn dialog_redraw(&self, cx: &mut gpui_kit::App) {
         if let Some(host) = self.host.borrow().clone() {
-            let _ = host.update(cx, |_, cx| cx.notify());
+            host.update(cx, |_, cx| cx.notify());
         }
     }
 

@@ -49,11 +49,10 @@ impl ResourcesPanel {
         self.view_rows =
             filter::apply_view(&source, &self.filter, self.sort_field, self.sort_order);
         // 全局行可被选中但不给详情（详情映射只有项目行）；选中清理按 view_rows 走。
-        if let Some(selected) = self.selected.as_deref() {
-            if !self.view_rows.iter().any(|row| row.id == selected) {
+        if let Some(selected) = self.selected.as_deref()
+            && !self.view_rows.iter().any(|row| row.id == selected) {
                 self.selected = None;
             }
-        }
         // 多选集合同样清悬空项（筛选 / 排序也会让行消失）。
         self.multi
             .retain(|id| self.view_rows.iter().any(|row| &row.id == id));

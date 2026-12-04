@@ -149,11 +149,10 @@ impl MockEngine {
                     col.name
                 )));
             }
-            if col.unique {
-                if let Some(reason) = unique_capacity_problem(col, config.row_count) {
+            if col.unique
+                && let Some(reason) = unique_capacity_problem(col, config.row_count) {
                     return Err(MockError::InvalidColumn(reason));
                 }
-            }
         }
 
         let start = Instant::now();
@@ -614,7 +613,7 @@ impl MockEngine {
                 let db = Self::get_db()?;
                 let conn = Self::get_conn(&db)?;
                 let _ = conn.execute_batch(&SqlEngine::build_drop_table(temp_table, true));
-                let _ = DuckDBManager::temp_table_manager().unregister(temp_table);
+                DuckDBManager::temp_table_manager().unregister(temp_table);
             }
         }
         Ok(())

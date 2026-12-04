@@ -587,8 +587,8 @@ impl GlobalDatabaseManager {
                     })
                 })?;
 
-            if let Ok(cols) = existing_columns {
-                if !cols.iter().any(|c| c == column) {
+            if let Ok(cols) = existing_columns
+                && !cols.iter().any(|c| c == column) {
                     let alter_sql = format!(
                         "ALTER TABLE {} ADD COLUMN {} {}",
                         table, column, column_type
@@ -599,7 +599,6 @@ impl GlobalDatabaseManager {
                         tracing::info!("Added missing column {}.{}", table, column);
                     }
                 }
-            }
         }
 
         Ok(())

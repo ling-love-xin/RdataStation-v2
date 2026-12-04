@@ -65,12 +65,12 @@ fn envelope() -> Envelope {
 /// 建宿主（与 `editor_exec_pump` 同一范式：窗口里一次建好 editor + host）。
 ///
 /// 返回共享存储（用例直接断言存储真值）与宿主实体。
-fn boot<'a>(
-    cx: &'a mut TestAppContext,
+fn boot(
+    cx: &mut TestAppContext,
 ) -> (
     Rc<RefCell<EditorResultStore>>,
     Entity<EditorResultHost>,
-    &'a mut VisualTestContext,
+    &mut VisualTestContext,
 ) {
     cx.update(gpui_kit::init);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));

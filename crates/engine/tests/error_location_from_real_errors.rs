@@ -124,7 +124,7 @@ async fn pg_cases(db: &dyn Database, t: &str) {
         ErrorLocation::new()
             .with_schema("public")
             .with_table(t)
-            .with_constraint(&format!("{t}_tag_key")),
+            .with_constraint(format!("{t}_tag_key")),
     );
 
     let (loc, shown) = fail(
@@ -150,7 +150,7 @@ async fn pg_cases(db: &dyn Database, t: &str) {
         ErrorLocation::new()
             .with_schema("public")
             .with_table(t)
-            .with_constraint(&format!("{t}_parent_id_fkey")),
+            .with_constraint(format!("{t}_parent_id_fkey")),
     );
 
     // 已登记的边界：PG 只在**约束类**错误上带协议字段（未定义列/表不带 —— 那类错误
@@ -233,7 +233,7 @@ async fn mysql_cases(db: &dyn Database, t: &str, schema: &str, with_fk_error: bo
                 .with_schema(schema)
                 .with_table(t)
                 .with_column("parent_id")
-                .with_constraint(&format!("{t}_ibfk_1")),
+                .with_constraint(format!("{t}_ibfk_1")),
         );
     }
 

@@ -71,14 +71,14 @@ pub(crate) fn data_type_for_generator(config: &GeneratorConfig) -> ColumnDataTyp
         GeneratorConfig::Sentences { .. }
         | GeneratorConfig::Paragraph { .. }
         | GeneratorConfig::Paragraphs { .. }
-        | GeneratorConfig::MarkdownItalicWord { .. }
-        | GeneratorConfig::MarkdownBoldWord { .. }
-        | GeneratorConfig::MarkdownLink { .. }
-        | GeneratorConfig::MarkdownBulletPoints { .. }
-        | GeneratorConfig::MarkdownListItems { .. }
-        | GeneratorConfig::MarkdownBlockQuoteSingle { .. }
-        | GeneratorConfig::MarkdownBlockQuoteMulti { .. }
-        | GeneratorConfig::MarkdownCode { .. } => ColumnDataType::Text,
+        | GeneratorConfig::MarkdownItalicWord
+        | GeneratorConfig::MarkdownBoldWord
+        | GeneratorConfig::MarkdownLink
+        | GeneratorConfig::MarkdownBulletPoints
+        | GeneratorConfig::MarkdownListItems
+        | GeneratorConfig::MarkdownBlockQuoteSingle
+        | GeneratorConfig::MarkdownBlockQuoteMulti
+        | GeneratorConfig::MarkdownCode => ColumnDataType::Text,
         // 其余全部为单值字符串
         GeneratorConfig::Digit
         | GeneratorConfig::NumberWithFormat { .. }

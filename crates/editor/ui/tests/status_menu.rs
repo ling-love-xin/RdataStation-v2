@@ -81,7 +81,7 @@ fn language_menu_covers_every_tree_sitter_grammar_in_this_build() {
 #[gpui_kit::test]
 fn indent_detection_and_conversion_use_the_real_document(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         let panel = EditorPanel::new(
             DocumentId::new("doc-indent"),
             SpecView::new(Shape::Single, registry::PLAIN),
@@ -90,7 +90,7 @@ fn indent_detection_and_conversion_use_the_real_document(cx: &mut TestAppContext
         );
         EditorView::new(panel, &PLAIN_PROFILE, "fn a() {\n\treturn 1;\n}\n", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     // 检测：首个有前导空白的行以制表符开头 → 制表符缩进（宽度沿用默认 2）
     let detected = cx.update(|_window, cx| view.update(cx, |view, cx| view.detect_indent(cx)));
@@ -120,7 +120,7 @@ fn every_option_segment_renders_a_clickable_trigger(cx: &mut TestAppContext) {
     cx.update(gpui_kit::component::init);
     let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
-    let (_root, mut cx) = cx.add_window_view(move |window, cx| {
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|cx| {
             let panel = EditorPanel::new(
                 DocumentId::new("doc-options"),
@@ -145,8 +145,8 @@ fn every_option_segment_renders_a_clickable_trigger(cx: &mut TestAppContext) {
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
     });
-    draw(&mut cx);
-    draw(&mut cx);
+    draw(cx);
+    draw(cx);
     let _ = slot.borrow().clone();
 
     for id in [

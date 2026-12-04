@@ -157,7 +157,7 @@ pub fn record(fp: &str, conn_id: &str, description: &str) -> Result<(), CoreErro
             |row| row.get(0),
         )
         .optional()
-        .map_err(|e| io_err(e))?;
+        .map_err(io_err)?;
 
     let new_refs = match existing {
         Some(refs) => {
@@ -184,7 +184,7 @@ pub fn record(fp: &str, conn_id: &str, description: &str) -> Result<(), CoreErro
            last_used_at = ?5",
         params![fp, scope_str(scope), description, new_refs.join(","), now],
     )
-    .map_err(|e| io_err(e))?;
+    .map_err(io_err)?;
     Ok(())
 }
 
@@ -200,7 +200,7 @@ pub fn release(conn_id: &str) -> Result<(), CoreError> {
             stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
                 .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
         })
-        .map_err(|e| io_err(e))?;
+        .map_err(io_err)?;
 
     for (fp, refs) in rows {
         let list: Vec<String> = refs
@@ -212,7 +212,7 @@ pub fn release(conn_id: &str) -> Result<(), CoreError> {
             "UPDATE metadata_cache_index SET ref_conn_ids = ?1 WHERE fingerprint = ?2",
             params![list.join(","), fp],
         )
-        .map_err(|e| io_err(e))?;
+        .map_err(io_err)?;
     }
     Ok(())
 }
@@ -242,12 +242,12 @@ pub fn list() -> Result<Vec<CacheIndexEntry>, CoreError> {
             "SELECT fingerprint, scope, project_path, description, ref_conn_ids, last_used_at, created_at
              FROM metadata_cache_index ORDER BY last_used_at DESC",
         )
-        .map_err(|e| io_err(e))?;
+        .map_err(io_err)?;
     let rows = stmt
         .query_map([], row_to_entry)
-        .map_err(|e| io_err(e))?
+        .map_err(io_err)?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| io_err(e))?;
+        .map_err(io_err)?;
     Ok(rows)
 }
 
@@ -268,7 +268,7 @@ pub fn prune_orphans() -> Result<usize, CoreError> {
             "DELETE FROM metadata_cache_index WHERE ref_conn_ids = ''",
             [],
         )
-        .map_err(|e| io_err(e))?;
+        .map_err(io_err)?;
     Ok(n)
 }
 

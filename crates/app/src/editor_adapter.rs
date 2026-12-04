@@ -615,11 +615,10 @@ impl EditorAdapter {
             return Err(RunError::Empty);
         }
         // 连接就绪：端口是 UI 线程对象，在提交侧判（异步后端不持端口）
-        if let ExecTarget::Connection(conn) = &target {
-            if !self.ports.connection.is_connected(conn.as_str()) {
+        if let ExecTarget::Connection(conn) = &target
+            && !self.ports.connection.is_connected(conn.as_str()) {
                 return Err(RunError::NotConnected(conn.as_str().to_string()));
             }
-        }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("run-{}", self.seq));
         let request = ExecRequest::new(
@@ -844,8 +843,8 @@ impl EditorAdapter {
         text: &mut dyn DocumentText,
     ) -> Result<Opened, OpenError> {
         let sql = sql.trim();
-        if sql.is_empty() {
-            if let Some(id) = self.reusable_query(request.conn.as_ref(), text) {
+        if sql.is_empty()
+            && let Some(id) = self.reusable_query(request.conn.as_ref(), text) {
                 let run = if run {
                     Some(self.run_all(&id, text).map_err(OpenError::Run)?)
                 } else {
@@ -857,7 +856,6 @@ impl EditorAdapter {
                     run,
                 });
             }
-        }
         let bind = match request.conn.as_ref() {
             Some(conn) => SessionBind::new(
                 Some(ExecTarget::Connection(conn.clone())),
@@ -989,11 +987,10 @@ impl EditorAdapter {
 
     /// 存盘 / 重载之后刷新文档的磁盘字节数（取不到就保留旧值，不清空）
     fn refresh_disk_bytes(&mut self, id: &DocumentId, target: &str) {
-        if let Ok(bytes) = self.ports.file.size(target) {
-            if let Some(doc) = self.store.get_mut(id) {
+        if let Ok(bytes) = self.ports.file.size(target)
+            && let Some(doc) = self.store.get_mut(id) {
                 doc.set_disk_bytes(Some(bytes));
             }
-        }
     }
 
     /// 可复用的查询文档：未命名 + SQL + 内容空 + 同一绑定（多一条都不复用）

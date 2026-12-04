@@ -31,7 +31,7 @@ use plugin::sidecar::tunnel_host::{PluginTunnelHost, SshConfigSource};
 /// 为什么需要它：`plugin::set_ssh_tunnel` 是 `OnceLock`，**装配只能发生一次**；
 /// 而 `P_` / `GP_` 前缀的网络档案必须带 `project_path` 才解得开（`None` 直接 `Ok(None)`
 /// + warn）。启动时通常还没有打开项目 → 若把路径冻结在装配那一刻，插件在项目里
-/// 发起的隧道永远解析不到档案。
+///   发起的隧道永远解析不到档案。
 ///
 /// 所以装配方保留一个 [`ProjectPathSlot`]，项目切换时 `set(...)` 一下；
 /// 隧道源每次 `resolve` 都读槽的当前值。
@@ -314,7 +314,7 @@ mod tests {
         );
         let before = {
             let src_handle = source_handle_probe(&source);
-            tokio::task::spawn_blocking(move || src_handle())
+            tokio::task::spawn_blocking(src_handle)
                 .await
                 .expect("blocking 不应 panic")
                 .expect_err("旧项目里没有这条档案")
@@ -324,7 +324,7 @@ mod tests {
         slot.set(Some(populated.to_string_lossy().to_string()));
         let after = {
             let src_handle = source_handle_probe(&source);
-            tokio::task::spawn_blocking(move || src_handle())
+            tokio::task::spawn_blocking(src_handle)
                 .await
                 .expect("blocking 不应 panic")
                 .expect("切到有档案的项目后应解析成功")

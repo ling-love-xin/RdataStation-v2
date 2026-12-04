@@ -441,6 +441,7 @@ mod tests {
             auth_config_id: None,
             auth_method: Some("password".to_string()),
             network_config_id: None,
+            network_refs: None,
             driver_properties: Some("{}".to_string()),
             advanced_options: None,
             options: None,

@@ -1095,10 +1095,9 @@ mod tests {
             if std::time::Instant::now() >= deadline {
                 // Windows：ipykernel 明确不发 SIGINT（kernelbase.py `_send_interrupt_children`），
                 // 控制通道中断在这里是空操作——本用例把这个平台限制钉成判据，而不是假装它能中断。
-                assert!(
-                    cfg!(windows),
-                    "10s 内中断无效（事件数 {seen}，错误：{error:?}）——非 Windows 平台不该出现"
-                );
+                if !cfg!(windows) {
+                    panic!("10s 内中断无效（事件数 {seen}，错误：{error:?}）——非 Windows 平台不该出现");
+                }
                 println!("Windows：中断对运行中的代码无效（上游限制，已由面板改用关闭内核兜底）");
                 session.shutdown();
                 return;
@@ -1178,10 +1177,9 @@ mod tests {
             if std::time::Instant::now() >= deadline {
                 // Windows：控制通道中断是空操作（上游 `_send_interrupt_children` 直接 return），
                 // 这里把「解不开」钉成判据；非 Windows 出现这种情况才是缺陷。
-                assert!(
-                    cfg!(windows),
-                    "中断后 30s 没收到回执（错误：{error:?}，期间事件：{seen:?}）——非 Windows 平台不该出现"
-                );
+                if !cfg!(windows) {
+                    panic!("中断后 30s 没收到回执（错误：{error:?}，期间事件：{seen:?}）——非 Windows 平台不该出现");
+                }
                 println!(
                     "Windows：中断解不开阻塞中的 input()（上游限制）；面板侧已改用关闭内核兜底"
                 );

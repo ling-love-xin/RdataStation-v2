@@ -1054,7 +1054,7 @@ impl EditorResultHost {
                     move |_, window, cx| {
                         let sql = input.read(cx).value().to_string();
                         window.close_dialog(cx);
-                        let _ = host.update(cx, |host, cx| host.run_analysis(sql, cx));
+                        host.update(cx, |host, cx| host.run_analysis(sql, cx));
                     }
                 });
             dialog.title(result_panel::analysis::CUSTOM_TITLE).child(

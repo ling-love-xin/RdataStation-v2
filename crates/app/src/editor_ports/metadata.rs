@@ -99,11 +99,10 @@ impl WorkbenchMetadata {
 impl MetadataPort for WorkbenchMetadata {
     fn tables(&self, conn_id: &str, schema: Option<&str>) -> Vec<TableInfo> {
         let key: TablesKey = (conn_id.to_string(), schema.map(str::to_string));
-        if let Ok(slot) = self.tables.lock() {
-            if let Some(list) = slot.get(&key) {
+        if let Ok(slot) = self.tables.lock()
+            && let Some(list) = slot.get(&key) {
                 return list.clone();
             }
-        }
         self.schedule_tables(key);
         Vec::new()
     }
@@ -114,11 +113,10 @@ impl MetadataPort for WorkbenchMetadata {
             table.schema.clone(),
             table.name.clone(),
         );
-        if let Ok(slot) = self.columns.lock() {
-            if let Some(list) = slot.get(&key) {
+        if let Ok(slot) = self.columns.lock()
+            && let Some(list) = slot.get(&key) {
                 return list.clone();
             }
-        }
         self.schedule_columns(key);
         Vec::new()
     }
@@ -131,11 +129,10 @@ fn load_tables(key: &TablesKey, project_root: Option<&str>) -> Vec<TableInfo> {
     };
     let mut out = Vec::new();
     for (_, schema, schema_id) in cache.all_schemas() {
-        if let Some(want) = key.1.as_deref() {
-            if schema != want {
+        if let Some(want) = key.1.as_deref()
+            && schema != want {
                 continue;
             }
-        }
         let Some(objects) = cache.objects(schema_id, false) else {
             continue;
         };

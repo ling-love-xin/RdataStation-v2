@@ -189,14 +189,13 @@ pub fn save_settings_to(path: &std::path::Path, settings: &Settings) -> Result<(
             file.sync_all()
                 .map_err(|e| format!("未能写入：刷盘失败：{e}"))
         })
-        .and_then(|()| {
+        .map(|()| {
             // 备份上一次的好文件；备份失败不阻断保存（没有备份也比不保存强）。
-            if path.exists() {
-                if let Err(e) = std::fs::copy(path, backup_path(path)) {
+            if path.exists()
+                && let Err(e) = std::fs::copy(path, backup_path(path)) {
                     eprintln!("[settings] 写备份失败（已跳过）：{e}");
                 }
-            }
-            Ok(())
+            
         })
         .and_then(|()| {
             std::fs::rename(&tmp, path)

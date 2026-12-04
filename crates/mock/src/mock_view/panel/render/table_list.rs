@@ -275,7 +275,7 @@ impl MockPanel {
                         "mock-scenario-row-{name}"
                     ))))
                     // 行可被 Tab 到（行内操作悬停才显形，键盘得先落到行上）
-                    .track_focus(&row_handle)
+                    .track_focus(row_handle)
                     .tab_stop(true)
                     .on_hover({
                         let entity = cx.entity();
@@ -544,11 +544,10 @@ impl MockPanel {
                     ),
             );
             // 下缘 2px 进度线：只有活动那份在跑任务
-            if selected {
-                if let Some(line) = self.row_progress_overlay("draft", &name, 0, cx) {
+            if selected
+                && let Some(line) = self.row_progress_overlay("draft", &name, 0, cx) {
                     card = card.child(line);
                 }
-            }
             list = list.child(card);
         }
         list

@@ -112,12 +112,11 @@ pub fn extract_credentials_from_url(url: &str) -> (Option<String>, Option<String
 /// 与 [`mask_password_in_url`] 的分工：那个给日志/展示（`user:******@host`），
 /// 这个给**真的不想把口令交出去**的场合（`user@host`）。
 pub fn strip_password_from_url(url: &str) -> String {
-    if let Some((prefix, auth, tail)) = split_authority(url) {
-        if let Some(colon_pos) = auth.find(':') {
+    if let Some((prefix, auth, tail)) = split_authority(url)
+        && let Some(colon_pos) = auth.find(':') {
             let username = &auth[..colon_pos];
             return format!("{}{}{}", prefix, username, tail);
         }
-    }
     url.to_string()
 }
 
@@ -156,6 +155,7 @@ mod tests {
             auth_config_id: None,
             auth_method: None,
             network_config_id: None,
+            network_refs: None,
             driver_properties: None,
             advanced_options: None,
             options: None,

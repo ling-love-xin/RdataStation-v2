@@ -151,7 +151,8 @@ impl WorkbenchView {
                 }
             }));
         }
-        let view = Self {
+        
+        Self {
             shared,
             area: None,
             sidebar: None,
@@ -192,8 +193,7 @@ impl WorkbenchView {
             document_pump: None,
             catalog_pump: None,
             dock_skin: None,
-        };
-        view
+        }
     }
 
     /// 启动恢复的项目也要**取写锁**：`project_ui.lock/read_only` 原本只在交互式打开时写，
@@ -993,7 +993,7 @@ fn open_save_failure(
                 move |_, window, cx| {
                     if let Some(view) = weak.upgrade() {
                         let key = key.clone();
-                        let _ = view.update(cx, |this, cx| this.retry_save(&key, origin, window, cx));
+                        view.update(cx, |this, cx| this.retry_save(&key, origin, window, cx));
                     }
                     window.close_dialog(cx);
                 }
@@ -1038,7 +1038,7 @@ fn open_close_confirm(
                 move |_, window, cx| {
                     if let Some(view) = weak.upgrade() {
                         let key = key.clone();
-                        let _ = view.update(cx, |this, cx| this.discard_document(&key, window, cx));
+                        view.update(cx, |this, cx| this.discard_document(&key, window, cx));
                     }
                     window.close_dialog(cx);
                 }
@@ -1053,8 +1053,7 @@ fn open_close_confirm(
                 move |_, window, cx| {
                     if let Some(view) = weak.upgrade() {
                         let key = key.clone();
-                        let _ =
-                            view.update(cx, |this, cx| this.save_then_close(&key, window, cx));
+                        view.update(cx, |this, cx| this.save_then_close(&key, window, cx));
                     }
                     window.close_dialog(cx);
                 }

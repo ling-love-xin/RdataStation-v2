@@ -113,14 +113,12 @@ impl PluginInstaller {
         // 记住原来是否在跑：换入 / 登记失败时要把老插件恢复运行，否则一次失败的
         // 覆盖安装会把「DB 里 enabled」的插件留成运行时停用，直到用户手动点启用。
         let mut was_active = false;
-        if final_install_path.exists() {
-            if let Some(manager) = get_plugin_manager() {
-                if let Some(loaded) = manager.get_loaded_plugin(&manifest.plugin.id) {
+        if final_install_path.exists()
+            && let Some(manager) = get_plugin_manager()
+                && let Some(loaded) = manager.get_loaded_plugin(&manifest.plugin.id) {
                     was_active = loaded.status == crate::manager::LoadStatus::Active;
                     manager.deactivate_plugin(&manifest.plugin.id).await?;
                 }
-            }
-        }
 
         let outcome: Result<Plugin, CoreError> = async {
             // 4.1 先复制到暂存目录，再整体换入：复制过程可能持续数秒，热插拔每 5s 扫一次
@@ -169,8 +167,8 @@ impl PluginInstaller {
         .await;
 
         // 失败恢复：老插件本来就跑着，安装没成功就不该把它留在停用态。
-        if outcome.is_err() && was_active {
-            if let Some(manager) = get_plugin_manager() {
+        if outcome.is_err() && was_active
+            && let Some(manager) = get_plugin_manager() {
                 match manager.load_plugin_from_dir(&final_install_path).await {
                     Ok(_) => {
                         if let Err(e) = manager.activate_plugin(&manifest.plugin.id).await {
@@ -190,7 +188,6 @@ impl PluginInstaller {
                     }
                 }
             }
-        }
 
         outcome
     }
@@ -642,14 +639,13 @@ pub fn prepare_install(
         )))
     })?;
 
-    if let (Ok(source), Ok(root)) = (package_path.canonicalize(), install_root.canonicalize()) {
-        if source.starts_with(&root) {
+    if let (Ok(source), Ok(root)) = (package_path.canonicalize(), install_root.canonicalize())
+        && source.starts_with(&root) {
             return Err(CoreError::common(CommonError::general(format!(
                 "选中的路径已是插件安装目录，不能作为导入源: {}",
                 package_path.display()
             ))));
         }
-    }
 
     Ok(format)
 }

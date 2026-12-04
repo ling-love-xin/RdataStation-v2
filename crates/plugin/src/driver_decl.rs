@@ -12,7 +12,7 @@
 //! - **防撞内置**（[`check_builtin_collisions`]）：插件驱动 id 撞内置声明 id 时在
 //!   **加载期**拒绝——upsert 会覆盖内置行、运行时注册也会覆盖内置工厂，两处都伤用户；
 //! - **同步**（[`resync_driver_rows`]]）：存活集合 = 当前所有已加载插件声明的驱动，
-//! upsert 全量 + 删掉不在集合里的 sidecar 行（卸载 / 目录消失不留幽灵行）。
+//!   upsert 全量 + 删掉不在集合里的 sidecar 行（卸载 / 目录消失不留幽灵行）。
 //!
 //! 全局库不可用（测试宿主、启动流程未完成）时**保守放行**：记 warn 不失败——
 //! 与依赖检查在 DB 未初始化时的口径一致（驱动行只是可见性，不该拦激活）。
@@ -67,7 +67,7 @@ fn form_fields(driver: &ContributesDriver) -> Value {
     let template = driver.url_template.as_deref().unwrap_or("");
     // 占位符按出现顺序去重
     let mut placeholders: Vec<String> = Vec::new();
-    for raw in template.split(|c| c == '{' || c == '}') {
+    for raw in template.split(['{', '}']) {
         let name = raw.trim();
         if !name.is_empty()
             && !placeholders.iter().any(|p| p == name)
@@ -123,11 +123,10 @@ fn form_fields(driver: &ContributesDriver) -> Value {
             o.insert("label".into(), Value::from(label));
             o.insert("type".into(), Value::from(kind));
             o.insert("required".into(), Value::from(required));
-            if key == "port" {
-                if let Some(port) = driver.default_port {
+            if key == "port"
+                && let Some(port) = driver.default_port {
                     o.insert("default".into(), Value::from(port));
                 }
-            }
             Value::Object(o)
         })
         .collect();

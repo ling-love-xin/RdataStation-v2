@@ -155,7 +155,7 @@ impl MockPanel {
                         "mock-history-{}",
                         task.id
                     ))))
-                    .track_focus(&card_handle)
+                    .track_focus(card_handle)
                     .tab_stop(true)
                     .when(card_focused, |c| c.border_color(theme.colors.ring))
                     .on_hover({

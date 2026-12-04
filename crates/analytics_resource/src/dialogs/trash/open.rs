@@ -97,10 +97,10 @@ pub fn open_trash_dialog_with(
             );
         } else {
             let mut list = div().v_flex().w_full();
-            list = list.child(header_line(&theme));
+            list = list.child(header_line(theme));
             for (index, row) in rows.iter().take(shown).enumerate() {
                 list = list.child(trash_line(
-                    &theme,
+                    theme,
                     row,
                     index,
                     can_write,

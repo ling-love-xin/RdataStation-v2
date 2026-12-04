@@ -125,11 +125,10 @@ impl MetadataCachePool {
         let Ok(mut reg) = registry().lock() else {
             return;
         };
-        if let Some(pool) = reg.remove(db_path) {
-            if let Ok(mut idle) = pool.idle.lock() {
+        if let Some(pool) = reg.remove(db_path)
+            && let Ok(mut idle) = pool.idle.lock() {
                 idle.clear();
             }
-        }
     }
 }
 

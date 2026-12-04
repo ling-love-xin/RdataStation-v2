@@ -373,7 +373,7 @@ fn probe_oracle_as_a_federation_source() {
         "目录里该能列举到表（挂在 main schema 下）：{catalog}"
     );
     assert!(
-        catalog.contains(&format!("两段名读=Ok(\"3\")")),
+        catalog.contains("两段名读=Ok(\"3\")"),
         "两段名（别名.表）该能读到三行：{catalog}"
     );
 

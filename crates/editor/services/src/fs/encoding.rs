@@ -6,7 +6,9 @@
 
 /// 可保存的编码
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum TextEncoding {
+    #[default]
     Utf8,
     /// 带 `EF BB BF`（Windows 记事本「另存为 UTF-8」的产物）
     Utf8Bom,
@@ -86,15 +88,12 @@ impl TextEncoding {
     }
 }
 
-impl Default for TextEncoding {
-    fn default() -> Self {
-        Self::Utf8
-    }
-}
 
 /// 换行风格（保存时按它生成行尾）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum LineEnding {
+    #[default]
     Lf,
     Crlf,
 }
@@ -135,11 +134,6 @@ impl LineEnding {
     }
 }
 
-impl Default for LineEnding {
-    fn default() -> Self {
-        Self::Lf
-    }
-}
 
 /// 文档级保存格式（编码 + 换行）：保存按它生成字节；切换即"未保存的改动"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

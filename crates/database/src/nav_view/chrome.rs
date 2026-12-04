@@ -186,15 +186,14 @@ impl NavView {
         }
         // 「重命名分组」那一帧的焦点请求：输入框建好后把焦点交给它并全选，
         // 用户可以直接键入覆盖原名（点不进去 = 之前那个「不可选中的透明框」）。
-        if self.nav_group_focus_pending {
-            if let Some(input) = self.nav_group_input.clone() {
+        if self.nav_group_focus_pending
+            && let Some(input) = self.nav_group_input.clone() {
                 self.nav_group_focus_pending = false;
                 let len = input.read(cx).value().len();
                 let handle = input.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
                 input.update(cx, |s, cx| s.set_selected_range(0..len, cx));
             }
-        }
 
         // 树对象内联重命名输入框（S4-④）：F2 置位时按当前名预填，提交 / 取消时销毁。
         let object_rename_for = self.nav.borrow().object_rename_for.clone();
@@ -394,7 +393,6 @@ impl NavView {
                     .on_click({
                         let entity = cx.entity();
                         let root = project_root.clone();
-                        let has_unconnected = has_unconnected;
                         move |_, _, app: &mut App| {
                             entity.update(app, |this, cx| {
                                 let conns = this.host.connections();
@@ -839,11 +837,10 @@ impl NavView {
         self.rows = self.collect_nav_rows(source_filter, cx);
         self.sync_nav_order();
         // 跨帧的滚动意图（定位）到这里才能兑现：行集合刚刚才包含目标。
-        if let Some(key) = self.nav_pending_scroll.clone() {
-            if self.nav_scroll_to_key(&key) {
+        if let Some(key) = self.nav_pending_scroll.clone()
+            && self.nav_scroll_to_key(&key) {
                 self.nav_pending_scroll = None;
             }
-        }
         let body = self.render_nav_body(window, cx);
 
         // 搜索行：输入框 + 「筛选」图标弹层（类型 / 驱动 / 标签；归属域由上方 chips 承担）。
@@ -1414,11 +1411,10 @@ impl NavView {
                 let entity = cx.entity();
                 move |ev, _window, app| {
                     let key = ev.keystroke.key.chars().next();
-                    if let Some(ch) = key {
-                        if ch.is_alphabetic() {
+                    if let Some(ch) = key
+                        && ch.is_alphabetic() {
                             entity.update(app, |this, cx| this.nav_jump_prefix(ch, cx));
                         }
-                    }
                 }
             })
             .on_action({

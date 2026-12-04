@@ -101,8 +101,8 @@ fn marker_of(line: &str) -> Option<(Option<String>, Option<String>)> {
         return Some((None, None));
     }
     // `[markdown]` / `[sql] 标题`：方括号里是语言提示，之后是标题
-    if let Some(inner) = rest.strip_prefix('[') {
-        if let Some(close) = inner.find(']') {
+    if let Some(inner) = rest.strip_prefix('[')
+        && let Some(close) = inner.find(']') {
             let lang = inner[..close].trim().to_lowercase();
             let title = inner[close + 1..].trim();
             return Some((
@@ -110,7 +110,6 @@ fn marker_of(line: &str) -> Option<(Option<String>, Option<String>)> {
                 (!lang.is_empty()).then_some(lang),
             ));
         }
-    }
     Some((Some(rest.to_string()), None))
 }
 

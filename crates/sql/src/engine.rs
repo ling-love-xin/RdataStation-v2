@@ -502,7 +502,7 @@ mod tests {
         for (slug, label) in community {
             assert!(!label.is_empty(), "{slug} 缺展示名");
             assert_eq!(
-                SqlDialect::from_name(*slug),
+                SqlDialect::from_name(slug),
                 None,
                 "{slug} 是社区方言，不该能被选中"
             );

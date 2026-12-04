@@ -296,15 +296,14 @@ impl ProjectSqlitePool {
         // 关闭时自动收掉这两个文件，删除没有任何收益。
         // 这里只做诊断：TRUNCATE 之后 WAL 还有内容，说明仍有别的连接在写，值得记一笔。
         let wal_path = format!("{}-wal", self.db_path.display());
-        if let Ok(meta) = std::fs::metadata(&wal_path) {
-            if meta.len() > 0 {
+        if let Ok(meta) = std::fs::metadata(&wal_path)
+            && meta.len() > 0 {
                 tracing::warn!(
                     path = %wal_path,
                     bytes = meta.len(),
                     "关闭后 WAL 仍有内容（可能被其它连接占用），保留文件交由 SQLite 下次恢复"
                 );
             }
-        }
 
         tracing::info!(db_path = %self.db_path.display(), "SQLite pool closed");
     }
@@ -344,13 +343,12 @@ impl ProjectDuckdbConnection {
     /// `open_read_only` 完全不打开 DuckDB（见 `ProjectDatabaseManager::duckdb_conn`）。
     pub async fn new(db_path: PathBuf) -> Result<Self, CoreError> {
         // 确保父目录存在
-        if let Some(parent) = db_path.parent() {
-            if parent.as_os_str() != "" {
+        if let Some(parent) = db_path.parent()
+            && parent.as_os_str() != "" {
                 tokio::fs::create_dir_all(parent).await.map_err(|e| {
                     io_error("create_dir", &parent.to_string_lossy(), &e.to_string())
                 })?;
             }
-        }
 
         let conn = Self::open_conn(&db_path).await?;
 

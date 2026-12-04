@@ -463,7 +463,7 @@ pub(crate) fn filtered_plugins(
         })
         .cloned()
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -649,7 +649,7 @@ pub(crate) fn plugin_action_buttons(
             .on_click({
                 let entity = entity.clone();
                 move |_, _window, app| {
-                    let _ = entity.update(app, |panel, cx| {
+                    entity.update(app, |panel, cx| {
                         panel.retry_plugin(action_id.clone(), cx);
                     });
                     app.stop_propagation();
@@ -665,7 +665,7 @@ pub(crate) fn plugin_action_buttons(
             .on_click({
                 let entity = entity.clone();
                 move |_, _window, app| {
-                    let _ = entity.update(app, |panel, cx| {
+                    entity.update(app, |panel, cx| {
                         panel.set_plugin_enabled(action_id.clone(), false, cx);
                     });
                     app.stop_propagation();
@@ -681,7 +681,7 @@ pub(crate) fn plugin_action_buttons(
             .on_click({
                 let entity = entity.clone();
                 move |_, _window, app| {
-                    let _ = entity.update(app, |panel, cx| {
+                    entity.update(app, |panel, cx| {
                         panel.set_plugin_enabled(action_id.clone(), true, cx);
                     });
                     app.stop_propagation();
@@ -719,7 +719,7 @@ pub(crate) fn plugin_action_buttons(
                         .cancel_text(tr("取消"))
                         .ok_variant(ButtonVariant::Danger)
                         .on_ok(move |_window, _cx, cx| {
-                            let _ = entity.update(cx, |panel, cx| {
+                            entity.update(cx, |panel, cx| {
                                 panel.uninstall_plugin(id.clone(), cx);
                             });
                             true
@@ -783,7 +783,7 @@ pub(crate) fn plugin_file_buttons(
                 return;
             };
             let result = opener::open(path);
-            let _ = entity.update(app, |panel, cx| {
+            entity.update(app, |panel, cx| {
                 panel.show_notice(
                     match &result {
                         Ok(()) => format!("已打开插件目录：{}", path.display()),
@@ -809,7 +809,7 @@ pub(crate) fn plugin_file_buttons(
         let path = log_path;
         move |_, _window, app| {
             let result = opener::open(&path);
-            let _ = entity.update(app, |panel, cx| {
+            entity.update(app, |panel, cx| {
                 panel.show_notice(
                     match &result {
                         Ok(()) => format!("已打开 sidecar 日志：{}", path.display()),
@@ -836,7 +836,7 @@ pub(crate) fn plugin_file_buttons(
         let entity = entity.clone();
         move |_, _window, app| {
             app.write_to_clipboard(ClipboardItem::new_string(diagnostics.clone()));
-            let _ = entity.update(app, |panel, cx| {
+            entity.update(app, |panel, cx| {
                 panel.show_notice(format!("已复制 {plugin_id} 的诊断信息"), cx);
             });
         }
@@ -872,7 +872,7 @@ pub(crate) fn plugin_file_buttons(
                     .ok_text("重算")
                     .cancel_text(tr("取消"))
                     .on_ok(move |_window, _cx, cx| {
-                        let _ = entity.update(cx, |panel, cx| {
+                        entity.update(cx, |panel, cx| {
                             panel.regenerate_checksums(id.clone(), cx);
                         });
                         true
@@ -980,9 +980,9 @@ pub(crate) fn operation_result_label(result: &str) -> &'static str {
 }
 
 /// 按结果过滤（行已由 SQL 限行，这里只过内存；保持时间倒序）
-pub(crate) fn filtered_operations<'a>(
-    rows: &'a [engine::persistence::driver_operation_store::DriverOperationRow],
+pub(crate) fn filtered_operations(
+    rows: &[engine::persistence::driver_operation_store::DriverOperationRow],
     filter: OperationResultFilter,
-) -> Vec<&'a engine::persistence::driver_operation_store::DriverOperationRow> {
+) -> Vec<&engine::persistence::driver_operation_store::DriverOperationRow> {
     rows.iter().filter(|row| filter.matches(&row.operation.result)).collect()
 }

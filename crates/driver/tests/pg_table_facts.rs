@@ -59,7 +59,7 @@ async fn pg_table_facts_reads_reltuples_and_index_count() {
     // ① 刚建好、未 ANALYZE：reltuples = -1 → 行数必须是 None（不是 0）
     let fresh = <PostgresNativeDatabase as Database>::table_facts(
         &db,
-        &SCHEMA,
+        SCHEMA,
         Some(SCHEMA),
         "t",
     )
@@ -78,7 +78,7 @@ async fn pg_table_facts_reads_reltuples_and_index_count() {
         .expect("analyze");
     let analyzed = <PostgresNativeDatabase as Database>::table_facts(
         &db,
-        &SCHEMA,
+        SCHEMA,
         Some(SCHEMA),
         "t",
     )
@@ -92,7 +92,7 @@ async fn pg_table_facts_reads_reltuples_and_index_count() {
     assert!(
         <PostgresNativeDatabase as Database>::table_facts(
             &db,
-            &SCHEMA,
+            SCHEMA,
             Some(SCHEMA),
             "nope"
         )

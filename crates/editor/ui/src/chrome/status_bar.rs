@@ -478,8 +478,8 @@ pub fn build(input: &Input) -> StatusBarModel {
                 .with_action(SegmentAction::PickLanguage),
         );
     }
-    if let Some(summary) = input.diagnostics {
-        if let Some(label) = summary.label() {
+    if let Some(summary) = input.diagnostics
+        && let Some(label) = summary.label() {
             let tone = if summary.errors > 0 {
                 Tone::Danger
             } else if summary.warnings > 0 {
@@ -489,7 +489,6 @@ pub fn build(input: &Input) -> StatusBarModel {
             };
             segments.push(Segment::new(Slot::Right, label, tone));
         }
-    }
     // 不可见字符：常驻一格（没有它就没入口——旧栈把这个开关藏在「重置」下拉里，
     // 新栈没有那个下拉）。文案只有「关 / 空白 / 已标 n/9 / 全部」几种，判据在 `Invisibles::label`；
     // 表面是一枚 ¶ 图标（`Pilcrow`），文案只给 a11y / tooltip / 测试。

@@ -283,7 +283,8 @@ impl GlobalInstanceStore {
                 .await
                 .map_err(InstanceOpError::Core)?;
             let content_hash = global_hash.clone().unwrap_or(manifest.content_hash);
-            let outcome = match self
+            
+            match self
                 .register_project_file(
                     project,
                     &target_name,
@@ -302,19 +303,17 @@ impl GlobalInstanceStore {
                     let dest = store
                         .resolve(rel)
                         .unwrap_or_else(|_| project_root.join(crate::payload::RESOURCES_DIR_NAME).join(rel));
-                    if let Err(cleanup) = tokio::fs::remove_file(&dest).await {
-                        if cleanup.kind() != std::io::ErrorKind::NotFound {
+                    if let Err(cleanup) = tokio::fs::remove_file(&dest).await
+                        && cleanup.kind() != std::io::ErrorKind::NotFound {
                             tracing::error!(
                                 error = %cleanup,
                                 path = %dest.display(),
                                 "分发登记失败后清理已物化文件失败"
                             );
                         }
-                    }
                     return Err(InstanceOpError::Core(error));
                 }
-            };
-            outcome
+            }
         } else {
             // 分析表 / 数据文件映射表 → 建项目表（`AnalyticsTable` 档）。
             // 2026-11-26 所有权收口后全局库与项目库同处 `shared::duckdb_root` 一条根连接：
@@ -347,7 +346,7 @@ impl GlobalInstanceStore {
                 .map_err(|e| duckdb_err("distribute_create_table", &e.to_string()))?;
             drop(guard);
 
-            let (rows, cols) = match project_table_stats(&project, &target_name).await {
+            let (rows, cols) = match project_table_stats(project, &target_name).await {
                 Ok(stats) => stats,
                 Err(error) => {
                     // 建表成功但统计失败：不留半成品表。
@@ -441,23 +440,20 @@ impl GlobalInstanceStore {
             }
             Err(error) => {
                 // 回滚顺序与藏的顺序相反：登记先复活（成本最低，用户最先生效）。
-                if !hidden_registry.is_empty() {
-                    if let Err(rollback) = restore_project_registry(project, &hidden_registry).await
+                if !hidden_registry.is_empty()
+                    && let Err(rollback) = restore_project_registry(project, &hidden_registry).await
                     {
                         tracing::error!(error = %rollback, "覆盖分发回滚：复活登记行失败");
                     }
-                }
-                if let (Some(rel), Some(backup)) = (old_rel.as_deref(), backup_file.as_deref()) {
-                    if let Err(rollback) = restore_project_file(project_root, rel, backup).await {
+                if let (Some(rel), Some(backup)) = (old_rel.as_deref(), backup_file.as_deref())
+                    && let Err(rollback) = restore_project_file(project_root, rel, backup).await {
                         tracing::error!(error = %rollback, "覆盖分发回滚：旧文件搬回原位失败");
                     }
-                }
-                if let Some(backup) = backup_table.as_deref() {
-                    if let Err(rollback) = rename_project_table(project, backup, &target_name).await
+                if let Some(backup) = backup_table.as_deref()
+                    && let Err(rollback) = rename_project_table(project, backup, &target_name).await
                     {
                         tracing::error!(error = %rollback, "覆盖分发回滚：旧表改名回原位失败");
                     }
-                }
                 Err(error)
             }
         }
@@ -816,11 +812,10 @@ async fn discard_backup_file(backup: Option<&Path>) {
     let Some(backup) = backup else {
         return;
     };
-    if let Err(error) = tokio::fs::remove_file(backup).await {
-        if error.kind() != std::io::ErrorKind::NotFound {
+    if let Err(error) = tokio::fs::remove_file(backup).await
+        && error.kind() != std::io::ErrorKind::NotFound {
             tracing::error!(error = %error, path = %backup.display(), "覆盖分发后清理备份文件失败");
         }
-    }
     discard_empty_backup_dirs(backup).await;
 }
 

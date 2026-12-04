@@ -142,10 +142,7 @@ pub(crate) fn render_create(
                                     .effective_config(cx)
                                     .map(|config| {
                                         generator_catalog::spec_of(&config)
-                                            .params
-                                            .iter()
-                                            .copied()
-                                            .collect::<Vec<_>>()
+                                            .params.to_vec()
                                     })
                                     .unwrap_or_default();
                                 fields
@@ -195,11 +192,9 @@ pub(crate) fn render_create(
                                                                     key: pk,
                                                                     value: v,
                                                                 } = p
-                                                                {
-                                                                    if *pk == key2 {
+                                                                    && *pk == key2 {
                                                                         *v = checked;
                                                                     }
-                                                                }
                                                             }
                                                         }
                                                         s.refresh_preview(cx);

@@ -165,11 +165,10 @@ impl PropertyHostPanel {
 
     /// 启动属性结果轮询（已有存活任务时不重复启动）。
     fn ensure_props_pump(&self, cx: &mut Context<Self>) {
-        if let Some(task) = self.props_pump.borrow().as_ref() {
-            if !task.is_ready() {
+        if let Some(task) = self.props_pump.borrow().as_ref()
+            && !task.is_ready() {
                 return;
             }
-        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {

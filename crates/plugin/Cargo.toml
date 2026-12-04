@@ -75,3 +75,6 @@ path = "tests/fixture/sidecar.rs"
 [[bin]]
 name = "rds-plugin-checksums"
 path = "src/bin/gen_checksums.rs"
+
+[lints]
+workspace = true

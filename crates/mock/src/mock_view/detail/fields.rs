@@ -72,9 +72,7 @@ impl MockDetailView {
                 .as_ref()
                 .map(|dep| format!("↳ 引用 {}.{}", dep.ref_table, dep.ref_column));
             let ref_note =
-                column.def.dependency.is_some().then(
-                    || "引用目标仅支持自增主键，按自增规律推算取值域，不读取父表已生成的数据。",
-                );
+                column.def.dependency.is_some().then_some("引用目标仅支持自增主键，按自增规律推算取值域，不读取父表已生成的数据。");
             let panel = self.panel.clone();
             let entity = cx.entity();
             let is_first = index == 0;

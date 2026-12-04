@@ -142,14 +142,13 @@ impl PropertyHostPanel {
                                             .as_ref()
                                             .map(|p| p.data.is_some())
                                             .unwrap_or(false);
-                                        if !has_data {
-                                            if let Some(req) = target.borrow().clone() {
+                                        if !has_data
+                                            && let Some(req) = target.borrow().clone() {
                                                 let mut req = req;
                                                 req.data = Some(TableDataRequest::default());
                                                 this.show_properties(req, cx);
                                                 return;
                                             }
-                                        }
                                     }
                                     cx.notify();
                                 });

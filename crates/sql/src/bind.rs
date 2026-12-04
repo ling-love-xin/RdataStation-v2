@@ -111,7 +111,7 @@ fn collect_spans(sql: &str) -> Vec<ParamSpan> {
 pub fn param_names(sql: &str) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     for span in collect_spans(sql) {
-        if !seen.iter().any(|name| *name == span.name) {
+        if !seen.contains(&span.name) {
             seen.push(span.name);
         }
     }
@@ -121,6 +121,7 @@ pub fn param_names(sql: &str) -> Vec<String> {
 /// 把 SQL 里的 `:name` 替换成字面量：
 /// - 有值（非空）→ `'值'`（内部单引号 `''` 转义）
 /// - 空值 / 未提供 → `NULL`
+///
 /// 字符串与注释里的 `:` 原样保留；`::` 原样保留；无参数时原样返回。
 pub fn substitute_params(sql: &str, values: &HashMap<String, String>) -> String {
     let spans = collect_spans(sql);

@@ -79,12 +79,12 @@ fn choices() -> Vec<DialectChoice> {
 #[gpui_kit::test]
 fn the_dialect_segment_sits_in_the_left_slot_and_is_clickable(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let model = view.read(cx).status(cx);
@@ -119,12 +119,12 @@ fn the_dialect_segment_sits_in_the_left_slot_and_is_clickable(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn set_dialect_switches_the_segment_and_repeating_it_is_a_noop(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         assert_eq!(
@@ -160,12 +160,12 @@ fn set_dialect_switches_the_segment_and_repeating_it_is_a_noop(cx: &mut TestAppC
 #[gpui_kit::test]
 fn the_document_dialect_reaches_the_highlighter(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1; # note\n", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         // 打开时按**文档**方言定档：PostgreSQL 不是"档案默认"，也要落成标准 SQL 而非 unset
@@ -207,12 +207,12 @@ fn the_document_dialect_reaches_the_highlighter(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn only_a_real_choice_announces_dialect_changed(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
@@ -254,7 +254,7 @@ fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(cx: &
     cx.update(gpui_kit::init);
     let seen: Rc<RefCell<Vec<(String, Option<String>, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let sink_seen = Rc::clone(&seen);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
@@ -269,7 +269,7 @@ fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(cx: &
                     .push((command.tag.to_string(), from, to));
             })
     });
-    draw(&mut cx);
+    draw(cx);
 
     let changed = Rc::new(RefCell::new(Vec::new()));
     let sub_seen = Rc::clone(&changed);
@@ -319,7 +319,7 @@ fn picking_a_dialect_on_an_empty_document_switches_directly(cx: &mut TestAppCont
     cx.update(gpui_kit::init);
     let fired = Rc::new(RefCell::new(Vec::new()));
     let sink_fired = Rc::clone(&fired);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "  \n", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
@@ -327,7 +327,7 @@ fn picking_a_dialect_on_an_empty_document_switches_directly(cx: &mut TestAppCont
                 sink_fired.borrow_mut().push(command.tag.to_string());
             })
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -352,12 +352,12 @@ fn picking_a_dialect_on_an_empty_document_switches_directly(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn confirming_a_translation_swaps_the_text_and_the_dialect_together(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let applied = cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -384,12 +384,12 @@ fn confirming_a_translation_swaps_the_text_and_the_dialect_together(cx: &mut Tes
 /// 只读文档：正文没换成时**也不换方言**（不能出现"方言跳了、正文没换"）
 #[gpui_kit::test]
 fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut TestAppContext) {    cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(read_only_panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let applied = cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -418,12 +418,12 @@ fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut T
 fn a_range_translation_only_touches_the_selected_bytes(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let text = "select 1;\nselect 2;";
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, text, window, cx)
             .with_dialects(choices())
             .with_dialect(Some(dialect("postgres", "PostgreSQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let start = text.find("select 2").expect("第二条");
     let end = text.len();
@@ -458,10 +458,10 @@ fn a_range_translation_only_touches_the_selected_bytes(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn a_range_translation_is_refused_once_the_range_moved(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;\nselect 2;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     let applied = cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
@@ -485,7 +485,7 @@ fn the_connection_dialect_reaches_the_status_bar_as_a_warning_contrast(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(
             panel_with_connection_dialect("PostgreSQL"),
             &SQL_PROFILE,
@@ -496,7 +496,7 @@ fn the_connection_dialect_reaches_the_status_bar_as_a_warning_contrast(
         .with_dialects(choices())
         .with_dialect(Some(dialect("mysql", "MySQL", true)), cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let model = view.read(cx).status(cx);

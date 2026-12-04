@@ -436,7 +436,7 @@ impl Render for EditorOutputHost {
                 .on_resize(move |state, _window, cx| {
                     // 末位 panel 即输出区，换算回 rem 存字段（同 `EditorResultHost` 写法）
                     if let Some(size) = state.read(cx).sizes().last().copied() {
-                        height.set((size / font_size).into());
+                        height.set(size / font_size);
                     }
                 })
                 .into_any_element()

@@ -51,3 +51,6 @@ opener.workspace = true
 paths = { workspace = true, features = ["test-support"] }
 # K10：面板层窗口级测试（`#[gpui_kit::test]` / `TestAppContext`，与 editor 同款先例）
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

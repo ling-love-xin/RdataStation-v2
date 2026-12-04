@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 /// 与面板 `ToolbarButtonKey::side()` 的默认口径一致——只记录用户显式改过的键。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct Scratchpad {
     /// 工具栏按钮配置：键 = 按钮稳定标识（`search`/`new_file`/`new_folder`/
     /// `reference`/`import`/`sort`/`refresh`）；值 = 显示/隐藏 + 左/右位置。
@@ -11,13 +12,6 @@ pub struct Scratchpad {
     pub toolbar: BTreeMap<String, ToolbarButtonCfg>,
 }
 
-impl Default for Scratchpad {
-    fn default() -> Self {
-        Self {
-            toolbar: BTreeMap::new(),
-        }
-    }
-}
 
 /// 单个工具栏按钮的配置（⋯ 菜单写入；落盘 `{ "visible": bool, "side": "left"|"right" }`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]

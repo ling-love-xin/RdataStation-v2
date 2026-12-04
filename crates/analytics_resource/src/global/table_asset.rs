@@ -175,7 +175,7 @@ impl GlobalInstanceStore {
         let origin_kind = origin_ref
             .as_ref()
             .map(|_| crate::model::ORIGIN_KIND_PROJECT);
-        let updated = self.with_sqlite(|conn| {
+        self.with_sqlite(|conn| {
             let tx = conn
                 .unchecked_transaction()
                 .map_err(sqlite_err("begin_append_global_table"))?;
@@ -226,7 +226,6 @@ impl GlobalInstanceStore {
             tx.commit()
                 .map_err(sqlite_err("commit_append_global_table"))
         })?;
-        let _ = updated;
         Ok(PromoteOutcome {
             resource_id: head.asset_id.clone(),
             name: req.name.clone(),

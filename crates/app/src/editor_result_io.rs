@@ -960,7 +960,7 @@ impl EditorResultHost {
                 }
                 Err(error) => format!("导出失败（{shown}）：{error}"),
             };
-            let _ = panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
+            panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
         })
         .detach();
         true
@@ -1077,7 +1077,7 @@ impl EditorResultHost {
                 ),
                 Err(error) => format!("导出失败（{shown}）：{error}"),
             };
-            let _ = panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
+            panel.update(cx, |panel, cx| panel.set_notice(Some(message), cx));
         })
         .detach();
         tracing::debug!(path = %shown_for_log, rows = row_count, format = format.label(), "editor: 结果集导出已交给 DuckDB");
@@ -1137,7 +1137,7 @@ impl EditorResultHost {
                     ReferencesState::Loaded(Vec::new())
                 }
             };
-            let _ = panel.update(cx, |panel, cx| panel.set_references(state, cx));
+            panel.update(cx, |panel, cx| panel.set_references(state, cx));
         })
         .detach();
     }

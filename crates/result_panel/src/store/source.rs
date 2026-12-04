@@ -165,9 +165,7 @@ impl RowSource {
             Self::Memory(rows) => Ok(rows.window(start, take)),
             Self::Spill { spill, .. } => Ok(spill
                 .window_typed(start, take)?
-                .into_iter()
-                .map(Row::from)
-                .collect()),
+                .into_iter().collect()),
         }
     }
 
@@ -250,7 +248,6 @@ impl RowSource {
             Self::Spill { spill, .. } => Ok(spill
                 .rows_at_typed(ids)?
                 .into_iter()
-                .map(|row| row.map(Row::from))
                 .collect()),
         }
     }

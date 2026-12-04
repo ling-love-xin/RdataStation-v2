@@ -355,11 +355,10 @@ impl<'a> WorkCalendar<'a> {
                 if !in_range(bytes) || Self::list_has(self.work_dates, bytes) {
                     continue;
                 }
-                if let Some(date) = key_to_date(bytes) {
-                    if self.week[date.weekday().num_days_from_monday() as usize] {
+                if let Some(date) = key_to_date(bytes)
+                    && self.week[date.weekday().num_days_from_monday() as usize] {
                         rest += 1;
                     }
-                }
             }
             // 掩码说休息、但被列进上班日期（调休）→ 变成工作日
             for entry in self.work_dates {
@@ -367,11 +366,10 @@ impl<'a> WorkCalendar<'a> {
                 if !in_range(bytes) {
                     continue;
                 }
-                if let Some(date) = key_to_date(bytes) {
-                    if !self.week[date.weekday().num_days_from_monday() as usize] {
+                if let Some(date) = key_to_date(bytes)
+                    && !self.week[date.weekday().num_days_from_monday() as usize] {
                         rest -= 1;
                     }
-                }
             }
         }
         total - rest

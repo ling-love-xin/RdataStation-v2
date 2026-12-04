@@ -4,7 +4,7 @@
 // 只用系统临时目录，不碰用户项目、不碰全局库。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use editor_model::contract::svc::MetaPort;
@@ -29,7 +29,7 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn seed_file(root: &PathBuf, relative: &str, content: &str) -> PathBuf {
+fn seed_file(root: &Path, relative: &str, content: &str) -> PathBuf {
     let file = root.join(relative);
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent).expect("文件目录可建");

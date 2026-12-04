@@ -312,6 +312,8 @@ impl ProbeDialogState {
     }
 
     /// 当前编辑态 → 探查配置；解析失败返回 `None` 并写行内提示。
+    // `to_` 表示「转成配置」，且必须 `&mut self`（解析会写行内提示），不适用按引用取值的约定。
+    #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_config(&mut self) -> Option<crate::model::ProbeConfig> {
         let amount = match self.amount_mode {
             ProbeAmountMode::Full => crate::model::ProbeAmount::Full,
@@ -466,7 +468,7 @@ pub struct InsightView {
 ///   不建子表），迷你统计随取样回填（C7）。
 /// - `Full`（全量档）：评估**确认窗口生成的表**（确认窗口的行数/百分比已落到
 ///   建表层；进入 EDA 自动评估，见 `set_table_profile`）。
-/// 临时表目标没有取样 / 全量概念，恒 `Sample`。
+///   临时表目标没有取样 / 全量概念，恒 `Sample`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InsightScope {
     /// 取样（默认）：评估全表的查询级过滤

@@ -239,8 +239,8 @@ impl DataSourceService {
         // 两层模型优先：资源 / 链与旧表**同 id** 时只保留两层那条（迁移是 1:1 沿用 id，
         // 展示两份等于同一个档案出现两次）。
         let mut nodes: Vec<NetworkConfig> = Vec::new();
-        if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await {
-            if let Ok(conn) = pool_conn.inner() {
+        if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
+            && let Ok(conn) = pool_conn.inner() {
                 use engine::persistence::network_two_layer as tl;
                 if let Ok(resources) = tl::list_resources(conn, None) {
                     for r in resources {
@@ -275,7 +275,6 @@ impl DataSourceService {
                     }
                 }
             }
-        }
         let node_ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
         let mut list = self.global_db.list_network_configs(None).await?;
         list.retain(|n| !node_ids.contains(&n.id));
@@ -337,8 +336,8 @@ impl DataSourceService {
         &self,
         name: &str,
     ) -> Result<Option<(String, String)>, CoreError> {
-        if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await {
-            if let Ok(conn) = pool_conn.inner() {
+        if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
+            && let Ok(conn) = pool_conn.inner() {
                 use engine::persistence::network_two_layer as tl;
                 if let Ok(Some(chain)) = tl::chain_by_name(conn, name) {
                     let cfg = tl::expand_chain_config(conn, &chain.id)?
@@ -349,7 +348,6 @@ impl DataSourceService {
                     return Ok(Some((network_type_of_kind(&r.kind).to_string(), r.props)));
                 }
             }
-        }
         let items = self.global_db.list_network_configs(None).await?;
         let Some(id) = items
             .iter()
@@ -367,8 +365,8 @@ impl DataSourceService {
 
     /// 按名称找两层节点的 id（删除守卫要 id；资源 / 链 / 旧表同名行都查）。
     pub async fn network_node_id_by_name(&self, name: &str) -> Result<Option<String>, CoreError> {
-        if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await {
-            if let Ok(conn) = pool_conn.inner() {
+        if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
+            && let Ok(conn) = pool_conn.inner() {
                 use engine::persistence::network_two_layer as tl;
                 if let Ok(Some(chain)) = tl::chain_by_name(conn, name) {
                     return Ok(Some(chain.id));
@@ -377,7 +375,6 @@ impl DataSourceService {
                     return Ok(Some(r.id));
                 }
             }
-        }
         Ok(self
             .global_db
             .list_network_configs(None)
@@ -531,11 +528,10 @@ impl DataSourceService {
             for c in &list {
                 match field {
                     ReferenceField::AuthConfig => {
-                        if let Some(id) = c.auth_config_id.as_deref() {
-                            if let Some(entry) = map.get_mut(id) {
+                        if let Some(id) = c.auth_config_id.as_deref()
+                            && let Some(entry) = map.get_mut(id) {
                                 entry.global += 1;
                             }
-                        }
                     }
                     // 决策 #136：只认有序 `network_refs`（旧单值列不再参与建链，也不再计数）。
                     ReferenceField::NetworkConfig => {
@@ -546,11 +542,10 @@ impl DataSourceService {
                         }
                     }
                     ReferenceField::Environment => {
-                        if let Some(id) = c.environment_id.as_deref() {
-                            if let Some(entry) = map.get_mut(id) {
+                        if let Some(id) = c.environment_id.as_deref()
+                            && let Some(entry) = map.get_mut(id) {
                                 entry.global += 1;
                             }
-                        }
                     }
                 }
             }
@@ -559,9 +554,9 @@ impl DataSourceService {
         // 两层模型：资源被**链**的 hop 引用（删除守卫必须看见，否则删掉后整条链失效）。
         if matches!(field, ReferenceField::NetworkConfig) {
             use engine::persistence::network_two_layer as tl;
-            if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await {
-                if let Ok(conn) = pool_conn.inner() {
-                    if let Ok(chains) = tl::list_chains(conn) {
+            if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
+                && let Ok(conn) = pool_conn.inner()
+                    && let Ok(chains) = tl::list_chains(conn) {
                         for c in chains {
                             for hop in tl::chain_hop_ids(&c) {
                                 if let Some(entry) = map.get_mut(&hop) {
@@ -570,8 +565,6 @@ impl DataSourceService {
                             }
                         }
                     }
-                }
-            }
         }
 
         // 项目侧：当前打开项目 + **名册里的其它项目**（#33：删除守卫不再漏掉已关闭项目；
@@ -610,11 +603,10 @@ impl DataSourceService {
             for c in &rows {
                 match field {
                     ReferenceField::AuthConfig => {
-                        if let Some(id) = c.auth_config_id.as_deref() {
-                            if map.contains_key(id) {
+                        if let Some(id) = c.auth_config_id.as_deref()
+                            && map.contains_key(id) {
                                 hit_ids.push(id.to_string());
                             }
-                        }
                     }
                     // 决策 #136：一条连接可引用多个节点，逐行计数（停用行也计数——
                     // 删除档案仍会改变该连接的行为）。
@@ -626,11 +618,10 @@ impl DataSourceService {
                         }
                     }
                     ReferenceField::Environment => {
-                        if let Some(id) = c.environment_id.as_deref() {
-                            if map.contains_key(id) {
+                        if let Some(id) = c.environment_id.as_deref()
+                            && map.contains_key(id) {
                                 hit_ids.push(id.to_string());
                             }
-                        }
                     }
                 }
             }

@@ -415,7 +415,7 @@ pub fn thousands(value: usize) -> String {
 pub(crate) fn group_digits(digits: &str) -> String {
     let mut text = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, ch) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(',');
         }
         text.push(ch);
@@ -793,8 +793,8 @@ pub fn render_status_row(
                 .unwrap_or_else(|| placeholder_btn(placeholders[FIRST_PAGER_ACTION + 3])),
         );
     }
-    let fetch_page = shown(StatusCommand::FetchPage).then(|| controls.more).flatten();
-    let fetch_all = shown(StatusCommand::FetchAll).then(|| controls.fetch_all).flatten();
+    let fetch_page = shown(StatusCommand::FetchPage).then_some(controls.more).flatten();
+    let fetch_all = shown(StatusCommand::FetchAll).then_some(controls.fetch_all).flatten();
     // 系统段拆成两颗、各归其位（真值组序见 `createStatusBar0`）：刷新是**最左第一组**
     // （`rsToolbar` 的 `populateRefreshButton`，`ResultSetViewer.java:2059-2074`），导出走的是
     // 行导航之后的「添加 / 导出」组（`TOOLBAR_EXPORT_CONTRIBUTION_ID` + `TOOLBAR_GROUP_ADDITIONS`

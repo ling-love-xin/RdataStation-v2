@@ -26,7 +26,7 @@ fn item_matches_filter(name: &str, query: &str) -> bool {
 
 /// 列表可见判据 = 名称匹配 ∧ 类型筛选（`None` = 全部）。
 fn item_visible(item: &ManagerItem, query: &str, type_filter: Option<&str>) -> bool {
-    item_matches_filter(&item.name, query) && type_filter.map_or(true, |t| item.tpe == t)
+    item_matches_filter(&item.name, query) && type_filter.is_none_or(|t| item.tpe == t)
 }
 
 /// 取字段输入实体（键不存在 → None）。

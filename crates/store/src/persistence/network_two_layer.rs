@@ -305,10 +305,8 @@ pub fn list_chains(conn: &Connection) -> Result<Vec<NetChain>, CoreError> {
         .query_map([], row_to_chain)
         .map_err(|e| storage_err("query_chains", e.to_string()))?;
     let mut items = Vec::new();
-    for row in rows {
-        if let Ok(c) = row {
-            items.push(c);
-        }
+    for c in rows.flatten() {
+        items.push(c);
     }
     Ok(items)
 }

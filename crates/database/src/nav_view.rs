@@ -820,11 +820,13 @@ impl NavView {
     /// 构造：注入宿主端口，并从宿主恢复 facet 筛选（UI 偏好，跟项目无关）。
     pub fn new(host: Rc<dyn NavHost>, cx: &mut Context<Self>) -> Self {
         let saved = host.nav_filters(cx);
-        let mut nav = NavViewState::default();
-        nav.source_filter = saved.source.as_deref().and_then(NavSource::from_key);
-        nav.type_filter = saved.db_type.clone();
-        nav.driver_filter = saved.driver.clone();
-        nav.tag_filter = saved.tag.clone();
+        let nav = NavViewState {
+            source_filter: saved.source.as_deref().and_then(NavSource::from_key),
+            type_filter: saved.db_type.clone(),
+            driver_filter: saved.driver.clone(),
+            tag_filter: saved.tag.clone(),
+            ..Default::default()
+        };
         Self {
             host,
             focus_handle: cx.focus_handle(),
@@ -1021,12 +1023,11 @@ impl NavView {
         let Some(item) = self.nav_selected() else {
             return;
         };
-        if item.has_children && !item.expanded {
-            if let Some(path) = item.path {
+        if item.has_children && !item.expanded
+            && let Some(path) = item.path {
                 self.toggle_nav_node(&item.conn_id, &item.key, path, cx);
                 cx.notify();
             }
-        }
     }
 
     /// ←：折叠选中节点（已展开）。
@@ -1034,12 +1035,11 @@ impl NavView {
         let Some(item) = self.nav_selected() else {
             return;
         };
-        if item.has_children && item.expanded {
-            if let Some(path) = item.path {
+        if item.has_children && item.expanded
+            && let Some(path) = item.path {
                 self.toggle_nav_node(&item.conn_id, &item.key, path, cx);
                 cx.notify();
             }
-        }
     }
 
     /// Enter / F4：打开选中节点的属性面板（无属性定位时为无操作）。

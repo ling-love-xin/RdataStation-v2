@@ -169,18 +169,18 @@ fn panel_at(cx: &mut TestAppContext, width: f32, objects: Vec<Object>, key: &'st
 /// `new` 会自己 `refresh`（真去查库，headless 下拿到空清单）。这里按生产口径接手：
 /// 上游取好的清单写进 `Shared`，再把面板那份可见行缓存作废——**不**动 epoch，
 /// 否则 render 里排的 `defer_in` 会再跑一次 refresh 把清单又覆盖成空。
-fn host_window<'a>(
-    cx: &'a mut TestAppContext,
+fn host_window(
+    cx: &mut TestAppContext,
     width: f32,
     objects: Vec<Object>,
-) -> (Entity<DataObjectsTab>, &'a mut VisualTestContext) {
+) -> (Entity<DataObjectsTab>, &mut VisualTestContext) {
     use std::cell::RefCell;
     use std::rc::Rc;
 
     let shared = Shared::new();
     let slot: Rc<RefCell<Option<Entity<DataObjectsTab>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
-    let (_, mut vcx) = cx.add_window_view({
+    let (_, vcx) = cx.add_window_view({
         let shared = shared.clone();
         move |_window, cx| {
             let panel = cx.new(|cx| DataObjectsTab::new(shared, cx));
@@ -193,7 +193,7 @@ fn host_window<'a>(
     vcx.update(|_, app| {
         panel.update(app, |tab, _| tab.rows_cache = None);
     });
-    settle(&mut vcx);
+    settle(vcx);
     (panel, vcx)
 }
 
@@ -257,12 +257,12 @@ fn measure_row_layout(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
 
     // 1) 文字自然宽度（字形全宽，不受面板宽度影响）
-    let (_, mut vcx) = cx.add_window_view(|_window, _cx| Natural {
+    let (_, vcx) = cx.add_window_view(|_window, _cx| Natural {
         name: long_name(),
         note: "源表副本 · 载入内存",
         state: LONG_STATE,
     });
-    settle(&mut vcx);
+    settle(vcx);
     println!(
         "NATURAL  name(14px)={}  note(12px)={}  state(12px)={}",
         fmt(w(vcx, "natural-name")),
@@ -394,13 +394,13 @@ fn marquee_runs_only_on_the_hovered_row_that_does_not_fit(cx: &mut TestAppContex
     )];
 
     // 1) 窄面板（260）：名字 210px 塞进 111px 的格子
-    let (_panel, mut vcx) = host_window(cx, 260.0, objects.clone());
+    let (_panel, vcx) = host_window(cx, 260.0, objects.clone());
     let cell = w(vcx, "data-object-name-result:probe").expect("名字格应有宽度");
     let row_box = vcx
         .debug_bounds("data-object-row-result:probe")
         .expect("行应有坐标");
     vcx.simulate_mouse_move(row_box.center(), None, Modifiers::default());
-    settle(&mut vcx);
+    settle(vcx);
 
     let inner =
         w(vcx, "data-object-marquee-result:probe").expect("名字放不下时 hover 应改画走马灯");
@@ -430,13 +430,13 @@ fn marquee_runs_only_on_the_hovered_row_that_does_not_fit(cx: &mut TestAppContex
     );
 
     // 2) 宽面板（680）：名字放得下，hover 也不许滚
-    let (_panel, mut vcx) = host_window(cx, 680.0, objects);
+    let (_panel, vcx) = host_window(cx, 680.0, objects);
     let wide_cell = w(vcx, "data-object-name-result:probe").expect("名字格应有宽度");
     let row_box = vcx
         .debug_bounds("data-object-row-result:probe")
         .expect("行应有坐标");
     vcx.simulate_mouse_move(row_box.center(), None, Modifiers::default());
-    settle(&mut vcx);
+    settle(vcx);
     assert!(
         w(vcx, "data-object-marquee-result:probe").is_none(),
         "名字放得下（{wide_cell:.1}px 格子装 210px 的字）时不该出现走马灯"

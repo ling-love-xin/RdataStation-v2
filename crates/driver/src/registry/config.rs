@@ -262,8 +262,8 @@ impl DriverConnectionConfig {
             .map(|(k, v)| format!("{}={}", k, v))
             .collect();
 
-        if let Some(ref enc) = self.encoding {
-            if !self.options.contains_key("charset") {
+        if let Some(ref enc) = self.encoding
+            && !self.options.contains_key("charset") {
                 let charset = match enc.as_str() {
                     "GBK" => "gbk",
                     "Latin-1" => "latin1",
@@ -271,15 +271,13 @@ impl DriverConnectionConfig {
                 };
                 params.push(format!("charset={}", charset));
             }
-        }
 
-        if let Some(ct) = self.connect_timeout {
-            if !self.options.contains_key("connect_timeout")
+        if let Some(ct) = self.connect_timeout
+            && !self.options.contains_key("connect_timeout")
                 && !self.options.contains_key("connectTimeout")
             {
                 params.push(format!("connect_timeout={}", ct));
             }
-        }
 
         for (k, v) in &self.driver_properties {
             if !self.options.contains_key(k) {

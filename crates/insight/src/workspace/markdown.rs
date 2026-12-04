@@ -48,7 +48,7 @@ pub(crate) fn render_markdown_report(profile: &TableProfileView) -> String {
                 }
             }
         }
-        by_col.sort_by(|a, b| b.1.cmp(&a.1));
+        by_col.sort_by_key(|c| std::cmp::Reverse(c.1));
         for (column, n) in by_col.iter().take(3) {
             worth.push(format!("{column} 检查器未命中 {n} 条"));
         }
@@ -244,7 +244,7 @@ pub(crate) fn render_multi_result(result: &MultiResultView, theme: &Theme) -> Di
                 body = body.child(line);
             }
             panel_box(
-                &theme,
+                theme,
                 "规则输出",
                 String::new(),
                 div().v_flex().w_full().child(head).child(body),

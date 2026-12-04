@@ -188,13 +188,11 @@ impl ScratchpadStore {
 
             // 1. 旧配置迁移（rename 失败时退回复制，兼容跨设备场景）。
             let legacy_config = legacy_dir.join(LEGACY_CONFIG_FILE);
-            if legacy_config.is_file() && !self.config_path.exists() {
-                if fs::rename(&legacy_config, &self.config_path).await.is_err() {
-                    if let Ok(content) = fs::read(&legacy_config).await {
+            if legacy_config.is_file() && !self.config_path.exists()
+                && fs::rename(&legacy_config, &self.config_path).await.is_err()
+                    && let Ok(content) = fs::read(&legacy_config).await {
                         let _ = fs::write(&self.config_path, content).await;
                     }
-                }
-            }
 
             // 2. 用户文件搬进模块根（跳过隐藏项；同名保留）。
             self.move_dir_contents(&legacy_dir, &self.scratchpad_dir, true)
@@ -1124,11 +1122,10 @@ impl ScratchpadStore {
     fn sidecar_path(&self, relative_path: &str) -> PathBuf {
         let p = Path::new(relative_path);
         let mut out = self.meta_dir.join(META_SUBDIR_FILES);
-        if let Some(dir) = p.parent() {
-            if !dir.as_os_str().is_empty() {
+        if let Some(dir) = p.parent()
+            && !dir.as_os_str().is_empty() {
                 out = out.join(dir);
             }
-        }
         let name = p.file_name().unwrap_or_default().to_string_lossy();
         out.join(format!("{name}.meta.json"))
     }

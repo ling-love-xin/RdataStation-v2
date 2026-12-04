@@ -367,11 +367,10 @@ impl EditorResultHost {
                             .borrow_mut()
                             .store_mut()
                             .mutate_local_rows(&document, active, |set| {
-                                if let Some(row) = set.local_row_mut(local_id) {
-                                    if let Some(cell) = row.cells.get_mut(column) {
+                                if let Some(row) = set.local_row_mut(local_id)
+                                    && let Some(cell) = row.cells.get_mut(column) {
                                         *cell = edited;
                                     }
-                                }
                             });
                     },
                 ));
@@ -1082,7 +1081,7 @@ impl Render for EditorResultHost {
                     // 拖到哪记到哪：末位 panel 即结果区，换算回 rem 存字段
                     //（`Pixels` 的 `.0` 不可外读，`Pixels / f32` 直接得 f32，同旧宿主写法）。
                     if let Some(size) = state.read(cx).sizes().last().copied() {
-                        height.set((size / font_size).into());
+                        height.set(size / font_size);
                     }
                 })
                 .into_any_element()

@@ -229,8 +229,7 @@ pub async fn sample_federated_sources(
     };
     let mounts: Vec<engine::analysis::mount::MountSpec> =
         entries.iter().map(|e| e.mount.clone()).collect();
-    let plan = engine::analysis::mount::plan_for(&channel, &mounts, None, owner)
-        .map_err(|e| e)?;
+    let plan = engine::analysis::mount::plan_for(&channel, &mounts, None, owner)?;
     if plan.mounts.len() != entries.len() {
         return Err(CoreError::common(CommonError::General(format!(
             "计划里的源被去重成 {} 个，宿主给了 {} 个",
@@ -491,8 +490,8 @@ async fn sample_from_connection(
         // 行式载荷（JSON 往返）没有 schema 可直灌，走下方 JSON 打型路径
         shared::models::QueryPayload::Rows(_) => None,
     };
-    if let Some(batch) = first_batch {
-        if !batch.schema().fields().is_empty() {
+    if let Some(batch) = first_batch
+        && !batch.schema().fields().is_empty() {
             let duckdb = insight_engine::get_or_create_duckdb()?;
             let conn = duckdb.lock().map_err(|e| {
                 CoreError::common(CommonError::General(format!("DuckDB lock error: {e}")))
@@ -503,7 +502,6 @@ async fn sample_from_connection(
                 "source_sample",
             );
         }
-    }
 
     let (columns, rows) = crate::service::result_columns_and_rows(&result.result);
     if columns.is_empty() {

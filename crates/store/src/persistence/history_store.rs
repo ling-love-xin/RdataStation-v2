@@ -245,26 +245,23 @@ impl HistoryFilter {
     /// 检查记录是否匹配筛选条件
     fn matches(&self, record: &HistoryRecord) -> bool {
         // 数据库类型筛选
-        if let Some(ref db_type) = self.db_type {
-            if record.db_type != *db_type {
+        if let Some(ref db_type) = self.db_type
+            && record.db_type != *db_type {
                 return false;
             }
-        }
 
         // 连接 ID 筛选
-        if let Some(ref conn_id) = self.connection_id {
-            if record.connection_id != *conn_id {
+        if let Some(ref conn_id) = self.connection_id
+            && record.connection_id != *conn_id {
                 return false;
             }
-        }
 
         // 驱动实现筛选（D8d / A-7）：老记录没有 driver_id（`None`），
         // 选了具体驱动就把它们排除——这正是「这条到底哪条驱动跑的」要的答案。
-        if let Some(ref driver_id) = self.driver_id {
-            if record.driver_id.as_deref() != Some(driver_id.as_str()) {
+        if let Some(ref driver_id) = self.driver_id
+            && record.driver_id.as_deref() != Some(driver_id.as_str()) {
                 return false;
             }
-        }
 
         // 成功/失败筛选
         if self.success_only && !record.success {
@@ -275,16 +272,14 @@ impl HistoryFilter {
         }
 
         // 时间范围筛选
-        if let Some(start) = self.start_time {
-            if record.timestamp < start {
+        if let Some(start) = self.start_time
+            && record.timestamp < start {
                 return false;
             }
-        }
-        if let Some(end) = self.end_time {
-            if record.timestamp > end {
+        if let Some(end) = self.end_time
+            && record.timestamp > end {
                 return false;
             }
-        }
 
         // 关键词搜索
         if let Some(ref keyword) = self.keyword {
@@ -360,11 +355,10 @@ impl HistoryStore {
     ///
     /// 如果保存成功返回 Ok(())，否则返回 IO 错误
     pub fn save(&self) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            if !parent.exists() {
+        if let Some(parent) = self.path.parent()
+            && !parent.exists() {
                 std::fs::create_dir_all(parent)?;
             }
-        }
 
         let json = Self::serialize_history(&self.records);
         let mut file = File::create(&self.path)?;

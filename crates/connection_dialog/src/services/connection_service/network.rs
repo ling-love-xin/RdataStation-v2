@@ -155,15 +155,13 @@ pub async fn resolve_network_method_with_project(
     // ===== 全局配置（G_ 前缀或无前缀） =====
     if let Some(gdb) = engine::migration::get_global_db_manager() {
         // 两层模型优先：资源 / 链命中即用（链在这里展开成旧格式 hop 数组）。
-        if let Ok(conn) = gdb.sqlite_pool().acquire().await {
-            if let Ok(inner) = conn.inner() {
-                if let Some((t, cfg, auth)) = two_layer_lookup(inner, net_id) {
+        if let Ok(conn) = gdb.sqlite_pool().acquire().await
+            && let Ok(inner) = conn.inner()
+                && let Some((t, cfg, auth)) = two_layer_lookup(inner, net_id) {
                     return parse_network_config_json(&t, &cfg, auth.as_deref(), None).await;
                 }
-            }
-        }
-        if let Ok(nets) = gdb.list_network_configs(None).await {
-            if let Some(net) = nets.iter().find(|n| n.id == net_id) {
+        if let Ok(nets) = gdb.list_network_configs(None).await
+            && let Some(net) = nets.iter().find(|n| n.id == net_id) {
                 return parse_network_config_json(
                     &net.network_type,
                     &net.config,
@@ -172,12 +170,11 @@ pub async fn resolve_network_method_with_project(
                 )
                 .await;
             }
-        }
     }
 
     // ===== 向后兼容：无前缀时也查项目 DB =====
-    if !net_id.starts_with("G_") {
-        if let Some(pp) = project_path {
+    if !net_id.starts_with("G_")
+        && let Some(pp) = project_path {
             let db_path = Path::new(pp).join(".RSmeta").join("project.db");
             if db_path.exists() {
                 if let Some((t, cfg, auth)) = project_query_two_layer(&db_path, net_id) {
@@ -197,7 +194,6 @@ pub async fn resolve_network_method_with_project(
                 }
             }
         }
-    }
 
     tracing::warn!(net_id = %net_id, "未找到网络配置");
     Ok(None)
@@ -298,13 +294,12 @@ pub async fn parse_network_config_json(
                     .map_err(|e| CoreError::from(format!("解析 SSH 隧道配置 JSON 失败: {}", e)))?;
 
             // 如果有 auth_config_id，从 auth_configs 读取网络认证并注入
-            if let Some(auth_id) = auth_config_id {
-                if let Some(auth_data) =
+            if let Some(auth_id) = auth_config_id
+                && let Some(auth_data) =
                     load_auth_data_from_db_for_network(auth_id, project_path).await?
                 {
                     ssh_config = inject_ssh_auth_from_auth_data(ssh_config, &auth_data);
                 }
-            }
 
             Ok(Some(ConnectionMethod::Ssh(ssh_config)))
         }
@@ -319,13 +314,12 @@ pub async fn parse_network_config_json(
                     .map_err(|e| CoreError::from(format!("解析代理配置 JSON 失败: {}", e)))?;
 
             // 如果有 auth_config_id，从 auth_configs 读取网络认证并注入
-            if let Some(auth_id) = auth_config_id {
-                if let Some(auth_data) =
+            if let Some(auth_id) = auth_config_id
+                && let Some(auth_data) =
                     load_auth_data_from_db_for_network(auth_id, project_path).await?
                 {
                     proxy_config = inject_proxy_auth_from_auth_data(proxy_config, &auth_data);
                 }
-            }
 
             if kind.starts_with("socks") {
                 Ok(Some(ConnectionMethod::SocksProxy(proxy_config)))
@@ -443,28 +437,25 @@ async fn load_auth_data_from_db_for_network(
     project_path: Option<&str>,
 ) -> Result<Option<String>, CoreError> {
     // 优先从全局数据库读取
-    if let Some(gdb) = engine::migration::get_global_db_manager() {
-        if let Ok(Some(auth_config)) = gdb.get_auth_config(auth_config_id).await {
+    if let Some(gdb) = engine::migration::get_global_db_manager()
+        && let Ok(Some(auth_config)) = gdb.get_auth_config(auth_config_id).await {
             let auth_data =
                 engine::persistence::auth_store::decrypt_auth_data(&auth_config.auth_data)?;
             return Ok(Some(auth_data));
         }
-    }
 
     // 全局未找到，尝试从项目数据库读取（项目级网络认证配置）
     if let Some(pp) = project_path {
         let db_path = std::path::Path::new(pp).join(".RSmeta").join("project.db");
-        if db_path.exists() {
-            if let Ok(conn) = rusqlite::Connection::open(&db_path) {
-                if let Ok(Some(auth_config)) =
+        if db_path.exists()
+            && let Ok(conn) = rusqlite::Connection::open(&db_path)
+                && let Ok(Some(auth_config)) =
                     engine::persistence::auth_store::get_auth_config(&conn, auth_config_id)
                 {
                     let auth_data =
                         engine::persistence::auth_store::decrypt_auth_data(&auth_config.auth_data)?;
                     return Ok(Some(auth_data));
                 }
-            }
-        }
     }
 
     Ok(None)
@@ -486,16 +477,15 @@ fn inject_ssh_auth_from_auth_data(
     };
 
     // 优先使用 auth_data 中的 username
-    if let Some(username) = obj.get("username").and_then(|v| v.as_str()) {
-        if !username.is_empty() {
+    if let Some(username) = obj.get("username").and_then(|v| v.as_str())
+        && !username.is_empty() {
             ssh_config.username = username.to_string();
         }
-    }
 
     // 根据常见的 SSH 认证类型注入认证
     // 首先尝试私钥认证
-    if let Some(key_path) = obj.get("keyPath").and_then(|v| v.as_str()) {
-        if !key_path.is_empty() {
+    if let Some(key_path) = obj.get("keyPath").and_then(|v| v.as_str())
+        && !key_path.is_empty() {
             let passphrase = obj
                 .get("passphrase")
                 .and_then(|v| v.as_str())
@@ -506,17 +496,15 @@ fn inject_ssh_auth_from_auth_data(
             };
             return ssh_config;
         }
-    }
 
     // 然后尝试密码认证
-    if let Some(password) = obj.get("password").and_then(|v| v.as_str()) {
-        if !password.is_empty() {
+    if let Some(password) = obj.get("password").and_then(|v| v.as_str())
+        && !password.is_empty() {
             ssh_config.auth = connection::config::SshAuth::Password {
                 password: password.to_string(),
             };
             return ssh_config;
         }
-    }
 
     ssh_config
 }
@@ -540,14 +528,13 @@ fn inject_proxy_auth_from_auth_data(
     let username = obj.get("username").and_then(|v| v.as_str());
     let password = obj.get("password").and_then(|v| v.as_str());
 
-    if let (Some(u), Some(p)) = (username, password) {
-        if !u.is_empty() && !p.is_empty() {
+    if let (Some(u), Some(p)) = (username, password)
+        && !u.is_empty() && !p.is_empty() {
             proxy_config.auth = Some(connection::config::ProxyAuth {
                 username: u.to_string(),
                 password: p.to_string(),
             });
         }
-    }
 
     proxy_config
 }

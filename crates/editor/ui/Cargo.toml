@@ -17,3 +17,6 @@ two-face.workspace = true
 # `#[gpui_kit::test]` 与 headless 测试窗口所需的支撑（不是生产依赖，门禁 ② 不读这一段）。
 gpui-kit = { workspace = true, features = ["test-support"] }
 
+
+[lints]
+workspace = true

@@ -191,10 +191,7 @@ impl<H: 'static> ListDelegate for TypeTreeDelegate<H> {
                 collapsed,
             } => {
                 // 分类头：箭头 + 标签 + 计数。整行可点（`List` 点击 → `confirm` 翻折叠位）。
-                let row = ListItem::new(ElementId::Name(SharedString::from(format!(
-                    "{}",
-                    category_section_key(category)
-                ))))
+                let row = ListItem::new(ElementId::Name(SharedString::from(category_section_key(category).to_string())))
                 .h(rems(crate::ui::DIALOG_ROW_HEIGHT))
                 .px_2()
                 .rounded(cx.theme().radius)
@@ -328,7 +325,7 @@ impl<H: 'static> ListDelegate for TypeTreeDelegate<H> {
             self.dialog.toggle_section(&category_section_key(category));
             // 行被点成“选中”是 `List` 点击链路的副产物；下一次 render 的同步会把选中行
             // 拉回真正的类型行（分类头本身不代表任何类型）。
-            let _ = self.entity.update(cx, |_, cx| cx.notify());
+            self.entity.update(cx, |_, cx| cx.notify());
             self.shared.dialog_redraw(cx);
             cx.notify();
             return;
@@ -338,16 +335,15 @@ impl<H: 'static> ListDelegate for TypeTreeDelegate<H> {
         };
         // 无可用驱动：确认 = 「去哪装」而不是「选不了」。先试着打开插件管理页；
         // 宿主没挂回调时退回 `select_type` 的守卫（结果行给原因，不静默）。
-        if !type_has_driver(&self.drivers, &type_id) {
-            if self.shared.show_plugin_manager(window, cx) {
-                let _ = self.entity.update(cx, |_, cx| cx.notify());
+        if !type_has_driver(&self.drivers, &type_id)
+            && self.shared.show_plugin_manager(window, cx) {
+                self.entity.update(cx, |_, cx| cx.notify());
                 self.shared.dialog_redraw(cx);
                 return;
             }
-        }
         // 与点击路径同一个入口：`select_type` 自带「无可用驱动不切换 + 结果行给原因」的守卫。
         self.dialog.select_type(&type_id, window, cx);
-        let _ = self.entity.update(cx, |_, cx| cx.notify());
+        self.entity.update(cx, |_, cx| cx.notify());
         self.shared.dialog_redraw(cx);
     }
 }

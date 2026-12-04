@@ -346,11 +346,10 @@ impl LayerPlan {
                                 return Err(LayerError::DuplicateSsh);
                             }
                         }
-                        k if k.is_proxy() => {
-                            if proxy.replace(i).is_some() {
+                        k if k.is_proxy()
+                            && proxy.replace(i).is_some() => {
                                 return Err(LayerError::DuplicateProxy);
                             }
-                        }
                         _ => {}
                     }
                 }
@@ -367,21 +366,18 @@ impl LayerPlan {
             }
         }
 
-        if let (Some(proxy), Some(tunnel)) = (proxy, ssh) {
-            if proxy > tunnel {
+        if let (Some(proxy), Some(tunnel)) = (proxy, ssh)
+            && proxy > tunnel {
                 return Err(LayerError::ProxyInsideTunnel { proxy, tunnel });
             }
-        }
-        if let (Some(forward), Some(inject)) = (last_forward, inject) {
-            if forward > inject {
+        if let (Some(forward), Some(inject)) = (last_forward, inject)
+            && forward > inject {
                 return Err(LayerError::ForwardAfterInject { forward, inject });
             }
-        }
-        if let Some(observe) = observe {
-            if observe != last {
+        if let Some(observe) = observe
+            && observe != last {
                 return Err(LayerError::ObserveNotLast { observe, last });
             }
-        }
         Ok(())
     }
 }

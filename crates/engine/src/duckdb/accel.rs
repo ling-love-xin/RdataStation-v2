@@ -468,11 +468,10 @@ pub fn ensure_on_instance(
     let session = instance.ensure_session(owner, "本地加速")?;
     let mounted = session.mount_sources(&[federated_source(source, &alias)])?;
     // 挂不上就是这条源不能用：当场说清，而不是等查询报"表不存在"
-    if let Some(entry) = mounted.first() {
-        if let MountState::Failed(reason) = &entry.state {
+    if let Some(entry) = mounted.first()
+        && let MountState::Failed(reason) = &entry.state {
             return Err(reason.clone());
         }
-    }
     // 未限定名落在这一条源上（与旧加速档的 `USE rds_src` 同一语义），
     // `use_catalog` 同时把 `memory.rds_tmp` 钉回 `search_path`——切换之后临时表还在。
     session.use_catalog(&alias)?;

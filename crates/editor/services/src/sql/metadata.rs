@@ -162,9 +162,7 @@ impl CatalogBuilder {
             return;
         }
         let key = table.qualified();
-        if !self.catalog.columns.contains_key(&key) {
-            self.catalog.columns.insert(key, Vec::new());
-        }
+        self.catalog.columns.entry(key).or_default();
         self.catalog.objects.push(table);
     }
 
@@ -199,7 +197,7 @@ impl CatalogBuilder {
 /// 不做模糊包含匹配：`duckdb` 里的 `db` 不该被当成 MySQL。
 pub fn dialect_for_driver(driver: &str) -> Option<SqlDialect> {
     let d = driver.trim().to_ascii_lowercase();
-    let head = d.split(|c: char| c == '-' || c == '_' || c == ' ').next()?;
+    let head = d.split(['-', '_', ' ']).next()?;
     match head {
         "mysql" | "mariadb" => Some(SqlDialect::Mysql),
         "postgres" | "postgresql" | "pg" => Some(SqlDialect::Postgres),

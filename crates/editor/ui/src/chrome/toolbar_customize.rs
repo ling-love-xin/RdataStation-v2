@@ -116,12 +116,11 @@ pub fn build(layout: &ToolbarLayout) -> CustomizeModel {
                 fixed: id.fixed_visible(),
             });
         }
-        if group.tail_separator {
-            if let Some(slot) = separators.get(used).copied() {
+        if group.tail_separator
+            && let Some(slot) = separators.get(used).copied() {
                 rows.push(Row::Separator { slot, index: used });
                 used += 1;
             }
-        }
     }
 
     // 没有归属组的分隔符（前导 / 连续 / 末尾新增）：仍然给行，保证可移可删

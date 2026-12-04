@@ -193,11 +193,10 @@ pub fn project_row(
     if !row.content.is_empty() {
         local.cursor = Some(position_of(&row.content, row.cursor_position));
     }
-    if let (Some(start), Some(end)) = (row.selection_start, row.selection_end) {
-        if start != end {
+    if let (Some(start), Some(end)) = (row.selection_start, row.selection_end)
+        && start != end {
             local.selection = Some(Selection { start, end });
         }
-    }
     if !row.schema.is_empty() {
         local.schema = Some(row.schema.clone());
     }

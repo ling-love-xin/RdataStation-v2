@@ -50,7 +50,7 @@ impl PreviewShared {
 impl ConnectionDialogHost for PreviewShared {
     fn dialog_redraw(&self, cx: &mut App) {
         if let Some(host) = self.host.borrow().clone() {
-            let _ = host.update(cx, |_, cx| cx.notify());
+            host.update(cx, |_, cx| cx.notify());
         }
     }
 

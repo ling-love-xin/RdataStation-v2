@@ -140,14 +140,15 @@ fn plan() -> Vec<Item> {
         collect_top_level(&src, &data_dir(), &config_dir(), &mut items);
     }
     // DuckDB 扩展：`~/.rdatastation/duckdb/extensions` → `<RDS_HOME>/extensions`。
-    if let Some(src) = legacy::home_extensions_dir() {
-        if src.exists() && src != extensions_dir() {
-            items.push(Item {
-                src,
-                dest: extensions_dir(),
-                overwrite: false,
-            });
-        }
+    if let Some(src) = legacy::home_extensions_dir()
+        && src.exists()
+        && src != extensions_dir()
+    {
+        items.push(Item {
+            src,
+            dest: extensions_dir(),
+            overwrite: false,
+        });
     }
 
     items
@@ -225,13 +226,13 @@ fn copy_file(src: &Path, dest: &Path, overwrite: bool, report: &mut MigrationRep
         report.skipped += 1;
         return;
     }
-    if let Some(parent) = dest.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            report
-                .errors
-                .push(format!("创建 {} 失败：{e}", parent.display()));
-            return;
-        }
+    if let Some(parent) = dest.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        report
+            .errors
+            .push(format!("创建 {} 失败：{e}", parent.display()));
+        return;
     }
     match std::fs::copy(src, dest) {
         Ok(_) => {

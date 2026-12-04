@@ -121,18 +121,18 @@ pub struct ObjectOverview {
     pub meta: Vec<(String, String)>,
 }
 
-/// 子项分区（下部左侧类别树 / 右部子项列表的一类；DBeaver 类别树对齐）。
-///
-/// `table` 由通用骨架按 [`PageId`] 合并（列/索引/约束/DDL 已通用取数）；
-/// provider 只声明类别集合、顺序与可用性——**新增类别 / 灰置类别都在这里**。
-/// 结构与置灰辅助见 [`crate::model::PropertySection`]。
+// 子项分区（下部左侧类别树 / 右部子项列表的一类；DBeaver 类别树对齐）。
+//
+// `table` 由通用骨架按 [`PageId`] 合并（列/索引/约束/DDL 已通用取数）；
+// provider 只声明类别集合、顺序与可用性——**新增类别 / 灰置类别都在这里**。
+// 结构与置灰辅助见 [`crate::model::PropertySection`]。
 
 /// 驱动无关的补充查询（洞察 counts + Select 候选的来源）。
 ///
 /// provider 声明（key → SQL）；通用骨架用连接执行：
 /// - **单行结果** → 取首行首列，写入 [`ProviderInput`] 的 `counts`（洞察指标）；
 /// - **多行结果** → 收集首列全量，写入 [`ProviderInput`] 的 `candidates`（Select 候选）。
-/// SQL 模板里 `{qualified}` = 目标对象的限定名（由骨架替换；provider 自行负责引号 / 方言）。
+///   SQL 模板里 `{qualified}` = 目标对象的限定名（由骨架替换；provider 自行负责引号 / 方言）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraQuery {
     pub key: &'static str,

@@ -354,7 +354,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             options.push((name, path.clone()));
             current_path = Some(path);
         }
-        if let Some(list) = project::service::list_recent(8).ok() {
+        if let Ok(list) = project::service::list_recent(8) {
             for item in list {
                 let path = item.path.to_string_lossy().to_string();
                 if Some(path.clone()) == current_path || options.iter().any(|(_, v)| *v == path) {
@@ -615,7 +615,7 @@ impl<H: 'static> ConnectionDialogState<H> {
         match DataSourceService::global().and_then(|s| s.create_group(&name, "", project_path)) {
             Ok(_) => {
                 // 重载目录 + 同步勾选态（新组默认未勾选；多对多保存时以勾选态为准）。
-                if let Some(service) = DataSourceService::global().ok() {
+                if let Ok(service) = DataSourceService::global() {
                     let groups = service.list_groups(if root.is_empty() {
                         None
                     } else {
@@ -1140,11 +1140,10 @@ impl<H: 'static> ConnectionDialogState<H> {
             .first()
             .cloned();
         // 换类型 = 换协议：旧 URI 的 scheme / 端口 / 库名都属于上一种库，先清掉再套新默认值。
-        if previous_type != type_id {
-            if let Some(driver) = first_driver.as_ref() {
+        if previous_type != type_id
+            && let Some(driver) = first_driver.as_ref() {
                 self.reset_stale_endpoint(driver, window, cx);
             }
-        }
         // 规则 1（决策 #110）：新建文件型连接时地址默认 = 当前项目根（地址=本项目）。
         // 仅文件型（SQLite / DuckDB）适用——网络型的 URI 没有「本项目」语义；已填值不覆盖。
         if crate::services::data_source_service::is_file_db_driver(type_id)
@@ -1156,7 +1155,7 @@ impl<H: 'static> ConnectionDialogState<H> {
             }
         }
         self.refresh_driver_items(window, cx);
-        let first = first_driver.as_ref().map(|d| driver_menu_label(d));
+        let first = first_driver.as_ref().map(driver_menu_label);
         match first {
             Some(name) => {
                 set_select_value(&self.driver, &name, window, cx);
@@ -1278,13 +1277,12 @@ impl<H: 'static> ConnectionDialogState<H> {
         self.refresh_driver_items(window, cx);
         let mut hit = self.resolve_driver(value);
         // 旧草稿 / 仅给驱动值时类型可能为空：命中后补全类型并重建选项，保证下拉可显示。
-        if let Some(d) = &hit {
-            if self.selected_type.borrow().is_empty() {
+        if let Some(d) = &hit
+            && self.selected_type.borrow().is_empty() {
                 *self.selected_type.borrow_mut() = d.type_id.clone();
                 self.refresh_driver_items(window, cx);
                 hit = self.resolve_driver(value).or(hit);
             }
-        }
         match &hit {
             Some(d) => {
                 let short = driver_menu_label(d);
@@ -1397,16 +1395,14 @@ impl<H: 'static> ConnectionDialogState<H> {
         }
 
         // 引用选择：名称已存在于下拉选项中则选中（选项在 refresh_meta 后已就绪）。
-        if let Some(aid) = &ds.auth_config_id {
-            if let Some(a) = self.auth_list.borrow().iter().find(|a| &a.id == aid) {
-                if let Some(n) = &a.name {
+        if let Some(aid) = &ds.auth_config_id
+            && let Some(a) = self.auth_list.borrow().iter().find(|a| &a.id == aid)
+                && let Some(n) = &a.name {
                     let n = n.clone();
                     self.auth_ref.update(cx, |s, cx| {
                         s.set_selected_value(&SharedString::from(n), window, cx)
                     });
                 }
-            }
-        }
         // 决策 #136：只认 `network_refs`；为空即直连（不回退旧单值列，不做迁移）。
         {
             let rows = parse_saved_network_refs(ds.network_refs.as_deref());
@@ -1441,33 +1437,31 @@ impl<H: 'static> ConnectionDialogState<H> {
             // 回读后重算每个引用行的展开视图（目录已在 refresh_meta 就绪）。
             self.refresh_network_rows(cx);
         }
-        if let Some(eid) = &ds.environment_id {
-            if let Some(e) = self.env_list.borrow().iter().find(|e| &e.id == eid) {
+        if let Some(eid) = &ds.environment_id
+            && let Some(e) = self.env_list.borrow().iter().find(|e| &e.id == eid) {
                 let n = e.name.clone();
                 self.env.update(cx, |s, cx| {
                     s.set_selected_value(&SharedString::from(n), window, cx)
                 });
             }
-        }
 
         // 驱动属性（JSON → key-value 列表）。
         // **不造默认值**（§15）：库里没有就留空，由 render 的同步点按**驱动声明**填
         // （`drivers.driver_properties`）——以前这里会在空值塞一条 `connect_timeout`，
         // 而该键对 `mysql_native` 是未知参数（连接直接报错）。
-        if let Some(props_json) = &ds.driver_properties {
-            if let Ok(map) =
+        if let Some(props_json) = &ds.driver_properties
+            && let Ok(map) =
                 serde_json::from_str::<std::collections::BTreeMap<String, String>>(props_json)
             {
                 *self.props.borrow_mut() = map.into_iter().collect();
             }
-        }
 
         // 高级选项：ssl / policy_overrides（`network_chain` 内联链已撤下，见架构 §14 #25）。
         // 「连接安全」卡片开关先复位为「关」：新表单 / 无 ssl 覆盖的连接都按默认收起，
         // 下面读到 ssl 子对象才置开（用户 2026-11-30 口径）。
         self.ssl_enabled.set(false);
-        if let Some(adv) = &ds.advanced_options {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(adv) {
+        if let Some(adv) = &ds.advanced_options
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(adv) {
                 if let Some(ssl) = v.get("ssl").and_then(|c| c.as_object()) {
                     if let Some(mode) = ssl.get("mode").and_then(|m| m.as_str()) {
                         let mode = mode.to_string();
@@ -1516,7 +1510,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                 let nav = connection::model::NavigatorSettings::from_advanced_options(Some(adv));
                 self.show_system_objects.set(nav.show_system_objects);
             }
-        }
 
         // 连接 options（第四行驱动附加项）：PG「显示所有数据库」/ Oracle「服务名·SID」。
         // 两个键互不干扰，缺失即默认值（改回默认也算一次真实修改，这里只读不改）。
@@ -1856,7 +1849,7 @@ impl ClonedDialogState {
                     Some(r.trim().to_string())
                 }
             },
-            tags: tags_to_json(&self.tags_input.read(cx).value().to_string()),
+            tags: tags_to_json(self.tags_input.read(cx).value().as_ref()),
             driver_id: selected_driver.as_ref().map(|d| d.id.clone()),
             environment_id,
             auth_config_id,
@@ -2095,6 +2088,28 @@ pub(crate) fn url_matches_driver_template(url: &str, template: Option<&str>) -> 
         )
 }
 
+/// 写回文件选择结果（打开 / 新建共用）：有值时更新地址输入；所有结局都写结果行并通知宿主重渲。
+///
+/// `cx` 为窗口异步上下文（`App::prompt_for_paths` / `prompt_for_new_path` 的 oneshot 回传约定），
+/// `set_value` 需要窗口句柄，故统一在 `cx.update` 内完成。
+fn apply_file_pick<H: 'static>(
+    target: &Entity<InputState>,
+    result: &Rc<RefCell<Option<ResultLine>>>,
+    value: Option<String>,
+    message: String,
+    ok: bool,
+    entity: &Entity<H>,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) {
+    let _ = cx.update(|window, cx| {
+        if let Some(value) = value {
+            target.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+        set_result_ok(result, ok, message);
+        entity.update(cx, |_, cx| cx.notify());
+    });
+}
+
 #[cfg(test)]
 mod tests {
     // 不通配导入（`super::*` 会把 gpui 的 `test` 宏带入作用域）；需用到的类型显式引入。
@@ -2191,7 +2206,7 @@ mod tests {
 
     /// 构造对话框 + 注入引用列表 / 驱动目录，返回 `ClonedDialogState` 的等价句柄。
     fn dialog(cx: &mut VisualTestContext) -> super::ClonedDialogState {
-        let dialog = cx.update(|window, cx| ConnectionDialogState::<Host>::new(window, cx));
+        let dialog = cx.update(ConnectionDialogState::<Host>::new);
         cx.update(|_, _cx| {
             *dialog.auth_list.borrow_mut() = vec![auth_cfg("auth-1", "跳板机凭据")];
             *dialog.network_list.borrow_mut() = vec![net_cfg("net-1", "跳板")];
@@ -2663,26 +2678,4 @@ mod tests {
         assert!(cleared, "空环境应清空清单");
         assert!(marked, "应记录已加载环境（避免渲染期重复触发）");
     }
-}
-
-/// 写回文件选择结果（打开 / 新建共用）：有值时更新地址输入；所有结局都写结果行并通知宿主重渲。
-///
-/// `cx` 为窗口异步上下文（`App::prompt_for_paths` / `prompt_for_new_path` 的 oneshot 回传约定），
-/// `set_value` 需要窗口句柄，故统一在 `cx.update` 内完成。
-fn apply_file_pick<H: 'static>(
-    target: &Entity<InputState>,
-    result: &Rc<RefCell<Option<ResultLine>>>,
-    value: Option<String>,
-    message: String,
-    ok: bool,
-    entity: &Entity<H>,
-    cx: &mut gpui_kit::AsyncWindowContext,
-) {
-    let _ = cx.update(|window, cx| {
-        if let Some(value) = value {
-            target.update(cx, |s, cx| s.set_value(value, window, cx));
-        }
-        set_result_ok(result, ok, message);
-        entity.update(cx, |_, cx| cx.notify());
-    });
 }

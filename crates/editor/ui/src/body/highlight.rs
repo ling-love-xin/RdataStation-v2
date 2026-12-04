@@ -343,8 +343,8 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
             continue;
         }
         if c == ':' || c == '@' {
-            if let Some((ch, clen)) = char_at(text, i + len) {
-                if is_ident_start(ch) {
+            if let Some((ch, clen)) = char_at(text, i + len)
+                && is_ident_start(ch) {
                     let start = i;
                     let mut j = i + len + clen;
                     while let Some((ch, clen)) = char_at(text, j) {
@@ -357,7 +357,6 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
                     i = j;
                     continue;
                 }
-            }
             // 冒号 / at 后面不是名字：当标点（`a::b`、`x: y`）
             spans.push(Span { start: i, end: i + len, class: TokenClass::Punctuation });
             i += len;

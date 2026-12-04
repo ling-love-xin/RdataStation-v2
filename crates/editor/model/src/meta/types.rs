@@ -284,8 +284,10 @@ mod tests {
         };
         assert!(!json.contains("dialect"), "未设方言时不得写空字段：{json}");
 
-        let mut set = DocMeta::default();
-        set.dialect = Some("athena".into());
+        let set = DocMeta {
+            dialect: Some("athena".into()),
+            ..Default::default()
+        };
         let Ok(json) = serde_json::to_string(&set) else {
             panic!("带方言的元数据必须可序列化");
         };

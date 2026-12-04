@@ -88,7 +88,7 @@ pub fn table_version_diff(
         new_doc.push("# 列结构不可对齐，未做行级差异".to_string());
     }
 
-    let patch = TextDiff::from_lines(&old_doc.join("\n"), &new_doc.join("\n"))
+    let patch = TextDiff::from_lines(old_doc.join("\n"), new_doc.join("\n"))
         .unified_diff()
         .context_radius(2)
         .header(

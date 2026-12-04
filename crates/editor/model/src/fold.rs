@@ -167,8 +167,8 @@ pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
                 }
             }
             Tok::CloseBracket(kind, at) => {
-                if plan.brackets {
-                    if let Some(pos) = brackets_open.iter().rposition(|(k, _)| *k == kind) {
+                if plan.brackets
+                    && let Some(pos) = brackets_open.iter().rposition(|(k, _)| *k == kind) {
                         let (_, open_line) = brackets_open.remove(pos);
                         let start_line = open_line as usize;
                         let end_line = index.line_of(at) as usize;
@@ -177,7 +177,6 @@ pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
                             found.push(span);
                         }
                     }
-                }
             }
             Tok::Word(start, end) => {
                 let word = &text[start..end];
@@ -209,14 +208,13 @@ pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
                     }
                     // `END IF` / `END CASE` / `END LOOP` 在词法上是两个词：后一个属于同一个
                     // 闭合词，不能当开词用（否则 `IF` 会再开一个永远闭不上的块）
-                    if let Some(Tok::Word(ns, ne)) = toks.get(i + 1).copied() {
-                        if matches_any(
+                    if let Some(Tok::Word(ns, ne)) = toks.get(i + 1).copied()
+                        && matches_any(
                             &text[ns..ne],
                             &["IF", "CASE", "LOOP", "WHILE", "FOR", "REPEAT"],
                         ) {
                             i += 1;
                         }
-                    }
                 }
             }
         }
@@ -314,11 +312,10 @@ fn add_indent(text: &str, found: &mut Vec<FoldSpan>, brackets: &[FoldSpan]) {
         let inside_bracket = brackets
             .iter()
             .any(|b| i >= b.start_line && i <= b.end_line);
-        if !inside_bracket {
-            if let Some(span) = FoldSpan::new(i, end) {
+        if !inside_bracket
+            && let Some(span) = FoldSpan::new(i, end) {
                 found.push(span);
             }
-        }
         i += 1;
     }
 }

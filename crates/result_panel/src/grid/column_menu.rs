@@ -347,8 +347,8 @@ pub(crate) fn build_plan_menu(
 ///
 /// 真值里 `fillContextMenu:3224-3234` 的装配：`MenuManager(action_panels, UIIcon.PANEL_CUSTOMIZE)`
 /// + `fillPanelsMenu()` 的条目；对 `COLUMN_HEADER` / 数据格 / 行号槽三种落点一视同仁（不读 `row`）。
-/// 本仓 `PanelsMenuBuilder` 由面板注入（页签集合 / 可见性都在 `ResultPanel` 上），`None` 时
-/// 整个子菜单不摆（= `FEATURE_PANELS` 未开，真值同样不摆）。
+///   本仓 `PanelsMenuBuilder` 由面板注入（页签集合 / 可见性都在 `ResultPanel` 上），`None` 时
+///   整个子菜单不摆（= `FEATURE_PANELS` 未开，真值同样不摆）。
 fn append_panels(
     menu: PopupMenu,
     hooks: &ColumnMenuHooks,

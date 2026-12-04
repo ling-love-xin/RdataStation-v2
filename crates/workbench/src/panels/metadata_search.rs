@@ -232,11 +232,10 @@ impl Render for MetadataSearchHostPanel {
 
         // 多开语义：本 tab 查询词与全局最新一致 → 实时显示；否则显示创建时快照。
         let mut search = self.snapshot.clone();
-        if let Some(s) = self.shared.metadata_search.borrow().clone() {
-            if Some(&s.query) == self.query.as_ref() {
+        if let Some(s) = self.shared.metadata_search.borrow().clone()
+            && Some(&s.query) == self.query.as_ref() {
                 search = Some(s);
             }
-        }
         let Some(search) = search else {
             return div()
                 .id("metadata-search-host")

@@ -623,11 +623,10 @@ pub(super) fn nav_primary_scope(
     conn_id: &str,
 ) -> Option<String> {
     let groups_of = membership.get(conn_id)?;
-    if let Some(p) = primary_explicit.get(conn_id) {
-        if groups_of.iter().any(|g| g == p) {
+    if let Some(p) = primary_explicit.get(conn_id)
+        && groups_of.iter().any(|g| g == p) {
             return Some(p.clone());
         }
-    }
     groups_of.first().cloned()
 }
 
@@ -1026,16 +1025,14 @@ pub(super) fn nav_object_masked(
     global: Option<&ObjectMaskRule>,
     name: &str,
 ) -> bool {
-    if let Some(r) = per_conn {
-        if r.is_active() && !nav_mask_passes(r, name) {
+    if let Some(r) = per_conn
+        && r.is_active() && !nav_mask_passes(r, name) {
             return true;
         }
-    }
-    if let Some(r) = global {
-        if r.is_active() && !nav_mask_passes(r, name) {
+    if let Some(r) = global
+        && r.is_active() && !nav_mask_passes(r, name) {
             return true;
         }
-    }
     false
 }
 

@@ -104,8 +104,8 @@ impl PropertyHostPanel {
                               event: &SelectEvent<SearchableVec<String>>,
                               _window,
                               cx| {
-                            if let SelectEvent::Confirm(Some(value)) = event {
-                                if let Some(target) = panel.property_target.borrow().clone() {
+                            if let SelectEvent::Confirm(Some(value)) = event
+                                && let Some(target) = panel.property_target.borrow().clone() {
                                     panel.run_property_edit(
                                         target,
                                         row_id.clone(),
@@ -113,7 +113,6 @@ impl PropertyHostPanel {
                                         cx,
                                     );
                                 }
-                            }
                         },
                     );
                     self.select_subs.borrow_mut().push(sub);

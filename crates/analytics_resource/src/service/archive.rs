@@ -244,15 +244,14 @@ impl ArchiveService {
             Err(error) => {
                 // 回滚本体（copy / CAS 物化）：宁可回到"文件还在草稿箱"，也不要"副本留了、记录没有"。
                 // reference 模式没搬任何东西，无需回滚。
-                if mode == PayloadMode::Copy {
-                    if let Err(rollback) = self.payload.remove_payload(&req.rel_path).await {
+                if mode == PayloadMode::Copy
+                    && let Err(rollback) = self.payload.remove_payload(&req.rel_path).await {
                         tracing::error!(
                             error = %rollback,
                             rel = %req.rel_path,
                             "归档回滚失败：副本留在 resources/，需经索引修复处理"
                         );
                     }
-                }
                 return Err(error);
             }
         };
@@ -262,8 +261,8 @@ impl ArchiveService {
             .await;
         // 归档消费草稿：只有来自 scratchpad 的源才删；本地文件归档不动用户原文件。
         // 登记事务已提交，删除失败不回滚归档，只把事实写进回执。
-        if prepared.is_some() && is_scratchpad_source(&req) {
-            if let Err(error) = tokio::fs::remove_file(&req.source_path).await {
+        if prepared.is_some() && is_scratchpad_source(&req)
+            && let Err(error) = tokio::fs::remove_file(&req.source_path).await {
                 tracing::warn!(
                     error = %error,
                     path = %req.source_path.display(),
@@ -274,7 +273,6 @@ impl ArchiveService {
                     req.source_path.display()
                 ));
             }
-        }
         self.emit(ChangeReason::Archived, Some(resource.id.clone()));
 
         Ok(ArchiveOutcome {
@@ -499,8 +497,8 @@ impl ArchiveService {
             .apply_labels(&updated.id, &req.tags, req.group_id.as_deref())
             .await;
         // 再归档同样消费草稿工作副本；本地文件 / reference 不动源。
-        if prepared.is_some() && is_scratchpad_source(&req) {
-            if let Err(error) = tokio::fs::remove_file(&req.source_path).await {
+        if prepared.is_some() && is_scratchpad_source(&req)
+            && let Err(error) = tokio::fs::remove_file(&req.source_path).await {
                 tracing::warn!(
                     error = %error,
                     path = %req.source_path.display(),
@@ -511,7 +509,6 @@ impl ArchiveService {
                     req.source_path.display()
                 ));
             }
-        }
         self.emit(ChangeReason::Updated, Some(resource_id.to_string()));
 
         Ok(ArchiveOutcome {
@@ -551,11 +548,10 @@ fn source_meta_path(project_root: &Path, req: &ArchiveRequest) -> Option<PathBuf
             .join(".RSmeta")
             .join("scratchpad")
             .join("meta");
-        if let Some(parent) = relative.parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = relative.parent()
+            && !parent.as_os_str().is_empty() {
                 sidecar = sidecar.join(parent);
             }
-        }
         let name = relative.file_name()?.to_string_lossy();
         return Some(sidecar.join(format!("{name}.meta.json")));
     }

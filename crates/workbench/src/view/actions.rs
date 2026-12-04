@@ -88,7 +88,7 @@ impl WorkbenchView {
             }
         });
         let on_open_log_view: Rc<dyn Fn(&mut Window, &mut App)> =
-            Rc::new(move |window, app| crate::components::log_dialog::open_log_dialog(window, app));
+            Rc::new(crate::components::log_dialog::open_log_dialog);
         let on_open_type_short_map: Rc<dyn Fn(&mut Window, &mut App)> =
             Rc::new(move |window, app| {
                 crate::components::type_short_map_dialog::open_type_short_map_dialog(window, app);
@@ -99,12 +99,11 @@ impl WorkbenchView {
         let on_open_settings_json: Rc<dyn Fn(&mut Window, &mut App)> =
             Rc::new(move |_window, _app| {
                 let path = paths::config_dir().join("settings.json");
-                if !path.exists() {
-                    if let Err(e) = std::fs::write(&path, "{}") {
+                if !path.exists()
+                    && let Err(e) = std::fs::write(&path, "{}") {
                         eprintln!("[settings] 创建 settings.json 失败 {}: {e}", path.display());
                         return;
                     }
-                }
                 if let Err(e) = opener::open(&path) {
                     eprintln!("[settings] 打开 settings.json 失败 {}: {e}", path.display());
                 }

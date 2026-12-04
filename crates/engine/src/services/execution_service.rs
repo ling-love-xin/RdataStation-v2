@@ -492,13 +492,11 @@ mod export_tests {
 
         let columns = vec!["id".to_string(), "name".to_string()];
         let types = vec!["BIGINT".to_string(), "VARCHAR".to_string()];
-        let data = vec![
-            vec![json!(1), json!("alpha")],
+        let data = [vec![json!(1), json!("alpha")],
             vec![json!(2), Value::Null],
             vec![json!(3), json!("gamma")],
             vec![json!(4), json!("delta")],
-            vec![json!(5), json!("epsilon")],
-        ];
+            vec![json!(5), json!("epsilon")]];
         // 批 2 行：5 行切 2/2/1，最后一批不满也要灌进去
         let stats = export_rows_via_duckdb_batched(
             &columns,
@@ -555,10 +553,8 @@ mod export_tests {
 
         let columns = vec!["amount".to_string(), "d".to_string()];
         let types = vec!["VARCHAR".to_string(), "VARCHAR".to_string()];
-        let data = vec![
-            vec![json!("12.34"), json!("2026-07-02")],
-            vec![json!("0.50"), Value::Null],
-        ];
+        let data = [vec![json!("12.34"), json!("2026-07-02")],
+            vec![json!("0.50"), Value::Null]];
         let select = "CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\", \
                       CAST(\"d\" AS DATE) AS \"d\"";
         export_rows_via_duckdb_batched(
@@ -703,7 +699,7 @@ mod export_tests {
 
         let columns = vec!["doc".to_string()];
         let types = vec!["VARCHAR".to_string()];
-        let rows = vec![vec![json!("{\"a\":1}")], vec![Value::Null]];
+        let rows = [vec![json!("{\"a\":1}")], vec![Value::Null]];
         let stats = export_rows_via_duckdb_batched(
             &columns,
             &types,
@@ -743,10 +739,8 @@ mod export_tests {
 
         let columns = vec!["payload".to_string()];
         let types = vec!["BLOB".to_string()];
-        let rows = vec![
-            vec![json!({ "$rds_blob_hex": "0x010203" })],
-            vec![Value::Null],
-        ];
+        let rows = [vec![json!({ "$rds_blob_hex": "0x010203" })],
+            vec![Value::Null]];
         let stats =
             export_rows_via_duckdb_batched(&columns, &types, rows.len(), 2, |start, len| {
                 rows[start..start + len].to_vec()

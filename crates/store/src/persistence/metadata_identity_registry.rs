@@ -85,15 +85,14 @@ impl Registry {
 /// 诊断 / 管理用途，不影响注册与缓存路径。
 pub fn register_identity(conn_id: &str, identity: &ConnectionIdentity) {
     Registry::instance().register(conn_id, identity);
-    if let Some(fp) = identity.fingerprint() {
-        if let Err(e) = super::metadata_cache_index::record(
+    if let Some(fp) = identity.fingerprint()
+        && let Err(e) = super::metadata_cache_index::record(
             &fp,
             conn_id,
             identity.canonical_string().unwrap_or_default().as_str(),
         ) {
             tracing::warn!("[cache-index] 指纹索引登记失败（不影响缓存路径）: {e}");
         }
-    }
 }
 
 /// 注销某连接的指纹登记（连接删除时调用；不影响已落盘的缓存文件）。

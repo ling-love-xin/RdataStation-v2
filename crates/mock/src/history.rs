@@ -400,7 +400,7 @@ pub fn draft_of_detail(detail: &MockGenerationDetail) -> MockTableConfig {
         detail.task.row_count,
         detail.task.seed,
         &detail.task.locale,
-        detail.columns.iter().map(|column| spec_of_stored(column)),
+        detail.columns.iter().map(spec_of_stored),
     );
     draft.table_name = detail.task.table_name.clone();
     draft
@@ -418,7 +418,7 @@ pub fn draft_of_template(
         template.row_count,
         template.seed,
         &template.locale,
-        columns.iter().map(|column| spec_of_stored(column)),
+        columns.iter().map(spec_of_stored),
     )
 }
 
@@ -447,7 +447,7 @@ fn draft_of_parts(
 /// 存下来的列 → 表配置列（两张「列」表共用的读取面）。
 fn spec_of_stored(column: &impl StoredColumn) -> MockColumnSpec {
     // 写入时类型串是合法的；读回遇到解析失败（手工改库 / 旧版本写入的怪串）退 Text，不拦重放
-    let data_type = parse_data_type(column.column_type()).unwrap_or_else(|_| ColumnDataType::Text);
+    let data_type = parse_data_type(column.column_type()).unwrap_or(ColumnDataType::Text);
     let generator = config_from_parts(column.generator(), column.generator_params())
         .unwrap_or_else(|| default_generator_for(&data_type));
     MockColumnSpec {

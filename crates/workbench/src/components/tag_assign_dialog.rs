@@ -20,22 +20,19 @@ use crate::panels::Shared;
 /// 采集全部标签名（global + project 两域合并去重）。
 fn collect_tag_names(project_root: Option<&std::path::Path>) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
-    if let Ok(store) = tag::TagTable::open_global() {
-        if let Ok(tags) = store.list_tags() {
+    if let Ok(store) = tag::TagTable::open_global()
+        && let Ok(tags) = store.list_tags() {
             for t in tags {
                 names.insert(t.name);
             }
         }
-    }
-    if let Some(root) = project_root {
-        if let Ok(store) = tag::TagTable::open_project(root) {
-            if let Ok(tags) = store.list_tags() {
+    if let Some(root) = project_root
+        && let Ok(store) = tag::TagTable::open_project(root)
+            && let Ok(tags) = store.list_tags() {
                 for t in tags {
                     names.insert(t.name);
                 }
             }
-        }
-    }
     names.into_iter().collect()
 }
 

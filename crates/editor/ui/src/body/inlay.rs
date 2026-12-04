@@ -101,7 +101,7 @@ pub fn apply(decorations: &mut Decorations, hints: &[InlayHint]) -> Result<(), O
 }
 
 /// 可视窗口内的提示（overlay 取数口；保持已排序顺序）
-pub fn visible_in<'a>(hints: &'a [InlayHint], start: usize, end: usize) -> Vec<&'a InlayHint> {
+pub fn visible_in(hints: &[InlayHint], start: usize, end: usize) -> Vec<&InlayHint> {
     hints
         .iter()
         .filter(|hint| hint.visible_in(start, end))

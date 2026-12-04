@@ -112,7 +112,7 @@ mod tests {
             None,
             "文本不是数据文件"
         );
-        assert_eq!(file_select_sql("resources/a.parquet").is_some(), true);
+        assert!(file_select_sql("resources/a.parquet").is_some());
     }
 
     /// 真探一个 CSV：列名与顺序来自文件，行数来自 `count(*)`。

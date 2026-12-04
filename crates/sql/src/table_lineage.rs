@@ -298,7 +298,7 @@ fn dropped_cte_note(
     kind: StatementKind,
     text: Option<&str>,
 ) -> Option<String> {
-    let Some(text) = text else { return None };
+    let text = text?;
     if !starts_with_with(text) {
         return None;
     }
@@ -307,14 +307,12 @@ fn dropped_cte_note(
         return None;
     }
     // 目标语句自己带着 CTE：说明这一版解析器保住了定义，不用提示
-    if let Statement::Insert(insert) = statement {
-        if let sqlglot_rust::ast::InsertSource::Query(query) = &insert.source {
-            if let Statement::Select(select) = query.as_ref() {
-                if !select.ctes.is_empty() {
-                    return None;
-                }
-            }
-        }
+    if let Statement::Insert(insert) = statement
+        && let sqlglot_rust::ast::InsertSource::Query(query) = &insert.source
+        && let Statement::Select(select) = query.as_ref()
+        && !select.ctes.is_empty()
+    {
+        return None;
     }
     Some(
         "这条语句以 WITH 开头，但上游解析器不保留 INSERT/UPDATE/DELETE/MERGE 上的 CTE 定义：\

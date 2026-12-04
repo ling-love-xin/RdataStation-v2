@@ -85,3 +85,6 @@ project.workspace = true
 # 元数据端口测试要用导航缓存与元数据 DTO
 # （`shared` 同时是正式依赖：执行桥要 `shared::models::QueryResult`）
 # 历史投影测试的时间戳：`chrono` 已是正式依赖（属性面板展示上次使用时间），此处不再重复声明
+
+[lints]
+workspace = true

@@ -682,11 +682,11 @@ mod tests {
     /// 存储层 API 是同步的（`acquire_sync` 自建 runtime），所以调用线程**不能**是某个
     /// runtime 的驱动线程：在 tokio 上下文里调它只会拿到一条可读错误。生产里的调用点
     /// 正是这样——GPUI 主线程（没有 runtime）。
-    fn open_store(db: &PathBuf) -> WorkbenchContextStore {
+    fn open_store(db: &std::path::Path) -> WorkbenchContextStore {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let pool = runtime.block_on(async {
             Arc::new(
-                GlobalSqlitePool::new(db.clone(), 1)
+                GlobalSqlitePool::new(db.to_path_buf(), 1)
                     .await
                     .expect("create pool"),
             )

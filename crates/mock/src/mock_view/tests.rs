@@ -929,14 +929,14 @@ impl Render for Harness {
     ) -> impl IntoElement {
         // 横向 flex + 撑满交叉轴：块级 div 包裹时 detail 的高度是「内容高」，
         // 三段分栏在里面没有可分配空间，预览会被推到视口外（真实宿主的 tab 内容区是有界的）
-        let root = div()
+        
+        div()
             .size_full()
             .flex()
             .flex_row()
             .items_stretch()
             .child(div().w_96().min_h_0().child(self.panel.clone()))
-            .child(div().flex_1().min_h_0().child(self.detail.clone()));
-        root
+            .child(div().flex_1().min_h_0().child(self.detail.clone()))
     }
 }
 

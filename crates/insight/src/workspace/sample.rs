@@ -14,7 +14,7 @@ impl super::InsightWorkspacePanel {
         let colors = theme.colors;
         let Some(sample) = &profile.sample else {
             return panel_box(
-                &theme,
+                theme,
                 "样本",
                 "前 5 行".into(),
                 div()
@@ -37,7 +37,7 @@ impl super::InsightWorkspacePanel {
         };
         if sample.rows.is_empty() {
             return panel_box(
-                &theme,
+                theme,
                 "样本",
                 "前 5 行".into(),
                 div()

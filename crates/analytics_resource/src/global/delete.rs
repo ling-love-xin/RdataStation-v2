@@ -153,7 +153,7 @@ impl GlobalInstanceStore {
             }
         }
         let mut items: Vec<_> = latest.into_values().collect();
-        items.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));
+        items.sort_by_key(|i| std::cmp::Reverse(i.trashed_at));
         Ok(items)
     }
 
@@ -708,7 +708,7 @@ fn safe_dir_name(asset_id: &str) -> String {
 
 fn find_latest_manifest(root: &Path, name: &str) -> Option<(GlobalTrashManifest, PathBuf)> {
     let mut best: Option<(GlobalTrashManifest, PathBuf)> = None;
-    for asset_dir in std::fs::read_dir(&root).ok()? {
+    for asset_dir in std::fs::read_dir(root).ok()? {
         let asset_dir = asset_dir.ok()?.path();
         if !asset_dir.is_dir() {
             continue;
@@ -741,7 +741,7 @@ fn find_latest_manifest(root: &Path, name: &str) -> Option<(GlobalTrashManifest,
 }
 
 fn purge_trash_entries(root: &Path, name: &str) {
-    let Ok(assets) = std::fs::read_dir(&root) else {
+    let Ok(assets) = std::fs::read_dir(root) else {
         return;
     };
     for asset_dir in assets.flatten() {
@@ -761,11 +761,10 @@ fn purge_trash_entries(root: &Path, name: &str) {
             let Ok(manifest) = serde_json::from_str::<GlobalTrashManifest>(&text) else {
                 continue;
             };
-            if manifest.name == name {
-                if let Err(error) = std::fs::remove_dir_all(&entry) {
+            if manifest.name == name
+                && let Err(error) = std::fs::remove_dir_all(&entry) {
                     tracing::warn!(error = %error, dir = %entry.display(), "清理全局回收站条目失败");
                 }
-            }
         }
         // 资产目录空了就顺手删掉，避免回收站里堆空壳。
         if std::fs::read_dir(&asset_dir)

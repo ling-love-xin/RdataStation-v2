@@ -35,7 +35,7 @@ pub(crate) struct SidePanel<'a, H: 'static> {
 /// 暂存区是列表（固定高度 + 内部滚动），块头动作 = 导入 / 导出 / 添加；
 /// 类型区是树（吃剩余高度，分类可折叠），块头动作 = 新增驱动（有缺口时改为安装驱动）。
 /// 两块**不画描边**，靠块头 `theme.colors.group_box` / 正文 `theme.colors.list_head` 的底色差
-/// + 间距区分边界，内容一直铺到右侧分隔线。
+/// 与间距区分边界，内容一直铺到右侧分隔线。
 /// 折叠走 `Collapsible`，不手写 `when(!collapsed)`。
 /// 几何由 `connection_render_matrix` 与 `staging_list_sits_above_type_tree` 钉住。
 ///
@@ -133,7 +133,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                     let shared = shared.clone();
                     move |_, _, app| {
                         state.toggle_section("side-staging");
-                        let _ = entity.update(app, |_, cx| cx.notify());
+                        entity.update(app, |_, cx| cx.notify());
                         shared.dialog_redraw(app);
                     }
                 }),
@@ -173,7 +173,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                                         format!("导入失败：{e}"),
                                     ),
                                 }
-                                let _ = entity.update(app, |_, cx| cx.notify());
+                                entity.update(app, |_, cx| cx.notify());
                             }
                         }),
                 )
@@ -206,7 +206,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                                         "暂存区没有未保存的草稿可导出".to_string()
                                     },
                                 );
-                                let _ = entity.update(app, |_, cx| cx.notify());
+                                entity.update(app, |_, cx| cx.notify());
                             }
                         }),
                 )
@@ -226,7 +226,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                             move |_, window, app| {
                                 state.staging_add(window, app);
                                 shared.dialog_redraw(app);
-                                let _ = entity.update(app, |_, cx| cx.notify());
+                                entity.update(app, |_, cx| cx.notify());
                             }
                         }),
                 ),
@@ -281,7 +281,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                     let shared = shared.clone();
                     move |_, _, app| {
                         state.toggle_section("side-types");
-                        let _ = entity.update(app, |_, cx| cx.notify());
+                        entity.update(app, |_, cx| cx.notify());
                         shared.dialog_redraw(app);
                     }
                 }),
@@ -321,7 +321,7 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                                     ResultLevel::Warning,
                                     tr("插件管理页没挂上，暂时无法从这里安装驱动"),
                                 );
-                                let _ = entity.update(app, |_, cx| cx.notify());
+                                entity.update(app, |_, cx| cx.notify());
                             }
                         }),
                 ),

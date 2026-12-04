@@ -321,11 +321,10 @@ impl ScratchpadView {
     ///
     /// 同一拍里若结果面板还开着，还会用同一套查询/开关重跑一次搜索（K4）。
     pub(super) fn ensure_scratchpad_watch_poll(&self, cx: &mut Context<Self>) {
-        if let Some(task) = self.scratchpad_watch_poll.borrow().as_ref() {
-            if !task.is_ready() {
+        if let Some(task) = self.scratchpad_watch_poll.borrow().as_ref()
+            && !task.is_ready() {
                 return;
             }
-        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -381,8 +380,8 @@ impl ScratchpadView {
                     }
                     // 结果面板若还开着，顺带重跑一次搜索：外部改动后旧的命中列表已是快照。
                     let pending_search = this.active_search.clone();
-                    if let Some((query, is_regex, case_sensitive)) = pending_search {
-                        if let Some(root) = this.host.project_root() {
+                    if let Some((query, is_regex, case_sensitive)) = pending_search
+                        && let Some(root) = this.host.project_root() {
                             let read = |i: &Option<Entity<InputState>>, cx: &mut Context<Self>| {
                                 i.as_ref()
                                     .map(|e| e.read(cx).value().trim().to_string())
@@ -410,7 +409,6 @@ impl ScratchpadView {
                             );
                             this.ensure_scratchpad_pump(cx);
                         }
-                    }
                     true
                 });
                 match action {
@@ -429,11 +427,10 @@ impl ScratchpadView {
 
     /// 启动草稿箱加载结果轮询（已有存活任务时不重复启动）。
     pub fn ensure_scratchpad_pump(&self, cx: &mut Context<Self>) {
-        if let Some(task) = self.scratchpad_pump.borrow().as_ref() {
-            if !task.is_ready() {
+        if let Some(task) = self.scratchpad_pump.borrow().as_ref()
+            && !task.is_ready() {
                 return;
             }
-        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -796,11 +793,12 @@ impl ScratchpadView {
         let search_sub = cx.subscribe_in(
             &search_input,
             window,
-            |_this, _e, ev: &InputEvent, _w, cx| match ev {
-                InputEvent::Change => cx.notify(),
+            |_this, _e, ev: &InputEvent, _w, cx| {
                 // #5 初始过滤框 Enter 仅作为过滤确认（过滤本身实时）；内容搜索由
                 // `content_search_input`（搜索面板查询框）独立触发。
-                _ => {}
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
             },
         );
         // #5 内容搜索查询输入：搜索面板打开后独立于文件过滤框，placeholder「搜索文件内容」。
@@ -1456,15 +1454,14 @@ impl ScratchpadView {
         });
         window
             .spawn(cx, async move |cx| {
-                if let Ok(Ok(Some(paths))) = receiver.await {
-                    if let Some(path) = paths.into_iter().next() {
+                if let Ok(Ok(Some(paths))) = receiver.await
+                    && let Some(path) = paths.into_iter().next() {
                         let _ = cx.update(|_window, cx| {
                             entity.update(cx, |this, cx| {
                                 this.apply_scratchpad_relink(alias, path, cx)
                             });
                         });
                     }
-                }
             })
             .detach();
     }
@@ -1800,7 +1797,7 @@ impl ScratchpadView {
     ///
     /// 与编辑器侧 `editor.rs::replace_scratchpad_all` 同语义：读替换输入 + 查询参数
     /// + 包含/排除 glob → 入队 `ReplaceAll`（任务内：先搜 → 逐文件写回 → 重搜）。
-    /// 只读项目拒绝；替换内容为空拒绝。
+    ///   只读项目拒绝；替换内容为空拒绝。
     pub(super) fn replace_scratchpad_all(&mut self, cx: &mut Context<Self>) {
         if self.host.read_only() {
             self.host
@@ -2018,8 +2015,8 @@ impl ScratchpadView {
         });
         window
             .spawn(cx, async move |cx| {
-                if let Ok(Ok(Some(paths))) = receiver.await {
-                    if let Some(path) = paths.into_iter().next() {
+                if let Ok(Ok(Some(paths))) = receiver.await
+                    && let Some(path) = paths.into_iter().next() {
                         let text = path.to_string_lossy().to_string();
                         let _ = cx.update(|_window, cx| {
                             entity.update(cx, |this, cx| {
@@ -2027,7 +2024,6 @@ impl ScratchpadView {
                             });
                         });
                     }
-                }
             })
             .detach();
     }

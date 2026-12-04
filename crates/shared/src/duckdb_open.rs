@@ -120,8 +120,8 @@ fn reject(path: &Path, head: &[u8]) -> CoreError {
 /// 不会等到某个 SQL 执行失败才以难懂的形式暴露。
 pub fn open_file_with_retry(path: &str) -> Result<Connection, CoreError> {
     let path = PathBuf::from(path);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 CoreError::common(CommonError::General(format!(
                     "创建目录失败 {:?}: {}",
@@ -129,7 +129,6 @@ pub fn open_file_with_retry(path: &str) -> Result<Connection, CoreError> {
                 )))
             })?;
         }
-    }
     assert_native_format(&path)?;
     Connection::open(&path).map_err(|e| {
         CoreError::common(CommonError::General(format!(

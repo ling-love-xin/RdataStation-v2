@@ -49,3 +49,6 @@ paths = { workspace = true, features = ["test-support"] }
 # （运行时的正式依赖在 [dependencies]，因为生成历史也要用）
 # 面板窗口测试（headless）需要 gpui 的 test-support 能力
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -289,7 +289,7 @@ impl DuckDbService {
             crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, "result");
         // 第 3b 项：落 `rds_tmp`、返回裸名（同逐行那条路）
         crate::duckdb::temp_table::ensure_shared_schema(conn)
-            .map_err(|error| general_error(error))?;
+            .map_err(general_error)?;
         let target = crate::duckdb::temp_table::qualified(&table_name);
 
         conn.execute_batch(&format!(
@@ -535,7 +535,7 @@ pub(crate) fn json_to_duckdb_value(v: &serde_json::Value) -> duckdb::types::Valu
 
 fn blob_from_hex(text: &str) -> Option<Vec<u8>> {
     let hex = text.strip_prefix("0x").unwrap_or(text);
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     (0..hex.len())

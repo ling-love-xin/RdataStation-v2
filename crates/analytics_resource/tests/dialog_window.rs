@@ -53,8 +53,8 @@ struct DialogHarness;
 
 impl Render for DialogHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().size_full();
-        root
+        
+        div().size_full()
     }
 }
 

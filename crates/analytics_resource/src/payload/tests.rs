@@ -331,6 +331,8 @@ async fn staging_roundtrip_writes_sidecar_and_cleans_up_on_commit() {
 
     // Windows 只读属性会让临时目录删不掉（这个测试自己造的脏，自己清）。
     let mut perms = std::fs::metadata(&dest).expect("meta").permissions();
+    // Windows 上清只读位只有 `set_readonly(false)` 一条路（Unix 走 mode），该 lint 在此不适用。
+    #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     std::fs::set_permissions(&dest, perms).expect("clear readonly");
     cleanup(&project);

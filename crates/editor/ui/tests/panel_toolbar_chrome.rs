@@ -42,7 +42,7 @@ fn bound_panel(schema: Option<&str>) -> EditorPanel {
 #[gpui_kit::test]
 fn status_bar_names_the_document_language(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(
             EditorPanel::new(
                 DocumentId::new("doc-py"),
@@ -56,7 +56,7 @@ fn status_bar_names_the_document_language(cx: &mut TestAppContext) {
             cx,
         )
     });
-    draw(&mut cx);
+    draw(cx);
 
     cx.update(|_window, cx| {
         let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
@@ -71,10 +71,10 @@ fn status_bar_names_the_document_language(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(bound_panel(None), &SQL_PROFILE, "select 1;", window, cx)
     });
-    draw(&mut cx);
+    draw(cx);
 
     for id in ["editor-toolbar-channel", "editor-toolbar-connection", "editor-ro-lock"] {
         assert!(
@@ -94,7 +94,7 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.toggle_user_lock(cx));
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert!(view.read(cx).user_locked());
         assert!(
@@ -114,7 +114,7 @@ fn the_toolbar_right_cluster_shows_the_binding_and_toggles_a_user_lock(cx: &mut 
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.toggle_user_lock(cx));
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert!(!view.read(cx).user_locked());
         assert!(!view.read(cx).body().read(cx).read_only());
@@ -133,7 +133,7 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
-    let (view, mut cx) = cx.add_window_view(|window, cx| {
+    let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(bound_panel(None), &SQL_PROFILE, "select 1;", window, cx)
     });
 
@@ -145,7 +145,7 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE.with_project(true), cx));
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert!(view.read(cx).user_locked(), "宿主快照不得清掉用户自己的开关");
         let cluster = view.read(cx).right_cluster();
@@ -163,7 +163,7 @@ fn a_pushed_lock_snapshot_keeps_the_user_lock_and_still_announces_the_stronger_c
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE, cx));
     });
-    draw(&mut cx);
+    draw(cx);
     cx.update(|_window, cx| {
         assert!(view.read(cx).user_locked());
         assert!(view.read(cx).body().read(cx).read_only(), "仍然只读");

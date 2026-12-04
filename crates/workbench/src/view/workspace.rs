@@ -506,7 +506,7 @@ impl WorkbenchView {
         // 宿主只提供「项目根在哪」；动作类（下钻 / 导出）要窗口与工作台状态。
         self._insight_ws_subs.clear();
         let shared = self.shared.clone();
-        let panel = cx.new(|cx| InsightWorkspacePanel::new(cx));
+        let panel = cx.new(InsightWorkspacePanel::new);
         self.shared
             .insight_workspace_panel
             .borrow_mut()
@@ -794,12 +794,11 @@ impl WorkbenchView {
                             cx.notify();
                         }
                     }
-                    DockPlacement::Right => {
-                        if this.shared.right_mode.get() != SidebarMode::Collapsed {
+                    DockPlacement::Right
+                        if this.shared.right_mode.get() != SidebarMode::Collapsed => {
                             this.shared.right_mode.set(SidebarMode::Collapsed);
                             cx.notify();
                         }
-                    }
                     _ => {}
                 }
             },
@@ -1127,11 +1126,10 @@ impl WorkbenchView {
             // 真面板化：唤醒目标是右 dock 的「存档详情」tab（不再是右栏外壳实体）。
             let right_for_archive = self.right_archive_tab.clone();
             self._archive_subscription = Some(cx.observe(&panel, move |_, _, cx| {
-                if shared_for_archive.active_right.get() == RightPanel::Archive {
-                    if let Some(archive) = right_for_archive.clone() {
+                if shared_for_archive.active_right.get() == RightPanel::Archive
+                    && let Some(archive) = right_for_archive.clone() {
                         archive.update(cx, |_, cx| cx.notify());
                     }
-                }
             }));
         }
         self.area = Some(area);

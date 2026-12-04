@@ -565,13 +565,11 @@ impl ResultPanel {
         self.transposed = open;
         // 【DBeaver 对齐】打开记录视图时，从当前选中行开始（而不是固定第 0 行）；
         // 没有选中行时保持 transpose_row 不变（默认 0）。
-        if open {
-            if let Some(status) = &self.status {
-                if let Some(selected) = status.selected_row {
+        if open
+            && let Some(status) = &self.status
+                && let Some(selected) = status.selected_row {
                     self.transpose_row = selected;
                 }
-            }
-        }
         let row = self.transpose_row;
         let grid = self.grid.clone();
         grid.update(cx, |state, cx| {
@@ -675,8 +673,9 @@ impl ResultPanel {
     /// 本仓没有「弹一个输入框」这一层：状态栏中段本来就常驻一口可编辑输入框
     /// （`row_count_input`，订阅 `InputEvent::Change` 即时入队 `GoRow`，见构造期的
     /// `_row_count_sub`）。所以键位的职责只是照 DBeaver 的**行为**做三件事：
-    /// 1. 让用户知道当前在哪一行；2. 把焦点交进去（宿主 `window.focus`，面板层拿不到
-    /// window）；3. 用户敲完 `ENTER` 时焦点交回网格（见 `_row_count_sub` 的 `PressEnter` 分支）。
+    /// 1. 让用户知道当前在哪一行；
+    /// 2. 把焦点交进去（宿主 `window.focus`，面板层拿不到 window）；
+    /// 3. 用户敲完 `ENTER` 时焦点交回网格（见 `_row_count_sub` 的 `PressEnter` 分支）。
     ///
     /// **位置信息放 placeholder，不预填进 value**：DBeaver 的 `InputDialog` 预填当前行号
     /// 且默认全选（`ResultSetHandlerMain:506` + `InputDialog` 的 Text），敲第一下就覆盖；
@@ -878,12 +877,10 @@ impl ResultPanel {
             .open_tabs
             .iter()
             .position(|existing| *existing == tab)
-        {
-            if pos > 0 {
+            && pos > 0 {
                 self.open_tabs.remove(pos);
                 self.open_tabs.insert(0, tab);
             }
-        }
     }
 
     /// 【右栏】把某页登记进已启用集合（已存在则不动），按**规范序**插入。
@@ -2332,8 +2329,8 @@ impl ResultPanel {
         self.selection_pos = pos;
         // 【P2-1】换了格（或清选）→ hex 转储回第 1 页，不把上一格翻到的页号带过去
         self.hex_page = 0;
-        if let Some((_row, col)) = pos {
-            if col > 0 {
+        if let Some((_row, col)) = pos
+            && col > 0 {
                 let delegate = self.grid.read(cx).delegate();
                 if !delegate.is_transposed() {
                     let data_col = delegate.data_column(col - 1);
@@ -2352,7 +2349,6 @@ impl ResultPanel {
                     });
                 }
             }
-        }
         cx.notify();
     }
 
@@ -2970,14 +2966,13 @@ impl ResultPanel {
         if self.transposed {
             return None;
         }
-        if let Some((_, col)) = self.selection_pos {
-            if col > 0 {
+        if let Some((_, col)) = self.selection_pos
+            && col > 0 {
                 let view_col = col - 1;
                 if view_col < delegate.columns().len() {
                     return Some(delegate.data_column(view_col));
                 }
             }
-        }
         self.selected_col
             .filter(|c| *c < delegate.columns().len() && !delegate.is_hidden_column(*c))
     }

@@ -42,11 +42,10 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some(name) = brand_icon_name(path) {
-            if let Some(bytes) = cached_brand_icon(name) {
+        if let Some(name) = brand_icon_name(path)
+            && let Some(bytes) = cached_brand_icon(name) {
                 return Ok(Some(Cow::Owned(bytes)));
             }
-        }
         // 未命中就交给内置源：它覆盖全部 Lucide 图标，并对未知路径返回 Err（名字写错能在日志里看见，
         // 而不是静默空白——这正是"品牌包文件名打错"最容易踩的坑）。
         gpui_kit::assets::AllAssets.load(path)

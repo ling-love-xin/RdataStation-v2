@@ -280,11 +280,10 @@ impl DriverRegistry {
 
     /// 清空所有注册的驱动
     pub fn clear() {
-        if let Some(registry) = DRIVER_REGISTRY.get() {
-            if let Ok(mut reg) = registry.write() {
+        if let Some(registry) = DRIVER_REGISTRY.get()
+            && let Ok(mut reg) = registry.write() {
                 reg.clear();
             }
-        }
     }
 }
 

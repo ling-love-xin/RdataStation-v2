@@ -48,7 +48,7 @@ pub fn encode_typed_to(
     // 【D1a-2c】边界物化：内存档是页共享 clone（不搬字节），落表档把整表读回一次
     // （导出本来就要扫全量做类型推断 / 逐格编码；流式改写见 D1a-2c 的后续刀）。
     let rows = entry.materialized_rows().map_err(|error| {
-        io::Error::new(io::ErrorKind::Other, format!("读取结果集失败：{error}"))
+        io::Error::other(format!("读取结果集失败：{error}"))
     })?;
     let rows = RowSet::typed(&rows, &entry.nulls, None);
     encode_with_to(entry, format, table, key, &rows, out)
@@ -260,7 +260,7 @@ pub fn encode_rows_with_key(
 /// - SQL NULL → **裸空字段**（`,,` 之间什么都没有，这是 CSV 里事实上的"无值"写法）；
 /// - 空字符串 → `""`（带引号的空字段，保住"这一格有值、值是空串"）；
 /// - 字面字符串 `NULL` → 原样 `NULL`（不再与 SQL NULL 混为一谈）。
-/// 表头没有真值概念，照旧走 [`csv_row`]。
+///   表头没有真值概念，照旧走 [`csv_row`]。
 fn encode_csv_to(columns: &[String], rows: &RowSet<'_>, out: &mut dyn Write) -> io::Result<()> {
     out.write_all(csv_row(columns).as_bytes())?;
     for index in 0..rows.len() {
@@ -482,7 +482,7 @@ fn encode_insert_to(
         if chunk_start > 0 {
             out.write_all(b"\n")?;
         }
-        write!(out, "INSERT INTO {target} ({columns}) VALUES\n")?;
+        writeln!(out, "INSERT INTO {target} ({columns}) VALUES")?;
         for index in chunk_start..chunk_end {
             let values = (0..entry.columns.len())
                 .map(|col_ix| {
@@ -739,7 +739,7 @@ fn encode_where_to(
 ///
 /// `--` 前缀是形状的一部分：SQL 里它就是注释，用户把导出的文件当脚本跑也不会跑错东西。
 fn write_refusal(out: &mut dyn Write, reason: &str) -> io::Result<()> {
-    write!(out, "-- 无法生成：{reason}\n")
+    writeln!(out, "-- 无法生成：{reason}")
 }
 
 /// 是不是一个能直接当数字字面量用的文本

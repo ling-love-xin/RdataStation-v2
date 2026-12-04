@@ -68,11 +68,10 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.set_status_popup(StatusPopup::Align, true, window, cx);
-        if let Some(message) = error {
-            if let Some(form) = self.align_form() {
+        if let Some(message) = error
+            && let Some(form) = self.align_form() {
                 form.update(cx, |form, cx| form.set_error(message, cx));
             }
-        }
     }
 }
 

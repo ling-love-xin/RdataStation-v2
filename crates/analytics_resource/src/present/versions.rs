@@ -96,7 +96,7 @@ pub fn build_version_rows(
             });
         }
     }
-    candidates.sort_unstable_by(|a, b| b.version.cmp(&a.version));
+    candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.version));
 
     candidates
         .iter()

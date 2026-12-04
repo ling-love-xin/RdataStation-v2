@@ -103,11 +103,10 @@ impl Render for SearchResultsHostPanel {
 
         // 多开语义（2026-10-12）：本 tab 查询词与全局最新一致 → 实时显示；否则显示创建时快照。
         let mut search = self.snapshot.clone();
-        if let Some(s) = self.shared.scratchpad_search.borrow().clone() {
-            if Some(&s.query) == self.query.as_ref() {
+        if let Some(s) = self.shared.scratchpad_search.borrow().clone()
+            && Some(&s.query) == self.query.as_ref() {
                 search = Some(s);
             }
-        }
         let Some(search) = search else {
             return div()
                 .id("search-results-host")

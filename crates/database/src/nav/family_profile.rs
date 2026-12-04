@@ -551,12 +551,12 @@ pub fn registry() -> &'static FamilyRegistry {
 
 /// 族 × 注释 / 定义搜索范围（D11）：按族 id 查档案位；别名归一、未注册族回退空集合。
 pub fn family_search_scope(type_id: &str) -> &'static SearchScopeProfile {
-    &registry().family_search_scope(type_id)
+    registry().family_search_scope(type_id)
 }
 
 /// 族 × 行内统计元素开关（D12）：按族 id 查档案位；别名归一、未注册族回退全关。
 pub fn family_inline_profile(type_id: &str) -> &'static InlineStatsProfile {
-    &registry().family_inline_profile(type_id)
+    registry().family_inline_profile(type_id)
 }
 
 /// 族 × catalog 是否连接作用域（2026-10-27 表格无数据根因修复）：

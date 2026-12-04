@@ -4,7 +4,7 @@
 // 只用系统临时目录，不碰用户项目、不碰全局库。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use editor_model::contract::svc::MetaPort;
@@ -29,7 +29,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// 在项目里放一个文件并返回它的路径字符串
-fn seed_file(root: &PathBuf, relative: &str) -> String {
+fn seed_file(root: &Path, relative: &str) -> String {
     let file = root.join(relative);
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent).expect("文件目录可建");
@@ -155,8 +155,10 @@ fn legacy_last_connection_is_read_as_memory_without_writing_back() {
     let path = seed_file(&project, "queries/old.sql");
     let sidecar = file_meta::meta_path(std::path::Path::new(&path));
 
-    let mut shell = file_meta::FileMeta::default();
-    shell.last_connection = Some("conn-legacy".into());
+    let shell = file_meta::FileMeta {
+        last_connection: Some("conn-legacy".into()),
+        ..Default::default()
+    };
     fs::write(&sidecar, serde_json::to_string_pretty(&shell).expect("可编码")).expect("可写");
     let before = fs::read_to_string(&sidecar).expect("可读");
 

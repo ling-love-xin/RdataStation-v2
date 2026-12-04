@@ -90,7 +90,7 @@ impl WorkbenchView {
                         window,
                         cx,
                     );
-                    if let Some(id) = active_id.clone() {
+                    if let Some(id) = active_id {
                         area.select_panel(id, window, cx);
                     }
                 } else if !area.is_dock_open(DockPlacement::Left) {
@@ -98,10 +98,10 @@ impl WorkbenchView {
                 } else if let (Some(handle), Some(id)) = (active_tab, active_id) {
                     // 面板化后左 dock 是动态 tab 集：active 模块未挂载 → 挂载（自动激活）；
                     // 已挂载但未激活 → 切激活。`select_panel` / `add_panel_view` 幂等。
-                    if area.panel(id.clone()).is_none() {
+                    if area.panel(id).is_none() {
                         area.add_panel_view(handle.clone(), DockPlacement::Left, None, window, cx);
                     } else {
-                        area.select_panel(id.clone(), window, cx);
+                        area.select_panel(id, window, cx);
                     }
                 }
             } else if mode == SidebarMode::Collapsed {
@@ -218,7 +218,7 @@ impl WorkbenchView {
                         window,
                         cx,
                     );
-                    if let Some(id) = active_id.clone() {
+                    if let Some(id) = active_id {
                         area.select_panel(id, window, cx);
                     }
                 } else if !area.is_dock_open(DockPlacement::Right) {
@@ -228,10 +228,10 @@ impl WorkbenchView {
                 // 已挂载但未激活 → 切激活。`select_panel` / `add_panel_view` 幂等，
                 // render 每帧调用无副作用（与 `apply_left_mode` 的 set_dock 同先例）。
                 if let (Some(handle), Some(id)) = (&active_tab, &active_id) {
-                    if area.panel(id.clone()).is_none() {
+                    if area.panel(*id).is_none() {
                         area.add_panel_view(handle.clone(), DockPlacement::Right, None, window, cx);
                     } else {
-                        area.select_panel(id.clone(), window, cx);
+                        area.select_panel(*id, window, cx);
                     }
                 }
             } else if mode == SidebarMode::Collapsed {
@@ -505,7 +505,7 @@ impl WorkbenchView {
 
         // Quick Open 入口（构建在 `quick_open/host.rs`；点击唤起，Ctrl+P 见 commands.rs 绑定）：
         // 与快捷键同一入口——打开、清空上次输入、聚焦输入框；真正输入在浮层里（单一权威输入）。
-        let quick_open = self.render_quick_open_entry(&entity, &theme);
+        let quick_open = self.render_quick_open_entry(&entity, theme);
 
         // 欢迎页「回家」：有项目时欢迎 tab 默认隐藏，这里置 `welcome_forced` 覆盖
         // visible 并 select_panel 唤出（与其他中央面板同一条幂等聚焦路径）。

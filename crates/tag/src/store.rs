@@ -585,13 +585,12 @@ mod tests {
                 .expect("recreate");
             assert_ne!(second.id, first.id);
             assert_eq!(store.list_tags().expect("active").len(), 1);
-            assert_eq!(
+            assert!(
                 store
                     .get_tag(&first.id)
                     .expect("old row")
                     .deleted_at
-                    .is_some(),
-                true
+                    .is_some()
             );
         });
     }

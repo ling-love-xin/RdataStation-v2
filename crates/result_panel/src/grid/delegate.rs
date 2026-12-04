@@ -463,8 +463,8 @@ impl ResultGridDelegate {
     /// 构成照抄真值 `GridRowRenderer.computeHeaderWidth:114-128`：
     /// `LEFT_MARGIN + RIGHT_MARGIN + (EXPANDED_BOUNDS.width + EXPANDER_SPACING) + 文本宽
     /// + level*LEVEL_SPACING`（`LEVEL_SPACING = EXPANDED_BOUNDS.width = 16`，`:40-41`）。
-    /// 三角盒这里**恒算**：本仓槽里的三角是条件渲染（只有可展开的数据行才有），但槽宽不能
-    /// 随行抖动；真值对不可展开行不加那 18px，差值落在下限兜底里，不改变结果。
+    ///   三角盒这里**恒算**：本仓槽里的三角是条件渲染（只有可展开的数据行才有），但槽宽不能
+    ///   随行抖动；真值对不可展开行不加那 18px，差值落在下限兜底里，不改变结果。
     ///
     /// 抽成纯函数是为了能被用例直接钉（headless 的 `NoopTextSystem`
     /// 让真实测宽恒为 0，见 `platform/test/platform.rs:2/139`）。
@@ -595,8 +595,8 @@ impl ResultGridDelegate {
             });
             return;
         }
-        if extend {
-            if let Some(range) = self.cell_range {
+        if extend
+            && let Some(range) = self.cell_range {
                 self.cell_range = Some(CellRange {
                     anchor: range.anchor,
                     focus: (row, col),
@@ -606,7 +606,6 @@ impl ResultGridDelegate {
                 });
                 return;
             }
-        }
         self.cell_range = Some(CellRange::single((row, col)));
     }
 
@@ -1319,11 +1318,10 @@ impl ResultGridDelegate {
     /// 冻结是集合语义（不是顺序），重复列名只钉一次；找不到的列名静默跳过。
     pub fn apply_frozen_columns(&mut self, names: &[String]) {
         for name in names {
-            if let Some(data_col) = self.columns.iter().position(|column| column == name) {
-                if !self.frozen.contains(&data_col) {
+            if let Some(data_col) = self.columns.iter().position(|column| column == name)
+                && !self.frozen.contains(&data_col) {
                     self.frozen.push(data_col);
                 }
-            }
         }
         self.frozen.sort_unstable();
     }

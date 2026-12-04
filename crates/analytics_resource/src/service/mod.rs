@@ -90,15 +90,14 @@ impl ArchiveService {
             }
         }
 
-        if let Some(folder_id) = group_id {
-            if let Err(error) = self
+        if let Some(folder_id) = group_id
+            && let Err(error) = self
                 .store
                 .add_resource_to_folder(resource_id, folder_id)
                 .await
             {
                 notes.push(format!("分组未归入：{error}"));
             }
-        }
 
         notes
     }

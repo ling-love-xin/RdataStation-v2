@@ -311,7 +311,7 @@ impl Object {
     /// 加速 / 已登记）不参与——那是小标的事。底座被会话遮蔽是 `State::Failed`，所以
     /// 「已卸载」自然落进第二段，不需要特判。
     pub fn source_section(&self) -> Option<SourceSection> {
-        (self.group == Group::Source).then(|| match self.state {
+        (self.group == Group::Source).then_some(match self.state {
             State::Ready => SourceSection::Ready,
             // 挂载失败 / 未连接 / 未挂载 / 已失效 / 只剩登记：都还没生效
             _ => SourceSection::Pending,
@@ -1016,7 +1016,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             pill: "未登记 · 全局",
             version: None,
             // 全局分析库同样挂在分析实例上，裸名可见
-            sql_ref: Some(sql_ident(&name)),
+            sql_ref: Some(sql_ident(name)),
             expand_via: None,
             source_action: None,
         });
@@ -1033,7 +1033,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             group: Group::Table,
             pill: "结果集",
             version: None,
-            sql_ref: Some(sql_ident(&name)),
+            sql_ref: Some(sql_ident(name)),
             expand_via: None,
             source_action: None,
         });
@@ -1053,7 +1053,7 @@ pub fn objects(collected: &Collected) -> Vec<Object> {
             group: Group::Table,
             pill: "载入",
             version: None,
-            sql_ref: Some(sql_ident(&name)),
+            sql_ref: Some(sql_ident(name)),
             expand_via: None,
             source_action: None,
         });
@@ -2011,7 +2011,7 @@ mod tests {
             "挂失败的会话源属于「尚未生效」：{pending:?}"
         );
         assert!(
-            ready.iter().any(|key| *key == "conn:C_mysql_9"),
+            ready.contains(&"conn:C_mysql_9"),
             "已挂载的连接也在「参与分析」（它此刻能解析到表）：{ready:?}"
         );
 

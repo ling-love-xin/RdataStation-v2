@@ -170,11 +170,10 @@ impl AuditView {
                             cx.notify();
                         }
                     }
-                    InputEvent::PressEnter { .. } => {
-                        if this.state.apply_keyword(this.port.as_ref()) {
+                    InputEvent::PressEnter { .. }
+                        if this.state.apply_keyword(this.port.as_ref()) => {
                             cx.notify();
                         }
-                    }
                     _ => {}
                 }
             },

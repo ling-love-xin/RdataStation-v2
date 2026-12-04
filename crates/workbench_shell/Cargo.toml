@@ -18,3 +18,6 @@ gpui-kit.workspace = true
 # 产品语义 token 资产（`assets/themes/product-tokens.json`）的解析。
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -221,10 +221,10 @@ fn is_function_call(select: &sqlglot_rust::ast::SelectStatement, word: &str) -> 
     exprs.iter().any(|expr| {
         let mut found = false;
         expr.walk(&mut |e| {
-            if let Expr::Function { name, .. } = e {
-                if name.eq_ignore_ascii_case(word) {
-                    found = true;
-                }
+            if let Expr::Function { name, .. } = e
+                && name.eq_ignore_ascii_case(word)
+            {
+                found = true;
             }
             !found
         });
@@ -260,7 +260,7 @@ fn table_hover(
 
     let mut lines = vec![format!("表 {display_name}")];
     if let Some(catalog) = catalog_match {
-        let columns: Vec<&str> = catalog.columns.iter().copied().collect();
+        let columns: Vec<&str> = catalog.columns.to_vec();
         if columns.is_empty() {
             lines.push("（目录无列信息）".to_string());
         } else {

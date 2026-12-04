@@ -11,7 +11,7 @@ pub(crate) fn apply_slot(
     _cx: &mut App,
 ) -> bool {
     match slot {
-        Slot::ScratchpadToolbar => return false,
-        _ => return false,
+        Slot::ScratchpadToolbar => false,
+        _ => false,
     }
 }

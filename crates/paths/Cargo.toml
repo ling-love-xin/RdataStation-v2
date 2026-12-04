@@ -13,3 +13,6 @@ test-support = []
 [dependencies]
 # 只为"回退目录"与"旧位置迁移"取平台目录；派生逻辑本身不依赖它
 dirs.workspace = true
+
+[lints]
+workspace = true

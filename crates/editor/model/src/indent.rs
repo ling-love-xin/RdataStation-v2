@@ -82,7 +82,7 @@ impl IndentRules {
     ///
     /// - `hard_tabs` 为真：按 `tab_size` 整除成制表符，余数补空格；
     /// - 为假：全部展开成空格（按视觉宽度）。
-    /// 正文与换行符原样保留（行尾 `\r` 属于行尾，不参与缩进）。
+    ///   正文与换行符原样保留（行尾 `\r` 属于行尾，不参与缩进）。
     pub fn convert(&self, text: &str) -> String {
         let tab_size = self.tab_size;
         let mut out = String::with_capacity(text.len());

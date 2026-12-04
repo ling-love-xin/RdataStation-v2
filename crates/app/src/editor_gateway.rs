@@ -23,7 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use editor_model::channel::ExecChannel;
 use editor_model::command::SpecView;
 use editor_model::contract::svc::{ConnectionPort, MetaPort, MetadataPort, TableInfo};
-use editor_model::ids::{ConnRef, DocumentId, LangId};use editor_model::limits::FileTier;
+use editor_model::ids::{ConnRef, DocumentId, LangId};
+use editor_model::limits::FileTier;
 use editor_model::meta::types::{CursorSpot, Selection};
 use editor_model::recovery::SavedDoc;
 use editor_model::result::Placement;
@@ -596,8 +597,8 @@ impl AppEditorGateway {
                 return;
             };
             if *lang == LangId::new("sql") {
-                if let Some(entry) = weak_entry.upgrade() {
-                    if let Some(choice) = entry.open_dialect(&document) {
+                if let Some(entry) = weak_entry.upgrade()
+                    && let Some(choice) = entry.open_dialect(&document) {
                         // 供给层跟语言一起换：切回 sql 要按新方言重建 provider
                         let supply = rds_sql::SqlDialect::from_name(&choice.slug);
                         install_sql_supply(&view, supply.as_ref(), cx);
@@ -605,7 +606,6 @@ impl AppEditorGateway {
                             view.set_dialect(choice, view_cx);
                         });
                     }
-                }
             } else {
                 // 切走 sql：provider 卸掉，内核不再对任何标识符弹「来源」
                 install_sql_supply(&view, None, cx);
@@ -1349,7 +1349,7 @@ impl AppEditorGateway {
                     (!keys.is_empty()).then_some(keys)
                 });
             let project_read_only = self.adapter.borrow().ports().project.read_only();
-            let editor_read_only = self.adapter.borrow().read_only(&id);
+            let editor_read_only = self.adapter.borrow().read_only(id);
             // 结果区两条 I/O 口（导出选路径 / 导航定位）：建宿主时从插座取一次。
             // 装配时序：install 先挂插座、工作台首帧再注入端口，文档通常在这之后才打开；
             // 这份来早了（端口还没注入）就是 `None`，宿主如实报「未接入」而不是猜默认。
@@ -1555,11 +1555,10 @@ fn match_connection(
     connection: &dyn ConnectionPort,
 ) -> Option<String> {
     let pool = connection.list();
-    if let Some(pinned) = binding.pinned.as_ref() {
-        if pool.iter().any(|row| row.id == pinned.id) {
+    if let Some(pinned) = binding.pinned.as_ref()
+        && pool.iter().any(|row| row.id == pinned.id) {
             return Some(pinned.id.clone());
         }
-    }
     let wanted = binding
         .pinned
         .as_ref()
@@ -2665,7 +2664,7 @@ impl Entry {
         let slug = portable.or_else(|| self.dialect_of(id));
         let dialect = slug
             .as_deref()
-            .and_then(|name| rds_sql::SqlDialect::from_name(name))
+            .and_then(rds_sql::SqlDialect::from_name)
             .unwrap_or(rds_sql::SqlDialect::Ansi);
         dialect_choices()
             .into_iter()

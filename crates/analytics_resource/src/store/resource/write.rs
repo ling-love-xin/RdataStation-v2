@@ -191,7 +191,7 @@ impl AnalyticsResourceStore {
         if let Some(conflict) = same_name {
             return Err(persistence_err(
                 "rename",
-                &format!("显示名「{name}」已被资产（id={conflict}）占用"),
+                format!("显示名「{name}」已被资产（id={conflict}）占用"),
             ));
         }
         let affected = inner

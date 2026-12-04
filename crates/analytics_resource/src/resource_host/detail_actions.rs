@@ -92,8 +92,8 @@ pub(super) fn request_open(
         // reference 懒校验（§12.1.1 ②）：源在位（`payload_path` 已守卫存在性）但内容与登记
         // 指纹不一致时**不打开**，置失效槽位交详情面板处置；旧行无指纹基准就不挡（与
         // indexer 旧行口径一致）。校验只在主动打开时做，不进索引状态统计。
-        if detail.payload_mode == PayloadMode::Reference {
-            if let Some(expected) = detail.content_hash.as_deref() {
+        if detail.payload_mode == PayloadMode::Reference
+            && let Some(expected) = detail.content_hash.as_deref() {
                 match PayloadStore::content_hash_sync(&path) {
                     Ok(actual) if actual != expected => {
                         host.backend.set_reference_stale(&detail.id, true);
@@ -113,7 +113,6 @@ pub(super) fn request_open(
                     }
                 }
             }
-        }
         // **DuckDB 读得动就走只读取样，否则进编辑器只读**：判据是归档时写入的
         // `structured`（详情里的 `duckdb_readable`），不再按扩展名猜。文本 / 二进制
         // 都走编辑器只读；二进制要看元信息，编辑器侧自己按内容拒绝渲染。
@@ -460,7 +459,7 @@ pub(super) fn request_restore_global_previous(
                 backend.refresh_resources(cx);
                 say(
                     &backend,
-                    &format!("资产库：正在恢复全局{scope_label}版本…"),
+                    format!("资产库：正在恢复全局{scope_label}版本…"),
                     cx,
                 );
                 true

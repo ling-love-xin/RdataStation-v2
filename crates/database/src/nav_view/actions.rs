@@ -946,11 +946,10 @@ impl NavView {
 
     /// 启动加载结果轮询（已有存活任务时不重复启动）。
     pub(super) fn ensure_nav_pump(&self, cx: &mut Context<Self>) {
-        if let Some(task) = self.nav_pump.borrow().as_ref() {
-            if !task.is_ready() {
+        if let Some(task) = self.nav_pump.borrow().as_ref()
+            && !task.is_ready() {
                 return;
             }
-        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -1382,13 +1381,12 @@ impl NavView {
                 );
                 if let Some(nodes) = view.children.get_mut(&parent_key) {
                     for node in nodes.iter_mut() {
-                        if let NavNodeKind::Table { row_estimate } = &mut node.kind {
-                            if let Some((_, est)) =
+                        if let NavNodeKind::Table { row_estimate } = &mut node.kind
+                            && let Some((_, est)) =
                                 r.estimates.iter().find(|(n, _)| n == &node.name)
                             {
                                 *row_estimate = *est;
                             }
-                        }
                         // D12 表大小：与行估计同一批次、同一表名匹配口径回填节点级
                         // `data_length`；`None` = 本次未给，徽标安静消失。
                         if let Some((_, size)) = r.sizes.iter().find(|(n, _)| n == &node.name) {
@@ -1400,7 +1398,7 @@ impl NavView {
         }
     }
 
-    /// 当前项目根（项目 / 共享连接的导航状态落项目库）。
+    // 当前项目根（项目 / 共享连接的导航状态落项目库）。
 
     /// 首次渲染某连接时，从库中恢复其展开态。
     pub(super) fn ensure_nav_state_loaded(&self, conn_id: &str) {
@@ -2012,11 +2010,10 @@ impl NavView {
     /// 预热在工作线程上跑，进度是原子量；这里用主线程 async 任务每 300ms 轮询并重绘，
     /// 结束后再重绘一次（让「预热中」指示消失）。
     pub(super) fn ensure_warm_poll(&mut self, cx: &mut Context<Self>) {
-        if let Some(task) = &self.warm_poll {
-            if !task.is_ready() {
+        if let Some(task) = &self.warm_poll
+            && !task.is_ready() {
                 return;
             }
-        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {

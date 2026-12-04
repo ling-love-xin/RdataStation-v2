@@ -389,7 +389,7 @@ fn folded_files(node: &BuildNode, prefix: &str) -> Vec<(String, String)> {
     }
     let mut out = Vec::new();
     walk(node, prefix, "", &mut out);
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out.sort_by_key(|a| a.1.to_lowercase());
     out
 }
 

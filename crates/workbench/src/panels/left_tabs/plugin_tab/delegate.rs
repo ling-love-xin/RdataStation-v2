@@ -107,7 +107,7 @@ impl ListDelegate for PluginListDelegate {
                 .tooltip(tr("重新解析清单并加载（修好清单或卸载冲突插件后使用）"))
                 .disabled(busy)
                 .on_click(move |_, _window, app| {
-                    let _ = entity.update(app, |this, cx| this.retry_plugin(action_id.clone(), cx));
+                    entity.update(app, |this, cx| this.retry_plugin(action_id.clone(), cx));
                     app.stop_propagation();
                 })
         } else if active {
@@ -118,7 +118,7 @@ impl ListDelegate for PluginListDelegate {
                 .tooltip(tr("停用后本会话立即停止运行（进程停用），下次启动不再激活"))
                 .disabled(busy)
                 .on_click(move |_, _window, app| {
-                    let _ = entity.update(app, |this, cx| {
+                    entity.update(app, |this, cx| {
                         this.set_plugin_enabled(action_id.clone(), false, cx)
                     });
                     app.stop_propagation();
@@ -131,7 +131,7 @@ impl ListDelegate for PluginListDelegate {
                 .tooltip(tr("启用并立即激活"))
                 .disabled(busy)
                 .on_click(move |_, _window, app| {
-                    let _ = entity.update(app, |this, cx| {
+                    entity.update(app, |this, cx| {
                         this.set_plugin_enabled(action_id.clone(), true, cx)
                     });
                     app.stop_propagation();
@@ -165,7 +165,7 @@ impl ListDelegate for PluginListDelegate {
                         .cancel_text(tr("取消"))
                         .ok_variant(ButtonVariant::Danger)
                         .on_ok(move |_window, _cx, cx| {
-                            let _ = entity.update(cx, |this, cx| {
+                            entity.update(cx, |this, cx| {
                                 this.uninstall_plugin(id.clone(), cx);
                             });
                             true

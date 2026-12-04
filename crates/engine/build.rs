@@ -91,10 +91,10 @@ fn profile_dir() -> Option<PathBuf> {
 fn copy_if_stale(source: &Path, dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let dest = dir.join(source.file_name().unwrap_or_default());
-    if let (Ok(from), Ok(to)) = (source.metadata(), dest.metadata()) {
-        if from.len() == to.len() {
-            return Ok(());
-        }
+    if let (Ok(from), Ok(to)) = (source.metadata(), dest.metadata())
+        && from.len() == to.len()
+    {
+        return Ok(());
     }
     std::fs::copy(source, &dest).map(|_| ())
 }

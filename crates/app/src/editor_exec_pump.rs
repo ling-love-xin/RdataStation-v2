@@ -236,15 +236,13 @@ impl ExecPump {
                         if known != &document {
                             continue;
                         }
-                        if let HostRef::Sql(weak) = host {
-                            if let Some(host) = weak.upgrade() {
-                                if let Some(envelope) = grouped.take() {
+                        if let HostRef::Sql(weak) = host
+                            && let Some(host) = weak.upgrade()
+                                && let Some(envelope) = grouped.take() {
                                     host.update(cx, |host, cx| {
                                         host.apply_group_reply(envelope, cx)
                                     });
                                 }
-                            }
-                        }
                     }
                     if succeeded && !pumped.succeeded.contains(&document) {
                         pumped.succeeded.push(document.clone());

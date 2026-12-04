@@ -174,10 +174,8 @@ mod tests {
 
     #[test]
     fn rows_keep_the_host_order_and_fields() {
-        let rows = vec![
-            TemplateRow::new("查询所有记录", "SELECT * FROM {table};", "查询"),
-            TemplateRow::new("删除记录", "DELETE FROM {table};", "维护"),
-        ];
+        let rows = [TemplateRow::new("查询所有记录", "SELECT * FROM {table};", "查询"),
+            TemplateRow::new("删除记录", "DELETE FROM {table};", "维护")];
         assert_eq!(rows[0].category, "查询");
         assert_eq!(rows[1].name, "删除记录");
     }

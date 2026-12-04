@@ -70,37 +70,34 @@ pub fn encrypt_auth_data(auth_data: &str) -> Result<String, CoreError> {
         .ok_or_else(|| storage_err("encrypt_auth_data", "auth_data 不是 JSON 对象".to_string()))?;
 
     // 加密 password 字段
-    if let Some(pwd) = obj.get("password").and_then(|v| v.as_str()) {
-        if !pwd.is_empty() && !pwd.starts_with("AES:") {
+    if let Some(pwd) = obj.get("password").and_then(|v| v.as_str())
+        && !pwd.is_empty() && !pwd.starts_with("AES:") {
             let encrypted = shared::crypto::encrypt_password(pwd)?;
             obj.insert(
                 "password".to_string(),
                 serde_json::Value::String(format!("AES:{}", encrypted)),
             );
         }
-    }
 
     // 加密 passphrase 字段（SSH 密钥密码）
-    if let Some(pp) = obj.get("passphrase").and_then(|v| v.as_str()) {
-        if !pp.is_empty() && !pp.starts_with("AES:") {
+    if let Some(pp) = obj.get("passphrase").and_then(|v| v.as_str())
+        && !pp.is_empty() && !pp.starts_with("AES:") {
             let encrypted = shared::crypto::encrypt_password(pp)?;
             obj.insert(
                 "passphrase".to_string(),
                 serde_json::Value::String(format!("AES:{}", encrypted)),
             );
         }
-    }
 
     // 加密 clientSecret 字段（OAuth2）
-    if let Some(cs) = obj.get("clientSecret").and_then(|v| v.as_str()) {
-        if !cs.is_empty() && !cs.starts_with("AES:") {
+    if let Some(cs) = obj.get("clientSecret").and_then(|v| v.as_str())
+        && !cs.is_empty() && !cs.starts_with("AES:") {
             let encrypted = shared::crypto::encrypt_password(cs)?;
             obj.insert(
                 "clientSecret".to_string(),
                 serde_json::Value::String(format!("AES:{}", encrypted)),
             );
         }
-    }
 
     serde_json::to_string(&data)
         .map_err(|e| storage_err("serialize_auth_data", format!("JSON 序列化失败: {}", e)))
@@ -122,14 +119,12 @@ pub fn decrypt_auth_data(auth_data: &str) -> Result<String, CoreError> {
     };
 
     for field in &["password", "passphrase", "clientSecret"] {
-        if let Some(val) = obj.get(*field).and_then(|v| v.as_str()) {
-            if let Some(enc) = val.strip_prefix("AES:") {
-                if let Ok(decrypted) = shared::crypto::decrypt_password(enc) {
+        if let Some(val) = obj.get(*field).and_then(|v| v.as_str())
+            && let Some(enc) = val.strip_prefix("AES:")
+                && let Ok(decrypted) = shared::crypto::decrypt_password(enc) {
                     obj.insert(field.to_string(), serde_json::Value::String(decrypted));
                 }
                 // 解密失败 → 保持原样（防止破坏数据）
-            }
-        }
     }
 
     serde_json::to_string(&data)

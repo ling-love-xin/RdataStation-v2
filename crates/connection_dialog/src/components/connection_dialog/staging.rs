@@ -420,9 +420,9 @@ impl<H: 'static> ConnectionDialogState<H> {
         self.set_driver_by_value(&d.type_id, &driver_value, window, cx);
         // 旧草稿可能带着上一种库的 URI（切类型时曾未重置）。载入时按当前驱动再校一次，
         // 不一致就清地址与凭据，避免 Oracle 驱动配 mysql:// 地址。
-        if !d.type_id.trim().is_empty() {
-            if let Some(driver) = self.resolve_driver(&driver_value) {
-                if self.reset_stale_endpoint(&driver, window, cx) {
+        if !d.type_id.trim().is_empty()
+            && let Some(driver) = self.resolve_driver(&driver_value)
+                && self.reset_stale_endpoint(&driver, window, cx) {
     // 快照同步清掉，否则关闭对话框时又把旧地址写回草稿快照。
                     if let Some(slot) = self.drafts.borrow_mut().get_mut(idx) {
                         slot.url.clear();
@@ -430,8 +430,6 @@ impl<H: 'static> ConnectionDialogState<H> {
                         slot.pass.clear();
                     }
                 }
-            }
-        }
         // 空作用域（旧草稿 / 未选过）按新建默认「仅项目」回填，与 collect 同一口径。
         set_select_value(&self.scope, &scope_label_or_default(&d.scope), window, cx);
         // 全局草稿：项目不参与落库 → 项目下拉回到空选中（显示「全局」占位）。

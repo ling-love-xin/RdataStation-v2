@@ -187,7 +187,7 @@ pub fn table_append_status(
             // `max_of_column` 已处理「列不存在 → Ok(None)」，目标表没有该列时回落 None
             let max = max_of_column(&conn, table, &safe)?;
             let present = table_columns(&conn, table)?.iter().any(|c| c == &safe);
-            (present.then(|| safe), max)
+            (present.then_some(safe), max)
         }
         None => (None, None),
     };
@@ -593,11 +593,10 @@ fn load_column_details(
     // 1) 连接级 L2 缓存（cache-aside 的读半边）
     let cache = database::cache::NavCache::open(&request.conn_id, project_root);
     let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
-    if let (Some(cache), Some(schema_id)) = (cache.as_ref(), schema_id) {
-        if let Some(columns) = cache.columns(schema_id, &request.table) {
+    if let (Some(cache), Some(schema_id)) = (cache.as_ref(), schema_id)
+        && let Some(columns) = cache.columns(schema_id, &request.table) {
             return Ok(columns);
         }
-    }
 
     // 2) 未命中：实时内省（驱动内省是 async，跑在进程级桥接运行时上）
     let rt = nav_runtime::bridge_runtime()?;

@@ -280,11 +280,10 @@ pub fn ranges_of(text: &str, set: HiddenSet) -> Vec<Range<usize>> {
     for ch in text.chars() {
         let start = byte;
         byte += ch.len_utf8();
-        if let Some(kind) = kind_of(ch) {
-            if set.contains(kind) {
+        if let Some(kind) = kind_of(ch)
+            && set.contains(kind) {
                 ranges.push(start..byte);
             }
-        }
     }
     ranges
 }
@@ -380,7 +379,7 @@ mod tests {
     #[test]
     fn ranges_are_in_byte_offsets_and_cover_each_hit_once() {
         let text = "a\u{200B}b\u{3000}c\u{200B}d";
-        let ranges = hidden_ranges(&text);
+        let ranges = hidden_ranges(text);
         assert_eq!(ranges.len(), 3);
         let mut prev_end = 0;
         for r in &ranges {
@@ -396,7 +395,7 @@ mod tests {
     #[test]
     fn hidden_inside_multibyte_text_keeps_absolute_offsets() {
         let text = "中文\u{200B}x";
-        let ranges = hidden_ranges(&text);
+        let ranges = hidden_ranges(text);
         assert_eq!(ranges, vec![6..9]); // "中文" 占 6 字节
     }
 
@@ -421,14 +420,14 @@ mod tests {
     #[test]
     fn ranges_of_filters_by_the_enabled_kinds() {
         let text = "a\u{200B}b\u{00A0}c\u{3000}d";
-        let only_zwsp = ranges_of(&text, HiddenSet::from(HiddenKind::ZeroWidthSpace));
+        let only_zwsp = ranges_of(text, HiddenSet::from(HiddenKind::ZeroWidthSpace));
         assert_eq!(only_zwsp, vec![1..4], "只开零宽空格时，NBSP 与全角空格不标");
-        let only_nbsp = ranges_of(&text, HiddenSet::from(HiddenKind::NoBreakSpace));
+        let only_nbsp = ranges_of(text, HiddenSet::from(HiddenKind::NoBreakSpace));
         assert_eq!(only_nbsp, vec![5..7]);
         // 空集不扫全文，直接空
-        assert!(ranges_of(&text, HiddenSet::EMPTY).is_empty());
+        assert!(ranges_of(text, HiddenSet::EMPTY).is_empty());
         // 全开 = 旧 `hidden_ranges`
-        assert_eq!(ranges_of(&text, HiddenSet::ALL), hidden_ranges(&text));
+        assert_eq!(ranges_of(text, HiddenSet::ALL), hidden_ranges(text));
     }
 
     #[test]

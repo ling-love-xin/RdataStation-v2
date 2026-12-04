@@ -140,7 +140,7 @@ impl ConnRef {
 ///   只做溯源提示，**不可执行**。
 pub fn classify_conn(historical_id: Option<&str>, live_ids: &[&str]) -> Option<ConnRef> {
     let id = historical_id.map(str::trim).filter(|id| !id.is_empty())?;
-    if live_ids.iter().any(|live| *live == id) {
+    if live_ids.contains(&id) {
         Some(ConnRef::Live(id.to_string()))
     } else {
         Some(ConnRef::Historical(id.to_string()))

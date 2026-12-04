@@ -15,7 +15,7 @@ impl Render for PluginPanel {
             .with_size(Size::XSmall)
             .tooltip(tr("刷新插件清单与驱动登记"))
             .on_click(move |_, _window, cx| {
-                let _ = entity.update(cx, |this, cx| this.refresh_driver_registration(cx));
+                entity.update(cx, |this, cx| this.refresh_driver_registration(cx));
             });
 
         // 「管理」入口：左 Dock 只做紧凑清单，搜索 / 筛选 / 详情 / 安装都去中央管理页。
@@ -43,7 +43,7 @@ impl Render for PluginPanel {
                 .with_size(Size::XSmall)
                 .tooltip(tr("插件文件已变更，重载后生效（会停掉所有插件再重新激活）"))
                 .on_click(move |_, _window, cx| {
-                    let _ = reload_entity.update(cx, |this, cx| this.reload_plugins(cx));
+                    reload_entity.update(cx, |this, cx| this.reload_plugins(cx));
                 })
         });
 
@@ -59,7 +59,7 @@ impl Render for PluginPanel {
             .disabled(busy)
             .tooltip(tr("从 .zip / .tar.gz 插件包安装"))
             .on_click(move |_, _window, cx| {
-                let _ = install_file_entity.update(cx, |this, cx| this.pick_package_file(cx));
+                install_file_entity.update(cx, |this, cx| this.pick_package_file(cx));
             });
         let install_dir_entity = cx.entity();
         let install_dir_btn = Button::new("plugin-install-directory")
@@ -69,7 +69,7 @@ impl Render for PluginPanel {
             .disabled(busy)
             .tooltip(tr("从本地插件目录（含 plugin.toml）导入"))
             .on_click(move |_, _window, cx| {
-                let _ = install_dir_entity.update(cx, |this, cx| this.pick_package_dir(cx));
+                install_dir_entity.update(cx, |this, cx| this.pick_package_dir(cx));
             });
 
         let error_text = self.error.borrow().clone();
@@ -94,7 +94,7 @@ impl Render for PluginPanel {
 
         // 同步 delegate 的行数
         if let Some(list_state) = self.plugins_list.borrow().as_ref() {
-            let _ = list_state.update(cx, |state, cx| {
+            list_state.update(cx, |state, cx| {
                 state.delegate_mut().sync();
                 cx.notify();
             });

@@ -201,16 +201,15 @@ pub(super) fn render_body_sections(
         }
         // 来源区下面接「重建定义」：表型资产的配方（只登记、不执行）。
         // 与内容预览同一处理：多行等宽块，硬塞进键值两列会把每行都多拉一列标签。
-        if is_source_section {
-            if let Some(sql) = detail.definition_sql.as_deref() {
+        if is_source_section
+            && let Some(sql) = detail.definition_sql.as_deref() {
                 section = section.child(render_definition_block(sql, cx));
             }
-        }
         // 版本分区多一个入口（原型 §3.1 的「查看全部…」）：打开版本历史对话框。
         // 只读项目下也可用——历史读取与还原是两件事，后者在对话框里自己管。
         // 全局行同样摆：全局实例有独立版本链，对话框按全局 scope 收敛为只读 + 对比。
-        if is_version_section {
-            if let Some(actions) = actions {
+        if is_version_section
+            && let Some(actions) = actions {
                 let host = actions.host.clone();
                 let resource_id = detail.id.clone();
                 section = section.child(
@@ -224,17 +223,15 @@ pub(super) fn render_body_sections(
                         }),
                 );
             }
-        }
         // 组织区的「移动…」（原型 §3.1 的分组选择）：与行右键的「移动到分组 ›」同一套宿主动作，
         // 只是入口在详情面板。未分组 / 当前分组置灰（点了也是白点）；末尾留「新建分组…」。
         // 判据走 [`crate::model::can_move_to_group`]（与右键菜单、拖拽同一份）。
-        if is_org_section {
-            if let Some(actions) = actions.filter(|actions| {
+        if is_org_section
+            && let Some(actions) = actions.filter(|actions| {
                 crate::model::can_move_to_group(&detail.action_context(actions.read_only, 1))
             }) {
                 section = section.child(render_move_to_group(detail, actions));
             }
-        }
         out.push(section);
     }
 

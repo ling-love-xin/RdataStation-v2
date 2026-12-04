@@ -38,18 +38,16 @@ impl DriverLoader {
         drivers.extend(builtin_drivers);
 
         // 加载WASM插件驱动
-        if let Some(wasm_discovery) = &self.wasm_discovery {
-            if let Ok(wasm_drivers) = wasm_discovery.load_drivers().await {
+        if let Some(wasm_discovery) = &self.wasm_discovery
+            && let Ok(wasm_drivers) = wasm_discovery.load_drivers().await {
                 drivers.extend(wasm_drivers);
             }
-        }
 
         // 加载JDBC驱动
-        if let Some(jdbc_discovery) = &self.jdbc_discovery {
-            if let Ok(jdbc_drivers) = jdbc_discovery.load_drivers().await {
+        if let Some(jdbc_discovery) = &self.jdbc_discovery
+            && let Ok(jdbc_drivers) = jdbc_discovery.load_drivers().await {
                 drivers.extend(jdbc_drivers);
             }
-        }
 
         Ok(drivers)
     }

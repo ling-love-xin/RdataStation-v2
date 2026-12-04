@@ -170,7 +170,7 @@ impl super::InsightWorkspacePanel {
                                                     entry
                                                         .summary
                                                         .and_then(|s| s.row_count)
-                                                        .map(|n| fmt_rows(n))
+                                                        .map(fmt_rows)
                                                         .unwrap_or_else(|| "—".into()),
                                                 ),
                                         )

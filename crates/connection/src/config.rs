@@ -129,11 +129,10 @@ impl Endpoint {
 
     /// 挂上（或替换）层清单，并做上面的单向派生。
     pub fn attach_plan(&mut self, plan: crate::layer::LayerPlan) {
-        if self.server_name.is_none() {
-            if let Some(tls) = plan.tls() {
+        if self.server_name.is_none()
+            && let Some(tls) = plan.tls() {
                 self.server_name = tls.server_name.clone();
             }
-        }
         self.plan = plan;
     }
 

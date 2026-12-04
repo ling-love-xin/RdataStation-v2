@@ -108,12 +108,11 @@ impl Decorations {
     /// 追加一条；层序倒退直接拒绝（不静默改写顺序）
     pub fn push(&mut self, decoration: Decoration) -> Result<(), OutOfOrder> {
         let order = decoration.layer.order();
-        if let Some(last) = self.last_order {
-            if order < last {
+        if let Some(last) = self.last_order
+            && order < last {
                 let last_layer = ORDER[last];
                 return Err(OutOfOrder { last: last_layer, pushed: decoration.layer });
             }
-        }
         self.last_order = Some(order);
         self.items.push(decoration);
         Ok(())

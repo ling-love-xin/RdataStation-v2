@@ -340,7 +340,7 @@ impl EditHistory {
     }
 }
 
-/// 批量提交生成的 UPDATE 文本（**每行一条**，只 SET 变更列）
+// 批量提交生成的 UPDATE 文本（**每行一条**，只 SET 变更列）
 
 /// `commit_updates_rows` 的产物：UPDATE 文本 + 与语句顺序一一对应的行/列索引
 ///

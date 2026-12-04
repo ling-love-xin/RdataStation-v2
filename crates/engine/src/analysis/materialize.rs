@@ -157,13 +157,12 @@ pub fn move_sample_to_process_db(
     session_table: &str,
     description: &str,
 ) -> Result<String, CoreError> {
-    if let SessionHandle::Instance { label, .. } = handle {
-        if *label == "process" {
+    if let SessionHandle::Instance { label, .. } = handle
+        && *label == "process" {
             return Err(invalid(
                 "这张表已经在进程面上：无需搬运（直接按裸名使用即可）".to_string(),
             ));
         }
-    }
     if !handle.has_session() {
         return Err(invalid(
             "源库直连档没有 DuckDB 会话：无从搬运（取样应走驱动拉数）".to_string(),
@@ -366,8 +365,8 @@ pub fn drop_materialized(handle: &SessionHandle, qualified: &str) -> Result<(), 
         return Ok(());
     }
     // 进程面：走登记版删除，否则登记表会与库里实际张数对不上（K16 ④ 的计数信号就失真）
-    if let SessionHandle::Instance { session, label } = handle {
-        if *label == "process" {
+    if let SessionHandle::Instance { session, label } = handle
+        && *label == "process" {
             return session
                 .with_connection(|conn| match name.starts_with("tmp_l_") {
                     true => crate::duckdb::temp_table::drop_loaded_temp_table(conn, name),
@@ -376,7 +375,6 @@ pub fn drop_materialized(handle: &SessionHandle, qualified: &str) -> Result<(), 
                 .map_err(|error| error.to_string()))
                 .map_err(invalid);
         }
-    }
     handle.run(&format!(
         "DROP TABLE IF EXISTS {MATERIALIZE_CATALOG}.{name}"
     ))?;
