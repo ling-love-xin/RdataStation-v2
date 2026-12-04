@@ -66,7 +66,7 @@ use crate::editor_result_edit::EditInputs;
 use crate::editor_result_exec::{active_entry, plan, PanelFacts, PanelWrite, Plan, Reply};
 use crate::editor_result_store::EditorResultStore;
 use crate::editor_result_view::EditorResultHost;
-use crate::editor_run::{explain_code, target_for, Ran, RunCommand};
+use crate::editor_run::{cell_at, explain_code, target_for, Ran, RunCommand};
 use result_panel::ports::ResultRequest;
 
 /// 新建查询兜底规格（适配器没给规格时用；正常路径必有规格）
@@ -2706,6 +2706,17 @@ impl Entry {
         if !self.views.borrow().contains_key(id) {
             return Ran::NoDocument;
         }
+        // 分析模式（`Shape::Cells`）：语义换成"跑一格 / 跑全部格"，键位一条不加（§4.6）。
+        // 必须在批量分叉**之前**拦：整篇按语句切是 SQL 文档的口径，在单元序列里会切出半格。
+        let cells = self
+            .adapter
+            .borrow()
+            .spec(id)
+            .map(|spec| spec.is_cells())
+            .unwrap_or(false);
+        if cells {
+            return self.run_cell_command(kind, &command, id, window);
+        }
         // 批量执行（M7-F-4 `ExecBatch`）：整篇按词法切语句，**逐条提交**（每条一个结果集），
         // 失败不中断（P4 口径）。取段不是 `target_for` 的职责（它只回答"跑哪一段"），
         // 所以在取段之前分叉。
@@ -3020,6 +3031,72 @@ impl Entry {
     /// 只是这一帧没有泵去取——启动早期的正常形态）。
     ///
     /// 两条宿主路径按文档唯一：SQL 文档登记结果区，非 SQL 可执行文档登记输出区。
+    /// Cells 形态的命令出口（`notebook-exec-wiring.md` §4.6 的路由表）
+    ///
+    /// 键位零新增：`run.execute*` 在分析模式里就是"跑光标所在那格"。`run.execute-all` 要
+    /// 排程器逐格交出去（刀 19 的 `NotebookRunner`），本刀不自己循环——自己循环等于把
+    /// "单飞"和"某格失败是否中断后面"两件事各造一套口径。SQL 专用命令（执行计划 / 脚本 /
+    /// 批量）明确拒绝：静默换成别的意思比报错更坏。
+    fn run_cell_command(
+        &self,
+        kind: RunCommand,
+        command: &HostCommand,
+        id: &DocumentId,
+        window: &mut Window,
+    ) -> Ran {
+        match kind {
+            RunCommand::Explain | RunCommand::Script | RunCommand::ExecuteBatch => {
+                tracing::info!(
+                    tag = command.tag,
+                    document = id.as_str(),
+                    "editor: 分析模式里拒绝 SQL 专用命令"
+                );
+                return Ran::Failed(RunError::Submit(
+                    "该命令只对 SQL 文档有效（分析模式按格执行）".to_string(),
+                ));
+            }
+            RunCommand::ExecuteAll => {
+                return Ran::Failed(RunError::Submit(
+                    "「全部运行」还没接到逐格排程器（刀 19）；先逐格运行".to_string(),
+                ));
+            }
+            RunCommand::Execute
+            | RunCommand::ExecuteCurrent
+            | RunCommand::ExecuteSelection
+            | RunCommand::ExecuteNewSet => {}
+        }
+        // 选区命令在格语义里落到"选区起点那一格"：格是执行单位，半格跑不了
+        let cursor = match kind {
+            RunCommand::ExecuteSelection => command
+                .selection
+                .map(|(start, end)| start.min(end))
+                .unwrap_or_else(|| command.offsets.first().copied().unwrap_or(0)),
+            _ => command.offsets.first().copied().unwrap_or(0),
+        };
+        let Some((index, _)) = cell_at(&command.text, cursor) else {
+            return Ran::Refused;
+        };
+        match self.adapter.borrow_mut().run_cell(id, &command.text, index) {
+            Ok(_) => {
+                let notified = self.pump_after_submit(id, window);
+                Ran::Submitted {
+                    scope: scope::RunScope::Cell,
+                    notified,
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    tag = command.tag,
+                    document = id.as_str(),
+                    index,
+                    error = %error,
+                    "editor: 本格执行被拒"
+                );
+                Ran::Failed(error)
+            }
+        }
+    }
+
     fn pump_after_submit(&self, id: &DocumentId, window: &mut Window) -> bool {
         let sql_host = self.panels.borrow().get(id).cloned();
         let plain_host = self.outputs.borrow().get(id).cloned();

@@ -10,7 +10,9 @@
 use crate::contract::ContractError;
 use crate::doc::{Encoding, FileFormat};
 use crate::history::{HistoryItem, HistoryQuery};
+use crate::ids::{KernelRef, LangId};
 use crate::meta::types::{ConnIdentity, DocMeta, LocalDocState};
+use crate::session::ExecTarget;
 
 /// 一条连接（渲染路径可读的快照）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +187,25 @@ pub trait KernelPort {
 
     /// 重启（事件路径；没在跑时返回错误而不是静默成功）
     fn restart(&self, kernel_id: &str) -> Result<(), ContractError>;
+
+    /// 解析一格该用哪个内核（分析模式「运行本格」；`source` = 会话当前绑定）
+    ///
+    /// 为什么解析在端口上而不是在提交侧：要读**探测快照**（每个内核的语言 / `ready` /
+    /// 注册表顺序），那是宿主侧的事实；提交侧只该拿到一个 `KernelRef`，不该认识
+    /// `KernelSpec` 的形状。实现方必须复用 `editor_services::kernel::resolve_kernel`，
+    /// 不得自拟一套优先级——内核菜单（`list`）与执行（`resolve`）必须看同一份快照、
+    /// 同一套"显式 id → 会话默认 → 注册表第一个可用"的次序。
+    ///
+    /// 默认实现如实拒绝：老装配 / 测试替身没有注册表，不让它假装解析出一个内核。
+    fn resolve(
+        &self,
+        _source: Option<&ExecTarget>,
+        _lang: LangId,
+    ) -> Result<KernelRef, ContractError> {
+        Err(ContractError::new(
+            "这个内核端口还不能解析执行目标（宿主未接内核注册表）",
+        ))
+    }
 }
 
 /// 一条历史记录（编辑器"历史"面板）

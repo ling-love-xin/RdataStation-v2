@@ -13,6 +13,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use editor_model::cell_scan;
 use editor_model::contract::exec::{ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective};
 use editor_model::contract::ContractError;
 use editor_model::doc::{Doc, Encoding, FileFormat};
@@ -27,6 +28,7 @@ use editor_model::spec::preset::{Preset, SQL as SQL_PRESET};
 use editor_model::spec::{DocSpec, Shape};
 use editor_model::store::{DocumentStore, StoreError};
 
+use crate::editor_run::cell_lang;
 use crate::editor_wiring::Ports;
 
 /// 渲染侧的文本视图：编辑器不持有文本，只按 `DocumentId` 读写
@@ -267,6 +269,18 @@ pub enum RunError {
     NotConnected(String),
     /// 编排层拒绝（同一条重复提交 / 后端缺失）
     Submit(String),
+    /// 单文档走「运行本格」：这份文档没有格可跑（`NotSingle` 的镜像，各说各的形态）
+    NotCells,
+    /// 这一格是空的（与 `Empty` 同一条拒因，多带格号——用户看得到是哪一格）
+    CellEmpty(usize),
+    /// 格号越界：文本已改动，扫出来的格数与光标对不上
+    CellMissing(usize),
+    /// 这一格不是可执行语言（说明格 / 认不出的语言提示）
+    CellLanguage { index: usize, hint: String },
+    /// SQL 格，但会话没绑连接
+    CellSqlWithoutConnection(usize),
+    /// 内核解析失败（`resolve_kernel` 原文上屏：未就绪 / 不在注册表 / 本机没有）
+    CellKernel { index: usize, reason: String },
 }
 
 impl fmt::Display for RunError {
@@ -279,6 +293,24 @@ impl fmt::Display for RunError {
             RunError::ReadOnly => write!(f, "项目处于只读模式，执行已被拒绝"),
             RunError::NotConnected(conn) => write!(f, "连接 {conn} 尚未建立，先连接再执行"),
             RunError::Submit(reason) => write!(f, "{reason}"),
+            RunError::NotCells => write!(f, "这份文档没有格：按语句执行请用「执行」"),
+            RunError::CellEmpty(index) => write!(f, "第 {} 格没有可执行内容", index + 1),
+            RunError::CellMissing(index) => {
+                write!(f, "第 {} 格不存在（文本已改动，请重扫）", index + 1)
+            }
+            RunError::CellLanguage { index, hint } => {
+                if hint.is_empty() {
+                    write!(f, "第 {} 格不是可执行语言", index + 1)
+                } else {
+                    write!(f, "第 {} 格不是可执行语言（{hint} 说明格）", index + 1)
+                }
+            }
+            RunError::CellSqlWithoutConnection(index) => {
+                write!(f, "第 {} 格是 SQL，但会话没绑连接", index + 1)
+            }
+            RunError::CellKernel { index, reason } => {
+                write!(f, "第 {} 格的内核不可用：{reason}", index + 1)
+            }
         }
     }
 }
@@ -561,6 +593,102 @@ impl EditorAdapter {
             return Err(RunError::NotRunnable);
         };
         self.run_on(id, target, code, placement, FetchDirective::default())
+    }
+
+    /// 跑分析模式的**一格**（光标所在格整格；分析模式「运行本格 / 运行全部格」的提交口）
+    ///
+    /// 判定次序与 [`Self::run_on_flagged`] 逐条对齐（形态 → 格 → 语言 → 只读 → 空 → 连接），
+    /// 只把"取哪一段"换成"取哪一格"：
+    /// - `text` 是**命令快照**里那份正文（与游标偏移表同一时刻），不向 `DocumentText` 再要一次
+    ///   —— 分两次读会在用户刚好敲字时错位；
+    /// - 语言 → 目标只有一处翻译（[`crate::editor_run::cell_lang`] + 本函数的 `cell_target`），
+    ///   内核解析走端口（`KernelPort::resolve`），本层不认识 `KernelSpec`；
+    /// - 句柄键 `cell-{index}-{seq}`：`index` 会随上方插入分隔行而移动，`seq` 只用于取消反查
+    ///   与日志（卡片归属靠指纹，见 `notebook-exec-wiring.md` §4.3/§4.4）。
+    pub fn run_cell(
+        &mut self,
+        id: &DocumentId,
+        text: &str,
+        index: usize,
+    ) -> Result<RunOutcome, RunError> {
+        let (is_cells, doc_lang, bind) = match self.views.get(id) {
+            Some(view) => (view.spec.is_cells(), view.spec.lang(), view.bind.exec().cloned()),
+            None => return Err(RunError::Unknown(id.clone())),
+        };
+        // 形态先判：单文档没有"格"（`NotSingle` 的反向用法：两边各自说自己的形态）
+        if !is_cells {
+            return Err(RunError::NotCells);
+        }
+        let spans = cell_scan::scan(text);
+        let Some(span) = spans.get(index) else {
+            return Err(RunError::CellMissing(index));
+        };
+        let Some(lang) = cell_lang(span.lang.as_deref(), doc_lang) else {
+            return Err(RunError::CellLanguage {
+                index,
+                hint: span.lang.clone().unwrap_or_default(),
+            });
+        };
+        let target = self.cell_target(index, lang, bind)?;
+        if self.ports.project.read_only() {
+            return Err(RunError::ReadOnly);
+        }
+        let code = &text[span.body.clone()];
+        if code.trim().is_empty() {
+            return Err(RunError::CellEmpty(index));
+        }
+        // 连接就绪：端口是 UI 线程对象，在提交侧判（与 `run_on_flagged` 同一处、同一句）
+        if let ExecTarget::Connection(conn) = &target
+            && !self.ports.connection.is_connected(conn.as_str()) {
+                return Err(RunError::NotConnected(conn.as_str().to_string()));
+            }
+        self.seq += 1;
+        let handle = ExecHandle::new(id.clone(), format!("cell-{index}-{}", self.seq));
+        let request = ExecRequest::new(
+            id.clone(),
+            handle.key().to_string(),
+            target,
+            lang,
+            code.to_string(),
+        )
+        .with_placement(Placement::NewSet);
+        let plan = self
+            .exec
+            .submit(request)
+            .map_err(|error| RunError::Submit(error.to_string()))?;
+        Ok(RunOutcome { plan, handle })
+    }
+
+    /// 一格的语言 → 执行目标（"唯一翻译点"的另一半；语言档的翻译在 `editor_run::cell_lang`）
+    ///
+    /// - `sql`：与单文档 SQL 同口径，取会话绑定的连接；没绑连接就明说，不退回内核；
+    /// - `python` / `r` / `julia`：`KernelPort::resolve`（实现方复用 `resolve_kernel`，
+    ///   "显式 id → 会话默认 → 注册表第一个可用"与内核菜单同一次序）；
+    /// - 其余（`markdown` / 纯文本 …）：拒。说明格不该有"跑一下"的语义。
+    fn cell_target(
+        &self,
+        index: usize,
+        lang: LangId,
+        bind: Option<ExecTarget>,
+    ) -> Result<ExecTarget, RunError> {
+        if lang == SQL {
+            return match bind {
+                Some(ExecTarget::Connection(conn)) => Ok(ExecTarget::Connection(conn)),
+                _ => Err(RunError::CellSqlWithoutConnection(index)),
+            };
+        }
+        if editor_services::kernel::kernel_language_of(lang).is_none() {
+            return Err(RunError::CellLanguage { index, hint: lang.to_string() });
+        }
+        let kernel = self
+            .ports
+            .kernel
+            .resolve(bind.as_ref(), lang)
+            .map_err(|error| RunError::CellKernel {
+                index,
+                reason: error.message().to_string(),
+            })?;
+        Ok(ExecTarget::Kernel(kernel))
     }
 
     /// 跑**指定目标**的文本（结果区重查用：连接取条目里记的那条，不跟会话绑定走）。

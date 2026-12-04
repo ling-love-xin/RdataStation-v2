@@ -7,6 +7,9 @@
 //   - 不碰结果区：登记宿主与排泵在命令出口（`editor_gateway` 的 `Entry::run_command`）；
 //   - 七条命令的取段口径统一走 `editor_services::sql::scope`，本模块不另立切分规则。
 
+use editor_model::cell_scan::{self, CellSpan};
+use editor_model::ids::LangId;
+use editor_model::lang::registry;
 use editor_model::result::Placement;
 use editor_services::sql::scope::{self, RunTarget};
 use engine::sql::{explain_sql, SqlDialect};
@@ -134,6 +137,44 @@ pub fn target_for(
     }
 }
 
+// ---------------------------------------------------------------- 分析模式（按格）
+//
+// 取格与取语句是两套切分：语句靠词法（`editor_services::sql::scope`），格靠 `# %%` 分隔行
+// （`editor_model::cell_scan`，刀 17 落地）。用户 12-04 已裁定"整篇文本按 `# %%` 切分"，
+// 所以这里**不**复用 `scope::*`，也不新写切分——只把 `cell_scan` 的两个函数接在一起。
+
+/// 游标（字节偏移）落在第几格：`(格号, 这一格的区间)`
+///
+/// 游标来自 `HostCommand.offsets`（内核给的游标偏移表），与 `target_for` 同源；
+/// 分隔行算它**下面**那一格（在 `# %%` 行按"运行本格"跑的是下面那格，与 VSCode 一致）。
+pub fn cell_at(text: &str, cursor: usize) -> Option<(usize, CellSpan)> {
+    let spans = cell_scan::scan(text);
+    let index = cell_scan::index_at(&spans, cursor)?;
+    spans.get(index).cloned().map(|span| (index, span))
+}
+
+/// 格语言提示 → 语言档（全仓唯一的翻译点）
+///
+/// `hint` 是分隔行 `# %% [python]` 括号里的小写原文（`cell_scan` 已统一小写）；
+/// 没有提示就跟文档语言走（分析模式的文档语言就是"默认内核语言"）。
+///
+/// 只收用户在笔记本里真会写的别名（`py` / `md` / `jl` 这类）；认不出的提示返回 `None`，
+/// 由调用方明确拒绝并报出提示原文——**不猜**一个语言去跑。`markdown` 等说明格也在这里
+/// 归到 `MARKDOWN`，由"能不能执行"那一步统一拒（理由写成"说明格"比"认不出"更准）。
+pub fn cell_lang(hint: Option<&str>, doc_lang: LangId) -> Option<LangId> {
+    let Some(hint) = hint else {
+        return Some(doc_lang);
+    };
+    match hint {
+        "sql" => Some(registry::SQL),
+        "python" | "py" | "ipython" => Some(registry::PYTHON),
+        "r" => Some(LangId::new("r")),
+        "julia" | "jl" => Some(LangId::new("julia")),
+        "markdown" | "md" => Some(registry::MARKDOWN),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------- 执行计划（EXPLAIN）
 //
 // 口径来源：四家方言的 EXPLAIN 语法各自不同，**前缀是方言的函数**，别拿一条 SQL 通吃：
@@ -245,5 +286,51 @@ mod tests {
         let target = target_for(RunCommand::Explain, SQL, &[0], Some((start, end))).unwrap();
         assert_eq!(target.scope, scope::RunScope::Selection);
         assert_eq!(target.code, "SELECT 2 FROM t");
+    }
+
+    // ---- 分析模式：取格 ----------------------------------------------------------------
+
+    const NOTE: &str = "# %% [sql] 取数\nSELECT 1;\n# %% [python]\nprint(2)\n";
+
+    #[test]
+    fn cell_at_takes_the_cell_under_the_cursor() {
+        let sql_cursor = NOTE.find("SELECT 1").unwrap();
+        let (index, span) = cell_at(NOTE, sql_cursor).expect("落在第一格");
+        assert_eq!(index, 0);
+        assert_eq!(span.lang.as_deref(), Some("sql"));
+        assert_eq!(&NOTE[span.body.clone()], "SELECT 1;\n");
+
+        let py_cursor = NOTE.find("print(2)").unwrap();
+        let (index, span) = cell_at(NOTE, py_cursor).expect("落在第二格");
+        assert_eq!(index, 1);
+        assert_eq!(&NOTE[span.body.clone()], "print(2)\n");
+    }
+
+    #[test]
+    fn cell_at_treats_a_marker_line_as_the_cell_below_it() {
+        let marker = NOTE.find("# %% [python]").unwrap();
+        let (index, _) = cell_at(NOTE, marker).expect("分隔行算下面那格");
+        assert_eq!(index, 1, "在 `# %%` 行按运行，跑的是下面那格（VSCode 同口径）");
+        assert_eq!(cell_at(NOTE, NOTE.len()).map(|(index, _)| index), Some(1));
+    }
+
+    #[test]
+    fn cell_at_is_none_for_an_empty_note() {
+        assert_eq!(cell_at("", 0), None);
+        assert_eq!(cell_at("   \n\n", 3), None, "只有空白不产格");
+    }
+
+    #[test]
+    fn cell_lang_translates_hints_and_falls_back_to_the_document_language() {
+        assert_eq!(cell_lang(Some("sql"), registry::PYTHON), Some(registry::SQL));
+        assert_eq!(cell_lang(Some("py"), registry::SQL), Some(registry::PYTHON));
+        assert_eq!(cell_lang(Some("jl"), registry::SQL).map(LangId::as_str), Some("julia"));
+        assert_eq!(cell_lang(None, registry::PYTHON), Some(registry::PYTHON), "没有提示跟文档语言");
+        assert_eq!(
+            cell_lang(Some("markdown"), registry::PYTHON),
+            Some(registry::MARKDOWN),
+            "说明格归 MARKDOWN，由「不是可执行语言」那一步统一拒"
+        );
+        assert_eq!(cell_lang(Some("bash"), registry::PYTHON), None, "认不出的提示必须拒绝");
     }
 }

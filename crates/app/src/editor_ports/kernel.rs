@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 
 use editor_model::contract::svc::{KernelInfo, KernelPort};
 use editor_model::contract::ContractError;
+use editor_model::ids::{KernelRef, LangId};
+use editor_model::session::ExecTarget;
 use rds_kernel::{KernelLanguage, KernelSpec};
 
 pub struct WorkbenchKernels {
@@ -89,6 +91,25 @@ impl KernelPort for WorkbenchKernels {
         Err(ContractError::new(
             "内核会话尚未接入，本版不提供重启（等 M7 内核通道）",
         ))
+    }
+
+    /// 与内核菜单读同一份快照、走同一套优先级（`resolve_kernel` 是唯一的解析实现）
+    ///
+    /// 不在本文件重写"显式 id → 会话默认 → 第一个可用"的次序：那一份逻辑在 services，
+    /// 两处各写一遍必然分叉（菜单说能用、执行说不在注册表里）。
+    fn resolve(
+        &self,
+        source: Option<&ExecTarget>,
+        lang: LangId,
+    ) -> Result<KernelRef, ContractError> {
+        // 与 `list()` 同口径：没探过就先起一次（装配已在启动时探过，这里只是兜底）
+        self.ensure_started();
+        let specs = self
+            .specs
+            .lock()
+            .map_err(|_| ContractError::new("内核快照锁已损坏，重启应用后再试"))?;
+        let spec = editor_services::kernel::resolve_kernel(&specs, source, None, lang)?;
+        Ok(KernelRef::new(spec.id))
     }
 }
 

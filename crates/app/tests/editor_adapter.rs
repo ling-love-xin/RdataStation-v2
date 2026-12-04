@@ -17,11 +17,12 @@ use editor_model::contract::svc::{
 };
 use editor_model::contract::ContractError;
 use editor_model::doc::FileFormat;
-use editor_model::ids::{ConnRef, DocumentId};
+use editor_model::ids::{ConnRef, DocumentId, KernelRef, LangId};
 use editor_model::lang::registry::{MARKDOWN, SQL};
 use editor_model::readonly::LockCause;
+use editor_model::result::Placement;
 use editor_model::session::{ExecTarget, Presentation};
-use editor_model::spec::preset::{GENERAL, SQL as SQL_PRESET};
+use editor_model::spec::preset::{ANALYSIS, GENERAL, SQL as SQL_PRESET};
 use editor_model::store::DocumentStore;
 
 use rds_app::editor_adapter::{
@@ -161,6 +162,24 @@ impl KernelPort for EmptyKernel {
     }
 }
 
+/// 能解析出内核的替身：解析口径（优先级 / ready）归端口，适配器只该拿到一个 `KernelRef`
+struct KernelStub;
+impl KernelPort for KernelStub {
+    fn list(&self) -> Vec<KernelInfo> {
+        Vec::new()
+    }
+    fn restart(&self, _id: &str) -> Result<(), ContractError> {
+        Err(ContractError::new("没有在运行的内核"))
+    }
+    fn resolve(
+        &self,
+        _source: Option<&ExecTarget>,
+        lang: LangId,
+    ) -> Result<KernelRef, ContractError> {
+        Ok(KernelRef::new(format!("ks:{}", lang.as_str())))
+    }
+}
+
 struct EmptyHistory;
 impl HistoryPort for EmptyHistory {
     fn recent(&self, _limit: usize) -> Vec<HistoryEntry> {
@@ -267,6 +286,22 @@ fn ports_with_lock(lock: Arc<AtomicBool>, file: Arc<FakeFile>) -> Ports {
         .kernel(Arc::new(EmptyKernel))
         .history(Arc::new(EmptyHistory))
         .project(Arc::new(FakeProject { read_only: lock }))
+        .build()
+        .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"))
+}
+
+/// 能解析内核的装配（分析模式的本格执行要它）
+fn ports_with_kernel(read_only: bool, file: Arc<FakeFile>) -> Ports {
+    Builder::new()
+        .connection(Arc::new(EmptyConnection))
+        .metadata(Arc::new(EmptyMetadata))
+        .file(file)
+        .env(Arc::new(EmptyEnv))
+        .kernel(Arc::new(KernelStub))
+        .history(Arc::new(EmptyHistory))
+        .project(Arc::new(FakeProject {
+            read_only: Arc::new(AtomicBool::new(read_only)),
+        }))
         .build()
         .unwrap_or_else(|missing| panic!("缺端口: {missing:?}"))
 }
@@ -781,5 +816,104 @@ fn project_lock_blocks_save_and_writes_nothing() {
         other => panic!("项目只读时另存为也必须被拒: {other:?}"),
     }
     assert!(file.written(&target.display().to_string()).is_none());
+}
+
+// ---------- 分析模式：本格提交（刀 D-2） ----------
+
+/// 两格：SQL（没绑连接）+ Python
+const NOTE: &str = "# %% [sql] 取数\nSELECT 1;\n# %% [python]\nprint(2)\n";
+
+fn analysis_setup(read_only: bool) -> (EditorAdapter, Arc<FakeExec>, MemText, DocumentId) {
+    let file = Arc::new(FakeFile::new(&[]));
+    let exec = Arc::new(FakeExec::default());
+    let exec_port: Arc<dyn ExecService> = exec.clone();
+    let mut adapter = EditorAdapter::new(ports_with_kernel(read_only, Arc::clone(&file)), exec_port);
+    let mut text = MemText::default();
+    let opened = adapter
+        .open_document(OpenRequest::untitled(ANALYSIS), &mut text)
+        .expect("打开分析模式文档");
+    (adapter, exec, text, opened.id)
+}
+
+/// 本格提交：句柄带格号与序号；正文只取格体（不含分隔行）；语言 / 目标按格翻译。
+#[test]
+fn run_cell_submits_the_cell_under_the_cursor_with_a_cell_handle() {
+    let (mut adapter, exec, _text, id) = analysis_setup(false);
+
+    let cursor = NOTE.find("print(2)").expect("第二格");
+    let (index, _) = rds_app::editor_run::cell_at(NOTE, cursor).expect("落在第二格");
+    assert_eq!(index, 1);
+
+    let outcome = adapter.run_cell(&id, NOTE, index).expect("提交成功");
+    assert!(
+        outcome.handle.key().starts_with("cell-1-"),
+        "句柄要带格号与序号: {}",
+        outcome.handle.key()
+    );
+
+    let submitted = exec.submitted();
+    assert_eq!(submitted.len(), 1);
+    let request = &submitted[0];
+    assert_eq!(request.code(), "print(2)\n", "提交的是格体，不含 `# %%` 分隔行");
+    assert_eq!(request.lang().as_str(), "python");
+    assert_eq!(request.target().label(), "内核 ks:python", "内核由端口解析，适配器不认识注册表");
+    assert_eq!(request.placement(), Placement::NewSet, "格执行与主执行同口径（新结果集）");
+}
+
+/// 四类拒绝各有各的理由，且一条都不许进队列。
+#[test]
+fn run_cell_refuses_what_it_cannot_run_and_never_queues_it() {
+    let (mut adapter, exec, _text, id) = analysis_setup(false);
+
+    match adapter.run_cell(&id, "# %% [markdown] 说明\n文字\n", 0) {
+        Err(RunError::CellLanguage { index: 0, .. }) => {}
+        other => panic!("markdown 说明格必须被拒: {other:?}"),
+    }
+
+    match adapter.run_cell(&id, NOTE, 0) {
+        Err(RunError::CellSqlWithoutConnection(0)) => {}
+        other => panic!("SQL 格没绑连接必须明说: {other:?}"),
+    }
+
+    match adapter.run_cell(&id, NOTE, 9) {
+        Err(RunError::CellMissing(9)) => {}
+        other => panic!("越界格号必须被拒: {other:?}"),
+    }
+
+    match adapter.run_cell(&id, "# %% [python]\n   \n", 0) {
+        Err(RunError::CellEmpty(0)) => {}
+        other => panic!("空格子不该派发: {other:?}"),
+    }
+
+    assert!(exec.submitted().is_empty(), "被拒的一条都不许交给编排层");
+}
+
+/// 形态互斥：单文档没有格（`NotCells`），分析文档不走语句口径（`NotSingle`）。
+#[test]
+fn cell_and_statement_paths_refuse_each_others_shape() {
+    let (mut adapter, _exec, mut text, cells_id) = analysis_setup(false);
+    match adapter.run_with(&cells_id, "SELECT 1", Placement::NewSet) {
+        Err(RunError::NotSingle) => {}
+        other => panic!("分析文档不许走语句执行: {other:?}"),
+    }
+
+    let opened = adapter
+        .open_document(OpenRequest::query("SELECT 1", false), &mut text)
+        .expect("打开单文档");
+    match adapter.run_cell(&opened.id, "SELECT 1", 0) {
+        Err(RunError::NotCells) => {}
+        other => panic!("单文档没有格: {other:?}"),
+    }
+}
+
+/// 项目只读是同一把锁：格执行不能绕开它。
+#[test]
+fn run_cell_honours_the_project_lock() {
+    let (mut adapter, exec, _text, id) = analysis_setup(true);
+    match adapter.run_cell(&id, NOTE, 1) {
+        Err(RunError::ReadOnly) => {}
+        other => panic!("项目只读时格执行必须被拒: {other:?}"),
+    }
+    assert!(exec.submitted().is_empty());
 }
 

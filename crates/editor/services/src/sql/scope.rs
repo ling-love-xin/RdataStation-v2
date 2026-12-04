@@ -32,6 +32,13 @@ pub enum RunScope {
     All,
     /// 整篇按语句逐条（批量执行：一条一个结果集）
     Batch,
+    /// 单元序列里的一格（分析模式：光标所在格整格）
+    ///
+    /// 格不是"语句"：切分按 `# %%` 分隔行（`editor_model::cell_scan`），不按词法；
+    /// 两者口径不同，所以不能借用 `Statement`。
+    Cell,
+    /// 单元序列的全部可执行格（按文档顺序逐格）
+    Cells,
 }
 
 impl RunScope {
@@ -41,6 +48,8 @@ impl RunScope {
             Self::Statement => "当前语句",
             Self::All => "全部",
             Self::Batch => "批量",
+            Self::Cell => "本格",
+            Self::Cells => "全部格",
         }
     }
 }
