@@ -163,6 +163,19 @@ pub struct CellCount {
     /// 与 `index` 是两件事：用户可以一边等结果一边把光标挪走，所以"执行中"必须
     /// 按**格号**如实报，不能挂在 `2/7` 上冒充光标所在格。
     pub running: Option<usize>,
+    /// 「全部运行」的进度（`None` = 没在跑、也没刚停下的一批）
+    pub run: Option<CellRun>,
+}
+
+/// 一批「全部运行」跑到哪了（数字由宿主格账给，本层只拼字）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellRun {
+    /// 已收终态的格数（失败也算跑过）
+    pub done: usize,
+    /// 这一批排了多少格
+    pub total: usize,
+    /// 提前收尾（失败 / 取消）
+    pub stopped: bool,
 }
 
 /// 一次渲染的入参（只读，全部由调用方从自家状态搬来）
@@ -346,6 +359,21 @@ pub fn build(input: &Input) -> StatusBarModel {
                 Slot::Left,
                 format!("第 {running} 格执行中"),
                 Tone::Info,
+            ));
+        }
+        if let Some(run) = cells.run {
+            // 「全部运行」的进度：`done/total` 只数**排进去的格**（说明格不排，不能算进总数），
+            // 所以它与前面那个"光标在第几格 / 全篇共几格"是两套数，各摆一段、不合并
+            let text = if run.stopped {
+                // 停下时把"停"写在同一个段里：两个字跟在数字后，读起来是"跑到这就不跑了"
+                format!("已跑 {}/{} · 已停止", run.done, run.total)
+            } else {
+                format!("已跑 {}/{}", run.done, run.total)
+            };
+            segments.push(Segment::new(
+                Slot::Left,
+                text,
+                if run.stopped { Tone::Warning } else { Tone::Info },
             ));
         }
     }

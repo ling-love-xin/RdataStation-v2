@@ -16,6 +16,19 @@ use gpui_kit::*;
 
 use super::EditorView;
 
+/// 一批「全部运行」的进度（视图态；文案由状态栏拼）
+///
+/// 跟 `running` 一样只是宿主推过来的数：谁在跑、跑到第几格、停没停，判据都在宿主那份格账。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellsRun {
+    /// 已收终态的格数（失败也算跑过）
+    pub done: usize,
+    /// 这一批排了多少格（可执行格数，不是全篇格数）
+    pub total: usize,
+    /// 提前收尾（失败 / 取消）：`true` 时状态栏留一句"已停止"
+    pub stopped: bool,
+}
+
 /// 分格缓存（与正文同一份文本，文本变即整篇重扫）
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Cells {
@@ -25,6 +38,8 @@ pub struct Cells {
     /// 真相在宿主那份格账（只有它知道"已受理、终态没到"），本层只存宿主推过来的数。
     /// 编辑会让格号位移：这个值不随正文变，靠回执路径上每次 `resync` 重新推一遍纠正。
     running: Option<usize>,
+    /// 「全部运行」的进度（`None` = 没有在跑的批次，也没有刚落下的"已停止"）
+    run: Option<CellsRun>,
 }
 
 impl Cells {
@@ -43,11 +58,18 @@ impl Cells {
         self.spans.clear();
         // 切出去就没有"格在跑"这回事了（单文档形态不报格数，也不报执行中）
         self.running = None;
+        // 进度也一并摘掉：切出去之后没有"这一批"可言
+        self.run = None;
     }
 
     /// 正在跑的那一格（0 基）
     pub fn running(&self) -> Option<usize> {
         self.running
+    }
+
+    /// 「全部运行」的进度（`None` = 没在跑也没留下"已停止"）
+    pub fn run(&self) -> Option<CellsRun> {
+        self.run
     }
 
     pub fn spans(&self) -> &[CellSpan] {
@@ -93,6 +115,23 @@ impl EditorView {
     /// 状态栏"执行中"那一段的判据（0 基格号）
     pub fn cells_running(&self) -> Option<usize> {
         self.cells.running()
+    }
+
+    /// 宿主推过来的「全部运行」进度（`None` = 摘掉）
+    ///
+    /// 与 `set_cells_running` 同一条纪律：没变不 `notify`——跑完一格才推一次，
+    /// 但 `resync` 每拍都会来，不变时不该让状态栏重排。
+    pub fn set_cells_run(&mut self, run: Option<CellsRun>, cx: &mut Context<Self>) {
+        if self.cells.run == run {
+            return;
+        }
+        self.cells.run = run;
+        cx.notify();
+    }
+
+    /// 「全部运行」进度快照（状态栏与测试读口）
+    pub fn cells_run(&self) -> Option<CellsRun> {
+        self.cells.run()
     }
 
     /// 状态栏那一格要的数字：(1 基当前格, 总数)

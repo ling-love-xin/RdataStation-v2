@@ -2464,6 +2464,15 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(submitted_codes(&exec), vec!["print(1)\n"], "先只交第一格");
     assert_eq!(last_submitted(&exec).handle(), "cell-0-1", "句柄带着格号");
 
+    // 进度账在开跑时就有数：`total` 是**排进去的格数**（3 格切分里说明格不排 → 2）
+    let document = DocumentId::new(key.as_str());
+    let progress = pump.borrow().cells().borrow().run(&document);
+    assert_eq!(
+        progress.map(|run| (run.done, run.total, run.stopped)),
+        Some((0, 2, false)),
+        "开跑：一格都还没收终态"
+    );
+
     // 第一格失败：默认策略是"不中断"，照样交下一格
     exec.finish(
         &last_submitted(&exec),
@@ -2476,6 +2485,11 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
         "说明格（第 2 格）不排，下一格是第 3 格"
     );
     assert_eq!(last_submitted(&exec).handle(), "cell-2-2", "跳过了说明格");
+    assert_eq!(
+        pump.borrow().cells().borrow().run(&document).map(|run| run.done),
+        Some(1),
+        "失败也算跑过一格"
+    );
 
     // 最后一格跑完：不再凭空提交
     exec.finish(
@@ -2484,9 +2498,13 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
     );
     cx.update(|_window, cx| pump.borrow_mut().pump(cx));
     assert_eq!(submitted_codes(&exec).len(), 2, "排完就停，不多发一条");
+    assert_eq!(
+        pump.borrow().cells().borrow().run(&document),
+        None,
+        "整批跑完：进度摘掉，状态栏不留\"已跑 2/2\""
+    );
 
     // 格账里两张卡各就各位（失败原文原样留着，不加工）
-    let document = DocumentId::new(key.as_str());
     let pump = pump.borrow();
     let cells = pump.cells().borrow();
     let cards = cells.cells(&document);

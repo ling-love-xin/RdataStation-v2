@@ -390,6 +390,76 @@ fn status_left_reports_document_identity() {
 }
 
 #[test]
+fn status_left_reports_how_far_the_batch_has_run() {
+    // 「全部运行」的进度与"光标在第几格 / 全篇共几格"是两套数：前面的 `2/7` 是格位置，
+    // 后面的 `已跑 3/6` 只数排进去的可执行格——两段并存，谁也不冒充谁
+    let summary = Summary::default();
+    let build = |run: Option<status_bar::CellRun>| {
+        status_bar::build(&Input {
+            title: "notes.md",
+            dirty: false,
+            lock: ReadOnly::NONE,
+            tier: FileTier::Normal,
+            shape: Shape::Cells,
+            cells: Some(status_bar::CellCount {
+                index: 2,
+                total: 7,
+                running: None,
+                run,
+            }),
+            exec: None,
+            channel: None,
+            schema: None,
+            lsp: None,
+            lsp_ready: false,
+            audit: None,
+            cursor: None,
+            selections: 0,
+            language: None,
+            dialect: None,
+            connection_dialect: None,
+            in_transaction: false,
+            format: None,
+            selection: None,
+            badges: Default::default(),
+            invisibles: Default::default(),
+            diagnostics: Some(&summary),
+        })
+    };
+
+    let running = build(Some(status_bar::CellRun {
+        done: 3,
+        total: 6,
+        stopped: false,
+    }));
+    assert_eq!(
+        running.text_for(Slot::Left).as_deref(),
+        Some("notes.md · 单元格 · 2/7 · 已跑 3/6"),
+        "在跑：只报数字，不加「执行中」（那是 per-cell 的事）"
+    );
+    assert_eq!(running.tone_for(Slot::Left), Tone::Info);
+
+    let stopped = build(Some(status_bar::CellRun {
+        done: 3,
+        total: 6,
+        stopped: true,
+    }));
+    assert_eq!(
+        stopped.text_for(Slot::Left).as_deref(),
+        Some("notes.md · 单元格 · 2/7 · 已跑 3/6 · 已停止"),
+        "停下：同一段里补「已停止」，原因（第几格为什么失败）留在卡片与日志上"
+    );
+    assert_eq!(stopped.tone_for(Slot::Left), Tone::Warning);
+
+    let idle = build(None);
+    assert_eq!(
+        idle.text_for(Slot::Left).as_deref(),
+        Some("notes.md · 单元格 · 2/7"),
+        "没在跑也不留残留：段自然消失"
+    );
+}
+
+#[test]
 fn status_bar_does_not_repeat_the_lock() {
     // 项目锁与查看态都成立时：状态栏一个字都不说，锁的按下态由工具栏按钮表达
     let summary = Summary::default();

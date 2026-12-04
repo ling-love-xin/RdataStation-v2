@@ -71,6 +71,9 @@ mod align;
 /// 主文件正在 1200 行硬线上
 mod cells;
 
+/// 一批「全部运行」的进度（宿主每拍推一次；`Cells` 私有，类型要给出 crate 外）
+pub use cells::CellsRun;
+
 /// 会话快照回填（文本 / 光标 / 选区 / 缩进 / schema / 工具栏布局六项）——刀 17 之后
 /// 主文件越过 1200 行硬拦，整块迁出；API 名字与参数一律不变
 mod restore;
@@ -614,10 +617,8 @@ impl EditorView {
         self.body.update(cx, |body, cx| body.set_text(text, window, cx));
         // 程序化写入不发 `BodyEvent::Changed`（内核有意如此）：分格要在这里自己重扫
         self.refresh_cells(cx);
-        // 正文确实换了，宿主也得知道：订阅方（如逐格输出宿主判"输出陈旧"）只认这条事件，
-        // 不补发的话"打开文件 / SQL 落地"这类整篇写入会被当成没改过
-        // （与 `replace_text_keeping_undo` 同口径）
-        cx.emit(EditorViewEvent::StatusChanged);
+        // 这里**不发** `StatusChanged`：程序化整篇写入不是"用户改了状态栏要重读的事"
+        // （`tests/host_events.rs` 钉的就是这条），会话恢复那条路由恢复层自己发一次。
         cx.notify();
     }
 

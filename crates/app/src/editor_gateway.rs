@@ -3199,6 +3199,10 @@ impl Entry {
                 current: None,
             },
         );
+        // 进度账：`total` = 这一批排的格数（不是全篇格数，说明格不排）
+        if let Some(ledger) = self.ledger() {
+            ledger.borrow_mut().begin_run(id, cells.len());
+        }
         match self.advance_notebook(id) {
             Ok(()) => {
                 let notified = self.pump_after_submit(id, window);
@@ -3210,6 +3214,9 @@ impl Entry {
             Err(error) => {
                 // 第一格就发不出去：清掉排程，别让下一次点执行莫名接着跑旧批次
                 self.notebook.borrow_mut().remove(id);
+                if let Some(ledger) = self.ledger() {
+                    ledger.borrow_mut().finish_run(id, false);
+                }
                 tracing::warn!(
                     tag = command.tag,
                     document = id.as_str(),
@@ -3245,6 +3252,10 @@ impl Entry {
         let Some((index, text)) = next else {
             // 跑完或已停：排程到此为止（停的原因在 `runner.stop()`，本刀只记日志不出汇总条）
             self.notebook.borrow_mut().remove(id);
+            // 排程走到尽头 = 这一批没剩悬而未决的事，进度条摘掉
+            if let Some(ledger) = self.ledger() {
+                ledger.borrow_mut().finish_run(id, false);
+            }
             return Ok(());
         };
         match self.adapter.borrow_mut().run_cell(id, &text, index) {
@@ -3255,6 +3266,10 @@ impl Entry {
             }
             Err(error) => {
                 self.notebook.borrow_mut().remove(id);
+                // 中途发不出去 = 这一批提前收尾：留"已停止"，别让状态栏停在半路
+                if let Some(ledger) = self.ledger() {
+                    ledger.borrow_mut().finish_run(id, true);
+                }
                 Err(error)
             }
         }
@@ -3292,6 +3307,10 @@ impl Entry {
             run.current = None;
             run.runner.finished(kind, reason)
         };
+        // 这一格跑完了才算"跑过"：失败也是跑过（用户要知道的是"排到哪了"）
+        if let Some(ledger) = self.ledger() {
+            ledger.borrow_mut().settle_run(id);
+        }
         match action {
             BatchAction::RunNext => {
                 if let Err(error) = self.advance_notebook(id) {
@@ -3313,6 +3332,11 @@ impl Entry {
                     map.remove(id);
                     stop
                 };
+                // 状态栏只报"已跑 3/6 · 已停止"：完整那句在日志里（这句话带着失败原因，
+                // 塞进状态栏会挤掉真正要看的东西；失败那格自己的卡上有原文）
+                if let Some(ledger) = self.ledger() {
+                    ledger.borrow_mut().finish_run(id, true);
+                }
                 tracing::info!(
                     document = id.as_str(),
                     stop = stop.as_deref().unwrap_or("-"),
@@ -3321,6 +3345,14 @@ impl Entry {
             }
         }
         true
+    }
+
+    /// 格账句柄（同一本账：`attach_pump` 存的那份）
+    ///
+    /// 不能在泵的调用栈里 `pump.borrow()`——续跑正是在 `ExecPump::pump` 里发生的，
+    /// 那一刻泵已被可变借用（刀 D-4 踩过 `RefCell already mutably borrowed`）。
+    fn ledger(&self) -> Option<Rc<RefCell<CellOutputs>>> {
+        self.cells.borrow().clone()
     }
 
     /// 把"这次跑的是哪段正文"记进格账（指纹在 `Started` 到账时挂到卡上）
@@ -3339,8 +3371,7 @@ impl Entry {
             return;
         };
         // 直接拿格账的句柄：逐格续跑时本函数在 `ExecPump::pump` 的栈里被调，泵正被可变借用
-        let cells = self.cells.borrow().clone();
-        if let Some(cells) = cells {
+        if let Some(cells) = self.ledger() {
             cells.borrow_mut().intend(id, handle, fingerprint);
         }
     }

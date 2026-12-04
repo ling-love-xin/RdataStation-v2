@@ -410,7 +410,7 @@ pub struct CellOutputs { map: HashMap<(DocumentId, String), CellOutput> }
 - **续跑口签名扩了一维**：`advance_sink: Fn(&DocumentId, &str /*handle*/, ResultKind, &str /*reason*/)`。泵在 `store.record` 消费信封**之前**把这三样取好（句柄认"哪一格"，种类与原文认"成没成"）；不交信封本体（随后被 move）。SQL 批执行不看这三样，行为不变。
 - **认领判据**是句柄里的格号（`CellOutputs::index_of("cell-3-17") == Some(3)`）：同一份文档里用户可能一边跑"全部"一边按单格执行，两条终态都会到，只有格号与 `current` 对上的那条推进排程；对不上的交回批队列。
 - **`Entry::cells` 另存一份格账句柄**：续跑发生在 `ExecPump::pump` 的调用栈里，那一刻泵自己被 `borrow_mut` 持有，续跑路径再 `pump.borrow()` 就是 `RefCell already mutably borrowed`（本刀实测踩到并修掉）。格账是独立一层 `RefCell`，装配点 `attach_pump` 顺手取同一份 `Rc`——同一本账，不是第二份真相。
-- **口径偏离（需知悉）**：`policy` 用 `BatchPolicy::default()`（`ContinueOnError`，"一格失败照跑下一格"），因为"遇错即停"这个设置项**在 SQL 批执行那边也没接**；`Stop` 分支的收尾只记日志（`第 N 格失败，已停止：<原文>`），**没有**状态栏"6/7 已跑"汇总条——那是界面文案，另起一刀。`runner.cancel()` 仍未接：全仓没有"取消执行"的命令出口（`run.*` 里没有 cancel 档），中断按钮那刀再说。
+- **口径偏离（需知悉）**：`policy` 用 `BatchPolicy::default()`（`ContinueOnError`，"一格失败照跑下一格"），因为"遇错即停"这个设置项**在 SQL 批执行那边也没接**；`Stop` 分支的收尾只记日志（`第 N 格失败，已停止：<原文>`），状态栏汇总条由刀 D-5 补上（见 §4.7）。`runner.cancel()` 仍未接：全仓没有"取消执行"的命令出口（`run.*` 里没有 cancel 档），中断按钮那刀再说。
 - **测试**：`crates/app/tests/editor_gateway.rs::execute_all_hands_the_cells_out_one_at_a_time`（`# %%` 四格含一个 markdown 格 → 只交 0、2 两格；第一格失败仍交第二格；排完不多发；格账两张卡状态正确）；`editor_run.rs` 四条纯函数用例（原序保留 / SQL 不被滤 / 散文笔记无格 / 标识往返）。
 
 ### 4.6 命令与键位：**零新增**
@@ -438,7 +438,7 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 
 - 有格在跑：`2/7 · 第 3 格执行中`（`CellCount` 增 `running: Option<usize>`，紧跟在位置段后新开一段，不并进 `2/7`）。
   **为什么点名格号而不写"执行中"**：光标可以一边等结果一边挪到别处，`2/7` 说的是光标所在格，两者不是一件事；把"执行中"挂在 `2/7` 上会让人读成"这一格在跑"。
-- 全跑结束带失败：`2/7 · 6/7 已跑`（失败格数在卡片上给，状态栏不堆细节）。
+- 全跑结束带失败：`2/7 · 6/7 已跑`（失败格数在卡片上给，状态栏不堆细节）。—— 明确口径：实际落成「在跑 `已跑 3/6`（Info）/ 停下 `已跑 3/6 · 已停止`（Warning）」，不带失败计数（刀 D-5，见本节末）。
 
 `NextCell` 那颗 ghost 按钮（`editor-cell-next`）不动。
 
@@ -449,6 +449,17 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 - 切出 `Cells` 形态时 `Cells::clear()` 一并清 `running`（单文档形态不报格数，也不报执行中）。
 - 测试：`tests/editor_cell_outputs.rs` 的 `running_names_the_cell_between_started_and_finished`（提交未受理 → 不算；受理 → `Some(1)`；终态 → `None`；别的文档不算）；`tests/editor_output_view.rs` 的 `a_running_cell_is_reported_in_the_status_bar`（左段出现「第 1 格执行中」，终态后撤掉且位置段仍在）。
 - **仍未接**：`run.execute-all` 的"6/7 已跑"汇总 —— 排程器已上电（刀 D-4），汇总条只差一处界面文案与出条通道（泵的续跑口没有 `cx`）；失败那格自己的卡片带着原文，用户不至于看不见。
+
+**实际落地（刀 D-5，2026-12-05）：汇总段落已接**
+- **出条通道不走 `cx`**：泵的续跑口确实没有 `cx`，但也不必给——进度写进格账（`CellOutputs::runs: HashMap<DocumentId, RunProgress>`），宿主 `resync` 每拍读一次推给视图（与 `running` 同一条通道）。网关在提交/续跑时写账，全程只碰 `Rc<RefCell<…>>`。
+  - 放进同一本账的理由：唯一读者（逐格输出宿主）手上只有这一个 `Rc`；另开一份共享状态要同时塞进泵、宿主、网关三处，任一处漏装就是"进度永远不动"。
+- **`RunProgress { done, total, stopped }`**：`total` = 这一批**排进去的格数**（`executable_cells` 的长度，说明格不排，报全篇格数会显得永远跑不完）；`done` 只数**收过终态**的格（失败也算跑过）。
+- **生命周期**：`run_cells_all` 成功建表后 `begin_run(id, total)`；`resume_notebook` 每吃掉一条终态 `settle_run`；`advance_notebook` 排到尽头 `finish_run(id, false)`（**摘掉**，不留"已跑 2/2"）；`resume_notebook` 的 `Stop` 分支与"中途提交被拒" `finish_run(id, true)`（**留着**，带一句"已停止"）；第一格就发不出去时 `finish_run(id, false)`（失败本身由 `Ran::Failed` 报，不留半条进度）；关文档 `clear_document` 一并清。
+- **文案**（`chrome/status_bar.rs`，`CellCount.run: Option<CellRun>`，紧跟"第 N 格执行中"段）：在跑 `已跑 3/6`（`Tone::Info`）；停下 `已跑 3/6 · 已停止`（`Tone::Warning`）。**不报失败原因**：完整那句（`第 4 格失败，已停止：<原文>`）在日志与失败卡上，状态栏只回答"排到哪就不跑了"。
+- **与 `2/7` 是两套数**：前面那个是"光标在第几格 / 全篇共几格"，后面这个只数排进去的可执行格；两段并存、不合并（合并会让"3/6"看起来像分格结果）。
+- **测试**：`editor_cell_outputs.rs` 两条（计入/封顶/跑完摘掉；停下留数、关文档才清）；`editor_gateway.rs::execute_all_hands_the_cells_out_one_at_a_time` 补三处断言（开跑 `0/2`、一格终态后 `1`、整批跑完 `None`）；`editor_output_view.rs::a_batch_progress_is_reported_in_the_status_bar`（账 → 宿主 → 左段字串，含"已停止"）；`chrome.rs::status_left_reports_how_far_the_batch_has_run`（三种形态的文案与色调）。
+- **同刀修掉的一处回归**：刀 D-3d 曾在 `EditorView::set_text` 里补发 `EditorViewEvent::StatusChanged`，与 `tests/host_events.rs` 钉死的"程序化写入不上报状态变化""会话恢复只报一次"冲突（两条用例一直红着）。本刀撤回该 emit：程序化整篇写入不是"用户改了状态栏要重读的事"，恢复那条路由恢复层自己发一次。
+- **仍未接**：`BatchPolicy::StopOnError`（"遇错即停"开关）没接，所以生产路径上 `stopped = true` 目前只有"中途提交被拒"能触发；`runner.cancel()` 仍无出口，取消后的"已停止"等中断那刀再验。
 
 ---
 

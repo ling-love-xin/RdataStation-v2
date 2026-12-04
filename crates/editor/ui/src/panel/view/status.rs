@@ -51,6 +51,12 @@ impl EditorView {
                     index,
                     total,
                     running: self.cells_running().map(|zero_based| zero_based + 1),
+                    // 「全部运行」跑到哪了：数字是宿主格账推过来的，本层不数
+                    run: self.cells_run().map(|run| status_bar::CellRun {
+                        done: run.done,
+                        total: run.total,
+                        stopped: run.stopped,
+                    }),
                 }),
             exec: self.panel.session().backend(),
             channel: self

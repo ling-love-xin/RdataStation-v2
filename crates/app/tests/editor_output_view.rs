@@ -703,6 +703,101 @@ fn a_running_cell_is_reported_in_the_status_bar(cx: &mut TestAppContext) {
     assert!(left.contains("1/1"), "位置段仍在：左段 = {left}");
 }
 
+/// 「全部运行」的进度：网关写账 → 宿主每拍搬一次 → 状态栏摆字（跑完摘掉、停下留一句）
+#[gpui_kit::test]
+fn a_batch_progress_is_reported_in_the_status_bar(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let store = Rc::new(RefCell::new(EditorResultStore::new()));
+    let cells = Rc::new(RefCell::new(CellOutputs::new()));
+    let ledger = Rc::clone(&cells);
+    let cells_in = Rc::clone(&cells);
+    let store_in = Rc::clone(&store);
+    let (host, mut cx) = cx.add_window_view(move |window, cx| {
+        let editor = cx.new(|cx| {
+            EditorView::new(
+                cells_panel(),
+                &PYTHON_PROFILE,
+                "# %%\na = 1\n# %%\nb = 2\n",
+                window,
+                cx,
+            )
+        });
+        EditorOutputHost::new(editor, store_in, window, cx).with_cells(cells_in)
+    });
+
+    // 开跑：一格都还没收终态
+    ledger.borrow_mut().begin_run(&doc(), 2);
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    let left = cx
+        .update(|_window, cx| {
+            host.read(cx)
+                .editor()
+                .read(cx)
+                .status(cx)
+                .text_for(editor_ui::chrome::status_bar::Slot::Left)
+        })
+        .expect("左段总有文档身份");
+    assert!(left.contains("已跑 0/2"), "左段 = {left}");
+    assert_eq!(
+        cx.update(|_window, cx| host.read(cx).editor().read(cx).cells_run()),
+        Some(editor_ui::panel::CellsRun {
+            done: 0,
+            total: 2,
+            stopped: false
+        }),
+        "视图态拿到的是宿主的数，不自己数"
+    );
+
+    // 跑完一格（失败也算）：`done` 进一位
+    ledger.borrow_mut().started(&doc(), "cell-0-1");
+    ledger.borrow_mut().settle_run(&doc());
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    let left = cx
+        .update(|_window, cx| {
+            host.read(cx)
+                .editor()
+                .read(cx)
+                .status(cx)
+                .text_for(editor_ui::chrome::status_bar::Slot::Left)
+        })
+        .expect("左段总有文档身份");
+    assert!(left.contains("已跑 1/2"), "左段 = {left}");
+
+    // 整批跑完：进度摘掉（不留"已跑 2/2"）
+    ledger.borrow_mut().finish_run(&doc(), false);
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    let left = cx
+        .update(|_window, cx| {
+            host.read(cx)
+                .editor()
+                .read(cx)
+                .status(cx)
+                .text_for(editor_ui::chrome::status_bar::Slot::Left)
+        })
+        .expect("左段总有文档身份");
+    assert!(!left.contains("已跑"), "左段 = {left}");
+    assert_eq!(
+        cx.update(|_window, cx| host.read(cx).editor().read(cx).cells_run()),
+        None
+    );
+
+    // 停下：一句"已停止"留着，用户要知道"排到哪就不跑了"
+    ledger.borrow_mut().begin_run(&doc(), 2);
+    ledger.borrow_mut().settle_run(&doc());
+    ledger.borrow_mut().finish_run(&doc(), true);
+    cx.update(|_window, cx| host.update(cx, |host, cx| host.resync(cx)));
+    let left = cx
+        .update(|_window, cx| {
+            host.read(cx)
+                .editor()
+                .read(cx)
+                .status(cx)
+                .text_for(editor_ui::chrome::status_bar::Slot::Left)
+        })
+        .expect("左段总有文档身份");
+    assert!(left.contains("已跑 1/2 · 已停止"), "左段 = {left}");
+}
+
 /// 折叠态：新到的卡默认展开；`Accordion` 的回写只记「被折叠的句柄」
 #[gpui_kit::test]
 fn cells_cards_default_open_and_fold_writes_back(cx: &mut TestAppContext) {

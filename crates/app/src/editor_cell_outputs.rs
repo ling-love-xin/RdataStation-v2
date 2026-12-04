@@ -116,6 +116,24 @@ impl CellOutput {
     }
 }
 
+/// 一批「全部运行」跑到哪了（排程进度，不是格的输出）
+///
+/// 为什么记在格账里：唯一读它的是逐格输出宿主，而宿主手上只有这一份 `Rc`（`ExecPump::cells`）。
+/// 再开一份共享状态要把它同时塞进泵、宿主与网关三处，三处任一处漏装就是"进度永远不动"。
+///
+/// `done` 只数**收过终态**的格（失败也算跑过）；`total` 是这一批排了多少格（可执行格数，
+/// 不是全篇格数——说明格不排，报进去会显得"永远跑不完"）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunProgress {
+    pub done: usize,
+    pub total: usize,
+    /// 收尾原因：`false` = 还在跑，`true` = 提前停了（失败 / 取消）
+    ///
+    /// 只留一个布尔：完整那句（"第 4 格失败，已停止：…"）在日志与失败卡上，
+    /// 状态栏只报"已停止"——一段话塞进状态栏会挤掉真正要看的东西。
+    pub stopped: bool,
+}
+
 /// 按 `(文档, 句柄)` 存的格卡表
 #[derive(Debug, Default)]
 pub struct CellOutputs {
@@ -125,6 +143,8 @@ pub struct CellOutputs {
     /// 提交与 `Started` 之间有一段时间（请求要过执行通道），这段时间用户的编辑不该算进
     /// "跑的是哪段正文"——所以指纹在**提交那一刻**就定下来，`started` 建卡时取走。
     pending: HashMap<(DocumentId, usize), u64>,
+    /// 「全部运行」的进度（每份文档一条；跑完 / 清文档时摘掉）
+    runs: HashMap<DocumentId, RunProgress>,
 }
 
 impl CellOutputs {
@@ -321,6 +341,47 @@ impl CellOutputs {
         cells
     }
 
+    /// 开一批「全部运行」：`total` = 这一批排了多少格
+    ///
+    /// 重复开始（用户连点「全部运行」）直接覆盖：新一批的进度才是用户此刻关心的事实。
+    pub fn begin_run(&mut self, document: &DocumentId, total: usize) {
+        self.runs.insert(
+            document.clone(),
+            RunProgress {
+                done: 0,
+                total,
+                stopped: false,
+            },
+        );
+    }
+
+    /// 一格收了终态：`done + 1`（封顶 `total`；排程器保证不超发，封顶只是防御）
+    ///
+    /// 没有在跑的批次时什么也不做（单格执行不该凭空长出一条进度）。
+    pub fn settle_run(&mut self, document: &DocumentId) {
+        if let Some(run) = self.runs.get_mut(document) {
+            run.done = (run.done + 1).min(run.total);
+        }
+    }
+
+    /// 收尾：`stopped = true` 留一条"已停止"，`false`（全跑完）直接摘掉
+    ///
+    /// 全跑完还挂一条"已跑 6/6"是噪声——跑完了就是没有悬而未决的事实。
+    pub fn finish_run(&mut self, document: &DocumentId, stopped: bool) {
+        if stopped {
+            if let Some(run) = self.runs.get_mut(document) {
+                run.stopped = true;
+            }
+        } else {
+            self.runs.remove(document);
+        }
+    }
+
+    /// 这一份的批次进度（宿主每拍读一次推给状态栏）
+    pub fn run(&self, document: &DocumentId) -> Option<RunProgress> {
+        self.runs.get(document).copied()
+    }
+
     /// 按句柄取一张卡
     pub fn get(&self, document: &DocumentId, handle: &str) -> Option<&CellOutput> {
         self.map.get(&(document.clone(), handle.to_string()))
@@ -340,6 +401,7 @@ impl CellOutputs {
         let before = self.map.len();
         self.map.retain(|(known, _), _| known != document);
         self.pending.retain(|(known, _), _| known != document);
+        self.runs.remove(document);
         before - self.map.len()
     }
 
@@ -473,4 +535,58 @@ mod tests {
 
     // 指纹口径、提交-受理的指纹交接、重扫（标陈旧 / 裁格）三条在
     // `tests/editor_cell_outputs.rs` 里跑——只用公开面，不必占 lib test 的编译通道。
+
+    #[test]
+    fn run_progress_counts_settled_cells_and_goes_away_when_done() {
+        let mut cells = CellOutputs::new();
+        assert_eq!(cells.run(&doc()), None, "没开批次就没有进度");
+
+        cells.begin_run(&doc(), 3);
+        assert_eq!(
+            cells.run(&doc()),
+            Some(RunProgress {
+                done: 0,
+                total: 3,
+                stopped: false
+            })
+        );
+
+        // 单格执行不该凭空长进度
+        cells.settle_run(&DocumentId::new("other"));
+        assert_eq!(cells.run(&DocumentId::new("other")), None);
+
+        cells.settle_run(&doc());
+        assert_eq!(cells.run(&doc()).map(|run| run.done), Some(1));
+        // 封顶：排程器保证不超发，超了也不报 4/3
+        for _ in 0..5 {
+            cells.settle_run(&doc());
+        }
+        assert_eq!(cells.run(&doc()).map(|run| run.done), Some(3));
+
+        // 全跑完：进度摘掉（跑完了没有悬而未决的事实）
+        cells.finish_run(&doc(), false);
+        assert_eq!(cells.run(&doc()), None);
+    }
+
+    #[test]
+    fn a_stopped_run_keeps_its_numbers_until_the_document_is_cleared() {
+        let mut cells = CellOutputs::new();
+        cells.begin_run(&doc(), 4);
+        cells.settle_run(&doc());
+        cells.settle_run(&doc());
+        cells.finish_run(&doc(), true);
+        assert_eq!(
+            cells.run(&doc()),
+            Some(RunProgress {
+                done: 2,
+                total: 4,
+                stopped: true
+            }),
+            "停了要留一句\"跑到这就停了\""
+        );
+
+        // 下一条单格执行不清它（用户还要看得见"停在哪"）；关文档才清
+        cells.clear_document(&doc());
+        assert_eq!(cells.run(&doc()), None);
+    }
 }
