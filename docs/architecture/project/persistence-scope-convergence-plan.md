@@ -44,6 +44,7 @@
 | 标签定义 | 维持双域 | 标签 id | 全局词表跨项目复用，项目词表项目私有；只有**关联**下沉到项目 |
 | SQL 历史（项目连接） | `{项目}/.RSmeta/project.db` 的 `sql_history`（现成死表） | `(id)`，带 `connection_id` | 执行器是 `P_` 连接 → 各项目各记各的 |
 | SQL 历史（全局连接） | `global.db` 新表 `sql_history` | `(project_id, id)`，带 `connection_id` | 执行器是 `G_`/`conn-` 连接 → 进全局，`project_id` 只记来源 |
+| 数据库连接（运行时） | — | — | 无项目一律禁止打开（`nav_runtime::connect_entry` 硬门）；「测试连接」不受限 |
 
 被否决的形态及理由：
 
@@ -104,9 +105,18 @@
 
 **语义变更（需写进发布说明）**：升级后第一次打开项目，所有连接标签为空（旧关联不继承）。
 
-### 刀 3｜SQL 历史：按执行器连接归属"各记各的"
+### 刀 2.5｜无项目禁止打开数据库连接（已落码）
 
-**路由规则**（与 `nav_store::open_org_store` 的前缀判定同源）
+**落地形态**：`crates/workbench/src/services/nav_runtime.rs` `connect_entry` 第一条语句硬门——`project_path` 为 `None` 直接返回 `"未打开项目，禁止打开数据库连接"`，不再走到取单例 / 组 URL / 起建连线程。
+
+**为什么放最前**：分组 / 标签 / 历史 / 书签都是项目作用域；放在服务初始化之后会被"服务未就绪"这类偶发错误掩盖。
+
+**验收**：`cargo test -p rds-workbench --lib connecting_without_a_project` → 1 passed（不依赖全局单例即可断言）。
+**未覆盖**：连接对话框的「测试连接」（`test_entry`）不受此门限制——那是新建前的连通性探测，不产生会话归属。
+
+### 刀 3｜SQL 历史：按执行器连接归属"各记各的"（待开）
+
+**路由规则**（与 `nav_store` 旧前缀判定同源：连接 ID 前缀即归属）
 
 | 执行器连接 | 落点 | 读取 |
 |---|---|---|

@@ -74,6 +74,15 @@ pub fn load_entry_with(
 /// 后台线程复用进程级 [`bridge_runtime`]：连接池 / 隧道后台任务仍落在稳定运行时上，
 /// 不受线程切换影响。
 pub fn connect_entry(conn_id: &str, project_path: Option<&str>) -> Result<(), String> {
+    // 硬门：无项目不许打开数据库连接。
+    //
+    // 为什么放在最前面：分组 / 标签 / SQL 历史 / 书签都是项目作用域，没有项目连上去
+    // 既写不出归属、也没有落点，等于把会话数据丢进一个不存在的容器。放在取单例之前，
+    // 连"服务未就绪"这种偶发错误都不会掩盖这条规则。
+    let Some(project_path) = project_path else {
+        return Err("未打开项目，禁止打开数据库连接".to_string());
+    };
+    let project_path = Some(project_path);
     tracing::info!(conn_id = %conn_id, project = ?project_path, "【探针】connect_entry 进入");
     let service = DataSourceService::global().map_err(|e| e.to_string())?;
 
@@ -232,4 +241,22 @@ pub fn is_connected(conn_id: &str) -> bool {
         return false;
     };
     rt.block_on(engine::get_connection_manager().has_connection(&conn_id.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connect_entry;
+
+    /// 无项目 = 不许打开连接：必须先于任何服务/运行时初始化就拒绝。
+    ///
+    /// 为什么能这样断言：硬门是函数第一条语句，跑到它就不会碰全局单例——即使
+    /// 测试机没初始化数据源服务，这里的错误文案也只会是项目缺失那一条。
+    #[test]
+    fn connecting_without_a_project_is_refused_before_anything_else() {
+        let error = connect_entry("P_1", None).expect_err("无项目必须拒绝");
+        assert!(
+            error.contains("未打开项目"),
+            "报错要说清是被项目边界挡住，实际：{error}"
+        );
+    }
 }
