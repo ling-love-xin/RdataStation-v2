@@ -23,7 +23,7 @@ use shared::error::{CoreError, StorageError};
 /// 在大小写敏感的文件系统上会与项目模块分叉到两个目录）。
 pub const RS_META_DIR_NAME: &str = ".RSmeta";
 /// 项目库文件名。
-const PROJECT_DB_NAME: &str = "project.db";
+pub const PROJECT_DB_NAME: &str = "project.db";
 
 /// 「未分组」容器的作用域哨兵。
 ///
