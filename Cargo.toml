@@ -163,14 +163,17 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # `crates/editor/ui/src/body/highlight.rs`）；`tree-sitter-sql` 只为 SQL 文档超过 1 MB 时兜底。
 # 语法包按语言单独开（`tree-sitter-languages` 是全家桶，会把 30+ grammar 全编进来）。
 # 2026-12-03 收口为五门：`tree-sitter` = 基础 + json（`dep:tree-sitter-json`），
-# `-sql` / `-python` / `-rust` / `-markdown` 各自带一个 grammar（markdown 那份同时含
-# `markdown_inline`，行内代码 / 强调才有语法树）。其余语言不编 grammar：
-# 它们落在 `纯文本` 档案里，只做渲染 + 缩进折叠，不做语法级着色。
+# `-python` / `-rust` / `-markdown` 各自带一个 grammar（markdown 那份同时含
+# `markdown_inline`，行内代码 / 强调才有语法树）；`json` 由 `tree-sitter` 基础 feature
+# 自带（`vendor/gpui-component/Cargo.toml:86-88`）。**SQL 不编 grammar**：它一律走
+# `crates/sql` 的 sqlglot 词法器（方言跟随文档、未完成语句也能着色），
+# `tree-sitter-sql` 全仓无调用点（2026-12-06 摘除，见
+# `docs/architecture/ui/highlighter-capability-release.md` §2.5）。
+# 其余语言不编 grammar：它们落在 `纯文本` 档案里，只做渲染 + 缩进折叠，不做语法级着色。
 gpui-kit = { version = "0.12.0", features = [
     "gpui-fast",
     "component",
     "tree-sitter",
-    "tree-sitter-sql",
     "tree-sitter-python",
     "tree-sitter-rust",
     "tree-sitter-markdown",

@@ -71,7 +71,12 @@ gpui-kit = { version = "0.12.0", features = [
 - SQL 一律走 `LexHighlighter`（sqlglot tokenizer），`SyntaxHighlighter::new` 的唯一调用点 `ts_highlight.rs:47` 收到的是动态 `lang`，而 `lang` 只可能来自上面四个值。
 - `tree-sitter-sql` feature 展开为 `dep:tree-sitter-sequel`（`vendor/gpui-component/Cargo.toml:236-239`），摘掉它只影响该 grammar 的编译。
 
-结论：`tree-sitter-sql` 属于「启用了但没有已知调用点」的依赖。摘除需一次编译 + 测试确认（属代码改动，等许可后执行）。
+结论：`tree-sitter-sql` 属于「启用了但没有已知调用点」的依赖。**已于 2026-12-06 摘除**，实测影响：
+
+- 根 `Cargo.toml` features 去掉 `tree-sitter-sql` 一项；
+- `Cargo.lock` 只少了 `tree-sitter-sequel 0.3.13` 一个包（净 −11 行）；
+- `tree-sitter` 基础 feature 自带的 `tree-sitter-json` 仍在，JSON 档不受影响；
+- `cargo check --workspace --all-targets` exit 0；`rds-editor-ui` + `rds-editor-model` 共 64 个 suite **670 passed / 0 failed**。
 
 ## 3. 释放路径（三档，按性价比排序）
 
@@ -108,7 +113,7 @@ pub(crate) fn update_input(...)                                         // :145
 
 ## 5. 待办
 
-1. ~~核实 `tree-sitter-sql` 调用点~~ **已完成**：无调用点，可摘（见 §2.5），待许可后执行。
+1. ~~核实 `tree-sitter-sql` 调用点并摘除~~ **已完成**（2026-12-06，见 §2.5）。
 2. 打点验证 `sync_text` 在 256 KB / 1 MB 文档上的实际耗时，判断「整篇同步重解析」是否构成可感知卡顿。
 3. 若确认 L1 收益成立，走 `gpui-kit` 私有 patch 流程（记录进台账后再改 vendor）。
 
