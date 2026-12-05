@@ -149,6 +149,15 @@ pub enum ResultRequest {
     /// 为什么不是"本地回原顺序"：本地那几百行的原顺序本来就不是源库顺序（首页是源库给的、
     /// 翻页是窗口 SQL 给的），回它等于给用户一个假的原序。
     SortReset,
+    /// 【K9】写回成功后的回读刷新：按该结果集的原句重跑一次，**替换**当前结果集。
+    ///
+    /// 为什么必须回读：写进库的值不一定等于用户敲的值——触发器、默认值、类型隐式转换
+    /// （`DECIMAL` 定标、`TIMESTAMP` 精度）、生成列都会让它变。提交后仍显示输入值，
+    /// 用户就会以为库里的值是自己敲的那个。
+    ///
+    /// 由宿主在写回回执成功且变更集已清空时自发（不经界面按钮），与 [`Self::SortReset`]
+    /// 同一条执行路径，区别只在 `notice` 与 `show_sql`。
+    RefreshAfterCommit,
     /// 【K6b-2】列级「按值筛选」**下发源库**（对齐 DBeaver 的「Filter by value」：把单列
     /// 条件加进 custom filter 再应用，不是在客户端滤一遍）：
     /// `SELECT * FROM (<原句>) AS rds_filtered WHERE CAST(列 AS 文本) LIKE '%值%' ESCAPE '!'`，

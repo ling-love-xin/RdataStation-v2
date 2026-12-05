@@ -23,6 +23,7 @@ use editor_model::contract::exec::{ExecEvent, ExecService};
 use editor_model::ids::DocumentId;
 use editor_model::result::{Outcome, ResultKind};
 use gpui_kit::{App, WeakEntity, Window};
+use result_panel::ports::ResultRequest;
 
 use crate::editor_cell_outputs::CellOutputs;
 use crate::editor_output_view::EditorOutputHost;
@@ -269,6 +270,7 @@ impl ExecPump {
                         }
                         Recorded::Failure { .. } | Recorded::Skipped => false,
                     };
+                    let mut refresh_after_commit = false;
                     match recorded {
                         Recorded::Skipped => pumped.skipped += 1,
                         Recorded::Output { .. } => pumped.captured += 1,
@@ -284,9 +286,32 @@ impl ExecPump {
                                 });
                             }
                         }
-                        Recorded::Commit { .. } => pumped.committed += 1,
+                        Recorded::Commit { ok, marked } => {
+                            pumped.committed += 1;
+                            // 【K9】写成功且标记真的落下了才回读：`marked == false` 说明
+                            // 变更集已经不在（结果被替换 / 文档关了），再拉一份只是多刷一次屏
+                            refresh_after_commit = ok && marked;
+                        }
                         Recorded::Count { .. } => pumped.counted += 1,
                         Recorded::Grouped { .. } => pumped.grouped += 1,
+                    }
+                    // 【K9】写回成功 → 让宿主按原句回读一次：格子要显示库内真值
+                    // （触发器 / 默认值 / 类型转换都可能把用户敲的值改掉）。
+                    // 走 `ResultRequest` 而不是直接造 SQL：重查要经过与「取消排序」同一条
+                    // 规划路径（`origin_sql` + offset 归零），不能在这里另拼一份。
+                    if refresh_after_commit {
+                        for (known, host) in &self.hosts {
+                            if known != &document {
+                                continue;
+                            }
+                            if let HostRef::Sql(weak) = host
+                                && let Some(host) = weak.upgrade()
+                            {
+                                host.update(cx, |host, cx| {
+                                    host.request(ResultRequest::RefreshAfterCommit, cx)
+                                });
+                            }
+                        }
                     }
                     // 分组回执不走「投影重算」：它的目标是面板分组页的内嵌网格，
                     // 主结果集与标签条都不该动（动了用户会以为又跑出一份结果）。
