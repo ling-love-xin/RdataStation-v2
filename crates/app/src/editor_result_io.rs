@@ -917,6 +917,39 @@ impl EditorResultHost {
         }
     }
 
+    /// 按导出形态挑对话框（K5d-3）：目录形态（分区 / 多文件）走文件夹选择，其余走保存文件。
+    ///
+    /// 返回 `Ok(None)` = 用户取消（不是错误）；`Err` = 端口未装配（调用方转成面板提示，不假装写完）。
+    ///
+    /// **目录形态把路径补成以 `/` 结尾**：DuckDB 的 `COPY … TO` 靠末尾分隔符认「这是目录」，
+    /// 不补就会把目录名当文件名、写成一个同名文件（`PARTITION_BY` 也随之失效）。
+    fn export_target_path(
+        &self,
+        stem: &str,
+        format: ExportFormat,
+        options: &result_panel::export::ExportSettings,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> Result<Option<std::path::PathBuf>, &'static str> {
+        if options.writes_multiple_files() {
+            let Some(picker) = self.export_dir.clone() else {
+                return Err("宿主未接入目录选择，多文件导出没落盘");
+            };
+            Ok(picker(stem, window, cx).map(|dir| {
+                let mut text = dir.display().to_string().replace('\\', "/");
+                if !text.ends_with('/') {
+                    text.push('/');
+                }
+                std::path::PathBuf::from(text)
+            }))
+        } else {
+            let Some(picker) = self.export_path.clone() else {
+                return Err("宿主未接入保存对话框，导出没落盘");
+            };
+            Ok(picker(stem, format.extension(), window, cx))
+        }
+    }
+
     /// 【I】只读 SQL 且结果区还有未抓取的段：重执行一次取全量再导出。
     ///
     /// 返回 `true` = 这条导出已由这里接管（成功 / 失败都不再走「已抓行」路径）；
@@ -959,15 +992,16 @@ impl EditorResultHost {
         let Some((fetch, stem, index)) = prepared else {
             return false;
         };
-        let Some(picker) = self.export_path.clone() else {
-            self.panel.update(cx, |panel, cx| {
-                panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
-            });
-            return true;
-        };
-        let Some(path) = picker(&stem, format.extension(), window, cx) else {
+        let path = match self.export_target_path(&stem, format, options, window, cx) {
+            Ok(Some(path)) => path,
             // 用户取消：不是错误，不弹提示
-            return true;
+            Ok(None) => return true,
+            Err(reason) => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(reason.to_string()), cx);
+                });
+                return true;
+            }
         };
         let shown = path.display().to_string();
         tracing::debug!(path = %shown, sql = %fetch.sql, format = format.label(), "editor: 结果集导出改为重执行取全量");
@@ -1069,14 +1103,16 @@ impl EditorResultHost {
             });
             return;
         }
-        let Some(picker) = self.export_path.clone() else {
-            self.panel.update(cx, |panel, cx| {
-                panel.set_notice(Some("宿主未接入保存对话框，导出没落盘".to_string()), cx);
-            });
-            return;
-        };
-        let Some(path) = picker(&stem, format.extension(), window, cx) else {
-            return;
+        let path = match self.export_target_path(&stem, format, options, window, cx) {
+            Ok(Some(path)) => path,
+            // 用户取消：不是错误，不弹提示
+            Ok(None) => return,
+            Err(reason) => {
+                self.panel.update(cx, |panel, cx| {
+                    panel.set_notice(Some(reason.to_string()), cx);
+                });
+                return;
+            }
         };
         let duckdb_format = match format {
             ExportFormat::Csv => engine::services::execution_service::DuckDbExportFormat::Csv,

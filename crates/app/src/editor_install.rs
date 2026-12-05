@@ -96,11 +96,12 @@ pub fn install(shared: &Shared) -> Result<(), String> {
     // `panel.close`）在本网关只转交，落点在工作台（文件对话框 / 活动文档 / 未保存确认）。
     // 递插座而不是回调：工作台在首帧装配（`init_workspace`）里才注入，共用一个槽才能后装先见。
     gateway.attach_doc_commands(shared.doc_command_slot.clone());
-    // 结果区两条 I/O 口（M7-3-4b-2b-2）：导出要系统保存对话框（`rfd` 在工作台）、
-    // 引用页「打开目标对象」要回树定位（`Shared::request_reveal`）——两件事的能力都在
-    // 工作台那层，这里只递插座；工作台首帧 `init_workspace` 里注入端口。
+    // 结果区三条 I/O 口（M7-3-4b-2b-2 / K5d-3）：导出要系统保存对话框（`rfd` 在工作台）、
+    // 目录形态导出要文件夹选择框、引用页「打开目标对象」要回树定位（`Shared::request_reveal`）
+    // ——三件事的能力都在工作台那层，这里只递插座；工作台首帧 `init_workspace` 里注入端口。
     gateway.attach_result_io(
         shared.export_path_slot.clone(),
+        shared.export_dir_slot.clone(),
         shared.reveal_object_slot.clone(),
     );
     // 结果集样式重应用口（M7 F-1）：设置页改了结果集偏好 → 工作台 `on_settings_changed`

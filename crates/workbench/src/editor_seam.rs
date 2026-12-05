@@ -528,6 +528,28 @@ pub fn export_path(slot: &ExportPathSlot) -> Option<ExportPathPort> {
     slot.borrow().clone()
 }
 
+/// 结果区「导出到目录」口：建议子目录名 → 用户选定的绝对目录。
+///
+/// 与 [`ExportPathPort`] 分开：文件与目录是两种系统对话框（`save_file` / `pick_folder`），
+/// 合成一个口得靠额外参数区分、调用方还得记得传；分开后缺哪个就报哪个。
+/// 什么时候用目录：`COPY` 带 `PARTITION_BY` / `PER_THREAD_OUTPUT` / `FILENAME_PATTERN`
+/// 这类选项时（多文件写进一个目录），单文件导出仍走 [`ExportPathPort`]。
+/// `None` = 用户取消（不是错误，不弹提示）。
+pub type ExportDirPort = Rc<dyn Fn(&str, &mut Window, &mut App) -> Option<std::path::PathBuf>>;
+
+/// 导出选目录口的插座。
+pub type ExportDirSlot = Rc<RefCell<Option<ExportDirPort>>>;
+
+/// 空插座。
+pub fn export_dir_slot() -> ExportDirSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 从插座取导出选目录口（克隆 `Rc`，调用期间不长期借用 `RefCell`）。
+pub fn export_dir(slot: &ExportDirSlot) -> Option<ExportDirPort> {
+    slot.borrow().clone()
+}
+
 /// 结果区「导航定位」口：把引擎对象在导航树里定位出来（DBeaver `refs_open_target` 的等价物）。
 ///
 /// 为什么不在编辑器端口七槽里：它只服务结果集引用页的一个按钮，读者不在

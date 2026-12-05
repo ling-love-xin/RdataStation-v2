@@ -360,6 +360,9 @@ pub struct Shared {
     /// 结果区导出选路径口（系统文件对话框归工作台）：工作台装配期放入，
     /// `rds-app` 结果区按需取用；`None` = 未装配（导出按钮照旧可见，但会如实说“未装配”）。
     pub export_path_slot: crate::editor_seam::ExportPathSlot,
+    /// 结果区导出选目录口（分区 / 多文件导出用；同样是系统对话框，归工作台）：
+    /// 工作台装配期放入，`rds-app` 结果区按需取用；`None` = 未装配（目录形态导出会如实说“未装配”）。
+    pub export_dir_slot: crate::editor_seam::ExportDirSlot,
     /// 结果区导航定位口（引用页「打开目标对象」）：工作台装配期放入，
     /// `rds-app` 结果区按需取用；`None` = 未装配（按钮会如实说“未接入导航定位”）。
     pub reveal_object_slot: crate::editor_seam::RevealObjectSlot,
@@ -571,6 +574,7 @@ impl Shared {
             editor_gateway: crate::editor_seam::slot(),
             doc_command_slot: crate::editor_seam::doc_slot(),
             export_path_slot: crate::editor_seam::export_path_slot(),
+            export_dir_slot: crate::editor_seam::export_dir_slot(),
             reveal_object_slot: crate::editor_seam::reveal_object_slot(),
             doc_meta: crate::editor_seam::meta_slot(),
             history_panel: crate::editor_seam::history_slot(),
@@ -805,6 +809,16 @@ impl Shared {
     /// 取结果区导出选路径口（未装配时为 `None`：导出如实报“未装配”，不假装写完）。
     pub fn export_path(&self) -> Option<crate::editor_seam::ExportPathPort> {
         crate::editor_seam::export_path(&self.export_path_slot)
+    }
+
+    /// 装配期放入结果区导出选目录口（分区 / 多文件导出；重复安装 = 替换）。
+    pub fn install_export_dir(&self, port: crate::editor_seam::ExportDirPort) {
+        *self.export_dir_slot.borrow_mut() = Some(port);
+    }
+
+    /// 取结果区导出选目录口（未装配时为 `None`：目录形态导出如实报“未装配”）。
+    pub fn export_dir(&self) -> Option<crate::editor_seam::ExportDirPort> {
+        crate::editor_seam::export_dir(&self.export_dir_slot)
     }
 
     /// 装配期放入结果区导航定位口（`WorkbenchView` 在首帧装配时调用；重复安装 = 替换）。
