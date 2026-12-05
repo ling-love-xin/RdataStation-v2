@@ -34,7 +34,7 @@ pub use scratchpad_view::{
 
 pub use jobs::{DirResult, FileListPayload, LoadResult, SearchPayload};
 pub use models::{
-    AnalyzableFile, DiffLine, DiffLineKind, DiffResult, ExternalReference, ExternalReferenceStatus,
+    AnalyzableFile, BookmarkScope, DiffLine, DiffLineKind, DiffResult, ExternalReference, ExternalReferenceStatus,
     FileMeta, FlatFile, ReplaceResult, ScratchpadBookmarkRow, ScratchpadChangeEntry,
     ScratchpadChangeEvent, ScratchpadConfig, ScratchpadEntry, ScratchpadEntryKind,
     ScratchpadResponse, SearchMatch, SearchResult,

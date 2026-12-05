@@ -645,25 +645,36 @@ impl ScratchpadView {
                     .py_1()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr("暂无书签（在编辑器 Ctrl+Shift+B 添加，可带便签）")),
+                    .child(tr(
+                        "暂无书签（编辑器 Ctrl+Shift+B 添加；草稿箱与项目文件的书签都列在这里）",
+                    )),
             );
         } else {
             for row in &rows {
                 let host = self.host.clone();
+                // 跳行端口吃「文件」字符串：草稿箱行是模块内相对路径（宿主再拼草稿目录），
+                // 项目行（书签在项目库里的普通文件）在这里先还原成绝对路径——否则宿主会把它
+                // 拼到 `scratchpad/` 下，跳到一个不存在的文件。
+                let file = row.hit_file(host.project_root().as_deref());
                 let target = ScratchpadSearchHitTarget {
-                    file: row.relative_path.clone(),
+                    file,
                     line: row.line,
                     span: None,
                 };
                 let label = row.label.clone();
                 let name_line = format!("{}:{}", row.name, row.line);
+                let row_id = format!(
+                    "sp-bm-{}-{}-{}",
+                    match row.scope {
+                        crate::BookmarkScope::Scratchpad => "sp",
+                        crate::BookmarkScope::Project => "pj",
+                    },
+                    row.relative_path.replace('/', "-"),
+                    row.line
+                );
                 list = list.child(
                     div()
-                        .id(format!(
-                            "sp-bm-{}-{}",
-                            row.relative_path.replace('/', "-"),
-                            row.line
-                        ))
+                        .id(row_id)
                         .h_flex()
                         .items_center()
                         .gap_1()

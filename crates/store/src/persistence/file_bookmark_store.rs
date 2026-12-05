@@ -184,6 +184,41 @@ impl FileBookmarkStore {
             .map_err(|e| storage_err("count_file_bookmarks", e))?;
         Ok(n.max(0) as usize)
     }
+
+    /// 整表快照：`(path_key, 该书签集合)`，按 `path_key` 升序；空集合的行不返回。
+    ///
+    /// 谁读它：草稿箱「书签」分组的管理面——用户口径是「编辑器的书签只管本文件，
+    /// 跨文件的管理在草稿箱书签分组」，那里必须同时列出项目库里的普通文件书签，
+    /// 否则非草稿箱文件的书签在 UI 上没有入口，只有编辑器自己知道。
+    ///
+    /// 坏行（JSON 解不开）跳过而不是整表失败：一条坏记录不该让管理面整块空掉；
+    /// 跳过多少条由调用方从条数差看得出（本方法不吞错误日志，写进 tracing）。
+    pub fn list_all(&self) -> Result<Vec<(String, Vec<BookmarkRow>)>, CoreError> {
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT path_key, bookmarks FROM {TABLE} ORDER BY path_key"))
+            .map_err(|e| storage_err("prepare_list_file_bookmarks", e))?;
+        let mut rows = statement
+            .query([])
+            .map_err(|e| storage_err("list_file_bookmarks", e))?;
+        let mut out: Vec<(String, Vec<BookmarkRow>)> = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| storage_err("list_file_bookmarks", e))? {
+            let key: String = row.get(0).map_err(|e| storage_err("list_file_bookmarks", e))?;
+            let text: String = row.get(1).map_err(|e| storage_err("list_file_bookmarks", e))?;
+            match serde_json::from_str::<Vec<BookmarkRow>>(&text) {
+                Ok(mut found) => {
+                    found.sort_by_key(|b| b.line);
+                    if !found.is_empty() {
+                        out.push((key, found));
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(path_key = key, %error, "书签库: 单条记录解不开，跳过");
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn storage_err(operation: &str, e: rusqlite::Error) -> CoreError {
@@ -260,6 +295,30 @@ mod tests {
         assert_eq!(store.count().expect("count"), 0, "空集合删行，不留垃圾");
         assert!(store.load("a.sql").expect("load").rows.is_empty());
         assert!(!store.remove("a.sql").expect("remove again"), "再删一次是 no-op");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn list_all_snapshots_every_file_and_skips_a_corrupt_row() {
+        let (dir, store) = store("list_all");
+        store.save("queries/b.sql", &[row(4, "b")], 1000).expect("b");
+        store.save("queries/a.sql", &[row(2, "a2"), row(1, "a1")], 2000).expect("a");
+        // 手塞一条坏 JSON（模拟旧版本写坏 / 手工改坏）：不该让整表读不出来
+        store
+            .conn
+            .execute(
+                "INSERT INTO file_bookmarks (path_key, bookmarks, updated_at_ms) VALUES ('bad.sql', 'not-json', 0)",
+                [],
+            )
+            .expect("bad row");
+
+        let all = store.list_all().expect("list");
+        assert_eq!(
+            all.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+            vec!["queries/a.sql", "queries/b.sql"],
+            "按 path_key 升序，坏行跳过"
+        );
+        assert_eq!(all[0].1, vec![row(1, "a1"), row(2, "a2")], "集合内按行号升序");
         let _ = std::fs::remove_dir_all(dir);
     }
 

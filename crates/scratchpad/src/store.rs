@@ -5,9 +5,9 @@ use tokio::fs;
 use tokio::sync::Mutex;
 
 use crate::models::{
-    AnalyzableFile, DiffLine, DiffLineKind, DiffResult, ExternalReference, ExternalReferenceStatus,
-    FileMeta, FlatFile, ReplaceResult, ScratchpadBookmarkRow, ScratchpadConfig, ScratchpadEntry,
-    ScratchpadEntryKind, ScratchpadResponse,
+    AnalyzableFile, BookmarkScope, DiffLine, DiffLineKind, DiffResult, ExternalReference,
+    ExternalReferenceStatus, FileMeta, FlatFile, ReplaceResult, ScratchpadBookmarkRow,
+    ScratchpadConfig, ScratchpadEntry, ScratchpadEntryKind, ScratchpadResponse,
 };
 use engine::persistence::trash::{ProjectTrash, TrashEntry, TrashKind};
 use shared::error::{CoreError, StorageError};
@@ -1345,12 +1345,16 @@ impl ScratchpadStore {
         }
     }
 
-    /// 跨文件书签扫描（书签管理面，2026-11-25）：全树文件逐个读**文件旁 sidecar**
-    /// （file-meta 约定 `.{name}.meta.json`，与编辑器书签同一数据源；scratchpad 自有
-    /// 的连接元信息 sidecar 在 `.RSmeta/` 集中目录，与书签无关、不在此列）。
-    /// 全树遍历 + 逐文件小读盘 → 归「重操作」走 jobs 工作线程（K1b 判据）。
-    /// 结果按（相对路径, 行号）升序；无 sidecar / 读失败的文件跳过（与编辑器
-    /// 「缺失返回空」口径一致，不让一个坏文件拖垮整次扫描）。
+    /// 跨文件书签扫描（书签管理面，2026-11-25）：两处载体都要列。
+    ///
+    /// ① 草稿箱文件：全树逐个读**集中 sidecar**（`.RSmeta/scratchpad/meta/**`，迁移期回退
+    ///    文件旁旧位置）。全树遍历 + 逐文件小读盘 → 归「重操作」走 jobs 工作线程（K1b 判据）。
+    /// ② 项目内其他文件：书签在项目库 `file_bookmarks` 表（编辑器那侧写的），一次 `list_all`
+    ///    取回。漏了这一段，那些书签在 UI 上就没有管理入口——用户口径是「单文件书签归编辑器，
+    ///    跨文件管理归草稿箱书签分组」，分组必须覆盖两个载体。
+    ///
+    /// 结果按（scope 草稿箱在前, 相对路径, 行号）升序；无 sidecar / 读失败的文件跳过
+    /// （与编辑器「缺失返回空」口径一致，不让一个坏文件拖垮整次扫描）。
     pub async fn scan_bookmarks(&self) -> Result<Vec<ScratchpadBookmarkRow>, CoreError> {
         let response = self.get_full_response().await?;
         let mut rows = Vec::new();
@@ -1378,12 +1382,45 @@ impl ScratchpadStore {
                     name: entry.name.clone(),
                     line: bookmark.line as u32,
                     label: bookmark.label.clone(),
+                    scope: BookmarkScope::Scratchpad,
                 });
             }
         }
+
+        // ② 项目库里的普通文件书签。库打不开 / 读失败不影响草稿箱那一段（管理面降级为
+        //    只列草稿箱），但原因要进日志，不能静默当"没有书签"。
+        match engine::persistence::file_bookmark_store::FileBookmarkStore::open_project(
+            &self.project_root,
+        )
+        .and_then(|store| store.list_all())
+        {
+            Ok(found) => {
+                for (path_key, bookmarks) in found {
+                    // 展示主文本用项目内相对路径：项目里 `q.sql` 可能不止一份，只写文件名分不清。
+                    for bookmark in bookmarks {
+                        rows.push(ScratchpadBookmarkRow {
+                            relative_path: path_key.clone(),
+                            name: path_key.clone(),
+                            line: bookmark.line as u32,
+                            label: bookmark.label.clone(),
+                            scope: BookmarkScope::Project,
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "草稿箱: 项目书签表读取失败，书签分组只列草稿箱");
+            }
+        }
+
         rows.sort_by(|a, b| {
-            a.relative_path
-                .cmp(&b.relative_path)
+            let rank = |scope: BookmarkScope| match scope {
+                BookmarkScope::Scratchpad => 0u8,
+                BookmarkScope::Project => 1u8,
+            };
+            rank(a.scope)
+                .cmp(&rank(b.scope))
+                .then(a.relative_path.cmp(&b.relative_path))
                 .then(a.line.cmp(&b.line))
         });
         Ok(rows)
@@ -2764,6 +2801,10 @@ mod tests {
 
         let rows = store.scan_bookmarks().await.unwrap();
         assert_eq!(rows.len(), 3, "a.sql 两条 + c.sql 一条（旧位置回退）");
+        assert!(
+            rows.iter().all(|row| row.scope == BookmarkScope::Scratchpad),
+            "草稿箱行一律 Scratchpad 作用域"
+        );
         assert_eq!(rows[0].relative_path, "a.sql");
         assert_eq!(rows[0].name, "a.sql");
         assert_eq!(rows[0].line, 1, "按行号升序");
@@ -2772,6 +2813,62 @@ mod tests {
         assert_eq!(rows[1].label, "第二段");
         assert_eq!(rows[2].relative_path, "c.sql");
         assert_eq!(rows[2].label, "旧位置");
+    }
+
+    /// 书签管理面第二段（2026-12-05）：项目内**非草稿箱**文件的书签在项目库
+    /// `file_bookmarks` 表（编辑器侧写的），同一分组也要列——否则那些书签在 UI 上没有
+    /// 管理入口，只有编辑器自己知道。作用域标的 Project，相对路径基准是项目根。
+    #[tokio::test]
+    async fn scan_bookmarks_also_lists_project_files_from_the_bookmark_table() {
+        let project = temp_project("bookmarks_project");
+        let store = ScratchpadStore::new(project.clone());
+        store.ensure_dir().await.unwrap();
+
+        // 草稿箱一条（集中 sidecar）
+        let a = store.scratchpad_dir.join("a.sql");
+        std::fs::write(&a, "select 1\n").unwrap();
+        let central = sidecar_path_for(&project, "a.sql");
+        std::fs::create_dir_all(central.parent().unwrap()).unwrap();
+        file_meta::write_meta_at(
+            &central,
+            &file_meta::FileMeta {
+                bookmarks: vec![file_meta::Bookmark { line: 1, label: "草稿".into() }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 项目普通文件两条（编辑器侧落项目库）
+        let queries = project.join("queries");
+        std::fs::create_dir_all(&queries).unwrap();
+        std::fs::write(queries.join("q.sql"), "select 1\nselect 2\n").unwrap();
+        {
+            use engine::persistence::file_bookmark_store::{BookmarkRow, FileBookmarkStore};
+            let db = FileBookmarkStore::open_project(&project).unwrap();
+            db.save(
+                "queries/q.sql",
+                &[
+                    BookmarkRow { line: 2, label: "复核".into(), anchor: "b".into() },
+                    BookmarkRow { line: 1, label: "开头".into(), anchor: "a".into() },
+                ],
+                1000,
+            )
+            .unwrap();
+        }
+
+        let rows = store.scan_bookmarks().await.unwrap();
+        assert_eq!(rows.len(), 3, "草稿一条 + 项目两条");
+        assert_eq!(rows[0].scope, BookmarkScope::Scratchpad, "草稿箱行在前");
+        assert_eq!(rows[0].relative_path, "a.sql");
+        assert_eq!(rows[1].scope, BookmarkScope::Project);
+        assert_eq!(rows[1].relative_path, "queries/q.sql", "项目行的相对路径从项目根算");
+        assert_eq!(
+            rows[1].name, "queries/q.sql",
+            "展示主文本用相对路径：项目里同名文件要分得清"
+        );
+        assert_eq!(rows[1].line, 1);
+        assert_eq!(rows[2].line, 2);
+        assert_eq!(rows[2].label, "复核");
     }
 
     #[tokio::test]

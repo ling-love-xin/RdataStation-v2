@@ -60,10 +60,9 @@ impl ScratchpadHost for WorkbenchScratchpadHost {
 
     fn open_search_hit(&self, target: scratchpad::ScratchpadSearchHitTarget) {
         // 与中央搜索结果面板同一跳行口径：相对路径 → 模块内绝对路径 → 打开 + 落光标/选区。
-        if let Some(root) = self.shared.project_root() {
-            let abs = root
-                .join(scratchpad::MODULE_DIR_NAME)
-                .join(target.file.as_str());
+        // 绝对路径原样用：草稿箱「书签」分组里的**项目文件**行（书签在项目库
+        // `file_bookmarks`）不属于草稿箱，拼上草稿目录会跳到一个不存在的路径。
+        let reveal = |abs: PathBuf| {
             self.shared.request_open_in_editor_at(
                 abs,
                 crate::panels::RevealTarget {
@@ -71,6 +70,14 @@ impl ScratchpadHost for WorkbenchScratchpadHost {
                     span: target.span,
                 },
             );
+        };
+        let direct = std::path::Path::new(&target.file);
+        if direct.is_absolute() {
+            reveal(direct.to_path_buf());
+            return;
+        }
+        if let Some(root) = self.shared.project_root() {
+            reveal(root.join(scratchpad::MODULE_DIR_NAME).join(target.file.as_str()));
         }
     }
 

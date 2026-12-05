@@ -177,8 +177,13 @@
 "旧 sidecar 一次性迁移""项目外会话内临时"三例）；`cargo check -p rds-app` EXIT 0。
 
 **未做**
-- 草稿箱「书签」分组仍只扫草稿箱树，**不列项目普通文件的书签**（要列需要"从分组点开项目文件"的
-  跳转能力，属 UI 决策，待拍板）。
+- ~~草稿箱「书签」分组仍只扫草稿箱树，不列项目普通文件的书签~~ → **已落地（2026-12-05）**：
+  `ScratchpadStore::scan_bookmarks` 第二段读项目库 `FileBookmarkStore::list_all()`，
+  行带 `BookmarkScope::{Scratchpad, Project}`；跳转口径由 `ScratchpadBookmarkRow::hit_file`
+  给出（草稿箱行保持模块内相对路径、项目行还原绝对路径），宿主 `open_search_hit` 认绝对路径；
+  项目文件书签一变也 `mark_bookmarks_dirty`（新增 `MetaPort::bookmarks_are_listed`）。
+  用例：`scan_bookmarks_also_lists_project_files_from_the_bookmark_table`、
+  `bookmark_rows_resolve_the_hit_file_by_scope`、`list_all_snapshots_every_file_and_skips_a_corrupt_row`。
 - 手工验收（重开工作台后项目文件书签仍在）：待用户跑 `target\debug\rds-app.exe`。
 
 ## 4. 迁移与旧数据总表
