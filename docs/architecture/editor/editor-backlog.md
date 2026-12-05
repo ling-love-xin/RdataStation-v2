@@ -1384,6 +1384,24 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 正文里**一个括号都没有**、唯一结构来源就是 `-- region` 时，语言档案 → `fold::spans` → 内核这条链
 才真的成候选（`fold_candidate_count == 1`、能折、展开后归零、正文一字不动）。
 
+## 15.24 删掉 `PanelState` 里与内核重复的折叠态（2026-12-05，已实现，刀 D-12）
+
+**病根**：按代码复核遗留项时发现"两套真相"——`PanelState` 里有 `folds: BTreeSet<usize>` 与
+`toggle_fold` / `is_folded` / `folded()` 三个读口，`reset_view()` 还顺手清它；而 D-10 之后
+折叠态的唯一权威在内核（`fold_map` / `toggle_fold_at_row` / `folded_count`）。
+`rg 'toggle_fold\(|\.is_folded\(|\.folded\(\)|state\.folds'` 的结论：生产代码**零调用方**，
+唯一使用者是 `crates/editor/ui/tests/panel.rs` 两条用例。
+
+**改法（三文件）**：`panel/state.rs` 删 `folds` 字段与「折叠」段三个方法，`reset_view()` 只清滚动
+（折叠态由内核在 `rev` 前进重建 `fold_map` 时按新文本重算），责任头补一句"折叠态不在这里"；
+`tests/panel.rs` 的 `rev_前进触发重建并清滚动折叠` 改为 `rev_前进触发重建并清滚动`，
+删掉专测已删 API 的 `折叠切换返回值与状态一致`；`dialogs/bookmark_manager.rs` 责任注释里
+「新栈折叠是 `PanelState.folds`」改为「折叠态在内核」。
+
+**验证**：`cargo build -p rds-editor-ui --tests` 通过（无 unused 告警）；`cargo test -p rds-editor-ui`
+38 个二进制全绿。**为什么值得删**：留着它，下一个人接"折叠态落盘"会顺手写进 `PanelState`，
+那才真的会出现"界面折了、内核没折"的分裂。
+
 ## 16. 遗留总账（2026-11-09 全量盘点）
 
 **盘点口径**：文档声明（§一 ~ §15）+ 代码内 `TODO|FIXME|未接线|暂不支持|暂不|遗留|待接线`
@@ -1402,7 +1420,7 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 | A2 | **连接变更未订阅** | §15.15 未覆盖 2；`rebuild_cell_diagnostics` 每次现取快照，但触发点是敲键/执行 | 切连接 / 切 Schema 后，已有单元的语义诊断要下一次敲键或执行才按新快照刷新 | **已修（§15.16，2026-11-09）**：不订阅，改「目录快照代际 + render 权威同步点」——同一份 `Arc` 重复推不涨，真换目录才涨，面板重绘时整批重建 |
 | A3 | **折叠候选双算未合并** | §15.3 第 1 条：前台 `sync_fold`（`fold::install`，全文）与后台 scan（`fold::spans`，全文）各算一次，后者每编辑一拍 | 纯 CPU 重复，未见卡顿；合并会改候选刷新时机（后台成为唯一来源），属行为变更 | **有意推迟**，等折叠区人工验收（`ui-todo.md` V-6/V-7）确认后再动 |
 | A4 | `save_cell_update` 死代码 | `ports/result_service.rs:105`，全仓 `grep save_cell_update` 仅 1 命中（定义本身），零调用方；注释自述「遗留的单格更新路径（无调用方；T2a 批量提交已取代它）」 | 无运行时影响；留着会误导"单格更新还走这条路" | **已删（§15.16，2026-11-09）**；模块文档改为"单格回写不在这里，要恢复请接 T2a 批量链" |
-| A5 | `inline_completion` 置灰（B1 预留） | §八 B1：设置项 `disabled` + 默认关 + hint「能力已预留」；内核 `CompletionProvider::inline_completion()` 默认返回空 | 用户看到开关但点不动（刻意的） | **放开 `disabled` 时必须同步接 provider**，否则从"刻意的灰"变成"静默失效" |
+| A5 | `inline_completion` 置灰（B1 预留） | §八 B1：设置项 `disabled` + 默认关 + hint「能力已预留」（`crates/settings/src/registry/entries/editor.rs:203`）；新栈唯一的 `CompletionProvider` 实现是 `crates/app/src/sql_completion.rs:45`，只覆写 `completions` / `is_completion_trigger`，内核 `inline_completion`（`vendor/gpui-base/src/input/editor/lsp/completions.rs:177`）走默认 `None` | 用户看到开关但点不动（刻意的） | **放开 `disabled` 时必须同步覆写 `inline_completion`**，否则从"刻意的灰"变成"静默失效"。registry 里 `consumer` 写的是旧栈路径（`crates/editor/src/lsp/completions.rs`），改现状见 §17.3 第 4 条 |
 
 ### 16.2 需你拍板（产品口径 / 成本量级 / 架构取舍）
 
@@ -1476,5 +1494,43 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 | B1 跨文档回执抢食（单元/脚本通道按文档取） | §15.19 |
 | B2 复制单元 id 冲突 | §15.19 |
 | B3 转换/删除后错误线复活 | §15.19 |
+
+## 17. 按代码复核的遗留总账（2026-12-05）
+
+**复核口径**：本轮不引文档结论，逐条在源码里找"生产者 / 通道 / 消费分支 / 落盘"四段，
+能指出具体 `file:line` 的才进表；只有测试构造、生产零调用方的一律算"未接线"。
+命令：`rg 'toggle_fold\(|\.is_folded\(|\.folded\(\)'`、`rg smart_indent`、`rg 'inline_completion'`、
+`rg 'ipynb|variable_browser'`、`rg 'cell::parse|to_json\('` 等，结论如下。
+
+### 17.1 真实缺口（代码证据闭合）
+
+| # | 项 | 代码证据 | 影响 | 处置 |
+| --- | --- | --- | --- | --- |
+| C1 | **`editor.smart_indent` 开关静默失效** | `rg smart_indent` 命中 9 处，全在 `crates/settings`（`registry/entries/editor.rs:183` 声明的消费点 `crates/editor/src/view/host.rs` 是旧栈路径，`crates/editor/src` 已不存在）；内核有口 `vendor/gpui-base/src/input/base/state.rs:13958 set_smart_indent`，新栈**零调用** | 用户把开关关掉，回车缩进行为不变——比"置灰"更糟（看起来能用） | 待接：在 app 层（ui 不依赖 settings，不能反向）取 `SettingsService::smart_indent` 后同步内核；接线前应把 registry 的 `consumer` 改成"未接线" |
+| C2 | **`Layer::Dirty` 脏区层无生产者** | `crates/editor/ui/src/body/mod.rs:823` 注释自述「脏区层（`Layer::Dirty`）仍待接」；`decorations()` 只装 inlay + diagnostics；`Kind::Dirty` 只出现在 `tests/body.rs` / `tests/overlays.rs` | 改了哪些行没有 gutter 标记（VSCode 的 dirty-diff 槽缺） | 需先定语义：是"相对磁盘快照的差异"还是"本次会话的编辑过行"；定了再补生产者 |
+| C3 | **`set_inlay` 无生产调用方** | 定义 `body/mod.rs:666`；`rg set_inlay\(` 只有定义本身，`inlay::apply` 每次拿空集跑 | 参数名 / 类型提示（M7-7-4）没有数据来源，装好的层永远空 | 归 M7-7-4；数据源要么走 SQL 语义层，要么走 LSP `textDocument/inlayHint` |
+| C4 | **重命名无入口** | `crates/editor/services/src/lsp/client.rs:269 rename_params` 只有 `tests/lsp_caps_client.rs:221` 调用；没有命令、没有 provider、没有"应用编辑"的路径 | 符号/别名重命名（M7-7-3）不可用 | 归 M7-7-3；最小刀＝一条命令 + 词法级别名重命名（不依赖 LSP） |
+| C5 | **`.ipynb` 与变量浏览器全无** | `rg 'ipynb|variable_browser|变量浏览器'` 在 `crates/` **0 命中** | M7-7-8 未开工 | 单独一轮设计（进出都要 cell 模型，与 `cell_scan` 的 `# %%` 口径要对齐） |
+| C6 | **旧 JSON 版 `.rdsnote` 打开就是 JSON 文本** | `crates/app/src/editor_adapter.rs:1067` 只换 `spec`（`preset::ANALYSIS`）、`:1107 text.set_text(&id, &content)` 原样灌正文；`save`/`save_as`（`:850`/`:803`）写回同一份文本；`crates/editor/model/src/cell.rs:272 parse` / `:266 to_json` **生产零调用方**（只 `tests/cell_note.rs`） | 历史 JSON 笔记打开不可读；保存不会写坏（只是原样回写） | 口径建议：按"旧数据不要"，不做迁移，只在打开时给一句提示；要迁移再单开刀 |
+| C7 | **折叠态不落盘** | `PanelState` 已不再持有折叠（§15.24）；内核 `fold_map` 在 `rev` 前进时按新文本重建 | 重开文档全展开（VSCode 的 `foldingState` 无对应） | 未排期；要做得先定"按起始行还是按行锚" |
+| C8 | **状态栏没有「已折 N 块」** | `crates/editor/ui/src/chrome/status_bar.rs` 的 `build()` 段清单（320–520）无折叠项；`Body::folded_count`（`body/mod.rs:794`）是现成读口 | 鼠标点 gutter 折了块，除了画面没有文字反馈 | 可选：加一个 `Slot::Right` 段，刷新点与 `fold_by_tag` / 内核 fold 变更同拍 |
+
+### 17.2 已复核为"闭合"（别重复立项）
+
+| 项 | 证据 |
+| --- | --- |
+| 书签持久化三铁律 | `crates/app/src/editor_ports/meta.rs:96` 打开项目库 `file_bookmarks`、`:121` 读（库里没有时用 sidecar 旧数据一次性迁移）、`:224` 写；项目外文件会话内（`:181` 对应用例 `editor_meta.rs::bookmarks_of_files_outside_any_project_are_session_only`） |
+| 折叠唯一真相在内核（本轮 D-12） | 删掉 `PanelState.folds` 后，`rg 'toggle_fold\('` 只剩内核 patch 的 `toggle_fold_at_row` 与 `body::fold_by_tag` |
+| `#region` 折叠标记（本轮 D-11） | `crates/editor/model/src/fold.rs` `FoldPlan.regions` + `add_regions`；面板层用例 `panel_fold.rs::a_region_marker_becomes_a_fold_candidate_in_the_real_panel` |
+| 分析模式切格 | `crates/editor/model/src/cell_scan.rs` 是唯一判据，`app/editor_run.rs:151`、`app/editor_cell_outputs.rs:45`、`ui/panel/view/cells.rs:14` 三处都调它，没有第二份切分 |
+| hover 300ms 延迟 | §15.13 已落（本轮未触碰该链） |
+
+### 17.3 需你拍板的（不改代码）
+
+1. **C6 旧 `.rdsnote`**：按"旧数据不要"直接不迁移、只提示？还是做一次性 JSON→`# %%` 转换？
+2. **C2 脏区语义**：相对磁盘的差异，还是本次会话编辑过的行？
+3. **C8 状态栏折叠段**：要不要加（不加也不影响功能，只是没有文字回执）。
+4. **C1 顺带**：`registry/entries/editor.rs:183`、`:201` 两条 `consumer` 文本是旧栈路径，是否改成现状（一条"未接线"、一条"实现在 `crates/app/src/sql_completion.rs`，未覆写"）。
+
 
 
