@@ -141,3 +141,26 @@ fn folding_never_touches_the_text(cx: &mut TestAppContext) {
     let text = cx.update(|_window, cx| view.read(cx).body().read(cx).text(cx));
     assert_eq!(text, SQL_WITH_BLOCK, "折叠是视图形态，正文一个字都不许动");
 }
+
+/// 手动标记（刀 D-11）在**面板层**也真的成候选：语言档案 → `fold::spans` → 内核这条链
+/// 不能只在纯函数里成立（正文里没有任何括号，唯一的结构来源就是 `-- region`）
+#[gpui_kit::test]
+fn a_region_marker_becomes_a_fold_candidate_in_the_real_panel(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    const MARKED: &str = "-- region 取数\nSELECT 1;\nSELECT 2;\n-- endregion\n";
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(), &SQL_PROFILE, MARKED, window, cx)
+    });
+    draw(cx);
+
+    assert_eq!(candidates(&view, cx), 1, "只有标记一对，候选就该恰一条");
+
+    goto(&view, cx, 0);
+    run(&view, cx, "view.fold-toggle");
+    assert_eq!(folded(&view, cx), 1, "标记行也要能折");
+    run(&view, cx, "view.unfold-all");
+    assert_eq!(folded(&view, cx), 0);
+
+    let text = cx.update(|_window, cx| view.read(cx).body().read(cx).text(cx));
+    assert_eq!(text, MARKED, "标记折叠同样不许动正文");
+}

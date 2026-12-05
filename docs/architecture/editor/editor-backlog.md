@@ -1380,6 +1380,9 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 `region_markers_in_every_line_comment_style_are_recognised`、
 `markers_inside_a_multi_line_string_or_comment_do_not_count`、
 `indentation_only_languages_do_not_treat_hash_headings_as_regions`。`rds-editor-model` 全量 76 + 11 + 3 + … 全绿。
+另有面板层 1 条（`crates/editor/ui/tests/panel_fold.rs::a_region_marker_becomes_a_fold_candidate_in_the_real_panel`）：
+正文里**一个括号都没有**、唯一结构来源就是 `-- region` 时，语言档案 → `fold::spans` → 内核这条链
+才真的成候选（`fold_candidate_count == 1`、能折、展开后归零、正文一字不动）。
 
 ## 16. 遗留总账（2026-11-09 全量盘点）
 
