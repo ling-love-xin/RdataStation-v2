@@ -260,6 +260,36 @@ fn stop_on_error_needs_an_executor_and_lands_in_the_menu_and_palette() {
 }
 
 #[test]
+fn fold_commands_follow_the_language_fold_plan_not_the_text() {
+    // 刀 D-10：折叠四条按"语言有没有 FoldPlan"判可点，不看这一份文本里到底有没有块
+    for id in [
+        "editor.fold-toggle",
+        "editor.fold-unfold",
+        "editor.fold-all",
+        "editor.unfold-all",
+    ] {
+        let fold = command(id);
+        assert!(fold.enabled(&sql_view(), &editable()), "{id} 在 SQL 上应可点");
+        // 只读文档同样能折（折叠是视图形态，不是改文本）
+        let read_only = UiState {
+            read_only: true,
+            ..UiState::default()
+        };
+        assert!(fold.enabled(&sql_view(), &read_only), "{id} 只读也要能折");
+        // 语言没注册过 → 没有 FoldPlan → 置灰
+        let unregistered = SpecView::new(
+            Shape::Single,
+            rds_editor_model::ids::LangId::new("nope"),
+        )
+        .with_profile(None);
+        assert!(!fold.enabled(&unregistered, &editable()), "{id} 无折叠方案应置灰");
+        // 落点：菜单 + 命令面板，不上工具栏（工具栏目录是持久化布局，加条目会动用户布局）
+        assert!(fold.in_place(Place::Menu) && fold.in_place(Place::Palette));
+        assert!(!fold.in_place(Place::Toolbar));
+    }
+}
+
+#[test]
 fn action_tags_are_stable_labels_not_gui_types() {
     // 标签是 ui dispatch 的键：只断言形状（不含空白、不含命名空间冒号）
     for spec in COMMANDS {

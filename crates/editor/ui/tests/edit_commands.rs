@@ -191,7 +191,8 @@ fn doc_actions_close_over_the_handler_table_both_ways() {
     //      + 书签管理器（书签回归刀 2）
     //      + 停止执行（刀 D-6）
     //      + 遇错即停（刀 D-8）
-    assert_eq!(commands::ALL.len(), 34, "编辑器面板文档命令是 34 条");
+    //      + 折叠 / 展开 / 全部折叠 / 全部展开（刀 D-10）
+    assert_eq!(commands::ALL.len(), 38, "编辑器面板文档命令是 38 条");
     let mut unique = commands::ALL.to_vec();
     unique.sort_unstable();
     unique.dedup();

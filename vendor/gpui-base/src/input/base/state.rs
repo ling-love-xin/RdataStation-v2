@@ -13821,6 +13821,75 @@ impl InputBaseState<crate::input::EditorMode> {
         true
     }
 
+    /// 折叠 / 展开某一行的折叠块（【项目私有 patch】键盘命令的入口）。
+    ///
+    /// 语义对齐 VSCode `Ctrl+Shift+[`：光标停在折叠块的首行 → 展开；停在候选行 →
+    /// 折叠；停在别的折叠块内部（那一行被藏住，光标够不着，但程序化定位有可能落到这）
+    /// → 展开包住它的那一块。三种都不是就什么都不做，返回 `false`。
+    pub fn toggle_fold_at_row(&mut self, row: usize, cx: &mut Context<Self>) -> bool {
+        if self.display_map.is_folded_at(row) {
+            self.display_map.set_folded(row, false);
+            cx.notify();
+            return true;
+        }
+        if self.display_map.is_fold_candidate(row) {
+            self.display_map.set_folded(row, true);
+            cx.notify();
+            return true;
+        }
+        // 落在被折区间内部：展开包住它的那一块（`unfold_at` 已含"展开所有覆盖的块"）
+        let opened = self.unfold_at(Position::new(row as u32, 0), cx);
+        if opened {
+            cx.notify();
+        }
+        opened
+    }
+
+    /// 展开某一行的折叠块（【项目私有 patch】`Ctrl+Shift+]` 的落点）。
+    ///
+    /// 与 `unfold_at` 的差别：`unfold_at` 只认"**严格位于**折叠区间内部的行"，
+    /// 而光标在 `Ctrl+Shift+[` 折完之后仍停在块的**首行**上，`unfold_at` 对首行恒返回
+    /// `false`。VSCode 的 Unfold 对手柄行同样有效，所以这里先看手柄行本身是否折起，
+    /// 再退化到 `unfold_at` 的"展开包住该行的块"。
+    pub fn unfold_row(&mut self, row: usize, cx: &mut Context<Self>) -> bool {
+        if self.display_map.is_folded_at(row) {
+            self.display_map.set_folded(row, false);
+            cx.notify();
+            return true;
+        }
+        self.unfold_at(Position::new(row as u32, 0), cx)
+    }
+
+    /// 全部折叠 / 全部展开（【项目私有 patch】）；返回按候选处理的个数。
+    ///
+    /// 逐个 `set_folded` 会各自 rebuild 一次投影：候选数是一条文档里"可折块"的数量
+    /// （几十量级），换来的是一条公开、不与 `fold_map` 内部结构耦合的路径。
+    pub fn set_all_folded(&mut self, folded: bool, cx: &mut Context<Self>) -> usize {
+        let starts: Vec<usize> = self
+            .display_map
+            .fold_candidates()
+            .iter()
+            .map(|candidate| candidate.start_line)
+            .collect();
+        for start_line in &starts {
+            self.display_map.set_folded(*start_line, folded);
+        }
+        cx.notify();
+        starts.len()
+    }
+
+    /// 当前折起来的块数（【项目私有 patch】状态栏 / 测试读口）
+    #[inline]
+    pub fn folded_count(&self) -> usize {
+        self.display_map.folded_ranges().len()
+    }
+
+    /// 已登记的折叠候选数（【项目私有 patch】命令可点性读口）
+    #[inline]
+    pub fn fold_candidate_count(&self) -> usize {
+        self.display_map.fold_candidates().len()
+    }
+
     /// Horizontal offset from the content area's left edge to unscrolled source text.
     ///
     /// Includes the laid-out gap, line numbers, folding controls, and gutter

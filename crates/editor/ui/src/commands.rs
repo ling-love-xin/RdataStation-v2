@@ -100,6 +100,13 @@ doc_action!(TxAutoCommit => "sql.tx");
 doc_action!(StopExecution => "run.cancel");
 // 遇错即停（刀 D-8）：开关批量执行的失败策略；状态位由宿主回读（`UiState::stop_on_error`）
 doc_action!(StopOnError => "run.toggle-stop-on-error");
+// 折叠 / 展开光标所在块（刀 D-10）：折叠态在内核，命令只转手
+doc_action!(FoldToggle => "view.fold-toggle");
+// 展开光标所在块
+doc_action!(FoldUnfold => "view.fold-unfold");
+// 全部折叠 / 全部展开（按内核登记的候选）
+doc_action!(FoldAll => "view.fold-all");
+doc_action!(UnfoldAll => "view.unfold-all");
 
 // ===== 右键菜单的载荷动作（**不是文档命令**，不进 `ALL`）=====
 //
@@ -162,4 +169,8 @@ pub const ALL: &[&str] = &[
     TxAutoCommit::TAG,
     StopExecution::TAG,
     StopOnError::TAG,
+    FoldToggle::TAG,
+    FoldUnfold::TAG,
+    FoldAll::TAG,
+    UnfoldAll::TAG,
 ];

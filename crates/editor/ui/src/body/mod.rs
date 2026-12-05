@@ -751,6 +751,75 @@ impl EditorBody {
             .update(cx, |state, cx| state.set_gutter_marker_column(show, cx));
     }
 
+    // ---------------------------------------------------------------- 折叠命令
+    //
+    // 折叠**候选**与**折叠态**都在内核里（`model::fold::spans` 算候选 → 内核 `fold_map`
+    // 持有收/展）。此前唯一入口是行号栏那个箭头（鼠标），键盘与命令面板一条都没有；
+    // 下面四条把它们补成"动作"，落点仍是内核——本层不缓存折叠态，读也回内核读。
+    //
+    // 内核没有公开的"按行折叠"接口（`display_map` 是 `pub(super)`），
+    // 所以 `toggle_fold_at_row` / `set_all_folded` / `folded_count` / `fold_candidate_count`
+    // 是本仓对 `vendor/gpui-base` 的私有 patch（`input/base/state.rs`，带 patch 注释）。
+
+    /// 光标所在行的折叠 / 展开（`Ctrl+Shift+[`）
+    ///
+    /// 返回 `false` = 该行既没折起、也不是折叠候选（命令面板里点了不会假装折过）。
+    pub fn toggle_fold_at_cursor(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(row) = self.cursor_row(cx) else {
+            return false;
+        };
+        self.state
+            .update(cx, |state, cx| state.toggle_fold_at_row(row, cx))
+    }
+
+    /// 展开光标所在的那一块（`Ctrl+Shift+]`）；`false` = 光标既不在折叠块首行、也不在其中
+    ///
+    /// 走内核的 `unfold_row`（先认首行手柄，再退化到"展开包住该行的块"）：折完那一刻光标
+    /// 还停在块首行，只用 `unfold_at` 的话 `Ctrl+Shift+]` 会没反应。
+    pub fn unfold_at_cursor(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(row) = self.cursor_row(cx) else {
+            return false;
+        };
+        self.state
+            .update(cx, |state, cx| state.unfold_row(row, cx))
+    }
+
+    /// 全部折叠 / 全部展开；返回按候选处理的块数（`0` = 这份文档没有可折的块）
+    pub fn set_all_folded(&mut self, folded: bool, cx: &mut Context<Self>) -> usize {
+        self.state
+            .update(cx, |state, cx| state.set_all_folded(folded, cx))
+    }
+
+    /// 当前折起来的块数（测试读口与将来的状态栏段共用）
+    pub fn folded_count(&self, cx: &App) -> usize {
+        self.state.read(cx).folded_count()
+    }
+
+    /// 已登记的折叠候选块数（"能不能折"的判据：纯文本恒 0）
+    pub fn fold_candidate_count(&self, cx: &App) -> usize {
+        self.state.read(cx).fold_candidate_count()
+    }
+
+    /// 活动光标所在行（0 基；无光标时 `None`）
+    fn cursor_row(&self, cx: &App) -> Option<usize> {
+        let state = self.state.read(cx);
+        let offset = state.cursor_offsets().first().copied()?;
+        Some(state.text().offset_to_point(offset).row)
+    }
+
+    /// 按动作标签转手折叠命令（面板分发只认识标签，四条落点都在本层）
+    ///
+    /// 返回内核是否真的动了折叠态；调用方（`EditorView::handle`）不看返回值——
+    /// 没有候选时"什么都没折"不是错误，命令照常算 Done。
+    pub fn fold_by_tag(&mut self, tag: &str, cx: &mut Context<Self>) -> bool {
+        match tag {
+            "view.fold-toggle" => self.toggle_fold_at_cursor(cx),
+            "view.fold-unfold" => self.unfold_at_cursor(cx),
+            "view.fold-all" => self.set_all_folded(true, cx) > 0,
+            _ => self.set_all_folded(false, cx) > 0,
+        }
+    }
+
     /// 当前装饰集合（按固定层序重算一遍；脏区层（`Layer::Dirty`）仍待接）
     pub fn decorations(&self) -> Decorations {
         let mut decorations = Decorations::new();

@@ -847,23 +847,19 @@ impl EditorView {
                     Err(refusal) => Landing::Refused(refusal),
                 }
             }
-            // 面板状态类在**本层**落地：书签集合归 `PanelState`（视图态，不碰文本、不查存储），
-            // 所以切换与跳转都不该绕宿主。四条书签命令的实现在 `view/bookmarks.rs`
-            // （本文件受门禁 ⑦ 规模线约束）。
+            // 面板状态类在**本层**落地：书签集合归 `PanelState`（视图态），不该绕宿主；
+            // 四条书签命令的实现在 `view/bookmarks.rs`（本文件受门禁 ⑦ 规模线约束）。
             Route::Panel => {
                 if self.handle_bookmark_command(tag, window, cx) {
                     Landing::Done
                 } else {
                     match tag {
-                        // 单元格跳格：分格判据在 `cells`（与状态栏那格同一个缓存、同一份光标口径）。
-                        // 单文档 / 分屏 / 只有一格时 `next_cell` 返回 `false` —— 不报错、也不假装跳了
-                        // （命令谓词已按形态管可点性，键位落下来时只可能是"此刻无可跳目标"）。
-                        "nav.next-cell" => {
-                            self.next_cell(cx);
-                            Landing::Done
-                        }
-                        "nav.prev-cell" => {
-                            self.prev_cell(cx);
+                        // 跳格 / 折叠（刀 D-10）：都只动视图态，不碰文本、不进宿主；
+                        // 没有可跳/可折的目标时内核如实返回 `false`，不报错也不假装做过。
+                        "nav.next-cell" => { self.next_cell(cx); Landing::Done }
+                        "nav.prev-cell" => { self.prev_cell(cx); Landing::Done }
+                        "view.fold-toggle" | "view.fold-unfold" | "view.fold-all" | "view.unfold-all" => {
+                            self.body.update(cx, |body, body_cx| body.fold_by_tag(tag, body_cx));
                             Landing::Done
                         }
                         _ => Landing::Unwired,

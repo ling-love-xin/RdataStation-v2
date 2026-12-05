@@ -185,6 +185,10 @@ pub fn route(tag: &str) -> Option<Route> {
         // —— 面板状态
         "nav.toggle-bookmark" | "nav.next-bookmark" | "nav.prev-bookmark" | "nav.bookmark-note"
         | "nav.bookmark-manager" | "nav.next-cell" | "nav.prev-cell" => Route::Panel,
+        // —— 面板状态：折叠命令只改内核的收/展，不动文本（只读文档同样可用）
+        "view.fold-toggle" | "view.fold-unfold" | "view.fold-all" | "view.unfold-all" => {
+            Route::Panel
+        }
         // 单元格跳格：与书签同理，只移动光标、不改文本（只读文档也可用）
         // —— 内核动作
         "edit.complete" => Route::Kernel(KernelAction::Complete),

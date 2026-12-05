@@ -44,10 +44,10 @@ fn rows() -> Vec<Row> {
     // 文档级：绑新栈（`editor` context 由 `editor_ui` 的面板根元素声明，
     // 动作类型必须与面板 `on_action` 的类型同源，否则键能绑上、事件落不下来）。
     use editor_ui::commands::{
-        BookmarkManager, CloseDocument, ExecuteAll, ExecuteSql, FormatDocument, FunctionManual,
-        NextBookmark, NextCell, OpenDocument, PrevBookmark, PrevCell, SaveDocument,
-        SaveDocumentAs, SignatureHelp, StopExecution, ToggleBookmark, ToggleComment,
-        TriggerCompletion,
+        BookmarkManager, CloseDocument, ExecuteAll, ExecuteSql, FoldAll, FoldToggle, FoldUnfold,
+        FormatDocument, FunctionManual, NextBookmark, NextCell, OpenDocument, PrevBookmark,
+        PrevCell, SaveDocument, SaveDocumentAs, SignatureHelp, StopExecution, ToggleBookmark,
+        ToggleComment, TriggerCompletion, UnfoldAll,
     };
     // 结果集：动作与 context 本来就定义在 `result_panel`（2026-10-23 随结果面板下移），
     // 旧 crate 只是重导出。M6-1b 起直接从 `result_panel` 引，不再经旧 `editor::commands`。
@@ -106,6 +106,16 @@ fn rows() -> Vec<Row> {
         // "跳一格"是页级移动，用翻页键比用左右键更不容易和文本导航混淆。
         row!("ctrl-alt-pagedown", EDITOR, NextCell),
         row!("ctrl-alt-pageup", EDITOR, PrevCell),
+        // 【刀 D-10】折叠：`Ctrl+Shift+[` / `]` 与 VSCode 同键。
+        // 键位取证：输入内核只绑了 `ctrl-[` / `ctrl-]`（内核缩进/反缩进，见
+        // `vendor/gpui-base/src/input/base/state.rs:291/295`），带 shift 的两条全仓无人占用；
+        // 键名写物理键 `[` / `]`（与 `ctrl-shift-=` 同一口径：gpui 比的是规范化键名 + 修饰位）。
+        row!("ctrl-shift-[", EDITOR, FoldToggle),
+        row!("ctrl-shift-]", EDITOR, FoldUnfold),
+        // 全部折叠 / 全部展开：VSCode 是 `Ctrl+K Ctrl+0/J` 和弦，本表是平表（没有和弦），
+        // 改成同族键 + Alt（`Ctrl+Alt+Shift+[` / `]`）。两条在核内、结果网格、本表里都无人占用。
+        row!("ctrl-alt-shift-[", EDITOR, FoldAll),
+        row!("ctrl-alt-shift-]", EDITOR, UnfoldAll),
 
         // ── 结果网格（context 更深，焦点在网格时先命中）────────────────────
         // 【B14】`Ctrl+C` = 复制选中的一格 / 一整行。编辑区里按 `Ctrl+C` 仍是内核的

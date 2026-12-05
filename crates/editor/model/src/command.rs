@@ -53,6 +53,8 @@ pub struct SpecView {
     pub can_line_comment: bool,
     /// 该语言有没有进程运行候选（有才谈得上"用 Python 运行"）
     pub has_runnable: bool,
+    /// 该语言有没有折叠方案（`FoldPlan::NONE` 的语言折不了：纯文本 / 自动档之外的长尾）
+    pub can_fold: bool,
 }
 
 /// 派生自注册表的一步：把 `DocSpec` 与它的 `LangProfile` 合成谓词输入
@@ -63,6 +65,7 @@ impl SpecView {
             lang,
             can_line_comment: false,
             has_runnable: false,
+            can_fold: false,
         }
     }
 
@@ -71,6 +74,7 @@ impl SpecView {
         if let Some(profile) = profile {
             self.can_line_comment = profile.comment.has_line();
             self.has_runnable = profile.runs_as_process();
+            self.can_fold = !profile.fold.is_none();
         }
         self
     }
@@ -222,6 +226,15 @@ pub fn sql_doc_editable(spec: &SpecView, ui: &UiState) -> bool {
 /// 单文档 / 分屏里没有"格"这个概念，摆出「下一个单元」只会得到一个空跳转。
 pub fn cells(spec: &SpecView, _: &UiState) -> bool {
     spec.shape == Shape::Cells
+}
+
+/// 这份文档能不能折（语言有 `FoldPlan` 才谈得上折叠；纯文本恒灰）
+///
+/// **不看有没有候选**：候选是文本的函数（`BEGIN…END` 里才有块），打开一份空文档时
+/// 按钮亮着、按下去什么都不折——与 VSCode 一致，不按文本内容逐帧算可点性。
+/// 也不看只读：折叠只是视图形态，不该要写权限。
+pub fn foldable(spec: &SpecView, _: &UiState) -> bool {
+    spec.can_fold
 }
 
 // ---------------------------------------------------------------- 命令表
@@ -590,6 +603,46 @@ const PREV_CELL: CommandSpec = CommandSpec {
     places: PALETTE_AND_MENU,
 };
 
+// ---- 折叠（刀 D-10）：内核早已能折（候选 + 行号栏箭头），但键盘 / 菜单 / 命令面板
+// 一条入口都没有——只能拿鼠标点那个小三角。下列四条把入口补齐，落点仍在内核
+// （`body::EditorBody::toggle_fold_at_cursor` 等），本层不缓存折叠态。
+
+/// 折叠 / 展开光标所在块（VSCode `Ctrl+Shift+[` 同一颗键的双向语义）
+const FOLD_TOGGLE: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.fold-toggle"),
+    title: "折叠 / 展开",
+    when: foldable,
+    action: ActionRef::new("view.fold-toggle"),
+    places: PALETTE_AND_MENU,
+};
+
+/// 展开光标所在的块（`Ctrl+Shift+]`）；光标不在折叠块里时如实什么都不做
+const FOLD_UNFOLD: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.fold-unfold"),
+    title: "展开",
+    when: foldable,
+    action: ActionRef::new("view.fold-unfold"),
+    places: PALETTE_AND_MENU,
+};
+
+/// 全部折叠 / 全部展开：按已登记的候选一次收起，无键位（VSCode 是 `Ctrl+K` 和弦，
+/// 本仓键位表是平表、没有和弦，先只给菜单与命令面板）
+const FOLD_ALL: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.fold-all"),
+    title: "全部折叠",
+    when: foldable,
+    action: ActionRef::new("view.fold-all"),
+    places: PALETTE_AND_MENU,
+};
+
+const UNFOLD_ALL: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.unfold-all"),
+    title: "全部展开",
+    when: foldable,
+    action: ActionRef::new("view.unfold-all"),
+    places: PALETTE_AND_MENU,
+};
+
 /// 全部命令（唯一清单；ui 只准从这里取，不得旁路新增）
 pub const COMMANDS: &[CommandSpec] = &[
     SAVE,
@@ -618,6 +671,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     BOOKMARK_MANAGER,
     NEXT_CELL,
     PREV_CELL,
+    FOLD_TOGGLE,
+    FOLD_UNFOLD,
+    FOLD_ALL,
+    UNFOLD_ALL,
     EXPORT_RESULT,
     TOGGLE_LSP,
     SHOW_LINEAGE,

@@ -337,7 +337,8 @@ fn menu_covers_every_menu_command_exactly_once() {
     //      + 书签管理器（书签回归刀 2，导航段）
     //      + 停止执行（刀 D-6，执行段）
     //      + 遇错即停（刀 D-8，执行段：批量失败策略开关）
-    assert_eq!(ids.len(), 35, "菜单必须覆盖全部 35 条命令");
+    //      + 折叠四条（刀 D-10，编辑段：折叠 / 展开 / 全部折叠 / 全部展开）
+    assert_eq!(ids.len(), 39, "菜单必须覆盖全部 39 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

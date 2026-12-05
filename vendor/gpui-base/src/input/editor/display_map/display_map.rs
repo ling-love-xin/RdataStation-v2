@@ -167,6 +167,15 @@ impl DisplayMap {
         !self.fold_map.fold_candidates().is_empty()
     }
 
+    /// 已登记的折叠候选（按 `start_line` 升序、起点唯一）。
+    ///
+    /// 【项目私有 patch】命令层「全部折叠 / 全部展开」要按候选逐个 `set_folded`，
+    /// 没有这个读口就只能靠鼠标逐个点箭头。
+    #[inline]
+    pub fn fold_candidates(&self) -> &[FoldRange] {
+        self.fold_map.fold_candidates()
+    }
+
     /// Get all currently folded ranges
     #[inline]
     pub fn folded_ranges(&self) -> &[FoldRange] {

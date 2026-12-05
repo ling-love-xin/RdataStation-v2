@@ -23,6 +23,7 @@ fn single_plain() -> SpecView {
         lang: PLAIN,
         can_line_comment: true,
         has_runnable: false,
+        can_fold: false,
     }
 }
 
@@ -32,6 +33,7 @@ fn single_python() -> SpecView {
         lang: PYTHON,
         can_line_comment: true,
         has_runnable: true,
+        can_fold: true,
     }
 }
 

@@ -402,9 +402,16 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         "editor.save" | "editor.save-as" | "editor.open" | "editor.close" | "editor.history" => {
             Group::File
         }
-        "editor.toggle-comment" | "editor.format" | "editor.complete" | "editor.insert-template" => {
-            Group::Edit
-        }
+        "editor.toggle-comment"
+        | "editor.format"
+        | "editor.complete"
+        | "editor.insert-template"
+        // 折叠四条（刀 D-10）：形态归「编辑」（收/展是编辑区的视图手势），
+        // 但只进菜单与命令面板、不进工具栏（`places` 里没有 Toolbar）
+        | "editor.fold-toggle"
+        | "editor.fold-unfold"
+        | "editor.fold-all"
+        | "editor.unfold-all" => Group::Edit,
         "editor.execute"
         | "editor.execute-current"
         | "editor.execute-selection"

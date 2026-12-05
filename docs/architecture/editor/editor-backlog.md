@@ -1325,6 +1325,39 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 4. 并行线在途：Quick Open 批次① 已由并行会话提交（`37597ac2`）、S0 目录 rename 在途——
    本批全程未碰 `quick_open` 任何文件。
 
+## 15.22 折叠命令：键盘 / 菜单 / 命令面板（2026-12-05，已实现）
+
+**病根不是"没实现折叠"，是"只有鼠标"**。取证：`model::fold::spans` 早已算候选
+（括号组 / 块关键字 / 缩进 / 跨行字符串注释），`EditorState::new` 把 `mode` 设成
+`LayoutMode::code_editor(...)`（`folding: true`）→ `update_fold_candidates` 会把候选拉进
+`display_map`，行号栏 chevron（`element.rs`）与单击折/展全通。全仓 `crates/editor/**` 对
+`"fold` / `fold.toggle` / `unfold` **零命中**——没有键位、没有菜单项、没有命令面板项。
+
+| # | 段 | 改法 |
+| --- | --- | --- |
+| 1 | **内核（私有 patch）** | `display_map` 是 `pub(super)`，`EditorState` 没有按行折叠的公开面。补 5 个方法（`vendor/gpui-base/src/input/{editor/display_map/display_map.rs,base/state.rs}`，均带【项目私有 patch】注释）：`fold_candidates()` 读口、`toggle_fold_at_row(row)`、`unfold_row(row)`、`set_all_folded(folded)`、`folded_count()` / `fold_candidate_count()` |
+| 2 | **正文动作** | `body/mod.rs`：`toggle_fold_at_cursor` / `unfold_at_cursor` / `set_all_folded` / `folded_count` / `fold_candidate_count` + 私有 `cursor_row`（`cursor_offsets().first()` → `offset_to_point`）。折叠态**不在正文层缓存**：写走内核、读也回内核读 |
+| 3 | **命令表（4 条）** | `editor.fold-toggle`「折叠 / 展开」、`editor.fold-unfold`「展开」、`editor.fold-all`「全部折叠」、`editor.unfold-all`「全部展开」；`PALETTE_AND_MENU`，分组 `Group::Edit`，**不进工具栏**（`ToolbarItemId` 是持久化布局目录，加条目要迁移用户布局） |
+| 4 | **谓词** | `SpecView.can_fold`（`with_profile` 里 `!profile.fold.is_none()`）+ `foldable`。**不看候选数**（候选是文本的函数，空文档按钮亮着、按下去不折，与 VSCode 一致），**不看只读**（折叠是视图形态，不该要写权限） |
+| 5 | **键位** | `ctrl-shift-[` / `ctrl-shift-]`（VSCode 同键；内核只绑 `ctrl-[` / `ctrl-]` 缩进，全仓无人占用）、`ctrl-alt-shift-[` / `]`。VSCode 的「全部折叠 / 展开」是 `Ctrl+K` 和弦，本仓键位表是平表、无和弦，改同族键 + Alt |
+| 6 | **分发** | `commands.rs` 4 个 `doc_action!`（`ALL` 34 → 38）、`dispatch::HANDLED`、`edit_commands::route`（→ `Route::Panel`：只改内核收/展、不动文本）、`panel/view::handle` 四条分支（→ `Landing::Done`，无候选时内核返回 `false` 也不假装折过） |
+
+**踩到的真坑（`Ctrl+Shift+]` 会没反应）**：内核 `unfold_at` 只认"**严格位于**折叠区间内部的行"
+（`line > start_line && line < end_line`），而 `Ctrl+Shift+[` 折完之后光标仍停在块的**首行**上，
+所以直接用 `unfold_at` 恒返回 `false`。新增 `unfold_row`：先看手柄行本身是否折起，再退化到
+`unfold_at`（展开包住该行的块）。这一条由 `panel_fold.rs` 首跑抓出来（`left: 1, right: 0`），不是推断。
+
+**用例（5 条，全过）**：`panel_fold.rs` 4 条（`fold_toggle_and_unfold_act_on_the_cursor_row` 双向 + `unfold_row`
+收场、`folding_a_row_without_a_candidate_is_a_no_op_not_a_fake_state`、`fold_all_and_unfold_all_walk_the_registered_candidates`、
+`folding_never_touches_the_text`）；`command_table.rs::fold_commands_follow_the_language_fold_plan_not_the_text`
+（SQL 可点 / 只读可点 / 未注册语言置灰 / 落点三断言）。计数改动：`edit_commands.rs` 动作表 34 → 38。
+
+**边界（如实）**：
+1. `#region` 一类**手动折叠标记**没有候选来源（`FoldPlan` 只有括号 / 块 / 缩进），要支持得先扩 `fold::spans`。
+2. 折叠态**不落盘**（会话内，重开全展开）——与 VSCode 的 `foldingState` 不同档，未排期。
+3. 状态栏没有"已折 N 块"段；`folded_count()` 已是公开读口，接的时候不用动内核。
+4. 折叠区人工验收 V-6/V-7（`ui-todo.md`）仍未做；§16.1 A3「候选双算」不受本刀影响（本刀只读候选，不改计算时机）。
+
 ## 16. 遗留总账（2026-11-09 全量盘点）
 
 **盘点口径**：文档声明（§一 ~ §15）+ 代码内 `TODO|FIXME|未接线|暂不支持|暂不|遗留|待接线`
