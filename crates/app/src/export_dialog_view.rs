@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use result_panel::export::{
     CollisionPolicy, DIALOG_FORMATS, ExportDialog, ExportFormat, ExportSettings, ParquetCompression,
-    ParquetVersion, TextCompression, format_keyword,
+    ParquetVersion, TextCompression, UtcAdjust, format_keyword,
 };
 
 /// 确认后交回宿主的动作（取走即执行一次）
@@ -46,6 +46,12 @@ enum FieldId {
     // Parquet
     ParquetLevel,
     ParquetRowGroupBytes,
+    ParquetRowGroupRows,
+    ParquetRowGroupsPerFile,
+    ParquetDataPageSize,
+    ParquetDictionarySize,
+    ParquetFieldIds,
+    ParquetKvMetadata,
     ParquetBloomRatio,
     // 输出形态（四档共用）
     CommonFileSize,
@@ -193,6 +199,25 @@ impl ExportDialogView {
             FieldId::ParquetRowGroupBytes => {
                 self.dialog.parquet_mut().row_group_size_bytes = some_if_present(text)
             }
+            FieldId::ParquetRowGroupRows => {
+                self.dialog.parquet_mut().row_group_size = text.trim().parse::<u64>().ok()
+            }
+            FieldId::ParquetRowGroupsPerFile => {
+                self.dialog.parquet_mut().row_groups_per_file = text.trim().parse::<u64>().ok()
+            }
+            FieldId::ParquetDataPageSize => {
+                self.dialog.parquet_mut().data_page_size_limit = text.trim().parse::<u64>().ok()
+            }
+            FieldId::ParquetDictionarySize => {
+                self.dialog.parquet_mut().dictionary_size_limit = text.trim().parse::<u64>().ok()
+            }
+            // 这两个是表达式级参数（`{i: 42}` / `{'k': 'v'}`），原样拼进选项表，不做二次解析
+            FieldId::ParquetFieldIds => {
+                self.dialog.parquet_mut().field_ids = some_if_present(text)
+            }
+            FieldId::ParquetKvMetadata => {
+                self.dialog.parquet_mut().kv_metadata = some_if_present(text)
+            }
             FieldId::ParquetBloomRatio => {
                 self.dialog.parquet_mut().bloom_filter_false_positive_ratio =
                     text.trim().parse::<f64>().ok()
@@ -244,6 +269,42 @@ impl ExportDialogView {
                 .dialog
                 .parquet()
                 .row_group_size_bytes
+                .clone()
+                .unwrap_or_default(),
+            FieldId::ParquetRowGroupRows => self
+                .dialog
+                .parquet()
+                .row_group_size
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            FieldId::ParquetRowGroupsPerFile => self
+                .dialog
+                .parquet()
+                .row_groups_per_file
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            FieldId::ParquetDataPageSize => self
+                .dialog
+                .parquet()
+                .data_page_size_limit
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            FieldId::ParquetDictionarySize => self
+                .dialog
+                .parquet()
+                .dictionary_size_limit
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            FieldId::ParquetFieldIds => self
+                .dialog
+                .parquet()
+                .field_ids
+                .clone()
+                .unwrap_or_default(),
+            FieldId::ParquetKvMetadata => self
+                .dialog
+                .parquet()
+                .kv_metadata
                 .clone()
                 .unwrap_or_default(),
             FieldId::ParquetBloomRatio => self
@@ -852,6 +913,49 @@ impl ExportDialogView {
             .child(Self::row("版本", version, &theme))
             .child(Self::row("布隆过滤器", bloom_toggle, &theme));
 
+        // 时间戳写旧版 INT96（老 Hive / Spark 读取器只认它）
+        let int96_toggle = Checkbox::new("export-pq-int96")
+            .label("时间戳写 INT96")
+            .checked(pq.write_timestamp_as_int96)
+            .on_click({
+                let view = cx.entity();
+                move |checked: &bool, _window, cx| {
+                    let checked = *checked;
+                    view.update(cx, |view, cx| {
+                        view.dialog.parquet_mut().write_timestamp_as_int96 = checked;
+                        cx.notify();
+                    });
+                }
+            });
+
+        // isAdjustedToUTC 三档：AUTO 等于不传，交给 DuckDB
+        let utc_adjust = div().h_flex().gap_1().children(
+            [UtcAdjust::Auto, UtcAdjust::True, UtcAdjust::False]
+                .into_iter()
+                .map(|value| {
+                    let view = cx.entity();
+                    Button::new(SharedString::from(format!(
+                        "export-pq-utc-{}",
+                        value.as_sql()
+                    )))
+                    .with_variant(if pq.timestamp_is_adjusted_to_utc == Some(value) {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .small()
+                    .label(value.label())
+                    .on_click(move |_, _window, cx| {
+                        view.update(cx, |view, cx| {
+                            // AUTO 写回 `None`：不传这个参数，而不是传 `'AUTO'`
+                            view.dialog.parquet_mut().timestamp_is_adjusted_to_utc =
+                                (value != UtcAdjust::Auto).then_some(value);
+                            cx.notify();
+                        });
+                    })
+                }),
+        );
+
         let more = div()
             .v_flex()
             .gap_2()
@@ -865,6 +969,38 @@ impl ExportDialogView {
                 Input::new(self.input_of(FieldId::ParquetBloomRatio)).disabled(!bloom_enabled),
                 &theme,
             ))
+            .child(Self::row(
+                "行组行数",
+                Input::new(self.input_of(FieldId::ParquetRowGroupRows)),
+                &theme,
+            ))
+            .child(Self::row(
+                "每文件行组数",
+                Input::new(self.input_of(FieldId::ParquetRowGroupsPerFile)),
+                &theme,
+            ))
+            .child(Self::row(
+                "数据页大小",
+                Input::new(self.input_of(FieldId::ParquetDataPageSize)),
+                &theme,
+            ))
+            .child(Self::row(
+                "字典上限",
+                Input::new(self.input_of(FieldId::ParquetDictionarySize)),
+                &theme,
+            ))
+            .child(Self::row(
+                "列 field_id",
+                Input::new(self.input_of(FieldId::ParquetFieldIds)),
+                &theme,
+            ))
+            .child(Self::row(
+                "脚注键值",
+                Input::new(self.input_of(FieldId::ParquetKvMetadata)),
+                &theme,
+            ))
+            .child(Self::row("INT96 时间戳", int96_toggle, &theme))
+            .child(Self::row("UTC 标志", utc_adjust, &theme))
             .child(self.multi_file_group(cx));
 
         div()
@@ -1038,6 +1174,48 @@ fn build_inputs(
                 .map(|ratio| ratio.to_string())
                 .unwrap_or_default(),
             "如 0.01",
+        ),
+        (
+            FieldId::ParquetRowGroupRows,
+            parquet
+                .row_group_size
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            "行数（留空 = 122880）",
+        ),
+        (
+            FieldId::ParquetRowGroupsPerFile,
+            parquet
+                .row_groups_per_file
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            "到量换文件",
+        ),
+        (
+            FieldId::ParquetDataPageSize,
+            parquet
+                .data_page_size_limit
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            "字节（留空 = 默认）",
+        ),
+        (
+            FieldId::ParquetDictionarySize,
+            parquet
+                .dictionary_size_limit
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            "0 = 关闭字典编码",
+        ),
+        (
+            FieldId::ParquetFieldIds,
+            parquet.field_ids.clone().unwrap_or_default(),
+            "auto 或 {i: 42}（原样拼入）",
+        ),
+        (
+            FieldId::ParquetKvMetadata,
+            parquet.kv_metadata.clone().unwrap_or_default(),
+            "如 {'k': 'v'}（原样拼入）",
         ),
         (
             FieldId::CommonFileSize,
