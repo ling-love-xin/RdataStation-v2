@@ -1,6 +1,6 @@
 // 责任: editor-model 的 L1 单测（折叠候选：括号组 / 块关键字 / 字符串与注释 / 缩进块 / 内核换算）。
 
-use rds_editor_model::fold::{spans, FoldPlan, MAX_BYTES};
+use rds_editor_model::fold::{FoldOverrides, FoldPlan, MAX_BYTES, parse_pairs, spans, spans_with};
 
 /// SQL 的结构口径（关掉缩进折叠，只测词法结构；缩进折叠由 indent_* 用例单独开）
 const SQL_BLOCKS: &[(&str, &str)] = &[
@@ -281,3 +281,87 @@ fn indentation_only_languages_do_not_treat_hash_headings_as_regions() {
     let text = "# region\n正文\n# endregion";
     assert_eq!(lines(text, &FoldPlan::INDENT), []);
 }
+
+// ---- 运行期覆盖（设置 `editor.indent_folding` / `fold_open_keywords` / `fold_close_keywords`）----
+
+fn with(text: &str, plan: &FoldPlan, over: &FoldOverrides) -> Vec<(usize, usize)> {
+    spans_with(text, plan, over)
+        .into_iter()
+        .map(|span| (span.start_line, span.end_line))
+        .collect()
+}
+
+#[test]
+fn turning_indent_off_kills_indent_blocks_but_keeps_structural_ones() {
+    let text = "def f():\n    a = (1,\n        2)\n    return a";
+    // 档案：缩进 + 括号都在
+    assert_eq!(lines(text, &FoldPlan::CODE), [(0, 3), (1, 2)]);
+    // 设置关掉缩进折叠：只剩括号组（第 0 行的缩进块消失，第 1 行的括号组还在）
+    let over = FoldOverrides {
+        indent: Some(false),
+        blocks: Vec::new(),
+    };
+    assert_eq!(with(text, &FoldPlan::CODE, &over), [(1, 2)]);
+    // `Some(true)` 不给档案之外的语言硬开缩进：纯文本仍是空
+    let on = FoldOverrides {
+        indent: Some(true),
+        blocks: Vec::new(),
+    };
+    assert_eq!(with("# 标题\n正文", &FoldPlan::NONE, &on), []);
+}
+
+#[test]
+fn custom_keyword_pairs_fold_in_a_plain_text_document() {
+    // 纯文本档案（`FoldPlan::NONE`）+ 用户词对 = 能折（这是 `foldable_with` 存在的理由）
+    let over = FoldOverrides {
+        indent: None,
+        blocks: parse_pairs("BEGIN,START", "END,STOP"),
+    };
+    assert!(
+        FoldPlan::NONE.foldable_with(&over),
+        "自定义词对让纯文本也变成可折语言"
+    );
+    let text = "START 章节\n正文\nSTOP";
+    assert_eq!(with(text, &FoldPlan::NONE, &over), [(0, 2)]);
+    // 没写的闭词不会猜：只给一句 END 不产候选
+    assert_eq!(with("START\n正文\nEND", &FoldPlan::NONE, &over), []);
+}
+
+#[test]
+fn custom_pairs_win_over_the_language_pair_for_the_same_opening_word() {
+    // SQL 档案里 `CASE … END` 是一对；设置把 CASE 的闭词改成 `ESAC` 后，
+    // 旧的 END 不再收它（用户口径优先），而档案里别的对（BEGIN…END）不受影响
+    let over = FoldOverrides {
+        indent: None,
+        blocks: parse_pairs("CASE", "ESAC"),
+    };
+    let text = "SELECT CASE\n  WHEN a THEN 1\nEND AS x";
+    assert_eq!(with(text, &sql(), &over), [], "END 不再收 CASE");
+    let esc = "SELECT CASE\n  WHEN a THEN 1\nESAC AS x";
+    assert_eq!(with(esc, &sql(), &over), [(0, 2)]);
+}
+
+#[test]
+fn parse_pairs_splits_on_both_comma_styles_and_pairs_by_index() {
+    assert_eq!(
+        parse_pairs("CASE, BEGIN ，IF", "END,END"),
+        vec![
+            ("CASE".to_string(), "END".to_string()),
+            ("BEGIN".to_string(), "END".to_string()),
+        ],
+        "全角逗号 / 空格 / 多出来的开词都不猜"
+    );
+    assert_eq!(parse_pairs("  ", "END"), Vec::<(String, String)>::new());
+    assert_eq!(parse_pairs("BEGIN", ""), Vec::<(String, String)>::new());
+}
+
+#[test]
+fn empty_overrides_change_nothing() {
+    let text = "SELECT (\n  1\n) AS x";
+    assert_eq!(
+        with(text, &sql(), &FoldOverrides::EMPTY),
+        lines(text, &sql()),
+        "EMPTY 覆盖必须与不带覆盖一字不差"
+    );
+}
+

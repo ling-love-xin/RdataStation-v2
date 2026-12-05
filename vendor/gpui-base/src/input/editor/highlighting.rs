@@ -67,6 +67,16 @@ pub trait InputHighlighter {
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange>;
 
+    /// 【项目私有 patch】`fold_ranges` 是否为**权威结果**——空结果真的等于"没有可折的块"。
+    ///
+    /// 默认 `false`，沿用上游语义着色器的口径：空候选不覆盖已有候选（宿主经
+    /// `apply_highlighter_fold_candidates` 外供候选的那条路靠它存活）。
+    /// 由文本自己算候选的实现应覆盖为 `true`，否则"关掉缩进折叠 / 清空自定义关键字"
+    /// 这类设置永远清不掉旧候选（空列表被当成"这次没算出来"而跳过）。
+    fn fold_candidates_are_authoritative(&self) -> bool {
+        false
+    }
+
     /// Return the fold ranges that touch the lines of `range`, a byte range
     /// of `text` just edited. The editor drops every candidate on those lines
     /// before merging these in, so a range ending on them belongs here even

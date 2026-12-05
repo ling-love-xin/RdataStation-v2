@@ -200,10 +200,15 @@ impl SettingsService {
         persist(&cx.global::<Settings>().clone());
         cx.refresh_windows();
     }
-    /// 读取「代码折叠」开关（2026-10-27 起设在设置页；`EditorHostPanel::render` 渲染
-    /// 权威同步点读取 → 同步 `shared.show_folds` → `sync_fold` 重跑）。
+    /// 读取「代码折叠」开关（设在设置页；折叠接线刀起由新栈 `EditorBody` 的渲染同步点读取，
+    /// 落内核 `set_folding`）。
+    ///
+    /// 与书签两档同一条纪律：未注册 `Settings` 全局（集成测试 / 极早期）时退到出厂默认。
     pub fn show_folds(cx: &App) -> bool {
-        cx.global::<Settings>().editor.show_folds
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.show_folds,
+            None => crate::model::Editor::default().show_folds,
+        }
     }
     /// 折叠开关：更新 global → 持久化 → 立即重绘所有窗口。
     ///
@@ -217,10 +222,14 @@ impl SettingsService {
         persist(&cx.global::<Settings>().clone());
         cx.refresh_windows();
     }
-    /// 读取「基于缩进的折叠」开关（设在设置页；`EditorHostPanel::render` 渲染权威同步点
-    /// 读取 → 重新计算折叠候选）。
+    /// 读取「基于缩进的折叠」开关（设在设置页；新栈由 `EditorBody` 收到后重装折叠口径）。
+    ///
+    /// 未注册 `Settings` 全局时退到出厂默认（同书签两档）。
     pub fn indent_folding(cx: &App) -> bool {
-        cx.global::<Settings>().editor.indent_folding
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.indent_folding,
+            None => crate::model::Editor::default().indent_folding,
+        }
     }
     /// 基于缩进的折叠开关：更新 global → 持久化 → 立即重绘所有窗口。
     ///
@@ -234,9 +243,12 @@ impl SettingsService {
         persist(&cx.global::<Settings>().clone());
         cx.refresh_windows();
     }
-    /// 读取自定义开块关键字列表（折叠用；逗号分隔）。
+    /// 读取自定义开块关键字列表（折叠用；逗号分隔）。未注册全局时退到出厂默认。
     pub fn fold_open_keywords(cx: &App) -> String {
-        cx.global::<Settings>().editor.fold_open_keywords.clone()
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.fold_open_keywords.clone(),
+            None => crate::model::Editor::default().fold_open_keywords,
+        }
     }
     /// 自定义开块关键字列表：更新 global → 持久化 → 立即重绘所有窗口。
     pub fn set_fold_open_keywords(keywords: String, cx: &mut App) {
@@ -247,9 +259,12 @@ impl SettingsService {
         persist(&cx.global::<Settings>().clone());
         cx.refresh_windows();
     }
-    /// 读取自定义闭块关键字列表（折叠用；逗号分隔）。
+    /// 读取自定义闭块关键字列表（折叠用；逗号分隔）。未注册全局时退到出厂默认。
     pub fn fold_close_keywords(cx: &App) -> String {
-        cx.global::<Settings>().editor.fold_close_keywords.clone()
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.fold_close_keywords.clone(),
+            None => crate::model::Editor::default().fold_close_keywords,
+        }
     }
     /// 自定义闭块关键字列表：更新 global → 持久化 → 立即重绘所有窗口。
     pub fn set_fold_close_keywords(keywords: String, cx: &mut App) {

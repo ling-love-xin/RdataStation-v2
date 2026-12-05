@@ -461,6 +461,22 @@ impl AppEditorGateway {
         }
     }
 
+    /// 把折叠开关（`editor.show_folds` / `indent_folding` / `fold_open_keywords` /
+    /// `fold_close_keywords`）重灌到所有**已打开**的编辑视图（折叠接线刀）。
+    ///
+    /// 与 [`Self::reapply_bookmark_options`] / [`Self::reapply_edit_prefs`] 共用工作台那条
+    /// 设置变更插座（不为这四项单开一条）。覆盖层（缩进 / 自定义关键字）决定**候选**，
+    /// 正文收到就重装高亮工厂；总开关由正文渲染时落内核 `set_folding`。
+    pub fn reapply_fold_options(&self, cx: &mut App) {
+        let options = fold_options_from_settings(cx);
+        let views: Vec<Entity<EditorView>> = self.views.borrow().values().cloned().collect();
+        for view in views {
+            view.update(cx, |view, view_cx| {
+                view.set_fold_options(options.clone(), view_cx);
+            });
+        }
+    }
+
     /// 把结果集样式偏好的改动重灌到所有**已打开**的结果区宿主（M7 F-1）。
     ///
     /// 由工作台经 `Shared::result_style` 插座在设置变更时调入（`editor_install` 装配）。
@@ -1496,6 +1512,15 @@ impl AppEditorGateway {
             };
             entity.update(cx, |view, view_cx| {
                 view.set_edit_prefs(prefs, view_cx);
+            });
+        }
+        // 折叠四项（`editor.show_folds` / `indent_folding` / 自定义开闭关键字）：语言档案只给
+        // "这门语言能折什么"，用户设置是运行期覆盖——建面板时按设置建一次折叠口径，
+        // 不推的话纯文本 + 自定义关键字这类组合永远折不起来（设置页改动由 `reapply_fold_options` 重推）。
+        {
+            let options = fold_options_from_settings(cx);
+            entity.update(cx, |view, view_cx| {
+                view.set_fold_options(options, view_cx);
             });
         }
         if is_sql {
@@ -3741,4 +3766,25 @@ fn dialect_choices() -> Vec<DialectChoice> {
             }),
     );
     choices
+}
+
+/// 设置层的折叠四项 → 正文要的 [`editor_ui::body::FoldOptions`]（建面板与重灌共用一份口径）
+///
+/// 两个翻译点值得写下来：
+///   - `indent_folding`：设置是"要不要按缩进折"，档案是"这门语言**能**不能按缩进折"。所以
+///     设置开 → `None`（听档案，不硬给 Markdown 之外的纯文本开缩进折叠）；设置关 →
+///     `Some(false)`（明确关掉，连 SQL / Python 也一起关）。
+///   - 自定义关键字：两串按序号配对（`parse_pairs`），空项丢弃；纯文本档案 + 非空词对
+///     也算"可折"，所以 `install_highlighter` 判空用的是 `FoldSpec::foldable`。
+fn fold_options_from_settings(cx: &App) -> editor_ui::body::FoldOptions {
+    let opens = settings::SettingsService::fold_open_keywords(cx);
+    let closes = settings::SettingsService::fold_close_keywords(cx);
+    let indent = settings::SettingsService::indent_folding(cx);
+    editor_ui::body::FoldOptions {
+        show: settings::SettingsService::show_folds(cx),
+        overrides: editor_model::fold::FoldOverrides {
+            indent: (!indent).then_some(false),
+            blocks: editor_model::fold::parse_pairs(&opens, &closes),
+        },
+    }
 }

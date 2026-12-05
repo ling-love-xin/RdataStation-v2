@@ -108,6 +108,13 @@ git merge-file -p --quiet <vendor(0.10+patch)> <官方 0.10> <官方 0.12>
 - `gpui-component/src/menu/menu_item.rs`：删 `MenuItemElement::separator()`（0.12 分隔线走 `PopupMenuItem::Separator` 内联样式，无人调用）
 - `gpui-component/src/setting/settings.rs`：删 `Settings::sidebar_items()`（108 行；0.12 侧栏改用上游 `sidebar_sections`，此方法成为孤儿）
 
+折叠接线（2026-12-06，D-15，见 `docs/architecture/editor/editor-backlog.md` §15.26）**新增的两处私有 patch**：
+
+| 位置 | 补丁 | 理由 |
+| --- | --- | --- |
+| `gpui-base/src/input/base/state.rs`（`set_folding` 旁） | `pub fn is_folding(&self) -> bool` | 上游只有写口；设置项 `editor.show_folds` 的接线要能断言"真的落进内核"，与 `is_soft_wrap` 等三个 getter 同一口径 |
+| `gpui-base/src/input/editor/highlighting.rs`（`InputHighlighter`） | `fn fold_candidates_are_authoritative(&self) -> bool { false }`，并在 `state.rs` 的 `update_fold_candidates` / `update_fold_candidates_incremental` 两处「空候选不覆盖」判据里加 `|| highlighter.fold_candidates_are_authoritative()` | 旧的「空不覆盖」patch 是给外供候选的高亮器写的；由文本自己算候选的高亮器必须允许空结果写回，否则"关掉缩进折叠 / 清空自定义关键字"清不掉旧候选。默认 `false` 使外供候选的行为不变 |
+
 ## 9. 项目侧调用点改造
 
 | 位置 | 改动 |

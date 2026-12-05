@@ -26,6 +26,8 @@ use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{EditorState, Rope};
 use gpui_kit::*;
 
+use super::FoldSpec;
+
 /// 同步 parse 预算（与上游 `SYNC_PARSE_TIMEOUT` 同档：2 ms）
 pub const SYNC_PARSE_TIMEOUT: Duration = Duration::from_millis(2);
 
@@ -33,7 +35,8 @@ pub const SYNC_PARSE_TIMEOUT: Duration = Duration::from_millis(2);
 pub struct TreeSitterHighlighter {
     inner: SyntaxHighlighter,
     lang: SharedString,
-    fold: FoldPlan,
+    /// 折叠口径（档案能力 + 宿主设置的运行期覆盖，见 `body::fold::FoldSpec`）
+    fold: FoldSpec,
     /// 最近一次 parse 是否在预算内完成（false = 树是旧的，样式沿用上次）
     fresh: bool,
 }
@@ -43,8 +46,13 @@ impl TreeSitterHighlighter {
         Self::with_fold(lang, FoldPlan::NONE)
     }
 
-    pub fn with_fold(lang: &'static str, fold: FoldPlan) -> Self {
-        Self { inner: SyntaxHighlighter::new(lang), lang: lang.into(), fold, fresh: false }
+    pub fn with_fold(lang: &'static str, fold: impl Into<FoldSpec>) -> Self {
+        Self {
+            inner: SyntaxHighlighter::new(lang),
+            lang: lang.into(),
+            fold: fold.into(),
+            fresh: false,
+        }
     }
 
     /// 文本同步（纯逻辑：`InputHighlighter::update` 只是把它接上内核事件）
@@ -86,7 +94,12 @@ impl InputHighlighter for TreeSitterHighlighter {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        super::fold::ranges(&text.to_string(), self.fold)
+        self.fold.ranges(&text.to_string())
+    }
+
+    /// 候选由文本算出：空结果 = 真的没有可折的块
+    fn fold_candidates_are_authoritative(&self) -> bool {
+        true
     }
 }
 

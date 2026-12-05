@@ -114,6 +114,67 @@ impl FoldPlan {
     pub const fn is_none(&self) -> bool {
         !self.indent && !self.brackets && self.blocks.is_empty()
     }
+
+    /// 叠加运行期覆盖后还折不折（宿主判断"要不要装折叠"用这一条，别用 `is_none`：
+    /// 纯文本档案 + 用户自定义关键字是能折的）
+    pub fn foldable_with(&self, over: &FoldOverrides) -> bool {
+        over.indent.unwrap_or(self.indent)
+            || self.brackets
+            || !self.blocks.is_empty()
+            || !over.blocks.is_empty()
+    }
+}
+
+impl Default for FoldPlan {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+/// 运行期折叠口径（宿主设置推来的**覆盖层**，不改语言档案本身）
+///
+/// 档案里的 [`FoldPlan`] 是"这门语言**能**折什么"（编译期常量，`blocks` 是 `&'static`）；
+/// 设置里的 `editor.indent_folding` / `fold_open_keywords` / `fold_close_keywords` 是
+/// "用户**要**折什么"，只能运行期叠加。两层分开的好处：同一份档案被多个文档共用，
+/// 谁改设置都不会污染别人。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoldOverrides {
+    /// 缩进折叠的运行期开关：`None` = 听语言档案；`Some(false)` = 关掉（`Some(true)` 不会
+    /// 给原本不按缩进折的语言硬开——那是档案的判断，不是设置的）
+    pub indent: Option<bool>,
+    /// 用户自定义块关键字对（开词, 闭词）；与档案的 `blocks` 一起参与配对，用户词优先
+    pub blocks: Vec<(String, String)>,
+}
+
+impl FoldOverrides {
+    /// 空覆盖（什么都听档案）
+    pub const EMPTY: Self = Self {
+        indent: None,
+        blocks: Vec::new(),
+    };
+
+    pub fn is_empty(&self) -> bool {
+        self.indent.is_none() && self.blocks.is_empty()
+    }
+}
+
+/// 解析设置里的自定义块关键字两串（`editor.fold_open_keywords` / `fold_close_keywords`）
+///
+/// 口径：半角与全角逗号都认，逐个 `trim`，空项丢掉；两张表**按序号配对**，取较短的长度
+/// （并排写 `CASE,BEGIN` / `END,END` 就是两条对；多出来的那一个没有配对对象，不猜）。
+/// 词本身不做大小写归一：匹配时按 `eq_ignore_ascii_case` 比（与档案里的关键字同一条判据）。
+pub fn parse_pairs(opens: &str, closes: &str) -> Vec<(String, String)> {
+    let split = |s: &str| -> Vec<String> {
+        s.split([',', '，'])
+            .map(|word| word.trim())
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    split(opens)
+        .into_iter()
+        .zip(split(closes))
+        .collect()
 }
 
 /// SQL 块关键字对（闭词统一是 `END`；`END IF` / `END CASE` / `END LOOP` 按一个闭合词算）
@@ -152,9 +213,19 @@ enum Tok {
 ///
 /// 字符串与注释**自身跨行**时也产候选（多行 `/* … */`、Python 三引号 docstring）。
 pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
-    if plan.is_none() || text.len() > MAX_BYTES {
+    spans_with(text, plan, &FoldOverrides::EMPTY)
+}
+
+/// 同 [`spans`]，外加一层运行期覆盖（宿主设置：缩进开关、自定义关键字对）
+///
+/// 覆盖只动两处口径：缩进折叠那一层按 `overrides.indent` 决定跑不跑；块关键字配对时
+/// 用户词表**排在档案前面**（同名开词以用户写的闭词为准）。括号组与 `region` 标记不受覆盖影响
+/// ——它们没有对应的设置项。
+pub fn spans_with<'a>(text: &'a str, plan: &'a FoldPlan, over: &'a FoldOverrides) -> Vec<FoldSpan> {
+    if !plan.foldable_with(over) || text.len() > MAX_BYTES {
         return Vec::new();
     }
+    let indent = over.indent.unwrap_or(plan.indent);
 
     let index = LineIndex::new(text);
     let toks = scan(text);
@@ -165,7 +236,7 @@ pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
     let mut brackets_open: Vec<(u8, u32)> = Vec::new();
     // 未闭合块：`(开词所在行, 闭词)`。SQL 里括号与块可以互相嵌套（`(CASE … END)`），
     // 所以闭词只找**最近**的那个同类，中间夹着别的类不影响。
-    let mut blocks: Vec<(u32, &'static str)> = Vec::new();
+    let mut blocks: Vec<(u32, &'a str)> = Vec::new();
 
     let mut i = 0usize;
     while i < toks.len() {
@@ -207,11 +278,7 @@ pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
                             blocks.push((index.line_of(start), "END"));
                         }
                     }
-                } else if let Some((_, close_kw)) = plan
-                    .blocks
-                    .iter()
-                    .find(|(open_kw, _)| word.eq_ignore_ascii_case(open_kw))
-                {
+                } else if let Some(close_kw) = close_for(plan, over, word) {
                     blocks.push((index.line_of(start), close_kw));
                 } else if let Some(pos) = blocks
                     .iter()
@@ -238,13 +305,28 @@ pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
         i += 1;
     }
 
-    if plan.indent {
+    if indent {
         add_indent(text, &mut found, &brackets);
     }
     if plan.regions {
         add_regions(text, &mut found, &toks);
     }
     settle(found)
+}
+
+/// 反查开词对应的闭词：**用户词表优先**（同名开词以设置里写的为准），再查语言档案
+fn close_for<'a>(plan: &'a FoldPlan, over: &'a FoldOverrides, word: &str) -> Option<&'a str> {
+    if let Some((_, close)) = over
+        .blocks
+        .iter()
+        .find(|(open, _)| word.eq_ignore_ascii_case(open))
+    {
+        return Some(close.as_str());
+    }
+    plan.blocks
+        .iter()
+        .find(|(open, _)| word.eq_ignore_ascii_case(open))
+        .map(|(_, close)| *close)
 }
 
 /// 收口：排序 + **同一起始行只留范围最大**的那条

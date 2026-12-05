@@ -32,7 +32,9 @@ pub use edit_commands::{
     allowed, comment_plan, KernelAction, Refusal, Route, TextAction, ViewAction,
 };
 pub use edit_prefs::EditPrefs;
-pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
+pub use fold::{
+    FoldOptions, FoldSpec, ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang,
+};
 pub use highlight::{plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass};
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
 pub use syntect_highlight::{SyntectHighlighter, SYNTECT_SYNC_MAX_BYTES};
@@ -76,12 +78,15 @@ pub struct SelectionSummary {
 /// 大文件与普通文件走同一条路——所以这里没有"第二档着色器"，方言也就不会被 tree-sitter-sql 顶掉。
 struct BodyHighlighter {
     lex: LexHighlighter,
-    fold: FoldPlan,
+    fold: FoldSpec,
 }
 
 impl BodyHighlighter {
-    fn new(plan: HighlightPlan, fold: FoldPlan) -> Self {
-        Self { lex: LexHighlighter::new(plan), fold }
+    fn new(plan: HighlightPlan, fold: impl Into<FoldSpec>) -> Self {
+        Self {
+            lex: LexHighlighter::new(plan),
+            fold: fold.into(),
+        }
     }
 }
 
@@ -110,7 +115,12 @@ impl InputHighlighter for BodyHighlighter {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        fold::ranges(&text.to_string(), self.fold)
+        self.fold.ranges(&text.to_string())
+    }
+
+    /// 候选由正文文本算出：空结果 = 真的没有可折的块（设置关掉缩进折叠时要能清干净）
+    fn fold_candidates_are_authoritative(&self) -> bool {
+        true
     }
 }
 
@@ -139,29 +149,29 @@ impl EventEmitter<BodyEvent> for EditorBody {}
 /// "同一份自动档、不同文件"各查各的语法，换文件不用改档案。
 fn highlighter_factory(
     plan: HighlightPlan,
-    fold: FoldPlan,
+    fold: FoldSpec,
     document_name: &str,
 ) -> InputHighlighterFactory {
     let document_name = document_name.to_owned();
     Rc::new(move |_language: &str| {
         let highlighter: Box<dyn InputHighlighter> = match plan {
             HighlightPlan::TreeSitter { lang } => {
-                Box::new(TreeSitterHighlighter::with_fold(lang, fold))
+                Box::new(TreeSitterHighlighter::with_fold(lang, fold.clone()))
             }
             HighlightPlan::Syntect { syntax } => {
                 let built = match syntax {
                     // 显式语言：按档案写死的语法名查，与文件名无关
-                    Some(syntax) => SyntectHighlighter::for_syntax(syntax, fold),
+                    Some(syntax) => SyntectHighlighter::for_syntax(syntax, fold.clone()),
                     // `auto` 档：让文件名说（`config.toml` → TOML）
-                    None => SyntectHighlighter::for_name(&document_name, fold),
+                    None => SyntectHighlighter::for_name(&document_name, fold.clone()),
                 };
                 match built {
                     Some(highlighter) => Box::new(highlighter),
                     // 语法集里也没有这门：不假装上色，但仍要折叠（自动档的折叠是 INDENT）
-                    None => Box::new(BodyHighlighter::new(HighlightPlan::None, fold)),
+                    None => Box::new(BodyHighlighter::new(HighlightPlan::None, fold.clone())),
                 }
             }
-            _ => Box::new(BodyHighlighter::new(plan, fold)),
+            _ => Box::new(BodyHighlighter::new(plan, fold.clone())),
         };
         Some(highlighter)
     })
@@ -172,16 +182,19 @@ fn highlighter_factory(
 /// `plan` 与 `fold` 都空时也要装一个"返回 `None` 的工厂"：内核允许重复设工厂并会清掉旧实例
 /// （`vendor/gpui-base/src/input/base/mode.rs:359-369`），这是把上一档语言的着色**卸掉**的唯一路径
 /// —— 换到纯文本时若什么都不做，旧 SQL 的色块会留在屏上。
+///
+/// `fold` 判"空"要按 [`FoldSpec::foldable`]：纯文本档案 + 用户自定义折叠关键字是能折的，
+/// 用 `FoldPlan::is_none` 判会把这条设置吞掉。
 fn install_highlighter(
     state: &mut EditorState,
     plan: HighlightPlan,
-    fold: FoldPlan,
+    fold: &FoldSpec,
     document_name: &str,
     cx: &mut Context<EditorState>,
 ) {
-    let needs = !plan.is_none() || !fold.is_none();
+    let needs = !plan.is_none() || fold.foldable();
     let factory: InputHighlighterFactory = if needs {
-        highlighter_factory(plan, fold, document_name)
+        highlighter_factory(plan, fold.clone(), document_name)
     } else {
         Rc::new(|_: &str| None)
     };
@@ -231,6 +244,14 @@ pub struct EditorBody {
     /// 已落到内核的那一份（`render` 同步点写：三档的 setter 都要 `&mut Window`，
     /// 设置变更的回调口没有窗口，所以落值统一挪到渲染时做）
     edit_prefs_wall: EditPrefs,
+    /// 折叠开关的**期望值**（宿主推；设置 `editor.show_folds|indent_folding|fold_*_keywords`）
+    ///
+    /// 覆盖层（缩进开关 / 自定义关键字）在收到时就重装高亮工厂——它决定候选，拖到渲染会晚一帧；
+    /// 只有总开关 `show` 等 `render` 落内核。
+    fold_options: FoldOptions,
+    /// 已落到内核的总开关（内核 `LayoutMode::code_editor.folding` 没有读口，
+    /// 所以这里记一份"我们写下去过什么"，避免每帧重复 `set_folding`）
+    fold_show_wall: bool,
 }
 
 impl EditorBody {
@@ -249,11 +270,12 @@ impl EditorBody {
     ) -> Self {
         let text = text.into();
         let plan = profile.highlight;
-        let fold = profile.fold;
+        // 建正文时只有档案口径：宿主的折叠设置随后 `set_fold_options` 推一次
+        let fold = FoldSpec::plan_only(profile.fold);
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx);
             state.set_value(text, window, cx);
-            install_highlighter(&mut state, plan, fold, document_name, cx);
+            install_highlighter(&mut state, plan, &fold, document_name, cx);
             state
         });
         // 书签 gutter：条带宽度只能设在状态上（`Editor` 组件没有透传口），集合先建空的——
@@ -313,6 +335,9 @@ impl EditorBody {
             // 建正文时不推设置就和默认值一模一样，宿主随后 `set_edit_prefs` 再改
             edit_prefs: EditPrefs::default(),
             edit_prefs_wall: EditPrefs::default(),
+            // 折叠两处出厂值也一致（设置 `default_show_folds = true`、内核 `folding: true`）
+            fold_options: FoldOptions::default(),
+            fold_show_wall: true,
         }
     }
 
@@ -353,10 +378,11 @@ impl EditorBody {
         // SQL 档要带上文档自己的词法方言：档案里的 `generic` 只是默认值，不是结论
         let plan = profile.highlight.with_sql_dialect(self.sql_dialect);
         self.plan = plan;
-        let fold = profile.fold;
+        // 折叠口径 = 新档案 + 现有设置覆盖：换语言不能把用户的缩进开关/自定义关键字丢掉
+        let fold = self.fold_spec();
         let document_name = self.document_name.clone();
         self.state.update(cx, |state, inner| {
-            install_highlighter(state, plan, fold, &document_name, inner);
+            install_highlighter(state, plan, &fold, &document_name, inner);
         });
         // 缩进随语言（Python 4 空格 / SQL·纯文本 2 空格）：与 `set_indent` 同一条落点，不另写一份
         self.set_indent(profile.indent, cx);
@@ -379,10 +405,10 @@ impl EditorBody {
         }
         let plan = HighlightPlan::Sql { dialect };
         self.plan = plan;
-        let fold = self.profile.fold;
+        let fold = self.fold_spec();
         let document_name = self.document_name.clone();
         self.state.update(cx, |state, inner| {
-            install_highlighter(state, plan, fold, &document_name, inner);
+            install_highlighter(state, plan, &fold, &document_name, inner);
         });
         cx.notify();
         true
@@ -1106,6 +1132,8 @@ impl Render for EditorBody {
         // 编辑行为三开关的落值同步点：设置变更的回调口没有 `Window`，三个内核 setter 又都要，
         // 所以统一在渲染时落（期望值与已落值不同才写，见 `body::edit_prefs`）。
         self.flush_edit_prefs(window, cx);
+        // 折叠总开关（`editor.show_folds`）的同一处同步点：`set_folding` 也要 `&mut Window`
+        self.flush_fold_options(window, cx);
         // 0.10.0 的 `Input::render` 每帧都会把 `state.set_readonly(元素上的值)` 写回内核
         // （`gpui-component/src/input/input.rs:628`），所以只读位的唯一权威是本对象的字段，
         // 只在内核上调 `set_readonly` 会被下一帧抹掉（M5-3a 实测）。

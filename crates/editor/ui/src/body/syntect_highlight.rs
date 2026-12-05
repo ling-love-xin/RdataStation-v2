@@ -31,12 +31,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use editor_model::fold::FoldPlan;
 use gpui_kit::base::input::{FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter};
 use gpui_kit::component::input::{EditorState, Rope};
 use gpui_kit::*;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
+
+use super::FoldSpec;
 
 /// 同步解析上限（与上游 `syntect_backend.rs:35` 的 `SYNC_PARSE_MAX_BYTES` 同档）
 pub const SYNTECT_SYNC_MAX_BYTES: usize = 64 * 1024;
@@ -53,17 +54,18 @@ pub struct SyntectHighlighter {
     /// 语法集里的那门语法（`SYNTAXES` 是 'static，引用可以活到进程结束）
     syntax: &'static SyntaxReference,
     lang: SharedString,
-    fold: FoldPlan,
+    /// 折叠口径（档案能力 + 宿主设置的运行期覆盖，见 `body::fold::FoldSpec`）
+    fold: FoldSpec,
     /// 解析出来的着色区间（字节、升序、不重叠；`update` 整篇重算）
     runs: Vec<(Range<usize>, &'static str)>,
 }
 
 impl SyntectHighlighter {
-    fn with_syntax(syntax: &'static SyntaxReference, fold: FoldPlan) -> Self {
+    fn with_syntax(syntax: &'static SyntaxReference, fold: impl Into<FoldSpec>) -> Self {
         Self {
             syntax,
             lang: syntax.name.clone().into(),
-            fold,
+            fold: fold.into(),
             runs: Vec::new(),
         }
     }
@@ -72,7 +74,7 @@ impl SyntectHighlighter {
     ///
     /// `name` 可以是文件名（`config.toml`）、路径（`D:\work\a.yml`）或裸扩展名（`toml`）。
     /// 这是 `auto` 档的口径——用哪门语法由文档名说。
-    pub fn for_name(name: &str, fold: FoldPlan) -> Option<Self> {
+    pub fn for_name(name: &str, fold: impl Into<FoldSpec>) -> Option<Self> {
         let syntax = find_syntax(&SYNTAXES, name)?;
         Some(Self::with_syntax(syntax, fold))
     }
@@ -82,7 +84,7 @@ impl SyntectHighlighter {
     ///
     /// 认的写法：显示名精确（`YAML` / `C++` / `Protocol Buffer`）、或语法集里的 token
     /// （`yaml` / `c++`）。名字写错 → `None`，调用方退回"只渲染 + 缩进折叠"。
-    pub fn for_syntax(syntax: &str, fold: FoldPlan) -> Option<Self> {
+    pub fn for_syntax(syntax: &str, fold: impl Into<FoldSpec>) -> Option<Self> {
         let found = find_syntax_by_name(&SYNTAXES, syntax)?;
         Some(Self::with_syntax(found, fold))
     }
@@ -135,7 +137,12 @@ impl InputHighlighter for SyntectHighlighter {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        super::fold::ranges(&text.to_string(), self.fold)
+        self.fold.ranges(&text.to_string())
+    }
+
+    /// 候选由文本算出：空结果 = 真的没有可折的块
+    fn fold_candidates_are_authoritative(&self) -> bool {
+        true
     }
 }
 

@@ -5095,7 +5095,12 @@ self.record_edit_delta(&old_text, range, new_text);
         // 【项目私有 patch】空候选不覆盖已有候选：哑高亮器（语义着色用的
         // EmptyHighlighter）fold_ranges 恒空，若照常覆盖，会把宿主经
         // apply_highlighter_fold_candidates 喂的外供候选在刷新路径上清空。
-        if !fold_ranges.is_empty() || !self.display_map.has_fold_candidates() {
+        // 例外：高亮器声明候选权威（`fold_candidates_are_authoritative`，由文本自己算候选的
+        // 那些）——那时空结果就是"真的没有可折块"，必须写进去，否则关掉缩进折叠清不干净。
+        if !fold_ranges.is_empty()
+            || !self.display_map.has_fold_candidates()
+            || highlighter.fold_candidates_are_authoritative()
+        {
             self.display_map.set_fold_candidates(fold_ranges);
         }
     }
@@ -5121,7 +5126,12 @@ self.record_edit_delta(&old_text, range, new_text);
         let new_candidates = highlighter.fold_ranges_for_edit(edit_range.clone(), &self.text);
         // 【项目私有 patch】外供候选模式下（候选非空），空增量不触发 merge——
         // merge 会把编辑区内旧候选删掉，造成折叠箭头闪烁 / 消失。
-        if !new_candidates.is_empty() || !self.display_map.has_fold_candidates() {
+        // 与全量路径同一条例外：候选权威的高亮器（由文本自己算）必须允许空结果合并，
+        // 否则删掉一段块之后旧箭头会留在原地（点了也折不动）。
+        if !new_candidates.is_empty()
+            || !self.display_map.has_fold_candidates()
+            || highlighter.fold_candidates_are_authoritative()
+        {
             self.display_map.update_fold_candidates_for_edit(
                 |_, _| new_candidates.clone(),
                 edit_range.start..new_end,
@@ -14554,6 +14564,15 @@ impl InputBaseState<crate::input::EditorMode> {
             *f = folding;
         }
         self
+    }
+
+    /// 【项目私有 patch】代码折叠当前是否启用（只读回读口）
+    ///
+    /// 上游只有 `folding()` 建构器与 `set_folding()` 写口、没有读口，外部无法判断"关折叠"
+    /// 是否真的落进了内核。与 `is_soft_wrap` / `is_auto_close` / `is_smart_indent` 同一条
+    /// 口径补一个 getter（RDS 设置页 `editor.show_folds` 的接线断言用）。
+    pub fn is_folding(&self) -> bool {
+        self.mode.is_folding()
     }
 
     /// Set code folding at runtime.

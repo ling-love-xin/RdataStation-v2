@@ -1468,6 +1468,74 @@ D-14 因此解冻。复验时发现升级报告 §10.2 记的 `rds-app --test ed
   - `cargo test -p rds-app --test editor_gateway` → **81 passed / 0 failed**
 
 
+## 15.26 折叠四项接线（2026-12-06，已实现，刀 D-15）
+
+**病根**：`editor.show_folds` / `indent_folding` / `fold_open_keywords` / `fold_close_keywords`
+四档"点得动、也落盘、没人读"。新栈折叠候选在**装高亮工厂时**就按 `profile.fold` 定死了
+（`body/mod.rs` 的 `install_highlighter`），设置值没有链路能进去；总开关 `set_folding` 更是零调用。
+§17.4 记的十项零消费点里，这一组是"同一个 `FoldPlan`、一次改完"的那包。
+
+**三层落点**（与 D-14 同一条纪律：app 读设置 → 推视图 → 视图转正文 → 正文按需落内核）：
+
+1. **model 层加运行期覆盖**（`crates/editor/model/src/fold.rs`）
+   - `FoldOverrides { indent: Option<bool>, blocks: Vec<(String, String)> }` + `EMPTY`：
+     档案 `FoldPlan` 是"这门语言**能**折什么"（`blocks` 是 `&'static`），设置是"用户**要**折什么"，
+     只能运行期叠加；两层分开，同一份档案被多个文档共用时互不污染。
+   - `spans_with(text, plan, over)`：`spans` 保留为"空覆盖"的薄封装。
+     缩进层按 `over.indent.unwrap_or(plan.indent)` 决定跑不跑；块关键字配对时**用户词表优先**
+     （`close_for`：同名开词以设置里写的闭词为准，档案里别的对不受影响）。
+   - `FoldPlan::foldable_with(over)`：判"折不折"不能再用 `is_none()`——纯文本档案 + 非空自定义词对
+     是**能折**的，用 `is_none` 判会把这条设置吞掉。
+   - `parse_pairs(opens, closes)`：半角/全角逗号都认、逐项 `trim`、空项丢弃、按序号配对取较短长度。
+2. **ui 层把口径钉进工厂**（`crates/editor/ui/src/body/fold.rs` 重写，29 → 约 210 行）
+   - `FoldSpec { plan, overrides }`：三个高亮器（自研词法 / tree-sitter / syntect）都按它算候选；
+     `FoldOptions { show, overrides }` 是宿主推来的设置投影，默认 `show = true`、空覆盖。
+   - `EditorBody::set_fold_options`：覆盖层变了就**立刻**用新 `FoldSpec` 重装高亮工厂
+     （候选由它算，拖到渲染会晚一帧）；总开关只记期望值。
+   - `EditorBody::flush_fold_options`：`render` 第一段的同步点，与 `flush_edit_prefs` 并排，
+     值变才写内核 `state.set_folding(show, window, cx)`。
+   - `set_profile` / `set_sql_dialect` 重装工厂时改用 `self.fold_spec()`：换语言不再把用户的
+     缩进开关 / 自定义关键字丢掉（原先直接读 `profile.fold`）。
+   - `install_highlighter` 的判空改成 `!plan.is_none() || spec.foldable()`。
+3. **app 层读设置并重灌**（`crates/app/src/editor_gateway.rs` / `editor_install.rs`）
+   - `fold_options_from_settings(cx)`：唯一的翻译点，两处口径写进注释——
+     `indent_folding` 开 → `None`（听档案，不给纯文本硬开缩进折叠）、关 → `Some(false)`；
+     自定义两串走 `parse_pairs`。
+   - 建面板灌一次 + `reapply_fold_options`；后者复用 `install_bookmark_options` 那条插座
+     （与 D-14 的 `reapply_edit_prefs` 同一拍，不新开插座）。
+   - `settings/src/service/editor.rs` 四个读口从 `cx.global::<Settings>()` 改成 `try_global` +
+     出厂默认——这正是 D-14 那 79 项 `editor_gateway` panic 的成因，先手一起处理掉。
+
+**vendor 侧两处补丁（`vendor/gpui-base`）**：
+
+- `EditorState::is_folding()`（`state.rs`，`set_folding` 旁）：上游只有写口没有读口，
+  无法断言"关折叠真的落进内核"。与 `is_soft_wrap` / `is_auto_close` / `is_smart_indent` 同一条口径。
+- `InputHighlighter::fold_candidates_are_authoritative()`（`editor/highlighting.rs`，默认 `false`）：
+  原「空候选不覆盖已有候选」的私有 patch 是为外供候选的高亮器写的，但它同时让
+  "关掉缩进折叠"永远清不掉旧候选。现在由**自己从文本算候选**的三个高亮器覆盖成 `true`，
+  全量/增量两条刷新路径都在该标志为真时允许空结果写回；外供候选的适配器行为不变。
+
+**验证（全量重建，`CARGO_INCREMENTAL=0`、`-j 2`）**：
+
+- `cargo test -p rds-editor-model --test fold_plan` → **36 passed / 0 failed**（新增 5 条：
+  缩进关掉只留结构块、纯文本 + 自定义词对能折、用户闭词压过档案、`parse_pairs` 的逗号/空格口径、
+  `EMPTY` 覆盖等价于不带覆盖）
+- `cargo test -p rds-editor-ui` → **39 个测试块全 ok / 0 failed**（新增 `tests/fold_options.rs` 3 条：
+  `show_folds` 落内核回读、关缩进后候选数归零、纯文本 + 自定义词对候选数 0 → 1）
+- `cargo check -p rds-app --tests` → `Finished` 1m20s，零 warning
+- `cargo test -p rds-app --test editor_gateway` → **81 passed / 0 failed**
+
+**关键字口径的一个已知取舍**：设置出厂值（`CASE,BEGIN,IF,LOOP,WHILE,FOR,REPEAT` / `END`）
+按旧栈同一份词表全局生效——旧栈 `0bbae7f5`（`FoldKeywords::defaults()` 与设置默认同值，
+对**所有**文档的扫描生效）就是这条路。新栈 model 层的 `SQL_BLOCKS` 刻意不含
+`WHILE/FOR/REPEAT`（`FOR UPDATE` 会等一个不相干的 `END`），所以 D-15 接上默认词表后，
+SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设置文本与档案取舍的不一致，
+不是接线错误：要避开就在设置页把这三个词去掉（现在它真的会生效了）。
+
+**未覆盖（如实）**：折叠态是否落盘（C7）、状态栏「已折 N 块」（C8）不在本刀；
+`show_line_numbers` 仍需先给内核补 setter（`LayoutMode` 构造期定死），未动。
+
+
 ## 16. 遗留总账（2026-11-09 全量盘点）
 
 **盘点口径**：文档声明（§一 ~ §15）+ 代码内 `TODO|FIXME|未接线|暂不支持|暂不|遗留|待接线`
@@ -1597,9 +1665,11 @@ D-14 因此解冻。复验时发现升级报告 §10.2 记的 `rds-app --test ed
 2. **C2 脏区语义**：相对磁盘的差异，还是本次会话编辑过的行？
 3. **C8 状态栏折叠段**：要不要加（不加也不影响功能，只是没有文字回执）。
 4. ~~**C1 顺带**：`registry/entries/editor.rs` 两条 `consumer` 是旧栈路径~~ —— 已随 D-14 改成现状
-   （三条改指向 `AppEditorGateway`；`inline_completion` 那条仍写旧栈路径，放开置灰时一起改）。
+   （三条改指向 `AppEditorGateway`；D-15 又改掉折叠四项四条；`inline_completion` 那条仍写旧栈路径，
+   放开置灰时一起改）。仍写旧栈路径的是**尚未接线**的那几项（`show_line_numbers`、书签两档、
+   新文档默认值四项、脚本超时），等各自接线时一并改。
 
-### 17.4 `editor.*` 设置项消费点总账（2026-12-05 复核，D-14 后）
+### 17.4 `editor.*` 设置项消费点总账（2026-12-06 复核，D-14 / D-15 后）
 
 复核方法：对每个 key 在 `crates/**/*.rs` 里排除 `crates/settings` 后计数命中，命中还要人眼看是不是
 真消费（`indent_folding` 的 5 处全是 `fold_plan.rs` 的测试函数名，不算）。
@@ -1608,19 +1678,19 @@ D-14 因此解冻。复验时发现升级报告 §10.2 记的 `rds-app --test ed
 | --- | --- | --- |
 | `editor.soft_wrap` / `editor.auto_close` / `editor.smart_indent` | `app/src/editor_gateway.rs`（建面板 + `reapply_edit_prefs`） | **D-14 已接**（§15.25） |
 | `editor.bookmark_hover_note` / `editor.bookmark_column` | `app/src/editor_gateway.rs`（`reapply_bookmark_options`） | 早已接（刀 3） |
+| `editor.show_folds` | `app/src/editor_gateway.rs`（建面板 + `reapply_fold_options`）→ `body::fold::FoldOptions.show` → 内核 `set_folding` | **D-15 已接**（§15.26），断言 `tests/fold_options.rs::show_folds_reaches_the_kernel` |
+| `editor.indent_folding` | 同上 → `FoldOverrides.indent`（关 = `Some(false)`，开 = `None` 听档案）→ `spans_with` | **D-15 已接**：关掉缩进折叠后候选真的清空（同一测试文件第二条） |
+| `editor.fold_open_keywords` / `editor.fold_close_keywords` | 同上 → `parse_pairs` → `FoldOverrides.blocks`，用户词优先于档案 | **D-15 已接**：纯文本 + 自定义词对能折（测试第三条） |
 | `editor.show_line_numbers` | 无 | **缺口**：内核 `mode.rs:280 line_number()` 只读，`LayoutMode` 构造期固定，没有 setter |
-| `editor.show_folds` | 无 | 缺接线（内核有 `state.set_folding`，见 `element.rs:6575`） |
-| `editor.indent_folding` | 无（命中全是测试名） | 缺接线：`FoldPlan.indent` 这一位**存在**（`fold.rs:68`），但它取自 `LangProfile`（语言能力），设置值没有路径传进 `FoldPlan` |
-| `editor.fold_open_keywords` / `editor.fold_close_keywords` | 无 | 缺接线：`editor_model::fold::scan` 的关键字表是编译期常量，没读设置 |
 | `editor.default_tab_size` / `editor.default_hard_tabs` | 无（`DEFAULT_TAB_SIZE = 2` 是 `recovery.rs` 的常量，与设置无关） | 缺接线：新文档默认缩进没读设置 |
 | `editor.default_line_ending` / `editor.default_encoding` | 无 | 缺接线：新文档默认换行 / 编码没读设置 |
 | `editor.env_timeout_ms` | 无（`editor_ports/exec.rs:31 SCRIPT_TIMEOUT_MS = 60_000` 写死） | 缺接线：脚本超时改不动，注释自己写着"沿用旧 crate 的脚本口径" |
 | `editor.inline_completion` | 无（`disabled: true`，刻意） | 保持置灰；放开时须同步覆写 `inline_completion`（§16.1 A5） |
 
-一句话：**编辑器设置页"编辑行为"组共 16 个 key，已接的只有书签两档 + D-14 三档；除刻意的
-`inline_completion`（置灰）外，剩十项全部没有消费点**。这不是"文档没写"，是"写了没接"。
-下一刀建议按"折叠三项（show_folds / indent_folding / 关键字表）"打包（同一个 `FoldPlan`，
-一次改完），再单独做"新文档默认值四项（tab 宽 / 硬 Tab / 换行 / 编码）"与脚本超时一项。
+一句话：**"编辑行为"组 16 个 key，已接 9 个**（书签 2 + D-14 三档 + D-15 四项）；除刻意的
+`inline_completion`（置灰）外，剩六项没有消费点（`show_line_numbers` 需先补内核 setter，
+"新文档默认值"四项，脚本超时一项）。这不是"文档没写"，是"写了没接"。
+下一刀建议按"新文档默认值四项（tab 宽 / 硬 Tab / 换行 / 编码）"打包，再单独做脚本超时一项。
 
 
 
