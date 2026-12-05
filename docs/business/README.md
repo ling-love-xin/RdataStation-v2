@@ -58,9 +58,9 @@ RdataStation 想补的正是这一段：**取数、分析、留证，在同一�
 | 元数据三级缓存 | L1 内存 **<0.1ms** · L2 每连接 SQLite **<5ms** · L3 实时内省 10~500ms |
 | 二次分析上限 | **20,000 行**，截断在界面上说清 |
 | Mock 生成器 | **143 种 / 15 分类** |
-| 内置驱动 | **6 个**，覆盖 **4 类引擎** |
+| 内置驱动 | **4 条原生**（SQLite / DuckDB / PostgreSQL / MySQL）+ Oracle / SQL Server 驱动插件 |
 | 引擎素养 | SQLite 记事务元数据 · DuckDB 做分析计算，两套迁移器、两本账本，不混用 |
-| 代码底座 | Rust edition 2024 + GPUI-kit，**27 个 crate**，333,742 行 |
+| 代码底座 | Rust edition 2024 + GPUI-kit，**35 个 crate**，606,026 行（2026-12-06 实测） |
 
 ---
 

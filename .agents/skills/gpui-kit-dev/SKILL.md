@@ -1,11 +1,20 @@
 ---
 name: gpui-kit-dev
-description: GPUI-kit 视图开发规范：依赖只向下、主题取色零裸色值、render 权威同步点、事件/Action 模式、布局与滚动陷阱、组件选型（禁止手搓）、动效（禁止手搓 request_animation_frame）、API 查证路径与常用组件 API、简体中文注释约定。组件清单/尺寸档位按 0.7.1 实测，**API 与行为以当前 vendor 0.10.0 为准**（0.9.x → 0.10.0 的差异见 `docs/architecture/dependencies/core-packages-2026-11-22-upgrade-assessment.md` §2 与 §11）。编写或修改任何 GPUI 视图、元素、组件代码时使用。
+description: GPUI-kit 视图开发规范：依赖只向下、主题取色零裸色值、render 权威同步点、事件/Action 模式、布局与滚动陷阱、组件选型（禁止手搓）、动效（禁止手搓 request_animation_frame）、API 查证路径与常用组件 API、简体中文注释约定。组件清单/尺寸档位按 0.7.1 实测，**API 与行为以当前 vendor 0.12.0 为准**（0.10.0 → 0.12.0 的升级与 patch 迁移见 `docs/architecture/dependencies/gpui-kit-0.12.0-upgrade-report.md`）。编写或修改任何 GPUI 视图、元素、组件代码时使用。
 ---
 
-# GPUI-kit 视图开发规范（组件清单按 0.7.1 实测；当前 vendor 0.10.0）
+# GPUI-kit 视图开发规范（组件清单按 0.7.1 实测；当前 vendor 0.12.0）
 
-> **版本勘误（2026-11-22 更新）**：本仓库 vendor 锁定的 **gpui-kit / gpui-base / gpui-component 已升到 0.10.0**
+> **版本勘误（2026-12-06 更新，覆盖下方 2026-11-22 那条）**：本仓库 vendor 锁定的
+> **gpui-kit / gpui-base / gpui-component 已升到 0.12.0**（`gpui-fast` 0.1.20、`gpui-pre` 0.3.15；
+> `Cargo.lock` 实测）。升级过程、私有 patch 迁移与验证矩阵见
+> `docs/architecture/dependencies/gpui-kit-0.12.0-upgrade-report.md`。
+>
+> 本 skill 的**组件清单、尺寸档位与 API 示例尚未逐条按 0.12.0 复核**（仍带 0.7.1 实测烙印，
+> 下方各条勘误也停在当时版本）。因此：**引用任何具体签名、feature 名或行为前，先查 `vendor/gpui-base`、
+> `vendor/gpui-component` 源码或本地 MCP 索引**，不得凭本 skill 正文直接落笔；发现冲突以源码为准并回改本 skill。
+
+> **版本勘误（2026-11-22 更新｜历史记录，已被上方 2026-12-06 条覆盖）**：本仓库 vendor 锁定的 **gpui-kit / gpui-base / gpui-component 已升到 0.10.0**
 > （`gpui-fast` 0.1.17、`gpui-pre` 0.3.12；`Cargo.lock` 实测，隔离分支 `upgrade/core-2026-11-22`）。
 > 下文出现的 `0.6.1` / `0.7.0` / `0.7.1` / `0.8.x` / `0.9.x` 都是当时逐项实测的历史记录，**不是当前版本**；
 > 组件是否存在、签名与行为一律以 `vendor/` 下 0.10.0 源码为准，本 skill 与 vendor 冲突时改 skill。

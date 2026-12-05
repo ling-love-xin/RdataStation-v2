@@ -5,6 +5,13 @@
 > 上一代评估见 [`core-packages-2026-11-22-upgrade-assessment.md`](./core-packages-2026-11-22-upgrade-assessment.md)；
 > 0.11 单版评估见 [`gpui-kit-0.11.0-impact-assessment.md`](./gpui-kit-0.11.0-impact-assessment.md)。
 
+> **状态回填（2026-12-06）：本文"当前不建议升"的结论已被推翻并执行完毕。**
+> 2026-12-05 已按"整代升级 + 两个 vendor 包重打私有 patch"的路径落地
+> gpui-kit / gpui-base / gpui-component **0.12.0**（`gpui-fast` 0.1.20 / `gpui-pre` 0.3.15），
+> 过程、patch 迁移与验证矩阵见 [`gpui-kit-0.12.0-upgrade-report.md`](./gpui-kit-0.12.0-upgrade-report.md)。
+> 本文保留为**决策前的评估快照**：§2 的可获取性判断（镜像只到 0.11.0）在当时成立、现已不适用；
+> §5.5 关于 `component::table` 的回归面提示**仍然有效**（`set_selected_*` 不再自动滚动）。
+
 ## 1. 结论摘要
 
 1. **gpui-fast 不能单独升。** 它被 `gpui-pre` 精确版本锁在代际内：`gpui-kit` 0.10.0 / `vendor/gpui-base` /

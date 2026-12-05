@@ -14,10 +14,10 @@
 *取数立本，分析明道；数不虚取，析不妄断。*
 
 [![Rust](https://img.shields.io/badge/Rust-edition%202024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-0.10.0-4B8BBE)](https://gpui-kit.com)
+[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-0.12.0-4B8BBE)](https://gpui-kit.com)
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-FFF000)](https://duckdb.org)
 [![SQLite](https://img.shields.io/badge/SQLite-rusqlite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org)
-[![Crates](https://img.shields.io/badge/workspace-27%20crates-6E4AFF)](#architecture)
+[![Crates](https://img.shields.io/badge/workspace-35%20crates-6E4AFF)](#architecture)
 [![Status](https://img.shields.io/badge/status-beta-blue)](#release--verification-progress)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -57,7 +57,7 @@
 
 ## What this is
 
-RdataStation v2 is a desktop database workbench rebuilt on **Rust + GPUI-kit**: a single application, 21 crates organized by business capability, dependencies pointing strictly downward with no cycles, and **no telemetry, no cloud sync, no accounts**.
+RdataStation v2 is a desktop database workbench rebuilt on **Rust + GPUI-kit**: a single application, 35 crates organized by business capability, dependencies pointing strictly downward with no cycles, and **no telemetry, no cloud sync, no accounts**.
 
 It does not try to be "yet another do-everything database client." It concentrates on three stages that are usually split apart:
 
@@ -77,10 +77,10 @@ Charts / dashboards / reports (left to the plugin ecosystem) · cross-source wri
 
 | Metric | Value |
 | --- | --- |
-| Workspace crates | **21** (20 business/foundation crates + the `app` assembly layer) |
-| Rust code | **333,742 physical lines** (307,851 non-blank) across 591 `.rs` files (`crates/`, excluding `target/`, the `v1/` archive and `vendor/`; measured on this machine, 2026-10-22) |
+| Workspace crates | **35** (34 business/foundation crates + the `app` assembly layer) |
+| Rust code | **606,026 physical lines** (562,730 non-blank) across 1,483 `.rs` files (`crates/`, excluding `target/`, the `v1/` archive and `vendor/`; measured on this machine, 2026-12-06) |
 | Migration assets | **4** SQLite / DuckDB migration sets, with two separate version ledgers |
-| Built-in drivers | **6**, covering 4 engine families |
+| Built-in drivers | **4 native** (SQLite / DuckDB / PostgreSQL / MySQL) plus Oracle / SQL Server driver plugins |
 | Documentation | 5 kinds of module docs (entry / prototype / interactive mockup / architecture / dev plan / user guide) |
 
 ## Ten highlights
@@ -215,7 +215,7 @@ General (`.txt` notepad, no database) · SQL (`.sql` script window) · analysis 
 
 ## Architecture
 
-### Three layers and 21 crates
+### Three layers and 35 crates
 
 ```mermaid
 flowchart TD
@@ -290,13 +290,13 @@ There is a **single gate** for metadata access, `database::MetadataService`, sit
 
 ```
 RdataStation-v2/
-├── Cargo.toml               # workspace: 21 crates + the single dependency entry point
+├── Cargo.toml               # workspace: 35 crates + the single dependency entry point
 ├── .cargo/config.toml       # command aliases / RUST_MIN_STACK / DUCKDB_LIB_DIR / RDS_HOME
 ├── .agents/skills/          # 6 in-repo agent skills: architecture / GPUI-kit / layout / theme / UI spec / plugin authoring
 ├── assets/
 │   ├── themes/              # theme definitions and product semantic tokens
 │   └── icons/  public/      # app icons and brand assets
-├── crates/                  # the 21 crates (see table above)
+├── crates/                  # the 35 crates (see table above)
 ├── docs/
 │   ├── architecture/        # module doc sets: entry / prototype / mockup / architecture / plan / guide
 │   ├── migration/           # v1 → v2 mapping and retired commands
@@ -312,14 +312,25 @@ RdataStation-v2/
 
 | Milestone | Status | Notes |
 | --- | --- | --- |
-| **beta 0.1.0** (`RDS-beta-0.1.0`) | ✅ shipped | Windows x86_64 bundle + sha256 attached to the Release; cloud pipeline fixed (beta matrix narrowed to Windows) |
-| **beta 0.2.7** (`RDS-beta-0.2.7`) | 🟡 building on CI | 2026-11-02, workspace version `0.2.7` (patch); carries everything 0.2.6 was supposed to ship plus 55 commits after it: insight probe pipeline (#19–#26) + K24 evaluation-chain hardening; Mock column-editor finalization, two-pane generator library, status-bar task progress, componentized preview empty state; 140-key palette wired into a workspace-wide UI guard; repo-wide rustfmt; fixes the 0.2.6 release failure (see below); full-workspace rerun **142 targets / 3687 passed / 0 failed / 49 ignored**; Windows bundle + sha256 to be attached by cloud CI |
+| **beta 0.2.18** (`RDS-beta-0.2.18`) | 🟡 in development · untagged | 2026-12-04, workspace `0.2.18`, **97 commits** over 0.2.17; lineage becomes a real canvas (one board with field rows and a floating chain tree, `WITH` CTEs drawn as their own nodes and pierced down to base tables, table-level solid vs field-level dashed, scope = selection / whole file / single statement, draggable window) · bookmarks rebuilt (persisted, row-anchor recovery, line numbers corrected after edits, gutter as full-height bars) · language profiles expanded to **38** plus per-class invisible-character toggles · EXPLAIN panel (copy as Mermaid) + function-manual popover · execution channels rewired (accel / federation into the engine core, owner bound to the document, no silent fallback) · `network_refs` ordered reference chain wired end to end · standing `cargo clippy --workspace --all-targets` style warnings **1366 → 0** (0 errors); tag and Release not created yet |
+| **beta 0.2.17** (`RDS-beta-0.2.17`) | ✅ shipped | 2026-12-03, **221 commits** over 0.2.16; result-set ownership collapsed into **one typed `Rows`** (`CellValue` pages + `Arc<[Row]>` + revision, text materialized only at the boundary, edits live in an overlay where `None` means a real NULL) · export decoupled from rendering and type-faithful (five text encoders stream to disk, DuckDB goes through `COPY` with driver-declared `CAST`, BLOB written as real bytes) · **spill mode** (`rows × cols × 32 B` above 96 MiB lands in `tmp_q_`, Rust keeps a 500-row window, sort / filter / dedupe return rowids only) · editor gains its mode and dialect axes (persisted `DocMeta.mode`, 18 dialects, transpile became preview-then-apply) · column lineage drawn natively on GPUI `canvas` · settings writes get fsync + unique temp name + `.bak`; `cargo test --workspace` **291 result blocks green / 5828 passed / 0 failed** |
+| **beta 0.2.16** (`RDS-beta-0.2.16`) | ✅ shipped | 2026-12-01, **548 commits** over 0.2.15 (largest single release on this line); **editor split into `editor/{model,services,ui,runtime}`** with the old `crates/editor` deleted (seam widened to 11 methods, closing the "edited therefore unclosable" dead end) · fetch path reaches four-way pagination (SQLite true push stopping at n+1 rows / PG `bind` + `query_portal` / DuckDB overriding `execute_paged` / MySQL stopping row-by-row and honestly reporting "scan size unknown"), one 500-row step everywhere · NULL carried end to end as a truth bitmap (grid / column stats / predicate / DuckDB bridge / CSV export) · connection side gains `SessionKey`, `TunnelLease` pooling and credential references (ticking "verify server certificate" no longer degrades silently) · every plugin Host API method has an owner and a quota · new read-only audit panel · introspection filled in per driver, fixing MySQL `DECIMAL` / `UNSIGNED` / `BLOB` and PG `timetz` / `money` / `bit` fidelity |
+| **beta 0.2.15** (`RDS-beta-0.2.15`) | ✅ shipped | 2026-11-28, **183 commits** over 0.2.14; analytics sessions collapse to "one source, one row; one session, one owner" · catalog facts move into the engine (one fact per alias, `Shared.loaded_files` and `use_duckdb_fed` deleted) · SQL pre-flight before send (table refs / multi-source candidates / alias occupancy, conflicts now refused with the occupant named, in-use aliases refuse `DETACH`) · file assets get CAS publish / fetch / archive and table assets become frozen snapshots (metadata table + manifest + snapshot index) · recycle bin becomes the single entry point · grid row height 26→20, header 28/50, sort icons redrawn as SVG · toolchain pinned to `1.100.0` and 14 unused-dependency warnings cleared |
+| **beta 0.2.14** (`RDS-beta-0.2.14`) | ✅ shipped | 2026-11-26, **124 commits** over 0.2.13; **analytics engine moved to DuckDB 2.0.1** (`1.10506.1` → `1.20001.0`, `arrow` 60.2.0; a 2.0 database is `storage version 69` and **unreadable by 1.5 clients**, and 1.5 compatibility was explicitly declined) · engine collapses to "one analytics instance + one session per editor" (multi-instance retired, so `tmp_q_ JOIN source` became a session-boundary question instead of a missing capability) · result grid tightened further (always-on header caret, three-level array expansion, copy-column-names dialog, tab MRU, 250 ms debounced find) · data-object panel gains a base row · asset library gains global references pinned by version · workbench home split into welcome page + stats panel |
+| **beta 0.2.13** (`RDS-beta-0.2.13`) | ✅ shipped | 2026-11-25, **213 commits** over 0.2.12; **the whole UI switches to English** (shell / settings / editor / results / insight / resource library / navigation / scratchpad / projects / notifications / mock, glossary 1089 → 1661 entries) · data-object panel rebuilt (source / table / file sections, three-level tree, 200 leaves per page with enumeration moved off the UI thread) · rectangular selection complete (drag from any cell, row-header full row, column-header full column, corner select-all) plus `Home` / `End` focus movement · in-result finder becomes a grid overlay · 11 panel toolbars migrated into one container (theme keys 141 → 143) · project center retired into global settings · notebook accepts keyboard input (`input()` over kernel stdin, `getpass()` masked) |
+| **beta 0.2.12** (`RDS-beta-0.2.12`) | ✅ shipped | 2026-11-23, **112 commits** over 0.2.11; data-object panel gains a "connected database tables" section (no mounting needed; expanding a connection introspects catalog → schema → table on demand, remote introspection only on expand) · working set back to multi-select · panel re-fetches its list within a second · result-set filters persisted + three-segment context menu + 31 keybindings wired · **underlying upgrade to gpui-kit 0.10.0** (gpui-fast 0.1.17 / gpui-pre 0.3.12), SQL formatter switched to `lax-sql 0.3.0`, notification center rebuilt |
+| **beta 0.2.11** (`RDS-beta-0.2.11`) | ✅ shipped | 2026-11-20, **217 commits** over 0.2.10; data-object panel split into mounted sources / persistent tables / files / temp tables · **connection configuration center takes shape** (three-domain counts, list ⇄ form, three credential-source tiers with full re-encryption on switch) · connection policy can override environment policy (DML confirmation / audit / timeout / row cap per connection, PROD badge in the status bar, schema allow-deny lists driving introspection) · results sidebar six pages toggled individually · Mica / Mica Alt window materials and a master-password unlock screen · SQL formatting toggle with live preview |
+| **beta 0.2.10** (`RDS-beta-0.2.10`) | ✅ shipped | 2026-11-17, **209 commits** over 0.2.9; right-click "analyze this result set" (materialize into `tmp_q_` first, then optionally a `res_` project table; insight outputs can be re-analyzed too) · **analytics core reduced to three tiers** (direct source / local acceleration / federation sharing one session entry point) · multi-source sampling in one pass (`SampleSet`, one `tmp_i_` per source, profile computed once all are collected) · new right-dock data-object panel · source picker rewritten (lazy tree, cross-root search, virtual viewport above 60 rows) · asset library gains table assets · DuckDB extension installs funneled into one channel and recorded in `global.sqlite` |
+| **beta 0.2.9** (`RDS-beta-0.2.9`) | ✅ shipped | 2026-11-14, **129 commits** over 0.2.8; **plugin manager takes shape** (driver registry table, batch enable / disable, retry-all-errors, per-row detail, operation trail, dependency guard blocking at the entry point) · **native Rust driver plugins for Oracle and SQL Server** · the bundled sqlx drivers retired, one official driver per family plus a `sqlx-rust` two-driver sidecar · theme packs switchable (8 light/dark schemes bundled, including three Chinese-style ones) · swapping a driver package no longer restarts the host |
+| **beta 0.2.8** (`RDS-beta-0.2.8`) | ✅ shipped | 2026-11-09, **338 commits** over 0.2.7; **rendering core replaced** (gpui-kit 0.9.0 with the gpui-fast render path enabled) · analysis mode becomes daily-drivable (Python cells wired to a language service — completion / hover / per-cell diagnostics — kernels started via Jupyter kernelspec) · result grid aligned (column widths adaptive and persisted, hide / freeze, multi-column grouping, draggable sidebar, in-place date and boolean editing) · plugin loop closed (install / uninstall / reload / checksums / rollback on failed overwrite) · new asset-library panel (archive / retrieve / version history and diff / recycle bin / index repair / tag grouping) |
+| **beta 0.2.7** (`RDS-beta-0.2.7`) | ✅ shipped | 2026-11-02, workspace version `0.2.7` (patch); carries everything 0.2.6 was supposed to ship plus 55 commits after it: insight probe pipeline (#19–#26) + K24 evaluation-chain hardening; Mock column-editor finalization, two-pane generator library, status-bar task progress, componentized preview empty state; 140-key palette wired into a workspace-wide UI guard; repo-wide rustfmt; fixes the 0.2.6 release failure (see below); full-workspace rerun **142 targets / 3687 passed / 0 failed / 49 ignored**; Windows bundle + sha256 attached by cloud CI (Release published 2026-11-02) |
 | **beta 0.2.6** (`RDS-beta-0.2.6`) | ❌ build failed | 2026-10-30: the cloud `cargo build --release --locked` failed within seconds — `crates/notification/Cargo.toml` was still pinned to `0.2.5` (not bumped, not workspace-inherited) while Cargo.lock said `0.2.6`, so `--locked` refused the stale lock and no Release page was created; re-shipped as 0.2.7 with the version moved to `version.workspace = true` |
 | **beta 0.2.5** (`RDS-beta-0.2.5`) | ✅ shipped | 2026-10-29, workspace version `0.2.5` (patch); new `rds-file-meta` crate (sidecar snapshot file metadata); editor folding & bookmark enhancements; result-panel text cache / column-drag restore / button-link fixes / SQL preview; settings-panel HoverCard & text input; scratchpad connection metadata migrated to sidecar; Windows bundle + sha256 attached by cloud CI |
 | **beta 0.2.4** (`RDS-beta-0.2.4`) | ✅ shipped | 2026-10-23, workspace version `0.2.4` (patch); eleventh full-workspace run **108 Running targets + 21 Doc-tests segments / 3162 passed / 1 failed / 48 ignored** (the only failure is the deferred phenomenon-1 command-panel mouse-click case, not fixed in 0.2.4; project's own suite 107 targets / 3161 passed); features: SQL named parameters, insight memory-management chain, global analytics-resource instance distribution, left dock panel assembly fix; fixes: two real application-log bugs (mmap_size PRAGMA misuse of `execute`, local-file source wrongly registering secrets), vendor window-close/blur timing noise no longer written to the log, navigation probe connect failure downgraded from error to warn, **editor receipts drained per document (success/failure result backfill fixed; two documents' results no longer overwrite each other, real-machine regression closed)**, settings/mock parallel-test races fixed; app icons replaced with the revised master (taskbar/window `icon.ico` + macOS `icon.icns` + title bar switches by theme); **known open**: phenomenon-1 command-panel mouse click into right dock deferred to the next version, M9 plugin not wired in; main and tag `RDS-beta-0.2.4` pushed; Windows bundle + sha256 attached by cloud CI |
 | **beta 0.2.3** (`RDS-beta-0.2.3`) | ✅ shipped | 2026-10-20, workspace version `0.2.3` (patch); eighth full-workspace run **107 targets / 3074 passed / 0 failed** (plugin included in the full green run for the first time); GPUI-kit 0.7.1 → 0.8.0 upgrade, right dock panel assembly fix (`Shared::open_right_panel` dock sync), insight contract registration fix; Windows bundle + sha256 attached by cloud CI |
 | **beta 0.2.2** (`RDS-beta-0.2.2`) | 🟡 tag pushed · Release pending | 2026-10-16, workspace version `0.2.2` (patch); tag `01d3df75` pushed to remote; the Release page and cloud bundle were not backfilled (based on 0.7.1) |
 | **beta 0.2.0 / 0.2.1** (`RDS-beta-0.2.0` / `RDS-beta-0.2.1`) | 🟡 partially shipped | Version line on GPUI-kit 0.7.1; `0.2.0` has a prerelease Release page (`52438336`); `0.2.1` (`8e49dde8`) has only the tag, no Release page |
+| **beta 0.1.0** (`RDS-beta-0.1.0`) | ✅ shipped | Windows x86_64 bundle + sha256 attached to the Release; cloud pipeline fixed (beta matrix narrowed to Windows) |
 | **gpui-kit 0.7.0 → 0.7.1 upgrade** | ✅ merged to main | Branch `verify/gpui-kit-0.7` → main (2026-10-01, `RDS-beta-0.2.0` is based on it); manual `render_dialog_layer` mount removed (0.7 mounts it via Root automatically), workspace 0 error / 0 warning; the 4 `a11y_roles` integration targets all pass under 0.7.1 |
 | **Connection increments** (#A traceability / #B environment policy / #C manager dialogs) | 🟡 prototype finalized, review pending | Authoritative design in `docs/architecture/connection/`; interactive prototype v2.3 and increment plan in `docs/tmp/`, review table Y/N/edit to be filled; the connection dialog itself is finished (decisions #104–#109: lists / collapse / switches fully componentized, 2026-09-20) |
 | **Data-source ID / credentials / network / environment / tags & groups** | 🟡 in design | dual-track three-state ID, AES-256-GCM field-level encryption, recursive network encryption, environment policy 5+1 (masking explicitly not planned) |
@@ -331,7 +342,7 @@ Status vocabulary: **✅ main line live** · **🟡 partial** (with named gaps) 
 | Module | One-line positioning | Status | Representative capabilities | Known gaps |
 | --- | --- | --- | --- | --- |
 | **M1 project** | One instance, one project; registry and body kept apart; OS byte lock | ✅ | Project picker (facet search / pin / recent) · unsaved-draft interception and read-only escape hatch · rename without changing the on-disk directory name · bundled sample project · **window-exit draft fallback** (`✕` / `Alt+F4` stashes every open document's session) | Moving a project directory · promote / snapshot |
-| **M2 engine** | Dual-engine foundation + unified data access layer | ✅ | 6 drivers behind two trait faces · dual migration ledgers · the single `sqlglot` entry point · hand-written statement splitter that handles half-typed SQL | Cache and persistence layers still hold zero-caller items (list in the wiring matrix §7) · incremental sync not wired |
+| **M2 engine** | Dual-engine foundation + unified data access layer | ✅ | 4 native drivers (SQLite / DuckDB / PostgreSQL / MySQL) behind two trait faces, with Oracle / SQL Server as driver plugins · dual migration ledgers · the single `sqlglot` entry point · hand-written statement splitter that handles half-typed SQL | Cache and persistence layers still hold zero-caller items (list in the wiring matrix §7) · incremental sync not wired |
 | **M3 connection** | Getting "how to connect to a data source" right, and honest | ✅ | Five-tab dialog · **test connection performs a real connection** · protocol chain and tunnel registry · DuckDB Secret acceleration channel · zero UI-fabricated data | SSH host keys allowed by default · Secrets lack a gated cleanup |
 | **M4 database** | Making "which sources exist and what's inside" a readable tree | ✅ | Ownership domain `P/G/GP` column · groups = structure, tags = retrieval · connection tags (inline chip color dot + tag editor + `tag:` search facet + management overlay: bulk rename / clean up empty tags / cross-database reference count) · dual-channel badge · three-tier cache + index paging · cross-connection search (name tier + `#` content tier) · **locating a search hit in the tree** (with page jumping for large schemas) · warm-up and adjacency prefetch | Virtual list · PostgreSQL cross-database browsing · the navigation panel itself exposes no content tier |
 | **M5 scratchpad** | A scratch area private to a single project | ✅ | Import vs. reference · project-level trash with an undo bar · content search and replace-all · file watching · conflict strip plus line-level diff (judged by content, not mtime) · project tags (list filter + tagging dialog) · tags travel across scopes on archive (same name reuses the global definition) | Phase D (archive / checkout / versions) · OS drag-in import · jumping to a hit's line |
@@ -480,7 +491,19 @@ pushed: see §9 of the same document.
 
 Tests are layered in four tiers: **pure unit tests** → **GPUI headless window tests** → **integration / contract tests** → **real-machine probes** (requiring actual databases, `#[ignore]` by default, following the convention that "a default `cargo test` must not require external services").
 
-> **Latest full baseline (2026-10-23, eleventh run r9; see [`docs/architecture/module-status.md`](docs/architecture/module-status.md) §6.10 A.3; the previous r2 baseline is in §6.9)**:
+> **Latest full baseline (2026-12-03, `RDS-beta-0.2.17`)**:
+>
+> - `cargo test --workspace --no-fail-fast --test-threads=1` = **291 result blocks all green · 5828 passed · 0 failed · 43 ignored** (the two real-database probes `probe_duckdb_extensions` / `probe_and_connect_all_fixtures` are excluded under the standing convention)
+> - `cargo check-all --offline -j 2` = **0 error / 0 warning**; `cargo clippy-all` = **0 error** (1366 standing style lints)
+> - `cargo test -p rds-ui-guard` = **5 passed** (no raw sizes / no raw colors / panel registration / shared-field allowlist contracts)
+> - CI (`clippy (Linux)` / `clippy (Windows)` / `ui-guard`) all green on that tag's commit
+> - **Not a gate**: `cargo fmt --check` still does not gate the build (existing files carry rustfmt drift; the repo only formats the hunk in hand)
+
+> **0.2.18 dev-build addendum (untagged; see [`docs/release/notes/RDS-beta-0.2.18.md`](docs/release/notes/RDS-beta-0.2.18.md))**:
+> `cargo test --workspace -j 1 --no-fail-fast` (`RUST_TEST_THREADS=1`) = **300 result blocks all green · 6070 passed · 0 failed**;
+> `cargo clippy --workspace --all-targets -j 2` cleared the 1366 standing style lints to **0** (0 error / 0 warning; design-level lints closed with explicit allowances plus written rationale).
+
+> **Historical baseline (2026-10-23, 0.2.4-era eleventh run r9, kept for reference; see [`docs/architecture/module-status.md`](docs/architecture/module-status.md) §6.10 A.3)**:
 >
 > - `cargo test --workspace -j 2 --no-fail-fast` = **108 Running targets + 21 Doc-tests segments · 3162 passed · 1 failed · 48 ignored**; the single failure `quick_open::tests::clicking_a_row_executes_the_selected_action` is the phenomenon-1 case (mouse click on a command-panel row failing to open a right dock panel, tasks #21/#25), **explicitly deferred and not fixed in 0.2.4**; it is not a compile error. The 48 ignored = lib 28: 24 engine real-machine probes · 1 editor · 3 kernel, plus 20 Doc-tests: 16 engine · 1 each of connection / insight / plugin / workbench_shell
 > - Excluding the local-only diagnostic script `zz_fixture_probe`, **the project's own suite is 107 Running targets / 3161 passed**
