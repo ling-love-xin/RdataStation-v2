@@ -300,11 +300,11 @@ impl CellOutputs {
         };
         entry.outcome = Some(envelope.outcome().clone());
         // 跑时一个块都没收到、终态却是流：用终态的块拼一次（否则卡片正文是空的）
-        if entry.stream.is_empty() {
-            if let Some(Outcome::Stream(chunks)) = entry.outcome.as_ref() {
-                let text: String = chunks.iter().map(StreamChunk::text).collect();
-                entry.stream = text;
-            }
+        if entry.stream.is_empty()
+            && let Some(Outcome::Stream(chunks)) = entry.outcome.as_ref()
+        {
+            let text: String = chunks.iter().map(StreamChunk::text).collect();
+            entry.stream = text;
         }
         true
     }

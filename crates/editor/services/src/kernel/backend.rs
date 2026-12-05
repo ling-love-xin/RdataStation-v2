@@ -122,11 +122,10 @@ impl Router {
             return;
         }
         // 会话级事件（无 parent）：`Failed` / `Stopped` 置槽死，并唤醒当次执行让它如实收口
-        let session_dead = match &envelope.event {
-            KernelEvent::Failed(_) => true,
-            KernelEvent::Status(KernelStatus::Stopped) => true,
-            _ => false,
-        };
+        let session_dead = matches!(
+            &envelope.event,
+            KernelEvent::Failed(_) | KernelEvent::Status(KernelStatus::Stopped)
+        );
         if session_dead {
             state.dead = Some(match &envelope.event {
                 KernelEvent::Failed(text) => text.clone(),
@@ -205,11 +204,13 @@ impl KernelBackend {
         let mut events = client.take_events();
         let router = Arc::new(Router::new());
         let drain = Arc::clone(&router);
-        let _ = tokio::spawn(async move {
+        // detach：drain 任务与内核同寿命，宿主不持有 JoinHandle；丢弃句柄不会取消任务
+        // （写成 `let _ = tokio::spawn(..)` 会被 clippy 当成「误丢 future」，`drop` 才是明确表态）
+        drop(tokio::spawn(async move {
             while let Some(envelope) = events.recv().await {
                 drain.route(envelope);
             }
-        });
+        }));
         let slot = Arc::new(Slot {
             client: Mutex::new(client),
             gate: tokio::sync::Mutex::new(()),

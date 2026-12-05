@@ -616,12 +616,12 @@ fn boot_with_lockable(
 ///
 /// 与 `boot_with_meta` 只差一个端口：默认夹具的内核口如实拒绝解析（老装配的诚实形态），
 /// 而"跑一格 / 全部运行"必须真提交到通道上才看得见排程。
-fn boot_with_kernel<'a>(
-    cx: &'a mut TestAppContext,
+fn boot_with_kernel(
+    cx: &mut TestAppContext,
     exec: Arc<FakeExec>,
     file: Arc<FakeFile>,
     meta: Option<Rc<dyn MetaPort>>,
-) -> (Rc<AppEditorGateway>, &'a mut gpui_kit::VisualTestContext) {
+) -> (Rc<AppEditorGateway>, &mut gpui_kit::VisualTestContext) {
     let slot: Rc<RefCell<Option<Rc<AppEditorGateway>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {

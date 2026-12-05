@@ -2532,10 +2532,10 @@ impl Entry {
                 .map(|mut run| run.runner.cancel())
                 .is_some()
         };
-        if stopped_schedule {
-            if let Some(ledger) = self.ledger() {
-                ledger.borrow_mut().finish_run(id, true);
-            }
+        if stopped_schedule
+            && let Some(ledger) = self.ledger()
+        {
+            ledger.borrow_mut().finish_run(id, true);
         }
         // ② 在飞的那条：句柄表里没有 = 没有提交出去（或刚结束）
         let Some(handle) = self.inflight.borrow().get(id).cloned() else {

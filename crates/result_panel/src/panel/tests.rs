@@ -7939,15 +7939,14 @@ fn auto_refresh_stops_after_a_failed_projection(cx: &mut gpui_kit::TestAppContex
     let queue = panel.read_with(cx, |p, _| p.queue.clone());
 
     // 失败投影：只有错误卡片，没有网格（与宿主失败回执同形）
-    let failed = || {
-        let mut input = super::ResultSyncInput::default();
-        input.empty = "查询失败".to_string();
-        input.error_card = Some(crate::error_card::ErrorCard {
-            message: "连接被拒绝".to_string(),
-            location: None,
-        });
-        input
-    };
+    let failed = || super::ResultSyncInput {
+            empty: "查询失败".to_string(),
+            error_card: Some(crate::error_card::ErrorCard {
+                message: "连接被拒绝".to_string(),
+                location: None,
+            }),
+            ..Default::default()
+        };
 
     // 出厂「错误时停止」是勾着的（`RefreshSettings.java:27`），这里只开表
     cx.update(|_, app| {

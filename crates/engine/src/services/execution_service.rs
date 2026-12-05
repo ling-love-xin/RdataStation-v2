@@ -543,7 +543,7 @@ mod export_tests {
 
         let columns = vec!["id".to_string(), "v".to_string()];
         let types = vec!["VARCHAR".to_string(), "VARCHAR".to_string()];
-        let rows = vec![
+        let rows = [
             vec![json!("1"), Value::Null],
             vec![json!("2"), json!("NULL")],
             vec![json!("3"), json!("")],
@@ -587,7 +587,7 @@ mod export_tests {
 
         let columns = vec!["id".to_string(), "v".to_string()];
         let types = vec!["VARCHAR".to_string(), "VARCHAR".to_string()];
-        let rows = vec![
+        let rows = [
             vec![json!("1"), Value::Null],
             vec![json!("2"), json!("x|y")],
         ];

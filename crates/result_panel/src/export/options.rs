@@ -123,11 +123,11 @@ impl CsvOptions {
             parts.push(format!("NEW_LINE E{}", sql_text(new_line)));
         }
         // PREFIX / SUFFIX：DuckDB 硬要求成对 + 无表头，缺一个就整对不写（写半个必报错）
-        if !self.header {
-            if let (Some(prefix), Some(suffix)) = (&self.prefix, &self.suffix) {
-                parts.push(format!("PREFIX {}", sql_text(prefix)));
-                parts.push(format!("SUFFIX {}", sql_text(suffix)));
-            }
+        if !self.header
+            && let (Some(prefix), Some(suffix)) = (&self.prefix, &self.suffix)
+        {
+            parts.push(format!("PREFIX {}", sql_text(prefix)));
+            parts.push(format!("SUFFIX {}", sql_text(suffix)));
         }
         parts
     }
@@ -285,10 +285,10 @@ impl ParquetOptions {
                 parts.push(format!("COMPRESSION_LEVEL {}", level.clamp(1, 22)));
             }
         }
-        if let Some(rows) = self.row_group_size {
-            if rows > 0 {
-                parts.push(format!("ROW_GROUP_SIZE {rows}"));
-            }
+        if let Some(rows) = self.row_group_size
+            && rows > 0
+        {
+            parts.push(format!("ROW_GROUP_SIZE {rows}"));
         }
         if let Some(bytes) = &self.row_group_size_bytes {
             let bytes = bytes.trim();
@@ -297,15 +297,15 @@ impl ParquetOptions {
                 parts.push(format!("ROW_GROUP_SIZE_BYTES {}", sql_text(bytes)));
             }
         }
-        if let Some(files) = self.row_groups_per_file {
-            if files > 0 {
-                parts.push(format!("ROW_GROUPS_PER_FILE {files}"));
-            }
+        if let Some(files) = self.row_groups_per_file
+            && files > 0
+        {
+            parts.push(format!("ROW_GROUPS_PER_FILE {files}"));
         }
-        if let Some(limit) = self.data_page_size_limit {
-            if limit > 0 {
-                parts.push(format!("DATA_PAGE_SIZE_LIMIT {limit}"));
-            }
+        if let Some(limit) = self.data_page_size_limit
+            && limit > 0
+        {
+            parts.push(format!("DATA_PAGE_SIZE_LIMIT {limit}"));
         }
         // 0 有意义（关掉字典编码），不按「非零才写」处理
         if let Some(limit) = self.dictionary_size_limit {

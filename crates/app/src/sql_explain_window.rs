@@ -1109,52 +1109,52 @@ impl ExplainWindow {
         }
 
         // 剖析：全局指标（按命名空间；只列有值的项，避免 95 行全零噪声）
-        if self.view == ExplainView::Profile {
-            if let Some(run) = self.profile.as_ref() {
-                if let Some(total) = run.total_ms() {
-                    stack = stack.child(
-                        div()
-                            .flex_none()
-                            .pt_1()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(SharedString::from(format!("全局 · 总耗时 {total:.2} ms"))),
-                    );
-                }
-                let mut list = DescriptionList::vertical().label_width(rems(9.0)).bordered(false);
-                let mut shown = 0usize;
-                let mut hidden = 0usize;
-                for (namespace, values) in run.groups() {
-                    for (name, value) in values {
-                        let plain = value.trim().to_string();
-                        let non_zero = plain != "0" && plain != "0.0" && plain != "0.000000";
-                        if !non_zero {
-                            hidden += 1;
-                            continue;
-                        }
-                        shown += 1;
-                        if shown <= 40 {
-                            list = list.item(format!("{namespace}.{name}"), plain, 1);
-                        }
+        if self.view == ExplainView::Profile
+            && let Some(run) = self.profile.as_ref()
+        {
+            if let Some(total) = run.total_ms() {
+                stack = stack.child(
+                    div()
+                        .flex_none()
+                        .pt_1()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(format!("全局 · 总耗时 {total:.2} ms"))),
+                );
+            }
+            let mut list = DescriptionList::vertical().label_width(rems(9.0)).bordered(false);
+            let mut shown = 0usize;
+            let mut hidden = 0usize;
+            for (namespace, values) in run.groups() {
+                for (name, value) in values {
+                    let plain = value.trim().to_string();
+                    let non_zero = plain != "0" && plain != "0.0" && plain != "0.000000";
+                    if !non_zero {
+                        hidden += 1;
+                        continue;
+                    }
+                    shown += 1;
+                    if shown <= 40 {
+                        list = list.item(format!("{namespace}.{name}"), plain, 1);
                     }
                 }
-                if shown > 0 {
-                    stack = stack.child(list);
-                }
-                if hidden > 0 || shown > 40 {
-                    stack = stack.child(
-                        div()
-                            .text_color(colors.muted_foreground)
-                            .child(SharedString::from(format!(
-                                "另有 {hidden} 项为 0{}（完整 95 项见「原始输出」）",
-                                if shown > 40 {
-                                    format!("、{} 项未列出", shown - 40)
-                                } else {
-                                    String::new()
-                                }
-                            ))),
-                    );
-                }
+            }
+            if shown > 0 {
+                stack = stack.child(list);
+            }
+            if hidden > 0 || shown > 40 {
+                stack = stack.child(
+                    div()
+                        .text_color(colors.muted_foreground)
+                        .child(SharedString::from(format!(
+                            "另有 {hidden} 项为 0{}（完整 95 项见「原始输出」）",
+                            if shown > 40 {
+                                format!("、{} 项未列出", shown - 40)
+                            } else {
+                                String::new()
+                            }
+                        ))),
+                );
             }
         }
 
@@ -1190,10 +1190,10 @@ impl ExplainWindow {
         } else {
             notes.push(format!("{} 步（本地推导）", self.static_state.plan.as_ref().map_or(0, |plan| plan.steps.len())));
         }
-        if let Some(profile) = self.profile.as_ref() {
-            if let Some(ms) = profile.total_ms() {
-                notes.push(format!("剖析 {ms:.2} ms"));
-            }
+        if let Some(profile) = self.profile.as_ref()
+            && let Some(ms) = profile.total_ms()
+        {
+            notes.push(format!("剖析 {ms:.2} ms"));
         }
 
         let mut status = StatusBar::new().left(

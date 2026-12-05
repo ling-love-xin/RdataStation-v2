@@ -1065,8 +1065,7 @@ fn the_value_filter_and_stats_hooks_are_installed_and_landed(cx: &mut TestAppCon
     // 列统计：列菜单载荷真能点（列名 → 面板切页并钉住作用列）
     let payload = cx.update(|_, cx| {
         let grid = host.read(cx).grids().0.clone();
-        let payload = grid.read(cx).delegate().column_stats_payload(1);
-        payload
+        grid.read(cx).delegate().column_stats_payload(1)
     });
     let (hook, name, text) = payload.expect("列统计钩子装上后菜单载荷要给出");
     cx.update(|_, cx| hook(name, text, cx));

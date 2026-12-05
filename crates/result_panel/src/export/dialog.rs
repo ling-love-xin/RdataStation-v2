@@ -303,15 +303,15 @@ impl ExportDialog {
             return Err(ExportDialogError::NoPath);
         };
         // 目录形态没有「文件扩展名」这回事
-        if self.path_kind() == PathKind::File {
-            if let Some(found) = path.extension().and_then(|extension| extension.to_str()) {
-                let expected = self.format.extension();
-                if !found.eq_ignore_ascii_case(expected) {
-                    return Err(ExportDialogError::ExtensionMismatch {
-                        expected,
-                        found: found.to_string(),
-                    });
-                }
+        if self.path_kind() == PathKind::File
+            && let Some(found) = path.extension().and_then(|extension| extension.to_str())
+        {
+            let expected = self.format.extension();
+            if !found.eq_ignore_ascii_case(expected) {
+                return Err(ExportDialogError::ExtensionMismatch {
+                    expected,
+                    found: found.to_string(),
+                });
             }
         }
         self.validate_options()

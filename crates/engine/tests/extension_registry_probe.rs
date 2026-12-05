@@ -71,10 +71,11 @@ async fn record_best_effort_lands_a_row_and_an_operation() {
     let mut registry = None;
     for _ in 0..50 {
         registry = read_registry().await;
-        if let Some((extensions, operations)) = &registry {
-            if !extensions.is_empty() && !operations.is_empty() {
-                break;
-            }
+        if let Some((extensions, operations)) = &registry
+            && !extensions.is_empty()
+            && !operations.is_empty()
+        {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

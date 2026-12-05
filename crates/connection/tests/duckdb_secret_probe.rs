@@ -147,12 +147,12 @@ fn ensure_extension(conn: &duckdb::Connection, ext: &str) -> bool {
 /// 打印 `duckdb_secrets()`（列名从 DESCRIBE 拿，避免版本间改名）
 fn dump_secrets(conn: &duckdb::Connection, tag: &str) {
     let mut columns: Vec<String> = Vec::new();
-    if let Ok(mut describe) = conn.prepare("DESCRIBE SELECT * FROM duckdb_secrets()") {
-        if let Ok(mut rows) = describe.query([]) {
-            while let Some(row) = rows.next().unwrap_or(None) {
-                if let Ok(name) = row.get::<_, String>(0) {
-                    columns.push(name);
-                }
+    if let Ok(mut describe) = conn.prepare("DESCRIBE SELECT * FROM duckdb_secrets()")
+        && let Ok(mut rows) = describe.query([])
+    {
+        while let Some(row) = rows.next().unwrap_or(None) {
+            if let Ok(name) = row.get::<_, String>(0) {
+                columns.push(name);
             }
         }
     }
@@ -497,12 +497,12 @@ fn probe_extension_lookup_layout() {
 
     // 扩展清单：列名从 DESCRIBE 拿，整行打印
     let mut columns: Vec<String> = Vec::new();
-    if let Ok(mut describe) = conn.prepare("DESCRIBE SELECT * FROM duckdb_extensions()") {
-        if let Ok(mut rows) = describe.query([]) {
-            while let Some(row) = rows.next().unwrap_or(None) {
-                if let Ok(name) = row.get::<_, String>(0) {
-                    columns.push(name);
-                }
+    if let Ok(mut describe) = conn.prepare("DESCRIBE SELECT * FROM duckdb_extensions()")
+        && let Ok(mut rows) = describe.query([])
+    {
+        while let Some(row) = rows.next().unwrap_or(None) {
+            if let Ok(name) = row.get::<_, String>(0) {
+                columns.push(name);
             }
         }
     }
@@ -517,17 +517,21 @@ fn probe_extension_lookup_layout() {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    if !columns.is_empty() {
-        if let Ok(mut stmt) = conn.prepare(&select) {
-            if let Ok(mut rows) = stmt.query([]) {
-                while let Some(row) = rows.next().unwrap_or(None) {
-                    let mut cells: Vec<String> = Vec::new();
-                    for index in 0..columns.len() {
-                        cells.push(row.get::<_, Option<String>>(index).ok().flatten().unwrap_or_default());
-                    }
-                    eprintln!("· {}", cells.join(" | "));
-                }
+    if !columns.is_empty()
+        && let Ok(mut stmt) = conn.prepare(&select)
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Some(row) = rows.next().unwrap_or(None) {
+            let mut cells: Vec<String> = Vec::new();
+            for index in 0..columns.len() {
+                cells.push(
+                    row.get::<_, Option<String>>(index)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                );
             }
+            eprintln!("· {}", cells.join(" | "));
         }
     }
 
