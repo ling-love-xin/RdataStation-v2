@@ -8,7 +8,10 @@
 use editor_model::contract::lsp::{CompletionItem as ModelItem, CompletionKind};
 
 /// 一屏最多显示的候选（超出按得分截断，`is_incomplete` 另行透出）
-pub const MAX_ITEMS: usize = 12;
+///
+/// 与 `app` 层向候选目录请求的上限（`rds_app::sql_completion::CANDIDATE_LIMIT` = 60）
+/// 不是同一个量：那边是取数，这边是显示。刻意不共名。
+pub const MAX_VISIBLE: usize = 12;
 
 /// 匹配质量（越小越靠前）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,9 +162,9 @@ pub fn build(items: &[ModelItem], typed: &str) -> CompletionView {
             .then(left.1.cmp(&right.1))
             .then_with(|| left.3.label.to_lowercase().cmp(&right.3.label.to_lowercase()))
     });
-    let is_incomplete = items.len() > MAX_ITEMS;
+    let is_incomplete = items.len() > MAX_VISIBLE;
     let mut view = CompletionView {
-        items: kept.into_iter().take(MAX_ITEMS).map(|(_, _, _, item)| item).collect(),
+        items: kept.into_iter().take(MAX_VISIBLE).map(|(_, _, _, item)| item).collect(),
         selected: 0,
         is_incomplete,
     };

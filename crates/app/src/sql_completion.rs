@@ -26,7 +26,11 @@ use gpui_kit::{App, Task, Window};
 use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
 
 /// 每次弹层最多给几条（够选就行；再多反而难找）
-pub const MAX_ITEMS: usize = 60;
+///
+/// 这是**向候选目录请求的上限**；编辑器弹层一屏显示几条是另一个量
+/// （`rds_editor_ui::body::completion::MAX_VISIBLE`）。两者刻意不共名：
+/// 取数放宽、显示收窄，共名容易被当成同一个量去「对齐」。
+pub const CANDIDATE_LIMIT: usize = 60;
 
 /// 候选目录来源：**同步 + 内存**（每次按键调一次；没载好给 `None`，不在按键里连库）
 pub type CatalogSource = Rc<dyn Fn() -> Option<Catalog>>;
@@ -55,7 +59,7 @@ impl CompletionProvider for SqlCompletionProvider {
         let plain = text.to_string();
         let request = completion::request_at(&plain, offset);
         let catalog = (self.catalog)().unwrap_or_default();
-        let items = completion::candidates(&catalog, &request, MAX_ITEMS)
+        let items = completion::candidates(&catalog, &request, CANDIDATE_LIMIT)
             .into_iter()
             .map(to_item)
             .collect();

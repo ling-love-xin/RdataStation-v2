@@ -7,7 +7,7 @@
 use editor_model::contract::lsp::{
     CompletionItem as ModelItem, CompletionKind, LspPosition, Signature, SignatureHelp,
 };
-use rds_editor_ui::body::completion::{build, Match, MAX_ITEMS};
+use rds_editor_ui::body::completion::{build, Match, MAX_VISIBLE};
 use rds_editor_ui::body::decorations::{
     Decorations, DiagnosticLevel, Kind, Layer, OutOfOrder, ORDER,
 };
@@ -66,7 +66,7 @@ fn completion_caps_the_list_and_reports_incomplete() {
         .map(|index| item(&format!("c{index:02}"), &format!("c{index:02}"), CompletionKind::Column))
         .collect();
     let view = build(&items, "");
-    assert_eq!(view.items().len(), MAX_ITEMS);
+    assert_eq!(view.items().len(), MAX_VISIBLE);
     assert!(view.is_incomplete(), "超出上限要透出 incomplete");
     let exact = build(&items[..3], "");
     assert!(!exact.is_incomplete());
