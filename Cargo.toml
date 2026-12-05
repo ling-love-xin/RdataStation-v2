@@ -170,9 +170,19 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # `tree-sitter-sql` 全仓无调用点（2026-12-06 摘除，见
 # `docs/architecture/ui/highlighter-capability-release.md` §2.5）。
 # 其余语言不编 grammar：它们落在 `纯文本` 档案里，只做渲染 + 缩进折叠，不做语法级着色。
-gpui-kit = { version = "0.12.0", features = [
+#
+# 单引擎：只启用 `gpui-fast`，关闭 default 里的 `gpui-pre`。
+# `gpui-kit` 的 `default = ["gpui-pre", "component", "assets", "x11", "web-threads"]`，
+# 除 `gpui-pre` 外其余在此显式补回，避免关默认时丢图标资源与跨平台开关。
+# 不关默认会让两个引擎同时编译：`gpui-fast-windows` 与 `gpui-pre-windows`
+# 各带一套 Windows 平台层，accesskit 0.24 / 0.25 两代并存（见
+# `docs/architecture/dependencies/windows-sys-convergence-2026-12-06.md` §6）。
+gpui-kit = { version = "0.12.0", default-features = false, features = [
     "gpui-fast",
     "component",
+    "assets",
+    "x11",
+    "web-threads",
     "tree-sitter",
     "tree-sitter-python",
     "tree-sitter-rust",

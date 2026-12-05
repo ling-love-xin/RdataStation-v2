@@ -1,37 +1,41 @@
-//! 构建脚本：Windows 下把 `assets/icons/icon.ico` 嵌入 exe 资源。
+//! 构建脚本：Windows 下把应用图标与可执行文件清单（manifest）嵌入 exe 资源。
 //!
-//! GPUI 的 Windows 平台注册窗口类时从当前模块资源 **ID=1** 加载图标
-//! （见 gpui-pre-windows 的 `load_icon`：`LoadImageW(module, PCWSTR(1), IMAGE_ICON, ...)`），
+//! **图标**：GPUI 的 Windows 平台注册窗口类时从当前模块资源 **ID=1** 加载图标
+//! （见 gpui-pre-windows / gpui-fast-windows 的 `load_icon`：`LoadImageW(module, PCWSTR(1), IMAGE_ICON, ...)`），
 //! 因此把应用图标以 ID=1 嵌入 exe，即可让窗口图标与任务栏图标生效。
 //!
-//! **清单（manifest）不要在这里再嵌一份。** 现状：
-//! - `gpui-pre` 0.3.11 的 build.rs 在其默认 feature `windows-manifest` 下用
-//!   `embed-resource` 编 `resources/windows/gpui.rc`，清单资源 ID=1；
-//!   内容已覆盖 gpui-fast 的全部要求（`asInvoker`、Win10 supportedOS
-//!   `{8e0f7a12-...}`、`dpiAware true/pm`、`dpiAwareness PerMonitorV2`、
-//!   `heapType SegmentHeap`、comctl32 v6）。
-//! - `gpui-kit` 带 `gpui-fast` 时给 `gpui-fast` 开的是
-//!   `windows-manifest-provided-by-host`，gpui-fast 因此**不**自嵌清单。
-//! - 于是本项目（gpui-pre + gpui-fast 双核心）的清单由 gpui-pre 提供；
-//!   若本脚本再 `set_manifest`，链接会报
-//!   `CVTRES: fatal error CVT1100: 资源重复，类型 MANIFEST，名称 1` → `LNK1123`。
+//! **清单（manifest）由本脚本提供。** 2026-12-06 起为单引擎 `gpui-fast`
+//! （`Cargo.toml` 中 `gpui-kit` 用 `default-features = false` 关闭了 `gpui-pre`）：
+//! - 原先清单由 `gpui-pre` 的 build.rs 用 `embed-resource` 编 `resources/windows/gpui.rc`
+//!   提供（资源 ID=1），关闭 `gpui-pre` 后这条来源消失；
+//! - `gpui-fast` 在 `windows-manifest-provided-by-host` 特性下**不自嵌**清单
+//!   （`gpui-kit` 的 `gpui-fast` feature 就给它开的是这个），因此必须由宿主补上，
+//!   否则 exe 没有清单：高 DPI 会模糊、comctl32 v6 不生效。
+//! - 内容取自 `gpui-pre 0.3.15` 的 `resources/windows/gpui.manifest.xml`，逐字一致：
+//!   `asInvoker`、Win10 supportedOS、`dpiAware true/pm`、`dpiAwareness PerMonitorV2`、
+//!   `heapType SegmentHeap`、comctl32 v6。
 //!
-//! 只有将来**去掉 gpui-pre、只留 gpui-fast** 时才需要在本脚本里补一份清单
-//! （届时 gpui-fast 自己也不嵌了，exe 会完全没有清单，高 DPI 会模糊）。
+//! 资源 ID 由 `winresource` 的 `FILETYPE`（默认 1）决定，生成 `1 24 "app.manifest"`，
+//! 与原先 `gpui.rc` 的 `1 RT_MANIFEST` 等价。**不要**再额外声明一份清单，
+//! 否则链接期会报 `CVTRES: fatal error CVT1100: 资源重复，类型 MANIFEST，名称 1`。
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/icons/icon.ico");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let icon = root.join("assets/icons/icon.ico");
+    let manifest = root.join("assets/windows/app.manifest");
+
+    println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rerun-if-changed=build.rs");
 
     #[cfg(windows)]
     {
-        let icon =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/icon.ico");
         let mut res = winresource::WindowsResource::new();
         res.set_icon(icon.to_str().expect("icon.ico 路径需为合法 UTF-8"));
+        res.set_manifest_file(manifest.to_str().expect("app.manifest 路径需为合法 UTF-8"));
         // 缺少 rc.exe（Windows SDK）时不阻断构建，仅告警提示。
         if let Err(e) = res.compile() {
-            println!("cargo:warning=嵌入应用图标失败（任务栏图标将回退系统默认）: {e}");
+            println!("cargo:warning=嵌入图标/清单失败（任务栏图标与高 DPI 将回退系统默认）: {e}");
         }
     }
 }
