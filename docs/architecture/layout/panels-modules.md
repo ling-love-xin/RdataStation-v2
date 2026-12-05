@@ -101,11 +101,14 @@
 > 只用这个工厂插座渲染面板本体，工厂由 app 侧 `install_history_panel` 装入——工作台不建面板、
 > 也不持历史数据（`HistoryView` 退役后不留第二份状态）。
 >
-> 结果区那三个口（2026-12-01 补登记，同属「宿主级插口、不跨模块」）：`export_path_slot` 是导出
-> 选路径（弹系统文件对话框，`None` = 用户取消，与另存为同口径）；`reveal_object_slot` 是引用页
+> 结果区那四个口（2026-12-01 补登记、2026-12-05 补 `export_dir_slot`，同属「宿主级插口、不跨模块」）：
+> `export_path_slot` 是导出
+> 选路径（弹系统文件对话框，`None` = 用户取消，与另存为同口径）；`export_dir_slot` 是分区 / 多文件
+> 导出的**选目录**口（`COPY` 带 `PARTITION_BY` / `PER_THREAD_OUTPUT` / `FILENAME_PATTERN` 时写一整个
+> 目录，系统对话框是 `pick_folder`，与选文件分开——两种对话框不能合成一个口）；`reveal_object_slot` 是引用页
 > 「打开目标对象」的导航定位（形状 `Fn(engine::ObjectRef)`，`engine` 是两边都认的类型，不破门禁 ②）；
 > `result_style_slot` 是设置页改结果集偏好后让**已上屏**面板即时重读的口（`Fn(&mut App)`，不带
-> `Window`——借设置窗口的渲染上下文去刷别处的面板是错的）。三者都由 `rds-app` 装配、工作台只转发。
+> `Window`——借设置窗口的渲染上下文去刷别处的面板是错的）。四者都由 `rds-app` 装配、工作台只转发。
 > 同批补登记的 `open_config_center_at` 是配置中心的**深链**：与 `open_config_center` 分两路——
 > 定位要带档案名（连接对话框「编辑此档案」），「管理」按钮只需要落域。
 >

@@ -290,6 +290,9 @@ pub struct EditorResultHost {
     /// 导出选路径口（M7-3-4b-2b-2）：`(默认文件名 stem, 扩展名, window, cx) → 用户选的路径`。
     /// `None` = 未装配 → 导出如实报「未接入保存对话框」，不假装写完。
     pub(crate) export_path: Option<workbench::editor_seam::ExportPathPort>,
+    /// 导出选目录口（K5d-3）：`(默认子目录名, window, cx) → 用户选的目录`。
+    /// 只在 `ExportSettings::writes_multiple_files()` 为真时用；`None` = 未装配 → 如实报「未接入目录选择」。
+    pub(crate) export_dir: Option<workbench::editor_seam::ExportDirPort>,
     /// 导航定位口（M7-3-4b-2b-2）：引用页「打开目标对象」把目标表交给工作台 `request_reveal`。
     /// `None` = 未装配 → 如实报「未接入导航定位」。
     pub(crate) reveal_object: Option<workbench::editor_seam::RevealObjectPort>,
@@ -604,6 +607,7 @@ impl EditorResultHost {
             edit_target,
             key_probe: None,
             export_path: None,
+            export_dir: None,
             reveal_object: None,
         }
     }
@@ -654,6 +658,18 @@ impl EditorResultHost {
     ) -> Self {
         self.export_path = export_path;
         self.reveal_object = reveal_object;
+        self
+    }
+
+    /// 装导出选目录口（K5d-3）：分区 / 多文件导出的文件夹选择，与选路径口分开装。
+    ///
+    /// 单独一个方法而不是塞进 `with_result_io`：两支对话框的使用频次差很多（单文件是常态），
+    /// 目录口可以晚装配 / 不装配，缺了只影响目录形态，不该连累普通导出。
+    pub fn with_export_dir(
+        mut self,
+        export_dir: Option<workbench::editor_seam::ExportDirPort>,
+    ) -> Self {
+        self.export_dir = export_dir;
         self
     }
 

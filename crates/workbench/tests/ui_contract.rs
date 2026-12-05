@@ -1148,6 +1148,9 @@ fn shared_fields_are_whitelisted() {
         // 编辑器网关插口（M7 F-6c / B-2 系列）：`Rc<dyn EditorGateway>` 的宿主级插座，
         // 工作台经它读面板 / 发送信号，**不 import 任何编辑器 crate**（门禁 ②）。
         "editor_gateway",
+        // 结果区导出选目录口（K5d-3，2026-12-05）：分区 / 多文件导出写一整个目录，
+        // 系统对话框是 `pick_folder`；同样只转发「问用户」。
+        "export_dir_slot",
         // 结果区导出选路径口（2026-12-01）：导出要弹系统文件对话框，工作台装配、`rds-app`
         // 结果区按需取用；只转发「问用户」，不持结果数据。
         "export_path_slot",

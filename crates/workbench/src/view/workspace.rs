@@ -726,6 +726,13 @@ impl WorkbenchView {
                     .add_filter(extension.to_uppercase(), &[extension])
                     .save_file()
             }));
+            // 目录形态（`PARTITION_BY` / `PER_THREAD_OUTPUT` / `FILENAME_PATTERN`）：DuckDB 往
+            // 一个目录里写多个文件，选的是文件夹不是文件，所以是另一个口、另一个对话框。
+            shared.install_export_dir(Rc::new(|stem: &str, _window, _cx| {
+                rfd::FileDialog::new()
+                    .set_title(format!("选择导出目录（{stem}）"))
+                    .pick_folder()
+            }));
             let shared_for_reveal = shared.clone();
             shared.install_reveal_object(Rc::new(move |object| {
                 // 与 Quick Open「在树中定位」同一口径：切左面板到数据源 + 入队定位请求，
