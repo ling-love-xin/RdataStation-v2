@@ -221,19 +221,58 @@ pub struct DiffResult {
     pub right_label: String,
 }
 
+/// 书签属于哪个作用域（决定相对路径从哪儿算、点击时怎么还原绝对路径）。
+///
+/// 两处载体的分工是既定口径（见 `editor_ports::meta`）：草稿箱文件的书签在集中 sidecar，
+/// 项目内其他文件的书签在项目库 `file_bookmarks` 表。管理面要两处都列，
+/// 但它们的 `relative_path` 一个从草稿模块起算、一个从项目根起算，必须标出来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BookmarkScope {
+    /// 草稿箱文件：`relative_path` 相对 `.{项目}/scratchpad/`
+    #[default]
+    Scratchpad,
+    /// 项目内普通文件：`relative_path` 相对项目根
+    Project,
+}
+
 /// 跨文件书签行（书签管理面，2026-11-25 用户拍板放草稿箱）：草稿目录各文件的
 /// **文件旁 sidecar**（file-meta 约定）扫描回填；`label` 即便签（编辑器书签按钮
 /// 旁输入的说明文字，悬停备注同一数据源）。归档侧只读引用查看，不在此链路。
+///
+/// 2026-12-05 扩一档：项目内**非草稿箱**文件的书签落在项目库 `file_bookmarks`，
+/// 同一分组也要列出来（否则那些书签在 UI 上没有管理入口），靠 `scope` 区分相对路径基准。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScratchpadBookmarkRow {
-    /// 模块内相对路径（`/` 分隔）。
+    /// 相对路径（`/` 分隔）；基准由 `scope` 决定。
     pub relative_path: String,
-    /// 文件名（展示主文本）。
+    /// 展示主文本：草稿箱给文件名，项目文件给项目内相对路径（重名文件要分得清）。
     pub name: String,
     /// 行号（1 基；跳行端口吃 `u32`）。
     pub line: u32,
     /// 便签（书签说明文字；空串 = 无便签）。
     pub label: String,
+    /// 相对路径从哪儿算。
+    pub scope: BookmarkScope,
+}
+
+impl ScratchpadBookmarkRow {
+    /// 跳到这一行时交给宿主的「文件」字符串。
+    ///
+    /// 口径来自跳行端口（`ScratchpadHost::open_search_hit`）：**相对路径**按草稿模块解析、
+    /// **绝对路径**原样打开。所以草稿箱行给模块内相对路径（宿主再拼 `scratchpad/`），
+    /// 项目行给项目根 + 项目内相对路径的绝对路径——否则项目行会被拼到草稿目录下，
+    /// 跳到一个不存在的文件。
+    pub fn hit_file(&self, project_root: Option<&std::path::Path>) -> String {
+        match self.scope {
+            BookmarkScope::Scratchpad => self.relative_path.clone(),
+            BookmarkScope::Project => match project_root {
+                Some(root) => root.join(&self.relative_path).display().to_string(),
+                // 没有项目根（理论上不会：项目行只在项目库存在时才有）→ 退回相对路径，
+                // 宁可让宿主报"打不开"也不要凭空拼一个路径
+                None => self.relative_path.clone(),
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -295,5 +334,38 @@ mod tests {
         assert!(meta.bound_connections.is_empty());
         assert!(meta.last_executed_at.is_none());
         assert_eq!(meta.preferred_connection(), None);
+    }
+
+    /// 书签分组的跳行口径：草稿箱行给模块内相对路径（宿主拼草稿目录），
+    /// 项目行给绝对路径（宿主原样打开）。两行都由同一个 `hit_file` 出串。
+    #[test]
+    fn bookmark_rows_resolve_the_hit_file_by_scope() {
+        let root = std::path::Path::new("D:/proj");
+        let scratchpad = ScratchpadBookmarkRow {
+            relative_path: "a.sql".into(),
+            name: "a.sql".into(),
+            line: 1,
+            label: String::new(),
+            scope: BookmarkScope::Scratchpad,
+        };
+        assert_eq!(scratchpad.hit_file(Some(root)), "a.sql", "草稿箱行保持相对");
+
+        let project = ScratchpadBookmarkRow {
+            relative_path: "queries/q.sql".into(),
+            name: "queries/q.sql".into(),
+            line: 2,
+            label: "复核".into(),
+            scope: BookmarkScope::Project,
+        };
+        assert_eq!(
+            project.hit_file(Some(root)),
+            root.join("queries/q.sql").display().to_string(),
+            "项目行还原成绝对路径"
+        );
+        assert_eq!(
+            project.hit_file(None),
+            "queries/q.sql",
+            "没有项目根时退回相对路径（不凭空拼）"
+        );
     }
 }

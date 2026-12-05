@@ -279,6 +279,12 @@ impl MetaPort for WorkbenchMeta {
         self.scratchpad_relative(path).is_some()
     }
 
+    /// 管理面（草稿箱「书签」分组）两处都扫：草稿箱 sidecar + 项目库 `file_bookmarks`。
+    /// 所以"会被列出来"= 草稿箱文件 **或** 项目内普通文件；项目外文件只写文件旁 sidecar，没人列。
+    fn bookmarks_are_listed(&self, path: &str) -> bool {
+        self.portable_is_shared(path) || self.bookmark_scope(path).is_some()
+    }
+
     fn save_local(&self, path: &str, state: &LocalDocState) -> Result<(), ContractError> {
         let target = self.local_path(path);
         if state.is_empty() {

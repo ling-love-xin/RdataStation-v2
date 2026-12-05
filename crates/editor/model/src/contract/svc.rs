@@ -309,4 +309,16 @@ pub trait MetaPort {
     fn portable_is_shared(&self, _path: &str) -> bool {
         false
     }
+
+    /// 这份文件的书签是否出现在**跨文件管理面**（草稿箱「书签」分组）
+    ///
+    /// 与 `portable_is_shared` 分开是因为两者载体不同但去向相同：草稿箱文件的集中 sidecar，
+    /// 以及项目内普通文件的项目库 `file_bookmarks`（2026-12-05 起分组两处都列）。
+    /// 宿主据它决定书签落盘后要不要叫管理面重扫；只写在文件旁 sidecar 的文件（项目外）
+    /// 无管理面，不必通知。
+    ///
+    /// 默认 `false`：未知载体一律当"无管理面"。
+    fn bookmarks_are_listed(&self, _path: &str) -> bool {
+        false
+    }
 }
