@@ -38,15 +38,16 @@ pub struct Editor {
     #[serde(default = "default_fold_close_keywords")]
     pub fold_close_keywords: String,
     /// 是否软换行（默认开，与内核 `EditorState` 默认一致；关闭后长行横向滚动）。
-    /// 即时生效：编辑器 render 权威同步点把设置值同步到内核 `set_soft_wrap`。
+    /// 即时生效：app 层建面板时灌（`AppEditorGateway`），设置变更经 `reapply_edit_prefs`
+    /// 重推 → 正文 render 同步点写内核 `set_soft_wrap`（刀 D-14）。
     #[serde(default = "default_soft_wrap")]
     pub soft_wrap: bool,
     /// 是否自动闭合括号 / 引号（默认开，与内核一致；关闭后输入 `(` 不再补 `)`）。
-    /// 即时生效：编辑器 render 权威同步点同步内核 `set_auto_close`。
+    /// 即时生效：同 `soft_wrap` 一条通道，落内核 `set_auto_close`。
     #[serde(default = "default_auto_close")]
     pub auto_close: bool,
     /// 是否智能缩进（默认开；Enter 后按括号结构 / 语言规则选缩进）。
-    /// 即时生效：编辑器 render 权威同步点同步内核 `set_smart_indent`。
+    /// 即时生效：同 `soft_wrap` 一条通道，落内核 `set_smart_indent`。
     #[serde(default = "default_smart_indent")]
     pub smart_indent: bool,
     /// AI 补全（Inline Completion）开关——**当前版本置灰**（registry 登记 disabled），

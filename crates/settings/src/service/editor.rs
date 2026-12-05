@@ -262,8 +262,12 @@ impl SettingsService {
     }
     /// 读取「自动换行」开关（设在设置页；`EditorHostPanel::render` 渲染权威同步点
     /// 读取 → 与面板缓存比较后同步内核 `set_soft_wrap`）。
+    /// 未注册 `Settings` 全局（集成测试 / 极早期）时回落到出厂默认，与书签两档同口径。
     pub fn soft_wrap(cx: &App) -> bool {
-        cx.global::<Settings>().editor.soft_wrap
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.soft_wrap,
+            None => crate::model::Editor::default().soft_wrap,
+        }
     }
     /// 自动换行开关：更新 global → 持久化 → 立即重绘所有窗口。
     ///
@@ -279,8 +283,12 @@ impl SettingsService {
     }
     /// 读取「自动闭合括号」开关（设在设置页；`EditorHostPanel::render` 渲染权威同步点
     /// 读取 → 与面板缓存比较后同步内核 `set_auto_close`）。
+    /// 未注册 `Settings` 全局时回落到出厂默认（同 `soft_wrap`）。
     pub fn auto_close(cx: &App) -> bool {
-        cx.global::<Settings>().editor.auto_close
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.auto_close,
+            None => crate::model::Editor::default().auto_close,
+        }
     }
     /// 自动闭合括号开关：更新 global → 持久化 → 立即重绘所有窗口。
     ///
@@ -296,8 +304,12 @@ impl SettingsService {
     }
     /// 读取「智能缩进」开关（设在设置页；`EditorHostPanel::render` 渲染权威同步点
     /// 读取 → 与面板缓存比较后同步内核 `set_smart_indent`）。
+    /// 未注册 `Settings` 全局时回落到出厂默认（同 `soft_wrap`）。
     pub fn smart_indent(cx: &App) -> bool {
-        cx.global::<Settings>().editor.smart_indent
+        match cx.try_global::<Settings>() {
+            Some(settings) => settings.editor.smart_indent,
+            None => crate::model::Editor::default().smart_indent,
+        }
     }
     /// 智能缩进开关：更新 global → 持久化 → 立即重绘所有窗口。
     ///

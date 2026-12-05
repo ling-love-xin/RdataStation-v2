@@ -1402,6 +1402,72 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 38 个二进制全绿。**为什么值得删**：留着它，下一个人接"折叠态落盘"会顺手写进 `PanelState`，
 那才真的会出现"界面折了、内核没折"的分裂。
 
+## 15.25 编辑行为三开关接线（2026-12-05，已实现，刀 D-14）
+
+**病根**（§17.1 C1 的落地）：`editor.soft_wrap` / `editor.auto_close` / `editor.smart_indent`
+三档在设置页点得动、也落盘，但**新栈没有任何消费点**。`rg smart_indent` 的 9 处命中全在
+`crates/settings`；`rg 'SettingsService::(soft_wrap|auto_close|smart_indent)'` 在 `crates/`
+**零命中**；registry 声明的消费点 `crates/editor/src/view/host.rs` 是旧栈路径（目录已不存在）。
+后果：关掉"智能缩进"，回车照旧按括号缩进——比置灰更糟，因为看不出没生效。
+
+**为什么不能直接让 ui 读设置**：`rds-editor-ui` 门禁 ② 只允许依赖 `editor_model` 与
+`gpui-kit`（见 `crates/editor/ui/Cargo.toml` 头注释），反向依赖 `rds-settings` 就是违规。
+所以通道是「app 读设置 → 推给视图 → 视图转给正文 → 正文渲染时落内核」。
+
+**三段实现**：
+1. `crates/editor/ui/src/body/edit_prefs.rs`（新）：`EditPrefs { soft_wrap, auto_close,
+   smart_indent }`（默认全开，与内核 `code_editor` 默认、设置出厂值三方一致）+
+   `EditorBody::set_edit_prefs` 只记期望值、`flush_edit_prefs` 在 `render` 里比一次
+   （`edit_prefs_wall` ≠ 期望值才写），三档分别落内核 `set_soft_wrap` / `set_auto_close` /
+   `set_smart_indent`。**落值必须在 render**：三个 setter 都要 `&mut Window`，而设置变更的
+   回调口（`Shared::bookmark_options` 那条 `Fn(&mut App)`）没有窗口。
+2. `crates/editor/ui/src/panel/view/edit_prefs.rs`（新）：`EditorView::set_edit_prefs` 一条转发，
+   与 `set_bookmark_options` 同一条纪律（视图不留第二份真相）。放在新文件是因为
+   `panel/view/mod.rs` 已 1196 行（门禁 ⑦ 硬线 1200）。
+3. `crates/app/src/editor_gateway.rs`：建面板时按 `SettingsService::{soft_wrap, auto_close,
+   smart_indent}` 灌一次（与书签两档同一个位置）；新增 `reapply_edit_prefs` 把改动重灌到所有
+   已打开视图。`crates/app/src/editor_install.rs` 里**复用** `install_bookmark_options` 那条
+   插座（它本来就随任何设置改动触发）——不为这两档新开一条插座，少一处"要记得调"的地方。
+
+**顺手删谎**：`crates/settings/src/registry/entries/editor.rs` 三条 `consumer` 从旧栈路径改成
+`crates/app/src/editor_gateway.rs::AppEditorGateway(...)`；`crates/settings/src/model/editor.rs`
+三条字段注释同步（"render 权威同步点"→"app 建面板灌 + reapply 重推"）。
+
+**内核回读口（vendor patch）**：`vendor/gpui-base/src/input/base/state.rs` 补
+`is_soft_wrap` / `is_auto_close` / `is_smart_indent` 三个只读口——原来的 setter 没有 getter，
+测试只能证明"我们记了期望值"，证明不了"内核收下了"。
+
+**验证**：`crates/editor/ui/tests/edit_prefs.rs`（新，2 条）——建窗后三档内核值 = `(true,true,true)`；
+推"全关"并出一帧后内核 = `(false,false,false)`；推回默认后恢复；重复推同一份不改内核。
+`cargo test -p rds-editor-ui` 39 个二进制全绿（38 + edit_prefs）。
+
+**仍未覆盖**：`editor.show_line_numbers` 属同一族但内核**连 setter 都没有**
+（`vendor/gpui-base/src/input/base/mode.rs:280 line_number()` 只读，值在 `LayoutMode`
+构造期定死）；要接得先给 vendor 补口。`editor.fold_*` 关键字表同理待查（本轮未动）。
+本轮只接这三档，其余见 §17.4。
+
+### 15.25.1 gpui-kit 0.12 迁移后的复验（2026-12-06）
+
+0.12 升级（`6c4f092a`）把我那三个 vendor 只读口一并带过来了
+（`vendor/gpui-base/src/input/base/state.rs:14282/14287/14292`，带「项目私有 patch」注释），
+D-14 因此解冻。复验时发现升级报告 §10.2 记的 `rds-app --test editor_gateway`
+**2 passed / 79 failed** 确实是本刀引入的，根因与修法：
+
+- **根因**：`SettingsService::soft_wrap` / `auto_close` / `smart_indent` 三个读口写的是
+  `cx.global::<Settings>()`，而 `crates/app/tests/editor_gateway.rs` 从不调
+  `SettingsService::init`，全局未注册 → 建面板时就 panic 在 `App::global`。
+  书签两档（`bookmark_hover_note` / `bookmark_column`）之所以没踩到，是因为它们早就写成
+  `try_global` + 出厂默认兜底。
+- **修法**（`crates/settings/src/service/editor.rs`）：三个读口改成同一口径
+  `match cx.try_global::<Settings>() { Some(s) => .., None => Editor::default()... }`。
+  只影响"全局未注册"这一个场景（真机上 `SettingsService::init` 必在启动时跑），
+  不改正常路径读数。
+- **复验**（全量重建后，`CARGO_INCREMENTAL=0`，`-j 2`）：
+  - `cargo check -p rds-editor-ui --tests` → `Finished` 3m51s，零 warning
+  - `cargo test -p rds-editor-ui` → 38 个测试块全 ok / 0 failed（含 `edit_prefs` 2 条）
+  - `cargo test -p rds-app --test editor_gateway` → **81 passed / 0 failed**
+
+
 ## 16. 遗留总账（2026-11-09 全量盘点）
 
 **盘点口径**：文档声明（§一 ~ §15）+ 代码内 `TODO|FIXME|未接线|暂不支持|暂不|遗留|待接线`
@@ -1506,7 +1572,7 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 
 | # | 项 | 代码证据 | 影响 | 处置 |
 | --- | --- | --- | --- | --- |
-| C1 | **`editor.smart_indent` 开关静默失效** | `rg smart_indent` 命中 9 处，全在 `crates/settings`（`registry/entries/editor.rs:183` 声明的消费点 `crates/editor/src/view/host.rs` 是旧栈路径，`crates/editor/src` 已不存在）；内核有口 `vendor/gpui-base/src/input/base/state.rs:13958 set_smart_indent`，新栈**零调用** | 用户把开关关掉，回车缩进行为不变——比"置灰"更糟（看起来能用） | 待接：在 app 层（ui 不依赖 settings，不能反向）取 `SettingsService::smart_indent` 后同步内核；接线前应把 registry 的 `consumer` 改成"未接线" |
+| C1 | **`editor.smart_indent` 开关静默失效** | `rg smart_indent` 命中 9 处，全在 `crates/settings`（`registry/entries/editor.rs:183` 声明的消费点 `crates/editor/src/view/host.rs` 是旧栈路径，`crates/editor/src` 已不存在）；内核有口 `vendor/gpui-base/src/input/base/state.rs:13958 set_smart_indent`，新栈**零调用**。同病还有 `soft_wrap` / `auto_close` 两档 | 用户把开关关掉，回车缩进行为不变——比"置灰"更糟（看起来能用） | **已修（D-14，§15.25）**：app 建面板灌 + `reapply_edit_prefs` 重推 → 正文 render 同步点落内核；`tests/edit_prefs.rs` 断言内核回读值 |
 | C2 | **`Layer::Dirty` 脏区层无生产者** | `crates/editor/ui/src/body/mod.rs:823` 注释自述「脏区层（`Layer::Dirty`）仍待接」；`decorations()` 只装 inlay + diagnostics；`Kind::Dirty` 只出现在 `tests/body.rs` / `tests/overlays.rs` | 改了哪些行没有 gutter 标记（VSCode 的 dirty-diff 槽缺） | 需先定语义：是"相对磁盘快照的差异"还是"本次会话的编辑过行"；定了再补生产者 |
 | C3 | **`set_inlay` 无生产调用方** | 定义 `body/mod.rs:666`；`rg set_inlay\(` 只有定义本身，`inlay::apply` 每次拿空集跑 | 参数名 / 类型提示（M7-7-4）没有数据来源，装好的层永远空 | 归 M7-7-4；数据源要么走 SQL 语义层，要么走 LSP `textDocument/inlayHint` |
 | C4 | **重命名无入口** | `crates/editor/services/src/lsp/client.rs:269 rename_params` 只有 `tests/lsp_caps_client.rs:221` 调用；没有命令、没有 provider、没有"应用编辑"的路径 | 符号/别名重命名（M7-7-3）不可用 | 归 M7-7-3；最小刀＝一条命令 + 词法级别名重命名（不依赖 LSP） |
@@ -1530,7 +1596,31 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 1. **C6 旧 `.rdsnote`**：按"旧数据不要"直接不迁移、只提示？还是做一次性 JSON→`# %%` 转换？
 2. **C2 脏区语义**：相对磁盘的差异，还是本次会话编辑过的行？
 3. **C8 状态栏折叠段**：要不要加（不加也不影响功能，只是没有文字回执）。
-4. **C1 顺带**：`registry/entries/editor.rs:183`、`:201` 两条 `consumer` 文本是旧栈路径，是否改成现状（一条"未接线"、一条"实现在 `crates/app/src/sql_completion.rs`，未覆写"）。
+4. ~~**C1 顺带**：`registry/entries/editor.rs` 两条 `consumer` 是旧栈路径~~ —— 已随 D-14 改成现状
+   （三条改指向 `AppEditorGateway`；`inline_completion` 那条仍写旧栈路径，放开置灰时一起改）。
+
+### 17.4 `editor.*` 设置项消费点总账（2026-12-05 复核，D-14 后）
+
+复核方法：对每个 key 在 `crates/**/*.rs` 里排除 `crates/settings` 后计数命中，命中还要人眼看是不是
+真消费（`indent_folding` 的 5 处全是 `fold_plan.rs` 的测试函数名，不算）。
+
+| key | 新栈消费点 | 结论 |
+| --- | --- | --- |
+| `editor.soft_wrap` / `editor.auto_close` / `editor.smart_indent` | `app/src/editor_gateway.rs`（建面板 + `reapply_edit_prefs`） | **D-14 已接**（§15.25） |
+| `editor.bookmark_hover_note` / `editor.bookmark_column` | `app/src/editor_gateway.rs`（`reapply_bookmark_options`） | 早已接（刀 3） |
+| `editor.show_line_numbers` | 无 | **缺口**：内核 `mode.rs:280 line_number()` 只读，`LayoutMode` 构造期固定，没有 setter |
+| `editor.show_folds` | 无 | 缺接线（内核有 `state.set_folding`，见 `element.rs:6575`） |
+| `editor.indent_folding` | 无（命中全是测试名） | 缺接线：`FoldPlan.indent` 这一位**存在**（`fold.rs:68`），但它取自 `LangProfile`（语言能力），设置值没有路径传进 `FoldPlan` |
+| `editor.fold_open_keywords` / `editor.fold_close_keywords` | 无 | 缺接线：`editor_model::fold::scan` 的关键字表是编译期常量，没读设置 |
+| `editor.default_tab_size` / `editor.default_hard_tabs` | 无（`DEFAULT_TAB_SIZE = 2` 是 `recovery.rs` 的常量，与设置无关） | 缺接线：新文档默认缩进没读设置 |
+| `editor.default_line_ending` / `editor.default_encoding` | 无 | 缺接线：新文档默认换行 / 编码没读设置 |
+| `editor.env_timeout_ms` | 无（`editor_ports/exec.rs:31 SCRIPT_TIMEOUT_MS = 60_000` 写死） | 缺接线：脚本超时改不动，注释自己写着"沿用旧 crate 的脚本口径" |
+| `editor.inline_completion` | 无（`disabled: true`，刻意） | 保持置灰；放开时须同步覆写 `inline_completion`（§16.1 A5） |
+
+一句话：**编辑器设置页"编辑行为"组共 16 个 key，已接的只有书签两档 + D-14 三档；除刻意的
+`inline_completion`（置灰）外，剩十项全部没有消费点**。这不是"文档没写"，是"写了没接"。
+下一刀建议按"折叠三项（show_folds / indent_folding / 关键字表）"打包（同一个 `FoldPlan`，
+一次改完），再单独做"新文档默认值四项（tab 宽 / 硬 Tab / 换行 / 编码）"与脚本超时一项。
 
 
 

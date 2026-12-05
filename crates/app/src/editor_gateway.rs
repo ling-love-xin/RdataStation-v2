@@ -440,6 +440,27 @@ impl AppEditorGateway {
         }
     }
 
+    /// 把编辑行为三开关（自动换行 / 自动闭合括号 / 智能缩进）重灌到所有**已打开**的编辑视图
+    /// （刀 D-14）。
+    ///
+    /// 由工作台经 `Shared::bookmark_options` 插座在设置变更时一并调入（该插座本来就随任何
+    /// 设置改动触发，不为这两档单开一条插座——多一条插座就多一处要记得调）。
+    /// 与 [`Self::reapply_bookmark_options`] 同一条纪律：先克隆句柄再 `update`。
+    /// 视图只记期望值，真正的内核落值在正文渲染时做（三个 setter 都要 `Window`）。
+    pub fn reapply_edit_prefs(&self, cx: &mut App) {
+        let prefs = editor_ui::body::EditPrefs {
+            soft_wrap: settings::SettingsService::soft_wrap(cx),
+            auto_close: settings::SettingsService::auto_close(cx),
+            smart_indent: settings::SettingsService::smart_indent(cx),
+        };
+        let views: Vec<Entity<EditorView>> = self.views.borrow().values().cloned().collect();
+        for view in views {
+            view.update(cx, |view, view_cx| {
+                view.set_edit_prefs(prefs, view_cx);
+            });
+        }
+    }
+
     /// 把结果集样式偏好的改动重灌到所有**已打开**的结果区宿主（M7 F-1）。
     ///
     /// 由工作台经 `Shared::result_style` 插座在设置变更时调入（`editor_install` 装配）。
@@ -1461,6 +1482,20 @@ impl AppEditorGateway {
             let always_column = settings::SettingsService::bookmark_column(cx);
             entity.update(cx, |view, view_cx| {
                 view.set_bookmark_options(hover_note, always_column, view_cx);
+            });
+        }
+        // 编辑行为三开关（刀 D-14）：自动换行 / 自动闭合括号 / 智能缩进在旧栈由
+        // `EditorHostPanel::render` 同步内核，新栈**没有任何消费点**（`rg smart_indent` 的
+        // 9 处命中全在 `crates/settings`）——开关看着能用，回车缩进照旧。
+        // 与书签两档同一条口径：建面板时灌一次，设置页改动由 `reapply_edit_prefs` 重推。
+        {
+            let prefs = editor_ui::body::EditPrefs {
+                soft_wrap: settings::SettingsService::soft_wrap(cx),
+                auto_close: settings::SettingsService::auto_close(cx),
+                smart_indent: settings::SettingsService::smart_indent(cx),
+            };
+            entity.update(cx, |view, view_cx| {
+                view.set_edit_prefs(prefs, view_cx);
             });
         }
         if is_sql {

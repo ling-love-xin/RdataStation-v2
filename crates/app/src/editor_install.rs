@@ -125,6 +125,9 @@ pub fn install(shared: &Shared) -> Result<(), String> {
         shared.install_bookmark_options(Rc::new(move |app: &mut gpui_kit::App| {
             if let Some(gateway) = weak_gateway.upgrade() {
                 gateway.reapply_bookmark_options(app);
+                // 同一个"设置变了"节拍顺手把编辑行为三开关也重灌（刀 D-14）：
+                // 自动换行 / 自动闭合 / 智能缩进在旧栈由 render 同步，新栈原本零消费点。
+                gateway.reapply_edit_prefs(app);
             }
         }));
     }

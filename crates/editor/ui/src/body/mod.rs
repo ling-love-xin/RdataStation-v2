@@ -14,6 +14,7 @@ pub mod context_menu;
 pub mod decorations;
 pub mod diagnostics;
 pub mod edit_commands;
+pub mod edit_prefs;
 pub mod fold;
 pub mod highlight;
 pub mod inlay;
@@ -30,6 +31,7 @@ pub use diagnostics::{at as diag_at, normalize as normalize_diags, Diag, Summary
 pub use edit_commands::{
     allowed, comment_plan, KernelAction, Refusal, Route, TextAction, ViewAction,
 };
+pub use edit_prefs::EditPrefs;
 pub use fold::{ranges as fold_ranges, ranges_for_lang as fold_ranges_for_lang};
 pub use highlight::{plan_spans, sql_spans, LexHighlighter, Span, SqlDialect, TokenClass};
 pub use inlay::{normalize as normalize_inlay, visible_in as visible_inlay, InlayHint, InlayKind};
@@ -224,6 +226,11 @@ pub struct EditorBody {
     hidden_set: HiddenSet,
     /// 内核 `InputEvent` 订阅（仅持有，随正文实体一起释放）
     _input_sub: Subscription,
+    /// 编辑行为三开关的**期望值**（宿主推；设置 `editor.soft_wrap|auto_close|smart_indent`）
+    edit_prefs: EditPrefs,
+    /// 已落到内核的那一份（`render` 同步点写：三档的 setter 都要 `&mut Window`，
+    /// 设置变更的回调口没有窗口，所以落值统一挪到渲染时做）
+    edit_prefs_wall: EditPrefs,
 }
 
 impl EditorBody {
@@ -302,6 +309,10 @@ impl EditorBody {
             hidden_set: HiddenSet::EMPTY,
             _input_sub,
             diagnostics: Vec::new(),
+            // 两处出厂值一致（内核 `code_editor` 默认与设置出厂值都是"全开"）：
+            // 建正文时不推设置就和默认值一模一样，宿主随后 `set_edit_prefs` 再改
+            edit_prefs: EditPrefs::default(),
+            edit_prefs_wall: EditPrefs::default(),
         }
     }
 
@@ -1091,7 +1102,10 @@ impl EditorBody {
 }
 
 impl Render for EditorBody {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 编辑行为三开关的落值同步点：设置变更的回调口没有 `Window`，三个内核 setter 又都要，
+        // 所以统一在渲染时落（期望值与已落值不同才写，见 `body::edit_prefs`）。
+        self.flush_edit_prefs(window, cx);
         // 0.10.0 的 `Input::render` 每帧都会把 `state.set_readonly(元素上的值)` 写回内核
         // （`gpui-component/src/input/input.rs:628`），所以只读位的唯一权威是本对象的字段，
         // 只在内核上调 `set_readonly` 会被下一帧抹掉（M5-3a 实测）。
