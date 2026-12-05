@@ -75,7 +75,7 @@ chrono.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # 启动最早处把控制台代码页切到 UTF-8：tracing stderr / eprintln! 的中文不再按 cp936 乱码
-windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 # K5 落表测试要就地造 Arrow 批（驱动交付的列式载荷就是它）

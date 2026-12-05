@@ -282,7 +282,7 @@ hex = "0.4"
 # 主密码档 KEK 派生（原型 ⑦ Tab2 第三档；Argon2id）
 argon2 = "0.6.0"
 # 系统凭据档：Windows DPAPI 直接调 crypt32（`keyring` crate 不在 lock，不引入新生态）
-windows-sys = { version = "0.52.0", default-features = false }
+windows-sys = { version = "0.61", default-features = false }
 percent-encoding = "2.3.2"
 dirs = "7.0.0"
 once_cell = "1.21.4"
@@ -331,8 +331,8 @@ two-face = { version = "0.4.5", default-features = false, features = [
 aes-gcm = "0.11.1"
 similar = "3.2.1"
 opener = { version = "0.8.5", features = ["reveal"] }
-# 文件监控（草稿箱 watch；与 Cargo.lock 已解析的 7.x 对齐）
-notify = "7.0.0"
+# 文件监控（草稿箱 watch）：与 gpui-component 0.12 带入的 notify 9 同版，消除 windows-sys 0.52
+notify = "9.0.0"
 fake = { version = "5.1.0", features = [
     "derive",
     "chrono",

@@ -13,7 +13,7 @@
 | sqlglot-rust | `=0.11.2` → **`=0.11.4`**（`rds-sql` 330 + 10 项测试全绿，先于 gpui 升级完成） |
 | 私有 patch 迁移方式 | **三方合并**（`git merge-file`），不逐个手工 port |
 | 冲突块 | 9 个文件 / 19 个 hunk，逐处人工决策 |
-| 项目侧代码改动 | 4 处（`Path<Pixels>` → `Path` 2 处；vendor 内 2 处死代码清理） |
+| 项目侧代码改动 | 4 处（`Path<Pixels>` → `Path` 2 处；vendor 内 2 处死代码清理）；另有 3 处依赖声明收敛（§12） |
 | 编译验证 | `check -p gpui-base` / `-p gpui-component` / `--workspace` / `--workspace --all-targets` 全绿 |
 | 测试 | 全量 `539 passed`；唯一失败集 79 项定位为 WIP 引入（见 §10） |
 
@@ -74,7 +74,7 @@ git merge-file -p --quiet <vendor(0.10+patch)> <官方 0.10> <官方 0.12>
 上游已删除但我们仍引用、需要刻意保留的文件：
 
 - `gpui-component/src/table/hit.rs`：0.12 无此文件，但合并后的 `table/mod.rs:6` 仍有 `mod hit;`、`:14` 有 `pub use hit::*;` → 从旧 vendor 恢复。
-- `gpui-component/src/time/utils.rs`：上游已移除，合并结果保留（未被 `mod` 引用即不参与编译，保留仅为减少 diff 噪音）。
+- `gpui-component/src/time/utils.rs`：上游 0.12 已移除该文件；三向合并阶段曾保留，但 vendor 最终按 0.12 文件集重建，该文件已随本次提交删除（合并结果中无任何引用）。
 
 ## 6. 非 `.rs` 文件核对
 
@@ -188,15 +188,42 @@ xxhash-rust gpui-fast-scheduler objc2-core-services
 
 读法：0.12 把 SVG 光栅化栈（resvg/usvg/lyon/kurbo/png/gif/zune-*）整体换掉，文本整形由 `rustybuzz` 换 `harfrust`，无障碍拆成 `accesskit_*` 平台包，时间处理引入 `jiff` 系列；同时**顺带消掉了一整组 `windows 0.58` 系与一个 `windows-sys` 版本**。
 
-## 12. 遗留与后续
+## 12. 多版本收敛（升级验证通过后执行）
 
-1. **多版本并存收敛**（用户指定排在「验证 + 文档」之后）：重点是 `windows-sys`。本次升级已顺带移除 `windows-sys 0.60.2` 与 `windows 0.58` 系；仍需用 `cargo tree -i windows-sys` 确认剩余版本，并核对 `crates/app/Cargo.toml` 里 `windows-sys = "0.59"` 与新栈的一致性。
+### 12.1 我方可控项：已统一
+
+| 位置 | 改动 | 结果 |
+| --- | --- | --- |
+| 根 `Cargo.toml:285`（workspace 声明，`rds-shared` 等沿用） | `windows-sys = "0.52.0"` → `"0.61"` | 编译通过，零代码改动 |
+| `crates/app/Cargo.toml:78` | `windows-sys = { version = "0.59" }` → `"0.61"` | 编译通过（`Win32_System_Console` feature 在 0.61 仍存在） |
+| 根 `Cargo.toml:335` | `notify = "7.0.0"` → `"9.0.0"`（与 gpui-component 0.12 同版） | `rds-scratchpad` 编译通过；`watch.rs` 只用 `recommended_watcher` / `RecursiveMode` / `Watcher` / `Event`，7→9 零改动 |
+
+回归：`check --workspace --all-targets` exit 0；`test -p rds-scratchpad -p rds-shared` 全部通过（61 + 91 + 8 passed，0 failed）。
+
+### 12.2 `windows-sys` 剩余三个版本：全部由上游锁定
+
+| 版本 | 引入链（`cargo tree -i ... --target all`） | 归属 | 能否消除 |
+| --- | --- | --- | --- |
+| 0.48.0 | `dirs-sys 0.4.1` ← `dirs 5.0.1` ← `zed-font-kit 0.14.1-zed` ← `gpui-fast-apple` / `gpui-fast-wgpu` / `gpui-pre-apple` / `gpui-pre-wgpu` | 上游平台 crate | 否（要改就得 patch zed-font-kit） |
+| 0.52.0 | `ring 0.17.14`（build-dep）← `rustls 0.23.44` / `russh 0.63.3` / `jupyter-zmq-client 3.0.1` | 上游加密栈 | 否 |
+| 0.59.0 | `winreg 0.55.0` ← `embed-resource 3.0.11`（**build-dependency**）← `gpui-fast 0.1.20` / `gpui-pre 0.3.15` | 上游 build-dep | 否 |
+| 0.61.2 | 主流：`async-io` / `mio` / `tokio` / `notify 9` / `opener` / `socket2` / `tempfile` / `winapi-util` / `dirs-sys 0.5` / `rustix` + 我方两处声明 | 统一目标 | — |
+
+**结论**：`windows-sys` 从「4 个版本、其中 2 个由我们自己造成」收敛为「3 个版本、全部由上游 crate 的 build-dependency 或平台 crate 锁定」。继续压缩只能靠 `[patch.crates-io]` 替换 `ring` / `winreg` / `zed-font-kit`，属高风险改动，且这些版本多在 build 期或非 Windows target 上，对产物体积与编译时间影响很小，**不建议**在本轮做。
+
+### 12.3 其他重复包（未处理，记录在案）
+
+`cargo tree -d --workspace` 当前仍有 153 条重复组。`windows`（非 `-sys`）并存 `0.57.0` / `0.61.3` / `0.62.2` 三版，同样全部来自上游（gpui 平台层与 `windows` 元数据包），我方无直接声明。处理原则：**只收敛我方声明能影响的部分**，不 patch 上游。
+
+## 13. 遗留与后续
+
+1. **多版本并存收敛**：见 §12。我方两处 `windows-sys` 声明与 `notify` 已统一；剩余版本由上游锁定。后续若上游 `gpui-fast`（`embed-resource`）、`ring`、`zed-font-kit` 换到更高 `windows-sys` 代，可重新收敛。
 2. `extism 1.30.0`（`crates/plugin/Cargo.toml:38`，`optional = true`，默认 feature 不含 `wasm`，CI 无 `--all-features`）：用户已确认可升，零构建影响，排在多版本收敛之后。
 3. **highlighter 接线**（把 tree-sitter 与自建高亮补到 highlighter 组件）：`set_highlighter("sql")` + `register_syntax_context_provider("sql")` + `set_language_config("sql")` + `SqlSyntaxContext`。注意 `register_syntax_context_provider` 属我们的 17 个 patch 符号之一，升级后需确认仍在。
 4. `gpui-kit-dev` skill 是按 0.7.1 实测写的，0.12 的 API/帧语义需重新对齐后更新 skill 文本。
 5. `README.md` / `README.en.md` 里 `RDS-beta-0.2.7` 的构建状态描述仍是旧值，属于发布文档口径问题，另行处理。
 
-## 13. 回滚
+## 14. 回滚
 
 - 旧 vendor 完整备份：`.rds/tmp/vendor_gpui-base_0.10/`、`.rds/tmp/vendor_gpui-component_0.10/`
 - 或 `git checkout -- vendor/ Cargo.toml Cargo.lock`
