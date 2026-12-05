@@ -3,14 +3,20 @@
 // 归 ui 的 `UiState`（切换文件后展开态由视图恢复，不进文档、不进磁盘）。
 //
 // 边界（设计 §10.2 / §7）：
-//   - `FoldPlan` 是**语言能力**的一部分，挂在 `LangProfile` 上（SQL 折括号 + `CASE/BEGIN/END`，
-//     Python 折括号 + 缩进，纯文本不折）；本模块只给预设常量，不认识具体语言名。
+//   - `FoldPlan` 是**语言能力**的一部分，挂在 `LangProfile` 上（SQL 折括号 + `CASE/BEGIN/END` +
+//     `-- region`，Python 折括号 + 缩进 + `# region`，纯文本不折）；本模块只给预设常量，
+//     不认识具体语言名。
 //   - **自带最小扫描器**，不依赖 `engine` 的词法器：model 是零依赖层（门禁 ② 白名单只有
 //     ids/serde/serde_json），而折叠只关心"哪段是字符串/注释、括号在哪、哪几个词是块关键字"，
 //     不需要着色级的完整 token 分类。
 //   - 口径与旧实现一致：未闭合字符串/注释退化为不猜结构；只有开没有闭、或只有闭没有开都不产
 //     候选（给错折叠点比不给更糟）；同一行内闭合的不折（只藏 0 行，还会在侧边摆一个按不动的
 //     假 chevron）；超过 [`MAX_BYTES`] 直接返回空（大文件不每键全扫）。
+//
+// 不拆理由: 整条链是一条纯函数流水线（`scan` → 括号/块关键字 → `add_indent` → `add_regions`
+// → `settle`），四层来源共享同一份 `Tok` 记号与同一套行号换算，拆成子模块就得把私有
+// `Tok` / `skip_*` 助手提升成 `pub(crate)`，换来的是"多一层目录"而不是"更少的耦合"；
+// 规模用行数上限 + 本头注释管，不按层拆文件。
 
 use crate::text::LineIndex;
 
@@ -64,6 +70,11 @@ pub struct FoldPlan {
     pub brackets: bool,
     /// 块关键字对：`(开词, 闭词)`，如 `("CASE", "END")`
     pub blocks: &'static [(&'static str, &'static str)],
+    /// 认手动折叠标记（`# region` / `# endregion`、`-- region`、`// region`）
+    ///
+    /// 单独一位而不是"有折叠方案就认"：Markdown 的 `# ` 是标题，`# region` 在那里是
+    /// 一个叫 region 的标题，不是标记——所以 `INDENT` 计划必须显式关掉这一位。
+    pub regions: bool,
 }
 
 impl FoldPlan {
@@ -72,29 +83,34 @@ impl FoldPlan {
         indent: false,
         brackets: false,
         blocks: &[],
+        regions: false,
     };
 
-    /// 只按缩进折（Markdown / 纯缩进文本）
+    /// 只按缩进折（Markdown / 纯缩进文本）；不认 `# region`（见 `regions` 的字面理由）
     pub const INDENT: Self = Self {
         indent: true,
         brackets: false,
         blocks: &[],
+        regions: false,
     };
 
-    /// 通用代码：括号组 + 缩进（Python / JS / Rust 这类；块关键字不猜）
+    /// 通用代码：括号组 + 缩进 + `// region` / `# region`（Python / JS / Rust 这类）
     pub const CODE: Self = Self {
         indent: true,
         brackets: true,
         blocks: &[],
+        regions: true,
     };
 
-    /// SQL / PL·pgSQL：括号组 + 缩进 + `CASE/BEGIN/IF/LOOP … END` 块
+    /// SQL / PL·pgSQL：括号组 + 缩进 + `CASE/BEGIN/IF/LOOP … END` 块 + `-- region`
     pub const SQL: Self = Self {
         indent: true,
         brackets: true,
         blocks: SQL_BLOCKS,
+        regions: true,
     };
 
+    /// 这一位不参与判据：`regions` 只是"多认一种标记"，单独存在构不成一种折叠方案
     pub const fn is_none(&self) -> bool {
         !self.indent && !self.brackets && self.blocks.is_empty()
     }
@@ -127,11 +143,12 @@ enum Tok {
 
 /// 计算折叠候选（纯函数）
 ///
-/// 三层来源，最后按"起始行唯一、留范围最大"收口（内核按起始行去重，我们这边先收好，
+/// 四层来源，最后按"起始行唯一、留范围最大"收口（内核按起始行去重，我们这边先收好，
 /// 一个起始行只发一条）：
 /// 1. 括号组：`(` 所在行 → 配对 `)` 所在行
 /// 2. 块关键字：`FoldPlan::blocks` 的开/闭词对（另含 `CREATE FUNCTION|PROCEDURE|TRIGGER` 这种复合开词）
 /// 3. 缩进块：`FoldPlan::indent` 打开时，下一有内容行比当前行深至少 2 列
+/// 4. 手动标记：`FoldPlan::regions` 打开时，`-- region` / `# region` / `// region` 与 `endregion`
 ///
 /// 字符串与注释**自身跨行**时也产候选（多行 `/* … */`、Python 三引号 docstring）。
 pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
@@ -223,6 +240,9 @@ pub fn spans(text: &str, plan: &FoldPlan) -> Vec<FoldSpan> {
 
     if plan.indent {
         add_indent(text, &mut found, &brackets);
+    }
+    if plan.regions {
+        add_regions(text, &mut found, &toks);
     }
     settle(found)
 }
@@ -318,6 +338,72 @@ fn add_indent(text: &str, found: &mut Vec<FoldSpan>, brackets: &[FoldSpan]) {
             }
         i += 1;
     }
+}
+
+/// 手动折叠标记（`#region` / `#endregion`，VS Code / JetBrains 同族语法）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegionMark {
+    Open,
+    Close,
+}
+
+/// 手动标记折叠：`region` 开、`endregion` 收，按**栈**配对（可嵌套）
+///
+/// 口径：
+///   - 行注释的三种前缀都认：`--`（SQL）、`#`（Python / shell）、`//`（Rust / JS）；
+///     标记词紧跟分隔符，中间空格随意，后面可以跟一个名字（名字不校验，VS Code 也不校验）；
+///   - 只有开没有收 → 不产候选（折到文末是假块，和"只有闭没有开"同一条降级口径）；
+///   - 标记落在**多行字符串 / 块注释内部** → 不算（与"扫不出来就不猜结构"同口径；
+///     典型反例：Python 三引号 docstring 里贴着一段 `# region` 示例）。
+fn add_regions(text: &str, found: &mut Vec<FoldSpan>, toks: &[Tok]) {
+    let mut open: Vec<usize> = Vec::new();
+    let mut offset = 0usize;
+    for (line, raw) in text.split_inclusive('\n').enumerate() {
+        let body = raw.strip_suffix('\n').unwrap_or(raw);
+        if let Some((mark, at)) = region_mark(body)
+            && !inside_quoted(offset + at, toks)
+        {
+            match mark {
+                RegionMark::Open => open.push(line),
+                RegionMark::Close => {
+                    if let Some(start) = open.pop()
+                        && let Some(span) = FoldSpan::new(start, line)
+                    {
+                        found.push(span);
+                    }
+                }
+            }
+        }
+        offset += raw.len();
+    }
+}
+
+/// 这一行是不是折叠标记；返回 `(种类, 分隔符在行内的字节偏移)`
+fn region_mark(line: &str) -> Option<(RegionMark, usize)> {
+    let indent = line.len() - line.trim_start().len();
+    let rest = &line[indent..];
+    let after = rest
+        .strip_prefix("--")
+        .or_else(|| rest.strip_prefix("//"))
+        .or_else(|| rest.strip_prefix('#'))?;
+    let word = after.trim_start();
+    let end = word
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(word.len());
+    let word = &word[..end];
+    if word.eq_ignore_ascii_case("region") {
+        Some((RegionMark::Open, indent))
+    } else if word.eq_ignore_ascii_case("endregion") {
+        Some((RegionMark::Close, indent))
+    } else {
+        None
+    }
+}
+
+/// 偏移是否落在某个**已闭合**的字符串 / 注释记号内部（只可能跨行时才为真）
+fn inside_quoted(offset: usize, toks: &[Tok]) -> bool {
+    toks.iter()
+        .any(|tok| matches!(tok, Tok::Quoted { start, end } if *start < offset && offset < *end))
 }
 
 fn matches_any(word: &str, candidates: &[&str]) -> bool {

@@ -1353,10 +1353,33 @@ SQL 词法源保持「补全能力开着」的门控，Python 的语言服务诊
 （SQL 可点 / 只读可点 / 未注册语言置灰 / 落点三断言）。计数改动：`edit_commands.rs` 动作表 34 → 38。
 
 **边界（如实）**：
-1. `#region` 一类**手动折叠标记**没有候选来源（`FoldPlan` 只有括号 / 块 / 缩进），要支持得先扩 `fold::spans`。
-2. 折叠态**不落盘**（会话内，重开全展开）——与 VSCode 的 `foldingState` 不同档，未排期。
-3. 状态栏没有"已折 N 块"段；`folded_count()` 已是公开读口，接的时候不用动内核。
-4. 折叠区人工验收 V-6/V-7（`ui-todo.md`）仍未做；§16.1 A3「候选双算」不受本刀影响（本刀只读候选，不改计算时机）。
+1. `#region` 一类**手动折叠标记**已补（§15.23）；折叠态**不落盘**（会话内，重开全展开）——与 VSCode 的 `foldingState` 不同档，未排期。
+2. 状态栏没有"已折 N 块"段；`folded_count()` 已是公开读口，接的时候不用动内核。
+3. 折叠区人工验收 V-6/V-7（`ui-todo.md`）仍未做；§16.1 A3「候选双算」不受本刀影响（本刀只读候选，不改计算时机）。
+
+## 15.23 手动折叠标记 `#region` / `-- region`（2026-12-05，已实现）
+
+**病根**：§15.22 收尾时登记的边界之一——`FoldPlan` 只有"缩进 / 括号 / 块关键字"三层来源，
+写 `-- region` 的人得不到折叠手柄。要补不是改 UI 回调，而是**给候选计算加第四层来源**。
+
+**改法（两文件）**
+| # | 落点 | 做了什么 |
+| --- | --- | --- |
+| 1 | `fold.rs` `FoldPlan` | 新增 `regions: bool`；`NONE` / `INDENT` 为 `false`，`CODE` / `SQL` 为 `true`。单独一位而不是"有折叠方案就认"，因为 Markdown（`INDENT`）的 `# ` 是标题，`# region` 在那里是一个叫 region 的标题 |
+| 2 | `fold.rs` `spans()` | `plan.regions` 打开时在缩进层之后调 `add_regions(text, &mut found, &toks)`，仍走原来的 `settle()` 收口（同起始行留范围最大） |
+| 3 | `fold.rs` `add_regions` / `region_mark` / `inside_quoted` | 逐行认三种行注释前缀 `--` / `#` / `//`，标记词 `region` / `endregion`（大小写不敏感、可带名字、不校验名字是否一致）；**栈配对**，可嵌套；只有开或只有闭都不产候选；落在多行字符串 / 块注释内部的标记不算 |
+
+**口径说明（都是刻意的）**
+- **不校验名字**：`-- region A` 配 `-- endregion B` 照样折——VSCode 也不校验，校验会让"改名字"变成静默失效。
+- **未闭合不折**：折到文末等于凭空造一个假块，与既有"只有闭没有开 → 不产候选"同一条降级口径。
+- **不认 `/* region */`**：块注释形态各语言写法不一，且已有"块注释自身跨行即候选"这一条覆盖；先只做行注释。
+- **不落盘**：与 §15.22 一致，标记本身是文本，展开态仍在会话内。
+
+**用例（6 条，`crates/editor/model/tests/fold_plan.rs`，全过）**：`a_region_marker_pair_folds_the_lines_between_them`、
+`regions_nest_and_pair_on_a_stack`、`half_a_region_produces_no_candidate`、
+`region_markers_in_every_line_comment_style_are_recognised`、
+`markers_inside_a_multi_line_string_or_comment_do_not_count`、
+`indentation_only_languages_do_not_treat_hash_headings_as_regions`。`rds-editor-model` 全量 76 + 11 + 3 + … 全绿。
 
 ## 16. 遗留总账（2026-11-09 全量盘点）
 

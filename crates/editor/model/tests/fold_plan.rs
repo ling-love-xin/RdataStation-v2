@@ -15,6 +15,7 @@ fn sql() -> FoldPlan {
         indent: false,
         brackets: true,
         blocks: SQL_BLOCKS,
+        regions: false,
     }
 }
 
@@ -149,6 +150,7 @@ fn the_widest_block_wins_when_two_kinds_start_on_one_line() {
             indent: true,
             brackets: true,
             blocks: SQL_BLOCKS,
+            regions: false,
         },
     );
     assert_eq!(found.len(), 1, "同起始行只发一条: {found:?}");
@@ -189,6 +191,7 @@ fn indent_folding_does_not_double_fold_inside_a_bracket_group() {
         indent: true,
         brackets: true,
         blocks: &[],
+        regions: false,
     };
     let text = "SELECT (\n  1\n  + 2\n)";
     assert_eq!(lines(text, &plan), [(0, 3)]);
@@ -212,4 +215,69 @@ fn code_plan_does_not_guess_sql_keyword_blocks() {
     // 没有 blocks 的语言（Python/JS）不会把 CASE…END 当块；只剩缩进那一条
     let text = "CASE\n  WHEN 1\nEND";
     assert_eq!(lines(text, &FoldPlan::CODE), [(0, 1)]);
+}
+
+// ---------------------------------------------------------------- 手动标记（`-- region` / `# region`）
+
+fn sql_regions() -> FoldPlan {
+    FoldPlan {
+        indent: false,
+        brackets: true,
+        blocks: SQL_BLOCKS,
+        regions: true,
+    }
+}
+
+#[test]
+fn a_region_marker_pair_folds_the_lines_between_them() {
+    let text = "-- region 取数\nSELECT 1;\nSELECT 2;\n-- endregion";
+    assert_eq!(lines(text, &sql_regions()), [(0, 3)]);
+    // 名字可以没有，也可以两边不一致（VS Code 也不校验）
+    assert_eq!(lines("--region\nSELECT 1;\n-- endregion 别的名字", &sql_regions()), [(0, 2)]);
+}
+
+#[test]
+fn regions_nest_and_pair_on_a_stack() {
+    let text = "-- region 外\nSELECT 1;\n-- region 内\nSELECT 2;\n-- endregion\nSELECT 3;\n-- endregion";
+    assert_eq!(lines(text, &sql_regions()), [(0, 6), (2, 4)]);
+}
+
+#[test]
+fn half_a_region_produces_no_candidate() {
+    // 只有开 / 只有闭都不产候选：折到文末是假块，凭空折一块也是假块
+    assert_eq!(lines("-- region\nSELECT 1;", &sql_regions()), []);
+    assert_eq!(lines("SELECT 1;\n-- endregion", &sql_regions()), []);
+    // 一个 region 只吞一行也算（开 → 闭 = 相邻两行）
+    assert_eq!(lines("-- region\n-- endregion", &sql_regions()), [(0, 1)]);
+}
+
+#[test]
+fn region_markers_in_every_line_comment_style_are_recognised() {
+    let sql_text = "  -- region\n  SELECT 1;\n  -- endregion";
+    assert_eq!(lines(sql_text, &sql_regions()), [(0, 2)], "带缩进的标记也认");
+    let code_text = "# region\nx = 1\n# endregion";
+    assert_eq!(lines(code_text, &FoldPlan::CODE), [(0, 2)]);
+    let rust_text = "// region\nfn f() {}\n// endregion";
+    assert_eq!(lines(rust_text, &FoldPlan::CODE), [(0, 2)]);
+}
+
+#[test]
+fn markers_inside_a_multi_line_string_or_comment_do_not_count() {
+    // Python docstring 里贴着一段示例：那两行不是标记
+    let text = "doc = \"\"\"\n# region\nb\n# endregion\n\"\"\"";
+    assert_eq!(lines(text, &FoldPlan::CODE), [(0, 4)], "只留 docstring 自身那条");
+    // SQL 里同样的情形（`'` 跨行字符串）
+    let quoted = "x = '\n-- region\n-- endregion\n'";
+    let found = lines(quoted, &sql_regions());
+    assert!(
+        found.iter().all(|(start, _)| *start == 0),
+        "字符串内部的两行不许配对: {found:?}"
+    );
+}
+
+#[test]
+fn indentation_only_languages_do_not_treat_hash_headings_as_regions() {
+    // Markdown 的 `# ` 是标题：`# region` 在那里是一个叫 region 的标题，不是折叠标记
+    let text = "# region\n正文\n# endregion";
+    assert_eq!(lines(text, &FoldPlan::INDENT), []);
 }
