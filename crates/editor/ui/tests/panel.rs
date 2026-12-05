@@ -120,19 +120,17 @@ fn 关闭后重开保留文档身份() {
 // ---------------------------------------------------------------- rev 重载
 
 #[test]
-fn rev_前进触发重建并清滚动折叠() {
+fn rev_前进触发重建并清滚动() {
     let mut panel = editable_panel();
     panel.state_mut().scroll_to(120.0);
-    assert!(panel.state_mut().toggle_fold(7));
     assert!(panel.state_mut().toggle_bookmark(9));
 
     let trace = panel.sync_doc(DocView::new("查询文本.txt", 5).with_dirty(true));
     assert_eq!(trace, RevTrace::Reload { from: 4, to: 5 });
     assert_eq!(panel.rev(), 5);
     assert!(panel.dirty());
-    // 滚动与折叠跟行号绑定：清掉
+    // 滚动跟行号绑定：清掉（折叠态归内核，由它按新文本重建候选）
     assert_eq!(panel.state().scroll_top(), 0.0);
-    assert!(!panel.state().is_folded(7));
     // 书签是用户标记：保留
     assert!(panel.state().has_bookmark(9));
 }
@@ -218,15 +216,6 @@ fn 书签切换与前后跳转都会绕回() {
     let empty = editable_panel();
     assert_eq!(empty.state().next_bookmark(0), None);
     assert_eq!(empty.state().prev_bookmark(0), None);
-}
-
-#[test]
-fn 折叠切换返回值与状态一致() {
-    let mut panel = editable_panel();
-    assert!(panel.state_mut().toggle_fold(2));
-    assert!(panel.state().is_folded(2));
-    assert!(!panel.state_mut().toggle_fold(2));
-    assert!(!panel.state().is_folded(2));
 }
 
 // ---------------------------------------------------------------- 命令分发

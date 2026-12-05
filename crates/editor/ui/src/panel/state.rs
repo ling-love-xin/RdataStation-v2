@@ -1,6 +1,10 @@
-// 责任: PanelState——每个面板自己的视图状态（滚动位置 / 折叠集合 / 书签集合 + 书签说明 / 结果区高度 /
+// 责任: PanelState——每个面板自己的视图状态（滚动位置 / 书签集合 + 书签说明 / 结果区高度 /
 // 最近一次执行的审计徽标）。只存"看得见但不算文档"的东西：文档内容与撤销栈归内核 `EditorState`，
 // 元数据归 `DocumentStore`，执行状态归 `SessionStore`（设计 §4 状态所有权表）。
+//
+// **折叠态不在这里**：候选与"哪一段现在是收起的"都在内核（`fold_map` / `toggle_fold_at_row` /
+// `folded_count`），本层再存一份就是两套真相——2026-12-05 删掉了旧的 `folds: BTreeSet<usize>`
+// （它只有测试在写，生产零调用方）。
 //
 // 审计徽标（C6e）为什么在这里：它是「最近一次回填的回执」的**展示快照**，由宿主在回执到达时推过来
 // （权威在回执信封的 `ExecMeta::audit`，本层只负责摆进状态栏）；不落盘、不参与任何执行判据。
@@ -16,7 +20,6 @@ pub const MIN_RESULT_HEIGHT: f32 = 96.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelState {
     scroll_top: f32,
-    folds: BTreeSet<usize>,
     bookmarks: BTreeSet<usize>,
     /// 书签说明（行号 0 起 → 说明文本；没有说明的书签只存行号）
     notes: BTreeMap<usize, String>,
@@ -29,7 +32,6 @@ impl Default for PanelState {
     fn default() -> Self {
         Self {
             scroll_top: 0.0,
-            folds: BTreeSet::new(),
             bookmarks: BTreeSet::new(),
             notes: BTreeMap::new(),
             result_height: DEFAULT_RESULT_HEIGHT,
@@ -55,27 +57,6 @@ impl PanelState {
             return;
         }
         self.scroll_top = top.max(0.0);
-    }
-
-    // ---------------------------------------------------------------- 折叠
-
-    /// 切换一行的折叠态，返回切换后是否处于折叠（`true` = 刚折上）
-    pub fn toggle_fold(&mut self, line: usize) -> bool {
-        if self.folds.remove(&line) {
-            false
-        } else {
-            self.folds.insert(line);
-            true
-        }
-    }
-
-    pub fn is_folded(&self, line: usize) -> bool {
-        self.folds.contains(&line)
-    }
-
-    /// 当前折叠起点（升序；折叠区间的语义归 `model::fold`，这里只记"折了哪几行"）
-    pub fn folded(&self) -> &BTreeSet<usize> {
-        &self.folds
     }
 
     // ---------------------------------------------------------------- 书签
@@ -221,10 +202,10 @@ impl PanelState {
 
     /// 文档被外部重建（`rev` 前进）后清掉与文本行号绑定的视图状态。
     ///
-    /// 只清滚动与折叠——它们直接引用行号，内容变了就失效；书签与书签说明同样是行号，但用户打的
-    /// 标记不该因为一次外部保存被静默抹掉，保留给 `rev` 之后的重新定位。
+    /// 只清滚动——它直接引用行号，内容变了就失效；折叠态归内核（`rev` 前进时内核自己重建
+    /// `fold_map`，候选按新文本重算）；书签与书签说明同样是行号，但用户打的标记不该因为一次
+    /// 外部保存被静默抹掉，保留给 `rev` 之后的重新定位。
     pub fn reset_view(&mut self) {
         self.scroll_top = 0.0;
-        self.folds.clear();
     }
 }
