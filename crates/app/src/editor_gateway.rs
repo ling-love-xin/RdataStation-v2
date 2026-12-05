@@ -144,6 +144,12 @@ struct Entry {
     /// "执行中"再按停止），提交点早已退栈。终态信封到达时按句柄清掉（见
     /// `advance_batch_queue`），所以表里留着的就是"还在跑"的那条。
     inflight: RefCell<HashMap<DocumentId, String>>,
+    /// 「遇错即停」开关（每份文档一条；表里没有 = 关，与 `BatchPolicy::default()` 同档）
+    ///
+    /// 真相在这一份：菜单勾选态是面板快照（`EditorPanel::stop_on_error`），由本表回写；
+    /// 读它的是「全部运行」建排程器那一步（`BatchPolicy::from_stop_on_failure`）。
+    /// 不落盘：这是会话内的执行策略，先给出口，持久化另属设置项（未做）。
+    stop_on_error: RefCell<HashMap<DocumentId, bool>>,
 }
 
 /// 接缝的实现：适配器 + 文档 → 面板实体对照表。
@@ -218,6 +224,8 @@ pub struct AppEditorGateway {
 pub struct ResultIoSlots {
     /// 导出选路径（`rfd` 保存对话框在工作台）
     pub export_path: workbench::editor_seam::ExportPathSlot,
+    /// 导出选目录（分区 / 多文件导出的文件夹对话框，同样在工作台）
+    pub export_dir: workbench::editor_seam::ExportDirSlot,
     /// 引用页「打开目标对象」→ 导航树定位（`Shared::request_reveal`）
     pub reveal_object: workbench::editor_seam::RevealObjectSlot,
 }
@@ -279,6 +287,7 @@ impl AppEditorGateway {
             notebook: RefCell::new(HashMap::new()),
             channel_switch: Rc::clone(&channel_switch),
             inflight: RefCell::new(HashMap::new()),
+            stop_on_error: RefCell::new(HashMap::new()),
         });
         Rc::new(Self {
             adapter,
@@ -378,27 +387,35 @@ impl AppEditorGateway {
         *self.entry.doc_slot.borrow_mut() = slot;
     }
 
-    /// 接上结果区两条 I/O 插座（`editor_install` 装配时递进来；工作台首帧再往里注入端口）。
+    /// 接上结果区 I/O 插座（`editor_install` 装配时递进来；工作台首帧再往里注入端口）。
     ///
     /// 递插座不递回调：与本结构里 `attach_doc_commands` 同一条时序理由（见该函数注释）。
-    pub fn attach_result_io(&self, export_path: ExportPathSlot, reveal_object: RevealObjectSlot) {
+    pub fn attach_result_io(
+        &self,
+        export_path: ExportPathSlot,
+        export_dir: workbench::editor_seam::ExportDirSlot,
+        reveal_object: RevealObjectSlot,
+    ) {
         *self.result_io.borrow_mut() = Some(ResultIoSlots {
             export_path,
+            export_dir,
             reveal_object,
         });
     }
 
-    /// 当前两条端口（插座里还没注入时给 `None`：宿主会如实报「未接入」）
+    /// 当前三条端口（插座里还没注入时给 `None`：宿主会如实报「未接入」）
     fn result_io_ports(&self) -> (
         Option<workbench::editor_seam::ExportPathPort>,
+        Option<workbench::editor_seam::ExportDirPort>,
         Option<workbench::editor_seam::RevealObjectPort>,
     ) {
         match self.result_io.borrow().as_ref() {
             Some(slots) => (
                 slots.export_path.borrow().clone(),
+                slots.export_dir.borrow().clone(),
                 slots.reveal_object.borrow().clone(),
             ),
-            None => (None, None),
+            None => (None, None, None),
         }
     }
 
@@ -1466,10 +1483,10 @@ impl AppEditorGateway {
                 });
             let project_read_only = self.adapter.borrow().ports().project.read_only();
             let editor_read_only = self.adapter.borrow().read_only(id);
-            // 结果区两条 I/O 口（导出选路径 / 导航定位）：建宿主时从插座取一次。
+            // 结果区三条 I/O 口（导出选路径 / 导出选目录 / 导航定位）：建宿主时从插座取一次。
             // 装配时序：install 先挂插座、工作台首帧再注入端口，文档通常在这之后才打开；
             // 这份来早了（端口还没注入）就是 `None`，宿主如实报「未接入」而不是猜默认。
-            let (export_path, reveal_object) = self.result_io_ports();
+            let (export_path, export_dir, reveal_object) = self.result_io_ports();
             let host = cx.new(|host_cx| {
                 EditorResultHost::new(entity.clone(), store, window, host_cx)
                     .with_exec_sink(Rc::new(
@@ -1498,6 +1515,7 @@ impl AppEditorGateway {
                     ))
                     .with_key_probe(key_probe)
                     .with_result_io(export_path, reveal_object)
+                    .with_export_dir(export_dir)
                     // 编辑判据（M6a-3-6-4）：项目锁 / 文档只读从端口与视图取；
                     // 连接只读按旧 `read_only_flags`（`editor_body.rs:187-196`）口径折成项目锁——
                     // 旧 `ReadOnly{editor,connection}` 的 connection 维在生产代码里没有独立写入点
@@ -2509,6 +2527,47 @@ impl Entry {
         Ran::Refused
     }
 
+    /// 「遇错即停」当前开没开（表里没有 = 关：与 `BatchPolicy::default()` 同档）
+    fn stop_on_error(&self, id: &DocumentId) -> bool {
+        self.stop_on_error
+            .borrow()
+            .get(id)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// 切「遇错即停」（刀 D-8）：翻本表那一位，再回写面板快照（菜单勾选态读它）
+    ///
+    /// 回写走 `window.defer`：`run_command` 有时就在视图 update 栈里（与 `sql.tx` 同一个坑），
+    /// 同步 `view.update` 会撞"already being updated"。
+    fn toggle_stop_on_error(
+        &self,
+        tag: &str,
+        id: &DocumentId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Ran {
+        let Some(view) = self.views.borrow().get(id).cloned() else {
+            return Ran::NoDocument;
+        };
+        let next = !self.stop_on_error(id);
+        self.stop_on_error
+            .borrow_mut()
+            .insert(id.clone(), next);
+        window.defer(cx, move |_window, cx| {
+            view.update(cx, |view, view_cx| {
+                view.set_stop_on_error(next, view_cx);
+            });
+        });
+        tracing::info!(
+            tag,
+            document = id.as_str(),
+            stop_on_error = next,
+            "editor: 遇错即停已切换"
+        );
+        Ran::Delegated
+    }
+
     /// 命令出口：`run.*` 三条命令的唯一落点
     ///
     /// 顺序是有意的——**先提交、再登记**：提交失败（未绑定 / 只读 / 未连接）时不该把一个
@@ -2867,6 +2926,10 @@ impl Entry {
         // 停止执行（刀 D-6）：不取段、不提交，先于 `run.*` 的分叉拦下
         if command.tag == "run.cancel" {
             return self.cancel_run(command.tag, id, cx);
+        }
+        // 遇错即停（刀 D-8）：开关位，不取段、不提交；先于 `run.*` 分叉拦下
+        if command.tag == "run.toggle-stop-on-error" {
+            return self.toggle_stop_on_error(command.tag, id, window, cx);
         }
         let Some(kind) = RunCommand::parse(command.tag) else {
             // 非 `run.*`：宿主类文档命令（`doc.save` / `doc.save-as` / `doc.open` / `panel.close`）。
@@ -3300,9 +3363,9 @@ impl Entry {
             return Ran::Refused;
         }
         let runner = NotebookRunner::new(
-            // 「遇错即停」开关还没接到这道门（SQL 批执行同样按"不中断"跑），所以取默认档：
-            // 一格失败照跑下一格。接开关是另一刀（设置项 → `BatchPolicy` 的同一个布尔）。
-            BatchPolicy::default(),
+            // 「遇错即停」（刀 D-8）：开关打开才切 `StopOnError`，默认仍是"一格失败照跑
+            // 下一格"——先给出口，不悄悄改默认（改默认是产品裁决，不是接线）。
+            BatchPolicy::from_stop_on_failure(self.stop_on_error(id)),
             cells
                 .iter()
                 .map(|(index, lang)| RunCell::new(cell_run_id(*index), *lang))

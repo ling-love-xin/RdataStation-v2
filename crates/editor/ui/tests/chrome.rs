@@ -34,6 +34,7 @@ fn state() -> UiState {
         // 语言服务可开关（外部服务那档）；内置引擎 / 无服务置 false
         lsp_switchable: true,
         in_transaction: false,
+        stop_on_error: false,
     }
 }
 
@@ -288,6 +289,37 @@ fn toolbar_reports_toggle_states() {
 }
 
 #[test]
+fn the_stop_on_error_switch_shows_its_checked_state_in_the_run_section() {
+    // 刀 D-8：勾选态取 `UiState::stop_on_error`（真相在宿主，面板只是快照）；
+    // 它落在「执行」段，且不进工具栏目录——改目录会动用户已排好的布局。
+    let spec = sql_spec(Shape::Single);
+    let mut ui = state();
+    ui.exec = Some(BackendKind::Connection);
+
+    let off = menu::build(&spec, &ui, false, false);
+    let item = off
+        .find(editor_model::ids::CommandId::new("editor.stop-on-error"))
+        .expect("遇错即停在菜单里");
+    assert!(!item.toggled, "默认不中断");
+    assert!(item.enabled, "有执行器就能拨");
+    assert_eq!(item.action, "run.toggle-stop-on-error");
+
+    ui.stop_on_error = true;
+    let on = menu::build(&spec, &ui, false, false);
+    let item = on
+        .find(editor_model::ids::CommandId::new("editor.stop-on-error"))
+        .expect("遇错即停在菜单里");
+    assert!(item.toggled, "打开后要打勾");
+
+    // 没有执行器：置灰（不摆一个按了没反应的开关）
+    ui.exec = None;
+    let none = menu::build(&spec, &ui, false, false);
+    if let Some(item) = none.find(editor_model::ids::CommandId::new("editor.stop-on-error")) {
+        assert!(!item.enabled);
+    }
+}
+
+#[test]
 fn menu_covers_every_menu_command_exactly_once() {
     let spec = sql_spec(Shape::Single);
     let mut ui = state();
@@ -304,7 +336,8 @@ fn menu_covers_every_menu_command_exactly_once() {
     //      + 跳格（C4：下一个 / 上一个单元，导航段）
     //      + 书签管理器（书签回归刀 2，导航段）
     //      + 停止执行（刀 D-6，执行段）
-    assert_eq!(ids.len(), 34, "菜单必须覆盖全部 34 条命令");
+    //      + 遇错即停（刀 D-8，执行段：批量失败策略开关）
+    assert_eq!(ids.len(), 35, "菜单必须覆盖全部 35 条命令");
     let unique: Vec<&str> = {
         let mut set: Vec<&str> = ids.clone();
         set.sort_unstable();

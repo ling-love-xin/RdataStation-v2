@@ -478,7 +478,16 @@ ctrl-shift-enter  ExecuteAll   → run.execute-all
 - **占号规则**：失败 / 取消都占号（下一格是 `In[n+1]`）；同一格重跑换新卡也就换新号；`clear_document` **不回零**——那是会话计数，不是"当前有几张卡"。
 - **摆在哪**：`CellOutput.in_n: Option<u64>`（不放进 `CellState::Done`——`In[n]` 是执行身份，失败卡也占号，塞进 `Done` 会让失败卡永远没有号）；`CellCard.header` 前置成 `In [3] · 第 1 格 · 完成 · 120 ms`。
 - **测试**：`editor_cell_outputs::tests::in_n_is_a_per_document_counter_that_survives_reruns_and_failures`（受理即占号、失败占号、重跑换号、跨文档各记、清输出不回零）；`editor_output_view.rs::cells_mode_stacks_one_card_per_cell` 断言卡头按执行先后（不是格号）带 `In [1]` / `In [2]`。
-- **仍未接**：跑着的格子只写「执行中」不写 `In [*]`（号码已发但卡头没摆）；`NotebookRunner` 自己那份 `executed` 记账仍留着（只有它自己的测试读，序号真相在格账这一份）。
+- **跑着的格子也带号**：卡头对**所有状态**都取 `cell.in_n()`（`CellCard::of` 第 105 行的 `match` 在状态分流之前就拼好前缀），所以「执行中」卡头是 `In [3] · 第 1 格 · 执行中`，不是只写「执行中」。
+- **仍未接**：`NotebookRunner` 自己那份 `executed` 记账仍留着（只有它自己的测试读，序号真相在格账这一份）。
+
+**实际落地（刀 D-8，2026-12-05）：「遇错即停」开关**
+- **只给出口，不改默认**：默认仍是 `BatchPolicy::ContinueOnError`（一格失败照跑下一格）——把默认改成 Jupyter 的"停"是产品裁决，不能用一刀功能顺手改掉既有行为。开关打开才 `BatchPolicy::from_stop_on_failure(true)`。
+- **落点选菜单 + 命令面板**（`PALETTE_AND_MENU`），**不占工具栏目录位**：`ToolbarItemId` 是持久化布局的目录，加第 15 项会动用户已经排好的布局（要迁移）。菜单侧用 `Item.toggled` 表达勾选态（`menu.rs` 按 id 从 `UiState.stop_on_error` 取），语义对齐 DBeaver 的「出错时停止」。
+- **状态归宿主**：`UiState.stop_on_error` 只是面板快照，真相在网关 `Entry::stop_on_error: RefCell<HashMap<DocumentId, bool>>`——跟着文档走，切标签不串台；`run.toggle-stop-on-error` 在 `run_command` 里拦截，**不产生执行请求**，回写面板走 `window.defer`（与 `sql.tx` 同一个"不能在分发栈里改会话快照"的坑）。
+- **谓词**：用 `has_exec`（没有执行器就没得停），与「停止执行」一致；只读文档里也能拨。键位不给（一次性动作，不是高频操作）。
+- **测试**：`command_table.rs::stop_on_error_needs_an_executor_and_lands_in_the_menu_and_palette`（谓词 + 两处落点）；`chrome.rs::the_stop_on_error_switch_shows_its_checked_state_in_the_run_section`（勾选态随 `UiState` 翻、无执行器置灰）；`editor_gateway.rs::stop_on_error_makes_run_all_stop_at_the_first_failure`（真链路：拨开 → 全部运行 → 首格失败 → 第二格不再提交，进度账 `done=1, stopped=true`）。
+- **仍未接**：开关只在会话内存里，不落盘进设置项（重开就回默认关）；工具栏没有可见位。
 
 ---
 

@@ -34,6 +34,7 @@ pub fn ui_state(panel: &EditorPanel) -> UiState {
         // 内置引擎 / 无服务都不摆「语言服务」开关（按了没反应比没有更糟）
         lsp_switchable: panel.lsp_switchable(),
         in_transaction: panel.session().in_transaction(),
+        stop_on_error: panel.stop_on_error(),
     }
 }
 
@@ -74,6 +75,7 @@ pub const HANDLED: &[&str] = &[
     "run.execute-all",
     "run.script",
     "run.cancel",
+    "run.toggle-stop-on-error",
     "view.history",
     "edit.complete",
     "lsp.signature-help",

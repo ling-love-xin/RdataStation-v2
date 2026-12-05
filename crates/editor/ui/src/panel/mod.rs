@@ -334,6 +334,12 @@ pub struct EditorPanel {
     /// 渲染消费点已接（M7-F-4 主体）：`chrome/toolbar.rs::build` 按它的顺序 / 可见性 / 分组出段，
     /// 目录 12 项经 `command_of` 映射成命令，布局之外仍声明在 `Place::Toolbar` 的命令收进固定段。
     toolbar: ToolbarLayout,
+    /// 「遇错即停」（刀 D-8）：批量执行 / 「全部运行」中途失败后不再交下一格
+    ///
+    /// 为什么放在面板而不是宿主私有：菜单勾选态（`MenuModel::Item::toggled`）每帧从
+    /// `UiState` 现算，而 `UiState` 的唯一装配口是 `dispatch::ui_state(panel)`；
+    /// 真相仍由宿主持有，本字段只是**宿主回写的快照**（同 `SessionView::in_transaction`）。
+    stop_on_error: bool,
 }
 
 impl EditorPanel {
@@ -357,6 +363,8 @@ impl EditorPanel {
             lsp_enabled: true,
             lsp_ready: false,
             toolbar: ToolbarLayout::default_layout(),
+            // 默认不中断：与 `BatchPolicy::default()` 同档，打开开关才切「遇错即停」
+            stop_on_error: false,
         }
     }
 
@@ -403,6 +411,20 @@ impl EditorPanel {
     /// 当前语言
     pub fn language(&self) -> LangId {
         self.spec.lang
+    }
+
+    /// 「遇错即停」当前是否打开（菜单勾选态读它；宿主批量策略读自己那份真相）
+    pub fn stop_on_error(&self) -> bool {
+        self.stop_on_error
+    }
+
+    /// 宿主回写开关（同值返回 `false`，调用方据此不重绘）
+    pub fn set_stop_on_error(&mut self, on: bool) -> bool {
+        if self.stop_on_error == on {
+            return false;
+        }
+        self.stop_on_error = on;
+        true
     }
 
     /// 换语言档案（**渲染层**：形状不变，只换 `lang` 与两个谓词能力位）

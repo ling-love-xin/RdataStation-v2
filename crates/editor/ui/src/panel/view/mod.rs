@@ -429,6 +429,17 @@ impl EditorView {
         true
     }
 
+    /// 回写「遇错即停」开关（刀 D-8）：真相在宿主 `Entry::stop_on_error`，这里只换快照那一位；
+    /// 同值 → `false`（不重绘）。
+    pub fn set_stop_on_error(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        if !self.panel.set_stop_on_error(on) {
+            return false;
+        }
+        cx.emit(EditorViewEvent::StatusChanged);
+        cx.notify();
+        true
+    }
+
     /// 当前运行期模式（状态栏模式段 / 模式选择器读口）
     ///
     /// 与 [`Self::language`] 是两条独立的轴：模式决定外壳（工具栏槽 / 结果区 / 单元容器），
@@ -1130,6 +1141,9 @@ impl Render for EditorView {
         }));
         let root = root.on_action(cx.listener(|this, _: &commands::StopExecution, window, cx| {
             this.handle(commands::StopExecution::TAG, window, cx);
+        }));
+        let root = root.on_action(cx.listener(|this, _: &commands::StopOnError, window, cx| {
+            this.handle(commands::StopOnError::TAG, window, cx);
         }));
         let root = root.on_action(cx.listener(|this, _: &commands::TriggerCompletion, window, cx| {
             this.handle(commands::TriggerCompletion::TAG, window, cx);

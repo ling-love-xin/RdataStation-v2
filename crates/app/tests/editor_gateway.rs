@@ -2541,6 +2541,108 @@ fn execute_all_hands_the_cells_out_one_at_a_time(cx: &mut TestAppContext) {
     );
 }
 
+// ---------- 刀 D-8：「遇错即停」开关 ----------
+//
+// 开关位在宿主（`Entry::stop_on_error`），读它的是「全部运行」建排程器那一步。
+// 默认仍是"一格失败照跑下一格"（既有行为不动），打开才切 `BatchPolicy::StopOnError`。
+
+/// 开关打开后：第一格失败就不再交下一格，进度账留成"已停止"
+#[gpui_kit::test]
+fn stop_on_error_makes_run_all_stop_at_the_first_failure(cx: &mut TestAppContext) {
+    use editor_model::ids::DocumentId;
+
+    let note = "# %% 第一格\nprint(1)\n# %% 第二格\nprint(2)\n";
+    let exec = Arc::new(FakeExec::default());
+    let file = Arc::new(FakeFile::new(&[("D:/proj/stop.md", note)]));
+    let meta = Rc::new(FakeMeta::default());
+    if let Ok(mut portable) = meta.portable.lock() {
+        portable.language = Some("python".to_string());
+        portable.mode = Some("analysis".to_string());
+    }
+    let meta_port: Rc<dyn MetaPort> = meta.clone();
+    let (gateway, cx) = boot_with_kernel(cx, exec.clone(), Arc::clone(&file), Some(meta_port));
+    let pump = attach_test_pump(&gateway, &exec);
+
+    let key = cx
+        .update(|window, cx| {
+            gateway.open_file(std::path::Path::new("D:/proj/stop.md"), false, None, window, cx)
+        })
+        .expect("打开笔记")
+        .key
+        .clone();
+    let document = DocumentId::new(key.as_str());
+
+    // 默认关：菜单勾选态是面板快照，开跑前必须是"未勾选"
+    cx.update(|_window, cx| {
+        assert!(
+            !gateway
+                .view_of(&key)
+                .expect("面板已挂")
+                .read(cx)
+                .panel()
+                .stop_on_error(),
+            "默认不中断"
+        );
+    });
+
+    press(&gateway, &key, "run.toggle-stop-on-error", cx);
+    // 开关位回写面板走 window.defer（与 sql.tx 同一个坑），退栈后才落
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        assert!(
+            gateway
+                .view_of(&key)
+                .expect("面板已挂")
+                .read(cx)
+                .panel()
+                .stop_on_error(),
+            "按一下要回写到面板（菜单勾选态读它）"
+        );
+    });
+
+    press(&gateway, &key, "run.execute-all", cx);
+    assert_eq!(submitted_codes(&exec), vec!["print(1)\n"], "先只交第一格");
+    assert_eq!(
+        pump.borrow().cells().borrow().run(&document).map(|run| run.total),
+        Some(2),
+        "两格都排了"
+    );
+
+    // 第一格失败：开关已开 → 不再交第二格
+    exec.finish(
+        &last_submitted(&exec),
+        editor_model::result::Outcome::Error("boom".into()),
+    );
+    cx.update(|_window, cx| pump.borrow_mut().pump(cx));
+    assert_eq!(
+        submitted_codes(&exec),
+        vec!["print(1)\n"],
+        "遇错即停：第二格不许再发出去"
+    );
+    let progress = pump.borrow().cells().borrow().run(&document);
+    assert_eq!(
+        progress.map(|run| (run.done, run.stopped)),
+        Some((1, true)),
+        "进度账留成「已跑 1/2 · 已停止」"
+    );
+
+    // 再按一次开关回到"照跑"，避免下一批被上一批的口径拖住
+    press(&gateway, &key, "run.toggle-stop-on-error", cx);
+    // 开关位回写面板走 window.defer（与 sql.tx 同一个坑），退栈后才落
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        assert!(
+            !gateway
+                .view_of(&key)
+                .expect("面板已挂")
+                .read(cx)
+                .panel()
+                .stop_on_error(),
+            "再按一下关掉"
+        );
+    });
+}
+
 // ---------- 刀 D-6：停止执行 ----------
 //
 // 两件事分开验：① 中断请求真的发到了通道、句柄对得上；② 终态到账后句柄摘掉，

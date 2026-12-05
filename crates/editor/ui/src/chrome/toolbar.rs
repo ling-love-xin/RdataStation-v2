@@ -418,6 +418,7 @@ pub fn group_of(id: CommandId) -> Option<Group> {
         | "editor.plan"
         | "editor.translate"
         | "editor.tx-auto-commit"
+        | "editor.stop-on-error"
         | "editor.stop" => Group::Run,
         "editor.toggle-bookmark"
         | "editor.next-bookmark"

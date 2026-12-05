@@ -85,6 +85,8 @@ pub fn build(spec: &SpecView, ui: &UiState, bookmarked: bool, lsp_on: bool) -> M
         let toggled = match command.id.as_str() {
             "editor.toggle-bookmark" => bookmarked,
             "editor.toggle-lsp" => lsp_on,
+            // 遇错即停（刀 D-8）：勾选态取快照位，菜单不自存
+            "editor.stop-on-error" => ui.stop_on_error,
             _ => false,
         };
         section.items.push(Item {

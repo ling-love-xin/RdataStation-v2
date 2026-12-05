@@ -236,6 +236,30 @@ fn stop_needs_an_executor_but_not_a_writable_document() {
 }
 
 #[test]
+fn stop_on_error_needs_an_executor_and_lands_in_the_menu_and_palette() {
+    // 刀 D-8：「遇错即停」是批量执行的失败策略开关，没有执行器就无可谈的批量
+    let toggle = command("editor.stop-on-error");
+    assert!(!toggle.enabled(&sql_view(), &UiState::default()));
+
+    let with_exec = UiState {
+        exec: Some(BackendKind::Connection),
+        ..UiState::default()
+    };
+    assert!(toggle.enabled(&sql_view(), &with_exec));
+    // 只读文档里的批量执行同样适用（策略不是改文本）
+    let read_only = UiState {
+        read_only: true,
+        ..with_exec
+    };
+    assert!(toggle.enabled(&sql_view(), &read_only));
+
+    // 落点：菜单 + 命令面板（不占工具栏目录位；改目录会动用户布局）
+    assert!(toggle.in_place(Place::Menu));
+    assert!(toggle.in_place(Place::Palette));
+    assert!(!toggle.in_place(Place::Toolbar));
+}
+
+#[test]
 fn action_tags_are_stable_labels_not_gui_types() {
     // 标签是 ui dispatch 的键：只断言形状（不含空白、不含命名空间冒号）
     for spec in COMMANDS {

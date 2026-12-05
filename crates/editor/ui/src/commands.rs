@@ -98,6 +98,8 @@ doc_action!(TranslateSql => "sql.translate");
 doc_action!(TxAutoCommit => "sql.tx");
 // 停止执行（刀 D-6）：请求中断在飞的那条 + 停掉「全部运行」的排程；落点同上
 doc_action!(StopExecution => "run.cancel");
+// 遇错即停（刀 D-8）：开关批量执行的失败策略；状态位由宿主回读（`UiState::stop_on_error`）
+doc_action!(StopOnError => "run.toggle-stop-on-error");
 
 // ===== 右键菜单的载荷动作（**不是文档命令**，不进 `ALL`）=====
 //
@@ -159,4 +161,5 @@ pub const ALL: &[&str] = &[
     TranslateSql::TAG,
     TxAutoCommit::TAG,
     StopExecution::TAG,
+    StopOnError::TAG,
 ];

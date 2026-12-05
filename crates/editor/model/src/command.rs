@@ -100,6 +100,11 @@ pub struct UiState {
     /// 真相在宿主（`ConnectionPort::in_transaction`，刀 9 新开的事务端口）：本层只带这一位，
     /// 不猜、不缓存——`None` 会话 / 只读会话恒 `false`。
     pub in_transaction: bool,
+    /// 「遇错即停」：批量执行 / 「全部运行」中途失败后不再交下一格
+    ///
+    /// 真相在宿主（`app::editor_gateway::Entry::stop_on_error`）：本层只带这一位，
+    /// 不猜、不缓存。默认 `false` = 保持既有行为（一格失败照跑下一格，`BatchPolicy::default()`）。
+    pub stop_on_error: bool,
 }
 
 /// 一条命令
@@ -552,6 +557,19 @@ const STOP_EXECUTION: CommandSpec = CommandSpec {
     places: MENU_ONLY,
 };
 
+/// 「遇错即停」（刀 D-8）：批量执行 / 「全部运行」中途失败后不再交下一格
+///
+/// 开关态（`toggled`）取 `UiState::stop_on_error`：真相在宿主（`Entry::stop_on_error`）。
+/// 默认 `false` = 保持既有行为（一格失败照跑下一格），打开才切到
+/// `BatchPolicy::StopOnError`——先给出口，不悄悄改默认（改默认是产品裁决，不是接线）。
+const STOP_ON_ERROR: CommandSpec = CommandSpec {
+    id: CommandId::new("editor.stop-on-error"),
+    title: "遇错即停",
+    when: has_exec,
+    action: ActionRef::new("run.toggle-stop-on-error"),
+    places: PALETTE_AND_MENU,
+};
+
 /// 跳格（C4）：分析模式 `# %%` 切出的单元之间移动
 ///
 /// 键位 `ctrl-alt-pageup/pagedown` 在 `crates/app/src/editor_keys.rs`；这里登记命令表，
@@ -608,6 +626,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     TRANSLATE,
     TX_AUTO_COMMIT,
     STOP_EXECUTION,
+    STOP_ON_ERROR,
 ];
 
 /// 按 id 查（键位注册与 dispatch 用；查不到 = 拼写错误，`None` 暴露它）

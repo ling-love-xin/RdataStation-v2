@@ -63,6 +63,8 @@ fn routes_land_where_they_should() {
         "run.script",
         // 停止执行（刀 D-6）：中断请求交宿主发，UI 不改文本
         "run.cancel",
+        // 遇错即停（刀 D-8）：开关位在宿主，UI 只发标签
+        "run.toggle-stop-on-error",
         "lsp.signature-help",
         "help.function-manual",
         "result.export",
@@ -188,7 +190,8 @@ fn doc_actions_close_over_the_handler_table_both_ways() {
     //      + 跳格（C4：下一个 / 上一个单元）
     //      + 书签管理器（书签回归刀 2）
     //      + 停止执行（刀 D-6）
-    assert_eq!(commands::ALL.len(), 33, "编辑器面板文档命令是 33 条");
+    //      + 遇错即停（刀 D-8）
+    assert_eq!(commands::ALL.len(), 34, "编辑器面板文档命令是 34 条");
     let mut unique = commands::ALL.to_vec();
     unique.sort_unstable();
     unique.dedup();
