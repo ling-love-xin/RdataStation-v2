@@ -63,6 +63,7 @@ accesskit 0.25.2 ← accesskit_consumer 0.39.2 ← accesskit_windows 0.35.2
 | 链接 | `cargo build -p rds-app -j 2` | EXIT=0，`target/debug/rds-app.exe`（179 MB） |
 | 清单已嵌入且唯一 | 在 exe 中检索 `PerMonitorV2` / `SegmentHeap` / `8e0f7a12` / `asInvoker` / `Microsoft.Windows.Common-Controls` / `6595b64144ccf1df` | 6 项各 count=1，`<assembly xmlns="urn:schemas-microsoft-com:asm.v1"` 命中 |
 | 清单未重复 | 链接未出现 `CVTRES CVT1100` / `LNK1123` | 通过 |
+| 真实启动目视 | 启动 `target/debug/rds-app.exe`：高 DPI 缩放、任务栏/窗口图标、gpui-fast 独占渲染路径（输入框/下拉/弹窗/右键菜单/表格滚动/tooltip） | 2026-12-06 目视确认无异常 |
 
 全量测试：`cargo test --workspace -j 2 --no-fail-fast` → 312 个测试块、
 **6265 passed / 3 failed / 42 ignored**。三个失败均与本次改动无关，已逐项定性：
@@ -82,14 +83,15 @@ accesskit 0.25.2 ← accesskit_consumer 0.39.2 ← accesskit_windows 0.35.2
 - 运行时渲染路径：**不变**。此前 `gpui-base` 内部已是 `extern crate gpui_fast as gpui;`
   优先，`gpui-pre` 的 crate 虽被编译但符号未被使用；本次只是不再编译它。
 - 清单来源：由 `gpui-pre` 改为本仓 `build.rs`，内容逐字一致，DPI / SegmentHeap /
-  comctl32 v6 行为预期不变；需一次真实启动目视确认高 DPI 与任务栏图标。
+  comctl32 v6 行为预期不变；已于 2026-12-06 真实启动目视确认无异常。
 - 回滚：删除 `Cargo.toml` 的 `default-features = false` 与补回的四个 feature 即恢复双引擎；
   `build.rs` 的 `set_manifest_file` 必须同时移除，否则会与 `gpui-pre` 的清单冲突
   （`CVT1100` 资源重复）。
 
 ## 6. 遗留
 
-- 高 DPI 与任务栏图标依赖一次人工启动目视（`cargo check` / 二进制检索均无法替代）。
+- 高 DPI 与任务栏图标已于 2026-12-06 目视确认无异常（记录保留：`cargo check`
+  与二进制检索均无法替代该结论）。
 - `gpui-pre-*` 的 util 类子 crate（`gpui-pre-collections` / `util` / `sum-tree` 等）
   仍由 `gpui-fast` 自身依赖，属正常，不在本次收敛范围。
 - `Cargo.lock` 中 `gpui-pre` 条目因上游 dev-dependencies 保留，无法通过本仓声明消除。
