@@ -854,9 +854,18 @@ impl EditorResultHost {
                 // `export_result`（保存对话框 + 写盘都在它里面）。SQL 文本档没有文件参数，
                 // 规则层会把它们挡在弹窗之外，这里按原样直接导。
                 if result_panel::export::DIALOG_FORMATS.contains(&format) {
+                    // 分区列只能写真实列名：把当前结果集的表头带进弹窗当候选
+                    let columns = {
+                        let document = self.document(cx);
+                        let store = self.store.borrow();
+                        crate::editor_result_exec::active_entry(&store, &document)
+                            .map(|entry| entry.columns.clone())
+                            .unwrap_or_default()
+                    };
                     let entity = cx.entity();
                     crate::export_dialog_view::ExportDialogView::open(
                         format,
+                        columns,
                         Box::new(move |settings, window, cx| {
                             entity.update(cx, |host, cx| {
                                 host.export_result(format, all, &settings, window, cx);

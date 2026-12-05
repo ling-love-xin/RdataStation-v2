@@ -20,8 +20,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _}
 use gpui_kit::*;
 
 use result_panel::export::{
-    DIALOG_FORMATS, ExportDialog, ExportFormat, ExportSettings, ParquetCompression, ParquetVersion,
-    TextCompression, format_keyword,
+    CollisionPolicy, DIALOG_FORMATS, ExportDialog, ExportFormat, ExportSettings, ParquetCompression,
+    ParquetVersion, TextCompression, format_keyword,
 };
 
 /// 确认后交回宿主的动作（取走即执行一次）
@@ -47,6 +47,11 @@ enum FieldId {
     ParquetLevel,
     ParquetRowGroupBytes,
     ParquetBloomRatio,
+    // 输出形态（四档共用）
+    CommonFileSize,
+    CommonFilenamePattern,
+    CommonPartitionPath,
+    CommonOrderBy,
 }
 
 /// 文本压缩按钮往哪一档草稿写
@@ -69,6 +74,8 @@ impl CompressionTarget {
 /// 导出参数弹窗的视图
 pub struct ExportDialogView {
     dialog: ExportDialog,
+    /// 结果集表头：分区列的候选项（`PARTITION_BY` 只能写真实列名）
+    columns: Vec<String>,
     /// 文本参数的输入状态（四档全建，渲染只用当前格式那一组）
     inputs: Vec<(FieldId, Entity<InputState>)>,
     /// 确认动作：`take` 之后为空，避免同一份草稿被执行两次
@@ -81,8 +88,11 @@ pub struct ExportDialogView {
 
 impl ExportDialogView {
     /// 打开参数弹窗（`format` 不在 [`DIALOG_FORMATS`] 时由规则层退回 CSV）
+    ///
+    /// `columns` 是结果集表头，只用来给「分区列」出候选按钮；空表头也能开窗（手填路径即可）。
     pub fn open(
         format: ExportFormat,
+        columns: Vec<String>,
         on_confirm: ConfirmHandler,
         window: &mut Window,
         cx: &mut App,
@@ -91,6 +101,7 @@ impl ExportDialogView {
         let inputs = build_inputs(&dialog, window, cx);
         let view = cx.new(|_cx| Self {
             dialog,
+            columns,
             inputs,
             on_confirm: Some(on_confirm),
             error: None,
@@ -186,6 +197,16 @@ impl ExportDialogView {
                 self.dialog.parquet_mut().bloom_filter_false_positive_ratio =
                     text.trim().parse::<f64>().ok()
             }
+            FieldId::CommonFileSize => {
+                self.dialog.common_mut().file_size_bytes = some_if_present(text)
+            }
+            FieldId::CommonFilenamePattern => {
+                self.dialog.common_mut().filename_pattern = some_if_present(text)
+            }
+            FieldId::CommonPartitionPath => {
+                self.dialog.common_mut().partition_path = some_if_present(text)
+            }
+            FieldId::CommonOrderBy => self.dialog.common_mut().order_by = some_if_present(text),
         }
     }
 
@@ -231,6 +252,27 @@ impl ExportDialogView {
                 .bloom_filter_false_positive_ratio
                 .map(|ratio| ratio.to_string())
                 .unwrap_or_default(),
+            FieldId::CommonFileSize => self
+                .dialog
+                .common()
+                .file_size_bytes
+                .clone()
+                .unwrap_or_default(),
+            FieldId::CommonFilenamePattern => self
+                .dialog
+                .common()
+                .filename_pattern
+                .clone()
+                .unwrap_or_default(),
+            FieldId::CommonPartitionPath => self
+                .dialog
+                .common()
+                .partition_path
+                .clone()
+                .unwrap_or_default(),
+            FieldId::CommonOrderBy => {
+                self.dialog.common().order_by.clone().unwrap_or_default()
+            }
         }
     }
 
@@ -401,6 +443,167 @@ impl ExportDialogView {
         .into_any_element()
     }
 
+    /// 输出形态：分区 / 多文件（K5d-3c）
+    ///
+    /// 跨档共用，CSV / JSON / Parquet 各自挂在「更多参数」里；XLSX 的 `COPY` 不带这组，
+    /// 所以那边不挂。**这里的每一项都为真都会让导出走目录**——规则层
+    /// `writes_multiple_files()` 汇总，宿主据此换成文件夹选择框。
+    fn multi_file_group(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let common = self.dialog.common().clone();
+
+        // 分区列：结果集表头就是候选，点一下进出 `PARTITION_BY`（写错列名 DuckDB 直接报错）
+        let chips: Vec<AnyElement> = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                let picked = common.partition_by.iter().any(|name| name == column);
+                let column = column.clone();
+                let view = cx.entity();
+                Button::new(SharedString::from(format!("export-partition-col-{index}")))
+                    .with_variant(if picked {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .small()
+                    .label(SharedString::from(column.clone()))
+                    .on_click(move |_, _window, cx| {
+                        view.update(cx, |view, cx| {
+                            let list = &mut view.dialog.common_mut().partition_by;
+                            match list.iter().position(|name| *name == column) {
+                                Some(pos) => {
+                                    list.remove(pos);
+                                }
+                                None => list.push(column.clone()),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let partition_control = if chips.is_empty() {
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child("结果集还没有表头，分区无法指定")
+                .into_any_element()
+        } else {
+            div()
+                .h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(chips)
+                .into_any_element()
+        };
+
+        let per_thread = Checkbox::new("export-per-thread")
+            .label("每个线程一个文件")
+            .checked(common.per_thread_output)
+            .on_click({
+                let view = cx.entity();
+                move |checked: &bool, _window, cx| {
+                    let checked = *checked;
+                    view.update(cx, |view, cx| {
+                        view.dialog.common_mut().per_thread_output = checked;
+                        cx.notify();
+                    });
+                }
+            });
+
+        let write_partition_columns = Checkbox::new("export-write-partition-cols")
+            .label("分区列也写进文件")
+            .checked(common.write_partition_columns)
+            .on_click({
+                let view = cx.entity();
+                move |checked: &bool, _window, cx| {
+                    let checked = *checked;
+                    view.update(cx, |view, cx| {
+                        view.dialog.common_mut().write_partition_columns = checked;
+                        cx.notify();
+                    });
+                }
+            });
+
+        let collision = div().h_flex().gap_1().children(
+            [
+                CollisionPolicy::Default,
+                CollisionPolicy::OverwriteOrIgnore,
+                CollisionPolicy::Append,
+                CollisionPolicy::OverwriteAll,
+            ]
+            .into_iter()
+            .map(|policy| {
+                let view = cx.entity();
+                Button::new(SharedString::from(format!(
+                    "export-collision-{}",
+                    match policy {
+                        CollisionPolicy::Default => "default",
+                        CollisionPolicy::OverwriteOrIgnore => "overwrite-or-ignore",
+                        CollisionPolicy::OverwriteAll => "overwrite-all",
+                        CollisionPolicy::Append => "append",
+                    }
+                )))
+                .with_variant(if common.collision == policy {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .small()
+                .label(policy.label())
+                .on_click(move |_, _window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.dialog.common_mut().collision = policy;
+                        cx.notify();
+                    });
+                })
+            }),
+        );
+
+        let hint = if self.dialog.writes_multiple_files() {
+            "按当前参数产出目录（多文件）：确认后先选目录，再写盘"
+        } else {
+            "都不填 / 不勾 = 单个文件；填任意一项即产出目录"
+        };
+
+        div()
+            .v_flex()
+            .gap_2()
+            .child(Self::row("分区列", partition_control, &theme))
+            .child(Self::row("每线程一文件", per_thread, &theme))
+            .child(Self::row(
+                "每文件上限",
+                Input::new(self.input_of(FieldId::CommonFileSize)),
+                &theme,
+            ))
+            .child(Self::row(
+                "命名模式",
+                Input::new(self.input_of(FieldId::CommonFilenamePattern)),
+                &theme,
+            ))
+            .child(Self::row(
+                "分区路径",
+                Input::new(self.input_of(FieldId::CommonPartitionPath)),
+                &theme,
+            ))
+            .child(Self::row("分区列落盘", write_partition_columns, &theme))
+            .child(Self::row("已存在文件", collision, &theme))
+            .child(Self::row(
+                "写前排序",
+                Input::new(self.input_of(FieldId::CommonOrderBy)),
+                &theme,
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(hint),
+            )
+            .into_any_element()
+    }
+
     /// CSV：分隔符 / 表头 / 引号 / NULL 文本 / 压缩 + 更多（转义、日期、行分隔符、首尾缀）
     fn csv_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -477,7 +680,8 @@ impl ExportDialogView {
                 "尾缀",
                 Input::new(self.input_of(FieldId::CsvSuffix)).disabled(!prefix_enabled),
                 &theme,
-            ));
+            ))
+            .child(self.multi_file_group(cx));
 
         let hint = if prefix_enabled {
             "首缀 / 尾缀只在无表头时生效（DuckDB 要求）"
@@ -539,7 +743,8 @@ impl ExportDialogView {
                 "时间戳格式",
                 Input::new(self.input_of(FieldId::JsonTimestampFormat)),
                 &theme,
-            ));
+            ))
+            .child(self.multi_file_group(cx));
 
         div()
             .v_flex()
@@ -659,7 +864,8 @@ impl ExportDialogView {
                 "布隆误判率",
                 Input::new(self.input_of(FieldId::ParquetBloomRatio)).disabled(!bloom_enabled),
                 &theme,
-            ));
+            ))
+            .child(self.multi_file_group(cx));
 
         div()
             .v_flex()
@@ -767,6 +973,7 @@ fn build_inputs(
     let csv = dialog.csv();
     let json = dialog.json();
     let parquet = dialog.parquet();
+    let common = dialog.common();
     let specs: Vec<(FieldId, String, &'static str)> = vec![
         (FieldId::CsvDelimiter, csv.delimiter.clone(), "如 , 或 ;"),
         (FieldId::CsvQuote, csv.quote.clone(), "如 \""),
@@ -831,6 +1038,26 @@ fn build_inputs(
                 .map(|ratio| ratio.to_string())
                 .unwrap_or_default(),
             "如 0.01",
+        ),
+        (
+            FieldId::CommonFileSize,
+            common.file_size_bytes.clone().unwrap_or_default(),
+            "如 100MB（超了就换文件）",
+        ),
+        (
+            FieldId::CommonFilenamePattern,
+            common.filename_pattern.clone().unwrap_or_default(),
+            "如 data_{i}（支持 {i} / {uuid}）",
+        ),
+        (
+            FieldId::CommonPartitionPath,
+            common.partition_path.clone().unwrap_or_default(),
+            "如 year={i}（留空 = col=value）",
+        ),
+        (
+            FieldId::CommonOrderBy,
+            common.order_by.clone().unwrap_or_default(),
+            "如 id DESC",
         ),
     ];
     specs
