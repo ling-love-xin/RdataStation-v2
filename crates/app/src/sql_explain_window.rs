@@ -49,6 +49,13 @@ const DETAIL_MAX: f32 = 620.0;
 /// 原始输出折叠区展开后的高度（rem）
 const RAW_REM: f32 = 12.0;
 
+/// 窗口最小尺寸（px）：计划树与详情栏并排后仍要留得住两侧内容。
+///
+/// 写成常量而不是内联数字：结构尺寸一律走常量（见 `gpui-kit-dev` 的「结构尺寸」口径），
+/// 也让 `ui_guard` 的裸像素扫描不把它当随手数字放行。
+const EXPLAIN_MIN_WIDTH: f32 = 900.0;
+const EXPLAIN_MIN_HEIGHT: f32 = 560.0;
+
 /// 打开解释查询窗口
 ///
 /// `conn_id` 是这条文档绑定的连接（`None` = 跟随活动连接）；能不能出真实计划由引擎决定，
@@ -64,7 +71,10 @@ pub fn open_explain_window(
     if let Some(titlebar) = options.titlebar.as_mut() {
         titlebar.title = Some("解释查询".into());
     }
-    options.window_min_size = Some(Size::new(px(900.0), px(560.0)));
+    options.window_min_size = Some(Size::new(
+        px(EXPLAIN_MIN_WIDTH),
+        px(EXPLAIN_MIN_HEIGHT),
+    ));
     let opened = cx.open_window(options, move |window, cx| {
         crate::apply_window_settings(window, cx);
         let view: AnyView = cx

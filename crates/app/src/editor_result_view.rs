@@ -578,7 +578,8 @@ impl EditorResultHost {
             &split_state,
             move |_host, state, _event: &ResizablePanelEvent, cx| {
                 let font_size = cx.theme().font_size;
-                if font_size <= px(0.) {
+                // 除零保护：量到 0 的字号没法把像素折算成 rem
+                if font_size <= Pixels::ZERO {
                     return;
                 }
                 let Some(size) = state.read(cx).sizes().last().copied() else {
