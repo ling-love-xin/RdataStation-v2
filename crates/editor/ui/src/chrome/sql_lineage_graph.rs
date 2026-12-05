@@ -367,7 +367,7 @@ pub(crate) fn dash_polyline(points: &[(f32, f32)], on: f32, off: f32) -> Vec<((f
 }
 
 /// 折线顶点 → 描边路径（顶点先平移到画布原点；少于两点或 tessellation 失败 → `None`）
-pub(crate) fn polyline(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path<Pixels>> {
+pub(crate) fn polyline(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path> {
     let first = points.first()?;
     let mut builder = PathBuilder::stroke(width);
     builder.move_to(point(px(first.0 + dx), px(first.1 + dy)));
@@ -381,7 +381,7 @@ pub(crate) fn polyline(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -
 ///
 /// 用描边而不是填充路径：`paint_path` 对描边路径已实测可用，填充面要多验一次 API，
 /// 而箭头只要读得出方向就够了。尺寸按 rem 口径折算（6px / 4px @ 16px 字号）。
-pub(crate) fn arrowhead(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path<Pixels>> {
+pub(crate) fn arrowhead(points: &[(f32, f32)], dx: f32, dy: f32, width: Pixels) -> Option<Path> {
     let [a, tip, b] = arrow_points(points)?;
     let mut builder = PathBuilder::stroke(width);
     builder.move_to(point(px(a.0 + dx), px(a.1 + dy)));

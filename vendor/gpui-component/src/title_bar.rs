@@ -1,16 +1,18 @@
 use std::rc::Rc;
 
-use gpui_base::LogicalStyledExt as _;
+use gpui_base::{LayoutDirection, LogicalStyledExt as _};
 
 use crate::{
     ActiveTheme, Icon, IconName, InteractiveElementExt as _, Sizable as _, StyledExt, h_flex,
 };
+#[cfg(target_os = "linux")]
+use gpui::Subscription;
 use gpui::{
-    AnyElement, App, Background, ClickEvent, Context, Decorations, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Rgba,
+    AnyElement, App, Background, ClickEvent, Context, Corners, Decorations, DefiniteLength, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Rgba,
     StatefulInteractiveElement as _, StyleRefinement, Styled, TitlebarOptions, Window,
-    WindowControlArea, WindowOptions, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, rems,
+    WindowButton, WindowButtonLayout, WindowControlArea, WindowOptions, div, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::TestSupportExt as _;
 use smallvec::SmallVec;
@@ -110,7 +112,7 @@ impl TitleBar {
 //
 // We don't need implementation the click event for the control buttons.
 // If user clicked in the bounds, the window event will be triggered.
-#[derive(IntoElement, Clone)]
+#[derive(Clone)]
 enum ControlIcon {
     Minimize,
     Restore,
@@ -118,6 +120,41 @@ enum ControlIcon {
     Close {
         on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
     },
+}
+
+fn window_button_layout(_cx: &App) -> WindowButtonLayout {
+    #[cfg(target_os = "linux")]
+    {
+        _cx.button_layout()
+            .unwrap_or_else(WindowButtonLayout::linux_default)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        WindowButtonLayout {
+            left: [None; gpui::MAX_BUTTONS_PER_SIDE],
+            right: [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+            ],
+        }
+    }
+}
+
+fn supported_buttons(
+    buttons: [Option<WindowButton>; gpui::MAX_BUTTONS_PER_SIDE],
+    supported: gpui::WindowControls,
+) -> SmallVec<[WindowButton; gpui::MAX_BUTTONS_PER_SIDE]> {
+    buttons
+        .into_iter()
+        .flatten()
+        .filter(|button| match button {
+            WindowButton::Minimize => supported.minimize,
+            WindowButton::Maximize => supported.maximize,
+            WindowButton::Close => true,
+        })
+        .collect()
 }
 
 impl ControlIcon {
@@ -195,21 +232,32 @@ impl ControlIcon {
     }
 }
 
-impl RenderOnce for ControlIcon {
+/// One window control button.
+#[derive(IntoElement)]
+struct WindowControl {
+    icon: ControlIcon,
+    /// The share of a rounded window corner this button covers. GPUI clips
+    /// children to a rectangle, so the title bar's rounding does not reach
+    /// the hover and active backgrounds.
+    corner_radii: Corners<Pixels>,
+}
+
+impl RenderOnce for WindowControl {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_linux = cfg!(target_os = "linux");
         let is_windows = cfg!(target_os = "windows");
-        let hover_fg = self.hover_fg(cx);
-        let hover_bg = self.hover_bg(cx);
-        let active_bg = self.active_bg(cx);
-        let icon = self.clone();
-        let on_close_window = match &self {
+        let icon = self.icon;
+        let hover_fg = icon.hover_fg(cx);
+        let hover_bg = icon.hover_bg(cx);
+        let active_bg = icon.active_bg(cx);
+        let clicked = icon.clone();
+        let on_close_window = match &icon {
             ControlIcon::Close { on_close_window } => on_close_window.clone(),
             _ => None,
         };
 
         div()
-            .id(self.id())
+            .id(icon.id())
             .test_support()
             .flex()
             .w(TITLE_BAR_HEIGHT)
@@ -218,11 +266,13 @@ impl RenderOnce for ControlIcon {
             .justify_center()
             .content_center()
             .items_center()
+            .rounded_tl(self.corner_radii.top_left)
+            .rounded_tr(self.corner_radii.top_right)
             .text_color(cx.theme().foreground)
             .hover(|style| style.bg(hover_bg).text_color(hover_fg))
             .active(|style| style.bg(active_bg).text_color(hover_fg))
             .when(is_windows, |this| {
-                this.window_control_area(self.window_control_area())
+                this.window_control_area(icon.window_control_area())
             })
             .when(is_linux, |this| {
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -231,10 +281,10 @@ impl RenderOnce for ControlIcon {
                 })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    match icon {
-                        Self::Minimize => window.minimize_window(),
-                        Self::Restore | Self::Maximize => window.zoom_window(),
-                        Self::Close { .. } => {
+                    match clicked {
+                        ControlIcon::Minimize => window.minimize_window(),
+                        ControlIcon::Restore | ControlIcon::Maximize => window.zoom_window(),
+                        ControlIcon::Close { .. } => {
                             if let Some(f) = on_close_window.clone() {
                                 f(&ClickEvent::default(), window, cx);
                             } else {
@@ -244,19 +294,50 @@ impl RenderOnce for ControlIcon {
                     }
                 })
             })
-            .child(Icon::new(self.icon()).small())
+            .child(Icon::new(icon.icon()).small())
+    }
+}
+
+/// The corner radii of the button at `ix` of `count` in a group whose outer
+/// corners are `corner_radii`: only the outermost buttons meet the window's
+/// corner.
+fn control_corner_radii(
+    ix: usize,
+    count: usize,
+    corner_radii: Corners<Pixels>,
+    rtl: bool,
+) -> Corners<Pixels> {
+    // The group is a `flex_row_dir` row, laid out from the right in RTL.
+    let (leftmost, rightmost) = if rtl { (count - 1, 0) } else { (0, count - 1) };
+    Corners {
+        top_left: if ix == leftmost {
+            corner_radii.top_left
+        } else {
+            px(0.)
+        },
+        top_right: if ix == rightmost {
+            corner_radii.top_right
+        } else {
+            px(0.)
+        },
+        ..Default::default()
     }
 }
 
 #[derive(IntoElement)]
 struct WindowControls {
+    id: &'static str,
+    buttons: [Option<WindowButton>; gpui::MAX_BUTTONS_PER_SIDE],
+    /// The window corner this group sits in: its top-left radius at the left
+    /// edge of the title bar, its top-right radius at the right edge.
+    corner_radii: Corners<Pixels>,
     on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
 }
 
 impl RenderOnce for WindowControls {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
-            return div().id("window-controls").test_support();
+            return div().id(self.id).test_support();
         }
 
         // Under server-side decorations the window manager already renders
@@ -270,33 +351,39 @@ impl RenderOnce for WindowControls {
         // title bar's window-menu overlay.
         #[cfg(target_os = "linux")]
         if !matches!(window.window_decorations(), Decorations::Client { .. }) {
-            return div().id("window-controls").test_support();
+            return div().id(self.id).test_support();
         }
 
         // The window manager declares which controls it can honor; a tiling
-        // compositor may support neither minimize nor maximize. Close is
-        // always ours to offer.
-        let supported = window.window_controls();
+        // compositor may support neither minimize nor maximize.
+        let buttons = supported_buttons(self.buttons, window.window_controls());
+        let count = buttons.len();
+        let rtl = LayoutDirection::global(cx).is_rtl();
 
         // In RTL the controls sit on the start (left) edge, close outermost.
         h_flex()
             .flex_row_dir(cx)
-            .id("window-controls")
+            .id(self.id)
             .test_support()
             .items_center()
             .flex_shrink_0()
             .h_full()
-            .when(supported.minimize, |this| {
-                this.child(ControlIcon::minimize())
-            })
-            .when(supported.maximize, |this| {
-                this.child(if window.is_maximized() {
-                    ControlIcon::restore()
-                } else {
-                    ControlIcon::maximize()
-                })
-            })
-            .child(ControlIcon::close(self.on_close_window))
+            .children(
+                buttons
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, button)| WindowControl {
+                        icon: match button {
+                            WindowButton::Minimize => ControlIcon::minimize(),
+                            WindowButton::Maximize if window.is_maximized() => {
+                                ControlIcon::restore()
+                            }
+                            WindowButton::Maximize => ControlIcon::maximize(),
+                            WindowButton::Close => ControlIcon::close(self.on_close_window.clone()),
+                        },
+                        corner_radii: control_corner_radii(ix, count, self.corner_radii, rtl),
+                    }),
+            )
     }
 }
 
@@ -314,6 +401,9 @@ impl ParentElement for TitleBar {
 
 struct TitleBarState {
     should_move: bool,
+    #[cfg(target_os = "linux")]
+    // Keep the title bar in sync with system button-layout changes.
+    _button_layout_subscription: Subscription,
 }
 
 // TODO: Remove this when GPUI has released v0.2.3
@@ -330,20 +420,51 @@ impl RenderOnce for TitleBar {
         let is_linux = cfg!(target_os = "linux");
         let is_macos = cfg!(target_os = "macos");
 
-        let state = window.use_state(cx, |_, _| TitleBarState { should_move: false });
+        let state = window.use_state(cx, |_window, _state_cx| TitleBarState {
+            should_move: false,
+            #[cfg(target_os = "linux")]
+            _button_layout_subscription: _state_cx
+                .observe_button_layout_changed(_window, |_, _, cx| cx.notify()),
+        });
         let radii = crate::window_corner_radii(window, cx);
+        let button_layout = window_button_layout(cx);
+        // The start controls (Linux only) sit after the bar's left padding,
+        // so they round concentrically with the window corner. An absolute
+        // padding the application sets moves them with it.
+        let start_inset = match self.style.padding.left {
+            Some(DefiniteLength::Absolute(length)) => length.to_pixels(window.rem_size()),
+            _ => TITLE_BAR_LEFT_PADDING,
+        };
+        let start_corner = Corners {
+            top_left: (radii.top_left - start_inset).max(px(0.)),
+            ..Default::default()
+        };
+        // The end controls are flush with the end edge, which Linux keeps on
+        // the right whatever the direction.
+        let end_corner = if is_linux || !LayoutDirection::global(cx).is_rtl() {
+            Corners {
+                top_right: radii.top_right,
+                ..Default::default()
+            }
+        } else {
+            Corners {
+                top_left: radii.top_left,
+                ..Default::default()
+            }
+        };
 
         div().flex_shrink_0().child(
             div()
                 .id("title-bar")
                 .flex_row_dir(cx)
+                .when(is_linux, |this| this.flex_row())
                 .items_center()
                 .justify_between()
                 .h(TITLE_BAR_HEIGHT)
                 // macOS draws its traffic lights on the left whatever the
                 // direction; elsewhere the padding is on the start edge.
                 .map(|this| {
-                    if is_macos {
+                    if is_macos || is_linux {
                         this.pl(TITLE_BAR_LEFT_PADDING)
                     } else {
                         this.ps(TITLE_BAR_LEFT_PADDING, cx)
@@ -405,6 +526,14 @@ impl RenderOnce for TitleBar {
                         }
                     },
                 ))
+                .when(is_linux, |this| {
+                    this.child(WindowControls {
+                        id: "window-controls-start",
+                        buttons: button_layout.left,
+                        corner_radii: start_corner,
+                        on_close_window: self.on_close_window.clone(),
+                    })
+                })
                 .child(
                     h_flex()
                         .id("bar")
@@ -435,6 +564,9 @@ impl RenderOnce for TitleBar {
                         .children(self.children),
                 )
                 .child(WindowControls {
+                    id: "window-controls",
+                    buttons: button_layout.right,
+                    corner_radii: end_corner,
                     on_close_window: self.on_close_window,
                 }),
         )
@@ -451,6 +583,37 @@ mod tests {
     use std::cell::Cell;
 
     use crate::button::Button;
+
+    #[test]
+    fn linux_window_controls_follow_layout_order_and_capabilities() {
+        let layout = WindowButtonLayout {
+            left: [
+                Some(WindowButton::Close),
+                Some(WindowButton::Minimize),
+                None,
+            ],
+            right: [
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+                None,
+            ],
+        };
+        let supported = gpui::WindowControls {
+            fullscreen: true,
+            maximize: false,
+            minimize: true,
+            window_menu: true,
+        };
+
+        assert_eq!(
+            supported_buttons(layout.left, supported).as_slice(),
+            [WindowButton::Close, WindowButton::Minimize]
+        );
+        assert_eq!(
+            supported_buttons(layout.right, supported).as_slice(),
+            [WindowButton::Close]
+        );
+    }
 
     const BUTTON: &str = "title-bar-button";
 

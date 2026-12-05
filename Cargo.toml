@@ -166,7 +166,7 @@ file_meta = { path = "crates/file-meta", package = "rds-file-meta" }
 # `-sql` / `-python` / `-rust` / `-markdown` 各自带一个 grammar（markdown 那份同时含
 # `markdown_inline`，行内代码 / 强调才有语法树）。其余语言不编 grammar：
 # 它们落在 `纯文本` 档案里，只做渲染 + 缩进折叠，不做语法级着色。
-gpui-kit = { version = "0.10.0", features = [
+gpui-kit = { version = "0.12.0", features = [
     "gpui-fast",
     "component",
     "tree-sitter",
@@ -300,7 +300,7 @@ tar = "0.4.46"
 zip = "0.6.6"
 # SQL 编辑器核心解析/转译：业务关键依赖，精确锁定
 # （接入点唯一，见 crates/sql/；升大版本前先跑 SQL 回归）
-sqlglot-rust = "=0.11.2"
+sqlglot-rust = "=0.11.4"
 # SQL 排版引擎（lossless：只调空白，永不拒绝输入）。与 sqlglot 的分工见
 # crates/sql/src/formatter.rs 头部：语义走 sqlglot，排版走 lax。
 # 精确锁定：排版输出稳定是设置页预览一致性与幂等测试的前提。

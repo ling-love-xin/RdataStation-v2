@@ -136,6 +136,7 @@ pub(crate) struct SkinShared {
     toggle_button_visible: Cell<bool>,
     close_button_visible: Cell<bool>,
     collapsed_tab_bar_visible: Cell<bool>,
+    split_divider_line_visible: Cell<bool>,
     /// The dock whose resize handle is being dragged, if any. Only one can be.
     resizing_dock: Cell<Option<DockPlacement>>,
     /// Whether that dock was open when the drag began, so the release can
@@ -232,6 +233,7 @@ impl DockSkin {
                 toggle_button_visible: Cell::new(true),
                 close_button_visible: Cell::new(false),
                 collapsed_tab_bar_visible: Cell::new(true),
+                split_divider_line_visible: Cell::new(true),
                 resizing_dock: Cell::new(None),
                 resize_started_open: Cell::new(false),
                 tab_bar_max_width: Cell::new(200.0),
@@ -284,7 +286,7 @@ impl DockSkin {
         self.shared.notify(cx);
     }
 
-    /// 【项目私有 patch】单标签最大宽度（px），RDS 设置项「标签栏最大宽度」的消费点。
+/// 【项目私有 patch】单标签最大宽度（px），RDS 设置项「标签栏最大宽度」的消费点。
     pub fn set_tab_bar_max_width(&self, width_px: f32, cx: &mut App) {
         self.shared.tab_bar_max_width.set(width_px);
         self.shared.notify(cx);
@@ -293,6 +295,19 @@ impl DockSkin {
     /// 【项目私有 patch】dock 标签栏的标签样式，RDS 设置项「标签栏样式」的消费点。
     pub fn set_tab_bar_variant(&self, variant: crate::tab::TabVariant, cx: &mut App) {
         self.shared.tab_bar_variant.set(variant);
+        self.shared.notify(cx);
+    }
+
+    /// Whether the divider between two split slots rests as a one-pixel line.
+    /// Shown by default. Hide it when the panels already sit apart; the
+    /// indicator still appears on hover and while dragging, and the hit area
+    /// is unchanged.
+    pub fn is_split_divider_line_visible(&self) -> bool {
+        self.shared.split_divider_line_visible.get()
+    }
+
+    pub fn set_split_divider_line_visible(&self, visible: bool, cx: &mut App) {
+        self.shared.split_divider_line_visible.set(visible);
         self.shared.notify(cx);
     }
 }
