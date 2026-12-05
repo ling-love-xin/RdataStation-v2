@@ -218,7 +218,7 @@ xxhash-rust gpui-fast-scheduler objc2-core-services
 ## 13. 遗留与后续
 
 1. **多版本并存收敛**：见 §12。我方两处 `windows-sys` 声明与 `notify` 已统一；剩余版本由上游锁定。后续若上游 `gpui-fast`（`embed-resource`）、`ring`、`zed-font-kit` 换到更高 `windows-sys` 代，可重新收敛。
-2. `extism 1.30.0`（`crates/plugin/Cargo.toml:38`，`optional = true`，默认 feature 不含 `wasm`，CI 无 `--all-features`）：用户已确认可升，零构建影响，排在多版本收敛之后。
+2. ~~`extism 1.30.0`~~ **已完成**：升至 `1.41.0`（wasmtime 43 → 49，API 零改动），记录见 `extism-1.41.0-upgrade-report.md`。
 3. **highlighter 接线**（把 tree-sitter 与自建高亮补到 highlighter 组件）：`set_highlighter("sql")` + `register_syntax_context_provider("sql")` + `set_language_config("sql")` + `SqlSyntaxContext`。注意 `register_syntax_context_provider` 属我们的 17 个 patch 符号之一，升级后需确认仍在。
 4. `gpui-kit-dev` skill 是按 0.7.1 实测写的，0.12 的 API/帧语义需重新对齐后更新 skill 文本。
 5. `README.md` / `README.en.md` 里 `RDS-beta-0.2.7` 的构建状态描述仍是旧值，属于发布文档口径问题，另行处理。

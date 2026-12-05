@@ -512,17 +512,17 @@ RdataStation-v2/
 | 领域 | 选型 | 用途 |
 | --- | --- | --- |
 | 语言 | Rust · edition 2024 | 全栈（前端也是 Rust，无 JS 运行时） |
-| UI | **GPUI-kit 0.10.0**（`gpui-fast` 0.1.17 / `gpui-pre` 0.3.12） | 视图层；与 `gpui-base` / `gpui-component` 版本强绑定，整体升降 |
+| UI | **GPUI-kit 0.12.0**（`gpui-fast` 0.1.20 / `gpui-pre` 0.3.15） | 视图层；与 `gpui-base` / `gpui-component` 版本强绑定，整体升降 |
 | 分析引擎 | **DuckDB 2.0.1**（动态链接，crate `1.20001.0`） | 二次分析 / 联邦 / 画像 / 造数 / 快照 |
 | 元数据库 | **rusqlite 0.40**（bundled） | 事务元数据 + 三层缓存的 L2 |
-| 驱动 | sqlx 0.9（MySQL / PostgreSQL）· `mysql_async` · `tokio-postgres` · rusqlite · duckdb-rs | 6 个驱动，2 个引擎各两条实现（sqlx 版与官方客户端版） |
-| 连接安全 | russh 0.63（ring 后端）· native-tls · tokio-socks · x509-parser | SSH 隧道 / TLS / SOCKS5 代理 / 证书解析 |
-| SQL 工具链 | **sqlglot-rust 0.11.2**（精确锁定，语义解析/转译）· **lax-sql 0.3.0**（lossless 排版） | 解析 / 格式化 / 转译 / 令牌化高亮 / 筛选改写 / DDL 构造 / SQL 语义层（optimizer） |
-| 异步 | tokio 1.53 · tokio-util · futures · async-trait | 全域异步；导航侧另有进程级桥接运行时 |
+| 驱动 | `mysql_async` 0.37 · `tokio-postgres` 0.7 · rusqlite · duckdb-rs | 内核 4 条官方驱动；sqlx 版（MySQL / PostgreSQL 的第二实现）已剥离成 sidecar 插件（`tools/plugin-drivers/sqlx-rust`，版本与 lock 由插件自钉） |
+| 连接安全 | russh 0.63（ring 后端）· native-tls 0.2 · tokio-socks 0.5 | SSH 隧道 / TLS / SOCKS5 代理（证书校验走 rustls 栈） |
+| SQL 工具链 | **sqlglot-rust 0.11.4**（精确锁定，语义解析/转译）· **lax-sql 0.3.0**（lossless 排版） | 解析 / 格式化 / 转译 / 令牌化高亮 / 筛选改写 / DDL 构造 / SQL 语义层（optimizer） |
+| 异步 | tokio 1.54 · tokio-util · futures · async-trait | 全域异步；导航侧另有进程级桥接运行时 |
 | 加密 | aes-gcm 0.11 · sha2 · hex · base64 | 凭据 AES-256-GCM；资产 sha256 内容指纹 |
 | 可观测 | tracing · tracing-subscriber · tracing-appender | 一条事件三出口（stderr / 按天文件 / `app_logs` 表）+ 脱敏 |
-| 造数与文件 | fake 5.1 · notify 7 · rfd 0.17 · similar 3.2 · opener | Mock 语料 / 草稿箱监控 / 原生文件对话框 / 行级 diff / 资源管理器定位 |
-| 插件宿主 | extism 1.30 · reqwest 0.12 | WASM 运行时与 Sidecar JSON-RPC（**尚未接通**） |
+| 造数与文件 | fake 5.1 · notify 9 · rfd 0.17 · similar 3.2 · opener | Mock 语料 / 草稿箱监控 / 原生文件对话框 / 行级 diff / 资源管理器定位 |
+| 插件宿主 | **extism 1.41**（`wasm` feature，默认关闭）· std 级 JSON-RPC sidecar | WASM 运行时与独立进程 sidecar 通道（**尚未接通**） |
 
 依赖治理：**版本唯一入口**在根 `[workspace.dependencies]`，crate 内一律 `dep.workspace = true`；gpui-kit 家族 / `specta` / `sqlglot-rust` / `arrow`（`60.2.0`，跟随 duckdb）四者精确锁定。详见 `docs/architecture/dependencies/dependency-strategy.md`。
 

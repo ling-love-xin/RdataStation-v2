@@ -398,17 +398,17 @@ Two things are **deliberately not copied**: keeping the cache in memory only (th
 | Area | Choice | Purpose |
 | --- | --- | --- |
 | Language | Rust · edition 2024 | The whole stack — including the UI; there is no JS runtime |
-| UI | **GPUI-kit 0.8.0** | View layer; version-locked to `gpui-base` / `gpui-component` and upgraded as one set |
+| UI | **GPUI-kit 0.12.0** (`gpui-fast` 0.1.20 / `gpui-pre` 0.3.15) | View layer; version-locked to `gpui-base` / `gpui-component` and upgraded as one set |
 | Analysis engine | **DuckDB 2.0.1** (dynamically linked; crate `1.20001.0`) | Secondary analysis / federation / profiling / mock data / snapshots |
 | Metadata store | **rusqlite 0.40** (bundled) | Transactional metadata + the L2 tier of the metadata cache |
-| Drivers | sqlx 0.9 (MySQL / PostgreSQL) · `mysql_async` · `tokio-postgres` · rusqlite · duckdb-rs | 6 drivers; MySQL and PostgreSQL each have two implementations (sqlx and official client) |
-| Connection security | russh 0.63 (ring backend) · native-tls · tokio-socks · x509-parser | SSH tunnels / TLS / SOCKS5 proxies / certificate parsing |
-| SQL toolchain | **sqlglot-rust 0.10.29** (pinned) | Parsing / formatting / transpiling / tokenizing for highlighting / filter rewriting / DDL building |
-| Async | tokio 1.53 · tokio-util · futures · async-trait | Async throughout; navigation keeps its own process-level bridge runtime |
+| Drivers | `mysql_async` 0.37 · `tokio-postgres` 0.7 · rusqlite · duckdb-rs | Four official drivers in the kernel; the sqlx implementations (second path for MySQL / PostgreSQL) were extracted into a sidecar plugin (`tools/plugin-drivers/sqlx-rust`, which pins its own versions and lockfile) |
+| Connection security | russh 0.63 (ring backend) · native-tls 0.2 · tokio-socks 0.5 | SSH tunnels / TLS / SOCKS5 proxies (certificate validation via the rustls stack) |
+| SQL toolchain | **sqlglot-rust 0.11.4** (pinned) · **lax-sql 0.3.0** | Parsing / formatting / transpiling / tokenizing for highlighting / filter rewriting / DDL building |
+| Async | tokio 1.54 · tokio-util · futures · async-trait | Async throughout; navigation keeps its own process-level bridge runtime |
 | Crypto | aes-gcm 0.11 · sha2 · hex · base64 | Credentials with AES-256-GCM; sha256 content fingerprints for assets |
 | Observability | tracing · tracing-subscriber · tracing-appender | One event, three sinks (stderr / daily files / an `app_logs` table) plus redaction |
-| Data & files | fake 5.1 · notify 7 · rfd 0.17 · similar 3.2 · opener | Mock corpora / scratchpad watching / native file dialogs / line diffs / reveal in file manager |
-| Plugin host | extism 1.30 · reqwest 0.12 | WASM runtime and Sidecar JSON-RPC (**not wired up yet**) |
+| Data & files | fake 5.1 · notify 9 · rfd 0.17 · similar 3.2 · opener | Mock corpora / scratchpad watching / native file dialogs / line diffs / reveal in file manager |
+| Plugin host | **extism 1.41** (`wasm` feature, off by default) · std-level JSON-RPC sidecar | WASM runtime and the out-of-process sidecar channel (**not wired up yet**) |
 
 Dependency governance: **one entry point for versions**, in the workspace `[workspace.dependencies]`, with every crate writing `dep.workspace = true`. Four things are version-pinned: the gpui-kit family, `specta`, `sqlglot-rust`, and `arrow` (which follows duckdb). See `docs/architecture/dependencies/dependency-strategy.md`.
 

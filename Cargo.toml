@@ -350,9 +350,9 @@ fake = { version = "5.1.0", features = [
     "time",
 ] }
 # wasm 插件运行时（Extism PDK 宿主）：只在 rds-plugin 的 `wasm` feature 下启用、默认关闭
-# （extism 1.30 强绑定 wasmtime v43 且无 wasmi/wasm3 后端，单它就为发布二进制贡献约 20–40MB；
+# （extism 强绑定 wasmtime 且无 wasmi/wasm3 后端，单它就为发布二进制贡献约 20–40MB；
 # 门控细节见 crates/plugin/Cargo.toml 与 docs/architecture/plugin/README.md Q10）
-extism = "1.30.0"
+extism = "1.41.0"
 # 曾在此声明 `reqwest = { version = "0.12.28", ... }`（2026-11-08 删除）：
 # 全仓 `use reqwest` 零命中、`Cargo.lock` 里也没有该包——rds-plugin 的 sidecar 通道早已改用
 # std 的 JSON-RPC 直连（见 crates/plugin/src/sidecar/mod.rs 模块头），声明是死条目。
