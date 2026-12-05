@@ -699,6 +699,11 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
 }
 
 /// 没装选路径口 → 导出如实报「未接入」，既不写文件也不留半截。
+///
+/// 用 SQL 文本档（`Insert`）而不是 CSV：K5d-2b 起 CSV / Parquet / JSON / XLSX 四档
+/// 会先开导出参数窗（`ExportDialogView`，走 `window.open_dialog`，要求窗口根是
+/// 组件 `Root`），本用例的窗口根是宿主本身、不开窗；而「没 picker 就如实回绝」
+/// 这条接线对两个档是同一段代码（`export_result` → 文本落盘分支）。
 #[gpui_kit::test]
 fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -716,7 +721,7 @@ fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext
         host.update(cx, |host, cx| host.refresh(window, cx));
         host.update(cx, |host, _| {
             host.queue().push(ResultRequest::Export {
-                format: result_panel::export::ExportFormat::Csv,
+                format: result_panel::export::ExportFormat::Insert,
                 all: false,
             })
         });
