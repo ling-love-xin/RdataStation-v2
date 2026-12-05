@@ -498,6 +498,32 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
                 fetch: FetchDirective::default(),
             })
         }
+        // ---------- 【K9】写回成功后的回读刷新 ----------
+        //
+        // 与取消排序同一条路（都用 `origin_sql` 重跑替换），理由不同：这条是"库里的值
+        // 可能被触发器 / 默认值 / 类型转换改过"，必须让格子显示库内真值。用 `origin_sql`
+        // 而不是 `entry.sql`：后者可能已包了排序 / 筛选层，拿来重跑会越包越深。
+        ResultRequest::RefreshAfterCommit => {
+            let Some(entry) = entry.filter(|item| item.has_grid()) else {
+                return Plan::Refused("没有可刷新的结果集".to_string());
+            };
+            let Some(origin) = entry
+                .origin_sql
+                .clone()
+                .filter(|sql| !sql.trim().is_empty())
+            else {
+                return Plan::Refused("这份结果没留下原句，刷新不了；请手动重跑".to_string());
+            };
+            Plan::Run(SqlRun {
+                sql: origin,
+                placement: Placement::Replace,
+                connection: entry.connection.clone(),
+                history_pos: None,
+                show_sql: false,
+                notice: Some("写回成功，已重新读取结果".to_string()),
+                fetch: FetchDirective::default(),
+            })
+        }
         // ---------- 历史导航：按该状态的 SQL 原位重跑 ----------
         ResultRequest::NavigateHistory(_) => match facts.history.clone() {
             Some((position, sql)) => Plan::Run(SqlRun {
