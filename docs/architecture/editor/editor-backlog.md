@@ -1681,7 +1681,7 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 | `editor.show_folds` | `app/src/editor_gateway.rs`（建面板 + `reapply_fold_options`）→ `body::fold::FoldOptions.show` → 内核 `set_folding` | **D-15 已接**（§15.26），断言 `tests/fold_options.rs::show_folds_reaches_the_kernel` |
 | `editor.indent_folding` | 同上 → `FoldOverrides.indent`（关 = `Some(false)`，开 = `None` 听档案）→ `spans_with` | **D-15 已接**：关掉缩进折叠后候选真的清空（同一测试文件第二条） |
 | `editor.fold_open_keywords` / `editor.fold_close_keywords` | 同上 → `parse_pairs` → `FoldOverrides.blocks`，用户词优先于档案 | **D-15 已接**：纯文本 + 自定义词对能折（测试第三条） |
-| `editor.show_line_numbers` | 无 | **缺口**：内核 `mode.rs:280 line_number()` 只读，`LayoutMode` 构造期固定，没有 setter |
+| `editor.show_line_numbers` | 无 | **缺口，但"没有 setter"的判断是错的**（2026-12-06 更正）：内核 `vendor/gpui-base/src/input/base/state.rs:14787 set_line_number(bool, &mut Window, cx)` 存在且只在变更时通知（`:7889` 用例钉住）；`EditorState::new`（`:14527`）建的正是 `LayoutMode::code_editor`，所以现可直接接，无需 patch |
 | `editor.default_tab_size` / `editor.default_hard_tabs` | 无（`DEFAULT_TAB_SIZE = 2` 是 `recovery.rs` 的常量，与设置无关） | 缺接线：新文档默认缩进没读设置 |
 | `editor.default_line_ending` / `editor.default_encoding` | 无 | 缺接线：新文档默认换行 / 编码没读设置 |
 | `editor.env_timeout_ms` | 无（`editor_ports/exec.rs:31 SCRIPT_TIMEOUT_MS = 60_000` 写死） | 缺接线：脚本超时改不动，注释自己写着"沿用旧 crate 的脚本口径" |
@@ -1691,6 +1691,66 @@ SQL 里 `FOR UPDATE` 这类写法**可能**与后文的 `END` 误配。这是设
 `inline_completion`（置灰）外，剩六项没有消费点（`show_line_numbers` 需先补内核 setter，
 "新文档默认值"四项，脚本超时一项）。这不是"文档没写"，是"写了没接"。
 下一刀建议按"新文档默认值四项（tab 宽 / 硬 Tab / 换行 / 编码）"打包，再单独做脚本超时一项。
+
+## 18. 第五轮只读审计（2026-12-06，等 GPUI 单引擎收敛后再动工）
+
+**口径**：不引文档结论，逐条在源码里找"生产者 → 通道 → 消费分支"。只有测试构造、生产零调用方的
+一律算断链；文档写了、代码没接的单独列。本轮**未改任何代码**（按用户要求等并行会话的
+`gpui-single-engine` 升级落地后再动工）。
+
+### 18.1 本轮新发现（代码证据闭合）
+
+| # | 项 | 代码证据 | 影响 | 建议 |
+| --- | --- | --- | --- | --- |
+| N1 | **三个谓词位没有生产者** | `crates/editor/ui/src/panel/mod.rs:623 set_has_selection` / `:631 set_has_result` / `:689 set_lsp_ready`：`rg` 全仓只有定义与 `tests/panel.rs` 调用，生产零调用 → `dispatch.rs:30-31` 喂给 `command.rs:91 UiState` 的三格恒为初始值 | ①工具栏「执行选区」（`toolbar.rs:271 ToolbarItemId::ExecSelection` → `editor.execute-selection`，谓词 `command.rs:181 runnable_with_selection`）**永久置灰**；②「导出结果」（`toolbar.rs:437` → `editor.export-result`，谓词 `ui.has_result`）**永久置灰**；③ Python 文档的「签名帮助」（`command.rs:427`，谓词 `ui.lsp_ready`）**永久置灰**。功能本体都在（`Ctrl+Enter` 走 `ExecuteSql` 运行时自取选区、导出对话框 `dialogs/export_result.rs` 在、`Ctrl+Shift+Space` 直发 action 不查谓词），缺的只是"让按钮亮起来"的这一跳 | 最小刀：在 `EditorView` 的选区/结果/lsp 信号拍上回写三个 setter（事件源已有：`StatusChanged` 同批；结果落地与 hub 就绪各有一条） |
+| N2 | **编辑器侧 quick_open 是第二份实现，且零消费** | `crates/editor/model/src/lang/quick_open.rs`（`rank_candidates` / `Candidate` / `Query`）与 `crates/editor/ui/src/quick_open.rs`（`build` / `Row`）只被 `crates/editor/model/tests/quick_open.rs`、`public_surface.rs`、`crates/editor/ui/tests/quick_open_widgets.rs` 使用；活的实现是 `crates/workbench/src/quick_open/*`（`host.rs` / `palette/*` / `delegate/*`，由 `view/actions.rs:305` 驱动） | 420 行（`model` 311 + `ui` 109）双份排序/渲染规范，改一处忘一处就是第二套 UX；与项目"不开第二条实现"的规矩直接冲突 | 二选一：删编辑器侧两份（推荐，工作台那份已全功能），或让工作台改调编辑器模型。需你先拍板（涉及 `public_surface` 用例断言） |
+| N3 | **保存前不检测磁盘外部改动** | `crates/editor/services/src/fs/mod.rs:126 pub fn external_modified(path, recorded)`，注释自述"保存前比对，避免静默覆盖"；生产零调用，只有 `tests/fs_persist.rs:105` 三条断言 | 别的进程改了这个文件，这边保存会**静默盖掉**对方改动（DBeaver / VSCode 会弹"文件已被修改"） | 接线点：`editor_ports` 的保存路径（打开 → 保存之间记 mtime/大小，保存前比对）；产物三态＝覆盖 / 重新载入 / 取消 |
+| N4 | **`editor.show_line_numbers` 其实现在就能接** | 见 §17.4 该行的更正：内核 `state.rs:14787 set_line_number` 有、`:14527` 建的就是 CodeEditor；新栈零调用是"没接"，不是"接不了" | 设置页把「显示行号」关掉，编辑器毫无反应（比置灰更糟：看起来能用） | 三处：`editor_gateway` 建面板灌 + `reapply_*` 重推 + `EditorBody` 渲染同步点落内核（与 soft_wrap 同构） |
+| N5 | **折叠态"载体已有、两端全空"** | 旧载体 `crates/editor/model/src/meta/types.rs:187 folds: Vec<FoldSpan>`：只有 `app/src/editor_meta_view.rs:163` 读来显示计数，**无写入**；新载体 `crates/file-meta/src/lib.rs:65 folded_ranges: Vec<FoldRange>`：生产零读写（只有 crate 内用例） | C7 从"未排期"降级为"字段已就位，只缺写/读两端"；重开文档仍全展开 | 定锚（按起始行 or 行锚）后，在 `subscribe_bookmarks` 旁加一条折叠订阅落 `DocMeta`，恢复时 `adopt_folds` |
+| N6 | **`editor` context 没有 `ctrl-g`** | `crates/app/src/editor_keys.rs:144` 的 `ctrl-g` 只挂 `RESULT_GRID_CONTEXT`（`FocusRowJump`）；`editor` 段（`:72-118`）无同键，跳转到行只有"点状态栏 `Ln/Col`"一条路（`status_bar.rs:82 SegmentAction::GotoPosition`） | 与 VSCode / DBeaver 同键缺失，纯键盘用户到不了跳转框 | 加一条 `editor` 段的 `ctrl-g` → 打开 `StatusPopup::Goto`（面板内已有 `goto_form()` 与开合回调，不需新设施） |
+| N7 | **列级血缘服务无消费者** | `crates/editor/services/src/sql/lineage.rs:168 lineage_column_panel` / `:180 lineage_column_panel_with`：生产零调用；`crates/app/src/sql_lineage_window.rs:239/246` 用的是语句级 `lineage_panel(_with)` | 列级链路（`column_chain_with` 已有）在设计层通、UI 层不接；是否被 `chrome/sql_lineage_cards.rs` 覆盖需确认 | 先判定"cards 是否已表达列级"：是 → 删服务入口；否 → 在血缘窗口加列级页签 |
+
+### 18.2 复核为"闭合 / 不是缺口"（别重复立项）
+
+| 项 | 证据 |
+| --- | --- |
+| 查找 / 替换 | 内核 `vendor/gpui-base/src/input/editor/search.rs` 的 `SearchSession`（open/next/prev/replace_all）＋ `vendor/gpui-component/src/input/overlay.rs:414 render_overlays`（`input.rs:789` 调用、`:647` 把 `search_panel` 摆在正文上方）；`Editor` 元素 `editor.rs:160` 内部即 `Input::from_state` |
+| 编码 / 行尾 | `panel/view/doc_format.rs` 三条宿主命令 ↔ `editor_gateway.rs:2787/2820/2891` 三个分支 ↔ `services/src/fs/encoding.rs` 嗅探/写回 |
+| SQL 语言服务 | `crates/editor/model/src/lang/registry.rs:114-128` `SQL_PROFILE.lsp = LspPolicy::Builtin`（早前"仍 Off"的说法已过时）；Python = `On{JEDI, autostart}` |
+| 书签持久化三铁律 | `crates/app/src/editor_ports/meta.rs:96/121/224`（项目库 `file_bookmarks`）；项目外文件会话内 |
+| 状态栏逐段动作 | `panel/view/status.rs:215-420` 每个 `SegmentAction` 都有渲染分支（语言/方言/缩进/换行/编码/文件信息/跳转/选区/对齐/下一格/不可见字符/多光标），无"点了没反应"的段 |
+| 对齐（用户最初那刀） | 两入口：右键菜单（`body/context_menu.rs:147/153`）+ 状态栏「对齐」格（`status.rs:339`）；落点 `panel/view/align.rs:22 apply_align` → `body/mod.rs:1059 align_selection` → `editor_model::align::align_lines`；只读与行数判据在 `align_readiness` |
+| 联邦通道事件 | `report_federated_channel`（`panel/view/mod.rs:929`）虽无调用，但生产路径在 `:694`（切通道时直接 emit）→ 是冗余 helper，不是断链 |
+| 补全目录 | `prewarm`（`services/src/sql/completion.rs:178`）无调用，但 gateway `editor_gateway.rs:2462` 用 `begin_load` 懒加载 → 不是断链，只是"切连接后第一次补全才拉目录"（P3 性能项，非功能缺口） |
+| 命令表闭合 | `model/src/command.rs` 39 条 ↔ `panel/dispatch.rs HANDLED` 39 标签 ↔ `tests/panel.rs` 全覆盖断言 |
+
+### 18.3 `editor.*` 设置项（§17.4 的增补，不推翻）
+
+已接 9 项不变；剩余六项按"现在能不能接"重排：
+
+| key | 状态 | 备注 |
+| --- | --- | --- |
+| `editor.show_line_numbers` | **可接**（N4） | 内核 setter 已有，三处接线即可 |
+| `editor.default_tab_size` / `default_hard_tabs` / `default_line_ending` / `default_encoding` | 未接 | 新文档默认值，读 `SettingsService::editor_defaults`（`:145`）后在开文档路径应用 |
+| `editor.env_timeout_ms` | 未接 | `app/src/editor_ports/exec.rs:31 SCRIPT_TIMEOUT_MS = 60_000` 写死；`SettingsService` 已有读写口（`service/editor.rs:131`） |
+| `editor.inline_completion` | 刻意置灰 | 放开时同步覆写 provider（§16.1 A5） |
+
+### 18.4 待你拍板（本轮新增，与 §17.3 并列）
+
+1. **N2 编辑器侧 quick_open**：删（推荐）还是并入工作台？
+2. **N3 外部改动**：保存前三态（覆盖 / 重载 / 取消），还是先只提示不阻断？
+3. **N5 折叠锚**：按起始行（简单、编辑后会漂）还是行锚（准、实现重）？
+4. **N7 列级血缘**：`sql_lineage_cards` 是否已算列级表达——是则删服务入口。
+
+### 18.5 审计方法与环境坑（复跑用）
+
+- 死代码清单脚本：`.rds/tmp/audit_dead_pub.py`（`prod=1` = 只有定义处；`test=N` 为测试引用数），
+  产出 `.rds/tmp/audit-dead-pub.log` 共 117 条；本轮逐条判定了其中影响功能的 7 条（N1/N3/N4/N5/N7），
+  其余为 provider / 构造器 / 测试辅助噪音。
+- `PowerShell` 工具本会话多次静默返回空 stdout（`git log` / 长 `python -c` 都中过）：可靠做法是
+  命令写进 `.rds\tmp\*.py` 再 `python 脚本 2>&1 | Out-File -Encoding utf8 .rds\tmp\xxx.log`，用 `Read` 读日志。
+- 全仓"符号出现次数"统计很慢（>15s 自动转后台），用 `TaskOutput` 轮询。
+
 
 
 
