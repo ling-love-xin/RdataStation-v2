@@ -74,6 +74,9 @@ accesskit 0.25.2 ← accesskit_consumer 0.39.2 ← accesskit_windows 0.35.2
 | `no_new_hardcoded_color_or_pixel` | `crates/app/src/editor_result_view.rs`、`crates/app/src/sql_explain_window.rs` 各 1 处裸 px 未登记 BASELINE | 该用例是纯源码扫描（`crates/ui_guard/tests/workspace_ui_contract.rs:311`），不依赖编译特性；两文件于 2026-12-05 新增 |
 | `shared_constants_do_not_diverge` | `MAX_ITEMS` 取值分叉：`crates/app/src/sql_completion.rs` = 60，`crates/editor/ui/src/body/completion.rs` = 12 | 同上，纯源码扫描（`workspace_ui_contract.rs:530`），由 12-05 新 completion 模块引入 |
 
+以上三项失败均已于 2026-12-06 当日后继提交修复，修复后全量测试为 312 块 /
+**6268 passed / 0 failed / 42 ignored**；根因与修法见 `docs/reports/test-debt-2026-12-06.md`。
+
 `Cargo.lock` 净变化仅 −1 行（`gpui-component` 依赖表中的 `gpui-pre` 边）。
 锁里仍有 `gpui-pre*` 的包条目，来源是上游 `[dev-dependencies]`
 （`gpui-kit` 的 `[dev-dependencies.gpui] package = "gpui-pre"`），不参与我们的构建。
