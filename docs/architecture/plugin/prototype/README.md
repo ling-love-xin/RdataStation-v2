@@ -1,10 +1,12 @@
 # 插件系统（M9）· 可交互原型
 
 > 这些是**评审用的形态稿，不是产品代码**。双击即开：无网络、无构建、无 CDN。
-> 六张稿里，`plugin-manager.html` 是「入口 + 同名目录资源」；其余五张仍是单文件。
+> 目录里现有 8 张 `.html`：下表 7 张各有分工（2026-12-05 新增 `engine-extensions.html`），
+> `plugin-manager-preview.html` 是更早的一张预览稿，至今没登记探针（`check-prototypes.mjs` 会点名它）。
+> `plugin-manager.html` 是「入口 + 同名目录资源」；其余都是单文件。
 > 形态与决策的设计出处见 `../plugin-prototype-design.md`；任务与排期见 `../plugin-dev-plan.md`。
 
-## 六张稿，覆盖每一种承载
+## 七张稿，覆盖每一种承载
 
 | 文件 | 承载 | 这一稿要回答的问题 |
 | --- | --- | --- |
@@ -14,10 +16,11 @@
 | `webview-chart-panel.html` | **webview · 档① 全屏面板** | 面板只画不聚合（重算回宿主/DuckDB）；能力未授予回 `-32006`；主题跟宿主走 |
 | `dashboard-window.html` | **webview · 档② 独立窗口** | 大结果集怎么进 webview（Arrow 分块，不是几 MB JSON）；取消与窗口销毁 |
 | `driver-plugin.html` | **驱动 sidecar（native）** | 三轨来源 / 能力声明 / 进程健康与重启 / native 权限与凭据口径 |
+| `engine-extensions.html` | **宿主自身 UI · 独立窗口**（引擎扩展管理面，设计见 `../engine-extensions.md`） | DuckDB 的 5 个能力装没装、偏差在哪、能做什么处置。参考 VSCode 扩展视图的信息密度，但**是白名单不是市场**；四块（清单 / 偏差 / 动作 / 审计）+ 危险动作清单 |
 
 档③（与 GPUI 元素混排）**故意没有稿** —— Q8 已判定实践上不支持（原生子窗口的层级不受 GPUI 控制），做稿会给人「这能用」的错觉。
 
-## 共同约定（六张稿都遵守）
+## 共同约定（七张稿都遵守）
 
 - **每张稿自包含，但可以分目录**：不依赖 CDN、图标字体、构建或网络。简单稿保持单文件；复杂稿用「语义化入口 `.html` + 同名目录」：样式进 `styles/`、脚本进 `scripts/`，入口只留 DOM 骨架与相对引用。双击入口即开；`file://` 下不 `fetch`、不用 `type="module"`。理由：评审时可能离线，且"打开就能看"比"像真的"更重要。
 - **色值取自本仓真实资产**：`assets/themes/rds-theme.json`（RDS Dark / RDS Light）+ `assets/themes/product-tokens.json`。稿子里没有我随手挑的颜色。
@@ -50,11 +53,12 @@ prototype/
 │     ├─ dialogs.js                    # 安装 / 卸载弹层
 │     ├─ events.js                     # 事件委托 / 搜索 / 排序 / 主题
 │     └─ bootstrap.js                  # 启动
-├─ plugin-entry.html                   # 以下五张保持单文件
+├─ plugin-entry.html                   # 以下六张保持单文件
 ├─ host-rendered-panel.html
 ├─ webview-chart-panel.html
 ├─ dashboard-window.html
-└─ driver-plugin.html
+├─ driver-plugin.html
+└─ engine-extensions.html              # 引擎扩展管理面（DuckDB），设计见 ../engine-extensions.md
 ```
 
 **拆分门槛**：单文件超过约 40KB，或已出现第三个独立视图（列表 / 详情 / 弹层）时，按上述结构拆；不要提前拆小稿。公共 token 先在 `tokens.css`；等第二张目录稿出现，再抽到 `shared/`，避免过早抽象。新增目录稿时，入口文件名仍是 `PROBES` 的 key，不要改成 `index.html`。

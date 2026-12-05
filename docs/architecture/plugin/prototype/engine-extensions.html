@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>引擎能力 · 引擎扩展管理面（原型）</title>
+<style>
+/* ============================================================================
+   引擎能力窗口（DuckDB 扩展管理面）原型 · 评审稿
+   设计稿：docs/architecture/plugin/engine-extensions.md
+
+   与真实现的差异（不要把本稿当规格）：
+   1. 本稿是单文件 HTML，真实现是 GPUI 窗口（`crates/workbench/src/components/
+      engine_extensions/`），控件全部走 gpui-kit（`PanelToolbar` / `StatusBar` /
+      `Button` / `DescriptionList`），不手搓；
+   2. 数据是 5 条种子数据，真实现来自 `inventory()`（临时内存 DuckDB 连接）；「审计」
+      区的 `12-04 09:41` 这种短时间戳是排版妥协，真实现按 `occurred_at` 走 `clock_text`
+      并补日期；
+   3. 本稿的「移出 / 认领 / 安装」只改内存状态，不做任何磁盘动作；真实现走
+      `reconcile_extension` / `verify` / `ensure`，且每次动作前都重读清单；
+   4. 尺寸按 `crates/workbench_shell/src/ui.rs` 的比例近似（标题栏 36px ≈ 2.25rem），
+      状态栏高度由 gpui-kit `StatusBar` 决定。
+
+   色值全部取自 `assets/themes/rds-theme.json`（RDS Dark / RDS Light）：
+   background / foreground / border / list.hover / list.active / primary.* /
+   muted.foreground / danger / warning / success / accent.background / chart.2（青）。
+   第三层文字（--dim）= `muted.foreground` 降透明度，没有自造新颜色。
+   ========================================================================== */
+:root{
+  /* RDS Dark */
+  --bg:#1F1F1F;            /* background */
+  --stage:#171717;         /* group_box.background（页面底） */
+  --panel:#181818;         /* sidebar / title_bar / toolbar.background */
+  --panel2:#1F1F1F;        /* list.background */
+  --panel3:#2A2D2E;        /* list.hover.background */
+  --line:#3C3C3C;          /* border */
+  --line-soft:#2B2B2B;     /* border.variant */
+  --fg:#CCCCCC;            /* foreground */
+  --muted:#8A8A8A;         /* muted.foreground */
+  --dim:rgba(138,138,138,.78);
+  --accent:#E8846F;        /* primary.background */
+  --accent-soft:#E8846F1A; /* accent.background */
+  --primary-fg:#1E1E1E;    /* primary.foreground */
+  --cyan:#0891B2;          /* chart.2 */
+  --cyan-soft:rgba(8,145,178,.14);
+  --amber:#E3B341;         /* warning.background */
+  --amber-soft:rgba(227,179,65,.14);
+  --red:#F14C4C;           /* danger.background */
+  --red-soft:rgba(241,76,76,.14);
+  --green:#89D185;         /* success.background */
+  --green-soft:rgba(137,209,133,.14);
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas","SF Mono",monospace;
+  --r:4px;
+}
+html[data-theme="light"]{
+  /* RDS Light */
+  --bg:#FFFFFF; --stage:#F5F5F5; --panel:#F8F8F8; --panel2:#FFFFFF; --panel3:#F0F0F0;
+  --line:#D4D4D4; --line-soft:#E7E7E7;
+  --fg:#333333; --muted:#6E6E6E; --dim:rgba(110,110,110,.78);
+  --accent:#BC5340; --accent-soft:#BC53401A; --primary-fg:#FFFFFF;
+  --cyan:#0891B2; --cyan-soft:rgba(8,145,178,.10);
+  --amber:#A16207; --amber-soft:rgba(161,98,7,.12);
+  --red:#B91C1C; --red-soft:rgba(185,28,28,.10);
+  --green:#15803D; --green-soft:rgba(21,128,61,.10);
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:radial-gradient(1200px 700px at 50% -10%, var(--panel3), var(--stage) 70%);
+  color:var(--fg); font:12px/1.5 var(--sans);
+  padding:20px;
+}
+.page{display:flex; flex-direction:column; align-items:center; gap:12px}
+.review{width:1320px; display:flex; align-items:baseline; gap:10px; font-size:11px; color:var(--muted)}
+.review b{color:var(--fg); font-weight:600}
+.review i{font-style:normal; color:var(--dim)}
+.notes{
+  width:1320px; border:1px solid var(--line); border-radius:8px; background:var(--panel);
+  padding:12px 14px; color:var(--muted); font-size:11.5px;
+}
+.notes h2{margin:0 0 6px; font-size:12px; color:var(--fg); font-weight:600}
+.notes ol{margin:0 0 7px; padding-left:18px}
+.notes li{margin-bottom:3px}
+.notes b{color:var(--fg); font-weight:600}
+.notes .miss{color:var(--amber)}
+code,.mono{font-family:var(--mono); font-size:11.5px}
+.win{
+  width:1320px; height:860px; display:flex; flex-direction:column;
+  background:var(--bg); border:1px solid var(--line); border-radius:8px; overflow:hidden;
+  box-shadow:0 24px 70px rgba(0,0,0,.55);
+}
+
+/* ---- 标题栏 ---- */
+.titlebar{
+  height:36px; flex:none; display:flex; align-items:center; gap:8px;
+  padding:0 10px; background:var(--panel); border-bottom:1px solid var(--line);
+  user-select:none;
+}
+.titlebar .bar{width:14px; height:14px; border-radius:3px; background:var(--accent); opacity:.9}
+.titlebar .t{font-size:12px; color:var(--fg)}
+.titlebar .sub{color:var(--dim); font-size:11px}
+.grow{flex:1}
+.winbtns{display:flex; gap:14px; color:var(--muted); font-size:12px; padding-right:2px}
+
+/* ---- 工具条 ---- */
+.toolbar{
+  height:46px; flex:none; display:flex; align-items:center; gap:10px;
+  padding:0 12px; background:var(--panel2); border-bottom:1px solid var(--line);
+}
+.tb-icon{
+  width:22px; height:22px; border-radius:5px; display:grid; place-items:center;
+  background:var(--accent-soft); color:var(--accent); font-size:13px;
+}
+.tb-title{font-size:13px; font-weight:600}
+.badge{
+  font-size:10.5px; padding:1px 6px; border-radius:999px;
+  border:1px solid var(--line); color:var(--muted); background:var(--panel3);
+}
+.badge.kernel{font-family:var(--mono); color:var(--cyan); border-color:rgba(8,145,178,.38); background:var(--cyan-soft)}
+.tb-sum{color:var(--muted); font-size:11.5px; margin-left:2px}
+.seg{display:flex; border:1px solid var(--line); border-radius:var(--r); overflow:hidden}
+.seg button{
+  appearance:none; border:0; background:transparent; color:var(--muted);
+  font:inherit; font-size:11.5px; padding:4px 10px; cursor:pointer;
+}
+.seg button + button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--panel3); color:var(--fg)}
+.seg em{font-style:normal; color:var(--amber); margin-left:3px}
+.btn{
+  appearance:none; border:1px solid var(--line); background:var(--panel); color:var(--fg);
+  font:inherit; font-size:11.5px; padding:4px 10px; border-radius:var(--r); cursor:pointer;
+}
+.btn:hover{border-color:var(--muted); color:var(--fg)}
+.btn.ghost{color:var(--muted)}
+.btn.warn{border-color:rgba(201,97,90,.4); color:var(--red); background:var(--red-soft)}
+
+/* ---- 主体两栏 ---- */
+.body{flex:1; display:flex; min-height:0}
+.main{flex:1; min-width:0; overflow:auto; padding:12px 12px 16px}
+.detail{
+  width:372px; flex:none; border-left:1px solid var(--line); background:var(--panel);
+  overflow:auto; padding:12px;
+}
+.block{margin-bottom:14px}
+.block-h{display:flex; align-items:baseline; gap:8px; margin:0 0 7px}
+.block-h h3{margin:0; font-size:11.5px; letter-spacing:.04em; color:var(--muted); font-weight:600}
+.block-h .hint{font-size:10.5px; color:var(--dim)}
+.block-f{margin-top:6px; font-size:10.5px; color:var(--dim)}
+
+/* 表格式行 */
+.grid,.rows .row{
+  display:grid; grid-template-columns:1.55fr .85fr .72fr 1.05fr .72fr .95fr;
+  gap:8px; align-items:center;
+}
+.grid{
+  padding:0 8px 5px; font-size:10.5px; color:var(--dim);
+  border-bottom:1px solid var(--line-soft);
+}
+.row{
+  padding:7px 8px; border-bottom:1px solid var(--line-soft); cursor:pointer;
+  border-radius:var(--r);
+}
+.row:hover{background:var(--panel2)}
+.row.on{background:var(--panel3); box-shadow:inset 2px 0 0 var(--accent)}
+.c-name{display:flex; align-items:center; gap:7px; min-width:0}
+.c-name span{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.dot{width:7px; height:7px; border-radius:50%; flex:none; background:var(--dim)}
+.dot.ok{background:var(--green)}
+.dot.drift{background:var(--amber)}
+.dot.bad{background:var(--red)}
+.dot.off{background:var(--dim); opacity:.55}
+.c-ext{color:var(--muted)}
+.src{
+  font-style:normal; font-size:10px; padding:0 5px; border-radius:3px;
+  border:1px solid rgba(8,145,178,.38); color:var(--cyan); background:var(--cyan-soft);
+}
+.src.community{border-color:rgba(207,162,75,.4); color:var(--amber); background:var(--amber-soft)}
+.st{font-size:11px}
+.st.ok{color:var(--green)} .st.drift{color:var(--amber)} .st.bad{color:var(--red)} .st.off{color:var(--dim)}
+.c-size,.c-sha{color:var(--muted); text-align:right}
+.empty{padding:18px 8px; color:var(--dim); text-align:center; font-size:11.5px}
+
+/* 偏差卡 */
+.drift-item{
+  display:flex; gap:9px; padding:8px 9px; border:1px solid var(--line);
+  border-left:3px solid var(--amber); border-radius:var(--r); background:var(--panel2);
+  margin-bottom:6px; cursor:pointer;
+}
+.drift-item.sev1{border-left-color:var(--red)}
+.drift-item.sev4{border-left-color:var(--cyan)}
+.drift-item .di-main{flex:1; min-width:0}
+.drift-item .di-t{font-size:11.5px}
+.drift-item .di-t b{font-weight:600}
+.drift-item .di-d{font-size:10.5px; color:var(--muted); margin-top:2px}
+.drift-item .di-n{font-size:10px; color:var(--dim); white-space:nowrap; align-self:center}
+
+/* ---- 详情栏 ---- */
+.d-head{display:flex; align-items:center; gap:8px; margin-bottom:2px}
+.d-head h2{margin:0; font-size:13.5px; font-weight:600}
+.d-sub{color:var(--muted); font-size:11px; margin-bottom:10px}
+.kv{border:1px solid var(--line); border-radius:var(--r); overflow:hidden; margin-bottom:12px}
+.kv div{
+  display:flex; gap:10px; padding:5px 9px; border-bottom:1px solid var(--line-soft); font-size:11.5px;
+}
+.kv div:last-child{border-bottom:0}
+.kv dt{width:78px; flex:none; color:var(--dim)}
+.kv dd{margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg)}
+h4{
+  margin:0 0 7px; font-size:11.5px; letter-spacing:.04em; color:var(--muted); font-weight:600;
+}
+.act-grid{display:grid; grid-template-columns:1fr 1fr; gap:6px}
+.act-grid .btn{text-align:center; padding:6px 8px}
+.act-grid .btn:disabled{opacity:.42; cursor:not-allowed}
+.act-grid .btn:disabled:hover{border-color:var(--line); color:var(--fg)}
+.act-note{font-size:10.5px; color:var(--dim); margin:7px 0 0}
+.act-note.warn{color:var(--amber)}
+
+/* 审计 */
+.audit{margin-top:14px}
+.ev{display:grid; grid-template-columns:64px 1fr; gap:6px; padding:5px 0; border-bottom:1px solid var(--line-soft)}
+.ev time{color:var(--dim); font-family:var(--mono); font-size:10.5px}
+.ev .ev-b{min-width:0}
+.ev .ev-h{display:flex; align-items:center; gap:6px; font-size:11.5px}
+.ev .res{font-size:10px; padding:0 4px; border-radius:3px}
+.res.ok{color:var(--green); background:var(--green-soft)}
+.res.fail{color:var(--red); background:var(--red-soft)}
+.ev .actor{color:var(--dim); font-size:10px}
+.ev .reason{color:var(--muted); font-size:10.5px; margin-top:1px}
+.gap{
+  margin-top:8px; padding:7px 8px; border:1px dashed rgba(207,162,75,.45);
+  border-radius:var(--r); background:var(--amber-soft); color:var(--amber); font-size:10.5px;
+}
+
+/* 危险动作清单 */
+.danger{margin-top:14px; padding:9px; border:1px solid rgba(201,97,90,.32); border-radius:var(--r); background:var(--red-soft)}
+.danger h4{color:var(--red); margin-bottom:6px}
+.danger ol{margin:0; padding-left:16px; color:var(--muted); font-size:10.5px}
+.danger li{margin-bottom:5px}
+.danger li b{color:var(--fg); font-weight:600}
+.danger li i{font-style:normal; color:var(--red)}
+
+/* ---- 确认条 ---- */
+#confirm{flex:none}
+.confirm{
+  display:flex; gap:10px; align-items:flex-start; padding:9px 12px;
+  background:var(--panel2); border-top:1px solid rgba(201,97,90,.45);
+}
+.confirm .cf-main{flex:1; min-width:0}
+.confirm .cf-t{font-size:11.5px; color:var(--fg)}
+.confirm .cf-t b{color:var(--red)}
+.confirm .cf-d{font-size:10.5px; color:var(--muted); margin-top:2px}
+.confirm .cf-a{display:flex; gap:6px; align-items:center}
+
+/* ---- 状态栏 ---- */
+.statusbar{
+  height:26px; flex:none; display:flex; align-items:center; gap:10px;
+  padding:0 10px; background:var(--accent); color:var(--primary-fg); font-size:10.5px;
+}
+.statusbar code{color:var(--primary-fg); opacity:.94}
+.statusbar .sb{opacity:.9}
+.statusbar .sep{opacity:.45}
+</style>
+</head>
+<body>
+<div class="page">
+<div class="review"><b>RdataStation · 引擎能力窗口 · 评审稿</b><i>形态稿，不是产品代码；规格见 ../engine-extensions.md；双击即开，无网络 / 无构建</i></div>
+<div class="win">
+  <!-- 标题栏 -->
+  <div class="titlebar">
+    <span class="bar"></span>
+    <span class="t">引擎能力</span>
+    <span class="sub">DuckDB 扩展 · 全局作用域</span>
+    <span class="grow"></span>
+    <div class="winbtns"><span>–</span><span>▢</span><span>✕</span></div>
+  </div>
+
+  <!-- 工具条：入口摘要 + 筛选 + 刷新 + 目录 -->
+  <div class="toolbar">
+    <span class="tb-icon">◈</span>
+    <span class="tb-title">引擎扩展</span>
+    <span class="badge kernel">DuckDB v1.5.5</span>
+    <span class="tb-sum" id="summary"></span>
+    <span class="grow"></span>
+    <div class="seg" id="filters">
+      <button data-filter="all" class="on">全部</button>
+      <button data-filter="drift">有偏差<em id="drift-n">0</em></button>
+      <button data-filter="ready">就绪</button>
+    </div>
+    <button class="btn" data-act="refresh">刷新</button>
+    <button class="btn ghost" data-act="open-dir">打开目录</button>
+    <button class="btn ghost" data-act="theme">明色</button>
+  </div>
+
+  <div class="body">
+    <div class="main">
+      <!-- ① 清单 -->
+      <section class="block">
+        <div class="block-h">
+          <h3>① 清单</h3>
+          <span class="hint">白名单 5 项（不做扩展市场）；真值取 duckdb_extensions()</span>
+        </div>
+        <div class="grid">
+          <span>能力</span><span>扩展名</span><span>来源</span><span>状态</span><span style="text-align:right">体积</span><span style="text-align:right">指纹</span>
+        </div>
+        <div class="rows" id="cap-rows"></div>
+        <div class="block-f" id="list-foot"></div>
+      </section>
+
+      <!-- ② 偏差 -->
+      <section class="block">
+        <div class="block-h">
+          <h3>② 偏差</h3>
+          <span class="hint">登记表 ↔ 磁盘 ↔ 引擎报告，三方对照</span>
+        </div>
+        <div id="drift-list"></div>
+        <div class="block-f">NotReportedByDuckdb（登记有、引擎没报）= 本机 0 处；偏差按严重度排序，最严重的在最上面。</div>
+      </section>
+    </div>
+
+    <!-- ③ 动作 + ④ 审计（随选中项） -->
+    <aside class="detail" id="detail"></aside>
+  </div>
+
+  <div id="confirm"></div>
+
+  <div class="statusbar">
+    <span class="sb">扩展目录 <code id="ext-dir">%RDS_HOME%\third_party\duckdb</code></span>
+    <span class="sep">|</span>
+    <span class="sb" id="sb-state"></span>
+    <span class="grow"></span>
+    <span class="sb" id="sb-time"></span>
+  </div>
+</div>
+
+<!-- 底部说明：与 prototype/README.md 的「本稿演示了什么」约定对齐 -->
+<div class="notes">
+  <h2>本稿演示了什么</h2>
+  <ol>
+    <li><b>入口形态</b>（设计稿 §4.1）：状态栏 chip 四态之一 —— 有偏差时是「扩展 · 3 处偏差」，点开就是这扇窗；本稿顶部工具条就是窗内标题区。</li>
+    <li><b>① 清单</b>（§4.3）：5 个能力的白名单表；状态点 + 来源徽标（community 用 amber 描边）+ 体积 + 指纹前 8 位。</li>
+    <li><b>② 偏差</b>（§4.3）：三种偏差同屏（文件缺失 / 内核不匹配 / 未登记），文案逐字取 `ExtensionDrift::label()`；严重度数字就是 `severity()`。</li>
+    <li><b>③ 动作</b>（§5.1）：按钮随状态收口 —— 未登记项给「认领 / 移出」，登记了但文件缺失给「安装」，就绪给「校验 / 重装」。</li>
+    <li><b>危险动作</b>（§5.2）：点「移出」或「认领」出的是专用确认条，写清「不 unload / 下个进程失效」「文件来源你得清楚」；详情栏常驻一张危险动作清单。</li>
+    <li><b>④ 审计</b>（§4.3）：每个扩展一条时间线（action / result / actor / reason），底部固定写明「失败当前不留痕（K4 补）」。</li>
+  </ol>
+  <p class="miss">刻意没画：扩展市场 / 搜索框 / 任意包名安装（白名单就不该有这些）；「全部移出」「全部重装」这类批量破坏按钮；项目作用域（属 P3-g）；自动更新与定时巡检。</p>
+</div>
+</div>
+
+<script>
+/* ============================================================================
+   数据：5 个能力（与 crates/engine/src/duckdb/extensions/mod.rs 的 ExtensionAbility 一一对应）
+   drift 取值同 ExtensionDrift：registered_missing / kernel_mismatch / not_reported / unregistered
+   ========================================================================== */
+const KERNEL = "v1.5.5";
+const RDS_HOME = "C:\\Users\\sling\\AppData\\Roaming\\rds";
+const EXT_DIR = RDS_HOME + "\\third_party\\duckdb";
+
+const ENTRIES = [
+  {
+    id:"excel", name:"Excel 读写", ext:"excel", source:"official", consumer:"XLSX 导入 / 导出",
+    kernel:"—", platform:"—", registered:false, on_disk:false, reported:false, drift:null,
+    size:null, sha:null, verified:null,
+    note:"未安装：导出 xlsx 时才会临时联网装一次（失败只回一句文案，无留痕）",
+    audit:[]
+  },
+  {
+    id:"mysql", name:"MySQL 联邦扫描", ext:"mysql", source:"official", consumer:"联邦查询 / 直连扫描",
+    kernel:KERNEL, platform:"windows_amd64", registered:true, on_disk:true, reported:true, drift:null,
+    size:"3.4 MB", sha:"5f2b81cd", verified:"2026-12-04 09:41",
+    note:"就绪：LOAD 走离线路径，不联网",
+    audit:[
+      {t:"12-04 09:41", action:"load", result:"ok", actor:"runtime", reason:null},
+      {t:"11-30 14:02", action:"verify", result:"ok", actor:"ui", reason:"指纹一致 5f2b81cd"},
+      {t:"11-30 13:58", action:"install", result:"ok", actor:"runtime", reason:"首次安装（官方源）"}
+    ]
+  },
+  {
+    id:"postgres", name:"PostgreSQL 联邦扫描", ext:"postgres", source:"official", consumer:"联邦查询 / 直连扫描",
+    kernel:"v1.4.3", platform:"windows_amd64", registered:true, on_disk:true, reported:true,
+    drift:"kernel_mismatch", size:"2.9 MB", sha:"77c1e04a", verified:"2026-11-22 18:20",
+    note:"登记 v1.4.3、引擎跑 v1.5.5：能加载，但指纹是旧内核的，校验结论不可信",
+    audit:[
+      {t:"12-03 20:15", action:"load", result:"ok", actor:"runtime", reason:"内核版本与登记不符"},
+      {t:"11-22 18:20", action:"install", result:"ok", actor:"runtime", reason:"随内核 v1.4.3 装的"}
+    ]
+  },
+  {
+    id:"sqlite", name:"SQLite 联邦扫描", ext:"sqlite", source:"official", consumer:"联邦查询 / 直连扫描",
+    kernel:KERNEL, platform:"windows_amd64", registered:false, on_disk:true, reported:false,
+    drift:"unregistered", size:"1.8 MB", sha:"b40d9e51", verified:null,
+    note:"文件在扩展目录里，我们没登记它——一旦被 SQL 用到就拿到执行权",
+    audit:[]
+  },
+  {
+    id:"oracle", name:"Oracle 联邦扫描", ext:"oracle_scanner", source:"community", consumer:"联邦查询 / 直连扫描",
+    kernel:"—", platform:"—", registered:true, on_disk:false, reported:false,
+    drift:"registered_missing", size:null, sha:"9a1c33f7", verified:"2026-11-20 11:05",
+    note:"登记过、文件没了：这个能力现在不可用（社区扩展，重装要联网）",
+    audit:[
+      {t:"11-28 10:04", action:"load", result:"fail", actor:"runtime", reason:"扩展文件不存在（未留痕，K4 补）"},
+      {t:"11-20 11:05", action:"install", result:"ok", actor:"ui", reason:"社区源安装"}
+    ]
+  }
+];
+
+/* 偏差文案：`label` 逐字取后端 ExtensionDrift::label()（inventory.rs:47-65），
+   `short` 只用于表格「状态」列与偏差卡标题（列宽放不下整句）。 */
+const DRIFT_LABEL = {
+  registered_missing:{ sev:1, short:"文件缺失", label:"登记有、磁盘上没有文件——这个能力现在不可用", cls:"sev1" },
+  kernel_mismatch:{ sev:2, short:"内核不匹配", label:"登记的是 v1.4.3，现在是 v1.5.5——升级后需要重装", cls:"" },
+  not_reported:{ sev:3, short:"引擎未报告", label:"文件在，但 DuckDB 没认出它（目录或版本不匹配）", cls:"" },
+  unregistered:{ sev:4, short:"未登记", label:"从没登记过，却已经在扩展目录里（等于拿到了执行权）", cls:"sev4" }
+};
+
+const state = { filter:"all", selected:"mysql", entries:ENTRIES, confirm:null, flash:"" };
+
+/* ---------------------------------------------------------------- 渲染 ---- */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+
+function stateOf(e){
+  if (e.drift) return { text: DRIFT_LABEL[e.drift].short, cls: (e.drift === "registered_missing" ? "bad" : "drift") };
+  if (e.registered && e.on_disk)       return { text:"就绪", cls:"ok" };
+  return { text:"未安装", cls:"off" };
+}
+
+function dotOf(e){
+  if (e.drift === "registered_missing") return "bad";
+  if (e.drift === "unregistered") return "drift";
+  if (e.drift) return "drift";
+  if (e.registered && e.on_disk) return "ok";
+  return "off";
+}
+
+function visible(){
+  const list = state.entries;
+  if (state.filter === "drift") return list.filter((e) => !!e.drift);
+  if (state.filter === "ready") return list.filter((e) => !e.drift && e.registered && e.on_disk);
+  return list;
+}
+
+function renderList(){
+  const rows = $("cap-rows");
+  rows.innerHTML = "";
+  const list = visible();
+  if (!list.length){
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "这个筛选下没有条目";
+    rows.appendChild(empty);
+    return;
+  }
+  for (const e of list){
+    const st = stateOf(e);
+    const row = document.createElement("div");
+    row.className = "row" + (e.id === state.selected ? " on" : "");
+    row.setAttribute("data-select", e.id);
+    row.dataset.select = e.id;
+    row.innerHTML =
+      '<span class="c-name"><i class="dot ' + dotOf(e) + '"></i><span>' + esc(e.name) + "</span></span>" +
+      '<span class="c-ext mono">' + esc(e.ext) + "</span>" +
+      '<span><em class="src ' + (e.source === "community" ? "community" : "") + '">' + esc(e.source) + "</em></span>" +
+      '<span class="st ' + st.cls + '">' + esc(st.text) + "</span>" +
+      '<span class="c-size mono">' + esc(e.size || "—") + "</span>" +
+      '<span class="c-sha mono">' + (e.sha ? esc(e.sha) + "…" : "—") + "</span>";
+    rows.appendChild(row);
+  }
+}
+
+function renderSummary(){
+  const ready = state.entries.filter((e) => !e.drift && e.registered && e.on_disk).length;
+  const drift = state.entries.filter((e) => !!e.drift).length;
+  const off = state.entries.length - ready - drift;
+  $("summary").textContent = state.entries.length + " 个能力 · " + ready + " 就绪 · " +
+    drift + " 处偏差" + (off ? " · " + off + " 未安装" : "");
+  $("drift-n").textContent = String(drift);
+  $("list-foot").textContent = "共 " + state.entries.length + " 项；离线可用 " + ready + "/" + state.entries.length +
+    "。清单只列能力，不列任意扩展名——安装入口按能力走，不按包名走。";
+  $("sb-state").textContent = "偏差 " + drift + " 处 · 离线可用 " + ready + "/" + state.entries.length;
+  $("ext-dir").textContent = EXT_DIR;
+  $("sb-time").textContent = "上次刷新 00:12:41" + (state.flash ? " · " + state.flash : "");
+}
+
+function renderDrift(){
+  const box = $("drift-list");
+  box.innerHTML = "";
+  const items = state.entries
+    .filter((e) => !!e.drift)
+    .sort((a, b) => DRIFT_LABEL[a.drift].sev - DRIFT_LABEL[b.drift].sev);
+  if (!items.length){
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = "三方一致，没有偏差";
+    box.appendChild(d);
+    return;
+  }
+  for (const e of items){
+    const meta = DRIFT_LABEL[e.drift];
+    const el = document.createElement("div");
+    el.className = "drift-item " + meta.cls;
+    el.setAttribute("data-select", e.id);
+    el.dataset.select = e.id;
+    el.innerHTML =
+      '<div class="di-main"><div class="di-t"><b>' + esc(e.name) + " · " + esc(meta.short) + "</b></div>" +
+      '<div class="di-d">' + esc(meta.label) + "</div>" +
+      '<div class="di-d" style="color:var(--dim)">' + esc(e.note) + "</div></div>" +
+      '<div class="di-n">严重度 ' + meta.sev + "</div>";
+    box.appendChild(el);
+  }
+}
+
+/** 动作集：不同状态能做什么，在这里一处收口 */
+function actions(e){
+  const a = [];
+  if (!e.registered && e.on_disk){
+    a.push({ k:"adopt", label:"认领它", cls:"btn warn", danger:true });
+    a.push({ k:"discard", label:"移出目录", cls:"btn warn", danger:true });
+    return a;
+  }
+  if (e.registered && !e.on_disk){
+    a.push({ k:"install", label:"安装", cls:"btn", danger:true, net:true });
+    a.push({ k:"verify", label:"校验指纹", cls:"", disabled:true });
+    return a;
+  }
+  if (!e.registered && !e.on_disk){
+    a.push({ k:"install", label:"安装", cls:"btn", danger:true, net:true });
+    a.push({ k:"verify", label:"校验指纹", cls:"", disabled:true });
+    return a;
+  }
+  // 已登记 + 在盘
+  a.push({ k:"verify", label:"校验指纹", cls:"btn" });
+  a.push({ k:"reinstall", label:"重装", cls:"btn warn", danger:true, net:true });
+  return a;
+}
+
+function renderDetail(){
+  const e = state.entries.find((x) => x.id === state.selected) || state.entries[0];
+  const st = stateOf(e);
+  const acts = actions(e);
+  const btnHtml = acts.map((a) => {
+    if (a.k === "verify" && a.disabled)
+      return '<button class="btn" disabled>校验指纹</button>';
+    if (a.k === "install" || a.k === "reinstall")
+      return '<button class="btn' + (a.k === "reinstall" ? " warn" : "") + '" data-act="' + a.k + '" data-id="' + e.id + '">' + esc(a.label) + "</button>";
+    return '<button class="' + (a.cls || "btn") + '" data-act="' + a.k + '" data-id="' + e.id + '">' + esc(a.label) + "</button>";
+  }).join("") + '<button class="btn ghost" data-act="open-dir">打开目录</button>';
+
+  const meta = DRIFT_LABEL[e.drift];
+  const events = (e.audit || []).slice();
+  const auditHtml = events.length
+    ? events.map((v) =>
+        '<div class="ev"><time>' + esc(v.t) + '</time><div class="ev-b">' +
+        '<div class="ev-h"><b>' + esc(v.action) + '</b><span class="res ' + (v.result === "ok" ? "ok" : "fail") + '">' +
+        esc(v.result) + '</span><span class="actor">' + esc(v.actor) + "</span></div>" +
+        (v.reason ? '<div class="reason">' + esc(v.reason) + "</div>" : "") +
+        "</div></div>")
+    : '<div class="empty">这个扩展没有操作记录</div>';
+
+  $("detail").innerHTML =
+    '<div class="d-head"><h2>' + esc(e.name) + '</h2><em class="src ' + (e.source === "community" ? "community" : "") + '">' +
+      esc(e.source) + "</em></div>" +
+    '<div class="d-sub">' + esc(e.ext) + " · " + esc(e.consumer) + ' · <span class="st ' + st.cls + '">' + esc(st.text) + "</span></div>" +
+
+    '<dl class="kv">' +
+      "<div><dt>内核版本</dt><dd class='mono'>" + esc(e.kernel) + "</dd></div>" +
+      "<div><dt>平台</dt><dd class='mono'>" + esc(e.platform) + "</dd></div>" +
+      "<div><dt>文件体积</dt><dd class='mono'>" + esc(e.size || "—") + "</dd></div>" +
+      "<div><dt>指纹</dt><dd class='mono'>" + esc(e.sha || "—") + "</dd></div>" +
+      "<div><dt>上次校验</dt><dd class='mono'>" + esc(e.verified || "—") + "</dd></div>" +
+      "<div><dt>偏差</dt><dd>" + (meta ? esc(meta.short) : "无") + "</dd></div>" +
+    "</dl>" +
+
+    "<h4>③ 动作</h4>" +
+    '<div class="act-grid">' + btnHtml + "</div>" +
+    '<p class="act-note' + (e.drift === "kernel_mismatch" ? " warn" : "") + '">' + esc(e.note) + "</p>" +
+
+    "<div class='audit'><h4>④ 审计</h4>" + auditHtml +
+      '<p class="gap">K4 待补：ensure() 失败当前不写行——「装不上」在审计里是零痕迹。所有动作都要落 extension_operations（result=fail + reason）。</p>' +
+    "</div>" +
+
+    '<div class="danger"><h4>危险动作清单</h4><ol>' +
+      "<li><b>移出目录</b>：删磁盘文件，不可撤销；已加载的扩展不会被 unload，<i>下一个进程才失效</i>。</li>" +
+      "<li><b>认领</b>：把来路不明的二进制纳入可信范围——文件来源你得清楚。</li>" +
+      "<li><b>安装 community（oracle_scanner）</b>：下载并执行第三方代码，来源要显式标注。</li>" +
+      "<li><b>重装</b>：先移出再联网安装，覆盖现有文件；离线环境会失败。</li>" +
+      "<li><b>不做</b>：卸载已加载、改 allow_community_extensions、递归删空目录。</li>" +
+    "</ol></div>";
+}
+
+function renderConfirm(){
+  const box = $("confirm");
+  if (!state.confirm){
+    box.innerHTML = "";
+    return;
+  }
+  const c = state.confirm;
+  box.innerHTML =
+    '<div class="confirm"><div class="cf-main">' +
+      '<div class="cf-t"><b>' + esc(c.title) + "</b>： " + esc(c.target) + "</div>" +
+      '<div class="cf-d">' + esc(c.detail) + "</div></div>" +
+      '<div class="cf-a"><button class="btn warn" data-confirm="' + c.kind + '">' + esc(c.ok) + "</button>" +
+      '<button class="btn ghost" data-cancel="1">取消</button></div></div>';
+}
+
+function renderAll(){
+  renderSummary();
+  renderList();
+  renderDrift();
+  renderDetail();
+  renderConfirm();
+}
+
+/* ---------------------------------------------------------------- 动作 ---- */
+function confirmFor(kind, e){
+  if (kind === "discard") return {
+    kind:"discard", target:e.name, title:"移出目录（危险）", ok:"确认移出",
+    detail:"会删除 " + EXT_DIR + "\\" + e.ext + ".duckdb_extension。已加载的不 unload，下一个进程才失效；重装要联网。"
+  };
+  if (kind === "adopt") return {
+    kind:"adopt", target:e.name, title:"认领未登记文件（危险）", ok:"确认认领",
+    detail:"把这个二进制写进登记表（operation=import）。它一旦被 SQL 用到就以你的权限执行——先确认文件来源。"
+  };
+  if (kind === "install") return {
+    kind:"install", target:e.name, title:"需要联网安装" + (e.source === "community" ? "（社区源）" : ""), ok:"开始安装",
+    detail:"INSTALL " + e.ext + (e.source === "community" ? " FROM community" : "") + "，写入 " + EXT_DIR + "。离线环境会失败，失败要留痕。"
+  };
+  if (kind === "reinstall") return {
+    kind:"reinstall", target:e.name, title:"重装（覆盖现有文件）", ok:"确认重装",
+    detail:"先移出再联网安装；指纹会重算并覆盖登记值。内核不匹配时这是唯一的修法。"
+  };
+  return null;
+}
+
+function nowLabel(){
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
+function applyAction(kind, id){
+  const e = state.entries.find((x) => x.id === id);
+  if (!e) return;
+  if (kind === "verify"){
+    const ok = !!e.sha && e.on_disk && e.registered;
+    e.audit.unshift({ t:nowLabel(), action:"verify", result: ok ? "ok" : "fail", actor:"ui",
+      reason: ok ? "指纹一致 " + e.sha : "没有可比对的对象（未登记或文件不在）" });
+    state.flash = ok ? "校验完成" : "校验失败";
+    return;
+  }
+  if (kind === "discard"){
+    e.on_disk = false; e.registered = false; e.drift = null;
+    e.size = null; e.sha = null; e.verified = null;
+    e.note = "已移出：文件已从扩展目录删除，重装要联网";
+    e.audit.unshift({ t:nowLabel(), action:"remove", result:"ok", actor:"ui", reason:"未登记文件，移出目录" });
+    state.flash = "已移出 " + e.ext;
+    return;
+  }
+  if (kind === "adopt"){
+    e.registered = true; e.drift = null; e.verified = nowLabel();
+    e.note = "已认领：文件纳入登记表，后续可校验指纹";
+    e.audit.unshift({ t:nowLabel(), action:"import", result:"ok", actor:"ui", reason:"认领未登记文件" });
+    state.flash = "已认领 " + e.ext;
+    return;
+  }
+  if (kind === "install" || kind === "reinstall"){
+    e.registered = true; e.on_disk = true; e.drift = null;
+    e.kernel = KERNEL; e.platform = "windows_amd64";
+    e.size = e.size || "2.1 MB"; e.sha = e.sha || "c7d0a41e"; e.verified = nowLabel();
+    e.note = "就绪：LOAD 走离线路径，不联网";
+    e.audit.unshift({ t:nowLabel(), action:"install", result:"ok", actor:"ui",
+      reason: kind === "reinstall" ? "重装（覆盖）" : "首次安装" });
+    state.flash = "安装完成 " + e.ext;
+  }
+}
+
+/* ---------------------------------------------------------------- 事件 ---- */
+document.addEventListener("click", (ev) => {
+  const t = (ev.target && ev.target.closest) ? (ev.target.closest("[data-act],[data-select],[data-filter]") || ev.target) : ev.target;
+  if (!t || !t.dataset) return;
+
+  if (t.dataset.filter){
+    state.filter = t.dataset.filter;
+    const seg = $("filters");
+    for (const b of seg.children || []) b.classList && b.classList.remove("on");
+    t.classList && t.classList.add("on");
+    renderList();
+    return;
+  }
+  if (t.dataset.select){
+    state.selected = t.dataset.select;
+    state.confirm = null;
+    renderAll();
+    return;
+  }
+  if (t.dataset.act){
+    const act = t.dataset.act;
+    if (act === "refresh"){
+      state.flash = "已刷新（re-inventory）";
+      renderAll();
+      return;
+    }
+    if (act === "open-dir"){
+      state.flash = "已请求打开 " + EXT_DIR;
+      renderSummary();
+      return;
+    }
+    if (act === "theme"){
+      const root = document.documentElement;
+      const next = root.getAttribute && root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      try { root.setAttribute("data-theme", next); } catch (e) {}
+      t.textContent = next === "light" ? "暗色" : "明色";
+      return;
+    }
+    const id = t.dataset.id || state.selected;
+    const e = state.entries.find((x) => x.id === id);
+    if (!e) return;
+    if (act === "verify"){
+      applyAction("verify", id);
+      state.confirm = null;
+      renderAll();
+      return;
+    }
+    state.confirm = confirmFor(act, e);
+    renderConfirm();
+    return;
+  }
+});
+
+document.addEventListener("click", (ev) => {
+  const t = (ev.target && ev.target.closest) ? (ev.target.closest("[data-confirm],[data-cancel]") || ev.target) : ev.target;
+  if (!t || !t.dataset) return;
+  if (t.dataset.cancel){
+    state.confirm = null;
+    renderConfirm();
+    return;
+  }
+  if (t.dataset.confirm){
+    const kind = t.dataset.confirm;
+    const id = state.selected;
+    state.confirm = null;
+    applyAction(kind, id);
+    renderAll();
+  }
+});
+
+renderAll();
+</script>
+</body>
+</html>

@@ -1,0 +1,331 @@
+# 引擎扩展（DuckDB）· 管理面设计稿
+
+> **状态**：设计稿 v1 · 2026-12-05 · **未实现**
+> **上位决策**：`plugin-architecture.md` §7.1 / §7.2（心智统一、物理分开；**不建镜像表**；项目引用归 P3-g）
+> **落点裁决**：方案 B —— 独立管理面（用户 2026-12-05 裁决），**不**塞进「分析引擎」Sheet
+> **入口**：系统状态栏「引擎能力」chip
+> **原型**：`prototype/engine-extensions.html`（`node check-prototypes.mjs` 里本文件 ✓；同目录 `plugin-manager-preview.html` 缺探针是**既有**状态，与本次改动无关）
+> **前置验证**：`crates/engine/tests/extension_registry_probe.rs`（已实跑通过，见 §1.4）
+
+---
+
+## §0 一句话
+
+后端已经有「准入 / 登记 / 校验 / 处置」四段（`crates/engine/src/duckdb/extensions/`，2026-11-14）却**零 UI 消费者**；这扇窗口只做一件事——把「这台机器上，哪个引擎能力真的能用、凭什么、谁动过」摊开，并且把两个已经实现的处置动作（认领 / 移出）安全地接出去。
+
+---
+
+## §1 现状台账
+
+### 1.1 能力清单是白名单，不是扩展市场
+
+`ExtensionAbility`（`mod.rs:46-98`）只有 5 个：
+
+| 能力 | 扩展名 | 仓库 | 消费者 | 用不上时的表现 |
+|---|---|---|---|---|
+| Excel 读写 | `excel` | official | XLSX 导入 / 导出（`services/execution_service.rs:508`） | 导出 xlsx 直接失败，只有一句文案 |
+| MySQL 联邦扫描 | `mysql` | official | 联邦查询 / 直连扫描（`duckdb/accel.rs:112`） | 联邦查询报错 |
+| PostgreSQL 联邦扫描 | `postgres` | official | 同上 | 同上 |
+| SQLite 联邦扫描 | `sqlite` | official | 同上 | 同上 |
+| Oracle 联邦扫描 | `oracle_scanner` | **community** | 同上 | 同上；且来源是社区源 |
+
+`ability.repository()` 决定 `INSTALL … FROM community` 与否，`ability.source()` 就是登记表的 `source` 列。**因此管理面天然是一张 5 行的表**，不做搜索、不做任意包名安装——这一点必须在界面上写出来，否则用户会当成扩展市场。
+
+### 1.2 数据模型：真值在引擎，我们只记「做过什么」
+
+表在 `crates/store/migrations/global/031_duckdb_extensions.sql`（2026-11-14 引入，提交 `65e439d3`）：
+
+- `duckdb_extensions`：主键 `(extension_name, kernel_version, platform)`，列 `source / file_path / sha256 / size_bytes / state / last_error / installed_at / verified_at`；
+- `extension_operations`：`scope / actor / action / result / reason / before_json / after_json`，action ∈ `install|load|verify|import|remove|missing`，actor ∈ `ui|runtime|migration|cli`，3 个索引（`idx_ext_ops_time` / `idx_ext_ops_extension` / `idx_ext_ops_action`）。
+
+口径是 plugin-architecture §7.2 定的：**不建引擎扩展的镜像表**，真值永远取 `duckdb_extensions()`；登记表只回答「我们记得装过什么、指纹是多少、上次为什么失败」。
+
+### 1.3 后端已有的四段
+
+| 模块 | 能力 | 是否被调用 |
+|---|---|---|
+| `mod.rs` | `ensure(conn, ability)` 先 `LOAD` 后 `INSTALL`；`record_best_effort` 写两张表；sha256 | 业务路径有调用（2 处） |
+| `inventory.rs` | 三方对照（登记 ↔ 磁盘 ↔ 引擎报告）+ 4 种偏差 + `notes` | **零调用** |
+| `verify.rs` | 重算指纹比对，`Matched / Changed / Seeded` | **零调用** |
+| `reconcile.rs` | 只处置 `UnregisteredOnDisk`：`Adopt(import)` / `Discard(remove)` | **零调用** |
+
+`inventory()` / `verify()` / `reconcile_extension()` 在全仓 grep 只出现在 engine 自身与 store —— 这就是本设计稿要接的那一段。
+
+### 1.4 前置验证：两张表在真机上是 0 行，为什么
+
+只读查证（2026-12-05）：
+
+| 数据根 | `duckdb_extensions` | `extension_operations` | 备注 |
+|---|---|---|---|
+| `target/debug/data/system/global.db`（679,936 B，12-05 00:18） | 0 行 | 0 行 | 迁移 031 已应用 |
+| `.rds/data/system/global.db`（65.8 MB，12-04 04:48） | 0 行 | 0 行 | 同上 |
+
+同时 `paths::extensions_dir()`（`<RDS_HOME>/third_party/duckdb`）在两个数据根下**都不存在**；历史扩展全在旧默认位置 `~/.duckdb/extensions/v1.5.x`（钉死 `extension_directory` 之前装的）。
+
+问题于是分成两种解释：① 从没跑过；② 跑了但写失败。**已用探针把 ② 排除**：
+
+```text
+cargo test -p rds-engine -j 2 --test extension_registry_probe -- --nocapture --test-threads=1
+
+[probe] 登记行：probe_ext / v2.0.1 / windows_amd64 / source=official / state=installed
+        / size=Some(24) / sha256=Some("0d595a86")
+[probe] 留痕行：2026-12-05 00:02:28 install ok by probe
+test result: ok. 1 passed
+```
+
+探针（`crates/engine/tests/extension_registry_probe.rs`）做的事：隔离数据根里 `initialize_global_system()` → 造一个假扩展文件 → `record_best_effort("probe", &LoadedExtension{…})` → 轮询回读两张表，断言 `sha256`（64 位）与 `size_bytes`（真文件长度）、`source`、`state`、以及 `install/ok/scope=global` 的留痕行。
+
+**结论**：写链路是通的，0 行 = 这条路径从没成功跑过（扩展目录都不存在）。管理器不是「给已有数据做界面」，而是**给一条从没被走通的路径装上仪表**——首屏天然是 5 行「未安装 / 未登记」。
+
+> 探针要 `#[tokio::test]`，而 `crates/engine` 的 `[dev-dependencies]` 原本只有 `paths`；本次加了一行 `tokio.workspace = true`（集成测试是独立 crate，拿不到普通依赖）。
+
+### 1.5 已确认的洞：失败不留痕
+
+`record_best_effort` 只在 `ensure()` **返回 Ok 之后**被调用：`execution_service.rs:508-513`（xlsx 导出）、`accel.rs:528-531`（加速 / 联邦），actor 都写 `"runtime"`。`ensure()` 失败直接 `Err(String)`，**一行都不写**。`write_records` 里虽然有 `ExtensionOperation::fail` 分支，但只用于「拿不到 `install_path`」这一种不完整情形。
+
+于是用户最常遇到的那件事——「扩展装不上 / 内网装不了」——在审计表里是零痕迹。这条对下面 §5「失败必须留痕」是硬约束。
+
+`record_best_effort` 还有三重静默（`mod.rs:220-240`）：拿不到 tokio handle → `tracing::debug` 跳过；`get_global_db_manager()` 为 `None` → 只 `warn`；`table_exists` 失败 → 只返回 Err 字符串。三者都不会让调用方失败，**也都不会出现在 UI 上**——窗口只能用 `notes` 和空态把这件事说出来，不能假装审计是完整的。
+
+---
+
+## §2 缺口
+
+| 编号 | 缺口 | 现在的用户体感 |
+|---|---|---|
+| G1 | **没有入口**：扩展是什么、装没装、为什么 xlsx 导出失败，全无界面 | 「导出按钮点了没反应」 |
+| G2 | **失败不留痕**（§1.5） | 装不上等于没发生过，也没法复盘 |
+| G3 | **4 种偏差无处置面**，`reconcile` 只处理 1 种，且无人调用 | 磁盘上那个来路不明的 `.duckdb_extension` 永远在那 |
+| G4 | **没有「安装」动作**：`ensure` 只被业务路径被动触发 | 想主动装 / 想在离线前预装，没有办法 |
+| G5 | **指纹无巡检**：`verify` 零调用 | 文件被替换、被截断，看不出来 |
+| G6 | **引擎没启动时看不到**：`inventory()` 用的是临时内存连接（就是为常驻页设计的），但 UI 没接 | —— |
+| G7 | **审计无 UI**：3 个索引白建 | 谁在什么时候动过扩展，查不到 |
+
+---
+
+## §3 口径（硬约束）
+
+1. **白名单，不是市场**：只列 5 个能力；安装按「能力」走，不按包名走；不提供任意 URL / 任意包名安装。
+2. **真值在引擎**：清单以 `duckdb_extensions()` 报告为准；登记表只做「我们记得的」；两边不一致就是偏差，不自动对齐、不自动抹平。
+3. **失败必须留痕**：所有动作（含 UI 动作层捕获到的失败）都要落 `extension_operations`，`result=fail` 且**必须带 reason**（`ExtensionOperation::fail` 的构造器就强制这一点）。
+4. **代价不对称，所以要分开确认**：删文件影响下一个进程；DuckDB 没有 unload 接口，**已加载的扩展不会被卸载**。凡是这一类动作都走独立确认条，不复用「确认/取消」的轻确认。
+5. **联网语义要写在按钮上**：安装 / 重装 = 联网（社区源另标）；校验 / 认领 / 移出 / 打开目录 = 纯本地。
+6. **不进项目作用域**：扩展是全局资源（scope=`global`），项目只读（`read_only`）不影响管理；项目级引用（`project_resources(kind='engine_extension')`）是 P3-g，本稿不做。
+
+---
+
+## §4 信息架构
+
+### 4.1 状态栏入口
+
+位置：`crates/workbench/src/view/actions.rs` 的 `render_status_bar`，插在 `engine_chip` **左侧**（两者都是「引擎」语义，相邻才读得懂）：
+
+```text
+mock_chip → cap_chip（新） → engine_chip（分析引擎） → lsp_item → notification_bell
+         → dashboard_chip → lock_toggle → right_toggle → version_chip
+```
+
+形态与 `engine_chip` 完全同款（`h_flex + gap_1 + px_1 + rounded_sm + text_color(primary_foreground) + hover(primary_active)`，图标 `size_3p5`），文案按摘要四态：
+
+| 摘要 | 文案 | 色 |
+|---|---|---|
+| 还没取到 / 取失败 | `扩展 ?` | 保留前景色，hover 提示「尚未取到扩展状态」 |
+| 全就绪、无偏差 | `扩展 5/5` | 前景色 |
+| 有偏差 N 处 | `扩展 · N 处偏差` | 前景色 + 前置 `amber` 圆点（主题 token，不硬编码） |
+| 有未安装 K 个 | `扩展 4/5` | 前景色 |
+
+**不许在 `render` 里跑 I/O**（`render` 去 I/O 是既有约束）：摘要缓存进 `Shared`（`crates/workbench/src/panels/shared.rs:299`，一个 `Copy` 的小结构），由三处刷新——① 启动后后台跑一次 `inventory()`；② 窗口动作完成后回写；③ 窗口关闭前再回写。chip 只读缓存。
+
+点击 → `open_engine_extensions_window(window, cx)`。
+
+### 4.2 窗口骨架
+
+与「解释查询 / 血缘 / 方言转换」同一套真窗口骨架（`crates/app/src/sql_explain_window.rs:56-78` 是范式）：`TitleBar::window_options()` + `window_min_size(900×560)` + `apply_window_settings` + `Root::new(view)`，多实例不封顶。
+
+版式（自上而下）：`TitleBar` → `PanelToolbar`（左：图标 + 「引擎扩展」+ 内核版本徽标 + 摘要；右：筛选段 / 刷新 / 打开目录 / 明暗）→ 主体两栏（左：① 清单 + ② 偏差；右：③ 动作 + ④ 审计 + 危险动作清单）→ 状态栏（扩展目录 · 偏差数 · 上次刷新）。
+
+落点建议：`crates/workbench/src/components/engine_extensions/`（`mod.rs` / `view.rs` / `format.rs`），与 `engine_health/` 同构；`workbench` 已经能自己 `open_window`（`view/actions.rs:273-289` 先例），依赖 `engine` 也现成。
+
+### 4.3 四块
+
+**① 清单**（主栏，一行一个能力）
+
+| 列 | 内容 | 说明 |
+|---|---|---|
+| 能力 | 状态点 + `ability.label()`（如「MySQL 联邦扫描」） | 中文名一律取后端常量，不在前端另写一套 |
+| 扩展名 | `ability.extension()` | 等宽字体 |
+| 来源 | `official` / `community` 徽标 | community 用 amber 描边 |
+| 状态 | 就绪 / 未安装 / 文件缺失 / 内核不匹配 / 未登记 / 引擎未报告 | 颜色：绿 / 灰 / 红 / amber / amber / amber |
+| 体积 | `size_bytes` → 人话（复用 `engine_health::format::human_bytes`） | 没有就 `—` |
+| 指纹 | `sha256` 前 8 位 | 完整值只在详情与留痕里 |
+
+表底一行固定说明：`共 N 项 · 离线可用 M/N。清单只列能力，不列任意扩展名。`
+
+**非白名单行**：`inventory()` 扫的是目录，磁盘上可能出现不在 5 个能力里的扩展（历史上装过的 `icu` / `json` / `httpfs`…）。这类行照样列出来（否则等于把「有执行权的东西」藏起来），但：
+
+- 能力列显示扩展原名 + `不在白名单` 徽标（amber 描边）；
+- 状态列只会是「未登记 / 引擎未报告」；
+- **动作只给「移出」+「打开目录」**，不给「认领」——把白名单之外的二进制写进登记表，等于我们替它背书。
+
+**② 偏差**（主栏，按 `severity()` 排序，最严重的在最上）
+
+四种偏差**全部**列，中文文案直接用 `ExtensionDrift::label()`（`inventory.rs:47-65` 的现成原文，不重写）：
+
+| kind | severity | label（后端原文，逐字） |
+|---|---|---|
+| `RegisteredMissingOnDisk` | 1 | 登记有、磁盘上没有文件——这个能力现在不可用 |
+| `KernelMismatch{registered, running}` | 2 | 登记的是 {registered}，现在是 {running}——升级后需要重装 |
+| `NotReportedByDuckdb` | 3 | 文件在，但 DuckDB 没认出它（目录或版本不匹配） |
+| `UnregisteredOnDisk` | 4 | 从没登记过，却已经在扩展目录里（等于拿到了执行权） |
+
+每条偏差给：能力名 + label + 一句「这意味着什么」+ 跳转到该能力（点整条 = 选中）。零偏差时空态写「三方一致，没有偏差」，并保留 `NotReportedByDuckdb 本机 0 处` 这类计数行——空态不冒充「一切都好」。
+
+**③ 动作**（右栏，随选中项）
+
+按钮按状态收口（原型里的 `actions()` 就是这个表）：
+
+| 状态 | 可做 | 不可做（置灰并给原因） |
+|---|---|---|
+| 就绪（已登记 + 在盘） | 校验指纹 / 重装 / 打开目录 | —— |
+| 内核不匹配 | 校验指纹（结论会标注「旧内核，不可信」）/ 重装 / 打开目录 | —— |
+| 未登记但在盘（白名单内） | **认领** / **移出** / 打开目录 | 校验（没有可比对对象，`verify()` 会直接 Err） |
+| 未登记但在盘（白名单外） | **移出** / 打开目录 | 认领（不替来路不明的二进制背书） |
+| 登记了但文件缺失 | 安装（联网）/ 打开目录 | 校验（文件不在） |
+| 未安装 | 安装（联网）/ 打开目录 | 校验 |
+
+动作区下方一行小字写明当前状态的语义（原型的 `note` 字段）：例如「就绪：LOAD 走离线路径，不联网」「文件在扩展目录里，我们没登记它——一旦被 SQL 用到就拿到执行权」。
+
+**④ 审计**（右栏下半，随选中项的 `extension_operations` 时间线）
+
+每行：`时间` / `action` / `result`（ok 绿 / fail 红）/ `actor`（ui / runtime / migration / cli）/ `reason`。默认 `limit=50`，按 `occurred_at DESC`（`list_operations` 已带 `idx_ext_ops_time`）。
+
+固定尾注（不可省）：`失败动作当前不留痕（K4 补）——ensure() 报错时没有任何一行`。这条尾注是诚实的边界声明（§1.5），不是装饰。
+
+**页脚**（窗口状态栏）
+
+左：`扩展目录 <extensions_dir()>`（等宽、可点「打开目录」）；中：`偏差 N 处 · 离线可用 M/N`；右：`上次刷新 HH:MM:SS`（`format::clock_text` 现成）。
+
+---
+
+## §5 动作集与危险动作清单
+
+### 5.1 动作集
+
+| 动作 | 后端入口 | 联网 | 写留痕 | 本次范围 |
+|---|---|---|---|---|
+| 刷新清单 | `inventory()`（临时内存连接） | 否 | 否 | 有 |
+| 打开目录 | `paths::extensions_dir()` + 平台打开 | 否 | 否 | 有 |
+| 复制路径 / 复制指纹 | 纯界面 | 否 | 否 | 有 |
+| 校验指纹 | `verify(name)` → `Matched/Changed/Seeded` | 否 | 是（`verify`） | 有 |
+| 认领 | `reconcile_extension(Adopt, name)` → `import` | 否 | 是（`import`） | 有（后端已实现） |
+| 移出 | `reconcile_extension(Discard, name)` → `remove` | 否 | 是（`remove`） | 有（后端已实现） |
+| 安装 | `ensure(临时连接, ability)` + `record_best_effort("ui", …)` | **是** | 是（`install`） | 有（UI 层新接） |
+| 重装 | 移出 + 安装（两步，中间失败要留痕） | **是** | 是 | 有 |
+
+> 安装口径要说清：`ensure()` 在**临时内存连接**上 `INSTALL … ; LOAD …`，它能证明「文件已落到 `extensions_dir` 并被当前进程加载」，**不等于**项目引擎已经拿到该扩展——项目引擎要等它下一次 `ensure` 才 `LOAD`。界面文案按这个说法写，不许写成「已启用」。
+
+### 5.2 危险动作清单
+
+| 编号 | 动作 | 后果 | 可逆？ | 确认方式 | 留痕 action |
+|---|---|---|---|---|---|
+| **D1** | **移出目录**（Discard） | 删除 `extensions_dir` 下的 `.duckdb_extension`；已加载的**不会** unload，**下一个进程才失效** | 只能重新联网安装换回，指纹会变 | 专用确认条：写明绝对路径 + 「不 unload / 下个进程失效」 | `remove` |
+| **D2** | **安装社区扩展**（oracle_scanner） | 从 community 源下载并执行第三方代码 | 可移出，但已执行过 | 确认条标 `community` 来源 + 写明写入目录 | `install` |
+| **D3** | **认领未登记文件**（Adopt） | 把来路不明的二进制纳入可信范围；它一旦被 SQL 用到就以用户权限执行 | 可再移出，但「已认领」这件事进审计 | 确认条要求先确认来源：「文件来源你是否清楚」 | `import` |
+| **D4** | **重装** | 先移出再联网安装，覆盖现有文件；离线必失败 | 同 D1 + 再装一次 | 确认条写明「覆盖 / 指纹重算」 | `remove` + `install` 两条 |
+| **D5** | **安装（官方源，首次）** | 联网下载，写入全局扩展目录 | 可移出 | 轻确认（只说明联网与落点） | `install` |
+
+**明确不做**（写进界面文档，也写进代码注释）：
+
+- 不做「卸载已加载扩展」——DuckDB 没这个接口；
+- 不改 `allow_community_extensions` / `autoload_known_extensions`（关掉它们是连接侧的安全策略，`federation/mod.rs:30-31` 已接管，不由窗口改）；
+- 不递归删空目录、不清理 `~/.duckdb`（那是历史位置，不是我们的目录）；
+- 不做批量动作：「全部校验」可以，**「全部移出 / 全部重装」永远不做**。
+
+---
+
+## §6 数据通路与时序
+
+**开窗**：立即 `inventory()`（`inventory.rs:151-158` 用临时内存连接，不依赖项目引擎是否启动），拿 `entries + notes`；`notes` 原样显示在清单表底（它是后端对「读不全」的自我说明）。
+
+**动作**（除刷新外全部在后台执行器，UI 不阻塞）：
+
+```text
+用户点动作
+  → 需要确认的先进确认条（D1–D5）
+  → 后台：先重读 inventory()（不信任界面快照；reconcile::apply 内部也这么做）
+  → 调后端（verify / reconcile_extension / ensure）
+  → 写留痕（后端已写的部分不重复写；UI 捕获到的失败补 fail 行）
+  → 重新 inventory() → 回写 Shared 摘要 → 刷新详情 + 列表 + 审计
+  → 页脚更新「上次刷新」
+```
+
+**刷新策略**：手动刷新 + 动作后刷新 + 窗口获得焦点时刷新（**不做** 2 秒轮询——这与「分析引擎」Sheet 的 2 秒轮询不同：那里看的是实时内存曲线，这里看的是磁盘与登记表，变化只在动作后发生）。
+
+**线程与租约**：`inventory()` 会开一条临时内存 DuckDB 连接（代价：进程内建库 + 查 `duckdb_extensions()` + 读目录）；窗口关闭时不留连接、不留线程。
+
+---
+
+## §7 落地四刀
+
+| 刀 | 内容 | 触碰文件 | 依赖 |
+|---|---|---|---|
+| **K1** | 入口 + 只读：状态栏 chip（四态 + 缓存摘要）+ 窗口骨架 + ① 清单 + ② 偏差 + 页脚 | `workbench/src/view/actions.rs`（插 chip）、`workbench/src/components/engine_extensions/{mod,view,format}.rs`、`workbench/src/panels/shared.rs`（摘要字段） | `inventory()` 现成 |
+| **K2** | ③ 动作（本地部分）+ 确认条：校验 / 打开目录 / 复制 / 认领 / 移出 | 同上；`reconcile_extension` / `verify` 现成 | 无网络 |
+| **K3** | 安装 / 重装（联网语义 + 临时连接 + UI 层失败留痕） | 同上；`ensure` 现成 | 需要 `paths::extensions_dir()` 可建；离线要能优雅报错 |
+| **K4** | ④ 审计时间线 + **失败留痕打通** | 窗口 + `execution_service.rs:508-513` / `accel.rs:528-531`（`ensure` 失败补 fail 行） | 这两处会被并行会话碰，**单独一刀、单独提交** |
+
+K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调用点**补 `record_operation(ExtensionOperation::fail(actor, "install", reason).extension(name).build(kernel, platform))`——不动 `ensure` 的签名，不引入新的错误类型。
+
+---
+
+## §8 非目标
+
+- **不做扩展市场**：无搜索、无任意包名 / 任意 URL 安装、无「社区精选」。
+- **不做版本管理**：不并存多内核版本的同一扩展（主键里带 `kernel_version` 只是登记口径，不是界面能力）。
+- **不做项目级引用 / 分发**：`project_resources(kind='engine_extension')` 属 P3-g。
+- **不做自动更新 / 自动巡检**：指纹校验只在用户点、或后续单独排期。
+- **不建镜像表**、不缓存引擎报告到 sqlite。
+- **不改连接侧安全策略**（`autoload_known_extensions` 等）。
+
+---
+
+## §9 已定 / 待点头
+
+**已定**（本稿按此写）
+
+1. 落点 = 独立窗口，不进「分析引擎」Sheet；
+2. 白名单 5 项，不做市场；
+3. 清单真值取引擎报告，登记表只记「做过什么」；
+4. 危险动作必走专用确认条，且「不 unload 已加载扩展」必须写在确认文案里。
+
+**待点头**（4 条，建议都按「建议」走）
+
+| # | 问题 | 建议 |
+|---|---|---|
+| 1 | chip 文案：`扩展 4/5` 还是 `引擎能力`？ | 建议 `扩展 4/5`（短、有信息量、和右侧「分析引擎」不重名）；hover 再给全称 |
+| 2 | 本轮是否只做 K1（只读）？ | 建议 **K1 + K2 一起**：没有动作的清单只是读数，用户第一次打开就会想「那我能干嘛」 |
+| 3 | 「重装」是否本轮给？ | 建议给，但只在内核不匹配 / 文件缺失两种状态下出现——它不是常规按钮 |
+| 4 | 分析引擎 Sheet 是否加一行只读「扩展：4/5 就绪」并跳转本窗口？ | 建议加（一行 + 一个链接），Sheet 不做任何动作 |
+
+---
+
+## §10 与其它能力的关系
+
+- **分析引擎 Sheet**（`docs/architecture/ui/status-bar-analysis-engine.md`）：只放一行只读状态 + 跳转；内存 / 会话 / 限制仍归它。两扇窗口共用同一套「引擎」语义，但一个看运行时，一个看磁盘与登记。
+- **插件管理页**（`plugin-manager`，workbench 常驻 tab）：物理分开、心智统一（§7.1）。插件是 RDS 自有 manifest / 权限 / 沙箱；引擎扩展是 DuckDB 的原生 `.duckdb_extension`。两者**互不注册**，但入口互相链一下（插件页「相关：引擎扩展」一行文字链）。
+- **联邦 / XLSX 导出**：`ensure()` 失败文案里已经有扩展目录路径；建议把那句文案补一个「查看引擎能力」的入口（后续小改）。
+- **项目**：扩展是全局资源，切换项目不改变清单；项目侧只有 P3-g 的「引用」。
+
+---
+
+## §11 验证记录
+
+| 项 | 方式 | 结果 |
+|---|---|---|
+| 写链路真的会写行 | `crates/engine/tests/extension_registry_probe.rs`（`#[tokio::test]`，隔离数据根） | **通过**：登记行 + `install ok` 留痕各 1 行 |
+| 两张表真机 0 行 | 只读 sqlite 查两个数据根 | 确认（§1.4） |
+| 扩展目录不存在 | `Test-Path` 两个数据根 | 确认 |
+| 原型语法 / 加载 / 交互 | `node docs/architecture/plugin/prototype/check-prototypes.mjs` | `✓ engine-extensions.html`（探针：5 行清单、未登记项动作切换、筛选 3 条、移出确认条与 `remove` 落痕、社区安装标注）。同目录 `plugin-manager-preview.html` 报「没有探针」——HEAD 版脚本里本就没有它的探针，属既有状态，本次未动 |
+| 原型色值 | 与 `assets/themes/rds-theme.json` 对表 | 暗/明两套 token 逐项取自 RDS Dark / RDS Light（`primary` `#E8846F`/`#BC5340`、`border` `#3C3C3C`/`#D4D4D4`、`warning` `#E3B341`、`danger` `#F14C4C`、`success` `#89D185`…），青色取 `chart.2 #0891B2`，未自造颜色 |
+| 原型视觉 | —— | **未验证**：本机不允许擅自开窗口截图，需人工过一眼 |
+| 窗口实机 | —— | 未实现 |

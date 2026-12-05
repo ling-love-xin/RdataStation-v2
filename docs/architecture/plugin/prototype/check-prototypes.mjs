@@ -257,6 +257,44 @@ const PROBES = {
     dom.byId.get("btn-cancel").dispatch("click");
     assert(msg.textContent.includes("已取消"), `取消后进度文案应为「已取消」，实为「${msg.textContent}」`);
   },
+
+  "engine-extensions.html": (dom) => {
+    const rows = () => dom.byId.get("cap-rows");
+    const detail = () => dom.byId.get("detail");
+    const confirmBar = () => dom.byId.get("confirm");
+
+    assert(rows().children.length === 5, `启动应列出 5 个能力，实为 ${rows().children.length}`);
+    assert(detail().innerHTML.includes("MySQL 联邦扫描"), "启动未渲染默认详情");
+    assert(detail().innerHTML.includes("④ 审计"), "详情里没有审计块");
+    assert(detail().innerHTML.includes("危险动作清单"), "详情里没有危险动作清单");
+
+    // 未登记项：动作区必须给「认领 / 移出」，不能给「校验指纹」
+    dom.fire("click", probeTarget({ select: "sqlite" }));
+    assert(detail().innerHTML.includes("认领"), "选中未登记项后动作区没有「认领」");
+    assert(detail().innerHTML.includes("移出"), "选中未登记项后动作区没有「移出」");
+
+    // 筛选「有偏差」→ 内核不匹配 / 未登记 / 文件缺失 共 3 条
+    dom.fire("click", probeTarget({ filter: "drift" }));
+    assert(rows().children.length === 3, `「有偏差」应为 3 条，实为 ${rows().children.length}`);
+    dom.fire("click", probeTarget({ filter: "all" }));
+    assert(rows().children.length === 5, `切回「全部」应为 5 条，实为 ${rows().children.length}`);
+
+    // 移出：确认条先出，确认后审计多一条 remove、确认条收起
+    dom.fire("click", probeTarget({ select: "sqlite" }));
+    dom.fire("click", probeTarget({ act: "discard", id: "sqlite" }));
+    assert(confirmBar().innerHTML.includes("移出目录"), "移出没有确认条");
+    assert(confirmBar().innerHTML.includes("不 unload"), "移出确认条没写「已加载的不 unload」这条后果");
+    dom.fire("click", probeTarget({ confirm: "discard" }));
+    assert(detail().innerHTML.includes("remove"), "确认移出后审计里没有 remove 行");
+    assert(!confirmBar().innerHTML.includes("移出目录"), "确认后确认条没有收起");
+
+    // 社区扩展安装：确认条必须标注来源 + 写入目录
+    dom.fire("click", probeTarget({ select: "oracle" }));
+    dom.fire("click", probeTarget({ act: "install", id: "oracle" }));
+    assert(confirmBar().innerHTML.includes("社区源"), "社区扩展安装没有标注来源");
+    dom.fire("click", probeTarget({ confirm: "install" }));
+    assert(detail().innerHTML.includes("v1.5.5"), "安装后内核版本没有更新");
+  },
 };
 
 function assert(cond, msg) { if (!cond) throw new Error(msg); }

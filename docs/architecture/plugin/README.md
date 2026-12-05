@@ -30,7 +30,8 @@
 | `driver-capability-gating-plan.md` | **驱动能力位 × 属性分区置灰**：能力位清单（对齐 DBeaver `DBPDataSourceInfo`）、三态取数、`PropertySection` 不可用态、门控输入从族改驱动 | 改属性面板 / 接新驱动 / 能力差异显露时 |
 | `sqlx-driver-extraction-plan.md` | **sqlx 驱动抽为插件**：边界与共享代码切分、驱动 id 与迁移策略、协议缺口、分刀计划 | 动手抽 sqlx 前必读 |
 | `driver-operation-audit-plan.md` | **操作留痕与可查看**：`driver_operations` 表、写入点清单、查询历史补 `driver_id`、查看入口 | 改插件/驱动生命周期、补审计时 |
-| `prototype/*.html` | **可交互形态稿**（五张，含插件入口） | 评审界面时；索引见 `prototype/README.md` |
+| `engine-extensions.md` | **引擎扩展（DuckDB）管理面**：状态栏「引擎能力」入口、清单/偏差/动作/审计四块、危险动作清单、落地四刀；含「两张表真机 0 行」的前置探针结论 | 动 DuckDB 扩展装/卸/校验，或接 `inventory()` / `verify()` / `reconcile_extension()` 时 |
+| `prototype/*.html` | **可交互形态稿**（七张，含插件入口与引擎扩展窗口） | 评审界面时；索引见 `prototype/README.md` |
 
 `../ui/`、`../theme/`、`../layout/` 仍是**视觉与尺寸的权威**；本文档集不定义新的视觉原语。
 
