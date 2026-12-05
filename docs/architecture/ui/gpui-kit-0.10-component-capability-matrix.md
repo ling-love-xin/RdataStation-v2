@@ -1,5 +1,12 @@
 # gpui-kit 0.10 组件能力矩阵（逐组件核实）
 
+> **⚠️ 已被取代（2026-12-06）**：项目已升级到 gpui-kit **0.12.0**，本文的版本基线、模块行数、
+> 状态判定均已过期。**现行依据为** [`gpui-kit-0.12-component-capability-matrix.md`](./gpui-kit-0.12-component-capability-matrix.md)。
+> 本文仅作历史记录保留，并特别提示两处已被证伪的结论（不要据此施工）：
+> ① `native_menu` 记为"0 处"——实际在用（`crates/editor/ui/src/body/context_menu.rs:20`）；
+> ② `command` 记为"自建替代"——实际在用（`crates/app/src/function_manual.rs:12`）。
+> 根因：本文按"文件里定义了 `pub`"统计公开面，把 `pub(crate) use` 的内部件也算作能力。
+
 > 配套文档：`docs/architecture/dependencies/core-packages-2026-12-01-upgrade-assessment.md` §5.7（释放度）/
 > §5.9（台账）/ §5.10（结果集盘点）/ §5.11（未触达）/ §5.12（highlighter 深挖）。
 > 本文回答三件事：**每个组件到底是什么**（性质）、**它真正能做什么**（能力，只列源码里真有的公开方法名）、
