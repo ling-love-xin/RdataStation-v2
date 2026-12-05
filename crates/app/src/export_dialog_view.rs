@@ -58,6 +58,7 @@ enum FieldId {
     CommonFilenamePattern,
     CommonPartitionPath,
     CommonOrderBy,
+    CommonFileExtension,
 }
 
 /// 文本压缩按钮往哪一档草稿写
@@ -232,6 +233,9 @@ impl ExportDialogView {
                 self.dialog.common_mut().partition_path = some_if_present(text)
             }
             FieldId::CommonOrderBy => self.dialog.common_mut().order_by = some_if_present(text),
+            FieldId::CommonFileExtension => {
+                self.dialog.common_mut().file_extension = some_if_present(text)
+            }
         }
     }
 
@@ -334,6 +338,12 @@ impl ExportDialogView {
             FieldId::CommonOrderBy => {
                 self.dialog.common().order_by.clone().unwrap_or_default()
             }
+            FieldId::CommonFileExtension => self
+                .dialog
+                .common()
+                .file_extension
+                .clone()
+                .unwrap_or_default(),
         }
     }
 
@@ -504,6 +514,49 @@ impl ExportDialogView {
         .into_any_element()
     }
 
+    /// 三态开关（不传 / 是 / 否）
+    ///
+    /// `None` 与 `Some(false)` 在 DuckDB 里是两件事：前者不写这个参数、跟随配置项，
+    /// 后者明确传 `false`。所以不能做成勾选框，必须有第三档。
+    fn tri_state<F>(
+        prefix: &'static str,
+        current: Option<bool>,
+        cx: &mut Context<Self>,
+        apply: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut ExportDialog, Option<bool>) + Clone + 'static,
+    {
+        let entries: [(Option<bool>, &'static str, &'static str); 3] = [
+            (None, "auto", "跟随配置"),
+            (Some(true), "on", "是"),
+            (Some(false), "off", "否"),
+        ];
+        div()
+            .h_flex()
+            .gap_1()
+            .children(entries.into_iter().map(|(value, key, label)| {
+                let view = cx.entity();
+                let apply = apply.clone();
+                Button::new(SharedString::from(format!("{prefix}-{key}")))
+                    .with_variant(if current == value {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .small()
+                    .label(label)
+                    .on_click(move |_, _window, cx| {
+                        view.update(cx, |view, cx| {
+                            apply(&mut view.dialog, value);
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+            }))
+            .into_any_element()
+    }
+
     /// 输出形态：分区 / 多文件（K5d-3c）
     ///
     /// 跨档共用，CSV / JSON / Parquet 各自挂在「更多参数」里；XLSX 的 `COPY` 不带这组，
@@ -629,6 +682,19 @@ impl ExportDialogView {
             "都不填 / 不勾 = 单个文件；填任意一项即产出目录"
         };
 
+        let preserve_order = Self::tri_state(
+            "export-preserve-order",
+            common.preserve_order,
+            cx,
+            |dialog, value| dialog.common_mut().preserve_order = value,
+        );
+        let use_tmp_file = Self::tri_state(
+            "export-use-tmp-file",
+            common.use_tmp_file,
+            cx,
+            |dialog, value| dialog.common_mut().use_tmp_file = value,
+        );
+
         div()
             .v_flex()
             .gap_2()
@@ -645,6 +711,11 @@ impl ExportDialogView {
                 &theme,
             ))
             .child(Self::row(
+                "扩展名",
+                Input::new(self.input_of(FieldId::CommonFileExtension)),
+                &theme,
+            ))
+            .child(Self::row(
                 "分区路径",
                 Input::new(self.input_of(FieldId::CommonPartitionPath)),
                 &theme,
@@ -656,11 +727,19 @@ impl ExportDialogView {
                 Input::new(self.input_of(FieldId::CommonOrderBy)),
                 &theme,
             ))
+            .child(Self::row("保留顺序", preserve_order, &theme))
+            .child(Self::row("写临时文件", use_tmp_file, &theme))
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
                     .child(hint),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child("行组大小只在「保留顺序 = 否」时生效（DuckDB 限制）"),
             )
             .into_any_element()
     }
@@ -1236,6 +1315,11 @@ fn build_inputs(
             FieldId::CommonOrderBy,
             common.order_by.clone().unwrap_or_default(),
             "如 id DESC",
+        ),
+        (
+            FieldId::CommonFileExtension,
+            common.file_extension.clone().unwrap_or_default(),
+            "如 parquet（留空 = 跟随路径）",
         ),
     ];
     specs
