@@ -223,6 +223,11 @@ mock_chip → cap_chip（新） → engine_chip（分析引擎） → lsp_item �
 | 重装 | 移出 + 安装（两步，中间失败要留痕） | **是** | 是 | 有 |
 
 > 安装口径要说清：`ensure()` 在**临时内存连接**上 `INSTALL … ; LOAD …`，它能证明「文件已落到 `extensions_dir` 并被当前进程加载」，**不等于**项目引擎已经拿到该扩展——项目引擎要等它下一次 `ensure` 才 `LOAD`。界面文案按这个说法写，不许写成「已启用」。
+>
+> **K3 的前置（已核过代码，别踩）**：
+> 1. 那条临时连接必须过 `DuckDBManager::configure_connection()`（`manager.rs:493` → `rds_store::duckdb_config`），它把 `extension_directory` 钉到 `paths::extensions_dir()`、`home_directory` 钉到 `paths::home()`；不过这一步，`INSTALL` 会落回 `~/.duckdb`——正是我们要避免的那个坑。`inventory::query_reported`（`inventory.rs:151-154`）就是这个写法，照抄即可；
+> 2. `configure_connection` 同时设了 `autoinstall_known_extensions = false`。它只管「用函数时是否**自动**装」，**不挡显式 `INSTALL`**，所以 `ensure()` 的安装路径仍然可用；但这也意味着「用户什么都不点，扩展永远不会自己装」是既定行为，界面不要暗示会自愈；
+> 3. 该函数是 `pub(crate)`，`workbench` 调不到。所以 K3 要在 engine 侧加一个公开入口（建议 `extensions::install_to_extensions_dir(ability)`：开内存连接 → `configure_connection` → `ensure` → `record_best_effort("ui", …)`），workbench 只调这个入口，**不自己开 DuckDB 连接**。
 
 ### 5.2 危险动作清单
 
@@ -261,7 +266,7 @@ mock_chip → cap_chip（新） → engine_chip（分析引擎） → lsp_item �
 
 **刷新策略**：手动刷新 + 动作后刷新 + 窗口获得焦点时刷新（**不做** 2 秒轮询——这与「分析引擎」Sheet 的 2 秒轮询不同：那里看的是实时内存曲线，这里看的是磁盘与登记表，变化只在动作后发生）。
 
-**线程与租约**：`inventory()` 会开一条临时内存 DuckDB 连接（代价：进程内建库 + 查 `duckdb_extensions()` + 读目录）；窗口关闭时不留连接、不留线程。
+**线程与租约**：`inventory()` 会开一条临时内存 DuckDB 连接（代价：进程内建库 + 查 `duckdb_extensions()` + 读目录）；安装同样用临时连接（同样过 `configure_connection`，见 §5.1）。窗口关闭时不留连接、不留线程。
 
 ---
 
@@ -271,7 +276,7 @@ mock_chip → cap_chip（新） → engine_chip（分析引擎） → lsp_item �
 |---|---|---|---|
 | **K1** | 入口 + 只读：状态栏 chip（四态 + 缓存摘要）+ 窗口骨架 + ① 清单 + ② 偏差 + 页脚 | `workbench/src/view/actions.rs`（插 chip）、`workbench/src/components/engine_extensions/{mod,view,format}.rs`、`workbench/src/panels/shared.rs`（摘要字段） | `inventory()` 现成 |
 | **K2** | ③ 动作（本地部分）+ 确认条：校验 / 打开目录 / 复制 / 认领 / 移出 | 同上；`reconcile_extension` / `verify` 现成 | 无网络 |
-| **K3** | 安装 / 重装（联网语义 + 临时连接 + UI 层失败留痕） | 同上；`ensure` 现成 | 需要 `paths::extensions_dir()` 可建；离线要能优雅报错 |
+| **K3** | 安装 / 重装（联网语义 + 临时连接 + UI 层失败留痕） | 同上；`extensions/mod.rs` **新增公开入口** `install_to_extensions_dir(ability)`（内存连接 + `configure_connection` + `ensure` + 留痕，见 §5.1 前置） | 需要 `paths::extensions_dir()` 可建；离线要能优雅报错 |
 | **K4** | ④ 审计时间线 + **失败留痕打通** | 窗口 + `execution_service.rs:508-513` / `accel.rs:528-531`（`ensure` 失败补 fail 行） | 这两处会被并行会话碰，**单独一刀、单独提交** |
 
 K4 的后端改动最小形态：在 `ensure()` 的 `Err` 分支前，由**调用点**补 `record_operation(ExtensionOperation::fail(actor, "install", reason).extension(name).build(kernel, platform))`——不动 `ensure` 的签名，不引入新的错误类型。
