@@ -128,6 +128,10 @@ pub fn build_host(
         Rc::new(move |cx: &mut App| {
             let root = shared.project.borrow().as_ref().map(|p| p.root.clone());
             tracing::info!(root = ?root, "【探针】on_opened：项目已打开/切换完成，宿主刷新连接与资源");
+            // 欢迎页必须随「有项目」退场：`welcome_forced` 只在标题栏「回家」里被置 true，
+            // 早先没有任何复位点，于是开过一次项目后欢迎 tab 会一直留在中央 tab 组里，
+            // 切项目后看到的仍是项目列表（而不是编辑器）。
+            shared.welcome_forced.set(false);
             refresh_after_open(&shared, cx);
             // 项目锁可能随这次打开换了一档（只读项目 / 另一实例占用）：已打开的文档要立刻
             // 跟着变，不能等下次打开。工作台不认识锁的维度，只喊一声（M7-1c）。
@@ -139,6 +143,8 @@ pub fn build_host(
                 view.update(cx, |this, cx| {
                     this.request_resources_refresh(cx);
                     this.request_scratchpad_refresh(cx);
+                    // 名册里的「当前」标记要跟着换：否则刚切过去的项目在列表里还是旧标记。
+                    this.refresh_project_picker(cx);
                 });
             }
         })
