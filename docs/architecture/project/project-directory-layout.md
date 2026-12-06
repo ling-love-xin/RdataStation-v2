@@ -124,8 +124,16 @@
 
 ### 3.2 创建时建什么
 
-只建**必需且非空语义**的目录：`.RSmeta/{config, metadata/conn, doc-meta, scratchpad/meta, cas, secrets, trash}` + `scratchpad/mock`。
+只建**必需且非空语义**的目录（`ProjectPaths::ensure_layout()` 的完整产出，共 10 个，由
+`paths::project::tests::layout_skeleton_is_exactly_the_documented_set` 逐项钉死）：
 
+```
+.RSmeta/  .RSmeta/config  .RSmeta/metadata  .RSmeta/metadata/conn
+.RSmeta/doc-meta  .RSmeta/cas  .RSmeta/secrets  .RSmeta/trash
+scratchpad/  scratchpad/mock
+```
+
+- `.RSmeta/scratchpad/`（`config.json` + `meta/`）**创建时不建**：首次写草稿箱 sidecar 时才落（空目录没意义）。
 - `resources/`、`data/` **不预建**，写到时才建（避免项目根出现一堆空目录）。
 - `scratchpad/` 下**不再预建** `sql/`、`data/`、`notes/`；草稿文件由用户或模块按需落盘。
 - `.RSmeta/queries/` **删除**：全仓库无产品代码读写（仅集成测试拿 `queries/plain.sql` 当样例路径）。
@@ -173,13 +181,25 @@
 
 ```
 data/示例项目/
-├── .RSmeta/                            # 与普通项目同构（含 metadata/conn、cas、doc-meta …）
-├── resources/sales/dau.csv             # 已归档 file 资产（含 cas 副本 + 内容指纹）
-├── data/sales.sqlite                   # 可连接的示例源库：登记为【项目连接】P_…
+├── .RSmeta/                                    # 与普通项目同构（§3.2 那 10 个目录）
+│   ├── analytics.duckdb                        # 表档本体：main.demo_region_sales 冻结成的表资产
+│   └── project.db                              # 项目连接 P_conn_sample_sales 落这里
+├── resources/示例/示例-区域销售汇总.md          # 文件档：草稿箱归档后的只读副本（+.RSmeta/cas 副本）
+├── data/sales.sqlite                           # 可连接的示例源库（customers 6 行 / orders 12 行）
 └── scratchpad/
-    ├── mock/users.csv                  # 伪数据
-    └── sql/welcome.sql                 # 开箱草稿（含一条可直接跑通的 SQL）
+    ├── mock/                                   # 伪数据目录（创建时就建）
+    └── welcome.sql                             # 开箱草稿（含一条可直接跑通的 SQL）
 ```
+
+**两条演示资产都是真归档链路的产物**（`workbench::sample_seed`，在项目打开时补齐、幂等）：
+
+| 档 | 链路 | 落点 | 来源列 |
+|---|---|---|---|
+| file | 草稿 `scratchpad/示例-区域销售汇总.md` → `ArchiveService::archive`（`Copy` 粒度） | `resources/示例/…` + `.RSmeta/cas/` | `promoted_from = scratchpad/示例-区域销售汇总.md` |
+| table | 分析库建 `main.demo_region_sales`（6 区域）→ `archive_table_at`（`consume_source=false`） | `.RSmeta/analytics.duckdb` 快照 | 无（来源=分析库） |
+
+**归档会消费掉那份草稿**（来源是 `scratchpad/` 才删，本地文件不动）——这是产品口径「归档 = 草稿从草稿箱毕业」，
+所以种子跑过之后 `scratchpad/示例-区域销售汇总.md` 不在，**不是丢了**。
 
 要点：
 

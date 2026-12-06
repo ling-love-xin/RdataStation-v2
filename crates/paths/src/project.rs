@@ -250,4 +250,55 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// 建出来的目录集合**逐项钉死**：多一个少一个都要在这里显式改，
+    /// 免得文档（§3.2）和代码各自漂——"新建项目"与"示例项目"必须同一套骨架。
+    #[test]
+    fn layout_skeleton_is_exactly_the_documented_set() {
+        let root = std::env::temp_dir().join(format!("rds-paths-skel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        ProjectPaths::new(&root).ensure_layout().expect("建目录");
+
+        let mut dirs = Vec::new();
+        collect_dirs(&root, &root, &mut dirs);
+        dirs.sort();
+
+        assert_eq!(
+            dirs,
+            vec![
+                ".RSmeta".to_string(),
+                ".RSmeta/cas".to_string(),
+                ".RSmeta/config".to_string(),
+                ".RSmeta/doc-meta".to_string(),
+                ".RSmeta/metadata".to_string(),
+                ".RSmeta/metadata/conn".to_string(),
+                ".RSmeta/secrets".to_string(),
+                ".RSmeta/trash".to_string(),
+                "scratchpad".to_string(),
+                "scratchpad/mock".to_string(),
+            ],
+            "项目骨架就是这 10 个目录；`.RSmeta/scratchpad/` 是首次写 sidecar 时才建的"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn collect_dirs(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+            collect_dirs(root, &path, out);
+        }
+    }
 }
